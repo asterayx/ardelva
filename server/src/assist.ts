@@ -4,7 +4,7 @@ import { completeAnswer } from "./llm/ending";
 // 逻辑与 iOS 本机模式一致：Translator / QuickAsk / Transcriber / TTSClient。
 import type { Attachment, ChatMessage, Provider, ServiceConfig, UserConfig } from "./types";
 import { llmClient } from "./llm";
-import type { AttachmentCache } from "./llm/core";
+import { LLMError, type AttachmentCache } from "./llm/core";
 import { withApiLabel } from "./apilog";
 import { activeService, applyHeaderLines, baseOf, doFetch, extractMessage, sendJSON } from "./tools/util";
 import { bytesToBase64 } from "./secure";
@@ -79,6 +79,7 @@ export function splitForTranslation(text: string): string[] {
 
 export type StreamEvent =
   | { meta: unknown }
+  | { phase: "generating" }
   | { delta: string }
   | { progress: [number, number] }
   | { done: true; text: string }
@@ -187,16 +188,39 @@ export async function noteEdit(
 
 /// 一次简单的文字生成（会议纪要等）：流式输出，返回全文
 export async function complete(
-  deps: AssistDeps, req: { system: string; instruction?: string; user: string; label: string; effort?: "low" | "medium" | "high"; providerId?: string },
+  deps: AssistDeps, req: { system: string; instruction?: string; user: string; label: string; effort?: "low" | "medium" | "high"; directLookup?: () => Promise<void>; providerId?: string },
   emit: (e: StreamEvent) => void, signal: AbortSignal,
 ): Promise<string> {
   const p = providerFor(deps.config(), req.providerId);
   const client = llmClient(p, await deps.secret(`provider.${p.id}`), req.label);
-  const r = await completeAnswer(client, {
-    system: req.system, messages: [userMessage(req.user)], tools: [], signal,
-    effort: resolveEffort(p, () => req.effort ?? "medium"),
-    onDelta: (d) => { if (d.kind === "text") emit({ delta: d.text }); },
+  const configured = resolveEffort(p, () => req.effort ?? "medium");
+  const direct = req.directLookup && configured==="low" && autoEffort(p) &&
+    p.format==="openai" && /^inkling-2-small$/i.test(p.model);
+  let started=false;
+  const first=new AbortController();
+  const timer=direct && p.stream ? setTimeout(()=>first.abort(),8000) : null;
+  const generate=(quick:boolean)=>completeAnswer(client, {
+    system: req.system, messages: [userMessage(req.user)], tools: [],
+    signal:quick?AbortSignal.any([signal,first.signal]):signal,
+    effort:quick?"none":configured, thinkingTokenBudget:quick?32:undefined,
+    onDelta: d => {
+      if(d.kind==="text" && d.text && !(quick && first.signal.aborted)){
+        started=true;
+        clearTimeout(timer);
+        emit({delta:d.text});
+      }
+    },
   }, req.instruction);
+  const r=await generate(!!direct).finally(()=>clearTimeout(timer)).catch(async error=>{
+    // Only the first, uncommitted fast attempt may be repeated. Revalidate
+    // document revisions and authorization before sending any material again.
+    const unsupported=error instanceof LLMError && [400,422].includes(error.status) &&
+      /reasoning|effort|thinking_token_budget/i.test(error.message);
+    if(!direct || started || signal.aborted || !(first.signal.aborted || unsupported))throw error;
+    await req.directLookup!();
+    signal.throwIfAborted();
+    return generate(false);
+  });
   if (r.notice) throw new AssistError(r.notice, 502);
   if (!r.text.trim()) throw new AssistError("模型未返回正文，请重试", 502);
   return r.text;

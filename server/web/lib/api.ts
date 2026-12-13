@@ -166,6 +166,7 @@ export function upload<T = unknown>(path: string, file: Blob, onProgress?: (load
 }
 
 export interface StreamHandlers {
+  onPhase?: (phase:"generating")=>void;
   onMeta?: (metadata:unknown)=>void;
   onDelta?: (text: string) => void;
   onProgress?: (done: number, total: number) => void;
@@ -193,9 +194,10 @@ export async function ndjson(path: string, body: unknown, h: StreamHandlers): Pr
       const line = buf.slice(0, i).trim();
       buf = buf.slice(i + 1);
       if (!line) continue;
-      let e: { meta?:unknown; delta?: string; progress?: [number, number]; done?: boolean; text?: string; error?: string };
+      let e: { phase?:string; meta?:unknown; delta?: string; progress?: [number, number]; done?: boolean; text?: string; error?: string };
       try { e = JSON.parse(line); } catch { continue; }
       if (typeof e.delta === "string") h.onDelta?.(e.delta);
+      else if (e.phase==="generating") h.onPhase?.(e.phase);
       else if (e.meta) h.onMeta?.(e.meta);
       else if (e.progress) h.onProgress?.(e.progress[0], e.progress[1]);
       else if (e.error) throw new APIError(e.error, 502);

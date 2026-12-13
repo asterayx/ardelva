@@ -20,6 +20,7 @@ export class OpenAIClient implements LLMClient {
     // 推理模型的思考强度（Inkling、OpenAI o 系列、DeepSeek 等兼容 reasoning_effort 的服务）
     const effort = effortOf(p, o);
     if (effort) body.reasoning_effort = effort;
+    if (o.thinkingTokenBudget != null) body.thinking_token_budget = o.thinkingTokenBudget;
     if (o.tools.length) {
       body.tools = o.tools.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.schema } }));
     }

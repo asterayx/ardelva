@@ -1,7 +1,7 @@
 import { parseHeaderLines } from "../tool";
 import { withApiLabel } from "../apilog";
 import { serviceCategory, type ServiceCategory, type ServiceConfig, type UserConfig } from "../types";
-import { sendJSON } from "./http";
+import { HTTPError, sendJSON } from "./http";
 import { cpPrefix } from "./prompts";
 
 /// 每类当前使用的服务：activeServiceIDs[category] 指定的，否则该类第一个（与 AppStore.activeService 一致）
@@ -116,21 +116,21 @@ export class EmbeddingClient {
 
   get signature(): string { return embeddingSignature(this.cfg); }
 
-  async embed(texts: string[], query = false): Promise<Float32Array[]> {
+  async embed(texts: string[], query = false, signal?: AbortSignal): Promise<Float32Array[]> {
     if (texts.length === 0) return [];
     const out: Float32Array[] = [];
     // 分批发送，避免单个请求太大
     for (let i = 0; i < texts.length; i += 32) {
       const batch = texts.slice(i, i + 32).map((t) => this.prepare(t, query));
-      const vs = await this.request(batch);
+      const vs = await this.request(batch,signal);
       if (vs.length !== batch.length) throw new Error(`向量化返回数量不对（${vs.length}/${batch.length}）`);
       out.push(...vs);
     }
     return out;
   }
 
-  async embedOne(text: string, query = false): Promise<Float32Array> {
-    const v = (await this.embed([text], query))[0];
+  async embedOne(text: string, query = false, signal?: AbortSignal): Promise<Float32Array> {
+    const v = (await this.embed([text], query,signal))[0];
     if (!v) throw new Error("向量化返回为空");
     return v;
   }
@@ -142,20 +142,37 @@ export class EmbeddingClient {
     return `Instruct: ${EmbeddingClient.queryInstruction}\nQuery:${t}`;
   }
 
-  private async request(input: string[]): Promise<Float32Array[]> {
+  private async request(input: string[], signal?:AbortSignal): Promise<Float32Array[]> {
     const url = RetrievalHTTP.endpoint(this.cfg, "/embeddings");
     if (!url) throw new Error("向量化服务地址无效");
-    const obj = (await withApiLabel({ kind: "embedding", service: this.cfg.name, model: this.cfg.model }, () => sendJSON(url, {
-      method: "POST",
+    const request = (encoding_format:string) => withApiLabel({ kind: "embedding", service: this.cfg.name, model: this.cfg.model }, () => sendJSON(url, {
+      method: "POST", signal,
       headers: RetrievalHTTP.headers(this.cfg, this.key),
-      body: JSON.stringify({ model: this.cfg.model, input, encoding_format: "float" }),
-    }))) as Record<string, unknown>;
+      body: JSON.stringify({ model: this.cfg.model, input, encoding_format }),
+    }));
+    // vLLM sends 4096 float32 values even for a 1024-dim index. Keep
+    // local truncation and normalization while avoiding JSON float arrays.
+    const compact = /^qwen3-embedding-8b$/i.test(this.cfg.model);
+    const obj = await request(compact?"base64":"float").catch(error=>{
+      if(compact && error instanceof HTTPError && [400,422].includes(error.status) &&
+         /encoding_format|base64/i.test(error.message))return request("float");
+      throw error;
+    }) as Record<string,unknown>;
     const data = obj?.data;
     if (!Array.isArray(data)) throw new Error(`返回格式不对：${JSON.stringify(obj).slice(0, 300)}`);
     const sorted = [...(data as Record<string, unknown>[])].sort(
       (a, b) => (typeof a.index === "number" ? a.index : 0) - (typeof b.index === "number" ? b.index : 0));
     const dims = this.cfg.dimensions ?? 0;
     return sorted.map((d) => {
+      if(compact && typeof d.embedding==="string"){
+        const binary=atob(d.embedding);
+        if(!binary.length || binary.length%4!==0)throw Error("无效的向量数据");
+        const bytes=new Uint8Array(dims>0 ? Math.min(dims*4,binary.length) : binary.length);
+        for(let i=0;i<bytes.length;i++)bytes[i]=binary.charCodeAt(i);
+        const values=new Float32Array(bytes.buffer);
+        if(!values.every(Number.isFinite))throw Error("无效的向量数据");
+        return VectorMath.normalized(values);
+      }
       const raw = Array.isArray(d.embedding) ? (d.embedding as unknown[]).map((x) => Number(x) || 0) : [];
       // MRL：截断到指定维度后重新归一化
       const cut = dims > 0 && raw.length > dims ? raw.slice(0, dims) : raw;
@@ -177,7 +194,7 @@ export class RerankClient {
   constructor(readonly cfg: ServiceConfig, readonly key: string) {}
 
   /// 返回 (原下标, 相关度)，按相关度从高到低
-  async rerank(query: string, documents: string[], topN?: number): Promise<{ index: number; score: number }[]> {
+  async rerank(query: string, documents: string[], topN?: number, signal?:AbortSignal): Promise<{ index: number; score: number }[]> {
     if (documents.length === 0) return [];
     const url = RetrievalHTTP.endpoint(this.cfg, "/rerank");
     if (!url) throw new Error("重排服务地址无效");
@@ -190,7 +207,7 @@ export class RerankClient {
     const body: Record<string, unknown> = { model: this.cfg.model, query: q, documents: docs };
     if (topN != null) body.top_n = topN;
     const obj = (await withApiLabel({ kind: "rerank", service: this.cfg.name, model: this.cfg.model }, () => sendJSON(url, {
-      method: "POST",
+      method: "POST", signal,
       headers: RetrievalHTTP.headers(this.cfg, this.key),
       body: JSON.stringify(body),
     }))) as Record<string, unknown>;

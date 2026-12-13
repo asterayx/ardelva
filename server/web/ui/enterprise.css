@@ -47,7 +47,7 @@
 .ent-choices label{display:flex;gap:6px;align-items:center;cursor:pointer;font-size:13px;min-height:32px;overflow-wrap:anywhere}
 .ent-choices input{accent-color:var(--action)}
 .ent-answer{padding:10px 6px 0;overflow-wrap:anywhere}
-.ent-answer .btn{white-space:normal;height:auto;min-height:36px;max-width:100%}
+.ent-sources .btn{white-space:normal;height:auto;min-height:36px;max-width:100%}
 @container (max-width:330px){.ent-private span{display:none}}
 @media(max-width:600px){.ent-ask .circle{height:42px;width:42px}.ent-ask .composer textarea{font-size:16px}.ent-ask .ent-scope{height:38px}}
 
@@ -104,4 +104,17 @@
 .room-tree>.team-line :is(input,select){min-width:0;max-width:100%}
 .room-tree .tree-row small{margin-right:6px}
 @media(max-width:600px){.room-tree .tree-row small{display:none}.room-tree>.team-line input{flex-basis:100%}}
-.ent-stream {max-height:48dvh;overflow:auto;white-space:pre-wrap;line-height:1.75;overflow-anchor:none;scrollbar-width:thin}
+/* Keep the same viewport when partial text becomes a verified answer. */
+.ent-answer-bar,.ent-wait {display:flex;align-items:center;gap:8px;min-height:var(--compact-h);font-size:13px;color:var(--ink-3)}
+.ent-answer-bar {justify-content:space-between;margin-bottom:6px}
+.ent-answer-bar .btn {color:var(--action)}
+.ent-reader {overflow:auto;max-height:clamp(180px,52dvh,720px);overflow-anchor:none;scrollbar-width:thin;padding:0 8px 0 0;line-height:1.75}
+.ent-reader:focus-visible {outline:2px solid var(--action);outline-offset:3px;border-radius:6px}
+.ent-answer-tail {white-space:pre-wrap}
+.ent-answer-tail::after,.ent-wait::before {content:"";display:inline-block;background:var(--action);border-radius:4px}
+.ent-answer-tail::after {width:2px;height:1em;vertical-align:-.12em;margin-left:3px}
+.ent-wait::before {width:7px;height:7px}
+.ent-preview>.md:not(:last-child) {margin-bottom:.85em}
+.ent-sources {overflow-wrap:anywhere;padding:0 6px}
+.ent-sources .hint {margin:10px 0;font-size:12px}
+.ent-ask .team-line details {min-width:0;max-width:100%;overflow-wrap:anywhere}

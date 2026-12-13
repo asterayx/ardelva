@@ -45,6 +45,8 @@ export interface CompleteOptions {
   noStream?: boolean;
   /// 这次请求的思考强度（见 effort.ts）。不传时用服务商里固定的值（auto 不传）；null 表示不传
   effort?: string | null;
+  /** vLLM direct fact lookups only. Does not limit the visible answer. */
+  thinkingTokenBudget?: number;
 }
 
 /// 实际发给模型的 effort

@@ -1,7 +1,8 @@
+import { AnswerBlocks } from "../web/lib/answerBlocks";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { checkedAnswer } from "../src/org/answerStream";
-import { knowledgeEffort } from "../src/org/knowledge";
+import { knowledgeEffort,evidenceLimit } from "../src/org/knowledge";
 import { writingSettings,writingTemplates } from "../src/notes/writing";
 import { renderTemplate,nowParts } from "../src/notes/template";
 
@@ -49,4 +50,27 @@ test("writing templates opt in via frontmatter, never via ordinary article text"
   assert.equal(writingSettings("# Title\nwriting: web"),undefined);
   assert.equal(writingSettings("---\nwriting: unknown\n---"),undefined);
   assert.equal(writingSettings("---\nwriting: minutes\nopenAssistant: false\n---")?.open,false);
+});
+
+test("only trim the separated noise tail of high-confidence fact lookups",()=>{
+  const ranked=[.98,.91,.85,.72,.03,.02,.01,0].map((score,i)=>({id:String(i),title:"来源"+i,score}));
+  assert.equal(evidenceLimit("预算余额是多少？",ranked),4);
+  for(const q of ["分析余额","列出所有编号","列出来源4的单号","比较五篇报告中的余额","如何预测余额"])
+    assert.equal(evidenceLimit(q,ranked),8);
+  for(const changes of [{id:"0"},{score:.1},{score:-1},{score:NaN}]){
+    const copy=structuredClone(ranked);
+    Object.assign(copy[changes.id?3:4],changes);
+    assert.equal(evidenceLimit("列出余额",copy),8);
+  }
+});
+
+test("streaming paragraphs survive arbitrary boundaries, CRLF, tables and nested fence markers",()=>{
+  const preview=new AnswerBlocks();
+  const table="|指标|数值|\r\n|---|---|\r\n|总数|7|";
+  const code="````js\n\n```\n\nlet x=1;\n````";
+  for(const ch of table+"\r\n\r\n"+code+"\n\n~~")preview.push(ch);
+  const snapshot=preview.snapshot();
+  preview.push("~\na\n\nb\n~~~\n\n中文");
+  assert.deepEqual(snapshot,{blocks:[table,code],tail:"~~"});
+  assert.deepEqual(preview.snapshot(),{blocks:[table,code,"~~~\na\n\nb\n~~~"],tail:"中文"});
 });

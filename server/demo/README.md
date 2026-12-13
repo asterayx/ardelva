@@ -74,10 +74,23 @@
 
 模板属性 `writing` 可选 `web`、`images`、`minutes`、`long`，`openAssistant: true` 打开助理。可用 `writingPrompt` 预填输入，`suggestedSkill` 展示技能建议。讨论和长文可用 `outputFormat` 指定输出格式，`scope: document` 参考当前正文前 16000 字符，`scope: none` 不附加正文。打开文档不会自动调用模型。
 
-企业知识问答支持按批显示正文，停止后保留问题。只有完整回答才显示引用并进入后续对话。请求头使用 `Accept: application/x-ndjson`，按顺序读取 delta、meta 和 done，遇到 error 时丢弃临时内容。普通 JSON 客户端仍可获取完整结果。
+企业知识问答支持按批显示正文，停止后保留问题。只有完整回答才显示引用并进入后续对话。请求头使用 `Accept: application/x-ndjson`，先接收 phase=generating，再按顺序读取 delta、meta 和 done，遇到 error 时丢弃临时内容。普通 JSON 客户端仍可获取完整结果。
 
 多篇问答回归用例见 `server/test/live-rag.mjs`，使用临时 Worker、10 个独立模拟账号和合成资料，覆盖向量、重排、生成及单篇撤权。仅手动运行时访问 tg.ardelva.ai。移动和桌面内嵌创作页面的离线回归用例为 `server/test/compose-embed.mjs`，使用本地模拟宿主和编译后的页面资源。
 
 企业问答明确复述用户前几轮原话时，先复核对话关联文档的访问权限和版本，再按轮次读取用户提问，避免将文档编号当作用户在对话中指定的别名。查询文档内容仍走知识检索。
 
 同一企业的并发知识检索只合并正在计算的同一批文档向量。模型配置、文档版本或可见分片不同时分别计算。每个请求仍独立验证权限、处理问题、重排和生成答案。可在隔离环境执行 `node --use-env-proxy test/live-rag.mjs` 验证 10 个模拟成员的请求数、从并发开始到发起生成请求的耗时和完整回答耗时。该测试使用真实模型端点和合成数据。
+
+## 企业问答的首字和长回答验证
+
+检索完成后显示「正在生成回答」，只有收到非空正文才计首字。回答生成中逐段呈现 Markdown，向上滚动暂停跟随，可选择「跟随回答」回到最新位置。完成后由完整文档替换预览，保留阅读区域。停止或断流会移除临时内容并保留问题。
+
+在 server 目录运行 `RAG_EXTRA=18 RAG_ROUNDS=4 NO_PROXY=localhost,127.0.0.1 node --use-env-proxy test/live-rag.mjs`。每轮同时发出 10 个独立请求，首轮包含文档向量回填，后续轮次使用同一临时索引。加 `RAG_MIXED=1` 可使用十种不同的格式和分析要求。该命令调用真实模型，只使用合成数据，不向已部署站点写入。每轮分别统计以下指标，单位为毫秒。
+
+- `toModelMs` 从并发开始到代理收到生成请求，包含权限、检索和请求准备。
+- `upstreamTextMs` 从代理发出模型请求到模型第一段非空正文，忽略思考内容。
+- `deliveryMs` 从代理收到首段正文到客户端读取首段正文。
+- `firstTextMs` 和 `answerMs` 分别是客户端请求到首段正文和完整结果的时间。各段分位数不能直接相加。
+
+`node test/rag-web.mjs` 使用可控数据流验证长回答、滚动与断流。运行 `npm run embed:build` 后，`node test/enterprise-web.mjs` 通过内嵌页模拟宿主验证原生桥接。需要 Playwright Chromium，可用 CHROMIUM_PATH 指定浏览器。

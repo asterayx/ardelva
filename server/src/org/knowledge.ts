@@ -34,8 +34,8 @@ export function candidates(db:SqlStorage, rooms:string[], question:string, denie
       WHERE s.archived=0 AND i.space IN (SELECT value FROM json_each(?)) AND i.id NOT IN (SELECT value FROM json_each(?)) AND ${eligible}
     ), ranked AS (SELECT *,row_number() OVER(PARTITION BY id ORDER BY hits DESC,part) AS n FROM matches)
       SELECT space,room,id,rev,title,part,text FROM ranked
-      ORDER BY (hits>0) DESC,(n<=2) DESC,hits DESC,modified DESC,id,part LIMIT 24`,words,ids,JSON.stringify(denied)).toArray();
-  return {docs,partial:dirty.length>25};
+      ORDER BY (hits>0) DESC,(n<=2) DESC,hits DESC,modified DESC,id,part LIMIT 25`,words,ids,JSON.stringify(denied)).toArray();
+  return {docs:docs.slice(0,24),complete:docs.length<=24&&dirty.length<=25,partial:dirty.length>25};
 }
 
 // Keep semantic recall independent of the 24 lexical hits. Backfill one
@@ -65,19 +65,19 @@ export class DocumentEmbeddings {
 
 export async function rankPassages(db:SqlStorage, docs:Passage[], question:string, config:UserConfig,
     read:(key:string)=>Promise<string>, valid:(checked:Passage[])=>void, rooms:string[], denied:string[],
-    documents:DocumentEmbeddings, configRev:number) {
+    documents:DocumentEmbeddings, configRev:number, complete:boolean, signal:AbortSignal) {
   const embed=activeService(config,"embedding"),rerank=activeService(config,"rerank");
   const methods=["全文"];
   const semantic=new Map<string,number>();
   const key=(d:{id:string;part:number})=>d.id+":"+d.part;
-  // candidates() returns *every* eligible indexed passage when there are
-  // fewer than 24. Up to 16, the shortlist cannot change by scoring alone.
-  // Rank these in parallel, key by passage (not by eventual sort position),
-  // and fall back to the normal shortlist if concurrent indexing added hits.
+  // If the full candidate set fits, all final contenders are known.
+  // Score them concurrently, then use only the same 16 hybrid finalists.
+  // Larger spaces still need semantic recall before selecting that shortlist.
   async function scorePassages(batch: Passage[]) {
+    signal.throwIfAborted();
     const client=new RerankClient(rerank!,await read("service."+rerank!.id));
     valid(batch);
-    const scores=await client.rerank(question,batch.map(d=>d.title+"\\n"+d.text),batch.length);
+    const scores=await client.rerank(question,batch.map(d=>d.title+"\n"+d.text),batch.length,signal);
     const byPassage=new Map<string,number>();
     for(const {index,score} of scores) {
       if(!batch[index]||!Number.isFinite(score))throw Error("重排结果无效");
@@ -86,8 +86,7 @@ export async function rankPassages(db:SqlStorage, docs:Passage[], question:strin
     if(byPassage.size!==batch.length)throw Error("重排结果不完整");
     return byPassage;
   }
-  const early=rerank && embed && docs.length>1 && docs.length<=16
-    ? scorePassages([...docs]).catch(()=>null) : undefined;
+  let early:Promise<Map<string,number>|null>|undefined;
   let partial=false;
   if(embed && docs.length) {
     try {
@@ -98,11 +97,21 @@ export async function rankPassages(db:SqlStorage, docs:Passage[], question:strin
         ORDER BY i.modified DESC,i.id,p.part LIMIT 33`,...args).toArray();
       partial=missing.length>32;
       const batch=missing.slice(0,32);
+      // Avoid adding work during cold index creation or sending an
+      // oversized batch just to overlap the two requests.
+      signal.throwIfAborted();
+      if(rerank && complete && docs.length>1 && (docs.length<=16 ||
+          (!missing.length && docs.reduce((sum,d)=>sum+d.text.length,0)<=3200))){
+        early=scorePassages([...docs]).catch(()=>null);
+      }
       const embeddings=new EmbeddingClient(embed,await read("service."+embed.id));
       valid([...docs,...batch]);
       const [q,backfill]=await Promise.all([
-        embeddings.embedOne(question,true),
-        documents.run(configRev, signature, batch, embeddings),
+        embeddings.embedOne(question,true,signal),
+        documents.run(configRev, signature, batch, {
+          // A cancelled reader must not abort another reader's shared backfill.
+          embed: texts=>embeddings.embed(texts,false,AbortSignal.timeout(15000)),
+        }),
       ]);
       // Every waiter rechecks its own permissions, even if a peer wrote first.
       valid([...docs,...batch]);
@@ -144,6 +153,10 @@ export async function rankPassages(db:SqlStorage, docs:Passage[], question:strin
       if(!ranks || best.some(({d})=>!ranks?.has(key(d))))ranks=await scorePassages(best.map(x=>x.d));
       const relevance=ranks;
       best.sort((a,b)=>relevance.get(key(b.d))!-relevance.get(key(a.d))!);
+      if (!partial && /^qwen3-reranker-4b$/i.test(rerank.model) && rerank.qwenTemplate) {
+        const limit=evidenceLimit(question,best.map(({d})=>({id:d.id,title:d.title,score:relevance.get(key(d))!})));
+        best=best.slice(0,limit);
+      }
       methods.push("重排");
     }catch{valid(docs);partial=true;methods.push("重排不可用")}
   }
@@ -186,8 +199,22 @@ export function recallsConversation(text:string):boolean {
 // Use a lower automatic reasoning budget only for short fact lookups.
 // Explicit model settings are still authoritative in resolveEffort().
 export function knowledgeEffort(text:string) {
-  if(text.length>160 || /分析|对比|推导|评估|解释|为什么|复杂|逐步|仔细|详细|深[入度]|方案|撰写|总结|推理|比较|证明|步骤|analy[sz]|compare|explain|why|step.by.step|in detail|reasoning/i.test(text))
+  if(text.length>160 || /分析|对比|推导|思考|分步|推演|规划|预测|百分比|利率|复利|逐项|多步|推算|详细过程|解释原因|think|prove|stepwise|评估|解释|为什么|复杂|逐步|仔细|详细|深[入度]|方案|撰写|总结|推理|比较|证明|步骤|analy[sz]|compare|explain|why|step.by.step|in detail|reasoning/i.test(text))
     return "medium";
   return /列出|单号|余额|编号|多少|几[个天晚次]|哪[一几天]|日期|谁|何时|原文|复述|what (?:is|was)|how (?:much|many)|when|who|list the/i.test(text)
     ? "low" : "medium";
+}
+
+// Only trim a clearly separated low-confidence tail for direct lookups.
+// Keep all candidates for analysis, exhaustive lists and explicitly named
+// sources. Do this before diversity selection, never before semantic recall.
+export function evidenceLimit(question:string, ranked:{id:string;title:string;score:number}[]) {
+  const all=ranked.length;
+  if(all<=4 || question.includes("\n") || knowledgeEffort(question)!=="low" || /全部|所有|逐[一篇]|每[份篇个]|完整|一览|汇总|[五六七八九十\d]+[篇份]|\b(all|every|each|full)\b/i.test(question))return all;
+  if(ranked.some(x=>!Number.isFinite(x.score)||x.score<0||x.score>1))return all;
+  const cut=ranked.findIndex(x=>x.score<0.06);
+  if(cut<4 || cut>=8 || ranked[cut-1].score<0.6)return all;
+  if(new Set(ranked.slice(0,cut).map(x=>x.id)).size<4)return all;
+  if(ranked.slice(cut).some(x=>question.toLowerCase().includes(x.title.toLowerCase())))return all;
+  return cut;
 }

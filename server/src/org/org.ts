@@ -572,9 +572,10 @@ export class Org extends DurableObject<Env> {
           }
           const search=b.previousQuestion ? b.text+"\n"+b.previousQuestion : b.text;
           const denied=this.spaces.hidden(actor,admin);
-          const {docs,partial}=this.ctx.storage.transactionSync(()=>candidates(this.sql,rooms,search,denied));
+          const {docs,partial,complete}=this.ctx.storage.transactionSync(()=>candidates(this.sql,rooms,search,denied));
           const result=await rankPassages(this.sql,docs,search,this.asUserConfig(this.config()),k=>this.readSecret(k),
-            checked=>validate([...history,...checked]),rooms,denied,this.documentEmbeddings,b.configRev);
+            checked=>validate([...history,...checked]),rooms,denied,this.documentEmbeddings,b.configRev,
+            complete,AbortSignal.any([req.signal,AbortSignal.timeout(18000)]));
           this.audit(actor,"space.knowledge",seg[1],result.sources.map(d=>d.id).join(","));
           return spaceJSON({question:b.text,...result,partial:partial||result.partial});
         }

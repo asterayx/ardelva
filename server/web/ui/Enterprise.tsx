@@ -1,3 +1,5 @@
+import { AnswerReader } from "./AnswerReader";
+import { AnswerBlocks,type AnswerPreview } from "../lib/answerBlocks";
 import { ComposerInput, ComposerSend } from "./ComposerInput";
 import { Markdown, MarkdownHost } from "../markdown/Markdown";
 import { KnowledgeShortcuts } from "./notes/KnowledgeShortcuts";
@@ -293,14 +295,10 @@ export function KnowledgeAsk({base,room,rooms,open}:{base:string;room:Space;room
   const [scope,set]=useState("common"),[chosen,pick]=useState([room.id]),[question,edit]=useState("");
   const [result,show]=useState<Answer>(),[status,say]=useState(""),[busy,wait]=useState(false);
   const [publishing,share]=useState(false);
-  const [partial,preview]=useState("");
+  const [partial,preview]=useState<AnswerPreview>();
+  const [generating,setGenerating]=useState(false);
   const active=useRef<AbortController|null>(null);
-  const live=useRef<HTMLDivElement>(null), follow=useRef(true);
   useEffect(()=>()=>{active.current?.abort();active.current=null;},[]);
-  useEffect(()=>{
-    const el=live.current;
-    if(el&&follow.current)el.scrollTop=el.scrollHeight;
-  },[partial]);
   const available = rooms.filter(s => !s.archived);
   const selected = available.filter(s => chosen.includes(s.id)).map(s => s.id);
   const canSend = !busy && !!question.trim() && (scope !== "custom" || !!selected.length);
@@ -313,8 +311,9 @@ export function KnowledgeAsk({base,room,rooms,open}:{base:string;room:Space;room
   async function send() {
     if (!canSend||active.current) return;
     const job=active.current=new AbortController();
-    follow.current=true;
-    let draft="", frame=0, meta:Omit<Answer,"answer">|undefined;
+    setGenerating(false);
+    const draft=new AnswerBlocks();
+    let frame=0, meta:Omit<Answer,"answer">|undefined;
     wait(true);
     show(undefined);
     say("");
@@ -323,11 +322,12 @@ export function KnowledgeAsk({base,room,rooms,open}:{base:string;room:Space;room
         text: question.trim(), scope, rooms: scope === "custom" ? selected : [], previous:turns.at(-1)?.previous,
       },{
         signal:job.signal,
+        onPhase:()=>{if(!job.signal.aborted)setGenerating(true);},
         onMeta:data=>{meta=data as Omit<Answer,"answer">;},
         onDelta:delta=>{
           if(job.signal.aborted)return;
-          draft+=delta;
-          if(!frame)frame=requestAnimationFrame(()=>{frame=0;if(!job.signal.aborted)preview(draft);});
+          draft.push(delta);
+          if(!frame)frame=requestAnimationFrame(()=>{frame=0;if(!job.signal.aborted)preview(draft.snapshot());});
         },
       });
       job.signal.throwIfAborted();
@@ -341,7 +341,7 @@ export function KnowledgeAsk({base,room,rooms,open}:{base:string;room:Space;room
     } catch (e) { if(!job.signal.aborted)say(errorText(e)); }
     finally {
       cancelAnimationFrame(frame);
-      if(active.current===job){active.current=null;preview("");wait(false);}
+      if(active.current===job){active.current=null;preview(undefined);wait(false);}
     }
   }
   async function publish(answer: Answer) {
@@ -399,12 +399,12 @@ export function KnowledgeAsk({base,room,rooms,open}:{base:string;room:Space;room
         </div>
       </div>
     </div>
-    {partial&&<div className="ent-answer ent-stream" ref={live} aria-busy="true" tabIndex={0}
-      onScroll={({currentTarget:el})=>{follow.current=el.scrollHeight-el.clientHeight-el.scrollTop<32;}}>{partial}</div>}
-    {busy && !publishing && !partial && <p role="status" className="hint">{t("查找资料中…")}</p>}
+    {busy && !publishing && !partial && <p role="status" className="hint ent-wait">
+      {generating?t("正在生成回答…"):t("查找资料中…")}
+    </p>}
     {status && <p role="alert">{status}</p>}
-    {result && <div className="ent-answer">
-      <MarkdownHost.Provider value={{
+    {(result||partial)&&<AnswerReader preview={partial}>
+      {result&&<MarkdownHost.Provider value={{
         image: alt => <span>{alt}</span>,
         chart: source => <pre>{source}</pre>,
         openNote: title => {
@@ -414,7 +414,9 @@ export function KnowledgeAsk({base,room,rooms,open}:{base:string;room:Space;room
         },
       }}>
         <Markdown text={result.answer}/>
-      </MarkdownHost.Provider>
+      </MarkdownHost.Provider>}
+    </AnswerReader>}
+    {result && <div className="ent-sources">
       <p className="hint">{[...result.methods, ...(result.partial ? [t("检索不完整，部分资料待索引或服务不可用")] : [])].join(" · ")}</p>
       <div className="team-line">
         {result.sources.map((s,i) => <button className="btn sm" key={i}
