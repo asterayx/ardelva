@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ChevronRight, FileText, Folder, FolderOpen, Paperclip, Table2 } from "lucide-react";
+import { Building2, ChevronRight, FileText, Folder, FolderOpen, Paperclip, Table2 } from "lucide-react";
 import { Link, useLocation, useSearch } from "wouter";
 import { api, API } from "../lib/api";
 import { Orgs, type OrgInfo } from "../lib/orgs";
@@ -178,7 +178,10 @@ export function CompanyNav(){
   },[location]);
   if(!state)return null;
   return <nav className="ent-nav">
-    {state.admin&&<Link className="nav-item" href={"/org/"+state.org}>组织管理中心</Link>}
+    <div className="ent-organization">
+      <Building2 size={14}/><span>组织空间</span>
+      {state.admin&&<Link href={"/org/"+state.org}>管理中心</Link>}
+    </div>
     <CompanyTree key={state.org} {...state}/>
   </nav>
 }

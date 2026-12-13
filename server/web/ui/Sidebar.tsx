@@ -154,7 +154,7 @@ export function Sidebar({ open, showSpaces }: { open: boolean; showSpaces: boole
               </Link>
             ))}
           </div>}
-          <div className="conv-list side-recent">
+          {(!auth.localLibrary||recent.length>0)&&<div className="conv-list side-recent">
             <button className="side-group-toggle" onClick={() => useSidebar.getState().toggleRecent()} aria-expanded={recentOpen}>
               {recentOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}{t("最近打开")}
             </button>
@@ -164,9 +164,9 @@ export function Sidebar({ open, showSpaces }: { open: boolean; showSpaces: boole
                 <div className="conv-title"><NoteIcon icon={r.icon} size={13} className="recent-icon" /><span>{r.title}</span></div>
               </Link>
             ))}
-          </div>
+          </div>}
           <div className="side-kb">
-            <LibraryFolder name="个人知识库" storage={auth.localLibrary?"本机":"网络"} initial>
+            <LibraryFolder name="个人知识库" storage={auth.localLibrary?"本机":"网络"} initial={!auth.localLibrary||!!activeNote||location.startsWith("/tables")||!showSpaces}>
               <KnowledgeTree activeId={activeNote} />
               <SideTables location={location} />
             </LibraryFolder>

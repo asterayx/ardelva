@@ -491,8 +491,18 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
       </div>
       {!loaded && !loadError && <div className="empty">{t("正在加载…")}</div>}
       {loadError && <div className="empty">{loadError}</div>}
-      {compact && !tagQuery && !query.trim() && <CompanyNav/>}
-      {compact && auth.localLibrary && !notes.length && <LibraryFolder name="个人知识库" storage="本机" initial><KnowledgeShortcuts/></LibraryFolder>}
+      {compact && auth.localLibrary && !tagQuery && !query.trim() && <>
+        <LibraryFolder name="个人知识库" storage="本机">
+          <KnowledgeShortcuts/>
+          <div className="segmented notes-home-tabs" role="tablist">
+            <button role="tab" aria-selected={homeTab==="files"} className={homeTab==="files"?"on":""} onClick={()=>pickHomeTab("files")}>{t("文件")}</button>
+            <button role="tab" aria-selected={homeTab==="tags"} className={homeTab==="tags"?"on":""} onClick={()=>pickHomeTab("tags")}>{t("标签")}</button>
+          </div>
+          {homeTab==="tags"?<TagsPanel notes={notes} active={tag} onTag={setTag} onOpen={open} activeId={id}/>:<HomeTree/>}
+          <p className="hint">保存在此浏览器。清除网站数据前请导出重要文件。</p>
+        </LibraryFolder>
+        <CompanyNav/>
+      </>}
       {tagQuery ? (
         notesWithTag(notes, tagQuery).length === 0 ? <div className="empty">{t("没有带 #{tag} 的笔记", { tag: tagQuery })}</div> : notesWithTag(notes, tagQuery).map((n) => (
           <button key={n.id} className="notes-hit" onClick={() => open(n)}>
@@ -509,7 +519,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
             <span>{h.snippet}</span>
           </button>
         ))
-      ) : query.trim() || !loaded ? null : notes.length === 0 ? (
+      ) : query.trim() || !loaded || (compact && auth.localLibrary) ? null : notes.length === 0 ? (
         <div className="notes-home-intro">
           <FileText size={30} strokeWidth={1.4} />
           <h2>{t("还没有笔记")}</h2>
@@ -520,13 +530,13 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
         </div>
       ) : (
         <>
-          {compact && !auth.localLibrary && <KnowledgeShortcuts />}
+          {compact && <KnowledgeShortcuts />}
           <div className="segmented notes-home-tabs" role="tablist">
             <button role="tab" aria-selected={homeTab === "files"} className={homeTab === "files" ? "on" : ""} onClick={() => pickHomeTab("files")}>{compact ? t("文件") : t("最近编辑")}</button>
             <button role="tab" aria-selected={homeTab === "tags"} className={homeTab === "tags" ? "on" : ""} onClick={() => pickHomeTab("tags")}>{t("标签")}</button>
           </div>
           {homeTab === "tags" ? <TagsPanel notes={notes} active={tag} onTag={setTag} onOpen={open} activeId={id} />
-            : compact ? <LibraryFolder name="个人知识库" storage={auth.localLibrary?"本机":"网络"} initial>{auth.localLibrary&&<KnowledgeShortcuts/>}<HomeTree /></LibraryFolder> : <RecentDocuments notes={notes} open={open} create={() => setNewPage({ name: "", dir: "" })} />}
+            : compact ? <HomeTree /> : <RecentDocuments notes={notes} open={open} create={() => setNewPage({ name: "", dir: "" })} />}
         </>
       )}
     </div></div>

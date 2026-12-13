@@ -30,6 +30,16 @@ try{
    assert.match(refused.headers.get("cache-control"),/no-store/);
  }
  await signIn(dev.token);
+ await page.goto(dev.base+"/notes");
+ await page.locator(".sidebar").getByText("本机",{exact:true}).first().waitFor();
+ await page.locator(".sidebar").getByText("网络",{exact:true}).first().waitFor();
+ await page.setViewportSize({width:390,height:844});
+ const roots=page.locator(".notes-home .library-folder > button");
+ await roots.first().waitFor();
+ assert.match(await roots.first().innerText(),/个人知识库/);
+ assert.match(await roots.nth(1).innerText(),/全员空间/);
+ assert.equal(await roots.first().evaluate(b=>getComputedStyle(b).borderTopWidth),"0px");
+ await page.setViewportSize({width:1440,height:900});
  const ids=await page.evaluate(async()=>{
    const {api}=await import("/web/lib/api.ts");
    const note=(await api("PUT","/notes/file",{path:"旅行/行程.md",baseRev:0,content:"# private-only"})).note;
