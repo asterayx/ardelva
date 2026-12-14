@@ -6,7 +6,8 @@ import { candidates, rankPassages, type Passage } from "../../src/org/knowledge"
 import { initKnowledge } from "../../src/org/knowledgeIndex";
 import { emptyConfig } from "../../src/types";
 import { fakeSql } from "../memory-helpers";
-import { documentCases, memories, memoryCases, notes } from "./cases";
+import { memories, notes } from "./cases";
+import { score, seedPersonal, personalIds } from "./score";
 
 const disabled = async (): Promise<never> => { throw Error("离线评测禁用外部调用"); };
 globalThis.fetch = disabled;
@@ -18,10 +19,7 @@ const svc = new MemoryService({
   readText: disabled, note() {}, changed() {}, timeZone: () => "UTC",
 });
 svc.init();
-await svc.apply(Object.entries(memories).map(([id, content]) => ({ id, content, op: "add" })),
-  "seed", null, "合成数据", true);
-await svc.add("用户以前住在杭州工业园区", "其他", false, null, "过期", 1);
-for (const [id, [title, text]] of Object.entries(notes)) await svc.indexNote(id, title + ".md", text);
+await seedPersonal(svc);
 
 const db = fakeSql();
 db.exec(`CREATE TABLE spaces(id TEXT PRIMARY KEY,name TEXT,archived INTEGER);
@@ -46,7 +44,7 @@ for (const id of ["draft", "denied", "other"]) {
 async function retrieve(scope: "memories" | "documents" | "org", query: string) {
   if (scope !== "org") {
     const { hits } = await svc.search(query, { scope, limit: 8 });
-    return hits.map(h => h.memory?.id ?? h.chunk!.sourceID);
+    return personalIds(scope, hits);
   }
   const rooms = ["A"], denied = ["denied"];
   const pool = candidates(db, rooms, query, denied);
@@ -56,6 +54,8 @@ async function retrieve(scope: "memories" | "documents" | "org", query: string) 
   validate(pool.docs);
   const result = await rankPassages(db, pool.docs, query, config, disabled, validate,
     rooms, denied, pool.complete, new AbortController().signal);
+  validate(result.sources);
+  assert.ok(!pool.partial && !result.partial);
   assert.deepEqual(result.methods, ["全文"]);
   return result.sources.map(d => d.id);
 }
@@ -72,28 +72,7 @@ for (const [id, [title]] of Object.entries(notes)) {
 
 const report: Record<string, unknown> = {};
 for (const scope of ["memories", "documents", "org"] as const) {
-  const cases = scope === "memories" ? memoryCases : documentCases;
-  const corpus = scope === "memories" ? memories : notes;
-  let positive = 0, top1 = 0, found = 0, relevant = 0, rr = 0, nonempty = 0;
-  const rows = [];
-  for (const [query, gold] of cases) {
-    const ids = await retrieve(scope, query);
-    for (const id of [...gold, ...ids]) assert.ok(Object.hasOwn(corpus, id), id);
-    const top = [...new Set(ids)].slice(0, 3);
-    rows.push({query, gold, top});
-    if (!gold.length) {
-      if (top.length) nonempty++;
-      continue;
-    }
-    positive++;
-    const rank = top.findIndex(id => gold.includes(id)) + 1;
-    if (rank === 1) top1++;
-    if (rank) rr += 1 / rank;
-    relevant += gold.length;
-    found += gold.filter(id => top.includes(id)).length;
-  }
-  report[scope] = { positive, top1, found, relevant, mrr3: +(rr / positive).toFixed(4),
-    negative: cases.length - positive, nonempty, rows };
+  report[scope] = await score(scope, query => retrieve(scope, query));
 }
 console.log(JSON.stringify(report, null, 2));
 if (process.argv.includes("--check")) {
