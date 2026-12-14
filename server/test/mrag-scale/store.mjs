@@ -27,6 +27,11 @@ export class BenchStore extends DurableObject {
     }
     return this.memory;
   }
+  async alarm() {
+    // The private benchmark has its own namespace, never an application DO.
+    await this.ctx.storage.deleteAll();
+    this.memory=this.coordinator=undefined;
+  }
   async fetch(req) {
     if(req.method!=="POST") return new Response(null,{status:405});
     const input=await req.json();
@@ -34,6 +39,7 @@ export class BenchStore extends DurableObject {
     const first=!this.touched;
     this.touched=true;
     if(op==="clear"){
+      await this.ctx.storage.deleteAlarm();
       await this.ctx.storage.deleteAll();
       this.memory=this.coordinator=undefined;
       return Response.json({ok:true,done:true});
@@ -43,6 +49,11 @@ export class BenchStore extends DurableObject {
     check(Number.isSafeInteger(user) && user>=0 && user<50 && Number.isSafeInteger(index) && index>=0);
     check(Number.isSafeInteger(size) && size>=100 && size%100===0 && size<=(personal?50000:500000));
     const owner=personal?user:-1;
+    if(op==="seed" && !this.alarmed) {
+      // An interrupted job may not reach the client's finally block.
+      await this.ctx.storage.setAlarm(Date.now()+(size>=50000 && this.env.ALLOW_FULL==="on"?28:2)*3600000);
+      this.alarmed=true;
+    }
     if(op==="seed") return Response.json(this.ctx.storage.transactionSync(()=>{
       this.db.exec("CREATE TABLE IF NOT EXISTS bench(slot INTEGER PRIMARY KEY,owner INTEGER,total INTEGER,cursor INTEGER,probe TEXT)");
       this.db.exec("INSERT OR IGNORE INTO bench VALUES(1,?,?,0,NULL)",owner,size);

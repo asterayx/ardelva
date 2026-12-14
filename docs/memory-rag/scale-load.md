@@ -9,6 +9,7 @@
 | 档位 | 用户数 | 每个人对象 | 共享组织 | 同时入队 | 每域每档 |
 |---|---:|---:|---:|---|---|
 | smoke | 1 | 1,000 | 5,000 | 1 | 1 轮 × 10 问 |
+| isolation | 50 | 1,000 | 5,000 | 1 / 10 / 50 | 1 轮 × 50 问 |
 | pilot | 10 | 10,000 | 50,000 | 1 / 10 | 1 轮 × 100 问 |
 | full | 50 | 50,000 | 500,000 | 1 / 10 / 50 | 3 轮 × 100 问 |
 
@@ -27,7 +28,7 @@
 | 操作 | 适配器责任和返回 |
 |---|---|
 | verify | 验证对象、租户、语料版本及索引就绪，从权威库实际读取数量，返回 `{ok:true,count}`。 |
-| query | 按冻结序号独立求金标，核验返回项、范围与版本。必须返回布尔 `found`、`partial`，拒绝时设 `denied:true`，越权时设 `forbidden:true`。可提供 `cold`、`serviceMs` 和 `cpuMs`。查询阶段为 first、hot 或 soak。 |
+| query | 按冻结序号独立求金标，核验返回项、范围与版本。必须返回布尔 `found`、`partial` 和 `forbidden`，拒绝时设 `denied:true`，越权时设 `forbidden:true`。可提供 `cold`、`serviceMs` 和 `cpuMs`。查询阶段为 first、hot 或 soak。 |
 | revoke | 用独立探针先验证可见，个人删除、组织撤权后确认原证据不可用，然后恢复并复读。返回 `{before:true,denied:true,restored:true,forbidden:false}` 才通过。超时或异常中断后的清理由适配器负责。 |
 | write / rebuild | 稳定性阶段在查询批次启动的同时执行等量替换写入或索引重建，核对版本及可用水位后返回 `{ok:true}`。应使用与查询不冲突的独立素材，保留服务侧实际并发证据。 |
 

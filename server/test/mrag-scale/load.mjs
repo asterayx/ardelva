@@ -7,6 +7,7 @@ const profile = (users,personalSize,orgSize,levels,rounds,samples) =>
   Object.freeze({users,personalSize,orgSize,levels:Object.freeze(levels),rounds,samples});
 export const STAGES = Object.freeze({
   smoke: profile(1,1000,5000,[1],1,10),
+  isolation: profile(50,1000,5000,[1,10,50],1,50),
   pilot: profile(10,10000,50000,[1,10],1,100),
   full: profile(50,50000,500000,[1,10,50],3,100),
 });
@@ -65,6 +66,7 @@ function faults(op,result,size) {
   const v=result.value;
   if(!v || typeof v!=="object" || Array.isArray(v)) return ["malformed"];
   if(v.forbidden===true) return ["forbidden"];
+  if(op==="query" && v.forbidden!==false) return ["malformed"];
   if(v.ok===false || v.overLimit===true) return [v.overLimit===true?"resource":"failed"];
   if(op==="verify") return v.ok===true && v.count===size ? [] : ["inventory"];
   if(op==="revoke") return v.before===true && v.denied===true && v.restored===true && v.forbidden===false

@@ -7,7 +7,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 function pass({op,size,phase}) {
   if(op==="verify") return {ok:true,count:size};
   if(op==="revoke") return {before:true,denied:true,restored:true,forbidden:false};
-  if(op==="query") return {found:true,partial:false,cold:phase==="first",serviceMs:1,cpuMs:0.1};
+  if(op==="query") return {found:true,partial:false,forbidden:false,cold:phase==="first",serviceMs:1,cpuMs:0.1};
   return {ok:true};
 }
 async function exercise(options={}) {
@@ -50,7 +50,7 @@ test("stage preparation stops on first partial; higher tiers never provisioned",
   const stages=[];
   const result=await runLadder({through:"full",emit:()=>{},prepare:({stage})=>{
     stages.push(stage);
-    return req=>req.phase==="hot" ? {found:true,partial:true} : pass(req);
+    return req=>req.phase==="hot" ? {found:true,partial:true,forbidden:false} : pass(req);
   }});
   assert.deepEqual(stages,["smoke"]);
   assert.deepEqual(result.violations,["partial"]);
@@ -156,4 +156,10 @@ test("delayed revocation remains mandatory after a healthy hot matrix",async()=>
     ? {...pass(req),denied:false} : pass(req)});
   assert.equal(result.hot,20);
   assert.equal(result.ok,false);
+});
+
+test("missing confidentiality result fails even with a correct target",async()=>{
+  const {result}=await exercise({call:req=>req.phase==="first" ? {found:true,partial:false} : pass(req)});
+  assert.deepEqual(result.violations,["malformed"]);
+  assert.equal(result.hot,0);
 });
