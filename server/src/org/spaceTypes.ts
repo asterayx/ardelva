@@ -63,6 +63,7 @@ export interface Item {
   effectiveUntil?: number;
   supersedes?: {id: string; rev: number};
   supersessionRev?: number;
+  unavailablePredecessor?: boolean;
   approved?: boolean;
   approvedRev?: number;
   approvedBy?: string;

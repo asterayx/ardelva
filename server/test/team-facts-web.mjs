@@ -1,0 +1,103 @@
+import assert from "node:assert/strict";
+import { launchBrowser,startDevServer } from "./embed/host.mjs";
+
+// Local test deployment only. Both memories and all identities are synthetic.
+const dev=await startDevServer(18918,"test-fact-owner");
+let browser;
+try {
+  const {org}=await dev.api("POST","/orgs",{name:"测试组织"});
+  const {id:space}=await dev.api("POST","/o/"+org.id+"/spaces",{name:"演示"});
+  const base="/o/"+org.id+"/spaces/"+space;
+  const add=async title=>(await dev.api("POST",base+"/create",{kind:"memory",title,text:"合成内容 "+title})).id;
+  const old=await add("旧决定");
+  await dev.api("POST",base+"/approve/"+old,{rev:1});
+  const id=await add("新决定");
+  const load=(key=id)=>dev.api("GET",base+"/detail/"+key);
+  browser=await launchBrowser();
+  const p=await browser.newPage({locale:"zh-CN",timezoneId:"Asia/Shanghai",viewport:{width:390,height:844}});
+  p.setDefaultTimeout(60000);
+  const errors=[];
+  p.on("pageerror",err=>errors.push(err.message));
+  const visit=async()=>{
+    await p.goto(dev.base+"/spaces?org="+org.id+"&space="+space+"&item="+id);
+    await p.locator(".notes .cm-content").waitFor();
+  };
+  await p.goto(dev.base+"/spaces?org="+org.id+"&space="+space+"&item="+id);
+  await p.getByPlaceholder("访问令牌").fill(dev.token);
+  await p.getByRole("button",{name:"进入",exact:true}).click();
+  await p.locator(".notes .cm-content").waitFor();
+  const choose=async name=>{
+    await p.locator(".notes .topbar").getByRole("button",{name:"更多",exact:true}).click();
+    await p.locator(".pop-menu").getByRole("button",{name,exact:true}).click();
+  };
+  const dialog=p.getByRole("dialog");
+  const confirm=async name=>{
+    await dialog.getByRole("button",{name,exact:true}).click();
+    await dialog.waitFor({state:"hidden"});
+  };
+  await choose("记忆设置");
+  await dialog.getByLabel("记忆类别").selectOption("decision");
+  await dialog.getByLabel("生效时间").fill("2025-03-20T14:30");
+  await dialog.getByLabel("失效时间").fill("2025-03-20T13:30");
+  await dialog.getByRole("button",{name:"保存"}).click();
+  await dialog.getByText("失效时间须晚于生效时间",{exact:true}).waitFor();
+  assert.equal((await load()).rev,1);
+  await dialog.getByLabel("失效时间").fill("2099-03-20T16:30");
+  await dialog.getByLabel("替代已批准的记忆").selectOption(old+"/2");
+  assert.equal(await dialog.evaluate(d=>d.scrollWidth>d.clientWidth+1),false);
+  await confirm("保存");
+  const draft=await load();
+  assert.equal(draft.factType,"decision");
+  assert.equal(draft.effectiveFrom,Date.parse("2025-03-20T06:30:00Z"));
+  assert.deepEqual(draft.supersedes,{id:old,rev:2});
+  assert.ok(!draft.approved && (await load(old)).approved);
+  await visit();
+  await choose("批准记忆");
+  await dialog.getByText(/同时撤销以下记忆的批准.*旧决定/).waitFor();
+  const approved=p.waitForResponse(r=>r.url().endsWith("/approve/"+id));
+  await confirm("批准记忆");
+  assert.ok((await approved).ok());
+  const result=await load();
+  assert.ok(result.approved && !(await load(old)).approved);
+  assert.equal(result.approvedRev,3);
+  // Concurrent save after opening the approval dialog must not toggle the new version.
+  await visit();
+  await choose("取消批准");
+  await dialog.getByText(/新决定.*v3/).first().waitFor();
+  await dev.api("POST",base+"/save/"+id,{rev:3,text:"外部编辑"});
+  const conflict=p.waitForResponse(r=>r.url().endsWith("/approve/"+id));
+  await dialog.getByRole("button",{name:"取消批准",exact:true}).click();
+  assert.equal((await conflict).status(),409);
+  const after=await load();
+  assert.equal(after.text,"外部编辑");
+  assert.equal(after.approved,false);
+  assert.equal(after.rev,4);
+  await visit();
+  await choose("记忆设置");
+  await dialog.getByLabel("记忆类别").selectOption("rule");
+  await dev.api("POST",base+"/save/"+id,{rev:4,text:"更新正文"});
+  const stale=p.waitForResponse(r=>r.url().endsWith("/save/"+id));
+  await dialog.getByRole("button",{name:"保存",exact:true}).click();
+  assert.equal((await stale).status(),409);
+  await dialog.getByRole("alert").waitFor();
+  const current=await load();
+  assert.equal(current.text,"更新正文");
+  assert.equal(current.factType,"decision");
+  const deleted=await add("已删除的决定");
+  await dev.api("POST",base+"/approve/"+deleted,{rev:1});
+  await dev.api("POST",base+"/save/"+id,{text:current.text,rev:current.rev,supersedes:{id:deleted,rev:2}});
+  await dev.api("POST",base+"/delete/"+deleted,{rev:2});
+  await visit();
+  await choose("记忆设置");
+  const target=dialog.getByLabel("替代已批准的记忆");
+  assert.equal(await target.inputValue(),"unavailable");
+  assert.ok(!(await target.textContent()).includes("已删除的决定"));
+  await target.selectOption("");
+  await confirm("保存");
+  assert.equal((await load()).unavailablePredecessor,undefined);
+  assert.deepEqual(errors,[]);
+  console.log("✓ memory metadata, narrow viewport, local dates, validation, approval with predecessor and stale confirmation");
+} finally {
+  await browser?.close();
+  dev.stop();
+}

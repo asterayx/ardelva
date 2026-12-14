@@ -744,6 +744,10 @@ export class Spaces {
         "SELECT 1 FROM space_items WHERE id=? AND space=? AND kind='memory' AND deleted=0",
         prior.id, space).toArray().length && !this.hidden(actor,manager,space).includes(prior.id)))) {
         item.supersedes = prior;
+      } else if (prior && admin && op === "detail" && !item.supersessionRev) {
+        // Admins can explicitly unlink a stale proposal without seeing a
+        // deleted or no longer readable predecessor's ID, title or version.
+        item.unavailablePredecessor = true;
       }
     }
     if(standalone){

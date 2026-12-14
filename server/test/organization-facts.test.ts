@@ -122,3 +122,20 @@ test("禁止跨空间、不同受众或未生效的替代",()=>{
   run("documentAccess",old,{version:0,inherit:false,rules:[]});
   assert.throws(()=>add("撤权后",{supersedes}),status(409));
 });
+
+test("原文已删除的提议可由管理员显式解除，不泄露被删除条目",()=>{
+  const {add,run,check}=setup();
+  const old=add("原决定");
+  run("approve",old,{rev:1});
+  const next=add("提议",{supersedes:{id:old,rev:2}});
+  run("delete",old,{rev:2});
+  const draft=run("detail",next);
+  assert.equal(draft.unavailablePredecessor,true);
+  assert.equal(draft.supersedes,undefined);
+  assert.equal(run("detail",next,{},"reviewer").unavailablePredecessor,undefined);
+  assert.throws(()=>run("approve",next,{rev:1}),status(409));
+  run("save",next,{rev:1,text:draft.text,supersedes:null});
+  assert.equal(run("detail",next).unavailablePredecessor,undefined);
+  run("approve",next,{rev:2});
+  check(next,3,true);
+});
