@@ -1,5 +1,8 @@
 import {ViewError} from "../views/protocol";
 import { editRoster, rosterVersion } from "./roster";
+import { BUILTIN_SKILLS, builtinFiles, builtinSkill, builtinText } from "../skills/builtin";
+import { ZipWriter } from "../export/zip";
+import { bytesToBase64 } from "../secure";
 import { organizationTemplates } from "./templates";
 import {presentation} from "../tables/presentation";
 import { folderRank, initAccess, policy, grant, excluded, directOps, setAccess } from "./documentAccess";
@@ -343,8 +346,8 @@ export class Spaces {
           (templates?" AND kind='note' AND title LIKE '模板/%'":"")+" ORDER BY title",room.id);
         for(const row of rows){
           if(hidden.has(row.id))continue;
-          const {title,id,filename,kind,tags}=meta(row);
-          result.push({space:room.id,room:room.name,title,id,filename,kind,tags});
+          const {title,id,filename,kind,tags,builtinSkill}=meta(row);
+          result.push({space:room.id,room:room.name,title,id,filename,kind,tags,builtinSkill});
         }
       }
       return result;
@@ -632,6 +635,31 @@ export class Spaces {
       for (const key of tables) this.audit(actor, "space.copyTable", key);
       return { id: tables[0], tables };
     }
+    if (op === "seedSkills" && !get) {
+      check(this.enterprise && admin && !demoReader);
+      const lang = b.lang === "en" ? "en" : "zh";
+      const existing = db.exec<{title:string; builtin:string|null}>(
+        "SELECT title,json_extract(extra,'$.builtinSkill.id') builtin FROM space_items WHERE space=? AND deleted=0 AND (title LIKE '技能/%' OR json_extract(extra,'$.builtinSkill') IS NOT NULL)", space
+      ).toArray();
+      const normalize = (name:string) => name.normalize("NFC").replace(/\.md$/i,"").trim().toLowerCase();
+      const names = new Set(existing.map(r => normalize(r.title.split("/")[1] ?? "")));
+      const installed = new Set(existing.map(r => r.builtin));
+      let created = 0;
+      // This operation and the ordinary note writes run in one transaction.
+      // Never use a personal library, even for the brand references.
+      for (const skill of BUILTIN_SKILLS) {
+        if (installed.has(skill.id) || [skill.id, ...Object.values(skill.title), ...Object.values(skill.folder)]
+          .some(name => names.has(normalize(name)))) continue;
+        const text = skill.sources(lang).map(prefix => builtinText(prefix + "SKILL.md")).find(Boolean);
+        check(text, "没有这个内置技能", 404);
+        const result = this.run(actor, "POST", ["spaces",space,"create"],
+          {kind:"note", title:"技能/" + skill.title[lang], text}) as {id:string};
+        db.exec("UPDATE space_items SET extra=json_set(extra,'$.builtinSkill',json(?)) WHERE id=?",
+          JSON.stringify({id:skill.id, lang}), result.id);
+        created++;
+      }
+      return {created, skipped:BUILTIN_SKILLS.length-created};
+    }
     if (op === "create" && !get) {
       check(editor);
       const kind = b.kind as ItemKind;
@@ -714,6 +742,21 @@ export class Spaces {
       ? ""
       : this.version(id, item.rev);
     if (get) {
+      if (op === "skillPackage") {
+        check(this.enterprise && !demoReader && item.kind === "note" && item.builtinSkill);
+        const {id:source,lang} = item.builtinSkill;
+        const skill = builtinSkill(source);
+        check(skill, "没有这个内置技能", 404);
+        const zip = new ZipWriter();
+        const folder = skill.folder[lang];
+        // Edited instructions come from the authorized version. Only public
+        // bundled files can supply scripts, licenses and starter material.
+        for (const file of builtinFiles(skill, lang))
+          zip.add(folder + "/" + file.rel, file.rel === "SKILL.md" ? text : file.data);
+        const starter = skill.starter?.[lang];
+        if (starter) zip.add(starter.name + ".md", builtinText(starter.src) ?? "");
+        return {name:folder + ".zip", bytes:bytesToBase64(zip.finish())};
+      }
       if(op==="descriptor" && item.kind!=="file"){
         const attrs=extensions(id);
         const acl=scope??policy(db,id);

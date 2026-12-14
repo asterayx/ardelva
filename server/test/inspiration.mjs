@@ -103,9 +103,9 @@ try {
     return r.fulfill({json:{accounts:[]}});
   });
   await page.route("**/api/calendar/accounts", r => r.fulfill({json:{
-    accounts:[{id:"fs", name:"飞书",kind:"caldav",preset:"feishu",error:null}],
-    calendars:[{id:"local",account:"fs",name:"工作",writable:access==="write",creation:access,enabled:true}],
-    agentCalendar:null,
+    accounts:[{id:"fs", name:"飞书",emails:[],kind:"caldav",preset:"feishu",error:null}],
+    calendars:[{id:"local",account:"fs",name:"跨部门联合项目的飞书工作日历".repeat(3),busy:true,writable:access==="write",creation:access,enabled:true}],
+    agentCalendar:null,logs:[],prefs:{workDays:[],workStart:"09:00",workEnd:"18:00",lunchStart:"12:00",lunchEnd:"13:00",buffer:0,agentWrite:false},
   }}));
   await page.route("**/api/calendar/events", r => {
     events.push(r.request().postDataJSON());
@@ -254,6 +254,20 @@ try {
   assert.deepEqual(forbidden, []);
   assert.deepEqual(leaks, []);
   console.log("✓ 计划三页同一行输入、跨页保留、日历加待办、待办加日程、混合批次取消后续办");
+  // An ellipsized calendar name must never hide the separate permission label.
+  for (const [rights, label, width] of [["read","只读",320],["bind","可新建",390],["write","可新建",1366]]) {
+    access = rights;
+    await page.setViewportSize({width,height:844});
+    await page.goto(dev.base + "/settings?test=" + rights + "#calendar");
+    await page.locator("#calendar .cal-cal small").filter({hasText:label}).waitFor();
+    assert.ok(await page.locator("#calendar .cal-cal").evaluate(row => {
+      const bounds = row.getBoundingClientRect(), name = row.querySelector(".n > span").getBoundingClientRect();
+      const role = row.querySelector("small").getBoundingClientRect();
+      return role.width > 0 && role.right <= Math.min(bounds.right, innerWidth) + 1 &&
+        role.left >= bounds.left && (role.top >= name.bottom || role.left >= name.right);
+    }), label + " at " + width);
+  }
+  console.log("✓ 窄屏日历权限标记");
   console.log("✓ 整篇灵感：提取待办、避免重复、日程取消和保存、无邀请和无会话");
   console.log("✓ 灵感：个人库、改名、听写入口、只译正文、保留原文、同名保护和窄屏空译文");
 } finally {

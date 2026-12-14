@@ -13,7 +13,7 @@ import { TeamDirectory, SpaceStructure, pathName } from "./TeamDirectory";
 import { TeamActivity } from "./TeamActivity";
 import { useState, useEffect, useRef, type ReactNode } from "react";
 import {
-  Ellipsis, MessageSquare, Users, Trash2, LayoutTemplate, Puzzle, Search,
+  Download, Ellipsis, MessageSquare, Users, Trash2, LayoutTemplate, Puzzle, Search,
   ChevronRight,
   ChevronLeft,
   Plus,
@@ -31,7 +31,7 @@ import {
 import { api, APIError, saveBlob } from "../lib/api";
 import { NotesAPI, useNotes } from "../lib/notes";
 import { Orgs, type MyOrgs } from "../lib/orgs";
-import { t } from "../lib/i18n";
+import { lang, t } from "../lib/i18n";
 import { TopBar, Modal, formatTime, errorText, useConfirm } from "./common";
 import { post } from "../embed/bridge";
 import {
@@ -286,7 +286,7 @@ function Library({ org, base, native,enterprise,directory,demoReader }: {demoRea
   const direct=native?initial:route.item;
   const resource=enterprise && (route.tab==="templates" || route.tab==="skills") ? route.tab : "";
   if(resource && !space) return directory(
-    <CompanyResources key={resource} base={base} rooms={data?.spaces??[]} resource={resource}
+    <CompanyResources key={resource} native={native} demoReader={demoReader} base={base} rooms={data?.spaces??[]} resource={resource}
       open={(room,id)=>native?open(room,id):route.go(org,room,id,resource)} />
   );
   if(enterprise && space && direct && data && !data.spaces.some(r=>r.id===space)){
@@ -468,11 +468,13 @@ function CompanyOverview({org,rooms,open}:{org:string;rooms:SpaceHome["spaces"];
   </div>;
 }
 
-type ResourceItem = {id:string;title:string;space:string;room:string};
-function CompanyResources({base,rooms,resource,open}:{
+type ResourceItem = {id:string;title:string;space:string;room:string;builtinSkill?:Item["builtinSkill"]};
+function CompanyResources({base,rooms,resource,open,native,demoReader}:{
+  native:boolean; demoReader?:boolean;
   base:string;rooms:SpaceHome["spaces"];resource:"templates"|"skills";open:(space:string,item:string)=>void;
 }){
   const templates=resource==="templates";
+  const [result, setResult] = useState<{room:string;created:number;skipped:number}>();
   const name=templates?"模板":"技能";
   const Icon=templates?LayoutTemplate:Puzzle;
   const {data,status,refresh}=useData<ResourceItem[]>(signal=>api("GET",base+"/names",undefined,{signal}));
@@ -481,24 +483,33 @@ function CompanyResources({base,rooms,resource,open}:{
   const [creating,create]=useState<Page>();
   const {busy,failure,run}=useAction();
   const available=rooms.filter(r=>!r.archived&&roles.indexOf(r.role)>=2);
-  const current=available.find(r=>r.id===selected)??available.find(r=>r.category==="common")??available[0];
+  const current=selected ? available.find(r=>r.id===selected) : available.find(r=>r.category==="common")??available[0];
   const list=data?.filter(row=>row.title.startsWith(name+"/") &&
     (row.room+"/"+row.title).toLowerCase().includes(filter.trim().toLowerCase()));
   return <div className="notes-home room-tree">
     <h1 className="page-title">{templates?t("企业模板"):t("企业技能")}</h1>
-    <p className="page-sub">{templates?t("新建文档时可选择有权访问的企业模板。"):t("这里保存各空间的技能说明，供成员查阅，不会自动启用。")}</p>
+    <p className="page-sub">{templates?t("新建文档时可选择有权访问的企业模板。"):t("成员可查阅技能说明，下载技能包后导入个人技能。生成时会跳过已有技能，不会自动启用。")}</p>
     <div className="team-line">
       <input type="search" className="input" placeholder={t("按名字筛选")} value={filter} onChange={e=>search(e.target.value)}/>
       {current && <>
-        <select className="select" value={current.id} aria-label={t("保存到空间")} onChange={e=>select(e.target.value)}>
+        <select className="select" value={current.id} disabled={busy} aria-label={t("保存到空间")} onChange={e=>{select(e.target.value);setResult(undefined)}}>
           {available.map(r=><option key={r.id} value={r.id}>{r.name}</option>)}
         </select>
+        {!templates && !demoReader && roles.indexOf(current.role)>=3 &&
+          <button className="btn sm" disabled={busy} onClick={()=>run(async()=>{
+            setResult(undefined);
+            const counts=await api<{created:number;skipped:number}>("POST",base+"/"+current.id+"/seedSkills",{lang});
+            setResult({...counts,room:current.name});
+            search("");
+            refresh();
+          })}><Puzzle size={15}/>{t("一键生成内置技能")}</button>}
         <button className="btn primary sm" disabled={busy} onClick={()=>run(async()=>{
           create(await readFolder(base+"/"+current.id,new AbortController().signal));
         })}><Plus size={15}/>{templates?t("新建模板"):t("新建技能")}</button>
       </>}
     </div>
     {failure}{status}
+    {result&&<p className="page-sub" role="status">{t("「{room}」新增 {created} 个技能，跳过 {skipped} 个已有技能。",result)}</p>}
     {creating&&<NewItem resource base={base+"/"+creating.id} s={creating} folder={name}
       close={()=>create(undefined)} saved={id=>{create(undefined);refresh();open(creating.id,id)}}/>}
     <div className="kb-cards">
@@ -507,6 +518,12 @@ function CompanyResources({base,rooms,resource,open}:{
           <Icon size={20}/><span className="kb-card-text"><b>{row.title.slice(name.length+1).replace(/\.md$/i,"")}</b><small>{row.room}</small></span>
           <ChevronRight size={15}/>
         </button>
+        {row.builtinSkill && !demoReader && <button className="icon-btn" disabled={busy}
+          title={t("下载技能包")} aria-label={t("下载技能包")} onClick={()=>run(async()=>{
+            const file=await api<{name:string;bytes:string}>("GET",base+"/"+row.space+"/skillPackage/"+row.id);
+            if(native) post("spaceFile",file);
+            else saveBlob(new Blob([Uint8Array.from(atob(file.bytes), c=>c.charCodeAt(0))],{type:"application/zip"}),file.name);
+          })}><Download size={16}/></button>}
       </div>)}
       {list?.length===0&&<p className="kb-cards-empty">{t("这里暂无内容")}</p>}
     </div>

@@ -364,5 +364,26 @@ try{
   const latest=await get("staff",p+"?page=1");
   await post("staff",p+"/trashFolder",{folder:"存档",revision:latest.revision,count:2},403);
   assert.equal((await get(owner,p+"/item/"+mine.id)).rev,1);
+  const seed=cp+"/seedSkills";
+  await post("staff",seed,{lang:"zh"},403);
+  const custom=await post(owner,cp+"/create",{kind:"note",title:"技能/Excel 表格.md",text:"手写财务规范"});
+  const resultsSkills=await Promise.all([post(owner,seed,{lang:"zh"}),post(owner,seed,{lang:"zh"})]);
+  assert.deepEqual(resultsSkills.map(r=>r.created).sort(),[0,7]);
+  const installed=(await get("staff",root+"/names")).filter(s=>s.space===common.id&&s.builtinSkill);
+  assert.equal(installed.length,7);
+  const ppt=installed.find(s=>s.builtinSkill.id==="pptx");
+  const pkg=cp+"/skillPackage/"+ppt.id;
+  const docBefore=await get(owner,cp+"/item/"+ppt.id);
+  assert.match(docBefore.text,/name: pptx/);
+  await post(owner,cp+"/save/"+ppt.id,{rev:docBefore.rev,text:docBefore.text+"\n企业约定"});
+  assert.deepEqual(await post(owner,seed,{lang:"en"}),{created:0,skipped:8});
+  assert.equal((await get(owner,cp+"/item/"+custom.id)).text,"手写财务规范");
+  const download=await get("staff",pkg);
+  const bytes=Buffer.from(download.bytes,"base64");
+  for(const part of ["pptx/SKILL.md","pptx/scripts/","pptx/LICENSE.txt","企业约定"]) assert.ok(bytes.includes(part),part);
+  await post(owner,cp+"/documentAccess/"+ppt.id,{inherit:false,version:0,rules:[]});
+  await get("staff",pkg,404);
+  await get("staff",cp+"/skillPackage/"+custom.id,403);
+  console.log("enterprise OK, concurrent skill seeding, edited packages and access control");
   console.log("enterprise OK, document ACL + descriptors + synchronized directories");
 }finally{dev.stop();mock.close()}

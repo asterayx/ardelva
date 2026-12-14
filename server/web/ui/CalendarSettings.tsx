@@ -186,8 +186,10 @@ function AccountRow({ a, calendars, onRemove, onCalendar }: {
       {calendars.map((c) => (
         <div key={c.id} className="cal-cal">
           <i style={{ background: colorOf(c) }} />
-          <span className="n">{c.name}{(!c.writable || !canCreate(c)) && <small>{c.creation === "unknown" ? t("权限未知") :
-            canCreate(c) ? t("可新建") : c.writable ? t("不可新建") : t("只读")}</small>}</span>
+          <span className="n">
+            <span title={c.name}>{c.name}</span>
+            <small>{c.creation === "unknown" ? t("权限未知") : canCreate(c) ? t("可新建") : c.writable ? t("不可新建") : t("只读")}</small>
+          </span>
           <label title={t("在日历里显示，并同步")}><input type="checkbox" checked={c.enabled} onChange={(e) => onCalendar(c.id, { enabled: e.target.checked })} />{t("显示")}</label>
           <label title={t("助理找空档时把这个日历里的事件算作忙")}><input type="checkbox" checked={c.busy} disabled={!c.enabled} onChange={(e) => onCalendar(c.id, { busy: e.target.checked })} />{t("算忙")}</label>
         </div>
