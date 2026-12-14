@@ -100,3 +100,15 @@ test("个人检索：服务端笔记已保存，片段后台更新前后分别�
   t.diagnostic(JSON.stringify({ staleHits }));
   assert.equal(staleHits, 0);
 });
+
+test("RRF 保留语义候选且不挤掉精确编号，不增加出站数量", async () => {
+  const {rerankPool}=await import("../src/rag/lexical");
+  const rows=Array.from({length:60},(_,i)=>({vector:i/60}));
+  const exact=new Map(rows.slice(0,35).map(r=>[r,1]));
+  const pool=rerankPool(rows,40,exact);
+  assert.equal(new Set(pool).size,40);
+  assert.deepEqual(pool.slice(0,35),rows.slice(0,35));
+  assert.ok(rows.slice(-5).every(r=>pool.includes(r)));
+  assert.equal(rows[39].vector,39/60);
+  assert.deepEqual(rerankPool(rows,40,new Map(rows.map(r=>[r,1]))),rows.slice(0,40));
+});

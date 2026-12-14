@@ -21,7 +21,7 @@ import {
 } from "./retrieval";
 import { handleMemoryHTTP } from "./routes";
 
-import { identifiers, exactHits, rrf } from "../rag/lexical";
+import { identifiers, exactHits, rrf, rerankPool } from "../rag/lexical";
 import { span } from "../profile";
 
 /// 每轮对话前自动召回最多等多久（毫秒）
@@ -491,14 +491,16 @@ export class MemoryService {
       if (cands[i].keyword > 0) fused[i] += rrf(r+1);
     });
     cands.forEach((c, i) => { c.fused = fused[i]; c.score = fused[i]; });
-    const top = cands.filter((c) => c.fused > 0).sort((a, b) => byCode(a,b) || b.fused - a.fused).slice(0, Math.max(limit * 4, 40));
+    const ordered = cands.filter((c) => c.fused > 0).sort((a, b) => byCode(a,b) || b.fused - a.fused);
+    const poolSize = Math.max(limit * 4, 40);
+    let top = ordered.slice(0, poolSize);
 
     if (useRerank && top.length > 0) {
       const r = await this.reranker();
       if (r) {
         try {
           if (this.invalidating.size) await this.settled();
-          const eligible = top.filter(h => this.isCurrentHit(h));
+          const eligible = rerankPool(ordered, poolSize, exact).filter(h => this.isCurrentHit(h));
           const valid = () => {
             if (eligible.some(h => !this.isCurrentHit(h))) throw Error("重排前来源已变更");
           };
@@ -508,7 +510,7 @@ export class MemoryService {
           for (const { index, score } of ranked) {
             if (index >= 0 && index < eligible.length) { eligible[index].rerank = score; eligible[index].score = score; }
           }
-          top.sort((a, b) => byCode(a,b) || (b.rerank ?? 0) - (a.rerank ?? 0));
+          if (ranked.length) top = eligible.sort((a, b) => byCode(a,b) || (b.rerank ?? 0) - (a.rerank ?? 0));
         } catch (err) {
           degraded = (degraded ? degraded + "；" : "") + `重排服务不可用（${errText(err)}）`;
         }
