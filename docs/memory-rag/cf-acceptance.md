@@ -99,3 +99,14 @@ node --test --test-isolation=none test/mrag-scale/{transport,load,router}.test.m
 ```
 
 增加分段计数后再次运行[服务器测试](results/scale/check96.txt)，864 项全部通过。
+
+## 单次 RPC 的分段复核
+
+[PR #96](https://github.com/asterayx/ardelva/pull/96) 的[服务器、升级和浏览器检查](https://github.com/asterayx/ardelva/actions/runs/49359524856)通过，合入 demo@a46a607。仅隔离测量服务改用单次对象 RPC。容量仍按 150 和 500 毫秒原门槛统计。
+
+[本机 22aaf88 隔离对照](results/scale/local-22aaf88.jsonl)在共享 4 vCPU、16 GiB 下运行。个人 10 并发的 50 问全部命中，未发生全量向量重扫，候选正文请求总计 42 行。客户端 19 问超过 150 毫秒，P95 为 217.037 毫秒，对象调用往返 P95 为 77 毫秒。[容量复核拒绝放行](results/scale/local-22aaf88-verdict.json)，清理了该档的 51 个对象。本机直接调用 Miniflare，缺少真实网络、Demo 网关和 HTTP/2 的耗时记录，不能把两项分位数相减当成网络开销。
+
+```sh
+node test/mrag-scale/local.mjs isolation
+node test/mrag-scale/hosted-report.mjs ../docs/memory-rag/results/scale/local-22aaf88.jsonl isolation
+```
