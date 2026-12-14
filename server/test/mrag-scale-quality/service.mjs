@@ -11,7 +11,8 @@ export const reranker={...common,id:"R",name:"重排",kind:"rerankAPI",model:"Qw
 export const queryText=t=>"Instruct: "+EmbeddingClient.queryInstruction+"\nQuery:"+t;
 export const texts=[...ann().notes,...documents.filter(d=>d.kind==="memory").map(({id,content})=>({id,text:content}))];
 export const queries=questions.filter(q=>q.scope!=="org").map(q=>({id:q.id,text:q.question}));
-export const cache="/tmp/mrag-scale-"+digest;
+// Keep archived replay isolated from ongoing data collection when requested.
+export const cache=(process.env.MRAG_ARCHIVE_ONLY==="1"?"/tmp/mrag-archive-":"/tmp/mrag-scale-")+digest;
 export const sha=s=>createHash("sha256").update(s).digest("hex");
 export const key=t=>cache+"/"+sha(JSON.stringify([embedding,t]));
 export function save(path,data) {
