@@ -363,3 +363,9 @@
 "生成译文" = "Create translation";
 "译文将另存到同一文件夹，原文保留。" = "The translation will be saved as a separate note in the same folder.";
 "原文有改动，请重新翻译" = "The original changed. Please translate again.";
+"已添加待办" = "Task added";
+"已添加日程" = "Event added";
+"请先配置可写的日历" = "Set up a writable calendar first";
+"原文有改动，请重新添加" = "The original changed. Please try adding it again.";
+"已添加到计划" = "Already added to your plan";
+"未识别到明确的日程或待办" = "No clear event or task was found";

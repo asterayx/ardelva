@@ -69,7 +69,68 @@ try {
   await button("取消").click();
   assert.ok((await editor.innerText()).includes("来自手机的想法"));
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  // Whole-note planning, even with a partial selection. No chat, memory write, mail or real calendar.
+  const drafts = [], events = [], forbidden = [];
+  page.on("request", r => {
+    const path = new URL(r.url()).pathname;
+    if (r.method() !== "GET" && /^\/api\/(chat|conv|ask|memor|mail|agent|runs)/.test(path)) forbidden.push(path);
+  });
+  const tasks = () => page.evaluate(async () => {
+    const {api} = await import("/web/lib/api.ts");
+    return (await api("GET", "/notes/tasks?all=1")).tasks;
+  });
+  const before = (await tasks()).length;
+  const event = {title: "评审门牌", start: Date.now() + 3600000, end: Date.now() + 7200000,
+    allDay:false, location:"", description:"", attendees:["小林"], note:""};
+  await page.route("**/api/calendar/draft", r => {
+    const body = r.request().postDataJSON();
+    drafts.push(body);
+    return r.fulfill({json:body.text.includes("评审") ? {kind:"event", draft:event} : {kind:"task",due:"2030-12-18",text:"整理供应商清单 · 带上报价"}});
+  });
+  await page.route("**/api/calendar/accounts", r => r.fulfill({json:{
+    accounts:[], calendars:[{id:"local", name:"个人", writable:true, enabled:true}], agentCalendar:"local"
+  }}));
+  await page.route("**/api/calendar/events", r => {
+    events.push(r.request().postDataJSON());
+    return r.fulfill({json:{event:null}});
+  });
+  const modal = page.getByRole("dialog");
+  await editor.click();
+  await page.keyboard.press("Control+End");
+  await page.keyboard.insertText("，整理供应商清单，带上报价");
+  await button("日程", page.locator(".topbar")).click();
+  await page.getByText(/已添加待办 · 整理供应商清单/).waitFor();
+  const added = (await tasks()).filter(x => x.raw.includes("整理供应商清单"));
+  assert.equal(added.length, 1);
+  assert.equal(added[0].due, "2030-12-18");
+  assert.equal((await tasks()).length, before + 1);
+  assert.equal(await modal.count(), 0);
+  await button("日程", page.locator(".topbar")).click();
+  await page.getByText("已添加到计划", {exact:true}).waitFor();
+  assert.equal(drafts.length, 1);
+  await page.setViewportSize({width:1366,height:828});
+  await editor.click();
+  await page.keyboard.press("Control+a");
+  const whole = "地点在三楼。\n明天下午三点评审门牌";
+  await page.keyboard.insertText("---\ntags: [内部]\n---\n" + whole);
+  await page.keyboard.press("Shift+Home");
+  await button("日程", page.locator(".topbar")).click();
+  await modal.getByLabel("标题").waitFor();
+  await button("取消", modal).click();
+  assert.equal(events.length, 0);
+  await button("日程", page.locator(".topbar")).click();
+  await modal.getByLabel("标题").waitFor();
+  assert.equal(await modal.getByLabel("标题").inputValue(),"评审门牌");
+  assert.equal(events.length, 0);
+  await button("保存", modal).click();
+  await modal.waitFor({state:"hidden"});
+  assert.equal(events.length, 1);
+  assert.equal(events[0].attendees, undefined);
+  assert.equal(events[0].calendar, "local");
+  assert.deepEqual(drafts[2], {text:whole,classify:true,inspiration:true});
+  assert.deepEqual(forbidden, []);
   assert.deepEqual(leaks, []);
+  console.log("✓ 整篇灵感：提取待办、避免重复、日程取消和保存、无邀请和无会话");
   console.log("✓ 灵感：个人库、改名、听写入口、只译正文、保留原文、同名保护和窄屏空译文");
 } finally {
   await browser.close();

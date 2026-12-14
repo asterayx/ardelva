@@ -110,7 +110,7 @@ test("caldav：发现日历、只要能放事件的、密码错", async () => {
 
 // MARK: 服务层
 
-function service(fetcher: Fetcher, now = sh(2026, 12, 7, 8)) {
+function service(fetcher: Fetcher, now = sh(2026, 12, 7, 8), complete?: (system: string, user: string) => Promise<string>) {
   const secrets = new Map<string, string>();
   let changed = 0;
   let google: { clientId: string; clientSecret: string } | null = null;
@@ -125,7 +125,7 @@ function service(fetcher: Fetcher, now = sh(2026, 12, 7, 8)) {
     connected: async (email, _wanted, granted) => (granted.includes("calendar") ? `已连接 ${await s.connectGoogle(email)}` : "没有日历权限"),
   });
   auth.init();
-  s = new CalendarService({ sql, timeZone: () => SH, secret, setSecret, google: auth, changed: () => { changed++; }, fetcher, now: () => now });
+  s = new CalendarService({ sql, complete, timeZone: () => SH, secret, setSecret, google: auth, changed: () => { changed++; }, fetcher, now: () => now });
   s.init();
   return { s, auth, secrets, changed: () => changed, setGoogle: (g: typeof google) => { google = g; } };
 }
@@ -484,6 +484,13 @@ test("新建日程让助理填写：服务没配模型时报错", async () => {
 test("待办还是日程：模型判断，待办只要截止日期，日程给表单", async () => {
   const { parseQuick, QUICK_SYSTEM } = await import("../src/calendar/draft");
   assert.match(QUICK_SYSTEM, /"kind"/);
+  const item = {kind:"task", title:"提交报价", due:"2026-12-18", location:"上海", description:"下午五点前，附清单"};
+  assert.deepEqual(parseQuick(JSON.stringify(item), SH, true), {
+    kind:"task", text:"提交报价 · 上海 · 下午五点前，附清单", due:item.due,
+  });
+  assert.throws(() => parseQuick('{"kind":"none"}', SH, true), /未识别/);
+  assert.throws(() => parseQuick('{"kind":"task","due":"2026-12-18"}', SH, true), /未识别/);
+  assert.throws(() => parseQuick(JSON.stringify({...item,due:"2026-02-30"}), SH, true), /日期/);
   assert.deepEqual(parseQuick('{"kind":"task","due":"2026-12-09"}', SH), { kind: "task", due: "2026-12-09" });
   assert.deepEqual(parseQuick('结果：{"kind":"task","due":""}', SH), { kind: "task", due: null });
   const e = parseQuick('{"kind":"event","title":"评审","allDay":false,"date":"2026-12-15","start":"15:00"}', SH);
@@ -505,4 +512,18 @@ test("订阅文件按 UID 拆开存（每份带时区）", async () => {
   assert.deepEqual(parts.map((p) => p[0]), ["ics#a", "ics#b"]);
   assert.ok(parts.every((p) => p[1].includes("TZID:Asia/Shanghai")));
   assert.equal(parts[0][1].split("BEGIN:VEVENT").length - 1, 2);
+});
+
+test("整篇灵感保留 2000 字后的时间更正，解析本身不写日历", async () => {
+  const body = "准备材料。".repeat(500) + "更正：周五下午两点，在三楼评审。";
+  const {s, changed} = service(async () => { throw Error("unexpected external request"); }, undefined, async (system, user) => {
+    assert.match(system, /完整笔记/);
+    assert.ok(user.includes(body));
+    return JSON.stringify({kind:"event", title:"评审", date:"2026-12-11", start:"14:00", location:"三楼", description:"准备材料"});
+  });
+  const result = await s.quick(body, [], new AbortController().signal, true);
+  assert.equal(result.kind, "event");
+  assert.equal(result.draft.location, "三楼");
+  assert.equal(result.draft.start, sh(2026,12,11,14));
+  assert.equal(changed(), 0);
 });
