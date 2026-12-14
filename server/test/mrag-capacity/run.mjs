@@ -1,8 +1,8 @@
-// Standalone benchmark. No credentials, no network or persistent input files.
+// Standalone benchmark. No credentials or network. Optional replay only accepts the synthetic fixtures.
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, statfsSync, statSync } from "node:fs";
+import { copyFileSync, mkdtempSync, rmSync, statfsSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { parseArgs } from "node:util";
 import { setImmediate as defer, setTimeout as sleep } from "node:timers/promises";
 import { open } from "./sql.mjs";
@@ -11,7 +11,9 @@ import { seed, createQuery } from "./fixture.mjs";
 const { values } = parseArgs({ options: {
   domain: { type:"string" }, size: { type:"string" }, samples: { type:"string", default:"1" },
   soak: { type:"string", default:"0" }, maxBatchMs: { type:"string", default:"20000" },
-  experimental: { type:"boolean", default:false }, compareLexical: { type:"boolean", default:false }, levels: { type:"string", default:"1,10,50" }, strict: { type:"boolean", default:false },
+  question: { type:"boolean", default:false }, snapshot: { type:"string" }, keepSnapshot: { type:"boolean", default:false },
+  experimental: { type:"boolean", default:false }, compareLexical: { type:"boolean", default:false },
+  levels: { type:"string", default:"1,10,50" }, strict: { type:"boolean", default:false },
 } });
 const {domain} = values;
 const size = Number(values.size);
@@ -27,7 +29,11 @@ assert.ok(maxBatchMs >= 100 && maxBatchMs <= 300000);
 assert.ok(levels.length <= 3 && levels.every(n => [1,10,50].includes(n)));
 assert.ok(global.gc, "run with --expose-gc");
 const space = statfsSync(tmpdir());
-assert.ok(space.bavail * space.bsize > size * 30000 + 1024**3, "insufficient scratch space");
+assert.ok(!values.snapshot || /^mrag-synthetic-[A-Za-z0-9]{6}$/.test(values.snapshot));
+assert.ok(!values.keepSnapshot || !values.snapshot);
+const source = values.snapshot && join(tmpdir(),values.snapshot,"fixture.db");
+const needed = source ? statSync(source).size : size * 30000;
+assert.ok(space.bavail * space.bsize > needed + 1024**3, "insufficient scratch space");
 assert.ok(!values.compareLexical || (!soak && domain!=="personal"));
 assert.ok(!values.experimental || domain==="personal");
 const dir = mkdtempSync(join(tmpdir(),"mrag-synthetic-"));
@@ -51,13 +57,27 @@ const memory = () => ({
 });
 const p95Target = domain === "personal" ? 150 : 500;
 let failed = false;
+let keep = false;
 try {
   globalThis.fetch = async () => { throw Error("external requests disabled"); };
   log({phase:"setup",runtime:process.version,sqlite:process.versions.sqlite,domain,size,
-    samples,levels,soak,maxBatchMs,p95Target,dimensions:1024,...(values.experimental ? {experimental:true} : {})});
+    samples,levels,soak,maxBatchMs,p95Target,dimensions:1024,
+    ...(values.question ? {question:true} : {}),...(values.experimental ? {experimental:true} : {})});
   const start = performance.now(), cpu = process.cpuUsage();
+  if (source) copyFileSync(source,path);
   const writer = open(path);
-  for(let offset = 0; offset < size; offset+=1000){
+  if (source && domain === "personal") {
+    const {title,content} = writer.sql.exec("SELECT title,content FROM memory_chunks WHERE id='c0'").one();
+    assert.equal(title,"合成资料");
+    assert.ok(content.startsWith("MRC0000000 蓝杉验收"));
+  } else if (source) {
+    const {title,text} = writer.sql.exec(`SELECT i.title,p.text FROM team_passages p
+      JOIN space_items i ON i.id=p.id WHERE p.id='d0' AND p.part=0`).one();
+    assert.equal(title,"合成审批");
+    assert.ok(text.startsWith("MRC0000000 蓝杉验收"));
+    assert.equal(writer.sql.exec("SELECT count(*) n FROM team_passages_fts_pending").one().n,0);
+  }
+  for(let offset = 0; !source && offset < size; offset+=1000){
     writer.db.exec("BEGIN");
     seed(writer.sql,domain,offset,Math.min(size-offset,1000));
     writer.db.exec("COMMIT");
@@ -67,7 +87,7 @@ try {
   assert.equal(count,size);
   writer.db.close();
   const bytes = statSync(path).size;
-  log({phase:"seed",ms:round(performance.now()-start),cpuMs:cpuMs(cpu),bytes,count,...memory()});
+  log({phase:source ? "snapshot" : "seed",ms:round(performance.now()-start),cpuMs:cpuMs(cpu),bytes,count,...memory()});
   for (const lexicalOnly of values.compareLexical && domain!=="personal" ? [true,false] : [false]) {
     if (values.compareLexical) log({phase:"mode",lexicalOnly});
     const violations = new Set();
@@ -75,7 +95,7 @@ try {
     const {db,sql,stats} = open(path);
     const base = retained();
     const before = performance.now();
-    const query = createQuery(sql,domain,size,lexicalOnly,values.experimental);
+    const query = createQuery(sql,domain,size,lexicalOnly,values.experimental,values.question);
     const initMs = round(performance.now()-before);
     let cursor = 0;
     async function batch(level) {
@@ -137,7 +157,11 @@ try {
       soakElapsedSec:round(soak+(performance.now()-until)/1000),...memory()});
     failed ||= violations.size>0;
   }
+  if (values.keepSnapshot) {
+    log({phase:"kept",snapshot:basename(dir)});
+    keep = true;
+  }
   if(values.strict && failed) process.exitCode = 1;
 } finally {
-  rmSync(dir,{recursive:true,force:true});
+  if (!keep) rmSync(dir,{recursive:true,force:true});
 }

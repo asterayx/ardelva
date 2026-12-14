@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 
 const size = Number(process.argv[2] || 1000);
+const question = process.argv.includes("--question");
 assert.ok(size >= 100 && size <= 50000 && size % 100 === 0);
 const { outputFiles } = await build({
   stdin: {
@@ -22,7 +23,7 @@ const { outputFiles } = await build({
             this.ctx.storage.transactionSync(()=>seed(sql,domain,start,100));
             return Response.json({bytes:sql.databaseSize});
           }
-          this.query ??= createQuery(sql,domain,${size});
+          this.query ??= createQuery(sql,domain,${size},false,false,${question});
           return Response.json(await this.query(+url.searchParams.get('i')));
         }
       }
@@ -61,7 +62,7 @@ try {
       levels.push({n,missed:batch.filter(r=>!r.found).length,partial:batch.filter(r=>r.partial).length,
         p50:sorted[Math.ceil(n*.5)-1],p95:sorted[Math.ceil(n*.95)-1],p99:sorted[Math.ceil(n*.99)-1]});
     }
-    console.log(JSON.stringify({runtime:"local-miniflare",domain,size,bytes,first,
+    console.log(JSON.stringify({runtime:"local-miniflare",domain,size,bytes,first,...(question ? {question} : {}),
       firstMs:Math.round(firstMs),levels}));
     if(!first.found || first.partial || levels.some(s=>s.missed || s.partial))process.exitCode=1;
   }

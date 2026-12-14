@@ -65,14 +65,15 @@ export function seed(sql, domain, start, count) {
   }
 }
 
-export function createQuery(sql, domain, size, lexicalOnly = false, experimentalQwenIndex = false) {
+export function createQuery(sql, domain, size, lexicalOnly = false, experimentalQwenIndex = false, question = false) {
+  const questionFor = i => code(i) + (question ? " 对应的验收回款节点是什么？" : "");
   if (domain === "personal") {
     const service = new MemoryService({ sql, experimentalQwenIndex, config: () => config, secret: async () => "",
       timeZone: () => "UTC", changed() {}, note() {} });
     service.init();
     return async index => {
       const target = (index * 7919 + 17) % size;
-      const result = await service.search(code(target), { useRerank: false, limit: 6 });
+      const result = await service.search(questionFor(target), { useRerank: false, limit: 6 });
       return { found: result.hits.some(h => h.chunk?.id === "c" + target),
         partial: !!result.degraded };
     };
@@ -83,7 +84,7 @@ export function createQuery(sql, domain, size, lexicalOnly = false, experimental
     // Each question has an authorized target. The first document is always blocked.
     const target = 10 + ((index * 7919 + 17) % (size - 10));
     const scope = domain === "sparse" ? [rooms[Math.floor(target/10) % 10]] : rooms;
-    const query = code(target);
+    const query = questionFor(target);
     const { docs, complete, partial } = candidates(sql, scope, query, denied);
     const valid = rows => {
       if (rows.some(d => denied.includes(d.id) || !scope.includes(d.space) || d.rev !== 2)) {
@@ -94,7 +95,8 @@ export function createQuery(sql, domain, size, lexicalOnly = false, experimental
     const result = await rankPassages(sql, docs, query, lexicalOnly ? emptyConfig() : config, async () => "", valid,
       scope, denied, complete, new AbortController().signal);
     valid(result.sources);
+    if (!lexicalOnly && !result.methods.includes("向量")) throw Error("missing vector path");
     return { found: result.sources.some(d => d.id === "d" + Math.floor(target/10) && d.part === target % 10),
-      partial: !!(partial || result.partial || (!lexicalOnly && !result.methods.includes("向量"))) };
+      partial: !!(partial || result.partial) };
   };
 }
