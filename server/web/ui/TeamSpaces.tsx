@@ -63,7 +63,7 @@ const formatNames = () => ({markdown:"Markdown",table:t("表格"),attachment:t("
 type HomeProps={s:SpaceData;go:(id:string)=>void;base:string;item:Item};
 function Homepage(props:HomeProps){
   const {go,item}=props;
-  const [preview,setPreview]=useState(true);
+  const [preview,setPreview]=useState(false);
   return <section className="ent-home library-folder">
     <div className="room-readme">
       <button className="tree-row" onClick={()=>go(item.id)}>
@@ -672,11 +672,13 @@ function Room({
   return directory(
     <>
       {node}
-      <div className="team-line">
+      <div className="room-toolbar">
         <button className="btn sm ghost" onClick={entry ? exit : back}>
           <ChevronLeft size={16} />
           {entry ? s?.name : rooms ? t("企业知识库") : t("全部空间")}
         </button>
+        {s && <small className="room-members">{permissions()[s.role]} · {s.people.length} {t("成员")}</small>}
+        {s && editor && <button className="btn primary sm" onClick={() => create(true)}><Plus size={15}/>{t("新建内容")}</button>}
         <button
           className="btn sm"
           aria-label={t("刷新")}
@@ -694,23 +696,9 @@ function Room({
       {failure}
       {s && (
           <>
-            <div className="team-line">
+            <div className="room-heading">
               <h2>{s.name}</h2>
-              <small>
-                {permissions()[s.role]} · {s.people.length} {t("成员")}
-              </small>
-              {editor && (
-                <button className="btn primary" onClick={() => create(true)}>
-                  <Plus size={15} />
-                  {t("新建内容")}
-                </button>
-              )}
-            </div>
-            {!rooms&&tags.length>0&&tab==="items"&&<div className="team-tabs">
-              <button aria-pressed={!tag} onClick={()=>pickTag("")}>{t("全部标签")}</button>
-              {tags.map(value=><button key={value} aria-pressed={tag===value} onClick={()=>pickTag(value)}>#{value}</button>)}
-            </div>}
-            <div className="team-tabs">
+              <nav className="team-tabs room-tabs" aria-label={s.name}>
               {[
                 ["items", t("内容")],
                 ["members", t("成员")],
@@ -733,7 +721,12 @@ function Room({
                   {id === "members" && !!s.pending.length && " •"}
                 </button>
               ))}
+              </nav>
             </div>
+            {!rooms&&tags.length>0&&tab==="items"&&<div className="team-tabs">
+              <button aria-pressed={!tag} onClick={()=>pickTag("")}>{t("全部标签")}</button>
+              {tags.map(value=><button key={value} aria-pressed={tag===value} onClick={()=>pickTag(value)}>#{value}</button>)}
+            </div>}
             {tab === "members" ? (
               <>
                 {s.role === "owner" && <SpaceStructure key={s.version} {...{ base, s, send }} />}
@@ -770,6 +763,8 @@ function Room({
               <>
                 {tab === "items" && rooms ? (
                   <div className="notes-home library-nav room-tree">
+                    {!s.demoReader&&<KnowledgeAsk key={base} base={base.slice(0,base.lastIndexOf("/"))} room={s} rooms={rooms}
+                      open={(sid,item)=>sid===s.id?go(item??""):navigate(sid,item)}/>}
                     <form className="notes-search notes-home-search" onSubmit={e=>{e.preventDefault();void run(search)}}>
                       <Search size={15}/>
                       <input type="search" placeholder={t("搜索标题、正文与讨论")} maxLength={100}
@@ -783,8 +778,7 @@ function Room({
                       {!tags.length&&<span>{t("暂无标签")}</span>}
                     </div>}
                     {home && !found && !tag && libraryTab==="files" && <Homepage {...{s,go,base}} key={home.id} item={home}/>}
-                    {!s.demoReader&&<KnowledgeAsk key={base} base={base.slice(0,base.lastIndexOf("/"))} room={s} rooms={rooms}
-                      open={(sid,item)=>sid===s.id?go(item??""):navigate(sid,item)}/>}
+
                     {!found && !tag && rooms.filter(r=>r.parent===s.id&&!r.archived).map(r=>
                       <RoomTree key={r.id} s={r} {...{rooms,org}} open={navigate} tab={libraryTab}/>)}
                     {(libraryTab!=="tags"||tag||found) && <div className="library-folder">

@@ -1,7 +1,7 @@
 import { ComposerInput, ComposerSend } from "./ComposerInput";
 import { ShareDialog } from "./LinkSharing";
 import { Link2 } from "lucide-react";
-import { useImperativeHandle, type Ref, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useImperativeHandle, type Ref, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useCopyFeedback } from "../lib/useCopyFeedback";
 import { draftSlot } from "../lib/drafts";
 import { HtmlCard, isHtmlFile } from "./HtmlPreview";
@@ -158,7 +158,9 @@ export function ConversationMenu({ id, title }: { id: string; title: string }) {
 
 const MESSAGE_PAGE = 160;
 
-export function MessageList({ id, messages, run, loading, onImage, empty, onInsert }: {
+export function MessageList({ id, messages, run, loading, onImage, empty, onInsert, renderAfter, wrapMessage }: {
+  renderAfter?: (message: ChatMessage) => ReactNode;
+  wrapMessage?: (message: ChatMessage, content: ReactNode) => ReactNode;
   id?: string; messages: ChatMessage[]; run: RunRecord | null; loading: boolean; onImage: (url: string) => void;
   /// 新对话时显示的内容（默认是欢迎语）
   empty?: ReactNode;
@@ -243,7 +245,8 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
         {first > 0 && <button className="more-rows" onClick={earlier}>{t("查看更早的消息")}</button>}
         {messages.slice(first).map((m) => {
           if (m.role === "tool" && m.toolCallId && callIds.has(m.toolCallId)) return null;
-          return <MessageRow key={m.id} m={m} convId={id} results={results} onImage={onImage} onInsert={onInsert} />;
+          const row = <MessageRow m={m} convId={id} results={results} onImage={onImage} onInsert={onInsert} />;
+          return <Fragment key={m.id}>{wrapMessage ? wrapMessage(m,row) : row}{renderAfter?.(m)}</Fragment>;
         })}
         {queued.map((q) => (
           <div key={q.id} className="msg-user">
@@ -529,7 +532,8 @@ function ClientCallCard({ convId, p }: { convId: string; p: PendingCall }) {
 
 // MARK: 输入框
 
-export function Composer({ draftId, starter, running, onSend, onStop, placeholder, top, bottom, autoFocus = true, sendLabel }: {
+export function Composer({ draftId, starter, running, onSend, onStop, placeholder, top, bottom, autoFocus = true, sendLabel, textOnly = false, disabled = false, maxLength }: {
+  textOnly?: boolean; disabled?: boolean; maxLength?: number;
   running: boolean; onSend: (text: string, atts: Attachment[], effort: ChatMessage["effort"]) => Promise<void>; onStop: () => void;
   draftId?: string;
   starter?: Ref<(prompt: string) => void>;
@@ -599,6 +603,7 @@ export function Composer({ draftId, starter, running, onSend, onStop, placeholde
       .catch(e => update({ status: "error", error: errorText(e) }));
   };
   const add = (files: File[]) => {
+    if (textOnly || disabled) return;
     for (const file of files) {
       const kind = kindOf(file);
       const d: Draft = { id: newID(), file, kind, status: "processing", previewURL: kind === "image" ? URL.createObjectURL(file) : undefined };
@@ -610,7 +615,7 @@ export function Composer({ draftId, starter, running, onSend, onStop, placeholde
   const busy = drafts.some((d) => d.status === "processing");
   const ready = drafts.filter((d) => d.status === "ready");
   const failed = drafts.find(d => d.status === "error");
-  const canSend = !busy && !failed && (!!sendLabel || text.trim().length > 0 || ready.length > 0);
+  const canSend = !disabled && !busy && !failed && (!!sendLabel || text.trim().length > 0 || ready.length > 0);
 
   const submit = async () => {
     if (!canSend) return;
@@ -654,6 +659,7 @@ export function Composer({ draftId, starter, running, onSend, onStop, placeholde
         )}
         <ComposerInput
           inputRef={ta}
+          disabled={disabled} maxLength={maxLength}
           label={placeholder ?? t("给 Ardelva 发消息")}
           value={text}
           placeholder={running ? t("补充说明，助理会在下一步看到…") : placeholder ?? t("给 Ardelva 发消息")}
@@ -665,12 +671,12 @@ export function Composer({ draftId, starter, running, onSend, onStop, placeholde
           }}
         />
         <div className="composer-bar">
-          <button className="circle plain" onClick={() => file.current?.click()} aria-label={t("添加附件")} title={t("添加图片或文件")}><Plus size={19} /></button>
+          {!textOnly && <button className="circle plain" onClick={() => file.current?.click()} aria-label={t("添加附件")} title={t("添加图片或文件")}><Plus size={19} /></button>}
           <input ref={file} type="file" multiple hidden onChange={(e) => { add([...(e.target.files ?? [])]); e.target.value = ""; }} />
-          {effortOK && <EffortPicker value={effort} onChange={setEffort} />}
+          {!textOnly && effortOK && <EffortPicker value={effort} onChange={setEffort} />}
           {bottom}
           <div className="spacer" />
-          <MicButton onText={insertText} onError={setNotice} onState={setVoice} />
+          {!textOnly && <MicButton onText={insertText} onError={setNotice} onState={setVoice} />}
           {showStop
             ? <button className="circle primary" onClick={onStop} aria-label={t("停止")} title={t("停止")}><Square size={13} fill="currentColor" /></button>
             : sendLabel

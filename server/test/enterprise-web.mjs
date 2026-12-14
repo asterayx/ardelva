@@ -33,19 +33,31 @@ try{
  const common=rooms.find(s=>s.category==="common"),department=rooms.find(s=>s.id!==common.id&&!s.archived);
  const base=o+"/spaces/"+common.id;
  const people=(await dev.api("GET",base)).items.find(i=>i.directory==="people");
+ const sourceDoc=await dev.api("POST",o+"/spaces/"+department.id+"/create",{kind:"note",title:"引用资料",text:"# 引用原始版本\n\n核对项目原文"});
+ await dev.api("POST",o+"/spaces/"+department.id+"/save/"+sourceDoc.id,{rev:1,text:"# 新版本正文"});
+ const otherDoc=await dev.api("POST",base+"/create",{kind:"note",title:"补充资料",text:"# 第二份引用内容"});
+ const sources=[{id:sourceDoc.id,space:department.id,room:department.name,title:"引用资料",rev:1,part:0},
+   {id:otherDoc.id,space:common.id,room:common.name,title:"补充资料",rev:1,part:0}];
+
  for(const width of [390,1440]){
    await page.setViewportSize({width,height:900});
    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
    const forward=forwardApi(dev.base,dev.token);
-   let asked;
+   let asked,denySource=false;
+   const savedTurns=[];
    const e=await openEmbed(browser,server.origin,"screen",{api:(method,path,...args)=>{
+     if(denySource&&path.endsWith("/detail/"+sourceDoc.id))return {status:403,body:{error:"无权访问引用文件"}};
      if(path.startsWith(o+"/spaces/")&&path.includes("/transcribe/"))return {body:{text:"会议试音"}};
+     if(path.startsWith(o+"/spaces/")&&path.includes("/knowledge-history"))return {body:{turns:[...savedTurns].reverse(),before:null}};
      if(path.startsWith(o+"/spaces/")&&path.includes("/knowledge/")){
        asked=args[0];
        assert.ok(args.at(-1).stream);
-       const answer="**检索结果**\n\n项目进展";
+       const answer="**检索结果**\n\n项目进展 [[引用资料]]";
+       const turn={id:"turn-"+savedTurns.length,session:"thread",created:Date.now(),question:asked.text,scope:asked.scope,rooms:asked.rooms,state:"complete"};
+       turn.result={answer,previous:turn.id,methods:["全文"],partial:false,sources:sources.map((source,i)=>i===0&&savedTurns.length?{...source,rev:2}:source)};
+       savedTurns.push(turn);
        const chunks=[{phase:"generating"},{delta:"**检索结果**\n\n"},{delta:"项目进展"},
-         {meta:{previous:"thread",methods:["全文"],partial:false,sources:[]}},{done:true,text:answer}];
+         {meta:{...turn.result,turn:{id:turn.id,session:turn.session,created:turn.created}}},{done:true,text:answer}];
        return {gap:100,chunks:chunks.map(c=>JSON.stringify(c)+"\n")};
      }
      return forward(method,path,...args);
@@ -63,25 +75,87 @@ try{
      await card.getByText("未配置向量模型").waitFor();
    }
    await e.page.locator(".ent-room").first().click();
-   const ask=e.page.locator(".ent-ask");
+   const ask=e.page.locator(".agent-main");
    const input=ask.getByRole("textbox"),scope=ask.getByLabel("知识范围");
    await input.waitFor();
-   assert.equal(await scope.inputValue(),"common");
+   assert.equal(await scope.inputValue(),"current");
    await scope.selectOption("custom");
    const selected=ask.getByRole("checkbox",{checked:true}).first();
    await selected.uncheck();
-   await input.fill("项目进度");
    assert.ok(await ask.getByRole("button",{name:"发送"}).isDisabled());
    await ask.getByRole("checkbox",{name:department.name,exact:true}).check();
+   await input.fill("项目进度");
    await input.press("Shift+Enter");
    await input.press("Enter");
-   await ask.locator(".ent-stream strong").filter({hasText:"检索结果"}).waitFor();
-   await ask.locator(".ent-reader:not(.ent-stream) strong").waitFor();
+   await ask.locator(".md strong").filter({hasText:"检索结果"}).waitFor();
+   await input.waitFor({state:"visible"});
+   await e.page.waitForFunction(()=>!document.querySelector(".agent-main textarea").disabled);
    assert.deepEqual(asked,{text:"项目进度",scope:"custom",rooms:[department.id]});
    await input.fill("继续");
    await input.press("Enter");
-   await ask.locator(".ent-reader:not(.ent-stream) strong").waitFor();
-   assert.equal(asked.previous,"thread");
+   await e.page.waitForFunction(()=>!document.querySelector(".agent-main textarea").disabled);
+   assert.equal(asked.previous,"turn-0");
+   assert.equal(await ask.locator(".md strong").count(),2);
+   await ask.getByRole("button",{name:"新对话",exact:true}).click();
+   assert.equal(await ask.locator(".md strong").count(),0);
+   await ask.getByTitle("最近对话",{exact:true}).click();
+   await ask.locator(".agent-list button").filter({hasText:"项目进度"}).click();
+   assert.equal(await ask.locator(".md strong").count(),2);
+   await e.call("go","/enterprise");
+   await e.page.getByText("北辰",{exact:true}).click();
+   await e.page.locator(".ent-room").first().click();
+   await ask.locator(".md strong").first().waitFor();
+   assert.equal(await ask.locator(".md strong").count(),2);
+   assert.ok(await ask.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+   await e.page.screenshot({path:"/tmp/enterprise-chat-"+width+".png"});
+   const locationBefore=e.page.url();
+   await input.fill("尚未发送的追问");
+   await ask.getByRole("link",{name:"引用资料",exact:true}).first().click();
+   const pane=e.page.getByRole("complementary",{name:"引用文件",exact:true});
+   await pane.getByText("引用原始版本",{exact:true}).waitFor();
+   assert.equal(await pane.getByText("新版本正文",{exact:true}).count(),0);
+   assert.equal(e.page.url(),locationBefore);
+   assert.equal(await input.inputValue(),"尚未发送的追问");
+   if(width>900){
+     const left=await ask.boundingBox(),right=await pane.boundingBox();
+     assert.ok(right.x>=left.x+left.width,"source pane should be to the right of the conversation");
+     assert.ok(right.width<=420 && right.width<left.width,"document preview should leave more room for the conversation");
+   }
+   await e.page.screenshot({path:"/tmp/enterprise-source-"+width+".png"});
+   if(width===1440){
+     const dashboardURL=page.url();
+     await page.route("**/api"+base+"/knowledge-history",route=>route.fulfill({json:{turns:[...savedTurns].reverse(),before:null}}));
+     await page.goto(dev.base+"/spaces?org="+org.id+"&space="+common.id);
+     await page.locator(".agent-main").getByRole("link",{name:"引用资料",exact:true}).first().click();
+     const preview=page.getByRole("complementary",{name:"引用文件",exact:true});
+     await preview.getByText("引用原始版本",{exact:true}).waitFor();
+     const left=await page.locator(".agent-main").boundingBox(),right=await preview.boundingBox();
+     assert.ok(right.width<=420 && right.width<left.width);
+     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+     await page.screenshot({path:"/tmp/enterprise-three-pane.png"});
+     await page.goto(dashboardURL);
+     await page.getByText("组织运行概览").waitFor();
+   }
+
+   await pane.getByRole("button",{name:"关闭预览",exact:true}).click();
+   await ask.getByRole("link",{name:"引用资料",exact:true}).last().click();
+   await pane.getByText("新版本正文",{exact:true}).waitFor();
+   assert.equal(await pane.getByText("引用原始版本",{exact:true}).count(),0);
+   await pane.getByRole("button",{name:"关闭预览",exact:true}).click();
+   await ask.getByRole("button",{name:/补充资料 · v1/}).last().click();
+   await pane.getByText("第二份引用内容",{exact:true}).waitFor();
+   await pane.getByRole("button",{name:"关闭预览",exact:true}).press("Escape");
+   assert.equal(await pane.count(),0);
+   denySource=true;
+   await ask.getByRole("button",{name:/引用资料 · v1/}).last().click();
+   await pane.getByRole("alert").filter({hasText:"无权访问引用文件"}).waitFor();
+   assert.equal(await pane.getByText("引用原始版本",{exact:true}).count(),0);
+   denySource=false;
+   await pane.getByRole("button",{name:"重试",exact:true}).click();
+   await pane.getByText("引用原始版本",{exact:true}).waitFor();
+   await pane.getByRole("button",{name:"关闭预览",exact:true}).click();
+   assert.equal(await input.inputValue(),"尚未发送的追问");
+
    await scope.selectOption("current");
    assert.equal(await ask.locator("details").count(),0);
    assert.equal(await ask.locator(".ent-answer").count(),0);
@@ -126,6 +200,7 @@ try{
      await card.getByText("未配置向量模型").waitFor();
    }
    await e.page.locator(".ent-room").first().click();
+   await e.page.getByRole("button",{name:"预览 README.md",exact:true}).click();
    await e.page.locator(".ent-home .cm-h1").filter({hasText:"欢迎加入 "+width}).waitFor();
    await e.call("go","/spaces?org="+org.id+"&space="+common.id+"&item="+people.id);
    await e.page.locator(".network-grid").filter({hasText:"未分配部门"}).waitFor();
