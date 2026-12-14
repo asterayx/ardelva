@@ -1,5 +1,7 @@
 # P6 统一复核与托管实测
 
+**P6 未通过。** [4ad7775 同版复核](#4ad7775-同版复核)的个人小库 50 并发 P95 为 244.050 毫秒，旧指令答案 196/200。完整容量与 24 小时均未验证。较早结果保留如下。
+
 这轮只在 Demo 分支通过 PR 验证，全部语料为合成数据。实验参数仅在测量进程启用，未把近似分区或个人热行开关带入普通用户服务。验收仍按[原始范围](implementation.md)、[冻结质量和权限要求](index-scale-review.md)及[负载矩阵](scale-load.md)。构建、质量、数据访问、容量和持续运行各自判定。
 
 ## 准确率
@@ -149,3 +151,85 @@ node test/mrag-scale/hosted-report.mjs /tmp/bridge.jsonl isolation
 ```
 
 [21 项专项测试](results/scale/independent-tests.txt)通过。[本机双 Worker 回环](results/scale/independent-local.jsonl)使用明文 HTTP/2 连接至本机，保留 Demo 路由和服务绑定。[确认](results/scale/independent-local-status.jsonl)打开并回收 50 个连接，匿名访问 404，对外请求为 0。50 库单并发个人、组织 P95 为 14.973、20.749 毫秒。个人 10 并发 50 问全部命中，P95 为 158.854 毫秒，[判定未通过](results/scale/independent-local-verdict.json)。51 个对象清理完毕。这一结果也说明本地共享主机存在自身的排队或计算开销。
+
+## 4ad7775 同版复核
+
+[PR #97](https://github.com/asterayx/ardelva/pull/97) 的头提交 c49984c 与 Demo 合并提交 4ad7775 树内容相同。保留[上一版测量](#托管共享连接)的全部四次记录。此次只调整压测客户端，检索和模型程序沿用上一版。
+
+### 准确率与权限
+
+用 Demo 私有端点对[冻结 200 题](results/scale/primary-c49984c.json)和[独立 48 题](results/scale/holdout-c49984c.json)分别实测。只发合成数据。旧指令和历史判分保持原样，启用实验性个人向量索引。200 题的嵌入、重排、生成分别发出 190、200、200 次请求，复用断点各 0 次。迁移题为 51 次嵌入和 48 次重排。
+
+| 核验项 | 实测 | 最低要求 |
+|---|---:|---:|
+| 前六必需来源 | 240/240 | 240 |
+| 正题引用集合完全一致 | 180/180 | 180 |
+| 无依据时拒答且不引用 | 20/20 | 20 |
+| 答案逐字一致 | **196/200** | **198** |
+| 独立题前六和首位 | 48/48、46/48 | 48、46 |
+
+[严格复算未通过](results/scale/verdict-c49984c.json)。[逐题差异](results/scale/answer-diff-c49984c.json)显示相对 738a38a，172 题的有序候选一致。Q051、Q069 在两版均失分。新增失分的 Q053 在“第五个工作日”前加上“课程结束后”，Q064 在 leash 前加上 a。两题有序候选与历史相同。没有改金标、去冠词、只取最佳一轮或用新指令成绩覆盖旧指令。不能从单轮差异推断检索改动导致模型输出波动，也未能证明无退化。
+
+[严格回归](results/scale/strict-c49984c.txt) 47 项、[压测及评测相关测试](results/scale/suite-c49984c.txt) 37 项通过。GitHub 首次在[账号切换等待网络空闲](https://github.com/asterayx/ardelva/actions/runs/49366115273/job/151926110151)时超时，第二次在[本机文件夹首次创建目录](https://github.com/asterayx/ardelva/actions/runs/49366115273/job/151938266831)时收到未登录。工作区默认浏览器未安装，指定系统 Chromium 后[本机账号切换三次及两种文件夹模式](results/scale/browser-c49984c.txt)均通过。同一提交[第三次完整 CI](https://github.com/asterayx/ardelva/actions/runs/49366115273/job/151947808289)通过。未改超时、登录流程或断言，未确认两次间歇故障原因。
+
+从 server 目录离线复算，第一条判定命令返回 1。浏览器测试使用回环服务和假模型。
+
+```sh
+D=../docs/memory-rag/results/scale
+node test/mrag-scale/regression.mjs "$D/primary-c49984c.json" "$D/holdout-c49984c.json"
+node test/mrag-scale/answer-diff.mjs "$D/primary-c49984c.json"
+npm run test:mrag:strict
+node --import tsx --test --test-isolation=none test/mrag-scale/*.test.mjs test/mrag-quality/*.test.mjs test/mrag-scale-quality/*.test.mjs
+export CHROMIUM_PATH=/usr/bin/chromium
+node test/web-session.mjs
+node test/local-folder.mjs
+node test/local-folder.mjs --sync
+```
+
+如需联网复验，先在 c49984c 的干净工作树下核查测试数据与目标服务。以下会产生模型用量。
+
+```sh
+export MRAG_SHA=$(git rev-parse HEAD) MRAG_PARALLEL=2
+node --use-env-proxy --import tsx test/mrag-quality/run.mjs --live --qwen-index --answers --resume > /tmp/primary.json
+node --use-env-proxy --import tsx test/mrag-transfer/run.mjs --live --qwen-index > /tmp/holdout.json
+node test/mrag-scale/regression.mjs /tmp/primary.json /tmp/holdout.json
+```
+
+### 逐用户独立连接的托管结果
+
+[发布和隔离测试运行](https://github.com/asterayx/ardelva/actions/runs/49375435918)共四个作业，均使用全新的临时授权和隔离运行标识，未拼接样本。Demo 发布成功只代表站点工作流通过。
+
+| 发布作业 | 测量状态 | 回收 |
+|---|---|---|
+| [151961620256](results/scale/hosted-4ad7775-1.jsonl) | 单用户初筛个人 10 问均命中，P50 为 58.897 毫秒，P95 为 247.793 毫秒。最慢请求路由 17 毫秒，独立多用户阶段未启动 | 2/2 |
+| [151963002958](results/scale/hosted-4ad7775-2-status.jsonl) | 正常站点版本检查成功，隔离自检 404，中止 | 没有建库 |
+| [151964365292](results/scale/hosted-4ad7775-3-status.jsonl) | 自检成功，建库返回 404，清理期间也收到 404，[中断记录](results/scale/hosted-4ad7775-3.jsonl) | 仅确认 1/2 |
+| [151965801637](results/scale/hosted-4ad7775-4.jsonl) | 通过初筛和两个域的 1、10 并发，个人 50 并发 P95 超限 | 2/2、51/51 |
+
+同一提交重发时版本号未变，站点版本检查不能证明所有位置已经切换到新的一次性授权，404 原因未证实。未绕过或重放拒绝的请求。第三个作业未确认的对象可能未接收写入，若已接收，[合成对象](../../server/test/mrag-scale/store.mjs)在首次写入前注册两小时删除闹钟。没有成功删除回执，不能按已清理计。后续部署没有复用该运行标识。需为每次发布增加非敏感的独立版本标识，以及按运行标识记录的回收确认。
+
+第四个作业[连接记录](results/scale/hosted-4ad7775-4-status.jsonl)为 50 槽，累计打开 50 个 HTTP/2 会话。单用户初筛个人和组织热查询 P95 为 92.737、96.217 毫秒。随后核实 50 个个人库各 1000 段、共享组织 5000 段。首次个人请求每个用户各 1 问，P95 为 237.466 毫秒。首次组织请求恢复全部 10 个分区，用时 312.255 毫秒。首次请求单独记录。
+
+| 热查询 | 并发 | 问数 | P50 毫秒 | P95 毫秒 | 最大毫秒 | 超限问数 |
+|---|---:|---:|---:|---:|---:|---:|
+| 个人 | 1 | 50 | 78.816 | 125.708 | 147.102 | 0 |
+| 组织 | 1 | 50 | 125.167 | 231.199 | 368.459 | 0 |
+| 个人 | 10 | 50 | 85.821 | 133.950 | 275.530 | 1 |
+| 组织 | 10 | 50 | 174.147 | 253.692 | 283.650 | 0 |
+| 个人 | 50 | 50 | 86.727 | **244.050** | 278.867 | **10** |
+
+本档 301 问含首次查询，未观察到漏召、越权或部分覆盖。未执行本档末尾的撤权探针。按[原规则](scale-load.md)最近秩法，50 问中第 48 个完成的请求需在 150 毫秒内完成。该批只有 40 个达标。[逐问对齐](results/scale/hosted-4ad7775-4-timing.jsonl)显示发起调度 P95 为 3.582 毫秒，收到响应头 P95 为 240.384 毫秒，Demo 路由 P95 为 44 毫秒，对象调用 P95 为 40 毫秒。没有全量向量重扫。逐个请求减去对应路由时长后，残差 P95 为 223.050 毫秒，有 6 个残差独自超过 150 毫秒。各段计时嵌套，不直接相加。独立连接没有消除长尾，不能由跨作业数据推定连接策略带来固定收益。
+
+[容量判定](results/scale/hosted-4ad7775-4-verdict.json)为未通过。没有运行组织 50 并发、pilot、300 万段完整矩阵和连续 24 小时负载。单热向量负载、真实模型质量、严格权限用例分别核验，不得合并为全链路通过。不要把测量开关带入普通服务。
+
+后续需要从目标用户所在地区的固定压测节点，经同一公网域名，以 1、10、50 并发分别实测带同等鉴权和响应体的空操作及真实查询，并保存各次入口地区、连接重建和清理确认。当前 GitHub 托管作业未固定位置，无法复现目标用户的网络条件。空操作只用于分离传输影响，不能替换完整端到端判定。即使外部时延改善，仍须先通过小档，再核算全量存储、分区、CPU 和费用。现有短时入口限 15 分钟，服务端显式禁止 full。需要独立持久调度、按时隙核验和可审计的自动清理，不能将本次短时授权扩展成长期凭据。自托管环境另行验收。
+
+从 server 目录逐次复算。第一和第四次的容量命令返回 1，中断作业缺少完整日志，不计分。
+
+```sh
+for n in 1 4; do
+  file=../docs/memory-rag/results/scale/hosted-4ad7775-$n.jsonl
+  node test/mrag-scale/timing-report.mjs "$file"
+  node test/mrag-scale/hosted-report.mjs "$file" pilot
+done
+```

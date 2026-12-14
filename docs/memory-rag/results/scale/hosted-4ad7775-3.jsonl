@@ -1,0 +1,3 @@
+{"event":"abi","data":{"ok":true,"denseRows":512}}
+{"event":"cleanup","data":{"stage":"smoke","expected":2,"removed":1}}
+{"event":"interrupted","data":{"last":"seed"}}
