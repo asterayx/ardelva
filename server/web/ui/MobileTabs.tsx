@@ -61,7 +61,7 @@ function useKeyboardOpen() {
   return open;
 }
 
-export function MobileTabs() {
+export function MobileTabs({libraryOnly = false}: {libraryOnly?: boolean}) {
   const [location, navigate] = useLocation();
   const running = useStore((s) => Object.values(s.runs).filter(Boolean).length);
   const keyboard = useKeyboardOpen();
@@ -93,7 +93,7 @@ export function MobileTabs() {
   ];
   return (
     <nav className="mtabs mobile-only" aria-label={t("主菜单")}>
-      {tabs.map(({ key, label, icon: Icon, active, run, dot }) => (
+      {tabs.filter(tab => !libraryOnly || tab.key === "notes" || tab.key === "today").map(({ key, label, icon: Icon, active, run, dot }) => (
         <button key={key} className={active ? "on" : ""} onClick={run} aria-current={active ? "page" : undefined} aria-label={label} title={label}>
           <span className="mtabs-icon"><Icon size={22} strokeWidth={active ? 1.8 : 1.5} />{dot && <i className="live-dot" />}</span>
           <span className="mtabs-label">{lang === "en" && key === "today" ? t("手帐") : lang === "en" && key === "notes" ? t("文档") : label}</span>
