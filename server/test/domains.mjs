@@ -52,10 +52,18 @@ test("两个云端入口共用账号数据，OIDC 回调和 Cookie 各自同源"
     assert.ok(config.providers[0].id);
     if (provider) assert.equal(config.providers[0].id, provider);
     provider = config.providers[0].id;
-    const services = [...config.providers, ...config.services.filter(s => s.baseURL)];
-    assert.equal(services.length, 4);
-    for (const s of services) assert.equal(s.baseURL, "https://tg.ardelva.ai/v1");
-    assert.equal(config.mcpServers.filter(s => s.defaultSearch).length, 2);
+    assert.equal(config.providers.length, 1);
+    assert.equal(config.providers[0].baseURL, "https://tg.ardelva.ai/v1");
+    const endpoints = config.services.filter(s => s.baseURL);
+    assert.deepEqual(endpoints.map(s => s.kind).sort(),
+      ["jinaReader", "openaiEmbedding", "openaiTranscription", "rerankAPI"]);
+    for (const s of endpoints) {
+      assert.equal(s.baseURL, s.kind === "jinaReader" ? "https://r.jina.ai" : "https://tg.ardelva.ai/v1");
+    }
+    assert.deepEqual(config.services.filter(s => ["parallelExtract", "jinaReader"].includes(s.kind)).map(s => s.kind),
+      ["parallelExtract", "jinaReader"]);
+    assert.deepEqual(config.mcpServers.filter(s => s.defaultSearch).map(s => new URL(s.url).hostname),
+      ["search.parallel.ai", "mcp.exa.ai"]);
     const other = origins.find(o => o !== origin);
     const blocked = await mf.dispatchFetch(origin + "/api/conversations", {
       method: "POST", headers: { cookie: "ardelva_session=alice~device~secret",

@@ -158,14 +158,22 @@ try {
   await post("/memory", { content: "出行偏好高铁", category: "偏好" });
   const feed = (await post("/notes/tasks/feed", {})).url;
   assert.equal(new URL(feed).origin, "https://agent.example.test:8443");
-  async function check() {
+  // The current build prioritizes Parallel. Only the two default search slots
+  // change order. Verify all fields, including the user's flags and headers.
+  const original = before.config.mcpServers;
+  const upgraded = [...original];
+  const exa = original.findIndex(s => s.defaultSearch && new URL(s.url).hostname === "mcp.exa.ai");
+  const parallel = original.findIndex(s => s.defaultSearch && new URL(s.url).hostname === "search.parallel.ai");
+  assert.ok(exa >= 0 && parallel > exa, "expected Exa-first search defaults in the legacy fixture");
+  [upgraded[exa], upgraded[parallel]] = [original[parallel], original[exa]];
+  async function check(expectedServers) {
     assert.equal((await get("/me")).userId, "tester");
     const config = await get("/config");
     assert.deepEqual(config.config.providers, before.config.providers);
     assert.deepEqual(config.config.services, before.config.services);
     assert.equal(config.config.selectedProviderID, id);
     assert.deepEqual(config.secretKeys, before.secretKeys);
-    assert.deepEqual(config.config.mcpServers, before.config.mcpServers);
+    assert.deepEqual(config.config.mcpServers, expectedServers);
     const saved = await get("/notes/file?path=private.md");
     assert.equal(saved.content, "old note");
     assert.equal(saved.note.id, note.id);
@@ -181,7 +189,7 @@ try {
     assert.match(JSON.stringify(await post("/tables/" + table.id + "/query", {})), /A001/);
     assert.ok((await get("/conversations/" + cid)).messages.some((m) => m.text === "before"));
   }
-  await check();
+  await check(original);
   await stop();
   cpSync(data, snapshot, { recursive: true });
   console.log("PASS old data seeded and stopped snapshot created");
@@ -195,7 +203,7 @@ try {
   });
   assert.match(report, /本机服务可用/);
   assert.ok(!report.includes(token));
-  await check();
+  await check(upgraded);
   await chat("after");
   const { org } = await post("/orgs", { name: "升级演练" });
   const spaces = "/o/" + org.id + "/spaces";
@@ -203,22 +211,22 @@ try {
   const bytes = btoa("shared attachment");
   const sharedFile = await post(spaces + "/" + room.id + "/create", { kind: "file", title: "record", bytes });
   const download = spaces + "/" + room.id + "/file/" + sharedFile.id;
-  await check();
+  await check(upgraded);
   console.log(
     "PASS in-place personal account, encrypted API key, model, MCP, note, calendar feed, file, table, memory and conversation",
   );
   await start(root, data, true);
   await api("GET", spaces, undefined, 404);
   await api("GET", download, undefined, 404);
-  await check();
+  await check(upgraded);
   await start(root, data);
   assert.equal((await get(spaces)).spaces[0].id, room.id);
   assert.equal((await get(download)).bytes, bytes);
-  await check();
+  await check(upgraded);
   console.log("PASS team spaces disabled and re-enabled without losing data");
   env = previousEnv;
   await start(old, snapshot);
-  await check();
+  await check(original);
   await chat("restored");
   console.log("PASS old build on restored pre-upgrade snapshot");
 

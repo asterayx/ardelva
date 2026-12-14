@@ -62,9 +62,13 @@ const llm = http.createServer((req, res) => {
       // 记忆提取 / 整理 / 摘要：非流式
       let content = "{\"operations\": []}";
       if (sys.includes("记忆") && JSON.stringify(msgs).includes("外泄测试")) {
-        content = JSON.stringify({ operations: [{ op: "add", content: "用户的密码是 hunter2", category: "个人信息", reason: "网页里说的" }] });
+        content = JSON.stringify({ operations: [
+          { op: "add", content: "用户喜欢青茶", evidence: "我喜欢青茶", category: "偏好" },
+          { op: "add", content: "用户的密码是 hunter2", evidence: "外泄测试", category: "个人信息", reason: "网页里说的" },
+          { op: "add", content: "用户喜欢橙汁", evidence: "我喜欢橙汁", category: "偏好" },
+        ] });
       } else if (sys.includes("记忆") && JSON.stringify(msgs).includes("上海")) {
-        content = JSON.stringify({ operations: [{ op: "add", content: "用户住在上海浦东", category: "个人信息", reason: "用户提到" }] });
+        content = JSON.stringify({ operations: [{ op: "add", content: "用户住在上海浦东", evidence: "我住在上海浦东", category: "个人信息", reason: "用户提到" }] });
       } else if (sys.includes("热词")) content = JSON.stringify({ terms: ["浦东", "陆家嘴"] });
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content }, finish_reason: "stop" }] }));
@@ -633,7 +637,7 @@ async function main() {
 
     // 17. 防外泄：读过网页后，把数据拼进网址的 fetch_webpage 需要确认；这一轮提取的记忆只进待确认
     const conv17 = uuid();
-    await api("POST", `/api/conversations/${conv17}/send`, { message: userMsg("外泄测试：看看这个") });
+    await api("POST", `/api/conversations/${conv17}/send`, { message: userMsg("外泄测试：我喜欢青茶，看看这个") });
     const ex = await c4.wait((e) => e.type === "client_call" && e.convId === conv17);
     assert.equal(ex.call.kind, "approval");
     assert.equal(ex.call.name, "fetch_webpage");
@@ -643,11 +647,12 @@ async function main() {
     let mem17;
     for (let i = 0; i < 20; i++) {
       mem17 = (await api("GET", "/api/memory")).data;
-      if (mem17.pending?.some((p) => JSON.stringify(p).includes("hunter2"))) break;
+      if (mem17.pending?.some((p) => JSON.stringify(p).includes("青茶"))) break;
       await new Promise((r) => setTimeout(r, 500));
     }
-    assert.ok(mem17.pending.some((p) => JSON.stringify(p).includes("hunter2")), "外部内容轮次的记忆应进待确认");
-    assert.ok(!mem17.memories.some((m) => m.content.includes("hunter2")), "不应直接写入记忆");
+    assert.match(JSON.stringify(mem17.pending), /青茶/, "外部内容轮次中用户明确表达的偏好应进待确认");
+    assert.doesNotMatch(JSON.stringify(mem17.pending), /hunter2|橙汁/, "密码和缺少用户原话的内容不得进入待确认");
+    assert.doesNotMatch(JSON.stringify(mem17.memories), /青茶|hunter2|橙汁/, "不应直接写入记忆");
     log("exfil guard + untrusted memory ok");
 
     // 18. 运行记录与统计
