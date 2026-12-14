@@ -1,0 +1,34 @@
+== all ==
+ℹ tests 808
+ℹ pass 808
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ duration_ms 119749.787288
+== strict ==
+ℹ tests 33
+ℹ pass 33
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ duration_ms 4877.5704
+== smoke-unit ==
+ℹ tests 16
+ℹ pass 16
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ duration_ms 675.398173
+== depl ==
+ℹ tests 8
+ℹ pass 8
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ duration_ms 4247.498865
+== auth ==
+Demo SSO, local personal CRUD/persistence, viewer isolation, dashboard, members, spaces, table and logout passed
+== team ==
+✓ memory metadata, narrow viewport, local dates, validation, approval with predecessor and stale confirmation
+== host-alt ==
+[selfhost-e2e] ALL PASSED

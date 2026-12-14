@@ -1,0 +1,211 @@
+{
+  "digest": "55d2b4df29d25a3bcf1dfd1f60377387fae8656049a0138ea97c56c5ab0d0f60",
+  "left": {
+    "sha": "6c24901d8906051a2d99654176e15e3cdae7cd13",
+    "live": true,
+    "queries": 200
+  },
+  "right": {
+    "sha": "738a38acee23d0b17f544cbfea71371dcf041838",
+    "live": true,
+    "queries": 200
+  },
+  "all": {
+    "overlap": 200,
+    "labels": 240,
+    "before6": 0.9833,
+    "after6": 1,
+    "delta6": 0.0167,
+    "pairedCI": [
+      0.0039,
+      0.0342
+    ],
+    "gained": [
+      "Q044",
+      "Q046",
+      "Q057",
+      "Q061"
+    ],
+    "lost": [],
+    "negativeNonempty": [
+      20,
+      20
+    ],
+    "partial": [
+      0,
+      0
+    ]
+  },
+  "categories": {
+    "identifier": {
+      "overlap": 40,
+      "labels": 40,
+      "before6": 1,
+      "after6": 1,
+      "delta6": 0,
+      "pairedCI": [
+        0,
+        0
+      ],
+      "gained": [],
+      "lost": [],
+      "negativeNonempty": [
+        0,
+        0
+      ],
+      "partial": [
+        0,
+        0
+      ]
+    },
+    "semantic": {
+      "overlap": 30,
+      "labels": 30,
+      "before6": 0.8667,
+      "after6": 1,
+      "delta6": 0.1333,
+      "pairedCI": [
+        0.0333,
+        0.2667
+      ],
+      "gained": [
+        "Q044",
+        "Q046",
+        "Q057",
+        "Q061"
+      ],
+      "lost": [],
+      "negativeNonempty": [
+        0,
+        0
+      ],
+      "partial": [
+        0,
+        0
+      ]
+    },
+    "arithmetic": {
+      "overlap": 30,
+      "labels": 90,
+      "before6": 1,
+      "after6": 1,
+      "delta6": 0,
+      "pairedCI": [
+        0,
+        0
+      ],
+      "gained": [],
+      "lost": [],
+      "negativeNonempty": [
+        0,
+        0
+      ],
+      "partial": [
+        0,
+        0
+      ]
+    },
+    "temporal": {
+      "overlap": 20,
+      "labels": 20,
+      "before6": 1,
+      "after6": 1,
+      "delta6": 0,
+      "pairedCI": [
+        0,
+        0
+      ],
+      "gained": [],
+      "lost": [],
+      "negativeNonempty": [
+        0,
+        0
+      ],
+      "partial": [
+        0,
+        0
+      ]
+    },
+    "attachment": {
+      "overlap": 20,
+      "labels": 20,
+      "before6": 1,
+      "after6": 1,
+      "delta6": 0,
+      "pairedCI": [
+        0,
+        0
+      ],
+      "gained": [],
+      "lost": [],
+      "negativeNonempty": [
+        0,
+        0
+      ],
+      "partial": [
+        0,
+        0
+      ]
+    },
+    "conflict": {
+      "overlap": 20,
+      "labels": 20,
+      "before6": 1,
+      "after6": 1,
+      "delta6": 0,
+      "pairedCI": [
+        0,
+        0
+      ],
+      "gained": [],
+      "lost": [],
+      "negativeNonempty": [
+        0,
+        0
+      ],
+      "partial": [
+        0,
+        0
+      ]
+    },
+    "permissions": {
+      "overlap": 20,
+      "labels": 20,
+      "before6": 1,
+      "after6": 1,
+      "delta6": 0,
+      "pairedCI": [
+        0,
+        0
+      ],
+      "gained": [],
+      "lost": [],
+      "negativeNonempty": [
+        0,
+        0
+      ],
+      "partial": [
+        0,
+        0
+      ]
+    },
+    "abstain": {
+      "overlap": 20,
+      "labels": 0,
+      "before6": null,
+      "after6": null,
+      "delta6": null,
+      "pairedCI": null,
+      "gained": [],
+      "lost": [],
+      "negativeNonempty": [
+        20,
+        20
+      ],
+      "partial": [
+        0,
+        0
+      ]
+    }
+  }
+}
