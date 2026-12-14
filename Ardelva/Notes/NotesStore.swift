@@ -762,6 +762,22 @@ final class NotesStore {
         if isSyncing { again = true }
     }
 
+    func restoreRecovery(_ file: URL) throws -> String {
+        guard recoveryFiles.contains(file) else { throw CocoaError(.fileNoSuchFile) }
+        let name = file.deletingPathExtension().lastPathComponent + "-" + String(UUID().uuidString.prefix(8))
+        if file.pathExtension.lowercased() == "md" {
+            return try create(in: "", title: String(name), content: String(contentsOf: file, encoding: .utf8))
+        }
+        let saved = try saveAttachment(Data(contentsOf: file), preferredName: String(name) + "." + file.pathExtension)
+        return NotePaths.join(folder(.attachments), saved)
+    }
+
+    func discardRecovery(_ file: URL) throws {
+        guard recoveryFiles.contains(file) else { throw CocoaError(.fileNoSuchFile) }
+        try fm.removeItem(at: file)
+        recoveryFiles.removeAll { $0 == file }
+    }
+
     /// Preserve a late editor save independently of the main sync journal.
     func recoverEdit(_ path: String, content: String) throws {
         let draft = url(".ardelva-recovery/" + UUID().uuidString + "/" + path)
@@ -1103,6 +1119,7 @@ final class NotesStore {
             defer {
                 LocalNotesAPI.invalidateVault()
                 blockedPaths = []
+                recoveryFiles = []
                 lastSync = nil
                 library = LibraryNavigation(account: state.account)
                 aliasWarming = false

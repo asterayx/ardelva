@@ -27,7 +27,6 @@ import { auth, saveBlob } from "../lib/api";
 import { isInspiration, newNotePath } from "../lib/personalNote";
 import { InspirationTask } from "./notes/InspirationTask";
 import { TranslateNote } from "./notes/TranslateNote";
-import { LibraryTabs } from "./notes/LibraryTabs";
 import { LibraryNav, PersonalTags, SideTables } from "./notes/LibraryNav";
 import { useLibraryTab, useLibrarySelection, showPersonal } from "../lib/libraryNavigation";
 import { PdfExportsAPI, floatTip, usePdfExports, type PdfExport } from "../lib/pdfExports";
@@ -489,7 +488,8 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
       {loadingLibrary || (!org && !loaded && !loadError) ? <div className="empty">{t("正在加载…")}</div> : null}
       {!org && loadError && <div className="empty">{loadError}</div>}
       {!query.trim() && !loadingLibrary && (compact ? <LibraryNav tag={tag} onTag={setTag}/> : org ?
-        <CompanyRooms key={org.id} org={org.id} tab={homeTab} overview/> : <LibraryTabs/>)}
+        <CompanyRooms key={org.id} org={org.id} tab={homeTab} overview/> :
+        <h2 className="library-section-title">{homeTab==="tables"?t("表格"):homeTab==="tags"?t("标签"):t("最近编辑")}</h2>)}
       {!!query.trim() && !loadingLibrary && <LibraryMatches key={libraryId ?? ""} org={libraryId} query={query.trim()}/>}
       {org || loadingLibrary ? null : tagQuery ? (
         notesWithTag(notes, tagQuery).length === 0 ? <div className="empty">{t("没有带 #{tag} 的笔记", { tag: tagQuery })}</div> : notesWithTag(notes, tagQuery).map((n) => (

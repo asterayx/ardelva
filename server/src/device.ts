@@ -112,13 +112,15 @@ export async function deviceRequest(req:Request, sql:SqlStorage, bucket:R2Bucket
   }
   if(seg[1]==="_selected"&&req.method==="POST"){
     const {ids,seq,view}=await req.json<{ids:string[];seq:number;view?:unknown}>();
-    if(seq!==tables.seq())return Response.json({error:"本地表格已改变，请重新选择"},{status:409});
+    if (view && Array.isArray(ids) && ids.length === 1
+        ? !tables.sourceCurrent(ids[0],seq) : seq !== tables.seq())
+      return Response.json({error:"本地表格已改变，请重新选择"},{status:409});
     if(!Array.isArray(ids)||!ids.length||ids.length>10||ids.some(id=>!tables.get(id)))return Response.json({error:"请选择本地表格"},{status:400});
     if (view && !tables.get(ids[0])?.views.some(v=>JSON.stringify(v)===JSON.stringify(view)))
       return Response.json({error:"视图已变化，请刷新后重试"},{status:409});
     const remote=sql.exec<{v:string}>("SELECT v FROM tbl_meta WHERE k='sync.remote'").toArray()[0];
     if (remote) {
-      if (Number(sql.exec<{v:string}>("SELECT v FROM tbl_meta WHERE k='sync.local'").one().v)!==seq)
+      if (Number(sql.exec<{v:string}>("SELECT v FROM tbl_meta WHERE k='sync.local'").one().v)!==tables.seq())
         return Response.json({error:"表格尚未同步"}, {status:409});
       return Response.json({ids,seq:Number(remote.v)});
     }

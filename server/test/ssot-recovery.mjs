@@ -45,6 +45,28 @@ assert.equal(result.recovery,1);
 assert.equal(result.draft,"recover my local draft");
 assert.equal(trash.entries.some(e=>e.items.some(i=>i.id===result.id)),false);
 console.log("SSOT pre-upload deletion retained locally",result.status);
+await p.getByRole("button",{name:/^本机恢复稿/}).first().click();
+const dialog=p.getByRole("dialog",{name:"本机恢复稿"});
+await dialog.getByText("recover my local draft").waitFor();
+await dialog.getByRole("button",{name:"另存为新文件"}).click();
+await dialog.getByRole("status").waitFor();
+const copy=await p.evaluate(async()=>{
+  const {synchronize,recoveryItems}=await import("/web/lib/personalSync.ts");
+  await synchronize();
+  return (await recoveryItems()).length;
+});
+assert.equal(copy,1,"另存不得自动删除恢复稿");
+const restored=(await dev.api("GET","/notes")).changes.find(n=>n.path.startsWith("deleted-before-first-upload-"));
+assert.ok(restored && restored.id!==result.id);
+assert.equal((await dev.api("GET","/notes/file?id="+restored.id)).content,result.draft);
+p.once("dialog",d=>d.dismiss());
+await dialog.getByRole("button",{name:"删除恢复稿"}).click();
+await dialog.getByText("recover my local draft").waitFor();
+p.once("dialog",d=>d.accept());
+await dialog.getByRole("button",{name:"删除恢复稿"}).click();
+await dialog.waitFor({state:"detached"});
+assert.equal(await p.evaluate(async()=> (await (await import("/web/lib/personalSync.ts")).recoveryItems()).length),0);
+console.log("SSOT recovery preview, save as, cancel and confirmed cleanup OK");
 const source=await p.evaluate(async()=>{
   const {api}=await import("/web/lib/api.ts");
   const {Tables,tableSource}=await import("/web/lib/tables.ts");

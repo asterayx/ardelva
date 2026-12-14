@@ -85,10 +85,18 @@ function rowValidator(sql: SqlStorage) {
 // batch can span several pages, so validate only after the last part.
 function schemaFits(sql:SqlStorage, id:string) {
   const validRow=rowValidator(sql);
-  for (const row of sql.exec<{id:string;data:string}>("SELECT id,data FROM tbl_rows WHERE table_id=? AND deleted=0",id)) {
-    if (!validRow({id:row.id,table:id,values:JSON.parse(row.data),deleted:false,created:0,ord:0})) return false;
+  // sql.js materializes each result. Bound the peak without skipping a
+  // single live row, including records created by a different replica.
+  let cursor = -1;
+  for (;;) {
+    const rows = sql.exec<{id:string;seq:number;data:string}>(`SELECT id,seq,data FROM tbl_rows
+      WHERE table_id=? AND deleted=0 AND seq>? ORDER BY seq LIMIT 128`,id,cursor).toArray();
+    for (const row of rows) {
+      if (!validRow({id:row.id,table:id,values:JSON.parse(row.data),deleted:false,created:0,ord:0})) return false;
+      cursor = row.seq;
+    }
+    if (rows.length < 128) return true;
   }
-  return true;
 }
 
 function checkDefinitions(sql:SqlStorage, ids:Set<string>) {
@@ -111,7 +119,10 @@ export function applyTablePage(sql: SqlStorage, expected: number, items: Change[
       throw new TableError("记录已清除，请重新同步",409);
     if ("definition" in item) {
       const d = item.definition;
-      if(server && !deleted) schemas.add(id);
+      if (server && !deleted) {
+        const old = sql.exec<{columns:string;deleted:number}>("SELECT columns,deleted FROM tbl_tables WHERE id=?",id).toArray()[0];
+        if (!old || old.deleted || old.columns !== JSON.stringify(d.columns)) schemas.add(id);
+      }
       sql.exec(`INSERT INTO tbl_tables(id,name,description,columns,views,rev,seq,created,mtime,deleted)
         VALUES(?,?,?,?,?,1,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,description=excluded.description,
         columns=excluded.columns,views=excluded.views,rev=rev+1,seq=excluded.seq,mtime=excluded.mtime,deleted=excluded.deleted`,

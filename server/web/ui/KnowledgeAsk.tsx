@@ -29,6 +29,7 @@ export function KnowledgeAsk({base,room,rooms,open,welcome,documents}: {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [generating,setGenerating] = useState(false);
   const [draft, setDraft] = useState<{question:string; answer:string}>();
   const [publishing, setPublishing] = useState<KnowledgeTurn>();
   const mounted = useRef(true);
@@ -76,13 +77,14 @@ export function KnowledgeAsk({base,room,rooms,open,welcome,documents}: {
   async function send(text: string) {
     if(active.current || loading || !text.trim() || (scope==="custom"&&!selected.length))return;
     const controller = active.current = new AbortController();
-    showHistory(false); setBusy(true); setError(""); setDraft({question:text,answer:""});
+    setGenerating(false); showHistory(false); setBusy(true); setError(""); setDraft({question:text,answer:""});
     let meta: (Omit<KnowledgeAnswer,"answer"> & {turn:{id:string;session:string;created:number}})|undefined;
     try {
       const answer = await ndjson(endpoint+"/knowledge/"+room.id, {
         text, scope, rooms:scope==="custom"?selected:[], previous:turns.filter(turn=>turn.result).at(-1)?.result?.previous,
       }, {
         signal:controller.signal,
+        onPhase:()=>{if(!controller.signal.aborted)setGenerating(true)},
         onMeta:value=>{meta=value as typeof meta;},
         onDelta:delta=>{if(!controller.signal.aborted)setDraft(old=>old&&({...old,answer:old.answer+delta}));},
       });
@@ -93,6 +95,9 @@ export function KnowledgeAsk({base,room,rooms,open,welcome,documents}: {
       setArchive(old=>[turn,...old.filter(row=>row.id!==turn.id)]); setSession(turn.session);
     } catch(e) {
       if(!controller.signal.aborted)setError(errorText(e));
+      // Composer restores the rejected prompt. This view owns the error
+      // announcement and user cancellation needs no second alert.
+      throw new DOMException("Question not completed","AbortError");
     } finally {
       // Includes interrupted requests; stopping does not erase the user's question.
       try {
@@ -100,7 +105,7 @@ export function KnowledgeAsk({base,room,rooms,open,welcome,documents}: {
         const page = await api<Page>("GET",endpoint+"/knowledge-history");
         if(!mounted.current)return;
         setArchive(old=>[...page.turns,...old.filter(turn=>!page.turns.some(row=>row.id===turn.id))]);
-        if(!session && page.turns[0]?.question===text)setSession(page.turns[0].session);
+        if(!session && page.turns[0]?.question===text && page.turns[0].result && !controller.signal.aborted)setSession(page.turns[0].session);
       } catch { /* Keep the visible error and allow a retry. */ }
       active.current=null;
       if(mounted.current){setBusy(false);setDraft(undefined);}
@@ -121,7 +126,7 @@ export function KnowledgeAsk({base,room,rooms,open,welcome,documents}: {
     message(turn.id,"assistant",turn.result?.answer ?? t("本轮未完成，可重新提问"),turn.created,!turn.result),
   ]);
   if(draft)messages.push(message("pending-question","user",draft.question,Date.now()),
-    message("pending-answer","assistant",draft.answer||t("正在生成回答…"),Date.now()));
+    message("pending-answer","assistant",draft.answer||(generating?t("正在生成回答…"):t("查找资料中…")),Date.now()));
   const title = turns[0]?.question ?? t("AI 助理");
   const recent = sessions.slice(0, 6).map(id=>archive.filter(turn=>turn.session===id).at(-1)!);
   const counts = [

@@ -1,9 +1,12 @@
+import { useState } from "react";
+import RecoveryDialog from "./RecoveryDialog";
 import { CloudCheck, CloudUpload, RefreshCw, CloudAlert } from "lucide-react";
 import { backupDevice, conflictData, synchronize, useReplica } from "../../lib/personalSync";
 import { lang } from "../../lib/i18n";
 
 export default function ReplicaStatus() {
   const {phase, error, conflicts, last, pendingItems, recovery, copy}=useReplica();
+  const [manage,setManage]=useState(false);
   const en=lang==="en";
   const migration=phase==="migration", deletion=phase==="deletion";
   const Icon=phase==="synced"?CloudCheck:phase==="syncing"?RefreshCw:phase==="failed"?CloudAlert:CloudUpload;
@@ -31,6 +34,9 @@ export default function ReplicaStatus() {
   return <div className="replica-status">
     <button type="button" className="btn ghost sm" disabled={phase==="syncing"} onClick={run}
       title={error || (last?new Date(last).toLocaleString():text)}><Icon size={14}/>{text}{pendingItems>0 && !migration && phase!=="synced" ? " ("+pendingItems+")" : ""}</button>
+    {manage && <RecoveryDialog close={()=>setManage(false)}/>}
+    {(recovery>0 || conflicts>0) && <button className="btn sm ghost" onClick={()=>setManage(true)}>
+      {en?"Local recovery":"本机恢复稿"} ({recovery+conflicts})</button>}
     {recovery>0 && <button type="button" className="btn ghost sm" onClick={()=>void download(true,true)}>
       {en?"Export local drafts of deleted files":"导出已删除文件的本机恢复稿"} ({recovery})</button>}
     {migration && <button type="button" className="btn ghost sm" onClick={()=>void download(true)}>

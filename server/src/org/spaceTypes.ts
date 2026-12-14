@@ -61,6 +61,7 @@ export interface Item {
   approved?: boolean;
 }
 export interface Comment {
+  quoted?: string;
   version?: number;
   id: string;
   author: string;
@@ -130,6 +131,8 @@ export interface Entry extends Item {
   tableVersion?: string;
   text: string;
   comments: Comment[];
+  commentsBefore?: number | null;
+  commentCount?: number;
   sheet?: Sheet;
   history: { rev: number; author: string; modified: number }[];
 }

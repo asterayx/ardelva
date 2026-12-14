@@ -484,6 +484,9 @@ final class MeetingUploader {
     @ObservationIgnored private var inFlight: Set<String> = []
     @ObservationIgnored private var sessionMade = false
     @ObservationIgnored private var scanning = false
+    @ObservationIgnored private var queued: [(URL, Meta)] = []
+    @ObservationIgnored private var deferredNames = Set<String>()
+    private static let maxUploads = 4
     @ObservationIgnored private var failures = 0
     @ObservationIgnored private var retryTask: Task<Void, Never>?
     /// 系统在后台传完、唤醒 App 处理时给的回调：处理完调用
@@ -511,7 +514,6 @@ final class MeetingUploader {
     func enqueue(file: URL, meta: Meta) {
         do { try JSONEncoder().encode(meta).write(to: file.appendingPathExtension("json"), options: .atomic) }
         catch { lastError = error.localizedDescription; return }
-        pending = items().count
         kick()
     }
 
@@ -549,18 +551,39 @@ final class MeetingUploader {
     private func schedule(busy: Set<String>) {
         inFlight.formUnion(busy)
         guard let owner = MeetingStore.shared.recordingOwner else { pending = 0; return }
-        let todo = items().filter { !inFlight.contains($0.0.lastPathComponent) }
-        pending = items().count
-        guard !todo.isEmpty else { return }
+        let files = items()
+        pending = files.count
+        queued = files.filter {
+            let name = $0.0.lastPathComponent
+            return !inFlight.contains(name) && !deferredNames.contains(name)
+        }.sorted { $0.1.at > $1.1.at }
+        drain(owner: owner)
+    }
+
+    // Refill slots from the snapshot. A failure goes to the next retry round,
+    // so even an unreadable oldest segment cannot starve newer recordings.
+    private func drain(owner: String) {
         guard let api = MeetingStore.shared.api else { lastError = String(localized: "没有登录云端，录音先存在手机上"); return }
-        for (file, m) in todo where m.owner == owner {
+        while inFlight.count < Self.maxUploads, let (file, m) = queued.popLast() {
+            let name = file.lastPathComponent
+            guard m.owner == owner, !inFlight.contains(name), !deferredNames.contains(name) else { continue }
+            guard FileManager.default.isReadableFile(atPath: file.path) else {
+                deferredNames.insert(name)
+                lastError = String(localized: "上传失败，稍后自动重试")
+                retryLater()
+                continue
+            }
             var q = URLComponents()
             q.queryItems = [
                 URLQueryItem(name: "session", value: m.session), URLQueryItem(name: "track", value: m.track),
                 URLQueryItem(name: "seq", value: String(m.seq)), URLQueryItem(name: "at", value: String(m.at)),
                 URLQueryItem(name: "start", value: String(m.start)), URLQueryItem(name: "duration", value: String(m.duration)),
             ]
-            guard let req = try? api.authorizedRequest("POST", "/meetings/\(CloudAPI.segment(m.meetingId))/chunks?" + (q.percentEncodedQuery ?? ""), contentType: "audio/mp4") else { continue }
+            guard let req = try? api.authorizedRequest("POST", "/meetings/\(CloudAPI.segment(m.meetingId))/chunks?" + (q.percentEncodedQuery ?? ""), contentType: "audio/mp4") else {
+                deferredNames.insert(name)
+                retryLater()
+                continue
+            }
             let t = session.uploadTask(with: req, fromFile: file)
             t.taskDescription = file.lastPathComponent
             inFlight.insert(file.lastPathComponent)
@@ -574,7 +597,7 @@ final class MeetingUploader {
         let file = dir.appendingPathComponent(name)
         if error == nil, (200..<300).contains(status) {
             remove(file)
-            lastError = nil
+            if deferredNames.isEmpty { lastError = nil }
             failures = 0
         } else if error == nil, (400..<500).contains(status), status != 401, status != 408, status != 429 {
             struct ErrorBody: Decodable { var error: String? }
@@ -587,11 +610,14 @@ final class MeetingUploader {
                 try? FileManager.default.moveItem(at: file.appendingPathExtension("json"), to: failed.appendingPathComponent(name + ".json"))
             }
         } else if FileManager.default.fileExists(atPath: file.path) {
+            deferredNames.insert(name)
             failures += 1
             lastError = String(localized: "上传失败，稍后自动重试")
             retryLater()
         }
-        pending = items().count
+        if !FileManager.default.fileExists(atPath: file.path) { pending = max(0, pending - 1) }
+        if let owner = MeetingStore.shared.recordingOwner { drain(owner: owner) }
+        if inFlight.isEmpty && queued.isEmpty { pending = items().count }
     }
 
     private func retryLater() {
@@ -600,6 +626,7 @@ final class MeetingUploader {
         retryTask = Task {
             try? await Task.sleep(for: .seconds(delay))
             retryTask = nil
+            deferredNames.removeAll()
             kick()
         }
     }

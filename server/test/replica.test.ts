@@ -159,3 +159,47 @@ test("SSOT 表格助理不能用失效的选区和视图",async()=>{
   s.tables.updateRow(t.id,row.id,{数量:123});
   assert.throws(()=>s.tables.contextFor({table}),/已变化/);
 });
+
+test("表格来源忽略无关表，关联表修改及未知版本必须拒绝",()=>{
+  const {tables}=db();
+  const a=tables.createTable({name:"销售"}),b=tables.createTable({name:"客户"}),c=tables.createTable({name:"费用"});
+  tables.addColumn(a.id,{name:"客户",type:"relation",target:{table:b.id}});
+  const ref={id:a.id,name:a.name,seq:tables.seq()};
+  tables.insertRows(c.id,[{}]);
+  assert.ok(tables.matchesSource(ref));
+  assert.equal(tables.matchesSource({...ref,seq:tables.seq()+1}),false);
+  tables.insertRows(b.id,[{}]);
+  assert.equal(tables.matchesSource(ref),false);
+  assert.equal(tables.list().find(x=>x.id===c.id)?.rows,1);
+});
+
+test("200 张表一次分组读取，删列检查覆盖万行表的最后一条",()=>{
+  const {sql,tables}=db(),t=create({sql,tables});
+  const item=tablePage(sql,0).items[0];
+  assert.ok("definition" in item);
+  sql.exec(`WITH RECURSIVE n(i) AS (VALUES(2) UNION ALL SELECT i+1 FROM n WHERE i<200)
+    INSERT INTO tbl_tables(id,name,columns,rev,seq,created,mtime) SELECT 't'||i,'表'||i,'[]',1,i,1,1 FROM n`);
+  sql.exec(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<10000)
+    INSERT INTO tbl_rows(id,table_id,ord,data,rev,seq,created,mtime)
+    SELECT 'r'||i,?,i,CASE WHEN i=10000 THEN ? ELSE '{}' END,1,i+200,1,1 FROM n`,
+    t.id,JSON.stringify({[t.columns[1].id]:42}));
+  sql.exec("UPDATE tbl_meta SET v='10200' WHERE k='seq'");
+  tables.replicaCommitted();
+  const exec=sql.exec;
+  let queries=0,peak=0;
+  sql.exec=((query:string,...args:unknown[])=>{
+    queries++;
+    const result=exec(query,...args);
+    peak=Math.max(peak,result.rowsRead);
+    return result;
+  }) as typeof exec;
+  const list=tables.list();
+  assert.equal(list.length,200);
+  assert.equal(list.find(x=>x.id===t.id)?.rows,10000);
+  assert.equal(queries,1);
+  peak=0;
+  assert.throws(()=>applyReplicaUpload(sql,10200,[{...item,definition:{
+    ...item.definition,columns:t.columns.slice(0,1)
+  }}]),{status:409});
+  assert.ok(peak>0 && peak<=128);
+});

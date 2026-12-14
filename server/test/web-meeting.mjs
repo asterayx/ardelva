@@ -198,15 +198,23 @@ try {
     if (useRecorder.getState().meetingId) throw new Error("Account reset left microphone active");
   }, meeting);
   assert.equal(await pending(page), 2, "账号切换前必须保存录音尾段");
-  await page.evaluate(() => localStorage.setItem("ardelva.token", "bob-token"));
+  // Complete the actual HttpOnly exchange before opening a new tab. Waiting for
+  // networkidle alone does not guarantee that React has committed the new identity.
+  const switchTo = (p, token) => p.evaluate(async token => {
+    const { auth } = await import("/web/lib/api.ts");
+    await auth.logout();
+    return (await auth.exchange(token)).userId;
+  }, token);
+  assert.equal(await switchTo(page, "bob-token"), "bob");
   await page.close();
   offline = false;
   const bob = await ctx.newPage();
   await bob.goto(dev.base + "/chat", { waitUntil: "networkidle" });
-  assert.equal(await bob.evaluate(() => localStorage.getItem("ardelva.activeAccount")), "bob");
+  await bob.waitForFunction(() => localStorage.getItem("ardelva.activeAccount") === "bob");
+  assert.equal(await bob.evaluate(async () => (await import("/web/lib/api.ts")).auth.userId), "bob");
   assert.equal(sent.length, 0);
   assert.equal(await pending(bob), 2, "换账号后保留原录音");
-  await bob.evaluate(token => localStorage.setItem("ardelva.token", token), dev.token);
+  assert.equal(await switchTo(bob, dev.token), "tester");
   await bob.close();
   const tabs = await Promise.all([ctx.newPage(), ctx.newPage()]);
   await Promise.all(tabs.map(p => p.goto(dev.base + "/chat", { waitUntil: "networkidle" })));

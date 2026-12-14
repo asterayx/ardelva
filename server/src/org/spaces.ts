@@ -85,7 +85,8 @@ export class Spaces {
       CREATE TABLE IF NOT EXISTS space_files(item TEXT,part INTEGER,data TEXT,PRIMARY KEY(item,part));
       CREATE TABLE IF NOT EXISTS space_comments(item TEXT,id TEXT PRIMARY KEY,author TEXT,text TEXT,created INTEGER,reply TEXT,mention TEXT,resolved INTEGER,ai INTEGER);
       CREATE TABLE IF NOT EXISTS space_comment_ops(item TEXT,actor TEXT,operation TEXT,comment TEXT,target INTEGER,base INTEGER,PRIMARY KEY(item,actor,operation));
-      CREATE INDEX IF NOT EXISTS space_comment_versions ON space_comment_ops(item,comment);
+      CREATE INDEX IF NOT EXISTS space_comment_base ON space_comment_ops(item,comment,base);
+      CREATE INDEX IF NOT EXISTS space_comment_pages ON space_comments(item);
       CREATE INDEX IF NOT EXISTS space_thread ON space_comments(item,created);
       CREATE TABLE IF NOT EXISTS space_notices(seq INTEGER PRIMARY KEY AUTOINCREMENT,space TEXT,user TEXT,author TEXT,item TEXT,created INTEGER,seen INTEGER,action TEXT);
       CREATE INDEX IF NOT EXISTS space_inbox ON space_notices(space,user,seq);`);
@@ -814,6 +815,22 @@ export class Spaces {
       if (op === "file" && item.kind === "file") return fileSource(db, id);
       if (op === "version") return { text: this.version(id, Number(seg[4])) };
       check(op === "item" || op === "detail", "内容不存在", 404);
+      // Legacy item readers need all comments. Detail reads use a stable
+      // insertion cursor so simultaneous replies never move page boundaries.
+      const before = b.commentsBefore;
+      check(before === undefined || (typeof before === "number" && Number.isSafeInteger(before) && before > 0), "评论位置无效",400);
+      const comments = db.exec<{cursor:number}>(`SELECT c.rowid cursor,c.*,
+        (SELECT coalesce(max(o.base)+1,0) FROM space_comment_ops o WHERE o.item=c.item AND o.comment=c.id) AS version,
+        (SELECT substr(q.text,1,120) FROM space_comments q WHERE q.item=c.item AND q.id=c.reply) AS quoted
+        FROM space_comments c WHERE c.item=? AND c.rowid<? ORDER BY c.rowid DESC LIMIT ?`,
+        id,before ?? Number.MAX_SAFE_INTEGER,op==="detail"?51:-1).toArray();
+      const more = op==="detail" && comments.length>50;
+      if (more) comments.pop();
+      const commentPage = {
+        comments:comments.reverse(), commentsBefore:more?comments[0].cursor:null,
+        commentCount:db.exec<{n:number}>("SELECT COUNT(*) n FROM space_comments WHERE item=?",id).one().n
+      };
+      if (before!==undefined) return commentPage;
       return {
         ...item,
         ...(this.enterprise?{documentRole:rank===1.5?"reviewer":roles[rank]}:{}),
@@ -825,8 +842,7 @@ export class Spaces {
         history: db
           .exec("SELECT rev,author,modified FROM space_versions WHERE item=? ORDER BY rev DESC LIMIT 100", id)
           .toArray(),
-        comments: db.exec(`SELECT c.*, (SELECT count(*) FROM space_comment_ops o WHERE o.item=c.item AND o.comment=c.id) AS version
-          FROM space_comments c WHERE c.item=? ORDER BY c.rowid`, id).toArray(),
+        ...commentPage,
       };
     }
     if (op === "evidence") {
@@ -1017,7 +1033,7 @@ export class Spaces {
       }
       const prior=db.exec<{resolved:number}>("SELECT resolved FROM space_comments WHERE item=? AND id=?",id,comment).toArray()[0];
       check(prior,"评论不存在",404);
-      const current=db.exec<{n:number}>("SELECT count(*) n FROM space_comment_ops WHERE item=? AND comment=?",id,comment).one().n;
+      const current=db.exec<{n:number}>("SELECT coalesce(max(base)+1,0) n FROM space_comment_ops WHERE item=? AND comment=?",id,comment).one().n;
       if (b.operation) check(b.version===current && typeof b.resolved==="boolean","讨论状态已变化，请刷新",409);
       if (prior.resolved===target) return {ok:true};
       db.exec("INSERT INTO space_comment_ops VALUES(?,?,?,?,?,?)",id,actor,operation,comment,target,current);

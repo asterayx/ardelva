@@ -382,6 +382,7 @@
 "删除云端对话失败：%@" = "Couldn't delete cloud chat: %@";
 "删除失败：%@" = "Couldn't delete: %@";
 "删除定时任务" = "Delete scheduled task";
+"删除恢复稿" = "Delete copy";
 "删除技能「%@」？" = "Delete skill \"%@\"?";
 "删除模板「%@」？" = "Delete the template \"%@\"?";
 "删除记忆" = "Delete memory";
@@ -457,6 +458,7 @@
 "取消置顶" = "Unpin";
 "取消静音" = "Unmute";
 "另一个对话" = "Another conversation";
+"另存为新文件" = "Save a new copy";
 "另有 %lld 条还没到开始日期（🛫）" = "%lld more tasks haven't reached the start date (🛫)";
 "只删除这一次" = "Delete this event only";
 "只回答" = "Answer only";
@@ -1150,6 +1152,7 @@
 "每轮带上 %lld 条相关记忆" = "Include %lld relevant memories per turn";
 "每轮带上 %lld 段相关资料" = "Include %lld relevant passages per turn";
 "永久" = "Forever";
+"永久删除这份本机恢复稿？" = "Permanently delete this local recovery copy?";
 "没有可用的模型服务" = "No model provider available";
 "没有可用的麦克风" = "No microphone available";
 "没有可翻译的文字。" = "There's no text to translate.";

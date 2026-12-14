@@ -1,6 +1,7 @@
 import { limitedBody } from "./requestLimit";
 import type { Proof } from "./linkAccess";
 import { openShare } from "./shares";
+import { SecretBox } from "./secure";
 import { LegacyTokens } from "./legacyTokens";
 import type { Env } from "./types";
 import { configureNetGuard } from "./netguard";
@@ -42,6 +43,11 @@ export default {
       return stub.fetch("https://do/internal/tasks-feed", { method: "POST", body: JSON.stringify({ token: cal[2] }) });
     }
 
+    const exchange = url.pathname === "/api/me" && req.method === "GET" && req.headers.get("x-ardelva-browser") === "1";
+    if (exchange && (!req.headers.get("authorization")?.startsWith("Bearer ") ||
+        (req.headers.has("origin") && req.headers.get("origin") !== url.origin) ||
+        (req.headers.has("sec-fetch-site") && req.headers.get("sec-fetch-site") !== "same-origin")))
+      return Response.json({error:"登录请求无效"},{status:403});
     const auth = await authenticate(req, env, url);
     if ("error" in auth) return Response.json({ error: auth.error }, { status: auth.status });
 
@@ -68,9 +74,19 @@ export default {
       });
     }
     const response = await userStub(env, auth.userId).fetch(new Request(url.toString(), { method: req.method, headers, body: req.body, redirect: "manual" }));
-    if ((local || env.PERSONAL_STORAGE === "sync") && url.pathname === "/api/me" && req.method === "GET" && response.ok) {
+    if ((exchange || local || env.PERSONAL_STORAGE === "sync") && url.pathname === "/api/me" && req.method === "GET" && response.ok) {
       const me = await response.json<Record<string,unknown>>();
-      return Response.json({...me,...(local ? {personalStorage:"local"} : {})}, {headers:{"cache-control":"private, no-store"}});
+      const out = new Headers({"cache-control":"private, no-store"});
+      if (exchange) {
+        const token = req.headers.get("authorization")!.slice(7).trim();
+        // Only after /me has validated the credential. A fixed key stays
+        // revocable by config rotation and is never a plaintext browser cookie.
+        const legacy = auth.sessionId === LEGACY_SESSION;
+        const value = legacy ? await fixedSession(env, token) : token;
+        if (encodeURIComponent(value).length > 3800) return Response.json({error:"令牌过长"},{status:400});
+        out.set("set-cookie", setCookie(url, COOKIE, value, legacy ? 43200 : 180 * 86400));
+      }
+      return Response.json({...me,...(local ? {personalStorage:"local"} : {})}, {headers:out});
     }
     return response;
   },
@@ -152,6 +168,28 @@ const setCookie = (url: URL, name: string, value: string, maxAge: number, sameSi
 
 type Auth = { userId: string; sessionId: string; secret: string } | { error: string; status: number };
 
+function sessionBox(env: Env) {
+  const key = env.MASTER_KEY || env.AUTH_TOKENS || env.AUTH_TOKEN_DIGESTS;
+  return key ? new SecretBox("ardelva-browser-v1:" + key) : null;
+}
+
+async function fixedSession(env: Env, token: string) {
+  const box = sessionBox(env);
+  if (!box) throw Error("登录配置不可用");
+  return box.seal(JSON.stringify({token, expires: Date.now() + 43200_000}));
+}
+
+async function browserSession(env: Env, raw: string) {
+  if (!raw.startsWith("g:")) return parseToken(raw);
+  try {
+    const data = JSON.parse(await sessionBox(env)?.open(raw) || "null");
+    if (!data || !(data.expires > Date.now()) || typeof data.token !== "string") return null;
+    const userId = await legacyTokens.resolve(env.AUTH_TOKENS, data.token)
+      ?? await LegacyTokens.verified(env.AUTH_TOKEN_DIGESTS, data.token);
+    return userId ? {userId, sessionId: LEGACY_SESSION, secret:""} : null;
+  } catch { return null; }
+}
+
 async function authenticate(req: Request, env: Env, url: URL): Promise<Auth> {
   const header = req.headers.get("authorization") ?? "";
   // 查询参数里的令牌只用于 WebSocket（浏览器建 WebSocket 时加不了请求头）；其他接口放在地址里容易进日志、历史记录
@@ -168,7 +206,7 @@ async function authenticate(req: Request, env: Env, url: URL): Promise<Auth> {
     return { error: "未授权：令牌无效", status: 401 };
   }
   if (cookie) {
-    const t = parseToken(cookie);
+    const t = await browserSession(env, cookie);
     if (!t) return { error: "未登录", status: 401 };
     // 浏览器会话：防跨站请求。写操作必须带自定义头（跨站页面不经预检带不了），WebSocket 必须同源
     const origin = req.headers.get("origin");
@@ -370,12 +408,12 @@ async function handleAuth(req: Request, env: Env, url: URL): Promise<Response> {
   // 退出：吊销当前会话
   if (path === "/auth/logout" && req.method === "POST") {
     const raw = cookies(req)[COOKIE] ?? (req.headers.get("authorization") ?? "").replace(/^Bearer /, "");
-    const t = parseToken(raw);
+    const t = await browserSession(env, raw);
     if (cookies(req)[COOKIE] && req.headers.get("x-ardelva") !== "1") return Response.json({ error: "缺少请求头 x-ardelva" }, { status: 403 });
     if (t) {
       const expected = req.headers.get("x-ardelva-user");
       if (expected !== null && expected !== encodeURIComponent(t.userId)) return new Response(null, { status: 401 });
-      await userStub(env, t.userId).fetch("https://do/internal/logout", {
+      if (t.sessionId !== LEGACY_SESSION) await userStub(env, t.userId).fetch("https://do/internal/logout", {
         method: "POST", headers: { "x-user-id": t.userId }, body: JSON.stringify(t),
       });
     }

@@ -52,19 +52,24 @@ final class Uploader {
     /// 队列里多了一段（信息已经写好）：开始上传
     func enqueued(saved: Bool) {
         guard saved else { lastError = String(localized: "无法保存上传信息，录音已留在本机"); return }
-        pending = items().count
         kick()
     }
 
     /// 丢掉一段（整段静音）
     func discard(_ file: URL) { try? FileManager.default.removeItem(at: file) }
 
+    private var rescan = false
+    private var retryScheduled = false
+
     func kick() {
-        guard !running else { return }
+        guard !running else { rescan = true; return }
         running = true
         Task {
             _ = await Account.shared.verifyRecordingOwner()
-            await run()
+            repeat {
+                rescan = false
+                await run()
+            } while rescan
             running = false
         }
     }
@@ -86,49 +91,64 @@ final class Uploader {
     }
 
     private func run() async {
-        var tries = 0
-        while let item = items().first {
-            let (file, m) = item
-            guard let api = Account.shared.api, m.owner == Account.shared.recordingOwner else { lastError = String(localized: "没有登录，录音先存在这台 Mac 上"); return }
-            guard let data = try? Data(contentsOf: file) else { lastError = String(localized: "暂时无法读取录音"); scheduleRetry(); return }
-            var q = URLComponents()
-            q.queryItems = [
-                URLQueryItem(name: "session", value: m.session), URLQueryItem(name: "track", value: m.track),
-                URLQueryItem(name: "seq", value: String(m.seq)), URLQueryItem(name: "at", value: String(m.at)),
-                URLQueryItem(name: "start", value: String(m.start)), URLQueryItem(name: "duration", value: String(m.duration)),
-            ]
-            do {
-                _ = try await api.raw("POST", "/meetings/\(API.segment(m.meetingId))/chunks?" + (q.percentEncodedQuery ?? ""),
-                                      body: data, contentType: "audio/mp4", timeout: 120)
-                remove(file)
-                lastError = nil
-                tries = 0
-            } catch {
-                if let code = (error as? API.Failure)?.statusCode, (400..<500).contains(code), code != 401, code != 408, code != 429 {
-                    let failed = directory.appendingPathComponent("failed", isDirectory: true)
-                    do {
-                        try FileManager.default.createDirectory(at: failed, withIntermediateDirectories: true)
-                        let target = failed.appendingPathComponent(file.lastPathComponent)
-                        try FileManager.default.moveItem(at: file, to: target)
-                        try FileManager.default.moveItem(at: file.appendingPathExtension("json"), to: target.appendingPathExtension("json"))
-                    } catch { lastError = error.localizedDescription; return }
-                    lastError = error.localizedDescription
-                } else {
-                    tries += 1
-                    lastError = (error as? API.Failure)?.statusCode == 401 ? String(localized: "登录已失效，请重新登录（录音先存在这台 Mac 上）") : String(localized: "上传失败，稍后自动重试")
-                    if tries >= 6 { pending = items().count; scheduleRetry(); return }
-                    try? await Task.sleep(for: .seconds(min(60, 3 * pow(2, Double(tries)))))
+        let batch = items()
+        pending = batch.count
+        var unreadable = false
+        for (file, m) in batch {
+            var tries = 0
+            while true {
+                guard let api = Account.shared.api, m.owner == Account.shared.recordingOwner else { lastError = String(localized: "没有登录，录音先存在这台 Mac 上"); return }
+                guard let data = try? Data(contentsOf: file) else {
+                    // A locked or damaged file must not block the rest of this batch.
+                    unreadable = true
+                    break
                 }
+                var q = URLComponents()
+                q.queryItems = [
+                    URLQueryItem(name: "session", value: m.session), URLQueryItem(name: "track", value: m.track),
+                    URLQueryItem(name: "seq", value: String(m.seq)), URLQueryItem(name: "at", value: String(m.at)),
+                    URLQueryItem(name: "start", value: String(m.start)), URLQueryItem(name: "duration", value: String(m.duration)),
+                ]
+                do {
+                    _ = try await api.raw("POST", "/meetings/\(API.segment(m.meetingId))/chunks?" + (q.percentEncodedQuery ?? ""),
+                                          body: data, contentType: "audio/mp4", timeout: 120)
+                    remove(file)
+                    lastError = nil
+                } catch {
+                    if let code = (error as? API.Failure)?.statusCode, (400..<500).contains(code), code != 401, code != 408, code != 429 {
+                        let failed = directory.appendingPathComponent("failed", isDirectory: true)
+                        do {
+                            try FileManager.default.createDirectory(at: failed, withIntermediateDirectories: true)
+                            let target = failed.appendingPathComponent(file.lastPathComponent)
+                            try FileManager.default.moveItem(at: file, to: target)
+                            try FileManager.default.moveItem(at: file.appendingPathExtension("json"), to: target.appendingPathExtension("json"))
+                        } catch { lastError = error.localizedDescription; return }
+                        lastError = error.localizedDescription
+                    } else {
+                        tries += 1
+                        lastError = (error as? API.Failure)?.statusCode == 401 ? String(localized: "登录已失效，请重新登录（录音先存在这台 Mac 上）") : String(localized: "上传失败，稍后自动重试")
+                        if tries >= 6 { scheduleRetry(); return }
+                        try? await Task.sleep(for: .seconds(min(60, 3 * pow(2, Double(tries)))))
+                        continue
+                    }
+                }
+                pending -= 1
+                break
             }
-            pending = items().count
         }
-        pending = 0
+        if unreadable {
+            lastError = String(localized: "暂时无法读取录音")
+            scheduleRetry()
+        }
     }
 
     /// 连续失败后过 5 分钟再试（有网络变化时也会立刻试）
     private func scheduleRetry() {
+        guard !retryScheduled else { return }
+        retryScheduled = true
         Task {
             try? await Task.sleep(for: .seconds(300))
+            retryScheduled = false
             kick()
         }
     }

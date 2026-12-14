@@ -635,6 +635,8 @@ export class Org extends DurableObject<Env> {
         }
         const args = m === "GET" && (seg.length === 2 || seg[2]==="index") && url.searchParams.has("page")
           ? {page:true, since:url.searchParams.get("since"), start:url.searchParams.get("start")}
+          : m === "GET" && seg[2] === "detail" && url.searchParams.has("commentsBefore")
+          ? {commentsBefore:Number(url.searchParams.get("commentsBefore"))}
           : body<Form>();
         if (seg[2] === "dictation" && args.configRev !== Number(this.kv("configRev") ?? 0))
           return fail("组织配置已更新，请刷新后重试",409);

@@ -385,3 +385,6 @@
 "暂时无法读取录音" = "The recording is temporarily unavailable";
 "登录身份已更新" = "Your sign-in has changed";
 "文件已变化，本机修改已另存为恢复稿" = "The file has changed. Your edits were saved in a local recovery draft.";
+"另存为新文件" = "Save a new copy";
+"删除恢复稿" = "Delete copy";
+"永久删除这份本机恢复稿？" = "Permanently delete this local recovery copy?";

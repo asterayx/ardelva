@@ -14,9 +14,19 @@ export function RecentDocuments({ notes, open, create }: {
   const pins = usePins(s => s.items);
   const { docs, pinned } = useMemo(() => {
     const pinned = new Set(pins.filter(p => p.kind === "note").map(p => p.id));
-    const docs = notes.filter(n => n.kind === "md" && !inFolder(n.path, folders.templates) && !inFolder(n.path, folders.skills));
-    docs.sort((a,b) => Number(pinned.has(b.id)) - Number(pinned.has(a.id)) || b.mtime - a.mtime);
-    return { docs: docs.slice(0, 20), pinned };
+    // Keep a stable top 20 without allocating and sorting the whole library.
+    const docs: NoteMeta[] = [];
+    const compare = (a:NoteMeta,b:NoteMeta) =>
+      Number(pinned.has(b.id))-Number(pinned.has(a.id)) || b.mtime-a.mtime;
+    for (const note of notes) {
+      if (note.kind!=="md" || (docs.length===20 && compare(note,docs[19])>=0)) continue;
+      if (inFolder(note.path,folders.templates) || inFolder(note.path,folders.skills)) continue;
+      let pos=docs.length;
+      while (pos && compare(note,docs[pos-1])<0) pos--;
+      docs.splice(pos,0,note);
+      if (docs.length>20) docs.pop();
+    }
+    return { docs, pinned };
   }, [notes, folders, pins]);
   return <section className="recent-docs">
     <div className="notes-home-actions">

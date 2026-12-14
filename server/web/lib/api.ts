@@ -1,4 +1,4 @@
-// 网页端的 REST 客户端：同源的 /api，令牌放在 Authorization 头里
+// 网页端的 REST 客户端：同源 /api 使用 HttpOnly 会话，登录交换时才提交令牌
 import type {
   ChatMessage, Conversation, RunRecord, UserConfig, ScheduledTask, Schedule, RunLog, OutputFile,
 } from "../../src/protocol";
@@ -18,7 +18,7 @@ const TOKEN_KEY = "ardelva.token";
 const SIGNED_OUT_KEY = "ardelva.signedOut";
 
 /// 登录方式：通常是 Logto 登录后的 cookie 会话（脚本读不到）；
-/// 服务端没配 OIDC 时退回旧版访问令牌（存在 localStorage，用 Bearer 发送）
+/// 旧版访问令牌只在升级时读取一次，交换为 HttpOnly 会话。
 // The recorder is lazy loaded. Session teardown must not depend on another network fetch.
 let beforeReset: (() => Promise<void>) | undefined;
 export function onSessionEnd(fn: () => Promise<void>) { beforeReset = fn; }
@@ -45,7 +45,15 @@ export const auth = {
     window.addEventListener("storage", check);
     return () => window.removeEventListener("storage", check);
   },
-  set(token: string) { localStorage.setItem(TOKEN_KEY, token); },
+  async exchange(token: string): Promise<Me> {
+    const previous = storedToken();
+    const res = await fetch("/api/me", {cache:"no-store", credentials:"same-origin", redirect:"error",
+      headers:{authorization:"Bearer " + token, "x-ardelva-browser":"1"}});
+    if (!res.ok) throw new APIError((await res.json().catch(()=>null))?.error || String(res.status), res.status);
+    const me = await res.json();
+    if (previous && storedToken() === previous) localStorage.removeItem(TOKEN_KEY);
+    return me;
+  },
   clear() {
     if (this.changed()) return;
     try {
@@ -63,7 +71,7 @@ export const auth = {
     h.set("x-ardelva", "1");
   },
   login(returnTo = location.pathname) {
-    // App 壳：内置网页里不能做 Google 等登录，交给壳用系统浏览器走 PKCE，拿到设备令牌后壳写回 ardelva.token 并重新载入
+    // App 壳：内置网页里不能做 Google 等登录，交给壳用系统浏览器走 PKCE，由壳直接交换为 HttpOnly 会话后重新载入
     if (shell) { void shellInvoke("shell_login", { returnTo }); return; }
     const fresh = localStorage.getItem(SIGNED_OUT_KEY) === "1" ? "&prompt=login" : "";
     location.href = `/auth/login?return=${encodeURIComponent(returnTo)}${fresh}`;

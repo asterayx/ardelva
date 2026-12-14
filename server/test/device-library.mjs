@@ -324,7 +324,7 @@ try{
  const admin=page.locator(".mmenu").getByRole("button",{name:"组织管理中心"});
  await admin.click();
  await page.waitForURL(dev.base+"/org/"+org.id);
- await page.evaluate(()=>localStorage.removeItem("ardelva.token"));
+ await page.evaluate(async ()=>(await import("/web/lib/api.ts")).auth.logout());
  await page.goto("about:blank");
  await signIn("member");
  assert.equal(await page.locator(".mmenu").getByText("组织管理中心").count(),0);
