@@ -1,0 +1,4 @@
+{"phase":"first","users":10,"size":1000,"n":10,"scans":10,"failures":0,"p50":45.06,"p95":71.58,"p99":71.58}
+{"phase":"hot","users":10,"size":1000,"n":100,"scans":0,"failures":0,"p50":12.47,"p95":33.3,"p99":70.3}
+{"phase":"first","users":10,"size":10000,"n":10,"scans":10,"failures":0,"p50":206.71,"p95":338.16,"p99":338.16}
+{"phase":"hot","users":10,"size":10000,"n":100,"scans":0,"failures":0,"p50":10.84,"p95":21.84,"p99":41.06}
