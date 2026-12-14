@@ -12,7 +12,7 @@ export function demoReadAllowed(method: string, path: string) {
   }
   // These queries take structured filters and cursors, but never save them.
   return method === "POST" && (path === "/spaces/search" ||
-    /^\/spaces\/[0-9a-f-]+\/(?:search|(?:activity|page|summary|view)\/[0-9a-f-]+)$/.test(path));
+    /^\/spaces\/[0-9a-f-]+\/(?:search|(?:activity|page|summary|renderView)\/[0-9a-f-]+)$/.test(path));
 }
 
 const denied = () => Response.json({error:"演示组织仅供查看"}, {status:403});

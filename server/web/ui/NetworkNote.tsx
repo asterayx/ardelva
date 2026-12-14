@@ -167,7 +167,7 @@ export function NetworkNote({
           subscribers.current.delete(fn);
         };
       },
-      load: async (spec, offset) => api("POST", endpoint("view", spec.source.tableId), { spec, page:{offset}, lang }),
+      load: async (spec, offset) => api("POST", endpoint("renderView", spec.source.tableId), { spec, page:{offset}, lang }),
     },
     async read(id) {
       if (id === item.id) return { note, content: item.text };

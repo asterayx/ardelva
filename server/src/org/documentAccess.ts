@@ -103,6 +103,7 @@ export const directOps = new Set([
   "resolve",
   "page",
   "view",
+  "renderView",
   "summary",
   "cell",
   "save",

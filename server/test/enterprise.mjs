@@ -260,12 +260,25 @@ try{
   const {seq}=await get(owner,"/tables");
   const {tables:[order,client]}=await post(owner,homePath+"/copyTables",{seq,ids:[orders.id,clients.id]});
   const page=homePath+"/page/"+order;
+  // Layout saves must reach the mutation handler, not the declarative view reader.
+  const saveView=homePath+"/view/"+order;
+  const revision=async()=> (await get(owner,homePath+"/detail/"+order)).rev;
+  const rev=await revision();
+  await post(owner,saveView,{shared:true,rev,presentation:{layout:"board"}});
+  assert.equal((await post("staff",page,{})).presentation.layout,"board");
+  await post(owner,saveView,{shared:true,rev,presentation:{layout:"grid"}},409);
+  await post("staff",saveView,{shared:true,rev:await revision(),presentation:{layout:"grid"}},403);
+  await post(owner,saveView,{shared:true,rev:await revision(),presentation:{layout:"cards"}});
+  assert.equal((await post("staff",page,{})).presentation.layout,"cards");
+  await post("staff",saveView,{presentation:{layout:"board"}});
+  assert.equal((await post("staff",page,{})).presentation.layout,"board");
+  assert.equal((await post(owner,page,{})).presentation.layout,"cards");
   const fields=(await post("staff",page,{})).fields;
   const col=name=>fields.find(f=>f.name===name).id;
   const spec={version:1,source:{kind:"table",tableId:order},query:{kind:"rows"},presentation:{kind:"table"}};
   const graph={...spec,query:{kind:"aggregate",groupBy:[{columnId:col("编号")}],metrics:[{id:"sum",fn:"sum",columnId:col("合计")}]},presentation:{kind:"chart",chartType:"bar"}};
-  const embed=()=>post("staff",homePath+"/view/"+order,{spec});
-  const chart=(status=200)=>post("staff",homePath+"/view/"+order,{spec:graph},status);
+  const embed=()=>post("staff",homePath+"/renderView/"+order,{spec});
+  const chart=(status=200)=>post("staff",homePath+"/renderView/"+order,{spec:graph},status);
   assert.ok(JSON.stringify((await embed()).data).includes("27183"));
   assert.ok(JSON.stringify((await chart()).data).includes("27183"));
   const before=await post("staff",page,{});
@@ -273,7 +286,7 @@ try{
   await post(owner,homePath+"/documentAccess/"+client,{inherit:false,version:0,rules:[]});
   assert.doesNotMatch(JSON.stringify(await embed()),/受限公司|27183/);
   assert.doesNotMatch(JSON.stringify(await chart(400)),/受限公司|27183/);
-  await post("staff",homePath+"/view/"+client,{spec:{...spec,source:{kind:"table",tableId:client}}},404);
+  await post("staff",homePath+"/renderView/"+client,{spec:{...spec,source:{kind:"table",tableId:client}}},404);
   const redacted=await post("staff",page,{cursor:before.cursor});
   assert.deepEqual(redacted.fields.map(f=>f.name),["编号"]);
   assert.doesNotMatch(JSON.stringify(redacted),/受限公司|27183/);
