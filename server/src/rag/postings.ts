@@ -78,11 +78,15 @@ export function backfillPostings(db: SqlStorage, source: Source, limit = 64): bo
   return ready(db, source);
 }
 
+export function matchTerm(term: string) {
+  return '"' + encoded(term) + '"';
+}
+
 export function lookup(db: SqlStorage, source: Source, query: string, mode: "any" | "exact" = "any") {
   if (!initPostings(db, source) || !ready(db, source)) return null;
   const words = terms(query).filter(t => mode === "any" || t.startsWith("=")).slice(0, 24);
   if (!words.length) return null;
   const idx = source + "_fts";
   return {sql: `SELECT rowid FROM ${idx} WHERE ${idx} MATCH ?`,
-    bindings: [words.map(word => '"' + encoded(word) + '"').join(" OR ")]};
+    bindings: [words.map(matchTerm).join(" OR ")]};
 }

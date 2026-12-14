@@ -1,6 +1,7 @@
 // Synthetic SQLite subset. No remote model, ACL cost or production records.
 import { candidates, rankPassages } from "../../src/org/knowledge.ts";
-import { signatureFor } from "../../src/org/knowledgeIndex.ts";
+import { initKnowledge, signatureFor } from "../../src/org/knowledgeIndex.ts";
+import { backfillPostings } from "../../src/rag/postings.ts";
 import { EmbeddingClient } from "../../src/memory/retrieval.ts";
 import { defaultConfig } from "../../src/defaults.ts";
 import { DatabaseSync } from "node:sqlite";
@@ -12,8 +13,17 @@ EmbeddingClient.prototype.embedOne = async () => v;
 const db = new DatabaseSync(":memory:");
 const sql = {
   exec(stmt, ...args) {
+    if (/^\s*CREATE/i.test(stmt)) {
+      db.exec(stmt);
+      return;
+    }
     const s = db.prepare(stmt);
+    if (!s.columns().length) {
+      s.run(...args);
+      return;
+    }
     return {
+      one: () => s.get(...args),
       toArray: () => s.all(...args),
       [Symbol.iterator]: () => s.iterate(...args),
     };
@@ -46,11 +56,17 @@ for (let i = 0; i < 5000; i++) {
     put.run(id, j, text + (i * 10 + j), sig, new Uint8Array(v.buffer));
   }
 }
+// The original fixture bulk-loads already chunked data, as in a migration.
+// Keep the timed section independent of indexing and use the real backfill.
+initKnowledge(sql);
+for (let n = 0; !backfillPostings(sql,"team_passages",128); n++) {
+  if (n > 400) throw Error("FTS backfill incomplete");
+}
 db.exec("commit");
 const q = "采购合同的验收期限和回款计划是什么？";
 for (const count of [1, 2, 10]) {
   const rs = rooms.slice(0, count);
-  const ts = [];
+  const ts = [], partial = [];
   for (let i = 0; i < 4; i++) {
     const a = performance.now(),
       { docs, complete } = candidates(sql, rs, q),
@@ -68,6 +84,7 @@ for (const count of [1, 2, 10]) {
       new AbortController().signal,
     );
     if (!out.methods.includes("向量")) throw Error(JSON.stringify(out.methods));
+    partial.push(out.partial);
     ts.push([Math.round(b - a), Math.round(performance.now() - b)]);
   }
   console.log(
@@ -75,6 +92,7 @@ for (const count of [1, 2, 10]) {
       rooms: count,
       passages: count * 5000,
       lexicalAndRankMs: ts,
+      partial,
     }),
   );
 }
