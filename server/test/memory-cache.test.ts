@@ -579,3 +579,37 @@ test("提炼后等待向量期间原文被改写，旧事实不能入库，重�
   assert.match(result.text, /\[\[华东机械#联系人\]\].*李经理负责采购/);
   assert.doesNotMatch(result.text, /王总/);
 });
+
+for (const phase of ["generation","approval","commit"]) test("合并迁移建议的任一来源变化即拒绝旧内容 " + phase, async t => {
+  const h = harness();
+  const page = await savePage(h, "客户/华东机械.md", ORG);
+  const a = (await h.svc.add("第一项 CEDAR712", "工作"))!;
+  const b = (await h.svc.add("第二项 FIR859", "工作"))!;
+  const edit = () => h.svc.update(a.id, "人工修改后 BIRCH460");
+  h.complete = async system => {
+    assert.equal(system,migrateSystem);
+    if (phase === "generation") await edit();
+    return JSON.stringify({keep:[],pages:[{
+      page:page.path,anchor:"联系人",text:"- CEDAR712 和 FIR859",ids:[a.id,b.id,"nope"],
+    }]});
+  };
+  await h.svc.migrate();
+  assert.equal(h.svc.lastError,null);
+  if (phase === "generation") assert.deepEqual(h.svc.pending(),[]);
+  else {
+    const pending = h.svc.pending()[0];
+    assert.deepEqual(pending.page?.sourceIds,[a.id,b.id]);
+    if (phase === "approval") await edit();
+    else {
+      const save = h.notes.saveMd.bind(h.notes);
+      t.mock.method(h.notes,"saveMd",async (...args:Parameters<typeof save>)=>{
+        await edit();
+        return save(...args);
+      });
+    }
+    await assert.rejects(h.svc.approve(pending.id),/迁移来源已变更/);
+  }
+  assert.equal(h.svc.getMemory(a.id)?.content,"人工修改后 BIRCH460");
+  assert.equal(h.svc.getMemory(b.id)?.content,"第二项 FIR859");
+  assert.equal(h.notes.find({id:page.id})!.content,ORG);
+});

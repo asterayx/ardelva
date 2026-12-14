@@ -1035,17 +1035,21 @@ export class MemoryService {
   async applyPage(p: PageSuggestion, batch: string = newBatch(), noteId?: string | null): Promise<NotePage> {
     const notes = this.notes;
     if (!notes) throw new PageEditError("笔记库不可用");
+    const revisions = new Map(p.sourceRevisions);
+    const validate = p.sourceIds?.length ? () => {
+      if (p.sourceIds!.some(id => this.db.memoryRevision(id) !== revisions.get(id)))
+        throw new PageEditError("迁移来源已变更，无法确认旧建议");
+    } : undefined;
+    validate?.();
     let page = this.resolvePage(p, noteId);
     if (!page) {
       if (!p.newPage) throw new PageEditError(`没有找到页面「${p.page}」`);
-      page = await notes.create(canonicalType(p.newPage.type) || "人", p.newPage.title);
+      page = await notes.create(canonicalType(p.newPage.type) || "人", p.newPage.title, validate);
     }
     const r = applyToSection(page.content, p.anchor, p.action, this.withProvenance(p));
-    const saved = await notes.save(page.id, page.path, page.rev, r.content);
+    const saved = await notes.save(page.id, page.path, page.rev, r.content, validate);
     if (p.from == null && p.sourceIds?.length) {
-      const rev = new Map(p.sourceRevisions);
-      const ids = p.sourceIds.filter((id) => rev.get(id) === this.db.memoryRevision(id)
-        && this.memories.some((m) => m.id === id && !isKnowledge(m)));
+      const ids = p.sourceIds.every(id => revisions.get(id) === this.db.memoryRevision(id)) ? p.sourceIds : [];
       if (ids.length) {
         await this.apply(ids.map((id) => ({ op: "delete", id })), batch, null, `已写进页面「${pageName(saved.path)}」`);
       }
@@ -1880,9 +1884,17 @@ export class MemoryService {
           if (ops.length) await this.apply(ops, batch, null, "迁移整理");
           if (epoch !== this.memoryEpoch) return;
           for (const m of group) if (!this.memories.includes(m)) ids.delete(m.id);
+          // A page contains a single model synthesis. Never trim a changed
+          // source ID and keep its text mixed into another record.
+          const original = new Set(group.map(m => m.id));
           const used = new Set<string>();
-          const sugg = parsed.pages.map((p) => ({ ...p, sourceIds: (p.sourceIds ?? []).filter((id) => ids.has(id) && !used.has(id) && (used.add(id), true)) }))
-            .filter((p) => p.sourceIds.length > 0);
+          const sugg: PageSuggestion[] = [];
+          for (const p of parsed.pages) {
+            const sources = [...new Set(p.sourceIds)].filter(id => original.has(id));
+            if (!sources.length || sources.some(id => !ids.has(id) || used.has(id))) continue;
+            for (const id of sources) used.add(id);
+            sugg.push({...p, sourceIds:sources});
+          }
           if (sugg.length && this.notes) this.queuePages(sugg, batch, null);
           for (const id of ids) seen.add(id);
           this.db.setMeta("migrate.seen", JSON.stringify([...seen]));

@@ -925,13 +925,14 @@ export class NotesService {
   /// client：客户端标识（HTTP 上传时是登录会话，网页再加上标签页）。同一个客户端接连上传的各版是一条线上的，
   /// 后一版是在前一版上接着改的：baseRev 之后这个客户端自己又写过时，以它最后交上来的原文为合并基准，
   /// 不会把自己上一版当成别处的修改（上传被打断、没来得及记下新版本号时）
-  async saveMd(input: { id?: string | null; path: string; baseRev?: number; content: string; mtime?: number; client?: string | null; operation?: string }, device: string | null): Promise<SaveResult> {
+  async saveMd(input: { id?: string | null; path: string; baseRev?: number; content: string; mtime?: number; client?: string | null; operation?: string }, device: string | null, beforeCommit?: () => void): Promise<SaveResult> {
     const path = this.requirePath(input.path);
     if (!isMarkdown(path)) throw new NoteError("笔记文件要以 .md 结尾");
     if (typeof input.content !== "string") throw new NoteError("缺少 content");
     const content = input.content;
     if (enc.encode(content).byteLength > MAX_NOTE_BYTES) throw new NoteError("笔记超过 1 MB，请拆成几篇");
     const hash = await sha256Hex(content); // 先算好（异步），之后的读写之间没有 await，不会被别的请求插进来
+    beforeCommit?.();
     const baseRev = Math.max(0, Math.floor(Number(input.baseRev) || 0));
     const mtime = Number(input.mtime) || Date.now();
     const reqId = input.id?.toUpperCase();
@@ -962,12 +963,14 @@ export class NotesService {
       const today = pathKey(path) === pathKey(this.dailyNotePath() ?? "");
       const full = today ? this.withTodayChats(content) : content;
       const fullHash = full === content ? hash : await sha256Hex(full);
-      if (full !== content && (this.byId(id) || this.occupied(path))) return this.saveMd(input, device);
+      beforeCommit?.();
+      if (full !== content && (this.byId(id) || this.occupied(path))) return this.saveMd(input, device, beforeCommit);
       const r = this.writeMd(id, path, full, fullHash, 1, mtime, device, undefined, full === content ? by : { ...by, sent: content });
       return full === content ? { note: this.meta(r) } : { note: this.meta(r), content: full, merged: true };
     }
 
     const target = cur.path;
+    if (beforeCommit && baseRev !== cur.rev) throw new NoteError("笔记已修改，请刷新后确认",409);
     if (cur.hash === hash) return { note: this.meta(cur) };
     if (reqId && pathKey(path) !== pathKey(target)) throw new NoteError("笔记已移动，请先同步", 409);
     if (baseRev > cur.rev) throw new NoteError("笔记版本不一致，请先同步", 409);
