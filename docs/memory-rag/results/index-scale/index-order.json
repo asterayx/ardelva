@@ -1,0 +1,175 @@
+{
+  "runtime": "v24.22.3",
+  "synthetic": true,
+  "cases": 24,
+  "results": [
+    {
+      "reason": "access",
+      "phase": "credential",
+      "oldCalls": 0,
+      "newCalls": 0,
+      "pieces": 0
+    },
+    {
+      "reason": "withdraw",
+      "phase": "credential",
+      "oldCalls": 0,
+      "newCalls": 0,
+      "pieces": 0
+    },
+    {
+      "reason": "delete",
+      "phase": "credential",
+      "oldCalls": 0,
+      "newCalls": 0,
+      "pieces": 0
+    },
+    {
+      "reason": "archive",
+      "phase": "credential",
+      "oldCalls": 0,
+      "newCalls": 0,
+      "pieces": 0
+    },
+    {
+      "reason": "expire",
+      "phase": "credential",
+      "oldCalls": 0,
+      "newCalls": 0,
+      "pieces": 0
+    },
+    {
+      "reason": "edit",
+      "phase": "credential",
+      "oldCalls": 0,
+      "newCalls": 1,
+      "pieces": 1
+    },
+    {
+      "reason": "model",
+      "phase": "credential",
+      "oldCalls": 0,
+      "newCalls": 1,
+      "pieces": 1
+    },
+    {
+      "reason": "rebuild",
+      "phase": "credential",
+      "oldCalls": 0,
+      "newCalls": 1,
+      "pieces": 1
+    },
+    {
+      "reason": "access",
+      "phase": "out-of-order",
+      "oldCalls": 1,
+      "newCalls": 0,
+      "pieces": 0
+    },
+    {
+      "reason": "withdraw",
+      "phase": "out-of-order",
+      "oldCalls": 1,
+      "newCalls": 0,
+      "pieces": 0
+    },
+    {
+      "reason": "delete",
+      "phase": "out-of-order",
+      "oldCalls": 1,
+      "newCalls": 0,
+      "pieces": 0
+    },
+    {
+      "reason": "archive",
+      "phase": "out-of-order",
+      "oldCalls": 1,
+      "newCalls": 0,
+      "pieces": 0
+    },
+    {
+      "reason": "expire",
+      "phase": "out-of-order",
+      "oldCalls": 1,
+      "newCalls": 0,
+      "pieces": 0
+    },
+    {
+      "reason": "edit",
+      "phase": "out-of-order",
+      "oldCalls": 1,
+      "newCalls": 1,
+      "pieces": 1
+    },
+    {
+      "reason": "model",
+      "phase": "out-of-order",
+      "oldCalls": 1,
+      "newCalls": 1,
+      "pieces": 1
+    },
+    {
+      "reason": "rebuild",
+      "phase": "out-of-order",
+      "oldCalls": 1,
+      "newCalls": 1,
+      "pieces": 1
+    },
+    {
+      "reason": "access",
+      "phase": "retry",
+      "oldCalls": 1,
+      "newCalls": 0,
+      "pieces": 0
+    },
+    {
+      "reason": "withdraw",
+      "phase": "retry",
+      "oldCalls": 1,
+      "newCalls": 0,
+      "pieces": 0
+    },
+    {
+      "reason": "delete",
+      "phase": "retry",
+      "oldCalls": 1,
+      "newCalls": 0,
+      "pieces": 0
+    },
+    {
+      "reason": "archive",
+      "phase": "retry",
+      "oldCalls": 1,
+      "newCalls": 0,
+      "pieces": 0
+    },
+    {
+      "reason": "expire",
+      "phase": "retry",
+      "oldCalls": 1,
+      "newCalls": 0,
+      "pieces": 0
+    },
+    {
+      "reason": "edit",
+      "phase": "retry",
+      "oldCalls": 1,
+      "newCalls": 1,
+      "pieces": 1
+    },
+    {
+      "reason": "model",
+      "phase": "retry",
+      "oldCalls": 1,
+      "newCalls": 1,
+      "pieces": 1
+    },
+    {
+      "reason": "rebuild",
+      "phase": "retry",
+      "oldCalls": 1,
+      "newCalls": 1,
+      "pieces": 1
+    }
+  ]
+}

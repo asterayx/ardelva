@@ -1,0 +1,150 @@
+{
+  "runtime": "v24.22.3",
+  "synthetic": true,
+  "cases": 13,
+  "results": [
+    {
+      "mode": "secret",
+      "stream": false,
+      "calls": 0,
+      "verifications": 1,
+      "status": 409,
+      "typedError": false,
+      "errorEvent": false,
+      "deltas": 0,
+      "answerReleased": false
+    },
+    {
+      "mode": "model",
+      "stream": false,
+      "calls": 0,
+      "verifications": 0,
+      "status": 409,
+      "typedError": true,
+      "errorEvent": false,
+      "deltas": 0,
+      "answerReleased": false
+    },
+    {
+      "mode": "retry",
+      "stream": false,
+      "calls": 1,
+      "verifications": 2,
+      "status": 409,
+      "typedError": false,
+      "errorEvent": false,
+      "deltas": 0,
+      "answerReleased": false
+    },
+    {
+      "mode": "live",
+      "stream": false,
+      "calls": 1,
+      "verifications": 2,
+      "status": 409,
+      "typedError": false,
+      "errorEvent": false,
+      "deltas": 0,
+      "answerReleased": false
+    },
+    {
+      "mode": "archive",
+      "stream": false,
+      "calls": 1,
+      "verifications": 2,
+      "status": 200,
+      "typedError": false,
+      "errorEvent": false,
+      "deltas": 0,
+      "answerReleased": true
+    },
+    {
+      "mode": "ttl",
+      "stream": false,
+      "calls": 1,
+      "verifications": 2,
+      "status": 409,
+      "typedError": false,
+      "errorEvent": false,
+      "deltas": 0,
+      "answerReleased": false
+    },
+    {
+      "mode": "secret",
+      "stream": true,
+      "calls": 0,
+      "verifications": 1,
+      "status": 200,
+      "typedError": false,
+      "errorEvent": true,
+      "deltas": 0,
+      "answerReleased": false
+    },
+    {
+      "mode": "model",
+      "stream": true,
+      "calls": 0,
+      "verifications": 0,
+      "status": 200,
+      "typedError": false,
+      "errorEvent": true,
+      "deltas": 0,
+      "answerReleased": false
+    },
+    {
+      "mode": "retry",
+      "stream": true,
+      "calls": 1,
+      "verifications": 2,
+      "status": 200,
+      "typedError": false,
+      "errorEvent": true,
+      "deltas": 0,
+      "answerReleased": false
+    },
+    {
+      "mode": "live",
+      "stream": true,
+      "calls": 1,
+      "verifications": 2,
+      "status": 200,
+      "typedError": false,
+      "errorEvent": true,
+      "deltas": 0,
+      "answerReleased": false
+    },
+    {
+      "mode": "archive",
+      "stream": true,
+      "calls": 1,
+      "verifications": 3,
+      "status": 200,
+      "typedError": false,
+      "errorEvent": false,
+      "deltas": 1,
+      "answerReleased": true
+    },
+    {
+      "mode": "ttl",
+      "stream": true,
+      "calls": 1,
+      "verifications": 2,
+      "status": 200,
+      "typedError": false,
+      "errorEvent": true,
+      "deltas": 0,
+      "answerReleased": false
+    },
+    {
+      "mode": "midstream",
+      "stream": true,
+      "calls": 1,
+      "verifications": 3,
+      "status": 200,
+      "typedError": false,
+      "errorEvent": true,
+      "deltas": 1,
+      "answerReleased": false
+    }
+  ]
+}
