@@ -2,7 +2,15 @@
 
 2026-12-14 · [实现 PR #91](https://github.com/asterayx/ardelva/pull/91) · demo@b43f045 → 候选 afcf51f · [设计与验收合同](implementation.md)
 
-**可进行隔离 Demo 功能验证，P6 容量与稳定性未获放行。** 小样本检索质量、授权回归、托管功能和目标负载分别判定。所有外发的测试资料和账号均为合成。未向模型发送现有演示资料。
+**Cloudflare Demo 功能验收已通过，P6 容量与稳定性未获放行。** 小样本检索质量、授权回归、托管功能和目标负载分别判定。所有外发的测试资料和账号均为合成。未向模型发送现有演示资料。
+
+## 托管 Demo 验收
+
+[PR #91](https://github.com/asterayx/ardelva/pull/91) 最终头提交 `7412db6` 的[服务端与浏览器回归](https://github.com/asterayx/ardelva/actions/runs/49321901726)、升级、逻辑和分支检查全部通过。合入 demo 后，[发布工作流](https://github.com/asterayx/ardelva/actions/runs/49325899929)验证了 SSO、只读隔离和企业权限，并发布独立演示 Worker。2026-12-14 15:49 UTC 前后两次发布检查和独立公开健康检查均返回合并提交 `c2476cf`。[脱敏记录](results/p6-hosted-demo.json)包含版本、运行与作业 ID，可与[发布日志](https://github.com/asterayx/ardelva/actions/runs/49325899929/job/151783975341)的 MRAG_DEMO_RESULT 核对。
+
+[一次性账号验收](../../server/demo/mrag-smoke.mjs)先确认新用户、空个人库及三个模型服务的地址。向量检索和重排找到了本次合成记忆，Quick Ask 通过显式证据回答了随机编号。删除后按 ID 复查返回 404。没有加入组织、修改既有 30 个账号或调用生产站。凭据限指定接口和演示版本，生成后六分钟失效，后续常规发布也不附带此次验证摘要。账号元数据和操作日志可能保留。仓库不保存令牌、随机编号或响应正文。
+
+本次托管测试只有一个隔离用户、一条资料，不包含真实聊天自动召回、组织检索、多用户负载或持续运行。自动召回与组织实测的环境和范围分别见下文。容量准入仍按合同单独判断。
 
 ## 已实施的边界
 
