@@ -79,9 +79,27 @@ try{
    const input=ask.getByRole("textbox"),scope=ask.getByLabel("知识范围");
    await input.waitFor();
    assert.equal(await scope.inputValue(),"current");
+   const scopeChoices=ask.getByRole("group",{name:"选择空间",exact:true});
+   await scope.selectOption("all");
+   assert.equal(await scopeChoices.getByRole("checkbox").count(),rooms.filter(room=>!room.archived).length);
+   assert.equal(await scopeChoices.getByRole("checkbox",{checked:true}).count(),rooms.filter(room=>!room.archived).length);
+   assert.equal(await scopeChoices.getByText(common.name,{exact:true}).count(),1);
+   await scopeChoices.getByRole("checkbox",{name:common.name,exact:true}).uncheck();
+   assert.equal(await scope.inputValue(),"custom");
+   assert.ok(!await scopeChoices.getByRole("checkbox",{name:common.name,exact:true}).isChecked());
+   assert.equal(await scopeChoices.getByText(common.name,{exact:true}).count(),1);
+   await scope.selectOption("all");
+   await scope.selectOption("custom");
+   assert.equal(await scopeChoices.getByRole("checkbox",{checked:true}).count(),rooms.filter(room=>!room.archived).length);
+   await scope.selectOption("common");
+   assert.equal(await scopeChoices.getByText(common.name,{exact:true}).count(),1);
+   await scope.selectOption("current");
+
    await scope.selectOption("custom");
    const selected=ask.getByRole("checkbox",{checked:true}).first();
+   assert.equal(await scopeChoices.getByText(common.name,{exact:true}).count(),1);
    await selected.uncheck();
+   assert.equal(await scopeChoices.getByRole("checkbox",{checked:true}).count(),0);
    assert.ok(await ask.getByRole("button",{name:"发送"}).isDisabled());
    await ask.getByRole("checkbox",{name:department.name,exact:true}).check();
    await input.fill("项目进度");

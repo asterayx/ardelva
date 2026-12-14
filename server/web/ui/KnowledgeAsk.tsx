@@ -35,6 +35,19 @@ export function KnowledgeAsk({base,room,rooms,open}: {
   const turns = archive.filter(turn => turn.session===session).sort((a,b)=>a.created-b.created);
   const available = rooms.filter(room => !room.archived);
   const selected = available.filter(room => chosen.includes(room.id)).map(room=>room.id);
+  const scopeRooms = available.filter(candidate => scope === "all" || (scope === "custom"
+    ? chosen.includes(candidate.id)
+    : candidate.id === room.id || (scope === "common" && candidate.category === "common")));
+  const selectable = scope === "all" || scope === "custom";
+  function changeScope(next: string) {
+    if(next === "custom")setChosen(scopeRooms.map(candidate=>candidate.id));
+    newChat();setScope(next);
+  }
+  function toggleRoom(id: string, checked: boolean) {
+    const ids = scopeRooms.map(candidate=>candidate.id);
+    newChat();setScope("custom");setChosen(checked ? [...new Set([...ids,id])] : ids.filter(value=>value!==id));
+  }
+
   const sessions = [...new Set(archive.map(turn=>turn.session))];
   function select(turn: KnowledgeTurn) {
     setSession(turn.session); setScope(turn.scope); setChosen(turn.rooms ?? []); showHistory(false); setError("");
@@ -141,10 +154,13 @@ export function KnowledgeAsk({base,room,rooms,open}: {
     {error&&<p role="alert" className="error-text">{error}</p>}
     <Composer key={session??"new"} textOnly maxLength={500} running={busy} disabled={busy||loading||(scope==="custom"&&!selected.length)}
       onSend={send} onStop={()=>active.current?.abort()} autoFocus={false} placeholder={t("问助理，查找企业知识库中的资料…")}
-      top={<div className="agent-chips"><span className="agent-chip"><BookOpen size={13}/>{room.name}</span>
-        {scope==="custom"&&available.map(room=><label key={room.id} className="agent-chip"><input type="checkbox" checked={chosen.includes(room.id)} disabled={busy}
-          onChange={e=>{newChat();setChosen(e.target.checked?[...chosen,room.id]:chosen.filter(id=>id!==room.id));}}/>{room.name}</label>)}</div>}
-      bottom={<><select className="agent-chip" value={scope} disabled={busy} aria-label={t("知识范围")} onChange={e=>{newChat();setScope(e.target.value);}}>
+      top={<div className="agent-chips" role="group" aria-label={t("选择空间")}>
+        {selectable ? available.map(candidate=><label key={candidate.id} className="agent-chip">
+          <input type="checkbox" checked={scopeRooms.some(selected=>selected.id===candidate.id)} disabled={busy}
+            onChange={event=>toggleRoom(candidate.id,event.target.checked)}/>{candidate.name}
+        </label>) : scopeRooms.map(candidate=><span key={candidate.id} className="agent-chip"><BookOpen size={13}/>{candidate.name}</span>)}
+      </div>}
+      bottom={<><select className="agent-chip" value={scope} disabled={busy} aria-label={t("知识范围")} onChange={e=>changeScope(e.target.value)}>
         <option value="current">{t("仅当前空间")}</option><option value="common">{t("当前空间与全员空间")}</option>
         <option value="all">{t("所有我能访问的空间")}</option><option value="custom">{t("自选范围")}</option>
       </select><span className="agent-chip" title={t("仅自己可见")}><LockKeyhole size={12}/>{t("仅自己可见")}</span></>}/>
