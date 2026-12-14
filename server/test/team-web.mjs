@@ -102,9 +102,10 @@ try {
     await click("讨论");
     await p.getByPlaceholder("写下评论或问题").fill("第一条评论");
     await click("发表评论");
-    await dialog.locator(".team-message").getByText("第一条评论", { exact: true }).waitFor();
-    await click("关闭", dialog);
-    await dialog.waitFor({state:"hidden"});
+    const discussion = p.getByRole("complementary", { name: "讨论", exact: true });
+    await discussion.locator(".team-message").getByText("第一条评论", { exact: true }).waitFor();
+    await click("关闭", discussion);
+    await discussion.waitFor({state:"hidden"});
     await fit();
     await click(project);
     await click("新建内容");
