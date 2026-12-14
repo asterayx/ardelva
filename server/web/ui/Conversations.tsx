@@ -4,13 +4,14 @@
 // 多个对话可以同时运行，切走不影响；别的对话跑完了会弹出「“标题”已完成」（见 lib/runWatch.ts）。
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation } from "wouter";
-import { FileText, NotebookTabs, RotateCcw, Search, SquarePen, Table2, Trash2, X } from "lucide-react";
+import { Folder, FileText, NotebookTabs, RotateCcw, Search, SquarePen, Table2, Trash2, X } from "lucide-react";
 import { API, type Attachment, type ChatMessage, type ConversationSummary } from "../lib/api";
 import { useStore } from "../lib/store";
 import { sync } from "../lib/sync";
 import { useRunWatch } from "../lib/runWatch";
 import { useRecent } from "../lib/recent";
-import { NotesAPI, subjectNoteId, type NoteMeta } from "../lib/notes";
+import { treeActions } from "./notes/Tree";
+import { NotesAPI, useNotes, subjectNoteId, type NoteMeta } from "../lib/notes";
 import { Composer, ConversationMenu, MessageList, sendChat } from "./Chat";
 import { Lightbox, TopBar, errorText, useConfirm } from "./common";
 import { worthJotting } from "../../src/notes/journal";
@@ -158,7 +159,7 @@ function ConversationList({ id, menu }: { id?: string; menu: ReactNode }) {
                   <span>{c.title || t("新对话")}</span><small>{timeOf(c.updatedAt)}</small>
                 </div>
                 <div className="conv-preview">
-                  {inNote(c) && <span className="conv-note" title={t("在「{path}」的助理面板里开始的对话", { path: c.subject!.path })}>{c.subject!.kind === "table" ? <Table2 size={11} /> : <FileText size={11} />}{noteTitle(c.subject!.path)}</span>}
+                  {inNote(c) && <span className="conv-note" title={t("在「{path}」的助理面板里开始的对话", { path: c.subject!.path })}>{c.subject!.kind === "folder" ? <Folder size={11} /> : c.subject!.kind === "table" ? <Table2 size={11} /> : <FileText size={11} />}{noteTitle(c.subject!.path)}</span>}
                   {c.preview}
                 </div>
               </Link>
@@ -202,7 +203,7 @@ function TrashList({ q, activeId }: { q: string; activeId?: string }) {
           <Link href={`/c/${c.id}`} className="conv-trashed-main">
             <div className="conv-title"><span>{c.title || t("新对话")}</span><small>{timeOf(c.updatedAt)}</small></div>
             <div className="conv-preview">
-              {c.subject && <span className="conv-note">{c.subject.kind === "table" ? <Table2 size={11} /> : <FileText size={11} />}{noteTitle(c.subject.path)}</span>}
+              {c.subject && <span className="conv-note">{c.subject.kind === "folder" ? <Folder size={11} /> : c.subject.kind === "table" ? <Table2 size={11} /> : <FileText size={11} />}{noteTitle(c.subject.path)}</span>}
               {c.preview}
             </div>
           </Link>
@@ -295,8 +296,9 @@ function ConversationPane({ id, menu }: { id?: string; menu: ReactNode }) {
   return (
     <>
       <TopBar menu={back} title={id ? conv?.title ?? "" : ""} bordered={!!id}>
+        {conv?.subject?.kind === "folder" && <FolderScopeLink subject={conv.subject} />}
         {conv?.subject?.kind === "table" && <a className="btn ghost sm subject-link" href={`/tables/${conv.subject.id}`} onClick={(e) => { e.preventDefault(); navigate(`/tables/${conv.subject!.id}`); }} title={t("在表格「{name}」的助理面板里开始的对话", { name: conv.subject.path })}><Table2 size={14} />{conv.subject.path}</a>}
-        {conv?.subject && conv.subject.kind !== "table" && inNote(conv) && <a className="btn ghost sm subject-link" href={`/notes/${conv.subject.id}`} onClick={(e) => { e.preventDefault(); navigate(`/notes/${subjectNoteId(conv.subject!)}`); }} title={t("在「{path}」的助理面板里开始的对话", { path: conv.subject.path })}><FileText size={14} />{noteTitle(conv.subject.path)}</a>}
+        {conv?.subject && conv.subject.kind === "note" && inNote(conv) && <a className="btn ghost sm subject-link" href={`/notes/${conv.subject.id}`} onClick={(e) => { e.preventDefault(); navigate(`/notes/${subjectNoteId(conv.subject!)}`); }} title={t("在「{path}」的助理面板里开始的对话", { path: conv.subject.path })}><FileText size={14} />{noteTitle(conv.subject.path)}</a>}
         {(!conv || !inNote(conv)) && note && <button className="btn ghost sm" onClick={() => navigate(`/notes/${note.id}`)} title={t("打开今天的手帐")}><NotebookTabs size={14} /><span className="hide-mobile">{t("手帐")}</span></button>}
         {id && <button className="btn ghost sm" onClick={() => navigate("/chat")} title={t("新对话")}><SquarePen size={14} /><span className="hide-mobile">{t("新对话")}</span></button>}
         {id && conv && <ConversationMenu id={id} title={conv.title} />}
@@ -325,4 +327,11 @@ export function RunNotices() {
       ))}
     </div>
   );
+}
+
+function FolderScopeLink({ subject }: { subject: { id: string; path: string } }) {
+  const folder = useNotes((s) => s.notes[subject.id]);
+  return <button className="btn ghost sm subject-link" disabled={!folder || folder.deleted} onClick={() => folder && void treeActions.organizeFolder(folder.path)}>
+    <Folder size={14} />{t("工作范围：{path}（含子文件夹）", { path: folder?.path ?? subject.path })}
+  </button>;
 }

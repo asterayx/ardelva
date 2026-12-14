@@ -77,6 +77,8 @@ const llm = http.createServer((req, res) => {
     if (sys.includes("你是专业翻译")) return sse(res, textChunks(`[译文:${/翻译成(.+?)。/.exec(sys)[1]}]${u.slice(0, 20)}`));
     if (sys.includes("你是 Ardelva，用户的助理")) return sse(res, textChunks(`快问快答：${u}`));
     if (last.role === "user") {
+      if (u.includes("scope-inside")) return sse(res, toolChunks([{ id: "scope_in", name: "note_create", args: { path: "范围测试/子目录/结果.md", content: "范围内整理" } }]));
+      if (u.includes("scope-outside") || u.includes("scope-followup")) return sse(res, toolChunks([{ id: u.includes("scope-followup") ? "scope_follow" : "scope_out", name: "note_create", args: { path: "范围外/结果.md", content: "不应直接写入" } }]));
       if (u.includes("外泄测试")) return sse(res, toolChunks([
         { id: "call_web3", name: "fetch_webpage", args: { url: `http://127.0.0.1:${LLM_PORT}/page` } },
       ]));
@@ -863,6 +865,28 @@ async function main() {
     c4.close();
 
 
+    // 文件夹对话：范围内自动写入，范围外必须确认；普通对话页续聊仍继承范围。
+    {
+      const folder = (await api("POST", "/api/notes/dir", { path: "范围测试" })).data.note;
+      const client = new Client(); await client.connect();
+      const id = uuid();
+      const msg = userMsg("scope-inside");
+      msg.context = { folder: { id: folder.id, path: folder.path } };
+      await api("POST", `/api/conversations/${id}/send`, { message: msg });
+      await client.wait((e) => e.type === "run" && e.convId === id && e.run === null);
+      assert.equal((await api("GET", `/api/notes/file?path=${encodeURIComponent("范围测试/子目录/结果.md")}`)).status, 200);
+      assert.equal((await api("GET", `/api/conversations/${id}`)).data.conversation.subject.kind, "folder");
+      client.events = [];
+      await api("POST", `/api/conversations/${id}/send`, { message: userMsg("scope-followup") });
+      const pending = await client.wait((e) => e.type === "run" && e.convId === id && e.run?.pending?.some((p) => p.callId === "scope_follow"));
+      assert.match(pending.run.pending.find((p) => p.callId === "scope_follow").detail, /工作文件夹/);
+      assert.equal((await api("GET", `/api/notes/file?path=${encodeURIComponent("范围外/结果.md")}`)).status, 404);
+      await api("POST", `/api/conversations/${id}/approvals`, { callId: "scope_follow", approved: false });
+      await client.wait((e) => e.type === "run" && e.convId === id && e.run === null);
+      assert.equal((await api("GET", `/api/notes/file?path=${encodeURIComponent("范围外/结果.md")}`)).status, 404);
+      client.close();
+      log("folder scope and approval ok");
+    }
     log(`ALL PASSED (${llmCalls.length} model calls)`);
   } catch (e) {
     console.error(devOut.slice(-4000));

@@ -45,6 +45,7 @@ export interface RunHost {
   schedule(): void;
   /// 宿主额外提供的服务端工具（定时任务等）
   extraTools(): AgentToolDef[];
+  scopeApproval?(convId: string, tool: AgentToolDef, args: Record<string, unknown>): string | null;
   /// 系统提示里的技能列表（没有技能时为空）
   skillsSection?(): string;
   /// 用户消息带的页面上下文（当前笔记、选中的文字、输出位置）→ 附给模型的说明；history 是这个对话之前的消息（判断笔记内容是否已经给过）
@@ -96,6 +97,8 @@ export class Runner {
   start(convId: string, user: ChatMessage, trigger: "user" | "scheduled" = "user"): { ok: true; queued?: boolean; duplicate?: boolean } | { error: string } {
     // 网络抖动时客户端会重发同一条（同一个 id）：已经收到过就当成功，不重复开始或插话
     if (trigger === "user" && this.store.hasUserMessage(user.id)) return { ok: true, duplicate: true };
+    const scopeSubject = this.store.conversation(convId)?.subject;
+    if (scopeSubject?.kind === "folder") user.context = { ...user.context, note: null, table: null, folder: { id: scopeSubject.id, path: scopeSubject.path } };
     const existing = this.store.run(convId);
     if (existing) {
       if (trigger !== "user") return { error: "这个对话已经有任务在进行" };
@@ -115,9 +118,10 @@ export class Runner {
       this.h.emit({ type: "conversation", conversation: conv });
     }
     if (!conv) {
+      const folder = user.context?.folder;
       const n = user.context?.note;
       const tb = user.context?.table;
-      conv = this.store.createConversation(convId, this.t("新对话"), n?.id && n.path ? { kind: "note", id: n.id, path: n.path, via: user.context?.source === "home" ? "home" : "note" }
+      conv = this.store.createConversation(convId, this.t("新对话"), folder?.id && folder.path ? { kind: "folder", id: folder.id, path: folder.path } : n?.id && n.path ? { kind: "note", id: n.id, path: n.path, via: user.context?.source === "home" ? "home" : "note" }
         : tb?.id ? { kind: "table", id: tb.id, path: tb.name || tb.id } : null);
       this.h.emit({ type: "conversation", conversation: conv });
     }
@@ -511,9 +515,11 @@ export class Runner {
           if (exfil) break;
         }
       }
-      const confirm = s.confirmAllTools || guarded || !!exfil || !!tool.needsApproval?.(args);
+      const scope = this.h.scopeApproval?.(run.convId, tool, args);
+      const confirm = !!scope || s.confirmAllTools || guarded || !!exfil || !!tool.needsApproval?.(args);
       const detail = (guarded ? this.t("⚠️ 这一轮读取过网页或外部内容，为防止其中夹带的指令，有副作用的操作需要你确认。") + "\n\n" : "")
         + (exfil ? this.t("⚠️ 这一轮读取过网页或外部内容。这个网址{reason}，可能把对话内容带给第三方，请确认。", { reason: this.trE(exfil) }) + "\n\n" : "")
+        + (scope ? scope + "\n\n" : "")
         + prettyArgs(call.arguments);
 
       if (tool.where === "client") {

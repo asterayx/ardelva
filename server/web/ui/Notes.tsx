@@ -429,7 +429,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
       { id: "switch", label: t("快速打开笔记"), hint: keys("⌘O"), icon: <Search size={15} />, run: () => setPalette("switch") },
       { id: "new", label: t("新建页面"), icon: <FilePlus size={15} />, run: () => setNewPage({ name: "", dir: note ? parentDir(note.path) : "" }) },
       { id: "folder", label: t("新建文件夹"), icon: <FolderPlus size={15} />, run: () => treeActions.newFolder("") },
-      { id: "import", label: t("导入文档（Markdown、Word、zip）"), icon: <FileUp size={15} />, run: () => treeActions.importDocs(note ? parentDir(note.path) : "") },
+      { id: "import", label: t("导入外部库（ZIP、Markdown、Word、Excel、附件）"), icon: <FileUp size={15} />, run: () => treeActions.importDocs(note ? parentDir(note.path) : "") },
       { id: "search", label: t("全文搜索"), icon: <Search size={15} />, run: () => { if (id) navigate("/notes"); setTimeout(() => searchBox.current?.focus(), 60); } },
       { id: "daily", label: t("打开今日手帐"), icon: <CalendarDays size={15} />, run: () => void openDaily() },
       { id: "todo", label: t("查看待办"), icon: <ListTodo size={15} />, run: () => navigate("/plan/todo") },

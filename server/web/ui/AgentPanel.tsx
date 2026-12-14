@@ -22,7 +22,7 @@ export type AgentOutput = NonNullable<MessageContext["output"]>;
 
 export interface AgentSubject {
   /// note = Markdown 笔记；file = 笔记库里的附件（PDF、Word、图片等）
-  kind: "note" | "file";
+  kind: "note" | "file" | "folder";
   id: string;
   path: string;
   /// 显示用的名字
@@ -66,11 +66,12 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
   ask?: { seq: number; text?: string } | null;
 }) {
   const isFile = subject.kind === "file";
+  const isFolder = subject.kind === "folder";
   // 页面类型的快捷指令来自服务器（中文）；按界面语言显示和发送
   const examples = pageType?.actions.length ? pageType.actions.map((a) => t(a)) : GENERIC_EXAMPLES;
   const defaultOutput: AgentOutput = pageType?.type ? pageType.output : "answer";
   const conversations = useStore((s) => s.conversations);
-  const related = useMemo(() => conversations.filter((c) => c.subject?.id === subject.id), [conversations, subject.id]);
+  const related = useMemo(() => conversations.filter((c) => c.subject?.id === subject.id && c.subject?.kind === (isFolder ? "folder" : "note")), [conversations, subject.id, isFolder]);
   // 每次打开都是新对话（上下文就是这篇）；面板开着时一直接着这个对话。以前的对话在标题旁的列表里
   const [convId, setConvId] = useState<string | undefined>(undefined);
   const [showList, setShowList] = useState(false);
@@ -117,9 +118,10 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
     const useSel = here ? here.text.trim() : over?.selection ?? sel;
     const fileIds = [...picked].filter((id) => id === subject.id || files.some((f) => f.id === id));
     const context: MessageContext = {
-      note: withNote || over || isFile ? { id: subject.id, path: subject.path } : null,
+      folder: isFolder ? { id: subject.id, path: subject.path } : null,
+      note: !isFolder && (withNote || over || isFile) ? { id: subject.id, path: subject.path } : null,
       selection: useSel ? useSel.slice(0, 8000) : null,
-      output: isFile ? (out === "new_note" ? "new_note" : "answer") : withNote || over ? out : out === "new_note" ? "new_note" : "answer",
+      output: isFolder ? "answer" : isFile ? (out === "new_note" ? "new_note" : "answer") : withNote || over ? out : out === "new_note" ? "new_note" : "answer",
       files: fileIds.length ? fileIds : null,
       anchor: here ? { selected: !!here.text, before: here.before, after: here.after } : null,
       ...(over?.chats ? { chats: over.chats } : {}),
@@ -127,7 +129,7 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
     if (here) pending.current = { after: useStore.getState().messages[convId ?? ""]?.length ?? 0, sawRun: false };
     const id = await sendChat({
       id: convId, text, attachments, effort, context,
-      subject: { kind: "note", id: subject.id, path: subject.path },
+      subject: { kind: isFolder ? "folder" : "note", id: subject.id, path: subject.path },
       onCreated: (newId) => setConvId(newId),
     });
     setConvId(id);
@@ -233,7 +235,7 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
   ) : (
     <button key={f.id} className="agent-chip add" title={t("把附件「{path}」一起交给助理", { path: f.path })} onClick={() => toggleFile(f.id)}><Paperclip size={12} />{fileName(f.path)}</button>
   ));
-  const chips: ReactNode = isFile ? <div className="agent-chips">{fileChips}</div> : (withNote || sel || anchor) ? (
+  const chips: ReactNode = isFolder ? null : isFile ? <div className="agent-chips">{fileChips}</div> : (withNote || sel || anchor) ? (
     <div className="agent-chips">
       {withNote && <span className="agent-chip" title={subject.path}><FileText size={13} />{subject.title}<button onClick={() => setWithNote(false)} aria-label={t("不带这篇笔记")}><X size={11} /></button></span>}
       {anchor && output === "note" && <span className="agent-chip here" title={t("回答写到这里，确认后才写进笔记")}><TextCursorInput size={13} />{t("写到{place}", { place: anchorLabel })}<button onClick={onClearAnchor} aria-label={t("不写到这里，让助理自己决定改哪里")}><X size={11} /></button></span>}
@@ -257,14 +259,14 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
     <div className="agent-empty">
       <Sparkles size={22} strokeWidth={1.5} />
       {pageType?.type && <span className="agent-type">{t(pageType.type)}{pageType.category ? ` · ${t(pageType.category)}` : ""}</span>}
-      <p>{isFile
+      <p>{isFolder ? t("可以整理这个文件夹及子文件夹中的分类、目录、命名和内容。涉及范围外修改时会提示并请求确认。") : isFile
         ? t("问关于「{title}」的任何事：总结、提取要点、对照笔记写方案。服务器会读出里面的文字（PDF、Word、Excel、PPT），图片直接交给模型看。", { title: subject.title })
         : files.length
           ? t("问关于「{title}」的任何事，或者让助理帮你改写、补充、整理。选中一段文字再问，就只针对那一段。下面的附件点一下就会一起交给助理。", { title: subject.title })
           : t("问关于「{title}」的任何事，或者让助理帮你改写、补充、整理。选中一段文字再问，就只针对那一段。", { title: subject.title })}</p>
       {examples.length > 0 && (
         <div className="agent-examples">
-          {(isFile ? FILE_EXAMPLES : examples).map((e) => <button key={e} onClick={() => void send(e, [], null)}>{e}</button>)}
+          {(isFolder ? [t("按内容分类并整理这个文件夹"), t("检查命名和目录结构，提出整理建议"), t("查找重复内容，先列出合并建议")] : isFile ? FILE_EXAMPLES : examples).map((e) => <button key={e} onClick={() => void send(e, [], null)}>{e}</button>)}
         </div>
       )}
     </div>
@@ -274,7 +276,7 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
     <aside className={`agent-panel ${full ? "full" : ""}`}>
       <div className="agent-head">
         <Sparkles size={15} strokeWidth={1.75} />
-        <button className="agent-title" onClick={() => setShowList((v) => !v)} title={t("这篇笔记的对话")}>
+        <button className="agent-title" onClick={() => setShowList((v) => !v)} title={isFolder ? t("这个文件夹的对话") : t("这篇笔记的对话")}>
           <span>{conv ? conv.title : pageType?.type ? t("{type}助理", { type: t(pageType.type) }) : t("助理")}</span>
           {related.length > 0 && <small>{t("{n} 个对话", { n: related.length })}<History size={12} /></small>}
         </button>
@@ -307,6 +309,7 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
           )}
         </div>
       )}
+      {isFolder && <div className="folder-agent-scope" role="status">{t("工作范围：{path}（含子文件夹）", { path: subject.path })}<div className="muted">{t("服务器端整理，App 同步后更新本地")}</div></div>}
       {confirm.node}
       <MessageList id={convId} messages={messages ?? EMPTY} run={run} loading={!!convId && !messages} onImage={setLightbox} empty={empty} onInsert={onInsert} />
       {staged && (
@@ -315,7 +318,7 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
           onCancel={() => setStaged(null)} />
       )}
       <Composer key={`${subject.id}:${convId ?? "new"}`} running={!!run} onSend={staged?.items ? async (text, att, effort) => startStaged(text, att, effort) : send} onStop={() => convId && void API.cancel(convId)}
-        placeholder={staged?.items ? t("可以补充要求（选填），或者直接点「开始」") : anchor && output === "note" ? (anchor.text ? t("要怎么改这段？例如：改成正式语气、变成表格") : t("要在这里写什么？例如：续写一段、插入预算表、把刚才的方案写进来")) : sel ? t("针对选中的文字提问或下指令") : t("问问关于这篇的…")} top={<>{quick}{staged?.items ? null : chips}</>} bottom={staged?.items ? null : outputPicker} autoFocus={false} sendLabel={staged?.items ? t("开始") : undefined} />
+        placeholder={isFolder ? t("让助理整理这个文件夹…") : staged?.items ? t("可以补充要求（选填），或者直接点「开始」") : anchor && output === "note" ? (anchor.text ? t("要怎么改这段？例如：改成正式语气、变成表格") : t("要在这里写什么？例如：续写一段、插入预算表、把刚才的方案写进来")) : sel ? t("针对选中的文字提问或下指令") : t("问问关于这篇的…")} top={<>{quick}{staged?.items ? null : chips}</>} bottom={isFolder || staged?.items ? null : outputPicker} autoFocus={false} sendLabel={staged?.items ? t("开始") : undefined} />
       {lightbox && <Lightbox url={lightbox} onClose={() => setLightbox(null)} />}
     </aside>
   );

@@ -539,8 +539,7 @@ struct NotesFolderView: View {
         act { try notes.move(it.path, to: NotePaths.join(dir, it.name)) }
     }
 
-    private static let docTypes: [UTType] = [.zip, .plainText]
-        + ["md", "markdown", "docx"].compactMap { UTType(filenameExtension: $0) }
+    private static let docTypes: [UTType] = [.data]
 
     /// 导入文档：一个个复制出来上传，服务器转成笔记；做完提示导入了多少
     private func importDocs(_ urls: [URL]) {

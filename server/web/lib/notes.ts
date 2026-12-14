@@ -69,7 +69,8 @@ const TAB_CLIENT = Math.random().toString(36).slice(2, 10);
 
 /// 手帐里能交给助理当素材的一条：首页说的那句话（id 是那条用户消息）、所在对话、已经写成的页面（→ [[页面]]）
 export interface JotChat { id: string; convId: string; title: string; time: string | null; text: string; links: string[] }
-export interface ImportResult { notes: string[]; files: string[]; root: string; skipped: { name: string; reason: string }[] }
+export type { ImportResult } from "../../src/notes/importer";
+import type { ImportResult } from "../../src/notes/importer";
 
 export const NotesAPI = {
   /// 导入文档（.md、.docx、.zip）到文件夹

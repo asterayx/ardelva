@@ -120,6 +120,51 @@ function service(over: Partial<NotesDeps> = {}, sql = fakeSql()) {
   return { s, b, events, indexed };
 }
 
+test("文件夹助理：递归范围、改名跟随 ID、范围外写入确认、删除后不切换同名目录", async () => {
+  const { s } = service();
+  const folder = s.mkdir("项目", "web");
+  await s.saveMd({ path: "项目/子目录/说明.md", baseRev: 0, content: "正文" }, "web");
+  await s.saveMd({ path: "项目二/说明.md", baseRev: 0, content: "范围外" }, "web");
+  const ctx = { folder: { id: folder.id, path: folder.path } };
+  assert.match(s.contextFor(ctx, []), /项目\/子目录\/说明.md/);
+  assert.doesNotMatch(s.contextFor(ctx, []), /项目二/);
+  const list = s.tools().find((t) => t.name === "note_list")!;
+  const listed = await list.run!({ folder: "项目", offset: 0 }, {} as never);
+  assert.match(listed.text, /子目录/);
+  assert.equal((await list.run!({ folder: "项目", offset: 1 }, {} as never)).text, "");
+  await assert.rejects(list.run!({ folder: "项目", offset: -1 }, {} as never), /非负整数/);
+  const create = s.tools().find((t) => t.name === "note_create")!;
+  assert.match(s.folderApproval(ctx.folder, create, { path: "其他/新笔记.md" })!, /之外/);
+  const edit = s.tools().find((t) => t.name === "note_edit")!;
+  const move = s.tools().find((t) => t.name === "note_move")!;
+  const read = s.tools().find((t) => t.name === "note_read")!;
+  assert.equal(s.folderApproval(ctx.folder, edit, { path: "项目/子目录/说明.md" }), null);
+  assert.match(s.folderApproval(ctx.folder, edit, { path: "项目二/说明.md" })!, /之外/);
+  assert.match(s.folderApproval(ctx.folder, move, { path: "项目/子目录/说明.md", to: "归档/说明.md" })!, /之外/);
+  assert.equal(s.folderApproval(ctx.folder, read, { path: "项目二/说明.md" }), null);
+  assert.match(s.folderApproval(ctx.folder, { ...edit, name: "table_update" }, {})!, /无法确定/);
+  await s.move({ id: folder.id }, "新项目", "web");
+  assert.match(s.contextFor(ctx, []), /新项目\/子目录\/说明.md/);
+  assert.equal(s.folderApproval(ctx.folder, edit, { path: "新项目/子目录/说明.md" }), null);
+  await s.remove({ id: folder.id });
+  s.mkdir("项目", "web");
+  assert.match(s.contextFor(ctx, []), /已不存在/);
+  assert.match(s.folderApproval(ctx.folder, edit, { path: "项目/新.md" })!, /已不存在/);
+});
+
+test("助理移动工具支持隐含文件夹和附件，移动后引用完整且保留确认", async () => {
+  const { s } = service();
+  await s.saveMd({ path: "资料/子目录/说明.md", baseRev: 0, content: "![[资料/子目录/图.png]]" }, "web");
+  const file = await s.saveBlob("资料/子目录/图.png", new Uint8Array([1, 2]), "image/png", "web");
+  const move = s.tools().find((t) => t.name === "note_move")!;
+  assert.equal(move.needsApproval?.({}), true);
+  await move.run!({ path: "资料/子目录", to: "资料/归档" }, {} as never);
+  assert.equal(s.read({ id: file.id }).note.path, "资料/归档/图.png");
+  assert.match(s.read({ path: "资料/归档/说明.md" }).content!, /资料\/归档\/图.png/);
+  await move.run!({ path: "资料/归档/图.png", to: "资料/归档/插图.png" }, {} as never);
+  assert.match(s.read({ path: "资料/归档/说明.md" }).content!, /资料\/归档\/插图.png/);
+});
+
 test("保存、增量清单、自动合并、冲突副本", async () => {
   const { s } = service();
   const a = await s.saveMd({ path: "日记/今天.md", content: "# 今天\n\n上午\n\n下午", baseRev: 0 }, "Mac");
@@ -1056,4 +1101,45 @@ test("导入接口：zip 存进知识库，图片按路径存成文件，已存�
   const bad = new URL("https://x.test/api/notes/import?name=a.md&folder=资料/旧.md");
   const r2 = await s.handleHTTP(new Request(bad, { method: "POST", body: "x" }), ["notes", "import"], bad, "web");
   assert.equal(r2.status, 400);
+});
+
+test("外部库导入：真实表格存储、持久清单、库隔离和重命名后清单链接", async () => {
+  const { TablesService } = await import("../src/tables");
+  const tables = new TablesService({ sql: fakeSql(), changed: () => {}, timeZone: () => "Asia/Shanghai", note: () => null });
+  tables.init();
+  const { s } = service({ importTables: {
+    create: (name, rows) => tables.importNew(name, rows, "", true), remove: (id) => tables.deleteTable(id),
+  } });
+  const other = service().s;
+  const r = await s.importFile("订单.csv", new TextEncoder().encode("名字,名字,,{金额}\n甲,乙,备注,12"), "业务", "web");
+  assert.equal(r.tables.length, 1);
+  const table = tables.get(r.tables[0].id)!;
+  assert.deepEqual(table.columns.map((c) => c.name), ["名字", "名字 2", "列 3", "金额"]);
+  const row = tables.query(table.id, {}).rows[0];
+  assert.equal(row.values[table.columns[0].id], "甲");
+  assert.equal(row.values[table.columns[1].id], "乙");
+  assert.equal(row.values[table.columns[2].id], "备注");
+  assert.equal(row.values[table.columns[3].id], 12);
+  assert.ok(r.report);
+  assert.match(s.read({ path: r.report }).content!, /\[\[业务\/订单.md\]\]/);
+  await s.move({ from: "业务/订单.md" }, "业务/销售订单.md", "web");
+  assert.match(s.read({ path: r.report }).content!, /销售订单/);
+  const sourceId = s.read({ path: "业务/订单.csv" }).note.id;
+  await s.move({ from: "业务" }, "归档/业务", "web");
+  assert.equal(s.read({ path: "归档/业务/订单.csv" }).note.id, sourceId);
+  assert.match(s.read({ path: "归档/业务/销售订单.md" }).content!, /\[\[归档\/业务\/订单.csv\]\]/);
+  assert.ok(s.read({ path: "归档/业务/销售订单.md" }).content!.includes(table.id));
+  assert.match(s.read({ path: r.report }).content!, /\[\[归档\/业务\/订单.csv\]\]/);
+  assert.equal(other.find({ path: r.report! }), null);
+});
+
+test("移动附件更新引用，不误改别的目录的同名附件或代码示例", async () => {
+  const { s } = service();
+  await s.saveBlob("一/图.png", new Uint8Array([1]), "image/png", "web");
+  await s.saveBlob("二/图.png", new Uint8Array([2]), "image/png", "web");
+  await s.saveMd({ path: "一/说明.md", baseRev: 0, content: "![[图.png]]\n`![[一/图.png]]`\n\n```\n![[一/图.png]]\n```" }, "web");
+  await s.saveMd({ path: "二/说明.md", baseRev: 0, content: "![[图.png]]" }, "web");
+  await s.move({ from: "一/图.png" }, "一/新图.png", "web");
+  assert.equal(s.read({ path: "一/说明.md" }).content, "![[新图.png]]\n`![[一/图.png]]`\n\n```\n![[一/图.png]]\n```");
+  assert.equal(s.read({ path: "二/说明.md" }).content, "![[图.png]]");
 });

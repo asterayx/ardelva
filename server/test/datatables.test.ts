@@ -36,6 +36,12 @@ function calc(src: string, values: Record<string, Val> = {}, cols: Column[] = []
   return evaluate(node, { get: (id) => values[id] ?? null, lookup: () => [], today: "2026-12-09", now: "2026-12-09 10:30" });
 }
 
+test("外部库严格导入不能静默丢弃单元格或留下半成品表", () => {
+  const { svc } = service();
+  assert.throws(() => svc.importNew("过长", [["内容"], ["x".repeat(10001)]], "", true), /无法转换/);
+  assert.equal(svc.list().length, 0);
+});
+
 test("公式：运算、函数、文字、比较", () => {
   assert.equal(calc("{单价}*{数量}", { 单价: 12.5, 数量: 4 }), 50);
   assert.equal(calc("{a} & \"-\" & {b}", { a: "x", b: 3 }), "x-3");

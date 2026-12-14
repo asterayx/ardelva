@@ -203,14 +203,16 @@ export interface ChatMessage {
 
 /// 对话关联的对象（在笔记的 Agent 侧栏里开始的对话）
 export interface ConversationSubject {
-  /// note = 笔记的助理面板；table = 表格页的助理面板（id 是表格 id，path 是表格名）
-  kind: "note" | "table"; id: string; path: string;
+  /// note = 笔记；table = 表格（path 是表格名）；folder = 文件夹（稳定目录 ID，包含子文件夹）
+  kind: "note" | "table" | "folder"; id: string; path: string;
   /// 从哪里开始的：home = 首页（今日手帐）的对话；note = 在笔记的助理面板里开始的。首页只接着 home 的对话
   via?: "home" | "note" | null;
 }
 
 /// Agent 侧栏随消息带上的上下文
 export interface MessageContext {
+  /// 工作文件夹（含子文件夹）；按稳定 ID 读取当前位置。
+  folder?: { id: string; path: string } | null;
   /// 当前打开的笔记（服务端读最新内容附上，列出它引用的附件）
   note?: { id: string; path: string } | null;
   /// 用户选中的文字

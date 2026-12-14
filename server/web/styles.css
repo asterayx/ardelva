@@ -2181,3 +2181,11 @@ button.dt-chip { cursor: pointer; }
 .note-editor .cm-dictate-new { background-image: linear-gradient(90deg, transparent 0%, transparent 35%, var(--accent-soft) 45%, color-mix(in srgb, var(--accent) 22%, transparent) 50%, var(--accent-soft) 55%, transparent 65%, transparent 100%); background-size: 300% 100%; background-repeat: no-repeat; background-position: 0 0; animation: cm-dictate-sweep 1.1s ease-out; }
 @keyframes cm-dictate-sweep { from { background-position: 100% 0; } to { background-position: 0 0; } }
 .note-editor .cm-dictating-status { display: inline-block; margin-left: 4px; padding: 0 8px; border-radius: 6px; background: var(--danger-soft); color: var(--ink-2); font-size: .82em; animation: cm-uploading 1.2s ease-in-out infinite alternate; }
+
+/* 文件夹助理：全局文件树入口，沿用页面助理的对话与确认界面。 */
+.folder-agent-host { position: fixed; inset: 0 0 0 auto; z-index: 70; display: flex; width: min(440px, 100vw); background: var(--panel); box-shadow: var(--shadow); }
+.folder-agent-host .agent-panel { width: 100%; height: 100%; }
+.folder-agent-scope { padding: 12px 14px; border-bottom: 1px solid var(--hairline); font-size: 13px; overflow-wrap: anywhere; flex: none; }
+@media (max-width: 760px) { .folder-agent-host { width: 100%; top: 15vh; } .folder-agent-host .agent-panel { position: relative; inset: auto; height: 100%; max-height: none; } }
+
+.folder-agent-host:has(.agent-panel.full) { top: 0; }

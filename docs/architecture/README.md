@@ -289,3 +289,7 @@ Google 规定从 2027 年 2 月 1 日起，**外部** AI 工具读写 Gmail、Go
 ---
 
 图由 [`diagrams.py`](diagrams.py) 生成（`python3 docs/architecture/diagrams.py docs/architecture`），改图时改脚本再重新生成。
+
+## 知识库整理与跨库操作
+
+外部库导入、个人与企业库之间的复制、企业库节点移动及权限边界的设计见 [library-transfer.md](library-transfer.md)。当前只实现个人库导入与同库整理，企业库和跨库复制尚未接入。

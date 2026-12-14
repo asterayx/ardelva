@@ -126,6 +126,10 @@ export class UserAgent extends DurableObject<Env> {
       push: (convId, kind, title, body, deviceId) => { this.ctx.waitUntil(this.push(convId, kind, title, body, deviceId)); },
       schedule: () => this.schedule(),
       extraTools: () => [...this.tasks.tools(), ...this.notes.tools(), ...this.tables.tools(), ...this.skills.tools(), ...this.calendar.tools(), ...this.mail.tools()],
+      scopeApproval: (convId, tool, args) => {
+        const subject = this.store.conversation(convId)?.subject;
+        return subject?.kind === "folder" ? this.notes.folderApproval(subject, tool, args) : null;
+      },
       skillsSection: () => this.skills.section(this.lang),
       pageContext: async (c, history) => [this.notes.contextFor(c, history), this.tables.contextFor(c)].filter(Boolean).join("\n\n"),
       pageFiles: (c) => this.notes.filesFor(c),
@@ -150,6 +154,10 @@ export class UserAgent extends DurableObject<Env> {
       },
     });
     this.notes = new NotesService({
+      importTables: {
+        create: (name, rows) => this.tables.importNew(name, rows, "", true),
+        remove: (id) => this.tables.deleteTable(id),
+      },
       sql: ctx.storage.sql,
       bucket: env.FILES,
       blobPrefix: () => `u/${this.userId}/notes/`,
