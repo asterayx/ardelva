@@ -1,5 +1,6 @@
 // Test-only binding. Mount only behind the isolated synthetic benchmark.
 // Each stage uses new DO names, one per user and one shared organization.
+import { AsyncLocalStorage } from "node:async_hooks";
 import { DurableObject } from "cloudflare:workers";
 import { seed, config, model, code, rooms, vector, fixtureSignature } from "../mrag-capacity/fixture.mjs";
 import { MemoryDB } from "../../src/memory/db.ts";
@@ -9,6 +10,8 @@ import { candidates,rankPassages } from "../../src/org/knowledge.ts";
 import { indexGeneration, KnowledgeIndex, materialize } from "../../src/org/knowledgeIndex.ts";
 import { folderRank,excluded } from "../../src/org/documentAccess.ts";
 
+// Counters are local to one request. Do not log SQL or its arguments.
+const diagnostics=new AsyncLocalStorage();
 const signature=fixtureSignature("org");
 const question=i=>code(i)+" 对应的验收回款节点是什么？";
 const base=user=>1000000+user*100000;
@@ -21,7 +24,16 @@ export class BenchStore extends DurableObject {
   }
   get service(){
     if(!this.memory){
-      this.memory=new MemoryService({sql:this.db,experimentalQwenIndex:true,experimentalChunkWindow:true,config:()=>config,
+      const sql={exec:(query,...args)=>{
+        const sample=diagnostics.getStore();
+        if(sample){
+          if(query.includes("rowid>? AND embed_sig=") && args[0]===0)sample.vectorScans++;
+          if(query.startsWith("SELECT rowid AS k, id, source,") && query.includes("rowid IN (SELECT value FROM json_each(?))"))
+            sample.requestedRows+=JSON.parse(args[0]).length;
+        }
+        return this.db.exec(query,...args);
+      }};
+      this.memory=new MemoryService({sql,experimentalQwenIndex:true,experimentalChunkWindow:true,config:()=>config,
         secret:async()=>"",timeZone:()=>"UTC",changed(){},note(){}});
       this.memory.init();
     }
@@ -36,7 +48,7 @@ export class BenchStore extends DurableObject {
     if(req.method!=="POST") return new Response(null,{status:405});
     const input=await req.json();
     const {op,domain,user=0,index=0,size}=input;
-    const first=!this.touched;
+    if(op==="query")return Response.json(await this.measure({domain,user,index,size}));
     this.touched=true;
     if(op==="clear"){
       await this.ctx.storage.deleteAlarm();
@@ -81,14 +93,25 @@ export class BenchStore extends DurableObject {
       const result=personal ? await this.maintainPersonal(user,index,op) : await this.maintainOrg(user,index,op);
       return Response.json(result);
     }
-    if(op==="query"){
-      const before=performance.now();
-      const result=personal
-        ? await this.personal(user,(index*7919+17)%size)
-        : await this.organization(user,10+(index*7919+17)%(size-10));
-      return Response.json({...result,serviceMs:performance.now()-before,cold:first});
-    }
     return Response.json({ok:false},{status:400});
+  }
+  // One RPC per query, only reachable inside the isolated namespace.
+  // Both adapters use this same boundary, with the same local authority.
+  async measure({domain,user,index,size}){
+    const first=!this.touched;
+    this.touched=true;
+    const personal=domain==="personal";
+    check(personal || domain==="org");
+    check(Number.isSafeInteger(user) && user>=0 && user<50 && Number.isSafeInteger(index) && index>=0);
+    check(Number.isSafeInteger(size) && size>=100 && size%100===0 && size<=(personal?50000:500000));
+    const state=this.bound(personal?user:-1,size);
+    check(state.cursor===size && !state.probe);
+    const before=performance.now();
+    const sample=personal?{vectorScans:0,requestedRows:0}:{};
+    const result=personal
+      ? await diagnostics.run(sample,()=>this.personal(user,(index*7919+17)%size))
+      : await this.organization(user,10+(index*7919+17)%(size-10));
+    return {...result,...sample,serviceMs:performance.now()-before,cold:first};
   }
   bound(owner,size) {
     const row=this.db.exec("SELECT owner,total,cursor,probe FROM bench WHERE slot=1").one();

@@ -118,7 +118,11 @@ export async function runLoad(opts) {
       const at=clock();
       const calls=Array.from({length:level},()=>{
         const index=next[domain]++;
-        return defer().then(()=>timed(call,{op:"query",phase,user:index%users,index,domain,size},at,timeoutMs,signal));
+        return defer().then(async()=>{
+          const dispatchMs=clock()-at;
+          const row=await timed(call,{op:"query",phase,user:index%users,index,domain,size},at,timeoutMs,signal);
+          return {...row,dispatchMs};
+        });
       });
       for(const row of await Promise.all(calls)) {
         const errors=faults("query",row,size);
@@ -147,6 +151,19 @@ export async function runLoad(opts) {
     for(const key of ["coldRooms","recoveredRooms","restoreSteps"]){
       const counts=rows.map(r=>r.value?.[key]);
       if(counts.every(n=>Number.isSafeInteger(n) && n>=0))extra[key]=counts.reduce((sum,n)=>sum+n,0);
+    }
+    // Store aligned, bounded duration arrays. Do not subtract two P95s
+    // or compare time origins from separate machines. Never log headers.
+    if(phase!=="soak" && rows.every(r=>validTime(r.value?.objectMs))){
+      extra.timing={dispatchMs:rows.map(r=>round(r.dispatchMs))};
+      for(const key of ["finishMs","headersMs","routerMs","objectMs","serviceMs"]){
+        const values=rows.map(r=>r.value?.[key]);
+        if(values.every(validTime))extra.timing[key]=values.map(round);
+      }
+    }
+    if(phase!=="soak" && domain==="personal")for(const key of ["requestedRows","vectorScans"]){
+      const values=rows.map(r=>r.value?.[key]);
+      if(values.every(v=>Number.isSafeInteger(v) && v>=0))extra[key]=values;
     }
     if(extra.serviceMs) {
       // Includes client and router, RPC, transport and time in the DO queue.

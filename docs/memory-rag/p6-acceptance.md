@@ -1,5 +1,7 @@
 # P1–P6 集成验收与发布判定
 
+后续托管压测、同版本无退化复核和千题真实生成见[最新验收记录](cf-acceptance.md)。以下为首轮集成记录。
+
 2026-12-14 · [实现 PR #91](https://github.com/asterayx/ardelva/pull/91) · demo@b43f045 → 候选 afcf51f · [设计与验收合同](implementation.md)
 
 **Cloudflare Demo 功能验收已通过，P6 容量与稳定性未获放行。** 小样本检索质量、授权回归、托管功能和目标负载分别判定。所有外发的测试资料和账号均为合成。未向模型发送现有演示资料。

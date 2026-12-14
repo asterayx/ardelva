@@ -40,7 +40,8 @@ server.on("stream",async (stream,headers)=>{
     for await(const chunk of stream)chunks.push(chunk);
     const res=await mf.dispatchFetch(url,{method:headers[":method"],body:Buffer.concat(chunks),
       headers:Object.fromEntries(Object.entries(headers).filter(([k])=>k[0]!==":"))});
-    stream.respond({":status":res.status});
+    const ms=res.headers.get("x-scale-router-ms");
+    stream.respond({":status":res.status,...(ms!==null?{"x-scale-router-ms":ms}:{})});
     stream.end(Buffer.from(await res.arrayBuffer()));
   }catch{stream.close();}
 });

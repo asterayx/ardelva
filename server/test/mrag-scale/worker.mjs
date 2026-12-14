@@ -18,6 +18,11 @@ export function createWorker(probe) {
       return new Response(null,{status:400});
     const key=JSON.stringify([env.RUN,stage,domain,domain==="org"?0:user]);
     const store=env.STORES.getByName(key);
+    if(op==="query"){
+      const start=performance.now();
+      const result=await store.measure({domain,user,index,size});
+      return Response.json({...result,objectMs:performance.now()-start});
+    }
     const body=JSON.stringify({domain,user,index,phase,op,size});
     // Bound each subrequest and keep query requests one-to-one.
     for(let i=0;i<5;i++) {

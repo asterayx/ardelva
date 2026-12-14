@@ -19,6 +19,8 @@ export function transport(ticket,open=connect) {
       client.on("error",()=>{});
     }
     const body=JSON.stringify(input);
+    const started=performance.now();
+    let headersMs,routerMs,finishMs;
     const response=await new Promise((resolve,reject)=>{
       const stream=client.request({
         ":method":"POST",":path":"/api/mrag-scale",
@@ -29,7 +31,12 @@ export function transport(ticket,open=connect) {
       let status=0,length=0;
       const chunks=[];
       const fail=()=>reject(Object.assign(Error("measurement stream failed"),{status}));
-      stream.on("response",headers=>{status=headers[":status"];});
+      stream.on("finish",()=>{finishMs=performance.now()-started;});
+      stream.on("response",headers=>{
+        headersMs=performance.now()-started;
+        routerMs=Number(headers["x-scale-router-ms"]);
+        status=headers[":status"];
+      });
       stream.on("data",data=>{
         length+=data.length;
         if(length>2048){fail();stream.destroy();}
@@ -44,7 +51,10 @@ export function transport(ticket,open=connect) {
       });
       stream.end(body);
     });
-    try {return JSON.parse(response);}
+    try {
+      const data=JSON.parse(response);
+      return input.op==="query"?{...data,headersMs,routerMs,finishMs}:data;
+    }
     catch {throw Object.assign(Error("invalid measurement payload"),{status:200});}
   }
   return {send,close};
@@ -56,6 +66,7 @@ export function hosted(ticket,report,open=connect,post=fetch) {
   const multiplexed=transport(ticket,open);
   let active;
   const sendHTTP=async(input,signal)=>{
+    const started=performance.now();
     const res=await post("https://demo.ardelva.com/api/mrag-scale",{
       method:"POST",redirect:"error",signal,body:JSON.stringify(input),
       headers:{"x-scale-ticket":ticket,"Content-Type":"application/json","User-Agent":"Ardelva-Demo-Verification/1"},
@@ -64,7 +75,12 @@ export function hosted(ticket,report,open=connect,post=fetch) {
       await res.body?.cancel();
       throw Object.assign(Error("measurement request failed"),{status:res.status});
     }
-    try {return await res.json();}
+    const headersMs=performance.now()-started;
+    const routerMs=Number(res.headers.get("x-scale-router-ms")??NaN);
+    try {
+      const data=await res.json();
+      return input.op==="query"?{...data,headersMs,routerMs}:data;
+    }
     catch {throw Object.assign(Error("invalid measurement payload"),{status:res.status});}
   };
   const attempt=async(fn,input,signal)=>{
