@@ -89,6 +89,17 @@ final class NotesStore {
     private(set) var contentVersion: [String: Int] = [:]
     private(set) var isSyncing = false
     private(set) var deviceOnly = false
+    private(set) var migrationAccount: String?
+
+    func linkPersonalLibrary() async throws {
+        guard let account = migrationAccount, let api = cloud?.api,
+              try await DeviceLibrary.replica(api) == account, cloud?.api?.token == api.token else { return }
+        DeviceLibrary.link(account)
+        DeviceLibrary.scheduleTables()
+        migrationAccount = nil
+        await sync()
+        NotificationCenter.default.post(name: .tablesChanged, object: nil)
+    }
     /// 要打开的笔记（存为笔记后点「打开」）
     var openPath: String?
     /// 设置后知识库回到最外层（iPad 侧栏点「知识库」）
@@ -1042,7 +1053,18 @@ final class NotesStore {
             try prepareAccount(api, userID: bound?.token(for: api.base) == api.token ? bound?.userID : nil)
             // Discover policy before constructing the sync transport, including
             // on a fresh install. An unavailable policy must never trigger uploads.
+            migrationAccount = nil
             deviceOnly = try await DeviceLibrary.scope(api) != nil
+            if let account = try await DeviceLibrary.replica(api), !DeviceLibrary.linked(account) {
+                guard cloud.api?.base == api.base, cloud.api?.token == api.token else { return }
+                let hasTables = try DeviceLibrary.hasDeviceTables(account)
+                if hasTables || (state.entries.isEmpty && !Self.scan(root).isEmpty) {
+                    migrationAccount = account
+                    return
+                }
+                DeviceLibrary.link(account)
+                DeviceLibrary.scheduleTables()
+            }
             if deviceOnly {
                 syncError = nil
                 return

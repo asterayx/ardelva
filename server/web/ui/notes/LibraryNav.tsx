@@ -1,5 +1,5 @@
 import { LibraryMatches } from "./LibrarySearch";
-import { useState, useEffect, useMemo } from "react";
+import { lazy, Suspense, useState, useEffect, useMemo } from "react";
 import { Link, useLocation } from "wouter";
 import { ArrowUpRight, ChevronDown, Cloud, HardDrive, Plus, Table2, Search, X } from "lucide-react";
 import { auth } from "../../lib/api";
@@ -14,6 +14,8 @@ import { HomeTree, KnowledgeTree, UnfiledTree } from "./Tree";
 import { TagsPanel } from "./Templates";
 import { documentsOnly, useSpecialFolders } from "./special";
 import { KnowledgeShortcuts } from "./KnowledgeShortcuts";
+
+const ReplicaStatus = lazy(()=>import("./ReplicaStatus"));
 
 export function LibraryNav({
   sidebar = false,
@@ -84,6 +86,7 @@ export function LibraryNav({
           {org && <Link className="folder-overview" href={overview} title={t("空间概览")} aria-label={t("空间概览")}><ArrowUpRight size={17}/></Link>}
           <KnowledgeShortcuts org={org?.id} />
         </div>
+        {!org && auth.syncedLibrary && <Suspense fallback={null}><ReplicaStatus /></Suspense>}
         {!filter && <LibraryTabs />}
       </div>
       {filter ? (

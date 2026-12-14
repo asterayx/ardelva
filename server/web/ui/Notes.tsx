@@ -535,7 +535,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
             const dir = all.slice(0, i + 1).join("/");
             return <span key={dir}><button className="crumb-link" title={t("在文件树里打开「{name}」", { name: dir })} onClick={() => openFolder(dir)}>{seg}</button> / </span>;
           })}{note.kind === "md" && <button className="crumb-icon" title={t("图标…")} aria-label={t("图标…")} onClick={() => treeActions.setIcon(note)}><NoteIcon icon={note.icon} size={15} /></button>}{baseName(note.path)}</span> : <span className="hide-mobile">{t("知识库")}</span>} capsule={note ? undefined : t("知识库")} bordered>
-            {note && <SaveBadge state={saveState} local={auth.localLibrary} />}
+            {note && <SaveBadge state={saveState} local={auth.localLibrary || auth.syncedLibrary} />}
             {note && pdfJob && <PdfBadge job={pdfJob} />}
             {inspiration && <InspirationTask key={"plan-" + note.id} editor={editor} />}
             {inspiration && <TranslateNote key={"translate-" + note.id} note={note} editor={editor} open={open} />}

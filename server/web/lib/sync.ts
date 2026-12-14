@@ -30,7 +30,7 @@ class Sync {
   // 同账号的标签页共用 IndexedDB。只广播提交后的失效通知，不复制内容，也不回送收到的消息。
   private libraryChannel?: BroadcastChannel;
   private deviceChanged = (event: Event) => {
-    if (!auth.localLibrary || auth.changed()) return;
+    if ((!auth.localLibrary && !auth.syncedLibrary) || auth.changed()) return;
     const { kind, id } = (event as CustomEvent<DeviceChange>).detail;
     this.libraryChannel?.postMessage({ kind, id });
   };
@@ -52,14 +52,15 @@ class Sync {
   start() {
     if (!this.stopped) return;
     this.stopped = false;
-    if (auth.localLibrary) {
+    if (auth.syncedLibrary) void import("./personalSync").then(m=>m.schedulePersonal(0));
+    if (auth.localLibrary || auth.syncedLibrary) {
       window.addEventListener("device-library", this.deviceChanged);
       if (typeof BroadcastChannel !== "undefined") {
         const user = auth.userId;
         try {
           this.libraryChannel = new BroadcastChannel("ardelva.library." + user);
           this.libraryChannel.onmessage = ({ data }) => {
-            if (!this.stopped && auth.localLibrary && auth.userId === user && !auth.changed()) refreshDevice(data);
+            if (!this.stopped && (auth.localLibrary || auth.syncedLibrary) && auth.userId === user && !auth.changed()) refreshDevice(data);
           };
         } catch { /* 禁用跨页通信时，回到前台再刷新 */ }
       }
@@ -73,6 +74,7 @@ class Sync {
 
   stop() {
     this.stopped = true;
+    if (auth.syncedLibrary) void import("./personalSync").then(m=>m.stopPersonal());
     window.removeEventListener("device-library", this.deviceChanged);
     this.libraryChannel?.close();
     this.libraryChannel = undefined;
@@ -101,6 +103,7 @@ class Sync {
 
   private onVisible = () => {
     if (document.visibilityState !== "visible" || this.stopped) return;
+    if (auth.syncedLibrary) void import("./personalSync").then(m=>m.schedulePersonal(0));
     if (auth.localLibrary && !auth.changed() && useNotes.getState().loaded) void useNotes.getState().refresh();
     // 回到前台：连接看着还开着但很久没消息了，多半已经断了
     if (this.ws && this.ws.readyState === WebSocket.OPEN && Date.now() - this.lastHeard > 45_000) { this.drop(this.ws); return; }
@@ -189,6 +192,7 @@ class Sync {
     }
     switch (ev.type) {
       case "hello_ack":
+        if (auth.syncedLibrary) void import("./personalSync").then(m=>m.schedulePersonal(0));
         this.retry = 0;
         this.sessionId = ev.sessionId ?? null;
         this.snapshotSeq = ev.seq;
@@ -247,6 +251,7 @@ class Sync {
         useStore.setState((x) => ({ memoryVersion: x.memoryVersion + 1 }));
         break;
       case "config_changed":
+        if (auth.syncedLibrary) void import("./personalSync").then(m=>m.schedulePersonal());
         useStore.setState((x) => ({ configVersion: x.configVersion + 1 }));
         if (shell) void this.refreshDeviceTools();
         break;
@@ -255,7 +260,8 @@ class Sync {
         break;
       case "notes_changed":
         // 本机库和服务端的游标各自独立，不能跨库比较。
-        if (!auth.localLibrary && ev.notesSeq > useNotes.getState().seq) void useNotes.getState().refresh();
+        if (auth.syncedLibrary) void import("./personalSync").then(m=>m.schedulePersonal());
+        else if (!auth.localLibrary && ev.notesSeq > useNotes.getState().seq) void useNotes.getState().refresh();
         break;
       case "note_suggestions_changed":
         useSuggestions.getState().changed(ev.noteIds ?? [], ev.counts, ev.newPages);
@@ -276,7 +282,8 @@ class Sync {
         useStore.setState((x) => ({ calendarVersion: x.calendarVersion + 1 }));
         break;
       case "tables_changed":
-        if (!auth.localLibrary) useTablesVersion.getState().bump(ev.tableId ?? null);
+        if (auth.syncedLibrary) void import("./personalSync").then(m=>m.schedulePersonal());
+        else if (!auth.localLibrary) useTablesVersion.getState().bump(ev.tableId ?? null);
         break;
       case "tasks_changed":
         useStore.setState((x) => ({ tasksVersion: x.tasksVersion + 1 }));

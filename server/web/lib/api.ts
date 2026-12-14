@@ -11,7 +11,7 @@ export type { ChatMessage, Conversation, RunRecord, UserConfig, ScheduledTask, S
 export type { PendingCall, Attachment, ToolCall, RunStepLog } from "../../src/protocol";
 
 const OWNER_KEY = "ardelva.activeAccount";
-let identity: { userId: string; token: string; local:boolean } | undefined;
+let identity: { userId: string; token: string; local:boolean; synced:boolean } | undefined;
 const storedToken = () => localStorage.getItem(TOKEN_KEY) ?? "";
 const TOKEN_KEY = "ardelva.token";
 /// 用户主动退出过：下次登录让 Logto 重新询问账号，而不是沿用浏览器里还在的 Logto 登录状态
@@ -69,6 +69,7 @@ export const auth = {
     location.href = `/auth/login?return=${encodeURIComponent(returnTo)}${fresh}`;
   },
   /// 登录成功后调用：之后的登录恢复默认（沿用 Logto 登录状态）
+  get syncedLibrary() { return identity?.synced===true; },
   get localLibrary() { return identity?.local===true; },
   // 同一浏览器的标签页共用个人库，其他登录设备不能代写。
   get localLibraryId() {
@@ -81,7 +82,7 @@ export const auth = {
     return fresh;
   },
   signedIn(userId: string, storage?:string) {
-    identity = { userId, token: storedToken(),local:storage==="local" };
+    identity = { userId, token: storedToken(),local:storage==="local",synced:storage==="sync" };
     localStorage.setItem(OWNER_KEY, userId);
     localStorage.removeItem(SIGNED_OUT_KEY);
   },
@@ -117,6 +118,11 @@ export const unauthorized = new EventTarget();
 
 export const personalPath=(path:string)=>/^\/(notes|tables)(?:[/?]|$)/.test(path);
 export async function libraryFetch(path:string,init:RequestInit) {
+  if (auth.syncedLibrary && (personalPath(path) ||
+      /^\/(skills|meetings(?!\/[^/]+\/chunks)|shares|mail\/check|conversations\/[^/]+\/send|o\/[^/]+\/spaces\/[^/]+\/copyTables)(?:[/?]|$)/.test(path))) {
+    if (auth.changed()) throw Error("登录身份已更新");
+    return (await import("./personalSync")).personalRequest(path,init);
+  }
   if(!auth.localLibrary||!personalPath(path))return fetch("/api"+path,init);
   if(auth.changed())throw new Error("登录身份已更新");
   const user=auth.userId;
@@ -150,7 +156,7 @@ export async function api<T = unknown>(method: string, path: string, body?: unkn
 
 /// 上传文件，带上传进度（fetch 拿不到上传进度）。返回 JSON
 export function upload<T = unknown>(path: string, file: Blob, onProgress?: (loaded: number, total: number) => void, signal?: AbortSignal): Promise<T> {
-  if(auth.localLibrary&&personalPath(path))return api<T>("POST",path,file,{signal}).then(r=>{onProgress?.(file.size,file.size);return r});
+  if((auth.localLibrary||auth.syncedLibrary)&&personalPath(path))return api<T>("POST",path,file,{signal}).then(r=>{onProgress?.(file.size,file.size);return r});
   return new Promise<T>((resolve, reject) => {
     if (signal?.aborted) return reject(new DOMException("已取消", "AbortError"));
     const xhr = new XMLHttpRequest();

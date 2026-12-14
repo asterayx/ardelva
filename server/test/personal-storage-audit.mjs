@@ -1,22 +1,37 @@
 // 本地诊断。每种部署用独立测试 Worker 和两个独立浏览器配置，不连接在线账号。
 // local 必须不上传个人文档。额外打印服务器生成的文档能否在个人库解析，供排查断链。
 import assert from "node:assert/strict";
-import { startDevServer, launchBrowser } from "./embed/host.mjs";
+import { startDevServer, launchBrowser, startEmbedServer } from "./embed/host.mjs";
 
 async function audit(browser, mode, port) {
   const dev = await startDevServer(port, "test-only", {}, "PERSONAL_STORAGE=" + mode + "\n");
   const contexts = [];
   const uploads = [];
-  async function signIn() {
+  async function signIn(oldLibrary=false) {
     const context = await browser.newContext({ locale: "zh-CN" });
     const page = await context.newPage();
     contexts.push(context);
+    page.setDefaultTimeout(60000);
+    if (process.env.DEBUG_SYNC) {
+      page.on("console",m=>{if(m.type()==="error") console.log(m.text().slice(0,200))});
+      page.on("response",r=>{if (r.status()>=500) console.log(r.status(),new URL(r.url()).pathname)});
+      page.on("framenavigated",f=>console.log("navigated",new URL(f.url()).pathname));
+    }
+    page.on("pageerror", e=>console.error(e.message.slice(0,200)));
     context.on("request", req => {
       if (/^\/api\/(notes|tables)(?:\/|$)/.test(new URL(req.url()).pathname) || req.postData()?.includes("private-audit-text"))
         uploads.push(new URL(req.url()).pathname);
     });
     await page.goto(dev.base + "/notes");
-    await page.getByPlaceholder("访问令牌").fill(dev.token);
+    await page.getByPlaceholder("访问令牌").fill(dev.token).catch(async e=>{
+      if(process.env.DEBUG_SYNC)console.log(dev.output().slice(-1000), (await page.locator("body").innerText()).slice(0,300));
+      throw e;
+    });
+    if(oldLibrary) await page.evaluate(async()=>{
+      const {localRequest}=await import("/web/lib/device.ts");
+      const response=await localRequest("tester","/notes/file",{method:"PUT",body:JSON.stringify({path:"原有资料.md",baseRev:0,content:"本机历史正文"})});
+      if (!response.ok) throw Error("旧库准备失败");
+    });
     await page.getByRole("button", { name: "进入", exact: true }).click();
     await page.locator(".shell .main").waitFor();
     await page.waitForFunction(async () => !!(await import("/web/lib/api.ts")).auth.userId);
@@ -60,6 +75,22 @@ async function audit(browser, mode, port) {
       return tasks.some(t => t.path === "独立测试.md");
     });
     console.log(mode, JSON.stringify(result));
+    if (mode === "sync") {
+      await sibling.close();
+      await exerciseReplicas(a,b,dev);
+      await exerciseNative(browser,dev);
+      const old=await signIn(true);
+      await old.waitForFunction(async()=>(await import("/web/lib/personalSync.ts")).useReplica.getState().phase==="migration");
+      assert.equal((await dev.api("GET","/notes?since=0")).changes.some(n=>n.path==="原有资料.md"),false);
+      assert.deepEqual(await old.evaluate(async()=>{
+        const mod=await import("/web/lib/personalSync.ts");
+        const backup=await mod.backupDevice();
+        await mod.synchronize(true);
+        return [...new Uint8Array(await backup.slice(0,2).arrayBuffer())];
+      }),[80,75]);
+      assert.equal((await dev.api("GET","/notes/file?path="+encodeURIComponent("原有资料.md"))).content,"本机历史正文");
+      console.log("migration consent, backup and upload OK");
+    }
     assert.equal(result.own, true);
     assert.equal(result.local, mode === "local");
     if (mode === "local") {
@@ -68,6 +99,7 @@ async function audit(browser, mode, port) {
     } else {
       assert.ok(result.meeting && result.transcript && result.skill && result.taskOnSecondDevice);
       assert.equal(result.attachStatus, 200);
+      assert.equal(result.emptyChatStatus, 400);
     }
   } finally {
     for (const context of contexts) await context.close();
@@ -77,8 +109,142 @@ async function audit(browser, mode, port) {
 
 const browser = await launchBrowser();
 try {
-  await audit(browser, "local", 18983);
-  await audit(browser, "server", 18984);
+  await audit(browser, "sync", Number(process.env.SYNC_PORT)||18982);
+  if (!process.env.ONLY_SYNC) await audit(browser, "local", 18983);
+  if (!process.env.ONLY_SYNC) await audit(browser, "server", 18984);
 } finally {
   await browser.close();
+}
+
+async function exerciseReplicas(a,b,dev) {
+  const sync = page => page.evaluate(async () => (await import("/web/lib/personalSync.ts")).synchronize());
+  const call = (page,method,path,body) => page.evaluate(async ([method,path,body])=>
+    (await import("/web/lib/api.ts")).api(method,path,body),[method,path,body]);
+  await sync(a);
+  await sync(b);
+  const table = await call(a,"POST","/tables",{name:"试制记录",columns:[{name:"型号",type:"text"},{name:"数量",type:"number"}]});
+  const url="/tables/"+table.id;
+  const {rows:[row]} = await call(a,"POST",url+"/rows",{rows:[{"型号":"P1","数量":3}]});
+  const rowPath=url+"/rows/"+row.id;
+  await a.evaluate(async()=>{
+    const {api}=await import("/web/lib/api.ts");
+    await api("PUT","/notes/blob?path=image.png",new Blob([new Uint8Array([1,2,3,255])],{type:"image/png"}));
+  });
+  await sync(a);
+  await sync(b);
+  assert.equal((await call(b,"GET",rowPath)).values[table.columns[0].id],"P1");
+  assert.deepEqual(await b.evaluate(async()=>{
+    const res=await (await import("/web/lib/api.ts")).apiResponse("GET","/notes/raw?path=image.png");
+    return [...new Uint8Array(await res.arrayBuffer())];
+  }),[1,2,3,255]);
+  const task=(await call(b,"GET","/notes/tasks?all=1")).tasks.find(t=>t.path==="独立测试.md");
+  await b.context().setOffline(true);
+  await call(b,"POST","/notes/tasks/toggle",{id:task.noteId,line:task.line,raw:task.raw});
+  await call(b,"PATCH",rowPath,{values:{"型号":"P2"}});
+  await call(a,"PATCH",rowPath,{values:{"数量":5}});
+  await sync(a);
+  await b.context().setOffline(false);
+  await sync(b);
+  await sync(a);
+  for(const page of [a,b]) {
+    const after=await call(page,"GET",rowPath);
+    assert.equal(after.values[table.columns[0].id],"P2");
+    assert.equal(after.values[table.columns[1].id],5);
+    assert.equal((await call(page,"GET","/notes/tasks?all=1")).tasks.find(t=>t.noteId===task.noteId).done,true);
+  }
+  assert.equal((await dev.api("GET",rowPath)).values[table.columns[0].id],"P2");
+  assert.equal((await dev.api("GET","/notes/tasks?all=1")).tasks.filter(t=>t.noteId===task.noteId).length,1);
+  console.log("offline task, table cell merge, attachment and ids OK");
+  const replace=(page,n)=>page.evaluate(async n=>{
+    const {api}=await import("/web/lib/api.ts");
+    await api("PUT","/notes/blob?path=image.png",new Blob([new Uint8Array([n])],{type:"image/png"}));
+  },n);
+  await b.context().setOffline(true);
+  await replace(b,7);
+  await replace(a,9);
+  await sync(a);
+  await b.context().setOffline(false);
+  await sync(b);
+  await sync(a);
+  for (const page of [a,b]) {
+    const bytes=await page.evaluate(async()=>{
+      const {api,apiResponse}=await import("/web/lib/api.ts");
+      const {changes}=await api("GET","/notes?since=0");
+      const images=changes.filter(m=>!m.deleted&&m.path.startsWith("image")&&m.path.endsWith(".png"));
+      return Promise.all(images.map(async m=>new Uint8Array(await (await apiResponse("GET","/notes/raw?id="+m.id)).arrayBuffer())[0]));
+    });
+    assert.deepEqual(bytes.sort(),[7,9]);
+  }
+  const {note}=await call(a,"PUT","/notes/file",{path:"临时.md",baseRev:0,content:"旧内容"});
+  await sync(a);
+  await a.context().setOffline(true);
+  await call(a,"POST","/notes/move",{id:note.id,to:"更名.md"});
+  await call(a,"PUT","/notes/file",{id:note.id,path:"更名.md",baseRev:note.rev,content:"新内容"});
+  await a.context().setOffline(false);
+  await sync(a);
+  await sync(b);
+  const moved=await call(b,"GET","/notes/file?id="+note.id);
+  assert.equal(moved.note.path,"更名.md");
+  assert.equal(moved.content,"新内容");
+  console.log("binary conflict and rename with edit OK");
+  await dev.api("PUT","/notes/file",{path:"邮件/模拟清单.md",baseRev:0,content:"- [ ] 模拟后台任务"});
+  await b.waitForFunction(async()=>Object.values((await import("/web/lib/notes.ts")).useNotes.getState().notes).some(n=>n.path==="邮件/模拟清单.md"));
+  await call(a,"POST",url+"/rows/delete",{ids:[row.id]});
+  await sync(a);
+  await sync(b);
+  assert.equal((await call(b,"POST",url+"/query",{})).rows.length,0);
+  await b.reload();
+  await b.locator(".shell .main").waitFor();
+  await sync(b);
+  assert.equal((await call(b,"GET","/notes/tasks?all=1")).tasks.filter(t=>t.path==="邮件/模拟清单.md").length,1);
+  console.log("server event, delete, reload OK");
+}
+
+// Exercise the production background WKWebView entry point against the local Worker.
+// Only the Swift manifest persistence and message channel are simulated.
+async function exerciseNative(browser,dev) {
+  const embed=await startEmbedServer();
+  const context=await browser.newContext();
+  const page=await context.newPage();
+  let state={sqlite:"",revision:"0",account:"tester",replica:"tester"};
+  let catalog,commits=0;
+  try {
+    await page.exposeBinding("localBridge",async (_,m)=>{
+      if (m.type!=="library")return;
+      assert.equal(m.account,"tester");
+      if(m.replicate) return dev.api("POST","/personal/tables",JSON.parse(m.replicate));
+      if(m.sqlite) {
+        assert.equal(m.revision,state.revision);
+        assert.equal(Buffer.from(m.sqlite,"base64").toString("utf8",0,15),"SQLite format 3");
+        catalog=JSON.parse(m.catalog);
+        assert.ok(Object.keys(JSON.parse(m.definitions)).length>0);
+        state={...state,sqlite:m.sqlite,revision:String(++commits)};
+        return {};
+      }
+      return state;
+    });
+    await page.addInitScript(()=>{
+      window.webkit={messageHandlers:{ardelva:{postMessage:async m=>{
+        if(m.type==="finished") window.done=m.ok;
+        if(m.type==="library") {
+          try { window.ardelva.apiReply(m.id,200,JSON.stringify(await window.localBridge(m))); }
+          catch(e) { window.ardelva.apiReply(m.id,409,"{}"); }
+        }
+      }}}};
+    });
+    await page.goto(embed.origin+"/replica.html");
+    const run=()=>page.evaluate(async()=>{window.done=null; await window.ardelva.sync("tester"); return window.done;});
+    assert.ok(await run());
+    assert.ok(catalog.tables.some(t=>t.name==="试制记录"));
+    assert.ok(await run());
+    assert.equal(commits,1);
+    const t=await dev.api("POST","/tables",{name:"后台目录同步"});
+    assert.ok(await run());
+    assert.ok(catalog.tables.some(x=>x.id===t.id));
+    assert.equal(commits,2);
+    console.log("embedded background table replication OK");
+  } finally {
+    await context.close();
+    await embed.close();
+  }
 }

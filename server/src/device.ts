@@ -13,11 +13,13 @@ export async function deviceRequest(req:Request, sql:SqlStorage, bucket:R2Bucket
   const url=new URL(req.url);
   const seg=url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
   const timeZone=()=>zone;
-  const prefs=seg[1]==="seed-templates" && req.body ? noteSettings(await req.json<Parameters<typeof noteSettings>[0]>()) : undefined;
+  sql.exec("CREATE TABLE IF NOT EXISTS notes_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)");
+  const stored=sql.exec<{v:string}>("SELECT v FROM notes_meta WHERE k='directory.prefs'").toArray()[0];
+  const prefs=seg[1]==="seed-templates" && req.body ? noteSettings(await req.json<Parameters<typeof noteSettings>[0]>()) : stored ? JSON.parse(stored.v) : undefined;
   const notes=new NotesService({sql,bucket,timeZone,settings:prefs?()=>prefs:undefined,blobPrefix:()=>"device/",
     changed:()=>changed("notes"),index:async()=>{},unindex:()=>{},conversation:()=>null});
   notes.init();
-  if(prefs)sql.exec("INSERT OR REPLACE INTO notes_meta VALUES('directory.prefs',?)",JSON.stringify(prefs));
+  if(prefs && seg[1]==="seed-templates")sql.exec("INSERT OR REPLACE INTO notes_meta VALUES('directory.prefs',?)",JSON.stringify(prefs));
   if (url.pathname === "/notes/_assistant" && (req.method === "GET" || req.method === "POST")) {
     // 回执与正文在同一次 IndexedDB 事务中提交。断网重试不重复追加，改名后仍按 ID 打开。
     const receipt = url.searchParams.get("receipt") ?? "";
@@ -66,6 +68,7 @@ export async function deviceRequest(req:Request, sql:SqlStorage, bucket:R2Bucket
       .filter(x=>!x.deleted&&x.kind==="md").slice(0,max).map(x=>({id:x.id,title:x.title||x.path,path:x.path})),
     changed:id=>changed("tables",id)});
   tables.init();
+  if(seg[1]==="_init")return Response.json({});
   if(needsDirectories(sql)){
     const saved=sql.exec<{v:string}>("SELECT v FROM notes_meta WHERE k='directory.prefs'").toArray()[0];
     const settings=saved?JSON.parse(saved.v):notes.noteSettings();
@@ -76,6 +79,12 @@ export async function deviceRequest(req:Request, sql:SqlStorage, bucket:R2Bucket
     const {ids,seq}=await req.json<{ids:string[];seq:number}>();
     if(seq!==tables.seq())return Response.json({error:"本地表格已改变，请重新选择"},{status:409});
     if(!Array.isArray(ids)||!ids.length||ids.length>10||ids.some(id=>!tables.get(id)))return Response.json({error:"请选择本地表格"},{status:400});
+    const remote=sql.exec<{v:string}>("SELECT v FROM tbl_meta WHERE k='sync.remote'").toArray()[0];
+    if (remote) {
+      if (Number(sql.exec<{v:string}>("SELECT v FROM tbl_meta WHERE k='sync.local'").one().v)!==seq)
+        return Response.json({error:"表格尚未同步"}, {status:409});
+      return Response.json({ids,seq:Number(remote.v)});
+    }
     return Response.json({snapshots:ids.map(id=>({meta:tables.get(id),rows:tables.rowsOf(id)}))});
   }
   return tables.handleHTTP(req,seg,url);

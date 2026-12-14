@@ -68,9 +68,9 @@ export default {
       });
     }
     const response = await userStub(env, auth.userId).fetch(new Request(url.toString(), { method: req.method, headers, body: req.body, redirect: "manual" }));
-    if (local && url.pathname === "/api/me" && req.method === "GET" && response.ok) {
+    if ((local || env.PERSONAL_STORAGE === "sync") && url.pathname === "/api/me" && req.method === "GET" && response.ok) {
       const me = await response.json<Record<string,unknown>>();
-      return Response.json({...me,personalStorage:"local"}, {headers:{"cache-control":"private, no-store"}});
+      return Response.json({...me,...(local ? {personalStorage:"local"} : {})}, {headers:{"cache-control":"private, no-store"}});
     }
     return response;
   },

@@ -19,6 +19,10 @@ enum TablesBridge {
     static func forward(method: String, path: String, body: String?, base64: String?) async -> (Int, String) {
         if let api {
             do {
+                if method == "GET", path == "/tables", let account = try await DeviceLibrary.replica(api) {
+                    await DeviceLibrary.scheduleTables()
+                    return (200, try await DeviceLibrary.catalog(account))
+                }
                 if let account = try await DeviceLibrary.scope(api) {
                     if method == "GET" && path == "/tables" { return (200, try await DeviceLibrary.catalog(account)) }
                     return (403, #"{"error":"请在本机表格中打开"}"#)

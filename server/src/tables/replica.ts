@@ -1,0 +1,200 @@
+// Personal replicas exchange typed table definitions and stored cells, never SQLite files,
+// computed values, user-provided SQL or enterprise records. Each database owns its sequence.
+import { COLUMN_TYPES, LIMITS, type CellValue, type Column, type TableView } from "./types";
+import { TableError } from "./engine";
+
+type Definition = { name: string; description: string; columns: Column[]; views: TableView[] };
+type Values = Record<string, CellValue>;
+type Common = { purged?: boolean; id: string; created: number; deleted: boolean };
+export type Change = Common & ({ table: string; ord: number; values: Values } | { definition: Definition });
+export type Page = { seq: number; more: boolean; items: Change[] };
+type Raw = { id: string; created: number; deleted: number; seq: number; owner: string | null;
+  ord: number; data: string; name: string; description: string; columns: string; views: string };
+const maxBatch = 250;
+const key = (sql: SqlStorage, k: string) => sql.exec<{v:string}>("SELECT v FROM tbl_meta WHERE k=?", k).toArray()[0]?.v;
+const put = (sql: SqlStorage, k: string, v: string) => sql.exec("INSERT OR REPLACE INTO tbl_meta(k,v) VALUES (?,?)", k, v);
+export const version = (sql: SqlStorage) => Number(key(sql, "seq") ?? 0);
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+export function tablePage(sql: SqlStorage, since: number): Page {
+  const data = sql.exec<Raw>(`
+    SELECT id,created,deleted,seq,NULL owner,NULL ord,NULL data,name,description,columns,views FROM tbl_tables WHERE seq>?
+    UNION ALL SELECT id,created,deleted,seq,table_id,ord,data,NULL,NULL,NULL,NULL FROM tbl_rows WHERE seq>?
+    UNION ALL SELECT id,0,1,seq,owner,0,NULL,NULL,NULL,NULL,NULL FROM tbl_removed WHERE seq>?
+    ORDER BY seq LIMIT ?`, since, since, since, maxBatch + 1).toArray();
+  const more = data.length > maxBatch;
+  if (more) data.pop();
+  const items = data.map((r): Change => {
+    const base = { id: r.id, created: r.created, deleted: !!r.deleted };
+    if (r.data===null && r.columns===null) return r.owner===null
+      ? {...base,purged:true,definition:{name:"",description:"",columns:[],views:[]}}
+      : {...base,purged:true,table:r.owner,ord:0,values:{}};
+    return r.owner === null
+      ? { ...base, definition: { name: r.name, description: r.description, columns: JSON.parse(r.columns), views: JSON.parse(r.views) } }
+      : { ...base, table: r.owner, ord: r.ord, values: JSON.parse(r.data) };
+  });
+  return { seq: more ? data[data.length - 1].seq : version(sql), more, items };
+}
+
+function valid(item: Change) {
+  if (!item || item.purged || typeof item.id !== "string" || typeof item.deleted !== "boolean" || !Number.isSafeInteger(item.created)) return false;
+  if ("definition" in item) {
+    const d = item.definition;
+    return /^t[a-z0-9]{9}$/.test(item.id) && d && typeof d.name === "string" && !!d.name.trim() && d.name.length <= 120 &&
+      typeof d.description === "string" && d.description.length <= 2000 &&
+      Array.isArray(d.columns) && d.columns.length > 0 && d.columns.length <= LIMITS.columns &&
+      d.columns.every(c => c && /^c[a-z0-9]{6}$/.test(c.id) && typeof c.name === "string" && COLUMN_TYPES.includes(c.type) &&
+        (!c.choices || Array.isArray(c.choices) && c.choices.every(x => typeof x?.name === "string")) &&
+        (!c.formula || typeof c.formula === "string")) &&
+      new Set(d.columns.map(c => c.id)).size === d.columns.length &&
+      Array.isArray(d.views) && d.views.length <= LIMITS.views &&
+      d.views.every(v => v && typeof v.id === "string" && typeof v.name === "string" && Array.isArray(v.filters) && Array.isArray(v.sorts) && Array.isArray(v.hidden));
+  }
+  return /^r[a-z0-9]{9}$/.test(item.id) && /^t[a-z0-9]{9}$/.test(item.table) && Number.isFinite(item.ord) &&
+    item.values && typeof item.values === "object" && !Array.isArray(item.values) &&
+    Object.entries(item.values).every(([id,v]) => /^c[a-z0-9]{6}$/.test(id) && (v === null || typeof v === "boolean" ||
+      Number.isFinite(v) || typeof v === "string" && v.length <= LIMITS.cellChars || Array.isArray(v) && v.every(x => typeof x === "string")));
+}
+
+// Called inside the user's storage.transactionSync on the server and on an uncommitted
+// database snapshot on the device. A stale writer must pull and merge before retrying.
+export function applyTablePage(sql: SqlStorage, expected: number, items: Change[], server = false) {
+  if (version(sql) !== expected) throw new TableError("表格已更新，请重新同步", 409);
+  if (!Array.isArray(items) || items.length > maxBatch || items.some(x => !valid(x))) throw new TableError("表格同步数据无效");
+  const touched = new Set<string>();
+  let seq = expected;
+  const now = Date.now();
+  for (const item of items) {
+    const {id, created, deleted} = item;
+    if (server && sql.exec("SELECT 1 FROM tbl_removed WHERE id=?",id).toArray().length)
+      throw new TableError("记录已清除，请重新同步",409);
+    if ("definition" in item) {
+      const d = item.definition;
+      sql.exec(`INSERT INTO tbl_tables(id,name,description,columns,views,rev,seq,created,mtime,deleted)
+        VALUES(?,?,?,?,?,1,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,description=excluded.description,
+        columns=excluded.columns,views=excluded.views,rev=rev+1,seq=excluded.seq,mtime=excluded.mtime,deleted=excluded.deleted`,
+        id, d.name, d.description, JSON.stringify(d.columns), JSON.stringify(d.views), ++seq, created, now, +deleted);
+      touched.add(id);
+    } else {
+      const old = sql.exec<{table_id:string;data:string;deleted:number}>("SELECT table_id,data,deleted FROM tbl_rows WHERE id=?", id).toArray()[0];
+      if (old && old.table_id !== item.table) throw new TableError("记录所属表不可更改", 409);
+      const data = JSON.stringify(deleted ? {} : item.values);
+      sql.exec(`INSERT INTO tbl_rows(id,table_id,ord,data,rev,seq,created,mtime,deleted)
+        VALUES(?,?,?,?,1,?,?,?,?) ON CONFLICT(id) DO UPDATE SET ord=excluded.ord,data=excluded.data,rev=rev+1,
+        seq=excluded.seq,mtime=excluded.mtime,deleted=excluded.deleted`, id, item.table, item.ord, data, ++seq, created, now, +deleted);
+      touched.add(item.table);
+      if (server && (!old || old.data !== data || old.deleted !== +deleted)) {
+        sql.exec(`INSERT INTO tbl_row_log(table_id,row_id,ts,action,actor,before,after,ord) VALUES(?,?,?,?,'user',?,?,?)`,
+          item.table, id, now, deleted ? "delete" : !old || old.deleted ? "add" : "update", old?.data ?? null, deleted ? null : data, item.ord);
+      }
+    }
+  }
+  if (server) {
+    if (sql.exec<{n:number}>("SELECT count(*) n FROM tbl_tables WHERE deleted=0").one().n > LIMITS.tables) throw new TableError("表格数量超限");
+    for (const id of touched) {
+      if (!sql.exec("SELECT 1 FROM tbl_tables WHERE id=?", id).toArray().length) throw new TableError("表格不存在", 409);
+      if (sql.exec<{n:number}>("SELECT count(*) n FROM tbl_rows WHERE table_id=? AND deleted=0", id).one().n > LIMITS.rowsPerTable) throw new TableError("表格行数超限");
+    }
+  }
+  put(sql,"seq",String(seq));
+  return seq;
+}
+
+type Transport = (input: {since: number; items?: Change[]; directories?: string[]}) => Promise<Page>;
+const fields = (c: Change) => "definition" in c ? c.definition : { ...c.values, $order: c.ord };
+
+// An overlapping edit is retained as a recoverable local version. Independent fields
+// merge even when the two devices saved the same row in a different order.
+export function mergeChange(base: Change | undefined, local: Change, remote: Change): Change | null {
+  if (same(local,remote) || same(base,local)) return remote;
+  if (same(base,remote)) return local;
+  if (local.deleted && remote.deleted) return remote;
+  if (!base || local.deleted || remote.deleted || base.deleted) return null;
+  const a: Record<string,unknown> = fields(base), b: Record<string,unknown> = fields(local), c: Record<string,unknown> = fields(remote);
+  const out = {...c};
+  for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) {
+    if (same(a[k],b[k])) continue;
+    if (!same(a[k],c[k]) && !same(b[k],c[k])) return null;
+    if (Object.hasOwn(b,k)) out[k] = b[k]; else delete out[k];
+  }
+  if ("definition" in remote) return {...remote, definition:out as Definition};
+  const { $order, ...values } = out;
+  return {...remote, ord:Number($order), values:values as Values};
+}
+
+export async function syncTables(sql: SqlStorage, send: Transport) {
+  const local = Number(key(sql,"sync.local") ?? 0);
+  let since = Number(key(sql,"sync.remote") ?? 0);
+  const pending = new Map<string,Change>();
+  const touched = new Set<string>();
+  const conflicts: Change[] = [];
+  const remember = (item: Change) => put(sql, "base."+item.id, JSON.stringify(item));
+  for (let cursor = local; cursor < version(sql);) {
+    const page = tablePage(sql,cursor);
+    for (const item of page.items) pending.set(item.id, item);
+    cursor = page.seq;
+  }
+  let changed = false;
+  do {
+    const page = await send({since, directories:JSON.parse(key(sql,"personal.directories") ?? "[]")});
+    if (page.seq < since || page.more && page.seq <= since) throw new Error("表格同步版本不连续");
+    const incoming = [];
+    for (const remote of page.items) {
+      if (remote.purged) {
+        const owner = "table" in remote ? remote.table : remote.id;
+        for (const [id, item] of pending) {
+          if (id !== remote.id && !("definition" in remote && "table" in item && item.table === owner)) continue;
+          if (!item.deleted) {
+            conflicts.push(item);
+            put(sql,"conflict."+id+"."+page.seq,JSON.stringify(item));
+          }
+          pending.delete(id);
+        }
+        if ("definition" in remote) {
+          sql.exec("DELETE FROM tbl_meta WHERE k IN (SELECT 'base.'||id FROM tbl_rows WHERE table_id=?)",owner);
+          sql.exec("DELETE FROM tbl_rows WHERE table_id=?",owner);
+          sql.exec("DELETE FROM tbl_row_log WHERE table_id=?",owner);
+          sql.exec("DELETE FROM tbl_tables WHERE id=?",owner);
+        } else sql.exec("DELETE FROM tbl_rows WHERE id=?",remote.id);
+        sql.exec("DELETE FROM tbl_meta WHERE k=?","base."+remote.id);
+        touched.add(owner);
+        continue;
+      }
+      const mine = pending.get(remote.id);
+      const base = key(sql,"base."+remote.id);
+      const next = mine ? mergeChange(base ? JSON.parse(base) : undefined, mine, remote) : remote;
+      if (mine && !next) {
+        conflicts.push(mine);
+        put(sql, "conflict."+mine.id+"."+page.seq, JSON.stringify(mine));
+      }
+      const item = next ?? remote;
+      if (!same(item,remote)) pending.set(item.id,item);
+      else pending.delete(item.id);
+      if (!same(item,mine)) {
+        touched.add("definition" in item ? item.id : item.table);
+        incoming.push(item);
+      }
+      remember(remote);
+    }
+    if (incoming.length) applyTablePage(sql,version(sql),incoming);
+    if (page.seq !== since) changed = true;
+    since = page.seq;
+    if (!page.more) break;
+  } while (true);
+  const sorted = [...pending.values()].sort((a,b) => Number("definition" in b)-Number("definition" in a));
+  for (let pos=0; pos<sorted.length; pos+=maxBatch) {
+    const items = sorted.slice(pos,pos+maxBatch);
+    const page = await send({since,items, directories:JSON.parse(key(sql,"personal.directories") ?? "[]")});
+    if (page.seq !== since + items.length) throw new Error("服务器未确认表格更新");
+    since = page.seq;
+    items.forEach(remember);
+    changed = true;
+  }
+  if (changed || local !== version(sql)) {
+    put(sql,"sync.local",String(version(sql)));
+    put(sql,"sync.remote",String(since));
+    put(sql,"personal.directories",key(sql,"personal.directories") ?? "[]");
+    changed = true;
+  }
+  return {changed, touched:[...touched], conflicts};
+}
