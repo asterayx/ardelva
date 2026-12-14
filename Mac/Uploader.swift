@@ -9,6 +9,7 @@ final class Uploader {
     static let shared = Uploader()
 
     struct Meta: Codable, Sendable {
+        let owner: String
         var meetingId: String
         var session: String
         var track: String
@@ -37,17 +38,20 @@ final class Uploader {
     }
 
     func enqueue(_ file: URL, _ meta: Meta) {
-        Self.writeMeta(file, meta)
-        enqueued()
+        enqueued(saved: Self.writeMeta(file, meta))
     }
 
     /// 写上传信息（任何线程）：写好这个文件这一段就算进了队列，App 马上退出也不会丢
-    nonisolated static func writeMeta(_ file: URL, _ meta: Meta) {
-        if let d = try? JSONEncoder().encode(meta) { try? d.write(to: file.appendingPathExtension("json"), options: .atomic) }
+    nonisolated static func writeMeta(_ file: URL, _ meta: Meta) -> Bool {
+        do {
+            try JSONEncoder().encode(meta).write(to: file.appendingPathExtension("json"), options: .atomic)
+            return true
+        } catch { return false }
     }
 
     /// 队列里多了一段（信息已经写好）：开始上传
-    func enqueued() {
+    func enqueued(saved: Bool) {
+        guard saved else { lastError = String(localized: "无法保存上传信息，录音已留在本机"); return }
         pending = items().count
         kick()
     }
@@ -59,16 +63,18 @@ final class Uploader {
         guard !running else { return }
         running = true
         Task {
+            _ = await Account.shared.verifyRecordingOwner()
             await run()
             running = false
         }
     }
 
     private func items() -> [(URL, Meta)] {
+        guard let owner = Account.shared.recordingOwner else { return [] }
         let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
         return files.filter { $0.pathExtension == "m4a" }.compactMap { u -> (URL, Meta)? in
             guard let d = try? Data(contentsOf: u.appendingPathExtension("json")),
-                  let m = try? JSONDecoder().decode(Meta.self, from: d) else { return nil }
+                  let m = try? JSONDecoder().decode(Meta.self, from: d), m.owner == owner else { return nil }
             return (u, m)
         }
         .sorted { $0.1.at < $1.1.at }
@@ -83,8 +89,8 @@ final class Uploader {
         var tries = 0
         while let item = items().first {
             let (file, m) = item
-            guard let api = Account.shared.api else { lastError = String(localized: "没有登录，录音先存在这台 Mac 上"); return }
-            guard let data = try? Data(contentsOf: file) else { remove(file); continue }
+            guard let api = Account.shared.api, m.owner == Account.shared.recordingOwner else { lastError = String(localized: "没有登录，录音先存在这台 Mac 上"); return }
+            guard let data = try? Data(contentsOf: file) else { lastError = String(localized: "暂时无法读取录音"); scheduleRetry(); return }
             var q = URLComponents()
             q.queryItems = [
                 URLQueryItem(name: "session", value: m.session), URLQueryItem(name: "track", value: m.track),
@@ -99,7 +105,13 @@ final class Uploader {
                 tries = 0
             } catch {
                 if let code = (error as? API.Failure)?.statusCode, (400..<500).contains(code), code != 401, code != 408, code != 429 {
-                    remove(file)   // 服务器不收（会议被删了等）：丢掉这段
+                    let failed = directory.appendingPathComponent("failed", isDirectory: true)
+                    do {
+                        try FileManager.default.createDirectory(at: failed, withIntermediateDirectories: true)
+                        let target = failed.appendingPathComponent(file.lastPathComponent)
+                        try FileManager.default.moveItem(at: file, to: target)
+                        try FileManager.default.moveItem(at: file.appendingPathExtension("json"), to: target.appendingPathExtension("json"))
+                    } catch { lastError = error.localizedDescription; return }
                     lastError = error.localizedDescription
                 } else {
                     tries += 1

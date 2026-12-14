@@ -555,3 +555,49 @@ test("丢回执后重放旧修改不会覆盖同设备后续提交", async () =>
   assert.equal(replay.content,"v3");
   await assert.rejects(s.saveMd({...request,content:"v4"},"A"),{status:409});
 });
+
+test("SSOT 同名重建保留两个身份及旧回收记录", async () => {
+  const sv=server(), d=device(sv,"B");
+  const {note}=await sv.s.saveMd({path:"A.md",content:"original"},"A");
+  await d.sync();
+  d.fs.remove(note.path);
+  d.put(note.path,"replacement");
+  const id=crypto.randomUUID().toUpperCase();
+  d.state.identities={[note.path]:id};
+  assert.equal((await d.sync()).error,undefined);
+  assert.equal(sv.s.read({path:note.path}).note.id,id);
+  assert.equal(sv.s.trash().entries[0].items[0].id,note.id);
+  assert.equal((await d.sync()).error,undefined);
+  assert.equal(onServer(sv,note.path),"replacement");
+});
+
+test("SSOT 删除被拒后不能覆盖刚创建的同名文件", async () => {
+  const sv=server(), d=device(sv,"B");
+  const {note}=await sv.s.saveMd({path:"A.md",content:"original"},"A");
+  await d.sync();
+  d.fs.remove(note.path);
+  const r=await d.sync(async req=>{
+    if(req.kind==="json" && req.method==="DELETE"){
+      d.put(note.path,"new local draft");
+      await sv.s.saveMd({...note,baseRev:note.rev,content:"remote"},"A");
+    }
+  });
+  assert.equal(r.error?.status,409);
+  assert.equal(d.text(note.path),"new local draft");
+  assert.equal(onServer(sv,note.path),"remote");
+});
+
+test("SSOT 保留本机改名和远端改文，包括大小写", async () => {
+  for (const to of ["B.md","a.md"]) {
+    const sv=server(), d=device(sv,"B");
+    const {note}=await sv.s.saveMd({path:"A.md",content:"original"},"A");
+    await d.sync();
+    d.fs.move(note.path,to);
+    d.state.identities={[to]:note.id};
+    await sv.s.saveMd({...note,baseRev:note.rev,content:"remote edit"},"A");
+    assert.equal((await d.sync()).error,undefined);
+    assert.deepEqual(live(sv),[to]);
+    assert.equal(d.text(to),"remote edit");
+    assert.equal(sv.s.read({path:to}).note.id,note.id);
+  }
+});

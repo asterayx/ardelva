@@ -92,15 +92,17 @@ final class Recorder {
             return
         }
         do {
+            guard let owner = await Account.shared.verifyRecordingOwner() else { throw API.Failure.http(0, String(localized: "请重新登录后录音")) }
             let m = try await meeting()
-            try startCapture(m)
+            guard Account.shared.recordingOwner == owner else { throw CancellationError() }
+            try startCapture(m, owner: owner)
         } catch {
             stopCapture()
             self.error = error.localizedDescription
         }
     }
 
-    private func startCapture(_ m: Meeting) throws {
+    private func startCapture(_ m: Meeting, owner: String) throws {
         session = String(UUID().uuidString.prefix(8)).lowercased()
         startedAt = Date()
         now = startedAt
@@ -113,10 +115,10 @@ final class Recorder {
                 // 在写入线程上同步记下这一段（退出 App 时最后一段也能进队列），再回主线程开始上传
                 // 整段都很安静（低于约 -50 dB）或太短的不传
                 if seg.peak < 0.003 || seg.duration < 0.5 { try? FileManager.default.removeItem(at: seg.url); return }
-                Uploader.writeMeta(seg.url, .init(meetingId: meetingId, session: session, track: track, seq: seg.seq,
+                let saved = Uploader.writeMeta(seg.url, .init(owner: owner, meetingId: meetingId, session: session, track: track, seq: seg.seq,
                                                   at: Int64(seg.at.timeIntervalSince1970 * 1000), start: start,
                                                   duration: Int(seg.duration * 1000)))
-                Task { @MainActor in Uploader.shared.enqueued() }
+                Task { @MainActor in Uploader.shared.enqueued(saved: saved) }
             }
         }
 

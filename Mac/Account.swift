@@ -15,6 +15,7 @@ final class Account: NSObject, ASWebAuthenticationPresentationContextProviding {
 
     private(set) var base: String
     private(set) var token: String
+    private(set) var recordingOwner: String?
     private(set) var userName: String?
     var busy = false
     var error: String?
@@ -104,6 +105,7 @@ final class Account: NSObject, ASWebAuthenticationPresentationContextProviding {
     }
 
     func logout() async {
+        recordingOwner = nil
         if let api { _ = try? await api.raw("POST", "/auth/logout", authenticated: true, prefix: "") }
         token = ""
         userName = nil
@@ -111,6 +113,7 @@ final class Account: NSObject, ASWebAuthenticationPresentationContextProviding {
     }
 
     private func save(base: String, token: String) {
+        recordingOwner = nil
         self.base = base
         self.token = token
         UserDefaults.standard.set(base, forKey: Self.baseKey)
@@ -119,10 +122,18 @@ final class Account: NSObject, ASWebAuthenticationPresentationContextProviding {
         Uploader.shared.kick()
     }
 
+    func verifyRecordingOwner() async -> String? {
+        if recordingOwner == nil { await loadMe() }
+        return recordingOwner
+    }
+
     private func loadMe() async {
-        struct Me: Decodable { var email: String?; var name: String? }
+        struct Me: Decodable { var userId: String; var email: String?; var name: String? }
         guard let api, let d = try? await api.raw("GET", "/me"), let me = try? JSONDecoder().decode(Me.self, from: d) else { return }
+        guard self.api?.base == api.base, self.api?.token == api.token, !me.userId.isEmpty else { return }
+        recordingOwner = CloudAccount(server: api.base, userID: me.userId, token: api.token).scope
         userName = me.name ?? me.email
+        Uploader.shared.kick()
     }
 
     nonisolated func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {

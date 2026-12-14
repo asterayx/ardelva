@@ -80,15 +80,6 @@ async function round(user:string, consent:boolean, mass:boolean, restore:boolean
       writes.set("remote.notes",notes.state);
       writes.set("replica.local",localSeq);
     }
-    // The server now owns trash retention. Discard the staging copy only after
-    // acknowledgement, never while this device has unpushed trash.
-    const cleanTrash=saved && Number(sql.exec("SELECT count(*) n FROM note_trash").one().n)>0;
-    if (cleanTrash) {
-      for (const entry of sql.exec("SELECT blob_key FROM note_trash WHERE blob_key IS NOT NULL").toArray())
-        writes.set(String(entry.blob_key),null);
-      db.run("DELETE FROM note_trash");
-      db.run("DELETE FROM note_revs WHERE note_id IN (SELECT id FROM notes WHERE deleted=1)");
-    }
     const beforeTables = saved ? db.export() : undefined;
     let tableError: unknown;
     const tables=await syncTables(sql,async input=>{
@@ -104,7 +95,7 @@ async function round(user:string, consent:boolean, mass:boolean, restore:boolean
         writes.set("replica.pending",null);
         if (audit) writes.set("replica.audit",Date.now());
       }
-      if (notes.changed || changed || cleanTrash) writes.set("sqlite",changed?db.export():beforeTables);
+      if (notes.changed || changed) writes.set("sqlite",changed?db.export():beforeTables);
       const committed=await withLibrary(user,async store=>{
         check();
         if (await store.read("generation")!==snapshot.generation) return false;

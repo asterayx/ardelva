@@ -224,10 +224,33 @@ export function* runSync(files: SyncFiles, start: SyncStart): Run<SyncDone> {
         continue;
       }
       const pending = byId.get(m.id);
+      const occupant = local.get(m.path);
+      if (occupant?.id && occupant.id !== m.id && !pending) {
+        // Same-path replacement: keep the old revision for conditional DELETE.
+        if (e && e.path===m.path && m.rev===e.rev) continue;
+        if (e || state.entries[occupant.id]) throw new HttpError(409,"同名文件已变化，请先移动本机新文件");
+      }
       if (e && pending && pending.path !== e.path && !local.has(e.path)) {
         // Preserve local rename intent until we have the remote version.
         // If both devices moved, follow the server and merge the body below.
         if (m.path === e.path && m.rev === e.rev) continue;
+        if (m.path === e.path && m.kind!=="dir") {
+          // Only this device renamed it. Move the confirmed remote version
+          // before fetching it, without moving the local file back.
+          const hash=files.hash(pending.path);
+          if (hash!==e.hash && hash!==m.hash) throw new HttpError(409,"改名期间双方均有修改，请先保留本机副本");
+          const result=yield* json<{moved:NoteMeta[];relinked:NoteMeta[]}>("POST","/notes/move",
+            {id:m.id,from:m.path,to:pending.path,baseRev:m.rev});
+          const moved=result.moved.find(x=>x.id===m.id && x.path===pending.path);
+          if (!moved) throw new HttpError(409,"移动未确认，请重新同步");
+          state.entries[m.id]={...e,path:pending.path};
+          if (hash!==moved.hash && !(yield* download(moved,hash))) {
+            throw new HttpError(409,"下载期间本机已编辑，请重新同步");
+          }
+          setEntry(moved);
+          again=true;
+          continue;
+        }
         if (pending.path !== m.path) {
           if (local.has(m.path) || !files.move(pending.path,m.path)) throw new Error("同步移动目标已存在");
           local.delete(pending.path);
@@ -392,8 +415,10 @@ export function* runSync(files: SyncFiles, start: SyncStart): Run<SyncDone> {
             }
             // 别处刚改过：不删，取回最新内容
             const r = yield* json<{ note: NoteMeta; content?: string | null }>("GET", `/notes/file?id=${id}`);
-            if (r.note.kind === "md") writeLocal(r.note.path, r.content ?? "");
-            else yield* download(r.note);
+            if (r.note.id!==e.id || files.hash(r.note.path)!==null || scan().has(r.note.path))
+              throw new HttpError(409,"删除期间路径已被占用，本机修改已保留");
+            if (r.note.kind === "md" && typeof r.content==="string") writeLocal(r.note.path,r.content);
+            else if (!(yield* download(r.note,null))) throw new HttpError(409,"下载期间本机已编辑，请重新同步");
             setEntry(r.note);
           } else if (err instanceof HttpError && err.status === 404) {
             delete state.entries[e.id];
@@ -417,14 +442,14 @@ export function* runSync(files: SyncFiles, start: SyncStart): Run<SyncDone> {
       for (const [p, it] of local) {
         if (it.dir) continue;
         const e = byPath.get(pathKey(p)), h = hashes.get(p);
-        if (!e || !h || h === e.hash || deferred.has(p)) continue;
+        if (!e || (it.id && it.id!==e.id) || !h || h === e.hash || deferred.has(p)) continue;
         if (e.kind === "md") yield* uploadMarkdown(it, e.id, e.rev, h);
         else yield* uploadFile(it, e.id);
       }
 
       // 新文件、新的空文件夹
       for (const it of newFiles) {
-        if (deferred.has(it.path)) continue;
+        if (deferred.has(it.path) || (holdDeletes && byPath.has(pathKey(it.path)))) continue;
         if (it.dir) {
           if (!it.id && !files.isEmptyDir(it.path)) continue;
           const r = yield* json<{ note: NoteMeta }>("POST", "/notes/dir", { path: it.path, id: it.id });

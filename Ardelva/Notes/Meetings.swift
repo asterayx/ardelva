@@ -130,11 +130,16 @@ final class MeetingStore {
         return CloudAPI(base: s.base, token: s.token)
     }
 
+    var recordingOwner: String? {
+        guard let api, let identity = Keychain.account, identity.token(for: api.base) == api.token else { return nil }
+        return identity.scope
+    }
+
     func refresh() async {
         guard let api, !refreshing else { return }
         refreshing = true
         defer { refreshing = false }
-        if let l = try? await MeetingAPI.list(api) { meetings = l }
+        if let l = try? await MeetingAPI.list(api), self.api?.base == api.base, self.api?.token == api.token { meetings = l }
     }
 
     func changed() {
@@ -200,6 +205,7 @@ final class MeetingRecorder {
     /// from：在哪篇笔记上点的录音（Mac 上交给录音助手时，录音助手里点「会议笔记」回到这篇）
     func start(_ m: CloudMeeting, from notePath: String? = nil) async throws {
         if state == .recording || state == .helper { return }
+        guard let owner = MeetingStore.shared.recordingOwner else { throw Failure(message: String(localized: "请重新登录后录音")) }
         // Mac 上先交给录音助手（能分出「我 / 对方」）；没装、没登录同一个账号、开不了时 App 自己录
         if Self.onMac, await startInHelper(m, from: notePath ?? m.notePath) { return }
         guard await AVAudioApplication.requestRecordPermission() else {
@@ -213,7 +219,7 @@ final class MeetingRecorder {
         startedAt = sessionStart
         error = nil
         caption = ""
-        do { try await beginEngine() } catch {
+        do { try await beginEngine(owner: owner) } catch {
             AudioSessionQueue.deactivate()
             meetingID = nil
             throw error
@@ -315,7 +321,8 @@ final class MeetingRecorder {
     }
 
     /// 开录音引擎：麦克风的声音交给 TrackWriter（转成 16 kHz、在停顿处切段、写 m4a）；打开了实时字幕时每帧也交给字幕
-    private func beginEngine() async throws {
+    private func beginEngine(owner: String) async throws {
+        guard MeetingStore.shared.recordingOwner == owner else { throw CancellationError() }
         guard let id = meetingID else { return }
         let session = self.session, start = Int64(sessionStart.timeIntervalSince1970 * 1000)
         let caps = liveCaptions ? MeetingCaptions { [weak self] text in self?.caption = text } : nil
@@ -324,7 +331,7 @@ final class MeetingRecorder {
             Task { @MainActor in
                 if seg.peak < Self.silencePeak || seg.duration < 0.5 { try? FileManager.default.removeItem(at: seg.url); return }
                 MeetingUploader.shared.enqueue(file: seg.url, meta: .init(
-                    meetingId: id, session: session, track: "room", seq: seg.seq,
+                    owner: owner, meetingId: id, session: session, track: "room", seq: seg.seq,
                     at: Int64(seg.at.timeIntervalSince1970 * 1000), start: start, duration: Int(seg.duration * 1000)))
             }
         }
@@ -421,6 +428,7 @@ final class MeetingUploader {
     nonisolated static let sessionID = (Bundle.main.bundleIdentifier ?? "ardelva") + ".meeting-upload"
 
     struct Meta: Codable {
+        let owner: String
         var meetingId: String
         var session: String
         var track: String
@@ -473,7 +481,8 @@ final class MeetingUploader {
     var directory: URL { dir }
 
     func enqueue(file: URL, meta: Meta) {
-        if let d = try? JSONEncoder().encode(meta) { try? d.write(to: file.appendingPathExtension("json"), options: .atomic) }
+        do { try JSONEncoder().encode(meta).write(to: file.appendingPathExtension("json"), options: .atomic) }
+        catch { lastError = error.localizedDescription; return }
         pending = items().count
         kick()
     }
@@ -511,11 +520,12 @@ final class MeetingUploader {
 
     private func schedule(busy: Set<String>) {
         inFlight.formUnion(busy)
+        guard let owner = MeetingStore.shared.recordingOwner else { pending = 0; return }
         let todo = items().filter { !inFlight.contains($0.0.lastPathComponent) }
         pending = items().count
         guard !todo.isEmpty else { return }
         guard let api = MeetingStore.shared.api else { lastError = String(localized: "没有登录云端，录音先存在手机上"); return }
-        for (file, m) in todo {
+        for (file, m) in todo where m.owner == owner {
             var q = URLComponents()
             q.queryItems = [
                 URLQueryItem(name: "session", value: m.session), URLQueryItem(name: "track", value: m.track),
@@ -541,10 +551,7 @@ final class MeetingUploader {
         } else if error == nil, (400..<500).contains(status), status != 401, status != 408, status != 429 {
             struct ErrorBody: Decodable { var error: String? }
             lastError = (try? JSONDecoder().decode(ErrorBody.self, from: body))?.error ?? "HTTP \(status)"
-            if status == 404 || status == 410 {
-                // 会议已经被删了：这段没处可传，丢掉
-                remove(file)
-            } else {
+            do {
                 // 服务器不收（权限、大小、格式等）：录音不能丢，挪到「未能上传」文件夹留着，不再自动重试
                 let failed = dir.appendingPathComponent("failed", isDirectory: true)
                 try? FileManager.default.createDirectory(at: failed, withIntermediateDirectories: true)
@@ -570,10 +577,11 @@ final class MeetingUploader {
     }
 
     private func items() -> [(URL, Meta)] {
+        guard let owner = MeetingStore.shared.recordingOwner else { return [] }
         let files = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
         return files.filter { $0.pathExtension == "m4a" }.compactMap { u -> (URL, Meta)? in
             guard let d = try? Data(contentsOf: u.appendingPathExtension("json")),
-                  let m = try? JSONDecoder().decode(Meta.self, from: d) else { return nil }
+                  let m = try? JSONDecoder().decode(Meta.self, from: d), m.owner == owner else { return nil }
             return (u, m)
         }
         .sorted { $0.1.at < $1.1.at }
