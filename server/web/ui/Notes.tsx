@@ -137,6 +137,8 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
     const media = matchMedia("(max-width: 820px)");
     const change = () => setCompact(media.matches);
     media.addEventListener("change", change);
+    // The viewport may have crossed the breakpoint between render and subscription.
+    change();
     return () => media.removeEventListener("change", change);
   }, []);
   const homeTab=useLibraryTab();
