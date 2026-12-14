@@ -3,7 +3,8 @@ import { Component, Suspense, lazy, useEffect, useRef, useState, type FormEvent,
 import { Redirect, Route, Switch, useLocation } from "wouter";
 import { API, APIError, auth, finishSession, unauthorized } from "./lib/api";
 import { sync } from "./lib/sync";
-import { Sidebar, useShowSpaces } from "./ui/Sidebar";
+import { Sidebar } from "./ui/Sidebar";
+import { LibraryDirectory, useLibraryMemberships } from "./ui/Enterprise";
 import { MobileMenu } from "./ui/MobileMenu";
 import { MobileTabs } from "./ui/MobileTabs";
 import { embedded } from "./lib/embed";
@@ -246,7 +247,6 @@ function Shell({ onLogout }: { onLogout: () => void | Promise<void> }) {
   const open = useSidebar((s) => s.drawer);
   const setOpen = useSidebar((s) => s.setDrawer);
   const [location] = useLocation();
-  const showSpaces = useShowSpaces();
   const tree = useSidebar((s) => s.tree);
   useEffect(() => { setOpen(false); useSidebar.getState().setTree(false); }, [location, setOpen]);
   useEffect(() => watchRuns(), []);
@@ -256,6 +256,9 @@ function Shell({ onLogout }: { onLogout: () => void | Promise<void> }) {
   // 界面语言属于账号：别的设备改了（或这台浏览器第一次登录）时跟上
   const configVersion = useStore((s) => s.configVersion);
   useEffect(() => { API.config().then((r) => adoptLanguage(r.config.settings.language)).catch(() => undefined); }, [configVersion]);
+  const mine = useLibraryMemberships(configVersion);
+  const first = mine?.single && mine.orgs[0];
+  const adminOrg = first && first.role !== "member" ? first.id : undefined;
   const menu = (
     <button className="icon-btn mobile-only menu-btn" onClick={() => setOpen(true)} aria-label={t("主菜单")}><img src={symbol} alt="" /></button>
   );
@@ -283,11 +286,12 @@ function Shell({ onLogout }: { onLogout: () => void | Promise<void> }) {
   if (embedded() && location === "/settings") return <main className="main embed"><PageBoundary label={t("设置")}><EmbeddedSettings /></PageBoundary><RunNotices /></main>;
 
   return (
+    <LibraryDirectory mine={mine}>
     <div className={`shell ${open ? "menu-open" : ""} ${drag ? "dragging" : ""}`} style={drag ? { ["--menu-drag" as string]: `${drag}px` } : undefined}>
       {/* 桌面：左侧栏；手机：只在看知识库文件树时从左边滑出 */}
-      <Sidebar open={tree} showSpaces={showSpaces} />
+      <Sidebar open={tree} adminOrg={adminOrg} />
       {tree && <div className="scrim mobile-only" onClick={() => useSidebar.getState().setTree(false)} />}
-      <MobileMenu open={open} adminOrg={typeof showSpaces === "string" ? showSpaces : undefined} />
+      <MobileMenu open={open} adminOrg={adminOrg} />
       <main className="main">
         {open && <div className="page-scrim mobile-only" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={() => { start.current = null; setDrag(0); }}
           role="button" aria-label={t("关闭主菜单")} />}
@@ -318,5 +322,6 @@ function Shell({ onLogout }: { onLogout: () => void | Promise<void> }) {
       <RunNotices />
       <ToastHost />
     </div>
+    </LibraryDirectory>
   );
 }

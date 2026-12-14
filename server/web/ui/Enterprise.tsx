@@ -1,13 +1,13 @@
 export { KnowledgeAsk } from "./KnowledgeAsk";
-import { KnowledgeShortcuts } from "./notes/KnowledgeShortcuts";
-import { useLibraryFolder, type LibraryTab } from "../lib/libraryNavigation";
+import { useLibraryFolder, useSelectionFor, LibrarySelection, type LibraryTab } from "../lib/libraryNavigation";
 import { t } from "../lib/i18n";
 import {readFolder,type Page} from "../lib/networkFolder";
-import { useCallback, useEffect, useState } from "react";
+import { createContext, useContext, useCallback, useEffect, useState } from "react";
 import { RefreshCw, ArrowUpRight,Cloud,HardDrive,Hash,Building2,Users, ChevronRight, FileText, Folder, FolderOpen, Paperclip, Table2 } from "lucide-react";
 import { Link, useLocation, useSearch } from "wouter";
 import { api, API } from "../lib/api";
-import { Orgs, type OrgInfo } from "../lib/orgs";
+import { useSidebar } from "../lib/sidebar";
+import { Orgs, type MyOrgs, type OrgInfo } from "../lib/orgs";
 import { Modal, errorText } from "./common";
 import { directoryOrder, type Item, type Space, type SpaceHome } from "../../src/org/spaceTypes";
 import type { CenterReport } from "../../src/org/model";
@@ -181,11 +181,10 @@ export function Center({info,readOnly}:{info:OrgInfo;readOnly?:boolean}) {
   </div>;
 }
 
-export function LibraryFolder({name,path,storage,children,initial=false,folderKey,overview,action,shortcuts}:{
-  name:string;path?:string;storage?:"本机"|"网络";children:React.ReactNode;initial?:boolean;folderKey:string;overview?:string;action?:React.ReactNode;shortcuts?:React.ReactNode
+export function LibraryFolder({name,path,storage,children,initial=false,folderKey,overview,action}:{
+  name:string;path?:string;storage?:"本机"|"网络";children:React.ReactNode;initial?:boolean;folderKey:string;overview?:string;action?:React.ReactNode
 }){
   const [expanded,set]=useLibraryFolder(folderKey,initial);
-  const root=shortcuts!=null;
   const heading=<>
     <button className={"tree-row dir"+(expanded?" open":"")} title={path??name} aria-expanded={expanded}
       onClick={()=>set(!expanded)}>
@@ -197,10 +196,9 @@ export function LibraryFolder({name,path,storage,children,initial=false,folderKe
     </button>
     {action}
     {overview&&<Link className="folder-overview" href={overview} aria-label={name+" · "+t("空间概览")} title={t("空间概览")}><ArrowUpRight size={15}/></Link>}
-    {shortcuts}
   </>;
-  return <div className={"library-folder"+(root?" library-root":"")+(overview||action?" with-overview":"")}>
-    {root?<div className="library-heading">{heading}</div>:heading}
+  return <div className={"library-folder"+(overview||action?" with-overview":"")}>
+    {heading}
     {expanded&&<div className="library-children">{children}</div>}
   </div>;
 }
@@ -330,48 +328,56 @@ export function CompanyTree({org,rooms,open,tab="files"}:{tab?:LibraryTab;org:st
   })}</div>
 }
 // Refresh both memberships and space lists when returning to the app.
-function useDirectory<T>(read: (signal: AbortSignal) => Promise<T>) {
-  const [data, setData] = useState<T | null>();
+function useDirectory<T>(read: ((signal: AbortSignal) => Promise<T>) | null, version?: number) {
+  const [data, setData] = useState<{read: typeof read; value: T | null}>();
   const [location] = useLocation();
   useEffect(() => {
     let controller: AbortController | undefined;
     function reload() {
-      if (document.hidden) return;
+      if (!read || document.hidden) return;
       controller?.abort();
       controller = new AbortController();
       const { signal } = controller;
       read(signal).then(result => {
-        if (!signal.aborted) setData(result);
-      }).catch(() => { if (!signal.aborted) setData(null); });
+        if (!signal.aborted) setData({read, value:result});
+      }).catch(() => { if (!signal.aborted) setData({read, value:null}); });
     }
     reload();
     document.addEventListener("visibilitychange", reload);
     return () => { controller?.abort(); document.removeEventListener("visibilitychange", reload); };
-  }, [location, read]);
-  return data;
+  }, [location, read, version]);
+  return data?.read === read ? data.value : undefined;
 }
 
-export function useLibraryMemberships() {
-  const mine = useDirectory(Orgs.mine);
-  return mine?.spacesEnabled === false ? null : mine;
+export function useLibraryMemberships(version: number) {
+  return useDirectory(Orgs.mine, version);
 }
 
-export function CompanyRooms({org, tab}: {org: string; tab: LibraryTab}) {
-  const home = useDirectory(useCallback((signal: AbortSignal) =>
-    api<SpaceHome>("GET", "/o/" + org + "/spaces", undefined, {signal}), [org]));
+// One authorized directory for the sidebar, desktop overview and compact home.
+const Rooms = createContext<SpaceHome | null | undefined>(undefined);
+export function LibraryDirectory({mine, children}: {mine: MyOrgs | null | undefined; children: React.ReactNode}) {
+  const selection = useSelectionFor(mine);
+  const notes = useSidebar(s => s.mode === "notes");
+  const org = selection.org?.id;
+  const read = useCallback((signal: AbortSignal) =>
+    api<SpaceHome>("GET", "/o/" + org + "/spaces", undefined, {signal}), [org]);
+  const home = useDirectory(notes && org ? read : null);
+  return <LibrarySelection.Provider value={selection}>
+    <Rooms.Provider value={home}>{children}</Rooms.Provider>
+  </LibrarySelection.Provider>;
+}
+
+export function CompanyRooms({org, tab, overview}: {org: string; tab: LibraryTab; overview?: boolean}) {
+  const home = useContext(Rooms);
   if (home === undefined) return <p className="hint">{t("正在加载…")}</p>;
   if (!home) return <p className="hint">{t("无法加载组织目录")}</p>;
   if (!home.spaces.some(s => !s.archived)) return <p className="hint">{t("暂无可访问的空间")}</p>;
+  if (overview) return <div className="library-spaces">
+    <h2>{t("企业知识库")}</h2>
+    {home.spaces.filter(s => !s.archived).map(s =>
+      <Link key={s.id} href={"/spaces?org="+org+"&space="+s.id}>
+        <Folder size={17}/><span>{s.name}</span><ChevronRight size={15}/>
+      </Link>)}
+  </div>;
   return <CompanyTree org={org} rooms={home.spaces} tab={tab}/>;
-}
-
-export function CompanyNav({tab}:{tab:LibraryTab}){
-  const mine = useLibraryMemberships();
-  if (!mine || (!mine.orgs.length && !mine.invites.length)) return null;
-  const org = (mine.single && mine.orgs[0]?.id) || "";
-  return <nav className="ent-nav">
-    <LibraryFolder name={t("企业知识库")} folderKey={"org/"+org} storage="网络" initial shortcuts={org&&<KnowledgeShortcuts org={org}/>} overview={org?"/spaces?org="+org:"/spaces"}>
-      {org && <CompanyRooms key={org} org={org} tab={tab}/>}
-    </LibraryFolder>
-  </nav>
 }

@@ -298,9 +298,11 @@ struct SidebarRootView: View {
         }
         .navigationSplitViewStyle(.balanced)
         .environment(workspace)
-        .task(id: cloud.api?.token) { await workspace.catalog.load(cloud.api) }
+        .task(id: [cloud.api?.token, notesStore.library.organization]) {
+            await workspace.catalog.load(cloud.api, preferred: notesStore.library.organization)
+        }
         .onChange(of: phase) { _, state in
-            if state == .active { Task { await workspace.catalog.load(cloud.api) } }
+            if state == .active { Task { await workspace.catalog.load(cloud.api, preferred: notesStore.library.organization) } }
         }
         .onChange(of: workspace.request) { _, place in
             guard let place else { return }
@@ -489,41 +491,44 @@ struct AppSidebar: View {
         SidebarRecentSection(isExpanded: $recentOpen, activePath: activeNote,
                              hidden: Set(pinnedNotes.map(NotePaths.key)), open: openNote)
         Section {
+            let org = workspace.catalog.selected(notes.library)?.id
             SidebarFilterField(text: $libraryQuery)
                 .compactSidebarRow()
-            if !libraryQuery.trimmingCharacters(in: .whitespaces).isEmpty {
-                SidebarNoteTree(activePath: activeNote, open: openNote, query: libraryQuery)
-                LibrarySearchMatches(query: libraryQuery) { path in
-                    UserDefaults.standard.set(path, forKey: SidebarTables.pathKey)
-                    navigate(.tables)
-                }
-            } else {
-            LibraryTabPicker()
-                .compactSidebarRow()
-            PersonalLibraryButton { route in
+            LibraryPicker(catalog: workspace.catalog) { route in
                 switch route {
                 case .templates: navigate(.templates)
                 case .skills: navigate(.skills)
                 default: break
                 }
             }.compactSidebarRow()
-            if notes.library.expanded("personal", initial: true) {
-                switch notes.library.tab {
-                case "tables":
-                    SidebarTables(active: selection == .tables, navigate: navigate)
-                case "tags":
-                    PersonalLibraryTags(open: openNote) { item in
-                        if item.isMarkdown {
-                            SidebarNoteLink(path: item.path, active: activeNote == item.path) { openNote(item.path) }
-                        } else {
-                            ShareLink(item: notes.url(item.path)) { Label(item.name, systemImage: "paperclip") }
-                        }
-                    }
-                default:
-                    SidebarNoteTree(activePath: activeNote, open: openNote)
+            if !libraryQuery.trimmingCharacters(in: .whitespaces).isEmpty {
+                if org == nil {
+                    SidebarNoteTree(activePath: activeNote, open: openNote, query: libraryQuery)
                 }
-            }
-            OrganizationFolders().compactSidebarRow()
+                LibrarySearchMatches(query: libraryQuery, org: org) { path in
+                    UserDefaults.standard.set(path, forKey: SidebarTables.pathKey)
+                    navigate(.tables)
+                }.id(org)
+            } else {
+                LibraryTabPicker().compactSidebarRow()
+                if let org {
+                    OrganizationFolders(catalog: workspace.catalog, org: org).compactSidebarRow()
+                } else {
+                    switch notes.library.tab {
+                    case "tables":
+                        SidebarTables(active: selection == .tables, navigate: navigate)
+                    case "tags":
+                        PersonalLibraryTags(open: openNote) { item in
+                            if item.isMarkdown {
+                                SidebarNoteLink(path: item.path, active: activeNote == item.path) { openNote(item.path) }
+                            } else {
+                                ShareLink(item: notes.url(item.path)) { Label(item.name, systemImage: "paperclip") }
+                            }
+                        }
+                    default:
+                        SidebarNoteTree(activePath: activeNote, open: openNote)
+                    }
+                }
             }
         } header: {
             Text("知识库")

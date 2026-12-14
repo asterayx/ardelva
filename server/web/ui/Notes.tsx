@@ -1,5 +1,6 @@
 import { writingSettings } from "../../src/notes/writing";
 import { WritingAssistant } from "./WritingAssistant";
+import { CompanyRooms } from "./Enterprise";
 import {LibraryMatches} from "./notes/LibrarySearch";
 import {NotePage,NoteControls,SaveBadge,useNoteLayout} from "./notes/NotePage";
 import { ShareDialog } from "./LinkSharing";
@@ -27,7 +28,7 @@ import { InspirationTask } from "./notes/InspirationTask";
 import { TranslateNote } from "./notes/TranslateNote";
 import { LibraryTabs } from "./notes/LibraryTabs";
 import { LibraryNav, PersonalTags, SideTables } from "./notes/LibraryNav";
-import { useLibraryTab, useMobileLibrary, showPersonal } from "../lib/libraryNavigation";
+import { useLibraryTab, useLibrarySelection, showPersonal } from "../lib/libraryNavigation";
 import { PdfExportsAPI, floatTip, usePdfExports, type PdfExport } from "../lib/pdfExports";
 import { Modal, TopBar, errorText, formatSize, formatTime, toast, useConfirm } from "./common";
 import { NoteSurface } from "./notes/NoteSurface";
@@ -142,12 +143,13 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
     return () => media.removeEventListener("change", change);
   }, []);
   const homeTab=useLibraryTab();
-  const mobileOrg = useMobileLibrary();
+  const { org, loading: loadingLibrary } = useLibrarySelection();
+  const libraryId = org?.id;
   const homeScroll = useRef<HTMLDivElement>(null);
   // 手机滚到目录底部也能切换分类，新分类从第一项开始显示。
   useLayoutEffect(() => {
-    if (compact && homeScroll.current) homeScroll.current.scrollTop = 0;
-  }, [homeTab, compact, mobileOrg]);
+    if (homeScroll.current) homeScroll.current.scrollTop = 0;
+  }, [homeTab, compact, libraryId]);
   const searchBox = useRef<HTMLInputElement>(null);
 
   useEffect(() => { if (id) touchRecent(id); }, [id]);
@@ -259,11 +261,11 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   const tagQuery = /^(?:tag:|#)(\S+)$/i.exec(query.trim())?.[1] ?? null;
   useEffect(() => {
     const q = query.trim();
-    if (tagQuery) { setHits(null); return; }
+    if (tagQuery || libraryId || loadingLibrary) { setHits(null); return; }
     if (!q) { setHits(null); return; }
     const t = setTimeout(() => NotesAPI.search(q).then(setHits).catch(() => setHits([])), 300);
     return () => clearTimeout(t);
-  }, [query, tagQuery]);
+  }, [query, tagQuery, libraryId, loadingLibrary]);
 
   const mdPaths = () => notes.filter((n) => n.kind === "md").map((n) => n.path);
   const open = (n: NoteMeta) => navigate(`/notes/${n.id}`);
@@ -470,14 +472,15 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
     <div className="notes-scroll" ref={homeScroll}><div className="notes-home">
       <div className="notes-search notes-home-search">
         <Search size={15} />
-        <input ref={searchBox} placeholder={t("搜索名称、笔记全文或 #标签")} value={query} onChange={(e) => setQuery(e.target.value)} />
+        <input ref={searchBox} placeholder={libraryId ? t("按名字筛选") : t("搜索名称、笔记全文或 #标签")} value={query} onChange={(e) => setQuery(e.target.value)} />
         {query && <button className="icon-btn sm" onClick={() => setQuery("")} aria-label={t("清除")}><X size={14} /></button>}
       </div>
-      {!loaded && !loadError && <div className="empty">{t("正在加载…")}</div>}
-      {loadError && <div className="empty">{loadError}</div>}
-      {!query.trim() && (compact ? <LibraryNav tag={tag} onTag={setTag}/> : <LibraryTabs/>)}
-      {!!query.trim()&&<LibraryMatches query={query.trim()}/>}
-      {tagQuery ? (
+      {loadingLibrary || (!org && !loaded && !loadError) ? <div className="empty">{t("正在加载…")}</div> : null}
+      {!org && loadError && <div className="empty">{loadError}</div>}
+      {!query.trim() && !loadingLibrary && (compact ? <LibraryNav tag={tag} onTag={setTag}/> : org ?
+        <CompanyRooms key={org.id} org={org.id} tab={homeTab} overview/> : <LibraryTabs/>)}
+      {!!query.trim() && !loadingLibrary && <LibraryMatches key={libraryId ?? ""} org={libraryId} query={query.trim()}/>}
+      {org || loadingLibrary ? null : tagQuery ? (
         notesWithTag(notes, tagQuery).length === 0 ? <div className="empty">{t("没有带 #{tag} 的笔记", { tag: tagQuery })}</div> : notesWithTag(notes, tagQuery).map((n) => (
           <button key={n.id} className="notes-hit" onClick={() => open(n)}>
             <b>{n.title || baseName(n.path)}</b>

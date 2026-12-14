@@ -1,5 +1,17 @@
 import Foundation
 
+/// A saved library is a preference, never a substitute for current membership.
+struct LibraryMembership: Decodable {
+    struct Organization: Decodable, Identifiable {
+        let id: String
+        let name: String
+    }
+    private let spacesEnabled: Bool?
+    private let orgs: [Organization]
+    var available: [Organization] { spacesEnabled == false ? [] : orgs }
+    func selected(_ id: String?) -> Organization? { available.first { $0.id == id } }
+}
+
 struct LibraryRoom: Decodable, Identifiable {
     let id: String
     let name: String

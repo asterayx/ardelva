@@ -81,18 +81,80 @@ struct LibraryTabPicker: View {
     }
 }
 
-struct PersonalLibraryButton: View {
+/// Shared by the compact library and the iPad / Catalyst sidebar.
+struct LibraryPicker: View {
     @Environment(NotesStore.self) private var notes
+    @Environment(CloudSession.self) private var cloud
+    @Environment(LibraryWorkspace.self) private var workspace: LibraryWorkspace?
+    let catalog: LibraryCatalog
     let go: (NotesRoute) -> Void
+
+    private var selection: LibraryMembership.Organization? { catalog.selected(notes.library) }
+    private func title(_ org: LibraryMembership.Organization) -> String {
+        catalog.organizations.count == 1 ? String(localized: "企业知识库") : org.name
+    }
+    private var personal: String { String(localized: "个人知识库") }
+    private var name: String { selection.map { title($0) } ?? personal }
+
     var body: some View {
-        HStack(spacing: 2) {
-            LibraryFolderLabel(name: String(localized: "个人知识库"), source: notes.deviceOnly ? "本机" : "网络",
-                               expanded: notes.library.expanded("personal", initial: true), place: .personal("")) {
-                notes.library.toggle("personal", initial: true)
+        HStack(spacing: 3) {
+            if catalog.organizations.isEmpty {
+                heading
+            } else {
+                Menu {
+                    Picker("选择知识库", selection: Binding<String>(
+                        get: { selection?.id ?? "" },
+                        set: { notes.library.organization = $0.isEmpty ? nil : $0 }
+                    )) {
+                        Text(personal).tag("")
+                        ForEach(catalog.organizations) { org in Text(title(org)).tag(org.id) }
+                    }
+                } label: { heading }
+                .menuIndicator(.hidden)
+                .accessibilityLabel("选择知识库")
+                .accessibilityValue(Text(name))
+                .help(name)
             }
-            Button { go(.templates) } label: { LibraryShortcut(kind: .templates) }
-            Button { go(.skills) } label: { LibraryShortcut(kind: .skills) }
+            if catalog.failed.contains("") {
+                Button {
+                    Task { await catalog.load(cloud.api, preferred: notes.library.organization) }
+                } label: { Image(systemName: "arrow.clockwise").accessibilityLabel("重试") }
+            }
+            if let org = selection {
+                let path = "/spaces?org=" + org.id
+                NetworkLibraryLink(path: path, title: name) {
+                    Image(systemName: "arrow.up.right").foregroundStyle(Theme.secondaryInk)
+                        .frame(width: workspace == nil ? 38 : 26, height: workspace == nil ? 42 : 28)
+                        .contentShape(Rectangle()).accessibilityLabel("空间概览").help("空间概览")
+                }
+                NetworkLibraryLink(path: path + "&tab=templates", title: String(localized: "企业模板")) {
+                    LibraryShortcut(kind: .templates)
+                }
+                NetworkLibraryLink(path: path + "&tab=skills", title: String(localized: "企业技能")) {
+                    LibraryShortcut(kind: .skills)
+                }
+            } else {
+                Button { go(.templates) } label: { LibraryShortcut(kind: .templates) }
+                Button { go(.skills) } label: { LibraryShortcut(kind: .skills) }
+            }
         }.buttonStyle(.plain)
+    }
+
+    private var heading: some View {
+        HStack(spacing: 6) {
+            Image(systemName: selection == nil && notes.deviceOnly ? "internaldrive" : "cloud")
+                .foregroundStyle(Theme.secondaryInk)
+            Text(name).appFont(.subheadline, weight: .semibold).lineLimit(1)
+                .minimumScaleFactor(0.85).foregroundStyle(Theme.ink)
+            Spacer(minLength: 0)
+            if !catalog.organizations.isEmpty {
+                Image(systemName: "chevron.down").font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+        .padding(.horizontal, 8)
+        .frame(maxWidth: .infinity, minHeight: workspace == nil ? 42 : 32)
+        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 9))
+        .contentShape(Rectangle())
     }
 }
 
@@ -409,28 +471,33 @@ struct OrganizationDocument: Decodable, Identifiable {
 
 struct LibrarySearchMatches: View {
     let query: String
+    let org: String?
     let openTable: (String) -> Void
     @Environment(CloudSession.self) private var cloud
-    @State private var org = ""
     @State private var entries: [OrganizationDocument] = []
+
     var body: some View {
         let q = query.trimmingCharacters(in: .whitespaces)
         VStack(alignment: .leading, spacing: 10) {
-        ForEach(TableListStore.shared.tables.filter { $0.name.localizedCaseInsensitiveContains(q) }) { table in
-            Button { openTable("/tables/"+table.id) } label: { Label(table.name, systemImage: "tablecells") }
-        }
-        ForEach(entries.filter { ($0.room + "/" + $0.filename).localizedCaseInsensitiveContains(q) }) { entry in
-            NetworkLibraryLink(path: "/spaces?org="+org+"&space="+entry.space+"&item="+entry.id, title: NotePaths.baseName(entry.title)) {
-                Label(entry.room + " / " + entry.filename, systemImage: entry.kind == "table" ? "tablecells" : "doc.text")
+            if let org {
+                ForEach(entries.filter { ($0.room + "/" + $0.filename).localizedCaseInsensitiveContains(q) }) { entry in
+                    NetworkLibraryLink(path: "/spaces?org="+org+"&space="+entry.space+"&item="+entry.id, title: NotePaths.baseName(entry.title)) {
+                        Label(entry.room + " / " + entry.filename, systemImage: entry.kind == "table" ? "tablecells" : "doc.text")
+                    }
+                }
+            } else {
+                ForEach(TableListStore.shared.tables.filter { $0.name.localizedCaseInsensitiveContains(q) }) { table in
+                    Button { openTable("/tables/"+table.id) } label: { Label(table.name, systemImage: "tablecells") }
+                }
             }
         }
-        }
-        .task(id: cloud.api?.token) {
+        .task(id: [cloud.api?.token, org]) {
             entries = []
-            await TableListStore.shared.refresh()
-            guard let api = cloud.api, let result = try? await OrganizationDocument.load(api, templates: false),
+            guard let org else { await TableListStore.shared.refresh(); return }
+            guard let api = cloud.api,
+                  let rows = try? await api.request("GET", "/o/" + org + "/spaces/names", as: [OrganizationDocument].self),
                   !Task.isCancelled, api.token == cloud.api?.token else { return }
-            (org, entries) = result
+            entries = rows
         }
     }
 }
@@ -439,48 +506,21 @@ struct OrganizationFolders: View {
     @Environment(CloudSession.self) private var cloud
     @Environment(NotesStore.self) private var notes
     @Environment(LibraryWorkspace.self) private var workspace: LibraryWorkspace?
-    @Environment(\.scenePhase) private var phase
-    @State private var mobile = LibraryCatalog()
-    private var catalog: LibraryCatalog { workspace?.catalog ?? mobile }
+    let catalog: LibraryCatalog
+    let org: String
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            if let org = catalog.org {
-                let key = "org/" + org
-                let expanded = notes.library.expanded(key, initial: true)
-                let path = "/spaces?org=" + org
-                let title = String(localized: "企业知识库")
-                HStack(spacing: 2) {
-                    LibraryFolderLabel(name: title, source: "网络", expanded: expanded,
-                                       place: .network(path: path, title: title)) {
-                        notes.library.toggle(key, initial: true)
-                    }
-                    if workspace == nil {
-                        NetworkLibraryLink(path: path, title: title) {
-                            Image(systemName: "arrow.up.right").accessibilityLabel("企业知识库")
-                        }
-                    }
-                    NetworkLibraryLink(path: path + "&tab=templates", title: String(localized: "企业模板")) {
-                        LibraryShortcut(kind: .templates)
-                    }
-                    NetworkLibraryLink(path: path + "&tab=skills", title: String(localized: "企业技能")) {
-                        LibraryShortcut(kind: .skills)
-                    }
+            if catalog.org == org {
+                if catalog.rooms.isEmpty { Text("暂无可访问的空间").foregroundStyle(.secondary) }
+                ForEach(catalog.rooms.filter { room in !catalog.rooms.contains { $0.id == room.parent } }) { room in
+                    branch(room, org: org)
                 }
-                if expanded {
-                    ForEach(catalog.rooms.filter { room in !catalog.rooms.contains { $0.id == room.parent } }) { room in
-                        branch(room, org: org)
-                    }
-                }
-            } else if catalog.failed.contains("") {
-                Button("重试") { Task { await catalog.load(cloud.api) } }
+            } else if !catalog.failed.contains("") {
+                ProgressView().controlSize(.small)
             }
         }
         .font(.subheadline).buttonStyle(.plain)
-        .task(id: cloud.api?.token) { if workspace == nil { await mobile.load(cloud.api) } }
-        .onChange(of: phase) { _, phase in
-            if workspace == nil && phase == .active { Task { await mobile.load(cloud.api) } }
-        }
     }
 
     private func branch(_ room: LibraryRoom, org: String) -> AnyView {

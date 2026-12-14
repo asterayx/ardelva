@@ -1,39 +1,30 @@
 import { useEffect, useState } from "react";
 import { Link } from "wouter";
 import { FileText, Table2 } from "lucide-react";
-import { Orgs } from "../../lib/orgs";
 import { api } from "../../lib/api";
 import { Tables, type TableMeta } from "../../lib/tables";
 import { t } from "../../lib/i18n";
 
 type Name = { id: string; space: string; room: string; filename: string; kind: string; tags?: string[] };
-export function LibraryMatches({ query }: { query: string }) {
-  const [org, set] = useState<{ id: string; items: Name[] }>();
+export function LibraryMatches({ query, org }: { query: string; org?: string }) {
+  const [items, set] = useState<Name[]>();
   const [tables, list] = useState<TableMeta[]>([]);
   const [error, fail] = useState(false);
   const [limit, more] = useState(50);
   useEffect(() => {
     const c = new AbortController();
-    const load = async () => {
-      const mine = await Orgs.mine(c.signal);
-      const id = mine.orgs[0]?.id;
-      if (!mine.single || !id || mine.spacesEnabled === false) return;
-      const items = await api<Name[]>("GET", "/o/" + id + "/spaces/names", undefined, { signal: c.signal });
-      if (!c.signal.aborted) set({ id, items });
-    };
-    Tables.list()
-      .then((r) => {
-        if (!c.signal.aborted) list(r.tables);
-      })
-      .catch(() => {});
-    load().catch(() => {
-      if (!c.signal.aborted) fail(true);
-    });
+    if (org) {
+      api<Name[]>("GET", "/o/" + org + "/spaces/names", undefined, { signal: c.signal })
+        .then(rows => { if (!c.signal.aborted) set(rows); })
+        .catch(() => { if (!c.signal.aborted) fail(true); });
+    } else {
+      Tables.list().then(r => { if (!c.signal.aborted) list(r.tables); }).catch(() => {});
+    }
     return () => c.abort();
-  }, []);
+  }, [org]);
   const q = query.toLowerCase().replace(/^#|^tag:/, "");
   const hits =
-    org?.items.filter(
+    items?.filter(
       (x) =>
         (x.room + "/" + x.filename).toLowerCase().includes(q) ||
         x.tags?.some((tag) => tag.toLowerCase().includes(q)),
@@ -47,12 +38,12 @@ export function LibraryMatches({ query }: { query: string }) {
           <span className="name">{x.name}</span>
         </Link>
       ))}
-      {hits.length > 0 && <div className="side-group-label">{t("企业知识库")}</div>}
+      {items && !hits.length && <p className="hint">{t("没有匹配的结果")}</p>}
       {hits.slice(0, limit).map((x) => (
         <Link
           key={x.id}
           className="tree-row"
-          href={"/spaces?org=" + org?.id + "&space=" + x.space + "&item=" + x.id}
+          href={"/spaces?org=" + org + "&space=" + x.space + "&item=" + x.id}
         >
           {x.kind === "table" ? <Table2 size={15} /> : <FileText size={15} />}
           <span className="name">{x.filename}</span>

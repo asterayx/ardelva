@@ -370,3 +370,5 @@
 "已添加到计划" = "Already added to your plan";
 "未识别到明确的日程或待办" = "No clear event or task was found";
 "已添加 %lld 条待办" = "Added %lld tasks";
+"选择知识库" = "Select library";
+"暂无可访问的空间" = "No spaces available";

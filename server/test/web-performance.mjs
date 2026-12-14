@@ -85,7 +85,7 @@ try {
     const library = page.locator(".sidebar .library-nav");
     await library.getByRole("tab",{name:"标签"}).click();
     await library.getByText("未归档",{exact:true}).click();
-    const tree = library.locator(".library-children .library-children");
+    const tree = library.locator(".personal-tree .library-children");
     assert.ok(await tree.locator(".tree-row").count() <= 150);
     await tree.locator(".more-rows").click();
     assert.equal(await tree.locator(".tree-row").count(), 300);

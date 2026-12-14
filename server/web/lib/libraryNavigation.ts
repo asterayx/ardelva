@@ -1,4 +1,5 @@
-import { useSyncExternalStore } from "react";
+import { createContext, useContext, useSyncExternalStore } from "react";
+import type { MyOrgs } from "./orgs";
 import { accountKey } from "./account";
 
 export type LibraryTab = "files" | "tables" | "tags";
@@ -59,17 +60,24 @@ export function chooseLibraryTab(tab: LibraryTab) {
 const folderKey = (id: string) => native?id:accountKey("library.folder." + id);
 // An empty selection means personal. Store the organization id so a membership
 // change can never silently switch the user to another company's tree.
-const mobileKey = () => accountKey("library.mobileOrg");
-export function useMobileLibrary() {
-  return usePreference(mobileKey()) || "";
+// Keep the existing key when switching between compact and desktop layouts.
+const libraryKey = () => accountKey("library.mobileOrg");
+export function useSelectionFor(mine: MyOrgs | null | undefined) {
+  const selected = usePreference(libraryKey());
+  const orgs = mine?.spacesEnabled === false ? [] : mine?.orgs ?? [];
+  const org = orgs.find(o => o.id === selected);
+  return { orgs, org, loading: !!selected && mine === undefined, invited: !!mine?.invites.length && mine.spacesEnabled !== false };
 }
-export function chooseMobileLibrary(org: string) {
-  write(mobileKey(), org);
+export const LibrarySelection = createContext<ReturnType<typeof useSelectionFor>>({
+  orgs: [], org: undefined, loading: false, invited: false,
+});
+export const useLibrarySelection = () => useContext(LibrarySelection);
+export function chooseLibrary(org: string) {
+  write(libraryKey(), org);
 }
 export function showPersonal(tab: LibraryTab) {
-  if (!native) chooseMobileLibrary("");
+  if (!native) chooseLibrary("");
   chooseLibraryTab(tab);
-  write(folderKey("personal"), "1");
 }
 export function useLibraryFolder(id: string, initial = false) {
   const key = folderKey(id);
