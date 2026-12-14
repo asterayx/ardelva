@@ -48,8 +48,11 @@ try {
   const docs=await personal(documents,{...emptyConfig(),services:[],providers:[]},services);
   const org=organization(documents,{...emptyConfig(),services:services.slice(1),providers:[]});
   const seedMs=Date.now()-started;
+  // Independent synthetic questions, bounded by a small provider concurrency.
+  const parallel = Number(process.env.MRAG_PARALLEL ?? 1);
+  assert.ok(Number.isInteger(parallel) && parallel>=1 && parallel<=4);
   const rows=[];
-  for(const q of selected) {
+  const evaluate = async q => {
     const t=Date.now();
     const {evidence,partial}=await (q.scope==="org"?org:docs)(q);
     const top=evidenceIds(q,evidence,byId);
@@ -66,12 +69,17 @@ try {
       row.generationMs=Date.now()-start;
     }
     assert.ok(!blocked);
-    rows.push(row);
+    return row;
+  };
+  for (let start=0;start<selected.length;start+=parallel) {
+    const batch=await Promise.all(selected.slice(start,start+parallel).map(evaluate));
+    rows.push(...batch);
+    if(live && rows.length%10===0) console.error("Scored",rows.length);
   }
   assert.equal(rows.length,flags.has("--sample")?16:200);
   const report={
     sha:/^[a-f0-9]{40}$/.test(process.env.MRAG_SHA)?process.env.MRAG_SHA:null,
-    node:process.version,digest,live,calls,seedMs,
+    node:process.version,digest,live,calls,seedMs,parallel,
     ...(live?{baseURL,models:services.map(s=>s.model)}:{}),
     ...(answers?{generator:model.model,system}:{}),
     all:summary(rows),
