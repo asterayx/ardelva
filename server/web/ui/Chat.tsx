@@ -487,7 +487,7 @@ function AttachmentCard({ a }: { a: Attachment }) {
 function RunFooter({ convId, run }: { convId: string; run: RunRecord }) {
   const handled = useStore((s) => s.handled);
   const pending = run.pending.filter(p => !handled[p.callId] &&
-    (!NotesAPI.isLocalNoteWrite(p.name) || (p.confirm && run.localLibraryId === auth.localLibraryId)));
+    (!(NotesAPI.isLocalNoteWrite(p.name) || NotesAPI.isLocalFolderTool(p.name)) || (p.confirm && run.localLibraryId === auth.localLibraryId)));
   return (
     <>
       {pending.map((p) => p.kind === "approval"
@@ -536,7 +536,8 @@ function ClientCallCard({ convId, p }: { convId: string; p: PendingCall }) {
   // App 壳里由壳执行（不受网页剪贴板权限、弹窗拦截限制），否则用网页能力
   const inShell = shellExecutable(p.name);
   const localNote = NotesAPI.isLocalNoteWrite(p.name);
-  const canRun = localNote || inShell || webExecutable.has(p.name);
+  const localFolder = NotesAPI.isLocalFolderTool(p.name);
+  const canRun = localFolder || localNote || inShell || webExecutable.has(p.name);
   const finish = async (text: string, isError: boolean) => {
     await API.toolResult(convId, p.callId, text, isError);
     useStore.getState().markHandled(p.callId);
@@ -545,7 +546,9 @@ function ClientCallCard({ convId, p }: { convId: string; p: PendingCall }) {
     setBusy(true);
     setError(null);
     try {
-      if (localNote) {
+      if (localFolder) {
+        await finish(await NotesAPI.runFolderTool(convId,p.callId,p.name,p.arguments),false);
+      } else if (localNote) {
         await NotesAPI.saveAssistantNote(convId, p.callId, p.name, p.arguments);
         // 只回传执行状态，不上传笔记内容或其他本机数据。
         await finish("已保存到用户当前浏览器的个人知识库。", false);

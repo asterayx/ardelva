@@ -76,14 +76,16 @@ export function noteTools(notes: NotesService): AgentToolDef[] {
     {
       name: "note_list",
       description: "列出笔记库里的文件（可以只看某个文件夹），带标题和标签。",
-      schema: { type: "object", properties: { folder: { type: "string", description: "文件夹路径，不填为全部" } } },
+      schema: { type: "object", properties: { folder: { type: "string", description: "文件夹路径，不填为全部" }, offset: { type: "integer", minimum: 0, description: "分页偏移，每页最多 300 项" } } },
       where: "server",
       run: async (a) => {
         const f = normalizePath(argString(a, "folder") ?? "");
         const all = notes.listMetadata().filter((r) => !f || pathKey(r.path).startsWith(pathKey(f) + "/"));
         if (!all.length) return { text: "笔记库是空的。" };
-        const lines = all.slice(0, 300).map((r) => r.kind === "dir" ? `- ${r.path}/` : `- ${r.path}${r.kind === "md" && r.title !== baseName(r.path) ? `（${r.title}）` : ""}${r.tags.length ? ` ${r.tags.map((t) => "#" + t).join(" ")}` : ""}`);
-        return { text: lines.join("\n") + (all.length > 300 ? `\n…共 ${all.length} 项` : "") };
+        const offset = a.offset ?? 0;
+        if (typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0) throw new ToolError("offset 必须是非负整数");
+        const lines = all.slice(offset, offset + 300).map((r) => r.kind === "dir" ? `- ${r.path}/` : `- ${r.path}${r.kind === "md" && r.title !== baseName(r.path) ? `（${r.title}）` : ""}${r.tags.length ? ` ${r.tags.map((t) => "#" + t).join(" ")}` : ""}`);
+        return { text: lines.join("\n") + (all.length > offset + 300 ? `\n…共 ${all.length} 项，继续请传 offset=${offset + 300}` : "") };
       },
     },
     {
@@ -146,6 +148,8 @@ export function noteTools(notes: NotesService): AgentToolDef[] {
         required: ["path", "content"],
       },
       where: "server",
+      sideEffect: true,
+      reversible: true,
       run: async (a, ctx) => done(await writeAssistantNote(notes, "note_create", a, ctx), "已新建"),
     },
     {
@@ -280,14 +284,17 @@ export function noteTools(notes: NotesService): AgentToolDef[] {
     },
     {
       name: "note_move",
-      description: "重命名或移动笔记（需要用户确认），其他笔记里指向它的 [[链接]] 会自动更新。",
+      description: "重命名或移动笔记、附件或文件夹（需要用户确认），其他笔记里指向它的 [[链接]] 会自动更新。",
       schema: { type: "object", properties: { path: { type: "string" }, to: { type: "string", description: "新路径" } }, required: ["path", "to"] },
       where: "server",
       sideEffect: true,
       needsApproval: () => true,
       run: async (a) => {
-        const r = need(argString(a, "path"));
-        const res = await notes.move({ id: r.id }, fixPath(argString(a, "to") ?? ""), "助理");
+        const path = normalizePath(argString(a, "path") ?? "");
+        if (!path) throw new ToolError("路径不合法");
+        const r = notes.find({ path });
+        const to = argString(a, "to") ?? "";
+        const res = await notes.move({ from: path }, r?.kind === "md" ? fixPath(to) : to, "助理");
         return { text: `已移动到「${res.moved[0]?.path}」${res.relinked.length ? `，更新了 ${res.relinked.length} 篇笔记里的链接` : ""}。` };
       },
     },
@@ -305,4 +312,11 @@ export function noteTools(notes: NotesService): AgentToolDef[] {
       },
     },
   ];
+}
+
+// Folder tools execute only on the initiating device, against its bound folder ID.
+export function localFolderTools(tools: AgentToolDef[]): AgentToolDef[] {
+  return tools.filter(t => ["note_list", "note_read", "note_create", "note_append", "note_edit", "note_move", "note_delete"].includes(t.name))
+    .map(t => ({name: "folder_" + t.name, schema: t.schema, description: t.description + " 仅操作当前工作文件夹内的本机资料；工具名使用 folder_ 前缀。",
+      where: "client", sideEffect: t.sideEffect, reversible: t.reversible, needsApproval: () => !!t.sideEffect}));
 }

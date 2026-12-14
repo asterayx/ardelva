@@ -2,7 +2,7 @@ import { sha256Hex } from "../../src/notes/paths";
 // 网页端的笔记库：清单按 seq 增量同步（收到 notes_changed 就拉一次），内容按需读取。
 import { t } from "./i18n";
 import { create } from "zustand";
-import { api, auth, libraryFetch, APIError, upload } from "./api";
+import { api, auth, API, libraryFetch, APIError, upload } from "./api";
 import type { NoteMeta, SaveResult, TrashEntry } from "../../src/notes/types";
 
 export type { NoteMeta, SaveResult, TrashEntry };
@@ -80,7 +80,8 @@ const TAB_CLIENT = Math.random().toString(36).slice(2, 10);
 
 /// 手帐里能交给助理当素材的一条：首页说的那句话（id 是那条用户消息）、所在对话、已经写成的页面（→ [[页面]]）
 export interface JotChat { id: string; convId: string; title: string; time: string | null; text: string; links: string[] }
-export interface ImportResult { notes: string[]; files: string[]; root: string; skipped: { name: string; reason: string }[] }
+export type { ImportResult } from "../../src/notes/importer";
+import type { ImportResult } from "../../src/notes/importer";
 
 async function assistantNotePath(convId: string, callId: string, name: string, args: string) {
   const receipt = await sha256Hex(JSON.stringify([convId, callId, name, JSON.parse(args)]));
@@ -99,6 +100,15 @@ export const NotesAPI = {
     const r = await api<SaveResult>("PUT", "/notes/file", { ...body, client: TAB_CLIENT }, keepalive ? { keepalive } : undefined);
     useNotes.getState().apply([r.note, ...(r.conflict ? [r.conflict] : [])]);
     return r;
+  },
+  isLocalFolderTool: (name:string) => auth.localLibrary && /^folder_note_(list|read|create|append|edit|move|delete)$/.test(name),
+  runFolderTool: async (convId:string,callId:string,name:string,args:string) => {
+    const {conversation,run}=await API.conversation(convId);
+    if(!auth.localLibrary || auth.changed() || run?.localLibraryId!==auth.localLibraryId || conversation.subject?.kind!=="folder") throw new Error("工作知识库已变化，请重新选择");
+    const receipt=await sha256Hex(JSON.stringify([convId,callId,name,JSON.parse(args)]));
+    const result=await api<{text:string}>("POST","/notes/_folder?id="+encodeURIComponent(conversation.subject.id),{name:name.replace(/^folder_/,""),args:JSON.parse(args),receipt});
+    await useNotes.getState().refresh();
+    return result.text;
   },
   isLocalNoteWrite: (name: string) => auth.localLibrary && (name === "note_create" || name === "note_append"),
   // 只允许写当前浏览器的个人库。API 返回前 IndexedDB 事务已经提交。
