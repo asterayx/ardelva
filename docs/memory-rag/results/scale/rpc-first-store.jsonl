@@ -1,0 +1,4 @@
+{"domain":"personal","user":0,"count":400,"prepare":1,"queries":3,"probe":{"done":true,"before":true,"denied":true,"restored":true,"forbidden":false,"steps":1},"write":{"done":true,"ok":true,"steps":1},"rebuild":{"done":true,"ok":true,"steps":1}}
+{"domain":"personal","user":1,"count":400,"prepare":1,"queries":3,"probe":{"done":true,"before":true,"denied":true,"restored":true,"forbidden":false,"steps":1},"write":{"done":true,"ok":true,"steps":1},"rebuild":{"done":true,"ok":true,"steps":1}}
+{"domain":"org","user":0,"count":3000,"prepare":2,"queries":3,"probe":{"done":true,"before":true,"denied":true,"restored":true,"forbidden":false,"steps":2},"write":{"done":true,"ok":true,"steps":2},"rebuild":{"done":true,"ok":true,"steps":2}}
+{"ok":true,"outbound":0}

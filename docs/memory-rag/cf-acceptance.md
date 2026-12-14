@@ -74,3 +74,28 @@ node --import tsx test/mrag-scale-secure/run.mjs
 ```sh
 node test/mrag-scale/hosted-report.mjs ../docs/memory-rag/results/scale/hosted-4746be6.jsonl pilot
 ```
+
+## 分段计时与对象调用复审
+
+在第三次运行的五个个人 10 并发批次中，分别有 4、0、3、0、1 次超出 150 毫秒。每档各用户仅查询一次，不能用用户个人队列积压解释所有样本。一次 HTTP/2 连接与现有样本不足以区分 Worker 时钟、调度与链路等待。独立复核不支持据此延长缓存、额外保活、改变顺序或拆散批次。
+
+隔离 Worker 试验用单次对象 RPC 传递同一组受限字段，省去内部 HTTP 请求构造和 JSON 编解码。外部 Demo 入口仍使用原票据和服务绑定。新旧内部调用共同经过对象内的归属、建库进度及撤权检查，控制和清理接口保持不变。未修改普通应用的对象调用。先验证[入口](results/scale/rpc-first.jsonl)、[驱逐](results/scale/rpc-first-recovery.jsonl)和[原 HTTP 适配](results/scale/rpc-first-store.jsonl)，再在 b83ca20 增加每问的索引计数与客户端阶段。
+
+[最终本地逐问记录](results/scale/rpc-local.jsonl)、[时延复算](results/scale/diag96.jsonl)、[匿名与出站](results/scale/rpc-local-status.jsonl)、[分区驱逐](results/scale/evict96.jsonl)、[对象复核](results/scale/store96.jsonl)和[测量单测](results/scale/diag96.txt)均用合成数据。个人和组织小库单并发 P95 分别为 12.773 和 25.544 毫秒，不能替代托管复测。
+
+| 数值 | 含义 |
+|---|---|
+| samplesMs | 每批共同准入至每问完成的原始客户端时延，仍用于硬门槛 |
+| dispatchMs、finishMs、headersMs | 从准入到客户端发起调用、从构造流到本地写出完成、从构造流到收到响应头。后两项共享起点，不能累加 |
+| routerMs、objectMs、serviceMs | 分别在 Demo 收到请求至内部结果返回、私有服务调用对象往返、对象内检索周围读取同地时钟。区间嵌套，不能相加或等同 CPU |
+| requestedRows、vectorScans | 每问请求从 SQLite 取出的候选正文行号数量，以及发起全维分页的起始次数。只记录计数，包含首次装载，不能直接推断实际计费行数 |
+| outsideRouterMs | 同一请求总耗时减去路由层时长，受网络、客户端和计时精度共同影响，不对两个分位数作差 |
+
+从 server 下运行下式。计时复核与完整验收分开，缺失时长不得改用零或外推。
+
+```sh
+node test/mrag-scale/timing-report.mjs ../docs/memory-rag/results/scale/rpc-local.jsonl
+node --test --test-isolation=none test/mrag-scale/{transport,load,router}.test.mjs
+```
+
+增加分段计数后再次运行[服务器测试](results/scale/check96.txt)，864 项全部通过。
