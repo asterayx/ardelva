@@ -1432,8 +1432,8 @@ struct CalendarEventDraft: Decodable {
 
     /// 今天页 / 「新建待办或日程」：助理判断是待办（给截止日期）还是日程（给表单）。
     /// 没有日历权限时不带忙闲（待办用不到，也不为这一步弹权限）
-    enum Quick { case task(due: String?), event(CalendarEventDraft) }
-    static func quick(api: CloudAPI, store: EKEventStore, text: String) async throws -> Quick {
+    enum Quick { case task(due: String?, text: String?), event(CalendarEventDraft) }
+    static func quick(api: CloudAPI, store: EKEventStore, text: String, inspiration: Bool = false) async throws -> Quick {
         struct Interval: Encodable { let start: Int64; let end: Int64 }
         struct Body: Encodable { let text: String; let busy: [Interval]; let classify = true }
         struct Reply: Decodable { let kind: String; let due: String?; let draft: CalendarEventDraft? }
@@ -1446,8 +1446,8 @@ struct CalendarEventDraft: Decodable {
                 .prefix(500)
                 .map { Interval(start: Int64($0.startDate.timeIntervalSince1970 * 1000), end: Int64($0.endDate.timeIntervalSince1970 * 1000)) }
         }
-        let r = try await api.request("POST", "/calendar/draft", body: Body(text: text, busy: intervals), as: Reply.self, timeout: 90)
-        if r.kind == "task" { return .task(due: r.due) }
+        let r = try await api.request("POST", "/calendar/draft", body: Body(text: text, busy: intervals, inspiration: inspiration), as: Reply.self, timeout: 90)
+        if r.kind == "task" { return .task(due: r.due, text: r.text) }
         guard let d = r.draft else { throw URLError(.cannotParseResponse) }
         return .event(d)
     }
@@ -1535,6 +1535,7 @@ struct EventEditSheet: UIViewControllerRepresentable {
     let store: EKEventStore
     let day: Date
     var draft: CalendarEventDraft? = nil
+    var onSaved: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
 
     func makeUIViewController(context: Context) -> EKEventEditViewController {
@@ -1561,11 +1562,16 @@ struct EventEditSheet: UIViewControllerRepresentable {
 
     func updateUIViewController(_ vc: EKEventEditViewController, context: Context) {}
 
-    func makeCoordinator() -> Coordinator { Coordinator(dismiss: { dismiss() }) }
+    func makeCoordinator() -> Coordinator {
+        Coordinator { action in
+            if action == .saved { onSaved?() }
+            dismiss()
+        }
+    }
 
     final class Coordinator: NSObject, EKEventEditViewDelegate {
-        let dismiss: () -> Void
-        init(dismiss: @escaping () -> Void) { self.dismiss = dismiss }
-        func eventEditViewController(_ controller: EKEventEditViewController, didCompleteWith action: EKEventEditViewAction) { dismiss() }
+        let dismiss: (EKEventEditViewAction) -> Void
+        init(dismiss: @escaping (EKEventEditViewAction) -> Void) { self.dismiss = dismiss }
+        func eventEditViewController(_ controller: EKEventEditViewController, didCompleteWith action: EKEventEditViewAction) { dismiss(action) }
     }
 }

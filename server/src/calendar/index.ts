@@ -13,7 +13,7 @@ import {
   type CalTime, type EventFields,
 } from "./ics";
 import { type CalPrefs, type Interval, findSlots, freeBusy, normalizePrefs } from "./slots";
-import { DRAFT_SYSTEM, DraftError, type EventDraft, QUICK_SYSTEM, type QuickResult, draftUserMessage, parseDraft, parseQuick } from "./draft";
+import { DRAFT_SYSTEM, INSPIRATION_SYSTEM, DraftError, type EventDraft, QUICK_SYSTEM, type QuickResult, draftUserMessage, parseDraft, parseQuick } from "./draft";
 
 export interface CalendarDeps {
   sql: SqlStorage;
@@ -548,13 +548,15 @@ export class CalendarService {
   }
 
   /// 今天页 / 「新建待办或日程」：模型判断是待办（给截止日期）还是日程（给表单）
-  async quick(text: string, extraBusy: Interval[], signal: AbortSignal): Promise<QuickResult> {
+  async quick(text: string, extraBusy: Interval[], signal: AbortSignal, inspiration = false): Promise<QuickResult> {
+    if (inspiration) return this.ask(INSPIRATION_SYSTEM, text, extraBusy, signal, (out, tz) => parseQuick(out, tz, true), true);
     return this.ask(QUICK_SYSTEM, text, extraBusy, signal, parseQuick);
   }
 
-  private async ask<T>(system: string, text: string, extraBusy: Interval[], signal: AbortSignal, parse: (out: string, tz: string) => T): Promise<T> {
+  private async ask<T>(system: string, text: string, extraBusy: Interval[], signal: AbortSignal, parse: (out: string, tz: string) => T, wholeNote = false): Promise<T> {
     if (!this.d.complete) throw new CalendarError("服务器没有配置模型", 500);
-    text = text.trim().slice(0, 2000);
+    text = text.trim();
+    if (!wholeNote) text = text.slice(0, 2000);
     if (!text) throw new CalendarError("先说说是什么日程");
     const now = this.now(), tz = this.d.timeZone();
     const busy = [...this.busy(now - 86400_000, now + 16 * 86400_000), ...extraBusy];
@@ -749,12 +751,12 @@ export class CalendarService {
       }
       if (sub === "accounts" && m === "DELETE") { this.removeAccount(q.get("id") ?? ""); return json({ ok: true }); }
       if (sub === "draft" && m === "POST") {
-        const b = await body() as { text?: unknown; busy?: unknown };
+        const b = await body() as { text?: unknown; busy?: unknown; classify?: boolean; inspiration?: boolean };
         const extra = Array.isArray(b.busy) ? (b.busy as { start?: unknown; end?: unknown }[])
           .filter((x) => Number.isFinite(x?.start) && Number.isFinite(x?.end) && (x.end as number) > (x.start as number))
           .slice(0, 500).map((x) => ({ start: x.start as number, end: x.end as number })) : [];
         // classify：先判断是待办还是日程（今天页、「新建待办或日程」）→ { kind: "task", due } 或 { kind: "event", draft }
-        if ((b as { classify?: unknown }).classify === true) return json(await this.quick(String(b.text ?? ""), extra, req.signal));
+        if (b.classify === true) return json(await this.quick(String(b.text ?? ""), extra, req.signal, b.inspiration === true));
         return json({ draft: await this.draft(String(b.text ?? ""), extra, req.signal) });
       }
       if (sub === "google" && m === "POST") {

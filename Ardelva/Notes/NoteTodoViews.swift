@@ -476,7 +476,7 @@ struct TaskQuickAdd: View {
         }
         busy = false
         switch r {
-        case .task(let due): await addTask(modelDue: due)
+        case .task(let due, _): await addTask(modelDue: due)
         case .event(let d):
             do {
                 _ = try await EventKitService.shared.events()

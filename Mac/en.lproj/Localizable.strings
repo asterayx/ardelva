@@ -433,6 +433,7 @@
 "历史版本" = "Version history";
 "历史版本需要登录云端" = "Version history requires signing in to the cloud";
 "原文" = "Source";
+"原文有改动，请重新添加" = "The original changed. Please try adding it again.";
 "原文有改动，请重新翻译" = "The original changed. Please translate again.";
 "去掉图标" = "Remove icon";
 "去掉日期" = "Remove date";
@@ -662,6 +663,9 @@
 "已暂停" = "Paused";
 "已更新记忆：%@（可在 设置 > 记忆 > 修改记录 中撤销）" = "Memory updated: %@ (undo in Settings > Memory > Change history)";
 "已添加「%@」" = "Added \"%@\"";
+"已添加到计划" = "Already added to your plan";
+"已添加待办" = "Task added";
+"已添加日程" = "Event added";
 "已登录" = "Signed in";
 "已登录的设备" = "Signed-in devices";
 "已登录：%@" = "Signed in: %@";
@@ -1008,6 +1012,7 @@
 "未知设备" = "Unknown device";
 "未设置" = "Not set";
 "未设置模型" = "No model set";
+"未识别到明确的日程或待办" = "No clear event or task was found";
 "未连接" = "Not connected";
 "未配置向量服务，只用关键词检索" = "No embedding service configured; using keyword search only";
 "未配置搜索服务时使用；可填 Key 提高额度" = "Used when no search service is configured; add a key for higher limits";
@@ -1440,6 +1445,7 @@
 "请先打开 Ardelva App 登录服务器。" = "Open the Ardelva app and sign in to your server first.";
 "请先登录" = "Please sign in first";
 "请先输入内容" = "Enter some text first";
+"请先配置可写的日历" = "Set up a writable calendar first";
 "请填写 URL。" = "Please enter a URL.";
 "请填写服务器地址" = "Enter the server address";
 "请总结以下材料，列出关键结论和需要确认的问题。" = "Summarize the following material and list key conclusions and open questions.";

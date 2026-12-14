@@ -743,7 +743,16 @@ struct NoteDetailView: View {
     @State private var saveTask: Task<Void, Never>?
     @State private var lastSaved = ""
     @State private var editorActions = WebNoteEditor.Actions()
-    @State private var translation: Task<Void, Never>?
+    @State private var inspirationJob: Task<Void, Never>?
+    @State private var scheduling = false
+    @State private var scheduledBody: String?
+    @State private var planNotice: String?
+    private struct EventPreview: Identifiable {
+        let id = UUID()
+        let draft: CalendarEventDraft
+        let source: String
+    }
+    @State private var eventPreview: EventPreview?
     @State private var reloadToken = 0
     @State private var showHistory = false
     @State private var showLinks = false
@@ -1010,7 +1019,16 @@ struct NoteDetailView: View {
             // 标题和 Claude App 一样：胶囊里上面是页面名，下面小字是上级页面或所在文件夹（代替原来的面包屑）
             ToolbarItem(placement: .principal) { titleCapsule }
             if NoteLang.isInspiration(path) {
-                ToolbarItem(placement: .topBarTrailing) { translateButton }
+                ToolbarItem(placement: .topBarTrailing) {
+                    if scheduling {
+                        Button(action: stopInspirationJob) { Image(systemName: "stop.circle") }
+                            .accessibilityLabel("停止")
+                    } else {
+                        Button { runInspiration(.schedule) } label: { Image(systemName: "calendar.badge.plus") }
+                            .accessibilityLabel("日程").disabled(!loaded || inspirationJob != nil)
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) { translateButton.disabled(scheduling) }
             }
             if pdfJob?.inProgress == true || downloadingPDF {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -1132,6 +1150,13 @@ struct NoteDetailView: View {
                 save()
             }
         }
+        .sheet(item: $eventPreview) { preview in
+            let day = Date(timeIntervalSince1970: (preview.draft.start ?? Date.now.timeIntervalSince1970 * 1000) / 1000)
+            EventEditSheet(store: EventKitService.shared.store, day: day, draft: preview.draft, onSaved: {
+                scheduledBody = preview.source
+                planNotice = String(localized: "已添加日程")
+            }).ignoresSafeArea()
+        }
         .sheet(isPresented: $showOutline) {
             OutlineSheet(text: text) { from in
                 showOutline = false
@@ -1158,6 +1183,16 @@ struct NoteDetailView: View {
             Task { await PdfExportStore.shared.refresh(path: path, notes: notes) }
         }
         .overlay(alignment: .bottom) { pdfBanner }
+        .overlay(alignment: .bottom) {
+            if let planNotice {
+                Text(planNotice).font(.callout).padding(12).background(.regularMaterial, in: Capsule())
+                    .padding().allowsHitTesting(false)
+                    .task(id: planNotice) {
+                        try? await Task.sleep(for: .seconds(3))
+                        if !Task.isCancelled { self.planNotice = nil }
+                    }
+            }
+        }
         .modifier(ResetTemplateDialog(name: defaultTemplate?.name, isPresented: $confirmReset) {
             guard let t = defaultTemplate else { return }
             reading = false
@@ -1204,25 +1239,28 @@ struct NoteDetailView: View {
         }
         // 移动、重命名后侧栏跟着高亮新路径
         .onChange(of: path) { old, new in
-            stopTranslation()
+            stopInspirationJob()
+            scheduledBody = nil
+            planNotice = nil
+            eventPreview = nil
             if !detached && notes.visiblePath == old { notes.visiblePath = new }
         }
         .onDisappear {
-            stopTranslation()
+            stopInspirationJob()
             save()
             if !detached && notes.visiblePath == path { notes.visiblePath = nil }
         }
     }
 
     @ViewBuilder private var translateButton: some View {
-        if translation != nil {
-            Button(action: stopTranslation) { Image(systemName: "stop.circle") }
+        if inspirationJob != nil && !scheduling {
+            Button(action: stopInspirationJob) { Image(systemName: "stop.circle") }
                 .accessibilityLabel("停止")
         } else {
             Menu {
                 Section("译文将另存到同一文件夹，原文保留。") {
                     ForEach(TranslateLanguage.all) { target in
-                        Button { translateNote(target) } label: {
+                        Button { runInspiration(.translate(target)) } label: {
                             if target == TranslateLanguage.find(store.settings.translateTarget) {
                                 Label(target.name, systemImage: "checkmark")
                             } else {
@@ -1237,16 +1275,20 @@ struct NoteDetailView: View {
         }
     }
 
-    private func stopTranslation() {
-        translation?.cancel()
-        translation = nil
+    private func stopInspirationJob() {
+        inspirationJob?.cancel()
+        inspirationJob = nil
+        scheduling = false
     }
 
-    private func translateNote(_ target: TranslateLanguage) {
-        guard translation == nil, let editor = editorActions.editor else { return }
+    private enum InspirationAction { case schedule, translate(TranslateLanguage) }
+
+    private func runInspiration(_ action: InspirationAction) {
+        guard inspirationJob == nil, let editor = editorActions.editor else { return }
         let original = path, session = notes.library.session
-        translation = Task { @MainActor in
-            defer { if !Task.isCancelled { translation = nil } }
+        if case .schedule = action { scheduling = true }
+        inspirationJob = Task { @MainActor in
+            defer { if !Task.isCancelled { inspirationJob = nil; scheduling = false } }
             do {
                 guard !editor.isDictating else { errorText = String(localized: "请先完成听写"); return }
                 let saved = try await editor.flushEdits()
@@ -1257,6 +1299,32 @@ struct NoteDetailView: View {
                 guard !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                     errorText = String(localized: "请先输入内容"); return
                 }
+                if case .schedule = action {
+                    if body == scheduledBody { planNotice = String(localized: "已添加到计划"); return }
+                    guard let api = notes.cloudAPI else { throw CloudError.notConfigured }
+                    let result = try await CalendarEventDraft.quick(api: api, store: EventKitService.shared.store,
+                                                                    text: body, inspiration: true)
+                    guard !Task.isCancelled, session == notes.library.session, path == original else { return }
+                    guard !editor.isDictating, try await editor.flushEdits(), text == source else {
+                        if !Task.isCancelled { errorText = String(localized: "原文有改动，请重新添加") }
+                        return
+                    }
+                    guard !Task.isCancelled, session == notes.library.session, path == original else { return }
+                    switch result {
+                    case .task(let due, let item):
+                        guard let item, !item.isEmpty else { errorText = String(localized: "未识别到明确的日程或待办"); return }
+                        _ = try await notes.addTask(item, due: due, NoteTemplates.settings(store.settings))
+                        guard !Task.isCancelled, session == notes.library.session, path == original else { return }
+                        scheduledBody = body
+                        planNotice = String(localized: "已添加待办") + " · " + item
+                    case .event(let draft):
+                        _ = try await EventKitService.shared.events()
+                        guard !Task.isCancelled, session == notes.library.session, path == original else { return }
+                        eventPreview = EventPreview(draft: draft, source: body)
+                    }
+                    return
+                }
+                guard case .translate(let target) = action else { return }
                 let result = try await Translator.translateDocument(body, target: target,
                     providerID: store.settings.translateProviderID, progress: { _, _ in })
                 guard !Task.isCancelled, session == notes.library.session, path == original else { return }

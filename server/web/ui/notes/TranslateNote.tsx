@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { Languages } from "lucide-react";
 import { TRANSLATE_LANGUAGES } from "../../../src/protocol";
-import { splitFrontmatterBlock } from "../../../src/notes/properties";
+import { inspirationBody } from "./inspirationBody";
 import { API, auth } from "../../lib/api";
 import { t } from "../../lib/i18n";
 import { NotesAPI, baseName, parentDir, type NoteMeta } from "../../lib/notes";
@@ -34,22 +34,16 @@ function TranslationDialog({note, editor, open, close}: Props & {close: () => vo
     if (request.current) return;
     const controller = request.current = new AbortController();
     const account = auth.userId;
-    const handle = editor.current;
     setError("");
     setBusy(true);
     try {
-      if (!handle?.view) throw Error(t("请先保存原文"));
-      if (isDictating(handle.view)) throw Error(t("请先完成听写"));
-      if (!await handle.saveNow()) throw Error(t("请先保存原文"));
-      const original = handle.view.state.doc.toString();
-      const body = original.slice(splitFrontmatterBlock(original)?.end ?? 0);
-      if (!body.trim()) throw Error(t("请先输入内容"));
+      const {view, original, body} = await inspirationBody(editor.current);
       controller.signal.throwIfAborted();
       if (account !== auth.userId) return;
       const text = await API.translate({text:body, target:lang, document:true}, {signal:controller.signal});
       controller.signal.throwIfAborted();
       if (account !== auth.userId) return;
-      if (handle.view.state.doc.toString() !== original || isDictating(handle.view)) throw Error(t("原文有改动，请重新翻译"));
+      if (view.state.doc.toString() !== original || isDictating(view)) throw Error(t("原文有改动，请重新翻译"));
       if (!text.trim()) throw Error(t("译文为空"));
       const suffix = lang === "auto" ? t("译文") : lang;
       const path = newNotePath(parentDir(note.path) || "", baseName(note.path).slice(0, 66) + " - " + suffix);

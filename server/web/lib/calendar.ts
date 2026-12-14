@@ -113,7 +113,7 @@ export const CalAPI = {
   remove: (id: string, scope: Scope, notify: boolean) => api("DELETE", `/calendar/events?id=${encodeURIComponent(id)}&scope=${scope}&notify=${notify ? 1 : 0}`),
   draft: (text: string) => api<{ draft: EventDraft }>("POST", "/calendar/draft", { text }),
   /// 今天页：助理判断是待办（截止日期）还是日程（表单）
-  quick: (text: string) => api<{ kind: "task"; due: string | null } | { kind: "event"; draft: EventDraft }>("POST", "/calendar/draft", { text, classify: true }),
+  quick: (text: string, inspiration?: boolean) => api<{ kind: "task"; due: string | null; text?: string } | { kind: "event"; draft: EventDraft }>("POST", "/calendar/draft", { text, classify: true, inspiration }),
   rsvp: (id: string, status: "ACCEPTED" | "DECLINED" | "TENTATIVE") => api("POST", "/calendar/rsvp", { id, status }),
 };
 
