@@ -1,3 +1,5 @@
+import { TeamPins } from "./TeamPins";
+import { NoteIcon } from "./notes/NoteIcon";
 export { KnowledgeAsk } from "./KnowledgeAsk";
 import { useLibraryFolder, useSelectionFor, LibrarySelection, type LibraryTab } from "../lib/libraryNavigation";
 import { t } from "../lib/i18n";
@@ -284,7 +286,7 @@ export function RoomTree({s,rooms,org,open,tab}:{tab:LibraryTab;s:Space;rooms:Sp
   },[base,expanded]);
   const link=(name:string,item?:Item)=>{
     const Icon=item?.directory==="departments"?Building2:item?.directory==="people"?Users:item?.kind==="table"?Table2:item?.kind==="file"?Paperclip:FileText;
-    const icon=<><span className="chev-space"/><Icon size={15}/><span className="name">{name}</span></>;
+    const icon=<><span className="chev-space"/><NoteIcon icon={item?.icon} fallback={Icon} size={15}/><span className="name">{name}</span></>;
     const active=current && !!item && query.get("item")===item.id;
     const cls="tree-row"+(active?" active":"");
     return open?<button className={cls} onClick={()=>open(s.id,item?.id)}>{icon}</button>:
@@ -322,7 +324,7 @@ export function TagFolder({id,name,count,children}:{id:string;name:string;count:
 }
 export function CompanyTree({org,rooms,open,tab="files"}:{tab?:LibraryTab;org:string;rooms:Space[];open?:(id:string,item?:string)=>void}){
   const visible=rooms.filter(s=>!s.archived);
-  return <div className="ent-tree">{Object.entries(sections).map(([key,label])=>{
+  return <div className="ent-tree">{tab==="files"&&<TeamPins org={org} open={open}/>} {Object.entries(sections).map(([key,label])=>{
     const roots=visible.filter(s=>(s.category??"department")===key&&!visible.some(p=>p.id===s.parent));
     return roots.length?<div key={key}>{key!=="common"&&<small>{label}</small>}{roots.map(s=><RoomTree key={s.id} s={s} rooms={visible} org={org} open={open} tab={tab}/>)}</div>:null;
   })}</div>

@@ -1,3 +1,4 @@
+import { DocumentMenu } from "./notes/DocumentMenu";
 import { writingSettings } from "../../src/notes/writing";
 import { WritingAssistant } from "./WritingAssistant";
 import { CompanyRooms } from "./Enterprise";
@@ -420,12 +421,21 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
       toast(t("已复制全文"));
     } catch (e) { toast(errorText(e)); }
   };
+  const openProperties = () => {
+    setReading(false);
+    setTimeout(()=>{
+    const view=editor.current?.view;if(!view)return;
+    if(!view.state.doc.toString().startsWith("---"))view.dispatch({changes:{from:0,insert:"---\n---\n"+(view.state.doc.length?"\n":"")}});
+    view.scrollDOM.scrollTop=0;
+    setTimeout(()=>window.dispatchEvent(new Event(PROPS_OPEN_EVENT)),0);
+    },0);
+  };
   const commands = (): Command[] => {
     const list: Command[] = [
       { id: "switch", label: t("快速打开笔记"), hint: keys("⌘O"), icon: <Search size={15} />, run: () => setPalette("switch") },
       { id: "new", label: t("新建页面"), icon: <FilePlus size={15} />, run: () => setNewPage({ name: "", dir: note ? parentDir(note.path) : "" }) },
       { id: "folder", label: t("新建文件夹"), icon: <FolderPlus size={15} />, run: () => treeActions.newFolder("") },
-      { id: "import", label: t("导入文档（Markdown、Word、zip）"), icon: <FileUp size={15} />, run: () => treeActions.importDocs(note ? parentDir(note.path) : "") },
+      { id: "import", label: t("导入外部库（ZIP、Markdown、Word、Excel、附件）"), icon: <FileUp size={15} />, run: () => treeActions.importDocs(note ? parentDir(note.path) : "") },
       { id: "search", label: t("全文搜索"), icon: <Search size={15} />, run: () => { if (id) navigate("/notes"); setTimeout(() => searchBox.current?.focus(), 60); } },
       { id: "daily", label: t("打开今日手帐"), icon: <CalendarDays size={15} />, run: () => void openDaily() },
       { id: "todo", label: t("查看待办"), icon: <ListTodo size={15} />, run: () => navigate("/plan/todo") },
@@ -555,7 +565,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
             <button className="icon-btn hide-mobile" title={t("命令（⌘P）")} aria-label={t("命令")} onClick={() => setPalette("command")}><CommandIcon size={15} /></button>
             {note && <NoteMenu key={note.id} note={note} save={() => editor.current?.saveNow() ?? Promise.resolve(true)} pdf={pdfJob} onExport={(force) => void runExport(note, force)}
               onRename={() => treeActions.rename(note)}
-              onHistory={() => setHistory(note)}
+              onHistory={() => setHistory(note)} onProperties={openProperties}
               onCopyAll={() => void copyAll()}
               onMove={() => treeActions.moveTo(note)}
               onReset={defaultTemplateOf(note) ? () => void resetTemplate(note) : undefined}
@@ -633,32 +643,18 @@ function PdfBadge({ job }: { job: PdfExport }) {
   return null;
 }
 
-function NoteMenu({ note, save, pdf, onExport, onRename, onHistory, onCopyAll, onMove, onReset, onDelete }: { note: NoteMeta; save: () => Promise<boolean>; pdf?: PdfExport; onExport: (force?: boolean) => void; onRename: () => void; onHistory: () => void; onCopyAll: () => void; onMove: () => void; onReset?: () => void; onDelete: () => void }) {
+function NoteMenu({ note, save, pdf, onExport, onRename, onHistory, onCopyAll, onMove, onReset, onDelete, onProperties }: { note: NoteMeta; save: () => Promise<boolean>; pdf?: PdfExport; onExport: (force?: boolean) => void; onRename: () => void; onHistory: () => void; onCopyAll: () => void; onMove: () => void; onReset?: () => void; onDelete: () => void; onProperties:()=>void }) {
   const md = note.kind === "md";
   const pinned = usePins((s) => s.items.some((x) => x.kind === "note" && x.id === note.id));
   const [sharing, setSharing] = useState(false);
-  return <><RowMenu items={[
-    ...(md ? [pinMenuItem({ kind: "note", id: note.id }, pinned)] : []),
-    { label: t("重命名"), icon: Pencil, run: onRename },
-    ...(md ? [{ label: t("图标…"), icon: Smile, run: () => treeActions.setIcon(note) }] : []),
-    { label: t("移动到…"), icon: FolderInput, run: onMove },
-    ...(md ? [
-      { label: t("链接分享"), icon: Link2, run: async () => {
-        try {
-          if (await save()) setSharing(true);
-          else toast(t("请先保存笔记再分享"));
-        } catch (e) { toast(errorText(e)); }
-      } },
-      { label: t("复制全文"), icon: Copy, run: onCopyAll },
-      { label: t("历史版本"), icon: History, run: onHistory },
-      ...(onReset ? [{ label: t("恢复成默认模板"), icon: RotateCcw, run: onReset }] : []),
-      ...pdfItems(pdf, onExport),
-      { label: t("下载 .md"), icon: Download, run: () => { void NotesAPI.read(note.id).then((r) => saveBlob(new Blob([r.content ?? ""], { type: "text/markdown" }), note.path.split("/").pop()!)); } },
-    ] : [
-      { label: t("下载"), icon: Download, run: () => downloadFile(note) },
-    ]),
-    { label: md ? t("删除") : t("删除附件"), icon: Trash2, run: onDelete, danger: true },
-  ]} />
+  return <><DocumentMenu markdown={md}
+    pinned={pinned} pin={md ? () => pinMenuItem({kind:"note",id:note.id},pinned).run() : undefined}
+    rename={onRename} icon={md ? () => treeActions.setIcon(note) : undefined} move={onMove}
+    share={md ? async () => { try { if(await save())setSharing(true); else toast(t("请先保存笔记再分享")); } catch(e){toast(errorText(e))} } : undefined}
+    copy={md ? onCopyAll : undefined} history={md ? onHistory : undefined} properties={md?onProperties:undefined}
+    pdf={md ? pdfItems(pdf,onExport) : undefined}
+    download={md ? () => {void NotesAPI.read(note.id).then(r=>saveBlob(new Blob([r.content??""],{type:"text/markdown"}),note.path.split("/").pop()!))} : () => downloadFile(note)}
+    extra={onReset ? [{label:t("恢复成默认模板"),icon:RotateCcw,run:onReset}] : undefined} remove={onDelete}/>
     {sharing && <ShareDialog target={{ kind: "note", source: note.id }} close={() => setSharing(false)} />}
   </>;
 }
@@ -761,14 +757,19 @@ function FilePreview({ note, onMove, onDelete, onOpen }: { note: NoteMeta; onMov
 /// 历史版本：选一个版本，看它改了什么（和上一个版本比）、和现在比差在哪，或者看全文；可以恢复
 type HistoryMode = "changes" | "current" | "full";
 
-function HistoryModal({ note, onClose }: { note: NoteMeta; onClose: () => void }) {
+export type HistorySource = {
+  revisions(): Promise<{rev:number;mtime:number;device:string|null;size:number}[]>;
+  revision(rev:number): Promise<{content:string}>;
+  restore?: (content:string) => Promise<void>;
+};
+export function HistoryModal({ note, onClose, source }: { note: NoteMeta; onClose: () => void; source?: HistorySource }) {
   const [revs, setRevs] = useState<{ rev: number; mtime: number; device: string | null; size: number }[] | null>(null);
   const [sel, setSel] = useState<{ rev: number; content: string } | null>(null);
   const [mode, setMode] = useState<HistoryMode>("changes");
   /// 比较的对象：上一个版本 / 现在的内容（按需读取）
   const [base, setBase] = useState<{ key: string; content: string | null } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  useEffect(() => { NotesAPI.revisions(note.id).then(setRevs).catch((e) => setError(errorText(e))); }, [note.id]);
+  useEffect(() => { (source ? source.revisions() : NotesAPI.revisions(note.id)).then(setRevs).catch((e) => setError(errorText(e))); }, [note.id]);
   // 列表按时间从新到旧：上一个版本是排在它后面的那个
   const prevRev = useMemo(() => {
     if (!sel || !revs) return null;
@@ -782,7 +783,7 @@ function HistoryModal({ note, onClose }: { note: NoteMeta; onClose: () => void }
     const rev = Number(baseKey.slice(4));
     if (!Number.isFinite(rev)) { setBase({ key: baseKey, content: "" }); return; }
     let live = true;
-    NotesAPI.revision(note.id, rev).then((r) => { if (live) setBase({ key: baseKey, content: r.content }); }).catch((e) => setError(errorText(e)));
+    (source ? source.revision(rev) : NotesAPI.revision(note.id, rev)).then((r) => { if (live) setBase({ key: baseKey, content: r.content }); }).catch((e) => setError(errorText(e)));
     return () => { live = false; };
   }, [baseKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const diff = useMemo(() => {
@@ -794,20 +795,21 @@ function HistoryModal({ note, onClose }: { note: NoteMeta; onClose: () => void }
     if (!sel) return;
     try {
       const cur = useNotes.getState().notes[note.id] ?? note;
-      await NotesAPI.save({ id: note.id, path: cur.path, baseRev: cur.rev, content: sel.content });
+      if(source) await source.restore?.(sel.content);
+      else await NotesAPI.save({ id: note.id, path: cur.path, baseRev: cur.rev, content: sel.content });
       onClose();
     } catch (e) { setError(errorText(e)); }
   };
   return (
     <Modal title={t("历史版本")} onClose={onClose} actions={<>
       <button className="btn ghost" onClick={onClose}>{t("关闭")}</button>
-      <button className="btn primary" disabled={!sel || sel.rev === note.rev} onClick={restore}>{t("恢复这个版本")}</button>
+      <button className="btn primary" disabled={!sel || sel.rev === note.rev || (!!source && !source.restore)} onClick={restore}>{t("恢复这个版本")}</button>
     </>}>
       {error && <p className="error-text">{error}</p>}
       <div className="history">
         <div className="history-list">
           {revs?.map((r) => (
-            <button key={r.rev} className={sel?.rev === r.rev ? "active" : ""} onClick={() => NotesAPI.revision(note.id, r.rev).then(setSel).catch((e) => setError(errorText(e)))}>
+            <button key={r.rev} className={sel?.rev === r.rev ? "active" : ""} onClick={() => (source ? source.revision(r.rev).then(value=>({...value,rev:r.rev})) : NotesAPI.revision(note.id, r.rev)).then(setSel).catch((e) => setError(errorText(e)))}>
               <b>{formatTime(r.mtime)}{r.rev === note.rev ? t("（当前）") : ""}</b>
               <small>{r.device ?? t("未知设备")} · {formatSize(r.size)}</small>
             </button>

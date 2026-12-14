@@ -1,3 +1,4 @@
+import { loadTeamPrint } from "../lib/teamPrint";
 import { Tables } from "../lib/tables";
 import { useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
@@ -210,7 +211,8 @@ export function PrintNote({ id, job }: { id?: string; job?: PrintJob }) {
   useEffect(() => {
     let live = true;
     (async () => {
-      const t = job ?? await loadNote(id!);
+      const query=new URLSearchParams(window.location.search);
+      const t = job ?? (query.has("org") ? await loadTeamPrint(query.get("org")!,query.get("space")!,id!) : await loadNote(id!));
       const pre = new Map<string, string>();
       for (const m of t.md.matchAll(/^(```|~~~)[ \t]*([^\s`]*)[^\n]*\n([\s\S]*?)^\1[ \t]*$/gm)) {
         const lang = m[2].toLowerCase(), code = m[3].replace(/\n$/, "");

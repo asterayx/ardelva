@@ -1,6 +1,6 @@
 import { applyTablePage, tablePage, type Change as TableChange } from "./tables/replica";
 import { TableError as ReplicaError } from "./tables/engine";
-import { localNoteTools } from "./notes/tools";
+import { localNoteTools, localFolderTools } from "./notes/tools";
 import { KnowledgeHistory, type KnowledgeTurn } from "./org/knowledgeHistory";
 import { checkedAnswer } from "./org/answerStream";
 import { dictationVocabulary, type Vocabulary } from "./org/vocabulary";
@@ -172,7 +172,8 @@ export class UserAgent extends DurableObject<Env> {
       deviceName: (id) => this.sessions.get(id)?.name ?? null,
       push: (convId, kind, title, body, deviceId) => { this.ctx.waitUntil(this.push(convId, kind, title, body, deviceId)); },
       schedule: () => this.schedule(),
-      extraTools: (run) => [
+      extraTools: (run) => run.localLibraryId && this.store.conversation(run.convId)?.subject?.kind === "folder"
+        ? localFolderTools(this.getNotes.tools()) : [
         ...this.tasks.tools(),
         ...(env.PERSONAL_STORAGE === "local"
           ? (run.localLibraryId ? localNoteTools(this.getNotes.tools()) : [])
@@ -182,7 +183,12 @@ export class UserAgent extends DurableObject<Env> {
         ...(this.getCalendar.existing()?.tools() ?? []), ...(this.getMail.existing()?.tools() ?? []),
       ],
       skillsSection: () => this.getNotes.existing() ? this.skills.section(this.lang) : "",
-      pageContext: async (c, history) => [this.notes.contextFor(c, history), this.tables.contextFor(c)].filter(Boolean).join("\n\n"),
+      scopeApproval: (convId, tool, args) => {
+        const subject = this.store.conversation(convId)?.subject;
+        if (env.PERSONAL_STORAGE === "local") return null;
+        return subject?.kind === "folder" ? this.notes.folderApproval(subject, tool, args) : null;
+      },
+      pageContext: async (c, history) => env.PERSONAL_STORAGE === "local" && c.folder ? "请使用本机 folder_note 工具读取所选文件夹，不得访问服务器个人库。" : [this.notes.contextFor(c, history), this.tables.contextFor(c)].filter(Boolean).join("\n\n"),
       pageFiles: (c) => this.notes.filesFor(c),
       finished: (run, status, lastText) => {
         this.reportUsage(run.logId);
@@ -209,6 +215,10 @@ export class UserAgent extends DurableObject<Env> {
       view: async spec => this.tables.view(spec),
       // Conservative dependency token also covers titles of related notes and formulas.
       viewVersion: () => `${this.tables.seq()}:${this.notes.seq()}`,
+      importTables: {
+        create: (name, rows) => this.tables.importNew(name, rows, "", true),
+        remove: (id) => this.tables.deleteTable(id),
+      },
       sql: ctx.storage.sql,
       bucket: env.FILES,
       blobPrefix: () => `u/${this.userId}/notes/`,

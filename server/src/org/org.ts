@@ -1,3 +1,7 @@
+import { buildPrintJob, renderPDF, pdfFileName } from "../notes/pdf";
+import { defaultSandboxGetter } from "../tools/sandbox";
+import { bytesToBase64 } from "../secure";
+import { documentName, type Entry, type SpaceData } from "./spaceTypes";
 import { demoContacts, applyDemoNames, type DemoContacts } from "./demoRoster";
 import { demoReadAllowed } from "./demoRead";
 import { initRoster, deletionBlock, removeGroup } from "./roster";
@@ -634,6 +638,46 @@ export class Org extends DurableObject<Env> {
           : body<Form>();
         if (seg[2] === "dictation" && args.configRev !== Number(this.kv("configRev") ?? 0))
           return fail("组织配置已更新，请刷新后重试",409);
+        if(seg[2]==="pdf" && m==="POST" && seg.length===4) {
+          if(viewer)throw new SpaceError("没有操作权限",403);
+          const refs=new Map<string,string>();
+          const read=(op:string,id:string)=>{
+            const member=this.member(actor);
+            if(!member)throw new SpaceError("空间不存在或无权访问",404);
+            return this.spaces.run(actor,"GET",["spaces",seg[1],op,id],{},false,false,isAdmin(member.role));
+          };
+          const detail=(id:string)=>{const entry=read("detail",id) as Entry;refs.set(id,JSON.stringify([entry.rev,entry.tableVersion]));return entry};
+          const entry=detail(seg[3]);
+          if(entry.kind==="file"||entry.kind==="table")throw new SpaceError("这不是一篇笔记",400);
+          if(args.rev!==entry.rev)throw new SpaceError("内容已更改，请刷新",409);
+          if(!this.env.SANDBOX)return fail("服务器未配置 PDF 导出",503);
+          let items=[entry];
+          try {items=(this.spaces.run(actor,"GET",["spaces",seg[1]],{},false,false,admin) as SpaceData).items.filter(i=>!i.deleted) as Entry[]} catch(e){if(!(e instanceof SpaceError))throw e}
+          const paths=new Map(items.map(i=>[documentName(i.title,i.kind),i]));
+          const timeZone=typeof args.timeZone==="string"?args.timeZone:"UTC";
+          try {new Intl.DateTimeFormat("en",{timeZone})} catch {throw new SpaceError("日期无效",400)}
+          const today=new Intl.DateTimeFormat("en-CA",{timeZone,year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date());
+          const result=await buildPrintJob({content:entry.text,path:documentName(entry.title,entry.kind),updated:entry.modified,today,paths:[...paths.keys()],
+            read:async path=>{const i=paths.get(path);return i?detail(i.id).text:null},
+            readBlob:async path=>{
+              const i=paths.get(path);if(!i||i.kind!=="file")return null;detail(i.id);
+              const source=read("file",i.id);
+              const file=source instanceof ObjectFile?await this.spaceFiles.read(source,()=>read("file",i.id)):source as {bytes:string};
+              return Uint8Array.from(atob(file.bytes),c=>c.charCodeAt(0));
+            },
+            view:async spec=>{
+              const i=items.find(i=>i.kind==="table"&&(i.id===spec.source.tableId||i.title===spec.source.tableId));
+              if(!i)throw new SpaceError("找不到文档或无权访问",404);
+              detail(i.id);
+              const member=this.member(actor);if(!member)throw new SpaceError("没有操作权限",403);
+              return this.spaces.run(actor,"POST",["spaces",seg[1],"renderView",i.id],{spec,page:{offset:0}},false,false,isAdmin(member.role)) as import("../views/protocol").ViewResultV1;
+            }});
+          const pdf=await renderPDF({sandbox:()=>defaultSandboxGetter(this.env,`org-pdf:${this.id}:${actor}`),newId:()=>crypto.randomUUID(),recordSandbox:()=>{}},result.job,result.files,timeZone);
+          for(const [id,rev] of refs){const current=read("detail",id) as Entry;if(JSON.stringify([current.rev,current.tableVersion])!==rev)throw new SpaceError("内容已更改，请刷新",409)}
+          if(!pdf)return fail("PDF 生成失败",503);
+          this.audit(actor,"space.export.pdf",entry.id);
+          return spaceJSON({name:pdfFileName(result.job.title,result.job.path),bytes:bytesToBase64(pdf)});
+        }
         const run = (file?: ObjectFile) => this.spaces.run(actor, m, seg, args,
           req.headers.get("x-space-ai") === "1", req.headers.get("x-space-copy") === "1", admin, file, viewer);
         const afterIO = (file?: ObjectFile) => {

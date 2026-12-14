@@ -96,7 +96,7 @@ export async function executeLocal(store:Store,path:string,init:RequestInit) {
     const response=await deviceRequest(request,sqlAdapter(db),bucket,(kind,id)=>changes.set(kind,id??null),Intl.DateTimeFormat().resolvedOptions().timeZone,store.nativePages);
     if(response.ok&&(changes.size||writes.size||(!["GET","HEAD"].includes(request.method)&&!path.startsWith("/tables")))){
       writes.set("sqlite",db.export());
-      await commitLocal(store,db,writes,path.startsWith("/tables"));
+      await commitLocal(store,db,writes,path.startsWith("/tables")||changes.has("tables"));
       for(const [kind,id] of changes) window.dispatchEvent(new CustomEvent("device-library",{detail:{kind,id}}));
     }
     return response;

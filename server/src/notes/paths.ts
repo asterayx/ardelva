@@ -153,12 +153,12 @@ export function parseTags(md: string): string[] {
 }
 
 /// 把笔记里指向 oldPath 的链接改成指向 newPath（重命名/移动后用）。返回改过的文本，没改返回 null
-export function rewriteLinks(md: string, oldPath: string, newPath: string): string | null {
+export function rewriteLinks(md: string, oldPath: string, newPath: string, resolve?: (target: string) => string | null): string | null {
   const oldKey = linkKey(oldPath);
   const newName = baseName(newPath);
   const oldNoExt = oldPath.replace(/\.(md|markdown)$/i, "").toLowerCase();
   let changed = false;
-  const out = md.replace(/(!?)\[\[([^\[\]\n]+?)\]\]/g, (all, bang: string, inner: string) => {
+  const out = md.split(/(^```[\s\S]*?^```[ \t]*$|^~~~[\s\S]*?^~~~[ \t]*$|`[^`\n]+`)/m).map((part, i) => i % 2 ? part : part.replace(/(!?)\[\[([^\[\]\n]+?)\]\]/g, (all, bang: string, inner: string) => {
     const bar = inner.indexOf("|");
     const raw = bar >= 0 ? inner.slice(0, bar) : inner;
     const alias = bar >= 0 ? inner.slice(bar + 1) : undefined;
@@ -169,11 +169,11 @@ export function rewriteLinks(md: string, oldPath: string, newPath: string): stri
     if (!t) return all;
     // 写了路径的必须路径一致；只写文件名的按文件名
     const match = t.includes("/") ? t.replace(/\.(md|markdown)$/i, "").toLowerCase() === oldNoExt : linkKey(t) === oldKey;
-    if (!match) return all;
+    if (!match || (resolve && resolve(t) !== oldPath)) return all;
     changed = true;
     const nt = t.includes("/") ? newPath.replace(/\.(md|markdown)$/i, "") : newName;
     return `${bang}[[${nt}${heading !== undefined ? `#${heading}` : ""}${alias !== undefined ? `|${alias}` : ""}]]`;
-  });
+  })).join("");
   return changed ? out : null;
 }
 

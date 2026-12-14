@@ -1297,7 +1297,9 @@ export class TablesService extends TableReader {
   }
 
   /// 新建一张表，导入二维文字（第一行是列名，类型按内容推断）
-  importNew(name: string, rows: string[][], description = ""): TableMeta {
+  importNew(name: string, rows: string[][], description = "", strict = false): TableMeta {
+    if (strict && (rows.length > LIMITS.rowsPerTable + 1 || rows.some((r) => r.length > LIMITS.columns)))
+      throw new TableError("文件超过表格行列上限");
     const header = (rows[0] ?? []).map((h, i) => (h ?? "").trim() || `${this.word("列")} ${i + 1}`);
     if (!header.length) throw new TableError("文件是空的");
     const body = rows.slice(1, 1 + LIMITS.rowsPerTable);
@@ -1312,8 +1314,15 @@ export class TablesService extends TableReader {
     const first = inferType(body.map((r) => r[0] ?? ""));
     if (first.type === "number" || first.type === "date") Object.assign(cols[0], { type: first.type, ...(first.time ? { time: true } : {}) });
     const t = this.createTable({ name, description, columns: cols });
-    this.appendMatrix(t.id, [header, ...body], null);
-    return this.get(t.id)!;
+    try {
+      // 列名可能因空白、重复或长度被规整：按创建后的列名逐列对应，不能把数据写到同一列。
+      const result = this.appendMatrix(t.id, [t.columns.map((c) => c.name), ...body], null);
+      if (strict && (result.skippedCells || result.unknownColumns.length)) throw new TableError("部分单元格无法转换，已保留原文件");
+      return this.get(t.id)!;
+    } catch (e) {
+      this.deleteTable(t.id);
+      throw e;
+    }
   }
 
   /// 笔记里的 Markdown 表格转成表格（笔记编辑器「转成表格」）：表头是列名，行内 Markdown 只留文字，列的类型按内容推断

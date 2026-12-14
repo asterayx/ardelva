@@ -1,3 +1,4 @@
+import { taskDocument, taskMetadata, updateTaskDocument } from "./taskMarkdown";
 import {ViewError} from "../views/protocol";
 import { editRoster, rosterVersion } from "./roster";
 import { BUILTIN_SKILLS, builtinFiles, builtinSkill, builtinText } from "../skills/builtin";
@@ -7,7 +8,7 @@ import { organizationTemplates } from "./templates";
 import {presentation} from "../tables/presentation";
 import { folderRank, initAccess, policy, grant, excluded, directOps, setAccess } from "./documentAccess";
 import { extensions, markdownDocument, tableDocument, splitDocument } from "../library";
-import { parseTags } from "../notes/paths";
+import { parseIconProp, parseTags } from "../notes/paths";
 import { FileUpload, fileSource, type ObjectFile } from "./spaceFiles";
 import { activity, initActivity, record, tableVersion } from "./activity";
 import { copyTables } from "./tableCopy";
@@ -93,6 +94,7 @@ export class Spaces {
         SELECT user_id,group_id FROM group_members UNION
         SELECT m.user_id,t.parent FROM memberships m JOIN team_tree t ON t.child=m.group_id JOIN groups g ON g.id=t.parent
       ) SELECT * FROM memberships;`);
+    db.exec("CREATE TABLE IF NOT EXISTS space_pins(user TEXT,item TEXT,created INTEGER,PRIMARY KEY(user,item))");
     initAccess(db);
     SpaceTables.init(db);
     initActivity(db);
@@ -334,6 +336,17 @@ export class Spaces {
     check(get || method === "POST", "无效请求", 405);
     const now = Date.now();
     const manager = this.enterprise && orgAdmin;
+    if (space === "pins" && get) {
+      const items = [];
+      for (const pin of db.exec<{item:string;space:string}>("SELECT p.item,i.space FROM space_pins p JOIN space_items i ON i.id=p.item WHERE p.user=? AND i.deleted=0 ORDER BY p.created", actor)) {
+        try {
+          const entry = this.run(actor, "GET", ["spaces",pin.space,"detail",pin.item], {}, false, false, orgAdmin, undefined, demoReader) as Item;
+          items.push({...entry, text:undefined, history:undefined, comments:undefined, space:pin.space});
+        } catch(e) { if (!(e instanceof SpaceError)) throw e; }
+      }
+      return {items};
+    }
+
     if (this.enterprise && get && !op && (space==="templates" || space==="names")) {
       // Name filtering happens on the device. Never send personal search terms
       // to the organization. Document content is authorized again when opened.
@@ -680,7 +693,7 @@ export class Spaces {
         originalAccess=policy(db,origin);
         check(originalAccess.inherit||s.owner===actor||manager||grant(db,origin,actor)>=2);
       }
-      const text = splitDocument(content(b.text ?? "")).content;
+      let text = splitDocument(content(b.text ?? "")).content;
       if (kind === "table") new SpaceTables(db, key, actor, admin).create(b.fields);
       if (kind === "file") {
         if (!uploaded) {
@@ -691,8 +704,10 @@ export class Spaces {
         db.exec("INSERT INTO space_files VALUES(?,-1,?)", key, String(uploaded.size));
         db.exec("DELETE FROM pending_space_files WHERE id=?", key);
       }
-      const extra = kind === "task" ? this.task(s, actor, key, b) : kind === "memory" ? { approved: false } : {};
-      if(formatOf(kind)==="markdown")Object.assign(extra,{tags:parseTags(text)});
+      if (kind === "task") text = taskDocument(text, { title, assignee: String(b.assignee ?? actor), due: String(b.due ?? ""), done: b.done === true }, this.members());
+      const extra = kind === "task" ? this.task(s, actor, key, taskMetadata(text, this.members(), String(b.assignee ?? actor))) : kind === "memory" ? { approved: false } : {};
+      if(kind === "task") Object.assign(extra, { taskMarkdown: true });
+      if(formatOf(kind)==="markdown")Object.assign(extra,{tags:parseTags(text),icon:parseIconProp(text)});
       db.exec(
         "INSERT INTO space_items VALUES (?,?,?,?,1,?,?,0,?)",
         space,
@@ -732,15 +747,26 @@ export class Spaces {
       check(internalAI && editor && formatOf(item.kind) === "markdown");
       return { ok: true };
     }
+    if(op === "pin" && !get) {
+      check(!demoReader);
+      if(b.pinned === false) db.exec("DELETE FROM space_pins WHERE user=? AND item=?",actor,id);
+      else {
+        const count=db.exec<{n:number}>("SELECT count(*) n FROM space_pins WHERE user=?",actor).one().n;
+        check(count<50 || db.exec("SELECT 1 FROM space_pins WHERE user=? AND item=?",actor,id).toArray().length,"置顶已经满了，先取消几个",400);
+        db.exec("INSERT OR IGNORE INTO space_pins VALUES(?,?,?)",actor,id,now);
+      }
+      return {ok:true,pinned:b.pinned!==false};
+    }
     const sheet = new SpaceTables(db, id, actor, admin, this.pages);
     if (!get && op==="renderView") {
       check(item.kind==="table","表格不存在",404);
       const reader=new AuthorizedTable(new TeamEngine(db,id,actor,admin),b.lang==="en"?"en":"zh");
       try { return reader.view(b.spec,b.page); } catch(e) { if(e instanceof ViewError) throw new SpaceError(e.message,e.status,{code:e.code,path:e.path}); throw e; }
     }
-    const text = ["page", "summary", "cell", "append", "batch", "activity", "review", "resolveReview"].includes(op)
+    const storedText = ["page", "summary", "cell", "append", "batch", "activity", "review", "resolveReview"].includes(op)
       ? ""
       : this.version(id, item.rev);
+    const text = item.kind === "task" ? taskDocument(storedText, item, this.members(), !item.taskMarkdown) : storedText;
     if (get) {
       if (op === "skillPackage") {
         check(this.enterprise && !demoReader && item.kind === "note" && item.builtinSkill);
@@ -790,6 +816,8 @@ export class Spaces {
         ...item,
         ...(this.enterprise?{documentRole:rank===1.5?"reviewer":roles[rank]}:{}),
         text,
+        icon: parseIconProp(text),
+        pinned: !!db.exec("SELECT 1 FROM space_pins WHERE user=? AND item=?",actor,id).toArray().length,
         tableVersion: item.kind === "table" ? tableVersion(new TeamEngine(db, id, actor, admin)) : undefined,
         sheet: op === "item" && item.kind === "table" ? sheet.read() : undefined,
         history: db
@@ -1058,16 +1086,26 @@ export class Spaces {
           title=short(b.title,240);
           this.checkName(title,item.kind,space);
         }
-        else if (op === "task" && item.kind === "task") extra = this.task(s, actor, id, b);
+        else if (op === "task" && item.kind === "task") {
+          extra = { ...extra, ...this.task(s, actor, id, b) };
+          next = updateTaskDocument(text, { ...item, ...extra }, this.members());
+        }
         else if (op === "approve" && item.kind === "memory") {
           check(admin);
           extra.approved = !item.approved;
         } else if (op === "save" && ["task", "memory", "chat"].includes(item.kind)) {
           next = splitDocument(content(b.text)).content;
+          if (item.kind === "task") {
+            const fields = taskMetadata(next, this.members(), item.assignee ?? actor);
+            // Ordinary text edits must not send assignment notifications again.
+            if (fields.assignee !== item.assignee || fields.due !== (item.due ?? "") || fields.done !== !!item.done)
+              extra = { ...extra, ...this.task(s, actor, id, fields) };
+          }
           if (item.kind === "memory") extra.approved = false;
         } else throw new SpaceError("无效请求");
       }
-      if(formatOf(item.kind)==="markdown")extra.tags=parseTags(next);
+      if(item.kind === "task") extra.taskMarkdown = true;
+      if(formatOf(item.kind)==="markdown")Object.assign(extra,{tags:parseTags(next),icon:parseIconProp(next)});
       if (item.kind === "memory" && op === "rename") extra.approved = false;
       db.exec("INSERT INTO space_versions VALUES(?,?,?,?,?)", id, item.rev + 1, next, actor, now);
       db.exec(

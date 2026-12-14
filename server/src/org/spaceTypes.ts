@@ -38,6 +38,8 @@ export interface Grant {
   role: SpaceRole;
 }
 export interface Item {
+  icon?: string | null;
+  pinned?: boolean;
   builtinSkill?: { id: string; lang: "zh" | "en" };
   tags?: string[];
   documentRole?:SpaceRole|"reviewer";
@@ -52,6 +54,7 @@ export interface Item {
   author: string;
   modified: number;
   deleted: number;
+  taskMarkdown?: boolean;
   assignee?: string;
   done?: boolean;
   due?: string;
