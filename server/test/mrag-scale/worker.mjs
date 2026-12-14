@@ -7,7 +7,13 @@ export function createWorker(probe) {
   return {async fetch(req,env) {
     if(req.method!=="POST" || new URL(req.url).pathname!=="/run" || !env.RUN)
       return new Response(null,{status:404});
+    if(env.PURPOSE==="mrag-demo-synthetic-v1" && req.headers.get("x-scale-release")!==env.RUN)
+      return new Response(null,{status:409});
     const {stage,domain,user=0,index=0,phase,op,size}=await req.json();
+    if(op==="path" && probe && Number.isSafeInteger(user) && user>=0 && user<50){
+      // Diagnostic response only. Never shaped like a successful query.
+      return Response.json({path:true,pad:".".repeat(112)});
+    }
     if(probe && op==="abi")return Response.json({ok:probe(),denseRows:512});
     if(!Object.hasOwn(stages,stage) || (stage==="full" && env.ALLOW_FULL!=="on"))
       return new Response(null,{status:403});

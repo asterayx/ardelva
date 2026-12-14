@@ -4,21 +4,53 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { STAGES } from "./load.mjs";
+import { targetMs } from "./tiers.mjs";
+
+const baseline={personal:150,org:500};
+// Archives without a contract use the original two fixed latency limits.
+// Explicitly unknown versions cannot fall back to the historical rules.
+export function evidenceProfile(setup) {
+  assert.ok(Object.hasOwn(STAGES,setup.stage));
+  const spec=STAGES[setup.stage];
+  if(setup.contract==="tiers-v2")return spec;
+  assert.equal(setup.contract,undefined,"unknown load contract");
+  if(setup.stage==="isolation")return {...spec,levels:[1,10,50],samples:50};
+  if(setup.stage==="full")return {...spec,levels:[1,10,50]};
+  return spec;
+}
+export function evidenceTarget(setup,domain,level) {
+  assert.ok(Object.hasOwn(baseline,domain));
+  if(setup.contract==="tiers-v2")return targetMs(domain,level);
+  assert.equal(setup.contract,undefined);
+  return baseline[domain];
+}
 
 const valid = n => Number.isFinite(n) && n>=0;
-const p95 = xs => xs.toSorted((a,b)=>a-b)[Math.ceil(xs.length*.95)-1];
+const positive = (n,max) => Number.isInteger(n) && n>0 && n<=max;
 export function checkEvidence(rows,{full=false,soak=false}={}) {
   const setup=rows[0],end=rows.at(-1);
   assert.ok(setup?.phase==="setup" && end?.phase==="end" && end.ok===true,"missing or failed run");
-  assert.ok(end.violations?.length===0 && end.stage===setup.stage);
-  assert.ok(Object.hasOwn(STAGES,setup.stage));
+  assert.deepEqual(end.violations,[]);
+  assert.equal(end.stage,setup.stage);
+  const profile=evidenceProfile(setup), tiered=setup.contract==="tiers-v2";
+  assert.deepEqual(setup.targets,baseline);
   assert.ok(rows.every((r,i)=>valid(r.elapsedMs) && (!i || r.elapsedMs>=rows[i-1].elapsedMs)));
   const {domains,users,levels,rounds,samples,soakSeconds,soakIntervalMs}=setup;
   assert.ok(domains.length && new Set(domains).size===domains.length && domains.every(d=>["org","personal"].includes(d)));
-  assert.ok(setup.timeoutMs>0 && setup.timeoutMs<=4000 && soakIntervalMs>=100 && soakIntervalMs<=60000);
-  if(setup.stage==="full") for(const [key,value] of Object.entries(STAGES.full)) assert.deepEqual(setup[key],value);
-  if(full || soak) assert.ok(setup.stage==="full" && domains.length===2 && end.fullMatrix===true);
-  if(soak) assert.ok(soakSeconds===86400 && end.complete24h===true);
+  assert.ok(positive(users,50) && positive(samples,1000) && positive(rounds,10));
+  assert.ok(positive(setup.personalSize,50000) && positive(setup.orgSize,500000));
+  assert.ok(positive(setup.timeoutMs,4000) && positive(soakIntervalMs,60000) && soakIntervalMs>=100);
+  assert.ok(soakSeconds===0 || positive(soakSeconds,86400));
+  assert.equal(typeof setup.revokeAtEnd,"boolean");
+  const allowed=tiered?[1,10,20,50]:[1,10,50];
+  assert.ok(Array.isArray(levels) && levels[0]===1 && levels.every((level,i)=>
+    allowed.includes(level) && level<=users && samples%level===0 && (!i || levels[i-1]<level)));
+  if(setup.stage==="full") for(const [key,value] of Object.entries(profile)) assert.deepEqual(setup[key],value);
+  const matrix=setup.stage==="full" && domains.length===2;
+  assert.equal(end.fullMatrix,matrix);
+  assert.equal(end.complete24h,matrix && soakSeconds===86400);
+  if(full || soak) assert.ok(tiered && matrix,"current full acceptance requires tiers-v2");
+  if(soak) assert.equal(soakSeconds,86400);
   let cursor=1,queries=0,hot=0;
   const offset={org:0,personal:0};
   function take(phase,domain) {
@@ -28,18 +60,24 @@ export function checkEvidence(rows,{full=false,soak=false}={}) {
   }
   function control(phase,domain,user,index) {
     const r=take(phase,domain);
-    assert.ok(r.user===user && r.index===index && r.errors?.length===0);
+    assert.ok(r.user===user && r.index===index && valid(r.ms));
+    assert.deepEqual(r.errors,[]);
     if(phase==="verify") assert.equal(r.count,setup[domain+"Size"]);
   }
   function measurement(phase,domain,n,level,cycle) {
     const r=take(phase,domain);
     assert.ok(r.n===n && r.planned===n && r.level===level && r.cycle===cycle && r.firstIndex===offset[domain]);
-    assert.ok(r.failed===0 && !Object.keys(r.counts).length);
-    assert.ok(valid(r.p50) && r.p50<=r.p95 && r.p95<=r.p99 && r.p99<=r.max && r.max<=setup.timeoutMs);
-    if(phase!=="first") assert.ok(r.p95<=(domain==="personal"?150:500));
-    if(phase!=="soak") {
-      assert.ok(r.samplesMs?.length===n && r.samplesMs.every(valid));
-      assert.ok(p95(r.samplesMs)===r.p95 && Math.max(...r.samplesMs)===r.max);
+    assert.equal(r.failed,0);
+    assert.deepEqual(r.counts,{});
+    assert.ok([r.p50,r.p95,r.p99,r.max].every(valid) && r.p50<=r.p95 && r.p95<=r.p99 && r.p99<=r.max && r.max<=setup.timeoutMs);
+    const limit=phase==="first"?null:evidenceTarget(setup,domain,level);
+    assert.equal(r.targetMs,limit);
+    if(limit!==null)assert.ok(r.p95<=limit,"tier latency exceeded");
+    if(tiered || phase!=="soak" || r.samplesMs!==undefined) {
+      assert.ok(Array.isArray(r.samplesMs) && r.samplesMs.length===n && r.samplesMs.every(valid));
+      const sorted=r.samplesMs.toSorted((a,b)=>a-b);
+      for(const q of [50,95,99])assert.equal(sorted[Math.ceil(n*q/100)-1],r["p"+q]);
+      assert.equal(sorted.at(-1),r.max);
     }
     offset[domain]+=n;
     queries+=n;
@@ -52,8 +90,11 @@ export function checkEvidence(rows,{full=false,soak=false}={}) {
   }
   for(const level of levels) for(let cycle=1;cycle<=rounds;cycle++) for(const domain of domains)
     measurement("hot",domain,samples,level,cycle);
+  if(tiered && levels.includes(50)) for(const domain of domains)
+    measurement("recovery",domain,100,10,1);
   if(setup.revokeAtEnd) for(const domain of domains) control("revoke",domain,0,0);
   const ticks=Math.ceil(1000*soakSeconds/soakIntervalMs);
+  const matrixEnd=rows[cursor-1].elapsedMs;
   for(let cycle=1;cycle<=ticks;cycle++) {
     for(const domain of domains) {
       const op=(cycle-1)%Math.ceil(3600000/soakIntervalMs)===0?"rebuild":"write";
@@ -66,10 +107,15 @@ export function checkEvidence(rows,{full=false,soak=false}={}) {
       control("revoke",domain,user,cycle);
     }
     const r=take("heartbeat");
-    assert.ok(r.cycle===cycle && r.ok===true && r.soakMs>=(cycle-1)*soakIntervalMs && r.soakMs<=cycle*soakIntervalMs);
+    assert.ok(r.cycle===cycle && r.ok===true && valid(r.soakMs) &&
+      r.soakMs>=(cycle-1)*soakIntervalMs && r.soakMs<=cycle*soakIntervalMs);
+    // The soak clock starts after the matrix. Allow for timestamp rounding.
+    if(tiered)assert.ok(valid(r.workMs) && r.workMs<=soakIntervalMs &&
+      r.elapsedMs+.002>=matrixEnd+r.soakMs && r.soakMs<=end.soakMs);
   }
   assert.ok(cursor===rows.length-1 && end.ticks===ticks && end.queries===queries && end.hot===hot);
-  assert.ok(end.soakMs>=1000*soakSeconds && end.elapsedMs>=end.soakMs);
+  assert.ok(valid(end.soakMs) && end.soakMs>=1000*soakSeconds && end.elapsedMs>=end.soakMs);
+  if(tiered)assert.ok(end.elapsedMs+.002>=matrixEnd+end.soakMs);
   return {stage:setup.stage,queries,hot,ticks,soakSeconds,ok:true};
 }
 

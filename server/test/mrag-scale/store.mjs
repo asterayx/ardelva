@@ -5,6 +5,8 @@ import { DurableObject } from "cloudflare:workers";
 import { seed, config, model, code, rooms, vector, fixtureSignature } from "../mrag-capacity/fixture.mjs";
 import { MemoryDB } from "../../src/memory/db.ts";
 import { MemoryService } from "../../src/memory/service.ts";
+import { coldRecovery } from "./recovery.mjs";
+import { PAGE_SIZE } from "../../src/rag/shardState.ts";
 import { ShardCoordinator } from "../../src/org/shardCoordinator.ts";
 import { candidates,rankPassages } from "../../src/org/knowledge.ts";
 import { indexGeneration, KnowledgeIndex, materialize } from "../../src/org/knowledgeIndex.ts";
@@ -220,6 +222,7 @@ export class BenchStore extends DurableObject {
     let coldRooms=0,recoveredRooms=0,restoreSteps=0;
     const prepared=()=>this.db.exec("SELECT 1 FROM bench_prepared WHERE slot=1 AND stamp=?",
       JSON.stringify([generation,signature,rooms])).toArray().length===1;
+    let restore;
     const recover=async(room,checkTicket)=>{
       coldRooms++;
       if(!prepared() || !scope.includes(room) || !rooms.includes(room))return false;
@@ -229,16 +232,15 @@ export class BenchStore extends DurableObject {
         const current=this.access(actor);
         check(current.scope.includes(room) && JSON.stringify(current.denied)===JSON.stringify(denied));
       };
-      // At most ten rooms, two pages per room. Same deadline. Never
-      // manufacture a ready index when the original build was incomplete.
-      for(let i=0;i<2;i++){
-        verify();
+      // Budget from this object's committed seed manifest, never a client
+      // estimate. Retain the original ticket and check after queueing too.
+      restore ??= coldRecovery(this.db.exec("SELECT owner,total,cursor FROM bench WHERE slot=1").one(),PAGE_SIZE,rooms);
+      const ready=await restore(room,verify,()=>{
         restoreSteps++;
-        const ready=await this.shards.advance(room,signature,generation,verify);
-        verify();
-        if(ready){recoveredRooms++;return true;}
-      }
-      return false;
+        return this.shards.advance(room,signature,generation,verify);
+      });
+      if(ready)recoveredRooms++;
+      return ready;
     };
     const provider=this.shards.provider(actor,guard,false,r=>{exact=r.exact && r.hits.length>0;},
       this.env.RECOVER==="off"?undefined:recover);

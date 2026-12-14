@@ -30,7 +30,10 @@ function deploy(config,name) {
   run("node_modules/.bin/wrangler",["deploy","--config",config,"--name",name,
     "--message","demo "+revision,...(dry?["--dry-run"]:[])],{stdio:"inherit"});
 }
-const bench=await stageBundle(randomUUID());
+// A merge SHA can be redeployed. Bind this particular pair of Workers.
+const release=randomUUID();
+const bench=await stageBundle(release);
+cfg.vars.SCALE_RELEASE=release;
 deploy(bench,"ardelva-demo-mrag");
 const token=randomBytes(32).toString("base64url");
 cfg.vars.SCALE_VERIFIER=[revision,Date.now(),createHash("sha256").update(token).digest("hex")].join(".");
@@ -44,7 +47,7 @@ const out=resolve("dist/demo/scale.json");
 writeFileSync(out,JSON.stringify(cfg));
 deploy(out,"ardelva-demo");
 if(!dry){
-  const env={PATH:process.env.PATH,GITHUB_SHA:revision};
+  const env={PATH:process.env.PATH,GITHUB_SHA:revision,SCALE_RELEASE:release};
   run(process.execPath,["demo/smoke.mjs"],{env,stdio:"inherit",timeout:105000});
   run(process.execPath,["test/mrag-scale/remote.mjs"],{env,stdio:["pipe","inherit","inherit"],input:token,timeout:720000});
 }
