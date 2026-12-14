@@ -516,7 +516,7 @@ struct OrganizationFolders: View {
                     } else if catalog.failed.contains(room.id) {
                         Button("重试") { Task { await catalog.loadRoom(room.id, api: cloud.api) } }
                     } else { ProgressView().controlSize(.small) }
-                }.padding(.leading, 14).task(id: catalog.revision) {
+                }.task(id: catalog.revision) {
                     await catalog.loadRoom(room.id, api: cloud.api)
                 }
             }
@@ -532,9 +532,10 @@ struct OrganizationFolders: View {
                 let id = key + "/dir/" + next + "/"
                 LibraryFolderLabel(name: sub.name, source: "", expanded: notes.library.expanded(id),
                                    place: .room(id: room.id, folder: next)) { notes.library.toggle(id) }
+                    .help(room.name + " / " + next)
                 if notes.library.expanded(id) {
                     folders(items.filter { $0.title.hasPrefix(next + "/") }, room: room,
-                            path: path, key: key, folder: next).padding(.leading, 14)
+                            path: path, key: key, folder: next)
                 }
             }
             entries(level.files.filter { $0.order == 3 }, path: path)
@@ -551,7 +552,7 @@ struct OrganizationFolders: View {
                     Text(entry.displayName).lineLimit(1)
                 }
                 .foregroundStyle(active ? Theme.action : Theme.secondaryInk)
-                .padding(.leading, 21)
+                .padding(.leading, 35)
                 .frame(maxWidth: .infinity, minHeight: workspace == nil ? 34 : 26, alignment: .leading)
                 .background(active ? Theme.actionBackground : Color.clear, in: RoundedRectangle(cornerRadius: 6))
                 .contentShape(Rectangle())
