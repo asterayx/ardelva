@@ -1,0 +1,58 @@
+TAP version 13
+# Subtest: full matrix, 50 different users per batch, one organization, inventory and warmup separate
+ok 1 - full matrix, 50 different users per batch, one organization, inventory and warmup separate
+  ---
+  duration_ms: 97.507131
+  type: 'test'
+  ...
+# Subtest: stage preparation stops on first partial; higher tiers never provisioned
+ok 2 - stage preparation stops on first partial; higher tiers never provisioned
+  ---
+  duration_ms: 3.956252
+  type: 'test'
+  ...
+# Subtest: rejects inventory drift and incomplete proof of deletion/revocation per domain
+ok 3 - rejects inventory drift and incomplete proof of deletion/revocation per domain
+  ---
+  duration_ms: 1.369792
+  type: 'test'
+  ...
+# Subtest: does not omit partial, denied, malformed, failed, leaked, missed or over-limit replies
+ok 4 - does not omit partial, denied, malformed, failed, leaked, missed or over-limit replies
+  ---
+  duration_ms: 5.680699
+  type: 'test'
+  ...
+# Subtest: deadline aborts hung calls and includes synchronous queue stalls
+ok 5 - deadline aborts hung calls and includes synchronous queue stalls
+  ---
+  duration_ms: 42.262366
+  type: 'test'
+  ...
+# Subtest: client latency includes queueing and supersedes a fast server-reported time
+ok 6 - client latency includes queueing and supersedes a fast server-reported time
+  ---
+  duration_ms: 166.693801
+  type: 'test'
+  ...
+# Subtest: fixed schedule, both write and rebuild, durable progress, short rehearsal cannot pass 24h
+ok 7 - fixed schedule, both write and rebuild, durable progress, short rehearsal cannot pass 24h
+  ---
+  duration_ms: 1002.372301
+  type: 'test'
+  ...
+# Subtest: aborted, failed or stalled soak never reports a complete 24h run
+ok 8 - aborted, failed or stalled soak never reports a complete 24h run
+  ---
+  duration_ms: 247.967543
+  type: 'test'
+  ...
+1..8
+# tests 8
+# suites 0
+# pass 8
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 1583.218549
