@@ -25,6 +25,21 @@ export function candidates(db:SqlStorage, rooms:string[], question:string, denie
     const {body}=db.exec<{body:string}>("SELECT text body FROM space_versions WHERE item=? AND rev=?",d.id,d.rev).one();
     materialize(db,d.id,d.rev,body);
   }
+  const codes=identifiers(question);
+  let postings:boolean|undefined;
+  const ready=()=>postings??=backfillPostings(db,"team_passages");
+  if(!dirty.length && codes.length===1 && codes[0]===question.trim() && ready()){
+    // A bare code may select a single visible source directly. Ambiguous
+    // sources and mixed questions still need the normal multi-term pool.
+    const docs=db.exec<Passage>(`SELECT i.space,s.name room,i.id,i.rev,i.title,p.part,p.text
+      FROM team_passages_fts f CROSS JOIN team_passages p ON p.rowid=f.rowid
+      CROSS JOIN space_items i ON i.id=p.id AND i.rev=p.rev CROSS JOIN spaces s ON i.space=s.id
+      WHERE team_passages_fts MATCH ? AND ${lexicalScope} LIMIT 3`,
+      matchTerm("="+codes[0]),...scope).toArray();
+    if(docs.length>0 && docs.length<=2 && docs.every(d=>d.id===docs[0].id&&exactHits(codes,d.title+" "+d.text))){
+      return {docs,complete:false,partial:false};
+    }
+  }
   const sample=db.exec<{n:number}>(`SELECT p.rowid n FROM team_passages p ${joins}
     WHERE ${lexicalScope} LIMIT 25`,...scope).toArray();
   const complete=sample.length<=24 && dirty.length<=25;
@@ -35,10 +50,21 @@ export function candidates(db:SqlStorage, rooms:string[], question:string, denie
     // Bind each term separately so that frequent words cannot starve a rare
     // code. MATCH is always followed by the *current* room and document ACL
     // before LIMIT. Never expose global corpus statistics or unfiltered ranks.
-    if(backfillPostings(db,"team_passages")){
+    if(ready()){
       const hits=new Map<number,number>();
-      for(const term of terms(question).slice(0,24)){
-        const rows=db.exec<{n:number}>(`SELECT p.rowid n FROM team_passages_fts f
+      const tokens=terms(question).slice(0,24);
+      // If the latest 48 authorized passages ALL contain a Chinese unigram
+      // or bigram then their rowids are exactly its first 48 postings. Bound
+      // this probe even on sparse ACLs. Any uncertainty uses MATCH below.
+      const han=/^[\u3400-\u9fff]{1,2}$/;
+      const recent=tokens.filter(t=>han.test(t)).length>=3 ? db.exec<{n:number;body:string}>(`SELECT p.rowid n,
+          i.title||' '||p.text body FROM team_passages p
+          CROSS JOIN space_items i ON i.id=p.id AND i.rev=p.rev CROSS JOIN spaces s ON i.space=s.id
+          WHERE p.rowid>(SELECT max(rowid)-1024 FROM team_passages) AND ${lexicalScope}
+          ORDER BY p.rowid DESC LIMIT 48`,...scope).toArray():[];
+      for(const term of tokens){
+        const common=recent.length===48 && han.test(term) && recent.every(r=>r.body.includes(term));
+        const rows=common?recent:db.exec<{n:number}>(`SELECT p.rowid n FROM team_passages_fts f
           CROSS JOIN team_passages p ON p.rowid=f.rowid
           CROSS JOIN space_items i ON i.id=p.id AND i.rev=p.rev CROSS JOIN spaces s ON i.space=s.id
           WHERE team_passages_fts MATCH ? AND ${lexicalScope} ORDER BY f.rowid DESC LIMIT 48`,
@@ -59,16 +85,25 @@ export function candidates(db:SqlStorage, rooms:string[], question:string, denie
       for(const {n} of rows.slice(0,512))pool.add(n);
     }
   }
-  const docs=db.exec<Passage>(`WITH matches AS (
-      SELECT i.space,s.name room,i.id,i.rev,i.title,p.part,p.text,i.modified,
-      p.rowid IN (SELECT value FROM json_each(?)) AS precise,
-      (SELECT count(*) FROM json_each(?) w WHERE instr(lower(i.title||' '||p.text),w.value)>0) AS hits
-      FROM team_passages p ${joins}
-      WHERE p.rowid IN (SELECT value FROM json_each(?)) AND ${lexicalScope}
-    ), ranked AS (SELECT *,row_number() OVER(PARTITION BY id ORDER BY precise DESC,hits DESC,part) AS n FROM matches)
-      SELECT space,room,id,rev,title,part,text FROM ranked
-      ORDER BY precise DESC,(hits>0) DESC,(n<=2) DESC,hits DESC,modified DESC,id,part LIMIT 24`,
-      JSON.stringify([...exact]),words,JSON.stringify([...pool]),...scope).toArray();
+  // Materialize text normalization and per-passage term counts once.
+  // An inline CTE re-runs the correlated term expression per sort key.
+  const docs=db.exec<Passage>(`WITH bodies AS MATERIALIZED (
+      SELECT p.rowid AS rid,i.id,p.part,i.modified,
+        p.rowid IN (SELECT value FROM json_each(?)) AS precise,
+        lower(i.title||' '||p.text) body
+      FROM json_each(?) r CROSS JOIN team_passages p ON p.rowid=r.value
+      CROSS JOIN space_items i ON i.id=p.id AND i.rev=p.rev CROSS JOIN spaces s ON i.space=s.id
+      WHERE ${lexicalScope}
+    ), matches AS MATERIALIZED (SELECT rid,id,part,modified,precise,
+      (SELECT count(*) FROM json_each(?) w WHERE instr(body,w.value)>0) hits FROM bodies
+    ), ranked AS (SELECT *,row_number() OVER(PARTITION BY id ORDER BY precise DESC,hits DESC,part) AS n FROM matches),
+    top AS MATERIALIZED (SELECT * FROM ranked
+      ORDER BY precise DESC,(hits>0) DESC,(n<=2) DESC,hits DESC,modified DESC,id,part LIMIT 24)
+      SELECT i.space,s.name room,i.id,i.rev,i.title,p.part,p.text
+      FROM top r CROSS JOIN team_passages p ON p.rowid=r.rid
+      CROSS JOIN space_items i ON i.id=p.id AND i.rev=p.rev CROSS JOIN spaces s ON i.space=s.id
+      ORDER BY r.precise DESC,(r.hits>0) DESC,(r.n<=2) DESC,r.hits DESC,r.modified DESC,r.id,r.part`,
+      JSON.stringify([...exact]),JSON.stringify([...pool]),...scope,words).toArray();
   return {docs,complete,partial};
 }
 
