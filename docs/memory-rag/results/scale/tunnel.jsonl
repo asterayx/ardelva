@@ -10,3 +10,5 @@
 {"at":"2026-12-14T17:05:59.891Z","route":"chat/completions","valid":false,"status":200,"tunnel":false}
 {"at":"2026-12-14T17:18:16.275Z","route":"embeddings","valid":false,"status":530,"tunnel":true}
 {"at":"2026-12-14T17:18:16.591Z","route":"chat/completions","valid":false,"status":530,"tunnel":true}
+{"at":"2026-12-14T17:24:54.096Z","route":"embeddings","valid":false,"status":530,"tunnel":true}
+{"at":"2026-12-14T17:24:54.489Z","route":"chat/completions","valid":false,"status":530,"tunnel":true}
