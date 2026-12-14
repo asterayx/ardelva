@@ -132,9 +132,18 @@ export function schedulePersonal(delay=250) {
 
 export function synchronize(consent=false,mass=false,restore=false):Promise<void> {
   if (!auth.syncedLibrary || auth.changed()) return Promise.reject(Error("登录身份已更新"));
-  if (active) return active;
-  window.clearTimeout(timer);
   const user=auth.userId;
+  if (active) {
+    if (!consent && !mass && !restore) return active;
+    // A foreground click must survive an already-running background check.
+    // Never carry approval across a sign-out or an account change.
+    const pending=active, token=auth.token;
+    return pending.catch(()=>{}).then(()=>{
+      if (auth.userId!==user || token!==auth.token || auth.changed()) throw Error("登录身份已更新");
+      return synchronize(consent,mass,restore);
+    });
+  }
+  window.clearTimeout(timer);
   const current=()=>auth.syncedLibrary && !auth.changed() && auth.userId===user;
   active=(async()=>{
     if (!navigator.locks) throw Error("当前浏览器无法安全同步个人知识库");

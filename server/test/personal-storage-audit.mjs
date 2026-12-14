@@ -85,7 +85,8 @@ async function audit(browser, mode, port) {
       assert.deepEqual(await old.evaluate(async()=>{
         const mod=await import("/web/lib/personalSync.ts");
         const backup=await mod.backupDevice();
-        await mod.synchronize(true);
+        await Promise.all([mod.synchronize(),mod.synchronize(true)]);
+        if (mod.useReplica.getState().phase!=="synced") throw Error("用户确认未生效");
         return [...new Uint8Array(await backup.slice(0,2).arrayBuffer())];
       }),[80,75]);
       assert.equal((await dev.api("GET","/notes/file?path="+encodeURIComponent("原有资料.md"))).content,"本机历史正文");
