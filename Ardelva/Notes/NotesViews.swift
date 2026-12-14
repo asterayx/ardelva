@@ -245,6 +245,13 @@ struct NotesFolderView: View {
                     Label("本机待同步 \(notes.pendingCount) 项", systemImage: "icloud.and.arrow.up")
                         .appFont(.footnote).foregroundStyle(Theme.secondaryInk)
                 }
+                if folder.isEmpty && !notes.blockedPaths.isEmpty {
+                    DisclosureGroup("未能同步的文件") {
+                        ForEach(notes.blockedPaths, id: \.self) { path in
+                            Text(path).textSelection(.enabled)
+                        }
+                    }.appFont(.footnote)
+                }
                 if folder.isEmpty && !notes.recoveryFiles.isEmpty {
                     DisclosureGroup("已删除文件的本机恢复稿") {
                         ForEach(notes.recoveryFiles, id: \.self) { file in
@@ -1481,9 +1488,9 @@ struct NoteDetailView: View {
             defer { if let tmp { try? FileManager.default.removeItem(at: tmp); importingAudio = false } }
             do {
                 try await flushForCommand()
-                _ = try await notes.confirmedSources(path)
-                guard let api = MeetingStore.shared.api else { return }
-                let r = try await MeetingAPI.open(api, .init(notePath: path))
+                let source = try await notes.confirmedSources(path)
+                guard let api = MeetingStore.shared.api, let rev = source.revisions[source.id] else { throw CancellationError() }
+                let r = try await MeetingAPI.open(api, .init(noteId: source.id, expectedRev: rev))
                 if let tmp, let audio { try await MeetingAPI.importAudio(api, r.meeting.id, file: tmp, name: audio.lastPathComponent) }
                 MeetingStore.shared.upsert(r.meeting)
                 if record { try await MeetingRecorder.shared.start(r.meeting, from: path) }

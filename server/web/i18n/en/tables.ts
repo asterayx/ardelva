@@ -1,5 +1,8 @@
 // 表格页（ui/Tables.tsx、ui/TableLinks.tsx）
 export const tables: Record<string, string> = {
+  "最多选择 50 行": "Select up to 50 rows",
+  "请等待表格加载完成": "Wait for the table to finish loading",
+  "表格尚未同步": "The table has not synced yet",
   "用表格管理客户、订单和开销，也可以直接让助理记录或统计。": "Track customers, orders and expenses. Ask the assistant to add records or summarize your data.",
   "选择行": "Select rows",
   "完成选择": "Done selecting",

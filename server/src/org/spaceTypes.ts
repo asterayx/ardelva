@@ -61,6 +61,7 @@ export interface Item {
   approved?: boolean;
 }
 export interface Comment {
+  version?: number;
   id: string;
   author: string;
   text: string;

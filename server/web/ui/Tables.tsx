@@ -20,6 +20,8 @@ import { CHOICE_COLORS, COLUMN_TYPES } from "../../src/tables/types";
 import { Modal, TopBar, Toggle, errorText, formatTime, toast, useConfirm, useContextMenu } from "./common";
 import { t, lang } from "../lib/i18n";
 
+import { tableSource } from "../lib/tables";
+
 const PAGE = 300;
 const AGENT_KEY = "ardelva.tableAgent";
 
@@ -215,6 +217,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
 
   // 行：按视图的筛选和排序，加上搜索；变化后稍等再拉，避免连续变化时反复请求
   const viewKey = view ? JSON.stringify([view.filters, view.match, view.sorts]) : "";
+  const [sourceSeq,setSourceSeq] = useState<number>();
   const reqRef = useRef(0);
   const loadRows = useCallback(async () => {
     if (!view) return;
@@ -223,6 +226,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
       const r = await Tables.query(id, { filters: view.filters, match: view.match, sorts: view.sorts, search: search.trim() || undefined, limit: PAGE * pages });
       if (req !== reqRef.current) return;
       setLoaded(true);
+      setSourceSeq(r.seq);
       setRows(r.rows);
       setTotal(r.total);
     } catch (e) { if(req===reqRef.current)toast(errorText(e)); }
@@ -357,7 +361,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
             : <span className="dt-name" onDoubleClick={() => setEditingName(true)} title={t("双击改名")}>{meta.name}</span>}
         </span>
       } />
-      <TablePage agent={agentOpen && <TableAgentPanel table={meta} view={view} selected={[...selected]} onClearSelected={() => setSelected(new Set())}
+      <TablePage agent={agentOpen && <TableAgentPanel sourceSeq={sourceSeq} table={meta} view={view} selected={[...selected]} onClearSelected={() => setSelected(new Set())}
         onClose={() => setAgentOpen(false)} request={agentReq} />}>
         <div className="dt-views">
           <button className="btn ghost sm dt-select-mode" aria-pressed={selecting||!!selected.size}
@@ -391,7 +395,12 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
           <button className="icon-btn" onClick={() => setChartOpen(true)} aria-label={t("图表")} title={t("图表")}><BarChart3 size={16} /></button>
           {tableHost.agent && <button className={`icon-btn ai-btn ${agentOpen ? "on" : ""}`} title={t("问助理")} aria-label={t("问助理")} aria-pressed={agentOpen} onClick={() => setAgentOpen(!agentOpen)}><Sparkles size={16} /></button>}
           {!tableHost.agent && tableHost.askAgent && <button className="icon-btn ai-btn" title={t("问助理")} aria-label={t("问助理")}
-            onClick={() => tableHost.askAgent!({ id: meta.id, name: meta.name, view: view.id, viewName: view.name, rows: [...selected].slice(0, 200) })}><Sparkles size={16} /></button>}
+            onClick={() => {
+              const rows=[...selected];
+              void tableSource(meta.id,view,rows,sourceSeq).then(seq=>tableHost.askAgent!({
+                seq,id:meta.id,name:meta.name,view:view.id,viewName:view.name,rows
+              })).catch(e=>toast(errorText(e)));
+            }}><Sparkles size={16} /></button>}
           <button className="icon-btn" onClick={(e) => moreMenu(e.currentTarget)} aria-label={t("更多")} title={t("更多")}><Ellipsis size={16} /></button>
           <input ref={file} type="file" accept=".csv,.tsv,.txt,.xlsx" hidden onChange={async (e) => {
             const f = e.target.files?.[0];

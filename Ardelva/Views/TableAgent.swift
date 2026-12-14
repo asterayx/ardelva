@@ -10,10 +10,13 @@ struct TableAgentTarget: Identifiable, Hashable {
     var name: String
     var view: String
     var viewName: String
+    var seq: Int
     var rows: [String]
 
     init?(_ body: [String: Any]) {
         guard let id = body["id"] as? String, let name = body["name"] as? String else { return nil }
+        guard let seq = body["seq"] as? Int else { return nil }
+        self.seq = seq
         self.id = id
         self.name = name
         view = body["view"] as? String ?? ""
@@ -134,7 +137,7 @@ struct TableAgentSheet: View {
         let target = convID
         var ctx = MessageContext(output: "answer")
         ctx.table = .init(id: self.target.id, name: self.target.name, view: self.target.view.isEmpty ? nil : self.target.view,
-                          rows: rows.isEmpty ? nil : Array(rows.prefix(200)))
+                          rows: rows.isEmpty ? nil : rows, seq: self.target.seq)
         if store.conversation(target) == nil {
             var c = Conversation()
             c.id = target

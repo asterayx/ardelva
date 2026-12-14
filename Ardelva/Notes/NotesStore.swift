@@ -111,6 +111,7 @@ final class NotesStore {
     /// 「最近打开」存在 UserDefaults 里，改动时加一，让侧栏跟着刷新
     private(set) var recentVersion = 0
     private(set) var lastSync: Date?
+    private(set) var blockedPaths: [String] = []
     private(set) var recoveryFiles: [URL] = []
     private(set) var pendingCount = 0
     var syncError: String?
@@ -761,6 +762,14 @@ final class NotesStore {
         if isSyncing { again = true }
     }
 
+    /// Preserve a late editor save independently of the main sync journal.
+    func recoverEdit(_ path: String, content: String) throws {
+        let draft = url(".ardelva-recovery/" + UUID().uuidString + "/" + path)
+        try fm.createDirectory(at: draft.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(content.utf8).write(to: draft, options: .atomic)
+        recoveryFiles.append(draft)
+    }
+
     func write(_ path: String, _ content: String, sync: Bool = true) throws {
         let u = url(path)
         try fm.createDirectory(at: u.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -843,12 +852,12 @@ final class NotesStore {
     /// 依赖个人库现状的服务端命令，先让本机提交得到确认。
     private func syncForCommand() async throws -> CloudAPI {
         guard let api = cloudAPI else { throw CloudError.notConfigured }
-        let session = library.session, previous = completedSync
+        let session = library.session, previous = completedRounds
         await sync()
         while isSyncing { try await Task.sleep(for: .milliseconds(80)) }
         try Task.checkCancellation()
         guard session == library.session, api.token == cloudAPI?.token, api.base == cloudAPI?.base,
-              completedSync != previous, failStreak == 0, migrationAccount == nil,
+              completedRounds != previous, failStreak == 0, migrationAccount == nil,
               !deviceOnly, pendingMassDelete == nil else {
             throw CloudError.http(409, String(localized: "文件尚未同步或已变化，请核对后重试"))
         }
@@ -1042,7 +1051,7 @@ final class NotesStore {
         }
     }
 
-    private var completedSync = 0
+    private var completedRounds = 0
     /// 连续同步失败的次数（决定下次重试等多久）
     private var failStreak = 0
 
@@ -1093,6 +1102,8 @@ final class NotesStore {
         if state.account != account || state.switching == true {
             defer {
                 LocalNotesAPI.invalidateVault()
+                blockedPaths = []
+                lastSync = nil
                 library = LibraryNavigation(account: state.account)
                 aliasWarming = false
                 aliasCache.removeAll()
@@ -1215,8 +1226,11 @@ final class NotesStore {
                 break
             }
             failStreak = 0
-            completedSync += 1
-            lastSync = Date()
+            completedRounds += 1
+            blockedPaths = r.notices.filter { ["noteTooBig", "fileTooBig", "notText"].contains($0.kind) }.map(\.path)
+            if pendingMassDelete == nil && pendingCount == 0 && blockedPaths.isEmpty && r.notices.isEmpty {
+                lastSync = Date()
+            }
         } while again
         await reloadInBackground()
     }

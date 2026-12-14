@@ -55,6 +55,7 @@ export interface RunHost {
   /// 系统提示里的技能列表（没有技能时为空）
   skillsSection?(): string;
   /// 用户消息带的页面上下文（当前笔记、选中的文字、输出位置）→ 附给模型的说明；history 是这个对话之前的消息（判断笔记内容是否已经给过）
+  checkSources?(ctx: MessageContext): void;
   pageContext?(ctx: MessageContext, history: ChatMessage[]): Promise<string>;
   /// 用户在侧栏里勾选为输入的笔记附件 → 解析好的附件（加到这条消息上发给模型）
   pageFiles?(ctx: MessageContext): Promise<{ attachments: Attachment[]; errors: string[] }>;
@@ -110,7 +111,7 @@ export class Runner {
     if (scopeSubject?.kind === "folder") user.context = { ...user.context, note: null, table: null, folder: { id: scopeSubject.id, path: scopeSubject.path } };
     const existing = this.store.run(convId);
     if (existing) {
-      if (localEvidence || this.deviceInputs.has(convId)) return {error:"请等当前笔记回答结束后再发送"};
+      if (user.context?.revisions || user.context?.table || localEvidence || this.deviceInputs.has(convId)) return {error:"请等当前笔记回答结束后再发送"};
       if (trigger !== "user") return { error: "这个对话已经有任务在进行" };
       user.role = "user";
       user.isNote = false;
@@ -151,6 +152,7 @@ export class Runner {
     }
     const logId = crypto.randomUUID().toUpperCase();
     const run: RunRecord = {
+      sourceMessageId: user.context?.revisions || user.context?.table ? user.id : undefined,
       convId, localLibraryId, state: "running", step: 0, tainted: !!conv.imported, status: this.t("准备中…"),
       pending: [], calls: [], results: {}, updatedAt: Date.now(), logId, trigger,
     };
@@ -374,6 +376,8 @@ export class Runner {
     // 系统提示和历史因此保持不变，模型服务的前缀缓存可以命中。记忆检索和工具加载同时进行
     const trigger = this.store.lastUserMessage(convId);
     const deviceInput = this.deviceInputs.get(convId);
+    const pinned=trigger?.context?.revisions || trigger?.context?.table?.seq!==undefined;
+    if (pinned && trigger?.context) this.h.checkSources?.(trigger.context);
     const pageCache = deviceInput ? new Map<string, string>() : this.store.imagePageCache(convId);
     if (trigger?.context?.local && !deviceInput) {
       this.note(convId,"本机笔记上下文已失效，请在笔记中重新发送");
@@ -392,16 +396,21 @@ export class Runner {
       if (rs) block += "\n\n" + rs;
       if (!deviceInput && trigger.context && this.h.pageContext) {
         const before = this.store.messages(convId).filter((m) => m.id !== trigger.id);
-        const pc = await span("读取当前页面", () => this.h.pageContext!(trigger.context!, before)).catch((e) => `（没能读取当前页面的内容：${(e as Error).message}）`);
+        const pc = await span("读取当前页面", () => this.h.pageContext!(trigger.context!, before)).catch((e) => {
+          if (pinned) throw e;
+          return `（没能读取当前页面的内容：${(e as Error).message}）`;
+        });
         if (pc) block += "\n\n" + pc;
       }
       let extra: Attachment[] = [];
       if (trigger.context?.files?.length && this.h.pageFiles) {
         this.setStatus(run!, "读取附件…");
         const f = await span("读取附件", () => this.h.pageFiles!(trigger.context!)).catch((e) => ({ attachments: [], errors: [(e as Error).message] }));
+        if (pinned && f.errors.length) throw new Error(f.errors.join("；"));
         extra = f.attachments;
         if (f.errors.length) block += `\n\n有的附件没能读取：${f.errors.join("；")}`;
       }
+      if (pinned && trigger.context) this.h.checkSources?.(trigger.context);
       const fresh = this.store.message(convId, trigger.id);
       if (fresh) {
         fresh.contextBlock = block;
@@ -443,6 +452,7 @@ export class Runner {
         () => classifyEffort({ text: trig?.text ?? "", attachments: trig?.attachments, scheduled: trig?.origin === "scheduled" }),
         trig?.effort);
 
+      if (pinned && trigger?.context && stepNo===1) this.h.checkSources?.(trigger.context);
       const placeholder = newMessage("assistant", { sourceFormat: provider.format });
       this.store.upsertMessage(convId, placeholder);
       this.h.emit({ type: "message", convId, message: placeholder });
@@ -655,6 +665,11 @@ export class Runner {
     const args = parseJSONObject(call.arguments) ?? {};
     const convId = run.convId;
     try {
+      if (run.sourceMessageId && /^(note|table)_/.test(call.name)) {
+        const source=this.store.message(convId,run.sourceMessageId)?.context;
+        if (!source) throw new Error("原始输入已不可用，请重新发送");
+        this.h.checkSources?.(source);
+      }
       if (!tool.run) return { text: `工具 ${call.name} 无法在服务端执行`, isError: true };
       // API 调用统计：记下是哪个工具发出的请求；自定义工具、http_request 按工具标注类别（搜索等工具内部会再细分）
       const custom = (this.config.customTools ?? []).some((d) => d.name === call.name);

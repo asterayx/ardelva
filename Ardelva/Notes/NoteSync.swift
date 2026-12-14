@@ -4,6 +4,8 @@ import Foundation
 ///（server/core/sync.ts，在 ArdelvaCore.js 里，测试 server/test/note-sync.test.ts 对着真正的服务器逻辑跑）；
 /// 这个文件只做两件事：读写笔记库里的文件、把规则要发的请求发出去。只用 Foundation：Linux 上也能编译、测试。
 enum NoteSync {
+    // Hold only around device file operations. Never hold across network I/O.
+    static let fileLock = NSRecursiveLock()
     /// 切换账号前，先确保旧目录已移开，新目录确实为空。失败时调用方不能推进账号或发请求。
     @discardableResult
     static func prepareFolder(_ root: URL, backup: URL,
@@ -123,6 +125,8 @@ enum NoteSync {
                 },
                 data: { p in isDir(p) ? nil : try? Data(contentsOf: url(p)) },
                 hash: { p in
+                    NoteSync.fileLock.lock()
+                    defer { NoteSync.fileLock.unlock() }
                     guard !isDir(p), let a = try? fm.attributesOfItem(atPath: url(p).path) else { return nil }
                     let size = (a[.size] as? NSNumber)?.intValue ?? -1
                     let mtime = a[.modificationDate] as? Date ?? .distantPast
@@ -134,16 +138,22 @@ enum NoteSync {
                     return h
                 },
                 write: { p, d in
+                    NoteSync.fileLock.lock()
+                    defer { NoteSync.fileLock.unlock() }
                     try fm.createDirectory(at: url(p).deletingLastPathComponent(), withIntermediateDirectories: true)
                     try d.write(to: url(p), options: .atomic)
                     cache.hashes[p] = nil
                 },
                 remove: { p in
+                    NoteSync.fileLock.lock()
+                    defer { NoteSync.fileLock.unlock() }
                     if isDir(p), (try? fm.contentsOfDirectory(atPath: url(p).path))?.isEmpty != true { return }
                     try? fm.removeItem(at: url(p))
                     cache.hashes[p] = nil
                 },
                 move: { from, to in
+                    NoteSync.fileLock.lock()
+                    defer { NoteSync.fileLock.unlock() }
                     try? fm.createDirectory(at: url(to).deletingLastPathComponent(), withIntermediateDirectories: true)
                     guard (try? fm.moveItem(at: url(from), to: url(to))) != nil else { return false }
                     cache.hashes[from] = nil

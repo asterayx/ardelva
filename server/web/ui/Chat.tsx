@@ -669,7 +669,14 @@ export function Composer({ draftId, starter, running, onSend, onStop, placeholde
     drafts.forEach(d => release(d.id));
     setDrafts([]);
     setNotice(null);
-    await onSend(t, atts, effortOK && effort !== "auto" ? effort : null);
+    try {
+      await onSend(t, atts, effortOK && effort !== "auto" ? effort : null);
+    } catch (e) {
+      // A preflight can reject before a message reaches the outbox.
+      setText(next => next ? t + "\n" + next : t);
+      setDrafts(next => [...ready.map(d=>({...d,previewURL:undefined})),...next]);
+      setNotice(errorText(e));
+    }
   };
 
   const showStop = running && !canSend;

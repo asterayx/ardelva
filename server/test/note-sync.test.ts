@@ -601,3 +601,13 @@ test("SSOT 保留本机改名和远端改文，包括大小写", async () => {
     assert.equal(sv.s.read({path:to}).note.id,note.id);
   }
 });
+
+test("SSOT 助理只读取受理时确认的版本",async()=>{
+  const sv=server();
+  const {note}=await sv.s.saveMd({path:"A.md",content:"original"},"A");
+  const ctx={note:{id:note.id,path:note.path},revisions:{[note.id]:note.rev}};
+  assert.ok(sv.s.matchesVersions(ctx.revisions));
+  assert.match(sv.s.contextFor(ctx,[]),/original/);
+  await sv.s.saveMd({...note,baseRev:note.rev,content:"changed"},"B");
+  assert.throws(()=>sv.s.contextFor(ctx,[]),/已变化/);
+});

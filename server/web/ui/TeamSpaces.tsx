@@ -1434,9 +1434,16 @@ function Discussion({
   const [mention, notify] = useState("");
   const [sources, include] = useState<string[]>([]);
   const { run, busy, failure } = useAction();
+  const attempt=useRef<{key:string;id:string} | null>(null);
+  function operation(key:string) {
+    if (attempt.current?.key!==key) attempt.current={key,id:crypto.randomUUID()};
+    return attempt.current.id;
+  }
   const send = (op: string) =>
     run(async () => {
-      await submit(op, { text, reply, mention, sources });
+      const key=JSON.stringify([item.id,op,text,reply,mention]);
+      await submit(op, { text, reply, mention, sources, ...(op==="comment"?{operation:operation(key)}:{}) });
+      attempt.current=null;
       change("");
       setReply("");
       notify("");
@@ -1487,7 +1494,7 @@ function Discussion({
               <button
                 className="btn sm ghost"
                 disabled={busy}
-                onClick={() => run(() => submit("resolve", { comment: c.id }))}
+                onClick={() => run(() => submit("resolve", { comment:c.id, resolved:!c.resolved, version:c.version??0, operation:operation(JSON.stringify([item.id,c.id,c.version])) }))}
               >
                 {c.resolved ? t("重新打开") : t("解决")}
               </button>

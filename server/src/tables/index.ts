@@ -1432,9 +1432,21 @@ export class TablesService extends TableReader {
   }
 
   /// 表格页助理面板发来的消息：这张表的结构、当前视图、勾选的行（小表连数据一起给）
+  matchesSource(ref:NonNullable<MessageContext["table"]>):boolean {
+    const t=this.get(ref.id);
+    if (!t || ref.seq!==this.seq() || (ref.view && !t.views.some(v=>v.id===ref.view))) return false;
+    if (ref.rows==null) return true;
+    if (!Array.isArray(ref.rows) || ref.rows.length>50 || ref.rows.some(id=>typeof id!=="string")) return false;
+    if (!ref.rows.length) return true;
+    const params=ref.rows.map(()=>"?").join(",");
+    return this.d.sql.exec<{n:number}>(`SELECT count(*) n FROM tbl_rows WHERE table_id=? AND deleted=0 AND id IN (${params})`,
+      ref.id,...ref.rows).one().n===ref.rows.length;
+  }
+
   contextFor(ctx: MessageContext): string {
     const ref = ctx.table;
     if (!ref?.id) return "";
+    if (ref.seq!==undefined && !this.matchesSource(ref)) throw new TableError("表格或选区已变化，请刷新后重试",409);
     const en = this.d.lang?.() === "en";
     const t = this.get(ref.id);
     if (!t) {
@@ -1950,6 +1962,13 @@ export class TablesService extends TableReader {
         return json(this.createTable({ name: b.name, description: b.description, columns: Array.isArray(b.columns) ? b.columns : undefined }));
       }
     }
+    if (seg[1]==="_selected" && m==="POST") {
+      const {ids,seq,view}=await body();
+      const table=Array.isArray(ids) && ids.length===1 ? this.get(ids[0]) : null;
+      if (!table || seq!==this.seq() || !table.views.some(v=>JSON.stringify(v)===JSON.stringify(view)))
+        throw new TableError("表格已变化，请刷新后重试",409);
+      return json({ids,seq});
+    }
     if (seg[1] === "view" && m === "POST" && seg.length === 2) { const b = await body(); return json(this.view(b.spec, b.page)); }
     if (seg[1] === "from-markdown" && m === "POST" && seg.length === 2) { const b = await body(); return json(this.fromMarkdown(String(b.name ?? ""), String(b.markdown ?? ""))); }
     if (seg[1] === "changes" && m === "GET") return json(this.changes(Number(url.searchParams.get("since")) || 0));
@@ -1990,7 +2009,7 @@ export class TablesService extends TableReader {
     }
     if (seg[2] === "query" && m === "POST") {
       const b = await body();
-      return json(this.query(id, { view: b.view, filters: b.filters, match: b.match, sorts: b.sorts, search: b.search, offset: b.offset, limit: b.limit, ids: b.ids }));
+      return json({...this.query(id, { view: b.view, filters: b.filters, match: b.match, sorts: b.sorts, search: b.search, offset: b.offset, limit: b.limit, ids: b.ids }),seq:this.seq()});
     }
     if (seg[2] === "export" && m === "GET") {
       const fmt = url.searchParams.get("format") === "xlsx" ? "xlsx" : "csv";

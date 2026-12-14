@@ -233,10 +233,11 @@ export class NotesService {
 
   /// Agent 侧栏发来的消息：当前笔记的最新内容（这个对话里已经给过同一版本的就不重复）、它引用的附件、选中的文字、结果放哪
   contextFor(ctx: MessageContext, history: ChatMessage[]): string {
+    if (ctx.revisions && !this.matchesVersions(ctx.revisions)) throw new NoteError("原文已变化，请核对后重试",409);
     if (ctx.folder) return this.folderContext(ctx.folder);
     const out: string[] = [];
     const ref = ctx.note;
-    const r = ref ? this.find({ id: ref.id }) ?? this.find({ path: ref.path }) : null;
+    const r = ref ? this.find({ id: ref.id }) ?? (ctx.revisions ? null : this.find({ path: ref.path })) : null;
     const live = r && !r.deleted ? r : null;
     if (this.lang() === "en") return this.contextForEn(ctx, history, ref, live);
     // 首页：每条消息都会记进今天的手帐，整篇内容每次都变，不附全文，只说明在哪

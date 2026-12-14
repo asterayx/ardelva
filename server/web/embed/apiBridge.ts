@@ -80,7 +80,7 @@ export async function nativeTables(path:string,init:RequestInit,expected=pinnedA
     await refresh(true);
     return null;
   }
-  if(read || !state.sqlite) await refresh();
+  if(read || !state.sqlite) await refresh(path==="/tables/_selected");
   const response=await device.executeLocal(store,path,init);
   if(!read && response.ok)await refresh();
   return response;

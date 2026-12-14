@@ -84,6 +84,8 @@ export class Spaces {
       CREATE TABLE IF NOT EXISTS space_versions(item TEXT,rev INTEGER,text TEXT,author TEXT,modified INTEGER,PRIMARY KEY(item,rev));
       CREATE TABLE IF NOT EXISTS space_files(item TEXT,part INTEGER,data TEXT,PRIMARY KEY(item,part));
       CREATE TABLE IF NOT EXISTS space_comments(item TEXT,id TEXT PRIMARY KEY,author TEXT,text TEXT,created INTEGER,reply TEXT,mention TEXT,resolved INTEGER,ai INTEGER);
+      CREATE TABLE IF NOT EXISTS space_comment_ops(item TEXT,actor TEXT,operation TEXT,comment TEXT,target INTEGER,base INTEGER,PRIMARY KEY(item,actor,operation));
+      CREATE INDEX IF NOT EXISTS space_comment_versions ON space_comment_ops(item,comment);
       CREATE INDEX IF NOT EXISTS space_thread ON space_comments(item,created);
       CREATE TABLE IF NOT EXISTS space_notices(seq INTEGER PRIMARY KEY AUTOINCREMENT,space TEXT,user TEXT,author TEXT,item TEXT,created INTEGER,seen INTEGER,action TEXT);
       CREATE INDEX IF NOT EXISTS space_inbox ON space_notices(space,user,seq);`);
@@ -823,7 +825,8 @@ export class Spaces {
         history: db
           .exec("SELECT rev,author,modified FROM space_versions WHERE item=? ORDER BY rev DESC LIMIT 100", id)
           .toArray(),
-        comments: db.exec("SELECT * FROM space_comments WHERE item=? ORDER BY rowid", id).toArray(),
+        comments: db.exec(`SELECT c.*, (SELECT count(*) FROM space_comment_ops o WHERE o.item=c.item AND o.comment=c.id) AS version
+          FROM space_comments c WHERE c.item=? ORDER BY c.rowid`, id).toArray(),
       };
     }
     if (op === "evidence") {
@@ -963,7 +966,16 @@ export class Spaces {
       const mention = typeof b.mention === "string" ? b.mention : "";
       if (mention) check(this.members().some((m) => m.id === mention && this.rank(s, mention) >= 0));
       const message = short(b.text, 12000);
-      const comment = crypto.randomUUID();
+      const comment = op==="comment" && b.operation ? short(b.operation,64) : crypto.randomUUID();
+      if (b.operation && op==="comment") {
+        check(/^[0-9a-f-]{36}$/i.test(comment),"评论操作标识无效",400);
+        const saved=db.exec("SELECT 1 FROM space_comments WHERE id=?",comment).toArray();
+        if (saved.length) {
+          check(db.exec("SELECT 1 FROM space_comments WHERE id=? AND item=? AND author=? AND text=? AND reply=? AND mention=? AND ai=0",
+            comment,id,actor,message,reply,mention).toArray().length,"评论操作标识已使用",409);
+          return {ok:true};
+        }
+      }
       db.exec(
         "INSERT INTO space_comments VALUES(?,?,?,?,?,?,?,0,0)",
         id,
@@ -994,19 +1006,23 @@ export class Spaces {
         if (this.rank(s, who) >= 0) this.notify(space, who, actor, id, who === mention ? "mention" : "comment");
     } else if (op === "resolve") {
       check(editor);
-      const prior = db
-        .exec<{
-          resolved: number;
-        }>("SELECT resolved FROM space_comments WHERE item=? AND id=?", id, short(b.comment))
-        .toArray()[0];
-      if (prior)
-        record(db, id, actor, prior.resolved ? "reopen" : "resolved", "", item.rev, { reply: short(b.comment) });
-      check(
-        db.exec("UPDATE space_comments SET resolved=1-resolved WHERE item=? AND id=?", id, short(b.comment))
-          .rowsWritten,
-        "评论不存在",
-        404,
-      );
+      const comment=short(b.comment);
+      const target=b.resolved===false ? 0 : 1;
+      const operation=b.operation ? short(b.operation,64) : crypto.randomUUID();
+      const receipt=db.exec<{comment:string;target:number;base:number}>(
+        "SELECT comment,target,base FROM space_comment_ops WHERE item=? AND actor=? AND operation=?",id,actor,operation).toArray()[0];
+      if (receipt) {
+        check(receipt.comment===comment && receipt.target===target && receipt.base===b.version,"操作标识已使用",409);
+        return {ok:true};
+      }
+      const prior=db.exec<{resolved:number}>("SELECT resolved FROM space_comments WHERE item=? AND id=?",id,comment).toArray()[0];
+      check(prior,"评论不存在",404);
+      const current=db.exec<{n:number}>("SELECT count(*) n FROM space_comment_ops WHERE item=? AND comment=?",id,comment).one().n;
+      if (b.operation) check(b.version===current && typeof b.resolved==="boolean","讨论状态已变化，请刷新",409);
+      if (prior.resolved===target) return {ok:true};
+      db.exec("INSERT INTO space_comment_ops VALUES(?,?,?,?,?,?)",id,actor,operation,comment,target,current);
+      db.exec("UPDATE space_comments SET resolved=? WHERE item=? AND id=?",target,id,comment);
+      record(db,id,actor,target ? "resolved" : "reopen","",item.rev,{reply:comment});
     } else if (
       [
         "batch",

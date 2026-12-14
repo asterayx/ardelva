@@ -295,7 +295,8 @@ export async function personalRequest(path:string,init:RequestInit) {
     }
     return response;
   }
-  if (!ready) await synchronize().catch(()=>{});
+  if (path==="/tables/_selected") await synchronize();
+  else if (!ready) await synchronize().catch(()=>{});
   check();
   const result=await localRequest(user,path,init);
   if (write && result.ok && !/\/(query|view|preview)(?:[?]|$)/.test(path)) schedulePersonal();

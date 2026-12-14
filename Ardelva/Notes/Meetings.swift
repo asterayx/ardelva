@@ -38,6 +38,8 @@ enum MeetingAPI {
 
     struct Input: Encodable {
         var eventKey: String?
+        var noteId: String?
+        var expectedRev: Int?
         var notePath: String?
         var title: String?
         var start: Double?

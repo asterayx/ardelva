@@ -91,6 +91,9 @@ struct WebNoteEditor: UIViewRepresentable {
             // 打开（或换了一篇）
             let first = c.opened == nil
             c.opened = path
+            c.editSession = notes.library.session
+            c.baselines.removeAll()
+            c.remember(path, text: text, rev: c.rev + 1)
             c.rev += 1
             c.webText = text
             c.lastReload = reloadToken
@@ -118,7 +121,9 @@ struct WebNoteEditor: UIViewRepresentable {
                 let end = Coordinator.changedEnd(old: c.webText, new: text)
                 let base = c.webText
                 c.webText = text
-                c.page.call("cmd", "rebase", base, text, end)
+                c.rev += 1
+                c.remember(path, text: text, rev: c.rev)
+                c.page.call("cmd", "rebase", base, text, end, c.rev)
             }
         }
         if readOnly != c.lastReadOnly {
@@ -162,6 +167,22 @@ struct WebNoteEditor: UIViewRepresentable {
         var rev = 0
         /// 编辑器最后一次存下来的内容（和 text 不一样说明是原生这边改的）
         var webText = ""
+        var editSession: UUID?
+        struct Baseline {
+            let revision: Int
+            let text: String
+            let inode: UInt64?
+        }
+        var baselines: [String: Baseline] = [:]
+
+        func inode(_ path: String) -> UInt64? {
+            let attrs = try? FileManager.default.attributesOfItem(atPath: parent.notes.url(path).path)
+            return (attrs?[.systemFileNumber] as? NSNumber)?.uint64Value
+        }
+
+        func remember(_ path: String, text: String, rev: Int) {
+            baselines[path] = Baseline(revision: rev, text: text, inode: inode(path))
+        }
         var selection = NSRange(location: 0, length: 0)
         /// 页面上看得到选中的文字（右键菜单的格式项看它：编辑器记的选区有时没跟上）
         var domSelected = false
@@ -348,11 +369,29 @@ struct WebNoteEditor: UIViewRepresentable {
                 guard let id = q("id").flatMap(NotePaths.normalize) else { return (400, json(["error": "bad id"])) }
                 if id == parent.path { return (200, json(["note": meta(id), "content": webText])) }
                 guard notes.exists(id) else { return (404, json(["error": String(localized: "笔记不存在")])) }
-                return (200, json(["note": meta(id), "content": notes.read(id)]))
+                let text = notes.read(id), info = meta(id)
+                remember(id, text: text, rev: info["rev"] as? Int ?? 0)
+                return (200, json(["note": info, "content": text]))
             case ("PUT", "/notes/file"):
                 let content = input["content"] as? String ?? ""
                 guard let id = (input["id"] as? String ?? input["path"] as? String).flatMap(NotePaths.normalize) else { return (400, json(["error": "bad id"])) }
+                guard editSession == notes.library.session else { return (409, json(["error": String(localized: "登录身份已更新")])) }
+                NoteSync.fileLock.lock()
+                defer { NoteSync.fileLock.unlock() }
                 do {
+                    let expected = input["baseRev"] as? Int
+                    let current = inode(id)
+                    let valid: Bool
+                    if let base = baselines[id] {
+                        valid = base.revision == expected && current != nil && base.inode == current
+                            && (try? Data(contentsOf: notes.url(id))) == Data(base.text.utf8)
+                    } else {
+                        valid = input["id"] == nil && expected == 0 && current == nil
+                    }
+                    guard valid else {
+                        try notes.recoverEdit(id, content: content)
+                        return (409, json(["error": String(localized: "文件已变化，本机修改已另存为恢复稿")]))
+                    }
                     if id == parent.path {
                         // 编辑器存了：写文件，更新原生这边的内容
                         try notes.write(id, content)
@@ -363,7 +402,9 @@ struct WebNoteEditor: UIViewRepresentable {
                     } else {
                         try notes.write(id, content)
                     }
-                    return (200, json(["note": meta(id)]))
+                    let info = meta(id)
+                    remember(id, text: content, rev: info["rev"] as? Int ?? 0)
+                    return (200, json(["note": info]))
                 } catch {
                     return (500, json(["error": String(localized: "保存失败：\(error.localizedDescription)")]))
                 }

@@ -45,4 +45,17 @@ assert.equal(result.recovery,1);
 assert.equal(result.draft,"recover my local draft");
 assert.equal(trash.entries.some(e=>e.items.some(i=>i.id===result.id)),false);
 console.log("SSOT pre-upload deletion retained locally",result.status);
+const source=await p.evaluate(async()=>{
+  const {api}=await import("/web/lib/api.ts");
+  const {Tables,tableSource}=await import("/web/lib/tables.ts");
+  const table=await api("POST","/tables",{name:"采购",columns:[{name:"品名",type:"text"}]});
+  const before=await Tables.query(table.id,{});
+  const confirmed=await tableSource(table.id,table.views[0],[],before.seq);
+  await api("POST","/tables/"+table.id+"/rows",{rows:[{品名:"旧选区之后的新值"}]});
+  const stale=await tableSource(table.id,table.views[0],[],before.seq).then(()=>false,e=>e.status===409);
+  return {confirmed,stale};
+});
+assert.ok(Number.isSafeInteger(source.confirmed));
+assert.ok(source.stale);
+console.log("SSOT stale table input rejected");
 } finally { dev.stop(); await browser?.close() }

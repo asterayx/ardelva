@@ -875,6 +875,7 @@
 "文件夹" = "Folder";
 "文件夹里的全部内容都会删除。" = "Everything in the folder will be deleted.";
 "文件尚未同步或已变化，请核对后重试" = "A file hasn't synced or has changed. Check it and try again.";
+"文件已变化，本机修改已另存为恢复稿" = "The file has changed. Your edits were saved in a local recovery draft.";
 "文件已损坏或不是 Office 文档（找不到 ZIP 目录）" = "The file is damaged or not an Office document (ZIP directory not found)";
 "文件已被删除" = "File was deleted";
 "文件超过 30MB：%@" = "File is larger than 30 MB: %@";
@@ -915,6 +916,7 @@
 "无" = "None";
 "无效的地址：%@" = "Invalid URL: %@";
 "无日期" = "No date";
+"无法保存上传信息，录音已留在本机" = "Upload details could not be saved. The recording is on this device.";
 "无法开始" = "Couldn't start";
 "无法开始录音（麦克风可能正被其他 App 占用）" = "Couldn't start recording (another app may be using the microphone)";
 "无法开始录音（麦克风可能正被其他 App 独占）：%@" = "Couldn't start recording (another app may be using the microphone exclusively): %@";
@@ -957,6 +959,7 @@
 "暂无可访问的空间" = "No spaces available";
 "暂无待办。在笔记里写「- [ ] 交报价单」即可添加。" = "No open tasks. Type “- [ ] Send quote” in a note to add one.";
 "暂无近期待办。输入「交报价单 @明天」试试。" = "No upcoming tasks. Try typing “Send quote @tomorrow”.";
+"暂时无法读取录音" = "The recording is temporarily unavailable";
 "更多" = "More";
 "更多操作" = "More actions";
 "更换" = "Replace";
@@ -1015,6 +1018,7 @@
 "未归档的文件可在「标签」中查看" = "Find unfiled documents under Tags";
 "未知" = "Unknown";
 "未知设备" = "Unknown device";
+"未能同步的文件" = "Files that could not sync";
 "未设置" = "Not set";
 "未设置模型" = "No model set";
 "未识别到明确的日程或待办" = "No clear event or task was found";
@@ -1262,6 +1266,7 @@
 "登录已失效，请重新登录" = "Your session has expired. Please sign in again.";
 "登录已失效，请重新登录（录音先存在这台 Mac 上）" = "Your session expired. Please sign in again (recordings are kept on this Mac for now)";
 "登录没有完成" = "Sign-in was not completed";
+"登录身份已更新" = "Your sign-in has changed";
 "目标语言" = "Target language";
 "直接改 YAML 原文（不含 --- 行）。" = "Edit the raw YAML (without the --- lines).";
 "直接说话可以打断" = "Just start talking to interrupt";
@@ -1460,6 +1465,7 @@
 "请求体模板（JSON）" = "Body template (JSON)";
 "请求失败：%@" = "Request failed: %@";
 "请求头（每行 Header: value）" = "Headers (one per line, Header: value)";
+"请重新登录后录音" = "Sign in again to record";
 "读不了这个文件" = "Can't read this file";
 "读不了附件：%@" = "Couldn't read attachment: %@";
 "读不出这个文件" = "Couldn't read this file";
