@@ -7,6 +7,8 @@ import { createHash } from "node:crypto";
 import { forgetMissing, runSync, type SyncDone, type SyncFile, type SyncFiles, type SyncReply, type SyncRequest, type SyncState } from "../core/sync";
 import { NotesService } from "../src/notes/index";
 import { noteSettings } from "../src/notes/template";
+import { MailService, type MailDeps } from "../src/mail";
+import { fakeConnector, makeMail } from "./imap-fake.mjs";
 import { fakeSql } from "./memory-helpers";
 
 const enc = new TextEncoder(), dec = new TextDecoder("utf-8", { fatal: true });
@@ -26,8 +28,9 @@ function fakeBucket() {
 }
 
 function server() {
+  const sql = fakeSql(), notifications: number[] = [];
   const s = new NotesService({
-    sql: fakeSql(), bucket: fakeBucket(), blobPrefix: () => "u/U/notes/", changed: () => undefined,
+    sql, bucket: fakeBucket(), blobPrefix: () => "u/U/notes/", changed: seq => notifications.push(seq),
     index: async () => undefined, unindex: () => undefined, timeZone: () => "Asia/Shanghai", conversation: () => null,
     settings: () => noteSettings({ language: "zh" }),
   });
@@ -36,7 +39,7 @@ function server() {
     const url = new URL("http://x/api" + path);
     return s.handleHTTP(new Request(url, { method, body, headers: { "content-type": type } }), url.pathname.split("/").slice(2), url, device);
   };
-  return { s, http };
+  return { s, http, sql, notifications };
 }
 type Server = ReturnType<typeof server>;
 
@@ -404,4 +407,56 @@ test("子文件和父目录的遍历顺序不会改变移动结果", async () =>
       assert.deepEqual(plan.removals, []);
     }
   }
+});
+
+test("邮件只写一份 Markdown：两台设备收到待办与详情，跟进不新建待办也通知，本地完成回传", async () => {
+  const sv = server(), a = device(sv, "手机"), b = device(sv, "电脑");
+  const now = Date.UTC(2026, 11, 14, 4);
+  const message = (uid: number) => ({
+    uid, date: now, thrid: "123", raw: makeMail({
+      from: "张三 <sender@example.invalid>", subject: "项目报价", body: "模拟来信 " + uid, messageId: "<test" + uid + "@example.invalid>",
+    }),
+  });
+  const box = { users: { "test@example.invalid": "pw" }, gmail: true, messages: [message(1)] };
+  const mail = new MailService({
+    sql: sv.sql, notes: sv.s, connect: fakeConnector(box, []) as MailDeps["connect"],
+    now: () => now, timeZone: () => "Asia/Shanghai", secret: async () => "pw", setSecret: async () => {},
+    changed: () => {}, google: {} as MailDeps["google"],
+    complete: async () => JSON.stringify([{ i: 1, track: true, priority: "high", category: "报价要求", title: "核对报价", summary: "报价", reason: "询价" }]),
+  });
+  mail.init();
+  await mail.addAccount({ preset: "gmail", username: "test@example.invalid", password: "pw" });
+  assert.equal((await mail.checkAll()).todos, 1);
+  const path = "邮件/邮件待办.md";
+  const detail = mail.log()[0].notePath!;
+  for (const client of [a, b]) {
+    assert.equal((await client.sync()).error, undefined);
+    assert.match(client.text(path)!, /核对报价/);
+    assert.match(client.text(detail)!, /模拟来信 1/);
+  }
+  a.put(path, a.text(path)!.replace("- [ ]", "- [x]"));
+  box.messages.push(message(2));
+  assert.deepEqual(await mail.checkAll(), { processed: 1, todos: 0 });
+  assert.equal(sv.notifications.at(-1), sv.s.seq(), "跟进只改了详情，仍须触发同步");
+  assert.equal((await a.sync()).error, undefined);
+  assert.equal((await b.sync()).error, undefined);
+  assert.match(b.text(detail)!, /模拟来信 2/);
+  assert.match(b.text(path)!, /- \[x\] 核对报价/);
+  assert.equal(b.text(path), onServer(sv, path));
+  assert.equal(sv.s.allTasks().filter(t => t.path === path).length, 1);
+  assert.equal((await b.sync()).requests.length, 1);
+});
+
+test("纯 Markdown 文件导入可唤醒同步，部分写入后中断仍通知已提交的版本", async () => {
+  const { s, http, notifications } = server();
+  const res = await http("POST", "/notes/import?name=test.md", "# 导入", "text/markdown");
+  assert.equal(res.status, 200);
+  assert.ok(s.seq() > 0);
+  assert.deepEqual(notifications, [s.seq()]);
+  const before = s.seq();
+  await assert.rejects(s.publishChanges(async () => {
+    await s.saveMd({ path: "已完成.md", content: "已提交" }, null);
+    throw new Error("后续批次失败");
+  }), /后续批次失败/);
+  assert.deepEqual(notifications, [before, s.seq()]);
 });

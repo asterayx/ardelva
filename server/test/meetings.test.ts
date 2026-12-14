@@ -96,8 +96,9 @@ function fakeBucket() {
 function setup(over: Partial<MeetingDeps> = {}, settings: Record<string, unknown> = {}) {
   const sql = fakeSql();
   const b = fakeBucket();
+  const notifications: number[] = [];
   const notes = new NotesService({
-    sql, bucket: b.bucket, blobPrefix: () => "u/U/notes/", changed: () => undefined, index: async () => undefined, unindex: () => undefined,
+    sql, bucket: b.bucket, blobPrefix: () => "u/U/notes/", changed: seq => notifications.push(seq), index: async () => undefined, unindex: () => undefined,
     timeZone: () => "Asia/Shanghai", conversation: () => null,
   });
   notes.init();
@@ -115,7 +116,7 @@ function setup(over: Partial<MeetingDeps> = {}, settings: Record<string, unknown
     ...over,
   });
   m.init();
-  return { m, notes, b, calls, setReply: (f: typeof reply) => { reply = f; } };
+  return { m, notes, notifications, b, calls, setReply: (f: typeof reply) => { reply = f; } };
 }
 
 const T0 = Date.UTC(2026, 11, 7, 2, 0); // 北京时间 12 月 7 日 10:00
@@ -414,4 +415,14 @@ test("识别纠错：转写按确认过的纠错替换（英文只换整个词�
   assert.match(enhanceUserMessage(info, "", "安德瓦", "zh", [{ wrong: "安德瓦", right: "Ardelva" }]), /<识别纠错>\n安德瓦 → Ardelva\n<\/识别纠错>/);
   assert.doesNotMatch(enhanceUserMessage(info, "", "安德瓦", "zh"), /识别纠错/);
   assert.match(enhancePrompt("zh"), /<识别纠错>/);
+});
+
+test("重新打开已有会议时，重建转写稿也发布最终文档版本", async () => {
+  const { m, notes, notifications } = setup();
+  const { meeting } = await m.open({ title: "进展" }, null);
+  await notes.remove({ id: meeting.transcriptId }, null, null);
+  const before = notes.seq();
+  await m.open({ noteId: meeting.noteId }, null);
+  assert.ok(notes.seq() > before);
+  assert.equal(notifications.at(-1), notes.seq());
 });

@@ -1,4 +1,4 @@
-// 网页端的待办：从服务器拉全部待办（笔记有变化时重新拉），勾选、改日期走服务器（服务器改笔记并保存）。
+// 网页端的待办：始终从当前个人库的 Markdown 提取，勾选和改日期也只修改原文档。
 import { useEffect } from "react";
 import { create } from "zustand";
 import type { PlannedTask } from "./calendar";
@@ -81,7 +81,7 @@ export const useTodos = create<TodoState>((set, get) => ({
     return inflight;
   },
   toggle: async (t) => {
-    // 先在界面上勾上，再等服务器
+    // 先在界面上勾上，再等个人库提交
     const completing = t.status === " " || t.status === "/";
     const optimistic: TaskItem = { ...t, status: completing ? "x" : " ", done: completing, cancelled: false };
     set({ tasks: get().tasks.map(x => x === t ? optimistic : x) });

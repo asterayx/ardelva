@@ -433,6 +433,10 @@ export class MailService {
   /// 用户发出的邮件：属于哪个已跟踪的会话、而且在那个会话最后一封来信之后，就算回复了——
   /// 在详情笔记里记一笔；报价、需求、要回复的这几类顺便把待办勾掉（账单、安全事件回了信不等于办完）
   async markReplied(sent: SentMail[]): Promise<number> {
+    return this.d.notes.publishChanges(() => this.markRepliedBatch(sent));
+  }
+
+  private async markRepliedBatch(sent: SentMail[]): Promise<number> {
     let n = 0;
     const today = fmtDate(this.now(), this.d.timeZone()).slice(0, 10);
     for (const s of sent.sort((x, y) => x.at - y.at)) {
@@ -458,7 +462,6 @@ export class MailService {
         n++;
       }
     }
-    if (n) this.d.notes.notify();
     return n;
   }
 
@@ -530,6 +533,10 @@ export class MailService {
 
   /// 已经抓下来的邮件：筛选、判断、写笔记。返回处理到的最后一个 UID
   async process(a: AccountRow, msgs: (FetchedMessage & { gid?: string })[], gmailSkip: Set<number>, signal: AbortSignal): Promise<{ todos: number; processed: number; lastUid: number | null; error: string | null }> {
+    return this.d.notes.publishChanges(() => this.processBatch(a, msgs, gmailSkip, signal));
+  }
+
+  private async processBatch(a: AccountRow, msgs: (FetchedMessage & { gid?: string })[], gmailSkip: Set<number>, signal: AbortSignal): Promise<{ todos: number; processed: number; lastUid: number | null; error: string | null }> {
     const prefs = this.prefs();
     const self = [a.email, a.username.toLowerCase(), ...this.accounts().map((x) => x.email)];
     const pending: { f: FetchedMessage & { gid?: string }; m: ParsedMail; key: string; itemId: string }[] = [];
@@ -608,7 +615,6 @@ export class MailService {
         flushPending(g.f.uid);
       }
     }
-    if (todos) this.d.notes.notify();
     if (urgent.length && prefs.push && this.d.notify) {
       if (urgent.length === 1) {
         const u = urgent[0];
