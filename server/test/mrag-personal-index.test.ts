@@ -153,3 +153,29 @@ test("中文高频词、稀有编号与长问句的单次命中统计保留全�
     assert.deepEqual(KeywordScorer.scores(query,texts),reference);
   }
 });
+
+for (const more of [false,true]) test("事务回滚复用变更序号后仍按已提交的来源隔离"+(more?"，含后续变更":""),()=>{
+  const {sql,compare,db}=fixture(300,()=>basis(12));
+  const q=basis(33);
+  assert.equal(compare(q,"documents").length,0);
+  sql.exec("BEGIN");
+  db.setChunkVector("c0",q,sig);
+  assert.deepEqual(compare(q,"documents").map(h=>h.row),[1]);
+  sql.exec("ROLLBACK");
+  // The next writer reuses seq=1, but the affected row and source differ.
+  new MemoryDB(sql).setChunkVector("c1",q,sig);
+  if(more)db.setChunkVector("c2",basis(44),sig);
+  assert.equal(compare(q,"documents").length,0);
+  assert.deepEqual(compare(q,"conversations").map(h=>h.row),[2]);
+});
+
+test("首次建索引的事务回滚后能重新安装变更跟踪",()=>{
+  const {sql,compare,db}=fixture(300,()=>basis(12));
+  sql.exec("BEGIN");
+  db.setChunkVector("c4",basis(18),sig);
+  assert.equal(compare(basis(18)).length,1);
+  sql.exec("ROLLBACK");
+  assert.equal(compare(basis(18)).length,0);
+  db.setChunkVector("c9",basis(18),sig);
+  assert.deepEqual(compare(basis(18)).map(h=>h.row),[10]);
+});
