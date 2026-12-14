@@ -1,6 +1,7 @@
 // 网页端的待办：从服务器拉全部待办（笔记有变化时重新拉），勾选、改日期走服务器（服务器改笔记并保存）。
 import { useEffect } from "react";
 import { create } from "zustand";
+import type { PlannedTask } from "./calendar";
 import { api } from "./api";
 import { useNotes } from "./notes";
 import { dateFromWord, shortDate, type NoteTask, type DateField } from "../../src/notes/todo";
@@ -159,6 +160,11 @@ export async function addTask(text: string, due?: string | null, defaultDue?: st
   const r = await api<{ line: string; note: { id: string; path: string } }>("POST", "/notes/tasks/add", { text, due: due ?? undefined, defaultDue: defaultDue ?? undefined });
   void useTodos.getState().refresh();
   return r;
+}
+
+export async function addPlannedTasks(items: PlannedTask[]) {
+  await api("POST", "/notes/tasks/add", {items});
+  void useTodos.getState().refresh();
 }
 
 /// [[链接|别名]] 显示成文字

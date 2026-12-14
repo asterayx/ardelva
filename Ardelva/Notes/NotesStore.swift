@@ -510,6 +510,14 @@ final class NotesStore {
         return r.line.range(of: #"📅 \d{4}-\d{2}-\d{2}$"#, options: .regularExpression).map { String(r.line[$0].suffix(10)) }
     }
 
+    func addPlannedTasks(_ items: [CalendarEventDraft.PlannedTask]) async throws {
+        guard let api = cloudAPI else { throw CloudError.notConfigured }
+        struct Body: Encodable { let items: [CalendarEventDraft.PlannedTask] }
+        struct Reply: Decodable { let line: String }
+        _ = try await api.request("POST", "/notes/tasks/add", body: Body(items: items), as: Reply.self, timeout: 30)
+        scheduleSync()
+    }
+
     /// 新建笔记后光标放到哪里（按路径，打开时取走）
     @ObservationIgnored var pendingCursor: [String: Int] = [:]
     /// 打开后滚到哪里（UTF-16 偏移；从待办列表打开时用）

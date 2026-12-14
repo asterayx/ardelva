@@ -527,3 +527,22 @@ test("整篇灵感保留 2000 字后的时间更正，解析本身不写日历",
   assert.equal(result.draft.start, sh(2026,12,11,14));
   assert.equal(changed(), 0);
 });
+
+test("整篇灵感分开处理完成期限与服务日期，合并重复项，支持混合日程", async () => {
+  const {parseQuick} = await import("../src/calendar/draft");
+  const hair = {kind:"task",title:"剪头发",due:"2026-12-15",dueTime:"16:00"};
+  const car = {kind:"task",title:"预订去浦东机场的车",due:"2026-12-14",forDate:"2026-12-16",forLabel:"用车"};
+  const event = {kind:"event",title:"项目评审",date:"2026-12-17",start:"09:00"};
+  const parse = (items:unknown[]) => parseQuick(JSON.stringify({items}), SH, true);
+  const result = parse([hair, car, hair, event]);
+  assert.equal(result.kind,"batch");
+  assert.deepEqual(result.tasks, [
+    {text:"剪头发 · 16:00 前",due:"2026-12-15"},
+    {text:"预订去浦东机场的车 · 用车 2026-12-16",due:"2026-12-14"},
+  ]);
+  assert.equal(result.events[0].start, sh(2026,12,17,9));
+  assert.deepEqual(parse([hair]), {kind:"task",...result.tasks[0]});
+  assert.throws(() => parse([]), /未识别/);
+  assert.throws(() => parse([hair,{...car,forDate:"2026-02-31"}]), /日期/);
+  assert.throws(() => parse([{...hair,dueTime:"25:00"}]), /时间/);
+});

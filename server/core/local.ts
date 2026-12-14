@@ -11,7 +11,7 @@ import {
   dateFromWord, dueInText, listedTasks, setTaskDateInNote, toggleTask, type DateField, type NoteTask,
 } from "../src/notes/todo";
 import { dailyPath, noteSettings, renderTemplate, templatePath, type DateParts, type NoteSettings } from "../src/notes/template";
-import { CHAT_HEADING, JOT_HEADING, appendJot, appendJotItem } from "../src/notes/journal";
+import { CHAT_HEADING, JOT_HEADING, appendJot, appendJotItem, plannedTaskLines } from "../src/notes/journal";
 import { excerptOf, parsePageQuery, runPageQuery, type PageEntry } from "../src/notes/pages";
 import { noteProps, noteType, pageTypes } from "../src/notes/pagetypes";
 import { localName } from "../src/notes/lang";
@@ -360,7 +360,12 @@ export class LocalNotes {
       return { today: this.today(), tasks: q.get("all") === "1" ? all : all.filter((t) => !t.done && !t.cancelled) };
     }
     if (route === "/notes/tasks/add" && m === "POST") {
-      const b = body<{ text?: unknown; due?: unknown; defaultDue?: unknown }>();
+      const b = body<{ text?: unknown; due?: unknown; defaultDue?: unknown; items?: unknown }>();
+      if (b.items !== undefined) {
+        const line = plannedTaskLines(b.items);
+        if (!line) throw new LocalError("未识别到明确的日程或待办");
+        return { ...this.intoToday(md => appendJotItem(md, line, JOT_HEADING, this.settings.lang)), line };
+      }
       return this.addTask(String(b.text ?? ""), typeof b.due === "string" && b.due ? b.due : null, typeof b.defaultDue === "string" && b.defaultDue ? b.defaultDue : null);
     }
     if (route === "/notes/tasks/toggle" && m === "POST") return this.toggleTaskIn(body());

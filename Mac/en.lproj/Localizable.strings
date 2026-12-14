@@ -662,6 +662,7 @@
 "已改到 %@" = "Moved to %@";
 "已暂停" = "Paused";
 "已更新记忆：%@（可在 设置 > 记忆 > 修改记录 中撤销）" = "Memory updated: %@ (undo in Settings > Memory > Change history)";
+"已添加 %lld 条待办" = "Added %lld tasks";
 "已添加「%@」" = "Added \"%@\"";
 "已添加到计划" = "Already added to your plan";
 "已添加待办" = "Task added";

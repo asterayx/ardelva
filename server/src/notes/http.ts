@@ -143,8 +143,8 @@ export async function handleNotesHTTP(notes: NotesService, req: Request, seg: st
         return json({ today: notes.today(), tasks: q.get("all") === "1" ? all : all.filter((t) => !t.done && !t.cancelled) });
       }
       if (act === "add" && m === "POST") {
-        const b = await req.json<{ text?: unknown; due?: unknown; defaultDue?: unknown }>();
-        const res = await notes.addTask(String(b.text ?? ""), typeof b.due === "string" && b.due ? b.due : null, device,
+        const b = await req.json<{ text?: unknown; due?: unknown; defaultDue?: unknown; items?: unknown }>();
+        const res = b.items !== undefined ? await notes.addPlannedTasks(b.items, device) : await notes.addTask(String(b.text ?? ""), typeof b.due === "string" && b.due ? b.due : null, device,
           typeof b.defaultDue === "string" && b.defaultDue ? b.defaultDue : null);
         notes.notify();
         return json(res);

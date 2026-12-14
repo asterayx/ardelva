@@ -89,6 +89,10 @@ try {
   await page.route("**/api/calendar/draft", r => {
     const body = r.request().postDataJSON();
     drafts.push(body);
+    if (body.text.includes("浦东机场")) return r.fulfill({json:{kind:"batch", tasks:[
+      {text:"剪头发 · 16:00 前",due:"2026-12-15"},
+      {text:"预订去浦东机场的车 · 对应日期 2026-12-16",due:"2026-12-14"},
+    ],events:body.text.includes("评审")?[event,{...event,title:"复盘"}]:[]}});
     return r.fulfill({json:body.text.includes("评审") ? {kind:"event", draft:event} : {kind:"task",due:"2030-12-18",text:"整理供应商清单 · 带上报价"}});
   });
   await page.route("**/api/calendar/accounts", r => r.fulfill({json:{
@@ -131,7 +135,36 @@ try {
   assert.equal(events.length, 1);
   assert.equal(events[0].attendees, undefined);
   assert.equal(events[0].calendar, "local");
-  assert.deepEqual(drafts[2], {text:whole,classify:true,inspiration:true});
+  assert.equal(drafts.length, 2, "reopen the pending event without rerunning the model");
+  assert.deepEqual(drafts[1], {text:whole,classify:true,inspiration:true});
+  await page.setViewportSize({width:390,height:844});
+  await editor.click();
+  await page.keyboard.press("Control+a");
+  const spoken = "好像写起来很复杂，你感觉呢？我希望明天下午四点钟之前，我能去把头发剪了。然后今天在某个时候，我还能够把后天去浦东机场的车订了。";
+  await page.keyboard.insertText(spoken);
+  const plan = button("日程", page.locator(".topbar"));
+  await plan.click();
+  await page.getByText("已添加 2 条待办", {exact:true}).waitFor();
+  assert.equal(drafts.at(-1).text.trimEnd(), spoken);
+  assert.equal(await modal.count(),0);
+  await plan.click();
+  const saved = await tasks();
+  assert.equal(saved.length, before + 3);
+  assert.equal(saved.find(x => x.raw.includes("16:00 前")).due,"2026-12-15");
+  assert.equal(saved.find(x => x.raw.includes("浦东机场")).due,"2026-12-14");
+  await editor.click();
+  await page.keyboard.press("Control+End");
+  await page.keyboard.insertText("另外还要评审和复盘。");
+  await plan.click();
+  await modal.getByLabel("标题").waitFor();
+  await button("取消",modal).click();
+  await plan.click();
+  await button("保存",modal).click();
+  await modal.locator('input[value="复盘"]').waitFor();
+  await button("保存",modal).click();
+  await modal.waitFor({state:"hidden"});
+  assert.equal(events.length,3);
+  assert.equal((await tasks()).length,before+5);
   assert.deepEqual(forbidden, []);
   assert.deepEqual(leaks, []);
   console.log("✓ 整篇灵感：提取待办、避免重复、日程取消和保存、无邀请和无会话");

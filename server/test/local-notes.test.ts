@@ -134,6 +134,21 @@ test("待办清单、勾选、改期、快速添加：和服务器的结果一�
   assert.deepEqual(bare(l.call<{ tasks: Task[] }>("GET", "/notes/tasks?all=1").body.tasks), bare((await sv.call<{ tasks: Task[] }>("GET", "/notes/tasks?all=1")).body.tasks));
 });
 
+test("灵感待办一次写入手帐，出行时间不成为截止日，错误批次不部分写入",async () => {
+  const l = local(), sv = await server();
+  const path = "日记/2026-12-10.md";
+  const items = [{text:"剪头发 · 16:00 前",due:"2026-12-11"},{text:"订后天去机场的车",due:null}];
+  for (const batch of [items, [items[0],{text:"晚饭",due:"2026-02-30"}]]) {
+    const a = l.call("POST", "/notes/tasks/add", {items:batch});
+    const b = await sv.call("POST", "/notes/tasks/add", {items:batch});
+    assert.equal(a.status,b.status);
+    assert.equal(a.status,batch === items ? 200 : 400);
+    assert.equal(l.files.get(path)!.content, sv.content(path));
+    assert.match(sv.content(path)!,/- \[ \] 剪头发 · 16:00 前 📅 2026-12-11\n- \[ \] 订后天去机场的车\n/);
+    assert.equal(sv.content(path)!.split("剪头发").length, 2);
+  }
+});
+
 test("今天的手帐、随手记：和服务器的结果一样", async () => {
   const l = local(), sv = await server();
   const today = "日记/2026-12-10.md";
