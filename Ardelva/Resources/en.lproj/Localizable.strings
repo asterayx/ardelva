@@ -951,6 +951,7 @@
 "显示" = "Show";
 "显示思考摘要（adaptive thinking）" = "Show thinking summaries (adaptive thinking)";
 "显示更多（剩余 %lld 项）" = "Show more (%lld remaining)";
+"暂无可访问的空间" = "No spaces available";
 "暂无待办。在笔记里写「- [ ] 交报价单」即可添加。" = "No open tasks. Type “- [ ] Send quote” in a note to add one.";
 "暂无近期待办。输入「交报价单 @明天」试试。" = "No upcoming tasks. Try typing “Send quote @tomorrow”.";
 "更多" = "More";
@@ -1582,6 +1583,7 @@
 "选中：%@" = "Selected: %@";
 "选择日期" = "Choose date";
 "选择模型" = "Choose model";
+"选择知识库" = "Select library";
 "选日期" = "Pick date";
 "选日期…" = "Pick a date…";
 "通用" = "General";

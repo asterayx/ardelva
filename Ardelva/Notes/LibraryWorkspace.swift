@@ -18,11 +18,12 @@ final class LibraryWorkspace {
 
 @MainActor @Observable
 final class LibraryCatalog {
-    private struct Membership: Decodable {
-        struct Org: Decodable { let id: String }
-        let single: Bool?
-        let orgs: [Org]
+    private var membership: LibraryMembership?
+    var organizations: [LibraryMembership.Organization] { membership?.available ?? [] }
+    func selected(_ library: LibraryNavigation) -> LibraryMembership.Organization? {
+        membership?.selected(library.organization)
     }
+
     private struct SpaceList: Decodable { let spaces: [LibraryRoom] }
     private struct Contents: Decodable { let items: [LibraryEntry] }
 
@@ -34,7 +35,7 @@ final class LibraryCatalog {
     @ObservationIgnored private var account: String?
     @ObservationIgnored private var loads: [String: Task<Void, Never>] = [:]
 
-    func load(_ api: CloudAPI?) async {
+    func load(_ api: CloudAPI?, preferred: String?) async {
         revision += 1
         let ticket = revision
         for task in loads.values { task.cancel() }
@@ -42,19 +43,22 @@ final class LibraryCatalog {
         if account != api?.token {
             rooms = []
             org = nil
+            membership = nil
             account = api?.token
         }
         contents.removeAll()
         failed.removeAll()
         guard let api else { return }
         do {
-            let mine = try await api.request("GET", "/orgs", as: Membership.self)
+            let mine = try await api.request("GET", "/orgs", as: LibraryMembership.self)
             guard revision == ticket, !Task.isCancelled else { return }
-            guard mine.single == true, let first = mine.orgs.first else {
+            membership = mine
+            guard let first = mine.selected(preferred ?? org) else {
                 rooms = []
                 org = nil
                 return
             }
+            if org != first.id { rooms = []; org = nil }
             let list = try await api.request("GET", "/o/" + first.id + "/spaces", as: SpaceList.self)
             guard revision == ticket, !Task.isCancelled else { return }
             org = first.id
@@ -199,14 +203,17 @@ struct LibraryOverview: View {
     @Environment(NotesStore.self) private var notes
     var body: some View {
         LibraryGrid {
-            LibraryTile(name: String(localized: "个人知识库"),
-                        symbol: notes.deviceOnly ? "internaldrive" : "person",
-                        place: .personal(""), tone: Theme.leaf)
-            if let org = workspace.catalog.org {
-                ForEach(workspace.catalog.rooms) { room in
-                    LibraryTile(name: room.name, symbol: "person.2",
-                                place: .network(path: "/spaces?org=" + org + "&space=" + room.id, title: room.name))
+            if let org = workspace.catalog.selected(notes.library)?.id {
+                if workspace.catalog.org == org {
+                    ForEach(workspace.catalog.rooms) { room in
+                        LibraryTile(name: room.name, symbol: "person.2",
+                                    place: .network(path: "/spaces?org=" + org + "&space=" + room.id, title: room.name))
+                    }
                 }
+            } else {
+                LibraryTile(name: String(localized: "个人知识库"),
+                            symbol: notes.deviceOnly ? "internaldrive" : "person",
+                            place: .personal(""), tone: Theme.leaf)
             }
         }
     }
@@ -251,7 +258,7 @@ struct LibraryRoomPane: View {
         .listStyle(.plain)
         .navigationTitle(folder.isEmpty ? catalog.rooms.first(where: { $0.id == id })?.name ?? "" : NotePaths.fileName(folder))
         .task(id: catalog.revision) { await catalog.loadRoom(id, api: cloud.api) }
-        .refreshable { await catalog.load(cloud.api) }
+        .refreshable { await catalog.load(cloud.api, preferred: notes.library.organization) }
     }
 
     @ViewBuilder private func contents(_ items: [LibraryEntry], url: String) -> some View {

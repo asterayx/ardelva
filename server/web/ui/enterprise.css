@@ -76,14 +76,9 @@
 .library-nav .ent-tree .with-overview > .tree-row.dir .name {font-weight:600}
 .library-nav .ent-tree .folder-source {margin-right:0}
 .library-nav .library-folder .tree-row.dir{padding-inline:6px}
-/* Root headings sit outside the indentation hierarchy. Their tools stay
-   reachable even while the group is collapsed. */
+/* Keep the selected library and its shortcuts on one row. */
 .library-nav .library-heading {display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;column-gap:2px}
-.library-nav .library-root > .library-children {margin-left:0}
-.library-nav .library-root.with-overview .library-heading > .tree-row.dir {padding-right:0}
 .library-nav .library-heading > .folder-overview {position:static;width:28px;height:30px}
-.library-nav .library-heading > .tree-row.dir {min-width:0}
-.library-nav .library-heading > .tree-row.dir .name {font-weight:600}
 .library-nav .library-heading > .kb-shortcuts {display:flex;gap:2px;margin:0}
 .library-nav .library-root .kb-shortcut {
   display:grid;place-items:center;width:29px;height:30px;padding:0;border:none;
@@ -104,7 +99,7 @@
   position:sticky; top:0; z-index:3; padding-block:6px; background:var(--bg);
 }
 .notes-home .library-switcher .library-tabs {margin:8px 0 0}
-.notes-home .library-choice {
+.library-choice {
   position:relative; min-width:0; display:flex; align-items:center; gap:8px;
   min-height:42px; font-size:16px; font-weight:600; color:var(--ink);
 }
@@ -326,8 +321,25 @@
 .side-kb.library-nav .folder-overview {height:var(--tree-height); width:30px; color:var(--ink-3)}
 .side-kb.library-nav .folder-overview:focus-visible {outline-offset:-3px}
 .side-kb.library-nav .with-overview:not(.library-root) > button.tree-row.dir {padding-right:32px}
-.side-kb.library-nav > .ent-nav {margin-top:12px}
-.side-kb.library-nav .library-heading > .tree-row.dir .name {font-size:13.5px;color:var(--ink);font-weight:600}
+.side-kb.library-nav {container-type:inline-size; flex-shrink:0}
+.side-kb.library-nav > .ent-nav {margin-top:0}
+.side-kb .personal-tree {margin-inline:10px}
+.side-kb .library-switcher {position:sticky; top:0; z-index:3; background:var(--panel); padding-top:4px}
+.side-kb .library-heading {margin:0 12px 6px}
+.side-kb .library-choice {min-height:34px; font-size:13.5px}
+.side-kb .library-choice select {height:34px; border-radius:9px; padding-inline:30px 25px}
+.side-kb .library-choice:has(select) svg:first-child {left:8px; width:15px}
+.side-kb .library-choice:has(select) svg:last-child {right:6px; width:14px}
+@container (max-width:245px) {
+  .side-kb .library-choice:has(select) svg:first-child {display:none}
+  .side-kb .library-choice select {padding-inline:6px 20px; font-size:12.5px}
+  .side-kb .library-choice:has(select) svg:last-child {right:4px}
+  .side-kb.library-nav .library-root :is(.kb-shortcut,.folder-overview) {width:24px}
+}
+.library-spaces h2 {font-size:1.1rem; margin:18px 0 10px}
+.library-spaces a {display:flex; align-items:center; gap:10px; padding:12px; color:var(--ink-2); text-decoration:none; border-radius:10px}
+.library-spaces a:hover {background:var(--action-bg); color:var(--action)}
+.library-spaces a span {flex:1; overflow-wrap:anywhere; color:var(--ink)}
 @media(pointer:coarse) {
   .side-kb.library-nav {--tree-height:42px}
   .side-kb.library-nav .kb-shortcut {min-height:40px}

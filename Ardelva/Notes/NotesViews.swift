@@ -197,7 +197,13 @@ struct NotesFolderView: View {
     @State private var folderIconFor: String?
     @Environment(AppStore.self) private var store
     private var sideTab: String { notes.library.tab }
-    private var personalExpanded: Bool { notes.library.expanded("personal", initial: true) }
+    @Environment(\.scenePhase) private var phase
+    @State private var mobileCatalog = LibraryCatalog()
+    private var catalog: LibraryCatalog { workspace?.catalog ?? mobileCatalog }
+    private var selectedOrg: String? {
+        guard folder.isEmpty, workspace == nil || workspace?.current == .home else { return nil }
+        return catalog.selected(notes.library)?.id
+    }
     struct NamePrompt: Identifiable {
         enum Kind { case note(template: String?), folder, rename(NotesStore.Item) }
         let id = UUID()
@@ -208,9 +214,9 @@ struct NotesFolderView: View {
     var body: some View {
         List {
             if !query.trimmingCharacters(in: .whitespaces).isEmpty {
-                let hits = notes.search(query)
-                LibrarySearchMatches(query: query) { path.append(.tables($0)) }
-                if hits.isEmpty { Text("个人笔记中没有匹配项").foregroundStyle(Theme.tertiaryInk) }
+                let hits = selectedOrg == nil ? notes.search(query) : []
+                LibrarySearchMatches(query: query, org: selectedOrg) { path.append(.tables($0)) }.id(selectedOrg)
+                if selectedOrg == nil && hits.isEmpty { Text("个人笔记中没有匹配项").foregroundStyle(Theme.tertiaryInk) }
                 ForEach(hits) { h in
                     Button { open(h.path) } label: {
                         VStack(alignment: .leading, spacing: 3) {
@@ -272,15 +278,16 @@ struct NotesFolderView: View {
                     libraryContents(workspace)
                 } else {
                     if folder.isEmpty {
-                        LibraryTabPicker()
+                        LibraryPicker(catalog: catalog) { path.append($0) }
                             .listRowSeparator(.hidden)
-                        PersonalLibraryButton { path.append($0) }
-                            .listRowSeparator(.hidden)
+                        LibraryTabPicker().listRowSeparator(.hidden)
                     }
-                    if folder.isEmpty && personalExpanded && sideTab == "files" {
+                    if folder.isEmpty && selectedOrg == nil && sideTab == "files" {
                         NewPageSuggestionsSection(onOpen: open)
                     }
-                    if folder.isEmpty && !personalExpanded { EmptyView() } else if folder.isEmpty && sideTab == "tags" {
+                    if let selectedOrg {
+                        OrganizationFolders(catalog: catalog, org: selectedOrg)
+                    } else if folder.isEmpty && sideTab == "tags" {
                         PersonalLibraryTags(open: open) { item in
                             row(item, depth: 1).contextMenu { itemMenu(item) }
                         }
@@ -298,7 +305,6 @@ struct NotesFolderView: View {
                             .contextMenu { itemMenu(it) }
                     }
                     }
-                    if folder.isEmpty { OrganizationFolders() }
                 }
             }
         }
@@ -313,10 +319,20 @@ struct NotesFolderView: View {
                 }
             }
         }
+        .task(id: [cloud.api?.token, notes.library.organization]) {
+            guard workspace == nil, folder.isEmpty else { return }
+            await mobileCatalog.load(cloud.api, preferred: notes.library.organization)
+        }
+        .onChange(of: phase) { _, state in
+            if workspace == nil && folder.isEmpty && state == .active {
+                Task { await mobileCatalog.load(cloud.api, preferred: notes.library.organization) }
+            }
+        }
         .phoneSearchable(text: $query, prompt: "搜索笔记")
         .navigationTitle(folder.isEmpty ? String(localized: "知识库") : NotePaths.fileName(folder))
         .mainMenuButton(title: String(localized: "知识库"), folder.isEmpty)
         .refreshable {
+            if folder.isEmpty { await catalog.load(cloud.api, preferred: notes.library.organization) }
             await notes.sync()
             await NoteSuggestionStore.shared.refresh()
         }
@@ -416,7 +432,10 @@ struct NotesFolderView: View {
             }
             .listRowSeparator(.hidden)
         }
-        if folder.isEmpty && sideTab == "tags" {
+        if selectedOrg != nil {
+            if catalog.org != selectedOrg && !catalog.failed.contains("") { ProgressView() }
+            else if catalog.org == selectedOrg && catalog.rooms.isEmpty { Text("暂无可访问的空间") }
+        } else if folder.isEmpty && sideTab == "tags" {
             PersonalLibraryTags(open: open) { item in
                 row(item, depth: 0).contextMenu { itemMenu(item) }
             }

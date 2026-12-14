@@ -1,5 +1,5 @@
 import { LibraryMatches } from "./LibrarySearch";
-import { useState, useEffect, useMemo, type ReactNode } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { Link, useLocation } from "wouter";
 import { ArrowUpRight, ChevronDown, Cloud, HardDrive, Plus, Table2, Search, X } from "lucide-react";
 import { auth } from "../../lib/api";
@@ -8,8 +8,8 @@ import { useNotes, type NoteMeta } from "../../lib/notes";
 import { Tables, useTablesVersion, type TableMeta } from "../../lib/tables";
 import { useSidebar } from "../../lib/sidebar";
 import { LibraryTabs } from "./LibraryTabs";
-import { chooseMobileLibrary, useMobileLibrary, useLibraryTab, type LibraryTab } from "../../lib/libraryNavigation";
-import { CompanyNav, CompanyRooms, LibraryFolder, TagFolder, useLibraryMemberships } from "../Enterprise";
+import { chooseLibrary, useLibrarySelection, useLibraryTab } from "../../lib/libraryNavigation";
+import { CompanyRooms, TagFolder } from "../Enterprise";
 import { HomeTree, KnowledgeTree, UnfiledTree } from "./Tree";
 import { TagsPanel } from "./Templates";
 import { documentsOnly, useSpecialFolders } from "./special";
@@ -18,13 +18,11 @@ import { KnowledgeShortcuts } from "./KnowledgeShortcuts";
 export function LibraryNav({
   sidebar = false,
   activeId,
-  showSpaces = true,
   tag,
   onTag,
 }: {
   sidebar?: boolean;
   activeId?: string;
-  showSpaces?: boolean;
   tag?: string | null;
   onTag?: (tag: string | null) => void;
 }) {
@@ -39,62 +37,33 @@ export function LibraryNav({
   ) : (
     <PersonalTags {...{ activeId, tag, onTag }} />
   );
-  if (!sidebar) return <MobileLibrary tab={tab}>{personal}</MobileLibrary>;
-  return (
-    <div className="side-kb library-nav">
-      <label className="side-filter">
-        <Search size={14} />
-        <input
-          value={query}
-          onChange={(e) => search(e.target.value)}
-          placeholder={t("按名字筛选")}
-          aria-label={t("按名字筛选")}
-          onKeyDown={(e) => {
-            if (e.key === "Escape") search("");
-          }}
-        />
-        {query && (
-          <button className="icon-btn xs" onClick={() => search("")} aria-label={t("清除")}>
-            <X size={13} />
-          </button>
-        )}
-      </label>
-      {filter ? (
-        <>
-          <KnowledgeTree activeId={activeId} query={filter} />
-          <LibraryMatches query={filter} />
-        </>
-      ) : (
-        <>
-          <LibraryTabs />
-          <LibraryFolder
-            folderKey="personal"
-            name={t("个人知识库")}
-            storage={auth.localLibrary ? "本机" : "网络"}
-            initial
-            shortcuts={<KnowledgeShortcuts />}
-          >
-            {personal}
-          </LibraryFolder>
-          {showSpaces && <CompanyNav tab={tab} />}
-        </>
-      )}
-    </div>
-  );
-}
-
-function MobileLibrary({ tab, children }: { tab: LibraryTab; children: ReactNode }) {
-  const mine = useLibraryMemberships();
-  const selected = useMobileLibrary();
-  const orgs = mine?.orgs ?? [];
-  const org = orgs.find(o => o.id === selected);
+  const { orgs, org, loading, invited } = useLibrarySelection();
   const local = !org && auth.localLibrary;
   const Source = local ? HardDrive : Cloud;
   const overview = org ? "/spaces?org=" + org.id : "/spaces";
 
-  if (selected && mine === undefined) return <p className="hint">{t("正在加载…")}</p>;
+  if (loading) return <p className="hint">{t("正在加载…")}</p>;
   return (
-    <div className="library-nav">
+    <div className={sidebar ? "side-kb library-nav" : "library-nav"}>
+      {sidebar && (
+        <label className="side-filter">
+          <Search size={14} />
+          <input
+            value={query}
+            onChange={(e) => search(e.target.value)}
+            placeholder={t("按名字筛选")}
+            aria-label={t("按名字筛选")}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") search("");
+            }}
+          />
+          {query && (
+            <button className="icon-btn xs" onClick={() => search("")} aria-label={t("清除")}>
+              <X size={13} />
+            </button>
+          )}
+        </label>
+      )}
       <div className="library-switcher library-root">
         <div className="library-heading">
           <label className="library-choice">
@@ -102,7 +71,7 @@ function MobileLibrary({ tab, children }: { tab: LibraryTab; children: ReactNode
             {orgs.length ? (
               <>
                 <select aria-label={t("选择知识库")} value={org?.id ?? ""}
-                  onChange={e => chooseMobileLibrary(e.target.value)}>
+                  onChange={e => chooseLibrary(e.target.value)}>
                   <option value="">{t("个人知识库")}</option>
                   {orgs.map(o => <option key={o.id} value={o.id}>
                     {orgs.length === 1 ? t("企业知识库") : o.name}
@@ -112,20 +81,25 @@ function MobileLibrary({ tab, children }: { tab: LibraryTab; children: ReactNode
               </>
             ) : <span>{t("个人知识库")}</span>}
           </label>
-          {org && <Link className="folder-overview" href={overview} aria-label={t("空间概览")}><ArrowUpRight size={17}/></Link>}
+          {org && <Link className="folder-overview" href={overview} title={t("空间概览")} aria-label={t("空间概览")}><ArrowUpRight size={17}/></Link>}
           <KnowledgeShortcuts org={org?.id} />
         </div>
-        <LibraryTabs />
+        {!filter && <LibraryTabs />}
       </div>
-      {org ? (
+      {filter ? (
+        <>
+          {!org && <KnowledgeTree activeId={activeId} query={filter} />}
+          <LibraryMatches key={org?.id ?? ""} org={org?.id} query={filter} />
+        </>
+      ) : org ? (
         <nav className="ent-nav" aria-label={t("企业知识库")}>
           <CompanyRooms key={org.id} org={org.id} tab={tab} />
         </nav>
       ) : (
         <>
-          {children}
-          {tab === "files" && local && <p className="hint">{t("保存在此浏览器。清除网站数据前请导出重要文件。")}</p>}
-          {!!mine?.invites.length && <Link className="btn sm" href="/spaces">{t("组织与邀请")}</Link>}
+          {sidebar ? <div className="personal-tree">{personal}</div> : personal}
+          {!sidebar && tab === "files" && local && <p className="hint">{t("保存在此浏览器。清除网站数据前请导出重要文件。")}</p>}
+          {invited && <Link className="btn sm" href="/spaces">{t("组织与邀请")}</Link>}
         </>
       )}
     </div>

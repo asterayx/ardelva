@@ -12,6 +12,20 @@ final class LibraryLevelTests: XCTestCase {
         XCTAssertFalse(NoteLang.isInspiration("灵感集/测试.md"))
     }
 
+    func testLibraryChoiceRequiresCurrentMembership() throws {
+        let membership = try JSONDecoder().decode(LibraryMembership.self, from: Data("""
+        {"orgs":[{"id":"a","name":"A"},{"id":"b","name":"B"}]}
+        """.utf8))
+        XCTAssertNil(membership.selected(nil))
+        XCTAssertEqual(membership.selected("b")?.name, "B")
+        XCTAssertNil(membership.selected("removed"))
+        let disabled = try JSONDecoder().decode(LibraryMembership.self, from: Data("""
+        {"spacesEnabled":false,"orgs":[{"id":"b","name":"B"}]}
+        """.utf8))
+        XCTAssertTrue(disabled.available.isEmpty)
+        XCTAssertNil(disabled.selected("b"))
+    }
+
     func testCurrentFolderAndTab() throws {
         let data = Data("""
         [

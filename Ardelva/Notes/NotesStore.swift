@@ -20,6 +20,10 @@ final class LibraryNavigation {
         get { values["tab"] ?? "files" }
         set { values["tab"] = newValue }
     }
+    var organization: String? {
+        get { values["organization"] }
+        set { values["organization"] = newValue }
+    }
     var openFolders: String {
         get { values["personal.folders"] ?? "" }
         set { values["personal.folders"] = newValue }

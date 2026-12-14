@@ -1,12 +1,11 @@
 import { InspirationButton } from "./notes/InspirationButton";
 import { LibraryNav } from "./notes/LibraryNav";
-import { Orgs } from "../lib/orgs";
 // 侧栏（同 Claude 桌面版）：最上面一行是 Ardelva 和后退 / 前进；下面三个图标切换知识库、助理、计划，
 // 切到哪块就去那块上次停的页面，下面的列表也换成那块的：知识库是新建页面、今日手帐、最近打开的笔记、文件树、表格、模板、技能；
 // 助理是新对话和最近的对话；计划是今天、日历、待办。打开不属于三块的页面（翻译、记忆、设置……）时侧栏停在原来那块。
 // 最下面固定灵感、记忆、定时任务、运行统计、设置。右边缘可以拖动调整宽度。
 // ⌥N（哪个页面都能用）打开新建页面框。
-import { useCallback, useEffect, useMemo, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useMemo, type PointerEvent as ReactPointerEvent } from "react";
 import { Link, useLocation } from "wouter";
 import {
   Building2, Brain, AlarmClock, BarChart3, Settings, NotebookPen, CalendarCheck, CalendarDays, FileText, MessagesSquare, MessageSquare,
@@ -39,20 +38,7 @@ const MODE_ITEMS: { mode: Mode; label: string; icon: LucideIcon }[] = [
   { mode: "plan", label: t("计划"), icon: CalendarCheck },
 ];
 
-export function useShowSpaces() {
-  const configVersion = useStore((s) => s.configVersion);
-  const [showSpaces, setShowSpaces] = useState<string|boolean>(false);
-  useEffect(() => {
-    const c = new AbortController();
-    Orgs.mine(c.signal).then((d) => {
-      if (!c.signal.aborted) setShowSpaces(d.single&&d.orgs[0]&&d.orgs[0].role!=="member"?d.orgs[0].id:d.spacesEnabled !== false && !!(d.orgs.length || d.invites.length));
-    }).catch(() => { /* 旧服务器没有组织接口，仍可用个人功能 */ });
-    return () => c.abort();
-  }, [configVersion]);
-  return showSpaces;
-}
-
-export function Sidebar({ open, showSpaces }: { open: boolean; showSpaces: boolean|string }) {
+export function Sidebar({ open, adminOrg }: { open: boolean; adminOrg?: string }) {
   const connection = useStore((s) => s.connection);
   const version = useBuildVersion();
   const [location, navigate] = useLocation();
@@ -105,7 +91,7 @@ export function Sidebar({ open, showSpaces }: { open: boolean; showSpaces: boole
     { href: "/memory", label: t("记忆"), icon: Brain, active: location.startsWith("/memory") },
     { href: "/tasks", label: t("定时任务"), icon: AlarmClock, active: location.startsWith("/tasks") },
     { href: "/stats", label: t("运行统计"), icon: BarChart3, active: location.startsWith("/stats") },
-    ...(typeof showSpaces==="string"?[{href:"/org/"+showSpaces,label:t("组织管理中心"),icon:Building2,active:location==="/org/"+showSpaces}]:[]),
+    ...(adminOrg?[{href:"/org/"+adminOrg,label:t("组织管理中心"),icon:Building2,active:location==="/org/"+adminOrg}]:[]),
     { href: "/settings", label: t("设置"), icon: Settings, active: location.startsWith("/settings") },
   ];
 
@@ -174,7 +160,7 @@ export function Sidebar({ open, showSpaces }: { open: boolean; showSpaces: boole
               </Link>
             ))}
           </div>}
-          <LibraryNav sidebar activeId={activeNote} showSpaces={!!showSpaces}/>
+          <LibraryNav sidebar activeId={activeNote}/>
         </> : mode === "chats" ? <>
           <nav className="sidebar-main">
             <Link href="/chat" className={`nav-item ${location === "/chat" ? "active" : ""}`}><SquarePen size={16} strokeWidth={1.75} />{t("新对话")}</Link>
