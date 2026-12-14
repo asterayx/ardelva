@@ -1,5 +1,15 @@
 // English for the web UI: key = the Chinese source string, value = English. See web/lib/i18n.ts.
 export const notes: Record<string, string> = {
+  "灵感": "Inspiration",
+  "新建灵感": "New inspiration",
+  "请先输入内容": "Enter some text first",
+  "请先完成听写": "Finish dictation first",
+  "请先保存原文": "Save the original first",
+  "译文为空": "The translation is empty",
+  "原文有改动，请重新翻译": "The original changed. Please translate again.",
+  "生成译文": "Create translation",
+  "译文将另存到同一文件夹，原文保留。": "The translation will be saved as a separate note in the same folder.",
+  "译文": "Translation",
   "引用文件": "Source document",
   "打开完整页面": "Open full page",
   "关闭预览": "Close preview",

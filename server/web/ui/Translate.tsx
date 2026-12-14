@@ -6,12 +6,11 @@ import { ArrowRightLeft, Check, ClipboardPaste, Copy, Download, Eraser, Language
 import { API, saveBlob } from "../lib/api";
 import { TRANSLATE_LANGUAGES } from "../../src/protocol";
 import { Markdown } from "../markdown/Markdown";
-import { useStore } from "../lib/store";
+import { useTranslateTarget } from "./useTranslateTarget";
 import { TopBar, errorText } from "./common";
 import { Dictation, dictationField, type DictationOptions } from "./notes/dictation";
 import { t } from "../lib/i18n";
 
-const TARGET_KEY = "ardelva.translateTarget";
 /// 超过这个长度按长文翻译（分块、显示进度）
 const DOCUMENT_CHARS = 3000;
 
@@ -24,9 +23,7 @@ export interface TranslateApp {
 }
 
 export function TranslatePage({ menu, app }: { menu: ReactNode; app?: TranslateApp }) {
-  const configVersion = useStore((s) => s.configVersion);
-  const [settingsTarget, setSettingsTarget] = useState<string | null>(null);
-  const [target, setTarget] = useState(() => localStorage.getItem(TARGET_KEY) ?? "");
+  const { lang, chooseTarget } = useTranslateTarget();
   const [text, setText] = useState("");
   const [out, setOut] = useState("");
   const [progress, setProgress] = useState<[number, number] | null>(null);
@@ -42,7 +39,6 @@ export function TranslatePage({ menu, app }: { menu: ReactNode; app?: TranslateA
   const view = useRef<EditorView | null>(null);
   const runRef = useRef<() => void>(() => undefined);
 
-  const lang = target || settingsTarget || "auto";
   useEffect(() => () => ac.current?.abort(), []);
   useEffect(() => {
     const v = new EditorView({
@@ -85,13 +81,6 @@ export function TranslatePage({ menu, app }: { menu: ReactNode; app?: TranslateA
     try { await d.start(); } catch (e) { setError(errorText(e)); return; }
     setDict(d);
   };
-  // 默认目标语言跟账号设置（iOS 翻译扩展里选的也存在这里）；在这页改过就用这里的
-  useEffect(() => {
-    API.config().then((c) => setSettingsTarget(c.config.settings.translateTarget ?? null)).catch(() => undefined);
-  }, [configVersion]);
-
-  const chooseTarget = (v: string) => { setTarget(v); localStorage.setItem(TARGET_KEY, v); };
-
   const run = async () => {
     const source = text;
     if (!source.trim() || busy) return;

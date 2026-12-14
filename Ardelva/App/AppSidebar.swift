@@ -3,7 +3,7 @@ import SwiftUI
 // iPad / 宽窗口（水平尺寸类为 regular，且不是手机）：和网页一样用左侧栏代替标签栏（见 server/web/ui/Sidebar.tsx），样子学 Claude 桌面版：
 // 标题栏上是后退 / 前进（⌘[ / ⌘]）；最上面三个图标切换知识库、助理、计划，切到哪块就去那块上次停的地方，下面的列表也换成那块的：
 // 知识库是新建页面、今日手帐、最近打开的笔记、文件树、表格、模板、技能；助理是新对话、全部对话和最近的对话；计划是今天、日历、待办。
-// 打开不属于三块的页面（翻译、记忆……）时停在原来那块。最下面是翻译、记忆、定时任务、运行统计，左下角是账号和设置。
+// 打开不属于三块的页面（翻译、记忆……）时停在原来那块。最下面是灵感、记忆、定时任务、运行统计，左下角是账号和设置。
 // 置顶的笔记、对话（按账号同步）列在那块的最上面。
 // 手机上底部是知识库、助理、计划、今日手帐四个图标，左上角的菜单按钮滑出主菜单：置顶、工具、最近（见 PhoneMenuRoot）。store.selectedTab 照常是「当前在哪」：推送、链接、完成提示改它时侧栏跟着切换，侧栏切换时也写回它。
 // 标题一律单行、末尾省略，右边的按钮不会被长标题挤走。
@@ -416,8 +416,10 @@ struct AppSidebar: View {
             case .plan: planList
             }
             Section {
-                SidebarNavRow(String(localized: "翻译"), icon: "character.bubble", active: selection == .translate,
-                              action: { navigate(.translate) })
+                SidebarNavRow(String(localized: "灵感"), icon: "lightbulb", active: activeNote.map(NoteLang.isInspiration) == true) {
+                    do { openNote(try notes.createInspiration()) }
+                    catch { errorText = error.localizedDescription }
+                }
                 SidebarNavRow(String(localized: "记忆"), icon: "brain.head.profile", active: selection == .memory,
                               action: { navigate(.memory) })
                 SidebarNavRow(String(localized: "定时任务"), icon: "alarm", active: selection == .tasks,
@@ -1950,7 +1952,7 @@ enum PinnedEntry: Hashable, Identifiable {
 }
 
 /// 手机主菜单（同 Claude 手机版、网页手机版 MobileMenu）：顶上是 Ardelva 和快速打开；
-/// 下面是置顶的笔记和对话、一排工具（翻译、记忆、定时任务、运行统计）、最近打开的笔记和对话（按打开时间混在一起）。
+/// 下面是置顶的笔记和对话、一排工具（灵感、记忆、定时任务、运行统计）、最近打开的笔记和对话（按打开时间混在一起）。
 /// 最下面左边设置，右边「新建」。知识库、助理、计划、今日手帐在页面底部的四个图标上
 private struct PhoneMainMenu: View {
     let selection: SidebarItem
@@ -2058,19 +2060,24 @@ private struct PhoneMainMenu: View {
         } message: { Text(errorText ?? "") }
     }
 
-    /// 翻译、记忆、定时任务、运行统计：自适应网格，不被很长的「最近」挤到底下
+    /// 灵感、记忆、定时任务、运行统计：自适应网格，不被很长的「最近」挤到底下
     private var toolStrip: some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: 6)], spacing: 6) {
-            tool("翻译", icon: "character.bubble", item: .translate)
+            tool("灵感", icon: "lightbulb", item: .notes) {
+                do { openNote(try notes.createInspiration()) }
+                catch { errorText = error.localizedDescription }
+            }
             tool("记忆", icon: "brain.head.profile", item: .memory)
             tool("定时任务", icon: "alarm", item: .tasks)
             tool("运行统计", icon: "chart.bar", item: .stats)
         }
     }
 
-    private func tool(_ title: LocalizedStringKey, icon: String, item: SidebarItem) -> some View {
-        let active = selection == item
-        return Button { navigate(item) } label: {
+    private func tool(_ title: LocalizedStringKey, icon: String, item: SidebarItem, action: (() -> Void)? = nil) -> some View {
+        let active = selection == item && (action == nil || notes.visiblePath.map(NoteLang.isInspiration) == true)
+        return Button {
+            if let action { action() } else { navigate(item) }
+        } label: {
             VStack(spacing: 4) {
                 Image(systemName: icon).font(.title3).foregroundStyle(Theme.ink)
                     .frame(height: toolIconHeight)

@@ -2,6 +2,16 @@ import XCTest
 @testable import Ardelva
 
 final class LibraryLevelTests: XCTestCase {
+    func testInspirationFolderAndLocalClock() throws {
+        let date = try XCTUnwrap(Calendar(identifier: .gregorian).date(from:
+            DateComponents(year: 2026, month: 3, day: 8, hour: 15, minute: 6, second: 9)))
+        XCTAssertEqual(NoteLang.inspirationTitle(date), "2026-03-08 15-06-09")
+        XCTAssertEqual(NoteLang.en.localName(.inspiration, exists: { $0 == "灵感" }), "灵感")
+        XCTAssertTrue(NoteLang.isInspiration("灵感/改名.md"))
+        XCTAssertTrue(NoteLang.isInspiration("Inspiration/Note.md"))
+        XCTAssertFalse(NoteLang.isInspiration("灵感集/测试.md"))
+    }
+
     func testCurrentFolderAndTab() throws {
         let data = Data("""
         [

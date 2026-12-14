@@ -1,11 +1,12 @@
+import { InspirationButton } from "./notes/InspirationButton";
 // 手机上的主菜单（和 iOS App 的 PhoneMainMenu 一样，见 Ardelva/App/AppSidebar.swift；样子学 Claude 手机版）：
 // 点左上角的 Ardelva 图标，页面整体右移露出下面的主菜单。几块主要的去处在页面底部的四个图标里（MobileTabs），
-// 这里是：最上面置顶的笔记和对话，然后一排小图标（翻译、记忆、定时任务、运行统计），再下面是最近打开的笔记和对话。
+// 这里是：最上面置顶的笔记和对话，然后一排小图标（灵感、记忆、定时任务、运行统计），再下面是最近打开的笔记和对话。
 // 最下面左边是设置，右边是「新对话」。点页面露出的部分或往左拖关上。桌面上不显示（用左侧栏）。
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useLocation } from "wouter";
-import { Brain, AlarmClock, BarChart3, FilePlus, ListPlus, Settings, Languages, MessageSquare, Plus, Search, SquarePen, type LucideIcon } from "lucide-react";
+import { Brain, AlarmClock, BarChart3, FilePlus, ListPlus, Settings, MessageSquare, Plus, Search, SquarePen, type LucideIcon } from "lucide-react";
 import { useStore } from "../lib/store";
 import { useRecent } from "../lib/recent";
 import { usePins, type PinItem } from "../lib/pins";
@@ -56,7 +57,6 @@ export function MobileMenu({ open }: { open: boolean }) {
   const activeConv = /^\/c\/([^/]+)/.exec(location)?.[1]?.toUpperCase();
   const activeNote = /^\/notes\/([^/]+)/.exec(location)?.[1]?.toUpperCase();
   const tools: { href: string; label: string; icon: LucideIcon }[] = [
-    { href: "/translate", label: t("翻译"), icon: Languages },
     { href: "/memory", label: t("记忆"), icon: Brain },
     { href: "/tasks", label: t("定时任务"), icon: AlarmClock },
     { href: "/stats", label: t("运行统计"), icon: BarChart3 },
@@ -85,6 +85,7 @@ export function MobileMenu({ open }: { open: boolean }) {
           {pinned.map(item)}
         </>}
         <div className="mmenu-tools">
+          <InspirationButton mobile />
           {tools.map(({ href, label, icon: Icon }) => (
             <button key={href} className={location.startsWith(href) ? "active" : ""} onClick={() => go(href)}><Icon size={20} strokeWidth={1.6} /><span>{label}</span></button>
           ))}

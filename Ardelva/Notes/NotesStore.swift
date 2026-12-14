@@ -697,6 +697,13 @@ final class NotesStore {
         if sync { scheduleSync(after: 2) }
     }
 
+    func createInspiration() throws -> String {
+        let folder = lang.localName(.inspiration, exists: exists)
+        let path = try create(in: folder, title: NoteLang.inspirationTitle())
+        pendingCursor[path] = 0
+        return path
+    }
+
     /// 在 folder 下新建笔记，名字重复时加 2、3…，返回路径
     @discardableResult
     func create(in folder: String, title: String, content: String = "") throws -> String {

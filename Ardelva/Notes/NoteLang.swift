@@ -12,7 +12,7 @@ import Foundation
 enum NoteLang: String {
     case zh, en
 
-    enum Folder { case templates, daily, dailyTemplate, meetings, transcripts, attachments, skills, mail, mailTodo, aiChats }
+    enum Folder { case templates, daily, dailyTemplate, meetings, transcripts, attachments, skills, mail, mailTodo, aiChats, inspiration }
 
     /// 默认文件夹（和文件）名
     func name(_ f: Folder) -> String {
@@ -26,6 +26,7 @@ enum NoteLang: String {
         case .skills: return self == .en ? "Skills" : "技能"
         case .mail: return self == .en ? "Mail" : "邮件"
         case .mailTodo: return self == .en ? "Mail tasks" : "邮件待办"
+        case .inspiration: return self == .en ? "Inspiration" : "灵感"
         case .aiChats: return self == .en ? "AI chats" : "AI 对话"
         }
     }
@@ -36,6 +37,17 @@ enum NoteLang: String {
         let zh = NoteLang.zh.name(kind)
         if self == .zh { return zh }
         return exists(parent.isEmpty ? zh : "\(parent)/\(zh)") ? zh : name(kind)
+    }
+
+    static func isInspiration(_ path: String) -> Bool {
+        [NoteLang.zh, .en].contains { path.hasPrefix($0.name(.inspiration) + "/") }
+    }
+
+    static func inspirationTitle(_ now: Date = Date()) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd HH-mm-ss"
+        return formatter.string(from: now)
     }
 
     static func unset(_ v: String?) -> Bool {
