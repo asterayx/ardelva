@@ -19,7 +19,7 @@ import { host } from "./host";
 export interface SyncEntry { id: string; path: string; kind: string; rev: number; hash: string; icon?: string | null }
 export interface SyncState { seq: number; entries: Record<string, SyncEntry> }
 
-export interface SyncFile { path: string; dir: boolean; size: number }
+export interface SyncFile { id?: string; icon?: string | null; path: string; dir: boolean; size: number }
 
 /// 设备上的笔记库。路径相对笔记库、用 / 分隔
 export interface SyncFiles {
@@ -138,6 +138,7 @@ export function* runSync(files: SyncFiles, start: SyncStart): Run<SyncDone> {
   const state: SyncState = { seq: start.state.seq || 0, entries: { ...(start.state.entries ?? {}) } };
   const out: SyncDone = { state, notices: [], moved: {}, written: [], allowMassDelete: !!start.allowMassDelete };
   let again = false;
+  const deferred = new Set<string>();
 
   function* json<T>(method: string, path: string, body?: unknown): Run<T> {
     const r = checked(yield body === undefined ? { kind: "json", method, path } : { kind: "json", method, path, body: JSON.stringify(body) });
@@ -180,6 +181,9 @@ export function* runSync(files: SyncFiles, start: SyncStart): Run<SyncDone> {
     while (true) {
       const ch = yield* json<{ seq: number; changes: NoteMeta[]; more?: boolean }>("GET", `/notes?since=${state.seq}&limit=256`);
       yield* applyPage(ch.changes, local);
+      // A native download lost its compare-and-swap. Leave the page unacknowledged
+      // and keep this path out of the upload pass until the next scan.
+      if (deferred.size) return;
       if (ch.more && ch.seq <= state.seq) throw new Error("notes cursor did not advance");
       state.seq = ch.seq;
       if (!ch.more) return;
@@ -240,9 +244,29 @@ export function* runSync(files: SyncFiles, start: SyncStart): Run<SyncDone> {
       if (unchanged) {
         if (localHash !== m.hash) {
           // 下载期间本机又改了（或新建了）这个文件：不覆盖，留给上传时三方合并
-          if (!(yield* download(m, localHash))) continue;
+          if (!(yield* download(m, localHash))) {
+            if (m.kind==="file") deferred.add(m.path);
+            continue;
+          }
         }
         setEntry(m);
+      }
+      else if (m.kind === "file" && localHash) {
+        // 二进制附件无法三方合并。保留本机版本为独立文件，原路径拉取远端内容。
+        const ext = m.path.match(/\.[^./]+$/)?.[0] ?? "";
+        const stem = m.path.slice(0, m.path.length - ext.length);
+        let copy = "";
+        for (let n=1; ; n++) {
+          const suffix = "（冲突副本 " + localHash.slice(0,8) + (n>1 ? "-"+n : "") + "）" + ext;
+          copy = stem.slice(0,300-suffix.length) + suffix;
+          if (!local.has(copy) && !files.hash(copy)) break;
+        }
+        if (!files.move(m.path,copy)) throw new Error("无法保存附件冲突副本");
+        local.set(copy,{path:copy,dir:false,size:it!.size});
+        local.delete(m.path);
+        if (!(yield* download(m,null))) throw new Error("下载期间附件已改变");
+        setEntry(m);
+        out.notices.push({kind:"conflict",path:m.path,copy});
       }
       // 否则本机也改了（或本机同一路径有一个没同步过、内容不一样的文件）：保留旧的 rev，上传时由服务器合并或另存副本
     }
@@ -290,7 +314,8 @@ export function* runSync(files: SyncFiles, start: SyncStart): Run<SyncDone> {
   function* uploadFile(f: SyncFile, id: string | null): Run<void> {
     if (f.size > MAX_ATTACHMENT_BYTES) { out.notices.push({ kind: "fileTooBig", path: f.path }); return; }
     if (files.hash(f.path) === null) return;
-    const q = `path=${encodeURIComponent(f.path)}` + (id ? `&id=${encodeURIComponent(id)}` : "");
+    const baseRev = id ? state.entries[id]?.rev ?? 0 : 0;
+    const q = "path=" + encodeURIComponent(f.path) + "&baseRev=" + baseRev + (id ? "&id=" + encodeURIComponent(id) : "");
     const r = checked(yield { kind: "upload", path: `/notes/blob?${q}`, from: f.path, contentType: contentType(f.path) });
     const b = parse(r.body) as { note?: NoteMeta } | null;
     if (!b?.note) throw new HttpError(r.status ?? 0, "bad reply");
@@ -347,28 +372,41 @@ export function* runSync(files: SyncFiles, start: SyncStart): Run<SyncDone> {
         }
       }
 
+      for (const e of Object.values(state.entries)) {
+        const f = local.get(e.path);
+        if (f?.dir && f.id === e.id && f.icon !== undefined && (f.icon ?? null) !== (e.icon ?? null) &&
+            (start.state.entries[e.id]?.icon ?? null) !== (f.icon ?? null)) {
+          const r = yield* json<{note:NoteMeta}>("POST","/notes/folder-icon",{path:e.path,icon:f.icon});
+          setEntry(r.note);
+        }
+      }
       // 改过的文件
       const byPath = new Map<string, SyncEntry>();
       for (const e of Object.values(state.entries)) byPath.set(pathKey(e.path), e);
       for (const [p, it] of local) {
         if (it.dir) continue;
         const e = byPath.get(pathKey(p)), h = hashes.get(p);
-        if (!e || !h || h === e.hash) continue;
+        if (!e || !h || h === e.hash || deferred.has(p)) continue;
         if (e.kind === "md") yield* uploadMarkdown(it, e.id, e.rev, h);
         else yield* uploadFile(it, e.id);
       }
 
       // 新文件、新的空文件夹
       for (const it of newFiles) {
+        if (deferred.has(it.path)) continue;
         if (it.dir) {
-          if (!files.isEmptyDir(it.path)) continue;
-          const r = yield* json<{ note: NoteMeta }>("POST", "/notes/dir", { path: it.path });
+          if (!it.id && !files.isEmptyDir(it.path)) continue;
+          const r = yield* json<{ note: NoteMeta }>("POST", "/notes/dir", { path: it.path, id: it.id });
           setEntry(r.note);
+          if (it.icon) {
+            const icon = yield* json<{note:NoteMeta}>("POST","/notes/folder-icon",{path:it.path,icon:it.icon});
+            setEntry(icon.note);
+          }
         } else if (isMarkdown(it.path)) {
           const h = hashes.get(it.path);
-          if (h) yield* uploadMarkdown(it, newId(), 0, h);
+          if (h) yield* uploadMarkdown(it, it.id ?? newId(), 0, h);
         } else {
-          yield* uploadFile(it, null);
+          yield* uploadFile(it, it.id && !state.entries[it.id] ? it.id : null);
         }
       }
     } finally {
@@ -381,7 +419,7 @@ export function* runSync(files: SyncFiles, start: SyncStart): Run<SyncDone> {
       again = false;
       yield* pull();
       yield* push();
-    } while (again);
+    } while (again && !deferred.size);
   } catch (e) {
     if (e instanceof Cancelled) out.cancelled = true;
     else if (e instanceof HttpError) out.error = { status: e.status, message: e.message };

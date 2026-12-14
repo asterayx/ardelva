@@ -1,3 +1,5 @@
+import { applyTablePage, tablePage, type Change as TableChange } from "./tables/replica";
+import { TableError as ReplicaError } from "./tables/engine";
 import { localNoteTools } from "./notes/tools";
 import { KnowledgeHistory, type KnowledgeTurn } from "./org/knowledgeHistory";
 import { checkedAnswer } from "./org/answerStream";
@@ -1322,7 +1324,7 @@ export class UserAgent extends DurableObject<Env> {
 
     if (path === "/me" && m === "GET") {
       const profile = JSON.parse(this.store.getKV("profile") ?? "null") as Profile | null;
-      return json({ userId: this.userId, ...(this.env.PERSONAL_STORAGE==="local"?{personalStorage:"local"}:{}), sessionId: sid, email: profile?.email ?? null, name: profile?.name ?? null });
+      return json({ userId: this.userId, ...(this.env.PERSONAL_STORAGE==="local"?{personalStorage:"local"}:this.env.PERSONAL_STORAGE==="sync"?{personalStorage:"sync"}:{}), sessionId: sid, email: profile?.email ?? null, name: profile?.name ?? null });
     }
 
     // App 打开网页（设置等）：要一个一次性跳转链接，在浏览器里打开就是已登录状态
@@ -1671,6 +1673,36 @@ export class UserAgent extends DurableObject<Env> {
     if (seg[0] === "notes" && m === "GET" && seg.length === 3 && seg[2] === "suggestions") return this.memory.handleHTTP(req, `/suggestions/${encodeURIComponent(seg[1])}`);
     if (seg[0] === "notes") return this.notes.handleHTTP(req, seg, url, this.sessions.get(sid)?.name ?? null, sid);
 
+    if (path === "/personal/tables" && m === "POST") {
+      if (this.env.PERSONAL_STORAGE === "local") return fail("请使用本机个人知识库", 403);
+      const b = await req.json<{since:number;items?:TableChange[];directories?:string[]}>();
+      if (!Number.isSafeInteger(b.since) || b.since < 0) return fail("同步版本无效", 400);
+      const tables = this.tables, sql = this.ctx.storage.sql;
+      const migrating = Array.isArray(b.directories) && b.directories.length === 2 &&
+        b.directories.every(id => typeof id === "string" && /^t[a-z0-9]{9}$/.test(id));
+      if (!b.items) {
+        if (b.since === 0 && !migrating && needsDirectories(sql)) {
+          const notes = this.notes;
+          this.ctx.storage.transactionSync(() => seedDirectories(sql, tables, {
+            pages: notes.pageIndex(), exclude: [notes.noteSettings().templateFolder, notes.folder("skills")],
+          }, this.lang === "en"));
+        }
+        return json(tablePage(sql,b.since));
+      }
+      try {
+        const seq = this.ctx.storage.transactionSync(() => {
+          const next = applyTablePage(sql,b.since,b.items!,true);
+          if (migrating && needsDirectories(sql) && b.directories!.every(id => sql.exec("SELECT 1 FROM tbl_tables WHERE id=?",id).toArray().length))
+            sql.exec("INSERT INTO tbl_meta(k,v) VALUES('personal.directories',?)", JSON.stringify(b.directories));
+          return next;
+        });
+        if (b.items.length) tables.replicaCommitted(b.items.map(item => "definition" in item ? item.id : item.table));
+        return json({seq,more:false,items:[]});
+      } catch(e) {
+        if (e instanceof ReplicaError) return fail(e.message,e.status);
+        throw e;
+      }
+    }
     if (seg[0] === "tables") {
       const tables = this.tables;
       const sql = this.ctx.storage.sql;

@@ -2,7 +2,8 @@
 import assert from "node:assert/strict";
 import { launchBrowser, startDevServer } from "./embed/host.mjs";
 
-const dev = await startDevServer(18796);
+const direct=process.env.RECOVERY_STORAGE==="server";
+const dev = await startDevServer(18796,"embed-test-token",{},"PERSONAL_STORAGE="+(direct?"server":"sync")+"\n");
 let browser;
 try {
   browser = await launchBrowser();
@@ -18,28 +19,41 @@ try {
   await editor.waitFor();
   // 在 fetch 入口模拟 503，包含页面卸载时 Chromium 独立处理的 keepalive 请求。
   const failSaves = () => {
+    if (sessionStorage.getItem("notes-online")) return;
     const fetch = window.fetch;
     window.fetch = (input, init) => String(input).endsWith("/api/notes/file") && init?.method === "PUT" && !window.allowSave
       ? Promise.resolve(Response.json({ error: "offline" }, { status: 503 })) : fetch(input, init);
   };
   await page.addInitScript(failSaves);
   await page.evaluate(failSaves);
+  const failed=direct ? page.locator(".notes-error").filter({ hasText: "offline" })
+    : page.locator('.replica-status button[title*="offline"]').first();
   await editor.click();
   await page.keyboard.insertText("不能丢失的内容");
-  await page.locator(".notes-error").filter({ hasText: "offline" }).waitFor();
+  await failed.waitFor();
+  if(!direct) await page.locator(".save-badge.saved").filter({hasText:"已存至本机"}).waitFor();
   await page.locator('a[href="/settings"]').first().click();
   await page.goBack();
   await editor.getByText("不能丢失的内容").waitFor();
   await page.reload();
   await editor.getByText("不能丢失的内容").waitFor();
-  await page.locator(".notes-error").filter({ hasText: "offline" }).waitFor();
+  await failed.waitFor();
+  if(!direct) await page.locator(".save-badge.saved").filter({hasText:"已存至本机"}).waitFor();
   assert.equal((await dev.api("GET", "/notes/file?id=" + note.id)).content, "");
-  await page.evaluate(() => { window.allowSave = true; });
-  await page.getByRole("button", { name: "重试" }).first().click();
-  await page.locator(".save-badge").filter({ hasText: "已同步" }).waitFor();
+  if(direct){
+    await page.evaluate(() => { window.allowSave = true; });
+    await page.getByRole("button", { name: "重试" }).first().click();
+    await page.locator(".save-badge").filter({ hasText: "已同步" }).waitFor();
+  } else {
+    // Release the fault in the very same event as the manual retry. Otherwise
+    // an automatic retry can complete and remove the failure button first.
+    await failed.evaluate(button=>{ window.allowSave=true; button.click(); });
+    await page.locator(".replica-status").filter({hasText:"已同步"}).first().waitFor();
+  }
   assert.equal((await dev.api("GET", "/notes/file?id=" + note.id)).content, "不能丢失的内容");
   console.log("✓ 保存失败后切页、刷新、恢复并重试");
 
+  await page.evaluate(()=>sessionStorage.setItem("notes-online","1"));
   await page.goto(dev.base + "/chat");
   const ids = [];
   await page.route("**/api/conversations/*/send", route => {
@@ -54,7 +68,9 @@ try {
   await page.reload();
   await retry.waitFor();
   await page.getByText("我的计划", { exact: true }).first().waitFor();
+  const resent = page.waitForResponse(/\/api\/conversations\/[^/]+\/send$/);
   await retry.click();
+  await resent;
   await retry.waitFor({ state: "hidden" });
   assert.equal(ids.length, 2);
   assert.equal(ids[0], ids[1]);

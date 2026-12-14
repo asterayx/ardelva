@@ -3086,3 +3086,6 @@ button.dt-chip { cursor: pointer; }
   .topbar:has(.inspiration-plan) .save-badge { padding-inline:2px; max-width:18%; overflow:hidden; text-overflow:ellipsis; }
   .topbar:has(.inspiration-plan) .save-badge:has(~ .save-badge) { display:none; }
 }
+
+.replica-status { display:flex; align-items:center; flex-wrap:wrap; gap:2px; }
+.replica-status .btn { font-size:12px; min-height:28px; padding:3px 7px; color:var(--muted); }

@@ -100,6 +100,7 @@
 	// 登录用的 OIDC（Logto）：在 Logto 里新建「传统网页应用」，给两个应用域名分别登记 /auth/callback，
 	// 把应用 ID 填到 OIDC_CLIENT_ID，应用密钥用 wrangler secret put OIDC_CLIENT_SECRET 设置
 	"vars": {
+		"PERSONAL_STORAGE": "sync",
 		// 首次发布只允许 ORG_CREATORS (Worker Secret, 逗号分隔的用户 ID) 中的账号创建组织。
 		"ORG_CREATE": "allowlist",
 		"ORG_SERVICE_MODE": "separate",

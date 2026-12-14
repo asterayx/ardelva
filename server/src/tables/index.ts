@@ -201,6 +201,8 @@ export class TablesService extends TableReader {
       )`);
     this.d.sql.exec("CREATE INDEX IF NOT EXISTS tbl_rows_table ON tbl_rows(table_id, deleted, ord)");
     this.d.sql.exec("CREATE INDEX IF NOT EXISTS tbl_rows_seq ON tbl_rows(seq)");
+    // Only opaque ids survive trash retention. A long-offline replica still needs deletions.
+    this.d.sql.exec("CREATE TABLE IF NOT EXISTS tbl_removed (id TEXT PRIMARY KEY, owner TEXT, seq INTEGER UNIQUE)");
     this.d.sql.exec("CREATE TABLE IF NOT EXISTS tbl_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)");
     // 行的修改记录：谁在什么时候加、改、删了哪一行；before / after 只存变了的列（删除存整行），用来恢复
     this.d.sql.exec(`
@@ -217,6 +219,15 @@ export class TablesService extends TableReader {
         reason TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT '', conv TEXT, ts INTEGER NOT NULL
       )`);
     this.d.sql.exec("CREATE INDEX IF NOT EXISTS tbl_suggestions_table ON tbl_suggestions(table_id, ts)");
+  }
+
+  replicaCommitted(ids: string[] = []) {
+    this.metaCache = null;
+    this.cache.clear();
+    const seq = this.seq();
+    const touched = new Set(ids);
+    if (!touched.size || touched.size > 8) this.d.changed(null, seq);
+    else for (const id of touched) this.d.changed(id, seq);
   }
 
   private word(zh: string): string {
@@ -402,6 +413,8 @@ export class TablesService extends TableReader {
   purgeExpired(now = Date.now()): number {
     const old = this.trash().filter((t) => now - t.mtime > TRASH_DAYS * 86400_000);
     for (const t of old) {
+      this.d.sql.exec("DELETE FROM tbl_removed WHERE owner=?", t.id);
+      this.d.sql.exec("INSERT OR REPLACE INTO tbl_removed(id,owner,seq) VALUES(?,NULL,?)",t.id,this.nextSeq());
       this.d.sql.exec("DELETE FROM tbl_rows WHERE table_id = ?", t.id);
       this.d.sql.exec("DELETE FROM tbl_tables WHERE id = ?", t.id);
     }
@@ -412,6 +425,7 @@ export class TablesService extends TableReader {
     this.d.sql.exec("DELETE FROM tbl_row_log WHERE table_id NOT IN (SELECT id FROM tbl_tables)");
     this.d.sql.exec("DELETE FROM tbl_suggestions WHERE table_id NOT IN (SELECT id FROM tbl_tables)");
     // 删掉的行留的墓碑也只留 30 天（客户端按 seq 增量同步用）
+    this.d.sql.exec("INSERT OR REPLACE INTO tbl_removed(id,owner,seq) SELECT id,table_id,seq FROM tbl_rows WHERE deleted=1 AND mtime < ?", now - TRASH_DAYS * 86400_000);
     this.d.sql.exec("DELETE FROM tbl_rows WHERE deleted = 1 AND mtime < ?", now - TRASH_DAYS * 86400_000);
     return old.length;
   }

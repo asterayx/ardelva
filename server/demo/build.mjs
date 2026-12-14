@@ -16,7 +16,7 @@ const config={
   vars:{
     DEMO_REVISION:process.env.GITHUB_SHA,
     DEMO_SSO:'on', OIDC_ISSUER:cfg.vars.OIDC_ISSUER, OIDC_CLIENT_ID:cfg.vars.OIDC_CLIENT_ID,
-    SESSION_IDLE_DAYS:'1', ORG_SINGLE:'on', PERSONAL_STORAGE:'local', ORG_CREATE:'allowlist', ORG_CREATORS:'demo-owner', ORG_SERVICE_MODE:'separate',
+    SESSION_IDLE_DAYS:'1', ORG_SINGLE:'on', PERSONAL_STORAGE:'sync', ORG_CREATE:'allowlist', ORG_CREATORS:'demo-owner', ORG_SERVICE_MODE:'separate',
     DEFAULT_SEARCH_MCP:'on',ALLOW_PUBLIC_LINKS:'0',DEFAULT_LLM_BASE_URL:'https://tg.ardelva.ai/v1',
   },
   durable_objects:{bindings:cfg.durable_objects.bindings.filter(b=>['USER','DIRECTORY','ORG'].includes(b.name))},
