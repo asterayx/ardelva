@@ -39,3 +39,30 @@ Demo SSO, local personal CRUD/persistence, viewer isolation, dashboard, members,
 ✓ memory metadata, narrow viewport, local dates, validation, approval with predecessor and stale confirmation
 == selfhost-verified ==
 [selfhost-e2e] ALL PASSED
+
+Additional browser checks on the demo baseline
+web-matrix.mjs at afcf51f expected 80 user bubbles on the first render.
+Chromium, Firefox and WebKit each displayed 32, as specified by the 64-message initial window in demo@6da819b.
+The updated test checks 32 user + 32 assistant rows, first/last user text,
+then 80 + 80 after paging. Chat.tsx is unchanged. Local Chromium output follows.
+✓ chromium-320x568-light
+✓ chromium-320x568-dark
+✓ chromium-375x812-light
+✓ chromium-375x812-dark
+✓ chromium-390x844-light
+✓ chromium-390x844-dark
+✓ chromium-430x932-light
+✓ chromium-430x932-dark
+✓ chromium-768x1024-light
+✓ chromium-768x1024-dark
+✓ chromium-1366x768-light
+✓ chromium-1366x768-dark
+✓ chromium-1920x1080-light
+✓ chromium-1920x1080-dark
+✓ chromium-2560x1440-light
+✓ chromium-2560x1440-dark
+✓ chromium touch, draft, multiple attachments, retry, landscape, settings
+✓ Web print preview + PDF 47224
+✓ chromium compact save status, editor toolbar, outline
+✓ chromium jump to latest, wrap code, denied clipboard
+✓ chromium 160 messages, Markdown table, wide code, download

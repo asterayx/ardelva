@@ -194,11 +194,24 @@ try {
       } }));
       await page.goto(dev.base + "/c/" + id);
       await page.locator(".md-table").waitFor();
-      assert.equal(await page.locator(".bubble").count(), 80);
+      // The initial 64 messages alternate between user and assistant.
+      // Only user messages have a .bubble. Verify both ends of the page.
+      const bubbles = page.locator(".convs-main .chat .bubble");
+      assert.equal(await bubbles.count(), 32);
+      assert.equal(await page.locator(".convs-main .chat .msg-assistant").count(), 32);
+      assert.equal(await bubbles.first().textContent(), "Message 96");
+      assert.equal(await bubbles.last().textContent(), "Message 158");
       assert.ok(await page.locator(".convs-main .chat").evaluate(el => el.scrollWidth <= el.clientWidth + 1));
       const chat = page.locator(".convs-main .chat");
       const jump = chat.getByRole("button", { name: "回到最新消息" });
       await chat.evaluate(el => { el.scrollTop = 0; });
+      const earlier = chat.locator(".more-rows");
+      await earlier.click();
+      await earlier.waitFor({state:"detached"});
+      assert.equal(await bubbles.count(), 80);
+      assert.equal(await chat.locator(".msg-assistant").count(), 80);
+      assert.equal(await bubbles.first().textContent(), "Message 0");
+      assert.equal(await bubbles.last().textContent(), "Message 158");
       await jump.click();
       await jump.waitFor({ state: "hidden" });
       assert.ok(await chat.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop < 2));
