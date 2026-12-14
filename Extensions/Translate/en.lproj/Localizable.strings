@@ -196,6 +196,7 @@
 "丢弃" = "Discard";
 "个人信息" = "Personal info";
 "个人和团队使用同一入口，也可以填写私有服务器地址。" = "Personal and team spaces share one address. You can also enter a private server address.";
+"个人知识库" = "Personal library";
 "中优先级" = "Medium priority";
 "临时会议" = "Ad-hoc meeting";
 "临时会议（不在日历里）" = "Ad-hoc meeting (not in calendar)";
@@ -248,6 +249,7 @@
 "任务" = "Task";
 "任务在服务器上运行，锁屏也不会中断；日历、提醒、定位等手机上的操作在需要时由手机执行。" = "Tasks run on the server and keep going when the phone is locked; calendar, reminders, location and other on-phone actions are done by the phone when needed.";
 "任意一句话，例如 我住在哪里" = "Any sentence, e.g. Where do I live?";
+"企业知识库" = "Enterprise library";
 "会把代码写进笔记，并存一份代码文件到附件。" = "Writes the code into the note and saves a copy as a file in attachments.";
 "会把源文件存进笔记附件，并截一张预览图放进笔记。" = "Saves the source file to note attachments and puts a preview screenshot in the note.";
 "会把这个文件复制进笔记附件。" = "Copies this file into note attachments.";
@@ -523,6 +525,7 @@
 "在开%@会议？" = "In a %@ meeting?";
 "在手机上录的是现场的声音。用手机开线上会议时，iOS 不允许别的 App 同时录会议声音，请用电脑上的网页录，或会后导入会议软件的转写。" = "Recording on the phone captures the sound in the room. iOS doesn't let other apps record an online meeting held on the phone — record from the web app on a computer, or import the meeting app's transcript afterwards.";
 "在手机上直接下载网页并去掉标签。不需要密钥，但读不了需要 JavaScript 渲染的页面。" = "Downloads the page on your phone and strips the markup. No key needed, but can't read pages that need JavaScript to render.";
+"在新窗口中打开" = "Open in New Window";
 "在浏览器里完成 Google 授权后回到这里，账户会出现在上面（下拉刷新）。" = "Finish Google authorization in the browser and come back here. The account will appear above (pull to refresh).";
 "在这一列右边加一列" = "Add a column to the right of this one";
 "在这一行下面加一行" = "Add a row below this one";
@@ -908,6 +911,7 @@
 "无法开始录音：%@" = "Couldn't start recording: %@";
 "无法开始朗读：%@" = "Couldn't start reading aloud: %@";
 "无法打开 PDF：%@" = "Couldn't open PDF: %@";
+"无法打开此文档" = "Unable to open this document";
 "无法打开登录页面" = "Couldn't open the sign-in page";
 "无法打开麦克风" = "Couldn't open the microphone";
 "无法打开麦克风：%@" = "Couldn't open the microphone: %@";
@@ -996,6 +1000,8 @@
 "未命名任务" = "Untitled task";
 "未回复" = "Not replied";
 "未完成" = "Not done";
+"未归档" = "Unfiled";
+"未归档的文件可在「标签」中查看" = "Find unfiled documents under Tags";
 "未知" = "Unknown";
 "未知设备" = "Unknown device";
 "未设置" = "Not set";
@@ -1248,6 +1254,7 @@
 "看不懂的条件（已忽略）：" = "Unrecognized conditions (ignored): ";
 "看不懂的条件：%@" = "Unrecognized conditions: %@";
 "知识库" = "Knowledge";
+"知识库首页" = "Library home";
 "硅基流动 SenseVoice" = "SiliconFlow SenseVoice";
 "确定" = "OK";
 "确定清空吗？此操作无法撤销。" = "Erase everything? This can't be undone.";
@@ -1262,6 +1269,7 @@
 "空响应" = "Empty response";
 "空白" = "Blank";
 "空白页" = "Blank page";
+"空间概览" = "Space overview";
 "立即整理" = "Consolidate now";
 "立即检查" = "Check now";
 "立即运行" = "Run now";

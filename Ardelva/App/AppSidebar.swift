@@ -72,13 +72,14 @@ enum SidebarMode: String, CaseIterable {
 /// 后退 / 前进记的一步
 enum NavPlace: Equatable {
     case page(SidebarItem)
+    case library(LibraryPlace)
     case note(String)
     case conversation(UUID)
 
     /// 刚切到某个页面马上又打开了里面的笔记 / 对话：算同一步
     func refines(_ item: SidebarItem) -> Bool {
         switch self {
-        case .note: return item == .notes
+        case .note, .library: return item == .notes
         case .conversation: return item == .chats
         case .page: return false
         }
@@ -123,12 +124,15 @@ enum NavPlace: Equatable {
 
 extension NavHistory {
     /// 后退（-1）/ 前进（1）：跳到记下的地方
-    func go(_ d: Int, navigate: (SidebarItem) -> Void, store: AppStore, notes: NotesStore) {
+    func go(_ d: Int, navigate: (SidebarItem) -> Void, store: AppStore, notes: NotesStore, workspace: LibraryWorkspace) {
         guard let p = step(d) else { return }
         switch p {
         case .page(let item):
             navigate(item)
             if item == .notes { notes.showRoot = true }
+        case .library(let place):
+            navigate(.notes)
+            workspace.request = place
         case .note(let path):
             navigate(.notes)
             notes.openPath = notes.currentPath(path) ?? path
@@ -271,6 +275,9 @@ struct SidebarRootView: View {
     @State private var selection: SidebarItem
     @State private var columns: NavigationSplitViewVisibility = .all
     @State private var history = NavHistory()
+    @State private var workspace = LibraryWorkspace()
+    @Environment(CloudSession.self) private var cloud
+    @Environment(\.scenePhase) private var phase
 
     init(initial: AppTab) {
         _selection = State(initialValue: StartPage.initialItem(SidebarItem(tab: initial)))
@@ -279,7 +286,7 @@ struct SidebarRootView: View {
     var body: some View {
         NavigationSplitView(columnVisibility: $columns) {
             AppSidebar(selection: selection, navigate: navigate)
-                .navigationSplitViewColumnWidth(min: 220, ideal: 280, max: 420)
+                .navigationSplitViewColumnWidth(min: 240, ideal: 292, max: 420)
                 .toolbar {
                     ToolbarItemGroup(placement: .topBarTrailing) {
                         NavHistoryButtons(history: history, go: go)
@@ -290,6 +297,21 @@ struct SidebarRootView: View {
                 .id(selection)
         }
         .navigationSplitViewStyle(.balanced)
+        .environment(workspace)
+        .task(id: cloud.api?.token) { await workspace.catalog.load(cloud.api) }
+        .onChange(of: phase) { _, state in
+            if state == .active { Task { await workspace.catalog.load(cloud.api) } }
+        }
+        .onChange(of: workspace.request) { _, place in
+            guard let place else { return }
+            if selection != .notes { navigate(.notes) }
+            history.record(place == .home ? .page(.notes) : .library(place))
+        }
+        .onChange(of: notesStore.library.session) {
+            workspace.request = nil
+            workspace.current = .home
+            history = NavHistory()
+        }
         // ⌘[ / ⌘]：侧栏收起时也能用
         .background {
             Group {
@@ -325,7 +347,7 @@ struct SidebarRootView: View {
     }
 
     private func go(_ d: Int) {
-        history.go(d, navigate: navigate, store: store, notes: notesStore)
+        history.go(d, navigate: navigate, store: store, notes: notesStore, workspace: workspace)
     }
 }
 
@@ -362,6 +384,7 @@ struct SidebarDetail: View {
 // MARK: - 侧栏
 
 struct AppSidebar: View {
+    @Environment(LibraryWorkspace.self) private var workspace
     let selection: SidebarItem
     let navigate: (SidebarItem) -> Void
     @Environment(AppStore.self) private var store
@@ -441,6 +464,11 @@ struct AppSidebar: View {
 
     @ViewBuilder private var notesList: some View {
         Section {
+            SidebarNavRow(String(localized: "知识库首页"), icon: "house",
+                          active: selection == .notes && activeNote == nil && workspace.current == .home) {
+                libraryQuery = ""
+                workspace.request = .home
+            }
             SidebarNavRow(String(localized: "新建页面"), icon: "plus", active: false, action: { newPage = true })
             SidebarNavRow(String(localized: "今日手帐"), icon: "calendar", active: false, action: openDaily)
         }
@@ -460,6 +488,7 @@ struct AppSidebar: View {
                              hidden: Set(pinnedNotes.map(NotePaths.key)), open: openNote)
         Section {
             SidebarFilterField(text: $libraryQuery)
+                .compactSidebarRow()
             if !libraryQuery.trimmingCharacters(in: .whitespaces).isEmpty {
                 SidebarNoteTree(activePath: activeNote, open: openNote, query: libraryQuery)
                 LibrarySearchMatches(query: libraryQuery) { path in
@@ -468,7 +497,9 @@ struct AppSidebar: View {
                 }
             } else {
             LibraryTabPicker()
+                .compactSidebarRow()
             PersonalLibraryButton()
+                .compactSidebarRow()
             if notes.library.expanded("personal", initial: true) {
                 KnowledgeShortcuts { route in
                     switch route {
@@ -477,6 +508,7 @@ struct AppSidebar: View {
                     default: break
                     }
                 }
+                .padding(.leading, 18).compactSidebarRow()
                 switch notes.library.tab {
                 case "tables":
                     SidebarTables(active: selection == .tables, navigate: navigate)
@@ -492,7 +524,7 @@ struct AppSidebar: View {
                     SidebarNoteTree(activePath: activeNote, open: openNote)
                 }
             }
-            OrganizationFolders()
+            OrganizationFolders().compactSidebarRow()
             }
         } header: {
             Text("知识库")
@@ -618,9 +650,15 @@ private struct SidebarModeSwitch: View {
             ForEach(SidebarMode.allCases, id: \.self) { m in
                 let on = m == mode
                 Button { pick(m) } label: {
-                    Image(systemName: m.icon)
-                        .font(.body)
-                        .foregroundStyle(on ? Theme.ink : Theme.secondaryInk)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 5) {
+                            Image(systemName: m.icon)
+                            Text(m.title).appFont(.caption, weight: .medium)
+                        }.fixedSize()
+                        Image(systemName: m.icon)
+                    }
+                        .font(.subheadline)
+                        .foregroundStyle(on ? Theme.action : Theme.secondaryInk)
                         .overlay(alignment: .topTrailing) {
                             if m == .chats, running > 0 {
                                 Circle().fill(Color.green).frame(width: 6, height: 6).offset(x: 5, y: -3)
@@ -946,7 +984,7 @@ private struct SidebarConversations: View {
             Text("还没有对话")
                 .appFont(.footnote)
                 .foregroundStyle(Theme.tertiaryInk)
-                .padding(.leading, 32)
+                .padding(.leading, 18)
                 .listRowBackground(Color.clear)
         }
         ForEach(entries) { e in
@@ -1035,6 +1073,7 @@ private struct SidebarConversationRow: View {
 
 /// 知识库的文件树（文件夹和笔记），上面一个按名字筛选的输入框；筛选时只留名字匹配的和它们所在的文件夹（全部展开）
 struct SidebarNoteTree: View {
+    @Environment(LibraryWorkspace.self) private var workspace
     var activePath: String?
     let open: (String) -> Void
     @Environment(NotesStore.self) private var notes
@@ -1114,7 +1153,7 @@ struct SidebarNoteTree: View {
             switch row {
             case .item(let item, let depth, let isOpen):
                 SidebarTreeRow(item: item, depth: depth, isOpen: isOpen,
-                               active: !item.isDir && activeKey == NotePaths.key(item.path)) {
+                               active: item.isDir ? workspace.current == .personal(item.path) : activeKey == NotePaths.key(item.path)) {
                     if item.isDir { toggle(item.path) } else { open(item.path) }
                 }
             case .more(let folder, let depth, let remaining):
@@ -1185,7 +1224,7 @@ private struct SidebarFilterField: View {
                 .strokeBorder(focused ? Color.accentColor : Theme.hairline, lineWidth: focused ? 1.5 : 0.5)
                 .allowsHitTesting(false)
         }
-        .padding(.leading, 18)
+        .frame(minHeight: 30)
         .listRowBackground(Color.clear)
     }
 }
@@ -1265,6 +1304,7 @@ struct SidebarTables: View {
 }
 
 private struct SidebarTreeRow: View {
+    @Environment(LibraryWorkspace.self) private var workspace
     let item: NotesStore.Item
     let depth: Int
     let isOpen: Bool
@@ -1275,19 +1315,17 @@ private struct SidebarTreeRow: View {
     @State private var iconError: String?
 
     var body: some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                Group {
-                    if item.isDir {
-                        Image(systemName: "chevron.right")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(Theme.tertiaryInk)
-                            .rotationEffect(.degrees(isOpen ? 90 : 0))
-                    } else {
-                        Color.clear
-                    }
-                }
-                .frame(width: 10, height: 10)
+        HStack(spacing: 3) {
+            if item.isDir {
+                LibraryDisclosure(expanded: isOpen, title: item.name, toggle: action)
+            } else {
+                Color.clear.frame(width: 18, height: 18)
+            }
+            Button {
+                if item.isDir { workspace.request = .personal(item.path) }
+                else { action() }
+            } label: {
+                HStack(spacing: 6) {
                 // 打开的文件夹：翻开的样子、强调色，名字加深；收起的是灰色（同网页）
                 if item.isDir, let ic = notes.folderIcon(item.path) {
                     // 自己设了图标的文件夹：显示图标，打开与否看箭头和名字
@@ -1311,21 +1349,14 @@ private struct SidebarTreeRow: View {
                         .accessibilityLabel(Text("有记忆建议"))
                 }
             }
-            .padding(.leading, 14 + CGFloat(depth) * 14)
-            // 每一层上级文件夹一条细竖线（对着它的箭头），一眼看出哪些在打开的文件夹里
-            .overlay(alignment: .topLeading) {
-                ForEach(0..<depth, id: \.self) { level in
-                    Rectangle()
-                        .fill(Theme.hairline)
-                        .frame(width: 1)
-                        .padding(.vertical, -5)
-                        .offset(x: 14 + CGFloat(level) * 14 + 4.5)
-                }
+                .frame(minHeight: 24)
+                .contentShape(Rectangle())
             }
-            .contentShape(Rectangle())
         }
+        .padding(.leading, 14 + CGFloat(depth) * 16)
         .buttonStyle(.plain)
         .contextMenu {
+            if item.isMarkdown { OpenLibraryWindow(document: .personal(item.path)) }
             // 文件夹图标存在服务器上，只有云端模式能设
             if item.isMarkdown || (item.isDir && notes.cloudAPI != nil) {
                 Button("图标…", systemImage: "face.smiling") { pickIcon = true }
@@ -1411,7 +1442,10 @@ private struct SidebarNoteLink: View {
         .compactSidebarRow()
         .modifier(SidebarHighlight(active: active))
         .accessibilityHint(path)
-        .contextMenu { PinButton(note: path) }
+        .contextMenu {
+            OpenLibraryWindow(document: .personal(path))
+            PinButton(note: path)
+        }
     }
 }
 

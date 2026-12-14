@@ -92,6 +92,16 @@ struct ArdelvaApp: App {
                     }
                 }
         }
+        WindowGroup(for: LibraryWindow.self) { $document in
+            LibraryDocumentWindow(window: document)
+                .environment(store)
+                .environment(runner)
+                .environment(memory)
+                .environment(cloud)
+                .environment(tts)
+                .environment(notes)
+                .appFont(.body)
+        }
     }
 }
 
