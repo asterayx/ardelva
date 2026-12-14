@@ -15,7 +15,7 @@ test at test/mrag-personal-index.test.ts:1:6468
 ✖ 事务回滚复用变更序号后仍按已提交的来源隔离 (204.365325ms)
   AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
   + actual - expected
-  
+
   + [
   +   {
   +     row: 1,
@@ -23,7 +23,7 @@ test at test/mrag-personal-index.test.ts:1:6468
   +   }
   + ]
   - []
-  
+
       at compare (test/mrag-personal-index.test.ts:43:12)
       at TestContext.<anonymous> (test/mrag-personal-index.test.ts:168:16)
       at Test.runInAsyncScope (node:async_hooks:227:14)
@@ -42,7 +42,7 @@ test at test/mrag-personal-index.test.ts:1:6468
 ✖ 事务回滚复用变更序号后仍按已提交的来源隔离，含后续变更 (142.26627ms)
   AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
   + actual - expected
-  
+
   + [
   +   {
   +     row: 1,
@@ -50,7 +50,7 @@ test at test/mrag-personal-index.test.ts:1:6468
   +   }
   + ]
   - []
-  
+
       at compare (test/mrag-personal-index.test.ts:43:12)
       at TestContext.<anonymous> (test/mrag-personal-index.test.ts:168:16)
       at Test.runInAsyncScope (node:async_hooks:227:14)

@@ -33,3 +33,17 @@
 下一轮在计时前等待 10 秒，HTTP/2 发送明确的内容类型和长度。仅在只读模块自检遇到连接故障、502 或 503 时尝试一次备用 HTTPS 客户端。授权拒绝和模块自检不通过立即停止。首个成功传输固定本轮协议，建库、查询和清理均不重试。MRAG_TRANSPORT 只记录动作、协议和状态，0 表示未获得可用 HTTP 状态。另对分区首次绑定使用命名空间派生 ID 与当前对象 ID 比对，避免依赖远程对象名可见性，后续每次仍校验范围和代次。该改动只影响分区 RPC，不解释此前发生在建库前的中断。
 
 [本地 workerd 自检](results/scale/local-shard-id.jsonl)两类各 10 个热请求通过，撤权生效并清理两个对象。[独立对象测试](results/scale/local-store-id.jsonl)验证两个个人对象和一个共享组织的写入、重建、撤销和恢复，外发次数为 0。该环境未经过托管入口。
+
+## 双 Worker 传输复现
+
+交叉评审结合首轮事件顺序，确认 abi 在分配任何用户和组织对象前执行，无法将该次中断归因于对象绑定或查询。使用[双 Worker 测试](../../server/test/mrag-scale/bridge.mjs)在本机装载实际发布包装入口和合成服务，用 HTTP/2 回环连接驱动服务绑定。只在本机替换随机验证值，拒绝对外访问。[首轮状态](results/scale/bridge94-status.jsonl)显示匿名 404、有效自检 200、外发 0。[原始结果](results/scale/bridge94.jsonl)中小库 22 次查询、撤销恢复和清理通过。回环连接没有外网 TLS、边缘策略和实际跨节点通信。复审还发现首个连接有可能耗尽整个 10 秒握手时限。下一次构建为 HTTP/2 预留最多 4 秒，备用客户端共用剩余总期限。收到 HTTP 200 但 JSON 不合格会记录 200 并停止。
+
+```sh
+export GITHUB_SHA=$(git rev-parse HEAD) WRANGLER_SEND_METRICS=false
+npm run build && node demo/build.mjs && node demo/scale-release.mjs --dry-run
+node test/mrag-scale/bridge.mjs
+```
+
+个人检索的回滚处理、独立差分、审查与每用户内存限制详见[候选复用](personal-window.md)。该开关仅在合成 Worker 与测试中使用。
+
+候选 45b654c 完成类型检查、构建与 Wrangler 本地打包。[服务器 862 项](results/scale/server95.txt)和[专项严格检查 47 项](results/scale/strict95.txt)均通过，两个集合有交集。[双 Worker 请求](results/scale/bridge95.jsonl)、[入口检查](results/scale/bridge95-status.jsonl)和[不同测试对象的写入重建](results/scale/store95.jsonl)均通过。两轮基于同一套调用方式，旧版使用当时的构建产物、新版使用同步 PR #94 后的构建产物。
