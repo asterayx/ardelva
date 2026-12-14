@@ -2,7 +2,8 @@
 import assert from "node:assert/strict";
 import { launchBrowser, startDevServer } from "./embed/host.mjs";
 
-const dev = await startDevServer(18774, "alice-key", { "bob-key": "bob" });
+// Exercise the direct server editor contract. personal-storage-audit covers replicas.
+const dev = await startDevServer(18774, "alice-key", { "bob-key": "bob" }, "PERSONAL_STORAGE=server\n");
 let browser;
 try {
   browser = await launchBrowser();

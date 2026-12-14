@@ -78,6 +78,7 @@ jobs:
           node ../website/build.mjs
           node test/product-site.mjs
           npm run test:embed
+          ONLY_SYNC=1 node test/personal-storage-audit.mjs
           npm run test:enterprise
           npm run test:recovery
           npm run test:org-example
