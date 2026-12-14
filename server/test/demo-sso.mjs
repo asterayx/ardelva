@@ -9,6 +9,7 @@ export async function testDemo(base,token) {
     assert.equal(r.status,200,path+" "+r.status);
     return r.json();
   };
+  assert.equal((await owner("/me")).personalStorage,"sync");
   const {org}=await owner("/orgs",{name:"云杉科技"});
   const o="/o/"+org.id;
   await owner(o+"/initialize",{about:"演示企业",groups:["市场","交付"],services:[],docs:[]});
@@ -91,7 +92,7 @@ export async function testDemo(base,token) {
     for(const [path,method] of [[o,"PATCH"],[o+"/config","GET"],[o+"/audit","GET"],[o+"/invite-links","GET"],
       [o+"/members/tester","DELETE"],[o+"/dashboard","PUT"],[o+"/reindex","POST"],[o+"/spaces/directory","POST"],
       [root+"/create","POST"],[root+"/cell/"+dept.id,"POST"],[root+"/review/"+dept.id,"POST"],
-      ["/notes/file","PUT"],["/tables","POST"],["/o/o-other/spaces","GET"],
+      ["/notes/file","PUT"],["/tables","POST"],["/personal/tables","POST"],["/o/o-other/spaces","GET"],
       ["/ws","GET"],["/orgs","POST"],["/config","GET"],["/sessions","GET"],["/conversations","POST"]]){
       assert.equal((await api(path,method,method==="GET"?undefined:{})).status(),403,path);
     }

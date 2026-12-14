@@ -134,7 +134,7 @@ export const NotesAPI = {
   trashFile: (id: string) => api<{ path: string; content: string }>("GET", `/notes/trash/file?${q({ id })}`),
   restore: async (ids: string[]) => {
     const r = await api<{ restored: NoteMeta[] }>("POST", "/notes/trash/restore", { ids });
-    useNotes.getState().apply(r.restored);
+    if (!auth.syncedLibrary) useNotes.getState().apply(r.restored);
     return r.restored;
   },
   purge: (ids: string[]) => api<{ purged: number }>("POST", "/notes/trash/purge", { ids }),
@@ -168,7 +168,7 @@ export const NotesAPI = {
   revision: (id: string, rev: number) => api<{ rev: number; content: string }>("GET", `/notes/revisions?${q({ id, rev })}`),
   fromChat: async (body: { convId: string; messageIds?: string[]; appendTo?: string; folder?: string; title?: string }) => {
     const r = await api<SaveResult>("POST", "/notes/from-chat", body);
-    useNotes.getState().apply([r.note]);
+    if (!auth.syncedLibrary) useNotes.getState().apply([r.note]);
     return r;
   },
   /// 存一个附件（服务器起不重复的名字，同样内容不重复存），返回文件名

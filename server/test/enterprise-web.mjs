@@ -219,15 +219,17 @@ try{
    await e.page.getByRole("button",{name:"阅读",exact:true}).click();
    await e.page.locator(".notes.has-note .cm-h1").filter({hasText:"欢迎加入 "+width}).waitFor();
    await e.page.locator(".notes .topbar").getByRole("button",{name:"更多",exact:true}).click();
-   await e.page.getByRole("button",{name:"下载 Markdown",exact:true}).waitFor();
+   await e.page.getByRole("button",{name:"下载 .md",exact:true}).waitFor();
    assert.equal(await e.page.getByRole("button",{name:"移入回收站"}).count(),0);
-   const history=e.page.locator(".document-versions");
-   await history.locator("summary").click();
-   await history.getByRole("button",{name:"载入为草稿"}).last().click();
-   await e.page.getByText("正在预览历史版本",{exact:false}).waitFor();
+   await e.page.getByRole("button",{name:"历史版本",exact:true}).click();
+   const history=e.page.getByRole("dialog",{name:"历史版本",exact:true});
+   await history.locator(".history-list button").last().click();
+   await history.getByRole("button",{name:"全文",exact:true}).click();
+   await history.locator(".history-view").waitFor();
    // Wait beyond the debounce interval, then leave the editor. No version
    // should be published merely by viewing a historical draft.
    await e.page.waitForTimeout(1400);
+   await history.getByRole("button",{name:"关闭",exact:true}).click();
    await e.call("go","/enterprise");
    await e.page.getByText("北辰",{exact:true}).click();
    for(const view of [page,e.page]){

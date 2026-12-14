@@ -89,6 +89,7 @@ struct LibraryPicker: View {
     let catalog: LibraryCatalog
     let go: (NotesRoute) -> Void
 
+    @State private var confirmingLink = false
     private var selection: LibraryMembership.Organization? { catalog.selected(notes.library) }
     private func title(_ org: LibraryMembership.Organization) -> String {
         catalog.organizations.count == 1 ? String(localized: "企业知识库") : org.name
@@ -114,6 +115,20 @@ struct LibraryPicker: View {
                 .accessibilityLabel("选择知识库")
                 .accessibilityValue(Text(name))
                 .help(name)
+            }
+            if selection == nil && notes.migrationAccount != nil {
+                Button { confirmingLink = true } label: {
+                    Image(systemName: "icloud.and.arrow.up").foregroundStyle(.orange)
+                }
+                .accessibilityLabel("确认同步本机资料")
+                .confirmationDialog("将本机文档、附件和表格与当前账号合并？共用账号请勿继续。", isPresented: $confirmingLink, titleVisibility: .visible) {
+                    Button("确认同步本机资料") {
+                        Task {
+                            do { try await notes.linkPersonalLibrary() }
+                            catch { notes.syncError = error.localizedDescription }
+                        }
+                    }
+                }
             }
             if catalog.failed.contains("") {
                 Button {

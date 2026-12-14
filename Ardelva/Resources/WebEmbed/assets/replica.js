@@ -1,0 +1,1 @@
+import{d as e,o as t,r as n}from"./apiBridge.js";Object.assign(window,{ardelva:{apiReply:n,async sync(n){try{let r=await t(`/tables/_sync`,{method:`GET`},n);e(`finished`,{ok:r?.ok===!0})}catch{e(`finished`,{ok:!1})}}}}),e(`ready`);

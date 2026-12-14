@@ -372,3 +372,6 @@
 "已添加 %lld 条待办" = "Added %lld tasks";
 "选择知识库" = "Select library";
 "暂无可访问的空间" = "No spaces available";
+
+"确认同步本机资料" = "Connect this library";
+"将本机文档、附件和表格与当前账号合并？共用账号请勿继续。" = "Merge this device’s documents, attachments and tables with the current account? Do not continue on a shared account.";

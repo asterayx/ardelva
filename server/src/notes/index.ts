@@ -980,7 +980,7 @@ export class NotesService {
   }
 
   /// 保存附件（图片、PDF 等）。同路径已存在时覆盖（附件不做合并，以最后一次为准）
-  async saveBlob(rawPath: string, data: Uint8Array, contentType: string, device: string | null, reqId?: string | null): Promise<NoteMeta> {
+  async saveBlob(rawPath: string, data: Uint8Array, contentType: string, device: string | null, reqId?: string | null, baseRev?: number): Promise<NoteMeta> {
     const path = this.requirePath(rawPath);
     if (isMarkdown(path)) throw new NoteError("Markdown 笔记请用 PUT /notes/file");
     if (data.byteLength > MAX_ATTACHMENT_BYTES) throw new NoteError("附件超过 20 MB");
@@ -989,6 +989,8 @@ export class NotesService {
     if (!cur) cur = this.byPath(path);
     if (cur && !cur.deleted && cur.kind !== "file") throw new NoteError("这个路径已经有同名的笔记或文件夹", 409);
     if (cur && !cur.deleted && cur.hash === hash && cur.path === path) return this.meta(cur);
+    if (baseRev !== undefined && (cur && !cur.deleted ? cur.rev : 0) !== baseRev)
+      throw new NoteError("附件在其他设备上有更新", 409);
     const id = cur?.id ?? (reqId && UUID.test(reqId.toUpperCase()) ? reqId.toUpperCase() : crypto.randomUUID().toUpperCase());
     if (this.occupied(path, id)) throw new NoteError("这个路径已被占用", 409);
     const rev = (cur?.rev ?? 0) + 1;
@@ -1046,7 +1048,7 @@ export class NotesService {
   }
 
   /// 新建空文件夹（有内容的文件夹不需要单独建，由文件路径隐含）
-  mkdir(rawPath: string, device: string | null): NoteMeta {
+  mkdir(rawPath: string, device: string | null, requested?: string): NoteMeta {
     const path = this.requirePath(rawPath);
     const cur = this.byPath(path);
     if (cur && !cur.deleted) {
@@ -1054,7 +1056,8 @@ export class NotesService {
       throw new NoteError("已经有同名的笔记或文件", 409);
     }
     if (this.occupied(path)) throw new NoteError("这个路径已被占用", 409);
-    const id = cur?.id ?? crypto.randomUUID().toUpperCase();
+    if (requested && (!UUID.test(requested) || this.byId(requested))) throw new NoteError("目录标识不可用", 409);
+    const id = cur?.id ?? requested ?? crypto.randomUUID().toUpperCase();
     const now = Date.now();
     this.d.sql.exec(
       `INSERT INTO notes (id, path, path_key, kind, rev, seq, size, hash, mtime, created, deleted, device, title)

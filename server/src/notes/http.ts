@@ -12,7 +12,10 @@ export async function handleNotesHTTP(notes: NotesService, req: Request, seg: st
   const ref = () => ({ id: q.get("id"), path: q.get("path") });
   try {
     const sub = seg[1] ?? "";
-    if (!sub && m === "GET") return json(notes.changes(Number(q.get("since")) || 0, Number(q.get("limit"))));
+    if (!sub && m === "GET") {
+      const page = notes.changes(Number(q.get("since")) || 0, Number(q.get("limit")));
+      return json(q.has("replica") ? {...page, prefs:notes.noteSettings()} : page);
+    }
     if (sub === "file") {
       if (m === "GET") {
         const r = notes.read(ref());
@@ -32,7 +35,7 @@ export async function handleNotesHTTP(notes: NotesService, req: Request, seg: st
     }
     if (sub === "blob" && m === "PUT") {
       const type = (req.headers.get("content-type") ?? "application/octet-stream").split(";")[0].trim();
-      return json({ note: await notes.saveBlob(q.get("path") ?? "", new Uint8Array(await req.arrayBuffer()), type, device, q.get("id")) });
+      return json({ note: await notes.saveBlob(q.get("path") ?? "", new Uint8Array(await req.arrayBuffer()), type, device, q.get("id"), q.has("baseRev") ? Number(q.get("baseRev")) : undefined) });
     }
     if (sub === "raw" && m === "GET") {
       const r = notes.read(ref());
@@ -100,8 +103,8 @@ export async function handleNotesHTTP(notes: NotesService, req: Request, seg: st
       return json(await notes.importFile(q.get("name") ?? "", new Uint8Array(await req.arrayBuffer()), q.get("folder") ?? "", device));
     }
     if (sub === "dir" && m === "POST") {
-      const b = await req.json<{ path?: string }>();
-      return json({ note: notes.mkdir(b.path ?? "", device) });
+      const b = await req.json<{ path?: string; id?: string }>();
+      return json({ note: notes.mkdir(b.path ?? "", device, b.id) });
     }
     if (sub === "move" && m === "POST") {
       const b = await req.json<{ id?: string; from?: string; to?: string }>();

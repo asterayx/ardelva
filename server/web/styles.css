@@ -3089,3 +3089,5 @@ button.dt-chip { cursor: pointer; }
 
 .pop-menu { max-height: min(70vh, calc(100dvh - 100px)); overflow-y: auto; }
 .pop-menu hr { border: 0; border-top: 1px solid var(--hairline); margin: 4px 6px; }
+.replica-status { display:flex; align-items:center; flex-wrap:wrap; gap:2px; }
+.replica-status .btn { font-size:12px; min-height:28px; padding:3px 7px; color:var(--muted); }

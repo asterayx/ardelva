@@ -3,6 +3,8 @@
 // 跳到表格以外的地方（关联的笔记）、下载导出的文件交给 App。表格页之间的跳转用内存里的地址（不改网页地址）。
 import "../styles.css";
 import "./embed.css";
+import { useEffect, useState } from "react";
+import { lang } from "../lib/i18n";
 import { createRoot } from "react-dom/client";
 import { Route, Router, Switch } from "wouter";
 import { memoryLocation } from "wouter/memory-location";
@@ -14,7 +16,7 @@ import { apiReply, installFetchShim, saveTable } from "./apiBridge";
 
 installFetchShim();
 
-const mem = memoryLocation({ path: "/tables" });
+const mem = memoryLocation({ path: "/tables", record:true });
 
 /// 表格页以内的地址在这里切换；别的（/notes/<id> 等）交给 App
 function go(to: string, opts?: { replace?: boolean }) {
@@ -33,9 +35,45 @@ tableHost.agent = false;
 // 助理在 App 自己的界面里：点 ✨ 告诉 App 是哪张表、哪个视图、勾选了哪些行
 tableHost.askAgent = (ctx) => post("agent", ctx);
 
+function refresh(id:string|null=null) {
+  const path=mem.history.at(-1)??"/tables";
+  const active=/^\/tables\/([^/?]+)/.exec(path)?.[1];
+  useTablesVersion.getState().bump(id??active??null);
+}
+function SyncStatus() {
+  const [pending,setPending]=useState(false);
+  const [conflicts,setConflicts]=useState<unknown[]>([]);
+  useEffect(()=>{
+    const status=(e:Event)=>setPending(!(e as CustomEvent).detail);
+    const conflict=(e:Event)=>setConflicts((e as CustomEvent).detail);
+    const resume=()=>{ if (!document.hidden) refresh(); };
+    window.addEventListener("table-sync",status);
+    window.addEventListener("table-conflict",conflict);
+    window.addEventListener("online",resume);
+    document.addEventListener("visibilitychange",resume);
+    return ()=>{
+      window.removeEventListener("table-sync",status);
+      window.removeEventListener("table-conflict",conflict);
+      window.removeEventListener("online",resume);
+      document.removeEventListener("visibilitychange",resume);
+    };
+  },[]);
+  if(!pending && !conflicts.length)return null;
+  const save=()=>{
+    const reader=new FileReader();
+    reader.onload=()=>post("download",{path:"device:"+String(reader.result).split(",")[1],filename:"Ardelva-table-conflicts.json"});
+    reader.readAsDataURL(new Blob([JSON.stringify(conflicts,null,2)],{type:"application/json"}));
+  };
+  return <div className="replica-status">
+    {pending && <button className="btn ghost sm" onClick={()=>refresh()}>{lang==="en"?"Saved locally · Retry sync":"已保存到本机 · 重试同步"}</button>}
+    {!!conflicts.length && <button className="btn ghost sm" onClick={save}>{lang==="en"?"Export table conflicts":"导出表格冲突版本"} ({conflicts.length})</button>}
+  </div>;
+}
+
 function App() {
   return (
     <Router hook={useLocation} searchHook={mem.searchHook}>
+      <SyncStatus />
       <Switch>
         <Route path="/tables/:id">{(p) => <TablesPage id={p.id} menu={null} />}</Route>
         <Route><TablesPage menu={null} /></Route>
@@ -53,7 +91,7 @@ Object.assign(window, {
     go: (path: string) => mem.navigate(path),
     look: (l: Look) => applyLook(l),
     /// 服务器上的表格变了（App 收到 tables_changed）
-    changed: (tableId: string | null) => useTablesVersion.getState().bump(tableId),
+    changed: refresh,
     apiReply,
   },
 });
