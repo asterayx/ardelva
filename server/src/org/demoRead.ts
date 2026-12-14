@@ -1,0 +1,42 @@
+import type { Env } from "../types";
+import { limitedBody } from "../requestLimit";
+import { call, directoryStub, orgStub } from "./stubs";
+
+// Only reached after session verification. Never use the owner token, a member
+// alias, or a client-supplied role. Raw (not URL-decoded) paths are deliberate.
+export function demoReadAllowed(method: string, path: string) {
+  if (method === "GET") {
+    return ["", "/", "/dashboard", "/index-status", "/groups", "/members", "/usage",
+      "/spaces", "/spaces/shared", "/spaces/names", "/spaces/templates"].includes(path)
+      || /^\/spaces\/[0-9a-f-]+(?:\/index|\/(?:detail|file)\/[0-9a-f-]+|\/version\/[0-9a-f-]+\/[0-9]+)?$/.test(path);
+  }
+  // These queries take structured filters and cursors, but never save them.
+  return method === "POST" && (path === "/spaces/search" ||
+    /^\/spaces\/[0-9a-f-]+\/(?:search|(?:activity|page|summary|embed|chart)\/[0-9a-f-]+)$/.test(path));
+}
+
+const denied = () => Response.json({error:"演示组织仅供查看"}, {status:403});
+export async function demoRead(env: Env, req: Request, url: URL, session: string, userId: string) {
+  const path = url.pathname;
+  if (env.ORG_SINGLE !== "on" || !env.DIRECTORY || !env.ORG || req.headers.has("upgrade")) return denied();
+  const basic = req.method==="GET" && (path==="/api/me" || path==="/api/orgs");
+  const match = /^\/api\/o\/(o-[a-z0-9]+)(\/.*)?$/.exec(path);
+  if (!basic && (!match || !demoReadAllowed(req.method,match[2]??""))) return denied();
+  const org = await call<{id:string;name:string}>(directoryStub(env),"/internal/demo-company",{});
+  const noStore = {"cache-control":"private, no-store"};
+  if (basic) {
+    const value = path==="/api/me"
+      ? {userId,sessionId:session,name:null,email:null,demoOrg:org.id}
+      : {orgs:[{...org,role:"admin"}],invites:[],single:true,spacesEnabled:true,canCreate:false};
+    return Response.json(value,{headers:noStore});
+  }
+  if (!match || match[1]!==org.id) return denied();
+  const body = req.method==="POST" ? await limitedBody(req,256*1024) : undefined;
+  if (body===null) return Response.json({error:"内容过长"},{status:413});
+  const response = await orgStub(env,org.id).fetch("https://do"+path+url.search,{
+    method:req.method,body,headers:{"x-demo-read":"1","content-type":"application/json"}
+  });
+  const headers=new Headers(response.headers);
+  headers.set("cache-control","private, no-store");
+  return new Response(response.body,{status:response.status,headers});
+}

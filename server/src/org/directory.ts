@@ -1,7 +1,6 @@
 // 全局目录（Durable Object，全局一个）：用户属于哪些组织、发给某个邮箱的邀请、组织名称。
 // 只是索引：成员关系以各组织的 Org 为准（Org 增删成员后回写这里）。只在登录、打开组织列表、建组织时访问
-import { visitor } from "./visitors";
-import { configureNetGuard } from "../netguard";
+
 import { canCreateOrg, spacesEnabled } from "./deployment";
 import { applyChanges } from "./sync";
 import { DurableObject } from "cloudflare:workers";
@@ -52,10 +51,11 @@ export class Directory extends DurableObject<Env> {
     try {
       switch (path) {
         // 登录 / 打开组织列表：记下资料，加入默认组织，返回所在组织和待处理的邀请
-        case "/internal/visitor":
-          if(this.env.DEMO_VISITORS!=="on")return json({},404);
-          configureNetGuard(this.env);
-          return visitor(this.sql,b);
+        case "/internal/demo-company": {
+          if(this.env.DEMO_SSO!=="on" || this.env.ORG_SINGLE!=="on")return json({},404);
+          const rows=this.sql.exec("SELECT id,name FROM orgs LIMIT 2").toArray();
+          return rows.length===1 ? json(rows[0]) : json({error:"演示组织尚未就绪"},503);
+        }
         case "/internal/me": {
           const u = this.saveUser(b.user as DirectoryUser);
           await this.ensureDefault(u);

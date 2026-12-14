@@ -6,8 +6,9 @@ import { testWorkspace } from "./workspace.mjs";
 import { generateKeyPairSync, createHash, sign, randomBytes } from "node:crypto";
 import assert from "node:assert/strict";
 
-const IDP_PORT = 18951;
-const WORKER_PORT = 18797;
+const demo = process.argv.includes("--demo");
+const IDP_PORT = demo ? 18952 : 18951;
+const WORKER_PORT = demo ? 18798 : 18797;
 const BASE = `http://127.0.0.1:${WORKER_PORT}`;
 const ISSUER = `http://127.0.0.1:${IDP_PORT}/oidc`;
 const CLIENT_ID = "ardelva-test", CLIENT_SECRET = "s3cret-for-tests";
@@ -167,6 +168,7 @@ async function main() {
   const cwd = testWorkspace([
     `AUTH_TOKENS={"${LEGACY}":"tester"}`, "MASTER_KEY=local-master-key", "DEFAULT_SEARCH_MCP=off",
     `OIDC_ISSUER=${ISSUER}`, `OIDC_CLIENT_ID=${CLIENT_ID}`, `OIDC_CLIENT_SECRET=${CLIENT_SECRET}`,
+    ...(demo?["DEMO_SSO=on","ORG_SINGLE=on","ORG_CREATE=allowlist","ORG_CREATORS=tester","PERSONAL_STORAGE=local"]:[]),
     `USER_ALIASES={"old-owner":"tester"}`,
   ].join("\n") + "\n");
   let out = "";
@@ -181,6 +183,10 @@ async function main() {
     }
     assert.equal((await (await fetch(BASE + "/api/health")).json()).login, "oidc");
     log("worker up");
+    if(demo){
+      currentUser={...currentUser,sub:"old-owner"};
+      return await (await import("./demo-sso.mjs")).testDemo(BASE,LEGACY);
+    }
 
     // 1. 网页登录
     const web = new Browser();

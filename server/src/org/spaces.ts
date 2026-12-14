@@ -322,6 +322,7 @@ export class Spaces {
     internalCopy = false,
     orgAdmin = false,
     uploaded?: ObjectFile,
+    demoReader = false,
   ): unknown {
     const [, space, op, id] = seg;
     const get = method === "GET",
@@ -404,8 +405,8 @@ export class Spaces {
         .exec<SpaceRow>("SELECT * FROM spaces ORDER BY rowid DESC")
         .toArray()
         .flatMap((s) => {
-          const r = Math.max(manager ? 0 : -1, this.rank(s, actor));
-          return r < 0 || (s.archived && r < 4 && !manager) ? [] : [{ ...s, category:this.category(s.id), role: roles[r] }];
+          const r = demoReader ? 0 : Math.max(manager ? 0 : -1, this.rank(s, actor));
+          return r < 0 || (s.archived && r < 4 && (!manager || demoReader)) ? [] : [{ ...s, category:this.category(s.id), role: roles[r] }];
         });
       return {
         actor,
@@ -435,14 +436,14 @@ export class Spaces {
     check(s, "空间不存在或无权访问", 404);
     const direct = this.rank(s, actor);
     const category = this.category(space);
-    if(manager && direct < 0 && (get || op === "page" || op === "summary"))
+    if(!demoReader && manager && direct < 0 && (get || op === "page" || op === "summary"))
       this.audit(actor, "space.admin.read", id || space);
     const scope=this.enterprise && id && op ? policy(db,id) : undefined;
     const limited=scope?.inherit===false && s.owner!==actor && !manager;
     const inherited=limited?-1:direct;
     const additional=scope && directOps.has(op)?grant(db,id,actor):-1;
     const standalone=inherited<0 && !manager;
-    const rank = Math.max(manager ? 0 : -1, inherited, additional),
+    const rank = demoReader ? 0 : Math.max(manager ? 0 : -1, inherited, additional),
       admin = rank >= 3,
       editor = rank >= 2;
     if (op === "request" && !get && rank < 0 && !s.archived) {
@@ -576,7 +577,7 @@ export class Spaces {
           .map((r) => r.actor),
       );
       return {
-        ...s, category, manager,
+        ...s, category, manager: manager && !demoReader, ...(demoReader?{demoReader:true}:{}),
         ...(rank === 4 ? this.linkInfo(space) : {}),
         actor,
         role: roles[rank],

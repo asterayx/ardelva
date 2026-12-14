@@ -182,7 +182,7 @@ function useSpaceRoute(native: boolean) {
   };
 }
 
-export function TeamSpaces({ menu, native = false }: { menu: ReactNode; native?: boolean }) {
+export function TeamSpaces({ menu, native = false, demoReader }: { menu: ReactNode; native?: boolean; demoReader?:boolean }) {
   const version = useStore((s) => s.configVersion);
   const { data, status, refresh } = useData<MyOrgs>((s) => Orgs.mine(s), version);
   const route = useSpaceRoute(native);
@@ -207,7 +207,7 @@ export function TeamSpaces({ menu, native = false }: { menu: ReactNode; native?:
   const org = paused ? undefined : current?.id;
   const directory:Directory = children => (
     <>
-      <TopBar menu={menu} title="" capsule={data?.single?t("企业知识库"):t("团队空间")} />
+      {!demoReader&&<TopBar menu={menu} title="" capsule={data?.single?t("企业知识库"):t("团队空间")} />}
       <div className="page">
         <div className={"page-inner team"+(data?.single?" company-library":"")}>
           {(!data?.single || !current) && <header className="team-scope">
@@ -255,11 +255,11 @@ export function TeamSpaces({ menu, native = false }: { menu: ReactNode; native?:
       </div>
     </>
   );
-  return org ? <Library directory={directory} enterprise={!!data?.single} key={org} org={org} base={"/o/" + encodeURIComponent(org) + "/spaces"} native={native} /> : directory(null);
+  return org ? <Library demoReader={demoReader} directory={directory} enterprise={!!data?.single} key={org} org={org} base={"/o/" + encodeURIComponent(org) + "/spaces"} native={native} /> : directory(null);
 }
 
 type Directory=(children:ReactNode)=>ReactNode;
-function Library({ org, base, native,enterprise,directory }: {directory:Directory;enterprise:boolean; org: string; base: string; native: boolean }) {
+function Library({ org, base, native,enterprise,directory,demoReader }: {demoReader?:boolean;directory:Directory;enterprise:boolean; org: string; base: string; native: boolean }) {
   const { data, status, refresh } = useData<SpaceHome>((signal) => api("GET", base, undefined, { signal }));
   const route = useSpaceRoute(native);
   const shared=useData<{space:string;item:Item}[]>(signal=>enterprise?api("GET",base+"/shared",undefined,{signal}):Promise.resolve([]),data?.spaces.length);
@@ -336,7 +336,7 @@ function Library({ org, base, native,enterprise,directory }: {directory:Director
       {enterprise&&!!shared.data?.length&&<details className="team-card"><summary>{t("与我共享")} · {shared.data.length}</summary>
         {shared.data.map(({space,item})=><button key={item.id} className="team-row" onClick={()=>open(space,item.id)}>{item.title}</button>)}
       </details>}
-      <TeamDirectory {...{ base, refresh }} />
+      {!demoReader&&<TeamDirectory {...{ base, refresh }} />}
       {!!data?.spaces.length && (
         <form
           className="team-line"
@@ -366,7 +366,7 @@ function Library({ org, base, native,enterprise,directory }: {directory:Director
           </button>
         </form>
       )}
-      {hits && (
+      {!demoReader && hits && (
         <div className="team-card">
           <TeamAssistant {...{ base, hits }} />
         </div>
@@ -407,6 +407,7 @@ function Library({ org, base, native,enterprise,directory }: {directory:Director
           </button>
         ))}
       </div>
+      {!demoReader&&<>
       <form
         className="team-card"
         onSubmit={(e) => {
@@ -464,6 +465,7 @@ function Library({ org, base, native,enterprise,directory }: {directory:Director
           </button>
         </div>
       </details>
+      </>}
     </>
   );
 }
@@ -559,7 +561,7 @@ function Room({
   const entry = native ? localEntry : route.item;
   const [folder, chooseFolder] = useState("");
   const [localTab, setTab] = useState("items");
-  const tab = native ? localTab : ["members","inbox","trash"].includes(route.tab) ? route.tab : "items";
+  const tab = native ? localTab : (s?.demoReader ? ["members"] : ["members","inbox","trash"]).includes(route.tab) ? route.tab : "items";
   const [kind, setKind] = useState("");
   const [query, setQuery] = useState("");
   const [found, setFound] = useState<Item[]>();
@@ -712,7 +714,7 @@ function Room({
               {[
                 ["items", t("内容")],
                 ["members", t("成员")],
-                ["inbox", t("通知")],
+                ...(s.demoReader ? [] : [["inbox", t("通知")]]),
                 ...(editor ? [["trash", t("回收站")]] : []),
               ].map(([id, name]) => (
                 <button
@@ -781,8 +783,8 @@ function Room({
                       {!tags.length&&<span>{t("暂无标签")}</span>}
                     </div>}
                     {home && !found && !tag && libraryTab==="files" && <Homepage {...{s,go,base}} key={home.id} item={home}/>}
-                    <KnowledgeAsk key={base} base={base.slice(0,base.lastIndexOf("/"))} room={s} rooms={rooms}
-                      open={(sid,item)=>sid===s.id?go(item??""):navigate(sid,item)}/>
+                    {!s.demoReader&&<KnowledgeAsk key={base} base={base.slice(0,base.lastIndexOf("/"))} room={s} rooms={rooms}
+                      open={(sid,item)=>sid===s.id?go(item??""):navigate(sid,item)}/>}
                     {!found && !tag && rooms.filter(r=>r.parent===s.id&&!r.archived).map(r=>
                       <RoomTree key={r.id} s={r} {...{rooms,org}} open={navigate} tab={libraryTab}/>)}
                     {(libraryTab!=="tags"||tag||found) && <div className="library-folder">
@@ -942,6 +944,12 @@ function Access({ s, send, back, admin }: { s: SpaceData; send: Send; back: () =
           </span>
         ))}
       </div>
+      {s.demoReader && !!s.grants.length && <>
+        <h3>{t("访问权限")}</h3>
+        {s.grants.map(g=><div className="team-line" key={g.subject}>
+          <span>{label(g.subject)}</span><small>{permissions()[g.role]}</small>
+        </div>)}
+      </>}
       {admin && (
         <>
           <label>
@@ -1405,7 +1413,7 @@ function Detail({
         {!!item.tags?.length&&<div>{item.tags.map(tag=>"#"+tag).join("  ")}</div>}
         <div className="team-line">
           {(admin||s.manager)&&!item.home&&!item.directory&&<button className="btn sm" onClick={()=>{showPanel(undefined);manage(true)}}>{t("文档访问权限")}</button>}
-          {item.kind!=="file"&&<button className="btn sm" disabled={busy} onClick={()=>run(async()=>{
+          {!s.demoReader&&item.kind!=="file"&&<button className="btn sm" disabled={busy} onClick={()=>run(async()=>{
             const r=await api<{name:string;content:string}>("GET",base+"/descriptor/"+entry);
             const name=r.name.split("/").at(-1)!;
             const file=new File([r.content],name,{type:item.kind==="table"?"application/json":"text/markdown"});

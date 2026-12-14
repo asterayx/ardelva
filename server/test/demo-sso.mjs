@@ -1,0 +1,90 @@
+import assert from "node:assert/strict";
+import {launchBrowser} from "./embed/host.mjs";
+
+// Runs under auth-e2e's local signed OIDC issuer. The test subject is deliberately
+// aliased to the owner in non-demo deployments.
+export async function testDemo(base,token) {
+  const owner=async(path,body)=>{
+    const r=await fetch(base+"/api"+path,{method:body?"POST":"GET",headers:{authorization:"Bearer "+token,"content-type":"application/json"},body:JSON.stringify(body)});
+    assert.equal(r.status,200,path+" "+r.status);
+    return r.json();
+  };
+  const {org}=await owner("/orgs",{name:"云杉科技"});
+  const o="/o/"+org.id;
+  await owner(o+"/initialize",{about:"演示企业",groups:["市场","交付"],services:[],docs:[]});
+  const rooms=(await owner(o+"/spaces")).spaces;
+  const common=rooms.find(s=>s.category==="common");
+  const root=o+"/spaces/"+common.id;
+  const items=(await owner(root)).items;
+  const dept=items.find(i=>i.directory==="departments");
+  const before=await owner(o+"/members");
+  const b=await launchBrowser();
+  const p=await b.newPage({locale:"zh-CN",viewport:{width:390,height:844}});
+  p.setDefaultTimeout(18000);
+  const failures=[];
+  p.on("pageerror",e=>failures.push(e.message));
+  p.on("response",r=>{if(r.status()>=400&&r.status()!==401)failures.push(r.status()+" "+new URL(r.url()).pathname)});
+  const button=name=>p.getByRole("button",{name,exact:true});
+  const shot=async name=>{
+    assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    if(process.env.TEAM_SHOTS)await p.screenshot({path:process.env.TEAM_SHOTS+"/"+name+".png"});
+  };
+  try{
+    const url=path=>base+"/api"+path;
+    const api=async(path,method="GET",data)=>{
+      return p.request.fetch(url(path),{method,data,headers:{"x-ardelva":"1","x-demo-read":"0","x-user-id":"tester","x-space-ai":"1"}});
+    };
+    assert.equal((await api("/demo","POST",{})).status(),404);
+    assert.equal((await api(o)).status(),401);
+    await p.goto(base);
+    await button("使用 SSO 登录").click();
+    await p.getByText("只读管理员").waitFor();
+    await p.getByText("组织运行概览").waitFor();
+    await shot("sso-center");
+    assert.equal(await button("更新额度").count(),0);
+    assert.equal(await button("重建知识索引").count(),0);
+    const me=await (await api("/me")).json();
+    assert.match(me.userId,/^visit-/);
+    assert.equal(me.demoOrg,org.id);
+    assert.equal((await (await api(o)).json()).role,"admin");
+    for(const room of rooms){
+      const s=await (await api(o+"/spaces/"+room.id)).json();
+      assert.equal(s.role,"reader");
+      assert.equal(s.manager,false);
+    }
+    for(const [path,method] of [[o,"PATCH"],[o+"/config","GET"],[o+"/audit","GET"],[o+"/invite-links","GET"],
+      [o+"/members/tester","DELETE"],[o+"/dashboard","PUT"],[o+"/reindex","POST"],[o+"/spaces/directory","POST"],
+      [root+"/create","POST"],[root+"/cell/"+dept.id,"POST"],[root+"/review/"+dept.id,"POST"],
+      ["/ws","GET"],["/orgs","POST"],["/config","GET"],["/sessions","GET"],["/conversations","POST"]]){
+      assert.equal((await api(path,method,method==="GET"?undefined:{})).status(),403,path);
+    }
+    await p.locator(".demo-bar a[href='/members']").click();
+    await p.locator(".demo-member").first().waitFor();
+    await p.locator(".demo-bar a[href='/usage']").click();
+    await p.locator(".section .list").first().waitFor();
+    await p.locator(".demo-bar a[href^='/spaces']").click();
+    await button(common.name+" · 空间概览").click();
+    await p.locator(".ent-home").first().waitFor();
+    await shot("sso-room");
+    assert.equal(await button("通知").count(),0);
+    assert.equal(await button("问助理").count(),0);
+    await button("成员").click();
+    await p.getByText("访问权限",{exact:true}).waitFor();
+    assert.equal(await button("新建内容").count(),0);
+    await p.setViewportSize({width:1366,height:840});
+    await p.goto(base+"/spaces?org="+org.id+"&space="+common.id+"&item="+dept.id);
+    await p.locator(".network-grid tbody tr").first().waitFor();
+    await shot("sso-table");
+    assert.equal(await p.locator(".roster-edit").count(),0);
+    assert.equal(await button("新增部门").count(),0);
+    assert.deepEqual(await owner(o+"/members"),before);
+    assert.deepEqual(failures,[]);
+    await button("退出登录").click();
+    await button("使用 SSO 登录").waitFor();
+    assert.equal((await api(o)).status(),401);
+    console.log("Demo SSO, viewer isolation, dashboard, members, spaces, table and logout passed");
+  }catch(e){
+    console.error(failures,(await p.locator("body").innerText()).slice(0,500));
+    throw e;
+  }finally{await b.close()}
+}

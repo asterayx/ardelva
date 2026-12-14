@@ -241,6 +241,7 @@ export function NetworkNote({
     else fail(t("找不到文档或无权访问"));
   };
   const openAI = (question = "") => {
+    if(s.demoReader)return;
     const view = editor.current?.view;
     if (!view) return;
     const { from, to } = view.state.selection.main;
@@ -403,7 +404,7 @@ export function NetworkNote({
         onTag={onTag}
         onOpen={open}
         onUpload={upload ?? (async () => null)}
-        onAI={change ? undefined : (_, q) => openAI(q)}
+        onAI={change || s.demoReader ? undefined : (_, q) => openAI(q)}
         onState={(st, msg) => {
           status(st);
           fail(msg ?? null);
@@ -472,7 +473,7 @@ export function NetworkNote({
             toggleMode={setEditing && !restoring ? toggleMode : undefined}
             toggleOutline={toggleOutline}
           />
-          {!editing && (
+          {!editing && !s.demoReader && (
             <button
               className={`icon-btn ai-btn ${assistant ? "on" : ""}`}
               title={t("问助理（⌘L）")}

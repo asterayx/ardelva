@@ -18,6 +18,7 @@ export function documentName(title:string,kind:ItemKind) {
 export interface Space {
   category?: "common" | "department";
   manager?: boolean;
+  demoReader?: boolean;
   parent?: string;
   inherit?: number;
   id: string;

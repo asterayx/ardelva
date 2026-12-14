@@ -54,7 +54,7 @@ export interface Env {
   /// 可选：谁能建新组织：anyone / allowlist / off。白名单按服务端 userId 精确匹配
   ORG_SINGLE?: string;
   PERSONAL_STORAGE?: "local" | "server";
-  DEMO_VISITORS?: string;
+  DEMO_SSO?: string;
   ORG_CREATE?: string;
   ORG_CREATORS?: string;
   ORG_SERVICE_MODE?: string;

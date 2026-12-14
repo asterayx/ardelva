@@ -1,4 +1,9 @@
 export const team: Record<string, string> = {
+  "全部部门": "All departments",
+  "只读管理员": "Read-only admin",
+  "使用 SSO 登录": "Sign in with SSO",
+  "企业登录暂未开放": "Enterprise sign-in is not yet available.",
+  "登录后，以只读管理员身份查看演示企业的知识库、成员和运行概览。": "Sign in for read-only admin access to the demo company’s knowledge base, directory and dashboard.",
   "起始行": "Starting row",
   "起始列": "Starting column",
   "编辑成员部门": "Edit department memberships",

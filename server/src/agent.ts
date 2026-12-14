@@ -1,5 +1,6 @@
 import { checkedAnswer } from "./org/answerStream";
 import { dictationVocabulary, type Vocabulary } from "./org/vocabulary";
+import { demoRead } from "./org/demoRead";
 import { limitedBody } from "./requestLimit";
 import { modelCatalog } from "./llm/catalog";
 import { managedServices } from "./org/deployment";
@@ -1132,6 +1133,8 @@ export class UserAgent extends DurableObject<Env> {
       if (sid !== "legacy" && !(await this.sessions.verify(sid, req.headers.get("x-session-secret") ?? ""))) {
         return fail("登录已失效，请重新登录", 401);
       }
+      if(this.env.DEMO_SSO==="on" && sid!=="legacy")
+        return await demoRead(this.env,req,url,sid,this.userId);
       const path = url.pathname.replace(/^\/api/, "");
       if (this.env.PERSONAL_STORAGE==="local" && /^\/(notes|tables)(?:\/|$)/.test(path))
         return fail("请使用本机个人知识库，服务器已关闭个人文档和表格接口",403);
@@ -1181,6 +1184,7 @@ export class UserAgent extends DurableObject<Env> {
       // 历史 userId 会对 sub 作截断和字符替换，不能让不同身份覆盖同一账号。
       const prior = JSON.parse(this.store.getKV("profile") ?? "null") as Profile | null;
       if (!p?.sub || (prior?.sub && prior.sub !== p.sub)) throw new InternalError("登录身份不匹配", 403);
+      if(this.env.DEMO_SSO==="on")return; // No email, directory entry or default membership for visitors.
       this.store.setKV("profile", JSON.stringify(p));
       // 登录后：记到目录、加入默认组织、拉取组织配置
       this.ctx.waitUntil(this.membership.refresh().catch(() => undefined));

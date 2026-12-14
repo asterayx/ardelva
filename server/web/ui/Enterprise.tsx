@@ -95,7 +95,7 @@ export function EnterpriseSetup({info,close,done}:{info?:OrgInfo;close:()=>void;
   </Modal>
 }
 
-function IndexStatus({org,initial}:{org:string;initial:CenterReport["index"]}){
+function IndexStatus({org,initial,readOnly}:{readOnly?:boolean;org:string;initial:CenterReport["index"]}){
   const [status,setStatus]=useState(initial);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState("");
@@ -150,15 +150,15 @@ function IndexStatus({org,initial}:{org:string;initial:CenterReport["index"]}){
     </div>
     <div className="ent-index-foot">
       <small>{model||t("配置向量化服务后自动开始")} {model&&updated?" · "+t("最近更新")+" "+new Date(updated).toLocaleString():""}</small>
-      {failed>0&&<button className="btn sm" disabled={busy||!model} onClick={()=>rebuild(true)}>{t("重试失败项")}</button>}
-      <button className="btn sm ghost" disabled={busy||!model||!total} onClick={()=>rebuild(false)}>{t("重建知识索引")}</button>
+      {!readOnly&&failed>0&&<button className="btn sm" disabled={busy||!model} onClick={()=>rebuild(true)}>{t("重试失败项")}</button>}
+      {!readOnly&&<button className="btn sm ghost" disabled={busy||!model||!total} onClick={()=>rebuild(false)}>{t("重建知识索引")}</button>}
     </div>
     {error&&<p role="alert">{error}</p>}
   </section>;
 }
 
 
-export function Center({info}:{info:OrgInfo}) {
+export function Center({info,readOnly}:{info:OrgInfo;readOnly?:boolean}) {
   const [days,period]=useState(7),[report,show]=useState<CenterReport>(),[limit,set]=useState(""),[failure,warn]=useState("");
   const path="/o/"+info.id+"/dashboard?days="+days;
   useEffect(()=>{let active=true;show(undefined);warn("");
@@ -170,15 +170,16 @@ export function Center({info}:{info:OrgInfo}) {
     <div className="section-head"><h2>组织运行概览</h2><select className="select" aria-label="统计周期" value={days} onChange={e=>period(Number(e.target.value))}>{[1,7,30,90,365].map(n=><option key={n} value={n}>近 {n} 天</option>)}</select></div>
     <div className="ent-metrics">{[["已用名额",info.memberCount+"/200"],["活跃操作人",report.active],["知识空间",report.rooms.length],["逾期任务",report.overdue],
       ["表格待审",report.pending],["讨论消息",report.comments],["分享记录",report.shares],["附件 MB",(report.files/1048576).toFixed(1)]].map(([title,n])=><div key={title}><small>{title}</small><strong>{n}</strong></div>)}</div>
-    {report.index&&<IndexStatus key={info.id} org={info.id} initial={report.index}/>}
+    {report.index&&<IndexStatus readOnly={readOnly} key={info.id} org={info.id} initial={report.index}/>}
     <h3>知识资产</h3><p className="hint">{report.kinds.map(x=>labels[String(x.kind)]+" "+x.n).join("　")}</p>
     {report.rooms.map(s=><Link className="ent-room" key={String(s.id)} href={"/spaces?org="+info.id+"&space="+s.id}><b>{String(s.name)}</b><small>{Number(s.items)} 项 · 近期更新 {Number(s.changed)} 项　›</small></Link>)}
     <h3>团队助理 · 服务健康</h3>
     {report.health.map(m=><p key={String(m.model)}>{String(m.model)}　{Number(m.attempts)} 次请求 · {Number(m.failed)} 次失败 · 平均 {Number(m.ms)} ms</p>)}
     {!report.health.length&&<p className="hint">暂无监测数据</p>}
+    {readOnly?<p>本月已用 {report.used} 次 · 上限 {report.quota||"不限"}</p>:<>
     <label>本月调用上限 · 已用 {report.used} 次 <input className="input" type="number" min="0" placeholder="0 表示不限" value={limit} onChange={e=>set(e.target.value)}/></label>
     <p className="hint">按 UTC 自然月恢复，0 表示不限。仅统计启用监控后的团队助理请求，包含失败尝试。不会清空历史用量。</p>
-    <button className="btn" disabled={!limit||Number(limit)===report.quota} onClick={()=>api<typeof report>("PUT",path,{limit:Number(limit)}).then(show).catch(e=>warn(errorText(e)))}>更新额度</button>
+    <button className="btn" disabled={!limit||Number(limit)===report.quota} onClick={()=>api<typeof report>("PUT",path,{limit:Number(limit)}).then(show).catch(e=>warn(errorText(e)))}>更新额度</button></>}
     {failure&&<p role="alert">{failure}</p>}
   </div>;
 }

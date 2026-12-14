@@ -541,7 +541,7 @@ function PoliciesTab({ info, onChanged }: { info: OrgInfo; onChanged: (i: OrgInf
   );
 }
 
-function UsageTab({ info }: { info: OrgInfo }) {
+export function UsageTab({ info }: { info: OrgInfo }) {
   const [days, setDays] = useState(30);
   const { data: report, status } = useLoad(useCallback((signal: AbortSignal) => Orgs.usage(info.id, days, signal), [info.id, days]));
   const u = report?.days === days ? report : null;

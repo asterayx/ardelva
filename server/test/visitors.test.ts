@@ -25,3 +25,18 @@ test("演示统计来自模拟项目和部门记录",()=>{
  assert.equal(data.filter(d=>d.meeting).length,36);
  assert.equal(data.flatMap(d=>d.tasks).length,144);
 });
+
+import {demoReadAllowed} from "../src/org/demoRead";
+
+test("SSO 演示只开放读取接口，拒绝任意操作、路径变体和配置导出",()=>{
+  const table="/spaces/1234-5678/page/abcd-1234";
+  for(const path of ["/dashboard","/spaces","/spaces/ab12/detail/1234","/spaces/ab12/version/1234/1"])
+    assert.ok(demoReadAllowed("GET",path));
+  for(const path of [table,"/spaces/search","/spaces/ab12/activity/1234","/spaces/ab12/chart/1234"])
+    assert.ok(demoReadAllowed("POST",path));
+  for(const method of ["GET","POST","DELETE","PATCH","PUT"]){
+    for(const path of ["/config","/audit.csv","/invite-links","/spaces/directory","/spaces/ab/cell/12","/spaces/ab/seen",
+      "/spaces/directory/page/abcd","/spaces/ab/../directory","/spaces/ab/%70age/12",table+"/extra",table+"%2Fmore"])
+      assert.equal(demoReadAllowed(method,path),false,method+" "+path);
+  }
+});

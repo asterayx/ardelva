@@ -369,10 +369,10 @@ function SheetEditor({
           onChange={(e) => filter(e.target.value)}
         />
         {layout==="grid" && density.control}
-        <button type="button" className="btn sm team-tool-toggle" aria-expanded={tools}
+        {(!s.demoReader||!!selectFields.length)&&<button type="button" className="btn sm team-tool-toggle" aria-expanded={tools}
           aria-label={t("表格工具")} title={t("表格工具")} onClick={() => expand(!tools)}>
           <SlidersHorizontal size={16} />
-        </button>
+        </button>}
         {editor && (
           <button
             className="btn primary"
@@ -387,9 +387,9 @@ function SheetEditor({
         )}
       </div>
       <div className="team-line team-tools" data-open={tools}>
-        <button className="btn sm" onClick={() => run("view", { query: q,presentation })}>
+        {!s.demoReader&&<button className="btn sm" onClick={() => run("view", { query: q,presentation })}>
           {t("保存个人筛选")}
-        </button>
+        </button>}
         {admin && (
           <button className="btn sm" onClick={() => run("view", { query: q,presentation, shared: true, rev: item.rev })}>
             {t("设为共享筛选")}

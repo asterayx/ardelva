@@ -19,16 +19,10 @@ export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     configureNetGuard(env);
     const url = publicURL(req, env);
-    if (url.pathname === "/api/demo" && env.DEMO_VISITORS==="on" && url.hostname==="demo.ardelva.com" && env.DIRECTORY) {
-      if (req.method!=="POST" || req.headers.get("origin")!==url.origin || req.headers.get("x-ardelva")!=="1") return new Response(null,{status:403});
-      const bytes=await limitedBody(req,1024);
-      const b=bytes&&await new Response(bytes).json<any>().catch(()=>null);
-      if(!b||typeof b!=="object")return new Response(null,{status:400});
-      const ip=await sha256([env.MASTER_KEY,Math.floor(Date.now()/86400000),req.headers.get("CF-Connecting-IP")??"unknown"].join("/"));
-      const directory=env.DIRECTORY.get(env.DIRECTORY.idFromName("public-demo-visits"));
-      return directory.fetch("https://do/internal/visitor",{method:"POST",body:JSON.stringify({...b,ip})});
-    }
-    if (url.pathname === "/api/health") return Response.json({ ok: true, service: "ardelva-agent", login: oidcEnabled(env) ? "oidc" : "token" });
+    if (env.DEMO_SSO==="on" && (url.pathname==="/api/demo" || url.pathname.startsWith("/api/cal/") ||
+      url.pathname.startsWith("/api/link/") || (url.pathname.startsWith("/auth/") &&
+      !["/auth/login","/auth/callback","/auth/logout"].includes(url.pathname)))) return new Response(null,{status:404});
+    if (url.pathname === "/api/health") return Response.json({ ok: true, service: "ardelva-agent", login: oidcEnabled(env) ? "oidc" : "token", ...(env.DEMO_SSO==="on"?{demoSSO:true}:{}) });
     if (url.pathname === "/auth/google/callback") return googleCallback(env, url);
     if (url.pathname.startsWith("/auth/")) return handleAuth(req, env, url).catch((e) => authError((e as Error).message));
     if (!url.pathname.startsWith("/api/")) return new Response("Ardelva agent", { status: 404 });
@@ -58,6 +52,7 @@ export default {
       return Response.json({ error: "登录账号已切换" }, { status: 401 });
     }
     const headers = new Headers(req.headers);
+    headers.delete("x-demo-read");
     headers.delete("authorization");
     headers.delete("cookie");
     headers.set("x-user-id", auth.userId);
@@ -237,7 +232,7 @@ async function handleAuth(req: Request, env: Env, url: URL): Promise<Response> {
     if (!oidcEnabled(env)) return authError("服务端还没有配置 OIDC（OIDC_ISSUER、OIDC_CLIENT_ID、OIDC_CLIENT_SECRET）。");
     const d = await discover(env);
     const c = url.searchParams.get("client");
-    const client = isAppClient(c) ? c : "web";
+    const client = env.DEMO_SSO!=="on" && isAppClient(c) ? c : "web";
     const ret = url.searchParams.get("return") ?? "/";
     const st: LoginState = {
       state: randomToken(16), verifier: randomToken(32), nonce: randomToken(16), client,
@@ -273,7 +268,7 @@ async function handleAuth(req: Request, env: Env, url: URL): Promise<Response> {
     if (!st || st.state !== url.searchParams.get("state")) return authError("登录状态已失效，请重新登录。");
     const claims = await exchangeCode(env, url.searchParams.get("code") ?? "", st.verifier, `${url.origin}/auth/callback`);
     if (claims.nonce !== st.nonce) return authError("登录校验失败（nonce）。");
-    const userId = userIdFor(env, claims.sub);
+    const userId = env.DEMO_SSO==="on" ? "visit-"+await sha256(claims.sub) : userIdFor(env, claims.sub);
     const stub = userStub(env, userId);
     // 邮箱是否可信：IdP 确认过（email_verified），或者部署声明信任 IdP 给的邮箱（OIDC_TRUST_EMAIL=1，Azure AD 等不给这个字段）
     const email = typeof claims.email === "string" ? claims.email.trim() : "";

@@ -1,3 +1,4 @@
+import { demoReadAllowed } from "./demoRead";
 import { initRoster, deletionBlock, removeGroup } from "./roster";
 import { activeService as retrievalService } from "../memory/retrieval";
 import { KnowledgeIndex } from "./knowledgeIndex";
@@ -297,6 +298,17 @@ export class Org extends DurableObject<Env> {
       }
       const m = /^\/api\/o\/([^/]+)(\/.*)?$/.exec(url.pathname);
       if (!m || m[1] !== this.id) return fail("组织不存在", 404);
+      if (req.headers.get("x-demo-read")==="1") {
+        const path = m[2] || "/";
+        if (this.env.DEMO_SSO!=="on" || this.env.ORG_SINGLE!=="on" || !demoReadAllowed(req.method,path))
+          return fail("演示组织仅供查看",403);
+        const caller:Caller = {userId:"demo-viewer",name:null,email:null,emailVerified:false};
+        const viewer:MemberRow = {user_id:caller.userId,name:null,email:null,role:"admin",joined:0,status:"active"};
+        const data = req.method==="POST" ? await req.json().catch(()=>null) : {};
+        if (!data || typeof data!=="object" || Array.isArray(data))return fail("无效请求",400);
+        if (path==="/members" && url.searchParams.has("removed"))return fail("演示组织仅供查看",403);
+        return await this.route(req,path,url,caller,viewer,data);
+      }
       if (!this.member(callerFrom(req).userId)) return fail("组织不存在", 404);
       // 读完请求体再验证角色，后续同步完成权限检查与写入。
       const data = req.method === "GET" ? {} : await req.json<any>().catch(() => ({}));
@@ -527,6 +539,7 @@ export class Org extends DurableObject<Env> {
     const needAdmin = () => { if (!admin) throw new HttpError("需要组织管理员权限", 403); };
     const body = <T>() => (data ?? {}) as T;
     const actor = caller.userId;
+    const viewer = req.headers.get("x-demo-read")==="1";
     if (this.env.ORG_SINGLE==="on" && ["spaces","dashboard","index-status"].includes(seg[0]) && this.kv("directory.dirty")==="1") {
       this.ctx.storage.transactionSync(()=>syncDirectoryNotes(this.sql));
     }
@@ -618,9 +631,9 @@ export class Org extends DurableObject<Env> {
         if (seg[2] === "dictation" && args.configRev !== Number(this.kv("configRev") ?? 0))
           return fail("组织配置已更新，请刷新后重试",409);
         const run = (file?: ObjectFile) => this.spaces.run(actor, m, seg, args,
-          req.headers.get("x-space-ai") === "1", req.headers.get("x-space-copy") === "1", admin, file);
+          req.headers.get("x-space-ai") === "1", req.headers.get("x-space-copy") === "1", admin, file, viewer);
         const afterIO = (file?: ObjectFile) => {
-          if (!this.member(actor)) throw new SpaceError("空间不存在或无权访问", 404);
+          if (!viewer && !this.member(actor)) throw new SpaceError("空间不存在或无权访问", 404);
           return run(file);
         };
         const readOnly=m==="GET" || (seg.length===4 && ["page","summary","activity","dictation"].includes(seg[2]) && seg[1]!=="directory");
@@ -632,7 +645,7 @@ export class Org extends DurableObject<Env> {
         }
         if (m === "GET" && seg.length===4 && seg[2] === "detail" && result && typeof result==="object") {
           const speech = activeService(this.asUserConfig(this.config()), "speech");
-          return spaceJSON({...result, canDictate:speech?.kind==="openaiTranscription" || speech?.kind==="deepgram"});
+          return spaceJSON({...result, canDictate:!viewer && (speech?.kind==="openaiTranscription" || speech?.kind==="deepgram")});
         }
         if (result instanceof FileUpload)
           return spaceJSON(await this.spaceFiles.upload(result, file =>
@@ -675,7 +688,7 @@ export class Org extends DurableObject<Env> {
         const removed = url.searchParams.get("removed") === "1";
         if (removed) needAdmin();
         const rows = this.sql.exec<MemberRow>("SELECT * FROM members WHERE status IN (?,?) ORDER BY joined", removed ? "removed" : "active", removed ? "removed" : "sample").toArray();
-        return json(rows.map((r): OrgMember => ({ userId: r.user_id, email: r.email, name: r.name, role: r.role, joined: r.joined, ...(r.status === "sample" ? { sample: true } : {}), groups: groups.get(r.user_id) ?? [] })));
+        return json(rows.map((r): OrgMember => ({ userId: r.user_id, email: viewer?null:r.email, name: r.name, role: r.role, joined: r.joined, ...(r.status === "sample" ? { sample: true } : {}), groups: groups.get(r.user_id) ?? [] })));
       }
       const uid = seg[1] === "me" ? actor : seg[1];
       const target = this.sql.exec<MemberRow>("SELECT * FROM members WHERE user_id = ?", uid ?? "").toArray()[0];
@@ -1005,7 +1018,7 @@ export class Org extends DurableObject<Env> {
 
     if (path === "/usage" && m === "GET") {
       needAdmin();
-      return json(this.usage(Math.min(366, Math.max(1, Number(url.searchParams.get("days")) || 30))));
+      return json(this.usage(Math.min(366, Math.max(1, Number(url.searchParams.get("days")) || 30)),viewer));
     }
 
     return fail("接口不存在", 404);
@@ -1023,12 +1036,12 @@ export class Org extends DurableObject<Env> {
     ).toArray();
   }
 
-  private usage(days: number): UsageReport {
+  private usage(days: number,viewer=false): UsageReport {
     const since = new Date(Date.now() - (days - 1) * 86400_000).toISOString().slice(0, 10);
     const people = new Map(this.sql.exec<{ user_id: string; name: string | null; email: string | null }>("SELECT user_id, name, email FROM members").toArray().map((r) => [r.user_id, r]));
     const byUser = this.sql.exec<{ user_id: string; runs: number; i: number; o: number }>(
       "SELECT user_id, SUM(runs) AS runs, SUM(tokens_in) AS i, SUM(tokens_out) AS o FROM usage_daily WHERE day >= ? GROUP BY user_id ORDER BY i + o DESC", since,
-    ).toArray().map((r) => ({ userId: r.user_id, name: people.get(r.user_id)?.name ?? null, email: people.get(r.user_id)?.email ?? null, runs: r.runs, inputTokens: r.i, outputTokens: r.o }));
+    ).toArray().map((r) => ({ userId: r.user_id, name: people.get(r.user_id)?.name ?? null, email: viewer?null:people.get(r.user_id)?.email ?? null, runs: r.runs, inputTokens: r.i, outputTokens: r.o }));
     const byDay = this.sql.exec<{ day: string; runs: number; i: number; o: number }>(
       "SELECT day, SUM(runs) AS runs, SUM(tokens_in) AS i, SUM(tokens_out) AS o FROM usage_daily WHERE day >= ? GROUP BY day ORDER BY day", since,
     ).toArray().map((r) => ({ day: r.day, runs: r.runs, inputTokens: r.i, outputTokens: r.o }));

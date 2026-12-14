@@ -33,7 +33,7 @@ function reloadForNewVersion(): boolean {
   return true;
 }
 window.addEventListener("vite:preloadError", (e) => { if (reloadForNewVersion()) e.preventDefault(); });
-const PublicDemo = lazy(()=>import("./ui/PublicDemo"));
+const DemoWorkspace = lazy(()=>import("./ui/DemoWorkspace"));
 const loadNotes = () => import("./ui/Notes");
 const NotesPage = lazy(() => loadNotes().then((m) => ({ default: m.NotesPage })).catch((e) => {
   if (reloadForNewVersion()) return new Promise<never>(() => undefined); // 等刷新
@@ -85,12 +85,15 @@ export function App() {
   const [state, setState] = useState<AuthState>("checking");
   const [mode, setMode] = useState<"oidc" | "token">("oidc");
 
-  function signedIn(userId: string, personalStorage?:string) {
+  const [demoOrg,setDemoOrg]=useState("");
+  const [demoLogin,setDemoLogin]=useState(location.hostname==="demo.ardelva.com");
+  function signedIn(userId: string, personalStorage?:string, demo?:string) {
 
     // 令牌过期后换账号登录，丢弃上一位用户的内存缓存。
     if (signedInUser.current && signedInUser.current !== userId) { location.reload(); return; }
     signedInUser.current = userId;
     auth.signedIn(userId,personalStorage);
+    if(demo){setDemoOrg(demo);setState("in");return;}
     bindAccount(userId);
     if (readingLink) { setState("in"); return; }
     restoreSidebar();
@@ -106,7 +109,7 @@ export function App() {
 
   useEffect(() => {
     // 有 cookie 会话或旧版令牌时 /api/me 直接成功；否则看服务端支持哪种登录
-    void API.health().then((h) => setMode(h.login)).catch(() => undefined);
+    const health = API.health().then((h) => {setMode(h.login);setDemoLogin(!!h.demoSSO)}).catch(() => undefined);
     let resetting = false;
     const reset = () => {
       if (resetting) return;
@@ -120,7 +123,8 @@ export function App() {
     const resume = (e: PageTransitionEvent) => { if (e.persisted && auth.changed()) reset(); };
     window.addEventListener("pageshow", resume);
     const token = auth.token;
-    API.me().then(me => token === auth.token ? signedIn(me.userId,me.personalStorage) : reset()).catch(e => {
+    API.me().then(me => token === auth.token ? signedIn(me.userId,me.personalStorage,me.demoOrg) : reset()).catch(async e => {
+      if(location.hostname==="demo.ardelva.com")await health;
       if (e instanceof APIError && e.status === 409) setLoginFailure(e.message);
       setState("out");
     });
@@ -138,25 +142,33 @@ export function App() {
 
   // 登录后空闲时先把笔记页的代码下载好（省流量模式不下），点「笔记」时直接显示
   useEffect(() => {
-    if (readingLink || state !== "in" || (navigator as { connection?: { saveData?: boolean } }).connection?.saveData) return;
+    if (demoOrg || readingLink || state !== "in" || (navigator as { connection?: { saveData?: boolean } }).connection?.saveData) return;
     const connection = (navigator as Navigator & { connection?: { effectiveType?: string } }).connection;
     if (connection?.effectiveType?.includes("2g")) return;
     const run = () => { if (document.visibilityState === "visible") void loadNotes().catch(() => undefined); };
     const ric = (window as { requestIdleCallback?: (f: () => void, o?: { timeout: number }) => number }).requestIdleCallback;
     const t = ric ? ric(run, { timeout: 8000 }) : window.setTimeout(run, 3000);
     return () => { if (ric) (window as unknown as { cancelIdleCallback: (n: number) => void }).cancelIdleCallback(t); else clearTimeout(t); };
-  }, [state]);
+  }, [state,demoOrg]);
 
   useEffect(() => {
-    if (readingLink || state !== "in") return;
+    if (demoOrg || readingLink || state !== "in") return;
     sync.start();
     return () => sync.stop();
-  }, [state]);
+  }, [state,demoOrg]);
 
   if (state === "checking") return <div className="login" />;
+  if(state==="in"&&demoOrg)return <Suspense fallback={<div className="login"/>}><DemoWorkspace org={demoOrg}/></Suspense>;
+  if(state==="out"&&demoLogin&&!new URLSearchParams(location.search).has("login"))return (
+    <div className="login"><div className="login-card">
+      <img src={symbol} alt=""/><h1>Ardelva</h1>
+      <p>{t("登录后，以只读管理员身份查看演示企业的知识库、成员和运行概览。")}</p>
+      {mode==="oidc"?<button className="btn primary" onClick={()=>auth.login(location.pathname+location.search)}>{t("使用 SSO 登录")}</button>:
+        <p role="status">{t("企业登录暂未开放")}</p>}
+      {loginFailure&&<p role="alert">{loginFailure}</p>}
+    </div></div>
+  );
   if (readingLink) return <SharedReader signedIn={state === "in"} login={<Login mode={mode} initialError={loginFailure} onDone={signedIn} />} />;
-  if (state==="out" && location.hostname==="demo.ardelva.com" && location.pathname==="/" && !location.search.includes("login"))
-    return <Suspense fallback={<div className="login"/>}><PublicDemo/></Suspense>;
   if (state === "out") return <Login mode={mode} initialError={loginFailure} onDone={signedIn} />;
   // 导出 PDF：单独的 A4 排版页（不带侧栏），见 ui/PrintNote.tsx
   const print = /^\/print\/([0-9A-Fa-f-]{36})$/.exec(location.pathname);

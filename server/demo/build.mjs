@@ -14,7 +14,8 @@ const config={
   routes:[{pattern:'demo.ardelva.com',custom_domain:true}],
   assets:{...assets,directory:resolve(base,assets.directory)},
   vars:{
-    DEMO_VISITORS:'on', ORG_SINGLE:'on', PERSONAL_STORAGE:'local', ORG_CREATE:'allowlist', ORG_CREATORS:'demo-owner', ORG_SERVICE_MODE:'separate',
+    DEMO_SSO:'on', OIDC_ISSUER:cfg.vars.OIDC_ISSUER, OIDC_CLIENT_ID:cfg.vars.OIDC_CLIENT_ID,
+    SESSION_IDLE_DAYS:'1', ORG_SINGLE:'on', PERSONAL_STORAGE:'local', ORG_CREATE:'allowlist', ORG_CREATORS:'demo-owner', ORG_SERVICE_MODE:'separate',
     DEFAULT_SEARCH_MCP:'on',ALLOW_PUBLIC_LINKS:'0',DEFAULT_LLM_BASE_URL:'https://tg.ardelva.ai/v1',
   },
   durable_objects:{bindings:cfg.durable_objects.bindings.filter(b=>['USER','DIRECTORY','ORG'].includes(b.name))},
@@ -24,4 +25,7 @@ const config={
 assert.deepEqual(config.durable_objects.bindings.map(b=>b.class_name),['UserAgent','Directory','Org']);
 assert.ok(config.durable_objects.bindings.every(b=>!b.script_name));
 assert.equal(config.no_bundle,true);
+assert.equal(config.vars.OIDC_ISSUER,"https://auth.asteraix.com/oidc");
+assert.ok(config.vars.OIDC_CLIENT_ID);
+assert.ok(!("OIDC_CLIENT_SECRET" in config.vars));
 writeFileSync(out+'/wrangler.json',JSON.stringify(config,null,2));
