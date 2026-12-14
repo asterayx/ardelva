@@ -137,7 +137,7 @@ export function KnowledgeAsk({base,room,rooms,open}: {
     </div>}
     {before!==null&&!history&&<button className="btn sm ghost" disabled={loading||busy} onClick={()=>void earlier()}>{t("查看更早的消息")}</button>}
       <MessageList messages={messages} run={null} loading={loading} onImage={()=>{}}
-        wrapMessage={(message,content)=><MarkdownHost.Provider value={{image:alt=><span>{alt}</span>,chart:source=><pre>{source}</pre>,openNote:title=>{
+        wrapMessage={(message,content)=><MarkdownHost.Provider value={{image:alt=><span>{alt}</span>,view:source=><pre>{source}</pre>,openNote:title=>{
           const sources=(turns.find(turn=>turn.id===message.id)?.result?.sources??[]).filter(source=>source.title===title);
           const unique=[...new Map(sources.map(source=>[source.space+source.id,source])).values()];
           if(unique.length===1)showSource(unique[0]);else setError(t("请从下方引用中打开文档"));

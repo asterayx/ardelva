@@ -1,3 +1,5 @@
+import { expandViewBlocks } from "../views/export";
+import type { ViewSpecV1, ViewResultV1 } from "../views/protocol";
 // 导出 PDF 前把笔记的 Markdown 整理成通用的 Markdown（网页 ui/PrintNote.tsx 和服务器导出 PDF 共用）：
 // 去掉属性和 %%注释%%、[[双链]] 换成文字、![[图片]] 换成图片、![[笔记]] 嵌入展开（一层）、
 // 提示框 > [!note] 换成带标题的引用、查询块（tasks / pages / calendar）去掉。
@@ -15,6 +17,7 @@ const QUERY_LANGS = new Set(["tasks", "pages", "calendar"]);
 export const IMAGE_EXT = /\.(png|jpe?g|gif|webp|svg|bmp|avif|heic)$/i;
 
 export interface PrintSources {
+  view?: (spec: ViewSpecV1) => Promise<ViewResultV1>;
   /// 全部笔记和附件的路径（解析链接用）
   paths: string[];
   /// 读一篇笔记的内容（嵌入用）；读不到返回 null
@@ -89,7 +92,7 @@ export async function printableMarkdown(md: string, path: string, src: PrintSour
     // [[链接|别名]] → 别名；[[笔记#标题]] → 笔记 › 标题
     .replace(/\[\[([^\]|]+)(?:\|([^\]]*))?\]\]/g, (_a, target: string, alias?: string) => linkText(target, alias)));
 
-  return listLines(body);
+  return listLines(await expandViewBlocks(body, src.view));
 }
 
 const LIST_ITEM = /^([ \t]*)([-*+]|\d{1,9}[.)])[ \t]+\S/;

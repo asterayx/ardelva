@@ -1,4 +1,5 @@
 import { addMissingColumns } from "../schema";
+import type { PrintSources } from "./print";
 // 笔记库：用户的 Markdown 知识库，网页和 iOS 都能编辑，在服务器上汇总同步。
 //
 // - 每篇笔记有固定 id（改名、移动不变）和递增的 rev（内容版本）；每次变化分配一个全局 seq，
@@ -52,6 +53,8 @@ function matchHome<T extends { text: string }>(key: string, msgs: T[]): T | unde
 }
 
 export interface NotesDeps {
+  view?: PrintSources["view"];
+  viewVersion?: () => string;
   sql: SqlStorage;
   bucket: R2Bucket;
   /// R2 里本用户笔记附件的前缀，例如 u/<uid>/notes/
@@ -1620,7 +1623,9 @@ export class NotesService {
     const use = (p: string) => { const x = byPath.get(p); deps[p] = x?.hash ?? null; return x; };
     const brand = this.d.brand?.() ?? null;
     const today = this.today();
+    const viewVersion = this.d.viewVersion?.();
     const { job, files } = await buildPrintJob({
+      view: this.d.view,
       content, path: note.path, updated: note.mtime, today, paths: all.map((x) => x.path),
       read: async (p) => use(p)?.content ?? null,
       readBlob: async (p) => {
@@ -1633,7 +1638,7 @@ export class NotesService {
     });
     const pdf = await this.d.pdf(job, files);
     if (!pdf) throw new Error("生成 PDF 失败，请稍后再试");
-    return { pdf, name: pdfFileName(job.title, note.path), title: job.title, fingerprint: { deps, brand: brandKey(brand), today } };
+    return { pdf, name: pdfFileName(job.title, note.path), title: job.title, fingerprint: { deps, brand: brandKey(brand), today, viewVersion } };
   }
 
   /// 现在的指纹（deps：上次生成时读到的路径）
@@ -1642,7 +1647,7 @@ export class NotesService {
     if (!note || note.deleted) return null;
     const d: Record<string, string | null> = {};
     for (const p of deps) { const x = this.byPath(p); d[p] = x && !x.deleted ? x.hash : null; }
-    return { note: note.hash, deps: d, brand: brandKey(this.d.brand?.() ?? null), today: this.today() };
+    return { note: note.hash, deps: d, brand: brandKey(this.d.brand?.() ?? null), today: this.today(), viewVersion: this.d.viewVersion?.() };
   }
 
   handleHTTP(req: Request, seg: string[], url: URL, device: string | null, session: string | null = null) {

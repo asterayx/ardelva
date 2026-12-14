@@ -16,7 +16,7 @@ import { lang, t as tr } from "../../lib/i18n";
 import { bulletGlyph, hierarchicalLabel } from "../../../src/notes/lists";
 
 export interface LiveOptions {
-  library?:{table:import("./TableEmbed").EmbedSource;list():NoteMeta[];read(id:string):Promise<{note:NoteMeta;content:string|null}>};
+  library?:{table:import("./ViewSource").EmbedSource;list():NoteMeta[];read(id:string):Promise<{note:NoteMeta;content:string|null}>};
   nativeCopy?: (text: string) => void;
   /// 点了 [[双链]] 或指向笔记的链接
   openLink(target: string): void;

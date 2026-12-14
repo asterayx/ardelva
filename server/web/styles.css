@@ -3031,3 +3031,5 @@ button.dt-chip { cursor: pointer; }
 .sheet-cell-editor pre {white-space:pre-wrap;overflow-wrap:anywhere;max-height:24vh;overflow:auto;margin:0}
 .sheet-cell-editor small {color:var(--ink-3)}
 .dt textarea.dt-input {display:block;resize:none;line-height:20px;padding-block:calc((var(--dt-height) - 23px) / 2);white-space:pre;overflow:auto;scrollbar-width:none}
+.data-view-pages { display:flex; align-items:center; justify-content:space-between; padding:8px; gap:12px; }
+.data-view-compact td, .data-view-compact th { padding:3px 8px; }

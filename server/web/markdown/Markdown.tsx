@@ -1,3 +1,4 @@
+import { DataView } from "../views/DataView";
 import { createContext, isValidElement, memo, useContext, useEffect, useMemo, useState, type ReactElement, type ReactNode } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -17,11 +18,11 @@ import { openNoteLink } from "../ui/notes/openNoteLink";
 import { t } from "../lib/i18n";
 
 /// 嵌在 App 里（iOS 的 WKWebView）时由宿主接管复制和全屏预览：网页的剪贴板、全屏浮层在那里用不了
-/// ```chart 块怎么画：网页端（web/main.tsx）注册成图表；App 的阅读页等没注册的地方照常显示代码
-export const chartBlock: { render: ((source: string) => ReactNode) | null } = { render: null };
+/// view 块在网页和 App 阅读器中使用同一个入口
+
 
 /// openNote：点了回复里的 [[笔记]]（App 里交给 App 打开；不给就由网页自己打开）
-export const MarkdownHost = createContext<{ image?:(alt:string)=>ReactNode; chart?:(source:string)=>ReactNode; copy?: (text: string) => void; fullscreen?: (html: string, title: string) => void; openNote?: (target: string) => void } | null>(null);
+export const MarkdownHost = createContext<{ image?:(alt:string)=>ReactNode; view?:(source:string)=>ReactNode; copy?: (text: string) => void; fullscreen?: (html: string, title: string) => void; openNote?: (target: string) => void } | null>(null);
 
 /// Markdown 渲染：GFM（表格、任务列表、删除线、自动链接）+ 公式（KaTeX）+ 代码高亮（Shiki，按需加载）+ [[笔记]] 链接。
 /// 不渲染原始 HTML（react-markdown 默认行为），链接只允许 http(s)/mailto 等安全协议。
@@ -53,20 +54,20 @@ const components: Components = {
     const el = (Array.isArray(children) ? children[0] : children) as ReactElement<{ className?: string; children?: ReactNode }>;
     if (!isValidElement(el)) return <pre>{children}</pre>;
     const lang = /language-([\w+#.-]+)/.exec(el.props.className ?? "")?.[1];
-    // 助理画的图（table_chart）：```chart 块由服务器按表格算数据，这里画出来
-    if (lang === "chart") return <MarkdownChart source={String(el.props.children ?? "")}/>;
+    // 声明式数据视图：配置校验后才取数
+    if (lang === "view") return <MarkdownDataView source={String(el.props.children ?? "")} />;
     return <CodeBlock code={String(el.props.children ?? "").replace(/\n$/, "")} lang={lang} />;
   },
   code: ({ children }) => <code className="md-inline-code">{children}</code>,
 };
 
-/// [[笔记]]：点了打开那篇（App 里交给 App）
-function MarkdownChart({source}:{source:string}){
-  const host=useContext(MarkdownHost);
-  const render=host?.chart??chartBlock.render;
-  return render?render(source):<CodeBlock code={source} lang="chart"/>;
+function MarkdownDataView({ source }: { source: string }) {
+  const host = useContext(MarkdownHost);
+  if (host?.view) return <>{host.view(source)}</>;
+  return <DataView source={source} delay={400} copy={text => host?.copy ? host.copy(text) : navigator.clipboard.writeText(text)} />;
 }
 
+/// [[笔记]]：点了打开那篇（App 里交给 App）
 function NoteLink({ target, children }: { target: string; children?: ReactNode }) {
   const host = useContext(MarkdownHost);
   return (

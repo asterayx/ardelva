@@ -337,3 +337,5 @@ open Ardelva.xcodeproj
 ## 延伸阅读
 
 [服务端与网页说明](server/README.md) · [客户端协议](server/PROTOCOL.md) · [记忆 API](server/MEMORY_API.md) · [组织设计与实现进度](docs/architecture/organizations.md) · [Google Workspace 接入](docs/google-workspace.md) · [开发约定](CLAUDE.md)
+
+知识库动态表格与图表统一使用 Markdown `view` 声明块，详见 [视图协议](docs/architecture/views.md)。

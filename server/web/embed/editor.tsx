@@ -28,7 +28,7 @@ import { FormatBar } from "../ui/notes/FormatBar";
 import { t } from "../lib/i18n";
 
 installFetchShim();
-// 笔记里嵌入的表格（```table 块）：数据由 App 转给服务器取；点「打开表格」、关联的行交给 App
+// 笔记里嵌入的表格（```view 块）：数据由 App 转给服务器取；点「打开表格」、关联的行交给 App
 tableHost.open = (href) => post("nav", { href });
 
 type Open = { note: NoteMeta; notes: NoteMeta[]; readOnly?: boolean; jump?: string };

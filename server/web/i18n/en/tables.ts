@@ -6,6 +6,12 @@ export const tables: Record<string, string> = {
   "切换紧凑行高": "Use compact rows",
   "切换宽松行高": "Use spacious rows",
   "没有匹配的记录": "No matching records",
+  "视图配置无效，请检查后重试。": "Invalid view configuration. Check it and try again.",
+  "当前版本不支持此视图，请更新应用。": "This view requires a newer app version.",
+  "视图引用的字段或保存视图已失效。": "A field or saved view referenced by this view is no longer available.",
+  "无法访问此视图的数据源。": "This view's data source is unavailable.",
+  "视图查询超出限制，请减少数据量。": "The view exceeds query limits. Reduce the amount of data.",
+
   "表格": "Tables",
   "单选": "Single select",
   "多选": "Multi select",
@@ -154,7 +160,7 @@ export const tables: Record<string, string> = {
   "删除表格行": "Delete table rows",
   "导出表格": "Export table",
   "导入表格": "Import table",
-  // 笔记里嵌入的表格（```table 块）
+  // 笔记里嵌入的表格（```view 块）
   "打开表格": "Open table",
   "还有 {n} 行没显示": "{n} more {n:row:rows} not shown",
   "没有符合条件的行": "No matching rows",

@@ -1,3 +1,4 @@
+import { Tables } from "../lib/tables";
 import { useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -178,7 +179,7 @@ async function loadNote(id: string): Promise<{ md: string; title: string; path: 
   const paths = all.map((n) => n.path);
   const read = async (p: string) => { const n = byPath.get(p); return n ? (await NotesAPI.read(n.id)).content : null; };
   const image = async (p: string) => { const n = byPath.get(p); return n ? NotesAPI.rawURL(n.id).catch(() => null) : null; };
-  const md = await printableMarkdown(content, note.path, { paths, today: today(), read, image });
+  const md = await printableMarkdown(content, note.path, { paths, today: today(), read, image, view: spec => Tables.view(spec) });
   const t = withTitle(md, note.path);
   // 设置里的品牌（读不到时照常导出，只是不加品牌）；Logo 下载成 blob 地址
   const brand = await loadPrintBrand().catch(() => null);

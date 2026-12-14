@@ -2,11 +2,9 @@ import { writingSettings } from "../../src/notes/writing";
 import { WritingAssistant } from "./WritingAssistant";
 import { NotePage, NoteControls, SaveBadge, useNoteLayout } from "./notes/NotePage";
 import { Markdown, MarkdownHost } from "../markdown/Markdown";
-import { ChartBlock } from "./Chart";
+import { DataView } from "../views/DataView";
 import { AgentFrame } from "./AgentFrame";
 import { readIndex } from "../lib/networkFolder";
-import { parseTableEmbed } from "../../src/tables/embed";
-import { parseChart } from "../../src/tables/chart";
 import { setFrontmatter, parseProperties, splitFrontmatterBlock } from "../../src/notes/properties";
 import { PropertiesPanel } from "./notes/Properties";
 import { type ReactNode, useEffect, useRef, useState } from "react";
@@ -169,8 +167,7 @@ export function NetworkNote({
           subscribers.current.delete(fn);
         };
       },
-      load: async (source) => api("POST", endpoint("embed", parseTableEmbed(source).table), { source, lang }),
-      chart: async (source) => api("POST", endpoint("chart", parseChart(source).table), { source, lang }),
+      load: async (spec, offset) => api("POST", endpoint("view", spec.source.tableId), { spec, page:{offset}, lang }),
     },
     async read(id) {
       if (id === item.id) return { note, content: item.text };
@@ -537,7 +534,7 @@ export function NetworkNote({
                     <MarkdownHost.Provider
                       value={{
                         openNote: open,
-                        chart: (source) => <ChartBlock source={source} network={io.table} />,
+                        view: (source) => <DataView source={source} network={io.table} />,
                         image: (alt) => <span>{alt}</span>,
                       }}
                     >

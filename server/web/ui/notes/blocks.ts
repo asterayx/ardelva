@@ -13,10 +13,10 @@ import {NetworkQuery} from "./NetworkQuery";
 import { TaskQueryView } from "./Todos";
 import { CalendarQueryView } from "./CalendarQuery";
 import { PagesQueryView } from "./PagesQuery";
-import { TableEmbedView } from "./TableEmbed";
+import { DataView } from "../../views/DataView";
 import { Tables, useTablesVersion } from "../../lib/tables";
-import { tableEmbedSource, plainCell } from "../../../src/tables/embed";
-import { ChartBlock } from "../Chart";
+import { plainCell } from "../../../src/tables/cells";
+import { viewSource, tableViewSpec } from "../../../src/views/protocol";
 import { JOURNAL_HEADINGS } from "../../../src/notes/journal";
 import { JOT_ACTIONS, jotPrompt, useAgentRequest } from "../../lib/agentRequest";
 import type { TaskItem } from "../../lib/todo";
@@ -257,7 +257,7 @@ class EmbedWidget extends WidgetType {
         const markdown=createElement(Markdown,{text:r.text,className:"embed-md"});
         this.root.render(library?createElement(MarkdownHost.Provider,{value:{
           openNote:this.o.openLink,
-          chart:source=>createElement(ChartBlock,{source,network:library.table})
+          view:source=>createElement(DataView,{source,network:library.table})
         }},markdown):markdown);
         setTimeout(()=>view.requestMeasure(),50);
       }).catch(()=>{
@@ -524,7 +524,7 @@ class TableWidget extends WidgetType {
     bar.append(sep2);
     btn(tl("原文"), tl("编辑表格的 Markdown 原文"), () => { finish(); commit(); let from: number; try { from = view.posAtDOM(wrap); } catch { return; } view.dispatch({ selection: { anchor: from } }); view.focus(); });
     if(!o.library && !view.state.readOnly) btn(tl("转成表格…"), tl("升级成正式的表格：列有类型，可以筛选、统计、画图，助理也能查询和记录"), () => convert(), "convert");
-    // 转成表格：表名默认用表格上面最近的标题，没有就用笔记名；成功后这里换成 ```table 嵌入（可以撤销）
+    // 转成表格：表名默认用表格上面最近的标题，没有就用笔记名；成功后这里换成 ```view 嵌入（可以撤销）
     const convert = () => {
       finish();
       commit();
@@ -562,7 +562,7 @@ class TableWidget extends WidgetType {
           let at = from;
           if (doc.sliceString(at, at + md.length) !== md) at = doc.toString().indexOf(md);
           if (at < 0) { msg.textContent = tl("已建好表格「{name}」，但笔记里的表格已经改过，没有替换", { name: t.name }); ok.disabled = false; return; }
-          view.dispatch({ changes: { from: at, to: at + md.length, insert: tableEmbedSource(t.name) }, userEvent: "input.table" });
+          view.dispatch({ changes: { from: at, to: at + md.length, insert: viewSource(tableViewSpec(t.id)) }, userEvent: "input.table" });
         } catch (e) {
           msg.textContent = (e as Error).message;
           ok.disabled = false;
@@ -608,7 +608,7 @@ class TableWidget extends WidgetType {
 /// ```tasks 查询块：列出符合条件的待办（可以直接勾选、改到期日，点一条打开它所在的笔记）
 class TasksQueryWidget extends WidgetType {
   private root: Root | null = null;
-  constructor(readonly query: string, readonly open: (target: string) => void,readonly source?:import("./TableEmbed").EmbedSource) { super(); }
+  constructor(readonly query: string, readonly open: (target: string) => void,readonly source?:import("./ViewSource").EmbedSource) { super(); }
   eq(o: TasksQueryWidget) { return o.query === this.query; }
   toDOM(view: EditorView) {
     const dom = document.createElement("div");
@@ -641,39 +641,23 @@ class CalendarQueryWidget extends WidgetType {
   ignoreEvent() { return true; }
 }
 
-/// ```table 块：嵌入一张表格（只读）
-class TableEmbedWidget extends WidgetType {
+/// ```view 块：嵌入一张表格（只读）
+class DataViewWidget extends WidgetType {
   private root: Root | null = null;
-  constructor(readonly query: string,readonly source?:import("./TableEmbed").EmbedSource) { super(); }
-  eq(o: TableEmbedWidget) { return o.query === this.query; }
+  private resize: ResizeObserver | null = null;
+  constructor(readonly query: string, readonly source?:import("./ViewSource").EmbedSource) { super(); }
+  eq(o: DataViewWidget) { return o.query === this.query && o.source === this.source; }
   toDOM(view: EditorView) {
     const dom = document.createElement("div");
     dom.className = "cm-tasks-query";
     dom.addEventListener("mousedown", (e) => e.stopPropagation());
     this.root = createRoot(dom);
-    this.root.render(createElement(TableEmbedView, { query: this.query,source:this.source }));
-    setTimeout(() => view.requestMeasure(), 50);
+    this.root.render(createElement(DataView, { source: this.query, network:this.source }));
+    this.resize = new ResizeObserver(() => view.requestMeasure());
+    this.resize.observe(dom);
     return dom;
   }
-  destroy() { const r = this.root; this.root = null; if (r) setTimeout(() => r.unmount(), 0); }
-  ignoreEvent() { return true; }
-}
-
-/// ```chart 块：用表格的数据画图（src/tables/chart.ts 是写法）
-class ChartWidget extends WidgetType {
-  private root: Root | null = null;
-  constructor(readonly source: string,readonly network?:import("./TableEmbed").EmbedSource) { super(); }
-  eq(o: ChartWidget) { return o.source === this.source; }
-  toDOM(view: EditorView) {
-    const dom = document.createElement("div");
-    dom.className = "cm-tasks-query";
-    dom.addEventListener("mousedown", (e) => e.stopPropagation());
-    this.root = createRoot(dom);
-    this.root.render(createElement(ChartBlock, { source: this.source, network:this.network }));
-    setTimeout(() => view.requestMeasure(), 50);
-    return dom;
-  }
-  destroy() { const r = this.root; this.root = null; if (r) setTimeout(() => r.unmount(), 0); }
+  destroy() { this.resize?.disconnect(); const r = this.root; this.root = null; if (r) setTimeout(() => r.unmount(), 0); }
   ignoreEvent() { return true; }
 }
 
@@ -682,7 +666,7 @@ type PageSelf = { path: string; props: Record<string, PropValue> } | null;
 class PagesQueryWidget extends WidgetType {
   private root: Root | null = null;
   private readonly selfKey: string;
-  constructor(readonly query: string, readonly self: PageSelf, readonly open: (target: string) => void,readonly source?:import("./TableEmbed").EmbedSource) { super(); this.selfKey = JSON.stringify(self); }
+  constructor(readonly query: string, readonly self: PageSelf, readonly open: (target: string) => void,readonly source?:import("./ViewSource").EmbedSource) { super(); this.selfKey = JSON.stringify(self); }
   eq(o: PagesQueryWidget) { return o.query === this.query && o.selfKey === this.selfKey; }
   toDOM(view: EditorView) {
     const dom = document.createElement("div");
@@ -813,13 +797,9 @@ function build(state: EditorState, o: LiveOptions, host: () => NoteMeta | null):
         const self = host ? { path: host.path, props: pageProps } : null;
         decos.push(Decoration.replace({ widget: new PagesQueryWidget(code, self, o.openLink,o.library?.table), block: true }).range(line.from, last.to));
       }
-      if (fence[2].toLowerCase() === "table" && end <= doc.lines && !touched(line.from, last.to)) {
+      if (fence[2].toLowerCase() === "view" && end <= doc.lines && !touched(line.from, last.to)) {
         const code = end > ln + 1 ? doc.sliceString(doc.line(ln + 1).from, doc.line(end - 1).to) : "";
-        decos.push(Decoration.replace({ widget: new TableEmbedWidget(code,o.library?.table), block: true }).range(line.from, last.to));
-      }
-      if (fence[2].toLowerCase() === "chart" && end <= doc.lines && !touched(line.from, last.to)) {
-        const code = end > ln + 1 ? doc.sliceString(doc.line(ln + 1).from, doc.line(end - 1).to) : "";
-        decos.push(Decoration.replace({ widget: new ChartWidget(code,o.library?.table), block: true }).range(line.from, last.to));
+        decos.push(Decoration.replace({ widget: new DataViewWidget(code,o.library?.table), block: true }).range(line.from, last.to));
       }
       if (fence[2].toLowerCase() === "calendar" && end <= doc.lines && !touched(line.from, last.to)) {
         const code = end > ln + 1 ? doc.sliceString(doc.line(ln + 1).from, doc.line(end - 1).to) : "";

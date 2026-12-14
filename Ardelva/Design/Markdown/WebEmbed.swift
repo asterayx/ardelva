@@ -473,7 +473,7 @@ struct WebMarkdownView: UIViewRepresentable {
             case "copy":
                 UIPasteboard.general.string = body["text"] as? String
             case "api":
-                // 回复里的 ```chart 块取数：表格的请求带上登录信息转给服务器，别的不支持
+                // 回复里的 ```view 块取数：表格的请求带上登录信息转给服务器，别的不支持
                 guard let id = body["id"] as? Int else { return }
                 let path = body["path"] as? String ?? "", page = host.page
                 guard TablesBridge.handles(path) else {
