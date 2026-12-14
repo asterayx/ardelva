@@ -185,6 +185,7 @@ export class MemoryService {
   // 这些 Promise 只存在于当前用户对象。清空使尚未执行和在途的旧任务失效，两个范围彼此独立。
   private memoryEpoch = 0;
   private chunkEpoch = 0;
+  private backfillEpoch = 0;
   private noteJobs = new Map<string, symbol>();
   private docJobs = new Map<string, symbol>();
   private conversationJobs = new Map<string, Set<symbol>>();
@@ -833,9 +834,11 @@ export class MemoryService {
   /// 撤销一批修改（反向执行，按相反顺序）
   async undo(batch: string): Promise<number> {
     this.ensureLoaded();
+    const epoch = this.memoryEpoch;
     const entries = this.db.logs(1000).filter((e) => e.batch === batch && !e.undone);
     const e = await this.embedder();
     const sig = e?.signature ?? null;
+    if (epoch !== this.memoryEpoch) return 0;
     for (const entry of entries) { // logs 已按时间倒序
       switch (entry.action) {
         case "add":
@@ -845,7 +848,14 @@ export class MemoryService {
         case "delete":
           if (entry.before) {
             let v: Float32Array | null = null;
-            if (e) { try { v = await e.embedOne(entry.before.content); } catch { v = null; } }
+            if (e) {
+              try {
+                v = await e.embedOne(entry.before.content, false, undefined, () => {
+                  if (epoch !== this.memoryEpoch) throw Error("记忆库已清空");
+                });
+              } catch { v = null; }
+              if (epoch !== this.memoryEpoch) return 0;
+            }
             this.db.upsert(entry.before, v, v ? sig : null);
           }
           break;
@@ -1277,9 +1287,10 @@ export class MemoryService {
 
   /// 把所有历史对话存进知识库（第一次启用时，或手动重建）
   backfillConversations(convs: { id: string; title: string; messages: ChatMessage[] }[]): Promise<void> {
-    const epoch = this.chunkEpoch;
-    const valid = () => epoch === this.chunkEpoch;
+    const epoch = this.chunkEpoch, backfill = this.backfillEpoch;
+    const valid = () => epoch === this.chunkEpoch && backfill === this.backfillEpoch;
     return this.enqueue(async () => {
+      if (!valid()) return;
       this.ensureLoaded();
       const all: KnowledgeChunk[] = [];
       for (const conv of convs) {
@@ -1296,8 +1307,7 @@ export class MemoryService {
       }
       this.status = `正在整理历史对话（${all.length} 段）`;
       for (let i = 0; valid() && i < all.length; i += 32) await this.insert(all.slice(i, i + 32), valid);
-      if (!valid()) return;
-      this.db.setMeta("conversations.indexed", "1");
+      if (valid()) this.db.setMeta("conversations.indexed", "1");
       this.status = null;
       this.deps.changed();
     });
@@ -1727,6 +1737,8 @@ export class MemoryService {
   }
 
   forgetConversation(convId: string): void {
+    // Backfill holds a snapshot across multiple conversations, so invalidate the job as a whole.
+    this.backfillEpoch++;
     this.conversationJobs.delete(convId);
     this.db.deleteConversationChunks(convId);
     this.deps.changed();

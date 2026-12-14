@@ -1,4 +1,4 @@
-// 合成语料与向量。默认验证对照组，MRAG_STRICT_RECALL=1 额外执行设计目标。
+// 合成语料与向量。精确召回、短笔记和修订失效在默认回归中执行。
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { MemoryService } from "../src/memory";
@@ -52,9 +52,7 @@ test("个人检索：精确编号在向量前 300 名边界、缺向量、查询
   const lexical = await find();
   assert.deepEqual(lexical, ["target"]);
   t.diagnostic(JSON.stringify({ total: 301, outside, missing, lexical }));
-  if (process.env.MRAG_STRICT_RECALL === "1") {
-    assert.deepEqual({ outside, missing }, { outside: lexical, missing: lexical });
-  }
+  assert.deepEqual({ outside, missing }, { outside: lexical, missing: lexical });
 });
 
 test("个人检索：同一路径修改、缩短与设备证据的对照", async t => {
@@ -72,7 +70,7 @@ test("个人检索：同一路径修改、缩短与设备证据的对照", async
   const device = localHits([{ path, content }], localTerms("LUPINE2198"));
   assert.deepEqual(device, [{ path, text: content }]);
   t.diagnostic(JSON.stringify({ server, device }));
-  if (process.env.MRAG_STRICT_RECALL === "1") assert.deepEqual(server, ["交接"]);
+  assert.deepEqual(server, ["交接"]);
 });
 
 test("个人检索：服务端笔记已保存，片段后台更新前后分别查询", async t => {
@@ -100,5 +98,5 @@ test("个人检索：服务端笔记已保存，片段后台更新前后分别�
   assert.equal(await find("ORCHID7429"), 0);
   assert.equal(await find("LUPINE2198"), 1);
   t.diagnostic(JSON.stringify({ staleHits }));
-  if (process.env.MRAG_STRICT_RECALL === "1") assert.equal(staleHits, 0);
+  assert.equal(staleHits, 0);
 });

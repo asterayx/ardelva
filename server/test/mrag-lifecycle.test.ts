@@ -117,3 +117,65 @@ test("笔记在向量等待期间保存，迟到的片段无法恢复",async t=>
   await svc.indexNote("n","项目.md","OLD1212");
   assert.ok(!new MemoryDB(sql).hasChunks("n","note"));
 });
+
+test("历史对话回填期间忘记对话，迟到向量不得重建旧片段", async t => {
+  const {open,cfg} = harness();
+  cfg.services = [provider("openaiEmbedding")];
+  const svc = open();
+  t.mock.method(EmbeddingClient.prototype,"embed",async()=>{
+    svc.forgetConversation("C");
+    return [Float32Array.of(1,0)];
+  });
+  await svc.backfillConversations([{id:"C",title:"测试",messages:[
+    {id:"Q",role:"user",text:"OLD1212",createdAt:0,isError:false,isNote:false,toolCalls:[]},
+  ]}]);
+  assert.deepEqual((await svc.search("OLD1212",{localOnly:true})).hits,[]);
+  assert.equal(svc.needsConversationBackfill(),true);
+  assert.equal(svc.status,null);
+});
+
+test("撤销删除的向量等待期间清空记忆，迟到操作不再恢复原文",async t=>{
+  const {open,cfg} = harness();
+  cfg.services = [provider("openaiEmbedding")];
+  const svc = open();
+  t.mock.method(EmbeddingClient.prototype,"embed",async()=>[Float32Array.of(1,0)]);
+  const item = await svc.add("OLD1212");
+  assert.ok(item);
+  await svc.delete(item.id);
+  const batch = svc.logs().find(e=>e.action==="delete")!.batch;
+  t.mock.method(EmbeddingClient.prototype,"embed",async()=>{
+    svc.wipe(true,false);
+    return [Float32Array.of(1,0)];
+  });
+  assert.equal(await svc.undo(batch),0);
+  assert.equal(open().getMemory(item.id),null);
+});
+
+for (const model of ["Qwen3-Embedding-8B","unlisted"]) {
+  test("多页向量先按来源和排除对话过滤，删除后淘汰旧候选 " + model,async t=>{
+    const {open,cfg,deps,sql} = harness();
+    const item = {...provider("openaiEmbedding"), model};
+    cfg.services = [item];
+    deps.experimentalQwenIndex = true;
+    const db = new MemoryDB(sql);
+    db.init();
+    const rows = Array.from({length:301},(_,i)=>({
+      id:"c"+i,source:i===300?"note" as const:"conversation" as const,
+      sourceID:i===300?"N":i===299?"K":"C",convID:i===300?null:i===299?"K":"C",
+      title:"",content:"蓝杉",context:"",ord:0,created:0,
+    }));
+    const vector = new Float32Array(1024);
+    vector[0]=1;
+    db.insertChunks(rows,rows.map(()=>vector),embeddingSignature(item));
+    t.mock.method(EmbeddingClient.prototype,"embed",async()=>[vector]);
+    const svc = open();
+    const query = async (scope:"documents"|"conversations") =>
+      (await svc.search("潮汐",{scope,useRerank:false,excludeConv:"C"})).hits.map(h=>h.chunk?.sourceID);
+    assert.deepEqual(await query("documents"),["N"]);
+    assert.deepEqual(await query("conversations"),["K"]);
+    svc.deleteNote("N");
+    assert.deepEqual(await query("documents"),[]);
+    await svc.indexNote("M","项目.md","蓝杉");
+    assert.deepEqual(await query("documents"),["M"]);
+  });
+}
