@@ -1033,12 +1033,12 @@ export class NotesService {
       for (let p = r.path; p; p = parentDir(p)) keys.add(pathKey(p));
     }
     try {
-      return await importDocuments(name, data, folder, {
+      return await this.publishChanges(() => importDocuments(name, data, folder, {
         taken: (p) => keys.has(pathKey(p)) || this.occupied(p),
         saveNote: async (path, content) => { await this.saveMd({ path, baseRev: 0, content }, device); },
         saveFile: async (path, bytes, type) => { await this.saveBlob(path, bytes, type, device); },
         storeAttachment: (bytes, filename, type) => this.storeAttachment(bytes, filename, type, device),
-      });
+      }));
     } catch (e) {
       if (e instanceof ImportError) throw new NoteError(e.message, e.status);
       throw e;
@@ -1616,7 +1616,25 @@ export class NotesService {
     }
   }
 
-  notify() { this.d.changed(this.seq()); }
+  private publishedSeq?: number;
+
+  notify() {
+    const seq = this.seq();
+    this.d.changed(seq);
+    this.publishedSeq = seq;
+  }
+
+  /// 后台任务一次可改多篇笔记。以已提交的版本为准，部分成功、提前返回也要提醒设备拉取。
+  /// saveBlob / remove 等已发布当前版本时，不再重复通知。
+  async publishChanges<T>(work: () => Promise<T>): Promise<T> {
+    const before = this.seq();
+    try {
+      return await work();
+    } finally {
+      const after = this.seq();
+      if (after !== before && after !== this.publishedSeq) this.notify();
+    }
+  }
 
   // MARK: HTTP：/notes…
 

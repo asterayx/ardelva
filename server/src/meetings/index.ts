@@ -256,6 +256,10 @@ export class MeetingService {
 
   /// 新建（或找到已有的）会议：同一个日程只建一次；按日程找不到时，同标题、同开始时间的也算同一场（手机和网页的日程 ID 不一样）
   async open(input: MeetingInput, device: string | null): Promise<{ meeting: Meeting; created: boolean }> {
+    return this.d.notes.publishChanges(() => this.openBatch(input, device));
+  }
+
+  private async openBatch(input: MeetingInput, device: string | null): Promise<{ meeting: Meeting; created: boolean }> {
     const key = input.eventKey?.trim() || null;
     if (!input.noteId && input.notePath) {
       const n = this.d.notes.find({ path: input.notePath });
@@ -316,7 +320,6 @@ export class MeetingService {
       "INSERT INTO meetings (id, note_id, transcript_id, event_key, title, start, info, rec_start, created) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)",
       id, noteId, tr.note.id, key, name, start, JSON.stringify(info), Date.now(),
     );
-    this.d.notes.notify();
     return { meeting: this.view(this.row(id)!), created: true };
   }
 

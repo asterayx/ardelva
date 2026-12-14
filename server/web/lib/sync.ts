@@ -14,13 +14,26 @@ import { textShown } from "./timing";
 import { useTablesVersion } from "./tables";
 
 const SEQ_KEY = "ardelva.lastSeq";
-if(typeof window!=="undefined")window.addEventListener("device-library",event=>{
-  const {kind,id}=(event as CustomEvent).detail;
-  if(kind==="tables")useTablesVersion.getState().bump(id);
-  if(kind==="notes")void useNotes.getState().refresh();
+type DeviceChange = { kind: "tables" | "notes"; id: string | null };
+
+function refreshDevice(change: DeviceChange) {
+  if (change?.kind === "tables") useTablesVersion.getState().bump(change.id);
+  if (change?.kind === "notes") void useNotes.getState().refresh();
+}
+
+// 内嵌表格也通过这个事件刷新，独立页面不一定启动 WebSocket。
+if (typeof window !== "undefined") window.addEventListener("device-library", event => {
+  refreshDevice((event as CustomEvent<DeviceChange>).detail);
 });
 
 class Sync {
+  // 同账号的标签页共用 IndexedDB。只广播提交后的失效通知，不复制内容，也不回送收到的消息。
+  private libraryChannel?: BroadcastChannel;
+  private deviceChanged = (event: Event) => {
+    if (!auth.localLibrary || auth.changed()) return;
+    const { kind, id } = (event as CustomEvent<DeviceChange>).detail;
+    this.libraryChannel?.postMessage({ kind, id });
+  };
   private ws?: WebSocket;
   private lastSeq = Number(sessionStorage.getItem(SEQ_KEY)) || 0;
   private ping?: number;
@@ -39,6 +52,18 @@ class Sync {
   start() {
     if (!this.stopped) return;
     this.stopped = false;
+    if (auth.localLibrary) {
+      window.addEventListener("device-library", this.deviceChanged);
+      if (typeof BroadcastChannel !== "undefined") {
+        const user = auth.userId;
+        try {
+          this.libraryChannel = new BroadcastChannel("ardelva.library." + user);
+          this.libraryChannel.onmessage = ({ data }) => {
+            if (!this.stopped && auth.localLibrary && auth.userId === user && !auth.changed()) refreshDevice(data);
+          };
+        } catch { /* 禁用跨页通信时，回到前台再刷新 */ }
+      }
+    }
     // 首次连接做全量同步：列表在 hello_ack 之后拉
     this.lastSeq = 0;
     this.connect();
@@ -48,6 +73,9 @@ class Sync {
 
   stop() {
     this.stopped = true;
+    window.removeEventListener("device-library", this.deviceChanged);
+    this.libraryChannel?.close();
+    this.libraryChannel = undefined;
     this.deltas = [];
     this.cancelFrame();
     clearTimeout(this.timer);
@@ -73,6 +101,7 @@ class Sync {
 
   private onVisible = () => {
     if (document.visibilityState !== "visible" || this.stopped) return;
+    if (auth.localLibrary && !auth.changed() && useNotes.getState().loaded) void useNotes.getState().refresh();
     // 回到前台：连接看着还开着但很久没消息了，多半已经断了
     if (this.ws && this.ws.readyState === WebSocket.OPEN && Date.now() - this.lastHeard > 45_000) { this.drop(this.ws); return; }
     if (!this.ws || this.ws.readyState > WebSocket.OPEN) {
@@ -225,7 +254,8 @@ class Sync {
         usePdfExports.getState().set(ev.job);
         break;
       case "notes_changed":
-        if (ev.notesSeq > useNotes.getState().seq) void useNotes.getState().refresh();
+        // 本机库和服务端的游标各自独立，不能跨库比较。
+        if (!auth.localLibrary && ev.notesSeq > useNotes.getState().seq) void useNotes.getState().refresh();
         break;
       case "note_suggestions_changed":
         useSuggestions.getState().changed(ev.noteIds ?? [], ev.counts, ev.newPages);
@@ -246,7 +276,7 @@ class Sync {
         useStore.setState((x) => ({ calendarVersion: x.calendarVersion + 1 }));
         break;
       case "tables_changed":
-        useTablesVersion.getState().bump(ev.tableId ?? null);
+        if (!auth.localLibrary) useTablesVersion.getState().bump(ev.tableId ?? null);
         break;
       case "tasks_changed":
         useStore.setState((x) => ({ tasksVersion: x.tasksVersion + 1 }));

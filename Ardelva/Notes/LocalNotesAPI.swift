@@ -119,7 +119,7 @@ enum LocalNotesAPI {
     }
 
     /// 这几个请求连得上服务器时由服务器做（往今天的手帐里写：本机副本可能还没同步到，两边各写一份会冲突；
-    /// 服务器还能让模型判断「月底前」这样的日期），连不上再在本机做，之后同步上去
+    /// 服务器还能让模型判断「月底前」这样的日期），发请求前已离线时在本机做，之后同步上去
     static func prefersServer(method: String, path: String) -> Bool {
         let route = String(path.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false).first ?? "")
         return method.uppercased() == "POST" && ["/notes/today", "/notes/journal", "/notes/tasks/add"].contains(route)

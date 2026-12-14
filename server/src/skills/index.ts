@@ -351,6 +351,10 @@ export class SkillsService {
 
   /// 从 zip 导入（一个包里可以有多个技能）
   async importZip(data: Uint8Array, source: string, device: string | null, sub = "", sourceFor?: (root: string) => string): Promise<ImportResult> {
+    return this.d.notes.publishChanges(() => this.importZipBatch(data, source, device, sub, sourceFor));
+  }
+
+  private async importZipBatch(data: Uint8Array, source: string, device: string | null, sub = "", sourceFor?: (root: string) => string): Promise<ImportResult> {
     if (data.byteLength > MAX_IMPORT_BYTES) throw new SkillError(`压缩包太大（超过 ${MAX_IMPORT_BYTES / 1024 / 1024} MB）`);
     let zip;
     try { zip = readZip(data); } catch { throw new SkillError("不是有效的 zip 文件"); }
@@ -478,6 +482,10 @@ export class SkillsService {
 
   /// 添加（或恢复成内置版本）：文件复制进技能文件夹，技能需要的知识库页面没有时用模板新建（已有的不动）
   async addBuiltin(id: string, device: string | null): Promise<ImportResult> {
+    return this.d.notes.publishChanges(() => this.addBuiltinBatch(id, device));
+  }
+
+  private async addBuiltinBatch(id: string, device: string | null): Promise<ImportResult> {
     const skill = builtinSkill(id);
     if (!skill) throw new SkillError("没有这个内置技能", 404);
     const existing = this.builtinFolder(id);
