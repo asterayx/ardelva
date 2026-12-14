@@ -258,7 +258,10 @@ function MembersTab({ info, onChanged }: { info: OrgInfo; onChanged: () => void 
   return (
     <div className="section">
       {members && <p className="muted">{info.sampleCount ? t("名册（含示例成员）") : t("成员")} · {members.length} / {MAX_MEMBERS}</p>}
-      <MemberTree members={members} groups={groups} me={me} controls={m => <>
+      <MemberTree members={members} groups={groups} me={me}
+        access={admin && info.spacesEnabled !== false ? {
+          endpoint: "/o/" + encodeURIComponent(info.id) + "/spaces/directory", saved: load,
+        } : undefined} controls={m => <>
         {info.role === "owner" && !m.sample && m.userId !== me
           ? <select aria-label={t("成员角色（{name}）", { name: m.name || m.email || m.userId })} className="select" style={{ width: "auto" }} value={m.role} onChange={async (e) => {
               const role = e.target.value as OrgRole;

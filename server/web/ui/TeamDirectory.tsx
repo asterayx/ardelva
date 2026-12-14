@@ -1,3 +1,5 @@
+import { pathName } from "../lib/accessGroups";
+export { pathName } from "../lib/accessGroups";
 import { MemberTree } from "./MemberTree";
 import { Orgs, type OrgMember } from "../lib/orgs";
 import { useState, useEffect } from "react";
@@ -14,16 +16,6 @@ type Directory = {
   groups: Department[];
   assignments: { user: string; department: string }[];
 };
-export function pathName(id: string, nodes: Department[]) {
-  const names: string[] = [];
-  let node = nodes.find((n) => n.id === id);
-  while (node && names.length < nodes.length) {
-    names.unshift(node.name);
-    const parent = node.parent;
-    node = nodes.find((n) => n.id === parent);
-  }
-  return names.join(" / ");
-}
 export function TeamDirectory({ base, refresh }: { base: string; refresh: () => void }) {
   const [open, toggle] = useState(false);
   return (
@@ -173,7 +165,12 @@ function DirectoryPanel({ base, refresh }: { base: string; refresh: () => void }
           )}
         </details>
       )}
-      {data && <MemberTree members={data.profiles} groups={data.groups}/>}
+      {data && <MemberTree members={data.profiles} groups={data.groups}
+        access={data.admin ? { endpoint: base + "/directory", saved: () => {
+          previous("");
+          load().catch(e => fail(errorText(e)));
+          refresh();
+        } } : undefined}/>}
     </section>
   );
 }

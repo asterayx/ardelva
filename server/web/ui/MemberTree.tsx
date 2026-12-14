@@ -3,6 +3,8 @@ import { ChevronRight, Network, Pencil, Users } from "lucide-react";
 import { Orgs, type OrgMember, type OrgGroup } from "../lib/orgs";
 import { locale, t } from "../lib/i18n";
 import { Modal, errorText } from "./common";
+import { accessGroups } from "../lib/accessGroups";
+import { RosterEditor } from "./RosterEditor";
 import "./member-tree.css";
 
 type Group = Pick<OrgGroup, "id" | "name" | "parent">;
@@ -58,12 +60,13 @@ function directoryTree({ members, groups }: Directory) {
 }
 
 type Props = Directory & {
+  access?: { endpoint: string; saved: () => void };
   me?: string;
   controls?: (m: OrgMember) => ReactNode;
   edit?: (id: string) => void;
 };
 
-export function MemberTree({ members, groups, me, controls, edit }: Props) {
+export function MemberTree({ members, groups, me, controls, edit, access }: Props) {
   const { roots, paths, ids } = useMemo(() => directoryTree({ members, groups }), [members, groups]);
   const [open, setOpen] = useState(() => new Set(members.length <= 20 ? roots.filter(g => g.people.size).map(g => g.id) : [""]));
   const [query, search] = useState("");
@@ -120,16 +123,22 @@ export function MemberTree({ members, groups, me, controls, edit }: Props) {
     </div>
     {needle ? matches.length ? matches.map(member) : <p className="muted">{t("无匹配结果")}</p>
       : roots.map(g => department(g, 0))}
-    {person && <MemberDetails member={person} paths={paths.get(person.userId)!} close={() => select(undefined)} edit={edit}/>}
+    {person && <MemberDetails member={person} paths={paths.get(person.userId)!} close={() => select(undefined)} groups={groups} access={access}/>}
   </div>;
 }
 
-function MemberDetails({ member: m, paths, close, edit, children }: {
-  member: OrgMember; paths: string[]; close: () => void; edit?: Props["edit"]; children?: ReactNode;
+function MemberDetails({ member: m, paths, close, groups, access, children }: {
+  member: OrgMember; paths: string[]; close: () => void; groups: Group[]; access?: Props["access"]; children?: ReactNode;
 }) {
+  const [editing, setEditing] = useState(false);
+  const effective = accessGroups(groups, new Set(m.groups));
+  if (editing && access) return <RosterEditor access endpoint={access.endpoint} kind="people" id={m.userId}
+    close={() => setEditing(false)} saved={() => { setEditing(false); access.saved(); }}/>;
   return <Modal title={t("成员详情")} onClose={close} actions={<>
     <button className="btn" onClick={close}>{t("关闭")}</button>
-    {edit && <button className="btn primary" onClick={() => { close(); edit(m.userId); }}>{t("编辑成员部门")}</button>}
+    {access && <button className="btn primary" onClick={() => setEditing(true)}>
+      <Pencil size={15}/>{t("编辑访问组")}
+    </button>}
   </>}>
     <div className="modal-scroll mt-profile">
       <div className="mt-identity">
@@ -144,14 +153,23 @@ function MemberDetails({ member: m, paths, close, edit, children }: {
         <dt>{t("用户 ID")}</dt><dd>{m.userId}</dd>
         <dt>{t("加入时间")}</dt><dd>{new Date(m.joined).toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" })}</dd>
       </dl>
+      <section className="mt-access" aria-label={t("访问组")}>
+        <b>{t("访问组")} · {effective.length}</b>
+        {effective.map(g => <div key={g.id}>
+          <span>{g.name}</span>
+          {g.direct && <span className="chip accent">{t("直接加入")}</span>}
+          {g.inherited && <span className="chip">{t("继承")}</span>}
+        </div>)}
+        {!effective.length && <p className="hint">{t("暂无访问组")}</p>}
+      </section>
       {children}
     </div>
   </Modal>;
 }
 
 // Use the whole roster, independent of the sheet's page, filters and hidden columns.
-export function SheetMembers({ org, revision, edit, selected, close, children }: {
-  org: string; revision: string; edit?: Props["edit"]; selected?: string; close: () => void; children?: ReactNode;
+export function SheetMembers({ org, revision, edit, onSaved, selected, close, children }: {
+  org: string; revision: string; edit?: Props["edit"]; onSaved: () => void; selected?: string; close: () => void; children?: ReactNode;
 }) {
   const [data, setData] = useState<Directory>();
   const [error, fail] = useState("");
@@ -164,10 +182,14 @@ export function SheetMembers({ org, revision, edit, selected, close, children }:
       .catch(e => { if (!c.signal.aborted) { setData(undefined); fail(errorText(e)); } });
     return () => c.abort();
   }, [org, revision, retry]);
-  if (data && !selected) return <MemberTree {...data} edit={edit}/>;
+  const access = edit ? {
+    endpoint: "/o/" + encodeURIComponent(org) + "/spaces/directory",
+    saved: () => { reload(r => r+1); onSaved(); },
+  } : undefined;
+  if (data && !selected) return <MemberTree {...data} edit={edit} access={access}/>;
   const m = data?.members.find(m => m.userId === selected);
   if (data && m) return <MemberDetails member={m} paths={directoryTree(data).paths.get(m.userId)!}
-    close={close} edit={edit}>{children}</MemberDetails>;
+    close={close} groups={data.groups} access={access}>{children}</MemberDetails>;
   const status = error ? <p role="alert">{error} <button className="btn sm" onClick={() => reload(r => r+1)}>{t("重试")}</button></p>
     : data ? t("成员或部门已不存在") : t("正在加载…");
   return selected ? <Modal title={t("成员详情")} onClose={close} actions={<button className="btn" onClick={close}>{t("关闭")}</button>}>{status}</Modal> : status;

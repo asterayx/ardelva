@@ -81,9 +81,9 @@ export class Org extends DurableObject<Env> {
     `);
     this.spaceFiles = new SpaceFiles(this.sql, env.FILES, () => this.id);
     this.spaces = new Spaces(this.sql, (user,action,id)=>this.audit(user,action,id), env.ORG_SINGLE === "on");
+    initRoster(this.sql);
     if(env.ORG_SINGLE === "on") {
       initDirectoryNotes(this.sql);
-      initRoster(this.sql);
       this.index=new KnowledgeIndex(ctx.storage,()=>retrievalService(this.asUserConfig(this.config()),"embedding"),k=>this.readSecret(k));
     }
     if (this.id && env.ORG_SINGLE === "on") {

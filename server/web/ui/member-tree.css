@@ -36,3 +36,6 @@
   .mt-name {gap:5px; padding-inline:4px}
   .mt-tools .input {font-size:16px}
 }
+.mt-access {border-top:1px solid var(--hairline); padding-top:14px; font-size:14px}
+.mt-access>div {display:flex; align-items:center; gap:6px; margin-top:10px}
+.mt-access>div>span:first-child {margin-right:auto; min-width:0}

@@ -1,5 +1,15 @@
 // English for organizations (web/ui/Org.tsx and the org notes in ConfigEditors). Key = the Chinese source string.
 export const org: Record<string, string> = {
+  "访问组": "Access groups",
+  "暂无访问组": "No access groups",
+  "搜索访问组": "Search access groups",
+  "编辑访问组": "Edit access groups",
+  "直接加入的访问组": "Direct access groups",
+  "继承的访问组": "Inherited access groups",
+  "直接加入": "Direct",
+  "继承": "Inherited",
+  "无": "None",
+  "勾选会直接加入对应部门或小组，同时继承上级组的访问权限。取消勾选不会移除仍可继承的权限。": "Selecting a department or group also grants access through its parent groups. Clearing a selection keeps any access still inherited through other memberships.",
   "组织架构": "Organization",
   "成员详情": "Member details",
   "示例成员": "Sample member",

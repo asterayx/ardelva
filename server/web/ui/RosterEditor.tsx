@@ -5,7 +5,7 @@ import type { DirectoryKind } from "../../src/org/directoryTypes";
 import { api, APIError } from "../lib/api";
 import { t } from "../lib/i18n";
 import { Modal, useConfirm, errorText } from "./common";
-import { pathName } from "./TeamDirectory";
+import { accessGroups, pathName } from "../lib/accessGroups";
 import "./roster.css";
 
 type Directory = {
@@ -13,13 +13,12 @@ type Directory = {
   groups: (Member & {parent?: string})[];
   members: Member[];
   assignments: {user:string; department:string}[];
-  grants: {subject:string; n:number}[];
+  grants?: {subject:string; n:number}[];
 };
 
-export function RosterEditor({base,kind,id,close,saved}:{
-  base:string; kind:DirectoryKind; id:string; close:()=>void; saved:()=>void;
+export function RosterEditor({endpoint,kind,id,close,saved,access=false}:{
+  endpoint:string; access?:boolean; kind:DirectoryKind; id:string; close:()=>void; saved:()=>void;
 }) {
-  const endpoint=base.slice(0,base.lastIndexOf("/"))+"/directory";
   const person=kind==="people";
   const [data,setData]=useState<Directory>();
   const [revision,reload]=useState(0);
@@ -54,7 +53,7 @@ export function RosterEditor({base,kind,id,close,saved}:{
   const current=groups.find(g=>g.id===id);
   const direct=data?.assignments.filter(a=>a.department===id).length??0;
   const children=groups.filter(g=>g.parent===id).length;
-  const grants=data?.grants.find(g=>g.subject==="g:"+id)?.n??0;
+  const grants=data?.grants?.find(g=>g.subject==="g:"+id)?.n??0;
   const {paths,descendants,options,duplicates}=useMemo(()=>{
     const groups=data?.groups??[];
     const descendants=new Set([id]);
@@ -92,7 +91,9 @@ export function RosterEditor({base,kind,id,close,saved}:{
       saving(false);
     }
   };
-  const title=person?t("编辑成员部门"):id?t("编辑部门"):t("新增部门");
+  const inherited = access ? accessGroups(groups, picked).filter(g => g.inherited) : [];
+  const searchLabel = access ? t("搜索访问组") : person ? t("搜索部门") : t("搜索成员");
+  const title=access?t("编辑访问组"):person?t("编辑成员部门"):id?t("编辑部门"):t("新增部门");
   return <>
     <Modal protect title={title} onClose={()=>{if(!busy)close()}} actions={<>
       {!person&&current&&<button className="btn ghost roster-delete" aria-label={t("删除部门")}
@@ -116,12 +117,12 @@ export function RosterEditor({base,kind,id,close,saved}:{
             </select>
           </label>
         </div>}
-        <div className="roster-label"><b>{person?t("所属部门"):t("直属成员")}</b>
+        <div className="roster-label"><b>{access?t("直接加入的访问组"):person?t("所属部门"):t("直属成员")}</b>
           <span aria-live="polite">{t("已选 {n}",{n:picked.size})}</span>
         </div>
         <div className="roster-list">
-          <input type="search" className="input" placeholder={person?t("搜索部门"):t("搜索成员")}
-            aria-label={person?t("搜索部门"):t("搜索成员")} value={query} onChange={e=>search(e.target.value)}/>
+          <input type="search" className="input" placeholder={searchLabel}
+            aria-label={searchLabel} value={query} onChange={e=>search(e.target.value)}/>
           <div className="roster-options">
             {matches.map(x=><label key={x.id}>
               <input type="checkbox" checked={picked.has(x.id)} onChange={e=>{
@@ -134,7 +135,14 @@ export function RosterEditor({base,kind,id,close,saved}:{
             {!matches.length&&<small>{t("无匹配结果")}</small>}
           </div>
         </div>
-        <small>{t("调整部门归属会同步更新访问权限。")}</small>
+        {access && <div aria-live="polite">
+          <b>{t("继承的访问组")}</b>
+          <div className="roster-inherited">{inherited.length
+            ? inherited.map(g => <span key={g.id} className="chip">{g.name}</span>)
+            : <small>{t("无")}</small>}</div>
+        </div>}
+        <small>{access ? t("勾选会直接加入对应部门或小组，同时继承上级组的访问权限。取消勾选不会移除仍可继承的权限。")
+          : t("调整部门归属会同步更新访问权限。")}</small>
         {!!(current&&(children||grants))&&<small>{t("下级部门 {children} 个，关联授权 {grants} 项。请先解除关联再删除。",{children,grants})}</small>}
       </div>:!error&&<small>{t("正在加载…")}</small>}
       {error&&<p className="error-text" role="alert">{error}</p>}

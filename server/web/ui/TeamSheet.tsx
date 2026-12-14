@@ -300,7 +300,7 @@ function SheetEditor({
   return (
     <section className="network-grid">
       {node}
-      {manage&&item.directory&&roster!==undefined&&<RosterEditor base={base} kind={item.directory}
+      {manage&&item.directory&&roster!==undefined&&<RosterEditor endpoint={base.slice(0,base.lastIndexOf("/"))+"/directory"} kind={item.directory}
         id={roster} close={()=>openRoster(undefined)} saved={()=>{
           openRoster(undefined);
           onDirectorySave(!roster);
@@ -346,7 +346,7 @@ function SheetEditor({
       </div>
       {item.directory === "people" && (layout === "tree" || selected) && <SheetMembers
         key={base} org={decodeURIComponent(base.split("/")[2])} revision={sheet.cursor.stamp + ":" + sheet.cursor.seq}
-        edit={manage ? openRoster : undefined} selected={selected?.id.slice(2)} close={() => selectRow(undefined)}>
+        edit={manage ? openRoster : undefined} onSaved={() => onDirectorySave(false)} selected={selected?.id.slice(2)} close={() => selectRow(undefined)}>
         {selected && <TeamActivity {...{ base, item, s, row: selected, fields: visibleFields }} />}
       </SheetMembers>}
       {layout !== "tree" && <>
