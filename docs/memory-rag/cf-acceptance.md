@@ -61,3 +61,16 @@ node --import tsx test/mrag-scale-secure/coordinator.mjs
 node --import tsx test/mrag-scale-secure/shard-boundary.mjs
 node --import tsx test/mrag-scale-secure/run.mjs
 ```
+
+## 托管第三次运行
+
+[PR #95 检查](https://github.com/asterayx/ardelva/actions/runs/49353766762)通过。Demo 合并提交 4746be6 的[发布作业](https://github.com/asterayx/ardelva/actions/runs/49357225654/job/151896442917)两次确认站点版本，独立确认 SSO 和匿名测量入口 404。[握手](results/scale/hosted-4746be6-status.jsonl)使用 HTTP/2。以下取自[原始样本](results/scale/hosted-4746be6.jsonl)及[复算结果](results/scale/hosted-4746be6-verdict.json)。
+
+- 单用户小库个人 P95 101.564 毫秒，组织 191.079 毫秒。小库包含每人 1000 段、组织 5000 段。
+- 50 人隔离档，组织首问发现 10 个冷分区，20 个恢复步骤后 10 个全部恢复，首问总耗时 865.881 毫秒。个人和组织各 50 个单并发热问的 P95 为 100.897 和 222.936 毫秒。
+- 10 并发个人 50 问 P50 为 79.852 毫秒，P95 为 268.832 毫秒，最大 351.054 毫秒，8 问超过 150 毫秒。全部命中且无越权或部分覆盖。个人对象均未报告冷启动，处理计时均为 0，无法区分客户端传输、边缘网关、对象调度和内部同步计算各自的贡献。
+- 依约停止，10 并发组织、50 并发、扩容与稳定性均未计为通过。两个档位分别清理了 2 个和 51 个对象。发布工作流为绿色不等于容量达标。
+
+```sh
+node test/mrag-scale/hosted-report.mjs ../docs/memory-rag/results/scale/hosted-4746be6.jsonl pilot
+```
