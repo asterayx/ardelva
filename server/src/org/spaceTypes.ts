@@ -38,6 +38,7 @@ export interface Grant {
   role: SpaceRole;
 }
 export interface Item {
+  builtinSkill?: { id: string; lang: "zh" | "en" };
   tags?: string[];
   documentRole?:SpaceRole|"reviewer";
   format?: SpaceFormat;

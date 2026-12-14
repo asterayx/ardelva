@@ -246,6 +246,20 @@ try{
    const member=e.page.getByRole("dialog",{name:"编辑成员部门"});
    await member.getByLabel("产品",{exact:true}).waitFor();
    await member.getByRole("button",{name:"取消"}).click();
+   await e.call("go","/spaces?org="+org.id+"&tab=skills");
+   const seed=e.page.getByRole("button",{name:"一键生成内置技能"});
+   await seed.waitFor();
+   assert.equal(await e.page.getByLabel("保存到空间").inputValue(),common.id);
+   await seed.click();
+   await e.page.getByText(width===390?/新增 8 个技能/:/跳过 8 个已有技能/).waitFor();
+   const packages=e.page.getByRole("button",{name:"下载技能包"});
+   await packages.first().waitFor();
+   assert.equal(await packages.count(),8);
+   await packages.first().click();
+   const file=await e.wait("spaceFile");
+   assert.match(file.name,/\.zip$/);
+   assert.ok(file.bytes.startsWith("UEs"));
+   assert.ok(await e.page.locator(".team-line").first().evaluate(el=>el.scrollWidth<=el.clientWidth+1));
    assert.deepEqual(e.errors,[]); await e.close();
    console.log("WebEmbed",width,"ok");
  }
