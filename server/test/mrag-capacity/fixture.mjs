@@ -11,6 +11,7 @@ const config = emptyConfig();
 const model = { id: "fixture", model: "Qwen3-Embedding-8B", kind: "openaiEmbedding", name: "local",
   extraHeaders: "", baseURL: "https://example.invalid", dimensions: 1024 };
 config.services = [model];
+export const fixtureSignature = domain => domain === "personal" ? embeddingSignature(model) : signatureFor(model);
 const rooms = Array.from({ length: 10 }, (_, i) => "r" + i);
 const code = i => "MRC" + String(i).padStart(7, "0");
 const vector = i => {

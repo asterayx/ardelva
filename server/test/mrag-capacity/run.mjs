@@ -6,7 +6,7 @@ import { basename, join } from "node:path";
 import { parseArgs } from "node:util";
 import { setImmediate as defer, setTimeout as sleep } from "node:timers/promises";
 import { open } from "./sql.mjs";
-import { seed, createQuery } from "./fixture.mjs";
+import { seed, createQuery, fixtureSignature } from "./fixture.mjs";
 
 const { values } = parseArgs({ options: {
   domain: { type:"string" }, size: { type:"string" }, samples: { type:"string", default:"1" },
@@ -68,12 +68,17 @@ try {
   if (source && !readOnly) copyFileSync(source,path);
   const writer = open(path, readOnly);
   if (source && domain === "personal") {
-    const {title,content} = writer.sql.exec("SELECT title,content FROM memory_chunks WHERE id='c0'").one();
+    const {title,content,sig,bytes} = writer.sql.exec(
+      "SELECT title,content,embed_sig sig,length(embedding) bytes FROM memory_chunks WHERE id='c0'").one();
+    assert.equal(sig,fixtureSignature(domain),"stale personal fixture, reseed");
+    assert.equal(bytes,4096);
     assert.equal(title,"合成资料");
     assert.ok(content.startsWith("MRC0000000 蓝杉验收"));
   } else if (source) {
-    const {title,text} = writer.sql.exec(`SELECT i.title,p.text FROM team_passages p
+    const {title,text,sig,bytes} = writer.sql.exec(`SELECT i.title,p.text,p.signature sig,length(p.vector) bytes FROM team_passages p
       JOIN space_items i ON i.id=p.id WHERE p.id='d0' AND p.part=0`).one();
+    assert.equal(sig,fixtureSignature(domain),"stale organization fixture, reseed");
+    assert.equal(bytes,4096);
     assert.equal(title,"合成审批");
     assert.ok(text.startsWith("MRC0000000 蓝杉验收"));
     assert.equal(writer.sql.exec("SELECT count(*) n FROM team_passages_fts_pending").one().n,0);

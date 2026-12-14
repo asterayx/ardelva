@@ -1,0 +1,15 @@
+{"mode":"lexical","domain":"org","useExact":false,"n":50,"p95":598.8,"ms":621.37,"cpuMs":531.32}
+{"mode":"lexical","domain":"org","useExact":true,"n":50,"p95":120.86,"ms":127.69,"cpuMs":54.14}
+{"mode":"lexical","domain":"org","useExact":true,"n":50,"p95":174.02,"ms":176.26,"cpuMs":59.73}
+{"mode":"lexical","domain":"org","useExact":false,"n":50,"p95":532.98,"ms":546.81,"cpuMs":365.13}
+{"mode":"lexical","domain":"sparse","useExact":false,"n":50,"p95":645.71,"ms":652.64,"cpuMs":457.47}
+{"mode":"lexical","domain":"sparse","useExact":true,"n":50,"p95":59.98,"ms":61.27,"cpuMs":57.15}
+{"mode":"lexical","domain":"sparse","useExact":true,"n":50,"p95":58.73,"ms":60.7,"cpuMs":49.71}
+{"mode":"lexical","domain":"sparse","useExact":false,"n":50,"p95":912.21,"ms":1046.65,"cpuMs":858.78}
+{"prefilter":false,"plan":["SEARCH p USING INTEGER PRIMARY KEY (rowid>?)","SEARCH i USING INDEX sqlite_autoindex_space_items_1 (id=?)","LIST SUBQUERY 2","SCAN json_each VIRTUAL TABLE INDEX 1:","CREATE BLOOM FILTER","LIST SUBQUERY 1","SCAN json_each VIRTUAL TABLE INDEX 1:","CREATE BLOOM FILTER","CORRELATED SCALAR SUBQUERY 4","SEARCH a USING INDEX sqlite_autoindex_document_access_1 (item=?)","CORRELATED SCALAR SUBQUERY 3","SEARCH g USING COVERING INDEX sqlite_autoindex_document_grants_1 (item=?)","SEARCH s USING INDEX sqlite_autoindex_spaces_1 (id=?)"]}
+{"mode":"hybrid","index":0,"prefilter":false,"count":8193,"digest":"7cb5a2d17277b713e85f7210f7ee4065d16eb5883a5b69c6fc3ef41f76956520","found":true,"partial":true,"ms":8765.47,"cpuMs":4553.56}
+{"prefilter":true,"plan":["SEARCH p USING INTEGER PRIMARY KEY (rowid=?)","LIST SUBQUERY 6","SEARCH z USING INDEX space_items_list (space=?)","LIST SUBQUERY 5","SCAN json_each VIRTUAL TABLE INDEX 1:","SEARCH x USING COVERING INDEX sqlite_autoindex_team_passages_1 (id=?)","SEARCH i USING INDEX sqlite_autoindex_space_items_1 (id=?)","LIST SUBQUERY 2","SCAN json_each VIRTUAL TABLE INDEX 1:","CREATE BLOOM FILTER","LIST SUBQUERY 1","SCAN json_each VIRTUAL TABLE INDEX 1:","CREATE BLOOM FILTER","CORRELATED SCALAR SUBQUERY 4","SEARCH a USING INDEX sqlite_autoindex_document_access_1 (item=?)","CORRELATED SCALAR SUBQUERY 3","SEARCH g USING COVERING INDEX sqlite_autoindex_document_grants_1 (item=?)","SEARCH s USING INDEX sqlite_autoindex_spaces_1 (id=?)"]}
+{"mode":"hybrid","index":0,"prefilter":true,"count":8193,"digest":"7cb5a2d17277b713e85f7210f7ee4065d16eb5883a5b69c6fc3ef41f76956520","found":true,"partial":true,"ms":2573.05,"cpuMs":1096.3}
+{"mode":"hybrid","index":1,"prefilter":true,"count":8193,"digest":"86b3240666dd8d16bb6f0eada7d8bbb33f31ae6bdcb56316be237c99c76d9d26","found":true,"partial":true,"ms":4626.4,"cpuMs":2139.1}
+{"mode":"hybrid","index":1,"prefilter":false,"count":8193,"digest":"86b3240666dd8d16bb6f0eada7d8bbb33f31ae6bdcb56316be237c99c76d9d26","found":true,"partial":true,"ms":7138.63,"cpuMs":2304.61}
+{"phase":"end","ok":true}

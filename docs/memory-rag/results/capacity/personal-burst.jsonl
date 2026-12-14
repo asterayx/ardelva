@@ -1,0 +1,5 @@
+{"phase":"setup","runtime":"v24.22.3","sqlite":"3.54.1","domain":"personal","size":50000,"samples":1,"levels":[50],"soak":0,"maxBatchMs":180000,"p95Target":150,"dimensions":1024,"question":true}
+{"phase":"snapshot","ms":11483.02,"cpuMs":7103.28,"bytes":415379456,"count":50000,"rssMiB":50.56,"peakRssMiB":50.56}
+{"phase":"first","initMs":3.4,"found":true,"partial":false,"ms":7858.5,"retainedDeltaMiB":0.49,"rssMiB":75.31,"peakRssMiB":75.31,"statements":788,"deliveredRows":1277}
+{"phase":"skipped","cycle":1,"level":50,"serviceMs":7858.5,"maxBatchMs":180000,"rssMiB":75.31,"peakRssMiB":75.31}
+{"phase":"end","cycles":1,"totalQueries":1,"violations":["capacity-guard"],"soakElapsedSec":0.01,"rssMiB":75.31,"peakRssMiB":75.31}
