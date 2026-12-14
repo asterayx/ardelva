@@ -381,7 +381,6 @@ export class MemoryDB {
   // MARK: 知识库片段
 
   insertChunks(chunks: KnowledgeChunk[], vectors: (Float32Array | null)[], sig: string | null): void {
-    this.candidates.invalidate();
     chunks.forEach((c, i) => {
       this.run("DELETE FROM memory_chunks WHERE id=?",c.id);
       const v = vectors[i] ?? null;
@@ -445,7 +444,6 @@ export class MemoryDB {
   }
 
   setChunkVector(id: string, v: Float32Array, sig: string): void {
-    this.candidates.invalidate();
     this.run("UPDATE memory_chunks SET embedding=?, embed_sig=? WHERE id=?", VectorMath.toBlob(v), sig, id);
   }
 
@@ -456,12 +454,10 @@ export class MemoryDB {
   }
 
   deleteChunks(sourceID: string, source: ChunkSource): void {
-    this.candidates.invalidate();
     this.run("DELETE FROM memory_chunks WHERE source_id=? AND source=?", sourceID, source);
   }
 
   deleteConversationChunks(conv: string): void {
-    this.candidates.invalidate();
     this.run("DELETE FROM memory_chunks WHERE conv_id=? AND source=?", conv, "conversation");
   }
 

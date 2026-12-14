@@ -1,0 +1,130 @@
+// Synthetic only. Compare serving results with the original exhaustive path.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { MemoryDB } from "../src/memory/db";
+import { VectorMath } from "../src/memory/retrieval";
+import type { KnowledgeChunk, SearchScope } from "../src/memory/model";
+import { fakeSql } from "./memory-helpers";
+
+const sig = "synthetic-1024";
+function basis(index: number) {
+  const v = new Float32Array(1024);
+  v[index]=1;
+  return v;
+}
+
+function dense(i: number) {
+  const v = Float32Array.from({length:1024},(_,k)=>Math.cos((i+2)*(k+1)) / 100);
+  v[770 + i%7] = 1;
+  return VectorMath.normalized(v);
+}
+
+function chunk(i: number): KnowledgeChunk {
+  const source = i%3 ? "conversation" : "note";
+  return {id:"c"+i, source, sourceID:"s"+i, convID:source==="conversation" ? i%2?"A":"B" : null,
+    title:"行", content:"编号 QA"+i, context:"", ord:0, created:i};
+}
+
+function fixture(n=600, vector=dense) {
+  const sql = fakeSql();
+  const db = new MemoryDB(sql);
+  db.init();
+  const rows = Array.from({length:n},(_,i)=>chunk(i));
+  db.insertChunks(rows,rows.map((_,i)=>vector(i)),sig);
+  const scans: number[] = [];
+  const exec = sql.exec;
+  sql.exec = ((q:string,...args:unknown[]) => {
+    if (q.includes("rowid>? AND embed_sig=") && args[0]===0) scans.push(1);
+    return exec(q,...args as SqlStorageValue[]);
+  }) as typeof sql.exec;
+  const compare = (q:Float32Array, scope:SearchScope="all", exclude:string|null=null, signature=sig) => {
+    const actual=db.candidates.vectors(q,signature,scope,exclude,true);
+    const reference=new MemoryDB(sql).candidates.vectors(q,signature,scope,exclude,false);
+    assert.deepEqual(actual,reference);
+    return actual;
+  };
+  return {db,sql,compare,scans};
+}
+
+test("全维尾部、范围、排除会话与作用域内同分截断均等于精算",()=>{
+  const {compare}=fixture(1200,i=>i<750 ? basis(950) : dense(i));
+  for (const scope of ["documents","conversations","all"] as const) {
+    for (const query of [basis(950),basis(770),dense(900)]) compare(query,scope,"A");
+  }
+  assert.equal(compare(basis(950),"conversations").length,256);
+});
+
+test("同一行反复更新、删后复用和不同入口变更合并为增量，不全量重建",()=>{
+  const {db,sql,compare,scans}=fixture();
+  const q = basis(931);
+  assert.equal(compare(q).length,0);
+  const other = new MemoryDB(sql);
+  other.setChunkVector("c6",basis(165),sig);
+  other.setChunkVector("c6",q,sig);
+  assert.deepEqual(compare(q).map(h=>h.row),[7]);
+  other.deleteChunks("s6","note");
+  db.insertChunks([chunk(601)],[q],sig);
+  assert.equal(compare(q,"conversations","A").length,0);
+  assert.equal(compare(q).length,1);
+  db.deleteConversationChunks("A");
+  assert.equal(compare(q).length,0);
+  assert.equal(scans.length,6); // 1 build plus 5 reference calls.
+  db.setChunkVector("c3",q,"new");
+  assert.equal(compare(q).length,0);
+  assert.equal(compare(q,"all",null,"new").length,1);
+  db.resetVectors();
+  assert.equal(compare(q,"all",null,"new").length,0);
+});
+
+test("变更溢出时重建，跨账号缓存淘汰后不会混入他人编号",()=>{
+  const a=fixture(300,()=>basis(540)), b=fixture(300,()=>basis(541));
+  assert.equal(a.compare(basis(540)).length,256);
+  a.sql.exec("UPDATE memory_chunks SET embedding=?",basis(551).buffer);
+  a.sql.exec("UPDATE memory_chunks SET embedding=?",basis(551).buffer);
+  assert.equal(a.sql.exec("SELECT COUNT(*) n FROM memory_vector_changes").one().n,512);
+  assert.equal(a.compare(basis(540)).length,0);
+  assert.equal(a.scans.length,4);
+  assert.equal(b.compare(basis(551)).length,0);
+  assert.equal(a.compare(basis(551)).length,256);
+  assert.equal(a.scans.length,6);
+});
+
+test("不确定候选过多时退回分页，异维和非单位输入不使用量化",()=>{
+  const {compare,scans}=fixture(2100,()=>dense(2));
+  assert.equal(compare(dense(2)).length,256);
+  assert.equal(scans.length,3); // cold build, exact fallback, reference.
+  assert.equal(compare(Float32Array.of(1)).length,0);
+  const q = basis(772);
+  q[772]=3;
+  assert.equal(compare(q).length,256);
+  assert.equal(scans.length,7);
+});
+
+test("正常模式不写任何实验索引，广泛词项也先过滤再截断",()=>{
+  const {db,sql}=fixture();
+  db.candidates.vectors(basis(770),sig,"all",null,false);
+  assert.equal(sql.exec("SELECT name FROM sqlite_master WHERE name='memory_vector_changes'").toArray().length,0);
+  const rows=db.candidates.lexical("编号 QA579","documents");
+  assert.ok(rows.has(580));
+  assert.equal(rows.size,161);
+  for(const row of rows) assert.equal((row-1)%3,0);
+});
+
+test("词法独有候选保留精确分，更新行号后旧范围不可见",()=>{
+  const {db,sql}=fixture(320,i=>i%3 ? dense(i) : basis(850));
+  const check = () => {
+    const q=basis(835);
+    const actual=new Map<number,number>([[1,-1],[2,-1],[3,-1],[4,-1]]);
+    const truth=new Map(actual);
+    db.candidates.vectors(q,sig,"all","A",true,actual);
+    new MemoryDB(sql).candidates.vectors(q,sig,"all","A",false,truth);
+    assert.deepEqual(actual,truth);
+    return actual;
+  };
+  const s=check();
+  assert.equal(s.get(1),0);
+  assert.equal(s.get(2),-1);
+  assert.notEqual(s.get(3),-1);
+  sql.exec("UPDATE memory_chunks SET rowid=1001,conv_id='A' WHERE rowid=3");
+  assert.equal(check().get(3),-1);
+});

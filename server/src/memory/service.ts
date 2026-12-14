@@ -463,13 +463,19 @@ export class MemoryService {
     if (scope !== "memories" && db) {
       db.backfill();
       const keys = db.candidates.lexical(query, scope, excludeConv);
+      // Both paths already have the exact scores. Avoid re-reading up to 576
+      // vector blobs when resolving current texts, including lexical-only hits.
+      const scores = new Map<number,number>();
       if (qvec && e && e.signature === this.loadedSig) {
         const compress = !!this.deps.experimentalQwenIndex && /^qwen3-embedding-8b$/i.test(this.embeddingConfig()?.model ?? "");
-        for (const row of db.candidates.vectors(qvec,e.signature,scope,excludeConv,compress)) keys.add(row.row);
+        for (const row of keys) scores.set(row,-1);
+        for (const row of db.candidates.vectors(qvec,e.signature,scope,excludeConv,compress,scores)) {
+          keys.add(row.row);
+          scores.set(row.row,row.score);
+        }
       }
-      for (const {chunk:c,vector:v,sig} of db.chunksByRows(keys, !!qvec)) {
-        cands.push(hit(`c:${c.id}`, "chunk", embedText(c), {chunk:c},
-          qvec && v && sig === e?.signature ? VectorMath.dot(qvec,v) : -1));
+      for (const {chunk:c,key} of db.chunksByRows(keys,false)) {
+        cands.push(hit(`c:${c.id}`, "chunk", embedText(c), {chunk:c},scores.get(key) ?? -1));
       }
     }
     if (cands.length === 0) return { hits: [], degraded };
@@ -518,9 +524,14 @@ export class MemoryService {
     }
     // 重排期间可能发生修改、删除或小节失效。更新会替换对象，旧分数不能给新版本。
     if (this.invalidating.size) await this.settled();
-    const valid = top.filter(h => this.isCurrentHit(h) ||
-      (opts.includeStale && h.memory?.stale && this.memories.includes(h.memory) && !isExpired(h.memory,Date.now())));
-    return { hits: valid.slice(0, limit), degraded };
+    const valid: SearchHit[] = [];
+    for (const h of top) {
+      if (valid.length >= limit) break;
+      if (this.isCurrentHit(h) ||
+          (opts.includeStale && h.memory?.stale && this.memories.includes(h.memory) && !isExpired(h.memory,Date.now())))
+        valid.push(h);
+    }
+    return { hits: valid, degraded };
   }
 
   /// 只接收本次检索得到的服务内引用，不接受客户端重建的授权声明。
