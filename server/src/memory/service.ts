@@ -260,14 +260,26 @@ export class MemoryService {
   private async embedder(): Promise<EmbeddingClient | null> {
     const cfg = this.embeddingConfig();
     if (!cfg) return null;
-    return new EmbeddingClient(cfg, await RetrievalHTTP.key(cfg, this.deps.config(), this.deps.secret));
+    const frozen = structuredClone(cfg);
+    const current = () => {
+      const active = this.embeddingConfig();
+      if (!active || embeddingSignature(active) !== embeddingSignature(frozen) ||
+          active.extraHeaders !== frozen.extraHeaders) throw Error("向量服务已变更");
+    };
+    return new EmbeddingClient(frozen, await RetrievalHTTP.key(frozen, this.deps.config(), this.deps.secret), current);
   }
 
   private async reranker(): Promise<RerankClient | null> {
     const config = this.deps.config();
     const cfg = activeService(config, "rerank");
     if (!cfg || !cfg.model.trim()) return null;
-    return new RerankClient(cfg, await RetrievalHTTP.key(cfg, config, this.deps.secret));
+    const frozen = structuredClone(cfg);
+    const current = () => {
+      const active = activeService(this.deps.config(), "rerank");
+      if (!active || embeddingSignature(active) !== embeddingSignature(frozen) ||
+          active.extraHeaders !== frozen.extraHeaders) throw Error("重排服务已变更");
+    };
+    return new RerankClient(frozen, await RetrievalHTTP.key(frozen, config, this.deps.secret), current);
   }
 
   private async complete(system: string, user: string): Promise<string> {
@@ -309,15 +321,16 @@ export class MemoryService {
   /// 给还没有向量（或向量模型已更换）的记忆和片段补算向量
   async ensureEmbeddings(): Promise<void> {
     this.ensureLoadedTextOnly();
-    const e = await this.embedder();
-    if (!e) return;
-    const sig = e.signature;
+    const sig = this.currentSig();
+    if (!sig) return;
     if (sig !== this.loadedSig) this.reloadVectors();
     const missingMem = this.memories.filter((m) => !m.stale && !isExpired(m, Date.now()) && !this.memoryVectors.has(m.id));
     const db = this.getDB.existing();
     const stats = db?.chunkStats(sig);
     const total = missingMem.length + (stats ? stats.total - stats.done : 0);
     if (total === 0) return;
+    const e = await this.embedder();
+    if (!e || e.signature !== sig) return;
     let done = 0;
     try {
       for (let i = 0; i < missingMem.length; i += 64) {
@@ -486,8 +499,7 @@ export class MemoryService {
           if (this.invalidating.size) await this.settled();
           const eligible = top.filter(h => this.isCurrentHit(h));
           const valid = () => {
-            if ((r.cfg && r.cfg.id !== activeService(this.deps.config(), "rerank")?.id)
-              || eligible.some(h => !this.isCurrentHit(h))) throw Error("重排前来源或服务已变更");
+            if (eligible.some(h => !this.isCurrentHit(h))) throw Error("重排前来源已变更");
           };
           const ranked = eligible.length ? await span("重排",
             () => r.rerank(query, eligible.map((h) => h.text), undefined, opts.signal, valid),

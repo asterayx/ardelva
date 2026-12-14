@@ -79,6 +79,13 @@ export class MemoryDB {
       // 助理用 note_read 读笔记的次数（按天），每晚补热数据用
       `CREATE TABLE IF NOT EXISTS memory_reads(note_id TEXT, day TEXT, n INTEGER, PRIMARY KEY(note_id, day))`,
     ]) this.run(q);
+    // An older runtime could leave v1 chunks on disk after committing v2.
+    // Check at startup, before reading or migrating the derived index. The
+    // existing NotesService cursor will pick up any unindexed live versions.
+    if (this.rows("PRAGMA table_info(notes)").some(row => row.name === "indexed_rev")) {
+      this.run(`DELETE FROM memory_chunks WHERE source='note' AND source_id IN
+        (SELECT id FROM notes WHERE deleted<>0 OR indexed_rev<rev)`);
+    }
     initPostings(this.sql, "memory_chunks");
     addMissingColumns(this.sql, "memories", memoryColumns);
     addMissingColumns(this.sql, "memory_pending", pendingColumns);

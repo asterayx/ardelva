@@ -393,7 +393,8 @@ test("Qwen 模板、MRL 截断、向量签名变化后重建", async () => {
   await h.svc.idle();
   assert.equal(snapshot(h).indexed, "7/7");
   assert.equal(blobLen(), 64 * 4);
-  assert.equal(h.sql.exec<{ s: string }>("SELECT embed_sig AS s FROM memories LIMIT 1").one().s, "qwen3-emb@64");
+  assert.deepEqual(JSON.parse(h.sql.exec<{ s: string }>("SELECT embed_sig AS s FROM memories LIMIT 1").one().s),
+    ["v2","E1",null,h.config.services.find(s=>s.id==="E1")!.baseURL,"openaiEmbedding","qwen3-emb",64,true,"l2"]);
   // 文档不加指令
   assert.ok(!mock.state.embedCalls[before].input[0].startsWith("Instruct:"));
   // 查询加指令

@@ -12,7 +12,10 @@ export function activeService(config: UserConfig, c: ServiceCategory): ServiceCo
 }
 
 /// 用作缓存和「是否需要重建索引」判断的标识
-export const embeddingSignature = (cfg: ServiceConfig): string => `${cfg.model}@${cfg.dimensions ?? 0}`;
+export const embeddingSignature = (cfg: ServiceConfig): string => JSON.stringify([
+  "v2", cfg.id, cfg.managedBy?.id ?? null, cfg.baseURL, cfg.kind, cfg.model,
+  cfg.dimensions ?? 0, !!cfg.qwenTemplate, "l2",
+]);
 
 export const RetrievalHTTP = {
   endpoint(cfg: ServiceConfig, path: string): string | null {
@@ -112,7 +115,7 @@ export class EmbeddingClient {
   static readonly queryInstruction =
     "Given a user's message to a personal assistant, retrieve the user's memories and reference passages that help answer or personalize the reply";
 
-  constructor(readonly cfg: ServiceConfig, readonly key: string) {}
+  constructor(readonly cfg: ServiceConfig, readonly key: string, private readonly current?: () => void) {}
 
   get signature(): string { return embeddingSignature(this.cfg); }
 
@@ -149,7 +152,7 @@ export class EmbeddingClient {
       method: "POST", signal,
       headers: RetrievalHTTP.headers(this.cfg, this.key),
       body: JSON.stringify({ model: this.cfg.model, input, encoding_format }),
-    }, undefined, beforeSend));
+    }, undefined, () => { this.current?.(); beforeSend?.(); }));
     // vLLM sends 4096 float32 values even for a 1024-dim index. Keep
     // local truncation and normalization while avoiding JSON float arrays.
     const compact = /^qwen3-embedding-8b$/i.test(this.cfg.model);
@@ -191,7 +194,7 @@ export class RerankClient {
     "<|im_start|>system\nJudge whether the Document meets the requirements based on the Query and the Instruct provided. Note that the answer can only be \"yes\" or \"no\".<|im_end|>\n<|im_start|>user\n";
   static readonly suffix = "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n";
 
-  constructor(readonly cfg: ServiceConfig, readonly key: string) {}
+  constructor(readonly cfg: ServiceConfig, readonly key: string, private readonly current?: () => void) {}
 
   /// 返回 (原下标, 相关度)，按相关度从高到低
   async rerank(query: string, documents: string[], topN?: number, signal?:AbortSignal, beforeSend?: () => void): Promise<{ index: number; score: number }[]> {
@@ -210,7 +213,7 @@ export class RerankClient {
       method: "POST", signal,
       headers: RetrievalHTTP.headers(this.cfg, this.key),
       body: JSON.stringify(body),
-    }, undefined, beforeSend))) as Record<string, unknown>;
+    }, undefined, () => { this.current?.(); beforeSend?.(); }))) as Record<string, unknown>;
     // vLLM / Jina / Cohere 用 results，有的实现用 data
     const items = (Array.isArray(obj?.results) ? obj.results : Array.isArray(obj?.data) ? obj.data : []) as Record<string, unknown>[];
     if (items.length === 0) throw new Error(`返回格式不对：${JSON.stringify(obj).slice(0, 300)}`);
