@@ -62,5 +62,21 @@ jobs:
                   other_type: any($b[]; .name=="OIDC_CLIENT_SECRET" and .type!="secret_text"),
                   similar_name: any($b[]; .name!="OIDC_CLIENT_SECRET" and (.name|test("oidc.*secret|client.*secret|logto.*secret";"i"))) }
               end'
+          demo() {
+            curl -fsS --max-time 20 -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$api/scripts/ardelva-demo/$1"
+          }
+          demo deployments | jq -e '.result.deployments[0] | {created_on,versions}'
+          latest=$(demo versions | jq -er '.result.items[0].id')
+          echo "Latest version $latest"
+          active=$(demo deployments | jq -er '.result.deployments[0].versions[].version_id')
+          for version in $(printf '%s\n' "$latest" "$active" | sort -u); do
+            [[ $version =~ ^[a-f0-9-]{36}$ ]]
+            demo "versions/$version" | jq -e '
+              .result | .resources.bindings as $b |
+              {id,number,created_on:.metadata.created_on,source:.metadata.source,
+               issuer: any($b[]; .name=="OIDC_ISSUER"),
+               client: any($b[]; .name=="OIDC_CLIENT_ID"),
+               secret: any($b[]; .name=="OIDC_CLIENT_SECRET" and .type=="secret_text")}'
+          done
           curl -fsS --max-time 20 "https://demo.ardelva.com/api/health?run=$GITHUB_RUN_ID" |
             jq -e '{demoSSO,login} | ., (.demoSSO==true and .login=="oidc")'
