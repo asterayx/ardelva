@@ -103,3 +103,27 @@ for n in 1000 10000 50000; do node test/mrag-scale/personal-evict.mjs "$n"; done
 node test/mrag-scale/mixed.mjs isolation --snapshot
 node test/mrag-scale/hosted-report.mjs ../docs/memory-rag/results/tiers/mixed-snapshot.jsonl isolation
 ```
+
+## 首轮 CF 分级实测与传输对照
+
+[PR #99](https://github.com/asterayx/ardelva/pull/99) 的 [CI](https://github.com/asterayx/ardelva/actions/runs/49412133726)通过。核对合并提交 0fe0afa 与 46d8251 的文件树一致。[本机完整执行到 pilot](results/tiers/tiers-through-pilot.jsonl)通过[复算](results/tiers/tiers-through-pilot-verdict.json)。本机中型档 10 人各 1 万段，组织 5 万段，个人、组织 10 并发 P95 为 63.459 和 130.010 毫秒。
+
+[CF 作业 152103104716](https://github.com/asterayx/ardelva/actions/runs/49415254142/job/152103104716)使用 HTTP/2。连续三次确认运行标识，初筛通过，清理两个对象。随后核实 50 个小库和共享组织，首问恢复全部 10 个组织分区。个人、组织单并发 P95 为 93.151、147.025 毫秒。个人 10 并发的 100 问全部命中，P95 为 253.777 毫秒，14 问超过 150 毫秒。按分级合同停止，清理 51 个对象。没有组织 10 并发、高峰、压力或恢复成绩。
+
+[事件](results/tiers/cf-0fe0afa-1.jsonl) · [容量未通过](results/tiers/cf-0fe0afa-1-verdict.json) · [对齐时长](results/tiers/cf-0fe0afa-1-timing.jsonl) · [链路对照](results/tiers/cf-0fe0afa-1-status.jsonl)
+
+14 个超限请求中路由最长 45 毫秒，逐问扣除路由计时仍全部超过 150 毫秒。清理后不接触对象的路径对照 100 问 P95 为 195.145 毫秒，6 问超过 150 毫秒。50 个客户端总共打开 50 个连接，边缘地区计数 MSP 489、PIT 156，含控制流量。不能从汇总推断故障属于某个地区。
+
+### WebSocket 对照设计评审
+
+仅在隔离部署中对比 WSS 长连接。评审发现用户 0 同时参与个人和组织建库及清理，持续运行中还会同时收到写与读。控制操作必须独立，继续使用原 HTTP/2 通道。每用户独立的 WSS 只处理只读查询和路径对照，首问计入握手，不额外预热，不切换协议补测。保持相同版本检查、鉴权、检索代码、问题序列、客户端共同准入、截止时间和分级时延门槛。未开启个人冷启动快照。不同传输的结果分开报告，不能直接推断普通应用已获得同等性能。
+
+入口升级前检查来源、用户槽及短期票据，拒绝带普通登录态或 Origin 的请求。每帧重新核对票据、时限、用户槽、递增序号及绑定版本；每个连接最多一个在途查询，拒绝控制操作。服务端消费完整应答后再次确认版本及时间，禁止将异常详情转发给连接。UTF-8 发帧最多 512 字节，回帧最多 4096 字节。记录 frameMs 表示构建客户端请求至收到整帧，包含新连接握手。与 headersMs 区分，验收使用共同准入至读取校验完成的总时长。
+
+[22 项控制和连接测试](results/tiers/ws-controls.txt)覆盖过期、断连、错序、过大消息和越权拒绝。本地通过明文回环 WebSocket 转发到两个构建的 Worker。[1051 问](results/tiers/ws-local.jsonl)通过[小库复核](results/tiers/ws-local-verdict.json)，[分段耗时](results/tiers/ws-local-timing.jsonl)与[会话回收](results/tiers/ws-local-status.jsonl)分别存档。此处验证帧和绑定，不含公网 TLS。按本页构建步骤完成 dry-run 后执行。
+
+```sh
+node test/mrag-scale/bridge.mjs --isolation --socket
+node --test --test-isolation=none test/mrag-scale/{router,socket,transport,recovery}.test.mjs
+node test/mrag-scale/local.mjs pilot
+```

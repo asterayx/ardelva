@@ -79,3 +79,72 @@ test("deployment propagation and diagnostic samples cannot replace queries",asyn
   await assert.rejects(pathSample(async()=>({found:true}),1,1,10));
   await assert.rejects(pathSample(()=>assert.fail(),10,50,100));
 });
+
+test("upgraded frames retain their user, order, release, expiry and single in-flight limit",async t=>{
+  const sockets=[];
+  class TestPair{
+    constructor(){
+      const handlers=new Map();
+      this[0]={};
+      this[1]={
+        sent:[],closed:false,accept(){},
+        addEventListener:(event,fn)=>handlers.set(event,fn),
+        receive:value=>handlers.get("message")({data:JSON.stringify(value)}),
+        send(data){this.sent.push(JSON.parse(data));},
+        close(){this.closed=true;},
+      };
+      sockets.push(this[1]);
+    }
+  }
+  const NativeResponse=globalThis.Response;
+  const original=globalThis.WebSocketPair;
+  globalThis.WebSocketPair=TestPair;
+  globalThis.Response=class extends NativeResponse {
+    constructor(body,init){
+      if(init?.status===101){super();this.webSocket=init.webSocket;}
+      else super(body,init);
+    }
+  };
+  t.after(()=>{
+    globalThis.Response=NativeResponse;
+    if(original)globalThis.WebSocketPair=original;
+    else delete globalThis.WebSocketPair;
+  });
+  let calls=0;
+  const frame={id:1,input:{user:1,op:"query"}};
+  const open=async (changes={})=>{
+    const binding={...env,SYNTHETIC:{fetch:async()=>{calls++;return NativeResponse.json({found:true});}},...changes};
+    const req=new Request(template,{headers:{"x-scale-ticket":key,"x-scale-user":"1",upgrade:"websocket"}});
+    const r=await scaleRoute(req,binding);
+    assert.ok(r.webSocket);
+    return {ws:sockets.at(-1),binding};
+  };
+  for(const change of [
+    {SCALE_RELEASE:crypto.randomUUID()},
+    {DEMO_REVISION:"b".repeat(40)},
+    {SCALE_VERIFIER:verifier(Date.now()-900000)},
+    {DEMO_SSO:"off"},
+  ]){
+    const {ws,binding}=await open();
+    Object.assign(binding,change);
+    await ws.receive(frame);
+    assert.ok(ws.closed && !ws.sent.length);
+  }
+  assert.equal(calls,0);
+  const {ws}=await open();
+  await ws.receive(frame);
+  assert.equal(ws.sent.length,1);
+  assert.equal(ws.sent[0].data.found,true);
+  await ws.receive(frame);
+  assert.ok(ws.closed);
+  assert.equal(calls,1);
+  const busy=(await open()).ws;
+  await Promise.all([busy.receive(frame),busy.receive({...frame,id:2})]);
+  assert.ok(busy.closed && !busy.sent.length);
+  const revoked=await open({SYNTHETIC:{fetch:async()=>{
+    revoked.binding.SCALE_RELEASE=crypto.randomUUID();
+    return NativeResponse.json({found:true});
+  }}});
+  await revoked.ws.receive(frame);
+  assert.ok(revoked.ws.closed && !revoked.ws.sent.length);
+});
