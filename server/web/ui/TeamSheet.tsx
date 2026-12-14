@@ -1,5 +1,6 @@
 import { SheetMembers } from "./MemberTree";
 import {TableGrid, useGridDensity} from "./TableGrid";
+import { fitContentWidths } from "./contentWidths";
 import { RosterEditor } from "./RosterEditor";
 import { Link } from "wouter";
 import { Pencil, Plus, Users, SlidersHorizontal } from "lucide-react";
@@ -219,17 +220,48 @@ function SheetEditor({
     ? visibleFields.filter(f=>f.id!=="name") : visibleFields;
   const selectedView=sheet.views.find(v=>v.id===params.view);
   const [widths,resize]=useState<Record<string,number>>(sheet.presentation?.widths??{});
+  const [contentWidths, setContentWidths] = useState<Record<string, number>>({});
   // Compact defaults are display-only. Never save device widths into a shared view.
   const displayWidths=compact?{
     ...Object.fromEntries(visibleFields.map(f=>[f.id,["number","formula"].includes(f.type)?94:118])),
     ...(item.directory==="departments"?{path:112,members:120}:{}),
     ...widths
-  }:widths;
+  }:{...contentWidths, ...widths};
   const [layout, mode] = useState<string>(() => {
     if (item.directory === "people" && !sheet.presentation?.layout) return "tree";
     const initial=sheet.presentation?.layout??"grid";
     return item.directory&&["calendar","board"].includes(initial)?"grid":initial;
   });
+  useEffect(() => {
+    const container = grid.current?.parentElement;
+    if (!container || compact || layout !== "grid") return;
+    const canvas = document.createElement("canvas");
+    const context = canvas.getContext("2d");
+    if (!context) return;
+    const measure = () => {
+      const family = getComputedStyle(container).fontFamily;
+      const natural = Object.fromEntries(visibleFields.map(f => {
+        context.font = `600 13px ${family}`;
+        let width = context.measureText(f.name).width + 54; // padding, type and sort icons
+        context.font = `400 13.5px ${family}`;
+        for (const r of rows) {
+          const value = cell(r, f) || "—";
+          for (const line of value.split(/\r?\n/))
+            width = Math.max(width, context.measureText(line).width + 24);
+        }
+        return [f.id, Math.ceil(Math.max(60, width))];
+      }));
+      const chrome = (manage ? 40 : item.directory ? 48 : 138) + (admin ? 78 : 0);
+      const next = fitContentWidths(natural, widths, container.clientWidth - chrome);
+      setContentWidths(old => JSON.stringify(old) === JSON.stringify(next) ? old : next);
+    };
+    const observer = new ResizeObserver(measure);
+    observer.observe(container);
+    measure();
+    let live = true;
+    void document.fonts.ready.then(() => { if (live) measure(); });
+    return () => { live = false; observer.disconnect(); };
+  }, [sheet, params.view, widths, compact, layout, manage, admin, item.directory]);
   const bulkFields = visibleFields.filter((f) => editable(f) && f.type !== "relation");
   const selectFields = visibleFields.filter((f) => ["number", "formula"].includes(f.type));
   const low = (r: Sheet["rows"][number], f: Field) =>
