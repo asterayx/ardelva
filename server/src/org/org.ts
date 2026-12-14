@@ -1,3 +1,4 @@
+import { activeFact } from "./factPolicy";
 import { visibleTurns } from "./historyAccess";
 import { buildPrintJob, renderPDF, pdfFileName } from "../notes/pdf";
 import { defaultSandboxGetter } from "../tools/sandbox";
@@ -623,9 +624,9 @@ export class Org extends DurableObject<Env> {
             const refs=docs.map(d=>[d.id,d.space,d.rev]);
             if(docs.some(d=>denied.has(d.id)||!now.includes(d.space)) || this.sql.exec(
               `SELECT 1 FROM json_each(?) r WHERE NOT EXISTS (
-                SELECT 1 FROM space_items WHERE id=json_extract(r.value,'$[0]')
+                SELECT 1 FROM space_items i WHERE id=json_extract(r.value,'$[0]')
                 AND space=json_extract(r.value,'$[1]') AND rev=json_extract(r.value,'$[2]')
-                AND deleted=0 AND (kind!='memory' OR json_extract(extra,'$.approved')=1)
+                AND deleted=0 AND (kind!='memory' OR ${activeFact})
               ) LIMIT 1`, JSON.stringify(refs)).toArray().length)
               throw new SpaceError("知识或权限已更改，请重新提问",409);
           };
@@ -641,7 +642,7 @@ export class Org extends DurableObject<Env> {
           const {docs,partial,complete}=this.ctx.storage.transactionSync(()=>candidates(this.sql,rooms,search,denied));
           const result=await rankPassages(this.sql,docs,search,this.asUserConfig(this.config()),k=>this.readSecret(k),
             checked=>validate([...history,...checked]),rooms,denied,
-            complete,AbortSignal.any([req.signal,AbortSignal.timeout(18000)]));
+            complete,AbortSignal.any([req.signal,AbortSignal.timeout(18000)]),Number(this.env.ORG_VECTOR_LIMIT));
           this.audit(actor,"space.knowledge",seg[1],result.sources.map(d=>d.id).join(","));
           return spaceJSON({question:b.text,...result,partial:partial||result.partial});
         }

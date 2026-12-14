@@ -133,6 +133,7 @@ export class UserAgent extends DurableObject<Env> {
     this.sessions.init();
     this.box = new SecretBox(env.MASTER_KEY);
     this.memory = new MemoryService({
+      experimentalQwenIndex: env.MRAG_QWEN_INDEX === "on",
       sql: ctx.storage.sql,
       config: () => this.store.config(),
       secret: (k) => this.secret(k),
@@ -643,7 +644,7 @@ export class UserAgent extends DurableObject<Env> {
           historySources:prior?.sources,previousQuestion:prior?.turns.at(-1)?.question}):body;
         const input = prepared ?? await stub.fetch(endpoint("retrieve"), { method:"POST",headers,body:requestBody,signal });
         if(!input.ok)return input;
-        const preparedPayload = await input.json<{sourceRevisions?:[string, number][];mode?:string;text?:string;question:string;version:number;sources?:import("./org/knowledge").Passage[];methods?:string[];partial?:boolean}>();
+        const preparedPayload = await input.json<{sourceRevisions?:[string, number, number?][];mode?:string;text?:string;question:string;version:number;sources?:import("./org/knowledge").Passage[];methods?:string[];partial?:boolean}>();
         const { sourceRevisions, ...payload } = preparedPayload;
         if (analysis && !(synthesis && payload.mode==="document") && JSON.stringify(payload).length>24000) return fail("请先缩小汇总范围",400);
         const sources = [...new Map([...(payload.sources??[]).map(({text,...ref})=>ref),...(prior?.sources??[])]
