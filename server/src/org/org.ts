@@ -9,7 +9,8 @@ import { demoContacts, applyDemoNames, type DemoContacts } from "./demoRoster";
 import { demoReadAllowed } from "./demoRead";
 import { initRoster, deletionBlock, removeGroup } from "./roster";
 import { activeService as retrievalService } from "../memory/retrieval";
-import { KnowledgeIndex } from "./knowledgeIndex";
+import { KnowledgeIndex, indexGeneration, signatureFor } from "./knowledgeIndex";
+import { ShardCoordinator } from "./shardCoordinator";
 import { initDirectoryNotes, syncDirectoryNotes } from "./directoryNotes";
 import { vocabulary, type Vocabulary } from "./vocabulary";
 import { activeService } from "../tools/util";
@@ -63,6 +64,7 @@ export class Org extends DurableObject<Env> {
   private readonly demoPeople?: DemoContacts;
   private spaces: Spaces;
   private readonly index?:KnowledgeIndex;
+  private coordinator?:ShardCoordinator;
   private spaceFiles: SpaceFiles;
   private dek?: Promise<SecretBox>;
 
@@ -650,9 +652,25 @@ export class Org extends DurableObject<Env> {
           const search=b.previousQuestion ? b.text+"\n"+b.previousQuestion : b.text;
           const denied=this.spaces.hidden(actor,admin);
           const {docs,partial,complete}=this.ctx.storage.transactionSync(()=>candidates(this.sql,rooms,search,denied));
-          const result=await rankPassages(this.sql,docs,search,this.asUserConfig(this.config()),k=>this.readSecret(k),
+          const config=this.asUserConfig(this.config());
+          const embed=retrievalService(config,"embedding");
+          const mode=this.env.MRAG_SHARD_MODE;
+          let provider;
+          if(this.env.SHARDS && (mode==="exact" || mode==="shadow") && rooms.length<=16 && embed?.dimensions===1024) {
+            const coordinator=this.coordinator??=new ShardCoordinator(this.sql,this.env.SHARDS,this.id);
+            const generation=indexGeneration(this.sql);
+            const signature=signatureFor(embed);
+            const validateScope=()=>{
+              const now=allowed(),hidden=new Set(this.spaces.hidden(actor,isAdmin(this.member(actor)!.role)));
+              if(rooms.some(room=>!now.includes(room)) || [...hidden].some(id=>!denied.includes(id)))
+                throw new SpaceError("知识或权限已更改，请重新提问",409);
+            };
+            provider=coordinator.provider(actor,validateScope,mode==="shadow");
+            this.ctx.waitUntil(Promise.allSettled(rooms.map(room=>coordinator.advance(room,signature,generation))));
+          }
+          const result=await rankPassages(this.sql,docs,search,config,k=>this.readSecret(k),
             checked=>validate([...history,...checked]),rooms,denied,
-            complete,AbortSignal.any([req.signal,AbortSignal.timeout(18000)]),Number(this.env.ORG_VECTOR_LIMIT));
+            complete,AbortSignal.any([req.signal,AbortSignal.timeout(18000)]),Number(this.env.ORG_VECTOR_LIMIT),provider);
           this.audit(actor,"space.knowledge",seg[1],result.sources.map(d=>d.id).join(","));
           return spaceJSON({question:b.text,...result,partial:partial||result.partial});
         }

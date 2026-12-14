@@ -12,6 +12,7 @@ export { UserAgent } from "./agent";
 export { Sandbox } from "./tools/sandbox-do";
 export { Directory } from "./org/directory";
 export { Org } from "./org/org";
+export { RetrievalShard } from "./rag/retrievalShard";
 
 /// 入口：
 /// - /auth/*：登录（OIDC）、iOS 兑换会话、退出

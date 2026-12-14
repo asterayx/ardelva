@@ -197,8 +197,10 @@ export async function rankPassages(db:SqlStorage, docs:Passage[], question:strin
         let provided=false;
         if(provider) {
           verify(docs);
+          revoked=true; // A rejected authorization or RPC must never become a successful degraded response.
           const batch=await provider({query:q,rooms:[...rooms],denied:[...denied],signature,signal,generation});
           verify(docs);
+          revoked=false;
           if(batch!==null){
             revoked=true; // malformed or unauthorized data must not be treated as provider downtime
             check(typeof batch.exact==="boolean" && Array.isArray(batch.hits) && batch.hits.length<=256 &&
