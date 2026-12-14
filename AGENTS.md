@@ -1,0 +1,22 @@
+# Ardelva 开发分支约定
+
+**新功能、修复和文档修改都从最新的 `origin/demo` 开独立分支，PR 的目标是 `demo`。** `master` 对应正式站，不能用作日常开发起点。只读审查无需切换分支。
+
+## 开始新任务
+
+先查看 `git status --short --branch`。工作区有其他改动或多个 Agent 并行时，使用独立 worktree，保留已有工作。下例中的 `feature/member-search` 要换成本任务的唯一分支名。
+
+```sh
+git fetch --no-tags origin refs/heads/demo:refs/remotes/origin/demo &&
+git switch --no-track -c feature/member-search origin/demo &&
+git config --local branch.feature/member-search.gh-merge-base demo
+```
+
+- 显式获取 `demo`，即使当前克隆只跟踪 `master`。获取失败时先解决同步问题，不要从旧缓存或当前 HEAD 开工。
+- 在首次修改前核对 `git rev-parse HEAD origin/demo` 输出的两个提交号相同。并行工作可将上面的切换命令换成 `git worktree add --no-track -b feature/member-search ../ardelva-member-search origin/demo`，进入新目录再核对。
+- 继续已有任务时沿用该任务分支。平台已分配分支时核对基线，保留已有提交和未提交修改，不要重置、强推或覆盖别人的工作。
+
+## 提交与发布
+
+- 根据改动运行相关测试。获准推送时只推送任务分支，创建 PR 时明确选择 `demo`，例如 `gh pr create --base demo --head feature/member-search`。核对 PR 的 base，避免工具默认选中 `master`。
+- 不直接推送到 `demo` 或 `master`。合入 `demo` 会自动测试并更新演示站。仅在用户明确批准正式发布时，才从 `demo` 向 `master` 提交发布 PR 或执行生产部署。
