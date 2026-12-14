@@ -399,6 +399,8 @@ export interface RunRecord {
   queued?: ChatMessage[];
   /// 运行记录 id（run_log 表）
   logId?: string;
+  /// 本机笔记写入只交给发起任务的浏览器。
+  localLibraryId?: string;
   /// 触发方式
   trigger?: "user" | "scheduled";
   /// 当前这一步模型发出的全部工具调用，以及已经拿到的结果（全部到齐后按顺序写入对话）

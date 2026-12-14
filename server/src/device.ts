@@ -27,6 +27,9 @@ export async function deviceRequest(req:Request, sql:SqlStorage, bucket:R2Bucket
     if (previous) {
       const row = notes.find({id: previous.v});
       if (row && !row.deleted) return Response.json({note: notes.read({id: row.id}).note});
+      // 已经删除的笔记不能因断线重试或重看旧对话而复活。
+      return req.method === "GET" ? Response.json({note:null, deleted:true})
+        : Response.json({error:"笔记已删除"}, {status:409});
     }
     if (req.method === "GET") return Response.json({note:null});
     const {name, args, restore} = await req.json<{name:string; args:Record<string,unknown>; restore?:boolean}>();

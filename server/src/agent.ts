@@ -170,9 +170,11 @@ export class UserAgent extends DurableObject<Env> {
       deviceName: (id) => this.sessions.get(id)?.name ?? null,
       push: (convId, kind, title, body, deviceId) => { this.ctx.waitUntil(this.push(convId, kind, title, body, deviceId)); },
       schedule: () => this.schedule(),
-      extraTools: () => [
+      extraTools: (run) => [
         ...this.tasks.tools(),
-        ...(env.PERSONAL_STORAGE === "local" ? localNoteTools(this.getNotes.tools()) : this.getNotes.tools()),
+        ...(env.PERSONAL_STORAGE === "local"
+          ? (run.localLibraryId ? localNoteTools(this.getNotes.tools()) : [])
+          : this.getNotes.tools()),
         ...this.getTables.tools(),
         ...(this.getNotes.existing() ? this.skills.tools() : []),
         ...(this.getCalendar.existing()?.tools() ?? []), ...(this.getMail.existing()?.tools() ?? []),
@@ -1469,7 +1471,7 @@ export class UserAgent extends DurableObject<Env> {
       if (seg.length === 3 && m === "POST") {
         switch (seg[2]) {
           case "send": {
-            const body = await req.json<{ message?: ChatMessage; localEvidence?:string }>();
+            const body = await req.json<{ message?: ChatMessage; localEvidence?:string; localLibraryId?:string }>();
             if (!body.message) return fail("缺少 message");
             const msg: ChatMessage = { ...newMessage("user"), ...body.message, role: "user", deviceId: sid && sid !== "legacy" ? sid : null };
             msg.id = (msg.id || crypto.randomUUID()).toUpperCase();
@@ -1477,7 +1479,9 @@ export class UserAgent extends DurableObject<Env> {
             const evidence=body.localEvidence;
             if(msg.context?.local && (typeof evidence!=="string" || !evidence || evidence.length>220000))
               return fail("本机笔记内容无效或过长，请缩小范围",400);
-            const r = this.runner.start(id, msg, "user", msg.context?.local ? evidence : undefined);
+            const library = this.env.PERSONAL_STORAGE === "local" && typeof body.localLibraryId === "string"
+              && /^[0-9a-f-]{36}$/i.test(body.localLibraryId) ? body.localLibraryId : undefined;
+            const r = this.runner.start(id, msg, "user", msg.context?.local ? evidence : undefined, library);
             return "error" in r ? fail(r.error, 409) : json(r);
           }
           case "cancel":

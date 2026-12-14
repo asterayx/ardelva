@@ -50,7 +50,7 @@ export interface RunHost {
   /// 请求尽快驱动等待执行的任务（安排 alarm）
   schedule(): void;
   /// 宿主额外提供的服务端工具（定时任务等）
-  extraTools(): AgentToolDef[];
+  extraTools(run: RunRecord): AgentToolDef[];
   /// 系统提示里的技能列表（没有技能时为空）
   skillsSection?(): string;
   /// 用户消息带的页面上下文（当前笔记、选中的文字、输出位置）→ 附给模型的说明；history 是这个对话之前的消息（判断笔记内容是否已经给过）
@@ -102,7 +102,7 @@ export class Runner {
   // MARK: 外部入口
 
   /// 发送用户消息，开始新任务；任务进行中则排队，在下一步开始前插入（插话）
-  start(convId: string, user: ChatMessage, trigger: "user" | "scheduled" = "user", localEvidence?:string): { ok: true; queued?: boolean; duplicate?: boolean } | { error: string } {
+  start(convId: string, user: ChatMessage, trigger: "user" | "scheduled" = "user", localEvidence?:string, localLibraryId?: string): { ok: true; queued?: boolean; duplicate?: boolean } | { error: string } {
     // 网络抖动时客户端会重发同一条（同一个 id）：已经收到过就当成功，不重复开始或插话
     if (trigger === "user" && this.store.hasUserMessage(user.id)) return { ok: true, duplicate: true };
     const existing = this.store.run(convId);
@@ -147,7 +147,7 @@ export class Runner {
     }
     const logId = crypto.randomUUID().toUpperCase();
     const run: RunRecord = {
-      convId, state: "running", step: 0, tainted: !!conv.imported, status: this.t("准备中…"),
+      convId, localLibraryId, state: "running", step: 0, tainted: !!conv.imported, status: this.t("准备中…"),
       pending: [], calls: [], results: {}, updatedAt: Date.now(), logId, trigger,
     };
     if(localEvidence)this.deviceInputs.set(convId,localEvidence);
@@ -522,13 +522,15 @@ export class Runner {
       if (run.pending.length) {
         this.afterPendingChange(run);
         // 需要用户处理时，执行的设备不在线就推送给它；确认只要有任何设备在线就行
-        const tool = run.pending.find((p) => p.kind === "client_tool");
+        const actionable = !run.localLibraryId ? run.pending : run.pending.filter(p => p.confirm || !["note_create", "note_append"].includes(p.name));
+        if (!actionable.length) return;
+        const tool = actionable.find((p) => p.kind === "client_tool");
         if (tool && (tool.deviceId ? !this.h.isOnline(tool.deviceId) : !this.h.hasClients())) {
           this.h.push(convId, "client_call", this.t("Ardelva 需要你处理"),
             tool.deviceName ? this.t("需要在「{device}」上执行「{tool}」，点开继续", { device: tool.deviceName, tool: tool.name })
               : this.t("需要在设备上执行「{tool}」，点开继续", { tool: tool.name }), tool.deviceId);
         } else if (!tool && !this.h.hasClients()) {
-          this.h.push(convId, "client_call", this.t("Ardelva 需要你处理"), this.t("确认是否执行「{tool}」", { tool: run.pending[0].name }));
+          this.h.push(convId, "client_call", this.t("Ardelva 需要你处理"), this.t("确认是否执行「{tool}」", { tool: actionable[0].name }));
         }
         return;
       }
@@ -836,7 +838,7 @@ export class Runner {
     const disabled = new Set(cfg.settings.disabledBuiltins ?? []);
     const list: AgentToolDef[] = [...serverTools(cfg, this.h.env)];
     if (!disabled.has("memory")) list.push(...this.h.memory.tools());
-    if (!disabled.has("tasks")) list.push(...this.h.extraTools());
+    if (!disabled.has("tasks")) list.push(...this.h.extraTools(run));
     const names = new Set(list.map((t) => t.name));
     for (const spec of cfg.clientTools ?? []) {
       if (names.has(spec.name)) continue;

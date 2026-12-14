@@ -1,8 +1,8 @@
 // English for the web UI: key = the Chinese source string, value = English. See web/lib/i18n.ts.
 export const chat: Record<string, string> = {
   "登录身份已更新": "Your sign-in has changed",
-  "保存到本机知识库": "Save to local library",
-  "确认后仅保存在当前浏览器的个人知识库中。": "Once confirmed, this note will be saved only in this browser’s personal library.",
+  "笔记未保存到本机": "Couldn’t save the note on this device",
+  "无法打开本机笔记": "Couldn’t open the local note",
   "将「{name}」的角色改为「{role}」？": "Change the role of {name} to {role}?",
   "确认作废此邀请？": "Revoke this invitation?",
   "邀请角色": "Invitation role",

@@ -37,28 +37,45 @@ try {
   });
   page.on("pageerror", e => console.error(e.message));
   const convId = uuid();
-  await dev.api("POST", "/conversations/"+convId+"/send", {message:{
-    id:uuid(), role:"user", text:"把文章保存到文章目录", toolCalls:[], createdAt:Date.now(),
-  }});
+  // 同账号的另一个浏览器也在线，只能由发起对话的浏览器写入。
+  const other = await browser.newPage({locale:"zh-CN"});
+  await Promise.all([page, other].map(async tab => {
+    await tab.goto(dev.base+"/chat");
+    await tab.getByPlaceholder("访问令牌").fill(dev.token);
+    await tab.getByRole("button",{name:"进入",exact:true}).click();
+    await tab.waitForFunction(async () => (await import("/web/lib/api.ts")).auth.localLibrary &&
+      (await import("/web/lib/store.ts")).useStore.getState().connection === "online");
+  }));
+  // 模拟首次回执丢失，重连后从本机记录确认保存，不重复新建。
+  let attempts = 0;
+  await page.route("**/api/conversations/"+convId+"/tool-results", route => {
+    if (++attempts === 1) return route.abort();
+    return route.continue();
+  });
+  await page.evaluate(async id => {
+    const {API, newID} = await import("/web/lib/api.ts");
+    await API.send(id, {id:newID(), role:"user", text:"把文章保存到文章目录", toolCalls:[], createdAt:Date.now()});
+  }, convId);
   await page.goto(dev.base+"/c/"+convId);
-  await page.getByPlaceholder("访问令牌").fill(dev.token);
-  await page.getByRole("button",{name:"进入",exact:true}).click();
-  const save = page.getByRole("button",{name:"保存到本机知识库"});
-  await save.waitFor();
-  const before = await dev.api("GET", "/conversations/"+convId);
-  assert.equal(before.run.state, "waiting_client");
-  assert.equal(before.run.pending[0].name, "note_create");
-  assert.equal(before.run.pending[0].confirm, true);
-  assert.ok(!requests[0].tools.some(t => t.function.name === "note_list"));
-  await save.click();
   await page.getByText("已收到保存结果",{exact:true}).waitFor();
-  await page.getByRole("link",{name:"打开笔记"}).click();
+  assert.ok(attempts >= 2);
+  assert.equal(await other.evaluate(async () => {
+    const {api} = await import("/web/lib/api.ts");
+    const {changes} = await api("GET","/notes?since=0");
+    return changes.some(n => n.path === "文章/新的文章.md");
+  }),false);
+  await other.close();
+  assert.ok(!requests[0].tools.some(t => t.function.name === "note_list"));
+  assert.equal(await page.locator(".call-card, .tool-line").count(),0);
+  assert.equal(await page.getByText("保存到本机知识库").count(),0);
+  await page.getByRole("link",{name:"文章/新的文章.md"}).click();
   await page.locator(".cm-content").filter({hasText:"内容已整理"}).first().waitFor();
   await page.goto(dev.base+"/notes");
   await page.locator(".notes-home").getByText("文章",{exact:true}).click();
   await page.locator(".notes-home").getByText("新的文章",{exact:true}).first().waitFor();
-  // 历史记录只保留工具参数和服务器成功回执。打开对话不会自动写入。
+  // 旧版服务器成功创建的文章，第一次查看时迁入。
   const old = uuid(), legacy = noteCall("文章/旧稿", "旧稿正文");
+  await dev.api("POST", "/conversations", {id:old, title:"旧对话"});
   await page.route("**/api/conversations/"+old, route => route.fulfill({json:{
     conversation:{id:old,title:"旧对话",createdAt:1,updatedAt:2},run:null,messages:[
       {id:uuid(),role:"assistant",text:"",toolCalls:[legacy],createdAt:1},
@@ -66,8 +83,7 @@ try {
     ],
   }}));
   await page.goto(dev.base+"/c/"+old);
-  await save.click();
-  await page.getByRole("link",{name:"打开笔记"}).click();
+  await page.getByRole("link",{name:"文章/旧稿.md"}).click();
   await page.locator(".cm-content").filter({hasText:"旧稿正文"}).first().waitFor();
   const text = await page.evaluate(async old => {
     const {NotesAPI} = await import("/web/lib/notes.ts");
@@ -86,6 +102,18 @@ try {
     return [saved.path, saved.id === receipt.note.id, (await NotesAPI.read(saved.id)).content];
   },old);
   assert.deepEqual(copy, ["文章/旧稿 2.md", true, "另一份原稿"]);
+  await page.evaluate(async ([id, legacy]) => {
+    const {NotesAPI} = await import("/web/lib/notes.ts");
+    const {note} = await NotesAPI.assistantNote(id, legacy.id, legacy.name, legacy.arguments);
+    await NotesAPI.remove({id:note.id});
+  },[old,legacy]);
+  await page.goto(dev.base+"/c/"+old);
+  await page.locator(".msg-assistant").first().waitFor({state:"attached"});
+  const removed = await page.evaluate(async ([id, legacy]) => {
+    const {NotesAPI} = await import("/web/lib/notes.ts");
+    return NotesAPI.assistantNote(id, legacy.id, legacy.name, legacy.arguments);
+  },[old,legacy]);
+  assert.deepEqual(removed, {note:null, deleted:true});
   assert.deepEqual(leaks, []);
   console.log("OK: local chat note, mobile folder, legacy recovery, idempotent append, no library HTTP");
 } finally {

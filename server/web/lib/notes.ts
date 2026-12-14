@@ -100,9 +100,10 @@ export const NotesAPI = {
     useNotes.getState().apply([r.note, ...(r.conflict ? [r.conflict] : [])]);
     return r;
   },
+  isLocalNoteWrite: (name: string) => auth.localLibrary && (name === "note_create" || name === "note_append"),
   // 只允许写当前浏览器的个人库。API 返回前 IndexedDB 事务已经提交。
   assistantNote: async (convId: string, callId: string, name: string, args: string) =>
-    api<{ note: NoteMeta | null }>("GET", await assistantNotePath(convId, callId, name, args)),
+    api<{ note: NoteMeta | null; deleted?: boolean }>("GET", await assistantNotePath(convId, callId, name, args)),
   saveAssistantNote: async (convId: string, callId: string, name: string, args: string, restore = false) => {
     const path = await assistantNotePath(convId, callId, name, args);
     const { note } = await api<{ note: NoteMeta }>("POST", path, { name, args: JSON.parse(args), restore });
