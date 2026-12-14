@@ -82,9 +82,9 @@ export class Org extends DurableObject<Env> {
     `);
     this.spaceFiles = new SpaceFiles(this.sql, env.FILES, () => this.id);
     this.spaces = new Spaces(this.sql, (user,action,id)=>this.audit(user,action,id), env.ORG_SINGLE === "on");
+    initRoster(this.sql);
     if(env.ORG_SINGLE === "on") {
       initDirectoryNotes(this.sql);
-      initRoster(this.sql);
       this.index=new KnowledgeIndex(ctx.storage,()=>retrievalService(this.asUserConfig(this.config()),"embedding"),k=>this.readSecret(k));
     }
     if (this.id && env.ORG_SINGLE === "on") {
@@ -746,7 +746,9 @@ export class Org extends DurableObject<Env> {
       const list = (): OrgGroup[] => {
         const mem = new Map<string, string[]>();
         for (const r of this.sql.exec<{ group_id: string; user_id: string }>("SELECT group_id, user_id FROM group_members").toArray()) mem.set(r.group_id, [...(mem.get(r.group_id) ?? []), r.user_id]);
-        return this.sql.exec<{ id: string; name: string }>("SELECT id, name FROM groups ORDER BY name").toArray().map((g) => ({ id: g.id, name: g.name, members: mem.get(g.id) ?? [] }));
+        return this.sql.exec<{ id: string; name: string; parent: string | null }>(
+          "SELECT id, name, parent FROM groups LEFT JOIN team_tree ON child=id ORDER BY name"
+        ).toArray().map(g => ({ id: g.id, name: g.name, ...(g.parent ? { parent: g.parent } : {}), members: mem.get(g.id) ?? [] }));
       };
       if (seg.length === 1 && m === "GET") return json(list());
       needAdmin();

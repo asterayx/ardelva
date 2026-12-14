@@ -12,8 +12,8 @@ import { useStore } from "../lib/store";
 import { locale, t } from "../lib/i18n";
 import { Modal, Toggle, TopBar, errorText, formatTime, toast, useConfirm } from "./common";
 import { OrgConfigSections } from "./ConfigEditors";
+import { MemberTree, memberRole as roleLabel } from "./MemberTree";
 
-const roleLabel = (r: OrgRole) => (r === "owner" ? t("所有者") : r === "admin" ? t("管理员") : t("普通成员"));
 const num = (n: number) => n.toLocaleString(locale);
 
 function useAct() {
@@ -234,22 +234,18 @@ export function OrgPage({ id, menu }: { id: string; menu: ReactNode }) {
 }
 
 function MembersTab({ info, onChanged }: { info: OrgInfo; onChanged: () => void }) {
-  const [filter, setFilter] = useState("");
   const [, go] = useLocation();
   const { ask, node } = useConfirm();
   const { error, act } = useAct();
   const admin = isAdmin(info.role);
   const { data, load, status } = useLoad(useCallback((signal: AbortSignal) => Promise.all([
     Orgs.members(info.id, false, signal),
-    admin ? Orgs.groups(info.id, signal) : [],
+    Orgs.groups(info.id, signal),
     admin ? Orgs.members(info.id, true, signal) : [],
     api<{ userId: string }>("GET", "/me", undefined, { signal }),
   ]), [info.id, admin]));
   if (!data) return status;
   const [members, groups, removed, { userId: me }] = data;
-  const groupName = new Map(groups.map(g => [g.id, g.name]));
-  const shown = (members ?? []).filter((m) => !filter || `${m.name ?? ""} ${m.email ?? ""} ${m.userId}`.toLowerCase().includes(filter.toLowerCase()));
-
   const remove = async (m: OrgMember) => {
     if (!await ask(t("把「{name}」移出组织？", { name: m.name || m.email || m.userId }), { body: t("对方会马上失去组织的访问权限，也不能再用组织配置的模型和服务。对方的个人数据不受影响。"), confirm: t("移出"), danger: true })) return;
     void act(async () => { await Orgs.remove(info.id, m.userId); load(); onChanged(); });
@@ -262,33 +258,23 @@ function MembersTab({ info, onChanged }: { info: OrgInfo; onChanged: () => void 
   return (
     <div className="section">
       {members && <p className="muted">{info.sampleCount ? t("名册（含示例成员）") : t("成员")} · {members.length} / {MAX_MEMBERS}</p>}
-      {(members?.length ?? 0) > 8 && <input className="input" style={{ marginBottom: 10 }} placeholder={t("搜索成员")} value={filter} onChange={(e) => setFilter(e.target.value)} />}
-      <div className="list">
-        {shown.map((m) => (
-          <div className="row" key={m.userId} style={{ alignItems: "center" }}>
-            <div className="row-main">
-              <div className="row-title">{m.name || m.email || m.userId}{m.userId === me && <span className="chip" style={{ marginLeft: 8 }}>{t("你")}</span>}</div>
-              <div className="row-meta">
-                {m.email && m.name && <span>{m.email}</span>}
-                {m.groups.map((g) => groupName.get(g) && <span key={g} className="chip">{groupName.get(g)}</span>)}
-                <span>{t("{time} 加入", { time: formatTime(m.joined) })}</span>
-              </div>
-            </div>
-            {info.role === "owner" && !m.sample && m.userId !== me
-              ? <select aria-label={t("成员角色（{name}）", { name: m.name || m.email || m.userId })} className="select" style={{ width: "auto" }} value={m.role} onChange={async (e) => {
-                  const role = e.target.value as OrgRole;
-                  const label = e.target.selectedOptions[0].text;
-                  if (await ask(t("将「{name}」的角色改为「{role}」？", { name: m.name || m.email || m.userId, role: label })))
-                    void act(async () => { await Orgs.setRole(info.id, m.userId, role); load(); });
-                }}>
-                {(["owner", "admin", "member"] as OrgRole[]).map((r) => <option key={r} value={r}>{roleLabel(r)}</option>)}
-              </select>
-              : <span className={`chip${m.role === "member" ? "" : " accent"}`}>{roleLabel(m.role)}</span>}
-            {admin && !m.sample && m.userId !== me && (info.role === "owner" || m.role === "member") &&
-              <button className="icon-btn" title={t("移出组织")} onClick={() => remove(m)}><X size={15} /></button>}
-          </div>
-        ))}
-      </div>
+      <MemberTree members={members} groups={groups} me={me}
+        access={admin && info.spacesEnabled !== false ? {
+          endpoint: "/o/" + encodeURIComponent(info.id) + "/spaces/directory", saved: load,
+        } : undefined} controls={m => <>
+        {info.role === "owner" && !m.sample && m.userId !== me
+          ? <select aria-label={t("成员角色（{name}）", { name: m.name || m.email || m.userId })} className="select" style={{ width: "auto" }} value={m.role} onChange={async (e) => {
+              const role = e.target.value as OrgRole;
+              const label = e.target.selectedOptions[0].text;
+              if (await ask(t("将「{name}」的角色改为「{role}」？", { name: m.name || m.email || m.userId, role: label })))
+                void act(async () => { await Orgs.setRole(info.id, m.userId, role); load(); });
+            }}>
+            {(["owner", "admin", "member"] as OrgRole[]).map((r) => <option key={r} value={r}>{roleLabel(r)}</option>)}
+          </select>
+          : <span className={`chip${m.role === "member" ? "" : " accent"}`}>{roleLabel(m.role)}</span>}
+        {admin && !m.sample && m.userId !== me && (info.role === "owner" || m.role === "member") &&
+          <button className="icon-btn" title={t("移出组织")} onClick={() => remove(m)}><X size={15} /></button>}
+      </>}/>
       {!info.isDefault && <button className="btn sm ghost" style={{ marginTop: 12 }} onClick={leave}><LogOut size={14} />{t("退出组织")}</button>}
       {removed && removed.length > 0 && <>
         <div className="section-head" style={{ marginTop: 22 }}><h2>{t("已移出的成员")}</h2></div>

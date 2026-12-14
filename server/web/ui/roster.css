@@ -17,3 +17,5 @@
 .modal-actions .btn.roster-delete {min-width:0;color:var(--danger);padding-inline:6px}
 .team-table .dt td>button.roster-edit {display:grid;place-items:center;padding:0;color:var(--action)}
 @media(max-width:360px){.roster-fields {grid-template-columns:minmax(0,1fr)}}
+.roster-inherited {display:flex; flex-wrap:wrap; gap:6px; margin-top:6px}
+.roster-inherited .chip {white-space:normal; overflow-wrap:anywhere}

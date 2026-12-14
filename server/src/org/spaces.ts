@@ -359,8 +359,8 @@ export class Spaces {
       if (get)
         return {
           admin: orgAdmin,
-          ...(manager?{version:rosterVersion(db),
-            grants:db.exec(`SELECT subject,count(*) n FROM (
+          ...(orgAdmin ? { version: rosterVersion(db) } : {}),
+          ...(manager?{grants:db.exec(`SELECT subject,count(*) n FROM (
               SELECT subject FROM space_grants UNION ALL SELECT subject FROM document_grants
             ) WHERE subject LIKE 'g:%' GROUP BY subject`).toArray()}:{}),
           members: this.members(),
@@ -371,7 +371,8 @@ export class Spaces {
         };
       check(orgAdmin);
       if(b.action!==undefined){
-        check(manager);
+        // Org admins already manage group memberships in both deployment modes.
+        check(manager || b.action === "assign");
         return editRoster(db,b,(id,parent)=>this.link(id,parent,false,true),
           (action,id)=>this.audit(actor,action,id));
       }

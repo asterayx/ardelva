@@ -146,6 +146,11 @@ try{
  assert.equal((await dev.api("GET",o+"/members")).length,200);
  const roster=await dev.api("GET",base+"/item/"+people.id);
  assert.equal(roster.text.match(/^- \*\*/gm).length,200);
- console.log("200 active and listed, overflow refused");
+ await page.goto(dev.base+"/spaces?org="+org.id+"&space="+common.id+"&item="+people.id);
+ const directory=page.locator(".network-grid .member-tree");
+ await directory.getByRole("searchbox").fill("colleague189");
+ await directory.getByText("colleague189",{exact:true}).click();
+ await page.getByRole("dialog",{name:"成员详情"}).getByText("未分配部门").waitFor();
+ console.log("200 active and listed, overflow refused, directory search beyond first page");
 } catch(e){console.error((await page.locator("body").innerText()).slice(-430));throw e}
 finally{await browser.close();await server.close();dev.stop()}
