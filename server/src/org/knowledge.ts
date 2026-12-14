@@ -1,3 +1,4 @@
+import { eligible, materialize, signatureFor, automatic } from "./knowledgeIndex";
 // The index holds only shared text. ACLs are resolved by Spaces on every search
 // and once more before returning a private answer. Table cells use TeamEngine.
 import { activeService, EmbeddingClient, KeywordScorer, RerankClient, VectorMath } from "../memory/retrieval";
@@ -5,14 +6,6 @@ import type { UserConfig } from "../types";
 import { check } from "./spaceError";
 
 export type Passage = {space:string; room:string; id:string; rev:number; title:string; part:number; text:string};
-const eligible = "i.deleted=0 AND i.title NOT LIKE '模板/%' AND i.title NOT LIKE '技能/%' AND (i.rev>1 OR coalesce(json_extract(i.extra,'$.home'),0)=0) AND (i.kind IN ('note','meeting','task') OR (i.kind='table' AND json_extract(i.extra,'$.directory') IN ('people','departments')) OR (i.kind='memory' AND json_extract(i.extra,'$.approved')=1))";
-
-export function initKnowledge(db: SqlStorage) {
-  db.exec(`CREATE TABLE IF NOT EXISTS team_passages(id TEXT,rev INTEGER,part INTEGER,text TEXT,signature TEXT,vector BLOB,PRIMARY KEY(id,part));
-    CREATE TRIGGER IF NOT EXISTS team_evict AFTER UPDATE OF deleted,rev,title,extra ON space_items
-    BEGIN DELETE FROM team_passages WHERE id=NEW.id; END;`);
-}
-
 export function candidates(db:SqlStorage, rooms:string[], question:string, denied:string[]=[]) {
   const ids=JSON.stringify(rooms);
   const words=JSON.stringify([...new Set(KeywordScorer.tokens(question))].slice(0,16));
@@ -22,11 +15,7 @@ export function candidates(db:SqlStorage, rooms:string[], question:string, denie
     AND NOT EXISTS (SELECT 1 FROM team_passages p WHERE p.id=i.id AND p.rev=i.rev)
     ORDER BY (SELECT count(*) FROM json_each(?) w WHERE instr(lower(i.title),w.value)>0) DESC,
       i.modified DESC,i.id LIMIT 26`,ids,JSON.stringify(denied),words).toArray();
-  for(const d of dirty.slice(0,25)) {
-    const chunks=[];
-    for(let i=0;i<Math.max(1,d.body.length);i+=1100)chunks.push(d.body.slice(i,i+1250));
-    db.exec("INSERT OR REPLACE INTO team_passages(id,rev,part,text) SELECT ?,?,key,value FROM json_each(?)",d.id,d.rev,JSON.stringify(chunks));
-  }
+  for(const d of dirty.slice(0,25))materialize(db,d.id,d.rev,d.body);
   const docs=db.exec<Passage>(`WITH matches AS (
       SELECT i.space,s.name room,i.id,i.rev,i.title,p.part,p.text,i.modified,
       (SELECT count(*) FROM json_each(?) w WHERE instr(lower(i.title||' '||p.text),w.value)>0) AS hits
@@ -38,34 +27,15 @@ export function candidates(db:SqlStorage, rooms:string[], question:string, denie
   return {docs:docs.slice(0,24),complete:docs.length<=24&&dirty.length<=25,partial:dirty.length>25};
 }
 
-// Keep semantic recall independent of the 24 lexical hits. Backfill one
-// bounded batch per request, scan only authorized vectors and hydrate winners.
+// Keep semantic recall independent of the 24 lexical hits. Only read
+// vectors written by the indexer. Never wait for document embeddings here.
 const searchable = `FROM team_passages p JOIN space_items i ON i.id=p.id AND i.rev=p.rev
-  JOIN spaces s ON s.id=i.space WHERE s.archived=0 AND ${eligible}
+  JOIN spaces s ON s.id=i.space WHERE s.archived=0 AND ${eligible} AND ${automatic}
   AND i.space IN (SELECT value FROM json_each(?)) AND i.id NOT IN (SELECT value FROM json_each(?))`;
-
-// One instance per organization. Only immutable document inputs are shared,
-// never a question, permission decision, ranking, answer or request context.
-type Backfill = { vectors: Float32Array[]; stored: boolean };
-export class DocumentEmbeddings {
-  private readonly pending = new Map<string, Promise<Backfill>>();
-
-  run(revision: number, signature: string, batch: Passage[], client: Pick<EmbeddingClient, "embed">): Promise<Backfill> {
-    if (!batch.length) return Promise.resolve({vectors: [], stored: true});
-    const key = JSON.stringify([revision, signature, batch.map(d => [d.space, d.id, d.rev, d.part, d.title])]);
-    const shared = this.pending.get(key);
-    if (shared) return shared;
-    const result = client.embed(batch.map(d => d.title + "\n" + d.text))
-      .then(vectors => ({vectors, stored: false}))
-      .finally(() => this.pending.delete(key));
-    this.pending.set(key, result);
-    return result;
-  }
-}
 
 export async function rankPassages(db:SqlStorage, docs:Passage[], question:string, config:UserConfig,
     read:(key:string)=>Promise<string>, valid:(checked:Passage[])=>void, rooms:string[], denied:string[],
-    documents:DocumentEmbeddings, configRev:number, complete:boolean, signal:AbortSignal) {
+    complete:boolean, signal:AbortSignal) {
   const embed=activeService(config,"embedding"),rerank=activeService(config,"rerank");
   const methods=["全文"];
   const semantic=new Map<string,number>();
@@ -90,56 +60,41 @@ export async function rankPassages(db:SqlStorage, docs:Passage[], question:strin
   let partial=false;
   if(embed && docs.length) {
     try {
-      const signature=JSON.stringify([embed.id,embed.baseURL,embed.model,embed.dimensions]);
+      const signature=signatureFor(embed);
       const args=[JSON.stringify(rooms),JSON.stringify(denied),signature];
-      const missing=db.exec<Passage>(`SELECT i.space,s.name room,i.id,i.rev,i.title,p.part,p.text
-        ${searchable} AND (p.signature IS NOT ? OR p.vector IS NULL)
-        ORDER BY i.modified DESC,i.id,p.part LIMIT 33`,...args).toArray();
-      partial=missing.length>32;
-      const batch=missing.slice(0,32);
-      // Avoid adding work during cold index creation or sending an
-      // oversized batch just to overlap the two requests.
+      partial=db.exec(`SELECT 1 ${searchable}
+        AND (p.signature IS NOT ? OR p.vector IS NULL) LIMIT 1`,...args).toArray().length>0;
       signal.throwIfAborted();
       if(rerank && complete && docs.length>1 && (docs.length<=16 ||
-          (!missing.length && docs.reduce((sum,d)=>sum+d.text.length,0)<=3200))){
+          (!partial && docs.reduce((sum,d)=>sum+d.text.length,0)<=3200))){
         early=scorePassages([...docs]).catch(()=>null);
       }
-      const embeddings=new EmbeddingClient(embed,await read("service."+embed.id));
-      valid([...docs,...batch]);
-      const [q,backfill]=await Promise.all([
-        embeddings.embedOne(question,true,signal),
-        documents.run(configRev, signature, batch, {
-          // A cancelled reader must not abort another reader's shared backfill.
-          embed: texts=>embeddings.embed(texts,false,AbortSignal.timeout(15000)),
-        }),
-      ]);
-      // Every waiter rechecks its own permissions, even if a peer wrote first.
-      valid([...docs,...batch]);
-      if (!backfill.stored) {
-        batch.forEach((d,n)=>{
-          db.exec("UPDATE team_passages SET signature=?,vector=? WHERE id=? AND rev=? AND part=?",
-            signature,VectorMath.toBlob(backfill.vectors[n]),d.id,d.rev,d.part);
-        });
-        backfill.stored = true;
-      }
-      const lexical=new Set(docs.map(key));
-      const nearest:{id:string;part:number;score:number}[]=[];
-      for(const row of db.exec<{id:string;part:number;vector:ArrayBuffer}>(`SELECT i.id,p.part,p.vector
-        ${searchable} AND p.signature=? AND p.vector IS NOT NULL`,...args)) {
-        const score=VectorMath.dot(q,new Float32Array(row.vector));
-        if(lexical.has(key(row)))semantic.set(key(row),score);
-        else if(nearest.length<12 || score>nearest[11].score) {
-          nearest.push({id:row.id,part:row.part,score});
-          nearest.sort((a,b)=>b.score-a.score);
-          if(nearest.length>12)nearest.pop();
+      // A new or rebuilding index can serve text immediately. Avoid even
+      // the query embedding when there is no authorized vector to compare.
+      if(db.exec(`SELECT 1 ${searchable} AND p.signature=? AND p.vector IS NOT NULL LIMIT 1`,...args).toArray().length){
+        const embeddings=new EmbeddingClient(embed,await read("service."+embed.id));
+        valid(docs);
+        const q=await embeddings.embedOne(question,true,signal);
+        valid(docs);
+        const lexical=new Set(docs.map(key));
+        const nearest:{id:string;part:number;score:number}[]=[];
+        for(const row of db.exec<{id:string;part:number;vector:ArrayBuffer}>(`SELECT i.id,p.part,p.vector
+          ${searchable} AND p.signature=? AND p.vector IS NOT NULL`,...args)) {
+          const score=VectorMath.dot(q,new Float32Array(row.vector));
+          if(lexical.has(key(row)))semantic.set(key(row),score);
+          else if(nearest.length<12 || score>nearest[11].score) {
+            nearest.push({id:row.id,part:row.part,score});
+            nearest.sort((a,b)=>b.score-a.score);
+            if(nearest.length>12)nearest.pop();
+          }
         }
+        for(const d of nearest)semantic.set(key(d),d.score);
+        if(nearest.length)docs.push(...db.exec<Passage>(`SELECT i.space,s.name room,i.id,i.rev,i.title,p.part,p.text
+          ${searchable} AND p.signature=? AND (p.id,p.part) IN
+          (SELECT json_extract(value,'$.id'),json_extract(value,'$.part') FROM json_each(?))`,
+          ...args,JSON.stringify(nearest)).toArray());
+        methods.push("向量");
       }
-      for(const d of nearest)semantic.set(key(d),d.score);
-      if(nearest.length)docs.push(...db.exec<Passage>(`SELECT i.space,s.name room,i.id,i.rev,i.title,p.part,p.text
-        ${searchable} AND p.signature=? AND (p.id,p.part) IN
-        (SELECT json_extract(value,'$.id'),json_extract(value,'$.part') FROM json_each(?))`,
-        ...args,JSON.stringify(nearest)).toArray());
-      methods.push("向量");
     } catch { valid(docs); partial=true; methods.push("向量不可用"); }
   }
   const scores=KeywordScorer.scores(question,docs.map(d=>d.title+"\n"+d.text));

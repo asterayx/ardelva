@@ -1,0 +1,181 @@
+import { EmbeddingClient, VectorMath } from "../memory/retrieval";
+import type { ServiceConfig } from "../types";
+import type { KnowledgeIndexStatus } from "./model";
+
+export const eligible = "i.deleted=0 AND i.title NOT LIKE '模板/%' AND i.title NOT LIKE '技能/%' AND (i.rev>1 OR coalesce(json_extract(i.extra,'$.home'),0)=0) AND (i.kind IN ('note','meeting','task') OR (i.kind='table' AND json_extract(i.extra,'$.directory') IN ('people','departments')) OR (i.kind='memory' AND json_extract(i.extra,'$.approved')=1))";
+
+// A sealed item with no explicit readers stays out of the background provider.
+// Authorized readers can still find it via the ACL-filtered lexical path.
+export const automatic = `NOT EXISTS (SELECT 1 FROM document_access a WHERE a.item=i.id AND a.inherit=0
+  AND NOT EXISTS (SELECT 1 FROM document_grants g WHERE g.item=i.id))`;
+const corpus = `FROM space_items i JOIN spaces s ON s.id=i.space WHERE s.archived=0 AND ${eligible} AND ${automatic}`;
+export const signatureFor=(cfg:ServiceConfig)=>JSON.stringify([cfg.id,cfg.baseURL,cfg.model,cfg.dimensions]);
+const limit=32;
+const maxAttempts=4;
+
+// Each revision and its queue entry commit in the same SQLite transaction.
+// Old revisions never match retrieval. Retain them only until diffing the text.
+export function initKnowledge(db:SqlStorage) {
+  db.exec(`CREATE TABLE IF NOT EXISTS team_passages(id TEXT,rev INTEGER,part INTEGER,text TEXT,signature TEXT,vector BLOB,PRIMARY KEY(id,part));
+    CREATE TABLE IF NOT EXISTS team_index_jobs(id TEXT PRIMARY KEY,due INTEGER DEFAULT 0,attempts INTEGER DEFAULT 0);
+    CREATE INDEX IF NOT EXISTS team_due ON team_index_jobs(due);
+    CREATE TABLE IF NOT EXISTS team_index_state(singleton INTEGER PRIMARY KEY,signature TEXT,epoch INTEGER DEFAULT 0,updated INTEGER);
+    INSERT OR IGNORE INTO team_index_state(singleton) VALUES(1);
+    DROP TRIGGER IF EXISTS team_evict;
+    CREATE TRIGGER IF NOT EXISTS team_add AFTER INSERT ON space_items BEGIN
+      INSERT OR REPLACE INTO team_index_jobs(id) VALUES(NEW.id);
+    END;
+    CREATE TRIGGER IF NOT EXISTS team_change AFTER UPDATE OF deleted,rev,title,extra,kind,space ON space_items BEGIN
+      DELETE FROM team_passages WHERE id=NEW.id AND (NEW.deleted<>0 OR NEW.title<>OLD.title);
+      INSERT OR REPLACE INTO team_index_jobs(id) VALUES(NEW.id);
+    END;
+    CREATE TRIGGER IF NOT EXISTS team_remove AFTER DELETE ON space_items BEGIN
+      DELETE FROM team_passages WHERE id=OLD.id;
+      DELETE FROM team_index_jobs WHERE id=OLD.id;
+    END;
+    CREATE TRIGGER IF NOT EXISTS team_archive AFTER UPDATE OF archived ON spaces BEGIN
+      INSERT OR REPLACE INTO team_index_jobs(id) SELECT id FROM space_items WHERE space=NEW.id;
+    END;`);
+  for(const table of ["document_access","document_grants"]) {
+    for(const op of ["INSERT","UPDATE","DELETE"]){
+      db.exec(`CREATE TRIGGER IF NOT EXISTS team_recheck_${table}_${op} AFTER ${op} ON ${table} BEGIN
+        INSERT OR REPLACE INTO team_index_jobs(id) VALUES(${op==="DELETE"?"OLD":"NEW"}.item);
+      END;`);
+    }
+  }
+}
+
+export function materialize(db:SqlStorage,id:string,rev:number,body:string){
+  const chunks=[];
+  for(let i=0;i<Math.max(1,body.length);i+=1100)chunks.push(body.slice(i,i+1250));
+  db.exec(`INSERT INTO team_passages(id,rev,part,text)
+    SELECT ?,?,key,value FROM json_each(?) WHERE 1
+    ON CONFLICT(id,part) DO UPDATE SET rev=excluded.rev,text=excluded.text,
+    signature=CASE WHEN text=excluded.text THEN signature END,
+    vector=CASE WHEN text=excluded.text THEN vector END`,id,rev,JSON.stringify(chunks));
+  db.exec("DELETE FROM team_passages WHERE id=? AND part>=?",id,chunks.length);
+}
+
+type Job={id:string;rev:number;title:string};
+type Piece={id:string;rev:number;title:string;part:number;text:string};
+type Store=Pick<DurableObjectStorage,"transactionSync"|"sql">;
+
+export class KnowledgeIndex {
+  private running=false;
+  private readonly db:SqlStorage;
+  constructor(private storage:Store,private service:()=>ServiceConfig|null,private secret:(key:string)=>Promise<string>) {
+    this.db=storage.sql;
+    initKnowledge(this.db);
+    storage.transactionSync(()=>this.configure());
+  }
+
+  // Run in the same transaction as any service change or explicit rebuild.
+  configure(rebuild=false) {
+    const cfg=this.service();
+    const signature=cfg?signatureFor(cfg):"";
+    const old=this.db.exec<{signature:string|null}>("SELECT signature FROM team_index_state").one().signature;
+    if(!rebuild && old===signature)return;
+    this.db.exec("UPDATE team_index_state SET signature=?,epoch=epoch+1,updated=NULL",signature);
+    if(rebuild)this.db.exec("UPDATE team_passages SET vector=NULL,signature=NULL");
+    this.db.exec("DELETE FROM team_index_jobs");
+    this.db.exec(`INSERT INTO team_index_jobs(id) SELECT i.id ${corpus}`);
+  }
+
+  retry(){
+    this.db.exec("UPDATE team_index_jobs SET attempts=0,due=0 WHERE attempts>0");
+  }
+
+  next(){
+    if(this.running)return null;
+    return this.db.exec<{at:number|null}>(`SELECT min(due) at FROM team_index_jobs
+      WHERE due>=0 AND (SELECT signature FROM team_index_state)<>''`).one().at;
+  }
+
+  status():KnowledgeIndexStatus {
+    const cfg=this.service();
+    const {updated}=this.db.exec<{updated:number|null}>("SELECT updated FROM team_index_state").one();
+    const {total,failed,pending,lexical}=this.db.exec<{total:number;failed:number;pending:number;lexical:number}>(`
+      WITH docs AS (SELECT ${automatic} AS shared,j.due FROM space_items i
+        JOIN spaces s ON s.id=i.space LEFT JOIN team_index_jobs j ON j.id=i.id
+        WHERE s.archived=0 AND ${eligible})
+      SELECT count(*) FILTER(WHERE shared) total,count(*) FILTER(WHERE NOT shared) lexical,
+        count(*) FILTER(WHERE shared AND due<0) failed,count(*) FILTER(WHERE shared AND due>=0) pending FROM docs`).one();
+    return {total,ready:cfg?total-pending-failed:0,failed,pending:cfg?pending:total,lexical,updated,
+      model:cfg?.model??null,running:this.running};
+  }
+
+  private take(signature:string) {
+    const pieces:Piece[]=[];
+    const jobs=this.db.exec<{id:string;attempts:number}>(`SELECT id,attempts FROM team_index_jobs
+      WHERE due BETWEEN 0 AND ? ORDER BY due,rowid LIMIT ?`,Date.now(),limit).toArray();
+    for(const job of jobs){
+      if(pieces.length===limit || (job.attempts && pieces.length))break;
+      const doc=this.db.exec<Job>(`SELECT i.id,i.rev,i.title ${corpus} AND i.id=?`,job.id).toArray()[0];
+      if(!doc){
+        this.db.exec("DELETE FROM team_passages WHERE id=?",job.id);
+        this.db.exec("DELETE FROM team_index_jobs WHERE id=?",job.id);
+        continue;
+      }
+      if(!this.db.exec("SELECT 1 FROM team_passages WHERE id=? AND rev=? LIMIT 1",doc.id,doc.rev).toArray().length){
+        const body=this.db.exec<{text:string}>("SELECT text FROM space_versions WHERE item=? AND rev=?",doc.id,doc.rev).one();
+        materialize(this.db,doc.id,doc.rev,body.text);
+      }
+      const rows=this.db.exec<Piece>(`SELECT id,rev,? title,part,text FROM team_passages WHERE id=? AND rev=?
+        AND (vector IS NULL OR signature IS NOT ?) ORDER BY part LIMIT ?`,doc.title,doc.id,doc.rev,signature,limit-pieces.length).toArray();
+      if(!rows.length)this.db.exec("DELETE FROM team_index_jobs WHERE id=?",job.id);
+      pieces.push(...rows);
+      // Retry documents separately so one bad input cannot exhaust the others.
+      if(job.attempts && pieces.length)break;
+    }
+    return pieces;
+  }
+
+  async run(){
+    const due=this.next();
+    if(due===null || due>Date.now())return;
+    const cfg=this.service();
+    if(!cfg)return;
+    this.running=true;
+    try{
+      const {epoch}=this.db.exec<{epoch:number}>("SELECT epoch FROM team_index_state").one();
+      const signature=signatureFor(cfg);
+      const current=()=>this.db.exec("SELECT 1 FROM team_index_state WHERE epoch=? AND signature=?",epoch,signature).toArray().length>0;
+      const key=await this.secret("service."+cfg.id).catch(()=>null);
+      if(!current())return;
+      const pieces=this.storage.transactionSync(()=>this.take(signature));
+      if(!pieces.length)return;
+      let vectors:Float32Array[]|undefined;
+      try{
+        if(key===null)throw Error("无法读取向量服务密钥");
+        const result=await new EmbeddingClient(cfg,key).embed(pieces.map(d=>d.title+"\n"+d.text),false,AbortSignal.timeout(30000));
+        if(result.length!==pieces.length || result.some(v=>!v.length || !v.some(x=>x!==0) || !v.every(Number.isFinite) || v.length!==result[0].length))
+          throw Error("无效向量");
+        vectors=result;
+      }catch{/* Persist retry state only. No prompts, provider errors or credentials in status. */}
+      if(!current())return;
+      this.storage.transactionSync(()=>{
+        const valid=new Set<string>();
+        for(const p of pieces){
+          if(!valid.has(p.id) && this.db.exec(`SELECT 1 ${corpus} AND i.id=? AND i.rev=? AND i.title=?`,p.id,p.rev,p.title).toArray().length)
+            valid.add(p.id);
+        }
+        if(vectors){
+          vectors.forEach((v,i)=>{
+            const p=pieces[i];
+            if(valid.has(p.id))this.db.exec("UPDATE team_passages SET signature=?, vector=? WHERE id=? AND rev=? AND part=?",
+              signature,VectorMath.toBlob(v),p.id,p.rev,p.part);
+          });
+          for(const id of valid){
+            this.db.exec(`DELETE FROM team_index_jobs WHERE id=? AND NOT EXISTS (
+              SELECT 1 FROM team_passages WHERE id=? AND (vector IS NULL OR signature IS NOT ?))`,id,id,signature);
+            this.db.exec("UPDATE team_index_jobs SET attempts=0,due=? WHERE id=?",Date.now(),id);
+          }
+          if(valid.size)this.db.exec("UPDATE team_index_state SET updated=?",Date.now());
+        }else{
+          for(const id of valid)this.db.exec(`UPDATE team_index_jobs SET attempts=attempts+1,
+             due=CASE WHEN attempts+1>=? THEN -1 ELSE ?+5000*(1<<attempts) END WHERE id=?`,maxAttempts,Date.now(),id);
+        }
+      });
+    }finally{this.running=false;}
+  }
+}

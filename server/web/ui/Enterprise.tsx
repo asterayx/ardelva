@@ -7,7 +7,7 @@ import { useLibraryFolder, type LibraryTab } from "../lib/libraryNavigation";
 import { t } from "../lib/i18n";
 import {readFolder,type Page} from "../lib/networkFolder";
 import { useEffect, useRef, useState } from "react";
-import { LockKeyhole, BookOpen, ChevronDown, ArrowUpRight,Cloud,HardDrive,Hash,Building2,Users, ChevronRight, FileText, Folder, FolderOpen, Paperclip, Table2 } from "lucide-react";
+import { RefreshCw, LockKeyhole, BookOpen, ChevronDown, ArrowUpRight,Cloud,HardDrive,Hash,Building2,Users, ChevronRight, FileText, Folder, FolderOpen, Paperclip, Table2 } from "lucide-react";
 import { Link, useLocation, useSearch } from "wouter";
 import { api, API, ndjson } from "../lib/api";
 import { Orgs, type OrgInfo } from "../lib/orgs";
@@ -95,6 +95,69 @@ export function EnterpriseSetup({info,close,done}:{info?:OrgInfo;close:()=>void;
   </Modal>
 }
 
+function IndexStatus({org,initial}:{org:string;initial:CenterReport["index"]}){
+  const [status,setStatus]=useState(initial);
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState("");
+  const [revision,reload]=useState(0);
+  const base="/o/"+org;
+  useEffect(()=>{
+    let active=true,timer:number;
+    async function refresh(){
+      let interval=30000;
+      if(!document.hidden)try{
+        const next=await get<CenterReport["index"]>(base+"/index-status");
+        if(!active)return;
+        setStatus(next);
+        setError("");
+        if(next.model && (next.running||next.pending))interval=2500;
+      }catch(e){if(active)setError(errorText(e));}
+      if(active)timer=window.setTimeout(refresh,interval);
+    }
+    const wake=()=>{if(!document.hidden)reload(n=>n+1);};
+    document.addEventListener("visibilitychange",wake);
+    if(revision)void refresh();
+    else timer=window.setTimeout(refresh,initial.pending?2500:30000);
+    return ()=>{active=false;clearTimeout(timer);document.removeEventListener("visibilitychange",wake);};
+  },[base,revision,initial.pending]);
+  async function rebuild(retry:boolean){
+    if(!retry&&!confirm(t("在后台重新计算全部文档向量？原文会保留，重建期间仍可使用全文检索。")))return;
+    setBusy(true);
+    try{
+      await post(base+"/reindex",{retry});
+      reload(n=>n+1);
+    }catch(e){setError(errorText(e));}
+    finally{setBusy(false);}
+  }
+  const {model,total,ready,pending,failed,updated,lexical}=status;
+  const percent=total?Math.floor(100*ready/total):0;
+  const state=!model?"未配置向量模型":!total?"暂无可索引文档":pending?"后台索引中":failed?"部分索引失败":"索引已就绪";
+  return <section className="ent-index" aria-label={t("知识索引")}>
+    <div className="ent-index-head">
+      <h3>{t("知识索引")}</h3>
+      <span role="status" className={failed?"has-errors":""}>{t(state)}</span>
+      <button className="btn sm ghost" aria-label={t("刷新索引状态")} title={t("刷新索引状态")} onClick={()=>reload(n=>n+1)}><RefreshCw size={15}/></button>
+    </div>
+    <div className="ent-index-meter">
+      <strong>{total&&model?percent+"%":"—"}</strong>
+      <progress aria-label={t("索引覆盖率")} max={total||1} value={ready}/>
+    </div>
+    <div className="ent-index-counts">
+      <span>{t("已索引")} <b>{ready} / {total}</b></span>
+      <span>{t("待处理")} <b>{pending}</b></span>
+      <span className={failed?"has-errors":""}>{t("失败")} <b>{failed}</b></span>
+      {lexical>0&&<span>{t("仅全文检索")} <b>{lexical}</b></span>}
+    </div>
+    <div className="ent-index-foot">
+      <small>{model||t("配置向量化服务后自动开始")} {model&&updated?" · "+t("最近更新")+" "+new Date(updated).toLocaleString():""}</small>
+      {failed>0&&<button className="btn sm" disabled={busy||!model} onClick={()=>rebuild(true)}>{t("重试失败项")}</button>}
+      <button className="btn sm ghost" disabled={busy||!model||!total} onClick={()=>rebuild(false)}>{t("重建知识索引")}</button>
+    </div>
+    {error&&<p role="alert">{error}</p>}
+  </section>;
+}
+
+
 export function Center({info}:{info:OrgInfo}) {
   const [days,period]=useState(7),[report,show]=useState<CenterReport>(),[limit,set]=useState(""),[failure,warn]=useState("");
   const path="/o/"+info.id+"/dashboard?days="+days;
@@ -107,6 +170,7 @@ export function Center({info}:{info:OrgInfo}) {
     <div className="section-head"><h2>组织运行概览</h2><select className="select" aria-label="统计周期" value={days} onChange={e=>period(Number(e.target.value))}>{[1,7,30,90,365].map(n=><option key={n} value={n}>近 {n} 天</option>)}</select></div>
     <div className="ent-metrics">{[["已用名额",info.memberCount+"/200"],["活跃操作人",report.active],["知识空间",report.rooms.length],["逾期任务",report.overdue],
       ["表格待审",report.pending],["讨论消息",report.comments],["分享记录",report.shares],["附件 MB",(report.files/1048576).toFixed(1)]].map(([title,n])=><div key={title}><small>{title}</small><strong>{n}</strong></div>)}</div>
+    {report.index&&<IndexStatus key={info.id} org={info.id} initial={report.index}/>}
     <h3>知识资产</h3><p className="hint">{report.kinds.map(x=>labels[String(x.kind)]+" "+x.n).join("　")}</p>
     {report.rooms.map(s=><Link className="ent-room" key={String(s.id)} href={"/spaces?org="+info.id+"&space="+s.id}><b>{String(s.name)}</b><small>{Number(s.items)} 项 · 近期更新 {Number(s.changed)} 项　›</small></Link>)}
     <h3>团队助理 · 服务健康</h3>
@@ -115,7 +179,6 @@ export function Center({info}:{info:OrgInfo}) {
     <label>本月调用上限 · 已用 {report.used} 次 <input className="input" type="number" min="0" placeholder="0 表示不限" value={limit} onChange={e=>set(e.target.value)}/></label>
     <p className="hint">按 UTC 自然月恢复，0 表示不限。仅统计启用监控后的团队助理请求，包含失败尝试。不会清空历史用量。</p>
     <button className="btn" disabled={!limit||Number(limit)===report.quota} onClick={()=>api<typeof report>("PUT",path,{limit:Number(limit)}).then(show).catch(e=>warn(errorText(e)))}>更新额度</button>
-    <button className="btn" onClick={async()=>{if(confirm("清除知识索引缓存？原文将保留，后续提问时分批重建。"))try{await post("/o/"+info.id+"/reindex",{});warn("索引缓存已清除")}catch(e){warn(errorText(e))}}}>重建知识索引</button>
     {failure&&<p role="alert">{failure}</p>}
   </div>;
 }

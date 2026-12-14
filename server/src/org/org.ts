@@ -1,7 +1,9 @@
+import { activeService as retrievalService } from "../memory/retrieval";
+import { KnowledgeIndex } from "./knowledgeIndex";
 import { initDirectoryNotes, syncDirectoryNotes } from "./directoryNotes";
 import { vocabulary, type Vocabulary } from "./vocabulary";
 import { activeService } from "../tools/util";
-import { recallsConversation, candidates, DocumentEmbeddings, initKnowledge, rankPassages, type Passage } from "./knowledge";
+import { recallsConversation, candidates, rankPassages, type Passage } from "./knowledge";
 import { dashboard } from "./center";
 import { seedExample } from "./example";
 import { TableError } from "../tables/engine";
@@ -49,7 +51,7 @@ class HttpError extends Error {
 export class Org extends DurableObject<Env> {
   private sql: SqlStorage;
   private spaces: Spaces;
-  private readonly documentEmbeddings = new DocumentEmbeddings();
+  private readonly index?:KnowledgeIndex;
   private spaceFiles: SpaceFiles;
   private dek?: Promise<SecretBox>;
 
@@ -78,12 +80,15 @@ export class Org extends DurableObject<Env> {
     `);
     this.spaceFiles = new SpaceFiles(this.sql, env.FILES, () => this.id);
     this.spaces = new Spaces(this.sql, (user,action,id)=>this.audit(user,action,id), env.ORG_SINGLE === "on");
-    if(env.ORG_SINGLE === "on") { initKnowledge(this.sql); initDirectoryNotes(this.sql); }
-    if (this.id) this.ctx.waitUntil(this.scheduleMaintenance());
+    if(env.ORG_SINGLE === "on") {
+      initDirectoryNotes(this.sql);
+      this.index=new KnowledgeIndex(ctx.storage,()=>retrievalService(this.asUserConfig(this.config()),"embedding"),k=>this.readSecret(k));
+    }
     if (this.id && env.ORG_SINGLE === "on") {
       const owner = this.sql.exec<{user_id:string}>("SELECT user_id FROM members WHERE role='owner' AND status='active' LIMIT 1").toArray()[0];
       if (owner) this.ctx.storage.transactionSync(() => this.spaces.ensureCommon(owner.user_id));
     }
+    if (this.id) this.ctx.waitUntil(this.scheduleMaintenance());
   }
 
   // MARK: 基本信息
@@ -180,7 +185,13 @@ export class Org extends DurableObject<Env> {
     return !!this.sql.exec("SELECT 1 FROM directory_queue UNION ALL SELECT 1 FROM notifications LIMIT 1").toArray().length;
   }
   private async scheduleMaintenance() {
-    const at = Date.now() + (this.pending() ? 60_000 : 86400_000);
+    const now=Date.now();
+    const due=this.index?.next();
+    const directory=this.index && this.kv("directory.dirty")==="1" &&
+      this.sql.exec("SELECT 1 FROM space_categories WHERE category='common' LIMIT 1").toArray().length;
+    const sweep=Number(this.kv("maintenance.at"));
+    const at=Math.min(sweep>now?sweep:Infinity,now+(this.pending()?60_000:86400_000),
+      directory?now+1000:Infinity,due==null?Infinity:Math.max(now+750,due));
     const current = await this.ctx.storage.getAlarm();
     if (current == null || at < current) await this.ctx.storage.setAlarm(at);
   }
@@ -214,6 +225,13 @@ export class Org extends DurableObject<Env> {
 
   async alarm() {
     try {
+      if(this.index){
+        if(this.kv("directory.dirty")==="1")this.ctx.storage.transactionSync(()=>syncDirectoryNotes(this.sql));
+        await this.index.run();
+        // Index batches may wake this object every second. Keep the existing
+        // maintenance work on its own cadence, including the daily sweep.
+        if(!this.pending() && Number(this.kv("maintenance.at"))>Date.now())return;
+      }
       this.ctx.storage.transactionSync(()=>this.spaces.deadlines());
       this.sql.exec("DELETE FROM audit WHERE at < ?", Date.now() - AUDIT_KEEP);
       this.sql.exec("DELETE FROM invites WHERE expires <= ?", Date.now());
@@ -230,6 +248,7 @@ export class Org extends DurableObject<Env> {
       await this.sync();
       await this.notifying;
       await this.spaceFiles.cleanup();
+      this.setKV("maintenance.at",String(Date.now()+86400_000));
     } finally { await this.scheduleMaintenance(); }
   }
 
@@ -295,6 +314,10 @@ export class Org extends DurableObject<Env> {
       if (e instanceof TableError) return fail(e.message, 400);
       if (!(e instanceof HttpError)) console.error("org", e);
       return fail((e as Error).message, e instanceof HttpError ? e.status : 500);
+    } finally {
+      if(this.index && this.id && (req.method!=="GET" || this.index.next()!=null)){
+        this.ctx.waitUntil(this.scheduleMaintenance());
+      }
     }
   }
 
@@ -502,7 +525,7 @@ export class Org extends DurableObject<Env> {
     const needAdmin = () => { if (!admin) throw new HttpError("需要组织管理员权限", 403); };
     const body = <T>() => (data ?? {}) as T;
     const actor = caller.userId;
-    if (this.env.ORG_SINGLE==="on" && ["spaces","dashboard"].includes(seg[0]) && this.kv("directory.dirty")==="1") {
+    if (this.env.ORG_SINGLE==="on" && ["spaces","dashboard","index-status"].includes(seg[0]) && this.kv("directory.dirty")==="1") {
       this.ctx.storage.transactionSync(()=>syncDirectoryNotes(this.sql));
     }
     const words = ():Vocabulary => JSON.parse(this.kv("speech.vocabulary") ?? '{"rev":0,"terms":[],"fixes":[]}');
@@ -524,9 +547,17 @@ export class Org extends DurableObject<Env> {
 
     if (path==="/reindex" && this.env.ORG_SINGLE==="on" && m==="POST") {
       needAdmin();
-      this.sql.exec("DELETE FROM team_passages");
-      this.audit(actor,"knowledge.rebuild",null);
+      const retry=body<{retry?:boolean}>().retry===true;
+      this.ctx.storage.transactionSync(()=>{
+        if(retry)this.index!.retry();
+        else this.index!.configure(true);
+        this.audit(actor,retry?"knowledge.retry":"knowledge.rebuild",null);
+      });
       return json({ok:true});
+    }
+    if(path==="/index-status" && this.index && m==="GET"){
+      needAdmin();
+      return json(this.index.status());
     }
     if (path==="/dashboard" && this.env.ORG_SINGLE==="on") {
       needAdmin();
@@ -536,7 +567,7 @@ export class Org extends DurableObject<Env> {
         this.setKV("monthlyLimit",String(limit));
         this.audit(actor,"quota.change",null,String(limit));
       } else if(m!=="GET")return fail("无效请求",405);
-      return json(dashboard(this.sql,Math.min(365,Math.max(1,Number(url.searchParams.get("days"))||7))));
+      return json({...dashboard(this.sql,Math.min(365,Math.max(1,Number(url.searchParams.get("days"))||7))),index:this.index!.status()});
     }
     if (seg[0]==="spaces") {
       if (!spacesEnabled(this.env)) return fail("接口不存在", 404);
@@ -574,7 +605,7 @@ export class Org extends DurableObject<Env> {
           const denied=this.spaces.hidden(actor,admin);
           const {docs,partial,complete}=this.ctx.storage.transactionSync(()=>candidates(this.sql,rooms,search,denied));
           const result=await rankPassages(this.sql,docs,search,this.asUserConfig(this.config()),k=>this.readSecret(k),
-            checked=>validate([...history,...checked]),rooms,denied,this.documentEmbeddings,b.configRev,
+            checked=>validate([...history,...checked]),rooms,denied,
             complete,AbortSignal.any([req.signal,AbortSignal.timeout(18000)]));
           this.audit(actor,"space.knowledge",seg[1],result.sources.map(d=>d.id).join(","));
           return spaceJSON({question:b.text,...result,partial:partial||result.partial});
@@ -902,6 +933,7 @@ export class Org extends DurableObject<Env> {
           }
           this.decrypting.clear();
           this.setKV("configRev", String(rev + 1));
+          this.index?.configure();
           this.audit(actor, "config.change", null, describeConfigChange(before, next, changes.map(([k]) => k)));
           this.notifyAll();
           return json(state());

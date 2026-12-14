@@ -130,6 +130,18 @@ try{
     return data;
   }
   for(const token of members)await member(token,"/orgs/join",{code});
+  // No search is needed to start indexing. Include the updated membership
+  // directories and wait for durable completion, before resetting phase timers.
+  const queued=Date.now();
+  let state;
+  do {
+    state=await dev.api("GET",o+"/index-status");
+    if(!state.pending || state.failed)break;
+    await new Promise(resolve=>setTimeout(resolve,300));
+  }while(Date.now()-queued<120000);
+  console.log(JSON.stringify({index:state,waitMs:Date.now()-queued,backfill:retrieval.documents}));
+  assert.ok(state.ready===state.total && state.ready>=extra+4 && !state.failed && state.lexical===1);
+  assert.ok(!calls.includes("unauthorized") && !calls.some(c=>c[0]==="completions"));
   for(let round=1;round<=rounds;round++){
     for(const list of [calls,reasonLengths,durations,toModel,firstText,batches,firstUpstream,delivery,...Object.values(retrieval)])list.length=0;
     markers.clear();
@@ -153,6 +165,8 @@ try{
     for(const r of checked)if(r.status==="rejected")console.error(r.reason.message.slice(0,140));
     assert.ok(!calls.includes("unauthorized")&&!calls.includes("mixed"));
     assert.equal(markers.size,10);
+    assert.equal(retrieval.documents.length,0,"questions must not trigger document embedding");
+    assert.equal(retrieval.query.length,10);
     assert.ok(checked.every(r=>r.status==="fulfilled"));
   }
 }finally{dev.stop();relay.closeAllConnections();relay.close()}

@@ -54,6 +54,14 @@ try{
    await e.page.getByText("北辰",{exact:true}).click();
    await e.page.getByText("组织运行概览").waitFor();
    for(const view of [page,e.page])assert.ok(await view.locator(".ent-center .section-head h2").evaluate(h=>h.offsetHeight<50),"center heading must fit a line");
+   for(const view of [page,e.page]){
+     const card=view.locator(".ent-index");
+     await card.getByText("未配置向量模型").waitFor();
+     assert.ok(await card.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+     assert.ok(await card.getByRole("button",{name:"重建知识索引"}).isDisabled());
+     await card.getByRole("button",{name:"刷新索引状态"}).click();
+     await card.getByText("未配置向量模型").waitFor();
+   }
    await e.page.locator(".ent-room").first().click();
    const ask=e.page.locator(".ent-ask");
    const input=ask.getByRole("textbox"),scope=ask.getByLabel("知识范围");
@@ -109,6 +117,14 @@ try{
    await e.page.waitForTimeout(1400);
    await e.call("go","/enterprise");
    await e.page.getByText("北辰",{exact:true}).click();
+   for(const view of [page,e.page]){
+     const card=view.locator(".ent-index");
+     await card.getByText("未配置向量模型").waitFor();
+     assert.ok(await card.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+     assert.ok(await card.getByRole("button",{name:"重建知识索引"}).isDisabled());
+     await card.getByRole("button",{name:"刷新索引状态"}).click();
+     await card.getByText("未配置向量模型").waitFor();
+   }
    await e.page.locator(".ent-room").first().click();
    await e.page.locator(".ent-home .cm-h1").filter({hasText:"欢迎加入 "+width}).waitFor();
    await e.call("go","/spaces?org="+org.id+"&space="+common.id+"&item="+people.id);

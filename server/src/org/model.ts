@@ -117,7 +117,13 @@ export interface ConfigOrgInfo { restricted: boolean; orgs: { id: string; name: 
 /// 组织 ID：o- 加 20 位小写字母和数字
 export const ORG_ID = /^o-[a-z0-9]{20}$/;
 
+export interface KnowledgeIndexStatus {
+  model:string|null; total:number; ready:number; pending:number; failed:number;
+  lexical:number; updated:number|null; running:boolean;
+}
+
 export interface CenterReport {
+  index:KnowledgeIndexStatus;
   rooms:{id:string;name:string;items:number;changed:number}[];
   kinds:{kind:string;n:number}[];
   month:string; active:number; shares:number; files:number; pending:number; comments:number;

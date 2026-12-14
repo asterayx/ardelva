@@ -118,3 +118,19 @@
 .ent-sources {overflow-wrap:anywhere;padding:0 6px}
 .ent-sources .hint {margin:10px 0;font-size:12px}
 .ent-ask .team-line details {min-width:0;max-width:100%;overflow-wrap:anywhere}
+
+.ent-index{display:grid;gap:12px;padding:16px 18px;border:1px solid color-mix(in srgb,currentColor 14%,transparent);border-radius:14px;font-variant-numeric:tabular-nums}
+.ent-index-head,.ent-index-counts,.ent-index-foot,.ent-index-meter{display:flex;align-items:center;gap:8px 16px;flex-wrap:wrap}
+.ent-index-head{gap:6px}
+.ent-index-head h3{margin:0 auto 0 0}
+.ent-index-head span{color:var(--action);font-size:13px}
+.ent-index-meter strong{font:600 24px Georgia,serif}
+.ent-index-meter progress{flex:1;min-width:0;border:0;border-radius:9px;overflow:hidden;height:8px;background:color-mix(in srgb,currentColor 9%,transparent);accent-color:var(--action)}
+.ent-index-meter progress::-webkit-progress-bar{background:transparent}
+.ent-index-meter progress::-webkit-progress-value{background:var(--action);border-radius:9px}
+.ent-index-counts{font-size:13px}
+.ent-index-counts b{margin-left:3px}
+.ent-index .has-errors{color:var(--danger,#be582c)}
+.ent-index-foot{gap:6px}
+.ent-index-foot small{margin-right:auto;opacity:.75}
+@media(max-width:620px){.ent-index{padding:12px;gap:9px}.ent-index-counts{gap:6px 12px}.ent-index-foot small{width:100%}}

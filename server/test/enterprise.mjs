@@ -99,6 +99,15 @@ try{
   await post("staff",q,{...question,scope:"unknown"},400);
   await post("staff",q,{...question,text:"   "},400);
   assert.equal((await get(owner,o+"/dashboard")).used,0);
+  const waitForIndex=async()=>{
+    for(let i=0;i<80;i++){
+      const status=await get(owner,o+"/index-status");
+      if(!status.pending)return status;
+      await new Promise(resolve=>setTimeout(resolve,250));
+    }
+    assert.fail("background indexing did not finish");
+  };
+  await waitForIndex();
   const answer=await post("staff",q,question);
   assert.equal(answer.sources.length,4);
   for(const d of directories)assert.ok(answer.sources.some(s=>s.id===d.id));
@@ -137,6 +146,9 @@ try{
   await post(owner,o+"/reindex",{});
   const first=await post("staff",q,{text:"入职",scope:"current"});
   assert.ok(first.partial && first.sources.some(s=>s.title==="入职"));
+  await get("staff",o+"/index-status",403);
+  const reportIndex=await waitForIndex();
+  assert.ok(reportIndex.total>=28 && reportIndex.ready===reportIndex.total && !reportIndex.failed,JSON.stringify(reportIndex));
   const semantic=await post("staff",q,{text:"极光",scope:"current"});
   assert.ok(!semantic.partial && semantic.sources.some(s=>s.title==="Northern lights"));
   assert.match(lastPrompt,/BACK-907/);

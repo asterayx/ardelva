@@ -1,53 +1,151 @@
-import test from "node:test";
+import test, {type TestContext} from "node:test";
 import assert from "node:assert/strict";
-import { DocumentEmbeddings, type Passage } from "../src/org/knowledge";
+import { KnowledgeIndex } from "../src/org/knowledgeIndex";
+import { candidates } from "../src/org/knowledge";
+import { EmbeddingClient } from "../src/memory/retrieval";
+import { fakeSql } from "./memory-helpers";
+import type { ServiceConfig } from "../src/types";
 
-const doc: Passage = {id:"a", rev:1, part:0, title:"预算", text:"83 万元", room:"全员", space:"s"};
-const other = {...doc, id:"b", text:"36 万元"};
+function harness(t:TestContext) {
+  const sql=fakeSql();
+  sql.exec(`CREATE TABLE spaces(id TEXT PRIMARY KEY,name TEXT,archived INTEGER DEFAULT 0);
+    CREATE TABLE space_items(id TEXT PRIMARY KEY,space TEXT,kind TEXT,rev INTEGER,title TEXT,deleted INTEGER,extra TEXT,modified INTEGER);
+    CREATE TABLE space_versions(item TEXT,rev INTEGER,text TEXT);
+    CREATE TABLE document_access(item TEXT PRIMARY KEY,inherit INTEGER);
+    CREATE TABLE document_grants(item TEXT,subject TEXT);
+    INSERT INTO spaces VALUES('a','A',0);`);
+  const store={sql,transactionSync:<T>(f:()=>T)=>f()};
+  let cfg:ServiceConfig|null={id:"s",model:"M",baseURL:"https://example.org",dimensions:2} as ServiceConfig;
+  const calls:string[][]=[];
+  let provider=async(input:string[])=>input.map(()=>Float32Array.of(1,0));
+  t.mock.method(EmbeddingClient.prototype,"embed",async(input:string[])=>{
+    calls.push(input);
+    return provider(input);
+  });
+  const open=()=>new KnowledgeIndex(store,()=>cfg,async()=>"");
+  const index=open();
+  function save(id:string,body:string,rev=1,title=id){
+    sql.exec("INSERT INTO space_versions VALUES(?,?,?)",id,rev,body);
+    if(rev===1)sql.exec("INSERT INTO space_items VALUES(?,'a','note',1,?,0,'{}',1)",id,title);
+    else sql.exec("UPDATE space_items SET rev=?,title=? WHERE id=?",rev,title,id);
+  }
+  return {index,sql,open,save,calls,configure:(model:string)=>{
+    cfg=model?{id:"s",model,baseURL:"https://example.org",dimensions:2} as ServiceConfig:null;
+    index.configure();
+  },setProvider:(fn:typeof provider)=>{provider=fn;}};
+}
 
-test("同组织同版本并发只计算一次文档向量，完成后不缓存",async()=>{
-  const pending = new DocumentEmbeddings();
-  let calls = 0;
-  const client = {async embed(texts:string[]) {
-    calls++;
-    assert.deepEqual(texts,["预算\n83 万元"]);
-    return [new Float32Array([0,1])];
-  }};
-  const run = () => pending.run(1,"model",[{...doc}],client);
-  const results = await Promise.all(Array.from({length:10},run));
-  assert.equal(calls,1);
-  assert.equal(new Set(results).size,1);
-  await run();
-  assert.equal(calls,2);
+test("incremental index survives restart, reuses unchanged spans and never waits in lexical search",async t=>{
+  const {index,sql,open,save,calls}=harness(t);
+  const text="甲".repeat(2500);
+  save("one",text);
+  await index.run();
+  assert.equal(calls[0].length,3);
+  const reopened=open();
+  assert.equal(reopened.next(),null);
+  assert.equal(reopened.status().ready,1);
+  save("one",text.slice(0,-1)+"乙",2);
+  assert.equal(reopened.status().pending,1);
+  const fresh=candidates(sql,["a"],"乙");
+  assert.ok(fresh.docs.some(p=>p.rev===2 && p.text.endsWith("乙")));
+  assert.equal(calls.length,1);
+  await reopened.run();
+  assert.equal(calls[1].length,1);
+  assert.ok(calls[1][0].endsWith("乙"));
+  save("one",text.slice(0,-1)+"乙",3);
+  await reopened.run();
+  assert.equal(calls.length,2);
+  save("one",text,4,"Renamed");
+  await reopened.run();
+  assert.equal(calls[2].length,3);
+  save("one","short",5,"Renamed");
+  await reopened.run();
+  assert.equal(sql.exec("SELECT * FROM team_passages").toArray().length,1);
 });
 
-test("不同组织、授权文档、顺序、版本、模型或配置不可复用在途请求",async()=>{
-  const pending = new DocumentEmbeddings();
-  let calls = 0;
-  const client = {async embed(texts:string[]) {
-    calls++;
-    return texts.map(()=>new Float32Array([1]));
-  }};
-  const run = (docs:Passage[]) => pending.run(1,"model",docs,client);
-  await Promise.all([
-    run([doc]), run([doc,other]), run([other,doc]), run([{...doc,rev:2}]),
-    run([{...doc,space:"another"}]), run([{...doc,part:1}]), run([{...doc,title:"调整"}]),
-    pending.run(2,"model",[doc],client),pending.run(1,"new-model",[doc],client),
-    new DocumentEmbeddings().run(1,"model",[doc],client),run([]),
-  ]);
-  assert.equal(calls,10);
+test("batch cap, configuration change and explicit rebuild",async t=>{
+  const {index,configure,save,calls}=harness(t);
+  configure("");
+  for(let i=0;i<35;i++)save("doc"+i,"body");
+  assert.equal(index.next(),null);
+  assert.equal(index.status().model,null);
+  configure("A");
+  await Promise.all([index.run(),index.run()]);
+  assert.equal(index.status().ready,32);
+  await index.run();
+  assert.deepEqual(calls.map(xs=>xs.length),[32,3]);
+  configure("B");
+  assert.equal(index.status().pending,35);
+  await index.run();
+  index.configure(true);
+  assert.equal(index.status().ready,0);
+  await index.run();
+  await index.run();
+  assert.equal(index.status().ready,35);
 });
 
-test("上游失败后允许重试，不将失败或空批次作为成功结果持久化", async()=>{
-  const pending = new DocumentEmbeddings();
-  let calls = 0;
-  const client = {async embed() {
-    if (++calls === 1) throw Error("busy");
-    return [new Float32Array([1])];
-  }};
-  const run = () => pending.run(1,"model",[doc],client);
-  const results = await Promise.allSettled([run(),run()]);
-  assert.ok(results.every(r=>r.status==="rejected"));
-  assert.equal((await run()).vectors.length,1);
-  assert.equal(calls,2);
+test("private, archived, deleted and unapproved items are excluded from automatic embeddings",async t=>{
+  const {sql,index,calls,save}=harness(t);
+  save("closed","secret");
+  save("draft","draft");
+  save("removed","trash");
+  sql.exec("INSERT INTO document_access VALUES('closed',0)");
+  sql.exec("UPDATE space_items SET kind='memory' WHERE id='draft'");
+  sql.exec("UPDATE space_items SET deleted=1 WHERE id='removed'");
+  await index.run();
+  assert.equal(calls.length,0);
+  assert.equal(index.status().lexical,1);
+  sql.exec("INSERT INTO document_grants VALUES('closed','u:viewer')");
+  sql.exec("UPDATE spaces SET archived=1");
+  await index.run();
+  assert.equal(calls.length,0);
+  sql.exec("UPDATE spaces SET archived=0");
+  await index.run();
+  assert.deepEqual(calls,[["closed\nsecret"]]);
+  sql.exec("UPDATE space_items SET deleted=1780000000000 WHERE id='closed'");
+  assert.equal(sql.exec("SELECT * FROM team_passages").toArray().length,0);
+});
+
+for(const change of ["edit","delete","config","rebuild","restrict","archive"]){
+  test("inflight results discarded after "+change,async t=>{
+    const {index,sql,save,configure,setProvider}=harness(t);
+    save("one","old");
+    setProvider(async()=>{
+      if(change==="edit")save("one","fresh",2);
+      if(change==="delete")sql.exec("UPDATE space_items SET deleted=1");
+      if(change==="config")configure("new");
+      if(change==="rebuild")index.configure(true);
+      if(change==="restrict")sql.exec("INSERT INTO document_access VALUES('one',0)");
+      if(change==="archive")sql.exec("UPDATE spaces SET archived=1");
+      return [Float32Array.of(0,1)];
+    });
+    await index.run();
+    assert.equal(sql.exec("SELECT * FROM team_passages WHERE vector IS NOT NULL").toArray().length,0);
+    assert.equal(index.status().ready,0);
+  });
+}
+
+test("backoff survives restart, failed rows can be retried without touching successful ones",async t=>{
+  const {index,sql,open,calls,save,setProvider}=harness(t);
+  save("a","bad");save("b","good");
+  let fail=true;
+  setProvider(async texts=>{
+    if(fail&&texts.some(text=>text.endsWith("bad")))throw Error("do not log provider content");
+    return texts.map(()=>Float32Array.of(1,0));
+  });
+  await index.run();
+  const next=open();
+  assert.ok(next.next()!>Date.now());
+  for(let n=0;n<4;n++){
+    sql.exec("UPDATE team_index_jobs SET due=0 WHERE due>0");
+    await next.run();
+  }
+  assert.equal(next.status().ready,1);
+  assert.equal(next.status().failed,1);
+  assert.equal(next.next(),null);
+  fail=false;
+  next.retry();
+  await next.run();
+  assert.deepEqual(calls.at(-1),["a\nbad"]);
+  assert.equal(next.status().ready,2);
 });
