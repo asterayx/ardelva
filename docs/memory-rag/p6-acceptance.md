@@ -13,7 +13,7 @@
 | P3 | [组织候选与索引](p3-org-index.md)。两域共享词项、编号与排名规则，索引分别存储。个人默认分页扫描，Qwen 前缀量化需显式开启。大组织扫描触顶报告部分覆盖。 |
 | P4 | [组织审批、受众和依赖](team-implementation.md)。编辑或恢复需重批，支持有效期、替代和冲突处理。旧 AI 评论无法证明来源时保留原文并隐藏，升级前须评估此可见性变化。 |
 | P5 | [最终请求预算](context-implementation.md)覆盖模型窗口、输出预留及工具。可选分栏联查只接受确认后的两个问题，个人本地检索，组织仅接收当前空间子问题，结果不写历史、不交给模型。 |
-| P6 | [质量](quality.md)、[容量](capacity.md)、[扩容复审](index-scale-review.md)、[Demo 验收流程](../../server/demo/README.md)。 |
+| P6 | [质量](quality.md)、[容量](capacity.md)、[扩容复审](index-scale-review.md)、[分区授权与合并实验](capacity-partition.md)、[Demo 验收流程](../../server/demo/README.md)。 |
 
 部署时保留 `MRAG_COMPARE` 关闭的默认值。仅在单组织、个人库已同步或由服务端存储的环境中可设为 `on`。组织、用户对象必须使用同一版本。实验性 `MRAG_QWEN_INDEX=on` 只用于受控比较。组织独立向量精算默认最多 8192 段，调大 `ORG_VECTOR_LIMIT` 会增加读取、CPU 和排队成本。禁用可选入口不能替代权限、失效与审批检查。
 
