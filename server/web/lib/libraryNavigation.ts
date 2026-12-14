@@ -57,7 +57,17 @@ export function chooseLibraryTab(tab: LibraryTab) {
   write(tabKey(), tab);
 }
 const folderKey = (id: string) => native?id:accountKey("library.folder." + id);
+// An empty selection means personal. Store the organization id so a membership
+// change can never silently switch the user to another company's tree.
+const mobileKey = () => accountKey("library.mobileOrg");
+export function useMobileLibrary() {
+  return usePreference(mobileKey()) || "";
+}
+export function chooseMobileLibrary(org: string) {
+  write(mobileKey(), org);
+}
 export function showPersonal(tab: LibraryTab) {
+  if (!native) chooseMobileLibrary("");
   chooseLibraryTab(tab);
   write(folderKey("personal"), "1");
 }

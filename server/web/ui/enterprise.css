@@ -98,16 +98,28 @@
 .library-nav .tree-row[aria-expanded=true]>.chev{transform:rotate(90deg)}
 .library-nav .notes-hit{max-width:100%;overflow-wrap:anywhere}
 .notes-home .library-tabs button{min-height:34px}
-/* Keep the current library and its tools together below the file/table/tag switcher. */
-/* Two 6px gutters and the 38px segmented control. */
-.notes-scroll {--switcher-height:50px}
-.notes-scroll:has(> .notes-home .library-switcher) {scroll-padding-top:calc(var(--switcher-height) + 42px)}
+/* Keep the selected library, shortcuts and tabs together while the tree scrolls. */
+.notes-scroll:has(> .notes-home .library-switcher) {scroll-padding-top:100px}
 .notes-home .library-switcher {
-  position:sticky; top:0; z-index:3; min-height:var(--switcher-height); padding-block:6px; background:var(--bg);
+  position:sticky; top:0; z-index:3; padding-block:6px; background:var(--bg);
 }
-.notes-home .library-switcher .library-tabs {margin:0}
-.notes-home .library-heading {
-  position:sticky; top:var(--switcher-height); z-index:2; background:var(--bg);
+.notes-home .library-switcher .library-tabs {margin:8px 0 0}
+.notes-home .library-choice {
+  position:relative; min-width:0; display:flex; align-items:center; gap:8px;
+  min-height:42px; font-size:16px; font-weight:600; color:var(--ink);
+}
+.library-choice select {
+  appearance:none; min-width:0; width:100%; height:42px; padding:0 30px 0 34px;
+  border:1px solid var(--hairline); border-radius:12px; background:var(--card);
+  font:inherit; color:inherit; text-overflow:ellipsis; cursor:pointer;
+}
+.library-choice select:focus-visible {outline:2px solid var(--action); outline-offset:1px}
+.library-choice svg {flex:none; color:var(--ink-2); pointer-events:none}
+.library-choice:has(select) svg {position:absolute; left:10px}
+.library-choice:has(select) svg:last-child {left:auto; right:9px}
+@media(max-width:360px) {
+  .library-choice:has(select) svg:first-child {display:none}
+  .library-choice select {padding-left:10px}
 }
 
 .library-folder.with-overview{position:relative}

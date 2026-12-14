@@ -26,7 +26,7 @@ import { isInspiration, newNotePath } from "../lib/personalNote";
 import { TranslateNote } from "./notes/TranslateNote";
 import { LibraryTabs } from "./notes/LibraryTabs";
 import { LibraryNav, PersonalTags, SideTables } from "./notes/LibraryNav";
-import { useLibraryTab,showPersonal } from "../lib/libraryNavigation";
+import { useLibraryTab, useMobileLibrary, showPersonal } from "../lib/libraryNavigation";
 import { PdfExportsAPI, floatTip, usePdfExports, type PdfExport } from "../lib/pdfExports";
 import { Modal, TopBar, errorText, formatSize, formatTime, toast, useConfirm } from "./common";
 import { NoteSurface } from "./notes/NoteSurface";
@@ -136,14 +136,16 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
     const media = matchMedia("(max-width: 820px)");
     const change = () => setCompact(media.matches);
     media.addEventListener("change", change);
+    change();
     return () => media.removeEventListener("change", change);
   }, []);
   const homeTab=useLibraryTab();
+  const mobileOrg = useMobileLibrary();
   const homeScroll = useRef<HTMLDivElement>(null);
   // 手机滚到目录底部也能切换分类，新分类从第一项开始显示。
   useLayoutEffect(() => {
     if (compact && homeScroll.current) homeScroll.current.scrollTop = 0;
-  }, [homeTab, compact]);
+  }, [homeTab, compact, mobileOrg]);
   const searchBox = useRef<HTMLInputElement>(null);
 
   useEffect(() => { if (id) touchRecent(id); }, [id]);
