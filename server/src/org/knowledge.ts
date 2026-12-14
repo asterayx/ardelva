@@ -14,13 +14,14 @@ const joins = `JOIN space_items i ON i.id=p.id AND i.rev=p.rev JOIN spaces s ON 
 
 export function candidates(db:SqlStorage, rooms:string[], question:string, denied:string[]=[]) {
   const scope=[JSON.stringify(rooms),JSON.stringify(denied)];
-  const words=JSON.stringify([...new Set(KeywordScorer.tokens(question))].slice(0,16));
+  const keywords=[...new Set(KeywordScorer.tokens(question))].slice(0,16);
+  const absent=new Set<string>();
   // Only read bodies once the 25 visible revisions have been selected.
   const dirty=db.exec<{id:string;rev:number}>(`SELECT i.id,i.rev
     FROM team_text_missing m CROSS JOIN space_items i ON i.id=m.id JOIN spaces s ON i.space=s.id
     WHERE ${lexicalScope}
     ORDER BY (SELECT count(*) FROM json_each(?) w WHERE instr(lower(i.title),w.value)>0) DESC,
-      i.modified DESC,i.id LIMIT 26`,...scope,words).toArray();
+      i.modified DESC,i.id LIMIT 26`,...scope,JSON.stringify(keywords)).toArray();
   for(const d of dirty.slice(0,25)){
     const {body}=db.exec<{body:string}>("SELECT text body FROM space_versions WHERE item=? AND rev=?",d.id,d.rev).one();
     materialize(db,d.id,d.rev,body);
@@ -69,6 +70,10 @@ export function candidates(db:SqlStorage, rooms:string[], question:string, denie
           CROSS JOIN space_items i ON i.id=p.id AND i.rev=p.rev CROSS JOIN spaces s ON i.space=s.id
           WHERE team_passages_fts MATCH ? AND ${lexicalScope} ORDER BY f.rowid DESC LIMIT 48`,
           matchTerm(term),...scope).toArray();
+        // Contiguous Han unigrams and bigrams are indexed exhaustively.
+        // A zero authorized result proves instr() would be zero throughout
+        // this pool. Latin words can still match substrings so must remain.
+        if(!rows.length && han.test(term))absent.add(term);
         for(const {n} of rows){
           hits.set(n,(hits.get(n)??0)+1);
           if(term.startsWith("="))exact.add(n);
@@ -103,7 +108,7 @@ export function candidates(db:SqlStorage, rooms:string[], question:string, denie
       FROM top r CROSS JOIN team_passages p ON p.rowid=r.rid
       CROSS JOIN space_items i ON i.id=p.id AND i.rev=p.rev CROSS JOIN spaces s ON i.space=s.id
       ORDER BY r.precise DESC,(r.hits>0) DESC,(r.n<=2) DESC,r.hits DESC,r.modified DESC,r.id,r.part`,
-      JSON.stringify([...exact]),JSON.stringify([...pool]),...scope,words).toArray();
+      JSON.stringify([...exact]),JSON.stringify([...pool]),...scope,JSON.stringify(keywords.filter(t=>!absent.has(t)))).toArray();
   return {docs,complete,partial};
 }
 
@@ -159,9 +164,10 @@ export async function rankPassages(db:SqlStorage, docs:Passage[], question:strin
       const scanLimit=Number.isSafeInteger(vectorLimit) && vectorLimit>0 ? Math.min(500000,vectorLimit) : 8192;
       // A bounded presence probe avoids an O(corpus) scan just to report
       // missing vectors. The actual authorized scan checks every visited row.
-      const available=db.exec<{ready:number}>(`SELECT p.signature IS ? AND p.vector IS NOT NULL ready
-        ${searchable} LIMIT ?`,signature,...scope,complete?25:256).toArray();
-      partial=available.some(row=>!row.ready);
+      const availability=db.exec<{ready:number;missing:number}>(`SELECT max(ok) ready,min(ok)=0 missing
+        FROM (SELECT p.signature IS ? AND p.vector IS NOT NULL ok
+          ${searchable} LIMIT ?)`,signature,...scope,complete?25:256).one();
+      partial=!!availability.missing;
       signal.throwIfAborted();
       if(rerank && complete && docs.length>1 && (docs.length<=16 ||
           (!partial && docs.reduce((sum,d)=>sum+d.text.length,0)<=3200))){
@@ -169,7 +175,7 @@ export async function rankPassages(db:SqlStorage, docs:Passage[], question:strin
       }
       // A new or rebuilding index can serve text immediately. Avoid even
       // the query embedding when there is no authorized vector to compare.
-      if(available.some(row=>row.ready)){
+      if(availability.ready){
         const embeddings=new EmbeddingClient(embed,await read("service."+embed.id));
         verify(docs);
         const q=await embeddings.embedOne(question,true,signal,()=>verify(docs));
