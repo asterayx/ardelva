@@ -244,3 +244,55 @@ test("HTML 正文兼容分段 html 参数，空白或无关参数不能生成空
   assert.match(ctx.saved, /<h1>标题<\/h1>/);
   assert.doesNotMatch(ctx.saved, /<script>/);
 });
+
+test("跨轮改稿复用已校验的图片转写，重启后只读新增附件，按对话隔离和清理", async t => {
+  const sql = fakeSql();
+  const reads = [], batches = [], answers = [], statuses = [];
+  const image = n => ({id: String(n), fileKey: String(n), kind: "image", filename: n + ".png", mimeType: "image/png"});
+  const images = Array.from({length: 11}, (_, i) => image(i + 1));
+  t.mock.method(OpenAIClient.prototype, "complete", async o => {
+    const files = o.messages[0].attachments;
+    if (files?.length) {
+      batches.push(files.map(f => f.fileKey));
+      return {text: JSON.stringify(files.map(f => ({page: Number(f.id), text: "正文" + f.id}))), toolCalls: []};
+    }
+    answers.push(o.messages);
+    return {text: "改稿" + answers.length, toolCalls: []};
+  });
+  async function turn(id, text, attachments = []) {
+    // 每轮重建 Store 和 Runner，确保不依赖进程内缓存。
+    const store = new Store(sql, {defaultSearchMCP: false});
+    store.init();
+    store.setConfig({...store.config(), providers: [{id: "mock", format: "openai", model: "mock"}]});
+    const runner = new Runner({
+      store, env: {}, userId: () => "test", schedule() {}, finished() {}, hasClients: () => true,
+      secret: async () => "", extraTools: () => [],
+      async readBlob(key) { reads.push(key); return new Uint8Array([1]); },
+      memory: {tools: () => [], recall: async () => null, coreSection: () => "", afterTurn: async () => {}},
+      emit(e) { if (e.type === "run" && e.run) statuses.push(e.run.status); },
+    });
+    runner.start(id, newMessage("user", {text, attachments}));
+    runner.beginSlice();
+    await Promise.all(runner.pump());
+    assert.equal(store.lastMessage(id).text, "改稿" + answers.length);
+    return store;
+  }
+  await turn("A", "写文章", images);
+  assert.deepEqual(batches.map(b => b.length), [4, 4, 3]);
+  reads.length = batches.length = statuses.length = 0;
+  await turn("A", "把标题改得更有趣");
+  assert.deepEqual(reads, []);
+  assert.deepEqual(batches, []);
+  assert.ok(!statuses.some(s => s.includes("识别")));
+  assert.match(answers[1][0].text, /正文1".*正文11"/);
+  assert.equal(answers[1][1].text, "改稿1");
+  await turn("A", "加上新图", [image(12)]);
+  assert.deepEqual(reads, ["12"]);
+  assert.deepEqual(batches, [["12"]]);
+  assert.match(answers[2].at(-1).text, /正文12"/);
+  const store = await turn("B", "另一篇文章", images);
+  assert.deepEqual(batches.slice(1).map(b => b.length), [4, 4, 3]);
+  store.deleteConversation("A");
+  assert.equal(store.imagePageCache("A").get("1"), undefined);
+  assert.equal(store.imagePageCache("B").get("1"), "正文1");
+});

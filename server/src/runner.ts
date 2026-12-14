@@ -1,4 +1,5 @@
 import { preferredSearch } from "./tools/parallel";
+import { DIRECT_IMAGE_LIMIT } from "./llm/pages";
 import { completeAnswer } from "./llm/ending";
 import { localClock } from "./localClock";
 import type { AgentToolDef, ToolContext, ToolOutput } from "./tool";
@@ -83,8 +84,6 @@ export class Runner {
   /// 配置或设备工具变化后调用：下一步重新组装工具列表
   /// 工具变了时重新组装；mcp：用户改了配置，MCP 连接（缓存的工具列表、最近的失败）也重新来
   invalidateTools(mcp = false) { this.toolCache.clear(); if (mcp) this.mcpSessions = new Map(); }
-  // 只在本轮任务内复用识别结果，不写进会话或广播给客户端。
-  private pageCaches = new Map<string, Map<string, string>>();
   private blobCache = new Map<string, { b64?: string; text?: string }>();
   /// 用户确认后正在执行的服务端工具调用（callId → 所属对话、取消用的信号）
   private inflight = new Map<string, { convId: string; abort: AbortController }>();
@@ -174,7 +173,6 @@ export class Runner {
       this.flushResults(run, true);
       this.store.deleteRun(convId);
       this.deviceInputs.delete(convId);
-      this.pageCaches.delete(convId);
       this.appendQueued(convId);
       this.endLog(run, "cancelled");
       this.h.emit({ type: "run", convId, run: null });
@@ -368,12 +366,11 @@ export class Runner {
 
     let run = this.store.run(convId);
     if (!run) return;
-    const pageCache = this.pageCaches.get(convId) ?? new Map<string, string>();
-    this.pageCaches.set(convId, pageCache);
     // 本轮的动态上下文（时间、召回的记忆）写进触发这一轮的用户消息，只算一次。
     // 系统提示和历史因此保持不变，模型服务的前缀缓存可以命中。记忆检索和工具加载同时进行
     const trigger = this.store.lastUserMessage(convId);
     const deviceInput = this.deviceInputs.get(convId);
+    const pageCache = deviceInput ? new Map<string, string>() : this.store.imagePageCache(convId);
     if (trigger?.context?.local && !deviceInput) {
       this.note(convId,"本机笔记上下文已失效，请在笔记中重新发送");
       return this.finish(convId,"error","device context expired");
@@ -434,7 +431,7 @@ export class Runner {
           if(i<0)throw new Error("无法定位本轮笔记问题，请新建对话");
           history[i]={...history[i],contextBlock:(history[i].contextBlock??"")+"\n"+deviceInput};
         }
-        return { history, system: this.systemPrompt(convId, tools.length > 0), attachments: await this.attachmentCache(history) };
+        return { history, system: this.systemPrompt(convId, tools.length > 0), attachments: await this.attachmentCache(history, pageCache) };
       });
       // 思考强度：按触发这一轮的用户消息判断（插话后按插话的那条）；之后处理工具结果的各步沿用同一档
       const trig = this.store.lastUserMessage(convId);
@@ -709,7 +706,6 @@ export class Runner {
     const run = this.store.run(convId);
     this.store.deleteRun(convId);
     this.deviceInputs.delete(convId);
-    this.pageCaches.delete(convId);
     this.toolCache.delete(convId);
     // 结束时恰好还有排队消息（出错等情况）：照常写入对话，不丢失
     this.appendQueued(convId);
@@ -1045,9 +1041,12 @@ Time zone: ${this.timeZone()}`;
   }
 
   /// 预先读取历史里所有附件的内容（同一任务内缓存）
-  private async attachmentCache(history: ChatMessage[]): Promise<AttachmentCache> {
+  private async attachmentCache(history: ChatMessage[], pageCache: { get(key: string): string | undefined }): Promise<AttachmentCache> {
+    // 少量图片直接发给视觉模型。分批识别时已转写的图片无需再从对象存储下载。
+    const batched = history.reduce((n, m) => n + (m.attachments?.filter(a => a.kind === "image").length ?? 0), 0) > DIRECT_IMAGE_LIMIT;
     const need: { key: string; asText: boolean }[] = [];
     for (const m of history) for (const a of m.attachments ?? []) {
+      if (batched && a.kind === "image" && a.fileKey && pageCache.get(a.fileKey) !== undefined) continue;
       if (a.fileKey) need.push({ key: a.fileKey, asText: false });
       if (a.textKey) need.push({ key: a.textKey, asText: true });
       for (const k of a.imageKeys ?? []) need.push({ key: k, asText: false });

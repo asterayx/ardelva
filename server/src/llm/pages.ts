@@ -2,15 +2,20 @@ import type { ChatMessage } from "../types";
 import { newMessage } from "../types";
 import type { CompleteOptions, LLMClient, LLMUsage } from "./core";
 
+export const DIRECT_IMAGE_LIMIT = 6;
+
 // Large image sets are read in bounded batches. Preserve the original messages
 // in storage and replace only the model's view of the image attachments.
 export async function readPages(client: LLMClient, opts: CompleteOptions, progress?: (n:number,total:number)=>void) {
   const images = opts.messages.flatMap(m => (m.attachments ?? []).filter(a => a.kind === "image"));
-  if (images.length <= 6) return {...opts, pageUsage:undefined};
+  if (images.length <= DIRECT_IMAGE_LIMIT) return {...opts, pageUsage:undefined};
   if (opts.messages.some(m=>(m.attachments??[]).filter(a=>a.kind==="image").length>60)) throw Error("一次最多处理 60 张图片，请分批提交。");
   const pages = images.map((a, i) => {
-    if (!a.fileKey || !opts.attachments?.base64(a.fileKey)) throw Error(`图片第 ${i+1} 页不可用，请重新上传。`);
-    return opts.pageCache?.get(a.fileKey);
+    const cached = a.fileKey ? opts.pageCache?.get(a.fileKey) : undefined;
+    if (cached === undefined && (!a.fileKey || !opts.attachments?.base64(a.fileKey))) {
+      throw Error(`图片第 ${i+1} 页不可用，请重新上传。`);
+    }
+    return cached;
   });
   const pending = pages.flatMap((text, i) => text === undefined ? [i] : []);
   let done = images.length - pending.length;
@@ -36,7 +41,6 @@ export async function readPages(client: LLMClient, opts: CompleteOptions, progre
       indices.forEach((index, i) => {
         const text = data[i].text.trim();
         pages[index] = text;
-        opts.pageCache?.set(images[index].fileKey!, text);
       });
     } catch (e) {
       opts.signal?.throwIfAborted();
@@ -49,6 +53,9 @@ export async function readPages(client: LLMClient, opts: CompleteOptions, progre
       else throw Error(`图片第 ${pageNumbers[0]} 页读取失败，未生成不完整结果。${(e as Error).message}`);
       return;
     }
+    // 写入前再次检查取消，避免删除对话后迟到的结果重建缓存。存储错误不重试模型。
+    opts.signal?.throwIfAborted();
+    for (const index of indices) opts.pageCache?.set(images[index].fileKey!, pages[index]!);
     done += count;
     progress?.(done, images.length);
   }
