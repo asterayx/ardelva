@@ -34,9 +34,9 @@ test("Demo forwards only a payload, never the ticket, headers or service errors"
   assert.equal(res.headers.get("cache-control"),"no-store");
   assert.equal(res.headers.has("x-internal"),false);
   assert.deepEqual(await res.json(),{ok:true});
-  for(const fetch of [()=>{throw Error("internal");},()=>new Response("internal",{status:403})]){
+  for(const [status,fetch] of [[503,()=>{throw Error("internal");}],[502,()=>new Response("internal",{status:403})]]){
     const bad=await scaleRoute(request(),{...env,SYNTHETIC:{fetch}});
-    assert.equal(bad.status,502);
+    assert.equal(bad.status,status);
     assert.equal(await bad.text(),"");
   }
 });

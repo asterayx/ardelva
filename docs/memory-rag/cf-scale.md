@@ -25,3 +25,11 @@
 - 托管客户端改用 HTTP/2，每个问题各自占一个流，计时包含排队和读完整个应答。禁止重定向、重试和报错时输出请求体。新计数记录 SQLite 字节数和每问客户端耗时减去服务内耗时的分位数。服务时间基于 Worker 时钟，执行纯 CPU 任务时可能不前进，不能用来推算计费 CPU。托管测量不改变普通产品传输。
 - 从 server 目录用 `node test/mrag-scale/hosted-report.mjs FILE pilot` 检查单次发布的 JSONL，只取每行 MRAG_SCALE 后的 JSON。初版没有模块检查，用末尾参数 v1 标识。缺阶段、缺回收、失败或日志截断均无法放行。小规模成功仅表示指定阶段通过。发布流水线的部署成功和检索性能通过分别记录。
 - 首轮基于 [PR #93 的检查](https://github.com/asterayx/ardelva/actions/runs/49335101315)，升级通过，WebKit 在 Web 布局矩阵末尾报告未捕获的本机笔记副本读取错误。保留原浏览器断言，在下一候选运行全量 CI，首次失败版本未发布。
+
+## Demo 首次托管测量
+
+[PR #93 复验](https://github.com/asterayx/ardelva/actions/runs/49338323776)通过后合入 demo@3317a88。[发布运行](https://github.com/asterayx/ardelva/actions/runs/49341611421/job/151855416362)完成两个 Worker 上传，正常站点版本和访问检查通过。[唯一一条测量事件](results/scale/hosted-first.jsonl)显示模块自检阶段中断。没有建库或时延样本，没有记录 HTTP 状态，不能据此认定故障原因。独立复核中未携带票据的 POST 返回 404。复算器按缺失证据拒绝放行。
+
+下一轮在计时前等待 10 秒，HTTP/2 发送明确的内容类型和长度。仅在只读模块自检遇到连接故障、502 或 503 时尝试一次备用 HTTPS 客户端。授权拒绝和模块自检不通过立即停止。首个成功传输固定本轮协议，建库、查询和清理均不重试。MRAG_TRANSPORT 只记录动作、协议和状态，0 表示未获得可用 HTTP 状态。另对分区首次绑定使用命名空间派生 ID 与当前对象 ID 比对，避免依赖远程对象名可见性，后续每次仍校验范围和代次。该改动只影响分区 RPC，不解释此前发生在建库前的中断。
+
+[本地 workerd 自检](results/scale/local-shard-id.jsonl)两类各 10 个热请求通过，撤权生效并清理两个对象。[独立对象测试](results/scale/local-store-id.jsonl)验证两个个人对象和一个共享组织的写入、重建、撤销和恢复，外发次数为 0。该环境未经过托管入口。
