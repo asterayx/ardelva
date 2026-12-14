@@ -235,7 +235,7 @@ class Sync {
           s.setRun(ev.convId, { ...run, pending: [...run.pending, ev.call] });
         }
         // 需要用户确认的（不会自动执行）：窗口不在前台时发系统通知。服务器指定了别的设备时不通知（那台设备会弹）
-        if (NotesAPI.isLocalNoteWrite(ev.call.name) && !ev.call.confirm) break;
+        if ((NotesAPI.isLocalNoteWrite(ev.call.name) || NotesAPI.isLocalFolderTool(ev.call.name)) && !ev.call.confirm) break;
         const elsewhere = !!ev.call.deviceId && ev.call.deviceId !== this.sessionId;
         if (!autoRunnable(ev.call, this.sessionId) && !elsewhere) {
           const conv = s.conversations.find((c) => c.id === ev.convId);
@@ -297,17 +297,19 @@ class Sync {
     this.running.add(key);
     try {
       for (const p of run.pending) {
-        if (p.kind !== "client_tool" || p.confirm || !NotesAPI.isLocalNoteWrite(p.name)) continue;
+        if (p.kind !== "client_tool" || p.confirm || !(NotesAPI.isLocalNoteWrite(p.name) || NotesAPI.isLocalFolderTool(p.name))) continue;
         if (this.stopped || auth.changed()) return;
         let failed = false;
+        let result = "已保存到用户当前浏览器的个人知识库。";
         try {
-          await NotesAPI.saveAssistantNote(run.convId, p.callId, p.name, p.arguments);
+          if (NotesAPI.isLocalFolderTool(p.name)) result=await NotesAPI.runFolderTool(run.convId,p.callId,p.name,p.arguments);
+          else await NotesAPI.saveAssistantNote(run.convId, p.callId, p.name, p.arguments);
         } catch { failed = true; }
         if (this.stopped || auth.changed()) return;
         try {
           await API.toolResult(run.convId, p.callId, failed
             ? "本机笔记保存失败。请勿重试或声称已保存，请直接在回答中给出完整正文。"
-            : "已保存到用户当前浏览器的个人知识库。", failed);
+            : result, failed);
         } catch (e) {
           // 网络回执丢失时通过下一次任务快照重试，本机回执保证写入幂等。
           if (!(e instanceof APIError && e.status === 409) && this.ws) this.drop(this.ws);

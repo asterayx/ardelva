@@ -33,6 +33,8 @@
     "test:links-web": "node test/links-web.mjs",
     "test:org-example": "node test/org-example.mjs",
     "test:org-web": "node test/org-web-e2e.mjs",
+
+    "test:folder-ui": "node test/folder-ui-e2e.mjs && node test/local-folder.mjs",
     "test:embed": "node test/embed-e2e.mjs && node test/screens-e2e.mjs",
     "core:build": "vite build -c vite.core.config.ts",
     "test:session": "node test/web-session.mjs",

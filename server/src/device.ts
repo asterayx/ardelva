@@ -1,5 +1,5 @@
 import { writeAssistantNote } from "./notes/tools";
-import { baseName, parentDir, normalizePath } from "./notes/paths";
+import { baseName, parentDir, normalizePath, pathKey } from "./notes/paths";
 import {localTerms,localHits} from "./notes/deviceEvidence";
 import {noteSettings} from "./notes/template";
 // Shared personal library engine. The browser supplies a device-only database
@@ -14,7 +14,10 @@ export async function deviceRequest(req:Request, sql:SqlStorage, bucket:R2Bucket
   const seg=url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
   const timeZone=()=>zone;
   const prefs=seg[1]==="seed-templates" && req.body ? noteSettings(await req.json<Parameters<typeof noteSettings>[0]>()) : undefined;
-  const notes=new NotesService({sql,bucket,timeZone,settings:prefs?()=>prefs:undefined,blobPrefix:()=>"device/",
+  let tables: TablesService;
+  const notes: NotesService=new NotesService({sql,bucket,timeZone,settings:prefs?()=>prefs:undefined,blobPrefix:()=>"device/",
+    importTables:{create:(name,rows)=>tables.importNew(name,rows,"",true),remove:id=>tables.deleteTable(id)},
+    view:async spec=>tables.view(spec), viewVersion:()=>`${tables.seq()}:${notes.seq()}`,
     changed:()=>changed("notes"),index:async()=>{},unindex:()=>{},conversation:()=>null});
   notes.init();
   if(prefs)sql.exec("INSERT OR REPLACE INTO notes_meta VALUES('directory.prefs',?)",JSON.stringify(prefs));
@@ -55,17 +58,49 @@ export async function deviceRequest(req:Request, sql:SqlStorage, bucket:R2Bucket
       url.searchParams.get("exclude")??"", JSON.stringify(terms));
     return Response.json(localHits(rows,terms));
   }
-  if(seg[0]==="notes")return notes.handleHTTP(req,seg,url,"device","device");
-  if(seg[0]!=="tables")return Response.json({error:"本机知识库没有这个接口"},{status:404});
   const lookup=(ref:string)=>{
     const r=notes.find({id:ref})??notes.find({path:ref});
     return r&&!r.deleted&&r.kind==="md"?{id:r.id,title:r.title||r.path,path:r.path}:null;
   };
-  const tables=new TablesService({sql,timeZone,note:lookup,findNote:lookup,
+  tables=new TablesService({sql,timeZone,note:lookup,findNote:lookup,
     searchNotes:(q,max)=>(q?notes.search(q,max).map(x=>x.note):notes.changes(0).changes)
       .filter(x=>!x.deleted&&x.kind==="md").slice(0,max).map(x=>({id:x.id,title:x.title||x.path,path:x.path})),
     changed:id=>changed("tables",id)});
   tables.init();
+  if (seg[0] === "notes" && seg[1] === "_folder") {
+    const folder = notes.find({id:url.searchParams.get("id")});
+    if (!folder || folder.deleted || folder.kind !== "dir") return Response.json({error:"工作文件夹已不存在，请重新选择"},{status:404});
+    if (req.method === "GET") return Response.json({text:notes.contextFor({folder:{id:folder.id,path:folder.path}},[])});
+    if (req.method !== "POST") return new Response(null,{status:405});
+    const {name,args,receipt}=await req.json<{name:string;args:Record<string,unknown>;receipt:string}>();
+    if (!/^[0-9a-f]{64}$/i.test(receipt)) return Response.json({error:"无效请求"},{status:400});
+    const key="folder-assistant:"+receipt;
+    const previous=sql.exec<{v:string}>("SELECT v FROM notes_meta WHERE k=?",key).toArray()[0];
+    if(previous)return Response.json(JSON.parse(previous.v));
+    const allowed=["note_list","note_read","note_create","note_append","note_edit","note_move","note_delete"];
+    const tool=allowed.includes(name)?notes.tools().find(t=>t.name===name):null;
+    if(!tool?.run)return Response.json({error:"不支持此操作"},{status:400});
+    const inside=(raw:unknown,root=false)=>{
+      const path=typeof raw==="string"?normalizePath(raw.split("#")[0]):null;
+      return !!path && ((root && pathKey(path)===pathKey(folder.path)) || pathKey(path).startsWith(pathKey(folder.path)+"/"));
+    };
+    if(name==="note_list" && !args.folder)args.folder=folder.path;
+    if(!inside(name==="note_list"?args.folder:args.path,name==="note_list") ||
+        (name==="note_move"&&!inside(args.to)) || (args.parent&&!inside(args.parent)))
+      return Response.json({error:"操作超出工作文件夹，请在目标文件夹另开助理"},{status:403});
+    if(name === "note_read") {
+      const raw=String(args.path).split("#")[0];
+      const exact=notes.find({path:raw}) ?? notes.find({path:raw+".md"});
+      if(!exact || exact.deleted || !inside(exact.path)) return Response.json({error:"文件不存在"},{status:404});
+    }
+    const result=await tool.run(args, {convId:"device"} as Parameters<NonNullable<typeof tool.run>>[1]);
+    const response={text:result.text};
+    sql.exec("INSERT OR REPLACE INTO notes_meta(k,v) VALUES(?,?)",key,JSON.stringify(response));
+    notes.notify();
+    return Response.json(response);
+  }
+  if(seg[0]==="notes")return notes.handleHTTP(req,seg,url,"device","device");
+  if(seg[0]!=="tables")return Response.json({error:"本机知识库没有这个接口"},{status:404});
   if(needsDirectories(sql)){
     const saved=sql.exec<{v:string}>("SELECT v FROM notes_meta WHERE k='directory.prefs'").toArray()[0];
     const settings=saved?JSON.parse(saved.v):notes.noteSettings();

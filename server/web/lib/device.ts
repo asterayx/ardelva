@@ -78,7 +78,7 @@ export async function executeLocal(store:Store,path:string,init:RequestInit) {
     const response=await deviceRequest(request,sqlAdapter(db),bucket,(kind,id)=>changes.set(kind,id??null),Intl.DateTimeFormat().resolvedOptions().timeZone,store.nativePages);
     if(response.ok&&(changes.size||writes.size||(!["GET","HEAD"].includes(request.method)&&path!=="/tables/_selected"))){
       writes.set("sqlite",db.export());
-      const catalog=path.startsWith("/tables")?await (await deviceRequest(
+      const catalog=(path.startsWith("/tables")||changes.has("tables"))?await (await deviceRequest(
         new Request("https://device.invalid/tables"),sqlAdapter(db),bucket,()=>{},"UTC")).text():undefined;
       let definitions:Record<string,string>|undefined;
       if(catalog){
