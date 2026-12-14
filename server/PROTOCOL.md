@@ -339,14 +339,13 @@ Markdown 笔记进知识库（修改后约 30 秒建索引），记忆召回和 
 | `POST /api/tables/:id/formula/suggest` | `{ prompt, column? }`：一句话写公式。`column` 是正在编辑的公式列。→ `{ formula, name, explain, preview: [{ title, value }] }`（`preview` 是用前 5 行试算的结果）。公式先校验（能解析、不循环引用），不合格时把错误告诉模型再试一次，仍不行 422；不会改表 |
 | `POST /api/tables/:id/import?filename=&sheet=` | 往已有的表追加，按列名对应 → `{ added, skippedCells, unknownColumns }` |
 | `GET /api/tables/backlinks?note=` | 关联到这篇笔记的行：`{ links: [{ table, tableName, column, columnName, rows: [{ id, title }] }] }` |
-| `POST /api/tables/embed` | 笔记里的 ```table 块：`{ source }`（块里的文字：第一行表格名，可加 `view:`、`columns:`、`limit:`，写法见 `src/tables/embed.ts`）→ `{ table, view, columns, rows, total, errors, markdown }`。网页和 App 的编辑器都用它 |
-| `POST /api/tables/from-markdown` | 笔记里的 Markdown 表格转成表格（编辑器表格工具条上的「转成表格…」）：`{ name, markdown }` → `TableMeta`。表头是列名，单元格里的行内 Markdown 只留文字（加粗、代码、`[[笔记\|别名]]`、`[文字](地址)` 等），全空的行跳过，列的类型按内容推断（和导入 CSV 一样），重名时加编号。不是 Markdown 表格时 400。网页随后把笔记里的这张表换成 ```table 嵌入（可以撤销）；App 的编辑器（内置网页）同样，请求由 App 转给服务器 |
-| `POST /api/tables/chart` | ```chart 块：`{ source }`（块里的文字：第一行表格名，`type: bar\|line\|share`、`x: 列名`（日期列可加 `:month` 等）、`y: sum(列)`（count、sum、avg、min、max，可以几个）、`series: 列名`、`where: 列 = 值`、`view:`、`title:`、`limit:`，写法见 `src/tables/chart.ts`）→ `ChartResult`：`{ table, view, type, stacked, title, x, xKind: date\|number\|category, labels, series: [{ name, values }], format, rows, more, errors, markdown }`。数字用和 `table_query` 分组汇总同一套计算；按月、季度、年时补上没有数据的月份；类别按数值从大到小取前 `limit` 组，日期取最近的；拆分最多 6 组，其余并成「其他」。`markdown` 是文字版（标题和数据表）。笔记、网页对话、表格页的「图表」都用它画；助理用 `table_chart` 工具生成这个块放进回答 |
+| `POST /api/tables/view` | `{ spec: ViewSpecV1, page?: { offset } }` → `ViewResultV1`。唯一的动态视图接口；协议见 `src/views/protocol.ts` 和 `docs/architecture/views.md`。严格稳定 ID、字段裁剪、分组筛选；只读、同用户鉴权。 |
+| `POST /api/tables/from-markdown` | 笔记里的 Markdown 表格转成表格（编辑器表格工具条上的「转成表格…」）：`{ name, markdown }` → `TableMeta`。表头是列名，单元格里的行内 Markdown 只留文字（加粗、代码、`[[笔记\|别名]]`、`[文字](地址)` 等），全空的行跳过，列的类型按内容推断（和导入 CSV 一样），重名时加编号。不是 Markdown 表格时 400。网页随后把笔记里的这张表换成 ```view 嵌入（可以撤销）；App 的编辑器（内置网页）同样，请求由 App 转给服务器 |
 | `GET /api/tables/changes?since=` | 增量同步：`{ seq, tables（含 deleted）, rows（每行带 tableId、deleted，最多 2000 条）, more }`。`more` 为 true 时用返回的 `seq` 接着拉 |
 
 表格页的助理侧栏：消息带 `context.table: { id, name, view?, rows? }`（`rows` 是勾选的行 id，最多 200 个）。服务器在这一轮的上下文里附上表结构、当前视图的筛选和排序，以及勾选的行（最多 50 行），没勾选时当前视图不超过 30 行就全部附上，否则只说行数、让模型用 `table_query` 查。新建的对话 `subject: { kind: "table", id, path: 表名 }`。「让助理添加行」和笔记助理面板的「加进表格…」都是发给助理的一条普通消息（把文字或附件按表的列整理成行，用 `table_insert` 加进去）。
 
-App 里对话回复中的 ```chart 块也用网页的图表组件画（内置网页 `reader.html`），取数的 `POST /api/tables/chart` 由 App 转给服务器，「打开表格」打开 App 的表格页。
+App 里对话回复中的 ```view 块也用网页的图表组件画（内置网页 `reader.html`），取数的 `POST /api/tables/view` 由 App 转给服务器，「打开表格」打开 App 的表格页。
 
 iPhone / iPad / Mac App 里的表格页和笔记里嵌入的表格，是网页端同一套代码（内置网页 `tables.html`、`editor.html`）：网页发出的 `/api/tables/…` 请求由 App 带上登录信息转给服务器，表格只在服务器上，本机模式下不能用。App 的表格页没有网页那样的助理侧栏：点 ✨ 时内置网页发 `agent` 消息（`{ id, name, view, viewName, rows }`），App 用自己的对话界面打开表格助理，消息带 `context.table`，和网页的侧栏一样。
 

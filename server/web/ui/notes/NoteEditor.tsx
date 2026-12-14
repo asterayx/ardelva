@@ -135,7 +135,7 @@ const fromServer = Annotation.define<boolean>();
 
 export type NoteSource = Pick<typeof NotesAPI, "read"|"save"> & {
   key:string;
-  table:import("./TableEmbed").EmbedSource;
+  table:import("./ViewSource").EmbedSource;
   list():NoteMeta[];
   image(file:NoteMeta):Promise<string|null>;
   changed?(content:string):void;
@@ -472,7 +472,7 @@ export function NoteEditor({ source, note, nativeCopy, onOpen, onState, handle, 
           exists: (target) => !!resolveLink(target, mdPaths(), note.path) || !!fileByTarget(target),
           host: () => source ? note : useNotes.getState().notes[note.id] ?? note,
           library:source ? {
-            table:{index:()=>current.current!.table.index(),subscribe:fn=>current.current!.table.subscribe(fn),load:query=>current.current!.table.load(query),chart:query=>current.current!.table.chart(query),open:id=>current.current!.table.open(id)},
+            table:{index:()=>current.current!.table.index(),subscribe:fn=>current.current!.table.subscribe(fn),load:(spec,offset)=>current.current!.table.load(spec,offset),open:id=>current.current!.table.open(id)},
             list:()=>current.current!.list(),
             read:id=>current.current!.read(id),
           } : undefined,

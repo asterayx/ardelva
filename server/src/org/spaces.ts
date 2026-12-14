@@ -1,3 +1,4 @@
+import {ViewError} from "../views/protocol";
 import { editRoster, rosterVersion } from "./roster";
 import { organizationTemplates } from "./templates";
 import {presentation} from "../tables/presentation";
@@ -704,11 +705,10 @@ export class Spaces {
       return { ok: true };
     }
     const sheet = new SpaceTables(db, id, actor, admin, this.pages);
-    if (!get && (op==="embed" || op==="chart")) {
+    if (!get && op==="view") {
       check(item.kind==="table","表格不存在",404);
       const reader=new AuthorizedTable(new TeamEngine(db,id,actor,admin),b.lang==="en"?"en":"zh");
-      const source=short(b.source,8000);
-      return op==="chart"?reader.chart(source):reader.embed(source);
+      try { return reader.view(b.spec,b.page); } catch(e) { if(e instanceof ViewError) throw new SpaceError(e.message,e.status,{code:e.code,path:e.path}); throw e; }
     }
     const text = ["page", "summary", "cell", "append", "batch", "activity", "review", "resolveReview"].includes(op)
       ? ""

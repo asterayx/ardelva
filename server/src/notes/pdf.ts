@@ -1,3 +1,4 @@
+import type { PrintSources } from "./print";
 // 服务器导出 PDF：笔记整理成通用 Markdown（和网页同一套 print.ts），在沙盒容器里用 Chromium 打开网页端的排版页
 // （镜像里的 /opt/print-web，构建时从 dist/client 复制，见 sandbox/copy-web.mjs），paged.js 按 A4 分页后存成 PDF。
 // 容器不联网：页面、字体、脚本都从镜像里读，图片附件作为文件写进容器。网页、iOS 都调这一个接口，各端结果一致。
@@ -15,6 +16,7 @@ export const PRINT_ORIGIN = "https://print.local";
 const MAX_IMAGE_BYTES = 15 * 1024 * 1024;
 
 export interface PrintSource {
+  view?: PrintSources["view"];
   content: string;
   path: string;
   updated: number;
@@ -46,7 +48,7 @@ export async function buildPrintJob(src: PrintSource): Promise<{ job: PrintJob; 
     byPath.set(p, url);
     return url;
   };
-  const md = await printableMarkdown(src.content, src.path, { paths: src.paths, today: src.today, read: src.read, image });
+  const md = await printableMarkdown(src.content, src.path, { paths: src.paths, today: src.today, read: src.read, image, view: src.view });
   const t = withTitle(md, src.path);
   // 公司的品牌（颜色、字体、Logo、页眉页脚）：设置里的品牌，浅色背景用的 Logo 写成任务文件 logo-light.<扩展名>
   let brand: PrintBrand | null = null;

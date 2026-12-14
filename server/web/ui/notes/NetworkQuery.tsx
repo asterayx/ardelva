@@ -5,7 +5,7 @@ import { errorText } from "../common";
 import { t } from "../../lib/i18n";
 import { TaskResults } from "./Todos";
 import { PageResults } from "./PagesQuery";
-import { type EmbedSource, useNetworkRevision } from "./TableEmbed";
+import { type EmbedSource, useNetworkRevision } from "./ViewSource";
 
 export function NetworkQuery({
   source,

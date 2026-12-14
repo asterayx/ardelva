@@ -73,29 +73,65 @@ await test("阅读器：链接、[[笔记]]、复制代码交给 App；点按由
   await e.close();
 });
 
-await test("阅读器：```chart 块向 App 要数据，表格变了重新取", async () => {
+await test("阅读器：```view 块向 App 要数据，表格变了重新取", async () => {
   let calls = 0;
   const e = await openEmbed(browser, server.origin, "reader", {
     api: (method, path, body) => {
-      if (method === "POST" && path === "/tables/chart") {
+      if (method === "POST" && path === "/tables/view") {
         calls++;
-        assert.match(body.source, /销售/);
+        assert.equal(body.spec.source.tableId, 't1');
         return {
           body: {
-            table: { id: "t1", name: "销售" }, view: null, type: "bar", title: "每月销售额", x: "月份", xKind: "category",
-            labels: ["一月", "二月"], series: [{ name: "金额", values: [100 * calls, 250] }], stacked: false, format: null, rows: 2, more: 0, errors: [], markdown: "",
-          },
+            version: 1, source: { table: { id: 't1', name: '销售' }, view: null }, page: null, dependencies: { tablesSeq: calls }, generatedAt: '2026-12-14T00:00:00Z', warnings: [], markdown: '',
+            data: { kind: 'aggregate', chart: {
+            type: "bar", title: "每月销售额", x: "月份", xKind: "category",
+            labels: ["一月", "二月"], series: [{ name: "金额", values: [100 * calls, 250] }], stacked: false, format: null, rows: 2, more: 0,
+          } } },
         };
       }
     },
   });
-  await e.call("render", "```chart\ntable: 销售\nx: 月份\ny: 金额\n```\n");
-  await e.wait("api", (m) => m.path === "/tables/chart");
+  await e.call("render", '```view\n' + JSON.stringify({ version: 1, source: { kind: 'table', tableId: 't1' }, query: { kind: 'aggregate', groupBy: [{ columnId: 'month' }], metrics: [{ id: 'amount', fn: 'sum', columnId: 'amount' }] }, presentation: { kind: 'chart', chartType: 'bar' } }) + '\n```\n' );
+  await e.wait("api", (m) => m.path === "/tables/view");
   await e.page.waitForFunction(() => document.body.innerText.includes("每月销售额") && !!document.querySelector("svg"));
   const before = calls;
   await e.call("changed", "t1");
-  await e.wait("api", (m) => m.path === "/tables/chart", { from: e.messages.length });
+  await e.wait("api", (m) => m.path === "/tables/view", { from: e.messages.length });
   assert.ok(calls > before, "tables_changed 之后图要重新取数");
+  assert.deepEqual(e.errors, []);
+  await e.close();
+});
+
+await test("阅读器：view 表格分页、错误配置不取数、旧块作为代码", async () => {
+  const requests = [];
+  const spec = { version: 1, source: { kind: 'table', tableId: 't1' }, query: { kind: 'rows', pageSize: 1 }, presentation: { kind: 'table' } };
+  const e = await openEmbed(browser, server.origin, 'reader', { api: (method, path, body) => {
+    if (path !== '/tables/view') return;
+    requests.push(body);
+    const offset = body.page.offset;
+    return { body: { version: 1, source: { table: { id: 't1', name: '订单' }, view: null }, data: { kind: 'rows', columns: [{ id: 'name', name: '名称', type: 'text' }], rows: [{ id: `r${offset}`, values: { name: offset ? 'Second' : 'First' }, links: {} }], total: 2 }, page: { offset, size: 1, total: 2, hasMore: !offset }, dependencies: { tablesSeq: 1 }, generatedAt: '2026-12-14T00:00:00Z', warnings: [], markdown: '' } };
+  } });
+  const source = '```view\n' + JSON.stringify(spec) + '\n```';
+  await e.call('render', source);
+  await e.page.getByText('First', { exact: true }).waitFor();
+  await e.page.getByRole('button', { name: '复制到笔记' }).click();
+  const copied = await e.wait('copy');
+  assert.match(copied.text, /^```view/);
+  assert.equal(JSON.parse(copied.text.slice(8, -4)).source.tableId, 't1');
+  await e.page.getByRole('button', { name: '下一页' }).click();
+  await e.page.getByText('Second', { exact: true }).waitFor();
+  assert.equal(requests.at(-1).page.offset, 1);
+  await e.call('changed', 't1');
+  await e.page.getByText('First', { exact: true }).waitFor();
+  assert.equal(requests.at(-1).page.offset, 0);
+  const count = requests.length;
+  await e.call('render', '```view\n{"version":2}\n```');
+  await e.page.getByRole('alert').waitFor();
+  assert.equal(await e.page.locator('.data-view table').count(), 0);
+  assert.equal(requests.length, count);
+  await e.call('render', '```table\nlegacy\n```');
+  await e.page.getByText('legacy', { exact: true }).waitFor();
+  assert.equal(await e.page.locator('.data-view').count(), 0);
   assert.deepEqual(e.errors, []);
   await e.close();
 });
@@ -136,6 +172,17 @@ async function openNote(v, path, extra = {}) {
   await e.page.waitForSelector(".cm-content");
   return e;
 }
+
+await test("编辑器：view 块使用同一 API 和表格渲染器", async () => {
+  const spec = { version: 1, source: { kind: 'table', tableId: 't1' }, query: { kind: 'rows' }, presentation: { kind: 'table' } };
+  const v = vault({ '视图.md': '# 演示\n\n```view\n' + JSON.stringify(spec) + '\n```\n\n结束' });
+  const original = v.api;
+  v.api = (method, path, body) => path === '/tables/view' ? { body: { version: 1, source: { table: { id: 't1', name: '演示表' }, view: null }, data: { kind: 'rows', columns: [{ id: 'name', name: '名称', type: 'text' }], rows: [{ id: 'r1', values: { name: 'EditorRow' }, links: {} }], total: 1 }, page: { offset: 0, size: 20, total: 1, hasMore: false }, dependencies: { tablesSeq: 1 }, generatedAt: '2026-12-14T00:00:00Z', warnings: [], markdown: '' } } : original(method, path, body);
+  const e = await openNote(v, '视图.md');
+  await e.page.getByText('EditorRow', { exact: true }).waitFor();
+  assert.deepEqual(e.errors, []);
+  await e.close();
+});
 
 await test("编辑器：打开笔记，内容来自 App 的笔记库，排版成实时预览", async () => {
   const v = vault({ "日记.md": "# 今天\n\n- [ ] 写测试\n- [x] 开会\n\n链到 [[清单]]。\n", "清单.md": "# 清单\n" });

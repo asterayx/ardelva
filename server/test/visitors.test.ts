@@ -32,7 +32,7 @@ test("SSO 演示只开放读取接口，拒绝任意操作、路径变体和配�
   const table="/spaces/1234-5678/page/abcd-1234";
   for(const path of ["/dashboard","/spaces","/spaces/ab12/detail/1234","/spaces/ab12/version/1234/1"])
     assert.ok(demoReadAllowed("GET",path));
-  for(const path of [table,"/spaces/search","/spaces/ab12/activity/1234","/spaces/ab12/chart/1234"])
+  for(const path of [table,"/spaces/search","/spaces/ab12/activity/1234","/spaces/ab12/view/1234"])
     assert.ok(demoReadAllowed("POST",path));
   for(const method of ["GET","POST","DELETE","PATCH","PUT"]){
     for(const path of ["/config","/audit.csv","/invite-links","/spaces/directory","/spaces/ab/cell/12","/spaces/ab/seen",

@@ -107,9 +107,11 @@ try{
  const field=record.fields[0].id;
  await dev.api("POST",dest+"/cell/"+budget.id,{row:record.rows[0].id,field,value:"团队培训",version:record.rows[0].versions[field]??0});
  await dev.api("POST",dest+"/create",{kind:"note",title:"团队任务",text:"---\nsecret: 属性不要显示\n---\n**任务说明**\n#培训\n- [ ] 核对培训账单"});
+ const rowsSpec={version:1,source:{kind:"table",tableId:budget.id},query:{kind:"rows"},presentation:{kind:"table"}};
+ const chartSpec={...rowsSpec,query:{kind:"aggregate",groupBy:[{columnId:field}],metrics:[{id:"count",fn:"count"}]},presentation:{kind:"chart",chartType:"bar"}};
  const dashboard=await dev.api("POST",dest+"/create",{kind:"note",title:"团队总览",text:[
   "# 本月工作","","![[团队任务]]","", "```pages","tag: 培训","```","","```tasks","","```","",
-  "```table","预算","```","","```chart","预算","x: 项目","y: count","```"
+  "```view",JSON.stringify(rowsSpec),"```","","```view",JSON.stringify(chartSpec),"```"
  ].join("\n")});
  await dev.api("POST",dest+"/create",{kind:"note",title:"培训资料/入门",text:"#培训"});
  await page.goto(dev.base+"/notes");
@@ -147,7 +149,7 @@ try{
  await page.goto(dev.base+"/spaces?org="+org.id+"&space="+spaces[0].id+"&item="+dashboard.id);
  const doc=page.locator(".notes.has-note");
  await doc.locator(".dt-embed td").filter({hasText:"团队培训"}).first().waitFor();
- await doc.locator(".chart-block").filter({hasText:"团队培训"}).waitFor();
+ await doc.locator(".data-view .chart").filter({hasText:"团队培训"}).waitFor();
  await doc.locator(".todo-row").filter({hasText:"核对培训账单"}).waitFor();
  assert.ok(await doc.locator(".todo-row .cm-task").isDisabled());
  await doc.locator(".cm-embed strong").filter({hasText:"任务说明"}).waitFor();
@@ -207,11 +209,11 @@ try{
      let query;
      await page.route(endpoint,async route=>{
        query=route.request().postDataJSON();
-       await route.fulfill({json:{answer:"**团队答复**\n\n```chart\n预算\nx: 项目\ny: count\n```"}});
+       await route.fulfill({json:{answer:"**团队答复**\n\n```view\n"+JSON.stringify(chartSpec)+"\n```"}});
      });
      await button("总结这篇的要点").click();
      await doc.locator(".agent-panel .md strong").filter({hasText:"团队答复"}).waitFor();
-     await doc.locator(".agent-panel .chart-block").filter({hasText:"团队培训"}).waitFor();
+     await doc.locator(".agent-panel .data-view").filter({hasText:"团队培训"}).waitFor();
      assert.equal(query.mode,"document");
      assert.equal(query.draft,undefined);
      assert.equal(await button("插入正文").count(),0);

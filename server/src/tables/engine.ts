@@ -344,8 +344,9 @@ export class Engine {
   }
 
   /// 按视图的条件筛选、排序、搜索
-  select(t: TableMeta, opt: { filters?: ViewFilter[]; match?: "all" | "any"; sorts?: ViewSort[]; search?: string }): TableRow[] {
+  select(t: TableMeta, opt: { filters?: ViewFilter[]; match?: "all" | "any"; sorts?: ViewSort[]; search?: string; stable?: boolean }): TableRow[] {
     let rows = [...this.rowsOf(t.id).values()];
+    if (opt.stable) rows.sort((a, b) => a.id.localeCompare(b.id));
     const fs = (opt.filters ?? []).filter((f) => findColumn(t, f.column));
     if (fs.length) {
       rows = rows.filter((r) => opt.match === "any" ? fs.some((f) => this.matches(t, r, f)) : fs.every((f) => this.matches(t, r, f)));

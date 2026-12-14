@@ -10,6 +10,7 @@ export type { PdfExport };
 
 /// 生成时依赖的东西：笔记、读到的其他笔记和附件的内容哈希、品牌、日期
 export interface PdfFingerprint {
+  viewVersion?: string;
   note: string;
   deps: Record<string, string | null>;
   brand: string;
@@ -213,7 +214,7 @@ export class PdfExports {
 export class PdfExportError extends Error {}
 
 export function sameFingerprint(a: PdfFingerprint, b: PdfFingerprint): boolean {
-  if (a.note !== b.note || a.brand !== b.brand || a.today !== b.today) return false;
+  if (a.viewVersion !== b.viewVersion || a.note !== b.note || a.brand !== b.brand || a.today !== b.today) return false;
   const ka = Object.keys(a.deps), kb = Object.keys(b.deps);
   return ka.length === kb.length && ka.every((k) => a.deps[k] === b.deps[k]);
 }
