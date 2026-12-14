@@ -6,6 +6,8 @@
 
 **服务器是已提交数据的唯一权威来源（SSOT）。** Web、iOS 和 Mac 的本机保存只代表修改已在设备上持久化。涉及知识库读写、同步、AI 产物或派生视图时，遵循 [SSOT 设计约束](docs/architecture/README.md#ssot-设计约束)。每个动作只用一个写入入口，数据不一致时修复同步路径，禁止双写或跨来源拼接补偿。
 
+代码评审可按[评审清单](docs/code-review-checklist.md)选取相关检查项，涉及同步时可参考[三端 SSOT 审查记录](docs/ssot-code-review.md)中的故障场景。
+
 ## 开始新任务
 
 先查看 `git status --short --branch`。工作区有其他改动或多个 Agent 并行时，使用独立 worktree，保留已有工作。下例中的 `feature/member-search` 要换成本任务的唯一分支名。
