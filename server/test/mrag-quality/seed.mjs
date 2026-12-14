@@ -68,9 +68,9 @@ async function extract({id,title,content,kind}) {
   return text;
 }
 
-export async function personal(documents, config, services, experimentalQwenIndex=false) {
+export async function personal(documents, config, services, experimentalQwenIndex=false, experimentalChunkWindow=false) {
   const sql=fakeSql(), expected=new Map();
-  const svc=new MemoryService({sql,experimentalQwenIndex,config:()=>config,secret,complete:disabled,
+  const svc=new MemoryService({sql,experimentalQwenIndex,experimentalChunkWindow,config:()=>config,secret,complete:disabled,
     readText:async k=>expected.get(k),note(){},changed(){},timeZone:()=>"UTC"});
   svc.init();
   for (const d of documents.filter(d=>d.kind!=="org")) {

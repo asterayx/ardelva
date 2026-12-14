@@ -17,6 +17,8 @@ const generate=full||flags.has("--generate-sample");
 assert.ok(live||!(generate||replayOnly));
 const git=process.env.MRAG_SHA;
 assert.match(git,/^[a-f0-9]{40}$/);
+const experimentalChunkWindow=process.env.MRAG_TEST_WINDOW==="1";
+if(experimentalChunkWindow) assert.ok(experimentalQwenIndex && replayOnly && !generate && flags.has("--reuse-retrieval"));
 const reused=flags.has("--reuse-retrieval")?(await import("./reuse.mjs")).firstPass():null;
 if(reused) {
   assert.ok(live && !flags.has("--cold"));
@@ -77,7 +79,7 @@ globalThis.fetch=async(url,opts)=>{
 };
 
 try {
-  const docs=await personal(documents,{...emptyConfig(),services:[],providers:[]},services,experimentalQwenIndex);
+  const docs=await personal(documents,{...emptyConfig(),services:[],providers:[]},services,experimentalQwenIndex,experimentalChunkWindow);
   const config={...emptyConfig(),services:[],providers:[]};
   const org=organization(documents,config);
   // The product builds at most 25 previously unindexed shared documents per search.
@@ -148,6 +150,7 @@ try {
   if(generate && all.correctAbstention<.95) failures.push("abstention");
   const metadata={sha:git,node:process.version,digest,live,experimentalQwenIndex,sample,parallel,warmups,counters,all,categories,failures,
     ...(reused?{reusedRetrieval:reused.source}:{}),
+    ...(experimentalChunkWindow?{experimentalChunkWindow}:{}),
     ...(live?{models:services.map(s=>s.model)}:{}),...(generate?{generator:model.model,system}:{})};
   console.log(JSON.stringify(metadata,null,2).slice(0,-2)+',\n  "rows":[\n'+rows.map(r=>JSON.stringify(r)).join(",\n")+'\n]}');
   if(flags.has("--strict") && failures.length) process.exitCode=1;
