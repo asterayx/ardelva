@@ -1,6 +1,6 @@
 # 组织单分区向量检索实验
 
-2026-12-14 · [容量设计](index-scale-review.md) · [引擎](../../server/src/rag/shardIndex.ts) · [单测](../../server/test/shard-index.test.ts) · [真值实验](../../server/test/mrag-scale-index/run.mjs)
+2026-12-14 · [容量设计](index-scale-review.md) · [引擎](../../server/src/rag/shardIndex.ts) · [后续 SIMD 实验](shard-simd.md) · [单测](../../server/test/shard-index.test.ts) · [真值实验](../../server/test/mrag-scale-index/run.mjs)
 
 **单区 5 万行的常驻索引增量在 32 MiB 内，密集向量热查未达到 5 ms 级目标。** 全授权、随机密集的单区粗筛 P95 为 96.77 ms，近重复紧簇为 163.20 ms。合成单热向量 P95 为 1.87 ms，两者的计算量差异很大。不能把单热压测、局部粗筛或单区内存数据用于承诺 50 并发、50 万段的端到端性能或 Cloudflare 容量。
 

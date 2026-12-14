@@ -3,9 +3,12 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { ShardIndex, refine } from "../../src/rag/shardIndex.ts";
+import { ShardIndex, refine, installShardSimd } from "../../src/rag/shardIndex.ts";
 
 const digest = data=>createHash("sha256").update(data).digest("hex");
+const simd=process.argv.includes("--simd");
+const binary=simd ? readFileSync(new URL("../../src/rag/shardSimd.wasm",import.meta.url)) : undefined;
+if(binary) installShardSimd(new WebAssembly.Module(binary));
 const interleaved=process.argv.includes("--interleave");
 const seed = 129781;
 let randomState=seed;
@@ -33,8 +36,9 @@ function stats(values) {
 function memory() {
   global.gc?.();
   global.gc?.();
-  const {heapUsed,arrayBuffers} = process.memoryUsage();
-  return heapUsed+arrayBuffers;
+  const {heapUsed,arrayBuffers,external} = process.memoryUsage();
+  // Node reports Wasm linear memory in external but not arrayBuffers.
+  return heapUsed+(simd?external:arrayBuffers);
 }
 // Independent Float32 cosine baseline. No production heap or quantizer.
 function exhaustive(q,rows,norms,allowed) {
@@ -59,15 +63,22 @@ function bench(kind,rows,queries,provenance={}) {
   const retained=memory()-before;
   const summary={kind,...provenance,n,dimensions,exact:index.exact,bytes:index.bytes,
     retainedDelta:global.gc ? retained : null,buildMs};
+  if (simd) {
+    assert.equal(index.accelerated,!index.exact);
+    Object.assign(summary,{accelerated:index.accelerated,wasmSha256:digest(binary)});
+  }
   for (const [policy,allowed] of [["all",()=>true],["tenth",id=>id%10===0]]) {
     // Sequential hot calls, no concurrent request or model/network overhead.
-    const times=[],precise=[], categories={};
+    const times=[],cpu=[],precise=[], categories={};
     const results=[], answers=[];
     for (let i=0;i<10;i++) index.candidates(queries[i%queries.length].vector,allowed);
     for (const {id,vector,gold,category="generated"} of queries) {
+      const startCpu=process.cpuUsage();
       const t0=performance.now();
       const coarse=index.candidates(vector,allowed);
       const t1=performance.now();
+      const diff=process.cpuUsage(startCpu);
+      cpu.push((diff.user+diff.system)/1000);
       const top=refine(vector,coarse.map(c=>rows[c.rowid-1]),allowed,10);
       const t2=performance.now();
       times.push(t1-t0); precise.push(t2-t1);
@@ -94,7 +105,7 @@ function bench(kind,rows,queries,provenance={}) {
       results.push({id,hit,missing:oracle.filter(r=>!coarseIds.has(r.rowid)).map(r=>r.rowid)});
     }
     const found=results.reduce((n,r)=>n+r.hit,0), total=results.length*10;
-    summary[policy]={searchMs:stats(times),refineMs:stats(precise),found,total,
+    summary[policy]={searchMs:stats(times),cpuMs:stats(cpu),refineMs:stats(precise),found,total,
       coverage:round(found/total),pass:found/total>=.99,categories,misses:results.filter(r=>r.hit<10)};
   }
   console.log(JSON.stringify(summary));
