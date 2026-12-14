@@ -1,4 +1,4 @@
-import { eligible, materialize, signatureFor, automatic } from "./knowledgeIndex";
+import { eligible, materialize, signatureFor, automatic, indexGeneration } from "./knowledgeIndex";
 // The index holds only shared text. ACLs are resolved by Spaces on every search
 // and once more before returning a private answer. Table cells use TeamEngine.
 import { activeService, EmbeddingClient, KeywordScorer, RerankClient, VectorMath } from "../memory/retrieval";
@@ -79,13 +79,21 @@ const searchable = `FROM team_passages p ${joins} WHERE ${sharedScope}`;
 const inRowOrder = `FROM team_passages p CROSS JOIN space_items i ON i.id=p.id AND i.rev=p.rev
   CROSS JOIN spaces s ON s.id=i.space WHERE ${sharedScope}`;
 
+export type SemanticProvider=(args:{query:Float32Array;rooms:string[];denied:string[];signature:string;
+  signal:AbortSignal;generation:number})=>Promise<{hits:{rowid:number;score:number}[];exact:boolean}|null>;
+
 export async function rankPassages(db:SqlStorage, docs:Passage[], question:string, config:UserConfig,
     read:(key:string)=>Promise<string>, valid:(checked:Passage[])=>void, rooms:string[], denied:string[],
-    complete:boolean, signal:AbortSignal, vectorLimit=8192) {
+    complete:boolean, signal:AbortSignal, vectorLimit=8192, provider?:SemanticProvider) {
+  const generation=provider?indexGeneration(db):0;
+  let approximate=false;
   let revoked=false;
   const verify=(batch:Passage[])=>{
     signal.throwIfAborted();
-    try { valid(batch); } catch(error) { revoked=true; throw error; }
+    try {
+      if(provider)check(indexGeneration(db)===generation,"组织索引或权限已更改，请重新提问",409);
+      valid(batch);
+    } catch(error) { revoked=true; throw error; }
   };
   const embed=activeService(config,"embedding"),rerank=activeService(config,"rerank");
   const methods=["全文"];
@@ -136,10 +144,12 @@ export async function rankPassages(db:SqlStorage, docs:Passage[], question:strin
         const seen=new Set<string>();
         type Row = {id:string;part:number;vector:ArrayBuffer};
         const scoreRow=(row:Row,sibling=false)=>{
+          if(seen.has(key(row)))return;
+          if(sibling)seen.add(key(row));
+          accept(row,VectorMath.dot(q,new Float32Array(row.vector)));
+        };
+        const accept=(row:{id:string;part:number},score:number)=>{
           const k=key(row);
-          if(seen.has(k))return;
-          if(sibling)seen.add(k);
-          const score=VectorMath.dot(q,new Float32Array(row.vector));
           if(lexical.has(k))semantic.set(k,score);
           else if(nearest.length<12 || score>nearest[11].score) {
             nearest.push({id:row.id,part:row.part,score});
@@ -147,30 +157,65 @@ export async function rankPassages(db:SqlStorage, docs:Passage[], question:strin
             if(nearest.length>12)nearest.pop();
           }
         };
-        // Score hits and their sibling passages, then scan authorized vectors
-        // independently. Never keep the full vector corpus or sort it in JS.
-        const ids=[...new Set(docs.map(d=>d.id))];
-        for(const row of db.exec<Row>(`SELECT i.id,p.part,p.vector
-          FROM json_each(?) r CROSS JOIN team_passages p ON p.id=r.value
-          CROSS JOIN space_items i ON i.id=p.id AND i.rev=p.rev CROSS JOIN spaces s ON s.id=i.space
-          WHERE ${sharedScope} AND p.signature=? AND p.vector IS NOT NULL LIMIT 256`,
-          JSON.stringify(ids),...scope,signature))scoreRow(row,true);
-        // Randomize the circular scan origin when capped. A fixed prefix would
-        // permanently exclude later documents from independent semantic recall.
-        // A bounded scan is NOT full recall. Always report partial in that case.
-        const max=db.exec<{n:number}>("SELECT max(rowid) n FROM team_passages").one().n;
-        const start=max>scanLimit ? 1+Math.floor(Math.random()*max) : 1;
-        let remaining=scanLimit;
-        for(const range of ["p.rowid>=?","p.rowid<?"]){
-          if(range==="p.rowid<?" && start===1)break;
-          signal.throwIfAborted();
-          for(const row of db.exec<Row>(`SELECT i.id,p.part,CASE WHEN p.signature IS ? THEN p.vector END vector
-            ${inRowOrder} AND ${range} ORDER BY p.rowid LIMIT ?`,signature,...scope,start,remaining+1)){
-            if(!remaining){partial=true;break;}
-            remaining--;
-            if(row.vector)scoreRow(row);else partial=true;
+        // A completed shard request may only contribute references. Reauthorize
+        // every reference in the current Org before hydrating any source text.
+        let provided=false;
+        if(provider) {
+          verify(docs);
+          const batch=await provider({query:q,rooms:[...rooms],denied:[...denied],signature,signal,generation});
+          verify(docs);
+          if(batch!==null){
+            revoked=true; // malformed or unauthorized data must not be treated as provider downtime
+            check(typeof batch.exact==="boolean" && Array.isArray(batch.hits) && batch.hits.length<=256 &&
+              batch.hits.every(h=>Number.isSafeInteger(h.rowid)&&h.rowid>0&&Number.isFinite(h.score)) &&
+              new Set(batch.hits.map(h=>h.rowid)).size===batch.hits.length,"分区候选无效",409);
+            const rows=db.exec<{id:string;part:number;score:number}>(`SELECT p.id,p.part,json_extract(r.value,'$.score') score
+              FROM json_each(?) r CROSS JOIN team_passages p ON p.rowid=json_extract(r.value,'$.rowid')
+              CROSS JOIN space_items i ON i.id=p.id AND i.rev=p.rev CROSS JOIN spaces s ON s.id=i.space
+              WHERE ${sharedScope} AND p.signature=? AND p.vector IS NOT NULL`,
+              JSON.stringify(batch.hits),...scope,signature).toArray();
+            check(rows.length===batch.hits.length,"分区候选已失效",409);
+            revoked=false;
+            provided=true;
+            approximate=!batch.exact;
+            partial ||= approximate;
+            for(const row of rows) accept(row,row.score);
           }
-          if(!remaining && partial)break;
+        }
+        if(provided) {
+          // Lexical hits need scores even when they missed semantic TopK.
+          const refs=docs.filter(d=>!semantic.has(key(d))).map(({id,part})=>[id,part]);
+          for(const row of db.exec<Row>(`SELECT p.id,p.part,p.vector FROM json_each(?) r
+            CROSS JOIN team_passages p ON p.id=json_extract(r.value,'$[0]') AND p.part=json_extract(r.value,'$[1]')
+            CROSS JOIN space_items i ON i.id=p.id AND i.rev=p.rev CROSS JOIN spaces s ON s.id=i.space
+            WHERE ${sharedScope} AND p.signature=? AND p.vector IS NOT NULL`,
+            JSON.stringify(refs),...scope,signature)) scoreRow(row);
+        }else{
+          // Score hits and their sibling passages, then scan authorized vectors
+          // independently. Never keep the full vector corpus or sort it in JS.
+          const ids=[...new Set(docs.map(d=>d.id))];
+          for(const row of db.exec<Row>(`SELECT i.id,p.part,p.vector
+            FROM json_each(?) r CROSS JOIN team_passages p ON p.id=r.value
+            CROSS JOIN space_items i ON i.id=p.id AND i.rev=p.rev CROSS JOIN spaces s ON s.id=i.space
+            WHERE ${sharedScope} AND p.signature=? AND p.vector IS NOT NULL LIMIT 256`,
+            JSON.stringify(ids),...scope,signature))scoreRow(row,true);
+          // Randomize the circular scan origin when capped. A fixed prefix would
+          // permanently exclude later documents from independent semantic recall.
+          // A bounded scan is NOT full recall. Always report partial in that case.
+          const max=db.exec<{n:number}>("SELECT max(rowid) n FROM team_passages").one().n;
+          const start=max>scanLimit ? 1+Math.floor(Math.random()*max) : 1;
+          let remaining=scanLimit;
+          for(const range of ["p.rowid>=?","p.rowid<?"]){
+            if(range==="p.rowid<?" && start===1)break;
+            signal.throwIfAborted();
+            for(const row of db.exec<Row>(`SELECT i.id,p.part,CASE WHEN p.signature IS ? THEN p.vector END vector
+              ${inRowOrder} AND ${range} ORDER BY p.rowid LIMIT ?`,signature,...scope,start,remaining+1)){
+              if(!remaining){partial=true;break;}
+              remaining--;
+              if(row.vector)scoreRow(row);else partial=true;
+            }
+            if(!remaining && partial)break;
+          }
         }
         for(const d of nearest)semantic.set(key(d),d.score);
         if(nearest.length)docs.push(...db.exec<Passage>(`SELECT i.space,s.name room,i.id,i.rev,i.title,p.part,p.text
@@ -220,7 +265,7 @@ export async function rankPassages(db:SqlStorage, docs:Passage[], question:strin
     }
     best=[...best.slice(0,2),...unique,...others];
   }
-  return {partial,sources:best.slice(0,8).map(x=>x.d),methods};
+  return {partial,...(approximate?{approximate}:{}),sources:best.slice(0,8).map(x=>x.d),methods};
 }
 
 // Exact extraction only. Do not "correct" prose, intentional case conversion,
