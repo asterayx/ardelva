@@ -1,0 +1,51 @@
+ok 1 - put 新增、同 id 覆盖、id 统一大写
+ok 2 - delete 清掉密钥、当前选择和启用的服务
+ok 3 - settings 按字段合并，时区由服务端维护
+ok 4 - move 排序，没列出的条目排在后面
+ok 5 - 非法操作报错，不改原配置；publicConfig 去掉设备工具
+ok 6 - 更换模型服务地址清除旧密钥，同一地址更换模型保留密钥
+ok 7 - 组织配置隐藏请求头，改址清理服务、工具和 MCP 密钥
+ok 8 - 按问题选择思考强度
+ok 9 - 定时任务至少 medium
+ok 10 - 哪些服务商自动选择
+ok 11 - OpenAI 格式：reasoning_effort
+ok 12 - Anthropic 格式：output_config.effort
+ok 13 - 用户手动选的档位优先；服务商不支持思考强度时忽略
+ok 14 - 仅识别明确的末尾格式，不从引用、否定和冲突要求推断
+ok 15 - 正常停止但漏标时，仅接受一次无工具复核得到的准确标记
+ok 16 - 已有标记、截断、工具调用、空文本、拒答、流中断都不补标
+ok 17 - 远少于明确汉字下限时不允许以结束标记冒充成功
+ok 18 - 新账号：默认的 Inkling 不发送 max_tokens
+ok 19 - 迁移：只改默认服务上还是 16000 的 Inkling
+ok 20 - 没有要改的、没有配置默认服务时原样返回
+ok 21 - 新账号初始化后手动设置 16000，重新加载时保留
+ok 22 - 已有账号迁移后手动设置 16000，重新加载时保留
+ok 23 - openai rejects before first send
+ok 24 - anthropic rejects before first send
+ok 25 - retry reauthorizes after backoff, never retries a rejected authorization
+ok 26 - a verified endpoint cannot redirect the body to another provider
+ok 27 - mandatory evidence is never sliced, even one token over the allowance
+ok 28 - budget is recomputed after tool result and drops the whole optional group
+ok 29 - trim only at user boundaries before the initiating question
+ok 30 - output allowance, binary charge and legacy long document
+ok 31 - openai budgets actual adapter payload, rejects too-large final body before fetch
+ok 32 - anthropic budgets actual adapter payload, rejects too-large final body before fetch
+ok 33 - cached tokens from different providers
+ok 34 - not reported stays undefined
+ok 35 - 上下文容量审查：带来源的用户消息与最终发送文本分别计量
+# [{"size":0,"history":7,"rendered":7,"gap":0},{"size":2000,"history":2013,"rendered":2013,"gap":0},{"size":9000,"history":9013,"rendered":9013,"gap":0}]
+ok 36 - direct lookup fallback: timeout
+ok 37 - direct lookup fallback: unsupported
+ok 38 - direct lookup fallback: revoked
+ok 39 - direct lookup fallback: cancelled
+ok 40 - direct lookup fallback: explicit
+ok 41 - binary and float embeddings use identical truncation and normalization
+ok 42 - 被截断的 create_file：不执行，告诉模型分段写
+ok 43 - 其他工具给一般的办法；不是截断时不处理
+ok 44 - 追加笔记被截断时保留原笔记
+# tests 44
+# pass 44
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0

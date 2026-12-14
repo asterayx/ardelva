@@ -170,6 +170,8 @@ export const settings: Record<string, string> = {
   "也可以直接填完整的 …/chat/completions 或 …/messages 地址": "You can also enter the full …/chat/completions or …/messages URL",
   "模型": "Model",
   "密钥加密保存在服务端，任何设备都读不回明文。": "Keys are stored encrypted on the server; no device can read them back.",
+  "模型总窗口（tokens）": "Total model window (tokens)",
+  "包含输入与输出。填写后按 UTF-8 字节保守估算文本，图片及 PDF 单独估算。留空使用兼容估算。": "Includes input and output. Set a limit to budget text conservatively by UTF-8 bytes. Images and PDFs are estimated separately. Leave blank for compatibility estimates.",
   "最大输出 tokens": "Max output tokens",
   "填 0 表示不发送 max_tokens，由模型服务决定（Anthropic 格式按 16000）": "0 means max_tokens isn't sent and the model service decides (16000 for the Anthropic format)",
   "流式输出": "Streaming",

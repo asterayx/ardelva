@@ -268,7 +268,7 @@ function ProviderModal({ provider, hasKey, onClose, onSave, orgId, rev }: { orgI
     provider.format === p.format && provider.extraHeaders === p.extraHeaders &&
     provider.authStyle === p.authStyle && provider.anthropicVersion === p.anthropicVersion;
   return (
-    <EditModal title={provider.id ? t("编辑服务商") : t("添加服务商")} onClose={onClose} onSave={() => onSave(p, key)} disabled={!p.name.trim() || !p.baseURL.trim()}>
+    <EditModal title={provider.id ? t("编辑服务商") : t("添加服务商")} onClose={onClose} onSave={() => onSave(p, key)} disabled={!p.name.trim() || !p.baseURL.trim() || (p.contextWindow != null && (!Number.isSafeInteger(p.contextWindow) || p.contextWindow <= 0))}>
       <Text label={t("名称")} value={p.name} onChange={(v) => set("name", v)} />
       <div className="field"><span>{t("接口格式")}</span>
         <div className="segmented" style={{ justifySelf: "start" }}>
@@ -281,6 +281,9 @@ function ProviderModal({ provider, hasKey, onClose, onSave, orgId, rev }: { orgI
       {saved && <ModelCatalog key={rev} provider={p} orgId={orgId} rev={rev} choose={(id) => set("model", id)} />}
       {addressChanged && hasKey && key == null && <p className="notice">{t("更改地址会清除旧密钥。如需继续使用，请重新填写。")}</p>}
       <SecretField label="API Key" saved={hasKey} value={key} onChange={setKey} hint={t("密钥加密保存在服务端，任何设备都读不回明文。")} />
+      <Text label={t("模型总窗口（tokens）")} type="number" value={p.contextWindow ?? ""}
+        onChange={(v) => set("contextWindow", v === "" ? null : Number(v))}
+        hint={t("包含输入与输出。填写后按 UTF-8 字节保守估算文本，图片及 PDF 单独估算。留空使用兼容估算。")} />
       <Text label={t("最大输出 tokens")} type="number" value={p.maxTokens} onChange={(v) => set("maxTokens", Number(v) || 0)} hint={t("填 0 表示不发送 max_tokens，由模型服务决定（Anthropic 格式按 16000）")} />
       <Switch label={t("流式输出")} checked={p.stream} onChange={(v) => set("stream", v)} />
       <Switch label={t("支持图片输入")} checked={p.visionInput ?? true} onChange={(v) => set("visionInput", v)} hint={t("关闭后图片附件只发送文字说明")} />

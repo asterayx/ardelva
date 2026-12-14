@@ -1,0 +1,36 @@
+[e2e] worker up
+[e2e] ws connected
+[e2e] plain reply ok: 你好！我记得：你住在上海。
+[e2e] memory extracted: [ '用户住在上海浦东' ]
+[e2e] recall ok
+[e2e] client tool round trip ok
+[e2e] truncated tool call → written in parts ok
+[e2e] server-side attachments ok: Word · 3 段 · 0 个表格 · 0 张图片 | PDF · 2 页
+[e2e] translate / ask / speech / tts via server ok
+[e2e] docx generated: 测试报告.docx 11216 bytes
+[e2e] pdf delegated ok
+[e2e] approval reject ok
+[e2e] cancel ok
+[e2e] resume after reconnect ok
+[e2e] delete ok
+[e2e] memory api ok; degraded = 未配置向量服务，只用关键词检索
+[e2e] taint guard ok
+[e2e] imported chat confirmation ok
+[e2e] approval approve ok
+[e2e] context compaction ok, kept user msgs: 1
+[e2e] restart recovery ok
+[e2e] prefix-stable prompts ok
+[e2e] steering ok
+[e2e] exfil guard + untrusted memory ok
+[e2e] runs/stats ok: {"runs":21,"ok":20,"errors":0,"inputTokens":3600,"outputTokens":360,"cacheReadTokens":2880,"avgFirstTokenMs":167,"avgDurationMs":1105,"cacheHitRate":0.8,"toolCalls":18,"toolErrors":4,"cacheReported":true}
+[e2e] api calls ok: Mock/对话:37 Mock/辅助:25 Mock/翻译:2 Mock/问答:1 llm,llm,extract,llm,http,llm,sandbox,speech,speech,speech
+[e2e] scheduled firing ok
+[e2e] task tools ok
+[e2e] background pdf export ok (no container → error)
+[e2e] import documents ok
+[e2e] import audio accepted ok
+[e2e] notes ok
+[e2e] tables ok
+[e2e] r2 cleanup ok
+[e2e] folder scope and approval ok
+[e2e] ALL PASSED (82 model calls)

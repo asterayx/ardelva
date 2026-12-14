@@ -21,6 +21,7 @@ test("上下文容量审查：带来源的用户消息与最终发送文本分�
   t.diagnostic(JSON.stringify(samples));
   assert.equal(samples[0].history, plain);
   assert.equal(samples[0].gap, 0);
+  assert.ok(samples.every(s => s.gap === 0), "contextBlock 必须计入历史压缩阈值");
   // 以渲染后的消息做审查基准，避免把漏算固化为期望行为。
   assert.ok(samples[1].rendered < 8000);
   assert.ok(samples[2].rendered > 8000);
