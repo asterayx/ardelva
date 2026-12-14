@@ -46,7 +46,7 @@ export class AnthropicClient implements LLMClient {
 
     const headers = providerHeaders(p, this.apiKey);
     if (betas.length) headers.set("anthropic-beta", betas.join(","));
-    const resp = await fetchWithRetry(rootBase(p) + "/messages", { method: "POST", headers, body: JSON.stringify(body) }, o.signal);
+    const resp = await fetchWithRetry(rootBase(p) + "/messages", { method: "POST", headers, body: JSON.stringify(body) }, o.signal, 4, o.beforeSend);
 
     if (!stream) {
       const obj: any = await resp.json();

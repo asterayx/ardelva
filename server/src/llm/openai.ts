@@ -29,7 +29,7 @@ export class OpenAIClient implements LLMClient {
       body.stream_options = { include_usage: true };
     }
     const resp = await fetchWithRetry(rootBase(p) + "/chat/completions",
-      { method: "POST", headers: providerHeaders(p, this.apiKey), body: JSON.stringify(body) }, o.signal);
+      { method: "POST", headers: providerHeaders(p, this.apiKey), body: JSON.stringify(body) }, o.signal, 4, o.beforeSend);
 
     if (!stream) {
       const obj: any = await resp.json();
