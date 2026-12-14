@@ -1,3 +1,4 @@
+import { visibleTurns } from "./historyAccess";
 import { buildPrintJob, renderPDF, pdfFileName } from "../notes/pdf";
 import { defaultSandboxGetter } from "../tools/sandbox";
 import { bytesToBase64 } from "../secure";
@@ -595,6 +596,17 @@ export class Org extends DurableObject<Env> {
     if (seg[0]==="spaces") {
       if (!spacesEnabled(this.env)) return fail("接口不存在", 404);
       try {
+        const ai = req.headers.get("x-space-ai")==="1";
+        if (ai && req.headers.has("x-org-config-rev") &&
+            req.headers.get("x-org-config-rev") !== String(Number(this.kv("configRev") ?? 0))) {
+          return fail("组织配置已更新，请刷新后重试",409);
+        }
+        if (ai && m==="POST" && seg[2]==="history-access" && this.env.ORG_SINGLE==="on") {
+          const rooms = this.spaces.knowledgeRooms(actor,admin,seg[1],"all",[]);
+          const { dependencies } = body<{dependencies:Parameters<typeof visibleTurns>[1]}>();
+          if (!Array.isArray(dependencies) || dependencies.length>100) return fail("无效请求");
+          return json(visibleTurns(this.sql,dependencies,rooms,this.spaces.hidden(actor,admin)));
+        }
         if (this.env.ORG_SINGLE==="on" && req.headers.get("x-space-ai")==="1" && m==="POST" &&
             (seg[2]==="retrieve" || seg[2]==="verify")) {
           const b=body<{text:string;scope:string;rooms?:string[];sources?:Passage[];historySources?:Passage[];previousQuestion?:string;configRev:number}>();

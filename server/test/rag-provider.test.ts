@@ -18,7 +18,7 @@ for(const mode of ["timeout","unsupported","revoked","cancelled","explicit"]){
     let checks=0;
     const directLookup=async()=>{
       checks++;
-      if(mode==="revoked")throw Error("revoked");
+      if(mode==="revoked" && checks===2)throw Error("revoked");
     };
     if(mode==="timeout")t.mock.timers.enable({apis:["setTimeout"]});
     t.mock.method(globalThis,"fetch",async (url:string,options:RequestInit)=>{
@@ -38,13 +38,13 @@ for(const mode of ["timeout","unsupported","revoked","cancelled","explicit"]){
     if(mode==="revoked"||mode==="cancelled"){
       await assert.rejects(run);
       assert.equal(calls.length,1);
-      assert.equal(checks,mode==="cancelled"?0:1);
+      assert.equal(checks,mode==="cancelled"?1:2);
       assert.deepEqual(out,[]);
     }else{
       assert.equal(await run,"35");
       assert.deepEqual(out,["35"]);
       assert.equal(calls.length,mode==="explicit"?1:2);
-      assert.equal(checks,calls.length-1);
+      assert.equal(checks,calls.length);
       assert.equal(calls.at(-1).reasoning_effort,mode==="explicit"?"high":"low");
       assert.equal(calls.at(-1).thinking_token_budget,undefined);
     }

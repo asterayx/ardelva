@@ -143,6 +143,9 @@ try{
   assert.ok(!limited.sources.some(s=>s.id===doc.id));
   const v=(await get(owner,p)).version;
   await post(owner,p+"/access",{subject:"u:staff",role:"remove",version:v});
+  const redactedHistory = await get("staff",historyPath);
+  assert.ok(!redactedHistory.turns.some(t=>t.id===answer.previous || t.session===answer.turn.session));
+  assert.ok(!JSON.stringify(redactedHistory).includes(doc.id));
   await post("staff",q,{...question,previous:answer.previous},409);
   await post("staff",q,recall,409);
   assert.deepEqual((await post("staff",q,question)).sources.map(s=>s.id).sort(),limited.sources.map(s=>s.id).sort());
