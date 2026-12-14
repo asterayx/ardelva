@@ -498,17 +498,14 @@ struct AppSidebar: View {
             } else {
             LibraryTabPicker()
                 .compactSidebarRow()
-            PersonalLibraryButton()
-                .compactSidebarRow()
-            if notes.library.expanded("personal", initial: true) {
-                KnowledgeShortcuts { route in
-                    switch route {
-                    case .templates: navigate(.templates)
-                    case .skills: navigate(.skills)
-                    default: break
-                    }
+            PersonalLibraryButton { route in
+                switch route {
+                case .templates: navigate(.templates)
+                case .skills: navigate(.skills)
+                default: break
                 }
-                .padding(.leading, 18).compactSidebarRow()
+            }.compactSidebarRow()
+            if notes.library.expanded("personal", initial: true) {
                 switch notes.library.tab {
                 case "tables":
                     SidebarTables(active: selection == .tables, navigate: navigate)
@@ -1161,7 +1158,7 @@ struct SidebarNoteTree: View {
                     Text("显示更多（剩余 \(remaining) 项）")
                         .appFont(.footnote)
                         .foregroundStyle(Color.accentColor)
-                        .padding(.leading, 14 + CGFloat(depth) * 14)
+                        .padding(.leading, CGFloat(depth) * 14)
                         .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
                         .contentShape(Rectangle())
                 }
@@ -1353,7 +1350,7 @@ private struct SidebarTreeRow: View {
                 .contentShape(Rectangle())
             }
         }
-        .padding(.leading, 14 + CGFloat(depth) * 16)
+        .padding(.leading, CGFloat(depth) * 14)
         .buttonStyle(.plain)
         .contextMenu {
             if item.isMarkdown { OpenLibraryWindow(document: .personal(item.path)) }

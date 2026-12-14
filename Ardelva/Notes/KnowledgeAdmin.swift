@@ -83,11 +83,16 @@ struct LibraryTabPicker: View {
 
 struct PersonalLibraryButton: View {
     @Environment(NotesStore.self) private var notes
+    let go: (NotesRoute) -> Void
     var body: some View {
-        LibraryFolderLabel(name: String(localized: "个人知识库"), source: notes.deviceOnly ? "本机" : "网络",
-                           expanded: notes.library.expanded("personal", initial: true), place: .personal("")) {
-            notes.library.toggle("personal", initial: true)
-        }
+        HStack(spacing: 2) {
+            LibraryFolderLabel(name: String(localized: "个人知识库"), source: notes.deviceOnly ? "本机" : "网络",
+                               expanded: notes.library.expanded("personal", initial: true), place: .personal("")) {
+                notes.library.toggle("personal", initial: true)
+            }
+            Button { go(.templates) } label: { LibraryShortcut(kind: .templates) }
+            Button { go(.skills) } label: { LibraryShortcut(kind: .skills) }
+        }.buttonStyle(.plain)
     }
 }
 
@@ -132,13 +137,18 @@ struct LibraryTables: View {
     }
 }
 
-struct KnowledgeShortcuts: View {
-    let go: (NotesRoute) -> Void
+struct LibraryShortcut: View {
+    enum Kind { case templates, skills }
+    let kind: Kind
+    @Environment(LibraryWorkspace.self) private var workspace: LibraryWorkspace?
+
     var body: some View {
-        HStack(spacing: 20) {
-            Button { go(.templates) } label: { Label("模板", systemImage: "rectangle.3.group") }
-            Button { go(.skills) } label: { Label("技能", systemImage: "puzzlepiece.extension") }
-        }.buttonStyle(.borderless).font(.subheadline)
+        let label = kind == .templates ? String(localized: "模板") : String(localized: "技能")
+        let size: CGFloat = workspace == nil ? 42 : 28
+        Image(systemName: kind == .templates ? "rectangle.3.group" : "puzzlepiece.extension")
+            .font(.subheadline).foregroundStyle(Theme.secondaryInk)
+            .frame(width: size, height: size).contentShape(Rectangle())
+            .accessibilityLabel(label).help(label)
     }
 }
 
@@ -440,7 +450,7 @@ struct OrganizationFolders: View {
                 let expanded = notes.library.expanded(key, initial: true)
                 let path = "/spaces?org=" + org
                 let title = String(localized: "企业知识库")
-                HStack {
+                HStack(spacing: 2) {
                     LibraryFolderLabel(name: title, source: "网络", expanded: expanded,
                                        place: .network(path: path, title: title)) {
                         notes.library.toggle(key, initial: true)
@@ -450,18 +460,16 @@ struct OrganizationFolders: View {
                             Image(systemName: "arrow.up.right").accessibilityLabel("企业知识库")
                         }
                     }
+                    NetworkLibraryLink(path: path + "&tab=templates", title: String(localized: "企业模板")) {
+                        LibraryShortcut(kind: .templates)
+                    }
+                    NetworkLibraryLink(path: path + "&tab=skills", title: String(localized: "企业技能")) {
+                        LibraryShortcut(kind: .skills)
+                    }
                 }
                 if expanded {
-                    HStack(spacing: 20) {
-                        NetworkLibraryLink(path: path + "&tab=templates", title: String(localized: "企业模板")) {
-                            Label("模板", systemImage: "rectangle.3.group")
-                        }
-                        NetworkLibraryLink(path: path + "&tab=skills", title: String(localized: "企业技能")) {
-                            Label("技能", systemImage: "puzzlepiece.extension")
-                        }
-                    }.foregroundStyle(Theme.action).padding(.leading, 18).frame(minHeight: 28)
                     ForEach(catalog.rooms.filter { room in !catalog.rooms.contains { $0.id == room.parent } }) { room in
-                        branch(room, org: org).padding(.leading, 14)
+                        branch(room, org: org)
                     }
                 }
             } else if catalog.failed.contains("") {
@@ -482,10 +490,12 @@ struct OrganizationFolders: View {
         return AnyView(VStack(alignment: .leading, spacing: 2) {
             HStack {
                 LibraryFolderLabel(name: room.name, source: "网络", expanded: expanded,
-                                   place: .room(id: room.id, folder: "")) { notes.library.toggle(key) }
-                NetworkLibraryLink(path: path, title: room.name) {
-                    Image(systemName: "arrow.up.right").foregroundStyle(.secondary)
-                        .frame(width: 24, height: 24).accessibilityLabel("空间概览")
+                                   place: .network(path: path, title: room.name)) { notes.library.toggle(key) }
+                if workspace == nil {
+                    NetworkLibraryLink(path: path, title: room.name) {
+                        Image(systemName: "arrow.up.right").foregroundStyle(.secondary)
+                            .frame(width: 38, height: 38).accessibilityLabel("空间概览")
+                    }
                 }
             }
             if expanded {

@@ -202,8 +202,11 @@ struct LibraryOverview: View {
             LibraryTile(name: String(localized: "个人知识库"),
                         symbol: notes.deviceOnly ? "internaldrive" : "person",
                         place: .personal(""), tone: Theme.leaf)
-            ForEach(workspace.catalog.rooms) { room in
-                LibraryTile(name: room.name, symbol: "person.2", place: .room(id: room.id, folder: ""))
+            if let org = workspace.catalog.org {
+                ForEach(workspace.catalog.rooms) { room in
+                    LibraryTile(name: room.name, symbol: "person.2",
+                                place: .network(path: "/spaces?org=" + org + "&space=" + room.id, title: room.name))
+                }
             }
         }
     }
@@ -223,7 +226,8 @@ struct LibraryRoomPane: View {
                 let url = "/spaces?org=" + org + "&space=" + id
                 HStack {
                     Button {
-                        workspace.request = folder.isEmpty ? .home : .room(id: id, folder: NotePaths.parent(folder))
+                        let parent = NotePaths.parent(folder)
+                        workspace.request = parent.isEmpty ? .network(path: url, title: room.name) : .room(id: id, folder: parent)
                     } label: {
                         Label(folder.isEmpty ? String(localized: "知识库首页") : room.name + " / " + folder,
                               systemImage: "chevron.left").lineLimit(1).truncationMode(.middle)

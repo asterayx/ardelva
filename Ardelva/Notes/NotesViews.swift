@@ -274,11 +274,8 @@ struct NotesFolderView: View {
                     if folder.isEmpty {
                         LibraryTabPicker()
                             .listRowSeparator(.hidden)
-                        PersonalLibraryButton()
-                        if personalExpanded {
-                            KnowledgeShortcuts { path.append($0) }
-                                .listRowSeparator(.hidden)
-                        }
+                        PersonalLibraryButton { path.append($0) }
+                            .listRowSeparator(.hidden)
                     }
                     if folder.isEmpty && personalExpanded && sideTab == "files" {
                         NewPageSuggestionsSection(onOpen: open)
