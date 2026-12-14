@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import { startDevServer } from "./embed/host.mjs";
 const dev = await startDevServer(18872, "team-owner", { "member-token": "member", "guest-token": "guest" });
-let input;
+let input, onRequest;
 const llm = http.createServer((req, res) => {
   let data = "";
   req.on("data", (d) => (data += d));
-  req.on("end", () => {
+  req.on("end", async () => {
     input = data;
+    await onRequest?.();
     if (JSON.parse(data).stream) {
       res.writeHead(200, { "content-type": "text/event-stream" });
       res.end('data: {"choices":[{"delta":{"content":"团队答复"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
@@ -169,9 +170,20 @@ try {
     ],
     secrets: { ["provider." + pid]: "test-only" },
   });
-  await user("ask/" + chat, { text: "help", sources: [note] });
+  // 同一用户有个人核心记忆，另一个可读空间也有批准的记忆。
+  await api("POST", "/memory", { content: "privateOrchid", core: true });
+  const other = await api("POST", base, { name: "Other" });
+  const otherRoom = base + "/" + other.id;
+  const otherMemory = await api("POST", otherRoom + "/create", {
+    title: "Other rule", kind: "memory", text: "otherOrchid",
+  });
+  await api("POST", otherRoom + "/approve/" + otherMemory.id, { rev: 1 });
+  assert.equal((await user("item/" + unapproved)).text, "not yet approved");
+  await user("approve/" + unapproved, { rev: 1 }, 403);
+  await user("ask/" + chat, { text: "help", sources: [note, unapproved, otherMemory.id] });
   assert.match(input, /agreed policy/);
-  assert.doesNotMatch(input, /not yet approved|private meeting|sensitive/);
+  assert.doesNotMatch(input, /sourceRevisions/);
+  assert.doesNotMatch(input, /not yet approved|private meeting|sensitive|privateOrchid|otherOrchid/);
   assert.equal((await user("item/" + chat)).comments.at(-1).text, "团队答复");
   // A private summary never enters team chat, and hidden fields cannot be submitted to the provider.
   const stats = await user("analyze/" + table, { fn: "count" });
@@ -198,6 +210,28 @@ try {
   assert.match(input,/selected-evidence/)
   assert.doesNotMatch(input,/sensitive|private meeting|not yet approved/)
   assert.equal((await user("item/"+note)).comments.filter(c=>c.ai).length,0)
+  // 模型收到上下文后、回复之前撤销批准，不允许把过期回答写进讨论。
+  onRequest = () => owner("approve/" + memory, { rev: 2 });
+  await user("ask/" + chat, { text: "before withdrawal" }, 409);
+  onRequest = undefined;
+  assert.match(input, /agreed policy/);
+  assert.equal((await user("item/" + chat)).comments.length, 2);
+  await user("ask/" + chat, { text: "after withdrawal", sources: [memory] });
+  assert.doesNotMatch(input, /agreed policy/);
+  await owner("approve/" + memory, { rev: 3 });
+  await owner("save/" + memory, { rev: 4, text: "updated policy" });
+  await user("ask/" + chat, { text: "after edit" });
+  assert.doesNotMatch(input, /updated policy|agreed policy/);
+  await owner("approve/" + memory, { rev: 5 });
+  await user("ask/" + chat, { text: "approved again" });
+  assert.match(input, /updated policy/);
+  const personal = await api("GET", "/memory");
+  assert.equal(personal.conversationChunks, 0);
+  const hits = await api("POST", "/memory/search", { query: "privateOrchid otherOrchid policy" });
+  assert.deepEqual(hits.hits.map(h => h.memory?.content), ["privateOrchid"]);
+  assert.deepEqual(personal.memories.map(m => m.content), ["privateOrchid"]);
+  assert.doesNotMatch(JSON.stringify(personal.pending), /policy|团队答复/);
+  console.log("✓ personal and space memory isolation, withdrawal during generation, reapproval");
   const group = await api("POST", prefix + "/groups", { name: "Design" });
   const groupPath = prefix + "/groups/" + group.id + "/members";
   await api("PUT", groupPath, { userIds: ["guest"] });

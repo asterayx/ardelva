@@ -149,3 +149,32 @@ test("backoff survives restart, failed rows can be retried without touching succ
   assert.deepEqual(calls.at(-1),["a\nbad"]);
   assert.equal(next.status().ready,2);
 });
+
+test("空间记忆审批控制全文与向量候选，撤批在后台清理前就生效", async t => {
+  const { sql, save, calls, index } = harness(t);
+  const find = (rooms = ["a"], denied: string[] = []) => candidates(sql, rooms, "青岚", denied).docs;
+  save("rule", "青岚旧流程");
+  const approve = (approved: boolean) => sql.exec(
+    "UPDATE space_items SET kind='memory',extra=? WHERE id='rule'", JSON.stringify({ approved }));
+  approve(false);
+  assert.deepEqual(find(), []);
+  await index.run();
+  assert.deepEqual(calls, []);
+  save("rule", "青岚旧流程", 2);
+  approve(true);
+  await index.run();
+  assert.deepEqual(calls, [["rule\n青岚旧流程"]]);
+  assert.deepEqual(find().map(d => d.rev), [2]);
+  assert.deepEqual(find(["a"], ["rule"]), []);
+  assert.deepEqual(find(["b"]), []);
+  save("rule", "青岚新流程", 3);
+  approve(false);
+  assert.deepEqual(find(), []);
+  await index.run();
+  assert.equal(calls.length, 1);
+  save("rule", "青岚新流程", 4);
+  approve(true);
+  assert.deepEqual(find().map(d => [d.rev, d.text]), [[4, "青岚新流程"]]);
+  await index.run();
+  assert.deepEqual(calls.at(-1), ["rule\n青岚新流程"]);
+});

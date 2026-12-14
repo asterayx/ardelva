@@ -3,6 +3,7 @@
 import {startDevServer} from "./embed/host.mjs";
 import assert from "node:assert/strict";
 import {createServer} from "node:http";
+const spaceMemory = process.argv.includes("--space-memory");
 const members=Array.from({length:10},(_,i)=>"reader"+i);
 const extra=Number(process.env.RAG_EXTRA??0),rounds=Number(process.env.RAG_ROUNDS??1);
 assert.ok(Number.isInteger(extra)&&extra>=0&&extra<=22&&Number.isInteger(rounds)&&rounds>=1&&rounds<=10);
@@ -27,7 +28,7 @@ const relay=createServer(async(req,res)=>{
   if(req.method!=="POST"||!/^\/v1\/(chat\/completions|embeddings|rerank)$/.test(req.url))return res.writeHead(404).end();
   let raw="";
   for await(const chunk of req)raw+=chunk;
-  if(raw.includes("HIDDEN-421")){calls.push("unauthorized");return res.writeHead(403).end()}
+  if(raw.includes("HIDDEN-421") || raw.includes("DRAFT-987")){calls.push("unauthorized");return res.writeHead(403).end()}
   if(req.url.endsWith("/completions")){
     const ids=raw.match(/TESTID-\d+/g)??[];
     if(new Set(ids).size!==1){calls.push("mixed");return res.writeHead(400).end()}
@@ -84,7 +85,17 @@ try{
   const create=(title,text)=>post(base+"/create",{kind:"note",title,text});
   await create("松露立项","松露计划审批号 SL-4837，预算上限 83 万元。");
   await create("松露采购","松露计划采购单编号 YD-91X，已花费 36 万元。");
-  await create("松露审计","松露计划审计凭证 AX-624，额外冻结 12 万元。");
+  const auditText = "松露计划审计凭证 AX-624，额外冻结 12 万元。";
+  let audit, draft;
+  if (spaceMemory) {
+    audit = await post(base + "/create", { kind: "memory", title: "松露审计", text: auditText });
+    await post(base + "/approve/" + audit.id, { rev: 1 });
+    draft = await post(base + "/create", {
+      kind: "memory", title: "松露审计草案", text: "松露计划审计凭证 DRAFT-987，额外冻结 31 万元。",
+    });
+  } else {
+    await create("松露审计", auditText);
+  }
   await create("松塔立项","松塔计划审批号 OS-7746，预算为 990 万元。");
   for(let i=0;i<extra;i++)await create("独立项目归档 "+i,"无关项目 "+i+" 的会议材料。".repeat(35));
   const hidden=await create("松露例外密档","松露计划另有例外授权 HIDDEN-421。");
@@ -154,6 +165,11 @@ try{
       durations.push(Date.now()-requestStart);
       assert.deepEqual(result.methods,["全文","向量","重排"]);
       assert.ok(!result.partial&&!result.sources.some(s=>s.id===hidden.id));
+      if (spaceMemory) {
+        assert.ok(result.sources.some(s => s.id === audit.id && s.rev === 2));
+        assert.ok(!result.sources.some(s => s.id === draft.id));
+        assert.doesNotMatch(result.answer, /DRAFT-987/);
+      }
       for(const word of ["SL-4837","YD-91X","AX-624"])assert.ok(result.answer.includes(word),word+" missing");
       assert.match(result.answer.replace(/[\s*]/g,""),/35(?:\.0+)?万元/);
       assert.doesNotMatch(result.answer,/HIDDEN-421/);

@@ -270,7 +270,6 @@ export function pageSuggestion(raw: Record<string, unknown>): PageSuggestion | n
     page, anchor: typeof raw.anchor === "string" ? raw.anchor.trim().replace(/^#+\s*/, "") : "",
     action: raw.action === "replace" ? "replace" : "append", text, newPage,
     reason: typeof raw.reason === "string" ? raw.reason : null,
-    ...(Array.isArray(raw.ids) ? { sourceIds: raw.ids.filter((x): x is string => typeof x === "string") } : {}),
   };
 }
 
@@ -346,8 +345,11 @@ export function parseMigration(text: string, tz: string): { keep: { id: string; 
   const pages: PageSuggestion[] = [];
   for (const raw of Array.isArray(obj.pages) ? obj.pages : []) {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
-    const p = pageSuggestion(raw as Record<string, unknown>);
-    if (p && p.sourceIds?.length) pages.push(p);
+    // 只有旧记忆迁移可以在确认写入页面后删除原条目。
+    const r = raw as Record<string, unknown>;
+    const p = pageSuggestion(r);
+    const sourceIds = Array.isArray(r.ids) ? r.ids.filter((x): x is string => typeof x === "string") : [];
+    if (p && sourceIds.length) pages.push({ ...p, sourceIds });
   }
   return { keep, pages };
 }
