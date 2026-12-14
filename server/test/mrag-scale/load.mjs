@@ -107,7 +107,8 @@ export async function runLoad(opts) {
     const errors=faults(op,result,size);
     for(const err of errors) violations.add(err);
     await record({phase:op,domain,user,index,ms:round(result.ms),errors,
-      ...(op==="verify" && !errors.length?{count:size}:{})});
+      ...(op==="verify" && !errors.length?{count:size,
+        ...(Number.isSafeInteger(result.value.bytes) && result.value.bytes>=0?{bytes:result.value.bytes}:{})}:{})});
   }
   async function measure(domain,phase,level,n,cycle) {
     const size=sizeOf(domain),firstIndex=next[domain],rows=[];
@@ -142,6 +143,12 @@ export async function runLoad(opts) {
     for(const key of ["serviceMs","cpuMs"]) {
       const values=rows.map(r=>r.value?.[key]);
       if(values.every(validTime)) extra[key]={sum:round(values.reduce((a,b)=>a+b,0)),p95:round(percentile(values,.95))};
+    }
+    if(extra.serviceMs) {
+      // Includes client and router, RPC, transport and time in the DO queue.
+      // Inside Workers the service clock may stay fixed during CPU work.
+      const outside=rows.map(r=>r.ms-r.value.serviceMs);
+      extra.outsideP95=round(percentile(outside,.95));
     }
     await record({phase,domain,cycle,level,firstIndex,n:rows.length,planned:n,confirmedCold,
       p50:round(percentile(times,.5)),p95:round(p95),p99:round(percentile(times,.99)),max:round(Math.max(...times)),

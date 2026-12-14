@@ -106,6 +106,7 @@ test("client latency includes queueing and supersedes a fast server-reported tim
   }});
   const r=rows.at(-2);
   assert.ok(r.p95>=150 && r.serviceMs.p95===1);
+  assert.ok(Math.abs(r.outsideP95-r.p95+1)<.001);
   assert.deepEqual(result.violations,["p95"]);
 });
 
