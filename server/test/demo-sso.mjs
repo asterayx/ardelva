@@ -9,6 +9,7 @@ export async function testDemo(base,token) {
     assert.equal(r.status,200,path+" "+r.status);
     return r.json();
   };
+  assert.equal((await owner("/me")).personalStorage,"sync");
   const {org}=await owner("/orgs",{name:"云杉科技"});
   const o="/o/"+org.id;
   await owner(o+"/initialize",{about:"演示企业",groups:["市场","交付"],services:[],docs:[]});
@@ -38,7 +39,42 @@ export async function testDemo(base,token) {
     assert.equal((await api(o)).status(),401);
     await p.goto(base);
     await button("使用 SSO 登录").click();
-    await p.getByText("只读管理员").waitFor();
+    await p.waitForURL(base+"/notes");
+    await p.locator(".notes-home").waitFor();
+    await shot("sso-personal-mobile");
+    const picker=p.locator(".notes-home").getByRole("combobox",{name:"选择知识库"});
+    await picker.selectOption(org.id);
+    await p.locator(".notes-home").getByText(common.name,{exact:true}).waitFor();
+    await picker.selectOption("");
+    const personal=await p.evaluate(async()=>{
+      const {api,auth}=await import("/web/lib/api.ts");
+      if(!auth.localLibrary)throw Error("Personal library must be local");
+      const note=(await api("PUT","/notes/file",{path:"私人测试.md",baseRev:0,content:"# 私人内容"})).note;
+      const table=await api("POST","/tables",{name:"个人表格",columns:[{name:"项目",type:"text"}]});
+      await api("POST","/tables/"+table.id+"/rows",{rows:[{"项目":"个人记录"}]});
+      return {note,table};
+    });
+    await p.reload();
+    await p.locator(".notes-home").waitFor();
+    assert.equal(await p.evaluate(async id=>{
+      const {api}=await import("/web/lib/api.ts");
+      const saved=await api("GET","/notes/file?id="+id);
+      await api("PUT","/notes/file",{id,path:"私人测试.md",baseRev:saved.note.rev,content:"# 修改后的私人内容"});
+      return (await api("GET","/notes/file?id="+id)).content;
+    },personal.note.id),"# 修改后的私人内容");
+    await p.goto(base+"/notes/"+personal.note.id);
+    const editor=p.locator(".cm-content[contenteditable=true]");
+    await editor.fill("# 界面保存的私人内容");
+    await p.getByText("已存至本机",{exact:true}).waitFor();
+    await p.reload();
+    await p.getByText("界面保存的私人内容",{exact:true}).first().waitFor();
+    const tables=await p.evaluate(async()=>{
+      const {api}=await import("/web/lib/api.ts");
+      return (await api("GET","/tables")).tables;
+    });
+    assert.ok(tables.some(t=>t.id===personal.table.id));
+    await p.goto(base+"/org/"+org.id);
+    await p.locator(".demo-bar").getByText("只读管理员").waitFor();
     await p.getByText("组织运行概览").waitFor();
     await shot("sso-center");
     assert.equal(await button("更新额度").count(),0);
@@ -46,6 +82,7 @@ export async function testDemo(base,token) {
     const me=await (await api("/me")).json();
     assert.match(me.userId,/^visit-/);
     assert.equal(me.demoOrg,org.id);
+    assert.equal(me.personalStorage,"local");
     assert.equal((await (await api(o)).json()).role,"admin");
     for(const room of rooms){
       const s=await (await api(o+"/spaces/"+room.id)).json();
@@ -55,6 +92,7 @@ export async function testDemo(base,token) {
     for(const [path,method] of [[o,"PATCH"],[o+"/config","GET"],[o+"/audit","GET"],[o+"/invite-links","GET"],
       [o+"/members/tester","DELETE"],[o+"/dashboard","PUT"],[o+"/reindex","POST"],[o+"/spaces/directory","POST"],
       [root+"/create","POST"],[root+"/cell/"+dept.id,"POST"],[root+"/review/"+dept.id,"POST"],
+      ["/notes/file","PUT"],["/tables","POST"],["/personal/tables","POST"],["/o/o-other/spaces","GET"],
       ["/ws","GET"],["/orgs","POST"],["/config","GET"],["/sessions","GET"],["/conversations","POST"]]){
       assert.equal((await api(path,method,method==="GET"?undefined:{})).status(),403,path);
     }
@@ -79,10 +117,20 @@ export async function testDemo(base,token) {
     assert.equal(await button("新增部门").count(),0);
     assert.deepEqual(await owner(o+"/members"),before);
     assert.deepEqual(failures,[]);
-    await button("退出登录").click();
+    await p.locator(".sidebar").getByRole("button",{name:"退出登录",exact:true}).click();
     await button("使用 SSO 登录").waitFor();
     assert.equal((await api(o)).status(),401);
-    console.log("Demo SSO, viewer isolation, dashboard, members, spaces, table and logout passed");
+    await button("使用 SSO 登录").click();
+    await p.waitForURL(base+"/notes");
+    await p.locator(".notes-home").waitFor();
+    assert.equal((await (await api("/me")).json()).userId,me.userId);
+    assert.equal(await p.evaluate(async id=>{
+      const {NotesAPI}=await import("/web/lib/notes.ts");
+      const note=await NotesAPI.read(id);
+      await NotesAPI.remove({id});
+      return note.content;
+    },personal.note.id),"# 界面保存的私人内容");
+    console.log("Demo SSO, local personal CRUD/persistence, viewer isolation, dashboard, members, spaces, table and logout passed");
   }catch(e){
     console.error(failures,(await p.locator("body").innerText()).slice(0,500));
     throw e;

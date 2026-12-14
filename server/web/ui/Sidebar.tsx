@@ -8,7 +8,7 @@ import { LibraryNav } from "./notes/LibraryNav";
 import { useCallback, useEffect, useMemo, type PointerEvent as ReactPointerEvent } from "react";
 import { Link, useLocation } from "wouter";
 import {
-  Building2, Brain, AlarmClock, BarChart3, Settings, NotebookPen, CalendarCheck, CalendarDays, FileText, MessagesSquare, MessageSquare,
+  LogOut, ShieldCheck, Building2, Brain, AlarmClock, BarChart3, Settings, NotebookPen, CalendarCheck, CalendarDays, FileText, MessagesSquare, MessageSquare,
   ChevronDown, ChevronLeft, ChevronRight, Plus, FileUp, FolderPlus, Trash2, Settings2, Table2, SquarePen, Sun, ListTodo,
   type LucideIcon,
 } from "lucide-react";
@@ -38,14 +38,15 @@ const MODE_ITEMS: { mode: Mode; label: string; icon: LucideIcon }[] = [
   { mode: "plan", label: t("计划"), icon: CalendarCheck },
 ];
 
-export function Sidebar({ open, adminOrg }: { open: boolean; adminOrg?: string }) {
+export function Sidebar({ open, adminOrg, demoReader = false, onLogout }: { open: boolean; adminOrg?: string; demoReader?: boolean; onLogout?: () => void | Promise<void> }) {
   const connection = useStore((s) => s.connection);
   const version = useBuildVersion();
   const [location, navigate] = useLocation();
   const recentItems = useRecent((s) => s.items);
   const notes = useNotes((s) => s.notes);
   const notesLoaded = useNotes((s) => s.loaded);
-  const mode = useSidebar((s) => s.mode);
+  const storedMode = useSidebar((s) => s.mode);
+  const mode = demoReader ? "notes" : storedMode;
   const recentOpen = useSidebar((s) => s.recentOpen);
   const width = useSidebar((s) => s.width);
   useEffect(() => { if (!useNotes.getState().loaded) void useNotes.getState().refresh(); }, []);
@@ -118,7 +119,7 @@ export function Sidebar({ open, adminOrg }: { open: boolean; adminOrg?: string }
         <HistoryButtons />
       </div>
       <div className="mode-switch" role="tablist" aria-label={t("主菜单")}>
-        {MODE_ITEMS.map(({ mode: m, label, icon: Icon }) => (
+        {MODE_ITEMS.filter(item => !demoReader || item.mode === "notes").map(({ mode: m, label, icon: Icon }) => (
           <button key={m} role="tab" aria-selected={mode === m} className={mode === m ? "on" : ""} title={label} aria-label={label}
             onClick={() => switchTo(m)}>
             <Icon size={17} strokeWidth={1.75} /><span>{label}</span>
@@ -176,15 +177,16 @@ export function Sidebar({ open, adminOrg }: { open: boolean; adminOrg?: string }
         )}
       </div>
       <nav className="sidebar-nav">
-        <InspirationButton />
-        {tools.map(({ href, label, icon: Icon, active }) => (
+        {!demoReader && <InspirationButton />}
+        {tools.filter(item => !demoReader || item.href.startsWith("/org/")).map(({ href, label, icon: Icon, active }) => (
           <Link key={href} href={href} title={label} aria-current={active ? "page" : undefined} className={`nav-item ${active ? "active" : ""}`}>
             <Icon size={16} strokeWidth={1.75} /><span>{label}</span>
           </Link>
         ))}
+        {demoReader && <button className="nav-item" onClick={() => void onLogout?.()}><LogOut size={16}/>{t("退出登录")}</button>}
       </nav>
       <div className={`conn ${connection}`}>
-        <i />{connection === "online" ? t("已连接") : connection === "connecting" ? t("正在连接…") : t("连接已断开，正在重试")}
+        {demoReader ? <><ShieldCheck size={14}/>{t("只读管理员")}</> : <><i />{connection === "online" ? t("已连接") : connection === "connecting" ? t("正在连接…") : t("连接已断开，正在重试")}</>}
         {version && <span className="conn-ver" title={t("版本 {hash}，构建于 {time}", { hash: version.hash, time: new Date(version.builtAt).toLocaleString() })}>{version.hash.slice(0, 7)}</span>}
       </div>
       <ResizeHandle />

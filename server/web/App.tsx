@@ -93,8 +93,8 @@ export function App() {
     // 令牌过期后换账号登录，丢弃上一位用户的内存缓存。
     if (signedInUser.current && signedInUser.current !== userId) { location.reload(); return; }
     signedInUser.current = userId;
-    auth.signedIn(userId,personalStorage);
-    if(demo){setDemoOrg(demo);setState("in");return;}
+    auth.signedIn(userId,personalStorage,!!demo);
+    setDemoOrg(demo ?? "");
     bindAccount(userId);
     if (readingLink) { setState("in"); return; }
     restoreSidebar();
@@ -102,7 +102,7 @@ export function App() {
     restorePins();
     setDraftAccount(userId);
     restoreOutbox();
-    void recordings.keys(userId).then(async keys => {
+    if (!demo) void recordings.keys(userId).then(async keys => {
       if (keys.length && !auth.changed()) (await import("./lib/meetings")).resumeRecordings(keys);
     }).catch(() => { /* 存储不可用时，录音器会提示并使用内存队列。 */ });
     setState("in");
@@ -159,7 +159,7 @@ export function App() {
   }, [state,demoOrg]);
 
   if (state === "checking") return <div className="login" />;
-  if(state==="in"&&demoOrg)return <Suspense fallback={<div className="login"/>}><DemoWorkspace org={demoOrg}/></Suspense>;
+
   if(state==="out"&&demoLogin&&!new URLSearchParams(location.search).has("login"))return (
     <div className="login"><div className="login-card">
       <img src={symbol} alt=""/><h1>Ardelva</h1>
@@ -174,7 +174,7 @@ export function App() {
   // 导出 PDF：单独的 A4 排版页（不带侧栏），见 ui/PrintNote.tsx
   const print = /^\/print\/([0-9A-Fa-f-]{36})$/.exec(location.pathname);
   if (print) return <PageBoundary label={t("导出页")}><PrintNote id={print[1].toUpperCase()} /></PageBoundary>;
-  return <Shell onLogout={async () => {
+  return <Shell demoOrg={demoOrg} onLogout={async () => {
     await finishSession();
     await auth.logout();
     sync.stop();
@@ -242,25 +242,25 @@ function Login({ mode, onDone, initialError }: { initialError?: string | null; m
   );
 }
 
-function Shell({ onLogout }: { onLogout: () => void | Promise<void> }) {
+function Shell({ onLogout, demoOrg }: { onLogout: () => void | Promise<void>; demoOrg?: string }) {
   // 手机上的主菜单（和 iOS 一样：点左上角图标，页面整体右移露出下面的主菜单）：换页面时收起（放在 store 里，面包屑等地方也能打开它）
   const open = useSidebar((s) => s.drawer);
   const setOpen = useSidebar((s) => s.setDrawer);
   const [location] = useLocation();
   const tree = useSidebar((s) => s.tree);
   useEffect(() => { setOpen(false); useSidebar.getState().setTree(false); }, [location, setOpen]);
-  useEffect(() => watchRuns(), []);
+  useEffect(() => { if (!demoOrg) return watchRuns(); }, [demoOrg]);
   // App 壳：点系统通知打开对应页面
   const [, navigate] = useLocation();
   useEffect(() => onShellOpen((path) => navigate(path)), [navigate]);
   // 界面语言属于账号：别的设备改了（或这台浏览器第一次登录）时跟上
   const configVersion = useStore((s) => s.configVersion);
-  useEffect(() => { API.config().then((r) => adoptLanguage(r.config.settings.language)).catch(() => undefined); }, [configVersion]);
+  useEffect(() => { if (demoOrg) return; API.config().then((r) => adoptLanguage(r.config.settings.language)).catch(() => undefined); }, [configVersion, demoOrg]);
   const mine = useLibraryMemberships(configVersion);
   const first = mine?.single && mine.orgs[0];
   const adminOrg = first && first.role !== "member" ? first.id : undefined;
   const menu = (
-    <button className="icon-btn mobile-only menu-btn" onClick={() => setOpen(true)} aria-label={t("主菜单")}><img src={symbol} alt="" /></button>
+    <button className="icon-btn mobile-only menu-btn" onClick={() => demoOrg ? useSidebar.getState().setTree(true) : setOpen(true)} aria-label={t("主菜单")}><img src={symbol} alt="" /></button>
   );
   // 打开时往左拖页面关上
   const [drag, setDrag] = useState(0);
@@ -282,6 +282,8 @@ function Shell({ onLogout }: { onLogout: () => void | Promise<void> }) {
     if (!s.moved || e.clientX - s.x < -width / 4) setOpen(false);
   };
 
+  if (demoOrg && !/^\/(notes|tables|templates|spaces|org|members|usage)(\/|$)/.test(location)) return <Redirect to="/notes" replace />;
+
   // 从 App 打开的设置：只有那一节
   if (embedded() && location === "/settings") return <main className="main embed"><PageBoundary label={t("设置")}><EmbeddedSettings /></PageBoundary><RunNotices /></main>;
 
@@ -289,15 +291,17 @@ function Shell({ onLogout }: { onLogout: () => void | Promise<void> }) {
     <LibraryDirectory mine={mine}>
     <div className={`shell ${open ? "menu-open" : ""} ${drag ? "dragging" : ""}`} style={drag ? { ["--menu-drag" as string]: `${drag}px` } : undefined}>
       {/* 桌面：左侧栏；手机：只在看知识库文件树时从左边滑出 */}
-      <Sidebar open={tree} adminOrg={adminOrg} />
+      <Sidebar open={tree} adminOrg={adminOrg} demoReader={!!demoOrg} onLogout={onLogout} />
       {tree && <div className="scrim mobile-only" onClick={() => useSidebar.getState().setTree(false)} />}
-      <MobileMenu open={open} adminOrg={adminOrg} />
+      {!demoOrg && <MobileMenu open={open} adminOrg={adminOrg} />}
       <main className="main">
         {open && <div className="page-scrim mobile-only" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={() => { start.current = null; setDrag(0); }}
           role="button" aria-label={t("关闭主菜单")} />}
         <Switch>
+          {demoOrg && <Route path="/members"><DemoWorkspace org={demoOrg} menu={menu}/></Route>}
+          {demoOrg && <Route path="/usage"><DemoWorkspace org={demoOrg} menu={menu}/></Route>}
           <Route path="/notes/:id?">{(p) => <PageBoundary label={t("知识库")}><NotesPage id={p.id?.toUpperCase()} menu={menu} /></PageBoundary>}</Route>
-          <Route path="/spaces"><PageBoundary label={t("团队空间")}><TeamSpaces menu={menu}/></PageBoundary></Route>
+          <Route path="/spaces"><PageBoundary label={t("团队空间")}><TeamSpaces menu={menu} demoReader={!!demoOrg}/></PageBoundary></Route>
           <Route path="/tables/:id?">{(p) => <PageBoundary label={t("表格")}><TablesPage id={p.id} menu={menu} /></PageBoundary>}</Route>
           <Route path="/templates"><PageBoundary label={t("模板")}><TemplatesPage menu={menu} /></PageBoundary></Route>
           <Route path="/skills"><PageBoundary label={t("技能")}><SkillsPage menu={menu} /></PageBoundary></Route>
@@ -312,12 +316,12 @@ function Shell({ onLogout }: { onLogout: () => void | Promise<void> }) {
           <Route path="/tasks"><PageBoundary label={t("定时任务")}><TasksPage menu={menu} /></PageBoundary></Route>
           <Route path="/stats"><PageBoundary label={t("运行统计")}><StatsPage menu={menu} /></PageBoundary></Route>
           <Route path="/settings"><PageBoundary label={t("设置")}><SettingsPage menu={menu} onLogout={onLogout} /></PageBoundary></Route>
-          <Route path="/org/:id">{(p) => <PageBoundary label={t("组织")}><OrgPage key={p.id} id={p.id} menu={menu} /></PageBoundary>}</Route>
+          <Route path="/org/:id">{(p) => <PageBoundary label={t("组织")}>{demoOrg ? <DemoWorkspace org={demoOrg} menu={menu}/> : <OrgPage key={p.id} id={p.id} menu={menu} />}</PageBoundary>}</Route>
           <Route path="/join/:code">{(p) => <PageBoundary label={t("组织")}><JoinPage key={p.code} code={p.code} menu={menu} /></PageBoundary>}</Route>
           <Route path="/c/:id">{(p) => <ConversationsPage mode="open" id={p.id.toUpperCase()} menu={menu} />}</Route>
           <Route><ConversationsPage mode="home" menu={menu} /></Route>
         </Switch>
-        <MobileTabs />
+        <MobileTabs libraryOnly={!!demoOrg} />
       </main>
       <RunNotices />
       <ToastHost />

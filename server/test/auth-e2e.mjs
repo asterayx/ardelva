@@ -168,7 +168,7 @@ async function main() {
   const cwd = testWorkspace([
     `AUTH_TOKENS={"${LEGACY}":"tester"}`, "MASTER_KEY=local-master-key", "DEFAULT_SEARCH_MCP=off",
     `OIDC_ISSUER=${ISSUER}`, `OIDC_CLIENT_ID=${CLIENT_ID}`, `OIDC_CLIENT_SECRET=${CLIENT_SECRET}`,
-    ...(demo?["DEMO_SSO=on","ORG_SINGLE=on","ORG_CREATE=allowlist","ORG_CREATORS=tester","PERSONAL_STORAGE=local"]:[]),
+    ...(demo?["DEMO_SSO=on","ORG_SINGLE=on","ORG_CREATE=allowlist","ORG_CREATORS=tester","PERSONAL_STORAGE=sync"]:[]),
     `USER_ALIASES={"old-owner":"tester"}`,
   ].join("\n") + "\n");
   let out = "";

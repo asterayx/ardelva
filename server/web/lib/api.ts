@@ -11,7 +11,7 @@ export type { ChatMessage, Conversation, RunRecord, UserConfig, ScheduledTask, S
 export type { PendingCall, Attachment, ToolCall, RunStepLog } from "../../src/protocol";
 
 const OWNER_KEY = "ardelva.activeAccount";
-let identity: { userId: string; token: string; local:boolean; synced:boolean } | undefined;
+let identity: { userId: string; token: string; local:boolean; synced:boolean; demo:boolean } | undefined;
 const storedToken = () => localStorage.getItem(TOKEN_KEY) ?? "";
 const TOKEN_KEY = "ardelva.token";
 /// 用户主动退出过：下次登录让 Logto 重新询问账号，而不是沿用浏览器里还在的 Logto 登录状态
@@ -70,6 +70,7 @@ export const auth = {
   },
   /// 登录成功后调用：之后的登录恢复默认（沿用 Logto 登录状态）
   get syncedLibrary() { return identity?.synced===true; },
+  get demoReader() { return identity?.demo === true; },
   get localLibrary() { return identity?.local===true; },
   // 同一浏览器的标签页共用个人库，其他登录设备不能代写。
   get localLibraryId() {
@@ -81,8 +82,8 @@ export const auth = {
     localStorage.setItem(key, fresh);
     return fresh;
   },
-  signedIn(userId: string, storage?:string) {
-    identity = { userId, token: storedToken(),local:storage==="local",synced:storage==="sync" };
+  signedIn(userId: string, storage?:string, demo = false) {
+    identity = { userId, token: storedToken(),local:demo || storage==="local", synced:!demo && storage==="sync", demo };
     localStorage.setItem(OWNER_KEY, userId);
     localStorage.removeItem(SIGNED_OUT_KEY);
   },

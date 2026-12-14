@@ -1,3 +1,4 @@
+import { accountKey } from "../../lib/account";
 import {useLibraryFolder} from "../../lib/libraryNavigation";
 // 模板、日记、标签浏览、笔记设置。
 import { lang, t } from "../../lib/i18n";
@@ -21,10 +22,15 @@ let cached: NoteSettings | null = null;
 let loading: Promise<void> | undefined;
 const listeners = new Set<(s: NoteSettings) => void>();
 
+function demoSettings(): Record<string, string | number | boolean> {
+  try { return {language: lang, ...JSON.parse(localStorage.getItem(accountKey("demo.noteSettings")) ?? "{}")}; }
+  catch { return {language: lang}; }
+}
+
 export async function populateTemplates(){
   if(!auth.localLibrary)return NotesAPI.seedTemplates();
   await loading;
-  const s=cached??noteSettings((await API.config()).config.settings);
+  const s=cached??noteSettings(auth.demoReader ? demoSettings() : (await API.config()).config.settings);
   return NotesAPI.seedTemplates({notesTemplateFolder:s.templateFolder,language:s.lang,notesDailyTemplate:s.dailyTemplate});
 }
 
@@ -33,6 +39,7 @@ export function useNoteSettings(): [NoteSettings, (patch: Partial<NoteSettings>)
   const [s, setS] = useState<NoteSettings>(cached ?? noteSettings({ language: lang }));
   useEffect(() => {
     listeners.add(setS);
+    if (auth.demoReader && !cached) cached = noteSettings(demoSettings());
     if (cached) setS(cached);
     else loading ??= API.config().then(c => {
       if (cached) return; // 请求期间用户已保存新配置
@@ -51,6 +58,13 @@ export function useNoteSettings(): [NoteSettings, (patch: Partial<NoteSettings>)
     if (patch.audioRetention !== undefined) p.meetingAudioRetention = patch.audioRetention;
     if (patch.trashDays !== undefined) p.notesTrashDays = patch.trashDays;
     if (patch.liveCaptions !== undefined) p.meetingLiveCaptions = patch.liveCaptions;
+    if (auth.demoReader) {
+      const settings = {...demoSettings(), ...p};
+      localStorage.setItem(accountKey("demo.noteSettings"), JSON.stringify(settings));
+      cached = noteSettings(settings);
+      listeners.forEach(f => f(cached!));
+      return;
+    }
     const r = await API.configOps([{ op: "settings", patch: p }]);
     cached = noteSettings(r.config.settings);
     listeners.forEach((f) => f(cached!));
