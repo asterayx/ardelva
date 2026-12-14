@@ -76,7 +76,9 @@ function bodySize(body: BodyInit | null | undefined): number {
 
 // Only retain public API verbs. Custom paths may contain a document, user
 // identifier or a signed link even when query parameters are discarded.
-function route(path: string): string {
+function route(path: string, kind?: string): string {
+  // Internal sandbox labels drive usage statistics. Never keep a caller's dynamic prefix.
+  if (kind === "sandbox") return path === "/attachment" || path === "/run_python" ? path : "/";
   const match = /\/(chat\/completions|messages|completions|responses|embeddings|rerank|audio\/transcriptions|audio\/speech|search|extract|mcp)\/?$/i.exec(path);
   return match ? "/" + match[1].toLowerCase() : "/";
 }
@@ -183,7 +185,7 @@ export class ApiLog implements ApiSink {
     try {
       this.sql.exec(`INSERT INTO api_calls (ts, kind, service, model, method, host, path, status, ok, ttfb_ms, duration_ms, bytes_in, bytes_out,
         error, input_tokens, output_tokens, cache_read_tokens, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        c.ts, c.kind, c.service.slice(0, 100), c.model, c.method, c.host, route(c.path), c.status, c.ok ? 1 : 0, c.ttfbMs, c.durationMs,
+        c.ts, c.kind, c.service.slice(0, 100), c.model, c.method, c.host, route(c.path, c.kind), c.status, c.ok ? 1 : 0, c.ttfbMs, c.durationMs,
         c.bytesIn, c.bytesOut, safeError(c.error, c.status), c.inputTokens, c.outputTokens, c.cacheReadTokens, c.note);
       // 只保留 30 天
       if (++this.inserts % 200 === 1) this.sql.exec("DELETE FROM api_calls WHERE ts < ?", Date.now() - 30 * 86400_000);
@@ -229,7 +231,7 @@ export class ApiLog implements ApiSink {
 function rowToCall(r: Record<string, SqlStorageValue>): ApiCall & { id: number } {
   return {
     id: Number(r.id), ts: Number(r.ts), kind: String(r.kind) as ApiKind, service: String(r.service), model: (r.model as string) ?? null,
-    method: String(r.method), host: String(r.host), path: route(String(r.path)), status: Number(r.status), ok: Number(r.ok) === 1,
+    method: String(r.method), host: String(r.host), path: route(String(r.path), String(r.kind)), status: Number(r.status), ok: Number(r.ok) === 1,
     ttfbMs: Number(r.ttfb_ms), durationMs: Number(r.duration_ms), bytesIn: Number(r.bytes_in), bytesOut: Number(r.bytes_out),
     error: safeError((r.error as string) ?? null, Number(r.status)), inputTokens: r.input_tokens == null ? null : Number(r.input_tokens),
     outputTokens: r.output_tokens == null ? null : Number(r.output_tokens),
