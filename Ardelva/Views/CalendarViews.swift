@@ -1433,10 +1433,40 @@ struct CalendarEventDraft: Decodable {
     /// 今天页 / 「新建待办或日程」：助理判断是待办（给截止日期）还是日程（给表单）。
     /// 没有日历权限时不带忙闲（待办用不到，也不为这一步弹权限）
     enum Quick { case task(due: String?, text: String?), event(CalendarEventDraft) }
-    static func quick(api: CloudAPI, store: EKEventStore, text: String, inspiration: Bool = false) async throws -> Quick {
+    struct PlannedTask: Codable {
+        let text: String
+        let due: String?
+    }
+    private struct QuickReply: Decodable {
+        let kind: String
+        let due: String?
+        let text: String?
+        let draft: CalendarEventDraft?
+        let tasks: [PlannedTask]?
+        let events: [CalendarEventDraft]?
+    }
+
+    static func quick(api: CloudAPI, store: EKEventStore, text: String) async throws -> Quick {
+        let r = try await requestQuick(api: api, store: store, text: text, inspiration: false)
+        if r.kind == "task" { return .task(due: r.due, text: r.text) }
+        guard let d = r.draft else { throw URLError(.cannotParseResponse) }
+        return .event(d)
+    }
+
+    static func inspirationPlan(api: CloudAPI, store: EKEventStore, text: String) async throws
+        -> (tasks: [PlannedTask], events: [CalendarEventDraft]) {
+        let r = try await requestQuick(api: api, store: store, text: text, inspiration: true)
+        if r.kind == "batch", let tasks = r.tasks, let events = r.events, !tasks.isEmpty || !events.isEmpty {
+            return (tasks, events)
+        }
+        if r.kind == "task", let item = r.text, !item.isEmpty { return ([PlannedTask(text: item, due: r.due)], []) }
+        if r.kind == "event", let draft = r.draft { return ([], [draft]) }
+        throw URLError(.cannotParseResponse)
+    }
+
+    private static func requestQuick(api: CloudAPI, store: EKEventStore, text: String, inspiration: Bool) async throws -> QuickReply {
         struct Interval: Encodable { let start: Int64; let end: Int64 }
-        struct Body: Encodable { let text: String; let busy: [Interval]; let classify = true }
-        struct Reply: Decodable { let kind: String; let due: String?; let draft: CalendarEventDraft? }
+        struct Body: Encodable { let text: String; let busy: [Interval]; let classify = true; let inspiration: Bool }
         var intervals: [Interval] = []
         if EKEventStore.authorizationStatus(for: .event) == .fullAccess {
             let now = Date.now
@@ -1446,10 +1476,8 @@ struct CalendarEventDraft: Decodable {
                 .prefix(500)
                 .map { Interval(start: Int64($0.startDate.timeIntervalSince1970 * 1000), end: Int64($0.endDate.timeIntervalSince1970 * 1000)) }
         }
-        let r = try await api.request("POST", "/calendar/draft", body: Body(text: text, busy: intervals, inspiration: inspiration), as: Reply.self, timeout: 90)
-        if r.kind == "task" { return .task(due: r.due, text: r.text) }
-        guard let d = r.draft else { throw URLError(.cannotParseResponse) }
-        return .event(d)
+        return try await api.request("POST", "/calendar/draft", body: Body(text: text, busy: intervals, inspiration: inspiration),
+                                     as: QuickReply.self, timeout: 90)
     }
 
     /// 本机模式（没有助理）：按规则认出日期（今天 / 明天 / 后天 / @周五 等）和钟点，其余文字当标题，一小时，

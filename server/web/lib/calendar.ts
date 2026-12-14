@@ -98,6 +98,10 @@ export const useEventFill = create<{ fill: EventDraft | null; n: number; open: (
   clear: () => set({ fill: null }),
 }));
 
+export type PlannedTask = {text: string; due: string | null};
+type InspirationResult = ({kind:"task"} & PlannedTask) | {kind:"event"; draft:EventDraft}
+  | {kind:"batch"; tasks:PlannedTask[]; events:EventDraft[]};
+
 export const CalAPI = {
   setup: () => api<CalSetup>("GET", "/calendar/accounts"),
   addCalDAV: (b: { preset: string; url?: string; username: string; password: string; name?: string; email?: string }) => api<{ account: CalAccount }>("POST", "/calendar/accounts", b),
@@ -113,7 +117,8 @@ export const CalAPI = {
   remove: (id: string, scope: Scope, notify: boolean) => api("DELETE", `/calendar/events?id=${encodeURIComponent(id)}&scope=${scope}&notify=${notify ? 1 : 0}`),
   draft: (text: string) => api<{ draft: EventDraft }>("POST", "/calendar/draft", { text }),
   /// 今天页：助理判断是待办（截止日期）还是日程（表单）
-  quick: (text: string, inspiration?: boolean) => api<{ kind: "task"; due: string | null; text?: string } | { kind: "event"; draft: EventDraft }>("POST", "/calendar/draft", { text, classify: true, inspiration }),
+  quick: (text: string) => api<{ kind: "task"; due: string | null } | { kind: "event"; draft: EventDraft }>("POST", "/calendar/draft", { text, classify: true }),
+  inspiration: (text: string) => api<InspirationResult>("POST", "/calendar/draft", { text, classify: true, inspiration: true }),
   rsvp: (id: string, status: "ACCEPTED" | "DECLINED" | "TENTATIVE") => api("POST", "/calendar/rsvp", { id, status }),
 };
 

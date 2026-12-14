@@ -746,6 +746,8 @@ struct NoteDetailView: View {
     @State private var inspirationJob: Task<Void, Never>?
     @State private var scheduling = false
     @State private var scheduledBody: String?
+    @State private var pendingEvents: [CalendarEventDraft] = []
+    @State private var eventSaved = false
     @State private var planNotice: String?
     private struct EventPreview: Identifiable {
         let id = UUID()
@@ -1150,10 +1152,18 @@ struct NoteDetailView: View {
                 save()
             }
         }
-        .sheet(item: $eventPreview) { preview in
+        .sheet(item: $eventPreview, onDismiss: {
+            guard eventSaved else { return }
+            eventSaved = false
+            if let next = pendingEvents.first, let body = scheduledBody {
+                eventPreview = EventPreview(draft: next, source: body)
+            }
+        }) { preview in
             let day = Date(timeIntervalSince1970: (preview.draft.start ?? Date.now.timeIntervalSince1970 * 1000) / 1000)
             EventEditSheet(store: EventKitService.shared.store, day: day, draft: preview.draft, onSaved: {
-                scheduledBody = preview.source
+                guard scheduledBody == preview.source, !pendingEvents.isEmpty else { return }
+                pendingEvents.removeFirst()
+                eventSaved = true
                 planNotice = String(localized: "已添加日程")
             }).ignoresSafeArea()
         }
@@ -1241,6 +1251,8 @@ struct NoteDetailView: View {
         .onChange(of: path) { old, new in
             stopInspirationJob()
             scheduledBody = nil
+            pendingEvents = []
+            eventSaved = false
             planNotice = nil
             eventPreview = nil
             if !detached && notes.visiblePath == old { notes.visiblePath = new }
@@ -1300,28 +1312,29 @@ struct NoteDetailView: View {
                     errorText = String(localized: "请先输入内容"); return
                 }
                 if case .schedule = action {
-                    if body == scheduledBody { planNotice = String(localized: "已添加到计划"); return }
-                    guard let api = notes.cloudAPI else { throw CloudError.notConfigured }
-                    let result = try await CalendarEventDraft.quick(api: api, store: EventKitService.shared.store,
-                                                                    text: body, inspiration: true)
-                    guard !Task.isCancelled, session == notes.library.session, path == original else { return }
-                    guard !editor.isDictating, try await editor.flushEdits(), text == source else {
-                        if !Task.isCancelled { errorText = String(localized: "原文有改动，请重新添加") }
-                        return
-                    }
-                    guard !Task.isCancelled, session == notes.library.session, path == original else { return }
-                    switch result {
-                    case .task(let due, let item):
-                        guard let item, !item.isEmpty else { errorText = String(localized: "未识别到明确的日程或待办"); return }
-                        _ = try await notes.addTask(item, due: due, NoteTemplates.settings(store.settings))
+                    if body != scheduledBody {
+                        guard let api = notes.cloudAPI else { throw CloudError.notConfigured }
+                        let plan = try await CalendarEventDraft.inspirationPlan(api: api, store: EventKitService.shared.store, text: body)
                         guard !Task.isCancelled, session == notes.library.session, path == original else { return }
+                        guard !editor.isDictating, try await editor.flushEdits(), text == source else {
+                            if !Task.isCancelled { errorText = String(localized: "原文有改动，请重新添加") }
+                            return
+                        }
+                        guard !Task.isCancelled, session == notes.library.session, path == original else { return }
+                        if !plan.tasks.isEmpty {
+                            try await notes.addPlannedTasks(plan.tasks)
+                            guard !Task.isCancelled, session == notes.library.session, path == original else { return }
+                            planNotice = plan.tasks.count == 1 ? String(localized: "已添加待办") + " · " + plan.tasks[0].text
+                                : String(localized: "已添加 \(plan.tasks.count) 条待办")
+                        }
                         scheduledBody = body
-                        planNotice = String(localized: "已添加待办") + " · " + item
-                    case .event(let draft):
-                        _ = try await EventKitService.shared.events()
-                        guard !Task.isCancelled, session == notes.library.session, path == original else { return }
-                        eventPreview = EventPreview(draft: draft, source: body)
+                        pendingEvents = plan.events
+                        if pendingEvents.isEmpty { return }
                     }
+                    guard let draft = pendingEvents.first else { planNotice = String(localized: "已添加到计划"); return }
+                    _ = try await EventKitService.shared.events()
+                    guard !Task.isCancelled, session == notes.library.session, path == original else { return }
+                    eventPreview = EventPreview(draft: draft, source: body)
                     return
                 }
                 guard case .translate(let target) = action else { return }

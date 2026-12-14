@@ -23,7 +23,7 @@ import { merge3 } from "./merge";
 import { buildPrintJob, pdfFileName, type PrintJob } from "./pdf";
 import { PdfExportError, PdfExports, type PdfExport, type PdfFingerprint } from "./pdfexports";
 import type { BrandConfig, LogoRef } from "./brand";
-import { JOT_HEADING, appendJot, journalItems, jotKey, jotLinks, jotTime, appendJotItem, withChatSection, withChats } from "./journal";
+import { JOT_HEADING, appendJot, journalItems, jotKey, jotLinks, jotTime, appendJotItem, plannedTaskLines, withChatSection, withChats } from "./journal";
 import { parentKey, parentTarget, excerptOf, pageResultText, parsePageQuery, runPageQuery, type PageEntry } from "./pages";
 import { categoryInstructions, noteProps, noteType, pageTypes, typeName, typeOf, CATEGORY_NAMES_EN, type PageType } from "./pagetypes";
 import { localName, type FolderKind, type NoteLang } from "./lang";
@@ -604,6 +604,16 @@ export class NotesService {
     if (!t) throw new NoteError("内容是空的");
     if (t.length > 2000) throw new NoteError("太长了：一条待办不超过 2000 字");
     const line = `- [ ] ${t}${due ? ` 📅 ${due}` : ""}`;
+    return this.appendTasks(line, device);
+  }
+
+  async addPlannedTasks(items: unknown, device: string | null) {
+    const line = plannedTaskLines(items);
+    if (!line) throw new NoteError("未识别到明确的日程或待办");
+    return this.appendTasks(line, device);
+  }
+
+  private async appendTasks(line: string, device: string | null) {
     const p = this.dailyNotePath();
     if (!p) throw new NoteError("日记的文件夹或文件名格式设置不合法");
     const r = this.byPath(p);

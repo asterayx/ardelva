@@ -369,3 +369,4 @@
 "原文有改动，请重新添加" = "The original changed. Please try adding it again.";
 "已添加到计划" = "Already added to your plan";
 "未识别到明确的日程或待办" = "No clear event or task was found";
+"已添加 %lld 条待办" = "Added %lld tasks";
