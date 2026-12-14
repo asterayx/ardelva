@@ -2,15 +2,16 @@
 // 今天：左边是今天和之后 7 天的日程（会议点「记笔记」开始会议记录，「临时会议」不在日历里），右边是已过期、今天、明天的待办和今天完成的；
 // 日历：周 / 日视图（Calendar.tsx）；待办：全部笔记的待办按 已过期 / 今天 / 明天 / 7 天内 / 以后 / 无日期 汇总。
 // 待办和日程以前在笔记页侧栏，现在都在这里；笔记里的 ```tasks / ```calendar 查询块照旧。
-import { useMemo, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { Link, useLocation } from "wouter";
-import { CalendarDays, CircleCheck, ChevronRight, ListTodo, Sun } from "lucide-react";
+import { ArrowUp, CalendarDays, CircleCheck, ChevronRight, ListTodo, Loader2, Sparkles, Sun } from "lucide-react";
 import { GROUP_LABEL, compareTasks, taskGroup, type TaskGroup } from "../../src/notes/todo";
 import { useTodoSync, type TaskItem } from "../lib/todo";
 import { AgendaPanel } from "./notes/Meeting";
-import { QuickAdd, TaskRow, TodoPanel, TodoRetry, taskKey, useTaskKeys } from "./notes/Todos";
+import { TaskRow, TodoPanel, TodoRetry, taskKey, useTaskKeys } from "./notes/Todos";
 import { setPendingLine } from "./notes/Templates";
 import { parseLinks, resolveLink, useNotes } from "../lib/notes";
+import { usePlanCapture } from "./PlanCapture";
 import { CalendarPage } from "./Calendar";
 import { TopBar } from "./common";
 import { t } from "../lib/i18n";
@@ -45,36 +46,56 @@ export function PlanPage({ view, menu }: { view: PlanView; menu: ReactNode }) {
   const tabs = (
     <nav className="plan-tabs" aria-label={t("计划")}>
       {VIEWS.map(({ key, href, label, icon: Icon }) => (
-        <Link key={key} href={href} className={view === key ? "active" : ""}><Icon size={14} />{label}</Link>
+        <Link key={key} href={href} aria-label={label} aria-current={view === key ? "page" : undefined} className={view === key ? "active" : ""}><Icon size={14} /><span>{label}</span></Link>
       ))}
     </nav>
   );
-  const top = <TopBar menu={menu} title={tabs} />;
-  // 三页顶上同一个快速添加框（同样的位置、宽度、样子）：今天页待办和日程都能加，日历页只建日程，待办页只加待办
-  const add = (
-    <div className="plan-add">
-      <QuickAdd kind={view === "today" ? "any" : view === "calendar" ? "event" : "task"} defaultToday={view === "today"} />
-    </div>
-  );
-  if (view === "calendar") return <CalendarPage menu={menu} top={top} add={add} />;
   return (
     <>
-      {top}
-      <div className="page plan-page">
-        {add}
-        {view === "today" ? <PlanToday menu={menu} /> : <PlanTodo />}
-      </div>
+      <TopBar menu={menu} title={tabs}><PlanInput /></TopBar>
+      {view === "calendar" ? <CalendarPage /> : (
+        <div className="page plan-page">
+          {view === "today" ? <PlanToday /> : <PlanTodo />}
+        </div>
+      )}
     </>
   );
 }
 
-/// 今天：左边今天的时间网格（可以把右边的待办拖进去排时间）和之后几天的日程，右边近期待办和快速添加（参考 Sunsama、Notion Calendar）
-function PlanToday({ menu }: { menu: ReactNode }) {
+function PlanInput() {
+  const [text, setText] = useState("");
+  const body = text.trim();
+  const {busy, schedule, dialogs} = usePlanCapture(() => ({body}), () => setText(""));
+  return (
+    <>
+      <form className="todo-add plan-input" aria-busy={busy} onSubmit={e => {
+        e.preventDefault();
+        if (body && !busy) void schedule();
+      }}>
+        {!body && <Sparkles size={16} aria-hidden />}
+        <input className="todo-add-input" value={text} disabled={busy} enterKeyHint="send"
+          aria-label={t("新建待办或日程")} placeholder={t("添加待办或日程…")}
+          onChange={e => setText(e.target.value)}
+          onKeyDown={e => {
+            if (e.key === "Escape") e.currentTarget.blur();
+            if (e.key === "Enter" && (e.nativeEvent.isComposing || e.keyCode === 229)) e.preventDefault();
+          }} />
+        {body && <button type="submit" disabled={busy} aria-label={t("添加到计划")} title={t("添加到计划")}>
+          {busy ? <Loader2 size={16} className="spin" /> : <ArrowUp size={17} />}
+        </button>}
+      </form>
+      {dialogs}
+    </>
+  );
+}
+
+/// 今天：左边今天的时间网格（可以把右边的待办拖进去排时间）和之后几天的日程，右边近期待办（参考 Sunsama、Notion Calendar）
+function PlanToday() {
   const [, navigate] = useLocation();
   return (
     <div className="plan-today">
       <section className="plan-col plan-timeline">
-        <CalendarPage menu={menu} compact />
+        <CalendarPage compact />
         <h2 className="plan-h">{t("之后几天")}</h2>
         <AgendaPanel skipToday />
       </section>
@@ -86,7 +107,7 @@ function PlanToday({ menu }: { menu: ReactNode }) {
   );
 }
 
-/// 已过期、今天、明天的待办和今天完成的；上面快速添加（没写日期就是今天），键盘可以上下选、勾掉、改期
+/// 已过期、今天、明天的待办和今天完成的；键盘可以上下选、勾掉、改期
 function SoonTodos({ onOpen }: { onOpen: (t: TaskItem) => void }) {
   const { tasks, today, loaded, error } = useTodoSync();
   const { groups, doneToday, later } = useMemo(() => {
@@ -120,7 +141,7 @@ function SoonTodos({ onOpen }: { onOpen: (t: TaskItem) => void }) {
         <CircleCheck size={21} aria-hidden="true" />
         <div>
           <strong>{t("今天和明天暂无待办")}</strong>
-          <p>{later > 0 ? t("之后还有 {n} 条", { n: later }) : t("在上方输入「交报价单」添加今天的待办。")}</p>
+          <p>{later > 0 ? t("之后还有 {n} 条", { n: later }) : t("在上方输入「今天交报价单」添加待办。")}</p>
         </div>
       </div>}
       {order.map((k) => section(k, t(GROUP_LABEL[k]), groups.get(k)!))}

@@ -4,7 +4,7 @@ import { create } from "zustand";
 import type { PlannedTask } from "./calendar";
 import { api } from "./api";
 import { useNotes } from "./notes";
-import { dateFromWord, shortDate, type NoteTask, type DateField } from "../../src/notes/todo";
+import { dateFromWord, shortDate, taskGroup, type NoteTask, type DateField } from "../../src/notes/todo";
 import { lang, locale, t } from "./i18n";
 
 const addDay = (d: string, n: number) => new Date(Date.UTC(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10) + n)).toISOString().slice(0, 10);
@@ -31,6 +31,8 @@ export type TaskItem = NoteTask & { noteId: string; path: string; rev: number };
 interface TodoState {
   today: string;
   tasks: TaskItem[];
+  closed: Set<string>;
+  setClosed(groups: Set<string>): void;
   loaded: boolean;
   error: string | null;
   seq: number;
@@ -51,6 +53,11 @@ let again = false;
 export const useTodos = create<TodoState>((set, get) => ({
   today: localToday(),
   tasks: [],
+  closed: closedTodoGroups(),
+  setClosed: (closed) => {
+    set({closed});
+    try { localStorage.setItem("ardelva.todoClosed", JSON.stringify([...closed])); } catch { /* 隐私模式下保留本次会话的状态 */ }
+  },
   loaded: false,
   error: null,
   seq: -1,
@@ -154,17 +161,34 @@ export async function rescheduleTask(task: TaskItem, due: string | null, toast: 
   });
 }
 
-/// 快速添加：记进今天手帐的「随手记」，末尾的 @明天 由服务器解析成到期日；规则认不出、像是写了时间的（「月底前」）
-/// 服务器问模型；都没有时用 defaultDue
-export async function addTask(text: string, due?: string | null, defaultDue?: string | null) {
-  const r = await api<{ line: string; note: { id: string; path: string } }>("POST", "/notes/tasks/add", { text, due: due ?? undefined, defaultDue: defaultDue ?? undefined });
-  void useTodos.getState().refresh();
-  return r;
+function closedTodoGroups(): Set<string> {
+  try { return new Set(JSON.parse(localStorage.getItem("ardelva.todoClosed") ?? '["later","nodate"]')); }
+  catch { return new Set(["later", "nodate"]); }
+}
+
+// 从任何页面添加后，切到待办时都能看到新写入的条目。
+function revealAddedTasks(dates: (string | null)[]) {
+  const {today, refresh, closed, setClosed} = useTodos.getState();
+  void refresh();
+  const next = new Set(closed);
+  for (const due of dates) {
+    const group = taskGroup({due, done: false, cancelled: false, scheduled: null, start: null}, today);
+    if (group) next.delete(group);
+  }
+  if (next.size !== closed.size) setClosed(next);
+}
+
+/// App 独立待办屏的离线添加，末尾的 @明天 由本地笔记库解析。
+export async function addTask(text: string, due: string | null) {
+  const r = await api<{ line: string }>("POST", "/notes/tasks/add", { text, due: due ?? undefined });
+  const savedDue = /📅 (\d{4}-\d{2}-\d{2})$/.exec(r.line)?.[1] ?? null;
+  revealAddedTasks([savedDue]);
+  return {line: r.line, due: savedDue};
 }
 
 export async function addPlannedTasks(items: PlannedTask[]) {
   await api("POST", "/notes/tasks/add", {items});
-  void useTodos.getState().refresh();
+  revealAddedTasks(items.map(item => item.due));
 }
 
 /// [[链接|别名]] 显示成文字

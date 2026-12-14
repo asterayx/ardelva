@@ -1424,7 +1424,7 @@ html.print-page, html.print-page body, html.print-page #root { height: auto; min
 
 /* 「计划」：今天 / 日历 / 待办 */
 .plan-tabs { display: inline-flex; gap: 2px; padding: 2px; border-radius: 9px; background: rgba(127, 120, 105, 0.1); }
-.plan-tabs a { display: inline-flex; align-items: center; gap: 5px; padding: 4px 12px; border-radius: 7px; font-size: 13.5px; font-weight: 500; color: var(--ink-2); }
+.plan-tabs a { display: inline-flex; min-height: 32px; justify-content: center; align-items: center; gap: 5px; padding: 4px 12px; border-radius: 7px; font-size: 13.5px; font-weight: 500; color: var(--ink-2); }
 .plan-tabs a:hover { text-decoration: none; color: var(--ink); }
 .plan-tabs a.active { background: var(--card); color: var(--ink); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08); }
 .plan-page { overflow-y: auto; }
@@ -1437,6 +1437,23 @@ html.print-page, html.print-page body, html.print-page #root { height: auto; min
   .plan-today { grid-template-columns: 1fr; gap: 18px; padding: 8px 12px 32px; }
   .plan-single { padding: 8px 10px 32px; }
   .plan-tabs a { padding: 4px 10px; }
+}
+
+/* 计划三页共用顶栏，小屏优先保留页签文字和输入空间。 */
+.topbar:has(.plan-tabs) h1 { flex: none; display: flex; }
+.topbar .plan-input { flex: 1; min-width: 0; max-width: 520px; margin: 0 0 0 auto; padding: 0 4px 0 12px; gap: 6px; box-shadow: var(--depth); }
+.plan-input > svg { color: var(--action); flex: none; }
+.plan-input button { display: grid; place-items: center; flex: none; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 50%; background: var(--action); color: var(--card); cursor: pointer; }
+.plan-input button:disabled { cursor: wait; }
+@media (max-width: 560px) {
+  .topbar:has(.plan-tabs) { padding-inline: 4px 8px; gap: 5px; }
+  .plan-tabs a { min-width: 40px; min-height: 36px; padding-inline: 6px; }
+  .plan-tabs:lang(zh) svg, .plan-tabs:not(:lang(zh)) span { display: none; }
+  .topbar .plan-input { padding-left: 8px; gap: 4px; }
+  .plan-input input::placeholder { font-size: 13px; }
+}
+@media (max-width: 380px) {
+  .plan-input > svg { display: none; }
 }
 
 /* 设置 → 技能 */
@@ -1876,15 +1893,12 @@ body.sidebar-resizing { cursor: col-resize; user-select: none; }
   .plan-today > .plan-timeline { order: 2; }
 }
 
-/* 计划三页顶上的快速添加：同样的位置、宽度、高度 */
+/* App 独立待办屏的离线输入 */
 .plan-add { width: 100%; max-width: 760px; margin: 14px auto 2px; padding: 0 18px; box-sizing: border-box; flex: none; }
 .plan-add .todo-add { margin: 0; padding: 9px 12px; border-radius: 12px; }
 .plan-add .todo-add .todo-date { display: inline-flex; align-items: center; gap: 4px; }
-.cal-page > .plan-add { padding: 0; }
-.plan-page > .plan-add + .plan-today, .plan-page > .plan-add + .plan-single { padding-top: 10px; }
 @media (max-width: 820px) {
   .plan-add { margin-top: 8px; padding: 0 10px; }
-  .cal-page > .plan-add { padding: 0; }
 }
 
 /* MARK: 表格（ui/Tables.tsx） */
@@ -2483,7 +2497,7 @@ button.dt-chip { cursor: pointer; }
   .convs-head { padding: 6px 12px 0; }
   .convs-head .icon-btn { width: 42px; height: 42px; }
   .convs-filter button { min-height: 38px; }
-  .plan-page > .plan-add, .plan-page > .plan-today { padding-inline: 16px; }
+  .plan-page > .plan-today { padding-inline: 16px; }
   .plan-h { padding-inline: 0; }
   .plan-today .plan-h { margin-block: 6px 12px; }
   .plan-clear { padding: 15px 12px; gap: 9px; }
