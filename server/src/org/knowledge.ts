@@ -164,9 +164,8 @@ export async function rankPassages(db:SqlStorage, docs:Passage[], question:strin
         for(const range of ["p.rowid>=?","p.rowid<?"]){
           if(range==="p.rowid<?" && start===1)break;
           signal.throwIfAborted();
-          for(const row of db.exec<Row>(`SELECT i.id,p.part,p.vector ${searchable}
-            AND p.signature=? AND p.vector IS NOT NULL AND ${range}
-            ORDER BY p.rowid LIMIT ?`,...args,start,remaining+1)){
+          for(const row of db.exec<Row>(`SELECT i.id,p.part,CASE WHEN p.signature IS ? THEN p.vector END vector
+            ${inRowOrder} AND ${range} ORDER BY p.rowid LIMIT ?`,signature,...scope,start,remaining+1)){
             if(!remaining){partial=true;break;}
             remaining--;
             if(row.vector)scoreRow(row);else partial=true;
