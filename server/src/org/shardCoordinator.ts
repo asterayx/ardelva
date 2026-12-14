@@ -1,5 +1,5 @@
 import { sha256 } from "../oidc";
-import { PAGE_SIZE, shardName, same, type Stamp } from "../rag/shardState";
+import { EXACT_LIMIT, PAGE_SIZE, shardName, same, type Stamp } from "../rag/shardState";
 import type { RetrievalShard } from "../rag/retrievalShard";
 import { refine, type ShardHit } from "../rag/shardIndex";
 import { automatic, eligible, indexGeneration, shardPage } from "./knowledgeIndex";
@@ -66,17 +66,26 @@ export class ShardCoordinator {
         validate();
       };
       guard();
+      // Only the authoritative Org sees the full exclusion list. A room
+      // never receives document IDs from a different room.
+      const exclusions=new Map(rooms.map(room=>[room,[] as string[]]));
+      if(q.denied.length){
+        for(const r of this.db.exec<{space:string;id:string}>(`SELECT i.space,i.id
+          FROM json_each(?) d CROSS JOIN space_items i ON i.id=d.value`,JSON.stringify(q.denied)))
+          exclusions.get(r.space)?.push(r.id);
+      }
       const parts=await Promise.all(rooms.map(async room=>{
         const stamp={owner:this.owner,room,model,generation:q.generation};
-        const res=await this.stub(room).search({...stamp,request,subject,expires,query:q.query,denied:q.denied});
+        const res=await this.stub(room).search({...stamp,request,subject,expires,query:q.query,denied:exclusions.get(room)!});
         if(!res)return null;
         check(res.request===request && res.subject===subject && same(stamp,res.stamp) &&
-          typeof res.exact==="boolean" && res.hits.length<=(res.exact?32:256),stale,409);
+          typeof res.exact==="boolean" && res.hits.length<=(res.exact?EXACT_LIMIT:256),stale,409);
         return {room,exact:res.exact,hits:res.hits};
       }));
       guard();
       if(parts.some(p=>!p))return null;
       const seen=new Set<number>(),hits:ShardHit[]=[];
+      const refs:[number,string][]=[];
       let exact=true;
       for(const p of parts){
         if(!p)return null;
@@ -84,13 +93,25 @@ export class ShardCoordinator {
           check(Number.isSafeInteger(h.rowid) && h.rowid>0 && !seen.has(h.rowid) &&
             Number.isFinite(h.score) && Math.abs(h.score)<=1.00001,stale,409);
           seen.add(h.rowid);
+          if(p.exact)refs.push([h.rowid,p.room]);
         }
         exact &&= p.exact;
         hits.push(...(p.exact?p.hits:this.refineRoom(q,p.room,p.hits)));
       }
+      // Exact responses skip refinement. Check every row against the
+      // claimed room before truncating, even if outside the final result.
+      if(refs.length) {
+        const {n}=this.db.exec<{n:number}>(`SELECT count(*) n FROM json_each(?) r
+          CROSS JOIN team_passages p ON p.rowid=json_extract(r.value,'$[0]')
+          CROSS JOIN space_items i ON i.id=p.id AND i.rev=p.rev CROSS JOIN spaces s ON s.id=i.space
+          WHERE i.space=json_extract(r.value,'$[1]') AND s.archived=0 AND p.signature=? AND p.vector IS NOT NULL
+          AND i.id NOT IN (SELECT value FROM json_each(?)) AND ${eligible} AND ${automatic}`,
+          JSON.stringify(refs),q.signature,JSON.stringify(q.denied)).one();
+        check(n===refs.length,stale,409);
+      }
       guard();
       hits.sort((a,b)=>b.score-a.score||a.rowid-b.rowid);
-      const result={hits:hits.slice(0,32),exact};
+      const result={hits:hits.slice(0,EXACT_LIMIT),exact};
       observe?.(result);
       return shadow||!exact ? null : result;
     };

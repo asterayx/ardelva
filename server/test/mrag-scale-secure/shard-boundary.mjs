@@ -69,7 +69,7 @@ for(let i=0;i<40;i++){
     const allowed=rows.filter(r=>!denied.has(r.id));
     stats.deniedRows+=rows.length-allowed.length;
     const value=r=>q.query[slot.get(r.rowid)];
-    const top=allowed.sort((a,b)=>value(b)-value(a)||a.rowid-b.rowid).slice(0,32);
+    const top=allowed.sort((a,b)=>value(b)-value(a)||a.rowid-b.rowid).slice(0,36);
     const answer=state.search(q);
     assert.equal(answer.request,q.request);
     assert.equal(answer.subject,q.subject);
@@ -79,7 +79,7 @@ for(let i=0;i<40;i++){
     for(const h of answer.hits)assert.deepEqual(Object.keys(h).sort(),["rowid","score"]);
     stats.searches++;stats.hits+=top.length;
     if(!top.length)stats.empty++;
-    else if(top.length<32)stats.sparse++;
+    else if(top.length<36)stats.sparse++;
     else stats.full++;
     digest.update(JSON.stringify([i,q.request,q.subject,q.denied,answer.hits.map(h=>h.rowid)])+"\n");
     if(j%5===4){

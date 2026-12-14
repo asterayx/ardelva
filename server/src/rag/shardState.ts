@@ -4,6 +4,9 @@ export type Stamp={owner:string;room:string;model:string;generation:number};
 export type PageRow={rowid:number;id:string;vector:ArrayBuffer;until:number};
 export type Ticket=Stamp & {request:string;subject:string;expires:number;denied:string[];query:Float32Array};
 export const PAGE_SIZE=256;
+// Up to 24 leading vector hits can already be lexical candidates. Preserve
+// twelve independent semantic hits even when all 24 overlap in one room.
+export const EXACT_LIMIT=24+12;
 export function shardName(owner:string,room:string){return JSON.stringify(["mrag-v1",owner,room]);}
 export function same(a:Stamp,b:Stamp){
   return a.generation===b.generation && a.owner===b.owner && a.room===b.room && a.model===b.model;
@@ -57,7 +60,7 @@ export class ShardState {
     this.used.set(t.request,t.expires);
     const denied=new Set(t.denied);
     const allowed=!denied.size?()=>true:(row:number)=>{const id=x.ids.get(row);return !!id && !denied.has(id);};
-    const hits=x.index.candidates(t.query,allowed,x.index.exact?32:256);
+    const hits=x.index.candidates(t.query,allowed,x.index.exact?EXACT_LIMIT:256);
     ensure(t.expires>Date.now() && x.until>Date.now());
     return {request:t.request,subject:t.subject,stamp:x.stamp,exact:x.index.exact,hits};
   }

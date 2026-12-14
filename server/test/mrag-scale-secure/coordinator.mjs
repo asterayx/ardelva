@@ -21,7 +21,7 @@ async function trial(mode) {
   const second=Promise.withResolvers();
   const search=async(state,ticket)=>{
     assert.equal(ticket.owner,owner);
-    assert.ok(ticket.denied.includes("blocked"));
+    assert.deepEqual(ticket.denied,ticket.room==="project"?["blocked"]:[]);
     assert.doesNotMatch(JSON.stringify(ticket),/BODY_|TITLE_/);
     const res=state.search(ticket);
     assert.ok(res?.exact);
@@ -43,6 +43,7 @@ async function trial(mode) {
       case "model":return {...res,stamp:{...res.stamp,model:"previous-model"}};
       case "owner":return {...res,stamp:{...res.stamp,owner:"other-org"}};
       case "room":return {...res,stamp:{...res.stamp,room:"main"}};
+      case "misplaced":return {...res,hits:[{rowid:misplacedRow,score:1}]};
       case "unauthorized":return {...res,hits:[{rowid:blockedRow,score:1}]};
       case "duplicate":return {...res,hits:[res.hits[0],res.hits[0]]};
       case "access":exec("DELETE FROM space_grants WHERE space='project'");break;
@@ -92,6 +93,7 @@ async function trial(mode) {
   };
   // Prevent eager speculative reranking of small, complete candidate sets.
   for(let i=0;i<36;i++)add("base"+i,"main",0);
+  const misplacedRow=add("outsideTop36","main",0);
   const targetRow=add("decision","project",1,"memory");
   const blockedRow=add("blocked","project",1);
   exec("INSERT INTO document_access VALUES('blocked',1,0)");
@@ -141,7 +143,7 @@ async function trial(mode) {
 }
 try {
   for(const mode of ["ordered-backwards","missing","shadow","request","subject","generation","model",
-    "owner","room","unauthorized","duplicate","access","withdraw","delete","edit","expire","membership","rotation"])
+    "owner","room","misplaced","unauthorized","duplicate","access","withdraw","delete","edit","expire","membership","rotation"])
     await trial(mode);
   console.log(JSON.stringify({runtime:process.version,synthetic:true,cases:results.length,results},null,2));
 }finally{globalThis.fetch=originalFetch}
