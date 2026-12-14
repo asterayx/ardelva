@@ -170,6 +170,7 @@ export class MemoryService {
   private memories: MemoryItem[] = [];
   private memoryVectors = new Map<string, Float32Array>();
   private loaded = false;
+  private localLoad = false;
   /// 内存里的向量对应的向量模型标识；当前配置变了就重新加载
   private loadedSig: string | null = null;
 
@@ -277,10 +278,10 @@ export class MemoryService {
 
   /// 第一次用到时从数据库加载；向量模型配置变了就重新加载向量并补算
   private ensureLoaded(): void {
-    if (!this.loaded) {
-      this.loaded = true;
-      this.reloadFromDB();
-      this.loadVocabulary();
+    if (!this.loaded || this.localLoad) {
+      this.ensureLoadedTextOnly();
+      this.localLoad = false;
+      if (this.loadedSig !== this.currentSig()) this.reloadVectors();
       if (this.loadedSig) this.enqueue(() => this.ensureEmbeddings());
       return;
     }
@@ -385,12 +386,37 @@ export class MemoryService {
   async search(query: string, opts: SearchOptions = {}): Promise<{ hits: SearchHit[]; degraded: string | null }> {
     if (this.invalidating.size > 0) await span("等待页面缓存检查", () => this.settled());
     const first = !this.loaded;
+    if (first && opts.localOnly) this.localLoad = true;
     await span("加载记忆和向量", () => opts.localOnly ? this.ensureLoadedTextOnly() : this.ensureLoaded(), () => (first ? "首次，从数据库读" : undefined));
     const scope = opts.scope ?? "all";
     const limit = opts.limit ?? 10;
     const includeCore = opts.includeCore ?? true;
     const useRerank = !opts.localOnly && (opts.useRerank ?? true);
     const excludeConv = opts.excludeConv ?? null;
+    opts.signal?.throwIfAborted();
+    const db = this.getDB.existing();
+    const codes = identifiers(query);
+    // A bare identifier has deterministic semantics. If no eligible exact hit
+    // exists, or there is any additional text, retain normal hybrid retrieval.
+    if (db && !useRerank && codes.length === 1 && query.trim() === codes[0]) {
+      const exact: SearchHit[] = [];
+      if (scope === "all" || scope === "memories") {
+        for (const m of this.memories) {
+          if ((!includeCore && m.core) || m.stale || isExpired(m, Date.now()) || !exactHits(codes,m.content)) continue;
+          exact.push(hit("m:"+m.id,"memory",m.content,{memory:m},-1));
+        }
+      }
+      if (scope !== "memories") {
+        const keys = db.candidates.lexical(query,scope,excludeConv);
+        for (const {chunk} of db.chunksByRows(keys,false)) {
+          if (exactHits(codes,embedText(chunk))) exact.push(hit("c:"+chunk.id,"chunk",embedText(chunk),{chunk},-1));
+        }
+      }
+      if (exact.length) {
+        for (const h of exact) h.keyword = h.fused = h.score = 1;
+        return {hits:exact.slice(0,limit),degraded:null};
+      }
+    }
 
     let degraded: string | null = null;
     let qvec: Float32Array | null = null;
@@ -409,8 +435,7 @@ export class MemoryService {
     // 查询向量的维度和库里的不一致（例如刚换了模型还没重建完）时，向量分数自然为 -1
 
     opts.signal?.throwIfAborted();
-    const db = this.getDB.existing();
-    let cands: SearchHit[] = [];
+    const cands: SearchHit[] = [];
     if (scope === "all" || scope === "memories") {
       const now = Date.now();
       for (const m of this.memories) {
@@ -441,7 +466,6 @@ export class MemoryService {
     // 排名融合（RRF，k=60）
     const idx = cands.map((_, i) => i);
     const fused = new Array<number>(cands.length).fill(0);
-    const codes = identifiers(query);
     const exact = new Map(cands.map(c => [c,exactHits(codes,c.text)]));
     const byCode = (a: SearchHit, b: SearchHit) => exact.get(b)! - exact.get(a)!;
     if (qvec) {
