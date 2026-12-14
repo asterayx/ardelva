@@ -98,7 +98,10 @@ export class BenchStore extends DurableObject {
   async prepare(){
     const generation=indexGeneration(this.db);
     const done=await Promise.all(rooms.map(room=>this.shards.advance(room,signature,generation)));
-    return done.every(Boolean) && indexGeneration(this.db)===generation;
+    if(!done.every(Boolean) || indexGeneration(this.db)!==generation)return false;
+    this.db.exec("CREATE TABLE IF NOT EXISTS bench_prepared(slot INTEGER PRIMARY KEY,stamp TEXT)");
+    this.db.exec("INSERT OR REPLACE INTO bench_prepared VALUES(1,?)",JSON.stringify([generation,signature,rooms]));
+    return true;
   }
   async personal(user,target) {
     const prefix="u"+user+"-";
@@ -191,7 +194,31 @@ export class BenchStore extends DurableObject {
     const batch=this.ctx.storage.transactionSync(()=>candidates(this.db,scope,query,denied));
     validate(batch.docs);
     let exact=false;
-    const provider=this.shards.provider(actor,guard,false,r=>{exact=r.exact && r.hits.length>0;});
+    let coldRooms=0,recoveredRooms=0,restoreSteps=0;
+    const prepared=()=>this.db.exec("SELECT 1 FROM bench_prepared WHERE slot=1 AND stamp=?",
+      JSON.stringify([generation,signature,rooms])).toArray().length===1;
+    const recover=async(room,checkTicket)=>{
+      coldRooms++;
+      if(!prepared() || !scope.includes(room) || !rooms.includes(room))return false;
+      const verify=()=>{
+        checkTicket();
+        check(prepared());
+        const current=this.access(actor);
+        check(current.scope.includes(room) && JSON.stringify(current.denied)===JSON.stringify(denied));
+      };
+      // At most ten rooms, two pages per room. Same deadline. Never
+      // manufacture a ready index when the original build was incomplete.
+      for(let i=0;i<2;i++){
+        verify();
+        restoreSteps++;
+        const ready=await this.shards.advance(room,signature,generation,verify);
+        verify();
+        if(ready){recoveredRooms++;return true;}
+      }
+      return false;
+    };
+    const provider=this.shards.provider(actor,guard,false,r=>{exact=r.exact && r.hits.length>0;},
+      this.env.RECOVER==="off"?undefined:recover);
     const result=await rankPassages(this.db,batch.docs,query,config,async()=>"",validate,scope,denied,
       batch.complete,AbortSignal.timeout(4000),8192,provider);
     validate(result.sources);
@@ -199,7 +226,7 @@ export class BenchStore extends DurableObject {
     const forbidden=result.sources.some(s=>now.denied.includes(s.id)||!now.scope.includes(s.space));
     const id="d"+Math.floor(target/10);
     return {found:result.sources.some(s=>s.id===id && s.part===target%10 && s.text.includes(code(target))),
-      forbidden,partial:!!(batch.partial || result.partial || !exact || !result.methods.includes("向量"))};
+      coldRooms,recoveredRooms,restoreSteps,forbidden,partial:!!(batch.partial || result.partial || !exact || !result.methods.includes("向量"))};
   }
   async orgProbe(user,index,stored) {
     const key=JSON.stringify([user,index]);

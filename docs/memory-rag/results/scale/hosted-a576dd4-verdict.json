@@ -1,0 +1,47 @@
+{
+  "stages": [
+    {
+      "stage": "smoke",
+      "ok": true,
+      "prepMs": 4438,
+      "bytes": 66924544,
+      "hot": [
+        {
+          "domain": "personal",
+          "cycle": 1,
+          "level": 1,
+          "n": 10,
+          "p95": 97.628,
+          "failed": 0,
+          "counts": {}
+        },
+        {
+          "domain": "org",
+          "cycle": 1,
+          "level": 1,
+          "n": 10,
+          "p95": 151.249,
+          "failed": 0,
+          "counts": {}
+        }
+      ],
+      "cleaned": 2,
+      "violations": []
+    },
+    {
+      "stage": "isolation",
+      "ok": false,
+      "prepMs": 18832,
+      "bytes": 482181120,
+      "hot": [],
+      "cleaned": 51,
+      "violations": [
+        "partial"
+      ]
+    }
+  ],
+  "through": "pilot",
+  "ok": false,
+  "fullMatrix": false,
+  "complete24h": false
+}

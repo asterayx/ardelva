@@ -144,6 +144,10 @@ export async function runLoad(opts) {
       const values=rows.map(r=>r.value?.[key]);
       if(values.every(validTime)) extra[key]={sum:round(values.reduce((a,b)=>a+b,0)),p95:round(percentile(values,.95))};
     }
+    for(const key of ["coldRooms","recoveredRooms","restoreSteps"]){
+      const counts=rows.map(r=>r.value?.[key]);
+      if(counts.every(n=>Number.isSafeInteger(n) && n>=0))extra[key]=counts.reduce((sum,n)=>sum+n,0);
+    }
     if(extra.serviceMs) {
       // Includes client and router, RPC, transport and time in the DO queue.
       // Inside Workers the service clock may stay fixed during CPU work.

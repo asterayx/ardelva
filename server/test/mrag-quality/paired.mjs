@@ -72,7 +72,7 @@ const rows=[];
 for(const [i,{q,input,key,ids}] of inputs.entries()){
   const path=join(root,key);
   let output;
-  if(prior)output=prior.rows[i].output;
+  if(prior)output=prior.report.rows[i].output;
   else if(existsSync(path)){output=read(path);cached++;}
   else {
     output=await completeText(model,"",system,JSON.stringify(input),AbortSignal.timeout(120000));

@@ -56,3 +56,9 @@ D=../docs/memory-rag/results/scale
 node test/mrag-scale/regression.mjs "$D/primary-308382b.json" "$D/holdout-308382b.json"
 node test/mrag-scale/answer-diff.mjs "$D/primary-308382b.json"
 ```
+
+[生成配对结果](results/scale/paired-grounded-200.json)使用 430656f、原题同一输入与原模型，只有系统指令采用 grounded-v1。200 题全部重新生成，答案 198/200、正题引用 180/180、严格拒答 20/20，Q053、Q058 未通过。首次离线读取脚本误把报告外层当成逐题数组，修正读取路径后从原始结果复算通过，无重新请求。这一对照达到历史计数，不能代替旧指令的无退化检查，产品聊天也未自动切换指令。在 server 下用以下命令校验完整请求摘要、权限、原始答案和统计。
+
+```sh
+node --import tsx test/mrag-quality/paired.mjs --verify ../docs/memory-rag/results/scale/paired-grounded-200.json
+```

@@ -276,3 +276,48 @@ test("Pre-release inline nonces are moved off the generation row on upgrade",()=
   db.exec("INSERT INTO document_grants VALUES('x','reader')");
   assert.notEqual(metadataStamp(db),before);
 });
+
+import {ShardCoordinator} from "../src/org/shardCoordinator";
+import type {Ticket} from "../src/rag/shardState";
+
+test("Only a bound cold indication permits one search with the original ticket",async()=>{
+  for(const mode of ["empty","stale","mismatch","revoke","abort","incomplete"]){
+    const {db,signature,seed}=fixture();
+    const rowid=seed("one");
+    const controller=new AbortController(),generation=indexGeneration(db);
+    let repairs=0,searches=0,original:Ticket|undefined;
+    const reply=(t:Ticket)=>{
+      const {request,subject,owner,room,model,generation}=t;
+      return {request,subject,stamp:{owner,room,model,generation}};
+    };
+    const stub={
+      searchOrCold(t:Ticket){
+        original=t;
+        if(mode==="stale")return null;
+        const value=reply(t);
+        if(mode==="mismatch")value.subject="other";
+        return {...value,cold:true};
+      },
+      search(t:Ticket){
+        searches++;
+        assert.deepEqual(t,original);
+        return {...reply(t),hits:[{rowid,score:1}],exact:true};
+      },
+    };
+    const ns={getByName:()=>stub} as unknown as ConstructorParameters<typeof ShardCoordinator>[1];
+    const provider=new ShardCoordinator(db,ns,"org").provider("reader",()=>{},false,undefined,async(room,guard)=>{
+      repairs++;
+      assert.equal(room,"a");
+      guard();
+      if(mode==="revoke")db.exec("INSERT INTO document_access VALUES('one',0)");
+      if(mode==="abort")controller.abort();
+      return mode!=="incomplete";
+    });
+    const call=provider({query:new Float32Array(1024),signature,generation,rooms:["a"],denied:[],signal:controller.signal});
+    if(mode==="empty")assert.deepEqual((await call)?.hits,[{rowid,score:1}]);
+    else if(mode==="stale" || mode==="incomplete")assert.equal(await call,null);
+    else await assert.rejects(call);
+    assert.equal(repairs,mode==="stale"||mode==="mismatch"?0:1);
+    assert.equal(searches,mode==="empty"?1:0);
+  }
+});
