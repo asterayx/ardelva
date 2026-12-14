@@ -17,3 +17,11 @@
 
 - [缓存修正前](results/scale/local-before.jsonl) 在 10 个个人对象各 1 万段顺序轮换时，100 问全部命中，P95 546.687 ms。单个 isolate 只保留最后一个持有者，轮换导致反复装载向量。
 - [按字节限制多持有者后](results/scale/local-isolation.jsonl) 本地 workerd 小库单并发个人 P95 14.259 ms，组织 31.577 ms。个人 10 并发 P95 223.339 ms，零问失败，超过门槛停止，51 个对象已清理。两次的规模不同，不能直接计算加速比。共享机器及本地 workerd 的排队不能代表 Cloudflare 托管表现。
+
+## 第二轮候选
+
+- 个人索引的十人轮换已验证不再每问全读向量。[真实稠密向量对照](personal-index-scale.md)、[个人 SIMD](personal-simd.md)、[分区 SIMD](shard-simd.md)、[房间归属复核](index-authority-review.md)分别计量。实验加速模块仅在合成 Worker 静态加载，先核验实际导出、受限行过滤和已知点积。未给普通业务开启实验开关。
+- [第二次词法优化后](results/scale/local-lexical.jsonl)小库个人 10 并发 120.789 ms，组织 252.041 ms。个人 50 并发 637.351 ms，服务内 P95 15 ms。[多进程测量](scale-processes.md)在 2 和 4 个 workerd 中仍未通过。另有 [组织 50 万段控制实验](scale-org-stages.md) 和 [加速模块加载复测](results/scale/local-static.jsonl)。后者小库个人 10 并发 P95 187.797 ms，提前停止。单热语料不会触发稠密向量内核，不据此推算其性能。不同轮次的 CPU 争用、进程调度与模拟网络均有变化。
+- 托管客户端改用 HTTP/2，每个问题各自占一个流，计时包含排队和读完整个应答。禁止重定向、重试和报错时输出请求体。新计数记录 SQLite 字节数和每问客户端耗时减去服务内耗时的分位数。服务时间基于 Worker 时钟，执行纯 CPU 任务时可能不前进，不能用来推算计费 CPU。托管测量不改变普通产品传输。
+- 从 server 目录用 `node test/mrag-scale/hosted-report.mjs FILE pilot` 检查单次发布的 JSONL，只取每行 MRAG_SCALE 后的 JSON。初版没有模块检查，用末尾参数 v1 标识。缺阶段、缺回收、失败或日志截断均无法放行。小规模成功仅表示指定阶段通过。发布流水线的部署成功和检索性能通过分别记录。
+- 首轮基于 [PR #93 的检查](https://github.com/asterayx/ardelva/actions/runs/49335101315)，升级通过，WebKit 在 Web 布局矩阵末尾报告未捕获的本机笔记副本读取错误。保留原浏览器断言，在下一候选运行全量 CI，首次失败版本未发布。
