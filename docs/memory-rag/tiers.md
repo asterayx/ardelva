@@ -39,3 +39,42 @@ node --import tsx --test --test-isolation=none test/mrag-scale/*.test.mjs test/m
 node test/mrag-scale/hosted-report.mjs ../docs/memory-rag/results/tiers/local.jsonl isolation
 node test/mrag-scale/timing-report.mjs ../docs/memory-rag/results/tiers/local.jsonl
 ```
+
+## 46d8251 的真实模型与短时混合负载
+
+[预登记](tier-quality.md)后在干净提交上各执行一次。合成题仅发送至 Demo 私有模型服务。个人检索启用个人向量索引与候选窗口，尚未使用持久化派生快照。组织题按冻结方案使用许可内词法候选与重排，另做跨成员验证。
+
+| 判定 | 结果 | 原门槛 |
+|---|---:|---:|
+| 200 题原样答案一致 | 198/200 | 198 |
+| 前六包含必需来源 | 240/240 | 240 |
+| 正题引用完整 | 180/180 | 180 |
+| 无依据时按规范拒答 | 20/20 | 20 |
+| 迁移题前六与首位命中 | 48/48、46/48 | 48、46 |
+
+[200 题原始报告](results/tiers/primary-46d8251.json)共调用 190 次嵌入、200 次重排、200 次生成，无断点复用。[48 题原始报告](results/tiers/holdout-46d8251.json)共 51 次嵌入和 48 次重排。[按原要求复核通过](results/tiers/verdict-46d8251.json)。[逐题对比](results/tiers/answer-diff-46d8251.json)有 164 题与基线候选相同，Q051 转为正确，Q053 增加了时间限定语而失分，Q069 仍失分。通过历史计数不表示每题都改善或重复运行一定同分。保留上一版 196/200 的结果。
+
+[10 人同时向组织提问](results/tiers/org-real-46d8251.txt)使用本机隔离 Worker 和相同私有模型。十人各自的模拟标记、单号、余额、有效修订均通过，未观察到隐藏或草案内容出站。首字 P95 为 2667 毫秒，完成为 2826 毫秒。该组含模型推理，未经过托管 Worker 公网入口。
+
+在 server 目录可离线复核评分。最后一条命令使用合成数据并实际调用模型，另行记账。
+
+```sh
+D=../docs/memory-rag/results/tiers
+node test/mrag-scale/regression.mjs "$D/primary-46d8251.json" "$D/holdout-46d8251.json" --tiered
+node test/mrag-scale/answer-diff.mjs "$D/primary-46d8251.json"
+NO_PROXY=localhost,127.0.0.1 node --use-env-proxy test/live-rag.mjs --space-memory --cross-review
+```
+
+### 两个真实时隙的本机预演
+
+[混合驱动](../../server/test/mrag-scale/mixed.mjs)按每分钟一次调度。首轮重建，次轮写入，每轮按域同时发起前台请求和后台操作，随后撤权再恢复。记录客户端调用区间，可检验请求重叠，不能用此证明服务端同时执行。合成库按结束和故障两种路径回收。
+
+- [单用户](results/tiers/mixed-first.jsonl)完成两个时隙，持续 120.002 秒。[调用记录](results/tiers/mixed-first-status.jsonl)和[复算](results/tiers/mixed-first-verdict.json)仅覆盖初筛规模。
+- [50 个小库](results/tiers/mixed-isolation.jsonl)首轮通过，第二个时隙 49 个个人对象报告冷启动。个人 50 并发全部命中，P95 为 1319.369 毫秒，超过突发上限。运行 61.321 秒时停止，没有继续组织第二轮。[请求记录](results/tiers/mixed-isolation-status.jsonl)与[拒绝结果](results/tiers/mixed-isolation-verdict.json)保留。清理 51 个对象。无对外请求。
+
+```sh
+node test/mrag-scale/mixed.mjs smoke
+node test/mrag-scale/mixed.mjs isolation
+node test/mrag-scale/hosted-report.mjs "$D/mixed-first.jsonl" smoke
+node test/mrag-scale/hosted-report.mjs "$D/mixed-isolation.jsonl" isolation
+```
