@@ -49,7 +49,7 @@ export function InspirationTask({editor}: {editor: RefObject<EditorHandle | null
     }
   }
   return <>
-    <button className="icon-btn" title={t("日程")} aria-label={t("日程")} disabled={busy} aria-busy={busy} onClick={schedule}>
+    <button className="icon-btn inspiration-plan" title={t("日程")} aria-label={t("日程")} disabled={busy} aria-busy={busy} onClick={schedule}>
       {busy ? <Loader2 size={16} className="spin"/> : <CalendarPlus size={16}/>}
     </button>
     {event && <EventDialog value={newEventFromDraft(event.draft)} setup={event.setup} onClose={() => setEvent(undefined)}

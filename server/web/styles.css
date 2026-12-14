@@ -3058,3 +3058,10 @@ button.dt-chip { cursor: pointer; }
   .sidebar .sidebar-head {padding-block:6px}
   .sidebar .sidebar-nav {max-height:24dvh}
 }
+@media (max-width: 520px) {
+  .topbar:has(.inspiration-plan) { gap:0; padding-inline:4px; }
+  .topbar:has(.inspiration-plan) .notes-crumb { text-overflow:ellipsis; overflow:hidden; }
+  .topbar:has(.inspiration-plan) .notes-crumb > span { display:none; }
+  .topbar:has(.inspiration-plan) .save-badge { padding-inline:2px; max-width:18%; overflow:hidden; text-overflow:ellipsis; }
+  .topbar:has(.inspiration-plan) .save-badge:has(~ .save-badge) { display:none; }
+}

@@ -61,6 +61,10 @@ try {
   await editor.waitFor();
   await editor.click();
   await button("听写").waitFor();
+  for (const name of ["日程","翻译","更多"]) {
+    const rect = await button(name, page.locator(".topbar")).boundingBox();
+    assert.ok(rect && rect.x >= 0 && rect.x + rect.width <= 320, name);
+  }
   await page.keyboard.insertText("来自手机的想法");
   await button("翻译").click();
   result = "";
