@@ -1,5 +1,6 @@
 import { EmbeddingClient, VectorMath } from "../memory/retrieval";
 import { initPostings, indexPassage } from "../rag/postings";
+import { check } from "./spaceError";
 import { activeFact } from "./factPolicy";
 import type { ServiceConfig } from "../types";
 import type { KnowledgeIndexStatus } from "./model";
@@ -68,6 +69,7 @@ export function initKnowledge(db:SqlStorage) {
         (SELECT 1 FROM team_passages p WHERE p.id=i.id AND p.rev=i.rev AND p.part=0)`);
     db.exec("INSERT INTO team_text_schema VALUES(1)");
   }
+  initGeneration(db);
   initPostings(db,"team_passages");
   for(const table of ["document_access","document_grants"]) {
     for(const op of ["INSERT","UPDATE","DELETE"]){
@@ -232,4 +234,94 @@ export class KnowledgeIndex {
       });
     }finally{this.running=false;}
   }
+}
+
+// Derived index generations are local to the Org. Treat 0 as unversioned
+// (legacy read-only snapshots only). Optional ACL tables vary by deployment.
+const clock="round(unixepoch('now','subsec')*1000)";
+function tables(db:SqlStorage) {
+  return new Set(db.exec<{name:string}>("SELECT name FROM sqlite_schema WHERE type='table'").toArray().map(t=>t.name));
+}
+const installed=new WeakSet<SqlStorage>();
+function initGeneration(db:SqlStorage){
+  db.exec(`CREATE TABLE IF NOT EXISTS team_generation (
+      singleton INTEGER PRIMARY KEY, version INTEGER NOT NULL, deadline INTEGER, cursor INTEGER);
+    CREATE TABLE IF NOT EXISTS team_placement (n INTEGER PRIMARY KEY,room TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS team_by_room ON team_placement(room);
+    CREATE INDEX IF NOT EXISTS team_effective_from ON space_items(json_extract(extra,'$.effectiveFrom')) WHERE kind='memory';
+    CREATE INDEX IF NOT EXISTS team_effective_until ON space_items(json_extract(extra,'$.effectiveUntil')) WHERE kind='memory';
+    CREATE TRIGGER IF NOT EXISTS team_place AFTER INSERT ON team_passages BEGIN
+      INSERT OR REPLACE INTO team_placement SELECT NEW.rowid,space FROM space_items WHERE id=NEW.id;
+    END;
+    CREATE TRIGGER IF NOT EXISTS team_unplace AFTER DELETE ON team_passages BEGIN
+      DELETE FROM team_placement WHERE n=OLD.rowid;
+    END;
+    CREATE TRIGGER IF NOT EXISTS team_move AFTER UPDATE OF space ON space_items WHEN OLD.space<>NEW.space BEGIN
+      UPDATE team_placement SET room=NEW.space WHERE n IN (SELECT rowid FROM team_passages WHERE id=NEW.id);
+    END;
+    INSERT OR IGNORE INTO team_generation VALUES(1,1,0,
+      CASE WHEN EXISTS(SELECT 1 FROM team_passages) THEN 0 END);`);
+  const existing=tables(db);
+  for(const table of ["team_passages","space_items","spaces","space_grants","space_categories",
+    "team_tree","groups","members","group_members","document_access","document_grants"]){
+    if(!existing.has(table))continue;
+    for(const op of ["INSERT","UPDATE","DELETE"]){
+      db.exec(`CREATE TRIGGER IF NOT EXISTS team_epoch_${table}_${op} AFTER ${op} ON ${table} BEGIN
+        UPDATE team_generation SET version=version+1${table==="space_items"?",deadline=0":""} WHERE singleton=1;
+      END;`);
+    }
+  }
+  installed.add(db);
+}
+
+function versioned(db:SqlStorage) {
+  if(installed.has(db))return true;
+  if(!tables(db).has("team_generation"))return false;
+  installed.add(db);
+  return true;
+}
+
+export function indexGeneration(db:SqlStorage):number {
+  if(!versioned(db))return 0;
+  const state=()=>db.exec<{version:number;expired:number}>(`SELECT version,
+    deadline<=${clock} expired FROM team_generation WHERE singleton=1`).one();
+  const value=state();
+  if(!value.expired)return value.version;
+  // Two indexed range probes. Consume all simultaneous/elapsed boundaries
+  // once and schedule the next one using the same SQLite statement clock.
+  const boundary=(key:string)=>`SELECT min(json_extract(extra,'$.${key}')) at FROM space_items
+    WHERE kind='memory' AND json_extract(extra,'$.${key}')>${clock}`;
+  db.exec(`UPDATE team_generation SET version=version+1,deadline=(SELECT min(at) FROM (
+    ${boundary("effectiveFrom")} UNION ALL ${boundary("effectiveUntil")}))
+    WHERE singleton=1 AND deadline<=${clock}`);
+  return state().version;
+}
+
+// Internal shard build only. The request actor's ACL is enforced separately
+// before ranking by the provider and again by the Org before any hydration.
+export function shardPage(db:SqlStorage,room:string,signature:string,after:number,limit:number) {
+  check(Number.isSafeInteger(after)&&after>=0 && Number.isSafeInteger(limit)&&limit>0);
+  let byRoom=false;
+  if(versioned(db)){
+    const {cursor}=db.exec<{cursor:number|null}>("SELECT cursor FROM team_generation WHERE singleton=1").one();
+    if(cursor!==null){
+      // Resumable upgrade. A partial placement map must not filter reads.
+      db.exec(`INSERT OR REPLACE INTO team_placement
+        SELECT p.rowid,i.space FROM team_passages p CROSS JOIN space_items i ON i.id=p.id
+        WHERE p.rowid>? ORDER BY p.rowid LIMIT 2048`,cursor);
+      db.exec(`UPDATE team_generation SET cursor=(SELECT max(n) FROM
+        (SELECT rowid n FROM team_passages WHERE rowid>? ORDER BY rowid LIMIT 2048))`,cursor);
+    }else byRoom=true;
+  }
+  const scan=byRoom?"team_placement a CROSS JOIN team_passages p ON p.rowid=a.n":"team_passages p";
+  const filter=byRoom?"a.room=? AND a.n>?":"p.rowid>?";
+  const page=db.exec<{rowid:number;id:string;rev:number;part:number;vector:ArrayBuffer;until:number}>(
+    `SELECT p.rowid AS rowid,p.id,p.rev,p.part,CASE WHEN p.signature=? THEN p.vector END vector,
+      CASE WHEN i.kind='memory' THEN coalesce(json_extract(i.extra,'$.effectiveUntil'),0) ELSE 0 END until
+      FROM ${scan} CROSS JOIN space_items i ON i.id=p.id AND i.rev=p.rev CROSS JOIN spaces s ON s.id=i.space
+      WHERE ${filter} AND i.space=? AND s.archived=0 AND ${eligible} AND ${automatic}
+      ORDER BY ${byRoom?"a.n":"p.rowid"} LIMIT ?`,
+    signature,...(byRoom?[room]:[]),after,room,limit).toArray();
+  const rows=page.filter(p=>p.vector?.byteLength);
+  return {rows,missing:rows.length!==page.length};
 }
