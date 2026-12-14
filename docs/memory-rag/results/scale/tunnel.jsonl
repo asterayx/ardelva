@@ -4,3 +4,9 @@
 {"at":"2026-12-14T16:51:02.465Z","route":"chat/completions","valid":false,"status":530,"tunnel":true}
 {"at":"2026-12-14T16:54:15.952Z","route":"embeddings","valid":false,"status":530,"tunnel":true}
 {"at":"2026-12-14T16:54:16.238Z","route":"chat/completions","valid":false,"status":530,"tunnel":true}
+{"at":"2026-12-14T16:58:36.508Z","route":"embeddings","valid":false,"status":530,"tunnel":true}
+{"at":"2026-12-14T16:58:36.856Z","route":"chat/completions","valid":false,"status":530,"tunnel":true}
+{"at":"2026-12-14T17:05:57.723Z","route":"embeddings","valid":true,"status":200,"tunnel":false}
+{"at":"2026-12-14T17:05:59.891Z","route":"chat/completions","valid":false,"status":200,"tunnel":false}
+{"at":"2026-12-14T17:18:16.275Z","route":"embeddings","valid":false,"status":530,"tunnel":true}
+{"at":"2026-12-14T17:18:16.591Z","route":"chat/completions","valid":false,"status":530,"tunnel":true}

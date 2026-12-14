@@ -12,7 +12,13 @@ function validate(report,base,expected) {
   assert.equal(report.digest,base.digest);
   assert.equal(report.live,true);
   assert.deepEqual(report.models,base.models);
-  assert.ok(report.calls.rerank>=expected && report.calls.embeddings>0);
+  const attempts=route=>{
+    const live=report.calls[route],cached=report.cached?.[route]??0;
+    assert.ok(Number.isSafeInteger(live)&&live>=0&&Number.isSafeInteger(cached)&&cached>=0);
+    return live+cached;
+  };
+  assert.ok(attempts("rerank")>=expected && attempts("embeddings")>0);
+  if(expected===200)assert.equal(attempts("generation"),200);
   assert.equal(report.rows.length,expected);
   const data=new Map(report.rows.map(r=>[r.id,r]));
   assert.equal(data.size,expected);
@@ -31,7 +37,6 @@ export function compare(primary,holdout) {
   const main=validate(primary,legacy,200),extra=validate(holdout,transfer,48);
   assert.equal(!!primary.experimentalQwenIndex,!!holdout.experimentalQwenIndex);
   assert.equal(primary.digest,digest);
-  assert.equal(primary.calls.generation,200);
   assert.equal(primary.generator,legacy.generator);
   assert.equal(primary.system,legacy.system);
   const docs=new Map(documents.map(d=>[d.id,d]));
