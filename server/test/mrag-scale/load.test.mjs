@@ -1,4 +1,5 @@
 import test from "node:test";
+import { checkEvidence } from "./load-check.mjs";
 import assert from "node:assert/strict";
 import { runLoad, runLadder } from "./load.mjs";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -26,6 +27,8 @@ test("full matrix, 50 different users per batch, one organization, inventory and
   assert.equal(result.fullMatrix,true);
   assert.equal(result.complete24h,false);
   assert.equal(result.hot,1800);
+  assert.equal(checkEvidence(rows,{full:true}).hot,1800);
+  assert.throws(()=>checkEvidence(rows,{soak:true}));
   assert.equal(result.queries,1851);
   assert.equal(result.cold,51);
   const checks=rows.filter(r=>r.phase==="verify");
@@ -110,6 +113,9 @@ test("fixed schedule, both write and rebuild, durable progress, short rehearsal 
   const {result,rows}=await exercise({soakSeconds:1,soakIntervalMs:250});
   assert.equal(result.ok,true);
   assert.equal(result.ticks,4);
+  assert.equal(checkEvidence(rows).ticks,4);
+  assert.throws(()=>checkEvidence(rows.filter(r=>r.phase!=="heartbeat")));
+  assert.throws(()=>checkEvidence(rows.filter(r=>r.phase!=="write")));
   assert.equal(rows.filter(r=>r.phase==="heartbeat").length,4);
   assert.ok(rows.some(r=>r.phase==="write") && rows.some(r=>r.phase==="rebuild"));
   assert.ok(result.soakMs>=1000 && !result.complete24h);
@@ -131,4 +137,13 @@ test("aborted, failed or stalled soak never reports a complete 24h run",async()=
     assert.equal(result.complete24h,false);
     assert.equal(result.ok,false);
   }
+});
+
+test("independent replay rejects a truncated log, omitted probe or altered percentile",async()=>{
+  const {rows}=await exercise();
+  assert.throws(()=>checkEvidence(rows.slice(0,-1)));
+  assert.throws(()=>checkEvidence(rows.filter(r=>r.phase!=="revoke")));
+  assert.throws(()=>checkEvidence(rows,{full:true}));
+  rows.find(r=>r.phase==="hot").p95=123;
+  assert.throws(()=>checkEvidence(rows));
 });
