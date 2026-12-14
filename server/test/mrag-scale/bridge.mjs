@@ -47,14 +47,14 @@ server.on("stream",async (stream,headers)=>{
 });
 server.listen(0,"127.0.0.1");
 await once(server,"listening");
-const client=hosted(ticket,row=>console.error(JSON.stringify(row)),()=>connect("http://127.0.0.1:"+server.address().port),()=>assert.fail());
+const client=hosted(ticket,row=>console.error(JSON.stringify(row)),()=>connect("http://127.0.0.1:"+server.address().port),()=>assert.fail(),{perUser:true});
 try {
   await mf.ready;
   const res=await mf.dispatchFetch(url,{method:"POST",body:'{"op":"abi"}'});
   assert.equal(res.status,404);
   await res.text();
-  const result=await drive(client.send,"smoke",(event,data)=>console.log(JSON.stringify({event,data})));
-  assert.ok(result.ok);
+  const result=await drive(client.send,process.argv.includes("--isolation")?"isolation":"smoke",(event,data)=>console.log(JSON.stringify({event,data})));
+  if(!result.ok)process.exitCode=1;
   assert.equal(outbound,0);
   console.error(JSON.stringify({anonymous:res.status,outbound}));
 } finally {

@@ -1,5 +1,5 @@
-// Keep all synthetic requests independent, sharing a single authenticated
-// TLS connection to the fixed Demo host. Never follow redirects or retry a
+// One TLS session per transport to the fixed Demo host.
+// Never follow redirects or retry a
 // measurement. The original admission time still includes stream queueing.
 import {connect,sensitiveHeaders} from "node:http2";
 import assert from "node:assert/strict";
@@ -62,8 +62,20 @@ export function transport(ticket,open=connect) {
 
 // Only the read-only ABI handshake can be repeated during release
 // propagation. Pin the working protocol before allocating any stores.
-export function hosted(ticket,report,open=connect,post=fetch) {
-  const multiplexed=transport(ticket,open);
+export function hosted(ticket,report,open=connect,post=fetch,{perUser=false}={}) {
+  const clients=new Map();
+  let opened=0;
+  const sendH2=(input,signal)=>{
+    // ABI shares user zero's connection. No preconnect or extra traffic.
+    const slot=perUser && input.op!=="abi"?input.user:0;
+    assert.ok(Number.isInteger(slot) && slot>=0 && slot<50);
+    if(!clients.has(slot))clients.set(slot,transport(ticket,origin=>{
+      const session=open(origin);
+      opened++;
+      return session;
+    }));
+    return clients.get(slot).send(input,signal);
+  };
   let active;
   const sendHTTP=async(input,signal)=>{
     const started=performance.now();
@@ -92,15 +104,19 @@ export function hosted(ticket,report,open=connect,post=fetch) {
     }
   };
   return {
-    close:multiplexed.close,
+    close(){
+      for(const client of clients.values())client.close();
+      if(perUser)report({op:"close",protocol:"h2",slots:clients.size,opened});
+      clients.clear();
+    },
     async send(input,signal){
       if(active)return attempt(active,input,signal);
       assert.equal(input.op,"abi");
-      for(const fn of [multiplexed.send,sendHTTP]){
+      for(const fn of perUser?[sendH2]:[sendH2,sendHTTP]){
         signal.throwIfAborted();
         let data;
         // Leave part of the total ten-second deadline for a fresh connection.
-        const budget=fn===sendHTTP?signal:AbortSignal.any([signal,AbortSignal.timeout(4000)]);
+        const budget=perUser || fn===sendHTTP?signal:AbortSignal.any([signal,AbortSignal.timeout(4000)]);
         try {data=await attempt(fn,input,budget);}
         catch(err){
           if(err.status && err.status!==502 && err.status!==503)throw err;
