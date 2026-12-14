@@ -29,14 +29,17 @@ if(pack) {
   });
   const ranks=files.filter(f=>f.startsWith("rank-")).length;
   assert.equal(ranks,1000);
-  assert.equal(records.length-ranks,20);
+  const generations=records.length-ranks;
+  assert.ok([20,1000].includes(generations));
   const scores=JSON.stringify(records);
   assert.ok(!scores.includes("PRIVATE-"));
-  const git=JSON.parse(readFileSync(new URL("scale-quality-live.json",folder),"utf8")).sha;
+  const report=JSON.parse(readFileSync(new URL("scale-quality-live.json",folder),"utf8"));
+  assert.equal(generations,report.all.generated);
+  const git=report.sha;
   writeFileSync(vectors,gzipSync(raw),{flag:"wx"});
   writeFileSync(responses,gzipSync(scores),{flag:"wx"});
   writeFileSync(manifest,JSON.stringify({git,digest,inputHash,format:"little-endian float32",
-    dimensions:1024,vectors:inputs.length,rawSHA256:sha(raw),ranks,generations:20,responsesSHA256:sha(scores)},null,2)+"\n",{flag:"wx"});
+    dimensions:1024,vectors:inputs.length,rawSHA256:sha(raw),ranks,generations,responsesSHA256:sha(scores)},null,2)+"\n",{flag:"wx"});
 } else {
   const meta=JSON.parse(readFileSync(manifest,"utf8"));
   assert.equal(meta.digest,digest);
