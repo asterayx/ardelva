@@ -49,11 +49,39 @@ function keepWebGL() {
     return get.call(this, t, o);
   };
 }
+// 保持两层 sandbox 禁止直接下载。仅在预览里真实点击后转交本地 PNG，
+// Blob URL 要在创建它的 iframe 中立即读取，生成页面常会在 click() 后马上 revoke。
+function enablePngDownloads(port) {
+  var post = port.postMessage.bind(port), read = window.fetch.bind(window);
+  var now = performance.now.bind(performance), until = 0;
+  function linkClick(event) {
+    var a = event.target.closest && event.target.closest("a[download]");
+    if (!a || event.defaultPrevented || (a.protocol !== "blob:" && !a.href.startsWith("data:image/png"))) return;
+    event.preventDefault();
+    if (now() >= until) return;
+    var filename = a.download;
+    read(a.href).then(function(r) { return r.blob(); }).then(function(blob) {
+      post({ blob: blob, filename: filename });
+    }).catch(function() { post({ error: true }); });
+  }
+  document.addEventListener("click", function(event) {
+    if (event.isTrusted) until = now() + 5000;
+    linkClick(event);
+  }, true);
+  // 脚本创建的临时链接常未插入文档，点击事件不会冒泡到 document。
+  var click = HTMLAnchorElement.prototype.click;
+  HTMLAnchorElement.prototype.click = function() {
+    if (!this.isConnected) this.addEventListener("click", linkClick, { once: true });
+    return click.call(this);
+  };
+}
 var SNAP = ${JSON.stringify(SNAPSHOT_SCRIPT).replace(/<\//g, "<\\/")};
 addEventListener("message", function (e) {
   if (e.source !== parent || typeof e.data !== "object" || !e.data || e.data.type !== "ardelva-preview") return;
   if (e.data.snapshot) keepWebGL();
-  document.open(); document.write(String(e.data.html) + (e.data.snapshot ? SNAP : "")); document.close();
+  document.open();
+  if (!e.data.snapshot && e.ports[0]) enablePngDownloads(e.ports[0]);
+  document.write(String(e.data.html) + (e.data.snapshot ? SNAP : "")); document.close();
 }, { once: false });
 parent.postMessage({ type: "ardelva-preview-ready" }, "*");
 </script>`;

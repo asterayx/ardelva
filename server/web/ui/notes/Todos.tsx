@@ -1,11 +1,10 @@
 // 待办：侧栏的「待办」汇总（已过期 / 今天 / 明天 / 7 天内 / 以后 / 无日期）、笔记里的 ```tasks 查询块。到期日显示在日历页。
 import { useEffect, useMemo, useRef, useState } from "react";
-import { CalendarClock, CalendarDays, CalendarSearch, CalendarX, CheckCircle2, ChevronDown, ChevronRight, Circle, Copy, FileText, Loader2, Plus, Repeat, Sparkles } from "lucide-react";
-import { GROUP_LABEL, GROUP_ORDER, PRIORITY_SIGN, compareTasks, dateFromWord, dueInText, hasClockTime, looksTimed, runTaskQuery, taskGroup, type TaskGroup } from "../../../src/notes/todo";
+import { CalendarClock, CalendarDays, CalendarSearch, CalendarX, CheckCircle2, ChevronDown, ChevronRight, Circle, Copy, FileText, Loader2, Plus, Repeat } from "lucide-react";
+import { GROUP_LABEL, GROUP_ORDER, PRIORITY_SIGN, compareTasks, dateFromWord, dueInText, runTaskQuery, taskGroup, type TaskGroup } from "../../../src/notes/todo";
 import { TASK_MIME, addTask, pickDate, plainTask, quickDates, relDateLabel, rescheduleTask, shortDateLabel, toggleTask, useTodoSync, useTodos, type TaskItem } from "../../lib/todo";
 import { t as tr } from "../../lib/i18n";
 import { baseName } from "../../lib/notes";
-import { CalAPI, useEventFill } from "../../lib/calendar";
 import { errorText, toast, typingTarget, useContextMenu, type MenuItem } from "../common";
 
 export const relDate = relDateLabel;
@@ -101,12 +100,8 @@ export function useTaskKeys(list: TaskItem[], onOpen: (t: TaskItem) => void, tod
   return { sel, setSel, onKeyDown };
 }
 
-/// 顶上的快速添加：回车加一条，末尾 @明天 / @周五 / @12-20 设到期日；记进今天手帐的「随手记」。
-/// defaultToday：没写日期就是今天（「今天」页）
-/// 快速添加（「今天」「日历」「待办」三页顶上同一个输入框）。kind：
-/// task 只加待办（末尾 @明天 设到期日，记进今天手帐的「随手记」）；event 只建日程（助理按一句话填好，打开新建表单确认）；
-/// any（「今天」页）写了钟点的当日程，没写的当待办
-export function QuickAdd({ kind = "task", defaultToday }: { kind?: "task" | "event" | "any"; defaultToday?: boolean }) {
+/// 仅供 App 的独立待办屏离线使用，日期由本地规则解析。
+export function OfflineTaskAdd() {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const today = useTodos((s) => s.today);
@@ -115,44 +110,22 @@ export function QuickAdd({ kind = "task", defaultToday }: { kind?: "task" | "eve
   const atDue = m ? dateFromWord(m[1], today) : null;
   // 没写 @ 时句子里的「后天」「周五」也算（服务器同一条规则）
   const due = atDue ?? dueInText(v, today);
-  // 今天页写了时间或日期的：待办还是日程交给助理判断；什么时间都没写的就是待办
-  const classify = kind === "any" && !!v && (hasClockTime(v) || looksTimed(v) || !!due);
-  const isEvent = kind === "event";
   const go = async () => {
     if (!v || busy) return;
     setBusy(true);
     try {
-      const q = classify ? await CalAPI.quick(v) : null;
-      if (isEvent || q?.kind === "event") {
-        const draft = q?.kind === "event" ? q.draft : (await CalAPI.draft(v)).draft;
-        useEventFill.getState().open(draft);
-      } else {
-        // 末尾 @词 交给服务器去掉；规则认出的日期带上，其次助理判断的；都没有时服务器会看要不要问模型，再不行用今天（今天页）
-        const r = await addTask(v, atDue ? null : (due ?? (q?.kind === "task" ? q.due : null)), defaultToday ? today : null);
-        const d = /📅 (\d{4}-\d{2}-\d{2})$/.exec(r.line)?.[1];
-        // 加到的那一组如果收起着就展开，免得以为没加上
-        window.dispatchEvent(new CustomEvent("ardelva:todo-added", { detail: d ? taskGroup({ due: d, done: false, cancelled: false } as TaskItem, today) : "nodate" }));
-        toast(tr("已记进今天手帐：{line}", { line: r.line.replace(/^- \[ \] /, "").replace(/ 📅 \S+$/, "") }) + " · " + (d ? relDate(d, today) : tr("无日期")));
-      }
+      const {line, due: savedDue} = await addTask(v, atDue ? null : due);
+      toast(tr("已记进今天手帐：{line}", { line: line.replace(/^- \[ \] /, "").replace(/ 📅 \S+$/, "") }) + " · " + (savedDue ? relDate(savedDue, today) : tr("无日期")));
       setText("");
     } catch (e) { toast(errorText(e)); } finally { setBusy(false); }
   };
-  const placeholder = kind === "event" ? tr("新建日程：例如「明天下午 3 点和张三评审，一小时」")
-    : kind === "any" ? tr("添加待办或日程…")
-    : tr("添加待办，末尾写 @明天 设到期日");
   return (
     <div className={`todo-add ${busy ? "busy" : ""}`}>
       {busy ? <Loader2 size={16} className="spin" /> : <Plus size={16} />}
-      <input className="todo-add-input" value={text} disabled={busy} placeholder={placeholder}
+      <input className="todo-add-input" value={text} disabled={busy} placeholder={tr("添加待办，末尾写 @明天 设到期日")}
         onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) { e.preventDefault(); void go(); } else if (e.key === "Escape") (e.target as HTMLInputElement).blur(); }} />
-      {v && (classify
-        ? <span className="todo-date"><Sparkles size={12} /> {busy ? tr("助理判断中…") : tr("助理判断待办或日程")}</span>
-        : isEvent
-        ? <span className="todo-date"><CalendarDays size={12} /> {busy ? tr("助理填写中…") : tr("日程")}</span>
-        : due ? <span className="todo-date">📅 {relDate(due, today)}</span>
-        : looksTimed(v) ? <span className="todo-date"><CalendarDays size={12} /> {busy ? tr("助理判断日期…") : tr("助理判断日期")}</span>
-        : defaultToday && <span className="todo-date">📅 {relDate(today, today)}</span>)}
+      {v && due && <span className="todo-date">📅 {relDate(due, today)}</span>}
     </div>
   );
 }
@@ -164,16 +137,7 @@ export function TodoRetry({ error }: { error: string }) {
 }
 
 export function TodoPanel({ onOpen }: { onOpen: (t: TaskItem) => void }) {
-  const { tasks, today, loaded, error } = useTodoSync();
-  const [closed, setClosed] = useState<Set<string>>(() => new Set(JSON.parse(localStorage.getItem("ardelva.todoClosed") ?? '["later","nodate"]')));
-  useEffect(() => {
-    const open = (e: Event) => {
-      const g = (e as CustomEvent<string | null>).detail;
-      if (g) setClosed((c) => { if (!c.has(g)) return c; const n = new Set(c); n.delete(g); localStorage.setItem("ardelva.todoClosed", JSON.stringify([...n])); return n; });
-    };
-    window.addEventListener("ardelva:todo-added", open);
-    return () => window.removeEventListener("ardelva:todo-added", open);
-  }, []);
+  const { tasks, today, loaded, error, closed, setClosed } = useTodoSync();
   const { groups, hidden, doneToday } = useMemo(() => {
     const g = new Map<TaskGroup, TaskItem[]>();
     let hidden = 0;
@@ -191,7 +155,6 @@ export function TodoPanel({ onOpen }: { onOpen: (t: TaskItem) => void }) {
     const n = new Set(closed);
     if (n.has(k)) n.delete(k); else n.add(k);
     setClosed(n);
-    localStorage.setItem("ardelva.todoClosed", JSON.stringify([...n]));
   };
   // 键盘能选到的：展开着的分组里的待办，按显示顺序
   const visible = useMemo(() => [

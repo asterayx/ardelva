@@ -12,18 +12,18 @@ import { setPendingLine } from "./notes/Templates";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Check, ChevronLeft, ChevronRight, Copy, ExternalLink, HelpCircle, Info, MapPin, NotebookPen, Plus, RefreshCw, Repeat, Settings2, Trash2, Users, Bot, Video, X } from "lucide-react";
 import {
-  CalAPI, calendarBlockReason, eventTarget, type CalCalendar, type CalEvent, type CalSetup, type EventDraft, type EventInput, type Scope, useEventFill,
+  CalAPI, calendarBlockReason, eventTarget, type CalCalendar, type CalEvent, type CalSetup, type EventDraft, type EventInput, type Scope,
   DAY, addDays, at, fmtDay, fmtHour, fmtMonth, fmtMonthShort, fmtTime, fromYmd, hm, layoutDay, startOfDay, startOfWeek, statusName, WEEKDAY, ymd,
 } from "../lib/calendar";
 import { t } from "../lib/i18n";
 import { useStore } from "../lib/store";
-import { Modal, TopBar, errorText, formatTime, toast, typingTarget, useConfirm, useContextMenu, type MenuItem } from "./common";
+import { Modal, errorText, formatTime, toast, typingTarget, useConfirm, useContextMenu, type MenuItem } from "./common";
 
 const HOUR = 48;
 const narrow = () => window.matchMedia("(max-width: 820px)").matches;
 const colorOf = (c?: CalCalendar | null) => c?.color || "#1078C3";
 type View = "day" | "week" | "month";
-type NewEvent = { new: true; start: number; end: number; allDay?: boolean; title?: string; fill?: EventDraft; fillNo?: number };
+type NewEvent = { new: true; start: number; end: number; allDay?: boolean; title?: string; fill?: EventDraft };
 const startOfMonth = (t: number) => { const d = new Date(t); return new Date(d.getFullYear(), d.getMonth(), 1).getTime(); };
 const addMonths = (t: number, n: number) => { const d = new Date(t); return new Date(d.getFullYear(), d.getMonth() + n, 1).getTime(); };
 /// 按 15 分钟取整（用 Date 加分钟，跨夏令时的日子也对）
@@ -40,9 +40,8 @@ export function meetingUrl(e: CalEvent): string | null {
 /// 能直接拖动改时间的日程：可写的日历，自己建的（不是别人的邀请），没有别的参与人（有参与人时改时间要问是否通知，打开详情改）
 const canDrag = (e: CalEvent, cal?: CalCalendar) => !!cal?.writable && !e.allDay && (e.isOrganizer || e.selfStatus === null) && e.attendees.length <= 1;
 
-/// top：放在「计划」里时由计划页给出顶栏（带 今天 / 日历 / 待办 切换）。
 /// compact：「计划 → 今天」左边那一栏：只看今天的时间网格，没有切换和快捷键
-export function CalendarPage({ menu, top, compact, add }: { menu: ReactNode; top?: ReactNode; compact?: boolean; add?: ReactNode }) {
+export function CalendarPage({ compact }: { compact?: boolean }) {
   const version = useStore((s) => s.calendarVersion);
   const [view, setViewRaw] = useState<View>(() => compact ? "day" : narrow() ? "day" : ((localStorage.getItem("ardelva.calView") as View | null) ?? "week"));
   const setView = (v: View) => { setViewRaw(v); if (!compact) localStorage.setItem("ardelva.calView", v); };
@@ -60,15 +59,6 @@ export function CalendarPage({ menu, top, compact, add }: { menu: ReactNode; top
   const [help, setHelp] = useState(false);
   const ctx = useContextMenu();
   const confirm = useConfirm();
-  // 快速添加交过来的日程（助理填好的）：打开新建表单让你检查后保存
-  const fillNo = useEventFill((s) => s.n);
-  useEffect(() => {
-    const fill = useEventFill.getState().fill;
-    if (!fill) return;
-    useEventFill.getState().clear();
-    setOpen(newEventFromDraft(fill, fillNo));
-  }, [fillNo]);
-
   // 月视图：从这个月第一天所在的周一，到最后一天所在的周日
   const from = view === "month" ? startOfWeek(startOfMonth(anchor)) : view === "week" ? startOfWeek(anchor) : anchor;
   const to = view === "month" ? addDays(startOfWeek(addDays(addMonths(anchor, 1), -1)), 7) : addDays(from, view === "week" ? 7 : 1);
@@ -194,17 +184,15 @@ export function CalendarPage({ menu, top, compact, add }: { menu: ReactNode; top
 
   const side = !narrow();
   const panel = open && setup && (
-    <EventDialog key={"new" in open ? `new-${open.start}-${open.title ?? ""}-${open.fillNo ?? 0}` : open.id} value={open} setup={setup} panel={side} onClose={() => setOpen(null)}
+    <EventDialog key={"new" in open ? `new-${open.start}-${open.title ?? ""}` : open.id} value={open} setup={setup} panel={side} onClose={() => setOpen(null)}
       onDone={(msg) => { setOpen(null); if (msg) toast(msg); loadEvents(); loadSetup(); }} />
   );
   const selectedId = open && !("new" in open) ? open.id : null;
 
   return (
     <>
-      {!compact && (top ?? <TopBar menu={menu} title="" />)}
       <div className={`cal-wrap ${compact ? "compact" : ""}`}>
         <div className="cal-page">
-          {add}
           <div className="cal-head">
             <h1 className="cal-title">{compact ? t("今天 · {date}", { date: fmtDay(from) }) : title}</h1>
             {!compact && (
@@ -614,10 +602,10 @@ function Frame({ panel, title, onClose, actions, children }: { panel?: boolean; 
   );
 }
 
-export function newEventFromDraft(fill: EventDraft, fillNo?: number): NewEvent {
+export function newEventFromDraft(fill: EventDraft): NewEvent {
   const start = fill.start ?? (fill.startDate ? fromYmd(fill.startDate) : startOfDay(Date.now()) + 9 * 3600_000);
   const end = fill.end ?? (fill.endDate ? fromYmd(fill.endDate) : start + 3600_000);
-  return { new: true, start, end, allDay: fill.allDay, fill, fillNo };
+  return { new: true, start, end, allDay: fill.allDay, fill };
 }
 
 export function EventDialog({ value, setup, panel, onClose, onDone }: {

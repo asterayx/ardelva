@@ -3,11 +3,13 @@
 // 再用 postMessage 把 HTML 发进去：页面里的脚本、外部库能跑，但处在一个独立的空白来源里，
 // 读不到本站的 cookie、localStorage（登录令牌）和接口，也改不了外面的页面。
 // 不用 srcdoc：srcdoc 的页面继承主页面的 CSP（只允许本站脚本），模型生成的页面脚本跑不了。
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useEscape } from "./common";
 import { createPortal } from "react-dom";
 import { Download, Maximize2, X } from "lucide-react";
 import { t } from "../lib/i18n";
+import { saveBlob } from "../lib/api";
+import { floatTip } from "../lib/pdfExports";
 
 const SANDBOX = "allow-scripts allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox";
 
@@ -42,6 +44,22 @@ const DESKTOP_WIDTH = 1024;
 /// 页面自己声明了适配手机（viewport 写了 width=device-width）
 export const isResponsive = (html: string) => /<meta[^>]+name\s*=\s*["']?viewport["']?[^>]*width\s*=\s*device-width/i.test(html) || /<meta[^>]+width\s*=\s*device-width[^>]*name\s*=\s*["']?viewport/i.test(html);
 
+// 只接收图片字节，不从主页面请求预览提供的 URL。下载名固定为 PNG。
+async function downloadPng(data: unknown, current: () => boolean) {
+  const { blob, filename } = (data ?? {}) as { blob?: unknown; filename?: unknown };
+  if (!(blob instanceof Blob) || blob.type !== "image/png") throw new Error();
+  if (blob.size > 32 * 1024 * 1024) {
+    floatTip(t("PNG 图片超过 32 MB，请降低分辨率后再下载。"), undefined, true);
+    return;
+  }
+  const header = new Uint8Array(await blob.slice(0, 8).arrayBuffer());
+  if (!current()) return;
+  if (![137, 80, 78, 71, 13, 10, 26, 10].every((v, i) => header[i] === v)) throw new Error();
+  const name = typeof filename === "string" ? filename.replace(/\.png$/i, "")
+    .replace(/[\\/:*?"<>|\x00-\x1f\u202a-\u202e\u2066-\u2069]/g, "_").trim().slice(0, 128) : "";
+  saveBlob(blob, (name || "image") + ".png");
+}
+
 function ShellFrame({ html, title, height }: { html: string; title: string; height: number | string }) {
   const ref = useRef<HTMLIFrameElement>(null);
   const box = useRef<HTMLDivElement>(null);
@@ -56,14 +74,29 @@ function ShellFrame({ html, title, height }: { html: string; title: string; heig
     ro.observe(el);
     return () => ro.disconnect();
   }, [responsive]);
-  useEffect(() => {
+  useLayoutEffect(() => {
+    let port: MessagePort | undefined;
     const onMsg = (e: MessageEvent) => {
       const w = ref.current?.contentWindow;
       if (!w || e.source !== w || (e.data as { type?: string })?.type !== "ardelva-preview-ready") return;
-      w.postMessage({ type: "ardelva-preview", html }, "*"); // 外壳页是空白来源，只能用 "*"；发给的是这个 iframe 本身
+      // 专用通道只在首次握手时交给外壳页，忽略生成页面伪造的 window 消息。
+      if (port) return;
+      const channel = new MessageChannel();
+      port = channel.port1;
+      port.onmessage = ({ data }) => {
+        const current = () => ref.current?.contentWindow === w && !document.hidden;
+        if (!current() || (navigator.userActivation && !navigator.userActivation.isActive)) return;
+        void downloadPng(data, current).catch(() => {
+          if (current()) floatTip(t("无法下载图片，请确认预览生成了有效的 PNG 文件。"), undefined, true);
+        });
+      };
+      w.postMessage({ type: "ardelva-preview", html }, "*", [channel.port2]);
     };
     window.addEventListener("message", onMsg);
-    return () => window.removeEventListener("message", onMsg);
+    return () => {
+      window.removeEventListener("message", onMsg);
+      port?.close();
+    };
   }, [html]);
   const k = !responsive && size && size.w > 0 && size.w < DESKTOP_WIDTH ? size.w / DESKTOP_WIDTH : 1;
   const style = k < 1 && size
@@ -72,7 +105,7 @@ function ShellFrame({ html, title, height }: { html: string; title: string; heig
   return (
     <div ref={box} className="html-frame-box" style={{ height }}>
       {/* 尺寸量出来之前先不加载：页面脚本一开始就按窗口大小建画布 */}
-      {(responsive || size) && <iframe ref={ref} className="html-frame" title={title} sandbox={SANDBOX} referrerPolicy="no-referrer" src="/api/preview" style={style} />}
+      {(responsive || size) && <iframe ref={ref} className="html-frame" title={title} sandbox={SANDBOX} referrerPolicy="no-referrer" src="/api/preview?v=2" style={style} />}
     </div>
   );
 }

@@ -190,6 +190,70 @@ try {
   await modal.waitFor({state:"hidden"});
   assert.equal(events.length,3);
   assert.equal((await tasks()).length,before+5);
+  // 计划三个入口均使用灵感协议，不根据页签选择动作。
+  await page.goto(dev.base + "/plan");
+  const input = page.getByRole("textbox", {name:"新建待办或日程"});
+  const nav = page.locator(".plan-tabs");
+  const submit = button("添加到计划");
+  async function checkBar(width, href) {
+    await page.setViewportSize({width, height:800});
+    await nav.locator(`a[aria-current="page"][href="${href}"]`).waitFor();
+    await input.waitFor();
+    assert.equal(await page.locator(".todo-add-input").count(), 1);
+    const tabs = await nav.boundingBox();
+    const form = await page.locator(".topbar .plan-input").boundingBox();
+    assert.ok(tabs.x + tabs.width <= form.x && form.x + form.width <= width);
+    assert.ok(Math.abs(tabs.y + tabs.height / 2 - form.y - form.height / 2) <= 1);
+    assert.ok((await input.boundingBox()).width >= 80);
+    if (process.env.WEB_SHOTS) await page.locator(".topbar").screenshot({path:process.env.WEB_SHOTS + "/plan-" + width + ".png"});
+  }
+  await checkBar(1366, "/plan");
+  await input.fill("整理供应商清单");
+  await page.route("**/api/calendar/draft", r => r.fulfill({status:503, json:{error:"模拟识别失败"}}), {times:1});
+  await input.press("Enter");
+  await page.getByText(/模拟识别失败/).first().waitFor();
+  assert.equal(await input.inputValue(), "整理供应商清单");
+  assert.equal((await tasks()).length, before+5);
+  await nav.getByRole("link", {name:"日历"}).click();
+  await checkBar(320, "/plan/calendar");
+  assert.equal(await input.inputValue(), "整理供应商清单");
+  await submit.click();
+  await page.locator('.plan-input input[value=""]').waitFor();
+  assert.deepEqual(drafts.at(-1), {text:"整理供应商清单", classify:true, inspiration:true});
+  assert.equal((await tasks()).length, before+6);
+  await nav.getByRole("link", {name:"待办"}).click();
+  await checkBar(390, "/plan/todo");
+  await page.locator(".todo-row").filter({hasText:"整理供应商清单"}).first().waitFor();
+  await input.fill("明天评审");
+  await input.press("Enter");
+  await modal.getByLabel("标题").waitFor();
+  assert.equal(events.length, 3);
+  await button("保存",modal).click();
+  await modal.waitFor({state:"hidden"});
+  assert.equal(events.length, 4);
+  assert.equal(await input.inputValue(), "");
+  await nav.getByRole("link", {name:"今天"}).click();
+  await checkBar(320, "/plan");
+  const mixed = "剪头发、订去浦东机场的车、评审和复盘";
+  await input.fill(mixed);
+  await submit.click();
+  await button("保存",modal).click();
+  await modal.locator('input[value="复盘"]').waitFor();
+  await button("取消",modal).click();
+  assert.equal(await input.inputValue(), mixed);
+  assert.equal((await tasks()).length, before+8);
+  const count = drafts.length;
+  await submit.click();
+  await modal.locator('input[value="复盘"]').waitFor();
+  await button("保存",modal).click();
+  await modal.waitFor({state:"hidden"});
+  assert.equal(drafts.length, count);
+  assert.equal(events.length, 6);
+  assert.equal((await tasks()).length, before+8);
+  assert.equal(await input.inputValue(), "");
+  assert.deepEqual(forbidden, []);
+  assert.deepEqual(leaks, []);
+  console.log("✓ 计划三页同一行输入、跨页保留、日历加待办、待办加日程、混合批次取消后续办");
   // An ellipsized calendar name must never hide the separate permission label.
   for (const [rights, label, width] of [["read","只读",320],["bind","可新建",390],["write","可新建",1366]]) {
     access = rights;
@@ -231,7 +295,7 @@ try {
   online = false;
   await refreshMail();
   await page.getByText(/邮件待办暂时无法同步/).waitFor();
-  await page.locator(".todo-row").filter({hasText:"整理供应商清单"}).waitFor();
+  await page.locator(".todo-row").filter({hasText:"整理供应商清单"}).first().waitFor();
   assert.equal(await mailRow.count(), 1);
   online = true;
   await refreshMail();
@@ -241,7 +305,7 @@ try {
   await updated;
   await mailRow.waitFor({state:"hidden"});
   assert.deepEqual(changes,[{id:"MAIL",line:4,raw:mailTask.raw,action:"toggle"}]);
-  assert.equal((await tasks()).length,before+5);
+  assert.equal((await tasks()).length,before+8);
   assert.deepEqual(forbidden, ["/api/mail/tasks"]);
   assert.deepEqual(leaks, []);
   console.log("✓ 个人本地待办与邮件待办合并、打开详情、断网和恢复、勾选隔离、窄屏日历权限");
