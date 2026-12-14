@@ -60,6 +60,7 @@ test("相关性检索应覆盖早于 16 条新记录的批准记忆", async t =>
     post("approve", other, { rev: 1 });
   }
   const recent = team();
+  assert.ok(recent.some(d => d.text.includes("X-12")));
   t.diagnostic(JSON.stringify({ discussionSources: recent.length, targetInDiscussion: recent.some(d => d.text.includes("X-12")) }));
   const { docs, complete } = search();
   const ranked = await rankPassages(db, docs, question, emptyConfig(), async () => "", () => {},
@@ -79,6 +80,6 @@ test("同一讨论的提问者有不同的来源权限，批准不等于可向�
   assert.deepEqual(team(), []);
   assert.deepEqual(search().docs, []);
   assert.equal(search("owner").docs[0].id, id);
-  // 观测现有选材差异，不要求后续实现继续选入受限记录。
+  assert.deepEqual(team("owner"), []);
   t.diagnostic(JSON.stringify({ limitedSourceInOwnerDiscussion: team("owner").length > 0 }));
 });

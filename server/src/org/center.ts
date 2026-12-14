@@ -17,7 +17,7 @@ export function dashboard(db: SqlStorage, days: number) {
     shares:n("SELECT count(*) n FROM shared_content"),
     files:n("SELECT coalesce(sum(CASE WHEN part=-1 THEN cast(data AS INTEGER) ELSE length(data) END),0) n FROM space_files"),
     pending:n("SELECT count(*) n FROM space_pending"),
-    comments:n("SELECT count(*) n FROM space_comments WHERE created>=?",since),
+    comments:n("SELECT count(*) n FROM space_visible_comments WHERE created>=?",since),
     overdue:n(`SELECT count(*) n FROM space_items i JOIN spaces s ON i.space=s.id WHERE i.kind='task'
       AND i.deleted=0 AND s.archived=0 AND coalesce(json_extract(i.extra,'$.done'),0)=0
       AND json_extract(i.extra,'$.due')<>'' AND json_extract(i.extra,'$.due')<?`,new Date().toISOString().slice(0,10)),

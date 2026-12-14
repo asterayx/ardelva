@@ -238,9 +238,12 @@ try {
   await user("ask/" + chat, { text: "before withdrawal" }, 409);
   onRequest = undefined;
   assert.match(input, /agreed policy/);
-  assert.equal((await user("item/" + chat)).comments.length, 2);
+  // The existing AI reply depended on the withdrawn memory. Only the original
+  // human question survives. The new in-flight question never committed.
+  const afterWithdrawal = (await user("item/" + chat)).comments;
+  assert.deepEqual(afterWithdrawal.map(c => [c.ai,c.text]), [[0,"help"]]);
   await user("ask/" + chat, { text: "after withdrawal", sources: [memory] });
-  assert.doesNotMatch(input, /agreed policy/);
+  assert.doesNotMatch(input, /agreed policy|团队答复/);
   await owner("approve/" + memory, { rev: 3 });
   await owner("save/" + memory, { rev: 4, text: "updated policy" });
   await user("ask/" + chat, { text: "after edit" });

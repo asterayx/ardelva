@@ -10,6 +10,7 @@ import { folderRank, initAccess, policy, grant, excluded, directOps, setAccess }
 import { extensions, markdownDocument, tableDocument, splitDocument } from "../library";
 import { parseIconProp, parseTags } from "../notes/paths";
 import { FileUpload, fileSource, type ObjectFile } from "./spaceFiles";
+import { discussionContext, initDiscussion, verifyDiscussion } from "./discussion";
 import { activity, initActivity, record, tableVersion } from "./activity";
 import { copyTables } from "./tableCopy";
 import {folderIndex} from "./folderIndex";
@@ -101,6 +102,7 @@ export class Spaces {
     initAccess(db);
     SpaceTables.init(db);
     initActivity(db);
+    initDiscussion(db);
     if (this.enterprise) {
       db.exec("CREATE UNIQUE INDEX IF NOT EXISTS space_home ON space_items(space) WHERE json_extract(extra,'$.home')=1");
     }
@@ -279,7 +281,7 @@ export class Spaces {
     const items = this.db.exec<ItemRow & { matched: number }>(
       `SELECT i.*,
       (instr(lower(i.title),?)>0 OR instr(lower(v.text),?)>0 OR EXISTS(
-        SELECT 1 FROM space_comments WHERE item=i.id AND instr(lower(text),?)>0)) matched
+        SELECT 1 FROM space_visible_comments WHERE item=i.id AND instr(lower(text),?)>0)) matched
       FROM space_items i JOIN space_versions v ON v.item=i.id AND v.rev=i.rev
       WHERE i.space=? AND i.deleted=0 ORDER BY i.modified DESC`,
       q,
@@ -796,7 +798,7 @@ export class Spaces {
           for(const [key,prefix] of [["groups","g:"],["users","u:"]] as const)
             attrs.access[key]=Object.fromEntries(rules.filter(x=>x.subject.startsWith(prefix)).map(x=>[x.subject.slice(2),x.role]));
         }
-        attrs.comments=db.exec("SELECT * FROM space_comments WHERE item=? ORDER BY rowid",id).toArray();
+        attrs.comments=db.exec("SELECT id,item,author,text,created,reply,mention,resolved,ai FROM space_visible_comments WHERE item=? ORDER BY cursor",id).toArray();
         for(const action of ["review","change","agree"]){
           for(let offset=0;;offset+=50){
             const page=activity(db,item,actor,rank,"activity",{action,offset},()=>{});
@@ -819,16 +821,16 @@ export class Spaces {
       // insertion cursor so simultaneous replies never move page boundaries.
       const before = b.commentsBefore;
       check(before === undefined || (typeof before === "number" && Number.isSafeInteger(before) && before > 0), "评论位置无效",400);
-      const comments = db.exec<{cursor:number}>(`SELECT c.rowid cursor,c.*,
+      const comments = db.exec<{cursor:number}>(`SELECT c.*,
         (SELECT coalesce(max(o.base)+1,0) FROM space_comment_ops o WHERE o.item=c.item AND o.comment=c.id) AS version,
-        (SELECT substr(q.text,1,120) FROM space_comments q WHERE q.item=c.item AND q.id=c.reply) AS quoted
-        FROM space_comments c WHERE c.item=? AND c.rowid<? ORDER BY c.rowid DESC LIMIT ?`,
+        (SELECT substr(q.text,1,120) FROM space_visible_comments q WHERE q.item=c.item AND q.id=c.reply) AS quoted
+        FROM space_visible_comments c WHERE c.item=? AND c.cursor<? ORDER BY c.cursor DESC LIMIT ?`,
         id,before ?? Number.MAX_SAFE_INTEGER,op==="detail"?51:-1).toArray();
       const more = op==="detail" && comments.length>50;
       if (more) comments.pop();
       const commentPage = {
         comments:comments.reverse(), commentsBefore:more?comments[0].cursor:null,
-        commentCount:db.exec<{n:number}>("SELECT COUNT(*) n FROM space_comments WHERE item=?",id).one().n
+        commentCount:db.exec<{n:number}>("SELECT COUNT(*) n FROM space_visible_comments WHERE item=?",id).one().n
       };
       if (before!==undefined) return commentPage;
       return {
@@ -951,48 +953,19 @@ export class Spaces {
     if (op === "context") {
       check(rank >= 1 && item.kind === "chat" && internalAI);
       const question = short(b.text, 4000);
-      const blocked=new Set(this.hidden(actor,manager,space));
-      const allowed=this.list(space).filter(x=>!blocked.has(x.id));
-      const memories = allowed
-        .filter((i) => i.kind === "memory" && i.approved && !i.deleted)
-        .slice(0, 16);
-      const ids = Array.isArray(b.sources) ? b.sources.slice(0, 5) : [];
-      const refs = allowed.filter(
-        (i) => ids.includes(i.id) && !i.deleted && ["note", "meeting"].includes(i.kind),
-      );
-      const selected = [...memories, ...refs];
-      const sourceRevisions = selected.map(({ id, rev }) => [id, rev]);
-      const sources = selected.map((i) => ({
-        title: i.title,
-        text: this.version(i.id, i.rev).slice(0, 3000),
-      }));
-      const thread = db
-        .exec("SELECT text,ai FROM space_comments WHERE item=? ORDER BY rowid DESC LIMIT 12", id)
-        .toArray()
-        .reverse();
-      return { question, thread, sources, sourceRevisions, version: s.version };
+      return { question, ...discussionContext(db, space, id, question, b.sources), version: s.version };
     }
     if (op === "comment" || op === "answer") {
       check(rank >= 1);
+      let dependencies: string | undefined;
       if (op === "answer") {
         check(internalAI && item.kind === "chat" && b.version === s.version);
-        // 空间版本只覆盖空间授权。在写入讨论的同一事务里复核模型实际读过的每一版资料。
-        check(Array.isArray(b.sourceRevisions));
-        const blocked = new Set(this.hidden(actor, manager, space));
-        const current = db.exec<{ id: string }>(
-          `SELECT i.id FROM json_each(?) r JOIN space_items i
-           ON i.id=json_extract(r.value,'$[0]') AND i.rev=json_extract(r.value,'$[1]')
-           WHERE i.space=? AND i.deleted=0
-           AND (i.kind IN ('note','meeting') OR (i.kind='memory' AND json_extract(i.extra,'$.approved')=1))`,
-          JSON.stringify(b.sourceRevisions), space,
-        ).toArray();
-        check(current.length === b.sourceRevisions.length && current.every(i => !blocked.has(i.id)),
-          "知识或权限已更改，请重新提问", 409);
+        dependencies = verifyDiscussion(db, space, id, b.sourceRevisions);
       }
       const reply = typeof b.reply === "string" ? b.reply : "";
       if (reply)
         check(
-          db.exec("SELECT 1 FROM space_comments WHERE item=? AND id=?", id, reply).toArray().length,
+          db.exec("SELECT 1 FROM space_visible_comments WHERE item=? AND id=?", id, reply).toArray().length,
           "评论不存在",
           404,
         );
@@ -1019,11 +992,13 @@ export class Spaces {
         reply,
         mention,
       );
-      if (op === "answer") {
+      if (dependencies !== undefined) {
+        const answerId = crypto.randomUUID();
+        db.exec("INSERT INTO space_answer_refs VALUES(?,?,?)", answerId, dependencies, scope?.version ?? 0);
         db.exec(
           "INSERT INTO space_comments VALUES(?,?,?,?,?,?,?,0,1)",
           id,
-          crypto.randomUUID(),
+          answerId,
           actor,
           short(b.answer, 50000),
           now,
@@ -1047,7 +1022,7 @@ export class Spaces {
         check(receipt.comment===comment && receipt.target===target && receipt.base===b.version,"操作标识已使用",409);
         return {ok:true};
       }
-      const prior=db.exec<{resolved:number}>("SELECT resolved FROM space_comments WHERE item=? AND id=?",id,comment).toArray()[0];
+      const prior=db.exec<{resolved:number}>("SELECT resolved FROM space_visible_comments WHERE item=? AND id=?",id,comment).toArray()[0];
       check(prior,"评论不存在",404);
       const current=db.exec<{n:number}>("SELECT coalesce(max(base)+1,0) n FROM space_comment_ops WHERE item=? AND comment=?",id,comment).one().n;
       if (b.operation) check(b.version===current && typeof b.resolved==="boolean","讨论状态已变化，请刷新",409);
@@ -1149,12 +1124,21 @@ export class Spaces {
             if (fields.assignee !== item.assignee || fields.due !== (item.due ?? "") || fields.done !== !!item.done)
               extra = { ...extra, ...this.task(s, actor, id, fields) };
           }
-          if (item.kind === "memory") extra.approved = false;
         } else throw new SpaceError("无效请求");
       }
       if(item.kind === "task") extra.taskMarkdown = true;
       if(formatOf(item.kind)==="markdown")Object.assign(extra,{tags:parseTags(next),icon:parseIconProp(next)});
-      if (item.kind === "memory" && op === "rename") extra.approved = false;
+      if (item.kind === "memory") {
+        if (op !== "approve") extra.approved = false;
+        if (extra.approved) {
+          extra.approvedRev = item.rev + 1;
+          extra.approvedBy = actor;
+          delete extra.reviewRequired;
+        } else {
+          delete extra.approvedRev;
+          delete extra.approvedBy;
+        }
+      }
       db.exec("INSERT INTO space_versions VALUES(?,?,?,?,?)", id, item.rev + 1, next, actor, now);
       db.exec(
         "UPDATE space_items SET rev=rev+1,modified=?,title=?,extra=?,deleted=? WHERE id=?",

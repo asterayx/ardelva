@@ -59,6 +59,9 @@ export interface Item {
   done?: boolean;
   due?: string;
   approved?: boolean;
+  approvedRev?: number;
+  approvedBy?: string;
+  reviewRequired?: boolean;
 }
 export interface Comment {
   quoted?: string;
