@@ -12,6 +12,11 @@ export function initDirectoryNotes(db: SqlStorage) {
     UPDATE kv SET value='1' WHERE key='directory.dirty' AND EXISTS (
       SELECT 1 FROM space_items WHERE kind='note' AND json_extract(extra,'$.directory') IS NOT NULL
     );
+    UPDATE kv SET value='1' WHERE key='directory.dirty' AND EXISTS (
+      SELECT 1 FROM space_tables, json_each(config,'$.fields') field
+      WHERE json_extract(field.value,'$.id')='demoEmail'
+        AND json_extract(field.value,'$.name')='模拟邮箱'
+    );
     CREATE UNIQUE INDEX IF NOT EXISTS directory_note ON space_items(space,json_extract(extra,'$.directory'))
       WHERE json_extract(extra,'$.directory') IS NOT NULL;`);
   for (const table of ["members", "groups", "group_members", "team_tree"]) {
@@ -122,7 +127,7 @@ function directoryFields(kind: DirectoryKind, sibling: string, demo?: DemoContac
     field("name", "姓名"),
     { ...field("teams", "所属部门", "relation"), target: { table: sibling }, inverse: "members" },
     field("path", "部门路径"),
-    ...(demo ? [field("demoEmail", "模拟邮箱")] : []),
+    ...(demo ? [field("demoEmail", "邮箱")] : []),
   ] : [
     field("name", "部门名称"),
     field("path", "部门路径"),
