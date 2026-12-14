@@ -14,18 +14,49 @@ const BUILTIN_TYPE_NAMES = BUILTIN_TYPES.map((t) => `${t.type}（${t.category}�
 // MARK: 给助理用的工具：读、新建、修改都直接做（笔记有历史版本，可以退回）；删除、移动已有笔记需要用户确认。
 // 改内容的工具标了 reversible：这一轮读过网页等外部内容时也直接执行（有历史版本兜底）；删除、移动照旧确认
 
+// 本机库只接受由用户在当前设备确认的写入，不向模型提供服务器上不可见的另一套笔记。
+export function localNoteTools(tools: AgentToolDef[]): AgentToolDef[] {
+  return tools.filter(t => t.name === "note_create" || t.name === "note_append").map(({name, schema}) => ({
+    name, schema, where: "client", needsApproval: () => true,
+    description: (name === "note_create" ? "在用户当前浏览器的个人知识库新建 Markdown 笔记，path 可带文件夹。长文可先新建再用 note_append 分段追加。"
+      : "在用户当前浏览器的个人知识库向已有笔记追加 Markdown 正文。")
+      + "只写文字，不复制对话附件。须等待用户确认并收到成功结果后才能说已保存。",
+  }));
+}
+
+const fixPath = (raw: string) => {
+  const p = normalizePath(raw.endsWith(".md") ? raw : `${raw}.md`);
+  if (!p) throw new ToolError("路径不合法");
+  return p;
+};
+
+export async function writeAssistantNote(notes: NotesService, name: "note_create" | "note_append",
+  args: Record<string, unknown>, ctx?: { convId: string }): Promise<SaveResult> {
+  const raw = argString(args, "path") ?? "";
+  const body = argString(args, "content") ?? "";
+  if (name === "note_create") {
+    const path = fixPath(raw);
+    if (notes.occupied(path)) throw new ToolError(`「${path}」已经存在。换一个名字，或用 note_append 追加`);
+    const parent = (argString(args, "parent") ?? "").trim().replace(/^\[\[|\]\]$/g, "").replace(/\.md$/i, "");
+    const content = await notes.embedChatFiles(body, ctx);
+    return notes.saveMd({ path, baseRev: 0, content: parent ? withParent(content, parent, notes.lang()) : content }, "助理");
+  }
+  const r = needMarkdown(notes, raw);
+  const cur = r.content ?? "";
+  const add = await notes.embedChatFiles(body, ctx);
+  const text = cur + (cur && !cur.endsWith("\n") ? "\n\n" : cur ? "\n" : "") + add + (add.endsWith("\n") ? "" : "\n");
+  return notes.saveMd({ id: r.id, path: r.path, baseRev: r.rev, content: text }, "助理");
+}
+
+function needMarkdown(notes: NotesService, raw: unknown) {
+  const r = notes.find({ path: typeof raw === "string" ? raw : "" });
+  if (!r || r.deleted) throw new ToolError(`没有找到笔记「${raw}」。可以先用 note_search 或 note_list 查找`);
+  if (r.kind !== "md") throw new ToolError(`「${r.path}」不是 Markdown 笔记`);
+  return r;
+}
+
 export function noteTools(notes: NotesService): AgentToolDef[] {
-  const need = (raw: unknown) => {
-    const r = notes.find({ path: typeof raw === "string" ? raw : "" });
-    if (!r || r.deleted) throw new ToolError(`没有找到笔记「${raw}」。可以先用 note_search 或 note_list 查找`);
-    if (r.kind !== "md") throw new ToolError(`「${r.path}」不是 Markdown 笔记`);
-    return r;
-  };
-  const fixPath = (raw: string) => {
-    const p = normalizePath(raw.endsWith(".md") ? raw : `${raw}.md`);
-    if (!p) throw new ToolError("路径不合法");
-    return p;
-  };
+  const need = (raw: unknown) => needMarkdown(notes, raw);
   const done = (r: SaveResult, verb: string) => {
     notes.notify();
     if (r.conflict) return { text: `笔记在你修改期间被用户改过，没有覆盖；你的内容另存为「${r.conflict.path}」。` };
@@ -115,13 +146,7 @@ export function noteTools(notes: NotesService): AgentToolDef[] {
         required: ["path", "content"],
       },
       where: "server",
-      run: async (a, ctx) => {
-        const p = fixPath(argString(a, "path") ?? "");
-        if (notes.occupied(p)) throw new ToolError(`「${p}」已经存在。换一个名字，或用 note_append 追加`);
-        const parent = (argString(a, "parent") ?? "").trim().replace(/^\[\[|\]\]$/g, "").replace(/\.md$/i, "");
-        const content = await notes.embedChatFiles(argString(a, "content") ?? "", ctx);
-        return done(await notes.saveMd({ path: p, baseRev: 0, content: parent ? withParent(content, parent, notes.lang()) : content }, "助理"), "已新建");
-      },
+      run: async (a, ctx) => done(await writeAssistantNote(notes, "note_create", a, ctx), "已新建"),
     },
     {
       name: "note_append",
@@ -130,13 +155,7 @@ export function noteTools(notes: NotesService): AgentToolDef[] {
       where: "server",
       sideEffect: true,
       reversible: true,
-      run: async (a, ctx) => {
-        const r = need(argString(a, "path"));
-        const cur = r.content ?? "";
-        const add = await notes.embedChatFiles(argString(a, "content") ?? "", ctx);
-        const text = cur + (cur && !cur.endsWith("\n") ? "\n\n" : cur ? "\n" : "") + add + (add.endsWith("\n") ? "" : "\n");
-        return done(await notes.saveMd({ id: r.id, path: r.path, baseRev: r.rev, content: text }, "助理"), "已追加到");
-      },
+      run: async (a, ctx) => done(await writeAssistantNote(notes, "note_append", a, ctx), "已追加到"),
     },
     {
       name: "note_jot",

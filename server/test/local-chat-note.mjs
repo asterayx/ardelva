@@ -1,0 +1,95 @@
+// 普通聊天 → 浏览器个人库。使用真实 Worker、模拟模型和手机宽度的浏览器。
+import assert from "node:assert/strict";
+import http from "node:http";
+import { startDevServer, launchBrowser } from "./embed/host.mjs";
+
+const uuid = () => crypto.randomUUID().toUpperCase();
+const noteCall = (path, content) => ({id: uuid(), name:"note_create", arguments:JSON.stringify({path, content})});
+const call = noteCall("文章/新的文章.md", "# 新的文章\n\n内容已整理");
+const requests = [];
+const model = http.createServer(async (req, res) => {
+  let body = "";
+  for await (const chunk of req) body += chunk;
+  const input = JSON.parse(body);
+  const generate = input.tools?.length && !input.messages.some(m => m.role === "tool");
+  if (input.tools?.length) requests.push(input);
+  const message = generate
+    ? {role:"assistant", content:"", tool_calls:[{id:call.id, type:"function", function:{name:call.name, arguments:call.arguments}}]}
+    : {role:"assistant", content:"已收到保存结果"};
+  res.writeHead(200, {"content-type":"application/json"});
+  res.end(JSON.stringify({choices:[{message, finish_reason: generate ? "tool_calls" : "stop"}]}));
+});
+const dev = await startDevServer(18993, "writer", {}, "PERSONAL_STORAGE=local\n");
+let browser;
+try {
+  await new Promise(resolve => model.listen(0, "127.0.0.1", resolve));
+  const {config} = await dev.api("GET","/config");
+  const id = uuid();
+  const provider = {id, name:"Mock", format:"openai", model:"mock", baseURL:`http://127.0.0.1:${model.address().port}/v1`,
+    stream:false, extraHeaders:"", effort:"", maxTokens:2000};
+  await dev.api("PUT","/config",{config:{...config, providers:[provider], selectedProviderID:id}, secrets:{["provider."+id]:"mock"}});
+  browser = await launchBrowser();
+  const page = await browser.newPage({locale:"zh-CN",viewport:{width:390,height:844}});
+  page.setDefaultTimeout(15000);
+  const leaks = [];
+  page.on("request", req => {
+    if (/\/api\/notes(?:\/|\?|$)/.test(req.url()) || req.postData()?.includes("内容已整理")) leaks.push(req.url());
+  });
+  page.on("pageerror", e => console.error(e.message));
+  const convId = uuid();
+  await dev.api("POST", "/conversations/"+convId+"/send", {message:{
+    id:uuid(), role:"user", text:"把文章保存到文章目录", toolCalls:[], createdAt:Date.now(),
+  }});
+  await page.goto(dev.base+"/c/"+convId);
+  await page.getByPlaceholder("访问令牌").fill(dev.token);
+  await page.getByRole("button",{name:"进入",exact:true}).click();
+  const save = page.getByRole("button",{name:"保存到本机知识库"});
+  await save.waitFor();
+  const before = await dev.api("GET", "/conversations/"+convId);
+  assert.equal(before.run.state, "waiting_client");
+  assert.equal(before.run.pending[0].name, "note_create");
+  assert.equal(before.run.pending[0].confirm, true);
+  assert.ok(!requests[0].tools.some(t => t.function.name === "note_list"));
+  await save.click();
+  await page.getByText("已收到保存结果",{exact:true}).waitFor();
+  await page.getByRole("link",{name:"打开笔记"}).click();
+  await page.locator(".cm-content").filter({hasText:"内容已整理"}).first().waitFor();
+  await page.goto(dev.base+"/notes");
+  await page.locator(".notes-home").getByText("文章",{exact:true}).click();
+  await page.locator(".notes-home").getByText("新的文章",{exact:true}).first().waitFor();
+  // 历史记录只保留工具参数和服务器成功回执。打开对话不会自动写入。
+  const old = uuid(), legacy = noteCall("文章/旧稿", "旧稿正文");
+  await page.route("**/api/conversations/"+old, route => route.fulfill({json:{
+    conversation:{id:old,title:"旧对话",createdAt:1,updatedAt:2},run:null,messages:[
+      {id:uuid(),role:"assistant",text:"",toolCalls:[legacy],createdAt:1},
+      {id:uuid(),role:"tool",text:"已新建「文章/旧稿.md」。",toolCalls:[],toolName:legacy.name,toolCallId:legacy.id,createdAt:2},
+    ],
+  }}));
+  await page.goto(dev.base+"/c/"+old);
+  await save.click();
+  await page.getByRole("link",{name:"打开笔记"}).click();
+  await page.locator(".cm-content").filter({hasText:"旧稿正文"}).first().waitFor();
+  const text = await page.evaluate(async old => {
+    const {NotesAPI} = await import("/web/lib/notes.ts");
+    const append = () => NotesAPI.saveAssistantNote(old,"more","note_append",JSON.stringify({path:"文章/旧稿.md",content:"第二段"}));
+    await append();
+    const note = await append();
+    return (await NotesAPI.read(note.id)).content;
+  },old);
+  assert.equal(text,"旧稿正文\n\n第二段\n");
+  // 同名旧稿补存不能误开或覆盖原笔记，回到对话后仍能打开补存的副本。
+  const copy = await page.evaluate(async old => {
+    const {NotesAPI} = await import("/web/lib/notes.ts");
+    const args = JSON.stringify({path:"文章/旧稿",content:"另一份原稿"});
+    const saved = await NotesAPI.saveAssistantNote(old, "copy", "note_create", args, true);
+    const receipt = await NotesAPI.assistantNote(old, "copy", "note_create", args);
+    return [saved.path, saved.id === receipt.note.id, (await NotesAPI.read(saved.id)).content];
+  },old);
+  assert.deepEqual(copy, ["文章/旧稿 2.md", true, "另一份原稿"]);
+  assert.deepEqual(leaks, []);
+  console.log("OK: local chat note, mobile folder, legacy recovery, idempotent append, no library HTTP");
+} finally {
+  await browser?.close();
+  model.close();
+  dev.stop();
+}

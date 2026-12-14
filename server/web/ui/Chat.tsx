@@ -5,14 +5,14 @@ import { Fragment, useImperativeHandle, type Ref, memo, useCallback, useContext,
 import { useCopyFeedback } from "../lib/useCopyFeedback";
 import { draftSlot } from "../lib/drafts";
 import { HtmlCard, isHtmlFile } from "./HtmlPreview";
-import { useLocation } from "wouter";
+import { Link, useLocation } from "wouter";
 import {
   ArrowDown, Square, Plus, ChevronRight, ChevronDown, Info, AlarmClock, FileText, Download, X, Loader2,
   MoreHorizontal, Pencil, Trash2, ShieldCheck, Smartphone, NotebookPen, Copy, Check, TextCursorInput,
 } from "lucide-react";
 import { MicButton, voiceStatus } from "./Voice";
 import { EffortPicker, effortLabel, useEffortChoice, useEffortSupported } from "./Effort";
-import { API, newID, saveBlob, type ChatMessage, type PendingCall, type RunRecord, type OutputFile, type Attachment } from "../lib/api";
+import { API, auth, newID, saveBlob, type ChatMessage, type PendingCall, type RunRecord, type OutputFile, type Attachment } from "../lib/api";
 import type { ConversationSubject, MessageContext } from "../../src/protocol";
 import { useStore } from "../lib/store";
 import { pinMenuItem, usePins } from "../lib/pins";
@@ -22,7 +22,7 @@ import { runShellTool, shellExecutable } from "../lib/shellTools";
 import { kindOf, process, type Draft } from "../lib/attachments";
 import { Markdown } from "../markdown/Markdown";
 import { SaveToNote } from "./notes/SaveToNote";
-import { NotesAPI, subjectNoteId } from "../lib/notes";
+import { NotesAPI, normalizePath, type NoteMeta } from "../lib/notes";
 import { ClipContext } from "../lib/clipContext";
 import { clipFile, clipLabel } from "../lib/clip";
 import { AuthImage, Lightbox, Modal, TopBar, errorText, formatSize, useConfirm } from "./common";
@@ -341,6 +341,44 @@ function Reasoning({ text, streaming }: { text: string; streaming: boolean }) {
   );
 }
 
+// 旧版普通对话的 note_create 可能只写到了服务器。允许用对话中已有的正文补存，
+// 不读取服务器的个人库，也不在打开历史对话时自动写入。
+function LocalNoteAction({ args, callId }: { args: string; callId: string }) {
+  const convId = useContext(ClipContext);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const path = useMemo(() => {
+    try {
+      const a = JSON.parse(args);
+      if (typeof a.path === "string" && typeof a.content === "string" && a.content.trim())
+        return normalizePath(a.path.endsWith(".md") ? a.path : a.path + ".md");
+    } catch { /* 历史调用的参数不完整 */ }
+  }, [args]);
+  const [note, setNote] = useState<NoteMeta | null>();
+  useEffect(() => {
+    if (!convId || !path) return;
+    let active = true;
+    void NotesAPI.assistantNote(convId, callId, "note_create", args)
+      .then(r => { if (active) setNote(r.note); })
+      .catch(e => { if (active) setError(errorText(e)); });
+    return () => { active = false; };
+  }, [convId, callId, args, path]);
+  if (!convId || !path) return null;
+  const save = async () => {
+    setBusy(true);
+    setError("");
+    try { setNote(await NotesAPI.saveAssistantNote(convId, callId, "note_create", args, true)); }
+    catch (e) { setError(errorText(e)); }
+    finally { setBusy(false); }
+  };
+  return <div style={{ overflowWrap: "anywhere" }}>
+    <div className="hint">{note?.path ?? path}</div>
+    {note ? <Link className="btn sm" href={`/notes/${note.id}`}>{t("打开笔记")}</Link>
+      : <button className="btn sm" disabled={busy || (note === undefined && !error)} onClick={save}>{t("保存到本机知识库")}</button>}
+    {error && <div className="error-text">{error}</div>}
+  </div>;
+}
+
 function ToolLine({ name, args, result }: { name: string; args: string; result?: ChatMessage }) {
   const [open, setOpen] = useState(false);
   const Icon = toolIcon(name);
@@ -355,6 +393,8 @@ function ToolLine({ name, args, result }: { name: string; args: string; result?:
         {result && (open ? <ChevronDown size={13} /> : <ChevronRight size={13} />)}
       </button>
       {open && result && <div className={`tool-result ${result.isError ? "error" : ""}`}>{result.text ? <Linkified text={result.text} /> : t("（没有输出）")}</div>}
+      {auth.localLibrary && name === "note_create" && result?.toolCallId && !result.isError &&
+        <LocalNoteAction args={args} callId={result.toolCallId} />}
       {result?.files && result.files.length > 0 && <div className="files" style={{ marginTop: 6 }}>{result.files.map((f) => <FileCard key={f.id} f={f} />)}</div>}
     </div>
   );
@@ -502,7 +542,8 @@ function ClientCallCard({ convId, p }: { convId: string; p: PendingCall }) {
   const [error, setError] = useState<string | null>(null);
   // App 壳里由壳执行（不受网页剪贴板权限、弹窗拦截限制），否则用网页能力
   const inShell = shellExecutable(p.name);
-  const canRun = inShell || webExecutable.has(p.name);
+  const localNote = auth.localLibrary && (p.name === "note_create" || p.name === "note_append");
+  const canRun = localNote || inShell || webExecutable.has(p.name);
   const finish = async (text: string, isError: boolean) => {
     await API.toolResult(convId, p.callId, text, isError);
     useStore.getState().markHandled(p.callId);
@@ -510,21 +551,27 @@ function ClientCallCard({ convId, p }: { convId: string; p: PendingCall }) {
   const runHere = async () => {
     setBusy(true);
     setError(null);
-    try { await finish(await (inShell ? runShellTool : runWebTool)(p.name, p.arguments), false); } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
+    try {
+      if (localNote) {
+        await NotesAPI.saveAssistantNote(convId, p.callId, p.name, p.arguments);
+        // 只回传执行状态，不上传笔记内容或其他本机数据。
+        await finish("已保存到用户当前浏览器的个人知识库。", false);
+      } else await finish(await (inShell ? runShellTool : runWebTool)(p.name, p.arguments), false);
+    } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
   };
   const skip = async () => {
     setBusy(true);
-    try { await finish(t("用户在网页上，没有执行这项需要手机完成的操作。请换一种方式完成，或者告诉用户稍后在手机上处理。"), true); } finally { setBusy(false); }
+    try { await finish(localNote ? "用户跳过了保存，不要重试或声称已保存。请直接在回答中给出正文。" : t("用户在网页上，没有执行这项需要手机完成的操作。请换一种方式完成，或者告诉用户稍后在手机上处理。"), true); } finally { setBusy(false); }
   };
   return (
     <div className="call-card">
       <h4><Smartphone size={17} strokeWidth={1.75} />{toolTitle(p.name)}</h4>
-      <div className="hint">{callHint(p, canRun)}</div>
+      <div className="hint">{localNote ? t("确认后仅保存在当前浏览器的个人知识库中。") : callHint(p, canRun)}</div>
       <div className="detail">{p.detail || p.arguments}</div>
       {error && <div className="error-text" style={{ marginBottom: 10 }}>{error}</div>}
       <div className="actions">
         <button className="btn" disabled={busy} onClick={skip}>{t("跳过")}</button>
-        {canRun && <button className="btn primary" disabled={busy} onClick={runHere}>{t("在此设备执行")}</button>}
+        {canRun && <button className="btn primary" disabled={busy} onClick={runHere}>{localNote ? t("保存到本机知识库") : t("在此设备执行")}</button>}
       </div>
     </div>
   );

@@ -15,7 +15,7 @@
     "check:domains": "node scripts/check-domains.mjs",
     "check:cloud": "node selfhost/check.mjs --cloud",
     "selfhost:check": "node selfhost/check.mjs",
-    "test:enterprise": "node test/enterprise.mjs && node test/enterprise-web.mjs && node test/directory-edit.mjs && node test/device-library.mjs && node test/inspiration.mjs",
+    "test:enterprise": "node test/enterprise.mjs && node test/enterprise-web.mjs && node test/directory-edit.mjs && node test/device-library.mjs && node test/local-chat-note.mjs && node test/inspiration.mjs",
     "test:deployment": "node --test test/deployment-check.mjs test/domains.mjs",
     "selfhost:prepare": "node selfhost/prepare.mjs",
     "selfhost:start": "node selfhost/server.mjs",

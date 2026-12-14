@@ -1,3 +1,4 @@
+import { sha256Hex } from "../../src/notes/paths";
 // 网页端的笔记库：清单按 seq 增量同步（收到 notes_changed 就拉一次），内容按需读取。
 import { t } from "./i18n";
 import { create } from "zustand";
@@ -81,6 +82,12 @@ const TAB_CLIENT = Math.random().toString(36).slice(2, 10);
 export interface JotChat { id: string; convId: string; title: string; time: string | null; text: string; links: string[] }
 export interface ImportResult { notes: string[]; files: string[]; root: string; skipped: { name: string; reason: string }[] }
 
+async function assistantNotePath(convId: string, callId: string, name: string, args: string) {
+  const receipt = await sha256Hex(JSON.stringify([convId, callId, name, JSON.parse(args)]));
+  if (!auth.localLibrary || auth.changed()) throw new Error(t("登录身份已更新"));
+  return "/notes/_assistant?receipt=" + receipt;
+}
+
 export const NotesAPI = {
   /// 导入文档（.md、.docx、.zip）到文件夹
   importFile: (file: File, folder: string, onProgress?: (loaded: number, total: number) => void) =>
@@ -92,6 +99,15 @@ export const NotesAPI = {
     const r = await api<SaveResult>("PUT", "/notes/file", { ...body, client: TAB_CLIENT }, keepalive ? { keepalive } : undefined);
     useNotes.getState().apply([r.note, ...(r.conflict ? [r.conflict] : [])]);
     return r;
+  },
+  // 只允许写当前浏览器的个人库。API 返回前 IndexedDB 事务已经提交。
+  assistantNote: async (convId: string, callId: string, name: string, args: string) =>
+    api<{ note: NoteMeta | null }>("GET", await assistantNotePath(convId, callId, name, args)),
+  saveAssistantNote: async (convId: string, callId: string, name: string, args: string, restore = false) => {
+    const path = await assistantNotePath(convId, callId, name, args);
+    const { note } = await api<{ note: NoteMeta }>("POST", path, { name, args: JSON.parse(args), restore });
+    useNotes.getState().apply([note]);
+    return note;
   },
   /// 今天的手帐：有就返回，没有就按日记模板新建
   today: async () => {

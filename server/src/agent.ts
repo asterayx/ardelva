@@ -1,3 +1,4 @@
+import { localNoteTools } from "./notes/tools";
 import { KnowledgeHistory, type KnowledgeTurn } from "./org/knowledgeHistory";
 import { checkedAnswer } from "./org/answerStream";
 import { dictationVocabulary, type Vocabulary } from "./org/vocabulary";
@@ -170,7 +171,9 @@ export class UserAgent extends DurableObject<Env> {
       push: (convId, kind, title, body, deviceId) => { this.ctx.waitUntil(this.push(convId, kind, title, body, deviceId)); },
       schedule: () => this.schedule(),
       extraTools: () => [
-        ...this.tasks.tools(), ...this.getNotes.tools(), ...this.getTables.tools(),
+        ...this.tasks.tools(),
+        ...(env.PERSONAL_STORAGE === "local" ? localNoteTools(this.getNotes.tools()) : this.getNotes.tools()),
+        ...this.getTables.tools(),
         ...(this.getNotes.existing() ? this.skills.tools() : []),
         ...(this.getCalendar.existing()?.tools() ?? []), ...(this.getMail.existing()?.tools() ?? []),
       ],

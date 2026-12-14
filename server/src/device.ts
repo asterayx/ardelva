@@ -1,3 +1,5 @@
+import { writeAssistantNote } from "./notes/tools";
+import { baseName, parentDir, normalizePath } from "./notes/paths";
 import {localTerms,localHits} from "./notes/deviceEvidence";
 import {noteSettings} from "./notes/template";
 // Shared personal library engine. The browser supplies a device-only database
@@ -16,6 +18,31 @@ export async function deviceRequest(req:Request, sql:SqlStorage, bucket:R2Bucket
     changed:()=>changed("notes"),index:async()=>{},unindex:()=>{},conversation:()=>null});
   notes.init();
   if(prefs)sql.exec("INSERT OR REPLACE INTO notes_meta VALUES('directory.prefs',?)",JSON.stringify(prefs));
+  if (url.pathname === "/notes/_assistant" && (req.method === "GET" || req.method === "POST")) {
+    // 回执与正文在同一次 IndexedDB 事务中提交。断网重试不重复追加，改名后仍按 ID 打开。
+    const receipt = url.searchParams.get("receipt") ?? "";
+    if (!/^[0-9a-f]{64}$/i.test(receipt)) return Response.json({error:"无效请求"}, {status:400});
+    const key = "assistant:" + receipt;
+    const previous = sql.exec<{v:string}>("SELECT v FROM notes_meta WHERE k = ?", key).toArray()[0];
+    if (previous) {
+      const row = notes.find({id: previous.v});
+      if (row && !row.deleted) return Response.json({note: notes.read({id: row.id}).note});
+    }
+    if (req.method === "GET") return Response.json({note:null});
+    const {name, args, restore} = await req.json<{name:string; args:Record<string,unknown>; restore?:boolean}>();
+    if ((name !== "note_create" && name !== "note_append") || typeof args?.content !== "string" ||
+        !args.content.trim() || typeof args.path !== "string" || !args.path.trim())
+      return Response.json({error:"缺少笔记路径或正文"}, {status:400});
+    if (name === "note_append" && !args.path.endsWith(".md")) args.path += ".md";
+    if (restore && name === "note_create") {
+      const path = normalizePath(args.path.endsWith(".md") ? args.path : args.path + ".md");
+      if (path && notes.find({path})) args.path = notes.freePath(parentDir(path), baseName(path));
+    }
+    const {note} = await writeAssistantNote(notes, name, args);
+    sql.exec("INSERT OR REPLACE INTO notes_meta (k, v) VALUES (?, ?)", key, note.id);
+    notes.notify();
+    return Response.json({note});
+  }
   if(seg[0]==="notes" && seg[1]==="_evidence" && req.method==="GET"){
     const terms=localTerms(url.searchParams.get("q")??"");
     if(!terms.length)return Response.json([]);
