@@ -93,9 +93,23 @@ try{
   await shot("member-edit");
   await save({action:"assign",user:"staff",groups:[group]});
   await button("保存").click();
-  await button("重新加载").click();
+  // Hold the response so stale form controls cannot pass the reload assertion.
+  const retry=button("重新加载");
+  await retry.waitFor();
+  const {promise,resolve}=Promise.withResolvers();
+  await page.route("**/api"+dir,async route=>{
+    await promise;
+    await route.continue();
+  },{times:1});
+  try {
+    await retry.click();
+    await dialog.getByText("正在加载…",{exact:true}).waitFor();
+    assert.equal(await dialog.getByRole("checkbox").count(),0);
+    assert.ok(await button("保存").isDisabled());
+  } finally { resolve(); }
   await dialog.getByLabel("研发",{exact:true}).waitFor();
   assert.ok(await dialog.getByLabel("研发",{exact:true}).isChecked());
+  assert.equal(await dialog.getByLabel("产品",{exact:true}).isChecked(),false);
   await dialog.getByLabel("产品",{exact:true}).check();
   await button("保存").click();
   await dialog.waitFor({state:"detached"});

@@ -30,6 +30,13 @@ export function RosterEditor({endpoint,kind,id,close,saved,access=false}:{
   const [error,fail]=useState("");
   const [stale,refresh]=useState(false);
   const {ask,node}=useConfirm();
+  const retry=()=>{
+    // Hide stale controls in the click commit, before the fetch effect runs.
+    setData(undefined);
+    fail("");
+    refresh(false);
+    reload(r=>r+1);
+  };
   useEffect(()=>{
     const c=new AbortController();
     setData(undefined);
@@ -102,7 +109,7 @@ export function RosterEditor({endpoint,kind,id,close,saved,access=false}:{
       </button>}
       <span className="spacer"/>
       <button className="btn ghost" disabled={busy} onClick={close}>{t("取消")}</button>
-      {stale||(!data&&error)?<button className="btn primary" onClick={()=>reload(r=>r+1)}>{t("重新加载")}</button>:
+      {stale||(!data&&error)?<button className="btn primary" onClick={retry}>{t("重新加载")}</button>:
         <button className="btn primary" disabled={busy||!data||(!person&&!name.trim())} onClick={()=>save()}>{t("保存")}</button>}
     </>}>
       {data?<div className="modal-scroll roster-form">
