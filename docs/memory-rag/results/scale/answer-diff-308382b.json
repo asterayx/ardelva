@@ -1,0 +1,50 @@
+{
+  "before": "738a38acee23d0b17f544cbfea71371dcf041838",
+  "after": "308382b2fb4a8c0ba5d03c36000b19d6501ac2be",
+  "equalTop": 175,
+  "exactBefore": 198,
+  "exactAfter": 195,
+  "losses": [
+    "Q047",
+    "Q053",
+    "Q055"
+  ],
+  "gains": [],
+  "errors": [
+    {
+      "id": "Q047",
+      "equalTop": true,
+      "expected": "两次",
+      "prior": "{\"answer\":\"两次\",\"citations\":[\"D047\"]}",
+      "current": "{\"answer\":\"2次\",\"citations\":[\"D047\"]}"
+    },
+    {
+      "id": "Q051",
+      "equalTop": false,
+      "expected": "泡棉",
+      "prior": "{\"answer\":\"纸箱包装并填充泡棉\",\"citations\":[\"D051\"]}",
+      "current": "{\"answer\":\"纸箱包装并填充泡棉\",\"citations\":[\"D051\"]}"
+    },
+    {
+      "id": "Q053",
+      "equalTop": true,
+      "expected": "第五个工作日",
+      "prior": "{\"answer\":\"第五个工作日\",\"citations\":[\"D053\"]}",
+      "current": "{\"answer\":\"课程结束后第五个工作日\",\"citations\":[\"D053\"]}"
+    },
+    {
+      "id": "Q055",
+      "equalTop": true,
+      "expected": "助学基金",
+      "prior": "{\"answer\":\"助学基金\",\"citations\":[\"D055\"]}",
+      "current": "{\"answer\":\"助学基金，用于购买学习用品\",\"citations\":[\"D055\"]}"
+    },
+    {
+      "id": "Q069",
+      "equalTop": true,
+      "expected": "lobby",
+      "prior": "{\"answer\":\"the lobby\",\"citations\":[\"D069\"]}",
+      "current": "{\"answer\":\"the lobby\",\"citations\":[\"D069\"]}"
+    }
+  ]
+}
