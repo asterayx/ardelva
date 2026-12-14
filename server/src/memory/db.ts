@@ -1,5 +1,7 @@
 import { addMissingColumns } from "../schema";
 import type { ClientOpResult, MemoryMirror, ChunkSource, DocumentSummary, KnowledgeChunk, MemoryItem, MemoryLogEntry, MemoryOp, MemorySource, PageSuggestion, PendingOp, SpeechFix } from "./model";
+import { ChunkCandidates } from "./candidates";
+import { initPostings, backfillPostings } from "../rag/postings";
 import { VectorMath } from "./retrieval";
 
 // Durable Object 里的 SQLite 记忆库。表名都带 memory 前缀，避免和同一个 DO 里的其他表冲突。
@@ -40,7 +42,8 @@ function itemOf(r: Row): MemoryItem {
 }
 
 export class MemoryDB {
-  constructor(private sql: SqlStorage) {}
+  readonly candidates: ChunkCandidates;
+  constructor(private sql: SqlStorage) { this.candidates = new ChunkCandidates(sql); }
 
   private rows(q: string, ...b: unknown[]): Row[] {
     return this.sql.exec<Row>(q, ...b).toArray();
@@ -76,6 +79,7 @@ export class MemoryDB {
       // 助理用 note_read 读笔记的次数（按天），每晚补热数据用
       `CREATE TABLE IF NOT EXISTS memory_reads(note_id TEXT, day TEXT, n INTEGER, PRIMARY KEY(note_id, day))`,
     ]) this.run(q);
+    initPostings(this.sql, "memory_chunks");
     addMissingColumns(this.sql, "memories", memoryColumns);
     addMissingColumns(this.sql, "memory_pending", pendingColumns);
     this.run("CREATE INDEX IF NOT EXISTS memories_source ON memories(source_note)");
@@ -370,7 +374,9 @@ export class MemoryDB {
   // MARK: 知识库片段
 
   insertChunks(chunks: KnowledgeChunk[], vectors: (Float32Array | null)[], sig: string | null): void {
+    this.candidates.invalidate();
     chunks.forEach((c, i) => {
+      this.run("DELETE FROM memory_chunks WHERE id=?",c.id);
       const v = vectors[i] ?? null;
       this.run(
         `INSERT OR REPLACE INTO memory_chunks(id, source, source_id, conv_id, title, content, context, ord, created, embedding, embed_sig)
@@ -378,12 +384,49 @@ export class MemoryDB {
         c.id, c.source, c.sourceID, c.convID, c.title, c.content, c.context, c.ord, c.created,
         v ? VectorMath.toBlob(v) : null, v ? sig : null);
     });
+    this.backfill(Math.max(chunks.length, 64));
   }
 
-  allChunks(withVectors = true): { chunk: KnowledgeChunk; vector: Float32Array | null; sig: string | null }[] {
+  backfill(limit = 64) {
+    return backfillPostings(this.sql, "memory_chunks", limit);
+  }
+
+  // Use keyset pagination and bounded ID reads for backfill and hydration.
+  chunksByRows(ids: Set<number>, withVectors: boolean) {
+    return this.chunkRows("WHERE rowid IN (SELECT value FROM json_each(?)) ORDER BY rowid", [JSON.stringify([...ids])], withVectors);
+  }
+
+  missing(sig: string, cursor: number) {
+    return this.chunkRows("WHERE rowid>? AND (embedding IS NULL OR embed_sig IS NOT ?) ORDER BY rowid LIMIT 32", [cursor,sig],false);
+  }
+
+  chunkStats(sig: string | null) {
+    const r = this.rows(`SELECT count(*) total, sum(embedding IS NOT NULL AND embed_sig=?) done,
+      sum(source='conversation') conversations FROM memory_chunks`, sig)[0];
+    return {total:num(r.total),done:num(r.done),conversations:num(r.conversations)};
+  }
+
+  anyChunks() {
+    return this.rows("SELECT 1 FROM memory_chunks LIMIT 1").length > 0;
+  }
+
+  current(c: KnowledgeChunk) {
+    return this.rows(`SELECT 1 FROM memory_chunks WHERE id=? AND source=? AND source_id=? AND conv_id IS ?
+      AND title=? AND content=? AND context=? AND ord=? AND created=?`,
+      c.id,c.source,c.sourceID,c.convID,c.title,c.content,c.context,c.ord,c.created).length > 0;
+  }
+
+  resetVectors() {
+    this.candidates.invalidate();
+    this.run("UPDATE memory_chunks SET embedding=NULL,embed_sig=NULL");
+    this.run("UPDATE memories SET embedding=NULL,embed_sig=NULL");
+  }
+
+  private chunkRows(filter: string, args: unknown[], withVectors: boolean): { key: number; chunk: KnowledgeChunk; vector: Float32Array | null; sig: string | null }[] {
     const cols = withVectors ? ", embedding, embed_sig" : "";
-    return this.rows(`SELECT id, source, source_id, conv_id, title, content, context, ord, created${cols} FROM memory_chunks`)
+    return this.rows(`SELECT rowid AS k, id, source, source_id, conv_id, title, content, context, ord, created${cols} FROM memory_chunks ${filter}`,...args)
       .map((r) => ({
+        key:num(r.k),
         chunk: {
           id: str(r.id), source: (["conversation", "note"].includes(str(r.source)) ? str(r.source) : "document") as ChunkSource,
           sourceID: str(r.source_id), convID: strOrNull(r.conv_id), title: str(r.title), content: str(r.content),
@@ -395,6 +438,7 @@ export class MemoryDB {
   }
 
   setChunkVector(id: string, v: Float32Array, sig: string): void {
+    this.candidates.invalidate();
     this.run("UPDATE memory_chunks SET embedding=?, embed_sig=? WHERE id=?", VectorMath.toBlob(v), sig, id);
   }
 
@@ -405,10 +449,12 @@ export class MemoryDB {
   }
 
   deleteChunks(sourceID: string, source: ChunkSource): void {
+    this.candidates.invalidate();
     this.run("DELETE FROM memory_chunks WHERE source_id=? AND source=?", sourceID, source);
   }
 
   deleteConversationChunks(conv: string): void {
+    this.candidates.invalidate();
     this.run("DELETE FROM memory_chunks WHERE conv_id=? AND source=?", conv, "conversation");
   }
 
@@ -442,6 +488,6 @@ export class MemoryDB {
       this.run("DELETE FROM memory_tombs");
       this.setMeta("mirror_floor", String(this.bump()));
     }
-    if (knowledge) this.run("DELETE FROM memory_chunks");
+    if (knowledge) { this.candidates.invalidate(); this.run("DELETE FROM memory_chunks"); }
   }
 }

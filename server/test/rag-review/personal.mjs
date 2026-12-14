@@ -58,6 +58,7 @@ for (let i = 0; i < n; i++) {
 }
 const svc = new MemoryService({
   sql,
+  experimentalQwenIndex: process.argv.includes("--experimental"),
   config: () => cfg,
   secret: async () => "",
   timeZone: () => "UTC",
@@ -87,7 +88,7 @@ const cold = performance.now() - t,
 await svc.idle();
 gc3();
 const loaded = mem() - base;
-if (svc.chunkVectors.size !== n) throw Error("size " + svc.chunkVectors.size);
+if (svc.indexedRatio() !== n + "/" + n) throw Error("size " + svc.indexedRatio());
 const ds = [];
 for (let i = 0; i < 23; i++) {
   const t = performance.now();
@@ -104,6 +105,8 @@ const result = {
   len,
   baseMiB: base,
   retainedMiB: loaded,
+  experimental: process.argv.includes("--experimental"),
+  warmMiB: (gc3(),mem() - base),
   preGcMiB: tmp,
   coldMs: cold,
   p50Ms: ds[9],
@@ -118,8 +121,8 @@ if (n === 1000) {
   for (let i = 0; i < 5; i++)
     await svc.indexNote("edit", "测试.md", mk(3000) + i);
   result.editProbe = {
-    live: svc.chunks.length,
-    vectors: svc.chunkVectors.size,
+    live: db.chunkStats(sig).total,
+    vectors: db.chunkStats(sig).done,
   };
 }
 console.log(JSON.stringify(result));

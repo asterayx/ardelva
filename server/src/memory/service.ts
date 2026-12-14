@@ -21,6 +21,7 @@ import {
 } from "./retrieval";
 import { handleMemoryHTTP } from "./routes";
 
+import { identifiers, exactHits, rrf } from "../rag/lexical";
 import { span } from "../profile";
 
 /// 每轮对话前自动召回最多等多久（毫秒）
@@ -28,6 +29,7 @@ const RECALL_BUDGET = 4000;
 import { langOf, tr, trError, type Lang } from "../i18n";
 
 export interface MemoryDeps {
+  experimentalQwenIndex?: boolean;
   sql: SqlStorage;
   config(): UserConfig;
   secret(key: string): Promise<string>;
@@ -75,6 +77,8 @@ export const KNOWLEDGE = {
 };
 
 export interface SearchOptions {
+  localOnly?: boolean;
+  signal?: AbortSignal;
   scope?: SearchScope;
   limit?: number;
   excludeConv?: string | null;
@@ -155,7 +159,7 @@ const spokenCorrection = (s: string) => /转写|听写|识别|听错|语音|录�
   && !/打字|笔误|typo/i.test(s);
 
 /// 记忆系统：
-/// - 记忆库与知识库存在 Durable Object 的 SQLite 里，向量常驻内存，检索在这里算
+/// - 记忆库与知识库存在 Durable Object 的 SQLite 里，资料片段按需分页读取
 /// - 向量化（Qwen3-Embedding）和重排（Qwen3-Reranker）调用自建服务器
 /// - 提取、整理、文档上下文增强调用模型服务商（默认跟随当前服务商）
 export class MemoryService {
@@ -165,8 +169,6 @@ export class MemoryService {
   // 检索用的内存索引
   private memories: MemoryItem[] = [];
   private memoryVectors = new Map<string, Float32Array>();
-  private chunks: KnowledgeChunk[] = [];
-  private chunkVectors = new Map<string, Float32Array>();
   private loaded = false;
   /// 内存里的向量对应的向量模型标识；当前配置变了就重新加载
   private loadedSig: string | null = null;
@@ -295,10 +297,6 @@ export class MemoryService {
     this.memories = rows.map((r) => r.item);
     this.memoryVectors = new Map();
     for (const r of rows) if (r.vector && sig && r.sig === sig) this.memoryVectors.set(r.item.id, r.vector);
-    const crows = db?.allChunks() ?? [];
-    this.chunks = crows.map((r) => r.chunk);
-    this.chunkVectors = new Map();
-    for (const r of crows) if (r.vector && sig && r.sig === sig) this.chunkVectors.set(r.chunk.id, r.vector);
     this.loadedSig = sig;
   }
 
@@ -315,15 +313,20 @@ export class MemoryService {
     const sig = e.signature;
     if (sig !== this.loadedSig) this.reloadVectors();
     const missingMem = this.memories.filter((m) => !m.stale && !isExpired(m, Date.now()) && !this.memoryVectors.has(m.id));
-    const missingChunks = this.chunks.filter((c) => !this.chunkVectors.has(c.id));
-    const total = missingMem.length + missingChunks.length;
+    const db = this.getDB.existing();
+    const stats = db?.chunkStats(sig);
+    const total = missingMem.length + (stats ? stats.total - stats.done : 0);
     if (total === 0) return;
     let done = 0;
     try {
       for (let i = 0; i < missingMem.length; i += 64) {
-        const batch = missingMem.slice(i, i + 64);
+        const active = (m: MemoryItem) => this.memories.includes(m) && !m.stale && !isExpired(m, Date.now());
+        const batch = missingMem.slice(i, i + 64).filter(active);
+        if (!batch.length) continue;
         this.status = `正在建立索引 ${done}/${total}`;
-        const vs = await e.embed(batch.map((m) => m.content));
+        const vs = await e.embed(batch.map((m) => m.content), false, undefined, () => {
+          if (sig !== this.currentSig() || !batch.every(active)) throw Error("记忆或服务已变更");
+        });
         if (this.loadedSig !== sig) return; // 配置中途变了，交给下一次
         batch.forEach((m, j) => {
           const cur = this.memories.find((x) => x.id === m.id);
@@ -333,16 +336,19 @@ export class MemoryService {
         });
         done += batch.length;
       }
-      for (let i = 0; i < missingChunks.length; i += 32) {
-        const batch = missingChunks.slice(i, i + 32);
+      let cursor = 0;
+      while (db && done < total) {
+        const rows = db.missing(sig,cursor);
+        if (!rows.length) break;
+        cursor = rows.at(-1)!.key;
+        const batch = rows.map(r => r.chunk);
         this.status = `正在建立索引 ${done}/${total}`;
-        const vs = await e.embed(batch.map(embedText));
+        const vs = await e.embed(batch.map(embedText), false, undefined, () => {
+          if (sig !== this.currentSig() || batch.some(c => !db.current(c))) throw Error("资料或服务已变更");
+        });
         if (this.loadedSig !== sig) return;
-        const alive = new Set(this.chunks.map((c) => c.id));
         batch.forEach((c, j) => {
-          if (!alive.has(c.id)) return;
-          this.chunkVectors.set(c.id, vs[j]);
-          this.db.setChunkVector(c.id, vs[j], sig);
+          if (db.current(c)) db.setChunkVector(c.id, vs[j], sig);
         });
         done += batch.length;
       }
@@ -368,7 +374,7 @@ export class MemoryService {
   rebuildIndex(): Promise<void> {
     this.ensureLoadedTextOnly();
     this.memoryVectors = new Map();
-    this.chunkVectors = new Map();
+    this.db.resetVectors();
     this.loadedSig = this.currentSig();
     return this.enqueue(() => this.ensureEmbeddings());
   }
@@ -379,28 +385,31 @@ export class MemoryService {
   async search(query: string, opts: SearchOptions = {}): Promise<{ hits: SearchHit[]; degraded: string | null }> {
     if (this.invalidating.size > 0) await span("等待页面缓存检查", () => this.settled());
     const first = !this.loaded;
-    await span("加载记忆和向量", () => this.ensureLoaded(), () => (first ? "首次，从数据库读" : undefined));
+    await span("加载记忆和向量", () => opts.localOnly ? this.ensureLoadedTextOnly() : this.ensureLoaded(), () => (first ? "首次，从数据库读" : undefined));
     const scope = opts.scope ?? "all";
     const limit = opts.limit ?? 10;
     const includeCore = opts.includeCore ?? true;
-    const useRerank = opts.useRerank ?? true;
+    const useRerank = !opts.localOnly && (opts.useRerank ?? true);
     const excludeConv = opts.excludeConv ?? null;
 
     let degraded: string | null = null;
     let qvec: Float32Array | null = null;
-    const e = await this.embedder();
+    const e = opts.localOnly ? null : await this.embedder();
     if (e) {
       try {
-        qvec = await span("查询向量", () => e.embedOne(query, true));
+        qvec = await span("查询向量", () => e.embedOne(query, true, opts.signal, () => {
+          if (e.signature !== this.currentSig()) throw Error("服务已变更");
+        }));
       } catch (err) {
         degraded = `向量服务不可用，已退回关键词检索（${errText(err)}）`;
       }
-    } else {
+    } else if (!opts.localOnly) {
       degraded = "未配置向量服务，只用关键词检索";
     }
     // 查询向量的维度和库里的不一致（例如刚换了模型还没重建完）时，向量分数自然为 -1
 
-    const initialChunks = this.chunks;
+    opts.signal?.throwIfAborted();
+    const db = this.getDB.existing();
     let cands: SearchHit[] = [];
     if (scope === "all" || scope === "memories") {
       const now = Date.now();
@@ -412,19 +421,17 @@ export class MemoryService {
         cands.push(hit(`m:${m.id}`, "memory", m.content, { memory: m }, qvec && v ? VectorMath.dot(qvec, v) : -1));
       }
     }
-    if (scope !== "memories") {
-      let cs = this.chunks.filter((c) => {
-        if (excludeConv && c.convID === excludeConv && c.source === "conversation") return false;
-        if (scope === "conversations") return c.source === "conversation";
-        if (scope === "documents") return c.source === "document" || c.source === "note";
-        return true;
-      }).map((c) => {
-        const v = this.chunkVectors.get(c.id);
-        return hit(`c:${c.id}`, "chunk", embedText(c), { chunk: c }, qvec && v ? VectorMath.dot(qvec, v) : -1);
-      });
-      // 片段可能很多：有向量时只对向量前 300 名再算关键词
-      if (qvec && cs.length > 300) cs = cs.sort((a, b) => b.vector - a.vector).slice(0, 300);
-      cands = cands.concat(cs);
+    if (scope !== "memories" && db) {
+      db.backfill();
+      const keys = db.candidates.lexical(query, scope, excludeConv);
+      if (qvec && e && e.signature === this.loadedSig) {
+        const compress = !!this.deps.experimentalQwenIndex && /^qwen3-embedding-8b$/i.test(this.embeddingConfig()?.model ?? "");
+        for (const row of db.candidates.vectors(qvec,e.signature,scope,excludeConv,compress)) keys.add(row.row);
+      }
+      for (const {chunk:c,vector:v,sig} of db.chunksByRows(keys, !!qvec)) {
+        cands.push(hit(`c:${c.id}`, "chunk", embedText(c), {chunk:c},
+          qvec && v && sig === e?.signature ? VectorMath.dot(qvec,v) : -1));
+      }
     }
     if (cands.length === 0) return { hits: [], degraded };
 
@@ -434,29 +441,37 @@ export class MemoryService {
     // 排名融合（RRF，k=60）
     const idx = cands.map((_, i) => i);
     const fused = new Array<number>(cands.length).fill(0);
+    const codes = identifiers(query);
+    const exact = new Map(cands.map(c => [c,exactHits(codes,c.text)]));
+    const byCode = (a: SearchHit, b: SearchHit) => exact.get(b)! - exact.get(a)!;
     if (qvec) {
       [...idx].sort((a, b) => cands[b].vector - cands[a].vector).forEach((i, r) => {
-        if (cands[i].vector > 0.2) fused[i] += 1 / (60 + r);
+        if (cands[i].vector > 0.2) fused[i] += rrf(r+1);
       });
     }
     [...idx].sort((a, b) => cands[b].keyword - cands[a].keyword).forEach((i, r) => {
-      if (cands[i].keyword > 0) fused[i] += 1 / (60 + r);
+      if (cands[i].keyword > 0) fused[i] += rrf(r+1);
     });
     cands.forEach((c, i) => { c.fused = fused[i]; c.score = fused[i]; });
-    const top = cands.filter((c) => c.fused > 0).sort((a, b) => b.fused - a.fused).slice(0, Math.max(limit * 4, 40));
+    const top = cands.filter((c) => c.fused > 0).sort((a, b) => byCode(a,b) || b.fused - a.fused).slice(0, Math.max(limit * 4, 40));
 
     if (useRerank && top.length > 0) {
       const r = await this.reranker();
       if (r) {
         try {
           if (this.invalidating.size) await this.settled();
-          const eligible = top.filter(h => h.memory ? !h.memory.stale && this.memories.includes(h.memory)
-            && !isExpired(h.memory, Date.now()) : !!h.chunk && this.chunks.includes(h.chunk));
-          const ranked = eligible.length ? await span("重排", () => r.rerank(query, eligible.map((h) => h.text)), () => `${eligible.length} 条`) : [];
+          const eligible = top.filter(h => this.isCurrentHit(h));
+          const valid = () => {
+            if ((r.cfg && r.cfg.id !== activeService(this.deps.config(), "rerank")?.id)
+              || eligible.some(h => !this.isCurrentHit(h))) throw Error("重排前来源或服务已变更");
+          };
+          const ranked = eligible.length ? await span("重排",
+            () => r.rerank(query, eligible.map((h) => h.text), undefined, opts.signal, valid),
+            () => `${eligible.length} 条`) : [];
           for (const { index, score } of ranked) {
             if (index >= 0 && index < eligible.length) { eligible[index].rerank = score; eligible[index].score = score; }
           }
-          top.sort((a, b) => (b.rerank ?? 0) - (a.rerank ?? 0));
+          top.sort((a, b) => byCode(a,b) || (b.rerank ?? 0) - (a.rerank ?? 0));
         } catch (err) {
           degraded = (degraded ? degraded + "；" : "") + `重排服务不可用（${errText(err)}）`;
         }
@@ -464,13 +479,16 @@ export class MemoryService {
     }
     // 重排期间可能发生修改、删除或小节失效。更新会替换对象，旧分数不能给新版本。
     if (this.invalidating.size) await this.settled();
-    const now = Date.now();
-    const memories = new Set(this.memories);
-    const chunks = initialChunks === this.chunks ? null : new Set(this.chunks);
-    const valid = top.filter(({ memory, chunk }) => memory
-      ? memories.has(memory) && !isExpired(memory, now) && (!memory.stale || opts.includeStale)
-      : chunk && (!chunks || chunks.has(chunk)));
+    const valid = top.filter(h => this.isCurrentHit(h) ||
+      (opts.includeStale && h.memory?.stale && this.memories.includes(h.memory) && !isExpired(h.memory,Date.now())));
     return { hits: valid.slice(0, limit), degraded };
+  }
+
+  /// 只接收本次检索得到的服务内引用，不接受客户端重建的授权声明。
+  isCurrentHit(h: SearchHit): boolean {
+    if (h.memory) return !this.invalidating.size && this.memories.includes(h.memory)
+      && !h.memory.stale && !isExpired(h.memory,Date.now()) && h.memory.content === h.text;
+    return !!h.chunk && embedText(h.chunk) === h.text && !!this.getDB.existing()?.current(h.chunk);
   }
 
   /// 每轮对话开始前调用：核心资料 + 相关记忆 + 相关资料
@@ -479,15 +497,16 @@ export class MemoryService {
     this.ensureLoaded();
     const r: Recall = { ...emptyRecall(), core: this.coreItems() };
     const q = query.trim();
-    if (!q || !(this.memories.length > r.core.length || this.chunks.length > 0)) return r;
+    if (!q || !(this.memories.length > r.core.length || this.getDB.existing()?.anyChunks())) return r;
     const st = this.settings;
     const wanted = st.recallMemories + st.recallChunks;
     // 召回卡住回复：向量 / 重排服务慢时最多等 RECALL_BUDGET，超时这一轮只带核心资料
     const timedOut = { hits: [] as SearchHit[], degraded: `记忆检索超过 ${RECALL_BUDGET / 1000} 秒，这一轮跳过` };
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const controller = new AbortController();
     const { hits, degraded } = await Promise.race([
-      this.search(q, { limit: wanted * 2, excludeConv: convId, includeCore: false, includeStale: true }),
-      new Promise<typeof timedOut>((res) => { timer = setTimeout(() => res(timedOut), RECALL_BUDGET); }),
+      this.search(q, { limit: wanted * 2, excludeConv: convId, includeCore: false, includeStale: true, signal: controller.signal }),
+      new Promise<typeof timedOut>((res) => { timer = setTimeout(() => { res(timedOut); controller.abort(); }, RECALL_BUDGET); }),
     ]).finally(() => { if (timer !== undefined) clearTimeout(timer); });
     r.core = this.coreItems();
     r.degraded = degraded;
@@ -1034,7 +1053,7 @@ export class MemoryService {
       if (!valid()) return;
       await this.indexNewDocuments(convId, msgs, valid);
       // 之前向量化失败的，顺便补上
-      if (this.memories.some((m) => !this.memoryVectors.has(m.id)) || this.chunks.some((c) => !this.chunkVectors.has(c.id))) {
+      if (this.memories.some((m) => !this.memoryVectors.has(m.id)) || (this.loadedSig && this.getDB.existing()?.missing(this.loadedSig,0).length)) {
         await this.ensureEmbeddings();
       }
     }).finally(() => {
@@ -1261,12 +1280,6 @@ export class MemoryService {
     const sig = e?.signature ?? null;
     if (!valid()) return;
     this.db.insertChunks(cs, vectors, sig);
-    const ids = new Set(cs.map((c) => c.id));
-    this.chunks = this.chunks.filter((c) => !ids.has(c.id)).concat(cs);
-    cs.forEach((c, i) => {
-      const v = vectors[i];
-      if (v && sig === this.loadedSig) this.chunkVectors.set(c.id, v); else this.chunkVectors.delete(c.id);
-    });
     this.deps.changed();
   }
 
@@ -1375,18 +1388,9 @@ export class MemoryService {
     });
   }
 
-  private removeChunks(remove: (c: KnowledgeChunk) => boolean) {
-    this.chunks = this.chunks.filter(c => {
-      if (!remove(c)) return true;
-      this.chunkVectors.delete(c.id);
-      return false;
-    });
-  }
-
   private invalidateNote(id: string) {
     this.noteJobs.delete(id);
     this.getDB.existing()?.deleteChunks(id,"note");
-    this.removeChunks(c => c.source === "note" && c.sourceID === id);
   }
 
   /// 笔记删除（进回收站）：知识库片段和引用它的知识缓存都删掉；以后从回收站恢复时重新提炼
@@ -1675,7 +1679,6 @@ export class MemoryService {
     this.ensureLoaded();
     this.docJobs.delete(id);
     this.db.deleteChunks(id,"document");
-    this.removeChunks(c => c.source === "document" && c.sourceID === id);
     this.deps.changed();
   }
 
@@ -1686,7 +1689,6 @@ export class MemoryService {
   forgetConversation(convId: string): void {
     this.conversationJobs.delete(convId);
     this.db.deleteConversationChunks(convId);
-    this.removeChunks(c => c.convID === convId && c.source === "conversation");
     this.deps.changed();
   }
 
@@ -2030,9 +2032,10 @@ export class MemoryService {
 
   indexedRatio(): string {
     this.ensureLoaded();
-    const total = this.memories.length + this.chunks.length;
+    const stats = this.getDB.existing()?.chunkStats(this.loadedSig);
+    const total = this.memories.length + (stats?.total ?? 0);
     const done = this.memories.filter((m) => this.memoryVectors.has(m.id)).length
-      + this.chunks.filter((c) => this.chunkVectors.has(c.id)).length;
+      + (stats?.done ?? 0);
     return total === 0 ? "—" : `${done}/${total}`;
   }
 
@@ -2052,7 +2055,7 @@ export class MemoryService {
       coreChars: this.coreItems().reduce((n, m) => n + cpLen(m.content), 0),
       migration: this.migration(),
       documents: this.documents(),
-      conversationChunks: this.chunks.filter((c) => c.source === "conversation").length,
+      conversationChunks: this.db.chunkStats(this.loadedSig).conversations,
       indexed: this.indexedRatio(),
       vocabulary: this.vocabulary(),
       excludedVocabulary: this.excludedVocabulary(),
