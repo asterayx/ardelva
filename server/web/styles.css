@@ -2429,6 +2429,14 @@ button.dt-chip { cursor: pointer; }
 .modal .error-text { overflow-wrap: anywhere; }
 .schedule-days, .schedule-choice { max-width: 100%; flex-wrap: wrap; }
 .schedule-days button, .schedule-choice button { flex: 1; min-height: 32px; }
+.speech-words { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+.speech-words button { min-height: 32px; max-width: 100%; overflow-wrap: anywhere; white-space: normal; }
+.speech-words button svg { flex-shrink: 0; }
+.speech-editor { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 12px 0; }
+.speech-editor .row-actions { grid-column: 1 / -1; justify-content: flex-end; }
+.speech-panel .section-head { align-items: center; flex-wrap: wrap; }
+.speech-panel .hint { margin: 6px 0 12px; }
+.speech-panel .row-title { overflow-wrap: anywhere; }
 .memory-tabs { flex-wrap: wrap; row-gap: 0; }
 @media (max-width: 600px) {
   .modal-scrim { padding: 12px; padding-bottom: max(12px, env(safe-area-inset-bottom)); }

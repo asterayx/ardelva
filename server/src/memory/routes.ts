@@ -169,6 +169,15 @@ export async function handleMemoryHTTP(svc: MemoryService, req: Request, subpath
 
     // 语音识别纠错表：POST 添加（{ wrong, right }，直接算确认过），DELETE /speech-fixes/<错误写法> 删除
     if (head === "speech-fixes") {
+      if (seg.length === 1 && method === "PATCH") {
+        const previous = b.previous === null ? null : speechFixes([b.previous])[0];
+        const next = b.next === null ? null : speechFixes([b.next])[0];
+        if (previous === undefined || next === undefined || (!previous && !next))
+          return bad("请填写不同的错误写法和正确写法，分别不超过 20 和 40 个字");
+        if (previous) previous.at = (b.previous as { at?: number }).at;
+        if (!svc.editSpeechFix(previous, next)) return json({ error: "纠错规则已变化或错误写法重复，请核对后重试" }, 409);
+        return json({ speechFixes: svc.speechFixes() });
+      }
       if (seg.length === 1 && method === "POST") {
         const f = speechFixes([b])[0];
         if (!f) return bad("wrong 和 right 都要填，且不能一样（错误写法不超过 20 个字）");
@@ -179,8 +188,19 @@ export async function handleMemoryHTTP(svc: MemoryService, req: Request, subpath
       return notFound();
     }
 
+    if (head === "vocabulary" && a1 === "exclusions" && seg.length === 2 && method === "PUT") {
+      if (typeof b.word !== "string" || !b.word || typeof b.excluded !== "boolean") return bad("热词格式错误");
+      if (!svc.setExcluded(b.word, b.excluded)) return json({ error: "热词已变化，请刷新后重试" }, 409);
+      return json({ vocabulary: svc.vocabulary(), excludedVocabulary: svc.excludedVocabulary() });
+    }
+
     if (head === "vocabulary" && a1 === "refresh" && seg.length === 2 && method === "POST") {
-      void svc.refreshVocabulary();
+      const job = svc.refreshVocabulary();
+      if (b.wait === true) {
+        const error = await job;
+        if (error) return json({ error }, 502);
+        return json({ vocabulary: svc.vocabulary() });
+      }
       return json({ ok: true, queued: true }, 202);
     }
 

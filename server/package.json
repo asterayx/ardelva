@@ -25,7 +25,9 @@
     "test:recovery": "node test/recovery-e2e.mjs && RECOVERY_STORAGE=server node test/recovery-e2e.mjs",
     "test:team-soak": "node test/team-soak.mjs",
     "test:team-host": "TEAM_HOST=selfhost CRM_LOAD=1 node test/team-crm.mjs",
-    "test:models": "node test/live-models.mjs",
+    "test:models": "node --use-env-proxy test/live-models.mjs",
+    "test:memory-voice-live": "node --use-env-proxy --import tsx test/live-memory-voice.mjs",
+    "test:vocabulary-live": "node --use-env-proxy --import tsx test/live-speech-vocabulary.mjs",
     "test:company": "node test/team-company.mjs",
     "test:crm-load": "CRM_LOAD=1 node test/team-crm.mjs",
     "test:team-web": "node test/team-web.mjs",
@@ -38,6 +40,7 @@
     "core:build": "vite build -c vite.core.config.ts",
     "test:session": "node test/web-session.mjs",
     "test:web": "node test/web-matrix.mjs && node test/preview-png.mjs",
+    "test:vocabulary-web": "node test/web-vocabulary.mjs",
     "test:meeting-web": "node test/web-meeting.mjs",
     "test:concurrency-web": "node test/web-concurrency.mjs",
     "test:perf-web": "node test/web-performance.mjs",
@@ -56,8 +59,10 @@
     "sql.js": "^1.17.0",
     "tsx": "^4.23.15",
     "typescript": "^5.9.3",
+    "undici": "7.30.2",
     "vite": "^8.4.1",
-    "wrangler": "4.171.0"
+    "wrangler": "4.171.0",
+    "ws": "8.23.1"
   },
   "dependencies": {
     "@cloudflare/sandbox": "1.0.3",

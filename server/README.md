@@ -195,6 +195,8 @@ WebSocket 连接时网页带 `?client=web`，服务端据此区分：只有网�
 
 ## 开发与测试
 
+语音词库见[真实模型测试说明与实测记录](../docs/speech-vocabulary-testing.md)和[测试用例](../docs/speech-vocabulary-cases.md)。联网测试单独运行。
+
 ```bash
 npm run dev                       # Vite 开发服务器：网页热更新，Worker（含 Durable Object、R2）在 workerd 里一起运行
 npm run build                     # 构建网页和 Worker 到 dist/

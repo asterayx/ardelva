@@ -447,6 +447,7 @@ final class CloudSession {
                 let e = try dec.decode(CloudClientCallEvent.self, from: data)
                 if let id = convUUID(e.convId) { handleCall(e.call, convID: id) }
             case "config_changed":
+                Task { await self.refreshSpeechHints() }
                 Task { await self.syncConfig(force: true) }
                 NotificationCenter.default.post(name: .serverChanged, object: "config")
             case "tasks_changed":
@@ -1167,10 +1168,13 @@ final class CloudSession {
         }
     }
 
+    private var hintsRequest = 0
     func refreshSpeechHints() async {
+        hintsRequest += 1
+        let request = hintsRequest
         guard let api = self.api else { return }
         if let h = try? await api.request("GET", "/speech-hints", as: CloudSpeechHints.self) {
-            guard isCurrent(api) else { return }
+            guard isCurrent(api), request == hintsRequest else { return }
             speechHints = h.hints
         }
     }
