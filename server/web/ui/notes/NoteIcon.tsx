@@ -55,14 +55,14 @@ export async function setNoteIcon(n: NoteMeta, icon: string | null) {
 }
 
 /// 选择面板：内置图标、常用 emoji、自己输入任意 emoji，或者去掉。target 是笔记，或者文件夹路径
-export function NoteIconPicker({ target, onClose, onError }: { target: NoteMeta | { folder: string; icon?: string }; onClose: () => void; onError: (e: unknown) => void }) {
+export function NoteIconPicker({ target, onClose, onError, onPick }: { target: NoteMeta | { folder: string; icon?: string }; onClose: () => void; onError: (e: unknown) => void; onPick?: (icon:string|null)=>Promise<void> }) {
   const [custom, setCustom] = useState("");
   const isFolder = "folder" in target;
   const cur = target.icon ?? null;
   const name = isFolder ? target.folder.split("/").pop()! : baseName(target.path);
   const pick = (v: string | null) => {
     onClose();
-    const done = isFolder ? NotesAPI.folderIcon(target.folder, v) : setNoteIcon(target, v);
+    const done = onPick ? onPick(v) : isFolder ? NotesAPI.folderIcon(target.folder, v) : setNoteIcon(target, v);
     void done.catch(onError);
   };
   return (

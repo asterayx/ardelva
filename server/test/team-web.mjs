@@ -263,9 +263,21 @@ try {
       await click("更多",p.locator(".notes .topbar"));
       await click("从纪要创建任务");
       await dialog.getByLabel("标题").fill("发出会议纪要");
+      const taskEditor = dialog.locator(".cm-content");
+      await taskEditor.fill("- [ ] 发出会议纪要 ");
+      await taskEditor.press("End");
+      await p.keyboard.insertText("@tes");
+      await dialog.locator(".cm-tooltip-autocomplete").getByText("@tester", {exact:true}).click();
+      await p.keyboard.insertText(" 📅 2027-02-03");
       await click("保存", dialog);
-      await click("标记完成");
-      await btn("重新打开").waitFor();
+      const checkbox = p.locator(".notes input.cm-task").first();
+      const savedTask = p.waitForResponse(r => r.url().includes("/save/") && r.request().method() === "POST" && r.ok());
+      await checkbox.click();
+      await savedTask;
+      await p.reload();
+      await p.waitForFunction(() => document.querySelector(".notes input.cm-task")?.checked);
+      assert.equal(await btn("更新任务").count(), 0);
+      assert.equal(await btn("标记完成").count(), 0);
     }
     assert.deepEqual(errors, []);
     console.log("✓", engine, "space, note, discussion, conflict and access controls");

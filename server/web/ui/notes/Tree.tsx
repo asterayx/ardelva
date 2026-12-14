@@ -1,3 +1,4 @@
+import { Fragment } from "react";
 import { showPersonal } from "../../lib/libraryNavigation";
 import type { ShareMeta, ShareOptions } from "../../../src/shareContent";
 import { api } from "../../lib/api";
@@ -567,7 +568,7 @@ function NewPageSuggestions({ onOpen }: { onOpen: (noteId: string) => void }) {
 }
 
 export function RowMenu({ items, label, icon, ...ctl }: {
-  items: { label: string; icon: typeof Pencil; run: () => void; danger?: boolean; disabled?: boolean; busy?: boolean }[];
+  items: { label: string; icon: typeof Pencil; run: () => void; danger?: boolean; disabled?: boolean; busy?: boolean; group?:string }[];
   open?: boolean; setOpen?: (v: boolean) => void; label?: string; icon?: typeof Pencil;
 }) {
   const [own, setOwn] = useState(false);
@@ -593,8 +594,8 @@ export function RowMenu({ items, label, icon, ...ctl }: {
       <button className="icon-btn sm" aria-expanded={open} onClick={() => setOpen(!open)} aria-label={label ?? t("更多")} title={label}><Icon size={14} /></button>
       {open && (
         <div className="pop-menu">
-          {items.map((it) => (
-            <button key={it.label} className={it.danger ? "danger" : ""} disabled={it.disabled} onClick={() => { setOpen(false); it.run(); }}><it.icon size={14} className={it.busy ? "spin" : undefined} />{it.label}</button>
+          {items.map((it,i) => (
+            <Fragment key={it.label}>{i>0&&it.group!==items[i-1].group&&<hr/>}<button className={it.danger ? "danger" : ""} disabled={it.disabled} onClick={() => { setOpen(false); it.run(); }}><it.icon size={14} className={it.busy ? "spin" : undefined} />{it.label}</button></Fragment>
           ))}
         </div>
       )}

@@ -1,3 +1,5 @@
+import { NoteIcon } from "./notes/NoteIcon";
+import { memberMention } from "../../src/org/taskMarkdown";
 import { writingSettings } from "../../src/notes/writing";
 import { WritingAssistant } from "./WritingAssistant";
 import { NotePage, NoteControls, SaveBadge, useNoteLayout } from "./notes/NotePage";
@@ -19,7 +21,7 @@ import { lang, t } from "../lib/i18n";
 import { TopBar, Modal, errorText } from "./common";
 import { documentName, formatOf, type Entry, type Item, type SpaceData } from "../../src/org/spaceTypes";
 
-function metadata(item: Item): NoteMeta {
+export function metadata(item: Item): NoteMeta {
   return {
     id: item.id,
     title: item.title,
@@ -30,12 +32,13 @@ function metadata(item: Item): NoteMeta {
     mtime: item.modified,
     deleted: !!item.deleted,
     tags: item.tags ?? [],
+    icon: item.icon ?? undefined,
     size: 0,
     hash: "",
   };
 }
 type Document = Item & { text: string; canDictate?: boolean };
-export function NetworkTitle({ parent, title, exit }: { parent: string; title: string; exit: () => void }) {
+export function NetworkTitle({ parent, title, exit, icon }: { parent: string; title: string; exit: () => void; icon?:string|null }) {
   return (
     <span className="notes-crumb network-crumb" title={title}>
       <button className="crumb-link" aria-label={parent} onClick={exit}>
@@ -43,7 +46,7 @@ export function NetworkTitle({ parent, title, exit }: { parent: string; title: s
         <span className="hide-mobile">{parent} / </span>
       </button>
       <Cloud size={15} aria-label={t("网络文件夹")} />
-      {title}
+      {icon&&<NoteIcon icon={icon} size={15}/>} {title}
     </span>
   );
 }
@@ -155,6 +158,7 @@ export function NetworkNote({
   const io: NoteSource = {
     key: roomKey(s, base),
     list,
+    mentions: () => s.people.filter(p => p.canEdit).map(p => ({ label: "@" + p.name, apply: memberMention(p, s.people), detail: p.id })),
     transient: !!change,
     changed: change,
     blocked: () => barrier.current,
@@ -462,7 +466,7 @@ export function NetworkNote({
         <TopBar
           menu={null}
           bordered
-          title={<NetworkTitle parent={s.name || t("与我共享")} title={baseName(note.path)} exit={exit!} />}
+          title={<NetworkTitle icon={item.icon} parent={s.name || t("与我共享")} title={baseName(note.path)} exit={exit!} />}
         >
           {editing && <SaveBadge state={{ s: state, msg: error ?? undefined }} />}
           <NoteControls

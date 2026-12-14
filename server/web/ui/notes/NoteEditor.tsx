@@ -139,6 +139,7 @@ export type NoteSource = Pick<typeof NotesAPI, "read"|"save"> & {
   list():NoteMeta[];
   image(file:NoteMeta):Promise<string|null>;
   changed?(content:string):void;
+  mentions?(): { label: string; apply: string; detail: string }[];
   transient?:boolean;
   blocked?():boolean;
   allowChange?(before:string,after:string):boolean;
@@ -367,14 +368,16 @@ export function NoteEditor({ source, note, nativeCopy, onOpen, onState, handle, 
         const at = m.from + m.text.indexOf("@");
         const today = useTodos.getState().loaded ? useTodos.getState().today : localToday();
         const list = todoSuggestions(ctx.state.sliceDoc(at + 1, ctx.pos), today, lang);
-        if (!list.length) return null;
+        const query = ctx.state.sliceDoc(at + 1, ctx.pos).toLowerCase();
+        const members = (current.current?.mentions?.() ?? []).filter(p => (p.label + " " + p.detail).toLowerCase().includes(query));
+        if (!list.length && !members.length) return null;
         return {
           from: at, filter: false,
-          options: list.map((x, i) => {
+          options: [...members.map(p => ({ ...p, type: "variable", boost: 1 })), ...list.map((x, i) => {
             // 日期的说明按界面语言显示（插入的内容不变）
             const dm = /^(\S+) (\d{4}-\d{2}-\d{2})$/.exec(x.insert);
             return { label: "@" + x.label, detail: dm ? `${dm[1]} ${shortDateLabel(dm[2], today)}` : x.detail, apply: x.insert, boost: -i, type: "keyword" };
-          }),
+          })],
         };
       };
       const completeSub = async (ctx: CompletionContext): Promise<CompletionResult | null> => {

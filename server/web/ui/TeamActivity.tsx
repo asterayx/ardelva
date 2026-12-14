@@ -7,9 +7,11 @@ import { Modal, formatTime, errorText } from "./common";
 import { t } from "../lib/i18n";
 import { diffLines } from "../../src/notes/merge";
 import type { Activity, Entry, SpaceData, Field, RecordData } from "../../src/org/spaceTypes";
-type Props = { compact?:boolean; beforeOpen?:()=>Promise<boolean>; s: SpaceData; item: Entry; base: string; row?: RecordData; fields?: Field[] };
+type Props = { visible?:boolean; onClose?:()=>void; compact?:boolean; beforeOpen?:()=>Promise<boolean>; s: SpaceData; item: Entry; base: string; row?: RecordData; fields?: Field[] };
 export function TeamActivity(props: Props) {
   const [open, set] = useState(false);
+  useEffect(()=>{if(props.visible)set(true)},[props.visible]);
+  const close=()=>{set(false);props.onClose?.()};
   const launch=async()=>{if(!props.beforeOpen||await props.beforeOpen())set(true)};
   useEffect(() => {
     if (props.row) return;
@@ -39,8 +41,8 @@ export function TeamActivity(props: Props) {
         {!props.row && !props.compact && t("协作记录")}
       </button>
       {open && (
-        <Modal protect title={props.row ? t("行记录") : t("协作记录")} onClose={() => set(false)}>
-          <Timeline {...props} close={() => set(false)} />
+        <Modal protect title={props.row ? t("行记录") : t("协作记录")} onClose={close}>
+          <Timeline {...props} close={close} />
         </Modal>
       )}
     </>
