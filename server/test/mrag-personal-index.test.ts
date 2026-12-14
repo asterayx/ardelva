@@ -86,7 +86,13 @@ test("变更溢出时重建，跨账号缓存淘汰后不会混入他人编号",
   assert.equal(a.scans.length,4);
   assert.equal(b.compare(basis(551)).length,0);
   assert.equal(a.compare(basis(551)).length,256);
-  assert.equal(a.scans.length,6);
+  assert.equal(a.scans.length,5); // b does not evict a while both fit.
+  for (let i=0;i<64;i++) {
+    const reader = new MemoryDB(b.sql);
+    assert.equal(reader.candidates.vectors(basis(541),sig,"all",null,true).length,256);
+  }
+  assert.equal(a.compare(basis(551)).length,256);
+  assert.equal(a.scans.length,7); // evicted after 64 other readers.
 });
 
 test("不确定候选过多时退回分页，异维和非单位输入不使用量化",()=>{

@@ -93,23 +93,56 @@ class PackedPage {
   }
 }
 
+// One isolate can run many user objects. Account only allocated typed-array
+// bytes, not the worst case of a dense 50k corpus per user. The LRU holds
+// opaque eviction callbacks, never SqlStorage handles or a shared lookup key.
+const MAX_BYTES = 32 * 1024**2;
+const MAX_OWNERS = 64;
+const leases = new Map<()=>void,number>();
+let assigned = 0;
+
+function release(drop: ()=>void) {
+  assigned -= leases.get(drop) ?? 0;
+  leases.delete(drop);
+}
+
+function reserve(drop: ()=>void, extra = 0) {
+  const bytes = (leases.get(drop) ?? 0) + extra;
+  release(drop);
+  while (leases.size && (assigned + bytes > MAX_BYTES || leases.size >= MAX_OWNERS))
+    leases.keys().next().value!();
+  leases.set(drop,bytes);
+  assigned += bytes;
+}
+
 class Index {
-  private rows = new Float64Array(MAX_ROWS);
-  private conversations = new Uint8Array(MAX_ROWS);
-  private coordinate = new Int16Array(MAX_ROWS);
-  private value = new Float32Array(MAX_ROWS);
+  private rows: Uint32Array;
+  private conversations: Uint8Array;
+  private coordinate: Int16Array;
+  private value: Float32Array;
   private pages: PackedPage[] = [];
   private length = 0;
-  private free: number[] = [];
-  constructor(public cursor: number) {}
+  private free = -1;
+  constructor(public cursor: number, n: number, private readonly drop: ()=>void) {
+    const capacity = Math.min(n + PAGE, MAX_ROWS);
+    this.rows = new Uint32Array(capacity);
+    this.conversations = new Uint8Array(capacity);
+    this.coordinate = new Int16Array(capacity);
+    this.value = new Float32Array(capacity);
+    reserve(drop,this.rows.byteLength + this.conversations.byteLength +
+      this.coordinate.byteLength + this.value.byteLength);
+  }
 
   add(r: VectorRow) {
     if (r.embedding.byteLength !== DIM*4) return false;
     const v = new Float32Array(r.embedding);
-    if (!normalized(v) || !Number.isSafeInteger(r.row) || r.row <= 0 ||
+    if (!normalized(v) || !Number.isSafeInteger(r.row) || r.row <= 0 || r.row > 0xffffffff ||
         !["conversation","document","note"].includes(r.source)) return false;
-    const slot = this.free.pop() ?? this.length++;
-    if (slot >= MAX_ROWS) return false;
+    // Deleted slots form a free list in the now unused value cells. All
+    // indices up to MAX_ROWS are exactly representable in Float32.
+    const slot = this.free < 0 ? this.length++ : this.free;
+    if (slot >= this.rows.length) return false;
+    if (this.free >= 0) this.free = this.value[slot];
     this.rows[slot] = r.row;
     this.conversations[slot] = Number(r.source === "conversation");
     let coordinate = -1;
@@ -123,7 +156,14 @@ class Index {
     }
     this.coordinate[slot] = coordinate;
     if (coordinate >= 0) this.value[slot] = v[coordinate];
-    else (this.pages[slot>>8] ??= new PackedPage()).set(slot%PAGE,v);
+    else {
+      const page = Math.floor(slot/PAGE);
+      if (!this.pages[page]) {
+        reserve(this.drop, PAGE*(DIM/2 + DIM/BLOCK + 8));
+        this.pages[page] = new PackedPage();
+      }
+      this.pages[page].set(slot%PAGE,v);
+    }
     return true;
   }
 
@@ -136,7 +176,11 @@ class Index {
     const keys = new Set(changes.map(c=>c.k));
     for (const k of keys) {
       const slot = this.rows.indexOf(k);
-      if (slot >= 0) { this.rows[slot] = 0; this.free.push(slot); }
+      if (slot >= 0) {
+        this.rows[slot] = 0;
+        this.value[slot] = this.free;
+        this.free = slot;
+      }
     }
     for (const row of sql.exec<VectorRow>(`SELECT rowid AS row,embedding,source FROM memory_chunks
       WHERE rowid IN (SELECT value FROM json_each(?)) AND embed_sig=? AND embedding IS NOT NULL`,
@@ -201,10 +245,6 @@ class Index {
   }
 }
 
-// Limit the isolate to one ~28.7 MiB index. The eviction hook holds neither
-// SqlStorage nor a profile. Access to index contents stays on the owning
-// service. Dropping a lease cannot transfer an index to another owner.
-let evict: (()=>void) | undefined;
 export class QwenIndex {
   private index?: Index;
   private signature?: string;
@@ -212,7 +252,7 @@ export class QwenIndex {
   readonly clear = () => {
     this.index = undefined;
     this.signature = undefined;
-    if (evict === this.clear) evict = undefined;
+    release(this.clear);
   };
 
   search(sql: SqlStorage, signature: string, q: Float32Array, scope: SearchScope,
@@ -229,13 +269,15 @@ export class QwenIndex {
     if (!this.index) {
       const n = sql.exec<{n:number}>("SELECT count(*) n FROM memory_chunks").one().n;
       if (n<=PAGE || n>MAX_ROWS) return null;
-      evict?.();
-      const index = new Index(cursor);
-      for (const row of stream()) if (!index.add(row)) return null;
-      this.index = index;
-      this.signature = signature;
-      evict = this.clear;
-    }
+      try {
+        const index = new Index(cursor,n,this.clear);
+        for (const row of stream()) if (!index.add(row)) return null;
+        this.index = index;
+        this.signature = signature;
+      } finally {
+        if (!this.index) release(this.clear);
+      }
+    } else reserve(this.clear);
     return this.index.search(sql,signature,q,scope,exclude,lexical);
   }
 }
