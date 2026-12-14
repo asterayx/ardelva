@@ -66,7 +66,7 @@ export interface OrgMember {
   groups: string[];
 }
 
-export interface OrgGroup { id: string; name: string; members: string[] }
+export interface OrgGroup { parent?: string; id: string; name: string; members: string[] }
 
 export interface OrgInvite {
   id: string;

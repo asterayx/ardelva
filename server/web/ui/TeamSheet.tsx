@@ -1,3 +1,4 @@
+import { SheetMembers } from "./MemberTree";
 import {TableGrid, useGridDensity} from "./TableGrid";
 import { RosterEditor } from "./RosterEditor";
 import { Link } from "wouter";
@@ -225,6 +226,7 @@ function SheetEditor({
     ...widths
   }:widths;
   const [layout, mode] = useState<string>(() => {
+    if (item.directory === "people" && !sheet.presentation?.layout) return "tree";
     const initial=sheet.presentation?.layout??"grid";
     return item.directory&&["calendar","board"].includes(initial)?"grid":initial;
   });
@@ -279,7 +281,7 @@ function SheetEditor({
     if (d && !busy && d.field === groupField?.id && value !== d.value) void run("cell", { ...d, value });
   };
   const edit = (r: Sheet["rows"][number], f: Field) =>
-    item.directory ? (manage ? openRoster(r.id.slice(2)) : selectRow(r.id)) :
+    item.directory ? (manage && item.directory !== "people" ? openRoster(r.id.slice(2)) : selectRow(r.id)) :
       setDraft({ row: r.id, field: f.id, value: r.cells[f.id] ?? "", version: r.versions[f.id] ?? 0 });
   const column = (id: string) => sheet.fields.find((f) => f.id === id)!;
   const closeDraft = () => {
@@ -303,7 +305,7 @@ function SheetEditor({
           openRoster(undefined);
           onDirectorySave(!roster);
         }}/>}
-      {selected && <Modal title={cell(selected, sheet.fields[0])} onClose={()=>selectRow(undefined)}>
+      {selected && item.directory !== "people" && <Modal title={cell(selected, sheet.fields[0])} onClose={()=>selectRow(undefined)}>
         <div className="team-card">
           {visibleFields.slice(1).map(f=><div key={f.id}>
             <small>{f.name}</small>
@@ -313,7 +315,7 @@ function SheetEditor({
         </div>
       </Modal>}
       <div className="team-line sheet-views">
-        <strong>{t("共 {n} 行", { n: sheet.total })}</strong>
+        {layout !== "tree" && <strong>{t("共 {n} 行", { n: sheet.total })}</strong>}
         {manage ? item.directory==="departments"?
           <button className="btn sm primary" onClick={()=>openRoster("")}><Plus size={15}/>{t("新增部门")}</button>:
           <Link className="btn sm" href={"/org/"+base.split("/")[2]+"?tab=members"}><Users size={15}/>{t("管理成员")}</Link>
@@ -321,12 +323,13 @@ function SheetEditor({
         <TeamActivity base={base} s={s} item={{ ...item, tableVersion: sheet.cursor.tableVersion }} />
         <div className="dt-views">
           {[
+            ...(item.directory === "people" ? [["tree", t("组织架构")]] : []),
             ["grid", t("表格")],
             ["cards", t("卡片")],
             ["board", t("看板")],
             ["calendar", t("日历")],
             ["stats", t("仪表盘")],
-          ].filter(([k])=>!item.directory||["grid","cards","stats"].includes(k)).map(([k, n]) => (
+          ].filter(([k])=>!item.directory||["tree","grid","cards","stats"].includes(k)).map(([k, n]) => (
             <button
               key={k}
               className={layout===k?"dt-view on":"dt-view"}
@@ -341,6 +344,12 @@ function SheetEditor({
           ))}
         </div>
       </div>
+      {item.directory === "people" && (layout === "tree" || selected) && <SheetMembers
+        key={base} org={decodeURIComponent(base.split("/")[2])} revision={sheet.cursor.stamp + ":" + sheet.cursor.seq}
+        edit={manage ? openRoster : undefined} selected={selected?.id.slice(2)} close={() => selectRow(undefined)}>
+        {selected && <TeamActivity {...{ base, item, s, row: selected, fields: visibleFields }} />}
+      </SheetMembers>}
+      {layout !== "tree" && <>
       <div className="team-line team-filter">
         {!!sheet.views.length && (
           <select
@@ -640,7 +649,7 @@ function SheetEditor({
               return <>
                     <td title={item.directory?undefined:t("行归属")+" · "+who(r.owner)}>
                       {manage?<button className="roster-edit" aria-label={t("编辑")+" "+cell(r,sheet.fields[0])}
-                        onClick={()=>edit(r,sheet.fields[0])}><Pencil size={14}/></button>:
+                        onClick={()=>openRoster(r.id.slice(2))}><Pencil size={14}/></button>:
                         item.directory?sheet.offset+i+1:!compact&&who(r.owner)}
                       {!item.directory && !r.deleted && <TeamActivity {...{ base, item, s, row: r, fields: visibleFields }} />}
                     </td>
@@ -840,6 +849,7 @@ function SheetEditor({
           </button>
         </details>
       )}
+      </>}
       {!item.directory&&<details>
         <summary>{t("修改记录")}</summary>
         {sheet.changes.map((c) => {

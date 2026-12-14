@@ -32,6 +32,11 @@ try {
   assert.equal(await page.getByLabel("组织概览").locator("strong").first().innerText(),"6");
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
   if(process.env.ORG_CAPTURE) await page.screenshot({path:process.env.ORG_CAPTURE+"-mobile.png"});
+  const tree = page.locator(".member-tree");
+  await tree.locator(".mt-group").filter({hasText:"研发"}).click();
+  await tree.getByText("陈澄 · 示例").click();
+  await page.getByRole("dialog",{name:"成员详情"}).getByText("管理员").waitFor();
+  await click("关闭");
   await page.setViewportSize({width:1280,height:860});
   if(process.env.ORG_CAPTURE) await page.screenshot({path:process.env.ORG_CAPTURE+"-desktop.png"});
   await page.getByLabel("组织概览").getByText("部门与组").click();
