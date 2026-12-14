@@ -742,6 +742,8 @@ struct NoteDetailView: View {
     @State private var importingAudio = false
     @State private var saveTask: Task<Void, Never>?
     @State private var lastSaved = ""
+    @State private var editorActions = WebNoteEditor.Actions()
+    @State private var translation: Task<Void, Never>?
     @State private var reloadToken = 0
     @State private var showHistory = false
     @State private var showLinks = false
@@ -950,7 +952,7 @@ struct NoteDetailView: View {
                                   if f != lastFront { refreshTree(); lastFront = f }
                               },
                               onNav: openTableLink,
-                              readOnly: reading)
+                              readOnly: reading, actions: editorActions)
                     .ignoresSafeArea(.container, edges: .bottom)
             } else {
                 // 还没读入（onAppear 之前）：Group 不能是空的，否则后面的标题、工具栏、onAppear 都挂不上，页面一直是黑的
@@ -1007,6 +1009,9 @@ struct NoteDetailView: View {
         .toolbar {
             // 标题和 Claude App 一样：胶囊里上面是页面名，下面小字是上级页面或所在文件夹（代替原来的面包屑）
             ToolbarItem(placement: .principal) { titleCapsule }
+            if NoteLang.isInspiration(path) {
+                ToolbarItem(placement: .topBarTrailing) { translateButton }
+            }
             if pdfJob?.inProgress == true || downloadingPDF {
                 ToolbarItem(placement: .topBarTrailing) {
                     ProgressView().controlSize(.small)
@@ -1199,11 +1204,77 @@ struct NoteDetailView: View {
         }
         // 移动、重命名后侧栏跟着高亮新路径
         .onChange(of: path) { old, new in
+            stopTranslation()
             if !detached && notes.visiblePath == old { notes.visiblePath = new }
         }
         .onDisappear {
+            stopTranslation()
             save()
             if !detached && notes.visiblePath == path { notes.visiblePath = nil }
+        }
+    }
+
+    @ViewBuilder private var translateButton: some View {
+        if translation != nil {
+            Button(action: stopTranslation) { Image(systemName: "stop.circle") }
+                .accessibilityLabel("停止")
+        } else {
+            Menu {
+                Section("译文将另存到同一文件夹，原文保留。") {
+                    ForEach(TranslateLanguage.all) { target in
+                        Button { translateNote(target) } label: {
+                            if target == TranslateLanguage.find(store.settings.translateTarget) {
+                                Label(target.name, systemImage: "checkmark")
+                            } else {
+                                Text(target.name)
+                            }
+                        }
+                    }
+                }
+            } label: { Image(systemName: "character.bubble") }
+            .accessibilityLabel("翻译")
+            .disabled(!loaded)
+        }
+    }
+
+    private func stopTranslation() {
+        translation?.cancel()
+        translation = nil
+    }
+
+    private func translateNote(_ target: TranslateLanguage) {
+        guard translation == nil, let editor = editorActions.editor else { return }
+        let original = path, session = notes.library.session
+        translation = Task { @MainActor in
+            defer { if !Task.isCancelled { translation = nil } }
+            do {
+                guard !editor.isDictating else { errorText = String(localized: "请先完成听写"); return }
+                let saved = try await editor.flushEdits()
+                guard !Task.isCancelled, session == notes.library.session, path == original else { return }
+                guard saved, text == lastSaved else { errorText = String(localized: "请先保存原文"); return }
+                let source = text
+                let body = (source as NSString).substring(from: NoteProperties.split(source)?.end ?? 0)
+                guard !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    errorText = String(localized: "请先输入内容"); return
+                }
+                let result = try await Translator.translateDocument(body, target: target,
+                    providerID: store.settings.translateProviderID, progress: { _, _ in })
+                guard !Task.isCancelled, session == notes.library.session, path == original else { return }
+                guard !result.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    errorText = String(localized: "译文为空"); return
+                }
+                guard !editor.isDictating, try await editor.flushEdits(), text == source else {
+                    if !Task.isCancelled { errorText = String(localized: "原文有改动，请重新翻译") }
+                    return
+                }
+                guard !Task.isCancelled, session == notes.library.session, path == original else { return }
+                let suffix = target.code == "auto" ? String(localized: "译文") : target.code
+                let title = String(NotePaths.baseName(original).prefix(66)) + " - " + suffix
+                let copy = try notes.create(in: NotePaths.parent(original), title: title, content: result)
+                nav.append(.note(copy))
+            } catch {
+                if !Task.isCancelled { errorText = error.localizedDescription }
+            }
         }
     }
 

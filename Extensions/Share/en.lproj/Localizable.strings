@@ -433,6 +433,7 @@
 "历史版本" = "Version history";
 "历史版本需要登录云端" = "Version history requires signing in to the cloud";
 "原文" = "Source";
+"原文有改动，请重新翻译" = "The original changed. Please translate again.";
 "去掉图标" = "Remove icon";
 "去掉日期" = "Remove date";
 "去编辑" = "Edit";
@@ -893,6 +894,7 @@
 "新建日程" = "New event";
 "新建日程：例如「明天下午 3 点和张三评审」" = "New event, e.g. \"Review with Sam tomorrow at 3pm\"";
 "新建模板" = "New template";
+"新建灵感" = "New inspiration";
 "新建笔记" = "New note";
 "新建页面" = "New page";
 "新建页面时按类型选一个模板，内容照着它生成。模板就是知识库「%@」文件夹里的笔记：属性 type 是页面类型，「文件夹」是这类页面默认放在哪；正文可以用 {{title}}、{{date}}、{{cursor}} 等变量。模板不会出现在「文档」里。" = "When you create a page you pick a template by type, and the page starts from it. Templates are notes in the \"%@\" folder of your knowledge base: the type property is the page type, and \"folder\" is where pages of that type go by default; the body can use variables such as {{title}}, {{date}} and {{cursor}}. Templates don't show up under Documents.";
@@ -1193,6 +1195,7 @@
 "清零" = "Reset";
 "源码" = "Source";
 "灰字间隔" = "Preview interval";
+"灵感" = "Inspiration";
 "点一下查看" = "Tap to view";
 "点右上角 + 从模板添加" = "Tap + in the top-right corner to add one from a template";
 "点右上角 + 新建，或者让助理帮你安排" = "Tap + to create one, or ask the assistant to set it up";
@@ -1208,6 +1211,7 @@
 "现场" = "Room";
 "生成 Word、Excel、PPT、PDF 等文件" = "Create Word, Excel, PowerPoint, PDF and other files";
 "生成文件" = "Create files";
+"生成译文" = "Create translation";
 "生成语音热词失败：%@" = "Couldn't generate speech keywords: %@";
 "生成语音热词失败：模型输出无法解析" = "Couldn't generate speech keywords: the model output couldn't be parsed";
 "用 Apple 地图搜索地点和地址，不需要密钥。国内数据由高德提供。" = "Searches places and addresses with Apple Maps, no key needed. Data in mainland China comes from Amap.";
@@ -1411,6 +1415,8 @@
 "识别错的写法" = "Misrecognized as";
 "译成" = "Translate to";
 "译文" = "Translation";
+"译文为空" = "The translation is empty";
+"译文将另存到同一文件夹，原文保留。" = "The translation will be saved as a separate note in the same folder.";
 "试听" = "Preview";
 "语义搜索，会返回网页正文片段。" = "Semantic search that returns snippets of page content.";
 "语言" = "Language";
@@ -1426,11 +1432,14 @@
 "语音输入" = "Voice input";
 "说吧，说完停一下就会发送" = "Go ahead. Pause when you're done and it'll be sent";
 "请保留原意，把下面这段话改得更简洁自然。" = "Make the following text concise and natural while preserving its meaning.";
+"请先保存原文" = "Save the original first";
 "请先同步笔记再分享" = "Sync the note before sharing it.";
 "请先在 设置 > 模型服务 中添加服务商。" = "Add a model provider first in Settings > Model providers.";
+"请先完成听写" = "Finish dictation first";
 "请先开启云端模式" = "Turn on cloud mode first";
 "请先打开 Ardelva App 登录服务器。" = "Open the Ardelva app and sign in to your server first.";
 "请先登录" = "Please sign in first";
+"请先输入内容" = "Enter some text first";
 "请填写 URL。" = "Please enter a URL.";
 "请填写服务器地址" = "Enter the server address";
 "请总结以下材料，列出关键结论和需要确认的问题。" = "Summarize the following material and list key conclusions and open questions.";

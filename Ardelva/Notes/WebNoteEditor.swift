@@ -37,6 +37,12 @@ struct WebNoteEditor: UIViewRepresentable {
     /// 嵌入的表格（```view 块）里点「打开表格」、关联的行或笔记：/tables/<id>… 或 /notes/<服务器上的 id>
     var onNav: (String) -> Void = { _ in }
     var readOnly = false
+    var actions: Actions?
+
+    /// 取当前编辑器最后一次输入，不能依赖 0.8 秒自动保存的快照。
+    @MainActor final class Actions {
+        weak var editor: Coordinator?
+    }
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicType
@@ -69,6 +75,7 @@ struct WebNoteEditor: UIViewRepresentable {
     func updateUIView(_ webView: WKWebView, context: Context) {
         let c = context.coordinator
         c.parent = self
+        actions?.editor = c
         let look = WebEmbed.look(dark: colorScheme == .dark, reading: readingFont, latin: latinSerif,
                                  size: Typography.embedSize(dynamicType))
         let lookKey = WebEmbed.js(look)
@@ -441,6 +448,13 @@ struct WebNoteEditor: UIViewRepresentable {
 
         /// 听写按钮：听写时换成红色的停止；点了停止、还在识别整理时是灰色的麦克风，不能点
         private weak var dictateButton: UIButton?
+        var isDictating: Bool { dictating || dictateBusy }
+
+        func flushEdits() async throws -> Bool {
+            let saved = try await page.webView.callAsyncJavaScript("return await window.ardelva.saveNow()", contentWorld: .page)
+            return saved as? Bool == true
+        }
+
         private var dictating = false
         private var dictateBusy = false
 

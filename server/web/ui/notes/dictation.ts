@@ -170,6 +170,7 @@ const flashField = StateField.define<DecorationSet>({
 });
 
 export const dictationField: Extension = [markField, flashField];
+export const isDictating = (view: EditorView) => !!view.state.field(markField, false);
 
 /// 两段文字接在一起时要不要空格：两边都是拉丁字母或数字才加
 function joiner(before: string, text: string): string {

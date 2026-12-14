@@ -3044,6 +3044,7 @@ button.dt-chip { cursor: pointer; }
   grid-template-columns:repeat(2,minmax(0,1fr)); gap:1px 4px;
   padding-block:8px; max-height:31dvh; overflow-y:auto;
 }
+.sidebar-nav button.nav-item {border:0; background:none; cursor:pointer; text-align:left; font:inherit}
 .sidebar .sidebar-nav .nav-item {
   padding:6px; gap:7px; font-size:12.5px; min-height:32px; min-width:0;
 }

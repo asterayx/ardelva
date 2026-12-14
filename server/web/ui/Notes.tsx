@@ -22,6 +22,8 @@ import { pinMenuItem, usePins } from "../lib/pins";
 import { NotesAPI, baseName, cachedRaw, cachedText, normalizePath, openAttachment, parentDir, resolveLink, safeFileName, useNotes, type NoteMeta } from "../lib/notes";
 import { HtmlCard, HtmlViewer, isHtmlFile } from "./HtmlPreview";
 import { auth, saveBlob } from "../lib/api";
+import { isInspiration, newNotePath } from "../lib/personalNote";
+import { TranslateNote } from "./notes/TranslateNote";
 import { LibraryTabs } from "./notes/LibraryTabs";
 import { LibraryNav, PersonalTags, SideTables } from "./notes/LibraryNav";
 import { useLibraryTab,showPersonal } from "../lib/libraryNavigation";
@@ -125,6 +127,8 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   // 阅读模式：同一个编辑器，只是不能改（点到哪里都不露出原文）。两种模式都可以连续双击扩大选区：词 → 段 → 全文
   const {showOutline,outlinePop,setOutlinePop,toggleOutline}=useNoteLayout(editor);
   const [reading, setReading] = useState(false);
+  const inspiration = note?.kind === "md" && isInspiration(note.path);
+  useEffect(() => { if (inspiration) setReading(false); }, [id, inspiration]);
   const [palette, setPalette] = useState<null | "switch" | "command">(null);
   // 首页：文件 / 标签（和 iOS 一样记住上次选的）
   const [compact, setCompact] = useState(() => matchMedia("(max-width: 820px)").matches);
@@ -261,9 +265,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   };
 
   const createNote = async (dir: string, title: string, content?: string, template?: NoteMeta, parent?: string, shared?:OrganizationTemplate) => {
-    const name = safeFileName(title || t("未命名"));
-    let path = dir ? `${dir}/${name}.md` : `${name}.md`;
-    for (let i = 2; notes.some((n) => n.path.toLowerCase() === path.toLowerCase()); i++) path = dir ? `${dir}/${name} ${i}.md` : `${name} ${i}.md`;
+    const path = newNotePath(dir, title);
     let cursor: number | null = null;
     if (template||shared) { const r = shared?await renderOrganizationTemplate(shared,title):await renderFromTemplate(template!, title); content = r.text; cursor = r.cursor; }
     if (parent) {
@@ -523,6 +525,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
           })}{note.kind === "md" && <button className="crumb-icon" title={t("图标…")} aria-label={t("图标…")} onClick={() => treeActions.setIcon(note)}><NoteIcon icon={note.icon} size={15} /></button>}{baseName(note.path)}</span> : <span className="hide-mobile">{t("知识库")}</span>} capsule={note ? undefined : t("知识库")} bordered>
             {note && <SaveBadge state={saveState} local={auth.localLibrary} />}
             {note && pdfJob && <PdfBadge job={pdfJob} />}
+            {inspiration && <TranslateNote key={"translate-" + note.id} note={note} editor={editor} open={open} />}
             {note?.kind==="md" && <NoteControls reading={reading} toggleMode={()=>setReading(r=>!r)} toggleOutline={toggleOutline}/>}
             {note?.kind === "file" && <button className={`icon-btn ai-btn ${agentOpen ? "on" : ""}`} title={t("问助理（⌘L）")} aria-label={t("问助理")} aria-pressed={agentOpen} onClick={toggleAgent}><Sparkles size={16} /></button>}
             {!note && <button className="icon-btn" title={t("新建页面")} aria-label={t("新建页面")} onClick={() => setNewPage({ name: "", dir: "" })}><SquarePen size={16} /></button>}

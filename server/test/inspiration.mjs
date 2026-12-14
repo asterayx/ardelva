@@ -1,0 +1,77 @@
+import assert from "node:assert/strict";
+import { startDevServer, launchBrowser } from "./embed/host.mjs";
+
+const dev = await startDevServer(18986, "boss", {}, "PERSONAL_STORAGE=local\n");
+const browser = await launchBrowser();
+const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1366, height: 828 } });
+const button = (name, root = page) => root.getByRole("button", { name, exact: true });
+const editor = page.locator(".notes.has-note .cm-content[contenteditable=true]");
+const crumb = page.locator(".notes-crumb");
+const requests = [], leaks = [];
+page.on("request", req => {
+  if (/\/api\/notes(?:\/|\?|$)/.test(req.url())) leaks.push(new URL(req.url()).pathname);
+});
+let result = "# A quieter meeting room\n\nShow the next available time on the door.";
+await page.route("**/api/translate", async route => {
+  requests.push(route.request().postDataJSON());
+  await route.fulfill({ contentType: "application/x-ndjson", body: JSON.stringify({ done: true, text: result }) + "\n" });
+});
+try {
+  await page.goto(dev.base + "/notes");
+  await page.getByPlaceholder("访问令牌").fill(dev.token);
+  await button("进入").click();
+  await button("灵感", page.locator(".sidebar")).click();
+  await editor.waitFor();
+  assert.match(await crumb.getAttribute("title"), /^灵感\/\d{4}-\d\d-\d\d \d\d-\d\d-\d\d\.md$/);
+  await editor.click();
+  await button("听写").waitFor();
+  await button("翻译").click();
+  await button("生成译文").click();
+  await page.getByText("请先输入内容", { exact: true }).waitFor();
+  assert.equal(requests.length, 0);
+  await button("取消").click();
+  await button("更多", page.locator(".topbar")).click();
+  await button("重命名").click();
+  await page.getByRole("dialog").locator("input").fill("会议室门牌");
+  await button("保存", page.getByRole("dialog")).click();
+  await page.locator('.notes-crumb[title="灵感/会议室门牌.md"]').waitFor();
+  const sourceURL = page.url();
+  const body = "# 安静的会议室\n\n门牌显示下一个空闲时间。";
+  await editor.click();
+  await page.keyboard.insertText("---\ntags: [内部]\n---\n" + body);
+  await button("翻译").click();
+  await page.getByRole("dialog").getByRole("combobox").selectOption("en");
+  await button("生成译文").click();
+  await page.locator('.notes-crumb[title="灵感/会议室门牌 - en.md"]').waitFor();
+  await editor.filter({ hasText: "A quieter meeting room" }).waitFor();
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].target, "en");
+  assert.equal(requests[0].document, true);
+  assert.equal(requests[0].text.trim(), body);
+  await page.goto(sourceURL);
+  await editor.filter({ hasText: "下一个空闲时间" }).waitFor();
+  await button("翻译").click();
+  await button("生成译文").click();
+  await page.locator('.notes-crumb[title="灵感/会议室门牌 - en 2.md"]').waitFor();
+  await page.setViewportSize({ width: 320, height: 740 });
+  await page.goto(dev.base + "/notes");
+  await page.locator(".notes-home").waitFor();
+  await page.evaluate(async () => (await import("/web/lib/sidebar.ts")).useSidebar.getState().setDrawer(true));
+  await button("灵感", page.locator(".mmenu")).click();
+  await editor.waitFor();
+  await editor.click();
+  await button("听写").waitFor();
+  await page.keyboard.insertText("来自手机的想法");
+  await button("翻译").click();
+  result = "";
+  await button("生成译文").click();
+  await page.getByText("译文为空", { exact: true }).waitFor();
+  await button("取消").click();
+  assert.ok((await editor.innerText()).includes("来自手机的想法"));
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  assert.deepEqual(leaks, []);
+  console.log("✓ 灵感：个人库、改名、听写入口、只译正文、保留原文、同名保护和窄屏空译文");
+} finally {
+  await browser.close();
+  dev.stop();
+}
