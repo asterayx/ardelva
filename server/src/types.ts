@@ -55,6 +55,7 @@ export interface Env {
   ORG_SINGLE?: string;
   PERSONAL_STORAGE?: "local" | "server";
   DEMO_SSO?: string;
+  DEMO_REVISION?: string;
   ORG_CREATE?: string;
   ORG_CREATORS?: string;
   ORG_SERVICE_MODE?: string;

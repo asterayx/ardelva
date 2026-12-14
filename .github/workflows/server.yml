@@ -119,6 +119,9 @@ jobs:
 
   deploy:
     needs: [test, upgrade]
+    permissions:
+      contents: read
+      pull-requests: read
     if: github.event_name == 'workflow_dispatch' && inputs.deploy_production && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -128,9 +131,6 @@ jobs:
       cancel-in-progress: false
     environment:
       name: production
-    env:
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -139,11 +139,14 @@ jobs:
           cache: npm
           cache-dependency-path: server/package-lock.json
       - run: npm ci
-      - name: 检查 Cloudflare 凭据
+      - name: 仅允许发布通过 PR 合并的最新 master
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/release-head.sh master
+      - name: 发布正式应用
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
-          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
-            echo "::error::缺少 CLOUDFLARE_API_TOKEN 或 CLOUDFLARE_ACCOUNT_ID（仓库 Settings > Secrets and variables > Actions）"
-            exit 1
-          fi
-      # vite build 生成网页和 Worker；wrangler deploy 同时构建 Python 沙箱的容器镜像（runner 自带 Docker）
-      - run: npm run deploy
+          : "${CLOUDFLARE_API_TOKEN:?}" "${CLOUDFLARE_ACCOUNT_ID:?}"
+          npm run deploy

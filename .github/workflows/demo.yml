@@ -2,37 +2,86 @@ name: demo
 on:
   push:
     branches: [demo]
+  workflow_dispatch:
 permissions:
   contents: read
+
 jobs:
-  check-environment:
-    if: github.ref == 'refs/heads/demo'
+  verify:
+    concurrency:
+      group: ardelva-demo-verify
+      cancel-in-progress: true
+    if: github.ref == 'refs/heads/demo' && !github.event.deleted
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: server
     steps:
-      - name: Check repository deployment credential availability (booleans only)
-        run: echo "Account configured ${{ secrets.CLOUDFLARE_ACCOUNT_ID != '' }}, token configured ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}"
-  check-triggers:
-    if: github.ref == 'refs/heads/demo'
-    environment: production
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: bash test/release-head.sh
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: |
+          pip install python-docx openpyxl python-pptx
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libjavascriptcoregtk-bin
+      - run: npm ci --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npm test && node --import tsx --test demo/services.test.mjs
+      - run: npx playwright install --with-deps chromium
+      - name: SSO and read-only visitor isolation (local issuer)
+        run: node test/auth-e2e.mjs --demo
+      - name: Enterprise dashboard, member tree and permissions (local data)
+        run: |
+          node test/enterprise-web.mjs
+          node test/directory-edit.mjs
+          node test/org-web-e2e.mjs
+
+  publish-demo:
+    needs: verify
+    if: github.ref == 'refs/heads/demo' && !github.event.deleted
+    concurrency:
+      group: ardelva-demo
+      cancel-in-progress: false
+    environment:
+      name: demo
+      url: https://demo.ardelva.com
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: server
+    env:
+      WRANGLER_SEND_METRICS: "false"
     steps:
-      - name: Inspect Cloudflare branch filters without changing either Worker
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build && node demo/build.mjs
+      - run: node_modules/.bin/wrangler deploy --config dist/demo/wrangler.json --dry-run
+      - name: Verify current demo head
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/release-head.sh demo
+      - name: Publish isolated demo only
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: |
-          set -euo pipefail
-          cf() {
-            curl -sS --max-time 25 -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
-              "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/$1"
-          }
-          scripts=$(cf workers/scripts)
-          for worker in ardelva-agent ardelva-demo; do
-            echo "$worker"
-            tag=$(jq -er --arg worker "$worker" '.result[] | select(.id==$worker) | .tag' <<< "$scripts")
-            [[ $tag =~ ^[a-f0-9]{32}$ ]]
-            cf "builds/workers/$tag/triggers" | jq -c 'if .success then [.result[] | {branch_includes,branch_excludes}] else {errors:[.errors[].code]} end'
-            cf "workers/scripts/$worker/deployments" | jq -c '.result.deployments[:3] | map({created_on,source})'
-          done
+        run: bash demo/publish.sh
+      - name: Check live Demo version, SSO and anonymous access
+        run: node demo/smoke.mjs

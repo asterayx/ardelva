@@ -2,6 +2,18 @@
 
 演示使用独立的 Cloudflare Worker、Durable Object 和 R2。构建时启用 `ORG_SINGLE=on`、`ORG_SERVICE_MODE=separate` 与 `DEMO_SSO=on`。只允许 `demo-owner` 创建首个组织。运行时密钥和账号令牌不进入仓库。真实企业部署参见 [私有化说明](../selfhost/README.md)，不要开启访客开关。
 
+## 分支与发布
+
+| 分支 | GitHub 环境 | Worker | 域名 | R2 |
+| --- | --- | --- | --- | --- |
+| `demo` | `demo` | `ardelva-demo` | demo.ardelva.com | `ardelva-demo-files` |
+| `master` | `production` | `ardelva-agent` | app.ardelva.com 和 agent.ardelva.ai | `ardelva-files` |
+
+- 日常开发从 `demo` 创建功能分支，先通过 PR 合入 `demo`。每次推送自动执行类型、单元测试、模拟登录与企业管理回归。只有分支最新提交可发布。旧的 `[demo-deploy]` 提交标记不再需要。
+- Demo 只更新已有 Worker。首次安装需预置独立存储、域名与三个加密绑定 `MASTER_KEY`、`AUTH_TOKEN_DIGESTS` 和 `OIDC_CLIENT_SECRET`。日常发布不重置账号、密钥或数据。构建过程不使用 Cloudflare 密钥。部署任务使用 GitHub 提供的 `CLOUDFLARE_API_TOKEN` 和 `CLOUDFLARE_ACCOUNT_ID`，优先使用环境级同名密钥。环境名本身不限制令牌权限。
+- 核对 [健康状态](https://demo.ardelva.com/api/health) 的 `revision` 与推送 SHA 完全一致，`demoSSO` 为 true，`login` 为 oidc。发布后检查失败不代表已回退。若需回退，通过 PR 在 `demo` 撤销错误变更并重新验收，不重跑落后于当前分支的旧部署。
+- 正式发布需单独确认。通过 PR 将验收版本合入 `master`，保留合并记录。生产工作流仅在手动选择 `deploy_production` 且测试及升级检查通过后发布。新版工作流还会检查最新提交是否来自合入 master 的 PR。不要为两个 Worker 额外配置 Cloudflare Git 自动构建，以免重复发布。
+
 ## 表格操作
 
 个人表格和企业表格共用行高偏好。点击表格搜索框旁的行高按钮，在紧凑与宽松之间切换。可拖动列边界，或聚焦边界后按左右键调整列宽。个人表格支持方向键切换单元格、F2 编辑、Esc 取消；手机上点「选择行」即可多选。
@@ -41,7 +53,7 @@
 
 存储策略只涵盖个人知识库文件。登录、聊天、模型请求、录音处理、个人服务配置等仍可能使用网络。依赖服务器直接读取个人资料的工具没有本地知识访问权。
 
-登录后打开[知识库](https://demo.ardelva.com/notes)。桌面侧栏和手机首页均通过「文件 / 表格 / 标签」切换个人与企业知识库的视图。文件夹展开状态按账号保存在当前设备，个人根目录的散放文件可在「标签 → 未归档」查看，文件内容和路径不变。展开标记为「网络」的文件夹后，选择 README.md 可进入该空间首页。权限改变后重新打开目录，成员只能看到授权空间。未登录时根地址显示独立的访客体验。
+登录后打开[知识库](https://demo.ardelva.com/notes)。桌面侧栏和手机首页均通过「文件 / 表格 / 标签」切换个人与企业知识库的视图。文件夹展开状态按账号保存在当前设备，个人根目录的散放文件可在「标签 → 未归档」查看，文件内容和路径不变。展开标记为「网络」的文件夹后，选择 README.md 可进入该空间首页。权限改变后重新打开目录，成员只能看到授权空间。未登录时根地址只提供 SSO 入口。
 
 ## V3 文件夹与文档验收
 
