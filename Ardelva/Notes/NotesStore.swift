@@ -5,6 +5,7 @@ import Observation
 /// Both library surfaces use the same local preferences, scoped to the signed-in account.
 @MainActor @Observable
 final class LibraryNavigation {
+    let session = UUID()
     private let key: String
     private var values: [String: String] {
         didSet { UserDefaults.standard.set(values, forKey: key) }

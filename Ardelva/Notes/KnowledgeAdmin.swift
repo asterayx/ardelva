@@ -62,9 +62,18 @@ final class TableListStore {
 // MARK: - 知识库首页上方的入口（手机上没有侧栏，从这里进）
 
 struct LibraryTabPicker: View {
+    @Environment(LibraryWorkspace.self) private var workspace: LibraryWorkspace?
     @Environment(NotesStore.self) private var notes
     var body: some View {
-        Picker("显示", selection: Binding(get: { notes.library.tab }, set: { notes.library.tab = $0 })) {
+        Picker("显示", selection: Binding(get: { notes.library.tab }, set: { value in
+            notes.library.tab = value
+            if let workspace {
+                switch workspace.current {
+                case .room(let id, _): workspace.request = .room(id: id, folder: "")
+                default: workspace.request = .home
+                }
+            }
+        })) {
             Text("文件").tag("files")
             Text("表格").tag("tables")
             Text("标签").tag("tags")
@@ -74,10 +83,15 @@ struct LibraryTabPicker: View {
 
 struct PersonalLibraryButton: View {
     @Environment(NotesStore.self) private var notes
+    let go: (NotesRoute) -> Void
     var body: some View {
-        Button { notes.library.toggle("personal", initial: true) } label: {
+        HStack(spacing: 2) {
             LibraryFolderLabel(name: String(localized: "个人知识库"), source: notes.deviceOnly ? "本机" : "网络",
-                               expanded: notes.library.expanded("personal", initial: true))
+                               expanded: notes.library.expanded("personal", initial: true), place: .personal("")) {
+                notes.library.toggle("personal", initial: true)
+            }
+            Button { go(.templates) } label: { LibraryShortcut(kind: .templates) }
+            Button { go(.skills) } label: { LibraryShortcut(kind: .skills) }
         }.buttonStyle(.plain)
     }
 }
@@ -123,13 +137,18 @@ struct LibraryTables: View {
     }
 }
 
-struct KnowledgeShortcuts: View {
-    let go: (NotesRoute) -> Void
+struct LibraryShortcut: View {
+    enum Kind { case templates, skills }
+    let kind: Kind
+    @Environment(LibraryWorkspace.self) private var workspace: LibraryWorkspace?
+
     var body: some View {
-        HStack(spacing: 20) {
-            Button { go(.templates) } label: { Label("模板", systemImage: "rectangle.3.group") }
-            Button { go(.skills) } label: { Label("技能", systemImage: "puzzlepiece.extension") }
-        }.buttonStyle(.borderless).font(.subheadline)
+        let label = kind == .templates ? String(localized: "模板") : String(localized: "技能")
+        let size: CGFloat = workspace == nil ? 42 : 28
+        Image(systemName: kind == .templates ? "rectangle.3.group" : "puzzlepiece.extension")
+            .font(.subheadline).foregroundStyle(Theme.secondaryInk)
+            .frame(width: size, height: size).contentShape(Rectangle())
+            .accessibilityLabel(label).help(label)
     }
 }
 
@@ -282,29 +301,86 @@ struct TemplatesManagerView: View {
     }
 }
 
-/// Device and network folders use the same disclosure control on iOS and Mac.
+struct LibraryDisclosure: View {
+    let expanded: Bool
+    let title: String
+    let toggle: () -> Void
+    var body: some View {
+        Button(action: toggle) {
+            Image(systemName: "chevron.right")
+                .font(.caption2.weight(.semibold))
+                .rotationEffect(.degrees(expanded ? 90 : 0))
+                .foregroundStyle(Theme.secondaryInk)
+                .frame(width: 18, height: 24).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityValue(expanded ? String(localized: "已展开") : String(localized: "已收起"))
+    }
+}
+
 struct LibraryFolderLabel: View {
+    @Environment(LibraryWorkspace.self) private var workspace: LibraryWorkspace?
     let name: String
     let source: String
     let expanded: Bool
+    let place: LibraryPlace
+    let toggle: () -> Void
+
     var body: some View {
-        HStack(spacing: 7) {
-            Image(systemName: "chevron.right").font(.caption2)
-                .rotationEffect(.degrees(expanded ? 90 : 0)).foregroundStyle(.secondary)
-            Image(systemName: expanded ? "folder.fill" : "folder").foregroundStyle(.secondary)
-                .overlay(alignment: .bottomTrailing) {
-                    if !source.isEmpty {
-                        Image(systemName: source == "网络" ? "cloud.fill" : "internaldrive.fill")
-                            .font(.system(size: 9, weight: .medium))
-                            .padding(1).background(.background, in: Capsule())
-                            .offset(x: 4, y: 3)
+        HStack(spacing: 3) {
+            if workspace != nil { LibraryDisclosure(expanded: expanded, title: name, toggle: toggle) }
+            Button {
+                if let workspace { workspace.request = place } else { toggle() }
+            } label: {
+                HStack(spacing: 7) {
+                    if workspace == nil {
+                        Image(systemName: "chevron.right").font(.caption2)
+                            .rotationEffect(.degrees(expanded ? 90 : 0)).foregroundStyle(.secondary)
                     }
+                    Image(systemName: expanded ? "folder.fill" : "folder")
+                        .foregroundStyle(expanded ? Theme.action : Theme.secondaryInk)
+                        .frame(width: 18)
+                        .overlay(alignment: .bottomTrailing) {
+                            if !source.isEmpty {
+                                Image(systemName: source == "网络" ? "cloud.fill" : "internaldrive.fill")
+                                    .font(.system(size: 9, weight: .medium))
+                                    .padding(1).background(.background, in: Capsule())
+                                    .offset(x: 4, y: 3)
+                            }
+                        }
+                    Text(name).appFont(.subheadline, weight: source.isEmpty ? .regular : .semibold)
+                        .foregroundStyle(Theme.ink).lineLimit(1)
+                    Spacer(minLength: 0)
                 }
-            Text(name).lineLimit(1)
-            Spacer(minLength: 4)
-        }.contentShape(Rectangle())
-            .accessibilityElement(children: .combine)
-            .accessibilityValue(Text(source))
+                .frame(minHeight: workspace == nil ? 34 : 24)
+                .contentShape(Rectangle())
+            }.accessibilityValue(Text(source))
+        }
+        .buttonStyle(.plain)
+        .background(workspace?.current == place ? Theme.actionBackground : Color.clear,
+                    in: RoundedRectangle(cornerRadius: 6))
+    }
+}
+
+/// Sidebar, filtered results and the main pane use the same route. On a
+/// compact screen the library already owns a NavigationStack.
+struct NetworkLibraryLink<Content: View>: View {
+    @Environment(LibraryWorkspace.self) private var workspace: LibraryWorkspace?
+    let path: String
+    let title: String
+    @ViewBuilder var label: () -> Content
+
+    var body: some View {
+        Group {
+            if let workspace {
+                Button { workspace.request = .network(path: path, title: title) } label: { label() }
+            } else {
+                NavigationLink(value: NotesRoute.network(path, title)) { label() }
+            }
+        }
+        .buttonStyle(.plain)
+        .contextMenu { OpenLibraryWindow(document: .network(path: path, title: title)) }
     }
 }
 
@@ -337,7 +413,6 @@ struct LibrarySearchMatches: View {
     @Environment(CloudSession.self) private var cloud
     @State private var org = ""
     @State private var entries: [OrganizationDocument] = []
-    @State private var selected: OrganizationDocument?
     var body: some View {
         let q = query.trimmingCharacters(in: .whitespaces)
         VStack(alignment: .leading, spacing: 10) {
@@ -345,7 +420,7 @@ struct LibrarySearchMatches: View {
             Button { openTable("/tables/"+table.id) } label: { Label(table.name, systemImage: "tablecells") }
         }
         ForEach(entries.filter { ($0.room + "/" + $0.filename).localizedCaseInsensitiveContains(q) }) { entry in
-            Button { selected = entry } label: {
+            NetworkLibraryLink(path: "/spaces?org="+org+"&space="+entry.space+"&item="+entry.id, title: NotePaths.baseName(entry.title)) {
                 Label(entry.room + " / " + entry.filename, systemImage: entry.kind == "table" ? "tablecells" : "doc.text")
             }
         }
@@ -357,187 +432,131 @@ struct LibrarySearchMatches: View {
                   !Task.isCancelled, api.token == cloud.api?.token else { return }
             (org, entries) = result
         }
-        .sheet(item: $selected) { doc in
-            NavigationStack {
-                WebScreenView(path: "/spaces?org="+org+"&space="+doc.space+"&item="+doc.id, title: doc.title)
-                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { selected = nil } } }
-            }
-        }
     }
 }
 
 struct OrganizationFolders: View {
-    private struct Membership: Decodable {
-        struct Org: Decodable { let id: String; let role: String }
-        let single: Bool?
-        let orgs: [Org]
-    }
-    private struct SpaceList: Decodable {
-        struct Space: Decodable, Identifiable { let id: String; let name: String; let archived: Int; let category: String?; let parent: String? }
-        let spaces: [Space]
-    }
-    private struct Contents: Decodable {
-        struct Entry: Decodable, Identifiable {
-            let id: String
-            let filename: String?
-            let title: String
-            let format: String?
-            let deleted: Int
-            let home: Bool?
-            let directory: String?
-            let tags: [String]?
-            var order: Int { directory == "departments" ? 0 : directory == "people" ? 1 : 2 }
-            var symbol: String {
-                if directory == "departments" { return "building.2" }
-                if directory == "people" { return "person.2" }
-                return format == "table" ? "tablecells" : format == "attachment" ? "paperclip" : "doc.text"
-            }
-        }
-        let items: [Entry]
-    }
-    private struct Destination: Identifiable { let id: String; let title: String }
     @Environment(CloudSession.self) private var cloud
-    @Environment(\.scenePhase) private var phase
-    @State private var org: Membership.Org?
-    @State private var rooms: [SpaceList.Space] = []
     @Environment(NotesStore.self) private var notes
-    @State private var contents: [String: [Contents.Entry]] = [:]
-    @State private var target: Destination?
+    @Environment(LibraryWorkspace.self) private var workspace: LibraryWorkspace?
+    @Environment(\.scenePhase) private var phase
+    @State private var mobile = LibraryCatalog()
+    private var catalog: LibraryCatalog { workspace?.catalog ?? mobile }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if let org {
-                let root = "org/" + org.id
-                let expanded = notes.library.expanded(root, initial: true)
-                HStack {
-                    Button { notes.library.toggle(root, initial: true) } label: {
-                        LibraryFolderLabel(name: String(localized: "企业知识库"), source: "网络", expanded: expanded)
+        VStack(alignment: .leading, spacing: 4) {
+            if let org = catalog.org {
+                let key = "org/" + org
+                let expanded = notes.library.expanded(key, initial: true)
+                let path = "/spaces?org=" + org
+                let title = String(localized: "企业知识库")
+                HStack(spacing: 2) {
+                    LibraryFolderLabel(name: title, source: "网络", expanded: expanded,
+                                       place: .network(path: path, title: title)) {
+                        notes.library.toggle(key, initial: true)
                     }
-                    Button { target = Destination(id: "/spaces?org="+org.id, title: "企业知识库") } label: {
-                        Image(systemName: "arrow.up.right").accessibilityLabel("企业知识库")
+                    if workspace == nil {
+                        NetworkLibraryLink(path: path, title: title) {
+                            Image(systemName: "arrow.up.right").accessibilityLabel("企业知识库")
+                        }
+                    }
+                    NetworkLibraryLink(path: path + "&tab=templates", title: String(localized: "企业模板")) {
+                        LibraryShortcut(kind: .templates)
+                    }
+                    NetworkLibraryLink(path: path + "&tab=skills", title: String(localized: "企业技能")) {
+                        LibraryShortcut(kind: .skills)
                     }
                 }
                 if expanded {
-                    VStack(alignment: .leading, spacing: 10) {
-                        KnowledgeShortcuts { route in
-                            switch route {
-                            case .templates:
-                                target = Destination(id: "/spaces?org="+org.id+"&tab=templates", title: "企业模板")
-                            case .skills:
-                                target = Destination(id: "/spaces?org="+org.id+"&tab=skills", title: "企业技能")
-                            default: break
-                            }
-                        }
-                        ForEach(rooms.filter { room in !rooms.contains { $0.id == room.parent } }) { room in
-                            branch(room, org: org.id)
-                        }
-                    }.padding(.leading, 16)
+                    ForEach(catalog.rooms.filter { room in !catalog.rooms.contains { $0.id == room.parent } }) { room in
+                        branch(room, org: org)
+                    }
                 }
+            } else if catalog.failed.contains("") {
+                Button("重试") { Task { await catalog.load(cloud.api) } }
             }
         }
         .font(.subheadline).buttonStyle(.plain)
-        .task(id: cloud.api?.token) { await load() }
+        .task(id: cloud.api?.token) { if workspace == nil { await mobile.load(cloud.api) } }
         .onChange(of: phase) { _, phase in
-            if phase == .active { Task { await load() } }
-        }
-        .sheet(item: $target, onDismiss: { Task { await load() } }) { item in
-            NavigationStack {
-                WebScreenView(path: item.id, title: item.title)
-                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { target = nil } } }
-            }
+            if workspace == nil && phase == .active { Task { await mobile.load(cloud.api) } }
         }
     }
 
-    private func branch(_ room: SpaceList.Space, org: String) -> AnyView {
+    private func branch(_ room: LibraryRoom, org: String) -> AnyView {
         let key = "space/" + org + "/" + room.id
         let path = "/spaces?org=" + org + "&space=" + room.id
         let expanded = notes.library.expanded(key)
-        let items = (contents[room.id] ?? []).filter { !$0.title.hasPrefix("模板/") && !$0.title.hasPrefix("技能/") }
-        return AnyView(VStack(alignment: .leading, spacing: 8) {
+        return AnyView(VStack(alignment: .leading, spacing: 2) {
             HStack {
-                Button { notes.library.toggle(key) } label: {
-                    LibraryFolderLabel(name: room.name, source: "网络", expanded: expanded)
-                }
-                Button { target = Destination(id: path, title: room.name) } label: {
-                    Image(systemName: "arrow.up.right").accessibilityLabel("空间概览")
+                LibraryFolderLabel(name: room.name, source: "网络", expanded: expanded,
+                                   place: .network(path: path, title: room.name)) { notes.library.toggle(key) }
+                if workspace == nil {
+                    NetworkLibraryLink(path: path, title: room.name) {
+                        Image(systemName: "arrow.up.right").foregroundStyle(.secondary)
+                            .frame(width: 38, height: 38).accessibilityLabel("空间概览")
+                    }
                 }
             }
             if expanded {
-                VStack(alignment: .leading, spacing: 8) {
-                    if notes.library.tab == "files" {
-                        entries(items.filter { $0.home == true }, path: path)
-                    }
-                    if notes.library.tab != "tags" {
-                        entries(items.filter { $0.directory != nil && ($0.format == "table") == (notes.library.tab == "tables") }, path: path)
-                    }
-                    ForEach(rooms.filter { $0.parent == room.id }) { child in
-                        branch(child, org: org)
-                    }
-                    if notes.library.tab == "tags" {
-                        ForEach(Set(items.flatMap { $0.tags ?? [] }).sorted(), id: \.self) { tag in
-                            let id = key + "/tag/" + tag
-                            Button { notes.library.toggle(id) } label: { Label(tag, systemImage: "number") }
-                            if notes.library.expanded(id) {
-                                entries(items.filter { $0.tags?.contains(tag) == true }, path: path).padding(.leading, 16)
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(catalog.rooms.filter { $0.parent == room.id }) { branch($0, org: org) }
+                    if let items = catalog.contents[room.id] {
+                        if notes.library.tab == "tags" {
+                            ForEach(Set(items.flatMap { $0.tags ?? [] }).sorted(), id: \.self) { tag in
+                                let id = key + "/tag/" + tag
+                                Button { notes.library.toggle(id) } label: { Label(tag, systemImage: "number") }
+                                if notes.library.expanded(id) {
+                                    entries(items.filter { $0.tags?.contains(tag) == true }, path: path)
+                                }
                             }
+                        } else {
+                            folders(items, room: room, path: path, key: key, folder: "")
                         }
-                    } else {
-                        folders(items.filter { $0.home != true && $0.directory == nil && ($0.format == "table") == (notes.library.tab == "tables") },
-                                path: path, key: key, prefix: "")
-                    }
-                }.padding(.leading, 16).task(id: key) {
-                    guard let api = cloud.api else { return }
-                    let result = try? await api.request("GET", "/o/"+org+"/spaces/"+room.id, as: Contents.self)
-                    guard !Task.isCancelled, api.token == cloud.api?.token else { return }
-                    contents[room.id] = result?.items.filter { $0.deleted == 0 }.sorted { $0.order < $1.order }
+                    } else if catalog.failed.contains(room.id) {
+                        Button("重试") { Task { await catalog.loadRoom(room.id, api: cloud.api) } }
+                    } else { ProgressView().controlSize(.small) }
+                }.task(id: catalog.revision) {
+                    await catalog.loadRoom(room.id, api: cloud.api)
                 }
             }
         })
     }
 
-    private func folders(_ items: [Contents.Entry], path: String, key: String, prefix: String) -> AnyView {
-        let names = items.compactMap { entry -> String? in
-            let tail = entry.title.dropFirst(prefix.count)
-            guard let slash = tail.firstIndex(of: "/") else { return nil }
-            return String(tail[..<slash])
-        }
-        return AnyView(VStack(alignment: .leading, spacing: 8) {
-            ForEach(Set(names).sorted(), id: \.self) { name in
-                let next = prefix + name + "/"
-                let id = key + "/dir/" + next
-                Button { notes.library.toggle(id) } label: {
-                    LibraryFolderLabel(name: name, source: "", expanded: notes.library.expanded(id))
-                }
+    private func folders(_ items: [LibraryEntry], room: LibraryRoom, path: String, key: String, folder: String) -> AnyView {
+        let level = LibraryLevel(items, folder: folder, tab: notes.library.tab)
+        return AnyView(VStack(alignment: .leading, spacing: 2) {
+            entries(level.files.filter { $0.order < 3 }, path: path)
+            ForEach(level.folders, id: \.name) { sub in
+                let next = NotePaths.join(folder, sub.name)
+                let id = key + "/dir/" + next + "/"
+                LibraryFolderLabel(name: sub.name, source: "", expanded: notes.library.expanded(id),
+                                   place: .room(id: room.id, folder: next)) { notes.library.toggle(id) }
+                    .help(room.name + " / " + next)
                 if notes.library.expanded(id) {
-                    folders(items.filter { $0.title.hasPrefix(next) }, path: path, key: key, prefix: next)
-                        .padding(.leading, 16)
+                    folders(items.filter { $0.title.hasPrefix(next + "/") }, room: room,
+                            path: path, key: key, folder: next)
                 }
             }
-            entries(items.filter { !$0.title.dropFirst(prefix.count).contains("/") }, path: path)
+            entries(level.files.filter { $0.order == 3 }, path: path)
         })
     }
 
-    private func entries(_ items: [Contents.Entry], path: String) -> some View {
+    private func entries(_ items: [LibraryEntry], path: String) -> some View {
         ForEach(items) { entry in
-            Button { target = Destination(id: path+"&item="+entry.id, title: entry.title) } label: {
-                Label(((entry.filename ?? entry.title) as NSString).lastPathComponent, systemImage: entry.symbol).lineLimit(1)
-            }
-        }
-    }
-
-    private func load() async {
-        org = nil
-        contents.removeAll()
-        rooms.removeAll()
-        guard let api = cloud.api,
-              let mine = try? await api.request("GET", "/orgs", as: Membership.self), mine.single == true,
-              let first = mine.orgs.first,
-              let library = try? await api.request("GET", "/o/"+first.id+"/spaces", as: SpaceList.self),
-              !Task.isCancelled, api.token == cloud.api?.token else { return }
-        org = first
-        let order = ["common","department"]
-        rooms = library.spaces.filter { $0.archived == 0 }.sorted {
-            (order.firstIndex(of: $0.category ?? "") ?? 4) < (order.firstIndex(of: $1.category ?? "") ?? 4)
+            let url = path + "&item=" + entry.id
+            let active = workspace?.current == .network(path: url, title: entry.displayName)
+            NetworkLibraryLink(path: url, title: entry.displayName) {
+                HStack(spacing: 7) {
+                    Image(systemName: entry.symbol).frame(width: 16)
+                    Text(entry.displayName).lineLimit(1)
+                }
+                .foregroundStyle(active ? Theme.action : Theme.secondaryInk)
+                .padding(.leading, 35)
+                .frame(maxWidth: .infinity, minHeight: workspace == nil ? 34 : 26, alignment: .leading)
+                .background(active ? Theme.actionBackground : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+                .contentShape(Rectangle())
+            }.help(entry.title)
         }
     }
 }
