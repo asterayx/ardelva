@@ -37,3 +37,30 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: bash demo/publish.sh
+
+  check-demo-sso:
+    if: github.event_name == 'push' && startsWith(github.event.head_commit.message, '[demo-check] ')
+    environment: production
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Verify demo login readiness without exposing credentials
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          api="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers"
+          curl -fsS --max-time 20 -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$api/scripts/ardelva-demo/settings" |
+            jq -e '
+              if .success != true then error("Unable to read demo bindings") else
+                .result.bindings as $b |
+                { issuer: any($b[]; .name=="OIDC_ISSUER" and .text=="https://auth.asteraix.com/oidc"),
+                  client: any($b[]; .name=="OIDC_CLIENT_ID" and .text=="3cpixoxvn0346364z0rc5"),
+                  secret: any($b[]; .name=="OIDC_CLIENT_SECRET" and .type=="secret_text"),
+                  other_type: any($b[]; .name=="OIDC_CLIENT_SECRET" and .type!="secret_text"),
+                  similar_name: any($b[]; .name!="OIDC_CLIENT_SECRET" and (.name|test("oidc.*secret|client.*secret|logto.*secret";"i"))) }
+              end'
+          curl -fsS --max-time 20 "https://demo.ardelva.com/api/health?run=$GITHUB_RUN_ID" |
+            jq -e '{demoSSO,login} | ., (.demoSSO==true and .login=="oidc")'
