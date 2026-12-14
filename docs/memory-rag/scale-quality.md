@@ -74,3 +74,20 @@ node --use-env-proxy --import tsx test/mrag-scale-quality/run.mjs --live --gener
 ```
 
 严格验收要求千题完整真实检索和生成、零降级、整体 Recall@6 ≥95%、编号 Recall@6 ≥99%、双文档齐全率 ≥90%、正题精确引用集合 ≥98%、拒答正确率 ≥95%。权限、出站、索引和证据完整性断言始终启用。样本模式或生成缺失时，`--strict` 返回非零。生成值与引用同时正确率另报。
+
+## 使用第一轮服务结果验证新排序
+
+以下模式直接从仓库中读入已校验的第一轮归档。独立离线复核时原千题的检索结果及 20 份生成判分已逐题复现，ANN 文件 SHA-256 为 `5c705c0e19c9cb2196dc3befc019ea744237c16211b4b69492b03663370e1729`。使用 `--reuse-retrieval` 只复用向量和重排，保留当前代码实际检索流程。嵌入按精确输入、模板、模型配置及编码匹配，重排按原提交、试卷和完整请求体的 SHA-256 匹配，包括候选内容、顺序和数量。缺少请求会失败，无联网补取。先离线检查千题均可回放。
+
+```sh
+export MRAG_SHA=$(git rev-parse HEAD)
+node --import tsx test/mrag-scale-quality/reuse.test.mjs
+node --import tsx test/mrag-scale-quality/run.mjs --live --reuse-retrieval --replay > /tmp/new-rank.json
+node test/mrag-scale-quality/compare.mjs ../docs/memory-rag/results/scale-quality-live.json /tmp/new-rank.json > /tmp/new-vs-old.json
+```
+
+已获授权后才执行下一行。每次新实验使用实际新提交 SHA，生成请求按新提交、试卷、模型配置、系统提示及完整输入计算摘要，使用独立缓存，不复用第一轮生成。新增报告的 `generationKey` 用于逐题核对。中断可在相同环境、同 SHA 续跑。命令返回非零时检查是否有完整 JSON，区分服务异常与验收门槛失败。另存报告及配对结果，不改动第一批归档。
+
+```sh
+node --use-env-proxy --import tsx test/mrag-scale-quality/run.mjs --live --reuse-retrieval --generate-all --strict > /tmp/new-full.json
+```

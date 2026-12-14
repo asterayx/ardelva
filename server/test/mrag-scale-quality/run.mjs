@@ -9,13 +9,18 @@ import {digest,documents,questions} from "./ann.mjs";
 import {baseURL,embedding,reranker,cache,replay,save,sha,texts} from "./service.mjs";
 
 const flags=new Set(process.argv.slice(2));
-for(const f of flags) assert.ok(["--live","--sample","--generate-sample","--generate-all","--strict","--replay","--cold"].includes(f));
+for(const f of flags) assert.ok(["--live","--sample","--generate-sample","--generate-all","--strict","--replay","--cold","--reuse-retrieval"].includes(f));
 const live=flags.has("--live"), replayOnly=flags.has("--replay");
 const full=flags.has("--generate-all"),sample=flags.has("--sample");
 const generate=full||flags.has("--generate-sample");
 assert.ok(live||!(generate||replayOnly));
 const git=process.env.MRAG_SHA;
 assert.match(git,/^[a-f0-9]{40}$/);
+const reused=flags.has("--reuse-retrieval")?(await import("./reuse.mjs")).firstPass():null;
+if(reused) {
+  assert.ok(live && !flags.has("--cold"));
+  if(generate) assert.notEqual(git,reused.source.git,"use the new commit for generation");
+}
 const selected=questions.filter(q=>!sample||q.sample);
 const services=live?[embedding,reranker]:[];
 const model={id:"fixture",name:"Inkling",format:"openai",model:"inkling-2-small",baseURL,
@@ -38,10 +43,14 @@ globalThis.fetch=async(url,opts)=>{
   const body=JSON.parse(opts.body);
   if(String(url)===baseURL+"/embeddings" && body.model===embedding.model) {
     counters.embeddedInputs+=body.input.length;
-    return replay(body.input);
+    return reused?reused.embed(body):replay(body.input);
   }
   if(String(url)===baseURL+"/rerank" && body.model===reranker.model) {
     guard(prompts.has(body.query) && body.documents.every(doc=>allowed.has(doc)));
+    if(reused) {
+      counters.rerankCached++;
+      return reused.rerank(body);
+    }
     const path=checkpoint("rank",body);
     if(existsSync(path)){
       counters.rerankCached++;
@@ -94,7 +103,8 @@ try {
       assert.ok(!partial,"cannot send partial retrieval to generator");
       const given=evidence.slice(0,q.scope==="documents"?6:8);
       const input=JSON.stringify({date:q.asOf,question:q.question,evidence:given});
-      const path=checkpoint("gen",[model,system,input]);
+      const path=checkpoint(reused?"experiment-gen":"gen",[model,system,input]);
+      if(reused) row.generationKey=path.slice(-64);
       if(existsSync(path)) {
         counters.generationCached++;
         row.output=JSON.parse(readFileSync(path,"utf8"));
@@ -136,6 +146,7 @@ try {
   if(generate && all.citationSetExact<.98) failures.push("citation");
   if(generate && all.correctAbstention<.95) failures.push("abstention");
   const metadata={sha:git,node:process.version,digest,live,sample,parallel,warmups,counters,all,categories,failures,
+    ...(reused?{reusedRetrieval:reused.source}:{}),
     ...(live?{models:services.map(s=>s.model)}:{}),...(generate?{generator:model.model,system}:{})};
   console.log(JSON.stringify(metadata,null,2).slice(0,-2)+',\n  "rows":[\n'+rows.map(r=>JSON.stringify(r)).join(",\n")+'\n]}');
   if(flags.has("--strict") && failures.length) process.exitCode=1;
