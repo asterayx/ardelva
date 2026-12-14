@@ -99,3 +99,53 @@ node --test --test-isolation=none test/mrag-scale/{transport,load,router}.test.m
 ```
 
 增加分段计数后再次运行[服务器测试](results/scale/check96.txt)，864 项全部通过。
+
+## 单次 RPC 的分段复核
+
+[PR #96](https://github.com/asterayx/ardelva/pull/96) 的[服务器、升级和浏览器检查](https://github.com/asterayx/ardelva/actions/runs/49359524856)通过，合入 demo@a46a607。仅隔离测量服务改用单次对象 RPC。容量仍按 150 和 500 毫秒原门槛统计。
+
+[本机 22aaf88 隔离对照](results/scale/local-22aaf88.jsonl)在共享 4 vCPU、16 GiB 下运行。个人 10 并发的 50 问全部命中，未发生全量向量重扫，候选正文请求总计 42 行。客户端 19 问超过 150 毫秒，P95 为 217.037 毫秒，对象调用往返 P95 为 77 毫秒。[容量复核拒绝放行](results/scale/local-22aaf88-verdict.json)，清理了该档的 51 个对象。本机直接调用 Miniflare，缺少真实网络、Demo 网关和 HTTP/2 的耗时记录，不能把两项分位数相减当成网络开销。
+
+```sh
+node test/mrag-scale/local.mjs isolation
+node test/mrag-scale/hosted-report.mjs ../docs/memory-rag/results/scale/local-22aaf88.jsonl isolation
+```
+
+### 托管共享连接
+
+[同版 Demo 作业](https://github.com/asterayx/ardelva/actions/runs/49363224199)每次独立创建临时授权，保留每次失败。表中均为个人热查询端到端时长，单位毫秒。每行原始记录旁另存同前缀的传输状态、分段报告和容量判定。握手失败没有测量值。
+
+| 作业 | 结果 | 样本 | P50 | P95 | 超限 |
+|---|---|---:|---:|---:|---:|
+| [151917846474](results/scale/hosted-a46a607-1.jsonl) | 初筛停止 | 10 | 71.863 | 168.638 | 1 |
+| [151919328377](results/scale/hosted-a46a607-2.jsonl) | 初筛停止 | 10 | 95.835 | 171.537 | 1 |
+| [151920427718](results/scale/hosted-a46a607-3-status.jsonl) | ABI 返回 404，未建库 | 0 | — | — | — |
+| [151921544722](results/scale/hosted-a46a607-4.jsonl) | 50 个小库，10 并发停止 | 50 | 61.920 | 317.778 | 4 |
+
+第四次的初筛个人、组织 P95 为 100.221 和 157.070 毫秒。50 个各 1000 段的个人库和 5000 段的组织库均通过库存核对。首次组织查询恢复全部 10 个分区，用时 512.170 毫秒。单并发个人、组织 P95 分别为 73.986 和 134.292 毫秒。10 并发个人 50 问均命中，无部分覆盖或越权，最长 524.416 毫秒。下列四个慢请求均只读一行候选，未重新扫描向量。该档发起调度小于 0.5 毫秒，本地流写完小于 1 毫秒。
+
+| 批内序号（从 0 起） | 端到端 | Demo 路由 | 对象调用 | 端到端减路由 |
+|---:|---:|---:|---:|---:|
+| 6 | 317.778 | 39 | 32 | 278.778 |
+| 9 | 318.192 | 37 | 29 | 281.192 |
+| 29 | 524.416 | 265 | 30 | 259.416 |
+| 34 | 310.555 | 32 | 27 | 278.555 |
+
+即使扣除整段路由计时，这四次仍分别超过 150 毫秒。该残差包含客户端、网络、边缘调度及跨计时环境的误差，无法将其归因于某一网络设备或 Cloudflare 组件。[计时明细](results/scale/hosted-a46a607-4-timing.jsonl)与[验收拒绝记录](results/scale/hosted-a46a607-4-verdict.json)分开保存。两档各清理 2 和 51 个对象，未继续组织 10 并发和双域 50 并发。
+
+### 独立连接对照方法
+
+为检验共享 HTTP/2 会话的影响，托管测量客户端为每个模拟用户保留一个连接槽，两个域按同一用户复用，握手使用第 0 槽。按需连接，最多 50 槽。会话关闭后的下一次请求可能重建连接，因此分别报告槽数和累计打开数。独立模式下不切换到共享 HTTP 池。保留原共享模式供回归。没有增加预热、重试或跨批次平滑。口令校验、查询、权限、时限和停止规则均不变。不同作业可能位于不同地点，只能用于诊断，不能仅凭一次跨作业差异推断因果关系。
+
+从 server 目录构建后运行。脚本返回非零时保留输出，复核具体停止位置。
+
+```sh
+export GITHUB_SHA=$(git rev-parse HEAD)
+npm run build
+node demo/build.mjs
+node demo/scale-release.mjs --dry-run
+node test/mrag-scale/bridge.mjs --isolation > /tmp/bridge.jsonl
+node test/mrag-scale/hosted-report.mjs /tmp/bridge.jsonl isolation
+```
+
+[21 项专项测试](results/scale/independent-tests.txt)通过。[本机双 Worker 回环](results/scale/independent-local.jsonl)使用明文 HTTP/2 连接至本机，保留 Demo 路由和服务绑定。[确认](results/scale/independent-local-status.jsonl)打开并回收 50 个连接，匿名访问 404，对外请求为 0。50 库单并发个人、组织 P95 为 14.973、20.749 毫秒。个人 10 并发 50 问全部命中，P95 为 158.854 毫秒，[判定未通过](results/scale/independent-local-verdict.json)。51 个对象清理完毕。这一结果也说明本地共享主机存在自身的排队或计算开销。

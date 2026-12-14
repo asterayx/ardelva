@@ -4,7 +4,7 @@ import {hosted} from "./transport.mjs";
 import { drive } from "./drive.mjs";
 const key=readFileSync(0,"utf8").trim();
 if(!/^[a-zA-Z0-9_-]{43}$/.test(key))throw Error("invalid ticket");
-const client=hosted(key,data=>console.log("MRAG_TRANSPORT "+JSON.stringify(data)));
+const client=hosted(key,data=>console.log("MRAG_TRANSPORT "+JSON.stringify(data)),undefined,undefined,{perUser:true});
 const log=(event,data)=>console.log("MRAG_SCALE "+JSON.stringify({event,data}));
 let last="setup";
 try{

@@ -1,0 +1,77 @@
+{
+  "stages": [
+    {
+      "stage": "smoke",
+      "ok": true,
+      "prepMs": 8357,
+      "bytes": 66928640,
+      "hot": [
+        {
+          "domain": "personal",
+          "cycle": 1,
+          "level": 1,
+          "n": 10,
+          "p95": 100.221,
+          "failed": 0,
+          "counts": {}
+        },
+        {
+          "domain": "org",
+          "cycle": 1,
+          "level": 1,
+          "n": 10,
+          "p95": 157.07,
+          "failed": 0,
+          "counts": {}
+        }
+      ],
+      "cleaned": 2,
+      "violations": []
+    },
+    {
+      "stage": "isolation",
+      "ok": false,
+      "prepMs": 20879,
+      "bytes": 482185216,
+      "hot": [
+        {
+          "domain": "personal",
+          "cycle": 1,
+          "level": 1,
+          "n": 50,
+          "p95": 73.986,
+          "failed": 0,
+          "counts": {}
+        },
+        {
+          "domain": "org",
+          "cycle": 1,
+          "level": 1,
+          "n": 50,
+          "p95": 134.292,
+          "failed": 0,
+          "counts": {}
+        },
+        {
+          "domain": "personal",
+          "cycle": 1,
+          "level": 10,
+          "n": 50,
+          "p95": 317.778,
+          "failed": 0,
+          "counts": {
+            "p95": 1
+          }
+        }
+      ],
+      "cleaned": 51,
+      "violations": [
+        "p95"
+      ]
+    }
+  ],
+  "through": "pilot",
+  "ok": false,
+  "fullMatrix": false,
+  "complete24h": false
+}

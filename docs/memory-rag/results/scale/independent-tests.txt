@@ -1,0 +1,29 @@
+✔ full matrix, 50 different users per batch, one organization, inventory and warmup separate (133.715348ms)
+✔ stage preparation stops on first partial; higher tiers never provisioned (2.387831ms)
+✔ rejects inventory drift and incomplete proof of deletion/revocation per domain (1.135482ms)
+✔ does not omit partial, denied, malformed, failed, leaked, missed or over-limit replies (4.728747ms)
+✔ deadline aborts hung calls and includes synchronous queue stalls (43.377819ms)
+✔ client latency includes queueing and supersedes a fast server-reported time (167.230871ms)
+✔ fixed schedule, both write and rebuild, durable progress, short rehearsal cannot pass 24h (1004.592055ms)
+✔ aborted, failed or stalled soak never reports a complete 24h run (256.411157ms)
+✔ independent replay rejects a truncated log, omitted probe or altered percentile (3.507889ms)
+✔ delayed revocation remains mandatory after a healthy hot matrix (3.038612ms)
+✔ missing confidentiality result fails even with a correct target (3.165458ms)
+✔ aligned query timing is diagnostic only, no arbitrary metadata reaches the trace (2.144307ms)
+✔ Demo route binds revision, origin, credential, size and time before dispatch (43.494752ms)
+✔ Demo forwards only a payload, never the ticket, headers or service errors (11.231619ms)
+✔ 50 distinct requests share TLS and never index the temporary header (4.36704ms)
+✔ fallback only before provisioning, no credentials in errors and no query retries (1.98435ms)
+✔ refused preflight never changes protocols (0.516764ms)
+✔ malformed success is final and retains the HTTP status (1.531127ms)
+✔ query keeps only numeric intervals from the authenticated response (0.449302ms)
+✔ per-user H2 reuses only the matching session, including across domains (5.637928ms)
+✔ per-user H2 cannot silently switch to a shared HTTP pool (0.440093ms)
+ℹ tests 21
+ℹ suites 0
+ℹ pass 21
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1755.236098

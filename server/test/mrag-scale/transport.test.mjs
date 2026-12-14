@@ -129,3 +129,45 @@ test("query keeps only numeric intervals from the authenticated response",async(
   assert.ok(!JSON.stringify(result).includes(fixture));
   tx.close();
 });
+
+test("per-user H2 reuses only the matching session, including across domains",async()=>{
+  const sessions=[],events=[];
+  const tx=hosted(fixture,row=>events.push(row),()=>{
+    const client=new EventEmitter(),slot=sessions.length;
+    sessions.push(client);
+    client.destroy=()=>{ client.destroyed=true; };
+    client.request=headers=>{
+      assert.deepEqual(headers[sensitiveHeaders],["x-scale-ticket"]);
+      const stream=new EventEmitter();
+      stream.end=text=>{
+        const input=JSON.parse(text);
+        assert.equal(input.user??0,slot);
+        stream.emit("response",{":status":200});
+        stream.emit("data",Buffer.from(JSON.stringify({slot})));
+        stream.emit("end");
+      };
+      return stream;
+    };
+    return client;
+  },()=>assert.fail(),{perUser:true});
+  const send=input=>tx.send(input,AbortSignal.timeout(4000));
+  await send({op:"abi"});
+  for(const domain of ["personal","org"]){
+    const res=await Promise.all(Array.from({length:50},(_,user)=>send({op:"query",user,domain})));
+    assert.deepEqual(res.map(row=>row.slot),Array.from({length:50},(_,i)=>i));
+  }
+  for(const user of [undefined,50,-1,0.1,"1"])await assert.rejects(send({op:"query",user}));
+  assert.equal(sessions.length,50);
+  tx.close();
+  assert.ok(sessions.every(s=>s.destroyed));
+  assert.deepEqual(events.at(-1),{op:"close",protocol:"h2",slots:50,opened:50});
+  assert.ok(!JSON.stringify(events).includes(fixture));
+});
+
+test("per-user H2 cannot silently switch to a shared HTTP pool",async()=>{
+  let fallback=0;
+  const tx=hosted(fixture,()=>{},()=>{throw Error(fixture);},()=>{fallback++;},{perUser:true});
+  await assert.rejects(tx.send({op:"abi"},AbortSignal.timeout(4000)),/handshake failed/);
+  assert.equal(fallback,0);
+  tx.close();
+});
