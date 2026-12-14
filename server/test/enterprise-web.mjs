@@ -76,8 +76,18 @@ try{
    }
    await e.page.locator(".ent-room").first().click();
    const ask=e.page.locator(".agent-main");
-   const input=ask.getByRole("textbox"),scope=ask.getByLabel("知识范围");
+   const input=ask.locator("textarea"),scope=ask.getByLabel("知识范围");
    await input.waitFor();
+   await ask.locator(".ent-home").waitFor();
+   assert.equal(await e.page.locator(".room-tree").count(),0);
+   assert.equal(await e.page.locator(".space-context").isVisible(),width===1440);
+   assert.ok((await input.boundingBox()).y<900);
+   await input.fill("临时草稿");
+   await e.page.locator(".room-tabs").getByText("目录",{exact:true}).click();
+   await e.page.locator(".room-browser-tools").waitFor();
+   await e.page.locator(".room-tabs").getByText("首页",{exact:true}).click();
+   assert.equal(await input.inputValue(),"临时草稿");
+   await input.fill("");
    assert.equal(await scope.inputValue(),"current");
    const scopeChoices=ask.getByRole("group",{name:"选择空间",exact:true});
    await scope.selectOption("all");
@@ -122,6 +132,9 @@ try{
    await e.call("go","/enterprise");
    await e.page.getByText("北辰",{exact:true}).click();
    await e.page.locator(".ent-room").first().click();
+   await ask.locator(".ent-home").waitFor();
+   await ask.getByTitle("最近对话",{exact:true}).click();
+   await ask.locator(".agent-list button").filter({hasText:"项目进度"}).click();
    await ask.locator(".md strong").first().waitFor();
    assert.equal(await ask.locator(".md strong").count(),2);
    assert.ok(await ask.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
@@ -144,6 +157,7 @@ try{
      const dashboardURL=page.url();
      await page.route("**/api"+base+"/knowledge-history",route=>route.fulfill({json:{turns:[...savedTurns].reverse(),before:null}}));
      await page.goto(dev.base+"/spaces?org="+org.id+"&space="+common.id);
+     await page.locator(".space-context button").filter({hasText:"项目进度"}).click();
      await page.locator(".agent-main").getByRole("link",{name:"引用资料",exact:true}).first().click();
      const preview=page.getByRole("complementary",{name:"引用文件",exact:true});
      await preview.getByText("引用原始版本",{exact:true}).waitFor();
@@ -177,6 +191,7 @@ try{
    await scope.selectOption("current");
    assert.equal(await ask.locator("details").count(),0);
    assert.equal(await ask.locator(".ent-answer").count(),0);
+   await ask.getByRole("button",{name:"新对话",exact:true}).click();
    await e.page.locator(".ent-home").getByText("README.md").click();
    await e.page.locator(".notes.has-note .cm-content[contenteditable=false]").waitFor();
    await e.page.getByRole("button",{name:"编辑",exact:true}).click();
@@ -218,7 +233,6 @@ try{
      await card.getByText("未配置向量模型").waitFor();
    }
    await e.page.locator(".ent-room").first().click();
-   await e.page.getByRole("button",{name:"预览 README.md",exact:true}).click();
    await e.page.locator(".ent-home .cm-h1").filter({hasText:"欢迎加入 "+width}).waitFor();
    await e.call("go","/spaces?org="+org.id+"&space="+common.id+"&item="+people.id);
    await e.page.locator(".network-grid").filter({hasText:"未分配部门"}).waitFor();

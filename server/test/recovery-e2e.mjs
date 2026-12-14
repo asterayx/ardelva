@@ -67,12 +67,13 @@ try {
     await page.locator(".mtabs-label").first().waitFor();
     assert.equal(await page.locator(".mtabs-label").count(), 4);
     const shortcuts = page.locator(".notes-home .kb-shortcut");
-    await shortcuts.filter({hasText: "模板"}).waitFor();
-    await shortcuts.filter({hasText: "技能"}).waitFor();
-    assert.deepEqual(await shortcuts.locator("span").allTextContents(), ["模板", "技能"]);
-    assert.ok(await page.locator(".notes-home .kb-shortcut span, .mtabs-label").evaluateAll(
+    await shortcuts.first().waitFor();
+    assert.deepEqual(await shortcuts.evaluateAll(links=>links.map(link=>[link.title,link.getAttribute("aria-label")])),
+      [["模板","模板"],["技能","技能"]]);
+    assert.ok(await shortcuts.evaluateAll(links=>links.every(link=>link.clientWidth>=36&&link.clientHeight>=36)));
+    assert.ok(await page.locator(".mtabs-label").evaluateAll(
       labels => labels.every(el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight)
-    ), `${width}px 的入口文字被截断`);
+    ), "Bottom tab labels are clipped" );
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   }
   await page.goto(dev.base + "/translate");

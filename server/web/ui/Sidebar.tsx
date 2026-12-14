@@ -192,8 +192,8 @@ export function Sidebar({ open, showSpaces }: { open: boolean; showSpaces: boole
       </div>
       <nav className="sidebar-nav">
         {tools.map(({ href, label, icon: Icon, active }) => (
-          <Link key={href} href={href} className={`nav-item ${active ? "active" : ""}`}>
-            <Icon size={16} strokeWidth={1.75} />{label}
+          <Link key={href} href={href} title={label} aria-current={active ? "page" : undefined} className={`nav-item ${active ? "active" : ""}`}>
+            <Icon size={16} strokeWidth={1.75} /><span>{label}</span>
           </Link>
         ))}
       </nav>

@@ -121,6 +121,30 @@ try{
  await folder("旅行").click();
  await side.getByText("培训资料",{exact:true}).click();
  await side.getByText("入门.md",{exact:true}).waitFor();
+ const headings=side.locator(".library-root");
+ assert.equal(await headings.count(),2);
+ assert.ok(await headings.evaluateAll(roots=>roots.every(root=>{
+   const group=root.querySelector(":scope > .library-children");
+   const title=root.querySelector(":scope > .tree-row").getBoundingClientRect();
+   const icons=root.querySelector(":scope > .kb-shortcuts").getBoundingClientRect();
+   return getComputedStyle(group).marginLeft==="0px" && Math.abs((title.top+title.bottom)-(icons.top+icons.bottom))<2;
+ })));
+ await page.mouse.move(500,20);
+ const opened=side.locator(".library-folder > .tree-row.dir.open");
+ assert.ok(await opened.count()>=3);
+ // Wait for the pointer-leave transition, then inspect every expanded ancestor.
+ await page.waitForFunction(()=>Array.from(document.querySelectorAll(".sidebar .library-folder > .tree-row.dir.open"))
+   .every(row=>getComputedStyle(row).backgroundColor==="rgba(0, 0, 0, 0)"),null,{timeout:3000});
+ await side.getByText("入门.md",{exact:true}).click();
+ await side.locator('a[aria-current="page"]').filter({hasText:"入门.md"}).waitFor();
+ assert.equal(page.context().pages().length,1);
+ assert.equal(await side.locator(".tree-row.active").count(),1);
+ await side.getByText("行程",{exact:true}).click({button:"right"});
+ const popup=page.context().waitForEvent("page");
+ await side.getByText("在新窗口中打开",{exact:true}).click();
+ const separate=await popup;
+ await separate.waitForURL("**/notes/"+ids[0]);
+ await separate.close();
  assert.equal(await side.getByText("map.txt",{exact:true}).count(),0);
  assert.equal(await side.getByText("预算",{exact:true}).count(),0);
  await tabs.nth(1).click();

@@ -181,12 +181,12 @@ export function Center({info,readOnly}:{info:OrgInfo;readOnly?:boolean}) {
   </div>;
 }
 
-export function LibraryFolder({name,storage,children,initial=false,folderKey,overview,action}:{
-  name:string;storage?:"本机"|"网络";children:React.ReactNode;initial?:boolean;folderKey:string;overview?:string;action?:React.ReactNode
+export function LibraryFolder({name,storage,children,initial=false,folderKey,overview,action,shortcuts}:{
+  name:string;storage?:"本机"|"网络";children:React.ReactNode;initial?:boolean;folderKey:string;overview?:string;action?:React.ReactNode;shortcuts?:React.ReactNode
 }){
   const [expanded,set]=useLibraryFolder(folderKey,initial);
-  return <div className={"library-folder"+(overview||action?" with-overview":"")}>
-    <button className={"tree-row dir"+(expanded?" open":"")} aria-expanded={expanded}
+  return <div className={"library-folder"+(shortcuts?" library-root":"")+(overview||action?" with-overview":"")}>
+    <button className={"tree-row dir"+(expanded?" open":"")} title={name} aria-expanded={expanded}
       onClick={()=>set(!expanded)}>
       <ChevronRight size={13} className="chev"/>
       <span className="folder-source" title={storage&&t(storage)}>{expanded?<FolderOpen className="folder-ico" size={15}/>:<Folder className="folder-ico" size={15}/>}
@@ -196,6 +196,7 @@ export function LibraryFolder({name,storage,children,initial=false,folderKey,ove
     </button>
     {action}
     {overview&&<Link className="folder-overview" href={overview} aria-label={name+" · "+t("空间概览")} title={t("空间概览")}><ArrowUpRight size={15}/></Link>}
+    {shortcuts}
     {expanded&&<div className="library-children">{children}</div>}
   </div>;
 }
@@ -282,10 +283,10 @@ export function RoomTree({s,rooms,org,open,tab}:{tab:LibraryTab;s:Space;rooms:Sp
   const link=(name:string,item?:Item)=>{
     const Icon=item?.directory==="departments"?Building2:item?.directory==="people"?Users:item?.kind==="table"?Table2:item?.kind==="file"?Paperclip:FileText;
     const icon=<><span className="chev-space"/><Icon size={15}/><span className="name">{name}</span></>;
-    const active=query.get("space")===s.id&&(query.get("item")||undefined)===item?.id;
+    const active=current && !!item && query.get("item")===item.id;
     const cls="tree-row"+(active?" active":"");
     return open?<button className={cls} onClick={()=>open(s.id,item?.id)}>{icon}</button>:
-      <Link className={cls} href={href+(item?"&item="+item.id:"")}>{icon}</Link>;
+      <Link className={cls} title={item?.title??name} aria-current={active?"page":undefined} href={href+(item?"&item="+item.id:"")}>{icon}</Link>;
   };
   function tags(){
     const groups=new Map<string,Item[]>();
@@ -344,8 +345,7 @@ export function CompanyNav({tab}:{tab:LibraryTab}){
   },[location]);
   if(!state)return null;
   return <nav className="ent-nav">
-    <LibraryFolder name={t("企业知识库")} folderKey={"org/"+state.org} storage="网络" initial overview={state.org?"/spaces?org="+state.org:"/spaces"}>
-    {state.org&&<KnowledgeShortcuts org={state.org}/>}
+    <LibraryFolder name={t("企业知识库")} folderKey={"org/"+state.org} storage="网络" initial shortcuts={state.org&&<KnowledgeShortcuts org={state.org}/>} overview={state.org?"/spaces?org="+state.org:"/spaces"}>
     <CompanyTree key={state.org} {...state} tab={tab}/>
     </LibraryFolder>
   </nav>

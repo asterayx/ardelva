@@ -1,20 +1,21 @@
 import { KnowledgeSourcePane, type KnowledgeSource } from "./KnowledgeSourcePane";
-import { useEffect, useRef, useState } from "react";
-import { BookOpen, History, LockKeyhole, Plus, Sparkles } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { BookOpen, FileText, History, LockKeyhole, Paperclip, Plus, Table2 } from "lucide-react";
 import { api, ndjson, type ChatMessage } from "../lib/api";
 import { t } from "../lib/i18n";
 import { MarkdownHost } from "../markdown/Markdown";
 import { AgentFrame } from "./AgentFrame";
 import { Composer, MessageList } from "./Chat";
 import { Modal, errorText } from "./common";
-import type { Space } from "../../src/org/spaceTypes";
+import type { Item, Space } from "../../src/org/spaceTypes";
 import type { KnowledgeAnswer, KnowledgeTurn } from "../../src/org/knowledgeHistoryTypes";
 
 type Page = {turns: KnowledgeTurn[]; before: number | null};
 const message = (id: string, role: "user" | "assistant", text: string, createdAt: number, isError = false): ChatMessage =>
   ({id, role, text, createdAt, isError, isNote: false, toolCalls: []});
 
-export function KnowledgeAsk({base,room,rooms,open}: {
+export function KnowledgeAsk({base,room,rooms,open,welcome,documents}: {
+  welcome: ReactNode; documents: Item[];
   base: string; room: Space; rooms: Space[]; open: (id: string,item?: string) => void;
 }) {
   const [source,showSource] = useState<KnowledgeSource>();
@@ -50,7 +51,7 @@ export function KnowledgeAsk({base,room,rooms,open}: {
 
   const sessions = [...new Set(archive.map(turn=>turn.session))];
   function select(turn: KnowledgeTurn) {
-    setSession(turn.session); setScope(turn.scope); setChosen(turn.rooms ?? []); showHistory(false); setError("");
+    showSource(undefined); setSession(turn.session); setScope(turn.scope); setChosen(turn.rooms ?? []); showHistory(false); setError("");
   }
   useEffect(()=>{
     mounted.current=true;
@@ -58,7 +59,7 @@ export function KnowledgeAsk({base,room,rooms,open}: {
     api<Page>("GET",endpoint+"/knowledge-history",undefined,{signal:controller.signal}).then(page=>{
       if(controller.signal.aborted)return;
       setArchive(page.turns); setBefore(page.before);
-      if(page.turns[0])select(page.turns[0]);
+      // Opening a space always starts on its README. History is opt-in.
     }).catch(e=>{if(!controller.signal.aborted)setError(errorText(e));})
       .finally(()=>{if(!controller.signal.aborted)setLoading(false);});
     return ()=>{mounted.current=false;controller.abort();active.current?.abort();};
@@ -71,11 +72,11 @@ export function KnowledgeAsk({base,room,rooms,open}: {
     } catch(e) {setError(errorText(e));}
     finally {setLoading(false);}
   }
-  function newChat() {setSession(undefined); showHistory(false); setError("");}
+  function newChat() {showSource(undefined); setSession(undefined); showHistory(false); setError("");}
   async function send(text: string) {
     if(active.current || loading || !text.trim() || (scope==="custom"&&!selected.length))return;
     const controller = active.current = new AbortController();
-    setBusy(true); setError(""); setDraft({question:text,answer:""});
+    showHistory(false); setBusy(true); setError(""); setDraft({question:text,answer:""});
     let meta: (Omit<KnowledgeAnswer,"answer"> & {turn:{id:string;session:string;created:number}})|undefined;
     try {
       const answer = await ndjson(endpoint+"/knowledge/"+room.id, {
@@ -122,6 +123,12 @@ export function KnowledgeAsk({base,room,rooms,open}: {
   if(draft)messages.push(message("pending-question","user",draft.question,Date.now()),
     message("pending-answer","assistant",draft.answer||t("正在生成回答…"),Date.now()));
   const title = turns[0]?.question ?? t("AI 助理");
+  const recent = sessions.slice(0, 6).map(id=>archive.filter(turn=>turn.session===id).at(-1)!);
+  const counts = [
+    {name:t("笔记"), icon:FileText, value:documents.filter(item=>item.kind!=="table"&&item.kind!=="file").length},
+    {name:t("表格"), icon:Table2, value:documents.filter(item=>item.kind==="table").length},
+    {name:t("附件"), icon:Paperclip, value:documents.filter(item=>item.kind==="file").length},
+  ];
   return <div className={"knowledge-workspace"+(source?" with-source":"")}><AgentFrame embedded title={<>
     <button className="agent-title" disabled={busy} onClick={()=>showHistory(!history)} title={t("最近对话")}>
       <span>{title}</span><small>{sessions.length}<History size={12}/></small>
@@ -129,20 +136,20 @@ export function KnowledgeAsk({base,room,rooms,open}: {
     <button className="icon-btn sm" disabled={busy} onClick={newChat} title={t("新对话")} aria-label={t("新对话")}><Plus size={15}/></button>
   </>}>
     {history&&<div className="agent-list">
+      {!sessions.length&&<div className="agent-list-empty">{t("还没有对话")}</div>}
       {sessions.map(id=>{const rows=archive.filter(turn=>turn.session===id);const first=rows.at(-1)!;return <button key={id}
         className={id===session?"active":""} onClick={()=>select(rows[0])}>
         <span>{first.question}</span><small>{new Date(rows[0].created).toLocaleDateString()}</small>
       </button>;})}
       {before!==null&&<button disabled={loading} onClick={()=>void earlier()}>{t("查看更早的消息")}</button>}
     </div>}
-    {before!==null&&!history&&<button className="btn sm ghost" disabled={loading||busy} onClick={()=>void earlier()}>{t("查看更早的消息")}</button>}
-      <MessageList messages={messages} run={null} loading={loading} onImage={()=>{}}
+    {session&&before!==null&&!history&&<button className="btn sm ghost" disabled={loading||busy} onClick={()=>void earlier()}>{t("查看更早的消息")}</button>}
+    {messages.length===0 ? <div className="space-welcome">{welcome}</div> : <MessageList messages={messages} run={null} loading={loading} onImage={()=>{}}
         wrapMessage={(message,content)=><MarkdownHost.Provider value={{image:alt=><span>{alt}</span>,view:source=><pre>{source}</pre>,openNote:title=>{
           const sources=(turns.find(turn=>turn.id===message.id)?.result?.sources??[]).filter(source=>source.title===title);
           const unique=[...new Map(sources.map(source=>[source.space+source.id,source])).values()];
           if(unique.length===1)showSource(unique[0]);else setError(t("请从下方引用中打开文档"));
         }}}>{content}</MarkdownHost.Provider>}
-        empty={<div className="agent-empty"><Sparkles size={22}/><p>{room.name}</p><p>{t("问助理，查找企业知识库中的资料…")}</p></div>}
         renderAfter={m=>{const turn=turns.find(turn=>turn.id===m.id),result=turn?.result;if(!turn||!result)return null;return <div className="ent-sources">
           <p className="hint">{[...result.methods,...(result.partial?[t("检索不完整，部分资料待索引或服务不可用")]:[])].join(" · ")}</p>
           <div className="team-line">{result.sources.map(source=><button className="btn sm" key={source.space+source.id}
@@ -150,11 +157,11 @@ export function KnowledgeAsk({base,room,rooms,open}: {
             {result.sources.every(source=>source.space===room.id)&&["owner","admin","editor"].includes(room.role)&&
               <button className="btn sm" disabled={busy} onClick={()=>setPublishing(turn)}>{t("保存为当前空间文档")}</button>}
           </div>
-        </div>;}}/>
+        </div>;}}/>}
     {error&&<p role="alert" className="error-text">{error}</p>}
     <Composer key={session??"new"} textOnly maxLength={500} running={busy} disabled={busy||loading||(scope==="custom"&&!selected.length)}
       onSend={send} onStop={()=>active.current?.abort()} autoFocus={false} placeholder={t("问助理，查找企业知识库中的资料…")}
-      top={<div className="agent-chips" role="group" aria-label={t("选择空间")}>
+      top={scope!=="current"&&<div className="agent-chips" role="group" aria-label={t("选择空间")}>
         {selectable ? available.map(candidate=><label key={candidate.id} className="agent-chip">
           <input type="checkbox" checked={scopeRooms.some(selected=>selected.id===candidate.id)} disabled={busy}
             onChange={event=>toggleRoom(candidate.id,event.target.checked)}/>{candidate.name}
@@ -167,6 +174,19 @@ export function KnowledgeAsk({base,room,rooms,open}: {
     {publishing&&<Modal title={t("向整个空间发布回答")} onClose={()=>setPublishing(undefined)}
       actions={<button className="btn primary" disabled={busy} onClick={()=>void publish(publishing)}>{t("确认发布")}</button>}>{publishing.result?.answer}</Modal>}
   </AgentFrame>
-    {source&&<KnowledgeSourcePane key={source.space+":"+source.id+":"+source.rev} base={base} source={source} close={()=>showSource(undefined)} open={open}/>}
+    {source ? <KnowledgeSourcePane key={source.space+":"+source.id+":"+source.rev} base={base} source={source} close={()=>showSource(undefined)} open={open}/> :
+      <aside className="space-context" aria-label={t("空间概览")}>
+        <h3>{t("空间概览")}</h3>
+        <dl>{counts.map(({name,icon:Icon,value})=><div key={name}>
+          <dt><Icon size={15}/>{name}</dt><dd>{value}</dd>
+        </div>)}</dl>
+        <h3>{t("最近对话")}</h3>
+        {!recent.length&&!loading&&<p className="hint">{t("还没有对话")}</p>}
+        {recent.map(turn=><button key={turn.session} disabled={busy}
+          aria-pressed={turn.session===session} onClick={()=>select(turn)}>
+          <span>{turn.question}</span>
+          <small>{new Date(turn.created).toLocaleDateString()}</small>
+        </button>)}
+      </aside>}
   </div>;
 }

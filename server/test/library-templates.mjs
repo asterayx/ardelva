@@ -125,6 +125,8 @@ try {
   await dev.api("POST",dest+"/create",{kind:"table",title:"资料/预算",fields:["内容"]});
   await dev.api("POST",dest+"/create",{kind:"note",title:"资料库/保留"});
   await page.goto(dev.base + "/spaces?org=" + org.id + "&space=" + spaces[0].id);
+  await page.locator(".space-welcome").waitFor();
+  await page.locator(".room-tabs").getByText("目录",{exact:true}).click();
   const tree=page.locator(".team .room-tree");
   await tree.getByText("资料",{exact:true}).click();
   await tree.getByText("培训",{exact:true}).click();
