@@ -1,5 +1,5 @@
 import { type AgentToolDef, DelegateToClient, Schema, ToolError, argString } from "../tool";
-import { type DocFonts, type ExportFormat, type Sheet, type Slide, exportFormats, makeFile } from "../export";
+import { type DocFonts, type ExportFormat, type Sheet, type Slide, exportFormats, makeFile, mimeTypes } from "../export";
 import { renderPDF } from "../notes/pdf";
 import { brandOf, withDefaultFonts } from "../notes/brand";
 
@@ -48,7 +48,8 @@ export const createFileTool: AgentToolDef = {
   name: "create_file",
   description: `生成文件给用户：Word (docx)、Excel (xlsx)、PowerPoint (pptx)、PDF、Markdown、HTML、CSV、TXT、JSON。文件会以文件卡片的形式显示在对话中，用户可以预览、分享或保存。
 - 生成的是对话里的附件，不进笔记库。用户只说要 Markdown、文字稿、文档而没有说要附件或下载时，有 note_create 就用 note_create 存成笔记，不要用这个工具生成 md / txt。
-- docx / pdf / html / md：content 写完整的 Markdown（标题、列表、表格、粗体、链接都会转换）。
+- docx / pdf / md：content 写完整的 Markdown（标题、列表、表格、粗体、链接都会转换）。
+- html：必须把正文放在 content 字符串里。普通文章用 Markdown，自定义布局（如九宫格卡片）用完整的 HTML 文档，包含内联样式，不要加代码围栏。只传文件名、标题或笔记名无法生成文件。
 - xlsx：用 sheets 给出每个工作表的行（第一行是表头；以 = 开头的文本是公式，如 =SUM(B2:B10)）；也可以在 content 里写 Markdown 表格。
 - pptx：用 slides 给出每页的标题和要点（第一页只有标题和副标题时作为封面）；也可以在 content 里用 ## 分页。
 - csv / txt / json：content 原样写入（csv 也可以用 sheets）。
@@ -57,7 +58,7 @@ export const createFileTool: AgentToolDef = {
     filename: Schema.string("文件名，不含扩展名，例如「2026 年度计划」"),
     format: Schema.enumString(exportFormats, "文件格式"),
     title: Schema.string("文档标题（写入文件属性），默认同文件名"),
-    content: Schema.string("正文，通常是 Markdown"),
+    content: Schema.string("必填字符串，写实际正文。仅用 sheets、slides 或结束已有分段草稿时可传空字符串"),
     more: { type: "boolean", description: "内容太长、分几次写时设为 true：这一段 content 先存下，接着用同样的 filename 和 format 再调用写下一段；最后一段不带 more" },
     sheets: Schema.array({
       type: "object",
@@ -76,7 +77,7 @@ export const createFileTool: AgentToolDef = {
       },
       required: ["title"],
     }, "仅 pptx：每一页"),
-  }, ["filename", "format"]),
+  }, ["filename", "format", "content"]),
   where: "server",
   sideEffect: false,
 
@@ -89,10 +90,12 @@ export const createFileTool: AgentToolDef = {
     const format = fmt as ExportFormat;
     const name = fileStem(args, format);
     const title = argString(args, "title") ?? name;
+    // 兼容模型把 HTML 正文放在 html 字段的调用，包括分段写入。
+    const body = argString(args, "content") ?? "";
+    const part = format === "html" && !body.trim() && typeof args.html === "string" ? args.html : body;
     // 分段写的长内容：先存下，最后一段到了再拼起来（存取都在第一个 await 之前，同一步里的几段按顺序拼）
     const draftKey = `${name}.${format}`;
     if (args.more === true || args.more === "true") {
-      const part = argString(args, "content") ?? "";
       if (!part) throw new ToolError("more 为 true 时要在 content 里写这一段的内容。");
       if (!ctx.draft) throw new ToolError("这里不能分段写，请把内容精简后一次写完。");
       const all = joinParts(format, ctx.draft.get(draftKey), part);
@@ -100,7 +103,7 @@ export const createFileTool: AgentToolDef = {
       return { text: `已收到这一段（累计 ${all.length} 字），文件还没有生成。接着用同样的 filename 和 format 调用 create_file 写下一段；最后一段不带 more。` };
     }
     const earlier = ctx.draft?.get(draftKey) ?? "";
-    const content = joinParts(format, earlier, argString(args, "content") ?? "");
+    const content = joinParts(format, earlier, part);
     const sheets: Sheet[] | undefined = dictArray(args.sheets)?.map((d) => {
       const rows = d.rows;
       return {
@@ -116,8 +119,13 @@ export const createFileTool: AgentToolDef = {
         bullets: Array.isArray(d.bullets) ? d.bullets.map(stringify) : [],
       };
     });
-    if (content === "" && (sheets ?? []).length === 0 && (slides ?? []).length === 0) {
-      throw new ToolError("没有内容：请提供 content，或者 sheets / slides。");
+    const structured = ((format === "xlsx" || format === "csv") && sheets?.length)
+      || (format === "pptx" && slides?.length);
+    if (!content.trim() && !structured) {
+      const expected = format === "html" ? "在 content 字符串中写完整的 HTML 文档或 Markdown 正文"
+        : format === "xlsx" || format === "csv" ? "提供 sheets 或 content"
+        : format === "pptx" ? "提供 slides 或 content" : "在 content 字符串中写入正文";
+      throw new ToolError(`缺少 ${format} 文件内容，未生成文件。请用相同的 filename 和 format 重新调用 create_file，${expected}。长文可分段传入，每段除最后一段外设 more: true。`);
     }
     // 已登记且可用的设备沿用委托流程，纯 Web 会话使用服务端排版。
     let pdf: Uint8Array | null = null;
@@ -134,7 +142,11 @@ export const createFileTool: AgentToolDef = {
     }
     // 没有排版服务或设备时提供可下载的打印版，避免丢失全文或把 HTML 误标为 PDF。
     const output = format === "pdf" && !pdf ? "html" : format;
-    const { bytes, mimeType } = pdf ? { bytes: pdf, mimeType: "application/pdf" }
+    // 仅显式请求 HTML 且提供完整网页时保留布局。Markdown 和 PDF 回退仍走转义排版。
+    const webpage = format === "html" && /^\s*(?:<!doctype\s+html\s*>\s*)?<html[\s>]/i.test(content)
+      && /<\/html>\s*$/i.test(content);
+    const { bytes, mimeType } = webpage ? { bytes: new TextEncoder().encode(content), mimeType: mimeTypes.html }
+      : pdf ? { bytes: pdf, mimeType: "application/pdf" }
       : makeFile(output, { title, content, sheets, slides, fonts: brandFonts(ctx.config?.settings) });
     ctx.signal?.throwIfAborted();
     const file = await ctx.saveFile(bytes, `${name}.${output}`, mimeType);

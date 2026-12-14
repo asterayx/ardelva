@@ -83,6 +83,8 @@ export class Runner {
   /// 配置或设备工具变化后调用：下一步重新组装工具列表
   /// 工具变了时重新组装；mcp：用户改了配置，MCP 连接（缓存的工具列表、最近的失败）也重新来
   invalidateTools(mcp = false) { this.toolCache.clear(); if (mcp) this.mcpSessions = new Map(); }
+  // 只在本轮任务内复用识别结果，不写进会话或广播给客户端。
+  private pageCaches = new Map<string, Map<string, string>>();
   private blobCache = new Map<string, { b64?: string; text?: string }>();
   /// 用户确认后正在执行的服务端工具调用（callId → 所属对话、取消用的信号）
   private inflight = new Map<string, { convId: string; abort: AbortController }>();
@@ -172,6 +174,7 @@ export class Runner {
       this.flushResults(run, true);
       this.store.deleteRun(convId);
       this.deviceInputs.delete(convId);
+      this.pageCaches.delete(convId);
       this.appendQueued(convId);
       this.endLog(run, "cancelled");
       this.h.emit({ type: "run", convId, run: null });
@@ -365,6 +368,8 @@ export class Runner {
 
     let run = this.store.run(convId);
     if (!run) return;
+    const pageCache = this.pageCaches.get(convId) ?? new Map<string, string>();
+    this.pageCaches.set(convId, pageCache);
     // 本轮的动态上下文（时间、召回的记忆）写进触发这一轮的用户消息，只算一次。
     // 系统提示和历史因此保持不变，模型服务的前缀缓存可以命中。记忆检索和工具加载同时进行
     const trigger = this.store.lastUserMessage(convId);
@@ -449,7 +454,13 @@ export class Runner {
       try {
         result = await span(`第 ${stepNo} 步：模型`, () => completeAnswer(client, {
           system, messages: history, tools: specs, attachments, signal, effort,
-          onPages:(n,total)=>run && this.setStatus(run, `识别图片 ${n}/${total}…`),
+          pageCache,
+          onPages: (done, total) => {
+            if (!run || signal.aborted) return;
+            this.setStatus(run, done === 0 ? `正在识别 ${total} 张图片…`
+              : done === total ? `图片识别完成（${done}/${total}），思考中…`
+              : `已识别 ${done}/${total} 张图片…`);
+          },
           onDelta: (d) => {
             if (firstToken === null) firstToken = Date.now() - t0;
             // at：这段文字之前已经输出了多少（客户端中途连上或漏了一段时据此判断能不能接上）
@@ -698,6 +709,7 @@ export class Runner {
     const run = this.store.run(convId);
     this.store.deleteRun(convId);
     this.deviceInputs.delete(convId);
+    this.pageCaches.delete(convId);
     this.toolCache.delete(convId);
     // 结束时恰好还有排队消息（出错等情况）：照常写入对话，不丢失
     this.appendQueued(convId);
