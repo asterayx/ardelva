@@ -134,3 +134,55 @@
 .ent-index-foot{gap:6px}
 .ent-index-foot small{margin-right:auto;opacity:.75}
 @media(max-width:620px){.ent-index{padding:12px;gap:9px}.ent-index-counts{gap:6px 12px}.ent-index-foot small{width:100%}}
+
+/* Directory home uses the same assistant frame, in normal document flow on all screens. */
+.agent-panel.agent-main { position:relative; inset:auto; width:100%; max-width:100%; height: min(72dvh, 820px); min-height:420px; border:1px solid var(--hairline); border-radius:16px; box-shadow:none; z-index:auto; margin:0 0 20px; }
+.agent-main .agent-list {max-height:220px;overflow:auto;flex-shrink:0}
+.agent-main .ent-sources {margin:8px 0 16px;overflow-wrap:anywhere}
+.agent-main > .error-text {padding:0 14px}
+.agent-main .agent-empty p {display:block}
+@media(max-width:600px){.agent-panel.agent-main{height:70dvh;min-height:360px}.agent-main .composer-bar{flex-wrap:wrap}.agent-main .agent-chip{max-width:100%}}
+
+.knowledge-workspace {display:grid;grid-template-columns:minmax(0,1fr);gap:16px;align-items:stretch;margin-bottom:20px}
+.knowledge-workspace > .agent-main {margin:0}
+.knowledge-workspace.with-source {grid-template-columns:minmax(0,1fr) clamp(300px,34%,420px)}
+.room-tree:has(.knowledge-workspace) {container:knowledge-home / inline-size}
+.page-inner.team.company-library:has(.knowledge-workspace.with-source) {max-width:1480px}
+.room-tree:has(.knowledge-workspace.with-source) {max-width:none}
+.knowledge-source-pane {display:flex;flex-direction:column;min-width:0;height:min(72dvh,820px);min-height:420px;border:1px solid var(--hairline);border-radius:16px;background:var(--bg);overflow:hidden}
+.knowledge-source-head {display:flex;align-items:center;gap:8px;padding:12px 14px;border-bottom:1px solid var(--hairline);flex-shrink:0}
+.knowledge-source-head > div {flex:1;min-width:0;overflow-wrap:anywhere}
+.knowledge-source-head small {display:block;color:var(--ink-2);margin-top:4px}
+.knowledge-source-content {flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:12px}
+.knowledge-source-content .library-note .notes-page {padding:12px;min-width:0}
+@media(max-width:900px){
+  .knowledge-workspace.with-source {grid-template-columns:minmax(0,1fr)}
+  .knowledge-source-pane {position:fixed;inset:12px 12px calc(12px + env(safe-area-inset-bottom));height:auto;min-height:0;z-index:60;box-shadow:var(--shadow)}
+}
+
+/* Measure the space left after navigation, not just the browser window. */
+@container knowledge-home (max-width:720px){
+  .knowledge-workspace.with-source {grid-template-columns:minmax(0,1fr)}
+  .knowledge-source-pane {position:fixed;inset:12px 12px calc(12px + env(safe-area-inset-bottom));height:auto;min-height:0;z-index:60;box-shadow:var(--shadow)}
+}
+
+/* One utility row, then the directory title and lightweight section navigation. */
+.team:has(> .room-toolbar) {row-gap:8px}
+.room-toolbar {display:flex;align-items:center;gap:8px;min-width:0;margin:0}
+.room-toolbar > :first-child {margin-right:auto}
+.room-members {color:var(--ink-3);white-space:nowrap;margin-right:4px}
+.room-toolbar .btn {flex-shrink:0}
+.room-heading {display:flex;align-items:center;gap:24px;min-width:0;margin:0;border-bottom:1px solid var(--hairline)}
+.room-heading h2 {margin:0 auto 0 0;padding:8px 0;font-size:23px;line-height:1.4;overflow-wrap:anywhere}
+.team-tabs.room-tabs {gap:16px;flex-wrap:nowrap;align-self:stretch}
+.team-tabs.room-tabs button {padding:8px 2px;border:0;border-bottom:2px solid transparent;border-radius:0;background:transparent;white-space:nowrap;color:var(--ink-3)}
+.team-tabs.room-tabs button[aria-pressed=true] {background:transparent;border-color:var(--action);color:var(--action);font-weight:600}
+.team-tabs.room-tabs button:hover {color:var(--ink)}
+@media(max-width:600px){
+  .room-toolbar {gap:6px;flex-wrap:wrap}
+  .room-members {font-size:11px;margin-right:0}
+  .room-toolbar .btn {padding-inline:8px}
+  .room-heading {gap:0;flex-wrap:wrap}
+  .room-heading h2 {width:100%;font-size:21px;padding:4px 0}
+  .team-tabs.room-tabs {gap:24px;max-width:100%;overflow-x:auto}
+}

@@ -1,3 +1,4 @@
+import { KnowledgeHistory, type KnowledgeTurn } from "./org/knowledgeHistory";
 import { checkedAnswer } from "./org/answerStream";
 import { dictationVocabulary, type Vocabulary } from "./org/vocabulary";
 import { demoRead } from "./org/demoRead";
@@ -69,17 +70,8 @@ const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8" } });
 const fail = (error: string, status = 400) => json({ error }, status);
 
-type KnowledgeSource = Omit<import("./org/knowledge").Passage,"text">;
-type FollowUp = {
-  scope: string; expires: number; sources: KnowledgeSource[];
-  turns: {round:number;question:string;answer:string}[];
-};
-
 /// 每个用户一个 Durable Object：保存全部数据，运行 agent 任务，维护 WebSocket 连接
 export class UserAgent extends DurableObject<Env> {
-  // Private to this user. Eviction/expiry requires a new question, never a
-  // fallback to unvalidated history supplied by a client.
-  private followUps = new Map<string,FollowUp>();
   private shareService?: Shares;
   private get shares() {
     return this.shareService ??= new Shares(this.ctx.storage.sql, this.env, this.userId, this.ctx.id.toString(), this.store, () => this.notes, this.ctx.storage);
@@ -548,6 +540,17 @@ export class UserAgent extends DurableObject<Env> {
         if(ticket)this.ctx.waitUntil(call(stub,"/internal/finish-team",{day:ticket.day,model,ok,ms:Date.now()-began}));
       }
     }
+    const historyRoute = /^\/api\/o\/[^/]+\/spaces\/([0-9a-f-]+)\/knowledge-history$/.exec(url.pathname);
+    if (historyRoute && req.method === "GET") {
+      if (this.env.ORG_SINGLE !== "on") return fail("未启用企业检索",404);
+      // Recheck current membership and room visibility before exposing private history.
+      const access = await orgStub(this.env,orgId).fetch(`https://do/api/o/${orgId}/spaces/${historyRoute[1]}`, {headers});
+      if (!access.ok) return access;
+      const before = Number(url.searchParams.get("before") ?? Number.MAX_SAFE_INTEGER);
+      if (!Number.isSafeInteger(before) || before < 0) return fail("无效请求");
+      return Response.json(new KnowledgeHistory(this.ctx.storage.sql).list(orgId,historyRoute[1],before),
+        {headers:{"Cache-Control":"private, no-store"}});
+    }
     // 只有本服务构造内部身份标头。团队提问不进入个人 Agent、记忆、工具或私人模型。
     const ask = /^\/api\/o\/[^/]+\/spaces\/([0-9a-f-]+)\/(?:ask|analyze|synthesize|knowledge)\/([0-9a-f-]+)$/.exec(url.pathname);
     const knowledge=url.pathname.includes("/knowledge/");
@@ -585,14 +588,21 @@ export class UserAgent extends DurableObject<Env> {
       };
       const scopeKey = knowledge ? JSON.stringify([orgId,ask[1],entry.configRev,query.scope,
         query.scope==="custom" && Array.isArray(query.rooms) ? [...query.rooms].sort() : []]) : "";
-      const prior = knowledge && query.previous ? this.followUps.get(query.previous) : undefined;
-      if (knowledge && query.previous && (!prior || prior.expires<=Date.now() || prior.scope!==scopeKey))
+      const history = knowledge ? new KnowledgeHistory(this.ctx.storage.sql) : undefined;
+      const saved = knowledge && typeof query.previous === "string" ? history!.previous(orgId,ask[1],query.previous) : undefined;
+      const prior = saved?.context;
+      if (knowledge && query.previous && (!prior || prior.scope!==scopeKey))
         return fail("对话已失效或范围已改变，请新建对话",409);
       const ticket = this.env.ORG_SINGLE==="on" ? await call<{day:string}>(stub,"/internal/start-team",{
         userId:this.userId,model:provider.model,rev:entry.configRev,
         ...(knowledge ? {room:ask[1],scope:query.scope,rooms:query.rooms} : {}),
       }) : null;
       const began=Date.now();
+      const historyTurn: KnowledgeTurn | undefined = knowledge ? {
+        id: crypto.randomUUID(), session: saved?.session ?? crypto.randomUUID(), created: began,
+        question: query.text.trim(), scope: query.scope, rooms: query.scope === "custom" ? query.rooms : [], state: "pending",
+      } : undefined;
+      if(historyTurn) history!.start(orgId,ask[1],historyTurn);
       const streaming = knowledge && req.headers.get("accept")?.includes("application/x-ndjson");
       const execute = async (signal: AbortSignal, emit?: (e:StreamEvent)=>void) => {
       let answer: string | undefined;
@@ -662,12 +672,14 @@ export class UserAgent extends DurableObject<Env> {
         if (knowledge) {
           if(stream)await stream.finish();
           else await verify();
-          const previous=crypto.randomUUID();
+          const previous=historyTurn!.id;
           const turns=[...(prior?.turns??[]),{round:(prior?.turns.at(-1)?.round??0)+1,question:payload.question,answer:answer.slice(0,4000)}];
-          for(const [key,value] of this.followUps)if(value.expires<=Date.now())this.followUps.delete(key);
-          if(this.followUps.size>=16)this.followUps.delete(this.followUps.keys().next().value!);
-          if(sources.length<=80)this.followUps.set(previous,{scope:scopeKey,expires:Date.now()+1800000,sources,turns:turns.slice(-12)});
-          return Response.json({answer,previous:this.followUps.has(previous)?previous:undefined,sources,methods:payload.methods,partial:payload.partial},{headers:{"Cache-Control":"private, no-store"}});
+          const context = sources.length<=80 ? {scope:scopeKey,sources,turns:turns.slice(-12)} : undefined;
+          const result = {answer,previous:context ? previous : undefined,sources,methods:payload.methods ?? [],partial:!!payload.partial};
+          historyTurn!.state="complete";
+          historyTurn!.result=result;
+          history!.finish(previous,historyTurn!,context);
+          return Response.json({...result,turn:{id:historyTurn!.id,session:historyTurn!.session,created:historyTurn!.created}},{headers:{"Cache-Control":"private, no-store"}});
         }
         if (analysis) {
           const check = await stub.fetch(endpoint(source), { method:"POST",headers,body });
@@ -685,6 +697,10 @@ export class UserAgent extends DurableObject<Env> {
         throw e;
       } finally {
         stream?.close();
+        if(historyTurn && historyTurn.state!=="complete") {
+          historyTurn.state="interrupted";
+          history!.finish(historyTurn.id,historyTurn);
+        }
         if(ticket)this.ctx.waitUntil(call(stub,"/internal/finish-team",{day:ticket.day,model:provider.model,ok:!!answer,ms:Date.now()-began}));
       }
       };

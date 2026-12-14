@@ -1,15 +1,12 @@
-import { AnswerReader } from "./AnswerReader";
-import { AnswerBlocks,type AnswerPreview } from "../lib/answerBlocks";
-import { ComposerInput, ComposerSend } from "./ComposerInput";
-import { Markdown, MarkdownHost } from "../markdown/Markdown";
+export { KnowledgeAsk } from "./KnowledgeAsk";
 import { KnowledgeShortcuts } from "./notes/KnowledgeShortcuts";
 import { useLibraryFolder, type LibraryTab } from "../lib/libraryNavigation";
 import { t } from "../lib/i18n";
 import {readFolder,type Page} from "../lib/networkFolder";
-import { useEffect, useRef, useState } from "react";
-import { RefreshCw, LockKeyhole, BookOpen, ChevronDown, ArrowUpRight,Cloud,HardDrive,Hash,Building2,Users, ChevronRight, FileText, Folder, FolderOpen, Paperclip, Table2 } from "lucide-react";
+import { useEffect, useState } from "react";
+import { RefreshCw, ArrowUpRight,Cloud,HardDrive,Hash,Building2,Users, ChevronRight, FileText, Folder, FolderOpen, Paperclip, Table2 } from "lucide-react";
 import { Link, useLocation, useSearch } from "wouter";
-import { api, API, ndjson } from "../lib/api";
+import { api, API } from "../lib/api";
 import { Orgs, type OrgInfo } from "../lib/orgs";
 import { Modal, errorText } from "./common";
 import { directoryOrder, type Item, type Space, type SpaceHome } from "../../src/org/spaceTypes";
@@ -352,146 +349,4 @@ export function CompanyNav({tab}:{tab:LibraryTab}){
     <CompanyTree key={state.org} {...state} tab={tab}/>
     </LibraryFolder>
   </nav>
-}
-
-type Answer={previous?:string;answer:string;methods:string[];partial:boolean;sources:{space:string;id:string;room:string;title:string;rev:number}[]};
-export function KnowledgeAsk({base,room,rooms,open}:{base:string;room:Space;rooms:Space[];open:(id:string,item?:string)=>void}){
-  const [scope,set]=useState("common"),[chosen,pick]=useState([room.id]),[question,edit]=useState("");
-  const [result,show]=useState<Answer>(),[status,say]=useState(""),[busy,wait]=useState(false);
-  const [publishing,share]=useState(false);
-  const [partial,preview]=useState<AnswerPreview>();
-  const [generating,setGenerating]=useState(false);
-  const active=useRef<AbortController|null>(null);
-  useEffect(()=>()=>{active.current?.abort();active.current=null;},[]);
-  const available = rooms.filter(s => !s.archived);
-  const selected = available.filter(s => chosen.includes(s.id)).map(s => s.id);
-  const canSend = !busy && !!question.trim() && (scope !== "custom" || !!selected.length);
-  const [turns,remember]=useState<{question:string;answer:string;previous?:string}[]>([]);
-  function resetAnswer() {
-    remember([]);
-    show(undefined);
-    say("");
-  }
-  async function send() {
-    if (!canSend||active.current) return;
-    const job=active.current=new AbortController();
-    setGenerating(false);
-    const draft=new AnswerBlocks();
-    let frame=0, meta:Omit<Answer,"answer">|undefined;
-    wait(true);
-    show(undefined);
-    say("");
-    try {
-      const answer=await ndjson(base+"/"+room.id+"/knowledge/"+room.id, {
-        text: question.trim(), scope, rooms: scope === "custom" ? selected : [], previous:turns.at(-1)?.previous,
-      },{
-        signal:job.signal,
-        onPhase:()=>{if(!job.signal.aborted)setGenerating(true);},
-        onMeta:data=>{meta=data as Omit<Answer,"answer">;},
-        onDelta:delta=>{
-          if(job.signal.aborted)return;
-          draft.push(delta);
-          if(!frame)frame=requestAnimationFrame(()=>{frame=0;if(!job.signal.aborted)preview(draft.snapshot());});
-        },
-      });
-      job.signal.throwIfAborted();
-      if(!meta||!Array.isArray(meta.sources)||!Array.isArray(meta.methods)||!answer.trim())
-        throw Error(t("和服务器的连接中断了"));
-      const response={...meta,answer};
-      show(response);
-      if(!response.previous)say(t("本轮已结束，下一条问题将开启新对话"));
-      remember([...turns,{question:question.trim(),answer:response.answer,previous:response.previous}].slice(-12));
-      edit("");
-    } catch (e) { if(!job.signal.aborted)say(errorText(e)); }
-    finally {
-      cancelAnimationFrame(frame);
-      if(active.current===job){active.current=null;preview(undefined);wait(false);}
-    }
-  }
-  async function publish(answer: Answer) {
-    wait(true);
-    say("");
-    try {
-      const r = await post<{id:string}>(base+"/"+room.id+"/create", {
-        kind: "note", title: turns.at(-1)!.question.slice(0,200),
-        text: answer.answer+"\n\n"+answer.sources.map(s=>s.title+" v"+s.rev).join("\n"),
-      });
-      open(room.id,r.id);
-    } catch (e) { say(errorText(e)); }
-    finally { share(false); wait(false); }
-  }
-  return <section className="ent-ask" aria-label={t("AI 助理")}>
-    {!!turns.length && <div className="team-line">
-      <details><summary>{t("最近对话")} · {turns.length}</summary>
-        {turns.map((turn,i)=><div key={i}><strong>{turn.question}</strong><p>{turn.answer}</p></div>)}
-      </details>
-      <button className="btn sm" disabled={busy} onClick={resetAnswer}>{t("新建对话")}</button>
-    </div>}
-    <div className="composer-wrap">
-      <div className="composer">
-        {scope === "custom" && <div className="ent-choices" role="group" aria-label={t("选择空间")}>
-          {available.map(s => <label key={s.id}>
-            <input type="checkbox" checked={chosen.includes(s.id)} disabled={busy} onChange={e => {
-              resetAnswer();
-              pick(e.target.checked ? [...chosen,s.id] : chosen.filter(id => id !== s.id));
-            }}/>{s.name}
-          </label>)}
-        </div>}
-        <ComposerInput placeholder={t("问助理，查找企业知识库中的资料…")}
-          value={question} maxLength={500} disabled={busy} onSubmit={send}
-          onChange={value => { edit(value); say(""); }}/>
-        <div className="composer-bar">
-          <label className="agent-chip ent-scope">
-            <BookOpen size={14} aria-hidden="true"/>
-            <select value={scope} disabled={busy} aria-label={t("知识范围")} onChange={e => {
-              set(e.target.value);
-              resetAnswer();
-            }}>
-              <option value="common">{t("当前空间与全员空间")}</option>
-              <option value="current">{t("仅当前空间")}</option>
-              <option value="all">{t("所有我能访问的空间")}</option>
-              <option value="custom">{t("自选范围")} · {selected.length}</option>
-            </select>
-            <ChevronDown size={14} aria-hidden="true"/>
-          </label>
-          <span className="spacer"/>
-          <small className="ent-private" title={t("仅自己可见")}>
-            <LockKeyhole size={13}/><span>{t("仅自己可见")}</span>
-          </small>
-          {busy&&!publishing?<button className="btn sm" onClick={()=>active.current?.abort()}>{t("停止")}</button>
-            :<ComposerSend onSend={send} disabled={!canSend}/>}
-        </div>
-      </div>
-    </div>
-    {busy && !publishing && !partial && <p role="status" className="hint ent-wait">
-      {generating?t("正在生成回答…"):t("查找资料中…")}
-    </p>}
-    {status && <p role="alert">{status}</p>}
-    {(result||partial)&&<AnswerReader preview={partial}>
-      {result&&<MarkdownHost.Provider value={{
-        image: alt => <span>{alt}</span>,
-        chart: source => <pre>{source}</pre>,
-        openNote: title => {
-          const matches = result.sources.filter(s => s.title === title);
-          if (matches.length === 1) open(matches[0].space, matches[0].id);
-          else say(t("请从下方引用中打开文档"));
-        },
-      }}>
-        <Markdown text={result.answer}/>
-      </MarkdownHost.Provider>}
-    </AnswerReader>}
-    {result && <div className="ent-sources">
-      <p className="hint">{[...result.methods, ...(result.partial ? [t("检索不完整，部分资料待索引或服务不可用")] : [])].join(" · ")}</p>
-      <div className="team-line">
-        {result.sources.map((s,i) => <button className="btn sm" key={i}
-          onClick={()=>open(s.space,s.id)}>{s.room} / {s.title} · v{s.rev}</button>)}
-        {result.sources.every(s=>s.space===room.id) && ["owner","admin","editor"].includes(room.role) &&
-          <button className="btn sm" onClick={()=>share(true)}>{t("保存为当前空间文档")}</button>}
-      </div>
-      {publishing && <Modal title={t("向整个空间发布回答")} onClose={()=>share(false)}
-        actions={<button className="btn primary" disabled={busy} onClick={()=>void publish(result)}>
-          {t("确认发布")}
-        </button>}>{result.answer}</Modal>}
-    </div>}
-  </section>;
 }

@@ -115,6 +115,14 @@ try{
   assert.ok(answer.sources.some(s=>s.id===doc.id));
   assert.deepEqual(answer.methods,["全文","向量","重排"]);
   assert.ok(answer.previous);
+  const historyPath=root+"/"+common.id+"/knowledge-history";
+  const savedHistory=await get("staff",historyPath);
+  assert.equal(savedHistory.turns[0].result.answer,answer.answer);
+  assert.equal(savedHistory.turns[0].id,answer.previous);
+  assert.equal(savedHistory.turns[0].session,answer.turn.session);
+  assert.deepEqual((await get("lead",historyPath)).turns,[]);
+  await get("other",historyPath,404);
+
   await post("staff",q,{...question,previous:answer.previous,text:"刚才的结论？"});
   assert.match(lastPrompt,/入职和研发/);
   assert.match(lastPrompt,/基于授权资料/);

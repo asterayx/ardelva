@@ -1,5 +1,9 @@
 // English for the web UI: key = the Chinese source string, value = English. See web/lib/i18n.ts.
 export const notes: Record<string, string> = {
+  "引用文件": "Source document",
+  "打开完整页面": "Open full page",
+  "关闭预览": "Close preview",
+  "本轮未完成，可重新提问": "This turn did not finish. You can ask again.",
   "新建页面时选择模板，自动填入常用内容。": "Choose a template to prefill a new page.",
   "知识索引": "Knowledge index",
   "未配置向量模型": "No embedding model",
