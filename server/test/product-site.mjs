@@ -48,7 +48,10 @@ for (const engine of engines) {
         await page.goto(root + path);
         assert.equal(await page.locator("link[rel=canonical]").getAttribute("href"), root + path);
         assert.equal(await page.locator("html").getAttribute("lang"), path === "/" ? "zh-CN" : "en");
-        assert.equal(await page.locator('a[href="https://app.ardelva.com/"]').count(), 3);
+        assert.equal(await page.locator('a[href="https://app.ardelva.com/"]').count(), 2);
+        const demoLink=page.locator('.intro a[href="https://demo.ardelva.com/"]');
+        assert.equal(await demoLink.count(),1);
+        assert.equal((await demoLink.innerText()).trim(),path==="/"? "体验企业版":"Explore the enterprise demo");
         if (path === "/en/") assert.doesNotMatch(await page.locator("main").textContent(), /\p{Script=Han}/u);
         assert.equal(await page.locator(".intro .secondary").getAttribute("href"), "#deploy");
         assert.match(await page.locator(".boundary").innerText(), path === "/" ? /外部 API/ : /external APIs/);
