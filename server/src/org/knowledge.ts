@@ -1,4 +1,4 @@
-import { eligible, materialize, signatureFor, automatic, indexGeneration } from "./knowledgeIndex";
+import { eligible, materialize, signatureFor, automatic, indexGeneration, metadataStamp } from "./knowledgeIndex";
 // The index holds only shared text. ACLs are resolved by Spaces on every search
 // and once more before returning a private answer. Table cells use TeamEngine.
 import { activeService, EmbeddingClient, KeywordScorer, RerankClient, VectorMath } from "../memory/retrieval";
@@ -11,6 +11,51 @@ export type Passage = {space:string; room:string; id:string; rev:number; title:s
 const lexicalScope = `s.archived=0 AND i.space IN (SELECT value FROM json_each(?))
   AND i.id NOT IN (SELECT value FROM json_each(?)) AND ${eligible}`;
 const joins = `JOIN space_items i ON i.id=p.id AND i.rev=p.rev JOIN spaces s ON i.space=s.id`;
+
+// One short-lived entry per exact authorization predicate. Never retain
+// query text, bodies, model responses, scores or user-specific results.
+type Availability={ready:number|null;missing:number|null};
+type ScopeMetadata={
+  common?:{rows:{n:number}[];grams:Set<number>};
+  availability?:{signature:string;complete:boolean;status:Availability};
+};
+const stores=new WeakMap<SqlStorage,{stamp:string;created:number;scopes:Map<string,ScopeMetadata>}>();
+function scopeMetadata(db:SqlStorage,scope:string[]):ScopeMetadata|undefined {
+  if(scope[0].length+scope[1].length>8192)return;
+  const stamp=metadataStamp(db);
+  if(!stamp)return;
+  const now=Date.now();
+  let entry=stores.get(db);
+  if(!entry || stamp!==entry.stamp || now<entry.created || now-entry.created>=15000){
+    entry={stamp,created:now,scopes:new Map()};
+    stores.set(db,entry);
+  }
+  const key=JSON.stringify(scope);
+  let value=entry.scopes.get(key);
+  if(!value){
+    if(entry.scopes.size>=16)entry.scopes.delete(entry.scopes.keys().next().value!);
+    value={};
+    entry.scopes.set(key,value);
+  }
+  return value;
+}
+const han=/^[\u3400-\u9fff]{1,2}$/;
+const gram=(term:string)=>term.charCodeAt(0)*65536+(term.charCodeAt(1)||0);
+// The intersection is constructed solely from authorized corpus terms,
+// independent of the question. A bounded subset only affects cache hits.
+function commonTerms(recent:{n:number;body:string}[]){
+  const grams=new Set<number>();
+  if(recent.length===48){
+    const unique=new Set<string>(),text=recent[0].body;
+    for(let j=0;j<text.length&&unique.size<128;j++){
+      if(han.test(text[j]))unique.add(text[j]);
+      const pair=text.slice(j,j+2);
+      if(unique.size<128&&han.test(pair))unique.add(pair);
+    }
+    for(const term of unique)if(recent.every(row=>row.body.includes(term)))grams.add(gram(term));
+  }
+  return {rows:recent.map(({n})=>({n})),grams:new Set([...grams].sort((a,b)=>a-b))};
+}
 
 export function candidates(db:SqlStorage, rooms:string[], question:string, denied:string[]=[]) {
   const scope=[JSON.stringify(rooms),JSON.stringify(denied)];
@@ -57,15 +102,19 @@ export function candidates(db:SqlStorage, rooms:string[], question:string, denie
       // If the latest 48 authorized passages ALL contain a Chinese unigram
       // or bigram then their rowids are exactly its first 48 postings. Bound
       // this probe even on sparse ACLs. Any uncertainty uses MATCH below.
-      const han=/^[\u3400-\u9fff]{1,2}$/;
-      const recent=tokens.filter(t=>han.test(t)).length>=3 ? db.exec<{n:number;body:string}>(`SELECT p.rowid n,
+      const probe=tokens.filter(t=>han.test(t)).length>=3;
+      const metadata=probe?scopeMetadata(db,scope):undefined;
+      const recent=probe&&!metadata?.common ? db.exec<{n:number;body:string}>(`SELECT p.rowid n,
           i.title||' '||p.text body FROM team_passages p
           CROSS JOIN space_items i ON i.id=p.id AND i.rev=p.rev CROSS JOIN spaces s ON i.space=s.id
           WHERE p.rowid>(SELECT max(rowid)-1024 FROM team_passages) AND ${lexicalScope}
           ORDER BY p.rowid DESC LIMIT 48`,...scope).toArray():[];
+      if(metadata&&!metadata.common)metadata.common=commonTerms(recent);
       for(const term of tokens){
-        const common=recent.length===48 && han.test(term) && recent.every(r=>r.body.includes(term));
-        const rows=common?recent:db.exec<{n:number}>(`SELECT p.rowid n FROM team_passages_fts f
+        const known=metadata?.common;
+        const common=han.test(term) && (known ? known.grams.has(gram(term)) :
+          recent.length===48 && recent.every(r=>r.body.includes(term)));
+        const rows=common?(known?.rows??recent):db.exec<{n:number}>(`SELECT p.rowid n FROM team_passages_fts f
           CROSS JOIN team_passages p ON p.rowid=f.rowid
           CROSS JOIN space_items i ON i.id=p.id AND i.rev=p.rev CROSS JOIN spaces s ON i.space=s.id
           WHERE team_passages_fts MATCH ? AND ${lexicalScope} ORDER BY f.rowid DESC LIMIT 48`,
@@ -164,9 +213,12 @@ export async function rankPassages(db:SqlStorage, docs:Passage[], question:strin
       const scanLimit=Number.isSafeInteger(vectorLimit) && vectorLimit>0 ? Math.min(500000,vectorLimit) : 8192;
       // A bounded presence probe avoids an O(corpus) scan just to report
       // missing vectors. The actual authorized scan checks every visited row.
-      const availability=db.exec<{ready:number;missing:number}>(`SELECT max(ok) ready,min(ok)=0 missing
+      const metadata=provider?scopeMetadata(db,scope):undefined;
+      const cached=metadata?.availability;
+      const availability=cached?.signature===signature&&cached.complete===complete?cached.status:db.exec<Availability>(`SELECT max(ok) ready,min(ok)=0 missing
         FROM (SELECT p.signature IS ? AND p.vector IS NOT NULL ok
           ${searchable} LIMIT ?)`,signature,...scope,complete?25:256).one();
+      if(metadata&&signature.length<=4096)metadata.availability={signature,complete,status:availability};
       partial=!!availability.missing;
       signal.throwIfAborted();
       if(rerank && complete && docs.length>1 && (docs.length<=16 ||

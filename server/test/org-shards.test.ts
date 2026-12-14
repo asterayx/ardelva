@@ -6,7 +6,7 @@ import { fakeSql } from "./memory-helpers";
 import { activeService, EmbeddingClient } from "../src/memory/retrieval";
 import { defaultConfig } from "../src/defaults";
 import { candidates, rankPassages, type SemanticProvider } from "../src/org/knowledge";
-import { indexGeneration, initKnowledge, materialize, shardPage, signatureFor } from "../src/org/knowledgeIndex";
+import { indexGeneration, metadataStamp, initKnowledge, materialize, shardPage, signatureFor } from "../src/org/knowledgeIndex";
 
 function fixture() {
   const db=fakeSql();
@@ -71,14 +71,19 @@ test("Generation expires on both SQL clock boundaries even without a write",asyn
     approved:true,approvedRev:1,effectiveFrom:from,effectiveUntil:until,
   }));
   const before=indexGeneration(db);
+  const futureStamp=metadataStamp(db);
+  assert.ok(futureStamp);
   const page=()=>shardPage(db,"a",signature,0,16);
   assert.deepEqual(page(),{rows:[],missing:false});
   await sleep(from-Date.now()+15);
+  assert.equal(metadataStamp(db),undefined);
   const active=indexGeneration(db);
+  assert.notEqual(metadataStamp(db),futureStamp);
   assert.ok(active>before);
   assert.equal(active,indexGeneration(db));
   assert.deepEqual(page().rows.map(r=>r.until),[until,until]);
   await sleep(until-Date.now()+15);
+  assert.equal(metadataStamp(db),undefined);
   const after=indexGeneration(db);
   assert.ok(after>active);
   assert.equal(after,indexGeneration(db));
@@ -158,4 +163,94 @@ test("Typical Chinese tokens and rare terms keep authorized hits across a sparse
   const found=candidates(db,["a"],"MRC1001").docs.slice(0,2);
   assert.deepEqual(new Set(found.map(d=>d.id)),new Set(["only","also"]));
   assert.equal(candidates(db,["a"],"MRC1001",["also"]).docs[0].id,"only");
+});
+
+test("Upgrade replaces legacy generation triggers and rollback cannot replay a metadata stamp",()=>{
+  const {db,seed}=fixture();
+  seed("x");
+  db.exec("DROP TRIGGER team_epoch_document_grants_INSERT");
+  db.exec(`CREATE TRIGGER team_epoch_document_grants_INSERT AFTER INSERT ON document_grants BEGIN
+    UPDATE team_generation SET version=version+1 WHERE singleton=1;
+  END`);
+  const legacy=db.exec<{name:string}>("SELECT name FROM sqlite_schema WHERE name GLOB 'team_epoch_*'").toArray();
+  for(const {name} of legacy)if(name!=="team_epoch_document_grants_INSERT")db.exec("DROP TRIGGER "+name);
+  db.exec("ALTER TABLE team_generation DROP COLUMN nonce");
+  initKnowledge(db);
+  indexGeneration(db);
+  const first=metadataStamp(db);
+  db.exec("BEGIN");
+  db.exec("INSERT INTO document_grants VALUES('x','alice')");
+  const aborted=metadataStamp(db);
+  const version=indexGeneration(db);
+  db.exec("ROLLBACK");
+  assert.equal(metadataStamp(db),first);
+  db.exec("INSERT INTO document_grants VALUES('x','bob')");
+  assert.equal(indexGeneration(db),version);
+  assert.ok(aborted && first && metadataStamp(db));
+  assert.notEqual(metadataStamp(db),aborted);
+  assert.notEqual(metadataStamp(db),first);
+});
+
+test("Recent posting metadata is keyed by store and exact scope, rechecked on mutations, with no read writes",t=>{
+  const {db,seed}=fixture();
+  const second=fixture();
+  for(let i=0;i<75;i++){
+    seed("a"+i);
+    second.seed("b"+i);
+  }
+  indexGeneration(db);
+  indexGeneration(second.db);
+  const spy=t.mock.method(db,"exec");
+  const probes=()=>spy.mock.calls.filter(c=>String(c.arguments[0]).includes("max(rowid)-1024")).length;
+  const changes=()=>db.exec<{n:number}>("SELECT total_changes() n").one().n;
+  const before=changes();
+  const find=(denied:string[]=[])=>candidates(db,["a"],"蓝杉回款",denied).docs;
+  const expected=find();
+  assert.ok(expected.length>0);
+  assert.deepEqual(find(),expected);
+  assert.equal(probes(),1);
+  assert.equal(changes(),before);
+  assert.ok(candidates(second.db,["a"],"蓝杉回款").docs.every(d=>d.id.startsWith("b")));
+  const excluded=expected[0].id;
+  const narrowed=find([excluded]);
+  assert.ok(narrowed.length && narrowed.every(d=>d.id!==excluded));
+  assert.equal(probes(),2);
+  db.exec("UPDATE space_items SET deleted=1 WHERE id=?",excluded);
+  indexGeneration(db);
+  assert.ok(find().every(d=>d.id!==excluded));
+  assert.equal(probes(),3);
+  seed("promoted");
+  db.exec("UPDATE space_items SET modified=5 WHERE id='promoted'");
+  indexGeneration(db);
+  assert.equal(find()[0].id,"promoted");
+  assert.equal(probes(),4);
+  const later=Date.now()+16000;
+  t.mock.method(Date,"now",()=>later);
+  assert.equal(find()[0].id,"promoted");
+  assert.equal(probes(),5);
+});
+
+test("Availability metadata never authorizes a query after a signature change or vector removal",async t=>{
+  const {db,cfg,seed}=fixture();
+  seed("allowed");
+  seed("denied");
+  const spy=t.mock.method(db,"exec");
+  const embed=t.mock.method(EmbeddingClient.prototype,"embedOne",async()=>Float32Array.of(1,0));
+  const run=async()=>{
+    const docs=candidates(db,["a"],"蓝杉",["denied"]).docs;
+    return rankPassages(db,docs,"蓝杉",cfg,async()=>"",()=>{},["a"],["denied"],false,
+      new AbortController().signal,1,async()=>({hits:[],exact:true}));
+  };
+  await run();
+  await run();
+  assert.equal(embed.mock.callCount(),2);
+  assert.equal(spy.mock.calls.filter(c=>String(c.arguments[0]).includes("max(ok) ready")).length,1);
+  const original=cfg.services[0].model;
+  cfg.services[0].model="alternate";
+  assert.ok((await run()).partial);
+  assert.equal(embed.mock.callCount(),2);
+  cfg.services[0].model=original;
+  db.exec("UPDATE team_passages SET vector=NULL WHERE id='allowed'");
+  assert.ok((await run()).partial);
+  assert.equal(embed.mock.callCount(),2);
 });
