@@ -6,7 +6,8 @@ import { personal } from "../mrag-quality/seed.mjs";
 import { evidenceIds, summary } from "../mrag-quality/metrics.mjs";
 
 const live = process.argv[2] === "--live";
-assert.deepEqual(process.argv.slice(2), live ? ["--live"] : []);
+const experimentalQwenIndex=process.argv.includes("--qwen-index");
+assert.deepEqual(process.argv.slice(2), live ? (experimentalQwenIndex ? ["--live","--qwen-index"] : ["--live"]) : []);
 const digest = createHash("sha256").update(readFileSync(new URL("./holdout.mjs",import.meta.url))).digest("hex");
 assert.equal(digest,"5e3705f3f62a8152a2bf978752bcc08b4182f81b2ed1d98fe16d5e0bc44c3733");
 const { items } = await import("./holdout.mjs");
@@ -63,7 +64,7 @@ function score(rows) {
 }
 try {
   const start = Date.now();
-  const search = await personal(documents,{...emptyConfig(),services:[],providers:[]},services);
+  const search = await personal(documents,{...emptyConfig(),services:[],providers:[]},services,experimentalQwenIndex);
   const seedMs = Date.now()-start;
   const rows = [];
   for (const q of questions) {
@@ -77,7 +78,7 @@ try {
   const all = score(rows);
   const categories = Object.fromEntries(Object.keys(items).map(k=>[k,score(rows.filter(r=>r.category===k))]));
   const partial = all.partial>0 || (live && (calls.embeddings<=rows.length || calls.rerank<rows.length));
-  console.log(JSON.stringify({sha:process.env.MRAG_SHA,node:process.version,digest,live,
+  console.log(JSON.stringify({sha:process.env.MRAG_SHA,node:process.version,digest,live,experimentalQwenIndex,
     models:services.map(s=>s.model),calls,seedMs,parallel:1,partial,all,categories,rows},null,2));
   if (partial) process.exitCode=1;
 } finally {

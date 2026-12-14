@@ -9,6 +9,7 @@ import {digest,documents,questions} from "./ann.mjs";
 import {baseURL,embedding,reranker,cache,replay,save,sha,texts} from "./service.mjs";
 
 const flags=new Set(process.argv.slice(2));
+const experimentalQwenIndex=flags.delete("--qwen-index");
 for(const f of flags) assert.ok(["--live","--sample","--generate-sample","--generate-all","--strict","--replay","--cold","--reuse-retrieval"].includes(f));
 const live=flags.has("--live"), replayOnly=flags.has("--replay");
 const full=flags.has("--generate-all"),sample=flags.has("--sample");
@@ -76,7 +77,7 @@ globalThis.fetch=async(url,opts)=>{
 };
 
 try {
-  const docs=await personal(documents,{...emptyConfig(),services:[],providers:[]},services);
+  const docs=await personal(documents,{...emptyConfig(),services:[],providers:[]},services,experimentalQwenIndex);
   const config={...emptyConfig(),services:[],providers:[]};
   const org=organization(documents,config);
   // The product builds at most 25 previously unindexed shared documents per search.
@@ -145,7 +146,7 @@ try {
   if(all.multiComplete6<.90) failures.push("multi6");
   if(generate && all.citationSetExact<.98) failures.push("citation");
   if(generate && all.correctAbstention<.95) failures.push("abstention");
-  const metadata={sha:git,node:process.version,digest,live,sample,parallel,warmups,counters,all,categories,failures,
+  const metadata={sha:git,node:process.version,digest,live,experimentalQwenIndex,sample,parallel,warmups,counters,all,categories,failures,
     ...(reused?{reusedRetrieval:reused.source}:{}),
     ...(live?{models:services.map(s=>s.model)}:{}),...(generate?{generator:model.model,system}:{})};
   console.log(JSON.stringify(metadata,null,2).slice(0,-2)+',\n  "rows":[\n'+rows.map(r=>JSON.stringify(r)).join(",\n")+'\n]}');

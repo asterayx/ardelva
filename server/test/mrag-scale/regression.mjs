@@ -29,6 +29,7 @@ function validate(report,base,expected) {
 function hits(r){return r.gold.filter(id=>r.top.slice(0,6).includes(id)).length;}
 export function compare(primary,holdout) {
   const main=validate(primary,legacy,200),extra=validate(holdout,transfer,48);
+  assert.equal(!!primary.experimentalQwenIndex,!!holdout.experimentalQwenIndex);
   assert.equal(primary.digest,digest);
   assert.equal(primary.calls.generation,200);
   assert.equal(primary.generator,legacy.generator);
