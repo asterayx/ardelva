@@ -1,3 +1,4 @@
+import { relevantPassages } from "../rag/compare";
 import { activeFact } from "./factPolicy";
 import { visibleTurns } from "./historyAccess";
 import { buildPrintJob, renderPDF, pdfFileName } from "../notes/pdf";
@@ -601,6 +602,15 @@ export class Org extends DurableObject<Env> {
         if (ai && req.headers.has("x-org-config-rev") &&
             req.headers.get("x-org-config-rev") !== String(Number(this.kv("configRev") ?? 0))) {
           return fail("组织配置已更新，请刷新后重试",409);
+        }
+        if (seg[2]==="compare-local") {
+          if (!ai || m!=="POST" || this.env.ORG_SINGLE!=="on" || this.env.MRAG_COMPARE!=="on")
+            return fail("接口不存在",404);
+          const {question} = body<{question:string}>();
+          if (typeof question!=="string" || !question.trim() || question.length>500) return fail("无效请求");
+          const rooms=this.spaces.knowledgeRooms(actor,admin,seg[1],"current",[]);
+          const batch=this.ctx.storage.transactionSync(()=>candidates(this.sql,rooms,question,this.spaces.hidden(actor,admin)));
+          return spaceJSON({sources:relevantPassages(question,batch.docs),partial:batch.partial});
         }
         if (ai && m==="POST" && seg[2]==="history-access" && this.env.ORG_SINGLE==="on") {
           const rooms = this.spaces.knowledgeRooms(actor,admin,seg[1],"all",[]);

@@ -1,3 +1,4 @@
+import { compareEvidence, comparisonRequest } from "./rag/compare";
 import { applyReplicaUpload, type UploadBatch, tablePage, type Change as TableChange } from "./tables/replica";
 import { TableError as ReplicaError } from "./tables/engine";
 import { localNoteTools, localFolderTools } from "./notes/tools";
@@ -566,6 +567,28 @@ export class UserAgent extends DurableObject<Env> {
         if(ticket)this.ctx.waitUntil(call(stub,"/internal/finish-team",{day:ticket.day,model,ok,ms:Date.now()-began}));
       }
     }
+    const canCompare = this.env.MRAG_COMPARE==="on" && this.env.ORG_SINGLE==="on" && this.env.PERSONAL_STORAGE!=="local";
+    const compare = /^\/api\/o\/[^/]+\/spaces\/([0-9a-f-]+)\/compare$/.exec(url.pathname);
+    if (compare) {
+      if (!canCompare || req.method!=="POST" || !body) return fail("接口不存在",404);
+      const query=comparisonRequest(await new Response(body).json().catch(()=>null));
+      if (!query) return fail("请分别填写个人和组织检索内容并确认范围",400);
+      headers.set("x-space-ai","1");
+      headers.set("content-type","application/json");
+      try {
+        const evidence=await compareEvidence(this.memory,query,async (question,signal)=>{
+          const result=await orgStub(this.env,orgId).fetch(`https://do/api/o/${orgId}/spaces/${compare[1]}/compare-local`,{
+            method:"POST",headers,body:JSON.stringify({question}),signal,
+          });
+          if (!result.ok) throw new InternalError("当前空间不可用，请刷新后重试",result.status);
+          return result.json<{sources:import("./org/knowledge").Passage[];partial:boolean}>();
+        },req.signal);
+        return Response.json(evidence,{headers:{"Cache-Control":"private, no-store"}});
+      } catch(error) {
+        if (error instanceof InternalError) throw error;
+        return fail("未能完成检索，请稍后重试",503);
+      }
+    }
     const historyRoute = /^\/api\/o\/[^/]+\/spaces\/([0-9a-f-]+)\/knowledge-history$/.exec(url.pathname);
     if (historyRoute && req.method === "GET") {
       if (this.env.ORG_SINGLE !== "on") return fail("未启用企业检索",404);
@@ -579,7 +602,7 @@ export class UserAgent extends DurableObject<Env> {
       if (!access.ok) return access;
       const visible = await access.json<boolean[]>();
       if (!Array.isArray(visible) || visible.length!==page.turns.length) return fail("无法核实历史来源",409);
-      return Response.json({...page,turns:page.turns.filter((_,i)=>visible[i]===true)},
+      return Response.json({...page,canCompare,turns:page.turns.filter((_,i)=>visible[i]===true)},
         {headers:{"Cache-Control":"private, no-store"}});
     }
     // 只有本服务构造内部身份标头。团队提问不进入个人 Agent、记忆、工具或私人模型。

@@ -1,5 +1,10 @@
 // English for organizations (web/ui/Org.tsx and the org notes in ConfigEditors). Key = the Chinese source string.
 export const org: Record<string, string> = {
+  "分开检索个人与组织资料": "Search personal and organization sources separately",
+  "确认并分开检索": "Confirm and search separately",
+  "个人记忆与资料": "Personal memories and documents",
+  "没有匹配的证据": "No matching evidence",
+  "仅按关键词检索。只有第二个问题会发送到当前组织空间。结果仅本次可见，不交给模型或写入历史。": "Keyword search only. Only the second question goes to this space. Results stay in this dialog and are never sent to a model or added to history.",
   "访问组": "Access groups",
   "暂无访问组": "No access groups",
   "搜索访问组": "Search access groups",

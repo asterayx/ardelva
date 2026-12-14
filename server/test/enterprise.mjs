@@ -19,7 +19,7 @@ const mock=createServer(async(req,res)=>{
 });
 await new Promise(resolve=>mock.listen(0,"127.0.0.1",resolve));
 const baseURL="http://127.0.0.1:"+mock.address().port+"/v1";
-const dev=await startDevServer(18991,"boss",{lead:"lead",staff:"staff",other:"other"},"ORG_SINGLE=on\nORG_CREATE=allowlist\nORG_CREATORS=tester,other\n");
+const dev=await startDevServer(18991,"boss",{lead:"lead",staff:"staff",other:"other"},"ORG_SINGLE=on\nMRAG_COMPARE=on\nORG_CREATE=allowlist\nORG_CREATORS=tester,other\n");
 const req=async (token,m,path,data,status=200)=>{
   const r=await fetch(dev.base+"/api"+path,{method:m,headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify(data)});
   const body=await r.text();
@@ -116,6 +116,21 @@ try{
   assert.deepEqual(answer.methods,["全文","向量","重排"]);
   assert.ok(answer.previous);
   const historyPath=root+"/"+common.id+"/knowledge-history";
+  const compare=cp+"/compare";
+  const privateFact=await post("staff","/memory",{content:"个人项目代号 SELF-752 使用周报。"});
+  const params={personal:"SELF-752",organization:"入职",confirm:true};
+  const historyBefore=await get("staff",historyPath);
+  assert.equal(historyBefore.canCompare,true);
+  await post("staff",compare,{...params,scope:"all"},400);
+  await post("staff",compare,{...params,confirm:false},400);
+  await post("staff",cp+"/compare-local",{question:"入职"},404);
+  const joint=await post("staff",compare,params);
+  assert.ok(joint.personal.some(d=>d.text===privateFact.content));
+  assert.ok(joint.organization.some(d=>d.title==="入职"));
+  assert.ok(joint.organization.every(d=>d.space===common.id));
+  assert.ok(!JSON.stringify(joint.organization).includes("SELF-752"));
+  assert.deepEqual((await post("lead",compare,params)).personal,[]);
+  assert.deepEqual(await get("staff",historyPath),historyBefore);
   const savedHistory=await get("staff",historyPath);
   assert.equal(savedHistory.turns[0].result.answer,answer.answer);
   assert.equal(savedHistory.turns[0].id,answer.previous);
