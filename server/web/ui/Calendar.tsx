@@ -66,9 +66,7 @@ export function CalendarPage({ menu, top, compact, add }: { menu: ReactNode; top
     const fill = useEventFill.getState().fill;
     if (!fill) return;
     useEventFill.getState().clear();
-    const start = fill.start ?? (fill.startDate ? fromYmd(fill.startDate) : startOfDay(Date.now()) + 9 * 3600_000);
-    const end = fill.end ?? (fill.endDate ? fromYmd(fill.endDate) : start + 3600_000);
-    setOpen({ new: true, start, end, allDay: fill.allDay, fill, fillNo });
+    setOpen(newEventFromDraft(fill, fillNo));
   }, [fillNo]);
 
   // 月视图：从这个月第一天所在的周一，到最后一天所在的周日
@@ -615,7 +613,13 @@ function Frame({ panel, title, onClose, actions, children }: { panel?: boolean; 
   );
 }
 
-function EventDialog({ value, setup, panel, onClose, onDone }: {
+export function newEventFromDraft(fill: EventDraft, fillNo?: number): NewEvent {
+  const start = fill.start ?? (fill.startDate ? fromYmd(fill.startDate) : startOfDay(Date.now()) + 9 * 3600_000);
+  const end = fill.end ?? (fill.endDate ? fromYmd(fill.endDate) : start + 3600_000);
+  return { new: true, start, end, allDay: fill.allDay, fill, fillNo };
+}
+
+export function EventDialog({ value, setup, panel, onClose, onDone }: {
   value: CalEvent | NewEvent;
   setup: CalSetup; panel?: boolean; onClose: () => void; onDone: (msg?: string) => void;
 }) {

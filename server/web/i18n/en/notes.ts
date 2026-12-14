@@ -1,6 +1,12 @@
 // English for the web UI: key = the Chinese source string, value = English. See web/lib/i18n.ts.
 export const notes: Record<string, string> = {
   "灵感": "Inspiration",
+  "已添加待办": "Task added",
+  "已添加日程": "Event added",
+  "请先配置可写的日历": "Set up a writable calendar first",
+  "原文有改动，请重新添加": "The original changed. Please try adding it again.",
+  "已添加到计划": "Already added to your plan",
+  "未识别到明确的日程或待办": "No clear event or task was found",
   "新建灵感": "New inspiration",
   "请先输入内容": "Enter some text first",
   "请先完成听写": "Finish dictation first",
