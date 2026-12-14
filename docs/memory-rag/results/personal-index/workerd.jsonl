@@ -1,0 +1,3 @@
+{"runtime":"local-miniflare","size":1000,"path":"/start","found":true,"partial":false,"tailRows":[],"bytes":8450048}
+{"runtime":"local-miniflare","size":1000,"path":"/update","found":true,"partial":false,"tailRows":[3],"bytes":8450048}
+{"runtime":"local-miniflare","size":1000,"path":"/delete","found":true,"partial":false,"tailRows":[],"bytes":8441856}
