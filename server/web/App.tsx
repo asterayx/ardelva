@@ -173,7 +173,7 @@ export function App() {
   if (state === "out") return <Login mode={mode} initialError={loginFailure} onDone={signedIn} />;
   // 导出 PDF：单独的 A4 排版页（不带侧栏），见 ui/PrintNote.tsx
   const print = /^\/print\/([0-9A-Fa-f-]{36})$/.exec(location.pathname);
-  if (print) return <PageBoundary label={t("导出页")}><PrintNote id={print[1].toUpperCase()} /></PageBoundary>;
+  if (print) return <PageBoundary label={t("导出页")}><PrintNote id={new URLSearchParams(window.location.search).has("org")?print[1]:print[1].toUpperCase()} /></PageBoundary>;
   return <Shell demoOrg={demoOrg} onLogout={async () => {
     await finishSession();
     await auth.logout();

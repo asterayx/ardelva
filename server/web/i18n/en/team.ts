@@ -1,4 +1,13 @@
 export const team: Record<string, string> = {
+  "只有拥有文档访问权限的成员才能打开此链接。": "Only members with document access can open this link.",
+  "文档链接": "Document link",
+  "名称不能包含斜杠": "Names cannot contain slashes.",
+  "服务器未配置 PDF 导出": "PDF export is not configured on the server.",
+  "PDF 生成失败": "PDF generation failed.",
+  "操作失败": "Operation failed",
+
+  "请保留一条 Markdown 待办（- [ ]）": "Keep a Markdown task line (- [ ]).",
+  "请选择一位负责人": "Choose one assignee.",
   "全部部门": "All departments",
   "只读管理员": "Read-only admin",
   "使用 SSO 登录": "Sign in with SSO",

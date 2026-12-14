@@ -60,7 +60,7 @@ const VS = "\\uFE0F?";
 const DATE_RE: [DateField, RegExp][] = (Object.keys(DATE_SIGNS) as DateField[]).map((f) =>
   [f, new RegExp(`(?:^|\\s)(?:${DATE_SIGNS[f].join("|")})${VS}\\s*(\\d{4}-\\d{2}-\\d{2})`, "u")]);
 const PRIORITY_RE = new RegExp(`(?:^|\\s)(${PRIORITY_SIGNS.map(([s]) => s).join("|")})${VS}(?=\\s|$)`, "u");
-const RECUR_RE = new RegExp(`(?:^|\\s)🔁${VS}\\s*(.*?)(?=\\s+(?:${signAlt})|\\s+\\^[A-Za-z0-9-]+\\s*$|\\s*$)`, "u");
+const RECUR_RE = new RegExp(`(?:^|\\s)🔁${VS}\\s*(.*?)(?=\\s+(?:${signAlt})|\\s+@[\\p{L}\\p{N}_.-]+(?=\\s|$)|\\s+\\^[A-Za-z0-9-]+\\s*$|\\s*$)`, "u");
 const BLOCK_RE = /\s\^([A-Za-z0-9-]+)\s*$/;
 
 /// 解析一行；不是待办返回 null
