@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
 import { Link } from "wouter";
-import { api } from "../lib/api";
+import { api, auth } from "../lib/api";
 import { t } from "../lib/i18n";
 import { NoteIcon } from "./notes/NoteIcon";
 import type { Item } from "../../src/org/spaceTypes";
 export function TeamPins({org,open}:{org:string;open?:(space:string,item?:string)=>void}) {
   const [items,set]=useState<(Item & {space:string})[]>([]);
   useEffect(()=>{
+    if(auth.demoReader){set([]);return}
     let controller:AbortController|undefined;
     const refresh=()=>{controller?.abort();controller=new AbortController();const signal=controller.signal;
       api<{items:(Item & {space:string})[]}>("GET",`/o/${org}/spaces/pins`,undefined,{signal}).then(r=>{if(!signal.aborted)set(r.items)}).catch(()=>{if(!signal.aborted)set([])});
