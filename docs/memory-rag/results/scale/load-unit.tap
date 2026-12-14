@@ -2,63 +2,69 @@ TAP version 13
 # Subtest: full matrix, 50 different users per batch, one organization, inventory and warmup separate
 ok 1 - full matrix, 50 different users per batch, one organization, inventory and warmup separate
   ---
-  duration_ms: 185.823543
+  duration_ms: 353.242078
   type: 'test'
   ...
 # Subtest: stage preparation stops on first partial; higher tiers never provisioned
 ok 2 - stage preparation stops on first partial; higher tiers never provisioned
   ---
-  duration_ms: 6.140958
+  duration_ms: 41.047197
   type: 'test'
   ...
 # Subtest: rejects inventory drift and incomplete proof of deletion/revocation per domain
 ok 3 - rejects inventory drift and incomplete proof of deletion/revocation per domain
   ---
-  duration_ms: 2.388285
+  duration_ms: 12.961031
   type: 'test'
   ...
 # Subtest: does not omit partial, denied, malformed, failed, leaked, missed or over-limit replies
 ok 4 - does not omit partial, denied, malformed, failed, leaked, missed or over-limit replies
   ---
-  duration_ms: 5.089036
+  duration_ms: 14.312364
   type: 'test'
   ...
 # Subtest: deadline aborts hung calls and includes synchronous queue stalls
 ok 5 - deadline aborts hung calls and includes synchronous queue stalls
   ---
-  duration_ms: 43.096296
+  duration_ms: 45.569101
   type: 'test'
   ...
 # Subtest: client latency includes queueing and supersedes a fast server-reported time
 ok 6 - client latency includes queueing and supersedes a fast server-reported time
   ---
-  duration_ms: 170.349914
+  duration_ms: 166.736573
   type: 'test'
   ...
 # Subtest: fixed schedule, both write and rebuild, durable progress, short rehearsal cannot pass 24h
 ok 7 - fixed schedule, both write and rebuild, durable progress, short rehearsal cannot pass 24h
   ---
-  duration_ms: 1016.066289
+  duration_ms: 1006.630176
   type: 'test'
   ...
 # Subtest: aborted, failed or stalled soak never reports a complete 24h run
 ok 8 - aborted, failed or stalled soak never reports a complete 24h run
   ---
-  duration_ms: 261.03043
+  duration_ms: 288.947805
   type: 'test'
   ...
 # Subtest: independent replay rejects a truncated log, omitted probe or altered percentile
 ok 9 - independent replay rejects a truncated log, omitted probe or altered percentile
   ---
-  duration_ms: 4.758272
+  duration_ms: 12.391735
   type: 'test'
   ...
-1..9
-# tests 9
+# Subtest: delayed revocation remains mandatory after a healthy hot matrix
+ok 10 - delayed revocation remains mandatory after a healthy hot matrix
+  ---
+  duration_ms: 3.75909
+  type: 'test'
+  ...
+1..10
+# tests 10
 # suites 0
-# pass 9
+# pass 10
 # fail 0
 # cancelled 0
 # skipped 0
 # todo 0
-# duration_ms 1730.669894
+# duration_ms 1977.429602

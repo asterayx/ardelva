@@ -147,3 +147,13 @@ test("independent replay rejects a truncated log, omitted probe or altered perce
   rows.find(r=>r.phase==="hot").p95=123;
   assert.throws(()=>checkEvidence(rows));
 });
+
+test("delayed revocation remains mandatory after a healthy hot matrix",async()=>{
+  const {rows}=await exercise({revokeAtEnd:true});
+  assert.ok(rows.findIndex(r=>r.phase==="revoke") > rows.findLastIndex(r=>r.phase==="hot"));
+  assert.equal(checkEvidence(rows).hot,20);
+  const {result}=await exercise({revokeAtEnd:true,call:req=>req.op==="revoke"
+    ? {...pass(req),denied:false} : pass(req)});
+  assert.equal(result.hot,20);
+  assert.equal(result.ok,false);
+});

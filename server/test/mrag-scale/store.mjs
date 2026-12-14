@@ -6,7 +6,7 @@ import { MemoryDB } from "../../src/memory/db.ts";
 import { MemoryService } from "../../src/memory/service.ts";
 import { ShardCoordinator } from "../../src/org/shardCoordinator.ts";
 import { candidates,rankPassages } from "../../src/org/knowledge.ts";
-import { indexGeneration, KnowledgeIndex } from "../../src/org/knowledgeIndex.ts";
+import { indexGeneration, KnowledgeIndex, materialize } from "../../src/org/knowledgeIndex.ts";
 import { folderRank,excluded } from "../../src/org/documentAccess.ts";
 
 const signature=fixtureSignature("org");
@@ -66,6 +66,10 @@ export class BenchStore extends DurableObject {
     }
     if(op==="revoke") return Response.json(personal?await this.personalProbe(user):await this.orgProbe(user,index,state.probe));
     check(!state.probe);
+    if(op==="write" || op==="rebuild"){
+      const result=personal ? await this.maintainPersonal(user,index,op) : await this.maintainOrg(user,index,op);
+      return Response.json(result);
+    }
     if(op==="query"){
       const before=performance.now();
       const result=personal
@@ -105,6 +109,58 @@ export class BenchStore extends DurableObject {
     return {done:true,before:before.found && !before.partial,denied:!during.found && !during.partial,
       restored:after.found && !after.partial,forbidden:before.forbidden || during.forbidden || during.found || after.forbidden};
   }
+  async maintainPersonal(user,index,op) {
+    if(op==="write"){
+      const key="u"+user+"-";
+      const value=base(user)+27;
+      const content=code(value)+" 蓝杉验收回款记录更新 "+index;
+      const db=new MemoryDB(this.db);
+      this.ctx.storage.transactionSync(()=>db.insertChunks([{
+        id:key+"c27",source:"note",sourceID:key+"s27",title:"合成资料",content,context:"",
+        convID:null,ord:0,created:1,
+      }],[vector(value)],fixtureSignature("personal")));
+      check(this.db.exec("SELECT content FROM memory_chunks WHERE id=?",key+"c27").one().content===content);
+    } else {
+      // Rebuild the per-object derived index from persisted vectors.
+      this.memory=undefined;
+    }
+    const q=await this.personal(user,27);
+    return {done:true,ok:q.found && !q.partial && !q.forbidden};
+  }
+  async maintainOrg(user,index,op) {
+    const key=JSON.stringify([op,user,index]);
+    this.db.exec("CREATE TABLE IF NOT EXISTS bench_work(slot INTEGER PRIMARY KEY,task TEXT,rev INTEGER)");
+    const work=this.db.exec("SELECT task,rev FROM bench_work WHERE slot=1").toArray()[0];
+    if(work) check(work.task===key);
+    else {
+      const before=indexGeneration(this.db);
+      this.ctx.storage.transactionSync(()=>{
+        let {rev}=this.db.exec("SELECT rev FROM space_items WHERE id='d2'").one();
+        if(op==="write"){
+          const {text}=this.db.exec("SELECT text FROM space_versions WHERE item='d2' AND rev=?",rev).one();
+          const body=text.slice(0,-16)+String(index).padStart(16,"0");
+          rev++;
+          this.db.exec("INSERT INTO space_versions VALUES('d2',?,?)",rev,body);
+          this.db.exec("UPDATE space_items SET rev=?,modified=modified+1 WHERE id='d2'",rev);
+          materialize(this.db,"d2",rev,body);
+        } else {
+          // A real metadata mutation advances the generation. Rebuild every
+          // derived partition from the authority's original Float32 vectors.
+          this.db.exec("UPDATE space_items SET modified=modified+1 WHERE id='d2'");
+        }
+        check(indexGeneration(this.db)>before);
+        this.db.exec("INSERT INTO bench_work VALUES(1,?,?)",key,rev);
+      });
+    }
+    const jobs=new KnowledgeIndex(this.ctx.storage,()=>model,async()=>"");
+    await jobs.run();
+    if(!await this.prepare()) return {done:false};
+    const q=await this.organization(user,27);
+    const current=this.db.exec(`SELECT 1 FROM bench_work b JOIN space_items i ON i.rev=b.rev AND i.id='d2'
+      WHERE b.task=? AND NOT EXISTS(SELECT 1 FROM team_index_jobs WHERE id='d2')`,key).toArray().length===1;
+    this.db.exec("DELETE FROM bench_work WHERE task=?",key);
+    return {done:true,ok:current && q.found && !q.partial && !q.forbidden};
+  }
   access(actor) {
     const scope=this.db.exec("SELECT * FROM spaces WHERE archived=0").toArray()
       .filter(s=>folderRank(this.db,s,actor)>=0).map(s=>s.id);
@@ -115,10 +171,11 @@ export class BenchStore extends DurableObject {
     const actor="reader"+user,query=question(target);
     const {scope,denied}=this.access(actor);
     const generation=indexGeneration(this.db);
+    const edited=this.db.exec("SELECT rev FROM space_items WHERE id='d2'").one().rev;
     const guard=()=>check(generation===indexGeneration(this.db));
     const validate=rows=>{
       guard();
-      check(!rows.some(r=>denied.includes(r.id) || !scope.includes(r.space) || r.rev!==2));
+      check(!rows.some(r=>denied.includes(r.id) || !scope.includes(r.space) || r.rev!==(r.id==="d2"?edited:2)));
     };
     const batch=this.ctx.storage.transactionSync(()=>candidates(this.db,scope,query,denied));
     validate(batch.docs);
