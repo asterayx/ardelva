@@ -91,7 +91,7 @@
 }
 .library-nav .library-root .kb-shortcut > svg {width:16px;height:16px;padding:0;background:none;color:inherit}
 .library-nav .library-root .kb-shortcut:is(:hover,:focus-visible) {background:var(--action-bg);color:var(--action)}
-.notes-home.library-nav .library-root :is(.kb-shortcut,.folder-overview) {width:38px;height:42px}
+.notes-home .library-nav .library-root :is(.kb-shortcut,.folder-overview) {width:38px;height:42px}
 @media(pointer:coarse) {
   .library-nav .library-root :is(.kb-shortcut,.folder-overview) {width:36px;height:42px}
 }
