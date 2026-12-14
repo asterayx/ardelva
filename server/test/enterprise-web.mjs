@@ -82,6 +82,12 @@ try{
    assert.equal(await e.page.locator(".room-tree").count(),0);
    assert.equal(await e.page.locator(".space-context").isVisible(),width===1440);
    assert.ok((await input.boundingBox()).y<900);
+   if(width===390){
+     await e.page.setViewportSize({width:320,height:680});
+     assert.ok(await ask.locator(".composer-bar").evaluate(el=>el.clientHeight<=48 && el.scrollWidth<=el.clientWidth+1));
+     assert.ok(await e.page.locator(".room-toolbar").evaluate(el=>el.clientHeight<=48));
+     await e.page.setViewportSize({width,height:900});
+   }
    await input.fill("临时草稿");
    await e.page.locator(".room-tabs").getByText("目录",{exact:true}).click();
    await e.page.locator(".room-browser-tools").waitFor();

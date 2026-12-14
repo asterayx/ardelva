@@ -67,6 +67,14 @@
 .library-nav>.library-folder,.library-nav>.ent-nav{margin-block:5px}
 .library-nav .ent-organization{border:0;margin:2px 6px;padding:4px 0}
 .library-nav .library-children{margin-left:14px}
+/* Enterprise folders keep their nested DOM and expansion state. Depth
+   never subtracts from the width available for names. */
+.library-nav :is(.ent-tree,.ent-nav) .library-children,
+.library-nav.room-tree .library-children {margin-left:0}
+.library-nav .ent-tree .tree-row:not(.dir),
+.library-nav.room-tree .library-folder > div > button.tree-row:not(.dir) {padding-left:20px}
+.library-nav .ent-tree .with-overview > .tree-row.dir .name {font-weight:600}
+.library-nav .ent-tree .folder-source {margin-right:0}
 .library-nav .library-folder .tree-row.dir{padding-inline:6px}
 /* Root headings sit outside the indentation hierarchy. Their tools stay
    reachable even while the group is collapsed. */
@@ -107,7 +115,7 @@
   border:none;background:none;font:inherit;font-size:12px;color:var(--ink-3);cursor:pointer;
 }
 .room-readme button:hover,.room-readme-link:hover {color:var(--action)}
-.room-readme-link {font-size:14px;padding:6px 24px;color:var(--ink-2)}
+.room-readme-link {font-size:14px;padding:6px 39px;color:var(--ink-2)}
 .room-tree .notes-search input{min-width:0}
 .room-tree .notes-search button{flex:none}
 .team .room-tree{width:100%;box-sizing:border-box;padding:8px 0 20px;min-width:0}
@@ -180,7 +188,9 @@
 .space-start .agent-main .chat-inner {margin:0;max-width:none;padding:10px 4px 24px}
 .agent-main .agent-chips {max-height:min(18dvh,112px);overflow:auto}
 @media(max-width:600px){
-  .agent-main .composer-bar{flex-wrap:wrap}
+  .agent-main .composer-bar {flex-wrap:nowrap}
+  .agent-main .composer-bar select.agent-chip {min-width:0;flex:0 1 auto;text-overflow:ellipsis}
+  .agent-main .composer-bar span.agent-chip {white-space:nowrap;flex:none}
   .agent-main .agent-chip{max-width:100%}
   .space-start .agent-main .composer {padding:6px 8px}
 }
@@ -243,6 +253,11 @@
   .team-tabs.room-tabs {gap:16px;max-width:100%;overflow-x:auto;flex-wrap:nowrap}
 }
 
+@media(max-width:370px) {
+  .room-toolbar .room-members {display:none}
+  .team .team-tabs.room-tabs {gap:12px}
+}
+
 /* In a narrow library, indentation carries the hierarchy. Reserve the
    selection colour for the document currently shown in the main pane. */
 .side-kb.library-nav {
@@ -276,6 +291,7 @@
   font-size:13px; color:var(--ink-2); border-radius:6px;
 }
 .side-kb.library-nav .tree-row.dir .name {font-weight:400; color:inherit}
+.side-kb.library-nav .ent-tree .with-overview > .tree-row.dir .name {font-weight:600}
 .side-kb.library-nav .tree-row.dir.open .folder-ico {color:var(--ink-3)}
 .side-kb.library-nav .tree-row:hover {background:color-mix(in srgb,var(--ink) 6%,transparent);color:var(--ink)}
 .side-kb.library-nav .tree-row.active {background:var(--action-bg);color:var(--action);font-weight:500}

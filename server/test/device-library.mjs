@@ -129,6 +129,9 @@ try{
    const icons=root.querySelector(":scope > .kb-shortcuts").getBoundingClientRect();
    return getComputedStyle(group).marginLeft==="0px" && Math.abs((title.top+title.bottom)-(icons.top+icons.bottom))<2;
  })));
+ const folderColumns=await side.locator(".ent-tree .tree-row.dir .name").evaluateAll(nodes=>nodes.map(el=>el.getBoundingClientRect().left));
+ assert.ok(folderColumns.length>=2);
+ assert.equal(new Set(folderColumns).size,1,"Space and directory labels must share a single column");
  await page.mouse.move(500,20);
  const opened=side.locator(".library-folder > .tree-row.dir.open");
  assert.ok(await opened.count()>=3);

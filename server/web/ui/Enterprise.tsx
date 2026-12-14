@@ -181,12 +181,12 @@ export function Center({info,readOnly}:{info:OrgInfo;readOnly?:boolean}) {
   </div>;
 }
 
-export function LibraryFolder({name,storage,children,initial=false,folderKey,overview,action,shortcuts}:{
-  name:string;storage?:"本机"|"网络";children:React.ReactNode;initial?:boolean;folderKey:string;overview?:string;action?:React.ReactNode;shortcuts?:React.ReactNode
+export function LibraryFolder({name,path,storage,children,initial=false,folderKey,overview,action,shortcuts}:{
+  name:string;path?:string;storage?:"本机"|"网络";children:React.ReactNode;initial?:boolean;folderKey:string;overview?:string;action?:React.ReactNode;shortcuts?:React.ReactNode
 }){
   const [expanded,set]=useLibraryFolder(folderKey,initial);
   return <div className={"library-folder"+(shortcuts?" library-root":"")+(overview||action?" with-overview":"")}>
-    <button className={"tree-row dir"+(expanded?" open":"")} title={name} aria-expanded={expanded}
+    <button className={"tree-row dir"+(expanded?" open":"")} title={path??name} aria-expanded={expanded}
       onClick={()=>set(!expanded)}>
       <ChevronRight size={13} className="chev"/>
       <span className="folder-source" title={storage&&t(storage)}>{expanded?<FolderOpen className="folder-ico" size={15}/>:<Folder className="folder-ico" size={15}/>}
@@ -230,7 +230,7 @@ export function FolderItems({items,folderKey,render,action,prefix="",reveal}:Fol
       const nested=<FolderItems {...{folderKey,render,action,reveal}} items={groups.get(path)!} prefix={next}/>;
       const name=path.slice(prefix.length);
       return reveal?<div key={path}><strong className="tree-row"><FolderOpen size={15}/>{name}</strong><div className="library-children">{nested}</div></div>:
-        <LibraryFolder key={path} folderKey={folderKey+"/dir/"+next} name={name} action={action?.(path)}>{nested}</LibraryFolder>;
+        <LibraryFolder key={path} folderKey={folderKey+"/dir/"+next} name={name} path={path} action={action?.(path)}>{nested}</LibraryFolder>;
     })}
     {files.slice(0,limit).map(item=><div key={item.id}>{render((item.filename??item.title).slice(prefix.length),item)}</div>)}
     {files.length>limit&&<button className="btn ghost sm" onClick={()=>more(limit+100)}>{t("显示更多（剩余 {n} 项）",{n:files.length-limit})}</button>}
