@@ -57,7 +57,7 @@ export class MemoryDB {
       "source_hash TEXT", "source_rev INTEGER", "stale INTEGER DEFAULT 0", "hits INTEGER DEFAULT 0", "last_used REAL",
       "mseq INTEGER DEFAULT 0",
     ];
-    const pendingColumns = ["kind TEXT DEFAULT 'memory'", "page TEXT", "note_id TEXT", "speech TEXT"];
+    const pendingColumns = ["kind TEXT DEFAULT 'memory'", "page TEXT", "note_id TEXT", "speech TEXT", "expected_seq INTEGER"];
     for (const q of [
       `CREATE TABLE IF NOT EXISTS memories(id TEXT PRIMARY KEY, content TEXT NOT NULL, category TEXT, core INTEGER,
         source_conv TEXT, created REAL, updated REAL, embedding BLOB, embed_sig TEXT, ${memoryColumns.join(", ")})`,
@@ -286,11 +286,23 @@ export class MemoryDB {
 
   // MARK: 待确认
 
+  // mseq 是镜像提交序号，不依赖可能相同的毫秒时间戳。
+  memoryRevision(id: string): number | null {
+    const row = this.rows("SELECT mseq FROM memories WHERE id=?", id)[0];
+    return row ? num(row.mseq) : null;
+  }
+
+  pendingCurrent(p: PendingOp): boolean {
+    const row = this.rows("SELECT expected_seq FROM memory_pending WHERE id=?", p.id)[0];
+    return !!row && (p.op.op === "add" || (!!p.op.id && row.expected_seq != null
+      && row.expected_seq === this.memoryRevision(p.op.id)));
+  }
+
   addPending(ops: MemoryOp[], batch: string, conv: string | null): void {
     const ts = Date.now();
     for (const op of ops) {
-      this.run("INSERT INTO memory_pending(id, batch, ts, op, conv, kind) VALUES(?,?,?,?,?,?)",
-        crypto.randomUUID().toUpperCase(), batch, ts, JSON.stringify(op), conv, "memory");
+      this.run("INSERT INTO memory_pending(id, batch, ts, op, conv, kind, expected_seq) VALUES(?,?,?,?,?,?,?)",
+        crypto.randomUUID().toUpperCase(), batch, ts, JSON.stringify(op), conv, "memory", op.id ? this.memoryRevision(op.id) : null);
     }
   }
 
@@ -386,11 +398,15 @@ export class MemoryDB {
     this.run("UPDATE memory_chunks SET embedding=?, embed_sig=? WHERE id=?", VectorMath.toBlob(v), sig, id);
   }
 
-  hasChunks(sourceID: string): boolean {
-    return num(this.rows("SELECT COUNT(*) AS n FROM memory_chunks WHERE source_id=?", sourceID)[0]?.n) > 0;
+  hasChunks(sourceID: string, source?: ChunkSource): boolean {
+    return (source
+      ? this.rows("SELECT 1 FROM memory_chunks WHERE source_id=? AND source=? LIMIT 1", sourceID, source)
+      : this.rows("SELECT 1 FROM memory_chunks WHERE source_id=? LIMIT 1", sourceID)).length > 0;
   }
 
-  deleteChunks(sourceID: string): void { this.run("DELETE FROM memory_chunks WHERE source_id=?", sourceID); }
+  deleteChunks(sourceID: string, source: ChunkSource): void {
+    this.run("DELETE FROM memory_chunks WHERE source_id=? AND source=?", sourceID, source);
+  }
 
   deleteConversationChunks(conv: string): void {
     this.run("DELETE FROM memory_chunks WHERE conv_id=? AND source=?", conv, "conversation");

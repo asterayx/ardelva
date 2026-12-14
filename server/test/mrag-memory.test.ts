@@ -1,11 +1,10 @@
-// MRAG_MEMORY_STRICT=1 将已知缺口改为阻塞验收，见 docs/memory-rag/personal-memory.md。
+// 个人记忆的版本与失效测试在默认回归和严格验收中均执行。
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { MemoryService, type MemoryDeps } from "../src/memory";
 import { emptyConfig, type ChatMessage } from "../src/types";
 import { fakeSql } from "./memory-helpers";
 
-const strict = process.env.MRAG_MEMORY_STRICT === "1";
 function memory(complete: MemoryDeps["complete"], confirm = false) {
   const sql = fakeSql();
   const config = emptyConfig();
@@ -43,7 +42,7 @@ test("M1 到期前后边界独立于后台清理", async t => {
 });
 
 for (const op of ["update", "delete"]) {
-  test("M2 待确认 " + op + " 与后续人工更正，跨重启", { todo: !strict && "待确认操作需校验版本" }, async () => {
+  test("M2 待确认 " + op + " 与后续人工更正，跨重启", async () => {
     const evidence = op === "update" ? "我搬到乙城" : "忘掉我的住址";
     let id: string;
     const { svc, open } = memory(async () => JSON.stringify({ operations: [
@@ -57,7 +56,8 @@ for (const op of ["update", "delete"]) {
     assert.equal(pending.op.id, id);
     assert.ok(await svc.update(id, "用户住在丙城"));
     const restarted = open();
-    await restarted.approve(pending.id);
+    assert.equal(await restarted.approve(pending.id), false);
+    assert.equal(restarted.pending().length, 0);
     assert.equal(restarted.getMemory(id)?.content, "用户住在丙城");
   });
 }
@@ -79,7 +79,7 @@ test("M3 删除个人记忆与删除对话片段是两个操作", async () => {
   assert.deepEqual((await svc.recall("D", "青杉")).chunks, []);
 });
 
-test("M4 清空期间已发出的提取晚到，检查重启后持久状态", { todo: !strict && "清空后需拒绝旧结果" }, async () => {
+test("M4 清空期间已发出的提取晚到，检查重启后持久状态", async () => {
   const evidence = "我喜欢青杉";
   const { svc, open } = memory(async (): Promise<string> => {
     svc.wipe(true, true);
@@ -92,4 +92,33 @@ test("M4 清空期间已发出的提取晚到，检查重启后持久状态", { 
   const state = open().snapshot();
   assert.deepEqual({ memories: state.memories.map(m => m.content), chunks: state.conversationChunks },
     { memories: [], chunks: 0 });
+});
+
+for (const clearFacts of [true,false]) {
+  test("M5 已排队但未开始的提取按清空范围分别失效 " + clearFacts, async () => {
+    const evidence = "我喜欢青杉";
+    const {svc,open} = memory(async () => JSON.stringify({operations:[{op:"add",content:evidence,evidence}]}));
+    const turn = svc.afterTurn("C", [user(evidence)]);
+    svc.wipe(clearFacts,!clearFacts);
+    await turn;
+    const state = open().snapshot();
+    assert.equal(state.memories.length, clearFacts ? 0 : 1);
+    assert.equal(state.conversationChunks, clearFacts ? 1 : 0);
+  });
+}
+
+test("M6 同一毫秒修改再改回，旧确认仍失效", async t => {
+  const now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const evidence = "忘掉我的住址";
+  let id: string;
+  const {svc,open} = memory(async () => JSON.stringify({operations:[{op:"delete",id,evidence}]}),true);
+  id = (await svc.add("用户住在甲城", "个人信息", true))!.id;
+  await svc.afterTurn("C", [user(evidence)]);
+  const pending = svc.pending()[0];
+  assert.ok(await svc.update(id,"用户住在乙城"));
+  assert.ok(await svc.update(id,"用户住在甲城"));
+  const reopened = open();
+  assert.equal(await reopened.approve(pending.id),false);
+  assert.equal(reopened.getMemory(id)?.content,"用户住在甲城");
 });

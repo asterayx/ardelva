@@ -1080,6 +1080,7 @@ export class NotesService {
       await this.d.bucket.delete(key).catch(() => undefined);
       throw e;
     }
+    this.d.saved?.(id, path, "");
     const saved = this.meta(this.byId(id)!);
     if (old && old !== key) await this.d.bucket.delete(old).catch(() => undefined);
     this.scheduleIndex();
@@ -1409,6 +1410,7 @@ export class NotesService {
         np, pathKey(np), this.nextSeq(), baseName(np), x.id);
       if (x.kind === "md") this.d.sql.exec("UPDATE notes SET title = ? WHERE id = ?", noteTitle(x.content ?? "", np), x.id);
       if (x.kind === "md") this.saveRev(x.id, x.rev+1, x.content ?? "", x.hash, Date.now(), device);
+      if (x.kind !== "dir") this.d.saved?.(x.id, np, x.content ?? "");
       moved.push(this.meta(this.byId(x.id)!));
     }
     this.scheduleIndex();
@@ -1663,8 +1665,9 @@ export class NotesService {
         const due = this.rows("SELECT * FROM notes WHERE deleted = 0 AND kind = 'md' AND indexed_rev < rev LIMIT 10");
         if (!due.length) break;
         for (const r of due) {
+          if (this.byId(r.id)?.rev !== r.rev) continue;
           await this.d.index(r.id, r.path, r.content ?? "");
-          this.d.sql.exec("UPDATE notes SET indexed_rev = ? WHERE id = ?", r.rev, r.id);
+          this.d.sql.exec("UPDATE notes SET indexed_rev = ? WHERE id = ? AND rev=? AND deleted=0", r.rev, r.id, r.rev);
         }
       }
       // 附件（PDF、Office、文本）解析出的文字也进知识库；解析失败的不再重试
@@ -1674,10 +1677,10 @@ export class NotesService {
         for (const r of due) {
           // 先记成已处理：解析时进程崩溃（内存耗尽等）不会每次重启都再解析同一个文件
           this.d.sql.exec("UPDATE notes SET indexed_rev = ? WHERE id = ?", r.rev, r.id);
-          if (!INDEXABLE_FILE.test(r.path)) continue;
+          if (!INDEXABLE_FILE.test(r.path) || this.byId(r.id)?.rev !== r.rev) continue;
           const t = await this.attachmentText(r).catch(() => null);
           try {
-            if (t?.text) await this.d.index(r.id, r.path, `附件「${r.path}」\n\n${t.text.slice(0, 60_000)}`); // 太长的只取前面，控制向量化的量
+            if (t?.text && this.byId(r.id)?.rev === r.rev) await this.d.index(r.id, r.path, `附件「${r.path}」\n\n${t.text.slice(0, 60_000)}`); // 太长的只取前面，控制向量化的量
           } catch (e) {
             // 向量服务暂时失败：稍后重试
             this.d.sql.exec("UPDATE notes SET indexed_rev = ? WHERE id = ? AND indexed_rev = ?", r.indexed_rev, r.id, r.rev);
