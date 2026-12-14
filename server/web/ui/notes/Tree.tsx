@@ -380,10 +380,7 @@ export function KnowledgeTree({ activeId, query="" }: { activeId?: string;query?
 }
 
 /// 知识库首页（和 iOS 一样）：建议新建的页面 + 可展开的文件树。展开的文件夹和侧栏共用
-export function HomeTree() {
-  const notesMap = useNotes((s) => s.notes);
-  const special = useSpecialFolders();
-  const notes = useMemo(() => documentsOnly(Object.values(notesMap), special), [notesMap, special]);
+export function HomeTree({ notes }: { notes: NoteMeta[] }) {
   const tree = useMemo(() => buildTree(notes), [notes]);
   useEffect(() => { if (!useSuggestions.getState().loaded) void useSuggestions.getState().refresh(); }, []);
   const open = (n: NoteMeta | string) => navigate(`/notes/${typeof n === "string" ? n : n.id}`);

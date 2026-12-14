@@ -185,7 +185,8 @@ export function LibraryFolder({name,path,storage,children,initial=false,folderKe
   name:string;path?:string;storage?:"本机"|"网络";children:React.ReactNode;initial?:boolean;folderKey:string;overview?:string;action?:React.ReactNode;shortcuts?:React.ReactNode
 }){
   const [expanded,set]=useLibraryFolder(folderKey,initial);
-  return <div className={"library-folder"+(shortcuts?" library-root":"")+(overview||action?" with-overview":"")}>
+  const root=shortcuts!=null;
+  const heading=<>
     <button className={"tree-row dir"+(expanded?" open":"")} title={path??name} aria-expanded={expanded}
       onClick={()=>set(!expanded)}>
       <ChevronRight size={13} className="chev"/>
@@ -197,6 +198,9 @@ export function LibraryFolder({name,path,storage,children,initial=false,folderKe
     {action}
     {overview&&<Link className="folder-overview" href={overview} aria-label={name+" · "+t("空间概览")} title={t("空间概览")}><ArrowUpRight size={15}/></Link>}
     {shortcuts}
+  </>;
+  return <div className={"library-folder"+(root?" library-root":"")+(overview||action?" with-overview":"")}>
+    {root?<div className="library-heading">{heading}</div>:heading}
     {expanded&&<div className="library-children">{children}</div>}
   </div>;
 }

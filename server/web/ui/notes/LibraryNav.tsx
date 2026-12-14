@@ -60,7 +60,7 @@ export function LibraryNav({
         </>
       ) : (
         <>
-          <LibraryTabs />
+          {sidebar ? <LibraryTabs /> : <div className="library-switcher"><LibraryTabs /></div>}
           <LibraryFolder
             folderKey="personal"
             name={t("个人知识库")}
@@ -70,7 +70,7 @@ export function LibraryNav({
           >
             {tab === "files" ? (
               <>
-                {sidebar ? <KnowledgeTree activeId={activeId} /> : <HomeTree />}
+                {sidebar ? <KnowledgeTree activeId={activeId} /> : <MobileFiles />}
                 {!sidebar && auth.localLibrary && (
                   <p className="hint">{t("保存在此浏览器。清除网站数据前请导出重要文件。")}</p>
                 )}
@@ -88,6 +88,33 @@ export function LibraryNav({
   );
 }
 
+function usePersonalDocuments() {
+  const map = useNotes((s) => s.notes);
+  const special = useSpecialFolders();
+  const notes = useMemo(() => documentsOnly(Object.values(map), special), [map, special]);
+  const loose = notes.filter((n) => !n.deleted && n.kind !== "dir" && !n.path.includes("/"));
+  return { notes, loose };
+}
+
+function Unfiled({ loose, activeId }: { loose: NoteMeta[]; activeId?: string }) {
+  if (!loose.length) return null;
+  return (
+    <TagFolder id="personal/unfiled" name={t("未归档")} count={loose.length}>
+      <UnfiledTree notes={loose} activeId={activeId} />
+    </TagFolder>
+  );
+}
+
+function MobileFiles() {
+  const { notes, loose } = usePersonalDocuments();
+  return (
+    <>
+      <HomeTree notes={notes} />
+      <Unfiled loose={loose} />
+    </>
+  );
+}
+
 export function PersonalTags({
   activeId,
   tag,
@@ -97,10 +124,7 @@ export function PersonalTags({
   tag?: string | null;
   onTag?: (tag: string | null) => void;
 }) {
-  const map = useNotes((s) => s.notes);
-  const special = useSpecialFolders();
-  const notes = useMemo(() => documentsOnly(Object.values(map), special), [map, special]);
-  const loose = notes.filter((n) => !n.deleted && n.kind !== "dir" && !n.path.includes("/"));
+  const { notes, loose } = usePersonalDocuments();
   const [selected, select] = useState<string | null>(null);
   const active = tag === undefined ? selected : tag;
   const [, navigate] = useLocation();
@@ -111,11 +135,7 @@ export function PersonalTags({
 
   return (
     <>
-      {!active && loose.length > 0 && (
-        <TagFolder id="personal/unfiled" name={t("未归档")} count={loose.length}>
-          <UnfiledTree notes={loose} activeId={activeId} />
-        </TagFolder>
-      )}
+      {!active && <Unfiled loose={loose} activeId={activeId} />}
       <TagsPanel
         notes={notes}
         active={active}

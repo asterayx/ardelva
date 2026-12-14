@@ -287,7 +287,7 @@ function Shell({ onLogout }: { onLogout: () => void | Promise<void> }) {
       {/* 桌面：左侧栏；手机：只在看知识库文件树时从左边滑出 */}
       <Sidebar open={tree} showSpaces={showSpaces} />
       {tree && <div className="scrim mobile-only" onClick={() => useSidebar.getState().setTree(false)} />}
-      <MobileMenu open={open} />
+      <MobileMenu open={open} adminOrg={typeof showSpaces === "string" ? showSpaces : undefined} />
       <main className="main">
         {open && <div className="page-scrim mobile-only" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={() => { start.current = null; setDrag(0); }}
           role="button" aria-label={t("关闭主菜单")} />}
