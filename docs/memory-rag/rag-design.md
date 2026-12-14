@@ -1,6 +1,6 @@
 # 共享检索与分域治理设计提案
 
-状态为待评审。[交接与决策](rag-review.md) · [已知行为](rag-audit.md) · [评测门槛](rag-evaluation.md)。遵循 [SSOT 约束](../architecture/README.md#ssot-设计约束) 和 [个人库动作核对表](../personal-library-action-order.md)。下述结构均为提案，本分支未迁移数据。
+状态为第一轮提案。统一版本见[架构评审稿](architecture.md)和[交叉评审](cross-review.md)。其中联合回答只在本轮临时展示，引用不持久化。[交接与决策](rag-review.md) · [已知行为](rag-audit.md) · [评测门槛](rag-evaluation.md)。遵循 [SSOT 约束](../architecture/README.md#ssot-设计约束) 和 [个人库动作核对表](../personal-library-action-order.md)。下述结构均为提案，本分支未迁移数据。
 
 ## 统一召回契约
 

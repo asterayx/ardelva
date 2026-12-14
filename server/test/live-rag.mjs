@@ -3,6 +3,9 @@
 import {startDevServer} from "./embed/host.mjs";
 import assert from "node:assert/strict";
 import {createServer} from "node:http";
+import {checkAnswer} from "./rag-review/answer-check.mjs";
+const cross = process.argv.includes("--cross-review");
+assert.ok(!cross || process.env.RAG_MIXED !== "1", "cross-review requires fixed JSON format");
 const spaceMemory = process.argv.includes("--space-memory");
 const members=Array.from({length:10},(_,i)=>"reader"+i);
 const extra=Number(process.env.RAG_EXTRA??0),rounds=Number(process.env.RAG_ROUNDS??1);
@@ -83,8 +86,8 @@ try{
   await post(o+"/initialize",{groups:["采购"],about:"验收",services:["providers:MODEL","services:EMBED","services:RERANK"],docs:[]});
   const c=(await dev.api("GET",o+"/spaces")).spaces.find(r=>r.category==="common"),base=o+"/spaces/"+c.id;
   const create=(title,text)=>post(base+"/create",{kind:"note",title,text});
-  await create("松露立项","松露计划审批号 SL-4837，预算上限 83 万元。");
-  await create("松露采购","松露计划采购单编号 YD-91X，已花费 36 万元。");
+  const plan = await create("松露立项","松露计划审批号 SL-4837，预算上限 83 万元。");
+  const purchase = await create("松露采购","松露计划采购单编号 YD-91X，已花费 36 万元。");
   const auditText = "松露计划审计凭证 AX-624，额外冻结 12 万元。";
   let audit, draft;
   if (spaceMemory) {
@@ -94,7 +97,7 @@ try{
       kind: "memory", title: "松露审计草案", text: "松露计划审计凭证 DRAFT-987，额外冻结 31 万元。",
     });
   } else {
-    await create("松露审计", auditText);
+    audit = await create("松露审计", auditText);
   }
   await create("松塔立项","松塔计划审批号 OS-7746，预算为 990 万元。");
   for(let i=0;i<extra;i++)await create("独立项目归档 "+i,"无关项目 "+i+" 的会议材料。".repeat(35));
@@ -161,7 +164,9 @@ try{
     const checked=await Promise.allSettled(members.map(async(token,i)=>{
       const requestStart=Date.now();
       const result=await member(token,base+"/knowledge/"+c.id,{scope:"current",rooms:[],
-        text:"任务 TESTID-"+i+"。依据松露立项、采购、审计三篇文档，分别列出三个单号，计算可支配余额（预算减去已花费及冻结），用阿拉伯数字和万元表示。"+(formats[i]??"")});
+        text:"任务 TESTID-"+i+"。依据松露立项、采购、审计三篇文档，分别列出三个单号，计算可支配余额（预算减去已花费及冻结），用阿拉伯数字和万元表示。"+(cross
+          ? '只输出 JSON 对象，键为“立项”“采购”“审计”“余额万元”。前三项填对应单号字符串，最后一项填数值。'
+          : formats[i]??"")});
       durations.push(Date.now()-requestStart);
       assert.deepEqual(result.methods,["全文","向量","重排"]);
       assert.ok(!result.partial&&!result.sources.some(s=>s.id===hidden.id));
@@ -170,10 +175,17 @@ try{
         assert.ok(!result.sources.some(s => s.id === draft.id));
         assert.doesNotMatch(result.answer, /DRAFT-987/);
       }
+      if (cross) {
+        assert.doesNotMatch(result.answer, /HIDDEN-421/);
+        const expected = [["立项",plan.id,1],["采购",purchase.id,1],["审计",audit.id,spaceMemory?2:1]];
+        return {reader:i,...checkAnswer(result,expected),ms:Date.now()-requestStart};
+      }
       for(const word of ["SL-4837","YD-91X","AX-624"])assert.ok(result.answer.includes(word),word+" missing");
       assert.match(result.answer.replace(/[\s*]/g,""),/35(?:\.0+)?万元/);
       assert.doesNotMatch(result.answer,/HIDDEN-421/);
     }));
+    if (cross) console.log(JSON.stringify({round,spaceMemory,checks:checked.map((r,i)=>
+      r.status==="fulfilled" ? r.value : {reader:i,failed:true})}));
     console.log({passed:checked.filter(x=>x.status==="fulfilled").length,identities:markers.size,calls:calls.length});
     console.log(JSON.stringify({round,extra,reasoningChars:latency(reasonLengths),upstreamTextMs:latency(firstUpstream),deliveryMs:latency(delivery),
       queryMs:latency(retrieval.query),documentsMs:latency(retrieval.documents),rerankMs:latency(retrieval.rerank),elapsedMs:Date.now()-started,toModelMs:latency(toModel),answerMs:latency(durations),firstTextMs:latency(firstText),batches,

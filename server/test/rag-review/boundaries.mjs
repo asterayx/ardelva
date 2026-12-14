@@ -142,3 +142,11 @@ console.log(
     stalePointers: recalled.pointers.length,
   }),
 );
+
+// Optional acceptance gate. Keep the default diagnostic usable on the original implementation.
+if (process.argv.includes("--strict")) {
+  assert.deepEqual(
+    { vectorModeFound, oldBeforeFlush, returnedAfterRemoval, staleToReranker },
+    { vectorModeFound: true, oldBeforeFlush: false, returnedAfterRemoval: false, staleToReranker: false },
+  );
+}
