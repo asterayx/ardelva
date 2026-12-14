@@ -187,7 +187,7 @@ export function TodoPanel({ onOpen }: { onOpen: (t: TaskItem) => void }) {
 
 export function TaskQueryView({ query, onOpen }: { query: string; onOpen?: (t: TaskItem) => void }) {
   const { tasks, today, loaded, error } = useTodoSync();
-  return <TaskResults {...{query,onOpen,today,loaded,error}} tasks={tasks.filter(task => !task.mailDetailId)}/>;
+  return <TaskResults {...{query,onOpen,tasks,today,loaded,error}}/>;
 }
 export function TaskResults({query,onOpen,tasks,today,loaded,error,readOnly}:{query:string;onOpen?:(t:TaskItem)=>void;tasks:TaskItem[];today:string;loaded:boolean;error?:string|null;readOnly?:boolean}){
   const r = useMemo(() => runTaskQuery(tasks, query, today), [tasks, query, today]);

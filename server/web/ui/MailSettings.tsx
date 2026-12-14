@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { navigate } from "wouter/use-browser-location";
 import { RefreshCw, Trash2 } from "lucide-react";
-import { auth } from "../lib/api";
 import { MailAPI, type MailAccount, type MailSetup } from "../lib/mail";
 import { useNotes } from "../lib/notes";
 import { useStore } from "../lib/store";
@@ -30,8 +29,7 @@ const HINTS: Record<string, { pass: string; hint: ReactNode }> = {
 const VERDICT: Record<string, string> = { todo: t("建了待办"), followup: t("补进原来的待办"), ignored: t("不用跟踪"), limit: t("超过每天上限，没分析"), failed: t("分析失败") };
 
 /// 按路径打开笔记（笔记清单还没载入时先载入）
-async function openNotePath(path: string, detailId?: string | null) {
-  if (auth.localLibrary && detailId) return navigate("/plan/mail/" + encodeURIComponent(detailId));
+async function openNotePath(path: string) {
   const find = () => Object.values(useNotes.getState().notes).find((n) => n.path === path);
   if (!find()) await useNotes.getState().refresh().catch(() => undefined);
   const n = find();
@@ -67,7 +65,6 @@ export function MailSection() {
     setChecking(true); setError(null); setNotice(null);
     try {
       const r = await MailAPI.check();
-      useStore.setState(s => ({mailVersion:s.mailVersion + 1}));
       setNotice(r.processed ? (r.todos ? t("检查了 {n} 封新邮件，新建 {todos} 条待办", { n: r.processed, todos: r.todos }) : t("检查了 {n} 封新邮件，没有需要跟踪的", { n: r.processed })) : t("没有新邮件"));
       load();
     } catch (e) { setError(errorText(e)); } finally { setChecking(false); }
@@ -82,7 +79,7 @@ export function MailSection() {
     <div className="section" id="mail" ref={ref}>
       <div className="section-head"><h2>{t("邮件")}</h2></div>
       <p className="page-sub" style={{ marginTop: 0 }}>
-        {auth.localLibrary ? t("每 10 分钟只读检查一次收件箱。需要跟踪的邮件会出现在「计划 → 待办」，点击待办即可查看摘要、建议回复和原文。") : t("每 10 分钟检查一次收件箱（只读，不会改动邮件）。报价要求、项目需求、该回复的外部邮件、账单、安全事件等会变成「{folder}/邮件待办」里的待办，每条附摘要、建议回复和原邮件链接。判断用的是你在下面「模型服务商」里设置的模型。", { folder: s?.prefs.folder ?? FOLDER_NAMES[lang].mail })}
+        {t("每 10 分钟检查一次收件箱（只读，不会改动邮件）。报价要求、项目需求、该回复的外部邮件、账单、安全事件等会变成「{folder}/邮件待办」里的待办，每条附摘要、建议回复和原邮件链接。判断用的是你在下面「模型服务商」里设置的模型。", { folder: s?.prefs.folder ?? FOLDER_NAMES[lang].mail })}
       </p>
       <div className="list cal-settings-box">
         {error && <p className="error-text">{error}</p>}
@@ -152,7 +149,7 @@ export function MailSection() {
                     <div key={l.id} className={l.verdict}>
                       <span className="v">{VERDICT[l.verdict] ?? l.verdict}</span>
                       <span className="t" title={`${l.from}\n${l.reason ?? ""}`}>
-                        {l.notePath ? <a href="#" onClick={(e) => { e.preventDefault(); void openNotePath(l.notePath!, l.detailId); }}>{l.subject || t("（无主题）")}</a> : (l.subject || t("（无主题）"))}
+                        {l.notePath ? <a href="#" onClick={(e) => { e.preventDefault(); void openNotePath(l.notePath!); }}>{l.subject || t("（无主题）")}</a> : (l.subject || t("（无主题）"))}
                         <small>{l.from.replace(/\s*<.*>$/, "")}{l.reason ? ` · ${l.reason}` : ""}</small>
                       </span>
                       <time>{formatTime(l.at)}</time>

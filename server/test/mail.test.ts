@@ -596,31 +596,3 @@ test("详情笔记：认得出的发件人写进属性「人」「组织」", as
   const detail = text(notes, "邮件/2026-12-05 张三 A 项目报价.md");
   assert.match(detail, /^---\ntype: 邮件\nfrom: "张三 <zhang@client.com>"\n人: "\[\[张三\]\]"\n组织: "\[\[客户公司\]\]"\ndate:/);
 });
-
-test("本地库的邮件待办读取历史记录、改期、勾选，只允许操作当前邮箱生成的条目", async () => {
-  const {s, notes} = setup({users:{"me@gmail.com":"pw"},gmail:true,messages:[
-    {uid:7,date:NOW-HOUR,thrid:"333",raw:makeMail({from:"zhang@example.com",subject:"项目报价",body:"测试正文",messageId:"<m@x>"})}
-  ]});
-  await s.addAccount({preset:"gmail",username:"me@gmail.com",password:"pw"});
-  await s.checkAll();
-  const call = (path:string, body?:unknown) => {
-    const url = new URL("https://test.invalid/api/mail/" + path);
-    const req = new Request(url, body ? {method:"POST",body:JSON.stringify(body)} : {});
-    return s.handleHTTP(req, path.split("?")[0], url, "user");
-  };
-  const list = async () => (await (await call("tasks")).json() as {tasks:{noteId:string;mailDetailId:string;line:number;raw:string;done:boolean;due:string}[]}).tasks;
-  const [task] = await list();
-  assert.equal(task.mailDetailId,s.log()[0].detailId);
-  assert.match(await (await call("detail?id="+task.mailDetailId)).text(),/测试正文/);
-  const privateNote = await notes.saveMd({path:"私人.md",baseRev:0,content:"- [ ] 私人内容"},null);
-  assert.equal((await call("detail?id="+privateNote.note.id)).status,404);
-  const data = {id:task.noteId,line:task.line,raw:task.raw};
-  assert.equal((await call("tasks",{...data,id:privateNote.note.id,action:"toggle"})).status,409);
-  assert.equal((await call("tasks",{...data,action:"date",field:"due",value:"2027-04-05"})).status,200);
-  assert.equal((await call("tasks",{...data,action:"toggle"})).status,409);
-  const [changed] = await list();
-  assert.equal(changed.due,"2027-04-05");
-  assert.equal((await call("tasks",{...data,raw:changed.raw,action:"toggle"})).status,200);
-  assert.equal((await list())[0].done,true);
-  assert.equal(text(notes,"私人.md"),"- [ ] 私人内容");
-});

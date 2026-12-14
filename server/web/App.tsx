@@ -54,7 +54,6 @@ const StatsPage = lazy(() => import("./ui/Stats").then(m => ({ default: m.StatsP
 const JoinPage = lazy(() => import("./ui/Org").then(m => ({ default: m.JoinPage })));
 const OrgPage = lazy(() => import("./ui/Org").then(m => ({ default: m.OrgPage })));
 const TasksPage = lazy(() => import("./ui/Tasks").then(m => ({ default: m.TasksPage })));
-const MailDetail = lazy(() => import("./ui/MailDetail"));
 const PlanPage = lazy(() => import("./ui/Plan").then(m => ({ default: m.PlanPage })));
 const PrintNote = lazy(() => import("./ui/PrintNote").then((m) => ({ default: m.PrintNote })));
 
@@ -308,7 +307,6 @@ function Shell({ onLogout }: { onLogout: () => void | Promise<void> }) {
           <Route path="/memory"><PageBoundary label={t("记忆")}><MemoryPage menu={menu} /></PageBoundary></Route>
           <Route path="/plan"><PageBoundary label={t("计划")}><PlanPage view="today" menu={menu} /></PageBoundary></Route>
           <Route path="/plan/calendar"><PageBoundary label={t("计划")}><PlanPage view="calendar" menu={menu} /></PageBoundary></Route>
-          <Route path="/plan/mail/:id">{p => <PageBoundary label={t("邮件")}><MailDetail key={p.id} id={p.id} menu={menu} /></PageBoundary>}</Route>
           <Route path="/plan/todo"><PageBoundary label={t("计划")}><PlanPage view="todo" menu={menu} /></PageBoundary></Route>
           <Route path="/calendar"><Redirect to={`/plan/calendar${window.location.search}`} replace /></Route>
           <Route path="/tasks"><PageBoundary label={t("定时任务")}><TasksPage menu={menu} /></PageBoundary></Route>

@@ -267,48 +267,7 @@ try {
         role.left >= bounds.left && (role.top >= name.bottom || role.left >= name.right);
     }), label + " at " + width);
   }
-  // Mail checks run outside IndexedDB. Verify the Plan UI without contacting a mailbox.
-  let online = true;
-  const mailTask = {noteId:"MAIL",path:"邮件/邮件待办.md",rev:1,line:4,raw:"- [ ] 邮件报价",
-    mailDetailId:"DETAIL",text:"邮件报价 [[邮件/客户|详情]]",tags:[],done:false,status:" ",due:"2026-12-14"};
-  const changes = [];
-  await page.route("**/api/mail/tasks", r => {
-    if (!online) return r.fulfill({status:503,json:{error:"offline"}});
-    if (r.request().method() === "GET") return r.fulfill({json:{tasks:[mailTask]}});
-    const command = r.request().postDataJSON();
-    changes.push(command);
-    if (command.action === "toggle") Object.assign(mailTask,{done:true,status:"x"});
-    return r.fulfill({json:{ok:true}});
-  });
-  await page.route("**/api/mail/detail?id=DETAIL", r => r.fulfill({json:{content:"---\ntype: 邮件\n---\n# 仅供测试的客户报价"}}));
-  await page.evaluate(() => localStorage.setItem("ardelva.todoClosed", "[]"));
-  await page.goto(dev.base + "/plan/todo");
-  const mailRow = page.locator(".todo-row").filter({hasText:"邮件报价"});
-  await mailRow.locator(".todo-main").click();
-  await page.getByRole("heading",{name:"仅供测试的客户报价"}).waitFor();
-  await page.goBack();
-  await mailRow.waitFor();
-  const refreshMail = () => page.evaluate(async () => {
-    const {useStore} = await import("/web/lib/store.ts");
-    useStore.setState(s => ({mailVersion:s.mailVersion + 1}));
-  });
-  online = false;
-  await refreshMail();
-  await page.getByText(/邮件待办暂时无法同步/).waitFor();
-  await page.locator(".todo-row").filter({hasText:"整理供应商清单"}).first().waitFor();
-  assert.equal(await mailRow.count(), 1);
-  online = true;
-  await refreshMail();
-  await page.getByText(/邮件待办暂时无法同步/).waitFor({state:"hidden"});
-  const updated = page.waitForResponse(r => r.url().endsWith("/api/mail/tasks") && r.request().method() === "GET");
-  await mailRow.locator("input").click();
-  await updated;
-  await mailRow.waitFor({state:"hidden"});
-  assert.deepEqual(changes,[{id:"MAIL",line:4,raw:mailTask.raw,action:"toggle"}]);
-  assert.equal((await tasks()).length,before+8);
-  assert.deepEqual(forbidden, ["/api/mail/tasks"]);
-  assert.deepEqual(leaks, []);
-  console.log("✓ 个人本地待办与邮件待办合并、打开详情、断网和恢复、勾选隔离、窄屏日历权限");
+  console.log("✓ 窄屏日历权限标记");
   console.log("✓ 整篇灵感：提取待办、避免重复、日程取消和保存、无邀请和无会话");
   console.log("✓ 灵感：个人库、改名、听写入口、只译正文、保留原文、同名保护和窄屏空译文");
 } finally {

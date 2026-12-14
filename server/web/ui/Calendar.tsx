@@ -267,7 +267,6 @@ function ShortcutHelp({ onClose }: { onClose: () => void }) {
 
 /// 打开待办所在的笔记，光标放到那一行
 function openTask(t: TaskItem) {
-  if (t.mailDetailId) return navigate("/plan/mail/" + encodeURIComponent(t.mailDetailId));
   setPendingLine(t.noteId, t.line);
   navigate(`/notes/${t.noteId}`);
 }

@@ -25,7 +25,6 @@ const VIEWS: { key: PlanView; href: string; label: string; icon: typeof Sun }[] 
 
 /// 打开待办：带「详情」链接的（邮件待办）直接打开详情页；其余打开待办所在的笔记，光标放到那一行
 export function openTask(navigate: (to: string) => void, task: TaskItem) {
-  if (task.mailDetailId) return navigate("/plan/mail/" + encodeURIComponent(task.mailDetailId));
   const detail = parseLinks(task.text).find((l) => ["详情", "details"].includes(l.alias?.trim().toLowerCase() ?? ""));
   if (detail && !useNotes.getState().loaded) {
     // 笔记列表还没拉下来（很少见）：拉完再打开

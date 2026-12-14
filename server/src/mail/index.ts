@@ -15,8 +15,7 @@ import {
   triagePrompt, triageUser, type MailNoteInput, type TriageInput, type Verdict,
 } from "./triage";
 import { safeFileName } from "../notes/paths";
-import { listedTasks, toggleTask } from "../notes/todo";
-import { NoteError } from "../notes/errors";
+import { toggleTask } from "../notes/todo";
 
 /// 笔记上限是 1 MB：邮件追加的笔记超过这个大小就另起一篇（或清掉已完成的待办）
 const NOTE_ROLLOVER = 800_000;
@@ -91,7 +90,6 @@ export interface MailLogItem {
   category: string | null;
   reason: string | null;
   notePath: string | null;
-  detailId?: string | null;
 }
 
 /// folder 的默认值按账号语言（见 defaultFolder()）；这里是中文的
@@ -106,7 +104,7 @@ const DAY = 86400_000;
 const WEEKDAY = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
 
 const json = (data: unknown, status = 200) =>
-  new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "private, no-store" } });
+  new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8" } });
 
 export class MailError extends Error {
   constructor(message: string, public status = 400) { super(message); }
@@ -286,9 +284,9 @@ export class MailService {
   }
 
   log(limit = 50): MailLogItem[] {
-    return this.rows<{ id: string; account: string; at: number; from_addr: string; subject: string; verdict: string; category: string | null; reason: string | null; note_path: string | null; detail_id: string | null }>(
-      "SELECT i.*, t.note_id AS detail_id FROM mail_items i LEFT JOIN mail_threads t ON t.thread_key=i.thread_key WHERE verdict != 'skipped' ORDER BY at DESC, uid DESC LIMIT ?", limit,
-    ).map((r) => ({ id: r.id, account: r.account, at: r.at, from: r.from_addr, subject: r.subject, verdict: r.verdict, category: r.category, reason: r.reason, notePath: r.note_path, detailId: r.note_path ? r.detail_id : null }));
+    return this.rows<{ id: string; account: string; at: number; from_addr: string; subject: string; verdict: string; category: string | null; reason: string | null; note_path: string | null }>(
+      "SELECT * FROM mail_items WHERE verdict != 'skipped' ORDER BY at DESC, uid DESC LIMIT ?", limit,
+    ).map((r) => ({ id: r.id, account: r.account, at: r.at, from: r.from_addr, subject: r.subject, verdict: r.verdict, category: r.category, reason: r.reason, notePath: r.note_path }));
   }
 
   /// 今天（用户时区）各种结果的数量，含规则筛掉的
@@ -902,49 +900,9 @@ export class MailService {
 
   // MARK: 接口
 
-  // In device-only libraries the checker runs on the server. Expose only
-  // its checklist entries linked to known threads, never a general notes API.
-  private mailTasks() {
-    const note = this.d.notes.find({path: this.todoPath(this.prefs().folder)});
-    if (!note || note.deleted || !note.content) return [];
-    const threads = new Map(this.rows<{id:string; path:string}>(
-      "SELECT n.id,n.path FROM mail_threads t JOIN notes n ON n.id=t.note_id WHERE n.deleted=0"
-    ).map(r => [r.path, r.id]));
-    return listedTasks(note.content).flatMap(task => {
-      const link = /\[\[(.+?)\|(?:详情|details)\]\]/i.exec(task.raw);
-      const mailDetailId = link && threads.get(link[1] + ".md");
-      return mailDetailId ? [{...task, noteId:note.id, path:note.path, rev:note.rev, mailDetailId}] : [];
-    });
-  }
-
-  private async updateTask(req: Request) {
-    const b = await req.json<{id:string; line:number; raw:string; action:string; field?:"due"|"scheduled"|"start"; value?:string|null}>();
-    const task = this.mailTasks().find(t => t.noteId === b.id && t.line === b.line && t.raw === b.raw);
-    if (!task) throw new MailError("这条待办在别处被改过了，请刷新后再试", 409);
-    const input = {id:task.noteId, line:task.line, raw:task.raw};
-    let saved;
-    if (b.action === "toggle") saved = await this.d.notes.toggleTaskIn(input, "邮件");
-    else if (b.action === "date" && b.field && (b.value === null || typeof b.value === "string"))
-      saved = await this.d.notes.setTaskDateIn({...input, field:b.field, value:b.value}, "邮件");
-    else throw new MailError("无效请求");
-    if (saved.conflict) throw new MailError("这条待办在别处被改过了，请刷新后再试", 409);
-    this.d.notes.notify();
-    this.d.changed();
-    return json({ok:true});
-  }
-
   async handleHTTP(req: Request, sub: string, url: URL, objectId: string): Promise<Response> {
     const m = req.method;
     try {
-      if (sub === "tasks" && m === "GET") return json({tasks:this.mailTasks()});
-      if (sub === "tasks" && m === "POST") return await this.updateTask(req);
-      if (sub === "detail" && m === "GET") {
-        const id = url.searchParams.get("id") ?? "";
-        const known = this.rows("SELECT 1 FROM mail_threads WHERE note_id=? LIMIT 1", id).length;
-        const note = known && this.d.notes.find({id});
-        if (!note || note.deleted) throw new MailError("笔记不存在", 404);
-        return json({content:note.content});
-      }
       if (sub === "" && m === "GET") {
         return json({ accounts: this.accounts(), prefs: this.prefs(), log: this.log(), today: this.todayStats(), presets: PRESET_ORDER.map((id) => ({ id, ...MAIL_PRESETS[id] })), google: this.d.google.configured() });
       }
@@ -959,7 +917,7 @@ export class MailService {
       if (sub === "check" && m === "POST") return json(await this.checkAll(undefined, req.signal));
       return json({ error: "接口不存在" }, 404);
     } catch (e) {
-      if (e instanceof NoteError || e instanceof MailError || e instanceof GoogleError) return json({ error: e.message }, e.status || 400);
+      if (e instanceof MailError || e instanceof GoogleError) return json({ error: e.message }, e.status || 400);
       throw e;
     }
   }
