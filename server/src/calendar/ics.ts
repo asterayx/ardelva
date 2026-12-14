@@ -2,7 +2,7 @@
 // CalDAV 的事件是一个 .ics 资源（主事件 + 若干单次修改），改的时候只动需要的属性，其余原样保留，
 // 免得把别的客户端写的东西弄丢。
 
-import { localParts, zonedTime } from "../tasks";
+import { localParts, zonedTime } from "./time";
 
 // MARK: 组件树
 
@@ -90,7 +90,7 @@ export function serializeICS(c: Component): string {
 }
 
 export const unescapeText = (s: string) => s.replace(/\\(.)/g, (_, c) => (c === "n" || c === "N" ? "\n" : c));
-export const escapeText = (s: string) => s.replace(/\\/g, "\\\\").replace(/;/g, "\\;").replace(/,/g, "\\,").replace(/\r?\n/g, "\\n");
+export const escapeText = (s: string) => s.replace(/\\/g, "\\\\").replace(/;/g, "\\;").replace(/,/g, "\\,").replace(/\r\n?|\n/g, "\\n");
 
 export const prop = (c: Component, name: string) => c.props.find((p) => p.name === name);
 export const props = (c: Component, name: string) => c.props.filter((p) => p.name === name);
@@ -513,7 +513,13 @@ const overrideOf = (cal: Component, key: string, tz: string) => {
 };
 
 /// 新建一个事件的 .ics。时刻用 UTC 写，全天用 DATE
-export function newEventICS(uid: string, f: Required<Pick<EventFields, "title" | "start" | "end">> & EventFields, agent: boolean): string {
+type NewEventFields = Required<Pick<EventFields, "title" | "start" | "end">> & EventFields;
+
+export function newEventICS(uid: string, f: NewEventFields, agent: boolean): string {
+  return eventsICS([{uid, ...f}], agent);
+}
+
+function eventComponent(uid: string, f: NewEventFields, agent: boolean): Component {
   const ev: Component = { name: "VEVENT", props: [], children: [] };
   setProp(ev, "UID", uid);
   setProp(ev, "DTSTAMP", utcStamp(Date.now()));
@@ -526,9 +532,13 @@ export function newEventICS(uid: string, f: Required<Pick<EventFields, "title" |
   if (f.description) setProp(ev, "DESCRIPTION", escapeText(f.description));
   if ("date" in f.start) setProp(ev, "TRANSP", "TRANSPARENT");
   if (agent) setProp(ev, "X-ARDELVA-AGENT", "1");
+  return ev;
+}
+
+export function eventsICS(events: (NewEventFields & {uid: string})[], agent = false): string {
   const cal: Component = { name: "VCALENDAR", props: [
     { name: "VERSION", params: {}, value: "2.0" }, { name: "PRODID", params: {}, value: "-//Ardelva//Calendar//ZH" },
-  ], children: [ev] };
+  ], children: events.map(e => eventComponent(e.uid, e, agent)) };
   return serializeICS(cal);
 }
 

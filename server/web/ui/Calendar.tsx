@@ -12,7 +12,7 @@ import { setPendingLine } from "./notes/Templates";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Check, ChevronLeft, ChevronRight, Copy, ExternalLink, HelpCircle, Info, MapPin, NotebookPen, Plus, RefreshCw, Repeat, Settings2, Trash2, Users, Bot, Video, X } from "lucide-react";
 import {
-  CalAPI, type CalCalendar, type CalEvent, type CalSetup, type EventDraft, type EventInput, type Scope, useEventFill,
+  CalAPI, calendarBlockReason, eventTarget, type CalCalendar, type CalEvent, type CalSetup, type EventDraft, type EventInput, type Scope, useEventFill,
   DAY, addDays, at, fmtDay, fmtHour, fmtMonth, fmtMonthShort, fmtTime, fromYmd, hm, layoutDay, startOfDay, startOfWeek, statusName, WEEKDAY, ymd,
 } from "../lib/calendar";
 import { t } from "../lib/i18n";
@@ -104,7 +104,7 @@ export function CalendarPage({ menu, top, compact, add }: { menu: ReactNode; top
       ? (() => { const last = addDays(to, -1); return new Date(from).getMonth() === new Date(last).getMonth() ? fmtMonth(from) : `${fmtMonthShort(from)} – ${fmtMonthShort(last)}`; })()
       : fmtDay(from);
   const step = (n: number) => setAnchor(view === "month" ? addMonths(anchor, n) : addDays(anchor, n * (view === "week" ? 7 : 1)));
-  const writable = calendars.filter((c) => c.writable && c.enabled);
+  const writable = calendars.filter(eventTarget);
   const accountErrors = accounts.filter((a) => a.error);
   const createNow = () => {
     if (!writable.length) return;
@@ -159,7 +159,7 @@ export function CalendarPage({ menu, top, compact, add }: { menu: ReactNode; top
 
   /// 待办拖进时间格：按它新建一小时的日程（打开新建界面确认）
   const dropTask = (start: number, text: string) => {
-    if (!writable.length) { toast(t("没有可以写的日历：到「设置 → 日历」连接一个")); return; }
+    if (!writable.length) { toast(setup ? calendarBlockReason(setup) : t("正在加载…")); return; }
     setOpen({ new: true, start, end: start + 3600_000, title: text });
   };
   /// 待办拖进「全天」一栏或月历格子：改到期日
@@ -625,7 +625,7 @@ export function EventDialog({ value, setup, panel, onClose, onDone }: {
 }) {
   const isNew = "new" in value;
   const ev = isNew ? null : value;
-  const writable = setup.calendars.filter((c) => c.writable && c.enabled);
+  const writable = setup.calendars.filter(eventTarget);
   const defCal = setup.agentCalendar && writable.some((c) => c.id === setup.agentCalendar) ? setup.agentCalendar : writable[0]?.id ?? "";
   const [draft, setDraft] = useState(() => draftOf(value, defCal));
   const [editing, setEditing] = useState(isNew);

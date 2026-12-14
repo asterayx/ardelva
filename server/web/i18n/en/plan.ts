@@ -1,5 +1,19 @@
 // English for the web UI: key = the Chinese source string, value = English. See web/lib/i18n.ts.
 export const plan: Record<string, string> = {
+  "可新建日程的日历未启用。请在日历设置中勾选「显示」。": "Enable Show for a writable calendar in Calendar settings.",
+  "「{name}」同步失败，请在日历设置中检查连接。": "Could not sync {name}. Check the connection in Calendar settings.",
+  "账户已连接，尚未同步到日历。": "Account connected. No calendars have synced yet.",
+  "当前没有启用的日历。请在日历设置中勾选「显示」。": "No calendars are enabled. Select Show in Calendar settings.",
+  "日历服务没有返回新建权限，请刷新后重试。": "The calendar service did not report creation permissions. Refresh and try again.",
+  "飞书已连接，当前启用的日历没有新建日程的权限。": "Feishu is connected, but the enabled calendars do not allow new events.",
+  "已连接的日历不允许新建日程，请选择可写日历。": "The connected calendars do not allow new events. Select a writable calendar.",
+  "日程尚未写入": "Events not saved",
+  "正在同步…": "Syncing…",
+  "下载 .ics": "Download .ics",
+  "调整日历权限后可直接重试，也可下载日程文件自行导入。": "Retry after updating calendar permissions, or download the events and import them manually.",
+  "权限未知": "Permissions unknown",
+  "可新建": "Can add events",
+  "不可新建": "Cannot add events",
   // Plan.tsx
   "今天": "Today",
   "日历": "Calendar",

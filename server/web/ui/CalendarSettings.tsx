@@ -1,7 +1,8 @@
 // 设置页的「日历」：连接 iCloud、飞书、其他 CalDAV、Google 账户和 ICS 订阅地址（只读，个人账户不用 Google 授权），每个日历显示 / 算忙，助理写日历的权限和工作时间。
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Trash2 } from "lucide-react";
-import { CalAPI, type CalAccount, type CalCalendar, type CalPrefs, type CalSetup } from "../lib/calendar";
+import { canCreate } from "../../src/calendar/access";
+import { CalAPI, eventTarget, type CalAccount, type CalCalendar, type CalPrefs, type CalSetup } from "../lib/calendar";
 import { useStore } from "../lib/store";
 import { takeGoogleResult } from "../lib/google";
 import { Toggle, errorText, formatTime, useConfirm } from "./common";
@@ -114,7 +115,7 @@ export function CalendarSection() {
               <span>{t("助理写入的日历")}</span>
               <select className="select" value={s.prefs.agentCalendar ?? ""} onChange={(e) => setPrefs({ agentCalendar: e.target.value || null })}>
                 <option value="">{t("默认（{name}）", { name: s.calendars.find((c) => c.id === s.agentCalendar)?.name ?? t("主日历") })}</option>
-                {s.calendars.filter((c) => c.writable).map((c) => <option key={c.id} value={c.id}>{t("{calendar}（{account}）", { calendar: c.name, account: s.accounts.find((a) => a.id === c.account)?.name ?? "" })}</option>)}
+                {s.calendars.filter((c) => c.writable && eventTarget(c)).map((c) => <option key={c.id} value={c.id}>{t("{calendar}（{account}）", { calendar: c.name, account: s.accounts.find((a) => a.id === c.account)?.name ?? "" })}</option>)}
               </select>
             </div>
 
@@ -185,7 +186,8 @@ function AccountRow({ a, calendars, onRemove, onCalendar }: {
       {calendars.map((c) => (
         <div key={c.id} className="cal-cal">
           <i style={{ background: colorOf(c) }} />
-          <span className="n">{c.name}{!c.writable && <small>{t("只读")}</small>}</span>
+          <span className="n">{c.name}{(!c.writable || !canCreate(c)) && <small>{c.creation === "unknown" ? t("权限未知") :
+            canCreate(c) ? t("可新建") : c.writable ? t("不可新建") : t("只读")}</small>}</span>
           <label title={t("在日历里显示，并同步")}><input type="checkbox" checked={c.enabled} onChange={(e) => onCalendar(c.id, { enabled: e.target.checked })} />{t("显示")}</label>
           <label title={t("助理找空档时把这个日历里的事件算作忙")}><input type="checkbox" checked={c.busy} disabled={!c.enabled} onChange={(e) => onCalendar(c.id, { busy: e.target.checked })} />{t("算忙")}</label>
         </div>
