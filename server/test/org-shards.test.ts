@@ -165,17 +165,24 @@ test("Typical Chinese tokens and rare terms keep authorized hits across a sparse
   assert.equal(candidates(db,["a"],"MRC1001",["also"]).docs[0].id,"only");
 });
 
-test("Upgrade replaces legacy generation triggers and rollback cannot replay a metadata stamp",()=>{
+test("Four-column workers can downgrade, invalidate metadata and return without reusing rolled-back stamps",()=>{
   const {db,seed}=fixture();
   seed("x");
-  db.exec("DROP TRIGGER team_epoch_document_grants_INSERT");
-  db.exec(`CREATE TRIGGER team_epoch_document_grants_INSERT AFTER INSERT ON document_grants BEGIN
-    UPDATE team_generation SET version=version+1 WHERE singleton=1;
-  END`);
-  const legacy=db.exec<{name:string}>("SELECT name FROM sqlite_schema WHERE name GLOB 'team_epoch_*'").toArray();
-  for(const {name} of legacy)if(name!=="team_epoch_document_grants_INSERT")db.exec("DROP TRIGGER "+name);
-  db.exec("ALTER TABLE team_generation DROP COLUMN nonce");
+  const legacy=()=>db.exec(`INSERT OR IGNORE INTO team_generation VALUES(1,1,0,
+    CASE WHEN EXISTS(SELECT 1 FROM team_passages) THEN 0 END)`);
+  // Begin at the schema of an older instance.
+  db.exec("DROP TRIGGER team_metadata_change");
+  db.exec("DROP TABLE team_metadata_epoch");
+  legacy();
   initKnowledge(db);
+  legacy();
+  indexGeneration(db);
+  const oldStamp=metadataStamp(db);
+  assert.ok(oldStamp);
+  db.exec("UPDATE team_generation SET version=version+1,deadline=NULL WHERE singleton=1");
+  assert.notEqual(metadataStamp(db),oldStamp);
+  initKnowledge(db);
+  legacy();
   indexGeneration(db);
   const first=metadataStamp(db);
   db.exec("BEGIN");
@@ -253,4 +260,19 @@ test("Availability metadata never authorizes a query after a signature change or
   db.exec("UPDATE team_passages SET vector=NULL WHERE id='allowed'");
   assert.ok((await run()).partial);
   assert.equal(embed.mock.callCount(),2);
+});
+
+test("Pre-release inline nonces are moved off the generation row on upgrade",()=>{
+  const {db}=fixture();
+  db.exec("ALTER TABLE team_generation ADD COLUMN nonce TEXT");
+  db.exec("DROP TRIGGER team_epoch_document_grants_INSERT");
+  db.exec(`CREATE TRIGGER team_epoch_document_grants_INSERT AFTER INSERT ON document_grants BEGIN
+    UPDATE team_generation SET version=version+1,nonce=hex(randomblob(16)) WHERE singleton=1;
+  END`);
+  initKnowledge(db);
+  db.exec("INSERT OR IGNORE INTO team_generation VALUES(1,1,0,NULL)");
+  indexGeneration(db);
+  const before=metadataStamp(db);
+  db.exec("INSERT INTO document_grants VALUES('x','reader')");
+  assert.notEqual(metadataStamp(db),before);
 });

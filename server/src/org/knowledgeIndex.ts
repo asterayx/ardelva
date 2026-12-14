@@ -246,7 +246,7 @@ const installed=new WeakSet<SqlStorage>();
 const stamped=new WeakSet<SqlStorage>();
 function initGeneration(db:SqlStorage){
   db.exec(`CREATE TABLE IF NOT EXISTS team_generation (
-      singleton INTEGER PRIMARY KEY, version INTEGER NOT NULL, deadline INTEGER, cursor INTEGER, nonce TEXT);
+      singleton INTEGER PRIMARY KEY, version INTEGER NOT NULL, deadline INTEGER, cursor INTEGER);
     CREATE TABLE IF NOT EXISTS team_placement (n INTEGER PRIMARY KEY,room TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS team_by_room ON team_placement(room);
     CREATE INDEX IF NOT EXISTS team_effective_from ON space_items(json_extract(extra,'$.effectiveFrom')) WHERE kind='memory';
@@ -262,25 +262,30 @@ function initGeneration(db:SqlStorage){
     END;
     INSERT OR IGNORE INTO team_generation(singleton,version,deadline,cursor) VALUES(1,1,0,
       CASE WHEN EXISTS(SELECT 1 FROM team_passages) THEN 0 END);`);
-  // A rolled-back transaction can reuse a numeric generation. Couple the
-  // metadata cache to a random identity stored by the same UPDATE as the
-  // counter. No cache fill requires a database write.
-  const columns=db.exec<{name:string}>("PRAGMA table_info(team_generation)").toArray();
-  if(!columns.some(c=>c.name==="nonce"))db.exec("ALTER TABLE team_generation ADD COLUMN nonce TEXT");
-  const oldTriggers=new Set(db.exec<{name:string}>(`SELECT name FROM sqlite_schema WHERE type='trigger'
-    AND name GLOB 'team_epoch_*' AND sql NOT LIKE '%nonce=%'`).toArray().map(row=>row.name));
+  // Keep team_generation at four fields: earlier workers insert by
+  // position. The separate nonce is replaced within the same transaction,
+  // including writes by downgraded workers. Numeric versions alone can be
+  // reused after rollback. Reading or filling the cache writes nothing.
+  db.exec(`CREATE TABLE IF NOT EXISTS team_metadata_epoch(singleton INTEGER PRIMARY KEY,nonce TEXT NOT NULL);
+    INSERT OR IGNORE INTO team_metadata_epoch VALUES(1,hex(randomblob(16)));
+    CREATE TRIGGER IF NOT EXISTS team_metadata_change AFTER UPDATE OF version ON team_generation BEGIN
+      UPDATE team_metadata_epoch SET nonce=hex(randomblob(16)) WHERE singleton=1;
+    END;`);
+  // Repair pre-release snapshots that briefly put nonce in the main table.
+  const inline=db.exec<{name:string}>("PRAGMA table_info(team_generation)").toArray().some(c=>c.name==="nonce");
   const existing=tables(db);
   for(const table of ["team_passages","space_items","spaces","space_grants","space_categories",
     "team_tree","groups","members","group_members","document_access","document_grants"]){
     if(!existing.has(table))continue;
     for(const op of ["INSERT","UPDATE","DELETE"]){
       const name=`team_epoch_${table}_${op}`;
-      if(oldTriggers.has(name))db.exec("DROP TRIGGER "+name);
+      if(inline)db.exec("DROP TRIGGER IF EXISTS "+name);
       db.exec(`CREATE TRIGGER IF NOT EXISTS ${name} AFTER ${op} ON ${table} BEGIN
-        UPDATE team_generation SET version=version+1,nonce=hex(randomblob(16))${table==="space_items"?",deadline=0":""} WHERE singleton=1;
+        UPDATE team_generation SET version=version+1${table==="space_items"?",deadline=0":""} WHERE singleton=1;
       END;`);
     }
   }
+  if(inline)db.exec("ALTER TABLE team_generation DROP COLUMN nonce");
   installed.add(db);
   stamped.add(db);
 }
@@ -290,7 +295,8 @@ function initGeneration(db:SqlStorage){
 export function metadataStamp(db:SqlStorage) {
   if(!stamped.has(db))return;
   const row=db.exec<{nonce:string;version:number}>(`SELECT nonce,version FROM team_generation
-    WHERE singleton=1 AND nonce IS NOT NULL AND (deadline IS NULL OR deadline>${clock})`).toArray()[0];
+    JOIN team_metadata_epoch USING(singleton)
+    WHERE singleton=1 AND (deadline IS NULL OR deadline>${clock})`).toArray()[0];
   return row && row.nonce+":"+row.version;
 }
 
@@ -311,7 +317,7 @@ export function indexGeneration(db:SqlStorage):number {
   // once and schedule the next one using the same SQLite statement clock.
   const boundary=(key:string)=>`SELECT min(json_extract(extra,'$.${key}')) at FROM space_items
     WHERE kind='memory' AND json_extract(extra,'$.${key}')>${clock}`;
-  db.exec(`UPDATE team_generation SET version=version+1,${stamped.has(db)?"nonce=hex(randomblob(16)),":""}deadline=(SELECT min(at) FROM (
+  db.exec(`UPDATE team_generation SET version=version+1,deadline=(SELECT min(at) FROM (
     ${boundary("effectiveFrom")} UNION ALL ${boundary("effectiveUntil")}))
     WHERE singleton=1 AND deadline<=${clock}`);
   return state().version;
