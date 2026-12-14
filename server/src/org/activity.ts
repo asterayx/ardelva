@@ -109,7 +109,7 @@ export function activity(
     }
     if (!target) {
       sql += ` UNION ALL SELECT 'v'||rev,author,modified,'version','',rev,'','','','',0,'' FROM space_versions WHERE item=?
-    UNION ALL SELECT id,author,created,'comment',text,0,'','',reply,mention,resolved,'' FROM space_visible_comments WHERE item=?`;
+    UNION ALL SELECT id,author,created,'comment',text,0,'','',reply,mention,resolved,'' FROM space_visible_comments_v2 WHERE item=?`;
       args.push(item.id, item.id);
     }
     args.push(Number(b.since) || 0);

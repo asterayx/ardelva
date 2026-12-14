@@ -1,3 +1,4 @@
+import { activeFact } from "./factPolicy";
 import { terms } from "../rag/lexical";
 import { check } from "./spaceError";
 
@@ -14,12 +15,12 @@ export function initDiscussion(db: SqlStorage) {
     CREATE TABLE IF NOT EXISTS space_answer_refs(
       comment TEXT PRIMARY KEY, refs TEXT NOT NULL, chatVersion INTEGER NOT NULL
     );
-    CREATE VIEW IF NOT EXISTS space_shared_sources AS
+    CREATE VIEW IF NOT EXISTS space_shared_sources_v2 AS
       SELECT i.id,i.space,i.rev,i.kind,i.title,i.modified,coalesce(a.version,0) accessVersion
       FROM space_items i LEFT JOIN document_access a ON a.item=i.id
       WHERE i.deleted=0 AND coalesce(a.inherit,1)=1
-        AND (i.kind IN ('note','meeting') OR (i.kind='memory' AND json_extract(i.extra,'$.approved')=1));
-    CREATE VIEW IF NOT EXISTS space_visible_comments AS
+        AND (i.kind IN ('note','meeting') OR (i.kind='memory' AND ${activeFact}));
+    CREATE VIEW IF NOT EXISTS space_visible_comments_v2 AS
       SELECT c.rowid AS cursor,c.* FROM space_comments c
       WHERE c.ai=0 OR EXISTS (
         SELECT 1 FROM space_answer_refs a JOIN space_items chat ON chat.id=c.item
@@ -28,7 +29,7 @@ export function initDiscussion(db: SqlStorage) {
         AND NOT EXISTS (
           SELECT 1 FROM json_each(a.refs) ref
           WHERE NOT EXISTS (
-            SELECT 1 FROM space_shared_sources s
+            SELECT 1 FROM space_shared_sources_v2 s
             WHERE s.space=chat.space AND s.id=json_extract(ref.value,'$[0]')
               AND s.rev=json_extract(ref.value,'$[1]') AND s.accessVersion=json_extract(ref.value,'$[2]')
           )
@@ -52,7 +53,7 @@ function selectSources(db: SqlStorage, space: string, question: string, ids: unk
   // questions with no overlapping terms. No dependency on the enterprise index.
   const words = terms(question).slice(0, 16);
   const memories = db.exec<Source>(`SELECT i.id,i.rev,i.accessVersion,i.title,substr(v.text,1,3000) text
-      FROM space_shared_sources i JOIN space_versions v ON v.item=i.id AND v.rev=i.rev
+      FROM space_shared_sources_v2 i JOIN space_versions v ON v.item=i.id AND v.rev=i.rev
       WHERE i.space=? AND i.kind='memory'
       ORDER BY (SELECT coalesce(sum(CASE
         WHEN substr(w.value,1,1)='=' THEN 100*(instr(i.title||' '||substr(v.text,1,3000),substr(w.value,2))>0)
@@ -61,7 +62,7 @@ function selectSources(db: SqlStorage, space: string, question: string, ids: unk
     space, JSON.stringify(words)).toArray();
   if (!Array.isArray(ids) || !ids.length) return memories;
   const explicit = db.exec<Source>(`SELECT i.id,i.rev,i.accessVersion,i.title,substr(v.text,1,3000) text
-      FROM space_shared_sources i JOIN space_versions v ON v.item=i.id AND v.rev=i.rev
+      FROM space_shared_sources_v2 i JOIN space_versions v ON v.item=i.id AND v.rev=i.rev
       WHERE i.space=? AND i.kind IN ('note','meeting') AND i.id IN (SELECT value FROM json_each(?))
       ORDER BY i.id LIMIT 5`, space, JSON.stringify(ids.slice(0,5))).toArray();
   return [...memories,...explicit];
@@ -74,7 +75,7 @@ export function discussionContext(db: SqlStorage, space: string, chat: string, q
   const remember = (id:string, rev:number, acl = 0) => dependencies.set(id, acl ? [id,rev,acl] : [id,rev]);
   for (const s of selected) remember(s.id,s.rev,s.accessVersion);
   const recent = db.exec<{text:string; ai:number; refs:string | null}>(`
-    SELECT c.text,c.ai,a.refs FROM space_visible_comments c
+    SELECT c.text,c.ai,a.refs FROM space_visible_comments_v2 c
     LEFT JOIN space_answer_refs a ON a.comment=c.id
     WHERE c.item=? ORDER BY c.cursor DESC LIMIT 12`, chat);
   const thread = [];
@@ -98,7 +99,7 @@ export function discussionContext(db: SqlStorage, space: string, chat: string, q
 export function verifyDiscussion(db: SqlStorage, space: string, chat: string, refs: unknown) {
   check(Array.isArray(refs) && refs.length <= maxDependencies);
   const current = db.exec<{id:string; rev:number; accessVersion:number}>(`
-    SELECT i.id,i.rev,i.accessVersion FROM json_each(?) r JOIN space_shared_sources i
+    SELECT i.id,i.rev,i.accessVersion FROM json_each(?) r JOIN space_shared_sources_v2 i
     ON i.id=json_extract(r.value,'$[0]') AND i.rev=json_extract(r.value,'$[1]')
       AND i.accessVersion=coalesce(json_extract(r.value,'$[2]'),0)
     WHERE i.space=?`, JSON.stringify(refs),space).toArray();

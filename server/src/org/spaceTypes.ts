@@ -58,6 +58,11 @@ export interface Item {
   assignee?: string;
   done?: boolean;
   due?: string;
+  factType?: "fact" | "decision" | "rule" | "experience";
+  effectiveFrom?: number;
+  effectiveUntil?: number;
+  supersedes?: {id: string; rev: number};
+  supersessionRev?: number;
   approved?: boolean;
   approvedRev?: number;
   approvedBy?: string;

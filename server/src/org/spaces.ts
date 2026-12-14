@@ -10,6 +10,7 @@ import { folderRank, initAccess, policy, grant, excluded, directOps, setAccess }
 import { extensions, markdownDocument, tableDocument, splitDocument } from "../library";
 import { parseIconProp, parseTags } from "../notes/paths";
 import { FileUpload, fileSource, type ObjectFile } from "./spaceFiles";
+import { factProposal, checkedPredecessor, usableFact } from "./factPolicy";
 import { discussionContext, initDiscussion, verifyDiscussion } from "./discussion";
 import { activity, initActivity, record, tableVersion } from "./activity";
 import { copyTables } from "./tableCopy";
@@ -33,7 +34,9 @@ type ItemRow = {
 };
 const itemCols = "id,title,kind,rev,author,modified,deleted,extra";
 function meta({ extra, ...row }: ItemRow): Item {
-  return { ...row, ...JSON.parse(extra), format:formatOf(row.kind), filename:documentName(row.title,row.kind) };
+  // Listing a new item must not reveal the ID of a now-restricted predecessor.
+  const {supersedes: _, ...metadata} = JSON.parse(extra);
+  return { ...row, ...metadata, format:formatOf(row.kind), filename:documentName(row.title,row.kind) };
 }
 function content(value: unknown, max = 250000) {
   check(typeof value === "string" && value.length <= max, "内容过长", 400);
@@ -281,7 +284,7 @@ export class Spaces {
     const items = this.db.exec<ItemRow & { matched: number }>(
       `SELECT i.*,
       (instr(lower(i.title),?)>0 OR instr(lower(v.text),?)>0 OR EXISTS(
-        SELECT 1 FROM space_visible_comments WHERE item=i.id AND instr(lower(text),?)>0)) matched
+        SELECT 1 FROM space_visible_comments_v2 WHERE item=i.id AND instr(lower(text),?)>0)) matched
       FROM space_items i JOIN space_versions v ON v.item=i.id AND v.rev=i.rev
       WHERE i.space=? AND i.deleted=0 ORDER BY i.modified DESC`,
       q,
@@ -710,7 +713,7 @@ export class Spaces {
         db.exec("DELETE FROM pending_space_files WHERE id=?", key);
       }
       if (kind === "task") text = taskDocument(text, { title, assignee: String(b.assignee ?? actor), due: String(b.due ?? ""), done: b.done === true }, this.members());
-      const extra = kind === "task" ? this.task(s, actor, key, taskMetadata(text, this.members(), String(b.assignee ?? actor))) : kind === "memory" ? { approved: false } : {};
+      const extra = kind === "task" ? this.task(s, actor, key, taskMetadata(text, this.members(), String(b.assignee ?? actor))) : kind === "memory" ? { approved: false, ...factProposal(db,space,key,b,{},admin) } : {};
       if(kind === "task") Object.assign(extra, { taskMarkdown: true });
       if(formatOf(kind)==="markdown")Object.assign(extra,{tags:parseTags(text),icon:parseIconProp(text)});
       db.exec(
@@ -735,6 +738,14 @@ export class Spaces {
       .toArray()[0];
     check(row && (!row.deleted || (op === "restore" && editor)), "内容不存在", 404);
     const item = meta(row);
+    if (item.kind === "memory") {
+      const prior = JSON.parse(row.extra).supersedes;
+      if (prior && (!get || (admin && db.exec(
+        "SELECT 1 FROM space_items WHERE id=? AND space=? AND kind='memory' AND deleted=0",
+        prior.id, space).toArray().length && !this.hidden(actor,manager,space).includes(prior.id)))) {
+        item.supersedes = prior;
+      }
+    }
     if(standalone){
       item.title=item.title.split("/").at(-1)!;
       item.filename=documentName(item.title,item.kind);
@@ -798,7 +809,7 @@ export class Spaces {
           for(const [key,prefix] of [["groups","g:"],["users","u:"]] as const)
             attrs.access[key]=Object.fromEntries(rules.filter(x=>x.subject.startsWith(prefix)).map(x=>[x.subject.slice(2),x.role]));
         }
-        attrs.comments=db.exec("SELECT id,item,author,text,created,reply,mention,resolved,ai FROM space_visible_comments WHERE item=? ORDER BY cursor",id).toArray();
+        attrs.comments=db.exec("SELECT id,item,author,text,created,reply,mention,resolved,ai FROM space_visible_comments_v2 WHERE item=? ORDER BY cursor",id).toArray();
         for(const action of ["review","change","agree"]){
           for(let offset=0;;offset+=50){
             const page=activity(db,item,actor,rank,"activity",{action,offset},()=>{});
@@ -823,14 +834,14 @@ export class Spaces {
       check(before === undefined || (typeof before === "number" && Number.isSafeInteger(before) && before > 0), "评论位置无效",400);
       const comments = db.exec<{cursor:number}>(`SELECT c.*,
         (SELECT coalesce(max(o.base)+1,0) FROM space_comment_ops o WHERE o.item=c.item AND o.comment=c.id) AS version,
-        (SELECT substr(q.text,1,120) FROM space_visible_comments q WHERE q.item=c.item AND q.id=c.reply) AS quoted
-        FROM space_visible_comments c WHERE c.item=? AND c.cursor<? ORDER BY c.cursor DESC LIMIT ?`,
+        (SELECT substr(q.text,1,120) FROM space_visible_comments_v2 q WHERE q.item=c.item AND q.id=c.reply) AS quoted
+        FROM space_visible_comments_v2 c WHERE c.item=? AND c.cursor<? ORDER BY c.cursor DESC LIMIT ?`,
         id,before ?? Number.MAX_SAFE_INTEGER,op==="detail"?51:-1).toArray();
       const more = op==="detail" && comments.length>50;
       if (more) comments.pop();
       const commentPage = {
         comments:comments.reverse(), commentsBefore:more?comments[0].cursor:null,
-        commentCount:db.exec<{n:number}>("SELECT COUNT(*) n FROM space_visible_comments WHERE item=?",id).one().n
+        commentCount:db.exec<{n:number}>("SELECT COUNT(*) n FROM space_visible_comments_v2 WHERE item=?",id).one().n
       };
       if (before!==undefined) return commentPage;
       return {
@@ -848,7 +859,7 @@ export class Spaces {
       };
     }
     if (op === "evidence") {
-      check(internalAI && (item.kind !== "memory" || item.approved));
+      check(internalAI && (item.kind !== "memory" || usableFact(db,id,item.rev,space)));
       if(b.mode==="writing"){
         check(editor && formatOf(item.kind)==="markdown","需要文档编辑权限",403);
         check(b.rev===item.rev,"文档已更新，请刷新",409);
@@ -885,7 +896,7 @@ export class Spaces {
               short(source.id),
             )
             .toArray()[0];
-          check(doc && !this.hidden(actor,manager,room.id).includes(doc.id) && (["note", "meeting"].includes(doc.kind) || (doc.kind === "memory" && meta(doc).approved)));
+          check(doc && !this.hidden(actor,manager,room.id).includes(doc.id) && (["note", "meeting"].includes(doc.kind) || (doc.kind === "memory" && usableFact(db,doc.id,doc.rev,room.id))));
           return {
             space: room.name,
             title: doc.title,
@@ -965,7 +976,7 @@ export class Spaces {
       const reply = typeof b.reply === "string" ? b.reply : "";
       if (reply)
         check(
-          db.exec("SELECT 1 FROM space_visible_comments WHERE item=? AND id=?", id, reply).toArray().length,
+          db.exec("SELECT 1 FROM space_visible_comments_v2 WHERE item=? AND id=?", id, reply).toArray().length,
           "评论不存在",
           404,
         );
@@ -1022,7 +1033,7 @@ export class Spaces {
         check(receipt.comment===comment && receipt.target===target && receipt.base===b.version,"操作标识已使用",409);
         return {ok:true};
       }
-      const prior=db.exec<{resolved:number}>("SELECT resolved FROM space_visible_comments WHERE item=? AND id=?",id,comment).toArray()[0];
+      const prior=db.exec<{resolved:number}>("SELECT resolved FROM space_visible_comments_v2 WHERE item=? AND id=?",id,comment).toArray()[0];
       check(prior,"评论不存在",404);
       const current=db.exec<{n:number}>("SELECT coalesce(max(base)+1,0) n FROM space_comment_ops WHERE item=? AND comment=?",id,comment).one().n;
       if (b.operation) check(b.version===current && typeof b.resolved==="boolean","讨论状态已变化，请刷新",409);
@@ -1129,8 +1140,19 @@ export class Spaces {
       if(item.kind === "task") extra.taskMarkdown = true;
       if(formatOf(item.kind)==="markdown")Object.assign(extra,{tags:parseTags(next),icon:parseIconProp(next)});
       if (item.kind === "memory") {
+        if (op === "save") {
+          Object.assign(extra,factProposal(db,space,id,b,item,admin));
+          if (b.supersedes !== undefined) delete extra.supersessionRev;
+        }
         if (op !== "approve") extra.approved = false;
         if (extra.approved) {
+          const old = checkedPredecessor(db,space,item,b,now);
+          // Both source revisions change inside the same Org transaction.
+          // Reuse the normal revocation path so the ledger and index update.
+          if (old) {
+            this.run(actor,"POST",["spaces",space,"approve",old.id],{rev:old.rev},false,false,orgAdmin);
+            extra.supersessionRev = item.rev + 1;
+          }
           extra.approvedRev = item.rev + 1;
           extra.approvedBy = actor;
           delete extra.reviewRequired;
