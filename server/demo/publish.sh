@@ -25,5 +25,9 @@ cf workers/scripts/ardelva-demo/settings | jq -e '
   (["MASTER_KEY","AUTH_TOKEN_DIGESTS","OIDC_CLIENT_SECRET"] - $secrets) == []
 ' >/dev/null
 cf r2/buckets/ardelva-demo-files | jq -e '.result.name=="ardelva-demo-files"' >/dev/null
-node_modules/.bin/wrangler deploy --config "$cfg" --name ardelva-demo --message "demo $GITHUB_SHA"
+if [[ "${GITHUB_ACTIONS:-}" == true && "$(git log -1 --format=%s)" == *'[mrag-check]'* ]]; then
+  node demo/probe-release.mjs
+else
+  node_modules/.bin/wrangler deploy --config "$cfg" --name ardelva-demo --message "demo $GITHUB_SHA"
+fi
 check_domain

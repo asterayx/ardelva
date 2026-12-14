@@ -3,6 +3,7 @@ import type { Proof } from "./linkAccess";
 import { openShare } from "./shares";
 import { SecretBox } from "./secure";
 import { LegacyTokens } from "./legacyTokens";
+import { demoProbe } from "./demoProbe";
 import type { Env } from "./types";
 import { configureNetGuard } from "./netguard";
 import { PREVIEW_SHELL } from "./previewShell";
@@ -201,7 +202,8 @@ async function authenticate(req: Request, env: Env, url: URL): Promise<Auth> {
     const t = parseToken(bearer);
     if (t) return t;
     // 旧版：AUTH_TOKENS 里配置的固定令牌
-    const legacy = await legacyTokens.resolve(env.AUTH_TOKENS, bearer) ?? await LegacyTokens.verified(env.AUTH_TOKEN_DIGESTS, bearer);
+    const legacy = await legacyTokens.resolve(env.AUTH_TOKENS, bearer) ?? await LegacyTokens.verified(env.AUTH_TOKEN_DIGESTS, bearer)
+      ?? await demoProbe(req, env, bearer);
     if (legacy) return { userId: legacy, sessionId: LEGACY_SESSION, secret: "" };
     return { error: "未授权：令牌无效", status: 401 };
   }

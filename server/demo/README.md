@@ -114,3 +114,7 @@
 - `firstTextMs` 和 `answerMs` 分别是客户端请求到首段正文和完整结果的时间。各段分位数不能直接相加。
 
 `node test/rag-web.mjs` 使用可控数据流验证长回答、滚动与断流。运行 `npm run embed:build` 后，`node test/enterprise-web.mjs` 通过内嵌页模拟宿主验证原生桥接。需要 Playwright Chromium，可用 CHROMIUM_PATH 指定浏览器。
+
+## 一次性记忆验收
+
+仅在已获授权的 Demo 合并标题含 `[mrag-check]` 时启用。发布作业为全新模拟账号生成 256 位随机令牌，仅在内存中使用，向 Worker 配置写入摘要、版本、开始时间。凭据从生成时起六分钟失效，后续普通发布不带该变量。不改变原有固定令牌或 SSO，不分配组织身份。仅限 Demo 域名、同一版本和指定个人接口，不支持换取 Cookie、WebSocket、配置写入、组织接口。独立脚本通过标准输入接收令牌，检查版本与账号，使用合成资料，最后删除本次记忆。仅保存脱敏的 MRAG_DEMO_RESULT 行。失联中断时不能保证删除成功，须核对结果中的清理状态。空账号及服务审计元数据可保留。
