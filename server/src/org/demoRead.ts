@@ -26,7 +26,7 @@ export async function demoRead(env: Env, req: Request, url: URL, session: string
   const noStore = {"cache-control":"private, no-store"};
   if (basic) {
     const value = path==="/api/me"
-      ? {userId,sessionId:session,name:null,email:null,demoOrg:org.id}
+      ? {userId,sessionId:session,name:null,email:null,demoOrg:org.id,personalStorage:"local"}
       : {orgs:[{...org,role:"admin"}],invites:[],single:true,spacesEnabled:true,canCreate:false};
     return Response.json(value,{headers:noStore});
   }

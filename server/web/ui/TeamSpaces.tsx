@@ -196,7 +196,7 @@ export function TeamSpaces({ menu, native = false, demoReader }: { menu: ReactNo
   const org = paused ? undefined : current?.id;
   const directory:Directory = children => (
     <>
-      {!demoReader&&<TopBar menu={menu} title="" capsule={data?.single?t("企业知识库"):t("团队空间")} />}
+      {(!demoReader || menu)&&<TopBar menu={menu} title="" capsule={data?.single?t("企业知识库"):t("团队空间")} />}
       <div className="page">
         <div className={"page-inner team"+(data?.single?" company-library":"")}>
           {(!data?.single || !current) && <header className="team-scope">

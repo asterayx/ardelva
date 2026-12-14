@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Link, useLocation } from "wouter";
 import { LogOut, ShieldCheck } from "lucide-react";
 import { auth } from "../lib/api";
@@ -45,7 +45,7 @@ function Directory({org}:{org:string}){
   </section>;
 }
 
-export default function DemoWorkspace({org}:{org:string}){
+export default function DemoWorkspace({org,menu}:{org:string;menu?:ReactNode}){
   const [path]=useLocation();
   const [info,show]=useState<OrgInfo>();
   const [error,fail]=useState("");
@@ -59,10 +59,10 @@ export default function DemoWorkspace({org}:{org:string}){
     try {await auth.logout();location.replace("/")}
     catch(e){fail(errorText(e))}
   }
-  const tabs=[["/",t("管理中心")],["/spaces",t("企业知识库")],["/members",t("成员")],["/usage",t("用量")]];
-  return <div className="shell demo-workspace">
-    <main className="main">
+  const tabs=[["/org/"+org,t("管理中心")],["/spaces",t("企业知识库")],["/members",t("成员")],["/usage",t("用量")]];
+  return <>
       <header className="demo-bar">
+        {menu}
         <img alt="" width="26" height="26" src={symbol}/>
         <strong>{info?.name??"Ardelva"}</strong>
         <span><ShieldCheck size={15}/>{t("只读管理员")}</span>
@@ -75,6 +75,5 @@ export default function DemoWorkspace({org}:{org:string}){
         <div className="page" key={path}><div className="page-inner">
           {info&&(path==="/members"?<Directory org={org}/>:path==="/usage"?<UsageTab info={info}/>:<Center info={info} readOnly/>)}
         </div></div>}
-    </main>
-  </div>;
+  </>;
 }
