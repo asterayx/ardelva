@@ -177,6 +177,7 @@ Swift 端 `SearchHit.Kind` 是带关联值的枚举，这里展开成 `kind` + `
   "conversationChunks": 42,          // 对话知识库片段数
   "indexed": "120/123",              // 已有向量 / 总数（记忆 + 片段）；都为空时为 "—"
   "vocabulary": ["张三", "Ardelva"], // 从记忆里提取的语音识别热词（不含用户自定义热词）
+  "excludedVocabulary": ["旧项目"], // 已排除的自动热词，独立于生成结果保存
   "speechFixes": [{"wrong": "安德瓦", "right": "Ardelva", "at": 1765400000000}], // 确认过的语音识别纠错
   "status": "正在建立索引 32/120" | null,   // 后台任务进度
   "lastError": "提取记忆失败：…" | null,
@@ -322,9 +323,19 @@ Swift 端 `SearchHit.Kind` 是带关联值的枚举，这里展开成 `kind` + `
 - `POST /api/memory/speech-fixes`，`{ "wrong", "right" }`：手动添加（直接算确认过），返回 `{ "speechFixes": [...] }`。
 - `DELETE /api/memory/speech-fixes/:wrong`：删除，返回 `{ "speechFixes": [...] }`；没有这一条时 404。
 
+- Web 用 `PATCH /api/memory/speech-fixes` 提交 `{previous, next}`。新增时 previous 为 null，删除时 next 为 null。编辑和删除带回原记录（含 at），服务端核对后一次写入，冲突返回 409。next 只需 wrong 和 right。
+
+### 个人语音词库
+
+服务器按账号管理。Web 从 `GET /api/memory` 读取自动热词、排除名单和纠错规则，从 `GET /api/config` 读取开关与自定义词。修改设置走 `POST /api/config/ops` 的 settings 补丁，并附上同级 baseRev（配置版本），冲突返回 409。收到 memory_changed 或 config_changed 后刷新相应数据。
+
+`PUT /api/memory/vocabulary/exclusions` 接收 `{"word":"旧项目","excluded":true}`。false 表示恢复。只有当前有效的自动热词可新增排除，恢复后仍需有效记忆来源。排除按 NFKC 和小写匹配，重新生成时保留，手工指定的热词和纠错独立生效。
+
+`GET /api/speech-hints` 返回服务端按纠错正确写法、自定义词、自动热词顺序去重的个人提示（最多 100 个）。关闭 speechMemoryHints 时提示为空，已确认的替换仍生效。组织文档由服务器再合并组织词库，组织优先。
+
 ### POST /api/memory/vocabulary/refresh → 202
 
-重新从记忆生成语音识别热词。响应 `{"ok": true, "queued": true}`。
+重新从记忆生成语音识别热词。响应 `{"ok": true, "queued": true}`。传 `{"wait":true}` 时等待完成，成功返回 200 和 `{vocabulary}`，失败保留之前的生成结果。
 
 ### POST /api/memory/documents → 202
 

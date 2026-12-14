@@ -83,6 +83,8 @@ export function applyOps(current: UserConfig, ops: ConfigOp[]): ApplyResult {
         if (!op.patch || typeof op.patch !== "object") { bad("设置格式错误"); break; }
         for (const [k, v] of Object.entries(op.patch)) {
           if (SERVER_SETTINGS.has(k)) continue;
+          if (v != null && ((k === "speechCustomWords" && typeof v !== "string") ||
+              (k === "speechMemoryHints" && typeof v !== "boolean"))) { bad("语音词库设置格式错误"); continue; }
           if (k === "brand") {
             if (v === null) { delete c.settings.brand; continue; }
             if (!v || typeof v !== "object" || Array.isArray(v)) { bad("品牌设置格式错误"); continue; }

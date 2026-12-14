@@ -640,7 +640,7 @@ test("HTTP 接口", async () => {
   r = await http(h, "GET", "");
   assert.equal(r.status, 200);
   assert.deepEqual(Object.keys(r.body).sort(),
-    ["conversationChunks", "coreChars", "documents", "indexed", "knowledge", "lastConsolidation", "lastError", "memories", "migration", "pending", "speechFixes", "status", "vocabulary"]);
+    ["conversationChunks", "coreChars", "documents", "excludedVocabulary", "indexed", "knowledge", "lastConsolidation", "lastError", "memories", "migration", "pending", "speechFixes", "status", "vocabulary"]);
   assert.equal(r.body.memories.length, 2);
   assert.equal(r.body.indexed, "2/2");
   // 修改
@@ -800,4 +800,71 @@ test("自动记忆须有本轮用户原话；助理和历史中的猜测不能�
   ]});
   await h.svc.afterTurn("E",[msg("user","我是记者"),msg("assistant","了解"),msg("user","我喜欢看原文"),msg("assistant","你住在温州")]);
   assert.deepEqual(snapshot(h).memories.map(x=>x.content),["用户喜欢看原文"]);
+});
+
+test("排除自动热词跨重启和重新生成保留，手动来源独立，恢复时仍须有有效来源", async () => {
+  const h = harness();
+  const m = await h.svc.add("青岚小组的项目叫 Ardelva，也写作 ＡＲＤＥＬＶＡ", "工作");
+  h.complete = () => '{"terms":["Ardelva","青岚","编造词"]}';
+  const generate = () => http(h, "POST", "/vocabulary/refresh", { wait: true });
+  const exclude = (word: string, excluded: boolean) => http(h, "PUT", "/vocabulary/exclusions", { word, excluded });
+  assert.deepEqual((await generate()).body.vocabulary, ["Ardelva", "青岚"]);
+  assert.equal((await exclude("编造词", true)).status, 409);
+  assert.equal((await exclude("Ardelva", true)).status, 200);
+  assert.equal((await exclude("Ardelva", true)).status, 200);
+  assert.deepEqual(snapshot(h).excludedVocabulary, ["Ardelva"]);
+  h.complete = () => '{"terms":["ＡＲＤＥＬＶＡ","青岚"]}';
+  assert.deepEqual((await generate()).body.vocabulary, ["青岚"]);
+  const restart = harness({ sql: h.sql });
+  assert.deepEqual(restart.svc.speechHints(), ["青岚"]);
+  assert.deepEqual(harness().svc.excludedVocabulary(), []);
+  h.config.settings.speechCustomWords = "Ardelva、ardelva";
+  assert.deepEqual(h.svc.speechHints(), ["Ardelva", "青岚"]);
+  h.config.settings.speechCustomWords = "";
+  h.svc.saveSpeechFix({ wrong: "安德瓦", right: "Ardelva" });
+  assert.deepEqual(h.svc.speechHints(), ["Ardelva", "青岚"]);
+  h.svc.removeSpeechFix("安德瓦");
+  assert.deepEqual((await exclude("Ardelva", false)).body.vocabulary, ["ＡＲＤＥＬＶＡ", "青岚"]);
+  await exclude("青岚", true);
+  await http(h, "DELETE", "/" + m!.id);
+  assert.deepEqual((await exclude("青岚", false)).body.vocabulary, []);
+  assert.deepEqual(h.svc.speechHints(), []);
+});
+
+test("词库生成失败保留上次结果，重复请求只调用一次，记忆中途变化时不提交", async () => {
+  const h = harness();
+  await h.svc.add("项目叫青岚", "工作");
+  const generate = () => http(h, "POST", "/vocabulary/refresh", { wait: true });
+  h.complete = () => '{"terms":["青岚"]}';
+  await Promise.all([generate(), generate()]);
+  assert.equal(h.calls.filter(c => c.system === vocabSystem).length, 1);
+  h.complete = () => "invalid";
+  assert.equal((await generate()).status, 502);
+  assert.deepEqual(h.svc.speechHints(), ["青岚"]);
+  h.complete = () => '{"terms":["青岚"]}';
+  assert.equal((await generate()).status, 200);
+  assert.equal(snapshot(h).lastError, null);
+  h.complete = async () => {
+    await h.svc.add("小组在苏州办公", "工作");
+    return '{"terms":[]}';
+  };
+  assert.equal((await generate()).status, 502);
+  assert.deepEqual(h.svc.speechHints(), ["青岚"]);
+});
+
+test("词库纠错支持原子改名，拒绝重复、过期提交和无效输入", async () => {
+  const h = harness();
+  const edit = (previous: unknown, next: unknown) => http(h, "PATCH", "/speech-fixes", { previous, next });
+  const rule = { wrong: "安德瓦", right: "Ardelva" };
+  assert.equal((await edit(null, { ...rule, right: rule.wrong })).status, 400);
+  assert.equal((await edit(null, null)).status, 400);
+  const saved = (await edit(null, rule)).body.speechFixes[0];
+  assert.equal((await edit(null, rule)).status, 409);
+  const changed = (await edit(saved, { wrong: "青蓝", right: "青岚" })).body.speechFixes[0];
+  assert.deepEqual(h.svc.speechHints(), ["青岚"]);
+  assert.equal((await edit(saved, null)).status, 409);
+  assert.equal((await edit({ ...changed, at: 0 }, rule)).status, 409);
+  assert.deepEqual((await edit(changed, null)).body.speechFixes, []);
+  assert.equal((await edit(changed, rule)).status, 409);
+  assert.deepEqual(h.svc.speechHints(), []);
 });

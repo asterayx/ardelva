@@ -146,6 +146,7 @@ export class PageEditError extends Error {}
 
 const newBatch = () => crypto.randomUUID().toUpperCase();
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const termKey = (word: string) => word.normalize("NFKC").toLowerCase();
 const DAY_H = 3600 * 1000;
 
 const memoryKey = (s: string) => s.normalize("NFKC").trim().replace(/\s+/g, " ").replace(/[。.]$/, "");
@@ -1785,11 +1786,27 @@ export class MemoryService {
       .slice(0, 400).map((m) => m.content);
   }
 
+  excludedVocabulary(): string[] {
+    return JSON.parse(this.db.meta("speech.excluded") ?? "[]");
+  }
+
+  // Store the user's decisions independently of the replaceable model output.
+  setExcluded(word: string, excluded: boolean): boolean {
+    const list = this.excludedVocabulary();
+    const matches = (w: string) => termKey(w) === termKey(word);
+    if (list.some(matches) === excluded) return true;
+    if (excluded && !this.vocabulary().includes(word)) return false;
+    this.db.setMeta("speech.excluded", JSON.stringify(excluded ? [...list, word] : list.filter(w => !matches(w))));
+    this.deps.changed();
+    return true;
+  }
+
   vocabulary(): string[] {
     this.ensureLoaded();
     if (!this.speechVocabulary.length) return [];
     const text = this.vocabularySources().join("\n");
-    return this.speechVocabulary.filter((w) => !/[\x00-\x1f\x7f]/.test(w) && text.includes(w));
+    const excluded = new Set(this.excludedVocabulary().map(termKey));
+    return this.speechVocabulary.filter((w) => !excluded.has(termKey(w)) && !/[\x00-\x1f\x7f]/.test(w) && text.includes(w));
   }
 
   /// 识别时用的提示词：自定义热词在前，记忆热词在后，去重
@@ -1801,7 +1818,7 @@ export class MemoryService {
     const out: string[] = [];
     // 识别纠错的正确写法最优先（待确认的也算：多一个热词无害）
     for (const w of [...this.allSpeechFixes().map((f) => f.right), ...st.speechCustomTerms, ...this.vocabulary()]) {
-      const k = w.normalize("NFKC").toLowerCase();
+      const k = termKey(w);
       if (seen.has(k)) continue;
       seen.add(k);
       out.push(w);
@@ -1834,6 +1851,18 @@ export class MemoryService {
     this.deps.changed();
   }
 
+  // Compare and replace in a single write, including renaming the misrecognized form.
+  editSpeechFix(previous: SpeechFix | null, next: SpeechFix | null): boolean {
+    const list = this.speechFixes();
+    const index = previous ? list.findIndex(f => f.wrong === previous.wrong) : -1;
+    if (previous && (index < 0 || list[index].right !== previous.right || list[index].at !== previous.at)) return false;
+    if (next && list.some((f, i) => i !== index && f.wrong === next.wrong)) return false;
+    if (next) list[index < 0 ? list.length : index] = { ...next, at: Date.now() };
+    else if (index >= 0) list.splice(index, 1);
+    this.writeSpeechFixes(list);
+    return true;
+  }
+
   /// 确认一条纠错：同一个错误写法只留最新的
   saveSpeechFix(f: SpeechFix): void {
     this.writeSpeechFixes([...this.speechFixes().filter((x) => x.wrong !== f.wrong), { wrong: f.wrong, right: f.right, at: Date.now() }]);
@@ -1859,33 +1888,37 @@ export class MemoryService {
   }
 
   /// 没有词表，或者记忆有了明显变化时重新生成
-  refreshVocabularyIfNeeded(): Promise<void> {
+  async refreshVocabularyIfNeeded(): Promise<void> {
     this.ensureLoaded();
-    if (!this.settings.speechUseMemory || this.memories.length < 3) return Promise.resolve();
+    if (!this.settings.speechUseMemory || this.memories.length < 3) return;
     const at = Number(this.db.meta("speech.vocab.at") ?? NaN);
-    if (!Number.isFinite(at)) return this.refreshVocabulary();
     const changed = this.memories.filter((m) => m.updated > at).length;
-    if (changed >= 5 || (changed > 0 && Date.now() - at > 12 * DAY_H)) return this.refreshVocabulary();
-    return Promise.resolve();
+    if (!Number.isFinite(at) || changed >= 5 || (changed > 0 && Date.now() - at > 12 * DAY_H))
+      await this.refreshVocabulary();
   }
 
-  refreshVocabulary(): Promise<void> {
-    return this.enqueue(async () => {
-      this.ensureLoaded();
-      const input = this.vocabularySources().join("\n");
-      if (!input) { this.saveVocabulary([]); return; }
+  // Concurrent refreshes share one model call and its result, independent of other background jobs.
+  private generating?: Promise<string | null>;
+
+  refreshVocabulary(): Promise<string | null> {
+    if (this.generating) return this.generating;
+    let error: string | null = null;
+    this.generating = this.enqueue(async () => {
       try {
-        const out = await this.complete(vocabSystem, input);
-        const terms = parseTerms(out);
-        if (!terms) {
-          this.lastError = "生成语音热词失败：模型输出无法解析";
-          return;
-        }
-        this.saveVocabulary(terms.filter((w) => !/[\x00-\x1f\x7f]/.test(w) && input.includes(w)));
+        this.ensureLoaded();
+        const input = this.vocabularySources().join("\n");
+        const terms = input ? parseTerms(await this.complete(vocabSystem, input)) : [];
+        if (!terms) throw new Error("模型输出无法解析");
+        if (input !== this.vocabularySources().join("\n")) throw new Error("记忆已变化，请重试");
+        if (this.lastError?.startsWith("生成语音热词失败")) this.lastError = null;
+        this.saveVocabulary(terms.filter(w => !/[\x00-\x1f\x7f]/.test(w) && input.includes(w)));
       } catch (err) {
         this.lastError = `生成语音热词失败：${errText(err)}`;
+        error = trError(this.lang, this.lastError);
+        this.deps.changed();
       }
-    });
+    }).then(() => error).finally(() => { this.generating = undefined; });
+    return this.generating;
   }
 
   // MARK: 统计 / 清空
@@ -1917,6 +1950,7 @@ export class MemoryService {
       conversationChunks: this.chunks.filter((c) => c.source === "conversation").length,
       indexed: this.indexedRatio(),
       vocabulary: this.vocabulary(),
+      excludedVocabulary: this.excludedVocabulary(),
       speechFixes: this.speechFixes(),
       status: this.status && trError(this.lang, this.status),
       lastError: this.lastError && trError(this.lang, this.lastError),
