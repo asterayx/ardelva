@@ -206,6 +206,22 @@ async function exerciseReplicas(a,b,dev) {
   assert.equal(moved.note.path,"更名.md");
   assert.equal(moved.content,"新内容");
   console.log("binary conflict and rename with edit OK");
+  await b.context().setOffline(true);
+  await call(b,"PUT","/notes/file",{id:note.id,path:moved.note.path,baseRev:moved.note.rev,content:"离线修改保留"});
+  await call(a,"DELETE","/notes/file?id="+note.id);
+  await sync(a);
+  await b.context().setOffline(false);
+  await sync(b);
+  await b.reload();
+  await b.locator(".shell .main").waitFor();
+  await sync(b);
+  const recovery=await b.evaluate(async()=>{
+    const {useReplica,backupDevice}=await import("/web/lib/personalSync.ts");
+    return [useReplica.getState().recovery,(await (await backupDevice(true)).text()).includes("离线修改保留")];
+  });
+  assert.deepEqual(recovery,[1,true]);
+  assert.ok(!(await dev.api("GET","/notes?since=0")).changes.some(m=>!m.deleted && m.path===moved.note.path));
+  console.log("remote delete, offline draft, restart and recovery export OK");
   await dev.api("PUT","/notes/file",{path:"邮件/模拟清单.md",baseRev:0,content:"- [ ] 模拟后台任务"});
   await b.waitForFunction(async()=>Object.values((await import("/web/lib/notes.ts")).useNotes.getState().notes).some(n=>n.path==="邮件/模拟清单.md"));
   await call(a,"POST",url+"/rows/delete",{ids:[row.id]});

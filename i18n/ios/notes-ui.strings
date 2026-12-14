@@ -376,3 +376,6 @@
 "确认同步本机资料" = "Connect this library";
 "将本机文档、附件和表格与当前账号合并？共用账号请勿继续。" = "Merge this device’s documents, attachments and tables with the current account? Do not continue on a shared account.";
 "未保存" = "Not saved";
+
+"已删除文件的本机恢复稿" = "Local copies of deleted files";
+"本机待同步 %lld 项" = "%lld local changes pending";

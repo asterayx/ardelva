@@ -77,6 +77,8 @@ final class NotesStore {
         var account = ""
         /// 已开始隔离旧目录，未完成前禁止使用旧清单同步。
         var switching: Bool? = nil
+        var pending: NoteSync.Pending? = nil
+        var lastAudit: Date? = nil
     }
 
     @ObservationIgnored weak var cloud: CloudSession?
@@ -109,6 +111,8 @@ final class NotesStore {
     /// 「最近打开」存在 UserDefaults 里，改动时加一，让侧栏跟着刷新
     private(set) var recentVersion = 0
     private(set) var lastSync: Date?
+    private(set) var recoveryFiles: [URL] = []
+    private(set) var pendingCount = 0
     var syncError: String?
     /// 上次同步冲突时另存的副本（提示可以点开它，对照后合并、删除）
     var syncConflictPath: String?
@@ -174,6 +178,10 @@ final class NotesStore {
     @ObservationIgnored private var scanGeneration = 0
 
     private func setItems(_ found: [String: Item]) {
+        let recovery = url(".ardelva-recovery")
+        recoveryFiles = Self.scan(recovery).values.filter { !$0.isDir }
+            .map { recovery.appendingPathComponent($0.path) }.sorted { $0.path < $1.path }
+        pendingCount = state.pending?.items.count ?? 0
         items = found.values.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
         childIndex = nil
         NotificationCenter.default.post(name: .localNotesChanged, object: nil)
@@ -733,10 +741,30 @@ final class NotesStore {
     }
 
     /// 保存一篇笔记（编辑器自动保存、存为笔记）。之后安排同步
+    private func mutate(_ path: String, to: String? = nil, delete: Bool = false, _ action: () throws -> Void) throws {
+        guard state.switching != true else { throw CloudError.notConfigured }
+        guard !state.account.isEmpty else { return try action() }
+        let before = state.pending
+        var pending = before ?? NoteSync.Pending()
+        pending.record(path, to: to, delete: delete, entries: state.entries)
+        var next = state
+        next.pending = pending
+        try JSONEncoder().encode(next).write(to: stateURL, options: .atomic)
+        state = next
+        pendingCount = pending.items.count
+        do { try action() }
+        catch {
+            state.pending = before
+            saveState()
+            throw error
+        }
+        if isSyncing { again = true }
+    }
+
     func write(_ path: String, _ content: String, sync: Bool = true) throws {
         let u = url(path)
         try fm.createDirectory(at: u.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data(content.utf8).write(to: u, options: .atomic)
+        try mutate(path) { try Data(content.utf8).write(to: u, options: .atomic) }
         refreshItem(path)
         if sync { scheduleSync(after: 2) }
     }
@@ -774,7 +802,7 @@ final class NotesStore {
 
     func mkdir(_ path: String) throws {
         guard let p = NotePaths.normalize(path) else { throw NotesError.badPath }
-        try fm.createDirectory(at: url(p), withIntermediateDirectories: true)
+        try mutate(p) { try fm.createDirectory(at: url(p), withIntermediateDirectories: true) }
         reload()
         scheduleSync(after: 1)
     }
@@ -789,7 +817,7 @@ final class NotesStore {
             ? items.filter { $0.isMarkdown && $0.path.hasPrefix(from + "/") }.map { ($0.path, to + $0.path.dropFirst(from.count)) }
             : (NotePaths.isMarkdown(from) ? [(from, to)] : [])
         try fm.createDirectory(at: url(to).deletingLastPathComponent(), withIntermediateDirectories: true)
-        try fm.moveItem(at: url(from), to: url(to))
+        try mutate(from, to: to) { try fm.moveItem(at: url(from), to: url(to)) }
         movedPaths[from] = to
         for (o, n) in moved { movedPaths[o] = n }
         reload()
@@ -828,7 +856,7 @@ final class NotesStore {
     }
 
     /// 等待当前同步和排队的下一轮结束，确认每份输入仍是点按时的内容。
-    func confirmedSources(_ path: String, attachments: [String] = []) async throws -> (id: String, files: [String]) {
+    func confirmedSources(_ path: String, attachments: [String] = []) async throws -> (id: String, files: [String], revisions: [String: Int]) {
         let pending = CloudError.http(409, String(localized: "文件尚未同步或已变化，请核对后重试"))
         let sources = try ([path] + attachments).map { name -> (String, String) in
             guard let hash = syncFiles.hash(name) else { throw pending }
@@ -841,7 +869,8 @@ final class NotesStore {
                   entry.path == name, entry.hash == hash, syncFiles.hash(name) == hash else { throw pending }
             return id
         }
-        return (ids[0], Array(ids.dropFirst()))
+        let versions = state.entries.filter { ids.contains($0.key) }.mapValues(\.rev)
+        return (ids[0], Array(ids.dropFirst()), versions)
     }
 
     /// 分享前核对用户刚刚保存的版本。同步失败或产生冲突时，不能用旧版本代替。
@@ -879,7 +908,7 @@ final class NotesStore {
     }
 
     func delete(_ path: String) throws {
-        try fm.removeItem(at: url(path))
+        try mutate(path, delete: true) { try fm.removeItem(at: url(path)) }
         reload()
         scheduleSync(after: 1)
     }
@@ -900,7 +929,7 @@ final class NotesStore {
         let dir = folder(.attachments)
         let path = "\(dir)/\(name)"
         try fm.createDirectory(at: url(dir), withIntermediateDirectories: true)
-        try data.write(to: url(path), options: .atomic)
+        try mutate(path) { try data.write(to: url(path), options: .atomic) }
         reload()
         scheduleSync(after: 1)
         return name
@@ -1150,8 +1179,11 @@ final class NotesStore {
         repeat {
             again = false
             let r: NoteSync.Outcome
+            let sent = state.pending ?? NoteSync.Pending()
+            let audit = Date().timeIntervalSince(state.lastAudit ?? .distantPast) >= 86400
             do {
-                r = try await NoteSync.run(files: syncFiles, state: NoteSync.State(seq: state.seq, entries: state.entries),
+                let snapshot = NoteSync.State(seq: audit ? 0 : state.seq, entries: state.entries, identities: sent.identities)
+                r = try await NoteSync.run(files: syncFiles, state: snapshot,
                                            allowMassDelete: allowMassDelete, transport: Self.transport(api))
             } catch {
                 // 规则包本身出了问题（不该发生）：当作一次失败，状态不动
@@ -1165,7 +1197,15 @@ final class NotesStore {
                 return
             }
             apply(r)
-            saveState()
+            if r.cancelled != true && r.error == nil && pendingMassDelete == nil {
+                state.pending?.acknowledge(sent, entries: r.state.entries, files: syncFiles)
+                if audit { state.lastAudit = Date() }
+            }
+            guard saveState() else {
+                failStreak += 1
+                scheduleSync(after: SyncFailures.backoff(failStreak))
+                break
+            }
             if r.cancelled == true { break }
             if let e = r.error {
                 // 网络同步失败：不在界面上提示，记进统计，过一会儿自动再试
@@ -1250,9 +1290,18 @@ final class NotesStore {
         scheduleSync()
     }
 
-    private func saveState() {
-        if let d = try? JSONEncoder().encode(state) { try? d.write(to: stateURL, options: .atomic) }
-        refreshFolderIcons()
+    @discardableResult
+    private func saveState() -> Bool {
+        do {
+            try JSONEncoder().encode(state).write(to: stateURL, options: .atomic)
+            pendingCount = state.pending?.items.count ?? 0
+            refreshFolderIcons()
+            return true
+        } catch {
+            syncError = error.localizedDescription
+            SyncFailures.shared.record(.notes, error)
+            return false
+        }
     }
 
     /// 文件夹路径（NotePaths.key）→ 图标，从同步状态里取

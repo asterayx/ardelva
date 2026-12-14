@@ -676,10 +676,13 @@ test("回收站：删除放进回收站，文件夹算一项；恢复用原来�
   await s.purge();
   assert.equal(s.trash().entries.length, 0);
 
-  // 别处用同一个 id 写回来：回收站里那条作废
+  // 普通保存不能复活已删除的 ID，显式恢复保留原版本
   const z = await s.saveMd({ path: "z.md", content: "z", baseRev: 0 }, null);
   await s.remove({ id: z.note.id });
-  await s.saveMd({ id: z.note.id, path: "z.md", content: "z2", baseRev: 0 }, null);
+  await assert.rejects(s.saveMd({ id: z.note.id, path: "z.md", content: "z2", baseRev: 0 }, null), {status:409});
+  assert.equal(s.trashContent(z.note.id).content,"z");
+  await s.restore([z.note.id], null);
+  assert.equal(s.read({id:z.note.id}).content,"z");
   assert.equal(s.trash().entries.length, 0);
 });
 

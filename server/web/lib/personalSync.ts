@@ -7,8 +7,8 @@ import type { SyncState } from "../../core/sync";
 
 
 type Phase = "pending"|"syncing"|"synced"|"failed"|"migration"|"deletion";
-export const useReplica = create<{phase:Phase;error:string;conflicts:number;last:number;pendingItems:number;copy:string}>(()=>({
-  phase:"pending",error:"",conflicts:0,last:0,pendingItems:0,copy:"",
+export const useReplica = create<{phase:Phase;error:string;conflicts:number;last:number;pendingItems:number;recovery:number;copy:string}>(()=>({
+  phase:"pending",error:"",conflicts:0,last:0,pendingItems:0,recovery:0,copy:"",
 }));
 
 const signalChange = (kind:string,id:string|null=null) =>
@@ -16,7 +16,7 @@ const signalChange = (kind:string,id:string|null=null) =>
 
 // Serialize network runs across tabs, never take the write lock across a fetch.
 // A local commit during a download invalidates the snapshot and causes a fresh pass.
-async function round(user:string, consent:boolean, mass:boolean, restore:boolean) {
+async function round(user:string, consent:boolean, mass:boolean, restore:boolean,audit:boolean) {
   const valid=()=>auth.syncedLibrary && auth.userId===user && !auth.changed();
   const check=()=>{ if (!valid()) throw Error("登录身份已更新"); };
   check();
@@ -27,8 +27,13 @@ async function round(user:string, consent:boolean, mass:boolean, restore:boolean
     state:await store.read("remote.notes") as SyncState|undefined,
     client:await store.read("replica.id") as string|undefined,
     synced:await store.read("replica.local"),
+    lastAudit:Number(await store.read("replica.audit")??0),
+    pending:Number(await store.read("replica.pending")??0),
   }));
   const {client,bytes,state}=snapshot;
+  check();
+  useReplica.setState({pendingItems:snapshot.pending});
+  audit ||= Date.now()-snapshot.lastAudit>=86400000;
   if (!client) {
     // No upload of a previously device-only library until its owner links it.
     if (bytes && !consent) {
@@ -67,9 +72,10 @@ async function round(user:string, consent:boolean, mass:boolean, restore:boolean
       if (!(data instanceof Blob)) throw Error("本机附件缺失");
       return data;
     };
-    const notes=await syncDocuments(db,state??{seq:0,entries:{}},remote,readBlob,writes,client,mass,restore);
+    const initial=state??{seq:0,entries:{}};
+    const notes=await syncDocuments(db,audit?{...initial,seq:0}:initial,remote,readBlob,writes,client,mass,restore);
     const localSeq=Number(sql.exec("SELECT coalesce(max(seq),0) s FROM notes").one().s);
-    const saved=notes.changed || !state || notes.state.seq!==state.seq || localSeq!==snapshot.synced;
+    const saved=audit || snapshot.pending>0 || notes.changed || !state || notes.state.seq!==state.seq || localSeq!==snapshot.synced;
     if (saved) {
       writes.set("remote.notes",notes.state);
       writes.set("replica.local",localSeq);
@@ -89,10 +95,15 @@ async function round(user:string, consent:boolean, mass:boolean, restore:boolean
       const res=await remote("/personal/tables",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(input)});
       if (!res.ok) throw Error((await res.json()).error || "表格同步失败");
       return res.json();
-    }).catch(e=>{tableError=e;return null;});
+    },audit).catch(e=>{tableError=e;return null;});
     const changed=!!tables?.changed;
     const conflicts=Number(sql.exec("SELECT count(*) n FROM tbl_meta WHERE k LIKE 'conflict.%'").one().n);
+    const recovery=Number(sql.exec("SELECT count(*) n FROM notes_meta WHERE k LIKE 'recovery/%'").one().n);
     if (saved || changed) {
+      if (!tableError) {
+        writes.set("replica.pending",null);
+        if (audit) writes.set("replica.audit",Date.now());
+      }
       if (notes.changed || changed || cleanTrash) writes.set("sqlite",changed?db.export():beforeTables);
       const committed=await withLibrary(user,async store=>{
         check();
@@ -106,7 +117,8 @@ async function round(user:string, consent:boolean, mass:boolean, restore:boolean
       for(const id of tables?.touched??[]) signalChange("tables",id);
     }
     if(notes.conflicts.length) useReplica.setState({copy:notes.conflicts.at(-1)?.copy??""});
-    useReplica.setState({conflicts});
+    check();
+    useReplica.setState({conflicts,recovery,pendingItems:tableError?snapshot.pending:0});
     if (tableError) throw tableError;
     return false;
   } finally {db.close();}
@@ -120,6 +132,7 @@ export function stopPersonal() {
   ready=false;
   again=false;
   failures=0;
+  useReplica.setState({phase:"pending",error:"",conflicts:0,recovery:0,last:0,pendingItems:0,copy:""});
 }
 export function schedulePersonal(delay=250) {
   if (!auth.syncedLibrary || auth.changed()) return;
@@ -130,17 +143,17 @@ export function schedulePersonal(delay=250) {
   timer=window.setTimeout(()=>void synchronize().catch(()=>{}),delay);
 }
 
-export function synchronize(consent=false,mass=false,restore=false):Promise<void> {
+export function synchronize(consent=false,mass=false,restore=false,audit=false):Promise<void> {
   if (!auth.syncedLibrary || auth.changed()) return Promise.reject(Error("登录身份已更新"));
   const user=auth.userId;
   if (active) {
-    if (!consent && !mass && !restore) return active;
+    if (!consent && !mass && !restore && !audit) return active;
     // A foreground click must survive an already-running background check.
     // Never carry approval across a sign-out or an account change.
     const pending=active, token=auth.token;
     return pending.catch(()=>{}).then(()=>{
       if (auth.userId!==user || token!==auth.token || auth.changed()) throw Error("登录身份已更新");
-      return synchronize(consent,mass,restore);
+      return synchronize(consent,mass,restore,audit);
     });
   }
   window.clearTimeout(timer);
@@ -151,8 +164,8 @@ export function synchronize(consent=false,mass=false,restore=false):Promise<void
     await navigator.locks.request("ardelva.sync."+user,async()=>{
       do {
         again=false;
-        if (await round(user,consent,mass,restore)) again=true;
-        mass=restore=false;
+        if (await round(user,consent,mass,restore,audit)) again=true;
+        mass=restore=audit=false;
       } while (again && current());
     });
     if (!current()) return;
@@ -173,7 +186,7 @@ export function synchronize(consent=false,mass=false,restore=false):Promise<void
 }
 
 // Explicit export before linking. Nothing leaves the browser through this path.
-export async function backupDevice() {
+export async function backupDevice(recoveryOnly=false) {
   const user=auth.userId;
   const { ZipWriter }=await import("../../src/export/zip");
   const SQL=await engine;
@@ -182,8 +195,15 @@ export async function backupDevice() {
     const db=new SQL.Database(bytes);
     try {
       const zip=new ZipWriter();
-      zip.add("library.sqlite",bytes);
       const sql=sqlAdapter(db);
+      for (const row of sql.exec("SELECT k FROM notes_meta WHERE k LIKE 'recovery/%'").toArray()) {
+        const key=String(row.k), file=await store.read(key);
+        if (!(file instanceof Blob)) throw Error("本机恢复稿缺失");
+        zip.add(key,new Uint8Array(await file.arrayBuffer()));
+      }
+      if (auth.changed() || auth.userId!==user) throw Error("登录身份已更新");
+      if (recoveryOnly) return new Blob([zip.finish() as Uint8Array<ArrayBuffer>],{type:"application/zip"});
+      zip.add("library.sqlite",bytes);
       for(const r of sql.exec("SELECT path,content,blob_key FROM notes WHERE deleted=0 AND kind!='dir'").toArray()){
         if (r.blob_key) {
           const blob=await store.read(String(r.blob_key));
@@ -255,11 +275,16 @@ export async function personalRequest(path:string,init:RequestInit) {
       if (useReplica.getState().phase==="migration") throw new APIError("请先确认个人库同步",409);
       if (inputs.length) {
         const state=await withLibrary(user,store=>store.read("remote.notes")) as SyncState|undefined;
+        const versions:Record<string,number>={};
         for (const input of inputs) {
           const ack=state?.entries[input.id];
           if (!ack || ack.hash!==input.hash || ack.path!==input.path)
             throw new APIError("文件已变化，请核对同步后的内容再重试",409);
+          versions[input.id]=ack.rev;
         }
+        const headers=new Headers(init.headers);
+        headers.set("x-ardelva-revisions",JSON.stringify(versions));
+        init={...init,headers};
         check();
       }
     }

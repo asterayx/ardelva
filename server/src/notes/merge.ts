@@ -87,6 +87,13 @@ export function merge3(base: string, ours: string, theirs: string): MergeResult 
   if (ours === theirs) return { ok: true, text: ours };
   if (base === ours) return { ok: true, text: theirs };
   if (base === theirs) return { ok: true, text: ours };
+  // Concurrent first journal: infer a base only for identical templates with
+  // independent checklist additions. Ordinary prose and changed headings still conflict.
+  if (!base && /^## (?:TODAY|Jottings|随手记|今日要事|今日待办)\s*$/im.test(ours)) {
+    const skeleton = (s:string) => s.split("\n").filter(l => !/^- \[ \] \S/.test(l)).join("\n");
+    const common = skeleton(ours);
+    if (common !== ours && common !== theirs && common === skeleton(theirs)) base = common;
+  }
   const b = base.split("\n");
   const ha = diffLines(b, ours.split("\n"));
   const hb = diffLines(b, theirs.split("\n"));

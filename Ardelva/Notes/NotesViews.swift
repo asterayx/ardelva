@@ -241,6 +241,20 @@ struct NotesFolderView: View {
                         .buttonStyle(.bordered)
                     }
                 }
+                if folder.isEmpty && notes.pendingCount > 0 {
+                    Label("本机待同步 \(notes.pendingCount) 项", systemImage: "icloud.and.arrow.up")
+                        .appFont(.footnote).foregroundStyle(Theme.secondaryInk)
+                }
+                if folder.isEmpty && !notes.recoveryFiles.isEmpty {
+                    DisclosureGroup("已删除文件的本机恢复稿") {
+                        ForEach(notes.recoveryFiles, id: \.self) { file in
+                            ShareLink(item: file) {
+                                Label(file.lastPathComponent, systemImage: "square.and.arrow.up")
+                            }
+                        }
+                    }
+                    .appFont(.footnote)
+                }
                 if folder.isEmpty, let e = notes.syncError {
                     // 冲突时点一下打开副本对照；右边的 × 关掉提示
                     HStack(alignment: .top, spacing: 8) {

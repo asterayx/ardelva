@@ -3,7 +3,7 @@ import { backupDevice, conflictData, synchronize, useReplica } from "../../lib/p
 import { lang } from "../../lib/i18n";
 
 export default function ReplicaStatus() {
-  const {phase, error, conflicts, last, pendingItems, copy}=useReplica();
+  const {phase, error, conflicts, last, pendingItems, recovery, copy}=useReplica();
   const en=lang==="en";
   const migration=phase==="migration", deletion=phase==="deletion";
   const Icon=phase==="synced"?CloudCheck:phase==="syncing"?RefreshCw:phase==="failed"?CloudAlert:CloudUpload;
@@ -17,20 +17,22 @@ export default function ReplicaStatus() {
       "Merge this browser’s existing documents, attachments and tables with your account on this server? All devices using this account will see them. Do not proceed on a shared account.":
       "将此浏览器已有的个人文档、附件和表格与当前账号的服务器个人库合并？同账号的其他设备将能看到这些内容。共用账号请勿继续。")) return;
     if (deletion && !window.confirm(error+(en?". Delete on all devices?":"，确认从所有设备删除？"))) return;
-    void synchronize(migration,deletion).catch(()=>{});
+    void synchronize(migration,deletion,false,!migration && !deletion).catch(()=>{});
   }
-  async function download(backup=false) {
+  async function download(backup=false, drafts=false) {
     try {
     const link=document.createElement("a");
-    link.href=URL.createObjectURL(backup?await backupDevice():new Blob([JSON.stringify(await conflictData(),null,2)],{type:"application/json"}));
-    link.download=backup?"Ardelva-personal-library.zip":"Ardelva-table-conflicts.json";
+    link.href=URL.createObjectURL(backup?await backupDevice(drafts):new Blob([JSON.stringify(await conflictData(),null,2)],{type:"application/json"}));
+    link.download=drafts?"Ardelva-recovery.zip":backup?"Ardelva-personal-library.zip":"Ardelva-table-conflicts.json";
     link.click();
     setTimeout(()=>URL.revokeObjectURL(link.href),1000);
     } catch(e) {window.alert(String(e));}
   }
   return <div className="replica-status">
     <button type="button" className="btn ghost sm" disabled={phase==="syncing"} onClick={run}
-      title={error || (last?new Date(last).toLocaleString():text)}><Icon size={14}/>{text}</button>
+      title={error || (last?new Date(last).toLocaleString():text)}><Icon size={14}/>{text}{pendingItems>0 && !migration && phase!=="synced" ? " ("+pendingItems+")" : ""}</button>
+    {recovery>0 && <button type="button" className="btn ghost sm" onClick={()=>void download(true,true)}>
+      {en?"Export local drafts of deleted files":"导出已删除文件的本机恢复稿"} ({recovery})</button>}
     {migration && <button type="button" className="btn ghost sm" onClick={()=>void download(true)}>
       {en?"Back up local items":"备份本机资料"} ({pendingItems})</button>}
     {copy && <button type="button" className="btn ghost sm" onClick={()=>{window.alert(copy);useReplica.setState({copy:""});}}>

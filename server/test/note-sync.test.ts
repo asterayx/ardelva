@@ -189,7 +189,7 @@ test("改名和移动：本机改名按内容认出来（不是删了再建）�
   assert.deepEqual(rb.moved, { "草稿.md": "归档/定稿.md" });
 });
 
-test("删除：本机删了服务器跟着删；别处删了而本机没改过的跟着删，本机改过的留下并重新上传", async () => {
+test("删除：本机删了服务器跟着删；别处删了而本机没改过的跟着删，本机改过的移入恢复区", async () => {
   const sv = server(), a = device(sv, "手机"), b = device(sv, "电脑");
   a.put("一.md", "一\n"); a.put("二.md", "二\n"); a.put("三.md", "三\n");
   await a.sync(); await b.sync();
@@ -197,10 +197,14 @@ test("删除：本机删了服务器跟着删；别处删了而本机没改过�
   b.put("二.md", "二\n\n电脑上接着写的\n");
   await a.sync();
   assert.deepEqual(live(sv), ["三.md"]);
+  const result = await b.sync();
+  const recovery = result.notices[0];
+  assert.ok(recovery.kind === "recovery");
+  assert.match(recovery.copy,/^\.ardelva-recovery\//);
   await b.sync();
-  assert.deepEqual(b.paths(), ["三.md", "二.md"]);
-  assert.deepEqual(live(sv), ["三.md", "二.md"]);
-  assert.equal(onServer(sv, "二.md"), "二\n\n电脑上接着写的\n");
+  assert.equal(b.text("二.md"), null);
+  assert.deepEqual(live(sv), ["三.md"]);
+  assert.equal(b.text(recovery.copy), "二\n\n电脑上接着写的\n");
 });
 
 test("本机删了、别处刚好改了：不删，把最新内容取回来", async () => {
@@ -459,4 +463,95 @@ test("纯 Markdown 文件导入可唤醒同步，部分写入后中断仍通知�
     throw new Error("后续批次失败");
   }), /后续批次失败/);
   assert.deepEqual(notifications, [before, s.seq()]);
+});
+
+test("purged vs offline",async()=>{
+ const sv=server(),a=device(sv,"A"),b=device(sv,"B");
+ a.put("D.md","initial");await a.sync();await b.sync();
+ const id=sv.s.read({path:"D.md"}).note.id;
+ b.put("D.md","offline edit");
+ a.fs.remove("D.md");await a.sync();await sv.s.purge();
+
+ await b.sync(); assert.deepEqual(live(sv),[],"清空后旧设备离线修改不得直接重新发布")
+});
+test("late same body save after move",async()=>{
+ const {s}=server();
+ const {note}=await s.saveMd({path:"A.md",content:"first",baseRev:0},"desktop");
+ await s.move({id:note.id},"B.md","desktop");
+ const r=await s.saveMd({path:"A.md",content:"first",baseRev:note.rev,id:note.id},"late");
+ assert.equal(r.note.path,"B.md","旧保存请求不得撤销新路径")
+});
+test("native rename + edit", async()=>{
+ const sv=server(), d=device(sv,"Apple");
+ d.put("old.md","first");await d.sync();const id=sv.s.read({path:"old.md"}).note.id;
+ d.fs.move("old.md","new.md");d.put("new.md","second");
+ d.state.identities={"new.md":id};
+ assert.equal((await d.sync()).error,undefined);
+ assert.equal(sv.s.read({path:"new.md"}).note.id,id,"改名和编辑后仍应保留原对象标识")
+});
+test("concurrent first daily",async()=>{
+ const sv=server(), a=device(sv,"A"),b=device(sv,"B");
+ a.put("today.md","## TODAY\n- [ ] Buy milk");b.put("today.md","## TODAY\n- [ ] Buy fruit");
+ await a.sync(); await b.sync(); await a.sync(); assert.match(onServer(sv,"today.md"),/Buy fruit/,"两端追加的待办应共同出现在当日手帐")
+});
+test("duplicate retry of shared revision",async()=>{
+ const sv=server(), {s}=sv;
+ const {note}=await s.saveMd({path:"draft.md",content:"first",baseRev:0},"A");
+ await s.saveMd({id:note.id,path:note.path,content:"changed by A",baseRev:note.rev,client:"A"},"A");
+ const request={id:note.id,path:note.path,content:"changed by B",baseRev:note.rev,client:"B"};
+ const initial=await s.saveMd(request,"B"), retry=await s.saveMd(request,"B");
+ assert.equal(initial.conflict?.id,retry.conflict?.id,"相同请求重放不得生成第二个副本")
+});
+test("remote purge plus stale PUT retaining browser id", async()=>{
+ const sv=server(), {s}=sv;
+ const {note}=await s.saveMd({path:"draft.md",content:"first",baseRev:0},"A");
+ await s.remove({id:note.id},note.rev,"A");await s.purge();
+ await assert.rejects(s.saveMd({id:note.id,path:note.path,content:"changed by B",baseRev:note.rev,client:"B"},"B"), {status:409});
+ assert.deepEqual(live(sv),[],"旧 ID 的普通保存不得当作恢复操作")
+});
+
+test("首次手帐按实际模板合并两台设备的独立待办", async () => {
+  const remote = server(), a = device(remote,"A"), b = device(remote,"B");
+  const task = async (name:string) => {
+    const {s}=server();
+    const {note}=await s.addTask(name,null,null);
+    return {path:note.path, text:s.read({id:note.id}).content!};
+  };
+  const first=await task("复核预算"), second=await task("确认交期");
+  a.put(first.path,first.text);
+  b.put(second.path,second.text);
+  await a.sync();
+  await b.sync();
+  await a.sync();
+  assert.deepEqual(live(remote),[first.path]);
+  assert.equal(a.text(first.path),b.text(second.path));
+  assert.match(a.text(first.path)!,/复核预算/);
+  assert.match(a.text(first.path)!,/确认交期/);
+});
+
+test("移动推进版本，旧命令、旧改名、旧附件写入被拒绝", async () => {
+  const {s}=server();
+  const {note}=await s.saveMd({path:"原文.md",content:"初版"},"A");
+  const expected={[note.id]:note.rev};
+  assert.equal(s.matchesVersions(expected),true);
+  await s.move({id:note.id,from:note.path,baseRev:note.rev},"新名.md","A");
+  assert.equal(s.matchesVersions(expected),false);
+  await assert.rejects(s.move({id:note.id,from:note.path,baseRev:note.rev},"旧名.md","B"),{status:409});
+  await assert.rejects(s.saveMd({id:note.id,path:note.path,baseRev:note.rev,content:"旧写入"},"B"),{status:409});
+  const file=await s.saveBlob("a.png",new Uint8Array([1]),"image/png","A");
+  await s.remove({id:file.id},file.rev);
+  await assert.rejects(s.saveBlob(file.path,new Uint8Array([2]),"image/png","B",file.id,0),{status:409});
+});
+
+test("丢回执后重放旧修改不会覆盖同设备后续提交", async () => {
+  const {s}=server();
+  const {note}=await s.saveMd({path:"笔记.md",content:"v1"},"A");
+  const request={id:note.id,path:note.path,baseRev:note.rev,client:"A",content:"v2",
+    operation:[note.id,note.rev,sha(enc.encode("v2"))].join(":")};
+  const saved=await s.saveMd(request,"A");
+  const next=await s.saveMd({id:note.id,path:note.path,baseRev:saved.note.rev,client:"A",content:"v3"},"A");
+  const replay=await s.saveMd(request,"A");
+  assert.equal(replay.note.rev,next.note.rev);
+  assert.equal(replay.content,"v3");
+  await assert.rejects(s.saveMd({...request,content:"v4"},"A"),{status:409});
 });

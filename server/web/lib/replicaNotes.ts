@@ -91,8 +91,17 @@ export async function syncDocuments(db:Database, state:SyncState, remote:Remote,
   const done=step.value;
   if (done.error || done.cancelled) throw Error(done.error?.message || "个人文档同步中断");
   if (done.pendingMassDelete) throw new Error("待确认批量删除 "+done.pendingMassDelete+" 项");
-  if (done.notices.some(n=>n.kind!=="conflict")) throw Error("部分文件超过同步限制");
-  const conflicts=done.notices.filter(n=>n.kind==="conflict");
+  if (done.notices.some(n=>n.kind!=="conflict" && n.kind!=="recovery")) throw Error("部分文件超过同步限制");
+  for (const n of done.notices) {
+    if (n.kind!=="recovery") continue;
+    const f=files.get(n.copy);
+    if (!f) throw Error("无法保留本机恢复稿");
+    const key=n.copy.replace(".ardelva-recovery/","recovery/");
+    const data=f.blob || f.source?.blob_key ? await blob(f) : new Blob([content(f)??""]);
+    writes.set(key,data);
+    db.run("INSERT INTO notes_meta(k,v) VALUES(?,?)",[key,n.path]);
+  }
+  const conflicts=done.notices.flatMap(n=>n.kind==="conflict"?[n]:[]);
   const next=done.state.entries;
   const paths=new Set(Object.values(next).map(e=>pathKey(e.path)));
   if (paths.size!==Object.keys(next).length) throw Error("存在重名文件，暂时无法同步");

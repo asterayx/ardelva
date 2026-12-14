@@ -82,6 +82,38 @@ final class NoteSyncTests: XCTestCase {
         XCTAssertNil(r.state.entries.values.first { $0.path == "附件/a.bin" })
     }
 
+    @MainActor func testRenameAndEditWithRestart() async throws {
+        let original = server.add("old.md", Data("v1".utf8))
+        let initial = try await sync()
+        var pending = NoteSync.Pending()
+        pending.record("old.md", to: "new.md", entries: initial.state.entries)
+        XCTAssertTrue(files.move("old.md", "new.md"))
+        try put("new.md", "v2")
+        var snapshot = initial.state
+        let sent = try JSONDecoder().decode(NoteSync.Pending.self, from: JSONEncoder().encode(pending))
+        snapshot.identities = sent.identities
+        let result = try await sync(snapshot)
+        XCTAssertNil(result.error)
+        XCTAssertEqual(server.note("new.md")?.id, original.id)
+        XCTAssertEqual(server.text("new.md"), "v2")
+        pending.record("new.md", entries: result.state.entries)
+        pending.acknowledge(sent, entries: result.state.entries, files: files)
+        XCTAssertEqual(pending.items.count, 1)
+    }
+
+    @MainActor func testDeletionPreservesLocalDraftOutsideScan() async throws {
+        let original = server.add("gone.md", Data("v1".utf8))
+        let initial = try await sync()
+        try put("gone.md", "offline")
+        _ = try await server.transport.json("DELETE", "/notes/file?id=" + original.id, nil)
+        let result = try await sync(initial.state)
+        XCTAssertEqual(result.notices.first?.kind, "recovery")
+        XCTAssertEqual(read(try XCTUnwrap(result.notices.first?.copy)), "offline")
+        XCTAssertTrue(files.list().isEmpty)
+        _ = try await sync(result.state)
+        XCTAssertNil(server.note("gone.md"))
+    }
+
     @MainActor func testOfflineKeepsWhatWasDone() async throws {
         try put("a.md", "甲\n")
         try put("b.md", "乙\n")
@@ -180,6 +212,10 @@ private final class FakeServer: @unchecked Sendable {
                 case ("PUT", "/notes/file"):
                     let n = add(b["path"] as? String ?? "", Data((b["content"] as? String ?? "").utf8), id: b["id"] as? String)
                     return json(["note": meta(n)])
+                case ("POST", "/notes/move"):
+                    guard let id = b["id"] as? String, let n = notes[id], let dest = b["to"] as? String,
+                          n.rev == b["baseRev"] as? Int, n.path == b["from"] as? String else { return json(["error":"stale"],409) }
+                    return json(["moved":[meta(add(dest, n.data, id: id))], "relinked":[]])
                 case ("POST", "/notes/dir"):
                     var n = add(b["path"] as? String ?? "", Data())
                     n.kind = "dir"

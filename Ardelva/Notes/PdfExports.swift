@@ -55,8 +55,8 @@ final class PdfExportStore {
         guard let api = notes.cloudAPI else { return nil }
         guard let source = try? await notes.confirmedSources(path) else { return nil }
         let id = source.id
-        struct Body: Encodable { var id: String; var force: Bool? }
-        guard let job = try await api.request("POST", "/notes/pdf-export", body: Body(id: id, force: force ? true : nil), as: PdfExportResponse.self, timeout: 30).job else { return nil }
+        struct Body: Encodable { var id: String; var force: Bool?; var revisions: [String: Int] }
+        guard let job = try await api.request("POST", "/notes/pdf-export", body: Body(id: id, force: force ? true : nil, revisions: source.revisions), as: PdfExportResponse.self, timeout: 30).job else { return nil }
         if job.inProgress { mine.insert(job.id) }
         apply(job)
         return job

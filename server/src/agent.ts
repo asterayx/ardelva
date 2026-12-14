@@ -1,4 +1,4 @@
-import { applyTablePage, tablePage, type Change as TableChange } from "./tables/replica";
+import { applyReplicaUpload, type UploadBatch, tablePage, type Change as TableChange } from "./tables/replica";
 import { TableError as ReplicaError } from "./tables/engine";
 import { localNoteTools, localFolderTools } from "./notes/tools";
 import { KnowledgeHistory, type KnowledgeTurn } from "./org/knowledgeHistory";
@@ -1332,6 +1332,13 @@ export class UserAgent extends DurableObject<Env> {
     const m = req.method;
     const seg = path.split("/").filter(Boolean).map(decodeURIComponent);
 
+    const precondition=req.headers.get("x-ardelva-revisions");
+    if (precondition!==null) {
+      let versions: unknown;
+      try { versions=JSON.parse(precondition); } catch { return fail("文件版本无效",400); }
+      if (!this.notes.matchesVersions(versions)) return fail("文件已变化，请核对同步后的内容再重试",409);
+    }
+
     if (path === "/me" && m === "GET") {
       const profile = JSON.parse(this.store.getKV("profile") ?? "null") as Profile | null;
       return json({ userId: this.userId, ...(this.env.PERSONAL_STORAGE==="local"?{personalStorage:"local"}:this.env.PERSONAL_STORAGE==="sync"?{personalStorage:"sync"}:{}), sessionId: sid, email: profile?.email ?? null, name: profile?.name ?? null });
@@ -1488,6 +1495,10 @@ export class UserAgent extends DurableObject<Env> {
             const msg: ChatMessage = { ...newMessage("user"), ...body.message, role: "user", deviceId: sid && sid !== "legacy" ? sid : null };
             msg.id = (msg.id || crypto.randomUUID()).toUpperCase();
             if (msg.effort && !["low", "medium", "high"].includes(msg.effort)) msg.effort = null;
+            const revisions=msg.context?.revisions;
+            if ((revisions && !this.notes.matchesVersions(revisions)) ||
+                (precondition && !this.notes.matchesVersions(JSON.parse(precondition))))
+              return fail("文件已变化，请核对同步后的内容再重试",409);
             const evidence=body.localEvidence;
             if(msg.context?.local && (typeof evidence!=="string" || !evidence || evidence.length>220000))
               return fail("本机笔记内容无效或过长，请缩小范围",400);
@@ -1685,7 +1696,7 @@ export class UserAgent extends DurableObject<Env> {
 
     if (path === "/personal/tables" && m === "POST") {
       if (this.env.PERSONAL_STORAGE === "local") return fail("请使用本机个人知识库", 403);
-      const b = await req.json<{since:number;items?:TableChange[];directories?:string[]}>();
+      const b = await req.json<{since:number;items?:TableChange[];batch?:UploadBatch;directories?:string[]}>();
       if (!Number.isSafeInteger(b.since) || b.since < 0) return fail("同步版本无效", 400);
       const tables = this.tables, sql = this.ctx.storage.sql;
       const migrating = Array.isArray(b.directories) && b.directories.length === 2 &&
@@ -1703,12 +1714,13 @@ export class UserAgent extends DurableObject<Env> {
       }
       try {
         const seq = this.ctx.storage.transactionSync(() => {
-          const next = applyTablePage(sql,b.since,b.items!,true);
+          const next = applyReplicaUpload(sql,b.since,b.items!,b.batch);
+          if (next===b.since) return next;
           if (migrating && needsDirectories(sql) && b.directories!.every(id => sql.exec("SELECT 1 FROM tbl_tables WHERE id=?",id).toArray().length))
             sql.exec("INSERT INTO tbl_meta(k,v) VALUES('personal.directories',?)", JSON.stringify(b.directories));
           return next;
         });
-        if (b.items.length) tables.replicaCommitted(b.items.map(item => "definition" in item ? item.id : item.table));
+        if (seq!==b.since) tables.replicaCommitted(b.batch ? [] : b.items.map(item => "definition" in item ? item.id : item.table));
         return json({seq,more:false,items:[]});
       } catch(e) {
         if (e instanceof ReplicaError) return fail(e.message,e.status);

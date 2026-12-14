@@ -492,7 +492,7 @@ struct NoteAgentSheet: View {
         let chosen = files.filter { picked.contains($0.path) }
         Task {
             defer { preparing = false }
-            let source: (id: String, files: [String])
+            let source: (id: String, files: [String], revisions: [String: Int])
             do {
                 try await flushEdits?()
                 source = try await notes.confirmedSources(path, attachments: chosen.map(\.path))
@@ -501,6 +501,7 @@ struct NoteAgentSheet: View {
             let ref = MessageContext.NoteRef(id: source.id, path: path)
             // 写到这里时，回答结束后由这里写回笔记
             var ctx = MessageContext(note: ref, selection: sel, output: isFile ? "answer" : here != nil ? "note" : output)
+            ctx.revisions = source.revisions
             ctx.anchor = here?.context
             // 服务器按 id 读笔记附件
             ctx.files = source.files.isEmpty ? nil : source.files

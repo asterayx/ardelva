@@ -110,7 +110,7 @@ const REV_WINDOW = 10 * 60_000;
 /// 最近这么长时间内的版本全部保留（别的设备可能正拿它当合并基准）
 const REV_GRACE = 10 * 60_000;
 /// 写一版的是谁：client 见 saveMd；sent 是服务器合并前客户端交上来的原文
-type Writer = { client: string | null; sent?: string };
+type Writer = { client: string | null; sent?: string; operation?: string };
 const UUID = /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/;
 const enc = new TextEncoder();
 
@@ -150,7 +150,7 @@ export class NotesService {
       )`);
     // client：写这一版的客户端（登录会话，网页再加上标签页）；sent：服务器合并时，客户端交上来的原文（合并前）
     // at：服务器写入这一版的时间（精简历史版本用，见 saveRev；以前的版本为空，不参与精简）
-    addMissingColumns(this.d.sql, "note_revs", ["client TEXT", "sent TEXT", "at INTEGER"]);
+    addMissingColumns(this.d.sql, "note_revs", ["client TEXT", "sent TEXT", "at INTEGER", "operation TEXT"]);
     addMissingColumns(this.d.sql, "notes", ["derived TEXT", "icon TEXT"]);
     this.d.sql.exec("CREATE TABLE IF NOT EXISTS notes_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)");
     // 回收站：删除时的内容和附件文件留在这里，到期或手动清空时才真正删掉
@@ -535,6 +535,14 @@ export class NotesService {
     return p ? this.byPath(p) : null;
   }
 
+  matchesVersions(expected: unknown): boolean {
+    if (!expected || typeof expected!=="object" || Array.isArray(expected)) return false;
+    const pairs=Object.entries(expected);
+    return pairs.length>0 && pairs.length<=128 && pairs.every(([id,rev]) =>
+      UUID.test(id) && Number.isSafeInteger(rev) && this.d.sql.exec(
+        "SELECT 1 FROM notes WHERE id=? AND deleted=0 AND rev=?",id,rev).toArray().length===1);
+  }
+
   read(ref: { id?: string | null; path?: string | null }): { note: NoteMeta; content: string | null; blobKey: string | null } {
     const r = this.find(ref);
     if (!r || r.deleted) throw new NoteError("笔记不存在", 404);
@@ -878,8 +886,8 @@ export class NotesService {
   /// 合并时 baseRev 那一版被精简掉了就退回到它之前最近的一版（见 saveMd）。
   private saveRev(id: string, rev: number, content: string, hash: string, mtime: number, device: string | null, by?: Writer) {
     const now = Date.now();
-    this.d.sql.exec("INSERT OR REPLACE INTO note_revs (note_id, rev, content, hash, mtime, device, client, sent, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-      id, rev, content, hash, mtime, device, by?.client ?? null, by?.sent ?? null, now);
+    this.d.sql.exec("INSERT OR REPLACE INTO note_revs (note_id, rev, content, hash, mtime, device, client, sent, at, operation) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      id, rev, content, hash, mtime, device, by?.client ?? null, by?.sent ?? null, now, by?.operation ?? null);
     const rows = this.d.sql.exec<{ rev: number; client: string | null; sent: string | null; at: number | null }>(
       "SELECT rev, client, sent, at FROM note_revs WHERE note_id = ? ORDER BY rev ASC", id).toArray();
     const drop = thinRevisions(rows, now, REV_GRACE, REV_WINDOW);
@@ -916,7 +924,7 @@ export class NotesService {
   /// client：客户端标识（HTTP 上传时是登录会话，网页再加上标签页）。同一个客户端接连上传的各版是一条线上的，
   /// 后一版是在前一版上接着改的：baseRev 之后这个客户端自己又写过时，以它最后交上来的原文为合并基准，
   /// 不会把自己上一版当成别处的修改（上传被打断、没来得及记下新版本号时）
-  async saveMd(input: { id?: string | null; path: string; baseRev?: number; content: string; mtime?: number; client?: string | null }, device: string | null): Promise<SaveResult> {
+  async saveMd(input: { id?: string | null; path: string; baseRev?: number; content: string; mtime?: number; client?: string | null; operation?: string }, device: string | null): Promise<SaveResult> {
     const path = this.requirePath(input.path);
     if (!isMarkdown(path)) throw new NoteError("笔记文件要以 .md 结尾");
     if (typeof input.content !== "string") throw new NoteError("缺少 content");
@@ -928,9 +936,15 @@ export class NotesService {
     const reqId = input.id?.toUpperCase();
     if (reqId && !UUID.test(reqId)) throw new NoteError("id 不合法");
     const client = typeof input.client === "string" && input.client ? input.client.slice(0, 200) : null;
-    const by: Writer = { client };
+    // Sync operations are content addressed. Transport/session changes on a
+    // retry cannot turn an acknowledged edit into a new last-writer-wins edit.
+    const operation = input.operation;
+    if (operation !== undefined && (!reqId || operation !== [reqId,baseRev,hash].join(":")))
+      throw new NoteError("同步操作标识与提交内容不匹配",409);
+    const by: Writer = { client, operation };
 
     let cur = reqId ? this.byId(reqId) : this.byPath(path);
+    if (cur?.deleted || (!cur && baseRev > 0)) throw new NoteError("笔记已删除或不存在，请同步后另存", 409);
     // 客户端带了新 id，但这个路径上已经有别的笔记（两台设备各自新建了同名笔记）
     if (!cur && reqId) {
       const other = this.byPath(path);
@@ -939,28 +953,34 @@ export class NotesService {
     }
     if (cur && cur.kind !== "md") throw new NoteError("这个路径已经有同名的文件或文件夹", 409);
 
-    // 新建（或复活已删除的）
-    if (!cur || cur.deleted) {
-      if (this.occupied(path, cur?.id)) throw new NoteError("这个路径已被占用", 409);
-      const id = cur?.id ?? reqId ?? crypto.randomUUID().toUpperCase();
+    // 只有显式恢复才能重新启用已删除的 ID。
+    if (!cur) {
+      if (this.occupied(path)) throw new NoteError("这个路径已被占用", 409);
+      const id = reqId ?? crypto.randomUUID().toUpperCase();
       // 新建的是今天的手帐（比如删掉后重建）：今天在首页说过的话补回随心聊，补了就把内容返回给客户端
       const today = pathKey(path) === pathKey(this.dailyNotePath() ?? "");
       const full = today ? this.withTodayChats(content) : content;
-      const r = this.writeMd(id, path, full, full === content ? hash : await sha256Hex(full), (cur?.rev ?? 0) + 1, mtime, device, cur?.created, full === content ? by : { client, sent: content });
-      if (cur?.deleted) await this.forgetTrash(id);
+      const fullHash = full === content ? hash : await sha256Hex(full);
+      if (full !== content && (this.byId(id) || this.occupied(path))) return this.saveMd(input, device);
+      const r = this.writeMd(id, path, full, fullHash, 1, mtime, device, undefined, full === content ? by : { ...by, sent: content });
       return full === content ? { note: this.meta(r) } : { note: this.meta(r), content: full, merged: true };
     }
 
-    // 路径变了（客户端那边改了名）：按新路径
-    let target = cur.path;
-    if (pathKey(path) !== pathKey(cur.path) && reqId) {
-      if (this.occupied(path, cur.id)) throw new NoteError("这个路径已被占用", 409);
-      target = path;
+    const target = cur.path;
+    if (cur.hash === hash) return { note: this.meta(cur) };
+    if (reqId && pathKey(path) !== pathKey(target)) throw new NoteError("笔记已移动，请先同步", 409);
+    if (baseRev > cur.rev) throw new NoteError("笔记版本不一致，请先同步", 409);
+    // Stable across a lost response, a process restart and another edit of the original.
+    if (operation && this.d.sql.exec("SELECT 1 FROM note_revs WHERE note_id=? AND rev>? AND operation=? LIMIT 1",
+        cur.id,baseRev,operation).toArray().length) {
+      return {note:this.meta(cur),content:cur.content ?? "",merged:true};
     }
-
-    if (cur.hash === hash) {
-      if (target === cur.path) return { note: this.meta(cur) };
-      return { note: this.meta(this.writeMd(cur.id, target, content, hash, cur.rev + 1, mtime, device, cur.created, by)) };
+    const receipt = ["conflict", cur.id, reqId ?? "", baseRev, hash].join(".");
+    const previous = this.d.sql.exec<{v:string}>("SELECT v FROM notes_meta WHERE k=?",receipt).toArray()[0];
+    if (previous) {
+      const copy = this.byId(previous.v);
+      if (!copy || copy.deleted || copy.hash !== hash) throw new NoteError("冲突副本已处理，请同步后确认",409);
+      return { note:this.meta(cur), content:cur.content ?? "", conflict:this.meta(copy) };
     }
     if (baseRev === cur.rev) {
       const r = this.writeMd(cur.id, target, content, hash, cur.rev + 1, mtime, device, cur.created, by);
@@ -981,7 +1001,7 @@ export class NotesService {
       const mh = await sha256Hex(m.text);
       const latest = this.byId(cur.id)!; // sha256 期间可能又有修改
       if (latest.rev === cur.rev) {
-        const r = this.writeMd(cur.id, target, m.text, mh, cur.rev + 1, Date.now(), device, cur.created, m.text === content ? by : { client, sent: content });
+        const r = this.writeMd(cur.id, target, m.text, mh, cur.rev + 1, Date.now(), device, cur.created, m.text === content ? by : { ...by, sent: content });
         await this.relinkHeading(r.path, cur.content ?? "", m.text, device);
         return { note: this.meta(this.byId(cur.id)!), content: m.text, merged: true };
       }
@@ -990,6 +1010,7 @@ export class NotesService {
     // 冲突：服务器上的保持不动，提交的内容另存为副本
     const copyPath = conflictPath(cur.path, device ?? "", new Date(), this.d.timeZone(), (p) => this.occupied(p));
     const copy = this.writeMd(crypto.randomUUID().toUpperCase(), copyPath, content, hash, 1, mtime, device, undefined, by);
+    this.d.sql.exec("INSERT INTO notes_meta(k,v) VALUES(?,?)",receipt,copy.id);
     return { note: this.meta(this.byId(cur.id)!), content: cur.content ?? "", conflict: this.meta(copy) };
   }
 
@@ -1026,6 +1047,8 @@ export class NotesService {
     if (data.byteLength > MAX_ATTACHMENT_BYTES) throw new NoteError("附件超过 20 MB");
     const hash = await sha256Hex(data);
     let cur = reqId ? this.byId(reqId.toUpperCase()) : null;
+    if (cur?.deleted || (cur && cur.path !== path) || (!cur && reqId && baseRev))
+      throw new NoteError("附件已删除或移动，请先同步",409);
     if (!cur) cur = this.byPath(path);
     if (cur && !cur.deleted && cur.kind !== "file") throw new NoteError("这个路径已经有同名的笔记或文件夹", 409);
     if (cur && !cur.deleted && cur.hash === hash && cur.path === path) return this.meta(cur);
@@ -1058,7 +1081,6 @@ export class NotesService {
     }
     const saved = this.meta(this.byId(id)!);
     if (old && old !== key) await this.d.bucket.delete(old).catch(() => undefined);
-    if (cur?.deleted) await this.forgetTrash(id);
     this.scheduleIndex();
     this.notify();
     return saved;
@@ -1353,16 +1375,8 @@ export class NotesService {
     for (let i = 0; i < blobs.length; i += 1000) await this.d.bucket.delete(blobs.slice(i, i + 1000)).catch(() => undefined);
   }
 
-  /// 一个已删除的 id 被别处重新写回来了：回收站里的旧记录作废（旧的附件文件一并删掉）
-  private async forgetTrash(id: string) {
-    const t = this.d.sql.exec<{ blob_key: string | null }>("SELECT blob_key FROM note_trash WHERE id = ?", id).toArray()[0];
-    if (!t) return;
-    this.d.sql.exec("DELETE FROM note_trash WHERE id = ?", id);
-    if (t.blob_key) await this.d.bucket.delete(t.blob_key).catch(() => undefined);
-  }
-
   /// 改名 / 移动（笔记、附件或文件夹）。Markdown 改名后，其他笔记里指向它的 [[链接]] 一并更新
-  async move(ref: { id?: string | null; from?: string | null }, rawTo: string, device: string | null): Promise<{ moved: NoteMeta[]; relinked: NoteMeta[] }> {
+  async move(ref: { id?: string | null; from?: string | null; baseRev?: number }, rawTo: string, device: string | null): Promise<{ moved: NoteMeta[]; relinked: NoteMeta[] }> {
     const to = this.requirePath(rawTo);
     const r = this.find({ id: ref.id, path: ref.from });
     const fromPath = r && !r.deleted ? r.path : ref.from ? normalizePath(ref.from) : null;
@@ -1370,6 +1384,8 @@ export class NotesService {
     const children = (!r || r.kind === "dir") ? this.under(fromPath) : [];
     if ((!r || r.deleted) && !children.length) throw new NoteError("笔记不存在", 404);
     if (pathKey(to) === pathKey(fromPath) && to === fromPath) return { moved: [], relinked: [] };
+    if ((ref.id && (!r || r.deleted || (ref.from && ref.from !== fromPath))) ||
+        (ref.baseRev !== undefined && ref.baseRev !== r?.rev)) throw new NoteError("文件已更新，请先同步",409);
     if (pathKey(to).startsWith(pathKey(fromPath) + "/")) throw new NoteError("不能把文件夹移到它自己里面");
     if (r && !r.deleted && r.kind === "md" && !isMarkdown(to)) throw new NoteError("笔记文件要以 .md 结尾");
     const items: [Row, string][] = [];
@@ -1388,11 +1404,13 @@ export class NotesService {
     for (const [x] of items) this.d.sql.exec("UPDATE notes SET path_key = NULL WHERE id = ?", x.id);
     const moved: NoteMeta[] = [];
     for (const [x, np] of items) {
-      this.d.sql.exec("UPDATE notes SET path = ?, path_key = ?, seq = ?, title = CASE WHEN kind = 'md' THEN title ELSE ? END WHERE id = ?",
+      this.d.sql.exec("UPDATE notes SET path = ?, path_key = ?, rev = rev + 1, seq = ?, title = CASE WHEN kind = 'md' THEN title ELSE ? END WHERE id = ?",
         np, pathKey(np), this.nextSeq(), baseName(np), x.id);
       if (x.kind === "md") this.d.sql.exec("UPDATE notes SET title = ? WHERE id = ?", noteTitle(x.content ?? "", np), x.id);
+      if (x.kind === "md") this.saveRev(x.id, x.rev+1, x.content ?? "", x.hash, Date.now(), device);
       moved.push(this.meta(this.byId(x.id)!));
     }
+    this.scheduleIndex();
     // 更新链接
     const relinked: NoteMeta[] = [];
     const pairs = items.filter(([x]) => x.kind !== "dir").map(([x, np]) => [x.path, np] as const);

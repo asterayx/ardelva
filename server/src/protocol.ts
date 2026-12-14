@@ -226,6 +226,7 @@ export interface ConversationSubject {
 
 /// Agent 侧栏随消息带上的上下文
 export interface MessageContext {
+  revisions?: Record<string,number>;
   /// Current device supplied a transient snapshot. Never look this ID up in the remote vault.
   local?: boolean;
 
