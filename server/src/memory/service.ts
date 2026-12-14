@@ -2,6 +2,7 @@ import { lazyService } from "../lazyService";
 import { Schema, ToolError, argBool, argNumber, argString, type AgentToolDef } from "../tool";
 import type { Attachment, ChatMessage, UserConfig } from "../types";
 import { MemoryDB } from "./db";
+import { orderPersonalHits } from "./rerank";
 import {
   MEMORY_CATEGORIES, embedText, emptyRecall, isExpired, isKnowledge,
   type DocumentSummary, type KnowledgeChunk, type MemoryItem, type MemoryLogEntry, type MemoryOp, type PagePreview,
@@ -518,7 +519,8 @@ export class MemoryService {
           for (const { index, score } of ranked) {
             if (index >= 0 && index < eligible.length) { eligible[index].rerank = score; eligible[index].score = score; }
           }
-          if (ranked.length) top = eligible.sort((a, b) => byCode(a,b) || (b.rerank ?? 0) - (a.rerank ?? 0));
+          if (ranked.length) top = orderPersonalHits(eligible,byCode,
+            !codes.length && !!r.cfg.qwenTemplate && /^qwen3-reranker-4b$/i.test(r.cfg.model));
         } catch (err) {
           degraded = (degraded ? degraded + "；" : "") + `重排服务不可用（${errText(err)}）`;
         }
