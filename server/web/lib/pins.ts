@@ -32,20 +32,31 @@ export const usePins = create<PinsState>((set, get) => {
     items: [],
     isPinned: (item) => get().items.some((x) => same(x, item)),
     async set(item, pinned) {
+      const user = auth.userId;
       const before = get().items;
       setItems(pinned ? (before.some((x) => same(x, item)) ? before : [...before, item]) : before.filter((x) => !same(x, item)));
       if(auth.localLibrary)return;
       try {
+        if (auth.syncedLibrary && item.kind==="note") {
+          const {synchronize,useReplica}=await import("./personalSync");
+          await synchronize();
+          if (useReplica.getState().phase==="migration") throw Error("请先确认个人库同步");
+        }
+        if (user!==auth.userId || auth.changed()) throw Error(t("登录身份已更新"));
         const r = await api<{ items: ServerItem[] }>("POST", "/pins", { kind: item.kind, id: item.id, pinned });
-        get().apply(r.items);
+        if (user===auth.userId && !auth.changed()) get().apply(r.items);
       } catch (e) {
-        setItems(before);
+        if (user===auth.userId && !auth.changed()) setItems(before);
         throw e;
       }
     },
     async refresh() {
       if(auth.localLibrary)return;
-      try { get().apply((await api<{ items: ServerItem[] }>("GET", "/pins")).items); } catch { /* 离线：先用缓存 */ }
+      const user=auth.userId;
+      try {
+        const r=await api<{ items: ServerItem[] }>("GET", "/pins");
+        if (user===auth.userId && !auth.changed()) get().apply(r.items);
+      } catch { /* 离线：先用缓存 */ }
     },
     apply(items) {
       if (!Array.isArray(items)) return;

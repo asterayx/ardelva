@@ -85,6 +85,36 @@ final class LocalNotesTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("手帐/2026/12-10.md").path))
     }
 
+    func testVaultChangeInvalidatesMatchingFileMetadata() throws {
+        let file = root.appendingPathComponent("same.md")
+        func write(_ title: String) throws {
+            try Data("- [ ] \(title)".utf8).write(to: file)
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1000)], ofItemAtPath: file.path)
+        }
+        func tasks() -> String {
+            LocalNotesAPI.request(method: "GET", path: "/notes/tasks?all=1", body: nil, settings: settings, now: now).body
+        }
+        try write("account-a")
+        XCTAssertTrue(tasks().contains("account-a"))
+        try write("account-b")
+        LocalNotesAPI.invalidateVault()
+        XCTAssertFalse(tasks().contains("account-a"))
+        XCTAssertTrue(tasks().contains("account-b"))
+    }
+
+    func testPlannedTasksAreOneLocalEdit() throws {
+        let path = "日记/2026-12-10.md"
+        let first = ["text": "核对交付时间", "due": "2026-12-11"]
+        let batch = [first, first, ["text": "订车"]]
+        XCTAssertEqual(try call("POST", "/notes/tasks/add", ["items": batch]).status, 200)
+        let saved = read(path)
+        XCTAssertTrue(saved.contains("- [ ] 核对交付时间 📅 2026-12-11\n- [ ] 订车"))
+        XCTAssertEqual(saved.components(separatedBy: "核对交付时间").count, 2)
+        let bad = [["text": "不应写入"], ["text": "无效", "due": "2026-02-30"]]
+        XCTAssertNotEqual(try call("POST", "/notes/tasks/add", ["items": bad]).status, 200)
+        XCTAssertEqual(read(path), saved)
+    }
+
     func testSeesChangesMadeElsewhere() throws {
         let first = try call("GET", "/notes?since=0")
         let seq = try XCTUnwrap(int(first.json["seq"]))

@@ -37,6 +37,47 @@ enum NoteSync {
     struct State: Codable {
         var seq = 0
         var entries: [String: Entry] = [:]
+        var identities: [String: String]? = nil
+    }
+
+    /// Local files hold the payload. Persist the ID before renaming a file or
+    /// directory so that an edit before the next scan cannot sever its history.
+    struct Pending: Codable {
+        struct Mutation: Codable {
+            var path: String
+            var deleted: Bool
+            var generation = UUID()
+        }
+        var items: [String: Mutation] = [:]
+        var identities: [String: String] {
+            var result: [String: String] = [:]
+            for (id, op) in items where !op.deleted { result[op.path] = id }
+            return result
+        }
+        mutating func record(_ path: String, to: String? = nil, delete: Bool = false, entries: [String: Entry]) {
+            var paths = identities
+            for (id, entry) in entries where items[id] == nil && paths[entry.path] == nil {
+                paths[entry.path] = id
+            }
+            if paths[path] == nil && !delete { paths[path] = UUID().uuidString }
+            for (old, id) in paths where old == path || ((delete || to != nil) && old.hasPrefix(path + "/")) {
+                items[id] = Mutation(path: (to ?? path) + old.dropFirst(path.count), deleted: delete)
+            }
+        }
+
+        mutating func acknowledge(_ sent: Pending, entries: [String: Entry], files: Files) {
+            let byPath = Dictionary(entries.values.map { ($0.path, $0) }, uniquingKeysWith: { a, _ in a })
+            for (id, op) in sent.items where items[id]?.generation == op.generation {
+                if op.deleted {
+                    if entries[id] == nil { items[id] = nil }
+                } else if let entry = entries[id] ?? byPath[op.path],
+                          entry.kind == "dir" || files.hash(entry.path) == entry.hash {
+                    items[id] = nil
+                } else if entries[id] == nil && files.hash(op.path) == nil {
+                    items[id] = nil
+                }
+            }
+        }
     }
 
     /// 笔记库里的文件。路径相对笔记库、用 / 分隔

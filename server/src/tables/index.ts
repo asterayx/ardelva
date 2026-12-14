@@ -1123,6 +1123,12 @@ export class TablesService extends TableReader {
   suggestionCounts(): Record<string, number> {
     const live = new Set(this.list().map((t) => t.id));
     const out: Record<string, number> = {};
+    const snapshot = this.d.sql.exec<{v:string}>("SELECT v FROM tbl_meta WHERE k='sync.suggestions'").toArray()[0];
+    if (snapshot) {
+      const counts: Record<string, number> = JSON.parse(snapshot.v);
+      for (const id of live) if (counts[id]) out[id] = counts[id];
+      return out;
+    }
     for (const r of this.d.sql.exec<{ table_id: string; n: number }>("SELECT table_id, COUNT(*) AS n FROM tbl_suggestions GROUP BY table_id").toArray()) {
       if (live.has(r.table_id)) out[r.table_id] = r.n;
     }

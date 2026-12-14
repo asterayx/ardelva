@@ -458,7 +458,19 @@ struct TaskQuickAdd: View {
     }
 
     private func add() async {
-        if classify { await addSmart() } else if isEvent { await addEvent() } else { await addTask() }
+        guard !busy else { return }
+        if classify { await addSmart() }
+        else if isEvent { await addEvent() }
+        else if askModel, let api = notes.cloudAPI {
+            // 明确选择待办时只取日期，分类服务不会写库，也不会创建日程。
+            let session = notes.library.session
+            busy = true
+            let parsed = try? await CalendarEventDraft.quick(api: api, store: EventKitService.shared.store, text: text)
+            busy = false
+            guard !Task.isCancelled, session == notes.library.session, api.token == notes.cloudAPI?.token else { return }
+            if case .task(let due, _)? = parsed { await addTask(modelDue: due) }
+            else { await addTask() }
+        } else { await addTask() }
     }
 
     /// 助理判断：待办照常加（截止日期用助理给的），日程打开系统新建界面
@@ -466,6 +478,7 @@ struct TaskQuickAdd: View {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty, let api = notes.cloudAPI else { return }
         busy = true
+        let session = notes.library.session
         let r: CalendarEventDraft.Quick
         do {
             r = try await CalendarEventDraft.quick(api: api, store: EventKitService.shared.store, text: t)
@@ -475,6 +488,7 @@ struct TaskQuickAdd: View {
             return
         }
         busy = false
+        guard !Task.isCancelled, session == notes.library.session, api.token == notes.cloudAPI?.token else { return }
         switch r {
         case .task(let due, _): await addTask(modelDue: due)
         case .event(let d):
@@ -495,7 +509,7 @@ struct TaskQuickAdd: View {
         busy = true
         defer { busy = false }
         do {
-            // 规则认不出的日期云端模式由服务器问模型；都没有时今天页用今天
+            // 智能分类给出日期时沿用，否则今天页用今天。
             let due = try await notes.addTask(p.text, due: p.due ?? modelDue, defaultDue: defaultToday ? today : nil, NoteTemplates.settings(store.settings))
             text = ""
             focused = true

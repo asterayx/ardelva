@@ -73,7 +73,8 @@ export async function handleNotesHTTP(notes: NotesService, req: Request, seg: st
       const ex = notes.pdfExports;
       if (!ex) throw new NoteError("服务器没有启用沙盒，不能生成 PDF", 503);
       if (m === "POST" && !seg[2]) {
-        const b = await req.json<{ id?: string; path?: string; force?: boolean }>();
+        const b = await req.json<{ id?: string; path?: string; force?: boolean; revisions?: Record<string,number> }>();
+        if (b.revisions && !notes.matchesVersions(b.revisions)) throw new NoteError("文件已变化，请同步后重试",409);
         const r = notes.read({ id: b.id ?? null, path: b.path ?? null });
         if (r.note.kind !== "md" || r.content == null) throw new NoteError("只能导出 Markdown 笔记");
         const job = ex.submit({ id: r.note.id, path: r.note.path, title: withTitle(r.content, r.note.path).title, content: r.content, hash: r.note.hash },
@@ -107,8 +108,8 @@ export async function handleNotesHTTP(notes: NotesService, req: Request, seg: st
       return json({ note: notes.mkdir(b.path ?? "", device, b.id) });
     }
     if (sub === "move" && m === "POST") {
-      const b = await req.json<{ id?: string; from?: string; to?: string }>();
-      return json(await notes.move({ id: b.id, from: b.from }, b.to ?? "", device));
+      const b = await req.json<{ id?: string; from?: string; to?: string; baseRev?: number }>();
+      return json(await notes.move({ id: b.id, from: b.from, baseRev: b.baseRev }, b.to ?? "", device));
     }
     if (sub === "backlinks" && m === "GET") return json(notes.backlinks(q.get("path") ?? ""));
     if (sub === "search" && m === "GET") return json(notes.search(q.get("q") ?? "", Math.min(Number(q.get("limit")) || 20, 100)));

@@ -241,6 +241,20 @@ struct NotesFolderView: View {
                         .buttonStyle(.bordered)
                     }
                 }
+                if folder.isEmpty && notes.pendingCount > 0 {
+                    Label("本机待同步 \(notes.pendingCount) 项", systemImage: "icloud.and.arrow.up")
+                        .appFont(.footnote).foregroundStyle(Theme.secondaryInk)
+                }
+                if folder.isEmpty && !notes.recoveryFiles.isEmpty {
+                    DisclosureGroup("已删除文件的本机恢复稿") {
+                        ForEach(notes.recoveryFiles, id: \.self) { file in
+                            ShareLink(item: file) {
+                                Label(file.lastPathComponent, systemImage: "square.and.arrow.up")
+                            }
+                        }
+                    }
+                    .appFont(.footnote)
+                }
                 if folder.isEmpty, let e = notes.syncError {
                     // 冲突时点一下打开副本对照；右边的 × 关掉提示
                     HStack(alignment: .top, spacing: 8) {
@@ -954,7 +968,21 @@ struct NoteDetailView: View {
         } else {
         NoteAgentSheet(path: path, selection: a.selection, text: a.text, initialPrompt: a.prompt, initialOutput: a.output,
                        jot: a.jot, anchor: a.anchor, onAnswer: a.anchor == nil ? nil : { t in answered(t, anchor: a.anchor) },
-                       onClose: onClose)
+                       onClose: onClose, flushEdits: flushForCommand)
+        }
+    }
+
+    private func flushForCommand() async throws {
+        let session = notes.library.session
+        if let editor = editorActions.editor {
+            guard !editor.isDictating, try await editor.flushEdits() else {
+                throw CloudError.http(409, String(localized: "请先保存原文"))
+            }
+        }
+        guard session == notes.library.session, loaded, !deleted else { throw CloudError.notConfigured }
+        save()
+        guard lastSaved == text, notes.read(path) == text else {
+            throw CloudError.http(409, String(localized: "请先保存原文"))
         }
     }
 
@@ -1340,7 +1368,7 @@ struct NoteDetailView: View {
                         }
                         guard !Task.isCancelled, session == notes.library.session, path == original else { return }
                         if !plan.tasks.isEmpty {
-                            try await notes.addPlannedTasks(plan.tasks)
+                            try await notes.addPlannedTasks(plan.tasks, NoteTemplates.settings(store.settings))
                             guard !Task.isCancelled, session == notes.library.session, path == original else { return }
                             planNotice = plan.tasks.count == 1 ? String(localized: "已添加待办") + " · " + plan.tasks[0].text
                                 : String(localized: "已添加 \(plan.tasks.count) 条待办")
@@ -1451,9 +1479,10 @@ struct NoteDetailView: View {
         if tmp != nil { importingAudio = true }
         Task {
             defer { if let tmp { try? FileManager.default.removeItem(at: tmp); importingAudio = false } }
-            await notes.sync()
-            guard let api = MeetingStore.shared.api else { return }
             do {
+                try await flushForCommand()
+                _ = try await notes.confirmedSources(path)
+                guard let api = MeetingStore.shared.api else { return }
                 let r = try await MeetingAPI.open(api, .init(notePath: path))
                 if let tmp, let audio { try await MeetingAPI.importAudio(api, r.meeting.id, file: tmp, name: audio.lastPathComponent) }
                 MeetingStore.shared.upsert(r.meeting)
@@ -1651,6 +1680,8 @@ struct NoteDetailView: View {
         save()
         Task {
             do {
+                do { try await flushForCommand() }
+                catch { errorText = error.localizedDescription; return }
                 if let job = try await PdfExportStore.shared.submit(path: path, notes: notes, force: force) {
                     if job.isCurrent { await sharePDF(job) }
                     else { pdfNotice = String(localized: "正在后台生成 PDF，好了会提示；可以继续编辑或者离开") }

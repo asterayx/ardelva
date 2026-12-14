@@ -120,6 +120,7 @@ struct ChatMessage: Codable, Identifiable, Hashable {
 struct MessageContext: Codable, Hashable {
     struct NoteRef: Codable, Hashable { var id: String; var path: String }
     var note: NoteRef?
+    var revisions: [String: Int]?
     var selection: String?
     /// answer = 只回答；note = 写进当前笔记；new_note = 存成新笔记
     var output: String?

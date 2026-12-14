@@ -57,7 +57,7 @@ export async function nativeTables(path:string,init:RequestInit,expected=pinnedA
     try { return await device.syncNativeTables(store,input=>library({account:state.replica!,replicate:JSON.stringify(input)})); }
     finally { replicated=false; }
   }
-  const refresh=async()=>{
+  const refresh=async(required=false)=>{
     if(!state.replica)return;
     try {
       const result=await replicate();
@@ -67,7 +67,7 @@ export async function nativeTables(path:string,init:RequestInit,expected=pinnedA
       // A failed transfer leaves the local sequence ahead of its last acknowledgement.
       // Reopening the table or coming back online retries from that point.
       window.dispatchEvent(new CustomEvent("table-sync",{detail:false}));
-      if(!state.sqlite) throw e;
+      if(required || !state.sqlite) throw e;
     }
   };
   if(path==="/tables/_sync"){
@@ -76,8 +76,11 @@ export async function nativeTables(path:string,init:RequestInit,expected=pinnedA
     return new Response(null,{status:204});
   }
   const read=!init.method || init.method==="GET" || /\/(query|view|_selected)$/.test(path);
+  if(state.replica && /\/(suggest|suggestions|history)(?:[/?]|$)/.test(path)){
+    await refresh(true);
+    return null;
+  }
   if(read || !state.sqlite) await refresh();
-  if(state.replica && /\/(suggest|suggestions|history)(?:[/?]|$)/.test(path))return null;
   const response=await device.executeLocal(store,path,init);
   if(!read && response.ok)await refresh();
   return response;

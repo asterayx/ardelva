@@ -458,12 +458,13 @@ extension NotesStore {
             return pageCache[it.path]?.stamp == stamp ? nil : (it, stamp)
         }
         guard !todo.isEmpty else { return }
-        let root = self.root
+        let root = self.root, session = library.session
         let built = await Task.detached(priority: .userInitiated) {
             todo.map { it, stamp in
                 (stamp, Self.pageEntry(it, (try? String(contentsOf: root.appendingPathComponent(it.path), encoding: .utf8)) ?? "", s, root: root))
             }
         }.value
+        guard session == library.session else { return }
         for (stamp, e) in built { pageCache[e.path] = (stamp, e) }
     }
 

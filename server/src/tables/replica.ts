@@ -1,13 +1,13 @@
 // Personal replicas exchange typed table definitions and stored cells, never SQLite files,
 // computed values, user-provided SQL or enterprise records. Each database owns its sequence.
 import { COLUMN_TYPES, LIMITS, type CellValue, type Column, type TableView } from "./types";
-import { TableError } from "./engine";
+import { TableError, normalizeValue } from "./engine";
 
 type Definition = { name: string; description: string; columns: Column[]; views: TableView[] };
 type Values = Record<string, CellValue>;
 type Common = { purged?: boolean; id: string; created: number; deleted: boolean };
 export type Change = Common & ({ table: string; ord: number; values: Values } | { definition: Definition });
-export type Page = { seq: number; more: boolean; items: Change[] };
+export type Page = { seq: number; more: boolean; items: Change[]; suggestions?: Record<string, number> };
 type Raw = { id: string; created: number; deleted: number; seq: number; owner: string | null;
   ord: number; data: string; name: string; description: string; columns: string; views: string };
 const maxBatch = 250;
@@ -56,12 +56,38 @@ function valid(item: Change) {
       Number.isFinite(v) || typeof v === "string" && v.length <= LIMITS.cellChars || Array.isArray(v) && v.every(x => typeof x === "string")));
 }
 
+// Compare the stored representation with the current schema. Never coerce
+// an offline value into another type, or silently hide an orphaned cell.
+function rowValidator(sql: SqlStorage) {
+  const schemas = new Map<string,Map<string,Column>>();
+  return (item: Change) => {
+    if ("definition" in item || item.deleted) return true;
+    let columns = schemas.get(item.table);
+    if (!columns) {
+      const t = sql.exec<{columns:string;deleted:number}>("SELECT columns,deleted FROM tbl_tables WHERE id=?", item.table).toArray()[0];
+      if (!t || t.deleted) return false;
+      columns = new Map((JSON.parse(t.columns) as Column[]).map(c=>[c.id,c]));
+      schemas.set(item.table,columns);
+    }
+    for (const [id,value] of Object.entries(item.values)) {
+      const col = columns.get(id);
+      if (!col || col.type === "formula") return false;
+      if (value === null) continue;
+      try {
+        if (!same(value,normalizeValue(col,value,{resolveLink:(_,id)=>id}))) return false;
+      } catch { return false; }
+    }
+    return true;
+  };
+}
+
 // Called inside the user's storage.transactionSync on the server and on an uncommitted
 // database snapshot on the device. A stale writer must pull and merge before retrying.
 export function applyTablePage(sql: SqlStorage, expected: number, items: Change[], server = false) {
   if (version(sql) !== expected) throw new TableError("表格已更新，请重新同步", 409);
   if (!Array.isArray(items) || items.length > maxBatch || items.some(x => !valid(x))) throw new TableError("表格同步数据无效");
   const touched = new Set<string>();
+  const compatible = rowValidator(sql);
   let seq = expected;
   const now = Date.now();
   for (const item of items) {
@@ -76,6 +102,7 @@ export function applyTablePage(sql: SqlStorage, expected: number, items: Change[
         id, d.name, d.description, JSON.stringify(d.columns), JSON.stringify(d.views), ++seq, created, now, +deleted);
       touched.add(id);
     } else {
+      if (server && !compatible(item)) throw new TableError("表结构已更新，请同步后检查冲突记录",409);
       const old = sql.exec<{table_id:string;data:string;deleted:number}>("SELECT table_id,data,deleted FROM tbl_rows WHERE id=?", id).toArray()[0];
       if (old && old.table_id !== item.table) throw new TableError("记录所属表不可更改", 409);
       const data = JSON.stringify(deleted ? {} : item.values);
@@ -100,7 +127,40 @@ export function applyTablePage(sql: SqlStorage, expected: number, items: Change[
   return seq;
 }
 
-type Transport = (input: {since: number; items?: Change[]; directories?: string[]}) => Promise<Page>;
+export type UploadBatch = {id:string; index:number; total:number};
+const pageBytes = 768 * 1024;
+const batchLimit = 256;
+
+// Invoked inside transactionSync. No intermediate commit advances the visible
+// sequence. A competing writer invalidates the whole batch, including its prefix.
+export function applyReplicaUpload(sql:SqlStorage, since:number, items:Change[], batch?:UploadBatch) {
+  if (!batch) return applyTablePage(sql,since,items,true);
+  const {id,index,total}=batch;
+  if (!/^[0-9a-f-]{36}$/i.test(id) || !Number.isSafeInteger(index) || !Number.isSafeInteger(total) ||
+      index<0 || index>=total || total<2 || total>batchLimit || !Array.isArray(items) ||
+      !items.length || items.length>maxBatch || items.some(x=>!valid(x))) throw new TableError("表格上传分片无效");
+  if (version(sql)!==since) throw new TableError("表格已更新，请重新同步",409);
+  const payload=JSON.stringify(items);
+  if (new TextEncoder().encode(payload).length > 1500000) throw new TableError("表格分片过大");
+  sql.exec("CREATE TABLE IF NOT EXISTS tbl_replica_stage (id TEXT, part INTEGER, total INTEGER, base INTEGER, ts INTEGER, data TEXT, PRIMARY KEY(id,part))");
+  sql.exec("DELETE FROM tbl_replica_stage WHERE base<>? OR ts<?",since,Date.now()-3600000);
+  const count=sql.exec<{n:number}>("SELECT COUNT(*) n FROM tbl_replica_stage WHERE id=? AND total=?",id,total).one().n;
+  if (count!==index) throw new TableError("表格上传分片不连续，请重新同步",409);
+  if (index < total-1) {
+    sql.exec("INSERT INTO tbl_replica_stage VALUES(?,?,?,?,?,?)",id,index,total,since,Date.now(),payload);
+    return since;
+  }
+  let seq=since;
+  for (let i=0;i<index;i++) {
+    const chunk=sql.exec<{data:string}>("SELECT data FROM tbl_replica_stage WHERE id=? AND part=?",id,i).one();
+    seq=applyTablePage(sql,seq,JSON.parse(chunk.data),true);
+  }
+  seq=applyTablePage(sql,seq,items,true);
+  sql.exec("DELETE FROM tbl_replica_stage WHERE base=?",since);
+  return seq;
+}
+
+type Transport = (input: {since: number; items?: Change[]; batch?:UploadBatch; directories?: string[]}) => Promise<Page>;
 const fields = (c: Change) => "definition" in c ? c.definition : { ...c.values, $order: c.ord };
 
 // An overlapping edit is retained as a recoverable local version. Independent fields
@@ -122,9 +182,10 @@ export function mergeChange(base: Change | undefined, local: Change, remote: Cha
   return {...remote, ord:Number($order), values:values as Values};
 }
 
-export async function syncTables(sql: SqlStorage, send: Transport) {
+export async function syncTables(sql: SqlStorage, send: Transport, audit=false) {
+  audit ||= Date.now()-Number(key(sql,"sync.audit")??0)>=86400000;
   const local = Number(key(sql,"sync.local") ?? 0);
-  let since = Number(key(sql,"sync.remote") ?? 0);
+  let since = audit ? 0 : Number(key(sql,"sync.remote") ?? 0);
   const pending = new Map<string,Change>();
   const touched = new Set<string>();
   const conflicts: Change[] = [];
@@ -138,6 +199,18 @@ export async function syncTables(sql: SqlStorage, send: Transport) {
   do {
     const page = await send({since, directories:JSON.parse(key(sql,"personal.directories") ?? "[]")});
     if (page.seq < since || page.more && page.seq <= since) throw new Error("表格同步版本不连续");
+    // Accepting or dismissing a suggestion can change the badge without advancing
+    // the row cursor. This is a server projection, never part of the upload.
+    if (!page.more && page.suggestions) {
+      const prior: Record<string, number> = JSON.parse(key(sql,"sync.suggestions") ?? "{}");
+      for (const id of new Set([...Object.keys(prior), ...Object.keys(page.suggestions)])) {
+        if (prior[id] !== page.suggestions[id]) {
+          touched.add(id);
+          changed = true;
+        }
+      }
+      if (touched.size) put(sql,"sync.suggestions",JSON.stringify(page.suggestions));
+    }
     const incoming = [];
     for (const remote of page.items) {
       if (remote.purged) {
@@ -162,6 +235,12 @@ export async function syncTables(sql: SqlStorage, send: Transport) {
       }
       const mine = pending.get(remote.id);
       const base = key(sql,"base."+remote.id);
+      if (audit && !mine && base===JSON.stringify(remote)) {
+        const exists="definition" in remote
+          ? sql.exec("SELECT 1 FROM tbl_tables WHERE id=?",remote.id)
+          : sql.exec("SELECT 1 FROM tbl_rows WHERE id=?",remote.id);
+        if (exists.toArray().length) continue;
+      }
       const next = mine ? mergeChange(base ? JSON.parse(base) : undefined, mine, remote) : remote;
       if (mine && !next) {
         conflicts.push(mine);
@@ -181,16 +260,46 @@ export async function syncTables(sql: SqlStorage, send: Transport) {
     since = page.seq;
     if (!page.more) break;
   } while (true);
-  const sorted = [...pending.values()].sort((a,b) => Number("definition" in b)-Number("definition" in a));
-  for (let pos=0; pos<sorted.length; pos+=maxBatch) {
-    const items = sorted.slice(pos,pos+maxBatch);
-    const page = await send({since,items, directories:JSON.parse(key(sql,"personal.directories") ?? "[]")});
-    if (page.seq !== since + items.length) throw new Error("服务器未确认表格更新");
-    since = page.seq;
-    items.forEach(remember);
-    changed = true;
+  const compatible=rowValidator(sql);
+  for (const [id,item] of pending) {
+    if (compatible(item) || "definition" in item) continue;
+    conflicts.push(item);
+    put(sql,"conflict."+id+"."+since,JSON.stringify(item));
+    pending.delete(id);
+    const base=key(sql,"base."+id);
+    if (base) applyTablePage(sql,version(sql),[JSON.parse(base)]);
+    else sql.exec("DELETE FROM tbl_rows WHERE id=?",id);
+    touched.add(item.table);
+    changed=true;
   }
-  if (changed || local !== version(sql)) {
+  const sorted = [...pending.values()].sort((a,b) => Number("definition" in b)-Number("definition" in a));
+  const chunks:Change[][]=[];
+  let size=0;
+  const encoder=new TextEncoder();
+  for (const item of sorted) {
+    const bytes=encoder.encode(JSON.stringify(item)).length+1;
+    if (!chunks.length || chunks.at(-1)!.length===maxBatch || size+bytes>pageBytes) {
+      chunks.push([]);
+      size=0;
+    }
+    chunks.at(-1)!.push(item);
+    size+=bytes;
+  }
+  if (chunks.length>batchLimit) throw new TableError("单次同步表格过大，请拆分导入");
+  const id=chunks.length>1 ? crypto.randomUUID() : "";
+  for (const [index,items] of chunks.entries()) {
+    const batch=id ? {id,index,total:chunks.length} : undefined;
+    const page=await send({since,items,batch,directories:JSON.parse(key(sql,"personal.directories") ?? "[]")});
+    const final=index===chunks.length-1;
+    if (page.seq !== since + (final ? sorted.length : 0)) throw new Error("服务器未确认表格更新");
+    if (final) {
+      since=page.seq;
+      sorted.forEach(remember);
+      changed=true;
+    }
+  }
+  if (audit) put(sql,"sync.audit",String(Date.now()));
+  if (audit || changed || local !== version(sql)) {
     put(sql,"sync.local",String(version(sql)));
     put(sql,"sync.remote",String(since));
     put(sql,"personal.directories",key(sql,"personal.directories") ?? "[]");
