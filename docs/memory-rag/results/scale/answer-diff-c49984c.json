@@ -1,0 +1,42 @@
+{
+  "before": "738a38acee23d0b17f544cbfea71371dcf041838",
+  "after": "c49984c880b827a4e0b33c6ac4f365b0825e4554",
+  "equalTop": 172,
+  "exactBefore": 198,
+  "exactAfter": 196,
+  "losses": [
+    "Q053",
+    "Q064"
+  ],
+  "gains": [],
+  "errors": [
+    {
+      "id": "Q051",
+      "equalTop": false,
+      "expected": "泡棉",
+      "prior": "{\"answer\":\"纸箱包装并填充泡棉\",\"citations\":[\"D051\"]}",
+      "current": "{\"answer\":\"纸箱包装并填充泡棉\",\"citations\":[\"D051\"]}"
+    },
+    {
+      "id": "Q053",
+      "equalTop": true,
+      "expected": "第五个工作日",
+      "prior": "{\"answer\":\"第五个工作日\",\"citations\":[\"D053\"]}",
+      "current": "{\"answer\":\"课程结束后第五个工作日\",\"citations\":[\"D053\"]}"
+    },
+    {
+      "id": "Q064",
+      "equalTop": true,
+      "expected": "leash",
+      "prior": "{\"answer\":\"leash\",\"citations\":[\"D064\"]}",
+      "current": "{\"answer\":\"a leash\",\"citations\":[\"D064\"]}"
+    },
+    {
+      "id": "Q069",
+      "equalTop": true,
+      "expected": "lobby",
+      "prior": "{\"answer\":\"the lobby\",\"citations\":[\"D069\"]}",
+      "current": "{\"answer\":\"the lobby\",\"citations\":[\"D069\"]}"
+    }
+  ]
+}

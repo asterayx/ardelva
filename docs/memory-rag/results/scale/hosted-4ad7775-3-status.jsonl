@@ -1,0 +1,5 @@
+{"op":"abi","protocol":"h2","status":200}
+{"op":"seed","protocol":"h2","status":404}
+{"op":"seed","protocol":"h2","status":404}
+{"op":"clear","protocol":"h2","status":404}
+{"op":"close","protocol":"h2","slots":1,"opened":1}

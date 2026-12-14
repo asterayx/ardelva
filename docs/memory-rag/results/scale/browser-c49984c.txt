@@ -1,0 +1,7 @@
+✓ token validation, logout, switching users, stale write rejection, cache isolation
+✓ token validation, logout, switching users, stale write rejection, cache isolation
+✓ token validation, logout, switching users, stale write rejection, cache isolation
+[local-folder] waiting for write approval
+[folder] local read, write, scope and storage passed
+[local-folder] waiting for write approval
+[folder] synced read, write, scope and storage passed
