@@ -1,0 +1,239 @@
+SYNC 1797267147922 navigate chat
+✓ webkit-320x568-light
+SYNC 1797267153118 start
+SYNC 1797267153279 response 200
+SYNC 1797267153281 finished
+✓ webkit-320x568-dark
+SYNC 1797267153690 start
+SYNC 1797267153714 response 200
+SYNC 1797267153714 finished
+✓ webkit-375x812-light
+✓ webkit-375x812-dark
+SYNC 1797267154311 start
+SYNC 1797267154330 response 200
+SYNC 1797267154331 finished
+SYNC 1797267154466 start
+SYNC 1797267154494 response 200
+SYNC 1797267154495 finished
+✓ webkit-390x844-light
+SYNC 1797267154742 start
+SYNC 1797267154765 response 200
+SYNC 1797267154766 finished
+✓ webkit-390x844-dark
+✓ webkit-430x932-light
+✓ webkit-430x932-dark
+✓ webkit-768x1024-light
+✓ webkit-768x1024-dark
+✓ webkit-1366x768-light
+✓ webkit-1366x768-dark
+✓ webkit-1920x1080-light
+✓ webkit-1920x1080-dark
+✓ webkit-2560x1440-light
+✓ webkit-2560x1440-dark
+SYNC 1797267159249 navigate chat
+SYNC 1797267160779 start
+SYNC 1797267160809 response 200
+SYNC 1797267160810 finished
+SYNC 1797267161145 start
+SYNC 1797267161183 response 200
+SYNC 1797267161183 finished
+SYNC 1797267161299 start
+SYNC 1797267161325 response 200
+SYNC 1797267161326 finished
+SYNC 1797267161478 start
+SYNC 1797267161506 response 200
+SYNC 1797267161507 finished
+SYNC 1797267162134 navigate settings
+SYNC 1797267164260 start
+SYNC 1797267164328 response 200
+SYNC 1797267164329 finished
+✓ webkit touch, draft, multiple attachments, retry, landscape, settings
+SYNC 1797267164669 start
+SYNC 1797267164689 response 200
+SYNC 1797267164689 finished
+SYNC 1797267164770 start
+SYNC 1797267164810 response 200
+SYNC 1797267164810 finished
+SYNC 1797267165512 navigate notes
+SYNC 1797267166794 start
+SYNC 1797267166811 response 200
+SYNC 1797267166811 finished
+SYNC 1797267167977 start
+SYNC 1797267168033 response 200
+SYNC 1797267168034 finished
+SYNC 1797267168314 start
+SYNC 1797267168359 response 200
+SYNC 1797267168362 finished
+✓ webkit compact save status, editor toolbar, outline
+SYNC 1797267169073 navigate c
+SYNC 1797267174623 start
+SYNC 1797267174700 response 200
+SYNC 1797267174700 finished
+SYNC 1797267174847 start
+SYNC 1797267174889 response 200
+SYNC 1797267174897 finished
+SYNC 1797267175010 start
+SYNC 1797267175041 response 200
+SYNC 1797267175041 finished
+SYNC 1797267175175 start
+SYNC 1797267175230 response 200
+SYNC 1797267175230 finished
+✓ webkit jump to latest, wrap code, denied clipboard
+✓ webkit 160 messages, Markdown table, wide code, download
+SYNC 1797267176741 navigate chat
+✓ webkit-320x568-light
+SYNC 1797267182361 start
+SYNC 1797267182436 response 200
+SYNC 1797267182438 finished
+✓ webkit-320x568-dark
+✓ webkit-375x812-light
+✓ webkit-375x812-dark
+✓ webkit-390x844-light
+✓ webkit-390x844-dark
+SYNC 1797267184114 start
+SYNC 1797267184143 response 200
+SYNC 1797267184144 finished
+SYNC 1797267184279 start
+SYNC 1797267184314 response 200
+SYNC 1797267184316 finished
+✓ webkit-430x932-light
+✓ webkit-430x932-dark
+SYNC 1797267185084 start
+SYNC 1797267185117 response 200
+SYNC 1797267185121 finished
+✓ webkit-768x1024-light
+✓ webkit-768x1024-dark
+✓ webkit-1366x768-light
+✓ webkit-1366x768-dark
+✓ webkit-1920x1080-light
+✓ webkit-1920x1080-dark
+✓ webkit-2560x1440-light
+✓ webkit-2560x1440-dark
+SYNC 1797267188525 navigate chat
+SYNC 1797267190622 start
+SYNC 1797267190671 response 200
+SYNC 1797267190673 finished
+SYNC 1797267191137 start
+SYNC 1797267191179 response 200
+SYNC 1797267191181 finished
+SYNC 1797267191309 start
+SYNC 1797267191333 response 200
+SYNC 1797267191334 finished
+SYNC 1797267191986 navigate settings
+SYNC 1797267194100 start
+SYNC 1797267194257 response 200
+SYNC 1797267194257 finished
+✓ webkit touch, draft, multiple attachments, retry, landscape, settings
+SYNC 1797267194404 start
+SYNC 1797267194441 response 200
+SYNC 1797267194443 finished
+SYNC 1797267194540 start
+SYNC 1797267194556 response 200
+SYNC 1797267194559 finished
+SYNC 1797267195241 navigate notes
+SYNC 1797267196537 start
+SYNC 1797267196552 response 200
+SYNC 1797267196552 finished
+SYNC 1797267197533 start
+SYNC 1797267197585 response 200
+SYNC 1797267197586 finished
+✓ webkit compact save status, editor toolbar, outline
+SYNC 1797267197806 start
+SYNC 1797267197852 response 200
+SYNC 1797267197852 finished
+SYNC 1797267198497 navigate c
+SYNC 1797267203324 start
+SYNC 1797267203363 response 200
+SYNC 1797267203379 finished
+SYNC 1797267203628 start
+SYNC 1797267203674 response 200
+SYNC 1797267203674 finished
+SYNC 1797267203728 start
+SYNC 1797267203788 response 200
+SYNC 1797267203789 finished
+SYNC 1797267204173 start
+SYNC 1797267204216 response 200
+SYNC 1797267204216 finished
+✓ webkit jump to latest, wrap code, denied clipboard
+✓ webkit 160 messages, Markdown table, wide code, download
+SYNC 1797267205808 navigate chat
+SYNC 1797267209249 start
+SYNC 1797267209320 response 200
+SYNC 1797267209324 finished
+✓ chromium-320x568-light
+✓ chromium-320x568-dark
+✓ chromium-375x812-light
+✓ chromium-375x812-dark
+✓ chromium-390x844-light
+✓ chromium-390x844-dark
+✓ chromium-430x932-light
+✓ chromium-430x932-dark
+✓ chromium-768x1024-light
+SYNC 1797267212403 start
+✓ chromium-768x1024-dark
+SYNC 1797267212490 response 200
+SYNC 1797267212540 finished
+✓ chromium-1366x768-light
+✓ chromium-1366x768-dark
+SYNC 1797267212833 start
+SYNC 1797267212871 response 200
+SYNC 1797267212872 finished
+✓ chromium-1920x1080-light
+✓ chromium-1920x1080-dark
+✓ chromium-2560x1440-light
+✓ chromium-2560x1440-dark
+SYNC 1797267214311 navigate chat
+SYNC 1797267215816 start
+SYNC 1797267215868 response 200
+SYNC 1797267215868 finished
+SYNC 1797267215994 start
+SYNC 1797267216023 response 200
+SYNC 1797267216024 finished
+SYNC 1797267216126 start
+SYNC 1797267216151 response 200
+SYNC 1797267216156 finished
+SYNC 1797267216200 start
+SYNC 1797267216230 response 200
+SYNC 1797267216230 finished
+SYNC 1797267216872 navigate settings
+SYNC 1797267218872 start
+SYNC 1797267218913 response 200
+SYNC 1797267218918 finished
+✓ chromium touch, draft, multiple attachments, retry, landscape, settings
+SYNC 1797267219193 start
+SYNC 1797267219250 response 200
+SYNC 1797267219251 finished
+SYNC 1797267219389 start
+SYNC 1797267219448 response 200
+SYNC 1797267219448 finished
+SYNC 1797267220391 navigate print
+SYNC 1797267222335 start
+SYNC 1797267222360 response 200
+SYNC 1797267222362 finished
+✓ Web print preview + PDF 47224
+SYNC 1797267223690 navigate notes
+SYNC 1797267224949 start
+SYNC 1797267224969 response 200
+SYNC 1797267224970 finished
+SYNC 1797267225331 start
+SYNC 1797267225367 response 200
+SYNC 1797267225369 finished
+SYNC 1797267225697 start
+SYNC 1797267225795 response 200
+SYNC 1797267225803 finished
+✓ chromium compact save status, editor toolbar, outline
+SYNC 1797267226819 navigate c
+SYNC 1797267230224 start
+SYNC 1797267230498 response 200
+SYNC 1797267230500 finished
+SYNC 1797267230722 start
+SYNC 1797267230758 response 200
+SYNC 1797267230758 finished
+SYNC 1797267230843 start
+SYNC 1797267230886 response 200
+SYNC 1797267230886 finished
+SYNC 1797267230974 start
+SYNC 1797267230993 response 200
+SYNC 1797267230997 finished
+✓ chromium jump to latest, wrap code, denied clipboard
+✓ chromium 160 messages, Markdown table, wide code, download

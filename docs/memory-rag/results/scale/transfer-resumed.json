@@ -1,0 +1,1206 @@
+{
+  "sha": "2cc5f4c5f75c1a8a68e20e84691623dad2b2db4b",
+  "node": "v24.22.3",
+  "digest": "5e3705f3f62a8152a2bf978752bcc08b4182f81b2ed1d98fe16d5e0bc44c3733",
+  "live": true,
+  "experimentalQwenIndex": true,
+  "models": [
+    "Qwen3-Embedding-8B",
+    "Qwen3-Reranker-4B"
+  ],
+  "calls": {
+    "embeddings": 51,
+    "rerank": 49
+  },
+  "seedMs": 6847,
+  "parallel": 1,
+  "partial": false,
+  "all": {
+    "queries": 48,
+    "partial": 0,
+    "positives": 48,
+    "labels": 48,
+    "found6": 48,
+    "micro3": 1,
+    "micro6": 1,
+    "micro6CI": [
+      1,
+      1
+    ],
+    "micro8": 1,
+    "macro6": 1,
+    "first": 0.9583,
+    "mrr3": 0.9792,
+    "ndcg6": 0.9846,
+    "multi": 0,
+    "multiComplete6": null,
+    "negatives": 0,
+    "negativeNonempty": 0,
+    "distractors6": 48,
+    "generated": 0,
+    "exact": null,
+    "exactAndCited": null,
+    "citationSetExact": null,
+    "correctAbstention": null,
+    "p50ms": 3710,
+    "p95ms": 12350,
+    "p99ms": 32373,
+    "distractorFirst": 2
+  },
+  "categories": {
+    "cross": {
+      "queries": 16,
+      "partial": 0,
+      "positives": 16,
+      "labels": 16,
+      "found6": 16,
+      "micro3": 1,
+      "micro6": 1,
+      "micro6CI": [
+        1,
+        1
+      ],
+      "micro8": 1,
+      "macro6": 1,
+      "first": 1,
+      "mrr3": 1,
+      "ndcg6": 1,
+      "multi": 0,
+      "multiComplete6": null,
+      "negatives": 0,
+      "negativeNonempty": 0,
+      "distractors6": 16,
+      "generated": 0,
+      "exact": null,
+      "exactAndCited": null,
+      "citationSetExact": null,
+      "correctAbstention": null,
+      "p50ms": 3863,
+      "p95ms": 21437,
+      "p99ms": 21437,
+      "distractorFirst": 0
+    },
+    "paraphrase": {
+      "queries": 16,
+      "partial": 0,
+      "positives": 16,
+      "labels": 16,
+      "found6": 16,
+      "micro3": 1,
+      "micro6": 1,
+      "micro6CI": [
+        1,
+        1
+      ],
+      "micro8": 1,
+      "macro6": 1,
+      "first": 0.875,
+      "mrr3": 0.9375,
+      "ndcg6": 0.9539,
+      "multi": 0,
+      "multiComplete6": null,
+      "negatives": 0,
+      "negativeNonempty": 0,
+      "distractors6": 16,
+      "generated": 0,
+      "exact": null,
+      "exactAndCited": null,
+      "citationSetExact": null,
+      "correctAbstention": null,
+      "p50ms": 3628,
+      "p95ms": 32373,
+      "p99ms": 32373,
+      "distractorFirst": 2
+    },
+    "caseSensitive": {
+      "queries": 16,
+      "partial": 0,
+      "positives": 16,
+      "labels": 16,
+      "found6": 16,
+      "micro3": 1,
+      "micro6": 1,
+      "micro6CI": [
+        1,
+        1
+      ],
+      "micro8": 1,
+      "macro6": 1,
+      "first": 1,
+      "mrr3": 1,
+      "ndcg6": 1,
+      "multi": 0,
+      "multiComplete6": null,
+      "negatives": 0,
+      "negativeNonempty": 0,
+      "distractors6": 16,
+      "generated": 0,
+      "exact": null,
+      "exactAndCited": null,
+      "citationSetExact": null,
+      "correctAbstention": null,
+      "p50ms": 3132,
+      "p95ms": 8918,
+      "p99ms": 8918,
+      "distractorFirst": 0
+    }
+  },
+  "rows": [
+    {
+      "id": "T01",
+      "category": "cross",
+      "gold": [
+        "S033"
+      ],
+      "distractors": [
+        "S084"
+      ],
+      "top": [
+        "S033",
+        "S084",
+        "S089",
+        "S050",
+        "S075",
+        "S076",
+        "S079",
+        "S028"
+      ],
+      "partial": false,
+      "ms": 9932
+    },
+    {
+      "id": "T02",
+      "category": "cross",
+      "gold": [
+        "S087"
+      ],
+      "distractors": [
+        "S019"
+      ],
+      "top": [
+        "S087",
+        "S019",
+        "S089",
+        "S086",
+        "S083",
+        "S025",
+        "S094",
+        "S046"
+      ],
+      "partial": false,
+      "ms": 3240
+    },
+    {
+      "id": "T03",
+      "category": "cross",
+      "gold": [
+        "S045"
+      ],
+      "distractors": [
+        "S032"
+      ],
+      "top": [
+        "S045",
+        "S032",
+        "S067",
+        "S025",
+        "S019",
+        "S012",
+        "S037",
+        "S085"
+      ],
+      "partial": false,
+      "ms": 3710
+    },
+    {
+      "id": "T04",
+      "category": "cross",
+      "gold": [
+        "S021"
+      ],
+      "distractors": [
+        "S053"
+      ],
+      "top": [
+        "S021",
+        "S053",
+        "S036",
+        "S042",
+        "S046",
+        "S068",
+        "S061",
+        "S096"
+      ],
+      "partial": false,
+      "ms": 3743
+    },
+    {
+      "id": "T05",
+      "category": "cross",
+      "gold": [
+        "S076"
+      ],
+      "distractors": [
+        "S091"
+      ],
+      "top": [
+        "S076",
+        "S091",
+        "S096",
+        "S079",
+        "S038",
+        "S036",
+        "S005",
+        "S025"
+      ],
+      "partial": false,
+      "ms": 2036
+    },
+    {
+      "id": "T06",
+      "category": "cross",
+      "gold": [
+        "S094"
+      ],
+      "distractors": [
+        "S012"
+      ],
+      "top": [
+        "S094",
+        "S012",
+        "S007",
+        "S092",
+        "S089",
+        "S028",
+        "S039",
+        "S025"
+      ],
+      "partial": false,
+      "ms": 2485
+    },
+    {
+      "id": "T07",
+      "category": "cross",
+      "gold": [
+        "S055"
+      ],
+      "distractors": [
+        "S043"
+      ],
+      "top": [
+        "S055",
+        "S043",
+        "S089",
+        "S046",
+        "S025",
+        "S001",
+        "S096",
+        "S053"
+      ],
+      "partial": false,
+      "ms": 10056
+    },
+    {
+      "id": "T08",
+      "category": "cross",
+      "gold": [
+        "S080"
+      ],
+      "distractors": [
+        "S029"
+      ],
+      "top": [
+        "S080",
+        "S029",
+        "S046",
+        "S028",
+        "S036",
+        "S069",
+        "S084",
+        "S053"
+      ],
+      "partial": false,
+      "ms": 9206
+    },
+    {
+      "id": "T09",
+      "category": "cross",
+      "gold": [
+        "S081"
+      ],
+      "distractors": [
+        "S052"
+      ],
+      "top": [
+        "S081",
+        "S052",
+        "S056",
+        "S067",
+        "S002",
+        "S044",
+        "S069",
+        "S061"
+      ],
+      "partial": false,
+      "ms": 9786
+    },
+    {
+      "id": "T10",
+      "category": "cross",
+      "gold": [
+        "S051"
+      ],
+      "distractors": [
+        "S066"
+      ],
+      "top": [
+        "S051",
+        "S066",
+        "S028",
+        "S094",
+        "S091",
+        "S084",
+        "S029",
+        "S076"
+      ],
+      "partial": false,
+      "ms": 10369
+    },
+    {
+      "id": "T11",
+      "category": "cross",
+      "gold": [
+        "S062"
+      ],
+      "distractors": [
+        "S013"
+      ],
+      "top": [
+        "S062",
+        "S013",
+        "S005",
+        "S069",
+        "S044",
+        "S025",
+        "S029",
+        "S053"
+      ],
+      "partial": false,
+      "ms": 1218
+    },
+    {
+      "id": "T12",
+      "category": "cross",
+      "gold": [
+        "S018"
+      ],
+      "distractors": [
+        "S078"
+      ],
+      "top": [
+        "S018",
+        "S078",
+        "S005",
+        "S069",
+        "S025",
+        "S019",
+        "S012",
+        "S053"
+      ],
+      "partial": false,
+      "ms": 21437
+    },
+    {
+      "id": "T13",
+      "category": "cross",
+      "gold": [
+        "S079"
+      ],
+      "distractors": [
+        "S088"
+      ],
+      "top": [
+        "S079",
+        "S088",
+        "S085",
+        "S005",
+        "S025",
+        "S039",
+        "S026",
+        "S044"
+      ],
+      "partial": false,
+      "ms": 3617
+    },
+    {
+      "id": "T14",
+      "category": "cross",
+      "gold": [
+        "S047"
+      ],
+      "distractors": [
+        "S038"
+      ],
+      "top": [
+        "S047",
+        "S038",
+        "S056",
+        "S067",
+        "S005",
+        "S069",
+        "S061",
+        "S029"
+      ],
+      "partial": false,
+      "ms": 10032
+    },
+    {
+      "id": "T15",
+      "category": "cross",
+      "gold": [
+        "S024"
+      ],
+      "distractors": [
+        "S007"
+      ],
+      "top": [
+        "S024",
+        "S007",
+        "S005",
+        "S019",
+        "S025",
+        "S069",
+        "S091",
+        "S067"
+      ],
+      "partial": false,
+      "ms": 3863
+    },
+    {
+      "id": "T16",
+      "category": "cross",
+      "gold": [
+        "S040"
+      ],
+      "distractors": [
+        "S074"
+      ],
+      "top": [
+        "S040",
+        "S074",
+        "S025",
+        "S069",
+        "S044",
+        "S005",
+        "S067",
+        "S061"
+      ],
+      "partial": false,
+      "ms": 5640
+    },
+    {
+      "id": "T17",
+      "category": "paraphrase",
+      "gold": [
+        "S050"
+      ],
+      "distractors": [
+        "S075"
+      ],
+      "top": [
+        "S050",
+        "S075",
+        "S017",
+        "S001",
+        "S014",
+        "S058",
+        "S027",
+        "S025"
+      ],
+      "partial": false,
+      "ms": 2934
+    },
+    {
+      "id": "T18",
+      "category": "paraphrase",
+      "gold": [
+        "S057"
+      ],
+      "distractors": [
+        "S068"
+      ],
+      "top": [
+        "S057",
+        "S068",
+        "S008",
+        "S002",
+        "S082",
+        "S051",
+        "S005",
+        "S021"
+      ],
+      "partial": false,
+      "ms": 5411
+    },
+    {
+      "id": "T19",
+      "category": "paraphrase",
+      "gold": [
+        "S083"
+      ],
+      "distractors": [
+        "S042"
+      ],
+      "top": [
+        "S083",
+        "S042",
+        "S037",
+        "S046",
+        "S085",
+        "S036",
+        "S025",
+        "S090"
+      ],
+      "partial": false,
+      "ms": 4379
+    },
+    {
+      "id": "T20",
+      "category": "paraphrase",
+      "gold": [
+        "S027"
+      ],
+      "distractors": [
+        "S017"
+      ],
+      "top": [
+        "S017",
+        "S027",
+        "S001",
+        "S014",
+        "S025",
+        "S058",
+        "S050",
+        "S071"
+      ],
+      "partial": false,
+      "ms": 32373
+    },
+    {
+      "id": "T21",
+      "category": "paraphrase",
+      "gold": [
+        "S096"
+      ],
+      "distractors": [
+        "S023"
+      ],
+      "top": [
+        "S096",
+        "S023",
+        "S068",
+        "S085",
+        "S069",
+        "S092",
+        "S001",
+        "S053"
+      ],
+      "partial": false,
+      "ms": 2651
+    },
+    {
+      "id": "T22",
+      "category": "paraphrase",
+      "gold": [
+        "S089"
+      ],
+      "distractors": [
+        "S086"
+      ],
+      "top": [
+        "S089",
+        "S086",
+        "S033",
+        "S087",
+        "S026",
+        "S064",
+        "S028",
+        "S005"
+      ],
+      "partial": false,
+      "ms": 1852
+    },
+    {
+      "id": "T23",
+      "category": "paraphrase",
+      "gold": [
+        "S070"
+      ],
+      "distractors": [
+        "S054"
+      ],
+      "top": [
+        "S070",
+        "S054",
+        "S079",
+        "S017",
+        "S025",
+        "S085",
+        "S094",
+        "S039"
+      ],
+      "partial": false,
+      "ms": 1784
+    },
+    {
+      "id": "T24",
+      "category": "paraphrase",
+      "gold": [
+        "S046"
+      ],
+      "distractors": [
+        "S036"
+      ],
+      "top": [
+        "S046",
+        "S036",
+        "S029",
+        "S042",
+        "S080",
+        "S084",
+        "S025",
+        "S017"
+      ],
+      "partial": false,
+      "ms": 6280
+    },
+    {
+      "id": "T25",
+      "category": "paraphrase",
+      "gold": [
+        "S025"
+      ],
+      "distractors": [
+        "S001"
+      ],
+      "top": [
+        "S025",
+        "S001",
+        "S085",
+        "S005",
+        "S012",
+        "S094",
+        "S029",
+        "S091"
+      ],
+      "partial": false,
+      "ms": 7807
+    },
+    {
+      "id": "T26",
+      "category": "paraphrase",
+      "gold": [
+        "S090"
+      ],
+      "distractors": [
+        "S061"
+      ],
+      "top": [
+        "S090",
+        "S061",
+        "S025",
+        "S001",
+        "S092",
+        "S085",
+        "S069",
+        "S037"
+      ],
+      "partial": false,
+      "ms": 4223
+    },
+    {
+      "id": "T27",
+      "category": "paraphrase",
+      "gold": [
+        "S031"
+      ],
+      "distractors": [
+        "S039"
+      ],
+      "top": [
+        "S031",
+        "S039",
+        "S012",
+        "S019",
+        "S076",
+        "S005",
+        "S061",
+        "S085"
+      ],
+      "partial": false,
+      "ms": 12350
+    },
+    {
+      "id": "T28",
+      "category": "paraphrase",
+      "gold": [
+        "S067"
+      ],
+      "distractors": [
+        "S056"
+      ],
+      "top": [
+        "S067",
+        "S056",
+        "S005",
+        "S061",
+        "S028",
+        "S019",
+        "S052",
+        "S081"
+      ],
+      "partial": false,
+      "ms": 2958
+    },
+    {
+      "id": "T29",
+      "category": "paraphrase",
+      "gold": [
+        "S005"
+      ],
+      "distractors": [
+        "S069"
+      ],
+      "top": [
+        "S005",
+        "S069",
+        "S025",
+        "S094",
+        "S061",
+        "S028",
+        "S001",
+        "S092"
+      ],
+      "partial": false,
+      "ms": 4262
+    },
+    {
+      "id": "T30",
+      "category": "paraphrase",
+      "gold": [
+        "S002"
+      ],
+      "distractors": [
+        "S044"
+      ],
+      "top": [
+        "S044",
+        "S002",
+        "S005",
+        "S025",
+        "S037",
+        "S061",
+        "S069",
+        "S028"
+      ],
+      "partial": false,
+      "ms": 3364
+    },
+    {
+      "id": "T31",
+      "category": "paraphrase",
+      "gold": [
+        "S028"
+      ],
+      "distractors": [
+        "S092"
+      ],
+      "top": [
+        "S028",
+        "S092",
+        "S005",
+        "S069",
+        "S068",
+        "S085",
+        "S051",
+        "S053"
+      ],
+      "partial": false,
+      "ms": 2817
+    },
+    {
+      "id": "T32",
+      "category": "paraphrase",
+      "gold": [
+        "S037"
+      ],
+      "distractors": [
+        "S085"
+      ],
+      "top": [
+        "S037",
+        "S085",
+        "S092",
+        "S005",
+        "S071",
+        "S069",
+        "S094",
+        "S021"
+      ],
+      "partial": false,
+      "ms": 3628
+    },
+    {
+      "id": "T33",
+      "category": "caseSensitive",
+      "gold": [
+        "S030"
+      ],
+      "distractors": [
+        "S073"
+      ],
+      "top": [
+        "S030",
+        "S073",
+        "S072",
+        "S034",
+        "S049",
+        "S026",
+        "S025",
+        "S064"
+      ],
+      "partial": false,
+      "ms": 8697
+    },
+    {
+      "id": "T34",
+      "category": "caseSensitive",
+      "gold": [
+        "S003"
+      ],
+      "distractors": [
+        "S065"
+      ],
+      "top": [
+        "S003",
+        "S065",
+        "S061",
+        "S005",
+        "S002",
+        "S067",
+        "S025",
+        "S043"
+      ],
+      "partial": false,
+      "ms": 1896
+    },
+    {
+      "id": "T35",
+      "category": "caseSensitive",
+      "gold": [
+        "S041"
+      ],
+      "distractors": [
+        "S016"
+      ],
+      "top": [
+        "S041",
+        "S016",
+        "S034",
+        "S072",
+        "S014",
+        "S064",
+        "S058",
+        "S026"
+      ],
+      "partial": false,
+      "ms": 3041
+    },
+    {
+      "id": "T36",
+      "category": "caseSensitive",
+      "gold": [
+        "S011"
+      ],
+      "distractors": [
+        "S009"
+      ],
+      "top": [
+        "S011",
+        "S009",
+        "S039",
+        "S026",
+        "S065",
+        "S071",
+        "S064",
+        "S063"
+      ],
+      "partial": false,
+      "ms": 3257
+    },
+    {
+      "id": "T37",
+      "category": "caseSensitive",
+      "gold": [
+        "S020"
+      ],
+      "distractors": [
+        "S004"
+      ],
+      "top": [
+        "S020",
+        "S004",
+        "S005",
+        "S069",
+        "S061",
+        "S025",
+        "S028",
+        "S044"
+      ],
+      "partial": false,
+      "ms": 3132
+    },
+    {
+      "id": "T38",
+      "category": "caseSensitive",
+      "gold": [
+        "S008"
+      ],
+      "distractors": [
+        "S082"
+      ],
+      "top": [
+        "S008",
+        "S082",
+        "S030",
+        "S092",
+        "S055",
+        "S031",
+        "S035",
+        "S071"
+      ],
+      "partial": false,
+      "ms": 2808
+    },
+    {
+      "id": "T39",
+      "category": "caseSensitive",
+      "gold": [
+        "S022"
+      ],
+      "distractors": [
+        "S010"
+      ],
+      "top": [
+        "S022",
+        "S010",
+        "S005",
+        "S031",
+        "S003",
+        "S065",
+        "S001",
+        "S091"
+      ],
+      "partial": false,
+      "ms": 2088
+    },
+    {
+      "id": "T40",
+      "category": "caseSensitive",
+      "gold": [
+        "S093"
+      ],
+      "distractors": [
+        "S048"
+      ],
+      "top": [
+        "S093",
+        "S048",
+        "S058",
+        "S005",
+        "S020",
+        "S014",
+        "S034",
+        "S041"
+      ],
+      "partial": false,
+      "ms": 3938
+    },
+    {
+      "id": "T41",
+      "category": "caseSensitive",
+      "gold": [
+        "S064"
+      ],
+      "distractors": [
+        "S026"
+      ],
+      "top": [
+        "S064",
+        "S026",
+        "S005",
+        "S003",
+        "S049",
+        "S065",
+        "S006",
+        "S061"
+      ],
+      "partial": false,
+      "ms": 4314
+    },
+    {
+      "id": "T42",
+      "category": "caseSensitive",
+      "gold": [
+        "S060"
+      ],
+      "distractors": [
+        "S035"
+      ],
+      "top": [
+        "S060",
+        "S035",
+        "S072",
+        "S037",
+        "S034",
+        "S085",
+        "S029",
+        "S095"
+      ],
+      "partial": false,
+      "ms": 2800
+    },
+    {
+      "id": "T43",
+      "category": "caseSensitive",
+      "gold": [
+        "S034"
+      ],
+      "distractors": [
+        "S072"
+      ],
+      "top": [
+        "S034",
+        "S072",
+        "S030",
+        "S095",
+        "S005",
+        "S071",
+        "S015",
+        "S012"
+      ],
+      "partial": false,
+      "ms": 5093
+    },
+    {
+      "id": "T44",
+      "category": "caseSensitive",
+      "gold": [
+        "S095"
+      ],
+      "distractors": [
+        "S063"
+      ],
+      "top": [
+        "S095",
+        "S063",
+        "S058",
+        "S082",
+        "S005",
+        "S008",
+        "S043",
+        "S030"
+      ],
+      "partial": false,
+      "ms": 3030
+    },
+    {
+      "id": "T45",
+      "category": "caseSensitive",
+      "gold": [
+        "S059"
+      ],
+      "distractors": [
+        "S077"
+      ],
+      "top": [
+        "S059",
+        "S077",
+        "S031",
+        "S037",
+        "S028",
+        "S041",
+        "S001",
+        "S024"
+      ],
+      "partial": false,
+      "ms": 8918
+    },
+    {
+      "id": "T46",
+      "category": "caseSensitive",
+      "gold": [
+        "S049"
+      ],
+      "distractors": [
+        "S006"
+      ],
+      "top": [
+        "S049",
+        "S006",
+        "S064",
+        "S026",
+        "S005",
+        "S072",
+        "S025",
+        "S069"
+      ],
+      "partial": false,
+      "ms": 6703
+    },
+    {
+      "id": "T47",
+      "category": "caseSensitive",
+      "gold": [
+        "S058"
+      ],
+      "distractors": [
+        "S014"
+      ],
+      "top": [
+        "S058",
+        "S014",
+        "S004",
+        "S016",
+        "S005",
+        "S041",
+        "S044",
+        "S025"
+      ],
+      "partial": false,
+      "ms": 3588
+    },
+    {
+      "id": "T48",
+      "category": "caseSensitive",
+      "gold": [
+        "S071"
+      ],
+      "distractors": [
+        "S015"
+      ],
+      "top": [
+        "S071",
+        "S015",
+        "S005",
+        "S037",
+        "S063",
+        "S025",
+        "S028",
+        "S029"
+      ],
+      "partial": false,
+      "ms": 2437
+    }
+  ]
+}

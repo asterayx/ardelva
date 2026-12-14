@@ -42,7 +42,39 @@ try {
     const browser = await engines[engine].launch(engine === "chromium" ? { executablePath: process.env.CHROMIUM_PATH } : {});
     try {
       const page = await browser.newPage({ locale: "zh-CN", reducedMotion: "reduce", hasTouch: true });
+      // Forced full-page navigation can cancel WebKit requests before
+      // pagehide. Require a completed replica pass and a quiet interval
+      // longer than the personal sync debounce before replacing a page.
+      const synced=async()=>page.evaluate(async()=>{
+        const {useReplica}=await import("/web/lib/personalSync.ts");
+        await new Promise((resolve,reject)=>{
+          let quiet;
+          const end=err=>{
+            clearTimeout(quiet);
+            clearTimeout(limit);
+            unsubscribe();
+            if(err)reject(err);else resolve();
+          };
+          const check=({phase,last,pendingItems})=>{
+            clearTimeout(quiet);
+            if(phase==="failed")end(new Error("replica sync failed"));
+            if(phase==="synced" && last>0 && pendingItems===0)quiet=setTimeout(()=>end(),600);
+          };
+          const limit=setTimeout(()=>end(new Error("replica still busy")),15000);
+          const unsubscribe=useReplica.subscribe(check);
+          check(useReplica.getState());
+        });
+      });
       const errors = [];
+      if (process.env.WEB_SYNC_TRACE==="1") {
+        const log=(event,...values)=>console.log("SYNC",Date.now(),event,...values);
+        const replica=r=>new URL(r.url()).searchParams.get("replica")==="1";
+        page.on("request",r=>{if(replica(r))log("start");else if(r.isNavigationRequest())log("navigate",new URL(r.url()).pathname.split("/")[1]);});
+        page.on("requestfailed",r=>{if(replica(r))log("failure",r.failure()?.errorText);});
+        page.on("requestfinished",r=>{if(replica(r))log("finished");});
+        page.on("response",r=>{if(replica(r.request()))log("response",r.status());});
+        page.on("pageerror",e=>log("pageerror",e.name,e.message.slice(-48)));
+      }
       page.on("pageerror", e => errors.push(e.message));
       // 先走与云端相同的账号登录卡片，再切回本地测试令牌。
       await page.route("**/api/health", route => route.fulfill({ json: { ok: true, login: "oidc" } }), { times: 1 });
@@ -116,6 +148,7 @@ try {
       await page.getByRole("button", { name: "提炼要点", exact: true }).tap();
       assert.match(await input.inputValue(), /总结/);
       await input.fill("未发送草稿");
+      await synced();
       await page.reload();
       await input.waitFor();
       assert.equal(await input.inputValue(), "未发送草稿");
@@ -133,6 +166,7 @@ try {
       await page.locator(".draft .icon-btn").first().click();
       await page.setViewportSize({ width: 844, height: 390 });
       assert.equal(await input.inputValue(), "未发送草稿");
+      await synced();
       await page.goto(dev.base + "/settings");
       await page.setViewportSize({ width: 320, height: 568 });
       await page.locator(".settings-jump").getByText("模型服务商").click();
@@ -140,6 +174,7 @@ try {
       assert.equal(await page.evaluate(() => document.activeElement.id), "settings-providers");
       assert.equal(await page.evaluate(() => document.querySelector(".page").scrollWidth <= innerWidth + 1), true);
       console.log("✓", engine, "touch, draft, multiple attachments, retry, landscape, settings");
+      await synced();
       if (engine === "chromium") {
         const { note } = await dev.api("PUT", "/notes/file", { path: "Web打印.md", baseRev: 0, content: "# Web PDF\n\n纯网页打印验证" });
         await page.setViewportSize({ width: 1366, height: 768 });
@@ -192,6 +227,7 @@ try {
       await page.route("**/api/conversations/" + id, route => route.fulfill({ json: {
         conversation: { id, title: "历史对话", createdAt: Date.now(), updatedAt: Date.now() }, messages, run: null,
       } }));
+      await synced();
       await page.goto(dev.base + "/c/" + id);
       await page.locator(".md-table").waitFor();
       // The initial 64 messages alternate between user and assistant.

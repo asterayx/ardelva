@@ -50,3 +50,40 @@ test("50 distinct requests share TLS and never index the temporary header",async
   tx.close();
   assert.equal(client.destroyed,true);
 });
+
+import {hosted} from "./transport.mjs";
+test("fallback only before provisioning, no credentials in errors and no query retries",async()=>{
+  const events=[],seen=[];
+  const tx=hosted(fixture,row=>events.push(row),()=>{throw Error(fixture);},async(url,opts)=>{
+    assert.equal(url,"https://demo.ardelva.com/api/mrag-scale");
+    assert.equal(opts.redirect,"error");
+    const {op}=JSON.parse(opts.body);
+    seen.push(op);
+    return op==="abi"?Response.json({ok:true}):new Response(fixture,{status:503});
+  });
+  const send=op=>tx.send({op},AbortSignal.timeout(1000));
+  await assert.rejects(send("seed"));
+  assert.deepEqual(await send("abi"),{ok:true});
+  await assert.rejects(send("query"),/measurement request failed/);
+  assert.deepEqual(seen,["abi","query"]);
+  assert.deepEqual(events.map(x=>x.status),[0,200,503]);
+  assert.ok(!JSON.stringify(events).includes(fixture));
+  tx.close();
+});
+
+test("refused preflight never changes protocols",async()=>{
+  const events=[],client=new EventEmitter();
+  client.destroy=()=>{};
+  client.request=()=>{
+    const stream=new EventEmitter();
+    stream.end=()=>{
+      stream.emit("response",{":status":404});
+      stream.emit("end");
+    };
+    return stream;
+  };
+  const tx=hosted(fixture,row=>events.push(row),()=>client,()=>assert.fail());
+  await assert.rejects(tx.send({op:"abi"},AbortSignal.timeout(1000)),{status:404});
+  assert.deepEqual(events,[{op:"abi",protocol:"h2",status:404}]);
+  tx.close();
+});

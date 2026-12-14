@@ -18,7 +18,7 @@ export async function scaleRoute(req,env) {
   let res;
   try {
     res=await env.SYNTHETIC.fetch("https://synthetic/run",{method:"POST",body:data});
-  } catch {return new Response(null,{status:502});}
+  } catch {return new Response(null,{status:503});}
   if(!res.ok)return new Response(null,{status:502});
   return new Response(res.body,{headers:{"content-type":"application/json","cache-control":"no-store"}});
 }

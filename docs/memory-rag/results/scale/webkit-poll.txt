@@ -1,0 +1,150 @@
+SYNC 1797267068809 navigate chat
+✓ webkit-320x568-light
+✓ webkit-320x568-dark
+SYNC 1797267074966 start
+SYNC 1797267075007 response 200
+SYNC 1797267075013 finished
+✓ webkit-375x812-light
+SYNC 1797267075273 start
+SYNC 1797267075408 response 200
+SYNC 1797267075413 finished
+✓ webkit-375x812-dark
+✓ webkit-390x844-light
+SYNC 1797267077167 start
+SYNC 1797267077370 response 200
+SYNC 1797267077371 finished
+✓ webkit-390x844-dark
+SYNC 1797267078541 start
+SYNC 1797267078641 response 200
+SYNC 1797267078642 finished
+✓ webkit-430x932-light
+SYNC 1797267079229 start
+SYNC 1797267079302 response 200
+SYNC 1797267079303 finished
+✓ webkit-430x932-dark
+✓ webkit-768x1024-light
+✓ webkit-768x1024-dark
+✓ webkit-1366x768-light
+✓ webkit-1366x768-dark
+✓ webkit-1920x1080-light
+✓ webkit-1920x1080-dark
+✓ webkit-2560x1440-light
+✓ webkit-2560x1440-dark
+SYNC 1797267083647 navigate chat
+SYNC 1797267085508 start
+SYNC 1797267085543 response 200
+SYNC 1797267085544 finished
+SYNC 1797267085832 start
+SYNC 1797267085862 response 200
+SYNC 1797267085863 finished
+SYNC 1797267085985 navigate settings
+SYNC 1797267086001 pageerror Fetch API cannot load http imit=256&replica=1 due to access control checks.
+SYNC 1797267088747 start
+✓ webkit touch, draft, multiple attachments, retry, landscape, settings
+SYNC 1797267088788 response 200
+SYNC 1797267088788 finished
+SYNC 1797267089018 navigate notes
+SYNC 1797267089057 pageerror Fetch API cannot load http imit=256&replica=1 due to access control checks.
+SYNC 1797267090520 start
+SYNC 1797267090562 response 200
+SYNC 1797267090563 finished
+SYNC 1797267091283 start
+SYNC 1797267091330 response 200
+SYNC 1797267091330 finished
+SYNC 1797267091693 start
+SYNC 1797267091741 response 200
+SYNC 1797267091741 finished
+✓ webkit compact save status, editor toolbar, outline
+SYNC 1797267091958 navigate c
+SYNC 1797267096043 start
+SYNC 1797267096100 response 200
+SYNC 1797267096100 finished
+SYNC 1797267096369 start
+SYNC 1797267096406 response 200
+SYNC 1797267096406 finished
+SYNC 1797267096533 start
+SYNC 1797267096609 response 200
+SYNC 1797267096609 finished
+SYNC 1797267096910 start
+SYNC 1797267096937 response 200
+SYNC 1797267096938 finished
+✓ webkit jump to latest, wrap code, denied clipboard
+✓ webkit 160 messages, Markdown table, wide code, download
+SYNC 1797267098573 navigate chat
+✓ chromium-320x568-light
+SYNC 1797267102190 start
+✓ chromium-320x568-dark
+SYNC 1797267102369 response 200
+SYNC 1797267102377 finished
+✓ chromium-375x812-light
+✓ chromium-375x812-dark
+✓ chromium-390x844-light
+✓ chromium-390x844-dark
+✓ chromium-430x932-light
+✓ chromium-430x932-dark
+✓ chromium-768x1024-light
+✓ chromium-768x1024-dark
+✓ chromium-1366x768-light
+✓ chromium-1366x768-dark
+SYNC 1797267104875 start
+✓ chromium-1920x1080-light
+SYNC 1797267104977 response 200
+SYNC 1797267104977 finished
+✓ chromium-1920x1080-dark
+✓ chromium-2560x1440-light
+SYNC 1797267105194 start
+SYNC 1797267105275 response 200
+SYNC 1797267105276 finished
+✓ chromium-2560x1440-dark
+SYNC 1797267105722 start
+SYNC 1797267105776 response 200
+SYNC 1797267105779 finished
+SYNC 1797267105888 navigate chat
+SYNC 1797267107891 start
+SYNC 1797267107916 response 200
+SYNC 1797267107917 finished
+SYNC 1797267108220 start
+SYNC 1797267108255 response 200
+SYNC 1797267108257 finished
+SYNC 1797267108532 navigate settings
+SYNC 1797267108559 start
+SYNC 1797267108589 response 200
+SYNC 1797267108592 finished
+SYNC 1797267111924 start
+✓ chromium touch, draft, multiple attachments, retry, landscape, settings
+SYNC 1797267111968 response 200
+SYNC 1797267111968 finished
+SYNC 1797267112285 navigate print
+SYNC 1797267112293 start
+SYNC 1797267112371 response 200
+SYNC 1797267112376 finished
+SYNC 1797267113980 start
+SYNC 1797267114004 response 200
+SYNC 1797267114005 finished
+✓ Web print preview + PDF 47224
+SYNC 1797267115508 navigate notes
+SYNC 1797267117045 start
+SYNC 1797267117061 response 200
+SYNC 1797267117065 finished
+SYNC 1797267117460 start
+SYNC 1797267117497 response 200
+SYNC 1797267117500 finished
+SYNC 1797267117832 start
+SYNC 1797267117873 response 200
+SYNC 1797267117874 finished
+✓ chromium compact save status, editor toolbar, outline
+SYNC 1797267118076 navigate c
+SYNC 1797267121838 start
+SYNC 1797267121873 response 200
+SYNC 1797267121877 finished
+SYNC 1797267122096 start
+SYNC 1797267122125 response 200
+SYNC 1797267122125 finished
+SYNC 1797267122222 start
+SYNC 1797267122243 response 200
+SYNC 1797267122243 finished
+SYNC 1797267122337 start
+SYNC 1797267122382 response 200
+SYNC 1797267122382 finished
+✓ chromium jump to latest, wrap code, denied clipboard
+✓ chromium 160 messages, Markdown table, wide code, download
