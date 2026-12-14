@@ -1,0 +1,14 @@
+{"phase":"setup","runtime":"v24.22.3","sqlite":"3.54.1","domain":"org","size":500000,"samples":1,"levels":[1,10,50],"soak":0,"maxBatchMs":60000,"p95Target":500,"dimensions":1024}
+{"phase":"seed","ms":408810.7,"cpuMs":346182.35,"bytes":5811007488,"count":500000,"rssMiB":478.14,"peakRssMiB":483.14}
+{"phase":"mode","lexicalOnly":true}
+{"phase":"first","initMs":2.98,"found":true,"partial":false,"ms":88.27,"retainedDeltaMiB":0.13,"rssMiB":478.76,"peakRssMiB":483.14,"statements":9,"deliveredRows":54}
+{"phase":"hot","cycle":1,"level":1,"n":1,"p50":16.62,"p95":16.62,"p99":16.62,"missed":0,"partial":0,"ms":17.69,"cpuMs":24.12,"statements":6,"deliveredRows":53,"rssMiB":479.01,"peakRssMiB":483.14,"aborted":false}
+{"phase":"hot","cycle":1,"level":10,"n":10,"p50":59.64,"p95":127.97,"p99":127.97,"missed":0,"partial":0,"ms":128.27,"cpuMs":132.63,"statements":60,"deliveredRows":528,"rssMiB":479.01,"peakRssMiB":483.14,"aborted":false}
+{"phase":"hot","cycle":1,"level":50,"n":50,"p50":280.29,"p95":498.14,"p99":523.35,"missed":0,"partial":0,"ms":523.59,"cpuMs":509.8,"statements":300,"deliveredRows":2640,"rssMiB":479.01,"peakRssMiB":483.14,"aborted":false}
+{"phase":"end","cycles":1,"totalQueries":62,"violations":[],"soakElapsedSec":0.69,"rssMiB":479.01,"peakRssMiB":483.14}
+{"phase":"mode","lexicalOnly":false}
+{"phase":"first","initMs":0.02,"found":true,"partial":false,"ms":54085.47,"retainedDeltaMiB":-1.2,"rssMiB":479.39,"peakRssMiB":483.14,"statements":13,"deliveredRows":500057}
+{"phase":"hot","cycle":1,"level":1,"n":1,"p50":32563.47,"p95":32563.47,"p99":32563.47,"missed":0,"partial":0,"ms":32563.56,"cpuMs":17295.71,"statements":10,"deliveredRows":500056,"rssMiB":483.51,"peakRssMiB":483.51,"aborted":false}
+{"phase":"skipped","cycle":1,"level":10,"serviceMs":32563.49,"maxBatchMs":60000,"rssMiB":483.51,"peakRssMiB":483.51}
+{"phase":"skipped","cycle":1,"level":50,"serviceMs":32563.49,"maxBatchMs":60000,"rssMiB":483.51,"peakRssMiB":483.51}
+{"phase":"end","cycles":1,"totalQueries":2,"violations":["p95","capacity-guard"],"soakElapsedSec":32.57,"rssMiB":483.51,"peakRssMiB":483.51}

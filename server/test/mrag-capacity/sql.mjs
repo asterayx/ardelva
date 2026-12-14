@@ -2,8 +2,8 @@
 import { DatabaseSync } from "node:sqlite";
 import assert from "node:assert/strict";
 
-export function open(path) {
-  const db = new DatabaseSync(path);
+export function open(path, readOnly = false) {
+  const db = new DatabaseSync(path, {readOnly});
   db.exec("PRAGMA cache_size=-16384");
   const stats = { statements: 0, deliveredRows: 0 };
   const sql = {

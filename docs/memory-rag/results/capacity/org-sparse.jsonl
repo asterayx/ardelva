@@ -1,0 +1,10 @@
+{"phase":"setup","runtime":"v24.22.3","sqlite":"3.54.1","domain":"sparse","size":500000,"samples":1,"levels":[1],"soak":0,"maxBatchMs":30000,"p95Target":500,"dimensions":1024}
+{"phase":"snapshot","readOnly":true,"ms":511.9,"cpuMs":267.66,"bytes":5811007488,"count":500000,"rssMiB":50.74,"peakRssMiB":59.73}
+{"phase":"mode","lexicalOnly":true}
+{"phase":"first","initMs":0.43,"found":true,"partial":false,"ms":106.9,"retainedDeltaMiB":0.13,"rssMiB":53.11,"peakRssMiB":59.73,"statements":9,"deliveredRows":54}
+{"phase":"hot","cycle":1,"level":1,"n":1,"p50":5.46,"p95":5.46,"p99":5.46,"missed":0,"partial":0,"ms":5.74,"cpuMs":4.13,"statements":6,"deliveredRows":53,"rssMiB":53.36,"peakRssMiB":59.73,"aborted":false}
+{"phase":"end","cycles":1,"totalQueries":2,"violations":[],"soakElapsedSec":0.01,"rssMiB":52.56,"peakRssMiB":59.73}
+{"phase":"mode","lexicalOnly":false}
+{"phase":"first","initMs":0.05,"found":true,"partial":true,"ms":22847.53,"retainedDeltaMiB":0.06,"rssMiB":89.81,"peakRssMiB":89.81,"statements":14,"deliveredRows":8546}
+{"phase":"hot","cycle":1,"level":1,"n":1,"p50":3171.88,"p95":3171.88,"p99":3171.88,"missed":0,"partial":1,"ms":3174.06,"cpuMs":1587.32,"statements":11,"deliveredRows":8555,"rssMiB":89.81,"peakRssMiB":89.81,"aborted":false}
+{"phase":"end","cycles":1,"totalQueries":2,"violations":["first-evidence","p95","evidence"],"soakElapsedSec":3.18,"rssMiB":89.94,"peakRssMiB":89.94}

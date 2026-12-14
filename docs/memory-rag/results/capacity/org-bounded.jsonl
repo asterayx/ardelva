@@ -1,0 +1,14 @@
+{"phase":"setup","runtime":"v24.22.3","sqlite":"3.54.1","domain":"org","size":500000,"samples":1,"levels":[1,10,50],"soak":0,"maxBatchMs":30000,"p95Target":500,"dimensions":1024}
+{"phase":"snapshot","ms":46037.16,"cpuMs":31223.73,"bytes":5811007488,"count":500000,"rssMiB":50.4,"peakRssMiB":59.41}
+{"phase":"mode","lexicalOnly":true}
+{"phase":"first","initMs":0.25,"found":true,"partial":false,"ms":113.5,"retainedDeltaMiB":0.13,"rssMiB":53.15,"peakRssMiB":59.41,"statements":9,"deliveredRows":54}
+{"phase":"hot","cycle":1,"level":1,"n":1,"p50":130.78,"p95":130.78,"p99":130.78,"missed":0,"partial":0,"ms":134.15,"cpuMs":32.34,"statements":6,"deliveredRows":53,"rssMiB":53.15,"peakRssMiB":59.41,"aborted":false}
+{"phase":"hot","cycle":1,"level":10,"n":10,"p50":355.14,"p95":604.33,"p99":604.33,"missed":0,"partial":0,"ms":604.51,"cpuMs":220.34,"statements":60,"deliveredRows":528,"rssMiB":53.77,"peakRssMiB":59.41,"aborted":false}
+{"phase":"hot","cycle":1,"level":50,"n":50,"p50":1290.65,"p95":3039.82,"p99":3081.63,"missed":0,"partial":0,"ms":3087.12,"cpuMs":1212.57,"statements":300,"deliveredRows":2640,"rssMiB":60.32,"peakRssMiB":60.75,"aborted":false}
+{"phase":"end","cycles":1,"totalQueries":62,"violations":["p95"],"soakElapsedSec":3.85,"rssMiB":60.32,"peakRssMiB":60.75}
+{"phase":"mode","lexicalOnly":false}
+{"phase":"first","initMs":0.01,"found":true,"partial":true,"ms":781.75,"retainedDeltaMiB":0.02,"rssMiB":79.84,"peakRssMiB":82.7,"statements":14,"deliveredRows":8556}
+{"phase":"hot","cycle":1,"level":1,"n":1,"p50":1757.31,"p95":1757.31,"p99":1757.31,"missed":0,"partial":1,"ms":1761.76,"cpuMs":1182.66,"statements":11,"deliveredRows":8555,"rssMiB":83.9,"peakRssMiB":83.9,"aborted":false}
+{"phase":"hot","cycle":1,"level":10,"n":10,"p50":5131.17,"p95":10333.51,"p99":10333.51,"missed":0,"partial":10,"ms":10333.84,"cpuMs":4147.41,"statements":110,"deliveredRows":85548,"rssMiB":93.14,"peakRssMiB":93.14,"aborted":false}
+{"phase":"skipped","cycle":1,"level":50,"serviceMs":1033.36,"maxBatchMs":30000,"rssMiB":93.14,"peakRssMiB":93.14}
+{"phase":"end","cycles":1,"totalQueries":12,"violations":["first-evidence","p95","evidence","capacity-guard"],"soakElapsedSec":12.1,"rssMiB":93.14,"peakRssMiB":93.14}

@@ -32,12 +32,13 @@ const space = statfsSync(tmpdir());
 assert.ok(!values.snapshot || /^mrag-synthetic-[A-Za-z0-9]{6}$/.test(values.snapshot));
 assert.ok(!values.keepSnapshot || !values.snapshot);
 const source = values.snapshot && join(tmpdir(),values.snapshot,"fixture.db");
-const needed = source ? statSync(source).size : size * 30000;
+const readOnly = Boolean(source && domain !== 'personal');
+const needed = readOnly ? 0 : source ? statSync(source).size : size * 30000;
 assert.ok(space.bavail * space.bsize > needed + 1024**3, "insufficient scratch space");
 assert.ok(!values.compareLexical || (!soak && domain!=="personal"));
 assert.ok(!values.experimental || domain==="personal");
 const dir = mkdtempSync(join(tmpdir(),"mrag-synthetic-"));
-const path = join(dir,"fixture.db");
+const path = readOnly ? source : join(dir,"fixture.db");
 const round = v => +v.toFixed(2);
 const mib = n => round(n / 2**20);
 const log = row => console.log(JSON.stringify(row));
@@ -64,8 +65,8 @@ try {
     samples,levels,soak,maxBatchMs,p95Target,dimensions:1024,
     ...(values.question ? {question:true} : {}),...(values.experimental ? {experimental:true} : {})});
   const start = performance.now(), cpu = process.cpuUsage();
-  if (source) copyFileSync(source,path);
-  const writer = open(path);
+  if (source && !readOnly) copyFileSync(source,path);
+  const writer = open(path, readOnly);
   if (source && domain === "personal") {
     const {title,content} = writer.sql.exec("SELECT title,content FROM memory_chunks WHERE id='c0'").one();
     assert.equal(title,"合成资料");
@@ -87,12 +88,12 @@ try {
   assert.equal(count,size);
   writer.db.close();
   const bytes = statSync(path).size;
-  log({phase:source ? "snapshot" : "seed",ms:round(performance.now()-start),cpuMs:cpuMs(cpu),bytes,count,...memory()});
+  log({phase:source ? "snapshot" : "seed",...(readOnly ? {readOnly} : {}),ms:round(performance.now()-start),cpuMs:cpuMs(cpu),bytes,count,...memory()});
   for (const lexicalOnly of values.compareLexical && domain!=="personal" ? [true,false] : [false]) {
     if (values.compareLexical) log({phase:"mode",lexicalOnly});
     const violations = new Set();
     if(bytes >= 1e10) violations.add("db-capacity");
-    const {db,sql,stats} = open(path);
+    const {db,sql,stats} = open(path, readOnly);
     const base = retained();
     const before = performance.now();
     const query = createQuery(sql,domain,size,lexicalOnly,values.experimental,values.question);
