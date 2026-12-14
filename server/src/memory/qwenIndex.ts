@@ -2,6 +2,7 @@
 // vector. The packed representation is only allowed to rule out non-winners.
 import type { SearchScope } from "./model";
 import { VectorMath } from "./retrieval";
+import { readSnapshot, writeSnapshot, type SnapshotConfig, type SnapshotKey } from "./indexSnapshot";
 import { personalSimd } from "./personalSimd";
 
 export type Match = { row: number; score: number };
@@ -62,7 +63,7 @@ function normalized(v: Float32Array) {
 class PackedPage {
   readonly codes = new Uint8Array(PAGE * DIM / 2);
   readonly scales = new Uint8Array(PAGE * DIM / BLOCK);
-  private error = new Float64Array(PAGE);
+  readonly error = new Float64Array(PAGE);
 
   set(i: number, v: Float32Array) {
     let residual2 = 0;
@@ -148,6 +149,69 @@ class Index {
       this.coordinate.byteLength + this.value.byteLength);
   }
 
+  private packed(page:number) {
+    if (!this.pages[page]) {
+      reserve(this.drop, PAGE*(DIM/2 + DIM/BLOCK + 8));
+      this.pages[page] = new PackedPage();
+    }
+    return this.pages[page];
+  }
+
+  // Preserve exact float bits, especially the Float64 error bound used
+  // when deciding which dense rows require authoritative refinement.
+  private parts(page:number,count:number,dense:boolean) {
+    const start=page*PAGE,end=start+count;
+    const parts:ArrayBufferView[]=[this.rows.subarray(start,end), this.conversations.subarray(start,end),
+      this.coordinate.subarray(start,end), this.value.subarray(start,end)];
+    if (dense) {
+      const p=this.packed(page);
+      parts.push(p.codes.subarray(0,count*DIM/2),p.scales.subarray(0,count*DIM/BLOCK),p.error.subarray(0,count));
+    }
+    return parts.map(v=>new Uint8Array(v.buffer,v.byteOffset,v.byteLength));
+  }
+
+  restore(sql:SqlStorage,key:SnapshotKey) {
+    this.length=readSnapshot(sql,key,(page,count,data)=>{
+      const dense=data.length===count*(11+DIM/2+DIM/BLOCK+8);
+      if (!dense && data.length!==count*11) return false;
+      let offset=0;
+      for (const part of this.parts(page,count,dense)) {
+        part.set(data.subarray(offset,offset+part.length));
+        offset+=part.length;
+      }
+      let packed=false;
+      for (let j=0;j<count;j++) {
+        const i=page*PAGE+j,coord=this.coordinate[i],value=this.value[i];
+        if (!this.rows[i] || (i && this.rows[i]<=this.rows[i-1]) ||
+            this.conversations[i]>1 || coord < -1 || coord>=DIM) return false;
+        if (coord===-1) {
+          if (!dense || value!==0) return false;
+          const error=this.pages[page].error[j];
+          if (!Number.isFinite(error) || error<1e-9) return false;
+          packed=true;
+        } else if (!(value*value>=0.999 && value*value<=1.001)) return false;
+      }
+      return dense===packed;
+    });
+    return this.length>0;
+  }
+
+  // Called only immediately after a full, ordered source scan. A mutated
+  // instance may contain deleted slots and must never become a snapshot.
+  persist(sql:SqlStorage,key:SnapshotKey) {
+    if (this.free!==-1) return;
+    writeSnapshot(sql,key,this.length,(page,count)=>{
+      const parts=this.parts(page,count,!!this.pages[page]);
+      const data=new Uint8Array(parts.reduce((n,p)=>n+p.length,0));
+      let offset=0;
+      for (const part of parts) {
+        data.set(part,offset);
+        offset+=part.length;
+      }
+      return data;
+    });
+  }
+
   add(r: VectorRow) {
     if (r.embedding.byteLength !== DIM*4) return false;
     const v = new Float32Array(r.embedding);
@@ -172,12 +236,7 @@ class Index {
     this.coordinate[slot] = coordinate;
     if (coordinate >= 0) this.value[slot] = v[coordinate];
     else {
-      const page = Math.floor(slot/PAGE);
-      if (!this.pages[page]) {
-        reserve(this.drop, PAGE*(DIM/2 + DIM/BLOCK + 8));
-        this.pages[page] = new PackedPage();
-      }
-      this.pages[page].set(slot%PAGE,v);
+      this.packed(Math.floor(slot/PAGE)).set(slot%PAGE,v);
     }
     return true;
   }
@@ -284,6 +343,7 @@ class Index {
 }
 
 export class QwenIndex {
+  constructor(private readonly snapshot?:SnapshotConfig) {}
   private index?: Index;
   private signature?: string;
   private witness?: string;
@@ -322,8 +382,17 @@ export class QwenIndex {
       const n = sql.exec<{n:number}>("SELECT count(*) n FROM memory_chunks").one().n;
       if (n<=PAGE || n>MAX_ROWS) return null;
       try {
-        const index = new Index(cursor,n,this.clear);
-        for (const row of stream()) if (!index.add(row)) return null;
+        const key=this.snapshot && {...this.snapshot,cursor,nonce,signature,rows:n};
+        let index = new Index(cursor,n,this.clear);
+        if (!key || !index.restore(sql,key)) {
+          if (key) {
+            // No partially read slots may survive a failed integrity check.
+            release(this.clear);
+            index=new Index(cursor,n,this.clear);
+          }
+          for (const row of stream()) if (!index.add(row)) return null;
+          if (key) index.persist(sql,key);
+        }
         this.index = index;
         this.signature = signature;
       } finally {

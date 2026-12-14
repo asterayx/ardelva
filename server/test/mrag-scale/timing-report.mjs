@@ -36,7 +36,10 @@ for(const {event,data:d} of rows) {
   }
   const fields={...d.timing};
   if(d.domain==="personal")Object.assign(fields,{vectorScans:d.vectorScans,requestedRows:d.requestedRows});
-  for(const key of ["headersMs","routerMs","serviceMs","objectMs","dispatchMs"])assert.ok(Object.hasOwn(fields,key));
+  const frame=Object.hasOwn(fields,"frameMs");
+  assert.ok(!frame || (contract==="tiers-v2" && !Object.hasOwn(fields,"headersMs")));
+  const observed=frame?"frameMs":"headersMs";
+  for(const key of [observed,"routerMs","serviceMs","objectMs","dispatchMs"])assert.ok(Object.hasOwn(fields,key));
   for(const values of Object.values(fields)){
     assert.equal(values.length,d.n);
     assert.ok(values.every(v=>Number.isFinite(v)&&v>=0));
@@ -45,7 +48,7 @@ for(const {event,data:d} of rows) {
     const r={totalMs};
     for(const k of Object.keys(fields))r[k]=fields[k][i];
     r.outsideRouterMs=totalMs-r.routerMs;
-    r.afterHeadersPlusDispatchMs=totalMs-r.headersMs;
+    r[frame?"afterFramePlusDispatchMs":"afterHeadersPlusDispatchMs"]=totalMs-r[observed];
     return r;
   });
   const report={stage,phase:d.phase,domain:d.domain,level:d.level,cycle:d.cycle,all:summary(samples)};

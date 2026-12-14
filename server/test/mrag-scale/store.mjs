@@ -1,5 +1,7 @@
 // Test-only binding. Mount only behind the isolated synthetic benchmark.
 // Each stage uses new DO names, one per user and one shared organization.
+import {createHash} from "node:crypto";
+import {clearIndexSnapshot} from "../../src/memory/indexSnapshot.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { DurableObject } from "cloudflare:workers";
 import { seed, config, model, code, rooms, vector, fixtureSignature } from "../mrag-capacity/fixture.mjs";
@@ -24,6 +26,11 @@ export class BenchStore extends DurableObject {
   get shards(){
     return this.coordinator ??= new ShardCoordinator(this.db,this.env.SHARDS,this.ctx.id.toString());
   }
+  // No deployed binding enables this experiment. An owner can only
+  // restore a derivative of the current, local SQL transaction prefix.
+  get snapshotEnabled(){
+    return this.env.LOCAL_SNAPSHOT==="on" && !this.env.PURPOSE;
+  }
   get service(){
     if(!this.memory){
       const sql={exec:(query,...args)=>{
@@ -35,7 +42,11 @@ export class BenchStore extends DurableObject {
         }
         return this.db.exec(query,...args);
       }};
-      this.memory=new MemoryService({sql,experimentalQwenIndex:true,experimentalChunkWindow:true,config:()=>config,
+      this.memory=new MemoryService({sql,experimentalQwenIndex:true,experimentalChunkWindow:true,
+        ...(this.snapshotEnabled?{
+          experimentalIndexSnapshot:this.ctx.id.toString(),
+          experimentalIndexDigest:bytes=>createHash("sha256").update(bytes).digest("hex"),
+        }:{}),config:()=>config,
         secret:async()=>"",timeZone:()=>"UTC",changed(){},note(){}});
       this.memory.init();
     }
@@ -160,11 +171,14 @@ export class BenchStore extends DurableObject {
       }],[vector(value)],fixtureSignature("personal")));
       check(this.db.exec("SELECT content FROM memory_chunks WHERE id=?",key+"c27").one().content===content);
     } else {
-      // Rebuild the per-object derived index from persisted vectors.
+      // Restoring a checkpoint must not count as a foreground rebuild.
+      if(this.snapshotEnabled)clearIndexSnapshot(this.db);
       this.memory=undefined;
     }
-    const q=await this.personal(user,27);
-    return {done:true,ok:q.found && !q.partial && !q.forbidden};
+    const sample={vectorScans:0,requestedRows:0};
+    const q=await diagnostics.run(sample,()=>this.personal(user,27));
+    if(this.snapshotEnabled && op==="rebuild")check(sample.vectorScans>0);
+    return {done:true,ok:q.found && !q.partial && !q.forbidden,vectorScans:sample.vectorScans};
   }
   async maintainOrg(user,index,op) {
     const key=JSON.stringify([op,user,index]);

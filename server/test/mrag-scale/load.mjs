@@ -164,7 +164,7 @@ export async function runLoad(opts) {
     // or compare time origins from separate machines. Never log headers.
     if(phase!=="soak" && rows.every(r=>validTime(r.value?.objectMs))){
       extra.timing={dispatchMs:rows.map(r=>round(r.dispatchMs))};
-      for(const key of ["finishMs","headersMs","routerMs","objectMs","serviceMs"]){
+      for(const key of ["finishMs","headersMs","frameMs","routerMs","objectMs","serviceMs"]){
         const values=rows.map(r=>r.value?.[key]);
         if(values.every(validTime))extra.timing[key]=values.map(round);
       }

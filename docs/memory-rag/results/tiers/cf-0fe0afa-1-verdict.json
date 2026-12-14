@@ -1,0 +1,86 @@
+{
+  "stages": [
+    {
+      "stage": "smoke",
+      "ok": true,
+      "prepMs": 8684,
+      "bytes": 66928640,
+      "hot": [
+        {
+          "domain": "personal",
+          "cycle": 1,
+          "level": 1,
+          "n": 10,
+          "p95": 76.284,
+          "failed": 0,
+          "counts": {},
+          "targetMs": 150
+        },
+        {
+          "domain": "org",
+          "cycle": 1,
+          "level": 1,
+          "n": 10,
+          "p95": 129.117,
+          "failed": 0,
+          "counts": {},
+          "targetMs": 500
+        }
+      ],
+      "contract": "tiers-v2",
+      "recovery": [],
+      "cleaned": 2,
+      "violations": []
+    },
+    {
+      "stage": "isolation",
+      "ok": false,
+      "prepMs": 25419,
+      "bytes": 482185216,
+      "hot": [
+        {
+          "domain": "personal",
+          "cycle": 1,
+          "level": 1,
+          "n": 100,
+          "p95": 93.151,
+          "failed": 0,
+          "counts": {},
+          "targetMs": 150
+        },
+        {
+          "domain": "org",
+          "cycle": 1,
+          "level": 1,
+          "n": 100,
+          "p95": 147.025,
+          "failed": 0,
+          "counts": {},
+          "targetMs": 500
+        },
+        {
+          "domain": "personal",
+          "cycle": 1,
+          "level": 10,
+          "n": 100,
+          "p95": 253.777,
+          "failed": 0,
+          "counts": {
+            "p95": 1
+          },
+          "targetMs": 150
+        }
+      ],
+      "contract": "tiers-v2",
+      "recovery": [],
+      "cleaned": 51,
+      "violations": [
+        "p95"
+      ]
+    }
+  ],
+  "through": "pilot",
+  "ok": false,
+  "fullMatrix": false,
+  "complete24h": false
+}

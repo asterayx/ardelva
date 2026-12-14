@@ -1,0 +1,30 @@
+✔ cold recovery budgets the authoritative fixture, not the query (11.930797ms)
+✔ cold recovery refuses an unfinished room and stops queued work (1.72324ms)
+✔ revocation or expiry while fetching invalidates readiness and cancels queued pages (2.791536ms)
+✔ Demo route binds revision, origin, credential, size and time before dispatch (40.63795ms)
+✔ Demo forwards only a payload, never the ticket, headers or service errors (4.103982ms)
+✔ A release check only confirms the exact live pair and cannot contact a store (0.574919ms)
+✔ deployment propagation and diagnostic samples cannot replace queries (12.283071ms)
+✔ upgraded frames retain their user, order, release, expiry and single in-flight limit (5.380153ms)
+✔ 50 synthetic users each reuse their own fixed WSS session with no extra requests (7.200524ms)
+✔ control operations, invalid users, inactive tickets and already aborted work cannot connect (1.909581ms)
+✔ one outstanding request per slot, interruption and stale replies never cause retries (1.195409ms)
+✔ HTTP refusal and frame errors have sanitized statuses and never switch transports (2.741372ms)
+✔ closing the client rejects both connecting and established requests (0.437791ms)
+✔ 512-byte request limit and 4096-byte reply limit count UTF-8 envelope bytes (0.858331ms)
+✔ 50 distinct requests share TLS and never index the temporary header (5.11616ms)
+✔ fallback only before provisioning, no credentials in errors and no query retries (2.945554ms)
+✔ refused preflight never changes protocols (1.401945ms)
+✔ malformed success is final and retains the HTTP status (0.892924ms)
+✔ query keeps only numeric intervals from the authenticated response (0.679189ms)
+✔ per-user H2 reuses only the matching session, including across domains (10.919923ms)
+✔ per-user H2 cannot silently switch to a shared HTTP pool (0.322954ms)
+✔ reports aggregate edge region without a request identifier (0.456462ms)
+ℹ tests 22
+ℹ suites 0
+ℹ pass 22
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 185.99506

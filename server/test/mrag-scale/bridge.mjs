@@ -7,6 +7,7 @@ import {createHash,randomBytes} from "node:crypto";
 import {connect,createServer} from "node:http2";
 import {once} from "node:events";
 import {Miniflare,convertV4MiniflareOptions} from "miniflare";
+import {bridgeSocket} from "./bridge-socket.mjs";
 import {hosted} from "./transport.mjs";
 import {pathSample} from "./path.mjs";
 import {drive} from "./drive.mjs";
@@ -49,6 +50,7 @@ server.on("stream",async (stream,headers)=>{
 server.listen(0,"127.0.0.1");
 await once(server,"listening");
 const client=hosted(ticket,row=>console.error(JSON.stringify(row)),()=>connect("http://127.0.0.1:"+server.address().port),()=>assert.fail(),{perUser:true});
+let socket;
 try {
   await mf.ready;
   assert.equal(cfg.vars.SCALE_RELEASE,job.vars.RUN);
@@ -63,14 +65,17 @@ try {
   const res=await mf.dispatchFetch(url,{method:"POST",body:'{"op":"abi"}'});
   assert.equal(res.status,404);
   await res.text();
-  const result=await drive(client.send,process.argv.includes("--isolation")?"isolation":"smoke",(event,data)=>console.log(JSON.stringify({event,data})));
+  if(process.argv.includes("--socket"))socket=await bridgeSocket(mf,url,ticket,row=>console.error(JSON.stringify(row)));
+  const send=(input,signal)=>((input.op==="query" || input.op==="path") && socket ? socket : client).send(input,signal);
+  const result=await drive(send,process.argv.includes("--isolation")?"isolation":"smoke",(event,data)=>console.log(JSON.stringify({event,data})));
   if(!result.ok)process.exitCode=1;
   if(result.ok || result.violations.join()==="p95"){
-    console.error(JSON.stringify(await pathSample(client.send,1,1,10)));
+    console.error(JSON.stringify(await pathSample(send,1,1,10)));
   }
   assert.equal(outbound,0);
   console.error(JSON.stringify({anonymous:res.status,outbound}));
 } finally {
+  socket?.close();
   client.close();
   server.close();
   await mf.dispose();
