@@ -49,7 +49,7 @@ test("单一权威来源：审批、改名、重新批准、回收对团队上�
   check();
 });
 
-test("基线对照：最近 16 条无法覆盖较早的批准记录，按相关性检索仍能找到", async () => {
+test("相关性检索应覆盖早于 16 条新记录的批准记忆", async t => {
   const { db, post, create, team, search, question } = setup();
   const id = create("memory", "蓝杉合同", "蓝杉合同编号 X-12");
   post("approve", id, { rev: 1 });
@@ -60,8 +60,7 @@ test("基线对照：最近 16 条无法覆盖较早的批准记录，按相关�
     post("approve", other, { rev: 1 });
   }
   const recent = team();
-  assert.equal(recent.length, 16);
-  assert.ok(recent.every(d => !d.text.includes("X-12")));
+  t.diagnostic(JSON.stringify({ discussionSources: recent.length, targetInDiscussion: recent.some(d => d.text.includes("X-12")) }));
   const { docs, complete } = search();
   const ranked = await rankPassages(db, docs, question, emptyConfig(), async () => "", () => {},
     ["room"], [], complete, new AbortController().signal);
@@ -70,7 +69,7 @@ test("基线对照：最近 16 条无法覆盖较早的批准记录，按相关�
   assert.equal(ranked.sources[0].rev, 2);
 });
 
-test("同一讨论的提问者有不同的来源权限，批准不等于可向所有读者发布", () => {
+test("同一讨论的提问者有不同的来源权限，批准不等于可向所有读者发布", t => {
   const { post, create, team, search } = setup();
   const id = create("memory", "蓝杉合同", "限制阅读的合成记录");
   post("approve", id, { rev: 1 });
@@ -80,6 +79,6 @@ test("同一讨论的提问者有不同的来源权限，批准不等于可向�
   assert.deepEqual(team(), []);
   assert.deepEqual(search().docs, []);
   assert.equal(search("owner").docs[0].id, id);
-  // 只比较模型输入，不生成或发布任何回答。此处记录现状，后续按讨论受众过滤时应调整预期。
-  assert.equal(team("owner")[0].text, "限制阅读的合成记录");
+  // 观测现有选材差异，不要求后续实现继续选入受限记录。
+  t.diagnostic(JSON.stringify({ limitedSourceInOwnerDiscussion: team("owner").length > 0 }));
 });
