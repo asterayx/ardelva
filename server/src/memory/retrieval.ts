@@ -264,19 +264,19 @@ export const KeywordScorer = {
     if (q.length === 0 || texts.length === 0) return texts.map(() => 0);
     const lowered = texts.map((t) => t.toLowerCase());
     const n = texts.length;
-    const idf = new Map<string, number>();
-    for (const t of q) {
-      let df = 0;
-      for (const x of lowered) if (x.includes(t)) df++;
-      idf.set(t, Math.log((n - df + 0.5) / (df + 0.5) + 1));
-    }
+    // Reuse this term's matching positions when accumulating its IDF.
+    // Long common CJK passages used to be scanned twice for every term.
+    const matches = new Uint32Array(n);
+    const scores = new Array<number>(n).fill(0);
     let total = 0;
-    for (const v of idf.values()) total += v;
-    if (!(total > 0)) return texts.map(() => 0);
-    return lowered.map((text) => {
-      let s = 0;
-      for (const t of q) if (text.includes(t)) s += idf.get(t)!;
-      return s / total;
-    });
+    for (const term of q) {
+      let df = 0;
+      for (let i=0;i<n;i++) if (lowered[i].includes(term)) matches[df++]=i;
+      const weight = Math.log((n - df + 0.5) / (df + 0.5) + 1);
+      total += weight;
+      for (let i=0;i<df;i++) scores[matches[i]] += weight;
+    }
+    if (total > 0) for (let i=0;i<n;i++) scores[i] /= total;
+    return scores;
   },
 };

@@ -27,6 +27,16 @@ cf workers/scripts/ardelva-demo/settings | jq -e '
 cf r2/buckets/ardelva-demo-files | jq -e '.result.name=="ardelva-demo-files"' >/dev/null
 if [[ "${GITHUB_ACTIONS:-}" == true && "$(git log -1 --format=%s)" == *'[mrag-check]'* ]]; then
   node demo/probe-release.mjs
+elif [[ "${GITHUB_ACTIONS:-}" == true && "$(git log -1 --format=%s)" == *'[mrag-scale]'* ]]; then
+  # Never take over an existing unrelated script. The test Worker has no
+  # public routes and no bindings to the Demo data plane.
+  exists=$(cf workers/scripts | jq -er 'if .success then [.result[]|select(.id=="ardelva-demo-mrag")]|length else error("scripts unavailable") end')
+  if [[ "$exists" != 0 ]]; then
+    cf workers/scripts/ardelva-demo-mrag/settings | jq -e '.success and
+      any(.result.bindings[]; .name=="PURPOSE" and .text=="mrag-demo-synthetic-v1") and
+      all(.result.bindings[]; .type=="plain_text" or .type=="durable_object_namespace")' >/dev/null
+  fi
+  MRAG_VERIFIED_SERVICE=ardelva-demo-mrag node demo/scale-release.mjs
 else
   node_modules/.bin/wrangler deploy --config "$cfg" --name ardelva-demo --message "demo $GITHUB_SHA"
 fi

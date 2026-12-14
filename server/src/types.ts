@@ -54,6 +54,8 @@ export interface Env {
   /// 可选：谁能建新组织：anyone / allowlist / off。白名单按服务端 userId 精确匹配
   ORG_SINGLE?: string;
   ORG_VECTOR_LIMIT?: string;
+  MRAG_SHARD_MODE?: "shadow" | "exact";
+  SHARDS?: DurableObjectNamespace<import("./rag/retrievalShard").RetrievalShard>;
   MRAG_COMPARE?: string;
   MRAG_QWEN_INDEX?: string;
   PERSONAL_STORAGE?: "local" | "server" | "sync";

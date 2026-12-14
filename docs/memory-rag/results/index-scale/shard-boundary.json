@@ -1,0 +1,22 @@
+{
+  "runtime": "v24.22.3",
+  "seed": 730217,
+  "organizations": 4,
+  "roomsPerOrg": 10,
+  "rowsPerRoom": 360,
+  "sourceSHA256": {
+    "shardState": "ec2b78309443a32478d20a6ba76dcd23cc451e288e3c01b236f13df53404d75f",
+    "shardIndex": "28cd22d5fc35d84364013482e5a2311d6809f45d7e75e1d74e66af6a52327406"
+  },
+  "stats": {
+    "searches": 100000,
+    "empty": 20050,
+    "full": 60744,
+    "sparse": 19206,
+    "hits": 2275812,
+    "deniedRows": 18361071,
+    "replayBlocked": 20000,
+    "negativeChecks": 800
+  },
+  "sequenceSHA256": "172ca10faaedc5c819355e3218949950aad4d9f7398971096d38d88dbcb41ada"
+}

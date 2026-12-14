@@ -13,6 +13,7 @@ assert.equal(readFileSync(new URL("./frozen.json",import.meta.url),"utf8"),fixtu
 const {documents,questions}=JSON.parse(fixture);
 const byId=new Map(documents.map(d=>[d.id,d]));
 const flags=new Set(process.argv.slice(2));
+const experimentalQwenIndex=flags.delete("--qwen-index");
 for(const flag of flags) assert.ok(["--live","--sample","--strict","--answers"].includes(flag),flag);
 const live=flags.has("--live"), answers=flags.has("--answers");
 assert.ok(!answers||live,"--answers requires --live");
@@ -45,7 +46,7 @@ globalThis.fetch=async (url,options)=>{
 
 try {
   const started=Date.now();
-  const docs=await personal(documents,{...emptyConfig(),services:[],providers:[]},services);
+  const docs=await personal(documents,{...emptyConfig(),services:[],providers:[]},services,experimentalQwenIndex);
   const org=organization(documents,{...emptyConfig(),services:services.slice(1),providers:[]});
   const seedMs=Date.now()-started;
   // Independent synthetic questions, bounded by a small provider concurrency.
@@ -79,7 +80,7 @@ try {
   assert.equal(rows.length,flags.has("--sample")?16:200);
   const report={
     sha:/^[a-f0-9]{40}$/.test(process.env.MRAG_SHA)?process.env.MRAG_SHA:null,
-    node:process.version,digest,live,calls,seedMs,parallel,
+    node:process.version,digest,live,experimentalQwenIndex,calls,seedMs,parallel,
     ...(live?{baseURL,models:services.map(s=>s.model)}:{}),
     ...(answers?{generator:model.model,system}:{}),
     all:summary(rows),

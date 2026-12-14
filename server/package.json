@@ -9,7 +9,7 @@
     "preview": "vite preview",
     "deploy": "npm run build && npm run check:cloud && npm run check:domains -- --gateways && wrangler deploy",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.web.json",
-    "test": "tsx --test test/*.test.ts test/web-boundaries.test.mjs",
+    "test": "tsx --test test/*.test.ts test/web-boundaries.test.mjs test/mrag-scale/router.test.mjs test/mrag-scale/regression.test.mjs test/mrag-scale/transport.test.mjs test/mrag-scale/hosted-report.test.mjs test/mrag-scale-quality/*.test.mjs test/mrag-personal-audit/*.test.ts",
     "test:mrag": "tsx --test test/mrag-*.test.ts && node --import tsx test/mrag-eval/run.ts --check",
     "test:mrag:strict": "MRAG_MEMORY_STRICT=1 MRAG_STRICT_RECALL=1 tsx --test test/mrag-*.test.ts",
     "test:mrag:live": "node --use-env-proxy --import tsx test/mrag-eval/live.ts",

@@ -2,6 +2,7 @@ import { lazyService } from "../lazyService";
 import { Schema, ToolError, argBool, argNumber, argString, type AgentToolDef } from "../tool";
 import type { Attachment, ChatMessage, UserConfig } from "../types";
 import { MemoryDB } from "./db";
+import { orderPersonalHits } from "./rerank";
 import {
   MEMORY_CATEGORIES, embedText, emptyRecall, isExpired, isKnowledge,
   type DocumentSummary, type KnowledgeChunk, type MemoryItem, type MemoryLogEntry, type MemoryOp, type PagePreview,
@@ -463,13 +464,19 @@ export class MemoryService {
     if (scope !== "memories" && db) {
       db.backfill();
       const keys = db.candidates.lexical(query, scope, excludeConv);
+      // Both paths already have the exact scores. Avoid re-reading up to 576
+      // vector blobs when resolving current texts, including lexical-only hits.
+      const scores = new Map<number,number>();
       if (qvec && e && e.signature === this.loadedSig) {
         const compress = !!this.deps.experimentalQwenIndex && /^qwen3-embedding-8b$/i.test(this.embeddingConfig()?.model ?? "");
-        for (const row of db.candidates.vectors(qvec,e.signature,scope,excludeConv,compress)) keys.add(row.row);
+        for (const row of keys) scores.set(row,-1);
+        for (const row of db.candidates.vectors(qvec,e.signature,scope,excludeConv,compress,scores)) {
+          keys.add(row.row);
+          scores.set(row.row,row.score);
+        }
       }
-      for (const {chunk:c,vector:v,sig} of db.chunksByRows(keys, !!qvec)) {
-        cands.push(hit(`c:${c.id}`, "chunk", embedText(c), {chunk:c},
-          qvec && v && sig === e?.signature ? VectorMath.dot(qvec,v) : -1));
+      for (const {chunk:c,key} of db.chunksByRows(keys,false)) {
+        cands.push(hit(`c:${c.id}`, "chunk", embedText(c), {chunk:c},scores.get(key) ?? -1));
       }
     }
     if (cands.length === 0) return { hits: [], degraded };
@@ -480,7 +487,9 @@ export class MemoryService {
     // 排名融合（RRF，k=60）
     const idx = cands.map((_, i) => i);
     const fused = new Array<number>(cands.length).fill(0);
-    const exact = new Map(cands.map(c => [c,exactHits(codes,c.text)]));
+    // Avoid tokenizing whole passages when the only identifier is absent.
+    const exact = new Map(cands.map(c => [c,
+      codes.length === 1 && !c.text.includes(codes[0]) ? 0 : exactHits(codes,c.text)]));
     const byCode = (a: SearchHit, b: SearchHit) => exact.get(b)! - exact.get(a)!;
     if (qvec) {
       [...idx].sort((a, b) => cands[b].vector - cands[a].vector).forEach((i, r) => {
@@ -510,7 +519,8 @@ export class MemoryService {
           for (const { index, score } of ranked) {
             if (index >= 0 && index < eligible.length) { eligible[index].rerank = score; eligible[index].score = score; }
           }
-          if (ranked.length) top = eligible.sort((a, b) => byCode(a,b) || (b.rerank ?? 0) - (a.rerank ?? 0));
+          if (ranked.length) top = orderPersonalHits(eligible,byCode,
+            !codes.length && !!r.cfg.qwenTemplate && /^qwen3-reranker-4b$/i.test(r.cfg.model));
         } catch (err) {
           degraded = (degraded ? degraded + "；" : "") + `重排服务不可用（${errText(err)}）`;
         }
@@ -518,9 +528,14 @@ export class MemoryService {
     }
     // 重排期间可能发生修改、删除或小节失效。更新会替换对象，旧分数不能给新版本。
     if (this.invalidating.size) await this.settled();
-    const valid = top.filter(h => this.isCurrentHit(h) ||
-      (opts.includeStale && h.memory?.stale && this.memories.includes(h.memory) && !isExpired(h.memory,Date.now())));
-    return { hits: valid.slice(0, limit), degraded };
+    const valid: SearchHit[] = [];
+    for (const h of top) {
+      if (valid.length >= limit) break;
+      if (this.isCurrentHit(h) ||
+          (opts.includeStale && h.memory?.stale && this.memories.includes(h.memory) && !isExpired(h.memory,Date.now())))
+        valid.push(h);
+    }
+    return { hits: valid, degraded };
   }
 
   /// 只接收本次检索得到的服务内引用，不接受客户端重建的授权声明。
