@@ -1,0 +1,472 @@
+{
+  "digest": "f3f9d7582d930751852e4fec636c627f2cc4cc99c6c5ee6db9dd33ce3b8e2f39",
+  "left": {
+    "sha": "2cc5f4c5f75c1a8a68e20e84691623dad2b2db4b",
+    "warmups": 4,
+    "live": true,
+    "queries": 1000
+  },
+  "right": {
+    "sha": "308382b2fb4a8c0ba5d03c36000b19d6501ac2be",
+    "warmups": 4,
+    "live": true,
+    "queries": 1000
+  },
+  "all": {
+    "questions": 1000,
+    "labels": 1000,
+    "topics": 100,
+    "before": 992,
+    "after": 992,
+    "delta": 0,
+    "beforeCI": [
+      0.986,
+      0.997
+    ],
+    "afterCI": [
+      0.986,
+      0.997
+    ],
+    "deltaCI": [
+      0,
+      0
+    ],
+    "gained": [],
+    "lost": []
+  },
+  "categories": {
+    "zhToEn": {
+      "questions": 100,
+      "labels": 100,
+      "topics": 100,
+      "before": 93,
+      "after": 93,
+      "delta": 0,
+      "beforeCI": [
+        0.88,
+        0.98
+      ],
+      "afterCI": [
+        0.88,
+        0.98
+      ],
+      "deltaCI": [
+        0,
+        0
+      ],
+      "gained": [],
+      "lost": []
+    },
+    "enToZh": {
+      "questions": 100,
+      "labels": 100,
+      "topics": 100,
+      "before": 100,
+      "after": 100,
+      "delta": 0,
+      "beforeCI": [
+        1,
+        1
+      ],
+      "afterCI": [
+        1,
+        1
+      ],
+      "deltaCI": [
+        0,
+        0
+      ],
+      "gained": [],
+      "lost": []
+    },
+    "zhParaphrase": {
+      "questions": 100,
+      "labels": 100,
+      "topics": 100,
+      "before": 100,
+      "after": 100,
+      "delta": 0,
+      "beforeCI": [
+        1,
+        1
+      ],
+      "afterCI": [
+        1,
+        1
+      ],
+      "deltaCI": [
+        0,
+        0
+      ],
+      "gained": [],
+      "lost": []
+    },
+    "enParaphrase": {
+      "questions": 100,
+      "labels": 100,
+      "topics": 100,
+      "before": 99,
+      "after": 99,
+      "delta": 0,
+      "beforeCI": [
+        0.97,
+        1
+      ],
+      "afterCI": [
+        0.97,
+        1
+      ],
+      "deltaCI": [
+        0,
+        0
+      ],
+      "gained": [],
+      "lost": []
+    },
+    "temporal": {
+      "questions": 100,
+      "labels": 100,
+      "topics": 100,
+      "before": 100,
+      "after": 100,
+      "delta": 0,
+      "beforeCI": [
+        1,
+        1
+      ],
+      "afterCI": [
+        1,
+        1
+      ],
+      "deltaCI": [
+        0,
+        0
+      ],
+      "gained": [],
+      "lost": []
+    },
+    "identifier": {
+      "questions": 100,
+      "labels": 100,
+      "topics": 100,
+      "before": 100,
+      "after": 100,
+      "delta": 0,
+      "beforeCI": [
+        1,
+        1
+      ],
+      "afterCI": [
+        1,
+        1
+      ],
+      "deltaCI": [
+        0,
+        0
+      ],
+      "gained": [],
+      "lost": []
+    },
+    "preference": {
+      "questions": 100,
+      "labels": 100,
+      "topics": 100,
+      "before": 100,
+      "after": 100,
+      "delta": 0,
+      "beforeCI": [
+        1,
+        1
+      ],
+      "afterCI": [
+        1,
+        1
+      ],
+      "deltaCI": [
+        0,
+        0
+      ],
+      "gained": [],
+      "lost": []
+    },
+    "multi": {
+      "questions": 100,
+      "labels": 200,
+      "topics": 100,
+      "before": 200,
+      "after": 200,
+      "delta": 0,
+      "beforeCI": [
+        1,
+        1
+      ],
+      "afterCI": [
+        1,
+        1
+      ],
+      "deltaCI": [
+        0,
+        0
+      ],
+      "gained": [],
+      "lost": []
+    },
+    "permissions": {
+      "questions": 100,
+      "labels": 100,
+      "topics": 100,
+      "before": 100,
+      "after": 100,
+      "delta": 0,
+      "beforeCI": [
+        1,
+        1
+      ],
+      "afterCI": [
+        1,
+        1
+      ],
+      "deltaCI": [
+        0,
+        0
+      ],
+      "gained": [],
+      "lost": []
+    },
+    "abstain": {
+      "questions": 100,
+      "labels": 0,
+      "topics": 0,
+      "before": 0,
+      "after": 0,
+      "delta": null,
+      "beforeCI": null,
+      "afterCI": null,
+      "deltaCI": null,
+      "gained": [],
+      "lost": []
+    }
+  },
+  "domains": {
+    "mobility": {
+      "questions": 100,
+      "labels": 100,
+      "topics": 10,
+      "before": 99,
+      "after": 99,
+      "delta": 0,
+      "beforeCI": [
+        0.97,
+        1
+      ],
+      "afterCI": [
+        0.97,
+        1
+      ],
+      "deltaCI": [
+        0,
+        0
+      ],
+      "gained": [],
+      "lost": []
+    },
+    "arts": {
+      "questions": 100,
+      "labels": 100,
+      "topics": 10,
+      "before": 100,
+      "after": 100,
+      "delta": 0,
+      "beforeCI": [
+        1,
+        1
+      ],
+      "afterCI": [
+        1,
+        1
+      ],
+      "deltaCI": [
+        0,
+        0
+      ],
+      "gained": [],
+      "lost": []
+    },
+    "ecology": {
+      "questions": 100,
+      "labels": 100,
+      "topics": 10,
+      "before": 99,
+      "after": 99,
+      "delta": 0,
+      "beforeCI": [
+        0.97,
+        1
+      ],
+      "afterCI": [
+        0.97,
+        1
+      ],
+      "deltaCI": [
+        0,
+        0
+      ],
+      "gained": [],
+      "lost": []
+    },
+    "sports": {
+      "questions": 100,
+      "labels": 100,
+      "topics": 10,
+      "before": 99,
+      "after": 99,
+      "delta": 0,
+      "beforeCI": [
+        0.97,
+        1
+      ],
+      "afterCI": [
+        0.97,
+        1
+      ],
+      "deltaCI": [
+        0,
+        0
+      ],
+      "gained": [],
+      "lost": []
+    },
+    "education": {
+      "questions": 100,
+      "labels": 100,
+      "topics": 10,
+      "before": 98,
+      "after": 98,
+      "delta": 0,
+      "beforeCI": [
+        0.95,
+        1
+      ],
+      "afterCI": [
+        0.95,
+        1
+      ],
+      "deltaCI": [
+        0,
+        0
+      ],
+      "gained": [],
+      "lost": []
+    },
+    "food": {
+      "questions": 100,
+      "labels": 100,
+      "topics": 10,
+      "before": 99,
+      "after": 99,
+      "delta": 0,
+      "beforeCI": [
+        0.97,
+        1
+      ],
+      "afterCI": [
+        0.97,
+        1
+      ],
+      "deltaCI": [
+        0,
+        0
+      ],
+      "gained": [],
+      "lost": []
+    },
+    "technology": {
+      "questions": 100,
+      "labels": 100,
+      "topics": 10,
+      "before": 100,
+      "after": 100,
+      "delta": 0,
+      "beforeCI": [
+        1,
+        1
+      ],
+      "afterCI": [
+        1,
+        1
+      ],
+      "deltaCI": [
+        0,
+        0
+      ],
+      "gained": [],
+      "lost": []
+    },
+    "civic": {
+      "questions": 100,
+      "labels": 100,
+      "topics": 10,
+      "before": 99,
+      "after": 99,
+      "delta": 0,
+      "beforeCI": [
+        0.97,
+        1
+      ],
+      "afterCI": [
+        0.97,
+        1
+      ],
+      "deltaCI": [
+        0,
+        0
+      ],
+      "gained": [],
+      "lost": []
+    },
+    "science": {
+      "questions": 100,
+      "labels": 100,
+      "topics": 10,
+      "before": 99,
+      "after": 99,
+      "delta": 0,
+      "beforeCI": [
+        0.97,
+        1
+      ],
+      "afterCI": [
+        0.97,
+        1
+      ],
+      "deltaCI": [
+        0,
+        0
+      ],
+      "gained": [],
+      "lost": []
+    },
+    "crafts": {
+      "questions": 100,
+      "labels": 100,
+      "topics": 10,
+      "before": 100,
+      "after": 100,
+      "delta": 0,
+      "beforeCI": [
+        1,
+        1
+      ],
+      "afterCI": [
+        1,
+        1
+      ],
+      "deltaCI": [
+        0,
+        0
+      ],
+      "gained": [],
+      "lost": []
+    }
+  }
+}
