@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useLocation } from "wouter";
 import { Plus, Pencil, Trash2, Star, Undo2, Check, X, Search, RefreshCw, FileText, Sparkles, Layers } from "lucide-react";
 import { api, type MemoryItem, type KnowledgeChunk } from "../lib/api";
 import type { PendingOp, PageSuggestion, SpeechFix } from "../../src/memory/model";
+import { SpeechVocabulary } from "./SpeechVocabulary";
 import { useStore } from "../lib/store";
 import { compactDiff, lineDiff } from "../lib/linediff";
 import { Modal, TopBar, Toggle, errorText, formatTime, useConfirm } from "./common";
@@ -28,6 +29,8 @@ interface MemoryState {
   knowledge?: KnowledgeStats; coreChars?: number; migration?: MigrationState;
   /// 确认过的语音识别纠错（旧服务器没有）
   speechFixes?: SpeechFix[];
+  vocabulary: string[];
+  excludedVocabulary: string[];
 }
 interface SearchHit { id: string; kind: "memory" | "chunk"; memory?: MemoryItem; chunk?: KnowledgeChunk; score: number }
 
@@ -61,8 +64,12 @@ export function MemoryPage({ menu }: { menu: ReactNode }) {
   const [migrationDismissed, setMigrationDismissed] = useState(() => localStorage.getItem(MIGRATION_DISMISS_KEY) === "1");
   const confirm = useConfirm();
 
+  const request = useRef(0);
   const load = useCallback(() => {
-    api<MemoryState>("GET", "/memory").then(setState).catch((e) => setError(errorText(e)));
+    const id = ++request.current;
+    api<MemoryState>("GET", "/memory").then(data => {
+      if (id === request.current) setState(data);
+    }).catch(e => { if (id === request.current) setError(errorText(e)); });
   }, []);
   useEffect(load, [load, version]);
   // 迁移进行中：服务端每处理一批会广播 memory_changed；再加一个慢轮询兜底
@@ -168,7 +175,7 @@ export function MemoryPage({ menu }: { menu: ReactNode }) {
           <div className="tabs memory-tabs">
             <button aria-pressed={tab === "personal"} className={tab === "personal" ? "on" : ""} onClick={() => setTab("personal")}>{t("关于你")}{state && <span>{personal.length}</span>}</button>
             <button aria-pressed={tab === "knowledge"} className={tab === "knowledge" ? "on" : ""} onClick={() => setTab("knowledge")}>{t("工作知识")}{state && <span>{knowledge.length}</span>}</button>
-            <button aria-pressed={tab === "speech"} className={tab === "speech" ? "on" : ""} onClick={() => setTab("speech")}>{t("语音纠错")}{state?.speechFixes && <span>{state.speechFixes.length}</span>}</button>
+            <button aria-pressed={tab === "speech"} className={tab === "speech" ? "on" : ""} onClick={() => setTab("speech")}>{t("语音词库")}</button>
             <button aria-pressed={tab === "log"} className={tab === "log" ? "on" : ""} onClick={() => setTab("log")}>{t("修改记录")}</button>
           </div>
 
@@ -230,7 +237,7 @@ export function MemoryPage({ menu }: { menu: ReactNode }) {
             }} />
           )}
 
-          {tab === "speech" && state && <SpeechFixes fixes={state.speechFixes ?? []} onChanged={load} />}
+          {tab === "speech" && state && <SpeechVocabulary words={state.vocabulary} excluded={state.excludedVocabulary ?? []} fixes={state.speechFixes ?? []} onChanged={load} />}
 
           {tab === "log" && <MemoryLog version={version} onUndo={load} />}
         </div>
@@ -314,45 +321,6 @@ function KnowledgeTab({ items, stats, onRebuild }: { items: MemoryItem[]; stats?
 }
 
 // MARK: - 待确认
-
-/// 语音识别纠错表：助理从对话里记下、在待确认里保存的「识别错的写法 → 正确写法」，会议转写时直接替换；也可以手动加
-function SpeechFixes({ fixes, onChanged }: { fixes: SpeechFix[]; onChanged: () => void }) {
-  const [wrong, setWrong] = useState("");
-  const [right, setRight] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const run = async (f: () => Promise<unknown>) => {
-    setError(null);
-    try { await f(); onChanged(); } catch (e) { setError(errorText(e)); }
-  };
-  const add = () => run(async () => {
-    await api("POST", "/memory/speech-fixes", { wrong: wrong.trim(), right: right.trim() });
-    setWrong(""); setRight("");
-  });
-  return (
-    <div className="section">
-      <div className="section-head"><h2>{t("语音识别纠错")}</h2></div>
-      <p className="hint" style={{ marginTop: 0 }}>{t("会议转写时把左边的写法直接换成右边的，整理纪要时也会参考。在助理侧栏里说「安德瓦 → Ardelva」这样的纠正，会自动记下，先出现在上面的待确认里。")}</p>
-      <div className="list">
-        {fixes.length === 0 && <div className="empty">{t("还没有纠错。")}</div>}
-        {fixes.map((f) => (
-          <div className="row" key={f.wrong}>
-            <div className="row-main"><div className="row-title">{t("「{wrong}」→「{right}」", { wrong: f.wrong, right: f.right })}</div></div>
-            <div className="row-actions">
-              <button className="icon-btn" title={t("删除")} onClick={() => run(() => api("DELETE", `/memory/speech-fixes/${encodeURIComponent(f.wrong)}`))}><Trash2 size={15} /></button>
-            </div>
-          </div>
-        ))}
-      </div>
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr auto", gap: 8, marginTop: 10 }}>
-        <input className="input" value={wrong} placeholder={t("识别错的写法")} onChange={(e) => setWrong(e.target.value)} />
-        <input className="input" value={right} placeholder={t("正确写法")} onChange={(e) => setRight(e.target.value)}
-          onKeyDown={(e) => { if (e.key === "Enter" && wrong.trim() && right.trim()) void add(); }} />
-        <button className="btn sm" disabled={!wrong.trim() || !right.trim()} onClick={() => void add()}><Plus size={14} />{t("添加")}</button>
-      </div>
-      {error && <p className="error-text" style={{ margin: "6px 0 0" }}>{error}</p>}
-    </div>
-  );
-}
 
 function PendingMemoryRow({ p, onChanged }: { p: PendingOp; onChanged: () => void }) {
   const [error, setError] = useState<string | null>(null);
@@ -557,8 +525,12 @@ export function SearchIndexPanel() {
   const version = useStore((s) => s.memoryVersion);
   const [state, setState] = useState<Pick<MemoryState, "documents" | "conversationChunks"> | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const request = useRef(0);
   const load = useCallback(() => {
-    api<MemoryState>("GET", "/memory").then(setState).catch((e) => setError(errorText(e)));
+    const id = ++request.current;
+    api<MemoryState>("GET", "/memory").then(data => {
+      if (id === request.current) setState(data);
+    }).catch(e => { if (id === request.current) setError(errorText(e)); });
   }, []);
   useEffect(load, [load, version]);
   const remove = async (id: string) => {

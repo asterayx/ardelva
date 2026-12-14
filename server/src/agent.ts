@@ -1430,7 +1430,9 @@ export class UserAgent extends DurableObject<Env> {
       return modelCatalog(p, key);
     }
     if (path === "/config/ops" && m === "POST") {
-      const body = await req.json<{ ops?: ConfigOp[]; secrets?: Record<string, string> }>();
+      const body = await req.json<{ ops?: ConfigOp[]; secrets?: Record<string, string>; baseRev?: number }>();
+      if (body.baseRev !== undefined && body.baseRev !== this.store.configRev())
+        return fail("配置已变化，请核对后重试", 409);
       const blocked = checkOps(Array.isArray(body.ops) ? body.ops : [], this.store.overlay());
       if (blocked) return fail(blocked, 403);
       const r = applyOps(this.store.config(), Array.isArray(body.ops) ? body.ops : []);

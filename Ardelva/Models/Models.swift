@@ -373,10 +373,4 @@ struct AppSettings: Codable, Hashable {
     var recallChunks: Int { knowledgeTopK ?? 6 }
     var speechUseMemory: Bool { speechMemoryHints ?? true }
     var autoReadReplies: Bool { ttsAutoRead ?? false }
-    var speechCustomTerms: [String] {
-        (speechCustomWords ?? "")
-            .components(separatedBy: CharacterSet(charactersIn: ",，、;；\n"))
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
-    }
 }

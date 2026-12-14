@@ -228,16 +228,9 @@ final class MemoryManager {
 
     // MARK: 语音识别热词
 
-    /// 识别时用的提示词：自定义热词在前，服务器合并好的热词（自定义 + 记忆）在后，去重
+    /// 服务器统一处理开关、排序、排除和去重，不再拼入设备上的设置草稿。
     func speechHints(limit: Int = 100) -> [String] {
-        guard store.settings.speechUseMemory else { return [] }
-        var seen = Set<String>()
-        var out: [String] = []
-        for w in store.settings.speechCustomTerms + (cloud?.speechHints ?? []) where seen.insert(w.lowercased()).inserted {
-            out.append(w)
-            if out.count >= limit { break }
-        }
-        return out
+        Array((cloud?.speechHints ?? []).prefix(max(0, limit)))
     }
 
     // MARK: 请求

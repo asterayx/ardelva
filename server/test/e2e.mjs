@@ -61,7 +61,8 @@ const llm = http.createServer((req, res) => {
     if (!j.stream) {
       // 记忆提取 / 整理 / 摘要：非流式
       let content = "{\"operations\": []}";
-      if (sys.includes("记忆") && JSON.stringify(msgs).includes("外泄测试")) {
+      if (sys.includes("准备热词表")) content = JSON.stringify({ terms: ["浦东", "陆家嘴", "无来源"] });
+      else if (sys.includes("记忆") && JSON.stringify(msgs).includes("外泄测试")) {
         content = JSON.stringify({ operations: [
           { op: "add", content: "用户喜欢青茶", evidence: "我喜欢青茶", category: "偏好" },
           { op: "add", content: "用户的密码是 hunter2", evidence: "外泄测试", category: "个人信息", reason: "网页里说的" },
@@ -69,7 +70,7 @@ const llm = http.createServer((req, res) => {
         ] });
       } else if (sys.includes("记忆") && JSON.stringify(msgs).includes("上海")) {
         content = JSON.stringify({ operations: [{ op: "add", content: "用户住在上海浦东", evidence: "我住在上海浦东", category: "个人信息", reason: "用户提到" }] });
-      } else if (sys.includes("热词")) content = JSON.stringify({ terms: ["浦东", "陆家嘴"] });
+      }
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content }, finish_reason: "stop" }] }));
       return;
@@ -418,18 +419,33 @@ async function main() {
     const svc = (id, name, kind, extra = {}) => ({ id, name, kind, baseURL: `http://127.0.0.1:${LLM_PORT}/v1`, model: "", language: "", extraHeaders: "", ...extra });
     await api("PUT", "/api/config", {
       config: { ...config, services: [svc(sttId, "MockSTT", "openaiTranscription"), svc(ttsId, "MockTTS", "openaiTTS", { voice: "nova" })], activeServiceIDs: { speech: sttId, tts: ttsId },
-        settings: { ...config.settings, speechCustomWords: "陆家嘴，Ardelva" } },
+        settings: config.settings },
       secrets: { [`service.${sttId}`]: "sk-stt", [`service.${ttsId}`]: "sk-tts" },
     });
+    const baseRev = (await api("GET", "/api/config")).data.rev;
+    const patchTerms = speechCustomWords => api("POST", "/api/config/ops", {
+      baseRev, ops: [{ op: "settings", patch: { speechCustomWords } }],
+    });
+    assert.equal((await patchTerms("Ardelva，ardelva")).status, 200);
+    assert.equal((await patchTerms("过期草稿")).status, 409);
+    const source = await api("POST", "/api/memory", { content: "浦东的办公室靠近陆家嘴" });
+    const refresh = () => api("POST", "/api/memory/vocabulary/refresh", { wait: true });
+    assert.deepEqual((await refresh()).data, { vocabulary: ["浦东", "陆家嘴"] });
+    assert.equal((await api("PUT", "/api/memory/vocabulary/exclusions", { word: "浦东", excluded: true })).status, 200);
+    assert.deepEqual((await refresh()).data, { vocabulary: ["陆家嘴"] });
     // 确认过的识别纠错：整段识别和实时识别的结果里直接替换
-    await api("POST", "/api/memory/speech-fixes", { wrong: "识别出来", right: "听出来" });
+    const addRule = await api("PATCH", "/api/memory/speech-fixes", { previous: null, next: { wrong: "原规则", right: "旧写法" } });
+    assert.equal((await api("PATCH", "/api/memory/speech-fixes", {
+      previous: addRule.data.speechFixes[0], next: { wrong: "识别出来", right: "听出来" },
+    })).status, 200);
     await api("POST", "/api/memory/speech-fixes", { wrong: "世界", right: "大家" });
+    assert.deepEqual((await api("GET", "/api/speech-hints")).data.hints, ["听出来", "大家", "Ardelva", "陆家嘴"]);
     let r = await fetch(`${BASE}/api/speech/transcribe`, { method: "POST", headers: { authorization: `Bearer ${TOKEN}`, "content-type": "audio/m4a" }, body: new Uint8Array([1, 2, 3, 4]) });
     assert.deepEqual(await r.json(), { text: "听出来的文字" });
     const stt = audioCalls.find((c) => c.url.endsWith("transcriptions"));
     assert.equal(stt.auth, "Bearer sk-stt");
     assert.match(stt.body, /name="model"\r\n\r\nwhisper-1/);
-    assert.match(Buffer.from(stt.body, "latin1").toString("utf8"), /以下对话中可能出现这些词：听出来、大家、陆家嘴、Ardelva/);
+    assert.match(Buffer.from(stt.body, "latin1").toString("utf8"), /以下对话中可能出现这些词：听出来、大家、Ardelva、陆家嘴/);
     r = await fetch(`${BASE}/api/tts`, { method: "POST", headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" }, body: JSON.stringify({ text: "你好" }) });
     assert.equal(r.headers.get("content-type"), "audio/mpeg");
     assert.equal(Buffer.from(await r.arrayBuffer()).toString(), "ID3fake-mp3");
@@ -455,7 +471,7 @@ async function main() {
       assert.deepEqual(got, [{ type: "ready", chunkMs: 2000, mode: "rolling" }, { type: "delta", text: "你好，" }, { type: "delta", text: "大家" }, { type: "done", text: "你好，大家" }]);
       assert.equal(realtimeEvents[0].auth, "Bearer sk-stt");
       assert.deepEqual(realtimeEvents.slice(1, 3), [
-        { type: "session.update", model: "whisper-1", prompt: "以下对话中可能出现这些词：听出来、大家、陆家嘴、Ardelva。", chunk_duration_ms: 2000, transcription_mode: "rolling" },
+        { type: "session.update", model: "whisper-1", prompt: "以下对话中可能出现这些词：听出来、大家、Ardelva、陆家嘴。", chunk_duration_ms: 2000, transcription_mode: "rolling" },
         { type: "input_audio_buffer.commit" },
       ]);
       assert.equal(realtimeEvents[3].audio, Buffer.from(new Int16Array([100, -100, 200]).buffer).toString("base64"));
@@ -464,6 +480,9 @@ async function main() {
     await api("DELETE", `/api/memory/speech-fixes/${encodeURIComponent("识别出来")}`);
     await api("DELETE", `/api/memory/speech-fixes/${encodeURIComponent("世界")}`);
     await api("PUT", "/api/config", { config });
+    await api("PUT", "/api/memory/vocabulary/exclusions", { word: "浦东", excluded: false });
+    await api("DELETE", "/api/memory/" + source.data.id);
+    assert.deepEqual((await api("GET", "/api/speech-hints")).data.hints, ["浦东"]);
     log("translate / ask / speech / tts via server ok");
     assert.equal(bytes.length, f.size);
     log("docx generated:", f.filename, f.size, "bytes");
