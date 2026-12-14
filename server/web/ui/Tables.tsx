@@ -245,6 +245,8 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   };
   const setViews = async (views: TableView[], select?: string) => {
     if (!meta) return;
+    // The new snapshot already includes pending width/filter changes.
+    clearTimeout(saveTimer.current);
     try {
       const m = await Tables.update(id, { views });
       setMeta(m);
@@ -254,7 +256,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
 
   const columns = useMemo(() => (meta && view ? meta.columns.filter((c) => !view.hidden.includes(c.id)) : []), [meta, view]);
 
-  const replaceRow = (r: RowOut) => setRows((list) => list.map((x) => (x.id === r.id ? r : x)));
+  const replaceRow = (r: RowOut) => setRows((list) => list.map((x) => (x.id === r.id && x.rev <= r.rev ? r : x)));
   const save = async (rowId: string, colId: string, value: unknown) => {
     try { replaceRow(await Tables.updateRow(id, rowId, { [colId]: value })); } catch (e) { toast(errorText(e)); }
   };
@@ -349,7 +351,9 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
           {editingName
             ? <input className="input dt-name-input" autoFocus defaultValue={meta.name}
               onBlur={async (e) => { setEditingName(false); const n = e.target.value.trim(); if (n && n !== meta.name) { try { setMeta(await Tables.update(id, { name: n })); } catch (err) { toast(errorText(err)); } } }}
-              onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); if (e.key === "Escape") setEditingName(false); }} />
+              onKeyDown={(e) => { if(e.nativeEvent.isComposing)return;
+                if (e.key === "Enter") e.currentTarget.blur();
+                if (e.key === "Escape") { e.currentTarget.value=meta.name; setEditingName(false); } }} />
             : <span className="dt-name" onDoubleClick={() => setEditingName(true)} title={t("双击改名")}>{meta.name}</span>}
         </span>
       } />
@@ -488,7 +492,10 @@ function Grid({ selecting, rowHeight, loaded, filtered, table, tables, view, col
     const editable = columns.filter((x) => ["text", "number", "date"].includes(x.type));
     const i = editable.findIndex((x) => x.id === c.id);
     const next = editable[i + dir];
-    setEditing(next ? { row: r.id, col: next.id } : null);
+    const target = next ? r : rows[rows.indexOf(r)+dir];
+    const col = next ?? editable[dir===1 ? 0 : editable.length-1];
+    if (!target) box.current?.querySelector<HTMLElement>(".dt-cell.editing")?.focus({preventScroll:true});
+    setEditing(target ? { row: target.id, col: col.id } : null);
   };
 
   return (
@@ -580,18 +587,21 @@ function InlineEditor({ col, value, onDone }: { col: Column; value: CellValue; o
     if (cancel || text === initial) { onDone(undefined, move); return; }
     onDone(col.type === "date" ? text.replace("T", " ") : text, move);
   };
+  const props = {
+    className:"dt-input", autoFocus:true, value:text,
+    onChange:(e:React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>)=>setText(e.target.value),
+    onBlur:()=>finish(),
+    onKeyDown:(e:React.KeyboardEvent)=>{
+      if(e.nativeEvent.isComposing)return;
+      if(e.key==="Enter" && !(col.type==="text" && e.shiftKey)){ e.preventDefault(); finish(); }
+      else if(e.key==="Escape"){ e.preventDefault(); finish(undefined,true); }
+      else if(e.key==="Tab"){ e.preventDefault(); finish(e.shiftKey?-1:1); }
+    },
+  };
+  // A single-line input silently strips pasted newlines, including on re-edit.
+  if(col.type==="text")return <textarea {...props} rows={1}/>;
   const type = col.type === "date" ? (col.time ? "datetime-local" : "date") : "text";
-  return (
-    <input className="dt-input" autoFocus type={type} value={text} inputMode={col.type === "number" ? "decimal" : undefined}
-      onChange={(e) => setText(e.target.value)}
-      onBlur={() => finish()}
-      onKeyDown={(e) => {
-        if(e.nativeEvent.isComposing)return;
-        if (e.key === "Enter") { e.preventDefault(); finish(); }
-        else if (e.key === "Escape") { e.preventDefault(); finish(undefined, true); }
-        else if (e.key === "Tab") { e.preventDefault(); finish(e.shiftKey ? -1 : 1); }
-      }} />
-  );
+  return <input {...props} type={type} inputMode={col.type === "number" ? "decimal" : undefined}/>;
 }
 
 // MARK: 显示一格
@@ -644,7 +654,7 @@ function ChoicePicker({ col, value, onChange }: { col: Column; value: CellValue;
   const cur = multi ? (Array.isArray(value) ? value : []) : value ? [String(value)] : [];
   const [sel, setSel] = useState<string[]>(cur);
   const choices = (col.choices ?? []).filter((c) => !q.trim() || c.name.toLowerCase().includes(q.trim().toLowerCase()));
-  const exact = (col.choices ?? []).some((c) => c.name.toLowerCase() === q.trim().toLowerCase());
+  const exact = choices.find((c) => c.name.toLowerCase() === q.trim().toLowerCase());
   const pick = (name: string) => {
     if (multi) {
       const next = sel.includes(name) ? sel.filter((x) => x !== name) : [...sel, name];
@@ -656,7 +666,7 @@ function ChoicePicker({ col, value, onChange }: { col: Column; value: CellValue;
   return (
     <div className="dt-picker">
       <input className="input" autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder={t("搜索或新建选项")}
-        onKeyDown={(e) => { if (e.key === "Enter" && q.trim()) pick(choices[0] && (exact || choices.length === 1) ? choices[0].name : q.trim()); }} />
+        onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing && q.trim()) pick(exact?.name ?? (choices.length===1 ? choices[0].name : q.trim())); }} />
       <div className="dt-picker-list">
         {choices.map((c) => (
           <button key={c.name} className="dt-picker-item" onClick={() => pick(c.name)}>
@@ -771,7 +781,7 @@ function FilterValue({ col, value, onChange }: { col: Column; value: unknown; on
   }
   return <input className="input" value={text} placeholder={col.type === "date" ? t("YYYY-MM-DD 或 today-7") : t("值")}
     onChange={(e) => setText(e.target.value)} onBlur={() => text !== String(value ?? "") && onChange(text)}
-    onKeyDown={(e) => { if (e.key === "Enter") onChange(text); }} />;
+    onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) onChange(text); }} />;
 }
 
 function SortEditor({ table, view, onChange }: { table: TableMeta; view: TableView; onChange: (p: Partial<TableView>) => void }) {
@@ -1113,11 +1123,16 @@ function RowDialog({ table, tables, rowId, onClose, onChanged, onDeleted, onHist
   const [pick, setPick] = useState<{ col: Column; anchor: HTMLElement } | null>(null);
   const version = useTablesVersion((s) => s.tables[table.id] ?? 0);
   const confirm = useConfirm();
-  useEffect(() => { Tables.row(table.id, rowId).then(setRow).catch((e) => setError(errorText(e))); }, [table.id, rowId, version]);
+  const accept = (r: RowOut) => setRow(old => old?.id===r.id && old.rev>r.rev ? old : r);
+  useEffect(() => {
+    let active=true;
+    Tables.row(table.id,rowId).then(r=>{if(active)accept(r)}).catch(e=>{if(active)setError(errorText(e))});
+    return ()=>{active=false};
+  }, [table.id, rowId, version]);
   const save = async (colId: string, v: unknown) => {
     try {
       const r = await Tables.updateRow(table.id, rowId, { [colId]: v });
-      setRow(r);
+      accept(r);
       onChanged(r);
     } catch (e) { toast(errorText(e)); }
   };
@@ -1132,7 +1147,7 @@ function RowDialog({ table, tables, rowId, onClose, onChanged, onDeleted, onHist
       <button className="btn primary" onClick={onClose}>{t("完成")}</button>
     </>}>
       {error && <p className="error-text">{error}</p>}
-      {row && <div className="dt-form">
+      {row && <div className="modal-scroll dt-form">
         {table.columns.map((c) => {
           const Icon = TYPE_ICON[c.type];
           return (
@@ -1181,6 +1196,6 @@ function FieldEditor({ table, col, row, onSave, onPick }: { table: TableMeta; co
       return <textarea className="textarea dt-form-text" rows={Math.min(8, Math.max(1, text.split("\n").length))} value={text} onChange={(e) => setText(e.target.value)} onBlur={commit} />;
     default:
       return <input className="input" type={col.type === "date" ? (col.time ? "datetime-local" : "date") : "text"} inputMode={col.type === "number" ? "decimal" : undefined}
-        value={text} onChange={(e) => setText(e.target.value)} onBlur={commit} onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }} />;
+        value={text} onChange={(e) => setText(e.target.value)} onBlur={commit} onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) e.currentTarget.blur(); }} />;
   }
 }

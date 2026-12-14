@@ -1,3 +1,4 @@
+import { initRoster, deletionBlock, removeGroup } from "./roster";
 import { activeService as retrievalService } from "../memory/retrieval";
 import { KnowledgeIndex } from "./knowledgeIndex";
 import { initDirectoryNotes, syncDirectoryNotes } from "./directoryNotes";
@@ -82,6 +83,7 @@ export class Org extends DurableObject<Env> {
     this.spaces = new Spaces(this.sql, (user,action,id)=>this.audit(user,action,id), env.ORG_SINGLE === "on");
     if(env.ORG_SINGLE === "on") {
       initDirectoryNotes(this.sql);
+      initRoster(this.sql);
       this.index=new KnowledgeIndex(ctx.storage,()=>retrievalService(this.asUserConfig(this.config()),"embedding"),k=>this.readSecret(k));
     }
     if (this.id && env.ORG_SINGLE === "on") {
@@ -755,10 +757,12 @@ export class Org extends DurableObject<Env> {
         return json({ ok: true });
       }
       if (seg.length === 2 && m === "DELETE") {
-        this.sql.exec("DELETE FROM team_tree WHERE child=? OR parent=?",g.id,g.id);
-        this.sql.exec("DELETE FROM groups WHERE id = ?", g.id);
-        this.sql.exec("DELETE FROM group_members WHERE group_id = ?", g.id);
-        this.audit(actor, "group.delete", g.id, g.name);
+        const blocked=deletionBlock(this.sql,g.id);
+        if(blocked)return fail(blocked,409);
+        this.ctx.storage.transactionSync(()=>{
+          removeGroup(this.sql,g.id);
+          this.audit(actor,"group.delete",g.id,g.name);
+        });
         return json({ ok: true });
       }
       if (seg.length === 3 && seg[2] === "members" && m === "PUT") {

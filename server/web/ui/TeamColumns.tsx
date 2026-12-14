@@ -237,7 +237,7 @@ function RelationPicker({
       clearTimeout(timer);
       c.abort();
     };
-  }, [query, id]);
+  }, [base, query, id]);
   const selected = decode(value);
   return (
     <>
@@ -340,6 +340,7 @@ export function TeamInput({
         aria-label={label}
         className="input"
         type={field.type === "date" && field.time ? "datetime-local" : field.type}
+        autoFocus
         step="any"
         value={field.time ? value.replace(" ", "T") : value}
         onChange={(e) => change(field.time ? e.target.value.replace("T", " ") : e.target.value)}

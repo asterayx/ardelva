@@ -1,3 +1,4 @@
+import { editRoster, rosterVersion } from "./roster";
 import { organizationTemplates } from "./templates";
 import {presentation} from "../tables/presentation";
 import { folderRank, initAccess, policy, grant, excluded, directOps, setAccess } from "./documentAccess";
@@ -357,6 +358,10 @@ export class Spaces {
       if (get)
         return {
           admin: orgAdmin,
+          ...(manager?{version:rosterVersion(db),
+            grants:db.exec(`SELECT subject,count(*) n FROM (
+              SELECT subject FROM space_grants UNION ALL SELECT subject FROM document_grants
+            ) WHERE subject LIKE 'g:%' GROUP BY subject`).toArray()}:{}),
           members: this.members(),
           groups: db
             .exec("SELECT id,name,parent FROM groups LEFT JOIN team_tree ON child=id ORDER BY name")
@@ -364,6 +369,11 @@ export class Spaces {
           assignments: db.exec("SELECT user_id user,group_id department FROM group_members").toArray(),
         };
       check(orgAdmin);
+      if(b.action!==undefined){
+        check(manager);
+        return editRoster(db,b,(id,parent)=>this.link(id,parent,false,true),
+          (action,id)=>this.audit(actor,action,id));
+      }
       const group = short(b.group);
       check(db.exec("SELECT id FROM groups WHERE id=?", group).toArray().length);
       if (b.user) {

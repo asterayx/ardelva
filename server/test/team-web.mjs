@@ -149,7 +149,8 @@ try {
     ]) {
       await click(name + " 1");
       await dialog.getByLabel("单元格内容").fill(value);
-      await click("保存", dialog);
+      if(name==="合同金额") await dialog.getByLabel("单元格内容").press("Enter");
+      else await click("保存", dialog);
       await dialog.waitFor({ state: "hidden" });
     }
     await btn("回款率 1").getByText("60.0%").waitFor();
@@ -186,6 +187,8 @@ try {
     await p.locator(".team-lanes.calendar").waitFor();
     await click("表格");
     await click("批量粘贴");
+    await dialog.getByPlaceholder("粘贴表格数据").fill("过量\n".repeat(501));
+    assert.ok(await btn("批量新增",dialog).isDisabled());
     await dialog.getByPlaceholder("粘贴表格数据").fill("新增订单\t50000\t6000");
     await click("批量新增", dialog);
     await btn("订单号 2").getByText("新增订单").waitFor();

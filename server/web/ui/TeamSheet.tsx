@@ -1,5 +1,7 @@
 import {TableGrid, useGridDensity} from "./TableGrid";
-import { SlidersHorizontal } from "lucide-react";
+import { RosterEditor } from "./RosterEditor";
+import { Link } from "wouter";
+import { Pencil, Plus, Users, SlidersHorizontal } from "lucide-react";
 import { post } from "../embed/bridge";
 import { TeamBatch } from "./TeamBatch";
 import { TeamActivity } from "./TeamActivity";
@@ -57,7 +59,7 @@ export function TeamSheet(props: Props) {
   const [error, fail] = useState("");
   const [loading, load] = useState(false);
   const [rev, remember] = useState("");
-  const identity = [s.actor, s.role, s.version, item.rev].join(":");
+  const identity = [base, item.id, s.actor, s.role, s.version, item.rev].join(":");
   const last = useRef<{ page: Sheet; identity: string } | undefined>(undefined);
   useEffect(() => {
     const c = new AbortController();
@@ -108,7 +110,11 @@ export function TeamSheet(props: Props) {
         </p>
       )}
       {page && rev === identity ? (
-        <SheetEditor {...props} sheet={page} {...{ params, patch, loading, submit, draft, setDraft }} />
+        <SheetEditor onDirectorySave={(created)=>{
+          last.current=undefined;
+          if(created)patch({query:"",view:""});
+          reload(r=>r+1);
+        }} {...props} sheet={page} {...{ params, patch, loading, submit, draft, setDraft }} />
       ) : (
         !error && <small>{t("正在加载…")}</small>
       )}
@@ -126,8 +132,8 @@ function SheetEditor({
   submit,
   params,
   patch,
-  loading, draft, setDraft,
-}: Props & { draft?: Draft; setDraft: (next?: Draft) => void; sheet: Sheet; params: PageOptions; patch: (p: Partial<PageOptions>) => void; loading: boolean }) {
+  loading, draft, setDraft, onDirectorySave,
+}: Props & { onDirectorySave:(created:boolean)=>void; draft?: Draft; setDraft: (next?: Draft) => void; sheet: Sheet; params: PageOptions; patch: (p: Partial<PageOptions>) => void; loading: boolean }) {
   const [reasons, reason] = useState<Record<string, string>>({});
   useEffect(() => {
     if (
@@ -183,6 +189,8 @@ function SheetEditor({
     </p>
   );
   const rows = sheet.rows;
+  const manage=!!item.directory&&s.manager&&!s.archived;
+  const [roster,openRoster]=useState<string>();
   const [selectedId, selectRow] = useState<string>();
   const selected = item.directory && selectedId ? rows.find(row=>row.id===selectedId) : undefined;
   const visibleFields = sheet.fields.filter(
@@ -206,14 +214,20 @@ function SheetEditor({
     query.addEventListener("change",resize);
     return ()=>query.removeEventListener("change",resize);
   },[]);
+  const gridFields = compact && item.directory === "departments"
+    ? visibleFields.filter(f=>f.id!=="name") : visibleFields;
   const selectedView=sheet.views.find(v=>v.id===params.view);
   const [widths,resize]=useState<Record<string,number>>(sheet.presentation?.widths??{});
   // Compact defaults are display-only. Never save device widths into a shared view.
   const displayWidths=compact?{
     ...Object.fromEntries(visibleFields.map(f=>[f.id,["number","formula"].includes(f.type)?94:118])),
+    ...(item.directory==="departments"?{path:112,members:120}:{}),
     ...widths
   }:widths;
-  const [layout, mode] = useState<string>(sheet.presentation?.layout??"grid");
+  const [layout, mode] = useState<string>(() => {
+    const initial=sheet.presentation?.layout??"grid";
+    return item.directory&&["calendar","board"].includes(initial)?"grid":initial;
+  });
   const bulkFields = visibleFields.filter((f) => editable(f) && f.type !== "relation");
   const selectFields = visibleFields.filter((f) => ["number", "formula"].includes(f.type));
   const low = (r: Sheet["rows"][number], f: Field) =>
@@ -265,13 +279,30 @@ function SheetEditor({
     if (d && !busy && d.field === groupField?.id && value !== d.value) void run("cell", { ...d, value });
   };
   const edit = (r: Sheet["rows"][number], f: Field) =>
-    item.directory ? selectRow(r.id) :
+    item.directory ? (manage ? openRoster(r.id.slice(2)) : selectRow(r.id)) :
       setDraft({ row: r.id, field: f.id, value: r.cells[f.id] ?? "", version: r.versions[f.id] ?? 0 });
   const column = (id: string) => sheet.fields.find((f) => f.id === id)!;
+  const closeDraft = () => {
+    if (busy) return;
+    setDraft(undefined);
+    setError("");
+  };
+  const saveDraft = () => {
+    if (!draft || busy) return;
+    void run("cell", {
+      row: draft.row, field: draft.field, value: draft.value,
+      version: draft.latestVersion ?? draft.version,
+    });
+  };
   const who = (id: string) => s.people.find((p) => p.id === id)?.name ?? id;
   return (
     <section className="network-grid">
       {node}
+      {manage&&item.directory&&roster!==undefined&&<RosterEditor base={base} kind={item.directory}
+        id={roster} close={()=>openRoster(undefined)} saved={()=>{
+          openRoster(undefined);
+          onDirectorySave(!roster);
+        }}/>}
       {selected && <Modal title={cell(selected, sheet.fields[0])} onClose={()=>selectRow(undefined)}>
         <div className="team-card">
           {visibleFields.slice(1).map(f=><div key={f.id}>
@@ -283,7 +314,10 @@ function SheetEditor({
       </Modal>}
       <div className="team-line sheet-views">
         <strong>{t("共 {n} 行", { n: sheet.total })}</strong>
-        {item.directory && <small>{t("由组织通讯录自动更新")}</small>}
+        {manage ? item.directory==="departments"?
+          <button className="btn sm primary" onClick={()=>openRoster("")}><Plus size={15}/>{t("新增部门")}</button>:
+          <Link className="btn sm" href={"/org/"+base.split("/")[2]+"?tab=members"}><Users size={15}/>{t("管理成员")}</Link>
+          :item.directory&&<small>{t("由组织通讯录自动更新")}</small>}
         <TeamActivity base={base} s={s} item={{ ...item, tableVersion: sheet.cursor.tableVersion }} />
         <div className="dt-views">
           {[
@@ -292,7 +326,7 @@ function SheetEditor({
             ["board", t("看板")],
             ["calendar", t("日历")],
             ["stats", t("仪表盘")],
-          ].map(([k, n]) => (
+          ].filter(([k])=>!item.directory||["grid","cards","stats"].includes(k)).map(([k, n]) => (
             <button
               key={k}
               className={layout===k?"dt-view on":"dt-view"}
@@ -573,6 +607,12 @@ function SheetEditor({
           style={{"--dt-height":density.height+"px"} as React.CSSProperties}
           onScroll={(e) => scrolled(Math.floor(e.currentTarget.scrollTop/density.height))}
           onKeyDown={(e) => {
+            if(e.nativeEvent.isComposing)return;
+            if(e.key==="F2" && (e.target as HTMLElement).matches("td[data-kind] button")){
+              e.preventDefault();
+              (e.target as HTMLElement).click();
+              return;
+            }
             if (!e.key.startsWith("Arrow")) return;
             const cell = (e.target as HTMLElement).closest("td");
             if (!cell) return;
@@ -588,9 +628,9 @@ function SheetEditor({
             }
           }}
         >
-          <TableGrid columns={visibleFields} rows={rows.slice(windowStart,windowEnd)}
+          <TableGrid columns={gridFields} rows={rows.slice(windowStart,windowEnd)}
             view={{id:params.view,name:"",hidden:[],filters:[],sorts:params.sort?[{column:params.sort,desc:params.desc}]:selectedView?.sorts??[],widths:displayWidths}}
-            indexWidth={compact||item.directory?48:138} endWidth={admin?78:0} indexHeader={<th aria-label={compact||item.directory?t("行记录"):t("行归属")}>{compact||item.directory?"#":t("行归属")}</th>} endHeader={admin?<th/>:undefined}
+            indexWidth={manage?40:compact||item.directory?48:138} endWidth={admin?78:0} indexHeader={<th aria-label={compact||item.directory?t("行记录"):t("行归属")}>{manage?t("编辑"):compact||item.directory?"#":t("行归属")}</th>} endHeader={admin?<th/>:undefined}
             onColumnMenu={(_,f)=>patch({sort:f.id,desc:params.sort===f.id&&!params.desc})}
             onResize={(id,w)=>resize(old=>({...old,[id]:w}))}
             before={!!windowStart && <tr aria-hidden="true" style={{height:windowStart*density.height}}/>}
@@ -599,10 +639,12 @@ function SheetEditor({
               const i=index+windowStart;
               return <>
                     <td title={item.directory?undefined:t("行归属")+" · "+who(r.owner)}>
-                      {item.directory?sheet.offset+i+1:!compact&&who(r.owner)}{" "}
+                      {manage?<button className="roster-edit" aria-label={t("编辑")+" "+cell(r,sheet.fields[0])}
+                        onClick={()=>edit(r,sheet.fields[0])}><Pencil size={14}/></button>:
+                        item.directory?sheet.offset+i+1:!compact&&who(r.owner)}
                       {!item.directory && !r.deleted && <TeamActivity {...{ base, item, s, row: r, fields: visibleFields }} />}
                     </td>
-                    {visibleFields.map((f) => (
+                    {gridFields.map((f) => (
                       <td key={f.id} data-kind={f.type}>
                         <button
                           aria-label={f.name + " " + (sheet.offset+i + 1)}
@@ -798,7 +840,7 @@ function SheetEditor({
           </button>
         </details>
       )}
-      <details>
+      {!item.directory&&<details>
         <summary>{t("修改记录")}</summary>
         {sheet.changes.map((c) => {
           const row = sheet.rows.find((r) => r.id === c.rowId);
@@ -807,8 +849,8 @@ function SheetEditor({
               <small>
                 {formatTime(c.created)} · {who(c.author)}
               </small>
-              {column(c.field).name} · {c.old || "—"} → {c.value || "—"}
-              {editor && row && !row.deleted && (admin || column(c.field).access === "edit") && (
+              {column(c.field)?.name ?? t("已删除字段")} · {c.old || "—"} → {c.value || "—"}
+              {row && !row.deleted && column(c.field) && editable(column(c.field)) && (
                 <button
                   className="btn sm"
                   onClick={() =>
@@ -828,10 +870,23 @@ function SheetEditor({
             </div>
           );
         })}
-      </details>
+      </details>}
       {draft && column(draft.field) && editable(column(draft.field)) && (
-        <Modal protect title={column(draft.field)?.name ?? t("编辑")} onClose={() => setDraft(undefined)}>
-          <div className="team-card">
+        <Modal protect title={column(draft.field).name} onClose={closeDraft} actions={<>
+          <button className="btn ghost" disabled={busy} onClick={closeDraft}>{t("取消")}</button>
+          <button className="btn primary" disabled={busy} onClick={saveDraft}>
+            {draft.latest === undefined ? t("保存") : t("确认覆盖")}
+          </button>
+        </>}>
+          <div className="modal-scroll sheet-cell-editor" onKeyDown={e=>{
+            if(e.nativeEvent.isComposing || e.key!=="Enter" || draft.latest!==undefined)return;
+            if((e.target as HTMLElement).matches("input[type=number],input[type=date],input[type=datetime-local]") ||
+               ((e.metaKey||e.ctrlKey)&&(e.target as HTMLElement).matches("textarea"))){
+              e.preventDefault();
+              saveDraft();
+            }
+          }}>
+            <small>{t("第 {n} 行",{n:sheet.offset+rows.findIndex(r=>r.id===draft.row)+1})}</small>
             {draft.latest !== undefined && (
               <>
                 <strong>{t("当前值")}</strong>
@@ -847,31 +902,6 @@ function SheetEditor({
             />
             {column(draft.field).approval && !admin && <small>{t("修改需审批")}</small>}
             {failure}
-            <div className="team-line">
-              <button
-                className="btn"
-                onClick={() => {
-                  setDraft(undefined);
-                  setError("");
-                }}
-              >
-                {t("取消")}
-              </button>
-              <button
-                className="btn primary"
-                disabled={busy}
-                onClick={() =>
-                  run("cell", {
-                    row: draft.row,
-                    field: draft.field,
-                    value: draft.value,
-                    version: draft.latestVersion ?? draft.version,
-                  })
-                }
-              >
-                {draft.latest === undefined ? t("保存") : t("确认覆盖")}
-              </button>
-            </div>
           </div>
         </Modal>
       )}

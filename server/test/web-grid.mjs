@@ -16,6 +16,7 @@ try {
     const table = await api("POST", "/tables", {
       name: "迭代计划",
       columns: [{ name: "需求", type: "text" }, { name: "费用", type: "number" },
+        {name:"阶段",type:"select",choices:[{name:"开发中"},{name:"开发"}]},
         ...Array.from({ length: 9 }, (_, i) => ({ name: "说明" + i, type: "text" }))],
     });
     await api("POST", "/tables/" + table.id + "/rows", {
@@ -47,7 +48,33 @@ try {
   await input.fill("改名");
   await input.press("Enter");
   await grid.getByText("改名", { exact: true }).waitFor();
+  await first.click();
+  await input.press("Shift+Tab");
+  assert.equal(await input.count(),0);
+  await grid.getByText("记录 2",{exact:true}).click();
+  await input.press("Shift+Tab");
+  assert.equal(await grid.locator("tbody tr").first().locator(".dt-cell.editing").count(),1);
+  await input.press("Tab");
+  assert.equal(await input.inputValue(),"记录 2");
+  await input.press("Escape");
 
+  await grid.locator("td.t-select").first().click();
+  const picker=page.getByPlaceholder("搜索或新建选项");
+  await picker.fill("开发");
+  await picker.dispatchEvent("keydown",{key:"Enter",isComposing:true});
+  assert.ok(await picker.isVisible());
+  await picker.press("Enter");
+  await grid.locator("td.t-select").first().getByText("开发",{exact:true}).waitFor();
+  await grid.getByText("记录 3",{exact:true}).click();
+  await input.fill("第一行");
+  await input.press("Shift+Enter");
+  await input.pressSequentially("Line 2");
+  await input.press("Enter");
+  const multi=grid.locator("td.dt-first").nth(2);
+  await multi.getByText(/Line 2/).waitFor();
+  await multi.click();
+  assert.equal(await input.inputValue(),"第一行\nLine 2");
+  await input.press("Escape");
   const resize = grid.getByRole("separator").first();
   const width = async () => Number(await resize.getAttribute("aria-valuenow"));
   const old = await width();

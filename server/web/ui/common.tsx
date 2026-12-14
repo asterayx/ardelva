@@ -8,7 +8,7 @@ import { locale, t } from "../lib/i18n";
 const escStack: { current: () => void }[] = [];
 let escListening = false;
 function onEscKey(e: KeyboardEvent) {
-  if (e.key !== "Escape" || e.defaultPrevented || !escStack.length) return;
+  if (e.key !== "Escape" || e.isComposing || e.defaultPrevented || !escStack.length) return;
   e.preventDefault();
   e.stopPropagation();
   escStack[escStack.length - 1].current();

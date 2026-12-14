@@ -129,6 +129,10 @@ try{
    await e.page.locator(".ent-home .cm-h1").filter({hasText:"欢迎加入 "+width}).waitFor();
    await e.call("go","/spaces?org="+org.id+"&space="+common.id+"&item="+people.id);
    await e.page.locator(".network-grid").filter({hasText:"未分配部门"}).waitFor();
+   await e.page.locator(".roster-edit").first().click();
+   const member=e.page.getByRole("dialog",{name:"编辑成员部门"});
+   await member.getByLabel("产品",{exact:true}).waitFor();
+   await member.getByRole("button",{name:"取消"}).click();
    assert.deepEqual(e.errors,[]); await e.close();
    console.log("WebEmbed",width,"ok");
  }

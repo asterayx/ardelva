@@ -587,6 +587,7 @@ const ACTIONS: Record<string, string> = {
   "space.columns": "列设置", "space.addField": "新增字段", "space.comment": "讨论",
 
   "org.example": "生成示例组织", "org.create": "建立组织", "org.rename": "组织改名", "member.join": "加入组织", "member.role": "修改角色", "member.remove": "移出成员", "member.leave": "退出组织",
+  "member.departments": "调整成员部门", "group.organize": "调整部门层级",
   "group.create": "新建组", "group.rename": "组改名", "group.delete": "删除组", "group.members": "修改组成员",
   "invite.create": "邀请", "invite.revoke": "撤销邀请", "invite.decline": "拒绝邀请", "link.create": "生成邀请链接", "link.revoke": "作废邀请链接",
   "share.create": "创建分享链接", "share.publish": "发布新版本", "share.revoke": "撤销链接",

@@ -3022,3 +3022,12 @@ button.dt-chip { cursor: pointer; }
   .team-table .dt td:first-child .btn {width:34px}
   .team-table .dt td:first-child,.team-table .dt th:first-child {padding-inline:2px}
 }
+.sheet-cell-editor {display:grid;gap:12px;grid-template-columns:minmax(0,1fr)}
+.sheet-cell-editor .team-picks {gap:0;border-radius:10px}
+.sheet-cell-editor .team-picks label,.sheet-cell-editor>label {display:flex;gap:10px;align-items:center;min-height:44px;cursor:pointer;overflow-wrap:anywhere}
+.sheet-cell-editor .team-picks label:has(:checked) {background:var(--action-bg);color:var(--action)}
+.sheet-cell-editor input[type=checkbox] {width:17px;height:17px;accent-color:var(--action);flex:none}
+.sheet-cell-editor :is(.input,.select,.textarea) {width:100%;min-width:0}
+.sheet-cell-editor pre {white-space:pre-wrap;overflow-wrap:anywhere;max-height:24vh;overflow:auto;margin:0}
+.sheet-cell-editor small {color:var(--ink-3)}
+.dt textarea.dt-input {display:block;resize:none;line-height:20px;padding-block:calc((var(--dt-height) - 23px) / 2);white-space:pre;overflow:auto;scrollbar-width:none}
