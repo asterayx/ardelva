@@ -52,7 +52,7 @@ function ocr(text) {
   };
 }
 
-async function extract({id,title,content,kind}) {
+export async function extract({id,title,content,kind}) {
   const bytes=["pdf","scan"].includes(kind) ? pdf(kind==="scan"?"":content)
     : makeFile(kind,{title,content,sheets:[{name:"验收",rows:[["项目","依据"],[title,content]]}],
         slides:[{title:"封面",bullets:["合成测试"]},{title,bullets:[content]}]}).bytes;
@@ -68,9 +68,9 @@ async function extract({id,title,content,kind}) {
   return text;
 }
 
-export async function personal(documents, config, services, experimentalQwenIndex=false) {
+export async function personal(documents, config, services, experimentalQwenIndex=false, experimentalChunkWindow=false) {
   const sql=fakeSql(), expected=new Map();
-  const svc=new MemoryService({sql,experimentalQwenIndex,config:()=>config,secret,complete:disabled,
+  const svc=new MemoryService({sql,experimentalQwenIndex,experimentalChunkWindow,config:()=>config,secret,complete:disabled,
     readText:async k=>expected.get(k),note(){},changed(){},timeZone:()=>"UTC"});
   svc.init();
   for (const d of documents.filter(d=>d.kind!=="org")) {

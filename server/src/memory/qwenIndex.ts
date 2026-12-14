@@ -28,6 +28,16 @@ export function reduce(scores: Match[]) {
 function watch(sql: SqlStorage) {
   sql.exec(`CREATE TABLE IF NOT EXISTS memory_vector_changes(
     seq INTEGER PRIMARY KEY AUTOINCREMENT, k INTEGER NOT NULL)`);
+  // The SQLite sequence may be reused after a rollback. Keep a random
+  // witness for each retained prefix, including the position immediately
+  // preceding the log. Old writers still append to the two-column log.
+  sql.exec(`CREATE TABLE IF NOT EXISTS memory_vector_marks(seq INTEGER PRIMARY KEY, nonce TEXT NOT NULL);
+    CREATE TRIGGER IF NOT EXISTS memory_vector_witness AFTER INSERT ON memory_vector_changes BEGIN
+      INSERT OR REPLACE INTO memory_vector_marks VALUES(NEW.seq,hex(randomblob(16)));
+      DELETE FROM memory_vector_marks WHERE seq=NEW.seq-${MAX_CHANGES+1};
+    END;`);
+  sql.exec(`INSERT OR IGNORE INTO memory_vector_marks
+    SELECT coalesce(max(seq),0),hex(randomblob(16)) FROM memory_vector_changes`);
   for (const [op, ref] of [["INSERT","NEW"], ["DELETE","OLD"], ["UPDATE","NEW"]]) {
     sql.exec(`CREATE TRIGGER IF NOT EXISTS memory_vector_${op} AFTER ${op} ON memory_chunks BEGIN
       INSERT INTO memory_vector_changes(k) VALUES(${ref}.rowid);
@@ -276,10 +286,12 @@ class Index {
 export class QwenIndex {
   private index?: Index;
   private signature?: string;
+  private witness?: string;
   private owner?: WeakSet<SqlStorage>;
   readonly clear = () => {
     this.index = undefined;
     this.signature = undefined;
+    this.witness = undefined;
     release(this.clear);
   };
 
@@ -287,13 +299,25 @@ export class QwenIndex {
          exclude: string | null, stream: () => Iterable<VectorRow>, lexical: Map<number,number>) {
     if (!normalized(q)) return null;
     if (this.signature !== signature) this.clear();
-    if (!this.owner?.has(sql)) {
+    if (!this.owner?.has(sql) || !sql.exec(
+        "SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='memory_vector_witness'").toArray().length) {
       this.clear();
       watch(sql);
       this.owner = new WeakSet([sql]);
     }
-    const cursor = sql.exec<{n:number}>("SELECT coalesce(max(seq),0) n FROM memory_vector_changes").one().n;
-    if (this.index && !this.index.update(sql,signature,cursor)) this.clear();
+    const {cursor,nonce,prior}=sql.exec<{cursor:number;nonce:string|null;prior:string|null}>(`
+      SELECT cursor,(SELECT nonce FROM memory_vector_marks WHERE seq=cursor) nonce,
+        (SELECT nonce FROM memory_vector_marks WHERE seq=?) prior
+      FROM (SELECT coalesce(max(seq),0) cursor FROM memory_vector_changes)`,this.index?.cursor??-1).one();
+    if (!nonce) { this.clear(); return null; }
+    // Verify the previous prefix even if the new cursor advanced further.
+    // A partially applied incremental update cannot survive a failed read.
+    try {
+      if (this.index && (this.witness!==prior || !this.index.update(sql,signature,cursor))) this.clear();
+    } catch (error) {
+      this.clear();
+      throw error;
+    }
     if (!this.index) {
       const n = sql.exec<{n:number}>("SELECT count(*) n FROM memory_chunks").one().n;
       if (n<=PAGE || n>MAX_ROWS) return null;
@@ -306,6 +330,7 @@ export class QwenIndex {
         if (!this.index) release(this.clear);
       }
     } else reserve(this.clear);
+    this.witness=nonce;
     return this.index.search(sql,signature,q,scope,exclude,lexical);
   }
 }

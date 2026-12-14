@@ -1,0 +1,31 @@
+{
+  "primary": "308382b2fb4a8c0ba5d03c36000b19d6501ac2be",
+  "holdout": "308382b2fb4a8c0ba5d03c36000b19d6501ac2be",
+  "stats": {
+    "found6": 240,
+    "citations": 180,
+    "answers": 195,
+    "abstentions": 20,
+    "transfer6": 48,
+    "transfer1": 46
+  },
+  "minima": {
+    "found6": 240,
+    "citations": 180,
+    "answers": 198,
+    "abstentions": 20,
+    "transfer6": 48,
+    "transfer1": 46
+  },
+  "errors": [
+    "Q047",
+    "Q051",
+    "Q053",
+    "Q055",
+    "Q069"
+  ],
+  "failures": [
+    "answers"
+  ],
+  "ok": false
+}

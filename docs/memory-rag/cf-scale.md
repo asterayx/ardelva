@@ -33,3 +33,39 @@
 下一轮在计时前等待 10 秒，HTTP/2 发送明确的内容类型和长度。仅在只读模块自检遇到连接故障、502 或 503 时尝试一次备用 HTTPS 客户端。授权拒绝和模块自检不通过立即停止。首个成功传输固定本轮协议，建库、查询和清理均不重试。MRAG_TRANSPORT 只记录动作、协议和状态，0 表示未获得可用 HTTP 状态。另对分区首次绑定使用命名空间派生 ID 与当前对象 ID 比对，避免依赖远程对象名可见性，后续每次仍校验范围和代次。该改动只影响分区 RPC，不解释此前发生在建库前的中断。
 
 [本地 workerd 自检](results/scale/local-shard-id.jsonl)两类各 10 个热请求通过，撤权生效并清理两个对象。[独立对象测试](results/scale/local-store-id.jsonl)验证两个个人对象和一个共享组织的写入、重建、撤销和恢复，外发次数为 0。该环境未经过托管入口。
+
+## 双 Worker 传输复现
+
+交叉评审结合首轮事件顺序，确认 abi 在分配任何用户和组织对象前执行，无法将该次中断归因于对象绑定或查询。使用[双 Worker 测试](../../server/test/mrag-scale/bridge.mjs)在本机装载实际发布包装入口和合成服务，用 HTTP/2 回环连接驱动服务绑定。只在本机替换随机验证值，拒绝对外访问。[首轮状态](results/scale/bridge94-status.jsonl)显示匿名 404、有效自检 200、外发 0。[原始结果](results/scale/bridge94.jsonl)中小库 22 次查询、撤销恢复和清理通过。回环连接没有外网 TLS、边缘策略和实际跨节点通信。复审还发现首个连接有可能耗尽整个 10 秒握手时限。下一次构建为 HTTP/2 预留最多 4 秒，备用客户端共用剩余总期限。收到 HTTP 200 但 JSON 不合格会记录 200 并停止。
+
+```sh
+export GITHUB_SHA=$(git rev-parse HEAD) WRANGLER_SEND_METRICS=false
+npm run build && node demo/build.mjs && node demo/scale-release.mjs --dry-run
+node test/mrag-scale/bridge.mjs
+```
+
+个人检索的回滚处理、独立差分、审查与每用户内存限制详见[候选复用](personal-window.md)。该开关仅在合成 Worker 与测试中使用。
+
+候选 45b654c 完成类型检查、构建与 Wrangler 本地打包。[服务器 862 项](results/scale/server95.txt)和[专项严格检查 47 项](results/scale/strict95.txt)均通过，两个集合有交集。[双 Worker 请求](results/scale/bridge95.jsonl)、[入口检查](results/scale/bridge95-status.jsonl)和[不同测试对象的写入重建](results/scale/store95.jsonl)均通过。两轮基于同一套调用方式，旧版使用当时的构建产物、新版使用同步 PR #94 后的构建产物。
+
+## 托管第二轮与分区驱逐复核
+
+[PR #94 测试](https://github.com/asterayx/ardelva/actions/runs/49347778260)通过后发布 demo@a576dd4。[部署作业](https://github.com/asterayx/ardelva/actions/runs/49351808905/job/151876990485)两次确认版本和登录边界。[HTTP/2 模块自检](results/scale/hosted-a576dd4-status.jsonl)获 200。首轮没有状态记录，不能确定究竟是哪项更新解决了中断。
+
+[逐问日志](results/scale/hosted-a576dd4.jsonl)及[复算](results/scale/hosted-a576dd4-verdict.json)显示小库单用户 10 问个人 P95 97.628 毫秒，组织 151.249 毫秒。50 用户隔离档共 482181120 个 SQLite 字节，完成 51 个对象对数。50 个个人首问全部通过，顺序执行的首问 P95 为 202.573 毫秒。该档在准备完成后约 10.96 秒收到组织首问结果，命中目标，但完整覆盖检查失败。驱动按规定停止，未发出热态并发批次，两档分别回收 2 和 51 个对象。发布 workflow 成功，容量未通过。复核时从 server 运行下式，应返回非零。
+
+```sh
+node test/mrag-scale/hosted-report.mjs ../docs/memory-rag/results/scale/hosted-a576dd4.jsonl pilot
+```
+
+托管的 cold 标记只反映入口对象。单个分区的内存索引可能早于入口对象被回收，原日志无法区分该情况与其他部分覆盖原因。独立评审指出不可把所有 null 都当冷启动，查询 snapshot 不可用也可能对应半成品、过期、撤权或模型变化。直接调用 progress 探测会改变旧状态。故本轮只允许隔离合成服务申请限额恢复。
+
+- 只有首次绑定到正确对象、无内存状态、请求身份与版本完全吻合时才有冷启动信号。普通检索沿用原方法。合成组织的 SQLite 只保留最近一次所有房间构建成功的代次、模型签名与房间集，不持久化分区原文或第二份向量。
+- 仅对冷房间读取当前权威页，每间最多两个 256 行页，十间最多 20 MiB Float32 向量，另计元数据。按房间、模型和代次合并正在执行的同一页。任何权限、主体、时限或代次检查失败均不能返回成功。原查询期限内重新使用原票据做第一次实际搜索，不重试已执行过的搜索。小库以外缺页时保留失败。热态和冷态均保留客户端完整耗时。并发读到半页也保留部分覆盖，不等待未知构建。
+- [本机驱逐复现](results/scale/evict95-before.jsonl)在显式回收一个分区、全部十个分区加组织对象后，均出现目标命中且覆盖不全。[新实现](results/scale/evict95-after.jsonl)分别恢复 1 间和 10 间，约 29.5 和 280.8 毫秒，下一问零重建，撤权恢复及对象清理成功。该试验支持驱逐假设，仍需托管复核。[权限与控制测试](results/scale/cold95.txt)覆盖错误主体、陈旧快照、取消、恢复中撤权和不完整构建。
+
+```sh
+node test/mrag-scale/evict.mjs --before
+node test/mrag-scale/evict.mjs
+node --import tsx --test --test-isolation=none test/org-shards.test.ts test/mrag-scale/load.test.mjs
+```

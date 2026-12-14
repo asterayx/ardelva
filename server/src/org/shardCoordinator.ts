@@ -16,27 +16,31 @@ export class ShardCoordinator {
     check(generation>0 && generation===indexGeneration(this.db),stale,409);
   }
   private stub(room:string) {return this.ns.getByName(shardName(this.owner,room));}
-  async advance(room:string,signature:string,generation:number) {
+  async advance(room:string,signature:string,generation:number,recheck?:()=>void) {
     const model=await sha256(signature);
+    recheck?.();
     const key=JSON.stringify([room,model,generation]);
     const prior=this.building.get(key);
     if(prior)return prior;
-    const work=this.page({owner:this.owner,room,model,generation},signature);
+    const work=this.page({owner:this.owner,room,model,generation},signature,recheck);
     this.building.set(key,work);
     try{return await work;}finally{this.building.delete(key);}
   }
-  private async page(s:Stamp,signature:string) {
+  private async page(s:Stamp,signature:string,recheck?:()=>void) {
     this.current(s.generation);
     const stub=this.stub(s.room);
     const p=await stub.progress(s);
     this.current(s.generation);
+    recheck?.();
     if(p.ready)return true;
     const page=shardPage(this.db,s.room,signature,p.after,PAGE_SIZE);
     if(page.missing || p.count+page.rows.length>50000)return false;
     const done=page.rows.length<PAGE_SIZE;
     this.current(s.generation);
+    recheck?.();
     const ack=await stub.append(s,p.after,page.rows,done);
     this.current(s.generation);
+    recheck?.();
     check(ack.count===p.count+page.rows.length && ack.ready===done,stale,409);
     return done;
   }
@@ -52,7 +56,8 @@ export class ShardCoordinator {
     return refine(q.query,rows.map(r=>({rowid:r.rowid,vector:new Float32Array(r.vector)})),()=>true);
   }
   provider(actor:string,validate:()=>void,shadow:boolean,
-      observe?:(result:{hits:ShardHit[];exact:boolean})=>void):SemanticProvider {
+      observe?:(result:{hits:ShardHit[];exact:boolean})=>void,
+      recover?:(room:string,guard:()=>void)=>Promise<boolean>):SemanticProvider {
     return async q=>{
       if(!actor || !this.owner || q.query.length!==1024 || q.rooms.length>16 ||
           !q.rooms.length || !q.generation || q.denied.length>50000)return null;
@@ -76,7 +81,18 @@ export class ShardCoordinator {
       }
       const parts=await Promise.all(rooms.map(async room=>{
         const stamp={owner:this.owner,room,model,generation:q.generation};
-        const res=await this.stub(room).search({...stamp,request,subject,expires,query:q.query,denied:exclusions.get(room)!});
+        const ticket={...stamp,request,subject,expires,query:q.query,denied:exclusions.get(room)!};
+        const stub=this.stub(room);
+        let res=recover?await stub.searchOrCold(ticket):await stub.search(ticket);
+        if(res && "cold" in res){
+          guard();
+          check(res.cold===true && res.request===request && res.subject===subject && same(stamp,res.stamp),stale,409);
+          if(!recover || !await recover(room,guard))return null;
+          guard();
+          // No hit was computed or ticket consumed by the cold response.
+          // Use the original identity, version, exclusions and expiration.
+          res=await stub.search(ticket);
+        }
         if(!res)return null;
         check(res.request===request && res.subject===subject && same(stamp,res.stamp) &&
           typeof res.exact==="boolean" && res.hits.length<=(res.exact?EXACT_LIMIT:256),stale,409);
