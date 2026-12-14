@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { auth, unauthorized } from "./api";
+import { APIError, auth, unauthorized } from "./api";
 import { engine, withLibrary, sqlAdapter, commitLocal, localRequest, prepare } from "./device";
 import { syncTables } from "./deviceService";
 import { syncDocuments } from "./replicaNotes";
@@ -209,6 +209,32 @@ export async function conflictData() {
   } finally { db.close(); }
 }
 
+// Bind a foreground command to the published version of the selected files.
+// A conflict copy, a concurrent rename or a missing attachment must not quietly
+// substitute a different input. A 409 also prevents the chat transport retry.
+async function captureInputs(user:string, path:string, body:RequestInit["body"]) {
+  if (typeof body!=="string" || !(path.endsWith("/send") || path==="/meetings" ||
+      path==="/notes/pdf-export" || path.startsWith("/links"))) return [];
+  const data=JSON.parse(body);
+  const context=data.message?.context;
+  const ids:string[]=path.endsWith("/send") ? [context?.note?.id,...(context?.files??[])] :
+    [path==="/meetings"?data.noteId:path==="/notes/pdf-export"?data.id:data.kind==="note"?data.source:null];
+  const sources=[...new Set(ids.filter(Boolean).map(id=>id.toUpperCase()))];
+  if (!sources.length) return [];
+  const SQL=await engine;
+  return withLibrary(user,async store=>{
+    const db=new SQL.Database(await store.read("sqlite") as Uint8Array);
+    try {
+      const sql=sqlAdapter(db);
+      return sources.map(id=>{
+        const file=sql.exec("SELECT path,hash FROM notes WHERE deleted=0 AND id=?",id).toArray()[0];
+        if (!file) throw new APIError("本机尚未同步该文件，请刷新后重试",409);
+        return {id,path:file.path,hash:file.hash};
+      });
+    } finally { db.close(); }
+  });
+}
+
 export async function personalRequest(path:string,init:RequestInit) {
   const user=auth.userId;
   const method=init.method??"GET";
@@ -222,9 +248,20 @@ export async function personalRequest(path:string,init:RequestInit) {
     || /^\/tables\/.*\/(?:suggest|suggestions|history)(?:[/?]|$)/.test(path) || path.startsWith("/tables/import/suggest");
   if (!personal || job) {
     if (write || job && /\/(history|trash|revisions|pdf)(?:[/?]|$)/.test(path)) {
+      const inputs=await captureInputs(user,path,init.body);
+      check();
       await synchronize();
       check();
-      if (useReplica.getState().phase==="migration") throw Error("请先确认个人库同步");
+      if (useReplica.getState().phase==="migration") throw new APIError("请先确认个人库同步",409);
+      if (inputs.length) {
+        const state=await withLibrary(user,store=>store.read("remote.notes")) as SyncState|undefined;
+        for (const input of inputs) {
+          const ack=state?.entries[input.id];
+          if (!ack || ack.hash!==input.hash || ack.path!==input.path)
+            throw new APIError("文件已变化，请核对同步后的内容再重试",409);
+        }
+        check();
+      }
     }
     if (path.endsWith("/copyTables")) {
       const selection=await localRequest(user,"/tables/_selected",init);
@@ -235,7 +272,10 @@ export async function personalRequest(path:string,init:RequestInit) {
     const response=await fetch("/api"+path,init);
     if (response.ok && write && !path.endsWith("/send") && !path.startsWith("/links")) {
       check();
-      await synchronize().catch(()=>{}); // 服务器已接受命令，不能因拉取失败再次执行。
+      // A run started before this response might already have read the old cursor.
+      // Never turn a failed pull into a retry of an accepted server command.
+      if (active) await active.catch(()=>{});
+      if (auth.syncedLibrary && auth.userId===user && !auth.changed()) await synchronize().catch(()=>{});
     }
     return response;
   }

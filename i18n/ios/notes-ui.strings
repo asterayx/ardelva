@@ -194,7 +194,7 @@
 "写进这篇" = "Write into this note";
 "结果" = "Result";
 "只回答" = "Answer only";
-"有附件还没同步到云端，先不带上它" = "An attachment hasn't synced to the cloud yet, so it was left out";
+"文件尚未同步或已变化，请核对后重试" = "A file hasn't synced or has changed. Check it and try again.";
 "读不了附件：%@" = "Couldn't read attachment: %@";
 
 // NoteChangeSheet.swift
@@ -375,3 +375,4 @@
 
 "确认同步本机资料" = "Connect this library";
 "将本机文档、附件和表格与当前账号合并？共用账号请勿继续。" = "Merge this device’s documents, attachments and tables with the current account? Do not continue on a shared account.";
+"未保存" = "Not saved";

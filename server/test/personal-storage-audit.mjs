@@ -78,6 +78,7 @@ async function audit(browser, mode, port) {
     if (mode === "sync") {
       await sibling.close();
       await exerciseReplicas(a,b,dev);
+      await exerciseOrder(a,dev);
       await exerciseNative(browser,dev);
       const old=await signIn(true);
       await old.waitForFunction(async()=>(await import("/web/lib/personalSync.ts")).useReplica.getState().phase==="migration");
@@ -248,4 +249,66 @@ async function exerciseNative(browser,dev) {
     await context.close();
     await embed.close();
   }
+}
+
+async function exerciseOrder(p,dev) {
+  const sync=()=>p.evaluate(async()=>(await import("/web/lib/personalSync.ts")).synchronize());
+  const call=(method,path,body)=>p.evaluate(async args=>(await import("/web/lib/api.ts")).api(...args),[method,path,body]);
+  await sync();
+  await p.evaluate(async()=>{
+    const {auth}=await import("/web/lib/api.ts");
+    await new Promise(resolve=>{navigator.locks.request("ardelva.sync."+auth.userId,()=>new Promise(end=>{window.releaseSync=end; resolve();}));});
+  });
+  let n,t;
+  const find=async(api)=>[
+    (await api("GET","/notes?since=0")).changes.some(v=>v.id===n.id && !v.deleted),
+    (await api("GET","/notes/tasks?all=1")).tasks.some(x=>x.raw.includes("验证先后顺序")),
+    (await api("GET","/tables")).tables.some(x=>x.id===t.id)];
+  try {
+    n=(await call("PUT","/notes/file",{path:"同步顺序验证.md",baseRev:0,content:"A"})).note;
+    await call("POST","/notes/tasks/add",{text:"验证先后顺序"});
+    t=await call("POST","/tables",{name:"顺序验证",columns:[{name:"数量",type:"number"}]});
+    await call("POST","/tables/"+t.id+"/rows",{rows:[{"数量":10}]});
+    const local=await find(call), remote=await find(dev.api);
+    console.log("sync paused: note/task/table",local,remote);
+    assert.deepEqual(local,[true,true,true]);
+    assert.deepEqual(remote,[false,false,false]);
+  } finally { await p.evaluate(()=>window.releaseSync()); }
+  await sync();
+  const after=await find(dev.api);
+  console.log("sync resumed",after);
+  assert.deepEqual(after,[true,true,true]);
+  assert.equal((await dev.api("POST","/tables/"+t.id+"/query",{})).rows[0].values[t.columns[0].id],10);
+
+  // Pinning a newly written local file must not race the debounced upload.
+  const fresh=(await call("PUT","/notes/file",{path:"立即置顶.md",baseRev:0,content:"pin"})).note;
+  await p.evaluate(async id=>(await import("/web/lib/pins.ts")).usePins.getState().set({kind:"note",id},true),fresh.id);
+  assert.ok((await dev.api("GET","/pins")).items.some(item=>item.id===fresh.id));
+  console.log("pin after local creation OK");
+
+  // Force a race between pressing "start meeting" and the replication pass.
+  // The old id still exists, but its content is no longer what was selected.
+  await p.evaluate(async()=>{
+    const {auth}=await import("/web/lib/api.ts");
+    await new Promise(resolve=>{navigator.locks.request("ardelva.sync."+auth.userId,()=>new Promise(end=>{window.releaseSync=end; resolve();}));});
+  });
+  let sent=0;
+  await p.route("**/api/meetings",route=>{
+    if (route.request().method()!=="POST") return route.continue();
+    sent++;
+    return route.fulfill({status:500});
+  });
+  try {
+    await p.evaluate(async id=>{
+      const {api}=await import("/web/lib/api.ts");
+      window.result=api("POST","/meetings",{noteId:id}).then(()=>200,e=>e.status);
+    },n.id);
+    await p.waitForFunction(async()=> (await navigator.locks.query()).pending.some(v=>v.name.startsWith("ardelva.sync.")));
+    const {note}=await dev.api("GET","/notes/file?id="+n.id);
+    await dev.api("PUT","/notes/file",{id:n.id,path:n.path,content:"other device",baseRev:note.rev});
+  } finally { await p.evaluate(()=>window.releaseSync()); }
+  assert.equal(await p.evaluate(()=>window.result),409);
+  assert.equal(sent,0);
+  await p.unroute("**/api/meetings");
+  console.log("changed input blocked before meeting creation OK");
 }

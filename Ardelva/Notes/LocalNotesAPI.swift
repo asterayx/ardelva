@@ -49,7 +49,13 @@ enum LocalNotesAPI {
 
     /// 现在用的笔记库（App 启动时设成 NotesStore 的那个文件夹，见 LocalNotesAPI+App.swift）
     nonisolated(unsafe) static var vault: Vault? {
-        didSet { install() }
+        didSet { invalidateVault(); install() }
+    }
+
+    // 目录切换后即使两个文件同名、同大小、同时间也不能复用上个账号的正文或待办。
+    nonisolated(unsafe) private static var generation = UUID().uuidString
+    static func invalidateVault() {
+        generation = UUID().uuidString
     }
 
     nonisolated(unsafe) private static var installed = false
@@ -79,6 +85,7 @@ enum LocalNotesAPI {
     }
 
     private struct Request: Encodable {
+        var vaultGeneration: String
         var method: String
         var path: String
         var body: String?
@@ -95,7 +102,7 @@ enum LocalNotesAPI {
     ///（notesTemplateFolder、notesDailyFolder、notesDailyFormat、notesDailyTemplate、language，没设置的不放）
     static func request(method: String, path: String, body: String?, settings: [String: String],
                         now: NoteTemplates.DateParts = NoteTemplates.now()) -> (status: Int, body: String) {
-        let req = Request(method: method, path: path, body: body, now: now, settings: settings)
+        let req = Request(vaultGeneration: generation, method: method, path: path, body: body, now: now, settings: settings)
         do {
             guard let r: Reply = try JSCore.tryCall("local.request", req) else { return (500, #"{"error":"no reply"}"#) }
             return (r.status, r.body)

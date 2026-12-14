@@ -7,7 +7,7 @@ type Definition = { name: string; description: string; columns: Column[]; views:
 type Values = Record<string, CellValue>;
 type Common = { purged?: boolean; id: string; created: number; deleted: boolean };
 export type Change = Common & ({ table: string; ord: number; values: Values } | { definition: Definition });
-export type Page = { seq: number; more: boolean; items: Change[] };
+export type Page = { seq: number; more: boolean; items: Change[]; suggestions?: Record<string, number> };
 type Raw = { id: string; created: number; deleted: number; seq: number; owner: string | null;
   ord: number; data: string; name: string; description: string; columns: string; views: string };
 const maxBatch = 250;
@@ -138,6 +138,18 @@ export async function syncTables(sql: SqlStorage, send: Transport) {
   do {
     const page = await send({since, directories:JSON.parse(key(sql,"personal.directories") ?? "[]")});
     if (page.seq < since || page.more && page.seq <= since) throw new Error("表格同步版本不连续");
+    // Accepting or dismissing a suggestion can change the badge without advancing
+    // the row cursor. This is a server projection, never part of the upload.
+    if (!page.more && page.suggestions) {
+      const prior: Record<string, number> = JSON.parse(key(sql,"sync.suggestions") ?? "{}");
+      for (const id of new Set([...Object.keys(prior), ...Object.keys(page.suggestions)])) {
+        if (prior[id] !== page.suggestions[id]) {
+          touched.add(id);
+          changed = true;
+        }
+      }
+      if (touched.size) put(sql,"sync.suggestions",JSON.stringify(page.suggestions));
+    }
     const incoming = [];
     for (const remote of page.items) {
       if (remote.purged) {

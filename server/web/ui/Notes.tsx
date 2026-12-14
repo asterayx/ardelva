@@ -527,6 +527,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
             onClose={toggleAgent} onInsert={note.kind === "md" ? (t) => applyText(t) : undefined} pageType={note.kind === "md" ? pageType : null} files={noteFiles}
             anchor={note.kind === "md" ? anchor : null} anchorLabel={anchor ? anchorLabel(anchor) : ""} onClearAnchor={() => setAnchor(null)}
             currentText={()=>editor.current?.view?.state.doc.toString()}
+            saveCurrent={()=>editor.current?.saveNow() ?? Promise.resolve(true)}
             onAnswer={note.kind === "md" ? (t,before) => applyText(t, true,before) : undefined} ask={ask} />
         )} header={
           <TopBar menu={<>{/* 打开了笔记（二级页面）：手机上和 iOS 一样只有返回 */}{!note && menu}{note && <button className="icon-btn mobile-only" onClick={() => navigate("/notes")} aria-label={t("全部笔记")}><ChevronLeft size={19} /></button>}</>} title={note ? <span className="notes-crumb" title={note.path}>{parents.length ? parents.map((p) => {

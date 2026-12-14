@@ -873,6 +873,7 @@
 "文件太小，不是有效的 Office 文档" = "The file is too small to be a valid Office document";
 "文件夹" = "Folder";
 "文件夹里的全部内容都会删除。" = "Everything in the folder will be deleted.";
+"文件尚未同步或已变化，请核对后重试" = "A file hasn't synced or has changed. Check it and try again.";
 "文件已损坏或不是 Office 文档（找不到 ZIP 目录）" = "The file is damaged or not an Office document (ZIP directory not found)";
 "文件已被删除" = "File was deleted";
 "文件超过 30MB：%@" = "File is larger than 30 MB: %@";
@@ -985,7 +986,6 @@
 "有什么可以帮你？" = "How can I help?";
 "有新回复" = "New reply";
 "有记忆建议" = "Has memory suggestions";
-"有附件还没同步到云端，先不带上它" = "An attachment hasn't synced to the cloud yet, so it was left out";
 "服务商" = "Provider";
 "服务商「%@」还没有填写模型 ID。" = "Model provider \"%@\" has no model ID yet.";
 "服务商没有返回" = "Not reported by provider";
@@ -1005,6 +1005,7 @@
 "朗读" = "Read aloud";
 "朗读内容（留空读示例句）" = "Text to read (leave blank for a sample)";
 "未上传" = "Not uploaded";
+"未保存" = "Not saved";
 "未命名" = "Untitled";
 "未命名任务" = "Untitled task";
 "未回复" = "Not replied";

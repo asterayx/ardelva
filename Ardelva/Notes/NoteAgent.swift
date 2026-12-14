@@ -23,6 +23,8 @@ struct NoteAgentSheet: View {
     var onAnswer: ((String) -> Void)? = nil
     /// 嵌在笔记右侧（Mac / iPad 宽屏，和网页的助理侧栏一样）：自己画标题栏，点 × 调这个；nil = 弹出的面板
     var onClose: (() -> Void)? = nil
+    var flushEdits: (@MainActor () async throws -> Void)? = nil
+    @State private var preparing = false
     @Environment(AppStore.self) private var store
     @Environment(AgentRunner.self) private var runner
     @Environment(NotesStore.self) private var notes
@@ -485,16 +487,23 @@ struct NoteAgentSheet: View {
         let here = self.here
         let sel = here.map { $0.text.isEmpty ? nil : $0.text } ?? (withSelection && !selection.isEmpty ? selection : nil)
         let target = convID
-        let ref = MessageContext.NoteRef(id: subjectId, path: path)
+        guard !preparing else { return }
+        preparing = true
         let chosen = files.filter { picked.contains($0.path) }
         Task {
+            defer { preparing = false }
+            let source: (id: String, files: [String])
+            do {
+                try await flushEdits?()
+                source = try await notes.confirmedSources(path, attachments: chosen.map(\.path))
+            } catch { errorText = error.localizedDescription; return }
+            guard target == convID else { return }
+            let ref = MessageContext.NoteRef(id: source.id, path: path)
             // 写到这里时，回答结束后由这里写回笔记
             var ctx = MessageContext(note: ref, selection: sel, output: isFile ? "answer" : here != nil ? "note" : output)
             ctx.anchor = here?.context
             // 服务器按 id 读笔记附件
-            let ids = chosen.compactMap { notes.serverId(for: $0.path) }
-            if ids.count < chosen.count { errorText = String(localized: "有附件还没同步到云端，先不带上它") }
-            ctx.files = ids.isEmpty ? nil : ids
+            ctx.files = source.files.isEmpty ? nil : source.files
             ctx.chats = chats
             if store.conversation(target) == nil {
                 var c = Conversation()

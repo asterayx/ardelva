@@ -65,3 +65,19 @@ test("不同字段合并、同一格冲突可恢复、清空回收站后离线�
   assert.equal(a.tables.trash().length,0);
   assert.equal((await sync(a,s)).changed,false);
 });
+
+test("建议增减不依赖行版本，角标不回传为本机编辑",async()=>{
+  const a=db(), s=db(), t=create(s);
+  await sync(a,s);
+  const seq=version(a.sql);
+  const pull=(suggestions:Record<string,number>)=>syncTables(a.sql,async ({since,items})=>{
+    assert.equal(items,undefined);
+    return {...tablePage(s.sql,since),suggestions};
+  });
+  for(const counts of [{[t.id]:2},{[t.id]:1},{}]){
+    assert.deepEqual((await pull(counts)).touched,[t.id]);
+    assert.deepEqual(a.tables.suggestionCounts(),counts);
+    assert.equal((await pull(counts)).changed,false);
+    assert.equal(version(a.sql),seq);
+  }
+});

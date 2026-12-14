@@ -1687,7 +1687,9 @@ export class UserAgent extends DurableObject<Env> {
             pages: notes.pageIndex(), exclude: [notes.noteSettings().templateFolder, notes.folder("skills")],
           }, this.lang === "en"));
         }
-        return json(tablePage(sql,b.since));
+        const page = tablePage(sql,b.since);
+        if (!page.more) page.suggestions = tables.suggestionCounts();
+        return json(page);
       }
       try {
         const seq = this.ctx.storage.transactionSync(() => {

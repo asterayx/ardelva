@@ -47,7 +47,7 @@ export interface AgentFile { id: string; path: string; size: number }
 
 const fileName = (p: string) => p.split("/").pop() ?? p;
 
-export function AgentPanel({ subject, selection, onClose, onInsert, pageType, files = [], anchor = null, anchorLabel = "", onClearAnchor, onAnswer, currentText, ask }: {
+export function AgentPanel({ subject, selection, onClose, onInsert, pageType, files = [], anchor = null, anchorLabel = "", onClearAnchor, onAnswer, currentText, saveCurrent, ask }: {
   subject: AgentSubject;
   /// 编辑器里当前选中的文字（没有为空）
   selection: string;
@@ -64,6 +64,7 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
   onClearAnchor?: () => void;
   /// 写到这里的回答出来了：写进笔记
   currentText?:()=>string|undefined;
+  saveCurrent?:()=>Promise<boolean>;
   onAnswer?: (text: string,before?:string) => void;
   /// 点了 ✨：输入框拿到焦点（text 是「@ai 指令」带来的、直接发送的指令）
   ask?: { seq: number; text?: string } | null;
@@ -128,6 +129,11 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
       anchor: here ? { selected: !!here.text, before: here.before, after: here.after } : null,
       ...(over?.chats ? { chats: over.chats } : {}),
     };
+    if (auth.syncedLibrary && context.note && !isFile && saveCurrent) {
+      try {
+        if (!await saveCurrent()) { toast(t("未保存")); return; }
+      } catch (e) { toast(errorText(e)); return; }
+    }
     let evidence:string|undefined, before:string|undefined;
     if(auth.localLibrary && context.note && !isFile){
       try {

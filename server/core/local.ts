@@ -38,6 +38,7 @@ export const hostVault: Vault = {
 };
 
 export interface LocalRequest {
+  vaultGeneration?: string;
   method: string;
   /// /api 后面的路径，带查询参数：/notes/tasks?all=1
   path: string;
@@ -375,10 +376,15 @@ export class LocalNotes {
 }
 
 let shared: LocalNotes | null = null;
+let generation: string | undefined;
 /// 忘掉记着的笔记库状态（换了笔记库：换账号、测试）
 export function resetLocal() { shared = null; }
 /// App 用的入口：用 App 提供的笔记库回答一个请求
 export function localRequest(req: LocalRequest): LocalReply {
+  if (req.vaultGeneration !== generation) {
+    resetLocal();
+    generation = req.vaultGeneration;
+  }
   shared ??= new LocalNotes(hostVault);
   return shared.handle(req);
 }

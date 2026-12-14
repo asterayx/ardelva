@@ -187,6 +187,8 @@ export function MeetingBar({ note, editor, onError, meetingPage }: { note: NoteM
   /// 还不是会议：先登记（建转写稿、写进属性），再录音或导入
   const ensure = async (): Promise<Meeting> => {
     if (m) return m;
+    const handle = editor();
+    if (handle && !await handle.saveNow()) throw Error(t("未保存"));
     const r = await MeetingsAPI.open({ noteId: note.id });
     setM(r.meeting);
     return r.meeting;
