@@ -38,6 +38,8 @@ export interface CompleteOptions {
   messages: ChatMessage[];
   tools: LLMToolSpec[];
   attachments?: AttachmentCache;
+  /** Validated transcripts scoped to this conversation, keyed by attachment fileKey. */
+  pageCache?: { get(key: string): string | undefined; set(key: string, text: string): void };
   onPages?: (done:number,total:number) => void;
   onDelta?: (d: LLMDelta) => void;
   signal?: AbortSignal;

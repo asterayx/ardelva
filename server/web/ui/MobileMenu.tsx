@@ -6,7 +6,7 @@ import { InspirationButton } from "./notes/InspirationButton";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useLocation } from "wouter";
-import { Brain, AlarmClock, BarChart3, FilePlus, ListPlus, Settings, MessageSquare, Plus, Search, SquarePen, type LucideIcon } from "lucide-react";
+import { Brain, AlarmClock, BarChart3, Building2, FilePlus, ListPlus, Settings, MessageSquare, Plus, Search, SquarePen, type LucideIcon } from "lucide-react";
 import { useStore } from "../lib/store";
 import { useRecent } from "../lib/recent";
 import { usePins, type PinItem } from "../lib/pins";
@@ -23,7 +23,7 @@ const RECENT = 30;
 
 interface Row { key: string; href: string; title: string; kind: "note" | "conv"; id: string; icon?: string }
 
-export function MobileMenu({ open }: { open: boolean }) {
+export function MobileMenu({ open, adminOrg }: { open: boolean; adminOrg?: string }) {
   const [location, navigate] = useLocation();
   const version = useBuildVersion();
   const conversations = useStore((s) => s.conversations);
@@ -90,6 +90,11 @@ export function MobileMenu({ open }: { open: boolean }) {
             <button key={href} className={location.startsWith(href) ? "active" : ""} onClick={() => go(href)}><Icon size={20} strokeWidth={1.6} /><span>{label}</span></button>
           ))}
         </div>
+        {adminOrg && (
+          <button className={`mmenu-row ${location === "/org/" + adminOrg ? "active" : ""}`} onClick={() => go("/org/" + adminOrg)}>
+            <Building2 size={20} strokeWidth={1.6} /><span>{t("组织管理中心")}</span>
+          </button>
+        )}
         <div className="mmenu-label" role="heading" aria-level={2}>{t("最近")}</div>
         {recent.length === 0 && <p className="mmenu-empty">{t("打开过的笔记和对话会列在这里")}</p>}
         {recent.map(item)}

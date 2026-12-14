@@ -3,7 +3,7 @@ import { KnowledgeShortcuts } from "./notes/KnowledgeShortcuts";
 import { useLibraryFolder, type LibraryTab } from "../lib/libraryNavigation";
 import { t } from "../lib/i18n";
 import {readFolder,type Page} from "../lib/networkFolder";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { RefreshCw, ArrowUpRight,Cloud,HardDrive,Hash,Building2,Users, ChevronRight, FileText, Folder, FolderOpen, Paperclip, Table2 } from "lucide-react";
 import { Link, useLocation, useSearch } from "wouter";
 import { api, API } from "../lib/api";
@@ -185,7 +185,8 @@ export function LibraryFolder({name,path,storage,children,initial=false,folderKe
   name:string;path?:string;storage?:"本机"|"网络";children:React.ReactNode;initial?:boolean;folderKey:string;overview?:string;action?:React.ReactNode;shortcuts?:React.ReactNode
 }){
   const [expanded,set]=useLibraryFolder(folderKey,initial);
-  return <div className={"library-folder"+(shortcuts?" library-root":"")+(overview||action?" with-overview":"")}>
+  const root=shortcuts!=null;
+  const heading=<>
     <button className={"tree-row dir"+(expanded?" open":"")} title={path??name} aria-expanded={expanded}
       onClick={()=>set(!expanded)}>
       <ChevronRight size={13} className="chev"/>
@@ -197,6 +198,9 @@ export function LibraryFolder({name,path,storage,children,initial=false,folderKe
     {action}
     {overview&&<Link className="folder-overview" href={overview} aria-label={name+" · "+t("空间概览")} title={t("空间概览")}><ArrowUpRight size={15}/></Link>}
     {shortcuts}
+  </>;
+  return <div className={"library-folder"+(root?" library-root":"")+(overview||action?" with-overview":"")}>
+    {root?<div className="library-heading">{heading}</div>:heading}
     {expanded&&<div className="library-children">{children}</div>}
   </div>;
 }
@@ -325,28 +329,49 @@ export function CompanyTree({org,rooms,open,tab="files"}:{tab?:LibraryTab;org:st
     return roots.length?<div key={key}>{key!=="common"&&<small>{label}</small>}{roots.map(s=><RoomTree key={s.id} s={s} rooms={visible} org={org} open={open} tab={tab}/>)}</div>:null;
   })}</div>
 }
-export function CompanyNav({tab}:{tab:LibraryTab}){
-  const [state,show]=useState<{org:string;rooms:Space[]}>();
-  const [location]=useLocation();
-  useEffect(()=>{
-    const c=new AbortController();
-    async function load(){
-      const d=await Orgs.mine(c.signal);
-      const o=d.orgs[0];
-      if(c.signal.aborted)return;
-      if(d.spacesEnabled===false||(!o&&!d.invites.length)){show(undefined);return}
-      if(!d.single||!o){show({org:"",rooms:[]});return}
-      const rooms=(await api<SpaceHome>("GET","/o/"+o.id+"/spaces",undefined,{signal:c.signal})).spaces;
-      if(!c.signal.aborted)show({org:o.id,rooms});
+// Refresh both memberships and space lists when returning to the app.
+function useDirectory<T>(read: (signal: AbortSignal) => Promise<T>) {
+  const [data, setData] = useState<T | null>();
+  const [location] = useLocation();
+  useEffect(() => {
+    let controller: AbortController | undefined;
+    function reload() {
+      if (document.hidden) return;
+      controller?.abort();
+      controller = new AbortController();
+      const { signal } = controller;
+      read(signal).then(result => {
+        if (!signal.aborted) setData(result);
+      }).catch(() => { if (!signal.aborted) setData(null); });
     }
-    const reload=()=>{if(!document.hidden)load().catch(()=>{if(!c.signal.aborted)show(undefined)})};
-    reload(); document.addEventListener("visibilitychange",reload);
-    return ()=>{c.abort();document.removeEventListener("visibilitychange",reload)};
-  },[location]);
-  if(!state)return null;
+    reload();
+    document.addEventListener("visibilitychange", reload);
+    return () => { controller?.abort(); document.removeEventListener("visibilitychange", reload); };
+  }, [location, read]);
+  return data;
+}
+
+export function useLibraryMemberships() {
+  const mine = useDirectory(Orgs.mine);
+  return mine?.spacesEnabled === false ? null : mine;
+}
+
+export function CompanyRooms({org, tab}: {org: string; tab: LibraryTab}) {
+  const home = useDirectory(useCallback((signal: AbortSignal) =>
+    api<SpaceHome>("GET", "/o/" + org + "/spaces", undefined, {signal}), [org]));
+  if (home === undefined) return <p className="hint">{t("正在加载…")}</p>;
+  if (!home) return <p className="hint">{t("无法加载组织目录")}</p>;
+  if (!home.spaces.some(s => !s.archived)) return <p className="hint">{t("暂无可访问的空间")}</p>;
+  return <CompanyTree org={org} rooms={home.spaces} tab={tab}/>;
+}
+
+export function CompanyNav({tab}:{tab:LibraryTab}){
+  const mine = useLibraryMemberships();
+  if (!mine || (!mine.orgs.length && !mine.invites.length)) return null;
+  const org = (mine.single && mine.orgs[0]?.id) || "";
   return <nav className="ent-nav">
-    <LibraryFolder name={t("企业知识库")} folderKey={"org/"+state.org} storage="网络" initial shortcuts={state.org&&<KnowledgeShortcuts org={state.org}/>} overview={state.org?"/spaces?org="+state.org:"/spaces"}>
-    <CompanyTree key={state.org} {...state} tab={tab}/>
+    <LibraryFolder name={t("企业知识库")} folderKey={"org/"+org} storage="网络" initial shortcuts={org&&<KnowledgeShortcuts org={org}/>} overview={org?"/spaces?org="+org:"/spaces"}>
+      {org && <CompanyRooms key={org} org={org} tab={tab}/>}
     </LibraryFolder>
   </nav>
 }

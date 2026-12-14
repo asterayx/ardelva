@@ -34,13 +34,21 @@ try{
  await page.locator('.sidebar .folder-source[title="本机"] svg[aria-label="本机"]').first().waitFor();
  await page.locator('.sidebar .folder-source[title="网络"] svg[aria-label="网络"]').first().waitFor();
  await page.setViewportSize({width:390,height:844});
- const roots=page.locator(".notes-home .library-folder > button");
- await roots.first().waitFor();
- assert.match(await roots.first().innerText(),/个人知识库/);
- assert.match(await roots.nth(1).innerText(),/企业知识库/);
- assert.match(await roots.nth(2).innerText(),/全员空间/);
- assert.equal(await roots.first().evaluate(b=>getComputedStyle(b).borderTopWidth),"0px");
- await roots.nth(2).click();
+ const home=page.locator(".notes-home");
+ const picker=home.getByRole("combobox",{name:"选择知识库"});
+ const shortcuts=home.locator(".kb-shortcut");
+ await picker.waitFor();
+ assert.deepEqual(await picker.locator("option").allTextContents(),["个人知识库","企业知识库"]);
+ assert.equal(await picker.inputValue(),"");
+ assert.equal(await home.locator(".ent-nav").count(),0);
+ assert.equal(await shortcuts.first().getAttribute("href"),"/templates");
+ await picker.selectOption(org.id);
+ const common=home.getByText("全员空间",{exact:true});
+ await common.waitFor();
+ assert.equal(await home.locator(".home-tree").count(),0);
+ assert.equal(await shortcuts.first().getAttribute("href"),"/spaces?org="+org.id+"&tab=templates");
+ assert.equal(await common.evaluate(b=>getComputedStyle(b.parentElement).borderTopWidth),"0px");
+ await common.click();
  const tree=page.locator(".notes-home .ent-tree .library-children");
  await tree.getByText("README.md",{exact:true}).waitFor();
  await page.locator(".notes-home .library-tabs").getByRole("tab",{name:"表格"}).click();
@@ -50,15 +58,18 @@ try{
  await page.locator(".network-grid").filter({hasText:"未分配部门"}).waitFor();
  assert.equal(await page.locator(".mtabs [aria-label=团队]").count(),0);
  await page.locator(".mtabs [aria-label=知识库]").click();
- await roots.first().waitFor();
  await tree.getByText("成员名录",{exact:true}).waitFor();
- await roots.nth(1).click();
+ assert.equal(await picker.inputValue(),org.id);
  await page.reload();
- await roots.nth(1).waitFor();
- assert.equal(await roots.nth(1).getAttribute("aria-expanded"),"false");
- await roots.nth(1).click();
  await tree.getByText("部门名录",{exact:true}).waitFor();
- await page.locator(".notes-home .library-tabs").getByRole("tab",{name:"文件"}).click();
+ assert.equal(await picker.inputValue(),org.id);
+ await picker.selectOption("");
+ await home.locator(".side-tables").waitFor();
+ assert.equal(await home.locator(".ent-nav").count(),0);
+ await picker.selectOption(org.id);
+ await tree.getByText("部门名录",{exact:true}).waitFor();
+ await home.getByRole("tab",{name:"文件"}).click();
+ await picker.selectOption("");
  await page.setViewportSize({width:1440,height:900});
  const ids=await page.evaluate(async()=>{
    const {api}=await import("/web/lib/api.ts");
@@ -125,18 +136,18 @@ try{
  assert.equal(await headings.count(),2);
  assert.ok(await headings.evaluateAll(roots=>roots.every(root=>{
    const group=root.querySelector(":scope > .library-children");
-   const title=root.querySelector(":scope > .tree-row").getBoundingClientRect();
-   const icons=root.querySelector(":scope > .kb-shortcuts").getBoundingClientRect();
+   const title=root.querySelector(":scope > .library-heading > .tree-row").getBoundingClientRect();
+   const icons=root.querySelector(":scope > .library-heading > .kb-shortcuts").getBoundingClientRect();
    return getComputedStyle(group).marginLeft==="0px" && Math.abs((title.top+title.bottom)-(icons.top+icons.bottom))<2;
  })));
  const folderColumns=await side.locator(".ent-tree .tree-row.dir .name").evaluateAll(nodes=>nodes.map(el=>el.getBoundingClientRect().left));
  assert.ok(folderColumns.length>=2);
  assert.equal(new Set(folderColumns).size,1,"Space and directory labels must share a single column");
  await page.mouse.move(500,20);
- const opened=side.locator(".library-folder > .tree-row.dir.open");
+ const opened=side.locator(":is(.library-folder,.library-heading) > .tree-row.dir.open");
  assert.ok(await opened.count()>=3);
  // Wait for the pointer-leave transition, then inspect every expanded ancestor.
- await page.waitForFunction(()=>Array.from(document.querySelectorAll(".sidebar .library-folder > .tree-row.dir.open"))
+ await page.waitForFunction(()=>Array.from(document.querySelectorAll(".sidebar :is(.library-folder,.library-heading) > .tree-row.dir.open"))
    .every(row=>getComputedStyle(row).backgroundColor==="rgba(0, 0, 0, 0)"),null,{timeout:3000});
  await side.getByText("入门.md",{exact:true}).click();
  await side.locator('a[aria-current="page"]').filter({hasText:"入门.md"}).waitFor();
@@ -249,9 +260,58 @@ try{
    await button("关闭助理").click();
    console.log("Matching document layout",width);
  }
+ // Mobile navigation remains usable at both ends of a long tree.
+ const rooms=["产品工作区","研发工作区","海棠升级","成本控制","运营工作区","交付工作区","财务工作区","销售工作区"];
+ for(const name of rooms)await dev.api("POST","/o/"+org.id+"/spaces",{name});
+ await page.goto(dev.base+"/notes");
+ const scroll=page.locator(".notes-scroll");
+ await picker.waitFor();
+ assert.equal(await picker.inputValue(),"");
+ const unfiled=home.getByRole("button",{name:/未归档/});
+ if(await unfiled.getAttribute("aria-expanded")==="false")await unfiled.click();
+ await home.getByText("青岚试点周报",{exact:true}).waitFor();
+ await picker.selectOption(org.id);
+ await home.getByText(rooms[0],{exact:true}).waitFor();
+ assert.equal(await home.getByText("青岚试点周报",{exact:true}).count(),0);
+ assert.deepEqual(await home.locator(".ent-tree .with-overview > button.dir .name").allTextContents(),["全员空间",...rooms.reverse()]);
+ for(const width of [390,320]){
+   await page.setViewportSize({width,height:670});
+   for(const top of [130,10000]){
+     await scroll.evaluate((el,y)=>el.scrollTop=y,top);
+     assert.ok(await scroll.evaluate((el,atEnd)=>{
+       const tabs=el.querySelector(".library-tabs");
+       const heading=el.querySelector(".library-heading");
+       const visible=node=>{
+         const r=node.getBoundingClientRect();
+         return r.left>=0 && r.right<=innerWidth && r.top>=el.getBoundingClientRect().top &&
+           r.bottom<=el.getBoundingClientRect().bottom && node.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+       };
+       return el.scrollWidth<=el.clientWidth && heading.getBoundingClientRect().bottom<=tabs.getBoundingClientRect().top &&
+         [...tabs.children,...heading.querySelectorAll("select,a")].every(visible) &&
+         (!atEnd || visible([...el.querySelectorAll(".ent-tree .with-overview > button.dir")].at(-1)));
+     },top===10000),"Tabs, shortcuts and last space must remain reachable at "+width+"px, scroll "+top);
+   }
+ }
+ await picker.selectOption("");
+ await home.getByText("青岚试点周报",{exact:true}).waitFor();
+ assert.equal(await scroll.evaluate(el=>el.scrollTop),0);
+ assert.equal(await home.locator(".ent-tree").count(),0);
+ await home.getByRole("tab",{name:"表格"}).click();
+ await home.getByText("预算",{exact:true}).first().waitFor();
+ assert.equal(await scroll.evaluate(el=>el.scrollTop),0);
+ await picker.selectOption(org.id);
+ await tree.getByText("成员名录",{exact:true}).waitFor();
+ await page.locator(".menu-btn:visible").click();
+ const admin=page.locator(".mmenu").getByRole("button",{name:"组织管理中心"});
+ await admin.click();
+ await page.waitForURL(dev.base+"/org/"+org.id);
  await page.evaluate(()=>localStorage.removeItem("ardelva.token"));
  await page.goto("about:blank");
  await signIn("member");
+ assert.equal(await page.locator(".mmenu").getByText("组织管理中心").count(),0);
+ await page.goto(dev.base+"/notes");
+ await home.getByText("笔记库还是空的。",{exact:true}).waitFor();
+ assert.equal(await home.locator(".ent-nav").count(),0);
  assert.deepEqual(await page.evaluate(async()=> (await (await import("/web/lib/api.ts")).api("GET","/tables")).tables.map(t=>t.name).sort()),["人","组织"]);
  assert.deepEqual(leaks,[]);
  console.log("device OK: markdown + attachment + table reload, no library HTTP; explicit copy, two accounts");

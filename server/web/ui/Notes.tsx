@@ -9,7 +9,7 @@ import {renderOrganizationTemplate,type OrganizationTemplate} from "./notes/Orga
 import { keys, lang, t } from "../lib/i18n";
 import { EditorView } from "@codemirror/view";
 import { OPEN_EVENT as PROPS_OPEN_EVENT } from "./notes/Properties";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { useLocation } from "wouter";
 import {
@@ -27,7 +27,7 @@ import { InspirationTask } from "./notes/InspirationTask";
 import { TranslateNote } from "./notes/TranslateNote";
 import { LibraryTabs } from "./notes/LibraryTabs";
 import { LibraryNav, PersonalTags, SideTables } from "./notes/LibraryNav";
-import { useLibraryTab,showPersonal } from "../lib/libraryNavigation";
+import { useLibraryTab, useMobileLibrary, showPersonal } from "../lib/libraryNavigation";
 import { PdfExportsAPI, floatTip, usePdfExports, type PdfExport } from "../lib/pdfExports";
 import { Modal, TopBar, errorText, formatSize, formatTime, toast, useConfirm } from "./common";
 import { NoteSurface } from "./notes/NoteSurface";
@@ -142,6 +142,12 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
     return () => media.removeEventListener("change", change);
   }, []);
   const homeTab=useLibraryTab();
+  const mobileOrg = useMobileLibrary();
+  const homeScroll = useRef<HTMLDivElement>(null);
+  // 手机滚到目录底部也能切换分类，新分类从第一项开始显示。
+  useLayoutEffect(() => {
+    if (compact && homeScroll.current) homeScroll.current.scrollTop = 0;
+  }, [homeTab, compact, mobileOrg]);
   const searchBox = useRef<HTMLInputElement>(null);
 
   useEffect(() => { if (id) touchRecent(id); }, [id]);
@@ -461,7 +467,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
 
   // 知识库首页（没打开笔记时，和 iOS 一样）：全文搜索、文件 / 标签切换、建议新建的页面、可展开的文件树
   const home = (
-    <div className="notes-scroll"><div className="notes-home">
+    <div className="notes-scroll" ref={homeScroll}><div className="notes-home">
       <div className="notes-search notes-home-search">
         <Search size={15} />
         <input ref={searchBox} placeholder={t("搜索名称、笔记全文或 #标签")} value={query} onChange={(e) => setQuery(e.target.value)} />

@@ -70,6 +70,16 @@ export const auth = {
   },
   /// 登录成功后调用：之后的登录恢复默认（沿用 Logto 登录状态）
   get localLibrary() { return identity?.local===true; },
+  // 同一浏览器的标签页共用个人库，其他登录设备不能代写。
+  get localLibraryId() {
+    if (!identity?.local || this.changed()) return undefined;
+    const key = "ardelva.libraryId." + identity.userId;
+    const id = localStorage.getItem(key);
+    if (id) return id;
+    const fresh = crypto.randomUUID();
+    localStorage.setItem(key, fresh);
+    return fresh;
+  },
   signedIn(userId: string, storage?:string) {
     identity = { userId, token: storedToken(),local:storage==="local" };
     localStorage.setItem(OWNER_KEY, userId);
@@ -233,7 +243,7 @@ export const API = {
   send: async (id: string, message: ChatMessage, localEvidence?: string) => {
     for (let attempt = 0; ; attempt++) {
       try {
-        return await api<{ ok: true; queued?: boolean }>("POST", `/conversations/${id}/send`, { message, localEvidence }, { signal: AbortSignal.timeout(20_000) });
+        return await api<{ ok: true; queued?: boolean }>("POST", `/conversations/${id}/send`, { message, localEvidence, localLibraryId: auth.localLibraryId }, { signal: AbortSignal.timeout(20_000) });
       } catch (e) {
         if (e instanceof APIError || attempt >= 2) throw e;
         await new Promise((r) => setTimeout(r, attempt === 0 ? 800 : 2500));

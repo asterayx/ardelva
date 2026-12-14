@@ -25,6 +25,9 @@ export class Store {
         id TEXT PRIMARY KEY, conv_id TEXT NOT NULL, idx INTEGER NOT NULL, json TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS messages_conv ON messages(conv_id, idx);
+      CREATE TABLE IF NOT EXISTS image_transcripts (
+        conv_id TEXT NOT NULL, file_key TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (conv_id, file_key)
+      );
       CREATE TABLE IF NOT EXISTS runs (conv_id TEXT PRIMARY KEY, json TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, json TEXT NOT NULL, created INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS devices (token TEXT PRIMARY KEY, environment TEXT NOT NULL, updated INTEGER NOT NULL, session_id TEXT);
@@ -190,6 +193,7 @@ export class Store {
     this.sql.exec("UPDATE conversations SET updated = ? WHERE id = ?", Date.now(), id);
   }
   deleteConversation(id: string) {
+    this.sql.exec("DELETE FROM image_transcripts WHERE conv_id = ?", id);
     this.sql.exec("DELETE FROM messages WHERE conv_id = ?", id);
     this.sql.exec("DELETE FROM runs WHERE conv_id = ?", id);
     this.sql.exec("DELETE FROM queued WHERE conv_id = ?", id);
@@ -205,6 +209,26 @@ export class Store {
   }
 
   // MARK: 消息
+
+  // 按需读取当前上下文里的图片，不把识别正文写入消息、同步事件或运行记录。
+  imagePageCache(convId: string) {
+    const loaded = new Map<string, string | undefined>();
+    return {
+      get: (key: string) => {
+        if (!loaded.has(key)) {
+          const row = this.sql.exec<{ body: string }>(
+            "SELECT body FROM image_transcripts WHERE conv_id = ? AND file_key = ?", convId, key,
+          ).toArray()[0];
+          loaded.set(key, row?.body);
+        }
+        return loaded.get(key);
+      },
+      set: (key: string, body: string) => {
+        this.sql.exec("INSERT OR REPLACE INTO image_transcripts (conv_id, file_key, body) VALUES (?, ?, ?)", convId, key, body);
+        loaded.set(key, body);
+      },
+    };
+  }
 
   messages(convId: string): ChatMessage[] {
     return this.sql.exec<{ json: string }>("SELECT json FROM messages WHERE conv_id = ? ORDER BY idx", convId).toArray()

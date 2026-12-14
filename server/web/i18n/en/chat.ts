@@ -1,5 +1,8 @@
 // English for the web UI: key = the Chinese source string, value = English. See web/lib/i18n.ts.
 export const chat: Record<string, string> = {
+  "登录身份已更新": "Your sign-in has changed",
+  "笔记未保存到本机": "Couldn’t save the note on this device",
+  "无法打开本机笔记": "Couldn’t open the local note",
   "将「{name}」的角色改为「{role}」？": "Change the role of {name} to {role}?",
   "确认作废此邀请？": "Revoke this invitation?",
   "邀请角色": "Invitation role",
