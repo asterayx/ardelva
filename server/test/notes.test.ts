@@ -681,7 +681,12 @@ test("回收站：删除放进回收站，文件夹算一项；恢复用原来�
   await s.remove({ id: z.note.id });
   await assert.rejects(s.saveMd({ id: z.note.id, path: "z.md", content: "z2", baseRev: 0 }, null), {status:409});
   assert.equal(s.trashContent(z.note.id).content,"z");
-  await s.restore([z.note.id], null);
+  const batch=s.trash().entries[0].id;
+  await s.restore([batch], null);
+  assert.equal(s.read({id:z.note.id}).content,"z");
+  await s.remove({id:z.note.id});
+  assert.equal((await s.restore([batch],null)).restored.length,0);
+  await s.restore([s.trash().entries[0].id],null);
   assert.equal(s.read({id:z.note.id}).content,"z");
   assert.equal(s.trash().entries.length, 0);
 });
