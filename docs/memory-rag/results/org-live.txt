@@ -1,0 +1,4 @@
+{"index":{"total":6,"ready":6,"failed":0,"pending":0,"lexical":1,"updated":1797256298945,"model":"Qwen3-Embedding-8B","running":false},"waitMs":3174,"backfill":[2742]}
+effort none prompt chars 822
+{ passed: 10, identities: 10, calls: 30 }
+{"round":1,"extra":0,"reasoningChars":{"count":10,"p50":90,"p95":157},"upstreamTextMs":{"count":10,"p50":1418,"p95":1971},"deliveryMs":{"count":10,"p50":6,"p95":11},"queryMs":{"count":10,"p50":1568,"p95":3026},"documentsMs":{"count":0},"rerankMs":{"count":10,"p50":1658,"p95":2428},"elapsedMs":5834,"toModelMs":{"count":10,"p50":1881,"p95":3241},"answerMs":{"count":10,"p50":4955,"p95":5833},"firstTextMs":{"count":10,"p50":3491,"p95":4719},"batches":[4,5,9,8,7,5,8,6,8,6],"requests":{"documents":0,"query":10,"rerank":10,"completions":10}}

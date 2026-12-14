@@ -5,6 +5,7 @@ import {execFileSync} from 'node:child_process';
 import {fakeSql} from './memory-helpers.ts';
 import {emptyConfig} from '../src/types.ts';
 import {completeText} from '../src/llm/index.ts';
+import {withContext} from '../src/llm/core.ts';
 import {MemoryService} from '../src/memory/index.ts';
 import {transcribe,hintPrompt} from '../src/assist.ts';
 import {dictationVocabulary} from '../src/org/vocabulary.ts';
@@ -39,24 +40,45 @@ for(const [text,reply] of [
  if(turns<9) assert.equal(snap.pending.filter(p=>p.kind==='speech').length,0);
  console.log(JSON.stringify({turn:turns,memories:snap.memories.map(x=>x.content),pending:snap.pending.map(x=>x.op.content),error:snap.lastError}));
 }
-await m.refreshVocabulary();
-const before=m.speechFixes();
-assert.deepEqual(before,[]);
-assert(m.speechHints().includes('青岚'));
-assert(m.vocabulary().includes('Ardelva'));
-for(const p of m.snapshot().pending.filter(p=>p.kind==='speech'))await m.approve(p.id);
-console.log(JSON.stringify({vocabulary:m.vocabulary(),hints:m.speechHints(),before,after:m.speechFixes(),corrected:applySpeechFixes('青兰项目使用安德瓦。',m.speechFixes())}));
-assert.equal(applySpeechFixes('青兰项目使用安德瓦。',m.speechFixes()),'青岚项目使用Ardelva。');
-const audio=execFileSync('ffmpeg',['-loglevel','error','-f','lavfi','-i',"flite=text='Our project is called Harbor Light. The library opens at nine on Friday.':voice=slt",'-ar','16000','-f','wav','pipe:1']);
-const pos=audio.indexOf('data',36);audio.writeUInt32LE(audio.length-8,4);audio.writeUInt32LE(audio.length-pos-8,pos+4);
-for(const mode of ['baseline','personal','organization']){
- const personal={hints:['HarborLight'],fixes:[{wrong:'Harbor Light',right:'HarborLight'},{wrong:'Harbor light',right:'HarborLight'}]};
- // Explicitly confirmed alternate ASR spelling observed with the organization hint.
- const org={terms:['HarborLite'],fixes:[{wrong:'Harbor Lite',right:'HarborLite'},{wrong:'Harbor Light',right:'HarborLite'},{wrong:'Harbor light',right:'HarborLite'}]};
- const words=mode==='organization'?dictationVocabulary(org,personal.hints,personal.fixes):mode==='personal'?personal:{hints:[],fixes:[]};
- const raw=await transcribe({...deps,speechHints:()=>words.hints,speechFixes:()=>[]},audio,'audio/wav','VOICE',AbortSignal.timeout(90000));
- const corrected=applySpeechFixes(raw,words.fixes);
- console.log(JSON.stringify({mode,prompt:hintPrompt(words.hints),raw,corrected}));
- assert.match(corrected,/Friday/i);
- if(mode!=='baseline') assert(corrected.includes(mode==='personal'?'HarborLight':'HarborLite'));
+// 独立验收记忆使用。关闭历史片段，只给新会话实际召回的内容，问题里不带预期城市。
+if (process.argv.includes("--memory-only")) {
+  for (const [question, expected] of [
+    ["我现在住在哪座城市？只回答城市名。", "苏州"],
+    ["我刚又搬到南京。按最新消息，我现在住在哪座城市？只回答城市名。", "南京"],
+  ]) {
+    const recall = await m.recall(crypto.randomUUID(), question);
+    assert.equal(recall.chunks.length, 0);
+    const system = "你是个人助理。根据已有资料回答，当前用户陈述优先。没有依据时回答不知道。" + m.coreSection();
+    const user = withContext({ text: question, contextBlock: m.recallSection(recall) });
+    assert.match(system + user, /苏州/, "应召回更正后的住址");
+    const answer = await deps.complete(system, user);
+    console.log(JSON.stringify({ model: model.model, question, answer }));
+    assert.equal(answer.trim().replace(/[。.]$/, "").replace(/市$/, ""), expected);
+  }
+} else {
+  await checkVoice();
+}
+
+async function checkVoice() {
+  await m.refreshVocabulary();
+  const before=m.speechFixes();
+  assert.deepEqual(before,[]);
+  assert(m.speechHints().includes('青岚'));
+  assert(m.vocabulary().includes('Ardelva'));
+  for(const p of m.snapshot().pending.filter(p=>p.kind==='speech'))await m.approve(p.id);
+  console.log(JSON.stringify({vocabulary:m.vocabulary(),hints:m.speechHints(),before,after:m.speechFixes(),corrected:applySpeechFixes('青兰项目使用安德瓦。',m.speechFixes())}));
+  assert.equal(applySpeechFixes('青兰项目使用安德瓦。',m.speechFixes()),'青岚项目使用Ardelva。');
+  const audio=execFileSync('ffmpeg',['-loglevel','error','-f','lavfi','-i',"flite=text='Our project is called Harbor Light. The library opens at nine on Friday.':voice=slt",'-ar','16000','-f','wav','pipe:1']);
+  const pos=audio.indexOf('data',36);audio.writeUInt32LE(audio.length-8,4);audio.writeUInt32LE(audio.length-pos-8,pos+4);
+  for(const mode of ['baseline','personal','organization']){
+   const personal={hints:['HarborLight'],fixes:[{wrong:'Harbor Light',right:'HarborLight'},{wrong:'Harbor light',right:'HarborLight'}]};
+   // Explicitly confirmed alternate ASR spelling observed with the organization hint.
+   const org={terms:['HarborLite'],fixes:[{wrong:'Harbor Lite',right:'HarborLite'},{wrong:'Harbor Light',right:'HarborLite'},{wrong:'Harbor light',right:'HarborLite'}]};
+   const words=mode==='organization'?dictationVocabulary(org,personal.hints,personal.fixes):mode==='personal'?personal:{hints:[],fixes:[]};
+   const raw=await transcribe({...deps,speechHints:()=>words.hints,speechFixes:()=>[]},audio,'audio/wav','VOICE',AbortSignal.timeout(90000));
+   const corrected=applySpeechFixes(raw,words.fixes);
+   console.log(JSON.stringify({mode,prompt:hintPrompt(words.hints),raw,corrected}));
+   assert.match(corrected,/Friday/i);
+   if(mode!=='baseline') assert(corrected.includes(mode==='personal'?'HarborLight':'HarborLite'));
+  }
 }

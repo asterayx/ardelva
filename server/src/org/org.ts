@@ -1,3 +1,6 @@
+import { relevantPassages } from "../rag/compare";
+import { activeFact } from "./factPolicy";
+import { visibleTurns } from "./historyAccess";
 import { buildPrintJob, renderPDF, pdfFileName } from "../notes/pdf";
 import { defaultSandboxGetter } from "../tools/sandbox";
 import { bytesToBase64 } from "../secure";
@@ -595,6 +598,26 @@ export class Org extends DurableObject<Env> {
     if (seg[0]==="spaces") {
       if (!spacesEnabled(this.env)) return fail("接口不存在", 404);
       try {
+        const ai = req.headers.get("x-space-ai")==="1";
+        if (ai && req.headers.has("x-org-config-rev") &&
+            req.headers.get("x-org-config-rev") !== String(Number(this.kv("configRev") ?? 0))) {
+          return fail("组织配置已更新，请刷新后重试",409);
+        }
+        if (seg[2]==="compare-local") {
+          if (!ai || m!=="POST" || this.env.ORG_SINGLE!=="on" || this.env.MRAG_COMPARE!=="on")
+            return fail("接口不存在",404);
+          const {question} = body<{question:string}>();
+          if (typeof question!=="string" || !question.trim() || question.length>500) return fail("无效请求");
+          const rooms=this.spaces.knowledgeRooms(actor,admin,seg[1],"current",[]);
+          const batch=this.ctx.storage.transactionSync(()=>candidates(this.sql,rooms,question,this.spaces.hidden(actor,admin)));
+          return spaceJSON({sources:relevantPassages(question,batch.docs),partial:batch.partial});
+        }
+        if (ai && m==="POST" && seg[2]==="history-access" && this.env.ORG_SINGLE==="on") {
+          const rooms = this.spaces.knowledgeRooms(actor,admin,seg[1],"all",[]);
+          const { dependencies } = body<{dependencies:Parameters<typeof visibleTurns>[1]}>();
+          if (!Array.isArray(dependencies) || dependencies.length>100) return fail("无效请求");
+          return json(visibleTurns(this.sql,dependencies,rooms,this.spaces.hidden(actor,admin)));
+        }
         if (this.env.ORG_SINGLE==="on" && req.headers.get("x-space-ai")==="1" && m==="POST" &&
             (seg[2]==="retrieve" || seg[2]==="verify")) {
           const b=body<{text:string;scope:string;rooms?:string[];sources?:Passage[];historySources?:Passage[];previousQuestion?:string;configRev:number}>();
@@ -611,9 +634,9 @@ export class Org extends DurableObject<Env> {
             const refs=docs.map(d=>[d.id,d.space,d.rev]);
             if(docs.some(d=>denied.has(d.id)||!now.includes(d.space)) || this.sql.exec(
               `SELECT 1 FROM json_each(?) r WHERE NOT EXISTS (
-                SELECT 1 FROM space_items WHERE id=json_extract(r.value,'$[0]')
+                SELECT 1 FROM space_items i WHERE id=json_extract(r.value,'$[0]')
                 AND space=json_extract(r.value,'$[1]') AND rev=json_extract(r.value,'$[2]')
-                AND deleted=0 AND (kind!='memory' OR json_extract(extra,'$.approved')=1)
+                AND deleted=0 AND (kind!='memory' OR ${activeFact})
               ) LIMIT 1`, JSON.stringify(refs)).toArray().length)
               throw new SpaceError("知识或权限已更改，请重新提问",409);
           };
@@ -629,7 +652,7 @@ export class Org extends DurableObject<Env> {
           const {docs,partial,complete}=this.ctx.storage.transactionSync(()=>candidates(this.sql,rooms,search,denied));
           const result=await rankPassages(this.sql,docs,search,this.asUserConfig(this.config()),k=>this.readSecret(k),
             checked=>validate([...history,...checked]),rooms,denied,
-            complete,AbortSignal.any([req.signal,AbortSignal.timeout(18000)]));
+            complete,AbortSignal.any([req.signal,AbortSignal.timeout(18000)]),Number(this.env.ORG_VECTOR_LIMIT));
           this.audit(actor,"space.knowledge",seg[1],result.sources.map(d=>d.id).join(","));
           return spaceJSON({question:b.text,...result,partial:partial||result.partial});
         }

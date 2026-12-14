@@ -1,0 +1,26 @@
+✔ 上下文容量审查：带来源的用户消息与最终发送文本分别计量 (11.392042ms)
+ℹ [{"size":0,"history":7,"rendered":7,"gap":0},{"size":2000,"history":7,"rendered":2013,"gap":2006},{"size":9000,"history":7,"rendered":9013,"gap":9006}]
+✔ M1 到期前后边界独立于后台清理 (39.176397ms)
+✖ M2 待确认 update 与后续人工更正，跨重启 (79.861775ms)
+✖ M2 待确认 delete 与后续人工更正，跨重启 (39.270214ms)
+✔ M3 删除个人记忆与删除对话片段是两个操作 (12.666055ms)
+✖ M4 清空期间已发出的提取晚到，检查重启后持久状态 (8.118872ms)
+✔ 单一权威来源：审批、改名、重新批准、回收对团队上下文和全文候选同时生效 (104.372741ms)
+✔ 相关性检索应覆盖早于 16 条新记录的批准记忆 (52.193665ms)
+ℹ {"discussionSources":16,"targetInDiscussion":false}
+✔ 同一讨论的提问者有不同的来源权限，批准不等于可向所有读者发布 (22.169946ms)
+ℹ {"limitedSourceInOwnerDiscussion":true}
+✖ 个人检索：精确编号在向量前 300 名边界、缺向量、查询服务降级时的覆盖 (92.474448ms)
+ℹ {"total":301,"outside":[],"missing":[],"lexical":["target"]}
+✖ 个人检索：同一路径修改、缩短与设备证据的对照 (8.994339ms)
+ℹ {"server":[],"device":[{"path":"交接.md","text":"编号 LUPINE2198"}]}
+✖ 个人检索：服务端笔记已保存，片段后台更新前后分别查询 (109.271202ms)
+ℹ {"staleHits":1}
+ℹ tests 12
+ℹ suites 0
+ℹ pass 6
+ℹ fail 6
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1323.709349

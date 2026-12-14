@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { MemoryService, notesBridge, sectionHash, sectionText, pageAnchors, applyToSection, parseExtraction, expiresAt, type MemoryItem } from "../src/memory";
 import { deriveSystem, extractSystem, migrateSystem, consolidateSystem } from "../src/memory/prompts";
 import { MemoryDB } from "../src/memory/db";
+import { EmbeddingClient } from "../src/memory/retrieval";
 import { NotesService } from "../src/notes/index";
 import { emptyConfig, type ChatMessage, type UserConfig } from "../src/types";
 import type { ToolContext } from "../src/tool";
@@ -552,4 +553,63 @@ test("解析提取输出：语音识别纠错（两边都有字、不一样，�
     { wrong: "一样", right: "一样" }, { wrong: "", right: "x" }, { wrong: "这是一整句话被改写了而不是识别错了的那种很长很长的内容", right: "短" },
   ] }), "UTC");
   assert.deepEqual(out?.speech, [{ wrong: "安德瓦", right: "Ardelva" }, { wrong: "张伟", right: "章玮" }]);
+});
+
+test("提炼后等待向量期间原文被改写，旧事实不能入库，重试后工具返回最新出处", async t => {
+  const h = harness({ config: c => {
+    c.services = [{ id: "E", name: "向量", kind: "openaiEmbedding", baseURL: "https://example.org/v1",
+      model: "test", language: "", extraHeaders: "" }];
+  } });
+  const note = await savePage(h, "客户/华东机械.md", ORG);
+  let changed = false;
+  t.mock.method(EmbeddingClient.prototype, "embed", async (texts: string[]) => {
+    if (!changed && texts.includes("王总负责采购")) {
+      changed = true;
+      await savePage(h, note.path, ORG.replace("王总", "李经理"));
+    }
+    return texts.map(() => Float32Array.of(1, 0));
+  });
+  await h.svc.deriveNote(note.id, true);
+  assert.ok(changed);
+  assert.ok(!knowledge(h).some(m => m.content.includes("王总")));
+  assert.ok(h.svc.nextDueAt() != null);
+  await h.svc.runDue();
+  const tool = h.svc.tools().find(t => t.name === "memory_search")!;
+  const result = await tool.run!({ query: "李经理负责采购", scope: "memories" }, { convId: "C" } as ToolContext);
+  assert.match(result.text, /\[\[华东机械#联系人\]\].*李经理负责采购/);
+  assert.doesNotMatch(result.text, /王总/);
+});
+
+for (const phase of ["generation","approval","commit"]) test("合并迁移建议的任一来源变化即拒绝旧内容 " + phase, async t => {
+  const h = harness();
+  const page = await savePage(h, "客户/华东机械.md", ORG);
+  const a = (await h.svc.add("第一项 CEDAR712", "工作"))!;
+  const b = (await h.svc.add("第二项 FIR859", "工作"))!;
+  const edit = () => h.svc.update(a.id, "人工修改后 BIRCH460");
+  h.complete = async system => {
+    assert.equal(system,migrateSystem);
+    if (phase === "generation") await edit();
+    return JSON.stringify({keep:[],pages:[{
+      page:page.path,anchor:"联系人",text:"- CEDAR712 和 FIR859",ids:[a.id,b.id,"nope"],
+    }]});
+  };
+  await h.svc.migrate();
+  assert.equal(h.svc.lastError,null);
+  if (phase === "generation") assert.deepEqual(h.svc.pending(),[]);
+  else {
+    const pending = h.svc.pending()[0];
+    assert.deepEqual(pending.page?.sourceIds,[a.id,b.id]);
+    if (phase === "approval") await edit();
+    else {
+      const save = h.notes.saveMd.bind(h.notes);
+      t.mock.method(h.notes,"saveMd",async (...args:Parameters<typeof save>)=>{
+        await edit();
+        return save(...args);
+      });
+    }
+    await assert.rejects(h.svc.approve(pending.id),/迁移来源已变更/);
+  }
+  assert.equal(h.svc.getMemory(a.id)?.content,"人工修改后 BIRCH460");
+  assert.equal(h.svc.getMemory(b.id)?.content,"第二项 FIR859");
+  assert.equal(h.notes.find({id:page.id})!.content,ORG);
 });

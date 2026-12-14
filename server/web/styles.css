@@ -3146,3 +3146,8 @@ button.dt-chip { cursor: pointer; }
   .notes:has(.discussion-pane).with-agent .notes-scroll { padding-bottom:0; }
 }
 .recovery-preview { white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; max-height: 35dvh; padding: 12px; font-size: 13px; line-height: 1.6; background: var(--tint); border-radius: 8px; }
+
+.modal:has(.compare-evidence) { width: min(820px, 94vw); }
+.compare-evidence { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr)); gap:18px; margin-top:16px; }
+.compare-evidence article { padding:10px 0; white-space:pre-wrap; overflow-wrap:anywhere; }
+.compare-evidence article small { opacity:.75; }

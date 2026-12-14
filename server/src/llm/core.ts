@@ -1,4 +1,4 @@
-import type { ChatMessage, Provider, ToolCall } from "../types";
+import type { ChatMessage, Provider, RunRecord, ToolCall } from "../types";
 import { parseHeaderLines } from "../tool";
 import { NetGuardError, safeFetch } from "../netguard";
 
@@ -38,11 +38,14 @@ export interface CompleteOptions {
   messages: ChatMessage[];
   tools: LLMToolSpec[];
   attachments?: AttachmentCache;
+  budgetTurn?: RunRecord["budgetTurn"];
   /** Validated transcripts scoped to this conversation, keyed by attachment fileKey. */
   pageCache?: { get(key: string): string | undefined; set(key: string, text: string): void };
   onPages?: (done:number,total:number) => void;
   onDelta?: (d: LLMDelta) => void;
   signal?: AbortSignal;
+  /** Reauthorize this request after any backoff and before each transport attempt. */
+  beforeSend?: () => Promise<void>;
   /// 不要流式（例如记忆整理），即使服务商开了流式
   noStream?: boolean;
   /// 这次请求的思考强度（见 effort.ts）。不传时用服务商里固定的值（auto 不传）；null 表示不传
@@ -110,17 +113,22 @@ const sleep = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve, 
 });
 
 /// 发请求；429 / 5xx / 网络错误时指数退避重试（只在拿到响应头之前重试，流式输出开始后不重试）
-export async function fetchWithRetry(url: string, init: RequestInit, signal?: AbortSignal, attempts = 4): Promise<Response> {
+export async function fetchWithRetry(url: string, init: RequestInit, signal?: AbortSignal, attempts = 4, beforeSend?: CompleteOptions["beforeSend"]): Promise<Response> {
   let lastErr: unknown;
   for (let i = 0; i < attempts; i++) {
     if (signal?.aborted) throw signal.reason ?? new Error("aborted");
+    // A policy failure must not be interpreted as a retryable transport error.
+    if (beforeSend) {
+      await beforeSend();
+      signal?.throwIfAborted();
+    }
     try {
       // 等响应头最多 HEADER_TIMEOUT；拿到响应头后就取消这个计时（流式输出可以很长）
       const ctl = new AbortController();
       const timer = setTimeout(() => ctl.abort(new LLMError(`模型服务 ${Math.round(HEADER_TIMEOUT / 1000)} 秒没有响应`, 0, true)), HEADER_TIMEOUT);
       let resp: Response;
       try {
-        resp = await safeFetch(url, { ...init, signal: signal ? AbortSignal.any([signal, ctl.signal]) : ctl.signal });
+        resp = await safeFetch(url, { ...init, ...(beforeSend ? { redirect: "manual" } : {}), signal: signal ? AbortSignal.any([signal, ctl.signal]) : ctl.signal });
       } catch (e) {
         throw ctl.signal.aborted && !signal?.aborted ? ctl.signal.reason : e;
       } finally {

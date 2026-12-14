@@ -23,6 +23,7 @@ struct Provider: Codable, Identifiable, Hashable {
     var baseURL: String
     var model: String
     var maxTokens: Int = 16000
+    var contextWindow: Int?
     var stream: Bool = true
     /// 每行一个 "Header-Name: value"
     var extraHeaders: String = ""

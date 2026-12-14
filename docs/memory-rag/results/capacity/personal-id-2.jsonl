@@ -1,0 +1,7 @@
+{"phase":"setup","runtime":"v24.22.3","sqlite":"3.54.1","domain":"personal","size":50000,"samples":100,"levels":[1,10,50],"soak":0,"maxBatchMs":20000,"p95Target":150,"dimensions":1024}
+{"phase":"snapshot","ms":998.23,"cpuMs":874,"bytes":415379456,"count":50000,"rssMiB":46.39,"peakRssMiB":46.39}
+{"phase":"first","initMs":2.66,"found":true,"partial":false,"ms":7,"retainedDeltaMiB":0.14,"rssMiB":64.14,"peakRssMiB":64.14,"statements":29,"deliveredRows":55}
+{"phase":"hot","cycle":1,"level":1,"n":100,"p50":0.51,"p95":1.14,"p99":1.62,"missed":0,"partial":0,"ms":87.55,"cpuMs":66.37,"statements":500,"deliveredRows":300,"rssMiB":67.14,"peakRssMiB":67.14,"aborted":false}
+{"phase":"hot","cycle":1,"level":10,"n":100,"p50":2.95,"p95":7.06,"p99":8.43,"missed":0,"partial":0,"ms":56.22,"cpuMs":57.04,"statements":500,"deliveredRows":300,"rssMiB":71.27,"peakRssMiB":71.27,"aborted":false}
+{"phase":"hot","cycle":1,"level":50,"n":100,"p50":10.91,"p95":38.91,"p99":39.93,"missed":0,"partial":0,"ms":64.28,"cpuMs":44.45,"statements":500,"deliveredRows":300,"rssMiB":73.89,"peakRssMiB":73.89,"aborted":false}
+{"phase":"end","cycles":1,"totalQueries":301,"violations":[],"soakElapsedSec":0.21,"rssMiB":73.89,"peakRssMiB":73.89}

@@ -1,0 +1,71 @@
+[
+  {
+    "question": "松露项目预算上限是多少？",
+    "expected": [
+      "d0"
+    ],
+    "ids": [
+      "pref",
+      "d1",
+      "d0",
+      "d4",
+      "d2"
+    ],
+    "allFound": true,
+    "pointers": 1,
+    "degraded": false,
+    "ms": 2431
+  },
+  {
+    "question": "松露项目预算扣除花费和冻结后还剩多少钱？",
+    "expected": [
+      "d0",
+      "d1"
+    ],
+    "ids": [
+      "pref",
+      "d1",
+      "d0",
+      "d4",
+      "d2"
+    ],
+    "allFound": true,
+    "pointers": 1,
+    "degraded": false,
+    "ms": 2153
+  },
+  {
+    "question": "我偏好如何展示松露项目的预算？",
+    "expected": [
+      "pref"
+    ],
+    "ids": [
+      "pref",
+      "d1",
+      "d0",
+      "d2",
+      "d4"
+    ],
+    "allFound": true,
+    "pointers": 1,
+    "degraded": false,
+    "ms": 2092
+  },
+  {
+    "question": "之前聊过松露项目按什么周期跟踪？",
+    "expected": [
+      "d2"
+    ],
+    "ids": [
+      "pref",
+      "d2",
+      "d1",
+      "d0",
+      "d4"
+    ],
+    "allFound": true,
+    "pointers": 1,
+    "degraded": false,
+    "ms": 1095
+  }
+]

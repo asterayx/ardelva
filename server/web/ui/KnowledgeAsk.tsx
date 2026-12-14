@@ -1,3 +1,4 @@
+import { CompareEvidence } from "./CompareEvidence";
 import { KnowledgeSourcePane, type KnowledgeSource } from "./KnowledgeSourcePane";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { BookOpen, FileText, History, LockKeyhole, Paperclip, Plus, Table2 } from "lucide-react";
@@ -10,7 +11,7 @@ import { Modal, errorText } from "./common";
 import type { Item, Space } from "../../src/org/spaceTypes";
 import type { KnowledgeAnswer, KnowledgeTurn } from "../../src/org/knowledgeHistoryTypes";
 
-type Page = {turns: KnowledgeTurn[]; before: number | null};
+type Page = {canCompare?:boolean; turns: KnowledgeTurn[]; before: number | null};
 const message = (id: string, role: "user" | "assistant", text: string, createdAt: number, isError = false): ChatMessage =>
   ({id, role, text, createdAt, isError, isNote: false, toolCalls: []});
 
@@ -20,6 +21,8 @@ export function KnowledgeAsk({base,room,rooms,open,welcome,documents}: {
 }) {
   const [source,showSource] = useState<KnowledgeSource>();
   const endpoint = base+"/"+room.id;
+  const [compareFor, setCompareFor] = useState<string>();
+  const [canCompare, setCanCompare] = useState<string>();
   const [archive, setArchive] = useState<KnowledgeTurn[]>([]);
   const [before, setBefore] = useState<number|null>(null);
   const [session, setSession] = useState<string>();
@@ -56,9 +59,12 @@ export function KnowledgeAsk({base,room,rooms,open,welcome,documents}: {
   }
   useEffect(()=>{
     mounted.current=true;
+    setCompareFor(undefined);
+    setCanCompare(undefined);
     const controller = new AbortController();
     api<Page>("GET",endpoint+"/knowledge-history",undefined,{signal:controller.signal}).then(page=>{
       if(controller.signal.aborted)return;
+      setCanCompare(page.canCompare ? endpoint : undefined);
       setArchive(page.turns); setBefore(page.before);
       // Opening a space always starts on its README. History is opt-in.
     }).catch(e=>{if(!controller.signal.aborted)setError(errorText(e));})
@@ -176,6 +182,8 @@ export function KnowledgeAsk({base,room,rooms,open,welcome,documents}: {
         <option value="current">{t("仅当前空间")}</option><option value="common">{t("当前空间与全员空间")}</option>
         <option value="all">{t("所有我能访问的空间")}</option><option value="custom">{t("自选范围")}</option>
       </select><span className="agent-chip" title={t("仅自己可见")}><LockKeyhole size={12}/>{t("仅自己可见")}</span></>}/>
+    {canCompare===endpoint&&<button className="btn sm ghost" disabled={busy} onClick={()=>setCompareFor(endpoint)}>{t("分开检索个人与组织资料")}</button>}
+    {compareFor===endpoint&&canCompare===endpoint&&<CompareEvidence key={endpoint} endpoint={endpoint} room={room.name} close={()=>setCompareFor(undefined)}/>}
     {publishing&&<Modal title={t("向整个空间发布回答")} onClose={()=>setPublishing(undefined)}
       actions={<button className="btn primary" disabled={busy} onClick={()=>void publish(publishing)}>{t("确认发布")}</button>}>{publishing.result?.answer}</Modal>}
   </AgentFrame>

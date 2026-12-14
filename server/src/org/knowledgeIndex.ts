@@ -1,8 +1,17 @@
 import { EmbeddingClient, VectorMath } from "../memory/retrieval";
+import { initPostings, indexPassage } from "../rag/postings";
+import { activeFact } from "./factPolicy";
 import type { ServiceConfig } from "../types";
 import type { KnowledgeIndexStatus } from "./model";
 
-export const eligible = "i.deleted=0 AND i.title NOT LIKE '模板/%' AND i.title NOT LIKE '技能/%' AND (i.rev>1 OR coalesce(json_extract(i.extra,'$.home'),0)=0) AND (i.kind IN ('note','meeting','task') OR (i.kind='table' AND json_extract(i.extra,'$.directory') IN ('people','departments')) OR (i.kind='memory' AND json_extract(i.extra,'$.approved')=1))";
+const includeFacts = (predicate: string) => `i.deleted=0 AND i.title NOT LIKE '模板/%' AND i.title NOT LIKE '技能/%' AND (i.rev>1 OR coalesce(json_extract(i.extra,'$.home'),0)=0) AND (i.kind IN ('note','meeting','task') OR (i.kind='table' AND json_extract(i.extra,'$.directory') IN ('people','departments')) OR (i.kind='memory' AND ${predicate}))`;
+export const eligible=includeFacts(activeFact);
+const due="json_extract(i.extra,'$.effectiveFrom')";
+const future=`FROM space_items i JOIN spaces s ON s.id=i.space WHERE s.archived=0
+  AND i.kind='memory' AND ${includeFacts(`json_extract(i.extra,'$.approved')=1
+    AND coalesce(json_extract(i.extra,'$.approvedRev'),i.rev)=i.rev
+    AND ${due}>round(unixepoch('now','subsec')*1000)
+    AND coalesce(json_extract(i.extra,'$.effectiveUntil'),9007199254740991)>${due}`)}`;
 
 // A sealed item with no explicit readers stays out of the background provider.
 // Authorized readers can still find it via the ACL-filtered lexical path.
@@ -36,6 +45,30 @@ export function initKnowledge(db:SqlStorage) {
     CREATE TRIGGER IF NOT EXISTS team_archive AFTER UPDATE OF archived ON spaces BEGIN
       INSERT OR REPLACE INTO team_index_jobs(id) SELECT id FROM space_items WHERE space=NEW.id;
     END;`);
+  // The lexical queue is independent of provider configuration. Revisions
+  // that have not been chunked can be found without visiting all documents.
+  db.exec(`CREATE TABLE IF NOT EXISTS team_text_missing(id TEXT PRIMARY KEY);
+    CREATE TABLE IF NOT EXISTS team_text_schema(version INTEGER PRIMARY KEY);
+    CREATE TRIGGER IF NOT EXISTS team_text_insert AFTER INSERT ON space_items BEGIN
+      INSERT OR IGNORE INTO team_text_missing VALUES(NEW.id);
+    END;
+    CREATE TRIGGER IF NOT EXISTS team_text_update AFTER UPDATE OF rev,title ON space_items BEGIN
+      INSERT OR IGNORE INTO team_text_missing VALUES(NEW.id);
+    END;
+    CREATE TRIGGER IF NOT EXISTS team_text_remove AFTER DELETE ON space_items BEGIN
+      DELETE FROM team_text_missing WHERE id=OLD.id;
+    END;
+    CREATE TRIGGER IF NOT EXISTS team_text_evicted AFTER DELETE ON team_passages
+    WHEN OLD.part=0 AND EXISTS(SELECT 1 FROM space_items WHERE id=OLD.id) BEGIN
+      INSERT OR IGNORE INTO team_text_missing VALUES(OLD.id);
+    END;`);
+  if (!db.exec("SELECT 1 FROM team_text_schema WHERE version=1").toArray().length) {
+    db.exec(`INSERT OR IGNORE INTO team_text_missing
+      SELECT i.id FROM space_items i WHERE NOT EXISTS
+        (SELECT 1 FROM team_passages p WHERE p.id=i.id AND p.rev=i.rev AND p.part=0)`);
+    db.exec("INSERT INTO team_text_schema VALUES(1)");
+  }
+  initPostings(db,"team_passages");
   for(const table of ["document_access","document_grants"]) {
     for(const op of ["INSERT","UPDATE","DELETE"]){
       db.exec(`CREATE TRIGGER IF NOT EXISTS team_recheck_${table}_${op} AFTER ${op} ON ${table} BEGIN
@@ -54,6 +87,14 @@ export function materialize(db:SqlStorage,id:string,rev:number,body:string){
     signature=CASE WHEN text=excluded.text THEN signature END,
     vector=CASE WHEN text=excluded.text THEN vector END`,id,rev,JSON.stringify(chunks));
   db.exec("DELETE FROM team_passages WHERE id=? AND part>=?",id,chunks.length);
+  const item=db.exec<{title:string}>("SELECT title FROM space_items WHERE id=? AND rev=?",id,rev).one();
+  if(initPostings(db,"team_passages")){
+    for(const row of db.exec<{n:number;part:number}>(
+      "SELECT rowid n,part FROM team_passages WHERE id=? AND rev=?",id,rev).toArray()) {
+      indexPassage(db,"team_passages",row.n,item.title+" "+chunks[row.part]);
+    }
+  }
+  db.exec("DELETE FROM team_text_missing WHERE id=?",id);
 }
 
 type Job={id:string;rev:number;title:string};
@@ -79,6 +120,7 @@ export class KnowledgeIndex {
     if(rebuild)this.db.exec("UPDATE team_passages SET vector=NULL,signature=NULL");
     this.db.exec("DELETE FROM team_index_jobs");
     this.db.exec(`INSERT INTO team_index_jobs(id) SELECT i.id ${corpus}`);
+    this.db.exec(`INSERT OR IGNORE INTO team_index_jobs(id,due) SELECT i.id,${due} ${future} AND ${automatic}`);
   }
 
   retry(){
@@ -112,6 +154,13 @@ export class KnowledgeIndex {
       if(pieces.length===limit || (job.attempts && pieces.length))break;
       const doc=this.db.exec<Job>(`SELECT i.id,i.rev,i.title ${corpus} AND i.id=?`,job.id).toArray()[0];
       if(!doc){
+        // New approvals and ACL changes enqueue at zero. Preserve the alarm
+        // for a future effective date without disclosing anything early.
+        const scheduled=this.db.exec<{at:number}>(`SELECT ${due} at ${future} AND ${automatic} AND i.id=?`,job.id).toArray()[0];
+        if(scheduled){
+          this.db.exec("UPDATE team_index_jobs SET due=? WHERE id=?",scheduled.at,job.id);
+          continue;
+        }
         this.db.exec("DELETE FROM team_passages WHERE id=?",job.id);
         this.db.exec("DELETE FROM team_index_jobs WHERE id=?",job.id);
         continue;
@@ -147,7 +196,12 @@ export class KnowledgeIndex {
       let vectors:Float32Array[]|undefined;
       try{
         if(key===null)throw Error("无法读取向量服务密钥");
-        const result=await new EmbeddingClient(cfg,key).embed(pieces.map(d=>d.title+"\n"+d.text),false,AbortSignal.timeout(30000));
+        const verify=()=>{
+          if(!current() || pieces.some(p=>!this.db.exec(`SELECT 1 ${corpus} AND i.id=? AND i.rev=? AND i.title=?`,
+            p.id,p.rev,p.title).toArray().length))throw Error("索引来源已变化");
+        };
+        const result=await new EmbeddingClient(cfg,key).embed(pieces.map(d=>d.title+"\n"+d.text),
+          false,AbortSignal.timeout(30000),verify);
         if(result.length!==pieces.length || result.some(v=>!v.length || !v.some(x=>x!==0) || !v.every(Number.isFinite) || v.length!==result[0].length))
           throw Error("无效向量");
         vectors=result;

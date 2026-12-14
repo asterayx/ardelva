@@ -1,0 +1,1 @@
+{"local":true,"revision":"afcf51f1095410d87334eefd0c66b912e549b6ee","status":[200,200,200,200,200,200,200,200,404],"calls":["/v1/embeddings","/v1/embeddings","/v1/rerank","/v1/chat/completions"],"result":{"ok":true,"stage":"done","askMode":"explicit-search-evidence","retrieved":true,"answered":true,"cleanup":"verified"}}

@@ -1,0 +1,54 @@
+{
+  "order": [
+    "candidates",
+    "context",
+    "evidence"
+  ],
+  "lifecycle": {
+    "draft": [
+      null,
+      null,
+      null
+    ],
+    "approved": [
+      2,
+      2,
+      2
+    ],
+    "deleted": [
+      null,
+      null,
+      null
+    ],
+    "restored": [
+      4,
+      4,
+      4
+    ]
+  },
+  "restoredApproval": true,
+  "selected": true,
+  "published": true,
+  "restricted": {
+    "search": true,
+    "detail": true,
+    "descriptor": true,
+    "thread": true
+  },
+  "withdrawn": {
+    "search": true,
+    "detail": true,
+    "descriptor": true,
+    "thread": true
+  },
+  "events": [
+    "revoke",
+    "revoked-send",
+    "verify"
+  ],
+  "failures": [
+    "restore-without-review",
+    "shared-audience",
+    "first-send"
+  ]
+}

@@ -1,0 +1,68 @@
+== all-final ==
+ℹ tests 808
+ℹ pass 808
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ duration_ms 53784.243951
+== unit-final ==
+ℹ tests 33
+ℹ pass 33
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ duration_ms 1222.365304
+== strict ==
+ℹ tests 33
+ℹ pass 33
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ duration_ms 4877.5704
+== smoke-unit ==
+ℹ tests 16
+ℹ pass 16
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ duration_ms 675.398173
+== depl ==
+ℹ tests 8
+ℹ pass 8
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ duration_ms 4247.498865
+== auth ==
+Demo SSO, local personal CRUD/persistence, viewer isolation, dashboard, members, spaces, table and logout passed
+== team ==
+✓ memory metadata, narrow viewport, local dates, validation, approval with predecessor and stale confirmation
+== selfhost-verified ==
+[selfhost-e2e] ALL PASSED
+
+Additional browser checks on the demo baseline
+web-matrix.mjs at afcf51f expected 80 user bubbles on the first render.
+Chromium, Firefox and WebKit each displayed 32, as specified by the 64-message initial window in demo@6da819b.
+The updated test checks 32 user + 32 assistant rows, first/last user text,
+then 80 + 80 after paging. Chat.tsx is unchanged. Local Chromium output follows.
+✓ chromium-320x568-light
+✓ chromium-320x568-dark
+✓ chromium-375x812-light
+✓ chromium-375x812-dark
+✓ chromium-390x844-light
+✓ chromium-390x844-dark
+✓ chromium-430x932-light
+✓ chromium-430x932-dark
+✓ chromium-768x1024-light
+✓ chromium-768x1024-dark
+✓ chromium-1366x768-light
+✓ chromium-1366x768-dark
+✓ chromium-1920x1080-light
+✓ chromium-1920x1080-dark
+✓ chromium-2560x1440-light
+✓ chromium-2560x1440-dark
+✓ chromium touch, draft, multiple attachments, retry, landscape, settings
+✓ Web print preview + PDF 47224
+✓ chromium compact save status, editor toolbar, outline
+✓ chromium jump to latest, wrap code, denied clipboard
+✓ chromium 160 messages, Markdown table, wide code, download

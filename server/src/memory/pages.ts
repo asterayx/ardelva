@@ -24,9 +24,9 @@ export interface MemoryNotes {
   /// 实体页（大类为「实体」）的清单：提取时给模型看、重建时全量提炼
   entityPages(): { id: string; path: string; title: string; type: string; headings: string[] }[];
   /// 按类型的模板新建页面（放在类型的默认文件夹），返回新页面
-  create(type: string, title: string): Promise<NotePage>;
+  create(type: string, title: string, beforeCommit?: () => void): Promise<NotePage>;
   /// 保存（baseRev 是读的时候的版本，期间被改过时由笔记库三方合并）
-  save(id: string, path: string, baseRev: number, content: string): Promise<NotePage>;
+  save(id: string, path: string, baseRev: number, content: string, beforeCommit?: () => void): Promise<NotePage>;
   lang(): NoteLang;
 }
 

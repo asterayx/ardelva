@@ -1,3 +1,4 @@
+import { fitRequest } from "./budget";
 import type { Attachment, ChatMessage, Provider } from "../types";
 import {
   type AttachmentCache, type CompleteOptions, type LLMClient, type LLMResult, type LLMUsage, LLMError,
@@ -11,25 +12,27 @@ export class OpenAIClient implements LLMClient {
   async complete(o: CompleteOptions): Promise<LLMResult> {
     const p = this.p;
     const stream = p.stream && !o.noStream;
-    const msgs: any[] = [];
-    if (o.system) msgs.push({ role: "system", content: o.system });
-    msgs.push(...convert(o.messages, o.attachments ?? emptyAttachmentCache, p.visionInput ?? true));
-
-    const body: Record<string, any> = { model: p.model, messages: msgs };
-    if (p.maxTokens) body.max_tokens = p.maxTokens;
+    const settings: Record<string, any> = { model: p.model };
+    if (p.maxTokens) settings.max_tokens = p.maxTokens;
     // 推理模型的思考强度（Inkling、OpenAI o 系列、DeepSeek 等兼容 reasoning_effort 的服务）
     const effort = effortOf(p, o);
-    if (effort) body.reasoning_effort = effort;
-    if (o.thinkingTokenBudget != null) body.thinking_token_budget = o.thinkingTokenBudget;
+    if (effort) settings.reasoning_effort = effort;
+    if (o.thinkingTokenBudget != null) settings.thinking_token_budget = o.thinkingTokenBudget;
     if (o.tools.length) {
-      body.tools = o.tools.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.schema } }));
+      settings.tools = o.tools.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.schema } }));
     }
     if (stream) {
-      body.stream = true;
-      body.stream_options = { include_usage: true };
+      settings.stream = true;
+      settings.stream_options = { include_usage: true };
     }
+    const body = fitRequest(p, o.messages, o.budgetTurn, history => {
+      const messages: any[] = [];
+      if (o.system) messages.push({ role: "system", content: o.system });
+      messages.push(...convert(history, o.attachments ?? emptyAttachmentCache, p.visionInput ?? true));
+      return { ...settings, messages };
+    });
     const resp = await fetchWithRetry(rootBase(p) + "/chat/completions",
-      { method: "POST", headers: providerHeaders(p, this.apiKey), body: JSON.stringify(body) }, o.signal);
+      { method: "POST", headers: providerHeaders(p, this.apiKey), body: JSON.stringify(body) }, o.signal, 4, o.beforeSend);
 
     if (!stream) {
       const obj: any = await resp.json();

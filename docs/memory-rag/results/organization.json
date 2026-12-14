@@ -1,0 +1,85 @@
+[
+  {
+    "index": {
+      "total": 6,
+      "ready": 6,
+      "failed": 0,
+      "pending": 0,
+      "lexical": 1,
+      "updated": 1797256412184,
+      "model": "Qwen3-Embedding-8B",
+      "running": false
+    },
+    "waitMs": 1990,
+    "backfill": [
+      2212,
+      485
+    ]
+  },
+  {
+    "round": 1,
+    "extra": 0,
+    "reasoningChars": {
+      "count": 10,
+      "p50": 87,
+      "p95": 140
+    },
+    "upstreamTextMs": {
+      "count": 10,
+      "p50": 1287,
+      "p95": 2226
+    },
+    "deliveryMs": {
+      "count": 10,
+      "p50": 14,
+      "p95": 18
+    },
+    "queryMs": {
+      "count": 10,
+      "p50": 1531,
+      "p95": 2444
+    },
+    "documentsMs": {
+      "count": 0
+    },
+    "rerankMs": {
+      "count": 10,
+      "p50": 1239,
+      "p95": 1858
+    },
+    "elapsedMs": 5878,
+    "toModelMs": {
+      "count": 10,
+      "p50": 1975,
+      "p95": 2844
+    },
+    "answerMs": {
+      "count": 10,
+      "p50": 5188,
+      "p95": 5872
+    },
+    "firstTextMs": {
+      "count": 10,
+      "p50": 3403,
+      "p95": 4135
+    },
+    "batches": [
+      6,
+      7,
+      8,
+      7,
+      9,
+      7,
+      9,
+      7,
+      7,
+      11
+    ],
+    "requests": {
+      "documents": 0,
+      "query": 10,
+      "rerank": 10,
+      "completions": 10
+    }
+  }
+]

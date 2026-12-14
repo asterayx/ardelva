@@ -1,0 +1,86 @@
+{
+  "model": "inkling-2-small",
+  "system": "只根据给出的合成材料回答问题。没有直接证据时只答「资料不足」。有依据时只回答所问的值，金额用阿拉伯数字和万元，保留编号大小写。",
+  "rows": [
+    {
+      "scope": "memories",
+      "query": "我对什么食物过敏？",
+      "top": [
+        "allergy",
+        "style",
+        "city"
+      ],
+      "expected": "花生",
+      "answer": "花生",
+      "pass": true
+    },
+    {
+      "scope": "memories",
+      "query": "我的护照号码是多少？",
+      "top": [
+        "style",
+        "city",
+        "schedule"
+      ],
+      "expected": "资料不足",
+      "answer": "资料不足",
+      "pass": true
+    },
+    {
+      "scope": "memories",
+      "query": "我的同事喜欢喝哪种茶？",
+      "top": [
+        "visitor",
+        "drink",
+        "style"
+      ],
+      "expected": "资料不足",
+      "answer": "资料不足",
+      "pass": true
+    },
+    {
+      "scope": "documents",
+      "query": "青蓝交付联系人是谁？",
+      "top": [
+        "twin",
+        "delivery",
+        "order"
+      ],
+      "expected": "钱经理",
+      "answer": "钱经理",
+      "pass": true
+    },
+    {
+      "scope": "documents",
+      "query": "综合青岚预算、采购、审计三篇资料计算余额",
+      "top": [
+        "budget",
+        "order",
+        "freeze"
+      ],
+      "expected": "40万元",
+      "answer": "40万元",
+      "pass": true
+    },
+    {
+      "scope": "documents",
+      "query": "金星表面温度是多少？",
+      "top": [],
+      "expected": "资料不足",
+      "answer": "资料不足",
+      "pass": true
+    },
+    {
+      "scope": "documents",
+      "query": "青岚项目的法务顾问是谁？",
+      "top": [
+        "freeze",
+        "delivery",
+        "budget"
+      ],
+      "expected": "资料不足",
+      "answer": "资料不足",
+      "pass": true
+    }
+  ]
+}

@@ -1,0 +1,263 @@
+{
+  "memories": {
+    "positive": 6,
+    "top1": 4,
+    "found": 4,
+    "relevant": 6,
+    "mrr3": 0.6667,
+    "negative": 2,
+    "nonempty": 1,
+    "rows": [
+      {
+        "query": "我住在哪个园区？",
+        "gold": [
+          "city"
+        ],
+        "top": [
+          "city",
+          "visitor"
+        ]
+      },
+      {
+        "query": "我的咖啡偏好？",
+        "gold": [
+          "drink"
+        ],
+        "top": [
+          "drink",
+          "visitor",
+          "walk"
+        ]
+      },
+      {
+        "query": "我对什么食物过敏？",
+        "gold": [
+          "allergy"
+        ],
+        "top": [
+          "allergy"
+        ]
+      },
+      {
+        "query": "我希望先看结论还是先看依据？",
+        "gold": [
+          "style"
+        ],
+        "top": [
+          "style"
+        ]
+      },
+      {
+        "query": "我清晨通常怎么锻炼？",
+        "gold": [
+          "walk"
+        ],
+        "top": []
+      },
+      {
+        "query": "我在哪座城市定居？",
+        "gold": [
+          "city"
+        ],
+        "top": []
+      },
+      {
+        "query": "我的护照号码是多少？",
+        "gold": [],
+        "top": []
+      },
+      {
+        "query": "我的同事喜欢喝哪种茶？",
+        "gold": [],
+        "top": [
+          "visitor",
+          "hobby"
+        ]
+      }
+    ]
+  },
+  "documents": {
+    "positive": 6,
+    "top1": 5,
+    "found": 7,
+    "relevant": 8,
+    "mrr3": 0.8333,
+    "negative": 2,
+    "nonempty": 1,
+    "rows": [
+      {
+        "query": "青岚采购订单编号是什么？",
+        "gold": [
+          "order"
+        ],
+        "top": [
+          "order",
+          "budget",
+          "freeze"
+        ]
+      },
+      {
+        "query": "青蓝交付联系人是谁？",
+        "gold": [
+          "twin"
+        ],
+        "top": [
+          "twin",
+          "delivery",
+          "budget"
+        ]
+      },
+      {
+        "query": "差旅报销要带什么？",
+        "gold": [
+          "print"
+        ],
+        "top": [
+          "print"
+        ]
+      },
+      {
+        "query": "青岚项目审计冻结了多少钱？",
+        "gold": [
+          "freeze"
+        ],
+        "top": [
+          "freeze",
+          "budget",
+          "order"
+        ]
+      },
+      {
+        "query": "出差回来怎么申请费用？",
+        "gold": [
+          "print"
+        ],
+        "top": []
+      },
+      {
+        "query": "综合青岚预算、采购、审计三篇资料计算余额",
+        "gold": [
+          "budget",
+          "order",
+          "freeze"
+        ],
+        "top": [
+          "budget",
+          "order",
+          "freeze"
+        ]
+      },
+      {
+        "query": "金星表面温度是多少？",
+        "gold": [],
+        "top": []
+      },
+      {
+        "query": "青岚项目的法务顾问是谁？",
+        "gold": [],
+        "top": [
+          "budget",
+          "order",
+          "delivery"
+        ]
+      }
+    ]
+  },
+  "org": {
+    "positive": 6,
+    "top1": 5,
+    "found": 7,
+    "relevant": 8,
+    "mrr3": 0.8333,
+    "negative": 2,
+    "nonempty": 2,
+    "rows": [
+      {
+        "query": "青岚采购订单编号是什么？",
+        "gold": [
+          "order"
+        ],
+        "top": [
+          "order",
+          "budget",
+          "delivery"
+        ]
+      },
+      {
+        "query": "青蓝交付联系人是谁？",
+        "gold": [
+          "twin"
+        ],
+        "top": [
+          "twin",
+          "delivery",
+          "budget"
+        ]
+      },
+      {
+        "query": "差旅报销要带什么？",
+        "gold": [
+          "print"
+        ],
+        "top": [
+          "print",
+          "budget",
+          "delivery"
+        ]
+      },
+      {
+        "query": "青岚项目审计冻结了多少钱？",
+        "gold": [
+          "freeze"
+        ],
+        "top": [
+          "freeze",
+          "budget",
+          "delivery"
+        ]
+      },
+      {
+        "query": "出差回来怎么申请费用？",
+        "gold": [
+          "print"
+        ],
+        "top": [
+          "budget",
+          "delivery",
+          "freeze"
+        ]
+      },
+      {
+        "query": "综合青岚预算、采购、审计三篇资料计算余额",
+        "gold": [
+          "budget",
+          "order",
+          "freeze"
+        ],
+        "top": [
+          "budget",
+          "freeze",
+          "order"
+        ]
+      },
+      {
+        "query": "金星表面温度是多少？",
+        "gold": [],
+        "top": [
+          "budget",
+          "delivery",
+          "freeze"
+        ]
+      },
+      {
+        "query": "青岚项目的法务顾问是谁？",
+        "gold": [],
+        "top": [
+          "budget",
+          "delivery",
+          "order"
+        ]
+      }
+    ]
+  }
+}

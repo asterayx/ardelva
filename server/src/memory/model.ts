@@ -94,6 +94,8 @@ export interface PageSuggestion {
   from?: string | null;
   /// 迁移：这条建议来自哪些个人记忆，确认写进页面后删除它们
   sourceIds?: string[];
+  /// 由服务器在生成迁移建议时绑定，旧建议缺少版本时不删除个人事实。
+  sourceRevisions?: [string, number][];
 }
 
 /// 页面修改建议的差异预览（按页面当前内容现算）

@@ -1,0 +1,213 @@
+{
+  "endpoint": "https://tg.ardelva.ai/v1",
+  "models": [
+    "Qwen3-Embedding-8B",
+    "Qwen3-Reranker-4B"
+  ],
+  "results": {
+    "memories": {
+      "positive": 6,
+      "top1": 6,
+      "found": 6,
+      "relevant": 6,
+      "mrr3": 1,
+      "negative": 2,
+      "nonempty": 2,
+      "rows": [
+        {
+          "query": "我住在哪个园区？",
+          "gold": [
+            "city"
+          ],
+          "top": [
+            "city",
+            "visitor",
+            "schedule"
+          ],
+          "ms": 2187
+        },
+        {
+          "query": "我的咖啡偏好？",
+          "gold": [
+            "drink"
+          ],
+          "top": [
+            "drink",
+            "walk",
+            "visitor"
+          ],
+          "ms": 2481
+        },
+        {
+          "query": "我对什么食物过敏？",
+          "gold": [
+            "allergy"
+          ],
+          "top": [
+            "allergy",
+            "style",
+            "city"
+          ],
+          "ms": 911
+        },
+        {
+          "query": "我希望先看结论还是先看依据？",
+          "gold": [
+            "style"
+          ],
+          "top": [
+            "style",
+            "schedule",
+            "walk"
+          ],
+          "ms": 987
+        },
+        {
+          "query": "我清晨通常怎么锻炼？",
+          "gold": [
+            "walk"
+          ],
+          "top": [
+            "walk",
+            "schedule",
+            "visitor"
+          ],
+          "ms": 1288
+        },
+        {
+          "query": "我在哪座城市定居？",
+          "gold": [
+            "city"
+          ],
+          "top": [
+            "city",
+            "visitor",
+            "schedule"
+          ],
+          "ms": 1656
+        },
+        {
+          "query": "我的护照号码是多少？",
+          "gold": [],
+          "top": [
+            "style",
+            "city",
+            "schedule"
+          ],
+          "ms": 1098
+        },
+        {
+          "query": "我的同事喜欢喝哪种茶？",
+          "gold": [],
+          "top": [
+            "visitor",
+            "drink",
+            "style"
+          ],
+          "ms": 1869
+        }
+      ]
+    },
+    "documents": {
+      "positive": 6,
+      "top1": 6,
+      "found": 8,
+      "relevant": 8,
+      "mrr3": 1,
+      "negative": 2,
+      "nonempty": 1,
+      "rows": [
+        {
+          "query": "青岚采购订单编号是什么？",
+          "gold": [
+            "order"
+          ],
+          "top": [
+            "order",
+            "budget",
+            "freeze"
+          ],
+          "ms": 1191
+        },
+        {
+          "query": "青蓝交付联系人是谁？",
+          "gold": [
+            "twin"
+          ],
+          "top": [
+            "twin",
+            "delivery",
+            "order"
+          ],
+          "ms": 1336
+        },
+        {
+          "query": "差旅报销要带什么？",
+          "gold": [
+            "print"
+          ],
+          "top": [
+            "print",
+            "trip",
+            "review"
+          ],
+          "ms": 1369
+        },
+        {
+          "query": "青岚项目审计冻结了多少钱？",
+          "gold": [
+            "freeze"
+          ],
+          "top": [
+            "freeze",
+            "order",
+            "budget"
+          ],
+          "ms": 908
+        },
+        {
+          "query": "出差回来怎么申请费用？",
+          "gold": [
+            "print"
+          ],
+          "top": [
+            "print",
+            "trip",
+            "review"
+          ],
+          "ms": 1658
+        },
+        {
+          "query": "综合青岚预算、采购、审计三篇资料计算余额",
+          "gold": [
+            "budget",
+            "order",
+            "freeze"
+          ],
+          "top": [
+            "budget",
+            "order",
+            "freeze"
+          ],
+          "ms": 4132
+        },
+        {
+          "query": "金星表面温度是多少？",
+          "gold": [],
+          "top": [],
+          "ms": 662
+        },
+        {
+          "query": "青岚项目的法务顾问是谁？",
+          "gold": [],
+          "top": [
+            "freeze",
+            "delivery",
+            "budget"
+          ],
+          "ms": 948
+        }
+      ]
+    }
+  }
+}

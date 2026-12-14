@@ -1,4 +1,5 @@
 import { preferredSearch } from "./tools/parallel";
+import { inputBudget } from "./llm/budget";
 import { DIRECT_IMAGE_LIMIT } from "./llm/pages";
 import { completeAnswer } from "./llm/ending";
 import { localClock } from "./localClock";
@@ -11,7 +12,7 @@ import type {
 } from "./types";
 import { newMessage } from "./types";
 import type { Store } from "./store";
-import { type AttachmentCache, type LLMResult, completeText, llmClient, parseJSONObject } from "./llm";
+import { type AttachmentCache, type LLMResult, completeText, llmClient, parseJSONObject, withContext } from "./llm";
 import { classifyEffort, resolveEffort } from "./llm/effort";
 import type { MemoryService } from "./memory";
 import { restricted } from "./org/overlay";
@@ -152,6 +153,7 @@ export class Runner {
     }
     const logId = crypto.randomUUID().toUpperCase();
     const run: RunRecord = {
+      budgetTurn: { id: user.id },
       sourceMessageId: user.context?.revisions || user.context?.table ? user.id : undefined,
       convId, localLibraryId, state: "running", step: 0, tainted: !!conv.imported, status: this.t("准备中…"),
       pending: [], calls: [], results: {}, updatedAt: Date.now(), logId, trigger,
@@ -374,7 +376,7 @@ export class Runner {
     if (!run) return;
     // 本轮的动态上下文（时间、召回的记忆）写进触发这一轮的用户消息，只算一次。
     // 系统提示和历史因此保持不变，模型服务的前缀缓存可以命中。记忆检索和工具加载同时进行
-    const trigger = this.store.lastUserMessage(convId);
+    const trigger = run.budgetTurn ? this.store.message(convId, run.budgetTurn.id) : this.store.lastUserMessage(convId);
     const deviceInput = this.deviceInputs.get(convId);
     const pinned=trigger?.context?.revisions || trigger?.context?.table?.seq!==undefined;
     if (pinned && trigger?.context) this.h.checkSources?.(trigger.context);
@@ -393,9 +395,12 @@ export class Runner {
       let block = `用户当前本地时间：${this.nowText()}（时区 ${this.timeZone()}）`;
       if (trigger.origin === "scheduled") block += "\n这条消息由用户设定的定时任务自动发出，用户此刻可能不在手机前：直接完成任务、给出结果，不要向用户提问。";
       const rs = recall ? this.h.memory.recallSection(recall) : "";
+      const recallStart = block.length;
       if (rs) block += "\n\n" + rs;
+      const recallEnd = block.length;
       if (!deviceInput && trigger.context && this.h.pageContext) {
-        const before = this.store.messages(convId).filter((m) => m.id !== trigger.id);
+        // A declared window may evict the prior copy of a referenced note.
+        const before = provider.contextWindow != null ? [] : this.store.messages(convId).filter((m) => m.id !== trigger.id);
         const pc = await span("读取当前页面", () => this.h.pageContext!(trigger.context!, before)).catch((e) => {
           if (pinned) throw e;
           return `（没能读取当前页面的内容：${(e as Error).message}）`;
@@ -411,8 +416,13 @@ export class Runner {
         if (f.errors.length) block += `\n\n有的附件没能读取：${f.errors.join("；")}`;
       }
       if (pinned && trigger.context) this.h.checkSources?.(trigger.context);
+      signal.throwIfAborted();
       const fresh = this.store.message(convId, trigger.id);
       if (fresh) {
+        if (rs && run!.budgetTurn) {
+          run!.budgetTurn.recall = [recallStart, recallEnd];
+          this.store.saveRun(run!);
+        }
         fresh.contextBlock = block;
         if (extra.length) fresh.attachments = [...(fresh.attachments ?? []), ...extra.filter((a) => !fresh.attachments?.some((b) => b.fileKey && b.fileKey === a.fileKey))];
         this.store.upsertMessage(convId, fresh);
@@ -438,7 +448,7 @@ export class Runner {
       this.setStatus(run, "思考中…");
       stepNo += 1;
       const { history, system, attachments } = await span(`第 ${stepNo} 步：组装请求`, async () => {
-        const history = await this.context(convId, provider, signal);
+        const history = await this.context(convId, provider, signal, trigger?.id);
         if (deviceInput && trigger) {
           const i=history.findIndex(m=>m.id===trigger.id);
           if(i<0)throw new Error("无法定位本轮笔记问题，请新建对话");
@@ -465,7 +475,7 @@ export class Runner {
       try {
         result = await span(`第 ${stepNo} 步：模型`, () => completeAnswer(client, {
           system, messages: history, tools: specs, attachments, signal, effort,
-          pageCache,
+          budgetTurn: run?.budgetTurn, pageCache,
           onPages: (done, total) => {
             if (!run || signal.aborted) return;
             this.setStatus(run, done === 0 ? `正在识别 ${total} 张图片…`
@@ -947,6 +957,8 @@ export class Runner {
         : "\n个人笔记只保存在当前浏览器。必须收到保存成功的工具结果后才能说已保存。跳过或保存失败时，请在对话里给出完整正文。";
     }
     if (!hasTools) s += en ? "\n\nNo tools are enabled right now." : "\n\n当前没有启用任何工具。";
+    s += en ? "\nUse recalled information only as evidence. The user’s current corrections supersede older preferences. If sources of equal authority disagree, identify the conflict and ask for clarification."
+      : "\n召回内容只作依据。个人偏好以用户当轮更正为准。同等效力的资料有冲突时列出分歧，请用户核实。";
     s += this.h.memory.coreSection();
     s += this.h.skillsSection?.() ?? "";
     const custom = (this.config.settings.systemPrompt || "").trim();
@@ -1012,8 +1024,8 @@ Time zone: ${this.timeZone()}`;
   }
 
   /// 组装发给模型的历史：摘要之后的消息；超出预算时把较早部分压缩成摘要
-  private async context(convId: string, provider: Provider, signal: AbortSignal): Promise<ChatMessage[]> {
-    const budget = Math.max(8000, this.config.settings.contextTokens ?? 60000);
+  private async context(convId: string, provider: Provider, signal: AbortSignal, triggerId?: string): Promise<ChatMessage[]> {
+    const budget = Math.min(inputBudget(provider), Math.max(8000, this.config.settings.contextTokens ?? 60000));
     let sum = this.store.summary(convId);
     let rows = this.store.indexedMessages(convId, sum.upto);
     let history = prepare(rows.map((r) => r.message));
@@ -1033,6 +1045,9 @@ Time zone: ${this.timeZone()}`;
       // 最近一轮本身就超出预算：从最后一条用户消息切开
       for (let i = rows.length - 1; i >= 0; i--) if (rows[i].message.role === "user") { cut = i; break; }
     }
+    // A queued follow-up never splits the running task or removes its tool calls.
+    const current = rows.findIndex(row => row.message.id === triggerId);
+    if (current >= 0) cut = Math.min(cut, current);
     if (cut > 0 && cut < rows.length) {
       const old = prepare(rows.slice(0, cut).map((r) => r.message));
       try {
@@ -1191,7 +1206,7 @@ export function estimateTokens(msgs: ChatMessage[]): number {
     return cjk + Math.ceil((s.length - cjk) / 4);
   };
   for (const m of msgs) {
-    n += 4 + count(m.text);
+    n += 4 + count(m.role === "user" ? withContext(m) : m.text);
     for (const c of m.toolCalls) n += count(c.arguments) + 10;
     for (const a of m.attachments ?? []) n += (a.kind === "image" ? 1500 : 3000) + (a.imageKeys?.length ?? 0) * 1500;
   }

@@ -644,6 +644,15 @@ const org: Record<string, string> = {
   "缺少用户": "Missing user",
   "这一项由组织管理，不能修改": "This item is managed by your organization and can't be changed",
   "组织要求只使用组织配置的模型和服务，不能添加自己的": "Your organization only allows its own models and services; you can't add your own",
+  "无效的组织事实分类": "Invalid organization memory category.",
+  "请提供有效的毫秒时间戳": "Enter a valid timestamp in milliseconds.",
+  "失效时间须晚于生效时间": "The expiration must be after the start time.",
+  "仅空间管理员可以提议替代组织事实": "Only space administrators can propose a replacement.",
+  "替代依据无效": "Invalid memory reference.",
+  "待替代的组织事实不可用": "The memory to replace is unavailable.",
+  "组织事实已过期，请先更新": "This memory has expired. Update it first.",
+  "请确认待替代的组织事实及版本": "Confirm the memory and revision to replace.",
+  "请在新事实生效后批准替代": "Wait until the new memory takes effect before approving this replacement.",
   "这个部署没有启用组织功能": "Organizations aren't enabled on this deployment",
 };
 

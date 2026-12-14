@@ -10,6 +10,8 @@ export interface Provider {
   baseURL: string;
   model: string;
   maxTokens: number;
+  /// 模型总上下文窗口，含输入和输出。与 settings.contextTokens 的历史压缩阈值分开。
+  contextWindow?: number | null;
   stream: boolean;
   extraHeaders: string;
   anthropicVersion: string;
@@ -392,6 +394,8 @@ export interface ToolResultRecord { text: string; isError: boolean; files?: Outp
 export interface RunRecord {
   // Retain the initiating source even after unrelated follow-ups are drained.
   sourceMessageId?: string;
+  /// 仅由服务端记录的本轮起点、自动召回在 contextBlock 中的 UTF-16 区间。
+  budgetTurn?: { id: string; recall?: [number, number] };
   convId: string;
   state: RunState;
   step: number;

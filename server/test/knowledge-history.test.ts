@@ -30,3 +30,24 @@ test("pagination retains every interaction even when timestamps match; new sessi
   assert.equal(history.list("org","room").turns[0].state,"interrupted");
   assert.equal(history.previous("org","room","204"),undefined);
 });
+
+import { historyDependencies, visibleTurns } from "../src/org/historyAccess";
+test("history page hides revoked, stale, unapproved and unknown dependencies without sharing text",()=>{
+  const db=fakeSql();
+  db.exec("CREATE TABLE space_items(id TEXT PRIMARY KEY,space TEXT,title TEXT,rev INTEGER,deleted INTEGER,kind TEXT,extra TEXT)");
+  db.exec("INSERT INTO space_items VALUES('a','room','A',1,0,'note','{}'),('b','other','B',2,0,'memory','{\"approved\":1}')");
+  const source=(id:string,space:string,rev:number)=>({id,space,rev,part:0,room:space,title:"PRIVATE TITLE"});
+  const sources=[source("a","room",1),source("b","other",2)];
+  const first:KnowledgeTurn={...turn("ok"),state:"complete",
+    result:{answer:"PRIVATE ANSWER",sources,methods:[],partial:false}};
+  const refs=historyDependencies([first,{...first,result:undefined},{...first,result:{...first.result!,sources:sources.slice(0,1)}}]);
+  assert.doesNotMatch(JSON.stringify(refs),/PRIVATE|问题/);
+  const allowed=["room","other"];
+  assert.deepEqual(visibleTurns(db,refs,allowed,[]),[true,false,true]);
+  assert.deepEqual(visibleTurns(db,refs,["room"],[]),[false,false,true]);
+  assert.deepEqual(visibleTurns(db,refs,allowed,["b"]),[false,false,true]);
+  db.exec("UPDATE space_items SET extra='{}' WHERE id='b'");
+  assert.deepEqual(visibleTurns(db,refs,allowed,[]),[false,false,true]);
+  db.exec("UPDATE space_items SET rev=2 WHERE id='a'");
+  assert.deepEqual(visibleTurns(db,refs,allowed,[]),[false,false,false]);
+});

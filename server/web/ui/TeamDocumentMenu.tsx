@@ -1,6 +1,7 @@
 import { post } from "../embed/bridge";
 import { useState } from "react";
-import { Copy, Download, Hash, History, MessageSquare, Shield, ListTodo, CheckCircle } from "lucide-react";
+import { TeamFactPolicy, ApprovalSummary } from "./TeamFactPolicy";
+import { SlidersHorizontal, Copy, Download, Hash, History, MessageSquare, Shield, ListTodo, CheckCircle } from "lucide-react";
 import { DocumentMenu, pdfAction, type DocumentAction } from "./notes/DocumentMenu";
 import { NoteIconPicker } from "./notes/NoteIcon";
 import { HistoryModal } from "./Notes";
@@ -17,7 +18,7 @@ type Props={native?:boolean;item:Entry;s:SpaceData;base:string;editor:boolean;ca
 };
 export function TeamDocumentMenu(p:Props){
   const {item,s,base}=p;
-  const [panel,setPanel]=useState<"rename"|"move"|"icon"|"history"|"share">();
+  const [panel,setPanel]=useState<"rename"|"move"|"icon"|"history"|"share"|"policy">();
   const [snapshot,setSnapshot]=useState<Entry>(item);
   const [value,setValue]=useState("");
   const [busy,setBusy]=useState(false);
@@ -31,8 +32,17 @@ export function TeamDocumentMenu(p:Props){
     if(p.flush&&!await p.flush())throw Error(t("无法保存"));
     return api<Entry>("GET",base+"/detail/"+item.id);
   };
+  const reviewedRevision=async()=>{
+    const latest=await fresh();
+    if(latest.id!==item.id || latest.rev!==item.rev || latest.approved!==item.approved){
+      p.refresh();
+      throw Error(t("空间内容已更新，请刷新重试"));
+    }
+    return latest;
+  };
   const open=(next:typeof panel)=>run(async()=>{
-    const latest=await fresh();setSnapshot(latest);
+    const latest=next==="policy"?await reviewedRevision():await fresh();
+    setSnapshot(latest);
     setValue(next==="move"?latest.title.slice(0,Math.max(0,latest.title.lastIndexOf("/"))):latest.title.split("/").at(-1)!);
     setPanel(next);
   });
@@ -61,6 +71,18 @@ export function TeamDocumentMenu(p:Props){
       if(!window.open(url,"_blank"))window.location.assign(url);
     } finally {setExporting(false)}
   });
+  const approve = () => run(async()=>{
+    const latest=await reviewedRevision();
+    if(latest.unavailablePredecessor)throw Error(t("请先在记忆设置中解除或更换失效的替代关系"));
+    const pending = !latest.approved&&!latest.supersessionRev ? latest.supersedes : undefined;
+    const prior = pending ? await api<Entry>("GET",base+"/detail/"+pending.id) : undefined;
+    if(pending&&(!prior?.approved || prior.id!==pending.id || prior.rev!==pending.rev))
+      throw Error(t("空间内容已更新，请刷新重试"));
+    const label=t(latest.approved?"取消批准":"批准记忆");
+    if(!await ask(label,{body:<ApprovalSummary entry={latest} prior={prior}/>,confirm:label,danger:!!prior||latest.approved}))return;
+    await api("POST",base+"/approve/"+latest.id,{rev:latest.rev,confirmSupersedes:pending});
+    p.refresh();
+  });
   const extras:DocumentAction[]=[
     {label:t("讨论"),icon:MessageSquare,run:p.discussion},
     {label:t("协作记录"),icon:History,run:p.activity},
@@ -68,7 +90,10 @@ export function TeamDocumentMenu(p:Props){
     {label:t("文档属性"),icon:Hash,run:()=>run(async()=>{await fresh();p.details()})},
     ...(!s.demoReader&&item.kind!=="file"?[{label:t(item.kind==="table"?"导出表格定义（不含记录）":"导出含协作记录的 Markdown"),icon:Download,run:()=>run(async()=>{await fresh();const r=await api<{name:string;content:string}>("GET",base+"/descriptor/"+item.id);download(r.content,r.name.split("/").at(-1)!);})}]:[]),
     ...(item.kind==="meeting"&&p.editor?[{label:t("从纪要创建任务"),icon:ListTodo,run:()=>run(async()=>{await fresh();p.createTask()})}]:[]),
-    ...(item.kind==="memory"&&(s.role==="admin"||s.role==="owner")?[{label:t(item.approved?"取消批准":"批准记忆"),icon:CheckCircle,run:()=>run(async()=>{const latest=await fresh();await api("POST",base+"/approve/"+item.id,{rev:latest.rev});p.refresh()})}]:[]),
+    ...(item.kind==="memory"&&(s.role==="admin"||s.role==="owner")?[
+      {label:t("记忆设置"),icon:SlidersHorizontal,run:()=>open("policy")},
+      {label:t(item.approved?"取消批准":"批准记忆"),icon:CheckCircle,run:approve},
+    ]:[]),
   ];
   const folders=[...new Set(["",...s.items.flatMap(i=>{const a=i.title.split("/");return a.slice(0,-1).map((_,n)=>a.slice(0,n+1).join("/"))})])].sort();
   return <>{node}<DocumentMenu deleteLabel={item.kind==="file"?"删除附件":"删除"} markdown={markdown} busy={busy} pinned={item.pinned}
@@ -90,6 +115,8 @@ export function TeamDocumentMenu(p:Props){
     })}>{t("保存")}</button>}>
       {panel==="rename"?<input className="input" aria-label={t("名称")} value={value} onChange={e=>setValue(e.target.value)} maxLength={240}/>:<select className="select" aria-label={t("文件夹")} value={value} onChange={e=>setValue(e.target.value)}>{folders.map(f=><option key={f} value={f}>{f||s.name}</option>)}</select>}
     </Modal>}
+    {panel==="policy"&&snapshot.id===item.id&&<TeamFactPolicy entry={snapshot} choices={s.items} base={base}
+      close={()=>setPanel(undefined)} saved={()=>{setPanel(undefined);p.refresh()}}/>}
     {panel==="icon"&&<NoteIconPicker target={metadata(snapshot)} onClose={()=>setPanel(undefined)} onError={e=>setError(errorText(e))} onPick={async icon=>{await saveText(withNoteIcon(snapshot.text,icon));window.dispatchEvent(new Event("ardelva:team-pins"))}}/>}
     {panel==="history"&&<HistoryModal note={metadata(snapshot)} onClose={()=>setPanel(undefined)} source={{
       revisions:async()=>snapshot.history.map(v=>({rev:v.rev,mtime:v.modified,device:s.people.find(p=>p.id===v.author)?.name??v.author,size:0})),

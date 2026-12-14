@@ -1,3 +1,4 @@
+import { fitRequest } from "./budget";
 import type { Attachment, ChatMessage, Provider, ToolCall } from "../types";
 import {
   type AttachmentCache, type CompleteOptions, type LLMClient, type LLMResult, LLMError,
@@ -17,12 +18,10 @@ export class AnthropicClient implements LLMClient {
     const p = this.p;
     const official = isOfficialAnthropic(p);
     const stream = p.stream && !o.noStream;
-    const messages = convert(o.messages, o.attachments ?? emptyAttachmentCache);
-
-    const body: Record<string, any> = { model: p.model, max_tokens: p.maxTokens || 16000, messages };
+    const settings: Record<string, any> = { model: p.model, max_tokens: p.maxTokens || 16000 };
     // 官方 API 开启提示词缓存：系统提示词、工具定义和对话前缀都能命中缓存，长对话延迟和费用明显下降
     if (o.system) {
-      body.system = official ? [{ type: "text", text: o.system, cache_control: { type: "ephemeral" } }] : o.system;
+      settings.system = official ? [{ type: "text", text: o.system, cache_control: { type: "ephemeral" } }] : o.system;
     }
     const tools: Block[] = o.tools.map((t) => {
       const d: Block = { name: t.name, description: t.description, input_schema: t.schema };
@@ -31,22 +30,26 @@ export class AnthropicClient implements LLMClient {
     });
     if (p.serverWebSearch) tools.push({ type: "web_search_20260209", name: "web_search" });
     if (official && tools.length) tools[tools.length - 1].cache_control = { type: "ephemeral" };
-    if (tools.length) body.tools = tools;
-    if (official) markLastForCache(messages);
+    if (tools.length) settings.tools = tools;
 
-    if (p.thinkingSummary) body.thinking = { type: "adaptive", display: "summarized" };
+    if (p.thinkingSummary) settings.thinking = { type: "adaptive", display: "summarized" };
     const effort = effortOf(p, o);
-    if (effort) body.output_config = { effort };
+    if (effort) settings.output_config = { effort };
     const betas: string[] = [];
     if (p.refusalFallback && official && FALLBACK_MODELS.has(p.model)) {
-      body.fallbacks = "default";
+      settings.fallbacks = "default";
       betas.push("server-side-fallback-2026-07-01");
     }
-    if (stream) body.stream = true;
+    if (stream) settings.stream = true;
 
+    const body = fitRequest(p, o.messages, o.budgetTurn, history => {
+      const messages = convert(history, o.attachments ?? emptyAttachmentCache);
+      if (official) markLastForCache(messages);
+      return { ...settings, messages };
+    });
     const headers = providerHeaders(p, this.apiKey);
     if (betas.length) headers.set("anthropic-beta", betas.join(","));
-    const resp = await fetchWithRetry(rootBase(p) + "/messages", { method: "POST", headers, body: JSON.stringify(body) }, o.signal);
+    const resp = await fetchWithRetry(rootBase(p) + "/messages", { method: "POST", headers, body: JSON.stringify(body) }, o.signal, 4, o.beforeSend);
 
     if (!stream) {
       const obj: any = await resp.json();

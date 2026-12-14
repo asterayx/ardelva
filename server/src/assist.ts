@@ -17,6 +17,7 @@ export class AssistError extends Error {
 }
 
 export interface AssistDeps {
+  beforeSend?(): Promise<void>;
   config(): UserConfig;
   secret(key: string): Promise<string>;
   readBlob(key: string): Promise<Uint8Array | null>;
@@ -146,6 +147,7 @@ export async function ask(
     ? `You are Ardelva, the user's assistant. Answer concisely in English (or in the language the user writes in). Markdown is fine. Current time: ${now}`
     : `你是 Ardelva，用户的助理。用简洁的中文回答，可以使用 Markdown。当前时间：${now}`;
   const r = await completeAnswer(client, {
+    beforeSend: deps.beforeSend,
     system, messages: [userMessage(prompt, atts)], tools: [], signal,
     effort: resolveEffort(p, () => classifyEffort({ text: prompt, attachments: atts })),
     attachments: await attachmentCache(deps, atts),
@@ -188,7 +190,7 @@ export async function noteEdit(
 
 /// 一次简单的文字生成（会议纪要等）：流式输出，返回全文
 export async function complete(
-  deps: AssistDeps, req: { system: string; instruction?: string; user: string; label: string; effort?: "low" | "medium" | "high"; directLookup?: () => Promise<void>; providerId?: string },
+  deps: AssistDeps, req: { system: string; instruction?: string; user: string; label: string; effort?: "low" | "medium" | "high"; beforeSend?: () => Promise<void>; directLookup?: () => Promise<void>; providerId?: string },
   emit: (e: StreamEvent) => void, signal: AbortSignal,
 ): Promise<string> {
   const p = providerFor(deps.config(), req.providerId);
@@ -200,6 +202,7 @@ export async function complete(
   const first=new AbortController();
   const timer=direct && p.stream ? setTimeout(()=>first.abort(),8000) : null;
   const generate=(quick:boolean)=>completeAnswer(client, {
+    beforeSend: req.beforeSend ?? req.directLookup,
     system: req.system, messages: [userMessage(req.user)], tools: [],
     signal:quick?AbortSignal.any([signal,first.signal]):signal,
     effort:quick?"none":configured, thinkingTokenBudget:quick?32:undefined,
@@ -217,7 +220,6 @@ export async function complete(
     const unsupported=error instanceof LLMError && [400,422].includes(error.status) &&
       /reasoning|effort|thinking_token_budget/i.test(error.message);
     if(!direct || started || signal.aborted || !(first.signal.aborted || unsupported))throw error;
-    await req.directLookup!();
     signal.throwIfAborted();
     return generate(false);
   });

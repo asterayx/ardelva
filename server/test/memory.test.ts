@@ -393,7 +393,8 @@ test("Qwen 模板、MRL 截断、向量签名变化后重建", async () => {
   await h.svc.idle();
   assert.equal(snapshot(h).indexed, "7/7");
   assert.equal(blobLen(), 64 * 4);
-  assert.equal(h.sql.exec<{ s: string }>("SELECT embed_sig AS s FROM memories LIMIT 1").one().s, "qwen3-emb@64");
+  assert.deepEqual(JSON.parse(h.sql.exec<{ s: string }>("SELECT embed_sig AS s FROM memories LIMIT 1").one().s),
+    ["v2","E1",null,h.config.services.find(s=>s.id==="E1")!.baseURL,"openaiEmbedding","qwen3-emb",64,true,"l2"]);
   // 文档不加指令
   assert.ok(!mock.state.embedCalls[before].input[0].startsWith("Instruct:"));
   // 查询加指令
@@ -867,4 +868,54 @@ test("词库纠错支持原子改名，拒绝重复、过期提交和无效输�
   assert.deepEqual((await edit(changed, null)).body.speechFixes, []);
   assert.equal((await edit(changed, rule)).status, 409);
   assert.deepEqual(h.svc.speechHints(), []);
+});
+
+test("重排期间删除、改写的记忆不能再进入本轮提示，保留其余命中", async t => {
+  const { svc } = harness();
+  const removed = (await svc.add("蓝鲸旧地址"))!;
+  const edited = (await svc.add("蓝鲸旧电话"))!;
+  const kept = (await svc.add("蓝鲸联系人"))!;
+  const core = (await svc.add("蓝鲸核心资料", "其他", true))!;
+  const rerank = t.mock.method(RerankClient.prototype, "rerank", async (_q: string, docs: string[]) => {
+    await svc.delete(removed.id);
+    await svc.update(edited.id, "新电话");
+    await svc.delete(core.id);
+    return docs.map((_, index) => ({ index, score: 1 }));
+  });
+  const recall = await svc.recall("C", "蓝鲸");
+  assert.equal(rerank.mock.callCount(), 1);
+  assert.deepEqual(recall.memories.map(x => x.item.id), [kept.id]);
+  assert.deepEqual(recall.core, []);
+  assert.doesNotMatch(svc.promptSection(recall), /旧地址|旧电话|核心资料/);
+  assert.equal(svc.getMemory(edited.id)?.hits, 0);
+});
+
+test("个人提取与使用分开验证：外部轮次待确认，批准后跨会话可召回，另一用户不可见", async () => {
+  const h = harness();
+  h.config.settings.memoryIndexConversations = false;
+  const utterance = "我偏好晨间散步";
+  h.complete = () => JSON.stringify({ operations: [
+    { op: "add", content: "用户偏好晨间散步", evidence: utterance, core: false },
+    { op: "add", content: "用户偏好夜跑", evidence: "夜跑" },
+  ] });
+  const history = [
+    msg("user", "仅限本轮：去海边"), msg("assistant", "海边"),
+    msg("user", "导入的文字", { fromShare: true }), msg("assistant", "导入的回复"),
+    msg("user", "定时提醒", { origin: "scheduled" }), msg("assistant", "定时回复"),
+  ];
+  for (const end of [2, 4, 6]) await h.svc.afterTurn("A", history.slice(0, end));
+  assert.equal(h.calls.length, 0);
+  await h.svc.afterTurn("A", [...history, msg("user", utterance), msg("assistant", "建议夜跑")],
+    "活动", { untrusted: true });
+  assert.equal(h.calls.length, 1);
+  assert.doesNotMatch(h.calls[0].user, /海边|导入的|定时/);
+  const pending = h.svc.pending();
+  assert.equal(pending.length, 1);
+  const prompt = async (svc: MemoryService) => svc.promptSection(await svc.recall("B", "晨间散步"));
+  assert.equal(await prompt(h.svc), "");
+  assert.ok(await h.svc.approve(pending[0].id));
+  const restarted = harness({ sql: h.sql }).svc;
+  assert.match(await prompt(restarted), /用户偏好晨间散步/);
+  assert.doesNotMatch(await prompt(restarted), /夜跑/);
+  assert.equal(await prompt(harness().svc), "");
 });
