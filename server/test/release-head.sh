@@ -28,11 +28,14 @@ GITHUB_REPOSITORY=other/repo reject demo
 export GITHUB_REF=refs/heads/master
 reject demo
 reject master
-PRS=$(jq -nc --arg sha "$GITHUB_SHA" '[{base:{repo:{full_name:"asterayx/ardelva"},ref:"master"},merged_at:"2026-01-01",merge_commit_sha:$sha}]')
+PRS=$(jq -nc --arg sha "$GITHUB_SHA" '[{head:{repo:{full_name:"asterayx/ardelva"},ref:"demo"},base:{repo:{full_name:"asterayx/ardelva"},ref:"master"},merged_at:"2026-01-01",merge_commit_sha:$sha}]')
 export PRS
 bash scripts/release-head.sh master
 REMOTE_HEAD=stale reject master
 PRS=$(jq '.[0].merged_at=null' <<< "$PRS") reject master
 PRS=$(jq '.[0].base.ref="demo"' <<< "$PRS") reject master
 PRS=$(jq '.[0].merge_commit_sha="different"' <<< "$PRS") reject master
+PRS=$(jq '.[0].head.ref="feature/other"' <<< "$PRS") reject master
+PRS=$(jq '.[0].head.repo.full_name="fork/ardelva"' <<< "$PRS") reject master
+PRS=$(jq '.[0].head.repo=null' <<< "$PRS") reject master
 echo "Release branch, head and PR checks passed"

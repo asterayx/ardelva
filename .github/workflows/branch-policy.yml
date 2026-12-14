@@ -1,0 +1,35 @@
+name: Branch policy
+on:
+  pull_request:
+    branches: [demo, master]
+    types: [opened, reopened, synchronize, edited, ready_for_review]
+
+# Validate event metadata only. Never run the contributor's code with credentials.
+permissions: {}
+jobs:
+  source:
+    name: ardelva-branch-source
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require feature PRs into demo and release PRs from this repository's demo
+        env:
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$GITHUB_BASE_REF" in
+            demo)
+              if [[ "$HEAD_REPO" == "$GITHUB_REPOSITORY" && "$GITHUB_HEAD_REF" == master ]]; then
+                echo "::error::Use a separate branch based on origin/demo for development."
+                exit 1
+              fi
+              ;;
+            master)
+              if [[ "$HEAD_REPO" != "$GITHUB_REPOSITORY" || "$GITHUB_HEAD_REF" != demo ]]; then
+                echo "::error::Target demo for development. Only this repository's demo branch may propose a master release."
+                exit 1
+              fi
+              ;;
+            *) exit 1 ;;
+          esac

@@ -14,6 +14,7 @@ if [[ "$branch" == master ]]; then
   # Only a merged PR can be released. The API also lists unmerged/associated PRs.
   gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" |
     jq -e --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" \
-      'any(.[]; .merged_at != null and .base.repo.full_name==$repo and .base.ref=="master" and .merge_commit_sha==$sha)' >/dev/null ||
-    { echo "::error::Production requires the result of a merged master PR."; exit 1; }
+      'any(.[]; .merged_at != null and .base.repo.full_name==$repo and .base.ref=="master"
+        and .head.repo.full_name==$repo and .head.ref=="demo" and .merge_commit_sha==$sha)' >/dev/null ||
+    { echo "::error::Production requires the result of a merged demo to master PR from this repository."; exit 1; }
 fi
