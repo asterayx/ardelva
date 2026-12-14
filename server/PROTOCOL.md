@@ -45,7 +45,7 @@ iOS App、网页版与 Cloudflare Worker 之间的接口。服务端为每个用
 
 Worker 是唯一的 OIDC 客户端（Logto「传统网页应用」，client secret 只在服务端），浏览器和 App 不接触 IdP 的令牌。
 
-- `GET /api/preview`（无需鉴权）：网页预览的外壳页。网页把它放进沙箱 iframe，收到 `{type:"ardelva-preview-ready"}` 后 postMessage `{type:"ardelva-preview", html}`，外壳页 document.write 显示（写入前把读不了的 localStorage / sessionStorage 换成内存版本，沙盒里的页面读它们会报错）；消息里带 `snapshot: true` 时外壳页加载 `/vendor/html-to-image.js`，加载后等页面和画布连续两次不再变化（最多约 9 秒，动画、CDN 上的图表库画完）再截图，回 `{type:"ardelva-snapshot", png}`（data URL）或 `{type:"ardelva-snapshot", error}`。响应头 `Content-Security-Policy: sandbox allow-scripts …; default-src * data: blob: 'unsafe-inline' 'unsafe-eval'`：脚本和外部资源能用，但页面是空白来源，读不到本站数据。
+- `GET /api/preview`（无需鉴权）：网页预览的外壳页。网页把它放进沙箱 iframe，收到 `{type:"ardelva-preview-ready"}` 后 postMessage `{type:"ardelva-preview", html}`，外壳页 document.write 显示（写入前把读不了的 localStorage / sessionStorage 换成内存版本，沙盒里的页面读它们会报错）；消息里带 `snapshot: true` 时外壳页加载 `/vendor/html-to-image.js`，加载后等页面和画布连续两次不再变化（最多约 9 秒，动画、CDN 上的图表库画完）再截图，回 `{type:"ardelva-snapshot", png}`（data URL）或 `{type:"ardelva-snapshot", error}`。交互预览首次发送 HTML 时可附带专用 MessagePort，用户点击触发的 PNG 下载经该通道传递 `{blob, filename}`，由宿主页验证 PNG 后保存。截图模式不提供下载通道。响应头 `Content-Security-Policy: sandbox allow-scripts …; default-src * data: blob: 'unsafe-inline' 'unsafe-eval'`：脚本和外部资源能用，但页面是空白来源，读不到本站数据。
 - `GET /api/health`（无需鉴权）→ `{ "ok": true, "login": "oidc" | "token" }`：服务端是否配置了账号登录。
 - `GET /auth/login?return=/路径`：网页登录。跳到 IdP，回到 `/auth/callback` 后设置会话 cookie，再跳回 `return`（只接受本站路径）。可加 `prompt=login` 强制重新输入账号。
 - `GET /auth/login?client=ios|mac|windows|android&challenge=<S256(verifier)，base64url 43 位>&device=<设备名>`：App 登录（iOS、Mac 录音助手、Windows 版、Android 版）。完成后跳到 `ardelva://auth?code=<一次性兑换码>`。

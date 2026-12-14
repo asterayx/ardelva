@@ -1,5 +1,7 @@
 // English for the web UI: key = the Chinese source string, value = English. See web/lib/i18n.ts.
 export const chat: Record<string, string> = {
+  "PNG 图片超过 32 MB，请降低分辨率后再下载。": "This PNG exceeds 32 MB. Lower the resolution and try again.",
+  "无法下载图片，请确认预览生成了有效的 PNG 文件。": "Could not download the image. Check that the preview generated a valid PNG.",
   "登录身份已更新": "Your sign-in has changed",
   "笔记未保存到本机": "Couldn’t save the note on this device",
   "无法打开本机笔记": "Couldn’t open the local note",
