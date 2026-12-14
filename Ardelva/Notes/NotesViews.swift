@@ -55,6 +55,7 @@ struct NoteSidePanelHost: ViewModifier {
 }
 
 enum NotesRoute: Hashable {
+    case network(String, String)
     case folder(String)
     case note(String)
     /// 标签浏览：nil 为全部标签，否则是这个标签下的笔记
@@ -78,6 +79,7 @@ struct NotesRouteView: View {
 
     var body: some View {
         switch route {
+        case .network(let location, let title): WebScreenView(path: location, title: title)
         case .folder(let f): NotesFolderView(folder: f, path: $path)
         case .note(let p): NoteDetailView(path: p, nav: $path)
         case .tags(let t): TagsView(tag: t, path: $path)
@@ -92,6 +94,7 @@ struct NotesRouteView: View {
 }
 
 struct NotesHomeView: View {
+    @Environment(LibraryWorkspace.self) private var workspace: LibraryWorkspace?
     @Environment(NotesStore.self) private var notes
     @Environment(\.horizontalSizeClass) private var hsize
     @State private var path: [NotesRoute] = []
@@ -105,9 +108,21 @@ struct NotesHomeView: View {
                 .navigationDestination(for: NotesRoute.self) { NotesRouteView(route: $0, path: $path) }
         }
         .modifier(NoteSidePanelHost())
+        .onChange(of: workspace?.request, initial: true) {
+            guard let workspace, let place = workspace.request else { return }
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                root = nil
+                path = []
+                workspace.current = place
+                workspace.request = nil
+            }
+        }
         .onChange(of: notes.openPath, initial: true) {
             guard let p = notes.openPath else { return }
             notes.openPath = nil
+            workspace?.current = .home
             if hsize == .regular {
                 var t = Transaction()
                 t.disablesAnimations = true
@@ -118,7 +133,7 @@ struct NotesHomeView: View {
         }
         // iPad 侧栏点「知识库」：回到最外层
         .onChange(of: notes.showRoot, initial: true) {
-            if notes.showRoot { root = nil; path = []; notes.showRoot = false }
+            if notes.showRoot { workspace?.current = .home; root = nil; path = []; notes.showRoot = false }
         }
         // 笔记变了：重排待办的到期提醒（没打开提醒时什么都不做）；最底下那篇被删了、移走了就回到文件夹列表
         .onChange(of: notes.items) {
@@ -136,7 +151,18 @@ struct NotesHomeView: View {
             // 不用 .id(root) 重建：同一个笔记页、同一个编辑器原地换内容，不闪
             NoteDetailView(path: root, nav: $path, switchTo: root)
         } else {
-            NotesFolderView(folder: "", path: $path)
+            switch workspace?.current ?? .home {
+            case .home: NotesFolderView(folder: "", path: $path)
+            case .personal(let folder): NotesFolderView(folder: folder, path: $path).id(folder)
+            case .room(let id, let folder): LibraryRoomPane(id: id, folder: folder).id([id, folder])
+            case .network(let location, let title):
+                WebScreenView(path: location, title: title)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            OpenLibraryWindow(document: .network(path: location, title: title))
+                        }
+                    }
+            }
         }
     }
 
@@ -148,6 +174,7 @@ struct NotesHomeView: View {
 }
 
 struct NotesFolderView: View {
+    @Environment(LibraryWorkspace.self) private var workspace: LibraryWorkspace?
     let folder: String
     @Binding var path: [NotesRoute]
     @Environment(NotesStore.self) private var notes
@@ -192,6 +219,7 @@ struct NotesFolderView: View {
                             if !h.snippet.isEmpty { Text(h.snippet).appFont(.footnote).foregroundStyle(Theme.secondaryInk).lineLimit(2) }
                         }
                     }
+                    .contextMenu { OpenLibraryWindow(document: .personal(h.path)) }
                 }
             } else {
                 if folder.isEmpty, let n = notes.pendingMassDelete {
@@ -240,42 +268,43 @@ struct NotesFolderView: View {
                             .appFont(.subheadline).foregroundStyle(.red)
                     }
                 }
-                if folder.isEmpty {
-                    LibraryTabPicker()
-                        .listRowSeparator(.hidden)
-                    PersonalLibraryButton()
-                    if personalExpanded {
-                        KnowledgeShortcuts { path.append($0) }
+                if let workspace {
+                    libraryContents(workspace)
+                } else {
+                    if folder.isEmpty {
+                        LibraryTabPicker()
+                            .listRowSeparator(.hidden)
+                        PersonalLibraryButton { path.append($0) }
                             .listRowSeparator(.hidden)
                     }
-                }
-                if folder.isEmpty && personalExpanded && sideTab == "files" {
-                    NewPageSuggestionsSection(onOpen: open)
-                }
-                if folder.isEmpty && !personalExpanded { EmptyView() } else if folder.isEmpty && sideTab == "tags" {
-                    PersonalLibraryTags(open: open) { item in
-                        row(item, depth: 1).contextMenu { itemMenu(item) }
+                    if folder.isEmpty && personalExpanded && sideTab == "files" {
+                        NewPageSuggestionsSection(onOpen: open)
                     }
-                } else if folder.isEmpty && sideTab == "tables" {
-                    LibraryTables { path.append(.tables($0)) }
-                } else {
-                ForEach(treeRows, id: \.item.id) { r in
-                    let it = r.item
-                    row(it, depth: r.depth)
-                        .swipeActions {
-                            Button(role: .destructive) { confirmDelete = it } label: { Label("删除", systemImage: "trash") }
-                            Button { prompt = NamePrompt(kind: .rename(it), value: it.displayName) } label: { Label("重命名", systemImage: "pencil") }
-                                .tint(.gray)
+                    if folder.isEmpty && !personalExpanded { EmptyView() } else if folder.isEmpty && sideTab == "tags" {
+                        PersonalLibraryTags(open: open) { item in
+                            row(item, depth: 1).contextMenu { itemMenu(item) }
                         }
-                        .contextMenu { itemMenu(it) }
+                    } else if folder.isEmpty && sideTab == "tables" {
+                        LibraryTables { path.append(.tables($0)) }
+                    } else {
+                    ForEach(treeRows, id: \.item.id) { r in
+                        let it = r.item
+                        row(it, depth: r.depth)
+                            .swipeActions {
+                                Button(role: .destructive) { confirmDelete = it } label: { Label("删除", systemImage: "trash") }
+                                Button { prompt = NamePrompt(kind: .rename(it), value: it.displayName) } label: { Label("重命名", systemImage: "pencil") }
+                                    .tint(.gray)
+                            }
+                            .contextMenu { itemMenu(it) }
+                    }
+                    }
+                    if folder.isEmpty { OrganizationFolders() }
                 }
-                }
-                if folder.isEmpty { OrganizationFolders() }
             }
         }
         .listStyle(.plain)
         .overlay {
-            if folder.isEmpty && notes.items.isEmpty && query.isEmpty && cloud.api == nil {
+            if workspace == nil && folder.isEmpty && notes.items.isEmpty && query.isEmpty && cloud.api == nil {
                 ContentUnavailableView {
                     Label("还没有笔记", systemImage: "note.text")
                 } description: {
@@ -372,8 +401,72 @@ struct NotesFolderView: View {
         }
     }
 
+    @ViewBuilder private func libraryContents(_ workspace: LibraryWorkspace) -> some View {
+        let home = workspace.current == .home
+        if home {
+            LibraryOverview()
+                .listRowSeparator(.hidden)
+        } else {
+            Button {
+                workspace.request = folder.isEmpty ? .home : .personal(NotePaths.parent(folder))
+            } label: {
+                Label(folder.isEmpty ? String(localized: "知识库首页") : String(localized: "个人知识库") + " / " + folder,
+                      systemImage: "chevron.left")
+                    .appFont(.subheadline).foregroundStyle(Theme.secondaryInk)
+            }
+            .listRowSeparator(.hidden)
+        }
+        if folder.isEmpty && sideTab == "tags" {
+            PersonalLibraryTags(open: open) { item in
+                row(item, depth: 0).contextMenu { itemMenu(item) }
+            }
+        } else if folder.isEmpty && sideTab == "tables" {
+            LibraryTables { path.append(.tables($0)) }
+        } else if home {
+            NewPageSuggestionsSection(onOpen: open)
+            let recent = recentItems
+            if !recent.isEmpty {
+                Section("最近打开") {
+                    ForEach(recent) { item in
+                        row(item, depth: 0).contextMenu { itemMenu(item) }
+                    }
+                }
+            }
+        } else {
+            let special = notes.specialKeys(NoteTemplates.settings(store.settings))
+            let items = notes.children(of: folder).filter { !notes.isSpecial($0.path, keys: special) }
+            let folders = items.filter(\.isDir)
+            if !folders.isEmpty {
+                LibraryGrid {
+                    ForEach(folders) { item in
+                        LibraryTile(name: item.name, symbol: "folder", place: .personal(item.path))
+                            .contextMenu {
+                                if notes.cloudAPI != nil {
+                                    Button("图标…", systemImage: "face.smiling") { folderIconFor = item.path }
+                                }
+                                itemMenu(item)
+                            }
+                    }
+                }
+            }
+            ForEach(items.filter { !$0.isDir }) { item in
+                row(item, depth: 0).contextMenu { itemMenu(item) }
+            }
+            if items.isEmpty { Text("还没有笔记").foregroundStyle(Theme.secondaryInk) }
+        }
+    }
+
+    private var recentItems: [NotesStore.Item] {
+        let paths = notes.recent.prefix(12)
+        let lookup = Set(paths)
+        let items = Dictionary(notes.items.filter { $0.isMarkdown && lookup.contains($0.path) }
+            .map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
+        return paths.compactMap { items[$0] }
+    }
+
     /// 一项的操作：长按菜单和附件行右边的「⋯」共用
     @ViewBuilder private func itemMenu(_ it: NotesStore.Item) -> some View {
+        if it.isMarkdown { OpenLibraryWindow(document: .personal(it.path)) }
         Button("重命名", systemImage: "pencil") { prompt = NamePrompt(kind: .rename(it), value: it.displayName) }
         Menu("移动到", systemImage: "folder") {
             Button("笔记（最外层）") { move(it, to: "") }
@@ -624,6 +717,7 @@ private struct ResetTemplateDialog: ViewModifier {
 private struct PDFShare: Identifiable { let id = UUID(); let url: URL }
 
 struct NoteDetailView: View {
+    @Environment(\.isDetachedLibraryWindow) private var detached
     @State var path: String
     @Binding var nav: [NotesRoute]
     /// 侧栏 / 最近打开换了一篇：在这个页面里原地换（不重建编辑器）
@@ -925,6 +1019,7 @@ struct NoteDetailView: View {
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
+                    if !detached { OpenLibraryWindow(document: .personal(path)) }
                     Button("大纲", systemImage: "list.bullet.indent") { save(); showOutline = true }
                     if notes.cloudAPI != nil, !NoteJournal.items(text).isEmpty {
                         Button("处理随手记和随心聊", systemImage: "tray.full") { save(); showJots = true }
@@ -1079,7 +1174,7 @@ struct NoteDetailView: View {
     private func lifecycle<V: View>(_ content: V) -> some View {
         content
         .onAppear {
-            notes.visiblePath = path
+            if !detached { notes.visiblePath = path }
             notes.touchRecent(path)
             takePending()
             refreshTree()
@@ -1104,16 +1199,17 @@ struct NoteDetailView: View {
         }
         // 移动、重命名后侧栏跟着高亮新路径
         .onChange(of: path) { old, new in
-            if notes.visiblePath == old { notes.visiblePath = new }
+            if !detached && notes.visiblePath == old { notes.visiblePath = new }
         }
         .onDisappear {
             save()
-            if notes.visiblePath == path { notes.visiblePath = nil }
+            if !detached && notes.visiblePath == path { notes.visiblePath = nil }
         }
     }
 
     /// 打开时要跳到的位置（搜索结果、链接、光标）
     private func takePending() {
+        guard !detached else { return }
         if let sub = notes.pendingJump.removeValue(forKey: path) {
             reading = false
             jump = NoteJump(target: .sub(sub), n: (jump?.n ?? 0) + 1)
