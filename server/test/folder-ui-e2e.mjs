@@ -27,7 +27,7 @@ try {
     await page.locator(".tree-row.dir").click({ button: "right" });
     await page.getByText("用 AI 整理", { exact: true }).click();
     await page.getByText("工作范围：项目（含子文件夹）", { exact: false }).waitFor();
-    assert.equal(await page.getByText("服务器端整理，App 同步后更新本地").isVisible(), true);
+    assert.equal(await page.getByText("云端整理，完成后同步到本机").isVisible(), true);
     assert.equal(await page.getByRole("radio", { name: "写进这篇" }).count(), 0);
     await page.getByPlaceholder("让助理整理这个文件夹…").fill("请检查目录");
     await page.getByRole("button", { name: "发送", exact: true }).click();

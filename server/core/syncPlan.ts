@@ -13,15 +13,17 @@ export function planChanges(entries: SyncEntry[], local: Map<string, SyncFile>, 
   const candidates = new Map<string, SyncFile[]>();
   for (const f of [...fresh].reverse()) {
     const hash = hashes.get(f.path);
-    if (!hash || f.dir) continue;
+    if (!hash || f.dir || f.id) continue;
     const key = identity(isMarkdown(f.path) ? "md" : "file", hash);
     if (!candidates.has(key)) candidates.set(key, []);
     candidates.get(key)!.push(f);
   }
   const moves = new Map<SyncEntry, string>();
   const used = new Set<string>();
+  const identified = new Map(fresh.filter(f => f.id).map(f => [f.id,f]));
   for (const e of missing) {
-    const match = candidates.get(identity(e.kind, e.hash))?.pop();
+    // The browser keeps stable ids, including across rename + edit in one sync window.
+    const match = e.kind === "dir" ? undefined : identified.get(e.id) ?? candidates.get(identity(e.kind, e.hash))?.pop();
     if (match) {
       moves.set(e, match.path);
       used.add(match.path);
@@ -45,9 +47,8 @@ export function planChanges(entries: SyncEntry[], local: Map<string, SyncFile>, 
     if (dir.kind !== "dir" || covered.has(dir)) continue;
     const children = descendants.get(dir.path) ?? [];
     const first = children.find(e => moves.has(e));
-    if (!first) continue;
-    const relative = first.path.slice(dir.path.length);
-    const to = moves.get(first)!.slice(0, -relative.length);
+    const to = identified.get(dir.id)?.path ?? (first ? moves.get(first)!.slice(0, dir.path.length-first.path.length) : null);
+    if (!to) continue;
     if (!folders.has(to) || used.has(to)) continue;
     const target = (e: SyncEntry) => to + e.path.slice(dir.path.length);
     if (!children.every(e => e.kind === "dir" ? folders.has(target(e)) : moves.get(e) === target(e))) continue;

@@ -536,14 +536,14 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
             const dir = all.slice(0, i + 1).join("/");
             return <span key={dir}><button className="crumb-link" title={t("在文件树里打开「{name}」", { name: dir })} onClick={() => openFolder(dir)}>{seg}</button> / </span>;
           })}{note.kind === "md" && <button className="crumb-icon" title={t("图标…")} aria-label={t("图标…")} onClick={() => treeActions.setIcon(note)}><NoteIcon icon={note.icon} size={15} /></button>}{baseName(note.path)}</span> : <span className="hide-mobile">{t("知识库")}</span>} capsule={note ? undefined : t("知识库")} bordered>
-            {note && <SaveBadge state={saveState} local={auth.localLibrary} />}
+            {note && <SaveBadge state={saveState} local={auth.localLibrary || auth.syncedLibrary} />}
             {note && pdfJob && <PdfBadge job={pdfJob} />}
             {inspiration && <InspirationTask key={"plan-" + note.id} editor={editor} />}
             {inspiration && <TranslateNote key={"translate-" + note.id} note={note} editor={editor} open={open} />}
             {note?.kind==="md" && <NoteControls reading={reading} toggleMode={()=>setReading(r=>!r)} toggleOutline={toggleOutline}/>}
             {note?.kind === "file" && <button className={`icon-btn ai-btn ${agentOpen ? "on" : ""}`} title={t("问助理（⌘L）")} aria-label={t("问助理")} aria-pressed={agentOpen} onClick={toggleAgent}><Sparkles size={16} /></button>}
-            {!note && <button className="icon-btn" title={t("新建页面")} aria-label={t("新建页面")} onClick={() => setNewPage({ name: "", dir: "" })}><SquarePen size={16} /></button>}
-            {!note && <RowMenu label={t("更多")} items={[
+            {!id && <button className="icon-btn" title={t("新建页面")} aria-label={t("新建页面")} onClick={() => setNewPage({ name: "", dir: "" })}><SquarePen size={16} /></button>}
+            {!id && <RowMenu label={t("更多")} items={[
               { label: t("新建文件夹"), icon: FolderPlus, run: () => treeActions.newFolder("") },
               { label: t("导入文档…"), icon: FileUp, run: () => treeActions.importDocs("") },
               { label: t("快速打开"), icon: Search, run: () => setPalette("switch") },

@@ -2,11 +2,11 @@ import {tableDocument} from "../../src/library";
 import type {TableMeta} from "../../src/tables/types";
 import {changedPages,joinPages,pageSize} from "./sqlitePages";
 import type { Database, SqlValue } from "sql.js";
-import { deviceRequest, sqlite } from "./deviceService";
+import { deviceRequest, sqlite, syncTables } from "./deviceService";
 
-const engine=sqlite();
-type Store = {nativePages?:Parameters<typeof deviceRequest>[5];read:(key:string)=>Promise<unknown>; write:(changes:Map<string,unknown>,catalog?:string,definitions?:Record<string,string>)=>Promise<void>};
-function sqlAdapter(db:Database) {
+export const engine=sqlite();
+export type Store = {nativePages?:Parameters<typeof deviceRequest>[5];read:(key:string)=>Promise<unknown>; write:(changes:Map<string,unknown>,catalog?:string,definitions?:Record<string,string>)=>Promise<void>};
+export function sqlAdapter(db:Database) {
   return {exec(query:string,...values:SqlValue[]){
     const output=db.exec(query,values.length?values:undefined).at(-1);
     const rows=output?.values.map(values=>Object.fromEntries(output.columns.map((k,i)=>[k,values[i]])))??[];
@@ -46,6 +46,7 @@ function browserStore(database:IDBDatabase):Store {
         changes.set("sqlite",bytes.length);
       }
       return new Promise<void>((resolve,reject)=>{
+      changes.set("generation",crypto.randomUUID());
       const tx=database.transaction("vault","readwrite");
       tx.oncomplete=()=>resolve();tx.onabort=()=>reject(tx.error??Error("本机存储不可用"));
       const store=tx.objectStore("vault");
@@ -57,6 +58,23 @@ function browserStore(database:IDBDatabase):Store {
 
 // Serialize read-modify-write across tabs. SQLite and changed attachments commit
 // together. A quota error, stale writer or unsupported browser never falls back to HTTP.
+export async function prepare(db:Database) {
+  await deviceRequest(new Request("https://device.invalid/tables/_init"),sqlAdapter(db),{},()=>{},"UTC");
+}
+
+export async function syncNativeTables(store:Store, send:(input:unknown)=>Promise<unknown>) {
+  const SQL=await engine;
+  const db=new SQL.Database(await store.read("sqlite") as Uint8Array|undefined);
+  try {
+    await prepare(db);
+    const result=await syncTables(sqlAdapter(db),send);
+    if (result.changed) await commitLocal(store,db,new Map([["sqlite",db.export()]]),true);
+    const conflicts=sqlAdapter(db).exec("SELECT v FROM tbl_meta WHERE k LIKE 'conflict.%'").toArray()
+      .map(row=>JSON.parse(String(row.v)));
+    return {...result,conflicts};
+  } finally { db.close(); }
+}
+
 export async function executeLocal(store:Store,path:string,init:RequestInit) {
   const SQL=await engine;
   const bytes=await store.read("sqlite") as Uint8Array|undefined;
@@ -76,10 +94,18 @@ export async function executeLocal(store:Store,path:string,init:RequestInit) {
   try {
     const request=new Request("https://device.invalid"+path,{method:init.method,body:init.body,signal:init.signal,headers:{"content-type":new Headers(init.headers).get("content-type")??"application/json"}});
     const response=await deviceRequest(request,sqlAdapter(db),bucket,(kind,id)=>changes.set(kind,id??null),Intl.DateTimeFormat().resolvedOptions().timeZone,store.nativePages);
-    if(response.ok&&(changes.size||writes.size||(!["GET","HEAD"].includes(request.method)&&path!=="/tables/_selected"))){
+    if(response.ok&&(changes.size||writes.size||(!["GET","HEAD"].includes(request.method)&&!path.startsWith("/tables")))){
       writes.set("sqlite",db.export());
-      const catalog=(path.startsWith("/tables")||changes.has("tables"))?await (await deviceRequest(
-        new Request("https://device.invalid/tables"),sqlAdapter(db),bucket,()=>{},"UTC")).text():undefined;
+      await commitLocal(store,db,writes,path.startsWith("/tables")||changes.has("tables"));
+      for(const [kind,id] of changes) window.dispatchEvent(new CustomEvent("device-library",{detail:{kind,id}}));
+    }
+    return response;
+  } finally {db.close()}
+}
+
+export async function commitLocal(store:Store,db:Database,writes:Map<string,unknown>,includeTables:boolean) {
+      const catalog=includeTables?await (await deviceRequest(
+        new Request("https://device.invalid/tables"),sqlAdapter(db),{},()=>{},"UTC")).text():undefined;
       let definitions:Record<string,string>|undefined;
       if(catalog){
         const {tables}=JSON.parse(catalog) as {tables:TableMeta[]};
@@ -95,18 +121,18 @@ export async function executeLocal(store:Store,path:string,init:RequestInit) {
         writes.set("definitions",keys);
       }
       await store.write(writes,catalog,definitions);
-      for(const [kind,id] of changes) window.dispatchEvent(new CustomEvent("device-library",{detail:{kind,id}}));
-    }
-    return response;
-  } finally {db.close()}
 }
 
-export async function localRequest(user:string,path:string,init:RequestInit) {
+export async function withLibrary<T>(user:string,work:(store:Store)=>Promise<T>) {
   if(!user||!navigator.locks)throw Error("当前浏览器无法安全打开本机知识库");
   const name="ardelva.library."+user;
   return navigator.locks.request(name,async()=>{
     const db=await openStore(name);
-    try{return await executeLocal(browserStore(db),path,init)}
+    try{return await work(browserStore(db))}
     finally{db.close()}
   });
+}
+
+export async function localRequest(user:string,path:string,init:RequestInit) {
+  return withLibrary(user,store=>executeLocal(store,path,init));
 }

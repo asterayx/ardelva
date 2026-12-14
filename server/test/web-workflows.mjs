@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { firefox, webkit } from "playwright";
 import { launchBrowser, startDevServer } from "./embed/host.mjs";
 
-const dev = await startDevServer(18775);
+// This suite injects HTTP failures into the legacy server-side todo API.
+const dev = await startDevServer(18775, "embed-test-token", {}, "PERSONAL_STORAGE=server\n");
 let browser;
 try {
   const engine = process.env.WEB_ENGINE ?? "chromium";

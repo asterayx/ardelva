@@ -17,7 +17,7 @@ async function blobBase64(b: Blob): Promise<string> {
   return btoa(s);
 }
 
-type LocalState={remote?:boolean;sqlite:string;revision:string};
+type LocalState={remote?:boolean;account?:string;replica?:string;sqlite:string;revision:string};
 async function library<T=LocalState>(data:Record<string,string>={}):Promise<T>{
   const id=++seq;
   return new Promise<T>((resolve,reject)=>{
@@ -31,18 +31,56 @@ async function library<T=LocalState>(data:Record<string,string>={}):Promise<T>{
   });
 }
 let pending:Promise<unknown>=Promise.resolve();
-async function nativeTables(path:string,init:RequestInit){
-  const state=await library();
+let pinnedAccount:string|undefined;
+export async function nativeTables(path:string,init:RequestInit,expected=pinnedAccount){
+  let state=await library<LocalState>(expected?{account:expected}:{});
+  if(expected && expected!==state.account)throw Error("登录身份已更新");
+  pinnedAccount=state.account;
   if(state.remote)return null;
-  return (await import("../lib/device")).executeLocal({
-    nativePages:()=>library<{pages:import("../../src/notes/pages").PageEntry[];exclude:string[]}>({directory:"personal"}),
+  const account=state.account;
+  const device=await import("../lib/device");
+  let replicated=false;
+  const store:import("../lib/device").Store={
+    nativePages:()=>library<{pages:import("../../src/notes/pages").PageEntry[];exclude:string[]}>({directory:"personal",...(account?{account}:{})}),
     read:async key=>key==="sqlite"&&state.sqlite?Uint8Array.from(atob(state.sqlite),x=>x.charCodeAt(0)):undefined,
     write:async (changes,catalog,definitions)=>{
       const db=changes.get("sqlite") as Uint8Array<ArrayBuffer>;
       if(!db||!catalog)throw Error("表格更新失败");
-      await library({revision:state.revision,sqlite:await blobBase64(new Blob([db])),catalog,definitions:JSON.stringify(definitions??{})});
+      await library({replicated:replicated?"1":"0",revision:state.revision,sqlite:await blobBase64(new Blob([db])),catalog,definitions:JSON.stringify(definitions??{}),...(account?{account}:{})});
+      const next=await library<LocalState>(account?{account}:{});
+      if(next.account!==account)throw Error("登录身份已更新");
+      state=next;
     },
-  },path,init);
+  };
+  async function replicate(){
+    replicated=true;
+    try { return await device.syncNativeTables(store,input=>library({account:state.replica!,replicate:JSON.stringify(input)})); }
+    finally { replicated=false; }
+  }
+  const refresh=async()=>{
+    if(!state.replica)return;
+    try {
+      const result=await replicate();
+      window.dispatchEvent(new CustomEvent("table-conflict",{detail:result.conflicts}));
+      window.dispatchEvent(new CustomEvent("table-sync",{detail:true}));
+    } catch(e) {
+      // A failed transfer leaves the local sequence ahead of its last acknowledgement.
+      // Reopening the table or coming back online retries from that point.
+      window.dispatchEvent(new CustomEvent("table-sync",{detail:false}));
+      if(!state.sqlite) throw e;
+    }
+  };
+  if(path==="/tables/_sync"){
+    if(!state.replica) throw Error("请先确认个人库同步");
+    await replicate();
+    return new Response(null,{status:204});
+  }
+  const read=!init.method || init.method==="GET" || /\/(query|view|_selected)$/.test(path);
+  if(read || !state.sqlite) await refresh();
+  if(state.replica && /\/(suggest|suggestions|history)(?:[/?]|$)/.test(path))return null;
+  const response=await device.executeLocal(store,path,init);
+  if(!read && response.ok)await refresh();
+  return response;
 }
 export async function saveTable(path:string,filename:string){
   if(location.protocol==="ardelva-embed:"){

@@ -480,6 +480,7 @@ final class CloudSession {
                 // 表格页、笔记里嵌入的表格重新取（见 TablesBridge）
                 struct TablesChangedEvent: Decodable { var tableId: String? }
                 let e = try? dec.decode(TablesChangedEvent.self, from: data)
+                DeviceLibrary.scheduleTables()
                 NotificationCenter.default.post(name: .tablesChanged, object: e?.tableId)
             case "memory_changed":
                 NotificationCenter.default.post(name: .serverChanged, object: "memory")
@@ -501,6 +502,7 @@ final class CloudSession {
     private func helloAcknowledged(_ ack: CloudHelloAck) async {
         sessionID = ack.sessionId
         notes?.scheduleSync(after: 1)
+        DeviceLibrary.scheduleTables()
         connection = .connected
         backoff = 1
         lastError = nil

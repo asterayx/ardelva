@@ -1,0 +1,67 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { fakeSql } from "./memory-helpers";
+import { TablesService } from "../src/tables";
+import { applyTablePage, tablePage, syncTables, version } from "../src/tables/replica";
+
+function db() {
+  const sql = fakeSql();
+  const tables = new TablesService({sql,changed:()=>{},timeZone:()=>"UTC",note:()=>null,findNote:()=>null,searchNotes:()=>[]});
+  tables.init();
+  return { sql,tables };
+}
+type DB = ReturnType<typeof db>;
+async function sync(client:DB,server:DB,loseAck=false) {
+  const result=await syncTables(client.sql,async ({since,items})=>{
+    if (!items) return tablePage(server.sql,since);
+    const seq=applyTablePage(server.sql,since,items,true);
+    server.tables.replicaCommitted();
+    if (loseAck) throw Error("lost ACK");
+    return {seq,items:[],more:false};
+  });
+  client.tables.replicaCommitted();
+  return result;
+}
+function create(d:DB) {
+  return d.tables.createTable({name:"计划",columns:[{name:"品名",type:"text"},{name:"数量",type:"number"}]});
+}
+test("按序分页、重放丢失的确认、空闲同步不改版本",async()=>{
+  const a=db(), s=db(), b=db(), t=create(a);
+  for(let n=0;n<6;n++) a.tables.insertRows(t.id,Array.from({length:100},(_,i)=>({品名:String(n*100+i)})));
+  await assert.rejects(sync(a,s,true),/lost ACK/);
+  await sync(a,s);
+  await sync(b,s);
+  const contents=(d:DB)=>d.tables.rowsOf(t.id).map(({id,values,created})=>({id,values,created}));
+  assert.deepEqual(contents(b),contents(s));
+  assert.equal(b.tables.rowsOf(t.id).length,600);
+  assert.equal(version(s.sql),601);
+  assert.equal((await sync(a,s)).changed,false);
+  assert.throws(()=>applyTablePage(s.sql,0,[],true),/已更新/);
+  assert.throws(()=>applyTablePage(s.sql,601,[{id:"broken"} as never],true),/无效/);
+});
+test("不同字段合并、同一格冲突可恢复、清空回收站后离线端不会复活记录",async()=>{
+  const a=db(),s=db(),t=create(s);
+  const [row]=s.tables.insertRows(t.id,[{品名:"A",数量:1}]);
+  await sync(a,s);
+  a.tables.updateRow(t.id,row.id,{品名:"B"});
+  s.tables.updateRow(t.id,row.id,{数量:2});
+  assert.equal((await sync(a,s)).conflicts.length,0);
+  const expected={[t.columns[0].id]:"B",[t.columns[1].id]:2};
+  assert.deepEqual(s.tables.query(t.id,{}).rows[0].values,expected);
+  a.tables.updateRow(t.id,row.id,{品名:"C"});
+  s.tables.updateRow(t.id,row.id,{品名:"D"});
+  assert.equal((await sync(a,s)).conflicts.length,1);
+  assert.match(String(a.sql.exec("SELECT v FROM tbl_meta WHERE k LIKE 'conflict.%'").one().v),/"C"/);
+  s.tables.deleteRows(t.id,[row.id]);
+  const future=Date.now()+40*86400000;
+  s.tables.purgeExpired(future);
+  await sync(a,s);
+  assert.equal(a.tables.rowsOf(t.id).length,0);
+  a.tables.insertRows(t.id,[{品名:"offline"}]);
+  s.tables.deleteTable(t.id);
+  s.tables.purgeExpired(future);
+  assert.equal((await sync(a,s)).conflicts.length,1);
+  assert.equal(a.tables.list().length,0);
+  assert.equal(a.tables.trash().length,0);
+  assert.equal((await sync(a,s)).changed,false);
+});

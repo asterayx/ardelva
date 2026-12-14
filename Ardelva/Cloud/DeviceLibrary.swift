@@ -9,12 +9,14 @@ enum DeviceLibrary {
     private struct Identity: Decodable { let userId: String; let personalStorage: String? }
     private struct State: Codable {
         var revision = UUID().uuidString
+        var replica: String?
+        var account: String?
         var sqlite = ""
         var pages: [String]?
         var definitions: [String: String]?
         var catalog = #"{"tables":[]}"#
     }
-    private static var cached: (key: String, scope: String?, expires: Date)?
+    private static var cached: (key: String, scope: String?, replica: String?, expires: Date)?
     private static func hash(_ text: String) -> String {
         SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
     }
@@ -22,11 +24,81 @@ enum DeviceLibrary {
     static func scope(_ api: CloudAPI) async throws -> String? {
         let key = hash(api.base + "|" + api.token)
         if let cached, cached.key == key && cached.expires > Date() { return cached.scope }
-        let me = try await api.request("GET", "/me", as: Identity.self)
+        let me: Identity
+        do { me = try await api.request("GET", "/me", as: Identity.self) }
+        catch let error as URLError {
+            // An expired policy may allow local access for this exact credential only.
+            guard let cached, cached.key == key, cached.replica != nil,
+                  [.notConnectedToInternet, .networkConnectionLost, .timedOut].contains(error.code) else { throw error }
+            return cached.scope
+        }
         guard !me.userId.isEmpty else { throw CloudError.notConfigured }
         let result = me.personalStorage == "local" ? hash(api.base + "|" + me.userId) : nil
-        cached = (key, result, Date().addingTimeInterval(60))
+        let replica = me.personalStorage == "sync" ? hash(api.base + "|" + me.userId) : nil
+        cached = (key, result, replica, Date().addingTimeInterval(60))
         return result
+    }
+
+    static func replica(_ api: CloudAPI) async throws -> String? {
+        _ = try await scope(api)
+        guard let cached, cached.key == hash(api.base + "|" + api.token) else { throw CancellationError() }
+        return cached.replica
+    }
+
+    static func linked(_ account: String) -> Bool {
+        UserDefaults.standard.bool(forKey: "personal.sync." + account)
+    }
+
+    static func link(_ account: String) {
+        UserDefaults.standard.set(true, forKey: "personal.sync." + account)
+    }
+
+    static func hasDeviceTables(_ account: String) throws -> Bool {
+        guard FileManager.default.fileExists(atPath: try location(account).path) else { return false }
+        let state = try read(account)
+        return state.pages?.isEmpty == false || !state.sqlite.isEmpty
+    }
+
+    // Use the same embedded SQL engine for catch-up even when no table is open.
+    // An editor write invalidates an in-flight snapshot via the manifest revision.
+    private static var transfer: EmbedPage?
+    private static var queued = false
+    private static var retry: Task<Void, Never>?
+    private static var attempt = 0
+
+    static func scheduleTables() {
+        if transfer != nil { queued = true; return }
+        retry?.cancel()
+        retry = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled, let api = CloudBridge.api,
+                  let account = try? await replica(api), linked(account), !Task.isCancelled,
+                  CloudBridge.api?.base == api.base, CloudBridge.api?.token == api.token else { return }
+            let page = EmbedPage(page: "replica.html")
+            transfer = page
+            page.onMessage = { [weak page] type, body in
+                guard let page, transfer === page else { return }
+                if type == "ready" { page.call("sync", account) }
+                if type == "finished" { finishTables(success: body["ok"] as? Bool == true) }
+            }
+            try? await Task.sleep(for: .seconds(150))
+            if transfer === page { finishTables(success: false) }
+        }
+    }
+
+    private static func finishTables(success: Bool) {
+        transfer = nil
+        retry?.cancel()
+        attempt = success ? 0 : min(attempt + 1, 6)
+        if queued {
+            queued = false
+            scheduleTables()
+        } else if !success {
+            retry = Task { @MainActor in
+                try? await Task.sleep(for: .seconds(1 << attempt))
+                if !Task.isCancelled { scheduleTables() }
+            }
+        }
     }
 
     static func notes(_ method: String, _ path: String, body: Data?) throws -> Data {
@@ -102,8 +174,17 @@ enum DeviceLibrary {
 
     static func bridge(_ input: [String: Any]) async throws -> String {
         guard let api = CloudBridge.api else { throw CloudError.notConfigured }
-        guard let account = try await scope(api) else { return #"{"remote":true}"# }
+        let local = try await scope(api)
+        let replica = try await DeviceLibrary.replica(api)
+        guard let account = local ?? replica else { return #"{"remote":true}"# }
         guard CloudBridge.api?.token == api.token, CloudBridge.api?.base == api.base else { throw CancellationError() }
+        if let expected = input["account"] as? String, expected != account { throw CancellationError() }
+        if let payload = input["replicate"] as? String {
+            guard replica == account, linked(account), input["account"] as? String == account else { throw CancellationError() }
+            let bytes = try await api.raw("POST", "/personal/tables", body: Data(payload.utf8))
+            guard CloudBridge.api?.token == api.token, CloudBridge.api?.base == api.base else { throw CancellationError() }
+            return String(decoding: bytes, as: UTF8.self)
+        }
         if input["directory"] as? String == "personal" {
             let pages = try notes("GET", "/notes/pages", body: nil)
             return String(decoding: pages, as: UTF8.self)
@@ -118,6 +199,7 @@ enum DeviceLibrary {
             try commit(data, catalog: catalog, definitions: input["definitions"] as? String ?? "{}",
                        state: &state, account: account)
             NotificationCenter.default.post(name: .tablesChanged, object: nil)
+            if replica != nil && linked(account) && input["replicated"] != "1" { scheduleTables() }
             return "{}"
         }
         if let pages = state.pages {
@@ -137,6 +219,8 @@ enum DeviceLibrary {
             state.pages = nil
             state.definitions = nil
         }
+        state.account = account
+        state.replica = replica != nil && linked(account) ? account : nil
         return String(decoding: try JSONEncoder().encode(state), as: UTF8.self)
     }
 }

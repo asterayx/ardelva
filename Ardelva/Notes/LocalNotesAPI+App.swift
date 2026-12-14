@@ -45,7 +45,11 @@ extension LocalNotesAPI {
         if prefersServer(method: method, path: path), let api = CloudBridge.api {
             // 只在发出写请求前选择目的地。离线时无法确认策略，用设备上的笔记库。
             let remote: Bool
-            do { remote = try await DeviceLibrary.scope(api) == nil }
+            do {
+                let local = try await DeviceLibrary.scope(api)
+                let replica = try await DeviceLibrary.replica(api)
+                remote = local == nil && replica == nil
+            }
             catch is URLError { remote = false }
             catch {
                 return CloudBridge.Reply(status: (error as? CloudError)?.statusCode ?? 503,

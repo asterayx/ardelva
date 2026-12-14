@@ -293,7 +293,7 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
     <div className="agent-empty">
       <Sparkles size={22} strokeWidth={1.5} />
       {pageType?.type && <span className="agent-type">{t(pageType.type)}{pageType.category ? ` · ${t(pageType.category)}` : ""}</span>}
-      <p>{isFolder ? t("可以整理这个文件夹及子文件夹中的分类、目录、命名和内容。涉及范围外修改时会提示并请求确认。") : isFile
+      <p>{isFolder ? (auth.localLibrary ? t("可以整理这个文件夹及子文件夹中的分类、目录、命名和内容。修改需确认，范围外内容请另选工作文件夹。") : t("可以整理这个文件夹及子文件夹中的分类、目录、命名和内容。涉及范围外修改时会提示并请求确认。")) : isFile
         ? t("问关于「{title}」的任何事：总结、提取要点、对照笔记写方案。服务器会读出里面的文字（PDF、Word、Excel、PPT），图片直接交给模型看。", { title: subject.title })
         : files.length
           ? t("问关于「{title}」的任何事，或者让助理帮你改写、补充、整理。选中一段文字再问，就只针对那一段。下面的附件点一下就会一起交给助理。", { title: subject.title })
@@ -339,7 +339,7 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
           )}
         </div>
       )}
-      {isFolder && <div className="folder-agent-scope" role="status">{t("工作范围：{path}（含子文件夹）", { path: subject.path })}<div className="muted">{auth.localLibrary ? t("在本机知识库整理；AI 会读取此文件夹内所需内容") : t("服务器端整理，App 同步后更新本地")}</div></div>}
+      {isFolder && <div className="folder-agent-scope" role="status">{t("工作范围：{path}（含子文件夹）", { path: subject.path })}<div className="muted">{auth.localLibrary ? t("在本机知识库整理；AI 会读取此文件夹内所需内容") : t("云端整理，完成后同步到本机")}</div></div>}
       {confirm.node}
       <MessageList id={convId} messages={messages ?? EMPTY} run={run} loading={!!convId && !messages} onImage={setLightbox} empty={empty} onInsert={onInsert} />
       {staged && (

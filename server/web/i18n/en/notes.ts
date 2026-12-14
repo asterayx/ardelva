@@ -1,5 +1,10 @@
 // English for the web UI: key = the Chinese source string, value = English. See web/lib/i18n.ts.
 export const notes: Record<string, string> = {
+  "查看文件夹": "View folder",
+  "读取笔记": "Read note",
+  "修改笔记": "Edit note",
+  "云端整理，完成后同步到本机": "Organized in the cloud, then synced to this device",
+  "可以整理这个文件夹及子文件夹中的分类、目录、命名和内容。修改需确认，范围外内容请另选工作文件夹。": "Organize categories, folders, names and content within this folder. Changes require confirmation; select a different working folder for content outside this scope.",
   "请先读取此文件夹中的导入记录，只整理清单中成功导入的资料。读取相关文档后提出分类和命名建议，保留原文、原始附件和表格；移动、改写、合并或删除前说明影响，与我讨论后再执行。": "Read the import reports in this folder and organize only successfully imported items. Read relevant documents, suggest categories and names, and preserve original text, attachments and tables. Explain and discuss moves, rewrites, merges or deletions before applying them.",
   "在本机知识库整理；AI 会读取此文件夹内所需内容": "Organize on this device; AI reads relevant content in this folder",
   "灵感": "Inspiration",

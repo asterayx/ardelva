@@ -22,7 +22,7 @@
     "test:upgrade": "node test/upgrade.mjs",
     "test:selfhost": "node test/selfhost-e2e.mjs",
     "embed:build": "vite build -c vite.embed.config.ts",
-    "test:recovery": "node test/recovery-e2e.mjs",
+    "test:recovery": "node test/recovery-e2e.mjs && RECOVERY_STORAGE=server node test/recovery-e2e.mjs",
     "test:team-soak": "node test/team-soak.mjs",
     "test:team-host": "TEAM_HOST=selfhost CRM_LOAD=1 node test/team-crm.mjs",
     "test:models": "node test/live-models.mjs",
@@ -33,8 +33,7 @@
     "test:links-web": "node test/links-web.mjs",
     "test:org-example": "node test/org-example.mjs",
     "test:org-web": "node test/org-web-e2e.mjs",
-
-    "test:folder-ui": "node test/folder-ui-e2e.mjs && node test/local-folder.mjs",
+    "test:folder-ui": "node test/folder-ui-e2e.mjs && node test/local-folder.mjs && node test/local-folder.mjs --sync",
     "test:embed": "node test/embed-e2e.mjs && node test/screens-e2e.mjs",
     "core:build": "vite build -c vite.core.config.ts",
     "test:session": "node test/web-session.mjs",

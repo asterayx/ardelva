@@ -3094,3 +3094,5 @@ button.dt-chip { cursor: pointer; }
 @media (max-width: 760px) { .folder-agent-host { width: 100%; top: 15vh; } .folder-agent-host .agent-panel { position: relative; inset: auto; height: 100%; max-height: none; } }
 
 .folder-agent-host:has(.agent-panel.full) { top: 0; }
+.replica-status { display:flex; align-items:center; flex-wrap:wrap; gap:2px; }
+.replica-status .btn { font-size:12px; min-height:28px; padding:3px 7px; color:var(--muted); }
