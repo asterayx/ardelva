@@ -636,7 +636,7 @@ export class UserAgent extends DurableObject<Env> {
           historySources:prior?.sources,previousQuestion:prior?.turns.at(-1)?.question}):body;
         const input = prepared ?? await stub.fetch(endpoint("retrieve"), { method:"POST",headers,body:requestBody,signal });
         if(!input.ok)return input;
-        const payload = await input.json<{mode?:string;text?:string;question:string;version:number;sources?:import("./org/knowledge").Passage[];methods?:string[];partial?:boolean}>();
+        const { sourceRevisions, ...payload } = await input.json<{sourceRevisions?:[string, number][];mode?:string;text?:string;question:string;version:number;sources?:import("./org/knowledge").Passage[];methods?:string[];partial?:boolean}>();
         if (analysis && !(synthesis && payload.mode==="document") && JSON.stringify(payload).length>24000) return fail("请先缩小汇总范围",400);
         const sources = [...new Map([...(payload.sources??[]).map(({text,...ref})=>ref),...(prior?.sources??[])]
           .map(s=>[s.id,s])).values()];
@@ -714,7 +714,7 @@ export class UserAgent extends DurableObject<Env> {
           return Response.json({answer},{headers:{"Cache-Control":"private, no-store"}});
         }
         return stub.fetch(endpoint("answer"), {
-          method: "POST", headers, body: JSON.stringify({ text: payload.question, answer, version: payload.version }),
+          method: "POST", headers, body: JSON.stringify({ text: payload.question, answer, version: payload.version, sourceRevisions }),
         });
       } catch(e) {
         if(e instanceof AssistError)return fail(e.message,e.status);

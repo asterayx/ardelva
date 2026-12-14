@@ -315,13 +315,18 @@ async function main() {
     assert.ok(mem.data.memories.some((m) => m.content.includes("上海")), "应提取出记忆：" + JSON.stringify(mem.data));
     log("memory extracted:", mem.data.memories.map((m) => m.content));
 
-    // 2. 新对话召回记忆
+    // 2. 新对话召回记忆。只看回答里的城市可能命中旧对话片段，另核对发给模型的记忆 ID。
     const conv2 = uuid();
-    await api("POST", `/api/conversations/${conv2}/send`, { message: userMsg("你还记得我吗") });
+    await api("POST", `/api/conversations/${conv2}/send`, { message: userMsg("你还记得我住在哪里吗") });
     await c.wait((e) => e.type === "run" && e.convId === conv2 && e.run === null);
     got = await api("GET", `/api/conversations/${conv2}`);
     assert.match(got.data.messages.at(-1).text, /上海/, "应召回记忆");
+    const residence = mem.data.memories.find(m => m.content === "用户住在上海浦东");
+    const recallRequest = llmCalls.filter(j => j.stream).at(-1);
+    const context = recallRequest.messages.find(m => m.role === "user").content.split("</context>")[0];
+    assert.ok(context.includes(`[${residence.id}]`), "新对话应收到刚提取的个人记忆");
     log("recall ok");
+    if (process.argv.includes("--memory-only")) { c.close(); return; }
 
     // 3. 服务端工具 + 手机端工具
     const conv3 = uuid();

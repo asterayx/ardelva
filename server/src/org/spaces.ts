@@ -960,7 +960,9 @@ export class Spaces {
       const refs = allowed.filter(
         (i) => ids.includes(i.id) && !i.deleted && ["note", "meeting"].includes(i.kind),
       );
-      const sources = [...memories, ...refs].map((i) => ({
+      const selected = [...memories, ...refs];
+      const sourceRevisions = selected.map(({ id, rev }) => [id, rev]);
+      const sources = selected.map((i) => ({
         title: i.title,
         text: this.version(i.id, i.rev).slice(0, 3000),
       }));
@@ -968,10 +970,25 @@ export class Spaces {
         .exec("SELECT text,ai FROM space_comments WHERE item=? ORDER BY rowid DESC LIMIT 12", id)
         .toArray()
         .reverse();
-      return { question, thread, sources, version: s.version };
+      return { question, thread, sources, sourceRevisions, version: s.version };
     }
     if (op === "comment" || op === "answer") {
       check(rank >= 1);
+      if (op === "answer") {
+        check(internalAI && item.kind === "chat" && b.version === s.version);
+        // 空间版本只覆盖空间授权。在写入讨论的同一事务里复核模型实际读过的每一版资料。
+        check(Array.isArray(b.sourceRevisions));
+        const blocked = new Set(this.hidden(actor, manager, space));
+        const current = db.exec<{ id: string }>(
+          `SELECT i.id FROM json_each(?) r JOIN space_items i
+           ON i.id=json_extract(r.value,'$[0]') AND i.rev=json_extract(r.value,'$[1]')
+           WHERE i.space=? AND i.deleted=0
+           AND (i.kind IN ('note','meeting') OR (i.kind='memory' AND json_extract(i.extra,'$.approved')=1))`,
+          JSON.stringify(b.sourceRevisions), space,
+        ).toArray();
+        check(current.length === b.sourceRevisions.length && current.every(i => !blocked.has(i.id)),
+          "知识或权限已更改，请重新提问", 409);
+      }
       const reply = typeof b.reply === "string" ? b.reply : "";
       if (reply)
         check(
@@ -1003,7 +1020,6 @@ export class Spaces {
         mention,
       );
       if (op === "answer") {
-        check(internalAI && item.kind === "chat" && b.version === s.version);
         db.exec(
           "INSERT INTO space_comments VALUES(?,?,?,?,?,?,?,0,1)",
           id,

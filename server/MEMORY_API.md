@@ -1,12 +1,12 @@
 # 记忆 API（/api/memory）
 
-云端长期记忆系统的 HTTP 接口，给 iOS 客户端的「设置 > 记忆」页面用。实现见 `src/memory/`。
+云端长期记忆系统的 HTTP 接口，给 iOS 客户端的「设置 > 记忆」页面用。实现见 `src/memory/`。这里的两类条目都归个人账号。组织的空间记忆由空间接口管理，见[记忆提取与使用专项审查](../docs/memory-review.md)。
 
 记忆分两种（设计见 `docs/memory-cache.md`），共用 `memories` 列表，用 `kind` 区分：
 
 - **个人记忆**（`kind: "personal"`）：关于用户本人，从对话里提取，可以增、改、删、撤销。界面「关于你」页签。
 - **工作知识**（`kind: "knowledge"`）：从知识库实体页（人、组织、项目）提炼的热缓存，每条带来源（`source`），只读；页面一改就作废（`stale`），后台约 2 分钟后重新提炼。界面「工作知识」页签。
-- 关于人、组织、项目的客观事实不再存成个人记忆，而是生成「页面修改建议」（`PendingOp.kind == "page"`），确认后写进页面。
+- 关于人、组织、项目的客观事实不再存成个人记忆，而是生成「页面修改建议」（`PendingOp.kind == "page"`），按下文的直接写入设置处理。
 
 通用约定：
 
@@ -206,7 +206,7 @@ Swift 端 `SearchHit.Kind` 是带关联值的枚举，这里展开成 `kind` + `
 
 请求：`{"content": "用户是素食者", "category": "健康", "core": true, "expires": null}`（`category` 默认 `其他`，`core` 默认 false；核心资料已满 20 条时 `core` 会被忽略；`expires` 可以是毫秒数或 `"YYYY-MM-DD"`（那一天结束时到期））
 
-响应：`200` + `MemoryItem`。内容与已有记忆完全相同时返回已有那条；与某条记忆向量相似度 > 0.95 时返回 `409 {"error": …}`。`content` 为空返回 `400`。
+响应：`200` + `MemoryItem`。内容与已有记忆完全相同时返回已有那条；与未到期个人记忆规范化后重复但原文不同，且找不到同文条目时返回 `409 {"error": …}`。`content` 为空返回 `400`。
 
 ### GET /api/memory/:id
 
@@ -441,7 +441,7 @@ Swift 端 `SearchHit.Kind` 是带关联值的枚举，这里展开成 `kind` + `
 | --- | --- | --- |
 | `memoryAuto` | true | 每轮对话后自动提取记忆 |
 | `memoryConfirm` | false | 提取/整理的修改先进入待确认列表 |
-| `memoryPageEditsDirect` | false | 页面修改建议直接写进页面（页面有历史版本）；默认先进待确认列表。读过网页等外部内容的一轮总是先确认 |
+| `memoryPageEditsDirect` | true | 默认直接写入页面和表格，关闭后先确认。读过网页等外部内容的一轮总是先确认 |
 | `memoryProviderID` | 当前服务商 | 记忆整理用的模型 |
 | `memoryDailyConsolidate` | true | 每天（间隔 ≥ 20 小时、个人记忆 ≥ 10 条）自动整理。每晚对账（删除到期的近期状态、核对工作知识的哈希、补进过去 7 天 `note_read` 读过 ≥ 3 次的实体页、淘汰 30 天没用到的、总量不超过 300 条）不受这个开关影响 |
 | `memoryNotifyInChat` | true | 个人记忆有变化时在对话里插一条提示消息（页面修改建议从不在对话里提示，在页面上显示；直接写进页面时仍提示「已写进页面」） |
@@ -453,7 +453,7 @@ Swift 端 `SearchHit.Kind` 是带关联值的枚举，这里展开成 `kind` + `
 | `speechCustomWords` | "" | 用户自定义热词，用 `,，、;；` 或换行分隔 |
 | `memoryLastConsolidation` | — | 服务端只读：与服务端自己记录的时间取较新者。服务端整理后不会改写客户端的设置，以 `GET /api/memory` 的 `lastConsolidation` 为准 |
 
-向量服务和重排服务取 `activeServiceIDs["embedding"]` / `activeServiceIDs["rerank"]` 指定的服务，没有指定时取该类第一个；`dimensions` 用于 MRL 截断，`qwenTemplate` 打开 Qwen3 的查询指令和重排模板。服务没有填 Key 时，借用同一主机上的模型服务商的 Key。
+向量服务和重排服务取 `activeServiceIDs["embedding"]` / `activeServiceIDs["rerank"]` 指定的服务，没有指定时取该类第一个；`dimensions` 用于 MRL 截断，`qwenTemplate` 打开 Qwen3 的查询指令和重排模板。服务没有填 Key 时，仅能借用同源且属于同一管理方的模型服务商的 Key。
 
 ## 工作知识（知识缓存）的规则
 

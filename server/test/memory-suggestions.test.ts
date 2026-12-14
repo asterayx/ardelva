@@ -248,3 +248,23 @@ test("页面修改：没设置过时默认直接写进页面", async () => {
   await settle(h);
   assert.match(h.notes.find({ path: "客户/华东机械.md" })!.content ?? "", /李经理负责售后/);
 });
+
+test("普通提取的页面建议不能携带迁移删除指令，直写和确认后都保留个人记忆", async () => {
+  for (const direct of [true, false]) {
+    const h = harness({ config: c => { c.settings.memoryPageEditsDirect = direct; } });
+    const note = await save(h, "客户/华东机械.md", ORG);
+    const personal = (await h.svc.add("用户偏好邮件", "偏好", true))!;
+    h.extract = JSON.stringify({
+      operations: [],
+      pages: [{ page: note.path, anchor: "联系人", text: "- 李经理负责售后", ids: [personal.id] }],
+    });
+    await h.svc.afterTurn("C", [msg("user", "华东机械的李经理负责售后")]);
+    if (!direct) {
+      const [pending] = h.svc.pending();
+      assert.equal(pending.page?.sourceIds, undefined);
+      assert.equal(await h.svc.approve(pending.id), true);
+    }
+    assert.match(h.notes.find({ id: note.id })!.content, /李经理负责售后/);
+    assert.equal(h.svc.getMemory(personal.id)?.content, personal.content);
+  }
+});

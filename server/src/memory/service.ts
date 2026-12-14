@@ -394,6 +394,7 @@ export class MemoryService {
     }
     // 查询向量的维度和库里的不一致（例如刚换了模型还没重建完）时，向量分数自然为 -1
 
+    const initialChunks = this.chunks;
     let cands: SearchHit[] = [];
     if (scope === "all" || scope === "memories") {
       const now = Date.now();
@@ -452,7 +453,15 @@ export class MemoryService {
         }
       }
     }
-    return { hits: top.slice(0, limit), degraded };
+    // 重排期间可能发生修改、删除或小节失效。更新会替换对象，旧分数不能给新版本。
+    if (this.invalidating.size) await this.settled();
+    const now = Date.now();
+    const memories = new Set(this.memories);
+    const chunks = initialChunks === this.chunks ? null : new Set(this.chunks);
+    const valid = top.filter(({ memory, chunk }) => memory
+      ? memories.has(memory) && !isExpired(memory, now) && (!memory.stale || opts.includeStale)
+      : chunk && (!chunks || chunks.has(chunk)));
+    return { hits: valid.slice(0, limit), degraded };
   }
 
   /// 每轮对话开始前调用：核心资料 + 相关记忆 + 相关资料
@@ -471,6 +480,7 @@ export class MemoryService {
       this.search(q, { limit: wanted * 2, excludeConv: convId, includeCore: false, includeStale: true }),
       new Promise<typeof timedOut>((res) => { timer = setTimeout(() => res(timedOut), RECALL_BUDGET); }),
     ]).finally(() => { if (timer !== undefined) clearTimeout(timer); });
+    r.core = this.coreItems();
     r.degraded = degraded;
     const reranked = hits.some((h) => h.rerank != null);
     for (const h of hits) {
@@ -953,7 +963,7 @@ export class MemoryService {
     }
     const r = applyToSection(page.content, p.anchor, p.action, this.withProvenance(p));
     const saved = await notes.save(page.id, page.path, page.rev, r.content);
-    if (p.sourceIds?.length) {
+    if (p.from == null && p.sourceIds?.length) {
       const ids = p.sourceIds.filter((id) => this.memories.some((m) => m.id === id && !isKnowledge(m)));
       if (ids.length) {
         await this.apply(ids.map((id) => ({ op: "delete", id })), batch, null, `已写进页面「${pageName(saved.path)}」`);
@@ -1113,7 +1123,7 @@ export class MemoryService {
       .map((p) => `- ${p.path}（类型：${p.type}${p.headings.length ? `；小节：${p.headings.join("、")}` : ""}）`).join("\n");
   }
 
-  /// 对话后提取出的页面修改建议：默认进待确认列表；默认直接写进页面（页面有历史版本兜底，读过外部内容的一轮也一样）；设置里关掉时进待确认列表
+  /// 默认直接写入页面。读过外部内容或关闭直接写入时，先等用户确认。
   private async suggestPages(convId: string, title: string, pages: PageSuggestion[], batch: string, untrusted: boolean): Promise<void> {
     const st = this.settings;
     const list = pages.map((p) => ({ ...p, from: title }));
@@ -1455,6 +1465,13 @@ export class MemoryService {
       // 提炼期间页面又改了：这次的结果不算，等下一次（保持过期）
       const latest = notes.get(noteId);
       if (!latest || latest.rev !== page.rev) { this.scheduleDerive(noteId, full); return; }
+      const fresh = items.filter((t) => !old.some((m) => m.content === t));
+      let vs: (Float32Array | null)[] = fresh.map(() => null);
+      if (fresh.length && e) {
+        try { vs = await e.embed(fresh); } catch { /* 之后补算 */ }
+        // 等向量时也可能发生保存或删除。复核之后再同步替换整节，避免复活旧事实。
+        if (notes.get(noteId)?.rev !== page.rev) { this.scheduleDerive(noteId, true); return; }
+      }
       const source = { noteId, path: page.path, anchor, hash, rev: page.rev };
       const now = Date.now();
       for (const m of old) {
@@ -1468,10 +1485,7 @@ export class MemoryService {
           changed = true;
         }
       }
-      const fresh = items.filter((t) => !old.some((m) => m.content === t));
       if (fresh.length) {
-        let vs: (Float32Array | null)[] = fresh.map(() => null);
-        if (e) { try { vs = await e.embed(fresh); } catch { /* 之后补算 */ } }
         fresh.forEach((content, i) => {
           const m: MemoryItem = {
             id: crypto.randomUUID().slice(0, 8).toLowerCase(), content, category: page.type || "实体", core: false,
@@ -1993,7 +2007,7 @@ export class MemoryService {
           let out = degraded ? `（${degraded}）\n` : "";
           hits.forEach((h, i) => {
             if (h.memory) {
-              out += `\n${i + 1}. [记忆] ` + line(h.memory, tz());
+              out += `\n${i + 1}. [记忆] ` + this.promptLine(h.memory, tz());
             } else if (h.chunk) {
               const c = h.chunk;
               const src = c.source === "document" ? `文档「${c.title}」` : c.source === "note" ? `笔记「${c.title}」` : c.title;
