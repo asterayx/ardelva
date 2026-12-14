@@ -26,7 +26,7 @@ function Directory({org}:{org:string}){
     return ()=>c.abort();
   },[org]);
   const rows=members.filter(m=>(!group||m.groups.includes(group))&&
-    (m.name||m.userId).toLowerCase().includes(q.trim().toLowerCase()));
+    [(m.name||m.userId),m.email].join(" ").toLowerCase().includes(q.trim().toLowerCase()));
   return <section className="section">
     <div className="section-head"><h2>{t("成员")} · {rows.length}</h2></div>
     <div className="demo-filter">
@@ -38,7 +38,7 @@ function Directory({org}:{org:string}){
     </div>
     {error&&<p role="alert">{error}</p>}
     <div className="list">{rows.map(m=><div className="demo-member" key={m.userId}>
-      <span>{m.name||m.userId}</span>
+      <span>{m.name||m.userId}{m.email && <small className="demo-contact">{m.email}</small>}</span>
       <small>{groups.filter(g=>m.groups.includes(g.id)).map(g=>g.name).join(" · ")||"—"}</small>
       <small>{m.role==="owner"?t("所有者"):m.role==="admin"?t("管理员"):t("普通成员")}</small>
     </div>)}</div>
