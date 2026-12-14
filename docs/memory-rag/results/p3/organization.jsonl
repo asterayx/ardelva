@@ -1,0 +1,3 @@
+{"rooms":1,"passages":5000,"lexicalAndRankMs":[[20,335],[30,160],[42,257],[16,177]],"partial":[false,false,false,false]}
+{"rooms":2,"passages":10000,"lexicalAndRankMs":[[18,237],[16,197],[14,175],[17,222]],"partial":[true,true,true,true]}
+{"rooms":10,"passages":50000,"lexicalAndRankMs":[[15,182],[17,161],[22,184],[15,169]],"partial":[true,true,true,true]}

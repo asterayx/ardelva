@@ -1,0 +1,144 @@
+// Synthetic only. Use the same lexical writes, ranking and ACL checks as the Org.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { fakeSql } from "./memory-helpers";
+import { activeService, EmbeddingClient, RerankClient } from "../src/memory/retrieval";
+import { defaultConfig } from "../src/defaults";
+import { candidates, rankPassages } from "../src/org/knowledge";
+import { KnowledgeIndex, materialize, signatureFor } from "../src/org/knowledgeIndex";
+import { backfillPostings, initPostings, lookup } from "../src/rag/postings";
+import { exactHits, identifiers } from "../src/rag/lexical";
+
+function fixture(){
+  const db=fakeSql();
+  db.exec(`CREATE TABLE spaces(id TEXT PRIMARY KEY,name TEXT,archived INTEGER);
+    CREATE TABLE space_items(id TEXT PRIMARY KEY,space TEXT,kind TEXT,rev INTEGER,title TEXT,deleted INTEGER,extra TEXT,modified INTEGER);
+    CREATE TABLE space_versions(item TEXT,rev INTEGER,text TEXT);
+    CREATE TABLE document_access(item TEXT PRIMARY KEY,inherit INTEGER);
+    CREATE TABLE document_grants(item TEXT,subject TEXT);
+    INSERT INTO spaces VALUES('a','A',0),('b','B',0)`);
+  const cfg=defaultConfig(false,{baseURL:"https://example.invalid/v1"});
+  const model=activeService(cfg,"embedding")!;
+  const index=new KnowledgeIndex({sql:db,transactionSync:fn=>fn()},()=>model,async()=>"");
+  function seed(id:string,body:string,room="a"){
+    db.exec("INSERT INTO space_items VALUES(?,?,'note',1,'合同',0,'{}',1)",id,room);
+    db.exec("INSERT INTO space_versions VALUES(?,1,?)",id,body);
+    materialize(db,id,1,body);
+  }
+  return {db,cfg,model,index,seed};
+}
+
+test("Shared postings support upgrade, bounded backfill, update, deletion and raw FTS punctuation",()=>{
+  const db=fakeSql();
+  db.exec(`CREATE TABLE memory_chunks(title,context,content)`);
+  for(const body of ["编号 A-17x", "编号 A-17X"])db.exec("INSERT INTO memory_chunks VALUES('采购','',?)",body);
+  assert.ok(initPostings(db,"memory_chunks"));
+  assert.equal(backfillPostings(db,"memory_chunks",1),false);
+  assert.equal(lookup(db,"memory_chunks","A-17x"),null);
+  assert.ok(backfillPostings(db,"memory_chunks",1));
+  const exact=()=>{
+    const lookupCode=lookup(db,"memory_chunks",'"A-17x" OR * NOT',"exact")!;
+    return db.exec(lookupCode.sql,...lookupCode.bindings).toArray();
+  };
+  assert.deepEqual(exact(),[{rowid:1}]);
+  db.exec("UPDATE memory_chunks SET content='新编号 A-17x' WHERE rowid=2");
+  db.exec("DELETE FROM memory_chunks WHERE rowid=1");
+  assert.ok(backfillPostings(db,"memory_chunks"));
+  assert.deepEqual(exact(),[{rowid:2}]);
+  db.exec("DELETE FROM memory_chunks");
+  assert.deepEqual(exact(),[]);
+  assert.equal(exactHits(identifiers("单号 A-17x"),"A-17X 或 A-17xx"),0);
+});
+
+test("No FTS5 extension leaves a usable fallback and never masks unrelated errors",()=>{
+  const missing={exec(){throw Error("no such module: fts5")}} as unknown as SqlStorage;
+  assert.equal(initPostings(missing,"team_passages"),false);
+  assert.equal(lookup(missing,"team_passages","hi"),null);
+  const full={exec(){throw Error("disk full")}} as unknown as SqlStorage;
+  assert.throws(()=>initPostings(full,"team_passages"),/disk full/);
+});
+
+test("Exact ID survives case variants, document ACL and room filter before the postings cap",async()=>{
+  const {db,seed,cfg}=fixture();
+  for(let i=0;i<40;i++)seed("case"+i,"合同编号 ABC-784");
+  seed("target","合同编号 AbC-784");
+  const denied=[];
+  for(let i=0;i<64;i++){
+    denied.push("hidden"+i);
+    seed(denied[i],"合同编号 AbC-784");
+    seed("other"+i,"合同编号 AbC-784","b");
+    seed("more"+i,"合同编号 ABC-784");
+  }
+  const question="合同编号 AbC-784 在哪里？";
+  const run=()=>candidates(db,["a"],question,denied);
+  const batch=run();
+  assert.equal(batch.docs[0].id,"target");
+  assert.equal(batch.partial,false);
+  assert.equal(batch.complete,false);
+  cfg.services=[];
+  const ranked=await rankPassages(db,batch.docs,question,cfg,async()=>"",docs=>{
+    assert.ok(docs.every(d=>d.space==="a" && !denied.includes(d.id)));
+  },["a"],denied,false,new AbortController().signal);
+  assert.equal(ranked.sources[0].id,"target");
+  db.exec("UPDATE space_items SET deleted=1 WHERE id='target'");
+  assert.ok(run().docs.every(d=>d.id!=="target"));
+});
+
+test("Rotating bounded semantic scan reaches the tail independently and exposes partial coverage",async t=>{
+  const {db,seed,cfg,model}=fixture();
+  cfg.services=[model];
+  for(let i=0;i<80;i++)seed("d"+i,"无关");
+  db.exec("UPDATE team_passages SET signature=?,vector=?",signatureFor(model),Float32Array.of(0,1).buffer);
+  db.exec("UPDATE team_passages SET vector=? WHERE id='d79'",Float32Array.of(1,0).buffer);
+  t.mock.method(EmbeddingClient.prototype,"embedOne",async()=>Float32Array.of(1,0));
+  t.mock.method(Math,"random",()=>0.999);
+  const run=async(limit:number)=>{
+    const pool=candidates(db,["a"],"蔷薇");
+    assert.ok(!pool.docs.some(d=>d.id==="d79"));
+    return rankPassages(db,pool.docs,"蔷薇",cfg,async()=>"",()=>{},["a"],[],false,new AbortController().signal,limit);
+  };
+  const limited=await run(3),full=await run(80);
+  assert.ok(limited.partial && !full.partial);
+  assert.equal(limited.sources[0].id,"d79");
+  assert.equal(full.sources[0].id,"d79");
+  assert.deepEqual(limited.methods,["全文","向量"]);
+});
+
+test("Authorization revoked during credential wait blocks rerank",async t=>{
+  const {db,seed,cfg}=fixture();
+  seed("one","甲");seed("two","乙");
+  cfg.services=[activeService(cfg,"rerank")!];
+  let calls=0,revoked=false;
+  t.mock.method(RerankClient.prototype,"rerank",async()=>{calls++; return []});
+  const pool=candidates(db,["a"],"甲");
+  await assert.rejects(rankPassages(db,pool.docs,"甲",cfg,async()=>{revoked=true;return ""},
+    ()=>{if(revoked)throw Error("revoked")},["a"],[],true,new AbortController().signal),/revoked/);
+  assert.equal(calls,0);
+});
+
+test("Approval date survives reconfiguration, revoked or expired facts never reach embedding",async t=>{
+  const {db,seed,index}=fixture();
+  seed("fact","合成定价");
+  const at=Date.now()+60_000;
+  const change=(extra:object)=>db.exec("UPDATE space_items SET kind='memory',extra=? WHERE id='fact'",
+    JSON.stringify({approved:true,approvedRev:1,...extra}));
+  let calls=0;
+  t.mock.method(EmbeddingClient.prototype,"embed",async()=>{calls++;return [Float32Array.of(1,0)]});
+  change({effectiveFrom:at});
+  await index.run();
+  assert.equal(index.next(),at);
+  assert.equal(candidates(db,["a"],"定价").docs.length,0);
+  index.configure(true);
+  assert.equal(index.next(),at);
+  change({approvedRev:2});
+  await index.run();
+  assert.equal(index.next(),null);
+  change({effectiveUntil:Date.now()-1});
+  await index.run();
+  assert.equal(index.next(),null);
+  assert.equal(calls,0);
+  change({effectiveFrom:Date.now()-1});
+  await index.run();
+  assert.equal(calls,1);
+  assert.equal(candidates(db,["a"],"定价").docs[0].id,"fact");
+});
