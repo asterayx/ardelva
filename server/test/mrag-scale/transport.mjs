@@ -4,7 +4,7 @@
 import {connect,sensitiveHeaders} from "node:http2";
 import assert from "node:assert/strict";
 
-export function transport(ticket,open=connect) {
+export function transport(ticket,open=connect,observe=()=>{}) {
   assert.match(ticket,/^[a-zA-Z0-9_-]{43}$/);
   let client;
   function close(){
@@ -36,6 +36,9 @@ export function transport(ticket,open=connect) {
         headersMs=performance.now()-started;
         routerMs=Number(headers["x-scale-router-ms"]);
         status=headers[":status"];
+        // Keep the three-letter region only, never the unique request ID.
+        const region=/^[a-f0-9]{16,32}-([A-Z]{3})$/.exec(headers["cf-ray"]??"")?.[1];
+        if(region)observe(region);
       });
       stream.on("data",data=>{
         length+=data.length;
@@ -65,6 +68,7 @@ export function transport(ticket,open=connect) {
 export function hosted(ticket,report,open=connect,post=fetch,{perUser=false}={}) {
   const clients=new Map();
   let opened=0;
+  const regions=new Map();
   const sendH2=(input,signal)=>{
     // ABI shares user zero's connection. No preconnect or extra traffic.
     const slot=perUser && input.op!=="abi"?input.user:0;
@@ -73,7 +77,7 @@ export function hosted(ticket,report,open=connect,post=fetch,{perUser=false}={})
       const session=open(origin);
       opened++;
       return session;
-    }));
+    },region=>regions.set(region,(regions.get(region)??0)+1)));
     return clients.get(slot).send(input,signal);
   };
   let active;
@@ -106,7 +110,7 @@ export function hosted(ticket,report,open=connect,post=fetch,{perUser=false}={})
   return {
     close(){
       for(const client of clients.values())client.close();
-      if(perUser)report({op:"close",protocol:"h2",slots:clients.size,opened});
+      if(perUser)report({op:"close",protocol:"h2",slots:clients.size,opened,...(regions.size?{regions:Object.fromEntries(regions)}:{})});
       clients.clear();
     },
     async send(input,signal){

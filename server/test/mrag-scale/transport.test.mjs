@@ -171,3 +171,22 @@ test("per-user H2 cannot silently switch to a shared HTTP pool",async()=>{
   assert.equal(fallback,0);
   tx.close();
 });
+
+test("reports aggregate edge region without a request identifier",async()=>{
+  const events=[],client=new EventEmitter();
+  client.destroy=()=>{};
+  client.request=()=>{
+    const stream=new EventEmitter();
+    stream.end=()=>{
+      stream.emit("response",{":status":200,"cf-ray":"a123456789abcdef-SJC"});
+      stream.emit("data",Buffer.from("{}"));
+      stream.emit("end");
+    };
+    return stream;
+  };
+  const tx=hosted(fixture,r=>events.push(r),()=>client,()=>assert.fail(),{perUser:true});
+  await tx.send({op:"abi"},AbortSignal.timeout(1000));
+  tx.close();
+  assert.deepEqual(events.at(-1).regions,{SJC:1});
+  assert.ok(!JSON.stringify(events).includes("a123456789abcdef"));
+});

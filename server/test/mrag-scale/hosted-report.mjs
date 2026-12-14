@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {STAGES} from "./load.mjs";
-import {checkEvidence} from "./load-check.mjs";
+import {checkEvidence,evidenceProfile,evidenceTarget} from "./load-check.mjs";
 
 export function inspect(events,{through="pilot",staticCheck=true}={}){
   assert.ok(Object.hasOwn(STAGES,through));
@@ -15,7 +15,8 @@ export function inspect(events,{through="pilot",staticCheck=true}={}){
   }
   if(staticCheck)assert.deepEqual(read("abi"),{ok:true,denseRows:512});
   const stages=[];
-  for(const [stage,spec] of Object.entries(STAGES)){
+  let contract;
+  for(const stage of Object.keys(STAGES)){
     const prep=read("prepare");
     assert.ok(prep.stage===stage && prep.ms>=0);
     const rows=[];
@@ -23,6 +24,13 @@ export function inspect(events,{through="pilot",staticCheck=true}={}){
     const start=rows[0],end=rows.at(-1);
     assert.equal(start?.phase,"setup");
     assert.equal(start.stage,stage);
+    const spec=evidenceProfile(start);
+    if(!stages.length)contract=start.contract;
+    assert.equal(start.contract,contract,"mixed load contracts");
+    if(contract==="tiers-v2"){
+      assert.ok(staticCheck,"tiers-v2 requires ABI check");
+      assert.equal(start.revokeAtEnd,true);
+    }
     for(const [k,v] of Object.entries(spec))assert.deepEqual(start[k],v);
     assert.deepEqual(start.domains,["personal","org"]);
     assert.deepEqual(start.targets,{personal:150,org:500});
@@ -30,11 +38,17 @@ export function inspect(events,{through="pilot",staticCheck=true}={}){
     assert.equal(end.stage,stage);
     const clean=read("cleanup");
     assert.deepEqual(clean,{stage,expected:spec.users+1,removed:spec.users+1});
-    const hot=rows.filter(x=>x.phase==="hot").map(({domain,cycle,level,n,p95,failed,counts})=>({domain,cycle,level,n,p95,failed,counts}));
+    const summarize=phase=>rows.filter(x=>x.phase===phase).map(({domain,cycle,level,n,p95,failed,counts,targetMs})=>{
+      assert.equal(targetMs,evidenceTarget(start,domain,level));
+      return {domain,cycle,level,n,p95,failed,counts,...(contract?{targetMs}:{})};
+    });
+    const hot=summarize("hot");
     const inventory=rows.filter(x=>x.phase==="verify");
     const bytes=inventory.length===clean.expected && inventory.every(x=>Number.isSafeInteger(x.bytes)&&x.bytes>0)
       ?inventory.reduce((sum,x)=>sum+x.bytes,0):null;
-    stages.push({stage,ok:end.ok,prepMs:prep.ms,bytes,hot,cleaned:clean.removed,violations:end.violations});
+    stages.push({stage,ok:end.ok,prepMs:prep.ms,bytes,hot,
+      ...(contract?{contract,recovery:summarize("recovery")}:{}),
+      cleaned:clean.removed,violations:end.violations});
     if(end.ok!==true){
       assert.ok(end.violations.length>0 && at===events.length);
       return {stages,through,ok:false,fullMatrix:false,complete24h:false};

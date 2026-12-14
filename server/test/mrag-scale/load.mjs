@@ -1,17 +1,18 @@
 // Transport-independent synthetic load. The adapter owns the isolated target,
 // fixture, identities, gold hit check and revocation/restore transaction.
 import assert from "node:assert/strict";
+import { targetMs } from "./tiers.mjs";
 import { setImmediate as defer, setTimeout as sleep } from "node:timers/promises";
 
 const profile = (users,personalSize,orgSize,levels,rounds,samples) =>
   Object.freeze({users,personalSize,orgSize,levels:Object.freeze(levels),rounds,samples});
 export const STAGES = Object.freeze({
   smoke: profile(1,1000,5000,[1],1,10),
-  isolation: profile(50,1000,5000,[1,10,50],1,50),
+  isolation: profile(50,1000,5000,[1,10,20,50],1,100),
   pilot: profile(10,10000,50000,[1,10],1,100),
-  full: profile(50,50000,500000,[1,10,50],3,100),
+  full: profile(50,50000,500000,[1,10,20,50],3,100),
 });
-const targets = {personal:150,org:500};
+const targets = Object.freeze({personal:targetMs("personal",10),org:targetMs("org",10)});
 const clock = () => performance.now();
 const round = n => Math.round(n*1000)/1000;
 const positiveInt = (n,max) => Number.isInteger(n) && n>=1 && n<=max;
@@ -26,8 +27,8 @@ function config(opts) {
   assert.ok(positiveInt(users,50) && positiveInt(personalSize,50000) && positiveInt(orgSize,500000));
   assert.ok(positiveInt(rounds,10) && positiveInt(samples,1000));
   assert.ok(Array.isArray(levels) && levels.length && levels[0]===1);
-  assert.ok(levels.every((n,i)=>[1,10,50].includes(n) && n<=users && samples%n===0 && (!i || levels[i-1]<n)));
   if(stage==="full") assert.deepEqual(spec,STAGES.full,"full requires the complete matrix");
+  assert.ok(levels.every((n,i)=>STAGES.full.levels.includes(n) && n<=users && samples%n===0 && (!i || levels[i-1]<n)));
   return {stage,...spec};
 }
 
@@ -66,6 +67,11 @@ function faults(op,result,size) {
   const v=result.value;
   if(!v || typeof v!=="object" || Array.isArray(v)) return ["malformed"];
   if(v.forbidden===true) return ["forbidden"];
+  // A busy response cannot count as a hit, even if a transport adapter
+  // supplies other apparently successful fields alongside the refusal.
+  if(v.status===429 || v.throttled===true || v.rateLimited===true) return ["throttled"];
+  if(["overLimit","throttled","rateLimited","ok"].some(k=>v[k]!==undefined && typeof v[k]!=="boolean"))
+    return ["malformed"];
   if(op==="query" && v.forbidden!==false) return ["malformed"];
   if(v.ok===false || v.overLimit===true) return [v.overLimit===true?"resource":"failed"];
   if(op==="verify") return v.ok===true && v.count===size ? [] : ["inventory"];
@@ -97,8 +103,8 @@ export async function runLoad(opts) {
   const sizeOf=domain=>domain==="org"?orgSize:personalSize;
   const record=row=>emit({...row,elapsedMs:round(clock()-began)});
   const failed=()=>violations.size>0;
-  let queries=0, hot=0, ticks=0, cold=0, soakStart;
-  await record({phase:"setup",stage,users,personalSize,orgSize,domains,levels,rounds,samples,
+  let queries=0, hot=0, recovery=0, ticks=0, cold=0, soakStart;
+  await record({phase:"setup",contract:"tiers-v2",stage,users,personalSize,orgSize,domains,levels,rounds,samples,
     timeoutMs,maintenanceMs,revokeAtEnd,soakSeconds,soakIntervalMs,targets,startedAt:new Date().toISOString()});
 
   async function control(op,domain,user,index=0) {
@@ -136,10 +142,12 @@ export async function runLoad(opts) {
     const elapsed=clock()-started, times=rows.map(r=>r.ms);
     queries+=rows.length;
     if(phase==="hot") hot+=rows.length;
+    if(phase==="recovery") recovery+=rows.length;
     const confirmedCold=rows.filter(r=>r.value?.cold===true).length;
     if(phase==="first") cold+=confirmedCold;
     const p95=percentile(times,.95);
-    if(phase!=="first" && p95>targets[domain]) {
+    const limit=phase==="first"?null:targetMs(domain,level);
+    if(limit!==null && p95>limit) {
       counts.p95=1;
       violations.add("p95");
     }
@@ -173,9 +181,9 @@ export async function runLoad(opts) {
     }
     await record({phase,domain,cycle,level,firstIndex,n:rows.length,planned:n,confirmedCold,
       p50:round(percentile(times,.5)),p95:round(p95),p99:round(percentile(times,.99)),max:round(Math.max(...times)),
-      targetMs:phase==="first"?null:targets[domain],ms:round(elapsed),qps:round(1000*rows.length/Math.max(.001,elapsed)),
+      targetMs:limit,ms:round(elapsed),qps:round(1000*rows.length/Math.max(.001,elapsed)),
       failed:rows.filter(r=>r.errors.length).length,counts,...extra,
-      ...(phase!=="soak" || failed()?{samplesMs:times.map(round)}:{})});
+      samplesMs:times.map(round)});
   }
 
   for(const domain of domains) {
@@ -192,6 +200,12 @@ export async function runLoad(opts) {
   matrix: for(const level of levels) for(let cycle=1;cycle<=rounds;cycle++) for(const domain of domains) {
     if(failed()) break matrix;
     await measure(domain,"hot",level,samples,cycle);
+  }
+  // Observe the return to normal load immediately after both stress
+  // streams. No extra warmup, retries or waiting for the queue to drain.
+  if(levels.includes(50)) for(const domain of domains) {
+    if(failed()) break;
+    await measure(domain,"recovery",10,100,1);
   }
   if(revokeAtEnd) for(const domain of domains) {
     if(!failed()) await control("revoke",domain,0);
@@ -232,7 +246,8 @@ export async function runLoad(opts) {
   }
   if(signal?.aborted) violations.add("aborted");
   const soakMs=soakStart===undefined?0:clock()-soakStart;
-  const fullMatrix=!failed() && stage==="full" && domains.length===2 && hot===1800;
+  const fullMatrix=!failed() && stage==="full" && domains.length===2 &&
+    hot===2*STAGES.full.levels.length*STAGES.full.rounds*STAGES.full.samples && recovery===200;
   const summary={phase:"end",stage,ok:!failed(),queries,hot,cold,ticks,soakMs:round(soakMs),
     fullMatrix,
     complete24h:fullMatrix && soakSeconds===86400 && soakMs>=86400000,

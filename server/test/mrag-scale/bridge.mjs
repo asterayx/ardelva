@@ -8,6 +8,7 @@ import {connect,createServer} from "node:http2";
 import {once} from "node:events";
 import {Miniflare,convertV4MiniflareOptions} from "miniflare";
 import {hosted} from "./transport.mjs";
+import {pathSample} from "./path.mjs";
 import {drive} from "./drive.mjs";
 const cfg=JSON.parse(readFileSync("dist/demo/scale.json"));
 const job=JSON.parse(readFileSync("dist/demo-scale/wrangler.json"));
@@ -50,11 +51,23 @@ await once(server,"listening");
 const client=hosted(ticket,row=>console.error(JSON.stringify(row)),()=>connect("http://127.0.0.1:"+server.address().port),()=>assert.fail(),{perUser:true});
 try {
   await mf.ready;
+  assert.equal(cfg.vars.SCALE_RELEASE,job.vars.RUN);
+  for(const [run,status] of [[job.vars.RUN,204],[crypto.randomUUID(),404]]){
+    const check=await mf.dispatchFetch(url,{method:"HEAD",headers:{"x-scale-release":run}});
+    assert.equal(check.status,status);
+  }
+  const mismatch=await mf.getWorker(job.name);
+  const refused=await mismatch.fetch("https://synthetic/run",{method:"POST",headers:{"x-scale-release":crypto.randomUUID()},body:'{"op":"abi"}'});
+  assert.equal(refused.status,409);
+  await refused.text();
   const res=await mf.dispatchFetch(url,{method:"POST",body:'{"op":"abi"}'});
   assert.equal(res.status,404);
   await res.text();
   const result=await drive(client.send,process.argv.includes("--isolation")?"isolation":"smoke",(event,data)=>console.log(JSON.stringify({event,data})));
   if(!result.ok)process.exitCode=1;
+  if(result.ok || result.violations.join()==="p95"){
+    console.error(JSON.stringify(await pathSample(client.send,1,1,10)));
+  }
   assert.equal(outbound,0);
   console.error(JSON.stringify({anonymous:res.status,outbound}));
 } finally {

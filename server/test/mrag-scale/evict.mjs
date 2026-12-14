@@ -2,7 +2,8 @@
 import assert from "node:assert/strict";
 import {Miniflare,convertV4MiniflareOptions} from "miniflare";
 import {modules} from "./bundle.mjs";
-const name="isolated",run=crypto.randomUUID(),stage="smoke",domain="org",size=5000;
+const pilot=process.argv.includes("--pilot");
+const name="isolated",run=crypto.randomUUID(),stage=pilot?"pilot":"smoke",domain="org",size=pilot?50000:5000;
 const before=process.argv.includes("--before");
 let outbound=0;
 const mf=new Miniflare(convertV4MiniflareOptions({
@@ -19,7 +20,7 @@ async function call(op,index=0){
   return res.json();
 }
 async function batch(op){
-  for(let i=0;i<20;i++){
+  for(let i=0;i<=size/1000;i++){
     const value=await call(op);
     if(value.done===true)return value;
   }
@@ -36,12 +37,17 @@ try{
     if(reset)await mf.unsafeEvictDurableObject(name,"BenchStore",{name:key});
     for(let i=0;i<rooms;i++)await mf.unsafeEvictDurableObject(name,"RetrievalShard",{name:JSON.stringify(["mrag-v1",owner,"r"+i])});
     const start=performance.now(),res=await call("query");
-    log({rooms,reset,ms:performance.now()-start,...res});
+    const ms=performance.now()-start;
+    log({stage,size,rooms,reset,ms,...res});
+    assert.ok(ms<4000);
     assert.equal(res.found,true);
     assert.equal(res.forbidden,false);
     assert.equal(res.partial,before && rooms>0);
     if(before && rooms)await batch("prepare");
-    if(!before)assert.equal(res.recoveredRooms,rooms);
+    if(!before){
+      assert.equal(res.recoveredRooms,rooms);
+      assert.equal(res.restoreSteps,rooms*(pilot?20:2));
+    }
   }
   const probe=await batch("revoke");
   log({probe});
