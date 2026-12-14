@@ -1,10 +1,17 @@
-== all ==
+== all-final ==
 ℹ tests 808
 ℹ pass 808
 ℹ fail 0
 ℹ cancelled 0
 ℹ skipped 0
-ℹ duration_ms 119749.787288
+ℹ duration_ms 53784.243951
+== unit-final ==
+ℹ tests 33
+ℹ pass 33
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ duration_ms 1222.365304
 == strict ==
 ℹ tests 33
 ℹ pass 33
@@ -30,5 +37,5 @@
 Demo SSO, local personal CRUD/persistence, viewer isolation, dashboard, members, spaces, table and logout passed
 == team ==
 ✓ memory metadata, narrow viewport, local dates, validation, approval with predecessor and stale confirmation
-== host-alt ==
+== selfhost-verified ==
 [selfhost-e2e] ALL PASSED

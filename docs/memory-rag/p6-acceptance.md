@@ -30,8 +30,9 @@
 
 首轮引用 97.22% 未过 98%。融合排序会让弱双通道匹配占满候选池。后续只在有重排时为强向量候选保留最多四分之一名额，精确编号优先，总条数不增加。[联网配对](results/quality-live-paired.json)找回 Q044、Q046、Q057、Q061，无丢失。两轮并行度分别为 3 和 4，模型输出有随机性，不能把所有差异归因于改动。Q051 返回包装说明而金标只要求“泡棉”，Q069 多返回英文冠词，均按原规则判错。20 道负题仍全部返回候选，正确拒答来自生成环节。[离线配对](results/quality-offline-paired.json)提升 1.67 个百分点，仍未达到 95% 目标。不能把纯词法降级视为等价替代。
 
-本轮使用同一冻结集排查问题，复测只能说明回归结果。完整样本由 Agent 合成，缺少双人盲标与仲裁。评测生成固定使用检索证据，未覆盖全部工具或线上历史。另有两项独立实测。
+本轮使用同一冻结集排查问题，复测只能说明回归结果。完整样本由 Agent 合成，缺少双人盲标与仲裁。评测生成固定使用检索证据，未覆盖全部工具或线上历史。另有三项独立实测。
 
+- [独立冻结的 48 道个人笔记题](transfer.md)实际调用嵌入和重排。首位 46/48，前六 48/48，全部指定干扰项也进了前六。两道同义表述题需注意住宅与商铺、播客发布与录制的差别。未测生成或引用，未并入原有 200 题。
 - [个人提取与使用](results/p6-memory-live.txt)覆盖九轮输入、更正、虚构和转写纠错。新会话召回苏州，当前消息搬往南京时回答南京。
 - [组织十成员](results/p6-org-live.txt)使用隔离 Worker，每个成员独立标记，10/10 核对单号、余额和修订通过。首字 P95 8606 ms，完成 P95 9054 ms。
 
@@ -67,7 +68,7 @@ NO_PROXY=localhost,127.0.0.1 node --use-env-proxy test/mrag-demo-workerd.mjs --l
 MRAG_PARALLEL=4 MRAG_SHA=$(git rev-parse HEAD) node --use-env-proxy --import tsx test/mrag-quality/run.mjs --live --answers --strict
 ```
 
-- [本地回归摘要](results/p6-regression.txt)记录集成过程中实际执行的套件，部分先于最后一轮 Web 变更。另见[组织治理](results/p6-governance.json)、[修订与删除](results/p6-boundaries.json)、[本地索引](results/p6-index.json)。旧指针计数 1，过滤后无旧正文返回或送重排。
+- [本地回归摘要](results/p6-regression.txt)记录集成过程中实际执行的套件。最终集成重跑通过 808 项单元测试、类型检查与自托管重启测试。另见[组织治理](results/p6-governance.json)、[修订与删除](results/p6-boundaries.json)、[本地索引](results/p6-index.json)。旧指针计数 1，过滤后无旧正文返回或送重排。
 - [本地 Demo 构建实测](results/p6-workerd-live.json)使用一次性模拟用户，写入合成编号，验证嵌入、重排、Quick Ask 和删除。Quick Ask 显式注入经检索验证的证据，不测自动召回。删除后按 ID 返回 404，日志等元数据可能保留。
 - [本地 50 个独立对象](results/capacity/local-fifty-users.json)每人一条独有记忆，使用相同问题，模型由本机替身模拟。1/10/50 各一批，61 次检索均仅返回本人条目。50 并发 P95 528 ms。样本太少，不作托管容量依据。
 - [大库实测](capacity.md)另测同一对象的队列，个人 5 万段带条件及组织 50 万段混合 50 同时入队 P95 约 90.26 秒和 60.47 秒，组织有部分覆盖。应先解决串行瓶颈，复测授权与覆盖，再验收 50 人共 300 万段的托管成本、持续写入、重建及 24 小时稳定性。尚无标准 8 vCPU/16 GiB 自托管实测，不能给出达标规格。
