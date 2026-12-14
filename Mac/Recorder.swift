@@ -82,7 +82,7 @@ final class Recorder {
 
     private func begin(_ meeting: () async throws -> Meeting) async {
         guard !isRecording, !busy else { return }
-        guard Account.shared.signedIn else { error = String(localized: "请先登录"); return }
+        guard let source = Account.shared.api else { error = String(localized: "请先登录"); return }
         busy = true
         error = nil
         notice = nil
@@ -92,7 +92,7 @@ final class Recorder {
             return
         }
         do {
-            guard let owner = await Account.shared.verifyRecordingOwner() else { throw API.Failure.http(0, String(localized: "请重新登录后录音")) }
+            guard let owner = await Account.shared.verifyRecordingOwner(), Account.shared.matches(source) else { throw API.Failure.http(0, String(localized: "请重新登录后录音")) }
             let m = try await meeting()
             guard Account.shared.recordingOwner == owner else { throw CancellationError() }
             try startCapture(m, owner: owner)

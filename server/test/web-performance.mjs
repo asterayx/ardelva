@@ -16,7 +16,10 @@ const messages = Array.from({ length: 2000 }, (_, i) => ({
   id: crypto.randomUUID().toUpperCase(), role: i % 2 ? "assistant" : "user", toolCalls: [],
   text: "第 " + i + " 条消息" + (i % 2 ? "\n\n**进度** 已完成。" : ""), createdAt: Date.now() + i,
 }));
-const dev = await startDevServer(18773);
+// This rendering fixture supplies metadata only. The sync adapter would
+// require 10,000 matching document bodies. Exercise replication separately
+// with real documents in ssot-recovery.mjs and recovery-e2e.mjs.
+const dev = await startDevServer(18773,"embed-test-token",{},"PERSONAL_STORAGE=server\n");
 let browser;
 try {
   browser = await launchBrowser();

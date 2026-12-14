@@ -61,7 +61,10 @@ enum MeetingAPI {
         try await api.request("GET", "/meetings", as: List.self).meetings
     }
     static func open(_ api: CloudAPI, _ input: Input) async throws -> Opened {
-        try await api.request("POST", "/meetings", body: input, as: Opened.self)
+        let result = try await api.request("POST", "/meetings", body: input, as: Opened.self)
+        guard let current = ServerAssist.current(), CloudAccount.endpoint(current.base) == api.base,
+              current.token == api.token else { throw CancellationError() }
+        return result
     }
     static func get(_ api: CloudAPI, _ id: String) async throws -> CloudMeeting {
         try await api.request("GET", "/meetings/\(CloudAPI.segment(id))", as: One.self).meeting
@@ -132,6 +135,12 @@ final class MeetingStore {
         return CloudAPI(base: s.base, token: s.token)
     }
 
+    func resetForAccountChange() {
+        meetings.removeAll()
+        version += 1
+        MeetingRecorder.shared.accountChanged()
+    }
+
     var recordingOwner: String? {
         guard let api, let identity = Keychain.account, identity.token(for: api.base) == api.token else { return nil }
         return identity.scope
@@ -173,6 +182,7 @@ final class MeetingRecorder {
     /// helper：Mac 上交给了 Ardelva 录音助手在录（App 自己不录）
     enum State: Equatable { case idle, recording, interrupted, helper }
     private(set) var state: State = .idle
+    private var captureOwner: String?
     private(set) var meetingID: String?
     private(set) var title = ""
     /// 这次录音开始的时间（打断后继续算新的一次）
@@ -208,11 +218,13 @@ final class MeetingRecorder {
     func start(_ m: CloudMeeting, from notePath: String? = nil) async throws {
         if state == .recording || state == .helper { return }
         guard let owner = MeetingStore.shared.recordingOwner else { throw Failure(message: String(localized: "请重新登录后录音")) }
+        captureOwner = owner
         // Mac 上先交给录音助手（能分出「我 / 对方」）；没装、没登录同一个账号、开不了时 App 自己录
         if Self.onMac, await startInHelper(m, from: notePath ?? m.notePath) { return }
         guard await AVAudioApplication.requestRecordPermission() else {
             throw Failure(message: String(localized: "没有麦克风权限：请在「设置 > Ardelva」里允许使用麦克风"))
         }
+        guard captureOwner == owner, MeetingStore.shared.recordingOwner == owner else { throw CancellationError() }
         try await AudioSessionQueue.activate()
         meetingID = m.id
         title = m.title
@@ -238,6 +250,7 @@ final class MeetingRecorder {
     /// 打断后继续（算新的一次录音，时间接着会议的时间轴）
     func resume() async {
         guard state == .interrupted, let id = meetingID else { return }
+        guard let captureOwner, captureOwner == MeetingStore.shared.recordingOwner else { stop(); return }
         let m = MeetingStore.shared.meetings.first { $0.id == id }
             ?? CloudMeeting(id: id, eventKey: nil, title: title, start: nil, noteId: "", notePath: nil, transcriptId: "", transcriptPath: nil,
                             chunks: .init(pending: 0, done: 0, failed: 0, recordedMs: 0))
@@ -245,7 +258,13 @@ final class MeetingRecorder {
         do { try await start(m) } catch { self.error = error.localizedDescription; stop() }
     }
 
+    func accountChanged() {
+        if state != .idle { stop() }
+        captureOwner = nil
+    }
+
     func stop() {
+        captureOwner = nil
         if state == .helper {
             if let id = meetingID, let url = URL(string: "ardelva-recorder://stop?meeting=\(id)") { UIApplication.shared.open(url) }
             state = .idle
@@ -294,7 +313,7 @@ final class MeetingRecorder {
                 self.finishWaiting(m.id, false)
             }
         }
-        guard ok else { return false }
+        guard ok, captureOwner == MeetingStore.shared.recordingOwner, captureOwner != nil else { return false }
         meetingID = m.id
         title = m.title
         startedAt = Date()
@@ -324,7 +343,7 @@ final class MeetingRecorder {
 
     /// 开录音引擎：麦克风的声音交给 TrackWriter（转成 16 kHz、在停顿处切段、写 m4a）；打开了实时字幕时每帧也交给字幕
     private func beginEngine(owner: String) async throws {
-        guard MeetingStore.shared.recordingOwner == owner else { throw CancellationError() }
+        guard captureOwner == owner, MeetingStore.shared.recordingOwner == owner else { throw CancellationError() }
         guard let id = meetingID else { return }
         let session = self.session, start = Int64(sessionStart.timeIntervalSince1970 * 1000)
         let caps = liveCaptions ? MeetingCaptions { [weak self] text in self?.caption = text } : nil
@@ -357,6 +376,13 @@ final class MeetingRecorder {
             }
         } catch {
             throw Failure(message: String(localized: "无法开始录音（麦克风可能正被其他 App 占用）"))
+        }
+        // Starting the engine suspends on the audio queue. Never attach live
+        // captions to the new login if the session changed in the meantime.
+        guard captureOwner == owner, MeetingStore.shared.recordingOwner == owner, self.session == session else {
+            AudioSessionQueue.later { box.engine.inputNode.removeTap(onBus: 0); box.engine.stop() }
+            writer.finish()
+            throw CancellationError()
         }
         engine = box.engine
         self.writer = writer

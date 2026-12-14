@@ -1488,10 +1488,13 @@ struct NoteDetailView: View {
             defer { if let tmp { try? FileManager.default.removeItem(at: tmp); importingAudio = false } }
             do {
                 try await flushForCommand()
+                let session = notes.library.session
                 let source = try await notes.confirmedSources(path)
-                guard let api = MeetingStore.shared.api, let rev = source.revisions[source.id] else { throw CancellationError() }
+                guard notes.library.session == session, let api = MeetingStore.shared.api, let rev = source.revisions[source.id] else { throw CancellationError() }
                 let r = try await MeetingAPI.open(api, .init(noteId: source.id, expectedRev: rev))
                 if let tmp, let audio { try await MeetingAPI.importAudio(api, r.meeting.id, file: tmp, name: audio.lastPathComponent) }
+                guard session == notes.library.session, MeetingStore.shared.api?.token == api.token,
+                      MeetingStore.shared.api?.base == api.base else { throw CancellationError() }
                 MeetingStore.shared.upsert(r.meeting)
                 if record { try await MeetingRecorder.shared.start(r.meeting, from: path) }
                 await notes.sync()

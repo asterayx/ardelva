@@ -104,16 +104,25 @@ final class Account: NSObject, ASWebAuthenticationPresentationContextProviding {
         }
     }
 
+    func matches(_ source: API) -> Bool {
+        api?.base == source.base && api?.token == source.token
+    }
+
     func logout() async {
+        let old = api
         recordingOwner = nil
-        if let api { _ = try? await api.raw("POST", "/auth/logout", authenticated: true, prefix: "") }
+        Recorder.shared.stop()
+        MeetingStore.shared.resetForAccountChange()
         token = ""
         userName = nil
         Secrets.delete(Self.tokenKey)
+        if let old { _ = try? await old.raw("POST", "/auth/logout", authenticated: true, prefix: "") }
     }
 
     private func save(base: String, token: String) {
         recordingOwner = nil
+        Recorder.shared.stop()
+        MeetingStore.shared.resetForAccountChange()
         self.base = base
         self.token = token
         UserDefaults.standard.set(base, forKey: Self.baseKey)
