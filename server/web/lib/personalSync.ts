@@ -233,7 +233,7 @@ export async function personalRequest(path:string,init:RequestInit) {
       check();
     }
     const response=await fetch("/api"+path,init);
-    if (response.ok && write && !path.endsWith("/send")) {
+    if (response.ok && write && !path.endsWith("/send") && !path.startsWith("/links")) {
       check();
       await synchronize().catch(()=>{}); // 服务器已接受命令，不能因拉取失败再次执行。
     }
