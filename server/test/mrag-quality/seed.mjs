@@ -52,7 +52,7 @@ function ocr(text) {
   };
 }
 
-async function extract({id,title,content,kind}) {
+export async function extract({id,title,content,kind}) {
   const bytes=["pdf","scan"].includes(kind) ? pdf(kind==="scan"?"":content)
     : makeFile(kind,{title,content,sheets:[{name:"验收",rows:[["项目","依据"],[title,content]]}],
         slides:[{title:"封面",bullets:["合成测试"]},{title,bullets:[content]}]}).bytes;
