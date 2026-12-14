@@ -164,3 +164,14 @@ test("missing confidentiality result fails even with a correct target",async()=>
   assert.deepEqual(result.violations,["malformed"]);
   assert.equal(result.hot,0);
 });
+
+test("aligned query timing is diagnostic only, no arbitrary metadata reaches the trace",async()=>{
+  const {rows,result}=await exercise({call:req=>({...pass(req),objectMs:1200,routerMs:1300,headersMs:1400,
+    finishMs:1,vectorScans:0,requestedRows:req.index,privateField:"must stay local"})});
+  assert.equal(result.ok,true);
+  const sample=rows.find(r=>r.phase==="hot"&&r.domain==="personal");
+  assert.equal(sample.timing.objectMs.length,sample.n);
+  assert.deepEqual(sample.requestedRows,sample.samplesMs.map((_,i)=>sample.firstIndex+i));
+  assert.ok(sample.timing.dispatchMs.every(t=>t>=0));
+  assert.ok(!JSON.stringify(rows).includes("must stay local"));
+});

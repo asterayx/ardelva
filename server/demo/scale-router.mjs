@@ -1,6 +1,7 @@
 // This module is only linked into a tagged Demo release. The private Worker
 // receives no Demo bindings, cookies, bearer tokens or other request headers.
 export async function scaleRoute(req,env) {
+  const entered=performance.now();
   const url=new URL(req.url);
   if(url.pathname!=="/api/mrag-scale")return null;
   const refuse=()=>new Response(null,{status:404});
@@ -20,5 +21,6 @@ export async function scaleRoute(req,env) {
     res=await env.SYNTHETIC.fetch("https://synthetic/run",{method:"POST",body:data});
   } catch {return new Response(null,{status:503});}
   if(!res.ok)return new Response(null,{status:502});
-  return new Response(res.body,{headers:{"content-type":"application/json","cache-control":"no-store"}});
+  return new Response(res.body,{headers:{"content-type":"application/json","cache-control":"no-store",
+    "x-scale-router-ms":String(performance.now()-entered)}});
 }

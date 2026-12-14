@@ -107,3 +107,25 @@ test("malformed success is final and retains the HTTP status",async()=>{
   assert.deepEqual(events,[{op:"abi",protocol:"h2",status:200}]);
   tx.close();
 });
+
+test("query keeps only numeric intervals from the authenticated response",async()=>{
+  const client=new EventEmitter();
+  client.destroy=()=>{};
+  client.request=()=>{
+    const stream=new EventEmitter();
+    stream.end=()=>{
+      stream.emit("finish");
+      stream.emit("response",{":status":200,"x-scale-router-ms":"11","x-internal":fixture});
+      stream.emit("data",Buffer.from('{"found":true,"objectMs":9}'));
+      stream.emit("end");
+    };
+    return stream;
+  };
+  const tx=transport(fixture,()=>client);
+  const result=await tx.send({op:"query"},AbortSignal.timeout(1000));
+  assert.equal(result.routerMs,11);
+  assert.equal(result.objectMs,9);
+  assert.ok(result.finishMs>=0 && result.headersMs>=result.finishMs);
+  assert.ok(!JSON.stringify(result).includes(fixture));
+  tx.close();
+});
