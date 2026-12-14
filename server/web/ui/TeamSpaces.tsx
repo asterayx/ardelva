@@ -14,7 +14,7 @@ import { CompanyTree, FolderItems, isResource, RoomTree, KnowledgeAsk } from "./
 import { TeamAssistant } from "./TeamAssistant";
 import { TeamDirectory, SpaceStructure, pathName } from "./TeamDirectory";
 import { TeamActivity } from "./TeamActivity";
-import { useState, useEffect, useRef, type ReactNode } from "react";
+import { useState, useEffect, useRef, useMemo, useLayoutEffect, type ReactNode } from "react";
 import {
   X, Download, Ellipsis, MessageSquare, Users, Trash2, LayoutTemplate, Puzzle, Search,
   ChevronRight,
@@ -1345,7 +1345,7 @@ function Detail({
       discussion={()=>showPanel("discussion")} activity={()=>setActivity(true)} access={()=>manage(true)}
       properties={()=>{inspect(true);setEdit(true)}} details={()=>showPanel("details")} createTask={()=>createTask(true)}/>
   </>;
-  const discussion=panel==="discussion" ? <Discussion key={item.id} {...{s,item,submit}} canPost={rank>=1} editor={editor} close={()=>showPanel(undefined)}/> : undefined;
+  const discussion=panel==="discussion" ? <Discussion key={item.id} {...{s,item,submit,base}} canPost={rank>=1} editor={editor} close={()=>showPanel(undefined)}/> : undefined;
   const heading=<NetworkTitle parent={parent} title={item.title} exit={exit}/>;
   return <>
     {status}{node}
@@ -1393,13 +1393,14 @@ function Detail({
 }
 
 function Discussion({
-  close,item,
+  close,item,base,
   s,
   submit,
   canPost,
   editor,
 }: {
   close:()=>void;
+  base:string;
   item: Entry;
   s: SpaceData;
   submit: Send;
@@ -1426,22 +1427,44 @@ function Discussion({
       if (opener?.isConnected) opener.focus({preventScroll:true});
     };
   }, []);
-  useEffect(() => {
-    list.current?.scrollTo({top:list.current.scrollHeight});
-  }, [item.comments.length]);
+  type Page = Pick<Entry,"comments"|"commentsBefore">;
+  const [older,setOlder] = useState<Page & {source:Entry}>();
+  const previous = older?.source===item ? older : undefined;
+  const cursor = previous ? previous.commentsBefore : item.commentsBefore;
+  const anchor = useRef(0);
+  const comments = useMemo(()=>[...(previous?.comments ?? []),...item.comments],[previous,item]);
+  const byID = useMemo(()=>new Map(comments.map(c=>[c.id,c.text.slice(0,120)])),[comments]);
+  useLayoutEffect(() => {
+    const el=list.current;
+    if (el) el.scrollTop = el.scrollHeight - (previous ? anchor.current : 0);
+  }, [comments,previous]);
+  async function earlier() {
+    if (!cursor) return;
+    const page = await api<Page>("GET",base+"/detail/"+item.id+"?commentsBefore="+cursor);
+    if (!list.current) return;
+    anchor.current = list.current.scrollHeight-list.current.scrollTop;
+    setOlder({source:item, comments:[...page.comments,...(previous?.comments??[])],commentsBefore:page.commentsBefore});
+  }
   const [text, change] = useState("");
   const [reply, setReply] = useState("");
   const [mention, notify] = useState("");
   const [sources, include] = useState<string[]>([]);
   const { run, busy, failure } = useAction();
+  const attempt=useRef<{key:string;id:string} | null>(null);
+  function operation(key:string) {
+    if (attempt.current?.key!==key) attempt.current={key,id:crypto.randomUUID()};
+    return attempt.current.id;
+  }
   const send = (op: string) =>
     run(async () => {
-      await submit(op, { text, reply, mention, sources });
+      const key=JSON.stringify([item.id,op,text,reply,mention]);
+      await submit(op, { text, reply, mention, sources, ...(op==="comment"?{operation:operation(key)}:{}) });
+      attempt.current=null;
       change("");
       setReply("");
       notify("");
     });
-  const quoted = (id: string) => item.comments.find((c) => c.id === id)?.text.slice(0, 120);
+  const quoted = (id: string) => byID.get(id);
   const dismiss=()=>{if(!busy&&(!text||window.confirm(t("放弃未保存的修改？"))))close()};
   return (
     <aside ref={pane} className="discussion-pane" aria-label={t("讨论")} onKeyDown={e=>{
@@ -1453,13 +1476,14 @@ function Discussion({
         else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first?.focus()}
       }
     }}>
-      <header className="discussion-head"><MessageSquare size={17}/><strong>{t("讨论")}</strong><span className="discussion-count">{item.comments.length}</span>
+      <header className="discussion-head"><MessageSquare size={17}/><strong>{t("讨论")}</strong><span className="discussion-count">{item.commentCount ?? item.comments.length}</span>
         <button className="icon-btn" aria-label={t("关闭")} disabled={busy} onClick={dismiss}><X size={18}/></button>
       </header>
       <div className="discussion-context" title={item.title}>{item.title.split("/").at(-1)}</div>
       <div className="discussion-messages" ref={list}>
       {!item.comments.length && <div className="discussion-empty"><MessageSquare size={28} strokeWidth={1.25}/><p>{t("暂无评论")}</p><small>{t("在下方写下评论或问题，开始讨论。")}</small></div>}
-      {item.comments.map((c) => (
+      {cursor && <button type="button" className="btn sm ghost" disabled={busy} onClick={()=>run(earlier)}>{t("查看更早的消息")}</button>}
+      {comments.map((c) => (
         <div className="team-message" key={c.id}>
           <div className="team-line">
             <strong>{c.ai ? "AI" : person(s.people, c.author)}</strong>
@@ -1468,7 +1492,7 @@ function Discussion({
               {formatTime(c.created)} {c.resolved ? t("已解决") : ""}
             </small>
           </div>
-          {c.reply && <blockquote>{quoted(c.reply)}</blockquote>}
+          {c.reply && <blockquote>{quoted(c.reply) ?? c.quoted}</blockquote>}
           <p>{c.text}</p>
           <div className="team-line">
             {canPost && (
@@ -1487,7 +1511,7 @@ function Discussion({
               <button
                 className="btn sm ghost"
                 disabled={busy}
-                onClick={() => run(() => submit("resolve", { comment: c.id }))}
+                onClick={() => run(() => submit("resolve", { comment:c.id, resolved:!c.resolved, version:c.version??0, operation:operation(JSON.stringify([item.id,c.id,c.version])) }))}
               >
                 {c.resolved ? t("重新打开") : t("解决")}
               </button>

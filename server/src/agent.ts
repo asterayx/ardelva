@@ -189,6 +189,10 @@ export class UserAgent extends DurableObject<Env> {
         return subject?.kind === "folder" ? this.notes.folderApproval(subject, tool, args) : null;
       },
       pageContext: async (c, history) => env.PERSONAL_STORAGE === "local" && c.folder ? "请使用本机 folder_note 工具读取所选文件夹，不得访问服务器个人库。" : [this.notes.contextFor(c, history), this.tables.contextFor(c)].filter(Boolean).join("\n\n"),
+      checkSources: c => {
+        if (c.revisions && !this.notes.matchesVersions(c.revisions)) throw new Error("文件已变化，请核对后重试");
+        if (c.table?.seq!==undefined && !this.tables.matchesSource(c.table)) throw new Error("表格或选区已变化，请刷新后重试");
+      },
       pageFiles: (c) => this.notes.filesFor(c),
       finished: (run, status, lastText) => {
         this.reportUsage(run.logId);
@@ -1501,6 +1505,14 @@ export class UserAgent extends DurableObject<Env> {
             if ((revisions && !this.notes.matchesVersions(revisions)) ||
                 (precondition && !this.notes.matchesVersions(JSON.parse(precondition))))
               return fail("文件已变化，请核对同步后的内容再重试",409);
+            // Persist the transport precondition with the message so retries,
+            // delayed execution and resumed runs see the same input identity.
+            if (precondition && msg.context) msg.context.revisions={...revisions,...JSON.parse(precondition)};
+            const table=msg.context?.table;
+            if (table) {
+              table.seq ??= this.tables.seq();
+              if (!this.tables.matchesSource(table)) return fail("表格或选区已变化，请刷新后重试",409);
+            }
             const evidence=body.localEvidence;
             if(msg.context?.local && (typeof evidence!=="string" || !evidence || evidence.length>220000))
               return fail("本机笔记内容无效或过长，请缩小范围",400);

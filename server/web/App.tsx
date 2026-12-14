@@ -124,7 +124,8 @@ export function App() {
     const resume = (e: PageTransitionEvent) => { if (e.persisted && auth.changed()) reset(); };
     window.addEventListener("pageshow", resume);
     const token = auth.token;
-    API.me().then(me => token === auth.token ? signedIn(me.userId,me.personalStorage,me.demoOrg) : reset()).catch(async e => {
+    (token ? auth.exchange(token) : API.me()).then(me => !auth.token ? signedIn(me.userId,me.personalStorage,me.demoOrg) : reset()).catch(async e => {
+      if (token && e instanceof APIError && e.status === 401 && token === auth.token) auth.clear();
       if(location.hostname==="demo.ardelva.com")await health;
       if (e instanceof APIError && e.status === 409) setLoginFailure(e.message);
       setState("out");
@@ -194,10 +195,8 @@ function Login({ mode, onDone, initialError }: { initialError?: string | null; m
     setBusy(true);
     setError(null);
     try {
-      const res = await fetch("/api/me", { headers: { authorization: "Bearer " + token.trim() }, credentials: "omit" });
-      if (!res.ok) throw new Error((await res.json().catch(() => null))?.error || String(res.status));
-      const me = await res.json();
-      auth.set(token.trim());
+      const me = await auth.exchange(token.trim());
+      setToken("");
       onDone(me.userId,me.personalStorage);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));

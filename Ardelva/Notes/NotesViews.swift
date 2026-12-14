@@ -1,3 +1,4 @@
+import QuickLook
 import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
@@ -185,6 +186,8 @@ struct NotesFolderView: View {
     @State private var pickingDocs = false
     @State private var importStatus: String?
     @State private var confirmDelete: NotesStore.Item?
+    @State private var previewRecovery: URL?
+    @State private var removeRecovery: URL?
     @State private var showQuickOpen = false
     @State private var pickTemplate = false
     @State private var showSettings = false
@@ -245,12 +248,34 @@ struct NotesFolderView: View {
                     Label("本机待同步 \(notes.pendingCount) 项", systemImage: "icloud.and.arrow.up")
                         .appFont(.footnote).foregroundStyle(Theme.secondaryInk)
                 }
+                if folder.isEmpty && !notes.blockedPaths.isEmpty {
+                    DisclosureGroup("未能同步的文件") {
+                        ForEach(notes.blockedPaths, id: \.self) { path in
+                            Text(path).textSelection(.enabled)
+                        }
+                    }.appFont(.footnote)
+                }
                 if folder.isEmpty && !notes.recoveryFiles.isEmpty {
                     DisclosureGroup("已删除文件的本机恢复稿") {
                         ForEach(notes.recoveryFiles, id: \.self) { file in
-                            ShareLink(item: file) {
-                                Label(file.lastPathComponent, systemImage: "square.and.arrow.up")
+                            HStack {
+                                Button(file.lastPathComponent) { previewRecovery = file }
+                                Spacer()
+                                Menu {
+                                    Button("预览") { previewRecovery = file }
+                                    Button("另存为新文件") {
+                                        act {
+                                            let saved = try notes.restoreRecovery(file)
+                                            if file.pathExtension.lowercased() == "md" { open(saved) }
+                                            else { importStatus = saved }
+                                        }
+                                    }
+                                    ShareLink(item: file)
+                                    Button("删除恢复稿", role: .destructive) { removeRecovery = file }
+                                } label: { Image(systemName: "ellipsis.circle") }
+                                .accessibilityLabel("更多")
                             }
+                            .buttonStyle(.borderless)
                         }
                     }
                     .appFont(.footnote)
@@ -384,6 +409,14 @@ struct NotesFolderView: View {
                     .background(.regularMaterial, in: Capsule()).padding(.bottom, 24)
                     .onTapGesture { importStatus = nil }
             }
+        }
+        .quickLookPreview($previewRecovery)
+        .onChange(of: notes.library.session) { _, _ in previewRecovery = nil; removeRecovery = nil }
+        .confirmationDialog("永久删除这份本机恢复稿？", isPresented: Binding(
+            get: { removeRecovery != nil }, set: { if !$0 { removeRecovery = nil } }
+        ), titleVisibility: .visible, presenting: removeRecovery) { file in
+            Button("删除恢复稿", role: .destructive) { act { try notes.discardRecovery(file) } }
+            Button("取消", role: .cancel) {}
         }
         .alert(promptTitle, isPresented: Binding(get: { prompt != nil }, set: { if !$0 { prompt = nil } })) {
             TextField("名字", text: Binding(get: { prompt?.value ?? "" }, set: { prompt?.value = $0 }))
@@ -1481,10 +1514,13 @@ struct NoteDetailView: View {
             defer { if let tmp { try? FileManager.default.removeItem(at: tmp); importingAudio = false } }
             do {
                 try await flushForCommand()
-                _ = try await notes.confirmedSources(path)
-                guard let api = MeetingStore.shared.api else { return }
-                let r = try await MeetingAPI.open(api, .init(notePath: path))
+                let session = notes.library.session
+                let source = try await notes.confirmedSources(path)
+                guard notes.library.session == session, let api = MeetingStore.shared.api, let rev = source.revisions[source.id] else { throw CancellationError() }
+                let r = try await MeetingAPI.open(api, .init(noteId: source.id, expectedRev: rev))
                 if let tmp, let audio { try await MeetingAPI.importAudio(api, r.meeting.id, file: tmp, name: audio.lastPathComponent) }
+                guard session == notes.library.session, MeetingStore.shared.api?.token == api.token,
+                      MeetingStore.shared.api?.base == api.base else { throw CancellationError() }
                 MeetingStore.shared.upsert(r.meeting)
                 if record { try await MeetingRecorder.shared.start(r.meeting, from: path) }
                 await notes.sync()

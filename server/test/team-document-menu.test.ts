@@ -48,3 +48,20 @@ test("direct document grantees can pin without obtaining folder access",()=>{
   call("outsider","POST","pin/"+id,{pinned:false});
   assert.equal((spaces.run("outsider","GET",["spaces","pins"],{}) as any).items.length,0);
 });
+
+test("万条讨论按 50 条翻页，跨页引用保留，翻页时复查权限",()=>{
+  const {db,call,id}=setup();
+  db.exec(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<10000)
+    INSERT INTO space_comments(item,id,author,text,created,reply,resolved,ai)
+    SELECT ?,'c'||i,'owner','正文'||i,10,CASE WHEN i=10000 THEN 'c1' END,0,0 FROM n`,id);
+  const first=call("reader","GET","detail/"+id);
+  assert.equal(first.commentCount,10000);
+  assert.equal(first.comments.length,50);
+  assert.equal(first.comments.at(-1).quoted,"正文1");
+  const next={commentsBefore:first.commentsBefore};
+  const second=call("reader","GET","detail/"+id,next);
+  assert.equal(second.comments.at(-1).id,"c9950");
+  assert.equal(second.text,undefined);
+  db.exec("DELETE FROM space_grants WHERE subject='u:reader'");
+  assert.throws(()=>call("reader","GET","detail/"+id,next),{status:404});
+});

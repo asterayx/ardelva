@@ -99,6 +99,9 @@ try {
     const { revision } = await dev.api("POST", "/links/preview", ref);
     const { link } = await dev.api("POST", "/links", { ...ref, mode: "fixed", revision, public: true });
     await page.goto(dev.base + "/notes/" + ref.source);
+    // The server created this file while the local replica was on another
+    // page. Wait for its own menu, not the library menu shown during sync.
+    await page.locator(".notes-main .topbar").getByText("撤销快照-" + engine, { exact: true }).waitFor();
     const requestDelete = async () => {
       await page.locator(".notes-main .topbar .row-menu > button").click();
       await button("删除", page.locator(".notes-main .pop-menu")).click();

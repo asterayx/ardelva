@@ -242,6 +242,23 @@ async function main() {
     assert.equal(macSessions.find((s) => s.current).name, "测试 Mac");
     log("mac login ok");
 
+    // The platform shell passes its existing credential once. The browser
+    // continues with the same revocable session and never needs a JS token.
+    const shellWeb=new Browser();
+    const exchangeHeaders={"x-ardelva-browser":"1",authorization:"Bearer "+mac.body.token};
+    assert.equal((await shellWeb.get(BASE+"/api/me",{...exchangeHeaders,origin:"https://other.example"})).status,403);
+    assert.equal(shellWeb.jar.ardelva_session,undefined);
+    const accepted=await shellWeb.get(BASE+"/api/me",exchangeHeaders);
+    assert.equal(accepted.status,200);
+    assert.match(accepted.headers.get("set-cookie"),/HttpOnly/);
+    assert.equal((await (await shellWeb.api("GET","/me")).json()).userId, "lt-alice01");
+    const fixedWeb=new Browser();
+    const fixed=await fixedWeb.get(BASE+"/api/me",{"x-ardelva-browser":"1",authorization:"Bearer "+LEGACY});
+    assert.match(fixed.headers.get("set-cookie"),/Max-Age=43200/);
+    assert.ok(!fixedWeb.jar.ardelva_session.includes(LEGACY));
+    assert.equal((await (await fixedWeb.api("GET","/me")).json()).userId,"tester");
+    log("browser credential exchange ok");
+
     // App 打开网页设置：一次性跳转码 → 网页会话（挂在 App 会话下），浏览器已登录时沿用
     const app = bearer(mac.body.token);
     const ho = async (path) => (await (await app.api("POST", "/handoff", { path })).json()).url;

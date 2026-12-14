@@ -123,7 +123,7 @@ export interface EditorHandle {
   /// 整篇换成 text，光标放到 cursor（插入模板用；可以撤销）
   replaceAll(text: string, cursor: number): void;
   /// 外面（App 的同步）把内容从 base 改成了 next：把这处修改套到编辑器当前内容上，还没存的输入保留
-  rebase(base: string, next: string, cursor?: number): void;
+  rebase(base: string, next: string, cursor?: number, revision?: number): void;
   /// 给光标所在行的待办设到期日（不是待办先变成待办），在 anchor 旁边弹出日期选择器
   setDue(anchor: HTMLElement): void;
   /// 马上保存没保存的修改；编辑器内容和服务器一致时返回 true（导出 PDF 前用）
@@ -248,7 +248,7 @@ export function NoteEditor({ source, note, nativeCopy, onOpen, onState, handle, 
     saving.current = (async () => {
       try {
         const r = await data().save({ id: note.id, path, baseRev: rev.current, content }, opts);
-        rev.current = r.note.rev;
+        rev.current = Math.max(rev.current,r.note.rev);
         if (draft.read() === sent) draft.write(undefined);
         // 保存期间编辑器被关掉了（切换了笔记）：服务器的合并结果套到关掉时的最终内容上，不再碰已销毁的编辑器
         const apply = (server: string) => {
@@ -615,7 +615,8 @@ export function NoteEditor({ source, note, nativeCopy, onOpen, onState, handle, 
           });
         },
         replaceAll,
-        rebase: (base, next, cursor) => {
+        rebase: (base, next, cursor, revision) => {
+          if (revision!==undefined) rev.current=revision;
           const doc = view.state.doc.toString();
           const local = serverChange(base, doc, null);
           // 编辑器里没有还没存的输入：和整篇替换一样，光标放到改动处

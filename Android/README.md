@@ -6,7 +6,7 @@ Capacitor 做的壳：App 里直接打开用户设置的服务器（云端版或
 
 - **连接页**（`shell/index.html`）：第一次打开时填服务器地址，壳先请求 `/api/health` 确认是 Ardelva 服务器，保存后重新启动界面，把这个地址作为 Capacitor 的 `server.url` 直接打开服务器网页。长按桌面图标选「更换服务器」回到这一页。
 - **连不上服务器**时显示提示页（`shell/offline.html`），可以重试或更换服务器。
-- **登录**：内置网页里不能做 Google 等第三方登录，所以和 iOS、Windows 一样：网页的「登录 / 注册」调用壳的 `shell_login`，壳用 Custom Tab 打开 `/auth/login?client=android`（PKCE），服务器跳回 `ardelva://auth?code=…`，壳用 verifier 兑换设备令牌，写进网页的 `localStorage["ardelva.token"]`。登录期间 App 被系统回收也没关系，verifier 存在 SharedPreferences 里。设备列表里显示为 Android。
+- **登录**：内置网页里不能做 Google 等第三方登录，所以和 iOS、Windows 一样：网页的「登录 / 注册」调用壳的 `shell_login`，壳用 Custom Tab 打开 `/auth/login?client=android`（PKCE），服务器跳回 `ardelva://auth?code=…`，壳用 verifier 兑换设备令牌，在同源页面通过 `GET /api/me` 换取 HttpOnly 会话。登录期间 App 被系统回收也没关系，verifier 存在 SharedPreferences 里。设备列表里显示为 Android。
 - **站外链接**交给系统浏览器（Capacitor 默认行为），App 里只打开服务器和内置页面。
 - **返回键**先在网页里后退，退到头时把 App 放到后台（不结束）。
 - **系统通知**：App 在后台时，任务完成、出错或需要确认都发通知，点通知回到那个对话。Android 13 起第一次连上服务器时申请通知权限。

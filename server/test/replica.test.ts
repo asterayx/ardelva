@@ -118,3 +118,88 @@ test("服务端拒绝不存在的列和错误类型，拒绝跨版本提交暂�
   assert.throws(()=>applyReplicaUpload(s.sql,seq,[item],{...batch,index:1}),{status:409});
   assert.equal(s.tables.rowsOf(t.id).length,1);
 });
+
+test("SSOT 本机删列不能隐藏另一端新行，原有行也要恢复",async()=>{
+  const a=db(),s=db(),t=create(s);
+  s.tables.insertRows(t.id,[{品名:"A",数量:10}]);
+  await sync(a,s);
+  a.tables.deleteColumn(t.id,t.columns[1].id);
+  s.tables.insertRows(t.id,[{品名:"B",数量:123}]);
+  const result=await sync(a,s);
+  assert.ok(result.conflicts.some(x=>x.id===t.id));
+  for(const d of [a,s]) {
+    assert.equal(d.tables.list()[0].columns.length,2);
+    assert.deepEqual(d.tables.rowsOf(t.id).map(x=>x.values[t.columns[1].id]),[10,123]);
+  }
+  assert.equal((await sync(a,s)).conflicts.length,0);
+});
+
+test("SSOT 强制核对保留偏离值并重建真实记录",async()=>{
+  const a=db(),s=db(),t=create(s);
+  const [row]=s.tables.insertRows(t.id,[{品名:"A",数量:10}]);
+  await sync(a,s);
+  a.sql.exec("UPDATE tbl_rows SET data=? WHERE id=?",JSON.stringify({[t.columns[1].id]:999}),row.id);
+  const res=await syncTables(a.sql,async ({since,items})=>{
+    assert.equal(items,undefined);
+    return tablePage(s.sql,since);
+  },true);
+  a.tables.replicaCommitted();
+  assert.match(JSON.stringify(res.conflicts),/999/);
+  assert.equal(a.tables.rowsOf(t.id)[0].values[t.columns[1].id],10);
+});
+
+test("SSOT 表格助理不能用失效的选区和视图",async()=>{
+  const s=db(),t=create(s);
+  const [row]=s.tables.insertRows(t.id,[{品名:"A",数量:10}]);
+  const table={id:t.id,name:t.name,rows:[row.id],seq:s.tables.seq(),view:t.views[0].id};
+  assert.ok(s.tables.matchesSource(table));
+  assert.equal(s.tables.matchesSource({...table,rows:["missing"]}),false);
+  assert.equal(s.tables.matchesSource({...table,view:"missing"}),false);
+  assert.equal(s.tables.matchesSource({...table,rows:Array(51).fill(row.id)}),false);
+  s.tables.updateRow(t.id,row.id,{数量:123});
+  assert.throws(()=>s.tables.contextFor({table}),/已变化/);
+});
+
+test("表格来源忽略无关表，关联表修改及未知版本必须拒绝",()=>{
+  const {tables}=db();
+  const a=tables.createTable({name:"销售"}),b=tables.createTable({name:"客户"}),c=tables.createTable({name:"费用"});
+  tables.addColumn(a.id,{name:"客户",type:"relation",target:{table:b.id}});
+  const ref={id:a.id,name:a.name,seq:tables.seq()};
+  tables.insertRows(c.id,[{}]);
+  assert.ok(tables.matchesSource(ref));
+  assert.equal(tables.matchesSource({...ref,seq:tables.seq()+1}),false);
+  tables.insertRows(b.id,[{}]);
+  assert.equal(tables.matchesSource(ref),false);
+  assert.equal(tables.list().find(x=>x.id===c.id)?.rows,1);
+});
+
+test("200 张表一次分组读取，删列检查覆盖万行表的最后一条",()=>{
+  const {sql,tables}=db(),t=create({sql,tables});
+  const item=tablePage(sql,0).items[0];
+  assert.ok("definition" in item);
+  sql.exec(`WITH RECURSIVE n(i) AS (VALUES(2) UNION ALL SELECT i+1 FROM n WHERE i<200)
+    INSERT INTO tbl_tables(id,name,columns,rev,seq,created,mtime) SELECT 't'||i,'表'||i,'[]',1,i,1,1 FROM n`);
+  sql.exec(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<10000)
+    INSERT INTO tbl_rows(id,table_id,ord,data,rev,seq,created,mtime)
+    SELECT 'r'||i,?,i,CASE WHEN i=10000 THEN ? ELSE '{}' END,1,i+200,1,1 FROM n`,
+    t.id,JSON.stringify({[t.columns[1].id]:42}));
+  sql.exec("UPDATE tbl_meta SET v='10200' WHERE k='seq'");
+  tables.replicaCommitted();
+  const exec=sql.exec;
+  let queries=0,peak=0;
+  sql.exec=((query:string,...args:unknown[])=>{
+    queries++;
+    const result=exec(query,...args);
+    peak=Math.max(peak,result.rowsRead);
+    return result;
+  }) as typeof exec;
+  const list=tables.list();
+  assert.equal(list.length,200);
+  assert.equal(list.find(x=>x.id===t.id)?.rows,10000);
+  assert.equal(queries,1);
+  peak=0;
+  assert.throws(()=>applyReplicaUpload(sql,10200,[{...item,definition:{
+    ...item.definition,columns:t.columns.slice(0,1)
+  }}]),{status:409});
+  assert.ok(peak>0 && peak<=128);
+});

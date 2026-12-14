@@ -12,7 +12,7 @@ export default defineConfig({
   root: dir("./web/embed"),
   base: "/",
   // 代码高亮只带常用语言（见 web/embed/shiki.ts）
-  resolve: { alias: [{ find: /^shiki$/, replacement: dir("./web/embed/shiki.ts") }] },
+  resolve: { alias: [{ find: /^\.\/sqliteBrowser\.js$/, replacement: "sql.js/dist/sql-asm.js" }, { find: /^shiki$/, replacement: dir("./web/embed/shiki.ts") }] },
   plugins: [react(), {
     // 编辑器里的查询块（待办、日历、页面）换成 App 算好结果的版本（web/embed/queries.tsx），不带网页那套接口和状态
     name: "ardelva-embed-queries",

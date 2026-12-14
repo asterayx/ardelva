@@ -16,7 +16,10 @@ const messages = Array.from({ length: 2000 }, (_, i) => ({
   id: crypto.randomUUID().toUpperCase(), role: i % 2 ? "assistant" : "user", toolCalls: [],
   text: "第 " + i + " 条消息" + (i % 2 ? "\n\n**进度** 已完成。" : ""), createdAt: Date.now() + i,
 }));
-const dev = await startDevServer(18773);
+// This rendering fixture supplies metadata only. The sync adapter would
+// require 10,000 matching document bodies. Exercise replication separately
+// with real documents in ssot-recovery.mjs and recovery-e2e.mjs.
+const dev = await startDevServer(18773,"embed-test-token",{},"PERSONAL_STORAGE=server\n");
 let browser;
 try {
   browser = await launchBrowser();
@@ -82,11 +85,15 @@ try {
   const treeReady = await frame();
   await report("10000 notes", treeReady);
   if (!process.env.WEB_DIST) {
+    assert.equal(await page.locator(".library-tabs:visible").count(), 1);
+    assert.equal(await page.locator(".notes-home .library-section-title").innerText(), "最近编辑");
     const library = page.locator(".sidebar .library-nav");
     await library.getByRole("tab",{name:"标签"}).click();
     await library.getByText("未归档",{exact:true}).click();
     const tree = library.locator(".personal-tree .library-children");
     assert.ok(await tree.locator(".tree-row").count() <= 150);
+    const hit = await tree.locator(".row-menu button.icon-btn").first().boundingBox();
+    assert.ok(hit && Math.min(hit.width, hit.height) >= 28);
     await tree.locator(".more-rows").click();
     assert.equal(await tree.locator(".tree-row").count(), 300);
     await library.getByRole("tab",{name:"文件"}).click();
@@ -96,20 +103,32 @@ try {
   await filter.fill("资料9999");
   await page.locator(".side-tree .tree-row").filter({ hasText: "资料9999" }).first().waitFor();
   console.log("filter ms", Math.round(await frame() - filterStart));
+  if (!process.env.WEB_DIST) {
+    await page.setViewportSize({width:390,height:844});
+    const mobile = page.locator(".notes-home .library-tabs");
+    await mobile.waitFor();
+    await mobile.getByRole("tab",{name:"标签"}).click();
+    // Mobile shares the folder state opened on desktop.
+    const folder = page.locator(".notes-home .library-folder > button").filter({hasText:"未归档"}).first();
+    assert.equal(await folder.getAttribute("aria-expanded"), "true");
+    const hit = await page.locator(".notes-home .tree-row .row-menu button.icon-btn").first().boundingBox();
+    assert.ok(hit && Math.min(hit.width, hit.height) >= 40);
+    await page.setViewportSize({width:1366,height:768});
+  }
   await page.goto(dev.base + "/c/" + id);
   await page.getByText("第 1999 条消息", { exact: false }).first().waitFor({ timeout: 60000 });
   await report("2000 messages", await frame());
   if (!process.env.WEB_DIST) {
     const chat = page.locator(".convs-main .chat");
     const earlier = chat.locator(".more-rows");
-    assert.equal(await chat.locator(".bubble").count(), 80);
+    assert.equal(await chat.locator(".bubble").count(), 32);
     await earlier.scrollIntoViewIfNeeded();
     await frame();
-    const row = page.getByText("第 1840 条消息", { exact: true });
+    const row = page.getByText("第 1936 条消息", { exact: true });
     const y = (await row.boundingBox()).y;
     await earlier.click();
     await frame();
-    assert.equal(await chat.locator(".bubble").count(), 160);
+    assert.equal(await chat.locator(".bubble").count(), 112);
     assert.ok(Math.abs((await row.boundingBox()).y - y) < 3, "翻页后阅读位置变化");
     while (await earlier.count()) await earlier.click();
     assert.equal(await chat.locator(".bubble").count(), 1000);

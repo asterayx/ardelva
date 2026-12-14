@@ -426,3 +426,16 @@ test("重新打开已有会议时，重建转写稿也发布最终文档版本",
   assert.ok(notes.seq() > before);
   assert.equal(notifications.at(-1), notes.seq());
 });
+
+test("SSOT 会议不能挂到同名替换文件或较新版本",async()=>{
+  const {m,notes}=setup();
+  const {note}=await notes.saveMd({path:"测试.md",content:"original"},"A");
+  const source={noteId:note.id,expectedRev:note.rev};
+  const changed=await notes.saveMd({...note,baseRev:note.rev,content:"changed"},"B");
+  await assert.rejects(m.open(source,"A"),/已变化/);
+  await notes.remove({id:note.id},changed.note.rev,"B");
+  const next=await notes.saveMd({path:note.path,content:"new"},"B");
+  await assert.rejects(m.open(source,"A"),/已变化/);
+  assert.equal(notes.read({id:next.note.id}).content,"new");
+  assert.equal((await m.open({noteId:next.note.id,expectedRev:next.note.rev},"A")).meeting.noteId,next.note.id);
+});

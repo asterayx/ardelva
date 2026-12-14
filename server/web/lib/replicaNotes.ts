@@ -16,6 +16,7 @@ export async function syncDocuments(db:Database, state:SyncState, remote:Remote,
   const sql = sqlAdapter(db);
   const before = sql.exec("SELECT id,path,kind,hash,size,rev,blob_key,icon FROM notes WHERE deleted=0").toArray() as Row[];
   const files = new Map<string,File>(before.map(r => [r.path,{source:r,hash:r.hash,dir:r.kind==="dir"}]));
+  const deleted = new Set<string>();
   let prefsChanged=false;
   const meta = new Map<string,NoteMeta>();
   const content = (f:File) => f.body ?? (f.source ? sql.exec("SELECT content FROM notes WHERE id=?",f.source.id).one().content as string : null);
@@ -68,6 +69,10 @@ export async function syncDocuments(db:Database, state:SyncState, remote:Remote,
     }
     const body = await response.text();
     if (response.ok) {
+      if (req.kind==="json" && req.method==="DELETE") {
+        const id=new URLSearchParams(req.path.split("?")[1]).get("id");
+        if (id) deleted.add(id);
+      }
       const result = JSON.parse(body);
       if (result.prefs) {
         const prefs=JSON.stringify(result.prefs);
@@ -100,6 +105,23 @@ export async function syncDocuments(db:Database, state:SyncState, remote:Remote,
     const data=f.blob || f.source?.blob_key ? await blob(f) : new Blob([content(f)??""]);
     writes.set(key,data);
     db.run("INSERT INTO notes_meta(k,v) VALUES(?,?)",[key,n.path]);
+  }
+  // The device transaction commits recovery blobs, metadata and cleanup
+  // together. Only a matching DELETE receipt covers the staged version.
+  const trash=sql.exec("SELECT id,batch,path,kind,hash,content,blob_key FROM note_trash").toArray();
+  for (const t of trash) {
+    const id=String(t.id), base=state.entries[id];
+    const confirmed=deleted.has(id) && base?.hash===t.hash && base?.path===t.path;
+    if (!confirmed && t.kind!=="dir") {
+      const key="recovery/"+crypto.randomUUID()+"/"+t.path;
+      const file=t.blob_key ? await readBlob(String(t.blob_key)) : new Blob([String(t.content??"")]);
+      writes.set(key,file);
+      db.run("INSERT INTO notes_meta(k,v) VALUES(?,?)",[key,String(t.path)]);
+    }
+    if (t.blob_key && !sql.exec("SELECT 1 FROM notes WHERE deleted=0 AND blob_key=?",t.blob_key).toArray().length)
+      writes.set(String(t.blob_key),null);
+    db.run("DELETE FROM note_trash WHERE id=? AND batch=?",[id,String(t.batch)]);
+    db.run("DELETE FROM note_revs WHERE note_id=? AND EXISTS (SELECT 1 FROM notes WHERE id=? AND deleted=1)",[id,id]);
   }
   const conflicts=done.notices.flatMap(n=>n.kind==="conflict"?[n]:[]);
   const next=done.state.entries;
@@ -144,5 +166,5 @@ export async function syncDocuments(db:Database, state:SyncState, remote:Remote,
       db.run("DELETE FROM note_revs WHERE note_id=? AND rev<=?",[e.id,rev-100]);
     }
   }
-  return {state:done.state,changed:prefsChanged || seq!==start,conflicts};
+  return {state:done.state,changed:prefsChanged || trash.length>0 || seq!==start,conflicts};
 }

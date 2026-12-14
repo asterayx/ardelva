@@ -10,7 +10,7 @@ import { useStore } from "../lib/store";
 import { kindOf, process } from "../lib/attachments";
 import { Composer, MessageList, sendChat } from "./Chat";
 import { Lightbox, Modal, errorText } from "./common";
-import type { TableMeta, TableView } from "../lib/tables";
+import { tableSource, type TableMeta, type TableView } from "../lib/tables";
 import { locale, t } from "../lib/i18n";
 
 const EMPTY: ChatMessage[] = [];
@@ -26,7 +26,8 @@ export function extractPrompt(table: TableMeta, text: string, hasFile: boolean):
   return t("把下面的内容按「{table}」的列整理成行，用 table_insert 加进这张表。每条记录一行；只填能从内容里确定的字段，确定不了的留空，不要编造。关联列填对方记录的名字。和表里已有的记录重复的先告诉我，不要重复加。加完列出加了哪些行。", { table: table.name }) + body;
 }
 
-export function TableAgentPanel({ table, view, selected, onClearSelected, onClose, request }: {
+export function TableAgentPanel({ sourceSeq, table, view, selected, onClearSelected, onClose, request }: {
+  sourceSeq?: number;
   table: TableMeta;
   view: TableView;
   /// 勾选的行 id
@@ -56,7 +57,7 @@ export function TableAgentPanel({ table, view, selected, onClearSelected, onClos
   const isDefaultView = view.id === table.views[0]?.id && !view.filters.length;
   const send = async (text: string, attachments: Attachment[], effort: ChatMessage["effort"]) => {
     const context: MessageContext = {
-      table: { id: table.id, name: table.name, view: view.id, rows: rows.length ? rows.slice(0, 200) : null },
+      table: { id: table.id, name: table.name, view: view.id, seq:await tableSource(table.id,view,rows,sourceSeq), rows: rows.length ? rows : null },
       output: "answer",
     };
     const id = await sendChat({
@@ -72,7 +73,7 @@ export function TableAgentPanel({ table, view, selected, onClearSelected, onClos
   useEffect(() => {
     if (!request || request.seq === handled.current || run) return;
     handled.current = request.seq;
-    void send(request.prompt, request.attachments ?? [], null);
+    void send(request.prompt, request.attachments ?? [], null).catch(e=>window.alert(errorText(e)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [request, run]);
 

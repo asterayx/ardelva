@@ -249,7 +249,7 @@ export interface MessageContext {
   /// 服务端附上每一问和助理对它的回答；给了（哪怕是空的）就只用这些，不再按选中的文字去找整次对话
   chats?: string[] | null;
   /// 在表格页的助理面板里发的：哪张表、哪个视图、选中了哪些行（服务端附上表结构和选中的行）
-  table?: { id: string; name: string; view?: string | null; rows?: string[] | null } | null;
+  table?: { id: string; name: string; seq?: number; view?: string | null; rows?: string[] | null } | null;
 }
 
 export interface Conversation {
@@ -390,6 +390,8 @@ export interface ApprovalBody { callId: string; approved: boolean }
 export interface ToolResultRecord { text: string; isError: boolean; files?: OutputFile[] | null }
 
 export interface RunRecord {
+  // Retain the initiating source even after unrelated follow-ups are drained.
+  sourceMessageId?: string;
   convId: string;
   state: RunState;
   step: number;

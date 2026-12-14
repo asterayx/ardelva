@@ -190,6 +190,7 @@ final class CloudSession {
 
     private func resetAccountTasks() {
         accountEpoch += 1
+        MeetingStore.shared.resetForAccountChange()
         disconnect()
         configTask?.cancel()
         convRetry?.cancel()

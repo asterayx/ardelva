@@ -52,7 +52,7 @@ export interface TablesDeps {
 }
 
 
-type TableRowDB = { id: string; name: string; description: string; columns: string; views: string; rev: number; seq: number; created: number; mtime: number; deleted: number };
+type TableRowDB = { row_count:number; id: string; name: string; description: string; columns: string; views: string; rev: number; seq: number; created: number; mtime: number; deleted: number };
 type RowDB = { id: string; table_id: string; ord: number; data: string; rev: number; seq: number; created: number; mtime: number; deleted: number };
 
 const TRASH_DAYS = 30;
@@ -201,8 +201,10 @@ export class TablesService extends TableReader {
       )`);
     this.d.sql.exec("CREATE INDEX IF NOT EXISTS tbl_rows_table ON tbl_rows(table_id, deleted, ord)");
     this.d.sql.exec("CREATE INDEX IF NOT EXISTS tbl_rows_seq ON tbl_rows(seq)");
+    this.d.sql.exec("CREATE INDEX IF NOT EXISTS tbl_source_changes ON tbl_rows(table_id,seq)");
     // Only opaque ids survive trash retention. A long-offline replica still needs deletions.
     this.d.sql.exec("CREATE TABLE IF NOT EXISTS tbl_removed (id TEXT PRIMARY KEY, owner TEXT, seq INTEGER UNIQUE)");
+    this.d.sql.exec("CREATE INDEX IF NOT EXISTS tbl_removed_owner ON tbl_removed(owner,seq)");
     this.d.sql.exec("CREATE TABLE IF NOT EXISTS tbl_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)");
     // 行的修改记录：谁在什么时候加、改、删了哪一行；before / after 只存变了的列（删除存整行），用来恢复
     this.d.sql.exec(`
@@ -246,8 +248,14 @@ export class TablesService extends TableReader {
     return s;
   }
 
+  private metadata(since = -1) {
+    return this.d.sql.exec<TableRowDB>(`SELECT t.*,COUNT(r.id) row_count FROM tbl_tables t
+      LEFT JOIN tbl_rows r ON r.table_id=t.id AND r.deleted=0
+      WHERE t.seq>? GROUP BY t.id ORDER BY t.seq`,since).toArray();
+  }
+
   private parseTable(r: TableRowDB): TableMeta & { deleted: number } {
-    const count = this.d.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM tbl_rows WHERE table_id = ? AND deleted = 0", r.id).toArray()[0]?.n ?? 0;
+    const count = r.row_count;
     return {
       id: r.id, name: r.name, description: r.description, columns: safeJSON<Column[]>(r.columns, []), views: safeJSON<TableView[]>(r.views, []),
       rev: r.rev, seq: r.seq, created: r.created, mtime: r.mtime, rows: count, deleted: r.deleted,
@@ -256,7 +264,7 @@ export class TablesService extends TableReader {
 
   private allMeta(): Map<string, TableMeta & { deleted?: number }> {
     if (!this.metaCache) {
-      this.metaCache = new Map(this.d.sql.exec<TableRowDB>("SELECT * FROM tbl_tables").toArray().map((r) => [r.id, this.parseTable(r)]));
+      this.metaCache = new Map(this.metadata().map((r) => [r.id, this.parseTable(r)]));
     }
     return this.metaCache;
   }
@@ -1204,7 +1212,7 @@ export class TablesService extends TableReader {
 
   /// 按 seq 增量拉取（给以后的 iOS 用）：变化的表（含删除）和行（含删除），行最多 2000 条
   changes(since: number): { seq: number; tables: (TableMeta & { deleted: boolean })[]; rows: (TableRow & { tableId: string; deleted: boolean })[]; more: boolean } {
-    const tables = this.d.sql.exec<TableRowDB>("SELECT * FROM tbl_tables WHERE seq > ? ORDER BY seq", since).toArray().map((r) => {
+    const tables = this.metadata(since).map((r) => {
       const t = this.parseTable(r);
       return { ...strip(t), deleted: !!t.deleted };
     });
@@ -1432,9 +1440,41 @@ export class TablesService extends TableReader {
   }
 
   /// 表格页助理面板发来的消息：这张表的结构、当前视图、勾选的行（小表连数据一起给）
+  // The cursor is global, but a change invalidates only tables reachable
+  // through the selected table's relation columns (including formula inputs).
+  sourceCurrent(id:string, since: number | undefined): boolean {
+    const now = this.seq();
+    if (since === undefined || !Number.isSafeInteger(since) || since < 0 || since > now) return false;
+    if (since === now) return !!this.get(id);
+    const dependencies = new Set([id]);
+    for (const key of dependencies) {
+      const table = this.get(key);
+      if (!table || table.seq > since) return false;
+      const modified = this.d.sql.exec(`SELECT 1 FROM tbl_rows WHERE table_id=? AND seq>?
+        UNION ALL SELECT 1 FROM tbl_removed WHERE owner=? AND seq>? LIMIT 1`, key,since,key,since);
+      if (modified.toArray().length) return false;
+      for (const column of table.columns) {
+        if (column.target && "table" in column.target) dependencies.add(column.target.table);
+      }
+    }
+    return true;
+  }
+
+  matchesSource(ref:NonNullable<MessageContext["table"]>):boolean {
+    const t=this.get(ref.id);
+    if (!t || !this.sourceCurrent(ref.id,ref.seq) || (ref.view && !t.views.some(v=>v.id===ref.view))) return false;
+    if (ref.rows==null) return true;
+    if (!Array.isArray(ref.rows) || ref.rows.length>50 || ref.rows.some(id=>typeof id!=="string")) return false;
+    if (!ref.rows.length) return true;
+    const params=ref.rows.map(()=>"?").join(",");
+    return this.d.sql.exec<{n:number}>(`SELECT count(*) n FROM tbl_rows WHERE table_id=? AND deleted=0 AND id IN (${params})`,
+      ref.id,...ref.rows).one().n===ref.rows.length;
+  }
+
   contextFor(ctx: MessageContext): string {
     const ref = ctx.table;
     if (!ref?.id) return "";
+    if (ref.seq!==undefined && !this.matchesSource(ref)) throw new TableError("表格或选区已变化，请刷新后重试",409);
     const en = this.d.lang?.() === "en";
     const t = this.get(ref.id);
     if (!t) {
@@ -1950,6 +1990,13 @@ export class TablesService extends TableReader {
         return json(this.createTable({ name: b.name, description: b.description, columns: Array.isArray(b.columns) ? b.columns : undefined }));
       }
     }
+    if (seg[1]==="_selected" && m==="POST") {
+      const {ids,seq,view}=await body();
+      const table=Array.isArray(ids) && ids.length===1 ? this.get(ids[0]) : null;
+      if (!table || !this.sourceCurrent(table.id,seq) || !table.views.some(v=>JSON.stringify(v)===JSON.stringify(view)))
+        throw new TableError("表格已变化，请刷新后重试",409);
+      return json({ids,seq});
+    }
     if (seg[1] === "view" && m === "POST" && seg.length === 2) { const b = await body(); return json(this.view(b.spec, b.page)); }
     if (seg[1] === "from-markdown" && m === "POST" && seg.length === 2) { const b = await body(); return json(this.fromMarkdown(String(b.name ?? ""), String(b.markdown ?? ""))); }
     if (seg[1] === "changes" && m === "GET") return json(this.changes(Number(url.searchParams.get("since")) || 0));
@@ -1990,7 +2037,7 @@ export class TablesService extends TableReader {
     }
     if (seg[2] === "query" && m === "POST") {
       const b = await body();
-      return json(this.query(id, { view: b.view, filters: b.filters, match: b.match, sorts: b.sorts, search: b.search, offset: b.offset, limit: b.limit, ids: b.ids }));
+      return json({...this.query(id, { view: b.view, filters: b.filters, match: b.match, sorts: b.sorts, search: b.search, offset: b.offset, limit: b.limit, ids: b.ids }),seq:this.seq()});
     }
     if (seg[2] === "export" && m === "GET") {
       const fmt = url.searchParams.get("format") === "xlsx" ? "xlsx" : "csv";

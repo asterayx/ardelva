@@ -156,6 +156,8 @@ export function ConversationMenu({ id, title }: { id: string; title: string }) {
 
 // MARK: 消息列表
 
+// Limit initial markdown work. Older history remains available in full pages.
+const INITIAL_MESSAGES = 64;
 const MESSAGE_PAGE = 160;
 
 export function MessageList({ id, messages, run, loading, onImage, empty, onInsert, renderAfter, wrapMessage }: {
@@ -180,7 +182,7 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
   // 仅限制渲染，完整消息仍留在 store 中供工具结果、搜索和导出使用。
   const [history, setHistory] = useState<{ id?: string; first: string }>();
   const offset = history && history.id === id ? messages.findIndex(m => m.id === history.first) : -1;
-  const first = offset >= 0 ? offset : Math.max(0, messages.length - MESSAGE_PAGE);
+  const first = offset >= 0 ? offset : Math.max(0, messages.length - INITIAL_MESSAGES);
   const anchor = useRef<{ id?: string; bottom: number } | null>(null);
   const earlier = () => {
     const el = scroller.current;
@@ -227,7 +229,13 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
   const lastUser = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i--) if (messages[i].role === "user") return messages[i].id;
   }, [messages]) ?? queued[queued.length - 1]?.id;
-  useLayoutEffect(latest, [id, lastUser]);
+  const previousUser = useRef(lastUser);
+  useLayoutEffect(() => {
+    // A knowledge stream replaces its temporary question ID on completion.
+    // Preserve the reader's position when the same turn becomes durable.
+    if (id || previousUser.current !== "pending-question") latest();
+    previousUser.current = lastUser;
+  }, [id, lastUser]);
 
   if (!id && !messages.length) {
     if (empty) return <div className="chat">{empty}</div>;
@@ -669,7 +677,14 @@ export function Composer({ draftId, starter, running, onSend, onStop, placeholde
     drafts.forEach(d => release(d.id));
     setDrafts([]);
     setNotice(null);
-    await onSend(t, atts, effortOK && effort !== "auto" ? effort : null);
+    try {
+      await onSend(t, atts, effortOK && effort !== "auto" ? effort : null);
+    } catch (e) {
+      // A preflight can reject before a message reaches the outbox.
+      setText(next => next ? t + "\n" + next : t);
+      setDrafts(next => [...ready.map(d=>({...d,previewURL:undefined})),...next]);
+      if (!(e instanceof DOMException && e.name==="AbortError")) setNotice(errorText(e));
+    }
   };
 
   const showStop = running && !canSend;

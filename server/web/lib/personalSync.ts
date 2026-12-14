@@ -80,15 +80,6 @@ async function round(user:string, consent:boolean, mass:boolean, restore:boolean
       writes.set("remote.notes",notes.state);
       writes.set("replica.local",localSeq);
     }
-    // The server now owns trash retention. Discard the staging copy only after
-    // acknowledgement, never while this device has unpushed trash.
-    const cleanTrash=saved && Number(sql.exec("SELECT count(*) n FROM note_trash").one().n)>0;
-    if (cleanTrash) {
-      for (const entry of sql.exec("SELECT blob_key FROM note_trash WHERE blob_key IS NOT NULL").toArray())
-        writes.set(String(entry.blob_key),null);
-      db.run("DELETE FROM note_trash");
-      db.run("DELETE FROM note_revs WHERE note_id IN (SELECT id FROM notes WHERE deleted=1)");
-    }
     const beforeTables = saved ? db.export() : undefined;
     let tableError: unknown;
     const tables=await syncTables(sql,async input=>{
@@ -104,7 +95,7 @@ async function round(user:string, consent:boolean, mass:boolean, restore:boolean
         writes.set("replica.pending",null);
         if (audit) writes.set("replica.audit",Date.now());
       }
-      if (notes.changed || changed || cleanTrash) writes.set("sqlite",changed?db.export():beforeTables);
+      if (notes.changed || changed) writes.set("sqlite",changed?db.export():beforeTables);
       const committed=await withLibrary(user,async store=>{
         check();
         if (await store.read("generation")!==snapshot.generation) return false;
@@ -304,7 +295,8 @@ export async function personalRequest(path:string,init:RequestInit) {
     }
     return response;
   }
-  if (!ready) await synchronize().catch(()=>{});
+  if (path==="/tables/_selected") await synchronize();
+  else if (!ready) await synchronize().catch(()=>{});
   check();
   const result=await localRequest(user,path,init);
   if (write && result.ok && !/\/(query|view|preview)(?:[?]|$)/.test(path)) schedulePersonal();
@@ -314,4 +306,70 @@ export async function personalRequest(path:string,init:RequestInit) {
     return localRequest(user,path,init);
   }
   return result;
+}
+
+// Recovery is device-owned. A restored file must go through NotesAPI like a
+// new document. Never delete a draft as a side effect of saving its copy.
+export type RecoveryItem = {
+  owner:string; key:string; name:string; blob:Blob; conflict?:string;
+};
+
+export async function recoveryItems(remove?: RecoveryItem):Promise<RecoveryItem[]> {
+  const user=auth.userId;
+  const check=()=>{
+    if (!auth.syncedLibrary || auth.changed() || auth.userId!==user || (remove && remove.owner!==user))
+      throw Error("登录身份已更新");
+  };
+  check();
+  const SQL=await engine;
+  return withLibrary(user,async store=>{
+    check();
+    const db=new SQL.Database(await store.read("sqlite") as Uint8Array);
+    try {
+      const sql=sqlAdapter(db);
+      const items:RecoveryItem[]=[];
+      for (const row of sql.exec("SELECT k,v FROM notes_meta WHERE k LIKE 'recovery/%' ORDER BY rowid DESC").toArray()) {
+        const key=String(row.k), blob=await store.read(key);
+        if (!(blob instanceof Blob)) throw Error("本机恢复稿缺失");
+        items.push({owner:user,key,name:String(row.v),blob});
+      }
+      for (const row of sql.exec("SELECT k,v FROM tbl_meta WHERE k LIKE 'conflict.%' ORDER BY rowid DESC").toArray()) {
+        const conflict=String(row.v);
+        const item=JSON.parse(conflict);
+        const name=String(item.definition?.name ?? item.table ?? item.id);
+        items.push({owner:user,key:String(row.k),name,conflict,blob:new Blob([conflict],{type:"application/json"})});
+      }
+      check();
+      if (!remove) return items;
+      const index=items.findIndex(x=>x.key===remove.key && x.conflict===remove.conflict && x.name===remove.name);
+      if (index<0) throw Error("本机内容已变化，请重新打开");
+      const [current]=items.splice(index,1);
+      const writes=new Map<string,unknown>();
+      if (current.conflict!==undefined) db.run("DELETE FROM tbl_meta WHERE k=?",[current.key]);
+      else {
+        db.run("DELETE FROM notes_meta WHERE k=?",[current.key]);
+        writes.set(current.key,null);
+      }
+      writes.set("sqlite",db.export());
+      check();
+      await store.write(writes);
+      check();
+      const conflicts=items.filter(x=>x.conflict!==undefined).length;
+      useReplica.setState({conflicts,recovery:items.length-conflicts});
+      return items;
+    } finally {db.close()}
+  });
+}
+
+export async function saveRecoveryCopy(item:RecoveryItem) {
+  if (item.conflict!==undefined) throw Error("请导出表格冲突版本");
+  const {NotesAPI}=await import("./notes");
+  const suffix=crypto.randomUUID().slice(0,8);
+  const name=item.name.split("/").at(-1)!;
+  const dot=name.lastIndexOf(".");
+  const path=(dot>0?name.slice(0,dot):name)+"-"+suffix+(dot>0?name.slice(dot):"");
+  const text=/\.md$/i.test(path) ? await item.blob.text() : undefined;
+  if (!auth.syncedLibrary || auth.changed() || auth.userId!==item.owner) throw Error("登录身份已更新");
+  if (text!==undefined) return (await NotesAPI.save({path,baseRev:0,content:text})).note.path;
+  return (await NotesAPI.upload(path,item.blob)).path;
 }

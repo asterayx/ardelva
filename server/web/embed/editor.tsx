@@ -254,7 +254,7 @@ function selTool(id: string): boolean {
 }
 
 /// 原生这边的命令（换内容、跳转、光标……）
-function cmd(name: string, a?: unknown, b?: unknown, c?: unknown): unknown {
+function cmd(name: string, a?: unknown, b?: unknown, c?: unknown, revision?: number): unknown {
   const h = current();
   const view = h?.view;
   if (!h || !view) return false;
@@ -266,7 +266,7 @@ function cmd(name: string, a?: unknown, b?: unknown, c?: unknown): unknown {
     case "insertTable": h.insertTable(); break;
     case "insertCode": h.insertCode(); break;
     case "replaceAll": h.replaceAll(String(a ?? ""), Number(b ?? 0)); break;
-    case "rebase": h.rebase(String(a ?? ""), String(b ?? ""), c === undefined ? undefined : Number(c)); break;
+    case "rebase": h.rebase(String(a ?? ""), String(b ?? ""), c === undefined ? undefined : Number(c),revision); break;
     case "jumpTo": h.jumpTo(Number(a ?? 0)); break;
     case "cursor": {
       const pos = Math.min(Math.max(0, Number(a ?? 0)), view.state.doc.length);

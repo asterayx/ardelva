@@ -78,6 +78,7 @@ export interface Meeting {
 }
 
 export interface MeetingInput {
+  expectedRev?: number;
   eventKey?: string | null;
   /// 给已有的笔记开会议记录（不新建会议笔记）：按 id 或路径
   noteId?: string | null;
@@ -260,6 +261,8 @@ export class MeetingService {
   }
 
   private async openBatch(input: MeetingInput, device: string | null): Promise<{ meeting: Meeting; created: boolean }> {
+    if (input.expectedRev!==undefined && (!input.noteId || !this.d.notes.matchesVersions({[input.noteId]:input.expectedRev})))
+      throw new MeetingError("笔记已变化，请重新选择",409);
     const key = input.eventKey?.trim() || null;
     if (!input.noteId && input.notePath) {
       const n = this.d.notes.find({ path: input.notePath });

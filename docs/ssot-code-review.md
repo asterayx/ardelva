@@ -1,5 +1,7 @@
 # Web、iOS、Mac 的 SSOT 代码审查
 
+以下是整改前的基线。[2026-12-14 全库评审、13 项整改及验证边界](full-code-review.md)
+
 2026-12-14 · [demo 基线 de1519a](https://github.com/asterayx/ardelva/tree/de1519a9e9e1b2aedb9f0586b12c64d6608c5c51) · [设计约束](architecture/README.md#ssot-设计约束) · [动作与同步顺序](personal-library-action-order.md) · [通用评审清单](code-review-checklist.md)
 
 **三端仍有路径无法保证 SSOT。** 服务器具备最终裁决权，但客户端可能提交了错误对象、提前丢弃唯一副本，或用另一版本执行命令。服务器接受一次写入，并不能证明那次写入符合用户意图。

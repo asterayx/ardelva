@@ -30,13 +30,23 @@ export const tableHost: {
   /// 表格页带不带助理侧栏（App 里的内置表格页不带，助理在 App 自己的界面里）
   agent: boolean;
   /// App 里：点 ✨ 交给 App 打开它自己的助理面板，带上这张表、当前视图和勾选的行
-  askAgent: ((ctx: { id: string; name: string; view: string; viewName: string; rows: string[] }) => void) | null;
+  askAgent: ((ctx: { seq: number; id: string; name: string; view: string; viewName: string; rows: string[] }) => void) | null;
 } = {
   open: (href) => navigate(href),
   save: null,
   agent: true,
   askAgent: null,
 };
+
+// Translate the exact displayed local cursor into the server cursor only
+// after replication. Never substitute a fresh selection for a stale one.
+export async function tableSource(id:string, view:TableView, rows:string[], seq?:number) {
+  if (rows.length>50) throw Error(t("最多选择 50 行"));
+  if (seq===undefined) throw Error(t("请等待表格加载完成"));
+  const result=await api<{seq?:number}>("POST","/tables/_selected",{ids:[id],seq,view});
+  if (!Number.isSafeInteger(result.seq)) throw Error(t("表格尚未同步"));
+  return result.seq!;
+}
 
 async function upload<T>(path: string, file: File): Promise<T> {
   const headers = new Headers({ "content-type": file.type || "application/octet-stream" });
@@ -72,7 +82,7 @@ export const Tables = {
   remove: (id: string) => api("DELETE", `/tables/${enc(id)}`),
   restore: (id: string) => api<TableMeta>("POST", `/tables/${enc(id)}/restore`),
   query: (id: string, b: { view?: string; filters?: ViewFilter[]; match?: "all" | "any"; sorts?: ViewSort[]; search?: string; offset?: number; limit?: number; ids?: string[] }) =>
-    api<QueryResult>("POST", `/tables/${enc(id)}/query`, b),
+    api<QueryResult & {seq:number}>("POST", `/tables/${enc(id)}/query`, b),
   addColumn: (id: string, column: Partial<Column> & { inverseName?: string }, after?: string) => api<TableMeta>("POST", `/tables/${enc(id)}/columns`, { column, after }),
   updateColumn: (id: string, col: string, patch: Partial<Column> & { renames?: Record<string, string> }) => api<TableMeta>("PATCH", `/tables/${enc(id)}/columns/${enc(col)}`, patch),
   deleteColumn: (id: string, col: string) => api<TableMeta>("DELETE", `/tables/${enc(id)}/columns/${enc(col)}`),

@@ -61,10 +61,10 @@ Windows 版（`Windows/`，Tauri 2）和 Android 版（`Android/`，Capacitor）
 
 - 壳在每个页面加载前注入 `window.ardelvaShell = { platform: "windows" | "android", version }`；网页用 `web/lib/shell.ts` 判断是否在壳里。
 - 只有服务器那个源的页面能调用壳的命令。Windows 用 `window.__TAURI_INTERNALS__.invoke(cmd, args)`；Android 用 `window.Capacitor.Plugins.ArdelvaShell.invoke({ cmd, args })`，结果在返回值的 `value` 里（插件检查 WebView 当前页面的源）。命令只有这三个：
-  - `shell_login({ returnTo })`：网页的「登录 / 注册」在壳里改为调用它，壳用系统浏览器（Android 是 Custom Tab）走上面的 `client=windows|android` 登录，收到 `ardelva://auth` 后兑换设备令牌，写入 `localStorage["ardelva.token"]`（网页用它发 Bearer）并跳到 `returnTo`。
+  - `shell_login({ returnTo })`：网页的「登录 / 注册」在壳里改为调用它，壳用系统浏览器（Android 是 Custom Tab）走上面的 `client=windows|android` 登录，收到 `ardelva://auth` 后兑换设备令牌，核对当前页面与服务器同源后，用 Bearer 和 `x-ardelva-browser: 1` 请求 `GET /api/me`。成功设置 HttpOnly 会话后清除旧令牌并跳到 `returnTo`。
   - `shell_notify({ title, body, path })`：系统通知。网页在窗口不在前台时调用（任务完成、需要确认的 `client_call`）；点通知时壳显示窗口，并在页面上派发 `ardelva-shell-open` 事件（`detail` 是站内路径，如 `/c/<对话 id>`），网页跳过去。
   - `shell_device_tool({ name, arguments })` → 结果文字：执行设备工具。壳里的网页在 `hello` 里上报 `schedule_notification`、`clipboard_read`、`clipboard_write`、`open_url`（按账号的 `disabledBuiltins` 去掉关掉的，配置变了发 `device`）；`client_call` 的 `deviceId` 是自己（`hello_ack.sessionId`）且不需要确认时自动执行并 `POST tool-results`，需要确认的在对话卡片上点「在此设备执行」。
-- 退出登录和浏览器一样调用 `/auth/logout` 并清掉 `ardelva.token`，壳不参与。
+- 退出登录和浏览器一样调用 `POST /auth/logout`，让服务器清除 Cookie 并撤销设备会话。固定令牌换得的加密 Cookie 有效期为 12 小时，每次请求重新核对令牌配置。退出只清除浏览器里的 Cookie，要统一撤销固定凭据需轮换配置。
 
 用户 ID 为 `lt-<IdP 的 sub>`；`USER_ALIASES`（`{"<sub>": "<用户ID>"}`）可以把账号映射到已有的用户 ID。
 

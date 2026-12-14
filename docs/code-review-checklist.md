@@ -1,5 +1,7 @@
 # Ardelva 代码评审清单
 
+[2026-12-14 全库评审、13 项整改及验证边界](full-code-review.md)
+
 适用于 Web 桌面与移动端、iOS、Mac 主应用与菜单栏助手、共享规则、服务端及两种部署。按改动涉及的路径选用，以下是评审方法，具体缺陷见 [SSOT 基线审查](ssot-code-review.md)。架构依据为 [SSOT 设计约束](architecture/README.md#ssot-设计约束)、[跨端代码复用](architecture/app-shared-code.md) 和 [个人库动作核对表](personal-library-action-order.md)。
 
 ## 如何完成一次评审

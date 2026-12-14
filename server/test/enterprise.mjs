@@ -344,7 +344,14 @@ try{
   console.log("org voice, vocabulary, direct grant, revocation and endpoint isolation OK");
   const [g1,g2]=await get(owner,o+"/groups");
   await post(owner,root+"/directory",{group:g2.id,parent:g1.id});
-  for(const g of [g1,g2])await req(owner,"PUT",o+"/groups/"+g.id+"/members",{userIds:["staff"]});
+  // Both a read and the index alarm can materialize a dirty directory.
+  // Observe each mutation so scheduler timing cannot batch the two revisions.
+  const beforeMembership=await readDirectory(people);
+  await req(owner,"PUT",o+"/groups/"+g1.id+"/members",{userIds:["staff"]});
+  const afterFirst=await readDirectory(people);
+  assert.equal(afterFirst.rev,beforeMembership.rev+1);
+  assert.equal(afterFirst.sheet.rows.find(r=>r.cells.name==="staff").display.teams,g1.name);
+  await req(owner,"PUT",o+"/groups/"+g2.id+"/members",{userIds:["staff"]});
   const changed=await readDirectory(people);
   const staff=changed.sheet.rows.find(r=>r.cells.name==="staff");
   assert.equal(staff.id, firstSheet.rows.find(r=>r.cells.name==="staff").id);
@@ -355,7 +362,7 @@ try{
   assert.ok(changed.text.includes("**staff**　"+g1.name+"、"+g1.name+" / "+g2.name));
   assert.ok((await readDirectory(departments)).text.includes(g1.name+" / "+g2.name+" · 1 人"));
   assert.equal((await readDirectory(people)).rev,changed.rev);
-  assert.equal(changed.rev,people.rev+1);
+  assert.equal(changed.rev,afterFirst.rev+1);
   await post(owner,p+"/access",{subject:"u:staff",role:"editor",version:(await get(owner,p)).version});
   const mine=await post("staff",p+"/create",{kind:"note",title:"存档/自己"});
   const previousFolder=await get("staff",p+"?page=1");

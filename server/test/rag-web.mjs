@@ -2,7 +2,7 @@
 // can be tested independently of provider speed.
 import assert from "node:assert/strict";
 import { startDevServer,launchBrowser } from "./embed/host.mjs";
-const dev=await startDevServer(19057,"boss",{},"ORG_SINGLE=on\nORG_CREATE=allowlist\nORG_CREATORS=tester\nPERSONAL_STORAGE=local\n");
+const dev=await startDevServer(19057,"boss",{},"ORG_SINGLE=on\nORG_CREATE=allowlist\nORG_CREATORS=tester\nPERSONAL_STORAGE=sync\n");
 let browser;
 try {
   const {org}=await dev.api("POST","/orgs",{name:"阅读测试"});
@@ -29,10 +29,10 @@ try {
     await p.goto(dev.base+"/spaces?org="+org.id+"&space="+room.id);
     await p.getByPlaceholder("访问令牌").fill(dev.token);
     await p.getByRole("button",{name:"进入",exact:true}).click();
-    const ask=p.locator(".ent-ask");
+    const ask=p.locator(".agent-main");
     const button=name=>ask.getByRole("button",{name,exact:true});
     const feed=e=>p.evaluate(event=>window.feed(event),e);
-    const box=ask.locator(".ent-reader");
+    const box=ask.locator(".chat");
     const input=ask.locator("textarea");
     await input.fill("请总结资料");
     await button("发送").click();
@@ -45,23 +45,24 @@ try {
     await box.locator("pre").first().waitFor();
     const long=Array.from({length:160},(_,i)=>"**段落 "+i+"** 内容与结论。\n\n").join("");
     await feed({delta:long});
-    await button("回到开头").waitFor();
+    await p.waitForFunction(()=>document.querySelector(".agent-main .chat")?.scrollTop>500);
     assert.ok(await box.evaluate(el=>el.scrollTop>500 && el.scrollWidth<=el.clientWidth+1));
     await box.evaluate(el=>el.scrollTop=0);
-    await button("跟随回答").waitFor();
+    await button("回到最新消息").waitFor();
     await feed({delta:"补充材料"});
     await box.getByText("补充材料").waitFor({state:"attached"});
     assert.equal(await box.evaluate(el=>el.scrollTop),0);
-    await button("跟随回答").click();
-    await button("回到开头").click();
-    await button("跟随回答").waitFor();
+    await button("回到最新消息").click();
+    await p.waitForFunction(()=>document.querySelector(".agent-main .chat")?.scrollTop>500);
+    await box.evaluate(el=>el.scrollTop=0);
+    await button("回到最新消息").waitFor();
     assert.equal(await ask.locator(".ent-sources").count(),0);
-    await feed({meta:{sources:[],methods:["全文"],previous:"one"}});
+    await feed({meta:{sources:[],methods:["全文"],previous:"one",turn:{id:"one",session:"s",created:1}}});
     await feed({done:true,text:first+long+"补充材料"});
-    await button("到末尾").waitFor();
-    assert.equal(await box.evaluate(el=>el.scrollTop),0);
     await ask.locator(".ent-sources").waitFor();
+    assert.equal(await box.evaluate(el=>el.scrollTop),0);
     for(const cancel of [true,false]){
+      await ask.getByRole("button",{name:"新对话",exact:true}).click();
       await input.fill("再问一次");
       await button("发送").click();
       await button("停止").waitFor();
@@ -70,6 +71,7 @@ try {
       if(cancel)await button("停止").click();
       else {await feed(null);await ask.getByRole("alert").waitFor();}
       await box.waitFor({state:"detached"});
+      await p.waitForFunction(()=>!document.querySelector(".agent-main textarea").disabled);
       assert.equal(await input.inputValue(),"再问一次");
       assert.equal(await ask.locator(".ent-sources").count(),0);
     }

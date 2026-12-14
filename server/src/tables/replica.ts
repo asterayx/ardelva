@@ -81,12 +81,35 @@ function rowValidator(sql: SqlStorage) {
   };
 }
 
+// Check the final state, including rows inserted by other devices. A schema
+// batch can span several pages, so validate only after the last part.
+function schemaFits(sql:SqlStorage, id:string) {
+  const validRow=rowValidator(sql);
+  // sql.js materializes each result. Bound the peak without skipping a
+  // single live row, including records created by a different replica.
+  let cursor = -1;
+  for (;;) {
+    const rows = sql.exec<{id:string;seq:number;data:string}>(`SELECT id,seq,data FROM tbl_rows
+      WHERE table_id=? AND deleted=0 AND seq>? ORDER BY seq LIMIT 128`,id,cursor).toArray();
+    for (const row of rows) {
+      if (!validRow({id:row.id,table:id,values:JSON.parse(row.data),deleted:false,created:0,ord:0})) return false;
+      cursor = row.seq;
+    }
+    if (rows.length < 128) return true;
+  }
+}
+
+function checkDefinitions(sql:SqlStorage, ids:Set<string>) {
+  for(const id of ids) if (!schemaFits(sql,id)) throw new TableError("表结构与现有记录冲突，请同步后检查",409);
+}
+
 // Called inside the user's storage.transactionSync on the server and on an uncommitted
 // database snapshot on the device. A stale writer must pull and merge before retrying.
-export function applyTablePage(sql: SqlStorage, expected: number, items: Change[], server = false) {
+export function applyTablePage(sql: SqlStorage, expected: number, items: Change[], server = false, batchSchemas?: Set<string>) {
   if (version(sql) !== expected) throw new TableError("表格已更新，请重新同步", 409);
   if (!Array.isArray(items) || items.length > maxBatch || items.some(x => !valid(x))) throw new TableError("表格同步数据无效");
   const touched = new Set<string>();
+  const schemas=batchSchemas??new Set<string>();
   const compatible = rowValidator(sql);
   let seq = expected;
   const now = Date.now();
@@ -96,6 +119,10 @@ export function applyTablePage(sql: SqlStorage, expected: number, items: Change[
       throw new TableError("记录已清除，请重新同步",409);
     if ("definition" in item) {
       const d = item.definition;
+      if (server && !deleted) {
+        const old = sql.exec<{columns:string;deleted:number}>("SELECT columns,deleted FROM tbl_tables WHERE id=?",id).toArray()[0];
+        if (!old || old.deleted || old.columns !== JSON.stringify(d.columns)) schemas.add(id);
+      }
       sql.exec(`INSERT INTO tbl_tables(id,name,description,columns,views,rev,seq,created,mtime,deleted)
         VALUES(?,?,?,?,?,1,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,description=excluded.description,
         columns=excluded.columns,views=excluded.views,rev=rev+1,seq=excluded.seq,mtime=excluded.mtime,deleted=excluded.deleted`,
@@ -123,6 +150,7 @@ export function applyTablePage(sql: SqlStorage, expected: number, items: Change[
       if (sql.exec<{n:number}>("SELECT count(*) n FROM tbl_rows WHERE table_id=? AND deleted=0", id).one().n > LIMITS.rowsPerTable) throw new TableError("表格行数超限");
     }
   }
+  if (server && !batchSchemas) checkDefinitions(sql,schemas);
   put(sql,"seq",String(seq));
   return seq;
 }
@@ -150,12 +178,14 @@ export function applyReplicaUpload(sql:SqlStorage, since:number, items:Change[],
     sql.exec("INSERT INTO tbl_replica_stage VALUES(?,?,?,?,?,?)",id,index,total,since,Date.now(),payload);
     return since;
   }
+  const schemas=new Set<string>();
   let seq=since;
   for (let i=0;i<index;i++) {
     const chunk=sql.exec<{data:string}>("SELECT data FROM tbl_replica_stage WHERE id=? AND part=?",id,i).one();
-    seq=applyTablePage(sql,seq,JSON.parse(chunk.data),true);
+    seq=applyTablePage(sql,seq,JSON.parse(chunk.data),true,schemas);
   }
-  seq=applyTablePage(sql,seq,items,true);
+  seq=applyTablePage(sql,seq,items,true,schemas);
+  checkDefinitions(sql,schemas);
   sql.exec("DELETE FROM tbl_replica_stage WHERE base=?",since);
   return seq;
 }
@@ -180,6 +210,17 @@ export function mergeChange(base: Change | undefined, local: Change, remote: Cha
   if ("definition" in remote) return {...remote, definition:out as Definition};
   const { $order, ...values } = out;
   return {...remote, ord:Number($order), values:values as Values};
+}
+
+function storedChange(sql:SqlStorage, remote:Change):Change | undefined {
+  if ("definition" in remote) {
+    const row=sql.exec<Raw>("SELECT * FROM tbl_tables WHERE id=?",remote.id).toArray()[0];
+    if(row) return {id:row.id,created:row.created,deleted:!!row.deleted,definition:{
+      name:row.name,description:row.description,columns:JSON.parse(row.columns),views:JSON.parse(row.views)}};
+  } else {
+    const row=sql.exec<Raw>("SELECT *,table_id owner FROM tbl_rows WHERE id=?",remote.id).toArray()[0];
+    if(row) return {id:row.id,created:row.created,deleted:!!row.deleted,table:row.owner!,ord:row.ord,values:JSON.parse(row.data)};
+  }
 }
 
 export async function syncTables(sql: SqlStorage, send: Transport, audit=false) {
@@ -236,10 +277,12 @@ export async function syncTables(sql: SqlStorage, send: Transport, audit=false) 
       const mine = pending.get(remote.id);
       const base = key(sql,"base."+remote.id);
       if (audit && !mine && base===JSON.stringify(remote)) {
-        const exists="definition" in remote
-          ? sql.exec("SELECT 1 FROM tbl_tables WHERE id=?",remote.id)
-          : sql.exec("SELECT 1 FROM tbl_rows WHERE id=?",remote.id);
-        if (exists.toArray().length) continue;
+        const stored=storedChange(sql,remote);
+        if (same(stored,remote)) continue;
+        if (stored) {
+          conflicts.push(stored);
+          put(sql,"conflict."+remote.id+".audit."+page.seq,JSON.stringify(stored));
+        }
       }
       const next = mine ? mergeChange(base ? JSON.parse(base) : undefined, mine, remote) : remote;
       if (mine && !next) {
@@ -260,6 +303,24 @@ export async function syncTables(sql: SqlStorage, send: Transport, audit=false) 
     since = page.seq;
     if (!page.more) break;
   } while (true);
+  // Reject a destructive local schema edit as a unit with its row rewrites.
+  // Preserve the rejected data for export and restore the remote baseline.
+  const rejected=new Set<string>();
+  for (const item of pending.values()) {
+    if ("definition" in item && !item.deleted && key(sql,"base."+item.id) && !schemaFits(sql,item.id)) rejected.add(item.id);
+  }
+  if (rejected.size) for (const [id,item] of pending) {
+    const owner="definition" in item ? id : item.table;
+    if (!rejected.has(owner)) continue;
+    conflicts.push(item);
+    put(sql,"conflict."+id+"."+since,JSON.stringify(item));
+    pending.delete(id);
+    const base=key(sql,"base."+id);
+    if (base) applyTablePage(sql,version(sql),[JSON.parse(base)]);
+    else sql.exec("DELETE FROM tbl_rows WHERE id=?",id);
+    touched.add(owner);
+    changed=true;
+  }
   const compatible=rowValidator(sql);
   for (const [id,item] of pending) {
     if (compatible(item) || "definition" in item) continue;
