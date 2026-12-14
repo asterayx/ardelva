@@ -1,0 +1,148 @@
+{
+  "live": false,
+  "corpus": 24,
+  "questions": 12,
+  "metrics": {
+    "keyword": {
+      "top1": 0.75,
+      "recall6": 0.8333333333333334,
+      "mrr10": 0.7916666666666666,
+      "ndcg6": 0.8025774794642881
+    }
+  },
+  "rows": [
+    {
+      "id": "id",
+      "gold": [
+        0
+      ],
+      "keyword": [
+        0,
+        1,
+        2,
+        3,
+        12,
+        13,
+        14
+      ]
+    },
+    {
+      "id": "role",
+      "gold": [
+        2
+      ],
+      "keyword": [
+        2,
+        3
+      ]
+    },
+    {
+      "id": "policy",
+      "gold": [
+        4
+      ],
+      "keyword": [
+        4,
+        3
+      ]
+    },
+    {
+      "id": "multi",
+      "gold": [
+        5,
+        6,
+        7
+      ],
+      "keyword": [
+        7,
+        5,
+        6,
+        8
+      ]
+    },
+    {
+      "id": "offboarding",
+      "gold": [
+        9
+      ],
+      "keyword": []
+    },
+    {
+      "id": "case",
+      "gold": [
+        10
+      ],
+      "keyword": [
+        11,
+        10
+      ]
+    },
+    {
+      "id": "recovery",
+      "gold": [
+        12
+      ],
+      "keyword": [
+        12
+      ]
+    },
+    {
+      "id": "entity",
+      "gold": [
+        13
+      ],
+      "keyword": [
+        13,
+        14,
+        15,
+        16
+      ]
+    },
+    {
+      "id": "time",
+      "gold": [
+        16
+      ],
+      "keyword": [
+        16,
+        4,
+        3,
+        15
+      ]
+    },
+    {
+      "id": "crossLingual",
+      "gold": [
+        17
+      ],
+      "keyword": [
+        4,
+        20,
+        21,
+        23
+      ]
+    },
+    {
+      "id": "version",
+      "gold": [
+        18
+      ],
+      "keyword": [
+        18,
+        19
+      ]
+    },
+    {
+      "id": "compare",
+      "gold": [
+        13,
+        14
+      ],
+      "keyword": [
+        14,
+        13,
+        12
+      ]
+    }
+  ]
+}
