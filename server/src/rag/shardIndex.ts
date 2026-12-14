@@ -83,9 +83,64 @@ function lookup(query: Float32Array, stride: number, length: number) {
   return table;
 }
 
-function page(bytes: number) {
-  const codes = new Uint8Array(bytes);
-  return {codes, index: new Uint16Array(codes.buffer), value: new Float32Array(codes.buffer)};
+function page(bytes: number, buffer = new ArrayBuffer(bytes), offset = 0) {
+  return {
+    codes: new Uint8Array(buffer,offset,bytes),
+    index: new Uint16Array(buffer,offset,bytes/2),
+    value: new Float32Array(buffer,offset,bytes/4),
+  };
+}
+
+let installed: WebAssembly.Module | undefined;
+/** Optional trusted bundle module. Workers requires a static .wasm import. */
+export function installShardSimd(module: WebAssembly.Module | undefined) {
+  installed=module;
+}
+
+// SIMD is specialized to 128 rows * 512 bytes = one 64 KiB Wasm page.
+// Codes live in the same backing store as the scalar implementation. Page
+// zero is private scratch, cleared even if authorization throws mid-query.
+const BLOCK=65536;
+class Simd {
+  memory=new WebAssembly.Memory({initial:1,maximum:392});
+  score: (count:number,bias:number)=>void;
+  slots!: Int32Array;
+  scores!: Int32Array;
+  query!: Int8Array;
+  constructor(module: WebAssembly.Module) {
+    const instance=new WebAssembly.Instance(module,{index:{memory:this.memory}});
+    if (typeof instance.exports.score!=="function") throw new Error("invalid shard SIMD module");
+    this.score=instance.exports.score as Simd["score"];
+  }
+  ensure(pages: ReturnType<typeof page>[], number:number, maximum:number) {
+    if (number<pages.length) return;
+    const length=Math.min(maximum, Math.max(number+1,2*pages.length));
+    this.memory.grow(length-pages.length);
+    // grow detaches all existing typed views, including the query scratch.
+    const buffer=this.memory.buffer;
+    for(let j=0;j<length;j++) pages[j]=page(BLOCK,buffer,(j+1)*BLOCK);
+    this.query=new Int8Array(buffer,0,1024);
+    this.slots=new Int32Array(buffer,1024,PAGE);
+    this.scores=new Int32Array(buffer,1536,PAGE);
+  }
+  prepare(q:Float32Array) {
+    let peak=0;
+    for(let i=0;i<1024;i++) peak=Math.max(peak,Math.abs(q[i]));
+    const gain=127/peak;
+    let bias=0, sum=0;
+    for(let i=0;i<1024;i++) {
+      const v=Math.round(q[i]*gain);
+      this.query[(i&~31)+((i&1)<<4)+((i&31)>>1)]=v;
+      bias+=v;
+      sum+=v*v;
+    }
+    return {normalizer:1/Math.sqrt(sum),bias:15*bias};
+  }
+  clear() {
+    this.query.fill(0);
+    this.slots.fill(0);
+    this.scores.fill(0);
+  }
 }
 
 export class ShardIndex {
@@ -93,6 +148,9 @@ export class ShardIndex {
   private free: number[] = [];
   private used = 0;
   private dense = 0;
+  private readonly module?: WebAssembly.Module;
+  private simd?: Simd;
+  private busy=false;
   private stride: number;
   private ids: Float64Array;
   private count: Uint8Array;
@@ -108,6 +166,7 @@ export class ShardIndex {
     this.stride = Math.max(8, Math.ceil(dimensions / 8) * 4);
     if (Math.ceil(maxRows/PAGE)*PAGE*this.stride + 19*maxRows > MAX_BYTES)
       throw new RangeError("reduce shard rows for this dimension");
+    if (dimensions===1024) this.module=installed;
     this.ids = new Float64Array(maxRows);
     this.count = new Uint8Array(maxRows);
     this.scale = new Float64Array(maxRows);
@@ -116,13 +175,15 @@ export class ShardIndex {
 
   get size() { return this.slots.size; }
   get exact() { return this.dense === 0; }
-  /** Allocated typed-array backing stores. Map, JS heap and request scratch excluded. */
+  get accelerated() { return !!this.simd && this.dense>0; }
+  /** Array backing stores including fixed Wasm scratch, excluding Map and JS heap. */
   get bytes() {
     return this.ids.byteLength + this.count.byteLength + this.scale.byteLength +
-      this.single.byteLength + this.pages.reduce((n,p)=>n+p.codes.byteLength,0);
+      this.single.byteLength + (this.simd ? BLOCK : 0) + this.pages.reduce((n,p)=>n+p.codes.byteLength,0);
   }
 
   set(rowid: number, vector: Float32Array) {
+    if (this.busy) throw new Error("shard in use");
     checkRow(rowid);
     const length = norm(vector,this.dimensions);
     let peak = 0, count = 0, last = 0;
@@ -131,6 +192,12 @@ export class ShardIndex {
       if (x !== 0) { count++; last=i; peak=Math.max(peak,Math.abs(x)); }
     }
     let slot = this.slots.get(rowid);
+    if (count>1 && this.module) {
+      const next=slot ?? this.free[this.free.length-1] ?? this.used;
+      if (next>=this.maxRows) throw new RangeError("shard is full");
+      this.simd ??= new Simd(this.module);
+      this.simd.ensure(this.pages, Math.floor(next/PAGE), Math.ceil(this.maxRows/PAGE));
+    }
     if (slot === undefined) {
       if (this.size >= this.maxRows) throw new RangeError("shard is full");
       slot = this.free.pop() ?? this.used++;
@@ -175,6 +242,7 @@ export class ShardIndex {
   }
 
   delete(rowid: number) {
+    if (this.busy) throw new Error("shard in use");
     const slot=this.slots.get(rowid);
     if (slot === undefined) return false;
     this.slots.delete(rowid);
@@ -187,35 +255,63 @@ export class ShardIndex {
   }
 
   candidates(query: Float32Array, allowed: Allowed, limit = 256): ShardHit[] {
+    if (this.busy) throw new Error("shard in use");
+    const simd=this.dense ? this.simd : undefined;
+    if(!simd) return this.scan(query,allowed,limit);
+    this.busy=true;
+    try { return this.scan(query,allowed,limit,simd); }
+    finally { simd.clear(); this.busy=false; }
+  }
+
+  private scan(query:Float32Array, allowed:Allowed, limit:number, simd?:Simd):ShardHit[] {
     const qnorm=norm(query,this.dimensions);
     const best=new Best(limit);
     const stride=this.stride;
     let table: Float32Array | undefined;
-    for (let i=0; i<this.used; i++) {
-      const rowid=this.ids[i];
-      if (!rowid || !allowed(rowid)) continue;
-      const count=this.count[i];
-      if (count === 1) {
-        best.add(rowid,query[this.single[i]]*this.scale[i]/qnorm);
-        continue;
-      }
-      const p=this.pages[Math.floor(i/PAGE)];
-      const offset=i%PAGE*stride;
-      let dot=0;
-      if (count === DENSE) {
-        const t=table ??= lookup(query,stride,qnorm);
-        const bytes=p.codes;
-        for (let j=0; j<stride; j+=4) {
-          const base=j*256, k=offset+j;
-          dot+=t[base+bytes[k]] + t[base+256+bytes[k+1]] +
-            t[base+512+bytes[k+2]] + t[base+768+bytes[k+3]];
+    let prepared:ReturnType<Simd["prepare"]> | undefined;
+    for (let baseSlot=0; baseSlot<this.used; baseSlot+=PAGE) {
+      let pending=0;
+      const end=Math.min(this.used,baseSlot+PAGE);
+      for (let i=baseSlot; i<end; i++) {
+        const rowid=this.ids[i];
+        if (!rowid || !allowed(rowid)) continue;
+        const count=this.count[i];
+        if (count === 1) {
+          best.add(rowid,query[this.single[i]]*this.scale[i]/qnorm);
+          continue;
         }
-      } else {
-        for (let j=0; j<count; j++)
-          dot+=query[p.index[offset/2+count*2+j]]*p.value[offset/4+j];
-        dot/=qnorm;
+        if (simd && count===DENSE) {
+          simd.slots[pending++]=i;
+          continue;
+        }
+        const p=this.pages[Math.floor(i/PAGE)];
+        const offset=i%PAGE*stride;
+        let dot=0;
+        if (count === DENSE) {
+          const t=table ??= lookup(query,stride,qnorm);
+          const bytes=p.codes;
+          for (let j=0; j<stride; j+=4) {
+            const base=j*256, k=offset+j;
+            dot+=t[base+bytes[k]] + t[base+256+bytes[k+1]] +
+              t[base+512+bytes[k+2]] + t[base+768+bytes[k+3]];
+          }
+        } else {
+          for (let j=0; j<count; j++)
+            dot+=query[p.index[offset/2+count*2+j]]*p.value[offset/4+j];
+          dot/=qnorm;
+        }
+        best.add(rowid,dot*this.scale[i]);
       }
-      best.add(rowid,dot*this.scale[i]);
+      if (simd && pending) {
+        prepared ??= simd.prepare(query);
+        simd.score(pending,prepared.bias);
+        const {normalizer}=prepared;
+        for (let j=0;j<pending;j++) {
+          const slot=simd.slots[j];
+          const score=simd.scores[j]*normalizer*this.scale[slot];
+          if(best.heap.length<limit || score>=best.heap[0].score) best.add(this.ids[slot],score);
+        }
+      }
     }
     return best.finish();
   }
