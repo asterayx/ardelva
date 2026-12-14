@@ -1,9 +1,9 @@
 // WebSocket 实时同步：hello / lastSeq 续传、resync、心跳、断线重连
-import { API, APIError, auth, unauthorized } from "./api";
+import { API, APIError, auth, unauthorized, type RunRecord } from "./api";
 import { shell, shellNotifyIfAway } from "./shell";
 import { autoRunnable, runShellTool, setDisabledBuiltins, shellToolSpecs } from "./shellTools";
 import { t } from "./i18n";
-import { useNotes } from "./notes";
+import { NotesAPI, useNotes } from "./notes";
 import { usePdfExports } from "./pdfExports";
 import { useSuggestions } from "./suggestions";
 import { useRecent } from "./recent";
@@ -25,6 +25,7 @@ class Sync {
   private lastSeq = Number(sessionStorage.getItem(SEQ_KEY)) || 0;
   private ping?: number;
   private lastHeard = 0;
+  private snapshotSeq = 0;
   private retry = 0;
   private timer?: number;
   private stopped = true;
@@ -161,6 +162,8 @@ class Sync {
       case "hello_ack":
         this.retry = 0;
         this.sessionId = ev.sessionId ?? null;
+        this.snapshotSeq = ev.seq;
+        for (const run of ev.runs ?? []) void this.saveLocalNotes(run);
         if (shell) void this.refreshDeviceTools();
         useStore.setState({ connection: "online" });
         if (useNotes.getState().loaded) void useNotes.getState().refresh(); // 断线期间的笔记变化
@@ -194,6 +197,8 @@ class Sync {
         break;
       case "run":
         s.setRun(ev.convId, ev.run);
+        // 重连时以 hello_ack 中的任务为准，不执行随后回放的旧调用。
+        if (ev.run && ev.seq > this.snapshotSeq) void this.saveLocalNotes(ev.run);
         break;
       case "client_call": {
         const run = s.runs[ev.convId];
@@ -201,6 +206,7 @@ class Sync {
           s.setRun(ev.convId, { ...run, pending: [...run.pending, ev.call] });
         }
         // 需要用户确认的（不会自动执行）：窗口不在前台时发系统通知。服务器指定了别的设备时不通知（那台设备会弹）
+        if (NotesAPI.isLocalNoteWrite(ev.call.name) && !ev.call.confirm) break;
         const elsewhere = !!ev.call.deviceId && ev.call.deviceId !== this.sessionId;
         if (!autoRunnable(ev.call, this.sessionId) && !elsewhere) {
           const conv = s.conversations.find((c) => c.id === ev.convId);
@@ -250,6 +256,35 @@ class Sync {
         break;
     }
     if (shell && (ev.type === "hello_ack" || ev.type === "run" || ev.type === "client_call")) this.runDeviceTools();
+  }
+
+  // 即使用户已切到知识库页，也要完成本轮写入。按调用顺序新建、追加，
+  // 仅在浏览器事务提交后回传状态，绝不把个人库正文发回服务器。
+  private async saveLocalNotes(run: RunRecord) {
+    if (!run.localLibraryId || run.localLibraryId !== auth.localLibraryId || run.state === "running") return;
+    const key = `notes:${run.logId}:${run.step}`;
+    if (this.running.has(key)) return;
+    this.running.add(key);
+    try {
+      for (const p of run.pending) {
+        if (p.kind !== "client_tool" || p.confirm || !NotesAPI.isLocalNoteWrite(p.name)) continue;
+        if (this.stopped || auth.changed()) return;
+        let failed = false;
+        try {
+          await NotesAPI.saveAssistantNote(run.convId, p.callId, p.name, p.arguments);
+        } catch { failed = true; }
+        if (this.stopped || auth.changed()) return;
+        try {
+          await API.toolResult(run.convId, p.callId, failed
+            ? "本机笔记保存失败。请勿重试或声称已保存，请直接在回答中给出完整正文。"
+            : "已保存到用户当前浏览器的个人知识库。", failed);
+        } catch (e) {
+          // 网络回执丢失时通过下一次任务快照重试，本机回执保证写入幂等。
+          if (!(e instanceof APIError && e.status === 409) && this.ws) this.drop(this.ws);
+          return;
+        }
+      }
+    } finally { this.running.delete(key); }
   }
 
   /// App 壳：账号里关掉的内置工具不上报；有变化时发 device 消息

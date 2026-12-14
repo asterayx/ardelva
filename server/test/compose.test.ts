@@ -24,6 +24,29 @@ test("12 pictures: retry only malformed batch, keep order and source, record pro
   assert.deepEqual(JSON.parse(r.messages[0].text.split("\n").at(-1)!).map((p:{page:number})=>p.page),Array.from({length:12},(_,i)=>i+1));
   assert.equal(request.messages[0].attachments?.length,12);
 });
+test("追加图片后只识别新增页，缓存按文件匹配且不重复计费", async () => {
+  const request = {...pages(11), pageCache: new Map<string, string>()};
+  const calls: string[][] = [];
+  const client: LLMClient = {async complete(o) {
+    const files = o.messages[0].attachments!;
+    calls.push(files.map(f => f.filename));
+    const numbers = o.messages[0].text.split(": ").at(-1)!.split(", ").map(Number);
+    const rows = files.map((f, i) => ({page: numbers[i], text: f.filename}));
+    return {text: JSON.stringify(rows), toolCalls: [], reasoning: "", usage: {input: 4, output: 2}};
+  }};
+  await readPages(client, request);
+  const next = {...pages(12), pageCache: request.pageCache};
+  const files = next.messages[0].attachments!;
+  files.unshift(files.pop()!);
+  const progress: number[] = [];
+  const r = await readPages(client, next, n => progress.push(n));
+  assert.equal(calls.length, 4);
+  assert.deepEqual(calls.at(-1), ["11.png"]);
+  assert.deepEqual(progress, [11, 12]);
+  assert.deepEqual(r.pageUsage, {input: 4, output: 2});
+  const evidence = JSON.parse(r.messages[0].text.split("\n").at(-1)!);
+  assert.deepEqual(evidence, files.map((f, i) => ({file: f.filename, text: f.filename, page: i + 1})));
+});
 test("missing files and unreadable pages fail closed, permissions do not retry",async()=>{
   let calls=0;
   const client={async complete(){calls++;throw Object.assign(Error("forbidden"),{status:403})}};
