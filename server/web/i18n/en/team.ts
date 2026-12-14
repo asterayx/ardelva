@@ -210,6 +210,8 @@ export const team: Record<string, string> = {
   "请输入正确的访问密码": "Enter the correct password",
   "查看内容": "View content",
   "发布时间": "Published",
+  "首页": "Home",
+  "最近对话": "Recent chats",
   "目录": "Contents",
   "缩小字号": "Decrease font size",
   "放大字号": "Increase font size",

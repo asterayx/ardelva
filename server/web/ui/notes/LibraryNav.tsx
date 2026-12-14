@@ -66,8 +66,8 @@ export function LibraryNav({
             name={t("个人知识库")}
             storage={auth.localLibrary ? "本机" : "网络"}
             initial
+            shortcuts={<KnowledgeShortcuts />}
           >
-            <KnowledgeShortcuts />
             {tab === "files" ? (
               <>
                 {sidebar ? <KnowledgeTree activeId={activeId} /> : <HomeTree />}

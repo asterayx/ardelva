@@ -1,4 +1,3 @@
-import { auth } from "../lib/api";
 import { LibraryNav } from "./notes/LibraryNav";
 import { Orgs } from "../lib/orgs";
 // 侧栏（同 Claude 桌面版）：最上面一行是 Ardelva 和后退 / 前进；下面三个图标切换知识库、助理、计划，
@@ -124,6 +123,7 @@ export function Sidebar({ open, showSpaces }: { open: boolean; showSpaces: boole
   const pinnedNotes = useMemo(() => pins.filter((p) => p.kind === "note").map((p) => notes[p.id]).filter((n) => n && !n.deleted)
     .map((n) => ({ id: n!.id, href: `/notes/${n!.id}`, title: n!.path.split("/").pop()!.replace(/\.md$/i, ""), tip: n!.path, icon: n!.icon })), [pins, notes]);
 
+  const recentNotes = recent.filter((r) => !pins.some((p) => p.kind === "note" && p.id === r.id));
   return (
     <aside className={`sidebar ${open ? "open" : ""}`} style={{ ["--sidebar-w" as string]: `${width}px` }}>
       <div className="sidebar-head">
@@ -164,12 +164,11 @@ export function Sidebar({ open, showSpaces }: { open: boolean; showSpaces: boole
               </Link>
             ))}
           </div>}
-          {(!auth.localLibrary||recent.length>0)&&<div className="conv-list side-recent">
+          {recentNotes.length > 0 && <div className="conv-list side-recent">
             <button className="side-group-toggle" onClick={() => useSidebar.getState().toggleRecent()} aria-expanded={recentOpen}>
               {recentOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}{t("最近打开")}
             </button>
-            {recentOpen && notesLoaded && recent.length === 0 && <div className="empty">{t("打开过的笔记会列在这里")}</div>}
-            {recentOpen && recent.filter((r) => !pins.some((p) => p.kind === "note" && p.id === r.id)).map((r) => (
+            {recentOpen && recentNotes.map((r) => (
               <Link key={r.id} href={r.href} className={`conv-item recent-item ${location === r.href ? "active" : ""}`} title={r.tip}>
                 <div className="conv-title"><NoteIcon icon={r.icon} size={13} className="recent-icon" /><span>{r.title}</span></div>
               </Link>
@@ -192,8 +191,8 @@ export function Sidebar({ open, showSpaces }: { open: boolean; showSpaces: boole
       </div>
       <nav className="sidebar-nav">
         {tools.map(({ href, label, icon: Icon, active }) => (
-          <Link key={href} href={href} className={`nav-item ${active ? "active" : ""}`}>
-            <Icon size={16} strokeWidth={1.75} />{label}
+          <Link key={href} href={href} title={label} aria-current={active ? "page" : undefined} className={`nav-item ${active ? "active" : ""}`}>
+            <Icon size={16} strokeWidth={1.75} /><span>{label}</span>
           </Link>
         ))}
       </nav>

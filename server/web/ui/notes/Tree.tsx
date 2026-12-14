@@ -11,7 +11,7 @@ import { useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { create } from "zustand";
 import { navigate } from "wouter/use-browser-location";
 import {
-  ChevronDown, ChevronRight, FilePlus, FileText, FileUp, Loader2, Folder, FolderInput, FolderOpen, FolderPlus, Image as ImageIcon, MoreHorizontal, Paperclip, Pencil, Smile, Trash2,
+  ExternalLink, ChevronDown, ChevronRight, FilePlus, FileText, FileUp, Loader2, Folder, FolderInput, FolderOpen, FolderPlus, Image as ImageIcon, MoreHorizontal, Paperclip, Pencil, Smile, Trash2,
 } from "lucide-react";
 import { lang, t } from "../../lib/i18n";
 import { NotesAPI, baseName, normalizePath, parentDir, safeFileName, useNotes, type ImportResult, type NoteMeta } from "../../lib/notes";
@@ -501,7 +501,7 @@ function TreeRow(p: TreeProps & { openDirs: Set<string>; toggle: (p: string) => 
   const pinned = usePins.getState().isPinned({ kind: "note", id: n.id });
   const Icon = n.kind === "md" ? FileText : /\.(png|jpe?g|gif|webp|svg|heic)$/i.test(n.path) ? ImageIcon : Paperclip;
   return (
-    <div ref={rowRef} {...keyboard} className={`tree-row ${active ? "active" : ""}`} style={pad} draggable
+    <div ref={rowRef} {...keyboard} title={n.path} aria-current={active?"page":undefined} className={`tree-row ${active ? "active" : ""}`} style={pad} draggable
       onDragStart={(e) => e.dataTransfer.setData("application/x-note", n.id)}
       onContextMenu={(e) => { e.preventDefault(); setMenu(true); }}
       onClick={() => p.onOpen(n)}>
@@ -510,7 +510,10 @@ function TreeRow(p: TreeProps & { openDirs: Set<string>; toggle: (p: string) => 
       <span className="name">{n.kind === "md" ? baseName(n.path) : node.name}</span>
       {suggested > 0 && <span className="suggest-dot" title={t("{n} 条记忆建议等待确认", { n: suggested })} aria-label={t("{n} 条记忆建议等待确认", { n: suggested })} />}
       <RowMenu open={menu} setOpen={setMenu} items={[
-        ...(n.kind === "md" ? [pinMenuItem({ kind: "note", id: n.id }, pinned)] : []),
+        ...(n.kind === "md" ? [
+          { label: t("在新窗口中打开"), icon: ExternalLink, run: () => { window.open("/notes/" + encodeURIComponent(n.id), "_blank", "noopener"); } },
+          pinMenuItem({ kind: "note", id: n.id }, pinned),
+        ] : []),
         { label: t("重命名"), icon: Pencil, run: () => treeActions.rename(n) },
         ...(n.kind === "md" ? [{ label: t("图标…"), icon: Smile, run: () => treeActions.setIcon(n) }] : []),
         { label: t("移动到…"), icon: FolderInput, run: () => treeActions.moveTo(n) },

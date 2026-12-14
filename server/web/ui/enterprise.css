@@ -20,7 +20,6 @@
 .library-folder button.tree-row{appearance:none;border:none;background:none;font-family:inherit;box-shadow:none}
 .library-folder button.tree-row:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .library-folder>.tree-row.dir{padding:0 8px;min-height:32px}
-.library-folder>.tree-row.dir.open{background:color-mix(in srgb,var(--accent) 7%,transparent)}
 .library-folder .tree-row.active{background:color-mix(in srgb,var(--accent) 10%,transparent)}
 .ent-tree>div>small{letter-spacing:.04em;font-size:11px}
 .notes-home .library-folder>.tree-row{min-height:42px}
@@ -67,12 +66,35 @@
 .side-kb .library-tabs{margin-inline:12px}
 .library-nav>.library-folder,.library-nav>.ent-nav{margin-block:5px}
 .library-nav .ent-organization{border:0;margin:2px 6px;padding:4px 0}
-.library-nav .library-children{border-left:1px solid var(--hairline);padding-left:4px}
+.library-nav .library-children{margin-left:14px}
+/* Enterprise folders keep their nested DOM and expansion state. Depth
+   never subtracts from the width available for names. */
+.library-nav :is(.ent-tree,.ent-nav) .library-children,
+.library-nav.room-tree .library-children {margin-left:0}
+.library-nav .ent-tree .tree-row:not(.dir),
+.library-nav.room-tree .library-folder > div > button.tree-row:not(.dir) {padding-left:20px}
+.library-nav .ent-tree .with-overview > .tree-row.dir .name {font-weight:600}
+.library-nav .ent-tree .folder-source {margin-right:0}
 .library-nav .library-folder .tree-row.dir{padding-inline:6px}
-.library-nav .kb-shortcuts{grid-template-columns:repeat(2,minmax(0,1fr));margin:8px 4px}
-.library-nav .kb-shortcut{padding:6px;flex-direction:row;gap:5px;border:none;background:none;box-shadow:none}
-.library-nav .kb-shortcut>svg{width:15px;height:15px;padding:0;background:none;color:var(--ink-3)}
-.library-nav .kb-shortcut span{flex:initial;font-size:13px}
+/* Root headings sit outside the indentation hierarchy. Their tools stay
+   reachable even while the group is collapsed. */
+.library-nav .library-root {display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;column-gap:2px}
+.library-nav .library-root > .library-children {grid-column:1/-1;margin-left:0}
+.library-nav .library-root.with-overview > .tree-row.dir {padding-right:0}
+.library-nav .library-root > .folder-overview {position:static;width:28px;height:30px}
+.library-nav .library-root > .tree-row.dir {min-width:0}
+.library-nav .library-root > .tree-row.dir .name {font-weight:600}
+.library-nav .library-root > .kb-shortcuts {display:flex;gap:2px;margin:0}
+.library-nav .library-root .kb-shortcut {
+  display:grid;place-items:center;width:29px;height:30px;padding:0;border:none;
+  border-radius:6px;color:var(--ink-3);background:none;box-shadow:none;
+}
+.library-nav .library-root .kb-shortcut > svg {width:16px;height:16px;padding:0;background:none;color:inherit}
+.library-nav .library-root .kb-shortcut:is(:hover,:focus-visible) {background:var(--action-bg);color:var(--action)}
+.notes-home .library-nav .library-root :is(.kb-shortcut,.folder-overview) {width:38px;height:42px}
+@media(pointer:coarse) {
+  .library-nav .library-root :is(.kb-shortcut,.folder-overview) {width:36px;height:42px}
+}
 .library-nav .tree-row[aria-expanded=true]>.chev{transform:rotate(90deg)}
 .library-nav .notes-hit{max-width:100%;overflow-wrap:anywhere}
 .notes-home .library-tabs button{min-height:34px}
@@ -88,10 +110,12 @@
 .template-choice .select{min-width:0;flex:1}
 .page-inner.team.company-library{max-width:780px;margin-inline:auto}
 .room-tree .ent-home{margin:0}
-.room-readme{display:flex;align-items:center;gap:4px}
-.room-readme .tree-row{flex:1;min-width:0}
-.room-readme .icon-btn{flex:none;width:40px;height:40px;color:var(--ink-3)}
-.room-tree .ent-home .library-note .notes-page{padding:10px 18px 18px}
+.room-readme button, .room-readme-link {
+  display:inline-flex;gap:6px;align-items:center;min-height:32px;padding:3px 0;
+  border:none;background:none;font:inherit;font-size:12px;color:var(--ink-3);cursor:pointer;
+}
+.room-readme button:hover,.room-readme-link:hover {color:var(--action)}
+.room-readme-link {font-size:14px;padding:6px 39px;color:var(--ink-2)}
 .room-tree .notes-search input{min-width:0}
 .room-tree .notes-search button{flex:none}
 .team .room-tree{width:100%;box-sizing:border-box;padding:8px 0 20px;min-width:0}
@@ -135,21 +159,63 @@
 .ent-index-foot small{margin-right:auto;opacity:.75}
 @media(max-width:620px){.ent-index{padding:12px;gap:9px}.ent-index-counts{gap:6px 12px}.ent-index-foot small{width:100%}}
 
-/* Directory home uses the same assistant frame, in normal document flow on all screens. */
-.agent-panel.agent-main { position:relative; inset:auto; width:100%; max-width:100%; height: min(72dvh, 820px); min-height:420px; border:1px solid var(--hairline); border-radius:16px; box-shadow:none; z-index:auto; margin:0 0 20px; }
-.agent-main .agent-list {max-height:220px;overflow:auto;flex-shrink:0}
+/* The welcome note and subsequent turns share a scroll area. Keep the
+   composer and the space controls outside it, including in the native shell. */
+.page-inner.team.company-library:has(> .space-start:not([hidden])) {
+  margin:0;max-width:none;padding-inline:clamp(16px,3vw,48px);padding-bottom:14px;
+  height:100%;min-height:400px;box-sizing:border-box;display:flex;flex-direction:column;
+}
+.space-start {min-width:0;min-height:0;flex:1;container:knowledge-home / inline-size}
+.space-start > .ent-home {height:100%;margin:0;overflow:auto}
+.space-start .ent-home .library-note .notes-page {margin:0;padding:0 2px 20px;max-width:100%;width:100%}
+.space-start .ent-home .library-note {overflow-wrap:anywhere}
+.space-start .ent-home {margin:0}
+.knowledge-workspace {
+  height:100%;display:grid;grid-template-rows:minmax(0,1fr);grid-template-columns:minmax(0,1fr);
+  gap:clamp(18px,2.6vw,46px);min-width:0;
+}
+.knowledge-workspace > .agent-panel.agent-main {
+  position:relative;inset:auto;min-width:0;width:100%;max-width:none;height:100%;min-height:0;
+  border:0;border-radius:0;box-shadow:none;background:none;z-index:auto;margin:0;
+}
+.agent-main .agent-head {padding:0;border:0;flex-shrink:0}
+.agent-main .agent-list {max-height:min(42dvh,300px);overflow:auto;flex-shrink:0}
 .agent-main .ent-sources {margin:8px 0 16px;overflow-wrap:anywhere}
-.agent-main > .error-text {padding:0 14px}
-.agent-main .agent-empty p {display:block}
-@media(max-width:600px){.agent-panel.agent-main{height:70dvh;min-height:360px}.agent-main .composer-bar{flex-wrap:wrap}.agent-main .agent-chip{max-width:100%}}
-
-.knowledge-workspace {display:grid;grid-template-columns:minmax(0,1fr);gap:16px;align-items:stretch;margin-bottom:20px}
-.knowledge-workspace > .agent-main {margin:0}
+.agent-main > .error-text {margin:4px 0;max-height:22%;overflow:auto}
+.space-welcome {flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}
+.space-start .agent-main .composer-wrap {padding:8px 0 0;margin:0;max-width:none;max-height:65%;overflow-y:auto}
+.space-start .agent-main .composer {border-radius:16px;padding:10px 12px;background:var(--card)}
+.space-start .agent-main .chat-inner {margin:0;max-width:none;padding:10px 4px 24px}
+.agent-main .agent-chips {max-height:min(18dvh,112px);overflow:auto}
+@media(max-width:600px){
+  .agent-main .composer-bar {flex-wrap:nowrap}
+  .agent-main .composer-bar select.agent-chip {min-width:0;flex:0 1 auto;text-overflow:ellipsis}
+  .agent-main .composer-bar span.agent-chip {white-space:nowrap;flex:none}
+  .agent-main .agent-chip{max-width:100%}
+  .space-start .agent-main .composer {padding:6px 8px}
+}
+.room-tree:has(.room-browser-tools) {container:knowledge-home / inline-size}
+.space-context {display:none;min-width:0;overflow:auto;border-left:1px solid var(--hairline);padding:14px 0 10px clamp(18px,2.2vw,32px)}
+.team .space-context h3 {font:600 14px/1.5 var(--sans);color:var(--ink);margin:0 0 14px}
+.space-context dl {margin:0 0 22px;padding-bottom:18px;border-bottom:1px solid var(--hairline)}
+.space-context dl div,.space-context dt {display:flex;align-items:center;gap:10px}
+.space-context dl div {justify-content:space-between;min-height:36px;font-size:13px}
+.space-context dt {color:var(--ink-2)}
+.space-context dt svg {color:var(--ink-3)}
+.space-context dd {font-weight:500;font-variant-numeric:tabular-nums}
+.space-context button {
+  background:none;border:0;border-radius:8px;display:grid;gap:2px;text-align:left;width:100%;
+  color:var(--ink-2);padding:8px;cursor:pointer;font:inherit;font-size:13px;
+}
+.space-context button:is(:hover,[aria-pressed=true]) {background:var(--action-bg);color:var(--action)}
+.space-context button span {overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.space-context button small {font-size:11px;color:var(--ink-3)}
+@container knowledge-home (min-width:800px) {
+  .knowledge-workspace {grid-template-columns:minmax(0,1fr) clamp(222px,24%,340px)}
+  .space-context {display:block}
+}
 .knowledge-workspace.with-source {grid-template-columns:minmax(0,1fr) clamp(300px,34%,420px)}
-.room-tree:has(.knowledge-workspace) {container:knowledge-home / inline-size}
-.page-inner.team.company-library:has(.knowledge-workspace.with-source) {max-width:1480px}
-.room-tree:has(.knowledge-workspace.with-source) {max-width:none}
-.knowledge-source-pane {display:flex;flex-direction:column;min-width:0;height:min(72dvh,820px);min-height:420px;border:1px solid var(--hairline);border-radius:16px;background:var(--bg);overflow:hidden}
+.knowledge-source-pane {display:flex;flex-direction:column;min-width:0;min-height:0;height:100%;border:1px solid var(--hairline);border-radius:16px;background:var(--bg);overflow:hidden}
 .knowledge-source-head {display:flex;align-items:center;gap:8px;padding:12px 14px;border-bottom:1px solid var(--hairline);flex-shrink:0}
 .knowledge-source-head > div {flex:1;min-width:0;overflow-wrap:anywhere}
 .knowledge-source-head small {display:block;color:var(--ink-2);margin-top:4px}
@@ -184,5 +250,80 @@
   .room-toolbar .btn {padding-inline:8px}
   .room-heading {gap:0;flex-wrap:wrap}
   .room-heading h2 {width:100%;font-size:21px;padding:4px 0}
-  .team-tabs.room-tabs {gap:24px;max-width:100%;overflow-x:auto}
+  .team-tabs.room-tabs {gap:16px;max-width:100%;overflow-x:auto;flex-wrap:nowrap}
+}
+
+@media(max-width:370px) {
+  .room-toolbar .room-members {display:none}
+  .team .team-tabs.room-tabs {gap:12px}
+}
+
+/* In a narrow library, indentation carries the hierarchy. Reserve the
+   selection colour for the document currently shown in the main pane. */
+.side-kb.library-nav {
+  --tree-height: 31px;
+  padding-bottom: 14px;
+}
+.side-kb.library-nav > .side-filter {margin:4px 12px 8px}
+.side-kb.library-nav .library-tabs {
+  gap:0; padding:0; margin:0 12px 10px;
+  border:0; border-bottom:1px solid var(--hairline); border-radius:0; background:none;
+}
+.side-kb.library-nav .library-tabs button {
+  border-radius:0; border-bottom:2px solid transparent; color:var(--ink-3);
+  background:none; box-shadow:none; padding:5px 0 7px;
+}
+.side-kb.library-nav .library-tabs button[aria-selected=true] {
+  border-bottom-color:var(--action); color:var(--action); font-weight:600;
+}
+.side-kb.library-nav .library-tabs button:hover {color:var(--ink)}
+.side-kb.library-nav .tree-children::before {display:none}
+.side-kb.library-nav .side-tree {padding:0}
+.side-kb.library-nav .side-empty {padding:5px 8px 6px 23px; text-align:left}
+.side-kb.library-nav .ent-tree .folder-source > svg[aria-label] {display:none}
+.side-kb.library-nav .ent-tree a.tree-row {height:auto; padding-block:5px}
+.side-kb.library-nav .ent-tree a.tree-row .name {
+  display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2;
+  white-space:normal; text-wrap:balance; line-height:1.45; overflow-wrap:anywhere;
+}
+.side-kb.library-nav .tree-row {
+  min-height:var(--tree-height); height:var(--tree-height); gap:5px;
+  font-size:13px; color:var(--ink-2); border-radius:6px;
+}
+.side-kb.library-nav .tree-row.dir .name {font-weight:400; color:inherit}
+.side-kb.library-nav .ent-tree .with-overview > .tree-row.dir .name {font-weight:600}
+.side-kb.library-nav .tree-row.dir.open .folder-ico {color:var(--ink-3)}
+.side-kb.library-nav .tree-row:hover {background:color-mix(in srgb,var(--ink) 6%,transparent);color:var(--ink)}
+.side-kb.library-nav .tree-row.active {background:var(--action-bg);color:var(--action);font-weight:500}
+.side-kb.library-nav .tree-row .chev {width:12px}
+.side-kb.library-nav .tree-row .chev-space {width:12px}
+.side-kb.library-nav .tree-row:not(.dir) > svg {color:var(--ink-3)}
+.side-kb.library-nav .tree-row.active > svg {color:inherit}
+.side-kb.library-nav .folder-overview {height:var(--tree-height); width:30px; color:var(--ink-3)}
+.side-kb.library-nav .folder-overview:focus-visible {outline-offset:-3px}
+.side-kb.library-nav .with-overview:not(.library-root) > button.tree-row.dir {padding-right:32px}
+.side-kb.library-nav > .ent-nav {margin-top:12px}
+.side-kb.library-nav > .library-folder > .tree-row.dir .name,
+.side-kb.library-nav > .ent-nav > .library-folder > .tree-row.dir .name {font-size:13.5px;color:var(--ink);font-weight:600}
+@media(pointer:coarse) {
+  .side-kb.library-nav {--tree-height:42px}
+  .side-kb.library-nav .kb-shortcut {min-height:40px}
+}
+
+
+/* Destructive controls stay discoverable on touch and on keyboard focus. */
+@media(hover:hover) and (pointer:fine) {
+  .room-tree .folder-trash {opacity:0}
+  .room-tree .folder-trash:is(:focus-visible,:hover), .room-tree .tree-row:hover + .folder-trash {opacity:1}
+  .side-kb .tree-row:not(:hover,:focus-within) > .row-menu:not(:has(.pop-menu)) {opacity:0}
+}
+.room-tree .library-folder > button.tree-row.dir.open .name {font-weight:500}
+.room-tree .tree-row:not(.dir) > svg {color:var(--ink-3)}
+.room-tree .tree-row:not(.dir) > small {font-variant-numeric:tabular-nums}
+
+.room-browser-tools {display:grid; grid-template-columns:minmax(0,1fr); gap:10px; margin-bottom:10px}
+.room-browser-tools .notes-search, .room-browser-tools .library-tabs {margin:0}
+@container knowledge-home (min-width:600px) {
+  .room-browser-tools {grid-template-columns:minmax(0,1fr) minmax(228px,36%); gap:14px; margin-bottom:14px}
+  .room-browser-tools .library-tabs {height:42px; border-radius:12px}
 }

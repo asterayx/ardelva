@@ -274,6 +274,7 @@ export const notes: Record<string, string> = {
   "文件夹名不合法": "Invalid folder name",
   "找不到当时选中的位置了（那段文字可能被改过），请重新选中再点 ✨": "Couldn't find the original selection (the text may have changed). Select it again and click ✨",
   "快速打开笔记": "Quick open note",
+  "在新窗口中打开": "Open in New Window",
   "新建文件夹": "New folder",
   "全文搜索": "Full-text search",
   "打开今日手帐": "Open today's journal",
