@@ -2,6 +2,7 @@
 // vector. The packed representation is only allowed to rule out non-winners.
 import type { SearchScope } from "./model";
 import { VectorMath } from "./retrieval";
+import { personalSimd } from "./personalSimd";
 
 export type Match = { row: number; score: number };
 export type VectorRow = { row: number; embedding: ArrayBuffer; source: string };
@@ -49,8 +50,8 @@ function normalized(v: Float32Array) {
 // Each page encodes 256 rows. A sparse page with only single-coordinate
 // vectors needs no residuals or packed values. No vectors are truncated.
 class PackedPage {
-  private codes = new Uint8Array(PAGE * DIM / 2);
-  private scales = new Uint8Array(PAGE * DIM / BLOCK);
+  readonly codes = new Uint8Array(PAGE * DIM / 2);
+  readonly scales = new Uint8Array(PAGE * DIM / BLOCK);
   private error = new Float64Array(PAGE);
 
   set(i: number, v: Float32Array) {
@@ -72,7 +73,7 @@ class PackedPage {
     this.error[i] = Math.sqrt(residual2)*1.001 + 1e-9;
   }
 
-  bounds(i: number, q: Float32Array, upper: Float64Array, slot: number) {
+  projection(i: number, q: Float32Array) {
     let dot = 0;
     const codes = this.codes, scales = this.scales;
     for (let k=0, c=i*(DIM/2), b=i*(DIM/BLOCK); k<DIM; k+=BLOCK,c+=8,b++) {
@@ -88,6 +89,10 @@ class PackedPage {
                   ((a7&15)-7)*q[k+14] + ((a7>>4)-7)*q[k+15];
       dot += sum * STEPS[scales[b]];
     }
+    return dot;
+  }
+
+  bounds(i:number, dot:number, upper:Float64Array, slot:number) {
     upper[slot] = dot + this.error[i];
     return dot - this.error[i];
   }
@@ -197,22 +202,45 @@ class Index {
     const restrict = excluded.size > 0;
     const lower: Match[] = [], exact: Match[] = [];
     const upper = new Float64Array(this.pages.length ? this.length : 0);
-    for (let i = 0; i < this.length; i++) {
-      const row = this.rows[i];
-      if (!row || (scope === "documents" && this.conversations[i]) ||
-          (scope === "conversations" && !this.conversations[i]) || (restrict && excluded.has(row))) continue;
-      const coordinate = this.coordinate[i];
-      if (coordinate >= 0) {
-        const score = q[coordinate]*this.value[i];
-        if (score > MIN_SCORE) exact.push({row,score});
-        if (lexical.size && lexical.has(row)) lexical.set(row,score);
-        if (exact.length >= PAGE*2) reduce(exact);
-      } else {
-        const score = this.pages[i>>8].bounds(i%PAGE,q,upper,i);
-        if (lexical.size && lexical.has(row)) upper[i] = Infinity;
-        if (score > MIN_SCORE) lower.push({row,score});
-        if (lower.length >= PAGE*2) reduce(lower);
+    const simd=this.pages.length ? personalSimd() : undefined;
+    const eligible = new Uint8Array(PAGE);
+    try {
+      simd?.prepare(q,STEPS);
+      for (let start=0;start<this.length;start+=PAGE) {
+        const end=Math.min(start+PAGE,this.length);
+        let count=0;
+        for (let i=start;i<end;i++) {
+          const row = this.rows[i];
+          if (!row || (scope === "documents" && this.conversations[i]) ||
+              (scope === "conversations" && !this.conversations[i]) || (restrict && excluded.has(row))) continue;
+          const coordinate = this.coordinate[i];
+          if (coordinate < 0) {
+            eligible[count++]=i-start;
+            continue;
+          }
+          const score = q[coordinate]*this.value[i];
+          if (score > MIN_SCORE) exact.push({row,score});
+          if (lexical.size && lexical.has(row)) lexical.set(row,score);
+          if (exact.length >= PAGE*2) reduce(exact);
+        }
+        if (!count) continue;
+        const page=this.pages[start/PAGE];
+        const dots=simd?.project(page.codes,page.scales,eligible,count);
+        for (let j=0;j<count;j++) {
+          const offset=eligible[j], i=start+offset, row=this.rows[i];
+          const dot=dots ? dots[j] : page.projection(offset,q);
+          if (!Number.isFinite(dot)) return null;
+          const score = page.bounds(offset,dot,upper,i);
+          if (lexical.size && lexical.has(row)) upper[i] = Infinity;
+          if (score > MIN_SCORE) lower.push({row,score});
+          if (lower.length >= PAGE*2) reduce(lower);
+        }
       }
+    } catch (error) {
+      if (!simd) throw error;
+      return null; // trap: discard the incomplete screen; run full precision
+    } finally {
+      simd?.clear();
     }
     reduce(exact);
     if (!this.pages.length) return exact;

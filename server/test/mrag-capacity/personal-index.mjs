@@ -6,9 +6,9 @@ import { join } from "node:path";
 import assert from "node:assert/strict";
 import { open } from "./sql.mjs";
 import { ChunkCandidates } from "../../src/memory/candidates.ts";
-import { VectorMath } from "../../src/memory/retrieval.ts";
+import { point, query, seed, dim } from "./personal-vectors.mjs";
 
-const n = 50_000, dim = 1024, signature = "synthetic-1024", seed = 71933;
+const n = 50_000, signature = "synthetic-1024";
 globalThis.fetch = async () => { throw Error("network disabled"); };
 assert.ok(global.gc,"run with --expose-gc");
 const dir = mkdtempSync(join(tmpdir(),"mrag-personal-index-"));
@@ -21,37 +21,6 @@ const retained = () => {
   global.gc();
   const m=process.memoryUsage();
   return m.heapUsed+m.arrayBuffers;
-};
-
-function noise(i) {
-  let state = (seed ^ Math.imul(i+1,0x9e3779b9)) >>> 0;
-  const v = new Float32Array(dim);
-  for (let j=0;j<dim;j++) {
-    state ^= state << 13;
-    state ^= state >>> 17;
-    state ^= state << 5;
-    v[j]=state / 0x80000000;
-  }
-  return VectorMath.normalized(v);
-}
-
-// 128 clusters of dense vectors with independent noise. Every other centroid
-// has its dominant component in the second half of the vector.
-const centers = Array.from({length:128},(_,i)=>{
-  const v = noise(i);
-  if (i%2) v[700+i]=1;
-  return VectorMath.normalized(v);
-});
-function point(i) {
-  const center = centers[i%centers.length];
-  const v = noise(1024+i);
-  for(let j=0;j<dim;j++) v[j]+=center[j];
-  return VectorMath.normalized(v);
-}
-const query = i => {
-  const v = noise(100_000+i);
-  for(let j=0;j<dim;j++) v[j]=v[j]*0.25+centers[i][j];
-  return VectorMath.normalized(v);
 };
 
 try {
