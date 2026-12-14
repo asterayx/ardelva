@@ -1,6 +1,7 @@
 import { identifiers } from "../rag/lexical";
 import { lookup } from "../rag/postings";
 import { KeywordScorer, VectorMath } from "./retrieval";
+import type { SnapshotConfig } from "./indexSnapshot";
 import type { SearchScope } from "./model";
 import { QwenIndex, PAGE, reduce, type Match, type VectorRow as Row } from "./qwenIndex";
 
@@ -17,8 +18,8 @@ function where(scope: SearchScope, exclude?: string | null) {
 }
 
 export class ChunkCandidates {
-  private readonly index = new QwenIndex();
-  constructor(private sql: SqlStorage) {}
+  private readonly index: QwenIndex;
+  constructor(private sql: SqlStorage, snapshot?:SnapshotConfig) { this.index=new QwenIndex(snapshot); }
 
   invalidate() { this.index.clear(); }
 

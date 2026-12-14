@@ -1,5 +1,6 @@
 import { addMissingColumns } from "../schema";
 import type { ClientOpResult, MemoryMirror, ChunkSource, DocumentSummary, KnowledgeChunk, MemoryItem, MemoryLogEntry, MemoryOp, MemorySource, PageSuggestion, PendingOp, SpeechFix } from "./model";
+import type { SnapshotConfig } from "./indexSnapshot";
 import { ChunkWindow } from "./chunkWindow";
 import { ChunkCandidates } from "./candidates";
 import { initPostings, backfillPostings } from "../rag/postings";
@@ -45,8 +46,8 @@ function itemOf(r: Row): MemoryItem {
 export class MemoryDB {
   readonly candidates: ChunkCandidates;
   private readonly window?: ChunkWindow;
-  constructor(private sql: SqlStorage, experimentalChunkWindow=false) {
-    this.candidates = new ChunkCandidates(sql);
+  constructor(private sql: SqlStorage, experimentalChunkWindow=false, snapshot?:SnapshotConfig) {
+    this.candidates = new ChunkCandidates(sql,snapshot);
     if (experimentalChunkWindow) this.window=new ChunkWindow();
   }
 

@@ -1,0 +1,16 @@
+
+> typecheck
+> tsc --noEmit && tsc --noEmit -p tsconfig.web.json
+
+
+> test
+> tsx --test test/*.test.ts test/web-boundaries.test.mjs test/mrag-quality/checkpoint.test.mjs test/mrag-scale/router.test.mjs test/mrag-scale/regression.test.mjs test/mrag-scale/transport.test.mjs test/mrag-scale/hosted-report.test.mjs test/mrag-scale-quality/*.test.mjs test/mrag-personal-audit/*.test.ts
+
+ℹ tests 886
+ℹ suites 0
+ℹ pass 886
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 62754.995292

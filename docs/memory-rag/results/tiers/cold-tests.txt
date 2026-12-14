@@ -1,0 +1,66 @@
+{"domain":"personal","user":0,"count":400,"prepare":1,"queries":3,"probe":{"done":true,"before":true,"denied":true,"restored":true,"forbidden":false,"steps":1},"write":{"done":true,"ok":true,"vectorScans":0,"steps":1},"rebuild":{"done":true,"ok":true,"vectorScans":1,"steps":1}}
+{"domain":"personal","user":1,"count":400,"prepare":1,"queries":3,"probe":{"done":true,"before":true,"denied":true,"restored":true,"forbidden":false,"steps":1},"write":{"done":true,"ok":true,"vectorScans":0,"steps":1},"rebuild":{"done":true,"ok":true,"vectorScans":1,"steps":1}}
+{"domain":"org","user":0,"count":3000,"prepare":2,"queries":3,"probe":{"done":true,"before":true,"denied":true,"restored":true,"forbidden":false,"steps":2},"write":{"done":true,"ok":true,"steps":2},"rebuild":{"done":true,"ok":true,"steps":2}}
+{"ok":true,"outbound":0}
+✔ preserve incorrect completions, isolate by revision, model and prompt, exclude HTTP failures (8.808397ms)
+✔ 来源修订、域、禁止状态与同一来源重复片段 (9.383154ms)
+✔ 精确值及完整引用集合，禁止金额子串、重复、猜测或截断证据 (0.778543ms)
+✔ 覆盖率按正例分母计算，负题返回候选单独记录 (2.514531ms)
+Scored 10
+✔ 联网脚本的离线替身走过嵌入、重排、生成，禁用任何真实网络 (887.35979ms)
+✔ each category and domain cell has ten questions and one predeclared sample (2.51544ms)
+✔ every source belongs to one declaration and every answer has evidence or requires abstention (5.903726ms)
+✔ scope and identifier confusions are deliberate, with no hidden material entering ANN (3.294884ms)
+✔ rejection with a citation fails the exact contract, as does missing one required source (0.391153ms)
+✔ only exact frozen embedding inputs and format can be replayed (160.509361ms)
+✔ a missing rank request is a hard error without online fallback (141.438573ms)
+✔ a passing smoke phase does not certify the 50 user stage (3.20402ms)
+✔ missing, reordered or inconsistent release evidence is rejected (5.237169ms)
+✔ tiered replay checks each domain, round, normal recovery and exact nearest-rank limits (217.60044ms)
+✔ missing stress, recovery or revocation and mixed or unknown contracts cannot pass (82.697643ms)
+✔ a valid legacy full matrix can be audited but cannot certify the new contract (135.754673ms)
+✔ historical 50-user failure stays failed under its original contract (2.192598ms)
+✔ brief rehearsals require original soak samples and an independent post-matrix clock (1053.645618ms)
+✔ test/mrag-scale/load-store.test.mjs (13.142924ms)
+✔ full matrix, 50 different users per batch, one organization, inventory and warmup separate (103.973966ms)
+✔ stage preparation stops on first partial; higher tiers never provisioned (1.104431ms)
+✔ rejects inventory drift and incomplete proof of deletion/revocation per domain (1.001252ms)
+✔ does not omit partial, denied, malformed, failed, leaked, missed or over-limit replies (4.334072ms)
+✔ deadline aborts hung calls and includes synchronous queue stalls (41.949086ms)
+✔ client latency includes queueing and supersedes a fast server-reported time (166.34771ms)
+✔ fixed schedule, both write and rebuild, durable progress, short rehearsal cannot pass 24h (1003.556271ms)
+✔ aborted, failed or stalled soak never reports a complete 24h run (253.869918ms)
+✔ independent replay rejects a truncated log, omitted probe or altered percentile (2.328343ms)
+✔ delayed revocation remains mandatory after a healthy hot matrix (5.129302ms)
+✔ missing confidentiality result fails even with a correct target (0.436908ms)
+✔ aligned query timing is diagnostic only, no arbitrary metadata reaches the trace (4.597421ms)
+✔ tiered isolation exercises the stated budgets then returns to normal before revocation (29.334862ms)
+✔ overload, confidentiality and coverage faults stop the first stress batch without retries (131.02982ms)
+✔ failed recovery cannot pass a completed hot matrix or start a soak (216.057378ms)
+✔ cold recovery budgets the authoritative fixture, not the query (3.917264ms)
+✔ cold recovery refuses an unfinished room and stops queued work (0.560861ms)
+✔ revocation or expiry while fetching invalidates readiness and cancels queued pages (0.367385ms)
+✔ legacy success cannot hide lower exact answers, spurious citations or missing revision (13.110836ms)
+✔ rejects duplicated samples, unauthorized sources and incomplete runs (6.097715ms)
+✔ historic and mixed window settings cannot certify a tiered benchmark (10.024377ms)
+✔ tiered validation binds question inputs and checks the old answer threshold (83.480654ms)
+✔ Demo route binds revision, origin, credential, size and time before dispatch (62.398022ms)
+✔ Demo forwards only a payload, never the ticket, headers or service errors (2.540672ms)
+✔ A release check only confirms the exact live pair and cannot contact a store (0.774786ms)
+✔ deployment propagation and diagnostic samples cannot replace queries (3.033978ms)
+✔ 50 distinct requests share TLS and never index the temporary header (3.167968ms)
+✔ fallback only before provisioning, no credentials in errors and no query retries (4.413169ms)
+✔ refused preflight never changes protocols (0.404695ms)
+✔ malformed success is final and retains the HTTP status (0.403689ms)
+✔ query keeps only numeric intervals from the authenticated response (0.243628ms)
+✔ per-user H2 reuses only the matching session, including across domains (14.210892ms)
+✔ per-user H2 cannot silently switch to a shared HTTP pool (0.430558ms)
+✔ reports aggregate edge region without a request identifier (0.540431ms)
+ℹ tests 53
+ℹ suites 0
+ℹ pass 53
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 9161.643151

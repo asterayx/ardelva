@@ -78,3 +78,28 @@ node test/mrag-scale/mixed.mjs isolation
 node test/mrag-scale/hosted-report.mjs "$D/mixed-first.jsonl" smoke
 node test/mrag-scale/hosted-report.mjs "$D/mixed-isolation.jsonl" isolation
 ```
+
+### 个人对象冷启动实验
+
+根据上述第二分钟的冷启动故障，交叉评审同意仅在本机合成 Worker 对比派生快照。真实服务、Demo 和托管压测默认关闭。新增的 [QwenIndex](../../server/src/memory/qwenIndex.ts) 选项只影响冷初始化，不改变查询、排除范围、词法融合、精算和正文获取。原始权威记录仍在各自对象。无任何跨个人复用。
+
+[快照清单](../../server/src/memory/indexSnapshot.ts)绑定对象、模型签名、持久变更序号、随机见证值、表规模、实际向量槽位、编码版本及顺序页摘要。每页最多 256 行，混合和稠密页保留原有 Float64 残差，单页至多 152320 字节。只有完整扫描的索引可以生成快照。先写页再写清单，摘要仅用于检测意外损坏，不承担授权职能。30 分钟后不再读取旧快照，过期不等于磁盘内容已删除。变更触发器在同一事务清空派生页，撤权、回滚或页校验异常时不能放行失效结果。每小时强制重建前显式清空内存和快照，并要求观察到真实向量全扫。没有写入正文、用户提问或最终回答。
+
+[22 项个人索引对照](results/tiers/cold-index-suite-all.txt)覆盖跨用户、作用域、会话排除、模型切换、稀疏和稠密混合、摘要损坏、断页、回滚和删除。 [57 项严格检查](results/tiers/cold-strict.txt)、[53 项配套检查](results/tiers/cold-tests.txt)、[服务端类型检查和 886 项测试](results/tiers/cold-server.txt)均通过，各组有重叠。
+
+| 每人段数 | 无快照冷查询 ms | 有快照冷查询 ms | 有快照写后冷查询 ms | 有快照撤权探针后冷查询 ms |
+|---|---:|---:|---:|---:|
+| [1000](results/tiers/evict-personal-1k.jsonl) | 30.683 | 51.426 | 48.443 | 55.663 |
+| [10000](results/tiers/evict-personal-10000.jsonl) | 217.903 | 57.628 | 150.922 | 149.793 |
+| [50000](results/tiers/evict-personal-50000.jsonl) | 598.479 | 216.839 | 762.726 | 831.582 |
+
+同一查询编号、同一语料的单次观察。1000 段单次测试中快照路径反而更慢。1 万、5 万段观察到向量全扫次数从 1 到 0，写入与撤权后均恢复到 1，重建也执行全扫。未以此估算真实稠密库的收益、费用或总体 P95。
+
+[50 个小库重新演练](results/tiers/mixed-snapshot.jsonl)时，第二分钟仍有 49 个冷启动，个人 50 问仅一次从头扫描向量，P95 为 931.394 毫秒。组织 P95 为 704.466 毫秒。[客户端重叠记录](results/tiers/mixed-snapshot-status.jsonl)与[复核](results/tiers/mixed-snapshot-verdict.json)覆盖 1251 问和两个时隙，共 120.003 秒，0 外发并回收 51 个对象。未对第二分钟的小库改动增加保活。机器状态和调度不同，不能把时延差全归因于快照。不能把这一轮与另一版的模型、托管记录拼为满规模验收。
+
+```sh
+node --import tsx --test --test-isolation=none test/mrag-{personal-index,snapshot}.test.ts
+for n in 1000 10000 50000; do node test/mrag-scale/personal-evict.mjs "$n"; done
+node test/mrag-scale/mixed.mjs isolation --snapshot
+node test/mrag-scale/hosted-report.mjs ../docs/memory-rag/results/tiers/mixed-snapshot.jsonl isolation
+```
