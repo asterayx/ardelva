@@ -13,7 +13,7 @@
 - 筛选使用现有 `{ column: 字段ID, op, value }`；排序使用 `{ column: 字段ID, desc }`。
 - 行查询只配表格，聚合只配图表。未知键、版本、引用和无效组合均报错；不回退为更宽的查询。
 
-保存视图条件与块条件分别计算，再取交集：`(saved A OR B) AND (local C OR D)`。块内排序覆盖保存排序；块内列覆盖保存的显示列。隐藏列仅是布局，不是字段权限。个人表沿用每用户隔离；企业知识库通过请求作用域的 `AuthorizedTable` / `TeamEngine` 在查询和聚合前裁剪可见行、字段与关联数据。两者实现同一 `TableReader` 接口。企业视图由既有空间或目录路由下的 `POST view/<table-id>` 提供，来源不能越过路由授权边界。
+保存视图条件与块条件分别计算，再取交集：`(saved A OR B) AND (local C OR D)`。块内排序覆盖保存排序；块内列覆盖保存的显示列。隐藏列仅是布局，不是字段权限。个人表沿用每用户隔离；企业知识库通过请求作用域的 `AuthorizedTable` / `TeamEngine` 在查询和聚合前裁剪可见行、字段与关联数据。两者实现同一 `TableReader` 接口。企业视图由既有空间或目录路由下的 `POST renderView/<table-id>`（`POST view/<table-id>` 专用于保存个人或共享布局） 提供，来源不能越过路由授权边界。
 
 ## 实现边界
 

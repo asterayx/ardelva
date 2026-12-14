@@ -705,7 +705,7 @@ export class Spaces {
       return { ok: true };
     }
     const sheet = new SpaceTables(db, id, actor, admin, this.pages);
-    if (!get && op==="view") {
+    if (!get && op==="renderView") {
       check(item.kind==="table","表格不存在",404);
       const reader=new AuthorizedTable(new TeamEngine(db,id,actor,admin),b.lang==="en"?"en":"zh");
       try { return reader.view(b.spec,b.page); } catch(e) { if(e instanceof ViewError) throw new SpaceError(e.message,e.status,{code:e.code,path:e.path}); throw e; }
