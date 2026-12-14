@@ -150,6 +150,9 @@ export class UserAgent extends DurableObject<Env> {
       },
     });
     this.notes = new NotesService({
+      view: async spec => this.tables.view(spec),
+      // Conservative dependency token also covers titles of related notes and formulas.
+      viewVersion: () => `${this.tables.seq()}:${this.notes.seq()}`,
       sql: ctx.storage.sql,
       bucket: env.FILES,
       blobPrefix: () => `u/${this.userId}/notes/`,

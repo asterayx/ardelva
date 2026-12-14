@@ -34,7 +34,7 @@ struct WebNoteEditor: UIViewRepresentable {
     var onJot: ((String, String) -> Void)? = nil
     /// 编辑器自己把这篇写进了文件（原生这边不用再存一遍）
     var onSaved: (String) -> Void = { _ in }
-    /// 嵌入的表格（```table 块）里点「打开表格」、关联的行或笔记：/tables/<id>… 或 /notes/<服务器上的 id>
+    /// 嵌入的表格（```view 块）里点「打开表格」、关联的行或笔记：/tables/<id>… 或 /notes/<服务器上的 id>
     var onNav: (String) -> Void = { _ in }
     var readOnly = false
 

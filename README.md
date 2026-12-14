@@ -364,3 +364,5 @@ docs/architecture/            部署架构说明和架构图
   - 模型名必须和设置里填的一致。在「服务」编辑页用「测试」验证：相关句子的分数应明显高于无关句子。如果 rerank 分数异常，切换「套用 Qwen3 检索指令模板」（服务端已经套过模板时要关掉）。
 - 更换 Embedding 模型或维度后，到「记忆设置」里点「重建索引」。
 - 记忆数据存在 App Group 的 memory.sqlite 里，不进 state.json。
+
+知识库的动态表格与图表统一使用 Markdown `view` 声明块（严格 JSON、稳定 ID），详见 [视图协议与 demo](docs/architecture/views.md)。编辑器、阅读器和 App 共用渲染入口；PDF 将其冻结为静态数据表。

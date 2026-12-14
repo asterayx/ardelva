@@ -141,3 +141,25 @@ test("导出 PDF：没有沙盒时返回 503（网页退回浏览器打印）", 
   const res = await http(s.notes, "POST", "/notes/pdf-export", { id: n.id });
   assert.equal(res.status, 503);
 });
+
+test('PDF view snapshot is frozen; changing only table data invalidates cached PDF', async () => {
+  const { TablesService } = await import('../src/tables');
+  const { tableViewSpec, viewSource } = await import('../src/views/protocol');
+  const tables = new TablesService({ sql: fakeSql(), changed() {}, timeZone: () => 'Asia/Shanghai', note: () => null, findNote: () => null, searchNotes: () => [] });
+  tables.init();
+  const table = tables.createTable({ name: 'Demo', columns: [{ name: 'Name', type: 'text' }] });
+  tables.insertRows(table.id, [{ Name: 'Before' }]);
+  const s = setup({ view: async spec => tables.view(spec), viewVersion: () => String(tables.seq()) });
+  const n = (await s.notes.saveMd({ path: 'view.md', content: viewSource(tableViewSpec(table.id)), baseRev: 0 }, 'test')).note;
+  await http(s.notes, 'POST', '/notes/pdf-export', { id: n.id });
+  await s.notes.pdfExports!.runDue();
+  assert.match(s.jobs[0].md, /Before/);
+  assert.doesNotMatch(s.jobs[0].md, /```view/);
+  tables.insertRows(table.id, [{ Name: 'After' }]);
+  const latest = await (await http(s.notes, 'GET', `/notes/pdf-export?id=${n.id}`)).json() as { job: PdfExport };
+  assert.equal(latest.job.stale, true);
+  assert.doesNotMatch(s.jobs[0].md, /After/);
+  await http(s.notes, 'POST', '/notes/pdf-export', { id: n.id });
+  await s.notes.pdfExports!.runDue();
+  assert.match(s.jobs[1].md, /After/);
+});

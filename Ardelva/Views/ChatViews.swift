@@ -1199,7 +1199,7 @@ struct ReplyTextView: View {
     }
 
     var body: some View {
-        // 和网页端同一套渲染（App 内置的网页，见 Design/Markdown/WebEmbed.swift）；```chart 块画成图，数据来自服务器上的表格
+        // 和网页端同一套渲染（App 内置的网页，见 Design/Markdown/WebEmbed.swift）；```view 块画成图，数据来自服务器上的表格
         WebMarkdownView(text: shown ?? text, height: $height,
                         onFullscreen: { html, title in web = WebPage(html: html, title: title) },
                         onNav: { href in

@@ -1,0 +1,67 @@
+import type { TablesService } from '../tables';
+import { FILTER_OPS, type RowOut } from '../tables/types';
+import { renderChart } from './chart';
+import { ViewError, validateView, pageOffset, type ViewResultV1 } from './protocol';
+import { snapshotMarkdown } from './snapshot';
+
+// The TablesService instance is scoped to the authenticated user's Durable Object.
+// Source ids never choose a tenant. Future shared-table authorization belongs here,
+// before selecting rows / computing aggregates, not in a renderer or saved view.
+export class ViewService {
+  constructor(private tables: TablesService, private en = false) {}
+  execute(input: unknown, page?: unknown): ViewResultV1 {
+    const spec = validateView(input), offset = pageOffset(page);
+    const t = this.tables.get(spec.source.tableId);
+    if (!t) throw new ViewError('SOURCE_UNAVAILABLE', 'source.tableId', undefined, 404);
+    const column = (id: string) => {
+      const c = t.columns.find(c => c.id === id);
+      if (!c) throw new ViewError('INVALID_REFERENCE', id);
+      return c;
+    };
+    const view = spec.source.viewId ? t.views.find(v => v.id === spec.source.viewId) ?? null : null;
+    if (spec.source.viewId && !view) throw new ViewError('INVALID_REFERENCE', 'source.viewId');
+    const q = spec.query;
+    for (const f of [...(view?.filters ?? []), ...(q.filters ?? [])]) {
+      column(f.column); if (!FILTER_OPS.includes(f.op)) throw new ViewError('INVALID_SPEC', 'filters.op');
+    }
+    const sorts = q.kind === 'rows' ? q.sorts ?? view?.sorts ?? [] : [];
+    sorts.forEach(s => column(s.column));
+    const eng = this.tables.engine();
+    // Independent groups preserve (saved A OR B) AND (local C OR D).
+    const local = q.filters ?? [];
+    const rows = eng.select(t, { filters: view?.filters, match: view?.match, sorts, stable: true })
+      .filter(r => !local.length || (q.match === 'any' ? local.some(f => eng.matches(t, r, f)) : local.every(f => eng.matches(t, r, f))));
+    const base = { version: 1 as const, source: { table: { id: t.id, name: t.name }, view: view ? { id: view.id, name: view.name } : null }, dependencies: { tablesSeq: this.tables.seq() }, generatedAt: new Date().toISOString(), warnings: [], markdown: '' };
+    let result: ViewResultV1;
+    if (q.kind === 'rows') {
+      const columns = q.columns ? q.columns.map(column) : t.columns.filter(c => !view?.hidden.includes(c.id));
+      const size = q.pageSize ?? 20;
+      const out = rows.slice(offset, offset + size).map(r => {
+        const full = eng.out(t, r);
+        const projected: RowOut = { ...full, values: {}, links: {}, errors: {} };
+        for (const c of columns) {
+          projected.values[c.id] = full.values[c.id] ?? null;
+          if (full.links[c.id]) projected.links[c.id] = full.links[c.id];
+          if (full.errors?.[c.id]) projected.errors![c.id] = full.errors[c.id];
+        }
+        return projected;
+      });
+      result = { ...base, data: { kind: 'rows', columns, rows: out, total: rows.length }, page: { offset, size, total: rows.length, hasMore: offset + size < rows.length } };
+    } else {
+      if (offset) throw new ViewError('INVALID_SPEC', 'page');
+      const g = q.groupBy[0], c = column(g.columnId);
+      if (g.bucket && c.type !== 'date') throw new ViewError('INVALID_SPEC', 'query.groupBy.bucket');
+      if (q.seriesColumnId) { column(q.seriesColumnId); if (q.seriesColumnId === c.id) throw new ViewError('INVALID_SPEC', 'query.seriesColumnId'); }
+      q.metrics.forEach(m => {
+        if (m.columnId) {
+          const col = column(m.columnId);
+          if (['sum', 'avg', 'min', 'max'].includes(m.fn) && !['number', 'formula'].includes(col.type)) throw new ViewError('INVALID_SPEC', 'query.metrics.columnId');
+        }
+      });
+      const chart = renderChart(this.tables, t, spec as Parameters<typeof renderChart>[2], rows.map(r => r.id), this.en);
+      result = { ...base, data: { kind: 'aggregate', chart }, page: null };
+    }
+    result.markdown = snapshotMarkdown(result, spec.presentation.title);
+    return result;
+  }
+}

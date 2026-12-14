@@ -1,14 +1,15 @@
 // 网页端的表格：REST 调用（/api/tables/...）和变化通知（WebSocket 的 tables_changed）
+import type { ViewSpecV1, ViewResultV1 } from "../../src/views/protocol";
 import { create } from "zustand";
 import { navigate } from "wouter/use-browser-location";
 import { api, auth, APIError } from "./api";
 import { t } from "./i18n";
 import type { ImportPlan, ImportPreview } from "../../src/tables/importPlan";
-import type { ChartResult, Column, FormulaSuggestion, QueryResult, RowLogEntry, RowOut, RowSuggestionView, TableEmbedResult, TableMeta, TableView, ViewFilter, ViewSort } from "../../src/tables/types";
+import type { Column, FormulaSuggestion, QueryResult, RowLogEntry, RowOut, RowSuggestionView, TableMeta, TableView, ViewFilter, ViewSort } from "../../src/tables/types";
 
 export type { RowLogEntry, RowSuggestionView, ChangeField, RowActor } from "../../src/tables/types";
 
-export type { Column, ColumnType, Choice, QueryResult, RowOut, TableMeta, TableView, ViewFilter, ViewSort, FilterOp, CellValue, LinkRef, TableEmbedResult, FormulaSuggestion, ChartResult } from "../../src/tables/types";
+export type { Column, ColumnType, Choice, QueryResult, RowOut, TableMeta, TableView, ViewFilter, ViewSort, FilterOp, CellValue, LinkRef, FormulaSuggestion } from "../../src/tables/types";
 export type { ImportPlan, ImportPreview } from "../../src/tables/importPlan";
 
 /// 收到 tables_changed 时递增：list 是表格清单，tables[id] 是某张表的内容
@@ -60,12 +61,10 @@ export const Tables = {
   suggestions: (id: string) => api<{ suggestions: RowSuggestionView[] }>("GET", `/tables/${enc(id)}/suggestions`),
   acceptSuggestion: (id: string, sid: string) => api<{ row: RowOut }>("POST", `/tables/${enc(id)}/suggestions/${enc(sid)}/accept`),
   rejectSuggestion: (id: string, sid: string) => api<{ ok: boolean }>("POST", `/tables/${enc(id)}/suggestions/${enc(sid)}/reject`),
-  /// 笔记里的 ```table 块
-  embed: (source: string) => api<TableEmbedResult>("POST", "/tables/embed", { source }),
-  /// ```chart 块：算好画图的数据
+  /// 声明式 view 块
+  view: (spec: ViewSpecV1, offset = 0) => api<ViewResultV1>("POST", "/tables/view", { spec, page: { offset } }),
   /// 笔记里的 Markdown 表格转成表格（第一行是列名）
   fromMarkdown: (name: string, markdown: string) => api<TableMeta>("POST", "/tables/from-markdown", { name, markdown }),
-  chart: (source: string) => api<ChartResult>("POST", "/tables/chart", { source }),
   suggestFormula: (id: string, prompt: string, column?: string) => api<FormulaSuggestion>("POST", `/tables/${enc(id)}/formula/suggest`, { prompt, column }),
   get: (id: string) => api<TableMeta>("GET", `/tables/${enc(id)}`),
   create: (b: { name: string; description?: string; columns?: Partial<Column>[] }) => api<TableMeta>("POST", "/tables", b),

@@ -1407,7 +1407,7 @@ struct NoteDetailView: View {
     }
 
     /// [[目标#子目标]]：子目标是「标题」或「^块ID」
-    /// 嵌入的表格（```table 块）里的链接：/tables/<id>… 打开表格页，/notes/<服务器上的 id> 打开那篇笔记
+    /// 嵌入的表格（```view 块）里的链接：/tables/<id>… 打开表格页，/notes/<服务器上的 id> 打开那篇笔记
     private func openTableLink(_ href: String) {
         if href.hasPrefix("/tables") {
             tablePage = TablePage(path: href)

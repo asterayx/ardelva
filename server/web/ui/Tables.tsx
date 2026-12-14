@@ -14,7 +14,7 @@ import { CellView, TYPE_ICON, formatValue } from "./TableCells";
 import { ImportDialog } from "./TableImport";
 import { ChartDialog } from "./Chart";
 import { AddRowsDialog, TableAgentPanel, type TableAgentRequest } from "./TableAgent";
-import { tableEmbedSource } from "../../src/tables/embed";
+import { viewSource, tableViewSpec } from "../../src/views/protocol";
 import { CHOICE_COLORS, COLUMN_TYPES } from "../../src/tables/types";
 import { Modal, TopBar, Toggle, errorText, formatTime, toast, useConfirm, useContextMenu } from "./common";
 import { t, lang } from "../lib/i18n";
@@ -293,10 +293,10 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
     } catch (e) { toast(errorText(e)); }
   };
 
-  /// 复制 ```table 块，贴到笔记里就显示这张表（这个视图）
+  /// 复制 ```view 块，贴到笔记里就显示这张表（这个视图）
   const copyEmbed = (v?: TableView) => {
     if (!meta) return;
-    const src = tableEmbedSource(meta.name, v && v.id !== meta.views[0]?.id ? v.name : undefined);
+    const src = viewSource(tableViewSpec(meta.id, v?.id));
     navigator.clipboard.writeText(src).then(() => toast(t("已复制，粘贴到笔记里就会显示这张表"))).catch((e) => toast(errorText(e)));
   };
 
