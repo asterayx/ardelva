@@ -84,11 +84,11 @@ function faults(op,result,size) {
 export async function runLoad(opts) {
   const {stage,users,personalSize,orgSize,levels,rounds,samples}=config(opts);
   const {call,domains=["personal","org"],emit=row=>console.log(JSON.stringify(row)),signal,
-    timeoutMs=4000,soakSeconds=0,soakIntervalMs=60000,maintenanceMs=30000}=opts;
+    timeoutMs=4000,revokeAtEnd=false,soakSeconds=0,soakIntervalMs=60000,maintenanceMs=30000}=opts;
   assert.equal(typeof call,"function");
   assert.ok(Array.isArray(domains) && domains.length && domains.every(d=>Object.hasOwn(targets,d)));
   assert.equal(domains.length,new Set(domains).size);
-  assert.ok(positiveInt(timeoutMs,4000) && positiveInt(maintenanceMs,120000));
+  assert.ok(positiveInt(timeoutMs,4000) && positiveInt(maintenanceMs,3600000));
   assert.ok(soakSeconds===0 || positiveInt(soakSeconds,86400));
   assert.ok(positiveInt(soakIntervalMs,60000) && soakIntervalMs>=100);
   const began=clock(), violations=new Set(), next={org:0,personal:0};
@@ -97,7 +97,7 @@ export async function runLoad(opts) {
   const failed=()=>violations.size>0;
   let queries=0, hot=0, ticks=0, cold=0, soakStart;
   await record({phase:"setup",stage,users,personalSize,orgSize,domains,levels,rounds,samples,
-    timeoutMs,maintenanceMs,soakSeconds,soakIntervalMs,targets,startedAt:new Date().toISOString()});
+    timeoutMs,maintenanceMs,revokeAtEnd,soakSeconds,soakIntervalMs,targets,startedAt:new Date().toISOString()});
 
   async function control(op,domain,user,index=0) {
     const size=sizeOf(domain);
@@ -157,11 +157,14 @@ export async function runLoad(opts) {
     // Inventory may already have opened the object. Only the adapter knows
     // whether a real eviction or cold process start took place.
     await measure(domain,"first",1,domain==="personal"?users:1,0);
-    if(!failed()) await control("revoke",domain,0);
+    if(!failed() && !revokeAtEnd) await control("revoke",domain,0);
   }
   matrix: for(const level of levels) for(let cycle=1;cycle<=rounds;cycle++) for(const domain of domains) {
     if(failed()) break matrix;
     await measure(domain,"hot",level,samples,cycle);
+  }
+  if(revokeAtEnd) for(const domain of domains) {
+    if(!failed()) await control("revoke",domain,0);
   }
   if(soakSeconds && !failed()) {
     soakStart=clock();

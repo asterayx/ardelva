@@ -48,10 +48,11 @@ export function checkEvidence(rows,{full=false,soak=false}={}) {
   for(const domain of domains) for(let i=0;i<(domain==="personal"?users:1);i++) control("verify",domain,i,0);
   for(const domain of domains) {
     measurement("first",domain,domain==="personal"?users:1,1,0);
-    control("revoke",domain,0,0);
+    if(!setup.revokeAtEnd) control("revoke",domain,0,0);
   }
   for(const level of levels) for(let cycle=1;cycle<=rounds;cycle++) for(const domain of domains)
     measurement("hot",domain,samples,level,cycle);
+  if(setup.revokeAtEnd) for(const domain of domains) control("revoke",domain,0,0);
   const ticks=Math.ceil(1000*soakSeconds/soakIntervalMs);
   for(let cycle=1;cycle<=ticks;cycle++) {
     for(const domain of domains) {

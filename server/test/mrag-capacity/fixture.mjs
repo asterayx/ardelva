@@ -25,17 +25,20 @@ EmbeddingClient.prototype.embed = async texts => texts.map(s => {
   return vector(Number(hit[1]));
 });
 const template = "蓝杉验收交付回款节点待核对。".repeat(100);
+export {config,model,rooms,code,vector};
 const passage = (i, len) => (code(i) + " " + template).slice(0, len);
 
-export function seed(sql, domain, start, count) {
+export function seed(sql, domain, start, count, benchUser = undefined) {
   if (domain === "personal") {
     const db = new MemoryDB(sql);
+    const prefix=benchUser===undefined ? "" : "u"+benchUser+"-";
+    const base=benchUser===undefined ? 0 : 1000000+benchUser*100000;
     if (!start) db.init();
     for (let i = start; i < start + count; i++) {
       const source = ["note", "note", "note", "document", "conversation"][i % 5];
-      db.insertChunks([{ id: "c" + i, source, sourceID: "s" + i, title: "合成资料",
-        content: passage(i, 1000), context: "", ord: 0, created: 1,
-        convID: source === "conversation" ? "s" + i : null }], [vector(i)], embeddingSignature(model));
+      db.insertChunks([{ id: prefix+"c" + i, source, sourceID: prefix+"s" + i, title: "合成资料",
+        content: passage(base+i, 1000), context: "", ord: 0, created: 1,
+        convID: source === "conversation" ? prefix+"s" + i : null }], [vector(base+i)], embeddingSignature(model));
     }
     return;
   }
@@ -47,8 +50,21 @@ export function seed(sql, domain, start, count) {
       CREATE TABLE space_versions(item TEXT,rev INTEGER,text TEXT,PRIMARY KEY(item,rev));
       CREATE TABLE document_access(item TEXT PRIMARY KEY,inherit INTEGER);
       CREATE TABLE document_grants(item TEXT PRIMARY KEY);`);
+    if(benchUser!==undefined) sql.exec(`ALTER TABLE spaces ADD COLUMN owner TEXT DEFAULT 'owner';
+      ALTER TABLE document_grants ADD COLUMN subject TEXT;
+      ALTER TABLE document_grants ADD COLUMN role TEXT;
+      CREATE TABLE space_grants(space TEXT,subject TEXT,role TEXT,PRIMARY KEY(space,subject));
+      CREATE TABLE team_tree(child TEXT,parent TEXT,inherit INTEGER);
+      CREATE TABLE group_members(user_id TEXT,group_id TEXT);
+      CREATE VIEW team_groups AS SELECT * FROM group_members;`);
     initKnowledge(sql);
-    for (const room of rooms) sql.exec("INSERT INTO spaces VALUES(?,?,0)", room, room);
+    for (const room of rooms) sql.exec("INSERT INTO spaces(id,name,archived) VALUES(?,?,0)", room, room);
+  }
+  if(!start && benchUser!==undefined) {
+    sql.exec("UPDATE team_index_state SET signature=?",signatureFor(model));
+    sql.exec("INSERT INTO space_grants SELECT id,'*','reader' FROM spaces");
+    sql.exec("INSERT INTO document_access VALUES('d0',0)");
+    sql.exec("INSERT INTO document_grants VALUES('d0','u:owner','reader')");
   }
   for (let first = start; first < start + count; first += 10) {
     const d = first / 10;
