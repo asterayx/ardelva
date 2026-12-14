@@ -47,25 +47,6 @@ export function LibraryNav({
   if (loading) return <p className="hint">{t("正在加载…")}</p>;
   return (
     <div className={sidebar ? "side-kb library-nav" : "library-nav"}>
-      {sidebar && (
-        <label className="side-filter">
-          <Search size={14} />
-          <input
-            value={query}
-            onChange={(e) => search(e.target.value)}
-            placeholder={t("按名字筛选")}
-            aria-label={t("按名字筛选")}
-            onKeyDown={(e) => {
-              if (e.key === "Escape") search("");
-            }}
-          />
-          {query && (
-            <button className="icon-btn xs" onClick={() => search("")} aria-label={t("清除")}>
-              <X size={13} />
-            </button>
-          )}
-        </label>
-      )}
       <div className="library-switcher library-root">
         <div className="library-heading">
           <label className="library-choice">
@@ -86,6 +67,25 @@ export function LibraryNav({
           {org && <Link className="folder-overview" href={overview} title={t("空间概览")} aria-label={t("空间概览")}><ArrowUpRight size={17}/></Link>}
           <KnowledgeShortcuts org={org?.id} />
         </div>
+        {sidebar && (
+          <label className="side-filter">
+            <Search size={14} />
+            <input
+              value={query}
+              onChange={(e) => search(e.target.value)}
+              placeholder={t("按名字筛选")}
+              aria-label={t("按名字筛选")}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") search("");
+              }}
+            />
+            {query && (
+              <button className="icon-btn xs" onClick={() => search("")} aria-label={t("清除")}>
+                <X size={13} />
+              </button>
+            )}
+          </label>
+        )}
         {!org && auth.syncedLibrary && <Suspense fallback={null}><ReplicaStatus /></Suspense>}
         {!filter && <LibraryTabs />}
       </div>

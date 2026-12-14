@@ -122,7 +122,7 @@
 .folder-overview{display:grid;place-items:center;position:absolute;top:0;right:0;width:32px;height:32px;border-radius:7px;color:var(--ink-3)}
 .folder-overview:hover{color:var(--accent);background:var(--accent-soft)}
 .notes-home .folder-overview{width:42px;height:42px}
-.library-nav>.side-filter{margin:6px 12px 10px}
+.library-nav>.library-root>.side-filter{margin:6px 12px 10px}
 .library-matches .tree-row{padding:6px 12px;text-decoration:none;color:var(--ink);min-height:34px}
 .library-matches .tree-row small{font-size:11px;color:var(--ink-3);max-width:40%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .notes-home .library-matches .tree-row{min-height:42px}
@@ -283,7 +283,7 @@
   --tree-height: 31px;
   padding-bottom: 14px;
 }
-.side-kb.library-nav > .side-filter {margin:4px 12px 8px}
+.side-kb.library-nav > .library-root > .side-filter {margin:4px 12px 8px}
 .side-kb.library-nav .library-tabs {
   gap:0; padding:0; margin:0 12px 10px;
   border:0; border-bottom:1px solid var(--hairline); border-radius:0; background:none;
