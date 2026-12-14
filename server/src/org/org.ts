@@ -1,3 +1,4 @@
+import { demoContacts, applyDemoNames, type DemoContacts } from "./demoRoster";
 import { demoReadAllowed } from "./demoRead";
 import { initRoster, deletionBlock, removeGroup } from "./roster";
 import { activeService as retrievalService } from "../memory/retrieval";
@@ -52,6 +53,7 @@ class HttpError extends Error {
 
 export class Org extends DurableObject<Env> {
   private sql: SqlStorage;
+  private readonly demoPeople?: DemoContacts;
   private spaces: Spaces;
   private readonly index?:KnowledgeIndex;
   private spaceFiles: SpaceFiles;
@@ -85,6 +87,8 @@ export class Org extends DurableObject<Env> {
     initRoster(this.sql);
     if(env.ORG_SINGLE === "on") {
       initDirectoryNotes(this.sql);
+      this.demoPeople = demoContacts(env, this.id);
+      if (this.demoPeople) applyDemoNames(this.sql, this.demoPeople);
       this.index=new KnowledgeIndex(ctx.storage,()=>retrievalService(this.asUserConfig(this.config()),"embedding"),k=>this.readSecret(k));
     }
     if (this.id && env.ORG_SINGLE === "on") {
@@ -229,7 +233,7 @@ export class Org extends DurableObject<Env> {
   async alarm() {
     try {
       if(this.index){
-        if(this.kv("directory.dirty")==="1")this.ctx.storage.transactionSync(()=>syncDirectoryNotes(this.sql));
+        if(this.kv("directory.dirty")==="1")this.ctx.storage.transactionSync(()=>syncDirectoryNotes(this.sql, this.demoPeople));
         await this.index.run();
         // Index batches may wake this object every second. Keep the existing
         // maintenance work on its own cadence, including the daily sweep.
@@ -541,7 +545,7 @@ export class Org extends DurableObject<Env> {
     const actor = caller.userId;
     const viewer = req.headers.get("x-demo-read")==="1";
     if (this.env.ORG_SINGLE==="on" && ["spaces","dashboard","index-status"].includes(seg[0]) && this.kv("directory.dirty")==="1") {
-      this.ctx.storage.transactionSync(()=>syncDirectoryNotes(this.sql));
+      this.ctx.storage.transactionSync(()=>syncDirectoryNotes(this.sql, this.demoPeople));
     }
     const words = ():Vocabulary => JSON.parse(this.kv("speech.vocabulary") ?? '{"rev":0,"terms":[],"fixes":[]}');
     if (path === "/vocabulary") {
@@ -688,7 +692,7 @@ export class Org extends DurableObject<Env> {
         const removed = url.searchParams.get("removed") === "1";
         if (removed) needAdmin();
         const rows = this.sql.exec<MemberRow>("SELECT * FROM members WHERE status IN (?,?) ORDER BY joined", removed ? "removed" : "active", removed ? "removed" : "sample").toArray();
-        return json(rows.map((r): OrgMember => ({ userId: r.user_id, email: viewer?null:r.email, name: r.name, role: r.role, joined: r.joined, ...(r.status === "sample" ? { sample: true } : {}), groups: groups.get(r.user_id) ?? [] })));
+        return json(rows.map((r): OrgMember => ({ userId: r.user_id, email: this.demoPeople?.get(r.user_id)?.email ?? (viewer ? null : r.email), name: r.name, role: r.role, joined: r.joined, ...(r.status === "sample" ? { sample: true } : {}), groups: groups.get(r.user_id) ?? [] })));
       }
       const uid = seg[1] === "me" ? actor : seg[1];
       const target = this.sql.exec<MemberRow>("SELECT * FROM members WHERE user_id = ?", uid ?? "").toArray()[0];

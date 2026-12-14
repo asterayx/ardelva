@@ -1,3 +1,4 @@
+import type { DemoContacts } from "./demoRoster";
 import { definitions, generatedSection, type DirectoryKind } from "./directoryTypes";
 import { DEFAULT_TEMPLATES, nowParts, renderTemplate } from "../notes/template";
 import { parseTags } from "../notes/paths";
@@ -39,6 +40,7 @@ export function directoryLists(
   people: Person[],
   groups: Department[],
   assignments: { user: string; department: string }[],
+  demo?: DemoContacts,
 ) {
   const byID = new Map(groups.map((g) => [g.id, g]));
   const names = new Map(people.map((p) => [p.id, label(p.name || "") || label(p.id)]));
@@ -80,6 +82,7 @@ export function directoryLists(
         id: "p:" + p.id,
         cells: {
           name: names.get(p.id)!,
+          ...(demo ? { demoEmail: demo.get(p.id)?.email ?? "" } : {}),
           teams: JSON.stringify(memberships.get(p.id)!.sort()),
           path: teams.get(p.id)!.sort().join("、") || "未分配部门",
         },
@@ -112,13 +115,14 @@ function intro(kind: DirectoryKind, title: string) {
   return renderTemplate(prefix, { title, date: nowParts("UTC") }).text + summary + "\n";
 }
 
-function directoryFields(kind: DirectoryKind, sibling: string): Field[] {
+function directoryFields(kind: DirectoryKind, sibling: string, demo?: DemoContacts): Field[] {
   const field = (id: string, name: string, type: Field["type"] = "text"): Field =>
     ({ id, name, type, access: "read" });
   return kind === "people" ? [
     field("name", "姓名"),
     { ...field("teams", "所属部门", "relation"), target: { table: sibling }, inverse: "members" },
     field("path", "部门路径"),
+    ...(demo ? [field("demoEmail", "模拟邮箱")] : []),
   ] : [
     field("name", "部门名称"),
     field("path", "部门路径"),
@@ -135,6 +139,11 @@ function syncRows(db: SqlStorage, item: string, owner: string, fields: Field[],
     "SELECT id,data FROM space_rows WHERE item=?", item).toArray().map(r => [r.id,r.data]));
   const config = JSON.stringify({ fields, ownOnly: false, sharedView: "" });
   db.exec("INSERT OR IGNORE INTO space_tables(item,config) VALUES(?,?)", item, config);
+  // Existing demo directories predate the contact column. Preserve layouts and row access.
+  if (fields.some(f => f.id === "demoEmail")) {
+    db.exec("UPDATE space_tables SET config=json_set(config,'$.fields',json(?)) WHERE item=?",
+      JSON.stringify(fields), item);
+  }
   let changed = false;
   for (const row of rows) {
     const data = JSON.stringify({ cells: row.cells, versions: {} });
@@ -153,7 +162,7 @@ function syncRows(db: SqlStorage, item: string, owner: string, fields: Field[],
 }
 
 type Note = { kind: ItemKind; id: string; rev: number; title: string; text: string; directory: DirectoryKind };
-export function syncDirectoryNotes(db: SqlStorage) {
+export function syncDirectoryNotes(db: SqlStorage, demo?: DemoContacts) {
   const room = db
     .exec<{
       space: string;
@@ -195,6 +204,7 @@ export function syncDirectoryNotes(db: SqlStorage) {
         department: string;
       }>("SELECT user_id user,group_id department FROM group_members")
       .toArray(),
+    demo,
   );
   const docs = keys.map((kind) => {
     const prior = existing.find((item) => item.directory === kind);
@@ -219,7 +229,7 @@ export function syncDirectoryNotes(db: SqlStorage) {
       "]]\n\n" +
       lists[kind] +
       "\n";
-    const changed = syncRows(db, id, room.owner, directoryFields(kind, sibling.id), lists.rows[kind]);
+    const changed = syncRows(db, id, room.owner, directoryFields(kind, sibling.id, demo), lists.rows[kind]);
     if (prior?.kind === "table" && prior.text === text && !changed) continue;
     const rev = (prior?.rev ?? 0) + 1;
     if (!prior)
