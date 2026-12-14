@@ -1,5 +1,6 @@
 import { addMissingColumns } from "../schema";
 import type { ClientOpResult, MemoryMirror, ChunkSource, DocumentSummary, KnowledgeChunk, MemoryItem, MemoryLogEntry, MemoryOp, MemorySource, PageSuggestion, PendingOp, SpeechFix } from "./model";
+import { ChunkWindow } from "./chunkWindow";
 import { ChunkCandidates } from "./candidates";
 import { initPostings, backfillPostings } from "../rag/postings";
 import { VectorMath } from "./retrieval";
@@ -43,7 +44,11 @@ function itemOf(r: Row): MemoryItem {
 
 export class MemoryDB {
   readonly candidates: ChunkCandidates;
-  constructor(private sql: SqlStorage) { this.candidates = new ChunkCandidates(sql); }
+  private readonly window?: ChunkWindow;
+  constructor(private sql: SqlStorage, experimentalChunkWindow=false) {
+    this.candidates = new ChunkCandidates(sql);
+    if (experimentalChunkWindow) this.window=new ChunkWindow();
+  }
 
   private rows(q: string, ...b: unknown[]): Row[] {
     return this.sql.exec<Row>(q, ...b).toArray();
@@ -399,7 +404,18 @@ export class MemoryDB {
 
   // Use keyset pagination and bounded ID reads for backfill and hydration.
   chunksByRows(ids: Set<number>, withVectors: boolean) {
-    return this.chunkRows("WHERE rowid IN (SELECT value FROM json_each(?)) ORDER BY rowid", [JSON.stringify([...ids])], withVectors);
+    const load=(keys:Set<number>)=>this.chunkRows(
+      "WHERE rowid IN (SELECT value FROM json_each(?)) ORDER BY rowid", [JSON.stringify([...keys])], withVectors);
+    if (!this.window || withVectors) return load(ids);
+    // No await between selecting eligible IDs and hydrating their current
+    // text. Without a live vector log (including after a rollback), bypass.
+    const stamp=()=>{
+      if (!this.sql.exec("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='memory_vector_witness'").toArray().length)
+        return undefined;
+      return this.sql.exec<{nonce:string}>(`SELECT nonce FROM memory_vector_marks
+        WHERE seq=(SELECT coalesce(max(seq),0) FROM memory_vector_changes)`).toArray()[0]?.nonce;
+    };
+    return this.window.read(ids,stamp,load);
   }
 
   missing(sig: string, cursor: number) {

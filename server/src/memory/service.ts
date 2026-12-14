@@ -31,6 +31,7 @@ import { langOf, tr, trError, type Lang } from "../i18n";
 
 export interface MemoryDeps {
   experimentalQwenIndex?: boolean;
+  experimentalChunkWindow?: boolean;
   sql: SqlStorage;
   config(): UserConfig;
   secret(key: string): Promise<string>;
@@ -196,7 +197,7 @@ export class MemoryService {
 
   constructor(private readonly deps: MemoryDeps) {
     // memories 与其余记忆表在同一次初始化中创建。空账号只登录、读配置或召回时无需建表。
-    this.getDB = lazyService(() => new MemoryDB(deps.sql),
+    this.getDB = lazyService(() => new MemoryDB(deps.sql,deps.experimentalChunkWindow),
       () => deps.sql.exec("PRAGMA table_info(memories)").toArray().length > 0);
   }
 

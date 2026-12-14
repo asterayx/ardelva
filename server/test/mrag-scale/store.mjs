@@ -21,7 +21,7 @@ export class BenchStore extends DurableObject {
   }
   get service(){
     if(!this.memory){
-      this.memory=new MemoryService({sql:this.db,experimentalQwenIndex:true,config:()=>config,
+      this.memory=new MemoryService({sql:this.db,experimentalQwenIndex:true,experimentalChunkWindow:true,config:()=>config,
         secret:async()=>"",timeZone:()=>"UTC",changed(){},note(){}});
       this.memory.init();
     }
