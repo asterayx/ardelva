@@ -13,7 +13,7 @@ export interface MailPrefs { enabled: boolean; instructions: string; dailyLimit:
 export interface MailLogItem {
   id: string; account: string; at: number; from: string; subject: string;
   /// todo / followup / ignored / limit / failed
-  verdict: string; category: string | null; reason: string | null; notePath: string | null;
+  verdict: string; category: string | null; reason: string | null; notePath: string | null; detailId?: string | null;
 }
 
 export interface MailSetup {

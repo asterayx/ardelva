@@ -103,9 +103,9 @@ try {
     return r.fulfill({json:{accounts:[]}});
   });
   await page.route("**/api/calendar/accounts", r => r.fulfill({json:{
-    accounts:[{id:"fs", name:"飞书",kind:"caldav",preset:"feishu",error:null}],
-    calendars:[{id:"local",account:"fs",name:"工作",writable:access==="write",creation:access,enabled:true}],
-    agentCalendar:null,
+    accounts:[{id:"fs", name:"飞书",emails:[],kind:"caldav",preset:"feishu",error:null}],
+    calendars:[{id:"local",account:"fs",name:"跨部门联合项目的飞书工作日历".repeat(3),busy:true,writable:access==="write",creation:access,enabled:true}],
+    agentCalendar:null,logs:[],prefs:{workDays:[],workStart:"09:00",workEnd:"18:00",lunchStart:"12:00",lunchEnd:"13:00",buffer:0,agentWrite:false},
   }}));
   await page.route("**/api/calendar/events", r => {
     events.push(r.request().postDataJSON());
@@ -190,8 +190,61 @@ try {
   await modal.waitFor({state:"hidden"});
   assert.equal(events.length,3);
   assert.equal((await tasks()).length,before+5);
-  assert.deepEqual(forbidden, []);
+  // An ellipsized calendar name must never hide the separate permission label.
+  for (const [rights, label, width] of [["read","只读",320],["bind","可新建",390],["write","可新建",1366]]) {
+    access = rights;
+    await page.setViewportSize({width,height:844});
+    await page.goto(dev.base + "/settings?test=" + rights + "#calendar");
+    await page.locator("#calendar .cal-cal small").filter({hasText:label}).waitFor();
+    assert.ok(await page.locator("#calendar .cal-cal").evaluate(row => {
+      const bounds = row.getBoundingClientRect(), name = row.querySelector(".n > span").getBoundingClientRect();
+      const role = row.querySelector("small").getBoundingClientRect();
+      return role.width > 0 && role.right <= Math.min(bounds.right, innerWidth) + 1 &&
+        role.left >= bounds.left && (role.top >= name.bottom || role.left >= name.right);
+    }), label + " at " + width);
+  }
+  // Mail checks run outside IndexedDB. Verify the Plan UI without contacting a mailbox.
+  let online = true;
+  const mailTask = {noteId:"MAIL",path:"邮件/邮件待办.md",rev:1,line:4,raw:"- [ ] 邮件报价",
+    mailDetailId:"DETAIL",text:"邮件报价 [[邮件/客户|详情]]",tags:[],done:false,status:" ",due:"2026-12-14"};
+  const changes = [];
+  await page.route("**/api/mail/tasks", r => {
+    if (!online) return r.fulfill({status:503,json:{error:"offline"}});
+    if (r.request().method() === "GET") return r.fulfill({json:{tasks:[mailTask]}});
+    const command = r.request().postDataJSON();
+    changes.push(command);
+    if (command.action === "toggle") Object.assign(mailTask,{done:true,status:"x"});
+    return r.fulfill({json:{ok:true}});
+  });
+  await page.route("**/api/mail/detail?id=DETAIL", r => r.fulfill({json:{content:"---\ntype: 邮件\n---\n# 仅供测试的客户报价"}}));
+  await page.evaluate(() => localStorage.setItem("ardelva.todoClosed", "[]"));
+  await page.goto(dev.base + "/plan/todo");
+  const mailRow = page.locator(".todo-row").filter({hasText:"邮件报价"});
+  await mailRow.locator(".todo-main").click();
+  await page.getByRole("heading",{name:"仅供测试的客户报价"}).waitFor();
+  await page.goBack();
+  await mailRow.waitFor();
+  const refreshMail = () => page.evaluate(async () => {
+    const {useStore} = await import("/web/lib/store.ts");
+    useStore.setState(s => ({mailVersion:s.mailVersion + 1}));
+  });
+  online = false;
+  await refreshMail();
+  await page.getByText(/邮件待办暂时无法同步/).waitFor();
+  await page.locator(".todo-row").filter({hasText:"整理供应商清单"}).waitFor();
+  assert.equal(await mailRow.count(), 1);
+  online = true;
+  await refreshMail();
+  await page.getByText(/邮件待办暂时无法同步/).waitFor({state:"hidden"});
+  const updated = page.waitForResponse(r => r.url().endsWith("/api/mail/tasks") && r.request().method() === "GET");
+  await mailRow.locator("input").click();
+  await updated;
+  await mailRow.waitFor({state:"hidden"});
+  assert.deepEqual(changes,[{id:"MAIL",line:4,raw:mailTask.raw,action:"toggle"}]);
+  assert.equal((await tasks()).length,before+5);
+  assert.deepEqual(forbidden, ["/api/mail/tasks"]);
   assert.deepEqual(leaks, []);
+  console.log("✓ 个人本地待办与邮件待办合并、打开详情、断网和恢复、勾选隔离、窄屏日历权限");
   console.log("✓ 整篇灵感：提取待办、避免重复、日程取消和保存、无邀请和无会话");
   console.log("✓ 灵感：个人库、改名、听写入口、只译正文、保留原文、同名保护和窄屏空译文");
 } finally {

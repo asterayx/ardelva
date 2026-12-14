@@ -165,7 +165,7 @@ class Sync {
         this.snapshotSeq = ev.seq;
         for (const run of ev.runs ?? []) void this.saveLocalNotes(run);
         if (shell) void this.refreshDeviceTools();
-        useStore.setState({ connection: "online" });
+        useStore.setState(s => ({ connection: "online", mailVersion: s.mailVersion + (auth.localLibrary ? 1 : 0) }));
         if (useNotes.getState().loaded) void useNotes.getState().refresh(); // 断线期间的笔记变化
         if (useSuggestions.getState().loaded) void useSuggestions.getState().refresh(); // 页面修改建议
         void useRecent.getState().refresh(); // 最近打开（别的设备打开过的）

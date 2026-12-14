@@ -11,6 +11,8 @@ export const plan: Record<string, string> = {
   "正在同步…": "Syncing…",
   "下载 .ics": "Download .ics",
   "调整日历权限后可直接重试，也可下载日程文件自行导入。": "Retry after updating calendar permissions, or download the events and import them manually.",
+  "邮件待办暂时无法同步": "Couldn’t refresh email tasks.",
+  "每 10 分钟只读检查一次收件箱。需要跟踪的邮件会出现在「计划 → 待办」，点击待办即可查看摘要、建议回复和原文。": "Your inbox is checked every 10 minutes in read-only mode. Find follow-ups in Plan → Tasks. Open a task to read the summary, suggested reply and original email.",
   "权限未知": "Permissions unknown",
   "可新建": "Can add events",
   "不可新建": "Cannot add events",

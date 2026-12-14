@@ -2,7 +2,8 @@
 import { useEffect } from "react";
 import { create } from "zustand";
 import type { PlannedTask } from "./calendar";
-import { api } from "./api";
+import { api, auth } from "./api";
+import { useStore } from "./store";
 import { useNotes } from "./notes";
 import { dateFromWord, shortDate, type NoteTask, type DateField } from "../../src/notes/todo";
 import { lang, locale, t } from "./i18n";
@@ -26,7 +27,7 @@ export function relDateLabel(d: string, today: string): string {
   return shortDateLabel(d, today);
 }
 
-export type TaskItem = NoteTask & { noteId: string; path: string; rev: number };
+export type TaskItem = NoteTask & { noteId: string; path: string; rev: number; mailDetailId?: string };
 
 interface TodoState {
   today: string;
@@ -34,6 +35,7 @@ interface TodoState {
   loaded: boolean;
   error: string | null;
   seq: number;
+  mailVersion: number;
   refresh(): Promise<void>;
   toggle(t: TaskItem): Promise<void>;
   setDate(t: TaskItem, field: DateField, value: string | null): Promise<void>;
@@ -54,6 +56,7 @@ export const useTodos = create<TodoState>((set, get) => ({
   loaded: false,
   error: null,
   seq: -1,
+  mailVersion: -1,
   refresh: async () => {
     if (inflight) { again = true; return inflight; }
     inflight = (async () => {
@@ -61,10 +64,27 @@ export const useTodos = create<TodoState>((set, get) => ({
         do {
           again = false;
           const seq = useNotes.getState().seq;
+          const mailVersion = useStore.getState().mailVersion;
+          const account = auth.userId;
+          // The server library already includes mail. In device mode only the
+          // mail checker’s tasks come from the server, never local notes.
+          const previous = get().tasks.filter(task => task.mailDetailId);
+          const mail = auth.localLibrary && (mailVersion !== get().mailVersion || !!get().error)
+            ? api<{tasks:TaskItem[]}>("GET", "/mail/tasks", undefined, {signal:AbortSignal.timeout(10000)})
+              .catch(() => null)
+            : null;
           try {
             const r = await api<{ today: string; tasks: TaskItem[] }>("GET", "/notes/tasks?all=1");
+            let error: string | null = null;
+            if (mail) {
+              if (!again && account === auth.userId && !auth.changed()) set({today:r.today,tasks:[...r.tasks,...previous],loaded:true});
+              const result = await mail;
+              if (account !== auth.userId || auth.changed()) return;
+              if (!result) error = t("邮件待办暂时无法同步");
+              r.tasks = [...r.tasks, ...(result?.tasks ?? previous)];
+            } else if (auth.localLibrary) r.tasks.push(...previous);
             // 请求期间有新的写入时等待下一次结果，避免先前的列表覆盖新状态。
-            if (!again) set({ today: r.today, tasks: r.tasks, loaded: true, seq, error: null });
+            if (!again) set({ today: r.today, tasks: r.tasks, loaded: true, seq, mailVersion, error });
           } catch (e) {
             set({ error: e instanceof Error ? e.message : String(e) });
           }
@@ -79,7 +99,7 @@ export const useTodos = create<TodoState>((set, get) => ({
     const optimistic: TaskItem = { ...t, status: completing ? "x" : " ", done: completing, cancelled: false };
     set({ tasks: get().tasks.map(x => x === t ? optimistic : x) });
     try {
-      await api("POST", "/notes/tasks/toggle", { id: t.noteId, line: t.line, raw: t.raw });
+      await changeTask(t, "toggle");
     } catch (e) {
       // 即使断网后刷新也失败，仍立即恢复原项，不能覆盖这期间到达的新版本。
       set({ tasks: get().tasks.map(x => x === optimistic ? t : x) });
@@ -87,19 +107,30 @@ export const useTodos = create<TodoState>((set, get) => ({
     } finally { void get().refresh(); }
   },
   setDate: async (t, field, value) => {
-    await api("POST", "/notes/tasks/date", { id: t.noteId, line: t.line, raw: t.raw, field, value }).finally(() => { void get().refresh(); });
+    await changeTask(t, "date", {field, value}).finally(() => { void get().refresh(); });
   },
 }));
+
+function changeTask(task: TaskItem, action: "toggle" | "date", date?: {field:DateField; value:string|null}) {
+  const data = {id:task.noteId, line:task.line, raw:task.raw, ...date};
+  if (task.mailDetailId && auth.localLibrary) {
+    return api("POST", "/mail/tasks", {...data, action})
+      .finally(() => useStore.setState(s => ({mailVersion:s.mailVersion + 1})));
+  }
+  return api("POST", "/notes/tasks/" + action, data);
+}
 
 /// 笔记有变化就重新拉（用到待办的界面调用）
 export function useTodoSync() {
   const seq = useNotes((s) => s.seq);
+  const mailVersion = useStore(s => s.mailVersion);
   const st = useTodos();
   useEffect(() => {
-    if (useTodos.getState().seq === seq && !useTodos.getState().error) return;
+    const state = useTodos.getState();
+    if (state.seq === seq && state.mailVersion === mailVersion && !state.error) return;
     const t = setTimeout(() => void useTodos.getState().refresh(), 300);
     return () => clearTimeout(t);
-  }, [seq]);
+  }, [seq, mailVersion]);
   return st;
 }
 
