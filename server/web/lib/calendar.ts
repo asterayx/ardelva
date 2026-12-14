@@ -1,4 +1,5 @@
 // 日历接口（/api/calendar/*）：服务器同步的 iCloud、飞书、Google 等日历
+import { canCreate, type CreationAccess } from "../../src/calendar/access";
 import { create } from "zustand";
 import { api } from "./api";
 import { lang, locale, t } from "./i18n";
@@ -22,10 +23,13 @@ export interface CalCalendar {
   name: string;
   color: string | null;
   writable: boolean;
+  creation?: CreationAccess | null;
   enabled: boolean;
   busy: boolean;
   primary: boolean;
 }
+
+export const eventTarget = (c: CalCalendar) => c.enabled && canCreate(c);
 
 export interface CalEvent {
   id: string;
@@ -69,6 +73,19 @@ export interface CalSetup {
   agentCalendar: string | null;
   google: boolean;
   logs: CalLog[];
+}
+
+export function calendarBlockReason(s: CalSetup) {
+  if (!s.accounts.length) return t("还没有连接日历。");
+  if (s.calendars.some(c => !c.enabled && canCreate(c))) return t("可新建日程的日历未启用。请在日历设置中勾选「显示」。");
+  const failed = s.accounts.find(a => a.error);
+  if (failed) return t("「{name}」同步失败，请在日历设置中检查连接。", {name:failed.name});
+  if (!s.calendars.length) return t("账户已连接，尚未同步到日历。");
+  if (!s.calendars.some(c => c.enabled)) return t("当前没有启用的日历。请在日历设置中勾选「显示」。");
+  if (s.calendars.some(c => c.enabled && c.creation === "unknown")) return t("日历服务没有返回新建权限，请刷新后重试。");
+  if (s.calendars.filter(c => c.enabled).every(c => s.accounts.some(a => a.id === c.account && a.preset === "feishu")))
+    return t("飞书已连接，当前启用的日历没有新建日程的权限。");
+  return t("已连接的日历不允许新建日程，请选择可写日历。");
 }
 
 export interface EventInput {

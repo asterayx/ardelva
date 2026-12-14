@@ -4,6 +4,8 @@
 import type { AgentToolDef, ToolOutput } from "../tool";
 import { ToolError, argString } from "../tool";
 import { localParts, parseLocalDateTime } from "../tasks";
+import { addMissingColumns } from "../schema";
+import { canCreate, type CreationAccess } from "./access";
 import { CalDAVClient, CalDAVError, eventHref, type Fetcher } from "./caldav";
 import { GoogleClient, GoogleError, type GEvent } from "./google";
 import type { GoogleAuth } from "../google/auth";
@@ -50,6 +52,7 @@ export interface CalCalendar {
   name: string;
   color: string | null;
   writable: boolean;
+  creation: CreationAccess | null;
   /// 显示并同步
   enabled: boolean;
   /// 计入忙闲
@@ -154,6 +157,7 @@ export class CalendarService {
         id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, who TEXT NOT NULL, action TEXT NOT NULL, calendar TEXT, title TEXT, detail TEXT
       )`,
     ]) this.sql.exec(q);
+    addMissingColumns(this.sql, "cal_calendars", ["creation TEXT"]);
   }
 
   // MARK: 账户和设置
@@ -168,7 +172,7 @@ export class CalendarService {
   calendars(): CalCalendar[] {
     return this.sql.exec<any>("SELECT c.* FROM cal_calendars c JOIN cal_accounts a ON a.id = c.account ORDER BY a.created, c.ord").toArray().map((r) => ({
       id: r.id, account: r.account, remoteId: r.remote_id, name: r.name, color: r.color,
-      writable: !!r.writable, enabled: !!r.enabled, busy: !!r.busy, primary: !!r.is_primary,
+      writable: !!r.writable, creation: r.creation ?? null, enabled: !!r.enabled, busy: !!r.busy, primary: !!r.is_primary,
     }));
   }
 
@@ -182,18 +186,22 @@ export class CalendarService {
   }
 
   setPrefs(raw: unknown): CalPrefs {
-    const p = normalizePrefs({ ...this.prefs(), ...(raw as object) });
-    if (p.agentCalendar && !this.calendars().some((c) => c.id === p.agentCalendar && c.writable)) throw new CalendarError("这个日历不能写入");
+    const previous = this.prefs();
+    const p = normalizePrefs({ ...previous, ...(raw as object) });
+    if (p.agentCalendar && p.agentCalendar !== previous.agentCalendar &&
+        !this.calendars().some(c => c.id === p.agentCalendar && c.writable && c.enabled && canCreate(c))) {
+      throw new CalendarError("这个日历不能写入");
+    }
     this.sql.exec("INSERT OR REPLACE INTO cal_meta (k, v) VALUES ('prefs', ?)", JSON.stringify(p));
     return p;
   }
 
   /// 助理写入的日历：设置里选的；没选就用第一个账户的主日历
   agentCalendar(): CalCalendar | null {
-    const cals = this.calendars().filter((c) => c.writable);
+    const cals = this.calendars().filter((c) => c.writable && c.enabled && canCreate(c));
     const want = this.prefs().agentCalendar;
-    return cals.find((c) => c.id === want)
-      ?? cals.find((c) => c.primary)
+    if (want) return cals.find((c) => c.id === want) ?? null;
+    return cals.find((c) => c.primary)
       ?? cals.find((c) => /^(日历|calendar|home|个人|personal|工作|work)$/i.test(c.name))
       ?? cals[0] ?? null;
   }
@@ -236,7 +244,7 @@ export class CalendarService {
     this.sql.exec("INSERT INTO cal_accounts (id, kind, preset, name, url, username, emails, created) VALUES (?, 'caldav', ?, ?, ?, ?, ?, ?)",
       id, preset, name, home, username, JSON.stringify(emails), this.now());
     await this.d.setSecret(`calendar.${id}`, password);
-    this.upsertCalendars(id, cals.map((c) => ({ remoteId: c.url, name: c.name, color: c.color, writable: c.writable, primary: false, ctag: null })));
+    this.upsertCalendars(id, cals.map((c) => ({ remoteId: c.url, name: c.name, color: c.color, writable: c.writable, creation: c.creation, primary: false, ctag: null })));
     await this.syncAccount(id).catch(() => undefined);
     this.d.changed();
     return this.accounts().find((a) => a.id === id)!;
@@ -343,18 +351,18 @@ export class CalendarService {
 
   // MARK: 同步
 
-  private upsertCalendars(account: string, list: { remoteId: string; name: string; color: string | null; writable: boolean; primary: boolean; ctag: string | null }[]) {
+  private upsertCalendars(account: string, list: { remoteId: string; name: string; color: string | null; writable: boolean; creation?: CreationAccess; primary: boolean; ctag: string | null }[]) {
     const have = new Map(this.calendars().filter((c) => c.account === account).map((c) => [c.remoteId, c]));
     list.forEach((c, i) => {
       const cur = have.get(c.remoteId);
       if (cur) {
-        this.sql.exec("UPDATE cal_calendars SET name = ?, color = ?, writable = ?, is_primary = ?, ord = ? WHERE id = ?",
-          c.name, c.color, c.writable ? 1 : 0, c.primary ? 1 : 0, i, cur.id);
+        this.sql.exec("UPDATE cal_calendars SET name = ?, color = ?, writable = ?, creation = ?, is_primary = ?, ord = ? WHERE id = ?",
+          c.name, c.color, c.writable ? 1 : 0, c.creation ?? null, c.primary ? 1 : 0, i, cur.id);
         have.delete(c.remoteId);
       } else {
         const holiday = HOLIDAY.test(c.name);
-        this.sql.exec("INSERT INTO cal_calendars (id, account, remote_id, name, color, writable, enabled, busy, is_primary, ord) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)",
-          newId(), account, c.remoteId, c.name, c.color, c.writable ? 1 : 0, holiday ? 0 : 1, c.primary ? 1 : 0, i);
+        this.sql.exec("INSERT INTO cal_calendars (id, account, remote_id, name, color, writable, creation, enabled, busy, is_primary, ord) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)",
+          newId(), account, c.remoteId, c.name, c.color, c.writable ? 1 : 0, c.creation ?? null, holiday ? 0 : 1, c.primary ? 1 : 0, i);
       }
     });
     // 服务器上已经没有的日历
@@ -420,11 +428,17 @@ export class CalendarService {
         const client = await this.davClient(a);
         if (!onlyCalendar) {
           const cals = await client.calendars(a.url!);
-          this.upsertCalendars(a.id, cals.map((c) => ({ remoteId: c.url, name: c.name, color: c.color, writable: c.writable, primary: false, ctag: c.ctag })));
+          this.upsertCalendars(a.id, cals.map((c) => ({ remoteId: c.url, name: c.name, color: c.color, writable: c.writable, creation: c.creation, primary: false, ctag: c.ctag })));
         }
         for (const c of this.calendars().filter((c) => c.account === a.id && c.enabled && (!onlyCalendar || c.id === onlyCalendar))) {
           const row = this.sql.exec<{ ctag: string | null; synced_at: number | null }>("SELECT ctag, synced_at FROM cal_calendars WHERE id = ?", c.id).one();
-          const ctag = await client.ctag(c.remoteId).catch(() => null);
+          const info = await client.collectionInfo(c.remoteId).catch(() => null);
+          const ctag = info?.ctag ?? null;
+          const rights = info?.rights;
+          if (rights && rights.creation !== "unknown" && (rights.creation !== c.creation || rights.writable !== c.writable)) {
+            this.sql.exec("UPDATE cal_calendars SET creation = ?, writable = ? WHERE id = ?", rights.creation, rights.writable ? 1 : 0, c.id);
+            changed = true;
+          }
           // ctag 没变、而且最近 6 小时内按窗口取过：跳过（窗口每天在往前挪，隔一阵还是要重新展开）
           if (!onlyCalendar && ctag && row.ctag === ctag && row.synced_at && this.now() - row.synced_at < 6 * 3600_000) continue;
           const res = await client.events(c.remoteId, from, to);
@@ -608,7 +622,8 @@ export class CalendarService {
   /// 新建事件。agent = 助理建的（只能写到助理的日历，打上标记）
   async create(calendarId: string, input: EventInput, opt: { agent?: boolean } = {}): Promise<CalEvent | null> {
     const { cal, account } = this.calendarOf(calendarId);
-    if (!cal.writable) throw new CalendarError("这个日历是只读的");
+    if (!cal.enabled) throw new CalendarError("请先在日历设置中勾选「显示」");
+    if (!canCreate(cal) || (opt.agent && !cal.writable)) throw new CalendarError("这个日历是只读的");
     const tz = this.d.timeZone();
     const t = this.toTimes(input, tz);
     const title = (input.title ?? "").trim();

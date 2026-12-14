@@ -140,6 +140,54 @@ test("服务：用户名不是邮箱（飞书）时用表单填的邮箱认出�
   assert.deepEqual(a.emails, ["me@company.com"]);
 });
 
+test("飞书 CalDAV：目录只报读取，单日历返回 bind，允许手动新建但不能修改、删除或让助理写入", async () => {
+  const dav = fakeDav("feishu-user");
+  let direct = "<d:privilege><d:bind/></d:privilege>";
+  const {s} = service(async (url, init) => {
+    const res = await dav.fetcher(url, init);
+    if (init.method !== "PROPFIND") return res;
+    const body = (await res.text()).replace("<d:privilege><d:write/></d:privilege>", "");
+    // Only a direct query on the main calendar can see the extra permission.
+    const isHome = url.endsWith("/cal/u/home/") && String(init.body).includes("current-user-privilege-set");
+    const prop = "<d:current-user-privilege-set><d:privilege><d:read/></d:privilege>" + direct + "</d:current-user-privilege-set>";
+    return new Response(isHome ? body.replace("</d:prop>", prop + "</d:prop>") : body, {status:res.status});
+  });
+  const account = await s.addCalDAV({preset:"feishu", url:"https://dav.test/", username:"feishu-user", password:"app-pass"});
+  const home = () => s.calendars().find(c => c.name === "日历")!;
+  const holiday = s.calendars().find(c => c.name !== "日历")!;
+  assert.equal(home().creation, "bind");
+  assert.equal(home().writable, false);
+  assert.equal(s.agentCalendar(), null);
+  const event = {title:"周会",start:sh(2026,12,8,10),end:sh(2026,12,8,11)};
+  await assert.rejects(s.create(holiday.id, event), /只读/);
+  await assert.rejects(s.create(home().id, event, {agent:true}), /只读/);
+  assert.equal(dav.requests.some(r => r.method === "PUT"), false);
+  const created = await s.create(home().id, event);
+  assert.equal(created?.title, "周会");
+  await assert.rejects(s.update(created!.id, {title:"更名"}), /只读/);
+  await assert.rejects(s.remove(created!.id), /只读/);
+  direct = "";
+  await s.syncAccount(account.id);
+  assert.equal(home().creation, "read");
+  await assert.rejects(s.create(home().id, event), /只读/);
+  assert.equal(dav.requests.filter(r => r.method === "PUT").length, 1);
+  assert.ok(!dav.requests.some(r => r.method === "DELETE"));
+});
+
+test("CalDAV：日历被隐藏时不写入，重新启用后可新建", async () => {
+  const dav = fakeDav();
+  const {s} = service(dav.fetcher);
+  await s.addCalDAV({preset:"feishu",url:"https://dav.test/",username:"me@x.com",password:"app-pass"});
+  const cal = s.agentCalendar()!;
+  s.setCalendar(cal.id, {enabled:false});
+  assert.equal(s.agentCalendar(),null);
+  const event = {title:"新建",start:sh(2026,12,8,10),end:sh(2026,12,8,11)};
+  await assert.rejects(s.create(cal.id,event), /显示/);
+  assert.equal(dav.requests.some(r => r.method === "PUT"),false);
+  s.setCalendar(cal.id, {enabled:true});
+  assert.equal((await s.create(cal.id,event))?.title,"新建");
+});
+
 test("服务：添加 iCloud 式账户 → 同步、日历开关、忙闲", async () => {
   const dav = fakeDav();
   const { s, secrets } = service(dav.fetcher);

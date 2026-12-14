@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { startDevServer, launchBrowser } from "./embed/host.mjs";
 
 const dev = await startDevServer(18986, "boss", {}, "PERSONAL_STORAGE=local\n");
@@ -95,8 +96,16 @@ try {
     ],events:body.text.includes("评审")?[event,{...event,title:"复盘"}]:[]}});
     return r.fulfill({json:body.text.includes("评审") ? {kind:"event", draft:event} : {kind:"task",due:"2030-12-18",text:"整理供应商清单 · 带上报价"}});
   });
+  let access = "write";
+  let syncs = 0;
+  await page.route("**/api/calendar/sync", r => {
+    syncs++;
+    return r.fulfill({json:{accounts:[]}});
+  });
   await page.route("**/api/calendar/accounts", r => r.fulfill({json:{
-    accounts:[], calendars:[{id:"local", name:"个人", writable:true, enabled:true}], agentCalendar:"local"
+    accounts:[{id:"fs", name:"飞书",kind:"caldav",preset:"feishu",error:null}],
+    calendars:[{id:"local",account:"fs",name:"工作",writable:access==="write",creation:access,enabled:true}],
+    agentCalendar:null,
   }}));
   await page.route("**/api/calendar/events", r => {
     events.push(r.request().postDataJSON());
@@ -155,8 +164,24 @@ try {
   await editor.click();
   await page.keyboard.press("Control+End");
   await page.keyboard.insertText("另外还要评审和复盘。");
+  access = "read";
   await plan.click();
+  await modal.getByText(/飞书已连接/).waitFor();
+  assert.equal(await modal.getByRole("button",{name:"保存"}).count(),0);
+  assert.equal(events.length,1);
+  const download = page.waitForEvent("download");
+  await button("下载 .ics",modal).click();
+  const text = await readFile(await (await download).path(),"utf8");
+  assert.equal(text.match(/BEGIN:VEVENT/g)?.length,2);
+  assert.match(text,/SUMMARY:复盘/);
+  assert.doesNotMatch(text,/^ATTENDEE|^METHOD:/m);
+  const calls = drafts.length;
+  access = "bind";
+  await button("重试",modal).click();
   await modal.getByLabel("标题").waitFor();
+  assert.equal(syncs,1);
+  assert.equal(drafts.length,calls);
+  assert.equal(await modal.locator("select").inputValue(),"local");
   await button("取消",modal).click();
   await plan.click();
   await button("保存",modal).click();
