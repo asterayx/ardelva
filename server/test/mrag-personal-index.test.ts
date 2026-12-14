@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { MemoryDB } from "../src/memory/db";
-import { VectorMath } from "../src/memory/retrieval";
+import { KeywordScorer, VectorMath } from "../src/memory/retrieval";
 import type { KnowledgeChunk, SearchScope } from "../src/memory/model";
 import { fakeSql } from "./memory-helpers";
 
@@ -133,4 +133,23 @@ test("词法独有候选保留精确分，更新行号后旧范围不可见",()=
   assert.notEqual(s.get(3),-1);
   sql.exec("UPDATE memory_chunks SET rowid=1001,conv_id='A' WHERE rowid=3");
   assert.equal(check().get(3),-1);
+});
+
+test("中文高频词、稀有编号与长问句的单次命中统计保留全部 IDF 分数",()=>{
+  const texts = Array.from({length:230},(_,i)=>
+    "编号 AX-"+i+" "+"交付回款节点".repeat(i%4===0?0:100)+(i%7===0?"蓝杉 项目 ÉTÉ":""));
+  for (const query of ["","AX-1 对应的交付回款节点是什么？","项目 été 蓝杉",
+      Array.from({length:70},(_,i)=>"AX-"+i).join(" ")]) {
+    const q = [...new Set(KeywordScorer.tokens(query))].filter(
+      t => [...t].length>=2 || (t.codePointAt(0)??0)>0x3000);
+    const lowered = texts.map(t=>t.toLowerCase());
+    const weights = q.map(t=>{
+      const df = lowered.filter(s=>s.includes(t)).length;
+      return Math.log((texts.length-df+0.5)/(df+0.5)+1);
+    });
+    const total=weights.reduce((a,b)=>a+b,0);
+    const reference=lowered.map(s=>total
+      ? q.reduce((score,term,j)=>score+(s.includes(term)?weights[j]:0),0)/total : 0);
+    assert.deepEqual(KeywordScorer.scores(query,texts),reference);
+  }
 });

@@ -486,7 +486,9 @@ export class MemoryService {
     // 排名融合（RRF，k=60）
     const idx = cands.map((_, i) => i);
     const fused = new Array<number>(cands.length).fill(0);
-    const exact = new Map(cands.map(c => [c,exactHits(codes,c.text)]));
+    // Avoid tokenizing whole passages when the only identifier is absent.
+    const exact = new Map(cands.map(c => [c,
+      codes.length === 1 && !c.text.includes(codes[0]) ? 0 : exactHits(codes,c.text)]));
     const byCode = (a: SearchHit, b: SearchHit) => exact.get(b)! - exact.get(a)!;
     if (qvec) {
       [...idx].sort((a, b) => cands[b].vector - cands[a].vector).forEach((i, r) => {
