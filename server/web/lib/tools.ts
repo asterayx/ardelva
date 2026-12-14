@@ -15,6 +15,8 @@ const titles: Record<string, string> = {
   memory_search: "查找记忆", memory_save: "记住", memory_update: "更新记忆", memory_delete: "删除记忆",
   run_python: "运行代码", schedule_task: "创建定时任务", list_scheduled_tasks: "查看定时任务",
   update_scheduled_task: "修改定时任务", delete_scheduled_task: "删除定时任务",
+  folder_note_list: "查看文件夹", folder_note_read: "读取笔记", folder_note_edit: "修改笔记", folder_note_move: "移动", folder_note_delete: "删除",
+  folder_note_create: "新建笔记", folder_note_append: "追加到已有笔记",
   note_create: "新建笔记", note_append: "追加到已有笔记",
   table_list: "查看表格", table_query: "查询表格", table_create: "新建表格", table_alter: "修改表格结构", table_insert: "写入表格",
   table_update: "修改表格", table_delete_rows: "删除表格行", table_export: "导出表格", table_import: "导入表格",

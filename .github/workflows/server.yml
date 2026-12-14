@@ -80,6 +80,7 @@ jobs:
           npm run test:embed
           ONLY_SYNC=1 node test/personal-storage-audit.mjs
           npm run test:enterprise
+          npm run test:folder-ui
           npm run test:recovery
           npm run test:org-example
           npm run test:org-web

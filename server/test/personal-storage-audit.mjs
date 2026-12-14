@@ -123,6 +123,23 @@ async function exerciseReplicas(a,b,dev) {
     (await import("/web/lib/api.ts")).api(method,path,body),[method,path,body]);
   await sync(a);
   await sync(b);
+  const imported=await a.evaluate(async()=>{
+    const {NotesAPI}=await import("/web/lib/notes.ts");
+    const folder=await NotesAPI.mkdir("导入同步");
+    const result=await NotesAPI.importFile(new File(["名称,金额\n预算,42"],"预算.csv"),folder.path);
+    return {...result,folder};
+  });
+  assert.equal(imported.tables.length,1);
+  await sync(a);await sync(b);
+  assert.equal((await call(b,"GET","/notes/file?id="+imported.folder.id)).note.path,"导入同步");
+  assert.match((await call(b,"GET","/notes/file?path="+encodeURIComponent(imported.root))).content,new RegExp(imported.tables[0].id));
+  const importedTable=(await call(b,"POST","/tables/"+imported.tables[0].id+"/query",{}));
+  assert.equal(importedTable.rows.length,1);
+  assert.ok((await dev.api("GET","/notes/file?path="+encodeURIComponent(imported.report))).content.includes("预算"));
+  await dev.api("POST","/notes/move",{id:imported.folder.id,to:"整理后"});
+  await sync(a);await sync(b);
+  for(const page of [a,b])assert.equal((await call(page,"GET","/notes/file?id="+imported.folder.id)).note.path,"整理后");
+  console.log("imported table, source, report and stable folder IDs sync across devices OK");
   const table = await call(a,"POST","/tables",{name:"试制记录",columns:[{name:"型号",type:"text"},{name:"数量",type:"number"}]});
   const url="/tables/"+table.id;
   const {rows:[row]} = await call(a,"POST",url+"/rows",{rows:[{"型号":"P1","数量":3}]});

@@ -52,11 +52,16 @@ export function readZip(data: Uint8Array): ZipReader {
     if (lp + 30 > data.byteLength) return null;
     const start = lp + 30 + v.getUint16(lp + 26, true) + v.getUint16(lp + 28, true);
     const raw = data.subarray(start, start + e.compSize);
-    if (e.method === 0) return raw;
+    if (start + e.compSize > data.byteLength) throw new Error("ZIP 条目数据不完整");
+    if (e.method === 0) {
+      if (raw.byteLength > MAX_ENTRY_BYTES || inflated + raw.byteLength > MAX_TOTAL_BYTES) throw new Error("ZIP 解压后太大");
+      inflated += raw.byteLength;
+      return raw;
+    }
     if (e.method !== 8) return null;
     // 解压后的大小有上限（压缩炸弹：几 KB 的条目能解出几 GB）。单个条目和整个包各有上限
     const limit = Math.min(MAX_ENTRY_BYTES, MAX_TOTAL_BYTES - inflated);
-    const reader = new Blob([raw]).stream().pipeThrough(new DecompressionStream("deflate-raw")).getReader();
+    const reader = new Blob([new Uint8Array(raw)]).stream().pipeThrough(new DecompressionStream("deflate-raw")).getReader();
     const chunks: Uint8Array[] = [];
     let total = 0;
     for (;;) {

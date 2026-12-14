@@ -249,6 +249,14 @@ export const API = {
   /// 发消息：网络出错（手机 Safari 复用了已经断开的连接时报「Load failed」、回应在路上丢了、20 秒没回应）自动重发两次。
   /// 消息 id 不变，服务器已经收到过的同一条不会重复处理
   send: async (id: string, message: ChatMessage, localEvidence?: string) => {
+    if (auth.localLibrary) {
+      const folder = message.context?.folder ?? (await API.conversation(id).catch(() => null))?.conversation.subject;
+      if (folder && (message.context?.folder || "kind" in folder && folder.kind === "folder")) {
+        const data = await api<{text:string}>("GET", "/notes/_folder?id=" + encodeURIComponent(folder.id));
+        message.context = {...message.context, note:null, folder:{id:folder.id,path:folder.path}, local:true};
+        localEvidence = data.text;
+      }
+    }
     for (let attempt = 0; ; attempt++) {
       try {
         return await api<{ ok: true; queued?: boolean }>("POST", `/conversations/${id}/send`, { message, localEvidence, localLibraryId: auth.localLibraryId }, { signal: AbortSignal.timeout(20_000) });
