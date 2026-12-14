@@ -1,5 +1,5 @@
-// The local workerd experiment supplies a trusted, statically imported module.
-// No loader, dynamic compilation or installation in either deployment entry.
+// The isolated benchmark supplies a trusted, statically imported module.
+// No loader, dynamic compilation or installation in the ordinary application.
 export class PersonalSimd {
   private readonly memory = new WebAssembly.Memory({initial:3, maximum:3});
   private readonly data = new Uint8Array(this.memory.buffer);

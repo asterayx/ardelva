@@ -3,11 +3,12 @@
 export {BenchStore} from "./store.mjs";
 export {RetrievalShard} from "../../src/rag/retrievalShard.ts";
 const stages={smoke:[1,1000,5000],isolation:[50,1000,5000],pilot:[10,10000,50000],full:[50,50000,500000]};
-export default {
-  async fetch(req,env) {
+export function createWorker(probe) {
+  return {async fetch(req,env) {
     if(req.method!=="POST" || new URL(req.url).pathname!=="/run" || !env.RUN)
       return new Response(null,{status:404});
     const {stage,domain,user=0,index=0,phase,op,size}=await req.json();
+    if(probe && op==="abi")return Response.json({ok:probe(),denseRows:512});
     if(!Object.hasOwn(stages,stage) || (stage==="full" && env.ALLOW_FULL!=="on"))
       return new Response(null,{status:403});
     const [n,personal,org]=stages[stage];
@@ -26,5 +27,6 @@ export default {
       if(data.done!==false)return Response.json(data);
     }
     throw Error("invalid stage");
-  }
-};
+  }};
+}
+export default createWorker();

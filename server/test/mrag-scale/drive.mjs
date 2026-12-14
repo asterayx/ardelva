@@ -5,6 +5,9 @@ import assert from "node:assert/strict";
 // synthetic data after every run, including after a failed performance gate.
 export async function drive(send,through="smoke",log=console.log,soakSeconds=0) {
   assert.ok(Object.hasOwn(STAGES,through));
+  const abi=await send({op:"abi"},AbortSignal.timeout(10000));
+  log("abi",{ok:abi.ok===true,denseRows:abi.denseRows});
+  assert.deepEqual(abi,{ok:true,denseRows:512});
   for(const [stage,spec] of Object.entries(STAGES)){
     const objects=Array.from({length:spec.users},(_,user)=>({domain:"personal",user,size:spec.personalSize}));
     objects.push({domain:"org",user:0,size:spec.orgSize});

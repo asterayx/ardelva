@@ -1,10 +1,10 @@
 import {Miniflare,convertV4MiniflareOptions} from "miniflare";
-import {bundle} from "./bundle.mjs";
+import {modules} from "./bundle.mjs";
 import {drive} from "./drive.mjs";
 const mf=new Miniflare(convertV4MiniflareOptions({
-  modules:true,cf:false,compatibilityDate:"2026-11-01",compatibilityFlags:["nodejs_compat"],
+  modules:await modules(),cf:false,compatibilityDate:"2026-11-01",compatibilityFlags:["nodejs_compat"],
   durableObjects:{STORES:{className:"BenchStore",useSQLite:true},SHARDS:{className:"RetrievalShard",useSQLite:true}},
-  bindings:{RUN:crypto.randomUUID(),ALLOW_FULL:"on"},script:await bundle(),
+  bindings:{RUN:crypto.randomUUID(),ALLOW_FULL:"on"},
   outboundService:()=>new Response(null,{status:403}),
 }));
 try {
