@@ -2,6 +2,10 @@
 
 **新功能、修复和文档修改都从最新的 `origin/demo` 开独立分支，PR 的目标是 `demo`。** `master` 对应正式站，不能用作日常开发起点。只读审查无需切换分支。
 
+## 知识库设计约束
+
+**服务器是已提交数据的唯一权威来源（SSOT）。** Web、iOS 和 Mac 的本机保存只代表修改已在设备上持久化。涉及知识库读写、同步、AI 产物或派生视图时，遵循 [SSOT 设计约束](docs/architecture/README.md#ssot-设计约束)。每个动作只用一个写入入口，数据不一致时修复同步路径，禁止双写或跨来源拼接补偿。
+
 ## 开始新任务
 
 先查看 `git status --short --branch`。工作区有其他改动或多个 Agent 并行时，使用独立 worktree，保留已有工作。下例中的 `feature/member-search` 要换成本任务的唯一分支名。
