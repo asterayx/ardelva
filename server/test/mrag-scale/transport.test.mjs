@@ -87,3 +87,23 @@ test("refused preflight never changes protocols",async()=>{
   assert.deepEqual(events,[{op:"abi",protocol:"h2",status:404}]);
   tx.close();
 });
+
+test("malformed success is final and retains the HTTP status",async()=>{
+  const events=[],client=new EventEmitter();
+  client.destroy=()=>{};
+  const signal=AbortSignal.timeout(10000);
+  client.request=(_headers,opts)=>{
+    assert.notEqual(opts.signal,signal);
+    const stream=new EventEmitter();
+    stream.end=()=>{
+      stream.emit("response",{":status":200});
+      stream.emit("data",Buffer.from("not json"));
+      stream.emit("end");
+    };
+    return stream;
+  };
+  const tx=hosted(fixture,row=>events.push(row),()=>client,()=>assert.fail());
+  await assert.rejects(tx.send({op:"abi"},signal),{status:200});
+  assert.deepEqual(events,[{op:"abi",protocol:"h2",status:200}]);
+  tx.close();
+});

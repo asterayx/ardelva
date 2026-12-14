@@ -44,7 +44,8 @@ export function transport(ticket,open=connect) {
       });
       stream.end(body);
     });
-    return JSON.parse(response);
+    try {return JSON.parse(response);}
+    catch {throw Object.assign(Error("invalid measurement payload"),{status:200});}
   }
   return {send,close};
 }
@@ -63,7 +64,8 @@ export function hosted(ticket,report,open=connect,post=fetch) {
       await res.body?.cancel();
       throw Object.assign(Error("measurement request failed"),{status:res.status});
     }
-    return res.json();
+    try {return await res.json();}
+    catch {throw Object.assign(Error("invalid measurement payload"),{status:res.status});}
   };
   const attempt=async(fn,input,signal)=>{
     try {return await fn(input,signal);}
@@ -81,7 +83,9 @@ export function hosted(ticket,report,open=connect,post=fetch) {
       for(const fn of [multiplexed.send,sendHTTP]){
         signal.throwIfAborted();
         let data;
-        try {data=await attempt(fn,input,signal);}
+        // Leave part of the total ten-second deadline for a fresh connection.
+        const budget=fn===sendHTTP?signal:AbortSignal.any([signal,AbortSignal.timeout(4000)]);
+        try {data=await attempt(fn,input,budget);}
         catch(err){
           if(err.status && err.status!==502 && err.status!==503)throw err;
           continue;
