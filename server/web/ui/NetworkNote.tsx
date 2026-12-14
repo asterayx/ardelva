@@ -57,6 +57,7 @@ type Props = {
   exit?: () => void;
   actions?: (flush: () => Promise<boolean>) => ReactNode;
   footer?: ReactNode;
+  sidePanel?: ReactNode;
   item: Document;
   s: SpaceData;
   base: string;
@@ -85,6 +86,7 @@ export function NetworkNote({
   properties,
   closeProperties,
   footer,
+  sidePanel,
   s,
   base,
   go,
@@ -394,7 +396,7 @@ export function NetworkNote({
         outline={
           standalone &&
           showOutline &&
-          !assistant && (
+          !assistant && !sidePanel && (
             <aside className="notes-outline">
               <Outline {...headings} onJump={(pos) => editor.current?.jumpTo(pos)} />
             </aside>
@@ -461,7 +463,7 @@ export function NetworkNote({
   if (!standalone) return <section className="library-note">{body}</section>;
   return (
     <NotePage
-      outline={showOutline}
+      outline={showOutline && !sidePanel}
       header={
         <TopBar
           menu={null}
@@ -489,7 +491,7 @@ export function NetworkNote({
         </TopBar>
       }
       agent={
-        assistant && (
+        sidePanel || (assistant && (
           writing&&!ordinary ? <WritingAssistant key={item.id} path={item.title} settings={writing}
             close={()=>ask(undefined)} standard={()=>setOrdinary(true)}
             team={{base,id:item.id,path:base+"/synthesize/"+item.id,rev:item.rev,canCreate:!!upload}}
@@ -608,7 +610,7 @@ export function NetworkNote({
               </div>
             </div>
           </AgentFrame>
-        )
+        ))
       }
     >
       {body}

@@ -16,7 +16,7 @@ import { TeamDirectory, SpaceStructure, pathName } from "./TeamDirectory";
 import { TeamActivity } from "./TeamActivity";
 import { useState, useEffect, useRef, type ReactNode } from "react";
 import {
-  Download, Ellipsis, MessageSquare, Users, Trash2, LayoutTemplate, Puzzle, Search,
+  X, Download, Ellipsis, MessageSquare, Users, Trash2, LayoutTemplate, Puzzle, Search,
   ChevronRight,
   ChevronLeft,
   Plus,
@@ -1335,7 +1335,7 @@ function Detail({
   const markdown=item.kind!=="file" && item.kind!=="table";
   const actions=(flush?:()=>Promise<boolean>)=><>
     {item.kind!=="table"&&<TeamActivity compact visible={activity} onClose={()=>setActivity(false)} beforeOpen={flush} {...{base,item,s}}/>}
-    <button className="icon-btn network-discussion" title={t("讨论")} aria-label={t("讨论")} onClick={()=>showPanel("discussion")}><MessageSquare size={16}/></button>
+    <button className="icon-btn network-discussion" title={t("讨论")} aria-label={t("讨论")} aria-expanded={panel==="discussion"} onClick={()=>showPanel("discussion")}><MessageSquare size={16}/></button>
     <TeamDocumentMenu {...{item,s,base,editor,flush,download,native}}
       refresh={()=>{refresh();onFiles()}}
       canManage={(admin||!!s.manager)&&!item.home&&!item.directory}
@@ -1345,6 +1345,7 @@ function Detail({
       discussion={()=>showPanel("discussion")} activity={()=>setActivity(true)} access={()=>manage(true)}
       properties={()=>{inspect(true);setEdit(true)}} details={()=>showPanel("details")} createTask={()=>createTask(true)}/>
   </>;
+  const discussion=panel==="discussion" ? <Discussion key={item.id} {...{s,item,submit}} canPost={rank>=1} editor={editor} close={()=>showPanel(undefined)}/> : undefined;
   const heading=<NetworkTitle parent={parent} title={item.title} exit={exit}/>;
   return <>
     {status}{node}
@@ -1362,7 +1363,7 @@ function Detail({
         {failure}
       </section>
     </Modal>}
-    {panel==="discussion"&&<Discussion {...{s,item,submit}} canPost={rank>=1} editor={editor} close={()=>showPanel(undefined)}/>}
+
       {access&&<DocumentAccess s={s} path={base+"/documentAccess/"+entry} close={()=>manage(false)} done={()=>{refresh();onFiles()}}/>}
       {task && editor && (
         <NewItem
@@ -1377,17 +1378,17 @@ function Detail({
       )}
     {!panel&&failure}
     {markdown?(
-          <NetworkNote key={initial!==undefined?"restoring":editor?"editable":"readonly"} exit={exit} actions={actions} native={native} properties={properties} closeProperties={()=>inspect(false)} {...{s,base,item,go,refresh,initial,onTag}} upload={roles.indexOf(folderRole)>=2?upload:undefined}
+          <NetworkNote sidePanel={discussion} key={initial!==undefined?"restoring":editor?"editable":"readonly"} exit={exit} actions={actions} native={native} properties={properties} closeProperties={()=>inspect(false)} {...{s,base,item,go,refresh,initial,onTag}} upload={roles.indexOf(folderRole)>=2?upload:undefined}
             saved={(rev,text)=>update(previous=>previous && previous.rev<rev?{...previous,rev,text}:previous)}
             editing={(edit??!item.home)&&editor} setEditing={editor?value=>{restore(undefined);setEdit(value)}:undefined}/>
-    ):<>
+    ):<div className="team-document-layout"><div className="team-document-main">
       <TopBar bordered menu={null} title={heading}>{actions()}</TopBar>
       {item.kind==="table"?<TablePage>
         <TeamSheet {...{base,s,item,submit,counter,native}} editor={editor&&!item.directory} admin={admin&&!item.directory}/>
       </TablePage>:<div className="notes-page file-preview">
         <button className="btn" onClick={download}>{t("下载")}</button>
       </div>}
-    </>}
+    </div>{discussion}</div>}
   </>;
 }
 
@@ -1405,6 +1406,29 @@ function Discussion({
   canPost: boolean;
   editor: boolean;
 }) {
+  const pane = useRef<HTMLElement>(null);
+  const input = useRef<HTMLTextAreaElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const opener = document.activeElement as HTMLElement | null;
+    pane.current?.querySelector<HTMLButtonElement>(".discussion-head button")?.focus({preventScroll:true});
+    const viewport = window.visualViewport;
+    const resize = () => {
+      pane.current?.style.setProperty("--discussion-height", `${viewport?.height ?? window.innerHeight}px`);
+      pane.current?.style.setProperty("--discussion-top", `${viewport?.offsetTop ?? 0}px`);
+    };
+    resize();
+    viewport?.addEventListener("resize", resize);
+    viewport?.addEventListener("scroll", resize);
+    return () => {
+      viewport?.removeEventListener("resize", resize);
+      viewport?.removeEventListener("scroll", resize);
+      if (opener?.isConnected) opener.focus({preventScroll:true});
+    };
+  }, []);
+  useEffect(() => {
+    list.current?.scrollTo({top:list.current.scrollHeight});
+  }, [item.comments.length]);
   const [text, change] = useState("");
   const [reply, setReply] = useState("");
   const [mention, notify] = useState("");
@@ -1420,8 +1444,21 @@ function Discussion({
   const quoted = (id: string) => item.comments.find((c) => c.id === id)?.text.slice(0, 120);
   const dismiss=()=>{if(!busy&&(!text||window.confirm(t("放弃未保存的修改？"))))close()};
   return (
-    <Modal title={t("讨论")+" · "+item.comments.length} onClose={dismiss} actions={<button className="btn ghost" disabled={busy} onClick={dismiss}>{t("关闭")}</button>}>
-    <section className="team-card document-thread">
+    <aside ref={pane} className="discussion-pane" aria-label={t("讨论")} onKeyDown={e=>{
+      if(e.key==="Escape"){e.stopPropagation();dismiss()}
+      if(e.key==="Tab" && window.matchMedia("(max-width: 600px)").matches){
+        const controls=Array.from(pane.current?.querySelectorAll<HTMLElement>('button:not(:disabled), textarea:not(:disabled), select:not(:disabled), summary, input:not(:disabled)')??[]).filter(el=>el.getClientRects().length);
+        const first=controls[0],last=controls.at(-1);
+        if(e.shiftKey&&document.activeElement===first){e.preventDefault();last?.focus()}
+        else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first?.focus()}
+      }
+    }}>
+      <header className="discussion-head"><MessageSquare size={17}/><strong>{t("讨论")}</strong><span className="discussion-count">{item.comments.length}</span>
+        <button className="icon-btn" aria-label={t("关闭")} disabled={busy} onClick={dismiss}><X size={18}/></button>
+      </header>
+      <div className="discussion-context" title={item.title}>{item.title.split("/").at(-1)}</div>
+      <div className="discussion-messages" ref={list}>
+      {!item.comments.length && <div className="discussion-empty"><MessageSquare size={28} strokeWidth={1.25}/><p>{t("暂无评论")}</p><small>{t("在下方写下评论或问题，开始讨论。")}</small></div>}
       {item.comments.map((c) => (
         <div className="team-message" key={c.id}>
           <div className="team-line">
@@ -1440,6 +1477,7 @@ function Discussion({
                 onClick={() => {
                   setReply(c.id);
                   notify(c.author);
+                  input.current?.focus();
                 }}
               >
                 {t("回复")}
@@ -1457,8 +1495,9 @@ function Discussion({
           </div>
         </div>
       ))}
+      </div>
       {canPost && (
-        <>
+        <div className="discussion-composer">
           {reply && (
             <button
               className="btn"
@@ -1471,6 +1510,8 @@ function Discussion({
             </button>
           )}
           <textarea
+            ref={input}
+            aria-label={t("写下评论或问题")}
             className="textarea"
             rows={3}
             value={text}
@@ -1514,7 +1555,7 @@ function Discussion({
                 </option>
               ))}
             </select>
-            <button className="btn" disabled={busy || !text.trim()} onClick={() => send("comment")}>
+            <button className="btn primary" disabled={busy || !text.trim()} onClick={() => send("comment")}>
               {t("发表评论")}
             </button>
             {item.kind === "chat" && (
@@ -1523,9 +1564,9 @@ function Discussion({
               </button>
             )}
           </div>
-        </>
+        </div>
       )}
-    </section>
-    </Modal>
+      {!canPost && <div className="discussion-readonly">{t("你有此文档的阅读权限，可以查看讨论。")}</div>}
+    </aside>
   );
 }
