@@ -1,0 +1,6 @@
+{"at":"2026-12-14T16:49:14.715Z","route":"embeddings","status":530,"tunnel":true,"valid":false}
+{"at":"2026-12-14T16:49:14.837Z","route":"chat/completions","status":530,"tunnel":true,"valid":false}
+{"at":"2026-12-14T16:51:02.206Z","route":"embeddings","valid":false,"status":530,"tunnel":true}
+{"at":"2026-12-14T16:51:02.465Z","route":"chat/completions","valid":false,"status":530,"tunnel":true}
+{"at":"2026-12-14T16:54:15.952Z","route":"embeddings","valid":false,"status":530,"tunnel":true}
+{"at":"2026-12-14T16:54:16.238Z","route":"chat/completions","valid":false,"status":530,"tunnel":true}
