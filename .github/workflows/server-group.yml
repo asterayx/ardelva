@@ -1,0 +1,61 @@
+# Each matrix cell gets an isolated checkout. No deploy credentials are passed.
+name: Server checks
+on:
+  workflow_call:
+    inputs:
+      revision:
+        required: true
+        type: string
+      group:
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: server
+    env:
+      CHECK_GROUP: ${{ inputs.group }}
+      WRANGLER_SEND_METRICS: "false"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.revision }}
+          persist-credentials: false
+      # Keep the last pre-unification release for storage compatibility tests.
+      - uses: actions/checkout@v5
+        if: inputs.group == 'upgrade'
+        with:
+          ref: 93e4320f766d5fc606f1206b709fc16f64c7e750
+          path: previous
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ inputs.group == 'ui' && '24' || '22' }}
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - uses: actions/setup-python@v6
+        if: inputs.group == 'core'
+        with:
+          python-version: "3.12"
+      - name: Office export and JavaScriptCore dependencies
+        if: inputs.group == 'core'
+        run: |
+          pip install python-docx openpyxl python-pptx
+          sudo apt-get update -qq && sudo apt-get install -y -qq libjavascriptcoregtk-bin
+      - run: npm ci --no-audit --no-fund
+      - name: Install only the browsers used by this group
+        run: |
+          case "$CHECK_GROUP" in
+            api|upgrade) ;;
+            web|site|sharing) npx playwright install --with-deps --only-shell chromium firefox webkit ;;
+            *) npx playwright install --with-deps --only-shell chromium ;;
+          esac
+      - name: Run selected checks
+        # Keep slow package mirrors out of the browser test time limit.
+        timeout-minutes: ${{ (inputs.group == 'web' || inputs.group == 'session') && 8 || 20 }}
+        run: bash scripts/ci-checks.sh "$CHECK_GROUP"

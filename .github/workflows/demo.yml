@@ -12,16 +12,13 @@ on:
         description: "验证后发布 Demo（取消可只运行检查）"
         type: boolean
         default: true
-  # GitHub enables schedules only after this workflow exists on the default branch.
-  schedule:
-    - cron: "23 18 * * *"
 permissions:
   contents: read
   actions: read
 
 jobs:
   plan:
-    if: (github.ref == 'refs/heads/demo' || github.event_name == 'schedule') && !github.event.deleted
+    if: github.ref == 'refs/heads/demo' && !github.event.deleted
     runs-on: ubuntu-latest
     outputs:
       mode: ${{ steps.scope.outputs.mode }}
@@ -29,10 +26,11 @@ jobs:
       reused: ${{ steps.scope.outputs.reused }}
       tree: ${{ steps.scope.outputs.tree }}
       revision: ${{ steps.scope.outputs.revision }}
+      matrix: ${{ steps.scope.outputs.matrix }}
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: ${{ github.event_name == 'schedule' && 'demo' || github.sha }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@v5
@@ -48,61 +46,43 @@ jobs:
       - name: Test verification policy
         run: node --test server/test/ci-scope.test.mjs
 
-  verify:
+  checks:
     needs: plan
-    concurrency:
-      group: ardelva-demo-verify-${{ github.event_name == 'schedule' && 'nightly' || github.event_name }}
-      cancel-in-progress: true
     if: needs.plan.outputs.mode != 'none' && needs.plan.outputs.reused != 'true'
+    concurrency:
+      group: ardelva-demo-verify-${{ github.event_name }}-${{ matrix.group }}
+      cancel-in-progress: true
+    strategy:
+      fail-fast: false
+      matrix:
+        group: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    uses: ./.github/workflows/server-group.yml
+    with:
+      group: ${{ matrix.group }}
+      revision: ${{ needs.plan.outputs.revision }}
+
+  # Publish reusable evidence only after every selected matrix cell passed.
+  verify:
+    needs: [plan, checks]
+    if: always() && !cancelled() && needs.plan.outputs.mode != 'none' && needs.plan.outputs.reused != 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 3
     defaults:
       run:
-        working-directory: server
+        working-directory: .
     steps:
-      - uses: actions/checkout@v5
-        with:
-          ref: ${{ needs.plan.outputs.revision }}
-          persist-credentials: false
-      - run: bash test/release-head.sh
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: server/package-lock.json
-      - uses: actions/setup-python@v6
-        if: needs.plan.outputs.mode == 'full'
-        with:
-          python-version: "3.12"
-      - if: needs.plan.outputs.mode == 'full'
+      - name: Confirm successful verification
+        env:
+          SCOPE: ${{ needs.plan.result }}
+          CHECKS: ${{ needs.checks.result }}
+          TREE: ${{ needs.plan.outputs.tree }}
         run: |
-          pip install python-docx openpyxl python-pptx
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq libjavascriptcoregtk-bin
-      - run: npm ci --no-audit --no-fund
-      - run: npm run typecheck
-      - if: needs.plan.outputs.mode == 'full'
-        run: npm test && node --import tsx --test demo/services.test.mjs
-      - if: needs.plan.outputs.mode == 'ui'
-        run: npx tsx --test test/i18n-consistency.test.ts test/web-boundaries.test.mjs
-      - run: npx playwright install --with-deps chromium
-      - name: SSO, administrator token login and read-only isolation
-        run: node test/auth-e2e.mjs --demo
-      - name: Focused note UI regression
-        if: needs.plan.outputs.mode == 'ui'
-        run: WEB_ENGINES=chromium node test/links-web.mjs
-      - name: Enterprise dashboard, member tree and permissions
-        if: needs.plan.outputs.mode == 'full'
-        run: |
-          node test/enterprise-web.mjs
-          node test/directory-edit.mjs
-          node test/org-web-e2e.mjs
-      - name: Record verified tree
-        run: git rev-parse 'HEAD^{tree}' > verified-tree.txt
+          [[ "$SCOPE" == success && "$CHECKS" == success ]]
+          printf '%s\n' "$TREE" > verified-tree.txt
       - uses: actions/upload-artifact@v4
         with:
           name: verified-tree-${{ needs.plan.outputs.tree }}-${{ needs.plan.outputs.mode }}
-          path: server/verified-tree.txt
+          path: verified-tree.txt
           retention-days: 7
           overwrite: true
 

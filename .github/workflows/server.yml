@@ -13,9 +13,12 @@ name: server
 on:
   push:
     branches: [master]
-    paths: ["website/**", "docs/images/**", "server/**", "Ardelva/Cloud/CloudModels.swift", "i18n/**", "Ardelva/Resources/en.lproj/**", "Extensions/*/en.lproj/**", "Mac/en.lproj/**", "Ardelva/Resources/WebEmbed/**", "Ardelva/Resources/ArdelvaCore.js", ".github/workflows/server.yml"]
+    paths: ["website/**", "docs/images/**", "server/**", ".github/workflows/server-group.yml", ".github/workflows/demo.yml", "Ardelva/Cloud/CloudModels.swift", "i18n/**", "Ardelva/Resources/en.lproj/**", "Extensions/*/en.lproj/**", "Mac/en.lproj/**", "Ardelva/Resources/WebEmbed/**", "Ardelva/Resources/ArdelvaCore.js", ".github/workflows/server.yml"]
   pull_request:
-    paths: ["website/**", "docs/images/**", "server/**", "Ardelva/Cloud/CloudModels.swift", "i18n/**", "Ardelva/Resources/en.lproj/**", "Extensions/*/en.lproj/**", "Mac/en.lproj/**", "Ardelva/Resources/WebEmbed/**", "Ardelva/Resources/ArdelvaCore.js", ".github/workflows/server.yml"]
+    paths: ["website/**", "docs/images/**", "server/**", ".github/workflows/server-group.yml", ".github/workflows/demo.yml", "Ardelva/Cloud/CloudModels.swift", "i18n/**", "Ardelva/Resources/en.lproj/**", "Extensions/*/en.lproj/**", "Mac/en.lproj/**", "Ardelva/Resources/WebEmbed/**", "Ardelva/Resources/ArdelvaCore.js", ".github/workflows/server.yml"]
+  # Run the full suite against one pinned Demo revision, without deploying.
+  schedule:
+    - cron: "23 18 * * *"
   workflow_dispatch:
     inputs:
       deploy_production:
@@ -28,7 +31,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: server-${{ github.ref }}
+  group: server-${{ github.event_name == 'schedule' && 'nightly-demo' || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
@@ -41,9 +44,12 @@ jobs:
     outputs:
       mode: ${{ steps.scope.outputs.mode }}
       tree: ${{ steps.scope.outputs.tree }}
+      revision: ${{ steps.scope.outputs.revision }}
+      matrix: ${{ steps.scope.outputs.matrix }}
     steps:
       - uses: actions/checkout@v5
         with:
+          ref: ${{ github.event_name == 'schedule' && 'demo' || github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@v5
@@ -53,141 +59,48 @@ jobs:
         run: node scripts/ci-scope.mjs --pull-request
       - run: node --test test/ci-scope.test.mjs
 
-  quick:
+  checks:
     needs: scope
-    if: needs.scope.outputs.mode == 'ui'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: server/package-lock.json
-      - run: npm ci --no-audit --no-fund
-      - run: npm run typecheck
-      - run: npx tsx --test test/i18n-consistency.test.ts test/web-boundaries.test.mjs
-      - run: npm run build
-      - name: Verify bundled resources
-        run: |
-          npm run embed:build
-          npm run core:build
-          git diff --exit-code --stat -- ../Ardelva/Resources/WebEmbed ../Ardelva/Resources/ArdelvaCore.js
-      - run: npx playwright install --with-deps chromium
-      - run: node test/auth-e2e.mjs --demo && WEB_ENGINES=chromium node test/links-web.mjs
-      - run: git rev-parse 'HEAD^{tree}' > verified-tree.txt
-      - uses: actions/upload-artifact@v4
-        with:
-          name: verified-tree-${{ needs.scope.outputs.tree }}-ui
-          path: server/verified-tree.txt
-          retention-days: 7
-          overwrite: true
+    strategy:
+      fail-fast: false
+      matrix:
+        group: ${{ fromJSON(needs.scope.outputs.matrix) }}
+    uses: ./.github/workflows/server-group.yml
+    with:
+      group: ${{ matrix.group }}
+      revision: ${{ needs.scope.outputs.revision }}
 
+  # Publish reusable evidence only after every selected matrix cell passed.
   test:
-    needs: scope
-    if: needs.scope.outputs.mode == 'full'
+    needs: [scope, checks]
+    if: always() && !cancelled()
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 3
+    defaults:
+      run:
+        working-directory: .
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: server/package-lock.json
-      # 文件生成测试用 python-docx / openpyxl / python-pptx 校验生成的 Word / Excel / PPT
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
-      - run: pip install python-docx openpyxl python-pptx
-      # App 用 JavaScriptCore 运行和服务器共用的规则（ArdelvaCore.js）：这里用 Linux 上的 JavaScriptCore 跑一遍（test/core-jsc.test.ts）
-      - run: sudo apt-get update -qq && sudo apt-get install -y -qq libjavascriptcoregtk-bin
-      - run: npm ci
-      - run: npm run typecheck
-      - run: npm test
-      - name: 备份中断与快照恢复（临时目录和模拟 systemd）
-        run: bash test/backup.sh
-      - name: 端到端测试（本地 workerd + 模拟模型服务 / 模拟 Logto）
-        run: npm run test:e2e
-      - run: npm run build
-      - name: 域名、对象迁移、个人服务与本地存储配置
+      - name: Confirm successful verification
+        env:
+          SCOPE: ${{ needs.scope.result }}
+          CHECKS: ${{ needs.checks.result }}
+          TREE: ${{ needs.scope.outputs.tree }}
         run: |
-          npm run check:cloud
-          SANDBOX=off npm run selfhost:prepare
-          npm run test:deployment
-          TEAM_HOST=selfhost npm run test:company
-      - name: App 内置网页和共用规则：构建产物和源码一致
-        run: |
-          npm run embed:build
-          npm run core:build
-          git diff --exit-code --stat -- ../Ardelva/Resources/WebEmbed ../Ardelva/Resources/ArdelvaCore.js || { echo "::error::App 里的构建产物过期了：在 server/ 下运行 npm run embed:build && npm run core:build 后提交 Ardelva/Resources"; exit 1; }
-      - name: App 内置网页：端到端测试（浏览器 + 假的 App 一侧）
-        run: |
-          npx playwright install --with-deps chromium firefox webkit
-          node ../website/build.mjs
-          node test/product-site.mjs
-          npm run test:embed
-          ONLY_SYNC=1 node test/personal-storage-audit.mjs
-          npm run test:enterprise
-          npm run test:folder-ui
-          npm run test:recovery
-          npm run test:org-example
-          npm run test:org-web
-          npm run test:links-web
-          npm run test:team-web
-      - name: 独立 Web 账号隔离、跨浏览器布局和交互
-        run: |
-          npm run test:session
-          npm run test:web
-          npm run test:meeting-web
-          npm run test:concurrency-web
-          npm run test:workflows-web
-
-      - name: Verify Demo-specific behavior before recording reusable checks
-        run: node --import tsx --test demo/services.test.mjs && node test/auth-e2e.mjs --demo
-      - name: Record full verification
-        run: git rev-parse 'HEAD^{tree}' > verified-tree.txt
+          [[ "$SCOPE" == success && "$CHECKS" == success ]]
+          printf '%s\n' "$TREE" > verified-tree.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: verified-tree-${{ needs.scope.outputs.tree }}-full
-          path: server/verified-tree.txt
+          name: verified-tree-${{ needs.scope.outputs.tree }}-${{ needs.scope.outputs.mode }}
+          path: verified-tree.txt
           retention-days: 7
           overwrite: true
-
-  upgrade:
-    needs: scope
-    if: needs.scope.outputs.mode == 'full'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v5
-      # 保留首次合并个人与团队前的版本，master 前移后仍能验证旧数据。
-      - uses: actions/checkout@v5
-        with:
-          ref: 93e4320f766d5fc606f1206b709fc16f64c7e750
-          path: previous
-          persist-credentials: false
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: server/package-lock.json
-      - name: 分别构建两个版本
-        run: |
-          set -e
-          for dir in ../previous/server .; do
-            (cd "$dir" && npm ci && npm run build && SANDBOX=off npm run selfhost:prepare)
-          done
-      - name: 从旧版数据升级、关闭及恢复空间、用旧版恢复快照
-        run: PREVIOUS_SERVER="$GITHUB_WORKSPACE/previous/server" npm run test:upgrade
 
   deploy:
-    needs: [test, upgrade]
+    needs: [scope, test]
     permissions:
       contents: read
       pull-requests: read
-    if: github.event_name == 'workflow_dispatch' && inputs.deploy_production && github.ref == 'refs/heads/master'
+    if: needs.scope.outputs.mode == 'full' && github.event_name == 'workflow_dispatch' && inputs.deploy_production && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # 同一时间只跑一次部署，后来的排队等前一个完成
