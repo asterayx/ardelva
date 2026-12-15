@@ -1,0 +1,156 @@
+{
+  "schema": "deployment-audit-v1",
+  "observationWindowLocal": "2026-12-15 12:12–12:24 Asia/Shanghai",
+  "source": "read-only SSH; command/config/log fields filtered on host",
+  "cpu": {
+    "model": "AMD EPYC 9355",
+    "sockets": 2,
+    "physicalCores": 64,
+    "logicalCpus": 128,
+    "numaNodes": 2
+  },
+  "memoryMiB": {
+    "total": 252944,
+    "available": 172194,
+    "swapTotal": 8191,
+    "swapUsed": 7994
+  },
+  "gpu": {
+    "model": "NVIDIA RTX PRO 5000 72GB Blackwell",
+    "count": 8,
+    "memoryTotalMiBEach": 73415,
+    "memoryUsedMiB": [
+      67666,
+      67679,
+      67647,
+      67647,
+      68265,
+      68271,
+      67181,
+      66085
+    ],
+    "utilizationPercent": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "driver": "595.99.02",
+    "driverReportedCuda": "13.2",
+    "pcieCurrentGen": [
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "pcieMaxGen": [
+      5,
+      5,
+      5,
+      5,
+      5,
+      5,
+      5,
+      5
+    ],
+    "pcieWidth": [
+      16,
+      16,
+      16,
+      16,
+      16,
+      16,
+      16,
+      16
+    ],
+    "numa": [
+      0,
+      0,
+      0,
+      0,
+      1,
+      1,
+      1,
+      1
+    ]
+  },
+  "packages": {
+    "vllmMetadata": "0.1.dev1+gc418b5235.cu135",
+    "torch": "2.14.0+cu132",
+    "transformers": "5.24.1",
+    "fastapi": "0.136.3",
+    "uvicorn": "0.54.0",
+    "httpx": "0.29.0"
+  },
+  "vllmPythonPathSource": {
+    "gitHead": "0cb2de498f39976557184f49626a9e4cf8ea4b0a",
+    "trackedModifiedFiles": 4,
+    "loadedArtifactVerified": false
+  },
+  "sourceSha256": {
+    "gateway.py": "1517a5b0f7ab37275ce3bd7ccf1c2b0180da4918e4e3c9e82e199a3bfc78d858",
+    "asr_qwen.py": "03701b84ecd2fbd8064a039b65e1c78e4590e0bb033343f28fdf3b4d93dc24ef",
+    "native_realtime_proxy.py": "e1916949dd75f2f71b91757eaea66417853645b465a72de81c08dec22352ca8d"
+  },
+  "modelConfigSha256": {
+    "embedding": "dcccf7c7890c8debc4af8dace8d6acd8dd50bd56d50d4d8b60529381ba3de3d7",
+    "rerank": "38bff5eac700032a185745e4076eccad7aa453473cafc2a27de412cdb7b79e19",
+    "asr": "117ac8e63e2af7cae3665e5a632d6eb03f5f384915519ceb6403c15ec6533f63",
+    "llm": "58211cb34baf5e71ef4cc12c2f17466775a0bfb2c23d5abae9ecc3bd44f770fb"
+  },
+  "weightRevisionVerified": false,
+  "cloudflared": {
+    "version": "2026.10.0",
+    "configuredProtocol": "http2",
+    "negotiatedProtocolVerified": true,
+    "systemdRestarts": 0,
+    "protocolEvidence": "Latest registration for each of four connection slots in previous 24h journal: http2"
+  },
+  "prometheus": {
+    "retention": "30d",
+    "healthyJobs": [
+      "dcgm",
+      "node",
+      "vllm"
+    ],
+    "vllmHistoricalModelsObserved": [
+      "inkling-2-small"
+    ],
+    "previous30m": {
+      "llmCompletionIncrease": 1.0027855153203342,
+      "llmMaxWaiting": 0,
+      "cpuBusyFraction": 0.002645033170392108,
+      "gpuUtilMeanPercent": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "gpuUtilMaxPercent": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "swapInPagesIncrease": 1931.7318435754191,
+      "swapOutPagesIncrease": 0
+    },
+    "warning": "Prometheus extrapolation; scrape interval can miss short activity; no inference requests issued"
+  }
+}

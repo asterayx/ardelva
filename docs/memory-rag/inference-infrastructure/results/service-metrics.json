@@ -1,0 +1,126 @@
+{
+  "schema": "inference-metrics-snapshot-v1",
+  "startedAtUtc": "2026-12-15T04:17:51.950288+00:00",
+  "source": "existing service counters; no model requests",
+  "services": {
+    "llm": {
+      "timings": {
+        "request_queue_time_seconds": {
+          "count": 7380.0,
+          "sumSeconds": 288.6416826553177,
+          "meanMs": 39.11133911318669
+        },
+        "request_inference_time_seconds": {
+          "count": 7380.0,
+          "sumSeconds": 24841.00596194435,
+          "meanMs": 3365.9899677431367
+        },
+        "e2e_request_latency_seconds": {
+          "count": 7380.0,
+          "sumSeconds": 25185.746726751328,
+          "meanMs": 3412.70280850289
+        },
+        "time_to_first_token_seconds": {
+          "count": 7387.0,
+          "sumSeconds": 1748.2994759082794,
+          "meanMs": 236.6724618800974
+        }
+      },
+      "running": 0.0,
+      "waiting": 0.0,
+      "preemptions": 0.0
+    },
+    "embedding": {
+      "timings": {
+        "request_queue_time_seconds": {
+          "count": 24575.0,
+          "sumSeconds": 1203.3135109373834,
+          "meanMs": 48.964944493891494
+        },
+        "request_inference_time_seconds": {
+          "count": 24575.0,
+          "sumSeconds": 754.832863869844,
+          "meanMs": 30.71547767527341
+        },
+        "e2e_request_latency_seconds": {
+          "count": 24575.0,
+          "sumSeconds": 2082.202261686325,
+          "meanMs": 84.72847453454018
+        },
+        "time_to_first_token_seconds": {
+          "count": 24575.0,
+          "sumSeconds": 2082.202261686325,
+          "meanMs": 84.72847453454018
+        }
+      },
+      "running": 0.0,
+      "waiting": 0.0,
+      "preemptions": 0.0
+    },
+    "rerank": {
+      "timings": {
+        "request_queue_time_seconds": {
+          "count": 134976.0,
+          "sumSeconds": 44469.94704809692,
+          "meanMs": 329.4655868309693
+        },
+        "request_inference_time_seconds": {
+          "count": 134976.0,
+          "sumSeconds": 2434.485032359138,
+          "meanMs": 18.036428938175217
+        },
+        "e2e_request_latency_seconds": {
+          "count": 134976.0,
+          "sumSeconds": 48755.75112104416,
+          "meanMs": 361.21792852836177
+        },
+        "time_to_first_token_seconds": {
+          "count": 134976.0,
+          "sumSeconds": 48755.75112104416,
+          "meanMs": 361.21792852836177
+        }
+      },
+      "running": 0.0,
+      "waiting": 0.0,
+      "preemptions": 0.0
+    },
+    "asr_realtime": {
+      "timings": {
+        "request_queue_time_seconds": {
+          "count": 565.0,
+          "sumSeconds": 0.00853742053732276,
+          "meanMs": 0.015110478827119928
+        },
+        "request_inference_time_seconds": {
+          "count": 565.0,
+          "sumSeconds": 28.226756477262825,
+          "meanMs": 49.95886102170412
+        },
+        "e2e_request_latency_seconds": {
+          "count": 565.0,
+          "sumSeconds": 30.48552680015564,
+          "meanMs": 53.95668460204538
+        },
+        "time_to_first_token_seconds": {
+          "count": 566.0,
+          "sumSeconds": 10.210710525512695,
+          "meanMs": 18.04012460337932
+        }
+      },
+      "running": 0.0,
+      "waiting": 0.0,
+      "preemptions": 0.0
+    }
+  },
+  "tunnel": {
+    "ha_connections": 4.0,
+    "request_errors": 971.0,
+    "total_requests": 132140.0,
+    "tunnel_register_success": 394.0,
+    "tunnel_register_fail": 21.0,
+    "activeConnectionsByRegion": {
+      "lax": 4
+    }
+  },
+  "endedAtUtc": "2026-12-15T04:17:51.980379+00:00"
+}

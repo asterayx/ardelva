@@ -1,0 +1,48 @@
+{
+  "schema": "tunnel-journal-summary-v1",
+  "observedAtUtc": "2026-12-15T04:23:53.116758+00:00",
+  "readMethod": "read-only passwordless journal access; filtering on host",
+  "queryWindow": "previous 24 hours",
+  "maximumLines": 1000,
+  "linesRead": 353,
+  "exitCode": 0,
+  "firstEntryUtc": "2026-12-14T05:52:53Z",
+  "lastEntryUtc": "2026-12-15T03:16:15Z",
+  "categories": {
+    "ERR": 176,
+    "context canceled": 173,
+    "WRN": 68,
+    "Retrying connection": 34,
+    "Registered tunnel connection": 26,
+    "connection reset": 18,
+    "timeout": 3
+  },
+  "latestRegistrationBySlot": {
+    "0": {
+      "timestampUtc": "2026-12-14T17:26:01Z",
+      "protocol": "http2",
+      "region": "lax"
+    },
+    "1": {
+      "timestampUtc": "2026-12-14T17:29:18Z",
+      "protocol": "http2",
+      "region": "lax"
+    },
+    "2": {
+      "timestampUtc": "2026-12-15T01:14:35Z",
+      "protocol": "http2",
+      "region": "lax"
+    },
+    "3": {
+      "timestampUtc": "2026-12-14T17:31:34Z",
+      "protocol": "http2",
+      "region": "lax"
+    }
+  },
+  "historicalDemoWindow": {
+    "startUtc": "2026-12-15T02:23:09Z",
+    "endUtc": "2026-12-15T02:28:23Z",
+    "matchedCategories": {}
+  },
+  "warning": "Categories overlap; no per-request correlation, no raw log contents. Empty Demo category map does not prove no model or network delay."
+}
