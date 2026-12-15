@@ -62,6 +62,14 @@ export async function testDemo(base,token,setUser) {
     await p.waitForURL(base+"/");
     await p.goto(base+"/notes");
     await p.locator(".notes-home").waitFor();
+    const identity=await (await api("/me")).json();
+    assert.ok(identity.email);
+    const sidebar=p.locator(".sidebar");
+    await sidebar.locator(".demo-account-email").waitFor({state:"attached"});
+    assert.equal(await sidebar.locator(".demo-account-email").textContent(),identity.email);
+    assert.equal(await sidebar.getByRole("button",{name:"退出登录",exact:true,includeHidden:true}).count(),0);
+    assert.equal(await sidebar.locator(".sidebar-nav").getByRole("link",{name:"设置",exact:true,includeHidden:true}).count(),0);
+    assert.equal(await sidebar.locator(".conn").getByRole("link",{name:"设置",exact:true,includeHidden:true}).count(),1);
     await shot("sso-personal-mobile");
     const picker=p.locator(".notes-home").getByRole("combobox",{name:"选择知识库"});
     await picker.selectOption(org.id);
@@ -201,7 +209,8 @@ export async function testDemo(base,token,setUser) {
     assert.equal(await button("新增部门").count(),0);
     assert.deepEqual(await owner(o+"/members"),before);
     assert.deepEqual(failures,[]);
-    await p.locator(".sidebar").getByRole("button",{name:"退出登录",exact:true}).click();
+    await p.locator(".sidebar .conn").getByRole("link",{name:"设置",exact:true}).click();
+    await button("退出登录").click();
     await button("使用 SSO 登录").waitFor();
     assert.equal((await api(o)).status(),401);
     await button("使用 SSO 登录").click();
@@ -216,10 +225,12 @@ export async function testDemo(base,token,setUser) {
       return note.content;
     },personal.note.id),"# 界面保存的私人内容");
     setUser({sub:"second-visitor",email:"second@example.com",name:"Second"});
-    await p.locator(".sidebar").getByRole("button",{name:"退出登录",exact:true}).click();
+    await p.locator(".sidebar .conn").getByRole("link",{name:"设置",exact:true}).click();
+    await button("退出登录").click();
     await button("使用 SSO 登录").click();
     await p.waitForURL(base+"/");
     assert.notEqual((await (await api("/me")).json()).userId,me.userId);
+    await p.locator(".sidebar .demo-account-email").filter({hasText:"second@example.com"}).waitFor({state:"attached"});
     assert.deepEqual(await (await api("/conversations")).json(),[]);
     assert.equal((await api("/conversations/"+conversation.id)).status(),404);
     assert.equal(await p.evaluate(async()=>{

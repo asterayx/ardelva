@@ -1233,7 +1233,7 @@ export class UserAgent extends DurableObject<Env> {
           return await this.localized(await this.orgProxy(req,org[1],url));
         }
         if (/^\/api\/(me|orgs|o)(?:\/|$)/.test(url.pathname))
-          return await demoRead(this.env,req,url,sid,this.userId);
+          return await demoRead(this.env,req,url,sid,this.userId,this.caller());
         // These endpoints require a server-authoritative personal library.
         if (/^\/api\/(personal|notes|tables|shares)(?:\/|$)/.test(url.pathname))
           return fail("请使用本机个人知识库",403);
@@ -1299,8 +1299,8 @@ export class UserAgent extends DurableObject<Env> {
       // 历史 userId 会对 sub 作截断和字符替换，不能让不同身份覆盖同一账号。
       const prior = JSON.parse(this.store.getKV("profile") ?? "null") as Profile | null;
       if (!p?.sub || (prior?.sub && prior.sub !== p.sub)) throw new InternalError("登录身份不匹配", 403);
-      if(this.env.DEMO_SSO==="on")return; // No email, directory entry or default membership for visitors.
       this.store.setKV("profile", JSON.stringify(p));
+      if(this.env.DEMO_SSO==="on")return; // Identity stays in this account; visitors never join the directory or default organization.
       // 登录后：记到目录、加入默认组织、拉取组织配置
       this.ctx.waitUntil(this.membership.refresh().catch(() => undefined));
     };
