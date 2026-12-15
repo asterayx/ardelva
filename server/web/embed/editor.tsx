@@ -51,6 +51,7 @@ const current = (): EditorHandle | null => (shownId ? handles.get(shownId) ?? nu
 let pending: Open | null = null;
 
 const host = {
+  alwaysWrapCode: true,
   copy: (text: string) => post("copy", { text }),
   fullscreen: (html: string, title: string) => post("fullscreen", { html, title }),
   openNote: (target: string) => post("open", { target }),

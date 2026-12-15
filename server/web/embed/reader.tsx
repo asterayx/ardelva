@@ -15,6 +15,7 @@ installFetchShim();
 tableHost.open = (href) => post("nav", { href });
 
 const host = {
+  alwaysWrapCode: true,
   copy: (text: string) => post("copy", { text }),
   fullscreen: (html: string, title: string) => post("fullscreen", { html, title }),
   // 回复里的 [[笔记]]：交给 App 打开

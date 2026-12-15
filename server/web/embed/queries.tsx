@@ -8,6 +8,7 @@ import { post } from "./bridge";
 // 查询块是编辑器里单独的一棵 React 树（CodeMirror 的块），拿不到编辑器页的 MarkdownHost：这里自己给，
 // 不然点结果里的笔记链接会走网页自己的打开方式（在 App 里什么也不会发生）
 const host = {
+  alwaysWrapCode: true,
   copy: (text: string) => post("copy", { text }),
   openNote: (target: string) => post("open", { target }),
 };

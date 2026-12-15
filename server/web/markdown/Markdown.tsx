@@ -22,7 +22,8 @@ import { t } from "../lib/i18n";
 
 
 /// openNote：点了回复里的 [[笔记]]（App 里交给 App 打开；不给就由网页自己打开）
-export const MarkdownHost = createContext<{ image?:(alt:string)=>ReactNode; view?:(source:string)=>ReactNode; copy?: (text: string) => void; fullscreen?: (html: string, title: string) => void; openNote?: (target: string) => void } | null>(null);
+/// App 阅读器和编辑器的样式强制换行。网页也会提供笔记链接处理，仍需允许切换换行。
+export const MarkdownHost = createContext<{ alwaysWrapCode?: boolean; image?:(alt:string)=>ReactNode; view?:(source:string)=>ReactNode; copy?: (text: string) => void; fullscreen?: (html: string, title: string) => void; openNote?: (target: string) => void } | null>(null);
 
 /// Markdown 渲染：GFM（表格、任务列表、删除线、自动链接）+ 公式（KaTeX）+ 代码高亮（Shiki，按需加载）+ [[笔记]] 链接。
 /// 不渲染原始 HTML（react-markdown 默认行为），链接只允许 http(s)/mailto 等安全协议。
@@ -133,7 +134,7 @@ function CodeBlock({ code, lang }: { code: string; lang?: string }) {
             </span>
           : <span>{lang ? displayLang(lang) : t("代码")}</span>}
         <span className="md-code-actions">
-          {!host && view === "code" && <button type="button" className="md-code-copy" aria-pressed={wrap}
+          {!host?.alwaysWrapCode && view === "code" && <button type="button" className="md-code-copy" aria-pressed={wrap}
             onClick={() => setWrap(!wrap)} title={t("代码自动换行")} aria-label={t("代码自动换行")}><WrapText size={15} /></button>}
           {page && <button type="button" className="md-code-copy" onClick={() => host?.fullscreen ? host.fullscreen(svg ? svgPage(code) : code, svg ? t("SVG 预览") : t("网页预览")) : setFull(true)} aria-label={t("全屏预览")}><Maximize2 size={13} /> {t("全屏")}</button>}
           {convId && <button type="button" className="md-code-copy" onClick={() => setClipping(true)} aria-label={t("存到笔记")}><NotebookPen size={13} /> {t("存到笔记")}</button>}
