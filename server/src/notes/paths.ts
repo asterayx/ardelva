@@ -2,7 +2,7 @@
 // 网页和服务器共用（不依赖 Workers 类型），iOS 端按同样的规则实现。
 
 export const MAX_NOTE_BYTES = 1024 * 1024;        // 单篇 Markdown 上限 1 MB
-export const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024; // 笔记附件（图片等）上限 20 MB
+export const MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024; // 笔记附件（图片等）上限 50 MiB
 export const MAX_PATH = 300;
 
 /// 规范化并校验路径：NFC、用 / 分隔、不以 / 开头、没有 . / .. / 空段 / 隐藏段 / 非法字符。

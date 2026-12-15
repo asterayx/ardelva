@@ -4,7 +4,7 @@ import Foundation
 
 enum NotePaths {
     static let maxNoteBytes = 1024 * 1024
-    static let maxAttachmentBytes = 20 * 1024 * 1024
+    static let maxAttachmentBytes = 50 * 1024 * 1024
 
     /// 规范化并校验路径：NFC、/ 分隔、不以 / 开头、没有 . / .. / 空段 / 隐藏段 / 非法字符。不合法返回 nil
     static func normalize(_ raw: String) -> String? {

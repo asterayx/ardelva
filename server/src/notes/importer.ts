@@ -11,7 +11,12 @@ import { viewSource, tableViewSpec } from "../views/protocol";
 import { readZip } from "../attach/zip";
 import { MAX_ATTACHMENT_BYTES, MAX_NOTE_BYTES, isMarkdown, parentDir, pathKey } from "./paths";
 
-export const MAX_IMPORT_BYTES = 50 * 1024 * 1024;
+export const MAX_IMPORT_BYTES = 100 * 1024 * 1024;
+
+/// ZIP 请求允许 100 MiB，单个文档与库内文件一样最多 50 MiB。
+export function importSizeLimit(name: string): number {
+  return /\.zip$/i.test(name) ? MAX_IMPORT_BYTES : MAX_ATTACHMENT_BYTES;
+}
 const MAX_ENTRIES = 2000;
 
 export interface ImportDeps {
@@ -119,7 +124,8 @@ interface Entry { path: string; data: () => Promise<Uint8Array | null>; size: nu
 /// 导入一个文件或 ZIP（Markdown、Word、Excel、CSV、附件）到 folder（"" 是知识库根目录）
 export async function importDocuments(name: string, data: Uint8Array, folder: string, deps: ImportDeps): Promise<ImportResult> {
   if (!data.byteLength) throw new ImportError("文件是空的");
-  if (data.byteLength > MAX_IMPORT_BYTES) throw new ImportError(`文件超过 ${MAX_IMPORT_BYTES / 1024 / 1024} MB`, 413);
+  const limit = importSizeLimit(name);
+  if (data.byteLength > limit) throw new ImportError(`文件超过 ${limit / 1024 / 1024} MiB`, 413);
   const ext = extOf(name);
   const fileName = cleanSegment(name.split(/[\\/]/).pop() ?? name);
   let entries: Entry[];
@@ -183,10 +189,10 @@ export async function importDocuments(name: string, data: Uint8Array, folder: st
   const notes: string[] = [], files: string[] = [];
   // 先存文件（图片等），笔记里的链接一存进去就能解析
   for (const p of plan.filter((x) => x.kind === "file" || x.kind === "table")) {
-    if (p.src.size > MAX_ATTACHMENT_BYTES) { skipped.push({ name: p.src.path, reason: "超过 20 MB" }); continue; }
+    if (p.src.size > MAX_ATTACHMENT_BYTES) { skipped.push({ name: p.src.path, reason: "超过 50 MiB" }); continue; }
     const bytes = await p.src.data().catch(() => null);
     if (!bytes) { skipped.push({ name: p.src.path, reason: "读不出来" }); continue; }
-    if (bytes.byteLength > MAX_ATTACHMENT_BYTES) { skipped.push({ name: p.src.path, reason: "超过 20 MB" }); continue; }
+    if (bytes.byteLength > MAX_ATTACHMENT_BYTES) { skipped.push({ name: p.src.path, reason: "超过 50 MiB" }); continue; }
     const target = p.original ?? p.to;
     try { await deps.saveFile(target, bytes, typeOf(target)); files.push(target);
       if (/\.(doc|xls)$/i.test(target)) warnings.push({ name: p.src.path, reason: "旧版 Office 文件已保留为附件，请另存为 .docx 或 .xlsx 后转换" });
@@ -194,6 +200,7 @@ export async function importDocuments(name: string, data: Uint8Array, folder: st
   }
   for (const p of plan.filter((x) => x.kind !== "file").sort((a, b) => Number(b.kind === "table") - Number(a.kind === "table"))) {
     if (p.kind === "table" && !files.includes(p.original!)) { map.delete(pathKey(p.src.path.normalize("NFC"))); continue; }
+    if (p.src.size > MAX_ATTACHMENT_BYTES) { skipped.push({ name: p.src.path, reason: "超过 50 MiB" }); continue; }
     const bytes = await p.src.data().catch(() => null);
     if (!bytes) {
       skipped.push({ name: p.src.path, reason: "读不出来" });

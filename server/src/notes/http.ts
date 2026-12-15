@@ -2,7 +2,7 @@ import type { NotesService } from "./index";
 import { NoteError } from "./errors";
 import { withTitle } from "./print";
 import { CHAT_HEADING } from "./journal";
-import { MAX_IMPORT_BYTES } from "./importer";
+import { importSizeLimit } from "./importer";
 import { baseName } from "./paths";
 
 export async function handleNotesHTTP(notes: NotesService, req: Request, seg: string[], url: URL, device: string | null, session: string | null = null): Promise<Response> {
@@ -100,7 +100,8 @@ export async function handleNotesHTTP(notes: NotesService, req: Request, seg: st
     if (sub === "import" && m === "POST") {
       // 导入文档：请求体是文件本身（.md、.docx 或 .zip），?name=文件名&folder=导入到的文件夹
       const len = Number(req.headers.get("content-length")) || 0;
-      if (len > MAX_IMPORT_BYTES) throw new NoteError(`文件超过 ${MAX_IMPORT_BYTES / 1024 / 1024} MB`, 413);
+      const limit = importSizeLimit(q.get("name") ?? "");
+      if (len > limit) throw new NoteError(`文件超过 ${limit / 1024 / 1024} MiB`, 413);
       return json(await notes.importFile(q.get("name") ?? "", new Uint8Array(await req.arrayBuffer()), q.get("folder") ?? "", device));
     }
     if (sub === "dir" && m === "POST") {

@@ -146,7 +146,7 @@
 "「%@」识别失败：%@" = "Transcription with \"%1$@\" failed: %2$@";
 "「%@」请先在对应的 Apple App 中导出为 Word / Excel / PowerPoint 或 PDF。" = "Export \"%@\" to Word / Excel / PowerPoint or PDF in its Apple app first.";
 "「%@」超过 1 MB，没有同步" = "\"%@\" is larger than 1 MB and wasn't synced";
-"「%@」超过 20 MB，没有同步" = "\"%@\" is larger than 20 MB and wasn't synced";
+"「%@」超过 50 MiB，没有同步" = "\"%@\" is larger than 50 MiB and wasn't synced";
 "「导出 PDF 时套用品牌」是关着的，导出的 PDF 不会有品牌页眉、页脚和 Logo。" = "\"Apply brand to PDF exports\" is off, so exported PDFs won't have the brand header, footer or logo.";
 "「按问题自动」由服务器根据每个问题选择：简单的问题少想、复杂的任务多想，回答更快。推理模型不指定时通常按 high 思考。不支持该参数的服务可能报 400，改回默认即可。" = "\"Auto per question\" lets the server choose for each question: less thinking for simple questions, more for complex tasks, so answers come faster. Reasoning models usually think at high when unspecified. Services that don't support this parameter may return 400; switch back to Default if so.";
 "「每天最多分析」是交给模型的邮件数，群发和通知不算。" = "\"Max analyzed per day\" is the number of emails sent to the model; bulk mail and notifications don't count.";

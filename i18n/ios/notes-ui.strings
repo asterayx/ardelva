@@ -264,7 +264,7 @@
 "「%@」超过 1 MB，没有同步" = "\"%@\" is larger than 1 MB and wasn't synced";
 "「%@」不是 UTF-8 文本，没有同步" = "\"%@\" isn't UTF-8 text and wasn't synced";
 "「%@」在别处也改了同一处，你的版本另存为「%@」" = "\"%@\" was changed in the same place elsewhere; your version was saved as \"%@\"";
-"「%@」超过 20 MB，没有同步" = "\"%@\" is larger than 20 MB and wasn't synced";
+"「%@」超过 50 MiB，没有同步" = "\"%@\" is larger than 50 MiB and wasn't synced";
 "这条待办在别处被改过了，刷新后再试" = "This task was changed elsewhere. Refresh and try again.";
 "名字不合法：不能以 . 开头，不能包含 / \\ : * ? \" < > | 等字符" = "Invalid name: it can't start with . or contain characters like / \\ : * ? \" < > |";
 "「%@」已经存在" = "\"%@\" already exists";
