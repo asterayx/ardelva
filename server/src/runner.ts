@@ -1,3 +1,4 @@
+import type { SandboxHandle } from "./tools/sandbox";
 import { preferredSearch } from "./tools/parallel";
 import { inputBudget } from "./llm/budget";
 import { DIRECT_IMAGE_LIMIT } from "./llm/pages";
@@ -53,6 +54,7 @@ export interface RunHost {
   /// 宿主额外提供的服务端工具（定时任务等）
   extraTools(run: RunRecord): AgentToolDef[];
   companyTools?(): AgentToolDef[];
+  prepareSandbox?(convId:string,box:SandboxHandle): Promise<void>;
   scopeApproval?(convId: string, tool: AgentToolDef, args: Record<string, unknown>): string | null;
   /// 系统提示里的技能列表（没有技能时为空）
   skillsSection?(convId:string): string | Promise<string>;
@@ -702,6 +704,7 @@ export class Runner {
   private toolContext(convId: string, signal: AbortSignal, run?: RunRecord): ToolContext {
     return {
       env: this.h.env, userId: this.h.userId(), convId, config: this.config,
+      prepareSandbox: this.h.prepareSandbox && (box=>this.h.prepareSandbox!(convId,box)),
       secret: (k) => this.h.secret(k),
       saveFile: (b, f, m) => this.h.saveFile(b, f, m),
       signal,

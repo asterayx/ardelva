@@ -4,7 +4,7 @@ import {call,directoryStub,orgStub,orgsEnabled,InternalError,type Caller} from "
 import {isDemoVisitor} from "../org/demoRead";
 import {safeSkillPath,type CompanySkill,type CompanySkillContent} from "../org/companySkills";
 import {sha256} from "../oidc";
-import {defaultSandboxGetter,sandboxName,type SandboxGetter} from "../tools/sandbox";
+import type {SandboxHandle} from "../tools/sandbox";
 
 type Selected={org:string;id:string;file?:string};
 type KV={getKV(key:string):string|null;setKV(key:string,value:string):void};
@@ -14,7 +14,7 @@ const key=(s:Selected)=>`company:${s.org}:${s.id}`;
 // Each model request and tool execution resolves current Org permissions/data.
 export class CompanySkills {
   private snapshots=new Map<string,string>();
-  constructor(private env:Env,private user:()=>Caller,private store:KV,private sandbox:SandboxGetter=defaultSandboxGetter){}
+  constructor(private env:Env,private user:()=>Caller,private store:KV){}
   private marker(){return isDemoVisitor(this.env,this.user().userId)?{demoReader:true}:{};}
   async list():Promise<CompanySkill[]> {
     if(!orgsEnabled(this.env)||this.env.ORG_SINGLE!=="on"||!this.user().userId)return [];
@@ -78,12 +78,14 @@ export class CompanySkills {
     if(section.length>200000)throw new ToolError("企业技能上下文过长，请新建对话并减少加载的技能");
     return section;
   }
-  async beforeTool(conv:string,name:string){
+  private async checked(conv:string){
     const current=await this.current(conv), previous=this.snapshots.get(conv)??this.store.getKV("company.skills.snapshot."+conv);
     if(previous && previous!==current.stamp)throw new ToolError("企业技能、品牌规范或访问权限已更新，请根据下一步的最新上下文重新执行。");
-    if(name!=="run_python"||!this.env.SANDBOX)return;
-    const box=this.sandbox(this.env,sandboxName(this.user().userId,conv));
-    await box.prepare();
+    return current;
+  }
+  async beforeTool(conv:string,_name:string){await this.checked(conv);}
+  async prepareFiles(conv:string,box:SandboxHandle){
+    const current=await this.checked(conv);
     // Rebuild only this feature's derived cache. Same-sized edits and removed
     // files must not survive in a warm container.
     const cleanup=await box.runPython(crypto.randomUUID(),"import shutil\nshutil.rmtree('/workspace/company-skills', ignore_errors=True)",10);

@@ -193,6 +193,7 @@ export class UserAgent extends DurableObject<Env> {
       ],
       skillsSection: async convId => (this.getNotes.existing() ? this.skills.section(this.lang) : "") + await this.companySkills.section(convId),
       beforeServerTool: (convId,name) => this.companySkills.beforeTool(convId,name),
+      prepareSandbox: (convId,box) => this.companySkills.prepareFiles(convId,box),
       scopeApproval: (convId, tool, args) => {
         const subject = this.store.conversation(convId)?.subject;
         if (this.localLibrary) return null;
