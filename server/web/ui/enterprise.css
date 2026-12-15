@@ -109,11 +109,11 @@
   font:inherit; color:inherit; text-overflow:ellipsis; cursor:pointer;
 }
 .library-choice select:focus-visible {outline:2px solid var(--action); outline-offset:1px}
-.library-choice svg {flex:none; color:var(--ink-2); pointer-events:none}
-.library-choice:has(select) svg {position:absolute; left:10px}
-.library-choice:has(select) svg:last-child {left:auto; right:9px}
+.library-choice > svg {flex:none; color:var(--ink-2); pointer-events:none}
+.library-choice:has(select) > svg {position:absolute; left:10px}
+.library-choice:has(select) > svg:last-child {left:auto; right:9px}
 @media(max-width:360px) {
-  .library-choice:has(select) svg:first-child {display:none}
+  .library-choice:has(select) > svg:first-child {display:none}
   .library-choice select {padding-left:10px}
 }
 
@@ -328,12 +328,12 @@
 .side-kb .library-heading {margin:0 12px 6px}
 .side-kb .library-choice {min-height:34px; font-size:13.5px}
 .side-kb .library-choice select {height:34px; border-radius:9px; padding-inline:30px 25px}
-.side-kb .library-choice:has(select) svg:first-child {left:8px; width:15px}
-.side-kb .library-choice:has(select) svg:last-child {right:6px; width:14px}
+.side-kb .library-choice:has(select) > svg:first-child {left:8px; width:15px}
+.side-kb .library-choice:has(select) > svg:last-child {right:6px; width:14px}
 @container (max-width:245px) {
-  .side-kb .library-choice:has(select) svg:first-child {display:none}
+  .side-kb .library-choice:has(select) > svg:first-child {display:none}
   .side-kb .library-choice select {padding-inline:6px 20px; font-size:12.5px}
-  .side-kb .library-choice:has(select) svg:last-child {right:4px}
+  .side-kb .library-choice:has(select) > svg:last-child {right:4px}
   .side-kb.library-nav .library-root :is(.kb-shortcut,.folder-overview) {width:24px}
 }
 .library-spaces h2 {font-size:1.1rem; margin:18px 0 10px}
@@ -362,3 +362,15 @@
   .room-browser-tools {grid-template-columns:minmax(0,1fr) minmax(228px,36%); gap:14px; margin-bottom:14px}
   .room-browser-tools .library-tabs {height:42px; border-radius:12px}
 }
+
+.library-choice .replica-indicator {
+  display:grid; place-items:center; flex:none; width:32px; height:32px; margin-right:-5px;
+  border:0; border-radius:8px; padding:0; background:transparent; color:light-dark(#a25b00,#ffc266);
+}
+.library-choice .replica-indicator:not(:disabled) {cursor:pointer}
+.library-choice .replica-indicator:hover {background:color-mix(in srgb,currentColor 9%,transparent)}
+.library-choice .replica-indicator[data-phase="synced"] {color:light-dark(#158047,#54d994)}
+.library-choice .replica-indicator[data-phase="syncing"] {color:light-dark(#1967cb,#70b5ff); opacity:1}
+.library-choice .replica-indicator[data-phase="failed"] {color:var(--danger)}
+.library-choice:has(select) .replica-indicator {position:absolute; left:1px; z-index:1}
+.library-nav .library-choice .replica-indicator + select {padding-left:33px}

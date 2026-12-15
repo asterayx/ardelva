@@ -37,6 +37,7 @@ interface SidebarState {
   drawer: boolean;
   setDrawer(open: boolean): void;
   /// 手机：知识库文件树（侧栏从左边滑出，面包屑里点文件夹、知识库首页的「文件夹」按钮打开）
+  locate?: { key: string };
   tree: boolean;
   setTree(open: boolean): void;
   mode: Mode;
@@ -57,7 +58,7 @@ export const useSidebar = create<SidebarState>((set, get) => ({
   drawer: false,
   setDrawer: (drawer) => set({ drawer, ...(drawer ? { tree: false } : {}) }),
   tree: false,
-  setTree: (tree) => set({ tree, ...(tree ? { drawer: false } : {}) }),
+  setTree: (tree) => set({ tree, ...(tree ? { drawer: false } : { locate: undefined }) }),
   mode: initialMode(),
   setMode(mode) {
     if (get().mode === mode) return;

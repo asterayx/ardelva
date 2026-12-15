@@ -40,10 +40,14 @@ async function round(user:string, consent:boolean, mass:boolean, restore:boolean
       const old=new SQL.Database(bytes);
       try {
         await prepare(old);
-        const count=sqlAdapter(old).exec("SELECT (SELECT count(*) FROM notes WHERE deleted=0)+(SELECT count(*) FROM tbl_tables WHERE deleted=0) n").one().n;
-        useReplica.setState({phase:"migration",pendingItems:Number(count)});
+        const count=sqlAdapter(old).exec("SELECT (SELECT count(*) FROM notes WHERE deleted=0)+(SELECT count(*) FROM tbl_tables) n").one().n;
+        // An initialized SQLite schema alone has nothing to merge. Table
+        // tombstones can still be sent by the table replicator.
+        if (Number(count) > 0) {
+          useReplica.setState({phase:"migration",pendingItems:Number(count)});
+          return false;
+        }
       } finally { old.close(); }
-      return false;
     }
     await withLibrary(user,async store=>{
       check();

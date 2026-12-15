@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { Trash2 } from "lucide-react";
 import { canCreate } from "../../src/calendar/access";
 import { CalAPI, eventTarget, type CalAccount, type CalCalendar, type CalPrefs, type CalSetup } from "../lib/calendar";
+import { auth } from "../lib/api";
 import { useStore } from "../lib/store";
 import { takeGoogleResult } from "../lib/google";
 import { Toggle, errorText, formatTime, useConfirm } from "./common";
@@ -69,7 +70,7 @@ export function CalendarSection() {
 
 
   return (
-    <div className="section" id="calendar" ref={ref}>
+    <div className="section" id="calendar" tabIndex={-1} ref={ref}>
       <div className="section-head"><h2>{t("日历")}</h2></div>
       <p className="page-sub" style={{ marginTop: 0 }}>{t("连接后在「日历」页统一查看和修改，助理也能查日程、找空档。手机上的「工具 → 日历」直接读手机自带的日历，不用在这里连接。")}</p>
       <div className="list cal-settings-box">
@@ -91,7 +92,7 @@ export function CalendarSection() {
       ) : (
         <div className="cal-settings">
           <h4>{t("账户")}</h4>
-          {s.accounts.length === 0 && <p className="cal-hint">{t("还没有连接日历。")}</p>}
+          {s.accounts.length === 0 && <p className="cal-hint">{t("还没有连接日历。")}{auth.demoReader && t("当前使用 Demo 单点登录。通过内部令牌连接的日历和邮箱只在原令牌账号下显示。")}</p>}
           {s.accounts.map((a) => (
             <AccountRow key={a.id} a={a} calendars={s.calendars.filter((c) => c.account === a.id)}
               onRemove={async () => { if (await confirm.ask(t("断开「{name}」？", { name: a.name }), { body: t("只是不再同步到这里，原日历里的事件不受影响。"), confirm: t("断开"), danger: true })) void act(() => CalAPI.removeAccount(a.id)); }}

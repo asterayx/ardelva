@@ -30,10 +30,11 @@ export function SettingsPage({ menu, onLogout }: { menu: ReactNode; onLogout: ()
 
           <nav className="settings-jump" aria-label={t("设置")}>
             {[
-              ["appearance", t("外观")], ["account", t("账号")], ["org", t("组织与邀请")], ["providers", t("模型服务商")],
+              ["settings-appearance", t("外观")], ["settings-account", t("账号")], ["settings-org", t("组织与邀请")],
+              ["calendar", t("日历")], ["mail", t("邮件")], ["settings-providers", t("模型服务商")],
             ].map(([key, label]) =>
               <button key={key} onClick={() => {
-                const section = document.getElementById("settings-" + key);
+                const section = document.getElementById(key);
                 section?.scrollIntoView({ block: "start" });
                 section?.focus({ preventScroll: true });
               }}>{label}</button>)}

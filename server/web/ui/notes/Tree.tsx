@@ -349,7 +349,8 @@ function saveOpen(value:Set<string>){
 }
 
 /// 展开 dir 和上面各层（返回是否有变化）
-function openDirs(dir: string): boolean {
+export function openDirs(dir: string): boolean {
+  if (!dir) return false;
   const n = readOpen();
   const before = n.size;
   const parts = dir.split("/");
@@ -423,12 +424,12 @@ export function KnowledgeTree({ activeId, query="" }: { activeId?: string;query?
       {loadError && <div className="side-empty">{loadError}</div>}
       {loaded && notes.length === 0 && <div className="side-empty">{t("笔记库还是空的。")}</div>}
       {!filter && <NewPageSuggestions onOpen={open} />}
-      {!filter && loaded && notes.length>0 && !tree.children.some(c=>c.dir) && <div className="side-empty">{t("未归档的文件可在「标签」中查看")}</div>}
       <TreeView node={tree} depth={0} activeId={activeId} filter={filter} notes={notes} onOpen={open} />
     </div>
   );
 }
 
+/// 移动端首页另有「未归档」分组展示根目录文件，这里只列文件夹。
 /// 知识库首页（和 iOS 一样）：建议新建的页面 + 可展开的文件树。展开的文件夹和侧栏共用
 export function HomeTree({ notes }: { notes: NoteMeta[] }) {
   const tree = useMemo(() => buildTree(notes), [notes]);
@@ -437,27 +438,27 @@ export function HomeTree({ notes }: { notes: NoteMeta[] }) {
   return (
     <div className="home-tree" onDragOver={(e) => e.preventDefault()} onDrop={(e) => onDropTo(e, "", notes, treeActions.move)}>
       <NewPageSuggestions onOpen={open} />
-      <TreeView node={tree} depth={0} filter="" notes={notes} onOpen={open} />
+      <TreeView node={tree} depth={0} foldersOnlyAtRoot filter="" notes={notes} onOpen={open} />
     </div>
   );
 }
 
 export function UnfiledTree({notes,activeId}:{notes:NoteMeta[];activeId?:string}){
   const node=useMemo(()=>buildTree(notes),[notes]);
-  return <TreeView node={node} notes={notes} activeId={activeId} depth={0} unfiled filter="" onOpen={n=>{
+  return <TreeView node={node} notes={notes} activeId={activeId} depth={0} filter="" onOpen={n=>{
     useSidebar.getState().setDrawer(false);
     navigate("/notes/"+n.id);
   }}/>;
 }
 
-type TreeProps = { unfiled?:boolean; node: TreeNode; depth: number; activeId?: string; filter: string; notes: NoteMeta[]; onOpen: (n: NoteMeta) => void };
+type TreeProps = { foldersOnlyAtRoot?:boolean; node: TreeNode; depth: number; activeId?: string; filter: string; notes: NoteMeta[]; onOpen: (n: NoteMeta) => void };
 
 function TreeView(p: TreeProps) {
   const [openSet, toggle] = useOpenDirs();
   const [page, setPage] = useState({ filter: "", limit: TREE_PAGE });
   const limit = p.filter === page.filter ? page.limit : TREE_PAGE;
   const children = p.filter ? p.node.children.filter(c => matches(c, p.filter))
-    : p.depth===0 && !p.unfiled ? p.node.children.filter(c=>c.dir) : p.node.children;
+    : p.depth===0 && p.foldersOnlyAtRoot ? p.node.children.filter(c=>c.dir) : p.node.children;
   // 只渲染前几批，但筛选仍查全量。深链接和面包屑定位的目标即使在后面也要挂载。
   const active = useNotes(s => p.activeId ? s.notes[p.activeId]?.path.toLowerCase() : undefined);
   const visible = children.slice(0, limit);
@@ -513,7 +514,7 @@ function TreeRow(p: TreeProps & { openDirs: Set<string>; toggle: (p: string) => 
   if (node.dir) {
     return (
       <div>
-        <div ref={rowRef} {...keyboard} className={`tree-row dir ${isOpen ? "open" : ""} ${over ? "drop" : ""}`} style={pad} draggable aria-expanded={isOpen}
+        <div ref={rowRef} data-tree-key={"dir/"+node.path.toLowerCase()} {...keyboard} className={`tree-row dir ${isOpen ? "open" : ""} ${over ? "drop" : ""}`} style={pad} draggable aria-expanded={isOpen}
           onDragStart={(e) => e.dataTransfer.setData("application/x-note", `dir:${node.path}`)}
           onDragOver={(e) => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)}
           onDrop={(e) => { setOver(false); onDropTo(e, node.path, p.notes, treeActions.move); }}
@@ -549,7 +550,7 @@ function TreeRow(p: TreeProps & { openDirs: Set<string>; toggle: (p: string) => 
   const pinned = usePins.getState().isPinned({ kind: "note", id: n.id });
   const Icon = n.kind === "md" ? FileText : /\.(png|jpe?g|gif|webp|svg|heic)$/i.test(n.path) ? ImageIcon : Paperclip;
   return (
-    <div ref={rowRef} {...keyboard} title={n.path} aria-current={active?"page":undefined} className={`tree-row ${active ? "active" : ""}`} style={pad} draggable
+    <div ref={rowRef} data-tree-key={n.id} {...keyboard} title={n.path} aria-current={active?"page":undefined} className={`tree-row ${active ? "active" : ""}`} style={pad} draggable
       onDragStart={(e) => e.dataTransfer.setData("application/x-note", n.id)}
       onContextMenu={(e) => { e.preventDefault(); setMenu(true); }}
       onClick={() => p.onOpen(n)}>
