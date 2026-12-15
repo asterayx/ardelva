@@ -1,0 +1,33 @@
+{
+  "domain": "personal",
+  "bytes": 21156413440,
+  "batches": [
+    {
+      "phase": "first",
+      "level": 1,
+      "cycle": 0,
+      "n": 3,
+      "p95": 4521.119,
+      "targetMs": null,
+      "failed": 1,
+      "counts": {
+        "timeout": 1
+      },
+      "confirmedCold": 0
+    }
+  ],
+  "result": {
+    "ok": false,
+    "violations": [
+      "timeout"
+    ]
+  },
+  "fullMatrix": false,
+  "complete24h": false,
+  "cleanup": {
+    "cleared": 50,
+    "expected": 50,
+    "outbound": 0,
+    "ms": 518280
+  }
+}

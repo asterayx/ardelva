@@ -1,6 +1,6 @@
 # 记忆与 RAG 统一架构评审
 
-**最新进度见 [P6 分级验收](tiers.md)，前一版见 [Cloudflare 托管与统一复核](cf-acceptance.md)**，包括[分区驱逐](cf-scale.md)、[个人候选与事务回滚](personal-window.md)、[真实模型生成对照](cf-regression.md)及权限复测。前期记录见 [P1–P6 集成验收](p6-acceptance.md)、[容量结果](capacity.md)与[扩容评审](index-scale-review.md)。下文保留首轮研究时的基线与判断。
+**最新进度见 [Demo 真实模型五档实测](live-tiers.md)与 [P6 分级验收](tiers.md)，前一版见 [Cloudflare 托管与统一复核](cf-acceptance.md)**，包括[分区驱逐](cf-scale.md)、[个人候选与事务回滚](personal-window.md)、[真实模型生成对照](cf-regression.md)及权限复测。前期记录见 [P1–P6 集成验收](p6-acceptance.md)、[容量结果](capacity.md)与[扩容评审](index-scale-review.md)。下文保留首轮研究时的基线与判断。
 
 2026-12-14 · 第一阶段 · 基线 `demo@58143cf`。**建议统一检索规则和上下文管理，保留各自的权威数据与授权。当前不开放联合检索。** 组织记忆可逐步收敛为知识库中有审批的事实和决策视图。直接改成普通笔记会绕开原有草案资格，固定读取最近 16 条又会漏掉早期重要决定。
 
