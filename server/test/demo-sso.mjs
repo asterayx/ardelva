@@ -10,11 +10,16 @@ export async function testDemo(base,token,setUser) {
     let raw="";for await(const chunk of req)raw+=chunk;
     const body=JSON.parse(raw);calls.push({body,key:req.headers.authorization});
     const plan=JSON.stringify(body.messages).includes("本次输入是完整笔记");
-    const content=plan?JSON.stringify({items:[{kind:"task",title:"准备演示方案",due:""}]}):"演示助理已经收到问题";
+    const companyQuestion=body.messages.some(m=>m.role==="user"&&JSON.stringify(m.content).includes("DEMO_COMPANY_SKILL"));
+    const system=body.messages.filter(m=>m.role==="system").map(m=>m.content).join("\n");
+    const selected=system.match(/- (company:[^ ]+) \| 云杉科技 \/ 演示企业技能:/)?.[1];
+    const companyCall=companyQuestion && selected && !body.messages.some(m=>m.role==="tool");
+    const brandLink=system.match(/企业品牌规范的可点击来源：(\[\[org:[^\]]+\]\])/)?.[1]??"";
+    const content=companyQuestion?"企业技能已应用\n\n[[品牌规范]]\n\n"+brandLink+"\n\n[[个人品牌规范]]":plan?JSON.stringify({items:[{kind:"task",title:"准备演示方案",due:""}]}):"演示助理已经收到问题";
     res.writeHead(200,{"content-type":"application/json"});
     const save=body.tools?.some(t=>t.function?.name==="note_create") && JSON.stringify(body.messages).includes("请保存演示笔记") && !body.messages.some(m=>m.role==="tool");
-    const message=save?{role:"assistant",content:"",tool_calls:[{id:"save_demo",type:"function",function:{name:"note_create",arguments:JSON.stringify({path:"助理保存.md",content:"# 助理写入当前浏览器"})}}]}:{role:"assistant",content};
-    res.end(JSON.stringify({choices:[{message,finish_reason:save?"tool_calls":"stop"}],usage:{prompt_tokens:12,completion_tokens:8}}));
+    const message=companyCall?{role:"assistant",content:"",tool_calls:[{id:"company_load",type:"function",function:{name:"company_skill_load",arguments:JSON.stringify({name:selected})}}]}:save?{role:"assistant",content:"",tool_calls:[{id:"save_demo",type:"function",function:{name:"note_create",arguments:JSON.stringify({path:"助理保存.md",content:"# 助理写入当前浏览器"})}}]}:{role:"assistant",content};
+    res.end(JSON.stringify({choices:[{message,finish_reason:save||companyCall?"tool_calls":"stop"}],usage:{prompt_tokens:12,completion_tokens:8}}));
   });
   await new Promise(resolve=>model.listen(0,"127.0.0.1",resolve));
   const owner=async(path,body)=>{
@@ -31,6 +36,7 @@ export async function testDemo(base,token,setUser) {
   const rooms=(await owner(o+"/spaces")).spaces;
   const common=rooms.find(s=>s.category==="common");
   const root=o+"/spaces/"+common.id;
+  const enterpriseSkill=await owner(root+"/create",{kind:"note",title:"技能/演示企业技能",text:"---\nname: 演示企业技能\ndescription: 验证企业最新规范\n---\nCOMPANY_VERSION_ONE"});
   const items=(await owner(root)).items;
   const dept=items.find(i=>i.directory==="departments");
   const before=await owner(o+"/members");
@@ -57,6 +63,14 @@ export async function testDemo(base,token,setUser) {
     await p.waitForURL(base+"/");
     await p.goto(base+"/notes");
     await p.locator(".notes-home").waitFor();
+    const identity=await (await api("/me")).json();
+    assert.ok(identity.email);
+    const sidebar=p.locator(".sidebar");
+    await sidebar.locator(".demo-account-email").waitFor({state:"attached"});
+    assert.equal(await sidebar.locator(".demo-account-email").textContent(),identity.email);
+    assert.equal(await sidebar.getByRole("button",{name:"退出登录",exact:true,includeHidden:true}).count(),0);
+    assert.equal(await sidebar.locator(".sidebar-nav").getByRole("link",{name:"设置",exact:true,includeHidden:true}).count(),0);
+    assert.equal(await sidebar.locator(".conn").getByRole("link",{name:"设置",exact:true,includeHidden:true}).count(),1);
     await shot("sso-personal-mobile");
     const picker=p.locator(".notes-home").getByRole("combobox",{name:"选择知识库"});
     await picker.selectOption(org.id);
@@ -113,6 +127,57 @@ export async function testDemo(base,token,setUser) {
       const {api}=await import("/web/lib/api.ts");
       return (await api("GET","/notes?since=0")).changes.some(n=>n.path==="助理保存.md");
     });
+    await p.goto(base+"/skills");
+    await p.getByRole("heading",{name:"企业共享技能",exact:true}).waitFor();
+    await p.getByRole("link",{name:"演示企业技能",exact:true}).waitFor();
+    const shared=(await (await api("/skills/company")).json()).skills;
+    assert.ok(shared.some(s=>s.brand),"Company brand is available without personal installation");
+    const useCompanySkill=async()=>{
+      const c=await p.evaluate(async()=>{
+        const {API,newID}=await import("/web/lib/api.ts");
+        const c=await API.createConversation(newID());
+        await API.send(c.id,{id:newID(),role:"user",text:"DEMO_COMPANY_SKILL",createdAt:Date.now(),toolCalls:[],isError:false,isNote:false});
+        return c;
+      });
+      await p.goto(base+"/c/"+c.id);
+      await p.getByText("企业技能已应用",{exact:true}).first().waitFor();
+      return c.id;
+    };
+    await useCompanySkill();
+    assert.ok(calls.some(c=>JSON.stringify(c.body.messages.filter(m=>m.role==="system")).includes("COMPANY_VERSION_ONE")));
+    await owner(root+"/save/"+enterpriseSkill.id,{rev:1,text:"---\nname: 演示企业技能\ndescription: 验证企业最新规范\n---\nCOMPANY_VERSION_TWO"});
+    const firstCall=calls.length;
+    await useCompanySkill();
+    assert.ok(calls.slice(firstCall).some(c=>JSON.stringify(c.body.messages.filter(m=>m.role==="system")).includes("COMPANY_VERSION_TWO")));
+    assert.ok(calls.slice(firstCall).every(c=>!JSON.stringify(c.body).includes("COMPANY_VERSION_ONE")));
+    assert.equal((await api(root+"/save/"+enterpriseSkill.id,"POST",{rev:2,text:"tampered"})).status(),403);
+    const pages=(await (await api("/skills/company-brand")).json()).pages;
+    const brandPage=pages.find(page=>page.org===org.id);
+    assert.equal(brandPage.space,common.id);assert.ok(brandPage.id);assert.equal(brandPage.canCreate,false);
+    assert.equal((await api("/skills/company-brand?org="+org.id,"POST",{})).status(),403);
+    await owner(root+"/save/"+brandPage.id,{rev:1,text:"# 企业品牌规范\nCOMPANY_BRAND_SOURCE"});
+    const brandConv=await useCompanySkill();
+    for(const label of ["品牌规范","企业品牌规范"]) {
+      await p.getByRole("link",{name:label,exact:true}).last().click();
+      await p.waitForURL(u=>u.pathname==="/spaces"&&u.searchParams.get("item")===brandPage.id&&u.searchParams.get("space")===common.id);
+      await p.getByText("COMPANY_BRAND_SOURCE",{exact:false}).first().waitFor();
+      assert.equal(await p.getByRole("button",{name:"编辑",exact:true}).count(),0);
+      await p.goto(base+"/c/"+brandConv);
+    }
+    await p.getByRole("link",{name:"个人品牌规范",exact:true}).last().click();
+    const createPersonal=p.getByRole("dialog",{name:"在个人知识库创建品牌规范？"});
+    await createPersonal.getByRole("button",{name:"确定",exact:true}).click();
+    await p.waitForURL(/\/notes\/[^/]+$/);
+    const personalBrandId=new URL(p.url()).pathname.split('/').at(-1);
+    const personalBrand=await p.evaluate(async id=>(await import("/web/lib/notes.ts")).NotesAPI.read(id),personalBrandId);
+    assert.equal(personalBrand.note.path,"品牌规范.md");
+    assert.ok(!personalBrand.content.includes("COMPANY_BRAND_SOURCE"));
+    await p.goto(base+"/c/"+brandConv);
+    await p.getByRole("link",{name:"品牌规范",exact:true}).last().click();
+    await p.waitForURL(u=>u.searchParams.get("item")===brandPage.id);
+    await p.goto(base+"/c/"+brandConv);
+    await p.getByRole("link",{name:"个人品牌规范",exact:true}).last().click();
+    await p.waitForURL(u=>u.pathname==="/notes/"+personalBrandId);
     await p.goto(base+"/plan");
     await p.locator(".plan-input input").fill("准备演示方案");
     await button("添加到计划").click();
@@ -173,7 +238,8 @@ export async function testDemo(base,token,setUser) {
     assert.equal(await button("新增部门").count(),0);
     assert.deepEqual(await owner(o+"/members"),before);
     assert.deepEqual(failures,[]);
-    await p.locator(".sidebar").getByRole("button",{name:"退出登录",exact:true}).click();
+    await p.locator(".sidebar .conn").getByRole("link",{name:"设置",exact:true}).click();
+    await button("退出登录").click();
     await button("使用 SSO 登录").waitFor();
     assert.equal((await api(o)).status(),401);
     await button("使用 SSO 登录").click();
@@ -188,10 +254,12 @@ export async function testDemo(base,token,setUser) {
       return note.content;
     },personal.note.id),"# 界面保存的私人内容");
     setUser({sub:"second-visitor",email:"second@example.com",name:"Second"});
-    await p.locator(".sidebar").getByRole("button",{name:"退出登录",exact:true}).click();
+    await p.locator(".sidebar .conn").getByRole("link",{name:"设置",exact:true}).click();
+    await button("退出登录").click();
     await button("使用 SSO 登录").click();
     await p.waitForURL(base+"/");
     assert.notEqual((await (await api("/me")).json()).userId,me.userId);
+    await p.locator(".sidebar .demo-account-email").filter({hasText:"second@example.com"}).waitFor({state:"attached"});
     assert.deepEqual(await (await api("/conversations")).json(),[]);
     assert.equal((await api("/conversations/"+conversation.id)).status(),404);
     assert.equal(await p.evaluate(async()=>{

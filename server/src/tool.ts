@@ -1,4 +1,5 @@
 import type { Attachment, Env, OutputFile, UserConfig } from "./types";
+import type { SandboxHandle } from "./tools/sandbox";
 import type { AttachmentDeps } from "./attach";
 
 /// 工具运行时可用的上下文
@@ -20,6 +21,7 @@ export interface ToolContext {
   attachments(): Attachment[];
   /// 解析文档（PDF 扫描页 OCR）用的沙盒；没有时只取文字层
   docDeps?(): Pick<AttachmentDeps, "sandbox" | "recordSandbox" | "newId">;
+  prepareSandbox?(box:SandboxHandle): Promise<void>;
   online?(deviceId: string): boolean;
   /// 分几次调用写完的长内容（create_file 的 more）：存在这一轮任务里，任务结束就清掉。
   draft?: { get(key: string): string; set(key: string, text: string | null): void };

@@ -1,3 +1,4 @@
+import {openNoteLink} from "./notes/openNoteLink";
 import { NoteIcon } from "./notes/NoteIcon";
 import { memberMention } from "../../src/org/taskMarkdown";
 import { writingSettings } from "../../src/notes/writing";
@@ -228,6 +229,7 @@ export function NetworkNote({
     },
   };
   const open = (target: string) => {
+    if(target.startsWith("org:")){void openNoteLink(target);return;}
     const [name, sub] = target.split("#");
     if (!name && sub) {
       editor.current?.jumpToSub(sub);

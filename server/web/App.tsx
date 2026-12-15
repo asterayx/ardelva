@@ -87,14 +87,16 @@ export function App() {
   const [mode, setMode] = useState<"oidc" | "token">("oidc");
 
   const [demoOrg,setDemoOrg]=useState("");
+  const [userEmail,setUserEmail]=useState<string|null>(null);
   const [demoLogin,setDemoLogin]=useState(location.hostname==="demo.ardelva.com");
-  function signedIn(userId: string, personalStorage?:string, demo?:string) {
+  function signedIn(userId: string, personalStorage?:string, demo?:string, email?:string|null) {
 
     // 令牌过期后换账号登录，丢弃上一位用户的内存缓存。
     if (signedInUser.current && signedInUser.current !== userId) { location.reload(); return; }
     signedInUser.current = userId;
     auth.signedIn(userId,personalStorage,!!demo);
     setDemoOrg(demo ?? "");
+    setUserEmail(email??null);
     bindAccount(userId);
     if (readingLink) { setState("in"); return; }
     restoreSidebar();
@@ -124,7 +126,7 @@ export function App() {
     const resume = (e: PageTransitionEvent) => { if (e.persisted && auth.changed()) reset(); };
     window.addEventListener("pageshow", resume);
     const token = auth.token;
-    (token ? auth.exchange(token) : API.me()).then(me => !auth.token ? signedIn(me.userId,me.personalStorage,me.demoOrg) : reset()).catch(async e => {
+    (token ? auth.exchange(token) : API.me()).then(me => !auth.token ? signedIn(me.userId,me.personalStorage,me.demoOrg,me.email) : reset()).catch(async e => {
       if (token && e instanceof APIError && e.status === 401 && token === auth.token) auth.clear();
       if(location.hostname==="demo.ardelva.com")await health;
       if (e instanceof APIError && e.status === 409) setLoginFailure(e.message);
@@ -175,7 +177,7 @@ export function App() {
   // 导出 PDF：单独的 A4 排版页（不带侧栏），见 ui/PrintNote.tsx
   const print = /^\/print\/([0-9A-Fa-f-]{36})$/.exec(location.pathname);
   if (print) return <PageBoundary label={t("导出页")}><PrintNote id={new URLSearchParams(window.location.search).has("org")?print[1]:print[1].toUpperCase()} /></PageBoundary>;
-  return <Shell demoOrg={demoOrg} onLogout={async () => {
+  return <Shell demoOrg={demoOrg} userEmail={userEmail} onLogout={async () => {
     await finishSession();
     await auth.logout();
     sync.stop();
@@ -184,7 +186,7 @@ export function App() {
   }} />;
 }
 
-function Login({ mode, onDone, initialError }: { initialError?: string | null; mode: "oidc" | "token"; onDone: (userId: string,personalStorage?:string) => void }) {
+function Login({ mode, onDone, initialError }: { initialError?: string | null; mode: "oidc" | "token"; onDone: (userId: string,personalStorage?:string,demo?:string,email?:string|null) => void }) {
   const [token, setToken] = useState("");
   const [busy, setBusy] = useState(false);
   const [useToken, setUseToken] = useState(false);
@@ -197,7 +199,7 @@ function Login({ mode, onDone, initialError }: { initialError?: string | null; m
     try {
       const me = await auth.exchange(token.trim());
       setToken("");
-      onDone(me.userId,me.personalStorage);
+      onDone(me.userId,me.personalStorage,me.demoOrg,me.email);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -241,7 +243,7 @@ function Login({ mode, onDone, initialError }: { initialError?: string | null; m
   );
 }
 
-function Shell({ onLogout, demoOrg }: { onLogout: () => void | Promise<void>; demoOrg?: string }) {
+function Shell({ onLogout, demoOrg, userEmail }: { onLogout: () => void | Promise<void>; demoOrg?: string; userEmail?:string|null }) {
   // 手机上的主菜单（和 iOS 一样：点左上角图标，页面整体右移露出下面的主菜单）：换页面时收起（放在 store 里，面包屑等地方也能打开它）
   const open = useSidebar((s) => s.drawer);
   const setOpen = useSidebar((s) => s.setDrawer);
@@ -289,7 +291,7 @@ function Shell({ onLogout, demoOrg }: { onLogout: () => void | Promise<void>; de
     <LibraryDirectory mine={mine}>
     <div className={`shell ${open ? "menu-open" : ""} ${drag ? "dragging" : ""}`} style={drag ? { ["--menu-drag" as string]: `${drag}px` } : undefined}>
       {/* 桌面：左侧栏；手机：只在看知识库文件树时从左边滑出 */}
-      <Sidebar open={tree} adminOrg={adminOrg} demoReader={!!demoOrg} onLogout={onLogout} />
+      <Sidebar open={tree} adminOrg={adminOrg} demoReader={!!demoOrg} userEmail={userEmail} />
       {tree && <div className="scrim mobile-only" onClick={() => useSidebar.getState().setTree(false)} />}
       <MobileMenu open={open} adminOrg={adminOrg} />
       <main className="main">

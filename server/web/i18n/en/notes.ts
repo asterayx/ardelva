@@ -1,5 +1,11 @@
 // English for the web UI: key = the Chinese source string, value = English. See web/lib/i18n.ts.
 export const notes: Record<string, string> = {
+  "企业文档链接无效": "Invalid enterprise document link",
+  "在个人知识库创建品牌规范？": "Create brand guidelines in your personal library?",
+  "企业品牌规范不存在，请联系有权限的管理员创建": "Company brand guidelines are missing. Ask an authorized administrator to create them.",
+  "在企业全员空间创建品牌规范？": "Create brand guidelines in the company's shared space?",
+  "选择品牌规范所在的知识库": "Choose the library containing the brand guidelines",
+
   "查看文件夹": "View folder",
   "读取笔记": "Read note",
   "修改笔记": "Edit note",
@@ -87,7 +93,11 @@ export const notes: Record<string, string> = {
   "企业模板": "Enterprise templates",
   "企业技能": "Enterprise skills",
   "新建文档时可选择有权访问的企业模板。": "Choose from enterprise templates you can access when creating a document.",
-  "成员可查阅技能说明，下载技能包后导入个人技能。生成时会跳过已有技能，不会自动启用。": "Members can read instructions and import downloaded packages into their personal skills. Existing skills are skipped. Nothing is enabled automatically.",
+  "有权限的成员可在个人助理中直接使用企业技能，企业更新后自动生效。企业品牌规范默认供全公司使用。": "Authorized members can use company skills directly in their personal assistant. Company updates apply automatically. Company brand guidelines are available to everyone by default.",
+  "企业共享技能": "Company skills",
+  "无需安装，按当前权限加载企业最新版本。": "No installation needed. Loads the latest company version with your current permissions.",
+  "全公司默认": "Company default",
+  "暂无可用的企业技能。": "No company skills available.",
   "新建技能": "New skill",
   "一键生成内置技能": "Add built-in skills",
   "下载技能包": "Download skill package",
