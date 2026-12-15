@@ -7,8 +7,8 @@ import type { SyncState } from "../../core/sync";
 
 
 type Phase = "pending"|"syncing"|"synced"|"failed"|"migration"|"deletion";
-export const useReplica = create<{phase:Phase;error:string;conflicts:number;last:number;pendingItems:number;recovery:number;copy:string}>(()=>({
-  phase:"pending",error:"",conflicts:0,last:0,pendingItems:0,recovery:0,copy:"",
+export const useReplica = create<{phase:Phase;received:number;error:string;conflicts:number;last:number;pendingItems:number;recovery:number;copy:string}>(()=>({
+  phase:"pending",received:0,error:"",conflicts:0,last:0,pendingItems:0,recovery:0,copy:"",
 }));
 
 const signalChange = (kind:string,id:string|null=null) =>
@@ -77,7 +77,9 @@ async function round(user:string, consent:boolean, mass:boolean, restore:boolean
       return data;
     };
     const initial=state??{seq:0,entries:{}};
-    const notes=await syncDocuments(db,audit?{...initial,seq:0}:initial,remote,readBlob,writes,client,mass,restore);
+    const notes=await syncDocuments(db,audit?{...initial,seq:0}:initial,remote,readBlob,writes,client,mass,restore,()=>{
+      if (valid()) useReplica.setState(s=>({received:s.received+1}));
+    });
     const localSeq=Number(sql.exec("SELECT coalesce(max(seq),0) s FROM notes").one().s);
     const saved=audit || snapshot.pending>0 || notes.changed || !state || notes.state.seq!==state.seq || localSeq!==snapshot.synced;
     if (saved) {
@@ -127,7 +129,7 @@ export function stopPersonal() {
   ready=false;
   again=false;
   failures=0;
-  useReplica.setState({phase:"pending",error:"",conflicts:0,recovery:0,last:0,pendingItems:0,copy:""});
+  useReplica.setState({phase:"pending",received:0,error:"",conflicts:0,recovery:0,last:0,pendingItems:0,copy:""});
 }
 export function schedulePersonal(delay=250) {
   if (!auth.syncedLibrary || auth.changed()) return;
@@ -155,8 +157,10 @@ export function synchronize(consent=false,mass=false,restore=false,audit=false):
   const current=()=>auth.syncedLibrary && !auth.changed() && auth.userId===user;
   active=(async()=>{
     if (!navigator.locks) throw Error("当前浏览器无法安全同步个人知识库");
-    useReplica.setState({phase:"syncing",error:""});
-    await navigator.locks.request("ardelva.sync."+user,async()=>{
+    useReplica.setState({phase:"syncing",received:0,error:""});
+    // A suspended mobile tab can hold the sync lock indefinitely. Cancel only
+    // the queued request, never an acquired lock or a running commit.
+    await navigator.locks.request("ardelva.sync."+user,{signal:AbortSignal.timeout(30000)},async()=>{
       do {
         again=false;
         if (await round(user,consent,mass,restore,audit)) again=true;
@@ -164,8 +168,11 @@ export function synchronize(consent=false,mass=false,restore=false,audit=false):
       } while (again && current());
     });
     if (!current()) return;
+    const recovered = !ready && failures > 0;
     ready=true;
     failures=0;
+    // A failed initial manifest may have had no changes to signal on retry.
+    if (recovered) signalChange("notes");
     if (useReplica.getState().phase!=="migration")
       useReplica.setState({phase:"synced",last:Date.now()});
   })().catch(e=>{
@@ -300,7 +307,19 @@ export async function personalRequest(path:string,init:RequestInit) {
     return response;
   }
   if (path==="/tables/_selected") await synchronize();
-  else if (!ready) await synchronize().catch(()=>{});
+  else if (!ready) {
+    // Only a committed account replica can open before the network pass.
+    // replica.id alone exists before the first download. Local edits still go
+    // through localRequest and invalidate an older in-flight snapshot.
+    const syncing = synchronize().catch((error:unknown) => ({error}));
+    const cached = await withLibrary(user, store => store.read("replica.local"));
+    check();
+    if (cached != null) ready = true;
+    else {
+      const failure = await syncing;
+      if (failure && method === "GET" && /^\/notes(?:\?|$)/.test(path)) throw failure.error;
+    }
+  }
   check();
   const result=await localRequest(user,path,init);
   if (write && result.ok && !/\/(query|view|preview)(?:[?]|$)/.test(path)) schedulePersonal();

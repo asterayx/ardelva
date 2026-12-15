@@ -12,7 +12,7 @@ type File = { source?:Row; body?:string; blob?:Blob; hash:string; dir:boolean };
 type Remote = (path:string,init:RequestInit)=>Promise<Response>;
 
 export async function syncDocuments(db:Database, state:SyncState, remote:Remote,
-  readBlob:(key:string)=>Promise<Blob>, writes:Map<string,unknown>, client:string, allowMassDelete:boolean,restoreMissing:boolean) {
+  readBlob:(key:string)=>Promise<Blob>, writes:Map<string,unknown>, client:string, allowMassDelete:boolean,restoreMissing:boolean,received:()=>void) {
   const sql = sqlAdapter(db);
   const before = sql.exec("SELECT id,path,kind,hash,size,rev,blob_key,icon FROM notes WHERE deleted=0").toArray() as Row[];
   const files = new Map<string,File>(before.map(r => [r.path,{source:r,hash:r.hash,dir:r.kind==="dir"}]));
@@ -58,6 +58,7 @@ export async function syncDocuments(db:Database, state:SyncState, remote:Remote,
         const hash = await sha256Hex(new Uint8Array(await body.arrayBuffer()));
         if (hash !== meta.get(req.to)?.hash) throw Error("附件版本已更新，请重新同步");
         files.set(req.to,{dir:false,blob:body,hash});
+        received();
         return {status:200,written:true};
       }
     } else {
@@ -84,6 +85,7 @@ export async function syncDocuments(db:Database, state:SyncState, remote:Remote,
       if (result.note && req.kind==="json" && req.method==="GET" && typeof result.content==="string") {
         const expected=meta.get(result.note.path);
         if (expected && expected.hash!==result.note.hash) throw Error("笔记版本已更新，请重新同步");
+        received();
       }
       for (const m of [...(result.changes??[]),...(result.moved??[]),result.note,result.conflict] as NoteMeta[])
         if (m && !m.deleted) meta.set(m.path,m);

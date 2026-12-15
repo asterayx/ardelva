@@ -2,10 +2,12 @@ import { useState } from "react";
 import RecoveryDialog from "./RecoveryDialog";
 import { CloudCheck, CloudUpload, CloudSync, CloudAlert } from "lucide-react";
 import { backupDevice, conflictData, synchronize, useReplica } from "../../lib/personalSync";
+import { useNotes } from "../../lib/notes";
 import { lang } from "../../lib/i18n";
 
 export default function ReplicaStatus({ indicator = false }: { indicator?: boolean }) {
-  const {phase, error, conflicts, last, pendingItems, recovery, copy}=useReplica();
+  const loaded=useNotes(s=>s.loaded);
+  const {phase, received, error, conflicts, last, pendingItems, recovery, copy}=useReplica();
   const [manage,setManage]=useState(false);
   const en=lang==="en";
   const migration=phase==="migration", deletion=phase==="deletion";
@@ -40,6 +42,8 @@ export default function ReplicaStatus({ indicator = false }: { indicator?: boole
       <Icon size={18} strokeWidth={2.2} aria-hidden />
     </button>;
   }
+  if (!loaded && phase==="syncing" && received>0)
+    return <div className="hint">{en ? `Received ${received} files` : `已接收 ${received} 个文件`}</div>;
   if (!migration && !deletion && !recovery && !conflicts && !copy && !manage) return null;
   return <div className="replica-status">
     {(migration || deletion) && <button type="button" className="btn ghost sm" onClick={run} title={error || text}>{text}</button>}
