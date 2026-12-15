@@ -1,13 +1,13 @@
 import { create } from "zustand";
 import { APIError, auth, unauthorized } from "./api";
-import { engine, withLibrary, sqlAdapter, commitLocal, localRequest, prepare } from "./device";
+import { engine, withLibrary, withReplicaLock, readReplica, sqlAdapter, commitLocal, localRequest, prepare } from "./device";
 import { syncTables } from "./deviceService";
 import { syncDocuments } from "./replicaNotes";
 import type { SyncState } from "../../core/sync";
 
 
 type Phase = "pending"|"syncing"|"synced"|"failed"|"migration"|"deletion";
-type Stage = "lock" | "engine" | "local" | "manifest" | "file" | "tables" | "commit";
+type Stage = "lock" | "engine" | "local" | "manifest" | "file" | "tables" | "writer" | "commit";
 export const useReplica = create<{stage:Stage;phase:Phase;received:number;error:string;conflicts:number;last:number;pendingItems:number;recovery:number;copy:string}>(()=>({
   stage:"lock",phase:"pending",received:0,error:"",conflicts:0,last:0,pendingItems:0,recovery:0,copy:"",
 }));
@@ -27,15 +27,16 @@ async function round(user:string, consent:boolean, mass:boolean, restore:boolean
   stage("engine");
   const SQL=await engine;
   stage("local");
-  const snapshot=await withLibrary(user,async store=>({
-    generation:await store.read("generation"),
-    bytes:await store.read("sqlite") as Uint8Array|undefined,
-    state:await store.read("remote.notes") as SyncState|undefined,
-    client:await store.read("replica.id") as string|undefined,
-    synced:await store.read("replica.local"),
-    lastAudit:Number(await store.read("replica.audit")??0),
-    pending:Number(await store.read("replica.pending")??0),
-  }));
+  const values=await readReplica(user,["generation","sqlite","remote.notes","replica.id","replica.local","replica.audit","replica.pending"]);
+  const snapshot={
+    generation:values.get("generation"),
+    bytes:values.get("sqlite") as Uint8Array|undefined,
+    state:values.get("remote.notes") as SyncState|undefined,
+    client:values.get("replica.id") as string|undefined,
+    synced:values.get("replica.local"),
+    lastAudit:Number(values.get("replica.audit")??0),
+    pending:Number(values.get("replica.pending")??0),
+  };
   const {client,bytes,state}=snapshot;
   check();
   useReplica.setState({pendingItems:snapshot.pending});
@@ -55,8 +56,9 @@ async function round(user:string, consent:boolean, mass:boolean, restore:boolean
         }
       } finally { old.close(); }
     }
+    stage("writer");
     await withLibrary(user,async store=>{
-      check();
+      stage("commit");
       if (snapshot.generation!==await store.read("generation")) throw Error("本机资料已更新");
       const changes = new Map<string,unknown>([["replica.id",crypto.randomUUID()]]);
       await store.write(changes);
@@ -108,9 +110,9 @@ async function round(user:string, consent:boolean, mass:boolean, restore:boolean
         if (audit) writes.set("replica.audit",Date.now());
       }
       if (notes.changed || changed) writes.set("sqlite",changed?db.export():beforeTables);
-      stage("commit");
+      stage("writer");
       const committed=await withLibrary(user,async store=>{
-        check();
+        stage("commit");
         if (await store.read("generation")!==snapshot.generation) return false;
         if (writes.has("sqlite")) await store.read("sqlite");
         await commitLocal(store,db,writes,changed);
@@ -167,13 +169,13 @@ export function synchronize(consent=false,mass=false,restore=false,audit=false):
     useReplica.setState({stage:"lock",phase:"syncing",received:0,error:""});
     // A suspended mobile tab can hold the sync lock indefinitely. Cancel only
     // the queued request, never an acquired lock or a running commit.
-    await navigator.locks.request("ardelva.sync."+user,{signal:AbortSignal.timeout(30000)},async()=>{
+    await withReplicaLock("ardelva.sync."+user,async()=>{
       do {
         again=false;
         if (await round(user,consent,mass,restore,audit)) again=true;
         mass=restore=audit=false;
       } while (again && current());
-    });
+    },"等待个人库同步超时，请关闭其他知识库标签页后重试");
     if (!current()) return;
     const recovered = !ready && failures > 0;
     ready=true;
@@ -319,7 +321,7 @@ export async function personalRequest(path:string,init:RequestInit) {
     // replica.id alone exists before the first download. Local edits still go
     // through localRequest and invalidate an older in-flight snapshot.
     const syncing = synchronize().catch((error:unknown) => ({error}));
-    const cached = await withLibrary(user, store => store.read("replica.local"));
+    const cached = (await readReplica(user,["replica.local"])).get("replica.local");
     check();
     if (cached != null) ready = true;
     else {
@@ -329,6 +331,7 @@ export async function personalRequest(path:string,init:RequestInit) {
   }
   check();
   const result=await localRequest(user,path,init);
+  check();
   if (write && result.ok && !/\/(query|view|preview)(?:[?]|$)/.test(path)) schedulePersonal();
   if (result.status===404 && !write && path.startsWith("/notes/file")) {
     await synchronize();

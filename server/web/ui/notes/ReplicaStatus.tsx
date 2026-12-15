@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import RecoveryDialog from "./RecoveryDialog";
 import { CloudCheck, CloudUpload, CloudSync, CloudAlert } from "lucide-react";
 import { backupDevice, conflictData, synchronize, useReplica } from "../../lib/personalSync";
@@ -9,6 +9,13 @@ export default function ReplicaStatus({ indicator = false }: { indicator?: boole
   const loaded=useNotes(s=>s.loaded);
   const {phase, stage, received, error, conflicts, last, pendingItems, recovery, copy}=useReplica();
   const [manage,setManage]=useState(false);
+  const waiting=!indicator && phase==="syncing" && (stage==="lock" || stage==="writer");
+  const [slowLock,setSlowLock]=useState(false);
+  useEffect(()=>{
+    if (!waiting) { setSlowLock(false); return; }
+    const timer=window.setTimeout(()=>setSlowLock(true),2500);
+    return ()=>window.clearTimeout(timer);
+  },[waiting]);
   const en=lang==="en";
   const migration=phase==="migration", deletion=phase==="deletion";
   const Icon=phase==="synced"?CloudCheck:phase==="syncing"?CloudSync:phase==="failed"?CloudAlert:CloudUpload;
@@ -42,6 +49,9 @@ export default function ReplicaStatus({ indicator = false }: { indicator?: boole
       <Icon size={18} strokeWidth={2.2} aria-hidden />
     </button>;
   }
+  if (waiting && slowLock) return <div className="hint" role="status" data-stage={stage}>
+    {en ? "Sync is waiting. Close other library tabs to let it continue." : "同步正在等待，请关闭其他知识库标签页以继续。"}
+  </div>;
   if (!loaded && phase==="syncing") {
     const status = {
       lock: en ? "Waiting for another tab" : "正在等待其他标签页释放同步锁",
@@ -50,6 +60,7 @@ export default function ReplicaStatus({ indicator = false }: { indicator?: boole
       manifest: en ? "Fetching the file list" : "正在获取云端文件清单",
       file: en ? "Syncing files" : "正在同步文件",
       tables: en ? "Syncing tables" : "正在同步表格",
+      writer: en ? "Waiting to save on this device" : "正在等待写入本机资料",
       commit: en ? "Saving on this device" : "正在保存到本机",
     }[stage];
     return <div className="hint" data-stage={stage}>{status}
