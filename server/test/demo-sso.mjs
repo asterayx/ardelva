@@ -83,6 +83,22 @@ export async function testDemo(base,token,setUser) {
       assert.equal(new URL(adminPage.url()).searchParams.get("item"),brandSkill.id);
       assert.equal((await (await adminPage.request.get(url("/skills/company-brand"))).json()).pages[0].id,null);
       assert.equal((await adminPage.request.post(url("/skills/company-brand?org="+org.id),{headers:{"x-ardelva":"1"},data:{}})).status(),200);
+      const restoredBrand=(await (await adminPage.request.get(url("/skills/company-brand"))).json()).pages[0];
+      const otherRoom=await owner(o+"/spaces",{name:"链接边界验证"});
+      const remote=await owner(o+"/spaces/"+otherRoom.id+"/create",{kind:"note",title:"仅其他空间存在",text:"REMOTE_TARGET"});
+      const template=await owner(root+"/create",{kind:"note",title:"模板/链接验证",text:"[[品牌规范]]\n\n[[仅其他空间存在]]\n\n[[org:"+org.id+"/"+otherRoom.id+"/"+remote.id+"|明确的跨空间链接]]"});
+      const templateURL=base+"/spaces?org="+org.id+"&space="+common.id+"&item="+template.id;
+      await adminPage.goto(templateURL);
+      await adminPage.locator(".cm-wikilink-w").filter({hasText:"品牌规范"}).click();
+      await adminPage.waitForURL(u=>u.searchParams.get("item")===restoredBrand.id);
+      await adminPage.goto(templateURL);
+      await adminPage.locator(".cm-wikilink-w").filter({hasText:"仅其他空间存在"}).click();
+      await adminPage.getByRole("alert").filter({hasText:"找不到文档或无权访问"}).waitFor();
+      assert.equal(new URL(adminPage.url()).searchParams.get("space"),common.id);
+      await adminPage.locator(".cm-wikilink-w").filter({hasText:"明确的跨空间链接"}).click();
+      await adminPage.waitForURL(u=>u.searchParams.get("space")===otherRoom.id&&u.searchParams.get("item")===remote.id);
+      await adminPage.getByText("REMOTE_TARGET",{exact:true}).waitFor();
+
     } finally {await adminPage.close();}
     assert.equal((await api("/demo","POST",{})).status(),404);
     assert.equal((await api(o)).status(),401);
