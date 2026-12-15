@@ -14,7 +14,8 @@ permissions:
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # Browser hangs in these small groups should fail promptly and independently.
+    timeout-minutes: ${{ (inputs.group == 'web' || inputs.group == 'session') && 8 || 20 }}
     defaults:
       run:
         working-directory: server

@@ -144,6 +144,7 @@ try {
           console.log("✓", label);
         }
       }
+      console.log("→", engine, "touch and draft persistence");
       await page.setViewportSize({ width: 390, height: 844 });
       await page.getByRole("button", { name: "提炼要点", exact: true }).tap();
       assert.match(await input.inputValue(), /总结/);
@@ -152,6 +153,7 @@ try {
       await page.reload();
       await input.waitFor();
       assert.equal(await input.inputValue(), "未发送草稿");
+      console.log("→", engine, "upload failure and retry");
       await page.route("**/api/attachments?*", r => r.fulfill({ status: 503, json: { error: "上传中断" } }), { times: 1 });
       await page.locator('.composer input[type=file]').setInputFiles(["a","b"].map(name => ({
         name: name + ".txt", mimeType: "text/plain", buffer: Buffer.from("test " + name),
@@ -166,6 +168,7 @@ try {
       await page.locator(".draft .icon-btn").first().click();
       await page.setViewportSize({ width: 844, height: 390 });
       assert.equal(await input.inputValue(), "未发送草稿");
+      console.log("→", engine, "sync and settings navigation");
       await synced();
       await page.goto(dev.base + "/settings");
       await page.setViewportSize({ width: 320, height: 568 });
