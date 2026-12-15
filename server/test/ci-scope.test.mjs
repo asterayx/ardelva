@@ -1,9 +1,9 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {allGroups,checkScope,groupsFor,releaseScope} from '../scripts/ci-scope.mjs';
+import {allGroups,changedCommands,checkScope,groupsFor,releaseScope} from '../scripts/ci-scope.mjs';
 test('presentation allowlist gets focused checks; auth, sync, config and unknown code stay full',()=>{
  for(const path of ['server/web/styles.css','server/web/i18n/en/chat.ts','server/web/ui/notes/NoteIcon.tsx'])assert.equal(checkScope([path]),'ui');
- for(const path of ['server/web/App.tsx','server/src/auth.ts','server/web/lib/personalSync.ts','server/src/org/spaces.ts','server/wrangler.jsonc','.github/workflows/demo.yml','server/package-lock.json','server/web/ui/NewFeature.tsx']) {
+ for(const path of ['server/web/App.tsx','server/src/auth.ts','server/web/lib/sync.ts','server/src/org/spaces.ts','server/wrangler.jsonc','server/package-lock.json','server/web/ui/NewFeature.tsx']) {
   assert.equal(checkScope(['server/web/styles.css',path]),'full');
   assert.equal(releaseScope([path]).mode,'full');
  }
@@ -11,7 +11,7 @@ test('presentation allowlist gets focused checks; auth, sync, config and unknown
 test('native, docs and test-only commits never deploy; pending runtime changes still do',()=>{
  assert.deepEqual(releaseScope(['Ardelva/Notes/NotesViews.swift','Ardelva/Resources/WebEmbed/assets/screen.js','docs/architecture/README.md','server/test/enterprise.mjs']),{mode:'none',publish:false});
  assert.deepEqual(releaseScope(['server/test/enterprise.mjs','server/src/org/spaces.ts']),{mode:'full',publish:true});
- assert.equal(checkScope(['server/test/enterprise.mjs']),'full');
+ assert.deepEqual(groupsFor(checkScope(['server/test/enterprise.mjs'])),['core','enterprise']);
  assert.equal(checkScope(['server/web/styles.css','Ardelva/Notes/NotesViews.swift']),'ui');
  assert.equal(checkScope(['server/web/styles.css','Ardelva/Cloud/CloudModels.swift']),'full');
 });
@@ -87,11 +87,74 @@ test('changes select a stable union of relevant groups and retain the upgrade ch
  assert.equal(releaseScope([rag],{forceFull:true}).mode,'full');
  assert.equal(releaseScope([rag],{scheduled:true}).mode,'full');
  for (const path of ['server/src/org/documentAccess.ts','server/src/org/sync.ts','server/src/notes/index.ts',
-   'server/src/tables/replica.ts','server/web/lib/personalSync.ts','server/src/schema.ts',
+   'server/src/tables/replica.ts','server/web/lib/sync.ts','server/src/schema.ts',
    'server/src/sessions.ts','server/src/memory/db.ts','.github/workflows/server-group.yml','server/scripts/ci-checks.sh','server/unknown.js'])
    assert.equal(checkScope([rag,path]),'full',path);
- for(const mode of ['selected-','selected-core-invalid','selected-web','selected-core-core','bogus'])
+ for(const mode of ['selected-','selected-core-invalid','selected-web','selected-core-core','commands-','commands-x','commands-core-core','commands-session-web','bogus'])
    assert.throws(()=>groupsFor(mode));
+});
+
+const commandFile='server/scripts/ci-checks.sh';
+const commandSource=readFileSync(fileURLToPath(new URL('../scripts/ci-checks.sh',import.meta.url)),'utf8');
+const policyFiles=['server/scripts/ci-scope.mjs','server/test/ci-scope.test.mjs'];
+test('policy-only PRs run the policy suite without browser jobs or a Demo deployment',()=>{
+ const paths=[...policyFiles,'docs/demo-release.md'];
+ assert.equal(checkScope(paths),'policy');
+ assert.deepEqual(groupsFor(checkScope(paths)),[]);
+ assert.deepEqual(groupsFor(checkScope([...paths,'.github/workflows/server.yml'])),['core']);
+ for (const path of ['.github/workflows/server-group.yml','.github/workflows/demo.yml']) {
+   assert.equal(checkScope([...paths,path]),'full');
+   assert.deepEqual(releaseScope([path]),{mode:'none',publish:false});
+ }
+ assert.deepEqual(releaseScope([...paths,commandFile,'.github/workflows/server.yml']),{mode:'none',publish:false});
+ assert.deepEqual(releaseScope(paths,{publish:true}),{mode:'full',publish:true});
+ assert.deepEqual(releaseScope(paths,{scheduled:true}),{mode:'full',publish:false});
+ assert.deepEqual(releaseScope([...paths,'server/src/auth.ts']),{mode:'full',publish:true});
+ assert.equal(checkScope([...paths,'server/src/unknown.ts']),'full');
+ assert.equal(checkScope([...paths,'server/web/styles.css']),'ui');
+});
+
+test('site, sharing and account tests follow their dependencies',()=>{
+ const groups=(...paths)=>groupsFor(checkScope(paths));
+ assert.deepEqual(groups('website/index.html'),['site']);
+ assert.deepEqual(groups('server/web/symbol.svg'),['core','site']);
+ assert.deepEqual(groups('docs/images/home.png'),[]);
+ assert.deepEqual(groups('server/web/ui/notes/ReplicaStatus.tsx'),['core','embed','library','web']);
+ assert.deepEqual(groups('server/web/lib/device.ts'),['core','embed','library','enterprise','web','workflows']);
+ assert.deepEqual(groups('server/test/demo-sso.mjs'),['core']);
+ assert.deepEqual(groups('server/test/org-web-e2e.mjs'),['core','organization']);
+ assert.deepEqual(groups('server/test/links-e2e.mjs'),['core','api']);
+ assert.deepEqual(groups('server/test/upgrade.mjs'),['core','upgrade']);
+ assert.deepEqual(groups('server/web/ui/LinkSharing.tsx'),['core','embed','sharing','web']);
+ assert.deepEqual(groups('server/web/ui/MailSettings.tsx'),['core','embed','enterprise','web','workflows']);
+ assert.deepEqual(groups('server/test/web-session.mjs','website/index.html'),['core','site','session']);
+ assert.deepEqual(releaseScope(['website/index.html']),{mode:'none',publish:false});
+});
+
+test('only changed command bodies run, while shared edits and unknown formats fall back to full',()=>{
+ const session=commandSource.replace('npm run test:session','npm run test:session -- --verbose');
+ const both=session.replace('npm run test:web\n','npm run test:web -- --verbose\n');
+ const select=source=>checkScope([commandFile,...policyFiles],changedCommands(commandSource,source));
+ assert.deepEqual(groupsFor(select(session)),['session']);
+ assert.deepEqual(groupsFor(select(both)),['web','session']);
+ assert.deepEqual(groupsFor(select(commandSource.replace('WEB_ENGINES=chromium','WEB_ENGINES=firefox'))),['ui']);
+ assert.equal(select(session.replace('set -euo pipefail','set -eu')),'full');
+ assert.equal(select(session.replace('  session)','  newgroup)')),'full');
+ assert.equal(select(''),'full');
+ assert.equal(checkScope([commandFile]),'full');
+ assert.equal(checkScope([commandFile,'server/src/auth.ts'],['session']),'full');
+});
+
+test('personal sync PR combines its runtime paths with the changed library and web commands',()=>{
+ const before=commandSource.replace(/^    (WEB_ENGINES=webkit )?node test\/library-startup\.mjs\n/gm,'');
+ const paths=[...policyFiles,commandFile,'server/test/library-startup.mjs','server/web/lib/device.ts',
+   'server/web/lib/personalSync.ts','server/web/ui/notes/ReplicaStatus.tsx','Ardelva/Resources/WebEmbed/assets/device.js'];
+ const affected=changedCommands(before,commandSource);
+ assert.deepEqual(affected,['library','web']);
+ const mode=checkScope(paths,affected);
+ assert.deepEqual(groupsFor(mode),['core','embed','library','enterprise','sharing','web','workflows']);
+ assert.deepEqual(releaseScope(paths),{mode,publish:true});
+ assert.equal(releaseScope(paths,{forceFull:true}).mode,'full');
 });
 
 test('full verification covers each isolated group and rejects unknown group names',()=>{
@@ -152,5 +215,37 @@ test('only PRs into demo take the selective path, nightly and production run eve
   };
   assert.deepEqual(run('pull_request','demo'),['ui']);
   for(const kind of ['pull_request','schedule','push','workflow_dispatch'])assert.deepEqual(run(kind,'master'),allGroups);
+ } finally {rmSync(cwd,{recursive:true,force:true});}
+});
+
+test('Git comparison selects changed commands across the whole PR, including mixed paths',()=>{
+ const cwd=mkdtempSync(join(tmpdir(),'ci-groups-'));
+ const git=(...args)=>execFileSync('git',args,{cwd,encoding:'utf8',stdio:'pipe'}).trim();
+ try {
+  git('init');git('config','user.email','ci@example.test');git('config','user.name','CI');
+  mkdirSync(join(cwd,'server/scripts'),{recursive:true});
+  const commit=(path,body)=>{
+   writeFileSync(join(cwd,path),body);
+   git('add',path);git('commit','-m',path);
+  };
+  commit(commandFile,commandSource);
+  const base=git('rev-parse','HEAD'), event=join(cwd,'event.json');
+  const run=ref=>{
+   writeFileSync(event,JSON.stringify({pull_request:{base:{sha:base,ref}}}));
+   const script=fileURLToPath(new URL('../scripts/ci-scope.mjs',import.meta.url));
+   const out=execFileSync(process.execPath,[script,'--pull-request'],{cwd,encoding:'utf8',env:{...process.env,
+    GITHUB_EVENT_PATH:event,GITHUB_EVENT_NAME:'pull_request',GITHUB_OUTPUT:'',GITHUB_STEP_SUMMARY:''}});
+   return JSON.parse(out);
+  };
+  commit(policyFiles[0],'// path rules');
+  assert.equal(run('demo').mode,'policy');
+  assert.equal(run('master').mode,'full');
+  commit(commandFile,commandSource.replace('npm run test:session','npm run test:session -- --verbose'));
+  assert.deepEqual(JSON.parse(run('demo').matrix),['session']);
+  mkdirSync(join(cwd,'server/web/lib'),{recursive:true});
+  commit('server/web/lib/links.ts','// link');
+  assert.deepEqual(JSON.parse(run('demo').matrix),['core','embed','sharing','web','session']);
+  commit(commandFile,commandSource.replace('set -euo pipefail','set -eu'));
+  assert.equal(run('demo').mode,'full');
  } finally {rmSync(cwd,{recursive:true,force:true});}
 });

@@ -11,6 +11,10 @@ const documentation = path => /^(docs\/|website\/|(?:server\/)?[^/]+\.md$)/.test
 const native = path => /^(Ardelva\/|ArdelvaTests\/|Extensions\/|Mac\/|swiftpm\/|android\/|windows\/)/.test(path)
   || ['Package.swift','Package.resolved','project.yml'].includes(path);
 const tests = path => path.startsWith('server/test/') || /^server\/demo\/.*\.test\.mjs$/.test(path);
+const policy = path => path==='server/scripts/ci-scope.mjs' || path==='server/test/ci-scope.test.mjs';
+const commands = 'server/scripts/ci-checks.sh';
+const ciOnly = path => policy(path) || path===commands || /^\.github\/workflows\/(server|server-group|demo)\.yml$/.test(path);
+const siteOnly = path => path.startsWith('website/') || path==='server/test/product-site.mjs';
 
 // A PR can touch multiple domains. Keep the order stable so the verification
 // artifact for one selection can never stand in for a different selection.
@@ -19,18 +23,32 @@ export const allGroups = [
   'sharing', 'web', 'session', 'workflows', 'upgrade',
 ];
 const byPath = [
-  [/^server\/[^/]+\.md$/, []],
+  // Exercise the PR orchestration with one real matrix cell. Changes to the
+  // shared runner, dependencies or deployment workflow still get a full PR.
+  [/^\.github\/workflows\/server\.yml$/, []],
   [/^server\/src\/(memory|rag|attach|export|tools)\//, ['api','enterprise','web','upgrade']],
   [/^server\/src\/(org\/(knowledge\w*|answerStream|directory\w*|discussion|example|folderIndex|roster|shardCoordinator|showcase|vocabulary)|tables\/(cells|csv|formula|importPlan|presentation))\.ts$/, ['api','enterprise','organization','sharing','upgrade']],
   [/^server\/src\/(notes\/(?!index\.ts$|http\.ts$|manifest\.ts$|merge\.ts$)|views\/)/, ['api','embed','library','enterprise','sharing','web','workflows','upgrade']],
   [/^server\/src\/(calendar|meetings|mail)\//, ['api','workflows','upgrade']],
   [/^server\/web\/embed\//, ['embed']],
+  // The enterprise suite exercises two accounts against the device library.
+  // personalSync also handles publishing links and sending meeting inputs.
+  [/^server\/web\/lib\/personalSync\.ts$/, ['embed','library','enterprise','sharing','web','workflows']],
+  [/^server\/web\/lib\/(device\.ts|deviceService\.js|replicaNotes\.ts|sqlitePages\.ts|sqliteBrowser\.js)$/, ['embed','library','enterprise','web','workflows']],
+  [/^server\/web\/ui\/notes\/(ReplicaStatus|RecoveryDialog)\.tsx$/, ['embed','library','web']],
+  [/^server\/web\/(lib\/links\.ts|ui\/(LinkSharing|TableLinks)\.tsx)$/, ['embed','sharing','web']],
   [/^server\/web\/(markdown\/|lib\/tools\.ts$|ui\/(Conversations|Chat|HtmlPreview|BrandLinkHost|AnswerReader)\.tsx$)/, ['embed','web','sharing','enterprise']],
   [/^server\/web\/ui\/(notes\/|Notes\.tsx$|PrintNote\.tsx$)/, ['library','embed','web','sharing','workflows']],
   [/^server\/web\/ui\/(Team\w*|Org|Enterprise|MemberTree|RosterEditor)\.tsx$/, ['organization','enterprise','sharing','embed']],
-  [/^server\/web\/ui\/(\w*Settings|ConfigEditors|Sidebar|MobileTabs|MobileMenu)\.tsx$/, ['session','web','embed','workflows','enterprise']],
+  [/^server\/web\/ui\/(Settings|Sidebar|MobileTabs|MobileMenu)\.tsx$/, ['session','web','embed','workflows','enterprise']],
+  [/^server\/web\/ui\/(\w+Settings|ConfigEditors)\.tsx$/, ['web','embed','workflows','enterprise']],
   [/^server\/web\/ui\/(Memory|Knowledge\w*|Tasks|Plan\w*|Calendar|Voice)\.tsx$/, ['web','embed','workflows','enterprise']],
   [/^server\/test\/(web-matrix|preview-png)\.mjs$/, ['web']],
+  [/^server\/test\/(demo-sso|deployment-check|domains|team-company|web-boundaries\.test)\.mjs$/, []],
+  [/^server\/test\/(enterprise|enterprise-web|rag-web|directory-edit|device-library|local-chat-note|inspiration)\.mjs$/, ['enterprise']],
+  [/^server\/test\/(org-example|org-web-e2e)\.mjs$/, ['organization']],
+  [/^server\/test\/(e2e|auth-e2e|org-e2e|links-e2e|link-access|spaces-e2e|team-crm)\.mjs$/, ['api']],
+  [/^server\/test\/upgrade\.mjs$/, ['upgrade']],
   [/^server\/test\/web-session\.mjs$/, ['session']],
   [/^server\/test\/library-startup\.mjs$/, ['library','web']],
   [/^server\/test\/(folder-ui-e2e|local-folder|personal-storage-audit|ssot-recovery|recovery-e2e)\.mjs$/, ['library']],
@@ -38,23 +56,56 @@ const byPath = [
   [/^server\/test\/(embed-e2e|screens-e2e)\.mjs$/, ['embed']],
   [/^server\/test\/(team-web|links-web)\.mjs$/, ['sharing']],
   [/^server\/test\/[^/]+\.test\.ts$/, []], // npm test includes all these files
-  [/^(website\/|docs\/images\/|server\/test\/product-site\.mjs$)/, ['site']],
+  [/^server\/web\/symbol\.svg$/, ['site']],
 ];
 
-const selected = groups => 'selected-' + allGroups.filter(g=>groups.has(g)).join('-');
+// Compare individual case bodies only when the dispatcher and complete list
+// of labels are unchanged. A shared edit or unrecognized format must run full.
+const knownGroups = [...allGroups,'ui'];
+export function changedCommands(before,after) {
+  const parse = source => {
+    const bodies=new Map();
+    let duplicate=false;
+    const skeleton=source.replace(/^  ([a-z]+)\)\n((?:    [^\n]*\n)*?)    ;;$/gm,(_,name,body)=>{
+      if (bodies.has(name)) duplicate=true;
+      bodies.set(name,body);
+      return '  '+name+')';
+    });
+    return {bodies,skeleton,duplicate};
+  };
+  const a=parse(before), b=parse(after);
+  if(a.skeleton!==b.skeleton || [a,b].some(({bodies,duplicate})=>duplicate || bodies.size!==knownGroups.length ||
+    knownGroups.some(name=>!bodies.has(name))))return null;
+  const changed=knownGroups.filter(name=>a.bodies.get(name)!==b.bodies.get(name));
+  return changed.length ? changed : null;
+}
+
+const selected = groups => 'selected-' + knownGroups.filter(g=>groups.has(g)).join('-');
 export function groupsFor(mode) {
   if (mode === 'full') return [...allGroups];
-  if (mode === 'ui') return ['ui'];
-  if (mode === 'none') return [];
+  if (mode === 'ui' || mode === 'site') return [mode];
+  if (mode === 'none' || mode === 'policy') return [];
+  if (mode.startsWith('commands-')) {
+    const groups=mode.slice('commands-'.length).split('-');
+    if (knownGroups.filter(g=>groups.includes(g)).join('-')!==groups.join('-') || !groups[0])
+      throw Error('Unexpected command groups');
+    return groups;
+  }
   const groups = new Set(mode.slice('selected-'.length).split('-'));
   if (!groups.has('core') || selected(groups) !== mode) throw Error('Unexpected verification scope');
   return [...groups];
 }
 
-export function checkScope(paths) {
+export function checkScope(paths,commandGroups=null) {
   const groups = new Set(['core']);
-  let ui = false, matched = false;
+  let ui = false, matched = false, site = false;
   for (const path of paths) {
+    if (policy(path)) continue;
+    if (siteOnly(path)) { site=true; continue; }
+    if (path===commands) {
+      if (!commandGroups?.length || commandGroups.some(g=>!knownGroups.includes(g))) return 'full';
+      continue;
+    }
     if (/^server\/src\/(memory\/(db|routes|http)|rag\/shardState)\.ts$/.test(path)) return 'full';
     if (presentation(path)) { ui = true; continue; }
     const rule = byPath.find(([re])=>re.test(path));
@@ -64,21 +115,39 @@ export function checkScope(paths) {
       continue;
     }
     if (generated(path) || documentation(path) || (native(path) && path !== 'Ardelva/Cloud/CloudModels.swift')) continue;
-    // This includes auth, sync, app entry points, configuration, CI itself
+    // This includes auth, shared sync, app entry points, configuration
     // and unknown paths. Never infer a narrow suite from file extensions alone.
     return 'full';
   }
-  if (!matched) return ui ? 'ui' : 'full';
+  if (paths.includes(commands)) {
+    if (!matched) {
+      const requested=new Set(commandGroups);
+      if (ui) requested.add('ui');
+      if (site) requested.add('site');
+      return 'commands-'+knownGroups.filter(g=>requested.has(g)).join('-');
+    }
+    for(const group of commandGroups) groups.add(group);
+  }
+  if (!matched && !ui && site) return 'site';
+  if (!matched && !site) {
+    if (ui) return 'ui';
+    return paths.length && paths.every(p=>policy(p)||documentation(p)) ? 'policy' : 'full';
+  }
+  if (site) groups.add('site');
   if (ui) groups.add('sharing'); // retain the UI smoke test for mixed changes
   return selected(groups);
 }
 export function releaseScope(paths,{forceFull=false,publish=false,scheduled=false,unknown=false,checkOnly=false}={}) {
-  const runtime=paths.filter(path=>!documentation(path)&&!native(path)&&!tests(path));
+  const runtime=paths.filter(path=>!documentation(path)&&!native(path)&&!tests(path)&&!ciOnly(path));
   const deploy=!scheduled && !checkOnly && (unknown || runtime.length>0 || publish);
   const mode=forceFull||scheduled||unknown ? 'full' : runtime.length ? checkScope(runtime) : 'none';
   return {mode:publish&&mode==='none'?'full':mode,publish:deploy};
 }
 const git=(...args)=>execFileSync('git',args,{encoding:'utf8'}).trim();
+function commandDiff(base) {
+  try { return changedCommands(git('show',base+':'+commands),git('show','HEAD:'+commands)); }
+  catch { return null; }
+}
 const changed=(base)=>execFileSync('git',['diff','--name-only','--no-renames','-z',base,'HEAD'],{encoding:'utf8'}).split('\0').filter(Boolean);
 const sha=/^[0-9a-f]{40}$/;
 async function api(path) {
@@ -114,7 +183,8 @@ async function main() {
       const base=event.pull_request.base.sha;
       if(!sha.test(base))throw Error('Invalid PR base');
       paths=changed(base);
-      plan={mode:event.pull_request.base.ref==='demo'?checkScope(paths):'full',publish:false};
+      const affected=paths.includes(commands) ? commandDiff(base) : null;
+      plan={mode:event.pull_request.base.ref==='demo'?checkScope(paths,affected):'full',publish:false};
     } else plan={mode:'full',publish:false};
     reason=process.env.GITHUB_EVENT_NAME==='pull_request'?'PR changed-file classification':'Full verification for '+process.env.GITHUB_EVENT_NAME;
   } else {

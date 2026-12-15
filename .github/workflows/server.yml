@@ -61,6 +61,7 @@ jobs:
 
   checks:
     needs: scope
+    if: needs.scope.outputs.mode != 'policy'
     strategy:
       fail-fast: false
       matrix:
@@ -84,11 +85,18 @@ jobs:
         env:
           SCOPE: ${{ needs.scope.result }}
           CHECKS: ${{ needs.checks.result }}
+          MODE: ${{ needs.scope.outputs.mode }}
           TREE: ${{ needs.scope.outputs.tree }}
         run: |
-          [[ "$SCOPE" == success && "$CHECKS" == success ]]
+          [[ "$SCOPE" == success ]]
+          if [[ "$MODE" == policy ]]; then
+            [[ "$CHECKS" == skipped ]]
+            exit 0
+          fi
+          [[ "$CHECKS" == success ]]
           printf '%s\n' "$TREE" > verified-tree.txt
       - uses: actions/upload-artifact@v4
+        if: needs.scope.outputs.mode != 'policy'
         with:
           name: verified-tree-${{ needs.scope.outputs.tree }}-${{ needs.scope.outputs.mode }}
           path: verified-tree.txt
