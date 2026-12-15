@@ -61,7 +61,7 @@ export async function deliver(entry: Entry, onAccepted?: (convId: string, messag
         if (!old || (m.noteEditFor && !old.noteEditFor) || (m.text.length > old.text.length && m.text.startsWith(old.text))) state.upsertMessage(convId, m);
       }
       if (state.runs[convId] === initialRun) state.setRun(convId, run);
-    });
+    }, entry.sending === false);
     if (!account.currentAccount()) return false;
     sendAcked(convId, !!r.queued);
     update(message.id);

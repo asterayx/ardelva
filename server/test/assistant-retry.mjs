@@ -1,7 +1,7 @@
 // 手机选区改写，首次请求明确失败，重发后模拟丢失推送、只从历史记录取到结果。
 import assert from "node:assert/strict";
 import { launchBrowser, startDevServer } from "./embed/host.mjs";
-const dev = await startDevServer(18838, "assistant-retry", {}, "PERSONAL_STORAGE=server\n");
+const dev = await startDevServer(18838, "assistant-retry", {}, "PERSONAL_STORAGE=sync\n");
 let browser;
 try {
   const { note } = await dev.api("PUT", "/notes/file", { path: "天气.md", baseRev: 0, content: "今天阴天。" });
@@ -9,6 +9,7 @@ try {
   const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 390, height: 844 } });
   page.setDefaultTimeout(15000);
   const errors = [], sent = [];
+  let convId;
   page.on("pageerror", e => errors.push(e.message));
   await page.goto(dev.base + "/notes/" + note.id);
   await page.getByPlaceholder("访问令牌").fill(dev.token);
@@ -17,9 +18,11 @@ try {
   await editor.waitFor();
   await page.route("**/api/conversations/*/send", async route => {
     const { message } = route.request().postDataJSON();
+    assert.equal(JSON.parse(route.request().headers()["x-ardelva-revisions"])[note.id], 1);
     sent.push(message);
     if (sent.length === 1) return route.fulfill({ status: 409, json: { error: "请重试" } });
     const url = route.request().url().slice(0, -5);
+    convId = url.split("/").pop();
     const reply = { ...message, role: "assistant", noteEditFor: message.id, text: "晴朗", id: crypto.randomUUID(), context: null };
     await page.route(url, r => r.fulfill({ json: {
       conversation: { id: url.split("/").pop(), title: "改写" }, messages: [message, reply], run: null,
@@ -27,12 +30,35 @@ try {
     return route.fulfill({ json: { ok: true } });
   });
   await editor.focus();
-  for (const key of ["Home", "ArrowRight", "ArrowRight", "Shift+ArrowRight", "Shift+ArrowRight", "Control+j"]) await page.keyboard.press(key);
+  for (const key of ["Home", "ArrowRight", "ArrowRight", "Shift+ArrowRight", "Shift+ArrowRight"]) await page.keyboard.press(key);
+  const icon = page.locator(".cm-selbar-btn.ai");
+  assert.equal(await icon.innerText(), "✦");
+  await icon.click();
   const composer = page.locator(".agent-panel textarea").first();
   await composer.fill("改成晴朗");
+  // 把发送超时缩到 500ms，让同步比发送预算慢，实际 POST 仍应有完整预算。
+  await page.evaluate(() => {
+    const timer = window.setTimeout.bind(window);
+    window.setTimeout = (fn, ms, ...args) => timer(fn, ms === 20000 ? 500 : ms, ...args);
+  });
+  let syncs = 0;
+  await page.route("**/api/notes?since=*", async route => {
+    syncs++;
+    await new Promise(resolve => setTimeout(resolve, 750));
+    await route.continue();
+  });
   await composer.press("Enter");
   await page.getByRole("button", { name: "重新发送", exact: true }).click();
   await editor.locator(".cm-line", { hasText: "今天晴朗。" }).waitFor();
+  assert.ok(syncs > 0);
+  // 已经写入历史的消息再点重发，应直接恢复，不再 POST。
+  const restored = await page.evaluate(async ([id, message]) => {
+    const { API } = await import("/web/lib/api.ts");
+    let reply;
+    await API.send(id, message, undefined, tail => { reply = tail.at(-1).text; }, true);
+    return reply;
+  }, [convId, sent[0]]);
+  assert.equal(restored, "晴朗");
   assert.equal(sent.length, 2);
   assert.equal(sent[0].id, sent[1].id);
   assert.equal(sent[0].context.selection, "阴天");

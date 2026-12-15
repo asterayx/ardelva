@@ -3,7 +3,7 @@ import type {
   ChatMessage, Conversation, RunRecord, UserConfig, ScheduledTask, Schedule, RunLog, OutputFile,
 } from "../../src/protocol";
 import type { MemoryItem, KnowledgeChunk } from "../../src/memory/model";
-import { deliver, UnconfirmedDelivery } from "./delivery";
+import { deliver, temporaryFailure, UnconfirmedDelivery } from "./delivery";
 import { t } from "./i18n";
 import { shell, shellInvoke } from "./shell";
 import type { ConfigOrgInfo } from "../../src/org/model";
@@ -138,7 +138,7 @@ export const personalPath=(path:string)=>/^\/(notes|tables)(?:[/?]|$)/.test(path
 export async function libraryFetch(path:string,init:RequestInit) {
   const publishesLink=init.method==="POST" && /^\/links(?:\/preview|\/[^/]+\/publish)?$/.test(path);
   if (auth.syncedLibrary && (personalPath(path) || publishesLink ||
-      /^\/(skills|meetings(?!\/[^/]+\/chunks)|shares|mail\/check|conversations\/[^/]+\/send|o\/[^/]+\/spaces\/[^/]+\/copyTables)(?:[/?]|$)/.test(path))) {
+      /^\/(skills|meetings(?!\/[^/]+\/chunks)|shares|mail\/check|o\/[^/]+\/spaces\/[^/]+\/copyTables)(?:[/?]|$)/.test(path))) {
     if (auth.changed()) throw Error("登录身份已更新");
     return (await import("./personalSync")).personalRequest(path,init);
   }
@@ -263,11 +263,33 @@ export const API = {
   /// 回收站：自动清理的笔记助理对话（列表里看不见，内容都在）
   trashedConversations: () => api<{ days: number; conversations: ConversationSummary[] }>("GET", "/conversations?trashed=1"),
   restore: (id: string) => api("PATCH", `/conversations/${id}`, { trashed: false }),
-  send: async (id: string, message: ChatMessage, localEvidence?: string, recovered?: (messages: ChatMessage[], run: RunRecord | null) => void) => {
+  send: async (id: string, message: ChatMessage, localEvidence?: string, recovered?: (messages: ChatMessage[], run: RunRecord | null) => void, retry = false) => {
     const owner = auth.userId, library = auth.localLibraryId;
     const checkOwner = () => {
       if (auth.changed() || owner !== auth.userId || library !== auth.localLibraryId) throw new APIError(t("请重新登录"), 401);
     };
+    const lookup = async () => {
+      checkOwner();
+      const snapshot = await timedRequest(5000, (signal) =>
+        api<{ messages: ChatMessage[]; run: RunRecord | null }>("GET", `/conversations/${id}`, undefined, { signal, cache: "no-store" }));
+      checkOwner();
+      const start = snapshot.messages.findIndex((m) => m.role === "user" && m.id === message.id);
+      if (start >= 0) {
+        recovered?.(snapshot.messages.slice(start), snapshot.run);
+        return { ok: true as const };
+      }
+      if (snapshot.run?.queued?.some((m) => m.id === message.id)) return { ok: true as const, queued: true };
+    };
+    // 手动重试时原消息可能已完成，先查回执，避免重新同步或被新的文件版本挡住。
+    if (retry) {
+      try {
+        const receipt = await lookup();
+        if (receipt) return receipt;
+      } catch (e) {
+        if (!(e instanceof APIError && e.status === 404) && !temporaryFailure(e)) throw e;
+      }
+      checkOwner();
+    }
     if (auth.localLibrary) {
       const folder = message.context?.folder ?? (await API.conversation(id).catch(() => null))?.conversation.subject;
       checkOwner();
@@ -277,23 +299,22 @@ export const API = {
         localEvidence = data.text;
       }
     }
+    const path = `/conversations/${id}/send`;
+    const body = { message, localEvidence, localLibraryId: library };
+    // 同步有自己的超时和版本校验，不能占用 POST 的 20 秒，也不能把同步错误报成回执丢失。
+    let headers: HeadersInit | undefined;
+    if (auth.syncedLibrary) {
+      const { prepareCommand } = await import("./personalSync");
+      checkOwner();
+      headers = (await prepareCommand(path, { body: JSON.stringify(body) })).headers;
+    }
     return deliver(id, message.id,
       () => {
         checkOwner();
-        return timedRequest(20_000, (signal) => api<{ ok: true; queued?: boolean }>("POST", `/conversations/${id}/send`, { message, localEvidence, localLibraryId: library }, { signal }));
+        return timedRequest(20_000, (signal) => api<{ ok: true; queued?: boolean }>("POST", path, body, { headers, signal }));
       },
-      async () => {
-        checkOwner();
-        const snapshot = await timedRequest(5000, (signal) =>
-          api<{ messages: ChatMessage[]; run: RunRecord | null }>("GET", `/conversations/${id}`, undefined, { signal, cache: "no-store" }));
-        checkOwner();
-        const start = snapshot.messages.findIndex((m) => m.role === "user" && m.id === message.id);
-        if (start >= 0) {
-          recovered?.(snapshot.messages.slice(start), snapshot.run);
-          return { ok: true };
-        }
-        if (snapshot.run?.queued?.some((m) => m.id === message.id)) return { ok: true, queued: true };
-      }).catch((e) => {
+      lookup,
+    ).catch((e) => {
         if (e instanceof UnconfirmedDelivery) throw new APIError(t("网络中断，暂时无法确认是否已发送。请先查看对话记录，避免重复提交。"), 0);
         throw e;
       });

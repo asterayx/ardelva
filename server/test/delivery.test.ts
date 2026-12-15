@@ -40,3 +40,15 @@ test("网络持续断开时有界重试，明确拒绝不重试", async () => {
     assert.equal(sends, 1);
   }
 });
+
+test("服务端推送立即结束挂起的发送或查询，无需等待超时", async () => {
+  for (const stage of ["post", "sleep", "lookup"]) {
+    const hang = async (): Promise<never> => {
+      queueMicrotask(() => confirmDelivery("c", "m"));
+      return new Promise(() => {});
+    };
+    const receipt = await deliver("c", "m", stage === "post" ? hang : lost,
+      stage === "lookup" ? hang : lost, stage === "sleep" ? hang : noWait);
+    assert.equal(receipt.ok, true);
+  }
+});

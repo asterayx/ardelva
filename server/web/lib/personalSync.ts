@@ -266,6 +266,32 @@ async function captureInputs(user:string, path:string, body:RequestInit["body"])
   });
 }
 
+// 发送消息前只同步一次，重试使用同一份已确认的文件版本。
+export async function prepareCommand(path:string, init:RequestInit) {
+  const user=auth.userId;
+  const check=()=>{if (!auth.syncedLibrary || auth.changed() || auth.userId!==user) throw Error("登录身份已更新");};
+  const inputs=await captureInputs(user,path,init.body);
+  check();
+  await synchronize();
+  check();
+  if (useReplica.getState().phase==="migration") throw new APIError("请先确认个人库同步",409);
+  if (inputs.length) {
+    const state=await withLibrary(user,store=>store.read("remote.notes")) as SyncState|undefined;
+    const versions:Record<string,number>={};
+    for (const input of inputs) {
+      const ack=state?.entries[input.id];
+      if (!ack || ack.hash!==input.hash || ack.path!==input.path)
+        throw new APIError("文件已变化，请核对同步后的内容再重试",409);
+      versions[input.id]=ack.rev;
+    }
+    const headers=new Headers(init.headers);
+    headers.set("x-ardelva-revisions",JSON.stringify(versions));
+    init={...init,headers};
+    check();
+  }
+  return init;
+}
+
 export async function personalRequest(path:string,init:RequestInit) {
   const user=auth.userId;
   const method=init.method??"GET";
@@ -279,25 +305,8 @@ export async function personalRequest(path:string,init:RequestInit) {
     || /^\/tables\/.*\/(?:suggest|suggestions|history)(?:[/?]|$)/.test(path) || path.startsWith("/tables/import/suggest");
   if (!personal || job) {
     if (write || job && /\/(history|trash|revisions|pdf)(?:[/?]|$)/.test(path)) {
-      const inputs=await captureInputs(user,path,init.body);
+      init=await prepareCommand(path,init);
       check();
-      await synchronize();
-      check();
-      if (useReplica.getState().phase==="migration") throw new APIError("请先确认个人库同步",409);
-      if (inputs.length) {
-        const state=await withLibrary(user,store=>store.read("remote.notes")) as SyncState|undefined;
-        const versions:Record<string,number>={};
-        for (const input of inputs) {
-          const ack=state?.entries[input.id];
-          if (!ack || ack.hash!==input.hash || ack.path!==input.path)
-            throw new APIError("文件已变化，请核对同步后的内容再重试",409);
-          versions[input.id]=ack.rev;
-        }
-        const headers=new Headers(init.headers);
-        headers.set("x-ardelva-revisions",JSON.stringify(versions));
-        init={...init,headers};
-        check();
-      }
     }
     if (path.endsWith("/copyTables")) {
       const selection=await localRequest(user,"/tables/_selected",init);
