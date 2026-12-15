@@ -1767,6 +1767,7 @@ export class UserAgent extends DurableObject<Env> {
       return this.meetings.handleHTTP(req, seg, url, this.sessions.get(sid)?.name ?? null,
         (work) => ndjsonStream(req.signal, work, this.trError), (p) => this.ctx.waitUntil(p));
     }
+    if (path === "/skills/company-brand" && (m === "GET" || m === "POST")) return json({pages:await this.companySkills.brandPages(url.searchParams.get("org")??undefined,m==="POST")});
     if (path === "/skills/company" && m === "GET") return json({skills:await this.companySkills.list()});
     if (seg[0] === "skills") return this.skills.handleHTTP(req, seg, url, this.sessions.get(sid)?.name ?? null);
     if (seg[0] === "brand" && seg[1] === "import" && m === "GET") {

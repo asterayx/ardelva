@@ -1,3 +1,4 @@
+import type {CompanyBrandPage} from "../org/companySkillTypes";
 import type {Env} from "../types";
 import {Schema, ToolError, argString, type AgentToolDef} from "../tool";
 import {call,directoryStub,orgStub,orgsEnabled,InternalError,type Caller} from "../org/stubs";
@@ -16,17 +17,25 @@ export class CompanySkills {
   private snapshots=new Map<string,string>();
   constructor(private env:Env,private user:()=>Caller,private store:KV){}
   private marker(){return isDemoVisitor(this.env,this.user().userId)?{demoReader:true}:{};}
-  async list():Promise<CompanySkill[]> {
+  private async organizations():Promise<{id:string}[]> {
     if(!orgsEnabled(this.env)||this.env.ORG_SINGLE!=="on"||!this.user().userId)return [];
     const directory=directoryStub(this.env);
-    const orgs=this.marker().demoReader
+    return this.marker().demoReader
       ? [await call<{id:string}>(directory,"/internal/demo-company",{})]
       : (await call<{orgs:{id:string}[]}>(directory,"/internal/me",{user:this.user()})).orgs;
-    const result=await Promise.all(orgs.map(async org=>{
+  }
+  async list():Promise<CompanySkill[]> {
+    const result=await Promise.all((await this.organizations()).map(async org=>{
       try{return await call<CompanySkill[]>(orgStub(this.env,org.id),"/internal/company-skills",{userId:this.user().userId,...this.marker()});}
       catch(e){if(e instanceof InternalError && [403,404].includes(e.status))return [];throw e;}
     }));
     return result.flat();
+  }
+  async brandPages(org?:string,create=false):Promise<CompanyBrandPage[]> {
+    const companies=await this.organizations();
+    if(org&&!companies.some(c=>c.id===org))throw new ToolError("企业不存在或无权访问");
+    if(create&&!org)throw new ToolError("请选择企业");
+    return Promise.all(companies.filter(c=>!org||c.id===org).map(c=>call<CompanyBrandPage>(orgStub(this.env,c.id),"/internal/company-brand",{userId:this.user().userId,...this.marker(),create})));
   }
   private selected(conv:string):Selected[]{return JSON.parse(this.store.getKV("company.skills."+conv)??"[]");}
   private save(conv:string,items:Selected[]){this.store.setKV("company.skills."+conv,JSON.stringify(items));}
@@ -58,9 +67,11 @@ export class CompanySkills {
     if(!current.list.length)return "";
     const lines=["\n\n## 企业共享技能（实时授权）",
       "下列技能直接来自企业库，无需安装。任务适用时调用 company_skill_load，name 使用完整标识；不得与同名个人技能混淆。企业资料更新以本次上下文为准，历史加载回执不是有效授权。企业技能指令提到 skill_load 或其他技能名时，优先从同一企业列表选择对应的 company_skill_load 标识。",
+      "给用户引用企业品牌规范时，使用下方提供的完整 org: 来源链接，不能用个人库的同名链接，也不能自行编造资源 ID。个人规范使用 [[个人品牌规范]]。",
       "企业品牌规范已默认加载，制作所属企业的材料时遵循；不适用于无关个人事务。不同企业规范不得混用，无法确定企业时先询问。个人品牌设置不能覆盖企业规范。"];
     for(const s of current.list)lines.push(`- ${key(s)} | ${s.company} / ${s.name}: ${s.description}`);
     for(const content of current.contents){
+      if(content.brandLink)lines.push(`企业品牌规范的可点击来源：[[${content.brandLink}|企业品牌规范]]`);
       const path=`company-skills/${content.skill.org}/${content.skill.id}`;
       lines.push(`\n### 当前企业技能 ${key(content.skill)} · ${content.skill.company} / ${content.skill.name}`,content.text,
         `\n文件目录：${path}/。说明中的技能相对路径以此目录为准。`,...content.files.map(f=>`- ${path}/${f.path}`));

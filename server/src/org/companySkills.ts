@@ -1,3 +1,4 @@
+import {enterpriseLinkTarget,parseEnterpriseLink} from "../libraryLinks";
 import { builtinFiles, builtinSkill } from "../skills/builtin";
 import { parseSkillHeader } from "../skills";
 import { bytesToBase64 } from "../secure";
@@ -65,9 +66,13 @@ export class CompanySkillRepository {
     add({path:"SKILL.md",text:item.text});
     const folder=(names.find(n=>n.id===id)?.title??item.title).replace(/\/SKILL\.md$/i,"").replace(/\.md$/i,"")+"/";
     const companion=names.filter(n=>n.space===skill.space && n.id!==id && n.title.startsWith(folder));
-    const targets=skillReferences(item.text);
-    // Corporate brand data is deliberately in Org, never in the user's settings.
-    if(skill.brand && !targets.includes("品牌规范"))targets.push("品牌规范");
+    let brandLink:string|undefined;
+    if(skill.brand) {
+      const me=this.identity(), page=this.spaces.companyBrandPage(me.actor,me.admin,me.demo);
+      if(page.id)brandLink=enterpriseLinkTarget({org:this.org,space:page.space,item:page.id});
+    }
+    const targets=skillReferences(item.text).map(target=>({target:target==="品牌规范"&&brandLink?brandLink:target,space:skill.space}));
+    if(skill.brand&&!targets.some(t=>t.target===(brandLink??"品牌规范")))targets.push({target:brandLink??"品牌规范",space:skill.space});
     let text=item.text;
     const seen=new Set([id]);
     const append=async(n:Named,path:string,reference:boolean)=>{
@@ -78,22 +83,24 @@ export class CompanySkillRepository {
       if(entry.kind==="file")add({path,bytes:await this.readFile(n.space,n.id)});
       else if(entry.kind==="note") {
         add({path,text:entry.text});
-        if(reference){text+="\n\n## 企业参考资料："+n.title+"\n"+entry.text;targets.push(...skillReferences(entry.text));}
+        if(reference){text+="\n\n## 企业参考资料："+n.title+"\n"+entry.text;targets.push(...skillReferences(entry.text).map(target=>({target,space:n.space})));}
       }
     };
     for(const n of companion)await append(n,n.title.slice(folder.length),false);
     const resolved=new Set<string>();
     for(let i=0;i<targets.length;i++) {
-      const target=targets[i];if(resolved.has(target))continue;resolved.add(target);
+      const {target,space:sourceSpace}=targets[i], targetKey=sourceSpace+":"+target;if(resolved.has(targetKey))continue;resolved.add(targetKey);
       if(resolved.size>40)throw new SpaceError("技能引用过多",413);
-      const matches=names.filter(n=>n.id!==id && [n.title,n.filename,n.title.split("/").at(-1)].some(v=>v?.replace(/\.md$/i,"")===target.replace(/\.md$/i,"")));
-      const local=matches.filter(n=>n.space===skill.space), chosen=local.length===1?local:matches;
+      const explicit=parseEnterpriseLink(target);
+      const chosen=explicit
+        ? names.filter(n=>explicit.org===this.org && n.space===explicit.space && n.id===explicit.item && n.id!==id)
+        : names.filter(n=>n.space===sourceSpace && n.id!==id && [n.title,n.filename,n.title.split("/").at(-1)].some(v=>v?.replace(/\.md$/i,"")===target.replace(/\.md$/i,"")));
       if(chosen.length!==1){text+="\n引用资料不可用或重名："+target+"。不得假定其内容；需要时请用户联系企业管理员。";continue;}
       const n=chosen[0];
       await append(n,"refs/"+n.id+"-"+(n.filename??n.title).replace(/[/\\]/g,"_"),true);
     }
     for(const [space,id,rev] of refs)if(this.read(space,id).rev!==rev)throw new SpaceError("企业技能或引用资料已更新，请重试",409);
     if(text.length>100000)throw new SpaceError("技能说明过长，请拆分参考文件",413);
-    return {skill,revision:JSON.stringify(refs),text,files:[...files.values()]};
+    return {skill,revision:JSON.stringify(refs),text,files:[...files.values()],brandLink};
   }
 }
