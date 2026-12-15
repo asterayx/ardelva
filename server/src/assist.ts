@@ -1,3 +1,4 @@
+import type { GatewayTiming } from "./probeGateway";
 import { completeAnswer } from "./llm/ending";
 // 不经过 Agent 循环的单次能力：翻译、快捷问答、语音识别、朗读。
 // 客户端不再自己拿 API Key 调第三方服务，统一由服务器用保存在服务器上的密钥调用（统计、私有化也都在这里）。
@@ -397,7 +398,12 @@ export async function speak(deps: AssistDeps, body: { text?: string; serviceId?:
 
 /// NDJSON：每行一个事件（delta / progress），最后一行是 done 或 error。客户端断开时取消
 /// tr：把出错消息翻译成用户的语言（见 i18n.ts 的 trError）
-export function ndjsonStream(signal: AbortSignal, work: (emit: (e: StreamEvent) => void, signal: AbortSignal) => Promise<string>, tr: (s: string) => string = (s) => s): Response {
+export function ndjsonStream(
+  signal: AbortSignal,
+  work: (emit: (e: StreamEvent) => void, signal: AbortSignal) => Promise<string>,
+  tr: (s: string) => string = (s) => s,
+  doneGateway?: () => GatewayTiming[] | undefined,
+): Response {
   const ts = new TransformStream<Uint8Array, Uint8Array>();
   const w = ts.writable.getWriter();
   const enc = new TextEncoder();
@@ -410,7 +416,9 @@ export function ndjsonStream(signal: AbortSignal, work: (emit: (e: StreamEvent) 
   };
   (async () => {
     try {
-      write({ done: true, text: await work(write, ac.signal) });
+      const text = await work(write, ac.signal);
+      const gateway = doneGateway?.();
+      write({ done: true, text, ...(gateway ? { gateway } : {}) });
     } catch (e) {
       write({ error: tr(e instanceof Error ? e.message : String(e)) });
     } finally {

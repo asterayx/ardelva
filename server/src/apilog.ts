@@ -7,6 +7,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 
 import type { ApiCall, ApiKind } from "./protocol";
 import { currentFrame, recordApiPhase } from "./profile";
+import { probeGatewayFetch } from "./probeGateway";
 export type { ApiCall, ApiKind };
 
 export interface ApiSink {
@@ -103,8 +104,9 @@ export function installApiTracking() {
   const original = globalThis.fetch.bind(globalThis);
   globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const sink = sinks.getStore();
-    if (!sink) return original(input, init);
     const label = labels.getStore();
+    const send = probeGatewayFetch(original, label?.kind);
+    if (!sink) return send(input, init);
     const req = input instanceof Request ? input : null;
     let url: URL;
     try { url = new URL(req ? req.url : String(input)); } catch { return original(input, init); }
@@ -129,7 +131,7 @@ export function installApiTracking() {
     };
     let resp: Response;
     try {
-      resp = await original(input, init);
+      resp = await send(input, init);
     } catch (e) {
       call.ttfbMs = Date.now() - start;
       finish(e);

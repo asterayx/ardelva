@@ -1,6 +1,7 @@
 // Public Demo APIs only. Never print tokens, prompts, replies, account IDs or exceptions.
 import {createHash} from "node:crypto";
 import {readFileSync} from "node:fs";
+import {gatewayCalls} from "./gateway.mjs";
 import {readAnswer} from "./stream.mjs";
 
 const root="https://demo.ardelva.com/api/";
@@ -30,7 +31,8 @@ function provider({config:c,org}) {
   return p.id;
 }
 
-export async function run({tokens,renew,revision,issued,request=fetch,emit}){
+export async function run({tokens,renew,revision,issued,request=fetch,emit,emitGateway}){
+  const diagnostics = new Map();
   // Use one monotonic deadline for the whole run. Reserve a cleanup window
   // inside the final six-minute credential window. Each secret remains
   // short-lived. The second window opens four minutes after the first.
@@ -105,7 +107,7 @@ export async function run({tokens,renew,revision,issued,request=fetch,emit}){
     let error="search",search;
     try{
       const c=clients[row.user],f=c.facts[Math.floor(row.index/50)%2];
-      const {hits,degraded,timing}=await c.api("memory/search","POST",
+      const {hits,degraded,timing,gateway}=await c.api("memory/search","POST",
         {query:f.query,scope:"memories",limit:2},signal(Math.min(stop,at+4000)));
       error="scope";
       check(Array.isArray(hits) && hits.length>=1 && hits.length<=2);
@@ -118,6 +120,8 @@ export async function run({tokens,renew,revision,issued,request=fetch,emit}){
       error="spans";
       const {embedMs,rerankMs,searchMs}=timing;
       check([embedMs,rerankMs,searchMs].every(v=>Number.isFinite(v) && v>=0) && searchMs>=embedMs+rerankMs);
+      error="gateway";
+      const spans=emitGateway ? gatewayCalls(gateway,["embedding","rerank"]) : [];
       const askAt=now();
       search={embedMs,rerankMs,searchMs,retrievalMs:round(askAt-at)};
       error="deadline";
@@ -127,7 +131,13 @@ export async function run({tokens,renew,revision,issued,request=fetch,emit}){
         prompt:"只根据下面的合成个人记忆回答问题。只输出编号或口令本身，不加引号、标点或解释。\n个人记忆："+h.text+"\n问题："+f.query},
         signal(Math.min(stop,at+30000),30000));
       error="answer";
-      const {firstAt,doneAt}=await readAnswer(res,f.answer);
+      const {firstAt,doneAt,gateway:generation}=await readAnswer(res,f.answer,!!emitGateway);
+      if(emitGateway){
+        error="gateway";
+        const calls=spans.concat(generation);
+        check(calls.length<=24);
+        diagnostics.set(row.index,{index:row.index,calls});
+      }
       check(doneAt-at<30000);
       return {...row,ok:true,embedMs,rerankMs,searchMs,retrievalMs:round(askAt-at),
         firstMs:round(firstAt-at),doneMs:round(doneAt-at),askMs:round(doneAt-askAt)};
@@ -168,7 +178,11 @@ export async function run({tokens,renew,revision,issued,request=fetch,emit}){
           const index=queries+k;
           return query({event:"query",phase:i===4?"recovery":"hot",level,index,user:index%50},at);
         }));
-        for(const row of batch)emit(row);
+        for(const row of batch){
+          emit(row);
+          if(emitGateway && row.ok)emitGateway(diagnostics.get(row.index));
+          diagnostics.delete(row.index);
+        }
         queries+=batch.length;
         check(batch.every(q=>q.ok));
       }
@@ -189,7 +203,8 @@ if(import.meta.main){
   const emit=row=>console.log("MRAG_LIVE "+JSON.stringify(row));
   try{
     const {tokens,renew}=JSON.parse(readFileSync(0,"utf8"));
-    const ok=await run({tokens,renew,revision:process.env.GITHUB_SHA,issued:Number(process.env.PROBE_ISSUED),emit});
+    const emitGateway=row=>console.log("MRAG_GATEWAY "+JSON.stringify(row));
+    const ok=await run({tokens,renew,revision:process.env.GITHUB_SHA,issued:Number(process.env.PROBE_ISSUED),emit,emitGateway});
     if(!ok)process.exitCode=1;
   }catch{process.exitCode=1;}
 }
