@@ -76,4 +76,11 @@ jobs:
       - name: Run selected checks
         # Keep slow package mirrors out of the browser test time limit.
         timeout-minutes: ${{ (inputs.group == 'web' || inputs.group == 'session') && 8 || 20 }}
-        run: bash scripts/ci-checks.sh "$CHECK_GROUP"
+        run: |
+          # GitHub mounts /github/home with the host user's UID. Firefox
+          # requires HOME to belong to the current user inside the image.
+          if [[ -n "${{ job.container.id }}" ]]; then
+            HOME="$(getent passwd "$(id -u)" | cut -d: -f6)"
+            export HOME
+          fi
+          bash scripts/ci-checks.sh "$CHECK_GROUP"

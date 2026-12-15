@@ -8,7 +8,6 @@ export async function ensureChromium(probe, installDependencies) {
     await probe();
   } catch (error) {
     if (!/Host system is missing dependencies|error while loading shared libraries|Missing libraries:/i.test(error.message)) throw error;
-    console.log('Chromium needs additional host libraries. Running Playwright install-deps.');
     await installDependencies();
     await probe();
   }
@@ -28,5 +27,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     } finally {
       await browser.close();
     }
-  }, () => playwright('install-deps','chromium'));
+  }, () => {
+    console.log('Chromium needs additional host libraries. Running Playwright install-deps.');
+    playwright('install-deps','chromium');
+  });
 }

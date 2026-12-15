@@ -37,6 +37,10 @@ try {
   ctx.on("request", r => { if (r.url().endsWith("/recent") && r.method() === "POST") posted.push(r.postData()); });
   await login(two, "bob-token");
   await one.waitForFunction(() => localStorage.getItem("ardelva.activeAccount") === "bob");
+  // The storage event reloads this tab. Wait for its own authenticated shell
+  // before navigating, otherwise location.replace("/") can interrupt /chat.
+  await one.locator(".shell .main").waitFor();
+  await one.waitForFunction(async () => (await import("/web/lib/api.ts")).auth.userId === "bob");
   await one.goto(dev.base + "/chat", { waitUntil: "domcontentloaded" });
   await one.locator(".composer textarea").waitFor();
   await one.waitForFunction(async () => (await import("/web/lib/api.ts")).auth.userId === "bob");
