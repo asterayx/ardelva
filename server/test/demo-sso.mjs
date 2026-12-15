@@ -4,7 +4,7 @@ import {launchBrowser} from "./embed/host.mjs";
 
 // Runs under auth-e2e's local signed OIDC issuer. The test subject is deliberately
 // aliased to the owner in non-demo deployments.
-export async function testDemo(base,token,setUser) {
+export async function testDemo(base,token,setUser,loginPhone) {
   const calls=[];
   const model=createServer(async(req,res)=>{
     let raw="";for await(const chunk of req)raw+=chunk;
@@ -247,6 +247,15 @@ export async function testDemo(base,token,setUser) {
     const me=await (await api("/me")).json();
     assert.match(me.userId,/^visit-/);
     assert.equal(me.demoOrg,org.id);
+    const phone=await loginPhone();
+    const mobileMe=await (await phone.api("GET","/me")).json();
+    assert.equal(mobileMe.userId,me.userId);
+    assert.equal(mobileMe.demoOrg,org.id);
+    assert.ok(mobileMe.sessionId);
+    assert.notEqual(mobileMe.sessionId,me.sessionId);
+    assert.ok((await (await phone.api("GET","/config")).json()).config);
+    assert.equal((await phone.api("GET",root+"/detail/"+brandPage.id)).status,200);
+    assert.equal((await phone.api("POST",root+"/create",{kind:"note",title:"mobile write"})).status,403);
     assert.equal(me.personalStorage,"local");
     assert.equal((await (await api(o)).json()).role,"admin");
     for(const room of rooms){
