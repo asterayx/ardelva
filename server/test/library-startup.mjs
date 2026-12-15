@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
+import { webkit } from "playwright";
 import { startDevServer, launchBrowser } from "./embed/host.mjs";
 
 const dev = await startDevServer(19247,"startup",{},"PERSONAL_STORAGE=sync\n");
-const browser = await launchBrowser();
-const page = await browser.newPage({locale:"zh-CN",viewport:{width:390,height:844}});
+const mobile = process.env.WEB_ENGINES === "webkit";
+const browser = mobile ? await webkit.launch() : await launchBrowser();
+const context = await browser.newContext({locale:"zh-CN",viewport:{width:390,height:844},isMobile:mobile,hasTouch:mobile});
+const page = await context.newPage();
 const errors = [];
 page.on("pageerror",e=>errors.push(e.message));
 const home = page.locator(".notes-home");
@@ -25,7 +28,7 @@ try {
   await page.route("**/api/personal/tables",async route=>{
     await tables.promise;
     await route.continue();
-  },{times:1});
+  });
   fail = false;
   await retry.click();
   await page.unroute(block);
@@ -36,6 +39,38 @@ try {
   const folder = home.getByText("本机已有",{exact:true});
   await folder.waitFor();
   await home.locator('.replica-indicator[data-phase="synced"]').waitFor();
+  // An older mobile tab can be suspended with the library write lock held.
+  const user = await page.evaluate(async () => (await import("/web/lib/api.ts")).auth.userId);
+  await page.goto("about:blank");
+  await seed("待提交/云端更新.md");
+  const other = await page.context().newPage();
+  await other.goto(dev.base+"/api/health");
+  await other.evaluate(user => new Promise(resolve => {
+    window.held = navigator.locks.request("ardelva.library."+user, () => new Promise(release => {
+      window.releaseLibrary = release;
+      resolve();
+    }));
+  }),user);
+  try {
+    await page.goto(dev.base+"/notes",{waitUntil:"domcontentloaded"});
+    await folder.or(home.getByRole("alert")).first().waitFor({timeout:8000});
+    assert.equal(await folder.isVisible(),true,await home.innerText());
+    await home.locator('[data-stage="writer"][role="status"]').waitFor({timeout:10000});
+    await home.locator('.replica-indicator[data-phase="syncing"]').waitFor();
+    assert.equal(await home.getByText("待提交",{exact:true}).count(),0);
+    const body=await page.evaluate(async () => {
+      const {api}=await import("/web/lib/api.ts");
+      return (await api("GET","/notes/file?path="+encodeURIComponent("本机已有/记录.md"))).content;
+    });
+    assert.equal(body,"测试正文");
+  } finally {
+    await other.evaluate(async () => { window.releaseLibrary(); await window.held; });
+    await other.close();
+  }
+  await home.getByText("待提交",{exact:true}).waitFor();
+  await home.locator('.replica-indicator[data-phase="synced"]').waitFor();
+  assert.equal(await home.locator('[data-stage="writer"]').count(),0);
+  console.log("Cached manifest and note readable during write lock, cloud update visible only after commit");
   await page.goto("about:blank");
   await seed("云端新增/记录.md");
   await page.route(/\/api\/notes\?.*replica=1/,async route=>{
@@ -78,6 +113,9 @@ try {
   await home.locator('.replica-indicator[data-phase="synced"]').waitFor();
   assert.deepEqual(errors,[]);
   console.log("Cached folder and body available during stalled sync, new cloud folder visible after commit");
+} catch (error) {
+  console.error(error,errors,await home.innerText({timeout:1000}).catch(()=>""));
+  throw error;
 } finally {
   wasm.resolve();
   gate.resolve();
