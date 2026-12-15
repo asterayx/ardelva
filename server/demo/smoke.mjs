@@ -17,6 +17,13 @@ for (let attempt = 0; ; attempt++) {
     const target = new URL(start.headers.get("location"));
     assert.equal(target.origin, "https://auth.asteraix.com");
     assert.equal(target.searchParams.get("redirect_uri"), base + "/auth/callback");
+    // Verify the App flow is selected without signing in or exchanging credentials.
+    assert.equal((await get("/auth/login?client=ios")).status, 400);
+    const app = await get("/auth/login?client=ios&challenge=" + "A".repeat(43));
+    assert.equal(app.status, 302);
+    const appTarget = new URL(app.headers.get("location"));
+    assert.equal(appTarget.origin, target.origin);
+    assert.equal(appTarget.searchParams.get("prompt"), "login");
     assert.equal((await get("/api/orgs")).status, 401);
     assert.equal((await get("/api/demo")).status, 404);
     console.log("Demo verified", revision);

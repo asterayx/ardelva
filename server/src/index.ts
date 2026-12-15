@@ -24,7 +24,7 @@ export default {
     const url = publicURL(req, env);
     if (env.DEMO_SSO==="on" && (url.pathname==="/api/demo" || url.pathname.startsWith("/api/cal/") ||
       url.pathname.startsWith("/api/link/") || (url.pathname.startsWith("/auth/") &&
-      !["/auth/login","/auth/callback","/auth/logout","/auth/google/callback"].includes(url.pathname)))) return new Response(null,{status:404});
+      !["/auth/login","/auth/callback","/auth/logout","/auth/google/callback","/auth/redeem"].includes(url.pathname)))) return new Response(null,{status:404});
     if (url.pathname === "/api/health") return Response.json({ ok: true, service: "ardelva-agent", login: oidcEnabled(env) ? "oidc" : "token", ...(env.DEMO_SSO==="on"?{demoSSO:true,revision:env.DEMO_REVISION}:{}) });
     if (url.pathname === "/auth/google/callback") return googleCallback(env, url);
     if (url.pathname.startsWith("/auth/")) return handleAuth(req, env, url).catch((e) => authError((e as Error).message));
@@ -273,7 +273,7 @@ async function handleAuth(req: Request, env: Env, url: URL): Promise<Response> {
     if (!oidcEnabled(env)) return authError("服务端还没有配置 OIDC（OIDC_ISSUER、OIDC_CLIENT_ID、OIDC_CLIENT_SECRET）。");
     const d = await discover(env);
     const c = url.searchParams.get("client");
-    const client = env.DEMO_SSO!=="on" && isAppClient(c) ? c : "web";
+    const client = isAppClient(c) && (env.DEMO_SSO!=="on" || c==="ios") ? c : "web";
     const ret = url.searchParams.get("return") ?? "/";
     const st: LoginState = {
       state: randomToken(16), verifier: randomToken(32), nonce: randomToken(16), client,

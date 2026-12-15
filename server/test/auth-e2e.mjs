@@ -131,10 +131,9 @@ const bearer = (token) => ({
   }),
 });
 
-async function iosLogin(name = "测试 iPhone", verifierOverride, client = "ios") {
+async function iosLogin(name = "测试 iPhone", verifierOverride, client = "ios", b = new Browser()) {
   const verifier = b64url(randomBytes(32));
   const challenge = b64url(createHash("sha256").update(verifier).digest());
-  const b = new Browser(); // ASWebAuthenticationSession 自己的 cookie
   const r = await b.login(`/auth/login?client=${client}&challenge=${challenge}&device=${encodeURIComponent(name)}`);
   const loc = r.headers.get("location");
   assert.match(loc, /^ardelva:\/\/auth\?code=/);
@@ -185,7 +184,18 @@ async function main() {
     log("worker up");
     if(demo){
       currentUser={...currentUser,sub:"old-owner"};
-      return await (await import("./demo-sso.mjs")).testDemo(BASE,LEGACY,user=>{currentUser=user;});
+      return await (await import("./demo-sso.mjs")).testDemo(BASE,LEGACY,user=>{currentUser=user;},async () => {
+        const safari = new Browser();
+        await safari.login("/auth/login");
+        const cookie = safari.jar.ardelva_session;
+        assert.ok(cookie);
+        const bad = await iosLogin("iPhone", "wrong-verifier-wrong-verifier-wrong-verifier");
+        assert.equal(bad.status, 400);
+        const ios = await iosLogin("iPhone", undefined, "ios", safari);
+        assert.equal(ios.status, 200);
+        assert.equal(safari.jar.ardelva_session, cookie);
+        return bearer(ios.body.token);
+      });
     }
 
     // 1. 网页登录
