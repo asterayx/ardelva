@@ -332,7 +332,7 @@ function ConversationPane({ id, menu }: { id?: string; menu: ReactNode }) {
         {id && <button className="btn ghost sm" onClick={() => navigate("/chat")} title={t("新对话")}><SquarePen size={14} /><span className="hide-mobile">{t("新对话")}</span></button>}
         {id && conv && <ConversationMenu id={id} title={conv.title} />}
       </TopBar>
-      <BrandLinkHost personalScope={!!conv?.subject && (conv.subject.kind!=="note" || inNote(conv))}><MessageList id={id} messages={messages ?? EMPTY} run={run} loading={!!id && !messages && !unsent} onImage={setLightbox} empty={id ? undefined : empty} /></BrandLinkHost>
+      <BrandLinkHost personalScope={!!conv?.subject && (conv.subject.kind!=="note" || inNote(conv))}><MessageList onSend={send} id={id} messages={messages ?? EMPTY} run={run} loading={!!id && !messages && !unsent} onImage={setLightbox} empty={id ? undefined : empty} /></BrandLinkHost>
       <Composer key={id ?? "new"} draftId={id ?? "new"} starter={starter} running={!!run} onSend={send} onStop={() => id && API.cancel(id)} placeholder={t("问点什么，或者记一笔…")} />
       {lightbox && <Lightbox url={lightbox} onClose={() => setLightbox(null)} />}
     </>

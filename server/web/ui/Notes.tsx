@@ -36,7 +36,7 @@ import { NoteSurface } from "./notes/NoteSurface";
 import { type EditorHandle, type SaveState } from "./notes/NoteEditor";
 import { bodyRange } from "./notes/readingSelect";
 import { undo } from "@codemirror/commands";
-import { anchorLabel, captureAnchor, placeText, resolveAnchor, unwrapAnswer, type NoteAnchor } from "../lib/noteAnchor";
+import { applyNoteEdit, anchorLabel, captureAnchor, placeText, resolveAnchor, unwrapAnswer, type NoteAnchor } from "../lib/noteAnchor";
 import { MeetingBar, RecordingPill } from "./notes/Meeting";
 import { ConflictBar } from "./notes/ConflictMerge";
 import { compactDiff, lineDiff } from "../lib/linediff";
@@ -168,7 +168,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   const toggleAgent = () => setAgentOpen((v) => { localStorage.setItem(AGENT_KEY, v ? "0" : "1"); return !v; });
   /// 点 ✨（⌘J，或单独一行写「@ai 指令」回车）：打开助理侧栏，记下选中的文字或光标位置，回答写回这里
   const [anchor, setAnchor] = useState<NoteAnchor | null>(null);
-  const [ask, setAsk] = useState<{ seq: number; text?: string } | null>(null);
+  const [ask, setAsk] = useState<{ noteId?: string; seq: number; text?: string } | null>(null);
   const openAgent = (instruction?: string) => {
     if (instruction || editor.current?.view?.state.selection.main.empty===false) setWriter(undefined);
     const v = editor.current?.view;
@@ -179,7 +179,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
     }
     localStorage.setItem(AGENT_KEY, "1");
     setAgentOpen(true);
-    setAsk({ seq: Date.now(), text: instruction });
+    setAsk({ noteId: id, seq: Date.now(), text: instruction });
   };
   // 页面里的按钮请助理做事（随手记的「转成页面」等）：打开侧栏
   const agentReq = useAgentRequest((st) => st.req);
@@ -234,7 +234,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
     document.addEventListener("keyup", read);
     return () => { clearTimeout(t); document.removeEventListener("selectionchange", read); document.removeEventListener("keyup", read); };
   }, [agentOpen]);
-  useEffect(() => { setSelection(""); setAnchor(null); }, [id]);
+  useEffect(() => { setSelection(""); setAnchor(null); setAsk(null); }, [id]);
 
   // ⌘O 快速切换，⌘P 命令面板，⌘L 助理（⌘⇧J 记一笔在侧栏里，哪个页面都能用）
   useEffect(() => {
@@ -371,31 +371,28 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   /// 助理的内容写到记下的位置（没记就写到光标处）：直接写进编辑器，选中写进去的那段，提示里可以撤销（⌘Z 也行）
   const applyText = (raw: string, auto = false,before?:string) => {
     const v = editor.current?.view;
-    if (!v) return;
+    if (!v || v.state.readOnly) { setError(t("未收到完整的修改结果，笔记未改动")); return; }
     const doc = v.state.doc.toString();
     if(before!==undefined && before!==doc){toast(t("正文已经改变，未覆盖你的修改"));return}
     const text = auto && before===undefined ? unwrapAnswer(raw) : raw;
-    let at = anchor ? resolveAnchor(doc, anchor) : null;
+    if (auto && !text.trim()) { setError(t("未收到完整的修改结果，笔记未改动")); return; }
+    let at = before !== undefined ? { from: 0, to: doc.length } : anchor ? resolveAnchor(doc, anchor) : null;
     if (!at) {
-      if (anchor && auto) { setError(t("找不到当时选中的位置了（那段文字可能被改过），请重新选中再点 ✨")); return; }
+      if (auto) { setError(t("找不到当时选中的位置了（那段文字可能被改过），请重新选中再点 ✨")); return; }
       const m = v.state.selection.main;
       at = { from: m.from, to: m.to };
     }
     const after = before!==undefined ? text : placeText(doc, at.from, at.to, text);
-    if (after === doc) return;
+    if (after === doc) { if (auto) toast(t("回答与原文相同，笔记未改动")); return; }
     const done = before!==undefined ? t("助理已更新当前笔记") : at.to > at.from ? t("助理替换了选中的 {n} 个字", { n: at.to - at.from }) : t("助理写到了第 {n} 行", { n: v.state.doc.lineAt(at.from).number });
     // 只换掉变了的那一段
-    let a = 0;
-    while (a < doc.length && a < after.length && doc[a] === after[a]) a++;
-    let b = 0;
-    while (b < doc.length - a && b < after.length - a && doc[doc.length - 1 - b] === after[after.length - 1 - b]) b++;
+    let a = at.from;
+    if (before !== undefined) a = 0;
+    while (before !== undefined && a < doc.length && a < after.length && doc[a] === after[a]) a++;
+    let b = before !== undefined ? 0 : doc.length - at.to;
+    while (before !== undefined && b < doc.length - a && b < after.length - a && doc[doc.length - 1 - b] === after[after.length - 1 - b]) b++;
     const insert = after.slice(a, after.length - b);
-    // 选中改过的部分：一眼看到改了哪里，接着在侧栏说「再短一点」也是改这一段
-    v.dispatch({
-      changes: { from: a, to: doc.length - b, insert },
-      selection: { anchor: a, head: a + insert.length },
-      scrollIntoView: true, userEvent: "input.ai",
-    });
+    if (!applyNoteEdit(v, doc, a, doc.length-b, insert)) return;
     if (anchor) { const c = captureAnchor(v); setAnchor(c); setSelection(c.text); }
     // 撤销只在内容还是刚写完的样子时做（之后用户又改过的，用 ⌘Z 或历史版本）
     toast(done, () => { if (editor.current?.view === v && v.state.doc.toString() === after) undo(v); });
@@ -529,20 +526,20 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
 
   return (
     <>
-      <NotePage active={!!note} outline={note?.kind==="md"&&showOutline} agent={note && canAgent && agentOpen && (
-          writer?.id===note.id ? <WritingAssistant key={note.id} path={note.path} settings={writer.settings}
+      <NotePage active={!!note} outline={note?.kind==="md"&&showOutline} agentVisible={agentOpen} agent={note && canAgent && (
+          writer?.id===note.id ? agentOpen && <WritingAssistant key={note.id} path={note.path} settings={writer.settings}
             close={toggleAgent} standard={()=>setWriter(undefined)} current={()=>editor.current?.view?.state.doc.toString()}
             apply={async(before,after)=>{
               const handle=editor.current;
               if(!handle?.view || handle.view.state.doc.toString()!==before)throw Error("正文已经改变，未覆盖你的修改");
               applyText(after,true,before);
               if(!await handle.saveNow())throw Error("已插入编辑器，请检查保存状态");
-            }}/> : <AgentPanel subject={{ kind: note.kind === "file" ? "file" : "note", id: note.id, path: note.path, title: baseName(note.path) }} selection={note.kind === "md" ? selection : ""}
+            }}/> : <AgentPanel visible={agentOpen} key={note.id} subject={{ kind: note.kind === "file" ? "file" : "note", id: note.id, path: note.path, title: baseName(note.path) }} selection={note.kind === "md" ? selection : ""}
             onClose={toggleAgent} onInsert={note.kind === "md" ? (t) => applyText(t) : undefined} pageType={note.kind === "md" ? pageType : null} files={noteFiles}
             anchor={note.kind === "md" ? anchor : null} anchorLabel={anchor ? anchorLabel(anchor) : ""} onClearAnchor={() => setAnchor(null)}
             currentText={()=>editor.current?.view?.state.doc.toString()}
             saveCurrent={()=>editor.current?.saveNow() ?? Promise.resolve(true)}
-            onAnswer={note.kind === "md" ? (t,before) => applyText(t, true,before) : undefined} ask={ask} />
+            onAnswer={note.kind === "md" ? (t,before) => applyText(t, true,before) : undefined} ask={ask?.noteId === note.id ? ask : null} />
         )} header={
           <TopBar menu={<>{/* 打开了笔记（二级页面）：手机上和 iOS 一样只有返回 */}{!note && menu}{note && <button className="icon-btn mobile-only" onClick={() => navigate("/notes")} aria-label={t("全部笔记")}><ChevronLeft size={19} /></button>}</>} title={note ? <span className="notes-crumb" title={note.path}>
             <FileBreadcrumb parts={[t("个人知识库"), ...note.path.split("/")]} title={baseName(note.path)}

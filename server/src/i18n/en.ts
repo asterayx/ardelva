@@ -42,6 +42,9 @@ const general: Record<string, string> = {
   "附件不可用或超出上限": "Attachment unavailable or over the limit",
   "请先配置组织模型": "Configure an organization model first",
   "请先转移团队空间的所有权": "Transfer ownership of team spaces first",
+  "一次最多选 200 行，请分批处理": "Select up to 200 rows at a time.",
+  "请选择 1 至 8000 个非空白字符，较长的内容请分段修改": "Select up to 8,000 characters including some text. Split longer edits into sections.",
+  "请等待上一次修改完成": "Wait for the previous edit to finish.",
   // agent.ts：HTTP 出错
   "登录已失效，请重新登录": "Your session has expired. Please sign in again.",
   "设备不存在": "Device not found",

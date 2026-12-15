@@ -40,23 +40,44 @@ export function failedMessage(entry: Entry, error: unknown) {
   update(message.id, { ...entry, sending: false, error: error instanceof Error ? error.message : String(error) });
 }
 
+// 同一页面重试保留原选区的回调。刷新后不能再向旧编辑器写入。
+const callbacks = new WeakMap<ChatMessage, (convId: string, messageId: string) => void>();
+
 /// 网络超时也可能是回执丢失。沿用同一个消息 ID，让服务器去重，不重复写手帐。
-export async function deliver(entry: Entry) {
+export async function deliver(entry: Entry, onAccepted?: (convId: string, messageId: string) => void) {
+  const account = slot();
+  if (onAccepted) callbacks.set(entry.message, onAccepted);
   const { convId, message } = entry;
   if (useOutbox.getState().items.some(e => e.message.id === message.id && e.sending)) return;
   update(message.id, { ...entry, sending: true });
   sendStarted(convId);
   try {
-    const r = await API.send(convId, message, entry.localEvidence);
+    const initialRun = useStore.getState().runs[convId];
+    const r = await API.send(convId, message, entry.localEvidence, (tail, run) => {
+      const state = useStore.getState();
+      const seen = new Map(state.messages[convId]?.map(m => [m.id, m]));
+      for (const m of tail) {
+        const old = seen.get(m.id);
+        if (!old || (m.noteEditFor && !old.noteEditFor) || (m.text.length > old.text.length && m.text.startsWith(old.text))) state.upsertMessage(convId, m);
+      }
+      if (state.runs[convId] === initialRun) state.setRun(convId, run);
+    });
+    if (!account.currentAccount()) return false;
     sendAcked(convId, !!r.queued);
     update(message.id);
     if (!useStore.getState().messages[convId] || entry.error !== undefined) {
       void useStore.getState().loadConversation(convId).catch(() => undefined);
     }
   } catch (error) {
+    if (!account.currentAccount()) return false;
     sendFailed(convId);
     failedMessage(entry, error);
+    return false;
   }
+  const accepted = callbacks.get(message);
+  callbacks.delete(message);
+  accepted?.(convId, message.id);
+  return true;
 }
 
 /// 刷新后服务器已确认的消息无需手动重发。

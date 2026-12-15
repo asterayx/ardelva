@@ -56,7 +56,7 @@ function LinkScreen() {
   const source = q.get("source");
   return <div className="page"><div className="page-inner">
     <SharePanel key={kind + "/" + source} nativeCopy={nativeClipboard.copy}
-      target={source && (kind === "note" || kind === "chat") ? { kind, source } : undefined} />
+      target={source && (kind === "note" || kind === "chat" || kind === "table") ? { kind, source } : undefined} />
   </div></div>;
 }
 

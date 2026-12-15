@@ -7,13 +7,14 @@ import { draftSlot } from "../lib/drafts";
 import { HtmlCard, isHtmlFile } from "./HtmlPreview";
 import { Link, useLocation } from "wouter";
 import {
-  ArrowDown, Square, Plus, ChevronRight, ChevronDown, Info, AlarmClock, FileText, Download, X, Loader2,
+  Table2, ArrowDown, Square, Plus, ChevronRight, ChevronDown, Info, AlarmClock, FileText, Download, X, Loader2,
   MoreHorizontal, Pencil, Trash2, ShieldCheck, Smartphone, NotebookPen, Copy, Check, TextCursorInput,
 } from "lucide-react";
 import { MicButton, voiceStatus } from "./Voice";
 import { EffortPicker, effortLabel, useEffortChoice, useEffortSupported } from "./Effort";
 import { API, auth, newID, saveBlob, type ChatMessage, type PendingCall, type RunRecord, type OutputFile, type Attachment } from "../lib/api";
 import type { ConversationSubject, MessageContext } from "../../src/protocol";
+import { chatRows } from "../lib/chatRows";
 import { useStore } from "../lib/store";
 import { pinMenuItem, usePins } from "../lib/pins";
 import { sync } from "../lib/sync";
@@ -44,6 +45,7 @@ export async function sendChat(o: {
   localEvidence?: string; onMessage?:(id:string)=>void;
   id?: string; text: string; attachments: Attachment[]; effort: ChatMessage["effort"];
   context?: MessageContext | null; subject?: ConversationSubject | null; onCreated?: (id: string) => void;
+  onAccepted?: (convId: string, messageId: string) => void;
   prepare?: () => Promise<{ context?: MessageContext | null; subject?: ConversationSubject | null; newConversation?: boolean } | void>;
 }): Promise<string> {
   let convId = o.id ?? newID();
@@ -95,7 +97,7 @@ export async function sendChat(o: {
         }
       }
     }
-    await deliver({ convId, message: msg, localEvidence:o.localEvidence, fresh: shown === "new" });
+    await deliver({ convId, message: msg, localEvidence: o.localEvidence, fresh: shown === "new" }, o.onAccepted);
   } catch (e) {
     failedMessage({ convId, message: msg, fresh: shown === "new" }, e);
   }
@@ -160,9 +162,10 @@ export function ConversationMenu({ id, title }: { id: string; title: string }) {
 const INITIAL_MESSAGES = 64;
 const MESSAGE_PAGE = 160;
 
-export function MessageList({ id, messages, run, loading, onImage, empty, onInsert, renderAfter, wrapMessage }: {
+export function MessageList({ id, messages, run, loading, onImage, empty, onInsert, onSend, renderAfter, wrapMessage }: {
   renderAfter?: (message: ChatMessage) => ReactNode;
   wrapMessage?: (message: ChatMessage, content: ReactNode) => ReactNode;
+  onSend?: (text: string, attachments: Attachment[], effort: ChatMessage["effort"]) => Promise<void | boolean>;
   id?: string; messages: ChatMessage[]; run: RunRecord | null; loading: boolean; onImage: (url: string) => void;
   /// 新对话时显示的内容（默认是欢迎语）
   empty?: ReactNode;
@@ -170,6 +173,9 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
   onInsert?: (text: string) => void;
 }) {
   const outbox = useOutbox(s => s.items);
+  const [effort] = useEffortChoice();
+  const effortOK = useEffortSupported();
+  const last = messages.at(-1);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const jump = useRef<HTMLButtonElement>(null);
@@ -191,22 +197,7 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
     setHistory({ id, first: messages[Math.max(0, first - MESSAGE_PAGE)].id });
   };
 
-  // 工具结果表：只在工具消息变了时换新的，流式输出时其他消息行（memo）就不用跟着重绘
-  const resultsRef = useRef<{ list: ChatMessage[]; map: Map<string, ChatMessage> }>({ list: [], map: new Map() });
-  const results = useMemo(() => {
-    const list = messages.filter((x) => x.role === "tool" && x.toolCallId);
-    const prev = resultsRef.current;
-    if (list.length === prev.list.length && list.every((x, i) => x === prev.list[i])) return prev.map;
-    const map = new Map<string, ChatMessage>();
-    for (const x of list) map.set(x.toolCallId!, x);
-    resultsRef.current = { list, map };
-    return map;
-  }, [messages]);
-  const callIds = useMemo(() => {
-    const ids = new Set<string>();
-    for (const m of messages) for (const c of m.toolCalls) ids.add(c.id);
-    return ids;
-  }, [messages]);
+  const { rows, currentProcess } = useMemo(() => chatRows(messages.slice(first)), [messages, first]);
   const queued = (run?.queued ?? []).filter((q) => !messages.some((m) => m.id === q.id));
 
   // 在底部附近时跟随新内容滚动；用户往上翻时不打扰
@@ -251,11 +242,27 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
       <div className="chat-inner">
         {loading && <div className="working"><i />{t("正在加载…")}</div>}
         {first > 0 && <button className="more-rows" onClick={earlier}>{t("查看更早的消息")}</button>}
-        {messages.slice(first).map((m) => {
-          if (m.role === "tool" && m.toolCallId && callIds.has(m.toolCallId)) return null;
-          const row = <MessageRow m={m} convId={id} results={results} onImage={onImage} onInsert={onInsert} />;
-          return <Fragment key={m.id}>{wrapMessage ? wrapMessage(m,row) : row}{renderAfter?.(m)}</Fragment>;
+        {rows.map((row) => {
+          if (row.kind === "process") return (
+            <ClipContext.Provider key={`process-${row.id}`} value={id ?? null}>
+              <Reasoning steps={row.steps} active={!!run && row.id === currentProcess} />
+              {row.steps.flatMap(m => m.toolCalls.filter(c => NotesAPI.isLocalNoteWrite(c.name)).map(c => {
+                const result = row.steps.find(step => step.role === "tool" && step.toolCallId === c.id);
+                if (result?.isError) return <div key={c.id} className="error-text">{t("笔记未保存到本机")}</div>;
+                return c.name === "note_create" && result && c.arguments
+                  ? <LocalNoteLink key={c.id} args={c.arguments} result={result} /> : null;
+              }))}
+            </ClipContext.Provider>
+          );
+          const m = row.message;
+          const element = <MessageRow m={m} convId={id} onImage={onImage} onInsert={onInsert} />;
+          return <Fragment key={m.id}>{wrapMessage ? wrapMessage(m,element) : element}{renderAfter?.(m)}</Fragment>;
         })}
+        {id && onSend && !run && last?.isNote && last.noteKind === "max_steps" && (
+          <button className="btn primary sm" onClick={() => void onSend(t("继续"), [], effortOK && effort !== "auto" ? effort : null)}>
+            {t("继续")}
+          </button>
+        )}
         {queued.map((q) => (
           <div key={q.id} className="msg-user">
             <div className="bubble" style={{ opacity: 0.7 }}>{q.text}</div>
@@ -272,7 +279,7 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
             }}>{t("放弃发送")}</button>
           </div>
         ))}
-        {id && run && <RunFooter convId={id} run={run} />}
+        {id && run && <RunFooter convId={id} run={run} showStatus={!currentProcess} />}
       </div>
       <div className="chat-jump">
         <button hidden ref={jump} type="button" onClick={latest} title={t("回到最新消息")} aria-label={t("回到最新消息")}><ArrowDown size={18} /></button>
@@ -281,7 +288,7 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
   );
 }
 
-const MessageRow = memo(function MessageRow({ m, convId, results, onImage, onInsert }: { m: ChatMessage; convId?: string; results: Map<string, ChatMessage>; onImage: (url: string) => void; onInsert?: (text: string) => void }) {
+const MessageRow = memo(function MessageRow({ m, convId, onImage, onInsert }: { m: ChatMessage; convId?: string; onImage: (url: string) => void; onInsert?: (text: string) => void }) {
   if (m.isNote) {
     return <div className="msg-note"><Info size={14} /><Markdown text={m.text} className="note-md" /></div>;
   }
@@ -300,16 +307,25 @@ const MessageRow = memo(function MessageRow({ m, convId, results, onImage, onIns
       </div>
     );
   }
-  if (m.role === "tool") return <ToolLine name={m.toolName ?? t("工具")} args="" result={m} />;
+  if (m.role === "tool") return (
+    <ClipContext.Provider value={convId ?? null}>
+      <div className="files">
+        {m.createdTable && !m.isError && (
+          <Link className="btn sm" href={`/tables/${encodeURIComponent(m.createdTable.id)}`}>
+            <Table2 size={15} />{t("打开表格")} · {m.createdTable.name}
+          </Link>
+        )}
+        {m.files?.map((f) => <FileCard key={f.id} f={f} />)}
+      </div>
+    </ClipContext.Provider>
+  );
   // assistant（里面的代码块、文件可以单独存到笔记）
   return (
     <ClipContext.Provider value={convId ?? null}>
     <div className="msg-assistant">
-      {m.reasoning && <Reasoning text={m.reasoning} streaming={!m.text && !m.toolCalls.length} />}
       {m.isError
         ? <div className="msg-error">{m.text}</div>
         : m.text && <Markdown text={m.text} />}
-      {m.toolCalls.map((c) => <ToolLine key={c.id} name={c.name} args={c.arguments} result={results.get(c.id)} />)}
       {(m.files?.length ?? 0) > 0 && <div className="files">{m.files!.map((f) => <FileCard key={f.id} f={f} />)}</div>}
       {convId && m.text && !m.isError && <MessageTools convId={convId} m={m} onInsert={onInsert} />}
     </div>
@@ -340,11 +356,15 @@ function MessageTools({ convId, m, onInsert }: { convId: string; m: ChatMessage;
   );
 }
 
-function Reasoning({ text, streaming }: { text: string; streaming: boolean }) {
+function Reasoning({ steps, active }: { steps: ChatMessage[]; active: boolean }) {
+  const [open, setOpen] = useState(false);
   return (
-    <details className="reasoning" open={streaming || undefined}>
-      <summary><ChevronRight size={14} className="chev" />{streaming ? t("正在思考…") : t("思考过程")}</summary>
-      <div className="reasoning-body">{text}</div>
+    <details className="reasoning chat-process" onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary>
+        <ChevronRight size={14} className="chev" />
+        {active ? <span className="working"><i />{t("思考中…")}</span> : t("思考过程")}
+      </summary>
+      {open && <ProcessSteps steps={steps} />}
     </details>
   );
 }
@@ -377,25 +397,42 @@ function LocalNoteLink({ args, result }: { args: string; result: ChatMessage }) 
   </Link>;
 }
 
+function ProcessSteps({ steps }: { steps: ChatMessage[] }) {
+  const results = new Map(steps.filter((m) => m.role === "tool" && m.toolCallId).map((m) => [m.toolCallId, m]));
+  const calls = new Set(steps.flatMap((m) => m.toolCalls.map((c) => c.id)));
+  return (
+    <div className="reasoning-body">
+      {steps.map((m) => {
+        if (m.role === "tool") {
+          if (m.toolCallId && calls.has(m.toolCallId)) return null;
+          return <ToolLine key={m.id} name={m.toolName ?? t("工具")} args="" result={m} />;
+        }
+        return (
+          <div key={m.id} className="process-step">
+            {m.reasoning && <div className="process-text">{m.reasoning}</div>}
+            {m.toolCalls.map((c) => <ToolLine key={c.id} name={c.name} args={c.arguments} result={results.get(c.id)} />)}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 function ToolLine({ name, args, result }: { name: string; args: string; result?: ChatMessage }) {
   const [open, setOpen] = useState(false);
-  if (NotesAPI.isLocalNoteWrite(name)) {
-    if (result?.isError) return <div className="error-text">{t("笔记未保存到本机")}</div>;
-    return name === "note_create" && result && args ? <LocalNoteLink args={args} result={result} /> : null;
-  }
+  if (NotesAPI.isLocalNoteWrite(name)) return null;
   const Icon = toolIcon(name);
   const subject = toolSubject(args);
   return (
     <div className="tool-line">
-      <button className="tool-head" onClick={() => result && setOpen(!open)} disabled={!result} style={{ cursor: result ? "pointer" : "default" }}>
+      <button className="tool-head" aria-expanded={open} onClick={() => result && setOpen(!open)} disabled={!result} style={{ cursor: result ? "pointer" : "default" }}>
         {result ? <Icon size={14} strokeWidth={1.75} /> : <Loader2 size={14} className="spin" />}
-        <span>{toolTitle(name)}</span>
+        <span className="tool-name">{toolTitle(name)}</span>
         {subject && <span className="subject">{subject}</span>}
         {result?.isError && <span className="err">{t("出错")}</span>}
         {result && (open ? <ChevronDown size={13} /> : <ChevronRight size={13} />)}
       </button>
       {open && result && <div className={`tool-result ${result.isError ? "error" : ""}`}>{result.text ? <Linkified text={result.text} /> : t("（没有输出）")}</div>}
-      {result?.files && result.files.length > 0 && <div className="files" style={{ marginTop: 6 }}>{result.files.map((f) => <FileCard key={f.id} f={f} />)}</div>}
     </div>
   );
 }
@@ -492,7 +529,7 @@ function AttachmentCard({ a }: { a: Attachment }) {
 
 // MARK: 任务状态、确认、手机端工具
 
-function RunFooter({ convId, run }: { convId: string; run: RunRecord }) {
+function RunFooter({ convId, run, showStatus }: { showStatus: boolean; convId: string; run: RunRecord }) {
   const handled = useStore((s) => s.handled);
   const pending = run.pending.filter(p => !handled[p.callId] &&
     (!(NotesAPI.isLocalNoteWrite(p.name) || NotesAPI.isLocalFolderTool(p.name)) || (p.confirm && run.localLibraryId === auth.localLibraryId)));
@@ -501,7 +538,7 @@ function RunFooter({ convId, run }: { convId: string; run: RunRecord }) {
       {pending.map((p) => p.kind === "approval"
         ? <ApprovalCard key={p.callId} convId={convId} p={p} />
         : <ClientCallCard key={p.callId} convId={convId} p={p} />)}
-      {pending.length === 0 && <div className="working"><i />{run.status || t("思考中…")}</div>}
+      {showStatus && pending.length === 0 && <div className="working"><i />{run.status || t("思考中…")}</div>}
     </>
   );
 }
@@ -585,7 +622,7 @@ function ClientCallCard({ convId, p }: { convId: string; p: PendingCall }) {
 
 export function Composer({ draftId, starter, running, onSend, onStop, placeholder, top, bottom, autoFocus = true, sendLabel, textOnly = false, disabled = false, maxLength }: {
   textOnly?: boolean; disabled?: boolean; maxLength?: number;
-  running: boolean; onSend: (text: string, atts: Attachment[], effort: ChatMessage["effort"]) => Promise<void>; onStop: () => void;
+  running: boolean; onSend: (text: string, atts: Attachment[], effort: ChatMessage["effort"]) => Promise<void | boolean>; onStop: () => void;
   draftId?: string;
   starter?: Ref<(prompt: string) => void>;
   placeholder?: string;
@@ -678,7 +715,7 @@ export function Composer({ draftId, starter, running, onSend, onStop, placeholde
     setDrafts([]);
     setNotice(null);
     try {
-      await onSend(t, atts, effortOK && effort !== "auto" ? effort : null);
+      if (await onSend(t, atts, effortOK && effort !== "auto" ? effort : null) === false) throw new DOMException("", "AbortError");
     } catch (e) {
       // A preflight can reject before a message reaches the outbox.
       setText(next => next ? t + "\n" + next : t);

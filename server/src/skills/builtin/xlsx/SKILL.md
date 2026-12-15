@@ -1,6 +1,6 @@
 ---
 name: xlsx
-description: "Use this skill any time a spreadsheet file is the primary input or output: open, read, edit or fix .xlsx, .xlsm, .xltx, .csv or .tsv files (add columns, formulas, formatting, charts, clean messy data); build new ones (financial models, budgets, trackers, 报表, 台账); convert between tabular formats. Trigger when the user mentions a spreadsheet, even casually (\"the xlsx I uploaded\", 表格, Excel), and wants something done to it or made from it. Not when the deliverable is a Word document, HTML report, Python script, database pipeline or Google Sheets integration."
+description: "Use this skill any time a spreadsheet file is the primary input or output: open, read, edit or fix .xlsx, .xlsm, .xltx, .csv or .tsv files (add columns, formulas, formatting, charts, clean messy data); build new ones (financial models, budgets, trackers, 报表, 台账); convert between tabular formats. For generic requests to create a table (表格), use table_create in the personal library unless a spreadsheet file is explicitly requested. Not when the deliverable is a Word document, HTML report, Python script, database pipeline or Google Sheets integration."
 license: Complete terms in LICENSE.txt (Apache-2.0). Modified from anthropics/skills, see NOTICE.txt.
 ---
 

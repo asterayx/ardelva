@@ -39,6 +39,11 @@ const OUTPUTS: { v: AgentOutput; label: string; hint: string }[] = [
 
 const EMPTY: ChatMessage[] = [];
 
+function editReply(messages: ChatMessage[], messageId: string) {
+  return messages.find((m) => m.role === "assistant" && !m.isNote && !m.isError &&
+    m.noteEditFor === messageId && m.text.trim());
+}
+
 const FILE_EXAMPLES = [t("总结这份文件的要点"), t("列出里面的关键数字和日期"), t("整理成一篇笔记")];
 const GENERIC_EXAMPLES = [t("总结这篇的要点"), t("这篇还缺什么？列出要补充的问题"), t("根据这篇起草一封回复邮件")];
 
@@ -47,7 +52,8 @@ export interface AgentFile { id: string; path: string; size: number }
 
 const fileName = (p: string) => p.split("/").pop() ?? p;
 
-export function AgentPanel({ subject, selection, onClose, onInsert, pageType, files = [], anchor = null, anchorLabel = "", onClearAnchor, onAnswer, currentText, saveCurrent, ask }: {
+export function AgentPanel({ visible = true, subject, selection, onClose, onInsert, pageType, files = [], anchor = null, anchorLabel = "", onClearAnchor, onAnswer, currentText, saveCurrent, ask }: {
+  visible?: boolean;
   subject: AgentSubject;
   /// 编辑器里当前选中的文字（没有为空）
   selection: string;
@@ -84,7 +90,9 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
   const [searchLocal,search]=useState<boolean>();
   const [withNote, setWithNote] = useState(true);
   const [withSel, setWithSel] = useState(true);
-  const [output, setOutput] = useState<AgentOutput>(defaultOutput);
+  // 页面类型可能在首次保存后才返回，不要因此清空已经开始的对话或用户选定的输出方式。
+  const [chosenOutput, setOutput] = useState<AgentOutput>();
+  const output = chosenOutput ?? defaultOutput;
   /// 勾选为输入的附件；看的就是附件时默认带上它
   const [picked, setPicked] = useState<Set<string>>(() => new Set(isFile ? [subject.id] : []));
   const [lightbox, setLightbox] = useState<string | null>(null);
@@ -96,45 +104,62 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
   const messages = useStore((s) => (convId ? s.messages[convId] : undefined));
   const run = useStore((s) => (convId ? s.runs[convId] ?? null : null));
 
-  // 换了一篇笔记：开新对话
-  useEffect(() => {
-    setConvId(undefined);
+  const [sending, setSending] = useState(false);
+  const [problem, setProblem] = useState("");
+  const [pending, setPending] = useState<{ convId: string; messageId: string; anchor: NoteAnchor | null; before?: string; create?: boolean } | null>(null);
+  const request = useRef(0);
+  useEffect(() => () => { request.current++; }, [subject.id]);
+  const [composerKey, setComposerKey] = useState(0);
+  const selectChat = (id?: string) => {
+    request.current++;
+    setComposerKey((key) => key + 1);
+    setPending(null);
+    setSending(false);
+    setProblem("");
+    setConvId(id);
     setShowList(false);
-    pending.current=null;
     search(undefined);
     setWithNote(true);
     setOutput(defaultOutput);
     setPicked(new Set(subject.kind === "file" ? [subject.id] : []));
     setStaged(null);
-  }, [subject.id, subject.kind, defaultOutput]);
+  };
   // 选中的文字变了：默认带上
   useEffect(() => { setWithSel(true); }, [selection]);
   useEffect(() => {
     if (!convId || useStore.getState().messages[convId]) return;
-    useStore.getState().loadConversation(convId).catch(() => setConvId(undefined));
+    useStore.getState().loadConversation(convId).catch((e) => setProblem(errorText(e)));
   }, [convId, subject.id]);
 
   const sel = withSel ? selection.trim() : "";
-  /// 写到这里：等这次回答结束，把最后的回答交给 onAnswer
-  const pending = useRef<{ message:string; before?:string; create?:boolean; sawRun: boolean; anchor?:NoteAnchor|null } | null>(null);
-  const send = async (text: string, attachments: Attachment[], effort: ChatMessage["effort"], over?: { selection?: string; output?: AgentOutput; chats?: string[] }) => {
-    const out = over?.output ?? output;
-    const here = !over && !isFile && out === "note" && anchor && onAnswer ? anchor : null;
+  const send = async (text: string, attachments: Attachment[], effort: ChatMessage["effort"], over?: { selection?: string; output?: AgentOutput; chats?: string[] }, inline = false) => {
+    if (sending || pending) return false;
+    const out = inline ? "note" : over?.output ?? output;
+    const here = !over && (withNote || inline) && !isFile && out === "note" && anchor && onAnswer ? anchor : null;
     const useSel = here ? here.text.trim() : over?.selection ?? sel;
+    if (here && (here.text.length > 8000 || (here.text && !useSel))) {
+      setProblem(t("请选择 1 至 8000 个非空白字符，较长的内容请分段修改"));
+      return false;
+    }
     const fileIds = [...picked].filter((id) => id === subject.id || files.some((f) => f.id === id));
     const context: MessageContext = {
       folder: isFolder ? { id: subject.id, path: subject.path } : null,
-      note: !isFolder && (withNote || over || isFile) ? { id: subject.id, path: subject.path } : null,
+      note: !isFolder && (withNote || inline || over || isFile) ? { id: subject.id, path: subject.path } : null,
       selection: useSel ? useSel.slice(0, 8000) : null,
-      output: isFolder ? "answer" : isFile ? (out === "new_note" ? "new_note" : "answer") : withNote || over ? out : out === "new_note" ? "new_note" : "answer",
+      output: isFolder ? "answer" : isFile ? (out === "new_note" ? "new_note" : "answer") : withNote || inline || over ? out : out === "new_note" ? "new_note" : "answer",
       files: fileIds.length ? fileIds : null,
       anchor: here ? { selected: !!here.text, before: here.before, after: here.after } : null,
       ...(over?.chats ? { chats: over.chats } : {}),
     };
+    let submitted = false;
+    const seq = ++request.current;
+    setSending(true);
+    setProblem("");
+    try {
     if (auth.syncedLibrary && context.note && !isFile && saveCurrent) {
       try {
-        if (!await saveCurrent()) { toast(t("未保存")); return; }
-      } catch (e) { toast(errorText(e)); return; }
+        if (!await saveCurrent()) { toast(t("未保存")); return false; }
+      } catch (e) { toast(errorText(e)); return false; }
     }
     let evidence:string|undefined, before:string|undefined;
     if(auth.localLibrary && context.note && !isFile){
@@ -144,26 +169,34 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
         context.local=true;
         evidence=await localEvidence(context,body,text,searchLocal??asksForLibrary(text));
         if(context.output==="note"&&!here)before=body;
-      } catch(e){toast(errorText(e));return}
+      } catch(e){toast(errorText(e));return false;}
     }
+    if (request.current !== seq) return false;
     const create=context.local && context.output==="new_note";
-    const id = await sendChat({
-      id: convId, text, attachments, effort, context, localEvidence:evidence,
-      onMessage:message=>{
-        if (here || before!==undefined || create) pending.current={message,before,create,sawRun:false,anchor:here};
-      },
-      subject: { kind: isFolder ? "folder" : "note", id: subject.id, path: subject.path },
-      onCreated: (newId) => setConvId(newId),
-    });
-    setConvId(id);
-    // 附件已经随这条消息交给助理，留在对话里；后面的消息不再重复发
-    if (fileIds.length) setPicked(new Set());
+      await sendChat({
+        id: convId, text, attachments, effort, context, localEvidence:evidence,
+        subject: { kind: isFolder ? "folder" : "note", id: subject.id, path: subject.path },
+        onCreated: setConvId,
+        onMessage: () => { submitted = true; },
+        onAccepted: (id, messageId) => {
+          if (request.current !== seq) return;
+          if (here || before !== undefined || create) setPending({ convId: id, messageId, anchor: here, before, create });
+          if (fileIds.length) setPicked(new Set());
+        },
+      });
+    } catch (e) {
+      if (request.current === seq) setProblem(t("发送失败：{error}", { error: errorText(e) }));
+    } finally {
+      if (request.current === seq) setSending(false);
+    }
+    // 进入发送队列后，失败的消息在原位重试，避免再次从输入框提交。
+    return submitted;
   };
 
   // 页面里的按钮（随手记的「转成页面」等）请侧栏做的事
   const req = useAgentRequest((st) => st.req);
   useEffect(() => {
-    if (!req || req.noteId !== subject.id || run) return;
+    if (!visible || !req || req.noteId !== subject.id || run || sending || pending) return;
     if (!useAgentRequest.getState().take(req.seq)) return;
     if (!req.jot) { void send(req.prompt, [], null, { selection: req.selection, output: req.output }); return; }
     // 手帐里的一条：找到它所在的对话，默认带上同一次对话的几问，让用户挑；对不上首页说的话（手写的随手记）时直接发出
@@ -183,19 +216,15 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
       void send(req.prompt, [], null, { selection: req.selection, output: req.output });
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [req, subject.id, run]);
+  }, [visible, req, subject.id, run, sending, pending]);
 
-  // 写到这里的回答结束了：交给笔记页显示改动
+  // 只接收与这条指令对应的最终回答。流式片段、工具输出和系统提示都不能写进正文。
+  const reply = pending && editReply(messages ?? EMPTY, pending.messageId);
+  const running = !!run;
   useEffect(() => {
-    const p = pending.current;
-    if (!p) return;
-    if (run) { p.sawRun = true; return; }
-    if (!p.sawRun) return;
-    pending.current = null;
-    const index=messages?.findIndex(m=>m.id===p.message)??-1;
-    if(!messages || index<0 || messages.slice(index+1).some(m=>m.role==="user"))return;
-    const last=messages.slice(index+1).filter(m=>m.role==="assistant"&&!m.isNote).pop();
-    if(!last?.text.trim() || last.isError || last.toolCalls?.length)return;
+    if (!pending || pending.convId !== convId || !reply || running) return;
+    setPending(null);
+    const p = pending, last = reply;
     if(p.create){
       const path=subject.path.replace(/[^/]+$/,"")+t("新笔记")+"-"+Date.now()+".md";
       void NotesAPI.save({path,content:last.text,baseRev:0}).then(()=>toast(path)).catch(e=>toast(errorText(e)));
@@ -203,21 +232,65 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
       const after=applyLocalEdits(p.before,last.text);
       if(after===null)toast(t("无法唯一匹配原文，未修改笔记"));
       else onAnswer?.(after,p.before);
-    } else if(p.anchor===anchor)onAnswer?.(last.text);
-    else toast(t("选区已改变，未修改笔记"));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [run, messages]);
+    } else if (anchor !== pending.anchor) setProblem(t("选区已改变，未自动写入，请查看助理回复"));
+    else onAnswer?.(reply.text);
+  }, [pending, convId, reply, running, anchor, onAnswer]);
 
-  // 点了 ✨：切到「写到这里」，输入框拿到焦点；「@ai 指令」直接发送
+  // 手机切后台或网络抖动时可能漏收开始或结束事件。只查询已接收的请求，不重新发送。
   useEffect(() => {
-    if (!ask) return;
-    if (anchor && !isFile) setOutput("note");
+    if (!pending || pending.convId !== convId || (reply && !running)) return;
+    let live = true;
+    let timer: number;
+    let failures = 0;
+    const check = async () => {
+      try {
+        const snapshot = await API.conversation(convId);
+        if (!live) return;
+        failures = 0;
+        if (!snapshot.run) {
+          const st = useStore.getState();
+          // 只补齐当前消息之后的结果，避免重复处理整段历史。
+          const start = snapshot.messages.findIndex((m) => m.id === pending.messageId);
+          const tail = start < 0 ? [] : snapshot.messages.slice(start + 1);
+          if (!st.messages[convId]) {
+            useStore.setState((s) => ({ messages: { ...s.messages, [convId]: snapshot.messages } }));
+          } else {
+            for (const m of tail) st.upsertMessage(convId, m);
+          }
+          st.setRun(convId, null);
+          if (!editReply(tail, pending.messageId)) {
+            setPending(null);
+            setProblem(t("未收到完整的修改结果，笔记未改动"));
+          }
+          return;
+        }
+        if (!useStore.getState().runs[convId]) useStore.getState().setRun(convId, snapshot.run);
+      } catch (e) {
+        if (!live) return;
+        if (++failures >= 3) {
+          setPending(null);
+          setProblem(errorText(e));
+          return;
+        }
+      }
+      timer = window.setTimeout(check, 4000);
+    };
+    timer = window.setTimeout(check, running && !reply ? 8000 : 1200);
+    return () => { live = false; clearTimeout(timer); };
+  }, [pending, convId, reply, running]);
+
+  // 指令只消费一次。忙碌时显示未发送的指令，避免重开面板后重发。
+  const handledAsk = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    if (!visible || !ask || handledAsk.current === ask.seq) return;
+    handledAsk.current = ask.seq;
+    if (anchor && !isFile) { setWithNote(true); setOutput("note"); }
     if (ask.text) {
-      if (run) return;
-      void send(ask.text, [], null);
+      if (run || sending || pending) { setProblem(t("助理正忙，未发送指令：{text}", { text: ask.text })); return; }
+      void send(ask.text, [], null, undefined, !!anchor);
     } else setTimeout(() => document.querySelector<HTMLTextAreaElement>(".agent-panel textarea")?.focus(), 0);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ask?.seq]);
+  }, [visible, ask?.seq]);
 
   /// 把选中的文字（没选就是整篇）按某张表的列整理成行加进去
   const openTablePick = () => {
@@ -226,6 +299,7 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
   };
   const addToTable = (tbl: TableMeta) => {
     setTablePick(null);
+    if (sel.length > 20000) { setProblem(t("内容超过 20000 个字符，请分批添加")); return; }
     const prompt = extractPrompt(tbl, sel, false) + (sel ? "" : t("\n\n内容就是当前这篇笔记（只取和这张表有关的部分）。"));
     void send(prompt, [], null, { selection: "", output: "answer" });
   };
@@ -243,7 +317,7 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
     void send(prompt, attachments, effort, { selection: st.req.selection, output: st.req.output, chats: st.picked });
   };
 
-  const newChat = () => { pending.current=null; setConvId(undefined); setShowList(false); setStaged(null); };
+  const newChat = () => selectChat();
 
   // 从笔记里开的对话多半是一次性的：列表里可以一条条删，也可以把这篇的全部删掉
   const confirm = useConfirm();
@@ -278,7 +352,7 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
         <option value="library">{t("个人知识库")}</option>
       </select>}
       {withNote && <span className="agent-chip" title={subject.path}><FileText size={13} />{subject.title}<button onClick={() => setWithNote(false)} aria-label={t("不带这篇笔记")}><X size={11} /></button></span>}
-      {anchor && output === "note" && <span className="agent-chip here" title={t("回答写到这里，确认后才写进笔记")}><TextCursorInput size={13} />{t("写到{place}", { place: anchorLabel })}<button onClick={onClearAnchor} aria-label={t("不写到这里，让助理自己决定改哪里")}><X size={11} /></button></span>}
+      {anchor && output === "note" && <span className="agent-chip here" title={t("回答会直接写到这里，可以撤销")}><TextCursorInput size={13} />{t("写到{place}", { place: anchorLabel })}<button onClick={onClearAnchor} aria-label={t("不写到这里，让助理自己决定改哪里")}><X size={11} /></button></span>}
       {sel && !(anchor && output === "note" && anchor.text.trim() === sel) && <span className="agent-chip" title={sel}><TextSelect size={13} />{t("选中的「{text}」", { text: selectionLabel(sel, 18) })}<button onClick={() => setWithSel(false)} aria-label={t("不带选中的文字")}><X size={11} /></button></span>}
       {fileChips}
       <button className="agent-chip add" title={t("让助理把{what}整理成行，加进一张表格", { what: sel ? t("选中的文字") : t("这篇笔记里的记录") })} onClick={openTablePick}><Table2 size={12} />{t("加进表格…")}</button>
@@ -312,6 +386,8 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
     </div>
   );
 
+  // 面板关闭时保留对话和等待中的写回，编辑器换篇时由 key 重置。
+  if (!visible) return null;
   return (
     <AgentFrame onClose={onClose} title={<>
         <button className="agent-title" onClick={() => setShowList((v) => !v)} title={isFolder ? t("这个文件夹的对话") : t("这篇笔记的对话")}>
@@ -334,7 +410,7 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
           <button className={!convId ? "active" : ""} onClick={newChat}><Plus size={13} />{t("新对话")}</button>
           {related.map((c) => (
             <div key={c.id} className="agent-list-row">
-              <button className={c.id === convId ? "active" : ""} onClick={() => { setConvId(c.id); setShowList(false); }}>
+              <button className={c.id === convId ? "active" : ""} onClick={() => selectChat(c.id)}>
                 <span>{c.title}</span><small>{new Date(c.updatedAt).toLocaleDateString(locale)}</small>
               </button>
               <button className="agent-list-del" onClick={() => void removeConvs([c.id])} title={t("删除")} aria-label={t("删除")}><Trash2 size={13} /></button>
@@ -347,13 +423,15 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
       )}
       {isFolder && <div className="folder-agent-scope" role="status">{t("工作范围：{path}（含子文件夹）", { path: subject.path })}<div className="muted">{auth.localLibrary ? t("在本机知识库整理；AI 会读取此文件夹内所需内容") : t("云端整理，完成后同步到本机")}</div></div>}
       {confirm.node}
-      <MessageList id={convId} messages={messages ?? EMPTY} run={run} loading={!!convId && !messages} onImage={setLightbox} empty={empty} onInsert={onInsert} />
+      <MessageList onSend={send} id={convId} messages={messages ?? EMPTY} run={run} loading={!!convId && !messages} onImage={setLightbox} empty={empty} onInsert={onInsert} />
       {staged && (
         <JotMaterial kind={staged.kind} items={staged.items} picked={staged.picked} target={staged.target}
           onPicked={(picked) => setStaged((st) => st && { ...st, picked })} onTarget={(target) => setStaged((st) => st && { ...st, target })}
           onCancel={() => setStaged(null)} />
       )}
-      <Composer key={`${subject.id}:${convId ?? "new"}`} running={!!run} onSend={staged?.items ? async (text, att, effort) => startStaged(text, att, effort) : send} onStop={() => convId && void API.cancel(convId)}
+      {problem && <div className="msg-error" role="alert">{problem}</div>}
+      {!run && (sending || pending) && <div className="working" role="status"><i />{sending ? t("正在发送…") : t("正在等待修改结果…")}</div>}
+      <Composer disabled={sending || !!pending || (!!run && !!anchor && output === "note")} key={composerKey} running={!!run} onSend={staged?.items ? async (text, att, effort) => startStaged(text, att, effort) : send} onStop={() => convId && void API.cancel(convId)}
         placeholder={isFolder ? t("让助理整理这个文件夹…") : staged?.items ? t("可以补充要求（选填），或者直接点「开始」") : anchor && output === "note" ? (anchor.text ? t("要怎么改这段？例如：改成正式语气、变成表格") : t("要在这里写什么？例如：续写一段、插入预算表、把刚才的方案写进来")) : sel ? t("针对选中的文字提问或下指令") : t("问问关于这篇的…")} top={<>{quick}{staged?.items ? null : chips}</>} bottom={isFolder || staged?.items ? null : outputPicker} autoFocus={false} sendLabel={staged?.items ? t("开始") : undefined} />
       {lightbox && <Lightbox url={lightbox} onClose={() => setLightbox(null)} />}
     </AgentFrame>

@@ -32,10 +32,12 @@ async function library<T=LocalState>(data:Record<string,string>={}):Promise<T>{
 }
 let pending:Promise<unknown>=Promise.resolve();
 let pinnedAccount:string|undefined;
+export let deviceOnlyTables = false;
 export async function nativeTables(path:string,init:RequestInit,expected=pinnedAccount){
   let state=await library<LocalState>(expected?{account:expected}:{});
   if(expected && expected!==state.account)throw Error("登录身份已更新");
   pinnedAccount=state.account;
+  deviceOnlyTables = !state.remote && !state.replica;
   if(state.remote)return null;
   const account=state.account;
   const device=await import("../lib/device");

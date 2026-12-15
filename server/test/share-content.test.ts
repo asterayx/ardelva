@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { publicLinks } from "../src/shares";
 import type { Env } from "../src/types";
 import { newMessage } from "../src/protocol";
-import { chatContent, noteContent, shareText } from "../src/shareContent";
+import { authorName, chatContent, noteContent, shareText } from "../src/shareContent";
 
 test("笔记公开正文隐藏内部批注和双链路径，代码保留原文", () => {
   assert.equal(noteContent("文档", "可见 %%批注含 `代码` 与内容%% 结尾").blocks[0].text, "可见  结尾");
@@ -43,4 +43,10 @@ test("私有化部署和默认组织关闭公开分享，显式开关优先", ()
   assert.equal(publicLinks({ SELFHOSTED: "1" } as Env), false);
   assert.equal(publicLinks({ DEFAULT_ORG: "示例" } as Env), false);
   assert.equal(publicLinks({ SELFHOSTED: "1", ALLOW_PUBLIC_LINKS: "1" } as Env), true);
+});
+
+test("作者只显示公开名称", () => {
+  assert.equal(authorName({ name: "  小林  " }), "小林");
+  assert.equal(authorName({ name: "lin@example.org" }), null);
+  assert.equal(authorName({ name: "user123", userId: "user123" }), null);
 });

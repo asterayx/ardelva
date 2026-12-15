@@ -1,4 +1,4 @@
-import type { Attachment, Env, OutputFile, UserConfig } from "./types";
+import type { ChatMessage, Attachment, Env, OutputFile, UserConfig } from "./types";
 import type { SandboxHandle } from "./tools/sandbox";
 import type { AttachmentDeps } from "./attach";
 
@@ -30,6 +30,7 @@ export interface ToolContext {
 export interface ToolOutput {
   text: string;
   files?: OutputFile[];
+  createdTable?: ChatMessage["createdTable"];
   isError?: boolean;
 }
 

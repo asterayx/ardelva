@@ -334,6 +334,9 @@ struct SidebarRootView: View {
             if selection.tab != tab { selection = SidebarItem(tab: tab) }
         }
         // 表格、模板、技能页里打开了一篇笔记（它们和笔记同属知识库，selectedTab 不变）：换到笔记页
+        .onChange(of: notesStore.showRoot) { _, show in
+            if show, selection == .tables { selection = .notes }
+        }
         .onChange(of: notesStore.openPath) { _, p in
             if p != nil, selection != .notes, selection.inKnowledge { selection = .notes }
         }
@@ -1661,6 +1664,9 @@ struct PhoneMenuRoot: View {
             if selection.tab != tab { selection = SidebarItem(tab: tab) }
         }
         // 表格、模板、技能页里打开了一篇笔记（它们和笔记同属知识库，selectedTab 不变）：换到笔记页
+        .onChange(of: notesStore.showRoot) { _, show in
+            if show, selection == .tables { selection = .notes }
+        }
         .onChange(of: notesStore.openPath) { _, p in
             if p != nil, selection != .notes, selection.inKnowledge { selection = .notes }
         }
