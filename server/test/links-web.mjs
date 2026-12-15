@@ -135,7 +135,14 @@ try {
     await page.keyboard.press("Escape");
     await page.locator(".dt-crumb-back").click();
     await page.getByRole("tab", { name: "表格", selected: true }).first().waitFor();
-    console.log("✓", engine, "表格预览、匿名阅读、作者和知识库导航");
+    // 各浏览器共用测试账号。撤销本轮表格链接，避免下一轮的分享管理出现多条记录。
+    const shared = (await dev.api("GET", "/links")).links.find(item =>
+      item.kind === "table" && item.source === table.id + ":" + table.views[0].id);
+    assert.ok(shared);
+    await dev.api("DELETE", "/links/" + shared.id);
+    await anon.reload();
+    await anon.getByText(/链接可能已撤销/).waitFor();
+    console.log("✓", engine, "表格预览、匿名阅读、作者、知识库导航和撤销");
     console.log("✓", engine, "删除笔记时可选择撤销快照，取消后原链接保留");
     assert.deepEqual(errors, []);
     console.log("✓", engine, "手机分享与预览、匿名阅读、更新、撤销、桌面对话复制");
