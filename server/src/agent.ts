@@ -182,7 +182,7 @@ export class UserAgent extends DurableObject<Env> {
         ...(this.localLibrary
           ? (run.localLibraryId ? localNoteTools(this.getNotes.tools()) : [])
           : this.getNotes.tools()),
-        ...this.getTables.tools(),
+        ...(this.localLibrary ? [] : this.getTables.tools()),
         ...(this.getNotes.existing() ? this.skills.tools() : []),
         ...(this.getCalendar.existing()?.tools() ?? []), ...(this.getMail.existing()?.tools() ?? []),
       ],

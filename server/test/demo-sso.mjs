@@ -122,6 +122,7 @@ export async function testDemo(base,token,setUser) {
     await p.reload();
     await p.getByText("准备演示方案",{exact:true}).first().waitFor();
     assert.ok(calls.length>=2);
+    assert.ok(calls.every(c=>!c.body.tools?.some(t=>t.function?.name.startsWith("table_"))),"Do not write invisible server tables from a local trial library");
     assert.ok(calls.every(c=>c.key==="Bearer demo-model-secret"));
     assert.equal((await api("/calendar/accounts")).status(),200);
     await p.goto(base+"/org/"+org.id);
