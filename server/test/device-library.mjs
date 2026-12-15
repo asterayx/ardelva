@@ -324,6 +324,7 @@ try{
  await page.locator(".menu-btn:visible").click();
  assert.equal(await page.locator(".mmenu, .sidebar").getByText("组织管理中心").count(),0);
  await page.locator(".mmenu-foot").getByRole("button",{name:"设置"}).click();
+ await page.getByRole("tab",{name:"组织",exact:true}).click();
  const admin=page.locator(".settings-admin").getByRole("link",{name:"组织管理中心"});
  await admin.click();
  await page.waitForURL(dev.base+"/org/"+org.id);

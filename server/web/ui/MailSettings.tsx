@@ -1,6 +1,6 @@
 // 设置页的「邮件」：连接 Gmail（Google 账号授权，或应用专用密码）、QQ、163、企业邮箱等（IMAP），补充说明、每天分析上限、立即检查、最近的处理记录。
 // 需要跟踪的邮件会变成「邮件/邮件待办.md」里的待办，每条链到一篇详情笔记（摘要、建议回复、原邮件）。
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { navigate } from "wouter/use-browser-location";
 import { RefreshCw, Trash2 } from "lucide-react";
 import { MailAPI, type MailAccount, type MailSetup } from "../lib/mail";
@@ -49,17 +49,11 @@ export function MailSection() {
   const confirm = useConfirm();
   const load = useCallback(() => { MailAPI.setup().then(setS).catch((e) => setError(errorText(e))); }, []);
   useEffect(load, [load, version]);
-  // Google 授权回来（/settings?google=…#mail）：显示结果，滚到这一节
-  const ref = useRef<HTMLDivElement>(null);
-  const jump = useRef(false);
+  // Google 授权回来（/settings?google=…#mail）：显示结果
   useEffect(() => {
     const g = takeGoogleResult("mail");
     if (g) { if (g.ok) setNotice(g.message.includes("Gmail") ? t("{message}。正在检查最近 3 天的邮件…", { message: g.message }) : g.message); else setError(g.message); }
-    if (g || location.hash === "#mail") jump.current = true;
   }, []);
-  useEffect(() => {
-    if (s && jump.current) { jump.current = false; requestAnimationFrame(() => ref.current?.scrollIntoView({ block: "start" })); }
-  }, [s]);
   const act = async (f: () => Promise<unknown>) => { setError(null); try { await f(); load(); } catch (e) { setError(errorText(e)); } };
 
   const check = async () => {
@@ -77,10 +71,10 @@ export function MailSection() {
     : null;
 
   return (
-    <div className="section" id="mail" tabIndex={-1} ref={ref}>
+    <div className="section" id="mail" tabIndex={-1}>
       <div className="section-head"><h2>{t("邮件")}</h2></div>
       <p className="page-sub" style={{ marginTop: 0 }}>
-        {t("每 10 分钟检查一次收件箱（只读，不会改动邮件）。报价要求、项目需求、该回复的外部邮件、账单、安全事件等会变成「{folder}/邮件待办」里的待办，每条附摘要、建议回复和原邮件链接。判断用的是你在下面「模型服务商」里设置的模型。", { folder: s?.prefs.folder ?? FOLDER_NAMES[lang].mail })}
+        {t("每 10 分钟检查一次收件箱（只读，不会改动邮件）。报价要求、项目需求、该回复的外部邮件、账单、安全事件等会变成「{folder}/邮件待办」里的待办，每条附摘要、建议回复和原邮件链接。判断用的是你在「模型服务商」里设置的模型。", { folder: s?.prefs.folder ?? FOLDER_NAMES[lang].mail })}
       </p>
       <div className="list cal-settings-box">
         {error && <p className="error-text">{error}</p>}

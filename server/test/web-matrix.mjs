@@ -169,9 +169,9 @@ try {
       await synced();
       await page.goto(dev.base + "/settings");
       await page.setViewportSize({ width: 320, height: 568 });
-      await page.locator(".settings-jump").getByText("模型服务商").click();
+      await page.getByRole("tab",{name:"模型服务商"}).click();
       await page.locator("#settings-providers h2").first().waitFor();
-      assert.equal(await page.evaluate(() => document.activeElement.id), "settings-providers");
+      assert.equal(await page.getByRole("tab",{selected:true}).innerText(), "模型服务商");
       assert.equal(await page.evaluate(() => document.querySelector(".page").scrollWidth <= innerWidth + 1), true);
       console.log("✓", engine, "touch, draft, multiple attachments, retry, landscape, settings");
       await synced();

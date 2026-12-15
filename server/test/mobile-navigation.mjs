@@ -17,13 +17,35 @@ try {
   await page.getByPlaceholder("访问令牌").fill(dev.token);
   await page.getByRole("button", {name:"进入",exact:true}).click();
   const admin = page.locator(".settings-admin a");
-  await admin.waitFor();
+  const keys = page.locator(".settings-tabs").getByRole("tab");
+  await keys.first().waitFor();
+  assert.equal(await keys.count(),12);
+  assert.equal(await admin.isVisible(),false);
+  await keys.first().press("ArrowDown");
+  await page.locator("#settings-calendar").waitFor();
+  await page.goBack();
+  await page.locator("#settings-appearance").waitFor();
+  for (const key of await keys.all()) {
+    await key.click();
+    const id = await key.getAttribute("aria-controls");
+    await page.locator("#"+id).waitFor();
+    assert.equal(await page.locator(".settings-page > [role=tabpanel]:visible").count(),1);
+    assert.equal(await admin.isVisible(),id === "settings-org");
+  }
+  await keys.last().press("Home");
+  await page.locator("#settings-appearance").waitFor();
   const tabs = page.locator(".mtabs");
   const drawer = page.locator(".mmenu.open");
   for (const width of [320,390,430]) {
     await page.setViewportSize({width,height:800});
     await page.emulateMedia({colorScheme:width === 390 ? "dark" : "light"});
+    assert.ok(await keys.evaluateAll(nodes => new Set(nodes.map(n=>n.offsetTop)).size===3 &&
+      nodes.every(n=>n.scrollWidth<=n.clientWidth && n.parentElement.scrollWidth<=n.parentElement.clientWidth)));
     await capture("settings-"+width);
+    await keys.nth(2).click();
+    await admin.waitFor();
+    await capture("org-settings-"+width);
+    await keys.first().click();
     await page.locator(".menu-btn:visible").click();
     const tools = drawer.locator(".mmenu-tools button");
     await tools.first().waitFor();
@@ -37,6 +59,18 @@ try {
     assert.deepEqual(await drawer.locator(".mmenu-newmenu button").allTextContents(), ["新建待办或日程","新建页面","新对话"]);
     await drawer.getByRole("button",{name:"关闭主菜单"}).click();
     await drawer.waitFor({state:"hidden"});
+  }
+  await keys.nth(2).click();
+  const invite = page.getByPlaceholder("粘贴邀请链接加入组织");
+  await invite.fill("unsent-invitation");
+  await keys.first().click();
+  await keys.nth(2).click();
+  assert.equal(await invite.inputValue(),"unsent-invitation");
+  for (const [fragment,id] of [["#mail","mail"],["#calendar","calendar"],["","calendar"]]) {
+    await page.goto(dev.base+"/settings?google=ok&msg=callback-test"+fragment);
+    await page.locator("#settings-"+id+" .cal-notice").filter({hasText:"callback-test"}).waitFor();
+    assert.equal(page.url(),dev.base+"/settings#"+id);
+    assert.equal(await page.locator(".settings-page").evaluate(el=>el.parentElement.scrollTop),0);
   }
   const pages = [
     ["/notes","知识库"], ["/tables","知识库"], ["/templates","知识库"], ["/skills","知识库"], ["/spaces","知识库"],
@@ -65,7 +99,7 @@ try {
   await page.locator(".file-path").getByRole("button").last().click();
   await page.locator(".sidebar.open").waitFor();
   await page.setViewportSize({width:1280,height:800});
-  await page.goto(dev.base+"/settings");
+  await page.goto(dev.base+"/settings#org");
   await admin.waitFor();
   assert.equal(await page.locator(".sidebar a[href^='/org/']").count(),0);
   await admin.click();

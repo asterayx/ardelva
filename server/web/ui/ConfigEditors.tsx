@@ -27,7 +27,7 @@ export function useConfigState() {
   return { state, error, apply };
 }
 
-export function ConfigSections() {
+export function ConfigSections({ section }: { section?: "providers" | "assistant" | "services" | "tools" | "mcp" }) {
   const { state, error, apply } = useConfigState();
   if (error) return <div className="section"><p className="error-text">{error}</p></div>;
   if (!state) return <div className="section"><p className="hint">{t("正在载入配置…")}</p></div>;
@@ -39,11 +39,11 @@ export function ConfigSections() {
           ? t("组织「{name}」要求只使用组织配置的模型和服务：你自己添加的不会使用，也不能再添加（策略打开后恢复）。", { name: org.orgs.map((o) => o.name).join("、") })
           : t("标着组织名称的模型和服务由组织管理员配置，可以选用，不能修改，也看不到 Key。")}
       </div>}
-      <ProvidersSection state={state} apply={apply} />
-      <AssistantSection state={state} apply={apply} />
-      <ServicesSection state={state} apply={apply} />
-      <ToolsSection state={state} apply={apply} />
-      <MCPSection state={state} apply={apply} />
+      {(!section || section === "providers") && <ProvidersSection state={state} apply={apply} />}
+      {(!section || section === "assistant") && <AssistantSection state={state} apply={apply} />}
+      {(!section || section === "services") && <ServicesSection state={state} apply={apply} />}
+      {(!section || section === "tools") && <ToolsSection state={state} apply={apply} />}
+      {(!section || section === "mcp") && <MCPSection state={state} apply={apply} />}
     </>
   );
 }
@@ -339,7 +339,7 @@ function ServicesSection({ state, apply }: { state: ConfigState; apply: Apply })
           <div className="row">
             <div className="row-main">
               <div className="row-title">{searchDefaults.map(s => s.name).join(" · ")}</div>
-              <div className="hint">{t("免费搜索由 MCP 提供，可在下方管理。搜索词会发送给相应服务商。")}</div>
+              <div className="hint">{t("可在「MCP 服务器」中管理免费搜索。搜索词会发送给相应服务商。")}</div>
             </div>
           </div>
         ) : <div className="empty">{t("这一类还没有配置")}</div>)}

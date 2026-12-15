@@ -14,7 +14,7 @@ try {
   const failOnce = pattern => page.route(pattern, route => route.fulfill({
     status: 503, json: { error: "测试中断" },
   }), { times: 1 });
-  await page.goto(dev.base + "/settings");
+  await page.goto(dev.base + "/settings#org");
   await page.getByPlaceholder("访问令牌").fill(dev.token);
   await click("进入");
   await page.getByText("还没有加入组织。加入后才会显示团队空间。").waitFor();
@@ -45,7 +45,7 @@ try {
   if(process.env.ORG_CAPTURE) await page.screenshot({path:process.env.ORG_CAPTURE+"-desktop.png"});
   await page.getByLabel("组织概览").getByText("部门与组").click();
   await page.getByText("财务",{exact:true}).first().waitFor();
-  await page.goto(dev.base + "/settings");
+  await page.goto(dev.base + "/settings#org");
   await click("新建组织");
   await failOnce("**/api/o/*/members");
   const name = page.getByLabel("组织名称", { exact: true });

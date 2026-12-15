@@ -92,8 +92,8 @@ export const settings: Record<string, string> = {
   "没有新邮件": "No new email",
   "今天：{total} 封新邮件，{todos} 封变成待办，{skipped} 封群发 / 通知直接跳过": "Today: {total} new {total:email:emails}, {todos} turned into tasks, {skipped} newsletters / notifications skipped",
   "邮件": "Email",
-  "每 10 分钟检查一次收件箱（只读，不会改动邮件）。报价要求、项目需求、该回复的外部邮件、账单、安全事件等会变成「{folder}/邮件待办」里的待办，每条附摘要、建议回复和原邮件链接。判断用的是你在下面「模型服务商」里设置的模型。":
-    "Checks your inbox every 10 minutes (read-only; your email is never changed). Quote requests, project requirements, external emails that need a reply, bills, security alerts and the like become tasks in \"{folder}/Mail tasks\", each with a summary, a suggested reply and a link to the original email. Decisions are made by the model you set under \"Model providers\" below.",
+  "每 10 分钟检查一次收件箱（只读，不会改动邮件）。报价要求、项目需求、该回复的外部邮件、账单、安全事件等会变成「{folder}/邮件待办」里的待办，每条附摘要、建议回复和原邮件链接。判断用的是你在「模型服务商」里设置的模型。":
+    "Checks your inbox every 10 minutes (read-only; your email is never changed). Quote requests, project requirements, external emails that need a reply, bills, security alerts and the like become tasks in \"{folder}/Mail tasks\", each with a summary, a suggested reply and a link to the original email. Decisions are made by the model you set under \"Model providers\".",
   "连接 Gmail": "Connect Gmail",
   "跳到 Google 登录并授权「查看您的电子邮件」（只读，不能发信、删信）。Google Workspace 的账号也可以，不用开两步验证、不用应用专用密码。": "Sign in with Google and grant \"View your email messages\" (read-only; can't send or delete email). Google Workspace accounts work too, with no 2-Step Verification or app password needed.",
   "同时连接这个账号的 Google 日历": "Also connect this account's Google Calendar",
@@ -192,7 +192,7 @@ export const settings: Record<string, string> = {
   "服务端网页搜索 web_search": "Server-side web search (web_search)",
   "第三方 Anthropic 兼容服务或旧模型可能不支持思考摘要、web_search 等参数，若报 400 错误请关闭。": "Third-party Anthropic-compatible services or older models may not support thinking summaries, web_search and similar parameters. Turn them off if you get a 400 error.",
   "外部服务": "Services",
-  "免费搜索由 MCP 提供，可在下方管理。搜索词会发送给相应服务商。": "Manage free search under MCP below. Queries are sent to the corresponding providers.",
+  "可在「MCP 服务器」中管理免费搜索。搜索词会发送给相应服务商。": "Manage free search under MCP servers. Queries are sent to the corresponding providers.",
   "需在 Apple 设备上使用，网页端不支持": "Requires an Apple device. Unavailable on the web.",
   "这一类还没有配置": "Nothing set up in this category yet",
   "停用": "Turn off",
