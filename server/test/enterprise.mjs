@@ -109,7 +109,8 @@ try{
   };
   await waitForIndex();
   const answer=await post("staff",q,question);
-  assert.equal(answer.sources.length,4);
+  // Default company documents also participate in retrieval. Assert scope and required sources.
+  assert.ok(answer.sources.every(source=>[common.id,room.id].includes(source.space)));
   for(const d of directories)assert.ok(answer.sources.some(s=>s.id===d.id));
   assert.ok(!answer.sources.some(s=>s.id===draft.id));
   assert.ok(answer.sources.some(s=>s.id===doc.id));
@@ -154,7 +155,8 @@ try{
   await post("lead",q,{...question,previous:answer.previous},409);
   await post("staff",q,{...question,scope:"current",previous:answer.previous},409);
   const limited=await post("lead",q,question);
-  assert.equal(limited.sources.length,3);
+  assert.ok(limited.sources.every(source=>source.space===common.id));
+  for(const directory of directories)assert.ok(limited.sources.some(source=>source.id===directory.id));
   assert.ok(!limited.sources.some(s=>s.id===doc.id));
   const v=(await get(owner,p)).version;
   await post(owner,p+"/access",{subject:"u:staff",role:"remove",version:v});
@@ -390,12 +392,17 @@ try{
   await post("staff",p+"/trashFolder",{folder:"存档",revision:latest.revision,count:2},403);
   assert.equal((await get(owner,p+"/item/"+mine.id)).rev,1);
   const seed=cp+"/seedSkills";
+  const brand=(await get(owner,cp)).items.find(item=>item.title==="技能/品牌规范");
+  assert.ok(brand,"company brand skill is present before installing other skills");
+  await post(owner,cp+"/save/"+brand.id,{rev:brand.rev,text:"企业维护的品牌规则"});
+  assert.ok((await get(owner,cp)).items.some(item=>item.title==="品牌规范"));
   await post("staff",seed,{lang:"zh"},403);
   const custom=await post(owner,cp+"/create",{kind:"note",title:"技能/Excel 表格.md",text:"手写财务规范"});
   const resultsSkills=await Promise.all([post(owner,seed,{lang:"zh"}),post(owner,seed,{lang:"zh"})]);
-  assert.deepEqual(resultsSkills.map(r=>r.created).sort(),[0,7]);
+  assert.deepEqual(resultsSkills.map(r=>r.created).sort(),[0,6]);
   const installed=(await get("staff",root+"/names")).filter(s=>s.space===common.id&&s.builtinSkill);
   assert.equal(installed.length,7);
+  assert.equal((await get(owner,cp+"/item/"+brand.id)).text,"企业维护的品牌规则");
   const ppt=installed.find(s=>s.builtinSkill.id==="pptx");
   const pkg=cp+"/skillPackage/"+ppt.id;
   const docBefore=await get(owner,cp+"/item/"+ppt.id);

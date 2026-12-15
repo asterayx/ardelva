@@ -253,9 +253,9 @@ try{
    await seed.waitFor();
    assert.equal(await e.page.getByLabel("保存到空间").inputValue(),common.id);
    await seed.click();
-   await e.page.getByText(width===390?/新增 8 个技能/:/跳过 8 个已有技能/).waitFor();
+   await e.page.getByText(width===390?/新增 7 个技能，跳过 1 个已有技能/:/跳过 8 个已有技能/).waitFor();
    const packages=e.page.getByRole("button",{name:"下载技能包"});
-   await packages.first().waitFor();
+   await packages.nth(7).waitFor();
    assert.equal(await packages.count(),8);
    await packages.first().click();
    const file=await e.wait("spaceFile");

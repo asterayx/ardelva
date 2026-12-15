@@ -199,7 +199,7 @@ enum DeviceLibrary {
             try commit(data, catalog: catalog, definitions: input["definitions"] as? String ?? "{}",
                        state: &state, account: account)
             NotificationCenter.default.post(name: .tablesChanged, object: nil)
-            if replica != nil && linked(account) && input["replicated"] != "1" { scheduleTables() }
+            if replica != nil && linked(account) && (input["replicated"] as? String) != "1" { scheduleTables() }
             return "{}"
         }
         if let pages = state.pages {
