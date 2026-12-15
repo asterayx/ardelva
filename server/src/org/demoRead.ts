@@ -29,7 +29,7 @@ export function demoReadAllowed(method: string, path: string) {
 }
 
 const denied = () => Response.json({error:"演示组织仅供查看"}, {status:403});
-export async function demoRead(env: Env, req: Request, url: URL, session: string, userId: string) {
+export async function demoRead(env: Env, req: Request, url: URL, session: string, userId: string, profile: {email?:string|null;name?:string|null} = {}) {
   const path = url.pathname;
   if (env.ORG_SINGLE !== "on" || !env.DIRECTORY || !env.ORG || req.headers.has("upgrade")) return denied();
   const basic = req.method==="GET" && (path==="/api/me" || path==="/api/orgs");
@@ -39,7 +39,7 @@ export async function demoRead(env: Env, req: Request, url: URL, session: string
   const noStore = {"cache-control":"private, no-store"};
   if (basic) {
     const value = path==="/api/me"
-      ? {userId,sessionId:session,name:null,email:null,demoOrg:org.id,personalStorage:"local"}
+      ? {userId,sessionId:session,name:profile.name??null,email:profile.email??null,demoOrg:org.id,personalStorage:"local"}
       : {orgs:[{...org,role:"admin"}],invites:[],single:true,spacesEnabled:true,canCreate:false};
     return Response.json(value,{headers:noStore});
   }

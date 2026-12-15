@@ -226,7 +226,13 @@ test("每次运行记一条沙盒调用统计：冷 / 热启动、状态、输�
   const box = new FakeSandbox((b) => { b.put("/workspace/output/a.svg", "<svg/>"); return {}; });
   box.prepare = async () => { box.prepared++; const c = cold; cold = false; return c; };
   const { ctx } = makeCtx();
+  ctx.prepareSandbox=async ready=>{
+    assert.equal(ready,box);assert.equal(box.prepared,1);
+    await ready.writeFile("/workspace/company-skills/test/SKILL.md",new TextEncoder().encode("CURRENT"));
+  };
   await withApiSink(sink, () => tool(box).run!({ code: "print(1)" }, ctx));
+  assert.equal(box.prepared,1);
+  delete ctx.prepareSandbox;
   const box2 = new FakeSandbox(() => ({ exitCode: 1, stderr: "Traceback\nNameError: x" }));
   box2.prepare = async () => false;
   await withApiSink(sink, () => tool(box2).run!({ code: "x" }, ctx));

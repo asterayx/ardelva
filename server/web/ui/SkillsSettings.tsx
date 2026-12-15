@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation } from "wouter";
 import { FileText, Link2, Plus, RefreshCw, Trash2, Upload } from "lucide-react";
-import { api } from "../lib/api";
+import { api, auth } from "../lib/api";
 import { useNotes } from "../lib/notes";
 import { errorText, formatSize, useConfirm } from "./common";
 import { lang, t, tx } from "../lib/i18n";
@@ -28,6 +28,26 @@ export const SkillsAPI = {
 };
 
 export function SkillsSection() {
+  return <><CompanySkillsSection/>{!auth.demoReader && <PersonalSkillsSection/>}</>;
+}
+function CompanySkillsSection() {
+  const [skills,setSkills]=useState<import("../../src/org/companySkillTypes").CompanySkill[]>([]);
+  const [error,setError]=useState("");
+  const load=()=>{void api<{skills:import("../../src/org/companySkillTypes").CompanySkill[]}>("GET","/skills/company")
+    .then(r=>{setSkills(r.skills);setError("")}).catch(e=>setError(errorText(e)));};
+  useEffect(()=>{load();},[]);
+  return <div className="section company-skills">
+    <div className="section-head"><h2>{t("企业共享技能")}</h2><button className="btn sm" onClick={load}>{t("刷新")}</button></div>
+    <p className="page-sub">{t("无需安装，按当前权限加载企业最新版本。")}</p>
+    {error && <p role="alert">{error}</p>}
+    {skills.map(s=><div className="skill-row" key={s.org+":"+s.id}>
+      <div className="skill-main"><a href={`/spaces?org=${s.org}&space=${s.space}&item=${s.id}`}>{s.name}</a>
+      <div className="skill-meta">{s.company}{s.brand && " · "+t("全公司默认")}</div><p>{s.description}</p></div>
+    </div>)}
+    {!skills.length && !error && <p className="cal-hint">{t("暂无可用的企业技能。")}</p>}
+  </div>;
+}
+function PersonalSkillsSection() {
   const [data, setData] = useState<SkillList | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
