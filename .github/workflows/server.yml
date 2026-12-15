@@ -36,7 +36,57 @@ defaults:
     working-directory: server
 
 jobs:
+  scope:
+    runs-on: ubuntu-latest
+    outputs:
+      mode: ${{ steps.scope.outputs.mode }}
+      tree: ${{ steps.scope.outputs.tree }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - id: scope
+        run: node scripts/ci-scope.mjs --pull-request
+      - run: node --test test/ci-scope.test.mjs
+
+  quick:
+    needs: scope
+    if: needs.scope.outputs.mode == 'ui'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npx tsx --test test/i18n-consistency.test.ts test/web-boundaries.test.mjs
+      - run: npm run build
+      - name: Verify bundled resources
+        run: |
+          npm run embed:build
+          npm run core:build
+          git diff --exit-code --stat -- ../Ardelva/Resources/WebEmbed ../Ardelva/Resources/ArdelvaCore.js
+      - run: npx playwright install --with-deps chromium
+      - run: node test/auth-e2e.mjs --demo && WEB_ENGINES=chromium node test/links-web.mjs
+      - run: git rev-parse 'HEAD^{tree}' > verified-tree.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-tree-${{ needs.scope.outputs.tree }}-ui
+          path: server/verified-tree.txt
+          retention-days: 7
+          overwrite: true
+
   test:
+    needs: scope
+    if: needs.scope.outputs.mode == 'full'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -94,7 +144,20 @@ jobs:
           npm run test:concurrency-web
           npm run test:workflows-web
 
+      - name: Verify Demo-specific behavior before recording reusable checks
+        run: node --import tsx --test demo/services.test.mjs && node test/auth-e2e.mjs --demo
+      - name: Record full verification
+        run: git rev-parse 'HEAD^{tree}' > verified-tree.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-tree-${{ needs.scope.outputs.tree }}-full
+          path: server/verified-tree.txt
+          retention-days: 7
+          overwrite: true
+
   upgrade:
+    needs: scope
+    if: needs.scope.outputs.mode == 'full'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
