@@ -45,6 +45,7 @@ case "${1:-}" in
     npm run test:embed
     ;;
   library)
+    node test/library-startup.mjs
     ONLY_SYNC=1 node test/personal-storage-audit.mjs
     npm run test:folder-ui
     npm run test:recovery
@@ -61,6 +62,7 @@ case "${1:-}" in
     npm run test:team-web
     ;;
   web)
+    WEB_ENGINES=webkit node test/library-startup.mjs
     npm run test:web
     ;;
   session)

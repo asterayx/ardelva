@@ -80,6 +80,7 @@ test('changes select a stable union of relevant groups and retain the upgrade ch
  assert.deepEqual(groupsFor(checkScope(['server/web/styles.css'])),['ui']);
  assert.deepEqual(groupsFor(checkScope(['server/web/styles.css',session])),['core','sharing','session']);
  assert.deepEqual(groupsFor(checkScope(['server/test/local-folder.mjs'])),['core','library']);
+ assert.deepEqual(groupsFor(checkScope(['server/test/library-startup.mjs'])),['core','library','web']);
  assert.equal(releaseScope([rag]).mode,checkScope([rag]));
  assert.equal(releaseScope([session]).publish,false);
  assert.equal(releaseScope(['server/README.md']).publish,false);
@@ -101,6 +102,8 @@ test('full verification covers each isolated group and rejects unknown group nam
  const implemented=[...code.matchAll(/^  ([a-z]+)\)$/gm)].map(m=>m[1]).sort();
  assert.deepEqual(implemented,[...allGroups,'ui'].sort());
  const full=code.replace(/  ui\)[\s\S]*?;;/,'');
+ assert.match(full,/library\)\s+node test\/library-startup\.mjs/);
+ assert.match(full,/web\)\s+WEB_ENGINES=webkit node test\/library-startup\.mjs/);
  for(const name of ['typecheck','build','test','embed:build','core:build','test:deployment','test:company','test:e2e',
    'test:embed','test:folder-ui','test:recovery','test:enterprise','test:org-example','test:org-web','test:links-web',
    'test:team-web','test:web','test:session','test:meeting-web','test:concurrency-web','test:workflows-web','test:upgrade'])

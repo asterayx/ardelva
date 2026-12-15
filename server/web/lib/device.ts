@@ -31,36 +31,62 @@ async function openStore(name:string):Promise<IDBDatabase> {
     request.onerror=()=>{clearTimeout(timer);reject(request.error)};
   });
 }
-function browserStore(database:IDBDatabase):Store {
-  let previous:Uint8Array|undefined;
+// Read the manifest and its pages in ONE readonly transaction. A different tab
+// may be preparing a write, but IndexedDB only exposes a complete commit.
+function readVault(database:IDBDatabase, keys:string[]) {
   // A suspended WebKit transaction can stop delivering request events
   // even after open() succeeded. Expire only reads, never race a commit.
-  const readBatch=(keys:string[])=>new Promise<unknown[]>((resolve,reject)=>{
+  return new Promise<{values:Map<string,unknown>;paged?:Uint8Array}>((resolve,reject)=>{
     const tx=database.transaction("vault");
     const vault=tx.objectStore("vault");
-    const requests=keys.map(key=>vault.get(key));
+    const requests=new Map(keys.map(key=>[key,vault.get(key)]));
+    const sqlite=requests.get("sqlite");
+    let pages:IDBRequest[]=[];
+    // Enqueue synchronously in onsuccess. WebKit can auto-close the transaction
+    // before an async continuation. Legacy stores contain sqlite bytes directly.
+    if (sqlite) sqlite.onsuccess=()=>{
+      const size=sqlite.result;
+      if (typeof size!=="number") return;
+      try {
+        if (!Number.isSafeInteger(size) || size<=0) throw Error("本地数据库不完整");
+        pages=Array.from({length:Math.ceil(size/pageSize)},(_,i)=>vault.get("sqlite:"+i));
+      } catch (error) { reject(error); tx.abort(); }
+    };
     const timer=setTimeout(()=>{
       reject(Error("读取本机知识库超时，请重试"));
       try { tx.abort(); } catch { /* already finished */ }
     },30000);
     tx.oncomplete=()=>{
       clearTimeout(timer);
-      resolve(requests.map(request=>request.result));
+      try {
+        const values=new Map<string,unknown>();
+        for (const [key,request] of requests) values.set(key,request.result);
+        const paged=pages.length ? joinPages(pages.map(page=>page.result),sqlite!.result) : undefined;
+        if (paged) values.set("sqlite",paged);
+        resolve({values,paged});
+      } catch (error) { reject(error); }
     };
     tx.onabort=()=>{
       clearTimeout(timer);
       reject(tx.error??Error("读取本机知识库失败，请重试"));
     };
   });
+}
+
+export async function readReplica(user:string,keys:string[]) {
+  if(!user||!navigator.locks)throw Error("当前浏览器无法安全打开本机知识库");
+  const db=await openStore("ardelva.library."+user);
+  try { return (await readVault(db,keys)).values; }
+  finally { db.close(); }
+}
+
+function browserStore(database:IDBDatabase):Store {
+  let previous:Uint8Array|undefined;
   return {
     async read(key){
-      const [value]=await readBatch([key]);
-      if(key!=="sqlite"||typeof value!=="number")return value;
-      // Queue all page reads in one transaction, even on WebKit which
-      // auto-closes transactions between asynchronous continuations.
-      const parts=await readBatch(Array.from({length:Math.ceil(value/pageSize)},(_,i)=>"sqlite:"+i));
-      previous=joinPages(parts,value);
-      return previous;
+      const {values,paged}=await readVault(database,[key]);
+      if (key==="sqlite") previous=paged;
+      return values.get(key);
     },
     write(changes){
       const bytes=changes.get("sqlite");
@@ -152,16 +178,42 @@ export async function commitLocal(store:Store,db:Database,writes:Map<string,unkn
       await store.write(writes,catalog,definitions);
 }
 
+export async function withReplicaLock<T>(name:string,work:()=>Promise<T>,timeoutMessage:string) {
+  const signal=AbortSignal.timeout(30000);
+  let acquired=false;
+  try {
+    return await navigator.locks.request(name,{signal},()=>{
+      acquired=true;
+      return work();
+    });
+  } catch (error) {
+    if (!acquired && signal.aborted) throw Error(timeoutMessage);
+    throw error;
+  }
+}
+
 export async function withLibrary<T>(user:string,work:(store:Store)=>Promise<T>) {
   if(!user||!navigator.locks)throw Error("当前浏览器无法安全打开本机知识库");
   const name="ardelva.library."+user;
-  return navigator.locks.request(name,{signal:AbortSignal.timeout(30000)},async()=>{
+  return withReplicaLock(name,async()=>{
     const db=await openStore(name);
     try{return await work(browserStore(db))}
     finally{db.close()}
-  });
+  },"等待本机知识库写入超时，请关闭其他知识库标签页后重试");
 }
 
 export async function localRequest(user:string,path:string,init:RequestInit) {
+  // Only the manifest and note body are pure SQLite reads. Other routes may
+  // fetch blobs or seed data, so keep them on the serialized path.
+  if ((init.method??"GET")==="GET" && /^\/notes(?:\/file)?(?:\?|$)/.test(path)) {
+    const snapshot=await readReplica(user,["sqlite"]);
+    return executeLocal({
+      async read(key) {
+        if (key!=="sqlite") throw Error("只读快照不包含附件");
+        return snapshot.get(key);
+      },
+      async write() { throw Error("不能修改只读快照"); },
+    },path,init);
+  }
   return withLibrary(user,store=>executeLocal(store,path,init));
 }
