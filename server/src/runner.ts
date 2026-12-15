@@ -677,12 +677,13 @@ export class Runner {
     const args = parseJSONObject(call.arguments) ?? {};
     const convId = run.convId;
     try {
+      if(this.h.beforeServerTool)await this.h.beforeServerTool(convId,call.name);
+      signal.throwIfAborted();
       if (run.sourceMessageId && /^(note|table)_/.test(call.name)) {
         const source=this.store.message(convId,run.sourceMessageId)?.context;
         if (!source) throw new Error("原始输入已不可用，请重新发送");
         this.h.checkSources?.(source);
       }
-      if(this.h.beforeServerTool)await this.h.beforeServerTool(convId,call.name);
       if (!tool.run) return { text: `工具 ${call.name} 无法在服务端执行`, isError: true };
       // API 调用统计：记下是哪个工具发出的请求；自定义工具、http_request 按工具标注类别（搜索等工具内部会再细分）
       const custom = (this.config.customTools ?? []).some((d) => d.name === call.name);
