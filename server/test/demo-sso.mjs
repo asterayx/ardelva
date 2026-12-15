@@ -56,6 +56,18 @@ export async function testDemo(base,token,setUser) {
     const api=async(path,method="GET",data)=>{
       return p.request.fetch(url(path),{method,data,headers:{"x-ardelva":"1","x-demo-read":"0","x-user-id":"tester","x-space-ai":"1"}});
     };
+    const adminPage=await b.newPage({locale:"zh-CN"});
+    try {
+      await adminPage.goto(base);
+      await adminPage.getByRole("link",{name:"管理员令牌登录",exact:true}).click();
+      await adminPage.getByLabel("访问令牌",{exact:true}).fill(token);
+      await adminPage.getByRole("button",{name:"进入",exact:true}).click();
+      await adminPage.locator(".sidebar").waitFor();
+      const adminMe=await (await adminPage.request.get(url("/me"))).json();
+      assert.ok(!adminMe.demoOrg);
+      const created=await adminPage.request.post(url(root+"/create"),{headers:{"x-ardelva":"1"},data:{kind:"note",title:"管理员令牌写入验证",text:"TOKEN_ADMIN_CAN_WRITE"}});
+      assert.equal(created.status(),200);
+    } finally {await adminPage.close();}
     assert.equal((await api("/demo","POST",{})).status(),404);
     assert.equal((await api(o)).status(),401);
     await p.goto(base);
@@ -268,7 +280,7 @@ export async function testDemo(base,token,setUser) {
     }),false);
     assert.deepEqual((await (await api(root+"/knowledge-history")).json()).turns,[]);
     assert.deepEqual(await owner(o+"/members"),before);
-    console.log("Demo SSO, assistant, plan, managed model and account isolation, local personal CRUD/persistence, viewer isolation, dashboard, members, spaces, table and logout passed");
+    console.log("Demo administrator token login/write, SSO, assistant, plan, managed model and account isolation, local personal CRUD/persistence, viewer isolation, dashboard, members, spaces, table and logout passed");
   }catch(e){
     console.error(failures,(await p.locator("body").innerText()).slice(0,500));
     throw e;

@@ -169,6 +169,7 @@ export function App() {
       <p>{t("登录后，以只读管理员身份查看演示企业的知识库、成员和运行概览。")}</p>
       {mode==="oidc"?<button className="btn primary" onClick={()=>auth.login(location.pathname+location.search)}>{t("使用 SSO 登录")}</button>:
         <p role="status">{t("企业登录暂未开放")}</p>}
+      <a className="btn ghost sm" href="/?login=token">{t("管理员令牌登录")}</a>
       {loginFailure&&<p role="alert">{loginFailure}</p>}
     </div></div>
   );
@@ -189,7 +190,7 @@ export function App() {
 function Login({ mode, onDone, initialError }: { initialError?: string | null; mode: "oidc" | "token"; onDone: (userId: string,personalStorage?:string,demo?:string,email?:string|null) => void }) {
   const [token, setToken] = useState("");
   const [busy, setBusy] = useState(false);
-  const [useToken, setUseToken] = useState(false);
+  const [useToken, setUseToken] = useState(new URLSearchParams(location.search).get("login")==="token");
   const [error, setError] = useState<string | null>(initialError ?? null);
 
   const submit = async (e: FormEvent) => {
