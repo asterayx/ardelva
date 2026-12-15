@@ -32,6 +32,7 @@ import { langOf, tr, trError, type Lang } from "../i18n";
 export interface MemoryDeps {
   experimentalQwenIndex?: boolean;
   experimentalChunkWindow?: boolean;
+  experimentalIndexedCounts?: boolean;
   // Only the isolated synthetic worker supplies both properties.
   experimentalIndexSnapshot?: string;
   experimentalIndexDigest?: (bytes:Uint8Array)=>string;
@@ -202,7 +203,7 @@ export class MemoryService {
     // memories 与其余记忆表在同一次初始化中创建。空账号只登录、读配置或召回时无需建表。
     this.getDB = lazyService(() => new MemoryDB(deps.sql,deps.experimentalChunkWindow,
       deps.experimentalIndexSnapshot && deps.experimentalIndexDigest
-        ? {owner:deps.experimentalIndexSnapshot, digest:deps.experimentalIndexDigest} : undefined),
+        ? {owner:deps.experimentalIndexSnapshot, digest:deps.experimentalIndexDigest} : undefined, deps.experimentalIndexedCounts),
       () => deps.sql.exec("PRAGMA table_info(memories)").toArray().length > 0);
   }
 
