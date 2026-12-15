@@ -90,7 +90,6 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   const notesSeq = useNotes((s) => s.seq);
   // 会议列表：别的设备新建了会议、转写有进度时刷新
   useEffect(() => {
-    if (auth.demoReader) return;
     const t = setTimeout(() => void useMeetings.getState().refresh(), 300);
     return () => clearTimeout(t);
   }, [meetingsVersion, notesSeq]);

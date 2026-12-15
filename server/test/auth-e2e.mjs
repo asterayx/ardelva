@@ -168,7 +168,7 @@ async function main() {
   const cwd = testWorkspace([
     `AUTH_TOKENS={"${LEGACY}":"tester"}`, "MASTER_KEY=local-master-key", "DEFAULT_SEARCH_MCP=off",
     `OIDC_ISSUER=${ISSUER}`, `OIDC_CLIENT_ID=${CLIENT_ID}`, `OIDC_CLIENT_SECRET=${CLIENT_SECRET}`,
-    ...(demo?["DEMO_SSO=on","ORG_SINGLE=on","ORG_CREATE=allowlist","ORG_CREATORS=tester","PERSONAL_STORAGE=sync"]:[]),
+    ...(demo?["DEMO_SSO=on","ALLOW_PRIVATE_HOSTS=127.0.0.1","ORG_SINGLE=on","ORG_SERVICE_MODE=separate","ORG_CREATE=allowlist","ORG_CREATORS=tester","PERSONAL_STORAGE=sync"]:[]),
     `USER_ALIASES={"old-owner":"tester"}`,
   ].join("\n") + "\n");
   let out = "";
@@ -185,7 +185,7 @@ async function main() {
     log("worker up");
     if(demo){
       currentUser={...currentUser,sub:"old-owner"};
-      return await (await import("./demo-sso.mjs")).testDemo(BASE,LEGACY);
+      return await (await import("./demo-sso.mjs")).testDemo(BASE,LEGACY,user=>{currentUser=user;});
     }
 
     // 1. 网页登录

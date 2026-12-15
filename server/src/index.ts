@@ -24,7 +24,7 @@ export default {
     const url = publicURL(req, env);
     if (env.DEMO_SSO==="on" && (url.pathname==="/api/demo" || url.pathname.startsWith("/api/cal/") ||
       url.pathname.startsWith("/api/link/") || (url.pathname.startsWith("/auth/") &&
-      !["/auth/login","/auth/callback","/auth/logout"].includes(url.pathname)))) return new Response(null,{status:404});
+      !["/auth/login","/auth/callback","/auth/logout","/auth/google/callback"].includes(url.pathname)))) return new Response(null,{status:404});
     if (url.pathname === "/api/health") return Response.json({ ok: true, service: "ardelva-agent", login: oidcEnabled(env) ? "oidc" : "token", ...(env.DEMO_SSO==="on"?{demoSSO:true,revision:env.DEMO_REVISION}:{}) });
     if (url.pathname === "/auth/google/callback") return googleCallback(env, url);
     if (url.pathname.startsWith("/auth/")) return handleAuth(req, env, url).catch((e) => authError((e as Error).message));

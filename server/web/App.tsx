@@ -102,7 +102,7 @@ export function App() {
     restorePins();
     setDraftAccount(userId);
     restoreOutbox();
-    if (!demo) void recordings.keys(userId).then(async keys => {
+    void recordings.keys(userId).then(async keys => {
       if (keys.length && !auth.changed()) (await import("./lib/meetings")).resumeRecordings(keys);
     }).catch(() => { /* 存储不可用时，录音器会提示并使用内存队列。 */ });
     setState("in");
@@ -144,7 +144,7 @@ export function App() {
 
   // 登录后空闲时先把笔记页的代码下载好（省流量模式不下），点「笔记」时直接显示
   useEffect(() => {
-    if (demoOrg || readingLink || state !== "in" || (navigator as { connection?: { saveData?: boolean } }).connection?.saveData) return;
+    if (readingLink || state !== "in" || (navigator as { connection?: { saveData?: boolean } }).connection?.saveData) return;
     const connection = (navigator as Navigator & { connection?: { effectiveType?: string } }).connection;
     if (connection?.effectiveType?.includes("2g")) return;
     const run = () => { if (document.visibilityState === "visible") void loadNotes().catch(() => undefined); };
@@ -154,7 +154,7 @@ export function App() {
   }, [state,demoOrg]);
 
   useEffect(() => {
-    if (demoOrg || readingLink || state !== "in") return;
+    if (readingLink || state !== "in") return;
     sync.start();
     return () => sync.stop();
   }, [state,demoOrg]);
@@ -248,18 +248,18 @@ function Shell({ onLogout, demoOrg }: { onLogout: () => void | Promise<void>; de
   const [location] = useLocation();
   const tree = useSidebar((s) => s.tree);
   useEffect(() => { setOpen(false); useSidebar.getState().setTree(false); }, [location, setOpen]);
-  useEffect(() => { if (!demoOrg) return watchRuns(); }, [demoOrg]);
+  useEffect(() => { return watchRuns(); }, [demoOrg]);
   // App 壳：点系统通知打开对应页面
   const [, navigate] = useLocation();
   useEffect(() => onShellOpen((path) => navigate(path)), [navigate]);
   // 界面语言属于账号：别的设备改了（或这台浏览器第一次登录）时跟上
   const configVersion = useStore((s) => s.configVersion);
-  useEffect(() => { if (demoOrg) return; API.config().then((r) => adoptLanguage(r.config.settings.language)).catch(() => undefined); }, [configVersion, demoOrg]);
+  useEffect(() => { API.config().then((r) => adoptLanguage(r.config.settings.language)).catch(() => undefined); }, [configVersion, demoOrg]);
   const mine = useLibraryMemberships(configVersion);
   const first = mine?.single && mine.orgs[0];
   const adminOrg = first && first.role !== "member" ? first.id : undefined;
   const menu = (
-    <button className="icon-btn mobile-only menu-btn" onClick={() => demoOrg ? useSidebar.getState().setTree(true) : setOpen(true)} aria-label={t("主菜单")}><img src={symbol} alt="" /></button>
+    <button className="icon-btn mobile-only menu-btn" onClick={() => setOpen(true)} aria-label={t("主菜单")}><img src={symbol} alt="" /></button>
   );
   // 打开时往左拖页面关上
   const [drag, setDrag] = useState(0);
@@ -281,7 +281,6 @@ function Shell({ onLogout, demoOrg }: { onLogout: () => void | Promise<void>; de
     if (!s.moved || e.clientX - s.x < -width / 4) setOpen(false);
   };
 
-  if (demoOrg && !/^\/(notes|tables|templates|spaces|org|members|usage)(\/|$)/.test(location)) return <Redirect to="/notes" replace />;
 
   // 从 App 打开的设置：只有那一节
   if (embedded() && location === "/settings") return <main className="main embed"><PageBoundary label={t("设置")}><EmbeddedSettings /></PageBoundary><RunNotices /></main>;
@@ -292,7 +291,7 @@ function Shell({ onLogout, demoOrg }: { onLogout: () => void | Promise<void>; de
       {/* 桌面：左侧栏；手机：只在看知识库文件树时从左边滑出 */}
       <Sidebar open={tree} adminOrg={adminOrg} demoReader={!!demoOrg} onLogout={onLogout} />
       {tree && <div className="scrim mobile-only" onClick={() => useSidebar.getState().setTree(false)} />}
-      {!demoOrg && <MobileMenu open={open} adminOrg={adminOrg} />}
+      <MobileMenu open={open} adminOrg={adminOrg} />
       <main className="main">
         {open && <div className="page-scrim mobile-only" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={() => { start.current = null; setDrag(0); }}
           role="button" aria-label={t("关闭主菜单")} />}
@@ -320,7 +319,7 @@ function Shell({ onLogout, demoOrg }: { onLogout: () => void | Promise<void>; de
           <Route path="/c/:id">{(p) => <ConversationsPage mode="open" id={p.id.toUpperCase()} menu={menu} />}</Route>
           <Route><ConversationsPage mode="home" menu={menu} /></Route>
         </Switch>
-        <MobileTabs libraryOnly={!!demoOrg} />
+        <MobileTabs />
       </main>
       <RunNotices />
       <ToastHost />
