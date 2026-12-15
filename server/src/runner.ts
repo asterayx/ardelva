@@ -868,7 +868,7 @@ export class Runner {
   // MARK: 工具
 
   private async tools(convId: string, run: RunRecord): Promise<AgentToolDef[]> {
-    if (run.localLibraryId && this.store.conversation(convId)?.subject?.kind === "folder") return [...this.h.extraTools(run),...(this.h.companyTools?.() ?? [])];
+    if (run.localLibraryId && this.store.conversation(convId)?.subject?.kind === "folder") return this.h.extraTools(run);
     if (this.deviceInputs.has(convId)) return [];
     const cached = this.toolCache.get(convId);
     if (cached && Date.now() - cached.at < 10 * 60_000) return cached.tools;

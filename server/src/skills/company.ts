@@ -96,7 +96,9 @@ export class CompanySkills {
     }
     if((await this.current(conv)).stamp!==current.stamp)throw new ToolError("复制文件期间企业资料或权限已变化，请重试");
   }
-  tools():AgentToolDef[]{return [{
+  tools():AgentToolDef[]{
+    if(!orgsEnabled(this.env)||this.env.ORG_SINGLE!=="on")return [];
+    return [{
     name:"company_skill_load",where:"server",sideEffect:false,untrusted:false,
     description:"直接加载有权访问的企业技能及最新参考资料，无需下载或导入个人库。企业品牌规范默认生效。只选择技能，不修改企业内容。",
     schema:Schema.object({name:Schema.string("企业技能完整标识 company:组织ID:技能ID"),file:Schema.string("可选：读取一个参考文本文件的相对路径")},["name"]),
