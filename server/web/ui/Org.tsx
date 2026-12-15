@@ -54,7 +54,7 @@ function useLoad<T>(request: (signal: AbortSignal) => Promise<T>) {
 
 // MARK: 设置页的一节
 
-export function OrgSection() {
+export function OrgSection({ shortcutOrg }: { shortcutOrg?: string }) {
   const [creating, setCreating] = useState<"blank" | "example" | null>(null);
   const [code, setCode] = useState("");
   const [, go] = useLocation();
@@ -92,7 +92,7 @@ export function OrgSection() {
         {mine.orgs.map((o) => (
           <Link key={o.id} href={`/org/${o.id}`} className="row row-button" style={{ alignItems: "center", textDecoration: "none", color: "inherit" }}>
             <span className="muted" style={{ display: "flex" }}><Building2 size={17} /></span>
-            <div className="row-main"><div className="row-title">{o.name}</div><div className="row-meta"><span>{roleLabel(o.role)}</span>{isAdmin(o.role)&&<span>{t("组织管理中心")}</span>}</div></div>
+            <div className="row-main"><div className="row-title">{o.name}</div><div className="row-meta"><span>{roleLabel(o.role)}</span>{o.id !== shortcutOrg && isAdmin(o.role) && <span>{t("组织管理中心")}</span>}</div></div>
             <ChevronRight size={16} className="muted" />
           </Link>
         ))}

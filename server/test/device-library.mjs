@@ -322,13 +322,16 @@ try{
  await picker.selectOption(org.id);
  await tree.getByText("成员名录",{exact:true}).waitFor();
  await page.locator(".menu-btn:visible").click();
- const admin=page.locator(".mmenu").getByRole("button",{name:"组织管理中心"});
+ assert.equal(await page.locator(".mmenu, .sidebar").getByText("组织管理中心").count(),0);
+ await page.locator(".mmenu-foot").getByRole("button",{name:"设置"}).click();
+ const admin=page.locator(".settings-admin").getByRole("link",{name:"组织管理中心"});
  await admin.click();
  await page.waitForURL(dev.base+"/org/"+org.id);
  await page.evaluate(async ()=>(await import("/web/lib/api.ts")).auth.logout());
  await page.goto("about:blank");
  await signIn("member");
- assert.equal(await page.locator(".mmenu").getByText("组织管理中心").count(),0);
+ await page.locator(".settings-page").waitFor();
+ assert.equal(await page.locator(".settings-page, .mmenu").getByText("组织管理中心").count(),0);
  await page.goto(dev.base+"/notes");
  await home.getByText("笔记库还是空的。",{exact:true}).waitFor();
  assert.equal(await home.locator(".ent-nav").count(),0);

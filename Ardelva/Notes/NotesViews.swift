@@ -519,6 +519,11 @@ struct NotesFolderView: View {
                         }
                         .contextMenu { itemMenu(it) }
                 }
+                if folder.isEmpty {
+                    PersonalUnfiled { item in
+                        row(item, depth: 1).contextMenu { itemMenu(item) }
+                    }
+                }
             }
         }
     }
@@ -840,6 +845,60 @@ private struct ResetTemplateDialog: ViewModifier {
 /// 导出的 PDF：生成好后弹出系统分享面板（存到「文件」、发给别人、打印）
 private struct PDFShare: Identifiable { let id = UUID(); let url: URL }
 
+/// 在独立导航栈中定位，不改变编辑器的返回历史或知识库筛选条件。
+private struct NotePathSheet: View {
+    @Environment(NotesStore.self) private var notes
+    @Environment(\.dismiss) private var dismiss
+    let file: String
+    let open: (String) -> Void
+
+    private var levels: [String] {
+        var paths = [""]
+        for name in file.split(separator: "/") {
+            paths.append(NotePaths.join(paths.last ?? "", String(name)))
+        }
+        return paths
+    }
+
+    var body: some View {
+        NavigationStack {
+            List(levels, id: \.self) { level in
+                NavigationLink(value: level) {
+                    Label(level.isEmpty ? String(localized: "个人知识库") : NotePaths.fileName(level),
+                          systemImage: level.isEmpty ? "books.vertical" : level == file ? "doc.text" : "folder")
+                }
+            }
+            .navigationTitle("文件路径")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
+            }
+            .navigationDestination(for: String.self) { level in
+                let folder = level == file ? NotePaths.parent(file) : level
+                let focus = levels.first { !$0.isEmpty && NotePaths.parent($0) == folder }
+                ScrollViewReader { reader in
+                    List(notes.children(of: folder)) { item in
+                        Group {
+                            if item.isDir {
+                                NavigationLink(value: item.path) { Label(item.name, systemImage: "folder") }
+                            } else if item.isMarkdown {
+                                Button { open(item.path) } label: { Label(item.name, systemImage: "doc.text") }
+                            } else {
+                                ShareLink(item: notes.url(item.path)) { Label(item.name, systemImage: "paperclip") }
+                            }
+                        }
+                        .listRowBackground(item.path == focus ? Color.accentColor.opacity(0.14) : Color.clear)
+                        .id(item.path)
+                    }
+                    .onAppear { if let focus { reader.scrollTo(focus, anchor: .center) } }
+                }
+                .navigationTitle(folder.isEmpty ? String(localized: "个人知识库") : NotePaths.fileName(folder))
+                .navigationBarTitleDisplayMode(.inline)
+            }
+        }
+    }
+}
+
 struct NoteDetailView: View {
     @Environment(\.isDetachedLibraryWindow) private var detached
     @State var path: String
@@ -853,6 +912,7 @@ struct NoteDetailView: View {
     @State private var text = ""
     @State private var loaded = false
     @State private var reading = false
+    @State private var showFilePath = false
     @State private var showBacklinks = false
     @State private var renaming: String?
     @State private var confirmReset = false
@@ -1156,7 +1216,7 @@ struct NoteDetailView: View {
         .navigationTitle(NotePaths.baseName(path))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            // 标题和 Claude App 一样：胶囊里上面是页面名，下面小字是上级页面或所在文件夹（代替原来的面包屑）
+            // 副标题可显示逻辑上级，点标题始终查看实际存放路径。
             ToolbarItem(placement: .principal) { titleCapsule }
             if NoteLang.isInspiration(path) {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -1673,7 +1733,20 @@ struct NoteDetailView: View {
         return NotePaths.parent(path)
     }
 
-    private var titleCapsule: some View { TitleCapsule(title: NotePaths.baseName(path), subtitle: subtitle) }
+    private var titleCapsule: some View {
+        Button { showFilePath = true } label: {
+            TitleCapsule(title: NotePaths.baseName(path), subtitle: subtitle, showsPath: true)
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("文件路径")
+        .help(path)
+        .sheet(isPresented: $showFilePath) {
+            NotePathSheet(file: path) { target in
+                showFilePath = false
+                if target != path { save(); nav.append(.note(target)) }
+            }
+        }
+    }
 
     /// 这篇笔记最近一次在服务器上的导出
     private var pdfJob: PdfExport? {

@@ -1,6 +1,7 @@
 import { ShareDialog } from "./LinkSharing";
 import { useEffect, useState, type ReactNode } from "react";
-import { Laptop, LogOut, Monitor, Smartphone, X } from "lucide-react";
+import { Link } from "wouter";
+import { Building2, ChevronRight, Laptop, LogOut, Monitor, Smartphone, X } from "lucide-react";
 import { API, type Me, type Session } from "../lib/api";
 import { useStore } from "../lib/store";
 import { ConfigSections } from "./ConfigEditors";
@@ -16,7 +17,7 @@ import { TopBar, errorText, formatTime, useConfirm } from "./common";
 
 const SAMPLE = t("**Ardelva** 会把回复排成适合阅读的样子。欧拉恒等式 $e^{i\\pi}+1=0$ 也能正常显示。\n\n- 中文使用思源宋体或思源黑体\n- 代码使用等宽字体：`const x = 1`");
 
-export function SettingsPage({ menu, onLogout }: { menu: ReactNode; onLogout: () => void }) {
+export function SettingsPage({ menu, onLogout, adminOrg }: { adminOrg?: string; menu: ReactNode; onLogout: () => void }) {
   const [sharing, setSharing] = useState(false);
   usePrefs();
 
@@ -40,6 +41,11 @@ export function SettingsPage({ menu, onLogout }: { menu: ReactNode; onLogout: ()
               }}>{label}</button>)}
             <button onClick={() => setSharing(true)}>{t("我的分享")}</button>
           </nav>
+          {adminOrg && <div className="list settings-admin">
+            <Link className="row row-button" href={`/org/${adminOrg}`}>
+              <Building2 size={18} /><span className="row-main">{t("组织管理中心")}</span><ChevronRight size={16} />
+            </Link>
+          </div>}
           {sharing && <ShareDialog close={() => setSharing(false)} />}
           <div id="settings-appearance" tabIndex={-1} className="section">
             <div className="section-head"><h2>{t("外观")}</h2></div>
@@ -78,7 +84,7 @@ export function SettingsPage({ menu, onLogout }: { menu: ReactNode; onLogout: ()
           </div>
 
           <div id="settings-account" tabIndex={-1}><AccountSection onLogout={onLogout} /></div>
-          <div id="settings-org" tabIndex={-1}><OrgSection /></div>
+          <div id="settings-org" tabIndex={-1}><OrgSection shortcutOrg={adminOrg} /></div>
           <CalendarSection />
           <MailSection />
           <BrandSection />

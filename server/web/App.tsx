@@ -1,3 +1,4 @@
+import { isAdmin } from "../src/org/model";
 import { SharedReader } from "./ui/LinkSharing";
 import { Component, Suspense, lazy, useEffect, useRef, useState, type FormEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { Redirect, Route, Switch, useLocation } from "wouter";
@@ -260,7 +261,7 @@ function Shell({ onLogout, demoOrg, userEmail }: { onLogout: () => void | Promis
   useEffect(() => { API.config().then((r) => adoptLanguage(r.config.settings.language)).catch(() => undefined); }, [configVersion, demoOrg]);
   const mine = useLibraryMemberships(configVersion);
   const first = mine?.single && mine.orgs[0];
-  const adminOrg = first && first.role !== "member" ? first.id : undefined;
+  const adminOrg = first && isAdmin(first.role) ? first.id : undefined;
   const menu = (
     <button className="icon-btn mobile-only menu-btn" onClick={() => setOpen(true)} aria-label={t("主菜单")}><img src={symbol} alt="" /></button>
   );
@@ -292,9 +293,9 @@ function Shell({ onLogout, demoOrg, userEmail }: { onLogout: () => void | Promis
     <LibraryDirectory mine={mine}>
     <div className={`shell ${open ? "menu-open" : ""} ${drag ? "dragging" : ""}`} style={drag ? { ["--menu-drag" as string]: `${drag}px` } : undefined}>
       {/* 桌面：左侧栏；手机：只在看知识库文件树时从左边滑出 */}
-      <Sidebar open={tree} adminOrg={adminOrg} demoReader={!!demoOrg} userEmail={userEmail} />
+      <Sidebar open={tree} demoReader={!!demoOrg} userEmail={userEmail} />
       {tree && <div className="scrim mobile-only" onClick={() => useSidebar.getState().setTree(false)} />}
-      <MobileMenu open={open} adminOrg={adminOrg} />
+      <MobileMenu open={open} />
       <main className="main">
         {open && <div className="page-scrim mobile-only" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={() => { start.current = null; setDrag(0); }}
           role="button" aria-label={t("关闭主菜单")} />}
@@ -316,7 +317,7 @@ function Shell({ onLogout, demoOrg, userEmail }: { onLogout: () => void | Promis
           <Route path="/calendar"><Redirect to={`/plan/calendar${window.location.search}`} replace /></Route>
           <Route path="/tasks"><PageBoundary label={t("定时任务")}><TasksPage menu={menu} /></PageBoundary></Route>
           <Route path="/stats"><PageBoundary label={t("运行统计")}><StatsPage menu={menu} /></PageBoundary></Route>
-          <Route path="/settings"><PageBoundary label={t("设置")}><SettingsPage menu={menu} onLogout={onLogout} /></PageBoundary></Route>
+          <Route path="/settings"><PageBoundary label={t("设置")}><SettingsPage adminOrg={adminOrg} menu={menu} onLogout={onLogout} /></PageBoundary></Route>
           <Route path="/org/:id">{(p) => <PageBoundary label={t("组织")}>{demoOrg ? <DemoWorkspace org={demoOrg} menu={menu}/> : <OrgPage key={p.id} id={p.id} menu={menu} />}</PageBoundary>}</Route>
           <Route path="/join/:code">{(p) => <PageBoundary label={t("组织")}><JoinPage key={p.code} code={p.code} menu={menu} /></PageBoundary>}</Route>
           <Route path="/c/:id">{(p) => <ConversationsPage mode="open" id={p.id.toUpperCase()} menu={menu} />}</Route>

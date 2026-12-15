@@ -2,11 +2,11 @@ import { InspirationButton } from "./notes/InspirationButton";
 // 手机上的主菜单（和 iOS App 的 PhoneMainMenu 一样，见 Ardelva/App/AppSidebar.swift；样子学 Claude 手机版）：
 // 点左上角的 Ardelva 图标，页面整体右移露出下面的主菜单。几块主要的去处在页面底部的四个图标里（MobileTabs），
 // 这里是：最上面置顶的笔记和对话，然后一排小图标（灵感、记忆、定时任务、运行统计），再下面是最近打开的笔记和对话。
-// 最下面左边是设置，右边是「新对话」。点页面露出的部分或往左拖关上。桌面上不显示（用左侧栏）。
+// 最下面左边是设置，右边是「新建」。点关闭、点页面露出的部分或往左拖关上。桌面上不显示（用左侧栏）。
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useLocation } from "wouter";
-import { Brain, AlarmClock, BarChart3, Building2, FilePlus, ListPlus, Settings, MessageSquare, Plus, Search, SquarePen, type LucideIcon } from "lucide-react";
+import { Brain, AlarmClock, BarChart3, FilePlus, ListPlus, Settings, MessageSquare, Plus, Search, X, SquarePen, type LucideIcon } from "lucide-react";
 import { useStore } from "../lib/store";
 import { useRecent } from "../lib/recent";
 import { usePins, type PinItem } from "../lib/pins";
@@ -23,7 +23,7 @@ const RECENT = 30;
 
 interface Row { key: string; href: string; title: string; kind: "note" | "conv"; id: string; icon?: string }
 
-export function MobileMenu({ open, adminOrg }: { open: boolean; adminOrg?: string }) {
+export function MobileMenu({ open }: { open: boolean }) {
   const [location, navigate] = useLocation();
   const version = useBuildVersion();
   const conversations = useStore((s) => s.conversations);
@@ -78,6 +78,7 @@ export function MobileMenu({ open, adminOrg }: { open: boolean; adminOrg?: strin
       <div className="mmenu-head">
         <span className="mmenu-brand">Ardelva</span>
         <button className="mmenu-round" onClick={() => setSearch(true)} aria-label={t("快速打开")}><Search size={20} /></button>
+        <button className="mmenu-round mmenu-close" onClick={close} aria-label={t("关闭主菜单")}><X size={20} /></button>
       </div>
       <div className="mmenu-scroll">
         {pinned.length > 0 && <>
@@ -90,11 +91,6 @@ export function MobileMenu({ open, adminOrg }: { open: boolean; adminOrg?: strin
             <button key={href} className={location.startsWith(href) ? "active" : ""} onClick={() => go(href)}><Icon size={20} strokeWidth={1.6} /><span>{label}</span></button>
           ))}
         </div>
-        {adminOrg && (
-          <button className={`mmenu-row ${location === "/org/" + adminOrg ? "active" : ""}`} onClick={() => go("/org/" + adminOrg)}>
-            <Building2 size={20} strokeWidth={1.6} /><span>{t("组织管理中心")}</span>
-          </button>
-        )}
         <div className="mmenu-label" role="heading" aria-level={2}>{t("最近")}</div>
         {recent.length === 0 && <p className="mmenu-empty">{t("打开过的笔记和对话会列在这里")}</p>}
         {recent.map(item)}
