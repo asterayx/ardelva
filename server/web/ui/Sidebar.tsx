@@ -8,7 +8,7 @@ import { LibraryNav } from "./notes/LibraryNav";
 import { useCallback, useEffect, useMemo, type PointerEvent as ReactPointerEvent } from "react";
 import { Link, useLocation } from "wouter";
 import {
-  LogOut, ShieldCheck, Building2, Brain, AlarmClock, BarChart3, Settings, NotebookPen, CalendarCheck, CalendarDays, FileText, MessagesSquare, MessageSquare,
+  Building2, Brain, AlarmClock, BarChart3, Settings, NotebookPen, CalendarCheck, CalendarDays, FileText, MessagesSquare, MessageSquare,
   ChevronDown, ChevronLeft, ChevronRight, Plus, FileUp, FolderPlus, Trash2, Settings2, Table2, SquarePen, Sun, ListTodo,
   type LucideIcon,
 } from "lucide-react";
@@ -38,7 +38,7 @@ const MODE_ITEMS: { mode: Mode; label: string; icon: LucideIcon }[] = [
   { mode: "plan", label: t("计划"), icon: CalendarCheck },
 ];
 
-export function Sidebar({ open, adminOrg, demoReader = false, onLogout }: { open: boolean; adminOrg?: string; demoReader?: boolean; onLogout?: () => void | Promise<void> }) {
+export function Sidebar({ open, adminOrg, demoReader = false, userEmail }: { open: boolean; adminOrg?: string; demoReader?: boolean; userEmail?: string | null }) {
   const connection = useStore((s) => s.connection);
   const version = useBuildVersion();
   const [location, navigate] = useLocation();
@@ -178,15 +178,17 @@ export function Sidebar({ open, adminOrg, demoReader = false, onLogout }: { open
       </div>
       <nav className="sidebar-nav">
         <InspirationButton />
-        {tools.map(({ href, label, icon: Icon, active }) => (
+        {tools.filter(tool=>!demoReader || tool.href!=="/settings").map(({ href, label, icon: Icon, active }) => (
           <Link key={href} href={href} title={label} aria-current={active ? "page" : undefined} className={`nav-item ${active ? "active" : ""}`}>
             <Icon size={16} strokeWidth={1.75} /><span>{label}</span>
           </Link>
         ))}
-        {demoReader && <button className="nav-item" onClick={() => void onLogout?.()}><LogOut size={16}/>{t("退出登录")}</button>}
       </nav>
       <div className={`conn ${connection}`}>
-        {demoReader ? <><ShieldCheck size={14}/>{t("只读管理员")}</> : <><i />{connection === "online" ? t("已连接") : connection === "connecting" ? t("正在连接…") : t("连接已断开，正在重试")}</>}
+        {demoReader ? <>
+          <Link href="/settings" className="icon-btn" title={t("设置")} aria-label={t("设置")} aria-current={location.startsWith("/settings")?"page":undefined}><Settings size={16}/></Link>
+          <span className="demo-account"><span>{t("只读管理员")}</span>{userEmail && <span className="demo-account-email" title={userEmail}>{userEmail}</span>}</span>
+        </> : <><i />{connection === "online" ? t("已连接") : connection === "connecting" ? t("正在连接…") : t("连接已断开，正在重试")}</>}
         {version && <span className="conn-ver" title={t("版本 {hash}，构建于 {time}", { hash: version.hash, time: new Date(version.builtAt).toLocaleString() })}>{version.hash.slice(0, 7)}</span>}
       </div>
       <ResizeHandle />

@@ -491,7 +491,7 @@ function CompanyResources({base,rooms,resource,open,native,demoReader}:{
     (row.room+"/"+row.title).toLowerCase().includes(filter.trim().toLowerCase()));
   return <div className="notes-home room-tree">
     <h1 className="page-title">{templates?t("企业模板"):t("企业技能")}</h1>
-    <p className="page-sub">{templates?t("新建文档时可选择有权访问的企业模板。"):t("成员可查阅技能说明，下载技能包后导入个人技能。生成时会跳过已有技能，不会自动启用。")}</p>
+    <p className="page-sub">{templates?t("新建文档时可选择有权访问的企业模板。"):t("有权限的成员可在个人助理中直接使用企业技能，企业更新后自动生效。企业品牌规范默认供全公司使用。")}</p>
     <div className="team-line">
       <input type="search" className="input" placeholder={t("按名字筛选")} value={filter} onChange={e=>search(e.target.value)}/>
       {current && <>

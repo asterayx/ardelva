@@ -58,13 +58,13 @@ test("03 同一附件并发写入后，已提交的哈希和字节一致", async
   assert.equal(new Set(revisions).size, revisions.length);
 });
 
-function agent() {
+function agent(overrides={}) {
   const store = new Store(fakeSql(), {defaultSearchMCP: false});
   store.init();
   const events = [];
   const runner = new Runner({
     store, env: {}, userId: () => "test", schedule() {}, emit(e) { events.push(e); },
-    finished() {}, pickDevice: () => null, isOnline: () => false,
+    finished() {}, pickDevice: () => null, isOnline: () => false, ...overrides,
   });
   runner.start("C", newMessage("user", {text: "test"}));
   return {runner, store, events};
@@ -87,6 +87,17 @@ test("04 工具晚于取消返回，不应恢复已经取消的运行", async ()
   await job;
   assert.equal(store.runLog(run.logId).status, "cancelled");
   assert.equal(store.run("C")?.state, undefined);
+});
+
+test("企业权限复核等待期间取消，不得开始工具副作用", async()=>{
+  let release,executed=false;
+  const {runner,store}=agent({beforeServerTool:()=>new Promise(resolve=>{release=resolve;})});
+  const run=store.run("C"), abort=new AbortController();
+  run.calls=[{id:"test",name:"write",arguments:"{}"}];store.saveRun(run);
+  runner.active.set("C",{abort,promise:Promise.resolve()});
+  const job=runner.executeCalls(run,[{where:"server",name:"write",run:async()=>{executed=true;return {text:"ok"};}}],abort.signal);
+  assert.ok(release);runner.cancel("C");release();await job;
+  assert.equal(executed,false);assert.equal(store.run("C"),null);
 });
 
 function exporter() {

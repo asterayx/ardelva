@@ -108,6 +108,9 @@ a:hover { text-decoration: underline; text-underline-offset: 2px; }
 .conn i { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); display: inline-block; }
 .conn.offline i { background: var(--danger); }
 .conn.connecting i { background: var(--warn); }
+.demo-account { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.demo-account-email { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.conn > .icon-btn, .conn-ver { flex-shrink: 0; }
 .conn-ver { margin-left: auto; font-family: var(--mono); font-size: 10.5px; opacity: 0.8; user-select: all; }
 
 .main { flex: 1; min-width: 0; display: flex; flex-direction: column; position: relative; }
@@ -1597,7 +1600,7 @@ html.print-page, html.print-page body, html.print-page #root { height: auto; min
 @media (max-width: 600px) { .kb-card-time { display: none; } }
 .kb-cards-empty { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 30px 0; color: var(--ink-3); }
 .kb-skills > .section { margin-top: 0; }
-.kb-skills > .section > .section-head { display: none; }
+.kb-skills > .section:not(.company-skills) > .section-head { display: none; }
 
 .sidebar-resize { position: absolute; top: 0; bottom: 0; right: -3px; width: 6px; cursor: col-resize; z-index: 5; touch-action: none; }
 .sidebar-resize:hover, body.sidebar-resizing .sidebar-resize { background: var(--accent-soft); }

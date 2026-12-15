@@ -1,3 +1,4 @@
+import { CompanySkillRepository } from "./companySkills";
 import { relevantPassages } from "../rag/compare";
 import { activeFact } from "./factPolicy";
 import { visibleTurns } from "./historyAccess";
@@ -339,6 +340,7 @@ export class Org extends DurableObject<Env> {
       return res;
     } catch (e) {
       if (e instanceof TableError) return fail(e.message, 400);
+      if (e instanceof SpaceError) return fail(e.message, e.status);
       if (!(e instanceof HttpError)) console.error("org", e);
       return fail((e as Error).message, e instanceof HttpError ? e.status : 500);
     } finally {
@@ -465,6 +467,33 @@ export class Org extends DurableObject<Env> {
           if (!member && this.addMember(b.user, l.role, "link")) this.sql.exec("UPDATE invite_links SET uses = uses + 1 WHERE id = ?", l.id);
           return json({ ok: true, org: { id: this.id, name: this.name, role: member?.role ?? l.role } });
         });
+      }
+      case "/internal/company-brand":
+      case "/internal/company-skills": {
+        if(this.env.ORG_SINGLE!=="on" || !spacesEnabled(this.env))return json(b.id?null:[]);
+        const identity=()=>{
+          const demo=this.demoMember(b);
+          const member=demo ?? this.member(String(b.userId??""));
+          if(!member)throw new HttpError("不是组织成员",403);
+          return {actor:demo?"demo-viewer":member.user_id,admin:isAdmin(member.role),demo:!!demo};
+        };
+        identity();
+        const owner=this.sql.exec<{user_id:string}>("SELECT user_id FROM members WHERE role='owner' AND status='active'").toArray()[0];
+        if(owner)this.ctx.storage.transactionSync(()=>this.spaces.ensureCompanyBrand(owner.user_id));
+        if(path==="/internal/company-brand") {
+          const me=identity();
+          return json({org:this.id,company:this.name,...this.ctx.storage.transactionSync(()=>this.spaces.companyBrandPage(me.actor,me.admin,me.demo,b.create===true))});
+        }
+        const readFile=async(space:string,id:string)=>{
+          const read=()=>{
+            const me=identity();
+            return this.spaces.run(me.actor,"GET",["spaces",space,"file",id],{},false,false,me.admin,undefined,me.demo);
+          };
+          const value=read();
+          return value instanceof ObjectFile ? (await this.spaceFiles.read(value,read)).bytes : (value as {bytes:string}).bytes;
+        };
+        const skills=new CompanySkillRepository(this.spaces,identity,this.id,this.name,readFile);
+        return json(b.id ? await skills.load(String(b.id)) : skills.list());
       }
       case "/internal/overlay": {
         const demo = this.demoMember(b);
