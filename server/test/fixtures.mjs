@@ -2,12 +2,12 @@
 import zlib from "node:zlib";
 
 /// 最小的 PDF：每页一段文字（空字符串 = 没有文字层的「扫描页」）
-export function makePDF(pages) {
+export function makePDF(pages, width = 300) {
   const objs = ["<< /Type /Catalog /Pages 2 0 R >>"];
   objs.push(`<< /Type /Pages /Kids [${pages.map((_, i) => `${3 + i * 2} 0 R`).join(" ")}] /Count ${pages.length} >>`);
   const fontId = 3 + pages.length * 2;
   pages.forEach((t, i) => {
-    objs.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents ${4 + i * 2} 0 R /Resources << /Font << /F1 ${fontId} 0 R >> >> >>`);
+    objs.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${width} 200] /Contents ${4 + i * 2} 0 R /Resources << /Font << /F1 ${fontId} 0 R >> >> >>`);
     const s = t ? `BT /F1 12 Tf 20 100 Td (${t}) Tj ET` : "";
     objs.push(`<< /Length ${s.length} >>\nstream\n${s}\nendstream`);
   });

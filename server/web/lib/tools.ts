@@ -10,7 +10,7 @@ const titles: Record<string, string> = {
   search_web: "搜索", fetch_webpage: "阅读网页", get_current_datetime: "查看时间", get_current_location: "获取位置",
   calendar_create_event: "添加日程", calendar_list_events: "查看日程", reminders_create: "添加提醒事项",
   reminders_list: "查看提醒事项", reminders_complete: "完成提醒事项", schedule_notification: "设置通知",
-  clipboard_read: "读取剪贴板", clipboard_write: "写入剪贴板", open_url: "打开链接", create_file: "生成文件",
+  clipboard_read: "读取剪贴板", clipboard_write: "写入剪贴板", open_url: "打开链接", create_file: "生成文件", read_attachment: "读取附件",
   http_request: "发送请求", search_places: "搜索地点", geocode: "查找地址", travel_time: "估算路程",
   memory_search: "查找记忆", memory_save: "记住", memory_update: "更新记忆", memory_delete: "删除记忆",
   run_python: "运行代码", schedule_task: "创建定时任务", list_scheduled_tasks: "查看定时任务",
@@ -37,7 +37,7 @@ export function toolIcon(name: string): LucideIcon {
   if (name === "schedule_notification") return Bell;
   if (name.startsWith("reminders_")) return ListChecks;
   if (name.startsWith("clipboard_")) return ClipboardCopy;
-  if (name === "create_file") return FileText;
+  if (name === "create_file" || name === "read_attachment") return FileText;
   if (name === "http_request") return ArrowUpDown;
   if (name.startsWith("memory_")) return Brain;
   if (name === "run_python") return Code2;

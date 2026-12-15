@@ -26,6 +26,7 @@ enum ToolPresentation {
         case "memory_save": return String(localized: "记住")
         case "memory_update": return String(localized: "更新记忆")
         case "memory_delete": return String(localized: "删除记忆")
+        case "read_attachment": return String(localized: "读取附件")
         case "note_read": return String(localized: "读取笔记")
         case "run_python": return String(localized: "运行代码")
         case "schedule_task": return String(localized: "创建定时任务")
@@ -48,7 +49,7 @@ enum ToolPresentation {
         case "schedule_notification": return "bell"
         case let n where n.hasPrefix("reminders_"): return "checklist"
         case let n where n.hasPrefix("clipboard_"): return "doc.on.clipboard"
-        case "create_file": return "doc"
+        case "create_file", "read_attachment": return "doc"
         case "http_request": return "arrow.up.arrow.down"
         case let n where n.hasPrefix("memory_"): return "brain"
         case "run_python": return "chevron.left.forwardslash.chevron.right"

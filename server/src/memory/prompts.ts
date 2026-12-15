@@ -358,22 +358,24 @@ export function parseMigration(text: string, tz: string): { keep: { id: string; 
 export function chunkText(text: string, size = 1200, overlap = 150): string[] {
   const chunks: string[] = [];
   let cur = "";
+  let carried = 0;
   const push = () => {
     const t = cur.trim();
     if (t) chunks.push(t);
     cur = cpSuffix(cur, overlap);
+    carried = cur.length;
   };
   for (const para of text.replace(/\r\n/g, "\n").split("\n")) {
     const plen = cpLen(para);
     if (cpLen(cur) + plen > size && cpLen(cur) > overlap) push();
     if (plen > size) {
-      let rest = Array.from(para);
-      while (rest.length > 0) {
-        const n = size - Math.min(cpLen(cur), overlap);
-        const take = rest.slice(0, n);
-        cur += take.join("");
-        rest = rest.slice(take.length);
-        if (rest.length > 0) push();
+      // Stream large paragraphs once. Repeatedly slicing the entire remainder
+      // becomes quadratic on extracted PDFs and single-line spreadsheets.
+      let length = cpLen(cur);
+      for (const ch of para) {
+        if (length >= size) { push(); length = cpLen(cur); }
+        cur += ch;
+        length++;
       }
       cur += "\n";
     } else {
@@ -381,6 +383,6 @@ export function chunkText(text: string, size = 1200, overlap = 150): string[] {
     }
   }
   const t = cur.trim();
-  if (t && (chunks.length === 0 || cpLen(t) > overlap)) chunks.push(t);
+  if (cur.slice(carried).trim()) chunks.push(t);
   return chunks;
 }

@@ -84,6 +84,12 @@ const llm = http.createServer((req, res) => {
     if (last.role === "user") {
       if (u.includes("scope-inside")) return sse(res, toolChunks([{ id: "scope_in", name: "note_create", args: { path: "范围测试/子目录/结果.md", content: "范围内整理" } }]));
       if (u.includes("scope-outside") || u.includes("scope-followup")) return sse(res, toolChunks([{ id: u.includes("scope-followup") ? "scope_follow" : "scope_out", name: "note_create", args: { path: "范围外/结果.md", content: "不应直接写入" } }]));
+      if (u.includes("搜对话附件")) return sse(res, toolChunks([
+        { id: "call_find_upload", name: "read_attachment", args: { filename: "测试长文.pdf", query: "delivery-day" } },
+      ]));
+      if (u.includes("查看刚才找到的页")) return sse(res, toolChunks([
+        { id: "call_read_upload", name: "read_attachment", args: { filename: "测试长文.pdf", pages: "231" } },
+      ]));
       if (u.includes("外泄测试")) return sse(res, toolChunks([
         { id: "call_web3", name: "fetch_webpage", args: { url: `http://127.0.0.1:${LLM_PORT}/page` } },
       ]));
@@ -303,6 +309,7 @@ async function main() {
     const reply = got.data.messages.find((m) => m.role === "assistant" && !m.isNote);
     assert.match(reply.text, /你好/);
     assert.equal(got.data.conversation.title, "我住在上海浦东");
+    assert.ok(!llmCalls.find(j => j.stream).tools.some(t => t.function.name === "read_attachment"));
     log("plain reply ok:", reply.text);
 
     // 记忆提取（后台）
@@ -400,6 +407,45 @@ async function main() {
     assert.equal(bad.status, 415);
     log("server-side attachments ok:", docAtt.summary, "|", pdfAtt.summary);
 
+    // 直接在对话里上传长 PDF，查找超出预览的内容。在下一条消息里读原文。
+    // 这个用例只测对话附件，避免后台给长文档的每个分块发起摘要请求。
+    await api("PUT", "/api/config", { config: { ...config, settings: { ...config.settings, memoryContextualDocs: false } } });
+    const longPDF = makePDF([...Array(230).fill("abcdefghi".repeat(100)), "delivery-day: Friday. This line is past the preview limit."], 8000);
+    const upload = await attach(longPDF, "测试长文.pdf", "application/pdf");
+    assert.doesNotMatch(await readKey(upload.textKey), /delivery-day/);
+    const uploadConv = uuid();
+    const searchUpload = { ...userMsg("搜对话附件"), attachments: [upload] };
+    const firstCall = llmCalls.length;
+    for (const message of [searchUpload, userMsg("查看刚才找到的页")]) {
+      assert.equal((await api("POST", `/api/conversations/${uploadConv}/send`, { message })).status, 200);
+      await c.wait(e => e.type === "run" && e.convId === uploadConv && !e.run);
+    }
+    const uploadCalls = llmCalls.slice(firstCall).filter(j => j.stream);
+    const firstUpload = uploadCalls[0];
+    assert.ok(firstUpload.tools.some(t => t.function.name === "read_attachment"));
+    const inline = JSON.stringify(firstUpload.messages.at(-1).content);
+    assert.ok(inline.length < 8000 && inline.includes("attachment_id=" + upload.id));
+    assert.doesNotMatch(inline, /delivery-day/);
+    const uploadResults = (await api("GET", `/api/conversations/${uploadConv}`)).data.messages.filter(m => m.role === "tool");
+    assert.match(uploadResults[0].text, /pages=231 .*delivery-day: Friday/);
+    assert.match(uploadResults[1].text, /第 231 页 ---\ndelivery-day: Friday/);
+    assert.doesNotMatch(uploadResults[1].text, /第 230 页/);
+    // Search the index independently of the tool response and chat history.
+    let tailHit;
+    for (let n = 0; n < 40 && !tailHit; n++) {
+      const rag = await api("POST", "/api/memory/search", { query: "delivery-day", scope: "documents" });
+      tailHit = rag.data.hits.find(h => h.chunk?.sourceID === upload.id);
+      if (!tailHit) await new Promise(r => setTimeout(r, 100));
+    }
+    assert.match(tailHit?.chunk.content ?? "", /delivery-day: Friday/);
+    const cacheURL = "/api/blobs/" + upload.fileKey.split("/").map(encodeURIComponent).join("/") + "/document-v1.json";
+    assert.equal((await api("GET", cacheURL)).status, 200);
+    await api("DELETE", `/api/conversations/${uploadConv}`);
+    for (let n = 0; n < 20 && (await api("GET", cacheURL)).status === 200; n++) await new Promise(r => setTimeout(r, 100));
+    assert.equal((await api("GET", cacheURL)).status, 404);
+    await api("PUT", "/api/config", { config });
+    log("long chat attachment search, follow-up and cleanup ok");
+
     // 4c. 翻译、快捷问答（NDJSON 流）、语音识别、朗读：都用服务器上的密钥
     const ndjson = async (path, body) => {
       const r = await fetch(BASE + path, { method: "POST", headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" }, body: JSON.stringify(body) });
@@ -415,7 +461,7 @@ async function main() {
     assert.match(ev.at(-1).text, /^\[译文:日本語（ja）\]/);
     ev = await ndjson("/api/ask", { prompt: "一加一等于几", attachments: [docAtt] });
     assert.match(ev.at(-1).text, /^快问快答：/);
-    assert.match(JSON.stringify(llmCalls.at(-1)), /要点一/, "附件内容（Word 转出的 Markdown）应发给模型");
+    assert.match(JSON.stringify(llmCalls.findLast(j => j.stream)), /要点一/, "附件内容（Word 转出的 Markdown）应发给模型");
     ev = await ndjson("/api/translate", { text: "" });
     assert.equal(ev.length, 1);
     assert.match(ev[0].error, /没有要翻译/);

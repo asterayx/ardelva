@@ -3,6 +3,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { processAttachment, kindOf, AttachmentError, type AttachmentDeps } from "../src/attach";
+import { preparePages, readDocument } from "../src/tools/document";
+import { pdfText } from "../src/attach";
 import { walkXML } from "../src/attach/office";
 import { makeFile } from "../src/export";
 import type { RunResult, SandboxHandle } from "../src/tools/sandbox";
@@ -158,6 +160,21 @@ test("PDF：文字层；扫描页交给沙盒渲染和 OCR", async () => {
   assert.equal(a.summary, "PDF · 2 页 · 1 页扫描件已 OCR");
   assert.deepEqual(sandboxRuns, [{ ok: true, error: null }]);
   assert.ok(box.runs.some((r) => r.endsWith("-rm")), "处理完删除临时目录");
+});
+
+test("PDF：扫描页超过 30 页时指出未识别范围，按页补识别，复用已获得的文字", async () => {
+  const box = new FakeBox();
+  const { d, sandboxRuns } = deps(box);
+  const data = makePDF(Array(33).fill(""));
+  const { document } = await pdfText(data, d);
+  assert.deepEqual(document.pending, [31, 32, 33]);
+  assert.match(readDocument("", document, { query: "未出现" }), /31、32、33.*OCR/);
+  const args = { pages: "31-32", query: "扫描第32页" };
+  assert.equal(await preparePages(document, args, async () => data, d), true);
+  assert.deepEqual(document.pending, [33]);
+  assert.match(readDocument("", document, args), /pages=32 .*扫描第32页/);
+  assert.equal(await preparePages(document, args, async () => data, d), false);
+  assert.equal(sandboxRuns.length, 2);
 });
 
 test("PDF：没有沙盒时照样提取文字，扫描页标注出来", async () => {

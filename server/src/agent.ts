@@ -1,3 +1,4 @@
+import { uploadIndexText } from "./attach/indexText";
 import { CompanySkills } from "./skills/company";
 import { compareEvidence, comparisonRequest } from "./rag/compare";
 import { applyReplicaUpload, type UploadBatch, tablePage, type Change as TableChange } from "./tables/replica";
@@ -40,6 +41,7 @@ import { applyOps, obsoleteSecrets, publicConfig, type ConfigOp } from "./config
 import type { ClientToolSpec } from "./types";
 import { ApiLog, installApiTracking, withApiLabel, withApiSink } from "./apilog";
 import type { ApprovalBody, DeviceInfo, HelloAck, SandboxStats, ToolResultBody } from "./protocol";
+import { chatDocumentKey, processChatAttachment } from "./attach/chat";
 import { AttachmentError, processAttachment } from "./attach";
 import { renderPDF } from "./notes/pdf";
 import type { PdfExport } from "./notes/pdfexports";
@@ -144,10 +146,9 @@ export class UserAgent extends DurableObject<Env> {
       config: () => this.store.config(),
       secret: (k) => this.secret(k),
       complete: (system, user) => this.completeForMemory(system, user),
-      readText: async (key) => {
-        const b = await this.readBlob(key);
-        return b ? new TextDecoder().decode(b) : null;
-      },
+      readText: key => uploadIndexText(this.userId, key, k => this.readBlob(k)),
+      attachments: convId => this.store.conversationAttachments(convId),
+      transaction: work => ctx.storage.transactionSync(work),
       note: (convId, text) => {
         if (convId && this.store.conversation(convId)) {
           const m = newMessage("assistant", { text, isNote: true });
@@ -264,7 +265,7 @@ export class UserAgent extends DurableObject<Env> {
         this.ctx.waitUntil(this.notes.pdfExports?.runDue().catch((e) => console.error("pdf export", e)) ?? Promise.resolve());
         this.ctx.waitUntil(this.wakeAt(Date.now() + 6 * 60_000));
       },
-      extract: (data, filename, type) => processAttachment(data, filename, type, this.attachmentDeps(`u/${this.userId}/notes-x/${crypto.randomUUID()}/`)),
+      extract: (data, filename, type, capture) => processAttachment(data, filename, type, { ...this.attachmentDeps(`u/${this.userId}/notes-x/${crypto.randomUUID()}/`), capture }),
       conversation: (id) => {
         const conv = this.store.conversation(id);
         return conv ? { conv, messages: this.store.messages(id) } : null;
@@ -1076,7 +1077,7 @@ export class UserAgent extends DurableObject<Env> {
     const keys = new Set<string>();
     for (const m of messages) {
       for (const a of m.attachments ?? []) {
-        for (const k of [a.fileKey, a.textKey, ...(a.imageKeys ?? [])]) if (k) keys.add(k);
+        for (const k of [a.fileKey, a.textKey, chatDocumentKey(a, this.userId), ...(a.imageKeys ?? [])]) if (k) keys.add(k);
       }
       for (const f of m.files ?? []) if (f.remoteKey) keys.add(f.remoteKey);
     }
@@ -1100,7 +1101,8 @@ export class UserAgent extends DurableObject<Env> {
   private attachmentDeps(prefix = `u/${this.userId}/att/${crypto.randomUUID()}/`) {
     return {
       put: async (name: string, data: Uint8Array | string, contentType: string) => {
-        const key = prefix + name.replace(/[\/\\]/g, "_").slice(0, 200);
+        // 上传文件名最多 200 个字符，给 .txt、.md 等派生文件后缀保留空间，避免覆盖原件。
+        const key = prefix + name.replace(/[\/\\]/g, "_").slice(0, 240);
         await this.env.FILES.put(key, data, { httpMetadata: { contentType } });
         return key;
       },
@@ -1683,7 +1685,7 @@ export class UserAgent extends DurableObject<Env> {
       const type = (req.headers.get("content-type") ?? "application/octet-stream").split(";")[0].trim().toLowerCase();
       try {
         const data = new Uint8Array(await req.arrayBuffer());
-        const att = await processAttachment(data, filename, type, this.attachmentDeps());
+        const att = await processChatAttachment(data, filename, type, this.attachmentDeps(), this.env.FILES, this.userId);
         // 附件下面的一行说明（「PDF · 3 页」）按用户的语言
         return json({ ...att, summary: att.summary && this.trError(att.summary) });
       } catch (e) {

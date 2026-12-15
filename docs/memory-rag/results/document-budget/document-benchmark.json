@@ -1,0 +1,82 @@
+{
+  "chars": 215000,
+  "bytes": 644014,
+  "topics": 43,
+  "results": [
+    {
+      "mode": "prefix60k",
+      "parts": 60,
+      "vectors": 60,
+      "keyword": [
+        true,
+        false,
+        false
+      ],
+      "covered": 12,
+      "storage": 507904,
+      "GBperGB": 0.79,
+      "ms": 24.57,
+      "msPerMB": 38.15
+    },
+    {
+      "mode": "prefix200k",
+      "parts": 200,
+      "vectors": 200,
+      "keyword": [
+        true,
+        true,
+        false
+      ],
+      "covered": 40,
+      "storage": 1695744,
+      "GBperGB": 2.63,
+      "ms": 102.84,
+      "msPerMB": 159.69
+    },
+    {
+      "mode": "first60",
+      "parts": 215,
+      "vectors": 60,
+      "keyword": [
+        true,
+        true,
+        true
+      ],
+      "covered": 12,
+      "storage": 1187840,
+      "GBperGB": 1.84,
+      "ms": 86.5,
+      "msPerMB": 134.32
+    },
+    {
+      "mode": "spread60",
+      "parts": 215,
+      "vectors": 60,
+      "keyword": [
+        true,
+        true,
+        true
+      ],
+      "covered": 43,
+      "storage": 1187840,
+      "GBperGB": 1.84,
+      "ms": 107.24,
+      "msPerMB": 166.52
+    },
+    {
+      "mode": "full",
+      "parts": 215,
+      "vectors": 215,
+      "keyword": [
+        true,
+        true,
+        true
+      ],
+      "covered": 43,
+      "storage": 1822720,
+      "GBperGB": 2.83,
+      "ms": 100.64,
+      "msPerMB": 156.28
+    }
+  ]
+}

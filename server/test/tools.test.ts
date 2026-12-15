@@ -1,3 +1,4 @@
+import { readWebPage } from "../src/tools/web";
 import { MCPClient } from "../src/tools/mcp";
 import { preferredSearch } from "../src/tools/parallel";
 // 服务端工具测试：用本地 node:http 模拟各个第三方接口和 MCP 服务器。
@@ -94,12 +95,12 @@ test("serverTools：内置开关、自定义工具去重、地图服务选择", 
   });
   let names = serverTools(cfg).map((t) => t.name);
   // Apple 地图是当前地图服务（第一个）→ 服务端不提供地点工具
-  assert.deepEqual(names, ["get_current_datetime", "search_web", "fetch_webpage", "create_file", "http_request", "my_api"]);
+  assert.deepEqual(names, ["get_current_datetime", "search_web", "fetch_webpage", "create_file", "http_request", "read_attachment", "my_api"]);
   for (const t of serverTools(cfg)) assert.equal(t.where, "server");
 
   cfg = { ...cfg, activeServiceIDs: { maps: "m2" }, settings: { ...cfg.settings, disabledBuiltins: ["files", "http"] } };
   names = serverTools(cfg).map((t) => t.name);
-  assert.deepEqual(names, ["get_current_datetime", "search_web", "fetch_webpage", "search_places", "geocode", "my_api", "http_request"]);
+  assert.deepEqual(names, ["get_current_datetime", "search_web", "fetch_webpage", "search_places", "geocode", "read_attachment", "my_api", "http_request"]);
   // 只有一个服务端可用的地图服务 → 没有 engine 参数
   const sp = tool(serverTools(cfg), "search_places").schema as any;
   assert.equal(sp.properties.engine, undefined);
@@ -258,8 +259,17 @@ test("fetch_webpage：网上的 PDF 在服务器上解析全文（即使选了 J
   assert.match(out.text, /--- 第 1 页 ---\nFirst page[\s\S]*--- 第 2 页 ---\nSecond page explains the job differences/);
   assert.ok(!log.slice(before).some((l) => l.url.startsWith("/http")), "PDF 不交给 Jina");
   const local = configWith({});
+  const imported = await readWebPage(new URL(base + "/download"), local, ctx(local));
+  assert.deepEqual(Object.keys(imported).sort(), ["content", "source", "title"]);
   const out2 = await tool(serverTools(local), "fetch_webpage").run!({ url: base + "/download" }, ctx(local));
   assert.match(out2.text, /Second page explains/);
+  const read = tool(serverTools(local), "fetch_webpage");
+  const page = await read.run!({ url: base + "/download", pages: "2" }, ctx(local));
+  assert.match(page.text, /Second page explains/);
+  assert.doesNotMatch(page.text, /First page/);
+  const results = await read.run!({ url: base + "/download", query: "DIFFERENCES" }, ctx(local));
+  assert.match(results.text, /pages=2 .*job differences/);
+  assert.equal(log.slice(before).filter(l => l.url === "/download").length, 1);
 });
 
 test("fetch_webpage：长内容分段读，offset 接着读，翻页不重新下载", async () => {
