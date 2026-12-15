@@ -224,6 +224,7 @@ struct NotesFolderView: View {
             }
         }
         .listStyle(.plain)
+        .environment(\.compactLibraryPath, $path)
         .overlay {
             if workspace == nil && folder.isEmpty && notes.items.isEmpty && query.isEmpty && cloud.api == nil {
                 ContentUnavailableView {
@@ -364,6 +365,37 @@ struct NotesFolderView: View {
         }
     }
 
+    @ViewBuilder private var personalSyncNotice: some View {
+        let count = notes.pendingSyncCount(organization: selectedOrg)
+        if count != nil || notes.syncFailure != nil {
+            HStack(alignment: .top, spacing: 12) {
+                VStack(alignment: .leading, spacing: 6) {
+                    if let count {
+                        DisclosureGroup {
+                            ForEach(notes.pendingChanges.values.sorted { $0.path < $1.path }, id: \.generation) { item in
+                                Label(item.path, systemImage: item.deleted ? "trash" : "doc")
+                                    .textSelection(.enabled)
+                            }
+                        } label: {
+                            Label("本机待同步 \(count) 项", systemImage: "icloud.and.arrow.up")
+                        }
+                    }
+                    if let failure = notes.syncFailure {
+                        Label("笔记同步失败：\(failure)", systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(.orange).textSelection(.enabled)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if notes.isSyncing {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Button("重试") { Task { await notes.sync() } }.buttonStyle(.borderless)
+                }
+            }
+            .appFont(.footnote)
+        }
+    }
+
     @ViewBuilder private var libraryNotices: some View {
         if folder.isEmpty, let n = notes.pendingMassDelete {
             // 本机一下子少了很多文件：问清楚再从服务器上删除
@@ -378,9 +410,8 @@ struct NotesFolderView: View {
                 .buttonStyle(.bordered)
             }
         }
-        if folder.isEmpty && notes.pendingCount > 0 {
-            Label("本机待同步 \(notes.pendingCount) 项", systemImage: "icloud.and.arrow.up")
-                .appFont(.footnote).foregroundStyle(Theme.secondaryInk)
+        if folder.isEmpty, cloud.api != nil, selectedOrg == nil {
+            personalSyncNotice
         }
         if folder.isEmpty && !notes.blockedPaths.isEmpty {
             DisclosureGroup("未能同步的文件") {

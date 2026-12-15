@@ -60,6 +60,7 @@ export interface Env {
   MRAG_QWEN_INDEX?: string;
   PERSONAL_STORAGE?: "local" | "server" | "sync";
   DEMO_SSO?: string;
+  DEMO_PERSONAL_SYNC_DOMAINS?: string;
   DEMO_REVISION?: string;
   DEMO_PROBE?: string;
   ORG_CREATE?: string;

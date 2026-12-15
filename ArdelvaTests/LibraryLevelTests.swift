@@ -12,6 +12,16 @@ final class LibraryLevelTests: XCTestCase {
         XCTAssertFalse(NoteLang.isInspiration("灵感集/测试.md"))
     }
 
+    func testPendingChangesOnlyAppearInSyncingPersonalLibrary() {
+        for mode in [PersonalLibraryMode.unknown, .local, .awaitingLink("account")] {
+            XCTAssertNil(mode.pendingSyncCount(14, organization: nil))
+        }
+        let mode = PersonalLibraryMode.sync
+        XCTAssertNil(mode.pendingSyncCount(14, organization: "org"))
+        XCTAssertEqual(mode.pendingSyncCount(14, organization: nil), 14)
+        XCTAssertNil(mode.pendingSyncCount(0, organization: nil))
+    }
+
     func testLibraryChoiceRequiresCurrentMembership() throws {
         let membership = try JSONDecoder().decode(LibraryMembership.self, from: Data("""
         {"orgs":[{"id":"a","name":"A"},{"id":"b","name":"B"}]}

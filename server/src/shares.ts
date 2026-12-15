@@ -39,7 +39,8 @@ export async function openShare(env: Env, key: unknown, viewer?: string, proof: 
 export class Shares {
   private access: LinkAccess;
   constructor(private sql: SqlStorage, private env: Env, private uid: string, private address: string,
-    private store: Store, private notes: () => NotesService, private storage: DurableObjectStorage) {
+    private store: Store, private notes: () => NotesService, private storage: DurableObjectStorage,
+    private demoPersonalAccount: () => boolean = () => false) {
     sql.exec(`CREATE TABLE IF NOT EXISTS share_links (
       id TEXT PRIMARY KEY, digest TEXT UNIQUE NOT NULL, kind TEXT NOT NULL, source TEXT NOT NULL,
       mode TEXT NOT NULL, title TEXT NOT NULL, org TEXT, public INTEGER NOT NULL,
@@ -96,10 +97,15 @@ export class Shares {
     return sha256(seed + "." + id + (nonce?"."+nonce:""));
   }
   private async options(includeOwned = false) {
+    // SSO readers cannot publish into the demo company. Check the owner again
+    // on every read so a revoked domain cannot keep serving a public link.
+    if (this.env.DEMO_SSO === "on" && this.demoPersonalAccount()) {
+      return {orgs: [] as OrgSummary[], publicAllowed: publicLinks(this.env), active: new Set<string>()};
+    }
     const { orgs } = orgsEnabled(this.env)
       ? await call<{ orgs: OrgSummary[] }>(directoryStub(this.env), "/internal/orgs-of", { userId: this.uid })
       : { orgs: [] };
-    const enabled = publicLinks(this.env) && (!this.env.DEFAULT_ORG || orgs.length > 0);
+    const enabled = this.env.DEMO_SSO !== "on" && publicLinks(this.env) && (!this.env.DEFAULT_ORG || orgs.length > 0);
     const checks = includeOwned || enabled
       ? await Promise.all(orgs.map(o => this.org(o.id, includeOwned ? "owned" : "policy"))) : [];
     return {

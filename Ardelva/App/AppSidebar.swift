@@ -1716,8 +1716,7 @@ private struct PhoneTabBar: View {
             tab("今日手帐", icon: nil, active: onToday, action: openDaily)
         }
         .padding(.horizontal, 12)
-        .padding(.top, 6)
-        .padding(.bottom, 2)
+        .padding(.vertical, 4)
         .background(Theme.surface)
         .overlay(alignment: .top) { Divider() }
         // 记下知识库停在哪篇（宽屏侧栏也用这个）
@@ -1732,23 +1731,17 @@ private struct PhoneTabBar: View {
     /// icon 为 nil 时是「今日手帐」：日历上写着今天几号
     private func tab(_ title: LocalizedStringKey, icon: String?, active: Bool, running: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(spacing: 2) {
-                Group {
-                    if let icon {
-                        Image(systemName: icon).font(.system(size: 19, weight: .medium))
-                    } else {
-                        TodayGlyph()
-                    }
+            Group {
+                if let icon {
+                    Image(systemName: icon).font(.system(size: 19, weight: .medium))
+                } else {
+                    TodayGlyph()
                 }
-                .frame(width: 48, height: 30)
-                .background(active ? Theme.actionBackground : Color.clear, in: Capsule())
-                .overlay(alignment: .topTrailing) {
-                    if running { Circle().fill(Theme.action).frame(width: 7, height: 7).offset(x: -5, y: 2) }
-                }
-                Text(title)
-                    .appFont(.caption2, weight: active ? .semibold : .medium)
-                    .lineLimit(1).minimumScaleFactor(0.75)
-                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+            }
+            .frame(width: 48, height: 34)
+            .background(active ? Theme.actionBackground : Color.clear, in: Capsule())
+            .overlay(alignment: .topTrailing) {
+                if running { Circle().fill(Theme.action).frame(width: 7, height: 7).offset(x: -5, y: 4) }
             }
             .foregroundStyle(active ? Theme.action : Theme.secondaryInk)
             .animation(.easeOut(duration: 0.2), value: active)

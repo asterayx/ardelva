@@ -257,6 +257,8 @@ export async function testDemo(base,token,setUser,loginPhone) {
     assert.equal((await phone.api("GET",root+"/detail/"+brandPage.id)).status,200);
     assert.equal((await phone.api("POST",root+"/create",{kind:"note",title:"mobile write"})).status,403);
     assert.equal(me.personalStorage,"local");
+    assert.equal((await (await api("/links")).json()).publicAllowed,false);
+    assert.equal((await phone.api("POST","/notes/tasks/feed",{})).status,403);
     assert.equal((await (await api(o)).json()).role,"admin");
     for(const room of rooms){
       const s=await (await api(o+"/spaces/"+room.id)).json();
@@ -324,10 +326,103 @@ export async function testDemo(base,token,setUser,loginPhone) {
       return (await api("GET","/notes?since=0")).changes.some(n=>n.path==="助理保存.md" || n.path==="私人测试.md");
     }),false);
     assert.deepEqual((await (await api(root+"/knowledge-history")).json()).turns,[]);
+    await testPersonalSync(b, base, root, setUser, loginPhone);
     assert.deepEqual(await owner(o+"/members"),before);
     console.log("Demo administrator token login/write, SSO, assistant, plan, managed model and account isolation, local personal CRUD/persistence, viewer isolation, dashboard, members, spaces, table and logout passed");
   }catch(e){
     console.error(failures,(await p.locator("body").innerText()).slice(0,500));
     throw e;
   }finally{await b.close();await new Promise(resolve=>model.close(resolve))}
+}
+
+// One subject across the browser and the device session, without joining the demo company.
+async function testPersonalSync(b, base, root, setUser, loginPhone) {
+  const web = await b.newPage({locale:"zh-CN"});
+  const settings = await b.newPage({locale:"zh-CN"});
+  const member = {sub:"sync-user",email:"test@ardelva.com",name:"Sync"};
+  try {
+    setUser(member);
+    await web.goto(base+"/auth/login?return=/notes");
+    await web.locator(".notes-home").waitFor();
+    const me = async () => (await web.request.get(base+"/api/me")).json();
+    const local = await me();
+    assert.equal(local.personalStorage,"local");
+    await web.evaluate(async () => {
+      const {api} = await import("/web/lib/api.ts");
+      await api("PUT","/notes/file",{path:"local.md",baseRev:0,content:"local draft"});
+    });
+    setUser({...member,email_verified:true});
+    await web.goto(base+"/auth/login?return=/notes");
+    await web.locator(".notes-home").waitFor();
+    const linked = await me();
+    assert.equal(linked.userId,local.userId);
+    assert.equal(linked.personalStorage,"sync");
+    const phone = await loginPhone();
+    const appMe = await (await phone.api("GET","/me")).json();
+    assert.equal(appMe.userId,linked.userId);
+    assert.equal(appMe.personalStorage,"sync");
+    const mac = await loginPhone("mac");
+    assert.equal((await (await mac.api("GET","/me")).json()).userId,linked.userId);
+    assert.equal((await mac.api("POST","/handoff",{path:"/settings?embed=1#calendar"})).status,200);
+    assert.equal((await mac.api("GET","/skills")).status,200);
+    assert.equal((await phone.api("POST",root+"/create",{kind:"note",title:"denied"})).status,403);
+    assert.equal((await phone.api("POST","/shares",{})).status,403);
+    assert.equal((await phone.api("POST","/personal/tables",{since:0})).status,200);
+    const manifest = async () => (await (await phone.api("GET","/notes?since=0")).json()).changes;
+    await web.waitForFunction(async () => (await import("/web/lib/personalSync.ts")).useReplica.getState().phase==="migration");
+    assert.equal((await manifest()).some(n=>n.path==="local.md"),false);
+    await web.evaluate(async () => (await import("/web/lib/personalSync.ts")).synchronize(true));
+    assert.ok((await manifest()).some(n=>n.path==="local.md"));
+    const saved = await (await phone.api("PUT","/notes/file",{path:"mobile.md",baseRev:0,content:"from phone"})).json();
+    assert.equal(await web.evaluate(async id=>{
+      const {synchronize} = await import("/web/lib/personalSync.ts");
+      await synchronize();
+      const {api}=await import("/web/lib/api.ts");
+      return (await api("GET","/notes/file?id="+id)).content;
+    }, saved.note.id),"from phone");
+
+    assert.equal((await (await mac.api("GET","/notes/file?id="+saved.note.id)).json()).content,"from phone");
+    const ref = {source:saved.note.id,kind:"note"};
+    const preview = await (await phone.api("POST","/links/preview",ref)).json();
+    const options = await (await phone.api("GET","/links")).json();
+    assert.deepEqual(options.orgs,[]);
+    assert.deepEqual(options.links,[]);
+    assert.equal((await (await mac.api("GET","/notes/tasks/feed")).json()).url,null);
+    const publish = () => phone.api("POST","/links",{...ref,revision:preview.revision,mode:"fixed",public:true});
+    const readShare = url => fetch(base+"/api/link/read",{method:"POST",body:JSON.stringify({key:new URL(url).hash.slice(1)})});
+    const share = await (await publish()).json();
+    assert.equal((await readShare(share.url)).status,200);
+    const feed = await (await mac.api("POST","/notes/tasks/feed",{})).json();
+    assert.match(await (await fetch(feed.url)).text(),/BEGIN:VCALENDAR/);
+    assert.equal((await phone.api("DELETE","/links/"+share.link.id)).status,200);
+    assert.equal((await readShare(share.url)).status,404);
+    await mac.api("DELETE","/notes/tasks/feed");
+    assert.equal((await fetch(feed.url)).status,404);
+
+    // No real mail account or outbound mail. Confirm the same private settings are read.
+    const prefs = await web.request.put(base+"/api/mail/prefs",{headers:{"x-ardelva":"1"},data:{instructions:"personal settings"}});
+    assert.equal(prefs.status(),200);
+    assert.equal((await phone.api("POST","/handoff",{path:"/"})).status,403);
+    const link = await (await phone.api("POST","/handoff",{path:"/settings?embed=1#mail"})).json();
+    await settings.goto(link.url);
+    const load = settings.waitForResponse(r=>r.url()===base+"/api/mail");
+    await settings.locator("form button").click();
+    await settings.locator("#mail").waitFor();
+    assert.equal((await (await load).json()).prefs.instructions,"personal settings");
+    assert.equal((await settings.request.get(link.url)).status(),400);
+
+    // A changed SSO email must also disable existing links and old device sessions' sync access.
+    const live = await (await publish()).json();
+    const calendar = await (await mac.api("POST","/notes/tasks/feed",{})).json();
+    setUser({...member,email:"test@example.com",email_verified:true});
+    const outside = await loginPhone();
+    assert.equal((await (await outside.api("GET","/me")).json()).personalStorage,"local");
+    assert.equal((await phone.api("GET","/notes?since=0")).status,403);
+    assert.equal((await readShare(live.url)).status,404);
+    assert.equal((await fetch(calendar.url)).status,404);
+    console.log("Verified SSO migration, two-way sync, read-only organization, mail handoff and personal link permissions passed");
+  } finally {
+    await web.close();
+    await settings.close();
+  }
 }
