@@ -430,6 +430,14 @@ async function main() {
     assert.match(uploadResults[0].text, /pages=231 .*delivery-day: Friday/);
     assert.match(uploadResults[1].text, /第 231 页 ---\ndelivery-day: Friday/);
     assert.doesNotMatch(uploadResults[1].text, /第 230 页/);
+    // Search the index independently of the tool response and chat history.
+    let tailHit;
+    for (let n = 0; n < 40 && !tailHit; n++) {
+      const rag = await api("POST", "/api/memory/search", { query: "delivery-day", scope: "documents" });
+      tailHit = rag.data.hits.find(h => h.chunk?.sourceID === upload.id);
+      if (!tailHit) await new Promise(r => setTimeout(r, 100));
+    }
+    assert.match(tailHit?.chunk.content ?? "", /delivery-day: Friday/);
     const cacheURL = "/api/blobs/" + upload.fileKey.split("/").map(encodeURIComponent).join("/") + "/document-v1.json";
     assert.equal((await api("GET", cacheURL)).status, 200);
     await api("DELETE", `/api/conversations/${uploadConv}`);

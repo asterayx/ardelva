@@ -1,3 +1,4 @@
+import { uploadIndexText } from "./attach/indexText";
 import { CompanySkills } from "./skills/company";
 import { compareEvidence, comparisonRequest } from "./rag/compare";
 import { applyReplicaUpload, type UploadBatch, tablePage, type Change as TableChange } from "./tables/replica";
@@ -145,10 +146,9 @@ export class UserAgent extends DurableObject<Env> {
       config: () => this.store.config(),
       secret: (k) => this.secret(k),
       complete: (system, user) => this.completeForMemory(system, user),
-      readText: async (key) => {
-        const b = await this.readBlob(key);
-        return b ? new TextDecoder().decode(b) : null;
-      },
+      readText: key => uploadIndexText(this.userId, key, k => this.readBlob(k)),
+      attachments: convId => this.store.conversationAttachments(convId),
+      transaction: work => ctx.storage.transactionSync(work),
       note: (convId, text) => {
         if (convId && this.store.conversation(convId)) {
           const m = newMessage("assistant", { text, isNote: true });

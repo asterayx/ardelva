@@ -163,7 +163,7 @@ export function candidates(db:SqlStorage, rooms:string[], question:string, denie
 
 // Keep semantic recall independent of the 24 lexical hits. Only read
 // vectors written by the indexer. Never wait for document embeddings here.
-const sharedScope = `${lexicalScope} AND ${automatic}`;
+const sharedScope = `${lexicalScope} AND ${automatic} AND p.dense=1`;
 const searchable = `FROM team_passages p ${joins} WHERE ${sharedScope}`;
 const inRowOrder = `FROM team_passages p CROSS JOIN space_items i ON i.id=p.id AND i.rev=p.rev
   CROSS JOIN spaces s ON s.id=i.space WHERE ${sharedScope}`;

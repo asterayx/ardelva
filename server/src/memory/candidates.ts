@@ -35,20 +35,37 @@ export class ChunkCandidates {
     for (const [mode, tokens] of [["exact",exact],["any",words]] as const) {
       if (!tokens.length) continue;
       const index = lookup(this.sql, "memory_chunks", query, mode);
-      if (index && filter.sql === "1") {
-        for (const {rowid} of this.sql.exec<{rowid:number}>(index.sql + " ORDER BY rowid LIMIT 160", ...index.bindings))
-          ids.add(rowid);
+      if (index) {
+        const matching = (clause: typeof index, limit: number) => {
+          if (filter.sql === "1") return this.sql.exec<{rowid:number}>(
+            clause.sql + " ORDER BY rowid LIMIT ?", ...clause.bindings,limit).toArray().map(r => ({row:r.rowid}));
+          return this.sql.exec<{row:number}>(`SELECT c.rowid AS row FROM (${clause.sql}) f
+            CROSS JOIN memory_chunks c ON c.rowid=f.rowid WHERE ${filter.sql} LIMIT ?`,
+            ...clause.bindings,...filter.bindings,limit).toArray();
+        };
+        const rows = matching(index,160);
+        // Common words may exhaust the OR pool before the only matching
+        // passage in a long document. Reserve slots, without growing the pool.
+        const selected = new Set<number>();
+        if (rows.length === 160 && mode === "any" && tokens.length > 1 && !ids.size) {
+          const all = lookup(this.sql, "memory_chunks", query, "all");
+          if (all) for (const r of matching(all,24)) selected.add(r.row);
+        }
+        for (const r of rows) {
+          if (selected.size === 160) break;
+          selected.add(r.row);
+        }
+        for (const row of selected) ids.add(row);
         continue;
       }
       // Older SQLite and partially migrated stores still search without loading
       // the corpus into JS. Exact identifiers keep their own quota and case.
       // Stream matching row IDs rather than building the entire postings union
       // before LIMIT. Apply the same eligible-source filter on both paths.
-      const source = index ? `(${index.sql}) AS f CROSS JOIN memory_chunks c ON c.rowid=f.rowid WHERE` :
-        "memory_chunks c WHERE (" + tokens.map(() => mode === "exact" ? "instr(title||' '||context||' '||content,?)" :
+      const source = "memory_chunks c WHERE (" + tokens.map(() => mode === "exact" ? "instr(title||' '||context||' '||content,?)" :
           "instr(lower(title||' '||context||' '||content),?)").join(" OR ") + ") AND";
       const result = this.sql.exec<{row:number}>(`SELECT c.rowid AS row FROM ${source}
-        ${filter.sql} LIMIT 160`, ...(index?.bindings ?? tokens), ...filter.bindings);
+        ${filter.sql} LIMIT 160`, ...tokens, ...filter.bindings);
       for (const item of result) ids.add(item.row);
     }
     return ids;

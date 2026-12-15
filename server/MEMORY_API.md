@@ -299,7 +299,7 @@ Swift 端 `SearchHit.Kind` 是带关联值的枚举，这里展开成 `kind` + `
 
 ### POST /api/memory/rebuild → 202
 
-清空内存里的向量，按当前向量服务全部重算（更换向量模型或维度后使用；其实服务端检测到向量服务的 `model@dimensions` 变化时会自动重建）。响应 `{"ok": true, "queued": true}`。
+清除旧向量，按当前模型补算记忆和预算内片段。手动重建还会按已入库的附件 ID 和所属对话查找原件，刷新可用的全文索引。找不到原件或对应记录时保留现有文字，不重新导入已删除的文档。重建不会调用模型重新生成逐段上下文。仅切换向量模型时会自动补算向量。响应 `{"ok": true, "queued": true}`。
 
 ### POST /api/memory/consolidate → 202
 
@@ -339,7 +339,7 @@ Swift 端 `SearchHit.Kind` 是带关联值的枚举，这里展开成 `kind` + `
 
 ### POST /api/memory/documents → 202
 
-客户端上传文件、服务端提取出文字后，立即把它加入文档知识库（切块、上下文增强、向量化）。同一个 `attachmentId` 已经入库时不重复处理。
+客户端上传文件、服务端提取出文字后，按完整可提取文字建立关键词索引。仅在预算内生成向量和可选上下文，详见[文档预算](../docs/memory-rag/document-read.md)。同一个 `attachmentId` 已经入库时不重复处理。
 
 请求：
 
@@ -348,7 +348,7 @@ Swift 端 `SearchHit.Kind` 是带关联值的枚举，这里展开成 `kind` + `
   "convId": "可选，所属对话 id", "wait": false }
 ```
 
-响应：`202 {"ok": true, "queued": true}`。传 `"wait": true` 时等处理完成再返回 `200 {"ok": true, "queued": false, "document": DocumentSummary | null}`（文字少于 50 字不入库，`document` 为 null）。`attachmentId` 或 `textKey` 为空返回 `400`。
+响应：`202 {"ok": true, "queued": true}`。传 `"wait": true` 时等处理完成再返回 `200 {"ok": true, "queued": false, "document": DocumentSummary | null}`（没有可提取的文字时不入库，`document` 为 null）。`attachmentId` 或 `textKey` 为空返回 `400`。
 
 说明：每轮对话结束后，服务端也会自动把这一轮用户消息里的非图片附件加入文档知识库，所以普通聊天里的附件不必再调用这个接口。
 

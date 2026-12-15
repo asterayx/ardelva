@@ -808,7 +808,7 @@ async function checkPagedAttachment(path: string, bytes: Uint8Array, mimeType: s
   assert.ok("offset" in (read.schema.properties as object));
 }
 
-test("笔记附件索引保持 6 万字符，原文搜索可超出 20 万字符预览", async () => {
+test("笔记附件索引和原文搜索都覆盖 20 万字符预览后的正文", async () => {
   const chunks: string[] = [];
   const { s, read, calls } = documentService(async (_id, _path, text) => { chunks.push(text); });
   const path = "计划.txt";
@@ -816,7 +816,7 @@ test("笔记附件索引保持 6 万字符，原文搜索可超出 20 万字符�
   const content = prefix + "中段内容" + "乙".repeat(150000) + "末尾标记";
   await s.saveBlob(path, new TextEncoder().encode(content), "text/plain", null);
   await s.flushIndex();
-  assert.deepEqual(chunks, [`附件「${path}」\n\n${prefix}`]);
+  assert.deepEqual(chunks, [`附件「${path}」\n\n${content}`]);
   assert.match(await read(path, { query: "末尾标记" }), /第 1 行 .*末尾标记/);
   await s.flushIndex();
   assert.equal(chunks.length, 1);

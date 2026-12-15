@@ -212,7 +212,7 @@ node test/auth-e2e.mjs            # 端到端：模拟 Logto（ES384 签名的 I
 
 ## 限制
 
-[长文档的检索覆盖与原文读取](../docs/memory-rag/document-read.md)说明了索引范围、单次工具上限和实测片段数。
+[长文档的检索覆盖与原文读取](../docs/memory-rag/document-read.md)说明了索引范围、向量预算和单次工具上限。运行 `node --import tsx test/mrag-eval/document-budget.ts` 可复测长文检索覆盖、SQLite 空间和写入耗时。
 
 - 单个用户的所有任务在同一个 Durable Object 里运行（内存约 128 MB）。附件内容在任务期间缓存在内存里，超大的附件会占用较多内存。
 - 对话里让助理生成 PDF（`create_file` 的 pdf 格式）仍交给手机排版，需要手机在线；笔记的「导出 PDF」在沙盒里由服务器生成，不需要手机。

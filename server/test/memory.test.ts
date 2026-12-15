@@ -524,10 +524,11 @@ test("indexConversations / contextualDocs 关闭", async () => {
   assert.equal(snapshot(h).conversationChunks, 0);
   assert.ok(snapshot(h).documents[0].chunks >= 2);
   assert.equal(h.calls.filter((c) => c.system === chunkContextSystem || c.system === docSummarySystem).length, 0);
-  // 太短的文档不入库
+  // 短文档也可能只含一条编号，需要进入全文检索
   h.texts.set("short", "很短的文字");
   await h.svc.queueDocument({ id: "B", filename: "s.txt", textKey: "short" });
-  assert.equal(snapshot(h).documents.length, 1);
+  assert.equal(snapshot(h).documents.length, 2);
+  assert.ok((await h.svc.search("很短的文字", { scope: "documents", localOnly: true })).hits.some(h => h.chunk?.sourceID === "B"));
 });
 
 test("backfillConversations 把历史对话逐轮入库", async () => {

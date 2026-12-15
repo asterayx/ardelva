@@ -1,3 +1,4 @@
+import { indexText } from "../attach/indexText";
 import { addMissingColumns } from "../schema";
 import type { PrintSources } from "./print";
 // 笔记库：用户的 Markdown 知识库，网页和 iOS 都能编辑，在服务器上汇总同步。
@@ -167,6 +168,12 @@ export class NotesService {
     this.d.sql.exec("CREATE INDEX IF NOT EXISTS note_trash_batch ON note_trash(batch)");
     // 附件解析结果（按内容 hash 缓存）
     this.d.sql.exec("CREATE TABLE IF NOT EXISTS note_extracts (id TEXT PRIMARY KEY, hash TEXT NOT NULL, att TEXT NOT NULL)");
+    if (this.d.extract && !this.d.sql.exec("SELECT 1 FROM notes_meta WHERE k='fulltext_v1'").toArray().length) {
+      // Use the ordinary revision queue, including its stale-source checks.
+      this.d.sql.exec("UPDATE notes SET indexed_rev=0 WHERE kind='file' AND deleted=0");
+      this.d.sql.exec("INSERT INTO notes_meta(k,v) VALUES('fulltext_v1','1')");
+      this.scheduleIndex();
+    }
     this.pdfExports?.init();
   }
 
@@ -561,10 +568,10 @@ export class NotesService {
     return result;
   }
 
-  private async readAttachment(r: Row, args: Record<string, unknown>, ctx: ToolContext) {
+  private async readAttachment(r: Row, args: Record<string, unknown>, ctx?: ToolContext) {
     let att = await this.cachedAttachment(r, true);
     if (att.documentKey === undefined && ["pdf", "office"].includes(att.kind))
-      throw new NoteError("无法保存完整解析结果，请稍后重试");
+      throw new NoteError("无法保存完整解析结果，请稍后重试", 503);
     if (att.kind === "text" && r.blob_key) {
       const obj = await this.d.bucket.get(r.blob_key);
       if (!obj) throw new NoteError("附件文件不见了", 404);
@@ -580,8 +587,8 @@ export class NotesService {
         att = await this.cachedAttachment(r, true, att.documentKey);
         text = att.documentKey ? await load(att.documentKey) : undefined;
       }
-      if (!text || !att.documentKey) throw new NoteError("找不到附件的完整解析结果");
-      if (r.blob_key && await preparePages(text, args, () => ctx.readBlob(r.blob_key!), ctx.docDeps?.())) {
+      if (!text || !att.documentKey) throw new NoteError("找不到附件的完整解析结果", 503);
+      if (ctx && r.blob_key && await preparePages(text, args, () => ctx.readBlob(r.blob_key!), ctx.docDeps?.())) {
         const live = this.byId(r.id);
         if (!live || live.deleted || live.rev !== r.rev) throw new NoteError("附件已变更，请重新读取");
         await this.d.bucket.put(att.documentKey, new TextEncoder().encode(JSON.stringify(text)));
@@ -1754,7 +1761,7 @@ export class NotesService {
           this.d.sql.exec("UPDATE notes SET indexed_rev = ? WHERE id = ? AND rev=? AND deleted=0", r.rev, r.id, r.rev);
         }
       }
-      // 附件（PDF、Office、文本）解析出的文字也进知识库；解析失败的不再重试
+      // 附件（PDF、Office、文本）解析出的文字也进知识库；无效文件跳过，暂时的存储错误稍后重试
       if (this.d.extract) for (;;) {
         const due = this.rows("SELECT * FROM notes WHERE deleted = 0 AND kind = 'file' AND indexed_rev < rev LIMIT 5");
         if (!due.length) break;
@@ -1762,9 +1769,16 @@ export class NotesService {
           // 先记成已处理：解析时进程崩溃（内存耗尽等）不会每次重启都再解析同一个文件
           this.d.sql.exec("UPDATE notes SET indexed_rev = ? WHERE id = ?", r.rev, r.id);
           if (!INDEXABLE_FILE.test(r.path) || this.byId(r.id)?.rev !== r.rev) continue;
-          const t = await this.attachmentText(r).catch(() => null);
           try {
-            if (t?.text && this.byId(r.id)?.rev === r.rev) await this.d.index(r.id, r.path, `附件「${r.path}」\n\n${t.text.slice(0, 60_000)}`); // 太长的只取前面，控制向量化的量
+            const t = await this.readAttachment(r, {}).catch(error => {
+              if (error instanceof NoteError && error.status < 500) return null;
+              throw error;
+            });
+            const live = this.byId(r.id);
+            if (t?.text && live && !live.deleted && live.rev === r.rev) {
+              const body = typeof t.text === "string" ? t.text : indexText(t.text);
+              await this.d.index(r.id, r.path, `附件「${r.path}」\n\n${body}`);
+            }
           } catch (e) {
             // 向量服务暂时失败：稍后重试
             this.d.sql.exec("UPDATE notes SET indexed_rev = ? WHERE id = ? AND indexed_rev = ?", r.indexed_rev, r.id, r.rev);

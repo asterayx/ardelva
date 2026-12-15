@@ -1,3 +1,4 @@
+import { available, PERSONAL_DOCUMENT_VECTORS, vectorParts } from "../rag/budget";
 import { isChatUpload } from "../attach/keys";
 import { lazyService } from "../lazyService";
 import { Schema, ToolError, argBool, argNumber, argString, type AgentToolDef } from "../tool";
@@ -54,6 +55,8 @@ export interface MemoryDeps {
   complete(system: string, user: string): Promise<string>;
   /** 读取 R2 里附件提取出的文字 */
   readText(key: string): Promise<string | null>;
+  attachments?(convId: string): Attachment[];
+  transaction?(work: () => void): void;
   /** 给某个对话追加一条提示消息（isNote），convId 为 null 时只广播 memory_changed */
   note(convId: string | null, text: string): void;
   /** 记忆数据变化，通知在线客户端刷新 */
@@ -256,13 +259,13 @@ export class MemoryService {
     return this.queue;
   }
 
-  private enqueue(work: () => Promise<void>): Promise<void> {
-    const p = this.queue.then(work).catch((e) => {
+  private enqueue(work: () => Promise<void>, propagate = false): Promise<void> {
+    const p = this.queue.then(work);
+    this.queue = p.catch((e) => {
       this.lastError = errText(e);
       this.status = null;
     });
-    this.queue = p;
-    return p;
+    return propagate ? p : this.queue;
   }
 
   // MARK: 服务
@@ -410,7 +413,43 @@ export class MemoryService {
     this.memoryVectors = new Map();
     this.db.resetVectors();
     this.loadedSig = this.currentSig();
-    return this.enqueue(() => this.ensureEmbeddings());
+    const epoch = this.chunkEpoch;
+    return this.enqueue(async () => {
+      // Rebuild only documents that still exist in the index. Never re-import
+      // deleted documents by enumerating all uploads in the user's history.
+      if (this.deps.attachments) {
+        const rows = this.deps.sql.exec<{id:string; conv:string; first:string}>(`SELECT source_id AS id,conv_id AS conv,id AS first
+          FROM memory_chunks WHERE source='document' AND conv_id IS NOT NULL AND ord=0 ORDER BY conv_id`).toArray();
+        let conv: string | undefined, files = new Map<string, Attachment>();
+        for (const row of rows) {
+          if (epoch !== this.chunkEpoch) return;
+          if (conv !== row.conv) {
+            conv = row.conv;
+            files = new Map(this.deps.attachments(conv).map(a => [a.id, a]));
+          }
+          const a = files.get(row.id);
+          const valid = () => epoch === this.chunkEpoch && !!this.deps.sql.exec(
+            "SELECT 1 FROM memory_chunks WHERE id=? AND source='document' AND source_id=?", row.first, row.id).toArray().length;
+          if (a && valid()) await this.buildDocument(a, row.conv, valid, true);
+        }
+      }
+      if (epoch !== this.chunkEpoch) return;
+      // Notes and documents without an original can also use capacity freed
+      // since ingestion. A zero-budget source has no first-part reservation.
+      const sql = this.deps.sql;
+      const waiting = sql.exec<{source:string;id:string}>(`SELECT source,source_id id FROM memory_chunks
+        WHERE ord=0 AND dense=0 AND source IN ('note','document') ORDER BY rowid`).toArray();
+      for (const row of waiting) {
+        const budget = available(sql,"memory_chunks",PERSONAL_DOCUMENT_VECTORS);
+        if (!budget) break;
+        const parts = sql.exec<{ord:number;content:string}>(`SELECT ord,content FROM memory_chunks
+          WHERE source=? AND source_id=? ORDER BY ord`,row.source,row.id).toArray();
+        const chosen = vectorParts(parts.map(p=>p.content),budget);
+        sql.exec(`UPDATE memory_chunks SET dense=1 WHERE source=? AND source_id=?
+          AND ord IN (SELECT value FROM json_each(?))`,row.source,row.id,JSON.stringify([...chosen].map(i=>parts[i].ord)));
+      }
+      await this.ensureEmbeddings();
+    });
   }
 
   // MARK: 检索
@@ -1375,7 +1414,8 @@ export class MemoryService {
     if (!user) return;
     for (const a of user.attachments ?? []) {
       if (!valid()) return;
-      if (a.kind === "image") continue;
+      // Sidebar note attachments have their own revision and deletion path.
+      if (a.kind === "image" || a.textKey?.includes("/notes-x/")) continue;
       if (this.db.hasChunks(a.id,"document")) continue;
       await this.indexDocument(a, convId);
     }
@@ -1405,7 +1445,7 @@ export class MemoryService {
     });
   }
 
-  private async buildDocument(a: Pick<Attachment, "id" | "filename" | "textKey">, convId: string | null, valid: () => boolean) {
+  private async buildDocument(a: Pick<Attachment, "id" | "filename" | "textKey">, convId: string | null, valid: () => boolean, rebuilding = false) {
     if (!a.textKey) return;
     let text: string | null = null;
     try {
@@ -1414,7 +1454,7 @@ export class MemoryService {
       this.lastError = `读取「${a.filename}」失败：${errText(err)}`;
       return;
     }
-    if (!valid() || !text || cpLen(text) < 50) return;
+    if (!valid() || !text?.trim()) return;
     const pieces = chunkText(text);
     this.status = `正在把「${a.filename}」加入知识库`;
     const now = Date.now();
@@ -1422,28 +1462,76 @@ export class MemoryService {
       id: crypto.randomUUID().toUpperCase(), source: "document", sourceID: a.id, convID: convId, title: a.filename,
       content: p, context: "", ord: i, created: now,
     }));
-    // 上下文增强：先概括全文，再给每一段写一句说明（并发 4 个）
-    if (this.settings.contextualDocs && cs.length > 1) {
+    if (rebuilding) {
+      const prior = this.deps.sql.exec<{ord:number;content:string;context:string}>(`SELECT ord,content,context
+        FROM memory_chunks WHERE source='document' AND source_id=? AND dense=1 AND context<>''`, a.id);
+      for (const c of prior) if (cs[c.ord]?.content === c.content) cs[c.ord].context = c.context;
+    }
+    // Publish the complete lexical index in one revision before slow provider
+    // calls. A failed provider or a restart cannot truncate the lexical tail.
+    const targets = this.publishDocument(cs);
+    if (rebuilding) { this.status = null; return; }
+    if (this.settings.contextualDocs && targets.length && cs.length > 1) {
       let summary = "";
       try {
-        summary = await this.complete(docSummarySystem, `文档：${a.filename}\n\n${cpPrefix(text, 30000)}`);
+        summary = await this.complete(docSummarySystem, `文档：${a.filename}\n\n${targets.map(c => cpPrefix(c.content, Math.floor(30000 / targets.length))).join("\n")}`);
       } catch { summary = ""; }
-      const contexts = cs.map(() => "");
-      for (let start = 0; valid() && start < cs.length; start += 4) {
-        this.status = `正在分析「${a.filename}」${start}/${cs.length}`;
+      for (let start = 0; valid() && start < targets.length; start += 4) {
+        this.status = `正在分析「${a.filename}」${start}/${targets.length}`;
         const group: Promise<void>[] = [];
-        for (let i = start; i < Math.min(start + 4, cs.length); i++) {
-          const prev = i > 0 ? cpSuffix(cs[i - 1].content, 300) : "";
-          const input = `文档：${a.filename}\n文档概要：${summary}\n\n上一段结尾：${prev}\n\n本段：\n${cs[i].content}`;
+        for (let i = start; i < Math.min(start + 4, targets.length); i++) {
+          const part = targets[i];
+          const prev = part.ord > 0 ? cpSuffix(cs[part.ord - 1].content, 300) : "";
+          const input = `文档：${a.filename}\n文档概要：${summary}\n\n上一段结尾：${prev}\n\n本段：\n${part.content}`;
           group.push(this.complete(chunkContextSystem, input).then(
-            (c) => { contexts[i] = c.trim(); }, () => { contexts[i] = ""; }));
+            (c) => { part.context = cpPrefix(c.trim(), 400); }, () => {}));
         }
         await Promise.all(group);
       }
-      cs.forEach((c, i) => { c.context = cpPrefix(contexts[i], 400); });
+      if (valid()) {
+        for (const c of targets) if (c.context)
+          this.deps.sql.exec("UPDATE memory_chunks SET context=? WHERE id=? AND dense=1", c.context, c.id);
+        this.db.backfill();
+      }
     }
-    for (let i = 0; valid() && i < cs.length; i += 32) await this.insert(cs.slice(i, i + 32), valid);
+    await this.embedTargets(targets, valid);
     this.status = null;
+  }
+
+  private publishDocument(chunks: KnowledgeChunk[]) {
+    if (!chunks.length) return [];
+    let targets: KnowledgeChunk[] = [];
+    const publish = () => {
+      this.db.deleteChunks(chunks[0].sourceID, chunks[0].source);
+      const budget = available(this.deps.sql, "memory_chunks", PERSONAL_DOCUMENT_VECTORS);
+      const selected = vectorParts(chunks.map(c => c.content), budget);
+      targets = chunks.filter(c => selected.has(c.ord));
+      for (let i = 0; i < chunks.length; i += 64)
+        this.db.insertChunks(chunks.slice(i, i + 64), [], null, selected);
+    };
+    if (this.deps.transaction) this.deps.transaction(publish);
+    else publish();
+    this.deps.changed();
+    return targets;
+  }
+
+  private async embedTargets(targets: KnowledgeChunk[], valid: () => boolean) {
+    if (!targets.length || !valid()) return;
+    const provider = await this.embedder();
+    if (!provider) return;
+    const current = () => valid() && this.currentSig() === provider.signature;
+    for (let i = 0; current() && i < targets.length; i += 32) {
+      const batch = targets.slice(i, i + 32);
+      try {
+        const vs = await provider.embed(batch.map(embedText), false, undefined, () => {
+          if (!current()) throw Error("片段已失效");
+        });
+        if (current()) batch.forEach((c, j) => this.db.setChunkVector(c.id, vs[j], provider.signature));
+      } catch (err) {
+        this.lastError = `向量化失败，稍后会自动补上：${errText(err)}`;
+        break;
+      }
+    }
   }
 
   /// 笔记加入知识库：整篇替换这篇笔记以前的片段。笔记经常修改，不做逐段的上下文增强（省模型调用），
@@ -1465,10 +1553,10 @@ export class MemoryService {
           id: crypto.randomUUID().toUpperCase(), source: "note", sourceID: id, convID: null, title,
           content: p, context: `笔记：${title}`, ord: i, created: now,
         }));
-        for (let i = 0; valid() && i < cs.length; i += 32) await this.insert(cs.slice(i, i + 32), valid);
+        await this.embedTargets(this.publishDocument(cs), valid);
       }
       this.deps.changed();
-    }).finally(() => {
+    }, true).finally(() => {
       if (this.noteJobs.get(id) === job) this.noteJobs.delete(id);
     });
   }

@@ -1,5 +1,6 @@
 import test, {type TestContext} from "node:test";
 import assert from "node:assert/strict";
+import { TEAM_DOCUMENT_VECTORS } from "../src/rag/budget";
 import { KnowledgeIndex } from "../src/org/knowledgeIndex";
 import { candidates } from "../src/org/knowledge";
 import { EmbeddingClient } from "../src/memory/retrieval";
@@ -177,4 +178,51 @@ test("空间记忆审批控制全文与向量候选，撤批在后台清理前�
   assert.deepEqual(find().map(d => [d.rev, d.text]), [[4, "青岚新流程"]]);
   await index.run();
   assert.deepEqual(calls.at(-1), ["rule\n青岚新流程"]);
+});
+
+test("组织长文保留所有关键词片段，预算外片段不补算，换版释放额度",async t=>{
+  const {index,sql,open,save,calls}=harness(t);
+  const body=Array.from({length:210},(_,i)=>("采购合同 编号 CT-"+(81000+i)+" ").padStart(1100,"甲")).join("");
+  save("long",body);
+  for(let i=0;i<4;i++)await index.run();
+  assert.equal(calls.flat().length,60);
+  assert.equal(index.next(),null);
+  assert.equal(open().status().ready,1);
+  const rows=sql.exec<{part:number;dense:number;vector:ArrayBuffer|null}>(
+    "SELECT part,dense,vector FROM team_passages ORDER BY part").toArray();
+  assert.equal(rows.length,210);
+  assert.ok(rows[0].vector && rows.at(-1)!.vector);
+  assert.ok(rows.every(r=>!!r.vector===!!r.dense));
+  const sparse=rows.find(r=>!r.dense)!;
+  const query="CT-"+(81000+sparse.part);
+  assert.ok(candidates(sql,["a"],query).docs.some(d=>d.part===sparse.part));
+  assert.deepEqual(candidates(sql,["a"],query,["long"]).docs,[]);
+  assert.deepEqual(candidates(sql,["b"],query).docs,[]);
+  assert.equal(candidates(sql,["a"],"CT-81209").docs[0].part,209);
+  index.configure(true);
+  for(let i=0;i<4;i++)await index.run();
+  assert.equal(calls.flat().length,120);
+  assert.equal(index.next(),null);
+  save("long","NEW-9911",2);
+  await index.run();
+  assert.equal(sql.exec("SELECT used FROM team_passages_budget").one().used,1);
+  assert.ok(candidates(sql,["a"],query).docs.every(p=>p.rev===2 && !p.text.includes(query)));
+  sql.exec("UPDATE space_items SET deleted=1 WHERE id='long'");
+  assert.equal(sql.exec("SELECT used FROM team_passages_budget").one().used,0);
+});
+
+test("组织库额度用尽时仅关键词可用，释放后重建补算",async t=>{
+  const {index,sql,save,calls}=harness(t);
+  sql.exec("UPDATE team_passages_budget SET used=?",TEAM_DOCUMENT_VECTORS);
+  save("waiting","签收单 ORG-79401");
+  await index.run();
+  assert.equal(index.status().lexical,1);
+  assert.equal(index.status().ready,0);
+  assert.equal(calls.length,0);
+  assert.equal(candidates(sql,["a"],"ORG-79401").docs[0].id,"waiting");
+  sql.exec("UPDATE team_passages_budget SET used=used-1");
+  index.configure(true);
+  await index.run();
+  assert.equal(index.status().ready,1);
+  assert.equal(calls.flat().length,1);
 });
