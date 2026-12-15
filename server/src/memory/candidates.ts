@@ -23,6 +23,10 @@ export class ChunkCandidates {
 
   invalidate() { this.index.clear(); }
 
+  stageSnapshot(signature:string) {
+    return this.index.stageSnapshot(this.sql,signature,()=>this.stream(signature,"all",null));
+  }
+
   lexical(query: string, scope: SearchScope, exclude?: string | null) {
     const filter = where(scope,exclude);
     const ids = new Set<number>();

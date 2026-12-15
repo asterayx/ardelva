@@ -116,13 +116,28 @@ test("client latency includes queueing and supersedes a fast server-reported tim
 });
 
 test("fixed schedule, both write and rebuild, durable progress, short rehearsal cannot pass 24h",async()=>{
-  const {result,rows}=await exercise({soakSeconds:1,soakIntervalMs:250});
+  const {result,rows}=await exercise({soakSeconds:1,soakIntervalMs:250,call:async req=>{
+    if(req.op==="rebuild" || req.op==="write")await sleep(12);
+    if(req.phase==="soak")await sleep(4);
+    return pass(req);
+  }});
   assert.equal(result.ok,true);
   assert.equal(result.ticks,4);
   const soak=rows.filter(r=>r.phase==="soak");
   assert.equal(soak.length,8);
   assert.ok(soak.every(r=>r.samplesMs.length===r.n && r.targetMs===targetMs(r.domain,r.level)));
   assert.equal(checkEvidence(rows).ticks,4);
+  for(const mutate of [
+    data=>{data.find(r=>r.phase==="heartbeat").workMs=0;},
+    data=>{data.find(r=>r.phase==="write").ms=70000;},
+    data=>{data.find(r=>r.phase==="rebuild").activity.fill(0);},
+    data=>{const row=data.find(r=>r.phase==="soak");row.activity=row.activity.map(()=>[row.startMs,row.startMs]);},
+    data=>{delete data[0].slotTiming;},
+  ]){
+    const copy=structuredClone(rows);
+    mutate(copy);
+    assert.throws(()=>checkEvidence(copy));
+  }
   assert.throws(()=>checkEvidence(rows.filter(r=>r.phase!=="heartbeat")));
   assert.throws(()=>checkEvidence(rows.filter(r=>r.phase!=="write")));
   assert.equal(rows.filter(r=>r.phase==="heartbeat").length,4);

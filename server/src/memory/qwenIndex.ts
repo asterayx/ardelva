@@ -358,6 +358,19 @@ export class QwenIndex {
   search(sql: SqlStorage, signature: string, q: Float32Array, scope: SearchScope,
          exclude: string | null, stream: () => Iterable<VectorRow>, lexical: Map<number,number>) {
     if (!normalized(q)) return null;
+    const index=this.prepare(sql,signature,stream);
+    return index ? index.search(sql,signature,q,scope,exclude,lexical) : null;
+  }
+
+  // No question is used. Discard the in-memory index so the next reader
+  // must validate the checkpoint against its current authoritative source.
+  stageSnapshot(sql:SqlStorage,signature:string,stream:()=>Iterable<VectorRow>) {
+    if (!this.snapshot) return false;
+    try { return this.prepare(sql,signature,stream)!==null; }
+    finally { this.clear(); }
+  }
+
+  private prepare(sql:SqlStorage,signature:string,stream:()=>Iterable<VectorRow>) {
     if (this.signature !== signature) this.clear();
     if (!this.owner?.has(sql) || !sql.exec(
         "SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='memory_vector_witness'").toArray().length) {
@@ -400,6 +413,6 @@ export class QwenIndex {
       }
     } else reserve(this.clear);
     this.witness=nonce;
-    return this.index.search(sql,signature,q,scope,exclude,lexical);
+    return this.index;
   }
 }
