@@ -2253,8 +2253,8 @@ export class MemoryService {
     ];
   }
 
-  handleHTTP(req: Request, subpath: string): Promise<Response> {
-    return handleMemoryHTTP(this, req, subpath);
+  handleHTTP(req: Request, subpath: string, probe?: () => boolean): Promise<Response> {
+    return handleMemoryHTTP(this, req, subpath, probe);
   }
 }
 

@@ -7,6 +7,7 @@ import { KnowledgeHistory, type KnowledgeTurn } from "./org/knowledgeHistory";
 import { checkedAnswer } from "./org/answerStream";
 import { dictationVocabulary, type Vocabulary } from "./org/vocabulary";
 import { demoRead } from "./org/demoRead";
+import { isDemoProbeUser } from "./demoProbe";
 import { limitedBody } from "./requestLimit";
 import { modelCatalog } from "./llm/catalog";
 import { managedServices } from "./org/deployment";
@@ -1792,7 +1793,12 @@ export class UserAgent extends DurableObject<Env> {
       }
       return tables.handleHTTP(req, seg, url);
     }
-    if (seg[0] === "memory") return this.memory.handleHTTP(req, path.replace(/^\/memory/, ""));
+    if (seg[0] === "memory") {
+      // Only the authenticated object owner can opt into the temporary Demo measurement.
+      const probe = this.env.DEMO_PROBE && sid === "legacy" && m === "POST" && path === "/memory/search"
+        ? () => isDemoProbeUser(this.env, this.userId) : undefined;
+      return this.memory.handleHTTP(req, path.replace(/^\/memory/, ""), probe);
+    }
 
     return fail("接口不存在", 404);
   }

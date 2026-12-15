@@ -1,6 +1,7 @@
 import { MEMORY_CATEGORIES, type ClientOp, type SearchScope } from "./model";
 import { PageEditError, type MemoryService } from "./service";
 import { expiresAt, speechFixes } from "./prompts";
+import { Profiler, withProfiler } from "../profile";
 
 // /api/memory 下的 HTTP 接口，subpath 是 "/api/memory" 之后的部分
 
@@ -25,7 +26,25 @@ const category = (v: unknown): string | undefined =>
 const expires = (v: unknown, tz: string): number | null | undefined =>
   v === undefined ? undefined : v === null || v === "" ? null : expiresAt(v, tz) ?? undefined;
 
-export async function handleMemoryHTTP(svc: MemoryService, req: Request, subpath: string): Promise<Response> {
+// The real search spans include HTTP retries, provider work and decoding.
+// Require a completed HTTP call under each span. Never serialize the trace,
+// service names, error strings or notes, and never invent a missing sample.
+function searchTiming(prof: Profiler, searchMs: number) {
+  const elapsed = (name: string, kind: string) => {
+    const phases = prof.phases;
+    const i = phases.findIndex(p => p.depth === 0 && !p.api && p.name === name);
+    if (i < 0 || phases[i].error) return;
+    for (let j = i+1; j < phases.length && phases[j].depth > 0; j++) {
+      const child = phases[j];
+      if (child.api && !child.error && child.name.startsWith(kind + " · ")) return phases[i].ms;
+    }
+  };
+  const embedMs = elapsed("查询向量", "向量"), rerankMs = elapsed("重排", "重排");
+  if (embedMs == null || rerankMs == null || embedMs < 0 || rerankMs < 0 || searchMs < embedMs + rerankMs) return;
+  return { embedMs, rerankMs, searchMs };
+}
+
+export async function handleMemoryHTTP(svc: MemoryService, req: Request, subpath: string, probe?: () => boolean): Promise<Response> {
   const method = req.method.toUpperCase();
   const path = (subpath || "").replace(/\/+$/, "");
   const seg = path.split("/").filter((s) => s).map((s) => decodeURIComponent(s));
@@ -145,7 +164,12 @@ export async function handleMemoryHTTP(svc: MemoryService, req: Request, subpath
       const scopes: SearchScope[] = ["all", "memories", "knowledge", "conversations", "documents"];
       const scope = scopes.find((s) => s === b.scope) ?? "all";
       const limit = Math.min(Math.max(Math.trunc(typeof b.limit === "number" ? b.limit : 20), 1), 100);
-      return json(await svc.search(query, { scope, limit }));
+      if (!probe?.()) return json(await svc.search(query, { scope, limit }));
+      const prof = new Profiler(Date.now());
+      const result = await withProfiler(prof, () => svc.search(query, { scope, limit }));
+      const ms = Date.now() - prof.t0;
+      const timing = result.degraded === null && probe() ? searchTiming(prof, ms) : undefined;
+      return json({ ...result, timing });
     }
 
     if (seg.length === 1 && method === "POST") {
