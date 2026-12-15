@@ -62,4 +62,24 @@ test("50 temporary Demo identities have separate user objects and one absolute e
     assert.equal(await demoProbe(req(token),broken,token,now),null);
     assert.equal(isDemoProbeUser(broken,users[0],now),false);
   }
+  // Renewal cannot be presented early, extend the old secret, change
+  // identity, select a different account, or access a different API.
+  const renew = tokens.map(()=>randomBytes(32).toString("base64url"));
+  const renewed = renew.map(t=>createHash("sha256").update(t).digest("base64url"));
+  const rotate = (values:string[]) => ({...env, DEMO_PROBE:env.DEMO_PROBE+"."+values.join(",")});
+  const pair=rotate(renewed);
+  for(const [i,key] of renew.entries()){
+    assert.equal(await demoProbe(req(key),pair,key,now+239999),null);
+    assert.equal(await demoProbe(req(key),pair,key,now+240000),users[i]);
+    assert.equal(await demoProbe(req(key),pair,key,now+599999),users[i]);
+    assert.equal(await demoProbe(req(key),pair,key,now+600000),null);
+    assert.equal(await demoProbe(req(tokens[i]),pair,tokens[i],now+360000),null);
+    assert.equal(await demoProbe(req(key,{},"/api/orgs"),pair,key,now+400000),null);
+    assert.equal(isDemoProbeUser(pair,users[i],now+599999),true);
+  }
+  for(const bad of [rotate(digests),rotate(renewed.slice(1)),rotate([]),
+    rotate([...renewed.slice(1),digests[0]]),rotate([...renewed.slice(1),renewed[1]])]){
+    assert.equal(await demoProbe(req(token),bad,token,now),null);
+    assert.equal(await demoProbe(req(renew[0]),bad,renew[0],now+410000),null);
+  }
 });
