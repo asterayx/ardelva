@@ -883,6 +883,7 @@
 "文件已损坏或不是 Office 文档（找不到 ZIP 目录）" = "The file is damaged or not an Office document (ZIP directory not found)";
 "文件已被删除" = "File was deleted";
 "文件超过 30MB：%@" = "File is larger than 30 MB: %@";
+"文件路径" = "File path";
 "文件（Word、Excel、PPT、PDF…）" = "Files (Word, Excel, PowerPoint, PDF…)";
 "文字" = "Text";
 "文本" = "Text";

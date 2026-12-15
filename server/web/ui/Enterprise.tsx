@@ -248,13 +248,17 @@ export function FolderItems({items,folderKey,render,action,prefix="",reveal,acti
 }
 
 const sections={common:"全员空间",department:"部门空间"};
+// The embedded document browser changes files in place, without changing the URL.
+export const LocatedDocument = createContext<string | undefined>(undefined);
+
 export function RoomTree({s,rooms,org,open,tab}:{tab:LibraryTab;s:Space;rooms:Space[];org:string;open?:(id:string,item?:string)=>void}){
   const [items,list]=useState<Item[]>([]),[error,warn]=useState("");
   const children=rooms.filter(r=>r.parent===s.id&&!r.archived);
   const href="/spaces?org="+org+"&space="+s.id;
   const query=new URLSearchParams(useSearch());
   const current=query.get("space")===s.id;
-  const activeId=current ? query.get("item") ?? undefined : undefined;
+  const located = useContext(LocatedDocument);
+  const activeId = located ?? (current ? query.get("item") ?? undefined : undefined);
   const folderKey="space/"+org+"/"+s.id;
   const [expanded]=useLibraryFolder(folderKey,current);
   const base="/o/"+org+"/spaces/"+s.id;
@@ -294,9 +298,9 @@ export function RoomTree({s,rooms,org,open,tab}:{tab:LibraryTab;s:Space;rooms:Sp
   const link=(name:string,item?:Item)=>{
     const Icon=item?.directory==="departments"?Building2:item?.directory==="people"?Users:item?.kind==="table"?Table2:item?.kind==="file"?Paperclip:FileText;
     const icon=<><span className="chev-space"/><NoteIcon icon={item?.icon} fallback={Icon} size={15}/><span className="name">{name}</span></>;
-    const active=current && !!item && query.get("item")===item.id;
+    const active = !!item && activeId === item.id;
     const cls="tree-row"+(active?" active":"");
-    return open?<button className={cls} onClick={()=>open(s.id,item?.id)}>{icon}</button>:
+    return open?<button data-tree-key={item?.id} className={cls} onClick={()=>open(s.id,item?.id)}>{icon}</button>:
       <Link data-tree-key={item?.id} className={cls} title={item?.title??name} aria-current={active?"page":undefined} href={href+(item?"&item="+item.id:"")}>{icon}</Link>;
   };
   function tags(){

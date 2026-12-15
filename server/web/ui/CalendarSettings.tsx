@@ -1,5 +1,5 @@
 // 设置页的「日历」：连接 iCloud、飞书、其他 CalDAV、Google 账户和 ICS 订阅地址（只读，个人账户不用 Google 授权），每个日历显示 / 算忙，助理写日历的权限和工作时间。
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Trash2 } from "lucide-react";
 import { canCreate } from "../../src/calendar/access";
 import { CalAPI, eventTarget, type CalAccount, type CalCalendar, type CalPrefs, type CalSetup } from "../lib/calendar";
@@ -51,26 +51,19 @@ export function CalendarSection() {
   const [personalEmail, setPersonalEmail] = useState("");
   const version = useStore((x) => x.calendarVersion);
   const confirm = useConfirm();
-  const ref = useRef<HTMLDivElement>(null);
   const load = useCallback(() => { CalAPI.setup().then(setS).catch((e) => setError(errorText(e))); }, []);
   useEffect(load, [load, version]);
 
-  // 从日历页点进来（/settings#calendar），或 Google 授权回来：滚到这一节
   useEffect(() => {
     const g = takeGoogleResult("calendar");
     if (g) { if (g.ok) setNotice(g.message); else setError(g.message); }
-    if (g || location.hash === "#calendar") jump.current = true;
   }, []);
-  const jump = useRef(false);
-  useEffect(() => {
-    if (s && jump.current) { jump.current = false; requestAnimationFrame(() => ref.current?.scrollIntoView({ block: "start" })); }
-  }, [s]);
   const act = async (f: () => Promise<unknown>) => { setError(null); try { await f(); load(); } catch (e) { setError(errorText(e)); } };
   const setPrefs = (p: Partial<CalPrefs>) => { if (s) setS({ ...s, prefs: { ...s.prefs, ...p } }); void act(() => CalAPI.setPrefs(p)); };
 
 
   return (
-    <div className="section" id="calendar" tabIndex={-1} ref={ref}>
+    <div className="section" id="calendar" tabIndex={-1}>
       <div className="section-head"><h2>{t("日历")}</h2></div>
       <p className="page-sub" style={{ marginTop: 0 }}>{t("连接后在「日历」页统一查看和修改，助理也能查日程、找空档。手机上的「工具 → 日历」直接读手机自带的日历，不用在这里连接。")}</p>
       <div className="list cal-settings-box">

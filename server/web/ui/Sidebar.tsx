@@ -8,7 +8,7 @@ import { LibraryNav } from "./notes/LibraryNav";
 import { useCallback, useEffect, useMemo, type PointerEvent as ReactPointerEvent } from "react";
 import { Link, useLocation } from "wouter";
 import {
-  Building2, Brain, AlarmClock, BarChart3, Settings, NotebookPen, CalendarCheck, CalendarDays, FileText, MessagesSquare, MessageSquare,
+  Brain, AlarmClock, BarChart3, Settings, NotebookPen, CalendarCheck, CalendarDays, FileText, MessagesSquare, MessageSquare,
   ChevronDown, ChevronLeft, ChevronRight, Plus, FileUp, FolderPlus, Trash2, Settings2, Table2, SquarePen, Sun, ListTodo,
   type LucideIcon,
 } from "lucide-react";
@@ -20,7 +20,7 @@ import { useNotes } from "../lib/notes";
 import { usePins } from "../lib/pins";
 import { openTodayJournal } from "./MobileTabs";
 import { useRunWatch } from "../lib/runWatch";
-import { DEFAULT_WIDTH, useSidebar, type Mode } from "../lib/sidebar";
+import { DEFAULT_WIDTH, modeOf, useSidebar, type Mode } from "../lib/sidebar";
 import { t } from "../lib/i18n";
 import { RowMenu, TreeDialogs, treeActions } from "./notes/Tree";
 import { inNote, lastConversationHref, noteTitle } from "./Conversations";
@@ -38,7 +38,7 @@ const MODE_ITEMS: { mode: Mode; label: string; icon: LucideIcon }[] = [
   { mode: "plan", label: t("计划"), icon: CalendarCheck },
 ];
 
-export function Sidebar({ open, adminOrg, demoReader = false, userEmail }: { open: boolean; adminOrg?: string; demoReader?: boolean; userEmail?: string | null }) {
+export function Sidebar({ open, demoReader = false, userEmail }: { open: boolean; demoReader?: boolean; userEmail?: string | null }) {
   const connection = useStore((s) => s.connection);
   const version = useBuildVersion();
   const [location, navigate] = useLocation();
@@ -92,17 +92,17 @@ export function Sidebar({ open, adminOrg, demoReader = false, userEmail }: { ope
     { href: "/memory", label: t("记忆"), icon: Brain, active: location.startsWith("/memory") },
     { href: "/tasks", label: t("定时任务"), icon: AlarmClock, active: location.startsWith("/tasks") },
     { href: "/stats", label: t("运行统计"), icon: BarChart3, active: location.startsWith("/stats") },
-    ...(adminOrg?[{href:"/org/"+adminOrg,label:t("组织管理中心"),icon:Building2,active:location==="/org/"+adminOrg}]:[]),
     { href: "/settings", label: t("设置"), icon: Settings, active: location.startsWith("/settings") },
   ];
 
   /// 点顶上的图标：切到那块，去它上次停的页面（没有就是那块的首页）；已经在那块里时回到那块的首页
   const switchTo = (m: Mode) => {
     const sb = useSidebar.getState();
-    const here = sb.mode === m && location === sb.lastHref[m];
+    const last = sb.lastHref[m];
+    const here = sb.mode === m && location === last;
     sb.setMode(m);
     const home = m === "notes" ? "/notes" : m === "plan" ? "/plan" : lastConversationHref(useStore.getState().conversations);
-    navigate(here || !sb.lastHref[m] ? home : sb.lastHref[m]!);
+    navigate(here || !last || modeOf(last) !== m ? home : last);
   };
 
   const openToday = () => openTodayJournal(navigate);

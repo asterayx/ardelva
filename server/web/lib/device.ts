@@ -21,21 +21,44 @@ async function openStore(name:string):Promise<IDBDatabase> {
   return new Promise((resolve,reject)=>{
     const request=indexedDB.open(name,1);
     request.onupgradeneeded=()=>request.result.createObjectStore("vault");
-    request.onsuccess=()=>resolve(request.result);
-    request.onerror=()=>reject(request.error);
+    // Opening a suspended browser database may never fire an error. A late
+    // connection must be closed without running work outside the library lock.
+    const timer=setTimeout(()=>{
+      request.onsuccess=()=>request.result.close();
+      reject(Error("打开本机知识库超时，请关闭其他知识库标签页后重试"));
+    },30000);
+    request.onsuccess=()=>{clearTimeout(timer);resolve(request.result)};
+    request.onerror=()=>{clearTimeout(timer);reject(request.error)};
   });
 }
 function browserStore(database:IDBDatabase):Store {
   let previous:Uint8Array|undefined;
-  const read=(key:string)=>new Promise<unknown>((resolve,reject)=>{
-      const r=database.transaction("vault").objectStore("vault").get(key);
-      r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);
-    });
+  // A suspended WebKit transaction can stop delivering request events
+  // even after open() succeeded. Expire only reads, never race a commit.
+  const readBatch=(keys:string[])=>new Promise<unknown[]>((resolve,reject)=>{
+    const tx=database.transaction("vault");
+    const vault=tx.objectStore("vault");
+    const requests=keys.map(key=>vault.get(key));
+    const timer=setTimeout(()=>{
+      reject(Error("读取本机知识库超时，请重试"));
+      try { tx.abort(); } catch { /* already finished */ }
+    },30000);
+    tx.oncomplete=()=>{
+      clearTimeout(timer);
+      resolve(requests.map(request=>request.result));
+    };
+    tx.onabort=()=>{
+      clearTimeout(timer);
+      reject(tx.error??Error("读取本机知识库失败，请重试"));
+    };
+  });
   return {
     async read(key){
-      const value=await read(key);
+      const [value]=await readBatch([key]);
       if(key!=="sqlite"||typeof value!=="number")return value;
-      const parts=await Promise.all(Array.from({length:Math.ceil(value/pageSize)},(_,i)=>read("sqlite:"+i)));
+      // Queue all page reads in one transaction, even on WebKit which
+      // auto-closes transactions between asynchronous continuations.
+      const parts=await readBatch(Array.from({length:Math.ceil(value/pageSize)},(_,i)=>"sqlite:"+i));
       previous=joinPages(parts,value);
       return previous;
     },
@@ -132,7 +155,7 @@ export async function commitLocal(store:Store,db:Database,writes:Map<string,unkn
 export async function withLibrary<T>(user:string,work:(store:Store)=>Promise<T>) {
   if(!user||!navigator.locks)throw Error("当前浏览器无法安全打开本机知识库");
   const name="ardelva.library."+user;
-  return navigator.locks.request(name,async()=>{
+  return navigator.locks.request(name,{signal:AbortSignal.timeout(30000)},async()=>{
     const db=await openStore(name);
     try{return await work(browserStore(db))}
     finally{db.close()}

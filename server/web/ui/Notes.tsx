@@ -488,7 +488,9 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
         {query && <button className="icon-btn sm" onClick={() => setQuery("")} aria-label={t("清除")}><X size={14} /></button>}
       </div>
       {loadingLibrary || (!org && !loaded && !loadError) ? <div className="empty">{t("正在加载…")}</div> : null}
-      {!org && loadError && <div className="empty">{loadError}</div>}
+      {!org && loadError && <div className="empty" role="alert">{loadError}{" "}
+        <button className="btn sm" onClick={() => void useNotes.getState().refresh()}>{t("重试")}</button>
+      </div>}
       {!query.trim() && !loadingLibrary && (compact ? <LibraryNav tag={tag} onTag={setTag}/> : org ?
         <CompanyRooms key={org.id} org={org.id} tab={homeTab} overview/> :
         <h2 className="library-section-title">{homeTab==="tables"?t("表格"):homeTab==="tags"?t("标签"):t("最近编辑")}</h2>)}

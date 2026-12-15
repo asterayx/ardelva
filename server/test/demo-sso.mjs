@@ -254,7 +254,9 @@ export async function testDemo(base,token,setUser,loginPhone) {
     assert.ok(calls.every(c=>!c.body.tools?.some(t=>t.function?.name.startsWith("table_"))),"Do not write invisible server tables from a local trial library");
     assert.ok(calls.every(c=>c.key==="Bearer demo-model-secret"));
     assert.equal((await api("/calendar/accounts")).status(),200);
-    await p.goto(base+"/org/"+org.id);
+    await p.goto(base+"/settings#org");
+    await p.locator(".settings-admin").getByRole("link",{name:"组织管理中心"}).click();
+    await p.waitForURL(base+"/org/"+org.id);
     await p.locator(".demo-bar").getByText("只读管理员").waitFor();
     await p.getByText("组织运行概览").waitFor();
     await shot("sso-center");
@@ -314,6 +316,7 @@ export async function testDemo(base,token,setUser,loginPhone) {
     assert.deepEqual(await owner(o+"/members"),before);
     assert.deepEqual(failures,[]);
     await p.locator(".sidebar .conn").getByRole("link",{name:"设置",exact:true}).click();
+    await p.getByRole("tab",{name:"账号",exact:true}).click();
     await button("退出登录").click();
     await button("使用 SSO 登录").waitFor();
     assert.equal((await api(o)).status(),401);
@@ -330,6 +333,7 @@ export async function testDemo(base,token,setUser,loginPhone) {
     },personal.note.id),"# 界面保存的私人内容");
     setUser({sub:"second-visitor",email:"second@example.com",name:"Second"});
     await p.locator(".sidebar .conn").getByRole("link",{name:"设置",exact:true}).click();
+    await p.getByRole("tab",{name:"账号",exact:true}).click();
     await button("退出登录").click();
     await button("使用 SSO 登录").click();
     await p.waitForURL(base+"/");
@@ -436,7 +440,17 @@ async function testPersonalSync(b, base, root, setUser, loginPhone) {
           await withLibrary(user,store=>store.write(new Map([["sqlite",db.export()]])));
         } finally { db.close(); }
       },linked.userId);
-      await fresh.goto(base+"/auth/login?return=/notes");
+      // Cold mobile SSO: distinguish a blocked manifest from a genuinely empty library.
+      const manifestGate = Promise.withResolvers();
+      await fresh.route(/\/api\/notes\?.*replica=1/, async route=>{
+        await manifestGate.promise;
+        await route.continue();
+      },{times:1});
+      try {
+        await fresh.goto(base+"/auth/login?return=/notes");
+        await fresh.locator('.notes-home [data-stage="manifest"]').waitFor();
+        assert.equal(await fresh.getByText("笔记库还是空的。").count(),0);
+      } finally { manifestGate.resolve(); }
       const icon=fresh.locator('.notes-home .replica-indicator[data-phase="synced"]');
       for (const reload of [false,true]) {
         if (reload) await fresh.reload();
@@ -464,15 +478,16 @@ async function testPersonalSync(b, base, root, setUser, loginPhone) {
     await mac.api("DELETE","/notes/tasks/feed");
     assert.equal((await fetch(feed.url)).status,404);
 
-    const calendarLoad = web.waitForResponse(r=>r.url()===base+"/api/calendar/accounts");
-    const mailLoad = web.waitForResponse(r=>r.url()===base+"/api/mail");
     await web.goto(base+"/settings");
-    assert.equal((await (await calendarLoad).json()).prefs.workStart,"08:15");
-    assert.equal((await (await mailLoad).json()).prefs.instructions,"before sync");
-
-    for (const [name,id] of [["日历","calendar"],["邮件","mail"]]) {
-      await web.locator(".settings-jump").getByRole("button",{name,exact:true}).click();
-      assert.equal(await web.evaluate(()=>document.activeElement.id),id);
+    for (const [name,id,path,key,value] of [
+      ["日历","calendar","calendar/accounts","workStart","08:15"],
+      ["邮件","mail","mail","instructions","before sync"],
+    ]) {
+      const load = web.waitForResponse(r=>r.url()===base+"/api/"+path);
+      const tab = web.getByRole("tab",{name,exact:true});
+      await tab.click();
+      assert.equal((await (await load).json()).prefs[key],value);
+      assert.equal(await tab.getAttribute("aria-selected"),"true");
       await web.locator("#"+id).getByText("当前使用 Demo 单点登录",{exact:false}).waitFor();
     }
 

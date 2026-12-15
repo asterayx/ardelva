@@ -56,7 +56,7 @@ try {
     await page.setViewportSize({ width: 1200, height: 800 });
     await page.waitForLoadState("networkidle");
     await page.goto(dev.base + "/settings");
-    await click("我的分享");
+    await page.getByRole("tab",{name:"我的分享"}).click();
     await click("访问设置");
     await page.getByLabel("访问密码").fill("a-valid-password");
     await click("保存");
@@ -88,7 +88,7 @@ try {
     await page.getByText("需要准备什么？").first().waitFor();
     await page.waitForLoadState("networkidle");
     await page.goto(dev.base + "/settings");
-    await click("我的分享");
+    await page.getByRole("tab",{name:"我的分享"}).click();
     await click("撤销链接");
     await click("确认撤销");
     await page.getByText("链接已撤销").waitFor();

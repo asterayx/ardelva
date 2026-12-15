@@ -374,3 +374,9 @@
 .library-choice .replica-indicator[data-phase="failed"] {color:var(--danger)}
 .library-choice:has(select) .replica-indicator {position:absolute; left:1px; z-index:1}
 .library-nav .library-choice .replica-indicator + select {padding-left:33px}
+
+/* Keep deep paths readable in the embedded picker, with at most two indents. */
+.located-tree {overflow-y:auto}
+.located-tree.library-nav .ent-tree .library-children {margin-left:12px}
+.located-tree.library-nav .ent-tree .library-children .library-children .library-children {margin-left:0}
+.located-tree .tree-row.active {color:var(--action); background:var(--action-bg)}

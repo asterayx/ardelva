@@ -54,7 +54,7 @@ function useLoad<T>(request: (signal: AbortSignal) => Promise<T>) {
 
 // MARK: 设置页的一节
 
-export function OrgSection() {
+export function OrgSection({ shortcutOrg }: { shortcutOrg?: string }) {
   const [creating, setCreating] = useState<"blank" | "example" | null>(null);
   const [code, setCode] = useState("");
   const [, go] = useLocation();
@@ -92,7 +92,7 @@ export function OrgSection() {
         {mine.orgs.map((o) => (
           <Link key={o.id} href={`/org/${o.id}`} className="row row-button" style={{ alignItems: "center", textDecoration: "none", color: "inherit" }}>
             <span className="muted" style={{ display: "flex" }}><Building2 size={17} /></span>
-            <div className="row-main"><div className="row-title">{o.name}</div><div className="row-meta"><span>{roleLabel(o.role)}</span>{isAdmin(o.role)&&<span>{t("组织管理中心")}</span>}</div></div>
+            <div className="row-main"><div className="row-title">{o.name}</div><div className="row-meta"><span>{roleLabel(o.role)}</span>{o.id !== shortcutOrg && isAdmin(o.role) && <span>{t("组织管理中心")}</span>}</div></div>
             <ChevronRight size={16} className="muted" />
           </Link>
         ))}
@@ -158,7 +158,7 @@ export function JoinPage({ code, menu }: { code: string; menu: ReactNode }) {
           {info.member
             ? <button className="btn primary" onClick={() => go(`/org/${info.orgId}`)}>{t("打开组织")}</button>
             : <button className="btn primary" disabled={busy} onClick={() => act(async () => { const r = await Orgs.join(code); go(`/org/${r.org.id}`); })}>{t("加入")}</button>}
-          <button className="btn ghost" onClick={() => go("/settings")}>{t("取消")}</button>
+          <button className="btn ghost" onClick={() => go("/settings#org")}>{t("取消")}</button>
         </div>}
         {error && <p className="error-text">{error}</p>}
       </div></div>
@@ -252,7 +252,7 @@ function MembersTab({ info, onChanged }: { info: OrgInfo; onChanged: () => void 
   };
   const leave = async () => {
     if (!await ask(t("退出「{name}」？", { name: info.name }), { body: t("退出后将无法使用组织配置的模型和服务。如需重新加入，请联系管理员恢复成员资格。"), confirm: t("退出组织"), danger: true })) return;
-    if (await act(() => Orgs.leave(info.id))) go("/settings");
+    if (await act(() => Orgs.leave(info.id))) go("/settings#org");
   };
 
   return (

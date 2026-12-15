@@ -28,7 +28,7 @@ try {
   assert.ok(!sockets.some(url=>url.includes("token=")));
   assert.equal((await ctx.request.post(dev.base+"/api/config/ops",{data:{ops:[]}})).status(),403);
   const two = await ctx.newPage();
-  await two.goto(dev.base + "/settings");
+  await two.goto(dev.base + "/settings#account");
   await two.getByText("退出登录", { exact: true }).click();
   await one.getByPlaceholder("访问令牌").waitFor();
   await two.getByPlaceholder("访问令牌").waitFor();

@@ -1,0 +1,86 @@
+import assert from "node:assert/strict";
+import { startDevServer, launchBrowser } from "./embed/host.mjs";
+
+const dev = await startDevServer(19247,"startup",{},"PERSONAL_STORAGE=sync\n");
+const browser = await launchBrowser();
+const page = await browser.newPage({locale:"zh-CN",viewport:{width:390,height:844}});
+const errors = [];
+page.on("pageerror",e=>errors.push(e.message));
+const home = page.locator(".notes-home");
+const seed = path => dev.api("PUT","/notes/file",{path,baseRev:0,content:"测试正文"});
+const gate = Promise.withResolvers();
+const wasm = Promise.withResolvers();
+try {
+  await seed("本机已有/记录.md");
+  let fail = true;
+  const block = /\/api\/notes\?.*replica=1/;
+  await page.route(block, route => fail ? route.fulfill({status:503,json:{error:"网络不可用"}}) : route.continue());
+  await page.goto(dev.base+"/notes");
+  await page.getByPlaceholder("访问令牌").fill(dev.token);
+  await page.getByRole("button",{name:"进入",exact:true}).click();
+  const retry = home.getByRole("button",{name:"重试",exact:true});
+  await retry.waitFor();
+  assert.equal(await home.getByText("笔记库还是空的。").count(),0);
+  const tables = Promise.withResolvers();
+  await page.route("**/api/personal/tables",async route=>{
+    await tables.promise;
+    await route.continue();
+  },{times:1});
+  fail = false;
+  await retry.click();
+  await page.unroute(block);
+  try {
+    await home.getByText(/已接收 [1-9]\d* 个文件/).waitFor({timeout:10000});
+    assert.equal(await home.getByText("笔记库还是空的。").count(),0);
+  } finally { tables.resolve(); }
+  const folder = home.getByText("本机已有",{exact:true});
+  await folder.waitFor();
+  await home.locator('.replica-indicator[data-phase="synced"]').waitFor();
+  await page.goto("about:blank");
+  await seed("云端新增/记录.md");
+  await page.route(/\/api\/notes\?.*replica=1/,async route=>{
+    await gate.promise;
+    await route.continue();
+  });
+  const request=page.waitForRequest(/\/api\/notes\?.*replica=1/);
+  await page.goto(dev.base+"/notes");
+  await request;
+  await home.locator('.replica-indicator[data-phase="syncing"]').waitFor();
+  await folder.waitFor({timeout:5000});
+  assert.equal(await home.getByText("正在加载…").count(),0);
+  assert.equal(await home.getByText("云端新增",{exact:true}).count(),0);
+  await folder.click();
+  await home.getByText("记录",{exact:true}).click();
+  await page.locator(".cm-content").getByText("测试正文").first().waitFor({timeout:5000});
+  await page.evaluate(async()=>{
+    const {api} = await import("/web/lib/api.ts");
+    await api("PUT","/notes/file",{path:"本机新增/临时.md",baseRev:0,content:"等待上传"});
+  });
+  gate.resolve();
+  await page.goBack();
+  await home.getByText("云端新增",{exact:true}).waitFor();
+  await home.locator('.replica-indicator[data-phase="synced"]').waitFor();
+  await home.getByText("本机新增",{exact:true}).waitFor();
+  assert.equal((await dev.api("GET","/notes/file?path="+encodeURIComponent("本机新增/临时.md"))).content,"等待上传");
+  // Simulate a mobile connection that never finishes fetching the SQLite engine.
+  await page.goto("about:blank");
+  await page.route(/sql-wasm-browser.*\.wasm(?:\?|$)/, async route=>{
+    if (route.request().resourceType() !== "fetch") return route.continue();
+    await wasm.promise;
+    await route.abort();
+  });
+  const engineRequest = page.waitForRequest(r => r.resourceType()==="fetch" && r.url().includes(".wasm"));
+  await page.goto(dev.base+"/notes",{waitUntil:"domcontentloaded"});
+  await engineRequest;
+  await home.locator('[data-stage="engine"]').waitFor({timeout:6000});
+  await folder.waitFor({timeout:16000});
+  await home.getByText("本机新增",{exact:true}).waitFor();
+  await home.locator('.replica-indicator[data-phase="synced"]').waitFor();
+  assert.deepEqual(errors,[]);
+  console.log("Cached folder and body available during stalled sync, new cloud folder visible after commit");
+} finally {
+  wasm.resolve();
+  gate.resolve();
+  await browser.close();
+  dev.stop();
+}

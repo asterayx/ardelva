@@ -83,7 +83,7 @@ export function MobileTabs({libraryOnly = false}: {libraryOnly?: boolean}) {
     const last = m === "notes" ? localStorage.getItem(accountKey(LAST_NOTES)) : useSidebar.getState().lastHref[m];
     // 已经在这块（不是在今日手帐）：回到这块的首页；否则回到上次停的页面（知识库上次停的就是现在这页时也回首页）
     if ((here === m && !onToday) || (last && last === location)) navigate(home[m]());
-    else navigate(last ? last : m === "chats" ? lastConversationHref(useStore.getState().conversations) : home[m]());
+    else navigate(last && modeOf(last) === m ? last : m === "chats" ? lastConversationHref(useStore.getState().conversations) : home[m]());
   };
   const tabs: { key: string; label: string; icon: LucideIcon | typeof TodayIcon; active: boolean; run: () => void; dot?: boolean }[] = [
     { key: "notes", label: t("知识库"), icon: NotebookPen, active: here === "notes" && !onToday, run: () => go("notes") },
