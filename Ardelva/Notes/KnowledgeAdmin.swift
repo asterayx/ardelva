@@ -191,9 +191,8 @@ struct LibraryPicker: View {
     }
 }
 
-struct PersonalLibraryTags<LooseRow: View>: View {
+struct PersonalUnfiled<LooseRow: View>: View {
     @Environment(NotesStore.self) private var notes
-    let open: (String) -> Void
     @ViewBuilder var looseRow: (NotesStore.Item) -> LooseRow
 
     var body: some View {
@@ -204,6 +203,16 @@ struct PersonalLibraryTags<LooseRow: View>: View {
             }.buttonStyle(.plain)
             if notes.library.expanded("personal/unfiled") { ForEach(loose) { item in looseRow(item) } }
         }
+    }
+}
+
+struct PersonalLibraryTags<LooseRow: View>: View {
+    @Environment(NotesStore.self) private var notes
+    let open: (String) -> Void
+    @ViewBuilder var looseRow: (NotesStore.Item) -> LooseRow
+
+    var body: some View {
+        PersonalUnfiled { item in looseRow(item) }
         ForEach(notes.allTags().keys.sorted(), id: \.self) { name in
             let key = "personal/tag/" + name
             Button { notes.library.toggle(key) } label: { Label(name, systemImage: "number") }

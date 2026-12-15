@@ -254,7 +254,9 @@ export async function testDemo(base,token,setUser,loginPhone) {
     assert.ok(calls.every(c=>!c.body.tools?.some(t=>t.function?.name.startsWith("table_"))),"Do not write invisible server tables from a local trial library");
     assert.ok(calls.every(c=>c.key==="Bearer demo-model-secret"));
     assert.equal((await api("/calendar/accounts")).status(),200);
-    await p.goto(base+"/org/"+org.id);
+    await p.goto(base+"/settings");
+    await p.locator(".settings-admin").getByRole("link",{name:"组织管理中心"}).click();
+    await p.waitForURL(base+"/org/"+org.id);
     await p.locator(".demo-bar").getByText("只读管理员").waitFor();
     await p.getByText("组织运行概览").waitFor();
     await shot("sso-center");

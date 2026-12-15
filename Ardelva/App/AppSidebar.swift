@@ -1514,12 +1514,14 @@ extension EnvironmentValues {
 struct TitleCapsule: View {
     let title: String
     var subtitle: String = ""
+    var showsPath = false
 
     var body: some View {
         let label = VStack(spacing: 1) {
-            Text(title)
-                .appFont(.subheadline, weight: .semibold)
-                .foregroundStyle(Theme.ink)
+            HStack(spacing: 4) {
+                Text(title).appFont(.subheadline, weight: .semibold).foregroundStyle(Theme.ink)
+                if showsPath { Image(systemName: "chevron.down").font(.caption2).foregroundStyle(.secondary) }
+            }
             if !subtitle.isEmpty {
                 Text(subtitle)
                     .appFont(.caption2)
@@ -2058,14 +2060,14 @@ private struct PhoneMainMenu: View {
         } message: { Text(errorText ?? "") }
     }
 
-    /// 灵感、记忆、定时任务、运行统计：自适应网格，不被很长的「最近」挤到底下
+    /// 灵感、记忆、定时任务、运行统计：与移动 Web 一样始终等宽排成一行
     private var toolStrip: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: 6)], spacing: 6) {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: 4), count: 4)) {
             tool("灵感", icon: "lightbulb", item: .notes) {
                 do { openNote(try notes.createInspiration()) }
                 catch { errorText = error.localizedDescription }
             }
-            tool("记忆", icon: "brain.head.profile", item: .memory)
+            tool("记忆", icon: "brain", item: .memory)
             tool("定时任务", icon: "alarm", item: .tasks)
             tool("运行统计", icon: "chart.bar", item: .stats)
         }
@@ -2080,8 +2082,9 @@ private struct PhoneMainMenu: View {
                 Image(systemName: icon).font(.title3).foregroundStyle(Theme.ink)
                     .frame(height: toolIconHeight)
                 Text(title).appFont(.caption).foregroundStyle(Theme.secondaryInk).multilineTextAlignment(.center)
+                    .lineLimit(2).minimumScaleFactor(0.8)
             }
-            .frame(maxWidth: .infinity, minHeight: 58)
+            .frame(minWidth: 0, maxWidth: .infinity, minHeight: 58)
             .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.primary.opacity(active ? 0.12 : 0.05)))
             .contentShape(Rectangle())
         }

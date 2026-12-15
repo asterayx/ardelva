@@ -5,10 +5,11 @@ import { useSidebar } from "../../lib/sidebar";
 import { Modal } from "../common";
 
 // The title opens the real storage path even when the note has logical parent pages.
-export function FileBreadcrumb({ parts, title, reveal, icon, parents }: {
+export function FileBreadcrumb({ parts, title, reveal, icon, parents, onLocate }: {
   parts: string[];
   title: string;
   reveal: (index: number) => string;
+  onLocate?: (key: string) => void;
   icon?: ReactNode;
   parents?: ReactNode;
 }) {
@@ -18,6 +19,7 @@ export function FileBreadcrumb({ parts, title, reveal, icon, parents }: {
   function select(index: number) {
     setOpen(false);
     const key = reveal(index);
+    if (onLocate) return onLocate(key);
     const sidebar = useSidebar.getState();
     sidebar.expand("notes");
     if (matchMedia("(max-width: 820px)").matches) sidebar.setTree(true);

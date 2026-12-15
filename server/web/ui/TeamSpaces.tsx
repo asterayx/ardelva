@@ -2,6 +2,7 @@ import { NoteIcon } from "./notes/NoteIcon";
 import { TeamDocumentMenu } from "./TeamDocumentMenu";
 import { taskDocument } from "../../src/org/taskMarkdown";
 import { LibraryTabs } from "./notes/LibraryTabs";
+import { locateTreeRow } from "./notes/locateTreeRow";
 import { FileBreadcrumb } from "./notes/FileBreadcrumb";
 import { expandSpacePath, useLibraryTab } from "../lib/libraryNavigation";
 import {SpaceTemplatePicker} from "./notes/OrganizationTemplates";
@@ -11,7 +12,7 @@ import {readFolder,type Page} from "../lib/networkFolder";
 import {DocumentAccess} from "./DocumentAccess";
 import { Link, useLocation, useSearch } from "wouter";
 import { useStore } from "../lib/store";
-import { CompanyTree, FolderItems, isResource, RoomTree, KnowledgeAsk } from "./Enterprise";
+import { CompanyTree, FolderItems, isResource, LocatedDocument, RoomTree, KnowledgeAsk } from "./Enterprise";
 import { TeamAssistant } from "./TeamAssistant";
 import { TeamDirectory, SpaceStructure, pathName } from "./TeamDirectory";
 import { TeamActivity } from "./TeamActivity";
@@ -568,6 +569,11 @@ function Room({
   });
   const route = useSpaceRoute(native);
   const [localEntry, open] = useState(initial);
+  const [target, locate] = useState<string>();
+  const treeRoot = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (target && treeRoot.current) return locateTreeRow(treeRoot.current, target, row => row.classList.add("active"));
+  }, [target]);
   const entry = native ? localEntry : route.item;
   const [folder, chooseFolder] = useState("");
   const [localTab, setTab] = useState("items");
@@ -671,7 +677,20 @@ function Room({
   ).sort(directoryOrder);
   if (s && entry) return <>
     {node}{failure}{status}
-    <Detail tree={rooms && !native ? {rooms,org} : undefined} onTag={filterTag} onFiles={refresh} key={entry} {...{base,s,entry,native,counter,send,exit,go}}/>
+    {target && rooms && <Modal title={t("企业知识库")} onClose={()=>locate(undefined)}
+      actions={<button className="btn ghost" onClick={()=>locate(undefined)}>{t("关闭")}</button>}>
+      <div ref={treeRoot} className="library-nav located-tree">
+        <div data-tree-key="library"><LibraryTabs/></div>
+        <LocatedDocument.Provider value={entry}>
+          <CompanyTree org={org} rooms={rooms} tab={libraryTab} open={(room,id)=>{
+            locate(undefined);
+            if (room === s.id) go(id ?? "");
+            else navigate(room,id);
+          }}/>
+        </LocatedDocument.Provider>
+      </div>
+    </Modal>}
+    <Detail tree={rooms ? {rooms,org,onLocate:native ? locate : undefined} : undefined} onTag={filterTag} onFiles={refresh} key={entry} {...{base,s,entry,native,counter,send,exit,go}}/>
   </>;
   const trash = (path:string) => run(async()=>{
     if (!s) return;
@@ -1270,7 +1289,7 @@ function Detail({
   base: string;
   s: SpaceData;
   entry: string;
-  tree?: { rooms: SpaceHome["spaces"]; org: string };
+  tree?: { rooms: SpaceHome["spaces"]; org: string; onLocate?: (key:string)=>void };
   onFiles:()=>void;
   onTag?:(tag:string)=>void;
   native: boolean;
@@ -1360,7 +1379,7 @@ function Detail({
     if (chain.length) {
       const file = item.home ? "README.md" : item.filename ?? documentName(item.title,item.kind);
       const parts = [t("企业知识库"), ...chain.map(r=>r.name), ...file.split("/")];
-      breadcrumb = <FileBreadcrumb parts={parts} title={file.split("/").at(-1)!.replace(/\.md$/i,"")}
+      breadcrumb = <FileBreadcrumb onLocate={tree.onLocate} parts={parts} title={file.split("/").at(-1)!.replace(/\.md$/i,"")}
         reveal={index=>{
           const folder = expandSpacePath(tree.org, chain.slice(0,index).map(r=>r.id),
             parts.slice(chain.length+1,Math.min(index+1,parts.length-1)), item.kind==="table"?"tables":"files");
