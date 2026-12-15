@@ -158,7 +158,7 @@ export function JoinPage({ code, menu }: { code: string; menu: ReactNode }) {
           {info.member
             ? <button className="btn primary" onClick={() => go(`/org/${info.orgId}`)}>{t("打开组织")}</button>
             : <button className="btn primary" disabled={busy} onClick={() => act(async () => { const r = await Orgs.join(code); go(`/org/${r.org.id}`); })}>{t("加入")}</button>}
-          <button className="btn ghost" onClick={() => go("/settings")}>{t("取消")}</button>
+          <button className="btn ghost" onClick={() => go("/settings#org")}>{t("取消")}</button>
         </div>}
         {error && <p className="error-text">{error}</p>}
       </div></div>
@@ -252,7 +252,7 @@ function MembersTab({ info, onChanged }: { info: OrgInfo; onChanged: () => void 
   };
   const leave = async () => {
     if (!await ask(t("退出「{name}」？", { name: info.name }), { body: t("退出后将无法使用组织配置的模型和服务。如需重新加入，请联系管理员恢复成员资格。"), confirm: t("退出组织"), danger: true })) return;
-    if (await act(() => Orgs.leave(info.id))) go("/settings");
+    if (await act(() => Orgs.leave(info.id))) go("/settings#org");
   };
 
   return (
