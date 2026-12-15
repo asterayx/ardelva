@@ -1,0 +1,205 @@
+{
+  "stages": [
+    {
+      "stage": "smoke",
+      "ok": true,
+      "prepMs": 5073,
+      "bytes": 66928640,
+      "hot": [
+        {
+          "domain": "personal",
+          "cycle": 1,
+          "level": 1,
+          "n": 10,
+          "p95": 65.59,
+          "failed": 0,
+          "counts": {},
+          "targetMs": 150
+        },
+        {
+          "domain": "org",
+          "cycle": 1,
+          "level": 1,
+          "n": 10,
+          "p95": 94.384,
+          "failed": 0,
+          "counts": {},
+          "targetMs": 500
+        }
+      ],
+      "contract": "tiers-v2",
+      "recovery": [],
+      "cleaned": 2,
+      "violations": []
+    },
+    {
+      "stage": "isolation",
+      "ok": true,
+      "prepMs": 22453,
+      "bytes": 482185216,
+      "hot": [
+        {
+          "domain": "personal",
+          "cycle": 1,
+          "level": 1,
+          "n": 100,
+          "p95": 110.278,
+          "failed": 0,
+          "counts": {},
+          "targetMs": 150
+        },
+        {
+          "domain": "org",
+          "cycle": 1,
+          "level": 1,
+          "n": 100,
+          "p95": 119.659,
+          "failed": 0,
+          "counts": {},
+          "targetMs": 500
+        },
+        {
+          "domain": "personal",
+          "cycle": 1,
+          "level": 10,
+          "n": 100,
+          "p95": 69.956,
+          "failed": 0,
+          "counts": {},
+          "targetMs": 150
+        },
+        {
+          "domain": "org",
+          "cycle": 1,
+          "level": 10,
+          "n": 100,
+          "p95": 270.003,
+          "failed": 0,
+          "counts": {},
+          "targetMs": 500
+        },
+        {
+          "domain": "personal",
+          "cycle": 1,
+          "level": 20,
+          "n": 100,
+          "p95": 65.882,
+          "failed": 0,
+          "counts": {},
+          "targetMs": 300
+        },
+        {
+          "domain": "org",
+          "cycle": 1,
+          "level": 20,
+          "n": 100,
+          "p95": 372.239,
+          "failed": 0,
+          "counts": {},
+          "targetMs": 800
+        },
+        {
+          "domain": "personal",
+          "cycle": 1,
+          "level": 50,
+          "n": 100,
+          "p95": 64.525,
+          "failed": 0,
+          "counts": {},
+          "targetMs": 1000
+        },
+        {
+          "domain": "org",
+          "cycle": 1,
+          "level": 50,
+          "n": 100,
+          "p95": 1136.856,
+          "failed": 0,
+          "counts": {},
+          "targetMs": 2000
+        }
+      ],
+      "contract": "tiers-v2",
+      "recovery": [
+        {
+          "domain": "personal",
+          "cycle": 1,
+          "level": 10,
+          "n": 100,
+          "p95": 67.65,
+          "failed": 0,
+          "counts": {},
+          "targetMs": 150
+        },
+        {
+          "domain": "org",
+          "cycle": 1,
+          "level": 10,
+          "n": 100,
+          "p95": 232.609,
+          "failed": 0,
+          "counts": {},
+          "targetMs": 500
+        }
+      ],
+      "cleaned": 51,
+      "violations": []
+    },
+    {
+      "stage": "pilot",
+      "ok": true,
+      "prepMs": 67704,
+      "bytes": 1416179712,
+      "hot": [
+        {
+          "domain": "personal",
+          "cycle": 1,
+          "level": 1,
+          "n": 100,
+          "p95": 74.624,
+          "failed": 0,
+          "counts": {},
+          "targetMs": 150
+        },
+        {
+          "domain": "org",
+          "cycle": 1,
+          "level": 1,
+          "n": 100,
+          "p95": 122.801,
+          "failed": 0,
+          "counts": {},
+          "targetMs": 500
+        },
+        {
+          "domain": "personal",
+          "cycle": 1,
+          "level": 10,
+          "n": 100,
+          "p95": 67.881,
+          "failed": 0,
+          "counts": {},
+          "targetMs": 150
+        },
+        {
+          "domain": "org",
+          "cycle": 1,
+          "level": 10,
+          "n": 100,
+          "p95": 282.815,
+          "failed": 0,
+          "counts": {},
+          "targetMs": 500
+        }
+      ],
+      "contract": "tiers-v2",
+      "recovery": [],
+      "cleaned": 11,
+      "violations": []
+    }
+  ],
+  "through": "pilot",
+  "ok": true,
+  "fullMatrix": false,
+  "complete24h": false
+}

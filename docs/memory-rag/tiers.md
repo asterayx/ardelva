@@ -4,6 +4,8 @@
 
 面向 50 人组织。个人查询按用户分配个人对象，组织查询访问同一组织。小库每域每档 100 问，完整规模每域每档 3 轮各 100 问。两域的压力轮全部完成后，立即分别执行 100 问正常负载恢复。首问、热查询、恢复和撤权分别记录。旧报告采用原门槛，不计入本次达标数。
 
+**[最新实测与验收结论](tier-capacity-results.md)**　CF 隔离长连接通过小库 50 人及中型库 10 人。完整个人库在本地冷启动超限。托管 300 万段矩阵和连续 24 小时尚未完成，P6 不放行。
+
 ## 本地回环结果
 
 [双 Worker 原始数据](results/tiers/local.jsonl) · [判定](results/tiers/local-verdict.json) · [逐问计时](results/tiers/local-timing.jsonl) · [匿名及连接检查](results/tiers/local-status.jsonl)
