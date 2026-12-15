@@ -147,6 +147,7 @@ export class Spaces {
       }
       db.exec("INSERT INTO kv VALUES(?, '1')", key);
     }
+    this.ensureCompanyBrand(owner);
   }
   companySkillNames(actor:string,admin:boolean,demo:boolean) {
     const visible=this.run(actor,"GET",["spaces","names"],{},false,false,admin,undefined,demo) as (Item & {space:string;room:string})[];
