@@ -8,6 +8,7 @@ import { checkedAnswer } from "./org/answerStream";
 import { dictationVocabulary, type Vocabulary } from "./org/vocabulary";
 import { demoRead } from "./org/demoRead";
 import { isDemoProbeUser } from "./demoProbe";
+import { withProbeGateway } from "./probeGateway";
 import { limitedBody } from "./requestLimit";
 import { modelCatalog } from "./llm/catalog";
 import { managedServices } from "./org/deployment";
@@ -1600,6 +1601,11 @@ export class UserAgent extends DurableObject<Env> {
     if (m === "POST" && (path === "/translate" || path === "/ask")) {
       const body = await req.json<Record<string, any>>().catch(() => ({}));
       const deps = this.assistDeps();
+      if (path === "/ask" && sid === "legacy" && isDemoProbeUser(this.env, this.userId)) {
+        return withProbeGateway(snapshot => ndjsonStream(req.signal,
+          (emit, signal) => ask(deps, body, emit, signal), this.trError,
+          () => isDemoProbeUser(this.env, this.userId) ? snapshot() : undefined));
+      }
       return ndjsonStream(req.signal, (emit, signal) => path === "/translate" ? translate(deps, body, emit, signal) : ask(deps, body, emit, signal), this.trError);
     }
     if (m === "POST" && path === "/notes/ai-edit") {

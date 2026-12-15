@@ -2,6 +2,7 @@ import { MEMORY_CATEGORIES, type ClientOp, type SearchScope } from "./model";
 import { PageEditError, type MemoryService } from "./service";
 import { expiresAt, speechFixes } from "./prompts";
 import { Profiler, withProfiler } from "../profile";
+import { withProbeGateway } from "../probeGateway";
 
 // /api/memory 下的 HTTP 接口，subpath 是 "/api/memory" 之后的部分
 
@@ -165,11 +166,14 @@ export async function handleMemoryHTTP(svc: MemoryService, req: Request, subpath
       const scope = scopes.find((s) => s === b.scope) ?? "all";
       const limit = Math.min(Math.max(Math.trunc(typeof b.limit === "number" ? b.limit : 20), 1), 100);
       if (!probe?.()) return json(await svc.search(query, { scope, limit }));
-      const prof = new Profiler(Date.now());
-      const result = await withProfiler(prof, () => svc.search(query, { scope, limit }));
-      const ms = Date.now() - prof.t0;
-      const timing = result.degraded === null && probe() ? searchTiming(prof, ms) : undefined;
-      return json({ ...result, timing });
+      return await withProbeGateway(async snapshot => {
+        const prof = new Profiler(Date.now());
+        const result = await withProfiler(prof, () => svc.search(query, { scope, limit }));
+        const ms = Date.now() - prof.t0;
+        if (!probe()) return json(result);
+        const timing = result.degraded === null ? searchTiming(prof, ms) : undefined;
+        return json({ ...result, timing, gateway: snapshot() });
+      });
     }
 
     if (seg.length === 1 && method === "POST") {

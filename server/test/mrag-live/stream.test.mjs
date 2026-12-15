@@ -77,3 +77,12 @@ test("invalid encoding, excessive size and errors after done fail without exposi
   writer.error(Error(other));
   await result;
 });
+
+test("only the diagnostic run accepts a bounded gateway sample on the final frame",async()=>{
+  const call={kind:"llm",ttfbMs:412,originMs:210,colo:"TST",ok:true};
+  const input=c=>new Response(delta+frame({done:true,text:expected,gateway:[c]}),{headers});
+  await reject(input(call));
+  assert.deepEqual((await readAnswer(input(call),expected,true)).gateway,[call]);
+  for(const bad of [{kind:"rerank"},{colo:"TST1"},{originMs:-1},{ok:1},{extra:"sensitive"},{ttfbMs:"500"}])
+    await assert.rejects(readAnswer(input({...call,...bad}),expected,true),{message:"Invalid streamed answer"});
+});
