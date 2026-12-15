@@ -8,7 +8,8 @@ jq -e --arg revision "$GITHUB_SHA" '
   .name=="ardelva-demo" and .vars.DEMO_SSO=="on" and .vars.DEMO_REVISION==$revision and
   .routes==[{"pattern":"demo.ardelva.com","custom_domain":true}] and
   .r2_buckets==[{"binding":"FILES","bucket_name":"ardelva-demo-files"}] and
-  (.durable_objects.bindings | map(.class_name)==["UserAgent","Directory","Org"] and all(.[]; .script_name==null))
+  (.durable_objects.bindings | map(.class_name)==["UserAgent","Directory","Org","Sandbox"] and all(.[]; .script_name==null)) and
+  (.containers | length==1 and .[0].class_name=="Sandbox" and .[0].name=="ardelva-demo-sandbox")
 ' "$cfg" >/dev/null
 cf() {
   curl -fsS --max-time 35 -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \

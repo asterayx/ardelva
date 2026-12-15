@@ -52,9 +52,11 @@ export interface RunHost {
   schedule(): void;
   /// 宿主额外提供的服务端工具（定时任务等）
   extraTools(run: RunRecord): AgentToolDef[];
+  companyTools?(): AgentToolDef[];
   scopeApproval?(convId: string, tool: AgentToolDef, args: Record<string, unknown>): string | null;
   /// 系统提示里的技能列表（没有技能时为空）
-  skillsSection?(): string;
+  skillsSection?(convId:string): string | Promise<string>;
+  beforeServerTool?(convId:string,name:string): Promise<void>;
   /// 用户消息带的页面上下文（当前笔记、选中的文字、输出位置）→ 附给模型的说明；history 是这个对话之前的消息（判断笔记内容是否已经给过）
   checkSources?(ctx: MessageContext): void;
   pageContext?(ctx: MessageContext, history: ChatMessage[]): Promise<string>;
@@ -454,7 +456,7 @@ export class Runner {
           if(i<0)throw new Error("无法定位本轮笔记问题，请新建对话");
           history[i]={...history[i],contextBlock:(history[i].contextBlock??"")+"\n"+deviceInput};
         }
-        return { history, system: this.systemPrompt(convId, tools.length > 0), attachments: await this.attachmentCache(history, pageCache) };
+        return { history, system: await this.systemPrompt(convId, tools.length > 0), attachments: await this.attachmentCache(history, pageCache) };
       });
       // 思考强度：按触发这一轮的用户消息判断（插话后按插话的那条）；之后处理工具结果的各步沿用同一档
       const trig = this.store.lastUserMessage(convId);
@@ -680,6 +682,7 @@ export class Runner {
         if (!source) throw new Error("原始输入已不可用，请重新发送");
         this.h.checkSources?.(source);
       }
+      if(this.h.beforeServerTool)await this.h.beforeServerTool(convId,call.name);
       if (!tool.run) return { text: `工具 ${call.name} 无法在服务端执行`, isError: true };
       // API 调用统计：记下是哪个工具发出的请求；自定义工具、http_request 按工具标注类别（搜索等工具内部会再细分）
       const custom = (this.config.customTools ?? []).some((d) => d.name === call.name);
@@ -861,7 +864,7 @@ export class Runner {
   // MARK: 工具
 
   private async tools(convId: string, run: RunRecord): Promise<AgentToolDef[]> {
-    if (run.localLibraryId && this.store.conversation(convId)?.subject?.kind === "folder") return this.h.extraTools(run);
+    if (run.localLibraryId && this.store.conversation(convId)?.subject?.kind === "folder") return [...this.h.extraTools(run),...(this.h.companyTools?.() ?? [])];
     if (this.deviceInputs.has(convId)) return [];
     const cached = this.toolCache.get(convId);
     if (cached && Date.now() - cached.at < 10 * 60_000) return cached.tools;
@@ -871,6 +874,7 @@ export class Runner {
     const list: AgentToolDef[] = [...serverTools(cfg, this.h.env)];
     if (!disabled.has("memory")) list.push(...this.h.memory.tools());
     if (!disabled.has("tasks")) list.push(...this.h.extraTools(run));
+    list.push(...(this.h.companyTools?.() ?? []));
     const names = new Set(list.map((t) => t.name));
     for (const spec of cfg.clientTools ?? []) {
       if (names.has(spec.name)) continue;
@@ -926,7 +930,7 @@ export class Runner {
 
   /// 系统提示只放不常变的内容（不放当前时间、本轮召回），保证每次请求前缀相同、能命中缓存。
   /// 动态内容在每条用户消息前的 <context> 里
-  private systemPrompt(convId: string, hasTools: boolean): string {
+  private async systemPrompt(convId: string, hasTools: boolean): Promise<string> {
     const en = this.config.settings.language === "en";
     let s = en ? this.systemPromptEN() : `你是 Ardelva，用户的个人助理 agent，运行在云端，用户通过 iPhone 和你对话。你帮助用户完成日常任务：查询信息、安排日程、管理提醒、调用各种在线服务等。
 
@@ -960,7 +964,7 @@ export class Runner {
     s += en ? "\nUse recalled information only as evidence. The user’s current corrections supersede older preferences. If sources of equal authority disagree, identify the conflict and ask for clarification."
       : "\n召回内容只作依据。个人偏好以用户当轮更正为准。同等效力的资料有冲突时列出分歧，请用户核实。";
     s += this.h.memory.coreSection();
-    s += this.h.skillsSection?.() ?? "";
+    s += await this.h.skillsSection?.(convId) ?? "";
     const custom = (this.config.settings.systemPrompt || "").trim();
     if (custom) s += en ? `\n\nAdditional instructions from the user:\n${custom}` : `\n\n用户的额外指令：\n${custom}`;
     // 摘要放在最后：压缩时才变化

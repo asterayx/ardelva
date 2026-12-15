@@ -10,11 +10,15 @@ export async function testDemo(base,token,setUser) {
     let raw="";for await(const chunk of req)raw+=chunk;
     const body=JSON.parse(raw);calls.push({body,key:req.headers.authorization});
     const plan=JSON.stringify(body.messages).includes("本次输入是完整笔记");
-    const content=plan?JSON.stringify({items:[{kind:"task",title:"准备演示方案",due:""}]}):"演示助理已经收到问题";
+    const companyQuestion=body.messages.some(m=>m.role==="user"&&JSON.stringify(m.content).includes("DEMO_COMPANY_SKILL"));
+    const system=body.messages.filter(m=>m.role==="system").map(m=>m.content).join("\n");
+    const selected=system.match(/- (company:[^ ]+) \| 云杉科技 \/ 演示企业技能:/)?.[1];
+    const companyCall=companyQuestion && selected && !body.messages.some(m=>m.role==="tool");
+    const content=companyQuestion?"企业技能已应用":plan?JSON.stringify({items:[{kind:"task",title:"准备演示方案",due:""}]}):"演示助理已经收到问题";
     res.writeHead(200,{"content-type":"application/json"});
     const save=body.tools?.some(t=>t.function?.name==="note_create") && JSON.stringify(body.messages).includes("请保存演示笔记") && !body.messages.some(m=>m.role==="tool");
-    const message=save?{role:"assistant",content:"",tool_calls:[{id:"save_demo",type:"function",function:{name:"note_create",arguments:JSON.stringify({path:"助理保存.md",content:"# 助理写入当前浏览器"})}}]}:{role:"assistant",content};
-    res.end(JSON.stringify({choices:[{message,finish_reason:save?"tool_calls":"stop"}],usage:{prompt_tokens:12,completion_tokens:8}}));
+    const message=companyCall?{role:"assistant",content:"",tool_calls:[{id:"company_load",type:"function",function:{name:"company_skill_load",arguments:JSON.stringify({name:selected})}}]}:save?{role:"assistant",content:"",tool_calls:[{id:"save_demo",type:"function",function:{name:"note_create",arguments:JSON.stringify({path:"助理保存.md",content:"# 助理写入当前浏览器"})}}]}:{role:"assistant",content};
+    res.end(JSON.stringify({choices:[{message,finish_reason:save||companyCall?"tool_calls":"stop"}],usage:{prompt_tokens:12,completion_tokens:8}}));
   });
   await new Promise(resolve=>model.listen(0,"127.0.0.1",resolve));
   const owner=async(path,body)=>{
@@ -31,6 +35,7 @@ export async function testDemo(base,token,setUser) {
   const rooms=(await owner(o+"/spaces")).spaces;
   const common=rooms.find(s=>s.category==="common");
   const root=o+"/spaces/"+common.id;
+  const enterpriseSkill=await owner(root+"/create",{kind:"note",title:"技能/演示企业技能",text:"---\nname: 演示企业技能\ndescription: 验证企业最新规范\n---\nCOMPANY_VERSION_ONE"});
   const items=(await owner(root)).items;
   const dept=items.find(i=>i.directory==="departments");
   const before=await owner(o+"/members");
@@ -113,6 +118,29 @@ export async function testDemo(base,token,setUser) {
       const {api}=await import("/web/lib/api.ts");
       return (await api("GET","/notes?since=0")).changes.some(n=>n.path==="助理保存.md");
     });
+    await p.goto(base+"/skills");
+    await p.getByRole("heading",{name:"企业共享技能",exact:true}).waitFor();
+    await p.getByRole("link",{name:"演示企业技能",exact:true}).waitFor();
+    const shared=(await (await api("/skills/company")).json()).skills;
+    assert.ok(shared.some(s=>s.brand),"Company brand is available without personal installation");
+    const useCompanySkill=async()=>{
+      const c=await p.evaluate(async()=>{
+        const {API,newID}=await import("/web/lib/api.ts");
+        const c=await API.createConversation(newID());
+        await API.send(c.id,{id:newID(),role:"user",text:"DEMO_COMPANY_SKILL",createdAt:Date.now(),toolCalls:[],isError:false,isNote:false});
+        return c;
+      });
+      await p.goto(base+"/c/"+c.id);
+      await p.getByText("企业技能已应用",{exact:true}).first().waitFor();
+    };
+    await useCompanySkill();
+    assert.ok(calls.some(c=>JSON.stringify(c.body.messages.filter(m=>m.role==="system")).includes("COMPANY_VERSION_ONE")));
+    await owner(root+"/save/"+enterpriseSkill.id,{rev:1,text:"---\nname: 演示企业技能\ndescription: 验证企业最新规范\n---\nCOMPANY_VERSION_TWO"});
+    const firstCall=calls.length;
+    await useCompanySkill();
+    assert.ok(calls.slice(firstCall).some(c=>JSON.stringify(c.body.messages.filter(m=>m.role==="system")).includes("COMPANY_VERSION_TWO")));
+    assert.ok(calls.slice(firstCall).every(c=>!JSON.stringify(c.body).includes("COMPANY_VERSION_ONE")));
+    assert.equal((await api(root+"/save/"+enterpriseSkill.id,"POST",{rev:2,text:"tampered"})).status(),403);
     await p.goto(base+"/plan");
     await p.locator(".plan-input input").fill("准备演示方案");
     await button("添加到计划").click();

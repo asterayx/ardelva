@@ -1,3 +1,4 @@
+import { CompanySkills } from "./skills/company";
 import { compareEvidence, comparisonRequest } from "./rag/compare";
 import { applyReplicaUpload, type UploadBatch, tablePage, type Change as TableChange } from "./tables/replica";
 import { TableError as ReplicaError } from "./tables/engine";
@@ -95,6 +96,7 @@ export class UserAgent extends DurableObject<Env> {
   private readonly getRecent: () => RecentService;
   private get recent() { return this.getRecent(); }
   private readonly getSkills: () => SkillsService;
+  private companySkills:CompanySkills;
   private get skills() { return this.getSkills(); }
   private brandLogos: BrandLogos;
   private readonly getMeetings: ReturnType<typeof lazyService<MeetingService>>;
@@ -163,6 +165,7 @@ export class UserAgent extends DurableObject<Env> {
       wakeAt: (at) => { this.ctx.waitUntil(this.wakeAt(at)); },
     });
     this.memory.init();
+    this.companySkills = new CompanySkills(env,()=>this.caller(),this.store);
     this.runner = new Runner({
       env, userId: () => this.userId, store: this.store, memory: this.memory,
       secret: (k) => this.secret(k),
@@ -176,6 +179,7 @@ export class UserAgent extends DurableObject<Env> {
       deviceName: (id) => this.sessions.get(id)?.name ?? null,
       push: (convId, kind, title, body, deviceId) => { this.ctx.waitUntil(this.push(convId, kind, title, body, deviceId)); },
       schedule: () => this.schedule(),
+      companyTools: () => this.companySkills.tools(),
       extraTools: (run) => run.localLibraryId && this.store.conversation(run.convId)?.subject?.kind === "folder"
         ? localFolderTools(this.getNotes.tools()) : [
         ...this.tasks.tools(),
@@ -186,7 +190,8 @@ export class UserAgent extends DurableObject<Env> {
         ...(this.getNotes.existing() ? this.skills.tools() : []),
         ...(this.getCalendar.existing()?.tools() ?? []), ...(this.getMail.existing()?.tools() ?? []),
       ],
-      skillsSection: () => this.getNotes.existing() ? this.skills.section(this.lang) : "",
+      skillsSection: async convId => (this.getNotes.existing() ? this.skills.section(this.lang) : "") + await this.companySkills.section(convId),
+      beforeServerTool: (convId,name) => this.companySkills.beforeTool(convId,name),
       scopeApproval: (convId, tool, args) => {
         const subject = this.store.conversation(convId)?.subject;
         if (this.localLibrary) return null;
@@ -1755,6 +1760,7 @@ export class UserAgent extends DurableObject<Env> {
       return this.meetings.handleHTTP(req, seg, url, this.sessions.get(sid)?.name ?? null,
         (work) => ndjsonStream(req.signal, work, this.trError), (p) => this.ctx.waitUntil(p));
     }
+    if (path === "/skills/company" && m === "GET") return json({skills:await this.companySkills.list()});
     if (seg[0] === "skills") return this.skills.handleHTTP(req, seg, url, this.sessions.get(sid)?.name ?? null);
     if (seg[0] === "brand" && seg[1] === "import" && m === "GET") {
       // 从知识库的「品牌规范」页读出颜色、字体、页脚、公司和可能的 Logo（手机用；网页在本地解析，规则一样）

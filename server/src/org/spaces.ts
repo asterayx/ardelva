@@ -1,3 +1,4 @@
+import { COMPANY_BRAND, COMPANY_BRAND_SKILL } from "./companySkills";
 import { taskDocument, taskMetadata, updateTaskDocument } from "./taskMarkdown";
 import {ViewError} from "../views/protocol";
 import { editRoster, rosterVersion } from "./roster";
@@ -146,6 +147,40 @@ export class Spaces {
       }
       db.exec("INSERT INTO kv VALUES(?, '1')", key);
     }
+  }
+  companySkillNames(actor:string,admin:boolean,demo:boolean) {
+    const visible=this.run(actor,"GET",["spaces","names"],{},false,false,admin,undefined,demo) as (Item & {space:string;room:string})[];
+    const seen=new Set(visible.map(n=>n.id));
+    const shared=this.run(actor,"GET",["spaces","shared"],{},false,false,admin,undefined,demo) as {space:string;item:Item}[];
+    for(const ref of shared) {
+      if(seen.has(ref.item.id))continue;
+      // Full resource paths stay inside Org; public descriptions expose only the
+      // skill's name, not the restricted room's title or its ancestors.
+      const row=this.db.exec<ItemRow>(`SELECT ${itemCols} FROM space_items WHERE id=? AND deleted=0`,ref.item.id).toArray()[0];
+      if(row)visible.push({...meta(row),space:ref.space,room:""});
+    }
+    return visible;
+  }
+  companyBrandId() {
+    return this.db.exec<{value:string}>("SELECT value FROM kv WHERE key='company.brand.skill'").toArray()[0]?.value;
+  }
+  ensureCompanyBrand(owner:string) {
+    if(!this.enterprise || this.db.exec("SELECT 1 FROM kv WHERE key='company.brand.seeded'").toArray().length)return;
+    const common=this.db.exec<{space:string}>("SELECT space FROM space_categories WHERE category='common'").toArray()[0]?.space;
+    if(!common)return;
+    for(const [title,text,brand] of [["品牌规范",COMPANY_BRAND,false],["技能/品牌规范",COMPANY_BRAND_SKILL,true]] as const) {
+      const exists=this.db.exec<{id:string}>("SELECT id FROM space_items WHERE space=? AND title IN (?,?)",common,title,title+".md").toArray()[0];
+      if(exists) {
+        if(brand)this.db.exec("INSERT OR REPLACE INTO kv VALUES('company.brand.skill',?)",exists.id);
+        continue; // Never overwrite or resurrect an existing company document.
+      }
+      const result=this.run(owner,"POST",["spaces",common,"create"],{kind:"note",title,text}) as {id:string};
+      if(brand) {
+        this.db.exec("UPDATE space_items SET extra=json_set(extra,'$.builtinSkill',json(?)) WHERE id=?",JSON.stringify({id:"brand",lang:"zh"}),result.id);
+        this.db.exec("INSERT OR REPLACE INTO kv VALUES('company.brand.skill',?)",result.id);
+      }
+    }
+    this.db.exec("INSERT INTO kv VALUES('company.brand.seeded','1')");
   }
   private category(space: string) {
     return this.db.exec<{category:string}>("SELECT category FROM space_categories WHERE space=?",space).toArray()[0]?.category ?? "department";
