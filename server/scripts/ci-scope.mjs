@@ -7,15 +7,68 @@ const presentation = path => /^server\/web\/.*\.css$/.test(path)
   || /^server\/public\/.*\.(svg|png|jpg|jpeg|webp|ico|woff2?|ttf)$/.test(path)
   || ['server/web/ui/notes/NoteIcon.tsx','server/web/ui/notes/Outline.tsx'].includes(path);
 const generated = path => path.startsWith('Ardelva/Resources/WebEmbed/');
-const documentation = path => /^(docs\/|website\/|[^/]+\.md$)/.test(path);
+const documentation = path => /^(docs\/|website\/|(?:server\/)?[^/]+\.md$)/.test(path);
 const native = path => /^(Ardelva\/|ArdelvaTests\/|Extensions\/|Mac\/|swiftpm\/|android\/|windows\/)/.test(path)
   || ['Package.swift','Package.resolved','project.yml'].includes(path);
 const tests = path => path.startsWith('server/test/') || /^server\/demo\/.*\.test\.mjs$/.test(path);
 
-// Unknown files and all runtime/auth/sync/config changes require full verification.
+// A PR can touch multiple domains. Keep the order stable so the verification
+// artifact for one selection can never stand in for a different selection.
+export const allGroups = [
+  'core', 'api', 'site', 'embed', 'library', 'enterprise', 'organization',
+  'sharing', 'web', 'session', 'workflows', 'upgrade',
+];
+const byPath = [
+  [/^server\/[^/]+\.md$/, []],
+  [/^server\/src\/(memory|rag|attach|export|tools)\//, ['api','enterprise','web','upgrade']],
+  [/^server\/src\/(org\/(knowledge\w*|answerStream|directory\w*|discussion|example|folderIndex|roster|shardCoordinator|showcase|vocabulary)|tables\/(cells|csv|formula|importPlan|presentation))\.ts$/, ['api','enterprise','organization','sharing','upgrade']],
+  [/^server\/src\/(notes\/(?!index\.ts$|http\.ts$|manifest\.ts$|merge\.ts$)|views\/)/, ['api','embed','library','enterprise','sharing','web','workflows','upgrade']],
+  [/^server\/src\/(calendar|meetings|mail)\//, ['api','workflows','upgrade']],
+  [/^server\/web\/embed\//, ['embed']],
+  [/^server\/web\/(markdown\/|lib\/tools\.ts$|ui\/(Conversations|Chat|HtmlPreview|BrandLinkHost|AnswerReader)\.tsx$)/, ['embed','web','sharing','enterprise']],
+  [/^server\/web\/ui\/(notes\/|Notes\.tsx$|PrintNote\.tsx$)/, ['library','embed','web','sharing','workflows']],
+  [/^server\/web\/ui\/(Team\w*|Org|Enterprise|MemberTree|RosterEditor)\.tsx$/, ['organization','enterprise','sharing','embed']],
+  [/^server\/web\/ui\/(\w*Settings|ConfigEditors|Sidebar|MobileTabs|MobileMenu)\.tsx$/, ['session','web','embed','workflows','enterprise']],
+  [/^server\/web\/ui\/(Memory|Knowledge\w*|Tasks|Plan\w*|Calendar|Voice)\.tsx$/, ['web','embed','workflows','enterprise']],
+  [/^server\/test\/(web-matrix|preview-png)\.mjs$/, ['web']],
+  [/^server\/test\/web-session\.mjs$/, ['session']],
+  [/^server\/test\/web-(meeting|concurrency|workflows)\.mjs$/, ['workflows']],
+  [/^server\/test\/(embed-e2e|screens-e2e)\.mjs$/, ['embed']],
+  [/^server\/test\/(team-web|links-web)\.mjs$/, ['sharing']],
+  [/^server\/test\/[^/]+\.test\.ts$/, []], // npm test includes all these files
+  [/^(website\/|docs\/images\/|server\/test\/product-site\.mjs$)/, ['site']],
+];
+
+const selected = groups => 'selected-' + allGroups.filter(g=>groups.has(g)).join('-');
+export function groupsFor(mode) {
+  if (mode === 'full') return [...allGroups];
+  if (mode === 'ui') return ['ui'];
+  if (mode === 'none') return [];
+  const groups = new Set(mode.slice('selected-'.length).split('-'));
+  if (!groups.has('core') || selected(groups) !== mode) throw Error('Unexpected verification scope');
+  return [...groups];
+}
+
 export function checkScope(paths) {
-  const relevant=paths.filter(path=>!documentation(path)&&!generated(path)&&!(native(path)&&path!=='Ardelva/Cloud/CloudModels.swift'));
-  return relevant.length && relevant.every(presentation) ? 'ui' : 'full';
+  const groups = new Set(['core']);
+  let ui = false, matched = false;
+  for (const path of paths) {
+    if (/^server\/src\/(memory\/(db|routes|http)|rag\/shardState)\.ts$/.test(path)) return 'full';
+    if (presentation(path)) { ui = true; continue; }
+    const rule = byPath.find(([re])=>re.test(path));
+    if (rule) {
+      matched = true;
+      for (const group of rule[1]) groups.add(group);
+      continue;
+    }
+    if (generated(path) || documentation(path) || (native(path) && path !== 'Ardelva/Cloud/CloudModels.swift')) continue;
+    // This includes auth, sync, app entry points, configuration, CI itself
+    // and unknown paths. Never infer a narrow suite from file extensions alone.
+    return 'full';
+  }
+  if (!matched) return ui ? 'ui' : 'full';
+  if (ui) groups.add('sharing'); // retain the UI smoke test for mixed changes
+  return selected(groups);
 }
 export function releaseScope(paths,{forceFull=false,publish=false,scheduled=false,unknown=false,checkOnly=false}={}) {
   const runtime=paths.filter(path=>!documentation(path)&&!native(path)&&!tests(path));
@@ -34,7 +87,7 @@ async function api(path) {
 }
 // Reuse only a successful job from our known workflow and the exact same Git tree.
 export async function reusable(tree,mode,{request=api,repository=process.env.GITHUB_REPOSITORY}={}) {
-  for(const level of mode==='ui'?['full','ui']:['full']) {
+  for(const level of mode==='full'?['full']:['full',mode]) {
     const {artifacts}=await request('actions/artifacts?name='+encodeURIComponent('verified-tree-'+tree+'-'+level)+'&per_page=100');
     for(const artifact of artifacts??[]) {
       if(artifact.expired||!artifact.workflow_run?.id)continue;
@@ -42,7 +95,7 @@ export async function reusable(tree,mode,{request=api,repository=process.env.GIT
       if(run.head_repository?.full_name!==repository||!sha.test(run.head_sha))continue;
       const commit=await request('git/commits/'+run.head_sha);
       if(commit.tree?.sha!==tree)continue;
-      const jobName=run.path==='.github/workflows/server.yml'?(level==='full'?'test':'quick'):run.path==='.github/workflows/demo.yml'?'verify':null;
+      const jobName=run.path==='.github/workflows/server.yml'?'test':run.path==='.github/workflows/demo.yml'?'verify':null;
       if(!jobName||!['pull_request','push','workflow_dispatch','schedule'].includes(run.event))continue;
       const {jobs}=await request('actions/runs/'+run.id+'/jobs?per_page=100');
       if(jobs.some(job=>job.name===jobName&&job.conclusion==='success'))return true;
@@ -61,7 +114,7 @@ async function main() {
       paths=changed(base);
       plan={mode:event.pull_request.base.ref==='demo'?checkScope(paths):'full',publish:false};
     } else plan={mode:'full',publish:false};
-    reason='PR changed-file classification';
+    reason=process.env.GITHUB_EVENT_NAME==='pull_request'?'PR changed-file classification':'Full verification for '+process.env.GITHUB_EVENT_NAME;
   } else {
     const scheduled=process.env.GITHUB_EVENT_NAME==='schedule';
     let unknown=false;
@@ -79,9 +132,10 @@ async function main() {
       try {plan.reused=await reusable(tree,plan.mode);} catch { /* No evidence: run checks. */ }
     }
   }
-  const output={...plan,tree,revision,reason};
+  const groups=groupsFor(plan.mode);
+  const output={...plan,tree,revision,reason,matrix:JSON.stringify(groups)};
   for(const [key,value] of Object.entries(output))if(process.env.GITHUB_OUTPUT)appendFileSync(process.env.GITHUB_OUTPUT,`${key}=${value}\n`);
-  if(process.env.GITHUB_STEP_SUMMARY)appendFileSync(process.env.GITHUB_STEP_SUMMARY,`### Verification plan\n\n- Scope: ${plan.mode}\n- Publish: ${plan.publish}\n- Reused exact-tree checks: ${!!plan.reused}\n- ${reason}\n`);
+  if(process.env.GITHUB_STEP_SUMMARY)appendFileSync(process.env.GITHUB_STEP_SUMMARY,`### Verification plan\n\n- Scope: ${plan.mode}\n- Groups: ${groups.join(', ') || 'none'}\n- Publish: ${plan.publish}\n- Reused exact-tree checks: ${!!plan.reused}\n- ${reason}\n`);
   console.log(JSON.stringify(output));
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)await main();
