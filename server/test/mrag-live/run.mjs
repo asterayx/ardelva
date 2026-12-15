@@ -30,11 +30,13 @@ function provider({config:c,org}) {
   return p.id;
 }
 
-export async function run({tokens,revision,issued,request=fetch,emit}){
+export async function run({tokens,renew,revision,issued,request=fetch,emit}){
   // Use one monotonic deadline for the whole run. Reserve a cleanup window
-  // inside the existing six-minute Demo verifier lifetime.
+  // inside the final six-minute credential window. Each secret remains
+  // short-lived. The second window opens four minutes after the first.
   const start=now(),age=Date.now()-issued;
-  const stop=start+300000-age,cleanupStop=start+354000-age;
+  const rotation=renew===undefined?0:240000;
+  const stop=start+300000+rotation-age,cleanupStop=start+354000+rotation-age;
   const clients=[];
   let stage="input",queries=0,cleared=0,attempted=0;
   function signal(until,cap=15000){
@@ -50,7 +52,8 @@ export async function run({tokens,revision,issued,request=fetch,emit}){
   function client(token,user){
     const c={facts:facts[user].map(f=>({...f})),attempted:false};
     c.api=async(path,method="GET",body,deadline=signal(stop),missing=false)=>{
-      const headers={authorization:"Bearer "+token};
+      const key=rotation && now()-start+age>=300000 ? renew[user] : token;
+      const headers={authorization:"Bearer "+key};
       if(body)headers["content-type"]="application/json";
       const res=await request(root+path,{method,headers,redirect:"error",cache:"no-store",signal:deadline,
         body:body && JSON.stringify(body)});
@@ -99,7 +102,7 @@ export async function run({tokens,revision,issued,request=fetch,emit}){
     return c;
   }
   async function query(row,at){
-    let error="search";
+    let error="search",search;
     try{
       const c=clients[row.user],f=c.facts[Math.floor(row.index/50)%2];
       const {hits,degraded,timing}=await c.api("memory/search","POST",
@@ -116,6 +119,7 @@ export async function run({tokens,revision,issued,request=fetch,emit}){
       const {embedMs,rerankMs,searchMs}=timing;
       check([embedMs,rerankMs,searchMs].every(v=>Number.isFinite(v) && v>=0) && searchMs>=embedMs+rerankMs);
       const askAt=now();
+      search={embedMs,rerankMs,searchMs,retrievalMs:round(askAt-at)};
       error="deadline";
       check(askAt-at<4000);
       error="ask";
@@ -127,12 +131,20 @@ export async function run({tokens,revision,issued,request=fetch,emit}){
       check(doneAt-at<30000);
       return {...row,ok:true,embedMs,rerankMs,searchMs,retrievalMs:round(askAt-at),
         firstMs:round(firstAt-at),doneMs:round(doneAt-at),askMs:round(doneAt-askAt)};
-    }catch{return {...row,ok:false,error};}
+    }catch{
+      const failedAt=now();
+      if(failedAt>=stop-2)error="run-budget";
+      else if(error==="search" && failedAt-at>=3998)error="retrieval-timeout";
+      else if((error==="ask" || error==="answer") && failedAt-at>=29998)error="answer-timeout";
+      return {...row,ok:false,error,...search,elapsedMs:round(failedAt-at)};
+    }
   }
   try{
     check(typeof revision==="string" && /^[0-9a-f]{40}$/.test(revision));
     check(Number.isSafeInteger(issued) && age>=0 && age<120000);
     check(tokens.length===50 && new Set(tokens).size===50 && tokens.every(t=>typeof t==="string" && /^[A-Za-z0-9_-]{43}$/.test(t)));
+    if(rotation)check(Array.isArray(renew) && renew.length===50 && new Set([...tokens,...renew]).size===100 &&
+      renew.every(t=>typeof t==="string" && /^[A-Za-z0-9_-]{43}$/.test(t)));
     check(facts.length===50 && facts.every(pair=>pair.length===2) &&
       new Set(facts.flat().map(f=>f.answer)).size===100);
     emit({event:"setup",contract:"live-v1",revision,fixture:digest(data),users:50,models});
@@ -176,8 +188,8 @@ export async function run({tokens,revision,issued,request=fetch,emit}){
 if(import.meta.main){
   const emit=row=>console.log("MRAG_LIVE "+JSON.stringify(row));
   try{
-    const tokens=JSON.parse(readFileSync(0,"utf8"));
-    const ok=await run({tokens,revision:process.env.GITHUB_SHA,issued:Number(process.env.PROBE_ISSUED),emit});
+    const {tokens,renew}=JSON.parse(readFileSync(0,"utf8"));
+    const ok=await run({tokens,renew,revision:process.env.GITHUB_SHA,issued:Number(process.env.PROBE_ISSUED),emit});
     if(!ok)process.exitCode=1;
   }catch{process.exitCode=1;}
 }
