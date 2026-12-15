@@ -39,7 +39,7 @@ export function useNoteSettings(): [NoteSettings, (patch: Partial<NoteSettings>)
   const [s, setS] = useState<NoteSettings>(cached ?? noteSettings({ language: lang }));
   useEffect(() => {
     listeners.add(setS);
-    if (auth.demoReader && !cached) cached = noteSettings(demoSettings());
+    if (auth.demoReader && auth.localLibrary && !cached) cached = noteSettings(demoSettings());
     if (cached) setS(cached);
     else loading ??= API.config().then(c => {
       if (cached) return; // 请求期间用户已保存新配置
@@ -58,7 +58,7 @@ export function useNoteSettings(): [NoteSettings, (patch: Partial<NoteSettings>)
     if (patch.audioRetention !== undefined) p.meetingAudioRetention = patch.audioRetention;
     if (patch.trashDays !== undefined) p.notesTrashDays = patch.trashDays;
     if (patch.liveCaptions !== undefined) p.meetingLiveCaptions = patch.liveCaptions;
-    if (auth.demoReader) {
+    if (auth.demoReader && auth.localLibrary) {
       const settings = {...demoSettings(), ...p};
       localStorage.setItem(accountKey("demo.noteSettings"), JSON.stringify(settings));
       cached = noteSettings(settings);

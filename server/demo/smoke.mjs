@@ -8,10 +8,11 @@ assert.match(revision, /^[0-9a-f]{40}$/);
 const get = path => fetch(base + path, {redirect:"manual", signal:AbortSignal.timeout(10000)});
 for (let attempt = 0; ; attempt++) {
   try {
-    const health = await (await get("/api/health?release=" + Date.now())).json();
+    const health = await (await get("/api/health?release=" + revision + "&at=" + Date.now())).json();
     assert.equal(health.revision, revision);
     assert.equal(health.demoSSO, true);
     assert.equal(health.login, "oidc");
+    console.log("Demo enterprise Parallel.ai search enabled", health.parallelSearch);
     const start = await get("/auth/login?return=%2F");
     assert.equal(start.status, 302);
     const target = new URL(start.headers.get("location"));

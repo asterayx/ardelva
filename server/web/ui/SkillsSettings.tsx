@@ -28,7 +28,7 @@ export const SkillsAPI = {
 };
 
 export function SkillsSection() {
-  return <><CompanySkillsSection/>{!auth.demoReader && <PersonalSkillsSection/>}</>;
+  return <><CompanySkillsSection/>{(!auth.demoReader || auth.syncedLibrary) && <PersonalSkillsSection/>}</>;
 }
 function CompanySkillsSection() {
   const [skills,setSkills]=useState<import("../../src/org/companySkillTypes").CompanySkill[]>([]);

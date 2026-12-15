@@ -139,6 +139,9 @@ export function* runSync(files: SyncFiles, start: SyncStart): Run<SyncDone> {
   const out: SyncDone = { state, notices: [], moved: {}, written: [], allowMassDelete: !!start.allowMassDelete };
   let again = false;
   const deferred = new Set<string>();
+  // On first link, two devices can have independently seeded identical templates.
+  // Keep the server ID through the next scan, without treating it as a replacement.
+  const adopted = new Map<string, {local: string; remote: string}>();
 
   function* json<T>(method: string, path: string, body?: unknown): Run<T> {
     const r = checked(yield body === undefined ? { kind: "json", method, path } : { kind: "json", method, path, body: JSON.stringify(body) });
@@ -161,6 +164,10 @@ export function* runSync(files: SyncFiles, start: SyncStart): Run<SyncDone> {
     for (const [path,id] of Object.entries(start.state.identities ?? {})) {
       const item = m.get(path), old = state.entries[id];
       if (item && !item.id && (!old || old.path === path || !m.has(old.path))) item.id = id;
+    }
+    for (const [path, ids] of adopted) {
+      const file = m.get(path);
+      if (file?.id === ids.local) file.id = ids.remote;
     }
     return m;
   };
@@ -229,6 +236,9 @@ export function* runSync(files: SyncFiles, start: SyncStart): Run<SyncDone> {
         // Same-path replacement: keep the old revision for conditional DELETE.
         if (e && e.path===m.path && m.rev===e.rev) continue;
         if (e || state.entries[occupant.id]) throw new HttpError(409,"同名文件已变化，请先移动本机新文件");
+        if (occupant.dir ? m.kind === "dir" : m.kind !== "dir" && files.hash(m.path) === m.hash) {
+          adopted.set(m.path, {local: occupant.id, remote: m.id});
+        }
       }
       if (e && pending && pending.path !== e.path && !local.has(e.path)) {
         // Preserve local rename intent until we have the remote version.

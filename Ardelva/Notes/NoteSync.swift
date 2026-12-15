@@ -67,15 +67,25 @@ enum NoteSync {
             }
         }
 
-        mutating func acknowledge(_ sent: Pending, entries: [String: Entry], files: Files) {
+        /// 一轮可能只提交了前几项。中断时只认这一轮有新回执的 ID，
+        /// 不能拿上轮的旧版本、同名文件或暂时读不到的文件当作成功。
+        mutating func acknowledge(_ sent: Pending, previous: [String: Entry], result: Outcome, files: Files) {
+            guard !sent.items.isEmpty, result.pendingMassDelete == nil else { return }
+            let complete = result.error == nil && result.cancelled != true
+            let entries = result.state.entries
             let byPath = Dictionary(entries.values.map { ($0.path, $0) }, uniquingKeysWith: { a, _ in a })
             for (id, op) in sent.items where items[id]?.generation == op.generation {
-                if op.deleted {
-                    if entries[id] == nil { items[id] = nil }
-                } else if let entry = entries[id] ?? byPath[op.path],
-                          entry.kind == "dir" || files.hash(entry.path) == entry.hash {
+                if !complete {
+                    guard let entry = entries[id], entry != previous[id], entry.path == op.path,
+                          !op.deleted, entry.kind != "dir", files.hash(entry.path) == entry.hash else { continue }
                     items[id] = nil
-                } else if entries[id] == nil && files.hash(op.path) == nil {
+                } else if op.deleted {
+                    // 删除与别处的更新冲突或用户选择了重新下载时，服务器版本会重新落盘。
+                    guard let entry = entries[id] else { items[id] = nil; continue }
+                    if files.matches(entry) { items[id] = nil }
+                } else if let entry = entries[id] ?? byPath[op.path] {
+                    if files.matches(entry) { items[id] = nil }
+                } else if !files.exists(op.path) {
                     items[id] = nil
                 }
             }
@@ -96,6 +106,12 @@ enum NoteSync {
         var move: (String, String) -> Bool
         var mkdir: (String) -> Void
         var isEmptyDir: (String) -> Bool
+        var exists: (String) -> Bool
+        var isDirectory: (String) -> Bool
+
+        func matches(_ entry: Entry) -> Bool {
+            entry.kind == "dir" ? isDirectory(entry.path) : hash(entry.path) == entry.hash
+        }
 
         /// 一个文件夹。sha256 由外面给（App 里用 CryptoKit）；没变的文件（大小、修改时间相同）不重复算
         static func folder(_ root: URL, sha256: @escaping (Data) -> String) -> Files {
@@ -160,7 +176,8 @@ enum NoteSync {
                     return true
                 },
                 mkdir: { p in try? fm.createDirectory(at: url(p), withIntermediateDirectories: true) },
-                isEmptyDir: { p in isDir(p) && (try? fm.contentsOfDirectory(atPath: url(p).path))?.isEmpty == true })
+                isEmptyDir: { p in isDir(p) && (try? fm.contentsOfDirectory(atPath: url(p).path))?.isEmpty == true },
+                exists: { fm.fileExists(atPath: url($0).path) }, isDirectory: isDir)
         }
     }
 
@@ -180,7 +197,8 @@ enum NoteSync {
         var copy: String?
     }
 
-    struct Failure: Decodable, Equatable {
+    struct Failure: Decodable, Equatable, LocalizedError {
+        var errorDescription: String? { message }
         /// 服务器的状态码；没连上时为 nil
         var status: Int?
         var message: String

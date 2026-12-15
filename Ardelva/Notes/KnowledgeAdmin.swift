@@ -118,9 +118,10 @@ struct LibraryPicker: View {
             }
             if selection == nil && notes.migrationAccount != nil {
                 Button { confirmingLink = true } label: {
-                    Image(systemName: "icloud.and.arrow.up").foregroundStyle(.orange)
+                    Label("确认同步本机资料", systemImage: "icloud.and.arrow.up")
+                        .appFont(.footnote).foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .accessibilityLabel("确认同步本机资料")
                 .confirmationDialog("将本机文档、附件和表格与当前账号合并？共用账号请勿继续。", isPresented: $confirmingLink, titleVisibility: .visible) {
                     Button("确认同步本机资料") {
                         Task {
@@ -440,22 +441,27 @@ struct LibraryFolderLabel: View {
     }
 }
 
-/// Sidebar, filtered results and the main pane use the same route. On a
-/// compact screen the library already owns a NavigationStack.
+extension EnvironmentValues {
+    @Entry var compactLibraryPath: Binding<[NotesRoute]>? = nil
+}
+
+/// A List row can contain the entire space tree. NavigationLinks in that
+/// row share its tap, so each target needs its own plain button.
 struct NetworkLibraryLink<Content: View>: View {
     @Environment(LibraryWorkspace.self) private var workspace: LibraryWorkspace?
+    @Environment(\.compactLibraryPath) private var compactPath
     let path: String
     let title: String
     @ViewBuilder var label: () -> Content
 
     var body: some View {
-        Group {
+        Button {
             if let workspace {
-                Button { workspace.request = .network(path: path, title: title) } label: { label() }
+                workspace.request = .network(path: path, title: title)
             } else {
-                NavigationLink(value: NotesRoute.network(path, title)) { label() }
+                compactPath?.wrappedValue = [.network(path, title)]
             }
-        }
+        } label: { label() }
         .buttonStyle(.plain)
         .contextMenu { OpenLibraryWindow(document: .network(path: path, title: title)) }
     }
@@ -549,7 +555,8 @@ struct OrganizationFolders: View {
                 if workspace == nil {
                     NetworkLibraryLink(path: path, title: room.name) {
                         Image(systemName: "arrow.up.right").foregroundStyle(.secondary)
-                            .frame(width: 38, height: 38).accessibilityLabel("空间概览")
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
+                            .accessibilityLabel("空间概览").accessibilityValue(Text(room.name))
                     }
                 }
             }

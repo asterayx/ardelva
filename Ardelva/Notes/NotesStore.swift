@@ -90,15 +90,22 @@ final class NotesStore {
     /// 笔记内容被同步改写时加一（打开的编辑器据此重新载入）
     private(set) var contentVersion: [String: Int] = [:]
     private(set) var isSyncing = false
-    private(set) var deviceOnly = false
-    private(set) var migrationAccount: String?
+    private var libraryMode = PersonalLibraryMode.unknown
+    var deviceOnly: Bool { libraryMode == .local }
+    var migrationAccount: String? {
+        guard case .awaitingLink(let account) = libraryMode else { return nil }
+        return account
+    }
+    func pendingSyncCount(organization: String?) -> Int? {
+        libraryMode.pendingSyncCount(pendingCount, organization: organization)
+    }
 
     func linkPersonalLibrary() async throws {
         guard let account = migrationAccount, let api = cloud?.api,
               try await DeviceLibrary.replica(api) == account, cloud?.api?.token == api.token else { return }
         DeviceLibrary.link(account)
         DeviceLibrary.scheduleTables()
-        migrationAccount = nil
+        libraryMode = .sync
         await sync()
         NotificationCenter.default.post(name: .tablesChanged, object: nil)
     }
@@ -113,7 +120,9 @@ final class NotesStore {
     private(set) var lastSync: Date?
     private(set) var blockedPaths: [String] = []
     private(set) var recoveryFiles: [URL] = []
-    private(set) var pendingCount = 0
+    private(set) var pendingChanges: [String: NoteSync.Pending.Mutation] = [:]
+    private var pendingCount: Int { pendingChanges.count }
+    private(set) var syncFailure: String?
     var syncError: String?
     /// 上次同步冲突时另存的副本（提示可以点开它，对照后合并、删除）
     var syncConflictPath: String?
@@ -182,7 +191,7 @@ final class NotesStore {
         let recovery = url(".ardelva-recovery")
         recoveryFiles = Self.scan(recovery).values.filter { !$0.isDir }
             .map { recovery.appendingPathComponent($0.path) }.sorted { $0.path < $1.path }
-        pendingCount = state.pending?.items.count ?? 0
+        pendingChanges = state.pending?.items ?? [:]
         items = found.values.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
         childIndex = nil
         NotificationCenter.default.post(name: .localNotesChanged, object: nil)
@@ -752,7 +761,7 @@ final class NotesStore {
         next.pending = pending
         try JSONEncoder().encode(next).write(to: stateURL, options: .atomic)
         state = next
-        pendingCount = pending.items.count
+        pendingChanges = pending.items
         do { try action() }
         catch {
             state.pending = before
@@ -1121,6 +1130,10 @@ final class NotesStore {
                 blockedPaths = []
                 recoveryFiles = []
                 lastSync = nil
+                failStreak = 0
+                syncFailure = nil
+                libraryMode = .unknown
+                pendingChanges = state.pending?.items ?? [:]
                 library = LibraryNavigation(account: state.account)
                 aliasWarming = false
                 aliasCache.removeAll()
@@ -1173,6 +1186,13 @@ final class NotesStore {
         }
     }
 
+    private func retrySync(_ error: Error) {
+        SyncFailures.shared.record(.notes, error)
+        failStreak += 1
+        syncFailure = error.localizedDescription
+        scheduleSync(after: SyncFailures.backoff(failStreak))
+    }
+
     func sync() async {
         guard let cloud, let api = cloud.api else { return }
         if isSyncing { again = true; return }
@@ -1183,25 +1203,29 @@ final class NotesStore {
             try prepareAccount(api, userID: bound?.token(for: api.base) == api.token ? bound?.userID : nil)
             // Discover policy before constructing the sync transport, including
             // on a fresh install. An unavailable policy must never trigger uploads.
-            migrationAccount = nil
-            deviceOnly = try await DeviceLibrary.scope(api) != nil
-            if let account = try await DeviceLibrary.replica(api), !DeviceLibrary.linked(account) {
-                guard cloud.api?.base == api.base, cloud.api?.token == api.token else { return }
+            let local = try await DeviceLibrary.scope(api) != nil
+            let replica = try await DeviceLibrary.replica(api)
+            guard cloud.api?.base == api.base, cloud.api?.token == api.token else { return }
+            if local {
+                syncFailure = nil
+                libraryMode = .local
+                syncError = nil
+                return
+            }
+            if let account = replica, !DeviceLibrary.linked(account) {
                 let hasTables = try DeviceLibrary.hasDeviceTables(account)
                 if hasTables || (state.entries.isEmpty && !Self.scan(root).isEmpty) {
-                    migrationAccount = account
+                    syncFailure = nil
+                    libraryMode = .awaitingLink(account)
                     return
                 }
                 DeviceLibrary.link(account)
                 DeviceLibrary.scheduleTables()
             }
-            if deviceOnly {
-                syncError = nil
-                return
-            }
+            libraryMode = .sync
         } catch {
-            syncError = String(localized: "个人知识库暂不可同步：\(error.localizedDescription)")
-            SyncFailures.shared.record(.notes, error)
+            guard cloud.isCurrent(api) else { return }
+            retrySync(error)
             return
         }
         repeat {
@@ -1215,33 +1239,36 @@ final class NotesStore {
                                            allowMassDelete: allowMassDelete, transport: Self.transport(api))
             } catch {
                 // 规则包本身出了问题（不该发生）：当作一次失败，状态不动
-                SyncFailures.shared.record(.notes, error)
-                failStreak += 1
-                scheduleSync(after: SyncFailures.backoff(failStreak))
+                guard cloud.isCurrent(api) else { return }
+                retrySync(error)
                 break
             }
             guard cloud.api?.base == api.base, cloud.api?.token == api.token else {
                 scheduleSync(after: 0.2)
                 return
             }
+            let previous = state.entries
             apply(r)
-            if r.cancelled != true && r.error == nil && pendingMassDelete == nil {
-                state.pending?.acknowledge(sent, entries: r.state.entries, files: syncFiles)
-                if audit { state.lastAudit = Date() }
+            if pendingMassDelete == nil {
+                state.pending?.acknowledge(sent, previous: previous, result: r, files: syncFiles)
+                if audit && r.cancelled != true && r.error == nil { state.lastAudit = Date() }
             }
             guard saveState() else {
                 failStreak += 1
                 scheduleSync(after: SyncFailures.backoff(failStreak))
                 break
             }
-            if r.cancelled == true { break }
-            if let e = r.error {
-                // 网络同步失败：不在界面上提示，记进统计，过一会儿自动再试
-                SyncFailures.shared.record(.notes, r.underlying ?? CloudError.http(e.status ?? 0, e.message))
-                failStreak += 1
+            if r.cancelled == true {
                 scheduleSync(after: SyncFailures.backoff(failStreak))
                 break
             }
+            if let e = r.error {
+                if let underlying = r.underlying { retrySync(underlying) }
+                else if let status = e.status { retrySync(CloudError.http(status, e.message)) }
+                else { retrySync(e) }
+                break
+            }
+            syncFailure = nil
             failStreak = 0
             completedRounds += 1
             blockedPaths = r.notices.filter { ["noteTooBig", "fileTooBig", "notText"].contains($0.kind) }.map(\.path)
@@ -1249,7 +1276,10 @@ final class NotesStore {
                 lastSync = Date()
             }
         } while again
+        // 扫描期间到达的服务器通知不能被正在结束的这一轮吞掉。
+        again = false
         await reloadInBackground()
+        if again { scheduleSync() }
     }
 
     /// 一次同步的结果记到界面上：新的同步状态、改写了哪些文件、要提示用户的事
@@ -1325,7 +1355,7 @@ final class NotesStore {
     private func saveState() -> Bool {
         do {
             try JSONEncoder().encode(state).write(to: stateURL, options: .atomic)
-            pendingCount = state.pending?.items.count ?? 0
+            pendingChanges = state.pending?.items ?? [:]
             refreshFolderIcons()
             return true
         } catch {

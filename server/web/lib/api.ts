@@ -91,7 +91,7 @@ export const auth = {
     return fresh;
   },
   signedIn(userId: string, storage?:string, demo = false) {
-    identity = { userId, token: storedToken(),local:demo || storage==="local", synced:!demo && storage==="sync", demo };
+    identity = { userId, token: storedToken(),local:storage==="local" || (demo && storage!=="sync"), synced:storage==="sync", demo };
     localStorage.setItem(OWNER_KEY, userId);
     localStorage.removeItem(SIGNED_OUT_KEY);
   },

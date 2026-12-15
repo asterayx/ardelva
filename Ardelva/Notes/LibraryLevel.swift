@@ -1,5 +1,18 @@
 import Foundation
 
+/// 本机修改日志也用于日后迁移。只有允许同步的个人库才有待上传的项目。
+enum PersonalLibraryMode: Equatable {
+    case unknown
+    case local
+    case awaitingLink(String)
+    case sync
+
+    func pendingSyncCount(_ count: Int, organization: String?) -> Int? {
+        guard self == .sync, organization == nil, count > 0 else { return nil }
+        return count
+    }
+}
+
 /// A saved library is a preference, never a substitute for current membership.
 struct LibraryMembership: Decodable {
     struct Organization: Decodable, Identifiable {

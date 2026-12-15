@@ -3,6 +3,9 @@ import type { Proof } from "./linkAccess";
 import { openShare } from "./shares";
 import { SecretBox } from "./secure";
 import { LegacyTokens } from "./legacyTokens";
+import { isDemoVisitor } from "./org/demoRead";
+import { DEMO_ORG_ID } from "./org/demoRoster";
+import { call, orgStub } from "./org/stubs";
 import { demoProbe } from "./demoProbe";
 import type { Env } from "./types";
 import { configureNetGuard } from "./netguard";
@@ -22,10 +25,18 @@ export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     configureNetGuard(env);
     const url = publicURL(req, env);
-    if (env.DEMO_SSO==="on" && (url.pathname==="/api/demo" || url.pathname.startsWith("/api/cal/") ||
-      url.pathname.startsWith("/api/link/") || (url.pathname.startsWith("/auth/") &&
-      !["/auth/login","/auth/callback","/auth/logout","/auth/google/callback","/auth/redeem"].includes(url.pathname)))) return new Response(null,{status:404});
-    if (url.pathname === "/api/health") return Response.json({ ok: true, service: "ardelva-agent", login: oidcEnabled(env) ? "oidc" : "token", ...(env.DEMO_SSO==="on"?{demoSSO:true,revision:env.DEMO_REVISION}:{}) });
+    // Anonymous calendar and share reads are authorized by the owner's UserAgent.
+    if (env.DEMO_SSO==="on" && (url.pathname==="/api/demo" || (url.pathname.startsWith("/auth/") &&
+      !["/auth/login","/auth/callback","/auth/logout","/auth/google/callback","/auth/redeem","/auth/handoff"].includes(url.pathname)))) return new Response(null,{status:404});
+    if (url.pathname === "/api/health") {
+      const demo = env.DEMO_SSO === "on";
+      // Only the release check reads the fixed Demo organization's readiness bit.
+      const check = demo && env.ORG_SINGLE === "on" && env.ORG && env.DEMO_REVISION
+        && req.method === "GET" && url.searchParams.get("release") === env.DEMO_REVISION;
+      const status = check ? await call<{ready:boolean}>(orgStub(env, DEMO_ORG_ID), "/internal/demo-search-status", {}) : null;
+      return Response.json({ ok: true, service: "ardelva-agent", login: oidcEnabled(env) ? "oidc" : "token",
+        ...(demo ? {demoSSO:true,revision:env.DEMO_REVISION} : {}), ...(status ? {parallelSearch:status.ready} : {}) });
+    }
     if (url.pathname === "/auth/google/callback") return googleCallback(env, url);
     if (url.pathname.startsWith("/auth/")) return handleAuth(req, env, url).catch((e) => authError((e as Error).message));
     if (!url.pathname.startsWith("/api/")) return new Response("Ardelva agent", { status: 404 });
@@ -273,7 +284,7 @@ async function handleAuth(req: Request, env: Env, url: URL): Promise<Response> {
     if (!oidcEnabled(env)) return authError("服务端还没有配置 OIDC（OIDC_ISSUER、OIDC_CLIENT_ID、OIDC_CLIENT_SECRET）。");
     const d = await discover(env);
     const c = url.searchParams.get("client");
-    const client = isAppClient(c) && (env.DEMO_SSO!=="on" || c==="ios") ? c : "web";
+    const client = isAppClient(c) ? c : "web";
     const ret = url.searchParams.get("return") ?? "/";
     const st: LoginState = {
       state: randomToken(16), verifier: randomToken(32), nonce: randomToken(16), client,
@@ -367,7 +378,7 @@ async function handleAuth(req: Request, env: Env, url: URL): Promise<Response> {
     const form = req.method === "POST" ? await req.formData().catch(() => null) : null;
     const code = req.method === "POST" ? String(form?.get("code") ?? "") : url.searchParams.get("code") ?? "";
     const t = parseToken(code);
-    if (!t) return authError("链接无效");
+    if (!t || (env.DEMO_SSO === "on" && !isDemoVisitor(env, t.userId))) return authError("链接无效");
     const cur = parseToken(cookies(req)[COOKIE] ?? "");
     const same = !!cur && cur.userId === t.userId;
     const en = /^en\b/i.test(req.headers.get("accept-language") ?? "");

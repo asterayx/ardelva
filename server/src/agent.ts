@@ -7,7 +7,7 @@ import { historyDependencies } from "./org/historyAccess";
 import { KnowledgeHistory, type KnowledgeTurn } from "./org/knowledgeHistory";
 import { checkedAnswer } from "./org/answerStream";
 import { dictationVocabulary, type Vocabulary } from "./org/vocabulary";
-import { demoRead, demoAIRequest, isDemoVisitor } from "./org/demoRead";
+import { demoRead, demoAIRequest, isDemoVisitor, demoPersonalSync } from "./org/demoRead";
 import { isDemoProbeUser } from "./demoProbe";
 import { withProbeGateway } from "./probeGateway";
 import { limitedBody } from "./requestLimit";
@@ -82,7 +82,8 @@ const fail = (error: string, status = 400) => json({ error }, status);
 export class UserAgent extends DurableObject<Env> {
   private shareService?: Shares;
   private get shares() {
-    return this.shareService ??= new Shares(this.ctx.storage.sql, this.env, this.userId, this.ctx.id.toString(), this.store, () => this.notes, this.ctx.storage);
+    return this.shareService ??= new Shares(this.ctx.storage.sql, this.env, this.userId, this.ctx.id.toString(), this.store, () => this.notes, this.ctx.storage,
+      () => this.demoPersonalAccount);
   }
   private store: Store;
   private apiLog: ApiLog;
@@ -381,7 +382,12 @@ export class UserAgent extends DurableObject<Env> {
   // MARK: 公共能力
 
   private get demoVisitor() { return isDemoVisitor(this.env,this.userId); }
-  private get localLibrary() { return this.env.PERSONAL_STORAGE === "local" || this.demoVisitor; }
+  private get demoPersonalAccount() {
+    return this.demoVisitor && demoPersonalSync(this.env, this.userId, this.caller());
+  }
+  private get localLibrary() {
+    return this.env.PERSONAL_STORAGE === "local" || (this.demoVisitor && !this.demoPersonalAccount);
+  }
 
   private async secret(key: string): Promise<string> {
     const managed = await this.membership.secret(key);
@@ -1235,7 +1241,8 @@ export class UserAgent extends DurableObject<Env> {
         if (/^\/api\/(me|orgs|o)(?:\/|$)/.test(url.pathname))
           return await demoRead(this.env,req,url,sid,this.userId,this.caller());
         // These endpoints require a server-authoritative personal library.
-        if (/^\/api\/(personal|notes|tables|shares)(?:\/|$)/.test(url.pathname))
+        if (/^\/api\/shares(?:\/|$)/.test(url.pathname) ||
+            (this.localLibrary && /^\/api\/(personal|notes|tables)(?:\/|$)/.test(url.pathname)))
           return fail("请使用本机个人知识库",403);
       }
       const path = url.pathname.replace(/^\/api/, "");
@@ -1306,6 +1313,7 @@ export class UserAgent extends DurableObject<Env> {
     };
     switch (path) {
       case "/internal/open-link":
+        if (this.env.DEMO_SSO === "on" && !this.demoPersonalAccount) return fail("分享链接不存在或已失效", 404);
         if (!this.userId || typeof b.digest !== "string") return fail("分享链接不存在或已失效", 404);
         return this.shares.open(b.digest, b.viewer, b.proof);
       case "/internal/org-changed": {
@@ -1328,6 +1336,7 @@ export class UserAgent extends DurableObject<Env> {
         return "error" in r ? fail(r.error, 400) : json(r);
       }
       case "/internal/tasks-feed": {
+        if (this.env.DEMO_SSO === "on" && !this.demoPersonalAccount) return new Response("Not found", {status:404});
         // 待办的日历订阅（不经过登录，凭地址里的令牌）
         const ics = await this.notes.feedICS(String(b.token ?? ""));
         if (ics === null) return new Response("Not found", { status: 404 });
@@ -1427,6 +1436,9 @@ export class UserAgent extends DurableObject<Env> {
     if (path === "/handoff" && m === "POST") {
       const b = await req.json<{ path?: string }>().catch(() => ({} as { path?: string }));
       const to = typeof b.path === "string" && /^\/(?![/\\])[^\s]*$/.test(b.path) ? b.path.slice(0, 300) : "/";
+      if (this.env.DEMO_SSO === "on" && (!this.demoVisitor || sid === "legacy" ||
+          !(to === "/settings?embed=1#mail" || (this.demoPersonalAccount && to === "/settings?embed=1#calendar"))))
+        return fail("不支持的跳转", 403);
       const code = await this.sessions.createHandoff(sid, to);
       return json({ url: `${url.origin}/auth/handoff?code=${encodeURIComponent(code)}` });
     }
@@ -1788,6 +1800,8 @@ export class UserAgent extends DurableObject<Env> {
     // 页面上的页面修改建议（实现在记忆服务）：/api/notes/suggestions、/api/notes/<笔记 id>/suggestions
     if (seg[0] === "notes" && m === "GET" && seg.length === 2 && seg[1] === "suggestions") return this.memory.handleHTTP(req, "/suggestions");
     if (seg[0] === "notes" && m === "GET" && seg.length === 3 && seg[2] === "suggestions") return this.memory.handleHTTP(req, `/suggestions/${encodeURIComponent(seg[1])}`);
+    if (this.env.DEMO_SSO === "on" && seg[0] === "notes" && seg[1] === "tasks" && seg[2] === "feed" && !this.demoPersonalAccount)
+      return fail("不支持日历订阅", 403);
     if (seg[0] === "notes") return this.notes.handleHTTP(req, seg, url, this.sessions.get(sid)?.name ?? null, sid);
 
     if (path === "/personal/tables" && m === "POST") {

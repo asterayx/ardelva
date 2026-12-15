@@ -97,7 +97,7 @@ final class NoteSyncTests: XCTestCase {
         XCTAssertEqual(server.note("new.md")?.id, original.id)
         XCTAssertEqual(server.text("new.md"), "v2")
         pending.record("new.md", entries: result.state.entries)
-        pending.acknowledge(sent, entries: result.state.entries, files: files)
+        pending.acknowledge(sent, previous: snapshot.entries, result: result, files: files)
         XCTAssertEqual(pending.items.count, 1)
     }
 
@@ -134,6 +134,55 @@ final class NoteSyncTests: XCTestCase {
         XCTAssertNil(again.error)
         XCTAssertEqual(again.state.entries.count, 2)
         XCTAssertEqual(server.notes.count, 2)
+    }
+
+    @MainActor func testPartialSyncOnlyAcknowledgesConfirmedUnchangedItems() async throws {
+        var pending = NoteSync.Pending()
+        for i in 1...14 {
+            let path = String(format: "%02d.md", i)
+            try put(path, "v1")
+            pending.record(path, entries: [:])
+        }
+        let sent = pending
+        var transport = server.transport
+        let real = transport.json
+        transport.json = { method, path, body in
+            if method == "PUT", body?.contains("14.md") == true { throw URLError(.timedOut) }
+            return try await real(method, path, body)
+        }
+        let result = try await sync(.init(identities: sent.identities), transport: transport)
+        XCTAssertNotNil(result.error)
+        XCTAssertEqual(result.state.entries.count, 13)
+        try put("01.md", "v2")
+        pending.record("02.md", entries: result.state.entries)
+        pending.acknowledge(sent, previous: [:], result: result, files: files)
+        XCTAssertEqual(Set(pending.identities.keys), ["01.md", "02.md", "14.md"])
+
+        var next = result.state
+        next.identities = pending.identities
+        let retry = try await sync(next)
+        XCTAssertNil(retry.error)
+        let retried = pending
+        pending.acknowledge(retried, previous: next.entries, result: retry, files: files)
+        XCTAssertTrue(pending.items.isEmpty)
+        XCTAssertEqual(server.notes.count, 14)
+        XCTAssertEqual(server.text("01.md"), "v2")
+    }
+
+    @MainActor func testRemoteUpdateRestoredAfterLocalDeleteSettlesPendingChange() async throws {
+        let file = server.add("a.md", Data("v1".utf8))
+        let initial = try await sync()
+        var pending = NoteSync.Pending()
+        pending.record("a.md", delete: true, entries: initial.state.entries)
+        let sent = pending
+        files.remove("a.md")
+        server.add("a.md", Data("v2".utf8), id: file.id)
+        let result = try await sync(initial.state)
+        XCTAssertNil(result.error)
+        XCTAssertEqual(read("a.md"), "v2")
+        pending.acknowledge(sent, previous: initial.state.entries, result: result, files: files)
+        XCTAssertTrue(pending.items.isEmpty)
+        XCTAssertEqual(server.text("a.md"), "v2")
     }
 
     @MainActor func testServerErrorCarriesStatus() async throws {

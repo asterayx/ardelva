@@ -611,3 +611,16 @@ test("SSOT 助理只读取受理时确认的版本",async()=>{
   await sv.s.saveMd({...note,baseRev:note.rev,content:"changed"},"B");
   assert.throws(()=>sv.s.contextFor(ctx,[]),/已变化/);
 });
+
+test("首次关联同名同内容的本机模板沿用服务器身份，不删除再创建", async () => {
+  const sv = server(), d = device(sv, "iPhone");
+  const path = "模板/日记.md", content = "# 日记";
+  const {note} = await sv.s.saveMd({path,content},"Web");
+  d.put(path,content);
+  d.state.identities = {[path]:crypto.randomUUID().toUpperCase()};
+  const result = await d.sync();
+  assert.equal(result.error, undefined);
+  assert.deepEqual(result.requests.filter(r => r.kind !== "json" || r.method !== "GET"), []);
+  assert.equal(sv.s.read({path}).note.id, note.id);
+  assert.equal(sv.s.trash().entries.length, 0);
+});
