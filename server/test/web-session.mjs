@@ -37,7 +37,9 @@ try {
   ctx.on("request", r => { if (r.url().endsWith("/recent") && r.method() === "POST") posted.push(r.postData()); });
   await login(two, "bob-token");
   await one.waitForFunction(() => localStorage.getItem("ardelva.activeAccount") === "bob");
-  await one.goto(dev.base + "/chat", { waitUntil: "networkidle" });
+  await one.goto(dev.base + "/chat", { waitUntil: "domcontentloaded" });
+  await one.locator(".composer textarea").waitFor();
+  await one.waitForFunction(async () => (await import("/web/lib/api.ts")).auth.userId === "bob");
   assert.equal(await one.locator(".composer textarea").inputValue(), "");
   assert.ok(!posted.some(s => s.includes('"old"')));
   const res = await ctx.request.post(dev.base + "/api/config/ops", {

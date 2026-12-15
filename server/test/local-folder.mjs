@@ -20,6 +20,7 @@ try{
  browser=await launchBrowser();page=await browser.newPage({locale:"zh-CN"});page.setDefaultTimeout(20000);
  const leaks=[];page.on("request",r=>{if(/\/api\/(notes|tables)(?:\/|\?|$)/.test(r.url())||r.postData()?.includes("OUTSIDE-SECRET"))leaks.push(r.url());});
  await page.goto(dev.base+"/chat");await page.getByPlaceholder("访问令牌").fill(dev.token);await page.getByRole("button",{name:"进入",exact:true}).click();
+ await page.locator(".composer textarea").waitFor();
  await page.waitForFunction(async synced=> (synced?(await import("/web/lib/api.ts")).auth.syncedLibrary:(await import("/web/lib/api.ts")).auth.localLibrary) && (await import("/web/lib/store.ts")).useStore.getState().connection==="online",synced);
  const conv=crypto.randomUUID().toUpperCase();
  await page.evaluate(async conv=>{

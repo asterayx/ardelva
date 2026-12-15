@@ -79,6 +79,7 @@ test('changes select a stable union of relevant groups and retain the upgrade ch
  assert.deepEqual(groupsFor(combined),['core','api','enterprise','web','session','upgrade']);
  assert.deepEqual(groupsFor(checkScope(['server/web/styles.css'])),['ui']);
  assert.deepEqual(groupsFor(checkScope(['server/web/styles.css',session])),['core','sharing','session']);
+ assert.deepEqual(groupsFor(checkScope(['server/test/local-folder.mjs'])),['core','library']);
  assert.equal(releaseScope([rag]).mode,checkScope([rag]));
  assert.equal(releaseScope([session]).publish,false);
  assert.equal(releaseScope(['server/README.md']).publish,false);
