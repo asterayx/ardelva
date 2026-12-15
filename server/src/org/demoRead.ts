@@ -4,6 +4,19 @@ import { call, directoryStub, orgStub } from "./stubs";
 
 // Only reached after session verification. Never use the owner token, a member
 // alias, or a client-supplied role. Raw (not URL-decoded) paths are deliberate.
+export const isDemoVisitor = (env: Env, userId: string) =>
+  env.DEMO_SSO === "on" && env.ORG_SINGLE === "on" && /^visit-[A-Za-z0-9_-]{43}$/.test(userId);
+
+// Public AI requests are executed in the visitor's UserAgent, never forwarded
+// straight to Org. Only server-built preparation/verification requests reach Org.
+export function demoAIRequest(method: string, path: string) {
+  return method === "GET" ? /^\/spaces\/[0-9a-f-]+\/knowledge-history$/.test(path) :
+    method === "POST" && /^\/spaces\/[0-9a-f-]+\/knowledge\/[0-9a-f-]+$/.test(path);
+}
+export function demoAIPreparation(method: string, path: string) {
+  return method === "POST" && /^\/spaces\/[0-9a-f-]+\/(?:history-access|(?:retrieve|verify)\/[0-9a-f-]+)$/.test(path);
+}
+
 export function demoReadAllowed(method: string, path: string) {
   if (method === "GET") {
     return ["", "/", "/dashboard", "/index-status", "/groups", "/members", "/usage",

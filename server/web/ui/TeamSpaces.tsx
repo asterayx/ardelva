@@ -779,13 +779,11 @@ function Room({
               <>
                 {rooms && (tab==="items" || tab==="directory") ? <>
                   <div className="space-start" hidden={tab!=="items"}>
-                    {s.demoReader ? (home ? <Homepage {...{s,go,base}} key={home.id} item={home}/> :
-                      <p className="hint">{t("空间首页尚未填写。")}</p>) :
-                      <KnowledgeAsk key={base} base={base.slice(0,base.lastIndexOf("/"))} room={s} rooms={rooms}
+                    <KnowledgeAsk key={base} base={base.slice(0,base.lastIndexOf("/"))} room={s} rooms={rooms}
                         welcome={home ? <Homepage {...{s,go,base}} key={home.id} item={home}/> :
                           <p className="hint">{t("空间首页尚未填写。")}</p>}
                         documents={s.items.filter(item=>!item.deleted&&!isResource(item.title))}
-                        open={(sid,item)=>sid===s.id?go(item??""):navigate(sid,item)}/>}
+                        open={(sid,item)=>sid===s.id?go(item??""):navigate(sid,item)}/>
                   </div>
                   {tab==="directory" && <div className="notes-home library-nav room-tree">
                     <div className="room-browser-tools">

@@ -6,7 +6,7 @@ import { historyDependencies } from "./org/historyAccess";
 import { KnowledgeHistory, type KnowledgeTurn } from "./org/knowledgeHistory";
 import { checkedAnswer } from "./org/answerStream";
 import { dictationVocabulary, type Vocabulary } from "./org/vocabulary";
-import { demoRead } from "./org/demoRead";
+import { demoRead, demoAIRequest, isDemoVisitor } from "./org/demoRead";
 import { isDemoProbeUser } from "./demoProbe";
 import { limitedBody } from "./requestLimit";
 import { modelCatalog } from "./llm/catalog";
@@ -118,7 +118,7 @@ export class UserAgent extends DurableObject<Env> {
     this.store = new Store(ctx.storage.sql, { defaultSearchMCP: defaultSearchMCPEnabled(env), defaultModels: defaultModelsFromEnv(env) });
     this.store.init();
     // A previously managed account may still have an on-disk overlay.
-    if (!managedServices(env) && this.store.overlay()) {
+    if (!managedServices(env) && !isDemoVisitor(env,this.store.getKV("userId") ?? "") && this.store.overlay()) {
       this.store.setOverlay(null);
       this.store.bumpConfigRev();
     }
@@ -179,20 +179,20 @@ export class UserAgent extends DurableObject<Env> {
       extraTools: (run) => run.localLibraryId && this.store.conversation(run.convId)?.subject?.kind === "folder"
         ? localFolderTools(this.getNotes.tools()) : [
         ...this.tasks.tools(),
-        ...(env.PERSONAL_STORAGE === "local"
+        ...(this.localLibrary
           ? (run.localLibraryId ? localNoteTools(this.getNotes.tools()) : [])
           : this.getNotes.tools()),
-        ...this.getTables.tools(),
+        ...(this.localLibrary ? [] : this.getTables.tools()),
         ...(this.getNotes.existing() ? this.skills.tools() : []),
         ...(this.getCalendar.existing()?.tools() ?? []), ...(this.getMail.existing()?.tools() ?? []),
       ],
       skillsSection: () => this.getNotes.existing() ? this.skills.section(this.lang) : "",
       scopeApproval: (convId, tool, args) => {
         const subject = this.store.conversation(convId)?.subject;
-        if (env.PERSONAL_STORAGE === "local") return null;
+        if (this.localLibrary) return null;
         return subject?.kind === "folder" ? this.notes.folderApproval(subject, tool, args) : null;
       },
-      pageContext: async (c, history) => env.PERSONAL_STORAGE === "local" && c.folder ? "请使用本机 folder_note 工具读取所选文件夹，不得访问服务器个人库。" : [this.notes.contextFor(c, history), this.tables.contextFor(c)].filter(Boolean).join("\n\n"),
+      pageContext: async (c, history) => this.localLibrary && c.folder ? "请使用本机 folder_note 工具读取所选文件夹，不得访问服务器个人库。" : [this.notes.contextFor(c, history), this.tables.contextFor(c)].filter(Boolean).join("\n\n"),
       checkSources: c => {
         if (c.revisions && !this.notes.matchesVersions(c.revisions)) throw new Error("文件已变化，请核对后重试");
         if (c.table?.seq!==undefined && !this.tables.matchesSource(c.table)) throw new Error("表格或选区已变化，请刷新后重试");
@@ -373,6 +373,9 @@ export class UserAgent extends DurableObject<Env> {
 
   // MARK: 公共能力
 
+  private get demoVisitor() { return isDemoVisitor(this.env,this.userId); }
+  private get localLibrary() { return this.env.PERSONAL_STORAGE === "local" || this.demoVisitor; }
+
   private async secret(key: string): Promise<string> {
     const managed = await this.membership.secret(key);
     return managed ?? this.box.open(this.store.secretRaw(key));
@@ -442,6 +445,7 @@ export class UserAgent extends DurableObject<Env> {
   private async orgProxy(req: Request, orgId: string, url: URL): Promise<Response> {
     if (!orgsEnabled(this.env) || !ORG_ID.test(orgId)) return fail("组织不存在", 404);
     const headers = new Headers(callerHeaders(this.caller()));
+    if (this.demoVisitor) headers.set("x-demo-read","1");
     const type = req.headers.get("content-type");
     if (type) headers.set("content-type", type);
     const body = req.method === "GET" || req.method === "HEAD" ? undefined : await limitedBody(req, 12 * 1024 * 1024);
@@ -475,7 +479,7 @@ export class UserAgent extends DurableObject<Env> {
       return result;
     }
     if (/^\/api\/o\/[^/]+\/spaces\/[0-9a-f-]+\/copyTables$/.test(url.pathname) && req.method === "POST" && body) {
-      if(this.env.PERSONAL_STORAGE==="local") {
+      if(this.localLibrary) {
         if(body.byteLength>8*1024*1024)return fail("内容过长",413);
         const data=await new Response(body).json<{snapshots?:unknown}>().catch(()=>null);
         if(!Array.isArray(data?.snapshots)||!data.snapshots.length||data.snapshots.length>10)return fail("请选择本机表格");
@@ -507,7 +511,7 @@ export class UserAgent extends DurableObject<Env> {
     const voice = /^\/api\/o\/[^/]+\/spaces\/([0-9a-f-]+)\/(transcribe|tidy)\/([0-9a-f-]+)$/.exec(url.pathname);
     if (voice && req.method === "POST" && body) {
       const stub = orgStub(this.env, orgId);
-      const { entry } = await call<{ entry: OrgOverlayEntry | null }>(stub, "/internal/overlay", { userId: this.userId });
+      const { entry } = await call<{ entry: OrgOverlayEntry | null }>(stub, "/internal/overlay", { userId: this.userId, demoReader:this.demoVisitor });
       if (!entry || entry.id !== orgId) return fail("不是组织成员", 403);
       const rev = entry.configRev;
       const config = { ...emptyConfig(), ...entry.config };
@@ -568,7 +572,7 @@ export class UserAgent extends DurableObject<Env> {
         if(ticket)this.ctx.waitUntil(call(stub,"/internal/finish-team",{day:ticket.day,model,ok,ms:Date.now()-began}));
       }
     }
-    const canCompare = this.env.MRAG_COMPARE==="on" && this.env.ORG_SINGLE==="on" && this.env.PERSONAL_STORAGE!=="local";
+    const canCompare = this.env.MRAG_COMPARE==="on" && this.env.ORG_SINGLE==="on" && !this.localLibrary;
     const compare = /^\/api\/o\/[^/]+\/spaces\/([0-9a-f-]+)\/compare$/.exec(url.pathname);
     if (compare) {
       if (!canCompare || req.method!=="POST" || !body) return fail("接口不存在",404);
@@ -624,7 +628,7 @@ export class UserAgent extends DurableObject<Env> {
         return fail("问题或空间无效");
       // Resolve only this organization's current config. An identical personal UUID
       // or another organization's default must never become a credential fallback.
-      const { entry } = await call<{ entry: OrgOverlayEntry | null }>(stub, "/internal/overlay", { userId: this.userId });
+      const { entry } = await call<{ entry: OrgOverlayEntry | null }>(stub, "/internal/overlay", { userId: this.userId, demoReader:this.demoVisitor });
       if (!entry || entry.id !== orgId) return fail("不是组织成员", 403);
       headers.set("x-org-config-rev",String(entry.configRev));
       const config = entry.config;
@@ -637,7 +641,7 @@ export class UserAgent extends DurableObject<Env> {
         secret: async key => {
           if (key !== "provider." + provider.id) throw new InternalError("组织密钥无效", 403);
           const result = await call<{ value: string }>(stub, "/internal/secrets",
-            { userId: this.userId, key, rev: entry.configRev });
+            { userId: this.userId, key, rev: entry.configRev, demoReader:this.demoVisitor });
           return result.value;
         },
         readBlob: async () => null, speechHints: () => [], speechFixes: () => [], timeZone: () => "UTC",
@@ -650,7 +654,7 @@ export class UserAgent extends DurableObject<Env> {
       if (knowledge && query.previous && (!prior || prior.scope!==scopeKey))
         return fail("对话已失效或范围已改变，请新建对话",409);
       const ticket = this.env.ORG_SINGLE==="on" ? await call<{day:string}>(stub,"/internal/start-team",{
-        userId:this.userId,model:provider.model,rev:entry.configRev,
+        userId:this.userId,model:provider.model,rev:entry.configRev,demoReader:this.demoVisitor,
         ...(knowledge ? {room:ask[1],scope:query.scope,rooms:query.rooms} : {}),
       }) : null;
       const began=Date.now();
@@ -1214,12 +1218,35 @@ export class UserAgent extends DurableObject<Env> {
       if (sid !== "legacy" && !(await this.sessions.verify(sid, req.headers.get("x-session-secret") ?? ""))) {
         return fail("登录已失效，请重新登录", 401);
       }
-      if(this.env.DEMO_SSO==="on" && sid!=="legacy")
-        return await demoRead(this.env,req,url,sid,this.userId);
+      if (this.demoVisitor) {
+        const org = /^\/api\/o\/(o-[a-z0-9]+)(\/.*)?$/.exec(url.pathname);
+        if (org && demoAIRequest(req.method,org[2] ?? "")) {
+          const company = await call<{id:string}>(directoryStub(this.env),"/internal/demo-company",{});
+          if (org[1] !== company.id) return fail("演示组织仅供查看",403);
+          return await this.localized(await this.orgProxy(req,org[1],url));
+        }
+        if (/^\/api\/(me|orgs|o)(?:\/|$)/.test(url.pathname))
+          return await demoRead(this.env,req,url,sid,this.userId);
+        // These endpoints require a server-authoritative personal library.
+        if (/^\/api\/(personal|notes|tables|shares)(?:\/|$)/.test(url.pathname))
+          return fail("请使用本机个人知识库",403);
+      }
       const path = url.pathname.replace(/^\/api/, "");
-      if (this.env.PERSONAL_STORAGE==="local" && /^\/(notes|tables)(?:\/|$)/.test(path))
+      if (this.localLibrary && /^\/(notes|tables)(?:\/|$)/.test(path))
         return fail("请使用本机个人知识库，服务器已关闭个人文档和表格接口",403);
       const directory = await this.membership.ensure();
+      // Existing demo visitors have never configured a personal model. Seed the
+      // organization's default once, then preserve their own later selection.
+      if (this.demoVisitor && !this.store.getKV("demo.model.initialized")) {
+        const config=this.store.config();
+        const org=this.store.overlay()?.orgs[0];
+        const model=org?.config.selectedProviderID ?? org?.config.providers[0]?.id;
+        if (model && config.providers.some(p=>p.id===model)) {
+          this.store.setConfig({...this.store.personalConfig(),selectedProviderID:model});
+          this.store.setKV("demo.model.initialized","1");
+          this.configChanged();
+        }
+      }
       if (directory && path === "/orgs" && req.method === "GET") return json(directory);
       if (path === "/ws") return this.acceptSocket(req, sid);
       if (path === "/speech/stream") return this.acceptSpeechStream(req, url);
@@ -1386,7 +1413,7 @@ export class UserAgent extends DurableObject<Env> {
 
     if (path === "/me" && m === "GET") {
       const profile = JSON.parse(this.store.getKV("profile") ?? "null") as Profile | null;
-      return json({ userId: this.userId, ...(this.env.PERSONAL_STORAGE==="local"?{personalStorage:"local"}:this.env.PERSONAL_STORAGE==="sync"?{personalStorage:"sync"}:{}), sessionId: sid, email: profile?.email ?? null, name: profile?.name ?? null });
+      return json({ userId: this.userId, ...(this.localLibrary?{personalStorage:"local"}:this.env.PERSONAL_STORAGE==="sync"?{personalStorage:"sync"}:{}), sessionId: sid, email: profile?.email ?? null, name: profile?.name ?? null });
     }
 
     // App 打开网页（设置等）：要一个一次性跳转链接，在浏览器里打开就是已登录状态
@@ -1557,7 +1584,7 @@ export class UserAgent extends DurableObject<Env> {
             const evidence=body.localEvidence;
             if(msg.context?.local && (typeof evidence!=="string" || !evidence || evidence.length>220000))
               return fail("本机笔记内容无效或过长，请缩小范围",400);
-            const library = this.env.PERSONAL_STORAGE === "local" && typeof body.localLibraryId === "string"
+            const library = this.localLibrary && typeof body.localLibraryId === "string"
               && /^[0-9a-f-]{36}$/i.test(body.localLibraryId) ? body.localLibraryId : undefined;
             const r = this.runner.start(id, msg, "user", msg.context?.local ? evidence : undefined, library);
             return "error" in r ? fail(r.error, 409) : json(r);
@@ -1750,7 +1777,7 @@ export class UserAgent extends DurableObject<Env> {
     if (seg[0] === "notes") return this.notes.handleHTTP(req, seg, url, this.sessions.get(sid)?.name ?? null, sid);
 
     if (path === "/personal/tables" && m === "POST") {
-      if (this.env.PERSONAL_STORAGE === "local") return fail("请使用本机个人知识库", 403);
+      if (this.localLibrary) return fail("请使用本机个人知识库", 403);
       const b = await req.json<{since:number;items?:TableChange[];batch?:UploadBatch;directories?:string[]}>();
       if (!Number.isSafeInteger(b.since) || b.since < 0) return fail("同步版本无效", 400);
       const tables = this.tables, sql = this.ctx.storage.sql;

@@ -46,7 +46,7 @@ export function Sidebar({ open, adminOrg, demoReader = false, onLogout }: { open
   const notes = useNotes((s) => s.notes);
   const notesLoaded = useNotes((s) => s.loaded);
   const storedMode = useSidebar((s) => s.mode);
-  const mode = demoReader ? "notes" : storedMode;
+  const mode = storedMode;
   const recentOpen = useSidebar((s) => s.recentOpen);
   const width = useSidebar((s) => s.width);
   useEffect(() => { if (!useNotes.getState().loaded) void useNotes.getState().refresh(); }, []);
@@ -119,7 +119,7 @@ export function Sidebar({ open, adminOrg, demoReader = false, onLogout }: { open
         <HistoryButtons />
       </div>
       <div className="mode-switch" role="tablist" aria-label={t("主菜单")}>
-        {MODE_ITEMS.filter(item => !demoReader || item.mode === "notes").map(({ mode: m, label, icon: Icon }) => (
+        {MODE_ITEMS.map(({ mode: m, label, icon: Icon }) => (
           <button key={m} role="tab" aria-selected={mode === m} className={mode === m ? "on" : ""} title={label} aria-label={label}
             onClick={() => switchTo(m)}>
             <Icon size={17} strokeWidth={1.75} /><span>{label}</span>
@@ -177,8 +177,8 @@ export function Sidebar({ open, adminOrg, demoReader = false, onLogout }: { open
         )}
       </div>
       <nav className="sidebar-nav">
-        {!demoReader && <InspirationButton />}
-        {tools.filter(item => !demoReader || item.href.startsWith("/org/")).map(({ href, label, icon: Icon, active }) => (
+        <InspirationButton />
+        {tools.map(({ href, label, icon: Icon, active }) => (
           <Link key={href} href={href} title={label} aria-current={active ? "page" : undefined} className={`nav-item ${active ? "active" : ""}`}>
             <Icon size={16} strokeWidth={1.75} /><span>{label}</span>
           </Link>

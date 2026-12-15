@@ -1,9 +1,22 @@
 import assert from "node:assert/strict";
+import {createServer} from "node:http";
 import {launchBrowser} from "./embed/host.mjs";
 
 // Runs under auth-e2e's local signed OIDC issuer. The test subject is deliberately
 // aliased to the owner in non-demo deployments.
-export async function testDemo(base,token) {
+export async function testDemo(base,token,setUser) {
+  const calls=[];
+  const model=createServer(async(req,res)=>{
+    let raw="";for await(const chunk of req)raw+=chunk;
+    const body=JSON.parse(raw);calls.push({body,key:req.headers.authorization});
+    const plan=JSON.stringify(body.messages).includes("本次输入是完整笔记");
+    const content=plan?JSON.stringify({items:[{kind:"task",title:"准备演示方案",due:""}]}):"演示助理已经收到问题";
+    res.writeHead(200,{"content-type":"application/json"});
+    const save=body.tools?.some(t=>t.function?.name==="note_create") && JSON.stringify(body.messages).includes("请保存演示笔记") && !body.messages.some(m=>m.role==="tool");
+    const message=save?{role:"assistant",content:"",tool_calls:[{id:"save_demo",type:"function",function:{name:"note_create",arguments:JSON.stringify({path:"助理保存.md",content:"# 助理写入当前浏览器"})}}]}:{role:"assistant",content};
+    res.end(JSON.stringify({choices:[{message,finish_reason:save?"tool_calls":"stop"}],usage:{prompt_tokens:12,completion_tokens:8}}));
+  });
+  await new Promise(resolve=>model.listen(0,"127.0.0.1",resolve));
   const owner=async(path,body)=>{
     const r=await fetch(base+"/api"+path,{method:body?"POST":"GET",headers:{authorization:"Bearer "+token,"content-type":"application/json"},body:JSON.stringify(body)});
     assert.equal(r.status,200,path+" "+r.status);
@@ -12,7 +25,9 @@ export async function testDemo(base,token) {
   assert.equal((await owner("/me")).personalStorage,"sync");
   const {org}=await owner("/orgs",{name:"云杉科技"});
   const o="/o/"+org.id;
-  await owner(o+"/initialize",{about:"演示企业",groups:["市场","交付"],services:[],docs:[]});
+  const providerID=crypto.randomUUID().toUpperCase();
+  await owner("/config/ops",{ops:[{op:"put",coll:"providers",item:{id:providerID,name:"演示模型",format:"openai",authStyle:"bearer",model:"mock",baseURL:"http://127.0.0.1:"+model.address().port+"/v1",stream:false,maxTokens:1000,extraHeaders:""}},{op:"select",providerID}],secrets:{["provider."+providerID]:"demo-model-secret"}});
+  await owner(o+"/initialize",{about:"演示企业",copyKeys:true,groups:["市场","交付"],services:["providers:"+providerID],docs:[]});
   const rooms=(await owner(o+"/spaces")).spaces;
   const common=rooms.find(s=>s.category==="common");
   const root=o+"/spaces/"+common.id;
@@ -39,7 +54,8 @@ export async function testDemo(base,token) {
     assert.equal((await api(o)).status(),401);
     await p.goto(base);
     await button("使用 SSO 登录").click();
-    await p.waitForURL(base+"/notes");
+    await p.waitForURL(base+"/");
+    await p.goto(base+"/notes");
     await p.locator(".notes-home").waitFor();
     await shot("sso-personal-mobile");
     const picker=p.locator(".notes-home").getByRole("combobox",{name:"选择知识库"});
@@ -73,6 +89,42 @@ export async function testDemo(base,token) {
       return (await api("GET","/tables")).tables;
     });
     assert.ok(tables.some(t=>t.id===personal.table.id));
+    // SSO uses the standard workspace, a real per-account conversation and the
+    // organization's managed model without exposing its credential to the client.
+    await p.goto(base+"/chat");
+    await p.waitForFunction(async()=>(await import("/web/lib/store.ts")).useStore.getState().connection==="online");
+    const config=await (await api("/config")).json();
+    assert.ok(config.config.providers.some(x=>x.managedBy?.id===org.id || x.managedBy===org.id),JSON.stringify(config));
+    assert.ok(!JSON.stringify(config).includes("demo-model-secret"));
+    const conversation=await p.evaluate(async()=>{
+      const {API,newID}=await import("/web/lib/api.ts");
+      const c=await API.createConversation(newID());
+      await API.send(c.id,{id:newID(),role:"user",text:"演示个人问题",createdAt:Date.now(),toolCalls:[],isError:false,isNote:false});
+      return c;
+    });
+    await p.goto(base+"/c/"+conversation.id);
+    await p.getByText("演示助理已经收到问题",{exact:true}).first().waitFor();
+    await p.evaluate(async()=>{
+      const {API,newID}=await import("/web/lib/api.ts");
+      const c=await API.createConversation(newID());
+      await API.send(c.id,{id:newID(),role:"user",text:"请保存演示笔记",createdAt:Date.now(),toolCalls:[],isError:false,isNote:false});
+    });
+    await p.waitForFunction(async()=>{
+      const {api}=await import("/web/lib/api.ts");
+      return (await api("GET","/notes?since=0")).changes.some(n=>n.path==="助理保存.md");
+    });
+    await p.goto(base+"/plan");
+    await p.locator(".plan-input input").fill("准备演示方案");
+    await button("添加到计划").click();
+    await p.getByText("已添加待办 · 准备演示方案",{exact:true}).waitFor();
+    await p.goto(base+"/plan/todo");
+    await p.getByText("准备演示方案",{exact:true}).first().waitFor();
+    await p.reload();
+    await p.getByText("准备演示方案",{exact:true}).first().waitFor();
+    assert.ok(calls.length>=2);
+    assert.ok(calls.every(c=>!c.body.tools?.some(t=>t.function?.name.startsWith("table_"))),"Do not write invisible server tables from a local trial library");
+    assert.ok(calls.every(c=>c.key==="Bearer demo-model-secret"));
+    assert.equal((await api("/calendar/accounts")).status(),200);
     await p.goto(base+"/org/"+org.id);
     await p.locator(".demo-bar").getByText("只读管理员").waitFor();
     await p.getByText("组织运行概览").waitFor();
@@ -93,7 +145,7 @@ export async function testDemo(base,token) {
       [o+"/members/tester","DELETE"],[o+"/dashboard","PUT"],[o+"/reindex","POST"],[o+"/spaces/directory","POST"],
       [root+"/create","POST"],[root+"/cell/"+dept.id,"POST"],[root+"/review/"+dept.id,"POST"],
       ["/notes/file","PUT"],["/tables","POST"],["/personal/tables","POST"],["/o/o-other/spaces","GET"],
-      ["/ws","GET"],["/orgs","POST"],["/config","GET"],["/sessions","GET"],["/conversations","POST"]]){
+      ["/orgs","POST"],[root+"/retrieve/"+common.id,"POST"],[root+"/verify/"+common.id,"POST"],[root+"/ask/"+common.id,"POST"]]){
       assert.equal((await api(path,method,method==="GET"?undefined:{})).status(),403,path);
     }
     await p.locator(".demo-bar a[href='/members']").click();
@@ -105,7 +157,11 @@ export async function testDemo(base,token) {
     await p.locator(".ent-home").first().waitFor();
     await shot("sso-room");
     assert.equal(await button("通知").count(),0);
-    assert.equal(await button("问助理").count(),0);
+    assert.equal((await api(root+"/knowledge-history")).status(),200);
+    const knowledge=await api(root+"/knowledge/"+common.id,"POST",{text:"演示企业",scope:"all"});
+    assert.equal(knowledge.status(),200,await knowledge.text());
+    assert.ok(!/"error"/.test(await knowledge.text()),await knowledge.text());
+    assert.equal((await (await api(root+"/knowledge-history")).json()).turns.length,1);
     await button("成员").click();
     await p.getByText("访问权限",{exact:true}).waitFor();
     assert.equal(await button("新建内容").count(),0);
@@ -121,7 +177,8 @@ export async function testDemo(base,token) {
     await button("使用 SSO 登录").waitFor();
     assert.equal((await api(o)).status(),401);
     await button("使用 SSO 登录").click();
-    await p.waitForURL(base+"/notes");
+    await p.waitForURL(base+"/");
+    await p.goto(base+"/notes");
     await p.locator(".notes-home").waitFor();
     assert.equal((await (await api("/me")).json()).userId,me.userId);
     assert.equal(await p.evaluate(async id=>{
@@ -130,9 +187,22 @@ export async function testDemo(base,token) {
       await NotesAPI.remove({id});
       return note.content;
     },personal.note.id),"# 界面保存的私人内容");
-    console.log("Demo SSO, local personal CRUD/persistence, viewer isolation, dashboard, members, spaces, table and logout passed");
+    setUser({sub:"second-visitor",email:"second@example.com",name:"Second"});
+    await p.locator(".sidebar").getByRole("button",{name:"退出登录",exact:true}).click();
+    await button("使用 SSO 登录").click();
+    await p.waitForURL(base+"/");
+    assert.notEqual((await (await api("/me")).json()).userId,me.userId);
+    assert.deepEqual(await (await api("/conversations")).json(),[]);
+    assert.equal((await api("/conversations/"+conversation.id)).status(),404);
+    assert.equal(await p.evaluate(async()=>{
+      const {api}=await import("/web/lib/api.ts");
+      return (await api("GET","/notes?since=0")).changes.some(n=>n.path==="助理保存.md" || n.path==="私人测试.md");
+    }),false);
+    assert.deepEqual((await (await api(root+"/knowledge-history")).json()).turns,[]);
+    assert.deepEqual(await owner(o+"/members"),before);
+    console.log("Demo SSO, assistant, plan, managed model and account isolation, local personal CRUD/persistence, viewer isolation, dashboard, members, spaces, table and logout passed");
   }catch(e){
     console.error(failures,(await p.locator("body").innerText()).slice(0,500));
     throw e;
-  }finally{await b.close()}
+  }finally{await b.close();await new Promise(resolve=>model.close(resolve))}
 }
