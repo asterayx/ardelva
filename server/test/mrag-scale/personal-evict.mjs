@@ -13,11 +13,11 @@ for(const snapshot of ["off","on"]){
   const key=JSON.stringify([run,stage,domain,user]);
   const mf=new Miniflare(convertV4MiniflareOptions({
     name,cf:false,modules:await modules(),compatibilityDate:"2026-11-01",
-    compatibilityFlags:["nodejs_compat"],bindings:{RUN:run,ALLOW_FULL:"on",LOCAL_SNAPSHOT:snapshot},
+    compatibilityFlags:["nodejs_compat"],bindings:{RUN:run,ALLOW_FULL:"on",LOCAL_SNAPSHOT:snapshot,LOCAL_COUNTS:process.argv.includes("--counts")?"on":"off"},
     durableObjects:{STORES:{className:"BenchStore",useSQLite:true},SHARDS:{className:"RetrievalShard",useSQLite:true}},
     outboundService:()=>{outbound++;return new Response(null,{status:403});},
   }));
-  const emit=row=>console.log(JSON.stringify({snapshot,size,...row}));
+  const emit=row=>console.log(JSON.stringify({snapshot,size,indexedCounts:snapshot==="on" && process.argv.includes("--counts"),...row}));
   async function post(op,index=0){
     const response=await mf.dispatchFetch("https://synthetic/run",{method:"POST",
       body:JSON.stringify({op,domain,user,stage,index,size})});

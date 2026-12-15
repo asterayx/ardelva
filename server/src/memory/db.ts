@@ -46,7 +46,7 @@ function itemOf(r: Row): MemoryItem {
 export class MemoryDB {
   readonly candidates: ChunkCandidates;
   private readonly window?: ChunkWindow;
-  constructor(private sql: SqlStorage, experimentalChunkWindow=false, snapshot?:SnapshotConfig) {
+  constructor(private sql: SqlStorage, experimentalChunkWindow=false, snapshot?:SnapshotConfig, private readonly indexedCounts=false) {
     this.candidates = new ChunkCandidates(sql,snapshot);
     if (experimentalChunkWindow) this.window=new ChunkWindow();
   }
@@ -91,6 +91,12 @@ export class MemoryDB {
     if (this.rows("PRAGMA table_info(notes)").some(row => row.name === "indexed_rev")) {
       this.run(`DELETE FROM memory_chunks WHERE source='note' AND source_id IN
         (SELECT id FROM notes WHERE deleted<>0 OR indexed_rev<rev)`);
+    }
+    // Local experiment only. No cached answer or separate source of truth.
+    // SQLite maintains both indexes in the source transaction.
+    if (this.indexedCounts) {
+      this.run("CREATE INDEX IF NOT EXISTS memory_chunks_ready ON memory_chunks(embed_sig) WHERE embedding IS NOT NULL");
+      this.run("CREATE INDEX IF NOT EXISTS memory_chunks_kind ON memory_chunks(source)");
     }
     initPostings(this.sql, "memory_chunks");
     addMissingColumns(this.sql, "memories", memoryColumns);
@@ -424,6 +430,15 @@ export class MemoryDB {
   }
 
   chunkStats(sig: string | null) {
+    if (this.indexedCounts) {
+      const r = this.rows(`SELECT
+        (SELECT count(*) FROM memory_chunks INDEXED BY memory_chunks_kind) total,
+        (SELECT count(*) FROM memory_chunks INDEXED BY memory_chunks_ready
+          WHERE embedding IS NOT NULL AND embed_sig=?) done,
+        (SELECT count(*) FROM memory_chunks INDEXED BY memory_chunks_kind
+          WHERE source='conversation') conversations`, sig)[0];
+      return {total:num(r.total),done:num(r.done),conversations:num(r.conversations)};
+    }
     const r = this.rows(`SELECT count(*) total, sum(embedding IS NOT NULL AND embed_sig=?) done,
       sum(source='conversation') conversations FROM memory_chunks`, sig)[0];
     return {total:num(r.total),done:num(r.done),conversations:num(r.conversations)};

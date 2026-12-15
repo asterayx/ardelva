@@ -102,32 +102,42 @@ export async function runLoad(opts) {
   const began=clock(), violations=new Set(), next={org:0,personal:0};
   const sizeOf=domain=>domain==="org"?orgSize:personalSize;
   const record=row=>emit({...row,elapsedMs:round(clock()-began)});
+  const span=window=>!window ? call : async request=>{
+    window.push(round(clock()-began));
+    try { return await call(request); }
+    finally { window.push(round(clock()-began)); }
+  };
   const failed=()=>violations.size>0;
   let queries=0, hot=0, recovery=0, ticks=0, cold=0, soakStart;
   await record({phase:"setup",contract:"tiers-v2",stage,users,personalSize,orgSize,domains,levels,rounds,samples,
-    timeoutMs,maintenanceMs,revokeAtEnd,soakSeconds,soakIntervalMs,targets,startedAt:new Date().toISOString()});
+    timeoutMs,maintenanceMs,revokeAtEnd,soakSeconds,soakIntervalMs,targets,...(soakSeconds?{slotTiming:"dispatch-v1"}:{}),startedAt:new Date().toISOString()});
 
   async function control(op,domain,user,index=0) {
     const size=sizeOf(domain);
-    const result=await timed(call,{op,phase:op,user,index,size,domain},clock(),maintenanceMs,signal);
+    const activity=index>0 ? [] : undefined;
+    const started=clock();
+    const result=await timed(span(activity),{op,phase:op,user,index,size,domain},started,maintenanceMs,signal);
     const errors=faults(op,result,size);
     for(const err of errors) violations.add(err);
     await record({phase:op,domain,user,index,ms:round(result.ms),errors,
+      ...(activity?{startMs:round(started-began),activity:activity.slice()}:{}),
       ...(op==="verify" && !errors.length?{count:size,
         ...(Number.isSafeInteger(result.value.bytes) && result.value.bytes>=0?{bytes:result.value.bytes}:{})}:{})});
+    return activity;
   }
   async function measure(domain,phase,level,n,cycle) {
     const size=sizeOf(domain),firstIndex=next[domain],rows=[];
     const counts={};
     const started=clock();
     for(let i=0;i<n && !failed();i+=level) {
-      const at=clock();
+      const at=phase==="soak"?started:clock();
       const calls=Array.from({length:level},()=>{
         const index=next[domain]++;
         return defer().then(async()=>{
           const dispatchMs=clock()-at;
-          const row=await timed(call,{op:"query",phase,user:index%users,index,domain,size},at,timeoutMs,signal);
-          return {...row,dispatchMs};
+          const activity=phase==="soak"?[]:undefined;
+          const row=await timed(span(activity),{op:"query",phase,user:index%users,index,domain,size},at,timeoutMs,signal);
+          return {...row,dispatchMs,activity};
         });
       });
       for(const row of await Promise.all(calls)) {
@@ -151,7 +161,8 @@ export async function runLoad(opts) {
       counts.p95=1;
       violations.add("p95");
     }
-    const extra={};
+    const activity=phase==="soak"?rows.map(r=>r.activity.slice()):undefined;
+    const extra=activity?{startMs:round(started-began),activity}:{};
     for(const key of ["serviceMs","cpuMs"]) {
       const values=rows.map(r=>r.value?.[key]);
       if(values.every(validTime)) extra[key]={sum:round(values.reduce((a,b)=>a+b,0)),p95:round(percentile(values,.95))};
@@ -184,6 +195,7 @@ export async function runLoad(opts) {
       targetMs:limit,ms:round(elapsed),qps:round(1000*rows.length/Math.max(.001,elapsed)),
       failed:rows.filter(r=>r.errors.length).length,counts,...extra,
       samplesMs:times.map(round)});
+    return activity;
   }
 
   for(const domain of domains) {
@@ -231,10 +243,12 @@ export async function runLoad(opts) {
       for(const domain of domains) {
         if(failed()) break;
         const level=levels.at(-1);
-        await Promise.all([
+        const [reads,write]=await Promise.all([
           measure(domain,"soak",level,level,cycle),
           control(rebuild?"rebuild":"write",domain,user,cycle),
         ]);
+        if(!failed() && !reads.some(([a,b])=>Math.max(a,write[0])<Math.min(b,write[1])))
+          violations.add("no-overlap");
         if(!failed()) await control("revoke",domain,user,cycle);
       }
       if(clock()-scheduled>interval) violations.add("schedule");

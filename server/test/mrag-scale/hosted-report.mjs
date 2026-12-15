@@ -53,6 +53,9 @@ export function inspect(events,{through="pilot",staticCheck=true}={}){
       assert.ok(end.violations.length>0 && at===events.length);
       return {stages,through,ok:false,fullMatrix:false,complete24h:false};
     }
+    if(contract==="tiers-v2"){
+      assert.ok(bytes!==null && inventory.every(row=>row.bytes<1e10),"missing inventory bytes or storage limit");
+    }
     checkEvidence(rows,{full:stage==="full",soak:stage==="full"&&start.soakSeconds>0});
     if(stage===through){
       assert.equal(at,events.length);

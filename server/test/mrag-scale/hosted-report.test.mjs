@@ -32,7 +32,9 @@ test("missing, reordered or inconsistent release evidence is rejected",()=>{
 // Exercise the complete event envelope without provisioning or model calls.
 async function synthetic(through,soakSeconds=0) {
   const events=[];
-  const result=await drive(async ({op,size})=>{
+  const result=await drive(async ({op,size,phase})=>{
+    if(phase==="soak")await new Promise(resolve=>setTimeout(resolve,3));
+    if(op==="write"||op==="rebuild")await new Promise(resolve=>setTimeout(resolve,15));
     if(op==="abi")return {ok:true,denseRows:512};
     if(op==="verify")return {ok:true,count:size,bytes:1};
     if(op==="query")return {found:true,forbidden:false,partial:false};
@@ -143,4 +145,31 @@ test("brief rehearsals require original soak samples and an independent post-mat
   const end=rows.at(-1);
   end.soakMs=end.elapsedMs; // counts the entire matrix as soak time
   assert.throws(()=>checkEvidence(rows));
+});
+
+
+test("tiered inventory requires every object size below its storage limit",async()=>{
+  const events=await synthetic("smoke");
+  for(const bytes of [0,undefined,1e10]){
+    const copy=structuredClone(events);
+    copy.find(e=>e.data?.phase==="verify").data.bytes=bytes;
+    assert.throws(()=>inspect(copy,{through:"smoke"}));
+  }
+});
+
+test("short archived workload cannot shrink or reorder a slot",()=>{
+  const source=readFileSync(new URL("../../../docs/memory-rag/results/tiers/mixed-snapshot.jsonl",import.meta.url),"utf8");
+  const events=source.trim().split("\n").map(line=>JSON.parse(line));
+  const verify=rows=>inspect(rows,{through:"isolation"});
+  assert.equal(verify(events).ok,true);
+  for(const change of [
+    rows=>{rows.filter(r=>r.phase==="heartbeat")[1].workMs=0;},
+    rows=>{rows.find(r=>r.phase==="write" && r.domain==="org").ms=70000;},
+    rows=>{const q=rows.find(r=>r.phase==="soak"&&r.domain==="org");q.ms=0;},
+    rows=>{for(const r of rows)if(r.phase==="verify")delete r.bytes;},
+  ]){
+    const copy=structuredClone(events);
+    change(batches(copy));
+    assert.throws(()=>verify(copy));
+  }
 });

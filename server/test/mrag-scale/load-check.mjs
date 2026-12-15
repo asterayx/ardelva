@@ -27,6 +27,42 @@ export function evidenceTarget(setup,domain,level) {
 
 const valid = n => Number.isFinite(n) && n>=0;
 const positive = (n,max) => Number.isInteger(n) && n>0 && n<=max;
+// Each clock is measured at client admission. A batch can still be queued
+// when a fast write finishes. Require an actual adapter interval intersection.
+function checkSlot(rows,previous,heartbeat,setup){
+  const precise=setup.slotTiming==="dispatch-v1",slack=.004;
+  let earliest=heartbeat.elapsedMs-heartbeat.workMs;
+  assert.ok(earliest+slack>=previous && heartbeat.workMs>0);
+  function intervals(row){
+    const start=precise ? row.startMs : row.elapsedMs-row.ms;
+    assert.ok(valid(row.ms) && valid(start) && start+slack>=earliest &&
+      start+row.ms<=row.elapsedMs+slack,"operation outside slot");
+    const queries=row.phase==="soak";
+    if(queries)assert.ok(row.max<=row.ms);
+    else assert.ok(row.ms<=setup.maintenanceMs);
+    if(!precise){
+      assert.ok(row.activity===undefined && row.startMs===undefined);
+      return [[start,row.elapsedMs]];
+    }
+    const calls=queries ? row.activity : [row.activity];
+    const durations=queries ? row.samplesMs : [row.ms];
+    assert.ok(Array.isArray(calls) && calls.length===durations.length);
+    for(const [i,pair] of calls.entries())assert.ok(Array.isArray(pair) &&
+      pair.length===2 && pair.every(valid) && start<=pair[0] && pair[0]<=pair[1] &&
+      pair[1]<=start+durations[i]+slack,"invalid adapter interval");
+    return calls;
+  }
+  for(let i=0;i<rows.length;i+=3){
+    const [a,b,revoke]=rows.slice(i,i+3);
+    const foreground=intervals(a.phase==="soak"?a:b);
+    const [[start,stop]]=intervals(a.phase==="soak"?b:a);
+    assert.ok(foreground.some(([x,y])=>Math.max(start,x)<Math.min(stop,y)),"no read/write overlap");
+    earliest=b.elapsedMs;
+    intervals(revoke);
+    earliest=revoke.elapsedMs;
+  }
+}
+
 export function checkEvidence(rows,{full=false,soak=false}={}) {
   const setup=rows[0],end=rows.at(-1);
   assert.ok(setup?.phase==="setup" && end?.phase==="end" && end.ok===true,"missing or failed run");
@@ -51,6 +87,8 @@ export function checkEvidence(rows,{full=false,soak=false}={}) {
   assert.equal(end.complete24h,matrix && soakSeconds===86400);
   if(full || soak) assert.ok(tiered && matrix,"current full acceptance requires tiers-v2");
   if(soak) assert.equal(soakSeconds,86400);
+  if(tiered && (setup.slotTiming!==undefined || end.complete24h))
+    assert.equal(setup.slotTiming,"dispatch-v1","per-call intervals required");
   let cursor=1,queries=0,hot=0;
   const offset={org:0,personal:0};
   function take(phase,domain) {
@@ -96,6 +134,7 @@ export function checkEvidence(rows,{full=false,soak=false}={}) {
   const ticks=Math.ceil(1000*soakSeconds/soakIntervalMs);
   const matrixEnd=rows[cursor-1].elapsedMs;
   for(let cycle=1;cycle<=ticks;cycle++) {
+    const start=cursor;
     for(const domain of domains) {
       const op=(cycle-1)%Math.ceil(3600000/soakIntervalMs)===0?"rebuild":"write";
       const user=(cycle-1)%users,level=levels.at(-1);
@@ -112,6 +151,7 @@ export function checkEvidence(rows,{full=false,soak=false}={}) {
     // The soak clock starts after the matrix. Allow for timestamp rounding.
     if(tiered)assert.ok(valid(r.workMs) && r.workMs<=soakIntervalMs &&
       r.elapsedMs+.002>=matrixEnd+r.soakMs && r.soakMs<=end.soakMs);
+    if(tiered)checkSlot(rows.slice(start,cursor-1),rows[start-1].elapsedMs,r,setup);
   }
   assert.ok(cursor===rows.length-1 && end.ticks===ticks && end.queries===queries && end.hot===hot);
   assert.ok(valid(end.soakMs) && end.soakMs>=1000*soakSeconds && end.elapsedMs>=end.soakMs);

@@ -12,6 +12,8 @@ const {modules}=await import(new URL("./test/mrag-scale/bundle.mjs",root));
 const {runLoad,STAGES}=await import(new URL("./test/mrag-scale/load.mjs",root));
 const stage="full",domain="personal",{personalSize:size,users}=STAGES.full;
 const snapshot=process.argv.includes("--snapshot");
+const stageIndex=process.argv.includes("--stage-index");
+if(stageIndex)assert.ok(snapshot && process.argv.includes("--counts"));
 const started=performance.now(),run=crypto.randomUUID();
 const log=data=>console.log(JSON.stringify(data));
 const elapsed=()=>Math.round(performance.now()-started);
@@ -37,7 +39,7 @@ function resource() {
 const initial=resource();
 assert.ok(initial.disk>=19e9 && initial.shm>=7e9 && Number(group("max"))>=16*1024**3);
 assert.equal(users,50);
-log({initial,users,size,...(snapshot?{snapshot}:{} )});
+log({initial,users,size,stageIndex,indexedCounts:snapshot && process.argv.includes("--counts"),...(snapshot?{snapshot}:{} )});
 let outbound=0;
 const objects=Array.from({length:users},(_,user)=>({domain,size,user}));
 async function call({signal,...input}){
@@ -59,9 +61,9 @@ try{
     const path=mkdtempSync(join(dir,"mrag-synthetic-"));
     dirs.push(path);
     const mf=new Miniflare(convertV4MiniflareOptions({
-      modules:code,cf:false,compatibilityDate:"2026-11-01",compatibilityFlags:["nodejs_compat"],
+      name:"personal",modules:code,cf:false,compatibilityDate:"2026-11-01",compatibilityFlags:["nodejs_compat"],
       durableObjects:{STORES:{className:"BenchStore",useSQLite:true},SHARDS:{className:"RetrievalShard",useSQLite:true}},
-      resourcePersistencePath:path,bindings:{RUN:run,ALLOW_FULL:"on",...(snapshot?{LOCAL_SNAPSHOT:"on"}:{})},
+      resourcePersistencePath:path,bindings:{RUN:run,ALLOW_FULL:"on",...(snapshot?{LOCAL_SNAPSHOT:"on",LOCAL_COUNTS:process.argv.includes("--counts")?"on":"off"}:{})},
       outboundService:()=>{outbound++;return new Response(null,{status:403});},
     }));
     instances.push(mf);
@@ -74,9 +76,22 @@ try{
       if(r.status==="rejected")throw r.reason;
       assert.equal(r.value.cursor,size);
     }
+    if(stageIndex){
+      // Stage the derivative while the source pages are available. No query
+      // is dispatched. Evict before inventory and first-query measurement.
+      const start=elapsed();
+      const made=await Promise.allSettled(batch.map(o=>call({...o,op:"prepare",signal:AbortSignal.timeout(30000)})));
+      for(const r of made) {
+        if(r.status==="rejected")throw r.reason;
+        assert.ok(r.value.checkpoint && r.value.done);
+      }
+      await Promise.all(batch.map(o=>instances[o.user%4].unsafeEvictDurableObject("personal","BenchStore",
+        {name:JSON.stringify([run,stage,domain,o.user])})));
+      log({prepared:batch.length,ms:elapsed()-start});
+    }
     log({seed:i+batch.length,...resource()});
   }
-  const counts=await Promise.all(instances.map(async m=>(await m.listDurableObjectIds("BenchStore")).length));
+  const counts=await Promise.all(instances.map(async m=>(await m.listDurableObjectIds("BenchStore","personal")).length));
   assert.deepEqual(counts,[13,13,12,12]);
   log({counts,...resource()});
   const result=await runLoad({stage,domains:[domain],call,revokeAtEnd:true,maintenanceMs:600000,

@@ -43,6 +43,7 @@ export class BenchStore extends DurableObject {
         return this.db.exec(query,...args);
       }};
       this.memory=new MemoryService({sql,experimentalQwenIndex:true,experimentalChunkWindow:true,
+        experimentalIndexedCounts:this.snapshotEnabled && this.env.LOCAL_COUNTS==="on",
         ...(this.snapshotEnabled?{
           experimentalIndexSnapshot:this.ctx.id.toString(),
           experimentalIndexDigest:bytes=>createHash("sha256").update(bytes).digest("hex"),
@@ -86,12 +87,24 @@ export class BenchStore extends DurableObject {
       const count=Math.min(200,size-cursor);
       if(count) {
         seed(this.db,domain,cursor,count,user);
+        if(personal && !cursor && this.snapshotEnabled && this.env.LOCAL_COUNTS==="on")
+          new MemoryDB(this.db,false,undefined,true).init();
         this.db.exec("UPDATE bench SET cursor=? WHERE slot=1",cursor+count);
       }
       return {done:cursor+count===size,cursor:cursor+count};
     }));
     const state=this.bound(owner,size);
     check(state.cursor===size);
+    if(op==="prepare" && personal && this.snapshotEnabled && this.env.LOCAL_COUNTS==="on"){
+      const db=new MemoryDB(this.db,false,{
+        owner:this.ctx.id.toString(),digest:data=>createHash("sha256").update(data).digest("hex")
+      },true);
+      db.init();
+      const sig=fixtureSignature("personal");
+      check(db.chunkStats(sig).done===size && db.candidates.stageSnapshot(sig));
+      check(this.db.exec("SELECT slots FROM memory_index_snapshot WHERE id=1").one().slots===size);
+      return Response.json({done:true,checkpoint:true});
+    }
     if(op==="prepare") return Response.json({done:personal || await this.prepare()});
     if(op==="verify"){
       const {count}=this.db.exec(personal?"SELECT count(*) count FROM memory_chunks":"SELECT count(*) count FROM team_passages").one();
