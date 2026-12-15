@@ -49,6 +49,9 @@ struct CloudMessage: Codable {
     var toolCalls: [ToolCall]
     var toolCallId: String?
     var toolName: String?
+    var noteKind: String?
+    var noteEditFor: UUID?
+    var createdTable: MessageContext.TableRef?
     var isError: Bool
     var isNote: Bool
     var anthropicContent: JSONValue?
@@ -70,6 +73,9 @@ struct CloudMessage: Codable {
         toolCalls = m.toolCalls
         toolCallId = m.toolCallId
         toolName = m.toolName
+        noteKind = m.noteKind
+        noteEditFor = m.noteEditFor
+        createdTable = m.createdTable
         isError = m.isError
         isNote = m.isNote
         anthropicContent = m.anthropicContent
@@ -91,6 +97,9 @@ struct CloudMessage: Codable {
         m.toolCalls = toolCalls
         m.toolCallId = toolCallId
         m.toolName = toolName
+        m.noteKind = noteKind
+        m.noteEditFor = noteEditFor
+        m.createdTable = createdTable
         m.isError = isError
         m.isNote = isNote
         m.anthropicContent = anthropicContent

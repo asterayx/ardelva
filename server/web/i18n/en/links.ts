@@ -1,4 +1,9 @@
 export const links: Record<string, string> = {
+  "作者": "Author",
+  "匿名作者": "Anonymous author",
+  "加载更多行": "Load more rows",
+  "仅分享已保存视图的可见列和筛选结果。临时搜索和勾选不限制分享范围。": "Only visible columns and filtered rows of the saved view are shared. Temporary searches and selections do not limit sharing.",
+  "视图的行、筛选和可见列会随修改更新。删除视图或表格后链接失效。": "Rows, filters and visible columns update with the view. Deleting the view or table revokes the link.",
   "查看将分享的 Markdown 原文": "Review the Markdown source that will be shared",
   "链接分享": "Share a link",
   "我的分享": "My shared links",

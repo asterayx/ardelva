@@ -82,6 +82,10 @@ const llm = http.createServer((req, res) => {
     if (sys.includes("你是专业翻译")) return sse(res, textChunks(`[译文:${/翻译成(.+?)。/.exec(sys)[1]}]${u.slice(0, 20)}`));
     if (sys.includes("你是 Ardelva，用户的助理")) return sse(res, textChunks(`快问快答：${u}`));
     if (last.role === "user") {
+      if (u === "改成晴朗") return sse(res, textChunks("晴朗"));
+      if (u.includes("搜索结果整理成表格")) return sse(res, toolChunks([
+        { id: "call_table", name: "table_create", args: { name: "搜索结果", columns: [{ name: "标题", type: "text" }], rows: [{ 标题: "结果一" }] } },
+      ]));
       if (u.includes("scope-inside")) return sse(res, toolChunks([{ id: "scope_in", name: "note_create", args: { path: "范围测试/子目录/结果.md", content: "范围内整理" } }]));
       if (u.includes("scope-outside") || u.includes("scope-followup")) return sse(res, toolChunks([{ id: u.includes("scope-followup") ? "scope_follow" : "scope_out", name: "note_create", args: { path: "范围外/结果.md", content: "不应直接写入" } }]));
       if (u.includes("搜对话附件")) return sse(res, toolChunks([
@@ -698,6 +702,8 @@ async function main() {
     const steer = userMsg("另外顺便问候一下");
     const q = await api("POST", `/api/conversations/${conv16}/send`, { message: steer });
     assert.deepEqual(q.data, { ok: true, queued: true });
+    const retry = await api("POST", `/api/conversations/${conv16}/send`, { message: steer });
+    assert.deepEqual(retry.data, { ok: true, queued: true, duplicate: true });
     const queuedRun = await c4.wait((e) => e.type === "run" && e.convId === conv16 && e.run?.queued?.length === 1);
     assert.equal(queuedRun.run.queued[0].id, steer.id);
     await c4.wait((e) => e.type === "run" && e.convId === conv16 && e.run === null, 20000);
@@ -989,6 +995,44 @@ async function main() {
     }
     assert.equal(blobStatus, 404, "删除对话后文件应被删除");
     log("r2 cleanup ok");
+    // 写到这里：最终回答与用户的修改指令一一对应，实时推送和重新加载都能认出来。
+    const editConv = uuid();
+    const target = await api("PUT", "/api/notes/file", { path: "选词测试.md", baseRev: 0, content: "今天天气很好。" });
+    const edit = { ...userMsg("改成晴朗"), context: {
+      note: { id: target.data.note.id, path: target.data.note.path }, output: "note", selection: "很好",
+      anchor: { selected: true, before: "今天天气", after: "。" },
+    } };
+    for (const selection of ["字".repeat(8001), "   "]) {
+      const invalid = { ...edit, context: { ...edit.context, selection } };
+      assert.equal((await api("POST", `/api/conversations/${editConv}/send`, { message: invalid })).status, 409);
+    }
+    await api("POST", `/api/conversations/${editConv}/send`, { message: edit });
+    const finalEdit = await c4.wait((e) => e.type === "message" && e.convId === editConv && e.message.noteEditFor === edit.id);
+    assert.equal(finalEdit.message.text, "晴朗");
+    await c4.wait((e) => e.type === "run" && e.convId === editConv && e.run === null);
+    const savedEdit = (await api("GET", `/api/conversations/${editConv}`)).data.messages.at(-1);
+    assert.equal(savedEdit.noteEditFor, edit.id);
+    assert.equal(savedEdit.text, "晴朗");
+    log("selected text edit ok");
+
+    // 建表后正好达到步数上限，链接和暂停状态在重新加载对话后仍可用。
+    await api("PUT", "/api/config", { config: { ...config, settings: { ...config.settings, maxSteps: 1 } } });
+    const tableChat = uuid();
+    const sendTableChat = async (text) => {
+      await api("POST", `/api/conversations/${tableChat}/send`, { message: userMsg(text) });
+      await c4.wait((e) => e.type === "run" && e.convId === tableChat && e.run === null);
+      return (await api("GET", `/api/conversations/${tableChat}`)).data.messages;
+    };
+    const paused = await sendTableChat("把搜索结果整理成表格");
+    assert.equal(paused.at(-1).noteKind, "max_steps");
+    const result = paused.find((m) => m.toolName === "table_create");
+    assert.equal(result.createdTable.name, "搜索结果");
+    assert.equal(result.files?.length ?? 0, 0);
+    assert.equal((await api("GET", `/api/tables/${result.createdTable.id}`)).data.rows, 1);
+    const resumed = await sendTableChat("继续");
+    assert.equal(resumed.at(-1).isNote, false);
+    assert.equal(resumed.filter((m) => m.createdTable).length, 1);
+    log("table link and continuation ok");
     c4.close();
 
 

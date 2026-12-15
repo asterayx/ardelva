@@ -22,6 +22,38 @@ struct ChatHost {
     var embedded = false
     /// 发送按钮换成带字的按钮（如手帐挑素材时的「开始」），输入框空着也能点
     var sendLabel: String? = nil
+    var beforeSend: ((String) -> Bool)? = nil
+}
+
+/// 一轮对话只显示一个过程入口，正文、文件、表格和暂停提示仍留在原位。
+private struct ChatRows {
+    struct Row: Identifiable {
+        let message: ChatMessage
+        var id: UUID { message.id }
+        var steps: [ChatMessage] = []
+        let showMessage: Bool
+    }
+    var rows: [Row] = []
+    var currentProcess: UUID?
+
+    init(_ messages: [ChatMessage]) {
+        var index: Int?
+        for m in messages {
+            if m.role == .user { index = nil }
+            let step = !m.isNote && (m.role == .tool || (m.role == .assistant &&
+                (m.reasoning?.isEmpty == false || !m.toolCalls.isEmpty)))
+            let visible = m.role == .user || m.isNote || m.files?.isEmpty == false || m.createdTable != nil ||
+                (m.role == .assistant && (!m.text.isEmpty || m.isError))
+            if step && index == nil {
+                index = rows.count
+                rows.append(Row(message: m, showMessage: visible))
+            } else if visible {
+                rows.append(Row(message: m, showMessage: true))
+            }
+            if step, let index { rows[index].steps.append(m) }
+        }
+        if let index { currentProcess = rows[index].id }
+    }
 }
 
 struct ChatView: View {
@@ -150,6 +182,7 @@ struct ChatView: View {
     private var transcript: some View {
         let messages = conversation?.messages ?? []
         let first = history.start(in: messages)
+        let chat = ChatRows(Array(messages[first...]))
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 22) {
@@ -169,10 +202,16 @@ struct ChatView: View {
                         .buttonStyle(.plain)
                         .foregroundStyle(Color.accentColor)
                     }
-                    ForEach(messages[first...]) { m in
-                        messageRow(m).id(m.id)
+                    ForEach(chat.rows) { row in
+                        if !row.steps.isEmpty {
+                            ReasoningView(steps: row.steps, active: isRunningHere && chat.currentProcess == row.id)
+                        }
+                        if row.showMessage { messageRow(row.message).id(row.message.id) }
                     }
-                    if isRunningHere {
+                    if !isRunningHere, let last = messages.last, last.isNote, last.noteKind == "max_steps" {
+                        Button("继续") { submit(String(localized: "继续"), []) }.buttonStyle(.borderedProminent)
+                    }
+                    if isRunningHere && chat.currentProcess == nil {
                         WorkingIndicator(text: runner.statusText(in: conversationID))
                     }
                     Color.clear.frame(height: 1).id("bottom")
@@ -460,6 +499,7 @@ struct ChatView: View {
         if speech.isRecording { speech.stop() }
         let t = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty || !pending.isEmpty || host?.sendLabel != nil else { return }
+        guard host?.beforeSend?(t) != false else { return }
         history.latest()
         input = ""
         speechPrefix = ""
@@ -467,6 +507,10 @@ struct ChatView: View {
         errorText = nil
         let atts = pending
         pending = []
+        submit(t, atts)
+    }
+
+    private func submit(_ t: String, _ atts: [Attachment]) {
         let e = store.currentProvider?.supportsEffort == true ? effort.messageValue : nil
         if let host {
             host.onSend(t, atts, e)
@@ -851,9 +895,6 @@ struct MessageRow: View {
     // 助理：不加气泡，正文直接排版（默认衬线）
     private var assistantMessage: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if let r = message.reasoning, !r.isEmpty {
-                ReasoningView(text: r)
-            }
             if !message.text.isEmpty {
                 ReplyTextView(text: message.text)
                     .contextMenu {
@@ -872,11 +913,6 @@ struct MessageRow: View {
                         }
                     }
             }
-            if !message.toolCalls.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(message.toolCalls) { ToolCallLine(call: $0) }
-                }
-            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -891,9 +927,17 @@ struct MessageRow: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    @State private var showingTable = false
+
     private var toolMessage: some View {
         VStack(alignment: .leading, spacing: 8) {
-            ToolResultView(message: message)
+            if let table = message.createdTable, !message.isError {
+                Button { showingTable = true } label: {
+                    Label(table.name, systemImage: "tablecells")
+                }
+                .buttonStyle(.bordered)
+                .sheet(isPresented: $showingTable) { TablesSheet(start: "/tables/\(table.id)") }
+            }
             ForEach(message.files ?? []) { f in
                 FileCard(file: f) { onPreview(f.url) }
             }
@@ -903,7 +947,8 @@ struct MessageRow: View {
 
 /// 思考过程：默认收起，展开后是一段较小的次要文字
 private struct ReasoningView: View {
-    let text: String
+    let steps: [ChatMessage]
+    let active: Bool
     @State private var expanded = false
 
     var body: some View {
@@ -912,7 +957,11 @@ private struct ReasoningView: View {
                 withAnimation(.easeInOut(duration: 0.2)) { expanded.toggle() }
             } label: {
                 HStack(spacing: 4) {
-                    Text("思考过程").appFont(.footnote, weight: .medium)
+                    if active {
+                        WorkingIndicator(text: String(localized: "思考中…"))
+                    } else {
+                        Text("思考过程").appFont(.footnote, weight: .medium)
+                    }
                     Image(systemName: "chevron.right")
                         .font(.system(size: 10, weight: .semibold))
                         .rotationEffect(.degrees(expanded ? 90 : 0))
@@ -922,32 +971,46 @@ private struct ReasoningView: View {
             }
             .buttonStyle(.plain)
             if expanded {
-                HStack(alignment: .top, spacing: 10) {
-                    Rectangle().fill(Theme.hairline).frame(width: 2)
-                    Text(text)
-                        .appFont(.footnote)
-                        .foregroundStyle(Theme.secondaryInk)
-                        .lineSpacing(3)
-                        .textSelection(.enabled)
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(steps) { step in
+                        if step.role == .tool {
+                            ToolResultView(message: step)
+                        } else {
+                            if let text = step.reasoning, !text.isEmpty {
+                                Text(text)
+                                    .appFont(.footnote)
+                                    .foregroundStyle(Theme.secondaryInk)
+                                    .lineSpacing(3)
+                                    .textSelection(.enabled)
+                            }
+                            ForEach(step.toolCalls) { ToolCallLine(call: $0) }
+                        }
+                    }
                 }
-                .fixedSize(horizontal: false, vertical: true)
+                .padding(.leading, 12)
+                .overlay(alignment: .leading) { Rectangle().fill(Theme.hairline).frame(width: 2) }
             }
         }
     }
 }
 
-/// 助理发起的一次工具调用：图标 + 动作 + 对象，一行小字
+/// 助理发起的一次工具调用：名称单独一行，搜索词等长内容在下方换行
 private struct ToolCallLine: View {
     let call: ToolCall
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
             Image(systemName: ToolPresentation.icon(call.name))
                 .font(.system(size: 11, weight: .medium))
                 .frame(width: 14)
-            Text(ToolPresentation.title(call.name)).appFont(.footnote, weight: .medium)
-            if let s = ToolPresentation.subject(call.arguments) {
-                Text(s).appFont(.footnote).foregroundStyle(Theme.tertiaryInk).lineLimit(1)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(ToolPresentation.title(call.name))
+                    .appFont(.footnote, weight: .medium)
+                    .lineLimit(1)
+                if let s = ToolPresentation.subject(call.arguments) {
+                    Text(s).appFont(.footnote).foregroundStyle(Theme.tertiaryInk)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
         .foregroundStyle(Theme.secondaryInk)

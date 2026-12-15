@@ -516,3 +516,13 @@
 "我的分享" = "My shared links";
 "请先同步笔记再分享" = "Sync the note before sharing it.";
 "团队空间" = "Team spaces";
+"继续" = "Continue";
+"请选择 1 至 8000 个非空白字符，较长的内容请分段修改" = "Select up to 8,000 characters including some text. Split longer edits into sections.";
+"请等待上一次修改完成" = "Wait for the previous edit to finish.";
+"未收到完整的修改结果，笔记未改动" = "No complete edit was received. The note is unchanged.";
+"回答与原文相同，笔记未改动" = "The reply matches the original text. The note is unchanged.";
+"选区已改变，未自动写入，请查看助理回复" = "The selection changed. Review the reply before inserting it.";
+"让助理添加行" = "Add rows with the assistant";
+"粘贴文字或添加附件，发送后整理成行" = "Paste text or attach a file, then send to add rows.";
+"内容超过 20000 个字符，请分批添加" = "Add up to 20,000 characters at a time.";
+"网络中断，暂时无法确认是否已发送。请先查看对话记录，避免重复提交。" = "The connection dropped. Delivery is unconfirmed. Check the conversation before sending again.";

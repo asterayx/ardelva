@@ -48,10 +48,11 @@ final class AgentRunner {
         self.cloud = cloud
     }
 
-    func send(_ text: String, attachments: [Attachment] = [], effort: String? = nil, context: MessageContext? = nil, in convID: UUID) {
+    func send(_ text: String, attachments: [Attachment] = [], effort: String? = nil, context: MessageContext? = nil, in convID: UUID, messageID: UUID = UUID()) {
         // 任务进行中也可以发送（插话），服务端排队到下一步
         guard !cloud.isSending(convID) else { return }
         var m = ChatMessage(role: .user, text: text, attachments: attachments.isEmpty ? nil : attachments)
+        m.id = messageID
         m.effort = effort
         m.context = context
         store.append(m, to: convID)

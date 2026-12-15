@@ -98,6 +98,9 @@ struct ChatMessage: Codable, Identifiable, Hashable {
     /// role == .tool 时对应的调用 id
     var toolCallId: String?
     var toolName: String?
+    var noteKind: String?
+    var noteEditFor: UUID?
+    var createdTable: MessageContext.TableRef?
     var isError: Bool = false
     /// 仅用于界面展示的提示（错误信息等），不会发送给模型
     var isNote: Bool = false

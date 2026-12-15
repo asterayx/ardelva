@@ -26,6 +26,11 @@ export function Document({ content }: { content: ShareContent }) {
   return (
     <article className="link-document">
       {content.title && <h1>{content.title}</h1>}
+      <div className="link-byline">
+        <span aria-hidden="true">{Array.from(content.author || t("匿名作者"))[0]}</span>
+        <span>{t("作者")} · <b>{content.author || t("匿名作者")}</b></span>
+      </div>
+      {content.table && <SharedTable table={content.table} />}
       {content.blocks.map(({ role, text }, index) => (
         <section key={index} className={"link-block " + role}>
           {role !== "note" && <strong>{role === "user" ? t("提问") : t("助理")}</strong>}
@@ -51,6 +56,22 @@ export function Document({ content }: { content: ShareContent }) {
       ))}
     </article>
   );
+}
+
+function SharedTable({ table }: { table: NonNullable<ShareContent["table"]> }) {
+  const [limit, setLimit] = useState(100);
+  return <>
+    <p className="hint">{table.view} · {t("共 {n} 行", { n: table.rows.length })}</p>
+    <div className="link-grid" tabIndex={0} role="region" aria-label={table.view}>
+      <table>
+        <thead><tr>{table.columns.map((name, i) => <th key={i} scope="col">{name}</th>)}</tr></thead>
+        <tbody>{table.rows.slice(0, limit).map((row, i) => (
+          <tr key={i}>{row.map((value, j) => <td key={j}>{value}</td>)}</tr>
+        ))}</tbody>
+      </table>
+    </div>
+    {limit < table.rows.length && <button className="btn sm" onClick={() => setLimit(limit + 100)}>{t("加载更多行")}</button>}
+  </>;
 }
 
 export function ShareDialog({ target, close }: { target?: Source; close: () => void }) {
@@ -297,16 +318,18 @@ export function SharePanel({ target, nativeCopy }: { target?: Source; nativeCopy
             {isPublic ? <Globe2 size={17} /> : <ShieldCheck size={17} />}
             {label(activeMode)} · {audience(isPublic, preview.existing?.org ?? org)}
           </div>
-          <p className="hint">{t("以下是已同步的正文。仅分享勾选的附件，工具记录和查询结果不随链接分享。")}</p>
+          <p className="hint">{preview.content.table
+            ? t("仅分享已保存视图的可见列和筛选结果。临时搜索和勾选不限制分享范围。")
+            : t("以下是已同步的正文。仅分享勾选的附件，工具记录和查询结果不随链接分享。")}</p>
           {activeMode === "live" && <p className="hint">{t("今后保存的修改也会对读者可见。")}</p>}
           <div className="link-preview">
             <Document content={preview.content} />
-            <details>
+            {!preview.content.table && <details>
               <summary>{t("查看将分享的 Markdown 原文")}</summary>
               {preview.content.blocks.map((block, i) => (
                 <pre key={i}>{block.text}</pre>
               ))}
-            </details>
+            </details>}
           </div>
           {!!preview.files.length && (
             <fieldset className="link-policy">
@@ -426,7 +449,7 @@ export function SharePanel({ target, nativeCopy }: { target?: Source; nativeCopy
                         {mode === m && <Check size={16} />}
                         <small>
                           {m === "live"
-                            ? t("每次打开时读取最新笔记，删除原文后失效。")
+                            ? target.kind === "table" ? t("视图的行、筛选和可见列会随修改更新。删除视图或表格后链接失效。") : t("每次打开时读取最新笔记，删除原文后失效。")
                             : m === "fixed"
                               ? t("锁定当前版本，后续修改不会公开。")
                               : t("手动发布后读者才看到新版本，地址不变。")}
@@ -848,7 +871,7 @@ function ReadLink({ token, signedIn, login }: { token: string; signedIn: boolean
                 <RefreshCw size={15} />
                 {t("刷新")}
               </button>
-              {signedIn && view.content.blocks[0]?.role !== "note" && (
+              {signedIn && !view.content.table && view.content.blocks[0]?.role !== "note" && (
                 <button
                   className="btn primary"
                   disabled={busy}

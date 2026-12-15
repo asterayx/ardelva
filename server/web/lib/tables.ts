@@ -30,7 +30,9 @@ export const tableHost: {
   /// 表格页带不带助理侧栏（App 里的内置表格页不带，助理在 App 自己的界面里）
   agent: boolean;
   /// App 里：点 ✨ 交给 App 打开它自己的助理面板，带上这张表、当前视图和勾选的行
-  askAgent: ((ctx: { seq: number; id: string; name: string; view: string; viewName: string; rows: string[] }) => void) | null;
+  canShare?: () => boolean;
+  share?: (source: string) => void;
+  askAgent: ((ctx: { seq: number; id: string; name: string; view: string; viewName: string; rows: string[]; addPrompt?: string }) => void) | null;
 } = {
   open: (href) => navigate(href),
   save: null,
@@ -101,7 +103,7 @@ export const Tables = {
   /// 请助理看预览提整理方案
   suggestImport: (preview: ImportPreview) => api<ImportPlan>("POST", "/tables/import/suggest", { preview }),
   /// 按方案导入成新表
-  importPlan: (file: File, plan: ImportPlan) => upload<TableMeta>(`/tables/import?filename=${enc(file.name)}&plan=${enc(JSON.stringify({ ...plan, note: undefined }))}`, file),
+  importPlan: (file: File, plan: ImportPlan) => upload<TableMeta & { skippedCells?: number }>(`/tables/import?filename=${enc(file.name)}&plan=${enc(JSON.stringify({ ...plan, note: undefined }))}`, file),
   /// 往已有的表里追加
   importInto: (id: string, file: File) => upload<{ added: number; skippedCells: number; unknownColumns: string[] }>(`/tables/${enc(id)}/import?filename=${enc(file.name)}`, file),
   /// 下载导出的文件（要带登录信息，所以先取回来再存）

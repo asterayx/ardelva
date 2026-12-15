@@ -331,7 +331,10 @@ struct ShareLinksSheet: View {
     var body: some View {
         NavigationStack {
             Group {
-                if let source, let id = UUID(uuidString: source) {
+                if kind == "table", let source,
+                   let encoded = source.addingPercentEncoding(withAllowedCharacters: .alphanumerics) {
+                    WebScreenView(path: "/links?kind=table&source=\(encoded)")
+                } else if let source, let id = UUID(uuidString: source) {
                     WebScreenView(path: "/links?kind=\(kind)&source=\(id.uuidString)")
                 } else {
                     Text("请先同步笔记再分享").padding()

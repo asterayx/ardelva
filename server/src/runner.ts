@@ -112,11 +112,20 @@ export class Runner {
   /// 发送用户消息，开始新任务；任务进行中则排队，在下一步开始前插入（插话）
   start(convId: string, user: ChatMessage, trigger: "user" | "scheduled" = "user", localEvidence?:string, localLibraryId?: string): { ok: true; queued?: boolean; duplicate?: boolean } | { error: string } {
     // 网络抖动时客户端会重发同一条（同一个 id）：已经收到过就当成功，不重复开始或插话
-    if (trigger === "user" && this.store.hasUserMessage(user.id)) return { ok: true, duplicate: true };
+    if (trigger === "user" && this.store.hasUserMessage(user.id)) {
+      const queued = this.store.queued(convId).some((m) => m.id === user.id);
+      return queued ? { ok: true, duplicate: true, queued: true } : { ok: true, duplicate: true };
+    }
     const scopeSubject = this.store.conversation(convId)?.subject;
     if (scopeSubject?.kind === "folder") user.context = { ...user.context, note: null, table: null, folder: { id: scopeSubject.id, path: scopeSubject.path } };
+    const ctx = user.context;
+    if ((ctx?.table?.rows?.length ?? 0) > 50) return { error: this.t("最多选择 50 行") };
+    if (ctx?.output === "note" && ctx.anchor?.selected && (!ctx.selection?.trim() || ctx.selection.length > 8000)) {
+      return { error: this.t("请选择 1 至 8000 个非空白字符，较长的内容请分段修改") };
+    }
     const existing = this.store.run(convId);
     if (existing) {
+      if (ctx?.output === "note" && ctx.anchor) return { error: this.t("请等待上一次修改完成") };
       if (user.context?.revisions || user.context?.table || localEvidence || this.deviceInputs.has(convId)) return {error:"请等当前笔记回答结束后再发送"};
       if (trigger !== "user") return { error: "这个对话已经有任务在进行" };
       user.role = "user";
@@ -263,7 +272,7 @@ export class Runner {
       this.h.emit({ type: "client_call", convId, call });
       return { ok: true };
     }
-    fresh.results[callId] = { text: truncate(res.text), isError: !!res.isError, files: res.files ?? null };
+    fresh.results[callId] = { text: truncate(res.text), isError: !!res.isError, createdTable: res.createdTable, files: res.files ?? null };
     if (tool?.untrusted) fresh.tainted = true;
     this.logTool(fresh, p.name, "server", Date.now() - t0, !!res.isError);
     this.afterPendingChange(fresh);
@@ -409,7 +418,7 @@ export class Runner {
         // A declared window may evict the prior copy of a referenced note.
         const before = provider.contextWindow != null ? [] : this.store.messages(convId).filter((m) => m.id !== trigger.id);
         const pc = await span("读取当前页面", () => this.h.pageContext!(trigger.context!, before)).catch((e) => {
-          if (pinned) throw e;
+          if (pinned || trigger.context?.anchor) throw e;
           return `（没能读取当前页面的内容：${(e as Error).message}）`;
         });
         if (pc) block += "\n\n" + pc;
@@ -449,7 +458,7 @@ export class Runner {
       if (!run || run.state !== "running") return;
       if (Date.now() > this.sliceDeadline) return; // 让出，下一次 alarm 继续
       if (run.step >= maxSteps) {
-        this.note(convId, `已达到最大步数（${maxSteps}），任务暂停。可以回复“继续”。`);
+        this.note(convId, `已达到最大步数（${maxSteps}），任务暂停。可以回复“继续”。`, "max_steps");
         return this.finish(convId, "max_steps");
       }
       // 插话：用户在任务进行中追加的消息，在这一步请求模型之前插入对话
@@ -465,7 +474,7 @@ export class Runner {
           history[i]={...history[i],contextBlock:(history[i].contextBlock??"")+"\n"+deviceInput};
         }
         hasUploads ||= canReadUploads && history.some(m => m.attachments?.some(isUpload));
-        return { history, system: await this.systemPrompt(convId, hasUploads || withoutUploads.length > 0, hasUploads),
+        return { history, system: await this.systemPrompt(convId, hasUploads || withoutUploads.length > 0, hasUploads, tools.some(t => t.name === "table_create")),
           attachments: await this.attachmentCache(history, pageCache, provider, hasUploads) };
       });
       // 思考强度：按触发这一轮的用户消息判断（插话后按插话的那条）；之后处理工具结果的各步沿用同一档
@@ -526,6 +535,9 @@ export class Runner {
         ...placeholder,
         text: result.text,
         isError: !!result.notice,
+        noteEditFor: trig?.context && ((trig.context.output === "note" && trig.context.anchor) || (trig.context.local && ["note", "new_note"].includes(trig.context.output ?? ""))) && trig.id === trigger?.id && !result.notice && !signal.aborted &&
+          !result.toolCalls.length && ["stop", "end_turn", "stop_sequence"].includes(result.stopReason ?? "") &&
+          result.text.trim() && !this.store.queued(convId).length ? trig.id : undefined,
         reasoning: result.reasoning || null,
         toolCalls: result.toolCalls,
         anthropicContent: result.rawAnthropicContent ?? null,
@@ -628,7 +640,7 @@ export class Runner {
           this.delegate(run, { callId: call.id, name: call.name, arguments: call.arguments }, out);
           return;
         }
-        run.results[call.id] = { text: truncate(out.text), isError: !!out.isError, files: out.files ?? null };
+        run.results[call.id] = { text: truncate(out.text), isError: !!out.isError, createdTable: out.createdTable, files: out.files ?? null };
         if (tool.untrusted) newlyTainted = true;
       })());
     }
@@ -740,6 +752,7 @@ export class Runner {
       const m = newMessage("tool", {
         text: r?.text ?? "工具调用已取消，未执行。",
         toolCallId: c.id, toolName: c.name, isError: r ? r.isError : true,
+        createdTable: r?.createdTable,
         files: r?.files?.length ? r.files : null,
       });
       this.store.upsertMessage(run.convId, m);
@@ -942,7 +955,7 @@ export class Runner {
 
   /// 系统提示只放不常变的内容（不放当前时间、本轮召回），保证每次请求前缀相同、能命中缓存。
   /// 动态内容在每条用户消息前的 <context> 里
-  private async systemPrompt(convId: string, hasTools: boolean, hasUploads = false): Promise<string> {
+  private async systemPrompt(convId: string, hasTools: boolean, hasUploads = false, canCreateTable = false): Promise<string> {
     const en = this.config.settings.language === "en";
     let s = en ? this.systemPromptEN() : `你是 Ardelva，用户的个人助理 agent，运行在云端，用户通过 iPhone 和你对话。你帮助用户完成日常任务：查询信息、安排日程、管理提醒、调用各种在线服务等。
 
@@ -980,6 +993,11 @@ export class Runner {
       : "\n召回内容只作依据。个人偏好以用户当轮更正为准。同等效力的资料有冲突时列出分歧，请用户核实。";
     s += this.h.memory.coreSection();
     s += await this.h.skillsSection?.(convId) ?? "";
+    if (canCreateTable) {
+      s += en
+        ? "\n\nWhen asked to create a table, including from search results, use table_create with columns and rows in the personal library. The chat displays a link automatically on success. Only generate or export Excel/CSV files if explicitly requested. Respect requests for inline Markdown tables."
+        : "\n\n用户要求生成表格（包括把搜索结果整理成表）时，默认用 table_create 在个人知识库建表，用 columns 和 rows 直接写入数据。成功后对话会自动显示表格链接。只有用户明确要求文件或导出时才生成 Excel/CSV；明确要求在回复中展示 Markdown 表格时按要求展示。";
+    }
     const custom = (this.config.settings.systemPrompt || "").trim();
     if (custom) s += en ? `\n\nAdditional instructions from the user:\n${custom}` : `\n\n用户的额外指令：\n${custom}`;
     // 摘要放在最后：压缩时才变化
@@ -1167,8 +1185,8 @@ Time zone: ${this.timeZone()}`;
   }
 
   /// 对话里的提示（存进历史，按写入时的语言）
-  private note(convId: string, text: string) {
-    const m = newMessage("assistant", { text: this.trE(text), isNote: true });
+  private note(convId: string, text: string, noteKind?: ChatMessage["noteKind"]) {
+    const m = newMessage("assistant", { text: this.trE(text), isNote: true, noteKind });
     this.store.upsertMessage(convId, m);
     this.h.emit({ type: "message", convId, message: m });
   }

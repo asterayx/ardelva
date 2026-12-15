@@ -9,17 +9,19 @@ export function NotePage({
   outline,
   header,
   agent,
+  agentVisible = true,
   children,
 }: {
   active?: boolean;
   outline?: boolean;
   header: ReactNode;
   agent?: ReactNode;
+  agentVisible?: boolean;
   children: ReactNode;
 }) {
   return (
     <div
-      className={`notes ${active ? "has-note" : ""} ${outline ? "with-outline" : ""} ${agent ? "with-agent" : ""}`}
+      className={`notes ${active ? "has-note" : ""} ${outline ? "with-outline" : ""} ${agent && agentVisible ? "with-agent" : ""}`}
     >
       <div className="notes-main">
         {header}

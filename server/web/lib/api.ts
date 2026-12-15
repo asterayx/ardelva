@@ -3,6 +3,7 @@ import type {
   ChatMessage, Conversation, RunRecord, UserConfig, ScheduledTask, Schedule, RunLog, OutputFile,
 } from "../../src/protocol";
 import type { MemoryItem, KnowledgeChunk } from "../../src/memory/model";
+import { deliver, UnconfirmedDelivery } from "./delivery";
 import { t } from "./i18n";
 import { shell, shellInvoke } from "./shell";
 import type { ConfigOrgInfo } from "../../src/org/model";
@@ -104,6 +105,14 @@ export const auth = {
     localStorage.setItem(SIGNED_OUT_KEY, "1");
   },
 };
+
+// 兼容没有 AbortSignal.timeout 的旧版 Safari。
+async function timedRequest<T>(ms: number, request: (signal: AbortSignal) => Promise<T>) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), ms);
+  try { return await request(controller.signal); }
+  finally { clearTimeout(timer); }
+}
 
 export class APIError extends Error {
   constructor(message: string, public status: number, public conflict?: {current:string;rev?:number;version?:number}) { super(message); }
@@ -254,25 +263,40 @@ export const API = {
   /// 回收站：自动清理的笔记助理对话（列表里看不见，内容都在）
   trashedConversations: () => api<{ days: number; conversations: ConversationSummary[] }>("GET", "/conversations?trashed=1"),
   restore: (id: string) => api("PATCH", `/conversations/${id}`, { trashed: false }),
-  /// 发消息：网络出错（手机 Safari 复用了已经断开的连接时报「Load failed」、回应在路上丢了、20 秒没回应）自动重发两次。
-  /// 消息 id 不变，服务器已经收到过的同一条不会重复处理
-  send: async (id: string, message: ChatMessage, localEvidence?: string) => {
+  send: async (id: string, message: ChatMessage, localEvidence?: string, recovered?: (messages: ChatMessage[], run: RunRecord | null) => void) => {
+    const owner = auth.userId, library = auth.localLibraryId;
+    const checkOwner = () => {
+      if (auth.changed() || owner !== auth.userId || library !== auth.localLibraryId) throw new APIError(t("请重新登录"), 401);
+    };
     if (auth.localLibrary) {
       const folder = message.context?.folder ?? (await API.conversation(id).catch(() => null))?.conversation.subject;
+      checkOwner();
       if (folder && (message.context?.folder || "kind" in folder && folder.kind === "folder")) {
         const data = await api<{text:string}>("GET", "/notes/_folder?id=" + encodeURIComponent(folder.id));
         message.context = {...message.context, note:null, folder:{id:folder.id,path:folder.path}, local:true};
         localEvidence = data.text;
       }
     }
-    for (let attempt = 0; ; attempt++) {
-      try {
-        return await api<{ ok: true; queued?: boolean }>("POST", `/conversations/${id}/send`, { message, localEvidence, localLibraryId: auth.localLibraryId }, { signal: AbortSignal.timeout(20_000) });
-      } catch (e) {
-        if (e instanceof APIError || attempt >= 2) throw e;
-        await new Promise((r) => setTimeout(r, attempt === 0 ? 800 : 2500));
-      }
-    }
+    return deliver(id, message.id,
+      () => {
+        checkOwner();
+        return timedRequest(20_000, (signal) => api<{ ok: true; queued?: boolean }>("POST", `/conversations/${id}/send`, { message, localEvidence, localLibraryId: library }, { signal }));
+      },
+      async () => {
+        checkOwner();
+        const snapshot = await timedRequest(5000, (signal) =>
+          api<{ messages: ChatMessage[]; run: RunRecord | null }>("GET", `/conversations/${id}`, undefined, { signal, cache: "no-store" }));
+        checkOwner();
+        const start = snapshot.messages.findIndex((m) => m.role === "user" && m.id === message.id);
+        if (start >= 0) {
+          recovered?.(snapshot.messages.slice(start), snapshot.run);
+          return { ok: true };
+        }
+        if (snapshot.run?.queued?.some((m) => m.id === message.id)) return { ok: true, queued: true };
+      }).catch((e) => {
+        if (e instanceof UnconfirmedDelivery) throw new APIError(t("网络中断，暂时无法确认是否已发送。请先查看对话记录，避免重复提交。"), 0);
+        throw e;
+      });
   },
   cancel: (id: string) => api("POST", `/conversations/${id}/cancel`),
   toolResult: (id: string, callId: string, text: string, isError: boolean) =>
@@ -356,4 +380,11 @@ export function saveBlob(blob: Blob, filename: string) {
   setTimeout(() => URL.revokeObjectURL(url), 30_000);
 }
 
-export const newID = () => crypto.randomUUID().toUpperCase();
+export function newID(): string {
+  if (typeof crypto.randomUUID === "function") return crypto.randomUUID().toUpperCase();
+  // 部分手机内置浏览器只提供 getRandomValues。
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 15) | 64;
+  bytes[8] = (bytes[8] & 63) | 128;
+  return Array.from(bytes, (v, i) => ([4, 6, 8, 10].includes(i) ? "-" : "") + v.toString(16).padStart(2, "0")).join("").toUpperCase();
+}

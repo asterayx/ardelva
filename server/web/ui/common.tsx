@@ -156,7 +156,11 @@ export const formatTime = (ts: number) => {
     : d.toLocaleString(locale, { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
 };
 
-export const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+export const errorText = (e: unknown) => {
+  const message = e instanceof Error ? e.message : String(e);
+  return /^(Load failed|Failed to fetch|NetworkError when attempting to fetch resource\.?)$/i.test(message)
+    ? t("和服务器的连接中断了") : message;
+};
 
 // MARK: 右键菜单
 

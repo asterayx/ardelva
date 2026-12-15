@@ -56,24 +56,27 @@ try {
   await page.evaluate(()=>sessionStorage.setItem("notes-online","1"));
   await page.goto(dev.base + "/chat");
   const ids = [];
+  let offline = true;
   await page.route("**/api/conversations/*/send", route => {
     ids.push(route.request().postDataJSON().message.id);
-    return route.fulfill(ids.length === 1 ? { status: 503, json: { error: "offline" } } : { json: { ok: true } });
+    return route.fulfill(offline ? { status: 503, json: { error: "offline" } } : { json: { ok: true } });
   });
   const text = page.locator(".composer textarea");
   await text.fill("我的计划");
   await text.press("Enter");
   const retry = page.getByRole("button", { name: "重新发送" });
   await retry.waitFor();
+  assert.equal(ids.length, 3); // 首次发送和两次自动重试均未送达
   await page.reload();
   await retry.waitFor();
   await page.getByText("我的计划", { exact: true }).first().waitFor();
   const resent = page.waitForResponse(/\/api\/conversations\/[^/]+\/send$/);
+  offline = false;
   await retry.click();
   await resent;
   await retry.waitFor({ state: "hidden" });
-  assert.equal(ids.length, 2);
-  assert.equal(ids[0], ids[1]);
+  assert.equal(ids.length, 4);
+  assert.equal(new Set(ids).size, 1);
   console.log("✓ 未发送的消息刷新后沿用同一 ID 重新发送");
 
   await page.goto(dev.base + "/notes");

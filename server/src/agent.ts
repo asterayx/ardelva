@@ -85,7 +85,8 @@ export class UserAgent extends DurableObject<Env> {
   private shareService?: Shares;
   private get shares() {
     return this.shareService ??= new Shares(this.ctx.storage.sql, this.env, this.userId, this.ctx.id.toString(), this.store, () => this.notes, this.ctx.storage,
-      () => this.demoPersonalAccount);
+      () => this.demoPersonalAccount, () => this.caller(),
+      source => this.localLibrary ? null : this.tables.shareContent(source));
   }
   private store: Store;
   private apiLog: ApiLog;
@@ -275,6 +276,11 @@ export class UserAgent extends DurableObject<Env> {
     // 表格（结构化数据）：关联列可以指向笔记
     this.getTables = lazyToolService(() => new TablesService({
       sql: ctx.storage.sql,
+      removedView: source => {
+        for (const revoke of this.shares.removeLive(source)) {
+          this.ctx.waitUntil(revoke.catch(e => console.error("share index", e)));
+        }
+      },
       changed: (tableId, seq) => this.emit({ type: "tables_changed", tableId, tablesSeq: seq }, false),
       timeZone: () => this.timeZone(),
       note: (id) => {
@@ -1271,7 +1277,7 @@ export class UserAgent extends DurableObject<Env> {
       return await this.localized(await this.route(req, path, url, sid));
     } catch (e) {
       // 组织、目录返回的错误（权限、邀请失效等）：原样转给客户端
-      if (e instanceof InternalError) return this.localized(fail(e.message, e.status));
+      if (e instanceof InternalError || e instanceof ReplicaError) return this.localized(fail(e.message, e.status));
       console.error(e);
       return this.localized(fail((e as Error)?.message ?? String(e), 500));
     } finally {
@@ -1832,7 +1838,13 @@ export class UserAgent extends DurableObject<Env> {
             sql.exec("INSERT INTO tbl_meta(k,v) VALUES('personal.directories',?)", JSON.stringify(b.directories));
           return next;
         });
-        if (seq!==b.since) tables.replicaCommitted(b.batch ? [] : b.items.map(item => "definition" in item ? item.id : item.table));
+        if (seq !== b.since) {
+          tables.replicaCommitted(b.batch ? [] : b.items.map(item => "definition" in item ? item.id : item.table));
+          if (b.batch || b.items.some(item => "definition" in item)) {
+            const revoked = this.shares.reconcileTables((id, view) => !!tables.get(id)?.views.some(v => v.id === view));
+            for (const revoke of revoked) this.ctx.waitUntil(revoke.catch(e => console.error("share index", e)));
+          }
+        }
         return json({seq,more:false,items:[]});
       } catch(e) {
         if (e instanceof ReplicaError) return fail(e.message,e.status);
