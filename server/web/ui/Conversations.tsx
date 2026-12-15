@@ -1,3 +1,4 @@
+import {BrandLinkHost} from "./BrandLinkHost";
 import { accountKey } from "../lib/account";
 // 「对话」：/chats 是全部对话（按时间分组，可搜索、按来源筛选，正在运行的带脉冲点、跑完没看的带未读点）；/c/:id 只显示打开的对话
 // （最近的对话在侧栏「助理」下面）。打开网页（/）直接进上次打开的对话，没有就进最近的随心聊；/chat 是新对话。
@@ -331,7 +332,7 @@ function ConversationPane({ id, menu }: { id?: string; menu: ReactNode }) {
         {id && <button className="btn ghost sm" onClick={() => navigate("/chat")} title={t("新对话")}><SquarePen size={14} /><span className="hide-mobile">{t("新对话")}</span></button>}
         {id && conv && <ConversationMenu id={id} title={conv.title} />}
       </TopBar>
-      <MessageList id={id} messages={messages ?? EMPTY} run={run} loading={!!id && !messages && !unsent} onImage={setLightbox} empty={id ? undefined : empty} />
+      <BrandLinkHost personalScope={!!conv?.subject && (conv.subject.kind!=="note" || inNote(conv))}><MessageList id={id} messages={messages ?? EMPTY} run={run} loading={!!id && !messages && !unsent} onImage={setLightbox} empty={id ? undefined : empty} /></BrandLinkHost>
       <Composer key={id ?? "new"} draftId={id ?? "new"} starter={starter} running={!!run} onSend={send} onStop={() => id && API.cancel(id)} placeholder={t("问点什么，或者记一笔…")} />
       {lightbox && <Lightbox url={lightbox} onClose={() => setLightbox(null)} />}
     </>

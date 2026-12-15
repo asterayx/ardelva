@@ -340,6 +340,7 @@ export class Org extends DurableObject<Env> {
       return res;
     } catch (e) {
       if (e instanceof TableError) return fail(e.message, 400);
+      if (e instanceof SpaceError) return fail(e.message, e.status);
       if (!(e instanceof HttpError)) console.error("org", e);
       return fail((e as Error).message, e instanceof HttpError ? e.status : 500);
     } finally {
@@ -467,6 +468,7 @@ export class Org extends DurableObject<Env> {
           return json({ ok: true, org: { id: this.id, name: this.name, role: member?.role ?? l.role } });
         });
       }
+      case "/internal/company-brand":
       case "/internal/company-skills": {
         if(this.env.ORG_SINGLE!=="on" || !spacesEnabled(this.env))return json(b.id?null:[]);
         const identity=()=>{
@@ -478,6 +480,10 @@ export class Org extends DurableObject<Env> {
         identity();
         const owner=this.sql.exec<{user_id:string}>("SELECT user_id FROM members WHERE role='owner' AND status='active'").toArray()[0];
         if(owner)this.ctx.storage.transactionSync(()=>this.spaces.ensureCompanyBrand(owner.user_id));
+        if(path==="/internal/company-brand") {
+          const me=identity();
+          return json({org:this.id,company:this.name,...this.ctx.storage.transactionSync(()=>this.spaces.companyBrandPage(me.actor,me.admin,me.demo,b.create===true))});
+        }
         const readFile=async(space:string,id:string)=>{
           const read=()=>{
             const me=identity();

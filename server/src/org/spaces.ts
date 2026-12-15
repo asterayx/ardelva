@@ -164,6 +164,24 @@ export class Spaces {
   companyBrandId() {
     return this.db.exec<{value:string}>("SELECT value FROM kv WHERE key='company.brand.skill'").toArray()[0]?.value;
   }
+  companyBrandPage(actor:string,admin:boolean,demo:boolean,create=false) {
+    const common=this.db.exec<{space:string}>("SELECT space FROM space_categories WHERE category='common'").toArray()[0]?.space;
+    check(common,"全员空间不存在或无权访问",404);
+    const room=(this.run(actor,"GET",["spaces"],{},false,false,admin,undefined,demo) as {spaces:{id:string;role:string;archived:number}[]}).spaces.find(s=>s.id===common&&!s.archived);
+    check(room,"全员空间不存在或无权访问",404);
+    const canCreate=!demo && ["editor","admin","owner"].includes(room.role);
+    if(create)check(canCreate,"没有创建企业品牌规范的权限",403);
+    const pinned=this.db.exec<{id:string}>("SELECT id FROM space_items WHERE space=? AND id=(SELECT value FROM kv WHERE key='company.brand.page') AND kind='note' AND deleted=0",common).toArray();
+    const existing=pinned.length?pinned:this.db.exec<{id:string}>("SELECT id FROM space_items WHERE space=? AND title IN ('品牌规范','品牌规范.md') AND kind='note' AND deleted=0",common).toArray();
+    check(existing.length<=1,"品牌规范存在重名，请联系管理员",409);
+    let id=existing[0]?.id??null;
+    if(!id && create)id=(this.run(actor,"POST",["spaces",common,"create"],{kind:"note",title:"品牌规范",text:COMPANY_BRAND},false,false,admin,undefined,demo) as {id:string}).id;
+    if(id) {
+      this.run(actor,"GET",["spaces",common,"detail",id],{},false,false,admin,undefined,demo);
+      this.db.exec("INSERT OR REPLACE INTO kv VALUES('company.brand.page',?)",id);
+    }
+    return {space:common,id,canCreate};
+  }
   ensureCompanyBrand(owner:string) {
     if(!this.enterprise || this.db.exec("SELECT 1 FROM kv WHERE key='company.brand.seeded'").toArray().length)return;
     const common=this.db.exec<{space:string}>("SELECT space FROM space_categories WHERE category='common'").toArray()[0]?.space;

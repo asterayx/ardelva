@@ -72,7 +72,7 @@ function NoteLink({ target, children }: { target: string; children?: ReactNode }
   const host = useContext(MarkdownHost);
   return (
     <a className="md-notelink" href={NOTE_HREF + encodeURIComponent(target)} title={target}
-      onClick={(e) => { e.preventDefault(); if (host?.openNote) host.openNote(target); else void openNoteLink(target); }}>
+      onClick={(e) => { e.preventDefault(); if(target.startsWith("org:"))void openNoteLink(target); else if (host?.openNote) host.openNote(target); else void openNoteLink(target); }}>
       {children}
     </a>
   );

@@ -1,3 +1,4 @@
+import {openNoteLink} from "./notes/openNoteLink";
 import { DocumentMenu } from "./notes/DocumentMenu";
 import { writingSettings } from "../../src/notes/writing";
 import { WritingAssistant } from "./WritingAssistant";
@@ -313,6 +314,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
 
   /// 点了 [[链接]]：存在就打开（带 #标题 / #^块ID 的跳过去），不存在就新建
   const openLink = (full: string) => {
+    if(full.startsWith("org:")){void openNoteLink(full);return;}
     const hash = full.indexOf("#");
     const target = (hash >= 0 ? full.slice(0, hash) : full).trim();
     const sub = hash >= 0 ? full.slice(hash + 1).trim() : "";

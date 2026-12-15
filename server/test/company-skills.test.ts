@@ -128,3 +128,32 @@ test('sandbox refreshes same-sized files, removes deleted files and rejects revo
   revokeOnWrite=true;
   await assert.rejects(restarted.prepareFiles('conv',box),/权限已变化/);
 });
+
+test('brand navigation stays in the common space, respects creation rights and keeps IDs after rename',async()=>{
+  const f=fixture();
+  const first=f.spaces.companyBrandPage('reader',false,false);
+  assert.equal(first.space,f.common);assert.ok(first.id);assert.equal(first.canCreate,false);
+  assert.throws(()=>f.spaces.companyBrandPage('demo-viewer',true,true,true),{status:403});
+  f.db.exec("UPDATE space_items SET title='新品牌规范' WHERE id=?",first.id);
+  assert.equal(f.spaces.companyBrandPage('reader',false,false).id,first.id);
+  const brand=f.repo().list().find(s=>s.brand)!;
+  assert.ok((await f.repo().load(brand.id)).brandLink?.endsWith('/'+first.id));
+  f.call('owner','POST',f.common,'delete/'+first.id,{rev:1});
+  assert.equal(f.spaces.companyBrandPage('reader',false,false).id,null);
+  assert.throws(()=>f.spaces.companyBrandPage('reader',false,false,true),{status:403});
+  const created=f.spaces.companyBrandPage('owner',true,false,true);
+  assert.ok(created.id);assert.notEqual(created.id,first.id);
+  assert.equal(f.spaces.companyBrandPage('owner',true,false,true).id,created.id);
+});
+test('relative skill references never search another space; explicit references recheck target grants',async()=>{
+  const f=fixture();
+  const room=(f.spaces.run('owner','POST',['spaces'],{name:'B'}) as {id:string}).id;
+  const secret=f.call('owner','POST',room,'create',{kind:'note',title:'品牌资料',text:'B_ONLY'});
+  const skill=f.call('owner','POST',f.common,'create',{kind:'note',title:'技能/引用',text:'[[品牌资料]]'});
+  f.db.exec("INSERT INTO space_grants VALUES(?,'u:reader','reader')",room);
+  assert.doesNotMatch((await f.repo().load(skill.id)).text,/B_ONLY/);
+  f.call('owner','POST',f.common,'save/'+skill.id,{rev:1,text:`[[org:o-test/${room}/${secret.id}|品牌资料]]`});
+  assert.match((await f.repo().load(skill.id)).text,/B_ONLY/);
+  f.db.exec("DELETE FROM space_grants WHERE space=?",room);
+  assert.doesNotMatch((await f.repo().load(skill.id)).text,/B_ONLY/);
+});

@@ -14,7 +14,8 @@ export async function testDemo(base,token,setUser) {
     const system=body.messages.filter(m=>m.role==="system").map(m=>m.content).join("\n");
     const selected=system.match(/- (company:[^ ]+) \| 云杉科技 \/ 演示企业技能:/)?.[1];
     const companyCall=companyQuestion && selected && !body.messages.some(m=>m.role==="tool");
-    const content=companyQuestion?"企业技能已应用":plan?JSON.stringify({items:[{kind:"task",title:"准备演示方案",due:""}]}):"演示助理已经收到问题";
+    const brandLink=system.match(/企业品牌规范的可点击来源：(\[\[org:[^\]]+\]\])/)?.[1]??"";
+    const content=companyQuestion?"企业技能已应用\n\n[[品牌规范]]\n\n"+brandLink+"\n\n[[个人品牌规范]]":plan?JSON.stringify({items:[{kind:"task",title:"准备演示方案",due:""}]}):"演示助理已经收到问题";
     res.writeHead(200,{"content-type":"application/json"});
     const save=body.tools?.some(t=>t.function?.name==="note_create") && JSON.stringify(body.messages).includes("请保存演示笔记") && !body.messages.some(m=>m.role==="tool");
     const message=companyCall?{role:"assistant",content:"",tool_calls:[{id:"company_load",type:"function",function:{name:"company_skill_load",arguments:JSON.stringify({name:selected})}}]}:save?{role:"assistant",content:"",tool_calls:[{id:"save_demo",type:"function",function:{name:"note_create",arguments:JSON.stringify({path:"助理保存.md",content:"# 助理写入当前浏览器"})}}]}:{role:"assistant",content};
@@ -140,6 +141,7 @@ export async function testDemo(base,token,setUser) {
       });
       await p.goto(base+"/c/"+c.id);
       await p.getByText("企业技能已应用",{exact:true}).first().waitFor();
+      return c.id;
     };
     await useCompanySkill();
     assert.ok(calls.some(c=>JSON.stringify(c.body.messages.filter(m=>m.role==="system")).includes("COMPANY_VERSION_ONE")));
@@ -149,6 +151,33 @@ export async function testDemo(base,token,setUser) {
     assert.ok(calls.slice(firstCall).some(c=>JSON.stringify(c.body.messages.filter(m=>m.role==="system")).includes("COMPANY_VERSION_TWO")));
     assert.ok(calls.slice(firstCall).every(c=>!JSON.stringify(c.body).includes("COMPANY_VERSION_ONE")));
     assert.equal((await api(root+"/save/"+enterpriseSkill.id,"POST",{rev:2,text:"tampered"})).status(),403);
+    const pages=(await (await api("/skills/company-brand")).json()).pages;
+    const brandPage=pages.find(page=>page.org===org.id);
+    assert.equal(brandPage.space,common.id);assert.ok(brandPage.id);assert.equal(brandPage.canCreate,false);
+    assert.equal((await api("/skills/company-brand?org="+org.id,"POST",{})).status(),403);
+    await owner(root+"/save/"+brandPage.id,{rev:1,text:"# 企业品牌规范\nCOMPANY_BRAND_SOURCE"});
+    const brandConv=await useCompanySkill();
+    for(const label of ["品牌规范","企业品牌规范"]) {
+      await p.getByRole("link",{name:label,exact:true}).last().click();
+      await p.waitForURL(u=>u.pathname==="/spaces"&&u.searchParams.get("item")===brandPage.id&&u.searchParams.get("space")===common.id);
+      await p.getByText("COMPANY_BRAND_SOURCE",{exact:false}).first().waitFor();
+      assert.equal(await p.getByRole("button",{name:"编辑",exact:true}).count(),0);
+      await p.goto(base+"/c/"+brandConv);
+    }
+    await p.getByRole("link",{name:"个人品牌规范",exact:true}).last().click();
+    const createPersonal=p.getByRole("dialog",{name:"在个人知识库创建品牌规范？"});
+    await createPersonal.getByRole("button",{name:"确定",exact:true}).click();
+    await p.waitForURL(/\/notes\/[^/]+$/);
+    const personalBrandId=new URL(p.url()).pathname.split('/').at(-1);
+    const personalBrand=await p.evaluate(async id=>(await import("/web/lib/notes.ts")).NotesAPI.read(id),personalBrandId);
+    assert.equal(personalBrand.note.path,"品牌规范.md");
+    assert.ok(!personalBrand.content.includes("COMPANY_BRAND_SOURCE"));
+    await p.goto(base+"/c/"+brandConv);
+    await p.getByRole("link",{name:"品牌规范",exact:true}).last().click();
+    await p.waitForURL(u=>u.searchParams.get("item")===brandPage.id);
+    await p.goto(base+"/c/"+brandConv);
+    await p.getByRole("link",{name:"个人品牌规范",exact:true}).last().click();
+    await p.waitForURL(u=>u.pathname==="/notes/"+personalBrandId);
     await p.goto(base+"/plan");
     await p.locator(".plan-input input").fill("准备演示方案");
     await button("添加到计划").click();

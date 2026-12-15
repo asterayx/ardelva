@@ -1,5 +1,11 @@
 // English for the web UI: key = the Chinese source string, value = English. See web/lib/i18n.ts.
 export const notes: Record<string, string> = {
+  "企业文档链接无效": "Invalid enterprise document link",
+  "在个人知识库创建品牌规范？": "Create brand guidelines in your personal library?",
+  "企业品牌规范不存在，请联系有权限的管理员创建": "Company brand guidelines are missing. Ask an authorized administrator to create them.",
+  "在企业全员空间创建品牌规范？": "Create brand guidelines in the company's shared space?",
+  "选择品牌规范所在的知识库": "Choose the library containing the brand guidelines",
+
   "查看文件夹": "View folder",
   "读取笔记": "Read note",
   "修改笔记": "Edit note",
