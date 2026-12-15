@@ -1,6 +1,6 @@
 # 私有推理基础设施专项
 
-2026-12-15，Asia/Shanghai。任务基线 `demo@bcc8b0f3e84c87ca54738cd35f0c149cfa220fde`；分支 `feature/p6-inference-infrastructure`。
+2026-12-15，Asia/Shanghai。任务基线 `demo@bcc8b0f3e84c87ca54738cd35f0c149cfa220fde`；分支 `feature/p6-inference-infrastructure`。后续同步 demo@92df96b5，参考文档/语料未变；交付见 [草稿 PR #115](https://github.com/asterayx/ardelva/pull/115)。
 
 **第一阶段已完成可访问范围的只读审查，缺口已列明；真实模型测试未授权、未执行。P6 不放行。** 用户预计约八小时后闲时，不代表届时自动获得授权；仍须明确通知“可以开始压测”。不修改生产网关、Tunnel、GPU 分配、模型参数，不重启服务，不合入 demo/master。
 

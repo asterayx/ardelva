@@ -4,7 +4,9 @@ Repository：https://github.com/asterayx/ardelva
 
 Branch：`feature/p6-inference-infrastructure`；PR base：`demo`。
 
-基线 Commit SHA：`bcc8b0f3e84c87ca54738cd35f0c149cfa220fde`。交付 Commit/PR 在发布后补记；未合并、未部署。
+原审查基线 Commit SHA：`bcc8b0f3e84c87ca54738cd35f0c149cfa220fde`。审查成果 Commit SHA：`c33a1037d1b76eb9df66820c5a0af230a57e0a66`。
+
+PR：[草稿 #115](https://github.com/asterayx/ardelva/pull/115)，base=demo，未合并、未部署。任务分支另同步 `origin/demo@92df96b553b8b1e4602b6b2feeaa0f99f597f92d`，不覆盖并行提交；审查语料与六份参考文档未变。最终交付 head 以 PR 为准。
 
 ## 已完成工作
 
