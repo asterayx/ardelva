@@ -7,14 +7,17 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type
 import { createPortal } from "react-dom";
 import { Link, useLocation, useSearch } from "wouter";
 import {
-  Table2, ListFilter, ArrowUpDown, EyeOff, Eye, Plus, Trash2,
+  Table2, Link2, ListFilter, ArrowUpDown, EyeOff, Eye, Plus, Trash2,
   Ellipsis, Maximize2, Download, Upload, Search, X, Pencil, RotateCcw, ArrowUp, ArrowDown, Check, FileText, Copy, ChevronLeft, Sparkles, BarChart3, History,
 } from "lucide-react";
 import { Tables, tableHost, useTablesVersion, type CellValue, type Choice, type FormulaSuggestion, type ImportPreview, type Column, type ColumnType, type FilterOp, type LinkRef, type RowOut, type TableMeta, type TableView, type ViewFilter, type ViewSort, type RowLogEntry, type RowSuggestionView, type ChangeField } from "../lib/tables";
 import { CellView, TYPE_ICON, formatValue } from "./TableCells";
+import { ShareDialog } from "./LinkSharing";
+import { auth } from "../lib/api";
+import { showPersonal } from "../lib/libraryNavigation";
 import { ImportDialog } from "./TableImport";
 import { ChartDialog } from "./Chart";
-import { AddRowsDialog, TableAgentPanel, type TableAgentRequest } from "./TableAgent";
+import { AddRowsDialog, extractPrompt, TableAgentPanel, type TableAgentRequest } from "./TableAgent";
 import { viewSource, tableViewSpec } from "../../src/views/protocol";
 import { CHOICE_COLORS, COLUMN_TYPES } from "../../src/tables/types";
 import { Modal, TopBar, Toggle, errorText, formatTime, toast, useConfirm, useContextMenu } from "./common";
@@ -92,7 +95,7 @@ function TablesHome({ menu }: { menu: ReactNode }) {
           </div>
           {error && <p className="error-text">{error}</p>}
           {importing && <ImportDialog file={importing.file} preview={importing.preview} onClose={() => setImporting(null)}
-            onDone={(tb) => { setImporting(null); toast(t("已导入 {n} 行", { n: tb.rows })); navigate(`/tables/${tb.id}`); }} />}
+            onDone={(tb) => { setImporting(null); toast([t("已导入 {n} 行", { n: tb.rows }), tb.skippedCells && t("{n} 个格子的值不合格，留空了", { n: tb.skippedCells })].filter(Boolean).join(" · ")); navigate(`/tables/${tb.id}`); }} />}
           <div className="list">
             {data && data.tables.length === 0 && <div className="empty">{t("还没有表格。新建一张，或者导入 CSV / Excel 文件。")}</div>}
             {data?.tables.map((tb) => (
@@ -191,6 +194,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   const setAgentOpen = (on: boolean) => { setAgentOpenState(on); localStorage.setItem(AGENT_KEY, on ? "1" : "0"); };
   const [agentReq, setAgentReq] = useState<TableAgentRequest | null>(null);
   const [addRows, setAddRows] = useState(false);
+  const [shareSource, setShareSource] = useState("");
   const [chartOpen, setChartOpen] = useState(false);
   /// 修改记录：整张表的，或者只看某一行（row）
   const [history, setHistory] = useState<{ row?: string } | null>(null);
@@ -305,14 +309,25 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   };
 
   const moreMenu = (el: HTMLElement) => {
-    if (!meta) return;
+    if (!meta || !view) return;
     ctx.open(el, [
+      ...(!auth.localLibrary && tableHost.canShare?.() !== false ? [{ label: t("链接分享"), icon: Link2, run: async () => {
+        try {
+          await tableSource(id, view, [], sourceSeq);
+          const source = id + ":" + view.id;
+          if (tableHost.share) tableHost.share(source);
+          else setShareSource(source);
+        } catch (e) { toast(errorText(e)); }
+      } }] : []),
       { label: t("嵌入到笔记"), icon: FileText, run: () => copyEmbed(view ?? undefined) },
       { label:t("导出表格定义（不含记录）"),icon:Download,run:()=>void Tables.download(id,"table.json",undefined,meta.name).catch(e=>toast(errorText(e))) },
       { label: t("导出 Excel"), icon: Download, run: () => void Tables.download(id, "xlsx", view?.id, meta.name).catch((e) => toast(errorText(e))) },
       { label: t("导出 CSV"), icon: Download, run: () => void Tables.download(id, "csv", view?.id, meta.name).catch((e) => toast(errorText(e))) },
       { label: t("从 CSV / Excel 追加行"), icon: Upload, run: () => file.current?.click() },
-      ...(tableHost.agent ? [{ label: t("让助理添加行…"), icon: Sparkles, run: () => setAddRows(true) }] : []),
+      ...(tableHost.agent || tableHost.askAgent ? [{ label: t("让助理添加行…"), icon: Sparkles, run: () => {
+        if (tableHost.agent) setAddRows(true);
+        else void tableSource(id, view, [], sourceSeq).then(seq => tableHost.askAgent?.({ seq, id, name: meta.name, view: view.id, viewName: view.name, rows: [], addPrompt: extractPrompt(meta, "", false) })).catch(e => toast(errorText(e)));
+      } }] : []),
       "-",
       { label: t("修改记录"), icon: History, run: () => setHistory({}) },
       { label: t("改名"), icon: Pencil, run: () => setEditingName(true) },
@@ -351,7 +366,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   return (
     <>
       <TopBar menu={menu} title={
-        <span className="dt-crumb"><Link href="/tables" className="dt-crumb-back"><ChevronLeft size={16} />{t("表格")}</Link><span className="dt-crumb-sep">/</span>
+        <span className="dt-crumb"><Link href="/notes?tab=tables" onClick={() => showPersonal("tables")} className="dt-crumb-back"><ChevronLeft size={16} />{t("表格")}</Link><span className="dt-crumb-sep">/</span>
           {editingName
             ? <input className="input dt-name-input" autoFocus defaultValue={meta.name}
               onBlur={async (e) => { setEditingName(false); const n = e.target.value.trim(); if (n && n !== meta.name) { try { setMeta(await Tables.update(id, { name: n })); } catch (err) { toast(errorText(err)); } } }}
@@ -361,7 +376,8 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
             : <span className="dt-name" onDoubleClick={() => setEditingName(true)} title={t("双击改名")}>{meta.name}</span>}
         </span>
       } />
-      <TablePage agent={agentOpen && <TableAgentPanel sourceSeq={sourceSeq} table={meta} view={view} selected={[...selected]} onClearSelected={() => setSelected(new Set())}
+      {shareSource && <ShareDialog target={{ kind: "table", source: shareSource }} close={() => setShareSource("")} />}
+      <TablePage agent={tableHost.agent && <TableAgentPanel visible={agentOpen} onConsumed={() => setAgentReq(null)} sourceSeq={sourceSeq} table={meta} view={view} selected={[...selected]} onClearSelected={() => setSelected(new Set())}
         onClose={() => setAgentOpen(false)} request={agentReq} />}>
         <div className="dt-views">
           <button className="btn ghost sm dt-select-mode" aria-pressed={selecting||!!selected.size}
@@ -441,7 +457,8 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
       {chartOpen && <ChartDialog table={meta} view={view} onClose={() => setChartOpen(false)} />}
       {history && <HistoryDialog table={meta} rowId={history.row} onClose={() => setHistory(null)} />}
       {addRows && <AddRowsDialog table={meta} onClose={() => setAddRows(false)}
-        onSubmit={(prompt, attachments) => { setAddRows(false); setAgentOpen(true); setAgentReq({ seq: Date.now(), prompt, attachments }); }} />}
+        prepare={() => tableSource(id, view, [], sourceSeq)}
+        onSubmit={(prompt, attachments, source) => { setAddRows(false); setAgentOpen(true); setAgentReq({ seq: Date.now(), source, prompt, attachments }); }} />}
       {pop?.kind === "filter" && <Popover anchor={pop.anchor} onClose={() => setPop(null)} width={480}><FilterEditor table={meta} view={view} onChange={(p) => { setView(p); setPages(1); }} /></Popover>}
       {pop?.kind === "sort" && <Popover anchor={pop.anchor} onClose={() => setPop(null)} width={360}><SortEditor table={meta} view={view} onChange={(p) => setView(p)} /></Popover>}
       {pop?.kind === "fields" && <Popover anchor={pop.anchor} onClose={() => setPop(null)} width={280}>

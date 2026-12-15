@@ -19,6 +19,9 @@ iOS App、网页版与 Cloudflare Worker 之间的接口。服务端为每个用
 与 iOS 模型相同，区别如下（完整定义见 `src/types.ts`）：
 
 - `ChatMessage`：`createdAt` 为毫秒；`anthropicContent` 为任意 JSON；`attachments` 用下面的云端附件结构；`files` 里的 `OutputFile` 多一个 `remoteKey`。
+  - 笔记的「写到这里」请求成功时，完整的助理回答带 `noteEditFor`，值为对应的用户消息 id。客户端只在原选区仍有效时写回该条回答。
+  - 最新消息是 `isNote: true`、`noteKind: "max_steps"` 且没有运行中的任务时，显示「继续」，点击后在同一对话发送「继续」。
+  - 建表成功的工具消息带 `createdTable: { id, name }`，在折叠的工具详情外显示链接，打开 `/tables/<id>`。
 - `Attachment`（云端）：`{ id, kind: "image"|"pdf"|"text"|"office", filename, mimeType, summary?, fileKey?, textKey?, imageKeys? }`。`*Key` 是 R2 key，由 `POST /api/attachments` 生成（见下面「附件」）。
   - image：`fileKey` = 原图（JPEG/PNG），可选 `textKey` = OCR 文字
   - pdf：`fileKey` = 原 PDF，`textKey` = 文字层 + OCR，`imageKeys` = 扫描页渲染图
@@ -672,3 +675,9 @@ RunLog {
 
 - 一轮里读过外部内容后，`fetch_webpage` 访问的网址如果带有长参数 / 长编码串，或者是对话里（用户消息、搜索结果）没出现过的网站并且带参数，需要用户确认（`client_call` 的 `kind: "approval"`，`detail` 里说明原因）。这是为了防止网页里的指令让模型把对话内容拼进网址发出去。
 - 读过外部内容的一轮，自动提取的记忆一律进入待确认列表（`GET /api/memory` 的 `pending`），并在对话里加一条提示。
+
+## 表格链接分享
+
+与笔记共用 `POST /api/links/preview` 和 `POST /api/links`。表格传 `kind: "table"`，`source` 为 `表格ID:已保存视图ID`，创建和重新发布时需要预览返回的 `revision`。支持实时只读、固定快照和可更新快照。删除表格或该视图会撤销实时链接，快照需单独撤销。
+
+公开内容的 `author` 为分享账号的显示名，无可公开名称时为 `null`。表格的 `blocks` 为空，`table` 包含视图名 `view`、可见列名 `columns` 和按视图筛选排序后的显示文字 `rows`。临时搜索与勾选不限制分享范围。仅存于设备的个人库不提供公开分享。

@@ -1,4 +1,5 @@
 // WebSocket 实时同步：hello / lastSeq 续传、resync、心跳、断线重连
+import { confirmDelivery } from "./delivery";
 import { API, APIError, auth, unauthorized, type RunRecord } from "./api";
 import { shell, shellNotifyIfAway } from "./shell";
 import { autoRunnable, runShellTool, setDisabledBuiltins, shellToolSpecs } from "./shellTools";
@@ -223,12 +224,14 @@ class Sync {
         s.removeConversation(ev.convId);
         break;
       case "message":
+        if (ev.message.role === "user") confirmDelivery(ev.convId, ev.message.id);
         s.upsertMessage(ev.convId, ev.message);
         break;
       case "message_deleted":
         s.removeMessage(ev.convId, ev.messageId);
         break;
       case "run":
+        for (const m of ev.run?.queued ?? []) confirmDelivery(ev.convId, m.id, true);
         s.setRun(ev.convId, ev.run);
         // 重连时以 hello_ack 中的任务为准，不执行随后回放的旧调用。
         if (ev.run && ev.seq > this.snapshotSeq) void this.saveLocalNotes(ev.run);

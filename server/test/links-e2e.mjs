@@ -14,6 +14,38 @@ const read = (item, token, status) => request(token ? "/links/read" : "/link/rea
   { key: new URL(item.url).hash.slice(1), viewer: "tester" }, token, status);
 try {
   await request("/link/read", { key: "bad-key" }, null, 404);
+  const table = await api("POST", "/tables", { name: "分享测试", columns: [{ name: "公开", type: "text" }, { name: "秘密", type: "number" }] });
+  const endpoint = "/tables/" + table.id;
+  const inserted = await api("POST", endpoint + "/rows", { rows: [{ 公开: "visible", 秘密: 123 }, { 公开: "filtered", 秘密: 1 }] });
+  const v = { ...table.views[0], hidden: [table.columns[1].id], filters: [{ column: table.columns[1].id, op: "gte", value: 100 }] };
+  await api("PATCH", endpoint, { views: [v] });
+  const target = { kind: "table", source: table.id + ":" + v.id };
+  const previewTable = () => api("POST", "/links/preview", target);
+  const initial = await previewTable();
+  assert.deepEqual(initial.content.table.rows, [["visible"]]);
+  assert.deepEqual(initial.content.table.columns, ["公开"]);
+  const shareTable = mode => api("POST", "/links", { ...target, mode, public: true, revision: initial.revision });
+  const [tl, tf, tp] = await Promise.all(["live", "fixed", "publish"].map(shareTable));
+  await api("PATCH", endpoint + "/rows/" + inserted.rows[0].id, { values: { 公开: "new" } });
+  await assert.rejects(shareTable("live"), /409/);
+  assert.deepEqual((await read(tl)).content.table.rows, [["new"]]);
+  assert.deepEqual((await read(tp)).content, initial.content);
+  await api("POST", "/links/" + tp.link.id + "/publish", { ...target, version: 1, revision: (await previewTable()).revision });
+  assert.deepEqual((await read(tp)).content.table.rows, [["new"]]);
+  await api("DELETE", endpoint);
+  await api("POST", endpoint + "/restore");
+  await read(tl, null, 404);
+  assert.deepEqual((await read(tf)).content, initial.content);
+  const synced = await api("POST", "/links", { ...target, mode: "live", public: true, revision: (await previewTable()).revision });
+  const page = await api("POST", "/personal/tables", { since: 0 });
+  const def = page.items.find(item => item.id === table.id);
+  const removed = await api("POST", "/personal/tables", { since: page.seq, items: [{ ...def, deleted: true }] });
+  await api("POST", "/personal/tables", { since: removed.seq, items: [def] });
+  await read(synced, null, 404);
+  assert.deepEqual((await previewTable()).content.table.rows, [["new"]]);
+  for (const item of [tf, tp]) await api("DELETE", "/links/" + item.link.id);
+  console.log("✓ table visibility, stale preview, snapshots and permanent live revocation");
+
   const path = "内部目录/计划.md";
   const { note } = await api("PUT", "/notes/file", { path, baseRev: 0, content: "---\nprivate: secret\n---\n第一版\n~~~tasks\nsecret\n~~~" });
   const ref = { source: note.id, kind: "note" };

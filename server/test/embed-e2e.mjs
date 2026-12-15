@@ -207,6 +207,17 @@ await test("编辑器：复制代码块交给 App，保持换行与缩进", asyn
   await e.close();
 });
 
+await test("编辑器：助理只写入原文版本，连续改写保留完整选区", async () => {
+  const e = await openNote(vault({ "a.md": "今天很好，也很好。" }), "a.md");
+  const edit = { path: "a.md", original: "今天很好，也很好。", from: 2, to: 4, insert: "很棒" };
+  assert.equal(await e.call("cmd", "noteEdit", { ...edit, path: "b.md" }), false);
+  assert.equal(await e.call("cmd", "noteEdit", edit), true);
+  await e.wait("selection", (m) => m.from === 2 && m.to === 4);
+  assert.equal(await e.call("cmd", "noteEdit", edit), false);
+  assert.equal(await e.call("cmd", "text"), "今天很棒，也很好。");
+  await e.close();
+});
+
 await test("编辑器：打字后自动保存到 App（带 baseRev），工具栏命令能用", async () => {
   const v = vault({ "a.md": "第一行\n" });
   const e = await openNote(v, "a.md");
@@ -625,10 +636,11 @@ await test("表格页：列表和表格内容都向 App 要（App 转给服务�
       if (method === "POST" && path === "/tables/t1/suggestions/s2/reject") { sug = sug.filter((x) => x.id !== "s2"); return { body: { ok: true } }; }
       if (method === "GET" && path.startsWith("/tables/t1/history")) return { body: { entries: logs, more: false } };
       if (method === "POST" && path === "/tables/t1/history/3/restore") { logs = logs.map((l) => (l.n === 3 ? { ...l, undone: true, restorable: false } : l)); return { body: { ok: true, rowId: "r1" } }; }
+      if (path === "/tables/_selected") return { body: { ids: ["t1"], seq: 1 } };
       if (method === "GET" && path === "/tables/t1") return { body: table };
       if (method === "POST" && path === "/tables/t1/query") {
         const row = (id, c1, c2) => ({ id, rev: 1, seq: 1, created: 1, mtime: 1, values: { c1, c2 }, links: {} });
-        return { body: { total: 2, rows: [row("r1", "甲公司", 100), row("r2", "乙公司", 250)] } };
+        return { body: { seq: 1, total: 2, rows: [row("r1", "甲公司", 100), row("r2", "乙公司", 250)] } };
       }
     },
   });
@@ -646,6 +658,16 @@ await test("表格页：列表和表格内容都向 App 要（App 转给服务�
   await e.page.getByText("助理建议 1 条记录").waitFor();
   await e.page.locator(".dt-sug-item").first().getByRole("button", { name: "忽略" }).click();
   await e.page.locator(".dt-sug").waitFor({ state: "detached" });
+  await e.page.getByRole("button", { name: "更多" }).click();
+  await e.page.getByText("让助理添加行…", { exact: true }).click();
+  const adding = await e.wait("agent", (m) => !!m.addPrompt);
+  assert.match(adding.addPrompt, /table_insert/);
+  assert.equal(adding.id, "t1");
+  assert.deepEqual(adding.rows, []);
+  await e.page.getByRole("button", { name: "更多" }).click();
+  await e.page.getByText("链接分享", { exact: true }).click();
+  await e.wait("shareTable", (m) => m.source === "t1:v1");
+
   // 修改记录：更多 → 修改记录；恢复一条
   await e.page.getByRole("button", { name: "更多" }).click();
   await e.page.getByText("修改记录", { exact: true }).click();
@@ -656,6 +678,9 @@ await test("表格页：列表和表格内容都向 App 要（App 转给服务�
   await e.page.locator(".dt-log-item").first().getByRole("button", { name: "恢复" }).click();
   await e.wait("api", (m) => m.path === "/tables/t1/history/3/restore");
   await e.page.locator(".dt-log-item.undone").waitFor();
+  await e.page.keyboard.press("Escape");
+  await e.page.locator(".dt-crumb-back").click();
+  await e.wait("nav", (m) => m.href === "/notes?tab=tables");
   assert.deepEqual(e.errors, []);
   await e.close();
 });

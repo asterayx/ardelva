@@ -7,7 +7,7 @@ struct NoteJump: Equatable {
     /// cursor：把光标放到这里并开始编辑（新建自模板时 {{cursor}} 的位置）
     /// apply：助理写回的改动接受后，整篇换成新内容（只替换变了的部分，可以撤销，选中改过的地方）
     /// insert：在光标处插入文字（插入的图片等）
-    enum Target: Equatable { case sub(String), offset(Int), cursor(Int), apply(String), insert(String) }
+    enum Target: Equatable { case sub(String), offset(Int), cursor(Int), apply(String), insert(String), noteEdit(String, NSRange, String, UUID) }
     var target: Target
     var n: Int
 }
@@ -29,7 +29,8 @@ struct WebNoteEditor: UIViewRepresentable {
     var onOpenWeb: (String, String) -> Void = { _, _ in }
     var onTag: (String) -> Void = { _ in }
     var onSelection: (NSRange) -> Void = { _ in }
-    var onAI: (NSRange, String?) -> Void = { _, _ in }
+    var onAI: (NSRange, String?, String) -> Void = { _, _, _ in }
+    var onEdit: (UUID, Bool) -> Void = { _, _ in }
     /// 手帐里一条的「转成页面 / 并入… / 写成博客」：(哪一种, 这一条的文字)；助理面板先让你挑素材
     var onJot: ((String, String) -> Void)? = nil
     /// 编辑器自己把这篇写进了文件（原生这边不用再存一遍）
@@ -298,7 +299,7 @@ struct WebNoteEditor: UIViewRepresentable {
                 parent.onSelection(selection)
             case "ai":
                 let from = body["from"] as? Int ?? 0, to = body["to"] as? Int ?? 0
-                parent.onAI(NSRange(location: min(from, to), length: abs(to - from)), body["instruction"] as? String)
+                ask(NSRange(location: min(from, to), length: abs(to - from)), body["instruction"] as? String)
             case "agent":
                 // 页面里的按钮（随手记「转成页面」等）：交给助理，带上那段文字
                 let sel = body["selection"] as? String ?? ""
@@ -307,7 +308,7 @@ struct WebNoteEditor: UIViewRepresentable {
                     return
                 }
                 let r = sel.isEmpty ? selection : (parent.text as NSString).range(of: sel)
-                parent.onAI(r.location == NSNotFound ? selection : r, body["prompt"] as? String)
+                ask(r.location == NSNotFound ? selection : r, body["prompt"] as? String)
             case "open":
                 if let t = body["target"] as? String { parent.onOpenLink(t) }
             case "nav":
@@ -437,17 +438,34 @@ struct WebNoteEditor: UIViewRepresentable {
             guard let p = picked else { return nil }
             return UIMenu(children: [
                 UIAction(title: String(localized: "拷贝"), image: UIImage(systemName: "doc.on.doc")) { _ in UIPasteboard.general.string = p.text },
-                UIAction(title: String(localized: "问助理"), image: UIImage(systemName: "sparkles")) { [weak self] _ in self?.parent.onAI(p.range, nil) },
+                UIAction(title: String(localized: "问助理"), image: UIImage(systemName: "sparkles")) { [weak self] _ in self?.ask(p.range, nil) },
             ])
         }
 
         // MARK: 原生这边的命令
+
+        // 自动保存有延迟，选区必须对应编辑器此刻的正文。
+        func ask(_ range: NSRange, _ prompt: String?) {
+            let path = parent.path
+            page.evaluate("cmd", "text") { [weak self] result in
+                guard let self, parent.path == path, let doc = result as? String else { return }
+                parent.onAI(range, prompt, doc)
+            }
+        }
 
         func perform(_ target: NoteJump.Target) {
             switch target {
             case .sub(let sub): page.call("jump", sub)
             case .offset(let o): page.call("cmd", "jumpTo", o)
             case .cursor(let o): page.call("cmd", "cursor", max(o, NotePaths.bodyStart(parent.text)))
+            case .noteEdit(let original, let range, let insert, let id):
+                let path = parent.path
+                let edit: [String: Any] = ["path": path, "original": original, "from": range.location,
+                                           "to": range.upperBound, "insert": insert]
+                page.evaluate("cmd", "noteEdit", edit) { [weak self] result in
+                    guard let self, parent.path == path else { return }
+                    parent.onEdit(id, (result as? Bool) == true)
+                }
             case .apply(let new): page.call("cmd", "replaceAll", new, Self.changedEnd(old: webText, new: new))
             case .insert(let s): page.call("cmd", "insert", s)
             }
@@ -609,7 +627,7 @@ struct WebNoteEditor: UIViewRepresentable {
                 } else if t.id == "ai" {
                     b = Self.button(t.sf, t.label) { [weak self] in
                         guard let self else { return }
-                        self.parent.onAI(self.selection, nil)
+                        self.ask(self.selection, nil)
                     }
                     b.tintColor = .tintColor
                 } else {
@@ -647,7 +665,7 @@ struct WebNoteEditor: UIViewRepresentable {
             let actions = spec.selection.map { m in
                 UIAction(title: m.label, image: UIImage(systemName: m.sf)) { [weak self] _ in
                     guard let self else { return }
-                    if m.id == "ai" { self.parent.onAI(self.selection, nil) } else { self.page.call("selTool", m.id) }
+                    if m.id == "ai" { self.ask(self.selection, nil) } else { self.page.call("selTool", m.id) }
                 }
             }
             builder.insertSibling(UIMenu(options: .displayInline, children: actions), afterMenu: .standardEdit)

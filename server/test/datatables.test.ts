@@ -325,11 +325,13 @@ test("助理工具：建表、写入、查询汇总、修改", async () => {
   const { svc } = service();
   const tools = Object.fromEntries(svc.tools().map((t) => [t.name, t]));
   const ctx = {} as never;
-  await tools.table_create.run!({
+  const created = await tools.table_create.run!({
     name: "读书", description: "读过的书",
     columns: [{ name: "书名", type: "text" }, { name: "评分", type: "number" }, { name: "标签", type: "multi" }, { name: "读完", type: "date" }],
     rows: [{ 书名: "三体", 评分: 9, 标签: ["科幻"], 读完: "2026-10-01" }, { 书名: "活着", 评分: 8, 标签: "小说, 经典", 读完: "2026-11-15" }],
   }, ctx);
+  assert.deepEqual(created.createdTable, { id: svc.list()[0].id, name: "读书" });
+  assert.equal(created.files, undefined);
   assert.match(svc.tools()[0].description, /读书：读过的书。列：书名（文本）、评分（数字）/);
   const q = await tools.table_query.run!({ table: "读书", filters: [{ column: "标签", op: "eq", value: "经典" }] }, ctx);
   assert.match(q.text, /共 1 行/);
@@ -337,6 +339,11 @@ test("助理工具：建表、写入、查询汇总、修改", async () => {
   const agg = await tools.table_query.run!({ table: "读书", aggregates: [{ fn: "avg", column: "评分" }, { fn: "count" }] }, ctx);
   assert.match(agg.text, /\| 8\.5 \| 2 \|/);
   const id = /\| (r[0-9a-z]+) \| 活着/.exec(q.text)![1];
+  const selected = await tools.table_query.run!({ table: "读书", ids: [id] }, ctx);
+  assert.match(selected.text, /活着/);
+  assert.doesNotMatch(selected.text, /三体/);
+  const selectedAvg = await tools.table_query.run!({ table: "读书", ids: [id], aggregates: [{ fn: "avg", column: "评分" }] }, ctx);
+  assert.match(selectedAvg.text, /\| 8 \|/);
   const u = await tools.table_update.run!({ table: "读书", updates: [{ id, values: { 评分: 9.5 } }] }, ctx);
   assert.match(u.text, /9\.5/);
   const bulk = await tools.table_update.run!({ table: "读书", filters: [{ column: "评分", op: "gte", value: 9 }], values: { 标签: ["推荐"] } }, ctx);
@@ -409,6 +416,9 @@ test("表格页助理的上下文：表结构、视图、勾选的行", () => {
   assert.match(picked, /勾选了这 1 行/);
   assert.doesNotMatch(picked.split("<rows>")[1], /乙/);
 
+  const extra = svc.insertRows(t.id, Array.from({ length: 51 }, (_, i) => ({ 名称: "客户" + i })));
+  const many = svc.contextFor({ table: { id: t.id, name: "客户", rows: extra.map((r) => r.id) } });
+  assert.ok(many.includes(extra[50].id));
   assert.match(svc.contextFor({ table: { id: "nope", name: "旧表" } }), /已经不存在/);
 });
 
@@ -465,6 +475,12 @@ test("导入预览和整理方案：找表头、跳过合计、按方案导入�
   assert.equal(suggested.name, "销售");
   assert.equal(suggested.note, "去掉了标题和合计");
   assert.deepEqual(suggested.columns.find((c) => c.source === 2), { source: 2, name: "备注", type: "text", keep: false });
+  const tooMany = [rows[0], rows[1], rows[2], ...Array(20001).fill(["甲", "1", ""])];
+  assert.throws(() => svc.importWithPlan(tooMany, suggested), /最多 20000 行/);
+  assert.throws(() => svc.importPreview("超宽", [Array(121).fill("列")]), /最多 120 列/);
+  assert.equal(svc.list().length, 0);
+  const invalid = svc.importWithPlan([...rows, ["丙", "不是金额", ""]], suggested);
+  assert.equal(invalid.skippedCells, 1);
   const t = svc.importWithPlan(rows, suggested);
   assert.equal(t.rows, 2);
   assert.deepEqual(svc.query(t.id, {}).rows.map((r) => r.values[t.columns[1].id]), [1200, 300]);
@@ -678,4 +694,13 @@ test("记录建议：校验、去重、接受才写进表格、忽略、给提�
   assert.ok(svc.query(customers.id, { search: "丁" }).total === 1);
   assert.deepEqual(svc.history(customers.id, { limit: 2 }).entries.map((e) => [e.action, e.actor]), [["update", "assistant"], ["add", "assistant"]]);
   assert.equal(svc.suggestions(customers.id).filter((x) => !x.missing).length, 0);
+});
+
+test("直接导入保留表头之后才出现的列，实时分享超限时拒绝返回", () => {
+  const { svc } = service({});
+  const t = svc.importNew("名单", [["姓名"], ...Array(201).fill(["甲"]), ["乙", "备注"]]);
+  assert.equal(t.columns.length, 2);
+  assert.deepEqual(svc.shareContent(t.id + ":" + t.views[0].id)?.table?.rows.at(-1), ["乙", "备注"]);
+  const large = svc.importNew("大表", [["内容"], ...Array(70).fill(["甲".repeat(9000)])]);
+  assert.throws(() => svc.shareContent(large.id + ":" + large.views[0].id), /分享内容过大/);
 });

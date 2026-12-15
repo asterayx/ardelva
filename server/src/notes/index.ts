@@ -301,11 +301,11 @@ export class NotesService {
     if (chat) out.push(chat);
     const where = live?.kind === "md" ? live.path : null;
     const anchor = ctx.anchor;
-    if (ctx.output === "note" && where && anchor) {
+    if (ctx.output === "note" && anchor && ref && (!live || where)) {
       out.push([
         sel ? "用户选中了上面那段文字，要把结果写在那里（替换选中的文字）。" : "用户把光标放在了笔记里的某个位置，要把结果写在那里（插入到光标处）。",
         `光标前后的原文（⟨这里⟩ 是${sel ? "选中的文字" : "光标"}的位置）：\n<around>\n${String(anchor.before ?? "").slice(-800)}⟨这里⟩${String(anchor.after ?? "").slice(0, 800)}\n</around>`,
-        `这次的回答就是要放在那里的内容本身：${sel ? "输出替换后的整段文字（不需要改的部分照抄）" : "只输出要插入的内容"}，用 Markdown，和前后文衔接；不要加开场白、解释或总结，不要用代码块把整个回答包起来，也不要调用 note_edit。用户会看到改动对比，确认后才写进笔记。`,
+        `这次的回答就是要放在那里的内容本身：${sel ? "输出替换后的整段文字（不需要改的部分照抄）" : "只输出要插入的内容"}，用 Markdown，和前后文衔接；不要加开场白、解释或总结，不要用代码块把整个回答包起来，也不要调用 note_edit。客户端会将回答原样写入编辑器。`,
       ].join("\n"));
     } else if (ctx.output === "note" && where) out.push(`用户希望把结果写进这篇笔记：用 note_edit 改「${where}」（选中了文字时改那一段，否则放在合适的位置），不要只在回答里给出；改完用一两句话说明改了什么。`);
     else if (ctx.output === "new_note") out.push(`用户希望把结果存成一篇新笔记：用 note_create 新建${where ? `（放在「${parentDir(where) || "根目录"}」，正文开头注明「来源：[[${baseName(where)}]]」）` : ""}，完成后告诉用户新笔记的路径；回答里只简要概括。`);
@@ -363,11 +363,11 @@ export class NotesService {
     if (chat) out.push(chat);
     const where = live?.kind === "md" ? live.path : null;
     const anchor = ctx.anchor;
-    if (ctx.output === "note" && where && anchor) {
+    if (ctx.output === "note" && anchor && ref && (!live || where)) {
       out.push([
         sel ? "The user selected the text above and wants the result written there (replacing the selection)." : "The user put the cursor somewhere in the note and wants the result written there (inserted at the cursor).",
         `The text around the cursor (⟨here⟩ marks the ${sel ? "selection" : "cursor"}):\n<around>\n${String(anchor.before ?? "").slice(-800)}⟨here⟩${String(anchor.after ?? "").slice(0, 800)}\n</around>`,
-        `Your answer this time is exactly the content to put there: ${sel ? "output the whole replaced passage (copy the parts that don't need changing)" : "output only the content to insert"}, in Markdown, flowing with the surrounding text; no preamble, explanation or summary, don't wrap the whole answer in a code block, and don't call note_edit. The user will see a diff and confirm before it's written into the note.`,
+        `Your answer this time is exactly the content to put there: ${sel ? "output the whole replaced passage (copy the parts that don't need changing)" : "output only the content to insert"}, in Markdown, flowing with the surrounding text; no preamble, explanation or summary, don't wrap the whole answer in a code block, and don't call note_edit. The editor inserts your answer verbatim.`,
       ].join("\n"));
     } else if (ctx.output === "note" && where) out.push(`The user wants the result written into this note: use note_edit on "${where}" (change the selected passage if there is one, otherwise put it in a suitable place); don't only give it in your answer. After editing, say in a sentence or two what you changed.`);
     else if (ctx.output === "new_note") out.push(`The user wants the result saved as a new note: create it with note_create${where ? ` (put it in "${parentDir(where) || "the top level"}" and start the body with "Source: [[${baseName(where)}]]")` : ""}, then tell the user the new note's path; keep your answer to a brief summary.`);

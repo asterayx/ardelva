@@ -69,6 +69,7 @@ case "${1:-}" in
     npm run test:session
     ;;
   workflows)
+    node test/assistant-retry.mjs
     npm run test:meeting-web
     npm run test:concurrency-web
     npm run test:workflows-web

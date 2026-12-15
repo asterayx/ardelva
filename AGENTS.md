@@ -10,6 +10,8 @@
 
 ## 开始新任务
 
+Codex 新会话默认以远端 `demo` 为开发基线。预置的 `work` 分支、当前 HEAD 和缓存的 `origin/HEAD` 都可能过期。每次新任务都执行下方的显式 fetch。若平台分配了干净的任务分支，且 `git merge-base --is-ancestor HEAD origin/demo` 成功，可用 `git merge --ff-only origin/demo` 对齐，再为当前分支设置 `gh-merge-base` 为 `demo`。若基线分叉，保留原分支并从 `origin/demo` 新建任务分支。
+
 先查看 `git status --short --branch`。工作区有其他改动或多个 Agent 并行时，使用独立 worktree，保留已有工作。下例中的 `feature/member-search` 要换成本任务的唯一分支名。
 
 ```sh

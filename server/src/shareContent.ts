@@ -3,8 +3,17 @@ import type { ChatMessage } from "./protocol";
 import { splitFrontmatterBlock } from "./notes/properties";
 
 export type ShareMode = "live" | "fixed" | "publish";
-export type ShareKind = "note" | "chat";
+export type ShareKind = "note" | "chat" | "table";
+
+// 仅显示发布者的公开名称。令牌账号、邮箱形式的用户名不公开登录标识。
+export function authorName(profile: { name?: string | null; email?: string | null; userId?: string }) {
+  const name = profile.name?.trim();
+  if (!name || name.includes("@") || name === profile.userId || name === profile.email) return null;
+  return name.slice(0, 80);
+}
 export interface ShareContent {
+  author?: string | null;
+  table?: { view: string; columns: string[]; rows: string[][] };
   title: string;
   blocks: { role: "note" | "user" | "assistant"; text: string }[];
 }
@@ -93,5 +102,5 @@ export function chatContent(title: string, messages: ChatMessage[]): ShareConten
 }
 
 export function validMode(kind: ShareKind, mode: unknown): mode is ShareMode {
-  return mode === "fixed" || mode === "publish" || (mode === "live" && kind === "note");
+  return mode === "fixed" || mode === "publish" || (mode === "live" && (kind === "note" || kind === "table"));
 }

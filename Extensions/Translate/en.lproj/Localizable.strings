@@ -332,6 +332,7 @@
 "其他邮箱" = "other mailbox";
 "兼容 POST {Base URL}/audio/speech 的服务（OpenAI 等），返回 mp3。逐句请求并提前加载下一句。「声音」填 alloy、nova、shimmer 等。" = "Any service compatible with POST {Base URL}/audio/speech (OpenAI and others) that returns mp3. Requests sentence by sentence and preloads the next one. For \"Voice\", enter alloy, nova, shimmer, etc.";
 "兼容 POST {Base URL}/audio/transcriptions 的服务：OpenAI、Groq、硅基流动、自建 Whisper 等。录完后上传识别。语言填 zh、en 等，留空自动识别。API Key 留空时，自动使用同一地址的模型服务商的 Key。" = "Any service compatible with POST {Base URL}/audio/transcriptions: OpenAI, Groq, SiliconFlow, self-hosted Whisper and more. Audio is uploaded after recording. Enter a language such as zh or en, or leave empty to detect automatically. If the API key is empty, the key of the model provider at the same address is used.";
+"内容超过 20000 个字符，请分批添加" = "Add up to 20,000 characters at a time.";
 "内容预览" = "Preview";
 "内置工具" = "Built-in tools";
 "内置工具的开关、自定义工具和 MCP 服务器。" = "Built-in tool switches, custom tools and MCP servers.";
@@ -517,6 +518,7 @@
 "回收站是空的" = "Trash is empty";
 "回收站需要登录云端" = "Trash requires signing in to the cloud";
 "回答" = "Answer";
+"回答与原文相同，笔记未改动" = "The reply matches the original text. The note is unchanged.";
 "团队空间" = "Team spaces";
 "图标" = "Icons";
 "图标…" = "Icon…";
@@ -1021,6 +1023,7 @@
 "未完成" = "Not done";
 "未归档" = "Unfiled";
 "未归档的文件可在「标签」中查看" = "Find unfiled documents under Tags";
+"未收到完整的修改结果，笔记未改动" = "No complete edit was received. The note is unchanged.";
 "未知" = "Unknown";
 "未知设备" = "Unknown device";
 "未能同步的文件" = "Files that could not sync";
@@ -1326,6 +1329,7 @@
 "类别" = "Category";
 "类型" = "Type";
 "类型：%@" = "Type: %@";
+"粘贴文字或添加附件，发送后整理成行" = "Paste text or attach a file, then send to add rows.";
 "粘贴转写" = "Paste transcript";
 "粘贴转写…" = "Paste transcript…";
 "系统声音的格式不支持" = "The system audio format isn't supported";
@@ -1338,6 +1342,7 @@
 "结束" = "End";
 "结束听写" = "Stop dictation";
 "结果" = "Result";
+"继续" = "Continue";
 "继续录音" = "Resume recording";
 "缓存命中" = "Cache hits";
 "缓存命中率" = "Cache hit rate";
@@ -1351,6 +1356,7 @@
 "缺陷" = "Bug";
 "网址无效" = "Invalid URL";
 "网址，例如 https://example.com" = "URL, e.g. https://example.com";
+"网络中断，暂时无法确认是否已发送。请先查看对话记录，避免重复提交。" = "The connection dropped. Delivery is unconfirmed. Check the conversation before sending again.";
 "网络同步失败（本机）" = "Network sync failures (this device)";
 "网络错误" = "Network error";
 "网页" = "Web page";
@@ -1419,6 +1425,7 @@
 "认证方式" = "Authentication";
 "让助理做什么，例如 汇总今天的科技新闻，三条以内" = "What should the assistant do? E.g. Summarize today's tech news in three items or fewer";
 "让助理按时自动做事，例如每天早上汇总新闻。" = "Have the assistant do things on a schedule, like summarizing the news every morning.";
+"让助理添加行" = "Add rows with the assistant";
 "记住" = "Remember";
 "记忆" = "Memory";
 "记忆 · %@" = "Memory · %@";
@@ -1473,6 +1480,8 @@
 "请求体模板（JSON）" = "Body template (JSON)";
 "请求失败：%@" = "Request failed: %@";
 "请求头（每行 Header: value）" = "Headers (one per line, Header: value)";
+"请等待上一次修改完成" = "Wait for the previous edit to finish.";
+"请选择 1 至 8000 个非空白字符，较长的内容请分段修改" = "Select up to 8,000 characters including some text. Split longer edits into sections.";
 "请重新登录后录音" = "Sign in again to record";
 "读不了这个文件" = "Can't read this file";
 "读不了附件：%@" = "Couldn't read attachment: %@";
@@ -1601,6 +1610,7 @@
 "适度思考" = "Moderate thinking";
 "选中的「%@」" = "the selection “%@”";
 "选中：%@" = "Selected: %@";
+"选区已改变，未自动写入，请查看助理回复" = "The selection changed. Review the reply before inserting it.";
 "选择日期" = "Choose date";
 "选择模型" = "Choose model";
 "选择知识库" = "Select library";

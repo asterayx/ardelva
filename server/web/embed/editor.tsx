@@ -14,6 +14,7 @@ import { redo, undo } from "@codemirror/commands";
 import { NoteEditor, type EditorHandle } from "../ui/notes/NoteEditor";
 import { formatTools, plainLabel, selectionTools } from "../ui/notes/tools";
 import { useNotes, type NoteMeta } from "../lib/notes";
+import { applyNoteEdit } from "../lib/noteAnchor";
 import { useAgentRequest } from "../lib/agentRequest";
 import { MarkdownHost } from "../markdown/Markdown";
 import type { ListKind } from "../../src/notes/lists";
@@ -266,6 +267,10 @@ function cmd(name: string, a?: unknown, b?: unknown, c?: unknown, revision?: num
     case "list": h.list(a as ListKind); break;
     case "insertTable": h.insertTable(); break;
     case "insertCode": h.insertCode(); break;
+    case "noteEdit": {
+      const edit = a as { original: string; from: number; to: number; insert: string; path: string };
+      return shownId === edit.path && applyNoteEdit(view, edit.original, edit.from, edit.to, edit.insert);
+    }
     case "replaceAll": h.replaceAll(String(a ?? ""), Number(b ?? 0)); break;
     case "rebase": h.rebase(String(a ?? ""), String(b ?? ""), c === undefined ? undefined : Number(c),revision); break;
     case "jumpTo": h.jumpTo(Number(a ?? 0)); break;

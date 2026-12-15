@@ -18,7 +18,7 @@ export function ImportDialog({ file, preview, onClose, onDone, assistant = true 
   file: File;
   preview: ImportPreview;
   onClose: () => void;
-  onDone: (t: TableMeta) => void;
+  onDone: (t: TableMeta & { skippedCells?: number }) => void;
   /// 显示「让助理整理」
   assistant?: boolean;
 }) {
@@ -58,10 +58,11 @@ export function ImportDialog({ file, preview, onClose, onDone, assistant = true 
 
   const kept = plan.columns.filter((c) => c.keep).length;
   return (
-    <Modal title={t("导入「{name}」", { name: file.name })} onClose={onClose} actions={<>
-      <button className="btn ghost" onClick={onClose}>{t("取消")}</button>
+    <Modal title={t("导入「{name}」", { name: file.name })} onClose={() => { if (busy !== "import") onClose(); }} actions={<>
+      <button className="btn ghost" disabled={busy === "import"} onClick={onClose}>{t("取消")}</button>
       <button className="btn primary" disabled={!!busy || !kept || !plan.name.trim()} onClick={() => void run()}><Upload size={15} />{busy === "import" ? t("正在导入…") : t("导入")}</button>
     </>}>
+      <fieldset disabled={!!busy} style={{ border: 0, margin: 0, padding: 0, minWidth: 0 }}>
       <div className="dt-imp-top">
         <label className="field"><span>{t("表名")}</span><input className="input" value={plan.name} onChange={(e) => setPlan({ ...plan, name: e.target.value })} /></label>
         <label className="field"><span>{t("表头在")}</span>
@@ -111,6 +112,7 @@ export function ImportDialog({ file, preview, onClose, onDone, assistant = true 
       </div>
       <p className="hint">{t("文件共 {n} 行，这里显示表头下面的前几行和最后几行。导入后还可以改列名、类型。", { n: preview.totalRows })}</p>
       {error && <p className="error-text">{error}</p>}
+      </fieldset>
     </Modal>
   );
 }

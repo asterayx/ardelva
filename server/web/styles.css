@@ -282,14 +282,22 @@ table.plain .num { text-align: right; }
 .reasoning summary:hover { color: var(--ink-2); }
 .reasoning .reasoning-body { border-left: 2px solid var(--hairline); padding: 2px 0 2px 14px; margin-top: 8px; white-space: pre-wrap; line-height: 1.65; }
 
-.tool-line { display: flex; flex-direction: column; }
+.chat-process { min-width: 0; }
+.chat-process summary { min-height: 28px; }
+.chat-process .reasoning-body, .process-step { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.chat-process .reasoning-body { white-space: normal; }
+.process-text { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ink-2); }
+.tool-line { display: flex; flex-direction: column; min-width: 0; }
 .tool-head {
-  display: inline-flex; align-items: center; gap: 7px; font-size: 13.5px; color: var(--ink-2); border: 0; background: none;
-  padding: 2px 0; cursor: pointer; text-align: left; max-width: 100%;
+  display: grid; grid-template-columns: 15px minmax(0, 1fr) auto auto; align-items: center; column-gap: 7px;
+  font-size: 13.5px; line-height: 1.5; color: var(--ink-2); border: 0; background: none;
+  padding: 3px 0; text-align: left; width: 100%;
 }
 .tool-head:hover { color: var(--ink); }
-.tool-head .subject { color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.tool-head .err { color: var(--danger); }
+.tool-head .tool-name { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tool-head .subject { grid-area: 2 / 2 / 3 / -1; color: var(--ink-3); overflow-wrap: anywhere; }
+.tool-head .err { color: var(--danger); white-space: nowrap; }
+.tool-head svg:last-child { grid-column: 4; }
 .tool-result {
   margin: 6px 0 2px 21px; font-family: var(--mono); font-size: 12.5px; line-height: 1.55; white-space: pre-wrap; word-break: break-word;
   background: var(--code-bg); border-radius: 9px; padding: 9px 12px; max-height: 320px; overflow: auto; color: var(--ink-2);
@@ -1574,7 +1582,7 @@ html.print-page, html.print-page body, html.print-page #root { height: auto; min
 .kb-fixed .kb-link { margin-left: 0; }
 
 /* 知识库首页上方的入口、模板管理页 */
-.kb-shortcuts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 4px 0 14px; }
+.kb-shortcuts { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin: 4px 0 14px; }
 .kb-shortcut { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border: 1px solid var(--hairline); border-radius: 10px; background: var(--card); color: var(--ink-2); font-size: 14px; min-width: 0; }
 .kb-shortcut svg { flex: none; color: var(--ink-3); }
 .kb-shortcut span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -3209,3 +3217,12 @@ button.dt-chip { cursor: pointer; }
   .notes-crumb .path-title {flex:0 1 auto; max-width:100%; min-height:40px}
   .network-crumb:has(.path-title) > .crumb-link {flex:none}
 }
+
+.link-byline { display:flex; align-items:center; gap:9px; margin:0 0 24px; font-size:14px; color:var(--ink-3); }
+.link-byline b { font-weight:500; color:var(--ink); }
+.link-byline > span:first-child { display:grid; place-items:center; background:var(--action-bg); color:var(--action); border-radius:50%; flex:0 0 30px; height:30px; font-weight:600; }
+.link-grid { overflow:auto; max-height:66vh; border:1px solid var(--hairline); border-radius:10px; margin:12px 0; }
+.link-grid table { border-spacing:0; width:100%; text-align:start; font-size:.94em; }
+.link-grid :is(th,td) { text-align:start; padding:10px 14px; min-width:8em; max-width:26em; white-space:pre-wrap; border-bottom:1px solid var(--hairline); }
+.link-grid th { position:sticky; top:0; background:var(--bg); font-weight:600; }
+.link-grid tr:last-child td { border-bottom:0; }

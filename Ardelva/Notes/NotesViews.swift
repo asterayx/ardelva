@@ -233,6 +233,7 @@ struct NotesFolderView: View {
                     Text("用 Markdown 记录想法，[[双链]] 连接笔记。")
                         .appFont(.subheadline)
                 }
+                .allowsHitTesting(false)
             }
         }
         .task(id: [cloud.api?.token, notes.library.organization]) {
@@ -960,7 +961,7 @@ struct NoteDetailView: View {
         let before: String
         let after: String
         let summary: String
-        let anchor: NoteAnchor?
+        let anchor: NoteAnchor
     }
     /// 嵌入的表格里点了「打开表格」：弹出表格页
     @State private var tablePage: TablePage?
@@ -974,6 +975,18 @@ struct NoteDetailView: View {
         let id = UUID()
         let html: String
         let title: String
+    }
+    @Environment(CloudSession.self) private var cloud
+    @State private var consumedPrompt: UUID?
+    @State private var applyingEdit: NoteChange?
+    @State private var pendingEdit: PendingEdit?
+    private struct PendingEdit {
+        let session: UUID
+        let path: String
+        let request: AgentRequest
+        let conversation: UUID
+        let message: UUID
+        let anchor: NoteAnchor
     }
     @State private var agent: AgentRequest?
     /// 宽屏时助理栏交给导航栈外面的 inspector（NoteSidePanelHost）；没有时（别处打开的笔记页）退回放在笔记右边
@@ -1011,28 +1024,84 @@ struct NoteDetailView: View {
     /// 点 ✨（选中文字的菜单、键盘上方的工具条，或单独一行写「@ai 指令」回车）：打开助理，记下选区 / 光标，回答写回这里
     /// 和网页一样：点 ✨（anchored）才记下选中的文字或光标位置，回答写回那里；
     /// 从工具栏打开（网页的「打开助理侧栏」）不记位置，结果按页面类型默认（只回答，或用 note_edit 直接改这篇）
-    private func openAgent(_ range: NSRange? = nil, instruction: String? = nil, anchored: Bool = true) {
+    private func openAgent(_ range: NSRange? = nil, instruction: String? = nil, anchored: Bool = true, snapshot: String? = nil) {
         save()
+        let text = snapshot ?? self.text
         let ns = text as NSString
-        let r = NSIntersectionRange(range ?? selection, NSRange(location: 0, length: ns.length))
-        let a: NoteAnchor? = reading || !anchored ? nil : NoteAnchor(doc: text, range: r)
+        let captured = NoteAnchor(doc: text, range: range ?? selection)
+        let r = captured.range
+        if let edit = pendingEdit, edit.path == path, instruction == nil,
+           !anchored || (captured.range == edit.anchor.range && captured.original.utf16.elementsEqual(edit.anchor.original.utf16)) {
+            agent = edit.request
+            return
+        }
+        let a: NoteAnchor? = reading || !anchored ? nil : captured
         agent = AgentRequest(selection: reading || r.length == 0 ? "" : ns.substring(with: r), text: text, prompt: instruction, anchor: a)
     }
 
-    /// 助理的内容写到记下的位置：直接写进笔记，底部提示里可以撤销（笔记也有历史版本）
-    private func answered(_ raw: String, anchor: NoteAnchor?) {
-        save()
-        let doc = text
-        guard let anchor, let at = anchor.resolve(in: doc) else {
-            errorText = String(localized: "找不到当时选中的位置了（那段文字可能被改过），请重新选中再点 ✨")
+    /// 只接收服务器为本次指令标记的完整回答。错过推送时向服务器核实。
+    private func finishEdit(_ edit: PendingEdit) async {
+        let id = edit.conversation
+        var tick = 0
+        var failures = 0
+        while !Task.isCancelled, pendingEdit?.message == edit.message, path == edit.path, notes.library.session == edit.session {
+            let messages = store.conversation(id)?.messages ?? []
+            if let reply = messages.first(where: {
+                $0.noteEditFor == edit.message && $0.role == .assistant && !$0.isNote && !$0.isError && $0.toolCalls.isEmpty
+            }) {
+                pendingEdit = nil
+                answered(reply.text, edit: edit)
+                return
+            }
+            tick += 1
+            if !cloud.isSending(id), tick % (cloud.isRunning(id) ? 32 : 4) == 0 {
+                if let api = cloud.api,
+                   let detail = try? await api.request("GET", "/conversations/" + id.uuidString, as: CloudConversationDetail.self) {
+                    guard !Task.isCancelled, pendingEdit?.message == edit.message, path == edit.path, notes.library.session == edit.session else { return }
+                    failures = 0
+                    if let reply = detail.messages.first(where: {
+                        $0.noteEditFor == edit.message && $0.role == .assistant && !$0.isNote && !$0.isError && $0.toolCalls.isEmpty
+                    }) {
+                        pendingEdit = nil
+                        answered(reply.text, edit: edit)
+                        return
+                    }
+                    if detail.run == nil { break }
+                } else {
+                    failures += 1
+                    if failures >= 3 { break }
+                }
+            }
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+        guard !Task.isCancelled, pendingEdit?.message == edit.message, path == edit.path, notes.library.session == edit.session else { return }
+        pendingEdit = nil
+        errorText = String(localized: "未收到完整的修改结果，笔记未改动")
+    }
+
+    private func answered(_ raw: String, edit: PendingEdit) {
+        let anchor = edit.anchor
+        let doc = anchor.original
+        let at = anchor.range
+        let replacement = NoteAnchor.unwrap(raw)
+        guard !replacement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            errorText = String(localized: "未收到完整的修改结果，笔记未改动")
             return
         }
-        let after = NoteAnchor.place(doc, at: at, text: NoteAnchor.unwrap(raw))
-        guard after != doc else { return }
-        let line = (doc as NSString).substring(to: at.location).components(separatedBy: "\n").count
+        guard !deleted, agent == nil || agent?.id == edit.request.id else {
+            errorText = String(localized: "选区已改变，未自动写入，请查看助理回复")
+            return
+        }
+        let after = NoteAnchor.place(doc, at: at, text: replacement)
+        guard after != doc else {
+            errorText = String(localized: "回答与原文相同，笔记未改动")
+            return
+        }
+        let inserted = (after as NSString).substring(with: NSRange(location: at.location, length: after.utf16.count - doc.utf16.count + at.length))
+        let change = NoteChange(before: doc, after: after, summary: at.length > 0 ? String(localized: "助理替换了选中的 \(at.length) 个字") : String(localized: "助理写到了第 \(anchor.line) 行"), anchor: anchor)
+        applyingEdit = change
         reading = false
-        jump = NoteJump(target: .apply(after), n: (jump?.n ?? 0) + 1)
-        aiEdit = NoteChange(before: doc, after: after, summary: at.length > 0 ? String(localized: "助理替换了选中的 \(at.length) 个字") : String(localized: "助理写到了第 \(line) 行"), anchor: anchor)
+        jump = NoteJump(target: .noteEdit(doc, at, inserted, change.id), n: (jump?.n ?? 0) + 1)
         agent = nil
     }
 
@@ -1047,6 +1116,9 @@ struct NoteDetailView: View {
     var body: some View {
         // 拆成两段：整条修饰链太长，编译器在合理时间内推不出类型
         lifecycle(pageWithAgent)
+            .task(id: pendingEdit?.message) {
+                if let edit = pendingEdit { await finishEdit(edit) }
+            }
     }
 
     /// Mac 和 iPad 宽屏：助理在笔记右侧（和网页的助理侧栏一样），笔记照样能看、能改；iPhone 上是从底部弹出的面板
@@ -1119,7 +1191,19 @@ struct NoteDetailView: View {
             }
         } else {
         NoteAgentSheet(path: path, selection: a.selection, text: a.text, initialPrompt: a.prompt, initialOutput: a.output,
-                       jot: a.jot, anchor: a.anchor, onAnswer: a.anchor == nil ? nil : { t in answered(t, anchor: a.anchor) },
+                       jot: a.jot, anchor: a.anchor,
+                       resumeConversation: pendingEdit?.request.id == a.id ? pendingEdit?.conversation : nil,
+                       beginEdit: { conversation, message in
+                           guard let anchor = a.anchor, pendingEdit == nil, applyingEdit == nil, agent?.id == a.id else { return false }
+                           pendingEdit = PendingEdit(session: notes.library.session, path: path, request: a, conversation: conversation, message: message, anchor: anchor)
+                           return true
+                       }, cancelEdit: { id in
+                           if pendingEdit?.request.id == a.id, pendingEdit?.conversation == id { pendingEdit = nil }
+                       }, consumePrompt: {
+                           guard consumedPrompt != a.id else { return false }
+                           consumedPrompt = a.id
+                           return true
+                       },
                        onClose: onClose, flushEdits: flushForCommand)
         }
     }
@@ -1153,7 +1237,13 @@ struct NoteDetailView: View {
                               onOpenWeb: { html, title in webPage = WebPage(html: html, title: title) },
                               onTag: { t in save(); nav.append(.tags(t)) },
                               onSelection: { cursor = $0.location; selection = $0 },
-                              onAI: { r, instruction in openAgent(r, instruction: instruction) },
+                              onAI: { r, instruction, doc in openAgent(r, instruction: instruction, snapshot: doc) },
+                              onEdit: { id, ok in
+                                  guard let change = applyingEdit, change.id == id else { return }
+                                  applyingEdit = nil
+                                  if ok { aiEdit = change }
+                                  else { errorText = String(localized: "选区已改变，未自动写入，请查看助理回复") }
+                              },
                               onJot: { kind, item in if let a = JotAction(rawValue: kind) { jotAction(a, item) } },
                               onSaved: { saved in
                                   lastSaved = saved
@@ -1592,6 +1682,8 @@ struct NoteDetailView: View {
             jump = nil
             // 上一篇的弹框、提示、助理面板、待确认的改动都不能带到新的一篇上
             agent = nil
+            pendingEdit = nil
+            applyingEdit = nil
             aiEdit = nil
             errorText = nil
             pdfNotice = nil
@@ -1815,8 +1907,9 @@ struct NoteDetailView: View {
                 Button("撤销") {
                     aiEdit = nil
                     // 之后又改过的不动（用编辑器的撤销或历史版本）
-                    guard text == e.after else { return }
-                    jump = NoteJump(target: .apply(e.before), n: (jump?.n ?? 0) + 1)
+                    let original = e.anchor.range
+                    let range = NSRange(location: original.location, length: e.after.utf16.count - e.before.utf16.count + original.length)
+                    jump = NoteJump(target: .noteEdit(e.after, range, e.anchor.text, e.id), n: (jump?.n ?? 0) + 1)
                 }.bold()
             }
             .padding(.horizontal, 16).padding(.vertical, 12)

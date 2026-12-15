@@ -108,7 +108,10 @@ try {
     await NotesAPI.remove({id:note.id});
   },[old,legacy]);
   await page.goto(dev.base+"/c/"+old);
-  await page.locator(".msg-assistant").first().waitFor({state:"attached"});
+  // 旧对话只有工具调用，没有回答正文。等折叠入口渲染后检查删除记录。
+  await page.locator(".chat-process").first().waitFor();
+  assert.equal(await page.locator(".chat-process[open]").count(), 0);
+  assert.equal(await page.getByRole("link", { name: "文章/旧稿.md" }).count(), 0);
   const removed = await page.evaluate(async ([id, legacy]) => {
     const {NotesAPI} = await import("/web/lib/notes.ts");
     return NotesAPI.assistantNote(id, legacy.id, legacy.name, legacy.arguments);

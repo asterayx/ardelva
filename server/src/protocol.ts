@@ -200,6 +200,10 @@ export interface ChatMessage {
   isError: boolean;
   isNote: boolean;
   fromShare?: boolean;
+  noteKind?: "max_steps";
+  /// 只有可写回编辑器的完整回答才携带原始用户消息 id。
+  noteEditFor?: string;
+  createdTable?: { id: string; name: string };
   anthropicContent?: unknown;
   sourceFormat?: APIFormat | null;
   createdAt: number;
@@ -389,7 +393,7 @@ export interface ToolResultBody { callId: string; text: string; isError?: boolea
 /// POST /conversations/:id/approvals
 export interface ApprovalBody { callId: string; approved: boolean }
 
-export interface ToolResultRecord { text: string; isError: boolean; files?: OutputFile[] | null }
+export interface ToolResultRecord { createdTable?: ChatMessage["createdTable"]; text: string; isError: boolean; files?: OutputFile[] | null }
 
 export interface RunRecord {
   // Retain the initiating source even after unrelated follow-ups are drained.

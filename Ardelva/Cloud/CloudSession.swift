@@ -727,6 +727,59 @@ final class CloudSession {
 
     /// 用户消息已经追加到本机对话里；这里上传附件，然后交给服务端。
     /// 任务进行中发送（插话）：服务端返回 queued，消息下面显示「已排队」，等服务端把它插入对话（message 事件）
+    private struct DeliveryUnconfirmed: Error {}
+
+    /// 只用服务端的回显和对话记录确认收件，本地乐观显示的消息不算回执。
+    private func postMessage(_ body: Data, id: UUID, in convID: UUID, api: CloudAPI) async throws -> CloudSendResponse {
+        let path = "/conversations/" + convID.uuidString
+        let epoch = accountEpoch
+        func receipt() -> CloudSendResponse? {
+            if echoed.contains(id) || serverSeen.contains(id) { return CloudSendResponse(ok: true, queued: false) }
+            if runs[convID]?.queued?.contains(where: { $0.id == id }) == true { return CloudSendResponse(ok: true, queued: true) }
+            return nil
+        }
+        for delay in [800, 2500, 0] {
+            guard accountEpoch == epoch else { throw CancellationError() }
+            try Task.checkCancellation()
+            if let confirmed = receipt() { return confirmed }
+            do {
+                let data = try await api.raw("POST", path + "/send", body: body, timeout: 20)
+                if let response = try? CloudAPI.decoder().decode(CloudSendResponse.self, from: data), response.ok == true {
+                    return response
+                }
+            } catch {
+                let status = (error as? CloudError)?.statusCode ?? -1
+                let transient = [0, 408, 500, 502, 503, 504, 520, 521, 522, 523, 524].contains(status)
+                guard transient || (error is URLError && (error as? URLError)?.code != .cancelled) else { throw error }
+            }
+            if let confirmed = receipt() { return confirmed }
+            if delay > 0 { try await Task.sleep(for: .milliseconds(delay)) }
+            guard accountEpoch == epoch else { throw CancellationError() }
+            if let confirmed = receipt() { return confirmed }
+            do {
+                let detail = try await api.request("GET", path, as: CloudConversationDetail.self, timeout: 5)
+                guard accountEpoch == epoch else { throw CancellationError() }
+                if let confirmed = receipt() { return confirmed }
+                if let start = detail.messages.firstIndex(where: { $0.id == id && $0.role == .user }) {
+                    for message in detail.messages[start...] where !serverSeen.contains(message.id) || message.noteEditFor == id {
+                        upsertMessage(message, in: convID)
+                    }
+                    if let run = detail.run, runs[convID] == nil { applyRun(run, for: convID) }
+                    return CloudSendResponse(ok: true, queued: false)
+                }
+                if detail.run?.queued?.contains(where: { $0.id == id }) == true {
+                    return CloudSendResponse(ok: true, queued: true)
+                }
+            } catch let error as CloudError where error.statusCode == 401 || error.statusCode == 403 {
+                throw error
+            } catch {
+                try Task.checkCancellation()
+            }
+        }
+        if let confirmed = receipt() { return confirmed }
+        throw DeliveryUnconfirmed()
+    }
+
     func send(_ message: ChatMessage, in convID: UUID) {
         let hasAttachments = !(message.attachments ?? []).isEmpty
         let steering = runs[convID] != nil
@@ -776,22 +829,9 @@ final class CloudSession {
                     }
                 }
                 let body = try CloudAPI.encoder().encode(CloudSendBody(message: CloudMessage(m)))
-                // 网络出错（连接断了、响应丢了）自动重发两次：服务器按消息 id 去重，已经收到的不会再跑一遍
-                func post() async throws -> Data {
-                    var attempt = 0
-                    while true {
-                        do {
-                            return try await api.raw("POST", "/conversations/\(convID.uuidString)/send", body: body, timeout: 20)
-                        } catch let e as URLError where attempt < 2 && e.code != .cancelled {
-                            attempt += 1
-                            try await Task.sleep(for: .milliseconds(attempt == 1 ? 800 : 2500))
-                        }
-                    }
-                }
-                let data = try await post()
+                let resp = try await self.postMessage(body, id: msgID, in: convID, api: api)
                 guard self.accountEpoch == epoch else { return }
-                let resp = try? CloudAPI.decoder().decode(CloudSendResponse.self, from: data)
-                if resp?.queued == true {
+                if resp.queued == true {
                     // 已经插入对话（收到过 message 事件）就不再显示
                     if !self.echoed.contains(msgID) {
                         self.queuedHints[msgID] = QueuedHint(convID: convID, text: Self.queuedText)
@@ -799,7 +839,7 @@ final class CloudSession {
                 } else {
                     self.queuedHints[msgID] = nil
                     // WebSocket 没连上、收不到 run 事件时先显示「思考中」，重连后以服务端为准
-                    if self.connection != .connected && self.runs[convID] == nil {
+                    if self.connection != .connected && self.runs[convID] == nil && !self.echoed.contains(msgID) {
                         self.runs[convID] = CloudRunRecord(convId: convID.uuidString, state: "running", status: String(localized: "思考中…"))
                     }
                 }
@@ -807,7 +847,9 @@ final class CloudSession {
                 guard self.accountEpoch == epoch else { return }
                 self.queuedHints[msgID] = nil
                 let text: String
-                if (error as? CloudError)?.statusCode == 409 {
+                if error is DeliveryUnconfirmed {
+                    text = String(localized: "网络中断，暂时无法确认是否已发送。请先查看对话记录，避免重复提交。")
+                } else if (error as? CloudError)?.statusCode == 409 {
                     text = String(localized: "这个对话已有任务在云端进行，请等它完成或先停止。")
                 } else {
                     text = String(localized: "发送到云端失败：\(error.localizedDescription)")
