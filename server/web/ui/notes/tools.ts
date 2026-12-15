@@ -100,7 +100,7 @@ export function selectionTools(ai?: (view: EditorView) => void): SelectionTool[]
     { id: "code", label: t("行内代码（⌘E）"), text: "</>", cls: "c", sf: "chevron.left.forwardslash.chevron.right", run: mark("`") },
     { id: "link", label: t("链接（⌘K）"), text: "🔗", cls: "l", sf: "link", run: (v) => v.dispatch(linkSpec(v.state)) },
   ];
-  if (ai) list.push({ id: "ai", label: t("问助理（⌘J）"), text: "✦ " + t("助理"), cls: "ai", sf: "sparkles", run: ai });
+  if (ai) list.push({ id: "ai", label: t("问助理（⌘J）"), text: "✦", cls: "ai", sf: "sparkles", run: ai });
   return list;
 }
 
