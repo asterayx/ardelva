@@ -32,6 +32,12 @@
 
 在 `server` 目录可运行 `node --test test/ci-scope.test.mjs` 检查策略。安装对应环境依赖后，可用 `bash scripts/ci-checks.sh session` 等命令复现[单组验证](../server/scripts/ci-checks.sh)。升级组需要准备旧版工作区。
 
+## 浏览器环境
+
+- `api` 和 `upgrade` 跳过浏览器安装。`web`、`site` 和 `sharing` 使用 Playwright 官方镜像内的 Chromium、Firefox 和 WebKit。升级 Playwright 时同步更新 `server-group.yml` 中的镜像标签，策略测试会核对锁文件。
+- 其余组只安装 Chromium Headless Shell。缓存按系统、运行器镜像、架构和 Playwright 版本隔离。由 `core` 或 `ui` 写入缓存，未命中时使用项目锁定的 CLI 下载。
+- `node scripts/ci-chromium.mjs` 启动 Chromium 并打开页面，明确缺少系统库时补装一次再检查。其他启动错误和业务测试失败直接上报。
+
 ## 夜间与正式发布
 
 - 每天 UTC 18:23（北京时间次日 02:23），`server.yml` 固定当时的 Demo 版本并执行全部 12 组，单独排队，不发布。GitHub 使用默认分支上的定时工作流。

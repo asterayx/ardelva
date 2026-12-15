@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {allGroups,changedCommands,checkScope,groupsFor,releaseScope} from '../scripts/ci-scope.mjs';
+import {ensureChromium} from '../scripts/ci-chromium.mjs';
 test('presentation allowlist gets focused checks; auth, sync, config and unknown code stay full',()=>{
  for(const path of ['server/web/styles.css','server/web/i18n/en/chat.ts','server/web/ui/notes/NoteIcon.tsx'])assert.equal(checkScope([path]),'ui');
  for(const path of ['server/web/App.tsx','server/src/auth.ts','server/web/lib/sync.ts','server/src/org/spaces.ts','server/wrangler.jsonc','server/package-lock.json','server/web/ui/NewFeature.tsx']) {
@@ -125,10 +126,37 @@ test('site, sharing and account tests follow their dependencies',()=>{
  assert.deepEqual(groups('server/test/org-web-e2e.mjs'),['core','organization']);
  assert.deepEqual(groups('server/test/links-e2e.mjs'),['core','api']);
  assert.deepEqual(groups('server/test/upgrade.mjs'),['core','upgrade']);
+ assert.deepEqual(groups('server/test/assistant-retry.mjs'),['core','workflows']);
  assert.deepEqual(groups('server/web/ui/LinkSharing.tsx'),['core','embed','sharing','web']);
  assert.deepEqual(groups('server/web/ui/MailSettings.tsx'),['core','embed','enterprise','web','workflows']);
  assert.deepEqual(groups('server/test/web-session.mjs','website/index.html'),['core','site','session']);
  assert.deepEqual(releaseScope(['website/index.html']),{mode:'none',publish:false});
+});
+
+test('browser setup uses the locked Playwright image and does not publish Demo',()=>{
+ const workflow=readFileSync(new URL('../../.github/workflows/server-group.yml',import.meta.url),'utf8');
+ const lock=JSON.parse(readFileSync(new URL('../package-lock.json',import.meta.url),'utf8'));
+ const version=lock.packages['node_modules/playwright'].version;
+ assert.ok(workflow.includes("fromJSON('[\"web\",\"site\",\"sharing\"]')"));
+ assert.ok(workflow.includes("'mcr.microsoft.com/playwright:v"+version+"-noble'"));
+ assert.ok(!workflow.includes('--with-deps'));
+ const setup=['.github/workflows/server-group.yml','server/scripts/ci-chromium.mjs'];
+ for(const path of setup) assert.equal(checkScope([path]),'full');
+ assert.deepEqual(releaseScope(setup),{mode:'none',publish:false});
+});
+
+test('Chromium installs host libraries only for a missing dependency and only once',async()=>{
+ let attempts=0, installs=0;
+ const install=()=>{installs++};
+ await ensureChromium(async()=>{attempts++},install);
+ assert.deepEqual([attempts,installs],[1,0]);
+ const missing=new Error('Host system is missing dependencies to run browsers.');
+ await ensureChromium(async()=>{if(++attempts===2) throw missing},install);
+ assert.deepEqual([attempts,installs],[3,1]);
+ await assert.rejects(ensureChromium(async()=>{throw Error('browser process crashed')},install),/crashed/);
+ assert.equal(installs,1);
+ await assert.rejects(ensureChromium(async()=>{throw missing},install),/missing dependencies/);
+ assert.equal(installs,2);
 });
 
 test('only changed command bodies run, while shared edits and unknown formats fall back to full',()=>{

@@ -13,7 +13,8 @@ const native = path => /^(Ardelva\/|ArdelvaTests\/|Extensions\/|Mac\/|swiftpm\/|
 const tests = path => path.startsWith('server/test/') || /^server\/demo\/.*\.test\.mjs$/.test(path);
 const policy = path => path==='server/scripts/ci-scope.mjs' || path==='server/test/ci-scope.test.mjs';
 const commands = 'server/scripts/ci-checks.sh';
-const ciOnly = path => policy(path) || path===commands || /^\.github\/workflows\/(server|server-group|demo)\.yml$/.test(path);
+const ciOnly = path => policy(path) || path===commands || path==='server/scripts/ci-chromium.mjs'
+  || /^\.github\/workflows\/(server|server-group|demo)\.yml$/.test(path);
 const siteOnly = path => path.startsWith('website/') || path==='server/test/product-site.mjs';
 
 // A PR can touch multiple domains. Keep the order stable so the verification
@@ -52,7 +53,7 @@ const byPath = [
   [/^server\/test\/web-session\.mjs$/, ['session']],
   [/^server\/test\/library-startup\.mjs$/, ['library','web']],
   [/^server\/test\/(folder-ui-e2e|local-folder|personal-storage-audit|ssot-recovery|recovery-e2e)\.mjs$/, ['library']],
-  [/^server\/test\/web-(meeting|concurrency|workflows)\.mjs$/, ['workflows']],
+  [/^server\/test\/(assistant-retry|web-(meeting|concurrency|workflows))\.mjs$/, ['workflows']],
   [/^server\/test\/(embed-e2e|screens-e2e)\.mjs$/, ['embed']],
   [/^server\/test\/(team-web|links-web)\.mjs$/, ['sharing']],
   [/^server\/test\/[^/]+\.test\.ts$/, []], // npm test includes all these files
