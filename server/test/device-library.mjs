@@ -160,6 +160,7 @@ try{
  await side.locator('a[aria-current="page"]').filter({hasText:"入门.md"}).waitFor();
  assert.equal(page.context().pages().length,1);
  assert.equal(await side.locator(".tree-row.active").count(),1);
+ assert.equal(await side.getByText("map.txt",{exact:true}).count(),0);
  await choose.selectOption("");
  assert.equal(await side.locator(".ent-tree").count(),0);
  await side.getByText("行程",{exact:true}).click({button:"right"});
@@ -168,7 +169,7 @@ try{
  const separate=await popup;
  await separate.waitForURL("**/notes/"+ids[0]);
  await separate.close();
- assert.equal(await side.getByText("map.txt",{exact:true}).count(),0);
+ await side.locator(".personal-tree").getByText("map.txt",{exact:true}).waitFor();
  assert.equal(await side.getByText("预算",{exact:true}).count(),0);
  await tabs.nth(1).click();
  await side.locator(".side-tables").getByText("预算",{exact:true}).waitFor();
