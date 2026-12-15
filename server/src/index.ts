@@ -4,6 +4,8 @@ import { openShare } from "./shares";
 import { SecretBox } from "./secure";
 import { LegacyTokens } from "./legacyTokens";
 import { isDemoVisitor } from "./org/demoRead";
+import { DEMO_ORG_ID } from "./org/demoRoster";
+import { call, orgStub } from "./org/stubs";
 import { demoProbe } from "./demoProbe";
 import type { Env } from "./types";
 import { configureNetGuard } from "./netguard";
@@ -26,7 +28,15 @@ export default {
     // Anonymous calendar and share reads are authorized by the owner's UserAgent.
     if (env.DEMO_SSO==="on" && (url.pathname==="/api/demo" || (url.pathname.startsWith("/auth/") &&
       !["/auth/login","/auth/callback","/auth/logout","/auth/google/callback","/auth/redeem","/auth/handoff"].includes(url.pathname)))) return new Response(null,{status:404});
-    if (url.pathname === "/api/health") return Response.json({ ok: true, service: "ardelva-agent", login: oidcEnabled(env) ? "oidc" : "token", ...(env.DEMO_SSO==="on"?{demoSSO:true,revision:env.DEMO_REVISION}:{}) });
+    if (url.pathname === "/api/health") {
+      const demo = env.DEMO_SSO === "on";
+      // Only the release check reads the fixed Demo organization's readiness bit.
+      const check = demo && env.ORG_SINGLE === "on" && env.ORG && env.DEMO_REVISION
+        && req.method === "GET" && url.searchParams.get("release") === env.DEMO_REVISION;
+      const status = check ? await call<{ready:boolean}>(orgStub(env, DEMO_ORG_ID), "/internal/demo-search-status", {}) : null;
+      return Response.json({ ok: true, service: "ardelva-agent", login: oidcEnabled(env) ? "oidc" : "token",
+        ...(demo ? {demoSSO:true,revision:env.DEMO_REVISION} : {}), ...(status ? {parallelSearch:status.ready} : {}) });
+    }
     if (url.pathname === "/auth/google/callback") return googleCallback(env, url);
     if (url.pathname.startsWith("/auth/")) return handleAuth(req, env, url).catch((e) => authError((e as Error).message));
     if (!url.pathname.startsWith("/api/")) return new Response("Ardelva agent", { status: 404 });

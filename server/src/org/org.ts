@@ -7,6 +7,7 @@ import { defaultSandboxGetter } from "../tools/sandbox";
 import { bytesToBase64 } from "../secure";
 import { documentName, type Entry, type SpaceData } from "./spaceTypes";
 import { demoContacts, applyDemoNames, type DemoContacts } from "./demoRoster";
+import { enableDemoSearch, parallelSearchReady } from "./demoSearch";
 import { demoReadAllowed, demoAIPreparation, isDemoVisitor } from "./demoRead";
 import { initRoster, deletionBlock, removeGroup } from "./roster";
 import { activeService as retrievalService } from "../memory/retrieval";
@@ -98,7 +99,23 @@ export class Org extends DurableObject<Env> {
     if(env.ORG_SINGLE === "on") {
       initDirectoryNotes(this.sql);
       this.demoPeople = demoContacts(env, this.id);
-      if (this.demoPeople) applyDemoNames(this.sql, this.demoPeople);
+      if (this.demoPeople) {
+        applyDemoNames(this.sql, this.demoPeople);
+        if (env.DEFAULT_SEARCH_MCP === "on" && !this.kv("demo.parallel.v1")) {
+          this.ctx.storage.transactionSync(() => {
+            const before = this.config();
+            const next = enableDemoSearch(before);
+            if (next !== before) {
+              this.setKV("config", JSON.stringify(next));
+              this.setKV("configRev", String(Number(this.kv("configRev") ?? 0) + 1));
+              this.audit("system", "config.change", null, describeConfigChange(before, next, []));
+              this.notifyAll();
+            }
+            // Do not override later changes by the administrator.
+            this.setKV("demo.parallel.v1", "1");
+          });
+        }
+      }
       this.index=new KnowledgeIndex(ctx.storage,()=>retrievalService(this.asUserConfig(this.config()),"embedding"),k=>this.readSecret(k));
     }
     if (this.id && env.ORG_SINGLE === "on") {
@@ -357,6 +374,8 @@ export class Org extends DurableObject<Env> {
 
   private async internal(path: string, b: any): Promise<Response> {
     switch (path) {
+      case "/internal/demo-search-status":
+        return json({ ready: !!this.demoPeople && parallelSearchReady(this.config()) });
       case "/internal/share": {
         const { action, owner, id, viewer } = b;
         const allowed = (value: boolean) => json({ allowed: value });
