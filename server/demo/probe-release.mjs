@@ -17,10 +17,11 @@ assert.deepEqual(cfg.routes,[{pattern:'demo.ardelva.com',custom_domain:true}]);
 const tiers=process.argv[2]==="--live-tiers";
 assert.deepEqual(process.argv.slice(2),tiers?["--live-tiers"]:[]);
 const tokens=Array.from({length:tiers?50:1},()=>randomBytes(32).toString("base64url"));
-const digests=tokens.map(t=>createHash('sha256').update(t).digest('base64url'));
-assert.equal(new Set(digests).size,tokens.length);
+const renew=tiers?tokens.map(()=>randomBytes(32).toString("base64url")):[];
+const digests=[...tokens,...renew].map(t=>createHash('sha256').update(t).digest('base64url'));
+assert.equal(new Set(digests).size,tokens.length+renew.length);
 const issued=Date.now();
-cfg.vars.DEMO_PROBE=[revision,issued,digests.join(",")].join('.');
+cfg.vars.DEMO_PROBE=[revision,issued,digests.slice(0,tokens.length).join(","),...(tiers?[digests.slice(tokens.length).join(",")]:[])].join('.');
 writeFileSync(path,JSON.stringify(cfg));
 function run(command,args,opts) {
   const child=spawnSync(command,args,opts);
@@ -30,10 +31,10 @@ run('node_modules/.bin/wrangler',['deploy','--config',path,'--name','ardelva-dem
 const env={PATH:process.env.PATH,GITHUB_SHA:revision};
 run(process.execPath,['demo/smoke.mjs'],{env,stdio:'inherit',timeout:105000});
 if(tiers){
-  const timeout=issued+359000-Date.now();
-  assert.ok(timeout>230000);
+  const timeout=issued+599000-Date.now();
+  assert.ok(timeout>480000);
   run(process.execPath,["test/mrag-live/run.mjs"],{
-    env:{...env,PROBE_ISSUED:String(issued)},stdio:["pipe","inherit","inherit"],input:JSON.stringify(tokens),timeout,
+    env:{...env,PROBE_ISSUED:String(issued)},stdio:["pipe","inherit","inherit"],input:JSON.stringify({tokens,renew}),timeout,
   });
 }else{
   run(process.execPath,['demo/mrag-smoke.mjs'],{env,stdio:['pipe','inherit','inherit'],input:tokens[0]+'\n',timeout:185000});
