@@ -1,3 +1,4 @@
+import { isChatUpload } from "../attach/keys";
 import { lazyService } from "../lazyService";
 import { Schema, ToolError, argBool, argNumber, argString, type AgentToolDef } from "../tool";
 import type { Attachment, ChatMessage, UserConfig } from "../types";
@@ -28,6 +29,16 @@ import { span } from "../profile";
 /// 每轮对话前自动召回最多等多久（毫秒）
 const RECALL_BUDGET = 4000;
 import { langOf, tr, trError, type Lang } from "../i18n";
+
+type ReadScope = { convId: string; uploads: ReadonlySet<string> };
+
+// 召回只给出索引片段。只有当前对话仍持有的上传件才提供精读入口。
+function readHint(c: KnowledgeChunk, scope?: ReadScope) {
+  if (c.source === "note") return ` · note_read(path=${JSON.stringify(c.title)})`;
+  if (c.source === "document" && scope && c.convID === scope.convId && scope.uploads.has(c.sourceID))
+    return ` · read_attachment(attachment_id=${JSON.stringify(c.sourceID)})`;
+  return "";
+}
 
 export interface MemoryDeps {
   experimentalQwenIndex?: boolean;
@@ -622,11 +633,11 @@ export class MemoryService {
   }
 
   /// 本轮相关的记忆和资料（不含核心资料），附在用户消息前面
-  recallSection(r: Recall): string {
-    return this.promptSection({ ...r, core: [] }).trim();
+  recallSection(r: Recall, scope?: ReadScope): string {
+    return this.promptSection({ ...r, core: [] }, scope).trim();
   }
 
-  promptSection(r: Recall): string {
+  promptSection(r: Recall, scope?: ReadScope): string {
     const tz = this.tz;
     // 英文账号用英文标题和说明（记忆内容本身按写下时的语言）
     const en = this.lang === "en";
@@ -650,8 +661,8 @@ export class MemoryService {
         const src = en
           ? (c.chunk.source === "document" ? `document "${c.chunk.title}"` : c.chunk.source === "note" ? `note "${c.chunk.title}"` : c.chunk.title)
           : (c.chunk.source === "document" ? `文档「${c.chunk.title}」` : c.chunk.source === "note" ? `笔记「${c.chunk.title}」` : c.chunk.title);
-        s += en ? `\n[${i + 1}] Source: ${src}, ${ymd(c.chunk.created, tz)}\n${c.chunk.content}`
-          : `\n[${i + 1}] 来源：${src}，${ymd(c.chunk.created, tz)}\n${c.chunk.content}`;
+        s += en ? `\n[${i + 1}] Source: ${src}, ${ymd(c.chunk.created, tz)}${readHint(c.chunk, scope)}\n${c.chunk.content}`
+          : `\n[${i + 1}] 来源：${src}，${ymd(c.chunk.created, tz)}${readHint(c.chunk, scope)}\n${c.chunk.content}`;
       });
     }
     if (s) {
@@ -2174,14 +2185,14 @@ export class MemoryService {
     return [
       {
         name: "memory_search",
-        description: "搜索用户的记忆、以前的对话和用户发过的文档。系统已自动附上最相关的几条；需要更多细节、查找以前聊过的内容或文档原文时再用。",
+        description: "搜索用户的记忆、以前的对话和用户发过的文档。系统已自动附上最相关的几条；检索只覆盖已入库的片段。需要核对全文或查找未命中的关键词时，按结果中的 note_read 或 read_attachment 入口用 query 搜索原文。",
         schema: Schema.object({
           query: Schema.string("要找什么，用一句完整的话描述效果最好"),
           scope: Schema.enumString(["all", "memories", "conversations", "documents"], "范围：all 全部（默认）、memories 记忆、conversations 以前的对话、documents 文档"),
           limit: Schema.number("返回条数，默认 8，最多 20"),
         }, ["query"]),
         where: "server",
-        run: async (args) => {
+        run: async (args, ctx) => {
           const q = argString(args, "query");
           if (!q) throw new ToolError("query 为空");
           const s = argString(args, "scope") ?? "all";
@@ -2189,6 +2200,9 @@ export class MemoryService {
           const limit = Math.min(Math.max(Math.trunc(argNumber(args, "limit") ?? 8), 1), 20);
           const { hits, degraded } = await this.search(q, { scope, limit });
           if (hits.length === 0) return { text: "没有找到相关内容。" };
+          const readable = hits.some(h => h.chunk?.source === "document" && h.chunk.convID === ctx.convId)
+            ? { convId: ctx.convId, uploads: new Set(ctx.attachments().filter(a => isChatUpload(a, ctx.userId)).map(a => a.id)) }
+            : undefined;
           let out = degraded ? `（${degraded}）\n` : "";
           hits.forEach((h, i) => {
             if (h.memory) {
@@ -2196,7 +2210,7 @@ export class MemoryService {
             } else if (h.chunk) {
               const c = h.chunk;
               const src = c.source === "document" ? `文档「${c.title}」` : c.source === "note" ? `笔记「${c.title}」` : c.title;
-              out += `\n${i + 1}. [${src}，${ymd(c.created, tz())}]\n${c.content}`;
+              out += `\n${i + 1}. [${src}，${ymd(c.created, tz())}${readHint(c, readable)}]\n${c.content}`;
             }
             out += `\n   相关度：${h.score.toFixed(2)}`;
           });

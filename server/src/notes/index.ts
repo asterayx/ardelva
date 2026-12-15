@@ -16,7 +16,10 @@ import { noteTools } from "./tools";
 import { fmtSize } from "./formatSize";
 import { derivedFields, metadata, readManifest } from "./manifest";
 import { EntityIndex } from "./entities";
-import type { AgentToolDef } from "../tool";
+import { preparePages } from "../tools/document";
+import { decodeText } from "../attach";
+import { parseDocument, type CaptureDocument, type DocumentData } from "../attach/document";
+import type { AgentToolDef, ToolContext } from "../tool";
 import { truncate } from "../tool";
 import type { Attachment, ChatMessage, Conversation, MessageContext, OutputFile } from "../protocol";
 import { merge3 } from "./merge";
@@ -35,6 +38,8 @@ import { DEFAULT_TEMPLATES, DEFAULT_TEMPLATES_EN, OBSOLETE_TEMPLATES, dailyPath,
 import { importReport } from "./importReport";
 import { ImportError, importDocuments, type ImportResult, type ImportDeps } from "./importer";
 import { MAX_ATTACHMENT_BYTES, MAX_NOTE_BYTES, baseName, conflictPath, isMarkdown, linkKey, noteTitle, normalizePath, parentDir, parseLinks, parseTags, pathKey, resolveLink, rewriteLinks, safeFileName, sha256Hex } from "./paths";
+
+type CachedAttachment = Attachment & { documentKey?: string | null };
 
 type Row = {
   id: string; path: string; path_key: string | null; kind: NoteKind; rev: number; seq: number; content: string | null;
@@ -80,7 +85,7 @@ export interface NotesDeps {
   /// 本用户 Durable Object 的 ID（日历订阅地址里用，Worker 凭它找到用户）
   objectId?: () => string;
   /// 解析附件（和对话附件同一套：PDF、Office、文本、图片），结果的文件存在 R2，不随对话删除
-  extract?: (data: Uint8Array, filename: string, mimeType: string) => Promise<Attachment>;
+  extract?: (data: Uint8Array, filename: string, mimeType: string, capture: CaptureDocument) => Promise<Attachment>;
   /// 在沙盒里把排好的笔记生成 PDF（没有沙盒时不提供，网页退回浏览器打印）；失败返回 null
   pdf?: (job: PrintJob, files: { name: string; data: Uint8Array }[]) => Promise<Uint8Array | null>;
   /// 设置里的品牌（导出 PDF 用）和读品牌 Logo 文件
@@ -489,25 +494,101 @@ export class NotesService {
 
   /// 附件的解析结果（同一内容只解析一次）
   async extracted(r: Row): Promise<Attachment> {
+    const { documentKey, ...att } = await this.cachedAttachment(r);
+    return att;
+  }
+
+  private readonly extracting = new Map<string, Promise<CachedAttachment>>();
+
+  private async cachedAttachment(r: Row, forRead = false, invalidKey?: string): Promise<CachedAttachment> {
     if (r.kind !== "file" || r.deleted) throw new NoteError("附件不存在", 404);
-    if (!this.d.extract) throw new NoteError("服务器没有启用附件解析", 501);
     const c = this.d.sql.exec<{ hash: string; att: string }>("SELECT hash, att FROM note_extracts WHERE id = ?", r.id).toArray()[0];
-    if (c && c.hash === r.hash) return JSON.parse(c.att) as Attachment;
+    const cached = c?.hash === r.hash ? JSON.parse(c.att) as CachedAttachment : null;
+    // 首次读老缓存或发现派生数据损坏时重建。只替换这次读到的版本，保留历史消息引用的预览。
+    if (cached && (!forRead || !["pdf", "office"].includes(cached.kind) || cached.documentKey !== invalidKey)) return cached;
+    const key = r.id + ":" + r.hash;
+    const pending = this.extracting.get(key);
+    if (pending) return pending;
+    const task = this.extractAttachment(r, cached, c?.att).finally(() => this.extracting.delete(key));
+    this.extracting.set(key, task);
+    return task;
+  }
+
+  private async extractAttachment(r: Row, cached: CachedAttachment | null, previous?: string) {
+    if (!this.d.extract) throw new NoteError("服务器没有启用附件解析", 501);
     if (!r.blob_key) throw new NoteError("附件不存在", 404);
     const obj = await this.d.bucket.get(r.blob_key);
     if (!obj) throw new NoteError("附件文件不见了", 404);
     const data = new Uint8Array(await obj.arrayBuffer());
-    const att = await this.d.extract(data, baseName(r.path), obj.httpMetadata?.contentType ?? "application/octet-stream");
+    let document: DocumentData | undefined;
+    const fresh = await this.d.extract(data, baseName(r.path), obj.httpMetadata?.contentType ?? "application/octet-stream", doc => { document = doc; });
+    const att: CachedAttachment = cached ?? fresh;
     att.filename = baseName(r.path);
-    if (c) await this.dropExtract(c.att);
+    att.documentKey = null;
+    if (document) {
+      att.documentKey = `${this.d.blobPrefix().replace(/notes\/$/, "notes-x/")}${r.id}/read-${crypto.randomUUID()}.json`;
+      try {
+        await this.d.bucket.put(att.documentKey, new TextEncoder().encode(JSON.stringify(document)));
+      } catch (error) {
+        // 完整缓存写入失败时仍可用预览建索引，下次精读再尝试生成。
+        console.warn("note attachment cache", error);
+        delete att.documentKey;
+      }
+    }
+    if (cached) await this.dropExtract(JSON.stringify(fresh), cached);
+    // 解析期间原文件可能已被替换或删除，不让慢请求覆盖新版本。
+    const live = this.byId(r.id);
+    if (!live || live.deleted || live.hash !== r.hash) {
+      await this.dropExtract(JSON.stringify(att), safeJSON<Attachment | null>(previous ?? null, null) ?? undefined);
+      throw new NoteError("附件已变更，请重新读取");
+    }
     this.d.sql.exec("INSERT OR REPLACE INTO note_extracts (id, hash, att) VALUES (?, ?, ?)", r.id, r.hash, JSON.stringify(att));
+    if (previous) await this.dropExtract(previous, att);
     return att;
   }
 
-  private async dropExtract(raw: string | null | undefined) {
-    const a = safeJSON<Attachment | null>(raw ?? null, null);
-    const keys = a ? [a.fileKey, a.textKey, ...(a.imageKeys ?? [])].filter((k): k is string => !!k) : [];
+  private async dropExtract(raw: string | null | undefined, keep?: CachedAttachment) {
+    const files = (a?: CachedAttachment | null) => a ? [a.fileKey, a.textKey, a.documentKey, ...(a.imageKeys ?? [])] : [];
+    const retained = files(keep);
+    const keys = files(safeJSON<CachedAttachment | null>(raw ?? null, null)).filter((k): k is string => !!k && !retained.includes(k));
     if (keys.length) await this.d.bucket.delete(keys).catch(() => undefined);
+  }
+
+  async readable(r: Row, args: Record<string, unknown>, ctx: ToolContext) {
+    const result = await this.readAttachment(r, args, ctx);
+    const live = this.byId(r.id);
+    if (!live || live.deleted || live.rev !== r.rev) throw new NoteError("附件已变更，请重新读取");
+    return result;
+  }
+
+  private async readAttachment(r: Row, args: Record<string, unknown>, ctx: ToolContext) {
+    let att = await this.cachedAttachment(r, true);
+    if (att.documentKey === undefined && ["pdf", "office"].includes(att.kind))
+      throw new NoteError("无法保存完整解析结果，请稍后重试");
+    if (att.kind === "text" && r.blob_key) {
+      const obj = await this.d.bucket.get(r.blob_key);
+      if (!obj) throw new NoteError("附件文件不见了", 404);
+      return { att, text: decodeText(new Uint8Array(await obj.arrayBuffer()), att.filename) };
+    }
+    if (att.documentKey) {
+      const load = async (key: string) => {
+        const obj = await this.d.bucket.get(key);
+        return obj ? parseDocument(await obj.text()) : undefined;
+      };
+      let text = await load(att.documentKey);
+      if (!text) {
+        att = await this.cachedAttachment(r, true, att.documentKey);
+        text = att.documentKey ? await load(att.documentKey) : undefined;
+      }
+      if (!text || !att.documentKey) throw new NoteError("找不到附件的完整解析结果");
+      if (r.blob_key && await preparePages(text, args, () => ctx.readBlob(r.blob_key!), ctx.docDeps?.())) {
+        const live = this.byId(r.id);
+        if (!live || live.deleted || live.rev !== r.rev) throw new NoteError("附件已变更，请重新读取");
+        await this.d.bucket.put(att.documentKey, new TextEncoder().encode(JSON.stringify(text)));
+      }
+      return { att, text };
+    }
+    return this.attachmentText(r);
   }
 
   /// 附件里的文字（给 note_read 和知识库）；没有文字时返回 null

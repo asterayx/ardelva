@@ -230,6 +230,11 @@ export class Store {
     };
   }
 
+  conversationAttachments(convId: string): NonNullable<ChatMessage["attachments"]> {
+    return this.sql.exec<{ files: string }>(`SELECT json_extract(json, '$.attachments') AS files FROM messages
+      WHERE conv_id = ? AND instr(json, '"attachments"') AND json_array_length(json, '$.attachments') > 0 ORDER BY idx`, convId).toArray()
+      .flatMap(r => JSON.parse(r.files));
+  }
   messages(convId: string): ChatMessage[] {
     return this.sql.exec<{ json: string }>("SELECT json FROM messages WHERE conv_id = ? ORDER BY idx", convId).toArray()
       .map((r) => JSON.parse(r.json));
