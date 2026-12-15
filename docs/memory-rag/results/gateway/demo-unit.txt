@@ -1,0 +1,47 @@
+✔ gateway observes header arrival only within its own async scope (65.334099ms)
+✔ only exact private model HTTPS POST endpoints count (1.482381ms)
+✔ only bounded decimal times, matching statuses and three-letter uppercase colos survive (6.71658ms)
+✔ API log records attempts normally without retaining any gateway fields (4.161412ms)
+✔ five independent tiers retain the live retrieval verdict, even with perfect gateway coverage (26.713654ms)
+✔ pair before ranking, include successful retries, preserve negative differences and failed attempt counts (16.1129ms)
+✔ report incomplete and missing origin samples without zero imputation or survivor-only tier conclusions (16.125091ms)
+✔ per-tier nearest rank is calculated on each call and each complete pair (5.028402ms)
+✔ strictly join the verified live release and reject omitted, reordered or untrusted diagnostics (34.870258ms)
+✔ CLI accepts two files or stdin and never echoes malformed records (329.634283ms)
+✔ live replay separates five tier budgets from functional and full capacity evidence (11.660931ms)
+✔ nearest-rank equality is valid, one slow recovery can still miss the deadline (11.235027ms)
+✔ wrong model or fixture, skipped tiers, failed queries and incomplete cleanup fail closed (43.244309ms)
+✔ invalid or inconsistent timing samples cannot be dropped from percentiles (16.592458ms)
+✔ CLI returns success for a complete functional trace but exposes its P95 failure (167.528274ms)
+✔ CLI rejects malformed input without echoing its contents (164.502617ms)
+✔ all five stages cover every slot, two facts and the full response (199.54123ms)
+✔ fail closed and account for attempted writes: org (2.366795ms)
+✔ fail closed and account for attempted writes: lost (5.422338ms)
+✔ fail closed and account for attempted writes: foreign (60.633989ms)
+✔ fail closed and account for attempted writes: missing (33.374468ms)
+✔ fail closed and account for attempted writes: spans (39.114008ms)
+✔ fail closed and account for attempted writes: degraded (44.964209ms)
+✔ fail closed and account for attempted writes: answer (33.002703ms)
+✔ fail closed and account for attempted writes: cleanup (114.00218ms)
+✔ times the first visible delta and waits for EOF, across fragmented UTF-8 and grouped frames (37.661332ms)
+✔ coalesced delivery of all frames is allowed, but only for streamed NDJSON (3.960549ms)
+✔ no inferred first token, missing termination, late frames or partial lines (3.878561ms)
+✔ wrong visible or final answer, duplicate keys and mixed events never pass (4.981129ms)
+✔ invalid encoding, excessive size and errors after done fail without exposing input (3.500633ms)
+✔ only the diagnostic run accepts a bounded gateway sample on the final frame (4.588405ms)
+✔ Demo smoke credentials expire, cannot select a member or open a session (53.639618ms)
+✔ 50 temporary Demo identities have separate user objects and one absolute expiry (493.91925ms)
+✔ Demo search timing requires a verified user both before and after the search (43.593142ms)
+✔ concurrent Demo timings require successful query embedding and reranking under their own spans (4.132021ms)
+✔ only the active search returns its own gateway samples alongside the original timing (1.186156ms)
+✔ streaming ask snapshots at successful completion only, without modifying visible deltas (6.737881ms)
+✔ 分段耗时：嵌套、出错、并行、外部请求挂在所在段下 (23.57738ms)
+✔ 不在任何一轮里时 span 只执行函数 (0.515422ms)
+ℹ tests 39
+ℹ suites 0
+ℹ pass 39
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1494.133803

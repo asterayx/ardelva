@@ -1,11 +1,12 @@
 // Only the streaming /api/ask protocol in src/assist.ts. The caller keeps
 // its request deadline active until EOF, even after the done frame arrives.
+import {gatewayCalls} from "./gateway.mjs";
 const limit = 16 * 1024; // Short synthetic answers, including all frame overhead.
 function check(ok) {
   if (!ok) throw Error();
 }
 
-export async function readAnswer(response, expected) {
+export async function readAnswer(response, expected, diagnostic=false) {
   let reader;
   try {
     reader = response.body.getReader();
@@ -14,7 +15,7 @@ export async function readAnswer(response, expected) {
     check(typeof expected === "string" && expected.trim().length > 0);
 
     const decoder = new TextDecoder("utf-8", {fatal:true});
-    let bytes = 0, pending = "", visible = "", finished = false, firstAt;
+    let bytes = 0, pending = "", visible = "", finished = false, firstAt, gateway;
     for (;;) {
       const {done,value} = await reader.read();
       if (done) break;
@@ -40,14 +41,15 @@ export async function readAnswer(response, expected) {
           check(event.progress.length === 2 && Number.isSafeInteger(n) && Number.isSafeInteger(total) &&
             n >= 0 && total > 0 && n <= total);
         } else {
-          check(keys === 2 && event.done === true && typeof event.text === "string");
+          if (diagnostic) gateway = gatewayCalls(event.gateway, ["llm"]);
+          check(keys === (diagnostic ? 3 : 2) && event.done === true && typeof event.text === "string");
           check(firstAt !== undefined && visible.trim() === expected.trim() && event.text.trim() === expected.trim());
           finished = true;
         }
       }
     }
     check(pending + decoder.decode() === "" && finished);
-    return {firstAt,doneAt:performance.now()};
+    return {firstAt,doneAt:performance.now(),...(diagnostic ? {gateway} : {})};
   } catch {
     // Parse, abort and transport exceptions can all contain response text.
     // Cancellation must not wait on an unresponsive producer.

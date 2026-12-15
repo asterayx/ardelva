@@ -1,0 +1,29 @@
+✔ split SSE lines are reassembled and reasoning is copied, not client_enqueue_failed (57.788576ms)
+✔ a slow client does not let the origin burst run ahead of the response pump (45.505173ms)
+✔ idle keepalive is an SSE comment between real data lines, with no preamble (193.728416ms)
+✔ origin abort-like stream errors are cf_to_server and do not throw the invocation (3.149937ms)
+✔ client cancel is client_to_cf exactly once (22.200871ms)
+✔ a connect error whose message says aborted is still cf_to_server (1.120644ms)
+✔ request.signal abort during connect is client_to_cf (1.514455ms)
+✔ JSON responses copy message.reasoning and do not clobber reasoning_content (3.93141ms)
+✔ non-JSON passthrough waits for the body before recording duration (31.133089ms)
+✔ completed origin 5xx is cf_to_server and local routes stay local (1.920365ms)
+✔ CRLF events, existing reasoning_content, and non-JSON data lines pass through (1.140957ms)
+✔ tg /v1 uses the t origin and unknown hosts keep the t default (1.236122ms)
+✔ WebSocket upgrades preserve the origin response and socket without body wrapping (0.749127ms)
+✔ a refused WebSocket upgrade retains the normal HTTP error path (0.557512ms)
+✔ telemetry redirects stay on the gateway host and do not follow inside the worker (1.522957ms)
+✔ telemetry login rewrites absolute origin URLs and cookies onto the gateway host (1.813707ms)
+✔ telemetry JSON is host-rewritten and not passed through the reasoning patch (1.019029ms)
+✔ telemetry subpaths proxy static assets and near-miss paths stay 404 (1.499872ms)
+✔ config trailing-slash redirect stays on the gateway and is not followed (0.95346ms)
+✔ config page rewrites absolute origin links and keeps relative downloads (0.853603ms)
+✔ config files proxy bytes and disposition, and near-miss paths stay worker 404s (2.85717ms)
+ℹ tests 21
+ℹ suites 0
+ℹ pass 21
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 392.731866
