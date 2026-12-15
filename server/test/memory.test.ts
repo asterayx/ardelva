@@ -1,3 +1,4 @@
+import { readAttachmentTool } from "../src/tools/attachments";
 // 记忆系统测试：node:sqlite 模拟 SqlStorage，本地 HTTP 服务模拟 /embeddings 和 /rerank，complete() 返回预设的 JSON。
 // 运行：npx tsx --test test/memory.test.ts
 import { test, before, after } from "node:test";
@@ -423,6 +424,33 @@ const DOC = [
   "第三部分：招聘。" + "下季度计划招聘五名后端工程师和两名设计师，预算已经批准。".repeat(18),
 ].join("\n");
 
+test("个人 RAG 命中后按当前对话附件 ID 核对原文，不串同名文件，不扩大索引", async () => {
+  const h = harness();
+  const a: Attachment = { id: "draft", filename: "合同.txt", kind: "text", mimeType: "text/plain",
+    fileKey: "u/U/att/f/合同.txt", textKey: "u/U/att/f/合同.txt.txt" };
+  h.texts.set(a.textKey!, "青岚合同交付计划".repeat(15));
+  await h.svc.indexDocument(a, "C");
+  const search = h.svc.tools().find(t => t.name === "memory_search")!;
+  const ctx = { userId: "U", convId: "C", attachments: () => [a, { ...a, id: "other" }],
+    readBlob: async (key: string) => key === a.fileKey ? new TextEncoder().encode("甲".repeat(200050) + "终版标记") : null,
+  } as unknown as ToolContext;
+  const args = { scope: "documents", query: "青岚合同交付计划" };
+  const result = (await search.run!(args, ctx)).text;
+  assert.match(result, /read_attachment\(attachment_id="draft"\)/);
+  assert.doesNotMatch(result, /终版标记|attachment_id="other"/);
+  const recall = await h.svc.recall("C", args.query);
+  assert.match(h.svc.recallSection(recall, { convId: "C", uploads: new Set([a.id]) }), /read_attachment/);
+  assert.doesNotMatch(h.svc.recallSection(recall, { convId: "C", uploads: new Set() }), /read_attachment/);
+  for (const change of [{ convId: "other" }, { userId: "other" }, { attachments: () => [] }])
+    assert.doesNotMatch((await search.run!(args, { ...ctx, ...change })).text, /read_attachment/);
+  const count = snapshot(h).documents[0].chunks;
+  const id = /attachment_id="([^"]+)"/.exec(result)![1];
+  assert.match((await readAttachmentTool.run!({ attachment_id: id, query: "终版标记" }, ctx)).text, /第 1 行 .*终版标记/);
+  assert.equal(snapshot(h).documents[0].chunks, count);
+  await h.svc.indexNote("N", "资料/样本.pdf", "项目交付核对资料".repeat(10));
+  assert.match((await search.run!({ ...args, query: "项目交付核对资料" }, ctx)).text, /note_read\(path="资料\/样本.pdf"\)/);
+});
+
 test("对话片段和文档入库（上下文增强），检索文档片段", async () => {
   const h = harness();
   h.texts.set("r2/text/att1", DOC);
@@ -496,10 +524,11 @@ test("indexConversations / contextualDocs 关闭", async () => {
   assert.equal(snapshot(h).conversationChunks, 0);
   assert.ok(snapshot(h).documents[0].chunks >= 2);
   assert.equal(h.calls.filter((c) => c.system === chunkContextSystem || c.system === docSummarySystem).length, 0);
-  // 太短的文档不入库
+  // 短文档也可能只含一条编号，需要进入全文检索
   h.texts.set("short", "很短的文字");
   await h.svc.queueDocument({ id: "B", filename: "s.txt", textKey: "short" });
-  assert.equal(snapshot(h).documents.length, 1);
+  assert.equal(snapshot(h).documents.length, 2);
+  assert.ok((await h.svc.search("很短的文字", { scope: "documents", localOnly: true })).hits.some(h => h.chunk?.sourceID === "B"));
 });
 
 test("backfillConversations 把历史对话逐轮入库", async () => {

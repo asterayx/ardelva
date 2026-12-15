@@ -172,9 +172,9 @@ export interface Attachment {
   filename: string;
   mimeType: string;
   summary?: string | null;
-  /// R2 key：原文件（图片、PDF 才需要）
+  /// R2 key：原文件（旧版客户端上传的附件可能缺失）
   fileKey?: string | null;
-  /// R2 key：提取出的文字
+  /// R2 key：提取出的文字预览，长文档通过 read_attachment 读完整内容
   textKey?: string | null;
   /// R2 key：派生图片（JPEG）
   imageKeys?: string[] | null;

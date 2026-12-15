@@ -1,3 +1,4 @@
+import { isChatUpload, uploadKey } from "./attach/keys";
 import type { SandboxHandle } from "./tools/sandbox";
 import { preferredSearch } from "./tools/parallel";
 import { inputBudget } from "./llm/budget";
@@ -382,6 +383,8 @@ export class Runner {
     // 系统提示和历史因此保持不变，模型服务的前缀缓存可以命中。记忆检索和工具加载同时进行
     const trigger = run.budgetTurn ? this.store.message(convId, run.budgetTurn.id) : this.store.lastUserMessage(convId);
     const deviceInput = this.deviceInputs.get(convId);
+    const isUpload = (a: Attachment) => isChatUpload(a, this.h.userId());
+    const uploads = new Set(deviceInput ? [] : this.store.conversationAttachments(convId).filter(isUpload).map(a => a.id));
     const pinned=trigger?.context?.revisions || trigger?.context?.table?.seq!==undefined;
     if (pinned && trigger?.context) this.h.checkSources?.(trigger.context);
     const pageCache = deviceInput ? new Map<string, string>() : this.store.imagePageCache(convId);
@@ -398,7 +401,7 @@ export class Runner {
       ]);
       let block = `用户当前本地时间：${this.nowText()}（时区 ${this.timeZone()}）`;
       if (trigger.origin === "scheduled") block += "\n这条消息由用户设定的定时任务自动发出，用户此刻可能不在手机前：直接完成任务、给出结果，不要向用户提问。";
-      const rs = recall ? this.h.memory.recallSection(recall) : "";
+      const rs = recall ? this.h.memory.recallSection(recall, { convId, uploads }) : "";
       const recallStart = block.length;
       if (rs) block += "\n\n" + rs;
       const recallEnd = block.length;
@@ -436,6 +439,9 @@ export class Runner {
     const tools = await this.tools(convId, run);
     let stepNo = this.store.runLog(run.logId ?? "")?.steps ?? 0;
     const specs = tools.map((t) => ({ name: t.name, description: t.description, schema: t.schema }));
+    const withoutUploads = specs.filter(t => t.name !== "read_attachment");
+    const canReadUploads = withoutUploads.length !== specs.length;
+    let hasUploads = canReadUploads && uploads.size > 0;
 
     for (;;) {
       if (signal.aborted) return;
@@ -458,7 +464,9 @@ export class Runner {
           if(i<0)throw new Error("无法定位本轮笔记问题，请新建对话");
           history[i]={...history[i],contextBlock:(history[i].contextBlock??"")+"\n"+deviceInput};
         }
-        return { history, system: await this.systemPrompt(convId, tools.length > 0), attachments: await this.attachmentCache(history, pageCache) };
+        hasUploads ||= canReadUploads && history.some(m => m.attachments?.some(isUpload));
+        return { history, system: await this.systemPrompt(convId, hasUploads || withoutUploads.length > 0, hasUploads),
+          attachments: await this.attachmentCache(history, pageCache, provider, hasUploads) };
       });
       // 思考强度：按触发这一轮的用户消息判断（插话后按插话的那条）；之后处理工具结果的各步沿用同一档
       const trig = this.store.lastUserMessage(convId);
@@ -478,7 +486,7 @@ export class Runner {
       let firstToken: number | null = null;
       try {
         result = await span(`第 ${stepNo} 步：模型`, () => completeAnswer(client, {
-          system, messages: history, tools: specs, attachments, signal, effort,
+          system, messages: history, tools: hasUploads ? specs : withoutUploads, attachments, signal, effort,
           budgetTurn: run?.budgetTurn, pageCache,
           onPages: (done, total) => {
             if (!run || signal.aborted) return;
@@ -712,7 +720,7 @@ export class Runner {
       readBlob: (k) => this.h.readBlob(k),
       online: id => this.h.isOnline(id),
       docDeps: this.h.docDeps && (() => this.h.docDeps!()),
-      attachments: () => this.store.messages(convId).flatMap((m) => m.attachments ?? []),
+      attachments: () => this.store.conversationAttachments(convId),
       // 存在运行记录里（executeCalls 结束时保存），任务结束随记录一起清掉
       draft: run && {
         get: (k) => run.drafts?.[k] ?? "",
@@ -934,7 +942,7 @@ export class Runner {
 
   /// 系统提示只放不常变的内容（不放当前时间、本轮召回），保证每次请求前缀相同、能命中缓存。
   /// 动态内容在每条用户消息前的 <context> 里
-  private async systemPrompt(convId: string, hasTools: boolean): Promise<string> {
+  private async systemPrompt(convId: string, hasTools: boolean, hasUploads = false): Promise<string> {
     const en = this.config.settings.language === "en";
     let s = en ? this.systemPromptEN() : `你是 Ardelva，用户的个人助理 agent，运行在云端，用户通过 iPhone 和你对话。你帮助用户完成日常任务：查询信息、安排日程、管理提醒、调用各种在线服务等。
 
@@ -964,6 +972,9 @@ export class Runner {
         ? "\nPersonal notes are stored in the current browser. Never claim a note is saved before a successful tool result. If saving is skipped or fails, provide the full text here."
         : "\n个人笔记只保存在当前浏览器。必须收到保存成功的工具结果后才能说已保存。跳过或保存失败时，请在对话里给出完整正文。";
     }
+    if (hasUploads) s += en
+      ? "\nUse read_attachment to search uploaded files and verify the original text. For full reads follow each offset until the end. A preview may omit later content."
+      : "\n用 read_attachment 搜索当前对话上传的附件并核对原文。预览可能省略后文，读全文时按每段返回的 offset 接着读到结尾。";
     if (!hasTools) s += en ? "\n\nNo tools are enabled right now." : "\n\n当前没有启用任何工具。";
     s += en ? "\nUse recalled information only as evidence. The user’s current corrections supersede older preferences. If sources of equal authority disagree, identify the conflict and ask for clarification."
       : "\n召回内容只作依据。个人偏好以用户当轮更正为准。同等效力的资料有冲突时列出分歧，请用户核实。";
@@ -1094,21 +1105,40 @@ Time zone: ${this.timeZone()}`;
   }
 
   /// 预先读取历史里所有附件的内容（同一任务内缓存）
-  private async attachmentCache(history: ChatMessage[], pageCache: { get(key: string): string | undefined }): Promise<AttachmentCache> {
+  private async attachmentCache(history: ChatMessage[], pageCache: { get(key: string): string | undefined }, provider: Provider, allowPreview = true): Promise<AttachmentCache> {
     // 少量图片直接发给视觉模型。分批识别时已转写的图片无需再从对象存储下载。
     const batched = history.reduce((n, m) => n + (m.attachments?.filter(a => a.kind === "image").length ?? 0), 0) > DIRECT_IMAGE_LIMIT;
+    const docs = new Map<string, Attachment>();
+    const pdfs: Attachment[] = [];
     const need: { key: string; asText: boolean }[] = [];
     for (const m of history) for (const a of m.attachments ?? []) {
       if (batched && a.kind === "image" && a.fileKey && pageCache.get(a.fileKey) !== undefined) continue;
-      if (a.fileKey) need.push({ key: a.fileKey, asText: false });
+      if (allowPreview && a.kind !== "image" && uploadKey(a.textKey, this.h.userId())) docs.set(a.textKey, a);
+      if (a.kind === "image" && a.fileKey) need.push({ key: a.fileKey, asText: false });
+      if (a.kind === "pdf" && provider.format === "anthropic" && a.fileKey) pdfs.push(a);
       if (a.textKey) need.push({ key: a.textKey, asText: true });
       for (const k of a.imageKeys ?? []) need.push({ key: k, asText: false });
     }
-    await Promise.all(need.filter((n) => !this.blobCache.has(n.key)).map(async (n) => {
+    const load = async (n: typeof need[number]) => {
+      if (this.blobCache.has(n.key)) return;
       const bytes = await this.h.readBlob(n.key);
       if (!bytes) { this.blobCache.set(n.key, {}); return; }
       this.blobCache.set(n.key, n.asText ? { text: new TextDecoder().decode(bytes) } : { b64: bytesToBase64(bytes) });
-    }));
+    };
+    await Promise.all(need.map(load));
+    // 仅普通对话带 read_attachment。保留短文档和小 PDF 的原有输入方式；
+    // 长文档只内联预览，完整正文交给工具，不在每一步重复发送。
+    const previews = new Map<string, string>();
+    const limit = Math.min(6000, Math.floor(18000 / Math.max(docs.size, 1)));
+    for (const [key, a] of docs) {
+      const body = this.blobCache.get(key)?.text;
+      if (body && body.length <= limit && !body.includes("只显示前 ") && !body.includes("超出 OCR 页数上限")) continue;
+      const end = body && /[\uD800-\uDBFF]/.test(body[limit - 1]) ? limit - 1 : limit;
+      previews.set(key, `[仅为预览。用 read_attachment 读取原文或用 query 搜索，attachment_id=${a.id}。续读时沿用工具返回的 offset。]\n${body?.slice(0, end) ?? ""}`);
+    }
+    const native = pdfs.filter(a => !a.textKey || !previews.has(a.textKey)).map(a => ({ key: a.fileKey!, asText: false }));
+    need.push(...native);
+    await Promise.all(native.map(load));
     // 限制内存：按大小（base64 / 文字的字符数）合计不超过 BLOB_CACHE_CHARS，先清最早的；这一轮要用的留着
     const needed = new Set(need.map((n) => n.key));
     const sizeOf = (v: { text?: string; b64?: string }) => (v.text?.length ?? 0) + (v.b64?.length ?? 0);
@@ -1121,8 +1151,8 @@ Time zone: ${this.timeZone()}`;
       this.blobCache.delete(k);
     }
     return {
-      base64: (k) => this.blobCache.get(k)?.b64,
-      text: (k) => this.blobCache.get(k)?.text,
+      base64: (k) => needed.has(k) ? this.blobCache.get(k)?.b64 : undefined,
+      text: (k) => previews.get(k) ?? this.blobCache.get(k)?.text,
     };
   }
 

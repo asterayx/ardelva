@@ -82,11 +82,11 @@ export function matchTerm(term: string) {
   return '"' + encoded(term) + '"';
 }
 
-export function lookup(db: SqlStorage, source: Source, query: string, mode: "any" | "exact" = "any") {
+export function lookup(db: SqlStorage, source: Source, query: string, mode: "any" | "exact" | "all" = "any") {
   if (!initPostings(db, source) || !ready(db, source)) return null;
-  const words = terms(query).filter(t => mode === "any" || t.startsWith("=")).slice(0, 24);
+  const words = terms(query).filter(t => mode !== "exact" || t.startsWith("=")).slice(0, 24);
   if (!words.length) return null;
   const idx = source + "_fts";
   return {sql: `SELECT rowid FROM ${idx} WHERE ${idx} MATCH ?`,
-    bindings: [words.map(matchTerm).join(" OR ")]};
+    bindings: [words.map(matchTerm).join(mode === "all" ? " AND " : " OR ")]};
 }

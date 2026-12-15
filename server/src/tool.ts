@@ -87,7 +87,9 @@ export const argBool = (a: Record<string, unknown>, k: string): boolean | undefi
   return undefined;
 };
 
-export function truncate(s: string, max = 20000): string {
+export const TOOL_RESULT_CHARS = 20_000;
+
+export function truncate(s: string, max = TOOL_RESULT_CHARS): string {
   if (s.length <= max) return s;
   return s.slice(0, max) + `\n…[内容过长，已截断，原长度 ${s.length} 字符]`;
 }

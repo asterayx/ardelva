@@ -7,6 +7,11 @@ import {
   conflictPath, linkKey, noteTitle, normalizePath, parseLinks, parseTags, resolveLink, rewriteLinks,
 } from "../src/notes/paths";
 import { NotesService, type NotesDeps } from "../src/notes/index";
+import { ZipWriter } from "../src/export/zip";
+import { makeFile } from "../src/export";
+import { processAttachment } from "../src/attach";
+import { truncate } from "../src/tool";
+import { makePDF } from "./fixtures.mjs";
 import { fakeSql } from "./memory-helpers";
 import { DEFAULT_TEMPLATES, noteSettings } from "../src/notes/template";
 
@@ -714,6 +719,218 @@ test("回收站 HTTP 接口；删除工具说明进回收站", async () => {
   const del = s.tools().find((t) => t.name === "note_delete")!;
   await s.saveMd({ path: "b.md", content: "乙", baseRev: 0 }, null);
   assert.match((await del.run!({ path: "b.md" }, {} as never)).text, /回收站/);
+});
+
+test("note_read：中文笔记分段不拆开表情，章节的 offset 相对该章节", async () => {
+  const { s } = service();
+  const content = "文".repeat(999) + "📝\n# 交期\n" + "甲".repeat(1500) + "交付完成\n# 其他\n别的章节";
+  await s.saveMd({ path: "报告.md", content, baseRev: 0 }, null);
+  const read = s.tools().find((t) => t.name === "note_read")!;
+  const first = await read.run!({ path: "报告", max_chars: 1000 }, {} as never);
+  assert.match(first.text, /文\n…\[后面还有 .*offset=999 继续读/);
+  const next = await read.run!({ path: "报告", offset: "999" }, {} as never);
+  assert.match(next.text, /\n\n📝\n# 交期/);
+  const section = await read.run!({ path: "报告#交期", offset: 1400 }, {} as never);
+  assert.match(section.text, /甲交付完成/);
+  assert.doesNotMatch(section.text, /别的章节/);
+});
+
+test("note_read：长 PDF 经过运行器截断后仍可按 offset 无遗漏地读完", async () => {
+  const pages = Array.from({ length: 48 }, (_, i) => `Page-${i + 1} ${"abcdefghi".repeat(100)} end`);
+  const expected = pages.map((t, i) => `--- 第 ${i + 1} 页 ---\n${t}`).join("\n\n");
+  await checkPagedAttachment("资料/长文.pdf", makePDF(pages, 8000), "application/pdf", expected);
+});
+
+test("note_read：长 Word 按段落、PPT 按演示顺序分段读到最后一页", async () => {
+  const lines = Array.from({ length: 100 }, (_, i) => `段落${i + 1}${"内容".repeat(200)}`);
+  const doc = makeFile("docx", { title: "报告", content: lines.join("\n\n") });
+  await checkPagedAttachment("报告.docx", doc.bytes, doc.mimeType, lines.join("\n\n"));
+
+  const slides = lines.map((line, i) => ({ title: `汇报${i + 1}`, bullets: [line] }));
+  const ppt = makeFile("pptx", { title: "汇报", content: "", slides });
+  const expected = slides.map((slide, i) => `## 第 ${i + 1} 页\n${slide.title}\n${lines[i]}\n${i + 1}`).join("\n\n");
+  await checkPagedAttachment("汇报.pptx", ppt.bytes, ppt.mimeType, expected);
+});
+
+test("note_read：长 Excel 跨工作表续读到最后一个单元格", async () => {
+  const sheets = ["销售", "库存"].map(name => ({
+    name, rows: Array.from({ length: 1500 }, (_, i) => [`${name}记录${i + 1}`, i + 1]),
+  }));
+  const book = makeFile("xlsx", { title: "汇总", content: "", sheets });
+  const expected = sheets.map(({ name, rows }) => {
+    const lines = rows.map(([label, n]) => `| ${label} | ${n} |`);
+    lines.splice(1, 0, "| --- | --- |");
+    return `## 工作表：${name}（1500 行 × 2 列）\n${lines.join("\n")}`;
+  }).join("\n\n");
+  await checkPagedAttachment("汇总.xlsx", book.bytes, book.mimeType, expected);
+});
+
+function documentService(index?: NotesDeps["index"]) {
+  const sql = fakeSql();
+  let calls = 0;
+  const { s, b } = service({
+    ...(index && { index }),
+    extract: async (data, name, type, capture) => processAttachment(data, name, type, {
+      capture,
+      newId: () => String(++calls), sandbox: () => null,
+      put: async (key, value) => {
+        key = `u/U/notes-x/${calls}/${key}`;
+        await b.bucket.put(key, (typeof value === "string" ? new TextEncoder().encode(value) : value) as never);
+        return key;
+      },
+    }),
+  }, sql);
+  const tool = s.tools().find((t) => t.name === "note_read")!;
+  const read = async (path: string, args = {}) => (await tool.run!({ path, ...args }, {} as never)).text;
+  return { s, b, tool, read, calls: () => calls, sql };
+}
+
+async function checkPagedAttachment(path: string, bytes: Uint8Array, mimeType: string, expected: string) {
+  const { s, tool: read, calls } = documentService();
+  await s.saveBlob(path, bytes, mimeType, null);
+  let offset = 0;
+  for (let i = 0; i < 10; i++) {
+    const result = await read.run!({ path, offset, max_chars: 100000 }, {} as never);
+    const text = truncate(result.text);
+    const next = /用 offset=(\d+) 继续读/.exec(text);
+    const end = next ? Number(next[1]) : expected.length;
+    assert.ok(end > offset && end - offset <= 18000, text.slice(-100));
+    assert.equal(text, result.text);
+    assert.ok(text.includes(`第 ${offset}–${end} 字）\n\n${expected.slice(offset, end)}\n`));
+    offset = end;
+    if (!next) {
+      assert.match(text, /已读到结尾/);
+      break;
+    }
+  }
+  assert.equal(offset, expected.length);
+  assert.equal(calls(), 1);
+  assert.ok("offset" in (read.schema.properties as object));
+}
+
+test("笔记附件索引和原文搜索都覆盖 20 万字符预览后的正文", async () => {
+  const chunks: string[] = [];
+  const { s, read, calls } = documentService(async (_id, _path, text) => { chunks.push(text); });
+  const path = "计划.txt";
+  const prefix = "甲".repeat(60000);
+  const content = prefix + "中段内容" + "乙".repeat(150000) + "末尾标记";
+  await s.saveBlob(path, new TextEncoder().encode(content), "text/plain", null);
+  await s.flushIndex();
+  assert.deepEqual(chunks, [`附件「${path}」\n\n${content}`]);
+  assert.match(await read(path, { query: "末尾标记" }), /第 1 行 .*末尾标记/);
+  await s.flushIndex();
+  assert.equal(chunks.length, 1);
+  assert.equal(calls(), 1);
+});
+
+test("note_read：完整缓存损坏后依原件补建，保留原预览", async () => {
+  const { s, b, read, calls, sql } = documentService();
+  const path = "归档.docx";
+  const doc = makeFile("docx", { title: "归档", content: "核对原件" });
+  const saved = await s.saveBlob(path, doc.bytes, doc.mimeType, null);
+  const preview = await s.extracted(s.find({ path })!);
+  const cache = () => JSON.parse(sql.exec<{ att: string }>("SELECT att FROM note_extracts WHERE id=?", saved.id).toArray()[0].att);
+  const broken = cache().documentKey;
+  b.m.get(broken)!.data = new TextEncoder().encode("{");
+  assert.match(await read(path), /核对原件/);
+  assert.ok(!b.m.has(broken));
+  assert.ok(b.m.has(cache().documentKey));
+  assert.ok(b.m.has(preview.textKey!));
+  assert.equal(calls(), 2);
+});
+
+test("note_read：Word 超过预览上限仍能搜到，按章节、段落读；旧缓存更新，换文件后不读旧内容", async () => {
+  const { s, b, read, calls, sql } = documentService();
+  const path = "报告.docx";
+  const content = "开头\n\n" + "甲".repeat(500).concat("\n\n").repeat(400) + "# 交付\n\n最终期限 ABC\n\n# 附录\n\n其他";
+  const doc = makeFile("docx", { title: "报告", content });
+  const saved = await s.saveBlob(path, doc.bytes, doc.mimeType, null);
+  const row = s.find({ path })!;
+  const preview = await s.attachmentText(row);
+  assert.doesNotMatch(preview.text!, /最终期限/);
+  assert.ok(!("documentKey" in preview.att));
+  // 模拟只有旧版预览的线上缓存
+  sql.exec("UPDATE note_extracts SET att=? WHERE id=?", JSON.stringify(preview.att), saved.id);
+  const hit = await read(path, { query: "abc" });
+  assert.match(hit, /paragraphs=403 .*最终期限 ABC/);
+  assert.equal(calls(), 2);
+  assert.ok(b.m.has(preview.att.textKey!));
+  const section = await read(path + "#交付");
+  assert.match(section, /最终期限 ABC/);
+  assert.doesNotMatch(section, /附录/);
+  assert.match(await read(path, { paragraphs: "402-403" }), /# 交付\n\n最终期限 ABC/);
+  assert.match(await read(path, { offset: 200000 }), /最终期限 ABC/);
+  assert.equal(calls(), 2);
+  const prev = JSON.parse(sql.exec<{ att: string }>("SELECT att FROM note_extracts WHERE id=?", saved.id).toArray()[0].att);
+  const updated = makeFile("docx", { title: "报告", content: "新期限" });
+  await s.saveBlob(path, updated.bytes, updated.mimeType, null);
+  assert.match(await read(path), /新期限/);
+  assert.equal(calls(), 3);
+  assert.ok(!b.m.has(prev.documentKey));
+});
+
+test("note_read：PDF 和 PPT 按真实页码搜索和选择，范围内续读", async () => {
+  const { s, read, calls } = documentService();
+  const pages = Array.from({ length: 6 }, (_, i) => `ITEM-${i + 1} ${"abc".repeat(240)}`);
+  const ppt = makeFile("pptx", { title: "汇报", content: "", slides: pages.map(t => ({ title: t, bullets: ["正文"] })) });
+  await s.saveBlob("长.pdf", makePDF(pages, 8000), "application/pdf", null);
+  await s.saveBlob("长.pptx", ppt.bytes, ppt.mimeType, null);
+  for (const path of ["长.pdf", "长.pptx"]) {
+    const first = await read(path, { pages: "3-4", max_chars: 1000 });
+    assert.match(first, /ITEM-3/);
+    const offset = /offset=(\d+)/.exec(first)![1];
+    const second = await read(path, { pages: "3-4", offset });
+    assert.match(first + second, /ITEM-4/);
+    assert.doesNotMatch(first + second, /ITEM-[1256]/);
+    assert.match(await read(path, { query: "item-4" }), /pages=4/);
+    assert.match(await read(path, { pages: 5, query: "item-4" }), /未找到/);
+    await assert.rejects(read(path, { pages: "4-2" }), /页码/);
+    await assert.rejects(read(path, { pages: "7" }), /超出范围/);
+  }
+  assert.equal(calls(), 2);
+});
+
+test("note_read：Excel 第 2001 行后和 20 万字后仍能定位，限制工作表和列，搜索可续读", async () => {
+  const { s, read, calls } = documentService();
+  const rows = Array.from({ length: 2300 }, (_, i) => [`记录${i + 1}`, "说明".repeat(50), `批次${i + 1}`]);
+  const book = makeFile("xlsx", { title: "账单", content: "", sheets: [
+    { name: "明细", rows }, { name: "附录", rows: [["批次2300"]] },
+  ] });
+  const path = "账单.xlsx";
+  await s.saveBlob(path, book.bytes, book.mimeType, null);
+  const hits = await read(path, { query: "批次2300" });
+  assert.match(hits, /明细!C2300/);
+  assert.match(hits, /附录!A1/);
+  const part = await read(path, { sheet: "明细", rows: "2001-2002", columns: "b:c" });
+  assert.match(part, /B2001=说明.*C2001=批次2001/);
+  assert.match(part, /C2002=批次2002/);
+  assert.doesNotMatch(part, /附录|记录|批次200[03]/);
+  const first = await read(path, { query: "批次" });
+  const offset = /offset=(\d+)/.exec(first)![1];
+  const next = await read(path, { query: "批次", offset });
+  assert.match(next, /明细!C\d+ ｜ 批次/);
+  assert.ok(next.length <= 20000 && !next.includes("明细!C1 ｜"));
+  await assert.rejects(read(path, { sheet: "不存在" }), /可用工作表/);
+  await assert.rejects(read(path, { columns: "B:A" }), /Excel 列/);
+  await assert.rejects(read(path, { rows: 0 }), /行号/);
+  assert.equal(calls(), 1);
+});
+
+test("note_read：Excel 跳过空行仍按实际地址定位，并发只解析一次，永久删除清理缓存", async () => {
+  const { s, read, b, calls } = documentService();
+  const zip = new ZipWriter();
+  zip.add("xl/workbook.xml", '<workbook><sheets><sheet name="订单" r:id="s1"/></sheets></workbook>');
+  zip.add("xl/_rels/workbook.xml.rels", '<Relationships><Relationship Id="s1" Type="worksheet" Target="worksheets/sheet1.xml"/></Relationships>');
+  zip.add("xl/worksheets/sheet1.xml", '<worksheet><sheetData><row r="1"><c r="A1"><v>12</v></c></row><row r="4096"><c r="AA4096"><v>34567</v></c></row></sheetData></worksheet>');
+  const path = "稀疏.xlsx";
+  await s.saveBlob(path, zip.finish(), "application/octet-stream", null);
+  const [hit, value] = await Promise.all([read(path, { query: "34567" }), read(path, { rows: 4096, columns: "AA" })]);
+  assert.match(hit, /订单!AA4096/);
+  assert.match(value, /AA4096=34567/);
+  assert.equal(calls(), 1);
+  await s.remove({ path });
+  await s.purge();
+  assert.equal(b.m.size, 0);
 });
 
 test("附件作为助理输入：解析一次缓存、note_read 读文字、勾选的附件随消息发、PDF 进知识库", async () => {

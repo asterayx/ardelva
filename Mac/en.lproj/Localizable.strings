@@ -1486,6 +1486,7 @@
 "读取系统声音的格式" = "Reading the system audio format";
 "读取网页" = "Read web pages";
 "读取输出设备" = "Reading the output device";
+"读取附件" = "Read attachments";
 "调整「%@」" = "adjusted \"%@\"";
 "调用任意 HTTP API（非 GET 请求需确认）" = "Call any HTTP API (non-GET requests need approval)";
 "调用前需要我确认" = "Ask me before calling";
