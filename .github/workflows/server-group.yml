@@ -14,9 +14,13 @@ permissions:
 jobs:
   run:
     runs-on: ubuntu-latest
+    # The multi-engine groups use the browsers and OS libraries bundled together.
+    # The policy suite checks this tag against server/package-lock.json.
+    container: ${{ contains(fromJSON('["web","site","sharing"]'), inputs.group) && 'mcr.microsoft.com/playwright:v1.63.0-noble' || '' }}
     timeout-minutes: 20
     defaults:
       run:
+        shell: bash
         working-directory: server
     env:
       CHECK_GROUP: ${{ inputs.group }}
@@ -48,14 +52,35 @@ jobs:
           pip install python-docx openpyxl python-pptx
           sudo apt-get update -qq && sudo apt-get install -y -qq libjavascriptcoregtk-bin
       - run: npm ci --no-audit --no-fund
-      - name: Install only the browsers used by this group
+      - name: Identify Chromium cache
+        id: browser
+        if: inputs.group != 'api' && inputs.group != 'upgrade' && !job.container.id
         run: |
-          case "$CHECK_GROUP" in
-            api|upgrade) ;;
-            web|site|sharing) npx playwright install --with-deps --only-shell chromium firefox webkit ;;
-            *) npx playwright install --with-deps --only-shell chromium ;;
-          esac
+          version=$(node -p "require('playwright/package.json').version")
+          echo "key=pw-shell-v1-$RUNNER_OS-$ImageOS-$RUNNER_ARCH-$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        id: chromium
+        if: steps.browser.outputs.key != ''
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ steps.browser.outputs.key }}
+      - name: Check Chromium and install missing libraries if necessary
+        if: steps.browser.outputs.key != ''
+        run: node scripts/ci-chromium.mjs
+      # A full matrix has one cache writer. UI-only checks can warm it too.
+      - uses: actions/cache/save@v4
+        if: steps.chromium.outputs.cache-hit != 'true' && steps.browser.outputs.key != '' && (inputs.group == 'core' || inputs.group == 'ui')
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ steps.browser.outputs.key }}
       - name: Run selected checks
         # Keep slow package mirrors out of the browser test time limit.
         timeout-minutes: ${{ (inputs.group == 'web' || inputs.group == 'session') && 8 || 20 }}
-        run: bash scripts/ci-checks.sh "$CHECK_GROUP"
+        run: |
+          # GitHub mounts /github/home with the host user's UID. Firefox
+          # requires HOME to belong to the current user inside the image.
+          if [[ -n "${{ job.container.id }}" ]]; then
+            HOME="$(getent passwd "$(id -u)" | cut -d: -f6)"
+            export HOME
+          fi
+          bash scripts/ci-checks.sh "$CHECK_GROUP"
