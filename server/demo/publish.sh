@@ -27,6 +27,8 @@ cf workers/scripts/ardelva-demo/settings | jq -e '
 cf r2/buckets/ardelva-demo-files | jq -e '.result.name=="ardelva-demo-files"' >/dev/null
 if [[ "${GITHUB_ACTIONS:-}" == true && "$(git log -1 --format=%s)" == *'[mrag-check]'* ]]; then
   node demo/probe-release.mjs
+elif [[ "${GITHUB_ACTIONS:-}" == true && "$(git log -1 --format=%s)" == *'[mrag-live]'* ]]; then
+  node demo/probe-release.mjs --live-tiers
 elif [[ "${GITHUB_ACTIONS:-}" == true && "$(git log -1 --format=%s)" == *'[mrag-scale]'* ]]; then
   # Never take over an existing unrelated script. The test Worker has no
   # public routes and no bindings to the Demo data plane.
