@@ -2,7 +2,8 @@ import { NoteIcon } from "./notes/NoteIcon";
 import { TeamDocumentMenu } from "./TeamDocumentMenu";
 import { taskDocument } from "../../src/org/taskMarkdown";
 import { LibraryTabs } from "./notes/LibraryTabs";
-import { useLibraryTab } from "../lib/libraryNavigation";
+import { FileBreadcrumb } from "./notes/FileBreadcrumb";
+import { expandSpacePath, useLibraryTab } from "../lib/libraryNavigation";
 import {SpaceTemplatePicker} from "./notes/OrganizationTemplates";
 import { directoryOrder } from "../../src/org/spaceTypes";
 import {TablePage} from "./TableGrid";
@@ -670,7 +671,7 @@ function Room({
   ).sort(directoryOrder);
   if (s && entry) return <>
     {node}{failure}{status}
-    <Detail onTag={filterTag} onFiles={refresh} key={entry} {...{base,s,entry,native,counter,send,exit,go}}/>
+    <Detail tree={rooms && !native ? {rooms,org} : undefined} onTag={filterTag} onFiles={refresh} key={entry} {...{base,s,entry,native,counter,send,exit,go}}/>
   </>;
   const trash = (path:string) => run(async()=>{
     if (!s) return;
@@ -1253,6 +1254,7 @@ function NewItem({
   );
 }
 function Detail({
+  tree,
   onTag,
   base,
   s,
@@ -1268,6 +1270,7 @@ function Detail({
   base: string;
   s: SpaceData;
   entry: string;
+  tree?: { rooms: SpaceHome["spaces"]; org: string };
   onFiles:()=>void;
   onTag?:(tag:string)=>void;
   native: boolean;
@@ -1344,7 +1347,28 @@ function Detail({
       properties={()=>{inspect(true);setEdit(true)}} details={()=>showPanel("details")} createTask={()=>createTask(true)}/>
   </>;
   const discussion=panel==="discussion" ? <Discussion key={item.id} {...{s,item,submit,base}} canPost={rank>=1} editor={editor} close={()=>showPanel(undefined)}/> : undefined;
-  const heading=<NetworkTitle parent={parent} title={item.title} exit={exit}/>;
+  let breadcrumb: ReactNode;
+  if (tree && !isResource(item.title)) {
+    const rooms = new Map(tree.rooms.filter(room=>!room.archived).map(room=>[room.id,room]));
+    const chain: SpaceHome["spaces"] = [];
+    let room = rooms.get(s.id);
+    while (room) {
+      chain.unshift(room);
+      rooms.delete(room.id);
+      room = room.parent ? rooms.get(room.parent) : undefined;
+    }
+    if (chain.length) {
+      const file = item.home ? "README.md" : item.filename ?? documentName(item.title,item.kind);
+      const parts = [t("企业知识库"), ...chain.map(r=>r.name), ...file.split("/")];
+      breadcrumb = <FileBreadcrumb parts={parts} title={file.split("/").at(-1)!.replace(/\.md$/i,"")}
+        reveal={index=>{
+          const folder = expandSpacePath(tree.org, chain.slice(0,index).map(r=>r.id),
+            parts.slice(chain.length+1,Math.min(index+1,parts.length-1)), item.kind==="table"?"tables":"files");
+          return index === parts.length-1 ? item.id : folder;
+        }} />;
+    }
+  }
+  const heading=<NetworkTitle breadcrumb={breadcrumb} parent={parent} title={item.title} exit={exit}/>;
   return <>
     {status}{node}
     {panel==="details"&&<Modal title={t("文档属性")} onClose={()=>showPanel(undefined)} actions={<button className="btn ghost" onClick={()=>showPanel(undefined)}>{t("关闭")}</button>}>
@@ -1376,7 +1400,7 @@ function Detail({
       )}
     {!panel&&failure}
     {markdown?(
-          <NetworkNote sidePanel={discussion} key={initial!==undefined?"restoring":editor?"editable":"readonly"} exit={exit} actions={actions} native={native} properties={properties} closeProperties={()=>inspect(false)} {...{s,base,item,go,refresh,initial,onTag}} upload={roles.indexOf(folderRole)>=2?upload:undefined}
+          <NetworkNote breadcrumb={breadcrumb} sidePanel={discussion} key={initial!==undefined?"restoring":editor?"editable":"readonly"} exit={exit} actions={actions} native={native} properties={properties} closeProperties={()=>inspect(false)} {...{s,base,item,go,refresh,initial,onTag}} upload={roles.indexOf(folderRole)>=2?upload:undefined}
             saved={(rev,text)=>update(previous=>previous && previous.rev<rev?{...previous,rev,text}:previous)}
             editing={(edit??!item.home)&&editor} setEditing={editor?value=>{restore(undefined);setEdit(value)}:undefined}/>
     ):<div className="team-document-layout"><div className="team-document-main">

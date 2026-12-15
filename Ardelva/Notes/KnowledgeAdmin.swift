@@ -97,6 +97,20 @@ struct LibraryPicker: View {
     private var personal: String { String(localized: "个人知识库") }
     private var name: String { selection.map { title($0) } ?? personal }
 
+    private var status: (symbol: String, color: Color, label: String) {
+        if selection != nil { return ("cloud", Theme.secondaryInk, "") }
+        if notes.deviceOnly { return ("internaldrive", Theme.secondaryInk, String(localized: "本机")) }
+        if notes.migrationAccount != nil { return ("icloud.and.arrow.up", .orange, String(localized: "确认同步本机资料")) }
+        if notes.pendingMassDelete != nil { return ("exclamationmark.icloud", .orange, String(localized: "确认批量删除")) }
+        if notes.isSyncing { return ("arrow.triangle.2.circlepath.icloud", .blue, String(localized: "正在同步")) }
+        if notes.syncFailure != nil { return ("exclamationmark.icloud", .red, String(localized: "同步失败")) }
+        if notes.pendingSyncCount(organization: nil) != nil || !notes.blockedPaths.isEmpty {
+            return ("icloud.and.arrow.up", .orange, String(localized: "待同步"))
+        }
+        if notes.lastSync != nil { return ("checkmark.icloud", .green, String(localized: "已同步")) }
+        return ("cloud", Theme.secondaryInk, String(localized: "待同步"))
+    }
+
     var body: some View {
         HStack(spacing: 3) {
             if catalog.organizations.isEmpty {
@@ -113,8 +127,8 @@ struct LibraryPicker: View {
                 } label: { heading }
                 .menuIndicator(.hidden)
                 .accessibilityLabel("选择知识库")
-                .accessibilityValue(Text(name))
-                .help(name)
+                .accessibilityValue(Text(selection == nil ? name + "，" + status.label : name))
+                .help(selection == nil ? status.label : name)
             }
             if selection == nil && notes.migrationAccount != nil {
                 Button { confirmingLink = true } label: {
@@ -158,8 +172,11 @@ struct LibraryPicker: View {
 
     private var heading: some View {
         HStack(spacing: 6) {
-            Image(systemName: selection == nil && notes.deviceOnly ? "internaldrive" : "cloud")
-                .foregroundStyle(Theme.secondaryInk)
+            Image(systemName: status.symbol)
+                .foregroundStyle(status.color)
+                .frame(width: 22)
+                .accessibilityLabel(Text(status.label))
+                .help(status.label)
             Text(name).appFont(.subheadline, weight: .semibold).lineLimit(1)
                 .minimumScaleFactor(0.85).foregroundStyle(Theme.ink)
             Spacer(minLength: 0)

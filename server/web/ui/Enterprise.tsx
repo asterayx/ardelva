@@ -188,7 +188,7 @@ export function LibraryFolder({name,path,storage,children,initial=false,folderKe
 }){
   const [expanded,set]=useLibraryFolder(folderKey,initial);
   const heading=<>
-    <button className={"tree-row dir"+(expanded?" open":"")} title={path??name} aria-expanded={expanded}
+    <button data-tree-key={folderKey} className={"tree-row dir"+(expanded?" open":"")} title={path??name} aria-expanded={expanded}
       onClick={()=>set(!expanded)}>
       <ChevronRight size={13} className="chev"/>
       <span className="folder-source" title={storage&&t(storage)}>{expanded?<FolderOpen className="folder-ico" size={15}/>:<Folder className="folder-ico" size={15}/>}
@@ -212,11 +212,12 @@ type FolderItemsProps = {
   action?:(folder:string)=>React.ReactNode;
   prefix?:string;
   reveal?:boolean;
+  activeId?:string;
 };
 
 // The sidebar and the content pane use identical keys, including the space.
 // Showing search matches never changes the user's folder preferences.
-export function FolderItems({items,folderKey,render,action,prefix="",reveal}:FolderItemsProps){
+export function FolderItems({items,folderKey,render,action,prefix="",reveal,activeId}:FolderItemsProps){
   const [limit, more]=useState(100);
   const files:Item[]=[];
   const groups=new Map<string,Item[]>();
@@ -228,16 +229,21 @@ export function FolderItems({items,folderKey,render,action,prefix="",reveal}:Fol
     children.push(item);
     groups.set(path,children);
   }
+  const visible = files.slice(0,limit);
+  if (activeId && files.length > limit) {
+    const active = files.findIndex(item=>item.id===activeId);
+    if (active >= limit) visible.push(files[active]);
+  }
   return <>
     {[...groups.keys()].sort((a,b)=>a.localeCompare(b,"zh")).map(path=>{
       const next=path+"/";
-      const nested=<FolderItems {...{folderKey,render,action,reveal}} items={groups.get(path)!} prefix={next}/>;
+      const nested=<FolderItems {...{folderKey,render,action,reveal,activeId}} items={groups.get(path)!} prefix={next}/>;
       const name=path.slice(prefix.length);
       return reveal?<div key={path}><strong className="tree-row"><FolderOpen size={15}/>{name}</strong><div className="library-children">{nested}</div></div>:
         <LibraryFolder key={path} folderKey={folderKey+"/dir/"+next} name={name} path={path} action={action?.(path)}>{nested}</LibraryFolder>;
     })}
-    {files.slice(0,limit).map(item=><div key={item.id}>{render((item.filename??item.title).slice(prefix.length),item)}</div>)}
-    {files.length>limit&&<button className="btn ghost sm" onClick={()=>more(limit+100)}>{t("显示更多（剩余 {n} 项）",{n:files.length-limit})}</button>}
+    {visible.map(item=><div key={item.id}>{render((item.filename??item.title).slice(prefix.length),item)}</div>)}
+    {files.length>visible.length&&<button className="btn ghost sm" onClick={()=>more(limit+100)}>{t("显示更多（剩余 {n} 项）",{n:files.length-visible.length})}</button>}
   </>;
 }
 
@@ -248,6 +254,7 @@ export function RoomTree({s,rooms,org,open,tab}:{tab:LibraryTab;s:Space;rooms:Sp
   const href="/spaces?org="+org+"&space="+s.id;
   const query=new URLSearchParams(useSearch());
   const current=query.get("space")===s.id;
+  const activeId=current ? query.get("item") ?? undefined : undefined;
   const folderKey="space/"+org+"/"+s.id;
   const [expanded]=useLibraryFolder(folderKey,current);
   const base="/o/"+org+"/spaces/"+s.id;
@@ -290,7 +297,7 @@ export function RoomTree({s,rooms,org,open,tab}:{tab:LibraryTab;s:Space;rooms:Sp
     const active=current && !!item && query.get("item")===item.id;
     const cls="tree-row"+(active?" active":"");
     return open?<button className={cls} onClick={()=>open(s.id,item?.id)}>{icon}</button>:
-      <Link className={cls} title={item?.title??name} aria-current={active?"page":undefined} href={href+(item?"&item="+item.id:"")}>{icon}</Link>;
+      <Link data-tree-key={item?.id} className={cls} title={item?.title??name} aria-current={active?"page":undefined} href={href+(item?"&item="+item.id:"")}>{icon}</Link>;
   };
   function tags(){
     const groups=new Map<string,Item[]>();
@@ -308,7 +315,7 @@ export function RoomTree({s,rooms,org,open,tab}:{tab:LibraryTab;s:Space;rooms:Sp
     {tab!=="tags" && items.filter(x=>x.directory && (x.kind==="table")===(tab==="tables"))
       .map(x=><div key={x.id}>{link(x.filename??x.title,x)}</div>)}
     {children.map(x=><RoomTree key={x.id} {...{rooms,org,open,tab}} s={x}/>)}
-    {error || (tab==="tags"?tags():<FolderItems items={items.filter(x=>!x.home&&!x.directory&&(x.kind==="table")===(tab==="tables"))} folderKey={folderKey} render={link}/>)}
+    {error || (tab==="tags"?tags():<FolderItems activeId={activeId} items={items.filter(x=>!x.home&&!x.directory&&(x.kind==="table")===(tab==="tables"))} folderKey={folderKey} render={link}/>)}
     {!error && !children.length && tab!=="files" && !items.some(x=>tab==="tags"?x.tags?.length:x.kind==="table") &&
       <div className="side-empty">{tab==="tags"?t("暂无标签"):t("还没有表格")}</div>}
   </LibraryFolder>

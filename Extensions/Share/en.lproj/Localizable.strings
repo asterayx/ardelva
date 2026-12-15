@@ -465,6 +465,7 @@
 "只在本机的笔记删除后不能恢复。" = "Notes stored only on this device can't be restored after deletion.";
 "合并重复、修正矛盾、清理过期的计划、调整核心资料。所有修改都可以在修改记录里撤销。" = "Merges duplicates, fixes contradictions, clears out expired plans and adjusts core facts. Every change can be undone in Change history.";
 "同时连接这个账号的 Google 日历" = "Also connect this account's Google Calendar";
+"同步失败" = "Sync failed";
 "同步失败时不打扰你，会自动重试（5 秒起，最长每 5 分钟一次）。从 %@ 开始统计。" = "Failed syncs retry automatically without interrupting you (from 5 seconds up to every 5 minutes). Counting since %@.";
 "同步对话失败：%@" = "Couldn't sync chats: %@";
 "同步记忆失败：%@" = "Couldn't sync memory: %@";
@@ -650,6 +651,7 @@
 "已发送到 Ardelva" = "Sent to Ardelva";
 "已取消" = "Cancelled";
 "已取消完成：%@" = "Marked not done: %@";
+"已同步" = "Synced";
 "已在笔记里新建「%@」，请打开填写（颜色、字体、Logo 和模板文件）。" = "Created \"%@\" in your notes. Open it and fill in your colors and fonts, and add your logo and template files.";
 "已复制" = "Copied";
 "已存为笔记" = "Saved to notes";
@@ -1086,6 +1088,7 @@
 "正在下载…" = "Downloading…";
 "正在分析「%@」%lld/%lld" = "Analyzing \"%1$@\" %2$lld/%3$lld";
 "正在切分音频" = "Preparing audio";
+"正在同步" = "Syncing";
 "正在后台生成 PDF，好了会提示；可以继续编辑或者离开" = "Creating the PDF in the background. You'll be told when it's ready; keep editing or leave.";
 "正在听" = "Listening";
 "正在听…" = "Listening…";
@@ -1283,6 +1286,7 @@
 "确定清空吗？此操作无法撤销。" = "Erase everything? This can't be undone.";
 "确认同步本机资料" = "Connect this library";
 "确认后保存" = "Saved after review";
+"确认批量删除" = "Review deletions";
 "示例" = "Example";
 "私有化部署：用访问令牌登录" = "Self-hosted: sign in with an access token";
 "秒" = "Seconds";

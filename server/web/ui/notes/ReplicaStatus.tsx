@@ -1,15 +1,15 @@
 import { useState } from "react";
 import RecoveryDialog from "./RecoveryDialog";
-import { CloudCheck, CloudUpload, RefreshCw, CloudAlert } from "lucide-react";
+import { CloudCheck, CloudUpload, CloudSync, CloudAlert } from "lucide-react";
 import { backupDevice, conflictData, synchronize, useReplica } from "../../lib/personalSync";
 import { lang } from "../../lib/i18n";
 
-export default function ReplicaStatus() {
+export default function ReplicaStatus({ indicator = false }: { indicator?: boolean }) {
   const {phase, error, conflicts, last, pendingItems, recovery, copy}=useReplica();
   const [manage,setManage]=useState(false);
   const en=lang==="en";
   const migration=phase==="migration", deletion=phase==="deletion";
-  const Icon=phase==="synced"?CloudCheck:phase==="syncing"?RefreshCw:phase==="failed"?CloudAlert:CloudUpload;
+  const Icon=phase==="synced"?CloudCheck:phase==="syncing"?CloudSync:phase==="failed"?CloudAlert:CloudUpload;
   const text={
     synced:en?"Synced":"已同步",pending:en?"Saved on device":"已存至本机",
     syncing:en?"Syncing…":"正在同步…",failed:en?"Retry sync":"同步失败，重试",
@@ -31,9 +31,18 @@ export default function ReplicaStatus() {
     setTimeout(()=>URL.revokeObjectURL(link.href),1000);
     } catch(e) {window.alert(String(e));}
   }
+  if (indicator) {
+    const label = pendingItems && phase !== "synced" ? text + " (" + pendingItems + ")" : text;
+    const hint = phase === "synced" ? (en ? "Sync now" : "立即同步") : error;
+    const title = [label, hint, last && new Date(last).toLocaleString()].filter(Boolean).join(" · ");
+    return <button type="button" className="replica-indicator" data-phase={phase}
+      disabled={phase === "syncing"} onClick={run} title={title} aria-label={title}>
+      <Icon size={18} strokeWidth={2.2} aria-hidden />
+    </button>;
+  }
+  if (!migration && !deletion && !recovery && !conflicts && !copy && !manage) return null;
   return <div className="replica-status">
-    <button type="button" className="btn ghost sm" disabled={phase==="syncing"} onClick={run}
-      title={error || (last?new Date(last).toLocaleString():text)}><Icon size={14}/>{text}{pendingItems>0 && !migration && phase!=="synced" ? " ("+pendingItems+")" : ""}</button>
+    {(migration || deletion) && <button type="button" className="btn ghost sm" onClick={run} title={error || text}>{text}</button>}
     {manage && <RecoveryDialog close={()=>setManage(false)}/>}
     {(recovery>0 || conflicts>0) && <button className="btn sm ghost" onClick={()=>setManage(true)}>
       {en?"Local recovery":"本机恢复稿"} ({recovery+conflicts})</button>}

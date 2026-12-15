@@ -5,6 +5,7 @@ import { navigate } from "wouter/use-browser-location";
 import { RefreshCw, Trash2 } from "lucide-react";
 import { MailAPI, type MailAccount, type MailSetup } from "../lib/mail";
 import { useNotes } from "../lib/notes";
+import { auth } from "../lib/api";
 import { useStore } from "../lib/store";
 import { Toggle, errorText, formatTime, useConfirm } from "./common";
 import { GoogleConnect } from "./CalendarSettings";
@@ -76,7 +77,7 @@ export function MailSection() {
     : null;
 
   return (
-    <div className="section" id="mail" ref={ref}>
+    <div className="section" id="mail" tabIndex={-1} ref={ref}>
       <div className="section-head"><h2>{t("邮件")}</h2></div>
       <p className="page-sub" style={{ marginTop: 0 }}>
         {t("每 10 分钟检查一次收件箱（只读，不会改动邮件）。报价要求、项目需求、该回复的外部邮件、账单、安全事件等会变成「{folder}/邮件待办」里的待办，每条附摘要、建议回复和原邮件链接。判断用的是你在下面「模型服务商」里设置的模型。", { folder: s?.prefs.folder ?? FOLDER_NAMES[lang].mail })}
@@ -100,7 +101,7 @@ export function MailSection() {
         ) : (
           <div className="cal-settings">
             <h4>{t("账户")}</h4>
-            {s.accounts.length === 0 && <p className="cal-hint">{t("还没有连接邮箱。")}</p>}
+            {s.accounts.length === 0 && <p className="cal-hint">{t("还没有连接邮箱。")}{auth.demoReader && t("当前使用 Demo 单点登录。通过内部令牌连接的日历和邮箱只在原令牌账号下显示。")}</p>}
             {s.accounts.map((a) => (
               <MailAccountRow key={a.id} a={a} onRemove={async () => {
                 if (await confirm.ask(t("断开「{name}」？", { name: a.name }), { body: t("不再检查这个邮箱。已经生成的待办和笔记保留。"), confirm: t("断开"), danger: true })) void act(() => MailAPI.remove(a.id));

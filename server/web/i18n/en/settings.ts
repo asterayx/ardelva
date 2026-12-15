@@ -101,6 +101,7 @@ export const settings: Record<string, string> = {
   "用应用专用密码连接（IMAP）": "connect with an app password (IMAP)",
   "已连接，正在检查最近 3 天的邮件…": "Connected. Checking email from the last 3 days…",
   "账户": "Accounts",
+  "当前使用 Demo 单点登录。通过内部令牌连接的日历和邮箱只在原令牌账号下显示。": " You’re signed in with Demo SSO. Calendars and mailboxes connected through an internal token appear only in the original token account.",
   "还没有连接邮箱。": "No mailboxes connected yet.",
   "断开「{name}」？": "Disconnect “{name}”?",
   "不再检查这个邮箱。已经生成的待办和笔记保留。": "This mailbox will no longer be checked. Tasks and notes already created are kept.",

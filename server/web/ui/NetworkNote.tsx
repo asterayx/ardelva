@@ -39,19 +39,20 @@ export function metadata(item: Item): NoteMeta {
   };
 }
 type Document = Item & { text: string; canDictate?: boolean };
-export function NetworkTitle({ parent, title, exit, icon }: { parent: string; title: string; exit: () => void; icon?:string|null }) {
+export function NetworkTitle({ parent, title, exit, icon, breadcrumb }: { breadcrumb?: ReactNode; parent: string; title: string; exit: () => void; icon?:string|null }) {
   return (
     <span className="notes-crumb network-crumb" title={title}>
       <button className="crumb-link" aria-label={parent} onClick={exit}>
-        <ChevronLeft className="mobile-only" size={19} />
-        <span className="hide-mobile">{parent} / </span>
+        <ChevronLeft className={breadcrumb ? undefined : "mobile-only"} size={19} />
+        {!breadcrumb && <span className="hide-mobile">{parent} / </span>}
       </button>
       <Cloud size={15} aria-label={t("网络文件夹")} />
-      {icon&&<NoteIcon icon={icon} size={15}/>} {title}
+      {icon&&<NoteIcon icon={icon} size={15}/>} {breadcrumb ?? title}
     </span>
   );
 }
 type Props = {
+  breadcrumb?: ReactNode;
   native?: boolean;
   properties?: boolean;
   closeProperties?: () => void;
@@ -80,6 +81,7 @@ export function pendingDraft(s: SpaceData, base: string, item: Item) {
 }
 
 export function NetworkNote({
+  breadcrumb,
   item,
   exit,
   actions,
@@ -472,7 +474,7 @@ export function NetworkNote({
         <TopBar
           menu={null}
           bordered
-          title={<NetworkTitle icon={item.icon} parent={s.name || t("与我共享")} title={baseName(note.path)} exit={exit!} />}
+          title={<NetworkTitle breadcrumb={breadcrumb} icon={item.icon} parent={s.name || t("与我共享")} title={baseName(note.path)} exit={exit!} />}
         >
           {editing && <SaveBadge state={{ s: state, msg: error ?? undefined }} />}
           <NoteControls

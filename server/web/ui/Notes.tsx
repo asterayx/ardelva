@@ -43,10 +43,11 @@ import { compactDiff, lineDiff } from "../lib/linediff";
 import { MeetingsAPI, meetingOfNote, useMeetings } from "../lib/meetings";
 import { useStore } from "../lib/store";
 import { useSuggestions } from "../lib/suggestions";
-import { RowMenu, revealFolder, treeActions } from "./notes/Tree";
+import { FileBreadcrumb } from "./notes/FileBreadcrumb";
+import { RowMenu, revealFolder, openDirs, treeActions } from "./notes/Tree";
 import { RecentDocuments } from "./notes/RecentDocuments";
 
-import { inFolder, useSpecialFolders } from "./notes/special";
+import { inFolder, isSpecial, useSpecialFolders } from "./notes/special";
 import { NoteIcon, registerIconEditor } from "./notes/NoteIcon";
 import { useSidebar } from "../lib/sidebar";
 import type { TaskItem } from "../lib/todo";
@@ -541,13 +542,22 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
             saveCurrent={()=>editor.current?.saveNow() ?? Promise.resolve(true)}
             onAnswer={note.kind === "md" ? (t,before) => applyText(t, true,before) : undefined} ask={ask} />
         )} header={
-          <TopBar menu={<>{/* 打开了笔记（二级页面）：手机上和 iOS 一样只有返回 */}{!note && menu}{note && <button className="icon-btn mobile-only" onClick={() => navigate("/notes")} aria-label={t("全部笔记")}><ChevronLeft size={19} /></button>}</>} title={note ? <span className="notes-crumb" title={note.path}>{parents.length ? parents.map((p) => {
-            const n = notes.find((x) => x.path === p);
-            return <span key={p}><button className="crumb-link" onClick={() => n && open(n)}>{baseName(p)}</button> › </span>;
-          }) : parentDir(note.path) && parentDir(note.path)!.split("/").map((seg, i, all) => {
-            const dir = all.slice(0, i + 1).join("/");
-            return <span key={dir}><button className="crumb-link" title={t("在文件树里打开「{name}」", { name: dir })} onClick={() => openFolder(dir)}>{seg}</button> / </span>;
-          })}{note.kind === "md" && <button className="crumb-icon" title={t("图标…")} aria-label={t("图标…")} onClick={() => treeActions.setIcon(note)}><NoteIcon icon={note.icon} size={15} /></button>}{baseName(note.path)}</span> : <span className="hide-mobile">{t("知识库")}</span>} capsule={note ? undefined : t("知识库")} bordered>
+          <TopBar menu={<>{/* 打开了笔记（二级页面）：手机上和 iOS 一样只有返回 */}{!note && menu}{note && <button className="icon-btn mobile-only" onClick={() => navigate("/notes")} aria-label={t("全部笔记")}><ChevronLeft size={19} /></button>}</>} title={note ? <span className="notes-crumb" title={note.path}>
+            <FileBreadcrumb parts={[t("个人知识库"), ...note.path.split("/")]} title={baseName(note.path)}
+              icon={note.kind === "md" && <button className="crumb-icon" title={t("图标…")} aria-label={t("图标…")} onClick={() => treeActions.setIcon(note)}><NoteIcon icon={note.icon} size={15} /></button>}
+              parents={parents.length ? parents.map(p => {
+                const n = notes.find(x=>x.path===p);
+                return <span key={p}><button className="crumb-link" onClick={()=>n && open(n)}>{baseName(p)}</button> › </span>;
+              }) : undefined}
+              reveal={index=>{
+                const parts = note.path.split("/");
+                const dir = parts.slice(0,Math.min(index,parts.length-1)).join("/");
+                showPersonal("files");
+                if (isSpecial(dir, special)) { openFolder(dir); return "library"; }
+                openDirs(dir);
+                return index === parts.length ? note.id : dir ? "dir/"+dir.toLowerCase() : "library";
+              }} />
+          </span> : <span className="hide-mobile">{t("知识库")}</span>} capsule={note ? undefined : t("知识库")} bordered>
             {note && <SaveBadge state={saveState} local={auth.localLibrary || auth.syncedLibrary} />}
             {note && pdfJob && <PdfBadge job={pdfJob} />}
             {inspiration && <InspirationTask key={"plan-" + note.id} editor={editor} />}

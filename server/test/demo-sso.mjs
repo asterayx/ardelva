@@ -201,6 +201,22 @@ export async function testDemo(base,token,setUser,loginPhone) {
     await p.goto(base+"/spaces?org="+org.id+"&space="+common.id+"&item="+brandSkillDocument.id);
     await p.locator(".cm-wikilink-w").filter({hasText:"品牌规范"}).first().click();
     await p.waitForURL(u=>u.searchParams.get("item")===brandPage.id);
+    const title = p.locator(".network-crumb .path-title");
+    await title.waitFor();
+    assert.equal(await title.getAttribute("title"),"企业知识库 / "+common.name+" / 品牌规范.md");
+    assert.ok(await title.evaluate(el=>{const label=el.querySelector("span");return label.clientWidth>0&&label.scrollWidth<=label.clientWidth;}));
+    const docURL = p.url();
+    await title.click();
+    const pathDialog = p.getByRole("dialog",{name:"文件路径"});
+    assert.deepEqual(await pathDialog.locator("nav button").allTextContents(),["企业知识库",common.name,"品牌规范.md"]);
+    await pathDialog.getByRole("button",{name:"品牌规范.md"}).click();
+    await p.locator('.sidebar.open .ent-tree .tree-row[aria-current="page"]').filter({hasText:"品牌规范.md"}).waitFor();
+    assert.equal(p.url(),docURL);
+    await p.locator(".scrim.mobile-only").click({position:{x:380,y:180}});
+    await title.click();
+    await pathDialog.getByRole("button",{name:common.name,exact:true}).click();
+    await p.locator('.sidebar.open .ent-tree button[aria-expanded="true"]').filter({hasText:common.name}).first().waitFor();
+    await p.locator(".scrim.mobile-only").click({position:{x:380,y:180}});
     assert.equal(brandPage.space,common.id);assert.ok(brandPage.id);assert.equal(brandPage.canCreate,false);
     assert.equal((await api("/skills/company-brand?org="+org.id,"POST",{})).status(),403);
     await owner(root+"/save/"+brandPage.id,{rev:1,text:"# 企业品牌规范\nCOMPANY_BRAND_SOURCE"});
@@ -351,6 +367,11 @@ async function testPersonalSync(b, base, root, setUser, loginPhone) {
       const {api} = await import("/web/lib/api.ts");
       await api("PUT","/notes/file",{path:"local.md",baseRev:0,content:"local draft"});
     });
+    // Existing private preferences must survive enabling server sync.
+    for (const [path,data] of [["/calendar/prefs",{workStart:"08:15"}],["/mail/prefs",{instructions:"before sync"}]]) {
+      const result = await web.request.put(base+"/api"+path,{headers:{"x-ardelva":"1"},data});
+      assert.equal(result.status(),200);
+    }
     setUser({...member,email_verified:true});
     await web.goto(base+"/auth/login?return=/notes");
     await web.locator(".notes-home").waitFor();
@@ -370,9 +391,12 @@ async function testPersonalSync(b, base, root, setUser, loginPhone) {
     assert.equal((await phone.api("POST","/personal/tables",{since:0})).status,200);
     const manifest = async () => (await (await phone.api("GET","/notes?since=0")).json()).changes;
     await web.waitForFunction(async () => (await import("/web/lib/personalSync.ts")).useReplica.getState().phase==="migration");
+    await web.locator('.sidebar .replica-indicator[data-phase="migration"]').waitFor();
+    await web.locator(".sidebar .replica-status").getByText("确认同步本机资料").waitFor();
     assert.equal((await manifest()).some(n=>n.path==="local.md"),false);
     await web.evaluate(async () => (await import("/web/lib/personalSync.ts")).synchronize(true));
     assert.ok((await manifest()).some(n=>n.path==="local.md"));
+    assert.equal((await phone.api("PUT","/notes/file",{path:"Projects/nested.md",baseRev:0,content:"nested"})).status,200);
     const saved = await (await phone.api("PUT","/notes/file",{path:"mobile.md",baseRev:0,content:"from phone"})).json();
     assert.equal(await web.evaluate(async id=>{
       const {synchronize} = await import("/web/lib/personalSync.ts");
@@ -382,6 +406,47 @@ async function testPersonalSync(b, base, root, setUser, loginPhone) {
     }, saved.note.id),"from phone");
 
     assert.equal((await (await mac.api("GET","/notes/file?id="+saved.note.id)).json()).content,"from phone");
+    const tree = web.locator(".sidebar .personal-tree");
+    for (const name of ["local.md","mobile.md","Projects"]) {
+      await tree.getByRole("button",{name,exact:true}).waitFor();
+    }
+    await tree.getByRole("button",{name:"Projects",exact:true}).click();
+    await tree.getByRole("button",{name:"nested.md",exact:true}).waitFor();
+    await tree.getByRole("button",{name:"nested.md",exact:true}).click();
+    const nested = web.locator('.path-title[title="个人知识库 / Projects / nested.md"]');
+    await nested.hover();
+    await tree.getByRole("button",{name:"Projects",exact:true}).click();
+    await web.locator(".path-ancestors").getByRole("button",{name:"Projects"}).click();
+    await tree.getByRole("button",{name:"nested.md",exact:true}).waitFor();
+    await tree.getByRole("button",{name:"Projects",exact:true}).click();
+    await web.locator(".sidebar .side-filter input").fill("unrelated");
+    await nested.click();
+    await web.locator(".file-path").getByRole("button",{name:"nested.md"}).click();
+    await tree.locator('.tree-row[aria-current="page"]').filter({hasText:"nested"}).waitFor();
+    // A second browser may already have initialized an empty database.
+    // It should download the library without a migration click, even after reload.
+    const fresh = await b.newPage({locale:"zh-CN",viewport:{width:340,height:780}});
+    try {
+      await fresh.goto(base);
+      await fresh.evaluate(async user=>{
+        const {engine,prepare,withLibrary}=await import("/web/lib/device.ts");
+        const db=new (await engine).Database();
+        try {
+          await prepare(db);
+          await withLibrary(user,store=>store.write(new Map([["sqlite",db.export()]])));
+        } finally { db.close(); }
+      },linked.userId);
+      await fresh.goto(base+"/auth/login?return=/notes");
+      const icon=fresh.locator('.notes-home .replica-indicator[data-phase="synced"]');
+      for (const reload of [false,true]) {
+        if (reload) await fresh.reload();
+        await icon.waitFor();
+        assert.match(await icon.getAttribute("aria-label"),/已同步/);
+        assert.equal(await icon.textContent(),"");
+        assert.equal(await fresh.locator(".replica-status").count(),0);
+        await fresh.waitForFunction(async id=>!!(await import("/web/lib/notes.ts")).useNotes.getState().notes[id],saved.note.id);
+      }
+    } finally { await fresh.close(); }
     const ref = {source:saved.note.id,kind:"note"};
     const preview = await (await phone.api("POST","/links/preview",ref)).json();
     const options = await (await phone.api("GET","/links")).json();
@@ -398,6 +463,18 @@ async function testPersonalSync(b, base, root, setUser, loginPhone) {
     assert.equal((await readShare(share.url)).status,404);
     await mac.api("DELETE","/notes/tasks/feed");
     assert.equal((await fetch(feed.url)).status,404);
+
+    const calendarLoad = web.waitForResponse(r=>r.url()===base+"/api/calendar/accounts");
+    const mailLoad = web.waitForResponse(r=>r.url()===base+"/api/mail");
+    await web.goto(base+"/settings");
+    assert.equal((await (await calendarLoad).json()).prefs.workStart,"08:15");
+    assert.equal((await (await mailLoad).json()).prefs.instructions,"before sync");
+
+    for (const [name,id] of [["日历","calendar"],["邮件","mail"]]) {
+      await web.locator(".settings-jump").getByRole("button",{name,exact:true}).click();
+      assert.equal(await web.evaluate(()=>document.activeElement.id),id);
+      await web.locator("#"+id).getByText("当前使用 Demo 单点登录",{exact:false}).waitFor();
+    }
 
     // No real mail account or outbound mail. Confirm the same private settings are read.
     const prefs = await web.request.put(base+"/api/mail/prefs",{headers:{"x-ardelva":"1"},data:{instructions:"personal settings"}});

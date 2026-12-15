@@ -253,7 +253,7 @@ struct NotesFolderView: View {
             await NoteSuggestionStore.shared.refresh()
         }
         .toolbar {
-            if notes.isSyncing {
+            if notes.isSyncing && !folder.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) { ProgressView() }
             }
             // 和网页一样：「新建页面」直接点，其余收进「⋯」

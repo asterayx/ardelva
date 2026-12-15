@@ -3154,3 +3154,27 @@ button.dt-chip { cursor: pointer; }
 .compare-evidence { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr)); gap:18px; margin-top:16px; }
 .compare-evidence article { padding:10px 0; white-space:pre-wrap; overflow-wrap:anywhere; }
 .compare-evidence article small { opacity:.75; }
+
+/* Storage path in the document title and the touch-friendly path picker. */
+.notes-crumb:has(.path-title) {display:flex; align-items:center; overflow:hidden}
+.notes-crumb .path-ancestors {min-width:0; overflow:hidden; text-overflow:ellipsis; flex:0 1 auto; margin-right:4px}
+.notes-crumb .path-title {
+  display:inline-flex; align-items:center; gap:4px; flex:0 0 auto; max-width:65%; min-width:0;
+  padding:0; border:0; background:none; font:inherit; color:inherit; cursor:pointer; min-height:32px;
+}
+.notes-crumb .path-title span {overflow:hidden; text-overflow:ellipsis; color:inherit}
+.notes-crumb .path-title svg {flex:none; color:var(--ink-3)}
+.notes-crumb .path-title:hover {color:var(--action)}
+.notes-crumb:has(.path-title) > svg,.notes-crumb .crumb-icon {flex:none}
+.file-path {display:grid; gap:3px}
+.file-path button {
+  display:flex; align-items:center; gap:10px; text-align:start; font:inherit; color:var(--ink);
+  background:none; border:0; border-radius:9px; padding:9px; min-height:44px; cursor:pointer;
+}
+.file-path svg {flex:none; color:var(--ink-3)}
+.file-path span {overflow-wrap:anywhere; min-width:0}
+.file-path button:hover,.file-path button[aria-current] {color:var(--action); background:var(--action-bg)}
+@media(max-width:820px) {
+  .notes-crumb .path-title {flex:0 1 auto; max-width:100%; min-height:40px}
+  .network-crumb:has(.path-title) > .crumb-link {flex:none}
+}

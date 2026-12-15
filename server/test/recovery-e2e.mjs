@@ -27,7 +27,7 @@ try {
   await page.addInitScript(failSaves);
   await page.evaluate(failSaves);
   const failed=direct ? page.locator(".notes-error").filter({ hasText: "offline" })
-    : page.locator('.replica-status button[title*="offline"]').first();
+    : page.locator('.replica-indicator[title*="offline"]').first();
   await editor.click();
   await page.keyboard.insertText("不能丢失的内容");
   await failed.waitFor();
@@ -48,7 +48,7 @@ try {
     // Release the fault in the very same event as the manual retry. Otherwise
     // an automatic retry can complete and remove the failure button first.
     await failed.evaluate(button=>{ window.allowSave=true; button.click(); });
-    await page.locator(".replica-status").filter({hasText:"已同步"}).first().waitFor();
+    await page.locator('.replica-indicator[data-phase="synced"][aria-label*="已同步"]').first().waitFor();
   }
   assert.equal((await dev.api("GET", "/notes/file?id=" + note.id)).content, "不能丢失的内容");
   console.log("✓ 保存失败后切页、刷新、恢复并重试");
