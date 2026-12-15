@@ -1,0 +1,44 @@
+{
+  "domain": "personal",
+  "bytes": 20794122240,
+  "batches": [
+    {
+      "phase": "first",
+      "level": 1,
+      "cycle": 0,
+      "n": 50,
+      "p95": 3234.584,
+      "targetMs": null,
+      "failed": 0,
+      "counts": {},
+      "confirmedCold": 47
+    },
+    {
+      "phase": "hot",
+      "level": 1,
+      "cycle": 1,
+      "n": 100,
+      "p95": 2034.865,
+      "targetMs": 150,
+      "failed": 0,
+      "counts": {
+        "p95": 1
+      },
+      "confirmedCold": 100
+    }
+  ],
+  "result": {
+    "ok": false,
+    "violations": [
+      "p95"
+    ]
+  },
+  "fullMatrix": false,
+  "complete24h": false,
+  "cleanup": {
+    "cleared": 50,
+    "expected": 50,
+    "outbound": 0,
+    "ms": 702257
+  }
+}

@@ -1,0 +1,33 @@
+{
+  "observed": {
+    "localBytes": {
+      "personal": 20794122240,
+      "org": 5822656512
+    },
+    "localSum": 26616778752,
+    "cfPilotBytes": 1416179712,
+    "cfPilotChunks": 150000,
+    "cfPilotPrepMs": 67704,
+    "elapsedBeforeFullMs": 190065.761
+  },
+  "scenario": {
+    "fullChunks": 3000000,
+    "vectorBytes": 4096,
+    "rawVectorBytes": 12288000000,
+    "seedTransactions": 15000,
+    "timeLeftUpperBoundMs": 529935,
+    "prepAtPilotRateMs": 1354080,
+    "prepRateFactorRequired": 2.56,
+    "pagesPerRoom": 196,
+    "coldRecoveryPageCap": 20,
+    "slots": 1440,
+    "preparationsPerSlot": 2,
+    "pagesPerDay": 5644800,
+    "vectorPayloadBytesPerDay": 5898240000000,
+    "foregroundQueriesPerDay": 144000,
+    "foregroundOrgShardSearchesPerDay": 720000
+  },
+  "through": "pilot",
+  "fullMatrix": false,
+  "complete24h": false
+}
