@@ -438,7 +438,17 @@ async function testPersonalSync(b, base, root, setUser, loginPhone) {
           await withLibrary(user,store=>store.write(new Map([["sqlite",db.export()]])));
         } finally { db.close(); }
       },linked.userId);
-      await fresh.goto(base+"/auth/login?return=/notes");
+      // Cold mobile SSO: distinguish a blocked manifest from a genuinely empty library.
+      const manifestGate = Promise.withResolvers();
+      await fresh.route(/\/api\/notes\?.*replica=1/, async route=>{
+        await manifestGate.promise;
+        await route.continue();
+      },{times:1});
+      try {
+        await fresh.goto(base+"/auth/login?return=/notes");
+        await fresh.locator('.notes-home [data-stage="manifest"]').waitFor();
+        assert.equal(await fresh.getByText("笔记库还是空的。").count(),0);
+      } finally { manifestGate.resolve(); }
       const icon=fresh.locator('.notes-home .replica-indicator[data-phase="synced"]');
       for (const reload of [false,true]) {
         if (reload) await fresh.reload();

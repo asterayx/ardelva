@@ -9,6 +9,7 @@ page.on("pageerror",e=>errors.push(e.message));
 const home = page.locator(".notes-home");
 const seed = path => dev.api("PUT","/notes/file",{path,baseRev:0,content:"测试正文"});
 const gate = Promise.withResolvers();
+const wasm = Promise.withResolvers();
 try {
   await seed("本机已有/记录.md");
   let fail = true;
@@ -61,9 +62,24 @@ try {
   await home.locator('.replica-indicator[data-phase="synced"]').waitFor();
   await home.getByText("本机新增",{exact:true}).waitFor();
   assert.equal((await dev.api("GET","/notes/file?path="+encodeURIComponent("本机新增/临时.md"))).content,"等待上传");
+  // Simulate a mobile connection that never finishes fetching the SQLite engine.
+  await page.goto("about:blank");
+  await page.route(/sql-wasm-browser.*\.wasm(?:\?|$)/, async route=>{
+    if (route.request().resourceType() !== "fetch") return route.continue();
+    await wasm.promise;
+    await route.abort();
+  });
+  const engineRequest = page.waitForRequest(r => r.resourceType()==="fetch" && r.url().includes(".wasm"));
+  await page.goto(dev.base+"/notes",{waitUntil:"domcontentloaded"});
+  await engineRequest;
+  await home.locator('[data-stage="engine"]').waitFor({timeout:6000});
+  await folder.waitFor({timeout:16000});
+  await home.getByText("本机新增",{exact:true}).waitFor();
+  await home.locator('.replica-indicator[data-phase="synced"]').waitFor();
   assert.deepEqual(errors,[]);
   console.log("Cached folder and body available during stalled sync, new cloud folder visible after commit");
 } finally {
+  wasm.resolve();
   gate.resolve();
   await browser.close();
   dev.stop();

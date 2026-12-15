@@ -7,8 +7,9 @@ import type { SyncState } from "../../core/sync";
 
 
 type Phase = "pending"|"syncing"|"synced"|"failed"|"migration"|"deletion";
-export const useReplica = create<{phase:Phase;received:number;error:string;conflicts:number;last:number;pendingItems:number;recovery:number;copy:string}>(()=>({
-  phase:"pending",received:0,error:"",conflicts:0,last:0,pendingItems:0,recovery:0,copy:"",
+type Stage = "lock" | "engine" | "local" | "manifest" | "file" | "tables" | "commit";
+export const useReplica = create<{stage:Stage;phase:Phase;received:number;error:string;conflicts:number;last:number;pendingItems:number;recovery:number;copy:string}>(()=>({
+  stage:"lock",phase:"pending",received:0,error:"",conflicts:0,last:0,pendingItems:0,recovery:0,copy:"",
 }));
 
 const signalChange = (kind:string,id:string|null=null) =>
@@ -19,8 +20,13 @@ const signalChange = (kind:string,id:string|null=null) =>
 async function round(user:string, consent:boolean, mass:boolean, restore:boolean,audit:boolean) {
   const valid=()=>auth.syncedLibrary && auth.userId===user && !auth.changed();
   const check=()=>{ if (!valid()) throw Error("登录身份已更新"); };
-  check();
+  const stage = (stage:Stage) => {
+    check();
+    if (useReplica.getState().stage !== stage) useReplica.setState({stage});
+  };
+  stage("engine");
   const SQL=await engine;
+  stage("local");
   const snapshot=await withLibrary(user,async store=>({
     generation:await store.read("generation"),
     bytes:await store.read("sqlite") as Uint8Array|undefined,
@@ -58,7 +64,7 @@ async function round(user:string, consent:boolean, mass:boolean, restore:boolean
     return true;
   }
   const remote=async(path:string,init:RequestInit)=>{
-    check();
+    stage(path.startsWith("/notes?") ? "manifest" : path==="/personal/tables" ? "tables" : "file");
     const headers=new Headers(init.headers);
     auth.headers(headers);
     const res=await fetch("/api"+path,{...init,headers,cache:"no-store",signal:AbortSignal.timeout(45000)});
@@ -102,6 +108,7 @@ async function round(user:string, consent:boolean, mass:boolean, restore:boolean
         if (audit) writes.set("replica.audit",Date.now());
       }
       if (notes.changed || changed) writes.set("sqlite",changed?db.export():beforeTables);
+      stage("commit");
       const committed=await withLibrary(user,async store=>{
         check();
         if (await store.read("generation")!==snapshot.generation) return false;
@@ -129,7 +136,7 @@ export function stopPersonal() {
   ready=false;
   again=false;
   failures=0;
-  useReplica.setState({phase:"pending",received:0,error:"",conflicts:0,recovery:0,last:0,pendingItems:0,copy:""});
+  useReplica.setState({stage:"lock",phase:"pending",received:0,error:"",conflicts:0,recovery:0,last:0,pendingItems:0,copy:""});
 }
 export function schedulePersonal(delay=250) {
   if (!auth.syncedLibrary || auth.changed()) return;
@@ -157,7 +164,7 @@ export function synchronize(consent=false,mass=false,restore=false,audit=false):
   const current=()=>auth.syncedLibrary && !auth.changed() && auth.userId===user;
   active=(async()=>{
     if (!navigator.locks) throw Error("当前浏览器无法安全同步个人知识库");
-    useReplica.setState({phase:"syncing",received:0,error:""});
+    useReplica.setState({stage:"lock",phase:"syncing",received:0,error:""});
     // A suspended mobile tab can hold the sync lock indefinitely. Cancel only
     // the queued request, never an acquired lock or a running commit.
     await navigator.locks.request("ardelva.sync."+user,{signal:AbortSignal.timeout(30000)},async()=>{

@@ -33,18 +33,32 @@ async function openStore(name:string):Promise<IDBDatabase> {
 }
 function browserStore(database:IDBDatabase):Store {
   let previous:Uint8Array|undefined;
-  const read=(key:string, vault=database.transaction("vault").objectStore("vault"))=>new Promise<unknown>((resolve,reject)=>{
-      const r=vault.get(key);
-      r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);
-    });
+  // A suspended WebKit transaction can stop delivering request events
+  // even after open() succeeded. Expire only reads, never race a commit.
+  const readBatch=(keys:string[])=>new Promise<unknown[]>((resolve,reject)=>{
+    const tx=database.transaction("vault");
+    const vault=tx.objectStore("vault");
+    const requests=keys.map(key=>vault.get(key));
+    const timer=setTimeout(()=>{
+      reject(Error("读取本机知识库超时，请重试"));
+      try { tx.abort(); } catch { /* already finished */ }
+    },30000);
+    tx.oncomplete=()=>{
+      clearTimeout(timer);
+      resolve(requests.map(request=>request.result));
+    };
+    tx.onabort=()=>{
+      clearTimeout(timer);
+      reject(tx.error??Error("读取本机知识库失败，请重试"));
+    };
+  });
   return {
     async read(key){
-      const value=await read(key);
+      const [value]=await readBatch([key]);
       if(key!=="sqlite"||typeof value!=="number")return value;
       // Queue all page reads in one transaction, even on WebKit which
       // auto-closes transactions between asynchronous continuations.
-      const vault=database.transaction("vault").objectStore("vault");
-      const parts=await Promise.all(Array.from({length:Math.ceil(value/pageSize)},(_,i)=>read("sqlite:"+i,vault)));
+      const parts=await readBatch(Array.from({length:Math.ceil(value/pageSize)},(_,i)=>"sqlite:"+i));
       previous=joinPages(parts,value);
       return previous;
     },

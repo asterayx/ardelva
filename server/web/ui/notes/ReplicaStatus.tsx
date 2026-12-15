@@ -7,7 +7,7 @@ import { lang } from "../../lib/i18n";
 
 export default function ReplicaStatus({ indicator = false }: { indicator?: boolean }) {
   const loaded=useNotes(s=>s.loaded);
-  const {phase, received, error, conflicts, last, pendingItems, recovery, copy}=useReplica();
+  const {phase, stage, received, error, conflicts, last, pendingItems, recovery, copy}=useReplica();
   const [manage,setManage]=useState(false);
   const en=lang==="en";
   const migration=phase==="migration", deletion=phase==="deletion";
@@ -42,8 +42,20 @@ export default function ReplicaStatus({ indicator = false }: { indicator?: boole
       <Icon size={18} strokeWidth={2.2} aria-hidden />
     </button>;
   }
-  if (!loaded && phase==="syncing" && received>0)
-    return <div className="hint">{en ? `Received ${received} files` : `已接收 ${received} 个文件`}</div>;
+  if (!loaded && phase==="syncing") {
+    const status = {
+      lock: en ? "Waiting for another tab" : "正在等待其他标签页释放同步锁",
+      engine: en ? "Starting the local database" : "正在启动本机数据库",
+      local: en ? "Reading local library" : "正在读取本机资料",
+      manifest: en ? "Fetching the file list" : "正在获取云端文件清单",
+      file: en ? "Syncing files" : "正在同步文件",
+      tables: en ? "Syncing tables" : "正在同步表格",
+      commit: en ? "Saving on this device" : "正在保存到本机",
+    }[stage];
+    return <div className="hint" data-stage={stage}>{status}
+      {received > 0 && <div>{en ? `Received ${received} files` : `已接收 ${received} 个文件`}</div>}
+    </div>;
+  }
   if (!migration && !deletion && !recovery && !conflicts && !copy && !manage) return null;
   return <div className="replica-status">
     {(migration || deletion) && <button type="button" className="btn ghost sm" onClick={run} title={error || text}>{text}</button>}
