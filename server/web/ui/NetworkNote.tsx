@@ -242,7 +242,9 @@ export function NetworkNote({
       note.path,
     );
     const hit = entries.find((x) => x.path === (path ?? name));
-    if (hit && !change) go(hit.id);
+    // Missing root references must not resolve back to the nested skill itself.
+    const accidentalSelf=hit?.id===item.id && !sub && name.replace(/\.md$/i,"")!==note.path.replace(/\.md$/i,"");
+    if (hit && !change && !accidentalSelf) go(hit.id);
     else fail(t("找不到文档或无权访问"));
   };
   const openAI = (question = "") => {

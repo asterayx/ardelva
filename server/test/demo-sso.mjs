@@ -67,6 +67,22 @@ export async function testDemo(base,token,setUser) {
       assert.ok(!adminMe.demoOrg);
       const created=await adminPage.request.post(url(root+"/create"),{headers:{"x-ardelva":"1"},data:{kind:"note",title:"管理员令牌写入验证",text:"TOKEN_ADMIN_CAN_WRITE"}});
       assert.equal(created.status(),200);
+      await owner(root+"/seedSkills",{lang:"zh"});
+      const documents=(await owner(root)).items;
+      const brandSkill=documents.find(item=>item.title==="技能/品牌规范");
+      await owner(root+"/save/"+brandSkill.id,{rev:brandSkill.rev,text:"---\nname: 企业品牌规范\ndescription: 共享规范\n---\n\n- **知识库的 [[品牌规范]] 页面**：文字上的规范和模板文件。"});
+      await adminPage.goto(base+"/spaces?org="+org.id+"&space="+common.id+"&item="+brandSkill.id);
+      await adminPage.locator(".cm-wikilink-w").filter({hasText:"品牌规范"}).first().click();
+      await adminPage.waitForURL(u=>u.searchParams.get("item")!==brandSkill.id,{timeout:10000});
+      assert.equal(new URL(adminPage.url()).searchParams.get("item"),documents.find(item=>item.title==="品牌规范").id);
+      const brandDocument=documents.find(item=>item.title==="品牌规范");
+      await owner(root+"/delete/"+brandDocument.id,{rev:brandDocument.rev});
+      await adminPage.goto(base+"/spaces?org="+org.id+"&space="+common.id+"&item="+brandSkill.id);
+      await adminPage.locator(".cm-wikilink-w").filter({hasText:"品牌规范"}).first().click();
+      await adminPage.getByRole("alert").filter({hasText:"找不到文档或无权访问"}).waitFor();
+      assert.equal(new URL(adminPage.url()).searchParams.get("item"),brandSkill.id);
+      assert.equal((await (await adminPage.request.get(url("/skills/company-brand"))).json()).pages[0].id,null);
+      assert.equal((await adminPage.request.post(url("/skills/company-brand?org="+org.id),{headers:{"x-ardelva":"1"},data:{}})).status(),200);
     } finally {await adminPage.close();}
     assert.equal((await api("/demo","POST",{})).status(),404);
     assert.equal((await api(o)).status(),401);
@@ -165,6 +181,10 @@ export async function testDemo(base,token,setUser) {
     assert.equal((await api(root+"/save/"+enterpriseSkill.id,"POST",{rev:2,text:"tampered"})).status(),403);
     const pages=(await (await api("/skills/company-brand")).json()).pages;
     const brandPage=pages.find(page=>page.org===org.id);
+    const brandSkillDocument=(await owner(root)).items.find(item=>item.title==="技能/品牌规范");
+    await p.goto(base+"/spaces?org="+org.id+"&space="+common.id+"&item="+brandSkillDocument.id);
+    await p.locator(".cm-wikilink-w").filter({hasText:"品牌规范"}).first().click();
+    await p.waitForURL(u=>u.searchParams.get("item")===brandPage.id);
     assert.equal(brandPage.space,common.id);assert.ok(brandPage.id);assert.equal(brandPage.canCreate,false);
     assert.equal((await api("/skills/company-brand?org="+org.id,"POST",{})).status(),403);
     await owner(root+"/save/"+brandPage.id,{rev:1,text:"# 企业品牌规范\nCOMPANY_BRAND_SOURCE"});
