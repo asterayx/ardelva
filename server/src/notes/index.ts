@@ -1048,7 +1048,7 @@ export class NotesService {
   async saveBlob(rawPath: string, data: Uint8Array, contentType: string, device: string | null, reqId?: string | null, baseRev?: number): Promise<NoteMeta> {
     const path = this.requirePath(rawPath);
     if (isMarkdown(path)) throw new NoteError("Markdown 笔记请用 PUT /notes/file");
-    if (data.byteLength > MAX_ATTACHMENT_BYTES) throw new NoteError("附件超过 20 MB");
+    if (data.byteLength > MAX_ATTACHMENT_BYTES) throw new NoteError("附件超过 50 MiB");
     const hash = await sha256Hex(data);
     let cur = reqId ? this.byId(reqId.toUpperCase()) : null;
     if (cur?.deleted || (cur && cur.path !== path) || (!cur && reqId && baseRev))
@@ -1573,7 +1573,7 @@ export class NotesService {
 
   /// 存一个附件到「附件」文件夹，返回文件名。同样内容的附件已经有了就用那个；和已有的文件名重了就加后缀（链接按文件名找）
   async storeAttachment(data: Uint8Array, filename: string, contentType: string, device: string | null): Promise<string> {
-    if (data.byteLength > MAX_ATTACHMENT_BYTES) throw new NoteError("附件超过 20 MB");
+    if (data.byteLength > MAX_ATTACHMENT_BYTES) throw new NoteError("附件超过 50 MiB");
     const hash = await sha256Hex(data);
     const same = this.liveMeta().find((r) => r.kind === "file" && r.hash === hash);
     if (same) return baseName(same.path);

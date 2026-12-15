@@ -393,7 +393,7 @@ export class SkillsService {
           const name = r.toUpperCase() === SKILL_FILE.toUpperCase() ? SKILL_FILE : r;
           const path = normalizePath(`${this.dir()}/${folder}/${name}`);
           if (!path) { errors.push(`${folder}：跳过了不能当路径的文件 ${r}`); continue; }
-          if (zip.size(x.raw) > MAX_ATTACHMENT_BYTES) { errors.push(`${folder}：${r} 超过 20 MB，跳过`); continue; }
+          if (zip.size(x.raw) > MAX_ATTACHMENT_BYTES) { errors.push(`${folder}：${r} 超过 50 MiB，跳过`); continue; }
           if (files.length >= MAX_FILES_PER_SKILL) { errors.push(`${folder}：文件超过 ${MAX_FILES_PER_SKILL} 个，其余跳过`); break; }
           const b = await zip.bytes(x.raw);
           if (!b) continue;

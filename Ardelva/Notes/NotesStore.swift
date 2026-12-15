@@ -1265,7 +1265,7 @@ final class NotesStore {
             switch n.kind {
             case "noteTooBig": syncError = String(localized: "「\(n.path)」超过 1 MB，没有同步")
             case "notText": syncError = String(localized: "「\(n.path)」不是 UTF-8 文本，没有同步")
-            case "fileTooBig": syncError = String(localized: "「\(n.path)」超过 20 MB，没有同步")
+            case "fileTooBig": syncError = String(localized: "「\(n.path)」超过 50 MiB，没有同步")
             case "conflict":
                 syncError = String(localized: "「\(NotePaths.baseName(n.path))」在别处也改了同一处，你的版本另存为「\(NotePaths.baseName(n.copy ?? ""))」")
             default: break
