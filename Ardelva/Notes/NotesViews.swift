@@ -214,137 +214,13 @@ struct NotesFolderView: View {
         var value = ""
     }
 
-    var body: some View {
+    private var libraryList: some View {
         List {
             if !query.trimmingCharacters(in: .whitespaces).isEmpty {
-                let hits = selectedOrg == nil ? notes.search(query) : []
-                LibrarySearchMatches(query: query, org: selectedOrg) { path.append(.tables($0)) }.id(selectedOrg)
-                if selectedOrg == nil && hits.isEmpty { Text("个人笔记中没有匹配项").foregroundStyle(Theme.tertiaryInk) }
-                ForEach(hits) { h in
-                    Button { open(h.path) } label: {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(NotePaths.baseName(h.path)).appFont(.body, weight: .medium).foregroundStyle(Theme.ink).lineLimit(1)
-                            Text(h.path).appFont(.caption).foregroundStyle(Theme.tertiaryInk)
-                            if !h.snippet.isEmpty { Text(h.snippet).appFont(.footnote).foregroundStyle(Theme.secondaryInk).lineLimit(2) }
-                        }
-                    }
-                    .contextMenu { OpenLibraryWindow(document: .personal(h.path)) }
-                }
+                searchResults
             } else {
-                if folder.isEmpty, let n = notes.pendingMassDelete {
-                    // 本机一下子少了很多文件：问清楚再从服务器上删除
-                    VStack(alignment: .leading, spacing: 8) {
-                        Label("本机少了 \(n) 个文件，暂时没有从服务器上删除", systemImage: "exclamationmark.triangle")
-                            .appFont(.footnote).foregroundStyle(.orange)
-                        HStack(spacing: 12) {
-                            Button("重新下载") { notes.restoreMissing() }
-                            Button("也从服务器删除", role: .destructive) { notes.confirmMassDelete() }
-                        }
-                        .appFont(.footnote)
-                        .buttonStyle(.bordered)
-                    }
-                }
-                if folder.isEmpty && notes.pendingCount > 0 {
-                    Label("本机待同步 \(notes.pendingCount) 项", systemImage: "icloud.and.arrow.up")
-                        .appFont(.footnote).foregroundStyle(Theme.secondaryInk)
-                }
-                if folder.isEmpty && !notes.blockedPaths.isEmpty {
-                    DisclosureGroup("未能同步的文件") {
-                        ForEach(notes.blockedPaths, id: \.self) { path in
-                            Text(path).textSelection(.enabled)
-                        }
-                    }.appFont(.footnote)
-                }
-                if folder.isEmpty && !notes.recoveryFiles.isEmpty {
-                    DisclosureGroup("已删除文件的本机恢复稿") {
-                        ForEach(notes.recoveryFiles, id: \.self) { file in
-                            HStack {
-                                Button(file.lastPathComponent) { previewRecovery = file }
-                                Spacer()
-                                Menu {
-                                    Button("预览") { previewRecovery = file }
-                                    Button("另存为新文件") {
-                                        act {
-                                            let saved = try notes.restoreRecovery(file)
-                                            if file.pathExtension.lowercased() == "md" { open(saved) }
-                                            else { importStatus = saved }
-                                        }
-                                    }
-                                    ShareLink(item: file)
-                                    Button("删除恢复稿", role: .destructive) { removeRecovery = file }
-                                } label: { Image(systemName: "ellipsis.circle") }
-                                .accessibilityLabel("更多")
-                            }
-                            .buttonStyle(.borderless)
-                        }
-                    }
-                    .appFont(.footnote)
-                }
-                if folder.isEmpty, let e = notes.syncError {
-                    // 冲突时点一下打开副本对照；右边的 × 关掉提示
-                    HStack(alignment: .top, spacing: 8) {
-                        Button {
-                            if let p = notes.syncConflictPath, notes.exists(p) { open(p) }
-                        } label: {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Label(e, systemImage: "exclamationmark.triangle").appFont(.footnote).foregroundStyle(.red)
-                                if notes.syncConflictPath.map(notes.exists) == true {
-                                    Text("点这里打开副本，把需要的内容合并回原文后删掉副本").appFont(.caption).foregroundStyle(Theme.secondaryInk)
-                                }
-                            }
-                        }
-                        .buttonStyle(.plain)
-                        Spacer(minLength: 0)
-                        Button {
-                            notes.syncError = nil
-                            notes.syncConflictPath = nil
-                        } label: { Image(systemName: "xmark").appFont(.footnote).foregroundStyle(Theme.tertiaryInk) }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("关闭提示")
-                    }
-                }
-                if folder.isEmpty, let id = MeetingRecorder.shared.meetingID {
-                    // 正在录音：点一下回到那场会议的笔记
-                    Button {
-                        if let p = MeetingStore.shared.meetings.first(where: { $0.id == id })?.notePath { open(p) }
-                    } label: {
-                        Label(MeetingRecorder.shared.state == .interrupted ? String(localized: "录音被打断了 · \(MeetingRecorder.shared.title)") : String(localized: "录音中 · \(MeetingRecorder.shared.title)"),
-                              systemImage: "record.circle")
-                            .appFont(.subheadline).foregroundStyle(.red)
-                    }
-                }
-                if let workspace {
-                    libraryContents(workspace)
-                } else {
-                    if folder.isEmpty {
-                        LibraryPicker(catalog: catalog) { path.append($0) }
-                            .listRowSeparator(.hidden)
-                        LibraryTabPicker().listRowSeparator(.hidden)
-                    }
-                    if folder.isEmpty && selectedOrg == nil && sideTab == "files" {
-                        NewPageSuggestionsSection(onOpen: open)
-                    }
-                    if let selectedOrg {
-                        OrganizationFolders(catalog: catalog, org: selectedOrg)
-                    } else if folder.isEmpty && sideTab == "tags" {
-                        PersonalLibraryTags(open: open) { item in
-                            row(item, depth: 1).contextMenu { itemMenu(item) }
-                        }
-                    } else if folder.isEmpty && sideTab == "tables" {
-                        LibraryTables { path.append(.tables($0)) }
-                    } else {
-                    ForEach(treeRows, id: \.item.id) { r in
-                        let it = r.item
-                        row(it, depth: r.depth)
-                            .swipeActions {
-                                Button(role: .destructive) { confirmDelete = it } label: { Label("删除", systemImage: "trash") }
-                                Button { prompt = NamePrompt(kind: .rename(it), value: it.displayName) } label: { Label("重命名", systemImage: "pencil") }
-                                    .tint(.gray)
-                            }
-                            .contextMenu { itemMenu(it) }
-                    }
-                    }
-                }
+                libraryNotices
+                browsingRows
             }
         }
         .listStyle(.plain)
@@ -399,6 +275,10 @@ struct NotesFolderView: View {
                 .accessibilityLabel("更多")
             }
         }
+    }
+
+    private var libraryActions: some View {
+        libraryList
         .fileImporter(isPresented: $pickingDocs, allowedContentTypes: Self.docTypes, allowsMultipleSelection: true) { r in
             guard case .success(let urls) = r, !urls.isEmpty else { return }
             importDocs(urls)
@@ -434,6 +314,10 @@ struct NotesFolderView: View {
         .alert("出错了", isPresented: Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })) {
             Button("好", role: .cancel) {}
         } message: { Text(errorText ?? "") }
+    }
+
+    var body: some View {
+        libraryActions
         .sheet(item: Binding(get: { backlinksOf.map { BacklinkTarget(path: $0) } }, set: { backlinksOf = $0?.path })) { t in
             BacklinksSheet(path: t.path) { p in backlinksOf = nil; path.append(.note(p)) }
                 .presentationDetents([.medium, .large])
@@ -461,6 +345,150 @@ struct NotesFolderView: View {
             notes.scheduleSync()
             await NoteSuggestionStore.shared.refresh()
             await notes.seedTemplatesIfNeeded(NoteTemplates.settings(store.settings))
+        }
+    }
+
+    @ViewBuilder private var searchResults: some View {
+        let hits = selectedOrg == nil ? notes.search(query) : []
+        LibrarySearchMatches(query: query, org: selectedOrg) { path.append(.tables($0)) }.id(selectedOrg)
+        if selectedOrg == nil && hits.isEmpty { Text("个人笔记中没有匹配项").foregroundStyle(Theme.tertiaryInk) }
+        ForEach(hits) { h in
+            Button { open(h.path) } label: {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(NotePaths.baseName(h.path)).appFont(.body, weight: .medium).foregroundStyle(Theme.ink).lineLimit(1)
+                    Text(h.path).appFont(.caption).foregroundStyle(Theme.tertiaryInk)
+                    if !h.snippet.isEmpty { Text(h.snippet).appFont(.footnote).foregroundStyle(Theme.secondaryInk).lineLimit(2) }
+                }
+            }
+            .contextMenu { OpenLibraryWindow(document: .personal(h.path)) }
+        }
+    }
+
+    @ViewBuilder private var libraryNotices: some View {
+        if folder.isEmpty, let n = notes.pendingMassDelete {
+            // 本机一下子少了很多文件：问清楚再从服务器上删除
+            VStack(alignment: .leading, spacing: 8) {
+                Label("本机少了 \(n) 个文件，暂时没有从服务器上删除", systemImage: "exclamationmark.triangle")
+                    .appFont(.footnote).foregroundStyle(.orange)
+                HStack(spacing: 12) {
+                    Button("重新下载") { notes.restoreMissing() }
+                    Button("也从服务器删除", role: .destructive) { notes.confirmMassDelete() }
+                }
+                .appFont(.footnote)
+                .buttonStyle(.bordered)
+            }
+        }
+        if folder.isEmpty && notes.pendingCount > 0 {
+            Label("本机待同步 \(notes.pendingCount) 项", systemImage: "icloud.and.arrow.up")
+                .appFont(.footnote).foregroundStyle(Theme.secondaryInk)
+        }
+        if folder.isEmpty && !notes.blockedPaths.isEmpty {
+            DisclosureGroup("未能同步的文件") {
+                ForEach(notes.blockedPaths, id: \.self) { path in
+                    Text(path).textSelection(.enabled)
+                }
+            }.appFont(.footnote)
+        }
+        if folder.isEmpty && !notes.recoveryFiles.isEmpty {
+            DisclosureGroup("已删除文件的本机恢复稿") {
+                ForEach(notes.recoveryFiles, id: \.self) { file in
+                    HStack {
+                        Button(file.lastPathComponent) { previewRecovery = file }
+                        Spacer()
+                        Menu {
+                            Button("预览") { previewRecovery = file }
+                            Button("另存为新文件") {
+                                act {
+                                    let saved = try notes.restoreRecovery(file)
+                                    if file.pathExtension.lowercased() == "md" { open(saved) }
+                                    else { importStatus = saved }
+                                }
+                            }
+                            ShareLink(item: file)
+                            Button("删除恢复稿", role: .destructive) { removeRecovery = file }
+                        } label: { Image(systemName: "ellipsis.circle") }
+                        .accessibilityLabel("更多")
+                    }
+                    .buttonStyle(.borderless)
+                }
+            }
+            .appFont(.footnote)
+        }
+        if folder.isEmpty, let e = notes.syncError {
+            // 冲突时点一下打开副本对照；右边的 × 关掉提示
+            HStack(alignment: .top, spacing: 8) {
+                Button {
+                    if let p = notes.syncConflictPath, notes.exists(p) { open(p) }
+                } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label(e, systemImage: "exclamationmark.triangle").appFont(.footnote).foregroundStyle(.red)
+                        if notes.syncConflictPath.map(notes.exists) == true {
+                            Text("点这里打开副本，把需要的内容合并回原文后删掉副本").appFont(.caption).foregroundStyle(Theme.secondaryInk)
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+                Spacer(minLength: 0)
+                Button {
+                    notes.syncError = nil
+                    notes.syncConflictPath = nil
+                } label: { Image(systemName: "xmark").appFont(.footnote).foregroundStyle(Theme.tertiaryInk) }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("关闭提示")
+            }
+        }
+        recordingBanner
+    }
+
+    @ViewBuilder private var recordingBanner: some View {
+        if folder.isEmpty, let id = MeetingRecorder.shared.meetingID {
+            let recorder = MeetingRecorder.shared
+            let title: String = recorder.state == .interrupted
+                ? String(localized: "录音被打断了 · \(recorder.title)")
+                : String(localized: "录音中 · \(recorder.title)")
+            Button {
+                if let notePath = MeetingStore.shared.meetings.first(where: { $0.id == id })?.notePath {
+                    open(notePath)
+                }
+            } label: {
+                Label(title, systemImage: "record.circle")
+                    .appFont(.subheadline).foregroundStyle(.red)
+            }
+        }
+    }
+
+    @ViewBuilder private var browsingRows: some View {
+        if let workspace {
+            libraryContents(workspace)
+        } else {
+            if folder.isEmpty {
+                LibraryPicker(catalog: catalog) { path.append($0) }
+                    .listRowSeparator(.hidden)
+                LibraryTabPicker().listRowSeparator(.hidden)
+            }
+            if folder.isEmpty && selectedOrg == nil && sideTab == "files" {
+                NewPageSuggestionsSection(onOpen: open)
+            }
+            if let selectedOrg {
+                OrganizationFolders(catalog: catalog, org: selectedOrg)
+            } else if folder.isEmpty && sideTab == "tags" {
+                PersonalLibraryTags(open: open) { item in
+                    row(item, depth: 1).contextMenu { itemMenu(item) }
+                }
+            } else if folder.isEmpty && sideTab == "tables" {
+                LibraryTables { path.append(.tables($0)) }
+            } else {
+                ForEach(treeRows, id: \.item.id) { r in
+                    let it = r.item
+                    row(it, depth: r.depth)
+                        .swipeActions {
+                            Button(role: .destructive) { confirmDelete = it } label: { Label("删除", systemImage: "trash") }
+                            Button { prompt = NamePrompt(kind: .rename(it), value: it.displayName) } label: { Label("重命名", systemImage: "pencil") }
+                                .tint(.gray)
+                        }
+                        .contextMenu { itemMenu(it) }
+                }
+            }
         }
     }
 
