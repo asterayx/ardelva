@@ -20,7 +20,7 @@ import { TasksPage } from "../ui/Tasks";
 import { StatsPage } from "../ui/Stats";
 import { SkillsPage } from "../ui/KnowledgeAdmin";
 import { BrandSection } from "../ui/BrandSettings";
-import { OfflineTaskAdd, TodoPanel } from "../ui/notes/Todos";
+import { TodoPanel } from "../ui/notes/Todos";
 import { openTask } from "../ui/Plan";
 import type { TaskItem } from "../lib/todo";
 import { ToastHost } from "../ui/common";
@@ -39,7 +39,6 @@ function TodoScreen({mail = false}: {mail?:boolean}) {
   const open = (task: TaskItem) => openTask((to) => post("nav", { href: to, line: to === `/notes/${task.noteId}` ? task.line : undefined }), task);
   return (
     <div className="page plan-page">
-      {!mail && <div className="plan-add"><OfflineTaskAdd /></div>}
       <div className="plan-single"><TodoPanel key={String(mail)} mail={mail} onOpen={open} /></div>
     </div>
   );

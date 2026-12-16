@@ -230,7 +230,6 @@ struct CalendarAgendaView: View {
     private var content: some View {
         let dues = duesByDay()
         return VStack(spacing: 0) {
-            TaskQuickAdd.bar(kind: .event)
             switch model.mode {
             case .day:
                 WeekStrip(selected: model.day, onSelect: { model.select($0) }, onToday: { model.select(.now) })
@@ -418,7 +417,6 @@ struct CalendarAgendaView: View {
         let dues = duesByDay()
         return HStack(spacing: 0) {
             VStack(spacing: 0) {
-                TaskQuickAdd.bar(kind: .event)
                 wideHeader
                 Divider()
                 switch model.mode {
@@ -1430,9 +1428,6 @@ struct CalendarEventDraft: Decodable {
         return r.draft
     }
 
-    /// 今天页 / 「新建待办或日程」：助理判断是待办（给截止日期）还是日程（给表单）。
-    /// 没有日历权限时不带忙闲（待办用不到，也不为这一步弹权限）
-    enum Quick { case task(due: String?, text: String?), event(CalendarEventDraft) }
     struct PlannedTask: Codable {
         let text: String
         let due: String?
@@ -1446,16 +1441,9 @@ struct CalendarEventDraft: Decodable {
         let events: [CalendarEventDraft]?
     }
 
-    static func quick(api: CloudAPI, store: EKEventStore, text: String) async throws -> Quick {
-        let r = try await requestQuick(api: api, store: store, text: text, inspiration: false)
-        if r.kind == "task" { return .task(due: r.due, text: r.text) }
-        guard let d = r.draft else { throw URLError(.cannotParseResponse) }
-        return .event(d)
-    }
-
     static func inspirationPlan(api: CloudAPI, store: EKEventStore, text: String) async throws
         -> (tasks: [PlannedTask], events: [CalendarEventDraft]) {
-        let r = try await requestQuick(api: api, store: store, text: text, inspiration: true)
+        let r = try await requestQuick(api: api, store: store, text: text)
         if r.kind == "batch", let tasks = r.tasks, let events = r.events, !tasks.isEmpty || !events.isEmpty {
             return (tasks, events)
         }
@@ -1464,9 +1452,9 @@ struct CalendarEventDraft: Decodable {
         throw URLError(.cannotParseResponse)
     }
 
-    private static func requestQuick(api: CloudAPI, store: EKEventStore, text: String, inspiration: Bool) async throws -> QuickReply {
+    private static func requestQuick(api: CloudAPI, store: EKEventStore, text: String) async throws -> QuickReply {
         struct Interval: Encodable { let start: Int64; let end: Int64 }
-        struct Body: Encodable { let text: String; let busy: [Interval]; let classify = true; let inspiration: Bool }
+        struct Body: Encodable { let text: String; let busy: [Interval]; let classify = true; let inspiration = true }
         var intervals: [Interval] = []
         if EKEventStore.authorizationStatus(for: .event) == .fullAccess {
             let now = Date.now
@@ -1476,7 +1464,7 @@ struct CalendarEventDraft: Decodable {
                 .prefix(500)
                 .map { Interval(start: Int64($0.startDate.timeIntervalSince1970 * 1000), end: Int64($0.endDate.timeIntervalSince1970 * 1000)) }
         }
-        return try await api.request("POST", "/calendar/draft", body: Body(text: text, busy: intervals, inspiration: inspiration),
+        return try await api.request("POST", "/calendar/draft", body: Body(text: text, busy: intervals),
                                      as: QuickReply.self, timeout: 90)
     }
 

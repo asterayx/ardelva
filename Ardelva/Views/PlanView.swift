@@ -82,7 +82,8 @@ struct PlanView: View {
 
     var body: some View {
         NavigationStack(path: $path) {
-            Group {
+            VStack(spacing: 0) {
+                if tab != .mail { TaskQuickAdd.bar() }
                 switch tab {
                 case .today:
                     if hsize == .regular { TodayWideView(path: $path) } else { MeetingAgendaView(path: $path, showTodos: true) }
@@ -90,6 +91,7 @@ struct PlanView: View {
                 case .todo, .mail: TodosView(path: $path, mail: tab == .mail).id(tab)
                 }
             }
+            .background(Color(uiColor: .systemGroupedBackground))
             // 没单独设字体的文字（待办、日程行等）用和别的页面一样的正文字体字号，不用系统默认的大一号
             .appFont(.body)
             #if targetEnvironment(macCatalyst)
@@ -118,11 +120,7 @@ private struct TodayWideView: View {
     @State private var selection: String?
 
     var body: some View {
-        VStack(spacing: 0) {
-            // 和手机今天页、日历页、待办页同一条输入框，横跨两栏放在最上面
-            TaskQuickAdd.bar(kind: .any, defaultToday: true)
-            HStack(spacing: 0) { columns }
-        }
+        HStack(spacing: 0) { columns }
         .background(Color(uiColor: .systemGroupedBackground))
         .planTitle("今天")
     }

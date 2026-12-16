@@ -84,7 +84,11 @@ struct NotesRouteView: View {
         case .folder(let f): NotesFolderView(folder: f, path: $path)
         case .note(let p): NoteDetailView(path: p, nav: $path)
         case .tags(let t): TagsView(tag: t, path: $path)
-        case .todos: TodosView(path: $path)
+        case .todos:
+            VStack(spacing: 0) {
+                TaskQuickAdd.bar()
+                TodosView(path: $path)
+            }
         case .agenda: MeetingAgendaView(path: $path)
         case .tables(let start):
             TablesView(start: start).navigationTitle(String(localized: "表格")).navigationBarTitleDisplayMode(.inline)
@@ -935,16 +939,7 @@ struct NoteDetailView: View {
     @State private var editorActions = WebNoteEditor.Actions()
     @State private var inspirationJob: Task<Void, Never>?
     @State private var scheduling = false
-    @State private var scheduledBody: String?
-    @State private var pendingEvents: [CalendarEventDraft] = []
-    @State private var eventSaved = false
-    @State private var planNotice: String?
-    private struct EventPreview: Identifiable {
-        let id = UUID()
-        let draft: CalendarEventDraft
-        let source: String
-    }
-    @State private var eventPreview: EventPreview?
+    @State private var capture = PlanCapture()
     @State private var reloadToken = 0
     @State private var showHistory = false
     @State private var showLinks = false
@@ -1445,21 +1440,7 @@ struct NoteDetailView: View {
                 save()
             }
         }
-        .sheet(item: $eventPreview, onDismiss: {
-            guard eventSaved else { return }
-            eventSaved = false
-            if let next = pendingEvents.first, let body = scheduledBody {
-                eventPreview = EventPreview(draft: next, source: body)
-            }
-        }) { preview in
-            let day = Date(timeIntervalSince1970: (preview.draft.start ?? Date.now.timeIntervalSince1970 * 1000) / 1000)
-            EventEditSheet(store: EventKitService.shared.store, day: day, draft: preview.draft, onSaved: {
-                guard scheduledBody == preview.source, !pendingEvents.isEmpty else { return }
-                pendingEvents.removeFirst()
-                eventSaved = true
-                planNotice = String(localized: "已添加日程")
-            }).ignoresSafeArea()
-        }
+        .modifier(PlanEventSheets(capture: capture))
         .sheet(isPresented: $showOutline) {
             OutlineSheet(text: text) { from in
                 showOutline = false
@@ -1487,12 +1468,12 @@ struct NoteDetailView: View {
         }
         .overlay(alignment: .bottom) { pdfBanner }
         .overlay(alignment: .bottom) {
-            if let planNotice {
+            if let planNotice = capture.notice {
                 Text(planNotice).font(.callout).padding(12).background(.regularMaterial, in: Capsule())
                     .padding().allowsHitTesting(false)
                     .task(id: planNotice) {
                         try? await Task.sleep(for: .seconds(3))
-                        if !Task.isCancelled { self.planNotice = nil }
+                        if !Task.isCancelled { capture.notice = nil }
                     }
             }
         }
@@ -1543,11 +1524,7 @@ struct NoteDetailView: View {
         // 移动、重命名后侧栏跟着高亮新路径
         .onChange(of: path) { old, new in
             stopInspirationJob()
-            scheduledBody = nil
-            pendingEvents = []
-            eventSaved = false
-            planNotice = nil
-            eventPreview = nil
+            capture = PlanCapture()
             if !detached && notes.visiblePath == old { notes.visiblePath = new }
         }
         .onDisappear {
@@ -1605,29 +1582,14 @@ struct NoteDetailView: View {
                     errorText = String(localized: "请先输入内容"); return
                 }
                 if case .schedule = action {
-                    if body != scheduledBody {
-                        guard let api = notes.cloudAPI else { throw CloudError.notConfigured }
-                        let plan = try await CalendarEventDraft.inspirationPlan(api: api, store: EventKitService.shared.store, text: body)
-                        guard !Task.isCancelled, session == notes.library.session, path == original else { return }
+                    try await capture.schedule(body, notes: notes, settings: NoteTemplates.settings(store.settings)) {
+                        guard path == original else { return false }
                         guard !editor.isDictating, try await editor.flushEdits(), text == source else {
                             if !Task.isCancelled { errorText = String(localized: "原文有改动，请重新添加") }
-                            return
+                            return false
                         }
-                        guard !Task.isCancelled, session == notes.library.session, path == original else { return }
-                        if !plan.tasks.isEmpty {
-                            try await notes.addPlannedTasks(plan.tasks, NoteTemplates.settings(store.settings))
-                            guard !Task.isCancelled, session == notes.library.session, path == original else { return }
-                            planNotice = plan.tasks.count == 1 ? String(localized: "已添加待办") + " · " + plan.tasks[0].text
-                                : String(localized: "已添加 \(plan.tasks.count) 条待办")
-                        }
-                        scheduledBody = body
-                        pendingEvents = plan.events
-                        if pendingEvents.isEmpty { return }
+                        return path == original
                     }
-                    guard let draft = pendingEvents.first else { planNotice = String(localized: "已添加到计划"); return }
-                    _ = try await EventKitService.shared.events()
-                    guard !Task.isCancelled, session == notes.library.session, path == original else { return }
-                    eventPreview = EventPreview(draft: draft, source: body)
                     return
                 }
                 guard case .translate(let target) = action else { return }
