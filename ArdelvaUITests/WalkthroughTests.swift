@@ -77,7 +77,8 @@ final class WalkthroughTests: XCTestCase {
         guard tokenRow.waitForExistence(timeout: 12) else { return }   // 已经登录过了
         let server = app.textFields.firstMatch
         if server.waitForExistence(timeout: 3), (server.value as? String) != config.server {
-            server.tap()
+            // 点在输入框最右边，光标才在文字末尾（点中间的话只删得掉光标前面那一半）
+            server.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap()
             let old = (server.value as? String) ?? ""
             server.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: old.count + 2))
             server.typeText(config.server + "\n")
