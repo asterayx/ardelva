@@ -14,6 +14,13 @@ export function bytesToBase64(u: Uint8Array): string {
   return btoa(s);
 }
 
+const warned = new Set<string>();
+function warnOnce(kind: string, message: string) {
+  if (warned.has(kind)) return;
+  warned.add(kind);
+  console.warn("[secrets] " + message);
+}
+
 /// 用 MASTER_KEY 加密保存 API Key；没有配置 MASTER_KEY 时原样保存（前缀区分）
 export class SecretBox {
   private key?: Promise<CryptoKey>;
@@ -24,7 +31,7 @@ export class SecretBox {
     }
   }
   async seal(plain: string): Promise<string> {
-    if (!this.key) return "p:" + plain;
+    if (!this.key) { warnOnce("plain", "没有配置 MASTER_KEY：API Key 等密钥以明文保存。请在部署配置里设置 MASTER_KEY"); return "p:" + plain; }
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await this.key, enc.encode(plain)));
     return `g:${b64(iv)}:${bytesToBase64(ct)}`;
@@ -37,8 +44,13 @@ export class SecretBox {
       try {
         const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(iv) }, await this.key, unb64(ct));
         return dec.decode(pt);
-      } catch { return ""; }
+      } catch {
+        // 返回空串（调用方当作没配置这个密钥），但要在日志里说清楚原因，不然只会看到「没有 API Key」
+        warnOnce("decrypt", "保存的密钥解不开：MASTER_KEY 和保存时用的不一样（更换过或配置丢失）。恢复原来的 MASTER_KEY，或在设置里重新填写各个 API Key");
+        return "";
+      }
     }
+    if (stored.startsWith("g:")) warnOnce("nokey", "有加密保存的密钥，但现在没有配置 MASTER_KEY，无法读取");
     return "";
   }
 }

@@ -295,7 +295,9 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
             if (await askConfirm(t("放弃这条未确认的消息？"), { confirm: t("放弃"), danger: true })) discardMessage(retry.message.id);
           }}>{failed.length > 1 ? t("放弃第一条") : t("放弃发送")}</button>
         </div>}
-        {id && run && <RunFooter convId={id} run={run} showStatus={!currentProcess} />}
+        {/* 回答已经在出字时不再挂着「思考中…」；别的状态（搜索、撰写、重试……）照常显示 */}
+        {id && run && <RunFooter convId={id} run={run} showStatus={!currentProcess
+          && !(last?.role === "assistant" && !!last.text && !last.isNote && (!run.status || run.status === "思考中…" || run.status === t("思考中…")))} />}
       </div>
       <div className="chat-jump">
         <button hidden ref={jump} type="button" onClick={latest} title={t("回到最新消息")} aria-label={t("回到最新消息")}><ArrowDown size={18} /></button>
