@@ -1,5 +1,6 @@
 import {execFileSync} from 'node:child_process';
 import {appendFileSync,readFileSync} from 'node:fs';
+import {setTimeout as sleep} from 'node:timers/promises';
 import {pathToFileURL} from 'node:url';
 
 const presentation = path => /^server\/web\/.*\.css$/.test(path)
@@ -7,7 +8,7 @@ const presentation = path => /^server\/web\/.*\.css$/.test(path)
   || /^server\/public\/.*\.(svg|png|jpg|jpeg|webp|ico|woff2?|ttf)$/.test(path)
   || ['server/web/ui/notes/NoteIcon.tsx','server/web/ui/notes/Outline.tsx'].includes(path);
 const generated = path => path.startsWith('Ardelva/Resources/WebEmbed/');
-const documentation = path => /^(docs\/|website\/|(?:server\/)?[^/]+\.md$)/.test(path);
+const documentation = path => path==='server/demo/README.md' || /^(docs\/|website\/|(?:server\/)?[^/]+\.md$)/.test(path);
 const native = path => /^(Ardelva\/|ArdelvaTests\/|Extensions\/|Mac\/|swiftpm\/|android\/|windows\/)/.test(path)
   || ['Package.swift','Package.resolved','project.yml'].includes(path);
 const tests = path => path.startsWith('server/test/') || /^server\/demo\/.*\.test\.mjs$/.test(path);
@@ -22,6 +23,16 @@ const siteOnly = path => path.startsWith('website/') || path==='server/test/prod
 export const allGroups = [
   'core', 'api', 'site', 'embed', 'library', 'enterprise', 'organization',
   'sharing', 'web', 'session', 'workflows', 'upgrade',
+];
+// These components can use the UI build + login smoke test instead of the
+// self-host/Office core suite. Keep the feature-specific browser tests.
+const focusedWeb = [
+  [/^server\/test\/(chat-rows|delivery|device-assistant|demo-test-tokens)\.test\.ts$/, []],
+  [/^server\/test\/assistant-retry\.mjs$/, ['workflows']],
+  [/^server\/web\/ui\/DemoTokens\.tsx$/, ['session']],
+  [/^server\/web\/ui\/Memory\.tsx$/, ['embed','workflows']],
+  [/^server\/web\/(ui\/(AgentPanel|TableAgent|ComposerInput)\.tsx|lib\/(agentRequest|chatRows)\.ts)$/, ['embed','enterprise','workflows']],
+  [/^server\/web\/lib\/(delivery|outbox)\.ts$/, ['embed','session','workflows']],
 ];
 const byPath = [
   // Exercise the PR orchestration with one real matrix cell. Changes to the
@@ -43,7 +54,7 @@ const byPath = [
   [/^server\/web\/ui\/(Team\w*|Org|Enterprise|MemberTree|RosterEditor)\.tsx$/, ['organization','enterprise','sharing','embed']],
   [/^server\/web\/ui\/(Settings|Sidebar|MobileTabs|MobileMenu)\.tsx$/, ['session','web','embed','workflows','enterprise']],
   [/^server\/web\/ui\/(\w+Settings|ConfigEditors)\.tsx$/, ['web','embed','workflows','enterprise']],
-  [/^server\/web\/ui\/(Memory|Knowledge\w*|Tasks|Plan\w*|Calendar|Voice)\.tsx$/, ['web','embed','workflows','enterprise']],
+  [/^server\/web\/ui\/(Knowledge\w*|Tasks|Plan\w*|Calendar|Voice)\.tsx$/, ['web','embed','workflows','enterprise']],
   [/^server\/test\/(web-matrix|preview-png)\.mjs$/, ['web']],
   [/^server\/test\/(demo-sso|deployment-check|domains|team-company|web-boundaries\.test)\.mjs$/, []],
   [/^server\/test\/(enterprise|enterprise-web|rag-web|directory-edit|device-library|local-chat-note|inspiration)\.mjs$/, ['enterprise']],
@@ -53,7 +64,7 @@ const byPath = [
   [/^server\/test\/web-session\.mjs$/, ['session']],
   [/^server\/test\/library-startup\.mjs$/, ['library','web']],
   [/^server\/test\/(folder-ui-e2e|local-folder|personal-storage-audit|ssot-recovery|recovery-e2e)\.mjs$/, ['library']],
-  [/^server\/test\/(assistant-retry|web-(meeting|concurrency|workflows))\.mjs$/, ['workflows']],
+  [/^server\/test\/web-(meeting|concurrency|workflows)\.mjs$/, ['workflows']],
   [/^server\/test\/(embed-e2e|screens-e2e)\.mjs$/, ['embed']],
   [/^server\/test\/(team-web|links-web)\.mjs$/, ['sharing']],
   [/^server\/test\/[^/]+\.test\.ts$/, []], // npm test includes all these files
@@ -93,13 +104,13 @@ export function groupsFor(mode) {
     return groups;
   }
   const groups = new Set(mode.slice('selected-'.length).split('-'));
-  if (!groups.has('core') || selected(groups) !== mode) throw Error('Unexpected verification scope');
+  if ((!groups.has('core') && !groups.has('ui')) || selected(groups) !== mode) throw Error('Unexpected verification scope');
   return [...groups];
 }
 
 export function checkScope(paths,commandGroups=null) {
   const groups = new Set(['core']);
-  let ui = false, matched = false, site = false;
+  let webOnly = true, hasFeature = false, ui = false, matched = false, site = false;
   for (const path of paths) {
     if (policy(path)) continue;
     if (siteOnly(path)) { site=true; continue; }
@@ -109,8 +120,11 @@ export function checkScope(paths,commandGroups=null) {
     }
     if (/^server\/src\/(memory\/(db|routes|http)|rag\/shardState)\.ts$/.test(path)) return 'full';
     if (presentation(path)) { ui = true; continue; }
-    const rule = byPath.find(([re])=>re.test(path));
+    const web = focusedWeb.find(([re])=>re.test(path));
+    const rule = web ?? byPath.find(([re])=>re.test(path));
     if (rule) {
+      if (!web) webOnly=false;
+      else if (!tests(path)) hasFeature=true;
       matched = true;
       for (const group of rule[1]) groups.add(group);
       continue;
@@ -135,7 +149,10 @@ export function checkScope(paths,commandGroups=null) {
     return paths.length && paths.every(p=>policy(p)||documentation(p)) ? 'policy' : 'full';
   }
   if (site) groups.add('site');
-  if (ui) groups.add('sharing'); // retain the UI smoke test for mixed changes
+  if (hasFeature && webOnly && !paths.includes(commands)) {
+    groups.delete('core');
+    groups.add('ui');
+  } else if (ui) groups.add('sharing'); // retain the UI smoke test for mixed changes
   return selected(groups);
 }
 export function releaseScope(paths,{forceFull=false,publish=false,scheduled=false,unknown=false,checkOnly=false}={}) {
@@ -157,9 +174,17 @@ async function api(path) {
   if(!response.ok)throw Error('GitHub API '+response.status);
   return response.json();
 }
+function covers(source,target) {
+  if(source==='full')return true;
+  if(target==='full')return false;
+  const groups=groupsFor(source);
+  return groupsFor(target).every(group=>groups.includes(group));
+}
 // Reuse only a successful job from our known workflow and the exact same Git tree.
-export async function reusable(tree,mode,{request=api,repository=process.env.GITHUB_REPOSITORY}={}) {
-  for(const level of mode==='full'?['full']:['full',mode]) {
+export async function reusable(tree,mode,{request=api,repository=process.env.GITHUB_REPOSITORY,sourceMode}={}) {
+  const levels=new Set(['full',mode]);
+  if(sourceMode && covers(sourceMode,mode))levels.add(sourceMode);
+  for(const level of levels) {
     const {artifacts}=await request('actions/artifacts?name='+encodeURIComponent('verified-tree-'+tree+'-'+level)+'&per_page=100');
     for(const artifact of artifacts??[]) {
       if(artifact.expired||!artifact.workflow_run?.id)continue;
@@ -175,6 +200,37 @@ export async function reusable(tree,mode,{request=api,repository=process.env.GIT
   }
   return false;
 }
+function prMode(base,paths) {
+  return checkScope(paths,paths.includes(commands) ? commandDiff(base) : null);
+}
+// A normal merge has the exact PR head as its second parent. A changed base,
+// squash or pending earlier release must not make us wait for unrelated checks.
+function mergedPR(tree) {
+  const parents=git('show','-s','--format=%P','HEAD').split(' ');
+  if(parents.length!==2 || git('rev-parse',parents[1]+'^{tree}')!==tree)return null;
+  return {head:parents[1],mode:prMode(parents[0],changed(parents[0]))};
+}
+export async function demoEvidence(tree,mode,pr,{
+  request=api,repository=process.env.GITHUB_REPOSITORY,wait=sleep,now=Date.now,
+}={}) {
+  const options={request,repository,sourceMode:pr?.mode};
+  if(await reusable(tree,mode,options))return true;
+  if(!pr || !covers(pr.mode,mode))return false;
+  const {workflow_runs}=await request('actions/workflows/server.yml/runs?event=pull_request&head_sha='+pr.head+'&per_page=10');
+  const run=workflow_runs?.find(r=>r.head_sha===pr.head && r.head_repository?.full_name===repository &&
+    r.path==='.github/workflows/server.yml' && r.event==='pull_request');
+  if(!run)return false;
+  let current=run;
+  const deadline=now()+240000;
+  while(['queued','in_progress','waiting','pending','requested'].includes(current.status)) {
+    if(now()+12000>deadline)return false;
+    await wait(12000);
+    current=await request('actions/runs/'+run.id);
+  }
+  // The run status alone is never evidence. Recheck the artifact, job and tree
+  // even if the PR finished between the initial lookup and listing runs.
+  return current.conclusion==='success' && reusable(tree,mode,options);
+}
 async function main() {
   const tree=git('rev-parse','HEAD^{tree}'), revision=git('rev-parse','HEAD');
   let plan,paths=[],reason;
@@ -184,8 +240,7 @@ async function main() {
       const base=event.pull_request.base.sha;
       if(!sha.test(base))throw Error('Invalid PR base');
       paths=changed(base);
-      const affected=paths.includes(commands) ? commandDiff(base) : null;
-      plan={mode:event.pull_request.base.ref==='demo'?checkScope(paths,affected):'full',publish:false};
+      plan={mode:event.pull_request.base.ref==='demo'?prMode(base,paths):'full',publish:false};
     } else plan={mode:'full',publish:false};
     reason=process.env.GITHUB_EVENT_NAME==='pull_request'?'PR changed-file classification':'Full verification for '+process.env.GITHUB_EVENT_NAME;
   } else {
@@ -202,7 +257,23 @@ async function main() {
     plan=releaseScope(paths,{scheduled,unknown,forceFull:process.env.FORCE_FULL==='true',publish:process.env.PUBLISH==='true',checkOnly:process.env.CHECK_ONLY==='true'});
     plan.reused=false;
     if(!unknown&&plan.mode!=='none'&&!scheduled&&process.env.FORCE_FULL!=='true'&&process.env.GH_TOKEN) {
-      try {plan.reused=await reusable(tree,plan.mode);} catch { /* No evidence: run checks. */ }
+      let waited=false;
+      try {
+        const pr=process.env.GITHUB_EVENT_NAME==='push' ? mergedPR(tree) : null;
+        plan.reused=await demoEvidence(tree,plan.mode,pr,{wait:ms=>{
+          waited=true;
+          return sleep(ms);
+        }});
+      } catch { reason+='; verification evidence unavailable, running checks'; }
+      if(waited) {
+        reason+='; waited for PR checks';
+        // An older matrix starting late would cancel the newer push's jobs.
+        const latest=await api('branches/demo').catch(()=>null);
+        if(sha.test(latest?.commit?.sha) && latest.commit.sha!==revision) {
+          plan={mode:'none',publish:false,reused:false};
+          reason+='; superseded by newer Demo revision';
+        }
+      }
     }
   }
   const groups=groupsFor(plan.mode);

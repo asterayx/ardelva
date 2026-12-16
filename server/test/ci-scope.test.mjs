@@ -25,7 +25,7 @@ test('manual full checks, redeploy, schedules and unknown baseline fail conserva
  assert.deepEqual(releaseScope(['server/src/auth.ts'],{checkOnly:true}),{mode:'full',publish:false});
 });
 
-import {reusable} from '../scripts/ci-scope.mjs';
+import {demoEvidence,reusable} from '../scripts/ci-scope.mjs';
 import {execFileSync} from 'node:child_process';
 import {mkdtempSync,writeFileSync,rmSync,readFileSync,mkdirSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -48,6 +48,59 @@ test('reuse requires same repository, actual commit tree, recognized workflow an
  assert.equal(await reusable(tree,'full',{repository,request:onlyUI}),false);
  assert.equal(await reusable(tree,'ui',{repository,request:onlyUI}),true);
 });
+test('Demo feature changes keep build, login and relevant browser coverage without unrelated suites',()=>{
+ const token='server/web/ui/DemoTokens.tsx',memory='server/web/ui/Memory.tsx',panel='server/web/ui/AgentPanel.tsx';
+ const groups=(...paths)=>groupsFor(checkScope(paths));
+ assert.deepEqual(groups(token),['session','ui']);
+ assert.deepEqual(groups(memory),['embed','workflows','ui']);
+ assert.deepEqual(groups(panel,'server/test/assistant-retry.mjs','server/web/styles.css'),['embed','enterprise','workflows','ui']);
+ assert.deepEqual(groups('server/web/lib/outbox.ts','server/test/delivery.test.ts'),['embed','session','workflows','ui']);
+ assert.deepEqual(groups(panel,token),['embed','enterprise','session','workflows','ui']);
+ assert.equal(checkScope([token,'server/src/sessions.ts']),'full');
+ assert.equal(checkScope([memory,'server/src/memory/db.ts']),'full');
+ assert.equal(checkScope([panel,'server/web/lib/sync.ts']),'full');
+ assert.deepEqual(groups(memory,'server/src/rag/query.ts'),['core','api','embed','enterprise','web','workflows','upgrade']);
+ assert.deepEqual(releaseScope(['server/demo/README.md']),{mode:'none',publish:false});
+ assert.equal(releaseScope([token],{forceFull:true}).mode,'full');
+ assert.equal(releaseScope([token],{scheduled:true}).mode,'full');
+ const ui=commandSource.split('  ui)')[1].split(';;')[0];
+ for(const name of ['npm run typecheck','npm run build','node test/auth-e2e.mjs --demo','links-web.mjs',
+   'chat-rows.test.ts','delivery.test.ts','device-assistant.test.ts','demo-test-tokens.test.ts'])assert.ok(ui.includes(name),name);
+});
+
+test('early merges wait only for a matching PR and still require successful same-tree evidence',async()=>{
+ const repository='test/repo',head='c'.repeat(40),tree='b'.repeat(40);
+ const mode=checkScope(['server/web/ui/Memory.tsx']);
+ const source=checkScope(['server/web/ui/Memory.tsx','server/test/assistant-retry.mjs','website/index.html']);
+ assert.notEqual(source,mode);
+ const run={id:5,head_repository:{full_name:repository},head_sha:head,path:'.github/workflows/server.yml',event:'pull_request',status:'in_progress'};
+ async function simulate({pr={head,mode:source},candidate=run,actual=tree,verified=true,status='completed',result='success',artifact=true,ready=false}={}){
+  let elapsed=0;
+  const request=async path=>{
+   if(path.startsWith('actions/artifacts?')){
+    const match=path.includes('verified-tree-'+tree+'-'+source+'&');
+    return {artifacts:match && (ready||elapsed) && artifact ? [{workflow_run:{id:5}}] : []};
+   }
+   if(path==='actions/workflows/server.yml/runs?event=pull_request&head_sha='+head+'&per_page=10')return {workflow_runs:[candidate]};
+   if(path==='actions/runs/5')return {...run,status,conclusion:result};
+   if(path==='git/commits/'+head)return {tree:{sha:actual}};
+   if(path==='actions/runs/5/jobs?per_page=100')return {jobs:[{name:'test',conclusion:verified?'success':'failure'}]};
+   throw Error(path);
+  };
+  const reused=await demoEvidence(tree,mode,pr,{request,repository,wait:async ms=>{elapsed+=ms},now:()=>elapsed});
+  return [reused,elapsed];
+ }
+ assert.deepEqual(await simulate({ready:true}),[true,0]);
+ assert.deepEqual(await simulate(),[true,12000]);
+ for(const change of [{actual:'d'.repeat(40)},{verified:false},{artifact:false},{result:'failure'},{result:'cancelled'}])
+   assert.deepEqual(await simulate(change),[false,12000]);
+ for(const candidate of [{...run,head_sha:tree},{...run,head_repository:{full_name:'fork/repo'}},{...run,event:'push'}])
+   assert.deepEqual(await simulate({candidate}),[false,0]);
+ for(const pr of [null,{head,mode:'ui'},{head,mode:'policy'}])
+   assert.deepEqual(await simulate({pr}),[false,0]);
+ assert.deepEqual(await simulate({status:'queued',result:null}),[false,240000]);
+});
+
 test('CLI compares all changes since live revision, not just the last test-only commit',()=>{
  const cwd=mkdtempSync(join(tmpdir(),'ci-scope-'));
  const git=(...args)=>execFileSync('git',args,{cwd,encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim();
