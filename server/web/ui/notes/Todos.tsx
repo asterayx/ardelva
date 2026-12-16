@@ -1,8 +1,8 @@
 // 待办：侧栏的「待办」汇总（已过期 / 今天 / 明天 / 7 天内 / 以后 / 无日期）、笔记里的 ```tasks 查询块。到期日显示在日历页。
 import { useEffect, useMemo, useRef, useState } from "react";
-import { CalendarClock, CalendarDays, CalendarSearch, CalendarX, CheckCircle2, ChevronDown, ChevronRight, Circle, Copy, FileText, Loader2, Plus, Repeat } from "lucide-react";
-import { GROUP_LABEL, GROUP_ORDER, PRIORITY_SIGN, compareTasks, dateFromWord, dueInText, runTaskQuery, taskGroup, type TaskGroup } from "../../../src/notes/todo";
-import { TASK_MIME, addTask, pickDate, plainTask, quickDates, relDateLabel, rescheduleTask, shortDateLabel, toggleTask, useTodoSync, useTodos, type TaskItem } from "../../lib/todo";
+import { CalendarClock, CalendarDays, CalendarSearch, CalendarX, CheckCircle2, ChevronDown, ChevronRight, Circle, Copy, FileText, Repeat } from "lucide-react";
+import { GROUP_LABEL, GROUP_ORDER, PRIORITY_SIGN, compareTasks, runTaskQuery, taskGroup, type TaskGroup } from "../../../src/notes/todo";
+import { TASK_MIME, pickDate, plainTask, quickDates, relDateLabel, rescheduleTask, shortDateLabel, toggleTask, useTodoSync, useTodos, type TaskItem } from "../../lib/todo";
 import { t as tr } from "../../lib/i18n";
 import { mailTaskTarget } from "../../../src/notes/mailTasks";
 import { baseName } from "../../lib/notes";
@@ -103,36 +103,6 @@ export function useTaskKeys(list: TaskItem[], onOpen: (t: TaskItem) => void, tod
     e.preventDefault();
   };
   return { sel, setSel, onKeyDown };
-}
-
-/// 仅供 App 的独立待办屏离线使用，日期由本地规则解析。
-export function OfflineTaskAdd() {
-  const [text, setText] = useState("");
-  const [busy, setBusy] = useState(false);
-  const today = useTodos((s) => s.today);
-  const v = text.trim();
-  const m = /\s@(\S+)$/.exec(" " + v);
-  const atDue = m ? dateFromWord(m[1], today) : null;
-  // 没写 @ 时句子里的「后天」「周五」也算（服务器同一条规则）
-  const due = atDue ?? dueInText(v, today);
-  const go = async () => {
-    if (!v || busy) return;
-    setBusy(true);
-    try {
-      const {line, due: savedDue} = await addTask(v, atDue ? null : due);
-      toast(tr("已记进今天手帐：{line}", { line: line.replace(/^- \[ \] /, "").replace(/ 📅 \S+$/, "") }) + " · " + (savedDue ? relDate(savedDue, today) : tr("无日期")));
-      setText("");
-    } catch (e) { toast(errorText(e)); } finally { setBusy(false); }
-  };
-  return (
-    <div className={`todo-add ${busy ? "busy" : ""}`}>
-      {busy ? <Loader2 size={16} className="spin" /> : <Plus size={16} />}
-      <input className="todo-add-input" value={text} disabled={busy} placeholder={tr("添加待办，末尾写 @明天 设到期日")}
-        onChange={(e) => setText(e.target.value)}
-        onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) { e.preventDefault(); void go(); } else if (e.key === "Escape") (e.target as HTMLInputElement).blur(); }} />
-      {v && due && <span className="todo-date">📅 {relDate(due, today)}</span>}
-    </div>
-  );
 }
 
 // MARK: 侧栏

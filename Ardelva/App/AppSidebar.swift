@@ -2067,7 +2067,7 @@ private struct PhoneMainMenu: View {
         .sheet(isPresented: $showNewTask) {
             NavigationStack {
                 VStack(spacing: 0) {
-                    TaskQuickAdd.bar(kind: .any, autoFocus: true)
+                    TaskQuickAdd.bar(autoFocus: true)
                     Spacer(minLength: 0)
                 }
                 .navigationTitle("新建待办或日程")

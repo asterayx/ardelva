@@ -47,13 +47,6 @@ struct MeetingAgendaView: View {
         Group {
             if model.status == .notDetermined {
                 ProgressView()
-            } else if showTodos && listTodos {
-                // 今天页：顶上和日历、待办页同一条输入框（写了钟点建日程，没写加待办）
-                VStack(spacing: 0) {
-                    TaskQuickAdd.bar(kind: .any, defaultToday: true)
-                    list
-                }
-                .background(Color(uiColor: .systemGroupedBackground))
             } else {
                 list
             }
@@ -83,8 +76,6 @@ struct MeetingAgendaView: View {
                     Label("临时会议（不在日历里）", systemImage: "plus.circle").appFont(.subheadline)
                 }
                 .disabled(busy != nil)
-            } footer: {
-                Text("在手机上录的是现场的声音。用手机开线上会议时，iOS 不允许别的 App 同时录会议声音，请用电脑上的网页录，或会后导入会议软件的转写。")
             }
             if !model.authorized {
                 Text("没有日历权限：在「设置 > Ardelva > 日历」里允许「完全访问」后，这里会列出最近的日程。")

@@ -247,7 +247,7 @@ try {
     await e.close();
   });
 
-  await test("待办（离线）：数据来自设备上的笔记库，勾选、改期、快速添加都写回文件，不联网", async () => {
+  await test("待办（离线）：勾选写回笔记，原生批量添加后刷新列表，不联网", async () => {
     const fx = JSON.parse(readFileSync(new URL("./fixtures/local-vault.json", import.meta.url), "utf8"));
     const app = await localApp(fx.files, { now: fx.now, settings: fx.settings });
     const e = await openEmbed(browser, server.origin, "screen", { api: app.api });
@@ -263,11 +263,19 @@ try {
     await e.page.locator(".todo-row", { hasText: "定稿首页" }).locator("input.cm-task").click();
     await waitFor(() => /- \[x\] 定稿首页 📅 2026-12-08 ⏫ ✅ 2026-12-10/.test(app.read("项目/官网改版.md")), "勾选没有写回笔记：\n" + app.read("项目/官网改版.md"));
 
-    // 快速添加：记进今天的手帐（按日记模板新建）
-    await e.page.locator(".todo-add-input").fill("给李四回电话 @明天");
-    await e.page.locator(".todo-add-input").press("Enter");
-    await waitFor(() => (app.read("日记/2026-12-10.md") ?? "").includes("- [ ] 给李四回电话 📅 2026-12-11"), "快速添加没有写进今天的手帐");
-    await e.page.getByText("给李四回电话").first().waitFor();
+    // 快速添加由原生计划页统一提供，嵌入列表不能再显示第二个输入框。
+    assert.equal(await e.page.locator(".todo-add-input").count(), 0);
+
+    // 模拟原生 addPlannedTasks 写入和 localNotesChanged 通知。
+    const added = await app.api("POST", "/notes/tasks/add", { items: [
+      {text: "给李四回电话", due: "2026-12-11"}, {text: "整理会议材料", due: "2026-12-10"},
+    ] });
+    assert.equal(added.status, 200);
+    assert.ok(app.read("日记/2026-12-10.md").includes("- [ ] 给李四回电话 📅 2026-12-11"));
+    await e.call("changed", "notes");
+    for (const title of ["给李四回电话", "整理会议材料"]) {
+      await e.page.locator(".todo-row", {hasText: title}).waitFor();
+    }
 
     // 别处改了笔记（同步下来、在「文件」里改）：App 告诉网页，列表跟着变
     app.write("读书/思考快与慢.md", "# 思考快与慢\n\n- [ ] 读完第三章 📅 2026-12-10\n");

@@ -86,6 +86,7 @@ struct TodosView: View {
 struct TodoSections: View {
     @Binding var path: [NotesRoute]
     var only: Set<NoteTodo.Group>?
+    @AppStorage("planTab") private var tab = PlanTab.today
     @Environment(NotesStore.self) private var notes
     @Environment(AppStore.self) private var store
     @AppStorage("notes.todoClosed") private var closedRaw = "later,nodate"
@@ -108,12 +109,20 @@ struct TodoSections: View {
         Group {
             if shown.isEmpty {
                 Section {
-                    Text(only == nil
-                         ? String(localized: "暂无待办。在笔记里写「- [ ] 交报价单」即可添加。")
-                         : rest == 0
-                         ? String(localized: "暂无近期待办。输入「交报价单 @明天」试试。")
-                         : String(localized: "今天和明天没有要办的事。之后还有 \(rest) 条，见「待办」。"))
-                        .appFont(.subheadline).foregroundStyle(Theme.secondaryInk)
+                    Group {
+                        if only != nil && rest > 0 {
+                            Text("今天和明天没有要办的事。之后还有 [\(rest) 条](ardelva://plan/todo)。")
+                                .environment(\.openURL, OpenURLAction { _ in
+                                    tab = .todo
+                                    return .handled
+                                })
+                        } else {
+                            Text(only == nil
+                                 ? String(localized: "暂无待办。在笔记里写「- [ ] 交报价单」即可添加。")
+                                 : String(localized: "今天和明天没有要办的事。"))
+                        }
+                    }
+                    .appFont(.subheadline).foregroundStyle(Theme.secondaryInk)
                 } header: {
                     if only != nil { Text("待办") }
                 }
@@ -374,39 +383,76 @@ struct TaskUndoBar: ViewModifier {
     }
 }
 
-/// 顶上的快速添加：回车加一条，末尾的「@明天」「@周五」「@12-20」设到期日（规则同编辑器里的 @ 补全）。
-/// 记进今天手帐的「随手记」（「- [ ] 事项 📅 日期」）；defaultToday 时没写日期就是今天（「计划 → 今天」用）
-struct TaskQuickAdd: View {
-    /// task：只加待办（待办页）；event：只建日程（日历页）；any：写了钟点当日程，否则当待办（今天页）
-    enum Kind { case task, event, any }
-    var kind: Kind = .task
-    var defaultToday: Bool = false
-    /// 一出来就把光标放进输入框（主菜单「新建待办」）
-    var autoFocus: Bool = false
-    @Environment(NotesStore.self) private var notes
-    @Environment(AppStore.self) private var store
-    @State private var text = ""
-    @State private var busy = false
-    @State private var errorText: String?
-    @State private var pending: PendingEvent?
-    /// 刚加好的一条在哪一组（显示几秒），免得以为没加上
-    @State private var notice: String?
-    @AppStorage("notes.todoClosed") private var closedRaw = "later,nodate"
-    @FocusState private var focused: Bool
-
-    /// 打开系统新建界面前的内容
-    struct PendingEvent: Identifiable {
+/// 灵感和计划共用识别、批量写入和日程确认。取消或权限失败后，重试原文只继续未保存的日程。
+@MainActor @Observable
+final class PlanCapture {
+    struct Preview: Identifiable {
         let id = UUID()
         let draft: CalendarEventDraft
     }
 
-    /// 三个计划页顶上同一条输入框：样式、位置、大小一致
-    static func bar(kind: Kind = .task, defaultToday: Bool = false, autoFocus: Bool = false) -> some View {
-        TaskQuickAdd(kind: kind, defaultToday: defaultToday, autoFocus: autoFocus)
-            .padding(.horizontal, 12).padding(.vertical, 9)
-            .background(RoundedRectangle(cornerRadius: 10).fill(Theme.card))
-            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.hairline, lineWidth: 0.5))
-            .padding(.horizontal, 16).padding(.top, 10).padding(.bottom, 4)
+    private var source: String?
+    private var remaining: [CalendarEventDraft] = []
+    private var saved = false
+    var preview: Preview?
+    var notice: String?
+
+    func schedule(_ body: String, notes: NotesStore, settings: NoteTemplates.Settings,
+                  allowLocal: Bool = false, validate: () async throws -> Bool) async throws {
+        let session = notes.library.session
+        let api = notes.cloudAPI
+        func current() -> Bool {
+            !Task.isCancelled && session == notes.library.session && api?.token == notes.cloudAPI?.token
+        }
+        if source != body {
+            let plan: (tasks: [CalendarEventDraft.PlannedTask], events: [CalendarEventDraft])
+            if let api {
+                plan = try await CalendarEventDraft.inspirationPlan(api: api, store: EventKitService.shared.store, text: body)
+            } else if allowLocal {
+                if NoteTodo.hasClockTime(body) {
+                    plan = ([], [.local(body)])
+                } else {
+                    let task = Self.parse(body, today: NoteTodo.today())
+                    guard !task.text.isEmpty else { return }
+                    plan = ([.init(text: task.text, due: task.due)], [])
+                }
+            } else {
+                throw CloudError.notConfigured
+            }
+            guard current(), try await validate(), current() else { return }
+            if !plan.tasks.isEmpty {
+                try await notes.addPlannedTasks(plan.tasks, settings)
+                guard current() else { return }
+                notice = plan.tasks.count == 1 ? String(localized: "已添加待办") + " · " + plan.tasks[0].text
+                    : String(localized: "已添加 \(plan.tasks.count) 条待办")
+            }
+            source = body
+            remaining = plan.events
+            if remaining.isEmpty { return }
+        }
+        guard let draft = remaining.first else { notice = String(localized: "已添加到计划"); return }
+        _ = try await EventKitService.shared.events()
+        guard current() else { return }
+        preview = Preview(draft: draft)
+    }
+
+    func savedEvent(_ item: Preview) {
+        guard preview?.id == item.id, !remaining.isEmpty else { return }
+        remaining.removeFirst()
+        saved = true
+        notice = String(localized: "已添加日程")
+    }
+
+    func dismissed() {
+        guard saved else { return }
+        saved = false
+        if let next = remaining.first { preview = Preview(draft: next) }
+    }
+
+    func finishInput(_ body: String) -> Bool {
+        guard source == body, remaining.isEmpty else { return false }
+        source = nil
+        return true
     }
 
     /// 去掉末尾「@词」后的文字和解析出的日期；没写 @ 时句子里的「后天」「周五」也算（原文不动，同网页和服务器）
@@ -420,52 +466,78 @@ struct TaskQuickAdd: View {
         return (t, NoteTodo.dueInText(t, today: today))
     }
 
-    /// 规则没认出日期、像是写了时间：回车后服务器问模型（云端模式）
-    private var askModel: Bool {
-        notes.cloudAPI != nil && !text.isEmpty && Self.parse(text, today: NoteTodo.today()).due == nil && NoteTodo.looksTimed(text)
-    }
+}
 
-    /// 待办还是日程交给助理判断（云端模式、写了时间或日期的）；什么时间都没写的就是待办
-    private var classify: Bool {
-        guard kind == .any, notes.cloudAPI != nil, !text.isEmpty else { return false }
-        return NoteTodo.hasClockTime(text) || NoteTodo.looksTimed(text) || Self.parse(text, today: NoteTodo.today()).due != nil
-    }
+struct PlanEventSheets: ViewModifier {
+    @Bindable var capture: PlanCapture
+    var onDismiss: () -> Void = {}
 
-    /// 本机模式的 any：写了钟点当日程
-    private var isEvent: Bool {
-        kind == .event || (kind == .any && !classify && NoteTodo.hasClockTime(text))
-    }
-
-    private var placeholder: LocalizedStringKey {
-        switch kind {
-        case .task: return "添加待办，末尾写 @明天 设到期日"
-        case .event: return "新建日程：例如「明天下午 3 点和张三评审」"
-        case .any: return "添加待办或日程…"
+    func body(content: Content) -> some View {
+        content.sheet(item: $capture.preview, onDismiss: {
+            capture.dismissed()
+            onDismiss()
+        }) { item in
+            let day = Date(timeIntervalSince1970: (item.draft.start ?? Date.now.timeIntervalSince1970 * 1000) / 1000)
+            EventEditSheet(store: EventKitService.shared.store, day: day, draft: item.draft, onSaved: {
+                capture.savedEvent(item)
+            }).ignoresSafeArea()
         }
     }
+}
 
-    private var preview: String? {
-        if isEvent { return nil }
-        let p = Self.parse(text, today: NoteTodo.today())
-        return p.due.map { "📅 " + NoteTodo.relDate($0, today: NoteTodo.today()) }
+struct TaskQuickAdd: View {
+    var autoFocus = false
+    @Environment(NotesStore.self) private var notes
+    @Environment(AppStore.self) private var store
+    @State private var text = ""
+    @State private var capture = PlanCapture()
+    @State private var busy = false
+    @State private var errorText: String?
+    @FocusState private var focused: Bool
+
+    static func bar(autoFocus: Bool = false) -> some View {
+        TaskQuickAdd(autoFocus: autoFocus)
+            .padding(.horizontal, 12).padding(.vertical, 9)
+            .background(RoundedRectangle(cornerRadius: 10).fill(Theme.card))
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.hairline, lineWidth: 0.5))
+            .padding(.horizontal, 16).padding(.top, 10).padding(.bottom, 4)
     }
+
+    private var input: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
         HStack(spacing: 10) {
-            icon
-            TextField(placeholder, text: $text)
+            if busy {
+                ProgressView().controlSize(.small)
+            } else {
+                Button { Task { await add() } } label: {
+                    Image(systemName: "plus.circle.fill").font(.title3)
+                }
+                .accessibilityLabel("新建待办或日程")
+                .disabled(input.isEmpty)
+            }
+            TextField("添加待办或日程…", text: $text)
                 .focused($focused)
                 .submitLabel(.done)
                 .onSubmit { Task { await add() } }
                 .disabled(busy)
-            trailing
+            if let notice = capture.notice {
+                Text(notice).font(.caption).foregroundStyle(.green).lineLimit(1)
+                    .task(id: notice) {
+                        try? await Task.sleep(for: .seconds(3))
+                        if !Task.isCancelled { capture.notice = nil }
+                    }
+            }
         }
         .alert("出错了", isPresented: Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })) {
             Button("好", role: .cancel) {}
         } message: { Text(errorText ?? "") }
-        .sheet(item: $pending) { p in
-            EventEditSheet(store: EventKitService.shared.store, day: Self.day(of: p.draft), draft: p.draft)
-                .ignoresSafeArea()
+        .modifier(PlanEventSheets(capture: capture) {
+            if capture.finishInput(input) { text = "" }
+        })
+        .onChange(of: notes.library.session) {
+            capture = PlanCapture()
+            text = ""
         }
         .task {
             guard autoFocus else { return }
@@ -474,140 +546,16 @@ struct TaskQuickAdd: View {
         }
     }
 
-    @ViewBuilder private var icon: some View {
-        if busy {
-            ProgressView().controlSize(.small).frame(width: 22)
-        } else {
-            Image(systemName: "plus.circle.fill").font(.title3).foregroundStyle(Color.accentColor)
-        }
-    }
-
-    @ViewBuilder private var trailing: some View {
-        if classify {
-            Label(busy ? LocalizedStringKey("助理判断中…") : LocalizedStringKey("助理判断待办或日程"), systemImage: "sparkles")
-                .font(.caption).foregroundStyle(Theme.secondaryInk)
-                .lineLimit(1)
-        } else if isEvent && !text.isEmpty {
-            Label(busy ? LocalizedStringKey("助理填写中…") : LocalizedStringKey("日程"), systemImage: "calendar")
-                .font(.caption).foregroundStyle(Theme.secondaryInk)
-                .labelStyle(.titleAndIcon)
-        } else if let preview {
-            Text(preview).font(.caption).foregroundStyle(Theme.secondaryInk)
-        } else if askModel {
-            Label(busy ? LocalizedStringKey("助理判断日期…") : LocalizedStringKey("助理判断日期"), systemImage: "calendar")
-                .font(.caption).foregroundStyle(Theme.secondaryInk)
-                .lineLimit(1)
-        } else if let notice, text.isEmpty {
-            Label(notice, systemImage: "checkmark.circle.fill")
-                .font(.caption).foregroundStyle(.green)
-                .lineLimit(1)
-                .transition(.opacity)
-        }
-    }
-
-    private static func day(of d: CalendarEventDraft) -> Date {
-        let ms = d.start ?? Date.now.timeIntervalSince1970 * 1000
-        return Calendar.current.startOfDay(for: Date(timeIntervalSince1970: ms / 1000))
-    }
-
     private func add() async {
-        guard !busy else { return }
-        if classify { await addSmart() }
-        else if isEvent { await addEvent() }
-        else if askModel, let api = notes.cloudAPI {
-            // 明确选择待办时只取日期，分类服务不会写库，也不会创建日程。
-            let session = notes.library.session
-            busy = true
-            let parsed = try? await CalendarEventDraft.quick(api: api, store: EventKitService.shared.store, text: text)
-            busy = false
-            guard !Task.isCancelled, session == notes.library.session, api.token == notes.cloudAPI?.token else { return }
-            if case .task(let due, _)? = parsed { await addTask(modelDue: due) }
-            else { await addTask() }
-        } else { await addTask() }
-    }
-
-    /// 助理判断：待办照常加（截止日期用助理给的），日程打开系统新建界面
-    private func addSmart() async {
-        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !t.isEmpty, let api = notes.cloudAPI else { return }
-        busy = true
-        let session = notes.library.session
-        let r: CalendarEventDraft.Quick
-        do {
-            r = try await CalendarEventDraft.quick(api: api, store: EventKitService.shared.store, text: t)
-        } catch {
-            busy = false
-            errorText = error.localizedDescription
-            return
-        }
-        busy = false
-        guard !Task.isCancelled, session == notes.library.session, api.token == notes.cloudAPI?.token else { return }
-        switch r {
-        case .task(let due, _): await addTask(modelDue: due)
-        case .event(let d):
-            do {
-                _ = try await EventKitService.shared.events()
-                pending = PendingEvent(draft: d)
-                text = ""
-            } catch {
-                errorText = error.localizedDescription
-            }
-        }
-    }
-
-    private func addTask(modelDue: String? = nil) async {
-        let today = NoteTodo.today()
-        let p = Self.parse(text, today: today)
-        guard !p.text.isEmpty else { return }
+        let body = input
+        guard !busy, !body.isEmpty else { return }
         busy = true
         defer { busy = false }
         do {
-            // 智能分类给出日期时沿用，否则今天页用今天。
-            let due = try await notes.addTask(p.text, due: p.due ?? modelDue, defaultDue: defaultToday ? today : nil, NoteTemplates.settings(store.settings))
-            text = ""
-            focused = true
-            reveal(due: due, today: today)
-        } catch {
-            errorText = error.localizedDescription
-        }
-    }
-
-    /// 加到的那一组收起着就展开，输入框右边显示加到了哪里
-    private func reveal(due: String?, today: String) {
-        var g = NoteTodo.Group.nodate
-        if let d = due {
-            if d < today { g = .overdue }
-            else if d == today { g = .today }
-            else if d == NoteTodo.addDays(today, 1) { g = .tomorrow }
-            else if d <= NoteTodo.addDays(today, 7) { g = .week }
-            else { g = .later }
-        }
-        var closed = Set(closedRaw.split(separator: ",").map(String.init))
-        if closed.remove(g.rawValue) != nil { closedRaw = closed.sorted().joined(separator: ",") }
-        let where_ = due.map { NoteTodo.relDate($0, today: today) } ?? g.label
-        withAnimation { notice = String(localized: "已加到「\(where_)」") }
-        Task {
-            try? await Task.sleep(for: .seconds(4))
-            withAnimation { notice = nil }
-        }
-    }
-
-    /// 云端模式让助理填好，本机模式按规则认日期和钟点；都打开系统新建界面让你确认
-    private func addEvent() async {
-        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !t.isEmpty else { return }
-        busy = true
-        defer { busy = false }
-        do {
-            let cal = try await EventKitService.shared.events()
-            let draft: CalendarEventDraft
-            if let api = notes.cloudAPI {
-                draft = try await CalendarEventDraft.assist(api: api, store: cal, text: t)
-            } else {
-                draft = CalendarEventDraft.local(t)
+            try await capture.schedule(body, notes: notes, settings: NoteTemplates.settings(store.settings), allowLocal: true) {
+                input == body
             }
-            pending = PendingEvent(draft: draft)
-            text = ""
+            if capture.finishInput(body) { text = ""; focused = true }
         } catch {
             errorText = error.localizedDescription
         }
