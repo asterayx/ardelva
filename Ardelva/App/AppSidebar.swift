@@ -324,6 +324,8 @@ struct SidebarRootView: View {
                     store.openConversationID = UUID()
                 }
                 .keyboardShortcut("n", modifiers: [.command, .shift])
+                // ⌘,：Mac 和接了键盘的 iPad 上打开设置
+                Button("设置") { navigate(.settings) }.keyboardShortcut(",", modifiers: .command)
             }
             .opacity(0)
             .allowsHitTesting(false)
