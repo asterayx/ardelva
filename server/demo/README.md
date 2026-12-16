@@ -9,7 +9,7 @@
 | `demo` | `demo` | `ardelva-demo` | demo.ardelva.com | `ardelva-demo-files` |
 | `master` | `production` | `ardelva-agent` | app.ardelva.com 和 agent.ardelva.ai | `ardelva-files` |
 
-- 日常开发从 `demo` 创建功能分支，先通过 PR 合入 `demo`。每次推送自动执行类型、单元测试、模拟登录与企业管理回归。只有分支最新提交可发布。旧的 `[demo-deploy]` 提交标记不再需要。
+- 日常开发从 `demo` 创建功能分支，先通过 PR 合入 `demo`。按[选测与复用规则](../../docs/demo-release.md)执行相关检查。仅文档或 CI 改动且没有待上线代码时跳过部署。只有分支最新提交可发布。旧的 `[demo-deploy]` 提交标记不再需要。
 - Demo 只更新已有 Worker。首次安装需预置独立存储、域名与三个加密绑定 `MASTER_KEY`、`AUTH_TOKEN_DIGESTS` 和 `OIDC_CLIENT_SECRET`。日常发布不重置账号、密钥或数据。构建过程不使用 Cloudflare 密钥。部署任务使用 GitHub 提供的 `CLOUDFLARE_API_TOKEN` 和 `CLOUDFLARE_ACCOUNT_ID`，优先使用环境级同名密钥。环境名本身不限制令牌权限。
 - 核对 [健康状态](https://demo.ardelva.com/api/health) 的 `revision` 与推送 SHA 完全一致，`demoSSO` 为 true，`login` 为 oidc。发布后检查失败不代表已回退。若需回退，通过 PR 在 `demo` 撤销错误变更并重新验收，不重跑落后于当前分支的旧部署。
 - 正式发布需单独确认。通过 PR 将验收版本合入 `master`，保留合并记录。生产工作流仅在手动选择 `deploy_production` 且测试及升级检查通过后发布。新版工作流还会检查最新提交是否来自合入 master 的 PR。不要为两个 Worker 额外配置 Cloudflare Git 自动构建，以免重复发布。
