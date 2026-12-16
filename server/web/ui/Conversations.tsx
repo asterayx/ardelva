@@ -147,7 +147,7 @@ function ConversationList({ id, menu }: { id?: string; menu: ReactNode }) {
       </div>
       <label className="notes-search"><Search size={14} /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t("搜标题、内容或笔记名")} />
         {q && <button className="icon-btn xs" onClick={() => setQ("")} aria-label={t("清除")}><X size={13} /></button>}</label>
-      <div className="notes-tabs convs-filter">
+      <div className="convs-filter">
         {FILTERS.map((f) => <button key={f.key} className={filter === f.key ? "active" : ""} onClick={() => setFilter(f.key)}>{f.label}</button>)}
       </div>
       {filter === "trash" ? <TrashList q={q} activeId={id} /> : <div className="convs-list">
