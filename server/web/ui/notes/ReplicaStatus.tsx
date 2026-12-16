@@ -50,11 +50,11 @@ export default function ReplicaStatus({ indicator = false }: { indicator?: boole
     </button>;
   }
   if (waiting && slowLock) return <div className="hint" role="status" data-stage={stage}>
-    {en ? "Sync is waiting. Close other library tabs to let it continue." : "同步正在等待，请关闭其他知识库标签页以继续。"}
+    {en ? "Syncing in the background…" : "正在后台同步…"}
   </div>;
   if (!loaded && phase==="syncing") {
     const status = {
-      lock: en ? "Waiting for another tab" : "正在等待其他标签页释放同步锁",
+      lock: en ? "Preparing to sync" : "正在准备同步",
       engine: en ? "Starting the local database" : "正在启动本机数据库",
       local: en ? "Reading local library" : "正在读取本机资料",
       manifest: en ? "Fetching the file list" : "正在获取云端文件清单",

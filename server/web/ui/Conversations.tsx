@@ -7,7 +7,7 @@ import { accountKey } from "../lib/account";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation } from "wouter";
 import { Folder, ListChecks, PenLine, ScanText, MessagesSquare, FileText, NotebookTabs, RotateCcw, Search, SquarePen, Table2, Trash2, X } from "lucide-react";
-import { acknowledge, useOutbox } from "../lib/outbox";
+import { loadConfirmed, useOutbox } from "../lib/outbox";
 import { APIError, API, type Attachment, type ChatMessage, type ConversationSummary } from "../lib/api";
 import { useStore } from "../lib/store";
 import { sync } from "../lib/sync";
@@ -250,10 +250,7 @@ function ConversationPane({ id, menu }: { id?: string; menu: ReactNode }) {
     if (id) useRunWatch.getState().markRead(id);
     if (!id || useStore.getState().messages[id]) return;
     let live = true;
-    useStore.getState().loadConversation(id).then(() => {
-      const state = useStore.getState();
-      acknowledge(id, [...(state.messages[id] ?? []), ...(state.runs[id]?.queued ?? [])]);
-    }).catch(e => { if (live) setLoadError(e); });
+    loadConfirmed(id).catch(e => { if (live) setLoadError(e); });
     return () => { live = false; };
   }, [id, attempt]);
   // 正在看的对话跑完了不算未读

@@ -110,7 +110,7 @@ export class Runner {
   // MARK: 外部入口
 
   /// 发送用户消息，开始新任务；任务进行中则排队，在下一步开始前插入（插话）
-  start(convId: string, user: ChatMessage, trigger: "user" | "scheduled" = "user", localEvidence?:string, localLibraryId?: string): { ok: true; queued?: boolean; duplicate?: boolean } | { error: string } {
+  start(convId: string, user: ChatMessage, trigger: "user" | "scheduled" = "user", localEvidence?:string, localLibraryId?: string): { ok: true; queued?: boolean; duplicate?: boolean } | { error: string; code?: "conversation_busy" } {
     // 网络抖动时客户端会重发同一条（同一个 id）：已经收到过就当成功，不重复开始或插话
     if (trigger === "user" && this.store.hasUserMessage(user.id)) {
       const queued = this.store.queued(convId).some((m) => m.id === user.id);
@@ -125,8 +125,8 @@ export class Runner {
     }
     const existing = this.store.run(convId);
     if (existing) {
-      if (ctx?.output === "note" && ctx.anchor) return { error: this.t("请等待上一次修改完成") };
-      if (user.context?.revisions || user.context?.table || localEvidence || this.deviceInputs.has(convId)) return {error:"请等当前笔记回答结束后再发送"};
+      if (ctx?.output === "note" && ctx.anchor) return { error: this.t("请等待上一次修改完成"), code: "conversation_busy" };
+      if (user.context?.revisions || user.context?.table || localEvidence || this.deviceInputs.has(convId)) return {error:"请等当前笔记回答结束后再发送", code:"conversation_busy"};
       if (trigger !== "user") return { error: "这个对话已经有任务在进行" };
       user.role = "user";
       user.isNote = false;

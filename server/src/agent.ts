@@ -1614,7 +1614,7 @@ export class UserAgent extends DurableObject<Env> {
             const library = this.localLibrary && typeof body.localLibraryId === "string"
               && /^[0-9a-f-]{36}$/i.test(body.localLibraryId) ? body.localLibraryId : undefined;
             const r = this.runner.start(id, msg, "user", msg.context?.local ? evidence : undefined, library);
-            return "error" in r ? fail(r.error, 409) : json(r);
+            return "error" in r ? json({ error: r.error, code: r.code }, 409) : json(r);
           }
           case "cancel":
             this.runner.cancel(id);

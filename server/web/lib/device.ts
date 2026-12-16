@@ -25,7 +25,7 @@ async function openStore(name:string):Promise<IDBDatabase> {
     // connection must be closed without running work outside the library lock.
     const timer=setTimeout(()=>{
       request.onsuccess=()=>request.result.close();
-      reject(Error("打开本机知识库超时，请关闭其他知识库标签页后重试"));
+      reject(Error("打开本机知识库超时，请重试"));
     },30000);
     request.onsuccess=()=>{clearTimeout(timer);resolve(request.result)};
     request.onerror=()=>{clearTimeout(timer);reject(request.error)};
@@ -39,7 +39,7 @@ function readVault(database:IDBDatabase, keys:string[]) {
   return new Promise<{values:Map<string,unknown>;paged?:Uint8Array}>((resolve,reject)=>{
     const tx=database.transaction("vault");
     const vault=tx.objectStore("vault");
-    const requests=new Map(keys.map(key=>[key,vault.get(key)]));
+    const requests=new Map([...new Set(keys)].map(key=>[key,vault.get(key)]));
     const sqlite=requests.get("sqlite");
     let pages:IDBRequest[]=[];
     // Enqueue synchronously in onsuccess. WebKit can auto-close the transaction
@@ -80,28 +80,50 @@ export async function readReplica(user:string,keys:string[]) {
   finally { db.close(); }
 }
 
-function browserStore(database:IDBDatabase):Store {
+class StaleSnapshot extends Error {}
+
+// SQLite 计算、附件读取都在锁外。每次读取都带上同一事务里的版本，
+// 最后在短写锁内比较版本，旧快照只重算、绝不覆盖其他页面的提交。
+function browserStore(database:IDBDatabase, check:()=>void):Store {
+  let generation:unknown;
+  let started=false;
   let previous:Uint8Array|undefined;
   return {
     async read(key){
-      const {values,paged}=await readVault(database,[key]);
+      const {values,paged}=await readVault(database,[key,"generation"]);
+      if (started && generation!==values.get("generation")) throw new StaleSnapshot();
+      generation=values.get("generation");
+      started=true;
       if (key==="sqlite") previous=paged;
       return values.get(key);
     },
-    write(changes){
+    async write(changes){
+      if (!started) await this.read("generation");
       const bytes=changes.get("sqlite");
       if(bytes instanceof Uint8Array){
         for(const [i,page] of changedPages(previous,bytes))changes.set("sqlite:"+i,page);
         changes.set("sqlite",bytes.length);
       }
-      return new Promise<void>((resolve,reject)=>{
       changes.set("generation",crypto.randomUUID());
-      const tx=database.transaction("vault","readwrite");
-      tx.oncomplete=()=>resolve();tx.onabort=()=>reject(tx.error??Error("本机存储不可用"));
-      const store=tx.objectStore("vault");
-      try{for(const [key,data] of changes)data==null?store.delete(key):store.put(data,key)}
-      catch(e){tx.abort();reject(e)}
-    })},
+      // 兼容仍持有旧版写锁的页面。只在锁内创建事务，后续顺序由 IndexedDB 保证。
+      const start = () => new Promise<void>((resolve,reject)=>{
+        check();
+        const tx=database.transaction("vault","readwrite");
+        tx.oncomplete=()=>resolve();
+        tx.onabort=()=>reject(tx.error??Error("本机存储不可用"));
+        const store=tx.objectStore("vault");
+        const version=store.get("generation");
+        version.onsuccess=()=>{
+          try {
+            check();
+            if(version.result!==generation) throw new StaleSnapshot();
+            for(const [key,data] of changes) data==null?store.delete(key):store.put(data,key);
+          } catch(e) { tx.abort(); reject(e); }
+        };
+      });
+      const { finished } = await navigator.locks.request(database.name, () => ({ finished: start() }));
+      await finished;
+    },
   };
 }
 
@@ -178,28 +200,16 @@ export async function commitLocal(store:Store,db:Database,writes:Map<string,unkn
       await store.write(writes,catalog,definitions);
 }
 
-export async function withReplicaLock<T>(name:string,work:()=>Promise<T>,timeoutMessage:string) {
-  const signal=AbortSignal.timeout(30000);
-  let acquired=false;
-  try {
-    return await navigator.locks.request(name,{signal},()=>{
-      acquired=true;
-      return work();
-    });
-  } catch (error) {
-    if (!acquired && signal.aborted) throw Error(timeoutMessage);
-    throw error;
-  }
-}
-
-export async function withLibrary<T>(user:string,work:(store:Store)=>Promise<T>) {
+export async function withLibrary<T>(user:string,work:(store:Store)=>Promise<T>,check=()=>{}) {
   if(!user||!navigator.locks)throw Error("当前浏览器无法安全打开本机知识库");
-  const name="ardelva.library."+user;
-  return withReplicaLock(name,async()=>{
-    const db=await openStore(name);
-    try{return await work(browserStore(db))}
-    finally{db.close()}
-  },"等待本机知识库写入超时，请关闭其他知识库标签页后重试");
+  const db=await openStore("ardelva.library."+user);
+  try {
+    for (;;) {
+      check();
+      try { return await work(browserStore(db,check)); }
+      catch (e) { if (!(e instanceof StaleSnapshot)) throw e; }
+    }
+  } finally { db.close(); }
 }
 
 export async function localRequest(user:string,path:string,init:RequestInit) {

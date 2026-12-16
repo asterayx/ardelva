@@ -1,4 +1,5 @@
 // WebSocket 实时同步：hello / lastSeq 续传、resync、心跳、断线重连
+import { acknowledge, loadConfirmed } from "./outbox";
 import { confirmDelivery } from "./delivery";
 import { API, APIError, auth, unauthorized, type RunRecord } from "./api";
 import { shell, shellNotifyIfAway } from "./shell";
@@ -212,7 +213,7 @@ class Sync {
           const open = Object.keys(useStore.getState().messages);
           if (this.openConversation && !open.includes(this.openConversation)) open.unshift(this.openConversation);
           // 只有对话确实不在了（404）才从列表去掉；网络错误等下次重连再拉
-          for (const id of open) void s.loadConversation(id).catch((e) => { if (e instanceof APIError && e.status === 404) s.removeConversation(id); });
+          for (const id of open) void loadConfirmed(id).catch((e) => { if (e instanceof APIError && e.status === 404) s.removeConversation(id); });
         } else {
           s.setRuns(ev.runs ?? []);
         }
@@ -226,6 +227,7 @@ class Sync {
       case "message":
         if (ev.message.role === "user") confirmDelivery(ev.convId, ev.message.id);
         s.upsertMessage(ev.convId, ev.message);
+        if (ev.message.role === "user") acknowledge(ev.convId, [ev.message]);
         break;
       case "message_deleted":
         s.removeMessage(ev.convId, ev.messageId);
@@ -233,6 +235,7 @@ class Sync {
       case "run":
         for (const m of ev.run?.queued ?? []) confirmDelivery(ev.convId, m.id, true);
         s.setRun(ev.convId, ev.run);
+        if (ev.run?.queued?.length) acknowledge(ev.convId, ev.run.queued);
         // 重连时以 hello_ack 中的任务为准，不执行随后回放的旧调用。
         if (ev.run && ev.seq > this.snapshotSeq) void this.saveLocalNotes(ev.run);
         break;

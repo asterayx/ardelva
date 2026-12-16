@@ -113,6 +113,65 @@ try {
   await home.locator('.replica-indicator[data-phase="synced"]').waitFor();
   assert.deepEqual(errors,[]);
   console.log("Cached folder and body available during stalled sync, new cloud folder visible after commit");
+  // 两个页面在同一代快照上交错提交，恢复的旧页面必须重新读取，不能覆盖新修改。
+  const peer = await context.newPage();
+  await peer.goto(dev.base+"/notes");
+  await peer.locator('.replica-indicator[data-phase="synced"]').first().waitFor({state:"attached"});
+  await peer.evaluate(async user => {
+    const {withLibrary} = await import("/web/lib/device.ts");
+    await new Promise(started => {
+      window.delayed = withLibrary(user, async store => {
+        const n = Number(await store.read("test.counter") ?? 0);
+        if (!window.resumeWriter) await new Promise(resume => {
+          window.resumeWriter = resume;
+          started();
+        });
+        await store.write(new Map([["test.counter", n+1]]));
+      });
+    });
+  },user);
+  await page.evaluate(async user => {
+    const {withLibrary} = await import("/web/lib/device.ts");
+    await withLibrary(user, async store => {
+      await store.read("test.counter");
+      await store.write(new Map([["test.counter", 1]]));
+    });
+  },user);
+  await peer.evaluate(async () => { window.resumeWriter(); await window.delayed; });
+  assert.equal(await page.evaluate(async user => {
+    const {readReplica} = await import("/web/lib/device.ts");
+    return (await readReplica(user,["test.counter"])).get("test.counter");
+  },user), 2);
+
+  // 模拟后台页在网络阶段冻结（计时器停止）。前台可独立接管，旧页醒来不能提交。
+  await peer.evaluate(async () => {
+    const {coordinateSync} = await import("/web/lib/syncLease.ts");
+    const interval = window.setInterval;
+    window.setInterval = () => 0;
+    let first = true;
+    await new Promise(started => {
+      window.pausedSync = coordinateSync("test-lease",()=>true,async check=>{
+        if (!first) return true;
+        first=false;
+        await new Promise(resolve=>{window.thaw=resolve; started();});
+        check();
+        window.staleCommit=true;
+        return true;
+      },async()=>false);
+    });
+    window.setInterval = interval;
+  });
+  await page.evaluate(async () => {
+    const {coordinateSync} = await import("/web/lib/syncLease.ts");
+    await coordinateSync("test-lease",()=>true,async check=>{check();return true;},async()=>false);
+  });
+  assert.equal(await peer.evaluate(async () => {
+    window.thaw();
+    await window.pausedSync;
+    return !!window.staleCommit;
+  }),false);
+  await peer.close();
+  console.log("Concurrent tabs preserve both writes and take over a suspended sync");
 } catch (error) {
   console.error(error,errors,await home.innerText({timeout:1000}).catch(()=>""));
   throw error;
