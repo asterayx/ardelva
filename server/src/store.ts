@@ -264,6 +264,14 @@ export class Store {
       ORDER BY idx DESC LIMIT 1`, convId).toArray()[0];
     return row ? JSON.parse(row.json) : undefined;
   }
+  /// 每个对话最后一条消息的开头（对话列表的预览）：一条查询、只取前 80 个字，不把每条消息整条读出来
+  previews(): Map<string, string> {
+    const rows = this.sql.exec<{ id: string; preview: string | null }>(
+      `SELECT m.conv_id AS id, substr(json_extract(m.json, '$.text'), 1, 80) AS preview
+       FROM messages m JOIN (SELECT conv_id, MAX(idx) AS idx FROM messages GROUP BY conv_id) l
+       ON l.conv_id = m.conv_id AND l.idx = m.idx`).toArray();
+    return new Map(rows.map((r) => [r.id, r.preview ?? ""]));
+  }
   lastMessage(convId: string): ChatMessage | null {
     const rows = this.sql.exec<{ json: string }>("SELECT json FROM messages WHERE conv_id = ? ORDER BY idx DESC LIMIT 1", convId).toArray();
     return rows.length ? JSON.parse(rows[0].json) : null;

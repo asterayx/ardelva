@@ -97,6 +97,7 @@ export class AnthropicClient implements LLMClient {
               break;
             case "input_json_delta":
               partial.set(idx, (partial.get(idx) ?? "") + (d.partial_json ?? ""));
+              if (typeof b.name === "string") o.onToolProgress?.(b.name, partial.get(idx)!.length);
               break;
             case "citations_delta":
               if (d.citation) (b.citations ??= []).push(d.citation);

@@ -11,6 +11,10 @@ export interface Env {
   AUTH_TOKENS?: string;
   /** SHA-256 base64url verifiers for independently generated 256-bit access tokens. */
   AUTH_TOKEN_DIGESTS?: string;
+  /// 未登录也能调的接口每个来源每分钟的次数（默认 60，0 不限）
+  PUBLIC_RATE_PER_MIN?: string;
+  /// 单个请求体的上限，MiB（默认 110）
+  MAX_REQUEST_MB?: string;
   /// OIDC 登录（Logto 等）：签发者，例如 https://auth.example.com/oidc
   OIDC_ISSUER?: string;
   OIDC_CLIENT_ID?: string;

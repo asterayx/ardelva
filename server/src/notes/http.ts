@@ -41,6 +41,12 @@ export async function handleNotesHTTP(notes: NotesService, req: Request, seg: st
       const r = notes.read(ref());
       if (r.note.kind === "md") return new Response(r.content ?? "", { headers: { "content-type": "text/markdown; charset=utf-8" } });
       if (!r.blobKey) throw new NoteError("文件不存在", 404);
+      // 同一个 id 的附件可以被覆盖：地址里带了当前内容的哈希（v=）才让浏览器长期缓存，
+      // 否则每次带 ETag 来问一下（没变就 304，不重新下载），替换图片后不会一直显示旧图
+      const etag = `"${r.note.hash}"`;
+      const pinned = q.get("v") === r.note.hash;
+      const cache = pinned ? "private, max-age=31536000, immutable" : "private, no-cache";
+      if (req.headers.get("if-none-match") === etag) return new Response(null, { status: 304, headers: { etag, "cache-control": cache } });
       const obj = await notes.readBlob(r.blobKey);
       if (!obj) throw new NoteError("文件不存在", 404);
       const type = obj.httpMetadata?.contentType ?? "application/octet-stream";
@@ -50,8 +56,8 @@ export async function handleNotesHTTP(notes: NotesService, req: Request, seg: st
           "content-type": type,
           "content-disposition": `${inline ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(baseName(r.note.path))}`,
           "content-security-policy": "sandbox", "x-content-type-options": "nosniff",
-          "cache-control": "private, max-age=31536000, immutable",
-          etag: `"${r.note.hash}"`,
+          "cache-control": cache,
+          etag,
         },
       });
     }

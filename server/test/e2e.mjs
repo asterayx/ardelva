@@ -26,6 +26,12 @@ function sse(res, chunks) {
   res.write("data: [DONE]\n\n");
   res.end();
 }
+/// 响应头已经发过：接着写剩下的块并结束
+function sseEnd(res, chunks) {
+  for (const c of chunks) res.write(`data: ${JSON.stringify(c)}\n\n`);
+  res.write("data: [DONE]\n\n");
+  res.end();
+}
 const textChunks = (text) => [...text].reduce((acc, ch, i) => (i % 5 === 0 ? acc.push(ch) : (acc[acc.length - 1] += ch), acc), [])
   .map((t) => ({ choices: [{ delta: { content: t } }] })).concat([{ choices: [{ delta: {}, finish_reason: "stop" }] }]);
 const toolChunks = (calls) => [
@@ -92,6 +98,27 @@ const llm = http.createServer((req, res) => {
           return;
         }
         return sse(res, textChunks("重试后完整"));
+      }
+      // 慢慢输出：前半段出完停 2.5 秒再出后半段（测中途取对话能看到已经出来的字）
+      if (u.includes("慢速输出")) {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "前半段，" } }] })}\n\n`);
+        setTimeout(() => sseEnd(res, textChunks("后半段")), 2500);
+        return;
+      }
+      // 写长笔记：工具参数分几段慢慢来（测「正在撰写内容」的进度）
+      if (u.includes("写长笔记")) {
+        const args = JSON.stringify({ path: "进度测试/长文.md", content: "很长的正文。".repeat(300) });
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, id: "call_long", function: { name: "note_create", arguments: "" } }] } }] })}\n\n`);
+        const parts = args.match(/[\s\S]{1,500}/g);
+        let i = 0;
+        const timer = setInterval(() => {
+          if (i < parts.length) { res.write(`data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: parts[i++] } }] } }] })}\n\n`); return; }
+          clearInterval(timer);
+          sseEnd(res, [{ choices: [{ delta: {}, finish_reason: "tool_calls" }] }]);
+        }, 700);
+        return;
       }
       // 请求本身被拒绝：不自动重发，用户点重试后成功
       if (u.includes("请求被拒")) {
@@ -607,6 +634,11 @@ async function main() {
     // 9. 对话列表、删除
     const list = await api("GET", "/api/conversations");
     assert.ok(list.data.length >= 8);
+    // 预览是每个对话最后一条消息的前 80 个字
+    for (const c of list.data.slice(0, 5)) {
+      const full = (await api("GET", `/api/conversations/${c.id}`)).data;
+      assert.equal(c.preview, [...(full.messages.at(-1)?.text ?? "")].slice(0, 80).join(""));
+    }
     await api("DELETE", `/api/conversations/${conv8}`);
     await c2.wait((e) => e.type === "conversation_deleted" && e.convId === conv8);
     assert.equal((await api("GET", `/api/conversations/${conv8}`)).status, 404);
@@ -858,6 +890,16 @@ async function main() {
     const raw = await fetch(`${BASE}/api/notes/raw?id=${imgMeta.id}`, { headers: { authorization: `Bearer ${TOKEN}` } });
     assert.equal(raw.headers.get("content-type"), "image/png");
     assert.equal(raw.headers.get("content-security-policy"), "sandbox");
+    // 附件可以被覆盖：不带内容哈希的地址每次都要问一下（ETag 没变回 304），带了哈希才长期缓存
+    assert.equal(raw.headers.get("cache-control"), "private, no-cache");
+    const tag = raw.headers.get("etag");
+    assert.equal(tag, `"${imgMeta.hash}"`);
+    await raw.arrayBuffer();
+    const again = await fetch(`${BASE}/api/notes/raw?id=${imgMeta.id}`, { headers: { authorization: `Bearer ${TOKEN}`, "if-none-match": tag } });
+    assert.equal(again.status, 304);
+    const pinned = await fetch(`${BASE}/api/notes/raw?id=${imgMeta.id}&v=${imgMeta.hash}`, { headers: { authorization: `Bearer ${TOKEN}` } });
+    assert.match(pinned.headers.get("cache-control"), /immutable/);
+    await pinned.arrayBuffer();
     // 后台导出 PDF：提交马上返回；本地 wrangler dev 不启动容器，后台试两次后报错，状态推到 WebSocket
     const pdfNote = (await api("PUT", "/api/notes/file", { path: "导出.md", baseRev: 0, content: "# 导出" })).data.note;
     const pdfWs = new Client();
@@ -1099,8 +1141,27 @@ async function main() {
       assert.deepEqual(conv.data.messages.map((m) => [m.role, m.text]), [["user", "请求被拒"], ["assistant", "这次成功"]]);
       // 没有出错的对话不能重试
       assert.equal((await api("POST", `/api/conversations/${id2}/retry`, {})).status, 409);
+
+      // 流到一半才来取对话（刷新、换设备）：占位消息里已经有流出来的那部分，不是空的
+      const id3 = uuid();
+      await api("POST", `/api/conversations/${id3}/send`, { message: userMsg("慢速输出") });
+      await client.wait((e) => e.type === "delta" && e.convId === id3 && e.text);
+      conv = await api("GET", `/api/conversations/${id3}`);
+      assert.equal(conv.data.messages.at(-1).text, "前半段，");
+      await client.wait((e) => e.type === "run" && e.convId === id3 && e.run === null, 30000);
+      conv = await api("GET", `/api/conversations/${id3}`);
+      assert.equal(conv.data.messages.at(-1).text, "前半段，后半段");
+
+      // 模型在写很长的工具参数：运行状态里有「正在撰写内容（已写 N 字）」
+      const id4 = uuid();
+      await api("POST", `/api/conversations/${id4}/send`, { message: userMsg("写长笔记") });
+      const writing = await client.wait((e) => e.type === "run" && e.convId === id4 && /正在撰写内容（已写 \d+ 字）/.test(e.run?.status ?? ""), 30000);
+      assert.ok(Number(/已写 (\d+) 字/.exec(writing.run.status)[1]) >= 400);
+      await client.wait((e) => e.type === "run" && e.convId === id4 && e.run === null, 30000);
+      assert.equal((await api("GET", `/api/notes/file?path=${encodeURIComponent("进度测试/长文.md")}`)).status, 200);
       client.close();
       log("step retry and manual retry ok");
+      log("live text on reconnect and writing progress ok");
     }
     log(`ALL PASSED (${llmCalls.length} model calls)`);
   } catch (e) {

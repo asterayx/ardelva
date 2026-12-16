@@ -43,6 +43,8 @@ export interface CompleteOptions {
   pageCache?: { get(key: string): string | undefined; set(key: string, text: string): void };
   onPages?: (done:number,total:number) => void;
   onDelta?: (d: LLMDelta) => void;
+  /** 模型正在生成某个工具调用的参数（写笔记、建文件时可能持续几十秒）：工具名和已生成的参数长度 */
+  onToolProgress?: (name: string, chars: number) => void;
   signal?: AbortSignal;
   /** Reauthorize this request after any backoff and before each transport attempt. */
   beforeSend?: () => Promise<void>;

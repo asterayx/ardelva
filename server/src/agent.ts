@@ -69,6 +69,8 @@ import { CalendarService } from "./calendar";
 import { MailService } from "./mail";
 import { GoogleAuth, type GoogleFeature } from "./google/auth";
 import { langOf, localizeJSON, tr, trError, type Lang } from "./i18n";
+import { publicMessage } from "./limits";
+import { MAX_ATTACHMENT_BYTES } from "./notes/paths";
 import { UsageQueue } from "./org/usage";
 import { Membership } from "./org/membership";
 import { ORG_ID, type OrgSummary, type OrgOverlayEntry } from "./org/model";
@@ -1379,7 +1381,7 @@ export class UserAgent extends DurableObject<Env> {
       // 组织、目录返回的错误（权限、邀请失效等）：原样转给客户端
       if (e instanceof InternalError || e instanceof ReplicaError) return this.localized(fail(e.message, e.status));
       console.error(e);
-      return this.localized(fail((e as Error)?.message ?? String(e), 500));
+      return this.localized(fail(publicMessage(e), 500));
     } finally {
       // 重发、排队或请求失败时仍要安排必要的后台维护。
       if (sending && verified) this.ensureAlarm();
@@ -1654,10 +1656,8 @@ export class UserAgent extends DurableObject<Env> {
           const runs = new Map(this.store.runs().map((r) => [r.convId, r]));
           // ?trashed=1：回收站里的对话，带上自动清理的天数（界面上的说明用）
           const trashed = url.searchParams.get("trashed") === "1";
-          const list = this.store.conversations({ trashed }).map((c) => {
-            const last = this.store.lastMessage(c.id);
-            return { ...c, preview: last?.text.slice(0, 80) ?? "", run: runs.get(c.id) ?? null };
-          });
+          const previews = this.store.previews();
+          const list = this.store.conversations({ trashed }).map((c) => ({ ...c, preview: previews.get(c.id) ?? "", run: runs.get(c.id) ?? null }));
           return json(trashed ? { days: noteChatRetentionDays(this.env), conversations: list } : list);
         }
         if (m === "POST") {
@@ -1672,7 +1672,7 @@ export class UserAgent extends DurableObject<Env> {
         const conv = this.store.conversation(id);
         if (m === "GET") {
           if (!conv) return fail("对话不存在", 404);
-          return json({ conversation: conv, messages: this.store.messages(id), run: this.store.run(id) });
+          return json({ conversation: conv, messages: this.runner.withLiveText(id, this.store.messages(id)), run: this.store.run(id) });
         }
         if (m === "PATCH") {
           if (!conv) return fail("对话不存在", 404);
@@ -1815,6 +1815,10 @@ export class UserAgent extends DurableObject<Env> {
         const name = seg.slice(2).join("_").replace(/[\/\\]/g, "_").slice(0, 200);
         const key = `u/${this.userId}/att/${crypto.randomUUID()}/${name}`;
         const type = req.headers.get("content-type") ?? "application/octet-stream";
+        // 直接流进存储，不经过内存；大小只能看请求头（和笔记附件同一个上限）
+        const size = Number(req.headers.get("content-length") ?? "");
+        if (!Number.isFinite(size) || size <= 0) return fail("缺少 content-length", 411);
+        if (size > MAX_ATTACHMENT_BYTES) return fail("附件超过 50 MiB", 413);
         await this.env.FILES.put(key, req.body, { httpMetadata: { contentType: type } });
         return json({ key });
       }

@@ -1,4 +1,5 @@
 import { CompanySkillRepository } from "./companySkills";
+import { publicMessage } from "../limits";
 import { relevantPassages } from "../rag/compare";
 import { activeFact } from "./factPolicy";
 import { visibleTurns } from "./historyAccess";
@@ -362,7 +363,7 @@ export class Org extends DurableObject<Env> {
       if (e instanceof TableError) return fail(e.message, 400);
       if (e instanceof SpaceError) return fail(e.message, e.status);
       if (!(e instanceof HttpError)) console.error("org", e);
-      return fail((e as Error).message, e instanceof HttpError ? e.status : 500);
+      return e instanceof HttpError ? fail(e.message, e.status) : fail(publicMessage(e), 500);
     } finally {
       if(this.index && this.id && (req.method!=="GET" || this.index.next()!=null)){
         this.ctx.waitUntil(this.scheduleMaintenance());

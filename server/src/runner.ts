@@ -550,7 +550,9 @@ export class Runner {
       this.store.upsertMessage(convId, placeholder);
       this.h.emit({ type: "message", convId, message: placeholder });
 
+      this.live.delete(convId);
       let result: LLMResult;
+      let progressAt = 0;
       let streamed = "";
       let thought = 0;
       const t0 = Date.now();
@@ -565,11 +567,18 @@ export class Runner {
               : done === total ? `图片识别完成（${done}/${total}），思考中…`
               : `已识别 ${done}/${total} 张图片…`);
           },
+          // 模型在写工具参数（整篇笔记、文件内容）时没有文字输出：每秒更新一次「正在撰写…（已写 N 字）」，
+          // 不然用户几十秒只看到「思考中…」
+          onToolProgress: (_name, chars) => {
+            if (!run || signal.aborted || chars < 400 || Date.now() - progressAt < 1000) return;
+            progressAt = Date.now();
+            this.setStatus(run, `正在撰写内容（已写 ${Math.round(chars / 100) * 100} 字）…`);
+          },
           onDelta: (d) => {
             if (firstToken === null) firstToken = Date.now() - t0;
             // at：这段文字之前已经输出了多少（客户端中途连上或漏了一段时据此判断能不能接上）
             const at = d.kind === "text" ? streamed.length : thought;
-            if (d.kind === "text") streamed += d.text;
+            if (d.kind === "text") { streamed += d.text; this.live.set(convId, { messageId: placeholder.id, text: streamed }); }
             else thought += d.text.length;
             this.h.emit({ type: "delta", convId, messageId: placeholder.id, [d.kind === "text" ? "text" : "reasoning"]: d.text, at }, false);
           },
@@ -1136,7 +1145,7 @@ Time zone: ${this.timeZone()}`;
 
   /// 组装发给模型的历史：摘要之后的消息；超出预算时把较早部分压缩成摘要
   private async context(convId: string, provider: Provider, signal: AbortSignal, triggerId?: string): Promise<ChatMessage[]> {
-    const budget = Math.min(inputBudget(provider), Math.max(8000, this.config.settings.contextTokens ?? 60000));
+    const budget = contextBudget(provider, this.config.settings.contextTokens);
     let sum = this.store.summary(convId);
     let rows = this.store.indexedMessages(convId, sum.upto);
     let history = prepare(rows.map((r) => r.message));
@@ -1250,6 +1259,19 @@ Time zone: ${this.timeZone()}`;
 
   // MARK: 小工具
 
+  /// 这一步已经流出、还没落库的文字（流式增量不存库）。中途才连上的客户端（刷新、换设备、从后台回来）
+  /// 取对话时用它填上占位消息，后面的增量按 at 接着往下接，不用对着空气泡等到这一步结束
+  private live = new Map<string, { messageId: string; text: string }>();
+  withLiveText(convId: string, messages: ChatMessage[]): ChatMessage[] {
+    const l = this.live.get(convId);
+    if (!l || !this.store.run(convId)) return messages;
+    const i = messages.findIndex((m) => m.id === l.messageId);
+    if (i < 0 || messages[i].text) return messages;
+    const out = messages.slice();
+    out[i] = { ...messages[i], text: l.text };
+    return out;
+  }
+
   private setStatus(run: RunRecord, status: string) {
     status = this.trE(status);
     if (run.status === status) return;
@@ -1267,6 +1289,15 @@ Time zone: ${this.timeZone()}`;
 }
 
 /// 定时任务等确认、等设备最多等多久
+/// 历史超过多少 token 就把较早的部分压成摘要。用户在设置里填了就用填的；
+/// 没填时：模型窗口写明了的取可用输入的一半（6 万到 20 万之间），大窗口模型不必在 6 万处就丢细节；
+/// 窗口没写明的仍是 6 万。任何情况下不超过模型能接受的输入
+export function contextBudget(provider: Provider, setting?: number | null): number {
+  const input = inputBudget(provider);
+  const auto = provider.contextWindow ? Math.min(200_000, Math.max(60_000, Math.floor(input / 2))) : 60_000;
+  return Math.min(input, Math.max(8000, setting || auto));
+}
+
 export const SCHEDULED_WAIT_MS = 30 * 60_000;
 const UNCONFIRMED = "这是定时任务，等了 30 分钟没有人确认，这个操作没有执行。不要再尝试，在回复里说明哪件事没有做、需要用户回来后自己确认。";
 const DEVICE_AWAY = "这是定时任务，等了 30 分钟用户的设备一直不在线，这个操作没有执行。不要再尝试，在回复里说明哪件事没有做。";

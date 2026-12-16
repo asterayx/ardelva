@@ -40,3 +40,16 @@ test("整步重发只用于输出途中断开和服务过载", () => {
   // 发请求时已经重试过几次的不再整步重发
   assert.equal(stepRetryable(Object.assign(new LLMError("HTTP 503", 503, true), { exhausted: true }), false), false);
 });
+
+test("压缩阈值：没设置时跟着模型窗口走，设置了用设置的，都不超过可用输入", async () => {
+  const { contextBudget } = await import("../src/runner");
+  const p = (contextWindow?: number, maxTokens = 8000) => ({ format: "openai", contextWindow, maxTokens }) as never;
+  assert.equal(contextBudget(p()), 60_000);                       // 窗口没写明：沿用 6 万
+  assert.equal(contextBudget(p(1_000_000)), 200_000);             // 百万窗口：封顶 20 万
+  const mid = contextBudget(p(200_000));
+  assert.ok(mid > 60_000 && mid < 100_000, String(mid));          // 20 万窗口：约一半
+  assert.equal(contextBudget(p(32_000)), contextBudget(p(32_000), 60_000)); // 小窗口：不超过可用输入
+  assert.ok(contextBudget(p(32_000)) < 32_000);
+  assert.equal(contextBudget(p(1_000_000), 30_000), 30_000);      // 用户设置优先
+  assert.equal(contextBudget(p(1_000_000), 100), 8000);           // 下限
+});
