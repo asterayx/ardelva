@@ -4,6 +4,7 @@ import { CalendarClock, CalendarDays, CalendarSearch, CalendarX, CheckCircle2, C
 import { GROUP_LABEL, GROUP_ORDER, PRIORITY_SIGN, compareTasks, dateFromWord, dueInText, runTaskQuery, taskGroup, type TaskGroup } from "../../../src/notes/todo";
 import { TASK_MIME, addTask, pickDate, plainTask, quickDates, relDateLabel, rescheduleTask, shortDateLabel, toggleTask, useTodoSync, useTodos, type TaskItem } from "../../lib/todo";
 import { t as tr } from "../../lib/i18n";
+import { mailTaskTarget } from "../../../src/notes/mailTasks";
 import { baseName } from "../../lib/notes";
 import { errorText, toast, typingTarget, useContextMenu, type MenuItem } from "../common";
 
@@ -29,6 +30,8 @@ export function TaskRow({ t, today, onOpen, showPath = true, selected, onSelect,
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => { if (selected) ref.current?.scrollIntoView({ block: "nearest" }); }, [selected]);
   const done = t.done || t.cancelled;
+  const mail = mailTaskTarget(t.path, t.text);
+  const suffix = mail && /\[\[[^\]\n]+\|(详情|details)\]\]\s*$/i.exec(t.text);
   const late = !done && !!t.due && t.due < today;
   const fail = (x: unknown) => setErr(errorText(x));
   const resched = (anchor: HTMLElement): MenuItem[] => [
@@ -46,14 +49,15 @@ export function TaskRow({ t, today, onOpen, showPath = true, selected, onSelect,
     { label: tr("拷贝"), icon: Copy, run: () => void navigator.clipboard?.writeText(plainTask(t.text)) },
   ];
   return (
-    <div ref={ref} className={`todo-row ${done ? "done" : ""} ${selected ? "selected" : ""}`} draggable={!done&&!readOnly}
+    <div ref={ref} className={`todo-row ${mail ? "mail-task" : ""} ${done ? "done" : ""} ${selected ? "selected" : ""}`} draggable={!done&&!readOnly}
       onDragStart={readOnly?undefined:(e) => { e.dataTransfer.setData(TASK_MIME, JSON.stringify({ noteId: t.noteId, line: t.line, text: plainTask(t.text) })); e.dataTransfer.setData("text/plain", plainTask(t.text)); e.dataTransfer.effectAllowed = "copy"; }}
       onMouseDown={() => onSelect?.()}
       onContextMenu={readOnly?undefined:(e) => menu.open(e, items(e.currentTarget))}>
       <input type="checkbox" className="cm-task" aria-label={plainTask(t.text)} checked={t.done} disabled={readOnly} onChange={() => { setErr(null); void toggleTask(t, toast).catch(fail); }} />
       <div className="todo-main" onClick={() => onOpen?.(t)} role={onOpen ? "button" : undefined}>
-        <span className="todo-text">{t.priority && <span className="todo-prio">{PRIORITY_SIGN[t.priority]}</span>}<TaskText text={t.text} /></span>
+        <span className="todo-text">{t.priority && <span className="todo-prio">{PRIORITY_SIGN[t.priority]}</span>}<TaskText text={suffix ? t.text.slice(0, suffix.index).trimEnd() : t.text} />{suffix && <span className="mail-detail-label"> {suffix[1]}</span>}</span>
         <span className="todo-meta">
+          {suffix && <span className="mail-inline-label">{suffix[1]}</span>}
           {t.due && (
             <button disabled={readOnly} className={`todo-date ${late ? "late" : ""} ${!done && t.due === today ? "now" : ""}`} title={tr("修改到期日")}
               onClick={(e) => { e.stopPropagation(); pickDate(e.currentTarget, t.due, (v) => void rescheduleTask(t, v, toast).catch(fail)); }}>
@@ -78,8 +82,9 @@ export function TaskRow({ t, today, onOpen, showPath = true, selected, onSelect,
 }
 
 /// 待办列表的键盘操作（同 Todoist、Things）：↑↓ 或 J/K 选，X 或空格勾掉，回车打开，T 改到今天，M 改到明天，Esc 取消选择
-export function useTaskKeys(list: TaskItem[], onOpen: (t: TaskItem) => void, today: string) {
-  const [sel, setSel] = useState<string | null>(null);
+export function useTaskKeys(list: TaskItem[], onOpen: (t: TaskItem) => void, today: string, selectFirst = false) {
+  const [chosen, setSel] = useState<string | null>(null);
+  const sel = selectFirst && list.length && !list.some(t => taskKey(t) === chosen) ? taskKey(list[0]) : chosen;
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (typingTarget(e.nativeEvent) || e.metaKey || e.ctrlKey || e.altKey) return;
     const i = list.findIndex((x) => taskKey(x) === sel);
@@ -136,8 +141,13 @@ export function TodoRetry({ error }: { error: string }) {
   return <div className="todo-err" role="alert">{error} <button className="btn sm" onClick={() => void useTodos.getState().refresh()}>{tr("重试")}</button></div>;
 }
 
-export function TodoPanel({ onOpen }: { onOpen: (t: TaskItem) => void }) {
-  const { tasks, today, loaded, error, closed, setClosed } = useTodoSync();
+export function TodoPanel({ onOpen, mail = false, onSelection }: {
+  onOpen: (t: TaskItem) => void;
+  mail?: boolean;
+  onSelection?: (task: TaskItem | undefined) => void;
+}) {
+  const { tasks: all, today, loaded, error, closed, setClosed } = useTodoSync();
+  const tasks = useMemo(() => all.filter(t => !!mailTaskTarget(t.path, t.text) === mail), [all, mail]);
   const { groups, hidden, doneToday } = useMemo(() => {
     const g = new Map<TaskGroup, TaskItem[]>();
     let hidden = 0;
@@ -161,7 +171,9 @@ export function TodoPanel({ onOpen }: { onOpen: (t: TaskItem) => void }) {
     ...GROUP_ORDER.filter((k) => groups.has(k) && !closed.has(k)).flatMap((k) => groups.get(k)!),
     ...(closed.has("done") ? [] : doneToday),
   ], [groups, closed, doneToday]);
-  const keys = useTaskKeys(visible, onOpen, today);
+  const keys = useTaskKeys(visible, onOpen, today, !!onSelection);
+  const current = visible.find(t => taskKey(t) === keys.sel);
+  useEffect(() => onSelection?.(current), [current, onSelection]);
   if (!loaded && error) return <TodoRetry error={error} />;
   if (!loaded) return <div className="empty">{tr("正在载入待办…")}</div>;
   const section = (k: string, label: string, list: TaskItem[], cls = "") => (
@@ -169,13 +181,13 @@ export function TodoPanel({ onOpen }: { onOpen: (t: TaskItem) => void }) {
       <button className="todo-group-head" onClick={() => toggleGroup(k)}>
         {closed.has(k) ? <ChevronRight size={13} /> : <ChevronDown size={13} />}<span>{label}</span><small>{list.length}</small>
       </button>
-      {!closed.has(k) && list.map((t) => <TaskRow key={taskKey(t)} t={t} today={today} onOpen={onOpen} selected={keys.sel === taskKey(t)} onSelect={() => keys.setSel(taskKey(t))} />)}
+      {!closed.has(k) && list.map((t) => <TaskRow key={taskKey(t)} t={t} today={today} onOpen={onOpen} selected={current === t} onSelect={() => keys.setSel(taskKey(t))} />)}
     </div>
   );
   return (
-    <div className="todo-panel" tabIndex={0} onKeyDown={keys.onKeyDown} aria-label={tr("待办")}>
+    <div className="todo-panel" tabIndex={0} onKeyDown={keys.onKeyDown} aria-label={mail ? tr("邮件") : tr("待办")}>
       {error && <TodoRetry error={error} />}
-      {groups.size === 0 && <div className="empty">{tr("暂无待办。在笔记里写「- [ ] 交报价单」即可添加。")}</div>}
+      {groups.size === 0 && !doneToday.length && <div className="empty">{mail ? tr("暂无需要跟进的重要邮件") : tr("暂无待办。在笔记里写「- [ ] 交报价单」即可添加。")}</div>}
       {GROUP_ORDER.filter((k) => groups.has(k)).map((k) => section(k, tr(GROUP_LABEL[k]), groups.get(k)!, k))}
       {doneToday.length > 0 && section("done", tr("今天完成"), doneToday, "done")}
       {hidden > 0 && <p className="todo-hidden">{tr("另有 {n} 条还没到开始日期（🛫）", { n: hidden })}</p>}

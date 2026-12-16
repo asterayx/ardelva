@@ -314,6 +314,7 @@ function Shell({ onLogout, demoOrg, userEmail }: { onLogout: () => void | Promis
           <Route path="/plan"><PageBoundary label={t("计划")}><PlanPage view="today" menu={menu} /></PageBoundary></Route>
           <Route path="/plan/calendar"><PageBoundary label={t("计划")}><PlanPage view="calendar" menu={menu} /></PageBoundary></Route>
           <Route path="/plan/todo"><PageBoundary label={t("计划")}><PlanPage view="todo" menu={menu} /></PageBoundary></Route>
+          <Route path="/plan/mail"><PageBoundary label={t("计划")}><PlanPage view="mail" menu={menu} /></PageBoundary></Route>
           <Route path="/calendar"><Redirect to={`/plan/calendar${window.location.search}`} replace /></Route>
           <Route path="/tasks"><PageBoundary label={t("定时任务")}><TasksPage menu={menu} /></PageBoundary></Route>
           <Route path="/stats"><PageBoundary label={t("运行统计")}><StatsPage menu={menu} /></PageBoundary></Route>

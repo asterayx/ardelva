@@ -130,6 +130,10 @@ enum NoteTodo {
 
     // MARK: 解析和修改（todo.ts）
 
+    static func mailTarget(_ text: String, in path: String) -> String? {
+        JSCore.call("todo.mailTarget", path, text)
+    }
+
     /// 解析一行；不是待办返回 nil
     static func parseLine(_ raw: String, line: Int = 0) -> Task? {
         JSCore.call("todo.parseLine", raw, line)

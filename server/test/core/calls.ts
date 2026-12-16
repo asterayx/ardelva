@@ -20,6 +20,8 @@ export function todoCalls(): Call[] {
     }
     calls.push(["todo.setDateInNote", [c.md, 999, "due", today]], ["todo.toggle", [c.md, 999, today]]);
   }
+  calls.push(["todo.mailTarget", ["邮件/邮件待办.md", "回复 [[邮件/询价|详情]]"]],
+    ["todo.finishMailTasks", ["邮件/邮件待办.md", "- [ ] 回复 [[邮件/询价|详情]]", "邮件/询价.md", today]]);
   calls.push(["todo.listed", ["- [ ] 买菜 📅 2026-12-20\n- [ ]\n- [ ]   \n* [x] \n- [ ] 📅 2026-12-20\n  - [ ] 子项"]], ["todo.listed", [""]]);
   for (const c of fx.recurrence) calls.push(["todo.parseRecurrence", [c.text]]);
   for (const c of fx.next) calls.push(["todo.nextDate", [parseRecurrence(c.rule), c.from]]);

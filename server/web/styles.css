@@ -1467,7 +1467,7 @@ html.print-page, html.print-page body, html.print-page #root { height: auto; min
   .plan-tabs a { padding: 4px 10px; }
 }
 
-/* 计划三页共用顶栏，小屏优先保留页签文字和输入空间。 */
+/* 计划各页共用顶栏，小屏优先保留页签文字和输入空间。 */
 .topbar:has(.plan-tabs) h1 { flex: none; display: flex; }
 .topbar .plan-input { flex: 1; min-width: 0; max-width: 520px; margin: 0 0 0 auto; padding: 0 4px 0 12px; gap: 6px; box-shadow: var(--depth); }
 .plan-input > svg { color: var(--action); flex: none; }
@@ -3239,3 +3239,33 @@ button.dt-chip { cursor: pointer; }
 .link-grid :is(th,td) { text-align:start; padding:10px 14px; min-width:8em; max-width:26em; white-space:pre-wrap; border-bottom:1px solid var(--hairline); }
 .link-grid th { position:sticky; top:0; background:var(--bg); font-weight:600; }
 .link-grid tr:last-child td { border-bottom:0; }
+
+/* Plan lists scroll independently from the source note and its assistant. */
+.plan-split { display: grid; grid-template-columns: minmax(0, 45fr) minmax(350px, 55fr); height: 100%; min-height: 0; }
+.plan-split > .todo-panel { overflow: auto; padding: 14px 12px 36px; }
+.plan-detail { min-width: 0; min-height: 0; display: flex; flex-direction: column; border-left: 1px solid var(--hairline); }
+.plan-detail > header { display: flex; align-items: center; justify-content: space-between; padding: 10px 18px; gap: 12px; border-bottom: 1px solid var(--hairline); }
+.plan-source { min-width: 0; display: flex; align-items: center; gap: 8px; font: inherit; font-size: 13px; background: transparent; border: none; color: var(--ink-2); cursor: pointer; }
+.plan-source:hover { color: var(--action); }
+.plan-source svg, .plan-detail header .btn { flex: none; }
+.plan-source span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.plan-reading { flex: 1; overflow: auto; padding: 18px 24px 40px; overflow-wrap: anywhere; }
+.plan-reading h2 { margin-top: 0; font-size: 18px; }
+.plan-reading .md { font-size: 15px; line-height: 1.7; }
+.plan-detail > .agent-panel { width: 100%; position: relative; inset: auto; height: 52%; border: 0; border-top: 1px solid var(--hairline); box-shadow: none; overflow: auto; }
+.mail-inline-label { display: none; }
+@media (max-width: 959px) {
+  .mail-detail-label { display: none; }
+  .mail-inline-label { display: inline; color: var(--action); }
+  .mail-task .todo-main { display: block; }
+  .mail-task .todo-meta { display: inline-flex; vertical-align: baseline; flex-wrap: nowrap; white-space: nowrap; max-width: 100%; margin-inline-start: 5px; }
+  .mail-task .todo-err { display: block; }
+}
+@media (max-width: 380px) {
+  .topbar:has(.plan-tabs) { padding-inline: 2px 4px; gap: 3px; }
+  .topbar .plan-input { padding-inline: 5px 2px; gap: 2px; }
+  .plan-tabs { gap: 0; }
+  .plan-tabs a { min-width: 31px; padding-inline: 4px; }
+  .plan-tabs:lang(zh) svg { display: inline; }
+  .plan-tabs:lang(zh) span { display: none; }
+}

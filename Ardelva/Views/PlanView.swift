@@ -1,12 +1,12 @@
 import SwiftUI
 
-// 「计划」标签页（和网页一致）：顶部切换 今天 / 日历 / 待办。
+// 「计划」标签页（和网页一致）：顶部切换 今天 / 日历 / 待办 / 邮件。
 // 今天：已过期、今天、明天的待办，下面是今天和之后 7 天的日程（云端模式会议点「记笔记」，也可以开「临时会议」）；
 // 日历：手机上所有日历的日 / 列表视图，带待办到期日；待办：全部笔记的待办汇总。
 // 待办和日程以前在笔记页右上角，现在都在这里；从这里打开的笔记在本页打开，返回回到计划。
 
 extension View {
-    /// 计划页根页面（今天 / 日历 / 待办）的标题：Mac 上顶栏已经有这三个的切换，不再重复写标题
+    /// 计划页根页面（今天 / 日历 / 待办 / 邮件）的标题：Mac 上顶栏已经有这四个的切换，不再重复写标题
     func planTitle(_ title: LocalizedStringKey) -> some View {
         #if targetEnvironment(macCatalyst)
         navigationTitle("")
@@ -17,12 +17,13 @@ extension View {
 }
 
 enum PlanTab: String, CaseIterable {
-    case today, calendar, todo
+    case today, calendar, todo, mail
     var label: String {
         switch self {
         case .today: return String(localized: "今天")
         case .calendar: return String(localized: "日历")
         case .todo: return String(localized: "待办")
+        case .mail: return String(localized: "邮件")
         }
     }
 }
@@ -37,11 +38,12 @@ struct PlanView: View {
     private var cycles: Bool { hsize != .regular }
 
     /// 顶上的切换条：已经在「日历」时再点一次，按 日 → 周 → 月 循环（选中时标出当前是哪种）
-    /// 三个固定宽度的图标：切换页面时不会因为文字长短忽大忽小；日历在手机上再点一次切换日 / 周 / 月，图标跟着变
+    /// 四个固定宽度的图标：切换页面时不会因为文字长短忽大忽小；日历在手机上再点一次切换日 / 周 / 月，图标跟着变
     private func icon(_ t: PlanTab, on: Bool) -> String {
         switch t {
         case .today: return "sun.max"
         case .todo: return "checklist"
+        case .mail: return "envelope"
         case .calendar:
             guard on && cycles else { return "calendar" }
             switch calendarMode {
@@ -62,7 +64,7 @@ struct PlanView: View {
                     Image(systemName: icon(t, on: on))
                         .font(.system(size: 15, weight: on ? .semibold : .regular))
                         .foregroundStyle(on ? Theme.ink : Theme.secondaryInk)
-                        .frame(width: 44, height: 28)
+                        .frame(width: cycles ? 36 : 44, height: 28)
                         .background(Capsule().fill(on ? Color.primary.opacity(0.12) : .clear))
                         .contentShape(Capsule())
                 }
@@ -85,7 +87,7 @@ struct PlanView: View {
                 case .today:
                     if hsize == .regular { TodayWideView(path: $path) } else { MeetingAgendaView(path: $path, showTodos: true) }
                 case .calendar: CalendarAgendaView()
-                case .todo: TodosView(path: $path)
+                case .todo, .mail: TodosView(path: $path, mail: tab == .mail).id(tab)
                 }
             }
             // 没单独设字体的文字（待办、日程行等）用和别的页面一样的正文字体字号，不用系统默认的大一号

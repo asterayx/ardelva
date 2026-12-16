@@ -14,10 +14,60 @@ struct TodosView: View {
     @Environment(CloudSession.self) private var cloud
     @AppStorage(TodoReminders.enabledKey) private var reminders = false
 
+    var mail = false
+    @State private var selected: String?
+    @State private var selection = ""
+    @State private var assistant = false
+
+    private func list(wide: Bool) -> some View {
+        WebScreenView(path: mail ? "/plan/mail" : "/plan/todo", local: true, onOpenNote: { target in
+            guard wide else { path.append(.note(target)); return }
+            selected = target
+            selection = ""
+            if let offset = notes.pendingOffset[target] {
+                let text = notes.read(target) as NSString
+                if offset < text.length {
+                    let line = text.substring(with: text.lineRange(for: NSRange(location: offset, length: 0)))
+                    if let task = NoteTodo.parseLine(line.trimmingCharacters(in: .newlines)) {
+                        selection = TodoRow.plain(task.text)
+                    }
+                }
+            }
+        })
+    }
+
     var body: some View {
-        // 界面是网页端的待办页（server/web/embed/screen.tsx 的 /plan/todo），数据来自设备上的笔记库（LocalNotesAPI），离线可用
-        WebScreenView(path: "/plan/todo", local: true, onOpenNote: { path.append(.note($0)) })
-            .planTitle("待办")
+        GeometryReader { proxy in
+            let wide = proxy.size.width >= 760
+            HStack(spacing: 0) {
+                list(wide: wide)
+                if wide, let selected, notes.exists(selected) {
+                    Divider()
+                    VStack(spacing: 0) {
+                        HStack {
+                            Button { path.append(.note(selected)) } label: {
+                                Label(NotePaths.baseName(selected), systemImage: "arrow.up.right.square").lineLimit(1)
+                            }
+                            Spacer()
+                            Button { assistant.toggle() } label: { Label("助理", systemImage: "sparkles") }
+                        }.padding()
+                        Divider()
+                        let _ = notes.contentVersion[selected]
+                        let source = notes.read(selected)
+                        ScrollView {
+                            MarkdownView(text: (source as NSString).substring(from: NoteProperties.split(source)?.end ?? 0))
+                                .frame(maxWidth: .infinity, alignment: .leading).padding()
+                        }.id(selected)
+                        if assistant {
+                            Divider()
+                            NoteAgentSheet(path: selected, selection: selection, text: source, onClose: { assistant = false })
+                                .id(selected + selection).frame(height: proxy.size.height * 0.5)
+                        }
+                    }.frame(width: proxy.size.width * 0.54)
+                }
+            }
+        }
+            .planTitle(mail ? "邮件" : "待办")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
@@ -176,6 +226,8 @@ struct TodoRow: View {
     var body: some View {
         let t = task
         let finished = t.done || t.cancelled
+        let inlineMail = hsize != .regular && NoteTodo.mailTarget(t.text, in: t.path) != nil
+        let title = (t.priority.flatMap { NoteTodo.prioritySign[$0] }.map { $0 + " " } ?? "") + TodoRow.plain(t.text)
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             Button(action: onToggle) {
                 Image(systemName: t.done ? "checkmark.circle.fill" : "circle")
@@ -185,13 +237,14 @@ struct TodoRow: View {
             .buttonStyle(.borderless)
             .accessibilityLabel(t.done ? String(localized: "取消完成") : String(localized: "完成"))
             VStack(alignment: .leading, spacing: 4) {
-                Text((t.priority.flatMap { NoteTodo.prioritySign[$0] }.map { $0 + " " } ?? "") + TodoRow.plain(t.text))
+                let stamp = [t.due.map { "📅 " + NoteTodo.relDate($0, today: today) }, showPath ? NotePaths.baseName(t.path) : nil].compactMap { $0 }.joined(separator: "  ")
+                (Text(title) + Text(inlineMail ? "  " + stamp : "").font(.caption).foregroundColor(Theme.tertiaryInk))
                     // 比正文小一档（15），和内置网页的待办页一样大（embed.css）
                     .appFont(.subheadline)
                     .foregroundStyle(finished ? Theme.tertiaryInk : Theme.ink)
                     .strikethrough(finished)
                 HStack(spacing: 8) {
-                    if let d = t.due {
+                    if !inlineMail, let d = t.due {
                         let late = !finished && d < today, now = !finished && d == today
                         Button(action: onDate) {
                             Text("📅 " + NoteTodo.relDate(d, today: today))
@@ -204,7 +257,7 @@ struct TodoRow: View {
                     }
                     if let s = t.scheduled { Text("⏳ " + NoteTodo.relDate(s, today: today)).font(.caption).foregroundStyle(Theme.tertiaryInk) }
                     if let r = t.recurrence { Label(r, systemImage: "repeat").font(.caption).foregroundStyle(Theme.tertiaryInk).lineLimit(1) }
-                    if showPath { Text(NotePaths.baseName(t.path)).font(.caption).foregroundStyle(Theme.tertiaryInk).lineLimit(1) }
+                    if showPath && !inlineMail { Text(NotePaths.baseName(t.path)).font(.caption).foregroundStyle(Theme.tertiaryInk).lineLimit(1) }
                 }
             }
             Spacer(minLength: 0)
@@ -676,8 +729,8 @@ enum TodoQueryRender {
 extension NotesStore {
     /// 点待办要打开的笔记：带「详情」链接的（邮件待办）直接打开详情页，否则打开待办所在的笔记并把光标放到那一行
     func openTarget(_ t: NoteTodo.Task) -> String {
-        if let link = NotePaths.parseLinks(t.text).first(where: { ["详情", "details"].contains($0.alias?.lowercased() ?? "") }),
-           let p = NotePaths.resolve(link.target, in: markdownPaths, from: t.path) {
+        if let target = NoteTodo.mailTarget(t.text, in: t.path),
+           let p = markdownPaths.first(where: { NotePaths.key($0) == NotePaths.key(target + ".md") || NotePaths.key($0) == NotePaths.key(target) }) {
             return p
         }
         prepareOpen(t)

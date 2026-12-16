@@ -689,6 +689,7 @@ extension PlanTab {
         case .today: return "sun.max"
         case .calendar: return "calendar"
         case .todo: return "checklist"
+        case .mail: return "envelope"
         }
     }
 }

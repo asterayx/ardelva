@@ -1,3 +1,4 @@
+import { finishMailTasks, mailLists } from "./mailTasks";
 import { indexText } from "../attach/indexText";
 import { addMissingColumns } from "../schema";
 import type { PrintSources } from "./print";
@@ -1274,6 +1275,22 @@ export class NotesService {
     }
     if (baseRev && r.kind !== "dir" && baseRev !== r.rev) {
       throw new NoteError("这篇笔记在别处有新的修改，没有删除", 409, { note: this.meta(r) });
+    }
+    // Prepare hashes before committing the delete. Never overwrite a concurrent
+    // edit of either the mail detail or its list with an older snapshot.
+    const folder = parentDir(r.path);
+    const updates: { list: Row; content: string; hash: string }[] = [];
+    if (r.kind === "md" && folder) {
+      for (const name of mailLists) {
+        const list = this.byPath(folder + "/" + name + ".md");
+        if (!list?.content || list.id === r.id || list.kind !== "md") continue;
+        const content = finishMailTasks(list.path, list.content, r.path, this.today());
+        if (content !== list.content) updates.push({ list, content, hash: await sha256Hex(content) });
+      }
+      if (updates.length && [r, ...updates.map(u => u.list)].some(n => this.byId(n.id)?.rev !== n.rev))
+        throw new NoteError("笔记已修改，请刷新后确认", 409);
+      for (const {list, content, hash} of updates)
+        this.writeMd(list.id, list.path, content, hash, list.rev + 1, Date.now(), device, list.created);
     }
     const out: NoteMeta[] = [];
     if (!emptyOnly && r.kind === "dir") for (const u of this.under(r.path)) out.push(this.tombstone(u, batch, r.path, device));

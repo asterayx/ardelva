@@ -1391,3 +1391,28 @@ test("移动附件更新引用，不误改别的目录的同名附件或代码�
   assert.equal(s.read({ path: "一/说明.md" }).content, "![[新图.png]]\n`![[一/图.png]]`\n\n```\n![[一/图.png]]\n```");
   assert.equal(s.read({ path: "二/说明.md" }).content, "![[图.png]]");
 });
+
+test("删除邮件详情只完成同目录邮件清单中引用这篇的任务，保留其他任务和代码示例", async () => {
+  const {s} = service();
+  const save = async (path:string,content:string) => (await s.saveMd({path,content,baseRev:0},"web")).note;
+  const detail = await save("Work/Inbox/A.md","mail");
+  const task = "Reply [[Work/Inbox/A|details]] 📅 2026-12-16";
+  const unchanged = [
+    "- [ ] Other [[Work/Inbox/AB|details]]",
+    "- [ ] Different [[Inbox/A|details]]",
+    "- [ ] Manual [[Work/Inbox/A|Reference]]",
+    "- [x] Already [[Work/Inbox/A|details]] ✅ 2026-01-01",
+    "- [-] Cancelled [[Work/Inbox/A|details]]",
+    "```", "- [ ] "+task, "```",
+  ].join("\n");
+  const list=await save("Work/Inbox/Mail tasks.md","- [ ] "+task+"\n- [/] "+task+"\n"+unchanged);
+  const other=await save("Work/Inbox/Project.md","- [ ] "+task);
+  await assert.rejects(s.remove({id:detail.id},99));
+  assert.equal(s.find({id:list.id})?.rev,1);
+  await s.remove({id:detail.id},1);
+  const completed="- [x] "+task+" ✅ "+s.today()+"\n";
+  assert.equal(s.find({id:list.id})?.content,completed+completed+unchanged);
+  assert.equal(s.find({id:other.id})?.content,"- [ ] "+task);
+  await s.remove({id:detail.id});
+  assert.equal(s.find({id:list.id})?.rev,2);
+});
