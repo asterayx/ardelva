@@ -185,6 +185,9 @@ struct NotesFolderView: View {
     @Environment(NotesStore.self) private var notes
     @Environment(CloudSession.self) private var cloud
     @State private var query = ""
+    /// 上一次查到的结果和它对应的搜索词（见 searchResults）
+    @State private var searchHits: [NotesStore.SearchHit] = []
+    @State private var searchedQuery = ""
     @State private var prompt: NamePrompt?
     @State private var errorText: String?
     @State private var pickingDocs = false
@@ -355,9 +358,16 @@ struct NotesFolderView: View {
     }
 
     @ViewBuilder private var searchResults: some View {
-        let hits = selectedOrg == nil ? notes.search(query) : []
+        // 搜索要读全库正文：停手 0.25 秒后查一次并记下结果，不在每次重画（每敲一个字好几次）时都读一遍
+        let hits = selectedOrg == nil ? searchHits : []
         LibrarySearchMatches(query: query, org: selectedOrg) { path.append(.tables($0)) }.id(selectedOrg)
-        if selectedOrg == nil && hits.isEmpty { Text("个人笔记中没有匹配项").foregroundStyle(Theme.tertiaryInk) }
+            .task(id: query) {
+                try? await Task.sleep(for: .milliseconds(250))
+                guard !Task.isCancelled else { return }
+                searchHits = notes.search(query)
+                searchedQuery = query
+            }
+        if selectedOrg == nil && hits.isEmpty && searchedQuery == query { Text("个人笔记中没有匹配项").foregroundStyle(Theme.tertiaryInk) }
         ForEach(hits) { h in
             Button { open(h.path) } label: {
                 VStack(alignment: .leading, spacing: 3) {

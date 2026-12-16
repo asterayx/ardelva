@@ -112,7 +112,7 @@ extension ArdelvaApp {
         do {
             CloudPush.shared.openNote(try notes.importMarkdownFile(url))
         } catch {
-            cloud.lastError = String(localized: "「\(url.lastPathComponent)」没能导入：\(error.localizedDescription)")
+            cloud.report(String(localized: "「\(url.lastPathComponent)」没能导入：\(error.localizedDescription)"))
         }
     }
 }
@@ -146,7 +146,14 @@ struct ContentView: View {
                 PhoneMenuRoot(initial: store.selectedTab)
             }
         }
-        .overlay(alignment: .top) { RunNoticeBanner().animation(.snappy, value: watch.notice) }
+        .overlay(alignment: .top) {
+            VStack(spacing: 8) {
+                RunNoticeBanner()
+                CloudFailureBanner()
+            }
+            .animation(.snappy, value: watch.notice)
+            .animation(.snappy, value: cloud.failure)
+        }
         // 多个对话同时运行：别的对话跑完时提示（未读点、顶部横幅）
         .onChange(of: runner.busyConversationIDs, initial: true) { watch.update(runner.busyConversationIDs, store: store) }
         .environment(watch)

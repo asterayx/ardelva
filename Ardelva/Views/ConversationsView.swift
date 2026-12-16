@@ -515,7 +515,7 @@ final class RunWatch {
         for id in previous.subtracting(busy) where id != store.visibleConversationID {
             guard let c = store.conversation(id) else { continue }
             unread.insert(id)
-            let n = Notice(id: id, title: c.title, error: c.messages.last?.isError == true)
+            let n = Notice(id: id, title: c.title, error: c.messages.last?.isError == true || c.messages.last?.noteKind == "error")
             notice = n
             Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .seconds(6))
@@ -563,6 +563,34 @@ struct RunNoticeBanner: View {
                 store.openConversationID = n.id
             }
             .transition(.move(edge: .top).combined(with: .opacity))
+        }
+    }
+}
+
+/// 云端动作失败的提示（加载、停止、删除、导入……）：和完成提示同一个位置、同一个样子，6 秒后自己消失
+struct CloudFailureBanner: View {
+    @Environment(CloudSession.self) private var cloud
+
+    var body: some View {
+        if let f = cloud.failure {
+            HStack(spacing: 10) {
+                Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.red)
+                Text(f.message).appFont(.subheadline).lineLimit(3)
+                Spacer(minLength: 0)
+                Button { cloud.dismissFailure() } label: { Image(systemName: "xmark").font(.caption.weight(.semibold)) }
+                    .foregroundStyle(Theme.tertiaryInk)
+                    .accessibilityLabel("关闭")
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+            .shadow(color: .black.opacity(0.12), radius: 10, y: 3)
+            .padding(.horizontal, 16)
+            .transition(.move(edge: .top).combined(with: .opacity))
+            .task(id: f.id) {
+                try? await Task.sleep(for: .seconds(6))
+                if cloud.failure?.id == f.id { cloud.dismissFailure() }
+            }
         }
     }
 }

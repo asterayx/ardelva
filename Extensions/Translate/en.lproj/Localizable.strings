@@ -1642,6 +1642,7 @@
 "重新连接" = "Reconnect";
 "重要" = "Important";
 "重试" = "Retry";
+"重试失败：%@" = "Couldn't retry: %@";
 "钉钉" = "DingTalk";
 "链接分享" = "Share a link";
 "链接颜色" = "Links";

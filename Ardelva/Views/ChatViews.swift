@@ -56,6 +56,15 @@ private struct ChatRows {
     }
 }
 
+
+/// 各对话没发出去的输入（文字、已选附件）。页面切走时视图会销毁，回来时从这里放回去；只在内存里，退出 App 就清掉
+@MainActor
+final class ChatDrafts {
+    static let shared = ChatDrafts()
+    var text: [UUID: String] = [:]
+    var attachments: [UUID: [Attachment]] = [:]
+}
+
 struct ChatView: View {
     let conversationID: UUID
     var host: ChatHost?
@@ -170,8 +179,15 @@ struct ChatView: View {
         .onChange(of: speech.transcript) {
             if speech.isRecording || !speech.transcript.isEmpty { input = speechPrefix + speech.transcript }
         }
-        .onAppear { store.visibleConversationID = conversationID }
+        .onAppear {
+            store.visibleConversationID = conversationID
+            // 切到别的页面再回来，这一页会重建：把没发出去的文字和附件放回来
+            if input.isEmpty, let text = ChatDrafts.shared.text[conversationID] { input = text }
+            if pending.isEmpty, let files = ChatDrafts.shared.attachments[conversationID] { pending = files }
+        }
+        .onChange(of: input) { ChatDrafts.shared.text[conversationID] = input.isEmpty ? nil : input }
         .onDisappear {
+            ChatDrafts.shared.attachments[conversationID] = pending.isEmpty ? nil : pending
             if speech.isRecording { speech.stop() }
             if store.visibleConversationID == conversationID { store.visibleConversationID = nil }
         }
@@ -210,6 +226,10 @@ struct ChatView: View {
                     }
                     if !isRunningHere, let last = messages.last, last.isNote, last.noteKind == "max_steps" {
                         Button("继续") { submit(String(localized: "继续"), []) }.buttonStyle(.borderedProminent)
+                    }
+                    // 模型请求失败（服务器已自动重试过）：原样再跑一次这一轮，不用重新输入
+                    if !isRunningHere, let last = messages.last, last.isNote, last.noteKind == "error", cloud.connection == .connected {
+                        Button("重试") { cloud.retry(conversationID) }.buttonStyle(.bordered)
                     }
                     if isRunningHere && chat.currentProcess == nil {
                         WorkingIndicator(text: runner.statusText(in: conversationID))
