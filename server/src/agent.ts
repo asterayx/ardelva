@@ -81,6 +81,10 @@ const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8" } });
 const fail = (error: string, status = 400) => json({ error }, status);
 
+/// 可以建立新账号的内部入口：用户 ID 来自登录回调（身份服务器确认过）或组织自己的成员表。
+/// 其余内部入口（兑换码、跳转码、退出、分享链接等）带的是还没校验的用户 ID，不能建立账号。
+const IDENTITY_VERIFIED = new Set(["/internal/session", "/internal/auth-code", "/internal/org-changed"]);
+
 /// 每个用户一个 Durable Object：保存全部数据，运行 agent 任务，维护 WebSocket 连接
 export class UserAgent extends DurableObject<Env> {
   private shareService?: Shares;
@@ -992,6 +996,21 @@ export class UserAgent extends DurableObject<Env> {
     return withApiSink(this.apiLog, () => this.onSocketMessage(ws, message));
   }
 
+  /// 账号的身份是否验证过：登录回调、有效会话、固定令牌都算。旧版本建立的账号按已有的登录资料或会话判断
+  private confirmed = false;
+  private accountConfirmed(): boolean {
+    if (!this.confirmed && this.userId) {
+      this.confirmed = this.store.getKV("account.confirmed") === "1"
+        || !!this.store.getKV("profile") || this.sessions.list().length > 0;
+    }
+    return this.confirmed;
+  }
+  private confirmAccount() {
+    if (this.confirmed || !this.userId) return;
+    this.confirmed = true;
+    if (this.store.getKV("account.confirmed") !== "1") this.store.setKV("account.confirmed", "1");
+  }
+
   /// 这次激活里是否已经确认过 alarm（用户来了：空闲时没设 alarm 的，安排一次，让 runAlarm 重新算下一件到期的事）
   private freshAccount = false;
   private alarmEnsured = false;
@@ -1013,7 +1032,8 @@ export class UserAgent extends DurableObject<Env> {
   private async runAlarmInner() {
     if (this.demoVisitor) for (const sid of this.sessions.expired()) this.revokeSession(sid);
     if (this.usageQueue.pending()) this.ctx.waitUntil(this.flushUsage());
-    try { await this.membership.ensure(); } catch {
+    // 身份没有验证过的账号（旧版本里由未验证的请求留下的）不加入目录和默认组织
+    try { if (this.accountConfirmed()) await this.membership.ensure(); } catch {
       await this.ctx.storage.setAlarm(Date.now() + 60_000);
       return;
     }
@@ -1241,29 +1261,44 @@ export class UserAgent extends DurableObject<Env> {
   private async handleFetch(req: Request): Promise<Response> {
     const uid = req.headers.get("x-user-id") ?? "";
     if (uid && this.userId && uid !== this.userId) return fail("用户身份不匹配", 403);
-    if (uid && !this.userId) {
+    const url = new URL(req.url);
+    const internal = url.pathname.startsWith("/internal/");
+    const sid = req.headers.get("x-session-id") ?? "";
+    // Worker 只解析令牌的格式，会话在这里才校验。x-user-id 因此可能来自从未签发过的令牌：
+    // 只有身份已经验证过的入口才能建立账号，其他请求不写入状态、不安排后台维护。
+    const trusted = internal ? IDENTITY_VERIFIED.has(url.pathname) : sid === "legacy";
+    if (uid && !this.userId && trusted) {
       this.userId = uid;
       this.store.setKV("userId", uid);
     }
-    const url = new URL(req.url);
+    // 组织的通知只说明这个用户 ID 是它的成员，不代表有人用这个账号登录过
+    if (trusted && url.pathname !== "/internal/org-changed") this.confirmAccount();
+    if (!this.userId && !internal) return fail("登录已失效，请重新登录", 401);
     // 新消息会在保存运行记录时立即安排 alarm，避免先单独写一次 5 秒后的维护闹钟。
     const sending = req.method === "POST" && /^\/api\/conversations\/[^/]+\/send$/.test(url.pathname);
     // 新账号仅查配置、组织列表或接收组织通知时，还没有任何待维护的任务。
-    if (!this.freshAccount || (url.pathname !== "/internal/org-changed" && !(req.method === "GET" &&
-        ["/api/config", "/api/orgs", "/api/ws"].includes(url.pathname)))) {
-      this.freshAccount = false;
-      if (!sending) this.ensureAlarm();
-    }
+    const maintain = () => {
+      if (!this.freshAccount || (url.pathname !== "/internal/org-changed" && !(req.method === "GET" &&
+          ["/api/config", "/api/orgs", "/api/ws"].includes(url.pathname)))) {
+        this.freshAccount = false;
+        if (!sending) this.ensureAlarm();
+      }
+    };
+    // 会话请求等校验通过后再安排维护；/internal 请求只在身份验证过的账号上安排
+    if (internal && this.accountConfirmed()) maintain();
+    let verified = false;
     try {
       // 只有 Worker 会调用（它只把 /api/* 转发进来，外部到不了 /internal）
       if (url.pathname.startsWith("/internal/")) return await this.internal(req, url.pathname);
 
       // 校验会话（Worker 已经解析过令牌；旧版固定令牌在 Worker 里校验过，会话 ID 为 legacy）
-      const sid = req.headers.get("x-session-id") ?? "";
       if (isTestSession(sid) && !this.demoVisitor) return fail("登录已失效，请重新登录",401);
       if (sid !== "legacy" && !(await this.sessions.verify(sid, req.headers.get("x-session-secret") ?? ""))) {
         return fail("登录已失效，请重新登录", 401);
       }
+      verified = true;
+      this.confirmAccount();
+      maintain();
       if (url.pathname === "/api/test-tokens" && req.method === "POST") {
         // Require a primary SSO browser session. A token cannot mint a successor.
         const issuer = this.sessions.get(sid);
@@ -1320,7 +1355,7 @@ export class UserAgent extends DurableObject<Env> {
       return this.localized(fail((e as Error)?.message ?? String(e), 500));
     } finally {
       // 重发、排队或请求失败时仍要安排必要的后台维护。
-      if (sending) this.ensureAlarm();
+      if (sending && verified) this.ensureAlarm();
     }
   }
 
