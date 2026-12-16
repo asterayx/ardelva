@@ -638,6 +638,32 @@ async function main() {
     const missing = `${BASE}/api/conversations/${uuid()}`;
     assert.equal((await (await fetch(missing, { headers: { authorization: `Bearer ${TOKEN}` } })).json()).error, "对话不存在");
     assert.doesNotMatch((await (await fetch(missing, { headers: { authorization: `Bearer ${TOKEN}`, "x-ardelva-lang": "en" } })).json()).error, /[\u4e00-\u9fff]/);
+    // 分页：对话列表一页页取，拼起来和一次取全部一样；消息只取最近的一页，再往前翻
+    {
+      const paged = [];
+      for (let cursor = null; ;) {
+        const page = (await api("GET", `/api/conversations?limit=3${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`)).data;
+        assert.ok(page.conversations.length <= 3);
+        paged.push(...page.conversations);
+        if (!page.next) break;
+        cursor = page.next;
+      }
+      assert.deepEqual(paged.map((c) => c.id).sort(), list.data.map((c) => c.id).sort());
+      assert.deepEqual(paged.map((c) => c.updatedAt), [...paged.map((c) => c.updatedAt)].sort((a, b) => b - a));
+      assert.equal(paged[0].preview, list.data.find((c) => c.id === paged[0].id).preview);
+
+      const long = list.data.map((c) => c.id);
+      let all = null, cid = null;
+      for (const id of long) { const d = (await api("GET", `/api/conversations/${id}`)).data; if (d.messages.length >= 4) { all = d.messages; cid = id; break; } }
+      assert.ok(all, "需要一个至少四条消息的对话");
+      const tail = (await api("GET", `/api/conversations/${cid}?limit=2`)).data;
+      assert.deepEqual(tail.messages.map((m) => m.id), all.slice(-2).map((m) => m.id));
+      assert.equal(tail.more, true);
+      const rest = (await api("GET", `/api/conversations/${cid}?limit=500&before=${tail.messages[0].id}`)).data;
+      assert.deepEqual(rest.messages.map((m) => m.id), all.slice(0, -2).map((m) => m.id));
+      assert.equal(rest.more, false);
+      assert.deepEqual((await api("GET", `/api/conversations/${cid}?limit=5&before=${uuid()}`)).data.messages, []);
+    }
     // 预览是每个对话最后一条消息的前 80 个字
     for (const c of list.data.slice(0, 5)) {
       const full = (await api("GET", `/api/conversations/${c.id}`)).data;

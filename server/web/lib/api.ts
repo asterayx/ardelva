@@ -262,7 +262,12 @@ export const API = {
   config: () => api<ConfigState>("GET", "/config"),
   configOps: (ops: unknown[], secrets?: Record<string, string>) => api<ConfigState>("POST", "/config/ops", { ops, secrets }),
   conversations: () => api<ConversationSummary[]>("GET", "/conversations"),
+  conversationsPage: (limit: number, cursor?: string | null) =>
+    api<{ conversations: ConversationSummary[]; next: string | null }>("GET", `/conversations?limit=${limit}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`),
   conversation: (id: string) => api<{ conversation: Conversation; messages: ChatMessage[]; run: RunRecord | null }>("GET", `/conversations/${id}`),
+  /// 最近的一页消息（before：从这条消息往前）；more 表示更早还有
+  conversationPage: (id: string, limit: number, before?: string) =>
+    api<{ conversation: Conversation; messages: ChatMessage[]; run: RunRecord | null; more?: boolean }>("GET", `/conversations/${id}?limit=${limit}${before ? `&before=${encodeURIComponent(before)}` : ""}`),
   createConversation: (id: string, title?: string) => api<Conversation>("POST", "/conversations", { id, title }),
   rename: (id: string, title: string) => api("PATCH", `/conversations/${id}`, { title }),
   remove: (id: string) => api("DELETE", `/conversations/${id}`),

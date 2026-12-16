@@ -23,6 +23,10 @@ interface State {
 
   loadList(): Promise<void>;
   loadConversation(id: string): Promise<ChatMessage[]>;
+  /// 更早还有没读下来的消息（按对话）
+  more: Record<string, boolean>;
+  /// 再往前读一页，返回读完后的整个列表
+  loadEarlier(id: string): Promise<ChatMessage[]>;
   upsertConversation(c: Conversation, extra?: Partial<ConversationSummary>): void;
   removeConversation(id: string): void;
   upsertMessage(convId: string, m: ChatMessage): void;
@@ -46,6 +50,12 @@ export const plainPreview = (t: string) => t
   .trim()
   .slice(0, 80);
 
+/// 一次从服务器读多少条消息（往前翻时再读下一页）
+const PAGE = 200;
+
+const LIST_PAGE = 100;
+let listTurn = 0;
+
 const sortList = (l: ConversationSummary[]) => [...l].sort((a, b) => b.updatedAt - a.updatedAt);
 
 export const useStore = create<State>((set, get) => ({
@@ -62,15 +72,48 @@ export const useStore = create<State>((set, get) => ({
   configVersion: 0,
   handled: {},
 
+  // 分页读：第一页（最近的 100 个）到了就显示，其余的在后面一页页接上，对话很多时不用等全部读完
   async loadList() {
-    const list = await API.conversations();
-    const runs: Record<string, RunRecord | null> = { ...get().runs };
-    for (const c of list) runs[c.id] = c.run;
-    set({ conversations: sortList(list.map((c) => ({ ...c, preview: plainPreview(c.preview) }))), runs, listLoaded: true });
+    const turn = ++listTurn, started = Date.now();
+    const seen = new Set<string>();
+    let cursor: string | null = null;
+    for (;;) {
+      const page = await API.conversationsPage(LIST_PAGE, cursor);
+      if (turn !== listTurn) return;   // 又重新读了一次（重连、换账号）：这一轮作废
+      for (const c of page.conversations) seen.add(c.id);
+      set((s) => {
+        const runs = { ...s.runs };
+        for (const c of page.conversations) runs[c.id] = c.run;
+        const fresh = page.conversations.map((c) => ({ ...c, preview: plainPreview(c.preview) }));
+        const ids = new Set(fresh.map((c) => c.id));
+        // 第一页到之前本地的列表整个换掉会让后面的对话闪一下消失：先留着，等全部读完再去掉服务器上已经没有的
+        return { conversations: sortList([...fresh, ...s.conversations.filter((c) => !ids.has(c.id))]), runs, listLoaded: true };
+      });
+      if (!page.next) break;
+      cursor = page.next;
+    }
+    // 读的过程中新建的对话（比这一轮开始还新）留着
+    set((s) => ({ conversations: s.conversations.filter((c) => seen.has(c.id) || c.updatedAt >= started || s.runs[c.id]) }));
+  },
+
+  more: {},
+
+  async loadEarlier(id) {
+    const first = get().messages[id]?.[0];
+    if (!first || !get().more[id]) return get().messages[id] ?? [];
+    const r = await API.conversationPage(id, PAGE, first.id);
+    set((s) => {
+      const list = s.messages[id];
+      // 等的时候列表被换掉了（重新加载、切账号）：这一页接不上，丢掉
+      if (!list || list[0]?.id !== first.id) return s;
+      const have = new Set(list.map((m) => m.id));
+      return { messages: { ...s.messages, [id]: [...r.messages.filter((m) => !have.has(m.id)), ...list] }, more: { ...s.more, [id]: !!r.more } };
+    });
+    return get().messages[id] ?? [];
   },
 
   async loadConversation(id) {
-    const r = await API.conversation(id);
+    const r = await API.conversationPage(id, PAGE);
     set((s) => {
       // 拉取期间流式输出又多出来的文字：服务器存的还是开头那段，保留本地更长的
       const local = new Map((s.messages[id] ?? []).map((m) => [m.id, m]));
@@ -82,7 +125,12 @@ export const useStore = create<State>((set, get) => ({
         const reasoning = lr.length > mr.length && lr.startsWith(mr) ? lr : m.reasoning;
         return text === m.text && reasoning === m.reasoning ? m : { ...m, text, reasoning };
       });
-      return { messages: { ...s.messages, [id]: messages }, runs: { ...s.runs, [id]: r.run } };
+      // 之前往前翻读下来的更早的消息：这一页的第一条还在本地列表里就留着，接在前面
+      const old = s.messages[id] ?? [];
+      const at = messages.length ? old.findIndex((m) => m.id === messages[0].id) : -1;
+      const kept = at > 0 ? old.slice(0, at) : [];
+      return { messages: { ...s.messages, [id]: [...kept, ...messages] }, runs: { ...s.runs, [id]: r.run },
+        more: { ...s.more, [id]: at > 0 ? !!s.more[id] : !!r.more } };
     });
     get().upsertConversation(r.conversation);
     return [...r.messages, ...(r.run?.queued ?? [])];

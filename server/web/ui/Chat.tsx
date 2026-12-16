@@ -198,11 +198,22 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
   const offset = history && history.id === id ? messages.findIndex(m => m.id === history.first) : -1;
   const first = offset >= 0 ? offset : Math.max(0, messages.length - INITIAL_MESSAGES);
   const anchor = useRef<{ id?: string; bottom: number } | null>(null);
-  const earlier = () => {
+  // 更早的消息：本地已有的先多显示一页；本地到头了、服务器还有，就再读一页下来
+  const more = useStore((s) => (id ? !!s.more[id] : false));
+  const [fetching, setFetching] = useState(false);
+  const earlier = async () => {
     const el = scroller.current;
-    if (!el || !first) return;
+    if (!el || fetching) return;
+    let list = messages, at = first;
+    if (!at) {
+      if (!more || !id || !messages.length) return;
+      setFetching(true);
+      try { list = await useStore.getState().loadEarlier(id); } catch { return; } finally { setFetching(false); }
+      at = list.findIndex((m) => m.id === messages[0].id);
+      if (at <= 0) return;
+    }
     anchor.current = { id, bottom: el.scrollHeight - el.scrollTop };
-    setHistory({ id, first: messages[Math.max(0, first - MESSAGE_PAGE)].id });
+    setHistory({ id, first: list[Math.max(0, at - MESSAGE_PAGE)].id });
   };
 
   const { rows, currentProcess } = useMemo(() => chatRows(messages.slice(first)), [messages, first]);
@@ -249,7 +260,7 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
     <div className="chat" ref={scroller} onScroll={onScroll}>
       <div className="chat-inner">
         {loading && <div className="working"><i />{t("正在加载…")}</div>}
-        {first > 0 && <button className="more-rows" onClick={earlier}>{t("查看更早的消息")}</button>}
+        {(first > 0 || more) && <button className="more-rows" disabled={fetching} onClick={() => void earlier()}>{fetching ? t("正在加载…") : t("查看更早的消息")}</button>}
         {rows.map((row) => {
           if (row.kind === "process") return (
             <ClipContext.Provider key={`process-${row.id}`} value={id ?? null}>

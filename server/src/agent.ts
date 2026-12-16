@@ -1658,6 +1658,13 @@ export class UserAgent extends DurableObject<Env> {
           const runs = new Map(this.store.runs().map((r) => [r.convId, r]));
           // ?trashed=1：回收站里的对话，带上自动清理的天数（界面上的说明用）
           const trashed = url.searchParams.get("trashed") === "1";
+          // ?limit=N[&cursor=…]：一页一页取（最近更新的在前）；不带 limit 的旧客户端仍然一次拿全部
+          const limit = Number(url.searchParams.get("limit") ?? "");
+          if (!trashed && Number.isInteger(limit) && limit > 0) {
+            const page = this.store.conversationsPage(Math.min(limit, 200), url.searchParams.get("cursor"));
+            const texts = this.store.previews(page.conversations.map((c) => c.id));
+            return json({ conversations: page.conversations.map((c) => ({ ...c, preview: texts.get(c.id) ?? "", run: runs.get(c.id) ?? null })), next: page.next });
+          }
           const previews = this.store.previews();
           const list = this.store.conversations({ trashed }).map((c) => ({ ...c, preview: previews.get(c.id) ?? "", run: runs.get(c.id) ?? null }));
           return json(trashed ? { days: noteChatRetentionDays(this.env), conversations: list } : list);
@@ -1674,6 +1681,12 @@ export class UserAgent extends DurableObject<Env> {
         const conv = this.store.conversation(id);
         if (m === "GET") {
           if (!conv) return fail("对话不存在", 404);
+          // ?limit=N[&before=消息id]：只取最近的一页（长对话不必整个读出来）；不带 limit 的旧客户端仍然拿全部
+          const limit = Number(url.searchParams.get("limit") ?? "");
+          if (Number.isInteger(limit) && limit > 0) {
+            const page = this.store.messagesPage(id, Math.min(limit, 500), url.searchParams.get("before"));
+            return json({ conversation: conv, messages: this.runner.withLiveText(id, page.messages), run: this.store.run(id), more: page.more });
+          }
           return json({ conversation: conv, messages: this.runner.withLiveText(id, this.store.messages(id)), run: this.store.run(id) });
         }
         if (m === "PATCH") {

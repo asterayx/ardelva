@@ -10,6 +10,7 @@ import { ClipContext } from "../lib/clipContext";
 import { clipCode, clipLabel, defaultClipName } from "../lib/clip";
 import { SaveToNote } from "../ui/notes/SaveToNote";
 import { preprocessMath } from "./math";
+import { splitBlocks } from "./split";
 import { highlight, cachedHighlight } from "./highlight";
 import { rehypeListNumbers } from "./listNumbers";
 import { NOTE_HREF, remarkWikiLinks } from "./wikilinks";
@@ -47,17 +48,22 @@ function useKatex(need: boolean): RehypePlugin | null {
 export const Markdown = memo(function Markdown({ text, className }: { text: string; className?: string }) {
   const source = useMemo(() => preprocessMath(text), [text]);
   const math = useKatex(source.includes("$"));
+  // 切成各自渲染的几段：流式输出时每帧只有最后一段的文字在变，前面各段的解析和 React 对比都跳过。
+  // 各段直接并排放在同一个 .md 里（没有包一层），页面结构和整篇渲染时一样
+  const blocks = useMemo(() => splitBlocks(source), [source]);
   return (
     <div className={`md ${className ?? ""}`}>
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm, [remarkMath, { singleDollarTextMath: true }], remarkWikiLinks]}
-        rehypePlugins={math ? [[math, KATEX_OPTIONS], rehypeListNumbers] : [rehypeListNumbers]}
-        components={components}
-      >
-        {source}
-      </ReactMarkdown>
+      {blocks.map((block, i) => <Block key={i} text={block} math={math} />)}
     </div>
   );
+});
+
+const REMARK = [remarkGfm, [remarkMath, { singleDollarTextMath: true }], remarkWikiLinks] as NonNullable<Parameters<typeof ReactMarkdown>[0]["remarkPlugins"]>;
+const REHYPE_PLAIN = [rehypeListNumbers] as NonNullable<Parameters<typeof ReactMarkdown>[0]["rehypePlugins"]>;
+
+const Block = memo(function Block({ text, math }: { text: string; math: RehypePlugin | null }) {
+  const rehype = useMemo(() => (math ? [[math, KATEX_OPTIONS], rehypeListNumbers] : REHYPE_PLAIN) as typeof REHYPE_PLAIN, [math]);
+  return <ReactMarkdown remarkPlugins={REMARK} rehypePlugins={rehype} components={components}>{text}</ReactMarkdown>;
 });
 
 const components: Components = {
