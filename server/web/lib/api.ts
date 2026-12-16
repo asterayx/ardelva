@@ -247,12 +247,14 @@ export async function ndjson(path: string, body: unknown, h: StreamHandlers): Pr
 export type ConversationSummary = Conversation & { preview: string; run: RunRecord | null };
 
 export interface Me { demoOrg?:string; personalStorage?:string; userId: string; sessionId: string; email: string | null; name: string | null }
-export interface Session { id: string; platform: string; name: string; created: number; lastSeen: number; timeZone: string | null; tools: string[]; current: boolean }
+export interface Session { expires?: number; id: string; platform: string; name: string; created: number; lastSeen: number; timeZone: string | null; tools: string[]; current: boolean }
 export interface ConfigState { config: UserConfig; rev: number; secretKeys: string[]; org?: ConfigOrgInfo | null }
 
 export const API = {
   health: () => fetch("/api/health").then((r) => r.json() as Promise<{ demoSSO?:boolean; ok: boolean; login: "oidc" | "token" }>),
   me: () => api<Me>("GET", "/me"),
+  createTestToken: (name: string, hours: number) =>
+    api<{token:string;session:Session}>("POST", "/test-tokens", {name,hours}),
   sessions: () => api<Session[]>("GET", "/sessions"),
   revokeSession: (id: string) => api("DELETE", `/sessions/${id}`),
   config: () => api<ConfigState>("GET", "/config"),

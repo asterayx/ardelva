@@ -1,3 +1,4 @@
+import { DemoTokens } from "./DemoTokens";
 import { SharePanel } from "./LinkSharing";
 import { Activity, useEffect, useState, type ReactNode } from "react";
 import { Link } from "wouter";
@@ -42,7 +43,7 @@ export function SettingsPage({ menu, onLogout, adminOrg }: SettingsProps) {
   function content(id: typeof active) {
     switch (id) {
       case "appearance": return <AppearanceSection />;
-      case "account": return <AccountSection onLogout={onLogout} />;
+      case "account": return active === id ? <AccountSection onLogout={onLogout} /> : null;
       case "org": return <>
         {adminOrg && <div className="list settings-admin">
           <Link className="row row-button" href={`/org/${adminOrg}`}>
@@ -203,6 +204,7 @@ function AccountSection({ onLogout }: { onLogout: () => void }) {
   };
   useEffect(load, [configVersion]);
 
+  const devices = sessions?.filter(s => s.expires == null);
   const revoke = async (s: Session) => {
     if (!await ask(t("让「{name}」退出登录？", { name: s.name }), { body: t("这台设备需要重新登录才能继续使用。"), confirm: t("退出登录"), danger: true })) return;
     try { await API.revokeSession(s.id); load(); } catch (e) { setError(errorText(e)); }
@@ -222,10 +224,13 @@ function AccountSection({ onLogout }: { onLogout: () => void }) {
         </div>
       </div>
       {error && <p className="error-text">{error}</p>}
-      {sessions && sessions.length > 0 && <>
+      {me?.demoOrg && !legacy && sessions && <DemoTokens key={me.userId}
+        items={sessions.filter(s => s.expires != null)}
+        canCreate={sessions.some(s => s.current && s.platform === "web")} reload={load} />}
+      {devices && devices.length > 0 && <>
         <div className="section-head" style={{ marginTop: 22 }}><h2>{t("已登录的设备")}</h2></div>
         <div className="list">
-          {sessions.map((s) => (
+          {devices.map((s) => (
             <div className="row" key={s.id} style={{ alignItems: "center" }}>
               <span className="muted" style={{ display: "flex" }}>{s.platform === "ios" ? <Smartphone size={17} /> : s.platform === "mac" ? <Laptop size={17} /> : <Monitor size={17} />}</span>
               <div className="row-main">
