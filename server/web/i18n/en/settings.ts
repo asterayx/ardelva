@@ -5,6 +5,28 @@ export const settings: Record<string, string> = {
   "语言": "Language",
   "界面、新建笔记用的模板和助理的回答都用这种语言，在所有设备上生效": "Used for the interface, new-note templates and the assistant's replies, on all your devices",
 
+  "个人测试令牌": "Personal test tokens",
+  "使用令牌登录": "Sign in with a token",
+  "令牌可登录 Demo 并使用你账号的全部业务权限，包括读取、修改和删除数据。请像保护密码一样保管。": "This token can sign in to Demo with your account’s permissions, including reading, editing and deleting data. Protect it like a password.",
+  "生成新令牌需要通过 SSO 登录。": "Sign in with SSO to create a new token.",
+  "撤销「{name}」？": "Revoke “{name}”?",
+  "此令牌将立即失效。已保存的测试数据会保留。": "The token will stop working immediately. Saved test data will remain.",
+  "令牌名称": "Token name",
+  "1 小时": "1 hour",
+  "24 小时": "24 hours",
+  "7 天": "7 days",
+  "30 天": "30 days",
+  "生成令牌": "Create token",
+  "撤销令牌": "Revoke token",
+  "{time} 到期": "Expires {time}",
+  "最近使用 {time}": "Last used {time}",
+  "尚未使用": "Never used",
+  "令牌仅显示一次": "This token is shown only once",
+  "请保存到密钥管理器，关闭后无法再次查看。请勿粘贴到聊天中。": "Save it in a secret manager before closing. You cannot view it again. Keep it out of chat.",
+  "测试令牌": "Test token",
+  "复制令牌": "Copy token",
+  "请手动复制": "Please copy it manually",
+
   // Settings.tsx
   "**Ardelva** 会把回复排成适合阅读的样子。欧拉恒等式 $e^{i\\pi}+1=0$ 也能正常显示。\n\n- 中文使用思源宋体或思源黑体\n- 代码使用等宽字体：`const x = 1`":
     "**Ardelva** lays out replies so they are easy to read. Euler's identity $e^{i\\pi}+1=0$ renders properly too.\n\n- Body text uses a serif or sans-serif reading font\n- Code uses a monospace font: `const x = 1`",

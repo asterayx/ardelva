@@ -36,7 +36,7 @@ import { SecretBox, sendPush } from "./secure";
 import { completeText } from "./llm";
 import { MemoryService, notesBridge, type MemoryNotes } from "./memory";
 import { TaskService, localParts } from "./tasks";
-import { Sessions, type Profile } from "./sessions";
+import { Sessions, isTestSession, type Profile } from "./sessions";
 import { applyOps, obsoleteSecrets, publicConfig, type ConfigOp } from "./configsync";
 import type { ClientToolSpec } from "./types";
 import { ApiLog, installApiTracking, withApiLabel, withApiSink } from "./apilog";
@@ -852,7 +852,7 @@ export class UserAgent extends DurableObject<Env> {
     const out = persist ? { ...ev, seq: this.store.appendEvent(ev) } : ev;
     const text = JSON.stringify(out);
     for (const ws of this.ctx.getWebSockets()) {
-      try { ws.send(text); } catch { /* 连接已断开 */ }
+      try { if (this.socketActive(ws)) ws.send(text); } catch { /* 连接已断开 */ }
     }
   }
 
@@ -988,6 +988,7 @@ export class UserAgent extends DurableObject<Env> {
   }
 
   private async runAlarmInner() {
+    if (this.demoVisitor) for (const sid of this.sessions.expired()) this.revokeSession(sid);
     if (this.usageQueue.pending()) this.ctx.waitUntil(this.flushUsage());
     try { await this.membership.ensure(); } catch {
       await this.ctx.storage.setAlarm(Date.now() + 60_000);
@@ -1044,7 +1045,7 @@ export class UserAgent extends DurableObject<Env> {
       const nextAudio = later(this.getMeetings.existing()?.nextCleanupAt() ?? null);
       // 上面这些做的时候可能来了新消息（schedule() 把 alarm 设成了现在）：不能把它推后，否则对话一直停在「准备中」
       if (this.store.runs().some((r) => r.state === "running")) { await this.ctx.storage.setAlarm(Date.now()); return; }
-      const due = Math.min(this.usageQueue.pending() ? Date.now() + 60_000 : Infinity, nextTask ?? Infinity, nextCal ?? Infinity, nextMeeting ?? Infinity, nextMail ?? Infinity, nextMemory ?? Infinity, nextPdf ?? Infinity,
+      const due = Math.min(this.demoVisitor ? this.sessions.nextExpiry() ?? Infinity : Infinity, this.usageQueue.pending() ? Date.now() + 60_000 : Infinity, nextTask ?? Infinity, nextCal ?? Infinity, nextMeeting ?? Infinity, nextMail ?? Infinity, nextMemory ?? Infinity, nextPdf ?? Infinity,
         nextMaint ?? Infinity, nextTrash ?? Infinity, nextTables ?? Infinity, nextAudio ?? Infinity, nextNoteChats ?? Infinity);
       const cur = await this.ctx.storage.getAlarm();
       if (due === Infinity) return; // 没有到期的事：不设（这期间别处设的 alarm 保留）
@@ -1236,8 +1237,22 @@ export class UserAgent extends DurableObject<Env> {
 
       // 校验会话（Worker 已经解析过令牌；旧版固定令牌在 Worker 里校验过，会话 ID 为 legacy）
       const sid = req.headers.get("x-session-id") ?? "";
+      if (isTestSession(sid) && !this.demoVisitor) return fail("登录已失效，请重新登录",401);
       if (sid !== "legacy" && !(await this.sessions.verify(sid, req.headers.get("x-session-secret") ?? ""))) {
         return fail("登录已失效，请重新登录", 401);
+      }
+      if (url.pathname === "/api/test-tokens" && req.method === "POST") {
+        // Require a primary SSO browser session. A token cannot mint a successor.
+        const issuer = this.sessions.get(sid);
+        if (!this.demoVisitor || issuer?.platform !== "web" || issuer.expires != null)
+          return fail("请使用 Demo 网页单点登录",403);
+        const bytes = await limitedBody(req,1024);
+        const body = bytes && await new Response(bytes).json<{name?:string;hours?:number}>().catch(() => null);
+        if (typeof body?.name !== "string" || typeof body.hours !== "number") return fail("请检查令牌名称和有效期");
+        const issued = await this.sessions.createTest(body.name,body.hours);
+        if ("error" in issued) return fail(issued.error,issued.status);
+        this.ctx.waitUntil(this.wakeAt(issued.session.expires!));
+        return Response.json(issued,{status:201,headers:{"cache-control":"no-store"}});
       }
       if (this.demoVisitor) {
         const org = /^\/api\/o\/(o-[a-z0-9]+)(\/.*)?$/.exec(url.pathname);
@@ -1271,7 +1286,7 @@ export class UserAgent extends DurableObject<Env> {
       }
       if (directory && path === "/orgs" && req.method === "GET") return json(directory);
       if (path === "/ws") return this.acceptSocket(req, sid);
-      if (path === "/speech/stream") return this.acceptSpeechStream(req, url);
+      if (path === "/speech/stream") return this.acceptSpeechStream(req, url, sid);
       const om = /^\/o\/([^/]+)(\/.*)?$/.exec(path);
       if (om) return await this.localized(await this.orgProxy(req, om[1], url));
       return await this.localized(await this.route(req, path, url, sid));
@@ -1380,6 +1395,10 @@ export class UserAgent extends DurableObject<Env> {
     for (const child of this.sessions.children(id)) this.revokeSession(child);
     this.sessions.revoke(id);
     this.store.removeDevicesOfSession(id);
+    for (const [ws, owner] of this.testSpeech) if (owner === id) {
+      this.testSpeech.delete(ws);
+      try { ws.close(4001,"session revoked"); } catch { /* already closed */ }
+    }
     for (const ws of this.ctx.getWebSockets(`s:${id}`)) {
       try { ws.close(4001, "session revoked"); } catch { /* 已关闭 */ }
     }
@@ -1442,6 +1461,7 @@ export class UserAgent extends DurableObject<Env> {
 
     // App 打开网页（设置等）：要一个一次性跳转链接，在浏览器里打开就是已登录状态
     if (path === "/handoff" && m === "POST") {
+      if (isTestSession(sid)) return fail("请使用 Demo 网页单点登录",403);
       const b = await req.json<{ path?: string }>().catch(() => ({} as { path?: string }));
       const to = typeof b.path === "string" && /^\/(?![/\\])[^\s]*$/.test(b.path) ? b.path.slice(0, 300) : "/";
       if (this.env.DEMO_SSO === "on" && (!this.demoVisitor || sid === "legacy" ||
@@ -1874,20 +1894,45 @@ export class UserAgent extends DurableObject<Env> {
 
   // MARK: WebSocket（休眠式：连接保持时对象可以被休眠，不占资源）
 
+  // A busy alarm can run past the deadline. Guard both directions of live sockets.
+  private socketActive(ws: WebSocket) {
+    if (this.env.DEMO_SSO !== "on") return true;
+    const expiry = this.ctx.getTags(ws).find(t => t.startsWith("expires:"));
+    if (!expiry || Number(expiry.slice(8)) > Date.now()) return true;
+    try { ws.close(4001,"session expired"); } catch { /* already closed */ }
+    return false;
+  }
+
   private acceptSocket(req: Request, sid: string): Response {
     if (req.headers.get("upgrade")?.toLowerCase() !== "websocket") return fail("需要 WebSocket", 426);
     const pair = new WebSocketPair();
     const client = new URL(req.url).searchParams.get("client") === "web" ? "web" : "phone";
-    this.ctx.acceptWebSocket(pair[1], [client, `s:${sid}`]);
+    const tags = [client, `s:${sid}`];
+    if (isTestSession(sid)) {
+      const expiry = this.sessions.get(sid)?.expires;
+      if (!expiry || expiry <= Date.now()) return fail("登录已失效，请重新登录",401);
+      tags.push("expires:" + expiry);
+    }
+    this.ctx.acceptWebSocket(pair[1], tags);
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
 
   /// 实时语音识别（听写）：浏览器 ⇄ 识别服务的转发，见 speech-stream.ts。连接不休眠（转发期间对象一直在运行），结束就关
-  private acceptSpeechStream(req: Request, url: URL): Response {
+  private testSpeech = new Map<WebSocket,string>();
+  private acceptSpeechStream(req: Request, url: URL, sid: string): Response {
     if (req.headers.get("upgrade")?.toLowerCase() !== "websocket") return fail("需要 WebSocket", 426);
     const pair = new WebSocketPair();
     const server = pair[1];
     server.accept();
+    if (isTestSession(sid)) {
+      const expiry = this.sessions.get(sid)?.expires;
+      if (!expiry || expiry <= Date.now()) { server.close(4001,"session expired"); return fail("登录已失效，请重新登录",401); }
+      this.testSpeech.set(server,sid);
+      const timer = setTimeout(() => server.close(4001,"session expired"), Math.min(2147483647,expiry - Date.now()));
+      const cleanup = () => { clearTimeout(timer); this.testSpeech.delete(server); };
+      server.addEventListener("close",cleanup);
+      server.addEventListener("error",cleanup);
+    }
     const deps = this.assistDeps();
     const sink = this.apiLog;
     relaySpeech(server as unknown as SocketLike, {
@@ -1912,6 +1957,7 @@ export class UserAgent extends DurableObject<Env> {
   }
 
   private async onSocketMessage(ws: WebSocket, message: string | ArrayBuffer) {
+    if (!this.socketActive(ws)) return;
     if (!this.freshAccount) this.ensureAlarm();
     if (typeof message !== "string") return;
     let msg: any;

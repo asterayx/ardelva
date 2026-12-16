@@ -52,6 +52,9 @@ export async function testDemo(base,token,setUser,loginPhone) {
     if(process.env.TEAM_SHOTS)await p.screenshot({path:process.env.TEAM_SHOTS+"/"+name+".png"});
   };
   try{
+    await testPersonalTokens(b,base,setUser,token);
+    if (process.argv.includes("--tokens-only")) return;
+    calls.length=0;
     const url=path=>base+"/api"+path;
     const api=async(path,method="GET",data)=>{
       return p.request.fetch(url(path),{method,data,headers:{"x-ardelva":"1","x-demo-read":"0","x-user-id":"tester","x-space-ai":"1"}});
@@ -59,7 +62,7 @@ export async function testDemo(base,token,setUser,loginPhone) {
     const adminPage=await b.newPage({locale:"zh-CN"});
     try {
       await adminPage.goto(base);
-      await adminPage.getByRole("link",{name:"管理员令牌登录",exact:true}).click();
+      await adminPage.getByRole("link",{name:"使用令牌登录",exact:true}).click();
       await adminPage.getByLabel("访问令牌",{exact:true}).fill(token);
       await adminPage.getByRole("button",{name:"进入",exact:true}).click();
       await adminPage.locator(".sidebar").waitFor();
@@ -516,5 +519,85 @@ async function testPersonalSync(b, base, root, setUser, loginPhone) {
   } finally {
     await web.close();
     await settings.close();
+  }
+}
+
+async function testPersonalTokens(browser, base, setUser, admin) {
+  const page = await browser.newPage({locale:"zh-CN",viewport:{width:375,height:812}});
+  const url = path => base + "/api" + path;
+  try {
+    setUser({sub:"token-visitor",email:"tokens@ardelva.com",email_verified:true,name:"Token test"});
+    await page.goto(base+"/auth/login?return=/settings%23account");
+    const name = page.getByLabel("令牌名称",{exact:true});
+    await name.fill("记忆验收");
+    await page.getByLabel("有效期",{exact:true}).selectOption("1");
+    await page.getByRole("button",{name:"生成令牌"}).click();
+    const modal = page.getByRole("dialog",{name:"令牌仅显示一次"});
+    const token = await modal.getByLabel("测试令牌").inputValue();
+    assert.ok(/^visit-[\w-]{43}~TEST-[A-F0-9-]{36}~[\w-]{43}$/.test(token));
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    await modal.getByRole("button",{name:"关闭"}).click();
+    await page.reload();
+    await page.getByText("记忆验收",{exact:true}).waitFor();
+    assert.equal(await page.getByLabel("测试令牌",{exact:true}).count(),0);
+    const item = (await (await page.request.get(url("/sessions"))).json()).find(x=>x.platform==="test");
+    assert.ok(item.expires-item.created>3599000 && item.expires-item.created<=3600000);
+    assert.ok(!("token" in item || "secret_hash" in item));
+    const call = (path,method="GET",data,extra={})=>fetch(url(path),{method,headers:{authorization:"Bearer "+token,"content-type":"application/json",...extra},body:JSON.stringify(data)});
+    const me = await (await page.request.get(url("/me"))).json();
+    assert.equal((await (await call("/me")).json()).userId,me.userId);
+    const exchange = await call("/me","GET",undefined,{"x-ardelva-browser":"1"});
+    assert.equal(exchange.status,200);
+    assert.ok(exchange.headers.get("set-cookie")?.includes("HttpOnly"));
+    assert.equal((await call("/me","GET",undefined,{"x-ardelva-user":"other"})).status,401);
+    assert.equal((await fetch(url("/test-tokens"),{method:"POST",headers:{authorization:"Bearer "+admin}})).status,403);
+    assert.equal((await call("/test-tokens","POST",{name:"no",hours:1})).status,403);
+    assert.equal((await call("/handoff","POST",{})).status,403);
+    for(const path of ["/orgs","/memory","/config","/conversations","/sessions"]) {
+      const r = await call(path);
+      assert.equal(r.status,200,path);
+      const data = await r.json();
+      if(path==="/orgs") assert.deepEqual(data,await (await page.request.get(url(path))).json());
+      if(path==="/config") assert.ok(data.config.providers.length);
+    }
+    assert.equal((await call("/o/"+me.demoOrg+"/config","GET")).status,403);
+    const note = await call("/notes/file","PUT",{content:"自动化验收笔记",path:"令牌测试.md",baseRev:0});
+    assert.equal(note.status,200);
+    const saved = (await note.json()).note;
+    assert.equal(saved.path,"令牌测试.md");
+    const chat = "/conversations/"+crypto.randomUUID().toUpperCase();
+    const data = {message:{id:crypto.randomUUID(),text:"记忆测试对话"}};
+    assert.equal((await call(chat+"/send","POST",data)).status,200);
+    assert.ok((await (await call(chat+"/send","POST",data)).json()).duplicate);
+    let response;
+    for(let n=0;n<60;n++) {
+      response = await (await call(chat)).json();
+      if(!response.run) break;
+      await new Promise(resolve=>setTimeout(resolve,500));
+    }
+    assert.ok(response.messages.some(m=>m.role==="assistant" && m.text==="演示助理已经收到问题"));
+    const ws = new WebSocket(base.replace("http:", "ws:")+"/api/ws",{headers:{authorization:"Bearer "+token}});
+    const closed = new Promise(resolve=>ws.onclose=e=>resolve(e.code));
+    const hello = new Promise((resolve,reject)=>{
+      ws.onopen=()=>ws.send(JSON.stringify({type:"hello",lastSeq:0}));
+      ws.onmessage=e=>{ const m=JSON.parse(e.data); if(m.type==="hello_ack") resolve(m.sessionId); };
+      ws.onerror=()=>reject(new Error("WebSocket connection failed"));
+    });
+    const deadline = () => new Promise(resolve=>setTimeout(resolve,15000).unref());
+    assert.equal(await Promise.race([hello,deadline()]),item.id);
+    await page.getByRole("button",{name:"撤销令牌"}).click();
+    const revoked = page.waitForResponse(r=>r.url()===url("/sessions/"+item.id) && r.request().method()==="DELETE");
+    await page.getByRole("dialog").getByRole("button",{name:"撤销令牌"}).click();
+    assert.equal((await revoked).status(),200);
+    assert.equal((await call("/me")).status,401);
+    await page.getByText("记忆验收",{exact:true}).waitFor({state:"detached"});
+    assert.equal(await Promise.race([closed,deadline()]),4001);
+    assert.equal((await fetch(url("/me"),{headers:{cookie:"ardelva_session="+token}})).status,401);
+    assert.equal((await page.request.get(url(chat))).status(),200);
+    assert.equal((await page.request.get(url("/notes/file?id="+saved.id))).status(),200);
+    console.log("Demo SSO test token lifecycle, account parity, live revocation and retained chat/note passed");
+  } finally {
+    await page.close();
+    setUser({sub:"old-owner",email:"alice@example.com",name:"Alice"});
   }
 }
