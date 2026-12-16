@@ -664,7 +664,13 @@ function NoteMenu({ note, save, pdf, onExport, onRename, onHistory, onCopyAll, o
     rename={onRename} icon={md ? () => treeActions.setIcon(note) : undefined} move={onMove}
     share={md ? async () => { try { if(await save())setSharing(true); else toast(t("请先保存笔记再分享")); } catch(e){toast(errorText(e))} } : undefined}
     copy={md ? onCopyAll : undefined} history={md ? onHistory : undefined} properties={md?onProperties:undefined}
-    pdf={md ? pdfItems(pdf,onExport) : undefined}
+    pdf={md ? [...pdfItems(pdf,onExport), {label:t("选择品牌并预览 PDF"),icon:LayoutTemplate,run:async()=>{
+      try {
+        if (!await save()) return toast(t("请先保存笔记"));
+        const url="/print/"+encodeURIComponent(note.id);
+        if (!window.open(url,"_blank")) location.assign(url);
+      } catch(e) { toast(errorText(e)); }
+    }}] : undefined}
     download={md ? () => {void NotesAPI.read(note.id).then(r=>saveBlob(new Blob([r.content??""],{type:"text/markdown"}),note.path.split("/").pop()!))} : () => downloadFile(note)}
     extra={onReset ? [{label:t("恢复成默认模板"),icon:RotateCcw,run:onReset}] : undefined} remove={onDelete}/>
     {sharing && <ShareDialog target={{ kind: "note", source: note.id }} close={() => setSharing(false)} />}

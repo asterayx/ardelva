@@ -85,6 +85,9 @@ export function applyOps(current: UserConfig, ops: ConfigOp[]): ApplyResult {
           if (SERVER_SETTINGS.has(k)) continue;
           if (v != null && ((k === "speechCustomWords" && typeof v !== "string") ||
               (k === "speechMemoryHints" && typeof v !== "boolean"))) { bad("语音词库设置格式错误"); continue; }
+          if (k === "defaultBrand" && (typeof v !== "string" || !/^(auto|none|personal|o-[a-z0-9]{20})$/.test(v))) {
+            bad("默认品牌无效"); continue;
+          }
           if (k === "brand") {
             if (v === null) { delete c.settings.brand; continue; }
             if (!v || typeof v !== "object" || Array.isArray(v)) { bad("品牌设置格式错误"); continue; }

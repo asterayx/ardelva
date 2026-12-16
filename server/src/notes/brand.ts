@@ -64,7 +64,7 @@ export function hexColor(raw: string): string | null {
 /// 还没填的占位（（填写）、(e.g. …)、例如…）、空值返回 null；去掉外面的引号
 function filled(raw: string | undefined): string | null {
   let s = (raw ?? "").replace(/[*_`]/g, "").trim();
-  if (!s || /^[-—–/]+$/.test(s)) return null;
+  if (!s || s === "待填写" || /^[-—–/]+$/.test(s)) return null;
   // 整个值套在括号里：模板提示是没填，真正的内容（有人保留了模板的括号）去掉括号照用
   const p = /^[（(](.*)[）)]$/.exec(s);
   if (p) {
@@ -163,6 +163,21 @@ export function parseBrand(md: string, paths: string[] = [], from?: string, opts
     if (latin) f.latin = latin;
     if (han) f.cjk = han;
     if (f.latin || f.cjk) fonts[which] = f;
+  }
+
+  // 全员空间的初始规范使用「主色 / 辅色」和「标题 / 正文字体」两行。
+  const pair = setting(all, /^主色\s*\/\s*辅色(?:[（(]HEX[）)])?$/i);
+  if (pair) {
+    const [primary, secondary] = pair.split(/[、,，/]/);
+    const a = hexColor(primary), b = secondary && hexColor(secondary);
+    if (a) colors.accent1 ??= a;
+    if (b) colors.accent2 ??= b;
+  }
+  const faces = setting(all, /^标题\s*\/\s*正文字体$/);
+  if (faces) {
+    const [heading, body] = faces.split(/[、,，/]/).map(fontName);
+    if (heading) fonts.heading ??= {latin:heading};
+    if (body) fonts.body ??= {latin:body};
   }
 
   // Logo：「Logo」一节里的图片附件；没有时看全文里名字带 logo 的图片。优先浅色背景用的（名字里没有 white、反白…）

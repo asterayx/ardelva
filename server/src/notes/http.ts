@@ -74,14 +74,15 @@ export async function handleNotesHTTP(notes: NotesService, req: Request, seg: st
       if (!ex) throw new NoteError("服务器没有启用沙盒，不能生成 PDF", 503);
       if (m === "POST" && !seg[2]) {
         const b = await req.json<{ id?: string; path?: string; force?: boolean; revisions?: Record<string,number> }>();
+        const brand = await notes.currentPdfBrandKey();
         if (b.revisions && !notes.matchesVersions(b.revisions)) throw new NoteError("文件已变化，请同步后重试",409);
         const r = notes.read({ id: b.id ?? null, path: b.path ?? null });
         if (r.note.kind !== "md" || r.content == null) throw new NoteError("只能导出 Markdown 笔记");
         const job = ex.submit({ id: r.note.id, path: r.note.path, title: withTitle(r.content, r.note.path).title, content: r.content, hash: r.note.hash },
-          req.headers.get("x-session-id"), b.force === true);
+          req.headers.get("x-session-id"), b.force === true, brand);
         return json({ job });
       }
-      if (m === "GET" && !seg[2]) return json({ job: ex.latest(q.get("id") ?? notes.read(ref()).note.id) });
+      if (m === "GET" && !seg[2]) return json({ job: ex.latest(q.get("id") ?? notes.read(ref()).note.id, await notes.currentPdfBrandKey()) });
       if (m === "GET" && seg[3] === "file") {
         const f = await ex.file(seg[2]);
         if (!f) throw new NoteError("PDF 不存在或已过期，请重新导出", 404);

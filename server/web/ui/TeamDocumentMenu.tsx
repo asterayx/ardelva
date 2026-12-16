@@ -59,6 +59,10 @@ export function TeamDocumentMenu(p:Props){
   const downloadPdf=(file:{name:string;bytes:string})=>{
     if(p.native)post("spaceFile",file);else saveBlob(new Blob([Uint8Array.from(atob(file.bytes),c=>c.charCodeAt(0))],{type:"application/pdf"}),file.name);
   };
+  const previewPdf=()=>{
+    const url=`/print/${encodeURIComponent(item.id)}?org=${encodeURIComponent(org)}&space=${encodeURIComponent(space)}`;
+    if(!window.open(url,"_blank"))window.location.assign(url);
+  };
   const exportPdf=()=>run(async()=>{
     setExporting(true);
     try {
@@ -67,8 +71,7 @@ export function TeamDocumentMenu(p:Props){
       setPdf({rev:latest.rev});downloadPdf(file);
     } catch(e){
       if(!(e instanceof APIError)||e.status!==503)throw e;
-      const url=`/print/${encodeURIComponent(item.id)}?org=${encodeURIComponent(org)}&space=${encodeURIComponent(space)}`;
-      if(!window.open(url,"_blank"))window.location.assign(url);
+      previewPdf();
     } finally {setExporting(false)}
   });
   const approve = () => run(async()=>{
@@ -102,7 +105,8 @@ export function TeamDocumentMenu(p:Props){
     icon={markdown&&p.editor&&!item.directory?()=>open("icon"):undefined} share={()=>open("share")}
     copy={markdown?()=>run(async()=>{const latest=await fresh();await navigator.clipboard.writeText(splitFrontmatter(latest.text)[1].replace(/^\s+/,""))}):undefined}
     history={markdown?()=>open("history"):undefined} properties={markdown&&p.editor?p.properties:undefined}
-    pdf={markdown?[pdfAction(exportPdf,exporting),...(pdf?[{label:t("下载 PDF"),icon:Download,run:exportPdf}]:[])]:undefined}
+    pdf={markdown?[pdfAction(exportPdf,exporting),
+      ...(!p.native?[{label:t("选择品牌并预览 PDF"),icon:SlidersHorizontal,run:()=>run(async()=>{await fresh();previewPdf()})}]:[]),...(pdf?[{label:t("下载 PDF"),icon:Download,run:exportPdf}]:[])]:undefined}
     download={item.kind==="file"?p.download:markdown?()=>run(async()=>{const latest=await fresh();download(latest.text,documentName(latest.title,latest.kind).split("/").at(-1)!)}):undefined}
     extra={extras} remove={p.canDelete?()=>run(async()=>{await fresh();if(await ask(t("移入回收站"),{body:item.title,danger:true}))await p.remove()}):undefined}/>
     {error&&<Modal title={t("操作失败")} onClose={()=>setError("")}><p role="alert">{error}</p></Modal>}

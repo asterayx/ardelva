@@ -9,8 +9,8 @@ import { ArrowLeft, FileDown } from "lucide-react";
 import { api } from "../lib/api";
 import { NotesAPI, type NoteMeta } from "../lib/notes";
 import { printableMarkdown, withTitle } from "../../src/notes/print";
-import { brandFontIsSerif, brandFontStack, brandOf, printBrand, type HeaderSlot, type PrintBrand } from "../../src/notes/brand";
-import { BrandAPI } from "../lib/brand";
+import { brandFontIsSerif, brandFontStack, type HeaderSlot, type PrintBrand } from "../../src/notes/brand";
+import { printSelection } from "../lib/brand";
 import { preprocessMath } from "../markdown/math";
 import { highlight } from "../markdown/highlight";
 import { rehypeListNumbers } from "../markdown/listNumbers";
@@ -183,21 +183,14 @@ async function loadNote(id: string): Promise<{ md: string; title: string; path: 
   const md = await printableMarkdown(content, note.path, { paths, today: today(), read, image, view: spec => Tables.view(spec) });
   const t = withTitle(md, note.path);
   // 设置里的品牌（读不到时照常导出，只是不加品牌）；Logo 下载成 blob 地址
-  const brand = await loadPrintBrand().catch(() => null);
-  return { md: t.md, title: t.title, path: note.path, updated: note.mtime, brand };
-}
-
-async function loadPrintBrand(): Promise<PrintBrand | null> {
-  const b = brandOf((await api<{ config: { settings: { brand?: unknown } } }>("GET", "/config")).config.settings);
-  if (!b?.enabled) return null;
-  const logo = b.logo.light ? await BrandAPI.logoURL(b.logo.light).catch(() => null) : null;
-  return printBrand(b, logo);
+  return { md: t.md, title: t.title, path: note.path, updated: note.mtime, brand:null };
 }
 
 export function PrintNote({ id, job }: { id?: string; job?: PrintJob }) {
   const [state, setState] = useState<{ md: string; title: string; path: string; updated: number; today: string; brand: PrintBrand | null } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [blocks, setBlocks] = useState<Map<string, string>>(new Map());
+  const [choices,setChoices] = useState<{id:string;name:string}[]>([]);
   const [paged, setPaged] = useState(false);
   const source = useRef<HTMLDivElement>(null);
   const pages = useRef<HTMLDivElement>(null);
@@ -213,6 +206,12 @@ export function PrintNote({ id, job }: { id?: string; job?: PrintJob }) {
     (async () => {
       const query=new URLSearchParams(window.location.search);
       const t = job ?? (query.has("org") ? await loadTeamPrint(query.get("org")!,query.get("space")!,id!) : await loadNote(id!));
+      if (!job) {
+        const picked=await printSelection(query.get("org") ?? "",query.get("brand") ?? undefined);
+        if (!live) return;
+        t.brand=picked.brand;
+        setChoices(picked.options);
+      }
       const pre = new Map<string, string>();
       for (const m of t.md.matchAll(/^(```|~~~)[ \t]*([^\s`]*)[^\n]*\n([\s\S]*?)^\1[ \t]*$/gm)) {
         const lang = m[2].toLowerCase(), code = m[3].replace(/\n$/, "");
@@ -314,6 +313,16 @@ export function PrintNote({ id, job }: { id?: string; job?: PrintJob }) {
       <div className="print-bar">
         <button className="btn ghost sm" onClick={() => (history.length > 1 ? history.back() : location.assign(`/notes/${id}`))}><ArrowLeft size={15} />{tr("返回")}</button>
         <div className="print-bar-title">{state?.title ?? tr("导出 PDF")}</div>
+        {choices.length>0 && <select className="select" style={{width:"auto",maxWidth:"32vw"}} aria-label={tr("品牌模板")}
+          value={new URLSearchParams(location.search).get("brand") ?? "auto"}
+          onChange={e=>{
+            const url=new URL(location.href);
+            if (e.target.value==="auto") url.searchParams.delete("brand");
+            else url.searchParams.set("brand",e.target.value);
+            location.replace(url);
+          }}>
+          {choices.map(c=><option value={c.id} key={c.id}>{c.name}</option>)}
+        </select>}
         <button className="btn primary sm" disabled={!paged} onClick={() => window.print()}><FileDown size={15} />{tr("存为 PDF")}</button>
       </div>
       <div className="print-hint">
