@@ -103,7 +103,7 @@ struct ChatView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.colorScheme) private var colorScheme
 
-    private var conversation: Conversation? { store.conversation(conversationID) }
+    private var conversation: Conversation? { store.liveConversation(conversationID) }
     private var isRunningHere: Bool { runner.isBusy(in: conversationID) }
     /// 云端模式任务进行中：发送的消息作为插话排队
     private var willQueue: Bool { runner.willQueue(in: conversationID) }

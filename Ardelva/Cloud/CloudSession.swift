@@ -385,7 +385,8 @@ final class CloudSession {
             while j + 1 < list.count, list[j + 1].convId == first.convId, list[j + 1].messageId == first.messageId { j += 1 }
             if let id = convUUID(first.convId) {
                 let group = list[i...j]
-                store.update(first.messageId, in: id) { m in
+                // 写进 liveReplies，不动 conversations（见 AppStore.liveReplies）
+                store.streamReply(first.messageId, in: id) { m in
                     for e in group {
                         if let t = e.text { m.text = CloudDeltaEvent.join(m.text, t, at: e.at) }
                         if let r = e.reasoning { m.reasoning = CloudDeltaEvent.join(m.reasoning ?? "", r, at: e.at) }
@@ -604,6 +605,7 @@ final class CloudSession {
             store.conversations.append(conv)
         }
         guard let i = store.conversations.firstIndex(where: { $0.id == convID }) else { return }
+        store.endLiveReplies([m.id])
         if let j = store.conversations[i].messages.firstIndex(where: { $0.id == m.id }) {
             store.conversations[i].messages[j] = m.toLocal(existing: store.conversations[i].messages[j])
         } else {
@@ -692,6 +694,7 @@ final class CloudSession {
             let latest = merged.last?.createdAt ?? .distantPast
             merged += old.filter { !serverIDs.contains($0.id) && $0.createdAt > latest }
             store.conversations[i].messages = merged
+            store.endLiveReplies(serverIDs)
             store.conversations[i].title = d.conversation.title
             if let s = d.conversation.subject { store.conversations[i].subject = s }
             store.conversations[i].createdAt = d.conversation.createdAt

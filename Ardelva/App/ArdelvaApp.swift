@@ -69,6 +69,9 @@ struct ArdelvaApp: App {
                     ReaderPool.warm()
                     // 页面索引（子页面数、页面查询用）也趁空闲在后台读好，第一次打开笔记时就不用再读全库
                     await notes.warmPageIndex(NoteTemplates.settings(store.settings))
+                    // 整屏网页（记忆、定时任务、运行统计、待办…）也备一个，第一次进去不用对着空白等
+                    try? await Task.sleep(for: .seconds(2))
+                    ScreenPool.warm()
                 }
                 // 会议录音的实时字幕开关（设置里，各设备同步）
                 .onChange(of: store.settings.meetingLiveCaptions, initial: true) { _, v in MeetingRecorder.shared.liveCaptions = v == true }

@@ -16,6 +16,16 @@ final class AppStore {
     /// 每类当前使用的服务：category.rawValue → id
     var activeServiceIDs: [String: UUID] = [:]
 
+    /// 正在流式输出的回复：收到的文字先放在这里，不直接写进 conversations。
+    /// conversations 每改一次，读它的界面（侧栏、对话列表、每个对话页）都要重算；流式输出一秒改二十次，
+    /// 这些界面跟着白算。放在单独的属性里，只有正在显示这条回复的对话页会刷新。
+    /// 完整消息到达（或者整个对话重新取回）时清掉对应的一项。
+    private(set) var liveReplies: [UUID: LiveReply] = [:]
+    struct LiveReply: Equatable {
+        var text: String
+        var reasoning: String?
+    }
+
     // 以下不保存：界面跳转用
     /// 设置后对话列表会打开这个对话（分享扩展、快捷指令进来时用）
     var openConversationID: UUID?
@@ -120,6 +130,7 @@ final class AppStore {
     /// 退出登录：清掉本机缓存的对话
     func clearCloudConversations() {
         conversations = []
+        liveReplies = [:]
         openConversationID = nil
         save()
     }
@@ -181,8 +192,37 @@ final class AppStore {
         conversations.first { $0.id == id }
     }
 
+    /// 对话页显示用：流式输出中的回复换成最新收到的文字
+    func liveConversation(_ id: UUID) -> Conversation? {
+        guard var c = conversation(id) else { return nil }
+        guard !liveReplies.isEmpty else { return c }
+        for i in c.messages.indices {
+            guard let live = liveReplies[c.messages[i].id] else { continue }
+            c.messages[i].text = live.text
+            c.messages[i].reasoning = live.reasoning
+        }
+        return c
+    }
+
     func messages(_ convID: UUID) -> [ChatMessage] {
-        conversation(convID)?.messages ?? []
+        liveConversation(convID)?.messages ?? []
+    }
+
+    /// 流式输出收到新的一段：在已有文字（上一次收到的，或者消息里存着的）后面接上
+    func streamReply(_ msgID: UUID, in convID: UUID, _ change: (inout LiveReply) -> Void) {
+        var live: LiveReply
+        if let cur = liveReplies[msgID] { live = cur }
+        else if let m = conversation(convID)?.messages.first(where: { $0.id == msgID }) { live = LiveReply(text: m.text, reasoning: m.reasoning) }
+        else { return }
+        let before = live
+        change(&live)
+        if live != before || liveReplies[msgID] == nil { liveReplies[msgID] = live }
+    }
+
+    /// 完整的消息到了：之后以 conversations 里的为准
+    func endLiveReplies<S: Sequence>(_ ids: S) where S.Element == UUID {
+        guard !liveReplies.isEmpty else { return }
+        for id in ids where liveReplies[id] != nil { liveReplies[id] = nil }
     }
 
     func append(_ m: ChatMessage, to convID: UUID) {
@@ -204,6 +244,7 @@ final class AppStore {
     func removeMessage(_ msgID: UUID, in convID: UUID) {
         guard let i = conversations.firstIndex(where: { $0.id == convID }) else { return }
         conversations[i].messages.removeAll { $0.id == msgID }
+        endLiveReplies([msgID])
     }
 
     // MARK: 自定义工具
