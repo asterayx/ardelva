@@ -1,3 +1,4 @@
+import { loadConfirmed } from "../lib/outbox";
 import {AgentFrame} from "./AgentFrame";
 // Agent 侧栏：每个页面都可以带的同一个助理输入框。自动带上「当前在看的内容」（现在是笔记和选中的文字），
 // 可以选结果放哪（只回答 / 写进这篇 / 新建笔记）；在这里开始的对话关联到这篇笔记，下次打开接着聊。
@@ -128,7 +129,7 @@ export function AgentPanel({ visible = true, subject, selection, onClose, onInse
   useEffect(() => { setWithSel(true); }, [selection]);
   useEffect(() => {
     if (!convId || useStore.getState().messages[convId]) return;
-    useStore.getState().loadConversation(convId).catch((e) => setProblem(errorText(e)));
+    loadConfirmed(convId).catch((e) => setProblem(errorText(e)));
   }, [convId, subject.id]);
 
   const sel = withSel ? selection.trim() : "";

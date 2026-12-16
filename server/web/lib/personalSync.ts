@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { APIError, auth, unauthorized } from "./api";
-import { engine, withLibrary, withReplicaLock, readReplica, sqlAdapter, commitLocal, localRequest, prepare } from "./device";
+import { engine, withLibrary, readReplica, sqlAdapter, commitLocal, localRequest, prepare } from "./device";
+import { coordinateSync } from "./syncLease";
 import { syncTables } from "./deviceService";
 import { syncDocuments } from "./replicaNotes";
 import type { SyncState } from "../../core/sync";
@@ -17,9 +18,9 @@ const signalChange = (kind:string,id:string|null=null) =>
 
 // Serialize network runs across tabs, never take the write lock across a fetch.
 // A local commit during a download invalidates the snapshot and causes a fresh pass.
-async function round(user:string, consent:boolean, mass:boolean, restore:boolean,audit:boolean) {
+async function round(user:string, consent:boolean, mass:boolean, restore:boolean,audit:boolean,check:()=>void) {
   const valid=()=>auth.syncedLibrary && auth.userId===user && !auth.changed();
-  const check=()=>{ if (!valid()) throw Error("登录身份已更新"); };
+
   const stage = (stage:Stage) => {
     check();
     if (useReplica.getState().stage !== stage) useReplica.setState({stage});
@@ -58,11 +59,10 @@ async function round(user:string, consent:boolean, mass:boolean, restore:boolean
     }
     stage("writer");
     await withLibrary(user,async store=>{
-      stage("commit");
-      if (snapshot.generation!==await store.read("generation")) throw Error("本机资料已更新");
+      if (snapshot.generation!==await store.read("generation")) return;
       const changes = new Map<string,unknown>([["replica.id",crypto.randomUUID()]]);
       await store.write(changes);
-    });
+    },check);
     return true;
   }
   const remote=async(path:string,init:RequestInit)=>{
@@ -112,12 +112,11 @@ async function round(user:string, consent:boolean, mass:boolean, restore:boolean
       if (notes.changed || changed) writes.set("sqlite",changed?db.export():beforeTables);
       stage("writer");
       const committed=await withLibrary(user,async store=>{
-        stage("commit");
         if (await store.read("generation")!==snapshot.generation) return false;
         if (writes.has("sqlite")) await store.read("sqlite");
         await commitLocal(store,db,writes,changed);
         return true;
-      });
+      },check);
       if (!committed) return true;
       if (notes.changed) signalChange("notes");
       for(const id of tables?.touched??[]) signalChange("tables",id);
@@ -146,10 +145,14 @@ export function schedulePersonal(delay=250) {
   if (active) again=true;
   else useReplica.setState({phase:"pending"});
   window.clearTimeout(timer);
-  timer=window.setTimeout(()=>void synchronize().catch(()=>{}),delay);
+  timer=window.setTimeout(()=>void startSync().catch(()=>{}),delay);
 }
 
 export function synchronize(consent=false,mass=false,restore=false,audit=false):Promise<void> {
+  return startSync(consent,mass,restore,audit,false);
+}
+
+function startSync(consent=false,mass=false,restore=false,audit=false,background=true):Promise<void> {
   if (!auth.syncedLibrary || auth.changed()) return Promise.reject(Error("登录身份已更新"));
   const user=auth.userId;
   if (active) {
@@ -167,15 +170,21 @@ export function synchronize(consent=false,mass=false,restore=false,audit=false):
   active=(async()=>{
     if (!navigator.locks) throw Error("当前浏览器无法安全同步个人知识库");
     useReplica.setState({stage:"lock",phase:"syncing",received:0,error:""});
-    // A suspended mobile tab can hold the sync lock indefinitely. Cancel only
-    // the queued request, never an acquired lock or a running commit.
-    await withReplicaLock("ardelva.sync."+user,async()=>{
+    // 后台同步可以复用另一页刚完成的结果，不能替用户确认迁移或删除。
+    await coordinateSync(user,current,async check=>{
       do {
         again=false;
-        if (await round(user,consent,mass,restore,audit)) again=true;
+        if (await round(user,consent,mass,restore,audit,check)) again=true;
         mass=restore=audit=false;
       } while (again && current());
-    },"等待个人库同步超时，请关闭其他知识库标签页后重试");
+      return useReplica.getState().phase!=="migration";
+    },async()=>{
+      if (consent || mass || restore || audit || again || !background) return false;
+      const state=await readReplica(user,["replica.pending","replica.local"]);
+      if (again || !current() || state.get("replica.pending") || state.get("replica.local")==null) return false;
+      useReplica.setState({pendingItems:0});
+      return true;
+    });
     if (!current()) return;
     const recovered = !ready && failures > 0;
     ready=true;
@@ -189,7 +198,7 @@ export function synchronize(consent=false,mass=false,restore=false,audit=false):
       const error=String(e?.message || e);
       const deletion=error.startsWith("待确认批量删除");
       useReplica.setState({phase:deletion?"deletion":"failed",error});
-      if (!deletion) timer=window.setTimeout(()=>void synchronize().catch(()=>{}),Math.min(60000,2000*2**failures++));
+      if (!deletion) timer=window.setTimeout(()=>void startSync().catch(()=>{}),Math.min(60000,2000*2**failures++));
     }
     throw e;
   }).finally(()=>{active=undefined;});
@@ -272,11 +281,21 @@ export async function prepareCommand(path:string, init:RequestInit) {
   const check=()=>{if (!auth.syncedLibrary || auth.changed() || auth.userId!==user) throw Error("登录身份已更新");};
   const inputs=await captureInputs(user,path,init.body);
   check();
-  await synchronize();
+  // 消息引用的文件已提交时直接带版本发送，服务器再次校验版本。
+  // 尚未提交的本地改动必须先同步，不能绕过迁移或删除确认。
+  const cached=path.endsWith("/send")
+    ? await readReplica(user,["remote.notes","replica.pending","replica.local"]) : undefined;
+  const published=cached?.get("remote.notes") as SyncState|undefined;
+  const canSend=published && cached?.get("replica.local")!=null && !cached.get("replica.pending") && inputs.every(input=>{
+    const entry=published.entries[input.id];
+    return entry?.hash===input.hash && entry.path===input.path;
+  });
+  check();
+  if (!canSend) await synchronize();
   check();
   if (useReplica.getState().phase==="migration") throw new APIError("请先确认个人库同步",409);
   if (inputs.length) {
-    const state=await withLibrary(user,store=>store.read("remote.notes")) as SyncState|undefined;
+    const state=canSend ? published : await withLibrary(user,store=>store.read("remote.notes")) as SyncState|undefined;
     const versions:Record<string,number>={};
     for (const input of inputs) {
       const ack=state?.entries[input.id];
@@ -329,7 +348,7 @@ export async function personalRequest(path:string,init:RequestInit) {
     // Only a committed account replica can open before the network pass.
     // replica.id alone exists before the first download. Local edits still go
     // through localRequest and invalidate an older in-flight snapshot.
-    const syncing = synchronize().catch((error:unknown) => ({error}));
+    const syncing = startSync().catch((error:unknown) => ({error}));
     const cached = (await readReplica(user,["replica.local"])).get("replica.local");
     check();
     if (cached != null) ready = true;

@@ -1,3 +1,4 @@
+import { loadConfirmed } from "../lib/outbox";
 // 表格页的助理侧栏：和笔记的助理面板同一套对话（Chat 的 MessageList / Composer），自动带上这张表、当前视图、勾选的行
 // （服务端 src/tables/index.ts 的 contextFor 附上表结构和数据）。在这里开始的对话关联到这张表，标题旁能找回以前的对话。
 // 另有「添加行…」：粘贴一段文字或选一个文件，请助理按表的列整理成行加进来。
@@ -53,7 +54,7 @@ export function TableAgentPanel({ sourceSeq, table, view, selected, onClearSelec
   useEffect(() => {
     if (!convId || useStore.getState().messages[convId]) return;
     let live = true;
-    useStore.getState().loadConversation(convId).catch((e) => {
+    loadConfirmed(convId).catch((e) => {
       if (live) { setConvId(undefined); setProblem(errorText(e)); }
     });
     return () => { live = false; };

@@ -22,7 +22,7 @@ interface State {
   handled: Record<string, true>;
 
   loadList(): Promise<void>;
-  loadConversation(id: string): Promise<void>;
+  loadConversation(id: string): Promise<ChatMessage[]>;
   upsertConversation(c: Conversation, extra?: Partial<ConversationSummary>): void;
   removeConversation(id: string): void;
   upsertMessage(convId: string, m: ChatMessage): void;
@@ -85,6 +85,7 @@ export const useStore = create<State>((set, get) => ({
       return { messages: { ...s.messages, [id]: messages }, runs: { ...s.runs, [id]: r.run } };
     });
     get().upsertConversation(r.conversation);
+    return [...r.messages, ...(r.run?.queued ?? [])];
   },
 
   upsertConversation(c, extra) {

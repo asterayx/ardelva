@@ -115,20 +115,22 @@ async function timedRequest<T>(ms: number, request: (signal: AbortSignal) => Pro
 }
 
 export class APIError extends Error {
-  constructor(message: string, public status: number, public conflict?: {current:string;rev?:number;version?:number}) { super(message); }
+  constructor(message: string, public status: number, public conflict?: {current:string;rev?:number;version?:number}, public code?: string) { super(message); }
 }
 
 async function responseError(res: Response): Promise<never> {
   let msg = `${res.status} ${res.statusText}`;
   let conflict: APIError["conflict"];
+  let code: string | undefined;
   try {
-    const j = await res.json() as { error?: string; current?: string; rev?: number; version?: number };
+    const j = await res.json() as { error?: string; code?: string; current?: string; rev?: number; version?: number };
     if (j.error) msg = j.error;
+    code = j.code;
     if (res.status === 409 && typeof j.current === "string") {
       conflict = { current: j.current, rev: j.rev, version: j.version };
     }
   } catch { /* 不是 JSON */ }
-  throw new APIError(msg, res.status, conflict);
+  throw new APIError(msg, res.status, conflict, code);
 }
 
 /// 401 时通知界面回到登录页
@@ -263,16 +265,18 @@ export const API = {
   /// 回收站：自动清理的笔记助理对话（列表里看不见，内容都在）
   trashedConversations: () => api<{ days: number; conversations: ConversationSummary[] }>("GET", "/conversations?trashed=1"),
   restore: (id: string) => api("PATCH", `/conversations/${id}`, { trashed: false }),
-  send: async (id: string, message: ChatMessage, localEvidence?: string, recovered?: (messages: ChatMessage[], run: RunRecord | null) => void, retry = false) => {
+  send: async (id: string, message: ChatMessage, localEvidence?: string, recovered?: (messages: ChatMessage[], run: RunRecord | null) => void, retry = false, waitForTurn?: () => Promise<void>) => {
     const owner = auth.userId, library = auth.localLibraryId;
     const checkOwner = () => {
       if (auth.changed() || owner !== auth.userId || library !== auth.localLibraryId) throw new APIError(t("请重新登录"), 401);
     };
+    let busy = false;
     const lookup = async () => {
       checkOwner();
       const snapshot = await timedRequest(5000, (signal) =>
         api<{ messages: ChatMessage[]; run: RunRecord | null }>("GET", `/conversations/${id}`, undefined, { signal, cache: "no-store" }));
       checkOwner();
+      busy = !!snapshot.run;
       const start = snapshot.messages.findIndex((m) => m.role === "user" && m.id === message.id);
       if (start >= 0) {
         recovered?.(snapshot.messages.slice(start), snapshot.run);
@@ -308,16 +312,28 @@ export const API = {
       checkOwner();
       headers = (await prepareCommand(path, { body: JSON.stringify(body) })).headers;
     }
-    return deliver(id, message.id,
-      () => {
-        checkOwner();
-        return timedRequest(20_000, (signal) => api<{ ok: true; queued?: boolean }>("POST", path, body, { headers, signal }));
-      },
-      lookup,
-    ).catch((e) => {
+    // 忙碌是暂时状态。仍用原始消息 ID、附件和版本，不能把文件冲突也当作排队。
+    const post = () => {
+      checkOwner();
+      return timedRequest(20_000, (signal) => api<{ ok: true; queued?: boolean }>("POST", path, body, { headers, signal }));
+    };
+    for (;;) {
+      while (busy && waitForTurn) {
+        await waitForTurn();
+        const receipt = await lookup();
+        if (receipt) return receipt;
+      }
+      try {
+        return await deliver(id, message.id, post, lookup);
+      } catch (e) {
+        if (waitForTurn && e instanceof APIError && e.status === 409 && e.code === "conversation_busy") {
+          busy = true;
+          continue;
+        }
         if (e instanceof UnconfirmedDelivery) throw new APIError(t("网络中断，暂时无法确认是否已发送。请先查看对话记录，避免重复提交。"), 0);
         throw e;
-      });
+      }
+    }
   },
   cancel: (id: string) => api("POST", `/conversations/${id}/cancel`),
   toolResult: (id: string, callId: string, text: string, isError: boolean) =>

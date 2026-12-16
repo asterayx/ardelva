@@ -172,7 +172,15 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
   /// 回答下面加「插入到笔记」（Agent 侧栏用）
   onInsert?: (text: string) => void;
 }) {
-  const outbox = useOutbox(s => s.items);
+  const outbox = useOutbox(s => s.items).filter(e => e.convId === id);
+  const failed = outbox.filter(e => !e.sending);
+  const retry = failed[0];
+  const resend = async () => {
+    for (const entry of failed) {
+      if (!await deliver(entry)) break;
+    }
+  };
+  const sending = outbox.some(e => e.sending);
   const [effort] = useEffortChoice();
   const effortOK = useEffortSupported();
   const last = messages.at(-1);
@@ -198,7 +206,7 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
   };
 
   const { rows, currentProcess } = useMemo(() => chatRows(messages.slice(first)), [messages, first]);
-  const queued = (run?.queued ?? []).filter((q) => !messages.some((m) => m.id === q.id));
+  const queued = (run?.queued ?? []).filter((q) => !messages.some((m) => m.id === q.id) && !outbox.some(e => e.message.id === q.id && e.waiting));
 
   // 在底部附近时跟随新内容滚动；用户往上翻时不打扰
   const onScroll = () => {
@@ -269,16 +277,23 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
             <div className="msg-label">{t("等助理这一步做完后插入")}</div>
           </div>
         ))}
-        {outbox.filter(e => e.convId === id && !e.sending).map(e => (
-          <div key={e.message.id + "-retry"} className="send-error" role="alert">
-            {!messages.some(m => m.id === e.message.id) && <p>{e.message.text || e.message.attachments?.map(a => a.filename).join(", ")}</p>}
-            <span>{e.error ? t("发送失败：{error}", { error: e.error }) : t("消息尚未确认")}</span>
-            <button className="btn sm" onClick={() => void deliver(e)}>{t("重新发送")}</button>
-            <button className="btn sm ghost" onClick={() => {
-              if (window.confirm(t("放弃这条未确认的消息？"))) discardMessage(e.message.id);
-            }}>{t("放弃发送")}</button>
+        {outbox.filter(e => e.waiting).map(e => (
+          <div key={e.message.id + "-waiting"} className="msg-user" role="status">
+            {!messages.some(m => m.id === e.message.id) && !queued.some(m => m.id === e.message.id) &&
+              <div className="bubble">{e.message.text || e.message.attachments?.map(a => a.filename).join(", ")}</div>}
+            <div className="msg-label">{t("已排队，当前回复结束后自动发送")}
+              <button className="btn sm ghost" onClick={() => discardMessage(e.message.id)}>{t("取消排队")}</button>
+            </div>
           </div>
         ))}
+        {retry && <div className="send-error" role="alert">
+          {failed.map(e => (failed.length > 1 || !messages.some(m => m.id === e.message.id)) && <p key={e.message.id}>{e.message.text || e.message.attachments?.map(a => a.filename).join(", ")}</p>)}
+          <span>{retry.error ? t("发送失败：{error}", { error: retry.error }) : t("消息尚未确认")}</span>
+          <button className="btn sm" disabled={sending} onClick={() => void resend()}>{failed.length > 1 ? t("按顺序重发") : t("重新发送")}</button>
+          <button className="btn sm ghost" onClick={() => {
+            if (window.confirm(t("放弃这条未确认的消息？"))) discardMessage(retry.message.id);
+          }}>{failed.length > 1 ? t("放弃第一条") : t("放弃发送")}</button>
+        </div>}
         {id && run && <RunFooter convId={id} run={run} showStatus={!currentProcess} />}
       </div>
       <div className="chat-jump">
@@ -705,8 +720,11 @@ export function Composer({ draftId, starter, running, onSend, onStop, placeholde
   const failed = drafts.find(d => d.status === "error");
   const canSend = !disabled && !busy && !failed && (!!sendLabel || text.trim().length > 0 || ready.length > 0);
 
+  const submitting = useRef(false);
   const submit = async () => {
-    if (!canSend) return;
+    if (!canSend || submitting.current) return;
+    submitting.current = true;
+    queueMicrotask(() => { submitting.current = false; });
     const t = text.trim();
     const atts = ready.map((d) => d.attachment!);
     setText("");

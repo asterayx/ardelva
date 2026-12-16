@@ -1,11 +1,12 @@
 // 手机选区改写，首次请求明确失败，重发后模拟丢失推送、只从历史记录取到结果。
 import assert from "node:assert/strict";
+import { webkit } from "playwright";
 import { launchBrowser, startDevServer } from "./embed/host.mjs";
 const dev = await startDevServer(18838, "assistant-retry", {}, "PERSONAL_STORAGE=sync\n");
 let browser;
 try {
   const { note } = await dev.api("PUT", "/notes/file", { path: "天气.md", baseRev: 0, content: "今天阴天。" });
-  browser = await launchBrowser();
+  browser = process.env.WEB_ENGINES === "webkit" ? await webkit.launch() : await launchBrowser();
   const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 390, height: 844 } });
   page.setDefaultTimeout(15000);
   const errors = [], sent = [];
@@ -47,8 +48,16 @@ try {
     await new Promise(resolve => setTimeout(resolve, 750));
     await route.continue();
   });
+  // 有真实的本机待上传更改时仍须先完成同步。
+  await page.evaluate(async () => {
+    const { api } = await import("/web/lib/api.ts");
+    await api("PUT", "/notes/file", { path: "本机待上传.md", baseRev: 0, content: "待上传" });
+  });
   await composer.press("Enter");
-  await page.getByRole("button", { name: "重新发送", exact: true }).click();
+  await page.getByRole("button", { name: "重新发送", exact: true }).evaluate(btn => {
+    btn.click();
+    btn.click();
+  });
   await editor.locator(".cm-line", { hasText: "今天晴朗。" }).waitFor();
   assert.ok(syncs > 0);
   // 已经写入历史的消息再点重发，应直接恢复，不再 POST。
@@ -63,6 +72,69 @@ try {
   assert.equal(sent[0].id, sent[1].id);
   assert.equal(sent[0].context.selection, "阴天");
   assert.equal(await composer.inputValue(), "");
+  await page.unroute("**/api/conversations/*/send");
+  // 上一轮仍在运行时，服务器的忙碌响应应安静排队。普通版本冲突仍由上面的测试覆盖。
+  const busyId = crypto.randomUUID().toUpperCase();
+  const busyUrl = dev.base + "/api/conversations/" + busyId;
+  const posts = [];
+  let running = true;
+  await page.route(busyUrl, r => r.fulfill({ json: {
+    conversation: { id: busyId, title: "上一轮" }, messages: [],
+    run: running ? { convId: busyId, queued: [] } : null,
+  } }));
+  await page.route(busyUrl + "/send", r => {
+    posts.push(r.request().postDataJSON().message.id);
+    return r.fulfill(running
+      ? { status: 409, json: { code: "conversation_busy", error: "请等当前笔记回答结束后再发送" } }
+      : { json: { ok: true } });
+  });
+  await page.evaluate(async ([convId, base]) => {
+    const { deliver, useOutbox } = await import("/web/lib/outbox.ts");
+    window.testOutbox = useOutbox;
+    const message = { ...base, id: crypto.randomUUID(), text: "测试" };
+    const item = { convId, message, fresh: false };
+    window.pendingSend = Promise.all([deliver(item), deliver(item)]);
+  }, [busyId, sent[0]]);
+  await page.waitForFunction(id => window.testOutbox.getState().items.some(e => e.convId === id && e.waiting && !e.error), busyId);
+  assert.equal(posts.length, 1);
+  running = false;
+  assert.equal((await page.evaluate(() => window.pendingSend))[0], true);
+  assert.equal(posts.length, 2);
+  assert.equal(posts[0], posts[1]);
+  // 两条独立的失败消息只提供一个重试入口。连点不会重复发送或越过前一条。
+  const groupId = crypto.randomUUID().toUpperCase();
+  await dev.api("POST", "/conversations", { id: groupId, title: "有两条待发送" });
+  await page.goto(dev.base + "/c/" + groupId);
+  await page.locator(".composer textarea").first().waitFor();
+  const sequence = [];
+  const received = [];
+  const groupUrl = dev.base + "/api/conversations/" + groupId;
+  await page.route(groupUrl, route => route.fulfill({ json: {
+    conversation: { id: groupId, title: "有两条待发送" }, messages: received, run: null,
+  } }));
+  await page.route(groupUrl+"/send", async route => {
+    const {message} = route.request().postDataJSON();
+    sequence.push(message.text);
+    if (message.text === "第二条" && received.length === 0) throw Error("发送顺序错误");
+    await new Promise(resolve => setTimeout(resolve,100));
+    received.push(message);
+    return route.fulfill({json:{ok:true}});
+  });
+  await page.evaluate(async ([convId,base]) => {
+    const {failedMessage,useOutbox} = await import("/web/lib/outbox.ts");
+    window.testOutbox = useOutbox;
+    for (const text of ["第一条","第二条"]) {
+      failedMessage({ convId, message: {...base, text, id:crypto.randomUUID(), context:null}, fresh:false }, Error("网络异常"));
+    }
+  }, [groupId,sent[0]]);
+  const groupRetry=page.getByRole("button",{name:"按顺序重发",exact:true});
+  await groupRetry.waitFor();
+  assert.equal(await page.locator(".send-error").count(),1);
+  await groupRetry.evaluate(button=>{button.click(); button.click();});
+  await page.waitForFunction(()=>!window.testOutbox.getState().items.length);
+  assert.deepEqual(sequence,["第一条","第二条"]);
+  assert.equal(await page.locator(".send-error").count(),0);
+  console.log("✓ 忙碌时自动排队，重复点击只按原顺序重试一次");
   assert.deepEqual(errors, []);
   console.log("✓ 手机选区改写、手动重发复用 ID、漏推送后自动写回");
 } finally { await browser?.close(); dev.stop(); }
