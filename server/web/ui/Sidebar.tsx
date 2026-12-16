@@ -49,6 +49,8 @@ export function Sidebar({ open, demoReader = false, userEmail }: { open: boolean
   const notesLoaded = useNotes((s) => s.loaded);
   const storedMode = useSidebar((s) => s.mode);
   const mode = storedMode;
+  // 记忆、设置、统计等不属于三块：下面的列表停在原来那块，但顶上不高亮任何一块（高亮的是底部那一项）
+  const outside = modeOf(location) === null;
   const recentOpen = useSidebar((s) => s.recentOpen);
   const width = useSidebar((s) => s.width);
   useEffect(() => { if (!useNotes.getState().loaded) void useNotes.getState().refresh(); }, []);
@@ -64,7 +66,8 @@ export function Sidebar({ open, demoReader = false, userEmail }: { open: boolean
   // 打开了哪块的页面（链接、推送、后退……）：侧栏跟着切到那块，并记下那块停在哪
   useEffect(() => { useSidebar.getState().visit(location); }, [location]);
   // 三个标签共用打开顺序，先跳过已删除的条目，再截取前五项。
-  const recent = useMemo(() => recentItems.map(rowOf).filter((r) => r !== null), [recentItems, rowOf]);
+  // 助理那块下面紧接着就是对话列表，「最近打开」里不再重复列对话。
+  const recent = useMemo(() => recentItems.map(rowOf).filter((r) => r !== null).filter((r) => mode !== "chats" || r.kind === "note"), [recentItems, rowOf, mode]);
 
   const newPage = useCallback(() => treeActions.newPage(), []);
   // ⌥N 哪个页面都能新建（浏览器不让网页用 ⌘N，装成应用后 ⌘N 也行）
@@ -111,7 +114,7 @@ export function Sidebar({ open, demoReader = false, userEmail }: { open: boolean
       </div>
       <div className="mode-switch" role="tablist" aria-label={t("主菜单")}>
         {MODE_ITEMS.map(({ mode: m, label, icon: Icon }) => (
-          <button key={m} role="tab" aria-selected={mode === m} className={mode === m ? "on" : ""} title={label} aria-label={label}
+          <button key={m} role="tab" aria-selected={mode === m && !outside} className={mode === m && !outside ? "on" : ""} title={label} aria-label={label}
             onClick={() => switchTo(m)}>
             <Icon size={17} strokeWidth={1.75} /><span>{label}</span>
             {m === "chats" && running > 0 && <i className="live-dot" title={t("{n} 个对话在运行", { n: running })} />}

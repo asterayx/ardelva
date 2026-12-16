@@ -96,7 +96,7 @@ export function MobileTabs({libraryOnly = false}: {libraryOnly?: boolean}) {
       {tabs.filter(tab => !libraryOnly || tab.key === "notes" || tab.key === "today").map(({ key, label, icon: Icon, active, run, dot }) => (
         <button key={key} className={active ? "on" : ""} onClick={run} aria-current={active ? "page" : undefined} aria-label={label} title={label}>
           <span className="mtabs-icon"><Icon size={22} strokeWidth={active ? 1.8 : 1.5} />{dot && <i className="live-dot" />}</span>
-          <span className="mtabs-label">{lang === "en" && key === "today" ? t("手帐") : lang === "en" && key === "notes" ? t("文档") : label}</span>
+          <span className="mtabs-label">{lang === "en" && key === "today" ? t("手帐") : label}</span>
         </button>
       ))}
     </nav>

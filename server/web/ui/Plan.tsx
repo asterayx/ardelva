@@ -60,7 +60,8 @@ export function PlanPage({ view, menu }: { view: PlanView; menu: ReactNode }) {
   );
   return (
     <>
-      <TopBar menu={menu} title={tabs}><PlanInput /></TopBar>
+      {/* 宽屏侧栏里已经有这四项，顶栏只写当前页的名字；窄屏没有侧栏，才用分段切换 */}
+      <TopBar menu={menu} title={<><span className="plan-title">{VIEWS.find((v) => v.key === view)?.label}</span>{tabs}</>}><PlanInput /></TopBar>
       {view === "calendar" ? <CalendarPage /> : (
         <div className="page plan-page">
           {view === "today" ? <PlanToday /> : <PlanTodo key={view} mail={view === "mail"} />}

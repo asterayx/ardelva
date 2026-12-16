@@ -342,11 +342,11 @@ export function RunNotices() {
   const [, navigate] = useLocation();
   if (!notices.length) return null;
   return (
-    <div className="run-notices">
+    <div className="run-notices" role="status" aria-live="polite">
       {notices.map((n) => (
         <div key={n.convId} className={`run-notice ${n.error ? "error" : ""}`}>
           <button className="run-notice-body" onClick={() => { useRunWatch.getState().dismiss(n.convId); navigate(`/c/${n.convId}`); }}>
-            <b>{n.error ? t("“{title}”出错了", { title: n.title }) : t("“{title}”已完成", { title: n.title })}</b><span>{t("点击查看")}</span>
+            <b>{n.title}</b><span><i>{n.error ? t("任务出错了") : t("任务已完成")}</i> · {t("点击查看")}</span>
           </button>
           <button className="icon-btn xs" onClick={() => useRunWatch.getState().dismiss(n.convId)} aria-label={t("关闭")}><X size={13} /></button>
         </div>
