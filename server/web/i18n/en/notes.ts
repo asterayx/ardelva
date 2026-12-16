@@ -1,5 +1,6 @@
 // English for the web UI: key = the Chinese source string, value = English. See web/lib/i18n.ts.
 export const notes: Record<string, string> = {
+  "内容已更改，请重新粘贴": "The document changed. Paste again.",
   "文件路径": "File path",
   "企业文档链接无效": "Invalid enterprise document link",
   "在个人知识库创建品牌规范？": "Create brand guidelines in your personal library?",

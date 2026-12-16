@@ -46,6 +46,8 @@ export interface Item {
   format?: SpaceFormat;
   filename?: string;
   attachmentIds?: string[];
+  /** Files uploaded by this document. A link alone never grants ownership. */
+  ownedAttachmentIds?: string[];
   home?: boolean;
   directory?: import("./directoryTypes").DirectoryKind;
   id: string;

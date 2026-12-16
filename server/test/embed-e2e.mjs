@@ -173,6 +173,34 @@ async function openNote(v, path, extra = {}) {
   return e;
 }
 
+await test("编辑器：全选复制保留子附件，外部文件只保留链接", async () => {
+  const text = "[[child.png]] [[outside.png]]";
+  const v = vault({"source.md":text,"dest.md":"replace"});
+  const old = v.api;
+  v.api = (method,path,...args) => path==="/notes/copy-source"
+    ? {body:{id:"source.md",owners:["owner"]}} : old(method,path,...args);
+  const files = v.metas();
+  v.metas = () => [...files, noteMeta("附件/owner/child.png",{kind:"file"}),noteMeta("附件/other/outside.png",{kind:"file"})];
+  const source = await openNote(v,"source.md");
+  await source.page.locator(".cm-content").click();
+  await source.page.keyboard.press("Control+a");
+  await source.page.keyboard.press("Control+c");
+  const copied = await source.wait("copyDocument");
+  assert.equal(copied.text,text);
+  await source.close();
+  const dest = await openNote(v,"dest.md");
+  await dest.page.locator(".cm-content").click();
+  await dest.page.keyboard.press("Control+a");
+  await dest.page.evaluate(text=>{
+    const data=new DataTransfer();
+    data.setData("text/plain",text);
+    document.querySelector(".cm-content").dispatchEvent(new ClipboardEvent("paste",{clipboardData:data,bubbles:true,cancelable:true}));
+  },text);
+  await waitFor(async()=>await dest.call("cmd","text")==="[[粘贴的图.png]] [[outside.png]]","子附件粘贴失败");
+  assert.deepEqual(v.saved.filter(i=>i.attach),[{attach:"child.png",bytes:PNG.length}]);
+  await dest.close();
+});
+
 await test("编辑器：view 块使用同一 API 和表格渲染器", async () => {
   const spec = { version: 1, source: { kind: 'table', tableId: 't1' }, query: { kind: 'rows' }, presentation: { kind: 'table' } };
   const v = vault({ '视图.md': '# 演示\n\n```view\n' + JSON.stringify(spec) + '\n```\n\n结束' });

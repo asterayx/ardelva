@@ -169,6 +169,7 @@ export function NetworkNote({
   };
   const io: NoteSource = {
     key: roomKey(s, base),
+    copyBase: change || restoring ? undefined : base,
     list,
     mentions: () => s.people.filter(p => p.canEdit).map(p => ({ label: "@" + p.name, apply: memberMention(p, s.people), detail: p.id })),
     transient: !!change,

@@ -36,6 +36,7 @@ import { PdfExportsAPI, floatTip, usePdfExports, type PdfExport } from "../lib/p
 import { Modal, TopBar, errorText, formatSize, formatTime, toast, useConfirm } from "./common";
 import { NoteSurface } from "./notes/NoteSurface";
 import { type EditorHandle, type SaveState } from "./notes/NoteEditor";
+import { copyDocument } from "./notes/documentCopy";
 import { bodyRange } from "./notes/readingSelect";
 import { undo } from "@codemirror/commands";
 import { applyNoteEdit, anchorLabel, captureAnchor, placeText, resolveAnchor, unwrapAnswer, type NoteAnchor } from "../lib/noteAnchor";
@@ -346,9 +347,11 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
     const clean = safeFileName(file.name.replace(/\.[^.]+$/, ""), t("图片"));
     const ext = (file.name.match(/\.[^.]+$/)?.[0] ?? (file.type.startsWith("image/") ? `.${file.type.split("/")[1].replace("jpeg", "jpg")}` : "")).toLowerCase();
     let name = `${clean}${ext}`;
-    if (notes.some((n) => n.path.split("/").pop()?.toLowerCase() === name.toLowerCase())) name = `${clean}-${Date.now().toString(36)}${ext}`;
+    if (Object.values(useNotes.getState().notes).some(n => n.path.split("/").pop()?.toLowerCase() === name.toLowerCase())) name = `${clean}-${crypto.randomUUID().slice(0,10)}${ext}`;
     try {
-      await NotesAPI.upload(`${localName("attachments", lang, existsIn(notes.filter((n) => !n.deleted).map((n) => n.path)))}/${name}`, file);
+      if (!note) return null;
+      const folder = localName("attachments",lang,existsIn(notes.filter(n=>!n.deleted).map(n=>n.path)));
+      await NotesAPI.upload(`${folder}/${note.id}/${name}`, file);
       return name;
     } catch (e) {
       setError(t("上传失败：{error}", { error: errorText(e) }));
@@ -417,7 +420,8 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
     if (!view) return;
     const r = bodyRange(view);
     try {
-      await navigator.clipboard.writeText(view.state.sliceDoc(r.from, r.to).replace(/^\s+/, ""));
+      if (!note) return;
+      await copyDocument(view.state.sliceDoc(r.from, r.to).replace(/^\s+/, ""),{id:note.id});
       toast(t("已复制全文"));
     } catch (e) { toast(errorText(e)); }
   };

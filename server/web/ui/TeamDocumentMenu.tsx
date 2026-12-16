@@ -1,3 +1,4 @@
+import { copyDocument } from "./notes/documentCopy";
 import { post } from "../embed/bridge";
 import { useState } from "react";
 import { TeamFactPolicy, ApprovalSummary } from "./TeamFactPolicy";
@@ -103,7 +104,7 @@ export function TeamDocumentMenu(p:Props){
     pin={!s.demoReader?()=>run(async()=>{await api("POST",base+"/pin/"+item.id,{pinned:!item.pinned});p.refresh();window.dispatchEvent(new Event("ardelva:team-pins"))}):undefined}
     rename={p.canOrganize?()=>open("rename"):undefined} move={p.canOrganize?()=>open("move"):undefined}
     icon={markdown&&p.editor&&!item.directory?()=>open("icon"):undefined} share={()=>open("share")}
-    copy={markdown?()=>run(async()=>{const latest=await fresh();await navigator.clipboard.writeText(splitFrontmatter(latest.text)[1].replace(/^\s+/,""))}):undefined}
+    copy={markdown?()=>run(async()=>{const latest=await fresh();await copyDocument(splitFrontmatter(latest.text)[1].replace(/^\s+/,""),{base,id:item.id})}):undefined}
     history={markdown?()=>open("history"):undefined} properties={markdown&&p.editor?p.properties:undefined}
     pdf={markdown?[pdfAction(exportPdf,exporting),
       ...(!p.native?[{label:t("选择品牌并预览 PDF"),icon:SlidersHorizontal,run:()=>run(async()=>{await fresh();previewPdf()})}]:[]),...(pdf?[{label:t("下载 PDF"),icon:Download,run:exportPdf}]:[])]:undefined}

@@ -3,6 +3,7 @@
 // 占位在光标前面：上传期间接着打的字留在后面，图片仍在粘贴的地方。
 import { StateEffect, StateField, type EditorState } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemirror/view";
+import { imageType } from "../../lib/teamImage";
 import { t } from "../../lib/i18n";
 
 const addUpload = StateEffect.define<{ id: number; pos: number; name: string }>({ map: (v, m) => ({ ...v, pos: m.mapPos(v.pos) }) });
@@ -59,7 +60,8 @@ export function uploadFiles(view: EditorView, files: File[], upload: (f: File) =
         continue;
       }
       const prefix = append && pos && view.state.sliceDoc(pos-1,pos) !== "\n" ? "\n" : "";
-      const insert = prefix + `${/^image\//.test(j.file.type) ? "!" : ""}[[${name}]]\n`;
+      const image = j.file.type.startsWith("image/") || imageType(name);
+      const insert = prefix + `${image ? "!" : ""}[[${name}]]\n`;
       // 同一处还在上传的（一次粘贴多个文件）挪到这一个后面，保持原来的顺序
       const rest = jobs.filter((x) => x.id > j.id && uploadPos(view.state, x.id) === pos);
       // 光标还停在占位后面（没有接着打字）时，放到插入的内容后面

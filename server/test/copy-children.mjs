@@ -1,0 +1,47 @@
+import assert from "node:assert/strict";
+import {startDevServer,launchBrowser} from "./embed/host.mjs";
+
+const dev=await startDevServer(19292,"copy-owner");
+const {api}=dev;
+let browser;
+try {
+  const {org}=await api("POST","/orgs",{name:"文档复制测试"});
+  const {id:space}=await api("POST",`/o/${org.id}/spaces`,{name:"研发"});
+  const base=`/o/${org.id}/spaces/${space}`;
+  const doc=async(title,text)=>(await api("POST",base+"/create",{kind:"note",title,text})).id;
+  const body="# Test\n\n[[child.txt|label]]\n[manual](child.txt#page)\n[[outside.txt]]\n[site](https://example.org/x)\n";
+  const source=await doc("Source",body);
+  const other=await doc("Other","[[outside.txt]]");
+  const target=await doc("Destination","replace");
+  const file=async(title,attachmentSource)=>api("POST",base+"/create",{kind:"file",title,attachmentSource,bytes:btoa(title)});
+  const child=await file("child.txt",source);
+  await file("outside.txt",other);
+  const url=id=>dev.base+`/spaces?org=${org.id}&space=${space}&item=${id}`;
+  browser=await launchBrowser();
+  const page=await browser.newPage({locale:"zh-CN",permissions:["clipboard-read","clipboard-write"]});
+  page.setDefaultTimeout(15000);
+  page.on("pageerror",e=>console.error(e.message));
+  const editor=page.locator(".note-editor .cm-content").first();
+  const select=async()=>{await editor.click();await page.keyboard.press("Control+a")};
+  await page.goto(url(source));
+  await page.getByPlaceholder("访问令牌").fill(dev.token);
+  await page.getByRole("button",{name:"进入",exact:true}).click();
+  await select();
+  await page.keyboard.press("Control+c");
+  assert.match(await page.evaluate(()=>navigator.clipboard.readText()),/child.txt/);
+  await page.goto(url(target));
+  await select();
+  const saved=page.waitForResponse(r=>r.url().endsWith("/save/"+target)&&r.ok());
+  await page.keyboard.press("Control+v");
+  await saved;
+  const items=(await api("GET",base+"?page=1")).items;
+  const pasted=(await api("GET",base+"/detail/"+target)).text;
+  assert.equal(pasted,body.replace("child.txt|","child (2).txt|").replace("child.txt#","child%20%282%29.txt#"));
+  assert.equal(items.filter(i=>i.kind==="file").length,3);
+  const copy=items.find(i=>i.title==="child (2).txt");
+  assert.deepEqual(items.find(i=>i.id===target).ownedAttachmentIds,[copy.id]);
+  assert.equal((await api("GET",base+"/file/"+copy.id)).bytes,btoa("child.txt"));
+  assert.notEqual(child.id,copy.id);
+  assert.equal((await api("GET",base+"/detail/"+source)).text,body);
+  console.log("PASS select all, copy, paste, distinct attachment, repeated links and external references");
+} finally {await browser?.close();dev.stop()}

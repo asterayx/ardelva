@@ -953,20 +953,29 @@ final class NotesStore {
         scheduleSync(after: 1)
     }
 
+    // Keep clipboard ownership in memory and invalidate it on account changes.
+    var documentCopy: (session: UUID, change: Int, path: String, hash: String)?
+
+    func attachmentOwners(_ path: String) -> [String] {
+        // Before first sync there may be no server id yet.
+        [serverId(for: path), Self.sha256(Data(NotePaths.key(path).utf8))].compactMap { $0 }
+    }
+
     /// 存附件（粘贴 / 选择的图片），返回文件名（用于 ![[名字]]）
-    func saveAttachment(_ data: Data, preferredName: String) throws -> String {
+    func saveAttachment(_ data: Data, preferredName: String, document: String? = nil) throws -> String {
         let ext = (preferredName as NSString).pathExtension.lowercased()
         let stem = NotePaths.safeFileName((preferredName as NSString).deletingPathExtension, fallback: lang == .en ? "Image" : "图片")
         var name = ext.isEmpty ? stem : "\(stem).\(ext)"
         // 同名、同内容的附件已经有了：直接用它（同一个生成的文件存两次不重复）
-        if let same = items.first(where: { !$0.isDir && $0.name.lowercased() == name.lowercased() }),
+        if document == nil, let same = items.first(where: { !$0.isDir && $0.name.lowercased() == name.lowercased() }),
            (try? Data(contentsOf: url(same.path))) == data {
             return same.name
         }
         if items.contains(where: { $0.name.lowercased() == name.lowercased() }) {
-            name = "\(stem)-\(String(Int(Date().timeIntervalSince1970), radix: 36))" + (ext.isEmpty ? "" : ".\(ext)")
+            name = "\(stem)-\(UUID().uuidString.prefix(10))" + (ext.isEmpty ? "" : ".\(ext)")
         }
-        let dir = folder(.attachments)
+        var dir = folder(.attachments)
+        if let document, let owner = attachmentOwners(document).first { dir += "/" + owner }
         let path = "\(dir)/\(name)"
         try fm.createDirectory(at: url(dir), withIntermediateDirectories: true)
         try mutate(path) { try data.write(to: url(path), options: .atomic) }
