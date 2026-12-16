@@ -113,7 +113,7 @@ export interface EditorHandle {
   /// 光标所在（选中的）行设成 level 级标题，0 = 正文；已经是这一级时变回正文
   heading(level: number): void;
   /// 上传文件，插到光标处（上传期间显示占位）
-  upload(files: File[]): void;
+  upload(files: File[], append?: boolean): void;
   /// 选中的每一行变成 kind 列表（全部已经是时变回普通文字），有序列表重新编号
   list(kind: ListKind): void;
   /// 在光标处（单独成段）插入一张空表格，直接编辑第一格
@@ -585,7 +585,7 @@ export function NoteEditor({ source, note, nativeCopy, onOpen, onState, handle, 
         insertTable: () => insertTable(view),
         insertCode: () => insertCode(view),
         heading: (level) => { view.dispatch(headingSpec(view.state, level)); view.focus(); },
-        upload: (files) => { pasteFiles(files, view); },
+        upload: (files, append) => { pasteFiles(files, view, append); },
         linePrefix: (prefix) => {
           // 「## 」这样的标题：换级别而不是叠加（App 的键盘工具栏也走这里）
           const hm = /^(#{1,6}) $/.exec(prefix);
@@ -743,10 +743,10 @@ export function NoteEditor({ source, note, nativeCopy, onOpen, onState, handle, 
   }
 
   /// 粘贴、拖进来、「/」菜单选的文件：上传期间显示占位，传完插入 ![[文件名]]（uploads.ts）
-  function pasteFiles(files: File[], view: EditorView): boolean {
+  function pasteFiles(files: File[], view: EditorView, append = false): boolean {
     if (!files.length) return false;
     if(view.state.readOnly)return false;
-    uploadFiles(view, files, (f) => cb.current.onUpload(f), (msg) => cb.current.onState("error", msg));
+    uploadFiles(view, files, (f) => cb.current.onUpload(f), (msg) => cb.current.onState("error", msg), append);
     return true;
   }
 

@@ -1,3 +1,4 @@
+import { projectAttachments, stillReferenced } from "./attachments";
 import { COMPANY_BRAND, COMPANY_BRAND_SKILL } from "./companySkills";
 import { taskDocument, taskMetadata, updateTaskDocument } from "./taskMarkdown";
 import {ViewError} from "../views/protocol";
@@ -648,6 +649,7 @@ export class Spaces {
         : this.list(space).filter(i => (!i.deleted || editor)&&!denied.includes(i.id));
       const more = paged && items.length > 100;
       if (more) items.pop();
+      if (paged) projectAttachments(db, space, items, denied);
       const members = admin || manager ? this.members() : [];
       const people = this.people(s);
       const requests = new Set(
@@ -739,12 +741,31 @@ export class Spaces {
       check(editor);
       const kind = b.kind as ItemKind;
       check(kinds.includes(kind), "内容类型无效", 400);
-      const title = short(b.title, 240),
-        key = uploaded?.id ?? crypto.randomUUID();
+      let title = short(b.title, 240);
+      const key = uploaded?.id ?? crypto.randomUUID();
+      let originalAccess;
+      if (b.attachmentSource !== undefined) {
+        check(kind === "file" && !/[\/\\#|\[\]\r\n]/.test(title));
+        const origin = short(b.attachmentSource);
+        const from = db.exec<{title:string}>(
+          "SELECT title FROM space_items WHERE space=? AND id=? AND deleted=0 AND kind NOT IN ('file','table')",
+          space, origin).toArray()[0];
+        check(from && b.writingSource === undefined);
+        originalAccess = policy(db, origin);
+        check(originalAccess.inherit || s.owner === actor || manager || grant(db,origin,actor) >= 2);
+        const dir = from.title.slice(0, from.title.lastIndexOf("/") + 1);
+        const names = new Set(db.exec<{title:string}>(
+          "SELECT title FROM space_items WHERE space=? AND kind='file' AND deleted=0",space
+        ).toArray().map(f => f.title.toLowerCase()));
+        const dot = title.lastIndexOf(".");
+        const stem = dot > 0 ? title.slice(0,dot) : title, ext = title.slice(stem.length);
+        title = dir + title;
+        for (let n=2; names.has(title.toLowerCase()); n++) title = dir + stem + " (" + n + ")" + ext;
+        short(title,240);
+      }
       this.checkName(title,kind,space);
       // A translation or figure must not silently widen the source audience.
       // File uploads re-enter this check after object storage I/O.
-      let originalAccess;
       if(b.writingSource!==undefined){
         const origin=short(b.writingSource);
         const from=db.exec<{rev:number;title:string}>(
@@ -784,7 +805,7 @@ export class Spaces {
       if(originalAccess?.version)setAccess(db,key,{...originalAccess,version:0});
       if (kind === "table") new TeamEngine(db, key, actor, true).validate();
       this.audit(actor, "space.create." + kind, key);
-      return { id: key };
+      return b.attachmentSource !== undefined ? { id: key, title } : { id: key };
     }
     check(id, "内容不存在", 404);
     const row = db
@@ -1173,6 +1194,8 @@ export class Spaces {
           extra.tags=[...new Set(b.tags.map(x=>short(x,80)))];
         }else if (op === "delete" || op === "restore") {
           check(admin || item.author === actor);
+          if (op === "delete" && item.kind === "file" && b.onlyIfUnused === true &&
+              stillReferenced(db, space, item.title)) return { retained: true };
           deleted = op === "delete" ? now : 0;
         } else if (op === "rename") {
           title=short(b.title,240);

@@ -1,3 +1,4 @@
+import { compareTreeNodes, isReadme } from "../../lib/libraryOrder";
 import { Fragment } from "react";
 import { showPersonal } from "../../lib/libraryNavigation";
 import type { ShareMeta, ShareOptions } from "../../../src/shareContent";
@@ -31,7 +32,6 @@ import { documentsOnly, useSpecialFolders } from "./special";
 export interface TreeNode { name: string; path: string; dir: boolean; note?: NoteMeta; children: TreeNode[] }
 type Target = NoteMeta | string;
 
-const byName = new Intl.Collator("zh-CN", { numeric: true });
 const TREE_PAGE = 150;
 export function buildTree(notes: NoteMeta[]): TreeNode {
   const root: TreeNode = { name: "", path: "", dir: true, children: [] };
@@ -51,7 +51,7 @@ export function buildTree(notes: NoteMeta[]): TreeNode {
     dirOf(parentDir(n.path)).children.push({ name: n.path.split("/").pop()!, path: n.path, dir: false, note: n, children: [] });
   }
   const sort = (d: TreeNode) => {
-    d.children.sort((a, b) => Number(b.dir) - Number(a.dir) || byName.compare(a.name, b.name));
+    d.children.sort(compareTreeNodes);
     d.children.forEach((c) => c.dir && sort(c));
   };
   sort(root);
@@ -429,7 +429,7 @@ export function KnowledgeTree({ activeId, query="" }: { activeId?: string;query?
   );
 }
 
-/// 移动端首页另有「未归档」分组展示根目录文件，这里只列文件夹。
+/// 移动端首页另有「未归档」分组展示根目录文件，这里列 README.md 和文件夹。
 /// 知识库首页（和 iOS 一样）：建议新建的页面 + 可展开的文件树。展开的文件夹和侧栏共用
 export function HomeTree({ notes }: { notes: NoteMeta[] }) {
   const tree = useMemo(() => buildTree(notes), [notes]);
@@ -438,7 +438,7 @@ export function HomeTree({ notes }: { notes: NoteMeta[] }) {
   return (
     <div className="home-tree" onDragOver={(e) => e.preventDefault()} onDrop={(e) => onDropTo(e, "", notes, treeActions.move)}>
       <NewPageSuggestions onOpen={open} />
-      <TreeView node={tree} depth={0} foldersOnlyAtRoot filter="" notes={notes} onOpen={open} />
+      <TreeView node={tree} depth={0} groupLooseFiles filter="" notes={notes} onOpen={open} />
     </div>
   );
 }
@@ -451,14 +451,14 @@ export function UnfiledTree({notes,activeId}:{notes:NoteMeta[];activeId?:string}
   }}/>;
 }
 
-type TreeProps = { foldersOnlyAtRoot?:boolean; node: TreeNode; depth: number; activeId?: string; filter: string; notes: NoteMeta[]; onOpen: (n: NoteMeta) => void };
+type TreeProps = { groupLooseFiles?:boolean; node: TreeNode; depth: number; activeId?: string; filter: string; notes: NoteMeta[]; onOpen: (n: NoteMeta) => void };
 
 function TreeView(p: TreeProps) {
   const [openSet, toggle] = useOpenDirs();
   const [page, setPage] = useState({ filter: "", limit: TREE_PAGE });
   const limit = p.filter === page.filter ? page.limit : TREE_PAGE;
   const children = p.filter ? p.node.children.filter(c => matches(c, p.filter))
-    : p.depth===0 && p.foldersOnlyAtRoot ? p.node.children.filter(c=>c.dir) : p.node.children;
+    : p.depth===0 && p.groupLooseFiles ? p.node.children.filter(c=>c.dir || isReadme(c.name)) : p.node.children;
   // 只渲染前几批，但筛选仍查全量。深链接和面包屑定位的目标即使在后面也要挂载。
   const active = useNotes(s => p.activeId ? s.notes[p.activeId]?.path.toLowerCase() : undefined);
   const visible = children.slice(0, limit);

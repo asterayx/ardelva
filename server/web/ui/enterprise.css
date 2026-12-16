@@ -29,7 +29,7 @@
 .library-folder .tree-row small{color:var(--ink-3);font-size:11px;font-weight:400;flex-shrink:0}
 :is(.library-folder,.library-heading)>.tree-row:hover,.library-children .tree-row:hover{background:color-mix(in srgb,currentColor 7%,transparent)}
 :is(.library-folder,.library-heading)>.tree-row.open .chev{transform:rotate(90deg)}
-.library-children{margin-left:13px;min-width:0}
+.library-children{margin-inline-start:14px;min-width:0}
 .library-children .side-tree .tree-row{margin-left:0}
 .ent-ask{margin:14px 0 20px;min-width:0;container-type:inline-size}
 .ent-ask .composer-wrap{padding:0}
@@ -66,13 +66,8 @@
 .side-kb .library-tabs{margin-inline:12px}
 .library-nav>.library-folder,.library-nav>.ent-nav{margin-block:5px}
 .library-nav .ent-organization{border:0;margin:2px 6px;padding:4px 0}
-.library-nav .library-children{margin-left:14px}
-/* Enterprise folders keep their nested DOM and expansion state. Depth
-   never subtracts from the width available for names. */
-.library-nav :is(.ent-tree,.ent-nav) .library-children,
-.library-nav.room-tree .library-children {margin-left:0}
-.library-nav .ent-tree .tree-row:not(.dir),
-.library-nav.room-tree .library-folder > div > button.tree-row:not(.dir) {padding-left:20px}
+/* Align sibling file and folder icons. Indent only actual children. */
+.library-nav .library-folder .tree-row:not(.dir) {padding-left:6px}
 .library-nav .ent-tree .with-overview > .tree-row.dir .name {font-weight:600}
 .library-nav .ent-tree .folder-source {margin-right:0}
 .library-nav .library-folder .tree-row.dir{padding-inline:6px}
@@ -375,8 +370,19 @@
 .library-choice:has(select) .replica-indicator {position:absolute; left:1px; z-index:1}
 .library-nav .library-choice .replica-indicator + select {padding-left:33px}
 
-/* Keep deep paths readable in the embedded picker, with at most two indents. */
 .located-tree {overflow-y:auto}
-.located-tree.library-nav .ent-tree .library-children {margin-left:12px}
-.located-tree.library-nav .ent-tree .library-children .library-children .library-children {margin-left:0}
 .located-tree .tree-row.active {color:var(--action); background:var(--action-bg)}
+
+.document-file-row {display:flex; align-items:center; min-width:0}
+.library-nav .library-folder .document-file-row > .tree-row:not(.dir), .document-file-row > .tree-row {flex:1; min-width:0; padding-left:0}
+.document-file-row > .tree-row .chev-space {display:none}
+.attachment-toggle {display:grid; place-items:center; width:23px; flex:none; align-self:stretch; padding:0; border:none; background:none; color:var(--ink-3); cursor:pointer}
+.attachment-toggle:hover {color:var(--ink); background:var(--action-bg); border-radius:5px}
+.attachment-toggle[aria-expanded=true] svg {transform:rotate(90deg)}
+.side-kb.library-nav .ent-tree .document-files a.tree-row .name {display:block; white-space:nowrap; text-overflow:ellipsis}
+.document-attachments {margin-top:24px; padding-block:12px; border-top:1px solid var(--hairline); font-size:13px; color:var(--ink-2)}
+.document-attachments > :is(header,div) {display:flex; align-items:center; gap:6px; min-height:32px}
+.document-attachments header {font-weight:600}
+.document-attachments header button {margin-left:auto}
+.attachment-name {flex:1; min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; background:none; border:none; color:inherit; font:inherit; text-align:left; padding:6px 0; cursor:pointer}
+.attachment-name:hover {color:var(--accent); text-decoration:underline}

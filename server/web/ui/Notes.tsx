@@ -1,3 +1,5 @@
+import { AttachmentImage } from "./AttachmentImage";
+import { imageType } from "../lib/teamImage";
 import {openNoteLink} from "./notes/openNoteLink";
 import { DocumentMenu } from "./notes/DocumentMenu";
 import { writingSettings } from "../../src/notes/writing";
@@ -745,14 +747,11 @@ function Backlinks({ note, onOpen, startOpen = false }: { note: NoteMeta; onOpen
 }
 
 function FilePreview({ note, onMove, onDelete, onOpen }: { note: NoteMeta; onMove: () => void; onDelete: () => void; onOpen: (n: NoteMeta) => void }) {
-  const [url, setUrl] = useState<string | null>(null);
-  const image = /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i.test(note.path);
-  useEffect(() => { if (image) void cachedRaw(note).then(setUrl).catch(() => undefined); }, [note, image]);
   return (
     <div className="notes-scroll"><div className="notes-page file-preview">
       <h2>{note.path.split("/").pop()}</h2>
       <p className="muted">{formatSize(note.size)} · {formatTime(note.mtime)}</p>
-      {image && url && <img src={url} alt="" />}
+      {imageType(note.path) && <AttachmentImage key={note.id+":"+note.rev} note={note} />}
       {isHtmlFile(note.path) && <div className="file-html"><HtmlCard key={`${note.id}:${note.rev}`} load={() => cachedText(note)} title={baseName(note.path)} /></div>}
       <div className="file-actions">
         <button className="btn" onClick={() => downloadFile(note)}><Download size={15} />{t("下载")}</button>

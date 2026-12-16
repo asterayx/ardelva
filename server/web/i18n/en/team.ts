@@ -1,5 +1,9 @@
 export const team: Record<string, string> = {
   "只有拥有文档访问权限的成员才能打开此链接。": "Only members with document access can open this link.",
+  "预览背景": "Preview background",
+  "透明背景": "Transparent background",
+  "删除附件？": "Delete attachment?",
+  "移除本页对「{name}」的所有引用。若没有其他文档引用该文件，将它移入回收站。": "Remove all references to “{name}” from this page. If no other document uses it, move the file to Trash.",
   "文档链接": "Document link",
   "名称不能包含斜杠": "Names cannot contain slashes.",
   "服务器未配置 PDF 导出": "PDF export is not configured on the server.",

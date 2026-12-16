@@ -494,9 +494,11 @@ struct NotesFolderView: View {
             libraryContents(workspace)
         } else {
             if folder.isEmpty {
-                LibraryPicker(catalog: catalog) { path.append($0) }
-                    .listRowSeparator(.hidden)
-                LibraryTabPicker().listRowSeparator(.hidden)
+                VStack(spacing: 8) {
+                    LibraryPicker(catalog: catalog) { path.append($0) }
+                    LibraryTabPicker()
+                }
+                .listRowSeparator(.hidden)
             }
             if folder.isEmpty && selectedOrg == nil && sideTab == "files" {
                 NewPageSuggestionsSection(onOpen: open)
@@ -521,7 +523,7 @@ struct NotesFolderView: View {
                         .contextMenu { itemMenu(it) }
                 }
                 if folder.isEmpty {
-                    PersonalUnfiled { item in
+                    PersonalUnfiled(excludeReadme: true) { item in
                         row(item, depth: 1).contextMenu { itemMenu(item) }
                     }
                 }
@@ -566,6 +568,9 @@ struct NotesFolderView: View {
         } else {
             let special = notes.specialKeys(NoteTemplates.settings(store.settings))
             let items = notes.children(of: folder).filter { !notes.isSpecial($0.path, keys: special) }
+            ForEach(items.filter(\.isReadme)) { item in
+                row(item, depth: 0).contextMenu { itemMenu(item) }
+            }
             let folders = items.filter(\.isDir)
             if !folders.isEmpty {
                 LibraryGrid {
@@ -580,7 +585,7 @@ struct NotesFolderView: View {
                     }
                 }
             }
-            ForEach(items.filter { !$0.isDir }) { item in
+            ForEach(items.filter { !$0.isDir && !$0.isReadme }) { item in
                 row(item, depth: 0).contextMenu { itemMenu(item) }
             }
             if items.isEmpty { Text("还没有笔记").foregroundStyle(Theme.secondaryInk) }
@@ -630,7 +635,7 @@ struct NotesFolderView: View {
         let special = folder.isEmpty ? notes.specialKeys(NoteTemplates.settings(store.settings)) : []
         func walk(_ dir: String, _ depth: Int) {
             for it in notes.children(of: dir) where !notes.isSpecial(it.path, keys: special) {
-                if dir.isEmpty && !it.isDir { continue }
+                if dir.isEmpty && !it.isDir && !it.isReadme { continue }
                 out.append((it, depth))
                 if it.isDir, open.contains(NotePaths.key(it.path)) { walk(it.path, depth + 1) }
             }

@@ -64,6 +64,12 @@ final class NotesStore {
         var id: String { path }
         var name: String { NotePaths.fileName(path) }
         var isMarkdown: Bool { !isDir && NotePaths.isMarkdown(path) }
+        var isReadme: Bool { !isDir && name.lowercased() == "readme.md" }
+        static func navigationOrder(_ a: Item, _ b: Item) -> Bool {
+            if a.isReadme != b.isReadme { return a.isReadme }
+            if a.isDir != b.isDir { return a.isDir }
+            return a.name.localizedStandardCompare(b.name) == .orderedAscending
+        }
         var displayName: String { isMarkdown ? NotePaths.baseName(path) : name }
     }
 
@@ -695,7 +701,7 @@ final class NotesStore {
         let all = items   // 读一下，界面才会在列表变了时刷新
         if childIndex == nil {
             childIndex = Dictionary(grouping: all) { NotePaths.parent($0.path) }.mapValues {
-                $0.sorted { a, b in a.isDir != b.isDir ? a.isDir : a.name.localizedStandardCompare(b.name) == .orderedAscending }
+                $0.sorted(by: Item.navigationOrder)
             }
         }
         return childIndex?[folder] ?? []

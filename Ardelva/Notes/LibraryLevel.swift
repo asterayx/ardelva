@@ -43,7 +43,8 @@ struct LibraryEntry: Decodable, Identifiable {
     let directory: String?
     let tags: [String]?
 
-    var order: Int { home == true ? 0 : directory == "departments" ? 1 : directory == "people" ? 2 : 3 }
+    var isReadme: Bool { home == true || (filename ?? title).split(separator: "/").last?.lowercased() == "readme.md" }
+    var order: Int { isReadme ? 0 : directory == "departments" ? 1 : directory == "people" ? 2 : 3 }
     var symbol: String {
         if home == true { return "house" }
         if directory == "departments" { return "building.2" }

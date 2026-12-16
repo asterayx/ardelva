@@ -1,3 +1,4 @@
+import { compareNames, isReadme } from "../lib/libraryOrder";
 import { TeamPins } from "./TeamPins";
 import { NoteIcon } from "./notes/NoteIcon";
 export { KnowledgeAsk } from "./KnowledgeAsk";
@@ -205,7 +206,11 @@ export function LibraryFolder({name,path,storage,children,initial=false,folderKe
   </div>;
 }
 export const isResource=(title:string)=>/^(模板|技能)\//.test(title);
+const itemName = (item:Item) => (item.filename ?? item.title).split("/").at(-1)!;
+const compareFiles = (a:Item,b:Item) => compareNames(itemName(a),itemName(b)) || compareNames(a.id,b.id);
+
 type FolderItemsProps = {
+  subspaces?: {name:string; node:React.ReactNode}[];
   items:Item[];
   folderKey:string;
   render:(label:string, item:Item)=>React.ReactNode;
@@ -217,32 +222,73 @@ type FolderItemsProps = {
 
 // The sidebar and the content pane use identical keys, including the space.
 // Showing search matches never changes the user's folder preferences.
-export function FolderItems({items,folderKey,render,action,prefix="",reveal,activeId}:FolderItemsProps){
+function DocumentFiles({doc,files,folderKey,activeId,render,children}: Pick<FolderItemsProps,"folderKey"|"activeId"|"render"> & {
+  doc:Item; files:Item[]; children:React.ReactNode;
+}) {
+  const [open,setOpen] = useLibraryFolder(folderKey+"/attachments/"+doc.id);
+  const selected = files.some(file => file.id === activeId);
+  useEffect(() => { if (selected && !open) setOpen(true); }, [selected,activeId]);
+  return <>
+    <div className="document-file-row">
+      <button className="attachment-toggle" aria-expanded={open} aria-label={t("附件")+" · "+doc.title}
+        onClick={()=>setOpen(!open)}><ChevronRight size={13}/></button>
+      {children}
+    </div>
+    {open && <div className="library-children document-files">
+      {files.map(file=><div key={file.id} title={file.title}>{render(file.title.split("/").at(-1)!,file)}</div>)}
+    </div>}
+  </>;
+}
+
+export function FolderItems(props:FolderItemsProps) {
+  const {items,render,folderKey,activeId,reveal} = props;
+  // Associate before splitting paths so old root uploads can belong to nested documents.
+  if (reveal) return <FolderLevel {...props}/>;
+  const files = new Map(items.filter(i=>i.kind==="file").map(i=>[i.id,i]));
+  const linked = new Set(items.flatMap(i=>i.attachmentIds??[]));
+  const withFiles: FolderItemsProps["render"] = (label,doc) => {
+    const children = doc.attachmentIds?.map(id=>files.get(id)).filter(f=>!!f).sort(compareFiles);
+    const row = render(label,doc);
+    return children?.length ? <DocumentFiles {...{doc,folderKey,activeId,render}} files={children}>{row}</DocumentFiles> : row;
+  };
+  return <FolderLevel {...props} items={items.filter(i=>!linked.has(i.id))} render={withFiles}/>;
+}
+
+function FolderLevel({items,folderKey,render,action,prefix="",reveal,activeId,subspaces=[]}:FolderItemsProps){
   const [limit, more]=useState(100);
+  const readmes:Item[]=[];
   const files:Item[]=[];
   const groups=new Map<string,Item[]>();
   for(const item of items){
     const slash=item.title.indexOf("/",prefix.length);
-    if(slash<0){files.push(item);continue}
+    if(slash<0){
+      (isReadme(itemName(item)) ? readmes : files).push(item);
+      continue;
+    }
     const path=item.title.slice(0,slash);
     const children=groups.get(path)??[];
     children.push(item);
     groups.set(path,children);
   }
+  files.sort(compareFiles);
   const visible = files.slice(0,limit);
   if (activeId && files.length > limit) {
     const active = files.findIndex(item=>item.id===activeId);
     if (active >= limit) visible.push(files[active]);
   }
+  const folders = [...groups].map(([path,entries])=>{
+    const next=path+"/";
+    const nested=<FolderLevel {...{folderKey,render,action,reveal,activeId}} items={entries} prefix={next}/>;
+    const name=path.slice(prefix.length);
+    const node = reveal ? <div key={path}><strong className="tree-row"><FolderOpen size={15}/>{name}</strong><div className="library-children">{nested}</div></div> :
+      <LibraryFolder key={path} folderKey={folderKey+"/dir/"+next} name={name} path={path} action={action?.(path)}>{nested}</LibraryFolder>;
+    return {name,node};
+  });
+  const row = (item:Item) => <div key={item.id}>{render(itemName(item),item)}</div>;
   return <>
-    {[...groups.keys()].sort((a,b)=>a.localeCompare(b,"zh")).map(path=>{
-      const next=path+"/";
-      const nested=<FolderItems {...{folderKey,render,action,reveal,activeId}} items={groups.get(path)!} prefix={next}/>;
-      const name=path.slice(prefix.length);
-      return reveal?<div key={path}><strong className="tree-row"><FolderOpen size={15}/>{name}</strong><div className="library-children">{nested}</div></div>:
-        <LibraryFolder key={path} folderKey={folderKey+"/dir/"+next} name={name} path={path} action={action?.(path)}>{nested}</LibraryFolder>;
-    })}
-    {visible.map(item=><div key={item.id}>{render((item.filename??item.title).slice(prefix.length),item)}</div>)}
+    {readmes.sort(compareFiles).map(row)}
+    {[...subspaces,...folders].sort((a,b)=>compareNames(a.name,b.name)).map(f=>f.node)}
+    {visible.map(row)}
     {files.length>visible.length&&<button className="btn ghost sm" onClick={()=>more(limit+100)}>{t("显示更多（剩余 {n} 项）",{n:files.length-visible.length})}</button>}
   </>;
 }
@@ -253,7 +299,9 @@ export const LocatedDocument = createContext<string | undefined>(undefined);
 
 export function RoomTree({s,rooms,org,open,tab}:{tab:LibraryTab;s:Space;rooms:Space[];org:string;open?:(id:string,item?:string)=>void}){
   const [items,list]=useState<Item[]>([]),[error,warn]=useState("");
-  const children=rooms.filter(r=>r.parent===s.id&&!r.archived);
+  const children=rooms.filter(r=>r.parent===s.id&&!r.archived).map(room=>({
+    name:room.name, node:<RoomTree key={"space/"+room.id} {...{rooms,org,open,tab}} s={room}/>
+  }));
   const href="/spaces?org="+org+"&space="+s.id;
   const query=new URLSearchParams(useSearch());
   const current=query.get("space")===s.id;
@@ -311,15 +359,15 @@ export function RoomTree({s,rooms,org,open,tab}:{tab:LibraryTab;s:Space;rooms:Sp
     }
     return groups.size?[...groups].sort(([a],[b])=>a.localeCompare(b)).map(([tag,docs])=>
       <TagFolder key={tag} id={folderKey+"/tag/"+tag} name={tag} count={docs.length}>
-        {docs.map(doc=><div key={doc.id}>{link(doc.filename??doc.title,doc)}</div>)}
+        {docs.sort(compareFiles).map(doc=><div key={doc.id}>{link(doc.filename??doc.title,doc)}</div>)}
       </TagFolder>):null;
   }
   return <LibraryFolder folderKey={folderKey} action={open?<button className="folder-overview" aria-label={s.name+" · "+t("空间概览")} onClick={()=>open(s.id)}><ArrowUpRight size={15}/></button>:undefined} overview={open?undefined:href} name={s.name} storage="网络" initial={current}>
     {tab==="files" && link("README.md",items.find(x=>x.home))}
     {tab!=="tags" && items.filter(x=>x.directory && (x.kind==="table")===(tab==="tables"))
       .map(x=><div key={x.id}>{link(x.filename??x.title,x)}</div>)}
-    {children.map(x=><RoomTree key={x.id} {...{rooms,org,open,tab}} s={x}/>)}
-    {error || (tab==="tags"?tags():<FolderItems activeId={activeId} items={items.filter(x=>!x.home&&!x.directory&&(x.kind==="table")===(tab==="tables"))} folderKey={folderKey} render={link}/>)}
+    {(tab==="tags" || error) && children.sort((a,b)=>compareNames(a.name,b.name)).map(c=>c.node)}
+    {error || (tab==="tags"?tags():<FolderItems subspaces={children} activeId={activeId} items={items.filter(x=>!x.home&&!x.directory&&(x.kind==="table")===(tab==="tables"))} folderKey={folderKey} render={link}/>)}
     {!error && !children.length && tab!=="files" && !items.some(x=>tab==="tags"?x.tags?.length:x.kind==="table") &&
       <div className="side-empty">{tab==="tags"?t("暂无标签"):t("还没有表格")}</div>}
   </LibraryFolder>
@@ -334,7 +382,7 @@ export function TagFolder({id,name,count,children}:{id:string;name:string;count:
   </div>
 }
 export function CompanyTree({org,rooms,open,tab="files"}:{tab?:LibraryTab;org:string;rooms:Space[];open?:(id:string,item?:string)=>void}){
-  const visible=rooms.filter(s=>!s.archived);
+  const visible=rooms.filter(s=>!s.archived).sort((a,b)=>compareNames(a.name,b.name));
   return <div className="ent-tree">{tab==="files"&&<TeamPins org={org} open={open}/>} {Object.entries(sections).map(([key,label])=>{
     const roots=visible.filter(s=>(s.category??"department")===key&&!visible.some(p=>p.id===s.parent));
     return roots.length?<div key={key}>{key!=="common"&&<small>{label}</small>}{roots.map(s=><RoomTree key={s.id} s={s} rooms={visible} org={org} open={open} tab={tab}/>)}</div>:null;

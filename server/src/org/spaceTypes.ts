@@ -45,6 +45,7 @@ export interface Item {
   documentRole?:SpaceRole|"reviewer";
   format?: SpaceFormat;
   filename?: string;
+  attachmentIds?: string[];
   home?: boolean;
   directory?: import("./directoryTypes").DirectoryKind;
   id: string;

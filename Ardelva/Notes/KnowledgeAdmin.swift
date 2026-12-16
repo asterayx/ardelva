@@ -192,11 +192,12 @@ struct LibraryPicker: View {
 }
 
 struct PersonalUnfiled<LooseRow: View>: View {
+    var excludeReadme = false
     @Environment(NotesStore.self) private var notes
     @ViewBuilder var looseRow: (NotesStore.Item) -> LooseRow
 
     var body: some View {
-        let loose = notes.children(of: "").filter { !$0.isDir }
+        let loose = notes.children(of: "").filter { !$0.isDir && !(excludeReadme && $0.isReadme) }
         if !loose.isEmpty {
             Button { notes.library.toggle("personal/unfiled") } label: {
                 Label("未归档", systemImage: "number")
@@ -588,7 +589,9 @@ struct OrganizationFolders: View {
             }
             if expanded {
                 VStack(alignment: .leading, spacing: 2) {
-                    ForEach(catalog.rooms.filter { $0.parent == room.id }) { branch($0, org: org) }
+                    if notes.library.tab == "tags" || catalog.contents[room.id] == nil {
+                        ForEach(catalog.rooms.filter { $0.parent == room.id }) { branch($0, org: org) }
+                    }
                     if let items = catalog.contents[room.id] {
                         if notes.library.tab == "tags" {
                             ForEach(Set(items.flatMap { $0.tags ?? [] }).sorted(), id: \.self) { tag in
@@ -604,7 +607,7 @@ struct OrganizationFolders: View {
                     } else if catalog.failed.contains(room.id) {
                         Button("重试") { Task { await catalog.loadRoom(room.id, api: cloud.api) } }
                     } else { ProgressView().controlSize(.small) }
-                }.task(id: catalog.revision) {
+                }.padding(.leading, 14).task(id: catalog.revision) {
                     await catalog.loadRoom(room.id, api: cloud.api)
                 }
             }
@@ -613,17 +616,29 @@ struct OrganizationFolders: View {
 
     private func folders(_ items: [LibraryEntry], room: LibraryRoom, path: String, key: String, folder: String) -> AnyView {
         let level = LibraryLevel(items, folder: folder, tab: notes.library.tab)
+        var branches: [(id: String, name: String, space: LibraryRoom?)] = level.folders.map {
+            ("folder/" + $0.name, $0.name, nil)
+        }
+        if folder.isEmpty {
+            branches += catalog.rooms.filter { $0.parent == room.id }.map { ("space/" + $0.id, $0.name, $0) }
+            branches.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        }
         return AnyView(VStack(alignment: .leading, spacing: 2) {
             entries(level.files.filter { $0.order < 3 }, path: path)
-            ForEach(level.folders, id: \.name) { sub in
-                let next = NotePaths.join(folder, sub.name)
-                let id = key + "/dir/" + next + "/"
-                LibraryFolderLabel(name: sub.name, source: "", expanded: notes.library.expanded(id),
-                                   place: .room(id: room.id, folder: next)) { notes.library.toggle(id) }
-                    .help(room.name + " / " + next)
-                if notes.library.expanded(id) {
-                    folders(items.filter { $0.title.hasPrefix(next + "/") }, room: room,
-                            path: path, key: key, folder: next)
+            ForEach(branches, id: \.id) { sub in
+                if let child = sub.space {
+                    branch(child, org: org)
+                } else {
+                    let next = NotePaths.join(folder, sub.name)
+                    let id = key + "/dir/" + next + "/"
+                    LibraryFolderLabel(name: sub.name, source: "", expanded: notes.library.expanded(id),
+                                       place: .room(id: room.id, folder: next)) { notes.library.toggle(id) }
+                        .help(room.name + " / " + next)
+                    if notes.library.expanded(id) {
+                        folders(items.filter { $0.title.hasPrefix(next + "/") }, room: room,
+                                path: path, key: key, folder: next)
+                            .padding(.leading, 14)
+                    }
                 }
             }
             entries(level.files.filter { $0.order == 3 }, path: path)

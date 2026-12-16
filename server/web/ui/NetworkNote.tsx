@@ -1,3 +1,5 @@
+import { teamImageUrl } from "../lib/teamImage";
+import { fileLinks, fileResolver } from "../../src/org/fileLinks";
 import {openNoteLink} from "./notes/openNoteLink";
 import { NoteIcon } from "./notes/NoteIcon";
 import { memberMention } from "../../src/org/taskMarkdown";
@@ -10,8 +12,8 @@ import { AgentFrame } from "./AgentFrame";
 import { readIndex } from "../lib/networkFolder";
 import { setFrontmatter, parseProperties, splitFrontmatterBlock } from "../../src/notes/properties";
 import { PropertiesPanel } from "./notes/Properties";
-import { type ReactNode, useEffect, useRef, useState } from "react";
-import { ArrowUp, ChevronLeft, Cloud, Sparkles } from "lucide-react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { Download, Paperclip, Trash2, ArrowUp, ChevronLeft, Cloud, Sparkles } from "lucide-react";
 import { NoteSurface } from "./notes/NoteSurface";
 import type { EditorHandle, NoteSource, SaveState } from "./notes/NoteEditor";
 import { Outline, type OutlineItem } from "./notes/Outline";
@@ -58,6 +60,11 @@ type Props = {
   closeProperties?: () => void;
   exit?: () => void;
   actions?: (flush: () => Promise<boolean>) => ReactNode;
+  attachments?: {
+    download: (file:Item)=>void;
+    canDelete: (file:Item)=>boolean;
+    remove: (file:Item,unlink:()=>Promise<boolean>)=>Promise<void>;
+  };
   footer?: ReactNode;
   sidePanel?: ReactNode;
   item: Document;
@@ -88,6 +95,7 @@ export function NetworkNote({
   native,
   properties,
   closeProperties,
+  attachments,
   footer,
   sidePanel,
   s,
@@ -132,14 +140,13 @@ export function NetworkNote({
   const [ordinary,setOrdinary]=useState(false);
   const writing=standalone&&editing&&!restoring&&!item.title.startsWith("模板/")?writingSettings(item.text):undefined;
   const files = useRef<HTMLInputElement>(null);
+  const appendFiles = useRef(false);
   const images = useRef(new Map<string, Promise<string | null>>());
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
-      for (const pending of images.current.values())
-        void pending.then((url) => url && URL.revokeObjectURL(url));
       images.current.clear();
     };
   }, []);
@@ -221,10 +228,7 @@ export function NetworkNote({
       if (!images.current.has(key))
         images.current.set(
           key,
-          api<{ bytes: string }>("GET", base + "/file/" + file.id)
-            .then(({ bytes }) =>
-              URL.createObjectURL(new Blob([Uint8Array.from(atob(bytes), (c) => c.charCodeAt(0))])),
-            )
+          teamImageUrl(base, file.id, file.path)
             .catch(() => null),
         );
       return images.current.get(key)!;
@@ -318,6 +322,20 @@ export function NetworkNote({
     document.addEventListener("keydown", key);
     return () => document.removeEventListener("keydown", key);
   }, [standalone, !!assistant]);
+  const resolveFile = useMemo(()=>fileResolver(s.items.filter(i=>i.kind==="file" && !i.deleted)),[s.items]);
+  const linkedFiles = useMemo(()=>new Set(fileLinks(item.text).map(link=>resolveFile(link.target)).filter(file=>!!file)),[item.text,resolveFile]);
+  const unlink = async (file:Item) => {
+    const handle = editor.current;
+    if (!handle?.view || !editing || !await flush() || handle !== editor.current) return false;
+    const view = handle.view;
+    const changes = fileLinks(view.state.doc.toString())
+      .filter(link=>resolveFile(link.target)?.id===file.id)
+      .map(({from,to})=>({from,to,insert:""}));
+    if (!changes.length) return false;
+    view.dispatch({changes});
+    return handle.saveNow();
+  };
+  const canAttach = editing && upload && !restoring;
   const body = (
     <>
       {properties &&
@@ -392,7 +410,7 @@ export function NetworkNote({
         multiple
         ref={files}
         onChange={(e) => {
-          editor.current?.upload(Array.from(e.target.files ?? []));
+          editor.current?.upload(Array.from(e.target.files ?? []), appendFiles.current);
           e.target.value = "";
         }}
       />
@@ -445,11 +463,22 @@ export function NetworkNote({
                     tidyDictation: (text) => api("POST", base + "/tidy/" + item.id, { text }),
                   },
                 },
-                onAttach: () => files.current?.click(),
+                onAttach: () => { appendFiles.current=false; files.current?.click(); },
                 onError: fail,
               }
         }
       >
+        {attachments && (linkedFiles.size>0 || canAttach) && <section className="document-attachments">
+          <header><Paperclip size={15}/>{t("附件")} · {linkedFiles.size}
+            {canAttach && <button className="btn ghost sm" onClick={()=>{appendFiles.current=true; files.current?.click()}}>{t("添加附件")}</button>}
+          </header>
+          {[...linkedFiles].map(file=><div key={file.id}>
+            <button className="attachment-name" title={file.title} onClick={()=>go(file.id)}>{file.title.split("/").at(-1)}</button>
+            <button className="icon-btn" title={t("下载")} aria-label={t("下载")+" "+file.title} onClick={()=>attachments.download(file)}><Download size={15}/></button>
+            {canAttach && attachments.canDelete(file) && <button className="icon-btn" title={t("删除")} aria-label={t("删除")+" "+file.title}
+              onClick={()=>void attachments.remove(file,()=>unlink(file))}><Trash2 size={15}/></button>}
+          </div>)}
+        </section>}
         {footer && <div className="note-foot">{footer}</div>}
       </NoteSurface>
       {outlinePop && (

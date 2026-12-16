@@ -2,7 +2,7 @@ import SwiftUI
 
 // iPad / 宽窗口（水平尺寸类为 regular，且不是手机）：和网页一样用左侧栏代替标签栏（见 server/web/ui/Sidebar.tsx），样子学 Claude 桌面版：
 // 标题栏上是后退 / 前进（⌘[ / ⌘]）；最上面三个图标切换知识库、助理、计划，切到哪块就去那块上次停的地方，下面的列表也换成那块的：
-// 知识库是新建页面、今日手帐、最近打开的笔记、文件树、表格、模板、技能；助理是新对话、全部对话和最近的对话；计划是今天、日历、待办。
+// 知识库是新建页面、今日手帐、文件树、表格、模板、技能；助理是新对话、全部对话和最近的对话；计划是今天、日历、待办。
 // 打开不属于三块的页面（翻译、记忆……）时停在原来那块。最下面是灵感、记忆、定时任务、运行统计，左下角是账号和设置。
 // 置顶的笔记、对话（按账号同步）列在那块的最上面。
 // 手机上底部是知识库、助理、计划、今日手帐四个图标，左上角的菜单按钮滑出主菜单：置顶、工具、最近（见 PhoneMenuRoot）。store.selectedTab 照常是「当前在哪」：推送、链接、完成提示改它时侧栏跟着切换，侧栏切换时也写回它。
@@ -403,6 +403,7 @@ struct AppSidebar: View {
     @AppStorage("sidebar.lastNote") private var lastNote = ""
     @State private var libraryQuery = ""
     @AppStorage("sidebar.recentOpen") private var recentOpen = true
+    @State private var showMoreRecent = false
     @AppStorage("planTab") private var planTab = PlanTab.today
     @State private var newPage = false
     @State private var errorText: String?
@@ -415,6 +416,7 @@ struct AppSidebar: View {
 
     var body: some View {
         List {
+            recentSection
             switch mode {
             case .notes: notesList
             case .chats: chatsList
@@ -469,6 +471,54 @@ struct AppSidebar: View {
 
     // MARK: 三块的列表
 
+    private var recentSection: some View {
+        let limit = 5
+        return Section {
+            Button {
+                recentOpen.toggle()
+                showMoreRecent = false
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: recentOpen ? "chevron.down" : "chevron.right")
+                    Text("最近打开")
+                }
+                .appFont(.footnote)
+                .foregroundStyle(Theme.secondaryInk)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .compactSidebarRow()
+            if recentOpen {
+                let list = PinnedEntry.recent(notes: notes, store: store)
+                if list.isEmpty {
+                    Text("打开过的笔记和对话会列在这里")
+                        .appFont(.footnote)
+                        .foregroundStyle(Theme.tertiaryInk)
+                }
+                ForEach(list.prefix(showMoreRecent ? list.count : limit)) { entry in
+                    switch entry {
+                    case .note(let path):
+                        SidebarNoteLink(path: path, active: activeNote.map { NotePaths.key($0) == NotePaths.key(path) } == true) { openNote(path) }
+                    case .conversation(let c):
+                        SidebarConversationRow(conversation: c, running: runner.isBusy(in: c.id), unread: watch.unread.contains(c.id),
+                                               active: selection == .chats && c.id == store.visibleConversationID, showIcon: true) { openConversation(c.id) }
+                            .contextMenu { conversationMenu(c.id) }
+                    }
+                }
+                if list.count > limit {
+                    Button(showMoreRecent ? String(localized: "收起") : String(localized: "更多")) { showMoreRecent.toggle() }
+                        .buttonStyle(.plain)
+                        .appFont(.footnote)
+                        .foregroundStyle(Theme.secondaryInk)
+                        .compactSidebarRow()
+                }
+            }
+        } footer: {
+            Divider()
+        }
+    }
+
     @ViewBuilder private var notesList: some View {
         Section {
             SidebarNavRow(String(localized: "知识库首页"), icon: "house",
@@ -491,8 +541,6 @@ struct AppSidebar: View {
                 Text("已置顶")
             }
         }
-        SidebarRecentSection(isExpanded: $recentOpen, activePath: activeNote,
-                             hidden: Set(pinnedNotes.map(NotePaths.key)), open: openNote)
         Section {
             let org = workspace.catalog.selected(notes.library)?.id
             SidebarFilterField(text: $libraryQuery)
@@ -1034,6 +1082,7 @@ private struct SidebarConversationRow: View {
     let running: Bool
     let unread: Bool
     let active: Bool
+    var showIcon = false
     let action: () -> Void
 
     private var title: String { conversation.title.isEmpty ? String(localized: "新对话") : conversation.title }
@@ -1070,6 +1119,8 @@ private struct SidebarConversationRow: View {
             ProgressView().controlSize(.mini).accessibilityLabel("正在运行")
         } else if unread {
             Circle().fill(Color.accentColor).frame(width: 7, height: 7).accessibilityLabel("有新回复")
+        } else if showIcon {
+            Image(systemName: "bubble.left").foregroundStyle(Theme.secondaryInk)
         } else {
             Color.clear
         }
@@ -1130,9 +1181,8 @@ struct SidebarNoteTree: View {
         }
         var out: [Row] = []
         func walk(_ folder: String, _ depth: Int) {
-            let kids = (byParent[folder] ?? []).filter { keep?.contains($0.path) ?? (!folder.isEmpty || $0.isDir) }.sorted { a, b in
-                a.isDir != b.isDir ? a.isDir : a.name.localizedStandardCompare(b.name) == .orderedAscending
-            }
+            let kids = (byParent[folder] ?? []).filter { keep?.contains($0.path) ?? (!folder.isEmpty || $0.isDir || $0.isReadme) }
+                .sorted(by: NotesStore.Item.navigationOrder)
             let page = pages.page(kids, in: folder) { !reveal.isEmpty && reveal.contains(NotePaths.key($0.path)) }
             for it in page.items {
                 let isOpen = it.isDir && (keep != nil || opened.contains(NotePaths.key(it.path)))
@@ -1390,39 +1440,6 @@ private struct SidebarTreeRow: View {
 }
 
 // MARK: - 最近打开
-
-/// 最近打开的笔记（NotesStore.recent：云端模式合并了服务器的「最近打开」），可收起
-private struct SidebarRecentSection: View {
-    @Binding var isExpanded: Bool
-    var activePath: String?
-    /// 已置顶的（列在上面，这里不再列）
-    var hidden: Set<String> = []
-    let open: (String) -> Void
-    @Environment(NotesStore.self) private var notes
-
-    static let limit = 10
-
-    private var paths: [String] {
-        Array(notes.recent.lazy.filter { NotePaths.isMarkdown($0) && notes.exists($0) && !hidden.contains(NotePaths.key($0)) }.prefix(Self.limit))
-    }
-
-    var body: some View {
-        Section(isExpanded: $isExpanded) {
-            let list = paths
-            if list.isEmpty {
-                Text("打开过的笔记会列在这里")
-                    .appFont(.footnote)
-                    .foregroundStyle(Theme.tertiaryInk)
-                    .listRowBackground(Color.clear)
-            }
-            ForEach(list, id: \.self) { p in
-                SidebarNoteLink(path: p, active: activePath.map { NotePaths.key($0) == NotePaths.key(p) } == true) { open(p) }
-            }
-        } header: {
-            Text("最近打开")
-        }
-    }
-}
 
 /// 侧栏里一篇笔记（最近打开、置顶）：图标和名字，右键可以置顶 / 取消置顶
 private struct SidebarNoteLink: View {
@@ -1887,11 +1904,8 @@ struct PhoneSearchField: View {
         .padding(.horizontal, 16)
         .padding(.top, 8)
         .padding(.bottom, 6)
-        // 列表从下面滑过时渐隐，不和搜索框叠在一起
-        .background(alignment: .bottom) {
-            LinearGradient(colors: [Color(.systemBackground).opacity(0), Color(.systemBackground)], startPoint: .top, endPoint: .center)
-                .allowsHitTesting(false)
-        }
+        // 列表仍可滚过底部安全区，整块搜索区都要遮住背后的行。
+        .background(Color(.systemBackground), ignoresSafeAreaEdges: [])
     }
 }
 
@@ -1951,6 +1965,21 @@ enum PinnedEntry: Hashable, Identifiable {
         return nil
     }
 
+    /// 最近：服务器的「最近打开」（笔记和对话混在一起，按打开时间）；本机模式时是最近打开的笔记接最近的对话。手机菜单排除已置顶的
+    @MainActor static func recent(notes: NotesStore, store: AppStore, excluding pinned: Set<String> = []) -> [PinnedEntry] {
+        var seen = pinned
+        var list: [PinnedEntry] = []
+        if !notes.serverRecent.isEmpty {
+            list = notes.serverRecent.compactMap { PinnedEntry.resolve($0, notes: notes, store: store) }
+        } else {
+            let byKey = Dictionary(notes.items.map { (NotePaths.key($0.path), $0) }, uniquingKeysWith: { a, _ in a })
+            let recentNotes: [String] = notes.recent.filter { NotePaths.isMarkdown($0) }.compactMap { byKey[NotePaths.key($0)]?.path }
+            let recentConversations: [Conversation] = store.conversations.sorted { $0.updatedAt > $1.updatedAt }
+            list = recentNotes.prefix(15).map { PinnedEntry.note($0) } + recentConversations.prefix(15).map { PinnedEntry.conversation($0) }
+        }
+        return Array(list.filter { seen.insert($0.id).inserted }.prefix(30))
+    }
+
     @MainActor static func pinned(notes: NotesStore, store: AppStore) -> [PinnedEntry] {
         var seen = Set<String>()
         return notes.pins.compactMap { resolve($0, notes: notes, store: store) }.filter { seen.insert($0.id).inserted }
@@ -1974,21 +2003,6 @@ private struct PhoneMainMenu: View {
     @State private var errorText: String?
     /// 工具按钮的图标占一样高（各个 SF 符号高矮不同，否则下面的名字对不齐）
     @ScaledMetric(relativeTo: .title3) private var toolIconHeight: CGFloat = 26
-
-    /// 最近：服务器的「最近打开」（笔记和对话混在一起，按打开时间）；本机模式时是最近打开的笔记接最近的对话。去掉已置顶的
-    private func recent(excluding pinned: Set<String>) -> [PinnedEntry] {
-        var seen = pinned
-        var list: [PinnedEntry] = []
-        if !notes.serverRecent.isEmpty {
-            list = notes.serverRecent.compactMap { PinnedEntry.resolve($0, notes: notes, store: store) }
-        } else {
-            let byKey = Dictionary(notes.items.map { (NotePaths.key($0.path), $0) }, uniquingKeysWith: { a, _ in a })
-            let recentNotes: [String] = notes.recent.filter { NotePaths.isMarkdown($0) }.compactMap { byKey[NotePaths.key($0)]?.path }
-            let recentConversations: [Conversation] = store.conversations.sorted { $0.updatedAt > $1.updatedAt }
-            list = recentNotes.prefix(15).map { PinnedEntry.note($0) } + recentConversations.prefix(15).map { PinnedEntry.conversation($0) }
-        }
-        return Array(list.filter { seen.insert($0.id).inserted }.prefix(30))
-    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -2028,7 +2042,7 @@ private struct PhoneMainMenu: View {
                         .padding(.vertical, 10)
 
                     sectionLabel("最近")
-                    let list = recent(excluding: Set(pinned.map(\.id)))
+                    let list = PinnedEntry.recent(notes: notes, store: store, excluding: Set(pinned.map(\.id)))
                     if list.isEmpty {
                         Text("打开过的笔记和对话会列在这里")
                             .appFont(.footnote).foregroundStyle(Theme.tertiaryInk)
