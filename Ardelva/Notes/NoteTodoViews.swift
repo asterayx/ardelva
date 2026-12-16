@@ -55,7 +55,7 @@ struct TodosView: View {
                         let _ = notes.contentVersion[selected]
                         let source = notes.read(selected)
                         ScrollView {
-                            MarkdownView(text: (source as NSString).substring(from: NoteProperties.split(source)?.end ?? 0))
+                            MarkdownView((source as NSString).substring(from: NoteProperties.split(source)?.end ?? 0))
                                 .frame(maxWidth: .infinity, alignment: .leading).padding()
                         }.id(selected)
                         if assistant {
