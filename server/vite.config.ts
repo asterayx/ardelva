@@ -41,10 +41,11 @@ export default defineConfig({
             codeSplitting: {
               groups: [
                 vendor("vendor-react", nm("react|react-dom|scheduler"), 40),
-                vendor("vendor-katex", nm("katex"), 30),
+                // 公式库（katex、rehype-katex）按需加载（Markdown.tsx 里动态 import），不给它固定的组：
+                // 固定成 vendor-katex 时打包器会把公用的运行时代码放进去，首屏的 vendor-markdown 又得把它整个带上
                 // 只放编辑器本体；各语言的高亮（@codemirror/language-data 里按需加载的）保持各自单独的文件
                 vendor("vendor-codemirror", nm("@codemirror/(?:view|state|language|commands|autocomplete|search|lint|lang-markdown|lang-html|lang-css|lang-javascript)|@lezer/(?:common|lr|highlight|markdown|html|css|javascript)|style-mod|w3c-keyname|crelt|@marijn"), 30),
-                vendor("vendor-markdown", nm("react-markdown|remark-[^/\\\\]+|rehype-[^/\\\\]+|micromark[^/\\\\]*|mdast-[^/\\\\]+|hast-[^/\\\\]+|unist-[^/\\\\]+|unified|vfile[^/\\\\]*|property-information|space-separated-tokens|comma-separated-tokens|decode-named-character-reference|character-entities[^/\\\\]*|devlop|bail|trough|is-plain-obj|zwitch|longest-streak|markdown-table|ccount|escape-string-regexp|trim-lines|html-url-attributes|estree-util-[^/\\\\]+|style-to-[^/\\\\]+|inline-style-parser|web-namespaces|hastscript|parse-entities|stringify-entities"), 20),
+                vendor("vendor-markdown", nm("react-markdown|remark-[^/\\\\]+|rehype-(?!katex)[^/\\\\]+|micromark[^/\\\\]*|mdast-[^/\\\\]+|hast-[^/\\\\]+|unist-[^/\\\\]+|unified|vfile[^/\\\\]*|property-information|space-separated-tokens|comma-separated-tokens|decode-named-character-reference|character-entities[^/\\\\]*|devlop|bail|trough|is-plain-obj|zwitch|longest-streak|markdown-table|ccount|escape-string-regexp|trim-lines|html-url-attributes|estree-util-[^/\\\\]+|style-to-[^/\\\\]+|inline-style-parser|web-namespaces|hastscript|parse-entities|stringify-entities"), 20),
               ],
             },
           },

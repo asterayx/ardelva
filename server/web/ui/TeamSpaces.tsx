@@ -40,7 +40,7 @@ import { api, APIError, saveBlob } from "../lib/api";
 import { NotesAPI, useNotes } from "../lib/notes";
 import { Orgs, type MyOrgs } from "../lib/orgs";
 import { lang, t } from "../lib/i18n";
-import { TopBar, Modal, formatTime, errorText, useConfirm } from "./common";
+import { TopBar, Modal, formatTime, errorText, useConfirm, askConfirm } from "./common";
 import { post } from "../embed/bridge";
 import {
   kinds,
@@ -1533,7 +1533,7 @@ function Discussion({
       notify("");
     });
   const quoted = (id: string) => byID.get(id);
-  const dismiss=()=>{if(!busy&&(!text||window.confirm(t("放弃未保存的修改？"))))close()};
+  const dismiss=async()=>{if(!busy&&(!text||await askConfirm(t("放弃未保存的修改？"),{confirm:t("放弃"),danger:true})))close()};
   return (
     <aside ref={pane} className="discussion-pane" aria-label={t("讨论")} onKeyDown={e=>{
       if(e.key==="Escape"){e.stopPropagation();dismiss()}

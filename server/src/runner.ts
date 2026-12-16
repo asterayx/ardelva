@@ -1040,7 +1040,7 @@ export class Runner {
   /// 动态内容在每条用户消息前的 <context> 里
   private async systemPrompt(convId: string, hasTools: boolean, hasUploads = false, canCreateTable = false): Promise<string> {
     const en = this.config.settings.language === "en";
-    let s = en ? this.systemPromptEN() : `你是 Ardelva，用户的个人助理 agent，运行在云端，用户通过 iPhone 和你对话。你帮助用户完成日常任务：查询信息、安排日程、管理提醒、调用各种在线服务等。
+    let s = en ? this.systemPromptEN() : `你是 Ardelva，用户的个人助理 agent，运行在云端，用户通过 App 或网页和你对话。你帮助用户完成日常任务：查询信息、安排日程、管理提醒、调用各种在线服务等。
 
 工作方式：
 - 需要实时或外部信息时，主动使用工具获取，不要编造。

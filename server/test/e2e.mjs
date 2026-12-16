@@ -634,6 +634,10 @@ async function main() {
     // 9. 对话列表、删除
     const list = await api("GET", "/api/conversations");
     assert.ok(list.data.length >= 8);
+    // 出错说明按界面正在用的语言给（网页带 x-ardelva-lang；没带的按账号语言，这个账号是中文）
+    const missing = `${BASE}/api/conversations/${uuid()}`;
+    assert.equal((await (await fetch(missing, { headers: { authorization: `Bearer ${TOKEN}` } })).json()).error, "对话不存在");
+    assert.doesNotMatch((await (await fetch(missing, { headers: { authorization: `Bearer ${TOKEN}`, "x-ardelva-lang": "en" } })).json()).error, /[\u4e00-\u9fff]/);
     // 预览是每个对话最后一条消息的前 80 个字
     for (const c of list.data.slice(0, 5)) {
       const full = (await api("GET", `/api/conversations/${c.id}`)).data;

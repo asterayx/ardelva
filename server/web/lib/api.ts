@@ -4,7 +4,7 @@ import type {
 } from "../../src/protocol";
 import type { MemoryItem, KnowledgeChunk } from "../../src/memory/model";
 import { deliver, temporaryFailure, UnconfirmedDelivery } from "./delivery";
-import { t } from "./i18n";
+import { t, lang } from "./i18n";
 import { shell, shellInvoke } from "./shell";
 import type { ConfigOrgInfo } from "../../src/org/model";
 
@@ -70,6 +70,8 @@ export const auth = {
     if (this.token) h.set("authorization", `Bearer ${this.token}`);
     // cookie 会话的写操作必须带这个头（服务端据此防跨站请求）
     h.set("x-ardelva", "1");
+    // 界面正在用的语言：服务器返回的出错说明按它翻译（账号没设语言时界面跟浏览器走）
+    h.set("x-ardelva-lang", lang);
   },
   login(returnTo = location.pathname) {
     // App 壳：内置网页里不能做 Google 等登录，交给壳用系统浏览器走 PKCE，由壳直接交换为 HttpOnly 会话后重新载入

@@ -24,7 +24,7 @@
   --danger: #C2382F;
   --danger-soft: rgba(194, 56, 47, 0.08);
   --ok: #2F7D4F;
-  --warn: #A86512;
+  --warn: #96580C;
   --shadow: 0 1px 2px rgba(30, 28, 24, 0.04), 0 4px 16px rgba(30, 28, 24, 0.05);
   --radius: 12px;
   color-scheme: light;
@@ -2887,7 +2887,7 @@ button.dt-chip { cursor: pointer; }
 .btn.sm {height:var(--compact-h)}
 .memory-search .input,.memory-search > button.btn {height:var(--control-h);border-radius:var(--field-radius)}
 .field > span, .section-head h2 { color:var(--ink-2); font-weight:550; }
-.input::placeholder,.textarea::placeholder,input::placeholder,textarea::placeholder {color:var(--ink-3);opacity:.9}
+.input::placeholder,.textarea::placeholder,input::placeholder,textarea::placeholder {color:var(--ink-3);opacity:1}
 .input:focus,.textarea:focus,.select:focus,.tr-pane:focus-within,.dt-search:focus-within {
   box-shadow:0 0 0 3px var(--focus-ring); border-color:var(--action);
 }

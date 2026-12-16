@@ -10,7 +10,7 @@ import { Orgs, joinURL, type AuditEntry, type OrgGroup, type OrgInfo, type OrgMe
 import { canInviteAs, isAdmin, MAX_MEMBERS } from "../../src/org/model";
 import { useStore } from "../lib/store";
 import { locale, t } from "../lib/i18n";
-import { Modal, Toggle, TopBar, errorText, formatTime, toast, useConfirm } from "./common";
+import { Modal, Toggle, TopBar, errorText, formatTime, toast, useConfirm, askConfirm } from "./common";
 import { OrgConfigSections } from "./ConfigEditors";
 import { MemberTree, memberRole as roleLabel } from "./MemberTree";
 
@@ -404,7 +404,7 @@ function InvitesTab({ info }: { info: OrgInfo }) {
             <div className="row" key={i.id} style={{ alignItems: "center" }}>
               <div className="row-main"><div className="row-title">{i.email}</div>
                 <div className="row-meta"><span>{roleLabel(i.role)}</span><span>{t("{time} 前有效", { time: new Date(i.expires).toLocaleDateString(locale) })}</span></div></div>
-              {canInviteAs(info.role, i.role, info.policies.invite) && <button className="icon-btn" title={t("撤销邀请")} onClick={() => window.confirm(t("确认作废此邀请？")) && act(async () => { await Orgs.revokeInvite(info.id, i.id); load(); })}><X size={15} /></button>}
+              {canInviteAs(info.role, i.role, info.policies.invite) && <button className="icon-btn" title={t("撤销邀请")} onClick={async () => { if (await askConfirm(t("确认作废此邀请？"), { confirm: t("作废"), danger: true })) void act(async () => { await Orgs.revokeInvite(info.id, i.id); load(); }); }}><X size={15} /></button>}
             </div>
           ))}
         </div>}
@@ -436,7 +436,7 @@ function InvitesTab({ info }: { info: OrgInfo }) {
               <div className="row" key={l.id} style={{ alignItems: "center", opacity: dead ? 0.6 : 1 }}>
                 <div className="row-main"><div className="row-title">{roleLabel(l.role)} · {t("已使用 {n} 次", { n: l.uses })}{l.maxUses ? ` / ${l.maxUses}` : ""}</div>
                   <div className="row-meta"><span>{dead ? t("已失效") : t("{time} 前有效", { time: new Date(l.expires).toLocaleDateString(locale) })}</span><span>{formatTime(l.created)}</span></div></div>
-                {canInviteAs(info.role, l.role, info.policies.invite, true) && <button className="icon-btn" title={t("作废")} onClick={() => window.confirm(t("确认作废此邀请？")) && act(async () => { await Orgs.revokeLink(info.id, l.id); load(); })}><Trash2 size={15} /></button>}
+                {canInviteAs(info.role, l.role, info.policies.invite, true) && <button className="icon-btn" title={t("作废")} onClick={async () => { if (await askConfirm(t("确认作废此邀请？"), { confirm: t("作废"), danger: true })) void act(async () => { await Orgs.revokeLink(info.id, l.id); load(); }); }}><Trash2 size={15} /></button>}
               </div>
             );
           })}

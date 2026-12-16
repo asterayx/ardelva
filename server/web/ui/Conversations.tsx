@@ -294,7 +294,9 @@ function ConversationPane({ id, menu }: { id?: string; menu: ReactNode }) {
       <TopBar menu={back} title="" />
       <div className="welcome"><div><h2>{missing ? t("对话不存在") : t("对话加载失败")}</h2>
         <p>{missing ? t("它可能已经在其他设备上删除了。") : errorText(loadError)}</p>
-        <button className="btn" onClick={() => { setLoadError(undefined); setAttempt(x => x + 1); }}>{t("重试")}</button></div></div>
+        {/* 已经删掉的对话重试也没用：给一条出路；加载失败才是重试 */}
+        {missing ? <Link className="btn" href="/chats">{t("全部对话")}</Link>
+          : <button className="btn" onClick={() => { setLoadError(undefined); setAttempt(x => x + 1); }}>{t("重试")}</button>}</div></div>
     </>;
   }
 

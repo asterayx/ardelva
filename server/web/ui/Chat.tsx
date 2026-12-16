@@ -26,7 +26,7 @@ import { SaveToNote } from "./notes/SaveToNote";
 import { NotesAPI, type NoteMeta } from "../lib/notes";
 import { ClipContext } from "../lib/clipContext";
 import { clipFile, clipLabel } from "../lib/clip";
-import { AuthImage, Lightbox, Modal, TopBar, errorText, formatSize, useConfirm } from "./common";
+import { AuthImage, Lightbox, Modal, TopBar, errorText, formatSize, useConfirm, askConfirm } from "./common";
 import { t } from "../lib/i18n";
 import { deliver, discardMessage, failedMessage, useOutbox } from "../lib/outbox";
 import symbol from "../symbol.svg";
@@ -291,8 +291,8 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
           {failed.map(e => (failed.length > 1 || !messages.some(m => m.id === e.message.id)) && <p key={e.message.id}>{e.message.text || e.message.attachments?.map(a => a.filename).join(", ")}</p>)}
           <span>{retry.error ? t("发送失败：{error}", { error: retry.error }) : t("消息尚未确认")}</span>
           <button className="btn sm" disabled={sending} onClick={() => void resend()}>{failed.length > 1 ? t("按顺序重发") : t("重新发送")}</button>
-          <button className="btn sm ghost" onClick={() => {
-            if (window.confirm(t("放弃这条未确认的消息？"))) discardMessage(retry.message.id);
+          <button className="btn sm ghost" onClick={async () => {
+            if (await askConfirm(t("放弃这条未确认的消息？"), { confirm: t("放弃"), danger: true })) discardMessage(retry.message.id);
           }}>{failed.length > 1 ? t("放弃第一条") : t("放弃发送")}</button>
         </div>}
         {id && run && <RunFooter convId={id} run={run} showStatus={!currentProcess} />}

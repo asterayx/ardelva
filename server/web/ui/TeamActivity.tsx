@@ -3,7 +3,7 @@ import { TeamAssistant } from "./TeamAssistant";
 import { useState, useEffect } from "react";
 import { History, X } from "lucide-react";
 import { api } from "../lib/api";
-import { Modal, formatTime, errorText } from "./common";
+import { Modal, formatTime, errorText, askConfirm } from "./common";
 import { t } from "../lib/i18n";
 import { diffLines } from "../../src/notes/merge";
 import type { Activity, Entry, SpaceData, Field, RecordData } from "../../src/org/spaceTypes";
@@ -187,7 +187,7 @@ function Timeline({ s, item, base, row, fields, close }: Props & { close: () => 
   ));
   return (
     <section className="team-card team-log">
-      <button className="btn ghost log-close" aria-label={t("关闭")} onClick={() => { if (!text || window.confirm(t("放弃未保存的修改？"))) close(); }}>
+      <button className="btn ghost log-close" aria-label={t("关闭")} onClick={async () => { if (!text || await askConfirm(t("放弃未保存的修改？"), { confirm: t("放弃"), danger: true })) close(); }}>
         <X size={17} />
       </button>
       <strong>

@@ -60,14 +60,22 @@ export function useFocusTrap(ref: { current: HTMLElement | null }) {
 
 export function Modal({ title, children, onClose, actions, protect = false }: { protect?: boolean; title: string; children: ReactNode; onClose: () => void; actions?: ReactNode }) {
   const dirty = useRef(false);
-  const dismiss = () => {
-    if (!protect || !dirty.current || window.confirm(t("放弃未保存的修改？"))) onClose();
+  const asking = useRef(false);
+  const dismiss = async () => {
+    if (asking.current) return;
+    if (protect && dirty.current) {
+      asking.current = true;
+      const ok = await askConfirm(t("放弃未保存的修改？"), { confirm: t("放弃"), danger: true });
+      asking.current = false;
+      if (!ok) return;
+    }
+    onClose();
   };
   useEscape(dismiss);
   const box = useRef<HTMLDivElement>(null);
   useFocusTrap(box);
   return createPortal(
-    <div className="modal-scrim" onMouseDown={(e) => e.target === e.currentTarget && dismiss()}>
+    <div className="modal-scrim" onMouseDown={(e) => { if (e.target === e.currentTarget) void dismiss(); }}>
       <div className="modal" onInputCapture={() => { dirty.current = true; }} role="dialog" aria-modal="true" aria-label={title} ref={box} tabIndex={-1}>
         <h3>{title}</h3>
         {children}
@@ -93,6 +101,34 @@ export function useConfirm() {
     </Modal>
   );
   return { ask, node };
+}
+
+/// 哪里都能用的确认框（事件处理、普通函数里）：代替浏览器自带的 confirm()，样子和其他对话框一致。
+/// 页面上没有挂 <ConfirmHost />（打印页、App 内置网页）时退回浏览器自带的
+type Ask = { title: string; body?: ReactNode; confirm: string; danger?: boolean; resolve: (ok: boolean) => void };
+let pushAsk: ((a: Ask) => void) | null = null;
+export function askConfirm(title: string, opts: { body?: ReactNode; confirm?: string; danger?: boolean } = {}): Promise<boolean> {
+  if (!pushAsk) return Promise.resolve(window.confirm(title));
+  return new Promise<boolean>((resolve) => pushAsk!({ title, body: opts.body, confirm: opts.confirm ?? t("确定"), danger: opts.danger, resolve }));
+}
+
+export function ConfirmHost() {
+  const [queue, setQueue] = useState<Ask[]>([]);
+  useEffect(() => {
+    pushAsk = (a) => setQueue((q) => [...q, a]);
+    return () => { pushAsk = null; };
+  }, []);
+  const cur = queue[0];
+  if (!cur) return null;
+  const close = (ok: boolean) => { cur.resolve(ok); setQueue((q) => q.slice(1)); };
+  return (
+    <Modal title={cur.title} onClose={() => close(false)} actions={<>
+      <button className="btn ghost" onClick={() => close(false)}>{t("取消")}</button>
+      <button className={`btn ${cur.danger ? "danger" : "primary"}`} autoFocus onClick={() => close(true)}>{cur.confirm}</button>
+    </>}>
+      {cur.body && <div className="hint" style={{ fontSize: 14 }}>{cur.body}</div>}
+    </Modal>
+  );
 }
 
 const blobCache = new Map<string, Promise<string>>();

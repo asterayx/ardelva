@@ -238,6 +238,8 @@ export const chat: Record<string, string> = {
   "刷新": "Reload",
   "{page}出错了。刷新后通常能恢复；如果反复出现，请把错误信息发给我们。": "{page} ran into a problem. Reloading usually fixes it; if it keeps happening, please send us the error details. ",
   "复制错误信息": "Copy error details",
+  "找不到这个页面": "Page not found",
+  "地址可能打错了，或者这个页面已经不在了。": "The address may be mistyped, or the page no longer exists.",
   "回到首页": "Back to home",
   "这条消息无法显示": "This message can't be displayed",
   "正在载入{page}…": "Loading {page}…",

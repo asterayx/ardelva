@@ -21,6 +21,9 @@ export interface Provider {
   effort: string;
   refusalFallback: boolean;
   serverWebSearch: boolean;
+  /// Anthropic 格式的中转 / 网关也加提示缓存标记（cache_control）。官方地址总是加；别的地址默认不加，
+  /// 因为有的兼容服务不认这个字段会报 400
+  promptCache?: boolean | null;
   visionInput?: boolean | null;
   /// 由组织管理的条目（服务端叠加进来，只读，见 src/org/overlay.ts）：组织 ID 和名称。个人的条目没有这个字段
   managedBy?: { id: string; name: string } | null;

@@ -1346,7 +1346,7 @@ export class UserAgent extends DurableObject<Env> {
         if (org && demoAIRequest(req.method,org[2] ?? "")) {
           const company = await call<{id:string}>(directoryStub(this.env),"/internal/demo-company",{});
           if (org[1] !== company.id) return fail("演示组织仅供查看",403);
-          return await this.localized(await this.orgProxy(req,org[1],url));
+          return await this.localized(await this.orgProxy(req,org[1],url), req);
         }
         if (/^\/api\/(me|orgs|o)(?:\/|$)/.test(url.pathname))
           return await demoRead(this.env,req,url,sid,this.userId,this.caller());
@@ -1375,13 +1375,13 @@ export class UserAgent extends DurableObject<Env> {
       if (path === "/ws") return this.acceptSocket(req, sid);
       if (path === "/speech/stream") return this.acceptSpeechStream(req, url, sid);
       const om = /^\/o\/([^/]+)(\/.*)?$/.exec(path);
-      if (om) return await this.localized(await this.orgProxy(req, om[1], url));
-      return await this.localized(await this.route(req, path, url, sid));
+      if (om) return await this.localized(await this.orgProxy(req, om[1], url), req);
+      return await this.localized(await this.route(req, path, url, sid), req);
     } catch (e) {
       // 组织、目录返回的错误（权限、邀请失效等）：原样转给客户端
-      if (e instanceof InternalError || e instanceof ReplicaError) return this.localized(fail(e.message, e.status));
+      if (e instanceof InternalError || e instanceof ReplicaError) return this.localized(fail(e.message, e.status), req);
       console.error(e);
-      return this.localized(fail(publicMessage(e), 500));
+      return this.localized(fail(publicMessage(e), 500), req);
     } finally {
       // 重发、排队或请求失败时仍要安排必要的后台维护。
       if (sending && verified) this.ensureAlarm();
@@ -1396,8 +1396,10 @@ export class UserAgent extends DurableObject<Env> {
 
   /// 出口翻译：英文账号的 JSON 返回里，error 字段（出错消息，以及日历、邮箱、会议、运行记录里保存的出错原因）翻译成英文。
   /// 服务里照常写中文；中文账号原样返回
-  private async localized(res: Response): Promise<Response> {
-    const lang = this.lang;
+  private async localized(res: Response, req?: Request): Promise<Response> {
+    // 网页带上它正在显示的语言（账号没设置语言时网页按浏览器语言显示，和账号里的可能不一样）；没带的客户端按账号的
+    const shown = req?.headers.get("x-ardelva-lang");
+    const lang: Lang = shown === "en" || shown === "zh" ? shown : this.lang;
     if (lang === "zh" || !(res.headers.get("content-type") ?? "").startsWith("application/json")) return res;
     const text = await res.text();
     if (!/"(error|errors|notice|lastError|degraded|reason)":/.test(text)) return new Response(text, res);

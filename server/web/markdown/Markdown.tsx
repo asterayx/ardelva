@@ -3,7 +3,6 @@ import { createContext, isValidElement, memo, useContext, useEffect, useMemo, us
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
-import rehypeKatex from "rehype-katex";
 import { useCopyFeedback } from "../lib/useCopyFeedback";
 import { Check, Copy, Maximize2, NotebookPen, WrapText } from "lucide-react";
 import { HtmlFrame, HtmlViewer, SvgImage, looksLikeHtml, looksLikeSvg, svgPage } from "../ui/HtmlPreview";
@@ -27,13 +26,32 @@ export const MarkdownHost = createContext<{ alwaysWrapCode?: boolean; image?:(al
 
 /// Markdown 渲染：GFM（表格、任务列表、删除线、自动链接）+ 公式（KaTeX）+ 代码高亮（Shiki，按需加载）+ [[笔记]] 链接。
 /// 不渲染原始 HTML（react-markdown 默认行为），链接只允许 http(s)/mailto 等安全协议。
+// 公式渲染（KaTeX，约 75 kB gzip）只在正文里真的有公式时才下载；大多数对话用不到。
+// 下载完之前公式先按原样显示，完成后重画一次
+type RehypePlugin = typeof import("rehype-katex").default;
+let katex: RehypePlugin | null = null;
+let katexLoading: Promise<void> | null = null;
+const KATEX_OPTIONS = { throwOnError: false, strict: "ignore", trust: false, output: "htmlAndMathml" } as const;
+function useKatex(need: boolean): RehypePlugin | null {
+  const [, bump] = useState(0);
+  useEffect(() => {
+    if (!need || katex) return;
+    let live = true;
+    katexLoading ??= import("rehype-katex").then((m) => { katex = m.default; }, () => { katexLoading = null; });
+    void katexLoading.then(() => { if (live && katex) bump((n) => n + 1); });
+    return () => { live = false; };
+  }, [need]);
+  return need ? katex : null;
+}
+
 export const Markdown = memo(function Markdown({ text, className }: { text: string; className?: string }) {
   const source = useMemo(() => preprocessMath(text), [text]);
+  const math = useKatex(source.includes("$"));
   return (
     <div className={`md ${className ?? ""}`}>
       <ReactMarkdown
         remarkPlugins={[remarkGfm, [remarkMath, { singleDollarTextMath: true }], remarkWikiLinks]}
-        rehypePlugins={[[rehypeKatex, { throwOnError: false, strict: "ignore", trust: false, output: "htmlAndMathml" }], rehypeListNumbers]}
+        rehypePlugins={math ? [[math, KATEX_OPTIONS], rehypeListNumbers] : [rehypeListNumbers]}
         components={components}
       >
         {source}

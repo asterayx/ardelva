@@ -1171,7 +1171,7 @@ export class MemoryService {
       let user: ChatMessage | undefined;
       for (let i = msgs.length - 1; i >= 0; i--) if (msgs[i].role === "user") { user = msgs[i]; break; }
       if (!user || privateTurn(user.text)) return;
-      if (memory === this.memoryEpoch && st.autoMemory && !user.fromShare && user.origin !== "scheduled") await this.extract(convId, t, msgs, !!opts.untrusted);
+      if (memory === this.memoryEpoch && st.autoMemory && !user.fromShare && user.origin !== "scheduled" && !trivialTurn(user)) await this.extract(convId, t, msgs, !!opts.untrusted);
       if (!valid()) return;
       if (st.indexConversations) await this.indexLastExchange(convId, t, msgs, valid);
       if (!valid()) return;
@@ -2363,4 +2363,13 @@ export class MemoryService {
 
 function hit(id: string, kind: "memory" | "chunk", text: string, payload: { memory?: MemoryItem; chunk?: KnowledgeChunk }, vector: number): SearchHit {
   return { id, kind, ...payload, text, vector, keyword: 0, fused: 0, rerank: null, score: 0 };
+}
+
+/// 「好的」「谢谢」「继续」这类没有新信息的话：不值得为它单独请求一次模型来提取记忆
+export function trivialTurn(user: Pick<ChatMessage, "text" | "attachments">): boolean {
+  if (user.attachments?.length) return false;
+  const t = user.text.trim().replace(/[\s。．.！!？?～~,，、…]+/gu, "").toLowerCase();
+  if (!t) return true;
+  if ([...t].length > 8) return false;
+  return /^(好的?|好吧|好嘞|行|可以|嗯+|哦+|噢|对|是的?|没错|明白了?|知道了|了解|收到|谢谢你?|多谢|谢了|感谢|辛苦了?|继续|接着说?|然后呢?|还有吗|不用了|没事了?|算了|再见|拜拜|晚安|早安|你好|在吗|ok(ay)?|k|yes|yep|yeah|no|nope|sure|thanks?|thankyou|thx|ty|great|nice|cool|gotit|continue|goon|more|hi|hello|hey|bye)$/.test(t);
 }

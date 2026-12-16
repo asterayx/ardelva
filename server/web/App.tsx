@@ -1,7 +1,7 @@
 import { isAdmin } from "../src/org/model";
 import { SharedReader } from "./ui/LinkSharing";
 import { Component, Suspense, lazy, useEffect, useRef, useState, type FormEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
-import { Redirect, Route, Switch, useLocation } from "wouter";
+import { Link, Redirect, Route, Switch, useLocation } from "wouter";
 import { API, APIError, auth, finishSession, unauthorized } from "./lib/api";
 import { sync } from "./lib/sync";
 import { Sidebar } from "./ui/Sidebar";
@@ -22,7 +22,7 @@ import { restorePins } from "./lib/pins";
 import { restoreSidebar, useSidebar } from "./lib/sidebar";
 import { onShellOpen } from "./lib/shell";
 import symbol from "./symbol.svg";
-import { ToastHost } from "./ui/common";
+import { ToastHost, TopBar } from "./ui/common";
 
 // 笔记页带着编辑器（CodeMirror），用到时再加载。
 // 部署后文件名会变：开着的旧页面再去加载旧文件会失败，这时自动刷新一次换成新版本（10 秒内只刷一次，免得反复刷新）。
@@ -89,6 +89,17 @@ class PageBoundary extends Component<{ children: ReactNode; label: string; reset
 }
 
 /// 最外层：侧栏、菜单这些不属于任何页面的部分出错时，至少给出说明和刷新，不留一片空白
+function NotFound({ menu }: { menu: ReactNode }) {
+  return <>
+    <TopBar menu={menu} title="" />
+    <div className="welcome"><div>
+      <h2>{t("找不到这个页面")}</h2>
+      <p>{t("地址可能打错了，或者这个页面已经不在了。")}</p>
+      <Link className="btn" href="/chat">{t("回到首页")}</Link>
+    </div></div>
+  </>;
+}
+
 export class RootBoundary extends Component<{ children: ReactNode }, { error: unknown }> {
   state: { error: unknown } = { error: null };
   static getDerivedStateFromError(error: unknown) { return { error: error ?? new Error("unknown") }; }
@@ -287,6 +298,17 @@ function Shell({ onLogout, demoOrg, userEmail }: { onLogout: () => void | Promis
   const open = useSidebar((s) => s.drawer);
   const setOpen = useSidebar((s) => s.setDrawer);
   const [location] = useLocation();
+  // 浏览器标签页、历史记录里显示在哪一块（以前所有页面都叫 Ardelva，开几个标签分不清）
+  useEffect(() => {
+    const first = location.split("/")[1] ?? "";
+    const name = ({
+      notes: t("知识库"), tables: t("表格"), templates: t("模板"), skills: t("技能"), spaces: t("团队空间"),
+      plan: t("计划"), calendar: t("计划"), memory: t("记忆"), tasks: t("定时任务"), stats: t("运行统计"),
+      settings: t("设置"), translate: t("翻译"), members: t("成员"), usage: t("用量"), org: t("组织"), join: t("组织"),
+      c: t("助理"), chat: t("助理"), chats: t("全部对话"), "": t("助理"),
+    } as Record<string, string>)[first];
+    document.title = name ? `${name} · Ardelva` : "Ardelva";
+  }, [location]);
   const tree = useSidebar((s) => s.tree);
   useEffect(() => { setOpen(false); useSidebar.getState().setTree(false); }, [location, setOpen]);
   useEffect(() => { return watchRuns(); }, [demoOrg]);
@@ -359,7 +381,9 @@ function Shell({ onLogout, demoOrg, userEmail }: { onLogout: () => void | Promis
           <Route path="/org/:id">{(p) => <PageBoundary label={t("组织")} resetKey={location}>{demoOrg ? <DemoWorkspace org={demoOrg} menu={menu}/> : <OrgPage key={p.id} id={p.id} menu={menu} />}</PageBoundary>}</Route>
           <Route path="/join/:code">{(p) => <PageBoundary label={t("组织")} resetKey={location}><JoinPage key={p.code} code={p.code} menu={menu} /></PageBoundary>}</Route>
           <Route path="/c/:id">{(p) => <PageBoundary label={t("助理")} resetKey={location}><ConversationsPage mode="open" id={p.id.toUpperCase()} menu={menu} /></PageBoundary>}</Route>
-          <Route><PageBoundary label={t("助理")} resetKey={location}><ConversationsPage mode="home" menu={menu} /></PageBoundary></Route>
+          <Route path="/"><PageBoundary label={t("助理")} resetKey={location}><ConversationsPage mode="home" menu={menu} /></PageBoundary></Route>
+          {/* 打错或过期的地址：说清楚，不悄悄显示成首页 */}
+          <Route><NotFound menu={menu} /></Route>
         </Switch>
         <MobileTabs />
       </main>
