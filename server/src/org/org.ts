@@ -1,4 +1,5 @@
 import { CompanySkillRepository } from "./companySkills";
+import { shouldPromoteDefaultOwner } from "./defaultOwner";
 import { publicMessage } from "../limits";
 import { relevantPassages } from "../rag/compare";
 import { activeFact } from "./factPolicy";
@@ -273,6 +274,9 @@ export class Org extends DurableObject<Env> {
       this.ctx.storage.transactionSync(()=>this.spaces.deadlines());
       this.sql.exec("DELETE FROM audit WHERE at < ?", Date.now() - AUDIT_KEEP);
       this.sql.exec("DELETE FROM invites WHERE expires <= ?", Date.now());
+      // 很旧的文档历史版本（ORG_VERSION_KEEP_DAYS，默认 180 天；0 为永久保留）
+      const keep = this.env.ORG_VERSION_KEEP_DAYS === undefined || this.env.ORG_VERSION_KEEP_DAYS === "" ? 180 : Number(this.env.ORG_VERSION_KEEP_DAYS);
+      if (this.id && Number.isFinite(keep)) this.ctx.storage.transactionSync(() => this.spaces.pruneVersions(Date.now(), keep));
       // 每天核对成员，包括升级前可能漏写的移除记录。
       if (Number(this.kv("reconciled")) < Date.now() - 86400_000) {
         this.ctx.storage.transactionSync(() => {
@@ -448,7 +452,7 @@ export class Org extends DurableObject<Env> {
         const owner = this.env.DEFAULT_ORG_OWNER ? this.env.DEFAULT_ORG_OWNER === u.userId : this.ownerCount() === 0;
         const joined = this.ctx.storage.transactionSync(() => {
           if (row) {
-            if (owner && this.ownerCount() === 0 && row.role !== "owner") {
+            if (row.role !== "owner" && shouldPromoteDefaultOwner(this.env, u.userId, this.ownerCount())) {
               this.sql.exec("UPDATE members SET role='owner' WHERE user_id=?", u.userId);
               this.audit(u.userId, "member.role", u.userId, row.role + " → owner");
               this.notify([u.userId]);

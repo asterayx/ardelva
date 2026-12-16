@@ -55,9 +55,13 @@ export interface Env {
   DEFAULT_ORG?: string;
   /// 可选：默认组织的所有者（用户 ID）；不设置时第一个加入的人是所有者
   DEFAULT_ORG_OWNER?: string;
+  /// "1"：把 DEFAULT_ORG_OWNER 指定的账号恢复为默认组织的所有者，即使组织已有其他所有者（取回被占的组织）
+  DEFAULT_ORG_OWNER_RECOVER?: string;
   /// 可选：谁能建新组织：anyone / allowlist / off。白名单按服务端 userId 精确匹配
   ORG_SINGLE?: string;
   ORG_VECTOR_LIMIT?: string;
+  /// 团队文档的历史版本保留天数（默认 180；0 永久保留）。最近 100 版和第一版总是保留
+  ORG_VERSION_KEEP_DAYS?: string;
   MRAG_SHARD_MODE?: "shadow" | "exact";
   SHARDS?: DurableObjectNamespace<import("./rag/retrievalShard").RetrievalShard>;
   MRAG_COMPARE?: string;

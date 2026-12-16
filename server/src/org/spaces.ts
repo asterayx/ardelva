@@ -220,6 +220,21 @@ export class Spaces {
   }
   // Daily org alarm, plus immediate evaluation when a due date is entered.
   // Send one table-level notice per owner per batch, never copy the row into the inbox.
+  /// 清理很旧的历史版本：每次保存都存一份全文，从不删除的话活跃组织的库会一直涨。
+  /// 只删同时满足三条的：不是第一版、比当前版本落后 100 版以上（历史列表本来就只列最近 100 版）、
+  /// 早于 keepDays 天。当前版本、最近 100 版、近期的版本都留着。返回删掉的条数
+  pruneVersions(now: number, keepDays: number): number {
+    if (!(keepDays > 0)) return 0;
+    const before = now - keepDays * 86400_000;
+    const n = this.db.exec<{ n: number }>(
+      `SELECT COUNT(*) n FROM space_versions WHERE rev > 1 AND modified < ?
+       AND rev < (SELECT i.rev FROM space_items i WHERE i.id = space_versions.item) - 100`, before).one().n;
+    if (n) this.db.exec(
+      `DELETE FROM space_versions WHERE rev > 1 AND modified < ?
+       AND rev < (SELECT i.rev FROM space_items i WHERE i.id = space_versions.item) - 100`, before);
+    return n;
+  }
+
   deadlines(item?: string) {
     const now = Date.now();
     const day = (plus: number) => new Date(now + plus * 812800000).toISOString().slice(0, 10);
@@ -1182,8 +1197,9 @@ export class Spaces {
             "内容已更改，请刷新",
             409,
           );
-          const base = this.version(id, b.rev);
-          const result = merge3(base, text, next);
+          // 基于的那一版已经被清理（落后 100 版以上且很久以前）：没法合并，按冲突处理，把当前内容给客户端
+          const base = this.db.exec<{ text: string }>("SELECT text FROM space_versions WHERE item=? AND rev=?", id, b.rev).toArray()[0]?.text;
+          const result = base === undefined ? { ok: false as const } : merge3(base, text, next);
           if (!result.ok) throw new SpaceError("同一段内容已被修改", 409, { current: text, rev: item.rev });
           next = content(result.text);
           merged = true;
