@@ -90,6 +90,7 @@ export interface NotesDeps {
   /// 在沙盒里把排好的笔记生成 PDF（没有沙盒时不提供，网页退回浏览器打印）；失败返回 null
   pdf?: (job: PrintJob, files: { name: string; data: Uint8Array }[]) => Promise<Uint8Array | null>;
   /// 设置里的品牌（导出 PDF 用）和读品牌 Logo 文件
+  resolveBrand?: () => Promise<import("../notes/brandChoice").BrandSource>;
   brand?: () => BrandConfig | null;
   brandLogo?: (ref: LogoRef) => Promise<Uint8Array | null>;
   /// 后台导出 PDF（见 pdfexports.ts）：状态变了广播、完成后推送给不在线的发起设备、有新任务时安排处理
@@ -1826,7 +1827,8 @@ export class NotesService {
     const byPath = new Map(all.map((x) => [x.path, x]));
     const deps: Record<string, string | null> = {};
     const use = (p: string) => { const x = byPath.get(p); deps[p] = x?.hash ?? null; return x; };
-    const brand = this.d.brand?.() ?? null;
+    const source = await this.d.resolveBrand?.();
+    const brand = source ? source.brand : this.d.brand?.() ?? null;
     const today = this.today();
     const viewVersion = this.d.viewVersion?.();
     const { job, files } = await buildPrintJob({
@@ -1839,7 +1841,7 @@ export class NotesService {
         return obj ? new Uint8Array(await obj.arrayBuffer()) : null;
       },
       brand,
-      readLogo: this.d.brandLogo,
+      readLogo: source?.readLogo ?? this.d.brandLogo,
     });
     const pdf = await this.d.pdf(job, files);
     if (!pdf) throw new Error("生成 PDF 失败，请稍后再试");
@@ -1847,6 +1849,10 @@ export class NotesService {
   }
 
   /// 现在的指纹（deps：上次生成时读到的路径）
+  async currentPdfBrandKey() {
+    return this.d.resolveBrand ? brandKey((await this.d.resolveBrand()).brand) : undefined;
+  }
+
   private pdfFingerprint(id: string, deps: string[]): PdfFingerprint | null {
     const note = this.byId(id);
     if (!note || note.deleted) return null;

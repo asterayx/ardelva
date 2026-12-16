@@ -58,6 +58,7 @@ import { pinFolderSettings } from "./notes/lang";
 import { NotesService } from "./notes";
 import { RecentService } from "./recent";
 import { SkillsService } from "./skills";
+import { selectBrand, type BrandSource, type PublishedBrand } from "./notes/brandChoice";
 import { BrandLogos } from "./brandlogo";
 import { brandOf, findBrandPage, importBrandPage, normalizeBrand } from "./notes/brand";
 import { DEFAULT_AUDIO_IMPORT_MB, MeetingService } from "./meetings";
@@ -253,8 +254,8 @@ export class UserAgent extends DurableObject<Env> {
       read: (id) => this.memory.noteRead(id),
       timeZone: () => this.timeZone(),
       settings: () => noteSettings(this.store.config().settings),
-      brand: () => brandOf(this.store.config().settings),
-      brandLogo: (ref) => this.brandLogos.read(ref),
+      brand: () => selectBrand(this.store.config().settings,"").brand,
+      resolveBrand: () => this.defaultBrand(false),
       objectId: () => this.ctx.id.toString(),
       // 笔记附件的解析结果单独放在 notes-x/ 下：引用它的对话被删除时不跟着删
       pdf: env.SANDBOX ? (job, files) => renderPDF(this.attachmentDeps(`u/${this.userId}/tmp/`), job, files, this.timeZone()) : undefined,
@@ -313,8 +314,7 @@ export class UserAgent extends DurableObject<Env> {
     }));
     this.getSkills = lazyService(() => new SkillsService({
       sql: ctx.storage.sql, bucket: env.FILES, notes: this.notes, sandbox: env.SANDBOX ? defaultSandboxGetter : null,
-      brand: () => brandOf(this.store.config().settings),
-      brandLogo: (ref) => this.brandLogos.read(ref),
+      resolveBrand: () => this.defaultBrand(true),
     }));
     this.getMeetings = lazyService(() => new MeetingService({
       sql: ctx.storage.sql,
@@ -387,6 +387,25 @@ export class UserAgent extends DurableObject<Env> {
   }
 
   // MARK: 公共能力
+
+  private async defaultBrand(skill: boolean): Promise<BrandSource> {
+    const settings = this.store.config().settings;
+    const id = settings.defaultBrand;
+    if (id && ORG_ID.test(id) && orgsEnabled(this.env)) {
+      const stub = orgStub(this.env,id);
+      const get = (suffix:string) => stub.fetch(`https://do/api/o/${id}/brand${suffix}`,{headers:callerHeaders(this.caller())});
+      const response = await get("");
+      if (response.status === 403 || response.status === 404) return {brand:null};
+      if (!response.ok) throw Error("无法读取组织品牌");
+      const published = await response.json<PublishedBrand>();
+      const {brand} = selectBrand(settings,"",published,undefined,skill);
+      return {brand,readLogo:async ref=>{
+        const file = await get("/logo/"+ref.hash);
+        return file.ok ? new Uint8Array(await file.arrayBuffer()) : null;
+      }};
+    }
+    return {brand:selectBrand(settings,"",undefined,undefined,skill).brand,readLogo:ref=>this.brandLogos.read(ref)};
+  }
 
   private get demoVisitor() { return isDemoVisitor(this.env,this.userId); }
   private get demoPersonalAccount() {
@@ -465,6 +484,10 @@ export class UserAgent extends DurableObject<Env> {
   private async orgProxy(req: Request, orgId: string, url: URL): Promise<Response> {
     if (!orgsEnabled(this.env) || !ORG_ID.test(orgId)) return fail("组织不存在", 404);
     const headers = new Headers(callerHeaders(this.caller()));
+    if (url.pathname.includes("/pdf/")) {
+      const choice = this.store.config().settings.defaultBrand;
+      if (choice === "none" || choice === orgId) headers.set("x-brand-default",choice);
+    }
     if (this.demoVisitor) headers.set("x-demo-read","1");
     const type = req.headers.get("content-type");
     if (type) headers.set("content-type", type);
@@ -1522,6 +1545,7 @@ export class UserAgent extends DurableObject<Env> {
           const cur = this.store.config();
           const settings = { ...rest.settings, timeZone: cur.settings.timeZone };
           // 旧版 iOS 不认识品牌设置：没带上时保留原来的
+          settings.defaultBrand = cur.settings.defaultBrand;
           if (rest.settings?.brand) settings.brand = normalizeBrand(rest.settings.brand);
           else if (cur.settings.brand) settings.brand = cur.settings.brand;
           for (const key of obsoleteSecrets(cur, { ...emptyConfig(), ...rest })) this.store.setSecretRaw(key, null);

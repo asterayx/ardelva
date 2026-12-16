@@ -69,6 +69,7 @@ interface Deps {
   sandbox?: SandboxGetter | null;
   fetch?: typeof fetch;
   /// 设置里的品牌（设置 → 品牌）和读 Logo 文件：加载内置的「品牌」技能时附上，Logo 复制进沙盒
+  resolveBrand?: () => Promise<import("../notes/brandChoice").BrandSource>;
   brand?: () => BrandConfig | null;
   brandLogo?: (ref: LogoRef) => Promise<Uint8Array | null>;
 }
@@ -270,7 +271,7 @@ export class SkillsService {
       .map(({ rel, e }) => ({ rel, read: () => this.bytesOf(e) }));
     // 内置的「品牌」技能：附上设置里的品牌（颜色、字体、公司名、THEME），Logo 复制成 refs/logo-light.<扩展名>、refs/logo-dark.<扩展名>
     const brandDir = this.builtinFolder("brand");
-    if (brandDir && pathKey(s.folder) === pathKey(brandDir)) copies.push(...this.brandSection(lines, s.folder));
+    if (brandDir && pathKey(s.folder) === pathKey(brandDir)) copies.push(...await this.brandSection(lines, s.folder));
     const getter = this.d.sandbox;
     if (getter && ctx.env?.SANDBOX) {
       try {
@@ -296,8 +297,9 @@ export class SkillsService {
   }
 
   /// 「品牌」技能加载时附上的「设置里的品牌」一节；返回要复制进沙盒的 Logo 文件
-  private brandSection(lines: string[], folder: string): { rel: string; read: () => Promise<Uint8Array | null> }[] {
-    const b = this.d.brand?.() ?? null;
+  private async brandSection(lines: string[], folder: string) {
+    const source = await this.d.resolveBrand?.();
+    const b = source ? source.brand : this.d.brand?.() ?? null;
     if (!brandHasContent(b)) {
       const f = withDefaultFonts(undefined);
       lines.push("", "## 设置里的品牌", "", "「设置 → 品牌」里还没有填品牌资料（颜色、Logo）。",
@@ -317,7 +319,7 @@ export class SkillsService {
     const copies: { rel: string; read: () => Promise<Uint8Array | null> }[] = [];
     for (const [k, label] of [["light", "浅色背景用（白底页面、PDF、Word）"], ["dark", "深色背景用（深色封面、深色版式）"]] as const) {
       const ref = b.logo[k];
-      const read = this.d.brandLogo;
+      const read = source?.readLogo ?? this.d.brandLogo;
       if (!ref || !read) continue;
       const rel = `refs/logo-${k}.${LOGO_TYPES[ref.mime]}`;
       copies.push({ rel, read: () => read(ref) });
