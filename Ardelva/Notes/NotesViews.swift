@@ -364,7 +364,9 @@ struct NotesFolderView: View {
             .task(id: query) {
                 try? await Task.sleep(for: .milliseconds(250))
                 guard !Task.isCancelled else { return }
-                searchHits = notes.search(query)
+                let hits = await notes.search(query)
+                guard !Task.isCancelled else { return }
+                searchHits = hits
                 searchedQuery = query
             }
         if selectedOrg == nil && hits.isEmpty && searchedQuery == query { Text("个人笔记中没有匹配项").foregroundStyle(Theme.tertiaryInk) }
@@ -2256,12 +2258,16 @@ struct BacklinksSheet: View {
     let path: String
     var onOpen: (String) -> Void
     @Environment(NotesStore.self) private var notes
+    /// 后台查出来的结果；nil 是还在查
+    @State private var found: [NotesStore.Backlink]?
 
     var body: some View {
         NavigationStack {
-            let links = notes.backlinks(to: path)
+            let links = found ?? []
             List {
-                if links.isEmpty {
+                if found == nil {
+                    ProgressView().frame(maxWidth: .infinity)
+                } else if links.isEmpty {
                     Text(path.lowercased().hasSuffix(".md")
                          ? String(localized: "还没有其他笔记链接到这里。在别的笔记里写 [[\(NotePaths.baseName(path))]] 就会出现在这里。")
                          : String(localized: "还没有笔记引用这个附件。在笔记里写 [[\((path as NSString).lastPathComponent)]] 或 ![[\((path as NSString).lastPathComponent)]] 就会出现在这里。"))
@@ -2278,6 +2284,7 @@ struct BacklinksSheet: View {
             }
             .navigationTitle("反向链接")
             .navigationBarTitleDisplayMode(.inline)
+            .task(id: path) { found = await notes.backlinks(to: path) }
         }
     }
 }

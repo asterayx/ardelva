@@ -25,6 +25,7 @@ let package = Package(
                 "Core/JSCore.swift",
                 "Core/LinuxCompat.swift",
                 "Notes/NotePaths.swift",
+                "Notes/NoteIndex.swift",
                 "Notes/LibraryLevel.swift",
                 "Notes/NoteLang.swift",
                 "Notes/NoteTodo.swift",
@@ -61,6 +62,7 @@ let package = Package(
                 "LocalNotesTests.swift",
                 "NoteSyncTests.swift",
                 "SpeechCutterFixtureTests.swift",
+                "NoteIndexTests.swift",
             ],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),

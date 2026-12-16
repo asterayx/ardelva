@@ -152,6 +152,8 @@ final class NotesStore {
     @ObservationIgnored private var syncTask: Task<Void, Never>?
 
     let root: URL
+    /// 正文的后台索引：搜索、反向链接、全部标签都走它，不在主线程读全库
+    @ObservationIgnored let index: NoteIndex
     /// 同步用的文件读写（规则在 server/core/sync.ts，见 NoteSync）
     @ObservationIgnored private var syncFiles: NoteSync.Files
     private let stateURL: URL
@@ -160,6 +162,7 @@ final class NotesStore {
     init() {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         root = docs.appendingPathComponent("笔记", isDirectory: true)
+        index = NoteIndex(root: root)
         syncFiles = NoteSync.Files.folder(root, sha256: NotesStore.sha256)
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         try? FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
@@ -201,6 +204,7 @@ final class NotesStore {
         items = found.values.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
         childIndex = nil
         NotificationCenter.default.post(name: .localNotesChanged, object: nil)
+        refreshTagIndex()
     }
 
     /// 只更新刚写过的这一项（编辑器每次自动保存都会走到这里，笔记多时重扫整个文件夹要一秒多）。
@@ -215,6 +219,7 @@ final class NotesStore {
         items[i] = Item(path: p, isDir: false, size: v.fileSize ?? 0, modified: v.contentModificationDate ?? .distantPast)
         childIndex = nil
         NotificationCenter.default.post(name: .localNotesChanged, object: nil)
+        refreshTagIndex()
     }
 
     nonisolated private static func scan(_ root: URL) -> [String: Item] {
@@ -449,6 +454,25 @@ final class NotesStore {
 
     // MARK: 标签
 
+    /// 索引要用的文件清单
+    var indexFiles: [NoteIndex.File] {
+        items.filter { !$0.isDir }.map { NoteIndex.File(path: $0.path, isMarkdown: $0.isMarkdown, modified: $0.modified) }
+    }
+
+    /// 文件夹有变化后在后台重算每篇笔记的标签（只重读改过的那几篇），算完再交给界面
+    private func refreshTagIndex() {
+        let files = indexFiles, index = self.index
+        tagTask?.cancel()
+        tagTask = Task { [weak self] in
+            let tags = await index.tags(in: files)
+            guard !Task.isCancelled else { return }
+            self?.tagIndex = tags
+        }
+    }
+    @ObservationIgnored private var tagTask: Task<Void, Never>?
+    /// 每篇笔记的标签（后台算好的；「全部标签」和「某个标签下的笔记」用它，不逐篇读盘）
+    private(set) var tagIndex: [String: [String]] = [:]
+
     @ObservationIgnored private var tagCache: [String: (Date, [String])] = [:]
 
     /// 一篇笔记的标签（按修改时间缓存）
@@ -464,9 +488,9 @@ final class NotesStore {
     func allTags() -> [String: Int] {
         var count: [String: Int] = [:]
         var display: [String: String] = [:]
-        for p in markdownPaths {
+        for (_, list) in tagIndex {
             var seen = Set<String>()
-            for t in tags(p) {
+            for t in list {
                 let parts = t.split(separator: "/").map(String.init)
                 for i in parts.indices {
                     let full = parts[...i].joined(separator: "/")
@@ -482,7 +506,7 @@ final class NotesStore {
     /// 带这个标签（或下级标签）的笔记，最近修改的在前
     func notes(withTag tag: String) -> [Item] {
         let t = tag.lowercased()
-        return items.filter { $0.isMarkdown && tags($0.path).contains { $0.lowercased() == t || $0.lowercased().hasPrefix(t + "/") } }
+        return items.filter { $0.isMarkdown && (tagIndex[$0.path] ?? []).contains { $0.lowercased() == t || $0.lowercased().hasPrefix(t + "/") } }
             .sorted { $0.modified > $1.modified }
     }
 
@@ -1008,55 +1032,17 @@ final class NotesStore {
 
     // MARK: 链接、搜索
 
-    struct Backlink: Identifiable {
-        var path: String
-        var lines: [String]
-        var id: String { path }
+    typealias Backlink = NoteIndex.Backlink
+    typealias SearchHit = NoteIndex.SearchHit
+
+    /// 哪些笔记链接到了 path（在后台查）
+    func backlinks(to path: String) async -> [Backlink] {
+        await index.backlinks(to: path, in: indexFiles)
     }
 
-    /// 哪些笔记链接到了 path
-    func backlinks(to path: String) -> [Backlink] {
-        let paths = markdownPaths
-        let key = NotePaths.linkKey(path)
-        // 附件：按全部附件的路径解析链接（[[x.html]]、![[图.png]]）
-        let isNote = path.lowercased().hasSuffix(".md")
-        let targets = isNote ? paths : items.filter { !$0.isDir && !$0.isMarkdown }.map(\.path)
-        var out: [Backlink] = []
-        for p in paths where p != path {
-            let text = read(p)
-            guard text.contains("[[") else { continue }
-            let hits = NotePaths.parseLinks(text).filter { NotePaths.linkKey($0.target) == key && NotePaths.resolve($0.target, in: targets, from: p) == path }
-            guard !hits.isEmpty else { continue }
-            let lines = text.split(separator: "\n").map(String.init).filter { l in hits.contains { l.contains($0.target) } }
-            out.append(Backlink(path: p, lines: Array(lines.map { $0.trimmingCharacters(in: .whitespaces) }.prefix(3))))
-        }
-        return out
-    }
-
-    struct SearchHit: Identifiable {
-        var path: String
-        var snippet: String
-        var id: String { path }
-    }
-
-    func search(_ query: String) -> [SearchHit] {
-        let words = query.lowercased().split(whereSeparator: { $0.isWhitespace }).map(String.init)
-        guard !words.isEmpty else { return [] }
-        var out: [(SearchHit, Int)] = []
-        for it in items where !it.isDir {
-            let text = it.isMarkdown ? read(it.path) : ""
-            let hay = (it.path + "\n" + text).lowercased()
-            guard words.allSatisfy({ hay.contains($0) }) else { continue }
-            let score = words.reduce(0) { $0 + (it.path.lowercased().contains($1) ? 10 : 1) }
-            var snippet = String(text.prefix(100))
-            if let r = text.range(of: words[0], options: .caseInsensitive) {
-                let start = text.index(r.lowerBound, offsetBy: -30, limitedBy: text.startIndex) ?? text.startIndex
-                let end = text.index(r.upperBound, offsetBy: 70, limitedBy: text.endIndex) ?? text.endIndex
-                snippet = (start > text.startIndex ? "…" : "") + text[start..<end]
-            }
-            out.append((SearchHit(path: it.path, snippet: snippet.replacingOccurrences(of: "\n", with: " ")), score))
-        }
-        return out.sorted { $0.1 > $1.1 }.map(\.0).prefix(50).map { $0 }
+    /// 搜索路径和正文（在后台查；调用的任务被取消时提前结束，返回空）
+    func search(_ query: String) async -> [SearchHit] {
+        await index.search(query, in: indexFiles)
     }
 
     // MARK: 存为笔记（对话 → Markdown）
@@ -1166,6 +1152,8 @@ final class NotesStore {
                 taskCache.removeAll()
                 pageCache.removeAll()
                 tagCache.removeAll()
+                tagIndex = [:]
+                Task { [index] in await index.reset() }
                 iconCache.removeAll()
                 excerptMemo.removeAll()
                 excerptPending.removeAll()
