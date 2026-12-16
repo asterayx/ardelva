@@ -1695,6 +1695,10 @@ export class UserAgent extends DurableObject<Env> {
             const r = this.runner.start(id, msg, "user", msg.context?.local ? evidence : undefined, library);
             return "error" in r ? json({ error: r.error, code: r.code }, 409) : json(r);
           }
+          case "retry": {
+            const r = this.runner.retry(id);
+            return "error" in r ? json({ error: r.error }, 409) : json(r);
+          }
           case "cancel":
             this.runner.cancel(id);
             return json({ ok: true });

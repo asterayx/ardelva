@@ -1,6 +1,7 @@
 import { isChatUpload, uploadKey } from "./attach/keys";
 import type { SandboxHandle } from "./tools/sandbox";
 import { preferredSearch } from "./tools/parallel";
+import { stepRetryable } from "./llm/core";
 import { inputBudget } from "./llm/budget";
 import { DIRECT_IMAGE_LIMIT } from "./llm/pages";
 import { completeAnswer } from "./llm/ending";
@@ -173,6 +174,39 @@ export class Runner {
       pending: [], calls: [], results: {}, updatedAt: Date.now(), logId, trigger,
     };
     if(localEvidence)this.deviceInputs.set(convId,localEvidence);
+    this.store.saveRun(run);
+    this.store.saveRunLog({
+      id: logId, convId, trigger, model: this.currentProvider()?.model ?? "", startedAt: Date.now(), endedAt: null,
+      status: "running", steps: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, firstTokenMs: null,
+      llmMs: 0, toolMs: 0, error: null, stepDetails: [],
+    });
+    this.h.emit({ type: "run", convId, run });
+    this.toolCache.delete(convId);
+    this.h.schedule();
+    return { ok: true };
+  }
+
+  /// 上一次任务出错结束后，从最后一条用户消息重新开始，不新增用户消息
+  retry(convId: string): { ok: true } | { error: string } {
+    if (this.store.run(convId)) return { error: this.t("这个对话已经有任务在进行") };
+    const msgs = this.store.messages(convId);
+    const last = msgs.at(-1);
+    let at = msgs.length - 1;
+    while (at >= 0 && !(msgs[at].role === "user" && !msgs[at].isNote)) at--;
+    if (!last?.isNote || last.noteKind !== "error" || at < 0) return { error: this.t("没有可以重试的任务") };
+    const user = msgs[at];
+    // 绑定了文档版本、表格选区或本机内容的提问要带着最新的版本重新发送
+    if (user.context?.revisions || user.context?.table || user.context?.local) return { error: this.t("请重新发送这条消息") };
+    this.store.deleteMessage(last.id);
+    this.h.emit({ type: "message_deleted", convId, messageId: last.id });
+    const logId = crypto.randomUUID().toUpperCase();
+    const trigger = user.origin === "scheduled" ? "scheduled" : "user";
+    const run: RunRecord = {
+      budgetTurn: { id: user.id },
+      // 出错前这一轮可能已经读过外部内容：按读过处理，有副作用的工具仍要确认
+      convId, state: "running", step: 0, tainted: !!this.store.conversation(convId)?.imported || msgs.slice(at).some((m) => m.role === "tool"),
+      status: this.t("准备中…"), pending: [], calls: [], results: {}, updatedAt: Date.now(), logId, trigger,
+    };
     this.store.saveRun(run);
     this.store.saveRunLog({
       id: logId, convId, trigger, model: this.currentProvider()?.model ?? "", startedAt: Date.now(), endedAt: null,
@@ -452,6 +486,7 @@ export class Runner {
     const canReadUploads = withoutUploads.length !== specs.length;
     let hasUploads = canReadUploads && uploads.size > 0;
 
+    let stepRetries = 0;
     for (;;) {
       if (signal.aborted) return;
       run = this.store.run(convId);
@@ -515,6 +550,17 @@ export class Runner {
       } catch (e) {
         // 对话已经被删掉（删除时会中断任务）：什么都不写，免得留下没有对话的消息
         if (signal.aborted && !this.store.conversation(convId)) return;
+        // 输出途中断开、服务过载：这一步还没有执行任何工具，整步重发不会重复副作用。
+        // 已经显示的半截文字撤掉，重发后重新输出
+        if (!signal.aborted && stepRetries < STEP_RETRIES && stepRetryable(e, firstToken !== null)) {
+          stepRetries += 1;
+          this.store.deleteMessage(placeholder.id);
+          this.h.emit({ type: "message_deleted", convId, messageId: placeholder.id });
+          this.logStep(convId, provider, t0, firstToken, null, effort);
+          this.setStatus(run, `连接中断，正在重试（${stepRetries}/${STEP_RETRIES}）…`);
+          try { await abortableSleep(1500 * stepRetries, signal); } catch { return; }
+          continue;
+        }
         // 中断时保留已经输出的文字（按普通文本保存，下次回传不带原始 blocks）
         if (streamed) {
           const partial = { ...placeholder, isError:true, text: streamed, sourceFormat: null };
@@ -526,9 +572,10 @@ export class Runner {
         }
         if (signal.aborted) return;
         this.logStep(convId, provider, t0, firstToken, null, effort);
-        this.note(convId, `请求失败：${(e as Error)?.message ?? e}`);
+        this.note(convId, `请求失败：${(e as Error)?.message ?? e}`, "error");
         return this.finish(convId, "error", String((e as Error)?.message ?? e));
       }
+      stepRetries = 0;
       this.logStep(convId, provider, t0, firstToken ?? (Date.now() - t0), result, effort);
 
       const msg: ChatMessage = {
@@ -1066,7 +1113,7 @@ Time zone: ${this.timeZone()}`;
     let sum = this.store.summary(convId);
     let rows = this.store.indexedMessages(convId, sum.upto);
     let history = prepare(rows.map((r) => r.message));
-    if (estimateTokens(history) <= budget) return shrinkOldToolResults(history);
+    if (estimateTokens(history) <= budget) return shrinkOldToolResults(history, budget);
 
     // 压缩：保留最近约 40% 预算的消息（在用户消息处切开，保证工具调用和结果成对）
     const run = this.store.run(convId);
@@ -1099,7 +1146,7 @@ Time zone: ${this.timeZone()}`;
         history = prepare(rows.slice(cut).map((r) => r.message));
       }
     }
-    return shrinkOldToolResults(history);
+    return shrinkOldToolResults(history, budget);
   }
 
   private async summarize(previous: string | null, msgs: ChatMessage[], signal: AbortSignal): Promise<string> {
@@ -1192,6 +1239,13 @@ Time zone: ${this.timeZone()}`;
   }
 }
 
+/// 一步模型请求失败后最多整步重发几次
+const STEP_RETRIES = 2;
+const abortableSleep = (ms: number, signal: AbortSignal) => new Promise<void>((resolve, reject) => {
+  const t = setTimeout(resolve, ms);
+  signal.addEventListener("abort", () => { clearTimeout(t); reject(new Error("aborted")); }, { once: true });
+});
+
 /// 工具要交给客户端执行；args 有值时换用这份参数
 class Delegated { constructor(public args?: Record<string, unknown>) {} }
 
@@ -1269,16 +1323,25 @@ export function estimateTokens(msgs: ChatMessage[]): number {
   return n;
 }
 
-/// 较早步骤的工具结果只保留开头（最近两步的完整保留）
-function shrinkOldToolResults(history: ChatMessage[]): ChatMessage[] {
+const TOOL_RESULT_KEEP = 2000;
+const shortResult = (m: ChatMessage): ChatMessage =>
+  ({ ...m, text: m.text.slice(0, TOOL_RESULT_KEEP) + `\n…[较早的工具结果已截断，原长度 ${m.text.length} 字符]` });
+
+/// 以前各轮的工具结果只保留开头；当前这一轮（最后一条用户消息之后）的完整保留。
+/// 这样同一轮的工具循环里，已经发给模型的内容不会再变，服务商的前缀缓存每一步都能命中；
+/// 只有当前这一轮自己就超出预算时，才退回到「只完整保留最近两步」。
+export function shrinkOldToolResults(history: ChatMessage[], budget = Infinity): ChatMessage[] {
+  let turn = 0;
+  for (let i = history.length - 1; i >= 0; i--) {
+    if (history[i].role === "user" && !history[i].isNote) { turn = i; break; }
+  }
+  const out = history.map((m, i) => (i < turn && m.role === "tool" && m.text.length > TOOL_RESULT_KEEP ? shortResult(m) : m));
+  if (estimateTokens(out) <= budget) return out;
   let assistantSeen = 0;
-  const out = [...history];
-  for (let i = out.length - 1; i >= 0; i--) {
+  for (let i = out.length - 1; i >= turn; i--) {
     const m = out[i];
     if (m.role === "assistant") assistantSeen++;
-    if (m.role === "tool" && assistantSeen >= 2 && m.text.length > 2000) {
-      out[i] = { ...m, text: m.text.slice(0, 2000) + `\n…[较早的工具结果已截断，原长度 ${m.text.length} 字符]` };
-    }
+    if (m.role === "tool" && assistantSeen >= 2 && m.text.length > TOOL_RESULT_KEEP) out[i] = shortResult(m);
   }
   return out;
 }

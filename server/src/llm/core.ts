@@ -115,6 +115,7 @@ const sleep = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve, 
 /// 发请求；429 / 5xx / 网络错误时指数退避重试（只在拿到响应头之前重试，流式输出开始后不重试）
 export async function fetchWithRetry(url: string, init: RequestInit, signal?: AbortSignal, attempts = 4, beforeSend?: CompleteOptions["beforeSend"]): Promise<Response> {
   let lastErr: unknown;
+  let timeouts = 0;
   for (let i = 0; i < attempts; i++) {
     if (signal?.aborted) throw signal.reason ?? new Error("aborted");
     // A policy failure must not be interpreted as a retryable transport error.
@@ -147,12 +148,25 @@ export async function fetchWithRetry(url: string, init: RequestInit, signal?: Ab
       if (e instanceof NetGuardError) throw new LLMError(e.message);
       if (signal?.aborted) throw e;
       lastErr = e;
+      // 等了很久都没有响应头：只再试一次，不让用户等上十几分钟才看到失败
+      if (e instanceof LLMError && e.status === 0 && ++timeouts > 1) break;
       if (i === attempts - 1) break;
       await sleep(1000 * 2 ** i + Math.random() * 300, signal);
     }
   }
-  if (lastErr instanceof Error) throw lastErr;
-  throw new LLMError(String(lastErr));
+  // 这里已经重试过几次：标记出来，调用方不再把同一个请求整步重发
+  if (lastErr instanceof Error) throw Object.assign(lastErr, { exhausted: true });
+  throw Object.assign(new LLMError(String(lastErr)), { exhausted: true });
+}
+
+/// 一步模型请求失败后，整步重发有没有意义：流式输出中途断开、服务过载、长时间没有输出时值得再试；
+/// 请求本身被拒绝（参数、额度、策略），或者发请求时已经重试过几次的，不再重发。
+/// started：这一步是否已经收到过输出（收到过说明是输出途中断开的）
+export function stepRetryable(e: unknown, started: boolean): boolean {
+  if ((e as { exhausted?: boolean } | null)?.exhausted) return false;
+  if (e instanceof LLMError) return e.retryable;
+  if (e instanceof NetGuardError) return false;
+  return started && e instanceof Error;
 }
 
 /// 等响应头、流式输出两次数据之间最多等多久（推理模型思考时也会定期发数据或 ping）
@@ -166,7 +180,7 @@ export async function readSSE(resp: Response, handle: (payload: string) => void,
   const read = () => new Promise<ReadableStreamReadResult<string>>((resolve, reject) => {
     const t = setTimeout(() => {
       reader.cancel().catch(() => undefined);
-      reject(new LLMError(`模型服务 ${Math.round(idleMs / 1000)} 秒没有输出，已中断`));
+      reject(new LLMError(`模型服务 ${Math.round(idleMs / 1000)} 秒没有输出，已中断`, 0, true));
     }, idleMs);
     reader.read().then((r) => { clearTimeout(t); resolve(r); }, (e) => { clearTimeout(t); reject(e); });
   });

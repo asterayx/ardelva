@@ -201,7 +201,8 @@ export interface ChatMessage {
   isError: boolean;
   isNote: boolean;
   fromShare?: boolean;
-  noteKind?: "max_steps";
+  /// max_steps：到了步数上限，可以回复「继续」；error：任务出错结束，可以重试（POST /conversations/:id/retry）
+  noteKind?: "max_steps" | "error";
   /// 只有可写回编辑器的完整回答才携带原始用户消息 id。
   noteEditFor?: string;
   createdTable?: { id: string; name: string };

@@ -7,7 +7,7 @@ import { draftSlot } from "../lib/drafts";
 import { HtmlCard, isHtmlFile } from "./HtmlPreview";
 import { Link, useLocation } from "wouter";
 import {
-  Table2, ArrowDown, Square, Plus, ChevronRight, ChevronDown, Info, AlarmClock, FileText, Download, X, Loader2,
+  Table2, ArrowDown, Square, Plus, ChevronRight, ChevronDown, Info, CircleAlert, AlarmClock, FileText, Download, X, Loader2,
   MoreHorizontal, Pencil, Trash2, ShieldCheck, Smartphone, NotebookPen, Copy, Check, TextCursorInput,
 } from "lucide-react";
 import { MicButton, voiceStatus } from "./Voice";
@@ -271,6 +271,7 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
             {t("继续")}
           </button>
         )}
+        {id && !run && last?.isNote && last.noteKind === "error" && <RetryRun convId={id} />}
         {queued.map((q) => (
           <div key={q.id} className="msg-user">
             <div className="bubble" style={{ opacity: 0.7 }}>{q.text}</div>
@@ -303,8 +304,24 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
   );
 }
 
+/// 任务出错结束后的「重试」：从最后一条用户消息重新开始，不重复发送
+function RetryRun({ convId }: { convId: string }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  return (
+    <div className="run-retry">
+      <button className="btn primary sm" disabled={busy} onClick={() => {
+        setBusy(true); setError("");
+        API.retry(convId).catch((e) => setError((e as Error).message)).finally(() => setBusy(false));
+      }}>{t("重试")}</button>
+      {error && <span className="error-text" role="alert">{error}</span>}
+    </div>
+  );
+}
+
 const MessageRow = memo(function MessageRow({ m, convId, onImage, onInsert }: { m: ChatMessage; convId?: string; onImage: (url: string) => void; onInsert?: (text: string) => void }) {
   if (m.isNote) {
+    if (m.noteKind === "error") return <div className="msg-note msg-note-error" role="alert"><CircleAlert size={15} /><Markdown text={m.text} className="note-md" /></div>;
     return <div className="msg-note"><Info size={14} /><Markdown text={m.text} className="note-md" /></div>;
   }
   if (m.role === "user") {

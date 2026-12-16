@@ -34,6 +34,7 @@ const toolChunks = (calls) => [
   { choices: [{ delta: {}, finish_reason: "tool_calls" }] },
 ];
 
+let dropped = 0, rejected = 0;
 const llm = http.createServer((req, res) => {
   if (req.url === "/page") { res.end("ok"); return; }
   // 语音识别、朗读（OpenAI 兼容）
@@ -82,6 +83,21 @@ const llm = http.createServer((req, res) => {
     if (sys.includes("你是专业翻译")) return sse(res, textChunks(`[译文:${/翻译成(.+?)。/.exec(sys)[1]}]${u.slice(0, 20)}`));
     if (sys.includes("你是 Ardelva，用户的助理")) return sse(res, textChunks(`快问快答：${u}`));
     if (last.role === "user") {
+      // 输出到一半断开：第一次只写半截就断，重发后完整输出
+      if (u.includes("断流重试")) {
+        if (++dropped === 1) {
+          res.writeHead(200, { "content-type": "text/event-stream" });
+          res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "半截" } }] })}\n\n`);
+          setTimeout(() => res.destroy(), 50);
+          return;
+        }
+        return sse(res, textChunks("重试后完整"));
+      }
+      // 请求本身被拒绝：不自动重发，用户点重试后成功
+      if (u.includes("请求被拒")) {
+        if (++rejected === 1) { res.writeHead(400, { "content-type": "application/json" }); res.end(JSON.stringify({ error: { message: "bad request for test" } })); return; }
+        return sse(res, textChunks("这次成功"));
+      }
       if (u === "改成晴朗") return sse(res, textChunks("晴朗"));
       if (u.includes("搜索结果整理成表格")) return sse(res, toolChunks([
         { id: "call_table", name: "table_create", args: { name: "搜索结果", columns: [{ name: "标题", type: "text" }], rows: [{ 标题: "结果一" }] } },
@@ -1057,6 +1073,34 @@ async function main() {
       assert.equal((await api("GET", `/api/notes/file?path=${encodeURIComponent("范围外/结果.md")}`)).status, 404);
       client.close();
       log("folder scope and approval ok");
+    }
+    {
+      // 输出途中断开：这一步自动重发，半截文字不留在对话里，也不算出错
+      const client = new Client(); await client.connect();
+      const id = uuid();
+      await api("POST", `/api/conversations/${id}/send`, { message: userMsg("断流重试") });
+      await client.wait((e) => e.type === "run" && e.convId === id && /正在重试（1\/2）/.test(e.run?.status ?? ""));
+      await client.wait((e) => e.type === "run" && e.convId === id && e.run === null, 30000);
+      let conv = await api("GET", `/api/conversations/${id}`);
+      assert.deepEqual(conv.data.messages.filter((m) => m.role === "assistant").map((m) => [m.text, m.isError, m.isNote]), [["重试后完整", false, false]]);
+      assert.equal(dropped, 2);
+
+      // 请求被拒绝：不自动重发，留下可重试的错误提示；重试不新增用户消息
+      const id2 = uuid();
+      await api("POST", `/api/conversations/${id2}/send`, { message: userMsg("请求被拒") });
+      await client.wait((e) => e.type === "run" && e.convId === id2 && e.run === null);
+      conv = await api("GET", `/api/conversations/${id2}`);
+      assert.equal(rejected, 1);
+      assert.equal(conv.data.messages.at(-1).noteKind, "error");
+      assert.match(conv.data.messages.at(-1).text, /bad request for test/);
+      assert.equal((await api("POST", `/api/conversations/${id2}/retry`, {})).status, 200);
+      await client.wait((e) => e.type === "run" && e.convId === id2 && e.run === null);
+      conv = await api("GET", `/api/conversations/${id2}`);
+      assert.deepEqual(conv.data.messages.map((m) => [m.role, m.text]), [["user", "请求被拒"], ["assistant", "这次成功"]]);
+      // 没有出错的对话不能重试
+      assert.equal((await api("POST", `/api/conversations/${id2}/retry`, {})).status, 409);
+      client.close();
+      log("step retry and manual retry ok");
     }
     log(`ALL PASSED (${llmCalls.length} model calls)`);
   } catch (e) {
