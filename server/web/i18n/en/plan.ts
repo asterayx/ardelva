@@ -276,6 +276,8 @@ export const plan: Record<string, string> = {
   "去掉日期": "Remove date",
   "取消完成": "Mark not done",
   "改期": "Reschedule",
+  "暂无需要跟进的重要邮件": "No important emails need follow-up",
+  "邮件详情已删除或不可用": "Email details have been deleted or are unavailable",
   "打开所在笔记": "Open note",
   "拷贝": "Copy",
   "已记进今天手帐：{line}": "Added to today's journal: {line}",

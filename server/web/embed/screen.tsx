@@ -35,12 +35,12 @@ installFetchShim();
 
 /// 待办（网页「计划 → 待办」的那一页）。离线可用：App 用设备上的笔记库回答 /api/notes/…（server/core/local.ts），笔记的 id 就是路径。
 /// 点一条待办：交给 App 打开那篇笔记，光标放到那一行
-function TodoScreen() {
+function TodoScreen({mail = false}: {mail?:boolean}) {
   const open = (task: TaskItem) => openTask((to) => post("nav", { href: to, line: to === `/notes/${task.noteId}` ? task.line : undefined }), task);
   return (
     <div className="page plan-page">
-      <div className="plan-add"><OfflineTaskAdd /></div>
-      <div className="plan-single"><TodoPanel onOpen={open} /></div>
+      {!mail && <div className="plan-add"><OfflineTaskAdd /></div>}
+      <div className="plan-single"><TodoPanel key={String(mail)} mail={mail} onOpen={open} /></div>
     </div>
   );
 }
@@ -67,6 +67,7 @@ export const SCREENS: Record<string, () => ReactNode> = {
   "/skills": () => <SkillsPage menu={null} />,
   // 设置里的一节（网页设置页的同一个组件）
   "/plan/todo": () => <TodoScreen />,
+  "/plan/mail": () => <TodoScreen mail />,
   // 翻译：听写用 App 的录音、转发实时识别，剪贴板由 App 读写；译文由 App 流式转发
   "/enterprise": () => <div className="page"><div className="page-inner"><OrgSection /></div></div>,
   "/spaces": () => <SpaceScreen/>,

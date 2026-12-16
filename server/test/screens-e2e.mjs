@@ -281,6 +281,21 @@ try {
     assert.equal(decodeURIComponent(nav.href), "/notes/读书/思考快与慢.md");
     assert.equal(nav.line, 2);
 
+    app.write("邮件/询价.md", "# 询价");
+    app.write("邮件/邮件待办.md", "- [ ] 回复询价 [[邮件/询价|详情]] 📅 2026-12-10");
+    await e.call("changed", "notes");
+    await e.call("go", "/plan/mail");
+    const mail = e.page.locator(".mail-task", {hasText:"回复询价"});
+    await mail.waitFor();
+    assert.equal(await e.page.getByText("读完第三章").count(),0);
+    const start = e.messages.length;
+    await mail.locator(".todo-text").click();
+    const detail = await e.wait("nav", () => true, {from:start});
+    assert.equal(decodeURIComponent(detail.href), "/notes/邮件/询价.md");
+    await e.call("go", "/plan/todo");
+    await e.page.getByText("读完第三章").waitFor();
+    assert.equal(await mail.count(),0);
+
     // 全程没有一个请求需要服务器
     const apis = e.messages.filter((m) => m.type === "api").map((m) => `${m.method} ${m.path.split("?")[0]}`);
     assert.deepEqual([...new Set(apis)].filter((a) => !/^(GET \/notes|GET \/notes\/tasks|POST \/notes\/tasks\/(add|toggle|date))$/.test(a)), []);

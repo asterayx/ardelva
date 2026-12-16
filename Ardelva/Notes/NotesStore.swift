@@ -951,6 +951,17 @@ final class NotesStore {
         try mutate(path, delete: true) { try fm.removeItem(at: url(path)) }
         reload()
         scheduleSync(after: 1)
+        let folder = NotePaths.parent(path)
+        guard NotePaths.isMarkdown(path), !folder.isEmpty else { return }
+        for language in [NoteLang.zh, .en] {
+            let list = NotePaths.join(folder, language.name(.mailTodo) + ".md")
+            guard exists(list) else { continue }
+            let before = read(list)
+            if let after: String = JSCore.call("todo.finishMailTasks", list, before, path, NoteTodo.today()), after != before {
+                try write(list, after)
+                bump(list)
+            }
+        }
     }
 
     // Keep clipboard ownership in memory and invalidate it on account changes.

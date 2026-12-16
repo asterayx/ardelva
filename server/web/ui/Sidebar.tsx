@@ -9,7 +9,7 @@ import { useCallback, useEffect, useMemo, useState, type PointerEvent as ReactPo
 import { Link, useLocation } from "wouter";
 import {
   Brain, AlarmClock, BarChart3, Settings, NotebookPen, CalendarCheck, CalendarDays, FileText, MessagesSquare, MessageSquare,
-  ChevronDown, ChevronLeft, ChevronRight, Plus, FileUp, FolderPlus, Trash2, Settings2, Table2, SquarePen, Sun, ListTodo,
+  ChevronDown, ChevronLeft, ChevronRight, Plus, FileUp, FolderPlus, Trash2, Settings2, Table2, SquarePen, Sun, ListTodo, Mail,
   type LucideIcon,
 } from "lucide-react";
 import { NoteIcon } from "./notes/NoteIcon";
@@ -171,7 +171,7 @@ export function Sidebar({ open, demoReader = false, userEmail }: { open: boolean
           <SideConversations activeId={activeConv} />
         </> : (
           <nav className="sidebar-main">
-            {([["/plan", t("今天"), Sun], ["/plan/calendar", t("日历"), CalendarDays], ["/plan/todo", t("待办"), ListTodo]] as [string, string, LucideIcon][]).map(([href, label, Icon]) => (
+            {([["/plan", t("今天"), Sun], ["/plan/calendar", t("日历"), CalendarDays], ["/plan/todo", t("待办"), ListTodo], ["/plan/mail", t("邮件"), Mail]] as [string, string, LucideIcon][]).map(([href, label, Icon]) => (
               <Link key={href} href={href} className={`nav-item ${location === href ? "active" : ""}`}><Icon size={16} strokeWidth={1.75} />{label}</Link>
             ))}
           </nav>
