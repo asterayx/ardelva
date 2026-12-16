@@ -1,3 +1,4 @@
+import { isReadme } from "../../lib/libraryOrder";
 import { locateTreeRow } from "./locateTreeRow";
 import { LibraryMatches } from "./LibrarySearch";
 import { lazy, Suspense, useState, useEffect, useMemo, useRef } from "react";
@@ -146,7 +147,7 @@ function MobileFiles() {
     <>
       <HomeTree notes={notes} />
       {loaded && !notes.some(n => !n.deleted) && <p className="hint">{t("笔记库还是空的。")}</p>}
-      <Unfiled loose={loose} />
+      <Unfiled loose={loose.filter(n=>!isReadme(n.path))} />
     </>
   );
 }

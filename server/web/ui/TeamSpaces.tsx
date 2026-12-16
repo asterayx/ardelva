@@ -1,3 +1,5 @@
+import { AttachmentImage } from "./AttachmentImage";
+import { imageType } from "../lib/teamImage";
 import { NoteIcon } from "./notes/NoteIcon";
 import { TeamDocumentMenu } from "./TeamDocumentMenu";
 import { taskDocument } from "../../src/org/taskMarkdown";
@@ -823,10 +825,11 @@ function Room({
                     {home && !found && !tag && libraryTab==="files" &&
                       <button className="room-readme-link" onClick={()=>go(home.id)}><FileText size={15}/>README.md</button>}
 
-                    {!found && !tag && rooms.filter(r=>r.parent===s.id&&!r.archived).map(r=>
-                      <RoomTree key={r.id} s={r} {...{rooms,org}} open={navigate} tab={libraryTab}/>)}
                     {(libraryTab!=="tags"||tag||found) && <div className="library-folder">
                       <FolderItems key={libraryTab} items={list} folderKey={"space/"+org+"/"+s.id}
+                        subspaces={found||tag ? [] : rooms.filter(r=>r.parent===s.id&&!r.archived).map(r=>({
+                          name:r.name, node:<RoomTree key={"space/"+r.id} s={r} {...{rooms,org}} open={navigate} tab={libraryTab}/>
+                        }))}
                         reveal={!!found||!!tag}
                         action={editor&&!found&&!tag?path=><button className="folder-overview folder-trash"
                           disabled={busy} onClick={()=>void trash(path)}
@@ -1339,18 +1342,34 @@ function Detail({
     await send(op + "/" + entry, b);
     refresh();
   };
-  const download = () =>
+  const downloadFile = (file: Item) =>
     run(async () => {
-      const { bytes } = await api<{ bytes: string }>("GET", base + "/file/" + entry);
-      const filename = item.title.split("/").at(-1) || "file";
+      const { bytes } = await api<{ bytes: string }>("GET", base + "/file/" + file.id);
+      const filename = file.title.split("/").at(-1) || "file";
       if (native) post("spaceFile", { bytes, name: filename });
       else saveBlob(new Blob([Uint8Array.from(atob(bytes), (c) => c.charCodeAt(0))]), filename);
     });
+  const download = () => downloadFile(item);
   const upload=async(file:File)=>{
-    const name=file.name.replace(/[\/\[\]#|]/g,"_");
-    await api<{id:string}>("POST",base+"/create",{kind:"file",title:name,bytes:await encode(file),text:""});
+    const name=file.name.replace(/[\/\\[\]#|\r\n]/g,"_");
+    const result=await api<{id:string;title:string}>("POST",base+"/create",{
+      kind:"file",title:name,attachmentSource:item.id,bytes:await encode(file),text:""
+    });
     onFiles();
-    return name;
+    return result.title;
+  };
+  const canUpload = editor && roles.indexOf(folderRole)>=2;
+  const attachments = {
+    download: downloadFile,
+    canDelete: (file:Item) => canUpload && (roles.indexOf(folderRole)>=3 || file.author===s.actor),
+    remove: async (file:Item, unlink:()=>Promise<boolean>) => {
+      if (!await ask(t("删除附件？"), {danger:true, confirm:t("删除"),
+        body:t("移除本页对「{name}」的所有引用。若没有其他文档引用该文件，将它移入回收站。",{name:file.title})})) return;
+      await run(async()=>{
+        if (!await unlink()) return;
+        await send("delete/"+file.id,{rev:file.rev,onlyIfUnused:true});
+      });
+    },
   };
   const markdown=item.kind!=="file" && item.kind!=="table";
   const actions=(flush?:()=>Promise<boolean>)=><>
@@ -1419,16 +1438,23 @@ function Detail({
       )}
     {!panel&&failure}
     {markdown?(
-          <NetworkNote breadcrumb={breadcrumb} sidePanel={discussion} key={initial!==undefined?"restoring":editor?"editable":"readonly"} exit={exit} actions={actions} native={native} properties={properties} closeProperties={()=>inspect(false)} {...{s,base,item,go,refresh,initial,onTag}} upload={roles.indexOf(folderRole)>=2?upload:undefined}
-            saved={(rev,text)=>update(previous=>previous && previous.rev<rev?{...previous,rev,text}:previous)}
+          <NetworkNote breadcrumb={breadcrumb} sidePanel={discussion} key={initial!==undefined?"restoring":editor?"editable":"readonly"} exit={exit} actions={actions} native={native} properties={properties} closeProperties={()=>inspect(false)} {...{s,base,item,go,refresh,initial,onTag}} attachments={attachments} upload={canUpload?upload:undefined}
+            saved={(rev,text)=>{
+              update(previous=>previous && previous.rev<rev?{...previous,rev,text}:previous);
+              if (text.includes("[[") || item.text.includes("[[")) onFiles();
+            }}
             editing={(edit??!item.home)&&editor} setEditing={editor?value=>{restore(undefined);setEdit(value)}:undefined}/>
     ):<div className="team-document-layout"><div className="team-document-main">
       <TopBar bordered menu={null} title={heading}>{actions()}</TopBar>
       {item.kind==="table"?<TablePage>
         <TeamSheet {...{base,s,item,submit,counter,native}} editor={editor&&!item.directory} admin={admin&&!item.directory}/>
-      </TablePage>:<div className="notes-page file-preview">
-        <button className="btn" onClick={download}>{t("下载")}</button>
-      </div>}
+      </TablePage>:<div className="notes-scroll"><div className="notes-page file-preview">
+        <h2>{item.title.split("/").at(-1)}</h2>
+        {imageType(item.title) && <AttachmentImage key={item.id+":"+item.rev} base={base} id={item.id} path={item.title}/>}
+        <div className="file-actions">
+          <button className="btn" onClick={download}><Download size={15}/>{t("下载")}</button>
+        </div>
+      </div></div>}
     </div>{discussion}</div>}
   </>;
 }

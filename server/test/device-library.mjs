@@ -147,9 +147,11 @@ try{
    const icons=root.querySelector(":scope > .library-heading > .kb-shortcuts").getBoundingClientRect();
    return title.right <= icons.left && Math.abs((title.top+title.bottom)-(icons.top+icons.bottom))<2;
  })));
- const folderColumns=await side.locator(".ent-tree .tree-row.dir .name").evaluateAll(nodes=>nodes.map(el=>el.getBoundingClientRect().left));
- assert.ok(folderColumns.length>=2);
- assert.equal(new Set(folderColumns).size,1,"Space and directory labels must share a single column");
+ const folderOffset=await side.getByText("培训资料",{exact:true}).evaluate(label=>{
+   const parent=label.closest(".library-children").parentElement.querySelector(":scope > .tree-row.dir .name");
+   return label.getBoundingClientRect().left-parent.getBoundingClientRect().left;
+ });
+ assert.equal(folderOffset,14,"A nested folder must be indented one level from its space");
  await page.mouse.move(500,20);
  const opened=side.locator(":is(.library-folder,.library-heading) > .tree-row.dir.open");
  assert.ok(await opened.count()>=2);
@@ -293,7 +295,7 @@ try{
  await picker.selectOption(org.id);
  await home.getByText(rooms[0],{exact:true}).waitFor();
  assert.equal(await home.getByText("青岚试点周报",{exact:true}).count(),0);
- assert.deepEqual(await home.locator(".ent-tree .with-overview > button.dir .name").allTextContents(),["全员空间",...rooms.reverse()]);
+ assert.deepEqual(await home.locator(".ent-tree .with-overview > button.dir .name").allTextContents(),["全员空间",...rooms.slice().sort(new Intl.Collator("zh-CN",{numeric:true}).compare)]);
  for(const width of [390,320]){
    await page.setViewportSize({width,height:670});
    for(const top of [130,10000]){

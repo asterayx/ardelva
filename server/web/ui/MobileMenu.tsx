@@ -9,7 +9,8 @@ import { useLocation } from "wouter";
 import { Brain, AlarmClock, BarChart3, FilePlus, ListPlus, Settings, MessageSquare, Plus, Search, X, SquarePen, type LucideIcon } from "lucide-react";
 import { useStore } from "../lib/store";
 import { useRecent } from "../lib/recent";
-import { usePins, type PinItem } from "../lib/pins";
+import { useMenuRow, type MenuRow as Row } from "./useMenuRow";
+import { usePins } from "../lib/pins";
 import { useNotes } from "../lib/notes";
 import { useRunWatch } from "../lib/runWatch";
 import { useSidebar } from "../lib/sidebar";
@@ -21,12 +22,9 @@ import { useBuildVersion } from "../lib/version";
 
 const RECENT = 30;
 
-interface Row { key: string; href: string; title: string; kind: "note" | "conv"; id: string; icon?: string }
-
 export function MobileMenu({ open }: { open: boolean }) {
   const [location, navigate] = useLocation();
   const version = useBuildVersion();
-  const conversations = useStore((s) => s.conversations);
   const runs = useStore((s) => s.runs);
   const unread = useRunWatch((s) => s.unread);
   const recentItems = useRecent((s) => s.items);
@@ -36,18 +34,7 @@ export function MobileMenu({ open }: { open: boolean }) {
   const close = () => useSidebar.getState().setDrawer(false);
   const go = (href: string) => { close(); navigate(href); };
 
-  // 置顶和最近打开里的一项：笔记、对话还在才列出（删掉的不列）
-  const rowOf = useMemo(() => {
-    const byId = new Map(conversations.map((c) => [c.id.toUpperCase(), c]));
-    return (it: PinItem): Row | null => {
-      if (it.kind === "note") {
-        const n = notes[it.id] ?? notes[it.id.toUpperCase()];
-        return n && !n.deleted ? { key: `n:${n.id}`, href: `/notes/${n.id}`, title: n.path.split("/").pop()!.replace(/\.md$/i, ""), kind: "note", id: n.id, icon: n.icon } : null;
-      }
-      const c = byId.get(it.id.toUpperCase());
-      return c ? { key: `c:${c.id}`, href: `/c/${c.id}`, title: c.title || t("新对话"), kind: "conv", id: c.id } : null;
-    };
-  }, [conversations, notes]);
+  const rowOf = useMenuRow();
   const pinned = useMemo(() => pinItems.map(rowOf).filter((x): x is Row => !!x), [pinItems, rowOf]);
   const recent = useMemo(() => {
     const skip = new Set(pinned.map((r) => r.key));

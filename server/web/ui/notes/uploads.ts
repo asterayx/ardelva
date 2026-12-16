@@ -41,8 +41,8 @@ function uploadPos(state: EditorState, id: number): number | null {
 let seq = 0;
 
 /// 上传 files，依次插入到当前光标处；upload 返回附件名（失败时返回 null 并自己提示，或者抛出异常由 onError 提示）
-export function uploadFiles(view: EditorView, files: File[], upload: (f: File) => Promise<string | null>, onError: (msg: string) => void) {
-  const at = view.state.selection.main.head;
+export function uploadFiles(view: EditorView, files: File[], upload: (f: File) => Promise<string | null>, onError: (msg: string) => void, append = false) {
+  const at = append ? view.state.doc.length : view.state.selection.main.head;
   const jobs = files.map((f) => ({ id: ++seq, file: f, name: f.name || t("图片") }));
   view.dispatch({ effects: jobs.map((j) => addUpload.of({ id: j.id, pos: at, name: j.name })) });
   void (async () => {
@@ -58,7 +58,8 @@ export function uploadFiles(view: EditorView, files: File[], upload: (f: File) =
         if (failed) onError(t("上传「{name}」失败", { name: j.name }));
         continue;
       }
-      const insert = `${/^image\//.test(j.file.type) ? "!" : ""}[[${name}]]\n`;
+      const prefix = append && pos && view.state.sliceDoc(pos-1,pos) !== "\n" ? "\n" : "";
+      const insert = prefix + `${/^image\//.test(j.file.type) ? "!" : ""}[[${name}]]\n`;
       // 同一处还在上传的（一次粘贴多个文件）挪到这一个后面，保持原来的顺序
       const rest = jobs.filter((x) => x.id > j.id && uploadPos(view.state, x.id) === pos);
       // 光标还停在占位后面（没有接着打字）时，放到插入的内容后面
