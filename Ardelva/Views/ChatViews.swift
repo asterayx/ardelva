@@ -35,6 +35,8 @@ private struct ChatRows {
     }
     var rows: [Row] = []
     var currentProcess: UUID?
+    /// 已经在写正文了（最后一条是有文字、没有工具调用的回复）：这时不再显示「思考中」
+    var answering = false
 
     init(_ messages: [ChatMessage]) {
         var index: Int?
@@ -53,6 +55,7 @@ private struct ChatRows {
             if step, let index { rows[index].steps.append(m) }
         }
         if let index { currentProcess = rows[index].id }
+        if let last = messages.last, last.role == .assistant, !last.isNote, !last.text.isEmpty, last.toolCalls.isEmpty { answering = true }
     }
 }
 
@@ -220,7 +223,7 @@ struct ChatView: View {
                     }
                     ForEach(chat.rows) { row in
                         if !row.steps.isEmpty {
-                            ReasoningView(steps: row.steps, active: isRunningHere && chat.currentProcess == row.id)
+                            ReasoningView(steps: row.steps, active: isRunningHere && !chat.answering && chat.currentProcess == row.id)
                         }
                         if row.showMessage { messageRow(row.message).id(row.message.id) }
                     }

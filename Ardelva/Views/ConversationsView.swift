@@ -344,8 +344,9 @@ private struct ConversationRow: View {
 
     /// 最后一条有文字的消息（云端模式下未打开过的对话可能没有）
     static func preview(_ c: Conversation) -> String? {
-        c.messages.last { !$0.isNote && !$0.text.isEmpty && $0.role != .tool }?
-            .text.replacingOccurrences(of: "\n", with: " ")
+        // 和服务器的预览一样：只取开头一段，去掉 Markdown 标记
+        c.messages.last { !$0.isNote && !$0.text.isEmpty && $0.role != .tool }
+            .map { NotePages.excerpt(String($0.text.prefix(240)), 80) }
     }
 
     var body: some View {

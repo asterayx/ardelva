@@ -1,4 +1,5 @@
 import { addMissingColumns } from "./schema";
+import { excerptOf } from "./notes/pages";
 import type { ChatMessage, Conversation, ConversationSubject, RunLog, RunRecord, ScheduledTask, UserConfig } from "./types";
 import { emptyConfig, serviceCategory } from "./types";
 import { hostedModel, hostedReaders, defaultConfig, normalizeDefaultSearchMCP, unlimitInklingOutput, type DefaultModels } from "./defaults";
@@ -289,15 +290,16 @@ export class Store {
       ORDER BY idx DESC LIMIT 1`, convId).toArray()[0];
     return row ? JSON.parse(row.json) : undefined;
   }
-  /// 每个对话最后一条消息的开头（对话列表的预览）：一条查询、只取前 80 个字，不把每条消息整条读出来
+  /// 每个对话最后一条消息的开头（对话列表的预览）：一条查询、只取开头一小段，不把每条消息整条读出来；
+  /// 去掉 Markdown 标记（**、[[ ]]、# 等），列表里只显示文字
   previews(only?: string[]): Map<string, string> {
     if (only && !only.length) return new Map();
     const scope = only ? `WHERE conv_id IN (${only.map(() => "?").join(",")})` : "";
     const rows = this.sql.exec<{ id: string; preview: string | null }>(
-      `SELECT m.conv_id AS id, substr(json_extract(m.json, '$.text'), 1, 80) AS preview
+      `SELECT m.conv_id AS id, substr(json_extract(m.json, '$.text'), 1, 240) AS preview
        FROM messages m JOIN (SELECT conv_id, MAX(idx) AS idx FROM messages ${scope} GROUP BY conv_id) l
        ON l.conv_id = m.conv_id AND l.idx = m.idx`, ...(only ?? [])).toArray();
-    return new Map(rows.map((r) => [r.id, r.preview ?? ""]));
+    return new Map(rows.map((r) => [r.id, excerptOf(r.preview ?? "", 80)]));
   }
   lastMessage(convId: string): ChatMessage | null {
     const rows = this.sql.exec<{ json: string }>("SELECT json FROM messages WHERE conv_id = ? ORDER BY idx DESC LIMIT 1", convId).toArray();
