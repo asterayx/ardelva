@@ -58,15 +58,52 @@ const TasksPage = lazy(() => import("./ui/Tasks").then(m => ({ default: m.TasksP
 const PlanPage = lazy(() => import("./ui/Plan").then(m => ({ default: m.PlanPage })));
 const PrintNote = lazy(() => import("./ui/PrintNote").then((m) => ({ default: m.PrintNote })));
 
-/// 按需加载的页面：加载中显示提示，加载失败显示「刷新」
-class PageBoundary extends Component<{ children: ReactNode; label: string }, { failed: boolean }> {
-  state = { failed: false };
-  static getDerivedStateFromError() { return { failed: true }; }
+/// 脚本文件没取到（刚发布了新版本、网络断了），和页面自己渲染出错是两回事，提示也不一样
+const isLoadError = (e: unknown) => /dynamically imported module|module script failed|ChunkLoadError|Unable to preload|Failed to fetch/i.test(String((e as Error)?.message ?? e));
+
+/// 页面：按需加载时显示提示；加载失败或渲染出错时只影响这一页，侧栏和其他页面照常可用。
+/// resetKey 变了（换了页面）就重新尝试
+class PageBoundary extends Component<{ children: ReactNode; label: string; resetKey?: string }, { error: unknown }> {
+  state: { error: unknown } = { error: null };
+  static getDerivedStateFromError(error: unknown) { return { error: error ?? new Error("unknown") }; }
+  componentDidCatch(error: unknown) { console.error(error); }
+  componentDidUpdate(prev: { resetKey?: string }) {
+    if (this.state.error && prev.resetKey !== this.props.resetKey) this.setState({ error: null });
+  }
   render() {
-    if (this.state.failed) {
-      return <div className="empty page-loading">{t("{page}没能载入（可能刚更新了版本或网络断了）。", { page: this.props.label })}<button className="btn sm" onClick={() => location.reload()}>{t("刷新")}</button></div>;
+    const { error } = this.state;
+    if (error) {
+      const text = String((error as Error)?.stack ?? (error as Error)?.message ?? error);
+      return (
+        <div className="empty page-loading" role="alert">
+          {isLoadError(error)
+            ? t("{page}没能载入（可能刚更新了版本或网络断了）。", { page: this.props.label })
+            : t("{page}出错了。刷新后通常能恢复；如果反复出现，请把错误信息发给我们。", { page: this.props.label })}
+          <button className="btn sm" onClick={() => location.reload()}>{t("刷新")}</button>
+          {!isLoadError(error) && <button className="btn sm ghost" onClick={() => void navigator.clipboard?.writeText(text)}>{t("复制错误信息")}</button>}
+        </div>
+      );
     }
     return <Suspense fallback={<div className="empty page-loading">{t("正在载入{page}…", { page: this.props.label })}</div>}>{this.props.children}</Suspense>;
+  }
+}
+
+/// 最外层：侧栏、菜单这些不属于任何页面的部分出错时，至少给出说明和刷新，不留一片空白
+export class RootBoundary extends Component<{ children: ReactNode }, { error: unknown }> {
+  state: { error: unknown } = { error: null };
+  static getDerivedStateFromError(error: unknown) { return { error: error ?? new Error("unknown") }; }
+  componentDidCatch(error: unknown) { console.error(error); }
+  render() {
+    if (!this.state.error) return this.props.children;
+    return (
+      <div className="login" role="alert">
+        <div className="empty page-loading">
+          {t("{page}出错了。刷新后通常能恢复；如果反复出现，请把错误信息发给我们。", { page: "Ardelva" })}
+          <button className="btn sm" onClick={() => location.reload()}>{t("刷新")}</button>
+          <button className="btn sm ghost" onClick={() => { window.location.href = "/"; }}>{t("回到首页")}</button>
+        </div>
+      </div>
+    );
   }
 }
 
@@ -287,7 +324,7 @@ function Shell({ onLogout, demoOrg, userEmail }: { onLogout: () => void | Promis
 
 
   // 从 App 打开的设置：只有那一节
-  if (embedded() && location === "/settings") return <main className="main embed"><PageBoundary label={t("设置")}><EmbeddedSettings /></PageBoundary><RunNotices /></main>;
+  if (embedded() && location === "/settings") return <main className="main embed"><PageBoundary label={t("设置")} resetKey={location}><EmbeddedSettings /></PageBoundary><RunNotices /></main>;
 
   return (
     <LibraryDirectory mine={mine}>
@@ -302,27 +339,27 @@ function Shell({ onLogout, demoOrg, userEmail }: { onLogout: () => void | Promis
         <Switch>
           {demoOrg && <Route path="/members"><DemoWorkspace org={demoOrg} menu={menu}/></Route>}
           {demoOrg && <Route path="/usage"><DemoWorkspace org={demoOrg} menu={menu}/></Route>}
-          <Route path="/notes/:id?">{(p) => <PageBoundary label={t("知识库")}><NotesPage id={p.id?.toUpperCase()} menu={menu} /></PageBoundary>}</Route>
-          <Route path="/spaces"><PageBoundary label={t("团队空间")}><TeamSpaces menu={menu} demoReader={!!demoOrg}/></PageBoundary></Route>
-          <Route path="/tables/:id?">{(p) => <PageBoundary label={t("表格")}><TablesPage id={p.id} menu={menu} /></PageBoundary>}</Route>
-          <Route path="/templates"><PageBoundary label={t("模板")}><TemplatesPage menu={menu} /></PageBoundary></Route>
-          <Route path="/skills"><PageBoundary label={t("技能")}><SkillsPage menu={menu} /></PageBoundary></Route>
-          <Route path="/chats"><ConversationsPage mode="list" menu={menu} /></Route>
-          <Route path="/chat"><ConversationsPage mode="new" menu={menu} /></Route>
-          <Route path="/translate"><PageBoundary label={t("翻译")}><TranslatePage menu={menu} /></PageBoundary></Route>
-          <Route path="/memory"><PageBoundary label={t("记忆")}><MemoryPage menu={menu} /></PageBoundary></Route>
-          <Route path="/plan"><PageBoundary label={t("计划")}><PlanPage view="today" menu={menu} /></PageBoundary></Route>
-          <Route path="/plan/calendar"><PageBoundary label={t("计划")}><PlanPage view="calendar" menu={menu} /></PageBoundary></Route>
-          <Route path="/plan/todo"><PageBoundary label={t("计划")}><PlanPage view="todo" menu={menu} /></PageBoundary></Route>
-          <Route path="/plan/mail"><PageBoundary label={t("计划")}><PlanPage view="mail" menu={menu} /></PageBoundary></Route>
+          <Route path="/notes/:id?">{(p) => <PageBoundary label={t("知识库")} resetKey={location}><NotesPage id={p.id?.toUpperCase()} menu={menu} /></PageBoundary>}</Route>
+          <Route path="/spaces"><PageBoundary label={t("团队空间")} resetKey={location}><TeamSpaces menu={menu} demoReader={!!demoOrg}/></PageBoundary></Route>
+          <Route path="/tables/:id?">{(p) => <PageBoundary label={t("表格")} resetKey={location}><TablesPage id={p.id} menu={menu} /></PageBoundary>}</Route>
+          <Route path="/templates"><PageBoundary label={t("模板")} resetKey={location}><TemplatesPage menu={menu} /></PageBoundary></Route>
+          <Route path="/skills"><PageBoundary label={t("技能")} resetKey={location}><SkillsPage menu={menu} /></PageBoundary></Route>
+          <Route path="/chats"><PageBoundary label={t("助理")} resetKey={location}><ConversationsPage mode="list" menu={menu} /></PageBoundary></Route>
+          <Route path="/chat"><PageBoundary label={t("助理")} resetKey={location}><ConversationsPage mode="new" menu={menu} /></PageBoundary></Route>
+          <Route path="/translate"><PageBoundary label={t("翻译")} resetKey={location}><TranslatePage menu={menu} /></PageBoundary></Route>
+          <Route path="/memory"><PageBoundary label={t("记忆")} resetKey={location}><MemoryPage menu={menu} /></PageBoundary></Route>
+          <Route path="/plan"><PageBoundary label={t("计划")} resetKey={location}><PlanPage view="today" menu={menu} /></PageBoundary></Route>
+          <Route path="/plan/calendar"><PageBoundary label={t("计划")} resetKey={location}><PlanPage view="calendar" menu={menu} /></PageBoundary></Route>
+          <Route path="/plan/todo"><PageBoundary label={t("计划")} resetKey={location}><PlanPage view="todo" menu={menu} /></PageBoundary></Route>
+          <Route path="/plan/mail"><PageBoundary label={t("计划")} resetKey={location}><PlanPage view="mail" menu={menu} /></PageBoundary></Route>
           <Route path="/calendar"><Redirect to={`/plan/calendar${window.location.search}`} replace /></Route>
-          <Route path="/tasks"><PageBoundary label={t("定时任务")}><TasksPage menu={menu} /></PageBoundary></Route>
-          <Route path="/stats"><PageBoundary label={t("运行统计")}><StatsPage menu={menu} /></PageBoundary></Route>
-          <Route path="/settings"><PageBoundary label={t("设置")}><SettingsPage adminOrg={adminOrg} menu={menu} onLogout={onLogout} /></PageBoundary></Route>
-          <Route path="/org/:id">{(p) => <PageBoundary label={t("组织")}>{demoOrg ? <DemoWorkspace org={demoOrg} menu={menu}/> : <OrgPage key={p.id} id={p.id} menu={menu} />}</PageBoundary>}</Route>
-          <Route path="/join/:code">{(p) => <PageBoundary label={t("组织")}><JoinPage key={p.code} code={p.code} menu={menu} /></PageBoundary>}</Route>
-          <Route path="/c/:id">{(p) => <ConversationsPage mode="open" id={p.id.toUpperCase()} menu={menu} />}</Route>
-          <Route><ConversationsPage mode="home" menu={menu} /></Route>
+          <Route path="/tasks"><PageBoundary label={t("定时任务")} resetKey={location}><TasksPage menu={menu} /></PageBoundary></Route>
+          <Route path="/stats"><PageBoundary label={t("运行统计")} resetKey={location}><StatsPage menu={menu} /></PageBoundary></Route>
+          <Route path="/settings"><PageBoundary label={t("设置")} resetKey={location}><SettingsPage adminOrg={adminOrg} menu={menu} onLogout={onLogout} /></PageBoundary></Route>
+          <Route path="/org/:id">{(p) => <PageBoundary label={t("组织")} resetKey={location}>{demoOrg ? <DemoWorkspace org={demoOrg} menu={menu}/> : <OrgPage key={p.id} id={p.id} menu={menu} />}</PageBoundary>}</Route>
+          <Route path="/join/:code">{(p) => <PageBoundary label={t("组织")} resetKey={location}><JoinPage key={p.code} code={p.code} menu={menu} /></PageBoundary>}</Route>
+          <Route path="/c/:id">{(p) => <PageBoundary label={t("助理")} resetKey={location}><ConversationsPage mode="open" id={p.id.toUpperCase()} menu={menu} /></PageBoundary>}</Route>
+          <Route><PageBoundary label={t("助理")} resetKey={location}><ConversationsPage mode="home" menu={menu} /></PageBoundary></Route>
         </Switch>
         <MobileTabs />
       </main>

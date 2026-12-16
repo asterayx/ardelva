@@ -1,7 +1,7 @@
 import { ComposerInput, ComposerSend } from "./ComposerInput";
 import { ShareDialog } from "./LinkSharing";
 import { Link2 } from "lucide-react";
-import { Fragment, useImperativeHandle, type Ref, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Component, Fragment, useImperativeHandle, type Ref, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useCopyFeedback } from "../lib/useCopyFeedback";
 import { draftSlot } from "../lib/drafts";
 import { HtmlCard, isHtmlFile } from "./HtmlPreview";
@@ -263,7 +263,7 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
             </ClipContext.Provider>
           );
           const m = row.message;
-          const element = <MessageRow m={m} convId={id} onImage={onImage} onInsert={onInsert} />;
+          const element = <RowBoundary key={m.id}><MessageRow m={m} convId={id} onImage={onImage} onInsert={onInsert} /></RowBoundary>;
           return <Fragment key={m.id}>{wrapMessage ? wrapMessage(m,element) : element}{renderAfter?.(m)}</Fragment>;
         })}
         {id && onSend && !run && last?.isNote && last.noteKind === "max_steps" && (
@@ -302,6 +302,16 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
       </div>
     </div>
   );
+}
+
+/// 一条消息渲染出错（内容格式异常等）只影响这一条，其余对话照常显示
+class RowBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  componentDidCatch(error: unknown) { console.error(error); }
+  render() {
+    return this.state.failed ? <div className="msg-note msg-note-error" role="alert"><CircleAlert size={15} />{t("这条消息无法显示")}</div> : this.props.children;
+  }
 }
 
 /// 任务出错结束后的「重试」：从最后一条用户消息重新开始，不重复发送

@@ -1,7 +1,6 @@
 import { compareNames, isReadme } from "../lib/libraryOrder";
 import { TeamPins } from "./TeamPins";
 import { NoteIcon } from "./notes/NoteIcon";
-export { KnowledgeAsk } from "./KnowledgeAsk";
 import { useLibraryFolder, useSelectionFor, LibrarySelection, type LibraryTab } from "../lib/libraryNavigation";
 import { t } from "../lib/i18n";
 import {readFolder,type Page} from "../lib/networkFolder";

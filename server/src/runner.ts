@@ -333,6 +333,32 @@ export class Runner {
     }
   }
 
+  /// 定时触发的任务没有人在场：等确认或等设备超过 SCHEDULED_WAIT_MS 就不再等，
+  /// 把没有结果的调用记为未执行，让模型收尾。否则任务一直挂着，同一个定时任务之后每次都被跳过
+  expireWaiting(now = Date.now()) {
+    for (const run of this.store.runs()) {
+      if (run.trigger !== "scheduled" || run.state === "running" || !run.pending.length) continue;
+      if (now - run.updatedAt < SCHEDULED_WAIT_MS) continue;
+      for (const p of run.pending) {
+        run.results[p.callId] = { text: p.kind === "approval" ? UNCONFIRMED : DEVICE_AWAY, isError: true };
+        this.logTool(run, p.name, p.kind === "approval" ? "server" : "client", this.elapsed(p.callId), true);
+      }
+      run.pending = [];
+      this.afterPendingChange(run);
+    }
+  }
+
+  /// 最早什么时候有定时任务等到期限（给 alarm 安排唤醒时间）
+  nextWaitExpiry(): number | null {
+    let next: number | null = null;
+    for (const run of this.store.runs()) {
+      if (run.trigger !== "scheduled" || run.state === "running" || !run.pending.length) continue;
+      const at = run.updatedAt + SCHEDULED_WAIT_MS;
+      if (next === null || at < next) next = at;
+    }
+    return next;
+  }
+
   // MARK: 驱动（在 alarm 里调用）
 
   /// 启动所有需要运行、但不在内存里的任务；返回当前在跑的任务
@@ -358,7 +384,8 @@ export class Runner {
     return [...this.active.values()].map((a) => a.promise);
   }
 
-  beginSlice() { this.sliceDeadline = Date.now() + SLICE_MS; }
+  /// since：这次激活（alarm）开始的时间。中途才开始跑的任务也要在同一个时间片内让出
+  beginSlice(since = Date.now()) { this.sliceDeadline = since + SLICE_MS; }
 
   /// 进程重启后恢复：上一步里服务端工具执行到一半的，记为中断（不自动重试，避免重复产生副作用）
   private recover(run: RunRecord) {
@@ -1238,6 +1265,11 @@ Time zone: ${this.timeZone()}`;
     this.h.emit({ type: "message", convId, message: m });
   }
 }
+
+/// 定时任务等确认、等设备最多等多久
+export const SCHEDULED_WAIT_MS = 30 * 60_000;
+const UNCONFIRMED = "这是定时任务，等了 30 分钟没有人确认，这个操作没有执行。不要再尝试，在回复里说明哪件事没有做、需要用户回来后自己确认。";
+const DEVICE_AWAY = "这是定时任务，等了 30 分钟用户的设备一直不在线，这个操作没有执行。不要再尝试，在回复里说明哪件事没有做。";
 
 /// 一步模型请求失败后最多整步重发几次
 const STEP_RETRIES = 2;

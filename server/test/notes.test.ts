@@ -1416,3 +1416,36 @@ test("删除邮件详情只完成同目录邮件清单中引用这篇的任务�
   await s.remove({id:detail.id});
   assert.equal(s.find({id:list.id})?.rev,2);
 });
+
+test("搜索、待办、页面索引只读命中或改过的笔记正文", async () => {
+  const sql = fakeSql();
+  const { s } = service({}, sql);
+  await s.saveMd({ path: "a.md", content: "Apple 苹果是红色的\n- [ ] 买苹果", baseRev: 0 }, null);
+  await s.saveMd({ path: "b.md", content: "---\ntype: 项目\n---\n香蕉 BANANA\n- [x] 吃香蕉", baseRev: 0 }, null);
+  await s.saveMd({ path: "Café.md", content: "Éclair 很好吃", baseRev: 0 }, null);
+  // 英文不分大小写；带重音的字母走逐篇比较，结果一样
+  assert.deepEqual(s.search("apple").map((h) => h.note.path), ["a.md"]);
+  assert.deepEqual(s.search("banana 香蕉").map((h) => h.note.path), ["b.md"]);
+  assert.deepEqual(s.search("éclair").map((h) => h.note.path), ["Café.md"]);
+  assert.deepEqual(s.search("café").map((h) => h.note.path), ["Café.md"]);
+  assert.deepEqual(s.search("没有这个词"), []);
+
+  // 第二次汇总待办、页面索引时，没改过的笔记不再读正文
+  assert.deepEqual(s.allTasks().map((t) => t.text).sort(), ["买苹果", "吃香蕉"]);
+  assert.equal(s.pageIndex().find((p) => p.path === "b.md")!.type, "项目");
+  const reads: string[] = [];
+  const exec = sql.exec.bind(sql);
+  sql.exec = ((q: string, ...args: unknown[]) => { if (/SELECT \* FROM notes WHERE deleted = 0 AND id IN/.test(q)) reads.push(...(args as string[])); return exec(q, ...args); }) as typeof sql.exec;
+  assert.equal(s.allTasks().length, 2);
+  assert.equal(s.pageIndex().length, 3);
+  assert.deepEqual(reads, []);
+  // 改了一篇：只重读这一篇，结果跟着变
+  const a = s.read({ path: "a.md" });
+  await s.saveMd({ path: "a.md", baseRev: a.note.rev, content: "Apple\n- [ ] 买梨" }, null);
+  assert.deepEqual(s.allTasks().map((t) => t.text).sort(), ["买梨", "吃香蕉"]);
+  assert.deepEqual(reads, [a.note.id]);
+  // 删掉的笔记不再出现
+  await s.remove({ path: "b.md" });
+  assert.deepEqual(s.allTasks().map((t) => t.text), ["买梨"]);
+  assert.equal(s.pageIndex().length, 2);
+});

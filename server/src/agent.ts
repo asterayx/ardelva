@@ -940,8 +940,43 @@ export class UserAgent extends DurableObject<Env> {
 
   private schedule() {
     if (this.pumping) { this.wake?.(); return; }
+    // 正在做后台维护（记忆整理、日历、会议转写、邮件）：alarm 同一时刻只跑一个，
+    // 等它返回的话新消息会一直停在「准备中」。这里直接开始跑任务，维护照常进行
+    if (this.maintaining) {
+      this.ctx.waitUntil(this.pumpRuns(this.alarmStart).then(async () => {
+        if (this.store.runs().some((r) => r.state === "running")) await this.ctx.storage.setAlarm(Date.now() + 500);
+      }).catch((e) => console.error("pump", e)));
+      return;
+    }
     this.alarmEnsured = true;
     this.ctx.waitUntil(this.ctx.storage.setAlarm(Date.now()));
+  }
+
+  /// 跑对话任务直到都停下（做完、等确认、等设备，或者时间片用完）。同一时刻只有一个循环，再次调用只是叫醒它
+  private maintaining = false;
+  private alarmStart = 0;
+  private pumpLoop?: Promise<void>;
+  private pumpRuns(since?: number): Promise<void> {
+    if (this.pumpLoop) { this.wake?.(); return this.pumpLoop; }
+    this.pumping = true;
+    this.runner.beginSlice(since);
+    this.pumpLoop = (async () => {
+      for (;;) {
+        try { this.runner.expireWaiting(); } catch (e) { console.error("expire", e); }
+        try { this.tasks.fireDue(); } catch (e) { console.error("tasks", e); }
+        const running = this.runner.pump();
+        if (!running.length) break;
+        const woken = new Promise<void>((r) => { this.wake = r; });
+        // 任务跑着的时候也要按时触发定时任务
+        const nextTask = this.store.nextTaskTime();
+        const wait = Math.max(1000, Math.min(60_000, (nextTask ?? Infinity) - Date.now()));
+        let timeout: ReturnType<typeof setTimeout> | undefined;
+        const timer = new Promise<void>((r) => { timeout = setTimeout(r, wait); });
+        try { await Promise.race([Promise.allSettled(running), woken, timer]); }
+        finally { if (timeout !== undefined) clearTimeout(timeout); this.wake = undefined; }
+      }
+    })().finally(() => { this.pumping = false; this.pumpLoop = undefined; });
+    return this.pumpLoop;
   }
 
   /// 让 alarm 不晚于 at（会议录音转写重试等）
@@ -1026,6 +1061,7 @@ export class UserAgent extends DurableObject<Env> {
 
   private async runAlarm() {
     this.inAlarm = true;
+    this.alarmStart = Date.now();
     try { await this.runAlarmInner(); } finally { this.inAlarm = false; }
   }
 
@@ -1039,30 +1075,20 @@ export class UserAgent extends DurableObject<Env> {
     }
     // 后台导出 PDF 和对话任务各跑各的（导出不用等对话跑完）
     const pdf = this.getNotes.existing()?.pdfExports?.runDue().catch((e) => console.error("pdf export", e));
-    this.pumping = true;
-    this.runner.beginSlice();
-    try {
-      for (;;) {
-        try { this.tasks.fireDue(); } catch (e) { console.error("tasks", e); }
-        const running = this.runner.pump();
-        if (!running.length) break;
-        const woken = new Promise<void>((r) => { this.wake = r; });
-        // 任务跑着的时候也要按时触发定时任务
-        const nextTask = this.store.nextTaskTime();
-        const wait = Math.max(1000, Math.min(60_000, (nextTask ?? Infinity) - Date.now()));
-        let timeout: ReturnType<typeof setTimeout> | undefined;
-        const timer = new Promise<void>((r) => { timeout = setTimeout(r, wait); });
-        try { await Promise.race([Promise.allSettled(running), woken, timer]); }
-        finally { if (timeout !== undefined) clearTimeout(timeout); this.wake = undefined; }
-      }
-    } finally {
-      this.pumping = false;
-    }
+    await this.pumpRuns();
     // 还有没跑完的（时间片到了）就马上接着跑；否则按下一件到期的事安排（定时任务、日历、邮件、记忆整理、回收站……），
     // 什么都没有就不设 alarm：空闲用户不再每小时醒一次，用户下次来时 ensureAlarm 再安排
     if (this.store.runs().some((r) => r.state === "running")) {
       await this.ctx.storage.setAlarm(Date.now() + 500);
     } else {
+      this.maintaining = true;
+      try { await this.maintain(pdf); } finally { this.maintaining = false; }
+    }
+  }
+
+  /// 后台维护：没有对话任务在跑时做。期间来的新消息由 schedule() 直接开始处理
+  private async maintain(pdf: Promise<unknown> | undefined) {
+    {
       try { await this.memory.runDue(); } catch (e) { console.error("memory derive", e); }
       try { await this.memory.consolidateIfDue(); } catch (e) { console.error("consolidate", e); }
       try { await this.getCalendar.existing()?.syncIfDue(); } catch (e) { console.error("calendar", e); }
@@ -1073,6 +1099,8 @@ export class UserAgent extends DurableObject<Env> {
       let nextNoteChats: number | null = null;
       try { nextNoteChats = this.trashStaleNoteChats(); } catch (e) { console.error("note chats", e); nextNoteChats = Date.now() + 3600_000; }
       await pdf;
+      // 上面这些做的时候来的新消息已经在跑：等它停下再安排下一次，免得 alarm 空转；时间片用完还没做完的马上接着跑
+      if (this.pumpLoop) await this.pumpLoop;
       const nextPdf = this.getNotes.existing()?.pdfExports?.nextDueAt() ?? null;
       const nextTask = this.store.nextTaskTime();
       const nextCal = this.getCalendar.existing()?.nextSyncAt() ?? null;
@@ -1086,9 +1114,8 @@ export class UserAgent extends DurableObject<Env> {
       const nextTrash = later(this.getNotes.existing()?.nextPurgeAt() ?? null);
       const nextTables = later(this.getTables.existing()?.nextPurgeAt() ?? null);
       const nextAudio = later(this.getMeetings.existing()?.nextCleanupAt() ?? null);
-      // 上面这些做的时候可能来了新消息（schedule() 把 alarm 设成了现在）：不能把它推后，否则对话一直停在「准备中」
       if (this.store.runs().some((r) => r.state === "running")) { await this.ctx.storage.setAlarm(Date.now()); return; }
-      const due = Math.min(this.demoVisitor ? this.sessions.nextExpiry() ?? Infinity : Infinity, this.usageQueue.pending() ? Date.now() + 60_000 : Infinity, nextTask ?? Infinity, nextCal ?? Infinity, nextMeeting ?? Infinity, nextMail ?? Infinity, nextMemory ?? Infinity, nextPdf ?? Infinity,
+      const due = Math.min(this.runner.nextWaitExpiry() ?? Infinity, this.demoVisitor ? this.sessions.nextExpiry() ?? Infinity : Infinity, this.usageQueue.pending() ? Date.now() + 60_000 : Infinity, nextTask ?? Infinity, nextCal ?? Infinity, nextMeeting ?? Infinity, nextMail ?? Infinity, nextMemory ?? Infinity, nextPdf ?? Infinity,
         nextMaint ?? Infinity, nextTrash ?? Infinity, nextTables ?? Infinity, nextAudio ?? Infinity, nextNoteChats ?? Infinity);
       const cur = await this.ctx.storage.getAlarm();
       if (due === Infinity) return; // 没有到期的事：不设（这期间别处设的 alarm 保留）

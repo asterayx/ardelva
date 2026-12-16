@@ -135,6 +135,10 @@ export interface TaskHost {
 
 export interface TaskInput { title?: string; prompt?: string; schedule?: unknown; notify?: boolean; enabled?: boolean }
 
+/// 一次性任务到点时对话正忙：每隔几分钟再试，最多试一天
+const ONCE_RETRY_MS = 5 * 60_000;
+const ONCE_RETRY_WINDOW = 24 * 3600_000;
+
 export class TaskService {
   constructor(private h: TaskHost) {}
 
@@ -220,7 +224,11 @@ export class TaskService {
       t.lastStatus = fired ? null : "skipped";
       // 下一次从现在算起（服务停过一段时间时不补跑错过的多次）
       t.nextRunAt = nextRun(t.schedule, now, tz);
-      if (t.schedule.type === "once") { t.enabled = false; t.nextRunAt = null; }
+      if (t.schedule.type === "once") {
+        // 对话里还有任务没结束：过几分钟再试，一天之内都没轮到才放弃。直接关掉的话这次提醒就丢了
+        if (!fired && now - t.schedule.at < ONCE_RETRY_WINDOW) t.nextRunAt = now + ONCE_RETRY_MS;
+        else { t.enabled = false; t.nextRunAt = null; }
+      }
       this.store.saveTask(t);
       if (fired) n++;
     }

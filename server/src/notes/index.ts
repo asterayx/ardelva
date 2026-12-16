@@ -192,6 +192,36 @@ export class NotesService {
     return this.rows(`SELECT id, path, path_key, kind, rev, seq, NULL AS content, blob_key, size, hash, mtime, created, deleted, device, title, tags, links, indexed_rev, icon, derived
       FROM notes WHERE deleted = 0 ORDER BY path`);
   }
+  /// 只读指定几篇的正文
+  private withContent(ids: string[]): Row[] {
+    const out: Row[] = [];
+    for (let i = 0; i < ids.length; i += 50) {
+      const part = ids.slice(i, i + 50);
+      out.push(...this.rows(`SELECT * FROM notes WHERE deleted = 0 AND id IN (${part.map(() => "?").join(",")})`, ...part));
+    }
+    return out;
+  }
+  /// 链接到 keys 里任何一篇的 Markdown 笔记（带正文）。links 列在保存时已经算好，不用读全库正文来找
+  private linking(keys: Set<string>): Row[] {
+    const ids = this.liveMeta().filter((n) => n.kind === "md" && safeJSON<string[]>(n.links, []).some((k) => keys.has(k))).map((n) => n.id);
+    return this.withContent(ids).sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  }
+  /// 每篇 Markdown 笔记按正文算出来的东西（待办、属性、摘要）：按版本缓存，只重读改过的笔记。
+  /// 笔记多了以后，打开待办页、页面查询不用每次把全库正文读进内存
+  private derive<T>(cache: Map<string, { key: string; value: T }>, compute: (content: string) => T): { row: Row; value: T }[] {
+    const meta = this.liveMeta().filter((r) => r.kind === "md");
+    const key = (r: Row) => `${r.rev}:${r.hash}`;
+    const stale = meta.filter((r) => cache.get(r.id)?.key !== key(r)).map((r) => r.id);
+    for (const r of this.withContent(stale)) cache.set(r.id, { key: key(r), value: compute(r.content ?? "") });
+    if (cache.size > meta.length) {
+      const ids = new Set(meta.map((r) => r.id));
+      for (const id of cache.keys()) if (!ids.has(id)) cache.delete(id);
+    }
+    return meta.flatMap((row) => { const c = cache.get(row.id); return c ? [{ row, value: c.value }] : []; });
+  }
+  private taskCache = new Map<string, { key: string; value: NoteTask[] }>();
+  private pageCache = new Map<string, { key: string; value: { type: string; props: Record<string, PropValue>; excerpt: string } }>();
+
   mdPaths(): string[] {
     return this.d.sql.exec<{ path: string }>("SELECT path FROM notes WHERE deleted = 0 AND kind = 'md'").toArray().map((r) => r.path);
   }
@@ -817,10 +847,9 @@ export class NotesService {
   allTasks(): NoteTaskItem[] {
     const tf = normalizePath(this.noteSettings().templateFolder);
     const out: NoteTaskItem[] = [];
-    for (const r of this.live()) {
-      if (r.kind !== "md" || !r.content || !r.content.includes("[")) continue;
+    for (const { row: r, value } of this.derive(this.taskCache, (content) => (content.includes("[") ? listedTasks(content) : []))) {
       if (tf && pathKey(r.path).startsWith(pathKey(tf) + "/")) continue;
-      for (const t of listedTasks(r.content)) out.push({ ...t, noteId: r.id, path: r.path, rev: r.rev });
+      for (const t of value) out.push({ ...t, noteId: r.id, path: r.path, rev: r.rev });
     }
     return out;
   }
@@ -830,16 +859,18 @@ export class NotesService {
     const tz = this.d.timeZone();
     const day = (ms: number) => { const d = nowParts(tz, new Date(ms)); return `${d.year}-${String(d.month).padStart(2, "0")}-${String(d.day).padStart(2, "0")}`; };
     const out: PageEntry[] = [];
-    for (const r of this.live()) {
-      if (r.kind !== "md") continue;
-      const content = r.content ?? "";
+    const entries = this.derive(this.pageCache, (content) => {
       const props: Record<string, PropValue> = {};
       for (const p of noteProps(content) ?? []) props[p.key] = p.value;
+      return { type: noteType(content), props, excerpt: excerptOf(content) };
+    });
+    for (const { row: r, value } of entries) {
+      const props = { ...value.props };
       const pd = [props.date, props["日期"], props.start].map((v) => (typeof v === "string" ? v : "")).find((v) => /^\d{4}-\d{2}-\d{2}/.test(v));
       out.push({
-        id: r.id, path: r.path, title: r.title, type: noteType(content) || this.defaultType(r.path), props,
+        id: r.id, path: r.path, title: r.title, type: value.type || this.defaultType(r.path), props,
         tags: safeJSON<string[]>(r.tags, []), links: safeJSON<string[]>(r.links, []),
-        date: pd ? pd.slice(0, 10) : day(r.created), mtime: r.mtime, created: r.created, excerpt: excerptOf(content),
+        date: pd ? pd.slice(0, 10) : day(r.created), mtime: r.mtime, created: r.created, excerpt: value.excerpt,
       });
     }
     return out;
@@ -860,7 +891,9 @@ export class NotesService {
   /// 页面类型：内置的 + 模板文件夹里写了 type 的模板
   pageTypes(): PageType[] {
     const tf = normalizePath(this.noteSettings().templateFolder);
-    const tpls = tf ? this.live().filter((r) => r.kind === "md" && pathKey(r.path).startsWith(pathKey(tf) + "/")).map((r) => ({ path: r.path, content: r.content ?? "" })) : [];
+    const prefix = tf ? pathKey(tf) + "/" : "";
+    const tpls = tf ? this.rows("SELECT * FROM notes WHERE deleted = 0 AND kind = 'md' AND substr(path_key, 1, ?) = ? ORDER BY path", prefix.length, prefix)
+      .map((r) => ({ path: r.path, content: r.content ?? "" })) : [];
     return pageTypes(tpls, this.lang(), (p) => this.exists(p));
   }
 
@@ -1123,11 +1156,9 @@ export class NotesService {
     const ren = headingRename(before, after);
     if (!ren) return;
     const key = linkKey(path);
-    const live = this.live();
-    const paths = live.filter((n) => n.kind === "md").map((n) => n.path);
-    for (const n of live) {
-      if (n.kind !== "md" || !n.content || n.path === path) continue;
-      if (!safeJSON<string[]>(n.links, []).includes(key)) continue;
+    const paths = this.mdPaths().sort();
+    for (const n of this.linking(new Set([key]))) {
+      if (!n.content || n.path === path) continue;
       const text = rewriteHeadingLinks(n.content, (t) => resolveLink(t, paths, n.path) === path, ren[0], ren[1]);
       if (text === null) continue;
       await this.saveMd({ id: n.id, path: n.path, baseRev: n.rev, content: text }, device);
@@ -1528,9 +1559,8 @@ export class NotesService {
     const pairs = items.filter(([x]) => x.kind !== "dir").map(([x, np]) => [x.path, np] as const);
     if (pairs.length) {
       const keys = new Set(pairs.map(([o]) => linkKey(o)));
-      for (const n of this.live()) {
-        if (n.kind !== "md" || !n.content) continue;
-        if (!safeJSON<string[]>(n.links, []).some((k) => keys.has(k))) continue;
+      for (const n of this.linking(keys)) {
+        if (!n.content) continue;
         let text = n.content;
         for (const [o, np] of pairs) text = rewriteLinks(text, o, np, (target) => resolveLink(target, oldPaths, oldSource.get(n.id))) ?? text;
         if (text === n.content) continue;
@@ -1561,8 +1591,8 @@ export class NotesService {
     if (self && !self.deleted && self.kind === "file") {
       const files = this.rows("SELECT path FROM notes WHERE deleted = 0 AND kind = 'file'").map((f) => f.path);
       const res: { note: NoteMeta; lines: string[] }[] = [];
-      for (const n of this.live()) {
-        if (n.kind !== "md" || !n.content?.includes("[[")) continue;
+      for (const n of this.rows("SELECT * FROM notes WHERE deleted = 0 AND kind = 'md' AND instr(content, '[[') > 0 AND instr(lower(content), lower(?)) > 0 ORDER BY path", baseName(self.path).replace(/\.[^.]+$/, ""))) {
+        if (!n.content) continue;
         const targets = [...n.content.matchAll(/!?\[\[([^\]|#^]+)/g)].map((m) => m[1].trim()).filter((t) => resolveLink(t, files, n.path) === self.path);
         if (!targets.length) continue;
         const lines = n.content.split("\n").filter((l) => targets.some((t) => l.includes(t))).map((l) => l.trim()).slice(0, 5);
@@ -1573,8 +1603,8 @@ export class NotesService {
     const key = linkKey(path);
     const paths = this.mdPaths();
     const out: { note: NoteMeta; lines: string[] }[] = [];
-    for (const n of this.live()) {
-      if (n.kind !== "md" || pathKey(n.path) === pathKey(path) || !safeJSON<string[]>(n.links, []).includes(key)) continue;
+    for (const n of this.linking(new Set([key]))) {
+      if (pathKey(n.path) === pathKey(path)) continue;
       const hits = parseLinks(n.content ?? "").filter((l) => linkKey(l.target) === key && resolveLink(l.target, paths, n.path) === path);
       if (!hits.length) continue;
       const lines = (n.content ?? "").split("\n").filter((l) => hits.some((h) => l.includes(h.target))).map((l) => l.trim()).slice(0, 5);
@@ -1588,7 +1618,14 @@ export class NotesService {
     const words = q.toLowerCase().split(/\s+/).filter(Boolean).slice(0, 5);
     if (!words.length) return [];
     const scored: { r: Row; score: number; snippet: string }[] = [];
-    for (const r of this.live()) {
+    // 让数据库先筛出包含每个词的笔记，只把命中的正文读进内存。SQLite 的 lower() 只转换英文字母，
+    // 带其他有大小写文字（é、я 等）的词仍按原来的办法逐篇比较
+    const ascii = words.every((w) => ![...w].some((ch) => ch > "\x7f" && ch.toUpperCase() !== ch.toLowerCase()));
+    const hayExpr = "lower(path || char(10) || title || char(10) || coalesce(content, ''))";
+    const candidates = ascii
+      ? this.rows(`SELECT * FROM notes WHERE deleted = 0 AND kind != 'dir' AND ${words.map(() => `instr(${hayExpr}, ?) > 0`).join(" AND ")} ORDER BY path`, ...words)
+      : this.live();
+    for (const r of candidates) {
       if (r.kind === "dir") continue;
       const hay = `${r.path}\n${r.title}\n${r.content ?? ""}`.toLowerCase();
       if (!words.every((w) => hay.includes(w))) continue;
