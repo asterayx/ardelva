@@ -154,6 +154,7 @@ function App() {
             <NoteEditor
               note={o.note}
               nativeCopy={host.copy}
+              nativeDocumentCopy={text=>post("copyDocument",{text})}
               readOnly={active ? readOnly : !!o.readOnly}
               jump={active ? jump : undefined}
               onOpen={(t) => post("open", { target: t })}
@@ -165,7 +166,7 @@ function App() {
               }}
               onUpload={async (file) => {
                 // 粘贴的图片等：App 存进附件文件夹，返回文件名
-                const r = await fetch(`/api/notes/attach?filename=${encodeURIComponent(file.name || "image.png")}`, { method: "POST", body: file });
+                const r = await fetch(`/api/notes/attach?document=${encodeURIComponent(o.note.id)}&filename=${encodeURIComponent(file.name || "image.png")}`, { method: "POST", body: file });
                 if (!r.ok) throw new Error(`HTTP ${r.status}`);
                 return ((await r.json()) as { name: string }).name;
               }}

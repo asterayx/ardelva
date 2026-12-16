@@ -7,6 +7,7 @@ import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirro
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { languages } from "@codemirror/language-data";
 import { syntaxHighlighting, HighlightStyle, indentUnit, syntaxTree } from "@codemirror/language";
+import { copySelection, pasteDocument } from "./documentCopy";
 import { htmlToMarkdown } from "./pasteHtml";
 import { autocompletion, closeBrackets, type CompletionContext, type CompletionResult } from "@codemirror/autocomplete";
 import { search, searchKeymap } from "@codemirror/search";
@@ -100,6 +101,7 @@ function scrollToPos(view: EditorView, pos: number) {
 }
 
 export interface EditorHandle {
+  copySource?: {id:string; base?:string};
   view: EditorView | null;
   /// 滚动到某个位置并闪一下
   jumpTo(pos: number): void;
@@ -135,6 +137,7 @@ const fromServer = Annotation.define<boolean>();
 
 export type NoteSource = Pick<typeof NotesAPI, "read"|"save"> & {
   key:string;
+  copyBase?:string;
   table:import("./ViewSource").EmbedSource;
   list():NoteMeta[];
   image(file:NoteMeta):Promise<string|null>;
@@ -145,9 +148,10 @@ export type NoteSource = Pick<typeof NotesAPI, "read"|"save"> & {
   allowChange?(before:string,after:string):boolean;
 };
 
-export function NoteEditor({ source, note, nativeCopy, onOpen, onState, handle, onUpload, onOutline, jump, onTag, onAI, readOnly, selectionToolbar, onTemplate }: {
+export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpen, onState, handle, onUpload, onOutline, jump, onTag, onAI, readOnly, selectionToolbar, onTemplate }: {
   source?: NoteSource;
   nativeCopy?: (text: string) => void;
+  nativeDocumentCopy?: (text:string)=>void;
   /// 只读（App 的阅读模式）：照常排版、能点链接，不能编辑
   readOnly?: boolean;
   /// 选中文字后浮出格式条（网页用；App 里有系统的选择菜单和键盘工具栏）
@@ -302,6 +306,7 @@ export function NoteEditor({ source, note, nativeCopy, onOpen, onState, handle, 
       rev.current = restored?.baseRev ?? n.rev;
       const initial = restored?.content ?? saved.current;
       if (prior && !restored) draft.write(undefined);
+      const copySource = source ? source.copyBase ? {id:note.id,base:source.copyBase} : undefined : {id:note.id};
       const notes = () => current.current?.list() ?? Object.values(useNotes.getState().notes);
       const mdPaths = () => notes().filter((x) => x.kind === "md").map((x) => x.path);
       const fileByTarget = (target: string) => {
@@ -530,12 +535,8 @@ export function NoteEditor({ source, note, nativeCopy, onOpen, onState, handle, 
             cb.current.onTag(t);
             return true;
           },
-          paste: (e, view) => pasteFiles([...(e.clipboardData?.files ?? [])], view) || pasteHtml(e.clipboardData, view, e),
-          drop: (e, view) => {
-            const pos = view.posAtCoords({ x: e.clientX, y: e.clientY });
-            if (pos !== null) view.dispatch({ selection: { anchor: pos } });
-            return pasteFiles([...(e.dataTransfer?.files ?? [])], view);
-          },
+          copy: (e,view) => !!copySource && copySelection(e,view,copySource,nativeDocumentCopy),
+          paste: (e, view) => (!!copySource && pasteDocument(e,view,copySource,cb.current.onUpload,msg=>cb.current.onState("error",msg),!!nativeDocumentCopy)) || pasteFiles([...(e.clipboardData?.files ?? [])], view) || pasteHtml(e.clipboardData, view, e),
         }),
         EditorView.contentAttributes.of({ spellcheck: "false", autocapitalize: "sentences" }),
       ];
@@ -564,7 +565,7 @@ export function NoteEditor({ source, note, nativeCopy, onOpen, onState, handle, 
         view.focus();
       };
       handle?.({
-        view,
+        view, copySource,
         saveNow: async () => {
           if (timer.current) { clearTimeout(timer.current); timer.current = null; }
           await save();
@@ -751,7 +752,26 @@ export function NoteEditor({ source, note, nativeCopy, onOpen, onState, handle, 
   }
 
   if (loadError) return <div className="empty">{loadError}</div>;
-  return <div className="note-editor" ref={host} />;
+  // Capture external files across the whole editor, including preview widgets
+  // and empty margins. Leave text drags to CodeMirror's native move handler.
+  return <div className="note-editor" ref={host}
+    onDragOverCapture={e=>{
+      if (!e.dataTransfer.types.includes("Files")) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = readOnly ? "none" : "copy";
+    }}
+    onDropCapture={e=>{
+      const files = Array.from(e.dataTransfer.files);
+      if (!files.length) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const view = viewRef.current;
+      if (!view || view.state.readOnly) return;
+      const pos = view.posAtCoords({x:e.clientX,y:e.clientY},false);
+      view.dispatch({selection:{anchor:pos}});
+      pasteFiles(files,view);
+    }}
+  />;
 }
 
 /// 服务器返回的内容和提交的不一样：把「提交的 → 服务器的」这处差异，映射到保存期间用户又做的修改之后

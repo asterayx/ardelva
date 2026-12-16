@@ -1,6 +1,7 @@
 import { type ReactNode, type RefObject, useEffect, useState } from "react";
 import { BookOpen, CloudCheck, ListTree, Pencil } from "lucide-react";
 import { t } from "../../lib/i18n";
+import { copyDocument, fullSelection } from "./documentCopy";
 import { bodyRange, readingSelect } from "./readingSelect";
 import type { EditorHandle, SaveState } from "./NoteEditor";
 
@@ -87,7 +88,10 @@ export function useNoteLayout(editor: RefObject<EditorHandle | null>, active = t
       const r = view.state.selection.main;
       if (r.empty) return;
       e.preventDefault();
-      void navigator.clipboard.writeText(view.state.sliceDoc(r.from, r.to));
+      const src=editor.current?.copySource;
+      const text=view.state.sliceDoc(r.from,r.to);
+      if (src && fullSelection(view)) void copyDocument(text,src);
+      else void navigator.clipboard.writeText(text);
     };
     document.addEventListener("keydown", onKey);
     return () => {

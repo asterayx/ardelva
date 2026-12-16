@@ -37,7 +37,7 @@ type ItemRow = {
 const itemCols = "id,title,kind,rev,author,modified,deleted,extra";
 function meta({ extra, ...row }: ItemRow): Item {
   // Listing a new item must not reveal the ID of a now-restricted predecessor.
-  const {supersedes: _, ...metadata} = JSON.parse(extra);
+  const {supersedes: _, attachmentSource: _owner, ...metadata} = JSON.parse(extra);
   return { ...row, ...metadata, format:formatOf(row.kind), filename:documentName(row.title,row.kind) };
 }
 function content(value: unknown, max = 250000) {
@@ -789,6 +789,7 @@ export class Spaces {
       }
       if (kind === "task") text = taskDocument(text, { title, assignee: String(b.assignee ?? actor), due: String(b.due ?? ""), done: b.done === true }, this.members());
       const extra = kind === "task" ? this.task(s, actor, key, taskMetadata(text, this.members(), String(b.assignee ?? actor))) : kind === "memory" ? { approved: false, ...factProposal(db,space,key,b,{},admin) } : {};
+      if (kind === "file" && b.attachmentSource !== undefined) Object.assign(extra, {attachmentSource:short(b.attachmentSource)});
       if(kind === "task") Object.assign(extra, { taskMarkdown: true });
       if(formatOf(kind)==="markdown")Object.assign(extra,{tags:parseTags(text),icon:parseIconProp(text)});
       db.exec(

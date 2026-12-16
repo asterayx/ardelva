@@ -2,6 +2,13 @@ import SwiftUI
 import UIKit
 import WebKit
 
+extension NotesStore {
+    func copyDocument(_ text: String, path: String) {
+        UIPasteboard.general.string = text
+        documentCopy = (library.session, UIPasteboard.general.changeCount, path, Self.sha256(Data(text.utf8)))
+    }
+}
+
 /// 编辑器跳转：到「标题 / ^块ID」或某个位置（UTF-16 偏移）
 struct NoteJump: Equatable {
     /// cursor：把光标放到这里并开始编辑（新建自模板时 {{cursor}} 的位置）
@@ -324,6 +331,10 @@ struct WebNoteEditor: UIViewRepresentable {
                 if let t = body["tag"] as? String { parent.onTag(t) }
             case "fullscreen":
                 parent.onOpenWeb(body["html"] as? String ?? "", body["title"] as? String ?? "")
+            case "copyDocument":
+                if let text = body["text"] as? String, editSession == parent.notes.library.session {
+                    parent.notes.copyDocument(text, path: parent.path)
+                }
             case "copy":
                 UIPasteboard.general.string = body["text"] as? String
             case "domSelected":
@@ -409,10 +420,17 @@ struct WebNoteEditor: UIViewRepresentable {
                 } catch {
                     return (500, json(["error": String(localized: "保存失败：\(error.localizedDescription)")]))
                 }
+            case ("POST", "/notes/copy-source"):
+                guard let info = notes.documentCopy, info.session == notes.library.session,
+                      info.change == UIPasteboard.general.changeCount,
+                      let text = input["text"] as? String, NotesStore.sha256(Data(text.utf8)) == info.hash,
+                      notes.exists(info.path), info.path != parent.path else { return (200, "{}") }
+                return (200, json(["id": info.path, "owners": notes.attachmentOwners(info.path)]))
             case ("POST", "/notes/attach"):
+                guard editSession == notes.library.session, q("document") == parent.path else { return (409, json(["error": "文件已变化"])) }
                 guard let b = base64, let data = Data(base64Encoded: b) else { return (400, json(["error": "no file"])) }
                 do {
-                    let name = try notes.saveAttachment(data, preferredName: q("filename") ?? "image.png")
+                    let name = try notes.saveAttachment(data, preferredName: q("filename") ?? "image.png", document: parent.path)
                     return (200, json(["name": name]))
                 } catch {
                     return (500, json(["error": error.localizedDescription]))
@@ -437,7 +455,15 @@ struct WebNoteEditor: UIViewRepresentable {
         func editMenuInteraction(_ interaction: UIEditMenuInteraction, menuFor configuration: UIEditMenuConfiguration, suggestedActions: [UIMenuElement]) -> UIMenu? {
             guard let p = picked else { return nil }
             return UIMenu(children: [
-                UIAction(title: String(localized: "拷贝"), image: UIImage(systemName: "doc.on.doc")) { _ in UIPasteboard.general.string = p.text },
+                UIAction(title: String(localized: "拷贝"), image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
+                    guard let self else { return }
+                    if NSMaxRange(p.range) == (self.webText as NSString).length,
+                       p.range.location <= NotePaths.bodyStart(self.webText) {
+                        self.parent.notes.copyDocument(p.text, path: self.parent.path)
+                    } else {
+                        UIPasteboard.general.string = p.text
+                    }
+                },
                 UIAction(title: String(localized: "问助理"), image: UIImage(systemName: "sparkles")) { [weak self] _ in self?.ask(p.range, nil) },
             ])
         }

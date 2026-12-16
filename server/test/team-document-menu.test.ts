@@ -79,7 +79,12 @@ test("附件按文档目录命名，继承权限，旧链接按当前可见版�
   call("owner","POST","save/"+id,{rev:1,text});
   const list=(user:string)=>call(user,"GET","",{page:true}).items;
   assert.deepEqual(list("reader").find((i:any)=>i.id===id).attachmentIds,["legacy","logo"]);
+  assert.deepEqual(list("reader").find((i:any)=>i.id===id).ownedAttachmentIds.sort(),["copy","logo"]);
+  assert.equal(list("reader").find((i:any)=>i.id==="logo").attachmentSource,undefined);
+  const linked=call("owner","POST","create",{kind:"note",title:"链接",text:"[[项目/logo.png]]"});
+  assert.equal(list("reader").find((i:any)=>i.id===linked.id).ownedAttachmentIds,undefined);
   db.exec("INSERT INTO document_access VALUES('logo',1,0)");
+  assert.deepEqual(list("reader").find((i:any)=>i.id===id).ownedAttachmentIds,["copy"]);
   assert.deepEqual(list("reader").find((i:any)=>i.id===id).attachmentIds,["legacy"]);
   db.exec("INSERT INTO document_access VALUES(?,1,0)",id);
   add("restricted","restricted.txt",id);

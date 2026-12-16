@@ -1762,7 +1762,7 @@ struct NoteDetailView: View {
     /// 复制全文：不含开头的属性块
     private func copyAll() {
         let body = (text as NSString).substring(from: min(NotePaths.bodyStart(text), (text as NSString).length))
-        UIPasteboard.general.string = String(body.drop(while: \.isWhitespace))
+        notes.copyDocument(String(body.drop(while: \.isWhitespace)), path: path)
         UINotificationFeedbackGenerator().notificationOccurred(.success)
     }
 
@@ -2132,7 +2132,7 @@ struct NoteDetailView: View {
             do {
                 guard let data = try await item.loadTransferable(type: Data.self) else { return }
                 let jpeg = UIImage(data: data)?.jpegData(compressionQuality: 0.85) ?? data
-                let name = try notes.saveAttachment(jpeg, preferredName: "\(notes.lang == .en ? "Image" : "图片") \(Date().formatted(.dateTime.year().month().day().hour().minute())).jpg")
+                let name = try notes.saveAttachment(jpeg, preferredName: "\(notes.lang == .en ? "Image" : "图片") \(Date().formatted(.dateTime.year().month().day().hour().minute())).jpg", document: path)
                 // 插在光标处（编辑器里插入，可以撤销）
                 reading = false
                 jump = NoteJump(target: .insert("![[\(name)]]\n"), n: (jump?.n ?? 0) + 1)

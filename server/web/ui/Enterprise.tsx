@@ -245,9 +245,12 @@ export function FolderItems(props:FolderItemsProps) {
   // Associate before splitting paths so old root uploads can belong to nested documents.
   if (reveal) return <FolderLevel {...props}/>;
   const files = new Map(items.filter(i=>i.kind==="file").map(i=>[i.id,i]));
-  const linked = new Set(items.flatMap(i=>i.attachmentIds??[]));
+  // The upload refreshes the tree before the editor autosaves its link.
+  // Keep owned files under their document throughout that interval and on undo.
+  const childIds = (doc: Item) => [...new Set([...(doc.ownedAttachmentIds ?? []), ...(doc.attachmentIds ?? [])])];
+  const linked = new Set(items.flatMap(childIds));
   const withFiles: FolderItemsProps["render"] = (label,doc) => {
-    const children = doc.attachmentIds?.map(id=>files.get(id)).filter(f=>!!f).sort(compareFiles);
+    const children = childIds(doc).map(id=>files.get(id)).filter(f=>!!f).sort(compareFiles);
     const row = render(label,doc);
     return children?.length ? <DocumentFiles {...{doc,folderKey,activeId,render}} files={children}>{row}</DocumentFiles> : row;
   };
