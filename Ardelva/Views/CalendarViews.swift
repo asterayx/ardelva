@@ -519,6 +519,8 @@ struct CalendarAgendaView: View {
             .buttonStyle(.borderedProminent)
         }
         .padding(32)
+        // 占满整页：不然页面顶上的输入框会跟着这块说明一起被挤到屏幕中间
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 

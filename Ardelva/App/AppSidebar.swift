@@ -2197,16 +2197,14 @@ private struct PhoneMainMenu: View {
         }
         .padding(.horizontal, 20)
         .padding(.bottom, 8)
-        .background(alignment: .bottom) {
-            // 上面一段渐隐，按钮这一条及以下（含底部安全区）是实底：列表不会从按钮下面漏出来
-            VStack(spacing: 0) {
-                LinearGradient(colors: [Color(.systemBackground).opacity(0), Color(.systemBackground)], startPoint: .top, endPoint: .bottom)
-                    .frame(height: 44)
-                Color(.systemBackground).frame(height: 66)
-            }
-            .ignoresSafeArea()
+        // 按钮上方一小段渐隐；按钮这一条连同底部安全区是实底，列表不会从按钮下面漏出来
+        .background(alignment: .top) {
+            LinearGradient(colors: [Color(.systemBackground).opacity(0), Color(.systemBackground)], startPoint: .top, endPoint: .bottom)
+                .frame(height: 44)
+                .offset(y: -44)
                 .allowsHitTesting(false)
         }
+        .background(Color(.systemBackground).ignoresSafeArea(edges: .bottom))
     }
 
     private func recentButton(title: String, icon: String, active: Bool, running: Bool, unread: Bool, action: @escaping () -> Void) -> some View {
