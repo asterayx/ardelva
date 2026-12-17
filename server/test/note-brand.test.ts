@@ -11,6 +11,7 @@ import { buildPrintJob, PRINT_ORIGIN } from "../src/notes/pdf";
 import { BrandLogos } from "../src/brandlogo";
 import { applyOps } from "../src/configsync";
 import { emptyConfig } from "../src/protocol";
+import { COMPANY_BRAND } from "../src/org/companySkills";
 
 /// 以前的品牌规范模板（颜色、字体表格都在页面里；已有用户的页面是这个样子，导入时照样能读）
 const starter = (name: string) => readFileSync(new URL(`./fixtures/brand-legacy/${name}`, import.meta.url), "utf8");
@@ -117,13 +118,24 @@ test("品牌规范页：保留了模板括号的真实内容照用；Logo 按名
   assert.equal(parseBrand("## 其他要求\n\n- 页脚文字：（例如「内部资料，请勿外传」；没有可以不填）\n\n| dk1 | | 000000 |\n")!.footer, null);
 });
 
-test("新的品牌规范模板：颜色、字体、Logo 文件、页脚都在设置里，页面不再有这些表格", () => {
+test("添加技能或点链接建的品牌规范页就是标准模板：有颜色、字体表格，提示去设置里导入；企业库的也一样", () => {
   for (const name of ["品牌规范.md", "Brand Guidelines.md"]) {
     const md = readFileSync(new URL(`../src/skills/builtin/brand/starter/${name}`, import.meta.url), "utf8");
-    assert.doesNotMatch(md, /\| accent1 \||\| dk1 \|/, name);
-    assert.match(md, /设置 → 品牌|Settings → Brand/, name);
+    // 正文和标准模板一样，只有开头的说明不同
+    assert.equal(md.split("\n").slice(1).join("\n"), starter(name).split("\n").slice(1).join("\n"), name);
+    assert.match(md.split("\n")[0], /从品牌规范页导入|Import from the Brand Guidelines page/, name);
+    // 还是模板时不当品牌用；点了导入能读出来并提醒核对
     assert.equal(parseBrand(md), null, name);
+    const r = importBrandPage(md)!;
+    assert.equal(r.template, true, name);
+    assert.equal(r.colors.primary, "1E3A5F", name);
+    assert.equal(r.fonts.heading?.latin, "Georgia", name);
   }
+  assert.match(COMPANY_BRAND.split("\n")[0], /^> 这是模板.*从企业库品牌规范导入/);
+  assert.match(COMPANY_BRAND, /^# 企业品牌规范$/m);
+  assert.equal(parseBrand(COMPANY_BRAND), null);
+  assert.equal(importBrandPage(COMPANY_BRAND)!.colors.primary, "1E3A5F");
+  assert.equal(importBrandPage(COMPANY_BRAND.split("\n").slice(2).join("\n"))!.fonts.body?.latin, "Calibri");
 });
 
 // MARK: 设置里的品牌
