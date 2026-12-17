@@ -19,7 +19,7 @@
 
 评审之后在同一分支上按 P0 → P1 → P2 → P3 的顺序修了一轮。下表是每一组的状态；正文保留评审时的原样描述（行号对应基线）。
 
-验证方式：`npm run typecheck`、`npm test`（1048 项）、`node test/e2e.mjs`、`auth-e2e`、`org-e2e`、`spaces-e2e`、`assistant-retry`、`org-web`、`links-web`、内置网页测试、首屏构建检查，改动处另用 Chromium 截图核对。Swift 改动在 Mac 上验证过：`swift test`、iOS 模拟器上的 `xcodebuild test`、Mac Catalyst 编译都通过，但没有在真机上点过界面；私有化部署的端到端测试（`npm run test:selfhost`，需要 Docker）没有跑。
+验证方式：`npm run typecheck`、`npm test`（1048 项）、`node test/e2e.mjs`、`auth-e2e`、`org-e2e`、`spaces-e2e`、`assistant-retry`、`org-web`、`links-web`、内置网页测试、首屏构建检查，改动处另用 Chromium 截图核对。Swift 改动在 Mac 上验证过：`swift test`、iOS 模拟器上的 `xcodebuild test`、Mac Catalyst 编译都通过，并用界面走查（`ArdelvaUITests`）在 iPhone、iPad 模拟器上截图核对过对话、知识库、计划、设置几页，但没有在真机上点过界面；私有化部署的端到端测试（`npm run test:selfhost`，需要 Docker）没有跑。
 
 | # | 状态 | 做了什么 / 还差什么 |
 |---|---|---|
@@ -55,11 +55,11 @@
 | 33 | 部分 | 出字时不再挂「思考中…」。弹窗的关闭按钮和抽屉样式、`WritingAssistant.tsx` 等硬编码文字没动 |
 | 设计系统 | 部分 | 占位文字和警示色对比度达标。字号、圆角、阴影、断点、层级的刻度没有收敛 |
 | 34 | 已修 | 云端动作失败在顶部弹横幅 |
-| 35 | 部分 | 未发送的文字和附件切页后放回。页面仍会重建，滚动位置不保留 |
+| 35 | 部分 | 未发送的文字和附件切页后放回。页面仍会重建，滚动位置不保留（知识库停在哪篇、助理停在列表已能恢复；让页面常驻要逐页核对「正在看哪个」的登记，暂不做） |
 | 36 | 已修 | 搜索、反向链接、全部标签改到后台索引（`NoteIndex`）里查，按修改时间缓存，搜索随输入取消 |
 | 37 | 已修 | 整屏网页提前备好一个（`ScreenPool`），加载好之前显示转圈。没有在设备上量过前后的白屏时长 |
-| 38 | 部分 | 流式文字放进 `liveReplies`，不再让读 `conversations` 的界面跟着重算。对话仍然存在一个 `state.json` 里，进后台时仍在主线程等写完 |
-| 39 | 未做 | 多窗口导航状态、启动时主线程解码、后台同步、Mac 快捷键和拖拽等 |
+| 38 | 已修 | 流式文字放进 `liveReplies`；对话缓存从 `state.json` 分到 `conversations.json`，只在对话改过时才写，大文件在后台读；进后台保存不再在主线程上等 |
+| 39 | 部分 | 已做：切后台时同步笔记、⌘,、日历权限先说明再询问、被取消的请求不再报错。未做：多窗口导航状态、启动时主线程扫描笔记库（需要缓存上次的扫描结果）、菜单栏命令和拖拽、Spotlight、小组件 |
 
 ## 范围与方法
 
