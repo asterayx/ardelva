@@ -110,6 +110,8 @@ struct ChatView: View {
 
     private var conversation: Conversation? { store.liveConversation(conversationID) }
     private var isRunningHere: Bool { runner.isBusy(in: conversationID) }
+    /// 这一轮从什么时候开始等的：最后一条用户消息发出的时间（流式中的回复每次都是新拼出来的，时间不能用）
+    private var waitingSince: Date? { conversation?.messages.last { $0.role == .user && !$0.isNote }?.createdAt }
     /// 云端模式任务进行中：发送的消息作为插话排队
     private var willQueue: Bool { runner.willQueue(in: conversationID) }
     private var hasDraft: Bool {
@@ -225,7 +227,7 @@ struct ChatView: View {
                     }
                     ForEach(chat.rows) { row in
                         if !row.steps.isEmpty {
-                            ReasoningView(steps: row.steps, active: isRunningHere && !chat.answering && chat.currentProcess == row.id, since: messages.last { $0.role == .user && !$0.isNote }?.createdAt)
+                            ReasoningView(steps: row.steps, active: isRunningHere && !chat.answering && chat.currentProcess == row.id, since: waitingSince)
                         }
                         if row.showMessage { messageRow(row.message).id(row.message.id) }
                     }
@@ -237,7 +239,7 @@ struct ChatView: View {
                         Button("重试") { cloud.retry(conversationID) }.buttonStyle(.bordered)
                     }
                     if isRunningHere && chat.currentProcess == nil {
-                        WorkingIndicator(text: runner.statusText(in: conversationID), since: messages.last?.createdAt)
+                        WorkingIndicator(text: runner.statusText(in: conversationID), since: waitingSince)
                     }
                     Color.clear.frame(height: 1).id("bottom")
                 }
