@@ -120,7 +120,14 @@ private struct TodayWideView: View {
     @State private var selection: String?
 
     var body: some View {
-        HStack(spacing: 0) { columns }
+        // 两栏至少要 640 宽（iPad 竖屏开着侧栏时不够）：窄了就和手机一样排成一列，不把左栏挤成两三个字一行
+        GeometryReader { geo in
+            if geo.size.width >= 640 {
+                HStack(spacing: 0) { columns }
+            } else {
+                MeetingAgendaView(path: $path, showTodos: true)
+            }
+        }
         .background(Color(uiColor: .systemGroupedBackground))
         .planTitle("今天")
     }
