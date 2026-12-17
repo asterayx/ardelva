@@ -10,6 +10,8 @@ enum ItemLoader {
         var errors: [String] = []
         /// 分享来的 Markdown 文件：除了交给助理，还可以直接存进笔记库
         var notes: [InboxNote] = []
+        /// 超过单篇笔记上限（1 MB）的 Markdown 文件：不能存进笔记库（不截断着存），界面上说明
+        var tooBig: [String] = []
 
         var isEmpty: Bool { text.isEmpty && url == nil && attachments.isEmpty }
     }
@@ -29,10 +31,13 @@ enum ItemLoader {
                     if importFiles, let type = markdownType(p) {
                         // Markdown 文件：按文件取（当作文字取时系统给的可能是文件地址，读不到内容）
                         let url = try await copyFile(p, type)
-                        let a = try await AttachmentStore.importFile(url)
-                        out.attachments.append(a)
-                        if let text = AttachmentStore.text(a) {
-                            out.notes.append(InboxNote(title: url.deletingPathExtension().lastPathComponent, text: text))
+                        // 存进笔记库的是原文件的全文：交给助理的附件会按模型能读的长度截断，不能拿它当原文
+                        let data = try? Data(contentsOf: url)
+                        let title = url.deletingPathExtension().lastPathComponent
+                        out.attachments.append(try await AttachmentStore.importFile(url))
+                        if let data, let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .utf16) {
+                            if data.count <= InboxNote.maxBytes { out.notes.append(InboxNote(title: title, text: text)) }
+                            else { out.tooBig.append(title) }
                         }
                     } else if importFiles, p.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
                         let data = try await loadData(p, .image)

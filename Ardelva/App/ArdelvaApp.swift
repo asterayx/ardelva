@@ -75,20 +75,23 @@ struct ArdelvaApp: App {
                     try? await Task.sleep(for: .seconds(2))
                     ScreenPool.warm()
                     // 系统搜索的索引：启动后补上不在线时变了的笔记
-                    SpotlightIndex.schedule(notes, after: 3)
+                    SpotlightIndex.schedule(notes, cloud: cloud, after: 3)
                 }
                 // 会议录音的实时字幕开关（设置里，各设备同步）
                 .onChange(of: store.settings.meetingLiveCaptions, initial: true) { _, v in MeetingRecorder.shared.liveCaptions = v == true }
                 // 登录后：拉记忆；旧版本「本机模式」的对话和记忆存成笔记（只做一次，见 LocalModeMigration）
                 .task(id: cloud.isSignedIn) {
-                    guard cloud.isSignedIn else { return }
+                    // 没登录（退出了、登录失效了、还没登录过）：系统搜索和桌面小组件里不留笔记和待办
+                    guard cloud.isSignedIn else { SpotlightIndex.clear(); WidgetFeed.clear(); Inbox.owner = ""; return }
+                    Inbox.owner = notes.accountKey
+                    SpotlightIndex.schedule(notes, cloud: cloud, after: 3)
                     await memory.load()
                     LocalModeMigration.runIfNeeded(store: store, notes: notes)
                 }
                 // 在系统搜索（Spotlight）里点了一篇笔记
                 .onContinueUserActivity(CSSearchableItemActionType) { SpotlightIndex.open($0) }
                 // 笔记变了：过一会儿更新系统搜索的索引（只处理变了的几篇）
-                .onReceive(NotificationCenter.default.publisher(for: .localNotesChanged)) { _ in SpotlightIndex.schedule(notes) }
+                .onReceive(NotificationCenter.default.publisher(for: .localNotesChanged)) { _ in SpotlightIndex.schedule(notes, cloud: cloud) }
                 // ardelva://inbox （分享扩展的通知、快捷指令会打开这个地址）
                 .onOpenURL { url in
                     // 在「文件」、访达、别的 App 里用 Ardelva 打开 Markdown 文件：导入笔记库并打开
@@ -150,12 +153,25 @@ enum ExternalNotes {
         if let last { CloudPush.shared.openNote(last) }
     }
 
-    /// 分享扩展里点了「存入笔记库」的文件（扩展写不到笔记库，交给 App 存）
+    /// 分享扩展里点了「存入笔记库」的文件（扩展写不到笔记库，交给 App 存）。
+    /// 一项存好了才从待存的里面删掉，没存成的（磁盘满了、中途退出）留着下次再试；只存分享时登录的那个账号的
     @MainActor static func importShared(notes: NotesStore, cloud: CloudSession) {
+        guard cloud.isSignedIn else { return }
         var last: String?
-        for note in Inbox.take(notes: true).flatMap({ $0.notes ?? [] }) {
-            do { last = try notes.importMarkdown(title: note.title, text: note.text) }
-            catch { cloud.report(String(localized: "「\(note.title)」没能导入：\(error.localizedDescription)")) }
+        for item in Inbox.pendingNotes(account: notes.accountKey) {
+            var failed = false
+            for note in item.notes ?? [] {
+                do { last = try notes.importMarkdown(title: note.title, text: note.text) }
+                catch NotesError.tooBig {
+                    // 再试也存不进去：说明原因，不留着反复提示
+                    cloud.report(String(localized: "「\(note.title)」没能导入：\(NotesError.tooBig.localizedDescription)"))
+                }
+                catch {
+                    failed = true
+                    cloud.report(String(localized: "「\(note.title)」没能导入：\(error.localizedDescription)"))
+                }
+            }
+            if !failed { Inbox.remove(item) }
         }
         if let last { CloudPush.shared.openNote(last) }
     }
@@ -224,7 +240,7 @@ struct ContentView: View {
                 if scenePhase == .background {
                     // 桌面小组件（只有 iPhone / iPad 有）：把今天前后的待办写给它
                     #if !targetEnvironment(macCatalyst)
-                    WidgetFeed.refresh(notes: notes, store: store)
+                    WidgetFeed.refresh(notes: notes, store: store, cloud: cloud)
                     #endif
                     // 刚改完笔记就切走：安排好的同步还没到时间 App 就被挂起了，改动要等下次回到前台才上传。
                     // 向系统要一段后台时间，现在就传上去

@@ -26,6 +26,7 @@ import { finishPdfDraft } from "./tools/files";
 import { defaultExaSearchTool } from "./tools/search";
 import { bytesToBase64 } from "./secure";
 import { langOf, tr, trError } from "./i18n";
+import { retryPlan } from "./retry";
 
 /// 运行器需要的宿主能力（由 Durable Object 提供）
 export interface RunHost {
@@ -190,15 +191,15 @@ export class Runner {
   retry(convId: string): { ok: true } | { error: string } {
     if (this.store.run(convId)) return { error: this.t("这个对话已经有任务在进行") };
     const msgs = this.store.messages(convId);
-    const last = msgs.at(-1);
-    let at = msgs.length - 1;
-    while (at >= 0 && !(msgs[at].role === "user" && !msgs[at].isNote)) at--;
-    if (!last?.isNote || last.noteKind !== "error" || at < 0) return { error: this.t("没有可以重试的任务") };
-    const user = msgs[at];
+    const plan = retryPlan(msgs);
+    if (plan.kind === "none") return { error: this.t("没有可以重试的任务") };
     // 绑定了文档版本、表格选区或本机内容的提问要带着最新的版本重新发送
-    if (user.context?.revisions || user.context?.table || user.context?.local) return { error: this.t("请重新发送这条消息") };
-    this.store.deleteMessage(last.id);
-    this.h.emit({ type: "message_deleted", convId, messageId: last.id });
+    if (plan.kind === "resend") return { error: this.t("请重新发送这条消息") };
+    const user = plan.user, at = msgs.indexOf(user);
+    for (const messageId of plan.remove) {
+      this.store.deleteMessage(messageId);
+      this.h.emit({ type: "message_deleted", convId, messageId });
+    }
     const logId = crypto.randomUUID().toUpperCase();
     const trigger = user.origin === "scheduled" ? "scheduled" : "user";
     const run: RunRecord = {

@@ -137,8 +137,11 @@ final class ShareModel {
 
     /// Markdown 文件存进笔记库：扩展写不到笔记库，交给主 App 存好再以阅读状态打开
     func saveToLibrary() {
+        // 存进分享时登录着的那个账号的库；没登录时不收（不知道该存到谁的库里）
+        let account = Inbox.owner
+        guard !account.isEmpty else { error = String(localized: "请先打开 Ardelva 登录，再存入知识库"); return }
         do {
-            try Inbox.put(InboxItem(prompt: "", notes: loaded.notes))
+            try Inbox.put(InboxItem(prompt: "", notes: loaded.notes, account: account))
             let content = UNMutableNotificationContent()
             content.title = String(localized: "已发送到 Ardelva")
             content.body = String(localized: "点按打开「\(loaded.notes.last?.title ?? "")」")
@@ -191,6 +194,13 @@ struct ShareView: View {
                     }
                     if !model.loaded.text.isEmpty {
                         Text(model.loaded.text).lineLimit(5).font(.callout)
+                    }
+                }
+
+                if !model.loaded.tooBig.isEmpty {
+                    Section {
+                        Label("「\(model.loaded.tooBig.joined(separator: "、"))」超过 1 MB，不能存入知识库，可以交给助理处理", systemImage: "exclamationmark.triangle")
+                            .font(.callout).foregroundStyle(.secondary)
                     }
                 }
 

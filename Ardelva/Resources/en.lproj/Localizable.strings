@@ -41,6 +41,7 @@
 "%lld 秒" = "%lld s";
 "%lld 篇笔记" = "%lld notes";
 "%lld 问，来自 %lld 次对话" = "%1$lld questions from %2$lld chats";
+"%lld 项待办" = "%lld to do";
 "**Ardelva** 会把回复排成适合阅读的样子：标题、列表、表格、`代码`和公式 $e^{i\\pi}+1=0$ 都能正确显示。" = "**Ardelva** lays out replies for comfortable reading: headings, lists, tables, `code` and formulas like $e^{i\\pi}+1=0$ all display properly.";
 "**待办查询** · %lld 条" = "**Task query** · %lld";
 "**待办查询** · %lld 条，显示 %lld 条" = "**Task query** · %1$lld, showing %2$lld";
@@ -337,6 +338,7 @@
 "关闭图片输入后，照片和扫描件只发送 OCR 识别出的文字。Word / Excel / PPT / PDF 始终在手机上转成文字发送。" = "With image input off, photos and scans are sent as OCR text only. Word / Excel / PowerPoint / PDF files are always converted to text on the phone.";
 "关闭图片输入后，照片和扫描件只发送 OCR 识别出的文字。Word / Excel / PPT / PDF 由服务器转成文字发送。" = "With image input off, photos and scans are sent only as OCR text. Word / Excel / PPT / PDF files are converted to text by the server.";
 "关闭提示" = "Dismiss";
+"其中 %lld 项已过期" = "%lld overdue";
 "其他" = "Other";
 "其他 IMAP 邮箱" = "Other IMAP mailbox";
 "其他 emoji：粘贴或用系统 emoji 键盘输入" = "Other emoji: paste one or use the emoji keyboard";

@@ -33,6 +33,7 @@ export const chat: Record<string, string> = {
   "消息尚未确认": "Delivery unconfirmed",
   "对话加载失败": "Couldn’t load the conversation",
   "重试": "Retry",
+  "请重新发送这条消息": "Please send this message again",
   "最近编辑": "Recently edited",
   "待发送": "Unsent",
   "网络中断，暂时无法确认是否已发送。请先查看对话记录，避免重复提交。": "The connection dropped. Delivery is unconfirmed. Check the conversation before sending again.",

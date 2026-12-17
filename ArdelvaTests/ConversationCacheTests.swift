@@ -23,4 +23,22 @@ final class ConversationCacheTests: XCTestCase {
         XCTAssertEqual(merged[0].messages.map(\.text), ["缓存的消息"])
         XCTAssertEqual(merged[1].messages.map(\.text), ["新消息"])
     }
+
+    // 文件在后台读的时候，服务器的列表先到了：别的设备上删掉的对话不能跟着文件回来
+    func testDeletedOnServerDoesNotComeBack() {
+        let a = conversation("a", messages: ["1"]), b = conversation("b", messages: ["2"]), c = conversation("c", messages: ["3"])
+        var a2 = a; a2.messages = []
+        var c2 = c; c2.messages = []
+        let merged = AppStore.merge(loaded: [a, b, c], current: [a2, c2], serverListSeen: true)
+        XCTAssertEqual(merged.map(\.title), ["a", "c"])
+        XCTAssertEqual(merged.map { $0.messages.map(\.text) }, [["1"], ["3"]], "还在的对话照样用文件里的消息")
+    }
+
+    // 服务器明确说一个对话都没有：不把整份旧缓存放回来；还没发出去的空对话留着
+    func testEmptyServerListDropsTheCache() {
+        let old = conversation("旧的", messages: ["1"]), draft = conversation("刚新建")
+        XCTAssertEqual(AppStore.merge(loaded: [old, draft], current: [], serverListSeen: true).map(\.title), ["刚新建"])
+        // 还没和服务器对过（离线启动）：缓存照常显示
+        XCTAssertEqual(AppStore.merge(loaded: [old, draft], current: []).map(\.title), ["旧的", "刚新建"])
+    }
 }

@@ -12,6 +12,8 @@ final class AppStore {
     /// 对话文件读完了没有（很大的文件在后台读）；没读完之前不写对话文件，免得拿空的盖掉
     @ObservationIgnored private var conversationsLoaded = false
     @ObservationIgnored private var conversationsGeneration = 0
+    /// 这次启动以后已经按服务器的对话列表对过一遍（见 serverListApplied）。对过以后，文件里多出来的对话是服务器上已经删掉的
+    @ObservationIgnored private var serverListSeen = false
     var customTools: [CustomToolDef] = []
     var memories: [Memory] = []
     var settings = AppSettings()
@@ -179,27 +181,30 @@ final class AppStore {
         // 读的过程中退出登录了：不要了
         guard generation == conversationsGeneration, !conversationsLoaded else { return }
         let touched = !conversations.isEmpty
-        conversations = Self.merge(loaded: loaded, current: conversations)
+        conversations = Self.merge(loaded: loaded, current: conversations, serverListSeen: serverListSeen)
         conversationsLoaded = true
         conversationsChanged = touched
     }
 
+    /// 已经按服务器的对话列表更新过现有的对话（CloudSession.syncConversations）
+    func serverListApplied() { serverListSeen = true }
+
     /// 文件里读出来的对话和读的过程中已经有的（刚从服务器同步到的）合在一起：
-    /// 同一个对话以现有的为准，现有的还没有消息时用文件里的消息；文件里没有的接在后面
-    nonisolated static func merge(loaded: [Conversation], current: [Conversation]) -> [Conversation] {
-        guard !current.isEmpty else { return loaded }
-        var merged = loaded
-        var index: [UUID: Int] = [:]
-        for (i, c) in loaded.enumerated() where index[c.id] == nil { index[c.id] = i }
-        for c in current {
-            if let i = index[c.id] {
-                var keep = c
-                if keep.messages.isEmpty { keep.messages = merged[i].messages }
-                merged[i] = keep
-            } else {
+    /// 同一个对话以现有的为准，现有的还没有消息时用文件里的消息。
+    /// 文件里有、现有的里面没有的：还没和服务器对过时留着（离线时照样看得到）；
+    /// 已经对过（serverListSeen）就是服务器上删掉了的，不能再放回来，只留还没发出去的空对话
+    nonisolated static func merge(loaded: [Conversation], current: [Conversation], serverListSeen: Bool = false) -> [Conversation] {
+        let now = Dictionary(current.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        var merged: [Conversation] = [], seen = Set<UUID>()
+        for c in loaded where seen.insert(c.id).inserted {
+            if var keep = now[c.id] {
+                if keep.messages.isEmpty { keep.messages = c.messages }
+                merged.append(keep)
+            } else if !serverListSeen || c.messages.isEmpty {
                 merged.append(c)
             }
         }
+        for c in current where seen.insert(c.id).inserted { merged.append(c) }
         return merged
     }
 
@@ -209,6 +214,7 @@ final class AppStore {
     func clearCloudConversations() {
         // 文件还在后台读也不等了：读出来的不要，空的照样写进文件
         conversationsGeneration += 1
+        serverListSeen = false
         conversationsLoaded = true
         conversations = []
         liveReplies = [:]

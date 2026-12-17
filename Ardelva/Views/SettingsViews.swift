@@ -62,7 +62,7 @@ struct SettingsView: View {
     /// 打开时显示（StartPage）；空 = 没选过，回到上次的位置
     @AppStorage(StartPage.storageKey) private var startPage = ""
     @Environment(NotesStore.self) private var notes
-    @AppStorage(SpotlightIndex.enabledKey) private var spotlight = true
+    @AppStorage(SpotlightIndex.enabledKey) private var spotlight = false
     @AppStorage(LatinSerif.storageKey) private var latinSerif: LatinSerif = .noto
     /// 宽屏设置页（SettingsSplitView）只显示这一类；nil 是手机上的整页（全部）
     var pane: SettingsPane? = nil
@@ -191,7 +191,7 @@ struct SettingsView: View {
             Section {
                 Toggle("在系统搜索里显示笔记", isOn: Binding(
                     get: { spotlight },
-                    set: { spotlight = $0; SpotlightIndex.setEnabled($0, notes: notes) }))
+                    set: { spotlight = $0; SpotlightIndex.setEnabled($0, notes: notes, cloud: cloud) }))
             } footer: {
                 Text("在 Spotlight 里可以搜到这台设备上的笔记，点开直接打开那一篇。索引只存在这台设备上").appFont(.footnote)
             }

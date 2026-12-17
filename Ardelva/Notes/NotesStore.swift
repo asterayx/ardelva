@@ -138,6 +138,8 @@ final class NotesStore {
 
     private(set) var library = LibraryNavigation(account: "")
     @ObservationIgnored private var state = SyncState()
+    /// 这个笔记库是哪个账号的（服务器 + 用户）；还没登录过是空的。系统搜索的索引、小组件的数据按它区分
+    var accountKey: String { state.account }
     /// 最近改名 / 移动过的路径（旧 → 新）：打开着的页面据此跟到新位置，不退回列表
     @ObservationIgnored private(set) var movedPaths: [String: String] = [:]
 
@@ -872,6 +874,8 @@ final class NotesStore {
     /// 同名而且内容一样的笔记已经有了（同一个文件又打开一次）就直接用那一篇，不再多存一份。
     /// 打开时先是阅读状态（别人发来的文件多半是先看，不会一碰就改动）
     func importMarkdown(title: String, text: String) throws -> String {
+        // 原文一个字不少地存；超过单篇上限的不存（不截断），告诉用户原因
+        guard text.utf8.count <= NotePaths.maxNoteBytes else { throw NotesError.tooBig }
         let same = NotePaths.join("", NotePaths.safeFileName(title) + ".md")
         let path = exists(same) && read(same) == text ? same : try create(in: "", title: title, content: text)
         // 这一篇正开着（同一个文件又打开一次）：不动它现在的状态
@@ -1425,8 +1429,10 @@ enum NotesError: LocalizedError {
     case badPath
     case exists(String)
     case taskMoved
+    case tooBig
     var errorDescription: String? {
         switch self {
+        case .tooBig: return String(localized: "笔记超过 1 MB，请拆成几篇")
         case .taskMoved: return String(localized: "这条待办在别处被改过了，刷新后再试")
         case .badPath: return String(localized: "名字不合法：不能以 . 开头，不能包含 / \\ : * ? \" < > | 等字符")
         case .exists(let p): return String(localized: "「\(NotePaths.fileName(p))」已经存在")

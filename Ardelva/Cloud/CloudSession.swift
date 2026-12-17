@@ -626,6 +626,8 @@ final class CloudSession {
             store.conversations.removeAll { c in
                 !ids.contains(c.id) && !c.messages.isEmpty && sending[c.id] == nil && c.updatedAt < recent
             }
+            // 对话文件还在后台读（文件大的时候）：读完合进来时，服务器上已经没有的不再放回来
+            store.serverListApplied()
             for item in list {
                 upsertConversation(CloudConversation(id: item.id, title: item.title,
                                                      createdAt: item.createdAt, updatedAt: item.updatedAt, subject: item.subject))

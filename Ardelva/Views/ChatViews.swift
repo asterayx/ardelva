@@ -239,7 +239,12 @@ struct ChatView: View {
                     }
                     // 模型请求失败（服务器已自动重试过）：原样再跑一次这一轮，不用重新输入
                     if !isRunningHere, let last = messages.last, last.isNote, last.noteKind == "error", cloud.connection == .connected {
-                        Button("重试") { cloud.retry(conversationID) }.buttonStyle(.bordered)
+                        // 带着文档版本、表格选区、本机内容的提问不能原样重跑（服务器会拒绝）：提示重新发送
+                        if messages.last(where: { $0.role == .user && !$0.isNote })?.context?.needsResend == true {
+                            Text("请重新发送这条消息").appFont(.footnote).foregroundStyle(.secondary)
+                        } else {
+                            Button("重试") { cloud.retry(conversationID) }.buttonStyle(.bordered)
+                        }
                     }
                     if isRunningHere && chat.currentProcess == nil {
                         WorkingIndicator(text: runner.statusText(in: conversationID), since: waitingSince)

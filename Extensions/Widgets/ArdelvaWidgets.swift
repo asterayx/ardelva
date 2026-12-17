@@ -60,10 +60,28 @@ struct TodosWidgetView: View {
     let entry: TodosEntry
     @Environment(\.widgetFamily) private var family
 
-    private var limit: Int { family == .accessoryRectangular ? 2 : family == .systemSmall ? 3 : 4 }
+    private var limit: Int { family == .systemSmall ? 3 : 4 }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: family == .accessoryRectangular ? 1 : 6) {
+        if family == .accessoryRectangular { lockScreen } else { list }
+    }
+
+    /// 锁屏上谁都看得到：只显示有几项，不显示待办的内容
+    private var lockScreen: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text("今天").font(.headline)
+            if entry.all.isEmpty {
+                Text("今天没有要做的").font(.subheadline).foregroundStyle(.secondary)
+            } else {
+                Text("\(entry.all.count) 项待办").font(.subheadline)
+                if !entry.overdue.isEmpty { Text("其中 \(entry.overdue.count) 项已过期").font(.caption).foregroundStyle(.secondary) }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private var list: some View {
+        VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 4) {
                 Text("今天").font(.headline)
                 Spacer(minLength: 0)
@@ -79,10 +97,10 @@ struct TodosWidgetView: View {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Image(systemName: "circle").font(.caption2)
                             .foregroundStyle(entry.overdue.contains(t) ? Color.red : Color.secondary)
-                        Text(t.text).font(.subheadline).lineLimit(1)
+                        Text(t.text).font(.subheadline).lineLimit(1).privacySensitive()
                     }
                 }
-                if entry.all.count > limit, family != .accessoryRectangular {
+                if entry.all.count > limit {
                     Text("还有 \(entry.all.count - limit) 项").font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)

@@ -10,6 +10,8 @@ struct WidgetSnapshot: Codable, Equatable {
         var due: String?
         var scheduled: String?
     }
+    /// 这份待办是哪个账号的（服务器 + 用户）。空的就是没登录，小组件什么都不显示
+    var account: String?
     var todos: [Todo] = []
 
     static var url: URL { AppGroup.container.appendingPathComponent("widget.json") }
@@ -28,7 +30,7 @@ struct WidgetSnapshot: Codable, Equatable {
     /// 今天要做的：已过期的在前，再是今天的（到期日是今天，或者安排的日子到了）
     func due(on today: String) -> (overdue: [Todo], today: [Todo]) {
         var overdue: [Todo] = [], now: [Todo] = []
-        for t in todos {
+        for t in todos where !(account ?? "").isEmpty {
             if let d = t.due, d < today { overdue.append(t) }
             else if t.due == today || (t.scheduled.map { $0 <= today } ?? false) { now.append(t) }
         }

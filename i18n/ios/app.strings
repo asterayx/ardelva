@@ -51,6 +51,7 @@
 "分享上次的 PDF（%@，之后改过）" = "Share previous PDF (%@, changed since)";
 "PDF 已生成" = "PDF ready";
 "重试" = "Retry";
+"请重新发送这条消息" = "Please send this message again";
 "正在后台生成 PDF，好了会提示；可以继续编辑或者离开" = "Creating the PDF in the background. You'll be told when it's ready; keep editing or leave.";
 "下载 PDF 失败：%@" = "Couldn't download the PDF: %@";
 "正在下载 PDF…" = "Downloading PDF…";
@@ -99,6 +100,8 @@
 "已过期和今天要做的待办。" = "Overdue tasks and tasks due today.";
 "今天没有要做的" = "Nothing due today";
 "还有 %lld 项" = "%lld more";
+"%lld 项待办" = "%lld to do";
+"其中 %lld 项已过期" = "%lld overdue";
 "常用入口" = "Shortcuts";
 "新对话、今日手帐、记一条灵感。" = "New chat, today's journal, jot an idea.";
 "整理会议纪要" = "Write up meeting notes";
