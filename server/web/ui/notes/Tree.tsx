@@ -16,13 +16,13 @@ import {
   Sparkles, ExternalLink, ChevronDown, ChevronRight, FilePlus, FileText, FileUp, Loader2, Folder, FolderInput, FolderOpen, FolderPlus, Image as ImageIcon, MoreHorizontal, Paperclip, Pencil, Smile, Trash2,
 } from "lucide-react";
 import { lang, t } from "../../lib/i18n";
-import { NotesAPI, baseName, normalizePath, parentDir, safeFileName, useNotes, type ImportResult, type NoteMeta } from "../../lib/notes";
+import { MAX_ATTACHMENT_BYTES, MAX_IMPORT_BYTES, NotesAPI, baseName, importSizeLimit, normalizePath, parentDir, safeFileName, useNotes, type ImportResult, type NoteMeta } from "../../lib/notes";
 import { pinMenuItem, usePins } from "../../lib/pins";
 import { SuggestionsAPI, useSuggestions } from "../../lib/suggestions";
 import { useAgentRequest } from "../../lib/agentRequest";
 import { useNewPageRequest } from "../../lib/newPage";
 import { useSidebar } from "../../lib/sidebar";
-import { Modal, errorText, useConfirm, useEscape } from "../common";
+import { Modal, errorText, formatSize, useConfirm, useEscape } from "../common";
 import { MoveToDialog } from "./MoveTo";
 import { NoteIcon, NoteIconPicker } from "./NoteIcon";
 import { TrashModal } from "./Trash";
@@ -85,6 +85,11 @@ async function importDocs(dir: string, files: File[]) {
   const results: (ImportResult & { name: string })[] = [];
   const errors: { name: string; error: string }[] = [];
   for (const [i, f] of files.entries()) {
+    // 超过上限的不上传，直接说明上限（服务器的上限和这里是同一个）
+    if (f.size > importSizeLimit(f.name)) {
+      errors.push({ name: f.name, error: t("文件有 {size}，超过上限（单个文档最多 {doc} MB，.zip 最多 {zip} MB）", { size: formatSize(f.size), doc: MAX_ATTACHMENT_BYTES / 1024 / 1024, zip: MAX_IMPORT_BYTES / 1024 / 1024 }) });
+      continue;
+    }
     useTreeUI.setState({ importing: { name: f.name, index: i, count: files.length, pct: 0 } });
     try {
       const r = await NotesAPI.importFile(f, dir, (done, total) => useTreeUI.setState({ importing: { name: f.name, index: i, count: files.length, pct: total ? done / total : 0 } }));

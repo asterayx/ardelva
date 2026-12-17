@@ -24,7 +24,7 @@ import {
   RefreshCw, Smile,
 } from "lucide-react";
 import { pinMenuItem, usePins } from "../lib/pins";
-import { NotesAPI, baseName, cachedRaw, cachedText, normalizePath, openAttachment, parentDir, resolveLink, safeFileName, useNotes, type NoteMeta } from "../lib/notes";
+import { MAX_ATTACHMENT_BYTES, NotesAPI, baseName, cachedRaw, cachedText, normalizePath, openAttachment, parentDir, resolveLink, safeFileName, useNotes, type NoteMeta } from "../lib/notes";
 import { HtmlCard, HtmlViewer, isHtmlFile } from "./HtmlPreview";
 import { auth, saveBlob } from "../lib/api";
 import { isInspiration, newNotePath } from "../lib/personalNote";
@@ -348,6 +348,11 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
     const ext = (file.name.match(/\.[^.]+$/)?.[0] ?? (file.type.startsWith("image/") ? `.${file.type.split("/")[1].replace("jpeg", "jpg")}` : "")).toLowerCase();
     let name = `${clean}${ext}`;
     if (Object.values(useNotes.getState().notes).some(n => n.path.split("/").pop()?.toLowerCase() === name.toLowerCase())) name = `${clean}-${crypto.randomUUID().slice(0,10)}${ext}`;
+    // 超过上限的不上传：服务器要等整个文件传完才能拒绝（更大的还会被入口或反向代理直接断开）
+    if (file.size > MAX_ATTACHMENT_BYTES) {
+      setError(t("「{name}」有 {size}，超过单个附件的上限（{limit} MB），没有上传", { name: file.name || name, size: formatSize(file.size), limit: MAX_ATTACHMENT_BYTES / 1024 / 1024 }));
+      return null;
+    }
     try {
       if (!note) return null;
       const folder = localName("attachments",lang,existsIn(notes.filter(n=>!n.deleted).map(n=>n.path)));

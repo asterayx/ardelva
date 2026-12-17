@@ -224,7 +224,7 @@ export function cachedText(n: NoteMeta): Promise<string> {
 
 // MARK: 路径工具（和服务器 src/notes/paths.ts 同一套规则）
 
-export { normalizePath, baseName, parentDir, isMarkdown, resolveLink, parseLinks, safeFileName, linkKey } from "../../src/notes/paths";
+export { normalizePath, baseName, parentDir, isMarkdown, resolveLink, parseLinks, safeFileName, linkKey, MAX_ATTACHMENT_BYTES, MAX_IMPORT_BYTES, importSizeLimit } from "../../src/notes/paths";
 
 const blobCache = new Map<string, Promise<string>>();
 const BLOB_CACHE_MAX = 150;
