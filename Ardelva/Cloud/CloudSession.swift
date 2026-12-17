@@ -709,7 +709,8 @@ final class CloudSession {
         } catch CloudError.http(404, _) {
             // 刚新建、还没发过消息的对话服务端还没有
         } catch {
-            guard isCurrent(api) else { return }
+            // 页面切走时加载会被取消，这不是出错
+            guard isCurrent(api), !NotesStore.isCancelled(error) else { return }
             report(String(localized: "加载对话失败：\(error.localizedDescription)"))
         }
     }

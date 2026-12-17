@@ -140,7 +140,7 @@ struct LibraryPicker: View {
                     Button("确认同步本机资料") {
                         Task {
                             do { try await notes.linkPersonalLibrary() }
-                            catch { notes.syncError = error.localizedDescription }
+                            catch { if !NotesStore.isCancelled(error) { notes.syncError = error.localizedDescription } }
                         }
                     }
                 }

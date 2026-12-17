@@ -633,7 +633,12 @@ final class NotesStore {
                 UserDefaults.standard.set(true, forKey: key)
                 await sync()
             }
-        } catch { syncError = error.localizedDescription }
+        } catch { if !Self.isCancelled(error) { syncError = error.localizedDescription } }
+    }
+
+    /// 请求被取消（切账号、页面关掉、App 退到后台）不是出错，不显示成红色提示
+    static func isCancelled(_ error: Error) -> Bool {
+        error is CancellationError || (error as? URLError)?.code == .cancelled
     }
 
     // MARK: 待办
@@ -1203,7 +1208,7 @@ final class NotesStore {
     private func retrySync(_ error: Error) {
         SyncFailures.shared.record(.notes, error)
         failStreak += 1
-        syncFailure = error.localizedDescription
+        if !Self.isCancelled(error) { syncFailure = error.localizedDescription }
         scheduleSync(after: SyncFailures.backoff(failStreak))
     }
 

@@ -119,8 +119,18 @@ actor NoteIndex {
             let end = text.index(r.upperBound, offsetBy: 70, limitedBy: text.endIndex) ?? text.endIndex
             snippet = (start > text.startIndex ? "…" : "") + text[start..<end]
         }
-        return snippet.replacingOccurrences(of: "\n", with: " ")
+        // 列表里只显示文字：去掉行首的 #、>、列表符号，和 **、`、[[ ]] 这些标记
+        for (pattern, with) in Self.snippetMarks {
+            snippet = snippet.replacingOccurrences(of: pattern, with: with, options: .regularExpression)
+        }
+        return snippet.trimmingCharacters(in: .whitespaces)
     }
+
+    private static let snippetMarks: [(String, String)] = [
+        ("(?m)^\\s{0,3}(?:#{1,6}|>|[-*+](?: \\[.\\])?)\\s+", ""),
+        ("\\*\\*|__|~~|==|`|\\[\\[|\\]\\]", ""),
+        ("\\s+", " "),
+    ]
 
     // MARK: 缓存
 

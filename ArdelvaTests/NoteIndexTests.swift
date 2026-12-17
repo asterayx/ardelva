@@ -89,4 +89,9 @@ final class NoteIndexTests: XCTestCase {
         XCTAssertEqual(tags["来源.md"], ["读书"])
         XCTAssertNil(tags["无关.md"])
     }
+
+    func testSnippetDropsMarkdownMarks() {
+        XCTAssertEqual(NoteIndex.snippet("# 周会\n\n- [ ] **准备**议程，见 [[模板]]\n> 引用", word: "周会"),
+                       "周会 准备议程，见 模板 引用")
+    }
 }
