@@ -7,6 +7,7 @@ import {api} from "../../lib/api";
 import { navigate } from "wouter/use-browser-location";
 import { baseName, resolveLink, useNotes, NotesAPI, type NoteMeta } from "../../lib/notes";
 import { floatTip } from "../../lib/pdfExports";
+import { Tables } from "../../lib/tables";
 import { t } from "../../lib/i18n";
 import { setPendingSub } from "./Templates";
 
@@ -55,7 +56,13 @@ export async function openNoteLink(full: string, options?:{confirm?:(title:strin
       n=created.note;
     }
   }
-  if (!n) { floatTip(t("找不到「{name}」", { name: target }), undefined, true); return; }
+  if (!n) {
+    // 助理把刚建的表格名写成了 [[表格名]]：没有同名笔记时按名字找表格打开
+    const table = !sub && (await Tables.list().catch(() => null))?.tables.find((x) => x.name === target);
+    if (table) { navigate(`/tables/${encodeURIComponent(table.id)}`); return; }
+    floatTip(t("找不到「{name}」", { name: target }), undefined, true);
+    return;
+  }
   if (sub && n.kind === "md") setPendingSub(n.id, sub);
   navigate(`/notes/${n.id}`);
   } catch(e) { floatTip(e instanceof Error?e.message:String(e),undefined,true); }

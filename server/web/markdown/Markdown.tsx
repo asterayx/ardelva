@@ -15,6 +15,8 @@ import { highlight, cachedHighlight } from "./highlight";
 import { rehypeListNumbers } from "./listNumbers";
 import { rehypeTableCells } from "./tableCells";
 import { NOTE_HREF, remarkWikiLinks } from "./wikilinks";
+import { linkKind } from "./links";
+import { tableHost } from "../lib/tables";
 import { openNoteLink } from "../ui/notes/openNoteLink";
 import { t } from "../lib/i18n";
 
@@ -68,9 +70,15 @@ const Block = memo(function Block({ text, math }: { text: string; math: RehypePl
 });
 
 const components: Components = {
-  a: ({ href, children }) => href?.startsWith(NOTE_HREF)
-    ? <NoteLink target={decodeURIComponent(href.slice(NOTE_HREF.length))}>{children}</NoteLink>
-    : <a href={href} target="_blank" rel="noopener noreferrer nofollow">{children}</a>,
+  a: ({ href, children }) => {
+    if (href?.startsWith(NOTE_HREF)) return <NoteLink target={decodeURIComponent(href.slice(NOTE_HREF.length))}>{children}</NoteLink>;
+    const link = linkKind(href, typeof location === "undefined" ? undefined : location.origin);
+    // 没有地址的链接（空、#、被去掉的自定义协议）点了只会把当前对话再打开一遍：显示成普通文字
+    if (link.kind === "none") return <span>{children}</span>;
+    // 站内表格在应用里打开（App 里交给 App），和工具卡片上的「打开表格」一样
+    if (link.kind === "table") return <a href={link.href} onClick={(e) => { e.preventDefault(); tableHost.open(link.href); }}>{children}</a>;
+    return <a href={href} target="_blank" rel="noopener noreferrer nofollow">{children}</a>;
+  },
   table: ({ children, className, node }) => <MdTable className={className} rows={Number(node?.properties?.dataRows ?? 0)}>{children}</MdTable>,
   tbody: ({ children }) => <MdTableBody>{children}</MdTableBody>,
   img: ({ src, alt }) => (typeof src === "string" ? <MdImage src={src} alt={alt ?? ""} /> : null),

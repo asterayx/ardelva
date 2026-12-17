@@ -43,3 +43,14 @@ test("普通链接、方括号照常", () => {
   assert.match(out, /<a href="https:\/\/a.com">普通<\/a>/);
   assert.doesNotMatch(out, /#note=/);
 });
+
+test("普通链接的去向：没有地址的不当链接，站内表格在应用里打开（#165）", async () => {
+  const { linkKind } = await import("../web/markdown/links");
+  const o = "https://app.example.com";
+  // 助理把表格名写成了链接，地址是空的、#，或者是渲染时被去掉的自定义协议（react-markdown 把 table:… 变成空）
+  for (const href of [undefined, "", " ", "#"]) assert.deepEqual(linkKind(href, o), { kind: "none" });
+  assert.match(html("[园区产品清单](table:tb_1)"), /<a href="">/, "自定义协议渲染成空地址");
+  for (const href of ["/tables/tb_1", "tables/tb_1", o + "/tables/tb_1"]) assert.deepEqual(linkKind(href, o), { kind: "table", href: "/tables/tb_1" });
+  assert.deepEqual(linkKind("/tables/tb_1?view=v2", o), { kind: "table", href: "/tables/tb_1?view=v2" });
+  for (const href of ["https://example.com/tables/tb_1", "https://example.com/a", "mailto:a@b.c", "/notes/abc", "#user-content-fn-1", "/tables/"]) assert.deepEqual(linkKind(href, o), { kind: "external" });
+});
