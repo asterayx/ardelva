@@ -220,7 +220,7 @@ a:hover { text-decoration: underline; text-underline-offset: 2px; }
 .select.sm { height: var(--compact-h); font-size: var(--fs-sm); padding-left: 9px; padding-right: 26px; background-position: right 8px center; border-radius: var(--r-md); }
 .field { display: grid; gap: 6px; margin-bottom: 14px; }
 .field > span { font-size: var(--fs-sm); color: var(--ink-2); font-weight: 550; }
-.hint { font-size: var(--fs-sm); color: var(--ink-3); line-height: 1.55; }
+.hint { font-size: var(--fs-sm); color: var(--ink-3); line-height: 1.55; text-wrap: pretty; }
 .error-text { color: var(--danger); font-size: var(--fs-sm); }
 .muted { color: var(--ink-3); }
 .mono { font-family: var(--mono); font-size: 0.9em; }
@@ -532,8 +532,9 @@ table.plain .num { text-align: right; }
 .md-table tbody tr:nth-child(even) td { background: color-mix(in srgb, var(--panel) 55%, var(--card)); }
 /* 列多时第一列固定在左边，横着滚的时候知道这一行是谁 */
 .md-table table.sticky th:first-child, .md-table table.sticky td:first-child { position: sticky; left: 0; z-index: 1; box-shadow: 1px 0 0 var(--hairline); }
-/* 固定的那一列限宽（窄屏上不超过三分之一多一点）；放不下的换行，全文都看得到（触屏上没有悬停，不能用省略号藏起来） */
-.md-table .pin { max-width: min(9em, 36vw); overflow-wrap: break-word; }
+/* 固定的那一列限宽（窄屏上不超过三分之一多一点）；放不下的换行，全文都看得到（触屏上没有悬停，不能用省略号藏起来）。
+   宽度按内容算（content-box）：按整格算的话内边距会吃掉一个多字，六个字的名字也被折成两行 */
+.md-table .pin { box-sizing: content-box; max-width: min(9em, 36vw); overflow-wrap: break-word; }
 .md-table th.pin { white-space: nowrap; }
 .md-table table.sticky td:first-child { background: var(--card); }
 .md-table table.sticky tbody tr:nth-child(even) td:first-child { background: color-mix(in srgb, var(--panel) 55%, var(--card)); }
