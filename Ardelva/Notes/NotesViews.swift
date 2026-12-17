@@ -1314,7 +1314,7 @@ struct NoteDetailView: View {
             }
         }
         .task(id: path) { await MeetingStore.shared.refresh() }
-        .background(Color(.systemBackground))
+        .background(Theme.canvas)
         .navigationTitle(NotePaths.baseName(path))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

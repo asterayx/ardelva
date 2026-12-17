@@ -505,6 +505,7 @@ struct AppSidebar: View {
                     case .conversation(let c):
                         SidebarConversationRow(conversation: c, running: runner.isBusy(in: c.id), unread: watch.unread.contains(c.id),
                                                active: selection == .chats && c.id == store.visibleConversationID, showIcon: true) { openConversation(c.id) }
+                            .compactSidebarRow()
                             .contextMenu { conversationMenu(c.id) }
                     }
                 }
@@ -517,7 +518,8 @@ struct AppSidebar: View {
                 }
             }
         } footer: {
-            Divider()
+            // 不用 Divider：侧栏的分区页脚里它会被排成一小段竖线
+            Rectangle().fill(Theme.hairline).frame(height: 1).frame(maxWidth: .infinity)
         }
     }
 
@@ -1093,7 +1095,8 @@ private struct SidebarConversationRow: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 8) {
-                indicator.frame(width: 14, height: 14)
+                // 和笔记混排时（最近打开）图标占的宽度、缩进都跟笔记那一行对齐
+                indicator.frame(width: showIcon ? 22 : 14, height: 14)
                 Text(title)
                     .appFont(.subheadline, weight: active ? FontWeight.medium : nil)
                     .foregroundStyle(active ? Theme.ink : Theme.secondaryInk)
@@ -1108,7 +1111,7 @@ private struct SidebarConversationRow: View {
                         .accessibilityLabel(NotePaths.baseName(s.path))
                 }
             }
-            .padding(.leading, 18)
+            .padding(.leading, showIcon ? 0 : 18)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -2195,9 +2198,13 @@ private struct PhoneMainMenu: View {
         .padding(.horizontal, 20)
         .padding(.bottom, 8)
         .background(alignment: .bottom) {
-            LinearGradient(colors: [Color(.systemBackground).opacity(0), Color(.systemBackground)], startPoint: .top, endPoint: .center)
-                .frame(height: 110)
-                .ignoresSafeArea()
+            // 上面一段渐隐，按钮这一条及以下（含底部安全区）是实底：列表不会从按钮下面漏出来
+            VStack(spacing: 0) {
+                LinearGradient(colors: [Color(.systemBackground).opacity(0), Color(.systemBackground)], startPoint: .top, endPoint: .bottom)
+                    .frame(height: 44)
+                Color(.systemBackground).frame(height: 66)
+            }
+            .ignoresSafeArea()
                 .allowsHitTesting(false)
         }
     }

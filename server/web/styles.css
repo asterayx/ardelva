@@ -523,6 +523,8 @@ table.plain .num { text-align: right; }
 .md-table th { background: var(--tint); color: var(--action); font-weight: 600; text-align: left; }
 .md-table th, .md-table td { padding: 9px 12px; border-top: 1px solid var(--hairline); vertical-align: top; min-width: 3em; }
 .md-table tr:first-child th { border-top: 0; }
+/* 第一列通常是两三个字的名称：窄屏上别被后面的长内容挤成一字一行 */
+.md-table th:first-child, .md-table td:first-child { min-width: 4.4em; }
 .md-table tbody tr:nth-child(even) { background: color-mix(in srgb, var(--panel) 55%, transparent); }
 @media (max-width: 480px) {
   .md-table th, .md-table td { padding: 8px; }
