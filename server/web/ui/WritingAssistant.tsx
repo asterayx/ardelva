@@ -16,6 +16,8 @@ const modes = {
 };
 
 type Props = {
+  /// 文档的固定身份（个人笔记的 note.id、团队文档的 id）：任务按它找回，改名、移动后还在，同一路径的新文档拿不到旧任务
+  id:string;
   path:string;
   settings:NonNullable<ReturnType<typeof writingSettings>>;
   team?:{base:string;id:string;path:string;rev:number;canCreate:boolean};
@@ -29,8 +31,15 @@ type Props = {
 // 一次写作流程（读网页、逐段翻译、分章写作……）要跑好几分钟，由网页一步步向服务器要结果。
 // 流程和已经得到的内容放在这里（按文档各一份，只在内存里），不跟着面板走：
 // 中途去看别的笔记、对话，流程接着跑，回来时进度或结果还在。关掉面板、刷新页面才会丢。
-type Session={job:Composition|null;snapshot:string;rev?:number;values:Record<string,unknown>;listeners:Set<()=>void>};
+// 什么时候放掉：关掉面板；离开时还没开始或者已经写入文档；文档被删除（pruneWriting）。
+type Session={scope:string;doc:string;job:Composition|null;snapshot:string;rev?:number;values:Record<string,unknown>;listeners:Set<()=>void>};
 const sessions=new Map<string,Session>();
+const PERSONAL="personal";
+
+/// 个人库里已经不在的文档（删除了）：停掉它的流程，放掉内容
+export function pruneWriting(alive:(id:string)=>boolean){
+  for(const [key,s] of sessions)if(s.scope===PERSONAL&&!alive(s.doc)){s.job?.cancel();sessions.delete(key);}
+}
 function useField<T>(s:Session,name:string,initial:T):[T,(v:T|((old:T)=>T))=>void]{
   if(!(name in s.values))s.values[name]=initial;
   const value=useSyncExternalStore(cb=>{s.listeners.add(cb);return ()=>{s.listeners.delete(cb);};},()=>s.values[name] as T);
@@ -41,13 +50,14 @@ function useField<T>(s:Session,name:string,initial:T):[T,(v:T|((old:T)=>T))=>voi
   return [value,set];
 }
 
-export function WritingAssistant({path,settings,team,current,apply,close,standard,native}:Props){
+export function WritingAssistant({id,path,settings,team,current,apply,close,standard,native}:Props){
   const {mode}=settings;
   const [name,hint,action]=modes[mode];
-  const key=[mode,team?.id??"",path].join("\n");
+  const scope=team?.base??PERSONAL;
+  const key=[scope,id,mode].join("\n");
   const [session]=useState(()=>{
     let s=sessions.get(key);
-    if(!s)sessions.set(key,s={job:null,snapshot:"",rev:team?.rev,values:{},listeners:new Set()});
+    if(!s)sessions.set(key,s={scope,doc:id,job:null,snapshot:"",rev:team?.rev,values:{},listeners:new Set()});
     return s;
   });
   const [input,edit]=useField(session,"input",settings.prompt), [files,choose]=useField<File[]>(session,"files",[]);
@@ -67,9 +77,10 @@ export function WritingAssistant({path,settings,team,current,apply,close,standar
     active.current=true;
     return ()=>{
       active.current=false;
-      // 什么都没开始的不用留着
+      // 什么都没开始的、已经写入文档的不用留着
       const v=session.values;
-      if(!v.busy&&!v.result&&!(v.turns as Turn[]).length&&!v.input&&!(v.files as File[]).length&&sessions.get(key)===session)sessions.delete(key);
+      if(v.saved&&!v.busy&&sessions.get(key)===session)sessions.delete(key);
+      else if(!v.busy&&!v.result&&!(v.turns as Turn[]).length&&!v.input&&!(v.files as File[]).length&&sessions.get(key)===session)sessions.delete(key);
     };
   },[]);
   useEffect(()=>{

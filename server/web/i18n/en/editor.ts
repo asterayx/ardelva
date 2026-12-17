@@ -114,6 +114,7 @@ export const editor: Record<string, string> = {
   "问助理（⌘J）": "Ask the assistant (⌘J)",
   "正在上传「{name}」…": "Uploading “{name}”…",
   "上传「{name}」失败": "Couldn’t upload “{name}”",
+  "上传「{name}」失败：{error}": "Couldn’t upload “{name}”: {error}",
   "「{name}」传完了，但那篇笔记已经关掉，没有插进正文。在笔记里输入 [[{name}]] 就能引用它": "“{name}” finished uploading, but that note is no longer open, so it wasn’t inserted. Type [[{name}]] in a note to reference it",
   "这一版的修改": "Changes in this version",
   "和现在比": "Compare with now",

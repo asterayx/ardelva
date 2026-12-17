@@ -498,6 +498,7 @@ export const notes: Record<string, string> = {
   "，在「{dir}」里": " into \"{dir}\"",
   "跳过了 {n} 个：": "Skipped {n}:",
   "文件太大": "The file is too large",
+  "文件有 {size}，超过单篇笔记的上限（{limit} MB），请拆成几篇再导入": "The file is {size}, over the {limit} MB limit for a single note. Split it into several files and import again",
   "文件有 {size}，超过上限（单个文档最多 {doc} MB，.zip 最多 {zip} MB）": "The file is {size}, over the limit ({doc} MB for a single document, {zip} MB for a .zip)",
   "网络错误，上传失败": "Network error, upload failed",
   "正在下载「{name}」…": "Downloading \"{name}\"…",

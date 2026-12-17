@@ -24,6 +24,8 @@ export function decodeEntities(s: string): string {
 const SKIP = new Set(["script", "style", "noscript", "template", "svg", "nav", "form", "button", "select", "iframe", "head", "object", "canvas", "dialog"]);
 const BLOCK = new Set(["p", "div", "section", "article", "main", "header", "footer", "aside", "figure", "figcaption", "ul", "ol", "dl", "dt", "dd",
   "details", "summary", "address", "caption", "thead", "tbody", "tfoot", "center", "fieldset"]);
+/// 没有结束标签的空元素：不能当容器整段跳过，否则后面整页都被跳过
+const VOID = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]);
 const WRAP: Record<string, string> = { strong: "**", b: "**", em: "*", i: "*", del: "~~", s: "~~" };
 
 const TAG = /<(\/?)([a-zA-Z][\w:-]*)/y;
@@ -58,8 +60,12 @@ export function baseURL(html: string, page: URL): URL {
  * HTML → Markdown。base：页面地址（相对的图片、链接地址按它补全）。
  */
 export function htmlToMarkdown(html: string, base?: URL): string {
+  // 占位符用的控制字符：页面里自带的去掉，免得被当成代码块、图片换掉
+  html = html.replace(/[\u0000\u0001]/g, "");
   const out: string[] = [];
   const codes: string[] = [];
+  /// 图片先放占位符，最后再换回来：图片外面包着链接时，转义链接文字里的「]」不会把图片语法弄坏
+  const images: string[] = [];
   /// 行内标签（加粗、链接、行内代码）开始的位置
   const inline: { tag: string; at: number; href?: string | null }[] = [];
   const lists: { ordered: boolean; n: number }[] = [];
@@ -215,7 +221,7 @@ export function htmlToMarkdown(html: string, base?: URL): string {
       continue;
     }
     if (!closing && (SKIP.has(tag) || attr(attrs, "aria-hidden") === "true" && tag !== "img" || classHas(attrs, "ltx_listing_data"))) {
-      if (!attrs.trimEnd().endsWith("/")) skip = { tag, depth: 1 };
+      if (!VOID.has(tag) && !attrs.trimEnd().endsWith("/")) skip = { tag, depth: 1 };
       continue;
     }
     // 公式：用 alttext 里的 LaTeX（arXiv、MathJax 生成的页面都有），里面的 MathML 不要
@@ -255,7 +261,7 @@ export function htmlToMarkdown(html: string, base?: URL): string {
       case "img": {
         const src = [attr(attrs, "src"), attr(attrs, "data-src"), attr(attrs, "data-original"), attr(attrs, "data-lazy-src")].map((x) => absolute(x, base)).find((x) => x && /^https?:/.test(x));
         // 1 像素的统计图不要
-        if (src && attr(attrs, "width") !== "1" && attr(attrs, "height") !== "1") out.push(`![${(attr(attrs, "alt") ?? "").replace(/[\[\]\s]+/g, " ").trim()}](${src})`);
+        if (src && attr(attrs, "width") !== "1" && attr(attrs, "height") !== "1") { images.push(`![${(attr(attrs, "alt") ?? "").replace(/[\[\]\s]+/g, " ").trim()}](${src})`); out.push(`\u0001${images.length - 1}\u0001`); }
         break;
       }
       case "pre":
@@ -311,5 +317,6 @@ export function htmlToMarkdown(html: string, base?: URL): string {
   return out.join("")
     .replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n")
     .replace(/\u0000(\d+)\u0000/g, (_, i: string) => codes[Number(i)] ?? "")
+    .replace(/\u0001(\d+)\u0001/g, (_, i: string) => images[Number(i)] ?? "")
     .trim();
 }

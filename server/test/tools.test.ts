@@ -649,3 +649,27 @@ test("Parallel 搜索成功不触发 Exa，限流后才发送备用查询", asyn
   for (let i = 0; i < 2; i++) await q.run!({objective:"查询"}, ctx(cfg));
   assert.deepEqual(calls, ["Parallel", "Parallel", "Exa 查询"]);
 });
+
+test("htmlToMarkdown：隐藏的空元素不截断后面的正文，链接包着的图片地址不错位（#173 评审 R1、R3）", async () => {
+  for (const html of [
+    `<p>First</p><hr aria-hidden="true"><h2>Second</h2><p>Last</p>`,
+    `<p>First</p><br aria-hidden="true"><h2>Second</h2><p>Last</p>`,
+    `<p>First</p><img aria-hidden="true" src="x.png"><wbr aria-hidden="true"><h2>Second</h2><p>Last</p>`,
+  ]) {
+    const md = htmlToMarkdown(html);
+    assert.ok(md.includes("First") && md.includes("## Second") && md.includes("Last"), md);
+  }
+  // 隐藏的容器照样整段跳过，跳过之后的正文还在
+  const nested = htmlToMarkdown(`<p>A</p><div aria-hidden="true"><div><p>hidden</p></div><br><hr></div><p>B</p>`);
+  assert.ok(!nested.includes("hidden") && nested.includes("A") && nested.includes("B"), nested);
+
+  const md = htmlToMarkdown(`<p>See <a href="https://e.org/big"><img alt="Fig [1]" src="https://e.org/small.png"></a> here</p>`);
+  const { fromMarkdown } = await import("mdast-util-from-markdown");
+  const nodes: { type: string; url?: string; alt?: string }[] = [];
+  const walk = (n: { type: string; url?: string; alt?: string; children?: unknown[] }) => { nodes.push(n); for (const c of n.children ?? []) walk(c as never); };
+  walk(fromMarkdown(md) as never);
+  assert.deepEqual(nodes.filter((n) => n.type === "link").map((n) => n.url), ["https://e.org/big"], md);
+  assert.deepEqual(nodes.filter((n) => n.type === "image").map((n) => [n.url, n.alt]), [["https://e.org/small.png", "Fig 1"]], md);
+  // 页面自带的占位控制字符不会被当成图片、代码块
+  assert.equal(htmlToMarkdown("<p>a\u00010\u0001b\u00000\u0000c</p>"), "a0b0c");
+});

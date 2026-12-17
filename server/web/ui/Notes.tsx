@@ -3,7 +3,7 @@ import { imageType } from "../lib/teamImage";
 import {openNoteLink} from "./notes/openNoteLink";
 import { DocumentMenu } from "./notes/DocumentMenu";
 import { writingSettings } from "../../src/notes/writing";
-import { WritingAssistant } from "./WritingAssistant";
+import { WritingAssistant, pruneWriting } from "./WritingAssistant";
 import { CompanyRooms } from "./Enterprise";
 import {LibraryMatches} from "./notes/LibrarySearch";
 import {NotePage,NoteControls,SaveBadge,useNoteLayout} from "./notes/NotePage";
@@ -80,6 +80,8 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   const loaded = useNotes((s) => s.loaded);
   const loadError = useNotes((s) => s.error);
   const notes = useMemo(() => Object.values(notesMap), [notesMap]);
+  // 删除了的文档，写作助理里它的流程和内容也放掉
+  useEffect(() => { if (loaded) pruneWriting((id) => !!notesMap[id] && !notesMap[id].deleted); }, [notesMap, loaded]);
   const note = id ? notesMap[id] : undefined;
   // 模板、技能文件夹不在文件树里：面包屑点它们回到各自的管理页
   const special = useSpecialFolders();
@@ -353,15 +355,11 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
       setError(t("「{name}」有 {size}，超过单个附件的上限（{limit} MB），没有上传", { name: file.name || name, size: formatSize(file.size), limit: MAX_ATTACHMENT_BYTES / 1024 / 1024 }));
       return null;
     }
-    try {
-      if (!note) return null;
-      const folder = localName("attachments",lang,existsIn(notes.filter(n=>!n.deleted).map(n=>n.path)));
-      await NotesAPI.upload(`${folder}/${note.id}/${name}`, file);
-      return name;
-    } catch (e) {
-      setError(t("上传失败：{error}", { error: errorText(e) }));
-      return null;
-    }
+    if (!note) return null;
+    // 失败时抛出：由 uploadFiles 带上文件名提示（这时可能已经离开了知识库，这个组件的 setError 看不到）
+    const folder = localName("attachments",lang,existsIn(notes.filter(n=>!n.deleted).map(n=>n.path)));
+    await NotesAPI.upload(`${folder}/${note.id}/${name}`, file);
+    return name;
   };
 
   /// 这篇是某个默认模板（模板文件夹里同名的那篇）时，它的默认内容
@@ -538,7 +536,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   return (
     <>
       <NotePage active={!!note} outline={note?.kind==="md"&&showOutline} agentVisible={agentOpen} agent={note && canAgent && (
-          writer?.id===note.id ? agentOpen && <WritingAssistant key={note.id} path={note.path} settings={writer.settings}
+          writer?.id===note.id ? agentOpen && <WritingAssistant key={note.id} id={note.id} path={note.path} settings={writer.settings}
             close={toggleAgent} standard={()=>setWriter(undefined)} current={()=>editor.current?.view?.state.doc.toString()}
             apply={async(before,after)=>{
               const handle=editor.current;

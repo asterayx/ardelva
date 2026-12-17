@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {newMessage} from "../src/types";
 import {readPages} from "../src/llm/pages";
 import type {LLMClient} from "../src/llm/core";
-import {article,chunks,paragraphs,verbatim,editions,translations,checkedPage,translatePage,minutes,longForm} from "../web/lib/compose";
+import {shieldImages,article,chunks,paragraphs,verbatim,editions,translations,checkedPage,translatePage,minutes,longForm} from "../web/lib/compose";
 
 function pages(n=12){
   const files=Array.from({length:n},(_,i)=>({kind:"image" as const,id:String(i),filename:i+".png",mimeType:"image/png",fileKey:String(i)}));
@@ -99,4 +99,21 @@ test("short chapters continue independently, persistent shortfall rejects the dr
   const doc=await write(25);
   assert.equal(doc.docs[0].body.match(/文/g)?.length,100);
   await assert.rejects(write(10),/第 1 节字数不足/);
+});
+
+test("代码块在去导航、截尾、去重复标题、压缩空行时逐字保留（#173 评审 R2）",()=>{
+  const code="```\nRun\nDoSomething()\n\n\n\nFurther Reading\n## Run\n```";
+  const md=["# Doc","## Run",code,"Text","x","x","x","x","x","x","x","x","Further Reading","footer"].join("\n\n");
+  const out=article(md);
+  assert.ok(out.includes(code),out);
+  assert.ok(!out.includes("footer"),out);
+  // 代码块外面还是照常去掉和标题同名的行
+  assert.equal(article("# A\n\n## Run\n\nRun\n\nbody"),"# A\n\n## Run\n\nbody");
+});
+test("正文里的图片换成记号送去翻译，译完原样换回，记号丢了补在段末（#173 评审 R2、R3）",()=>{
+  const s=shieldImages("See ![a](https://e.org/1.png) and ![b](https://e.org/2.png) here");
+  assert.equal(s.text,"See ⟦图1⟧ and ⟦图2⟧ here");
+  assert.equal(s.restore("见 ⟦图1⟧ 和 ⟦ 图2 ⟧"),"见 ![a](https://e.org/1.png) 和 ![b](https://e.org/2.png)");
+  assert.equal(s.restore("只剩 ⟦图2⟧"),"只剩 ![b](https://e.org/2.png) ![a](https://e.org/1.png)");
+  assert.equal(shieldImages("no image").restore("没有图"),"没有图");
 });

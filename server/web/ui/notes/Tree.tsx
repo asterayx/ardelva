@@ -16,7 +16,7 @@ import {
   Sparkles, ExternalLink, ChevronDown, ChevronRight, FilePlus, FileText, FileUp, Loader2, Folder, FolderInput, FolderOpen, FolderPlus, Image as ImageIcon, MoreHorizontal, Paperclip, Pencil, Smile, Trash2,
 } from "lucide-react";
 import { lang, t } from "../../lib/i18n";
-import { MAX_ATTACHMENT_BYTES, MAX_IMPORT_BYTES, NotesAPI, baseName, importSizeLimit, normalizePath, parentDir, safeFileName, useNotes, type ImportResult, type NoteMeta } from "../../lib/notes";
+import { MAX_ATTACHMENT_BYTES, MAX_IMPORT_BYTES, MAX_NOTE_BYTES, NotesAPI, markdownTooLarge, baseName, importSizeLimit, normalizePath, parentDir, safeFileName, useNotes, type ImportResult, type NoteMeta } from "../../lib/notes";
 import { pinMenuItem, usePins } from "../../lib/pins";
 import { SuggestionsAPI, useSuggestions } from "../../lib/suggestions";
 import { useAgentRequest } from "../../lib/agentRequest";
@@ -88,6 +88,11 @@ async function importDocs(dir: string, files: File[]) {
     // 超过上限的不上传，直接说明上限（服务器的上限和这里是同一个）
     if (f.size > importSizeLimit(f.name)) {
       errors.push({ name: f.name, error: t("文件有 {size}，超过上限（单个文档最多 {doc} MB，.zip 最多 {zip} MB）", { size: formatSize(f.size), doc: MAX_ATTACHMENT_BYTES / 1024 / 1024, zip: MAX_IMPORT_BYTES / 1024 / 1024 }) });
+      continue;
+    }
+    // Markdown 导入后就是一篇笔记：原文一定超过单篇笔记上限的也不上传（转换后的正文仍由服务器检查）
+    if (markdownTooLarge(f.name, f.size, new Uint8Array(await f.slice(0, 2).arrayBuffer()))) {
+      errors.push({ name: f.name, error: t("文件有 {size}，超过单篇笔记的上限（{limit} MB），请拆成几篇再导入", { size: formatSize(f.size), limit: MAX_NOTE_BYTES / 1024 / 1024 }) });
       continue;
     }
     useTreeUI.setState({ importing: { name: f.name, index: i, count: files.length, pct: 0 } });

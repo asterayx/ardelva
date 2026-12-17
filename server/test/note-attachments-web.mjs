@@ -48,13 +48,15 @@ try {
   // 导入：单个文档 50 MiB，.zip 100 MiB
   uploads.length=0;
   const dialog=p.locator(".modal").filter({hasText:"导入文档"});
-  const files=[sparse("market.zip",100*MiB+1),sparse("manual.pdf",50*MiB+1)];
+  const files=[sparse("market.zip",100*MiB+1),sparse("manual.pdf",50*MiB+1),sparse("long.md",MiB+1)];
   const chooser=p.waitForEvent("filechooser");
   await p.locator(".sidebar-main .nav-actions button").first().click();
   await p.getByText("导入文档…").click();
   await (await chooser).setFiles(files);
   await dialog.getByText("market.zip：文件有 100.0 MB，超过上限（单个文档最多 50 MB，.zip 最多 100 MB）").waitFor();
   await dialog.getByText("manual.pdf：文件有 50.0 MB，超过上限（单个文档最多 50 MB，.zip 最多 100 MB）").waitFor();
+  // Markdown 导入就是一篇笔记：超过单篇笔记的 1 MB 也不上传
+  await dialog.getByText("long.md：文件有 1.0 MB，超过单篇笔记的上限（1 MB），请拆成几篇再导入").waitFor();
   assert.deepEqual(uploads,[]);
   assert.deepEqual(errors,[]);
   console.log("PASS oversized import is refused before upload with both limits in the message");
@@ -80,6 +82,16 @@ try {
   // 没有在传的文件时刷新不问
   await p.reload();
   assert.deepEqual(asked,["beforeunload"]);
+  // 传到一半离开知识库（切到对话），上传失败：照样有带文件名的提示
+  await p.route("**/api/notes/blob*",async route=>{await new Promise(done=>setTimeout(done,1500));await route.fulfill({status:500,contentType:"application/json",body:JSON.stringify({error:"磁盘满了"})}).catch(()=>{})});
+  await drop("broken.bin",1024);
+  await p.locator(".cm-uploading").waitFor();
+  await p.evaluate(()=>{history.pushState(null,"","/chat");dispatchEvent(new PopStateEvent("popstate"))});
+  await p.locator(".composer textarea").first().waitFor();
+  await p.locator(".float-tip").getByText(/上传「broken\.bin」失败：.*磁盘满了/).waitFor();
+  await p.unroute("**/api/notes/blob*");
+  await p.evaluate(id=>{history.pushState(null,"","/notes/"+id);dispatchEvent(new PopStateEvent("popstate"))},note.id);
+  await p.locator(".note-editor .cm-content").waitFor();
   console.log("PASS leaving a note or reloading during an upload is not silent");
 
   // 下载要等：点正文里的附件链接、附件页的「下载」，等的时候页面底部有提示，下载开始后撤掉

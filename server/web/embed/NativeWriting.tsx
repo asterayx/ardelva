@@ -15,7 +15,7 @@ export function NativeWriting(){
   },[path]);
   const settings=writingSettings(source?.content??"");
   if(!source||source.note.path!==path||!settings)return <p>{error||(source?"请重新打开文档":"正在加载…")}</p>;
-  return <WritingAssistant native key={path} path={path} settings={settings} close={()=>{}}
+  return <WritingAssistant native key={source.note.id} id={source.note.id} path={path} settings={settings} close={()=>{}}
     current={()=>source.content??undefined} apply={async(before,after)=>{
       const latest=await NotesAPI.read(path);
       if(latest.content!==before)throw Error("文档已修改，未覆盖正文");

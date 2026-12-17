@@ -528,7 +528,7 @@ export function NetworkNote({
       }
       agent={
         sidePanel || (assistant && (
-          writing&&!ordinary ? <WritingAssistant key={item.id} path={item.title} settings={writing}
+          writing&&!ordinary ? <WritingAssistant key={item.id} id={item.id} path={item.title} settings={writing}
             close={()=>ask(undefined)} standard={()=>setOrdinary(true)}
             team={{base,id:item.id,path:base+"/synthesize/"+item.id,rev:item.rev,canCreate:!!upload}}
             current={()=>editor.current?.view?.state.doc.toString()}

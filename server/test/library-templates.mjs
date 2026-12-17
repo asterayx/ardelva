@@ -83,6 +83,28 @@ try {
     return route.fulfill({contentType:"application/x-ndjson",body:JSON.stringify({done:true,text})+"\n"});
   });
   await writer.getByLabel("写作内容").fill("调研方法");
+  // 写作助理按文档身份找回：改名后回来，填的内容还在；删掉后在同一路径新建，不会拿到旧的（PR #173 R6）
+  {
+    const nav=path=>page.evaluate(p=>{history.pushState(null,"",p);dispatchEvent(new PopStateEvent("popstate"));},path);
+    const notesAPI=(fn,...a)=>page.evaluate(async([fn,a])=>{const {NotesAPI}=await import("/web/lib/notes.ts");return NotesAPI[fn](...a);},[fn,a]);
+    const id=new URL(page.url()).pathname.split("/").pop();
+    await nav("/chat");
+    await page.locator(".composer textarea").first().waitFor();
+    await notesAPI("move",{id},"调研/春季调研（改名）.md");
+    await nav("/notes/"+id);
+    assert.equal(await writer.getByLabel("写作内容").inputValue({timeout:12000}),"调研方法");
+    const {note:moved,content}=await notesAPI("read",id);
+    await nav("/chat");
+    await page.locator(".composer textarea").first().waitFor();
+    await notesAPI("remove",{id},moved.rev);
+    const {note:fresh}=await notesAPI("save",{path:moved.path,baseRev:0,content});
+    assert.notEqual(fresh.id,id);
+    await nav("/notes/"+fresh.id);
+    await writer.getByLabel("章节数").waitFor({timeout:12000});
+    assert.notEqual(await writer.getByLabel("写作内容").inputValue(),"调研方法");
+    await writer.getByLabel("写作内容").fill("调研方法");
+    console.log("Writing assistant follows the note id across rename and delete");
+  }
   await writer.getByLabel("章节数").fill("2");
   await writer.getByLabel("每节最少汉字").fill("200");
   await writer.getByRole("button",{name:"开始写作"}).click();
