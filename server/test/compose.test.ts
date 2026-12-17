@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {newMessage} from "../src/types";
 import {readPages} from "../src/llm/pages";
 import type {LLMClient} from "../src/llm/core";
-import {article,chunks,editions,translations,checkedPage,translatePage,minutes,longForm} from "../web/lib/compose";
+import {article,chunks,paragraphs,verbatim,editions,translations,checkedPage,translatePage,minutes,longForm} from "../web/lib/compose";
 
 function pages(n=12){
   const files=Array.from({length:n},(_,i)=>({kind:"image" as const,id:String(i),filename:i+".png",mimeType:"image/png",fileKey:String(i)}));
@@ -64,6 +64,15 @@ test("reader removes duplicate navigation and preserves a long paragraph includi
   assert.equal(parts.join(""),raw);
   assert.ok(parts.every(x=>x.length<=2400&&!/[\uD800-\uDBFF]$/.test(x)));
   assert.throws(()=>translations(["a","b"],'["甲"]'),/漏译/);
+});
+test("code blocks, images and display formulas stay whole and are not sent for translation",()=>{
+  const code="```python\ndef f():\n\n    return 1\n```";
+  const text=["# Title","Prose one",code,"![fig](https://a.b/x.png)","$$a=b$$","Prose two"].join("\n\n");
+  assert.deepEqual(paragraphs(text),["# Title","Prose one",code,"![fig](https://a.b/x.png)","$$a=b$$","Prose two"]);
+  assert.deepEqual(paragraphs(text).map(verbatim),[false,false,true,true,true,false]);
+  const long="```\n"+"x = 1\n\n".repeat(600)+"```";
+  assert.deepEqual(chunks("Intro\n\n"+long+"\n\nEnd"),["Intro",long,"End"]);
+  assert.equal(verbatim("See ![fig](https://a.b/x.png) above"),false);
 });
 test("12 pages in 3 editions: escape SVG, preserve figures and refuse incomplete pairs",async()=>{
   const en=checkedPage({title:"Sun",before:["Summer"],after:["Wind"],figure:{title:"<script>",unit:"v",rows:[["Coast","39"]]}});

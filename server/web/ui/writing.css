@@ -1,6 +1,8 @@
 .writing-assistant {display:flex;flex:1;flex-direction:column;min-height:0;max-height:100%;overflow:auto;overflow-wrap:anywhere}
 .writing-log {flex:1;min-height:90px;overflow:auto;padding:12px 16px;line-height:1.7;font-size:var(--fs-md);white-space:pre-wrap}
 .writing-log p {margin:0 0 12px}
+/* 译文、成稿按 Markdown 排版（标题、代码块、表格、图片） */
+.writing-log .md {white-space:normal}
 .writing-assistant .composer-wrap {padding:10px;max-width:100%;font-size:var(--fs-md)}
 .writing-assistant .composer {position:static;width:100%;margin-top:8px;padding:10px}
 .writing-assistant textarea {width:100%;resize:vertical;color:var(--ink);font:inherit;background:none;border:0;line-height:1.6}

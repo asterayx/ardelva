@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { readWebPage } from "../src/tools/web";
 import { MCPClient } from "../src/tools/mcp";
 import { preferredSearch } from "../src/tools/parallel";
@@ -12,6 +13,7 @@ import { ToolError, type AgentToolDef, type ToolContext } from "../src/tool";
 import { emptyConfig, type CustomToolDef, type MCPServer, type ServiceConfig, type ServiceKind, type UserConfig } from "../src/types";
 import { serverTools, loadMCPTools } from "../src/tools";
 import { htmlToText, DateParse, encodeStrict } from "../src/tools/util";
+import { baseURL, htmlToMarkdown } from "../src/tools/htmlmd";
 import { CoordConvert, mapsTools } from "../src/tools/maps";
 import { exposedName, mcpClient } from "../src/tools/mcp";
 import { timeTool } from "../src/tools/time";
@@ -181,6 +183,31 @@ test("htmlToText", () => {
   assert.equal(htmlToText(html), "标题 \n第一段 文字 <tag> &lt; \n第二段 \n\n项一 \n项二");
 });
 
+test("htmlToMarkdown：标题、列表、代码块、表格、图片、公式都留着，地址补全（#168）", () => {
+  const html = readFileSync(new URL("./fixtures/web/paper.html", import.meta.url), "utf8");
+  const md = htmlToMarkdown(html, new URL("https://arxiv.org/html/2610.14224v1/"));
+  // 不是正文的：脚本、样式、导航
+  for (const gone of ["injected", "color:red", "Listing", "Sample Paper & Notes", "⬇", "t.gif"]) assert.ok(!md.includes(gone), gone);
+  for (const part of [
+    "# Sample Paper: Structure *Matters*\n\nAda Lovelace\n\n## 1 Introduction\n\n",
+    "We study **structured** translation of [web pages](https://arxiv.org/abs/1234.5678) and cite [1]. Inline `fetch_webpage` matters; so does $E=mc^{2}$.",
+    "\n\n![Architecture overview](https://arxiv.org/html/2610.14224v1/x1.png)\n\nFigure 1: The pipeline.\n\n### 1.1 Contributions\n\n",
+    "- Keep headings\n- Keep code & lists\n\n  1. nested one\n  2. nested two\n\n## 2 Method\n\n",
+    "```python\ndef f(x):\n    if x < 1:\n        return \"<b>\"\n\n    return x * 2\n```",
+    "```\nSELECT *\nFROM t;\n```",
+    "\n\n> Structure is meaning.\n\n$$a^{2}+b^{2}=c^{2}$$\n\n(1)\n\n",
+    "| Model | BLEU |\n| --- | --- |\n| Base \\| plain | 31.2 |\n| Ours | **35.9** |",
+    "![lazy pic](https://cdn.example.org/img/a%20b.png)",
+    "\n\n---\n\nFirst line\nsecond line",
+  ]) assert.ok(md.includes(part), `缺少：${part}\n\n${md}`);
+  // <base href> 定基准地址；没闭合的标签、实体、危险地址
+  assert.equal(baseURL(`<head><base href="/html/2610.14224v1/"></head>`, new URL("https://arxiv.org/html/2610.14224v1")).href, "https://arxiv.org/html/2610.14224v1/");
+  assert.equal(htmlToMarkdown(`<p>a &amp;lt; b &#x4E2D;&#25991;<p>second <a href="javascript:alert(1)">x</a> <a href="https://a.b/c">https://a.b/c</a><ul><li>one<li>two</ul>`),
+    "a &lt; b 中文\n\nsecond x <https://a.b/c>\n\n- one\n- two");
+  // 用表格排版的页面：不画成表格
+  assert.equal(htmlToMarkdown(`<table><tr><td><p>左栏第一段</p><p>左栏第二段</p></td><td>右栏</td></tr></table>`), "左栏第一段\n\n左栏第二段\n\n右栏");
+});
+
 test("fetch_webpage：本机提取（article 正文、标题、截断）", async () => {
   const para = "这是一段很长的正文内容。".repeat(100);
   routes.set("/page", (_req, res) => {
@@ -192,7 +219,7 @@ test("fetch_webpage：本机提取（article 正文、标题、截断）", async
   const cfg = configWith({ services: [svc("e1", "localExtract", "本机提取")] });
   const t = tool(serverTools(cfg), "fetch_webpage");
   const out = await t.run!({ url: base + "/page" }, ctx(cfg));
-  assert.ok(out.text.startsWith(`来源：${base}/page（本机）\n标题：测试 & 页面\n\n文章`), out.text.slice(0, 200));
+  assert.ok(out.text.startsWith(`来源：${base}/page（本机）\n标题：测试 & 页面\n\n# 文章\n\n这是一段`), out.text.slice(0, 200));
   assert.ok(!out.text.includes("导航栏") && !out.text.includes("页脚"));
   assert.ok(out.text.includes(para));
   const ua = lastTo("/page").headers["user-agent"] ?? "";

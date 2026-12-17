@@ -5,6 +5,7 @@ import { splitFrontmatterBlock } from "../../src/notes/properties";
 import { Composition, saveEditions } from "../lib/composeRun";
 import type { Bundle, Turn } from "../lib/compose";
 import { AgentFrame } from "./AgentFrame";
+import { Markdown } from "../markdown/Markdown";
 import "./writing.css";
 
 const modes = {
@@ -94,7 +95,7 @@ export function WritingAssistant({path,settings,team,current,apply,close,standar
         {result.docs[index].body.split(/(!\[[^\n]*?\]\(figures\/[\w-]+\.svg\))/g).map((part,i)=>{
           const file=/^!\[([^\n]*)\]\(figures\/([\w-]+\.svg)\)$/.exec(part);
           const figure=file&&result.figures.find(f=>f.name===file[2]);
-          return figure?<img key={i} loading="lazy" alt={file![1]} src={"data:image/svg+xml;charset=utf-8,"+encodeURIComponent(figure.body)}/>:<span key={i}>{part}</span>;
+          return figure?<img key={i} loading="lazy" alt={file![1]} src={"data:image/svg+xml;charset=utf-8,"+encodeURIComponent(figure.body)}/>:<Markdown key={i} text={part}/>;
         })}
       </>}
     </div>

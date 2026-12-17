@@ -26,13 +26,34 @@ export function article(raw:string) {
   }).join("\n").replace(/\n{3,}/g,"\n\n").trim();
 }
 
+// Split on blank lines, but keep a fenced code block (which may contain blank lines) as one paragraph.
+export function paragraphs(text:string) {
+  const out:string[]=[];
+  let open="";
+  for (const para of text.split(/\n[ \t]*\n/)) {
+    if (open) out[out.length-1]+="\n\n"+para;
+    else if (para.trim()) out.push(para);
+    else continue;
+    for (const line of para.split("\n")) {
+      const fence=/^\s*(`{3,}|~{3,})/.exec(line)?.[1];
+      if (!fence) continue;
+      if (!open) open=fence;
+      else if (fence[0]===open[0] && fence.length>=open.length && !line.trim().slice(fence.length).trim()) open="";
+    }
+  }
+  return out;
+}
+
+// Code blocks, images and display formulas are copied as they are; only prose goes to the model.
+export const verbatim=(para:string)=>/^\s*(`{3,}|~{3,})/.test(para) || /^(\s*!\[[^\]\n]*\]\([^)\n]*\))+\s*$/.test(para) ||
+  /^\s*\$\$[^]*\$\$\s*$/.test(para) || /^\s*(-{3,}|\*{3,})\s*$/.test(para);
+
 export function chunks(text:string, limit=2400) {
   const out:string[]=[];
   let chunk="";
-  for (let para of text.split(/\n\s*\n/)) {
-    if (!para.trim()) continue;
+  for (let para of paragraphs(text)) {
     if (chunk && chunk.length+para.length+2>limit) { out.push(chunk); chunk=""; }
-    while (para.length>limit) {
+    while (para.length>limit && !verbatim(para)) {
       const at=Math.max(para.lastIndexOf(". ",limit-1),para.lastIndexOf(" ",limit-1));
       const n=at>limit/2 ? at+1 : limit-(/[\uD800-\uDBFF]/.test(para[limit-1])?1:0);
       out.push(para.slice(0,n));

@@ -7,6 +7,7 @@ import { pageParams } from "./pagination";
 import { MAX_ATTACHMENT_BYTES, pdfText, type AttachmentDeps } from "../attach";
 import { withApiLabel } from "../apilog";
 import type { ServiceConfig, UserConfig } from "../types";
+import { baseURL, htmlToMarkdown } from "./htmlmd";
 import { applyHeaderLines, baseOf, doFetch, readCapped, fetchSignal, getSecret, htmlToText, pickService, sendJSON, servicesOf } from "./util";
 
 export interface Page { title?: string; content: string; source: string; document?: DocumentData; pdfBytes?: Uint8Array }
@@ -70,7 +71,10 @@ export async function localExtract(url: URL, signal?: AbortSignal, docs?: DocDep
   if (!(ctype === "" || ctype.includes("html") || ctype.includes("xml"))) {
     return { content: html, source: "本机" };
   }
-  return { title: htmlTitle(html), content: htmlToText(mainHTML(html)), source: "本机" };
+  // 转成 Markdown：标题层级、列表、代码块、表格、图片（补成完整地址）都留着，翻译、总结时排版和插图才不会丢
+  let page = url;
+  try { if (resp.url) page = new URL(resp.url); } catch { /* 用请求的地址 */ }
+  return { title: htmlTitle(html), content: htmlToMarkdown(mainHTML(html), baseURL(html, page)), source: "本机" };
 }
 
 const isPDF = (d: Uint8Array) => d.length > 4 && d[0] === 0x25 && d[1] === 0x50 && d[2] === 0x44 && d[3] === 0x46; // %PDF

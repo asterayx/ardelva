@@ -1,6 +1,6 @@
 import { api, ndjson, type Attachment } from "./api";
 import { NotesAPI } from "./notes";
-import { article, checkedPage, chunks, discussionPrompt, editions, longForm, minutes, OCR, parseJSON, translatePage, translationPrompt, translations, type Bundle, type Page, type Turn } from "./compose";
+import { article, checkedPage, chunks, discussionPrompt, editions, longForm, minutes, OCR, paragraphs, parseJSON, translatePage, translationPrompt, translations, verbatim, type Bundle, type Page, type Turn } from "./compose";
 
 // One instance per open workflow. Keep successful stages in memory for retry;
 // no discussion, attachment or extracted page is written to web storage.
@@ -47,11 +47,14 @@ export class Composition {
     for(const [i,part] of parts.entries()){
       const label=page.source+" · 翻译 "+(i+1)+" / "+parts.length;
       this.report(label);
-      const items=part.split(/\n\n/);
+      // 代码块、图片、独立公式原样保留（不送去翻译，译文里的位置不变），其余逐段翻译
+      const items=paragraphs(part), prose=items.filter(s=>!verbatim(s));
       const output=await this.stage("zh:"+part,async()=>{
-        const zh=translations(items,await this.ask(translationPrompt(items)));
-        if(!zh.some(s=>/\p{Script=Han}/u.test(s))&&/[a-z]{4}/i.test(part)) throw Error("未得到中文译文");
-        return zh;
+        if(!prose.length) return items;
+        const zh=translations(prose,await this.ask(translationPrompt(prose)));
+        if(!zh.some(s=>/\p{Script=Han}/u.test(s))&&/[a-z]{4}/i.test(prose.join(" "))) throw Error("未得到中文译文");
+        let n=0;
+        return items.map(s=>verbatim(s)?s:zh[n++]);
       },label);
       translated.push(...output);
     }
