@@ -89,6 +89,7 @@ let package = Package(
                 "NoteIndexTests.swift",
                 "PagesFixtureTests.swift",
                 "SharedLogicTests.swift",
+                "DesignTokenTests.swift",
             ],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),

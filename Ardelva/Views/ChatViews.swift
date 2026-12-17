@@ -349,10 +349,10 @@ struct ChatView: View {
             }
             .padding(.horizontal, 5)
             .padding(.bottom, 3)
-            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.Radius.xxxl, style: .continuous))
             .shadow(color: Theme.lake.opacity(0.08), radius: 12, y: 4)
             .overlay {
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                RoundedRectangle(cornerRadius: Theme.Radius.xxxl, style: .continuous)
                     .strokeBorder(inputFocused ? Theme.action.opacity(0.72) : Theme.hairline, lineWidth: 1)
                     .allowsHitTesting(false)
             }
@@ -379,7 +379,7 @@ struct ChatView: View {
             .disabled(speech.isTranscribing || isRunningHere)
         } label: {
             Image(systemName: "plus")
-                .font(.system(size: 17, weight: .regular))
+                .iconFont(.lg, weight: .regular)
                 .foregroundStyle(Theme.secondaryInk)
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
@@ -412,7 +412,7 @@ struct ChatView: View {
             .pickerStyle(.inline)
         } label: {
             Image(systemName: effort.symbol)
-                .font(.system(size: 15, weight: .regular))
+                .iconFont(.md, weight: .regular)
                 .foregroundStyle(effort == .auto ? Theme.secondaryInk : Color.accentColor)
                 .frame(width: 32, height: 32)
                 .background(effort == .auto ? Color.clear : Color.accentColor.opacity(0.12), in: Circle())
@@ -439,7 +439,7 @@ struct ChatView: View {
                 speech.toggle(config: speechCfg, hints: memory.speechHints())
             } label: {
                 Image(systemName: speech.isRecording ? "waveform" : "mic")
-                    .font(.system(size: 16, weight: .regular))
+                    .iconFont(.lg, weight: .regular)
                     .foregroundStyle(speech.isRecording ? Color.accentColor : Theme.secondaryInk)
                     .symbolEffect(.variableColor.iterative, isActive: speech.isRecording)
                     .frame(width: 44, height: 44)
@@ -457,7 +457,7 @@ struct ChatView: View {
         if let label = host?.sendLabel, !isRunningHere {
             Button(action: send) {
                 Text(label)
-                    .font(.system(size: 15, weight: .semibold))
+                    .iconFont(.md, weight: .semibold)
                     .foregroundStyle(canSend ? Color.white : Theme.tertiaryInk)
                     .padding(.horizontal, 16)
                     .frame(height: 36)
@@ -496,7 +496,7 @@ struct ChatView: View {
                                 AttachmentStore.delete(a)
                             } label: {
                                 Image(systemName: "xmark")
-                                    .font(.system(size: 9, weight: .bold))
+                                    .iconFont(.xxs, weight: .bold)
                                     .foregroundStyle(.white)
                                     .frame(width: 18, height: 18)
                                     .background(Color.black.opacity(0.55), in: Circle())
@@ -591,7 +591,7 @@ struct ChatView: View {
         } label: {
             VStack(spacing: 6) {
                 Image(systemName: icon)
-                    .font(.system(size: 17, weight: .medium)).shortcutIcon(tone)
+                    .iconFont(.lg, weight: .medium).shortcutIcon(tone)
                     .accessibilityHidden(true)
                 Text(title)
                     .appFont(.footnote, weight: .medium)
@@ -793,8 +793,8 @@ struct AttachmentThumb: View {
                 .background(Theme.card)
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 0.5))
+        .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 0.5))
         // 在后台按缩略图大小解码：原来每次刷新都在主线程整张解码原图（云端模式存的是原图，几 MB 的照片会卡住、甚至被系统杀掉）
         .task(id: attachment.storedName) {
             // 只在云端的附件本机没有文件（storedName 为空）：不读，显示图标
@@ -921,7 +921,7 @@ struct MessageRow: View {
                         .lineSpacing(3)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 10)
-                        .background(Theme.userBubble, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                        .background(Theme.userBubble, in: RoundedRectangle(cornerRadius: Theme.Radius.xxxl, style: .continuous))
                         .textSelection(.enabled)
                         .contextMenu {
                             Button("复制", systemImage: "doc.on.doc") { UIPasteboard.general.string = message.text }
@@ -969,7 +969,7 @@ struct MessageRow: View {
         Label {
             Text(message.text).appFont(.footnote).foregroundStyle(Theme.secondaryInk)
         } icon: {
-            Image(systemName: "info.circle").font(.system(size: 13)).foregroundStyle(Theme.tertiaryInk)
+            Image(systemName: "info.circle").iconFont(.sm).foregroundStyle(Theme.tertiaryInk)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -1011,7 +1011,7 @@ private struct ReasoningView: View {
                         Text("思考过程").appFont(.footnote, weight: .medium)
                     }
                     Image(systemName: "chevron.right")
-                        .font(.system(size: 10, weight: .semibold))
+                        .iconFont(.xs, weight: .semibold)
                         .rotationEffect(.degrees(expanded ? 90 : 0))
                 }
                 .foregroundStyle(Theme.tertiaryInk)
@@ -1049,7 +1049,7 @@ private struct ToolCallLine: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             Image(systemName: ToolPresentation.icon(call.name))
-                .font(.system(size: 11, weight: .medium))
+                .iconFont(.xs, weight: .medium)
                 .frame(width: 14)
             VStack(alignment: .leading, spacing: 3) {
                 Text(ToolPresentation.title(call.name))
@@ -1078,12 +1078,12 @@ private struct ToolResultView: View {
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: message.isError ? "exclamationmark.circle" : "checkmark")
-                        .font(.system(size: 10, weight: .semibold))
+                        .iconFont(.xs, weight: .semibold)
                         .frame(width: 14)
                     Text(message.isError ? String(localized: "\(ToolPresentation.title(message.toolName ?? String(localized: "工具")))没有成功") : String(localized: "查看结果"))
                         .appFont(.caption)
                     Image(systemName: "chevron.right")
-                        .font(.system(size: 8, weight: .semibold))
+                        .iconFont(.xxs, weight: .semibold)
                         .rotationEffect(.degrees(expanded ? 90 : 0))
                 }
                 .foregroundStyle(message.isError ? Color.red.opacity(0.8) : Theme.tertiaryInk)
@@ -1100,7 +1100,7 @@ private struct ToolResultView: View {
                         .padding(10)
                 }
                 .frame(maxHeight: 260)
-                .background(Theme.codeBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .background(Theme.codeBackground, in: RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous))
             }
         }
         .padding(.leading, 0)
@@ -1151,7 +1151,7 @@ struct FileImagePreview: View {
     var body: some View {
         Group {
             if !ready {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous)
                     .fill(Theme.codeBackground)
                     .frame(height: 160)
                     .overlay(ProgressView())
@@ -1159,18 +1159,18 @@ struct FileImagePreview: View {
                 SVGView(url: file.url)
                     .frame(height: 260)
                     .background(Color.white)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 0.5))
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 0.5))
                     .overlay { Color.clear.contentShape(Rectangle()).onTapGesture(perform: onTap) }
             } else if let image = thumb {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFit()
                     .frame(maxHeight: 320)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous))
                     .onTapGesture(perform: onTap)
             } else {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous)
                     .fill(Theme.codeBackground)
                     .frame(height: 160)
             }
@@ -1278,7 +1278,7 @@ struct FileCard: View {
                     if exists, let page = WebPreview.page(forFile: file.url) {
                         WebPreviewCard(html: page, title: file.filename)
                     } else {
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous)
                             .fill(Theme.codeBackground)
                             .frame(height: 160)
                             .overlay(ProgressView())
@@ -1307,11 +1307,11 @@ struct FileCard: View {
             Button(action: tap) {
                 HStack(spacing: 12) {
                     Image(systemName: format?.icon ?? (isImage ? "photo" : "doc"))
-                        .font(.system(size: 18, weight: .light))
+                        .iconFont(.xl, weight: .light)
                         .foregroundStyle(Theme.ink)
                         .frame(width: 40, height: 40)
-                        .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 0.5))
+                        .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 0.5))
                     VStack(alignment: .leading, spacing: 2) {
                         Text(file.filename)
                             .appFont(.subheadline, weight: .medium)
@@ -1339,7 +1339,7 @@ struct FileCard: View {
             } else if exists {
                 ShareLink(item: file.url) {
                     Image(systemName: "square.and.arrow.up")
-                        .font(.system(size: 15))
+                        .iconFont(.md)
                         .foregroundStyle(Theme.secondaryInk)
                 }
                 .accessibilityLabel("分享 \(file.filename)")
@@ -1379,7 +1379,7 @@ struct ApprovalView: View {
                     }
                     HStack(spacing: 10) {
                         Image(systemName: ToolPresentation.icon(request.toolName))
-                            .font(.system(size: 17, weight: .regular))
+                            .iconFont(.lg, weight: .regular)
                             .foregroundStyle(Theme.ink)
                             .frame(width: 36, height: 36)
                             .cardBackground(radius: 9)
@@ -1400,8 +1400,8 @@ struct ApprovalView: View {
                         .lineSpacing(3)
                         .padding(14)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Theme.codeBackground, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 0.5))
+                        .background(Theme.codeBackground, in: RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 0.5))
                         .textSelection(.enabled)
                 }
                 .padding(20)

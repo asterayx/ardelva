@@ -62,7 +62,7 @@ struct PlanView: View {
                     if on && t == .calendar && cycles { calendarMode = calendarMode.next } else { tab = t }
                 } label: {
                     Image(systemName: icon(t, on: on))
-                        .font(.system(size: 15, weight: on ? .semibold : .regular))
+                        .iconFont(.md, weight: on ? .semibold : .regular)
                         .foregroundStyle(on ? Theme.ink : Theme.secondaryInk)
                         .frame(width: cycles ? 36 : 44, height: 28)
                         .background(Capsule().fill(on ? Color.primary.opacity(0.12) : .clear))

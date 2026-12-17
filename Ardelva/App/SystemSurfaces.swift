@@ -1,5 +1,6 @@
 import SwiftUI
 import CoreSpotlight
+import UniformTypeIdentifiers
 import WidgetKit
 
 /// 系统搜索（Spotlight）里能搜到笔记：只在设备上建索引，不经过任何服务器。

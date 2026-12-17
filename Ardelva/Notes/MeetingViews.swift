@@ -400,7 +400,7 @@ struct PasteTranscriptSheet: View {
                 TextEditor(text: $text)
                     .font(.callout)
                     .padding(6)
-                    .background(Theme.codeBackground, in: RoundedRectangle(cornerRadius: 10))
+                    .background(Theme.codeBackground, in: RoundedRectangle(cornerRadius: Theme.Radius.lg))
                 if let e = errorText { Text(e).appFont(.footnote).foregroundStyle(.red) }
             }
             .padding(16)

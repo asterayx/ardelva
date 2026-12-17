@@ -139,7 +139,7 @@ struct MermaidView: View {
             } else if failed {
                 MDCodeBlockView(language: "mermaid", code: code, style: style)
             } else {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous)
                     .fill(Theme.codeBackground)
                     .frame(height: 120)
                     .overlay(ProgressView())

@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 // iPad / 宽窗口（水平尺寸类为 regular，且不是手机）：和网页一样用左侧栏代替标签栏（见 server/web/ui/Sidebar.tsx），样子学 Claude 桌面版：
 // 标题栏上是后退 / 前进（⌘[ / ⌘]）；最上面三个图标切换知识库、助理、计划，切到哪块就去那块上次停的地方，下面的列表也换成那块的：
@@ -754,7 +755,7 @@ private struct SidebarModeSwitch: View {
                         .frame(maxWidth: .infinity, minHeight: height)
                         .background {
                             if on {
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous)
                                     .fill(Color(uiColor: .systemBackground))
                                     .shadow(color: .black.opacity(0.08), radius: 1, y: 1)
                             }
@@ -768,7 +769,7 @@ private struct SidebarModeSwitch: View {
             }
         }
         .padding(3)
-        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.06)))
+        .background(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous).fill(Color.primary.opacity(0.06)))
         .padding(.horizontal, 12)
         .padding(.top, 4)
         .padding(.bottom, 6)
@@ -855,7 +856,7 @@ private struct SidebarAccountBar: View {
                 .fixedSize()
         }
         .padding(.horizontal, 8).padding(.vertical, 6)
-        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(active ? Color.primary.opacity(0.1) : .clear))
+        .background(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous).fill(active ? Color.primary.opacity(0.1) : .clear))
         .contentShape(Rectangle())
     }
 
@@ -917,7 +918,7 @@ private struct SidebarHighlight: ViewModifier {
         content
             .onHover { hovering = $0 }
             .listRowBackground(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous)
                     .fill(active ? Theme.actionBackground : Color.primary.opacity(hovering ? 0.06 : 0))
                     .padding(.horizontal, 8)
             )
@@ -1308,9 +1309,9 @@ private struct SidebarFilterField: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
+            RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous)
                 .strokeBorder(focused ? Color.accentColor : Theme.hairline, lineWidth: focused ? 1.5 : 0.5)
                 .allowsHitTesting(false)
         }
@@ -1802,7 +1803,7 @@ private struct PhoneTabBar: View {
         Button(action: action) {
             Group {
                 if let icon {
-                    Image(systemName: icon).font(.system(size: 19, weight: .medium))
+                    Image(systemName: icon).iconFont(.xl, weight: .medium)
                 } else {
                     TodayGlyph()
                 }
@@ -1916,7 +1917,7 @@ struct PhoneSearchField: View {
         HStack(spacing: 10) {
             HStack(spacing: 10) {
                 Image(systemName: "magnifyingglass")
-                    .font(.system(size: 17, weight: .medium))
+                    .iconFont(.lg, weight: .medium)
                     .foregroundStyle(Theme.secondaryInk)
                 TextField(prompt, text: $text)
                     .appFont(.body)
@@ -1966,7 +1967,7 @@ private struct PhoneTabPress: ButtonStyle {
 private struct TodayGlyph: View {
     var body: some View {
         ZStack(alignment: .top) {
-            RoundedRectangle(cornerRadius: 5, style: .continuous)
+            RoundedRectangle(cornerRadius: Theme.Radius.xs, style: .continuous)
                 .frame(width: 20, height: 19)
                 .padding(.top, 2.5)
             // 两个挂环
@@ -1977,7 +1978,7 @@ private struct TodayGlyph: View {
             // 顶上一道和日期镂空
             Rectangle().frame(width: 20, height: 1.4).padding(.top, 7).blendMode(.destinationOut)
             Text(verbatim: "\(Calendar.current.component(.day, from: Date()))")
-                .font(.system(size: 10, weight: .bold, design: .rounded))
+                .iconFont(.xs, weight: .bold, design: .rounded)
                 .monospacedDigit()
                 .padding(.top, 9)
                 .blendMode(.destinationOut)
@@ -2149,7 +2150,7 @@ private struct PhoneMainMenu: View {
                     .lineLimit(2).minimumScaleFactor(0.8)
             }
             .frame(minWidth: 0, maxWidth: .infinity, minHeight: 58)
-            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.primary.opacity(active ? 0.12 : 0.05)))
+            .background(RoundedRectangle(cornerRadius: Theme.Radius.xl, style: .continuous).fill(Color.primary.opacity(active ? 0.12 : 0.05)))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -2266,7 +2267,7 @@ private struct PhoneMainMenu: View {
                 }
             }
             .padding(.horizontal, 12).padding(.vertical, 12)
-            .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(active ? Color.primary.opacity(0.1) : .clear))
+            .background(RoundedRectangle(cornerRadius: Theme.Radius.xxl, style: .continuous).fill(active ? Color.primary.opacity(0.1) : .clear))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

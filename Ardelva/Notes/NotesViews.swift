@@ -301,7 +301,7 @@ struct NotesFolderView: View {
         }
         .overlay(alignment: .bottom) {
             if let msg = importStatus {
-                Text(msg).appFont(.footnote).padding(.horizontal, 14).padding(.vertical, 9)
+                Text(msg).appFont(.footnote).padding(.horizontal, 14).padding(.vertical, 10)
                     .background(.regularMaterial, in: Capsule()).padding(.bottom, 24)
                     .onTapGesture { importStatus = nil }
             }
@@ -1884,7 +1884,7 @@ struct NoteDetailView: View {
                     .accessibilityLabel(String(localized: "关闭"))
             }
             .padding(.horizontal, 16).padding(.vertical, 12)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Theme.Radius.xl))
             .padding(.horizontal, 16).padding(.bottom, 12)
             .transition(.move(edge: .bottom).combined(with: .opacity))
         } else if let e = aiEdit {
@@ -1900,7 +1900,7 @@ struct NoteDetailView: View {
                 }.bold()
             }
             .padding(.horizontal, 16).padding(.vertical, 12)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Theme.Radius.xl))
             .padding(.horizontal, 16).padding(.bottom, 12)
             .transition(.move(edge: .bottom).combined(with: .opacity))
             .task(id: e.id) {
@@ -1911,7 +1911,7 @@ struct NoteDetailView: View {
             Text(pdfNotice)
                 .appFont(.subheadline)
                 .padding(.horizontal, 16).padding(.vertical, 12)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Theme.Radius.xl))
                 .padding(.horizontal, 16).padding(.bottom, 12)
                 .onTapGesture { self.pdfNotice = nil }
                 .task(id: pdfNotice) {
@@ -2666,7 +2666,7 @@ struct ConflictCopiesBar: View {
                                 }
                             }
                             .appFont(.footnote).frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(8).background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
+                            .padding(8).background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: Theme.Radius.md))
                         }
                     }
                 }

@@ -260,7 +260,7 @@ struct TodoRow: View {
                                 .font(.caption)
                                 .padding(.horizontal, 6).padding(.vertical, 1)
                                 .foregroundStyle(late ? Color.red : now ? Color.orange : Theme.secondaryInk)
-                                .background((late ? Color.red : now ? Color.orange : Color.gray).opacity(0.12), in: RoundedRectangle(cornerRadius: 5))
+                                .background((late ? Color.red : now ? Color.orange : Color.gray).opacity(0.12), in: RoundedRectangle(cornerRadius: Theme.Radius.xs))
                         }
                         .buttonStyle(.borderless)
                     }
@@ -364,7 +364,7 @@ struct TaskUndoBar: ViewModifier {
                         .buttonStyle(.plain)
                         .keyboardShortcut("z", modifiers: .command)
                     }
-                    .padding(.horizontal, 18).padding(.vertical, 11)
+                    .padding(.horizontal, 18).padding(.vertical, 12)
                     .background(Capsule().fill(Color.black.opacity(0.86)))
                     .shadow(color: .black.opacity(0.18), radius: 10, y: 4)
                     .padding(.horizontal, 24).padding(.bottom, 18)
@@ -497,9 +497,9 @@ struct TaskQuickAdd: View {
 
     static func bar(autoFocus: Bool = false) -> some View {
         TaskQuickAdd(autoFocus: autoFocus)
-            .padding(.horizontal, 12).padding(.vertical, 9)
-            .background(RoundedRectangle(cornerRadius: 10).fill(Theme.card))
-            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.hairline, lineWidth: 0.5))
+            .padding(.horizontal, 12).padding(.vertical, 10)
+            .background(RoundedRectangle(cornerRadius: Theme.Radius.lg).fill(Theme.card))
+            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.lg).stroke(Theme.hairline, lineWidth: 0.5))
             .padding(.horizontal, 16).padding(.top, 10).padding(.bottom, 4)
     }
 

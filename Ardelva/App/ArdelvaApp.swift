@@ -136,12 +136,12 @@ enum ItemTypes {
     static let markdown = UTType(importedAs: "net.daringfireball.markdown", conformingTo: .plainText)
 }
 
-@MainActor enum ExternalNotes {
+enum ExternalNotes {
     static let extensions: Set<String> = ["md", "markdown", "mdown", "txt"]
     static func accepts(_ url: URL) -> Bool { url.isFileURL && extensions.contains(url.pathExtension.lowercased()) }
 
     /// 几个文件一起来时都导入，打开最后一个
-    static func open(_ urls: [URL], notes: NotesStore, cloud: CloudSession) {
+    @MainActor static func open(_ urls: [URL], notes: NotesStore, cloud: CloudSession) {
         var last: String?
         for url in urls where accepts(url) {
             do { last = try notes.importMarkdownFile(url) }
@@ -151,7 +151,7 @@ enum ItemTypes {
     }
 
     /// 分享扩展里点了「存入笔记库」的文件（扩展写不到笔记库，交给 App 存）
-    static func importShared(notes: NotesStore, cloud: CloudSession) {
+    @MainActor static func importShared(notes: NotesStore, cloud: CloudSession) {
         var last: String?
         for note in Inbox.take(notes: true).flatMap({ $0.notes ?? [] }) {
             do { last = try notes.importMarkdown(title: note.title, text: note.text) }

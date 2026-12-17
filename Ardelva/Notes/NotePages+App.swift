@@ -299,16 +299,16 @@ struct NewPageSheet: View {
     private func typeCard(_ label: String, icon: String, on: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(spacing: 5) {
-                Image(systemName: icon).font(.system(size: 18, weight: .light))
+                Image(systemName: icon).iconFont(.xl, weight: .light)
                 Text(label).appFont(.caption).lineLimit(1)
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 10)
             .foregroundStyle(on ? Color.accentColor : Theme.secondaryInk)
-            .background(on ? Color.accentColor.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(on ? Color.accentColor : Theme.secondaryInk.opacity(0.25), lineWidth: on ? 1 : 0.5))
+            .background(on ? Color.accentColor.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: Theme.Radius.lg))
+            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.lg).strokeBorder(on ? Color.accentColor : Theme.secondaryInk.opacity(0.25), lineWidth: on ? 1 : 0.5))
             // 没选中的卡片背景是透明的，.plain 按钮只认图标、文字和细边框，点到空白处没反应（Mac 上尤其明显，#5）
-            .contentShape(RoundedRectangle(cornerRadius: 10))
+            .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.lg))
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(on ? .isSelected : [])

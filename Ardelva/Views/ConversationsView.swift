@@ -569,7 +569,7 @@ struct RunNoticeBanner: View {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Theme.Radius.xl))
             .shadow(color: .black.opacity(0.12), radius: 10, y: 3)
             .padding(.horizontal, 16)
             .contentShape(Rectangle())
@@ -599,7 +599,7 @@ struct CloudFailureBanner: View {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Theme.Radius.xl))
             .shadow(color: .black.opacity(0.12), radius: 10, y: 3)
             .padding(.horizontal, 16)
             .transition(.move(edge: .top).combined(with: .opacity))
