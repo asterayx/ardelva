@@ -15,6 +15,8 @@ export interface BrandFont { latin?: string; cjk?: string }
 export interface Brand {
   /// 槽位 → 6 位十六进制（大写，不带 #）；只有页面里写了的槽位
   colors: Partial<Record<BrandSlot, string>>;
+  /// 页面里单独写了「主色」时的值（和设置页的字段同名的写法）；没写时导入用 accent1
+  primary?: string;
   fonts: { heading?: BrandFont; body?: BrandFont };
   /// logos 的第一个（附件路径）
   logo: string | null;
@@ -118,6 +120,23 @@ function setting(lines: string[], keys: RegExp): string | null {
   return null;
 }
 
+/// 一段文字里的全部颜色（6 位十六进制，带不带 # 都行；3 位的要带 #），按出现的顺序
+function hexList(text: string): string[] {
+  return [...text.replace(/[`*]/g, "").matchAll(/(?<![0-9a-z#])(?:#?[0-9a-f]{6}|#[0-9a-f]{3})(?![0-9a-z])/gi)].map((m) => hexColor(m[0])).filter((x): x is string => !!x);
+}
+
+/// 和设置页的字段同名、一行一项的写法：「主色 185BC7」「- 标题颜色：#185BC7」「标题西文 Noto Sans」。
+/// 冒号可以不写（助理整理的页面常常只用空格隔开）；名字后面括号里的说明不算。返回名字后面的值
+function labeled(lines: string[], label: RegExp): string | null {
+  const re = new RegExp(`^\\s*(?:[-*+]\\s+)?\\**(?:${label.source})\\**(?:\\s*[（(][^（）()]*[）)])?\\**(?:\\s*[:：]\\s*|\\s+)(.+)$`, "i");
+  for (const line of lines) {
+    if (line.trim().startsWith("|")) continue;
+    const v = re.exec(line)?.[1].trim();
+    if (v) return v;
+  }
+  return null;
+}
+
 /**
  * 解析品牌规范页面。paths 是全部笔记和附件的路径（Logo 解析成附件路径用），from 是页面自己的路径。
  * 还是模板、或者颜色字体 Logo 页脚都没有时返回 null。
@@ -180,10 +199,33 @@ export function parseBrand(md: string, paths: string[] = [], from?: string, opts
     if (body) fonts.body ??= {latin:body};
   }
 
+  // 和设置页字段同名的一行一项写法（主色 / 标题颜色 / 正文颜色 / 链接颜色 / 浅色底纹 / 强调色，标题西文 / 标题中文 / 正文西文 / 正文中文）：
+  // 表格里已经有的槽位不覆盖
+  const one = (label: RegExp) => { const v = labeled(all, label); return v ? hexList(v)[0] : undefined; };
+  const primary = one(/主色调?|品牌主色|主要?颜色|primary(?: colou?r)?/);
+  const named: [BrandSlot, RegExp][] = [
+    ["dk2", /标题(?:颜色|色)|heading colou?r/], ["dk1", /正文(?:颜色|色)|(?:text|body) colou?r/],
+    ["hlink", /链接(?:颜色|色)|link colou?r/], ["lt2", /浅色底纹|底纹(?:颜色|色)?|tint(?: colou?r)?/],
+  ];
+  for (const [slot, label] of named) { const v = one(label); if (v) colors[slot] ??= v; }
+  const accentLine = labeled(all, /强调色|辅助色|accents?(?: colou?rs?)?/);
+  if (accentLine) hexList(accentLine).slice(0, 6).forEach((x, i) => { colors[`accent${i + 1}` as BrandSlot] ??= x; });
+  if (primary) colors.accent1 ??= primary;
+  const face = (which: "heading" | "body", k: "latin" | "cjk", label: RegExp) => {
+    const v = fontName(labeled(fontLines.length ? fontLines : all, label) ?? undefined);
+    if (v && !fonts[which]?.[k]) fonts[which] = { ...fonts[which], [k]: v };
+  };
+  face("heading", "latin", /标题(?:西文|英文)(?:字体)?|heading (?:latin|western|english)(?: font)?/);
+  face("heading", "cjk", /标题中文(?:字体)?|heading (?:cjk|chinese)(?: font)?/);
+  face("body", "latin", /正文(?:西文|英文)(?:字体)?|body (?:latin|western|english)(?: font)?/);
+  face("body", "cjk", /正文中文(?:字体)?|body (?:cjk|chinese)(?: font)?/);
+
   // Logo：「Logo」一节里的图片附件；没有时看全文里名字带 logo 的图片。优先浅色背景用的（名字里没有 white、反白…）
   let logo: string | null = null;
   const logoLines = sec(/logo|标志|标识|徽标/i).join("\n");
   let imgs = imageTargets(logoLines);
+  // 这一节里只写了文件名（`logo.svg`，没有做成链接）：也按名字在附件里找
+  if (!imgs.length) imgs = [...logoLines.matchAll(/`([^`\n]+)`/g)].map((m) => m[1].trim()).filter((t) => IMAGE.test(t) && !/^[a-z][a-z0-9+.-]*:/i.test(t));
   if (!imgs.length) imgs = imageTargets(all.join("\n")).filter((t) => /logo|标志|标识|徽标/i.test(baseName(t)));
   const files = paths.filter((p) => IMAGE.test(p));
   const resolved = imgs.map((t) => resolveLink(t, files, from) ?? files.find((p) => p === t || p.endsWith("/" + t)) ?? null).filter((p): p is string => !!p);
@@ -198,7 +240,7 @@ export function parseBrand(md: string, paths: string[] = [], from?: string, opts
   const company = setting(lines, /^(公司全称|公司名称|公司|company( name)?|legal name)$/i);
 
   if (!Object.keys(colors).length && !fonts.heading && !fonts.body && !logo && !footer) return null;
-  return { colors, fonts, logo, logos, logoRanks, footer, company };
+  return { colors, ...(primary ? { primary } : {}), fonts, logo, logos, logoRanks, footer, company };
 }
 
 /// 品牌字体名的常见别名（中文名 → 系统里的英文名），排版时一起写进 font-family
@@ -447,7 +489,7 @@ export function importBrandPage(md: string, paths: string[] = [], from?: string)
   if (!b) return null;
   const c = b.colors;
   const colors: BrandColors = {};
-  if (c.accent1) colors.primary = c.accent1;
+  if (b.primary ?? c.accent1) colors.primary = b.primary ?? c.accent1;
   if (c.dk2) colors.heading = c.dk2;
   if (c.dk1) colors.text = c.dk1;
   if (c.hlink) colors.link = c.hlink;

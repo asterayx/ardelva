@@ -357,3 +357,31 @@ test("字体表：字体名里带 CJK（Noto Sans CJK SC）的行不当成表头
   assert.deepEqual(importBrandPage(md, ["品牌规范.md"], "品牌规范.md")?.fonts,
     { heading: { latin: "Georgia", cjk: "Noto Sans CJK SC" }, body: { latin: "Calibri", cjk: "Noto Sans CJK SC" } });
 });
+
+test("从品牌规范页导入：和设置页字段同名、一行一项的写法也认（#172：助理按公司模板整理出的页面）", () => {
+  const md = [
+    "# 品牌规范", "", "## 品牌色", "",
+    "主色 185BC7", "标题颜色 185BC7", "正文颜色 1F2933", "链接颜色 185BC7", "浅色底纹 CDD9FF",
+    "强调色 185BC7, 1D93A2, 3EA447, 00D1EA, 005BEA, CDD9FF", "",
+    "## 品牌字体", "", "标题西文 NotoSans", "标题中文 思源黑体", "正文西文 NotoSans", "正文中文 思源黑体", "",
+    "## 品牌 Logo", "", "- Logo 文件：`Asterfusion_logo_normal.svg`（知识库 `日记/工作/导入记录/`）", "",
+    "## 页脚", "", "- 页脚文字：星融元 Asterfusion ｜ www.asterfusion.com", "",
+    "## 颜色", "", "### 色值（PPT 模板第 3 页）", "", "| 名称 | RGB | HEX | 用途 |", "| - | - | - | - |", "| 品牌蓝 | 24,91,199 | 185BC7 | 标题 |", "",
+  ].join("\n");
+  const paths = ["品牌规范.md", "日记/工作/导入记录/Asterfusion_logo_normal.svg"];
+  const r = importBrandPage(md, paths, "品牌规范.md")!;
+  assert.deepEqual(r.colors, {
+    primary: "185BC7", heading: "185BC7", text: "1F2933", link: "185BC7", tint: "CDD9FF",
+    accents: ["185BC7", "1D93A2", "3EA447", "00D1EA", "005BEA", "CDD9FF"],
+  });
+  assert.deepEqual(r.fonts, { heading: { latin: "NotoSans", cjk: "思源黑体" }, body: { latin: "NotoSans", cjk: "思源黑体" } });
+  assert.equal(r.footer, "星融元 Asterfusion ｜ www.asterfusion.com");
+  assert.deepEqual(r.logos, [{ path: "日记/工作/导入记录/Asterfusion_logo_normal.svg", guess: "light" }]);
+  // 带冒号、带 #、列表项、加粗、名字后面有括号说明；主色和第一个强调色不同时各用各的
+  const b = importBrandPage("- **主色**（标题下的线）：#0a7\n- 标题色: `#112233`\n- 强调色：#445566、#778899\n- 正文中文字体：微软雅黑\n")!;
+  assert.deepEqual(b.colors, { primary: "00AA77", heading: "112233", accents: ["445566", "778899"] });
+  assert.deepEqual(b.fonts, { body: { cjk: "微软雅黑" } });
+  // 表格里的槽位优先；正文里碰巧以这些词开头、后面没有颜色的句子不算
+  const t = importBrandPage("| dk2 | 标题 | 0B4F6C |\n\n标题颜色 185BC7\n\n主色 用在标题下面的线上。\n\n- 页脚文字：内部资料\n")!;
+  assert.deepEqual(t.colors, { heading: "0B4F6C" });
+});
