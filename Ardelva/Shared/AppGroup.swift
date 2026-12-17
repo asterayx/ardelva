@@ -13,7 +13,13 @@ enum AppGroup {
     /// 可用的 App Group 容器。Mac（Catalyst）上即使签名没带上这个 App Group，系统也会返回一个路径，
     /// 但沙盒不让写（附件存不进去，报「没有权限」），所以 Mac 上先试写一次，写不进去就当作没有
     private static let groupContainer: URL? = {
+        #if canImport(Darwin)
         guard let url = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: id) else { return nil }
+        #else
+        // Linux（只跑逻辑测试）没有 App Group
+        let url: URL? = nil
+        guard let url else { return nil }
+        #endif
         #if targetEnvironment(macCatalyst)
         let probe = url.appendingPathComponent(".write-test-\(UUID().uuidString)")
         do {
