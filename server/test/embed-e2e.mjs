@@ -80,6 +80,8 @@ await test("阅读器：大表格先显示前 30 行，点按钮显示全部；�
   assert.equal(await e.page.$eval(".md-table", (el) => el.scrollLeft), 120);
   // 第一列固定在左边，横着滚的时候还看得到
   assert.ok(await e.page.$eval(".md-table tbody td", (el) => el.getBoundingClientRect().left >= 0));
+  // 固定的这一列限宽：不超过屏幕的三分之一多一点
+  assert.ok(await e.page.$eval(".md-table tbody td", (el) => el.getBoundingClientRect().width <= innerWidth * 0.45));
   assert.equal(await e.call("fling", x + w / 2, y + 60, -900), true);
   await waitFor(async () => (await e.page.$eval(".md-table", (el) => el.scrollLeft)) > 160, "松手后没有再滑一段");
   assert.equal(await e.call("pan", x + w / 2, y - 12, -50), false, "不在表格上：告诉 App 没东西可滚");

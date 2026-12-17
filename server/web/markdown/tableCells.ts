@@ -3,7 +3,7 @@
 //   nw   都是短内容（日期、数字、几个字的名称）：不折行
 //   mid  一句话以内：内容多宽就至少留多宽（最多 14 个字宽），再长才折行
 //   wide 长文字：折行，宽度有上下限
-// 表头一律不折行。整列都是数字（没写对齐）时右对齐（num）。列多而且第一列是短内容时把第一列固定在左边（表格的 sticky）。
+// 表头一律不折行。整列都是数字（没写对齐）时右对齐（num）。列多（四列以上）时把第一列固定在左边（表格的 sticky）：这一列限宽，放不下的用省略号（pin，完整内容在 title 里）；第一列是长文字的不固定，免得正文被截掉。
 // 行数写在表格上（dataRows），行多时界面先只显示前面一部分（见 Markdown.tsx 的 MdTable）。
 import type { Element, ElementContent, Root, RootContent } from "hast";
 
@@ -58,8 +58,14 @@ function annotate(table: Element) {
     widths.push(max);
     numeric.push(filled > 0 && numbers === filled);
   }
+  const sticky = columns >= 4 && kinds[0] !== "wide";
   for (const r of [...head, ...body]) {
     cells(r).forEach((cell, c) => {
+      if (sticky && c === 0) {
+        addClass(cell, "pin");
+        if (kinds[0] === "mid") cell.properties.title = text(cell).trim();
+        return;
+      }
       const names: string[] = [cell.tagName === "th" ? "nw" : kinds[c] ?? "mid"];
       if (numeric[c] && !cell.properties?.align) names.push("num");
       addClass(cell, ...names);
@@ -71,7 +77,7 @@ function annotate(table: Element) {
     });
   }
   table.properties = { ...table.properties, dataRows: body.length };
-  if (columns >= 4 && kinds[0] === "nw") addClass(table, "sticky");
+  if (sticky) addClass(table, "sticky");
 }
 
 function walk(nodes: (RootContent | ElementContent)[]) {

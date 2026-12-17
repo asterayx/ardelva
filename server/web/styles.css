@@ -532,6 +532,8 @@ table.plain .num { text-align: right; }
 .md-table tbody tr:nth-child(even) td { background: color-mix(in srgb, var(--panel) 55%, var(--card)); }
 /* 列多时第一列固定在左边，横着滚的时候知道这一行是谁 */
 .md-table table.sticky th:first-child, .md-table table.sticky td:first-child { position: sticky; left: 0; z-index: 1; box-shadow: 1px 0 0 var(--hairline); }
+/* 固定的那一列限宽（窄屏上不超过三分之一多一点），放不下的用省略号 */
+.md-table .pin { white-space: nowrap; max-width: min(9em, 36vw); overflow: hidden; text-overflow: ellipsis; }
 .md-table table.sticky td:first-child { background: var(--card); }
 .md-table table.sticky tbody tr:nth-child(even) td:first-child { background: color-mix(in srgb, var(--panel) 55%, var(--card)); }
 /* 行多时先显示前面一部分：按钮留在可见的宽度里，不跟着横向滚走 */
