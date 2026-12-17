@@ -24,7 +24,7 @@ import { t } from "../lib/i18n";
 
 /// openNote：点了回复里的 [[笔记]]（App 里交给 App 打开；不给就由网页自己打开）
 /// App 阅读器和编辑器的样式强制换行。网页也会提供笔记链接处理，仍需允许切换换行。
-export const MarkdownHost = createContext<{ alwaysWrapCode?: boolean; image?:(alt:string)=>ReactNode; view?:(source:string)=>ReactNode; copy?: (text: string) => void; fullscreen?: (html: string, title: string) => void; openNote?: (target: string) => void } | null>(null);
+export const MarkdownHost = createContext<{ /** 完整文档的阅读（不是对话里的回复）：长表格不折叠，页面查找、全选复制能覆盖全部行 */ fullTables?: boolean; alwaysWrapCode?: boolean; image?:(alt:string)=>ReactNode; view?:(source:string)=>ReactNode; copy?: (text: string) => void; fullscreen?: (html: string, title: string) => void; openNote?: (target: string) => void } | null>(null);
 
 /// Markdown 渲染：GFM（表格、任务列表、删除线、自动链接）+ 公式（KaTeX）+ 代码高亮（Shiki，按需加载）+ [[笔记]] 链接。
 /// 不渲染原始 HTML（react-markdown 默认行为），链接只允许 http(s)/mailto 等安全协议。
@@ -93,7 +93,8 @@ const TableRows = createContext(Infinity);
 
 function MdTable({ children, className, rows }: { children: ReactNode; className?: string; rows: number }) {
   const [shown, setShown] = useState(TABLE_FIRST);
-  const folded = rows > TABLE_FOLD && shown < rows;
+  const full = useContext(MarkdownHost)?.fullTables;
+  const folded = !full && rows > TABLE_FOLD && shown < rows;
   const rest = rows - shown;
   return (
     <div className="md-table">

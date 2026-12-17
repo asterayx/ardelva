@@ -149,6 +149,7 @@
 "「%@」的录音已暂停，回到 Ardelva 点「继续录音」。" = "Recording of “%@” is paused. Go back to Ardelva and tap Resume recording.";
 "「%@」识别失败：%@" = "Transcription with \"%1$@\" failed: %2$@";
 "「%@」请先在对应的 Apple App 中导出为 Word / Excel / PowerPoint 或 PDF。" = "Export \"%@\" to Word / Excel / PowerPoint or PDF in its Apple app first.";
+"「%@」超过 1 MB，不能存入知识库，可以交给助理处理" = "“%@” is over 1 MB and can't be saved to the library. You can still send it to the assistant";
 "「%@」超过 1 MB，没有同步" = "\"%@\" is larger than 1 MB and wasn't synced";
 "「%@」超过 50 MiB，没有同步" = "\"%@\" is larger than 50 MiB and wasn't synced";
 "「导出 PDF 时套用品牌」是关着的，导出的 PDF 不会有品牌页眉、页脚和 Logo。" = "\"Apply brand to PDF exports\" is off, so exported PDFs won't have the brand header, footer or logo.";
@@ -1362,6 +1363,7 @@
 "笔记助理栏里 %lld 天没动过的对话会自动放到这里，内容都还在。点「恢复」回到对话列表，打开后再说话也会自动恢复。" = "Chats from a note's assistant panel that haven't been used for %lld days are moved here automatically. Nothing is lost: restore one to put it back in your chats, or just send a new message in it.";
 "笔记同步失败：%@" = "Notes sync failed: %@";
 "笔记设置" = "Notes settings";
+"笔记超过 1 MB，请拆成几篇" = "The note is over 1 MB. Split it into several notes";
 "笔记里" = "In notes";
 "笔记（上一个账号 %@）" = "Notes (previous account %@)";
 "笔记（最外层）" = "Notes (top level)";
@@ -1528,6 +1530,7 @@
 "请先完成听写" = "Finish dictation first";
 "请先开启云端模式" = "Turn on cloud mode first";
 "请先打开 Ardelva App 登录服务器。" = "Open the Ardelva app and sign in to your server first.";
+"请先打开 Ardelva 登录，再存入知识库" = "Open Ardelva and sign in first, then save to the library";
 "请先登录" = "Please sign in first";
 "请先输入内容" = "Enter some text first";
 "请先配置可写的日历" = "Set up a writable calendar first";
@@ -1542,6 +1545,7 @@
 "请求头（每行 Header: value）" = "Headers (one per line, Header: value)";
 "请等待上一次修改完成" = "Wait for the previous edit to finish.";
 "请选择 1 至 8000 个非空白字符，较长的内容请分段修改" = "Select up to 8,000 characters including some text. Split longer edits into sections.";
+"请重新发送这条消息" = "Please send this message again";
 "请重新登录后录音" = "Sign in again to record";
 "读不了这个文件" = "Can't read this file";
 "读不了附件：%@" = "Couldn't read attachment: %@";

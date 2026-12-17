@@ -52,8 +52,8 @@
   /* 分段控件选中项的底色 */
   --thumb: var(--card);
 
-  /* 层级：页面内的局部叠放用 1–5，跨区域的只用下面这几级 */
-  --z-sticky: 10; --z-bar: 30; --z-scrim: 39; --z-drawer: 40; --z-popover: 60; --z-modal: 80; --z-menu: 90; --z-toast: 95; --z-top: 1000;
+  /* 层级：页面内的局部叠放用 1–5，跨区域的只用下面这几级。dialog 是普通弹窗（和浮层同一级，数值沿用原来的 60）；modal 是盖住一切的（大图、快速打开） */
+  --z-sticky: 10; --z-bar: 30; --z-scrim: 39; --z-drawer: 40; --z-popover: 60; --z-dialog: 60; --z-modal: 80; --z-menu: 90; --z-toast: 95; --z-top: 1000;
 
   /* 正文栏宽：对话、笔记、设置页同一个宽度 */
   --col: 760px;
@@ -320,7 +320,7 @@ table.plain tr:first-child td { border-top: 0; }
 table.plain .num { text-align: right; }
 
 /* 弹窗 */
-.modal-scrim { position: fixed; inset: 0; background: rgba(20, 18, 15, 0.32); z-index: var(--z-popover); display: grid; place-items: center; padding: 20px; animation: fade 0.15s ease; }
+.modal-scrim { position: fixed; inset: 0; background: rgba(20, 18, 15, 0.32); z-index: var(--z-dialog); display: grid; place-items: center; padding: 20px; animation: fade 0.15s ease; }
 .modal { width: min(540px, 100%); max-height: calc(100% - 40px); overflow-y: auto; background: var(--card); border-radius: var(--r-2xl); box-shadow: var(--shadow-4); padding: 22px 22px 18px; }
 .modal:focus { outline: none; }
 .modal h3 { font-family: var(--serif); font-weight: 600; font-size: var(--fs-3xl); margin: 0 0 16px; }

@@ -48,6 +48,13 @@ test("请求体：请求头声明超过上限的直接 413", () => {
   assert.equal(tooLarge(big(111 * 1024 * 1024), {} as Env)?.status, 413);
   assert.equal(tooLarge(big(3 * 1024 * 1024), { MAX_REQUEST_MB: "2" } as Env)?.status, 413);
   assert.equal(tooLarge(new Request("https://x.test/api/me"), {} as Env), null);
+  // 已经把录音导入上限调大的部署：没另外配 MAX_REQUEST_MB 也照样能传
+  const audio = { MAX_AUDIO_IMPORT_MB: "500" } as Env;
+  assert.equal(tooLarge(big(200 * 1024 * 1024), audio), null);
+  assert.equal(tooLarge(big(500 * 1024 * 1024), audio), null);
+  assert.equal(tooLarge(big(600 * 1024 * 1024), audio)?.status, 413);
+  // 明确配了 MAX_REQUEST_MB 的以它为准
+  assert.equal(tooLarge(big(200 * 1024 * 1024), { MAX_AUDIO_IMPORT_MB: "500", MAX_REQUEST_MB: "150" } as Env)?.status, 413);
 });
 
 test("500 的文字：自己写的提示原样给，内部异常不回传", () => {

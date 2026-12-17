@@ -186,7 +186,7 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
   const effortOK = useEffortSupported();
   const last = messages.at(-1);
   // 出错后显示「重试」还是提示重新发送：和服务器同一份判断（绑定了文档版本、表格选区、本机内容的提问不能原样重跑）
-  const retry = last?.isNote && last.noteKind === "error" ? retryPlan(messages).kind : "none";
+  const afterError = last?.isNote && last.noteKind === "error" ? retryPlan(messages).kind : "none";
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const jump = useRef<HTMLButtonElement>(null);
@@ -285,8 +285,8 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
             {t("继续")}
           </button>
         )}
-        {id && !run && retry === "retry" && <RetryRun convId={id} />}
-        {id && !run && retry === "resend" && <div className="run-retry"><span className="hint">{t("请重新发送这条消息")}</span></div>}
+        {id && !run && afterError === "retry" && <RetryRun convId={id} />}
+        {id && !run && afterError === "resend" && <div className="run-retry"><span className="hint">{t("请重新发送这条消息")}</span></div>}
         {queued.map((q) => (
           <div key={q.id} className="msg-user">
             <div className="bubble" style={{ opacity: 0.7 }}>{q.text}</div>

@@ -256,6 +256,7 @@ class EmbedWidget extends WidgetType {
         lastRev=r.note.rev;
         const markdown=createElement(Markdown,{text:r.text,className:"embed-md"});
         this.root.render(library?createElement(MarkdownHost.Provider,{value:{
+          fullTables:true,
           openNote:this.o.openLink,
           view:source=>createElement(DataView,{source,network:library.table})
         }},markdown):markdown);

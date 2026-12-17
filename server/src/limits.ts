@@ -60,10 +60,13 @@ export function limitPublic(req: Request, env: Env, scope: string, now = Date.no
   return Response.json({ error: "尝试次数过多，请稍后再试" }, { status: 429, headers: { "retry-after": "30" } });
 }
 
-/// 单个请求体的上限（MAX_REQUEST_MB，默认 110：导入 ZIP 最大 100 MiB，再留一点表单开销）
+/// 单个请求体的上限（MAX_REQUEST_MB，默认 110：导入 ZIP 最大 100 MiB，再留一点表单开销）。
+/// 没设 MAX_REQUEST_MB 时跟着已有的业务上限走：把会议录音导入调大了（MAX_AUDIO_IMPORT_MB）的部署，升级后不用再多配一项
 export function maxRequestBytes(env: Env): number {
   const n = Number(env.MAX_REQUEST_MB ?? "");
-  return (Number.isFinite(n) && n > 0 ? n : 110) * 1024 * 1024;
+  if (Number.isFinite(n) && n > 0) return n * 1024 * 1024;
+  const audio = Number(env.MAX_AUDIO_IMPORT_MB ?? "");
+  return Math.max(110, Number.isFinite(audio) && audio > 0 ? audio + 10 : 0) * 1024 * 1024;
 }
 
 /// 请求头里声明的大小已经超限：在读进内存之前就拒绝（各接口自己的上限仍然照查）

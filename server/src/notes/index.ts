@@ -1591,7 +1591,16 @@ export class NotesService {
     if (self && !self.deleted && self.kind === "file") {
       const files = this.rows("SELECT path FROM notes WHERE deleted = 0 AND kind = 'file'").map((f) => f.path);
       const res: { note: NoteMeta; lines: string[] }[] = [];
-      for (const n of this.rows("SELECT * FROM notes WHERE deleted = 0 AND kind = 'md' AND instr(content, '[[') > 0 AND instr(lower(content), lower(?)) > 0 ORDER BY path", baseName(self.path).replace(/\.[^.]+$/, ""))) {
+      // 先在数据库里按文件名筛一遍，少读正文。SQLite 的 lower() 只管英文字母，也不做 Unicode 归一：
+      // 文件名里有带大小写的非英文字母（É/é）或者能拆成组合字符的（NFC/NFD 写法不同），数据库里筛会漏掉 resolveLink 认的链接，
+      // 这种文件名只按「有没有 [[」筛
+      const stem = baseName(self.path).replace(/\.[^.]+$/, "");
+      const rest = stem.replace(/[\x00-\x7f]/g, "");
+      const exact = rest === rest.toLowerCase() && rest === rest.toUpperCase() && rest.normalize("NFD") === rest && rest.normalize("NFC") === rest;
+      const candidates = exact
+        ? this.rows("SELECT * FROM notes WHERE deleted = 0 AND kind = 'md' AND instr(content, '[[') > 0 AND instr(lower(content), lower(?)) > 0 ORDER BY path", stem)
+        : this.rows("SELECT * FROM notes WHERE deleted = 0 AND kind = 'md' AND instr(content, '[[') > 0 ORDER BY path");
+      for (const n of candidates) {
         if (!n.content) continue;
         const targets = [...n.content.matchAll(/!?\[\[([^\]|#^]+)/g)].map((m) => m[1].trim()).filter((t) => resolveLink(t, files, n.path) === self.path);
         if (!targets.length) continue;

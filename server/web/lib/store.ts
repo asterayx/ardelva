@@ -6,6 +6,8 @@ import { API, type ChatMessage, type ConversationSummary, type Conversation, typ
 interface State {
   conversations: ConversationSummary[];
   listLoaded: boolean;
+  /// 对话列表全部读完了（listLoaded 是第一页到了就算）。要在整个列表里找某个对话时看这个
+  listComplete: boolean;
   /// convId → 消息（打开过的对话才有）
   messages: Record<string, ChatMessage[]>;
   runs: Record<string, RunRecord | null>;
@@ -33,7 +35,8 @@ interface State {
   removeMessage(convId: string, messageId: string): void;
   appendDeltas(batch: Delta[]): void;
   setRun(convId: string, run: RunRecord | null): void;
-  setRuns(runs: RunRecord[]): void;
+  /// since：这份任务快照是什么时候的（runClock()）。在那之后单独更新过的对话不动，旧快照不盖住新事件
+  setRuns(runs: RunRecord[], since?: number): void;
   markHandled(callId: string): void;
 }
 
@@ -55,12 +58,19 @@ const PAGE = 200;
 
 const LIST_PAGE = 100;
 let listTurn = 0;
+// 每个对话的任务状态最后一次单独更新（WebSocket 事件）是第几次。列表分页、重连快照是先取后用的，
+// 用的时候如果这个对话在取之后又更新过，就不用它盖
+let runTick = 0;
+const runTouched = new Map<string, number>();
+export const runClock = () => runTick;
+const touchedSince = (id: string, since: number) => (runTouched.get(id) ?? 0) > since;
 
 const sortList = (l: ConversationSummary[]) => [...l].sort((a, b) => b.updatedAt - a.updatedAt);
 
 export const useStore = create<State>((set, get) => ({
   conversations: [],
   listLoaded: false,
+  listComplete: false,
   messages: {},
   runs: {},
   connection: "connecting",
@@ -78,13 +88,15 @@ export const useStore = create<State>((set, get) => ({
     const seen = new Set<string>();
     let cursor: string | null = null;
     for (;;) {
+      const asked = runTick;
       const page = await API.conversationsPage(LIST_PAGE, cursor);
       if (turn !== listTurn) return;   // 又重新读了一次（重连、换账号）：这一轮作废
       for (const c of page.conversations) seen.add(c.id);
       set((s) => {
         const runs = { ...s.runs };
-        for (const c of page.conversations) runs[c.id] = c.run;
-        const fresh = page.conversations.map((c) => ({ ...c, preview: plainPreview(c.preview) }));
+        // 这一页是请求发出时的状态：之后才到的任务事件比它新
+        for (const c of page.conversations) if (!touchedSince(c.id, asked)) runs[c.id] = c.run;
+        const fresh = page.conversations.map((c) => ({ ...c, run: touchedSince(c.id, asked) ? s.runs[c.id] ?? null : c.run, preview: plainPreview(c.preview) }));
         const ids = new Set(fresh.map((c) => c.id));
         // 第一页到之前本地的列表整个换掉会让后面的对话闪一下消失：先留着，等全部读完再去掉服务器上已经没有的
         return { conversations: sortList([...fresh, ...s.conversations.filter((c) => !ids.has(c.id))]), runs, listLoaded: true };
@@ -93,7 +105,7 @@ export const useStore = create<State>((set, get) => ({
       cursor = page.next;
     }
     // 读的过程中新建的对话（比这一轮开始还新）留着
-    set((s) => ({ conversations: s.conversations.filter((c) => seen.has(c.id) || c.updatedAt >= started || s.runs[c.id]) }));
+    set((s) => ({ listComplete: true, conversations: s.conversations.filter((c) => seen.has(c.id) || c.updatedAt >= started || s.runs[c.id]) }));
   },
 
   more: {},
@@ -180,17 +192,18 @@ export const useStore = create<State>((set, get) => ({
   },
 
   setRun(convId, run) {
+    runTouched.set(convId, ++runTick);
     set((s) => ({
       runs: { ...s.runs, [convId]: run },
       conversations: s.conversations.map((c) => (c.id === convId ? { ...c, run } : c)),
     }));
   },
 
-  setRuns(list) {
+  setRuns(list, since = runTick) {
     set((s) => {
       const runs: Record<string, RunRecord | null> = {};
-      for (const k of Object.keys(s.runs)) runs[k] = null;
-      for (const r of list) runs[r.convId] = r;
+      for (const k of Object.keys(s.runs)) runs[k] = touchedSince(k, since) ? s.runs[k] : null;
+      for (const r of list) if (!touchedSince(r.convId, since)) runs[r.convId] = r;
       return { runs, conversations: s.conversations.map((c) => ({ ...c, run: runs[c.id] ?? null })) };
     });
   },

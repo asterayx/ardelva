@@ -1,3 +1,4 @@
+import { BlobCache } from "../lib/blobCache";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { create } from "zustand";
 import { createPortal } from "react-dom";
@@ -131,8 +132,7 @@ export function ConfirmHost() {
   );
 }
 
-const blobCache = new Map<string, Promise<string>>();
-const BLOB_CACHE = 200;
+const blobCache = new BlobCache(200);
 
 /// 需要令牌才能下载的图片
 /// 存储里的类型不对（例如 application/octet-stream）时按扩展名补上，否则 <img> 不显示 SVG
@@ -146,22 +146,9 @@ export function AuthImage({ k, className, alt, onClick }: { k: string; className
   const [url, setUrl] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
-    if (!blobCache.has(k)) {
-      blobCache.set(k, API.blob(k).then((b) => URL.createObjectURL(withImageType(b, k))));
-      // 最多留 BLOB_CACHE 张：超出时放掉最早的（Map 按插入顺序），长时间浏览不会一直占着内存
-      while (blobCache.size > BLOB_CACHE) {
-        const [oldest, pending] = blobCache.entries().next().value!;
-        blobCache.delete(oldest);
-        void pending.then((u) => URL.revokeObjectURL(u), () => {});
-      }
-    } else {
-      // 刚用过的挪到最后
-      const hit = blobCache.get(k)!;
-      blobCache.delete(k);
-      blobCache.set(k, hit);
-    }
-    blobCache.get(k)!.then((u) => live && setUrl(u)).catch(() => blobCache.delete(k));
-    return () => { live = false; };
+    // 这张图显示着的时候缓存不会放掉它（见 BlobCache），卸载、换图时归还
+    blobCache.acquire(k, () => API.blob(k).then((b) => URL.createObjectURL(withImageType(b, k)))).then((u) => live && setUrl(u), () => {});
+    return () => { live = false; blobCache.release(k); };
   }, [k]);
   return url
     ? <img src={url} className={className} alt={alt ?? ""} onClick={() => onClick?.(url)} />

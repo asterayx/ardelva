@@ -276,6 +276,17 @@ test("附件的反向链接：哪些笔记引用了它", async () => {
   assert.deepEqual(r.find((x) => x.note.path === "项目/方案.md")!.lines, ["![[看板.html]]"]);
 });
 
+test("附件的反向链接：文件名里的非英文字母大小写、组合字符写法不同也认", async () => {
+  const { s } = service();
+  await s.saveBlob("附件/RÉSUMÉ.pdf", new Uint8Array([1]), "application/pdf", null);
+  await s.saveBlob("附件/Q3报告.pdf", new Uint8Array([1]), "application/pdf", null);
+  await s.saveMd({ path: "小写.md", baseRev: 0, content: "[[résumé.pdf]]\n" }, null);
+  await s.saveMd({ path: "拆开写.md", baseRev: 0, content: `[[${"RÉSUMÉ.pdf".normalize("NFD")}]]\n` }, null);
+  await s.saveMd({ path: "中英混合.md", baseRev: 0, content: "[[q3报告.pdf]]\n" }, null);
+  assert.deepEqual(s.backlinks("附件/RÉSUMÉ.pdf").map((x) => x.note.path).sort(), ["小写.md", "拆开写.md"]);
+  assert.deepEqual(s.backlinks("附件/Q3报告.pdf").map((x) => x.note.path), ["中英混合.md"]);
+});
+
 test("附件、文件夹、搜索、标签", async () => {
   const { s, b } = service();
   const img = await s.saveBlob("附件/图.png", new Uint8Array([1, 2, 3]), "image/png", null);

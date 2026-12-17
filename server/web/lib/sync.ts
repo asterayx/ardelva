@@ -11,7 +11,7 @@ import { useSuggestions } from "./suggestions";
 import { useRecent } from "./recent";
 import { usePins } from "./pins";
 import type { Delta } from "./joinDelta";
-import { useStore } from "./store";
+import { runClock, useStore } from "./store";
 import { textShown } from "./timing";
 import { useTablesVersion } from "./tables";
 
@@ -208,7 +208,9 @@ class Sync {
         if (ev.resync) {
           this.lastSeq = ev.seq;
           sessionStorage.setItem(SEQ_KEY, String(ev.seq));
-          void s.loadList().then(() => useStore.getState().setRuns(ev.runs ?? []));
+          // 列表要读好几页，这期间到的任务事件比这份快照新：读完再用快照时不盖住它们；又重连过一次的话这份快照作废
+          const since = runClock();
+          void s.loadList().then(() => { if (this.snapshotSeq === ev.seq) useStore.getState().setRuns(ev.runs ?? [], since); });
           // 已经打开过的对话都重新拉取，当前打开的优先
           const open = Object.keys(useStore.getState().messages);
           if (this.openConversation && !open.includes(this.openConversation)) open.unshift(this.openConversation);

@@ -32,6 +32,11 @@ export function lastConversationHref(conversations: ConversationSummary[]): stri
   const pick = conversations.find((c) => c.id === last) ?? conversations.find((c) => !inNote(c));
   return pick ? `/c/${pick.id}` : "/chat";
 }
+/// 记着上次打开的对话，但它不在现在的列表里（列表还没读完时：可能在后面的页里）
+export function lastConversationPending(conversations: ConversationSummary[]): boolean {
+  const last = localStorage.getItem(accountKey(LAST));
+  return !!last && !conversations.some((c) => c.id === last);
+}
 type Filter = "all" | "home" | "note" | "trash";
 const FILTERS: { key: Filter; label: string }[] = [{ key: "all", label: t("全部") }, { key: "home", label: t("随心聊") }, { key: "note", label: t("笔记里") }, { key: "trash", label: t("回收站") }];
 
@@ -101,10 +106,13 @@ export function ConversationsPage({ id, mode, menu }: { id?: string; mode: "home
       .catch(() => { if (live) navigate(lastConversationHref(useStore.getState().conversations), { replace: true }); });
     return () => { live = false; };
   }, [journal, navigate]);
+  const complete = useStore((s) => s.listComplete);
   useEffect(() => {
     if (mode !== "home" || journal || !loaded) return;
+    // 上次打开的对话比较早、不在已经读到的这几页里：等列表读完再决定，不能先进了别的对话（还会把「上次打开」改掉）
+    if (!complete && lastConversationPending(conversations)) return;
     navigate(lastConversationHref(conversations), { replace: true });
-  }, [mode, journal, loaded, conversations, navigate]);
+  }, [mode, journal, loaded, complete, conversations, navigate]);
   useEffect(() => { if (id) { localStorage.setItem(accountKey(LAST), id); useRecent.getState().touchConversation(id); } }, [id]);
 
   // 最近的对话列在侧栏「助理」下面；全部对话（搜索、按来源筛选）是单独的一页（/chats），打开的对话占满右边

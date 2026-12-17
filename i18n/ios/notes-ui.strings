@@ -439,3 +439,4 @@
 "打不开网页设置" = "Couldn't open web settings";
 "请在弹出的窗口里登录，登录完成后这个窗口会自动关闭。" = "Sign in in the window that opens. This window closes automatically when you're done.";
 "把 ${text} 翻译成 ${target}" = "Translate ${text} into ${target}";
+"笔记超过 1 MB，请拆成几篇" = "The note is over 1 MB. Split it into several notes";

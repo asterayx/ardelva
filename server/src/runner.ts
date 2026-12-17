@@ -579,12 +579,14 @@ export class Runner {
             if (firstToken === null) firstToken = Date.now() - t0;
             // at：这段文字之前已经输出了多少（客户端中途连上或漏了一段时据此判断能不能接上）
             const at = d.kind === "text" ? streamed.length : thought;
-            if (d.kind === "text") { streamed += d.text; this.live.set(convId, { messageId: placeholder.id, text: streamed }); }
+            if (d.kind === "text") { streamed += d.text; if (!signal.aborted) this.live.set(convId, { messageId: placeholder.id, text: streamed }); }
             else thought += d.text.length;
             this.h.emit({ type: "delta", convId, messageId: placeholder.id, [d.kind === "text" ? "text" : "reasoning"]: d.text, at }, false);
           },
         }, trig?.context?.output && trig.context.output !== "answer" ? "" : trig?.text), (r) => `首字 ${firstToken ?? "—"}ms，输出 ${r.usage?.output ?? "?"} tokens${r.toolCalls.length ? `，调用 ${r.toolCalls.length} 个工具` : ""}`);
       } catch (e) {
+        // 这一步不再往外流了：流到一半的文字不留在内存里（下面该存的会存进库）
+        this.dropLive(convId, placeholder.id);
         // 对话已经被删掉（删除时会中断任务）：什么都不写，免得留下没有对话的消息
         if (signal.aborted && !this.store.conversation(convId)) return;
         // 输出途中断开、服务过载：这一步还没有执行任何工具，整步重发不会重复副作用。
@@ -852,6 +854,8 @@ export class Runner {
     this.store.deleteRun(convId);
     this.deviceInputs.delete(convId);
     this.toolCache.delete(convId);
+    // 任务结束（完成、出错、取消）：回复已经存进库，内存里那份整段文字放掉
+    this.live.delete(convId);
     // 结束时恰好还有排队消息（出错等情况）：照常写入对话，不丢失
     this.appendQueued(convId);
     this.h.emit({ type: "run", convId, run: null });
@@ -1263,6 +1267,12 @@ Time zone: ${this.timeZone()}`;
   /// 这一步已经流出、还没落库的文字（流式增量不存库）。中途才连上的客户端（刷新、换设备、从后台回来）
   /// 取对话时用它填上占位消息，后面的增量按 at 接着往下接，不用对着空气泡等到这一步结束
   private live = new Map<string, { messageId: string; text: string }>();
+  /// 只放掉这一步自己的那份：晚到的旧一步不会把新一步的清掉
+  private dropLive(convId: string, messageId: string) {
+    if (this.live.get(convId)?.messageId === messageId) this.live.delete(convId);
+  }
+  /// 内存里还留着几个对话的流式文字（测试用：任务结束后应该是 0）
+  get liveCount(): number { return this.live.size; }
   withLiveText(convId: string, messages: ChatMessage[]): ChatMessage[] {
     const l = this.live.get(convId);
     if (!l || !this.store.run(convId)) return messages;
