@@ -41,4 +41,14 @@ final class ConversationCacheTests: XCTestCase {
         // 还没和服务器对过（离线启动）：缓存照常显示
         XCTAssertEqual(AppStore.merge(loaded: [old, draft], current: []).map(\.title), ["旧的", "刚新建"])
     }
+
+    // 合并的结果和文件里的不一样就要重写文件：服务器说一个都没有时，文件里那些删掉的对话要真的从磁盘上去掉
+    func testCacheIsRewrittenWhenMergeDropsConversations() {
+        let old = [conversation("旧的", messages: ["1"]), conversation("也是旧的", messages: ["2"])]
+        let merged = AppStore.merge(loaded: old, current: [], serverListSeen: true)
+        XCTAssertTrue(merged.isEmpty)
+        XCTAssertTrue(AppStore.needsSave(loaded: old, merged: merged), "内存里空了，文件也要跟着清")
+        // 没变化（离线启动、文件原样用）就不用写
+        XCTAssertFalse(AppStore.needsSave(loaded: old, merged: AppStore.merge(loaded: old, current: [])))
+    }
 }

@@ -159,7 +159,7 @@ enum ExternalNotes {
         guard cloud.isSignedIn else { return }
         var last: String?
         for item in Inbox.pendingNotes(account: notes.accountKey) {
-            var failed = false
+            var failed: [InboxNote] = []
             for note in item.notes ?? [] {
                 do { last = try notes.importMarkdown(title: note.title, text: note.text) }
                 catch NotesError.tooBig {
@@ -167,11 +167,17 @@ enum ExternalNotes {
                     cloud.report(String(localized: "「\(note.title)」没能导入：\(NotesError.tooBig.localizedDescription)"))
                 }
                 catch {
-                    failed = true
+                    failed.append(note)
                     cloud.report(String(localized: "「\(note.title)」没能导入：\(error.localizedDescription)"))
                 }
             }
-            if !failed { Inbox.remove(item) }
+            // 只留没存成的那几篇下次再试：已经存好的不会再存一遍（重名时会多出一份「名字 2」）
+            if failed.isEmpty { Inbox.remove(item) }
+            else if failed.count < (item.notes ?? []).count {
+                var rest = item
+                rest.notes = failed
+                try? Inbox.put(rest)
+            }
         }
         if let last { CloudPush.shared.openNote(last) }
     }

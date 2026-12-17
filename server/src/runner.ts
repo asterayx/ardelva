@@ -188,7 +188,7 @@ export class Runner {
   }
 
   /// 上一次任务出错结束后，从最后一条用户消息重新开始，不新增用户消息
-  retry(convId: string): { ok: true } | { error: string } {
+  retry(convId: string, localLibraryId?: string): { ok: true } | { error: string } {
     if (this.store.run(convId)) return { error: this.t("这个对话已经有任务在进行") };
     const msgs = this.store.messages(convId);
     const plan = retryPlan(msgs);
@@ -205,7 +205,7 @@ export class Runner {
     const run: RunRecord = {
       budgetTurn: { id: user.id },
       // 出错前这一轮可能已经读过外部内容：按读过处理，有副作用的工具仍要确认
-      convId, state: "running", step: 0, tainted: !!this.store.conversation(convId)?.imported || msgs.slice(at).some((m) => m.role === "tool"),
+      convId, localLibraryId, state: "running", step: 0, tainted: !!this.store.conversation(convId)?.imported || msgs.slice(at).some((m) => m.role === "tool"),
       status: this.t("准备中…"), pending: [], calls: [], results: {}, updatedAt: Date.now(), logId, trigger,
     };
     this.store.saveRun(run);
@@ -224,6 +224,8 @@ export class Runner {
     const a = this.active.get(convId);
     a?.abort.abort(new Error("cancelled"));
     for (const [id, x] of this.inflight) if (x.convId === convId) { x.abort.abort(new Error("cancelled")); this.inflight.delete(id); }
+    // 取消不经过 finish()：流式的那份在这里放掉
+    this.live.delete(convId);
     const run = this.store.run(convId);
     if (run) {
       // 已经拿到的结果照常写入；没有结果的调用由 prepare() 补「已取消」
@@ -630,6 +632,8 @@ export class Runner {
         sourceFormat: provider.format,
       };
       this.store.upsertMessage(convId, msg);
+      // 这一步的回复已经存进库：内存里流式的那份不用留了（之后等工具确认、取消都不经过上面的出错路径）
+      this.dropLive(convId, placeholder.id);
       this.h.emit({ type: "message", convId, message: msg });
       if (result.notice) this.note(convId, result.notice);
 

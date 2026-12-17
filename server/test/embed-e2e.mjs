@@ -90,6 +90,11 @@ await test("阅读器：大表格先显示前 30 行，点按钮显示全部；�
   await e.page.click(".md-table-more");
   await waitFor(async () => (await e.page.locator(".md-table tbody tr").count()) === 120, "没有显示全部行");
   assert.equal(await e.page.locator(".md-table-more").count(), 0);
+  // 首列放不下的名字换行显示全文，不截断（触屏上看不到悬停提示）
+  await e.call("render", "| 客户名称 | 地区 | 阶段 | 金额 | 预计签约 | 下一步动作 |\n|---|---|---|---|---|---|\n| 上海东方航空配件有限公司第一分公司 | 华东 | 报价 | 30 | 2027-03-25 | 安排技术交流 |\n| 上海东方航空配件有限公司第二分公司 | 华东 | 成交 | 60 | 2027-04-18 | 整理竞标材料 |\n");
+  await waitFor(async () => (await e.page.locator(".md-table tbody tr").count()) === 2, "表格没换过来");
+  const pin = await e.page.$eval(".md-table tbody td", (el) => ({ clipped: el.scrollWidth > el.clientWidth + 1, wide: el.getBoundingClientRect().width <= innerWidth * 0.45, lines: el.getBoundingClientRect().height > 50 }));
+  assert.deepEqual(pin, { clipped: false, wide: true, lines: true });
   assert.deepEqual(e.errors, []);
   await e.close();
 });

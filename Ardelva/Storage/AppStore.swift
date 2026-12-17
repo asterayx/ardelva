@@ -180,10 +180,12 @@ final class AppStore {
     private func adoptLoadedConversations(_ loaded: [Conversation], generation: Int) {
         // 读的过程中退出登录了：不要了
         guard generation == conversationsGeneration, !conversationsLoaded else { return }
-        let touched = !conversations.isEmpty
-        conversations = Self.merge(loaded: loaded, current: conversations, serverListSeen: serverListSeen)
+        let merged = Self.merge(loaded: loaded, current: conversations, serverListSeen: serverListSeen)
+        conversations = merged
         conversationsLoaded = true
-        conversationsChanged = touched
+        // 合出来的和文件里的不一样就要写回去：包括服务器说一个都没有、文件里的全去掉了的情况
+        //（不写的话下次离线启动，删掉的对话又从文件里出来）
+        conversationsChanged = Self.needsSave(loaded: loaded, merged: merged)
     }
 
     /// 已经按服务器的对话列表更新过现有的对话（CloudSession.syncConversations）
@@ -207,6 +209,9 @@ final class AppStore {
         for c in current where seen.insert(c.id).inserted { merged.append(c) }
         return merged
     }
+
+    /// 后台读完、合并以后，对话文件要不要重写
+    nonisolated static func needsSave(loaded: [Conversation], merged: [Conversation]) -> Bool { merged != loaded }
 
     private static let writeQueue = DispatchQueue(label: "ardelva.store.write", qos: .utility)
 

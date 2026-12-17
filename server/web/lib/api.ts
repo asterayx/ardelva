@@ -346,7 +346,8 @@ export const API = {
   },
   cancel: (id: string) => api("POST", `/conversations/${id}/cancel`),
   /// 上一次任务出错结束后，从最后一条用户消息重新开始
-  retry: (id: string) => api("POST", `/conversations/${id}/retry`),
+  // 带上这个浏览器的个人库身份（和发送时一样），重跑的任务才能往本机知识库里写
+  retry: (id: string) => api("POST", `/conversations/${id}/retry`, { localLibraryId: auth.localLibraryId }),
   toolResult: (id: string, callId: string, text: string, isError: boolean) =>
     api("POST", `/conversations/${id}/tool-results`, { callId, text, isError }),
   approve: (id: string, callId: string, approved: boolean) => api("POST", `/conversations/${id}/approvals`, { callId, approved }),

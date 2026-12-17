@@ -37,9 +37,9 @@ test("表格：每列标上排法，数字列右对齐，行数写在表格上",
   assert.match(out, /<table data-rows="2" class="sticky">/);
   // 表头不折行
   assert.match(out, /<th class="nw">下一步<\/th>/);
-  // 四列以上：第一列固定在左边，限宽省略
-  assert.match(out, /<th class="pin">客户<\/th>/);
-  assert.match(out, /<td class="pin">甲公司<\/td>/);
+  // 四列以上：第一列固定在左边，限宽换行
+  assert.match(out, /<th class="pin" style="min-width:min\(4em, 9em, 36vw\)">客户<\/th>/);
+  assert.match(out, /<td class="pin" style="min-width:min\(4em, 9em, 36vw\)">甲公司<\/td>/);
   // 整列是数字：右对齐（表头也是）
   assert.match(out, /<th class="nw num">金额<\/th>/);
   assert.match(out, /<td class="nw num">12.5<\/td>/);
@@ -54,10 +54,10 @@ test("列少、或者第一列是长文字时不固定第一列", () => {
   assert.match(html("| 说明 | a | b | c |\n|---|---|---|---|\n| 这是一段很长很长的说明文字，长到不适合固定在左边占住半个屏幕 | 1 | 2 | 3 |\n"), /<table data-rows="1">/);
 });
 
-test("表格：第一列稍长也固定（完整内容放在 title 里），是长文字就不固定", () => {
+test("表格：第一列稍长也固定（限宽换行，不截断），是长文字就不固定", () => {
   const long = html("| 客户 | 地区 | 阶段 | 金额 |\n|---|---|---|---|\n| 东方航空配件有限公司 | 华东 | 报价 | 3 |");
   assert.match(long, /class="sticky"/);
-  assert.match(long, /<td class="pin" title="东方航空配件有限公司">/);
+  assert.match(long, /<td class="pin" style="min-width:min\(11em, 9em, 36vw\)">东方航空配件有限公司<\/td>/);
   const prose = html("| 说明 | 地区 | 阶段 | 金额 |\n|---|---|---|---|\n| 这是一段很长很长的说明文字，用来看长文字的第一列是不是不固定、不截断 | 华东 | 报价 | 3 |");
   assert.doesNotMatch(prose, /sticky|pin/);
   const few = html("| 客户 | 地区 | 金额 |\n|---|---|---|\n| 甲 | 华东 | 3 |");

@@ -1738,7 +1738,12 @@ export class UserAgent extends DurableObject<Env> {
             return "error" in r ? json({ error: r.error, code: r.code }, 409) : json(r);
           }
           case "retry": {
-            const r = this.runner.retry(id);
+            // 和发送时一样带上这台设备的个人库身份：重跑的任务才有本机笔记工具（存进我的知识库）。
+            // 用的是现在发起重试的这台设备的库，不沿用出错那次的
+            const body = await req.json<{ localLibraryId?: string }>().catch(() => ({} as { localLibraryId?: string }));
+            const library = this.localLibrary && typeof body.localLibraryId === "string"
+              && /^[0-9a-f-]{36}$/i.test(body.localLibraryId) ? body.localLibraryId : undefined;
+            const r = this.runner.retry(id, library);
             return "error" in r ? json({ error: r.error }, 409) : json(r);
           }
           case "cancel":

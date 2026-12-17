@@ -3,7 +3,7 @@
 //   nw   都是短内容（日期、数字、几个字的名称）：不折行
 //   mid  一句话以内：内容多宽就至少留多宽（最多 14 个字宽），再长才折行
 //   wide 长文字：折行，宽度有上下限
-// 表头一律不折行。整列都是数字（没写对齐）时右对齐（num）。列多（四列以上）时把第一列固定在左边（表格的 sticky）：这一列限宽，放不下的用省略号（pin，完整内容在 title 里）；第一列是长文字的不固定，免得正文被截掉。
+// 表头一律不折行。整列都是数字（没写对齐）时右对齐（num）。列多（四列以上）时把第一列固定在左边（表格的 sticky）：这一列限宽，放不下的换行（pin），全文都看得到；第一列是长文字的不固定，免得半个屏幕都被它占住。
 // 行数写在表格上（dataRows），行多时界面先只显示前面一部分（见 Markdown.tsx 的 MdTable）。
 import type { Element, ElementContent, Root, RootContent } from "hast";
 
@@ -63,7 +63,9 @@ function annotate(table: Element) {
     cells(r).forEach((cell, c) => {
       if (sticky && c === 0) {
         addClass(cell, "pin");
-        if (kinds[0] === "mid") cell.properties.title = text(cell).trim();
+        // 内容有多宽就留多宽，最多到限宽（样式里的 max-width）；不给下限的话横着挤的时候这一列会被压成一两个字宽
+        const style = typeof cell.properties.style === "string" ? cell.properties.style + ";" : "";
+        cell.properties.style = `${style}min-width:min(${Math.ceil(widths[0] / 2) + 1}em, 9em, 36vw)`;
         return;
       }
       const names: string[] = [cell.tagName === "th" ? "nw" : kinds[c] ?? "mid"];

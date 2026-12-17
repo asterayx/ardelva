@@ -141,7 +141,8 @@ final class ShareModel {
         let account = Inbox.owner
         guard !account.isEmpty else { error = String(localized: "请先打开 Ardelva 登录，再存入知识库"); return }
         do {
-            try Inbox.put(InboxItem(prompt: "", notes: loaded.notes, account: account))
+            // 一个文件一项：主 App 存好一项删一项，哪个没存成只重试哪个，已经存好的不会再存一遍
+            for note in loaded.notes { try Inbox.put(InboxItem(prompt: "", notes: [note], account: account)) }
             let content = UNMutableNotificationContent()
             content.title = String(localized: "已发送到 Ardelva")
             content.body = String(localized: "点按打开「\(loaded.notes.last?.title ?? "")」")
