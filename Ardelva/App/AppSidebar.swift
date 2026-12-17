@@ -101,7 +101,10 @@ enum NavPlace: Equatable {
         let now = Date()
         guard now >= quietUntil else { return }
         if index >= 0, entries[index] == p { return }
-        if index >= 0, now.timeIntervalSince(lastPush) < 0.8, case .page(let item) = entries[index], p.refines(item) {
+        // 对话页进来就自动打开一个对话，「对话页」和里面的对话是同一个地方：不管隔了多久都并成一步，
+        // 否则（比如启动慢，自动打开晚于 0.8 秒）后退到「对话页」界面什么都不变，按钮像是坏的（#51）
+        if index >= 0, case .page(let item) = entries[index], p.refines(item),
+           item == .chats || now.timeIntervalSince(lastPush) < 0.8 {
             entries[index] = p
             lastPush = now
             return
