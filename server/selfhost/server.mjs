@@ -128,6 +128,10 @@ const server = http.createServer((req, res) => {
   req.pipe(up);
 });
 
+// Node 默认要求整个请求（含请求体）5 分钟内收完，否则回 408：网慢时几十 MB 的附件、会议录音传不完。
+// 放宽到 1 小时；请求头仍然要在 headersTimeout（默认 60 秒）内到齐，请求体大小由 Worker 的 MAX_REQUEST_MB 管。
+server.requestTimeout = 60 * 60 * 1000;
+
 // WebSocket：把升级请求原样转给 Worker，之后双向转发字节
 server.on("upgrade", (req, socket, head) => {
   const path = normalize(req.url);
