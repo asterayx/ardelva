@@ -227,7 +227,7 @@ try {
       }));
       messages.at(-1).text = "## 结果\n\n| 名称 | 数据 |\n|---|---|\n| A | 42 |\n\n~~~txt\n" + "Wide ".repeat(100) + "\n~~~";
       messages.at(-1).files = [{ id: "test", filename: "report.txt", remoteKey: key, size: content.length }];
-      await page.route("**/api/conversations/" + id, route => route.fulfill({ json: {
+      await page.route(new RegExp("/api/conversations/" + id + "(\\?.*)?$"), route => route.fulfill({ json: {
         conversation: { id, title: "历史对话", createdAt: Date.now(), updatedAt: Date.now() }, messages, run: null,
       } }));
       await synced();

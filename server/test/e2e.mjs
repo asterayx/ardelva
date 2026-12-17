@@ -664,10 +664,16 @@ async function main() {
       assert.equal(rest.more, false);
       assert.deepEqual((await api("GET", `/api/conversations/${cid}?limit=5&before=${uuid()}`)).data.messages, []);
     }
-    // 预览是每个对话最后一条消息的前 80 个字
+    // 预览取自每个对话最后一条消息：去掉 Markdown 标记，最多 80 个字，截断时以省略号结尾
     for (const c of list.data.slice(0, 5)) {
       const full = (await api("GET", `/api/conversations/${c.id}`)).data;
-      assert.equal(c.preview, [...(full.messages.at(-1)?.text ?? "")].slice(0, 80).join(""));
+      const text = full.messages.at(-1)?.text ?? "";
+      const flat = (v) => v.replace(/[\s`*#>~=_\[\]()|-]/g, "");
+      const body = c.preview.replace(/…$/, "");
+      assert.ok(body.length <= 80, c.preview);
+      assert.ok(!/```|\*\*|^#+\s/m.test(c.preview), c.preview);
+      assert.ok(flat(text).includes(flat(body.slice(0, 20))), `${c.preview} ⊄ ${text.slice(0, 120)}`);
+      assert.equal(c.preview.endsWith("…"), body.length === 80 && flat(text).length > flat(body).length, c.preview);
     }
     await api("DELETE", `/api/conversations/${conv8}`);
     await c2.wait((e) => e.type === "conversation_deleted" && e.convId === conv8);

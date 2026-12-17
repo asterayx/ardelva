@@ -76,7 +76,7 @@ try {
   // 旧版服务器成功创建的文章，第一次查看时迁入。
   const old = uuid(), legacy = noteCall("文章/旧稿", "旧稿正文");
   await dev.api("POST", "/conversations", {id:old, title:"旧对话"});
-  await page.route("**/api/conversations/"+old, route => route.fulfill({json:{
+  await page.route(new RegExp("/api/conversations/" + old + "(\\?.*)?$"), route => route.fulfill({json:{
     conversation:{id:old,title:"旧对话",createdAt:1,updatedAt:2},run:null,messages:[
       {id:uuid(),role:"assistant",text:"",toolCalls:[legacy],createdAt:1},
       {id:uuid(),role:"tool",text:"已新建「文章/旧稿.md」。",toolCalls:[],toolName:legacy.name,toolCallId:legacy.id,createdAt:2},
