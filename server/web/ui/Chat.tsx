@@ -698,8 +698,12 @@ export function Composer({ draftId, starter, running, onSend, onStop, placeholde
   const [slot] = useState(() => draftId ? draftSlot<string>("composer", draftId) : null);
   const [text, setText] = useState(() => slot?.read() ?? "");
   useEffect(() => slot?.write(text || undefined), [text, slot]);
+  /// 上一次点快捷提示填进去的那一段：再点别的提示时换掉它（不是一段段叠上去），自己打的字原样留着
+  const started = useRef("");
   useImperativeHandle(starter, () => (prompt: string) => {
-    setText(old => (old ? old + "\n" : "") + prompt + "\n");
+    const last = started.current, next = prompt + "\n";
+    started.current = next;
+    setText(old => last && old.includes(last) ? old.replace(last, () => next) : (old ? old + "\n" : "") + next);
     ta.current?.focus();
   }, []);
   const [drafts, setDrafts] = useState<Draft[]>([]);

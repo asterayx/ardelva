@@ -148,6 +148,12 @@ try {
       await page.setViewportSize({ width: 390, height: 844 });
       await page.getByRole("button", { name: "提炼要点", exact: true }).tap();
       assert.match(await input.inputValue(), /总结/);
+      // 再点别的快捷提示：换掉上一条，不叠在一起；自己打的字留着（#121）
+      await page.getByRole("button", { name: "润色文字", exact: true }).tap();
+      assert.equal(await input.inputValue(), "请保留原意，把下面这段话改得更简洁自然。\n");
+      await input.pressSequentially("我的原文");
+      await page.getByRole("button", { name: "安排今天", exact: true }).tap();
+      assert.equal(await input.inputValue(), "帮我整理今天的任务，按优先级列出时间安排。\n我的原文");
       await input.fill("未发送草稿");
       await synced();
       await page.reload();
