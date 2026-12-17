@@ -1528,6 +1528,11 @@ struct NoteDetailView: View {
             openWritingTemplate()
         }
         .onChange(of: switchTo) { _, p in if let p { switchNote(to: p) } }
+        // 阅读状态按笔记记着（这次打开 App 期间）：切到别的页面再回来，这一页会重建，不能又变回编辑
+        .onChange(of: reading) { _, on in
+            guard !detached else { return }
+            if on { notes.pendingReading.insert(path) } else { notes.pendingReading.remove(path) }
+        }
         .onChange(of: text) { scheduleSave() }
         // 同步改写了这篇（别处的修改、合并结果）：没有未保存的修改时重新载入；
         // 有还没保存的修改时按行合并（合不了就先留着编辑器里的，不覆盖正在写的内容）
@@ -1636,7 +1641,7 @@ struct NoteDetailView: View {
     /// 打开时要跳到的位置（搜索结果、链接、光标）
     private func takePending() {
         guard !detached else { return }
-        if notes.pendingReading.remove(path) != nil { reading = true }
+        if notes.pendingReading.contains(path) { reading = true }
         if let sub = notes.pendingJump.removeValue(forKey: path) {
             reading = false
             jump = NoteJump(target: .sub(sub), n: (jump?.n ?? 0) + 1)
