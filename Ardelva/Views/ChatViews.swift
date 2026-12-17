@@ -107,6 +107,7 @@ struct ChatView: View {
     @FocusState private var inputFocused: Bool
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.phoneBarOverlap) private var barOverlap
 
     private var conversation: Conversation? { store.liveConversation(conversationID) }
     private var isRunningHere: Bool { runner.isBusy(in: conversationID) }
@@ -357,6 +358,8 @@ struct ChatView: View {
         .frame(maxWidth: 760)
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
+        // 手机底部的图标栏会盖住页面最下面一截：输入框让出来
+        .padding(.bottom, barOverlap)
         .frame(maxWidth: .infinity)
         .background(Theme.canvas)
     }

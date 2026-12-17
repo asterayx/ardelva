@@ -1601,6 +1601,11 @@ extension View {
     func mainMenuButton(title: String?, _ enabled: Bool = true) -> some View { modifier(MainMenuButton(title: title, enabled: enabled)) }
 }
 
+extension EnvironmentValues {
+    /// 手机底部的图标栏盖住页面底部多少（iPad、Mac 和键盘弹出时是 0）
+    @Entry var phoneBarOverlap: CGFloat = 0
+}
+
 /// 手机的根：页面在上面，主菜单在下面；点左上角的 Ardelva 图标，页面整体右移露出主菜单（和 Claude iOS 一样）
 struct PhoneMenuRoot: View {
     @Environment(AppStore.self) private var store
@@ -1608,6 +1613,8 @@ struct PhoneMenuRoot: View {
     @State private var selection: SidebarItem
     @State private var open = false
     @State private var keyboard = false
+    /// 底部那一块（搜索框 + 四个图标）现在有多高
+    @State private var barHeight: CGFloat = 0
     /// 当前页面的搜索框（phoneSearchable 登记进来）：和底部四个图标画在同一块里
     @State private var search = PhoneSearchHost()
     @GestureState private var drag: CGFloat = 0
@@ -1641,6 +1648,9 @@ struct PhoneMenuRoot: View {
                     .id(selection)
                     .environment(\.mainMenu, MainMenuAction { showMenu() })
                     .environment(search)
+                    // 页面在自己的导航栈里只避开了主屏指示条，没有避开底部这一块：把盖住的高度告诉页面，
+                    // 固定在底部的内容（对话的输入框）自己让出来
+                    .environment(\.phoneBarOverlap, max(0, barHeight - insets.bottom))
                     // 底部导航在键盘弹出时让开。
                     // 列表的搜索框也画在这里、紧挨在四个图标上面：页面在自己的导航栈里再加一层底部安全区时，
                     // 外面这一层的高度没有算进去，搜索框会被四个图标压住一截；放在同一个竖排里就不会叠在一起
@@ -1653,6 +1663,7 @@ struct PhoneMenuRoot: View {
                                 PhoneTabBar(selection: selection, navigate: navigate)
                             }
                         }
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { barHeight = $0 }
                     }
                     .frame(width: geo.size.width, height: geo.size.height)
                     .background(Color(.systemBackground).ignoresSafeArea())
