@@ -519,13 +519,24 @@ table.plain .num { text-align: right; }
 .md-code-body .shiki span { color: var(--shiki-light); }
 :root[data-theme="dark"] .md-code-body .shiki span { color: var(--shiki-dark); }
 .md-table { background: var(--card); overflow-x: auto; margin: 0 0 1em; border: 1px solid var(--hairline); border-radius: var(--r-lg); }
-.md-table table { border-collapse: collapse; width: 100%; font-size: 0.9em; line-height: 1.55; font-family: var(--sans); font-variant-numeric: tabular-nums; }
+.md-table table { border-collapse: collapse; min-width: 100%; font-size: 0.9em; line-height: 1.55; font-family: var(--sans); font-variant-numeric: tabular-nums; }
 .md-table th { background: var(--tint); color: var(--action); font-weight: 600; text-align: left; }
-.md-table th, .md-table td { padding: 9px 12px; border-top: 1px solid var(--hairline); vertical-align: top; min-width: 3em; }
+.md-table th, .md-table td { padding: 9px 12px; border-top: 1px solid var(--hairline); vertical-align: top; }
 .md-table tr:first-child th { border-top: 0; }
-/* 第一列通常是两三个字的名称：窄屏上别被后面的长内容挤成一字一行 */
-.md-table th:first-child, .md-table td:first-child { min-width: 4.4em; }
-.md-table tbody tr:nth-child(even) { background: color-mix(in srgb, var(--panel) 55%, transparent); }
+/* 每一列怎么排（tableCells.ts 按内容标的）：短内容不折行；一句话的至少留几个字宽；长文字的宽度有上下限。
+   这样宽表格是横着滚，不会在窄屏上被挤成一字一行 */
+.md-table .nw { white-space: nowrap; }
+.md-table .mid { max-width: 22em; }
+.md-table .wide { min-width: 15em; max-width: 30em; }
+.md-table .num { text-align: right; }
+.md-table tbody tr:nth-child(even) td { background: color-mix(in srgb, var(--panel) 55%, var(--card)); }
+/* 列多时第一列固定在左边，横着滚的时候知道这一行是谁 */
+.md-table table.sticky th:first-child, .md-table table.sticky td:first-child { position: sticky; left: 0; z-index: 1; box-shadow: 1px 0 0 var(--hairline); }
+.md-table table.sticky td:first-child { background: var(--card); }
+.md-table table.sticky tbody tr:nth-child(even) td:first-child { background: color-mix(in srgb, var(--panel) 55%, var(--card)); }
+/* 行多时先显示前面一部分：按钮留在可见的宽度里，不跟着横向滚走 */
+.md-table-more { position: sticky; left: 0; display: block; width: 100%; padding: 9px 12px; border: 0; border-top: 1px solid var(--hairline); background: var(--card); color: var(--action); font: inherit; font-family: var(--sans); font-size: var(--fs-sm); font-weight: 500; text-align: center; cursor: pointer; }
+.md-table-more:hover { background: var(--tint); }
 @media (max-width: 480px) {
   .md-table th, .md-table td { padding: 8px; }
   .md-code-head { padding-left: 10px; }

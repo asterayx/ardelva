@@ -56,6 +56,30 @@ await test("阅读器：Markdown、公式、代码高亮、表格，高度告诉
   await e.close();
 });
 
+await test("阅读器：大表格先显示前 30 行，点按钮显示全部；宽表格横着滚，不挤成一字一行", async () => {
+  const e = await openEmbed(browser, server.origin, "reader");
+  const head = "| 客户 | 地区 | 阶段 | 金额 | 下一步动作 | 备注 |\n|---|---|---|---|---|---|\n";
+  const row = (i) => `| 客户${i} | 华东 | 方案评审 | ${i * 3}.5 | 约下周三演示新版本并确认预算审批流程 | 对方采购换人，重新建立联系 |\n`;
+  await e.call("render", head + Array.from({ length: 120 }, (_, i) => row(i + 1)).join(""));
+  await e.page.waitForSelector(".md-table-more");
+  assert.equal(await e.page.locator(".md-table tbody tr").count(), 30);
+  assert.match(await e.page.textContent(".md-table-more"), /120/);
+  // 短内容一行放得下（行高不超过三行字），表格比屏幕宽，在自己的框里横着滚
+  const box = await e.page.evaluate(() => {
+    const wrap = document.querySelector(".md-table"), tr = wrap.querySelector("tbody tr");
+    return { row: tr.getBoundingClientRect().height, scroll: wrap.scrollWidth > wrap.clientWidth, page: document.documentElement.scrollWidth <= innerWidth };
+  });
+  assert.ok(box.row < 90, `行高 ${box.row}`);
+  assert.ok(box.scroll && box.page);
+  // 金额整列是数字：右对齐
+  assert.equal(await e.page.$eval(".md-table tbody td:nth-child(4)", (el) => getComputedStyle(el).textAlign), "right");
+  await e.page.click(".md-table-more");
+  await waitFor(async () => (await e.page.locator(".md-table tbody tr").count()) === 120, "没有显示全部行");
+  assert.equal(await e.page.locator(".md-table-more").count(), 0);
+  assert.deepEqual(e.errors, []);
+  await e.close();
+});
+
 await test("阅读器：链接、[[笔记]]、复制代码交给 App；点按由 App 转过来", async () => {
   const e = await openEmbed(browser, server.origin, "reader");
   await e.call("render", "看 [网站](https://example.com/a) 和 [[项目/计划]]。\n\n```js\nlet x = 1\n```\n");

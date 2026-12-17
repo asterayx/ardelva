@@ -13,6 +13,7 @@ import { preprocessMath } from "./math";
 import { splitBlocks } from "./split";
 import { highlight, cachedHighlight } from "./highlight";
 import { rehypeListNumbers } from "./listNumbers";
+import { rehypeTableCells } from "./tableCells";
 import { NOTE_HREF, remarkWikiLinks } from "./wikilinks";
 import { openNoteLink } from "../ui/notes/openNoteLink";
 import { t } from "../lib/i18n";
@@ -59,10 +60,10 @@ export const Markdown = memo(function Markdown({ text, className }: { text: stri
 });
 
 const REMARK = [remarkGfm, [remarkMath, { singleDollarTextMath: true }], remarkWikiLinks] as NonNullable<Parameters<typeof ReactMarkdown>[0]["remarkPlugins"]>;
-const REHYPE_PLAIN = [rehypeListNumbers] as NonNullable<Parameters<typeof ReactMarkdown>[0]["rehypePlugins"]>;
+const REHYPE_PLAIN = [rehypeListNumbers, rehypeTableCells] as NonNullable<Parameters<typeof ReactMarkdown>[0]["rehypePlugins"]>;
 
 const Block = memo(function Block({ text, math }: { text: string; math: RehypePlugin | null }) {
-  const rehype = useMemo(() => (math ? [[math, KATEX_OPTIONS], rehypeListNumbers] : REHYPE_PLAIN) as typeof REHYPE_PLAIN, [math]);
+  const rehype = useMemo(() => (math ? [[math, KATEX_OPTIONS], rehypeListNumbers, rehypeTableCells] : REHYPE_PLAIN) as typeof REHYPE_PLAIN, [math]);
   return <ReactMarkdown remarkPlugins={REMARK} rehypePlugins={rehype} components={components}>{text}</ReactMarkdown>;
 });
 
@@ -70,9 +71,8 @@ const components: Components = {
   a: ({ href, children }) => href?.startsWith(NOTE_HREF)
     ? <NoteLink target={decodeURIComponent(href.slice(NOTE_HREF.length))}>{children}</NoteLink>
     : <a href={href} target="_blank" rel="noopener noreferrer nofollow">{children}</a>,
-  table: ({ children }) => (
-    <div className="md-table"><table>{children}</table></div>
-  ),
+  table: ({ children, className, node }) => <MdTable className={className} rows={Number(node?.properties?.dataRows ?? 0)}>{children}</MdTable>,
+  tbody: ({ children }) => <MdTableBody>{children}</MdTableBody>,
   img: ({ src, alt }) => (typeof src === "string" ? <MdImage src={src} alt={alt ?? ""} /> : null),
   // 代码块：```围起来的（无论有没有语言、几行）。直接取子元素 <code> 的 class 和内容
   pre: ({ children }) => {
@@ -85,6 +85,33 @@ const components: Components = {
   },
   code: ({ children }) => <code className="md-inline-code">{children}</code>,
 };
+
+/// 表格。行多的（超过 TABLE_FOLD 行）先只显示前 TABLE_FIRST 行，下面一个按钮接着显示：
+/// 几百行的表格全画出来又长又慢，多数时候看前面一段就够了。列怎么排见 tableCells.ts
+const TABLE_FOLD = 50, TABLE_FIRST = 30, TABLE_STEP = 500;
+const TableRows = createContext(Infinity);
+
+function MdTable({ children, className, rows }: { children: ReactNode; className?: string; rows: number }) {
+  const [shown, setShown] = useState(TABLE_FIRST);
+  const folded = rows > TABLE_FOLD && shown < rows;
+  const rest = rows - shown;
+  return (
+    <div className="md-table">
+      <table className={className}><TableRows.Provider value={folded ? shown : Infinity}>{children}</TableRows.Provider></table>
+      {folded && (
+        <button type="button" className="md-table-more" onClick={() => setShown(rest > TABLE_STEP ? shown + TABLE_STEP : rows)}>
+          {rest > TABLE_STEP ? t("再显示 {n} 行（共 {total} 行）", { n: TABLE_STEP, total: rows }) : t("显示全部 {n} 行", { n: rows })}
+        </button>
+      )}
+    </div>
+  );
+}
+
+function MdTableBody({ children }: { children?: ReactNode }) {
+  const limit = useContext(TableRows);
+  const rows = limit === Infinity ? children : (Array.isArray(children) ? children : [children]).filter(isValidElement).slice(0, limit);
+  return <tbody>{rows}</tbody>;
+}
 
 function MarkdownDataView({ source }: { source: string }) {
   const host = useContext(MarkdownHost);
