@@ -260,6 +260,32 @@ try {
     }finally{await e.close()}
   });
 
+  // #179：App 用 EventKit 读系统日历，经 /notes/_system-events 交给内置网页；网页只读显示，与内置日程同一时间轴，不写系统日历
+  await test("内置日历：系统日历事件只读叠加，内置日程可改，不向系统日历写入", async () => {
+    const app = await localApp({});
+    const day = new Date(); day.setHours(0, 0, 0, 0);
+    const at = (h) => day.getTime() + h * 3600000;
+    const system = [{ id: "ek:A:1", calendar: "eventkit", title: "系统日历会议", location: "", description: "", start: at(9), end: at(10), allDay: false,
+      status: "CONFIRMED", transparent: false, isOrganizer: false, attendees: [], selfStatus: null, recurring: false, agent: false, nativeId: "A" }];
+    const sent = [];
+    const api = async (method, path, body) => {
+      sent.push(`${method} ${path.split("?")[0]}`);
+      if (method === "GET" && path.startsWith("/notes/_system-events?")) return { status: 200, body: system };
+      return app.api(method, path, body);
+    };
+    await app.api("POST", "/notes/_events", { title: "内置评审", start: at(14), end: at(15), tzid: Intl.DateTimeFormat().resolvedOptions().timeZone, requestId: crypto.randomUUID() });
+    const e = await open("/plan/calendar", { api, viewport: { width: 1180, height: 820 } });
+    try {
+      await e.page.getByText("系统日历会议").first().waitFor({ timeout: 8000 });
+      await e.page.getByText("内置评审").first().waitFor();
+      await e.page.getByText("系统日历会议").first().click();
+      await e.page.getByText("这个日历是只读的。").waitFor();
+      assert.equal(await e.page.getByRole("button", { name: "删除" }).count(), 0, "系统日历事件不能在网页里删");
+      assert.ok(!sent.some((s) => /^(POST|PATCH|DELETE) \/notes\/_system-events/.test(s)), "网页不能写系统日历");
+      assert.deepEqual(e.errors, []);
+    } finally { await e.close(); }
+  });
+
   await test("待办（离线）：勾选写回笔记，原生批量添加后刷新列表，不联网", async () => {
     const fx = JSON.parse(readFileSync(new URL("./fixtures/local-vault.json", import.meta.url), "utf8"));
     const app = await localApp(fx.files, { now: fx.now, settings: fx.settings });
