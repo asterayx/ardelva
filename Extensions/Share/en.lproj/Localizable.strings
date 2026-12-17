@@ -14,11 +14,13 @@
 "%@ 次" = "%@ times";
 "%@ 次 · 平均等待 %@" = "%1$@ times · avg. wait %2$@";
 "%@ 秒" = "%@ s";
+"%@助理" = "%@ assistant";
 "%@失败（错误 %lld）。需要 macOS 14.4 或更新的系统" = "%1$@ failed (error %2$lld). Requires macOS 14.4 or later";
 "%@没有成功" = "%@ failed";
 "%@（%@）" = "%1$@ (%2$@)";
 "%@（HTTP %lld）" = "%@ (HTTP %lld)";
 "%@：%@" = "%1$@: %2$@";
+"%@：用哪几问当素材" = "%@: pick the questions to use";
 "%lld 个对话在运行" = "%lld chats running";
 "%lld 个文件 · %@" = "%lld files · %@";
 "%lld 个文档 · %lld 段对话" = "%lld documents · %lld chat passages";
@@ -38,6 +40,7 @@
 "%lld 毫秒" = "%lld ms";
 "%lld 秒" = "%lld s";
 "%lld 篇笔记" = "%lld notes";
+"%lld 问，来自 %lld 次对话" = "%1$lld questions from %2$lld chats";
 "**Ardelva** 会把回复排成适合阅读的样子：标题、列表、表格、`代码`和公式 $e^{i\\pi}+1=0$ 都能正确显示。" = "**Ardelva** lays out replies for comfortable reading: headings, lists, tables, `code` and formulas like $e^{i\\pi}+1=0$ all display properly.";
 "**待办查询** · %lld 条" = "**Task query** · %lld";
 "**待办查询** · %lld 条，显示 %lld 条" = "**Task query** · %1$lld, showing %2$lld";
@@ -181,6 +184,7 @@
 "下载失败：%@" = "Download failed: %@";
 "下面挑一下要用的 Logo。" = "Pick the logos to use below.";
 "不再检查这个邮箱。已经生成的待办和笔记保留。" = "This mailbox will no longer be checked. Tasks and notes already created are kept.";
+"不带" = "Don't include";
 "不带勾选的行" = "Don't include the selected rows";
 "不截断" = "No truncation";
 "不支持的 Office 格式：%@" = "Unsupported Office format: %@";
@@ -197,6 +201,7 @@
 "个人信息" = "Personal info";
 "个人和团队使用同一入口，也可以填写私有服务器地址。" = "Personal and team spaces share one address. You can also enter a private server address.";
 "个人知识库" = "Personal library";
+"个人笔记中没有匹配项" = "No matching personal notes";
 "中优先级" = "Medium priority";
 "临时会议" = "Ad-hoc meeting";
 "临时会议（不在日历里）" = "Ad-hoc meeting (not in calendar)";
@@ -252,6 +257,8 @@
 "任务" = "Task";
 "任务在服务器上运行，锁屏也不会中断；日历、提醒、定位等手机上的操作在需要时由手机执行。" = "Tasks run on the server and keep going when the phone is locked; calendar, reminders, location and other on-phone actions are done by the phone when needed.";
 "任意一句话，例如 我住在哪里" = "Any sentence, e.g. Where do I live?";
+"企业技能" = "Enterprise skills";
+"企业模板" = "Enterprise templates";
 "企业知识库" = "Enterprise library";
 "会把代码写进笔记，并存一份代码文件到附件。" = "Writes the code into the note and saves a copy as a file in attachments.";
 "会把源文件存进笔记附件，并截一张预览图放进笔记。" = "Saves the source file to note attachments and puts a preview screenshot in the note.";
@@ -329,6 +336,7 @@
 "关闭主菜单" = "Close main menu";
 "关闭图片输入后，照片和扫描件只发送 OCR 识别出的文字。Word / Excel / PPT / PDF 始终在手机上转成文字发送。" = "With image input off, photos and scans are sent as OCR text only. Word / Excel / PowerPoint / PDF files are always converted to text on the phone.";
 "关闭图片输入后，照片和扫描件只发送 OCR 识别出的文字。Word / Excel / PPT / PDF 由服务器转成文字发送。" = "With image input off, photos and scans are sent only as OCR text. Word / Excel / PPT / PDF files are converted to text by the server.";
+"关闭提示" = "Dismiss";
 "其他" = "Other";
 "其他 IMAP 邮箱" = "Other IMAP mailbox";
 "其他 emoji：粘贴或用系统 emoji 键盘输入" = "Other emoji: paste one or use the emoji keyboard";
@@ -414,7 +422,9 @@
 "前往" = "Go";
 "前进" = "Forward";
 "剪贴板" = "Clipboard";
+"副本里的内容原文都有了，直接删掉副本就行。" = "Everything in the copies is already in the original, so the copies can simply be deleted.";
 "加一行" = "Add row";
+"加今天的其他问题（%lld）" = "Add other questions from today (%lld)";
 "加入会议" = "Join meeting";
 "加载失败：%@" = "Couldn't load: %@";
 "加载对话失败：%@" = "Couldn't load chat: %@";
@@ -441,11 +451,13 @@
 "历史版本" = "Version history";
 "历史版本需要登录云端" = "Version history requires signing in to the cloud";
 "原文" = "Source";
+"原文在这期间改过了，请关掉再合并一次" = "The original changed in the meantime. Close this and merge again.";
 "原文有改动，请重新添加" = "The original changed. Please try adding it again.";
 "原文有改动，请重新翻译" = "The original changed. Please translate again.";
 "去掉图标" = "Remove icon";
 "去掉日期" = "Remove date";
 "去编辑" = "Edit";
+"参与人：%@" = "Attendees: %@";
 "参数" = "Parameters";
 "参数名" = "Parameter name";
 "参数说明" = "Parameter description";
@@ -470,7 +482,11 @@
 "只删除这一次" = "Delete this event only";
 "只回答" = "Answer only";
 "只在本机的笔记删除后不能恢复。" = "Notes stored only on this device can't be restored after deletion.";
+"可以补充要求（选填），或者直接点「开始」" = "Add instructions (optional), or just click Start";
+"合并" = "Merge";
+"合并冲突副本" = "Merge conflict copies";
 "合并重复、修正矛盾、清理过期的计划、调整核心资料。所有修改都可以在修改记录里撤销。" = "Merges duplicates, fixes contradictions, clears out expired plans and adjusts core facts. Every change can be undone in Change history.";
+"同一处取写得最完整的版本，副本里多出来的内容补进原文，原文里有的不会删。下面是原文会有的改动；副本移进回收站，30 天内可以恢复。" = "Where the versions differ, the most complete one is kept; anything only in a copy is added to the original, and nothing in the original is removed. Below are the changes to the original. The copies go to the trash and can be restored for 30 days.";
 "同时连接这个账号的 Google 日历" = "Also connect this account's Google Calendar";
 "同步失败" = "Sync failed";
 "同步失败时不打扰你，会自动重试（5 秒起，最长每 5 分钟一次）。从 %@ 开始统计。" = "Failed syncs retry automatically without interrupting you (from 5 seconds up to every 5 minutes). Counting since %@.";
@@ -609,6 +625,7 @@
 "对比勾选的这几行" = "Compare the selected rows";
 "对话" = "Chats";
 "对话 · %lld 个在运行" = "Chats · %lld running";
+"对话「%@」" = "Conversation “%@”";
 "对话交给服务器上的 Agent 处理：手机锁屏或切到其他 App 时任务也会继续运行，完成后推送通知。日历、提醒事项、定位、剪贴板等只有手机能做的操作，会在需要时交给手机执行（打开 App 时自动处理，需要确认的会弹出确认框）。密钥加密保存在服务器上，任何设备都读不回来。" = "Chats are handled by the agent on the server: tasks keep running when your phone is locked or you switch to another app, and you get a notification when they finish. Things only the phone can do, like calendar, reminders, location and clipboard, are handed to the phone when needed (handled automatically when you open the app; anything that needs confirmation shows a prompt). Keys are stored encrypted on the server and can't be read back by any device.";
 "对话会记入%@的「随心聊」。" = "Messages are saved to Quick chat in %@.";
 "对话列表" = "Chat list";
@@ -708,6 +725,7 @@
 "平均首字延迟" = "Avg. time to first token";
 "并入…" = "Merge into…";
 "并入一篇已有页面（助理先找到那篇，请你确认）" = "Merge into an existing page (the assistant finds it first and asks you to confirm)";
+"并入到（不选就让助理去找）" = "Merge into (leave empty to let the assistant find a page)";
 "应用专用密码" = "App password";
 "建了待办" = "Task created";
 "建立索引失败：%@" = "Indexing failed: %@";
@@ -787,6 +805,7 @@
 "手动添加" = "Added manually";
 "手机" = "Phone";
 "打不开" = "Couldn't open";
+"打不开网页设置" = "Couldn't open web settings";
 "打开" = "Open";
 "打开 PDF（%@生成）" = "Open PDF (made %@)";
 "打开「%@」" = "Open “%@”";
@@ -910,6 +929,7 @@
 "文档" = "Documents";
 "文档 · %@" = "Document · %@";
 "文档上下文增强" = "Contextual document enrichment";
+"文档问答" = "Ask about this document";
 "文档（%lld）" = "Documents (%lld)";
 "断开" = "Disconnect";
 "断开「%@」？" = "Disconnect \"%@\"?";
@@ -1121,6 +1141,7 @@
 "正在导入「%@」…" = "Importing “%@”…";
 "正在建立索引 %lld/%lld" = "Indexing %1$lld/%2$lld";
 "正在录会议，先结束会议录音再听写" = "A meeting is being recorded. Stop the meeting recording before dictating.";
+"正在找这一条所在的对话…" = "Finding the conversation this entry came from…";
 "正在把「%@」加入知识库" = "Adding \"%@\" to the knowledge base";
 "正在整理历史对话（%lld 段）" = "Processing past chats (%lld segments)";
 "正在整理旧记忆…" = "Organizing old memories…";
@@ -1144,6 +1165,7 @@
 "正文（中文）" = "Body (CJK)";
 "正文（西文）" = "Body (Latin)";
 "正确写法" = "Correct form";
+"此操作需要使用设备上的笔记库" = "This action needs the notes on this device";
 "步数" = "Steps";
 "每 %lld 分钟" = "Every %lld minutes";
 "每 %lld 天" = "Every %lld days";
@@ -1205,6 +1227,7 @@
 "没有麦克风权限：请在「系统设置 → 隐私与安全性 → 麦克风」里允许 Ardelva 录音助手" = "No microphone access: allow Ardelva Recorder in System Settings → Privacy & Security → Microphone";
 "没有麦克风权限：请在「设置 > Ardelva」里允许使用麦克风" = "No microphone access. Allow the microphone in Settings > Ardelva.";
 "没能记进手帐：%@" = "Couldn't save to the journal: %@";
+"没选素材：助理只看这一条记录" = "Nothing picked: the assistant only sees this entry";
 "法语" = "French";
 "注册推送失败：%@" = "Couldn't register for push notifications: %@";
 "注意" = "Note";
@@ -1249,6 +1272,7 @@
 "点右上角新建，或者从「⋯」补回默认模板。" = "Tap + to create one, or restore the default templates from ⋯.";
 "点按打开「%@」" = "Tap to open “%@”";
 "点按打开，继续处理：%@" = "Tap to open and continue: %@";
+"点这里打开副本，把需要的内容合并回原文后删掉副本" = "Tap to open the copy, merge what you need into the original, then delete the copy";
 "热启动" = "Warm start";
 "照片" = "Photos";
 "父子关系由子页面属性里的「上级」决定，和放在哪个文件夹无关。" = "Subpages are set by the Parent (上级) property on the subpage, not by folders.";
@@ -1265,6 +1289,7 @@
 "用 Ardelva 服务器上配置的大模型翻译一段文字。" = "Translate text with the model configured on your Ardelva server.";
 "用 Ardelva 账号登录（首次登录自动注册）。对话、记忆、模型服务、外部服务、工具和助理设置都跟着账号走，在 iPhone 和网页上修改会互相同步。设备令牌只保存在钥匙串中。" = "Sign in with your Ardelva account (you'll be signed up automatically the first time). Chats, memory, model providers, services, tools and assistant settings follow your account and stay in sync between iPhone and the web. The device token is stored only in the Keychain.";
 "用 Google 账号连接" = "Connect with Google";
+"用 Markdown 记录想法，[[双链]] 连接笔记。" = "Write ideas in Markdown and connect notes with [[wikilinks]].";
 "用 Markdown 记录想法，[[双链]] 连接笔记。\n对话里的回答长按可以「存为笔记」，助理也能读写你的笔记。\n%@" = "Capture ideas in Markdown and connect notes with [[links]].\nLong-press a reply in a chat to \"Save to notes\"; the assistant can read and write your notes too.\n%@";
 "用 Markdown 记录想法，[[双链]] 连接笔记。\n对话里的回答长按可以「存为笔记」，助理也能读写你的笔记。\n笔记会和网页、其他设备同步。" = "Capture ideas in Markdown and connect notes with [[links]].\nLong-press a reply in a chat to \"Save to notes\"; the assistant can read and write your notes too.\nNotes sync with the web and your other devices.";
 "用 iOS 自带的声音朗读，不联网、无需 API Key。语言填 zh-CN、en-US 等，留空时按内容自动选择；可以在下面选一个具体的声音（在 系统设置 > 辅助功能 > 朗读内容 > 声音 中可下载更自然的「增强」声音）。" = "Reads aloud with the built-in iOS voices, offline and with no API key. Enter a language such as zh-CN or en-US, or leave empty to choose by content. You can pick a specific voice below (download more natural \"Enhanced\" voices in Settings > Accessibility > Spoken Content > Voices).";
@@ -1277,6 +1302,7 @@
 "用你在设置中配置的搜索 API 查找实时信息" = "Look up live information with the search API you set up in Settings";
 "用你配置的网页提取服务读取正文" = "Read page content with the extraction service you set up";
 "用户" = "User";
+"用户已经选好并入「[[%@]]」，不用再找，直接说明放在哪一节、写成什么样。" = "I've already chosen to merge it into “[[%@]]”, so there's no need to search; just tell me which section it goes in and what it will look like.";
 "用时 %lld 毫秒" = "Took %lld ms";
 "用表单编辑" = "Edit with form";
 "用记忆提升语音识别准确率" = "Use memory to improve speech recognition";
@@ -1329,6 +1355,7 @@
 "立即运行" = "Run now";
 "端口（SSL）" = "Port (SSL)";
 "笔记" = "Notes";
+"笔记不存在" = "Note not found";
 "笔记会和网页、其他设备同步。" = "Notes sync with the web and your other devices.";
 "笔记助理栏里 %lld 天没动过的对话会自动放到这里，内容都还在。点「恢复」回到对话列表，打开后再说话也会自动恢复。" = "Chats from a note's assistant panel that haven't been used for %lld days are moved here automatically. Nothing is lost: restore one to put it back in your chats, or just send a new message in it.";
 "笔记同步失败：%@" = "Notes sync failed: %@";
@@ -1361,9 +1388,12 @@
 "纪要" = "Notes";
 "纯文本" = "Plain text";
 "组织与邀请" = "Organizations & invitations";
+"组织模板" = "Organization templates";
+"组织管理中心" = "Organization admin center";
 "结束" = "End";
 "结束听写" = "Stop dictation";
 "结果" = "Result";
+"结果放哪" = "Where the result goes";
 "继续" = "Continue";
 "继续录音" = "Resume recording";
 "缓存命中" = "Cache hits";
@@ -1428,12 +1458,15 @@
 "表格" = "Tables";
 "表格助理" = "Table assistant";
 "表格存在云端服务器上，连接云端后才能使用" = "Tables are stored on your cloud server. Connect to the cloud to use them.";
+"表格已更新，请刷新后重试" = "The table has changed. Refresh and try again.";
 "衬线正文的西文字体" = "Latin font for serif text";
 "衬线（Noto Serif）" = "Serif (Noto Serif)";
 "西班牙语" = "Spanish";
 "要写进页面的文字" = "Text to add to the page";
 "要在这里写什么？" = "What should go here?";
+"要在这里写什么？例如：续写一段、插入预算表、把刚才的方案写进来" = "What should go here? e.g. continue writing, insert a budget table, add the plan from earlier";
 "要怎么改这段？" = "How should this be changed?";
+"要怎么改这段？例如：改成正式语气、变成表格" = "How should this be changed? e.g. make it more formal, turn it into a table";
 "视图" = "View";
 "视频会议" = "Video call";
 "解析中" = "Parsing";
@@ -1496,8 +1529,10 @@
 "请先登录" = "Please sign in first";
 "请先输入内容" = "Enter some text first";
 "请先配置可写的日历" = "Set up a writable calendar first";
+"请在弹出的窗口里登录，登录完成后这个窗口会自动关闭。" = "Sign in in the window that opens. This window closes automatically when you're done.";
 "请填写 URL。" = "Please enter a URL.";
 "请填写服务器地址" = "Enter the server address";
+"请导入名称不重复的 Markdown 文件" = "Import Markdown files with unique names";
 "请总结以下材料，列出关键结论和需要确认的问题。" = "Summarize the following material and list key conclusions and open questions.";
 "请求" = "Request";
 "请求体模板（JSON）" = "Body template (JSON)";
@@ -1598,10 +1633,12 @@
 "这台服务器没有配置账号登录，请使用访问令牌。" = "This server doesn't have account sign-in set up. Please use an access token.";
 "这台设备上的云端对话缓存会删除，笔记和设置留在服务器上，重新登录就回来。" = "Cached cloud conversations on this device are removed. Notes and settings stay on the server and come back when you sign in again.";
 "这张表的对话" = "Chats about this table";
+"这是「%@」的冲突副本" = "This is a conflict copy of “%@”";
 "这是一篇「%@」，上面有这类页面的快捷指令。" = "This is a \"%@\" page; shortcuts for this page type are above.";
 "这条回答" = "This reply";
 "这条待办在别处被改过了，刷新后再试" = "This task was changed elsewhere. Refresh and try again.";
 "这次只录麦克风：会议声音请外放，或者用网页 / iPhone 录。" = "Recording the microphone only this time: play meeting audio through speakers, or record on the web / iPhone.";
+"这篇有 %lld 个冲突副本" = "This note has %lld conflict copies";
 "这篇的对话" = "Chats about this note";
 "这篇笔记同步到服务器后就有历史版本了。" = "Version history becomes available once this note syncs to the server.";
 "这篇笔记还没同步到这台设备，稍后再试" = "This note hasn't synced to this device yet. Try again in a moment.";
@@ -1636,10 +1673,13 @@
 "选区已改变，未自动写入，请查看助理回复" = "The selection changed. Review the reply before inserting it.";
 "选择日期" = "Choose date";
 "选择模型" = "Choose model";
+"选择模板" = "Choose a template";
 "选择知识库" = "Select library";
 "选日期" = "Pick date";
 "选日期…" = "Pick a date…";
 "通用" = "General";
+"通过 Parallel.ai 搜索网页。密钥可选。" = "Search the web with Parallel.ai. API key optional.";
+"通过 Parallel.ai 读取网页全文。密钥可选。" = "Read full web pages with Parallel.ai. API key optional.";
 "邀请 · %@" = "Invitation · %@";
 "邀请：%@" = "Invitation: %@";
 "邮件" = "Email";
@@ -1667,6 +1707,7 @@
 "重要" = "Important";
 "重试" = "Retry";
 "重试失败：%@" = "Couldn't retry: %@";
+"针对选中的文字提问或下指令" = "Ask about or give instructions for the selected text";
 "钉钉" = "DingTalk";
 "链接分享" = "Share a link";
 "链接颜色" = "Links";
@@ -1677,6 +1718,7 @@
 "问点什么，或让 Ardelva 帮你做事" = "Ask anything, or have Ardelva do something for you";
 "问这个文件…" = "Ask about this file…";
 "问这篇笔记…" = "Ask about this note…";
+"问问关于这篇的…" = "Ask about this note…";
 "问问这张表，或者让助理改它…" = "Ask about this table, or have the assistant change it…";
 "问题" = "Question";
 "问题，例如 用户住在哪个城市" = "Question, e.g. Which city does the user live in?";
@@ -1685,6 +1727,7 @@
 "阅读网页" = "Read web page";
 "阿里企业邮：需要管理员开启 IMAP；开了二次验证的要用「三方客户端安全密码」。" = "Alibaba Mail: an administrator must turn on IMAP. If two-step verification is on, use a \"third-party client password\".";
 "附件 · %@。恢复后可以打开。" = "Attachment · %@. Restore it to open.";
+"附件不可用，请重新选择文件" = "Attachment unavailable. Choose the file again.";
 "附件名称" = "Attachment name";
 "附件：%@" = "Attachment: %@";
 "随心聊" = "Quick chat";
