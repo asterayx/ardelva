@@ -1,7 +1,8 @@
+import {fmtHour} from "../lib/calendar";
 import {ZonePicker} from "./ZonePicker";
 import {organizeTask} from "./ActionEditor";
 import {stamp,wall,wallChoices} from "../../src/calendar/personal";
-import {clock,saveClock,intervalText,addMonths,civil,addDays,at,fmtDay,fmtMonth,fmtMonthShort,fmtTime,fromYmd,hm,startOfDay,startOfWeek,ymd} from "../lib/clock";
+import {resetClock,setAccountZone,clock,saveClock,intervalText,addMonths,civil,addDays,at,fmtDay,fmtMonth,fmtMonthShort,fmtTime,fromYmd,hm,startOfDay,startOfWeek,ymd} from "../lib/clock";
 import {useNotes} from "../lib/notes";
 // 日历页：服务器同步的各个日历合在一起看（日 / 周 / 月），账户和偏好在「设置 → 日历」（web/ui/CalendarSettings.tsx）。
 // 照 Google 日历、Notion Calendar：在空白处按住拖一段新建（点一下是一小时），拖日程改时间、拖底边改时长（改完可以撤销），
@@ -46,6 +47,8 @@ const canDrag = (e: CalEvent, cal?: CalCalendar) => !!cal?.writable && !e.allDay
 
 /// compact：「计划 → 今天」左边那一栏：只看今天的时间网格，没有切换和快捷键
 export function CalendarPage({ compact }: { compact?: boolean }) {
+  const [problems,report]=useState<import("../lib/calendar").CalendarProblem[]>([]);
+  const [,go]=useLocation();
   const [zones,showZones]=useState(false);
   const [main,changeMain]=useState(()=>clock().follow?"":clock().main);
   const [other,changeOther]=useState(()=>clock().other);
@@ -75,12 +78,21 @@ export function CalendarPage({ compact }: { compact?: boolean }) {
   const to = view === "month" ? addDays(startOfWeek(addDays(addMonths(anchor, 1), -1)), 7) : addDays(from, view === "week" ? 7 : 1);
   const days = Math.round((to - from) / DAY);
 
-  const loadSetup = useCallback(() => { CalAPI.setup().then(setSetup).catch((e) => setError(errorText(e))); }, []);
+  const loadSetup = useCallback(() => { CalAPI.setup().then(result=>{
+    const previous=clock().main;
+    setAccountZone(result.timeZone,result.prefs.secondaryZone);
+    changeOther(clock().other);
+    if(previous!==clock().main){
+      changeMain(clock().main);
+      setAnchor(a=>fromYmd(stamp(a,previous).slice(0,10)));
+    }
+    setSetup(result);
+  }).catch((e) => setError(errorText(e))); }, []);
   const loadEvents = useCallback(() => {
     const id=++loadId.current;
-    CalAPI.events(from,to,clock().main).then((r) => { if(id!==loadId.current)return; setEvents(r.events); setSyncedAt(r.syncedAt); setSetup((s) => (s ? { ...s, calendars: r.calendars } : s)); setError("offline" in r&&r.offline?t("外部日历暂不可用"):null); })
-      .catch((e) => setError(errorText(e)));
-  }, [from, to]);
+    CalAPI.events(from,to,clock().main).then((r) => { if(id!==loadId.current)return; report(r.problems??[]);setEvents(r.events); setSyncedAt(r.syncedAt); setSetup((s) => (s ? { ...s, calendars: r.calendars } : s)); setError("offline" in r&&r.offline?t("外部日历暂不可用"):null); })
+      .catch((e) => {if(id===loadId.current)setError(errorText(e))});
+  }, [from, to,setup?.timeZone]);
   useEffect(loadSetup, [loadSetup, version]);
   useEffect(loadEvents, [loadEvents, version, notesSeq]);
 
@@ -206,7 +218,7 @@ export function CalendarPage({ compact }: { compact?: boolean }) {
       <div className={`cal-wrap ${compact ? "compact" : ""}`}>
         <div className="cal-page">
           <div className="cal-head">
-            <h1 className="cal-title">{compact ? t("今天 · {date}", { date: fmtDay(from) }) : title}</h1>
+            <h1 className="cal-title">{compact ? t("今天 · {date}", { date: fmtDay(from) }) : <button style={{font:"inherit",border:0,padding:0,color:"inherit",background:"none"}} title={t("时区")} onClick={()=>showZones(true)}>{title}</button>}</h1>
             {!compact && (
               <div className="cal-nav">
                 <button className="icon-btn" onClick={() => step(-1)} aria-label={t("上一段")} title={t("上一段（K）")}><ChevronLeft size={18} /></button>
@@ -214,12 +226,15 @@ export function CalendarPage({ compact }: { compact?: boolean }) {
                 <button className="icon-btn" onClick={() => step(1)} aria-label={t("下一段")} title={t("下一段（J）")}><ChevronRight size={18} /></button>
               </div>
             )}
-            {!compact&&<button className="btn sm" title={t("时区")} onClick={()=>showZones(true)}>{clock().main.split("/").pop()}</button>}
+            {!compact&&clock().other&&<button className="btn sm" title={t("时区")} onClick={()=>showZones(true)}>{clock().main.split("/").pop()?.replaceAll("_"," ")}</button>}
             {zones&&<Modal title={t("时区")} onClose={()=>showZones(false)} actions={<button className="btn primary" onClick={()=>{
               try{const day=ymd(anchor);saveClock(main,other);setAnchor(fromYmd(day));showZones(false);loadEvents()}catch(e){setClockError(errorText(e))}
             }}>{t("保存")}</button>}>
               <ZonePicker value={main} change={changeMain} label={t("主时区（留空跟随设备）")}/>
               <ZonePicker value={other} change={changeOther} label={t("辅助时区")}/>
+              <button className="btn sm" onClick={()=>{
+                const day=ymd(anchor);resetClock();changeMain(clock().main);changeOther(clock().other);setAnchor(fromYmd(day));showZones(false);
+              }}>{t("使用账号时区")}</button>
               {clockError&&<p className="error-text">{clockError}</p>}
             </Modal>}
             <div className="spacer" />
@@ -243,6 +258,9 @@ export function CalendarPage({ compact }: { compact?: boolean }) {
               <button className="btn sm primary" onClick={createNow} title={compact ? undefined : t("新建（C）")}><Plus size={14} />{t("新建")}</button>
             )}
           </div>
+          {!!problems.length&&<details className="cal-msg"><summary>{t("请检查日程属性")} · {problems.length}</summary>
+            {problems.map(p=><button key={p.id} className="btn sm" onClick={()=>go("/notes/"+encodeURIComponent(p.id))}>{p.path} · {t(p.reason)}</button>)}
+          </details>}
           {error && <p className="error-text cal-msg">{error}</p>}
           {accountErrors.map((a) => <p key={a.id} className="error-text cal-msg">{t("「{name}」同步出错：{error}", { name: a.name, error: a.error ?? "" })}</p>)}
           {setup && !accounts.length && !compact && (
@@ -434,7 +452,7 @@ function Grid({ from, days, events, calById, dues, today: todayStr, selected, on
       <div className="cal-scroll" ref={scroller}>
         <div className="cal-row cal-body" style={{ height: HOUR * hours }} ref={body}>
           <div className="cal-gutter cal-hours">
-            {Array.from({ length: Math.ceil(hours) }, (_, h) => <span key={h} title={stamp(from+h*3600000,clock().main)} style={{ top: h * HOUR }}>{hm(from+h*3600000)}{aux&&<small style={{display:"block"}}>{stamp(from+h*3600000,aux).slice(11,16)}</small>}</span>)}
+            {Array.from({ length: Math.ceil(hours) }, (_, h) => <span key={h} title={stamp(from+h*3600000,clock().main)} style={{ top: h * HOUR }}>{fmtHour(Number(hm(from+h*3600000).slice(0,2)))}{aux&&<small style={{display:"block"}}>{stamp(from+h*3600000,aux).slice(11,16)}</small>}</span>)}
           </div>
           {cols.map((d, ci) => {
             const next = addDays(d, 1);

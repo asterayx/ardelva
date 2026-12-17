@@ -1,5 +1,5 @@
 // 评审 #174（GTD 与 Markdown 内置日历）时补的测试。
-// 「缺陷复现」组目前预期会失败：它们按 Issue 的验收标准写断言，证明 2cb62b7 的实现有问题；修复后应转为通过。
+// 「缺陷复现」组在原提交上失败：它们按 Issue 的验收标准写断言，证明 2cb62b7 的实现有问题；修复后应转为通过。
 // 其余为补齐覆盖的回归用例，当前应通过。
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -380,6 +380,7 @@ function vault(init: Record<string, string> = {}) {
       for (const d of dirs) out.push({ path: d, dir: true, size: 0, mtime: 1000 });
       return out;
     },
+    remove: p=>{ files.delete(p); },
     read: (p) => files.get(p)?.content ?? null,
     write: (p, content) => {
       files.set(p, { content, mtime: ++clock });

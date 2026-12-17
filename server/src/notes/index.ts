@@ -1,3 +1,11 @@
+import {isEventType,props as eventProps} from "../calendar/personal";
+import {splitFrontmatterBlock} from "./properties";
+// General note tools may write minutes, but calendar metadata belongs to calendar tools.
+function protectEvent(old:string|null|undefined,next?:string){
+  const event=(s?:string|null)=>s && eventProps(s)?.some(p=>p.key==="type"&&isEventType(p.value));
+  if((event(old)||event(next)) && (!old||!next||splitFrontmatterBlock(old)?.fm!==splitFrontmatterBlock(next)?.fm))
+    throw new NoteError("请使用日历工具修改日程",403);
+}
 import { finishMailTasks, mailLists } from "./mailTasks";
 import { indexText } from "../attach/indexText";
 import { addMissingColumns } from "../schema";
@@ -1077,6 +1085,7 @@ export class NotesService {
       if (other && other.deleted === 0) cur = other.kind === "md" ? other : null;
       if (other && other.kind !== "md") throw new NoteError("这个路径已经有同名的文件或文件夹", 409);
     }
+    if(device==="助理")protectEvent(cur?.content,content);
     if (cur && cur.kind !== "md") throw new NoteError("这个路径已经有同名的文件或文件夹", 409);
 
     // 只有显式恢复才能重新启用已删除的 ID。
@@ -1284,6 +1293,11 @@ export class NotesService {
   /// 删除一篇笔记或附件（放进回收站）；baseRev 给了且服务器上已有更新的修改时拒绝（409），避免删掉别处刚写的内容
   async remove(ref: { id?: string | null; path?: string | null }, baseRev?: number | null, device: string | null = null, emptyOnly = false): Promise<NoteMeta[]> {
     const r = this.find(ref);
+    if(device==="助理"){
+      protectEvent(r?.content);
+      const path=r?.path??ref.path;
+      if(path&&(!r||r.kind==="dir"))for(const child of this.under(path))protectEvent(child.content);
+    }
     if (emptyOnly && !r) throw new NoteError("笔记不存在", 404);
     if (emptyOnly && r && !r.deleted) {
       const k = pathKey(r.path);
@@ -1534,6 +1548,7 @@ export class NotesService {
     const items: [Row, string][] = [];
     if (r && !r.deleted) items.push([r, to]);
     for (const c of children) items.push([c, to + c.path.slice(fromPath.length)]);
+    if(device==="助理")for(const [item] of items)protectEvent(item.content);
     const ids = new Set(items.map(([x]) => x.id));
     for (const [, np] of items) {
       const o = this.byPath(np);

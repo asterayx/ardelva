@@ -247,6 +247,22 @@ try {
     await e.close();
   });
 
+  await test("原生时间轴打开内置实例，离线改标题并返回原生页面",async()=>{
+    const app=await localApp({});
+    const start=Date.now()-Date.now()%60000;
+    const r=await app.api("POST","/notes/_events",{title:"原生实例",start,end:start+3600000,tzid:"Asia/Shanghai",requestId:crypto.randomUUID()});
+    const e=await open("/plan/occurrence?start="+start+"&id="+encodeURIComponent(r.body.event.id),{api:app.api});
+    try{
+      await e.page.getByRole("button",{name:"编辑",exact:true}).first().click({timeout:5000});
+      await e.page.getByLabel("标题",{exact:true}).fill("修改后的实例");
+      await e.page.getByRole("button",{name:"保存",exact:true}).click();
+      await e.wait("nav",m=>m.href==="/plan/done");
+      assert.equal(app.files.size,1);
+      assert.ok([...app.files.values()][0].content.includes("修改后的实例"));
+      assert.deepEqual(e.errors,[]);
+    }finally{await e.close()}
+  });
+
   await test("内置日历在设备笔记库离线创建日程",async()=>{
     const app=await localApp({});
     const e=await open("/plan/calendar",{api:app.api,viewport:{width:390,height:840}});

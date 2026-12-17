@@ -36,7 +36,10 @@ try {
   await page.getByText("理清待办", { exact: true }).first().click();
   await page.locator(".modal select").first().selectOption("next");
   await click("保存");
-  await page.locator(".todo-row").filter({ hasText: "#gtd/next" }).first().waitFor();
+  await page.locator(".modal").waitFor({ state: "hidden" });
+  await page.getByLabel("GTD", { exact: true }).selectOption("next");
+  await row.waitFor();
+  assert.doesNotMatch(await row.innerText(), /#gtd\//);
   console.log("GTD OK");
   await page.goto(dev.base + "/plan");
   await click("今日建议与周回顾");
@@ -46,7 +49,7 @@ try {
     .waitFor();
   await click("保存周回顾");
   await page
-    .getByText(/^Reviews\/.*\.md$/)
+    .getByText(/^回顾\/.*\.md$/)
     .first()
     .waitFor();
   await page.keyboard.press("Escape");

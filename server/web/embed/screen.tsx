@@ -1,4 +1,8 @@
-import {CalendarPage} from "../ui/Calendar";
+import {useEffect,useState} from "react";
+import {api} from "../lib/api";
+import {type CalEvent, type CalSetup} from "../lib/calendar";
+import {defaultPrefs} from "../../src/calendar/slots";
+import {CalendarPage,EventDialog} from "../ui/Calendar";
 import {enableNativeCalendarLibrary} from "../lib/calendar";
 import { NativeWriting } from "./NativeWriting";
 import { setLibraryPreferences } from "../lib/libraryNavigation";
@@ -61,12 +65,37 @@ function LinkScreen() {
   </div></div>;
 }
 
+// Use the raw query: useSearch decodes escapes before URLSearchParams and corrupts path-based IDs.
+function OccurrenceScreen(){
+  const query=mem.searchHook();
+  const params=new URLSearchParams(query);
+  const start=Number(params.get("start")),id=params.get("id");
+  const [event,select]=useState<CalEvent>();
+  const [error,fail]=useState("");
+  useEffect(()=>{
+    if(!id)return;
+    let live=true;
+    api<{events:CalEvent[]}>("GET","/notes/_events?from="+start+"&to="+(start+1)).then(r=>{
+      if(!live)return;
+      const found=r.events.find(e=>e.id===id);
+      if(found)select(found);else fail("日程已变化，请刷新");
+    }).catch(e=>{if(live)fail(String(e))});
+    return ()=>{live=false};
+  },[id,start]);
+  const close=()=>post("nav",{href:"/plan/done"});
+  if(error)return <button className="btn" onClick={close}>{error}</button>;
+  if(id&&!event)return null;
+  const setup:CalSetup={accounts:[],calendars:[{id:"internal",account:"internal",name:"Ardelva",remoteId:"internal",color:null,writable:true,enabled:true,busy:true,primary:false}],agentCalendar:"internal",prefs:defaultPrefs,google:false,logs:[]};
+  return <EventDialog value={event??{new:true,start,end:start+3600000,title:params.get("title")??""}} setup={setup} onClose={close} onDone={close}/>;
+}
+
 export const SCREENS: Record<string, () => ReactNode> = {
   "/memory": () => <MemoryPage menu={null} />,
   "/tasks": () => <TasksPage menu={null} />,
   "/stats": () => <StatsPage menu={null} />,
   "/skills": () => <SkillsPage menu={null} />,
   // 设置里的一节（网页设置页的同一个组件）
+  "/plan/occurrence":()=>{enableNativeCalendarLibrary();return <OccurrenceScreen/>},
   "/plan/calendar": () => {enableNativeCalendarLibrary();return <div className="page plan-page"><CalendarPage/></div>},
   "/plan/todo": () => <TodoScreen />,
   "/plan/mail": () => <TodoScreen mail />,

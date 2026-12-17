@@ -31,7 +31,7 @@ const vendor = (name: string, test: RegExp, priority: number) => ({ name, test, 
 const nm = (pkgs: string) => new RegExp(`[\\\\/]node_modules[\\\\/](?:${pkgs})[\\\\/]`);
 
 export default defineConfig({
-  plugins: [react(), cloudflare(), versionFile()],
+  plugins: [react(), cloudflare(process.env.ARDELVA_TEST_NO_INSPECTOR==="1"?{inspectorPort:false}:{}), versionFile()],
   build: { chunkSizeWarningLimit: 1500 },
   environments: {
     client: {

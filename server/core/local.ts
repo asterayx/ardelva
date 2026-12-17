@@ -1,3 +1,4 @@
+import { NoteError } from "../src/notes/errors";
 import {changeEntry,editEntry,project} from "../src/calendar/library";
 import {instanceAt,originalKey,instances,readEntry,writeEntry,PlanError,zone} from "../src/calendar/personal";
 import type {EventInput} from "../src/calendar";
@@ -32,10 +33,12 @@ export interface Vault {
   read(path: string): string | null;
   /// 写一个文本文件（上级文件夹不存在时建好）
   write(path: string, content: string): void;
+  remove?(path:string):void;
 }
 
 /// App 提供的笔记库（Ardelva/Notes/LocalNotesAPI.swift）
 export const hostVault: Vault = {
+  remove: path=>{host<null>("vault.remove",path)},
   list: () => host<VaultFile[]>("vault.list"),
   read: (path) => host<string | null>("vault.read", path),
   write: (path, content) => { host<null>("vault.write", path, content); },
@@ -307,7 +310,7 @@ export class LocalNotes {
       const out = this.route(req);
       return out === undefined ? { status: 404, body: JSON.stringify({ error: "not found" }) } : { status: 200, body: JSON.stringify(out) };
     } catch (e) {
-      if (e instanceof LocalError || e instanceof PlanError) return { status: e.status, body: JSON.stringify({ error: e.message }) };
+      if (e instanceof LocalError || e instanceof PlanError || e instanceof NoteError) return { status: e.status, body: JSON.stringify({ error: e.message }) };
       return { status: 500, body: JSON.stringify({ error: e instanceof Error ? e.message : String(e) }) };
     }
   }
@@ -328,19 +331,30 @@ export class LocalNotes {
     if(route==="/notes/_events"){
       const b=body<EventInput & {id?:string;scope?:"single"|"series"}>();
       const tz=zone(q.get("tz")||Intl.DateTimeFormat().resolvedOptions().timeZone);
+      const problems:{id:string;path:string;reason:string}[]=[];
       const files=this.mds().flatMap(c=>{
         try{
+          if(this.under(this.settings.templateFolder,c.file.path))return [];
           const e=readEntry(this.content(c),tz);
+          if(e?.exceptions.length)instances(e,e.start,e.start+1);
           return e?[{c,e,row:{id:encodeURIComponent(c.file.path),uid:e.uid,rev:c.rev,agent:0,data:""}}]:[];
-        }catch{return []}
+        }catch(error){
+          problems.push({id:c.file.path,path:c.file.path,reason:error instanceof PlanError?error.message:"请检查日程属性"});
+          return []
+        }
       });
-      const counts=new Map<string,number>();
-      for(const {e} of files)counts.set(e.uid,(counts.get(e.uid)??0)+1);
+      const primary=new Map<string,typeof files[number]>();
+      const rank=({c,e}:typeof files[number])=>c.file.path.endsWith("/"+e.uid+".md")?0:/冲突|conflict/i.test(c.file.path)?2:1;
+      for(const file of files){
+        const old=primary.get(file.e.uid);
+        if(!old||rank(file)<rank(old)||rank(file)===rank(old)&&(file.c.file.created??Infinity)<(old.c.file.created??Infinity))primary.set(file.e.uid,file);
+      }
       if(m==="GET"){
         const from=Number(q.get("from")),to=Number(q.get("to"));
         if(!isFinite(from)||!isFinite(to)||to<=from||to-from>100*86400000)throw new LocalError("时间范围不对");
-        return {events:files.flatMap(({e,row})=>counts.get(e.uid)===1?
-          [...instances(e,from,to)].map(([k,x])=>project(row,k,x)):[])};
+        for(const file of files)if(primary.get(file.e.uid)!==file)problems.push({id:file.c.file.path,path:file.c.file.path,reason:"重复的日程标识"});
+        return {problems:problems.slice(0,50),events:[...primary.values()].flatMap(({e,row})=>
+          [...instances(e,from,to)].map(([k,x])=>project(row,k,x)))};
       }
       if(m==="POST"){
         const uid=b.requestId?.toUpperCase();
@@ -359,14 +373,20 @@ export class LocalNotes {
       if(m==="PATCH"||m==="DELETE"){
         const [,id,rev,original]=String(b.id??q.get("id")).split(":");
         const found=files.find(x=>x.row.id===id&&x.row.rev===+rev);
-        if(!found||counts.get(found.e.uid)!==1)throw new LocalError("日程已变化，请刷新",409);
+        if(!found||primary.get(found.e.uid)!==found)throw new LocalError("日程已变化，请刷新",409);
         const {c,e}=found,key=Number(original);
         if(!Number.isSafeInteger(key))throw new LocalError("日程标识无效");
         const current=instanceAt(e,key);
         if(!current)throw new LocalError("日程已变化，请刷新",409);
         const next=changeEntry(e,current,key,m==="DELETE"?null:b,{scope:b.scope??(q.get("scope")==="series"?"series":"single")},tz);
-        // Keep user-authored notes accessible even if the event is cancelled offline.
-        const {note}=this.save(c.file.path,writeEntry(this.content(c),next??{...e,status:"CANCELLED",exceptions:[]}));
+        if(this.vault.read(c.file.path)!==this.content(c))throw new LocalError("日程已变化，请刷新",409);
+        if(!next){
+          if(!this.vault.remove)throw new LocalError("设备不支持移除日程",409);
+          this.vault.remove(c.file.path);
+          this.scan();
+          return {ok:true};
+        }
+        const {note}=this.save(c.file.path,writeEntry(this.content(c),next));
         return {id:"internal:"+id+":"+note.rev+":"+(e.rrule||!next?key:originalKey(next))};
       }
     }
@@ -421,7 +441,9 @@ export class LocalNotes {
     if(route==="/notes/tasks/organize"&&m==="POST"){
       const a=body<Action>();
       const c=a.id?this.taskNote(a):this.find({path:inboxPath(a)});
-      return this.save(c?.file.path??inboxPath(a),organize(c?this.content(c):"",a));
+      const old=c?this.content(c):"",content=organize(old,a);
+      if(c&&content===old)return {note:this.meta(c)};
+      return this.save(c?.file.path??inboxPath(a),content);
     }
     if (route === "/notes/tasks/toggle" && m === "POST") return this.toggleTaskIn(body());
     if (route === "/notes/tasks/date" && m === "POST") return this.setTaskDateIn(body());

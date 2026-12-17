@@ -1,3 +1,10 @@
+import {clock} from "../../lib/clock";
+import {stamp} from "../../../src/calendar/personal";
+function deadlineText(ms:number,original:string){
+  const main=clock().main;
+  const format=(z:string)=>stamp(ms,z).slice(0,16).replace("T"," ")+" "+z;
+  try{return format(main)+(original&&main!==original?" · "+format(original):"")}catch{return format(main)}
+}
 import {ActionEditor,labels} from "../ActionEditor";
 import {stageOf,stages,details} from "../../../src/notes/gtd";
 // 待办：侧栏的「待办」汇总（已过期 / 今天 / 明天 / 7 天内 / 以后 / 无日期）、笔记里的 ```tasks 查询块。到期日显示在日历页。
@@ -69,7 +76,7 @@ export function TaskRow({ t, today, onOpen, showPath = true, selected, onSelect,
               📅 {relDate(t.due, today)}
             </button>
           )}
-          {Number.isFinite(deadline)&&<span className="todo-date" title={details(t.raw).deadline}>{new Date(deadline).toLocaleString()}</span>}
+          {Number.isFinite(deadline)&&<span className="todo-date" title={details(t.raw).deadline}>{deadlineText(deadline,details(t.raw).deadline.split("|")[1])}</span>}
           {t.scheduled && <span className="todo-date sub">⏳ {relDate(t.scheduled, today)}</span>}
           {t.recurrence && <span className="todo-date sub"><Repeat size={11} /> {t.recurrence}</span>}
           {showPath && <span className="todo-path">{baseName(t.path)}</span>}
@@ -78,7 +85,7 @@ export function TaskRow({ t, today, onOpen, showPath = true, selected, onSelect,
       </div>
       {!done && !readOnly && (
         <button className="icon-btn sm todo-resched" title={tr("改期")} aria-label={tr("改期")}
-          onClick={(e) => { e.stopPropagation(); menu.open(e.currentTarget, items(e.currentTarget)); }}>
+          onClick={(e) => { e.stopPropagation(); menu.open(e.currentTarget, resched(e.currentTarget)); }}>
           <CalendarClock size={14} />
         </button>
       )}

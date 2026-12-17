@@ -118,7 +118,7 @@ export async function startDevServer(port, token = "embed-test-token", extraUser
   const { spawn } = await import("node:child_process");
   const cwd = testWorkspace(settings + `AUTH_TOKENS=${JSON.stringify({ ...extraUsers, [token]: "tester" })}\nMASTER_KEY=local-master-key\nDEFAULT_LLM_BASE_URL=\nDEFAULT_SEARCH_MCP=off\nALLOW_PRIVATE_HOSTS=127.0.0.1\n`);
   let out = "";
-  const p = spawn("npx", ["vite", "--port", String(port), "--host", "127.0.0.1", "--strictPort"], { cwd, stdio: ["ignore", "pipe", "pipe"], detached: true });
+  const p = spawn("npx", ["vite", "--port", String(port), "--host", "127.0.0.1", "--strictPort"], { cwd, env:{...process.env,ARDELVA_TEST_NO_INSPECTOR:"1"}, stdio: ["ignore", "pipe", "pipe"], detached: true });
   p.stdout.on("data", (d) => (out += d));
   p.stderr.on("data", (d) => (out += d));
   const base = `http://127.0.0.1:${port}`;
@@ -158,6 +158,7 @@ export async function localApp(files, { now, settings = { language: "zh" }, onli
       return out;
     },
     "vault.read": (p) => store.get(p)?.content ?? null,
+    "vault.remove": (p)=>{ store.delete(p); return null; },
     "vault.write": (p, content) => { store.set(p, { content, mtime: ++clock }); return null; },
   };
   const ctx = vm.createContext({

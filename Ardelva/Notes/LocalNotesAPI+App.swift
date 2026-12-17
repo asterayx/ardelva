@@ -19,6 +19,12 @@ extension LocalNotesAPI {
             },
             write: { [weak notes] path, content in
                 try MainActor.assumeIsolated { try notes?.writeFromPage(path, content) }
+            },
+            remove: { [weak notes] path in
+                try MainActor.assumeIsolated {
+                    guard let notes else { throw CocoaError(.fileNoSuchFile) }
+                    try notes.delete(path)
+                }
             })
     }
 

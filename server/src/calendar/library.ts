@@ -2,6 +2,8 @@ import type { NotesService } from "../notes";
 import type { CalEvent, EventInput } from "./index";
 import { addDaysStr } from "./ics";
 import {
+  stamp,
+  midnight,
   originalKey,
   instanceAt,
   INTERNAL,
@@ -69,6 +71,7 @@ export class PersonalCalendar {
     sql.exec(
       "CREATE TABLE IF NOT EXISTS plan_index(id TEXT PRIMARY KEY,rev INTEGER,uid TEXT,data TEXT,start INTEGER,end INTEGER,series INTEGER)",
     );
+    sql.exec("CREATE TABLE IF NOT EXISTS plan_invalid(id TEXT PRIMARY KEY,reason TEXT)");
     sql.exec("CREATE INDEX IF NOT EXISTS plan_range ON plan_index(series,end,start)");
     sql.exec("CREATE INDEX IF NOT EXISTS plan_uid ON plan_index(uid)");
     sql.exec("CREATE TABLE IF NOT EXISTS plan_origin(id TEXT PRIMARY KEY,uid TEXT,agent INTEGER)");
@@ -78,30 +81,41 @@ export class PersonalCalendar {
     const notes = this.notes(),
       high = notes.seq(),
       tz = this.tz();
+    const folder = notes.noteSettings().templateFolder.toLowerCase() + "/";
+    const prefix = JSON.stringify([3, tz, folder]) + "|";
     const cursor = this.sql.exec<{ v: string }>("SELECT v FROM cal_meta WHERE k='plan_cursor'").toArray()[0]?.v;
-    let since = cursor?.startsWith(tz + "|") ? Number(cursor.split("|")[1]) : 0;
-    if (since === high && cursor === tz + "|" + high) return;
+    let since = cursor?.startsWith(prefix) ? Number(cursor.slice(prefix.length)) : 0;
+    if (since === high && cursor === prefix + high) return;
     if (!since || since > high) {
       this.sql.exec("DELETE FROM plan_index");
+      this.sql.exec("DELETE FROM plan_invalid");
       since = 0;
     }
     while (since < high) {
       const rows = this.sql
-        .exec<{ id: string; rev: number; seq: number; content: string }>(
-          "SELECT id,rev,seq,CASE WHEN deleted=0 AND kind='md' THEN content END AS content FROM notes WHERE seq>? ORDER BY seq LIMIT 32",
+        .exec<{ id: string; path: string; rev: number; seq: number; content: string }>(
+          "SELECT id,path,rev,seq,CASE WHEN deleted=0 AND kind='md' THEN content END AS content FROM notes WHERE seq>? ORDER BY seq LIMIT 32",
           since,
         )
         .toArray();
       if (!rows.length) break;
       for (const r of rows) {
         this.sql.exec("DELETE FROM plan_index WHERE id=?", r.id);
+        this.sql.exec("DELETE FROM plan_invalid WHERE id=?", r.id);
         since = r.seq;
-        if (!r.content?.startsWith("---")) continue;
+        if (r.path.toLowerCase().startsWith(folder) || !r.content?.startsWith("---")) continue;
         let e;
         try {
           e = readEntry(r.content, tz);
+          if (!e && /^type:\s*["']?(?:event|日程)["']?\s*$/im.test(r.content.split(/\r?\n---/)[0]))
+            throw new PlanError("请检查日程属性");
           if (e?.exceptions.length) instances(e, e.start, e.start + 1);
-        } catch {
+        } catch (error) {
+          this.sql.exec(
+            "INSERT OR REPLACE INTO plan_invalid VALUES(?,?)",
+            r.id,
+            error instanceof PlanError ? error.message : "请检查日程属性",
+          );
           continue;
         }
         if (e)
@@ -117,16 +131,28 @@ export class PersonalCalendar {
           );
       }
     }
-    if (cursor !== tz + "|" + high)
-      this.sql.exec("INSERT OR REPLACE INTO cal_meta VALUES('plan_cursor',?)", tz + "|" + high);
+    if (cursor !== prefix + high) this.sql.exec("INSERT OR REPLACE INTO cal_meta VALUES('plan_cursor',?)", prefix + high);
   }
   private rows(condition: string, ...args: (string | number)[]) {
     this.refresh();
     return this.sql
       .exec<Row>(
         `SELECT p.*,coalesce(o.agent,0) AS agent FROM plan_index p LEFT JOIN plan_origin o ON o.id=p.id AND o.uid=p.uid
-      WHERE (${condition}) AND NOT EXISTS (SELECT 1 FROM plan_index x WHERE x.uid=p.uid AND x.id<>p.id)`,
+      WHERE (${condition}) AND p.id=(SELECT x.id FROM plan_index x JOIN notes n ON n.id=x.id
+        LEFT JOIN plan_origin origin ON origin.id=x.id AND origin.uid=x.uid
+        WHERE x.uid=p.uid ORDER BY (origin.id IS NOT NULL) DESC,(x.id=x.uid) DESC,n.created,n.rowid LIMIT 1)`,
         ...args,
+      )
+      .toArray();
+  }
+  problems() {
+    this.refresh();
+    return this.sql
+      .exec<{ id: string; path: string; reason: string }>(
+        `
+      SELECT n.id,n.path,i.reason FROM plan_invalid i JOIN notes n ON n.id=i.id
+      UNION ALL SELECT n.id,n.path,'重复的日程标识' FROM plan_index p JOIN notes n ON n.id=p.id
+      WHERE p.uid IN (SELECT uid FROM plan_index GROUP BY uid HAVING count(*)>1) LIMIT 50`,
       )
       .toArray();
   }
@@ -154,7 +180,7 @@ export class PersonalCalendar {
     const path =
       folder +
       "/" +
-      new Date().toISOString().slice(0, 7).replace("-", "/") +
+      n.today().slice(0, 7).replace("-", "/") +
       "/" +
       e.title
         .replace(/[\\/<>:"|?*\x00-\x1f.]/g, " ")
@@ -207,7 +233,27 @@ export function changeEntry(entry: Entry, current: Entry, key: number, input: Ev
       ? writeEntry("", editEntry({ ...input, rrule: "" }, tz, entry.uid, { ...current, exceptions: [] }))
       : null;
     next.exceptions = entry.exceptions.filter((s) => JSON.parse(s)[0] !== key).concat(JSON.stringify([key, override]));
-  } else if (input) next = editEntry(input, tz, entry.uid, entry);
-  else return null;
+  } else if (input) {
+    next = editEntry(input, tz, entry.uid, entry);
+    // Preserve exceptions by original civil date. Refuse changes that cannot be mapped safely.
+    if (entry.exceptions.length) {
+      if (entry.rrule !== next.rrule || entry.allDay !== next.allDay || entry.tzid !== next.tzid)
+        throw new PlanError("系列已有例外，不能直接更换重复规则或时区", 409);
+      if (entry.start !== next.start) {
+        const date = (ms: number) => stamp(ms, entry.tzid).slice(0, 10);
+        if (date(entry.start) !== date(next.start)) throw new PlanError("系列已有例外，不能直接改变起始日期", 409);
+        const series = { ...next, exceptions: [] };
+        next.exceptions = entry.exceptions.map((raw) => {
+          const [key, value] = JSON.parse(raw);
+          const from = midnight(date(key), entry.tzid);
+          const keys = [...instances(series, from, midnight(addDaysStr(date(key), 1), entry.tzid)).keys()].filter(
+            (k) => k >= from,
+          );
+          if (keys.length !== 1) throw new PlanError("无法保留重复例外，请检查日期", 409);
+          return JSON.stringify([keys[0], value]);
+        });
+      }
+    }
+  } else return null;
   return next;
 }

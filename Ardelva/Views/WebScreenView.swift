@@ -64,7 +64,12 @@ struct WebScreenView: View {
     }
 
     /// 网页里点了这一屏以外的地方：对话（/c/<id>）、笔记（/notes/<服务器上的 id>）
+    @Environment(\.dismiss) private var dismissScreen
     private func open(_ href: String, line: Int?) {
+        if path.hasPrefix("/plan/occurrence?") && (href == "/plan/done" || href.hasPrefix("/notes/")) {
+            dismissScreen()
+            if href == "/plan/done" { return }
+        }
         let bare = String(href.split(whereSeparator: { $0 == "?" || $0 == "#" }).first ?? "")
         if local, bare.hasPrefix("/notes/") {
             // 本机页面里笔记的 id 就是路径；从待办打开时光标放到那一行

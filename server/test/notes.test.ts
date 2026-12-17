@@ -449,7 +449,7 @@ test("模板：每种类型一个；新加的默认模板补放一次；过时�
   sql.exec("INSERT INTO notes_meta (k, v) VALUES ('templates_seeded', ?)", JSON.stringify(["日记", "待办", "会议记录", "读书笔记", "项目", "周回顾"]));
   await s.saveMd({ path: "模板/日记.md", content: "我改过的日记模板", baseRev: 0 }, "Mac");
   for (const n of ["待办", "会议记录", "读书笔记", "周回顾", "文章"]) await s.saveMd({ path: `模板/${n}.md`, content: `旧的${n}`, baseRev: 0 }, "Mac");
-  assert.deepEqual((await s.seedTemplates("Mac")).seeded, ["模板/会议.md", "模板/人.md", "模板/组织.md", "模板/文档.md", "模板/博客.md", "模板/回顾.md", "模板/视图.md", "模板/网页翻译.md", "模板/图文对照.md", "模板/讨论纪要.md", "模板/分章长文.md"]);
+  assert.deepEqual((await s.seedTemplates("Mac")).seeded, ["模板/会议.md", "模板/人.md", "模板/组织.md", "模板/日程.md", "模板/文档.md", "模板/博客.md", "模板/回顾.md", "模板/视图.md", "模板/网页翻译.md", "模板/图文对照.md", "模板/讨论纪要.md", "模板/分章长文.md"]);
   assert.equal(s.read({ path: "模板/日记.md" }).content, "我改过的日记模板");
   assert.throws(() => s.read({ path: "模板/周回顾.md" }), /不存在/);
   assert.deepEqual(s.trash().entries.map((e) => e.path).sort(), ["模板/会议记录.md", "模板/周回顾.md", "模板/待办.md", "模板/文章.md", "模板/读书笔记.md"].sort());
@@ -458,7 +458,7 @@ test("模板：每种类型一个；新加的默认模板补放一次；过时�
   await s.remove({ path: "模板/人.md" });
   assert.deepEqual((await s.seedTemplates("Mac")).seeded, []);
   assert.equal(s.read({ path: "模板/待办.md" }).content, "旧的待办");
-  assert.deepEqual(DEFAULT_TEMPLATES.map((t) => t.name), ["日记", "会议", "人", "组织", "项目", "文档", "博客", "回顾", "视图", "网页翻译", "图文对照", "讨论纪要", "分章长文"]);
+  assert.deepEqual(DEFAULT_TEMPLATES.map((t) => t.name), ["日记", "会议", "人", "组织", "日程", "项目", "文档", "博客", "回顾", "视图", "网页翻译", "图文对照", "讨论纪要", "分章长文"]);
   const types = s.pageTypes();
   assert.equal(types.find((t) => t.type === "会议")!.template, "模板/会议.md");
 });

@@ -91,7 +91,9 @@ export function parseTaskLine(raw: string, line = 0): NoteTask | null {
   }
   const p = cut(PRIORITY_RE);
   if (p) t.priority = PRIORITY_SIGNS.find(([s]) => s === p[1])![1];
-  if(/(?:^|\s)#gtd\//.test(body))body=body.replace(/\s@captured\(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z\)/g,"");
+  if (/(?:^|\s)#gtd\/(?:inbox|next|waiting|someday|reference)(?=\s|$)/.test(body)) {
+    body=body.replace(/(?:^|\s)(?:#gtd\/(?:inbox|next|waiting|someday|reference)|@(?:captured|deadline|remind|follow|estimate|context|owner|energy|project)\([^()]*\))(?=\s|$)/g," ");
+  }
   t.text = body.replace(/\s+/g, " ").trim();
   t.tags = parseTags(t.text);
   return t;

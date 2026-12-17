@@ -6,9 +6,22 @@ import { zonedTime } from "../../src/calendar/time";
 
 export const deviceZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 const storageKey = () => "ardelva.clock." + auth.userId;
+export function setAccountZone(value?: string, secondary?: string) {
+  if (value && auth.userId && !auth.changed())
+    try {
+      localStorage.setItem(storageKey() + ".account", zone(value));
+      localStorage.setItem(storageKey() + ".secondary", secondary ? zone(secondary) : "");
+    } catch {}
+}
+export function resetClock() {
+  localStorage.removeItem(storageKey());
+}
 export function clock() {
   try {
-    const [main, other] = JSON.parse(localStorage.getItem(storageKey()) || "[]");
+    const [main, other] = JSON.parse(localStorage.getItem(storageKey()) || "null") ?? [
+      localStorage.getItem(storageKey() + ".account"),
+      localStorage.getItem(storageKey() + ".secondary"),
+    ];
     return { main: main ? zone(main) : deviceZone(), other: other ? zone(other) : "", follow: !main };
   } catch {
     return { main: deviceZone(), other: "", follow: true };

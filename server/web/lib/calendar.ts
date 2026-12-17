@@ -64,12 +64,16 @@ export interface CalPrefs {
   buffer: number;
   agentCalendar: string | null;
   agentWrite: boolean;
+  homeZone?:string;
+  secondaryZone?:string;
   planAlerts?:boolean;
 }
 
 export interface CalLog { id: number; ts: number; who: string; action: string; calendar: string | null; title: string; detail: string }
 
 export interface CalSetup {
+  missed?:number[];
+  timeZone?:string;
   accounts: CalAccount[];
   calendars: CalCalendar[];
   prefs: CalPrefs;
@@ -144,17 +148,18 @@ async function setup(){
     return withInternal({accounts:[],calendars:[],logs:[],agentCalendar:null,google:false,prefs:{workDays:[1,2,3,4,5],workStart:"09:00",workEnd:"18:00",lunchStart:"",lunchEnd:"",buffer:0,agentWrite:false,agentCalendar:null}});
   }
 }
-type CalendarResult={events:CalEvent[];calendars:CalCalendar[];syncedAt:number|null};
+export type CalendarProblem={id:string;path:string;reason:string};
+type CalendarResult={problems?:CalendarProblem[];events:CalEvent[];calendars:CalCalendar[];syncedAt:number|null};
 async function events(from:number,to:number,tz=Intl.DateTimeFormat().resolvedOptions().timeZone){
   const query=`?from=${from}&to=${to}&tz=${encodeURIComponent(tz)}`;
   if(!replica())return api<CalendarResult>("GET","/calendar/events"+query);
-  const [system,local,remote]=await Promise.all([nativeCalendar?api<CalEvent[]>("GET","/notes/_system-events"+query).catch(()=>[]):[],api<{events:CalEvent[]}>("GET","/notes/_events"+query),api<CalendarResult>("GET","/calendar/events"+query+"&external=1").catch(()=>null)]);
+  const [system,local,remote]=await Promise.all([nativeCalendar?api<CalEvent[]>("GET","/notes/_system-events"+query).catch(()=>[]):[],api<Pick<CalendarResult,"events"|"problems">>("GET","/notes/_events"+query),api<CalendarResult>("GET","/calendar/events"+query+"&external=1").catch(()=>null)]);
   if(auth.changed())throw Error(t("登录身份已更新"));
   const calendars=remote?.calendars??[];
   if(!calendars.some(c=>c.id==="internal"))calendars.push(deviceCalendar());
   if(system.length)calendars.push({...internal,id:"eventkit",account:"eventkit",remoteId:"eventkit",name:"Apple Calendar",writable:false,color:"#7286c5"});
   const enabled=calendars.find(c=>c.id==="internal")!.enabled;
-  return {events:[...system,...(remote?.events??[]).filter(e=>e.calendar!=="internal"),...(enabled?local.events:[])].sort((a,b)=>a.start-b.start),calendars,syncedAt:remote?.syncedAt??null,offline:!remote};
+  return {problems:local.problems,events:[...system,...(remote?.events??[]).filter(e=>e.calendar!=="internal"),...(enabled?local.events:[])].sort((a,b)=>a.start-b.start),calendars,syncedAt:remote?.syncedAt??null,offline:!remote};
 }
 const route=(local:boolean)=>local&&replica()?"/notes/_events":"/calendar/events";
 export const CalAPI = {

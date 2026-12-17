@@ -317,7 +317,7 @@ export function noteTools(notes: NotesService): AgentToolDef[] {
       needsApproval: () => true,
       run: async (a) => {
         const r = need(argString(a, "path"));
-        await notes.remove({ id: r.id });
+        await notes.remove({ id: r.id }, r.rev, "助理");
         return { text: `已删除「${r.path}」，放进了回收站。` };
       },
     },

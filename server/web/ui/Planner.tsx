@@ -1,13 +1,13 @@
 import { useEffect, useState } from "react";
 import { NotesAPI } from "../lib/notes";
 import { api } from "../lib/api";
-import { t } from "../lib/i18n";
+import { lang, t } from "../lib/i18n";
 import { CalAPI, type CalSetup, type CalEvent } from "../lib/calendar";
 import { addDays, clock, fromYmd, intervalText, startOfWeek, ymd } from "../lib/clock";
 import { plainTask, useTodoSync, type TaskItem } from "../lib/todo";
 import { useStore } from "../lib/store";
 import { EventDialog } from "./Calendar";
-import { Modal, errorText, toast } from "./common";
+import { Toggle, Modal, errorText, toast } from "./common";
 import { ZonePicker } from "./ZonePicker";
 import { people, recommend, review, reviewNote, type Person } from "../../src/calendar/planning";
 import { details } from "../../src/notes/gtd";
@@ -22,6 +22,7 @@ interface Suggestion {
 function busy(events: CalEvent[], setup: CalSetup) {
   return events.filter(
     (e) =>
+      !e.allDay &&
       !e.transparent &&
       e.status !== "CANCELLED" &&
       e.selfStatus !== "DECLINED" &&
@@ -58,6 +59,7 @@ function PlanningDialog({ group, open, close }: { group: boolean; open: (task: T
     [duration, length] = useState(60);
   const [date, select] = useState(() => ymd(group ? Date.now() : startOfWeek(Date.now())));
   const [chosen, choose] = useState<Suggestion>();
+  const reportFolder = lang === "zh" ? "回顾/" : "Reviews/";
   const tz = clock().main;
   const from = date ? fromYmd(date) : startOfWeek(Date.now()),
     to = addDays(from, 7);
@@ -89,7 +91,7 @@ function PlanningDialog({ group, open, close }: { group: boolean; open: (task: T
   async function saveReport() {
     setSaving(true);
     try {
-      const path = "Reviews/" + ymd(from) + ".md";
+      const path = reportFolder + ymd(from) + ".md";
       const fresh = await api<{ pages: PageEntry[] }>("GET", "/notes/pages");
       const page = fresh.pages.find((p) => p.path === path);
       const old = page ? await NotesAPI.read(page.id) : null;
@@ -152,7 +154,7 @@ function PlanningDialog({ group, open, close }: { group: boolean; open: (task: T
   let problem = "";
   if (ready && prefs) {
     try {
-      if (group && members.length)
+      if (group && members.length && members.every((p) => p.tz && p.hours && p.week?.length) && duration > 0)
         picks.push(...recommend(team, Math.max(Date.now(), from), to, duration, soft, prefs.buffer));
       if (!group && Date.now() >= from && Date.now() < to) {
         const end = addDays(fromYmd(ymd(Date.now())), 1);
@@ -255,7 +257,7 @@ function PlanningDialog({ group, open, close }: { group: boolean; open: (task: T
           {members.map((p, i) => {
             const update = (patch: Partial<Person>) => change(members.map((x) => (x.id === p.id ? { ...x, ...patch } : x)));
             return (
-              <fieldset key={p.id} style={{ minWidth: 0 }}>
+              <div className="field" key={p.id} style={{ minWidth: 0 }}>
                 <ZonePicker label={p.name || t("时区")} value={p.tz} change={(tz) => update({ tz })} />
                 <label className="field">
                   {t("工作时间")}
@@ -277,11 +279,11 @@ function PlanningDialog({ group, open, close }: { group: boolean; open: (task: T
                 <button className="btn sm" onClick={() => change(members.filter((_, k) => i !== k))}>
                   {t("移除")}
                 </button>
-              </fieldset>
+              </div>
             );
           })}
           <label>
-            <input type="checkbox" checked={soft} onChange={(e) => relax(e.target.checked)} />
+            <Toggle checked={soft} onChange={relax} label={t("允许工作时间以外的候选")} />
             {t("允许工作时间以外的候选")}
           </label>
           <p className="cal-hint">{t("他人忙闲和节假日未知。只创建自己的日程，不发送邀请。")}</p>
@@ -299,7 +301,7 @@ function PlanningDialog({ group, open, close }: { group: boolean; open: (task: T
           >
             {t("保存周回顾")}
           </button>
-          {saved === "Reviews/" + ymd(from) + ".md" && <p>{saved}</p>}
+          {saved === reportFolder + ymd(from) + ".md" && <p>{saved}</p>}
           {taskError && <p className="error-text">{taskError}</p>}
           {list("已完成", data.completed)}
           {list("收件箱", data.inbox)}
@@ -317,7 +319,11 @@ function PlanningDialog({ group, open, close }: { group: boolean; open: (task: T
         </>
       )}
       {(error || problem) && <p className="error-text">{error || problem}</p>}
-      {ready && !picks.length && (!group || members.length > 0) && <p>{t("没有符合条件的时间，请检查工作时间和时长")}</p>}
+      {ready &&
+        !picks.length &&
+        (!group || (members.length > 0 && members.every((p) => p.tz && p.hours && p.week?.length))) && (
+          <p>{t("没有符合条件的时间，请检查工作时间和时长")}</p>
+        )}
       {picks.map((s) => (
         <section key={s.start}>
           {s.task && <b>{plainTask(s.task.text)}</b>}

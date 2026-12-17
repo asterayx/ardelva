@@ -40,7 +40,14 @@ export function reference(text: string, base: string, contacts: () => Person[]) 
   const iana = text.match(/(?:^|\s)([A-Za-z_]+\/[A-Za-z_]+(?:\/[A-Za-z_]+)?)(?=\s|时间|$)/)?.[1];
   if (iana) return zone(iana);
   const named = Object.entries(cities).filter(([city]) => text.toLowerCase().includes(city.toLowerCase()));
-  if (named.length === 1) return named[0][1];
+  if (named.length) {
+    const explicit = named.filter(([name]) =>
+      new RegExp(name + "\\s*(?:当地时间|时间|(?:local\\s+)?time\\b)", "i").test(text),
+    );
+    const zones = new Set((explicit.length ? explicit : named).map(([, z]) => z));
+    if (zones.size !== 1) throw new PlanError("请确认按哪个城市的时间");
+    return [...zones][0];
+  }
   if (/\b(CST|IST|PST|EST|BST)\b/.test(text)) throw new PlanError("时区有歧义，请指定城市");
   if (/那边|当地时间|their time|local time/i.test(text)) {
     const matches = contacts().filter((p) => p.name && text.toLowerCase().includes(p.name.toLowerCase()));

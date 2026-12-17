@@ -73,6 +73,7 @@ export interface Entry extends PlanFields {
   transparent: boolean;
   exceptions: string[];
 }
+export const isEventType = (v: unknown) => typeof v === "string" && /^(event|日程)$/i.test(v.trim());
 export function props(md: string) {
   const fm = splitFrontmatterBlock(md);
   return fm ? parseProperties(fm.fm) : null;
@@ -87,7 +88,7 @@ export function readEntry(md: string, display: string): Entry | null {
   const list = props(md);
   if (!list) return null;
   const p = Object.fromEntries(list.map((x) => [x.key, x.value]));
-  if (p.type !== "event") return null;
+  if (!isEventType(p.type)) return null;
   const str = (k: string) => (typeof p[k] === "string" ? (p[k] as string) : "");
   const uid = str("uid"),
     title = str("title").trim(),

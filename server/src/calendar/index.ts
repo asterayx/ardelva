@@ -219,10 +219,13 @@ export class CalendarService {
   setPrefs(raw: unknown): CalPrefs {
     const previous = this.prefs();
     const p = normalizePrefs({ ...previous, ...(raw as object) });
+    if(p.homeZone)zone(p.homeZone);
+    if(p.secondaryZone)zone(p.secondaryZone);
     if (p.agentCalendar && p.agentCalendar !== previous.agentCalendar &&
         !this.calendars().some(c => c.id === p.agentCalendar && c.writable && c.enabled && canCreate(c))) {
       throw new CalendarError("这个日历不能写入");
     }
+    if(p.planAlerts&&!previous.planAlerts)this.sql.exec("INSERT OR REPLACE INTO cal_meta VALUES('alerts_since',?)",String(this.now()));
     this.sql.exec("INSERT OR REPLACE INTO cal_meta (k, v) VALUES ('prefs', ?)", JSON.stringify(p));
     return p;
   }
@@ -616,7 +619,7 @@ export class CalendarService {
     text = text.trim();
     if (!wholeNote) text = text.slice(0, 2000);
     if (!text) throw new CalendarError("先说说是什么日程");
-    const now=captured??this.now(),home=this.d.timeZone();
+    const now=captured??this.now(),home=this.prefs().homeZone||this.d.timeZone();
     const tz=wholeNote && /[\r\n]/.test(text)?home:reference(text,home,()=>people(this.d.library?.()?.pageIndex()??[]));
     const busy = [...this.busy(now - 86400_000, now + 16 * 86400_000), ...extraBusy];
     const out = await this.d.complete(system, draftUserMessage(text, now, tz, this.prefs(), busy), signal);
@@ -645,7 +648,7 @@ export class CalendarService {
     return this.sql.exec<EventRow>("SELECT * FROM cal_events WHERE start < ? AND end > ?", to, from).toArray()
       .filter((r) => busyCals.has(r.calendar) && !r.all_day && !r.transparent && r.status !== "CANCELLED" && r.self_status !== "DECLINED")
       .map((r) => ({ start: r.start, end: r.end }))
-      .concat(busyCals.has(INTERNAL)?this.internal!.events(from,to).filter(e=>!e.transparent).map(({start,end})=>({start,end})):[]);
+      .concat(busyCals.has(INTERNAL)?this.internal!.events(from,to).filter(e=>!e.allDay&&!e.transparent).map(({start,end})=>({start,end})):[]);
   }
 
   // MARK: 写入
@@ -823,12 +826,18 @@ export class CalendarService {
   runReminders(deliver:(title:string)=>void){
     if(!this.prefs().planAlerts||!this.internal)return Infinity;
     const now=this.now();
-    const events=this.internal.events(now-3600000,now+9*86400000);
-    const list=reminders(events,this.d.library!()!.allTasks());
+    const since=Number(this.sql.exec<{v:string}>("SELECT v FROM cal_meta WHERE k='alerts_since'").toArray()[0]?.v??0);
+    const events=this.internal.events(Math.max(now-30*86400000,since),now+9*86400000);
+    const list=reminders(events,this.d.library!()!.allTasks()).filter(x=>x.at>=since);
     for(const item of claim(this.sql,list,now))deliver(item.title);
     return Math.min(now+86400000,list.find(x=>x.at>now)?.at??Infinity);
   }
 
+  private missed(){
+    if(!this.prefs().planAlerts||!this.internal)return [];
+    this.sql.exec("CREATE TABLE IF NOT EXISTS plan_missed(id TEXT PRIMARY KEY,at INTEGER)");
+    return this.sql.exec<{at:number}>("SELECT at FROM plan_missed WHERE at>=? ORDER BY at DESC LIMIT 50",this.now()-30*86400000).toArray().map(r=>r.at);
+  }
   // MARK: 接口
 
   async handleHTTP(req: Request, sub: string, url: URL, objectId: string): Promise<Response> {
@@ -848,7 +857,7 @@ export class CalendarService {
       }
       if (sub === "accounts" && m === "GET") {
         if (this.hasAccounts()) void this.syncIfDue(2 * 60_000).catch(() => undefined);
-        return json({ accounts: this.accountsForDisplay(), calendars: this.calendars(), prefs: this.prefs(), agentCalendar: this.agentCalendar()?.id ?? null, google: this.d.google.configured(), logs: this.logs(30) });
+        return json({ missed:this.missed(),timeZone:this.prefs().homeZone||this.d.timeZone(),accounts: this.accountsForDisplay(), calendars: this.calendars(), prefs: this.prefs(), agentCalendar: this.agentCalendar()?.id ?? null, google: this.d.google.configured(), logs: this.logs(30) });
       }
       if (sub === "accounts" && m === "POST") {
         const b = await body();
@@ -877,7 +886,7 @@ export class CalendarService {
         const from = Number(q.get("from")), to = Number(q.get("to"));
         if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from || to - from > 100 * 86400_000) throw new CalendarError("时间范围不对");
         if (this.hasAccounts()) void this.syncIfDue(2 * 60_000).catch(() => undefined);
-        return json({ events: this.events(from, to, q.get("tz")?zone(q.get("tz")!):this.d.timeZone(),q.get("external")==="1"), calendars: this.calendars(), syncedAt: this.lastSync() });
+        return json({ problems:q.get("external")==="1"?[]:this.internal?.problems(),events: this.events(from, to, q.get("tz")?zone(q.get("tz")!):this.d.timeZone(),q.get("external")==="1"), calendars: this.calendars(), syncedAt: this.lastSync() });
       }
       if (sub === "events" && m === "POST") {
         const b = await body();

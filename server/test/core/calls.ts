@@ -84,7 +84,7 @@ export function templateCalls(): Call[] {
     // App 那边没有光标时不带 cursor 这个键
     calls.push(["template.insert", [c.current, c.at, rendered]], ["template.insert", [c.current, c.at, { text: rendered.text }]]);
   }
-  for (const t of [...defaultTemplates("zh"), ...defaultTemplates("en")]) calls.push(["template.render", [t.content, t.name, fx.date]], ["template.stripTypeKeys", [t.content]]);
+  for (const t of [...defaultTemplates("zh"), ...defaultTemplates("en")]) calls.push(["template.render", [t.content, t.name, fx.date,"12223333-8888-4000-8000-000000000001"]], ["template.stripTypeKeys", [t.content]]);
   return calls;
 }
 

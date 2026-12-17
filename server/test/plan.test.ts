@@ -202,7 +202,7 @@ test("Markdown refresh does not grant assistant ownership or change event identi
   assert.equal(r.agent, false);
   await assert.rejects(c.update(r.id, { title: "Bad" }, { agent: true }));
   await n.saveMd({ path: "Duplicate.md", content: content! }, null);
-  assert.deepEqual(c.events(start, start + 1), []);
+  assert.deepEqual(c.events(start, start + 1), [r]);
 });
 test("all-day exceptions keep the same date identity across zones and DST", () => {
   const date = "2027-03-14",
@@ -246,4 +246,69 @@ test("a later GTD preview interprets tomorrow at capture time in New York withou
   assert.equal(event.start, start);
   assert.equal(event.tzid, ny);
   assert.deepEqual(n.mdPaths(), []);
+});
+import { PersonalCalendar } from "../src/calendar/library";
+import { defaultTemplates, renderTemplate, nowParts } from "../src/notes/template";
+import { parseTags } from "../src/notes/paths";
+test("R5 event templates create independent, readable all-day notes in both languages", () => {
+  for (const lang of ["zh", "en"] as const) {
+    const template = defaultTemplates(lang).find((t) => t.name === (lang === "en" ? "Event" : "日程"))!;
+    const make = () =>
+      readEntry(renderTemplate(template.content, { title: "Demo: Q&A", date: nowParts(ny, new Date(start)) }).text, ny)!;
+    const a = make();
+    assert.equal(a.title, "Demo: Q&A");
+    assert.equal(a.startDate, "2027-01-15");
+    assert.equal(a.endDate, "2027-01-16");
+    assert.notEqual(a.uid, make().uid);
+  }
+});
+test("R1 R13 show duplicate and invalid notes, preserve original even after rebuild", async () => {
+  const { sql, c, n } = service();
+  const cal = new PersonalCalendar(
+    sql,
+    () => n,
+    () => sh,
+  );
+  const e = await c.create("internal", { ...base, reminder: 15 });
+  const md = n.read({ id: e!.noteId }).content!;
+  await n.saveMd({ path: "copy.md", content: md.replace("Review", "Copy") }, null);
+  const bad = await n.saveMd({ path: "bad.md", content: md.replace("America/New_York", "Invalid/TZ") }, null);
+  await n.saveMd({ path: "模板/ignore.md", content: md }, null);
+  sql.exec("DELETE FROM cal_meta WHERE k='plan_cursor'");
+  assert.deepEqual(
+    cal.events(start, start + 1).map((x) => x.title),
+    ["Review"],
+  );
+  assert.equal(reminders(cal.events(start, start + 1), []).length, 1);
+  assert.ok(cal.problems().some((x) => x.path === "copy.md"));
+  assert.ok(cal.problems().some((x) => x.path === "bad.md"));
+  assert.ok(!cal.problems().some((x) => x.path.includes("ignore")));
+  await n.remove({ id: bad.note.id });
+  await n.remove({ path: "copy.md" });
+  assert.deepEqual(cal.problems(), []);
+});
+test("R2 assistant may append minutes but cannot remove event metadata, move parent folder or delete note", async () => {
+  const { c, n } = service();
+  const e = await c.create("internal", base);
+  const { note, content } = n.read({ id: e!.noteId });
+  await assert.rejects(n.saveMd({ ...note, content: "no frontmatter", baseRev: note.rev }, "助理"), /日历工具/);
+  await assert.rejects(n.move({ from: note.path.split("/")[0] }, "other", "助理"), /日历工具/);
+  await assert.rejects(n.remove({ id: note.id }, note.rev, "助理"), /日历工具/);
+  await n.saveMd({ ...note, content: content + "\nminutes", baseRev: note.rev }, "助理");
+  assert.ok(n.read({ id: note.id }).content!.endsWith("minutes"));
+});
+test("R4 R12 explicit reference, ambiguous fallback and calendar zone settings", () => {
+  const { c } = service();
+  assert.equal(
+    reference("London client, 9am New York time", sh, () => []),
+    ny,
+  );
+  assert.throws(() => reference("伦敦和纽约开会", sh, () => []));
+  c.setPrefs({ homeZone: ny, secondaryZone: "Asia/Kathmandu" });
+  assert.equal(c.prefs().homeZone, ny);
+  assert.throws(() => c.setPrefs({ homeZone: "not/a-zone" }));
+  assert.equal(c.prefs().homeZone, ny);
+});
+test("R9 stage markers are hidden only on task lines", () => {
+  assert.deepEqual(parseTags("- [ ] Report #work #gtd/next ^a\n#gtd/reference").sort(), ["gtd/reference", "work"]);
 });

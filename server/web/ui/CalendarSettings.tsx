@@ -1,3 +1,6 @@
+import {ZonePicker} from "./ZonePicker";
+import {zone} from "../../src/calendar/personal";
+import {setAccountZone} from "../lib/clock";
 import {NotificationSettings} from "./NotificationSettings";
 // 设置页的「日历」：连接 iCloud、飞书、其他 CalDAV、Google 账户和 ICS 订阅地址（只读，个人账户不用 Google 授权），每个日历显示 / 算忙，助理写日历的权限和工作时间。
 import { useCallback, useEffect, useState, type ReactNode } from "react";
@@ -44,6 +47,17 @@ const PRESETS: Record<string, { label: string; hint: ReactNode; url?: string; us
   other: { label: t("其他 CalDAV"), hint: t("填 CalDAV 服务器地址（例如 https://dav.example.com/），能自动找到日历。"), url: "", user: t("用户名"), pass: t("密码") },
 };
 
+function CalendarZones({setup,save}:{setup:CalSetup;save:(p:Partial<CalPrefs>)=>void}){
+  const [main,change]=useState(setup.prefs.homeZone??""),[second,other]=useState(setup.prefs.secondaryZone??""),[error,fail]=useState("");
+  return <details><summary>{t("时区")} · {setup.timeZone}</summary>
+    <ZonePicker label={t("常驻时区（留空使用账号默认值）")} value={main} change={change}/>
+    <ZonePicker label={t("辅助时区")} value={second} change={other}/>
+    <button className="btn sm" onClick={()=>{
+      try{save({homeZone:main&&zone(main),secondaryZone:second&&zone(second)});fail("")}catch(e){fail(errorText(e))}
+    }}>{t("保存")}</button>
+    {error&&<p className="error-text">{error}</p>}
+  </details>
+}
 export function CalendarSection() {
   const [s, setS] = useState<CalSetup | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -52,7 +66,7 @@ export function CalendarSection() {
   const [personalEmail, setPersonalEmail] = useState("");
   const version = useStore((x) => x.calendarVersion);
   const confirm = useConfirm();
-  const load = useCallback(() => { CalAPI.setup().then(setS).catch((e) => setError(errorText(e))); }, []);
+  const load = useCallback(() => { CalAPI.setup().then(r=>{setAccountZone(r.timeZone,r.prefs.secondaryZone);setS(r)}).catch((e) => setError(errorText(e))); }, []);
   useEffect(load, [load, version]);
 
   useEffect(() => {
@@ -100,7 +114,11 @@ export function CalendarSection() {
             <button className="btn sm" onClick={() => setAdding("ics")} title={t("只读订阅，例如 Google 日历的私密地址；个人 Google 账户用这个")}>+ {t("ICS 订阅")}</button>
           </div>
 
+          <CalendarZones setup={s} save={setPrefs}/>
           <NotificationSettings/>
+          {!!s.missed?.length&&<details><summary>{t("最近错过的提醒")} · {s.missed.length}</summary>
+            {s.missed.map((at,i)=><p key={i}>{formatTime(at)}</p>)}
+          </details>}
           {s.accounts.length > 0 && <>
             {!auth.localLibrary&&<div className="cal-pref-row"><span>{t("日程与待办提醒")}<small>{t("仅为已同步的事项推送到已授权的 Apple 设备")}</small></span>
             <Toggle checked={!!s.prefs.planAlerts} onChange={planAlerts=>setPrefs({planAlerts})}/></div>}
