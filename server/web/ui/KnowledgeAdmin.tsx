@@ -45,7 +45,7 @@ export function TemplatesPage({ menu }: { menu: ReactNode }) {
   const restore = async () => {
     setBusy(true); setError(null); setNotice(null);
     try {
-      const r = await populateTemplates();
+      const r = await populateTemplates(true);
       await useNotes.getState().refresh();
       setNotice(r.seeded.length ? t("已补回 {n} 个默认模板", { n: r.seeded.length }) : t("默认模板都在，没有要补的"));
     } catch (e) { setError(errorText(e)); } finally { setBusy(false); }

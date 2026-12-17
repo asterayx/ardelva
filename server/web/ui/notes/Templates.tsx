@@ -27,11 +27,11 @@ function demoSettings(): Record<string, string | number | boolean> {
   catch { return {language: lang}; }
 }
 
-export async function populateTemplates(){
-  if(!auth.localLibrary)return NotesAPI.seedTemplates();
+export async function populateTemplates(restore=false){
+  if(!auth.localLibrary)return NotesAPI.seedTemplates(undefined,restore);
   await loading;
   const s=cached??noteSettings(auth.demoReader ? demoSettings() : (await API.config()).config.settings);
-  return NotesAPI.seedTemplates({notesTemplateFolder:s.templateFolder,language:s.lang,notesDailyTemplate:s.dailyTemplate});
+  return NotesAPI.seedTemplates({notesTemplateFolder:s.templateFolder,language:s.lang,notesDailyTemplate:s.dailyTemplate},restore);
 }
 
 /// 笔记设置（存在用户配置里，各设备同步）

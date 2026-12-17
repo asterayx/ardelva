@@ -170,8 +170,8 @@ export const NotesAPI = {
     useNotes.getState().apply([r.note]);
     return r.note;
   },
-  /// 第一次用时放进默认模板（服务器只放一次）
-  seedTemplates: (prefs?: {notesTemplateFolder:string;language?:string;notesDailyTemplate:string}) => api<{ seeded: string[] }>("POST", "/notes/seed-templates",prefs),
+  /// 第一次用时放进默认模板（服务器只放一次）；restore：用户点了「补回默认模板」，删掉的也重新放一份
+  seedTemplates: (prefs?: {notesTemplateFolder:string;language?:string;notesDailyTemplate:string}, restore = false) => api<{ seeded: string[] }>("POST", `/notes/seed-templates${restore ? "?restore=1" : ""}`,prefs),
   backlinks: (path: string) => api<{ note: NoteMeta; lines: string[] }[]>("GET", `/notes/backlinks?${q({ path })}`),
   search: (text: string) => api<{ note: NoteMeta; snippet: string }[]>("GET", `/notes/search?${q({ q: text })}`),
   revisions: (id: string) => api<{ rev: number; mtime: number; device: string | null; size: number }[]>("GET", `/notes/revisions?${q({ id })}`),

@@ -684,8 +684,9 @@ export class NotesService {
   folder(kind: FolderKind, parent = ""): string { return localName(kind, this.lang(), (p) => this.exists(p), parent); }
   today(): string { const d = nowParts(this.d.timeZone()); return `${d.year}-${String(d.month).padStart(2, "0")}-${String(d.day).padStart(2, "0")}`; }
 
-  /// 放进默认模板：第一次用时（模板文件夹还不存在）全部放进去；以后新加的默认模板补放一次。放过的删掉不会再补回来
-  async seedTemplates(device: string | null): Promise<{ seeded: string[] }> {
+  /// 放进默认模板：第一次用时（模板文件夹还不存在）全部放进去；以后新加的默认模板补放一次。放过的删掉不会自动补回来；
+  /// restore 是用户在模板页点了「补回默认模板」：现在没有的默认模板都重新放一份（还在的不动，改过的也不动）
+  async seedTemplates(device: string | null, restore = false): Promise<{ seeded: string[] }> {
     await this.dropObsoleteTemplates(device);
     await this.upgradeDailyTemplate(device);
     const done = this.d.sql.exec<{ v: string }>("SELECT v FROM notes_meta WHERE k = 'templates_seeded'").toArray()[0];
@@ -694,7 +695,7 @@ export class NotesService {
     const set = seededNames.some((n) => DEFAULT_TEMPLATES.some((t) => t.name === n)) ? DEFAULT_TEMPLATES
       : seededNames.some((n) => DEFAULT_TEMPLATES_EN.some((t) => t.name === n)) ? DEFAULT_TEMPLATES_EN : defaultTemplates(this.lang());
     const names = set.map((t) => t.name);
-    if (done && names.every((n) => seededNames.includes(n))) return { seeded: [] };
+    if (!restore && done && names.every((n) => seededNames.includes(n))) return { seeded: [] };
     const s = this.noteSettings();
     const folder = normalizePath(s.templateFolder);
     if (!folder) return { seeded: [] };
@@ -702,7 +703,7 @@ export class NotesService {
     // completion only after all writes succeed so interrupted seeds can retry.
     const out: string[] = [];
     for (const t of set) {
-      if (seededNames.includes(t.name)) continue;
+      if (!restore && seededNames.includes(t.name)) continue;
       const p = normalizePath(templatePath(s, t.name));
       if (!p || this.occupied(p)) continue;
       await this.saveMd({ path: p, baseRev: 0, content: t.content }, device);

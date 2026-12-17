@@ -611,19 +611,23 @@ final class NotesStore {
     @ObservationIgnored var pendingOffset: [String: Int] = [:]
 
     // A device-only library never sends personal templates to the organization.
-    func seedTemplatesIfNeeded(_ s: NoteTemplates.Settings) async {
-        guard let api = cloud?.api else { return }
+    /// restore：用户点了「补回默认模板」，以前放过又删掉的也重新放一份；返回这次放了几个（只在本机笔记库里算）
+    @discardableResult
+    func seedTemplatesIfNeeded(_ s: NoteTemplates.Settings, restore: Bool = false) async -> Int {
+        guard let api = cloud?.api else { return 0 }
+        var added = 0
         do {
             let scope = try await DeviceLibrary.scope(api)
-            guard api.token == cloud?.api?.token else { return }
+            guard api.token == cloud?.api?.token else { return 0 }
             if let scope {
                 let key = "library.templates." + scope
                 let previous = UserDefaults.standard.stringArray(forKey: key) ?? []
                 var done = Set(previous)
-                for entry in NoteTemplates.defaultSet(s.lang) where !done.contains(entry.name) {
+                for entry in NoteTemplates.defaultSet(s.lang) where restore || !done.contains(entry.name) {
                     let path = NoteTemplates.templatePath(s, entry.name)
                     if !exists(path) && !fm.fileExists(atPath: url(path).path) {
                         try write(path, entry.content, sync: false)
+                        added += 1
                     }
                     done.insert(entry.name)
                 }
@@ -631,13 +635,14 @@ final class NotesStore {
             } else {
                 let digest = Data(SHA256.hash(data: Data(state.account.utf8))).base64EncodedString()
                 let key = "notes.templatesSeeded.v7." + digest
-                guard !UserDefaults.standard.bool(forKey: key) else { return }
+                guard !UserDefaults.standard.bool(forKey: key) else { return 0 }
                 try await api.perform("POST", "/notes/seed-templates")
-                guard api.token == cloud?.api?.token else { return }
+                guard api.token == cloud?.api?.token else { return 0 }
                 UserDefaults.standard.set(true, forKey: key)
                 await sync()
             }
         } catch { if !Self.isCancelled(error) { syncError = error.localizedDescription } }
+        return added
     }
 
     /// 请求被取消（切账号、页面关掉、App 退到后台）不是出错，不显示成红色提示

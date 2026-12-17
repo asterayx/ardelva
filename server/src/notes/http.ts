@@ -145,7 +145,7 @@ export async function handleNotesHTTP(notes: NotesService, req: Request, seg: st
       notes.notify();
       return json(res);
     }
-    if (sub === "seed-templates" && m === "POST") return json(await notes.seedTemplates(device));
+    if (sub === "seed-templates" && m === "POST") return json(await notes.seedTemplates(device, q.get("restore") === "1"));
     if (sub === "pages" && m === "GET") return json({ today: notes.today(), exclude: [notes.noteSettings().templateFolder, notes.folder("skills")], pages: notes.pageIndex() });
     if (sub === "types" && m === "GET") return json({ types: notes.pageTypes() });
     if (sub === "tasks") {
