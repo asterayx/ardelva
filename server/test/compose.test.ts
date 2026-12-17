@@ -117,3 +117,38 @@ test("正文里的图片换成记号送去翻译，译完原样换回，记号�
   assert.equal(s.restore("只剩 ⟦图2⟧"),"只剩 ![b](https://e.org/2.png) ![a](https://e.org/1.png)");
   assert.equal(shieldImages("no image").restore("没有图"),"没有图");
 });
+
+// 和网页翻译同样的流程：分段、保护图片、（原样）翻译、还原、拼接
+function pipeline(text:string,translate=(s:string)=>s){
+  const sent:string[]=[],out:string[]=[];
+  for (const part of chunks(article(text))) {
+    const items=paragraphs(part),shields=items.filter(s=>!verbatim(s)).map(shieldImages);
+    sent.push(...shields.map(s=>s.text));
+    let n=0;
+    out.push(...items.map(s=>verbatim(s)?s:shields[n++].restore(translate(shields[n-1].text))));
+  }
+  return {sent,body:out.join("\n\n")};
+}
+
+test("code fences touching prose are split out on their own and never sent to the model (PR #173 R8)",()=>{
+  for (const text of ["Intro\n```\nRun\n```\nEnd","Intro\n\n```\nRun\n```\nEnd","Intro\n```\nRun\n```\n\nEnd"]) {
+    assert.deepEqual(paragraphs(article(text)),["Intro","```\nRun\n```","End"],text);
+    const {sent,body}=pipeline(text,s=>"译"+s);
+    assert.deepEqual(sent,["Intro","End"],text);
+    assert.equal(body,"译Intro\n\n```\nRun\n```\n\n译End");
+  }
+});
+
+test("a long paragraph is never cut inside an image (PR #173 R9)",async()=>{
+  const {fromMarkdown}=await import("mdast-util-from-markdown");
+  const text="中".repeat(2385)+"![Fig](https://example.org/figure.png)图注";
+  for (const part of chunks(text)) assert.ok(!/!\[[^\]]*$|\]\([^)]*$/.test(part),part.slice(-40));
+  const {body}=pipeline(text);
+  const images:{url:string}[]=[],texts:string[]=[];
+  const walk=(n:any)=>{if(n.type==="image")images.push(n),texts.push("<img>");else if(n.type==="text")texts.push(n.value);n.children?.forEach(walk);};
+  walk(fromMarkdown(body));
+  assert.equal(images.length,1);
+  assert.equal(images[0].url,"https://example.org/figure.png");
+  const all=texts.join("");
+  assert.ok(all.indexOf("<img>")<all.indexOf("图注"));
+});

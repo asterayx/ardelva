@@ -41,21 +41,22 @@ export function article(raw:string) {
   return out.join("\n").trim();
 }
 
-// Split on blank lines, but keep a fenced code block (which may contain blank lines) as one paragraph.
+// Split on blank lines. A fenced code block (which may contain blank lines) is always its own paragraph,
+// from its opening fence line to its closing one, even when prose touches it without a blank line.
 export function paragraphs(text:string) {
   const out:string[]=[];
-  let open="";
-  for (const para of text.split(/\n[ \t]*\n/)) {
-    if (open) out[out.length-1]+="\n\n"+para;
-    else if (para.trim()) out.push(para);
-    else continue;
-    for (const line of para.split("\n")) {
-      const fence=/^\s*(`{3,}|~{3,})/.exec(line)?.[1];
-      if (!fence) continue;
-      if (!open) open=fence;
-      else if (fence[0]===open[0] && fence.length>=open.length && !line.trim().slice(fence.length).trim()) open="";
-    }
+  let cur:string[]=[], open="";
+  const flush=()=>{const para=cur.join("\n");if(para.trim())out.push(para);cur=[];};
+  for (const line of text.split("\n")) {
+    const fence=/^\s*(`{3,}|~{3,})/.exec(line)?.[1];
+    if (open) {
+      cur.push(line);
+      if (fence && fence[0]===open[0] && fence.length>=open.length && !line.trim().slice(fence.length).trim()) { open=""; flush(); }
+    } else if (fence) { flush(); open=fence; cur.push(line); }
+    else if (!line.trim()) flush();
+    else cur.push(line);
   }
+  flush();
   return out;
 }
 
@@ -83,7 +84,12 @@ export function chunks(text:string, limit=2400) {
     if (chunk && chunk.length+para.length+2>limit) { out.push(chunk); chunk=""; }
     while (para.length>limit && !verbatim(para)) {
       const at=Math.max(para.lastIndexOf(". ",limit-1),para.lastIndexOf(" ",limit-1));
-      const n=at>limit/2 ? at+1 : limit-(/[\uD800-\uDBFF]/.test(para[limit-1])?1:0);
+      let n=at>limit/2 ? at+1 : limit-(/[\uD800-\uDBFF]/.test(para[limit-1])?1:0);
+      // 不从图片语法中间切开：切点落在一张图片里时，挪到这张图片前面（图片在段首时挪到它后面）
+      for (const m of para.matchAll(/!\[[^\]\n]*\]\([^)\n]*\)/g)) {
+        const from=m.index!, to=from+m[0].length;
+        if (from<n && n<to) { n=from>0?from:to; break; }
+      }
       out.push(para.slice(0,n));
       para=para.slice(n);
     }
