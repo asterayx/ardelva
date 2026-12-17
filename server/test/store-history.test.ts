@@ -38,3 +38,20 @@ test("对话列表的预览去掉 Markdown 标记，只留开头一段文字", (
   assert.equal(p.get("B"), "你好");
   assert.deepEqual([...s.previews(["B"]).keys()], ["B"]);
 });
+
+test("对话列表的预览约定：最多 80 个字，超出才加省略号，不切开表情", () => {
+  const s = new Store(fakeSql());
+  s.init();
+  const cases: [string, string][] = [
+    ["字".repeat(80), "字".repeat(80)],                                  // 正好 80：不截、不加省略号
+    ["字".repeat(81), "字".repeat(80) + "…"],                            // 多一个字：截到 80 加省略号
+    ["## 结论\n\n**可以**上线 ~~下周~~ ==本周==", "结论 可以上线 下周 本周"],
+    ["a".repeat(79) + "😀后面还有", "a".repeat(79) + "…"],                // 第 80 格是表情的前一半：整个表情不要
+    ["a".repeat(78) + "😀后面还有", "a".repeat(78) + "😀…"],
+    ["Ünïcödé café — “引号” 한국어 日本語", "Ünïcödé café — “引号” 한국어 日本語"],
+    ["", ""],
+  ];
+  cases.forEach(([text], i) => { s.createConversation("C" + i, "c"); s.upsertMessage("C" + i, newMessage("assistant", { text })); });
+  const p = s.previews();
+  cases.forEach(([, expected], i) => assert.equal(p.get("C" + i), expected, "第 " + i + " 条"));
+});

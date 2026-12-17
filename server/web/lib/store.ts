@@ -77,6 +77,13 @@ function logMessage(convId: string, id: string, message: ChatMessage | null) {
   if (messageLog.length > 400) messageLog.splice(0, messageLog.length - 300);
 }
 
+// 同一个对话的详情可能同时有几个请求在路上（打开、重连、发送后核对）。每个请求发出时领一个号；
+// 号小的在号大的之后才回来，就是过期的，不写进消息和任务状态。detailTouch 记的是详情自己推进 runTouched 的那一次：
+// 只有 WebSocket 事件在请求之后动过任务状态，才算详情里的状态旧了，另一份详情动过不算
+let detailSeq = 0;
+const detailApplied = new Map<string, number>();
+const detailTouch = new Map<string, number>();
+
 const sortList = (l: ConversationSummary[]) => [...l].sort((a, b) => b.updatedAt - a.updatedAt);
 
 export const useStore = create<State>((set, get) => ({
@@ -155,8 +162,13 @@ export const useStore = create<State>((set, get) => ({
   },
 
   async loadConversation(id) {
-    const asked = runTick;
+    const asked = runTick, seq = ++detailSeq;
     const r = await API.conversationPage(id, PAGE);
+    // 回执只认这次响应里服务器真有的：本机先显示出来的消息（还没送到）不能算
+    const confirmed = [...r.messages, ...(r.run?.queued ?? [])];
+    // 比它晚发出的请求已经先回来并且用上了：这一份是旧的，不动界面
+    if ((detailApplied.get(id) ?? 0) > seq) return confirmed;
+    detailApplied.set(id, seq);
     set((s) => {
       // 请求发出以后才到的消息事件比这份详情新：照着在上面再放一遍
       let fromServer = r.messages;
@@ -180,16 +192,17 @@ export const useStore = create<State>((set, get) => ({
       const old = s.messages[id] ?? [];
       const at = messages.length ? old.findIndex((m) => m.id === messages[0].id) : -1;
       const kept = at > 0 ? old.slice(0, at) : [];
-      // 任务状态也一样：这期间单独更新过（比如已经结束）就不用详情里的旧状态
-      const stale = touchedSince(id, asked);
+      // 任务状态也一样：这期间 WebSocket 单独更新过（比如已经结束）就不用详情里的旧状态。
+      // 最后一次动它的如果是另一份（更早发出的）详情，不算：这一份比那一份新
+      const touched = runTouched.get(id) ?? 0;
+      const stale = touched > asked && touched !== detailTouch.get(id);
       // 用了详情里的状态：它比这之前取的列表页、重连快照都新，记一笔，免得它们回头又盖上来
-      if (!stale) runTouched.set(id, ++runTick);
+      if (!stale) { runTouched.set(id, ++runTick); detailTouch.set(id, runTick); }
       return { messages: { ...s.messages, [id]: [...kept, ...messages] }, runs: stale ? s.runs : { ...s.runs, [id]: r.run },
         more: { ...s.more, [id]: at > 0 ? !!s.more[id] : !!r.more } };
     });
     get().upsertConversation(r.conversation);
-    const run = get().runs[id];
-    return [...(get().messages[id] ?? r.messages), ...(run?.queued ?? [])];
+    return confirmed;
   },
 
   upsertConversation(c, extra) {

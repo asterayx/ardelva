@@ -90,9 +90,13 @@ try {
     assert.deepEqual(await shortcuts.evaluateAll(links=>links.map(link=>[link.title,link.getAttribute("aria-label")])),
       [["模板","模板"],["技能","技能"]]);
     assert.ok(await shortcuts.evaluateAll(links=>links.every(link=>link.clientWidth>=36&&link.clientHeight>=36)));
-    assert.ok(await page.locator(".mtabs-label").evaluateAll(
-      labels => labels.every(el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight)
-    ), "Bottom tab labels are clipped" );
+    await page.evaluate(() => document.fonts.ready);
+    const labels = await page.locator(".mtabs-label").evaluateAll(els => els.map(el => {
+      const s = getComputedStyle(el);
+      return { text: el.textContent, font: s.fontSize + "/" + s.lineHeight, client: [el.clientWidth, el.clientHeight], scroll: [el.scrollWidth, el.scrollHeight] };
+    }));
+    assert.ok(labels.every(l => l.scroll[0] <= l.client[0] && l.scroll[1] <= l.client[1]),
+      "Bottom tab labels are clipped at " + width + "px: " + JSON.stringify(labels));
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   }
   await page.goto(dev.base + "/translate");
