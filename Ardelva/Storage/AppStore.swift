@@ -6,7 +6,12 @@ import Observation
 final class AppStore {
     var providers: [Provider] = []
     var selectedProviderID: UUID?
-    var conversations: [Conversation] = []
+    var conversations: [Conversation] = [] { didSet { conversationsChanged = true } }
+    /// 对话有没有改过、还没写进文件（设置等别的东西保存时，不用把所有对话再编码一遍）
+    @ObservationIgnored private var conversationsChanged = false
+    /// 对话文件读完了没有（很大的文件在后台读）；没读完之前不写对话文件，免得拿空的盖掉
+    @ObservationIgnored private var conversationsLoaded = false
+    @ObservationIgnored private var conversationsGeneration = 0
     var customTools: [CustomToolDef] = []
     var memories: [Memory] = []
     var settings = AppSettings()
@@ -52,12 +57,17 @@ final class AppStore {
         var mcpServers: [MCPServer]?   // 可选：兼容旧版本数据
         var services: [ServiceConfig]?
         var activeServiceIDs: [String: UUID]?
-        /// 服务器上对话的本机缓存（AppStore.conversations）
+        /// 旧版本把服务器上对话的本机缓存也放在这个文件里；现在单独存在 conversationsURL，这里只为读旧文件
         var cloudConversations: [Conversation]?
     }
 
     /// 放在 App Group 共享容器里，分享 / 翻译扩展可以读取服务商配置
     private static var fileURL: URL { AppGroup.stateURL }
+    /// 服务器上对话的本机缓存，单独一个文件：对话多了以后有几兆到几十兆，
+    /// 不让它拖慢启动（设置要先读出来）和每一次保存设置
+    private static var conversationsURL: URL { fileURL.deletingLastPathComponent().appendingPathComponent("conversations.json") }
+    /// 对话文件不超过这么大就在启动时直接读（几毫秒），更大的放到后台读
+    private static let inlineLoadLimit = 1_000_000
 
     init() {
         AppGroup.migrateFromDocuments()
@@ -87,12 +97,12 @@ final class AppStore {
 
     private func load() {
         let url = Self.fileURL
-        guard let data = try? Data(contentsOf: url) else { return }
+        // 新装的 App 没有状态文件：对话也算读完了（之后同步到的照常保存）
+        guard let data = try? Data(contentsOf: url) else { conversationsLoaded = true; return }
         do {
             let s = try JSONDecoder().decode(Persisted.self, from: data)
             providers = s.providers
             selectedProviderID = s.selectedProviderID
-            conversations = s.cloudConversations ?? []
             legacyLocalConversations = s.conversations
             customTools = s.customTools
             memories = s.memories
@@ -100,35 +110,106 @@ final class AppStore {
             mcpServers = s.mcpServers ?? []
             services = s.services ?? []
             activeServiceIDs = s.activeServiceIDs ?? [:]
+            if let old = s.cloudConversations {
+                // 旧版本：对话在同一个文件里。直接用，下次保存时分开存
+                conversations = old
+                conversationsLoaded = true
+                conversationsChanged = true
+            } else {
+                loadConversations()
+            }
         } catch {
             // 数据结构变化导致解码失败时，先备份旧文件，避免直接覆盖丢数据
             let backup = url.deletingLastPathComponent()
                 .appendingPathComponent("state.broken-\(Int(Date().timeIntervalSince1970)).json")
             try? FileManager.default.copyItem(at: url, to: backup)
+            loadConversations()
         }
     }
 
-    func save(wait: Bool = false) {
+    /// done：写完以后调用（在写文件的队列上）。进后台时用它结束向系统要的后台时间
+    func save(wait: Bool = false, then done: (@Sendable () -> Void)? = nil) {
         let s = Persisted(providers: providers, selectedProviderID: selectedProviderID,
                           conversations: legacyLocalConversations, customTools: customTools,
                           memories: memories, settings: settings, mcpServers: mcpServers,
                           services: services, activeServiceIDs: activeServiceIDs,
-                          cloudConversations: conversations)
+                          cloudConversations: nil)
+        // 对话只在改过、而且文件已经读完时才写
+        let chats: [Conversation]? = conversationsLoaded && conversationsChanged ? conversations : nil
+        if chats != nil { conversationsChanged = false }
         // 编码、写文件放到后台（对话多了以后要几十毫秒，在主线程上会卡输入）；串行队列保证按顺序写
-        let url = Self.fileURL
+        let url = Self.fileURL, chatsURL = Self.conversationsURL
         let write = {
-            if let d = try? JSONEncoder().encode(s) {
+            // 先写对话：从旧版本升级时，状态文件里的对话要等新文件写好了才去掉
+            var chatsSaved = true
+            if let chats {
+                if let d = try? JSONEncoder().encode(chats) {
+                    chatsSaved = (try? d.write(to: chatsURL, options: .atomic)) != nil
+                } else { chatsSaved = false }
+            }
+            if chatsSaved || FileManager.default.fileExists(atPath: chatsURL.path), let d = try? JSONEncoder().encode(s) {
                 try? d.write(to: url, options: .atomic)
             }
+            done?()
         }
         if wait { Self.writeQueue.sync(execute: write) } else { Self.writeQueue.async(execute: write) }
         didSave?()
+    }
+
+    /// 读对话文件。小文件直接读；大文件放到后台读，读完合进来（这期间从服务器同步到的对话保留）
+    private func loadConversations() {
+        let url = Self.conversationsURL
+        let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
+        guard size > Self.inlineLoadLimit else {
+            if let d = try? Data(contentsOf: url), let list = try? JSONDecoder().decode([Conversation].self, from: d) {
+                conversations = list
+            }
+            conversationsLoaded = true
+            conversationsChanged = false
+            return
+        }
+        let generation = conversationsGeneration
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let list = (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode([Conversation].self, from: $0) } ?? []
+            await self?.adoptLoadedConversations(list, generation: generation)
+        }
+    }
+
+    private func adoptLoadedConversations(_ loaded: [Conversation], generation: Int) {
+        // 读的过程中退出登录了：不要了
+        guard generation == conversationsGeneration, !conversationsLoaded else { return }
+        let touched = !conversations.isEmpty
+        conversations = Self.merge(loaded: loaded, current: conversations)
+        conversationsLoaded = true
+        conversationsChanged = touched
+    }
+
+    /// 文件里读出来的对话和读的过程中已经有的（刚从服务器同步到的）合在一起：
+    /// 同一个对话以现有的为准，现有的还没有消息时用文件里的消息；文件里没有的接在后面
+    nonisolated static func merge(loaded: [Conversation], current: [Conversation]) -> [Conversation] {
+        guard !current.isEmpty else { return loaded }
+        var merged = loaded
+        var index: [UUID: Int] = [:]
+        for (i, c) in loaded.enumerated() where index[c.id] == nil { index[c.id] = i }
+        for c in current {
+            if let i = index[c.id] {
+                var keep = c
+                if keep.messages.isEmpty { keep.messages = merged[i].messages }
+                merged[i] = keep
+            } else {
+                merged.append(c)
+            }
+        }
+        return merged
     }
 
     private static let writeQueue = DispatchQueue(label: "ardelva.store.write", qos: .utility)
 
     /// 退出登录：清掉本机缓存的对话
     func clearCloudConversations() {
+        // 文件还在后台读也不等了：读出来的不要，空的照样写进文件
+        conversationsGeneration += 1
+        conversationsLoaded = true
         conversations = []
         liveReplies = [:]
         openConversationID = nil

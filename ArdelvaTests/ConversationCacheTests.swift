@@ -1,0 +1,26 @@
+import XCTest
+@testable import Ardelva
+
+/// 对话缓存在后台读完后，和这期间已经从服务器同步到的对话合并
+final class ConversationCacheTests: XCTestCase {
+    private func conversation(_ title: String, messages: [String] = []) -> Conversation {
+        Conversation(title: title, messages: messages.map { ChatMessage(role: .assistant, text: $0) })
+    }
+
+    func testNothingSyncedYetUsesTheFile() {
+        let loaded = [conversation("a", messages: ["1"]), conversation("b")]
+        XCTAssertEqual(AppStore.merge(loaded: loaded, current: []), loaded)
+    }
+
+    func testCurrentWinsButKeepsCachedMessages() {
+        let a = conversation("旧标题", messages: ["缓存的消息"])
+        let b = conversation("b", messages: ["旧消息"])
+        var a2 = a; a2.title = "新标题"; a2.messages = []
+        var b2 = b; b2.messages = [ChatMessage(role: .assistant, text: "新消息")]
+        let fresh = conversation("刚同步到的")
+        let merged = AppStore.merge(loaded: [a, b], current: [b2, fresh, a2])
+        XCTAssertEqual(merged.map(\.title), ["新标题", "b", "刚同步到的"])
+        XCTAssertEqual(merged[0].messages.map(\.text), ["缓存的消息"])
+        XCTAssertEqual(merged[1].messages.map(\.text), ["新消息"])
+    }
+}

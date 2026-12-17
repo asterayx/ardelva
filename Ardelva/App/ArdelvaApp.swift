@@ -175,8 +175,10 @@ struct ContentView: View {
                 Task { await notes.reloadInBackground() }
                 notes.scheduleSync(after: 1)
             } else {
-                // 进后台：等存完再说（之后 App 可能随时被系统结束）
-                store.save(wait: true)
+                // 进后台：之后 App 可能随时被挂起。向系统要一段后台时间把状态写完，不在主线程上等
+                //（对话多了以后编码要一会儿，等在主线程上会让切换应用的动画卡一下）
+                let saving = BackgroundTime("state-save")
+                store.save { Task { @MainActor in saving.end() } }
                 if scenePhase == .background {
                     // 刚改完笔记就切走：安排好的同步还没到时间 App 就被挂起了，改动要等下次回到前台才上传。
                     // 向系统要一段后台时间，现在就传上去
