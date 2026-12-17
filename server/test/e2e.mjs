@@ -669,11 +669,13 @@ async function main() {
       const full = (await api("GET", `/api/conversations/${c.id}`)).data;
       const text = full.messages.at(-1)?.text ?? "";
       const flat = (v) => v.replace(/[\s`*#>~=_\[\]()|-]/g, "");
-      const body = c.preview.replace(/…$/, "");
+      // 截断的预览是 80 个码元加省略号；第 80 格正好是表情的前一半时退一格，是 79 个
+      const body = c.preview.length >= 80 ? c.preview.replace(/…$/, "") : c.preview;
       assert.ok(body.length <= 80, c.preview);
       assert.ok(!/```|\*\*|^#+\s/m.test(c.preview), c.preview);
       assert.ok(flat(text).includes(flat(body.slice(0, 20))), `${c.preview} ⊄ ${text.slice(0, 120)}`);
-      assert.equal(c.preview.endsWith("…"), body.length === 80 && flat(text).length > flat(body).length, c.preview);
+      const cut = body !== c.preview && body.length >= 79;
+      assert.equal(cut, flat(text).length > flat(body).length, c.preview);
     }
     await api("DELETE", `/api/conversations/${conv8}`);
     await c2.wait((e) => e.type === "conversation_deleted" && e.convId === conv8);
