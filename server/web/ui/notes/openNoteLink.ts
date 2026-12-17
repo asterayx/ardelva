@@ -1,3 +1,4 @@
+import { askConfirm } from "../common";
 import {findBrandPage} from "../../../src/notes/brand";
 import {parseEnterpriseLink} from "../../../src/libraryLinks";
 import {api} from "../../lib/api";
@@ -46,7 +47,7 @@ export async function openNoteLink(full: string, options?:{confirm?:(title:strin
   }
   if(!n && ["品牌规范","Brand Guidelines","个人品牌规范"].includes(target)) {
     const title=t("在个人知识库创建品牌规范？");
-    if(!(options?.confirm?await options.confirm(title):window.confirm(title)))return;
+    if(!(options?.confirm?await options.confirm(title):await askConfirm(title)))return;
     await useNotes.getState().refresh();
     n=lookup();
     if(!n) {

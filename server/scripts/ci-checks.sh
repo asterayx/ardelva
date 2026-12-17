@@ -6,6 +6,7 @@ case "${1:-}" in
     npm run typecheck
     npx tsx --test test/i18n-consistency.test.ts test/web-boundaries.test.mjs test/demo-test-tokens.test.ts test/chat-rows.test.ts test/delivery.test.ts test/device-assistant.test.ts
     npm run build
+    node scripts/check-first-paint.mjs
     npm run embed:build
     npm run core:build
     git diff --exit-code --stat -- ../Ardelva/Resources/WebEmbed ../Ardelva/Resources/ArdelvaCore.js

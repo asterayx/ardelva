@@ -23,6 +23,8 @@ struct ChatHost {
     /// 发送按钮换成带字的按钮（如手帐挑素材时的「开始」），输入框空着也能点
     var sendLabel: String? = nil
     var beforeSend: ((String) -> Bool)? = nil
+    /// 「链接分享」由外面的页面放进「更多」菜单（手机上标题栏放不下那么多按钮）
+    var shareInMenu = false
 }
 
 /// 一轮对话只显示一个过程入口，正文、文件、表格和暂停提示仍留在原位。
@@ -35,6 +37,8 @@ private struct ChatRows {
     }
     var rows: [Row] = []
     var currentProcess: UUID?
+    /// 已经在写正文了（最后一条是有文字、没有工具调用的回复）：这时不再显示「思考中」
+    var answering = false
 
     init(_ messages: [ChatMessage]) {
         var index: Int?
@@ -53,7 +57,17 @@ private struct ChatRows {
             if step, let index { rows[index].steps.append(m) }
         }
         if let index { currentProcess = rows[index].id }
+        if let last = messages.last, last.role == .assistant, !last.isNote, !last.text.isEmpty, last.toolCalls.isEmpty { answering = true }
     }
+}
+
+
+/// 各对话没发出去的输入（文字、已选附件）。页面切走时视图会销毁，回来时从这里放回去；只在内存里，退出 App 就清掉
+@MainActor
+final class ChatDrafts {
+    static let shared = ChatDrafts()
+    var text: [UUID: String] = [:]
+    var attachments: [UUID: [Attachment]] = [:]
 }
 
 struct ChatView: View {
@@ -93,9 +107,12 @@ struct ChatView: View {
     @FocusState private var inputFocused: Bool
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.phoneBarOverlap) private var barOverlap
 
-    private var conversation: Conversation? { store.conversation(conversationID) }
+    private var conversation: Conversation? { store.liveConversation(conversationID) }
     private var isRunningHere: Bool { runner.isBusy(in: conversationID) }
+    /// 这一轮从什么时候开始等的：最后一条用户消息发出的时间（流式中的回复每次都是新拼出来的，时间不能用）
+    private var waitingSince: Date? { conversation?.messages.last { $0.role == .user && !$0.isNote }?.createdAt }
     /// 云端模式任务进行中：发送的消息作为插话排队
     private var willQueue: Bool { runner.willQueue(in: conversationID) }
     private var hasDraft: Bool {
@@ -115,7 +132,7 @@ struct ChatView: View {
         }
         .background(Theme.canvas)
         .chatChrome(embedded: host?.embedded == true, title: host?.title ?? conversation?.title ?? String(localized: "对话")) {
-            if cloud.api != nil, conversation != nil {
+            if cloud.api != nil, conversation != nil, host?.shareInMenu != true {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("链接分享", systemImage: "square.and.arrow.up") { showLinks = true }
                 }
@@ -167,11 +184,20 @@ struct ChatView: View {
                       allowsMultipleSelection: true) { result in
             importFiles(result)
         }
+        // 把文件拖到对话上：加成附件
+        .fileDrop(String(localized: "松开后添加到对话")) { importFiles(.success($0)) }
         .onChange(of: speech.transcript) {
             if speech.isRecording || !speech.transcript.isEmpty { input = speechPrefix + speech.transcript }
         }
-        .onAppear { store.visibleConversationID = conversationID }
+        .onAppear {
+            store.visibleConversationID = conversationID
+            // 切到别的页面再回来，这一页会重建：把没发出去的文字和附件放回来
+            if input.isEmpty, let text = ChatDrafts.shared.text[conversationID] { input = text }
+            if pending.isEmpty, let files = ChatDrafts.shared.attachments[conversationID] { pending = files }
+        }
+        .onChange(of: input) { ChatDrafts.shared.text[conversationID] = input.isEmpty ? nil : input }
         .onDisappear {
+            ChatDrafts.shared.attachments[conversationID] = pending.isEmpty ? nil : pending
             if speech.isRecording { speech.stop() }
             if store.visibleConversationID == conversationID { store.visibleConversationID = nil }
         }
@@ -204,15 +230,24 @@ struct ChatView: View {
                     }
                     ForEach(chat.rows) { row in
                         if !row.steps.isEmpty {
-                            ReasoningView(steps: row.steps, active: isRunningHere && chat.currentProcess == row.id)
+                            ReasoningView(steps: row.steps, active: isRunningHere && !chat.answering && chat.currentProcess == row.id, since: waitingSince)
                         }
                         if row.showMessage { messageRow(row.message).id(row.message.id) }
                     }
                     if !isRunningHere, let last = messages.last, last.isNote, last.noteKind == "max_steps" {
                         Button("继续") { submit(String(localized: "继续"), []) }.buttonStyle(.borderedProminent)
                     }
+                    // 模型请求失败（服务器已自动重试过）：原样再跑一次这一轮，不用重新输入
+                    if !isRunningHere, let last = messages.last, last.isNote, last.noteKind == "error", cloud.connection == .connected {
+                        // 带着文档版本、表格选区、本机内容的提问不能原样重跑（服务器会拒绝）：提示重新发送
+                        if messages.last(where: { $0.role == .user && !$0.isNote })?.context?.needsResend == true {
+                            Text("请重新发送这条消息").appFont(.footnote).foregroundStyle(.secondary)
+                        } else {
+                            Button("重试") { cloud.retry(conversationID) }.buttonStyle(.bordered)
+                        }
+                    }
                     if isRunningHere && chat.currentProcess == nil {
-                        WorkingIndicator(text: runner.statusText(in: conversationID))
+                        WorkingIndicator(text: runner.statusText(in: conversationID), since: waitingSince)
                     }
                     Color.clear.frame(height: 1).id("bottom")
                 }
@@ -319,10 +354,10 @@ struct ChatView: View {
             }
             .padding(.horizontal, 5)
             .padding(.bottom, 3)
-            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.Radius.xxxl, style: .continuous))
             .shadow(color: Theme.lake.opacity(0.08), radius: 12, y: 4)
             .overlay {
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                RoundedRectangle(cornerRadius: Theme.Radius.xxxl, style: .continuous)
                     .strokeBorder(inputFocused ? Theme.action.opacity(0.72) : Theme.hairline, lineWidth: 1)
                     .allowsHitTesting(false)
             }
@@ -330,6 +365,8 @@ struct ChatView: View {
         .frame(maxWidth: 760)
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
+        // 手机底部的图标栏会盖住页面最下面一截：输入框让出来
+        .padding(.bottom, barOverlap)
         .frame(maxWidth: .infinity)
         .background(Theme.canvas)
     }
@@ -347,7 +384,7 @@ struct ChatView: View {
             .disabled(speech.isTranscribing || isRunningHere)
         } label: {
             Image(systemName: "plus")
-                .font(.system(size: 17, weight: .regular))
+                .iconFont(.lg, weight: .regular)
                 .foregroundStyle(Theme.secondaryInk)
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
@@ -380,7 +417,7 @@ struct ChatView: View {
             .pickerStyle(.inline)
         } label: {
             Image(systemName: effort.symbol)
-                .font(.system(size: 15, weight: .regular))
+                .iconFont(.md, weight: .regular)
                 .foregroundStyle(effort == .auto ? Theme.secondaryInk : Color.accentColor)
                 .frame(width: 32, height: 32)
                 .background(effort == .auto ? Color.clear : Color.accentColor.opacity(0.12), in: Circle())
@@ -407,7 +444,7 @@ struct ChatView: View {
                 speech.toggle(config: speechCfg, hints: memory.speechHints())
             } label: {
                 Image(systemName: speech.isRecording ? "waveform" : "mic")
-                    .font(.system(size: 16, weight: .regular))
+                    .iconFont(.lg, weight: .regular)
                     .foregroundStyle(speech.isRecording ? Color.accentColor : Theme.secondaryInk)
                     .symbolEffect(.variableColor.iterative, isActive: speech.isRecording)
                     .frame(width: 44, height: 44)
@@ -425,7 +462,7 @@ struct ChatView: View {
         if let label = host?.sendLabel, !isRunningHere {
             Button(action: send) {
                 Text(label)
-                    .font(.system(size: 15, weight: .semibold))
+                    .iconFont(.md, weight: .semibold)
                     .foregroundStyle(canSend ? Color.white : Theme.tertiaryInk)
                     .padding(.horizontal, 16)
                     .frame(height: 36)
@@ -464,7 +501,7 @@ struct ChatView: View {
                                 AttachmentStore.delete(a)
                             } label: {
                                 Image(systemName: "xmark")
-                                    .font(.system(size: 9, weight: .bold))
+                                    .iconFont(.xxs, weight: .bold)
                                     .foregroundStyle(.white)
                                     .frame(width: 18, height: 18)
                                     .background(Color.black.opacity(0.55), in: Circle())
@@ -507,6 +544,8 @@ struct ChatView: View {
         errorText = nil
         let atts = pending
         pending = []
+        // 手机上发出去就收起键盘，把屏幕让给回复（iPad、Mac 屏幕够大，留着方便接着打字）
+        if UIDevice.current.userInterfaceIdiom == .phone { inputFocused = false }
         submit(t, atts)
     }
 
@@ -557,7 +596,7 @@ struct ChatView: View {
         } label: {
             VStack(spacing: 6) {
                 Image(systemName: icon)
-                    .font(.system(size: 17, weight: .medium)).shortcutIcon(tone)
+                    .iconFont(.lg, weight: .medium).shortcutIcon(tone)
                     .accessibilityHidden(true)
                 Text(title)
                     .appFont(.footnote, weight: .medium)
@@ -693,6 +732,8 @@ struct CircleIcon: View {
 /// 任务进行中的状态：一行小字，前面一个呼吸的圆点
 private struct WorkingIndicator: View {
     let text: String
+    /// 这一轮从什么时候开始等的：等了一会儿之后在后面显示已经过了多久，让人知道没有卡住
+    var since: Date? = nil
     @State private var pulse = false
 
     var body: some View {
@@ -706,6 +747,17 @@ private struct WorkingIndicator: View {
                 .appFont(.footnote)
                 .foregroundStyle(Theme.secondaryInk)
                 .contentTransition(.opacity)
+            if let since {
+                TimelineView(.periodic(from: since, by: 1)) { context in
+                    let seconds = Int(context.date.timeIntervalSince(since))
+                    if seconds >= 5 {
+                        Text(seconds < 60 ? String(localized: "\(seconds) 秒") : String(localized: "\(seconds / 60) 分 \(seconds % 60) 秒"))
+                            .appFont(.footnote)
+                            .monospacedDigit()
+                            .foregroundStyle(Theme.secondaryInk.opacity(0.7))
+                    }
+                }
+            }
         }
         .onAppear { pulse = true }
         .accessibilityElement(children: .combine)
@@ -746,8 +798,8 @@ struct AttachmentThumb: View {
                 .background(Theme.card)
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 0.5))
+        .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 0.5))
         // 在后台按缩略图大小解码：原来每次刷新都在主线程整张解码原图（云端模式存的是原图，几 MB 的照片会卡住、甚至被系统杀掉）
         .task(id: attachment.storedName) {
             // 只在云端的附件本机没有文件（storedName 为空）：不读，显示图标
@@ -874,7 +926,7 @@ struct MessageRow: View {
                         .lineSpacing(3)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 10)
-                        .background(Theme.userBubble, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                        .background(Theme.userBubble, in: RoundedRectangle(cornerRadius: Theme.Radius.xxxl, style: .continuous))
                         .textSelection(.enabled)
                         .contextMenu {
                             Button("复制", systemImage: "doc.on.doc") { UIPasteboard.general.string = message.text }
@@ -922,7 +974,7 @@ struct MessageRow: View {
         Label {
             Text(message.text).appFont(.footnote).foregroundStyle(Theme.secondaryInk)
         } icon: {
-            Image(systemName: "info.circle").font(.system(size: 13)).foregroundStyle(Theme.tertiaryInk)
+            Image(systemName: "info.circle").iconFont(.sm).foregroundStyle(Theme.tertiaryInk)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -949,6 +1001,7 @@ struct MessageRow: View {
 private struct ReasoningView: View {
     let steps: [ChatMessage]
     let active: Bool
+    var since: Date? = nil
     @State private var expanded = false
 
     var body: some View {
@@ -958,12 +1011,12 @@ private struct ReasoningView: View {
             } label: {
                 HStack(spacing: 4) {
                     if active {
-                        WorkingIndicator(text: String(localized: "思考中…"))
+                        WorkingIndicator(text: String(localized: "思考中…"), since: since)
                     } else {
                         Text("思考过程").appFont(.footnote, weight: .medium)
                     }
                     Image(systemName: "chevron.right")
-                        .font(.system(size: 10, weight: .semibold))
+                        .iconFont(.xs, weight: .semibold)
                         .rotationEffect(.degrees(expanded ? 90 : 0))
                 }
                 .foregroundStyle(Theme.tertiaryInk)
@@ -1001,7 +1054,7 @@ private struct ToolCallLine: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             Image(systemName: ToolPresentation.icon(call.name))
-                .font(.system(size: 11, weight: .medium))
+                .iconFont(.xs, weight: .medium)
                 .frame(width: 14)
             VStack(alignment: .leading, spacing: 3) {
                 Text(ToolPresentation.title(call.name))
@@ -1030,12 +1083,12 @@ private struct ToolResultView: View {
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: message.isError ? "exclamationmark.circle" : "checkmark")
-                        .font(.system(size: 10, weight: .semibold))
+                        .iconFont(.xs, weight: .semibold)
                         .frame(width: 14)
                     Text(message.isError ? String(localized: "\(ToolPresentation.title(message.toolName ?? String(localized: "工具")))没有成功") : String(localized: "查看结果"))
                         .appFont(.caption)
                     Image(systemName: "chevron.right")
-                        .font(.system(size: 8, weight: .semibold))
+                        .iconFont(.xxs, weight: .semibold)
                         .rotationEffect(.degrees(expanded ? 90 : 0))
                 }
                 .foregroundStyle(message.isError ? Color.red.opacity(0.8) : Theme.tertiaryInk)
@@ -1052,7 +1105,7 @@ private struct ToolResultView: View {
                         .padding(10)
                 }
                 .frame(maxHeight: 260)
-                .background(Theme.codeBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .background(Theme.codeBackground, in: RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous))
             }
         }
         .padding(.leading, 0)
@@ -1103,7 +1156,7 @@ struct FileImagePreview: View {
     var body: some View {
         Group {
             if !ready {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous)
                     .fill(Theme.codeBackground)
                     .frame(height: 160)
                     .overlay(ProgressView())
@@ -1111,18 +1164,18 @@ struct FileImagePreview: View {
                 SVGView(url: file.url)
                     .frame(height: 260)
                     .background(Color.white)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 0.5))
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 0.5))
                     .overlay { Color.clear.contentShape(Rectangle()).onTapGesture(perform: onTap) }
             } else if let image = thumb {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFit()
                     .frame(maxHeight: 320)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous))
                     .onTapGesture(perform: onTap)
             } else {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous)
                     .fill(Theme.codeBackground)
                     .frame(height: 160)
             }
@@ -1230,7 +1283,7 @@ struct FileCard: View {
                     if exists, let page = WebPreview.page(forFile: file.url) {
                         WebPreviewCard(html: page, title: file.filename)
                     } else {
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous)
                             .fill(Theme.codeBackground)
                             .frame(height: 160)
                             .overlay(ProgressView())
@@ -1259,11 +1312,11 @@ struct FileCard: View {
             Button(action: tap) {
                 HStack(spacing: 12) {
                     Image(systemName: format?.icon ?? (isImage ? "photo" : "doc"))
-                        .font(.system(size: 18, weight: .light))
+                        .iconFont(.xl, weight: .light)
                         .foregroundStyle(Theme.ink)
                         .frame(width: 40, height: 40)
-                        .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 0.5))
+                        .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 0.5))
                     VStack(alignment: .leading, spacing: 2) {
                         Text(file.filename)
                             .appFont(.subheadline, weight: .medium)
@@ -1291,7 +1344,7 @@ struct FileCard: View {
             } else if exists {
                 ShareLink(item: file.url) {
                     Image(systemName: "square.and.arrow.up")
-                        .font(.system(size: 15))
+                        .iconFont(.md)
                         .foregroundStyle(Theme.secondaryInk)
                 }
                 .accessibilityLabel("分享 \(file.filename)")
@@ -1331,7 +1384,7 @@ struct ApprovalView: View {
                     }
                     HStack(spacing: 10) {
                         Image(systemName: ToolPresentation.icon(request.toolName))
-                            .font(.system(size: 17, weight: .regular))
+                            .iconFont(.lg, weight: .regular)
                             .foregroundStyle(Theme.ink)
                             .frame(width: 36, height: 36)
                             .cardBackground(radius: 9)
@@ -1352,8 +1405,8 @@ struct ApprovalView: View {
                         .lineSpacing(3)
                         .padding(14)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Theme.codeBackground, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 0.5))
+                        .background(Theme.codeBackground, in: RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 0.5))
                         .textSelection(.enabled)
                 }
                 .padding(20)

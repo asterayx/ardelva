@@ -227,12 +227,18 @@ try {
       }));
       messages.at(-1).text = "## 结果\n\n| 名称 | 数据 |\n|---|---|\n| A | 42 |\n\n~~~txt\n" + "Wide ".repeat(100) + "\n~~~";
       messages.at(-1).files = [{ id: "test", filename: "report.txt", remoteKey: key, size: content.length }];
-      await page.route("**/api/conversations/" + id, route => route.fulfill({ json: {
-        conversation: { id, title: "历史对话", createdAt: Date.now(), updatedAt: Date.now() }, messages, run: null,
-      } }));
+      const asked = [];
+      await page.route(url => url.pathname === "/api/conversations/" + id, route => {
+        asked.push(new URL(route.request().url()).searchParams);
+        return route.fulfill({ json: {
+          conversation: { id, title: "历史对话", createdAt: Date.now(), updatedAt: Date.now() }, messages, run: null,
+        } });
+      });
       await synced();
       await page.goto(dev.base + "/c/" + id);
       await page.locator(".md-table").waitFor();
+      // 详情按页取：第一页只带条数，不带往前翻的位置
+      assert.ok(asked.length > 0 && asked.every(q => q.get("limit") === "200" && !q.has("before")), asked.join(" "));
       // The initial 64 messages alternate between user and assistant.
       // Only user messages have a .bubble. Verify both ends of the page.
       const bubbles = page.locator(".convs-main .chat .bubble");

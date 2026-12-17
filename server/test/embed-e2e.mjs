@@ -56,6 +56,49 @@ await test("阅读器：Markdown、公式、代码高亮、表格，高度告诉
   await e.close();
 });
 
+await test("阅读器：大表格先显示前 30 行，点按钮显示全部；宽表格横着滚，不挤成一字一行", async () => {
+  const e = await openEmbed(browser, server.origin, "reader");
+  const head = "| 客户 | 地区 | 阶段 | 金额 | 下一步动作 | 备注 |\n|---|---|---|---|---|---|\n";
+  const row = (i) => `| 客户${i} | 华东 | 方案评审 | ${i * 3}.5 | 约下周三演示新版本并确认预算审批流程 | 对方采购换人，重新建立联系 |\n`;
+  await e.call("render", "商机表：\n\n" + head + Array.from({ length: 120 }, (_, i) => row(i + 1)).join(""));
+  await e.page.waitForSelector(".md-table-more");
+  assert.equal(await e.page.locator(".md-table tbody tr").count(), 30);
+  assert.match(await e.page.textContent(".md-table-more"), /120/);
+  // 短内容一行放得下（行高不超过三行字），表格比屏幕宽，在自己的框里横着滚
+  const box = await e.page.evaluate(() => {
+    const wrap = document.querySelector(".md-table"), tr = wrap.querySelector("tbody tr");
+    return { row: tr.getBoundingClientRect().height, scroll: wrap.scrollWidth > wrap.clientWidth, page: document.documentElement.scrollWidth <= innerWidth };
+  });
+  assert.ok(box.row < 90, `行高 ${box.row}`);
+  assert.ok(box.scroll && box.page);
+  // 手机上网页收不到触摸：网页先告诉 App 哪一块能横着滚，App 把手指的横向移动转过来（pan），松手再滑一段（fling）
+  const wide = () => e.messages.filter((m) => m.type === "wide").at(-1)?.rects ?? [];
+  await waitFor(async () => wide().length === 1, "没有告诉 App 表格能横着滚");
+  const [x, y, w, h] = wide()[0];
+  assert.ok(w > 100 && h > 100, "报给 App 的是表格那一块");
+  assert.equal(await e.call("pan", x + w / 2, y + 60, -120), true);
+  assert.equal(await e.page.$eval(".md-table", (el) => el.scrollLeft), 120);
+  // 第一列固定在左边，横着滚的时候还看得到
+  assert.ok(await e.page.$eval(".md-table tbody td", (el) => el.getBoundingClientRect().left >= 0));
+  // 固定的这一列限宽：不超过屏幕的三分之一多一点
+  assert.ok(await e.page.$eval(".md-table tbody td", (el) => el.getBoundingClientRect().width <= innerWidth * 0.45));
+  assert.equal(await e.call("fling", x + w / 2, y + 60, -900), true);
+  await waitFor(async () => (await e.page.$eval(".md-table", (el) => el.scrollLeft)) > 160, "松手后没有再滑一段");
+  assert.equal(await e.call("pan", x + w / 2, y - 12, -50), false, "不在表格上：告诉 App 没东西可滚");
+  // 金额整列是数字：右对齐
+  assert.equal(await e.page.$eval(".md-table tbody td:nth-child(4)", (el) => getComputedStyle(el).textAlign), "right");
+  await e.page.click(".md-table-more");
+  await waitFor(async () => (await e.page.locator(".md-table tbody tr").count()) === 120, "没有显示全部行");
+  assert.equal(await e.page.locator(".md-table-more").count(), 0);
+  // 首列放不下的名字换行显示全文，不截断（触屏上看不到悬停提示）
+  await e.call("render", "| 客户名称 | 地区 | 阶段 | 金额 | 预计签约 | 下一步动作 |\n|---|---|---|---|---|---|\n| 上海东方航空配件有限公司第一分公司 | 华东 | 报价 | 30 | 2027-03-25 | 安排技术交流 |\n| 上海东方航空配件有限公司第二分公司 | 华东 | 成交 | 60 | 2027-04-18 | 整理竞标材料 |\n");
+  await waitFor(async () => (await e.page.locator(".md-table tbody tr").count()) === 2, "表格没换过来");
+  const pin = await e.page.$eval(".md-table tbody td", (el) => ({ clipped: el.scrollWidth > el.clientWidth + 1, wide: el.getBoundingClientRect().width <= innerWidth * 0.45, lines: el.getBoundingClientRect().height > 50 }));
+  assert.deepEqual(pin, { clipped: false, wide: true, lines: true });
+  assert.deepEqual(e.errors, []);
+  await e.close();
+});
+
 await test("阅读器：链接、[[笔记]]、复制代码交给 App；点按由 App 转过来", async () => {
   const e = await openEmbed(browser, server.origin, "reader");
   await e.call("render", "看 [网站](https://example.com/a) 和 [[项目/计划]]。\n\n```js\nlet x = 1\n```\n");

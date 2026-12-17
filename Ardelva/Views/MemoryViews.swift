@@ -44,7 +44,7 @@ struct PageDiffLines: View {
         }
         .padding(.vertical, 4)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.codeBackground, in: RoundedRectangle(cornerRadius: 8))
+        .background(Theme.codeBackground, in: RoundedRectangle(cornerRadius: Theme.Radius.md))
     }
 }
 

@@ -140,7 +140,7 @@ struct LibraryPicker: View {
                     Button("确认同步本机资料") {
                         Task {
                             do { try await notes.linkPersonalLibrary() }
-                            catch { notes.syncError = error.localizedDescription }
+                            catch { if !NotesStore.isCancelled(error) { notes.syncError = error.localizedDescription } }
                         }
                     }
                 }
@@ -186,7 +186,7 @@ struct LibraryPicker: View {
         }
         .padding(.horizontal, 8)
         .frame(maxWidth: .infinity, minHeight: workspace == nil ? 42 : 32)
-        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 9))
+        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: Theme.Radius.lg))
         .contentShape(Rectangle())
     }
 }
@@ -349,7 +349,7 @@ struct TemplatesManagerView: View {
                 Label("日记模板", systemImage: "calendar")
                     .appFont(.caption2)
                     .foregroundStyle(Theme.secondaryInk)
-                    .padding(.horizontal, 7).padding(.vertical, 3)
+                    .padding(.horizontal, 8).padding(.vertical, 3)
                     .overlay(Capsule().stroke(Theme.hairline))
             }
         }
@@ -449,7 +449,7 @@ struct LibraryFolderLabel: View {
                         .overlay(alignment: .bottomTrailing) {
                             if !source.isEmpty {
                                 Image(systemName: source == "网络" ? "cloud.fill" : "internaldrive.fill")
-                                    .font(.system(size: 9, weight: .medium))
+                                    .iconFont(.xxs, weight: .medium)
                                     .padding(1).background(.background, in: Capsule())
                                     .offset(x: 4, y: 3)
                             }
@@ -464,7 +464,7 @@ struct LibraryFolderLabel: View {
         }
         .buttonStyle(.plain)
         .background(workspace?.current == place ? Theme.actionBackground : Color.clear,
-                    in: RoundedRectangle(cornerRadius: 6))
+                    in: RoundedRectangle(cornerRadius: Theme.Radius.sm))
     }
 }
 
@@ -657,7 +657,7 @@ struct OrganizationFolders: View {
                 .foregroundStyle(active ? Theme.action : Theme.secondaryInk)
                 .padding(.leading, 35)
                 .frame(maxWidth: .infinity, minHeight: workspace == nil ? 34 : 26, alignment: .leading)
-                .background(active ? Theme.actionBackground : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+                .background(active ? Theme.actionBackground : Color.clear, in: RoundedRectangle(cornerRadius: Theme.Radius.sm))
                 .contentShape(Rectangle())
             }.help(entry.title)
         }

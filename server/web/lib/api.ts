@@ -4,7 +4,7 @@ import type {
 } from "../../src/protocol";
 import type { MemoryItem, KnowledgeChunk } from "../../src/memory/model";
 import { deliver, temporaryFailure, UnconfirmedDelivery } from "./delivery";
-import { t } from "./i18n";
+import { t, lang } from "./i18n";
 import { shell, shellInvoke } from "./shell";
 import type { ConfigOrgInfo } from "../../src/org/model";
 
@@ -70,6 +70,8 @@ export const auth = {
     if (this.token) h.set("authorization", `Bearer ${this.token}`);
     // cookie 会话的写操作必须带这个头（服务端据此防跨站请求）
     h.set("x-ardelva", "1");
+    // 界面正在用的语言：服务器返回的出错说明按它翻译（账号没设语言时界面跟浏览器走）
+    h.set("x-ardelva-lang", lang);
   },
   login(returnTo = location.pathname) {
     // App 壳：内置网页里不能做 Google 等登录，交给壳用系统浏览器走 PKCE，由壳直接交换为 HttpOnly 会话后重新载入
@@ -260,7 +262,12 @@ export const API = {
   config: () => api<ConfigState>("GET", "/config"),
   configOps: (ops: unknown[], secrets?: Record<string, string>) => api<ConfigState>("POST", "/config/ops", { ops, secrets }),
   conversations: () => api<ConversationSummary[]>("GET", "/conversations"),
+  conversationsPage: (limit: number, cursor?: string | null) =>
+    api<{ conversations: ConversationSummary[]; next: string | null }>("GET", `/conversations?limit=${limit}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`),
   conversation: (id: string) => api<{ conversation: Conversation; messages: ChatMessage[]; run: RunRecord | null }>("GET", `/conversations/${id}`),
+  /// 最近的一页消息（before：从这条消息往前）；more 表示更早还有
+  conversationPage: (id: string, limit: number, before?: string) =>
+    api<{ conversation: Conversation; messages: ChatMessage[]; run: RunRecord | null; more?: boolean }>("GET", `/conversations/${id}?limit=${limit}${before ? `&before=${encodeURIComponent(before)}` : ""}`),
   createConversation: (id: string, title?: string) => api<Conversation>("POST", "/conversations", { id, title }),
   rename: (id: string, title: string) => api("PATCH", `/conversations/${id}`, { title }),
   remove: (id: string) => api("DELETE", `/conversations/${id}`),
@@ -338,6 +345,9 @@ export const API = {
     }
   },
   cancel: (id: string) => api("POST", `/conversations/${id}/cancel`),
+  /// 上一次任务出错结束后，从最后一条用户消息重新开始
+  // 带上这个浏览器的个人库身份（和发送时一样），重跑的任务才能往本机知识库里写
+  retry: (id: string) => api("POST", `/conversations/${id}/retry`, { localLibraryId: auth.localLibraryId }),
   toolResult: (id: string, callId: string, text: string, isError: boolean) =>
     api("POST", `/conversations/${id}/tool-results`, { callId, text, isError }),
   approve: (id: string, callId: string, approved: boolean) => api("POST", `/conversations/${id}/approvals`, { callId, approved }),

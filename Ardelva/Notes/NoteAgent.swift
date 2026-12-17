@@ -170,7 +170,7 @@ struct NoteAgentSheet: View {
 
     private var welcome: some View {
         VStack(spacing: 14) {
-            Image(systemName: "sparkles").font(.system(size: 22, weight: .light)).foregroundStyle(Theme.secondaryInk)
+            Image(systemName: "sparkles").iconFont(.xxl, weight: .light).foregroundStyle(Theme.secondaryInk)
             if let t = typeLabel {
                 Text(categoryLabel.map { "\(t) · \($0)" } ?? t)
                     .appFont(.caption)
@@ -190,8 +190,8 @@ struct NoteAgentSheet: View {
                                 .foregroundStyle(Theme.ink)
                                 .multilineTextAlignment(.leading)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, 14).padding(.vertical, 11)
-                                .background(Theme.composer, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .padding(.horizontal, 14).padding(.vertical, 12)
+                                .background(Theme.composer, in: RoundedRectangle(cornerRadius: Theme.Radius.xl, style: .continuous))
                         }
                         .buttonStyle(.plain)
                     }
@@ -287,7 +287,7 @@ struct NoteAgentSheet: View {
             if let t = x.time { Text(t).monospacedDigit().foregroundStyle(Color.accentColor) }
             Text(x.text).foregroundStyle(Theme.ink).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
             Button { chatPicked.removeAll { $0 == x.id } } label: {
-                Image(systemName: "xmark").font(.system(size: 9, weight: .semibold))
+                Image(systemName: "xmark").iconFont(.xxs, weight: .semibold)
             }
             .buttonStyle(.plain)
             .foregroundStyle(Theme.secondaryInk)
@@ -295,14 +295,14 @@ struct NoteAgentSheet: View {
         }
         .appFont(.caption)
         .padding(.horizontal, 8).padding(.vertical, 5)
-        .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous))
     }
 
     private func chip(_ label: String, system: String, remove: @escaping () -> Void) -> some View {
         HStack(spacing: 4) {
             Image(systemName: system)
             Text(label).lineLimit(1)
-            Button(action: remove) { Image(systemName: "xmark").font(.system(size: 9, weight: .semibold)) }
+            Button(action: remove) { Image(systemName: "xmark").iconFont(.xxs, weight: .semibold) }
                 .buttonStyle(.plain)
                 .accessibilityLabel("不带")
         }
@@ -390,7 +390,7 @@ struct NoteAgentSheet: View {
                 Text("\(jot?.label ?? "")：用哪几问当素材").appFont(.caption).foregroundStyle(Theme.ink)
                 Spacer()
                 Button { staging = false; material = nil } label: {
-                    Image(systemName: "xmark").font(.system(size: 11, weight: .semibold))
+                    Image(systemName: "xmark").iconFont(.xs, weight: .semibold)
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(Theme.secondaryInk)
@@ -461,7 +461,7 @@ struct NoteAgentSheet: View {
             }
         }
         .padding(10)
-        .background(Theme.composer, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(Theme.composer, in: RoundedRectangle(cornerRadius: Theme.Radius.xl, style: .continuous))
         .padding(.horizontal, 6)
     }
 

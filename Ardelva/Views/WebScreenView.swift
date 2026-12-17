@@ -22,6 +22,8 @@ struct WebScreenView: View {
     private struct SharedURL: Identifiable { let url: URL; var id: URL { url } }
     @State private var sharedURL: SharedURL?
     @State private var temporaryFolder: URL?
+    /// 网页已经加载好、可以显示内容了（没好之前盖一个转圈，不让人对着空白等）
+    @State private var loaded = false
 
     private func shareFile(_ data: Data, _ name: String) {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -37,7 +39,9 @@ struct WebScreenView: View {
     }
 
     var body: some View {
-        WebScreenWebView(path: path, local: local, onNav: open, onShare: { sharedURL = SharedURL(url: $0) }, onFile: shareFile)
+        WebScreenWebView(path: path, local: local, onNav: open, onShare: { sharedURL = SharedURL(url: $0) }, onFile: shareFile,
+                         onReady: { loaded = true })
+            .overlay { if !loaded { ProgressView().controlSize(.large) } }
             .sheet(item: $sharedURL, onDismiss: {
                 if let folder = temporaryFolder {
                     try? FileManager.default.removeItem(at: folder)
@@ -98,6 +102,8 @@ struct WebScreenWebView: UIViewRepresentable {
     var onNav: (String, Int?) -> Void
     var onShare: (URL) -> Void
     var onFile: (Data, String) -> Void
+    /// 网页加载好了（预先建好的网页一拿来就是好的）
+    var onReady: () -> Void = {}
 
     @Environment(AppStore.self) fileprivate var store
     @Environment(NotesStore.self) fileprivate var notes
@@ -112,6 +118,12 @@ struct WebScreenWebView: UIViewRepresentable {
     func makeUIView(context: Context) -> WKWebView {
         let c = context.coordinator
         c.page.onMessage = { [weak c] type, body in c?.handle(type, body) }
+        // 备用的网页可能在后台被系统冻结或回收：拿来显示时问一下，没回应就重新加载
+        c.page.checkAlive()
+        if c.page.ready {
+            let ready = onReady
+            DispatchQueue.main.async { ready() }
+        }
         return c.page.webView
     }
 
@@ -144,7 +156,7 @@ struct WebScreenWebView: UIViewRepresentable {
 
     @MainActor final class Coordinator: NSObject {
         var parent: WebScreenWebView
-        let page = EmbedPage(page: "screen.html", scrolls: true)
+        let page = ScreenPool.take()
         var lookKey = ""
         var libraryPreferences: [String: String]?
         var started: String?
@@ -248,12 +260,45 @@ struct WebScreenWebView: UIViewRepresentable {
                 guard libraryPreferences != nil, let key = body["key"] as? String,
                       let value = body["value"] as? String else { return }
                 parent.notes.library.updateSpaceNavigation(key, value: value)
+            case "ready":
+                parent.onReady()
             case "nav":
                 if let href = body["href"] as? String { parent.onNav(href, (body["line"] as? NSNumber)?.intValue) }
             default:
                 _ = dictation.handle(type, body, page: page)
             }
         }
+    }
+}
+
+/// 整屏网页（screen.html）的备用页：每一屏用一个新的网页（各屏有自己的数据和滚动位置，不混用），
+/// 但新建一个网页要等网页进程起来、再加载几 MB 的脚本，进记忆、任务、统计时会先看到一阵空白。
+/// 所以提前建好一个放着，打开时直接拿来用；拿走以后等这一屏显示出来再备下一个。
+@MainActor
+enum ScreenPool {
+    private static var spare: EmbedPage?
+    private static var memoryObserver: NSObjectProtocol?
+
+    static func take() -> EmbedPage {
+        let page = spare ?? EmbedPage(page: "screen.html", scrolls: true)
+        spare = nil
+        // 新建网页会挡一下主线程：等这一屏出来、转场动画结束以后再建
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(1500))
+            warm()
+        }
+        return page
+    }
+
+    /// 打开 App 空闲以后建一个备用的（见 ArdelvaApp）
+    static func warm() {
+        if memoryObserver == nil {
+            // 内存紧张时把备用的让出来（每个网页是一个单独的进程）
+            memoryObserver = NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { _ in
+                Task { @MainActor in spare = nil }
+            }
+        }
+        if spare == nil { spare = EmbedPage(page: "screen.html", scrolls: true) }
     }
 }
 

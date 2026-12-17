@@ -282,5 +282,8 @@ export function excerptOf(md: string, n = 140): string {
     .replace(/%%[\s\S]*?%%/g, "")
     .replace(/\s+/g, " ")
     .trim();
-  return text.length > n ? text.slice(0, n) + "…" : text;
+  if (text.length <= n) return text;
+  // 正好切在一个表情（两个码元）中间时退一格，不留半个字
+  const high = text.charCodeAt(n - 1);
+  return text.slice(0, high >= 0xd800 && high <= 0xdbff ? n - 1 : n) + "…";
 }

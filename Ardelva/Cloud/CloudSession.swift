@@ -41,6 +41,15 @@ final class CloudSession {
     /// 正在上传 / 发送的对话 → 状态文字
     private(set) var sending: [UUID: String] = [:]
     var lastError: String?
+    /// 用户刚做的动作失败了（加载、停止、删除、导入……）：顶部横幅提示一下（CloudFailureBanner）。
+    /// lastError 只在设置页看得到，这些失败以前在对话页没有任何反馈
+    struct Failure: Identifiable, Equatable { let id: UUID; let message: String }
+    private(set) var failure: Failure?
+    func report(_ message: String) {
+        lastError = message
+        failure = Failure(id: UUID(), message: message)
+    }
+    func dismissFailure() { failure = nil }
     /// 本设备在服务器上的会话 id（hello_ack 告知）
     private(set) var sessionID: String?
     private(set) var lastConfigSync: Date?
@@ -376,7 +385,8 @@ final class CloudSession {
             while j + 1 < list.count, list[j + 1].convId == first.convId, list[j + 1].messageId == first.messageId { j += 1 }
             if let id = convUUID(first.convId) {
                 let group = list[i...j]
-                store.update(first.messageId, in: id) { m in
+                // 写进 liveReplies，不动 conversations（见 AppStore.liveReplies）
+                store.streamReply(first.messageId, in: id) { m in
                     for e in group {
                         if let t = e.text { m.text = CloudDeltaEvent.join(m.text, t, at: e.at) }
                         if let r = e.reasoning { m.reasoning = CloudDeltaEvent.join(m.reasoning ?? "", r, at: e.at) }
@@ -491,7 +501,7 @@ final class CloudSession {
                 Task { await self.refreshSpeechHints() }
             case "error":
                 let e = try? dec.decode(CloudErrorEvent.self, from: data)
-                lastError = e?.message ?? String(localized: "服务端错误")
+                report(e?.message ?? String(localized: "服务端错误"))
             default:
                 break   // pong 等
             }
@@ -595,6 +605,7 @@ final class CloudSession {
             store.conversations.append(conv)
         }
         guard let i = store.conversations.firstIndex(where: { $0.id == convID }) else { return }
+        store.endLiveReplies([m.id])
         if let j = store.conversations[i].messages.firstIndex(where: { $0.id == m.id }) {
             store.conversations[i].messages[j] = m.toLocal(existing: store.conversations[i].messages[j])
         } else {
@@ -615,6 +626,8 @@ final class CloudSession {
             store.conversations.removeAll { c in
                 !ids.contains(c.id) && !c.messages.isEmpty && sending[c.id] == nil && c.updatedAt < recent
             }
+            // 对话文件还在后台读（文件大的时候）：读完合进来时，服务器上已经没有的不再放回来
+            store.serverListApplied()
             for item in list {
                 upsertConversation(CloudConversation(id: item.id, title: item.title,
                                                      createdAt: item.createdAt, updatedAt: item.updatedAt, subject: item.subject))
@@ -683,6 +696,7 @@ final class CloudSession {
             let latest = merged.last?.createdAt ?? .distantPast
             merged += old.filter { !serverIDs.contains($0.id) && $0.createdAt > latest }
             store.conversations[i].messages = merged
+            store.endLiveReplies(serverIDs)
             store.conversations[i].title = d.conversation.title
             if let s = d.conversation.subject { store.conversations[i].subject = s }
             store.conversations[i].createdAt = d.conversation.createdAt
@@ -697,8 +711,9 @@ final class CloudSession {
         } catch CloudError.http(404, _) {
             // 刚新建、还没发过消息的对话服务端还没有
         } catch {
-            guard isCurrent(api) else { return }
-            lastError = String(localized: "加载对话失败：\(error.localizedDescription)")
+            // 页面切走时加载会被取消，这不是出错
+            guard isCurrent(api), !NotesStore.isCancelled(error) else { return }
+            report(String(localized: "加载对话失败：\(error.localizedDescription)"))
         }
     }
 
@@ -710,7 +725,7 @@ final class CloudSession {
         Task {
             do { try await api.perform("DELETE", "/conversations/" + id.uuidString) }
             catch CloudError.http(404, _) {}
-            catch { self.lastError = String(localized: "删除云端对话失败：\(error.localizedDescription)") }
+            catch { self.report(String(localized: "删除云端对话失败：\(error.localizedDescription)")) }
         }
     }
 
@@ -863,6 +878,18 @@ final class CloudSession {
         }
     }
 
+    /// 上一轮因为模型请求失败停了：让服务器原样再跑一次（POST /conversations/:id/retry）
+    func retry(_ convID: UUID) {
+        guard let api = self.api else { return }
+        Task {
+            do {
+                try await api.perform("POST", "/conversations/\(convID.uuidString)/retry")
+            } catch {
+                self.report(String(localized: "重试失败：\(error.localizedDescription)"))
+            }
+        }
+    }
+
     func cancel(_ convID: UUID) {
         dismissApproval(for: convID)
         for (mid, h) in queuedHints where h.convID == convID { queuedHints[mid] = nil }
@@ -871,7 +898,7 @@ final class CloudSession {
             do {
                 try await api.perform("POST", "/conversations/\(convID.uuidString)/cancel")
             } catch {
-                self.lastError = String(localized: "停止失败：\(error.localizedDescription)")
+                self.report(String(localized: "停止失败：\(error.localizedDescription)"))
             }
             // 服务端会推送 run: null；没连上时直接清掉
             if self.connection != .connected { self.runs[convID] = nil }

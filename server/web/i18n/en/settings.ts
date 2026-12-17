@@ -235,6 +235,7 @@ export const settings: Record<string, string> = {
   "显示思考摘要（adaptive thinking）": "Show thinking summaries (adaptive thinking)",
   "拒答时自动回退模型（仅官方 API）": "Fall back to another model on refusal (official API only)",
   "服务端网页搜索 web_search": "Server-side web search (web_search)",
+  "提示缓存（中转或网关支持 cache_control 时开启）": "Prompt caching (turn on if your proxy or gateway supports cache_control)",
   "第三方 Anthropic 兼容服务或旧模型可能不支持思考摘要、web_search 等参数，若报 400 错误请关闭。": "Third-party Anthropic-compatible services or older models may not support thinking summaries, web_search and similar parameters. Turn them off if you get a 400 error.",
   "外部服务": "Services",
   "可在「MCP 服务器」中管理免费搜索。搜索词会发送给相应服务商。": "Manage free search under MCP servers. Queries are sent to the corresponding providers.",

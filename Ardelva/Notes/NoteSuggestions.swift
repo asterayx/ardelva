@@ -214,7 +214,7 @@ struct NoteSuggestionsBar: View {
             .disabled(busy != nil)
         }
         .padding(10)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
+        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: Theme.Radius.lg))
     }
 
     private func run(_ id: String, _ f: @escaping () async throws -> Void) {

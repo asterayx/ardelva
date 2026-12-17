@@ -213,7 +213,7 @@ struct NoteIconPicker: View {
                         ForEach(NoteIcon.symbols.indices, id: \.self) { i in
                             let s = NoteIcon.symbols[i]
                             cell(selected: current == s.name, label: s.name) {
-                                Image(systemName: s.sf).font(.system(size: 18))
+                                Image(systemName: s.sf).iconFont(.xl)
                             } action: { pick(s.name) }
                         }
                     }
@@ -221,7 +221,7 @@ struct NoteIconPicker: View {
                     LazyVGrid(columns: columns, spacing: 6) {
                         ForEach(NoteIcon.emojis, id: \.self) { e in
                             cell(selected: current == e, label: e) {
-                                Text(e).font(.system(size: 22))
+                                Text(e).iconFont(.xxl)
                             } action: { pick(e) }
                         }
                     }
@@ -265,8 +265,8 @@ struct NoteIconPicker: View {
             content()
                 .frame(maxWidth: .infinity, minHeight: 40)
                 .foregroundStyle(selected ? Color.accentColor : Theme.secondaryInk)
-                .background(selected ? Color.accentColor.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(selected ? Color.accentColor : .clear, lineWidth: 1))
+                .background(selected ? Color.accentColor.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: Theme.Radius.md))
+                .overlay(RoundedRectangle(cornerRadius: Theme.Radius.md).stroke(selected ? Color.accentColor : .clear, lineWidth: 1))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -443,7 +443,7 @@ struct FlowChips: View {
                 ForEach(Array(items.enumerated()), id: \.offset) { i, x in
                     HStack(spacing: 3) {
                         Text(x).appFont(.footnote)
-                        Button { onRemove(i) } label: { Image(systemName: "xmark").font(.system(size: 9, weight: .bold)) }
+                        Button { onRemove(i) } label: { Image(systemName: "xmark").iconFont(.xxs, weight: .bold) }
                             .buttonStyle(.plain).foregroundStyle(Theme.tertiaryInk)
                     }
                     .padding(.horizontal, 8).padding(.vertical, 3)

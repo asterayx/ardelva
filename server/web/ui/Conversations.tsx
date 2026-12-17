@@ -1,3 +1,4 @@
+import { homeTarget, inNote, LAST_CONVERSATION } from "../lib/lastConversation";
 import {BrandLinkHost} from "./BrandLinkHost";
 import { accountKey } from "../lib/account";
 // 「对话」：/chats 是全部对话（按时间分组，可搜索、按来源筛选，正在运行的带脉冲点、跑完没看的带未读点）；/c/:id 只显示打开的对话
@@ -24,20 +25,13 @@ import { rememberTodayJournal } from "./MobileTabs";
 import stillLake from "../Scenes.xcassets/StillLake.imageset/StillLake.svg";
 
 const EMPTY: ChatMessage[] = [];
-const LAST = "ardelva.lastConversation";
 
-/// 上次打开的对话，没有就是最近的随心聊，再没有就是新对话（打开网页、侧栏切到「助理」时去这里）
-export function lastConversationHref(conversations: ConversationSummary[]): string {
-  const last = localStorage.getItem(accountKey(LAST));
-  const pick = conversations.find((c) => c.id === last) ?? conversations.find((c) => !inNote(c));
-  return pick ? `/c/${pick.id}` : "/chat";
-}
+export { homeTarget, inNote, lastConversationHref, LAST_CONVERSATION } from "../lib/lastConversation";
 type Filter = "all" | "home" | "note" | "trash";
 const FILTERS: { key: Filter; label: string }[] = [{ key: "all", label: t("全部") }, { key: "home", label: t("随心聊") }, { key: "note", label: t("笔记里") }, { key: "trash", label: t("回收站") }];
 
 export const noteTitle = (p: string) => p.split("/").pop()!.replace(/\.md$/i, "");
 /// 在笔记的助理面板里开始的对话（其余都算随心聊）
-export const inNote = (c: Pick<ConversationSummary, "subject">) => !!c.subject && c.subject.via !== "home";
 
 export function groupOf(ts: number): string {
   const d = new Date(ts);
@@ -93,19 +87,24 @@ export function ConversationsPage({ id, mode, menu }: { id?: string; mode: "home
   // 打开网页：设置里选了「今日手帐」（宽屏默认）就打开今天的手帐（没有就按日记模板新建）；
   // 否则（或手帐打不开）进上次打开的对话，没有就进最近的随心聊，再没有就是新对话
   const journal = mode === "home" && prefs.home === "journal";
+  const [journalFailed, setJournalFailed] = useState(false);
   useEffect(() => {
     if (!journal) return;
     let live = true;
     NotesAPI.today()
       .then((n) => { rememberTodayJournal(n.id); if (live) navigate(`/notes/${n.id}`, { replace: true }); })
-      .catch(() => { if (live) navigate(lastConversationHref(useStore.getState().conversations), { replace: true }); });
+      // 手帐打不开：和不开手帐时一样，按下面的规矩进对话（同样要等列表读完）
+      .catch(() => { if (live) setJournalFailed(true); });
     return () => { live = false; };
   }, [journal, navigate]);
+  const complete = useStore((s) => s.listComplete);
+  const failed = useStore((s) => s.listFailed);
   useEffect(() => {
-    if (mode !== "home" || journal || !loaded) return;
-    navigate(lastConversationHref(conversations), { replace: true });
-  }, [mode, journal, loaded, conversations, navigate]);
-  useEffect(() => { if (id) { localStorage.setItem(accountKey(LAST), id); useRecent.getState().touchConversation(id); } }, [id]);
+    if (mode !== "home" || (journal && !journalFailed)) return;
+    const to = homeTarget(conversations, { loaded, complete, failed });
+    if (to) navigate(to, { replace: true });
+  }, [mode, journal, journalFailed, loaded, complete, failed, conversations, navigate]);
+  useEffect(() => { if (id) { localStorage.setItem(accountKey(LAST_CONVERSATION), id); useRecent.getState().touchConversation(id); } }, [id]);
 
   // 最近的对话列在侧栏「助理」下面；全部对话（搜索、按来源筛选）是单独的一页（/chats），打开的对话占满右边
   if (mode === "list") return <div className="convs list-page"><ConversationList id={id} menu={menu} /></div>;
@@ -147,7 +146,7 @@ function ConversationList({ id, menu }: { id?: string; menu: ReactNode }) {
       </div>
       <label className="notes-search"><Search size={14} /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t("搜标题、内容或笔记名")} />
         {q && <button className="icon-btn xs" onClick={() => setQ("")} aria-label={t("清除")}><X size={13} /></button>}</label>
-      <div className="notes-tabs convs-filter">
+      <div className="convs-filter">
         {FILTERS.map((f) => <button key={f.key} className={filter === f.key ? "active" : ""} onClick={() => setFilter(f.key)}>{f.label}</button>)}
       </div>
       {filter === "trash" ? <TrashList q={q} activeId={id} /> : <div className="convs-list">
@@ -294,7 +293,9 @@ function ConversationPane({ id, menu }: { id?: string; menu: ReactNode }) {
       <TopBar menu={back} title="" />
       <div className="welcome"><div><h2>{missing ? t("对话不存在") : t("对话加载失败")}</h2>
         <p>{missing ? t("它可能已经在其他设备上删除了。") : errorText(loadError)}</p>
-        <button className="btn" onClick={() => { setLoadError(undefined); setAttempt(x => x + 1); }}>{t("重试")}</button></div></div>
+        {/* 已经删掉的对话重试也没用：给一条出路；加载失败才是重试 */}
+        {missing ? <Link className="btn" href="/chats">{t("全部对话")}</Link>
+          : <button className="btn" onClick={() => { setLoadError(undefined); setAttempt(x => x + 1); }}>{t("重试")}</button>}</div></div>
     </>;
   }
 
@@ -342,11 +343,11 @@ export function RunNotices() {
   const [, navigate] = useLocation();
   if (!notices.length) return null;
   return (
-    <div className="run-notices">
+    <div className="run-notices" role="status" aria-live="polite">
       {notices.map((n) => (
         <div key={n.convId} className={`run-notice ${n.error ? "error" : ""}`}>
           <button className="run-notice-body" onClick={() => { useRunWatch.getState().dismiss(n.convId); navigate(`/c/${n.convId}`); }}>
-            <b>{n.error ? t("“{title}”出错了", { title: n.title }) : t("“{title}”已完成", { title: n.title })}</b><span>{t("点击查看")}</span>
+            <b>{n.title}</b><span><i>{n.error ? t("任务出错了") : t("任务已完成")}</i> · {t("点击查看")}</span>
           </button>
           <button className="icon-btn xs" onClick={() => useRunWatch.getState().dismiss(n.convId)} aria-label={t("关闭")}><X size={13} /></button>
         </div>

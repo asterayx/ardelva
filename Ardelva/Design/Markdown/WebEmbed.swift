@@ -386,6 +386,8 @@ struct WebMarkdownView: UIViewRepresentable {
         var lookKey = ""
         var onHeight: ((CGFloat) -> Void)?
         var lastWidth: CGFloat = 0
+        /// 网页里能横着滚的几块（宽表格），网页报上来的；手指在这些地方横向拖动时转给网页
+        var wide: [CGRect] = []
 
         private var activeObserver: NSObjectProtocol?
 
@@ -433,7 +435,7 @@ struct WebMarkdownView: UIViewRepresentable {
         }
     }
 
-    @MainActor final class Coordinator: NSObject {
+    @MainActor final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         var parent: WebMarkdownView
         weak var host: Host?
         private var tablesObserver: NSObjectProtocol?
@@ -458,9 +460,41 @@ struct WebMarkdownView: UIViewRepresentable {
             host.page.evaluate("tap", Double(p.x), Double(p.y)) { _ in }
         }
 
+        /// 宽表格横着滚：网页收不到触摸，手指的横向移动一段一段转给网页，松手时把速度也给它
+        @objc func panned(_ g: UIPanGestureRecognizer) {
+            guard let host else { return }
+            let p = g.location(in: host)
+            switch g.state {
+            case .changed:
+                let dx = g.translation(in: host).x
+                g.setTranslation(.zero, in: host)
+                if dx != 0 { host.page.evaluate("pan", Double(p.x), Double(p.y), Double(dx)) { _ in } }
+            case .ended:
+                host.page.evaluate("fling", Double(p.x), Double(p.y), Double(g.velocity(in: host).x)) { _ in }
+            default: break
+            }
+        }
+
+        /// 只接管宽表格上的横向拖动；上下滑、别处的滑动都留给外面的列表
+        func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+            guard let pan = g as? UIPanGestureRecognizer, let host else { return true }
+            let v = pan.velocity(in: host), p = pan.location(in: host)
+            return abs(v.x) > abs(v.y) && host.wide.contains { $0.contains(p) }
+        }
+
+        /// 外面列表的滚动等这个手势先判断完（不是横向就立刻让出去），否则两边抢
+        func gestureRecognizer(_ g: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+            g is UIPanGestureRecognizer && other is UIPanGestureRecognizer && other.view is UIScrollView
+        }
+
         func handle(_ type: String, _ body: [String: Any]) {
             guard let host else { return }
             switch type {
+            case "wide":
+                let rects = body["rects"] as? [[NSNumber]] ?? []
+                host.wide = rects.filter { $0.count == 4 }.map {
+                    CGRect(x: $0[0].doubleValue, y: $0[1].doubleValue, width: $0[2].doubleValue, height: $0[3].doubleValue)
+                }
             case "height":
                 guard let n = body["height"] as? NSNumber else { return }
                 let h = CGFloat(truncating: n)
@@ -516,6 +550,10 @@ struct WebMarkdownView: UIViewRepresentable {
             let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tapped(_:)))
             tap.cancelsTouchesInView = false
             host.addGestureRecognizer(tap)
+            let pan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.panned(_:)))
+            pan.delegate = context.coordinator
+            pan.maximumNumberOfTouches = 1
+            host.addGestureRecognizer(pan)
         }
         host.setContentHuggingPriority(.defaultLow, for: .vertical)
         host.setContentCompressionResistancePriority(.defaultLow, for: .vertical)

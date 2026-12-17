@@ -10,6 +10,8 @@ export const editor: Record<string, string> = {
   "代码自动换行": "Wrap code lines",
   "复制失败，请手动复制": "Copy failed. Select and copy the text manually.",
   "复制代码": "Copy code",
+  "显示全部 {n} 行": "Show all {n} rows",
+  "再显示 {n} 行（共 {total} 行）": "Show {n} more rows ({total} total)",
   "代码": "Code",
   "文本": "Text",
   "预览": "Preview",

@@ -44,13 +44,8 @@ struct MeetingAgendaView: View {
     private var meetings: MeetingStore { MeetingStore.shared }
 
     var body: some View {
-        Group {
-            if model.status == .notDetermined {
-                ProgressView()
-            } else {
-                list
-            }
-        }
+        // 日历权限还没问过时也先把待办列出来（待办不需要日历），不用整页转圈等权限的结果
+        list
         .modifier(AgendaTitle(today: showTodos))
         .navigationBarTitleDisplayMode(.inline)
         .task {
@@ -77,7 +72,14 @@ struct MeetingAgendaView: View {
                 }
                 .disabled(busy != nil)
             }
-            if !model.authorized {
+            if model.status == .notDetermined {
+                // 不在进页面时弹系统的权限询问：点了这一行再问
+                Button {
+                    Task { await model.requestAccess(); load() }
+                } label: {
+                    Label("显示日历里的日程", systemImage: "calendar.badge.plus").appFont(.subheadline)
+                }
+            } else if !model.authorized {
                 Text("没有日历权限：在「设置 > Ardelva > 日历」里允许「完全访问」后，这里会列出最近的日程。")
                     .appFont(.footnote).foregroundStyle(Theme.secondaryInk)
             }
@@ -398,7 +400,7 @@ struct PasteTranscriptSheet: View {
                 TextEditor(text: $text)
                     .font(.callout)
                     .padding(6)
-                    .background(Theme.codeBackground, in: RoundedRectangle(cornerRadius: 10))
+                    .background(Theme.codeBackground, in: RoundedRectangle(cornerRadius: Theme.Radius.lg))
                 if let e = errorText { Text(e).appFont(.footnote).foregroundStyle(.red) }
             }
             .padding(16)

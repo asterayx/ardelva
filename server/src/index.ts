@@ -1,4 +1,5 @@
 import { limitedBody } from "./requestLimit";
+import { limitPublic, tooLarge } from "./limits";
 import type { Proof } from "./linkAccess";
 import { openShare } from "./shares";
 import { SecretBox } from "./secure";
@@ -37,7 +38,15 @@ export default {
       return Response.json({ ok: true, service: "ardelva-agent", login: oidcEnabled(env) ? "oidc" : "token",
         ...(demo ? {demoSSO:true,revision:env.DEMO_REVISION} : {}), ...(status ? {parallelSearch:status.ready} : {}) });
     }
+    // 请求头声明的大小超限：读进内存之前就拒绝
+    const big = tooLarge(req, env);
+    if (big) return big;
     if (url.pathname === "/auth/google/callback") return googleCallback(env, url);
+    // 不用登录就能调、又值得猜的接口（兑换码、跳转码、分享链接）：按来源限速
+    if (req.method === "POST" && (url.pathname.startsWith("/auth/") || url.pathname === "/api/link/read")) {
+      const limited = limitPublic(req, env, url.pathname);
+      if (limited) return limited;
+    }
     if (url.pathname.startsWith("/auth/")) return handleAuth(req, env, url).catch((e) => authError((e as Error).message));
     if (!url.pathname.startsWith("/api/")) return new Response("Ardelva agent", { status: 404 });
     if (url.pathname === "/api/link/read" && req.method === "POST") {

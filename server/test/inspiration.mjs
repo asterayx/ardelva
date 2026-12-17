@@ -197,10 +197,13 @@ try {
   const submit = button("添加到计划");
   async function checkBar(width, href) {
     await page.setViewportSize({width, height:800});
-    await nav.locator(`a[aria-current="page"][href="${href}"]`).waitFor();
+    // 宽屏上几个入口在侧栏里，顶栏这个位置换成页面标题；窄屏上是页签
+    const lead = width >= 821 ? page.locator(".topbar .plan-title") : nav;
+    await nav.locator(`a[aria-current="page"][href="${href}"]`).waitFor({state: width >= 821 ? "attached" : "visible"});
+    await lead.waitFor();
     await input.waitFor();
     assert.equal(await page.locator(".todo-add-input").count(), 1);
-    const tabs = await nav.boundingBox();
+    const tabs = await lead.boundingBox();
     const form = await page.locator(".topbar .plan-input").boundingBox();
     assert.ok(tabs.x + tabs.width <= form.x && form.x + form.width <= width);
     assert.ok(Math.abs(tabs.y + tabs.height / 2 - form.y - form.height / 2) <= 1);
@@ -214,7 +217,7 @@ try {
   await page.getByText(/模拟识别失败/).first().waitFor();
   assert.equal(await input.inputValue(), "整理供应商清单");
   assert.equal((await tasks()).length, before+5);
-  await nav.getByRole("link", {name:"日历"}).click();
+  await page.locator('a[href="/plan/calendar"]:visible').first().click();
   await checkBar(320, "/plan/calendar");
   assert.equal(await input.inputValue(), "整理供应商清单");
   await submit.click();

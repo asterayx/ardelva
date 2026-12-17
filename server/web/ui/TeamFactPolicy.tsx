@@ -2,7 +2,7 @@ import { useState } from "react";
 import type { Entry, Item } from "../../src/org/spaceTypes";
 import { api } from "../lib/api";
 import { locale, t } from "../lib/i18n";
-import { errorText, Modal } from "./common";
+import { errorText, Modal, askConfirm } from "./common";
 
 const labels = () => ({
   fact: t("事实"), decision: t("决定"), rule: t("规则"), experience: t("经验"),
@@ -57,7 +57,7 @@ export function TeamFactPolicy({entry, choices, base, close, saved}:{
     } finally { setBusy(false); }
   };
   return <Modal title={t("记忆设置")} onClose={()=>{if(!busy)close()}} protect actions={<>
-    <button className="btn ghost" disabled={busy} onClick={()=>{if(!changed||window.confirm(t("放弃未保存的修改？")))close()}}>{t("取消")}</button>
+    <button className="btn ghost" disabled={busy} onClick={async()=>{if(!changed||await askConfirm(t("放弃未保存的修改？"),{confirm:t("放弃"),danger:true}))close()}}>{t("取消")}</button>
     <button className="btn primary" disabled={busy||!changed} onClick={save}>{t("保存")}</button>
   </>}>
     <p>{entry.title} · v{entry.rev}</p>

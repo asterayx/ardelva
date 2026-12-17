@@ -14,7 +14,8 @@ import {readFolder,type Page} from "../lib/networkFolder";
 import {DocumentAccess} from "./DocumentAccess";
 import { Link, useLocation, useSearch } from "wouter";
 import { useStore } from "../lib/store";
-import { CompanyTree, FolderItems, isResource, LocatedDocument, RoomTree, KnowledgeAsk } from "./Enterprise";
+import { CompanyTree, FolderItems, isResource, LocatedDocument, RoomTree } from "./Enterprise";
+import { KnowledgeAsk } from "./KnowledgeAsk";
 import { TeamAssistant } from "./TeamAssistant";
 import { TeamDirectory, SpaceStructure, pathName } from "./TeamDirectory";
 import { TeamActivity } from "./TeamActivity";
@@ -39,7 +40,7 @@ import { api, APIError, saveBlob } from "../lib/api";
 import { NotesAPI, useNotes } from "../lib/notes";
 import { Orgs, type MyOrgs } from "../lib/orgs";
 import { lang, t } from "../lib/i18n";
-import { TopBar, Modal, formatTime, errorText, useConfirm } from "./common";
+import { TopBar, Modal, formatTime, errorText, useConfirm, askConfirm } from "./common";
 import { post } from "../embed/bridge";
 import {
   kinds,
@@ -1532,7 +1533,7 @@ function Discussion({
       notify("");
     });
   const quoted = (id: string) => byID.get(id);
-  const dismiss=()=>{if(!busy&&(!text||window.confirm(t("放弃未保存的修改？"))))close()};
+  const dismiss=async()=>{if(!busy&&(!text||await askConfirm(t("放弃未保存的修改？"),{confirm:t("放弃"),danger:true})))close()};
   return (
     <aside ref={pane} className="discussion-pane" aria-label={t("讨论")} onKeyDown={e=>{
       if(e.key==="Escape"){e.stopPropagation();dismiss()}

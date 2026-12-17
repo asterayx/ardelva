@@ -21,6 +21,9 @@ export interface Provider {
   effort: string;
   refusalFallback: boolean;
   serverWebSearch: boolean;
+  /// Anthropic 格式的中转 / 网关也加提示缓存标记（cache_control）。官方地址总是加；别的地址默认不加，
+  /// 因为有的兼容服务不认这个字段会报 400
+  promptCache?: boolean | null;
   visionInput?: boolean | null;
   /// 由组织管理的条目（服务端叠加进来，只读，见 src/org/overlay.ts）：组织 ID 和名称。个人的条目没有这个字段
   managedBy?: { id: string; name: string } | null;
@@ -201,7 +204,8 @@ export interface ChatMessage {
   isError: boolean;
   isNote: boolean;
   fromShare?: boolean;
-  noteKind?: "max_steps";
+  /// max_steps：到了步数上限，可以回复「继续」；error：任务出错结束，可以重试（POST /conversations/:id/retry）
+  noteKind?: "max_steps" | "error";
   /// 只有可写回编辑器的完整回答才携带原始用户消息 id。
   noteEditFor?: string;
   createdTable?: { id: string; name: string };

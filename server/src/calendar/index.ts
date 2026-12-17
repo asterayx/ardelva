@@ -290,8 +290,18 @@ export class CalendarService {
     const f = this.d.fetcher ?? ((u: string, i: RequestInit) => safeFetch(u, { ...i, signal: i.signal ?? AbortSignal.timeout(60_000) }));
     const r = await f(url, { headers: { accept: "text/calendar, */*" }, redirect: "follow" });
     if (!r.ok) throw new CalDAVError(r.status === 404 || r.status === 401 || r.status === 403 ? "地址无效或已重置，请重新复制私密地址" : `HTTP ${r.status}`, r.status);
-    const text = await r.text();
-    if (text.length > 20_000_000) throw new CalDAVError("日历太大了");
+    // 边读边数：对方给一个巨大的响应时到上限就停，不先整个读进内存
+    const reader = r.body?.getReader();
+    const decoder = new TextDecoder();
+    let text = "", size = 0;
+    while (reader) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > 20_000_000) { void reader.cancel().catch(() => {}); throw new CalDAVError("日历太大了"); }
+      text += decoder.decode(value, { stream: true });
+    }
+    text += decoder.decode();
     return { text, hash: await shortHash(text) };
   }
 

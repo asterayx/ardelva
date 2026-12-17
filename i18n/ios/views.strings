@@ -526,3 +526,7 @@
 "粘贴文字或添加附件，发送后整理成行" = "Paste text or attach a file, then send to add rows.";
 "内容超过 20000 个字符，请分批添加" = "Add up to 20,000 characters at a time.";
 "网络中断，暂时无法确认是否已发送。请先查看对话记录，避免重复提交。" = "The connection dropped. Delivery is unconfirmed. Check the conversation before sending again.";
+"在这里查看和安排日程" = "See and plan your schedule here";
+"允许 Ardelva 访问日历后，这里会显示手机上的日程，也可以直接新建和修改。" = "Once Ardelva can access your calendar, your events appear here and you can add or change them.";
+"允许访问日历" = "Allow calendar access";
+"显示日历里的日程" = "Show calendar events";

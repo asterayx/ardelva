@@ -76,14 +76,16 @@ try {
   // 旧版服务器成功创建的文章，第一次查看时迁入。
   const old = uuid(), legacy = noteCall("文章/旧稿", "旧稿正文");
   await dev.api("POST", "/conversations", {id:old, title:"旧对话"});
-  await page.route("**/api/conversations/"+old, route => route.fulfill({json:{
+  const asked = [];
+  await page.route(url => url.pathname === "/api/conversations/" + old, route => (asked.push(new URL(route.request().url()).searchParams), route.fulfill({json:{
     conversation:{id:old,title:"旧对话",createdAt:1,updatedAt:2},run:null,messages:[
       {id:uuid(),role:"assistant",text:"",toolCalls:[legacy],createdAt:1},
       {id:uuid(),role:"tool",text:"已新建「文章/旧稿.md」。",toolCalls:[],toolName:legacy.name,toolCallId:legacy.id,createdAt:2},
     ],
-  }}));
+  }})));
   await page.goto(dev.base+"/c/"+old);
   await page.getByRole("link",{name:"文章/旧稿.md"}).click();
+  assert.ok(asked.length > 0 && asked.every(q => q.get("limit") === "200" && !q.has("before")), asked.join(" "));
   await page.locator(".cm-content").filter({hasText:"旧稿正文"}).first().waitFor();
   const text = await page.evaluate(async old => {
     const {NotesAPI} = await import("/web/lib/notes.ts");

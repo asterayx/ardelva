@@ -307,6 +307,7 @@ function ProviderModal({ provider, hasKey, onClose, onSave, orgId, rev }: { orgI
         <Switch label={t("显示思考摘要（adaptive thinking）")} checked={p.thinkingSummary} onChange={(v) => set("thinkingSummary", v)} />
         <Switch label={t("拒答时自动回退模型（仅官方 API）")} checked={p.refusalFallback} onChange={(v) => set("refusalFallback", v)} />
         <Switch label={t("服务端网页搜索 web_search")} checked={p.serverWebSearch} onChange={(v) => set("serverWebSearch", v)} />
+        <Switch label={t("提示缓存（中转或网关支持 cache_control 时开启）")} checked={!!p.promptCache} onChange={(v) => set("promptCache", v)} />
         <p className="hint">{t("第三方 Anthropic 兼容服务或旧模型可能不支持思考摘要、web_search 等参数，若报 400 错误请关闭。")}</p>
       </>}
     </EditModal>

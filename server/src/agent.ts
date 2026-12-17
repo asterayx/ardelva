@@ -69,6 +69,8 @@ import { CalendarService } from "./calendar";
 import { MailService } from "./mail";
 import { GoogleAuth, type GoogleFeature } from "./google/auth";
 import { langOf, localizeJSON, tr, trError, type Lang } from "./i18n";
+import { publicMessage } from "./limits";
+import { MAX_ATTACHMENT_BYTES } from "./notes/paths";
 import { UsageQueue } from "./org/usage";
 import { Membership } from "./org/membership";
 import { ORG_ID, type OrgSummary, type OrgOverlayEntry } from "./org/model";
@@ -80,6 +82,10 @@ installApiTracking();
 const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8" } });
 const fail = (error: string, status = 400) => json({ error }, status);
+
+/// 可以建立新账号的内部入口：用户 ID 来自登录回调（身份服务器确认过）或组织自己的成员表。
+/// 其余内部入口（兑换码、跳转码、退出、分享链接等）带的是还没校验的用户 ID，不能建立账号。
+const IDENTITY_VERIFIED = new Set(["/internal/session", "/internal/auth-code", "/internal/org-changed"]);
 
 /// 每个用户一个 Durable Object：保存全部数据，运行 agent 任务，维护 WebSocket 连接
 export class UserAgent extends DurableObject<Env> {
@@ -936,8 +942,43 @@ export class UserAgent extends DurableObject<Env> {
 
   private schedule() {
     if (this.pumping) { this.wake?.(); return; }
+    // 正在做后台维护（记忆整理、日历、会议转写、邮件）：alarm 同一时刻只跑一个，
+    // 等它返回的话新消息会一直停在「准备中」。这里直接开始跑任务，维护照常进行
+    if (this.maintaining) {
+      this.ctx.waitUntil(this.pumpRuns(this.alarmStart).then(async () => {
+        if (this.store.runs().some((r) => r.state === "running")) await this.ctx.storage.setAlarm(Date.now() + 500);
+      }).catch((e) => console.error("pump", e)));
+      return;
+    }
     this.alarmEnsured = true;
     this.ctx.waitUntil(this.ctx.storage.setAlarm(Date.now()));
+  }
+
+  /// 跑对话任务直到都停下（做完、等确认、等设备，或者时间片用完）。同一时刻只有一个循环，再次调用只是叫醒它
+  private maintaining = false;
+  private alarmStart = 0;
+  private pumpLoop?: Promise<void>;
+  private pumpRuns(since?: number): Promise<void> {
+    if (this.pumpLoop) { this.wake?.(); return this.pumpLoop; }
+    this.pumping = true;
+    this.runner.beginSlice(since);
+    this.pumpLoop = (async () => {
+      for (;;) {
+        try { this.runner.expireWaiting(); } catch (e) { console.error("expire", e); }
+        try { this.tasks.fireDue(); } catch (e) { console.error("tasks", e); }
+        const running = this.runner.pump();
+        if (!running.length) break;
+        const woken = new Promise<void>((r) => { this.wake = r; });
+        // 任务跑着的时候也要按时触发定时任务
+        const nextTask = this.store.nextTaskTime();
+        const wait = Math.max(1000, Math.min(60_000, (nextTask ?? Infinity) - Date.now()));
+        let timeout: ReturnType<typeof setTimeout> | undefined;
+        const timer = new Promise<void>((r) => { timeout = setTimeout(r, wait); });
+        try { await Promise.race([Promise.allSettled(running), woken, timer]); }
+        finally { if (timeout !== undefined) clearTimeout(timeout); this.wake = undefined; }
+      }
+    })().finally(() => { this.pumping = false; this.pumpLoop = undefined; });
+    return this.pumpLoop;
   }
 
   /// 让 alarm 不晚于 at（会议录音转写重试等）
@@ -992,6 +1033,21 @@ export class UserAgent extends DurableObject<Env> {
     return withApiSink(this.apiLog, () => this.onSocketMessage(ws, message));
   }
 
+  /// 账号的身份是否验证过：登录回调、有效会话、固定令牌都算。旧版本建立的账号按已有的登录资料或会话判断
+  private confirmed = false;
+  private accountConfirmed(): boolean {
+    if (!this.confirmed && this.userId) {
+      this.confirmed = this.store.getKV("account.confirmed") === "1"
+        || !!this.store.getKV("profile") || this.sessions.list().length > 0;
+    }
+    return this.confirmed;
+  }
+  private confirmAccount() {
+    if (this.confirmed || !this.userId) return;
+    this.confirmed = true;
+    if (this.store.getKV("account.confirmed") !== "1") this.store.setKV("account.confirmed", "1");
+  }
+
   /// 这次激活里是否已经确认过 alarm（用户来了：空闲时没设 alarm 的，安排一次，让 runAlarm 重新算下一件到期的事）
   private freshAccount = false;
   private alarmEnsured = false;
@@ -1007,42 +1063,34 @@ export class UserAgent extends DurableObject<Env> {
 
   private async runAlarm() {
     this.inAlarm = true;
+    this.alarmStart = Date.now();
     try { await this.runAlarmInner(); } finally { this.inAlarm = false; }
   }
 
   private async runAlarmInner() {
     if (this.demoVisitor) for (const sid of this.sessions.expired()) this.revokeSession(sid);
     if (this.usageQueue.pending()) this.ctx.waitUntil(this.flushUsage());
-    try { await this.membership.ensure(); } catch {
+    // 身份没有验证过的账号（旧版本里由未验证的请求留下的）不加入目录和默认组织
+    try { if (this.accountConfirmed()) await this.membership.ensure(); } catch {
       await this.ctx.storage.setAlarm(Date.now() + 60_000);
       return;
     }
     // 后台导出 PDF 和对话任务各跑各的（导出不用等对话跑完）
     const pdf = this.getNotes.existing()?.pdfExports?.runDue().catch((e) => console.error("pdf export", e));
-    this.pumping = true;
-    this.runner.beginSlice();
-    try {
-      for (;;) {
-        try { this.tasks.fireDue(); } catch (e) { console.error("tasks", e); }
-        const running = this.runner.pump();
-        if (!running.length) break;
-        const woken = new Promise<void>((r) => { this.wake = r; });
-        // 任务跑着的时候也要按时触发定时任务
-        const nextTask = this.store.nextTaskTime();
-        const wait = Math.max(1000, Math.min(60_000, (nextTask ?? Infinity) - Date.now()));
-        let timeout: ReturnType<typeof setTimeout> | undefined;
-        const timer = new Promise<void>((r) => { timeout = setTimeout(r, wait); });
-        try { await Promise.race([Promise.allSettled(running), woken, timer]); }
-        finally { if (timeout !== undefined) clearTimeout(timeout); this.wake = undefined; }
-      }
-    } finally {
-      this.pumping = false;
-    }
+    await this.pumpRuns();
     // 还有没跑完的（时间片到了）就马上接着跑；否则按下一件到期的事安排（定时任务、日历、邮件、记忆整理、回收站……），
     // 什么都没有就不设 alarm：空闲用户不再每小时醒一次，用户下次来时 ensureAlarm 再安排
     if (this.store.runs().some((r) => r.state === "running")) {
       await this.ctx.storage.setAlarm(Date.now() + 500);
     } else {
+      this.maintaining = true;
+      try { await this.maintain(pdf); } finally { this.maintaining = false; }
+    }
+  }
+
+  /// 后台维护：没有对话任务在跑时做。期间来的新消息由 schedule() 直接开始处理
+  private async maintain(pdf: Promise<unknown> | undefined) {
+    {
       try { await this.memory.runDue(); } catch (e) { console.error("memory derive", e); }
       try { await this.memory.consolidateIfDue(); } catch (e) { console.error("consolidate", e); }
       try { await this.getCalendar.existing()?.syncIfDue(); } catch (e) { console.error("calendar", e); }
@@ -1053,6 +1101,8 @@ export class UserAgent extends DurableObject<Env> {
       let nextNoteChats: number | null = null;
       try { nextNoteChats = this.trashStaleNoteChats(); } catch (e) { console.error("note chats", e); nextNoteChats = Date.now() + 3600_000; }
       await pdf;
+      // 上面这些做的时候来的新消息已经在跑：等它停下再安排下一次，免得 alarm 空转；时间片用完还没做完的马上接着跑
+      if (this.pumpLoop) await this.pumpLoop;
       const nextPdf = this.getNotes.existing()?.pdfExports?.nextDueAt() ?? null;
       const nextTask = this.store.nextTaskTime();
       const nextCal = this.getCalendar.existing()?.nextSyncAt() ?? null;
@@ -1066,9 +1116,8 @@ export class UserAgent extends DurableObject<Env> {
       const nextTrash = later(this.getNotes.existing()?.nextPurgeAt() ?? null);
       const nextTables = later(this.getTables.existing()?.nextPurgeAt() ?? null);
       const nextAudio = later(this.getMeetings.existing()?.nextCleanupAt() ?? null);
-      // 上面这些做的时候可能来了新消息（schedule() 把 alarm 设成了现在）：不能把它推后，否则对话一直停在「准备中」
       if (this.store.runs().some((r) => r.state === "running")) { await this.ctx.storage.setAlarm(Date.now()); return; }
-      const due = Math.min(this.demoVisitor ? this.sessions.nextExpiry() ?? Infinity : Infinity, this.usageQueue.pending() ? Date.now() + 60_000 : Infinity, nextTask ?? Infinity, nextCal ?? Infinity, nextMeeting ?? Infinity, nextMail ?? Infinity, nextMemory ?? Infinity, nextPdf ?? Infinity,
+      const due = Math.min(this.runner.nextWaitExpiry() ?? Infinity, this.demoVisitor ? this.sessions.nextExpiry() ?? Infinity : Infinity, this.usageQueue.pending() ? Date.now() + 60_000 : Infinity, nextTask ?? Infinity, nextCal ?? Infinity, nextMeeting ?? Infinity, nextMail ?? Infinity, nextMemory ?? Infinity, nextPdf ?? Infinity,
         nextMaint ?? Infinity, nextTrash ?? Infinity, nextTables ?? Infinity, nextAudio ?? Infinity, nextNoteChats ?? Infinity);
       const cur = await this.ctx.storage.getAlarm();
       if (due === Infinity) return; // 没有到期的事：不设（这期间别处设的 alarm 保留）
@@ -1241,29 +1290,44 @@ export class UserAgent extends DurableObject<Env> {
   private async handleFetch(req: Request): Promise<Response> {
     const uid = req.headers.get("x-user-id") ?? "";
     if (uid && this.userId && uid !== this.userId) return fail("用户身份不匹配", 403);
-    if (uid && !this.userId) {
+    const url = new URL(req.url);
+    const internal = url.pathname.startsWith("/internal/");
+    const sid = req.headers.get("x-session-id") ?? "";
+    // Worker 只解析令牌的格式，会话在这里才校验。x-user-id 因此可能来自从未签发过的令牌：
+    // 只有身份已经验证过的入口才能建立账号，其他请求不写入状态、不安排后台维护。
+    const trusted = internal ? IDENTITY_VERIFIED.has(url.pathname) : sid === "legacy";
+    if (uid && !this.userId && trusted) {
       this.userId = uid;
       this.store.setKV("userId", uid);
     }
-    const url = new URL(req.url);
+    // 组织的通知只说明这个用户 ID 是它的成员，不代表有人用这个账号登录过
+    if (trusted && url.pathname !== "/internal/org-changed") this.confirmAccount();
+    if (!this.userId && !internal) return fail("登录已失效，请重新登录", 401);
     // 新消息会在保存运行记录时立即安排 alarm，避免先单独写一次 5 秒后的维护闹钟。
     const sending = req.method === "POST" && /^\/api\/conversations\/[^/]+\/send$/.test(url.pathname);
     // 新账号仅查配置、组织列表或接收组织通知时，还没有任何待维护的任务。
-    if (!this.freshAccount || (url.pathname !== "/internal/org-changed" && !(req.method === "GET" &&
-        ["/api/config", "/api/orgs", "/api/ws"].includes(url.pathname)))) {
-      this.freshAccount = false;
-      if (!sending) this.ensureAlarm();
-    }
+    const maintain = () => {
+      if (!this.freshAccount || (url.pathname !== "/internal/org-changed" && !(req.method === "GET" &&
+          ["/api/config", "/api/orgs", "/api/ws"].includes(url.pathname)))) {
+        this.freshAccount = false;
+        if (!sending) this.ensureAlarm();
+      }
+    };
+    // 会话请求等校验通过后再安排维护；/internal 请求只在身份验证过的账号上安排
+    if (internal && this.accountConfirmed()) maintain();
+    let verified = false;
     try {
       // 只有 Worker 会调用（它只把 /api/* 转发进来，外部到不了 /internal）
       if (url.pathname.startsWith("/internal/")) return await this.internal(req, url.pathname);
 
       // 校验会话（Worker 已经解析过令牌；旧版固定令牌在 Worker 里校验过，会话 ID 为 legacy）
-      const sid = req.headers.get("x-session-id") ?? "";
       if (isTestSession(sid) && !this.demoVisitor) return fail("登录已失效，请重新登录",401);
       if (sid !== "legacy" && !(await this.sessions.verify(sid, req.headers.get("x-session-secret") ?? ""))) {
         return fail("登录已失效，请重新登录", 401);
       }
+      verified = true;
+      this.confirmAccount();
+      maintain();
       if (url.pathname === "/api/test-tokens" && req.method === "POST") {
         // Require a primary SSO browser session. A token cannot mint a successor.
         const issuer = this.sessions.get(sid);
@@ -1282,7 +1346,7 @@ export class UserAgent extends DurableObject<Env> {
         if (org && demoAIRequest(req.method,org[2] ?? "")) {
           const company = await call<{id:string}>(directoryStub(this.env),"/internal/demo-company",{});
           if (org[1] !== company.id) return fail("演示组织仅供查看",403);
-          return await this.localized(await this.orgProxy(req,org[1],url));
+          return await this.localized(await this.orgProxy(req,org[1],url), req);
         }
         if (/^\/api\/(me|orgs|o)(?:\/|$)/.test(url.pathname))
           return await demoRead(this.env,req,url,sid,this.userId,this.caller());
@@ -1311,16 +1375,16 @@ export class UserAgent extends DurableObject<Env> {
       if (path === "/ws") return this.acceptSocket(req, sid);
       if (path === "/speech/stream") return this.acceptSpeechStream(req, url, sid);
       const om = /^\/o\/([^/]+)(\/.*)?$/.exec(path);
-      if (om) return await this.localized(await this.orgProxy(req, om[1], url));
-      return await this.localized(await this.route(req, path, url, sid));
+      if (om) return await this.localized(await this.orgProxy(req, om[1], url), req);
+      return await this.localized(await this.route(req, path, url, sid), req);
     } catch (e) {
       // 组织、目录返回的错误（权限、邀请失效等）：原样转给客户端
-      if (e instanceof InternalError || e instanceof ReplicaError) return this.localized(fail(e.message, e.status));
+      if (e instanceof InternalError || e instanceof ReplicaError) return this.localized(fail(e.message, e.status), req);
       console.error(e);
-      return this.localized(fail((e as Error)?.message ?? String(e), 500));
+      return this.localized(fail(publicMessage(e), 500), req);
     } finally {
       // 重发、排队或请求失败时仍要安排必要的后台维护。
-      if (sending) this.ensureAlarm();
+      if (sending && verified) this.ensureAlarm();
     }
   }
 
@@ -1332,8 +1396,10 @@ export class UserAgent extends DurableObject<Env> {
 
   /// 出口翻译：英文账号的 JSON 返回里，error 字段（出错消息，以及日历、邮箱、会议、运行记录里保存的出错原因）翻译成英文。
   /// 服务里照常写中文；中文账号原样返回
-  private async localized(res: Response): Promise<Response> {
-    const lang = this.lang;
+  private async localized(res: Response, req?: Request): Promise<Response> {
+    // 网页带上它正在显示的语言（账号没设置语言时网页按浏览器语言显示，和账号里的可能不一样）；没带的客户端按账号的
+    const shown = req?.headers.get("x-ardelva-lang");
+    const lang: Lang = shown === "en" || shown === "zh" ? shown : this.lang;
     if (lang === "zh" || !(res.headers.get("content-type") ?? "").startsWith("application/json")) return res;
     const text = await res.text();
     if (!/"(error|errors|notice|lastError|degraded|reason)":/.test(text)) return new Response(text, res);
@@ -1592,10 +1658,15 @@ export class UserAgent extends DurableObject<Env> {
           const runs = new Map(this.store.runs().map((r) => [r.convId, r]));
           // ?trashed=1：回收站里的对话，带上自动清理的天数（界面上的说明用）
           const trashed = url.searchParams.get("trashed") === "1";
-          const list = this.store.conversations({ trashed }).map((c) => {
-            const last = this.store.lastMessage(c.id);
-            return { ...c, preview: last?.text.slice(0, 80) ?? "", run: runs.get(c.id) ?? null };
-          });
+          // ?limit=N[&cursor=…]：一页一页取（最近更新的在前）；不带 limit 的旧客户端仍然一次拿全部
+          const limit = Number(url.searchParams.get("limit") ?? "");
+          if (!trashed && Number.isInteger(limit) && limit > 0) {
+            const page = this.store.conversationsPage(Math.min(limit, 200), url.searchParams.get("cursor"));
+            const texts = this.store.previews(page.conversations.map((c) => c.id));
+            return json({ conversations: page.conversations.map((c) => ({ ...c, preview: texts.get(c.id) ?? "", run: runs.get(c.id) ?? null })), next: page.next });
+          }
+          const previews = this.store.previews();
+          const list = this.store.conversations({ trashed }).map((c) => ({ ...c, preview: previews.get(c.id) ?? "", run: runs.get(c.id) ?? null }));
           return json(trashed ? { days: noteChatRetentionDays(this.env), conversations: list } : list);
         }
         if (m === "POST") {
@@ -1610,7 +1681,13 @@ export class UserAgent extends DurableObject<Env> {
         const conv = this.store.conversation(id);
         if (m === "GET") {
           if (!conv) return fail("对话不存在", 404);
-          return json({ conversation: conv, messages: this.store.messages(id), run: this.store.run(id) });
+          // ?limit=N[&before=消息id]：只取最近的一页（长对话不必整个读出来）；不带 limit 的旧客户端仍然拿全部
+          const limit = Number(url.searchParams.get("limit") ?? "");
+          if (Number.isInteger(limit) && limit > 0) {
+            const page = this.store.messagesPage(id, Math.min(limit, 500), url.searchParams.get("before"));
+            return json({ conversation: conv, messages: this.runner.withLiveText(id, page.messages), run: this.store.run(id), more: page.more });
+          }
+          return json({ conversation: conv, messages: this.runner.withLiveText(id, this.store.messages(id)), run: this.store.run(id) });
         }
         if (m === "PATCH") {
           if (!conv) return fail("对话不存在", 404);
@@ -1659,6 +1736,15 @@ export class UserAgent extends DurableObject<Env> {
               && /^[0-9a-f-]{36}$/i.test(body.localLibraryId) ? body.localLibraryId : undefined;
             const r = this.runner.start(id, msg, "user", msg.context?.local ? evidence : undefined, library);
             return "error" in r ? json({ error: r.error, code: r.code }, 409) : json(r);
+          }
+          case "retry": {
+            // 和发送时一样带上这台设备的个人库身份：重跑的任务才有本机笔记工具（存进我的知识库）。
+            // 用的是现在发起重试的这台设备的库，不沿用出错那次的
+            const body = await req.json<{ localLibraryId?: string }>().catch(() => ({} as { localLibraryId?: string }));
+            const library = this.localLibrary && typeof body.localLibraryId === "string"
+              && /^[0-9a-f-]{36}$/i.test(body.localLibraryId) ? body.localLibraryId : undefined;
+            const r = this.runner.retry(id, library);
+            return "error" in r ? json({ error: r.error }, 409) : json(r);
           }
           case "cancel":
             this.runner.cancel(id);
@@ -1749,6 +1835,10 @@ export class UserAgent extends DurableObject<Env> {
         const name = seg.slice(2).join("_").replace(/[\/\\]/g, "_").slice(0, 200);
         const key = `u/${this.userId}/att/${crypto.randomUUID()}/${name}`;
         const type = req.headers.get("content-type") ?? "application/octet-stream";
+        // 直接流进存储，不经过内存；大小只能看请求头（和笔记附件同一个上限）
+        const size = Number(req.headers.get("content-length") ?? "");
+        if (!Number.isFinite(size) || size <= 0) return fail("缺少 content-length", 411);
+        if (size > MAX_ATTACHMENT_BYTES) return fail("附件超过 50 MiB", 413);
         await this.env.FILES.put(key, req.body, { httpMetadata: { contentType: type } });
         return json({ key });
       }

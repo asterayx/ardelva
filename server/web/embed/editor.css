@@ -6,7 +6,7 @@ body.embed-editor .note-editor .cm-content { min-height: 70vh; padding-bottom: 4
 body.embed-editor .note-editor .cm-editor, :root[data-reading="sans"] body.embed-editor .note-editor .cm-editor { font-size: var(--embed-size, 17px); }
 /* 只读时不显示光标 */
 body.embed-editor .note-editor .cm-editor:not(.cm-focused) .cm-cursor { display: none; }
-.embed-query { margin: 4px 0; padding: 10px 12px; border: 1px solid var(--hairline); border-radius: 10px; background: var(--card); }
+.embed-query { margin: 4px 0; padding: 10px 12px; border: 1px solid var(--hairline); border-radius: var(--r-lg); background: var(--card); }
 .embed-query .md { font-size: 0.94em; }
 :root { -webkit-touch-callout: default; }
 /* Mac：顶上的编辑栏（网页同款），随页面滚动时贴在顶上 */

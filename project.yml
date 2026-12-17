@@ -46,6 +46,16 @@ targetTemplates:
       - Ardelva/Services/WebExtractClient.swift
       - Extensions/Common
 
+schemes:
+  ArdelvaUITests:
+    build:
+      targets:
+        Ardelva: all
+        ArdelvaUITests: [test]
+    test:
+      targets:
+        - ArdelvaUITests
+
 targets:
   # 单元测试：和服务器共用的对照用例（server/test/fixtures，打进测试包的 fixtures 文件夹），在模拟器上跑
   ArdelvaTests:
@@ -61,6 +71,20 @@ targets:
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
+
+  # 界面走查：在模拟器里登录测试服务器，按步骤点按、截图（见 ArdelvaUITests/WalkthroughTests.swift）。
+  # 不在 Ardelva 的 scheme 里，平时编译、测试都不带它；要跑时用下面的 ArdelvaUITests scheme
+  ArdelvaUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: ArdelvaUITests
+    dependencies:
+      - target: Ardelva
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: Ardelva
 
   Ardelva:
     type: application
@@ -95,6 +119,8 @@ targets:
       - target: ShareExtension
         platformFilter: iOS
       - target: TranslateExtension
+        platformFilter: iOS
+      - target: WidgetsExtension
         platformFilter: iOS
       - package: SwiftMarkdown
         product: Markdown
@@ -264,6 +290,30 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.ardelva.app.translate
+        APPLICATION_EXTENSION_API_ONLY: YES
+
+  # 桌面小组件：今天的待办、常用入口。只读主 App 写在 App Group 里的一小份数据（Ardelva/Shared/WidgetSnapshot.swift），不联网
+  WidgetsExtension:
+    type: app-extension
+    platform: iOS
+    sources:
+      - Extensions/Widgets
+      - path: Ardelva/Shared/WidgetSnapshot.swift
+      - path: Ardelva/Shared/AppGroup.swift
+    entitlements:
+      path: Extensions/Widgets/WidgetsExtension.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.com.ardelva.app
+    info:
+      path: Extensions/Widgets/Info.plist
+      properties:
+        CFBundleDisplayName: Ardelva
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.ardelva.app.widgets
         APPLICATION_EXTENSION_API_ONLY: YES
 
   # Mac 录音助手（菜单栏小工具，macOS 14.4+）：桌面版会议软件开会时，麦克风记成「我」、电脑播放的声音

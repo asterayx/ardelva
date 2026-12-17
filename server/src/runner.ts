@@ -1,6 +1,7 @@
 import { isChatUpload, uploadKey } from "./attach/keys";
 import type { SandboxHandle } from "./tools/sandbox";
 import { preferredSearch } from "./tools/parallel";
+import { stepRetryable } from "./llm/core";
 import { inputBudget } from "./llm/budget";
 import { DIRECT_IMAGE_LIMIT } from "./llm/pages";
 import { completeAnswer } from "./llm/ending";
@@ -25,6 +26,7 @@ import { finishPdfDraft } from "./tools/files";
 import { defaultExaSearchTool } from "./tools/search";
 import { bytesToBase64 } from "./secure";
 import { langOf, tr, trError } from "./i18n";
+import { retryPlan } from "./retry";
 
 /// 运行器需要的宿主能力（由 Durable Object 提供）
 export interface RunHost {
@@ -185,10 +187,45 @@ export class Runner {
     return { ok: true };
   }
 
+  /// 上一次任务出错结束后，从最后一条用户消息重新开始，不新增用户消息
+  retry(convId: string, localLibraryId?: string): { ok: true } | { error: string } {
+    if (this.store.run(convId)) return { error: this.t("这个对话已经有任务在进行") };
+    const msgs = this.store.messages(convId);
+    const plan = retryPlan(msgs);
+    if (plan.kind === "none") return { error: this.t("没有可以重试的任务") };
+    // 绑定了文档版本、表格选区或本机内容的提问要带着最新的版本重新发送
+    if (plan.kind === "resend") return { error: this.t("请重新发送这条消息") };
+    const user = plan.user, at = msgs.indexOf(user);
+    for (const messageId of plan.remove) {
+      this.store.deleteMessage(messageId);
+      this.h.emit({ type: "message_deleted", convId, messageId });
+    }
+    const logId = crypto.randomUUID().toUpperCase();
+    const trigger = user.origin === "scheduled" ? "scheduled" : "user";
+    const run: RunRecord = {
+      budgetTurn: { id: user.id },
+      // 出错前这一轮可能已经读过外部内容：按读过处理，有副作用的工具仍要确认
+      convId, localLibraryId, state: "running", step: 0, tainted: !!this.store.conversation(convId)?.imported || msgs.slice(at).some((m) => m.role === "tool"),
+      status: this.t("准备中…"), pending: [], calls: [], results: {}, updatedAt: Date.now(), logId, trigger,
+    };
+    this.store.saveRun(run);
+    this.store.saveRunLog({
+      id: logId, convId, trigger, model: this.currentProvider()?.model ?? "", startedAt: Date.now(), endedAt: null,
+      status: "running", steps: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, firstTokenMs: null,
+      llmMs: 0, toolMs: 0, error: null, stepDetails: [],
+    });
+    this.h.emit({ type: "run", convId, run });
+    this.toolCache.delete(convId);
+    this.h.schedule();
+    return { ok: true };
+  }
+
   cancel(convId: string) {
     const a = this.active.get(convId);
     a?.abort.abort(new Error("cancelled"));
     for (const [id, x] of this.inflight) if (x.convId === convId) { x.abort.abort(new Error("cancelled")); this.inflight.delete(id); }
+    // 取消不经过 finish()：流式的那份在这里放掉
+    this.live.delete(convId);
     const run = this.store.run(convId);
     if (run) {
       // 已经拿到的结果照常写入；没有结果的调用由 prepare() 补「已取消」
@@ -299,6 +336,32 @@ export class Runner {
     }
   }
 
+  /// 定时触发的任务没有人在场：等确认或等设备超过 SCHEDULED_WAIT_MS 就不再等，
+  /// 把没有结果的调用记为未执行，让模型收尾。否则任务一直挂着，同一个定时任务之后每次都被跳过
+  expireWaiting(now = Date.now()) {
+    for (const run of this.store.runs()) {
+      if (run.trigger !== "scheduled" || run.state === "running" || !run.pending.length) continue;
+      if (now - run.updatedAt < SCHEDULED_WAIT_MS) continue;
+      for (const p of run.pending) {
+        run.results[p.callId] = { text: p.kind === "approval" ? UNCONFIRMED : DEVICE_AWAY, isError: true };
+        this.logTool(run, p.name, p.kind === "approval" ? "server" : "client", this.elapsed(p.callId), true);
+      }
+      run.pending = [];
+      this.afterPendingChange(run);
+    }
+  }
+
+  /// 最早什么时候有定时任务等到期限（给 alarm 安排唤醒时间）
+  nextWaitExpiry(): number | null {
+    let next: number | null = null;
+    for (const run of this.store.runs()) {
+      if (run.trigger !== "scheduled" || run.state === "running" || !run.pending.length) continue;
+      const at = run.updatedAt + SCHEDULED_WAIT_MS;
+      if (next === null || at < next) next = at;
+    }
+    return next;
+  }
+
   // MARK: 驱动（在 alarm 里调用）
 
   /// 启动所有需要运行、但不在内存里的任务；返回当前在跑的任务
@@ -324,7 +387,8 @@ export class Runner {
     return [...this.active.values()].map((a) => a.promise);
   }
 
-  beginSlice() { this.sliceDeadline = Date.now() + SLICE_MS; }
+  /// since：这次激活（alarm）开始的时间。中途才开始跑的任务也要在同一个时间片内让出
+  beginSlice(since = Date.now()) { this.sliceDeadline = since + SLICE_MS; }
 
   /// 进程重启后恢复：上一步里服务端工具执行到一半的，记为中断（不自动重试，避免重复产生副作用）
   private recover(run: RunRecord) {
@@ -452,6 +516,7 @@ export class Runner {
     const canReadUploads = withoutUploads.length !== specs.length;
     let hasUploads = canReadUploads && uploads.size > 0;
 
+    let stepRetries = 0;
     for (;;) {
       if (signal.aborted) return;
       run = this.store.run(convId);
@@ -488,7 +553,9 @@ export class Runner {
       this.store.upsertMessage(convId, placeholder);
       this.h.emit({ type: "message", convId, message: placeholder });
 
+      this.live.delete(convId);
       let result: LLMResult;
+      let progressAt = 0;
       let streamed = "";
       let thought = 0;
       const t0 = Date.now();
@@ -503,18 +570,38 @@ export class Runner {
               : done === total ? `图片识别完成（${done}/${total}），思考中…`
               : `已识别 ${done}/${total} 张图片…`);
           },
+          // 模型在写工具参数（整篇笔记、文件内容）时没有文字输出：每秒更新一次「正在撰写…（已写 N 字）」，
+          // 不然用户几十秒只看到「思考中…」
+          onToolProgress: (_name, chars) => {
+            if (!run || signal.aborted || chars < 400 || Date.now() - progressAt < 1000) return;
+            progressAt = Date.now();
+            this.setStatus(run, `正在撰写内容（已写 ${Math.round(chars / 100) * 100} 字）…`);
+          },
           onDelta: (d) => {
             if (firstToken === null) firstToken = Date.now() - t0;
             // at：这段文字之前已经输出了多少（客户端中途连上或漏了一段时据此判断能不能接上）
             const at = d.kind === "text" ? streamed.length : thought;
-            if (d.kind === "text") streamed += d.text;
+            if (d.kind === "text") { streamed += d.text; if (!signal.aborted) this.live.set(convId, { messageId: placeholder.id, text: streamed }); }
             else thought += d.text.length;
             this.h.emit({ type: "delta", convId, messageId: placeholder.id, [d.kind === "text" ? "text" : "reasoning"]: d.text, at }, false);
           },
         }, trig?.context?.output && trig.context.output !== "answer" ? "" : trig?.text), (r) => `首字 ${firstToken ?? "—"}ms，输出 ${r.usage?.output ?? "?"} tokens${r.toolCalls.length ? `，调用 ${r.toolCalls.length} 个工具` : ""}`);
       } catch (e) {
+        // 这一步不再往外流了：流到一半的文字不留在内存里（下面该存的会存进库）
+        this.dropLive(convId, placeholder.id);
         // 对话已经被删掉（删除时会中断任务）：什么都不写，免得留下没有对话的消息
         if (signal.aborted && !this.store.conversation(convId)) return;
+        // 输出途中断开、服务过载：这一步还没有执行任何工具，整步重发不会重复副作用。
+        // 已经显示的半截文字撤掉，重发后重新输出
+        if (!signal.aborted && stepRetries < STEP_RETRIES && stepRetryable(e, firstToken !== null)) {
+          stepRetries += 1;
+          this.store.deleteMessage(placeholder.id);
+          this.h.emit({ type: "message_deleted", convId, messageId: placeholder.id });
+          this.logStep(convId, provider, t0, firstToken, null, effort);
+          this.setStatus(run, `连接中断，正在重试（${stepRetries}/${STEP_RETRIES}）…`);
+          try { await abortableSleep(1500 * stepRetries, signal); } catch { return; }
+          continue;
+        }
         // 中断时保留已经输出的文字（按普通文本保存，下次回传不带原始 blocks）
         if (streamed) {
           const partial = { ...placeholder, isError:true, text: streamed, sourceFormat: null };
@@ -526,9 +613,10 @@ export class Runner {
         }
         if (signal.aborted) return;
         this.logStep(convId, provider, t0, firstToken, null, effort);
-        this.note(convId, `请求失败：${(e as Error)?.message ?? e}`);
+        this.note(convId, `请求失败：${(e as Error)?.message ?? e}`, "error");
         return this.finish(convId, "error", String((e as Error)?.message ?? e));
       }
+      stepRetries = 0;
       this.logStep(convId, provider, t0, firstToken ?? (Date.now() - t0), result, effort);
 
       const msg: ChatMessage = {
@@ -544,6 +632,8 @@ export class Runner {
         sourceFormat: provider.format,
       };
       this.store.upsertMessage(convId, msg);
+      // 这一步的回复已经存进库：内存里流式的那份不用留了（之后等工具确认、取消都不经过上面的出错路径）
+      this.dropLive(convId, placeholder.id);
       this.h.emit({ type: "message", convId, message: msg });
       if (result.notice) this.note(convId, result.notice);
 
@@ -768,6 +858,8 @@ export class Runner {
     this.store.deleteRun(convId);
     this.deviceInputs.delete(convId);
     this.toolCache.delete(convId);
+    // 任务结束（完成、出错、取消）：回复已经存进库，内存里那份整段文字放掉
+    this.live.delete(convId);
     // 结束时恰好还有排队消息（出错等情况）：照常写入对话，不丢失
     this.appendQueued(convId);
     this.h.emit({ type: "run", convId, run: null });
@@ -957,7 +1049,7 @@ export class Runner {
   /// 动态内容在每条用户消息前的 <context> 里
   private async systemPrompt(convId: string, hasTools: boolean, hasUploads = false, canCreateTable = false): Promise<string> {
     const en = this.config.settings.language === "en";
-    let s = en ? this.systemPromptEN() : `你是 Ardelva，用户的个人助理 agent，运行在云端，用户通过 iPhone 和你对话。你帮助用户完成日常任务：查询信息、安排日程、管理提醒、调用各种在线服务等。
+    let s = en ? this.systemPromptEN() : `你是 Ardelva，用户的个人助理 agent，运行在云端，用户通过 App 或网页和你对话。你帮助用户完成日常任务：查询信息、安排日程、管理提醒、调用各种在线服务等。
 
 工作方式：
 - 需要实时或外部信息时，主动使用工具获取，不要编造。
@@ -1062,11 +1154,11 @@ Time zone: ${this.timeZone()}`;
 
   /// 组装发给模型的历史：摘要之后的消息；超出预算时把较早部分压缩成摘要
   private async context(convId: string, provider: Provider, signal: AbortSignal, triggerId?: string): Promise<ChatMessage[]> {
-    const budget = Math.min(inputBudget(provider), Math.max(8000, this.config.settings.contextTokens ?? 60000));
+    const budget = contextBudget(provider, this.config.settings.contextTokens);
     let sum = this.store.summary(convId);
     let rows = this.store.indexedMessages(convId, sum.upto);
     let history = prepare(rows.map((r) => r.message));
-    if (estimateTokens(history) <= budget) return shrinkOldToolResults(history);
+    if (estimateTokens(history) <= budget) return shrinkOldToolResults(history, budget);
 
     // 压缩：保留最近约 40% 预算的消息（在用户消息处切开，保证工具调用和结果成对）
     const run = this.store.run(convId);
@@ -1099,7 +1191,7 @@ Time zone: ${this.timeZone()}`;
         history = prepare(rows.slice(cut).map((r) => r.message));
       }
     }
-    return shrinkOldToolResults(history);
+    return shrinkOldToolResults(history, budget);
   }
 
   private async summarize(previous: string | null, msgs: ChatMessage[], signal: AbortSignal): Promise<string> {
@@ -1176,6 +1268,25 @@ Time zone: ${this.timeZone()}`;
 
   // MARK: 小工具
 
+  /// 这一步已经流出、还没落库的文字（流式增量不存库）。中途才连上的客户端（刷新、换设备、从后台回来）
+  /// 取对话时用它填上占位消息，后面的增量按 at 接着往下接，不用对着空气泡等到这一步结束
+  private live = new Map<string, { messageId: string; text: string }>();
+  /// 只放掉这一步自己的那份：晚到的旧一步不会把新一步的清掉
+  private dropLive(convId: string, messageId: string) {
+    if (this.live.get(convId)?.messageId === messageId) this.live.delete(convId);
+  }
+  /// 内存里还留着几个对话的流式文字（测试用：任务结束后应该是 0）
+  get liveCount(): number { return this.live.size; }
+  withLiveText(convId: string, messages: ChatMessage[]): ChatMessage[] {
+    const l = this.live.get(convId);
+    if (!l || !this.store.run(convId)) return messages;
+    const i = messages.findIndex((m) => m.id === l.messageId);
+    if (i < 0 || messages[i].text) return messages;
+    const out = messages.slice();
+    out[i] = { ...messages[i], text: l.text };
+    return out;
+  }
+
   private setStatus(run: RunRecord, status: string) {
     status = this.trE(status);
     if (run.status === status) return;
@@ -1191,6 +1302,27 @@ Time zone: ${this.timeZone()}`;
     this.h.emit({ type: "message", convId, message: m });
   }
 }
+
+/// 定时任务等确认、等设备最多等多久
+/// 历史超过多少 token 就把较早的部分压成摘要。用户在设置里填了就用填的；
+/// 没填时：模型窗口写明了的取可用输入的一半（6 万到 20 万之间），大窗口模型不必在 6 万处就丢细节；
+/// 窗口没写明的仍是 6 万。任何情况下不超过模型能接受的输入
+export function contextBudget(provider: Provider, setting?: number | null): number {
+  const input = inputBudget(provider);
+  const auto = provider.contextWindow ? Math.min(200_000, Math.max(60_000, Math.floor(input / 2))) : 60_000;
+  return Math.min(input, Math.max(8000, setting || auto));
+}
+
+export const SCHEDULED_WAIT_MS = 30 * 60_000;
+const UNCONFIRMED = "这是定时任务，等了 30 分钟没有人确认，这个操作没有执行。不要再尝试，在回复里说明哪件事没有做、需要用户回来后自己确认。";
+const DEVICE_AWAY = "这是定时任务，等了 30 分钟用户的设备一直不在线，这个操作没有执行。不要再尝试，在回复里说明哪件事没有做。";
+
+/// 一步模型请求失败后最多整步重发几次
+const STEP_RETRIES = 2;
+const abortableSleep = (ms: number, signal: AbortSignal) => new Promise<void>((resolve, reject) => {
+  const t = setTimeout(resolve, ms);
+  signal.addEventListener("abort", () => { clearTimeout(t); reject(new Error("aborted")); }, { once: true });
+});
 
 /// 工具要交给客户端执行；args 有值时换用这份参数
 class Delegated { constructor(public args?: Record<string, unknown>) {} }
@@ -1269,16 +1401,25 @@ export function estimateTokens(msgs: ChatMessage[]): number {
   return n;
 }
 
-/// 较早步骤的工具结果只保留开头（最近两步的完整保留）
-function shrinkOldToolResults(history: ChatMessage[]): ChatMessage[] {
+const TOOL_RESULT_KEEP = 2000;
+const shortResult = (m: ChatMessage): ChatMessage =>
+  ({ ...m, text: m.text.slice(0, TOOL_RESULT_KEEP) + `\n…[较早的工具结果已截断，原长度 ${m.text.length} 字符]` });
+
+/// 以前各轮的工具结果只保留开头；当前这一轮（最后一条用户消息之后）的完整保留。
+/// 这样同一轮的工具循环里，已经发给模型的内容不会再变，服务商的前缀缓存每一步都能命中；
+/// 只有当前这一轮自己就超出预算时，才退回到「只完整保留最近两步」。
+export function shrinkOldToolResults(history: ChatMessage[], budget = Infinity): ChatMessage[] {
+  let turn = 0;
+  for (let i = history.length - 1; i >= 0; i--) {
+    if (history[i].role === "user" && !history[i].isNote) { turn = i; break; }
+  }
+  const out = history.map((m, i) => (i < turn && m.role === "tool" && m.text.length > TOOL_RESULT_KEEP ? shortResult(m) : m));
+  if (estimateTokens(out) <= budget) return out;
   let assistantSeen = 0;
-  const out = [...history];
-  for (let i = out.length - 1; i >= 0; i--) {
+  for (let i = out.length - 1; i >= turn; i--) {
     const m = out[i];
     if (m.role === "assistant") assistantSeen++;
-    if (m.role === "tool" && assistantSeen >= 2 && m.text.length > 2000) {
-      out[i] = { ...m, text: m.text.slice(0, 2000) + `\n…[较早的工具结果已截断，原长度 ${m.text.length} 字符]` };
-    }
+    if (m.role === "tool" && assistantSeen >= 2 && m.text.length > TOOL_RESULT_KEEP) out[i] = shortResult(m);
   }
   return out;
 }

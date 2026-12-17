@@ -17,11 +17,13 @@ export class AnthropicClient implements LLMClient {
   async complete(o: CompleteOptions): Promise<LLMResult> {
     const p = this.p;
     const official = isOfficialAnthropic(p);
+    // 提示缓存：官方地址总是开；中转、网关由用户在模型设置里打开（多步任务每一步都能少付前缀的钱）
+    const cache = official || p.promptCache === true;
     const stream = p.stream && !o.noStream;
     const settings: Record<string, any> = { model: p.model, max_tokens: p.maxTokens || 16000 };
     // 官方 API 开启提示词缓存：系统提示词、工具定义和对话前缀都能命中缓存，长对话延迟和费用明显下降
     if (o.system) {
-      settings.system = official ? [{ type: "text", text: o.system, cache_control: { type: "ephemeral" } }] : o.system;
+      settings.system = cache ? [{ type: "text", text: o.system, cache_control: { type: "ephemeral" } }] : o.system;
     }
     const tools: Block[] = o.tools.map((t) => {
       const d: Block = { name: t.name, description: t.description, input_schema: t.schema };
@@ -29,7 +31,7 @@ export class AnthropicClient implements LLMClient {
       return d;
     });
     if (p.serverWebSearch) tools.push({ type: "web_search_20260209", name: "web_search" });
-    if (official && tools.length) tools[tools.length - 1].cache_control = { type: "ephemeral" };
+    if (cache && tools.length) tools[tools.length - 1].cache_control = { type: "ephemeral" };
     if (tools.length) settings.tools = tools;
 
     if (p.thinkingSummary) settings.thinking = { type: "adaptive", display: "summarized" };
@@ -44,7 +46,7 @@ export class AnthropicClient implements LLMClient {
 
     const body = fitRequest(p, o.messages, o.budgetTurn, history => {
       const messages = convert(history, o.attachments ?? emptyAttachmentCache);
-      if (official) markLastForCache(messages);
+      if (cache) markLastForCache(messages);
       return { ...settings, messages };
     });
     const headers = providerHeaders(p, this.apiKey);
@@ -97,6 +99,7 @@ export class AnthropicClient implements LLMClient {
               break;
             case "input_json_delta":
               partial.set(idx, (partial.get(idx) ?? "") + (d.partial_json ?? ""));
+              if (typeof b.name === "string") o.onToolProgress?.(b.name, partial.get(idx)!.length);
               break;
             case "citations_delta":
               if (d.citation) (b.citations ??= []).push(d.citation);

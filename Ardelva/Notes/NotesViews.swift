@@ -185,6 +185,9 @@ struct NotesFolderView: View {
     @Environment(NotesStore.self) private var notes
     @Environment(CloudSession.self) private var cloud
     @State private var query = ""
+    /// 上一次查到的结果和它对应的搜索词（见 searchResults）
+    @State private var searchHits: [NotesStore.SearchHit] = []
+    @State private var searchedQuery = ""
     @State private var prompt: NamePrompt?
     @State private var errorText: String?
     @State private var pickingDocs = false
@@ -289,9 +292,16 @@ struct NotesFolderView: View {
             guard case .success(let urls) = r, !urls.isEmpty else { return }
             importDocs(urls)
         }
+        // 把文件拖到文档列表上：Markdown 直接存进个人知识库并打开，别的文档交给服务器转成笔记
+        .fileDrop(String(localized: "松开后存入个人知识库")) { urls in
+            let markdown = urls.filter(ExternalNotes.accepts)
+            let others = urls.filter { !ExternalNotes.accepts($0) }
+            if !others.isEmpty { importDocs(others) }
+            ExternalNotes.open(markdown, notes: notes, cloud: cloud)
+        }
         .overlay(alignment: .bottom) {
             if let msg = importStatus {
-                Text(msg).appFont(.footnote).padding(.horizontal, 14).padding(.vertical, 9)
+                Text(msg).appFont(.footnote).padding(.horizontal, 14).padding(.vertical, 10)
                     .background(.regularMaterial, in: Capsule()).padding(.bottom, 24)
                     .onTapGesture { importStatus = nil }
             }
@@ -355,9 +365,18 @@ struct NotesFolderView: View {
     }
 
     @ViewBuilder private var searchResults: some View {
-        let hits = selectedOrg == nil ? notes.search(query) : []
+        // 搜索要读全库正文：停手 0.25 秒后查一次并记下结果，不在每次重画（每敲一个字好几次）时都读一遍
+        let hits = selectedOrg == nil ? searchHits : []
         LibrarySearchMatches(query: query, org: selectedOrg) { path.append(.tables($0)) }.id(selectedOrg)
-        if selectedOrg == nil && hits.isEmpty { Text("个人笔记中没有匹配项").foregroundStyle(Theme.tertiaryInk) }
+            .task(id: query) {
+                try? await Task.sleep(for: .milliseconds(250))
+                guard !Task.isCancelled else { return }
+                let hits = await notes.search(query)
+                guard !Task.isCancelled else { return }
+                searchHits = hits
+                searchedQuery = query
+            }
+        if selectedOrg == nil && hits.isEmpty && searchedQuery == query { Text("个人笔记中没有匹配项").foregroundStyle(Theme.tertiaryInk) }
         ForEach(hits) { h in
             Button { open(h.path) } label: {
                 VStack(alignment: .leading, spacing: 3) {
@@ -1302,7 +1321,7 @@ struct NoteDetailView: View {
             }
         }
         .task(id: path) { await MeetingStore.shared.refresh() }
-        .background(Color(.systemBackground))
+        .background(Theme.canvas)
         .navigationTitle(NotePaths.baseName(path))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -1509,6 +1528,11 @@ struct NoteDetailView: View {
             openWritingTemplate()
         }
         .onChange(of: switchTo) { _, p in if let p { switchNote(to: p) } }
+        // 阅读状态按笔记记着（这次打开 App 期间）：切到别的页面再回来，这一页会重建，不能又变回编辑
+        .onChange(of: reading) { _, on in
+            guard !detached else { return }
+            if on { notes.pendingReading.insert(path) } else { notes.pendingReading.remove(path) }
+        }
         .onChange(of: text) { scheduleSave() }
         // 同步改写了这篇（别处的修改、合并结果）：没有未保存的修改时重新载入；
         // 有还没保存的修改时按行合并（合不了就先留着编辑器里的，不覆盖正在写的内容）
@@ -1617,6 +1641,7 @@ struct NoteDetailView: View {
     /// 打开时要跳到的位置（搜索结果、链接、光标）
     private func takePending() {
         guard !detached else { return }
+        if notes.pendingReading.contains(path) { reading = true }
         if let sub = notes.pendingJump.removeValue(forKey: path) {
             reading = false
             jump = NoteJump(target: .sub(sub), n: (jump?.n ?? 0) + 1)
@@ -1864,7 +1889,7 @@ struct NoteDetailView: View {
                     .accessibilityLabel(String(localized: "关闭"))
             }
             .padding(.horizontal, 16).padding(.vertical, 12)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Theme.Radius.xl))
             .padding(.horizontal, 16).padding(.bottom, 12)
             .transition(.move(edge: .bottom).combined(with: .opacity))
         } else if let e = aiEdit {
@@ -1880,7 +1905,7 @@ struct NoteDetailView: View {
                 }.bold()
             }
             .padding(.horizontal, 16).padding(.vertical, 12)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Theme.Radius.xl))
             .padding(.horizontal, 16).padding(.bottom, 12)
             .transition(.move(edge: .bottom).combined(with: .opacity))
             .task(id: e.id) {
@@ -1891,7 +1916,7 @@ struct NoteDetailView: View {
             Text(pdfNotice)
                 .appFont(.subheadline)
                 .padding(.horizontal, 16).padding(.vertical, 12)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Theme.Radius.xl))
                 .padding(.horizontal, 16).padding(.bottom, 12)
                 .onTapGesture { self.pdfNotice = nil }
                 .task(id: pdfNotice) {
@@ -2246,12 +2271,16 @@ struct BacklinksSheet: View {
     let path: String
     var onOpen: (String) -> Void
     @Environment(NotesStore.self) private var notes
+    /// 后台查出来的结果；nil 是还在查
+    @State private var found: [NotesStore.Backlink]?
 
     var body: some View {
         NavigationStack {
-            let links = notes.backlinks(to: path)
+            let links = found ?? []
             List {
-                if links.isEmpty {
+                if found == nil {
+                    ProgressView().frame(maxWidth: .infinity)
+                } else if links.isEmpty {
                     Text(path.lowercased().hasSuffix(".md")
                          ? String(localized: "还没有其他笔记链接到这里。在别的笔记里写 [[\(NotePaths.baseName(path))]] 就会出现在这里。")
                          : String(localized: "还没有笔记引用这个附件。在笔记里写 [[\((path as NSString).lastPathComponent)]] 或 ![[\((path as NSString).lastPathComponent)]] 就会出现在这里。"))
@@ -2268,6 +2297,7 @@ struct BacklinksSheet: View {
             }
             .navigationTitle("反向链接")
             .navigationBarTitleDisplayMode(.inline)
+            .task(id: path) { found = await notes.backlinks(to: path) }
         }
     }
 }
@@ -2641,7 +2671,7 @@ struct ConflictCopiesBar: View {
                                 }
                             }
                             .appFont(.footnote).frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(8).background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
+                            .padding(8).background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: Theme.Radius.md))
                         }
                     }
                 }

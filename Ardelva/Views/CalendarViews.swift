@@ -56,17 +56,22 @@ final class CalendarAgendaModel {
 
     var authorized: Bool { status == .fullAccess }
 
+    /// 进页面时不主动弹系统的权限询问：先在页面上说明用途，用户点了「允许访问日历」再问（requestAccess）
     func start() async {
-        if status == .notDetermined {
-            _ = try? await store.requestFullAccessToEvents()
-            status = EKEventStore.authorizationStatus(for: .event)
-        }
+        status = EKEventStore.authorizationStatus(for: .event)
         if observer == nil {
             // 在别处（系统日历、同步）改了也跟着刷新
             observer = NotificationCenter.default.addObserver(forName: .EKEventStoreChanged, object: store, queue: .main) { [weak self] _ in
                 Task { @MainActor in self?.reload() }
             }
         }
+        reload()
+    }
+
+    /// 用户点了「允许访问日历」：这时才弹系统的询问
+    func requestAccess() async {
+        _ = try? await store.requestFullAccessToEvents()
+        status = EKEventStore.authorizationStatus(for: .event)
         reload()
     }
 
@@ -173,7 +178,7 @@ struct CalendarAgendaView: View {
             case .fullAccess:
                 if wide { wideContent } else { content }
             case .notDetermined:
-                ProgressView()
+                ask
             default:
                 denied
             }
@@ -488,9 +493,23 @@ struct CalendarAgendaView: View {
         do { try f() } catch { errorText = error.localizedDescription }
     }
 
+    /// 还没问过权限：先说明用途，点了按钮再弹系统的询问
+    private var ask: some View {
+        VStack(spacing: 14) {
+            Image(systemName: "calendar").iconFont(.hero).foregroundStyle(.secondary)
+            Text("在这里查看和安排日程").appFont(.headline)
+            Text("允许 Ardelva 访问日历后，这里会显示手机上的日程，也可以直接新建和修改。")
+                .appFont(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            Button("允许访问日历") { Task { await model.requestAccess() } }
+                .buttonStyle(.borderedProminent)
+        }
+        .padding(32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
     private var denied: some View {
         VStack(spacing: 14) {
-            Image(systemName: "calendar.badge.exclamationmark").font(.system(size: 40)).foregroundStyle(.secondary)
+            Image(systemName: "calendar.badge.exclamationmark").iconFont(.hero).foregroundStyle(.secondary)
             Text("没有日历权限").appFont(.headline)
             Text("到 设置 > 隐私与安全性 > 日历 里允许 Ardelva「完全访问」，这里就能看到手机上的所有日历。")
                 .appFont(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
@@ -500,6 +519,8 @@ struct CalendarAgendaView: View {
             .buttonStyle(.borderedProminent)
         }
         .padding(32)
+        // 占满整页：不然页面顶上的输入框会跟着这块说明一起被挤到屏幕中间
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
@@ -719,7 +740,7 @@ private struct TaskChip: View {
         .appFont(.caption)
         .foregroundStyle(Color.orange)
         .padding(.horizontal, 5).padding(.vertical, 2)
-        .background(Color.orange.opacity(hovering ? 0.22 : 0.12), in: RoundedRectangle(cornerRadius: 4))
+        .background(Color.orange.opacity(hovering ? 0.22 : 0.12), in: RoundedRectangle(cornerRadius: Theme.Radius.xs))
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
         .onTapGesture(count: 2, perform: onOpen)
@@ -1045,13 +1066,13 @@ private struct EventBlock: View {
         .padding(.horizontal, 5).padding(.vertical, compact ? 1 : 3)
         .frame(maxWidth: .infinity, maxHeight: compact && event.isAllDay ? nil : CGFloat.infinity, alignment: .topLeading)
         .background {
-            RoundedRectangle(cornerRadius: 4).fill(selected ? c.opacity(0.45) : c.opacity(hovering ? 0.3 : 0.18))
+            RoundedRectangle(cornerRadius: Theme.Radius.xs).fill(selected ? c.opacity(0.45) : c.opacity(hovering ? 0.3 : 0.18))
         }
         .overlay(alignment: .leading) {
             UnevenRoundedRectangle(topLeadingRadius: 4, bottomLeadingRadius: 4).fill(c).frame(width: 3)
         }
-        .overlay { if selected { RoundedRectangle(cornerRadius: 4).stroke(c, lineWidth: 1) } }
-        .clipShape(RoundedRectangle(cornerRadius: 4))
+        .overlay { if selected { RoundedRectangle(cornerRadius: Theme.Radius.xs).stroke(c, lineWidth: 1) } }
+        .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.xs))
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
         .onTapGesture(perform: onOpen)
@@ -1149,7 +1170,7 @@ private struct MonthBoard: View {
                 }
                 ForEach(shownTasks) { t in
                     HStack(spacing: 3) {
-                        Image(systemName: "circle").font(.system(size: 8)).onTapGesture { onToggle(t) }
+                        Image(systemName: "circle").iconFont(.xxs).onTapGesture { onToggle(t) }
                         Text(TodoRow.plain(t.text)).lineLimit(1)
                     }
                     .appFont(.caption2)

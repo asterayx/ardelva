@@ -1,13 +1,14 @@
+import { retryPlan } from "../../src/retry";
 import { ComposerInput, ComposerSend } from "./ComposerInput";
 import { ShareDialog } from "./LinkSharing";
 import { Link2 } from "lucide-react";
-import { Fragment, useImperativeHandle, type Ref, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Component, Fragment, useImperativeHandle, type Ref, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useCopyFeedback } from "../lib/useCopyFeedback";
 import { draftSlot } from "../lib/drafts";
 import { HtmlCard, isHtmlFile } from "./HtmlPreview";
 import { Link, useLocation } from "wouter";
 import {
-  Table2, ArrowDown, Square, Plus, ChevronRight, ChevronDown, Info, AlarmClock, FileText, Download, X, Loader2,
+  Table2, ArrowDown, Square, Plus, ChevronRight, ChevronDown, Info, CircleAlert, AlarmClock, FileText, Download, X, Loader2,
   MoreHorizontal, Pencil, Trash2, ShieldCheck, Smartphone, NotebookPen, Copy, Check, TextCursorInput,
 } from "lucide-react";
 import { MicButton, voiceStatus } from "./Voice";
@@ -26,7 +27,7 @@ import { SaveToNote } from "./notes/SaveToNote";
 import { NotesAPI, type NoteMeta } from "../lib/notes";
 import { ClipContext } from "../lib/clipContext";
 import { clipFile, clipLabel } from "../lib/clip";
-import { AuthImage, Lightbox, Modal, TopBar, errorText, formatSize, useConfirm } from "./common";
+import { AuthImage, Lightbox, Modal, TopBar, errorText, formatSize, useConfirm, askConfirm } from "./common";
 import { t } from "../lib/i18n";
 import { deliver, discardMessage, failedMessage, useOutbox } from "../lib/outbox";
 import symbol from "../symbol.svg";
@@ -184,6 +185,8 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
   const [effort] = useEffortChoice();
   const effortOK = useEffortSupported();
   const last = messages.at(-1);
+  // 出错后显示「重试」还是提示重新发送：和服务器同一份判断（绑定了文档版本、表格选区、本机内容的提问不能原样重跑）
+  const afterError = last?.isNote && last.noteKind === "error" ? retryPlan(messages).kind : "none";
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const jump = useRef<HTMLButtonElement>(null);
@@ -198,11 +201,22 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
   const offset = history && history.id === id ? messages.findIndex(m => m.id === history.first) : -1;
   const first = offset >= 0 ? offset : Math.max(0, messages.length - INITIAL_MESSAGES);
   const anchor = useRef<{ id?: string; bottom: number } | null>(null);
-  const earlier = () => {
+  // 更早的消息：本地已有的先多显示一页；本地到头了、服务器还有，就再读一页下来
+  const more = useStore((s) => (id ? !!s.more[id] : false));
+  const [fetching, setFetching] = useState(false);
+  const earlier = async () => {
     const el = scroller.current;
-    if (!el || !first) return;
+    if (!el || fetching) return;
+    let list = messages, at = first;
+    if (!at) {
+      if (!more || !id || !messages.length) return;
+      setFetching(true);
+      try { list = await useStore.getState().loadEarlier(id); } catch { return; } finally { setFetching(false); }
+      at = list.findIndex((m) => m.id === messages[0].id);
+      if (at <= 0) return;
+    }
     anchor.current = { id, bottom: el.scrollHeight - el.scrollTop };
-    setHistory({ id, first: messages[Math.max(0, first - MESSAGE_PAGE)].id });
+    setHistory({ id, first: list[Math.max(0, at - MESSAGE_PAGE)].id });
   };
 
   const { rows, currentProcess } = useMemo(() => chatRows(messages.slice(first)), [messages, first]);
@@ -249,7 +263,7 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
     <div className="chat" ref={scroller} onScroll={onScroll}>
       <div className="chat-inner">
         {loading && <div className="working"><i />{t("正在加载…")}</div>}
-        {first > 0 && <button className="more-rows" onClick={earlier}>{t("查看更早的消息")}</button>}
+        {(first > 0 || more) && <button className="more-rows" disabled={fetching} onClick={() => void earlier()}>{fetching ? t("正在加载…") : t("查看更早的消息")}</button>}
         {rows.map((row) => {
           if (row.kind === "process") return (
             <ClipContext.Provider key={`process-${row.id}`} value={id ?? null}>
@@ -263,7 +277,7 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
             </ClipContext.Provider>
           );
           const m = row.message;
-          const element = <MessageRow m={m} convId={id} onImage={onImage} onInsert={onInsert} />;
+          const element = <RowBoundary key={m.id}><MessageRow m={m} convId={id} onImage={onImage} onInsert={onInsert} /></RowBoundary>;
           return <Fragment key={m.id}>{wrapMessage ? wrapMessage(m,element) : element}{renderAfter?.(m)}</Fragment>;
         })}
         {id && onSend && !run && last?.isNote && last.noteKind === "max_steps" && (
@@ -271,6 +285,8 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
             {t("继续")}
           </button>
         )}
+        {id && !run && afterError === "retry" && <RetryRun convId={id} />}
+        {id && !run && afterError === "resend" && <div className="run-retry"><span className="hint">{t("请重新发送这条消息")}</span></div>}
         {queued.map((q) => (
           <div key={q.id} className="msg-user">
             <div className="bubble" style={{ opacity: 0.7 }}>{q.text}</div>
@@ -290,11 +306,13 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
           {failed.map(e => (failed.length > 1 || !messages.some(m => m.id === e.message.id)) && <p key={e.message.id}>{e.message.text || e.message.attachments?.map(a => a.filename).join(", ")}</p>)}
           <span>{retry.error ? t("发送失败：{error}", { error: retry.error }) : t("消息尚未确认")}</span>
           <button className="btn sm" disabled={sending} onClick={() => void resend()}>{failed.length > 1 ? t("按顺序重发") : t("重新发送")}</button>
-          <button className="btn sm ghost" onClick={() => {
-            if (window.confirm(t("放弃这条未确认的消息？"))) discardMessage(retry.message.id);
+          <button className="btn sm ghost" onClick={async () => {
+            if (await askConfirm(t("放弃这条未确认的消息？"), { confirm: t("放弃"), danger: true })) discardMessage(retry.message.id);
           }}>{failed.length > 1 ? t("放弃第一条") : t("放弃发送")}</button>
         </div>}
-        {id && run && <RunFooter convId={id} run={run} showStatus={!currentProcess} />}
+        {/* 回答已经在出字时不再挂着「思考中…」；别的状态（搜索、撰写、重试……）照常显示 */}
+        {id && run && <RunFooter convId={id} run={run} showStatus={!currentProcess
+          && !(last?.role === "assistant" && !!last.text && !last.isNote && (!run.status || run.status === "思考中…" || run.status === t("思考中…")))} />}
       </div>
       <div className="chat-jump">
         <button hidden ref={jump} type="button" onClick={latest} title={t("回到最新消息")} aria-label={t("回到最新消息")}><ArrowDown size={18} /></button>
@@ -303,8 +321,34 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
   );
 }
 
+/// 一条消息渲染出错（内容格式异常等）只影响这一条，其余对话照常显示
+class RowBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  componentDidCatch(error: unknown) { console.error(error); }
+  render() {
+    return this.state.failed ? <div className="msg-note msg-note-error" role="alert"><CircleAlert size={15} />{t("这条消息无法显示")}</div> : this.props.children;
+  }
+}
+
+/// 任务出错结束后的「重试」：从最后一条用户消息重新开始，不重复发送
+function RetryRun({ convId }: { convId: string }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  return (
+    <div className="run-retry">
+      <button className="btn primary sm" disabled={busy} onClick={() => {
+        setBusy(true); setError("");
+        API.retry(convId).catch((e) => setError((e as Error).message)).finally(() => setBusy(false));
+      }}>{t("重试")}</button>
+      {error && <span className="error-text" role="alert">{error}</span>}
+    </div>
+  );
+}
+
 const MessageRow = memo(function MessageRow({ m, convId, onImage, onInsert }: { m: ChatMessage; convId?: string; onImage: (url: string) => void; onInsert?: (text: string) => void }) {
   if (m.isNote) {
+    if (m.noteKind === "error") return <div className="msg-note msg-note-error" role="alert"><CircleAlert size={15} /><Markdown text={m.text} className="note-md" /></div>;
     return <div className="msg-note"><Info size={14} /><Markdown text={m.text} className="note-md" /></div>;
   }
   if (m.role === "user") {

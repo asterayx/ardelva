@@ -1,7 +1,6 @@
 import { compareNames, isReadme } from "../lib/libraryOrder";
 import { TeamPins } from "./TeamPins";
 import { NoteIcon } from "./notes/NoteIcon";
-export { KnowledgeAsk } from "./KnowledgeAsk";
 import { useLibraryFolder, useSelectionFor, LibrarySelection, type LibraryTab } from "../lib/libraryNavigation";
 import { t } from "../lib/i18n";
 import {readFolder,type Page} from "../lib/networkFolder";
@@ -11,7 +10,7 @@ import { Link, useLocation, useSearch } from "wouter";
 import { api, API } from "../lib/api";
 import { useSidebar } from "../lib/sidebar";
 import { Orgs, type MyOrgs, type OrgInfo } from "../lib/orgs";
-import { Modal, errorText } from "./common";
+import { Modal, errorText, askConfirm } from "./common";
 import { directoryOrder, type Item, type Space, type SpaceHome } from "../../src/org/spaceTypes";
 import type { CenterReport } from "../../src/org/model";
 import "./enterprise.css";
@@ -121,7 +120,7 @@ function IndexStatus({org,initial,readOnly}:{readOnly?:boolean;org:string;initia
     return ()=>{active=false;clearTimeout(timer);document.removeEventListener("visibilitychange",wake);};
   },[base,revision,initial.pending]);
   async function rebuild(retry:boolean){
-    if(!retry&&!confirm(t("在后台重新计算全部文档向量？原文会保留，重建期间仍可使用全文检索。")))return;
+    if(!retry&&!await askConfirm(t("在后台重新计算全部文档向量？原文会保留，重建期间仍可使用全文检索。")))return;
     setBusy(true);
     try{
       await post(base+"/reindex",{retry});

@@ -92,7 +92,7 @@ struct TableAgentSheet: View {
 
     private var welcome: some View {
         VStack(spacing: 14) {
-            Image(systemName: "sparkles").font(.system(size: 22, weight: .light)).foregroundStyle(Theme.secondaryInk)
+            Image(systemName: "sparkles").iconFont(.xxl, weight: .light).foregroundStyle(Theme.secondaryInk)
             if addPrompt != nil {
                 Text("粘贴文字或添加附件，发送后整理成行").appFont(.footnote)
             } else {
@@ -107,8 +107,8 @@ struct TableAgentSheet: View {
                                 .appFont(.subheadline)
                                 .foregroundStyle(Theme.ink)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, 14).padding(.vertical, 11)
-                                .background(Theme.composer, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .padding(.horizontal, 14).padding(.vertical, 12)
+                                .background(Theme.composer, in: RoundedRectangle(cornerRadius: Theme.Radius.xl, style: .continuous))
                         }
                         .buttonStyle(.plain)
                     }
@@ -134,7 +134,7 @@ struct TableAgentSheet: View {
                     HStack(spacing: 4) {
                         Image(systemName: "list.bullet.rectangle")
                         Text("勾选的 \(rows.count) 行").lineLimit(1)
-                        Button { withRows = false } label: { Image(systemName: "xmark").font(.system(size: 9, weight: .semibold)) }
+                        Button { withRows = false } label: { Image(systemName: "xmark").iconFont(.xxs, weight: .semibold) }
                             .buttonStyle(.plain)
                             .accessibilityLabel("不带勾选的行")
                     }

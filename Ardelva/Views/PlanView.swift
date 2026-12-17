@@ -62,7 +62,7 @@ struct PlanView: View {
                     if on && t == .calendar && cycles { calendarMode = calendarMode.next } else { tab = t }
                 } label: {
                     Image(systemName: icon(t, on: on))
-                        .font(.system(size: 15, weight: on ? .semibold : .regular))
+                        .iconFont(.md, weight: on ? .semibold : .regular)
                         .foregroundStyle(on ? Theme.ink : Theme.secondaryInk)
                         .frame(width: cycles ? 36 : 44, height: 28)
                         .background(Capsule().fill(on ? Color.primary.opacity(0.12) : .clear))
@@ -120,7 +120,14 @@ private struct TodayWideView: View {
     @State private var selection: String?
 
     var body: some View {
-        HStack(spacing: 0) { columns }
+        // 两栏至少要 640 宽（iPad 竖屏开着侧栏时不够）：窄了就和手机一样排成一列，不把左栏挤成两三个字一行
+        GeometryReader { geo in
+            if geo.size.width >= 640 {
+                HStack(spacing: 0) { columns }
+            } else {
+                MeetingAgendaView(path: $path, showTodos: true)
+            }
+        }
         .background(Color(uiColor: .systemGroupedBackground))
         .planTitle("今天")
     }
