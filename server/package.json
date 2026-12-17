@@ -46,7 +46,7 @@
     "test:embed": "node test/embed-e2e.mjs && node test/screens-e2e.mjs",
     "core:build": "vite build -c vite.core.config.ts",
     "test:session": "node test/web-session.mjs",
-    "test:web": "node test/web-matrix.mjs && node test/preview-png.mjs",
+    "test:web": "node test/web-matrix.mjs && node test/preview-png.mjs && node test/notes-ui.mjs",
     "test:vocabulary-web": "node test/web-vocabulary.mjs",
     "test:meeting-web": "node test/web-meeting.mjs",
     "test:concurrency-web": "node test/web-concurrency.mjs",
