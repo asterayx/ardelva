@@ -858,7 +858,13 @@ export class CalendarService {
     };
     const agentCal = () => {
       const c = this.agentCalendar();
-      if (!c) throw new ToolError("没有可以写入的日历");
+      if (!c) {
+        // 连上了但都不能写（飞书的 CalDAV 不给修改权限，ICS 订阅只读）：说清原因，免得模型猜成「没有同步到日历」
+        const shown = this.calendars().filter((x) => x.enabled);
+        throw new ToolError(shown.length
+          ? `没有可以写入的日历：已连接的日历（${shown.slice(0, 5).map((x) => x.name).join("、")}）对方没有给修改权限（只读，或只能新建不能改），助理可以查日程，但不能写入。飞书的 CalDAV 同步、ICS 订阅都是这样。请如实告诉用户：在原来的日历 App 里建这个日程（Ardelva 的日历页里标着「可新建」的日历也可以手动建），或到「设置 → 日历」连接一个可以写入的日历（如 iCloud、Google）。`
+          : "没有可以写入的日历：用户还没有连接日历，或者连接的日历都没有勾选「显示」。请告诉用户到「设置 → 日历」连接并勾选。");
+      }
       if (!this.prefs().agentWrite) throw new ToolError("用户在日历设置里关闭了助理写日历");
       return c;
     };

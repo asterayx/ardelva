@@ -161,6 +161,8 @@ test("飞书 CalDAV：目录只报读取，单日历返回 bind，允许手动�
   const event = {title:"周会",start:sh(2026,12,8,10),end:sh(2026,12,8,11)};
   await assert.rejects(s.create(holiday.id, event), /只读/);
   await assert.rejects(s.create(home().id, event, {agent:true}), /只读/);
+  // 助理新建时说清原因（#69：只说「没有可以写入的日历」，模型猜成了「日历没有同步过来」）
+  await assert.rejects(tool(s, "calendar_add_event").run!({ title: "周会", start: "2026-12-08 10:00" }, ctx), /没有可以写入的日历：已连接的日历（.*日历.*）对方没有给修改权限.*飞书的 CalDAV/);
   assert.equal(dav.requests.some(r => r.method === "PUT"), false);
   const created = await s.create(home().id, event);
   assert.equal(created?.title, "周会");
