@@ -18,7 +18,7 @@ final class WalkthroughTests: XCTestCase {
 
     /// 一步：只填用到的那几项
     private struct Step: Decodable {
-        /// tap、tapAt、type、snap、burst、dump、wait、waitFor、background、foreground、swipe、back
+        /// tap、tapAt、drag、type、snap、burst、dump、wait、waitFor、background、foreground、swipe、back
         var `do`: String
         /// tap / waitFor：界面上的文字或读屏标签（包含即可）
         var label: String?
@@ -36,6 +36,9 @@ final class WalkthroughTests: XCTestCase {
         var x: Double?
         var y: Double?
         var direction: String?
+        /// drag：从 (x, y) 慢慢拖到 (toX, toY)，用来滑某一块里的内容
+        var toX: Double?
+        var toY: Double?
         /// 找不到也接着往下做（默认找不到就算失败）
         var optional: Bool?
     }
@@ -107,6 +110,10 @@ final class WalkthroughTests: XCTestCase {
             if e.isHittable { e.tap() } else { e.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
         case "tapAt":
             app.coordinate(withNormalizedOffset: CGVector(dx: s.x ?? 0.5, dy: s.y ?? 0.5)).tap()
+        case "drag":
+            let from = app.coordinate(withNormalizedOffset: CGVector(dx: s.x ?? 0.5, dy: s.y ?? 0.5))
+            let to = app.coordinate(withNormalizedOffset: CGVector(dx: s.toX ?? 0.5, dy: s.toY ?? 0.5))
+            from.press(forDuration: 0.05, thenDragTo: to)
         case "type":
             app.typeText(s.text ?? "")
         case "snap":
