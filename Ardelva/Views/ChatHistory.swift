@@ -72,3 +72,15 @@ struct ChatViewport: Equatable {
         height != old.height || visibleHeight != old.visibleHeight
     }
 }
+
+/// 对话输入框
+enum ChatInput {
+    /// new 是不是只比 old 多了一个换行（在多行输入框里按了一下回车）。粘贴、听写、输入法上屏等别的改动都不算
+    static func typedNewline(old: String, new: String) -> Bool {
+        let a = Array(old.utf16), b = Array(new.utf16)
+        guard b.count == a.count + 1 else { return false }
+        var i = 0
+        while i < a.count, a[i] == b[i] { i += 1 }
+        return b[i] == 10 && a[i...].elementsEqual(b[(i + 1)...])
+    }
+}

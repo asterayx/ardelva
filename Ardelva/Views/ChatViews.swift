@@ -4,6 +4,9 @@ import PhotosUI
 import UniformTypeIdentifiers
 import ImageIO
 import QuickLook
+#if targetEnvironment(macCatalyst)
+import GameController
+#endif
 
 // MARK: - 聊天页
 
@@ -122,6 +125,15 @@ struct ChatView: View {
         runner.canSend(in: conversationID) && processing == 0 && (hasDraft || host?.sendLabel != nil)
     }
     @State private var history = ChatHistory()
+    #if targetEnvironment(macCatalyst)
+    /// 刚按了 Shift / Option + 回车：接下来插进来的换行留着
+    @State private var keepNewline = false
+    /// Shift 或 Option 是不是按着（读不到键盘状态时当作没按）
+    private static var newlineKeyDown: Bool {
+        guard let keys = GCKeyboard.coalesced?.keyboardInput else { return false }
+        return [GCKeyCode.leftShift, .rightShift, .leftAlt, .rightAlt].contains { keys.button(forKeyCode: $0)?.isPressed == true }
+    }
+    #endif
     @State private var viewport: ChatViewport?
     @State private var restoreTop: UUID?
 
@@ -337,10 +349,21 @@ struct ChatView: View {
                     #if targetEnvironment(macCatalyst)
                     // Mac：回车发送，Shift / Option + 回车换行
                     .onKeyPress(keys: [.return]) { press in
-                        if press.modifiers.contains(.shift) || press.modifiers.contains(.option) { return .ignored }
+                        if press.modifiers.contains(.shift) || press.modifiers.contains(.option) { keepNewline = true; return .ignored }
                         if canSend { send() }
                         return .handled
                     }
+                    // 多行输入框里回车可能由系统直接换行，上面那段收不到（#9）：只多出一个换行就是按了回车，
+                    // 拿掉它并发送。输入法选字时的回车不插换行，不会误发；Shift / Option 按着时照常换行
+                    .onChange(of: input) { old, new in
+                        guard ChatInput.typedNewline(old: old, new: new) else { return }
+                        let keep = keepNewline || Self.newlineKeyDown
+                        keepNewline = false
+                        if keep { return }
+                        input = old
+                        if canSend { send() }
+                    }
+                    .onAppear { _ = GCKeyboard.coalesced }
                     #endif
                     .padding(.horizontal, 10)
                     .padding(.top, 10)
