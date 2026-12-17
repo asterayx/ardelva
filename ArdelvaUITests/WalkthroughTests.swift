@@ -18,7 +18,7 @@ final class WalkthroughTests: XCTestCase {
 
     /// 一步：只填用到的那几项
     private struct Step: Decodable {
-        /// tap、tapAt、drag、type、snap、burst、dump、wait、waitFor、background、foreground、swipe、back
+        /// tap、tapAt、press、drag、type、snap、burst、dump、wait、waitFor、background、foreground、swipe、back
         var `do`: String
         /// tap / waitFor：界面上的文字或读屏标签（包含即可）
         var label: String?
@@ -28,11 +28,11 @@ final class WalkthroughTests: XCTestCase {
         var text: String?
         /// snap / burst / dump：文件名
         var name: String?
-        /// wait / waitFor：秒；burst：两张之间隔多久
+        /// wait / waitFor：秒；burst：两张之间隔多久；press：按多久
         var seconds: Double?
         /// burst：连拍几张
         var count: Int?
-        /// tapAt：屏幕上的位置，0–1；swipe：up / down / left / right
+        /// tapAt：屏幕上的位置，0–1（press 给了 label 时是在那个东西里的位置）；swipe：up / down / left / right
         var x: Double?
         var y: Double?
         var direction: String?
@@ -110,6 +110,17 @@ final class WalkthroughTests: XCTestCase {
             if e.isHittable { e.tap() } else { e.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
         case "tapAt":
             app.coordinate(withNormalizedOffset: CGVector(dx: s.x ?? 0.5, dy: s.y ?? 0.5)).tap()
+        case "press":
+            // 长按（选中文字、弹出拷贝 / 粘贴菜单）：给了 label 按那个东西，没给就按 (x, y)；seconds 是按多久
+            let at: XCUICoordinate
+            if let label = s.label {
+                let e = element(label, index: s.index ?? 0)
+                guard e.waitForExistence(timeout: 8) else { return missing(s) }
+                at = e.coordinate(withNormalizedOffset: CGVector(dx: s.x ?? 0.5, dy: s.y ?? 0.5))
+            } else {
+                at = app.coordinate(withNormalizedOffset: CGVector(dx: s.x ?? 0.5, dy: s.y ?? 0.5))
+            }
+            at.press(forDuration: s.seconds ?? 1.2)
         case "drag":
             let from = app.coordinate(withNormalizedOffset: CGVector(dx: s.x ?? 0.5, dy: s.y ?? 0.5))
             let to = app.coordinate(withNormalizedOffset: CGVector(dx: s.toX ?? 0.5, dy: s.toY ?? 0.5))
