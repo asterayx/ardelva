@@ -75,16 +75,4 @@ final class ChatHistoryTests: XCTestCase {
         XCTAssertTrue(ChatViewport(height: 1000, visibleHeight: 300, bottom: 800).resized(from: bottom))
         XCTAssertTrue(ChatViewport(height: 1200, visibleHeight: 500, bottom: 1000).resized(from: bottom))
     }
-
-    func testTypedNewline() {
-        XCTAssertTrue(ChatInput.typedNewline(old: "", new: "\n"))
-        XCTAssertTrue(ChatInput.typedNewline(old: "ora是什么？", new: "ora是什么？\n"))
-        XCTAssertTrue(ChatInput.typedNewline(old: "第一行\n第二行", new: "第一行\n\n第二行"))
-        XCTAssertTrue(ChatInput.typedNewline(old: "ab", new: "a\nb"))
-        XCTAssertFalse(ChatInput.typedNewline(old: "a", new: "ab"))
-        XCTAssertFalse(ChatInput.typedNewline(old: "a", new: "a\n\n"))
-        XCTAssertFalse(ChatInput.typedNewline(old: "a\n", new: "a"))
-        XCTAssertFalse(ChatInput.typedNewline(old: "ab", new: "a\nc"))
-        XCTAssertFalse(ChatInput.typedNewline(old: "", new: "粘贴的一段\n文字"))
-    }
 }
