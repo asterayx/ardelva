@@ -9,20 +9,20 @@ import { accountKey } from "../../lib/account";
 // 重命名、新建文件夹、移动、删除确认、回收站、笔记设置这些对话框由 TreeDialogs（侧栏里一直挂着）统一显示，
 // 笔记页的菜单和命令面板也通过 treeActions 打开同一套。新建页面发给笔记页（useNewPageRequest），那里有模板和类型。
 // 这个文件跟着侧栏一起加载，不要引入编辑器（CodeMirror）等大的模块。
-import { lazy, Suspense, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { create } from "zustand";
 import { navigate } from "wouter/use-browser-location";
 import {
   Sparkles, ExternalLink, ChevronDown, ChevronRight, FilePlus, FileText, FileUp, Loader2, Folder, FolderInput, FolderOpen, FolderPlus, Image as ImageIcon, MoreHorizontal, Paperclip, Pencil, Smile, Trash2,
 } from "lucide-react";
 import { lang, t } from "../../lib/i18n";
-import { NotesAPI, baseName, normalizePath, parentDir, safeFileName, useNotes, type ImportResult, type NoteMeta } from "../../lib/notes";
+import { MAX_ATTACHMENT_BYTES, MAX_IMPORT_BYTES, MAX_NOTE_BYTES, NotesAPI, markdownTooLarge, baseName, importSizeLimit, normalizePath, parentDir, safeFileName, useNotes, type ImportResult, type NoteMeta } from "../../lib/notes";
 import { pinMenuItem, usePins } from "../../lib/pins";
 import { SuggestionsAPI, useSuggestions } from "../../lib/suggestions";
 import { useAgentRequest } from "../../lib/agentRequest";
 import { useNewPageRequest } from "../../lib/newPage";
 import { useSidebar } from "../../lib/sidebar";
-import { Modal, errorText, useConfirm, useEscape } from "../common";
+import { Modal, errorText, formatSize, useConfirm, useEscape } from "../common";
 import { MoveToDialog } from "./MoveTo";
 import { NoteIcon, NoteIconPicker } from "./NoteIcon";
 import { TrashModal } from "./Trash";
@@ -85,6 +85,16 @@ async function importDocs(dir: string, files: File[]) {
   const results: (ImportResult & { name: string })[] = [];
   const errors: { name: string; error: string }[] = [];
   for (const [i, f] of files.entries()) {
+    // 超过上限的不上传，直接说明上限（服务器的上限和这里是同一个）
+    if (f.size > importSizeLimit(f.name)) {
+      errors.push({ name: f.name, error: t("文件有 {size}，超过上限（单个文档最多 {doc} MB，.zip 最多 {zip} MB）", { size: formatSize(f.size), doc: MAX_ATTACHMENT_BYTES / 1024 / 1024, zip: MAX_IMPORT_BYTES / 1024 / 1024 }) });
+      continue;
+    }
+    // Markdown 导入后就是一篇笔记：原文一定超过单篇笔记上限的也不上传（转换后的正文仍由服务器检查）
+    if (markdownTooLarge(f.name, f.size, new Uint8Array(await f.slice(0, 2).arrayBuffer()))) {
+      errors.push({ name: f.name, error: t("文件有 {size}，超过单篇笔记的上限（{limit} MB），请拆成几篇再导入", { size: formatSize(f.size), limit: MAX_NOTE_BYTES / 1024 / 1024 }) });
+      continue;
+    }
     useTreeUI.setState({ importing: { name: f.name, index: i, count: files.length, pct: 0 } });
     try {
       const r = await NotesAPI.importFile(f, dir, (done, total) => useTreeUI.setState({ importing: { name: f.name, index: i, count: files.length, pct: total ? done / total : 0 } }));
@@ -639,12 +649,29 @@ export function RowMenu({ items, label, icon, ...ctl }: {
       window.removeEventListener("focusin", away);
     };
   }, [open]);
+  // 下面放不下（文件树最后几行、窗口底部）就向上弹，并把高度限制在看得见的范围里（#162）
+  const [place, setPlace] = useState<{ up: boolean; max?: number }>({ up: false });
+  useLayoutEffect(() => {
+    const box = ref.current, menu = box?.querySelector<HTMLElement>(".pop-menu");
+    if (!open || !box || !menu) { setPlace({ up: false }); return; }
+    const at = box.getBoundingClientRect();
+    let top = 0, bottom = window.innerHeight;
+    for (let p = box.parentElement; p; p = p.parentElement) {
+      if (!/auto|scroll|hidden|clip/.test(getComputedStyle(p).overflowY)) continue;
+      const r = p.getBoundingClientRect();
+      top = Math.max(top, r.top); bottom = Math.min(bottom, r.bottom);
+    }
+    const below = bottom - at.bottom - 8, above = at.top - top - 8, need = menu.offsetHeight;
+    if (need <= below) setPlace({ up: false });
+    else if (above > below) setPlace({ up: true, max: need > above ? above : undefined });
+    else setPlace({ up: false, max: below });
+  }, [open, items.length]);
   const Icon = icon ?? MoreHorizontal;
   return (
     <div className="row-menu" ref={ref} onClick={(e) => e.stopPropagation()}>
       <button className="icon-btn sm" aria-expanded={open} onClick={() => setOpen(!open)} aria-label={label ?? t("更多")} title={label}><Icon size={14} /></button>
       {open && (
-        <div className="pop-menu">
+        <div className={`pop-menu ${place.up ? "up" : ""}`} style={place.max ? { maxHeight: Math.max(place.max, 120) } : undefined}>
           {items.map((it,i) => (
             <Fragment key={it.label}>{i>0&&it.group!==items[i-1].group&&<hr/>}<button className={it.danger ? "danger" : ""} disabled={it.disabled} onClick={() => { setOpen(false); it.run(); }}><it.icon size={14} className={it.busy ? "spin" : undefined} />{it.label}</button></Fragment>
           ))}

@@ -608,7 +608,8 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
           }
           const cur = parseTaskLine(l.text)?.due ?? null;
           const lineNo = l.number;
-          pickDate(anchor, cur ?? (useTodos.getState().loaded ? useTodos.getState().today : localToday()), (v) => {
+          // 还没有日期就让选择器空着（它自己会停在今天）：预先填上今天的话，点「今天」值没变、不触发 change，等于没选（#171）
+          pickDate(anchor, cur, (v) => {
             const ln = view.state.doc.line(Math.min(lineNo, view.state.doc.lines));
             if (!parseTaskLine(ln.text)) return;
             view.dispatch({ changes: { from: ln.from, to: ln.to, insert: setTaskDate(ln.text, "due", v) }, userEvent: "input.task" });

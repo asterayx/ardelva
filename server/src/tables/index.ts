@@ -1848,7 +1848,7 @@ export class TablesService extends TableReader {
           if (rows.length) this.insertRows(t.id, rows, { by: "assistant" });
           return {
             createdTable: { id: t.id, name: t.name },
-            text: `已新建表格「${t.name}」${rows.length ? `，写入 ${rows.length} 行` : ""}。对话已显示表格链接。\n${this.describe(this.get(t.id)!)}`,
+            text: `已新建表格「${t.name}」${rows.length ? `，写入 ${rows.length} 行` : ""}。对话已显示表格链接；回答里要再给这张表加链接时写 [${t.name}](/tables/${t.id})，不要写成 [[${t.name}]]（那是笔记链接），也不要用别的地址。\n${this.describe(this.get(t.id)!)}`,
           };
         }),
       },

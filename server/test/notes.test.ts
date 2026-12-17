@@ -410,6 +410,16 @@ test("默认模板只放一次；今天的日记", async () => {
   // 删掉后不再补回
   await s.remove({ path: "模板" });
   assert.deepEqual((await s.seedTemplates("Mac")).seeded, []);
+  // 用户自己点「补回默认模板」：没有的都重新放一份；还在的（包括改过的）不动
+  assert.equal((await s.seedTemplates("Mac", true)).seeded.length, DEFAULT_TEMPLATES.length);
+  const meeting = s.read({ path: "模板/会议.md" }).note;
+  await s.saveMd({ id: meeting.id, path: meeting.path, baseRev: meeting.rev, content: "我改过的会议模板" }, "Mac");
+  await s.remove({ path: "模板/人.md" });
+  assert.deepEqual((await s.seedTemplates("Mac", true)).seeded, ["模板/人.md"]);
+  assert.equal(s.read({ path: "模板/会议.md" }).content, "我改过的会议模板");
+  assert.deepEqual((await s.seedTemplates("Mac", true)).seeded, []);
+  await s.remove({ path: "模板" });
+  assert.deepEqual((await s.seedTemplates("Mac")).seeded, []);
 
   const t = Object.fromEntries(s.tools().map((x) => [x.name, x]));
   const p = s.dailyNotePath()!;

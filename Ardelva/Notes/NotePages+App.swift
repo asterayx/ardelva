@@ -249,8 +249,10 @@ struct NewPageSheet: View {
                 }
             }
             #if targetEnvironment(macCatalyst)
-            // Mac 上默认的表单窗口太小，类型卡片和下面的输入框挤在一起、要滚动才看得到「新建」
-            .frame(minWidth: 520, idealWidth: 580, minHeight: 640, idealHeight: 760)
+            // Mac 上默认的表单窗口太小，类型卡片和下面的输入框挤在一起、要滚动才看得到「新建」。
+            // 只给理想大小、不给最小值：窗口小（或系统不支持按内容定大小）时弹出框比这小，
+            // 写了最小值的表单会比弹出框大、居中后上下被裁掉，最上面的类型卡片看不到也滚不到（#110）
+            .frame(idealWidth: 580, idealHeight: 760)
             .modifier(FittedSheet())
             #endif
             .onAppear {

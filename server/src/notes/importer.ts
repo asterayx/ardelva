@@ -9,14 +9,9 @@ import { parseCSV } from "../tables/csv";
 import { LIMITS } from "../tables/types";
 import { viewSource, tableViewSpec } from "../views/protocol";
 import { readZip } from "../attach/zip";
-import { MAX_ATTACHMENT_BYTES, MAX_NOTE_BYTES, isMarkdown, parentDir, pathKey } from "./paths";
+import { MAX_ATTACHMENT_BYTES, MAX_NOTE_BYTES, importSizeLimit, isMarkdown, parentDir, pathKey } from "./paths";
 
-export const MAX_IMPORT_BYTES = 100 * 1024 * 1024;
-
-/// ZIP 请求允许 100 MiB，单个文档与库内文件一样最多 50 MiB。
-export function importSizeLimit(name: string): number {
-  return /\.zip$/i.test(name) ? MAX_IMPORT_BYTES : MAX_ATTACHMENT_BYTES;
-}
+export { MAX_IMPORT_BYTES, importSizeLimit } from "./paths";
 const MAX_ENTRIES = 2000;
 
 export interface ImportDeps {

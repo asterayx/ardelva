@@ -5,6 +5,7 @@ import { coordinateSync } from "./syncLease";
 import { syncTables } from "./deviceService";
 import { syncDocuments } from "./replicaNotes";
 import type { SyncState } from "../../core/sync";
+import { MAX_ATTACHMENT_BYTES } from "../../src/notes/paths";
 
 
 type Phase = "pending"|"syncing"|"synced"|"failed"|"migration"|"deletion";
@@ -69,7 +70,10 @@ async function round(user:string, consent:boolean, mass:boolean, restore:boolean
     stage(path.startsWith("/notes?") ? "manifest" : path==="/personal/tables" ? "tables" : "file");
     const headers=new Headers(init.headers);
     auth.headers(headers);
-    const res=await fetch("/api"+path,{...init,headers,cache:"no-store",signal:AbortSignal.timeout(45000)});
+    // 普通请求 45 秒不回算超时。附件按大小放宽（最慢按 16 KiB/s 算，50 MiB 约 53 分钟）：
+    // 否则上行慢的网络上几 MB 的附件每一轮都在 45 秒被掐断，一直传不上去也不报错
+    const transfer=init.body instanceof Blob ? init.body.size : path.startsWith("/notes/raw?") ? MAX_ATTACHMENT_BYTES : 0;
+    const res=await fetch("/api"+path,{...init,headers,cache:"no-store",signal:AbortSignal.timeout(45000+Math.ceil(transfer/16384)*1000)});
     check();
     if (res.status===401) unauthorized.dispatchEvent(new Event("401"));
     return res;

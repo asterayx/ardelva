@@ -3,7 +3,7 @@ import { imageType } from "../lib/teamImage";
 import {openNoteLink} from "./notes/openNoteLink";
 import { DocumentMenu } from "./notes/DocumentMenu";
 import { writingSettings } from "../../src/notes/writing";
-import { WritingAssistant } from "./WritingAssistant";
+import { WritingAssistant, pruneWriting } from "./WritingAssistant";
 import { CompanyRooms } from "./Enterprise";
 import {LibraryMatches} from "./notes/LibrarySearch";
 import {NotePage,NoteControls,SaveBadge,useNoteLayout} from "./notes/NotePage";
@@ -24,7 +24,7 @@ import {
   RefreshCw, Smile,
 } from "lucide-react";
 import { pinMenuItem, usePins } from "../lib/pins";
-import { NotesAPI, baseName, cachedRaw, cachedText, normalizePath, openAttachment, parentDir, resolveLink, safeFileName, useNotes, type NoteMeta } from "../lib/notes";
+import { MAX_ATTACHMENT_BYTES, NotesAPI, baseName, cachedRaw, cachedText, normalizePath, openAttachment, parentDir, resolveLink, safeFileName, useNotes, type NoteMeta } from "../lib/notes";
 import { HtmlCard, HtmlViewer, isHtmlFile } from "./HtmlPreview";
 import { auth, saveBlob } from "../lib/api";
 import { isInspiration, newNotePath } from "../lib/personalNote";
@@ -32,7 +32,7 @@ import { InspirationTask } from "./notes/InspirationTask";
 import { TranslateNote } from "./notes/TranslateNote";
 import { LibraryNav, PersonalTags, SideTables } from "./notes/LibraryNav";
 import { useLibraryTab, useLibrarySelection, showPersonal } from "../lib/libraryNavigation";
-import { PdfExportsAPI, floatTip, usePdfExports, type PdfExport } from "../lib/pdfExports";
+import { PdfExportsAPI, busyTip, floatTip, usePdfExports, type PdfExport } from "../lib/pdfExports";
 import { Modal, TopBar, errorText, formatSize, formatTime, toast, useConfirm } from "./common";
 import { NoteSurface } from "./notes/NoteSurface";
 import { type EditorHandle, type SaveState } from "./notes/NoteEditor";
@@ -80,6 +80,8 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   const loaded = useNotes((s) => s.loaded);
   const loadError = useNotes((s) => s.error);
   const notes = useMemo(() => Object.values(notesMap), [notesMap]);
+  // 删除了的文档，写作助理里它的流程和内容也放掉
+  useEffect(() => { if (loaded) pruneWriting((id) => !!notesMap[id] && !notesMap[id].deleted); }, [notesMap, loaded]);
   const note = id ? notesMap[id] : undefined;
   // 模板、技能文件夹不在文件树里：面包屑点它们回到各自的管理页
   const special = useSpecialFolders();
@@ -337,7 +339,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
       void cachedText(file).then((html) => setWebFile({ note: file, html })).catch((e) => setError(t("打不开：{error}", { error: errorText(e) })));
       return;
     }
-    if (file) { void openAttachment(file).catch((e) => setError(t("打不开：{error}", { error: errorText(e) }))); return; }
+    if (file) { void busyTip(t("正在下载「{name}」…", { name: baseName(file.path) }), openAttachment(file)).catch((e) => setError(t("打不开：{error}", { error: errorText(e) }))); return; }
     const p = normalizePath(target);
     if (!p) return;
     setNewPage({ name: baseName(p), dir: note ? parentDir(note.path) : "", linkDir: parentDir(p) || null, parent: note?.kind === "md" ? note : null });
@@ -348,15 +350,16 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
     const ext = (file.name.match(/\.[^.]+$/)?.[0] ?? (file.type.startsWith("image/") ? `.${file.type.split("/")[1].replace("jpeg", "jpg")}` : "")).toLowerCase();
     let name = `${clean}${ext}`;
     if (Object.values(useNotes.getState().notes).some(n => n.path.split("/").pop()?.toLowerCase() === name.toLowerCase())) name = `${clean}-${crypto.randomUUID().slice(0,10)}${ext}`;
-    try {
-      if (!note) return null;
-      const folder = localName("attachments",lang,existsIn(notes.filter(n=>!n.deleted).map(n=>n.path)));
-      await NotesAPI.upload(`${folder}/${note.id}/${name}`, file);
-      return name;
-    } catch (e) {
-      setError(t("上传失败：{error}", { error: errorText(e) }));
+    // 超过上限的不上传：服务器要等整个文件传完才能拒绝（更大的还会被入口或反向代理直接断开）
+    if (file.size > MAX_ATTACHMENT_BYTES) {
+      setError(t("「{name}」有 {size}，超过单个附件的上限（{limit} MB），没有上传", { name: file.name || name, size: formatSize(file.size), limit: MAX_ATTACHMENT_BYTES / 1024 / 1024 }));
       return null;
     }
+    if (!note) return null;
+    // 失败时抛出：由 uploadFiles 带上文件名提示（这时可能已经离开了知识库，这个组件的 setError 看不到）
+    const folder = localName("attachments",lang,existsIn(notes.filter(n=>!n.deleted).map(n=>n.path)));
+    await NotesAPI.upload(`${folder}/${note.id}/${name}`, file);
+    return name;
   };
 
   /// 这篇是某个默认模板（模板文件夹里同名的那篇）时，它的默认内容
@@ -451,7 +454,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
     if (note) {
       if (note.kind === "md") {
         list.push(
-          { id: "outline", label: t("显示 / 隐藏大纲"), icon: <ListTree size={15} />, run: toggleOutline },
+          { id: "outline", label: t("显示 / 隐藏大纲"), icon: <ListTree size={15} />, run: () => toggleOutline(!agentOpen) },
           { id: "reading", label: reading ? t("切换到编辑") : t("切换到阅读模式"), icon: reading ? <Pencil size={15} /> : <BookOpen size={15} />, run: () => setReading((r) => !r) },
           { id: "agent", label: t("助理（问这篇、写到选中处或光标处、存成新笔记）"), hint: keys("⌘J"), icon: <Sparkles size={15} />, run: () => setTimeout(() => openAgent(), 0) },
           { id: "agent-close", label: t("打开 / 关闭助理侧栏"), hint: keys("⌘L"), icon: <Sparkles size={15} />, run: toggleAgent },
@@ -533,7 +536,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   return (
     <>
       <NotePage active={!!note} outline={note?.kind==="md"&&showOutline} agentVisible={agentOpen} agent={note && canAgent && (
-          writer?.id===note.id ? agentOpen && <WritingAssistant key={note.id} path={note.path} settings={writer.settings}
+          writer?.id===note.id ? agentOpen && <WritingAssistant key={note.id} id={note.id} path={note.path} settings={writer.settings}
             close={toggleAgent} standard={()=>setWriter(undefined)} current={()=>editor.current?.view?.state.doc.toString()}
             apply={async(before,after)=>{
               const handle=editor.current;
@@ -567,7 +570,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
             {note && pdfJob && <PdfBadge job={pdfJob} />}
             {inspiration && <InspirationTask key={"plan-" + note.id} editor={editor} />}
             {inspiration && <TranslateNote key={"translate-" + note.id} note={note} editor={editor} open={open} />}
-            {note?.kind==="md" && <NoteControls reading={reading} toggleMode={()=>setReading(r=>!r)} toggleOutline={toggleOutline}/>}
+            {note?.kind==="md" && <NoteControls reading={reading} toggleMode={()=>setReading(r=>!r)} toggleOutline={()=>toggleOutline(!agentOpen)}/>}
             {note?.kind === "file" && <button className={`icon-btn ai-btn ${agentOpen ? "on" : ""}`} title={t("问助理（⌘L）")} aria-label={t("问助理")} aria-pressed={agentOpen} onClick={toggleAgent}><Sparkles size={16} /></button>}
             {!id && <button className="icon-btn" title={t("新建页面")} aria-label={t("新建页面")} onClick={() => setNewPage({ name: "", dir: "" })}><SquarePen size={16} /></button>}
             {!id && <RowMenu label={t("更多")} items={[
@@ -693,7 +696,7 @@ function pdfItems(job: PdfExport | undefined, onExport: (force?: boolean) => voi
   return items;
 }
 
-const downloadFile = (note: NoteMeta) => void cachedRaw(note).then((u) => { const a = document.createElement("a"); a.href = u; a.download = note.path.split("/").pop()!; a.click(); });
+const downloadFile = (note: NoteMeta) => void busyTip(t("正在下载「{name}」…", { name: note.path.split("/").pop()! }), cachedRaw(note)).then((u) => { const a = document.createElement("a"); a.href = u; a.download = note.path.split("/").pop()!; a.click(); }, (e) => floatTip(t("打不开：{error}", { error: errorText(e) }), undefined, true));
 
 function pickFile(cb: (f: File) => void) {
   const input = document.createElement("input");

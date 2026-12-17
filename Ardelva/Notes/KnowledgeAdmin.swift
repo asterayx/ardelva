@@ -395,10 +395,11 @@ struct TemplatesManagerView: View {
                 struct R: Decodable { var seeded: [String] }
                 await notes.sync()
                 if try await DeviceLibrary.scope(api) != nil {
-                    await notes.seedTemplatesIfNeeded(settings)
+                    let n = await notes.seedTemplatesIfNeeded(settings, restore: true)
+                    notice = n == 0 ? String(localized: "默认模板都在，没有要补的") : String(localized: "已补回 \(n) 个默认模板")
                     return
                 }
-                let r = try await api.request("POST", "/notes/seed-templates", as: R.self)
+                let r = try await api.request("POST", "/notes/seed-templates?restore=1", as: R.self)
                 await notes.sync()
                 notice = r.seeded.isEmpty ? String(localized: "默认模板都在，没有要补的") : String(localized: "已补回 \(r.seeded.count) 个默认模板")
             } catch { errorText = error.localizedDescription }

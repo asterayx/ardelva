@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {newMessage} from "../src/types";
 import {readPages} from "../src/llm/pages";
 import type {LLMClient} from "../src/llm/core";
-import {article,chunks,editions,translations,checkedPage,translatePage,minutes,longForm} from "../web/lib/compose";
+import {shieldImages,article,chunks,paragraphs,verbatim,editions,translations,checkedPage,translatePage,minutes,longForm} from "../web/lib/compose";
 
 function pages(n=12){
   const files=Array.from({length:n},(_,i)=>({kind:"image" as const,id:String(i),filename:i+".png",mimeType:"image/png",fileKey:String(i)}));
@@ -65,6 +65,15 @@ test("reader removes duplicate navigation and preserves a long paragraph includi
   assert.ok(parts.every(x=>x.length<=2400&&!/[\uD800-\uDBFF]$/.test(x)));
   assert.throws(()=>translations(["a","b"],'["甲"]'),/漏译/);
 });
+test("code blocks, images and display formulas stay whole and are not sent for translation",()=>{
+  const code="```python\ndef f():\n\n    return 1\n```";
+  const text=["# Title","Prose one",code,"![fig](https://a.b/x.png)","$$a=b$$","Prose two"].join("\n\n");
+  assert.deepEqual(paragraphs(text),["# Title","Prose one",code,"![fig](https://a.b/x.png)","$$a=b$$","Prose two"]);
+  assert.deepEqual(paragraphs(text).map(verbatim),[false,false,true,true,true,false]);
+  const long="```\n"+"x = 1\n\n".repeat(600)+"```";
+  assert.deepEqual(chunks("Intro\n\n"+long+"\n\nEnd"),["Intro",long,"End"]);
+  assert.equal(verbatim("See ![fig](https://a.b/x.png) above"),false);
+});
 test("12 pages in 3 editions: escape SVG, preserve figures and refuse incomplete pairs",async()=>{
   const en=checkedPage({title:"Sun",before:["Summer"],after:["Wind"],figure:{title:"<script>",unit:"v",rows:[["Coast","39"]]}});
   const zh=await translatePage(en,async()=>JSON.stringify(["太阳","夏天","风","图","单位","海岸","四十"]));
@@ -90,4 +99,56 @@ test("short chapters continue independently, persistent shortfall rejects the dr
   const doc=await write(25);
   assert.equal(doc.docs[0].body.match(/文/g)?.length,100);
   await assert.rejects(write(10),/第 1 节字数不足/);
+});
+
+test("代码块在去导航、截尾、去重复标题、压缩空行时逐字保留（#173 评审 R2）",()=>{
+  const code="```\nRun\nDoSomething()\n\n\n\nFurther Reading\n## Run\n```";
+  const md=["# Doc","## Run",code,"Text","x","x","x","x","x","x","x","x","Further Reading","footer"].join("\n\n");
+  const out=article(md);
+  assert.ok(out.includes(code),out);
+  assert.ok(!out.includes("footer"),out);
+  // 代码块外面还是照常去掉和标题同名的行
+  assert.equal(article("# A\n\n## Run\n\nRun\n\nbody"),"# A\n\n## Run\n\nbody");
+});
+test("正文里的图片换成记号送去翻译，译完原样换回，记号丢了补在段末（#173 评审 R2、R3）",()=>{
+  const s=shieldImages("See ![a](https://e.org/1.png) and ![b](https://e.org/2.png) here");
+  assert.equal(s.text,"See ⟦图1⟧ and ⟦图2⟧ here");
+  assert.equal(s.restore("见 ⟦图1⟧ 和 ⟦ 图2 ⟧"),"见 ![a](https://e.org/1.png) 和 ![b](https://e.org/2.png)");
+  assert.equal(s.restore("只剩 ⟦图2⟧"),"只剩 ![b](https://e.org/2.png) ![a](https://e.org/1.png)");
+  assert.equal(shieldImages("no image").restore("没有图"),"没有图");
+});
+
+// 和网页翻译同样的流程：分段、保护图片、（原样）翻译、还原、拼接
+function pipeline(text:string,translate=(s:string)=>s){
+  const sent:string[]=[],out:string[]=[];
+  for (const part of chunks(article(text))) {
+    const items=paragraphs(part),shields=items.filter(s=>!verbatim(s)).map(shieldImages);
+    sent.push(...shields.map(s=>s.text));
+    let n=0;
+    out.push(...items.map(s=>verbatim(s)?s:shields[n++].restore(translate(shields[n-1].text))));
+  }
+  return {sent,body:out.join("\n\n")};
+}
+
+test("code fences touching prose are split out on their own and never sent to the model (PR #173 R8)",()=>{
+  for (const text of ["Intro\n```\nRun\n```\nEnd","Intro\n\n```\nRun\n```\nEnd","Intro\n```\nRun\n```\n\nEnd"]) {
+    assert.deepEqual(paragraphs(article(text)),["Intro","```\nRun\n```","End"],text);
+    const {sent,body}=pipeline(text,s=>"译"+s);
+    assert.deepEqual(sent,["Intro","End"],text);
+    assert.equal(body,"译Intro\n\n```\nRun\n```\n\n译End");
+  }
+});
+
+test("a long paragraph is never cut inside an image (PR #173 R9)",async()=>{
+  const {fromMarkdown}=await import("mdast-util-from-markdown");
+  const text="中".repeat(2385)+"![Fig](https://example.org/figure.png)图注";
+  for (const part of chunks(text)) assert.ok(!/!\[[^\]]*$|\]\([^)]*$/.test(part),part.slice(-40));
+  const {body}=pipeline(text);
+  const images:{url:string}[]=[],texts:string[]=[];
+  const walk=(n:any)=>{if(n.type==="image")images.push(n),texts.push("<img>");else if(n.type==="text")texts.push(n.value);n.children?.forEach(walk);};
+  walk(fromMarkdown(body));
+  assert.equal(images.length,1);
+  assert.equal(images[0].url,"https://example.org/figure.png");
+  const all=texts.join("");
+  assert.ok(all.indexOf("<img>")<all.indexOf("图注"));
 });

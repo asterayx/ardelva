@@ -1,5 +1,5 @@
 import {enterpriseLinkTarget,parseEnterpriseLink} from "../libraryLinks";
-import { builtinFiles, builtinSkill } from "../skills/builtin";
+import { builtinFiles, builtinSkill, builtinText } from "../skills/builtin";
 import { parseSkillHeader } from "../skills";
 import { bytesToBase64 } from "../secure";
 import type { Spaces } from "./spaces";
@@ -9,7 +9,9 @@ import { SpaceError } from "./spaceError";
 import type { CompanySkill, CompanySkillContent, SkillFile } from "./companySkillTypes";
 export type { CompanySkill, CompanySkillContent, SkillFile } from "./companySkillTypes";
 type Named = Item & {space:string;room:string};
-export const COMPANY_BRAND = `# 企业品牌规范\n\n这是全公司共享的品牌规范。请由管理员填写，企业助理生成公司材料时默认遵循本页；不要让成员分别维护个人副本。未填写的项目不代表已获批准的品牌标准。\n\n## 公司名称与文风\n- 公司全称：待填写\n- 对外文风：待填写\n\n## 颜色与字体\n- 主色 / 辅色（HEX）：待填写\n- 标题 / 正文字体：待填写\n\n## Logo 与模板\n请把 Logo、PPT / Word / Excel 模板上传到全员空间，并在本页用双中括号链接引用。\n\n## 使用规则\n- 不拉伸、不变色、不擅自修改 Logo。\n- 使用已批准的模板；缺少资料时询问，不编造公司规范。`;
+/// 企业品牌规范页：和个人库同一份标准模板（颜色、字体表格等，「从企业库品牌规范导入」读的就是这个格式），只换开头的说明。
+const COMPANY_BRAND_HINT = "> 这是模板：这是全公司共享的品牌规范，请由管理员把下面的示例换成公司的品牌资料，并把 Logo 和模板文件上传到全员空间、在本页用双中括号链接引用，填好后删掉这一行。然后到企业的「设置 → 品牌」点「从企业库品牌规范导入」，核对后保存并发布：导出 PDF 和企业助理用的颜色、字体、Logo 和页脚文字以设置里保存的为准，这一页改了要再导入一次。不要让成员分别维护个人副本；缺少资料时询问，不编造公司规范。";
+export const COMPANY_BRAND = [COMPANY_BRAND_HINT, ...(builtinText("brand/starter/品牌规范.md") ?? "").split("\n").slice(1)].join("\n").replace("# 品牌规范", "# 企业品牌规范");
 export const COMPANY_BRAND_SKILL = `---\nname: 企业品牌规范\ndescription: 制作公司文档、演示、表格、PDF、图表及对外材料时，默认应用全公司共享的品牌规范。\n---\n\n读取 [[品牌规范]]。使用本企业提供的颜色、字体、Logo、文风和模板，不用个人品牌设置覆盖企业规范。缺少信息时询问；不要虚构未配置的品牌要求。需要制作文件时，再加载相应的企业 PPT、Word、Excel 或 PDF 技能。`;
 
 export function skillTitle(title:string) {

@@ -1087,8 +1087,8 @@ export class Runner {
     s += await this.h.skillsSection?.(convId) ?? "";
     if (canCreateTable) {
       s += en
-        ? "\n\nWhen asked to create a table, including from search results, use table_create with columns and rows in the personal library. The chat displays a link automatically on success. Only generate or export Excel/CSV files if explicitly requested. Respect requests for inline Markdown tables."
-        : "\n\n用户要求生成表格（包括把搜索结果整理成表）时，默认用 table_create 在个人知识库建表，用 columns 和 rows 直接写入数据。成功后对话会自动显示表格链接。只有用户明确要求文件或导出时才生成 Excel/CSV；明确要求在回复中展示 Markdown 表格时按要求展示。";
+        ? "\n\nWhen asked to create a table, including from search results, use table_create with columns and rows in the personal library. The chat displays a link automatically on success. To link a table in your reply, write [table name](/tables/<table id>); never [[table name]] (that is a note link) or any other address. Only generate or export Excel/CSV files if explicitly requested. Respect requests for inline Markdown tables."
+        : "\n\n用户要求生成表格（包括把搜索结果整理成表）时，默认用 table_create 在个人知识库建表，用 columns 和 rows 直接写入数据。成功后对话会自动显示表格链接。回答里要给表格加链接时写 [表格名](/tables/<表格 id>)，不要写成 [[表格名]]（那是笔记链接）或别的地址。只有用户明确要求文件或导出时才生成 Excel/CSV；明确要求在回复中展示 Markdown 表格时按要求展示。";
     }
     const custom = (this.config.settings.systemPrompt || "").trim();
     if (custom) s += en ? `\n\nAdditional instructions from the user:\n${custom}` : `\n\n用户的额外指令：\n${custom}`;

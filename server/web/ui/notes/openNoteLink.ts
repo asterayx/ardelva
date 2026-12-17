@@ -7,7 +7,10 @@ import {api} from "../../lib/api";
 import { navigate } from "wouter/use-browser-location";
 import { baseName, resolveLink, useNotes, NotesAPI, type NoteMeta } from "../../lib/notes";
 import { floatTip } from "../../lib/pdfExports";
-import { t } from "../../lib/i18n";
+import { Tables } from "../../lib/tables";
+import { lang, t } from "../../lib/i18n";
+import brandStarterZh from "../../../src/skills/builtin/brand/starter/品牌规范.md?raw";
+import brandStarterEn from "../../../src/skills/builtin/brand/starter/Brand Guidelines.md?raw";
 import { setPendingSub } from "./Templates";
 
 function find(target: string): NoteMeta | undefined {
@@ -51,11 +54,18 @@ export async function openNoteLink(full: string, options?:{confirm?:(title:strin
     await useNotes.getState().refresh();
     n=lookup();
     if(!n) {
-      const created=await NotesAPI.save({path:"品牌规范.md",baseRev:0,content:"# 品牌规范\n\n## 颜色、字体和 Logo\n待填写。\n\n## 文风与模板\n待填写。"});
+      // 和添加「品牌」技能时建的是同一份标准模板（颜色、字体表格等，「从品牌规范页导入」读的就是这个格式）
+      const created=await NotesAPI.save(lang==="zh"?{path:"品牌规范.md",baseRev:0,content:brandStarterZh}:{path:"Brand Guidelines.md",baseRev:0,content:brandStarterEn});
       n=created.note;
     }
   }
-  if (!n) { floatTip(t("找不到「{name}」", { name: target }), undefined, true); return; }
+  if (!n) {
+    // 助理把刚建的表格名写成了 [[表格名]]：没有同名笔记时按名字找表格打开
+    const table = !sub && (await Tables.list().catch(() => null))?.tables.find((x) => x.name === target);
+    if (table) { navigate(`/tables/${encodeURIComponent(table.id)}`); return; }
+    floatTip(t("找不到「{name}」", { name: target }), undefined, true);
+    return;
+  }
   if (sub && n.kind === "md") setPendingSub(n.id, sub);
   navigate(`/notes/${n.id}`);
   } catch(e) { floatTip(e instanceof Error?e.message:String(e),undefined,true); }
