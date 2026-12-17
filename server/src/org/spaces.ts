@@ -237,7 +237,7 @@ export class Spaces {
 
   deadlines(item?: string) {
     const now = Date.now();
-    const day = (plus: number) => new Date(now + plus * 812800000).toISOString().slice(0, 10);
+    const day = (plus: number) => new Date(now + plus * 86_400_000).toISOString().slice(0, 10);
     const rows = this.db
       .exec<{ item: string; rowId: string; owner: string; space: string; manager: string }>(
         `SELECT d.item,d.rowId,d.owner,i.space,s.owner manager FROM space_deadlines d
