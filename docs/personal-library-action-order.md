@@ -107,3 +107,7 @@ node --import tsx --test test/{mrag-memory,mrag-personal,mrag-lifecycle,memory*,
 node --import tsx test/rag-review/boundaries.mjs --strict
 node --import tsx test/mrag-eval/run.ts --check
 ```
+
+## 内置日历与收件箱
+
+个人日程和收件箱沿用个人笔记的保存和同步顺序。日程时间索引从文档派生，外部日历单独读写。详见[个人计划](architecture/personal-planning.md)。

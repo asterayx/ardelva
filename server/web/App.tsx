@@ -1,3 +1,5 @@
+import {listenForAlerts} from "./lib/planAlerts";
+import {toast as showPlanReminder} from "./ui/common";
 import { isAdmin } from "../src/org/model";
 import { SharedReader } from "./ui/LinkSharing";
 import { Component, Suspense, lazy, useEffect, useRef, useState, type FormEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
@@ -311,6 +313,7 @@ function Shell({ onLogout, demoOrg, userEmail }: { onLogout: () => void | Promis
   }, [location]);
   const tree = useSidebar((s) => s.tree);
   useEffect(() => { setOpen(false); useSidebar.getState().setTree(false); }, [location, setOpen]);
+  useEffect(()=>listenForAlerts(showPlanReminder),[demoOrg]);
   useEffect(() => { return watchRuns(); }, [demoOrg]);
   // App 壳：点系统通知打开对应页面
   const [, navigate] = useLocation();

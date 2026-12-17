@@ -164,7 +164,7 @@ export async function localApp(files, { now, settings = { language: "zh" }, onli
     ArdelvaHost: { call: (name, argsJSON) => { try { return JSON.stringify({ ok: fns[name](...JSON.parse(argsJSON)) ?? null }); } catch (e) { return JSON.stringify({ error: String(e) }); } } },
   });
   vm.runInContext(readFileSync(fileURLToPath(new URL("../../../Ardelva/Resources/ArdelvaCore.js", import.meta.url)), "utf8"), ctx);
-  const LOCAL = /^(GET \/notes|GET \/notes\/_evidence|GET \/notes\/file|PUT \/notes\/file|POST \/notes\/today|POST \/notes\/journal|GET \/notes\/pages|GET \/notes\/types|POST \/notes\/pages\/query|GET \/notes\/tasks|POST \/notes\/tasks\/(add|toggle|date))$/;
+  const LOCAL = /^(GET \/notes|GET \/notes\/_evidence|GET \/notes\/file|PUT \/notes\/file|POST \/notes\/today|POST \/notes\/journal|GET \/notes\/pages|GET \/notes\/types|POST \/notes\/pages\/query|GET \/notes\/tasks|POST \/notes\/tasks\/(add|toggle|date|organize)|(GET|POST|PATCH|DELETE) \/notes\/_events)$/;
   const api = async (method, path, body) => {
     if (!LOCAL.test(`${method} ${path.split("?")[0]}`)) return online ? online(method, path, body) : { status: 502, body: { error: "offline" } };
     const d = new Date();

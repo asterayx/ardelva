@@ -1,3 +1,6 @@
+import {PersonalCalendar} from "./calendar/library";
+import {PlanError,zone as validZone} from "./calendar/personal";
+import {NoteError} from "./notes/errors";
 import { writeAssistantNote } from "./notes/tools";
 import { baseName, parentDir, normalizePath, pathKey } from "./notes/paths";
 import {localTerms,localHits} from "./notes/deviceEvidence";
@@ -22,6 +25,26 @@ export async function deviceRequest(req:Request, sql:SqlStorage, bucket:R2Bucket
     view:async spec=>tables.view(spec), viewVersion:()=>`${tables.seq()}:${notes.seq()}`,
     changed:()=>changed("notes"),index:async()=>{},unindex:()=>{},conversation:()=>null});
   notes.init();
+  if(url.pathname==="/notes/_events"){
+    const calendar=new PersonalCalendar(sql,()=>notes,timeZone);
+    try {
+      const q=url.searchParams;
+      if(req.method==="GET"){
+        const from=Number(q.get("from")),to=Number(q.get("to"));
+        if(!Number.isFinite(from)||!Number.isFinite(to)||to<=from||to-from>100*86400000)throw new PlanError("时间范围不对");
+        return Response.json({events:calendar.events(from,to,validZone(q.get("tz")||zone))});
+      }
+      if(req.method==="POST")return Response.json({event:await calendar.create(await req.json())});
+      if(req.method==="PATCH"||req.method==="DELETE"){
+        const b=req.method==="DELETE"?null:await req.json<any>();
+        const id=await calendar.change(String(b?.id??q.get("id")),b,{scope:(b?.scope??q.get("scope"))==="series"?"series":"single"});
+        return Response.json({id});
+      }
+    }catch(e){
+      if(e instanceof PlanError||e instanceof NoteError)return Response.json({error:e.message},{status:e.status});
+      throw e;
+    }
+  }
   if(prefs && seg[1]==="seed-templates")sql.exec("INSERT OR REPLACE INTO notes_meta VALUES('directory.prefs',?)",JSON.stringify(prefs));
   if (url.pathname === "/notes/_assistant" && (req.method === "GET" || req.method === "POST")) {
     // 回执与正文在同一次 IndexedDB 事务中提交。断网重试不重复追加，改名后仍按 ID 打开。

@@ -1,3 +1,4 @@
+import {NotificationSettings} from "./NotificationSettings";
 // 设置页的「日历」：连接 iCloud、飞书、其他 CalDAV、Google 账户和 ICS 订阅地址（只读，个人账户不用 Google 授权），每个日历显示 / 算忙，助理写日历的权限和工作时间。
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Trash2 } from "lucide-react";
@@ -99,7 +100,10 @@ export function CalendarSection() {
             <button className="btn sm" onClick={() => setAdding("ics")} title={t("只读订阅，例如 Google 日历的私密地址；个人 Google 账户用这个")}>+ {t("ICS 订阅")}</button>
           </div>
 
+          <NotificationSettings/>
           {s.accounts.length > 0 && <>
+            {!auth.localLibrary&&<div className="cal-pref-row"><span>{t("日程与待办提醒")}<small>{t("仅为已同步的事项推送到已授权的 Apple 设备")}</small></span>
+            <Toggle checked={!!s.prefs.planAlerts} onChange={planAlerts=>setPrefs({planAlerts})}/></div>}
             <h4>{t("助理")}</h4>
             <div className="cal-pref-row">
               <span>{t("允许助理写日历")}<small>{t("每次新建、修改、删除都要你确认；只能改它自己建的事件")}</small></span>
@@ -109,7 +113,8 @@ export function CalendarSection() {
               <span>{t("助理写入的日历")}</span>
               <select className="select" value={s.prefs.agentCalendar ?? ""} onChange={(e) => setPrefs({ agentCalendar: e.target.value || null })}>
                 <option value="">{t("默认（{name}）", { name: s.calendars.find((c) => c.id === s.agentCalendar)?.name ?? t("主日历") })}</option>
-                {s.calendars.filter((c) => c.writable && eventTarget(c)).map((c) => <option key={c.id} value={c.id}>{t("{calendar}（{account}）", { calendar: c.name, account: s.accounts.find((a) => a.id === c.account)?.name ?? "" })}</option>)}
+                {s.prefs.agentCalendar && !s.agentCalendar && <option disabled value={s.prefs.agentCalendar}>{t("请选择日历")}</option>}
+                {s.calendars.filter((c) => c.writable && eventTarget(c) && (!auth.localLibrary || c.id!=="internal")).map((c) => <option key={c.id} value={c.id}>{t("{calendar}（{account}）", { calendar: c.name, account: s.accounts.find((a) => a.id === c.account)?.name ?? "" })}</option>)}
               </select>
             </div>
 
@@ -175,7 +180,7 @@ function AccountRow({ a, calendars, onRemove, onCalendar }: {
           <div className="sub">{a.kind === "ics" ? [a.emails[0], a.username].filter(Boolean).join(" · ") : a.emails[0] ?? a.username ?? ""}{a.syncedAt ? ` · ${t("{time} 同步", { time: formatTime(a.syncedAt) })}` : ""}</div>
           {a.error && <div className="error-text">{a.error}</div>}
         </div>
-        <button className="icon-btn" title={t("断开")} onClick={onRemove}><Trash2 size={15} /></button>
+        {a.kind!=="internal" && <button className="icon-btn" title={t("断开")} onClick={onRemove}><Trash2 size={15} /></button>}
       </div>
       {calendars.map((c) => (
         <div key={c.id} className="cal-cal">

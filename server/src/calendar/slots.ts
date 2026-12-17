@@ -1,6 +1,6 @@
 // 忙闲和找空档：全部用代码算，不让模型自己数时间。
 
-import { localParts, zonedTime } from "../tasks";
+import { localParts, zonedTime } from "./time";
 
 export interface Interval { start: number; end: number }
 
@@ -18,6 +18,7 @@ export interface CalPrefs {
   agentCalendar: string | null;
   /// 允许助理写日历（关掉后助理只能看、不能写）
   agentWrite: boolean;
+  planAlerts?:boolean;
 }
 
 export const defaultPrefs: CalPrefs = {
@@ -39,6 +40,7 @@ export function normalizePrefs(raw: any): CalPrefs {
   if ((hm(p.workEnd) ?? 0) <= (hm(p.workStart) ?? 0)) { p.workStart = defaultPrefs.workStart; p.workEnd = defaultPrefs.workEnd; }
   if (Number.isFinite(Number(raw?.buffer))) p.buffer = Math.max(0, Math.min(60, Math.round(Number(raw.buffer))));
   if (typeof raw?.agentCalendar === "string" || raw?.agentCalendar === null) p.agentCalendar = raw.agentCalendar || null;
+  if (typeof raw?.planAlerts==="boolean")p.planAlerts=raw.planAlerts;
   if (typeof raw?.agentWrite === "boolean") p.agentWrite = raw.agentWrite;
   return p;
 }

@@ -1,3 +1,8 @@
+import {ZonePicker} from "./ZonePicker";
+import {organizeTask} from "./ActionEditor";
+import {stamp,wall,wallChoices} from "../../src/calendar/personal";
+import {clock,saveClock,intervalText,addMonths,civil,addDays,at,fmtDay,fmtMonth,fmtMonthShort,fmtTime,fromYmd,hm,startOfDay,startOfWeek,ymd} from "../lib/clock";
+import {useNotes} from "../lib/notes";
 // 日历页：服务器同步的各个日历合在一起看（日 / 周 / 月），账户和偏好在「设置 → 日历」（web/ui/CalendarSettings.tsx）。
 // 照 Google 日历、Notion Calendar：在空白处按住拖一段新建（点一下是一小时），拖日程改时间、拖底边改时长（改完可以撤销），
 // 右键日程打开菜单（加入会议、记笔记、回复邀请、删除）；宽屏时详情在右边一栏打开，不挡日历。
@@ -7,13 +12,14 @@
 import { openExternal } from "../lib/links";
 import { EventMeetingLinks, openEventNote } from "./notes/Meeting";
 import { navigate } from "wouter/use-browser-location";
+import {useLocation} from "wouter";
 import { TASK_MIME, plainTask, rescheduleTask, toggleTask, useTodoSync, useTodos, type TaskItem } from "../lib/todo";
 import { setPendingLine } from "./notes/Templates";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Check, ChevronLeft, ChevronRight, Copy, ExternalLink, HelpCircle, Info, MapPin, NotebookPen, Plus, RefreshCw, Repeat, Settings2, Trash2, Users, Bot, Video, X } from "lucide-react";
 import {
   CalAPI, calendarBlockReason, eventTarget, type CalCalendar, type CalEvent, type CalSetup, type EventDraft, type EventInput, type Scope,
-  DAY, addDays, at, fmtDay, fmtHour, fmtMonth, fmtMonthShort, fmtTime, fromYmd, hm, layoutDay, startOfDay, startOfWeek, statusName, WEEKDAY, ymd,
+  DAY, layoutDay, statusName, WEEKDAY,
 } from "../lib/calendar";
 import { t } from "../lib/i18n";
 import { useStore } from "../lib/store";
@@ -23,11 +29,9 @@ const HOUR = 48;
 const narrow = () => window.matchMedia("(max-width: 820px)").matches;
 const colorOf = (c?: CalCalendar | null) => c?.color || "#1078C3";
 type View = "day" | "week" | "month";
-type NewEvent = { new: true; start: number; end: number; allDay?: boolean; title?: string; fill?: EventDraft };
-const startOfMonth = (t: number) => { const d = new Date(t); return new Date(d.getFullYear(), d.getMonth(), 1).getTime(); };
-const addMonths = (t: number, n: number) => { const d = new Date(t); return new Date(d.getFullYear(), d.getMonth() + n, 1).getTime(); };
-/// 按 15 分钟取整（用 Date 加分钟，跨夏令时的日子也对）
-const atMinutes = (day: number, mins: number) => { const d = new Date(day); d.setMinutes(Math.max(0, Math.min(24 * 60, mins))); return d.getTime(); };
+type NewEvent = { new: true; start: number; end: number; allDay?: boolean; title?: string; task?:TaskItem; fill?: EventDraft };
+const startOfMonth=(ms:number)=>addMonths(ms,0);
+const atMinutes=(day:number,mins:number)=>Math.min(addDays(day,1),day+Math.max(0,mins)*60000);
 const snap = (y: number) => Math.round((y / HOUR) * 4) * 15;
 
 /// 日程里的视频会议链接（Zoom、Google Meet、Teams、腾讯会议、飞书、Webex），右键「加入会议」用
@@ -42,13 +46,20 @@ const canDrag = (e: CalEvent, cal?: CalCalendar) => !!cal?.writable && !e.allDay
 
 /// compact：「计划 → 今天」左边那一栏：只看今天的时间网格，没有切换和快捷键
 export function CalendarPage({ compact }: { compact?: boolean }) {
+  const [zones,showZones]=useState(false);
+  const [main,changeMain]=useState(()=>clock().follow?"":clock().main);
+  const [other,changeOther]=useState(()=>clock().other);
+  const [clockError,setClockError]=useState("");
+  const notesSeq=useNotes(s=>s.seq);
+  const loadId=useRef(0);
   const version = useStore((s) => s.calendarVersion);
   const [view, setViewRaw] = useState<View>(() => compact ? "day" : narrow() ? "day" : ((localStorage.getItem("ardelva.calView") as View | null) ?? "week"));
   const setView = (v: View) => { setViewRaw(v); if (!compact) localStorage.setItem("ardelva.calView", v); };
   // 从笔记里的日程块点进来：/plan/calendar?date=2026-12-10
   const [anchor, setAnchor] = useState(() => {
     const d = compact ? null : new URLSearchParams(location.search).get("date");
-    return d && /^\d{4}-\d{2}-\d{2}$/.test(d) ? fromYmd(d) : startOfDay(Date.now());
+    try { if(d)return fromYmd(d) }catch{}
+    return startOfDay(Date.now());
   });
   const [setup, setSetup] = useState<CalSetup | null>(null);
   const [events, setEvents] = useState<CalEvent[]>([]);
@@ -66,11 +77,12 @@ export function CalendarPage({ compact }: { compact?: boolean }) {
 
   const loadSetup = useCallback(() => { CalAPI.setup().then(setSetup).catch((e) => setError(errorText(e))); }, []);
   const loadEvents = useCallback(() => {
-    CalAPI.events(from, to).then((r) => { setEvents(r.events); setSyncedAt(r.syncedAt); setSetup((s) => (s ? { ...s, calendars: r.calendars } : s)); setError(null); })
+    const id=++loadId.current;
+    CalAPI.events(from,to,clock().main).then((r) => { if(id!==loadId.current)return; setEvents(r.events); setSyncedAt(r.syncedAt); setSetup((s) => (s ? { ...s, calendars: r.calendars } : s)); setError("offline" in r&&r.offline?t("外部日历暂不可用"):null); })
       .catch((e) => setError(errorText(e)));
   }, [from, to]);
   useEffect(loadSetup, [loadSetup, version]);
-  useEffect(loadEvents, [loadEvents, version]);
+  useEffect(loadEvents, [loadEvents, version, notesSeq]);
 
   useEffect(() => {
     if (!compact && new URLSearchParams(location.search).has("date")) history.replaceState(null, "", location.pathname);
@@ -91,7 +103,7 @@ export function CalendarPage({ compact }: { compact?: boolean }) {
 
   const title = view === "month" ? fmtMonth(anchor)
     : view === "week"
-      ? (() => { const last = addDays(to, -1); return new Date(from).getMonth() === new Date(last).getMonth() ? fmtMonth(from) : `${fmtMonthShort(from)} – ${fmtMonthShort(last)}`; })()
+      ? (() => { const last = addDays(to, -1); return civil(from).getUTCMonth() === civil(last).getUTCMonth() ? fmtMonth(from) : `${fmtMonthShort(from)} – ${fmtMonthShort(last)}`; })()
       : fmtDay(from);
   const step = (n: number) => setAnchor(view === "month" ? addMonths(anchor, n) : addDays(anchor, n * (view === "week" ? 7 : 1)));
   const writable = calendars.filter(eventTarget);
@@ -109,9 +121,9 @@ export function CalendarPage({ compact }: { compact?: boolean }) {
     if (start === e.start && end === e.end) return;
     setEvents((list) => list.map((x) => (x.id === e.id ? { ...x, start, end } : x)));
     try {
-      await CalAPI.update(e.id, { start, end }, "single", false);
+      const result=await CalAPI.update(e.id, { start, end }, "single", false);
       toast(t("已改到 {time}", { time: `${fmtDay(start)} ${fmtTime(start)}–${fmtTime(end)}` }), () => {
-        void CalAPI.update(e.id, { start: e.start, end: e.end }, "single", false).then(loadEvents, (x) => toast(errorText(x)));
+        void CalAPI.update(result.id??e.id, { start: e.start, end: e.end }, "single", false).then(loadEvents, (x) => toast(errorText(x)));
       });
     } catch (x) { toast(errorText(x)); }
     loadEvents();
@@ -148,9 +160,9 @@ export function CalendarPage({ compact }: { compact?: boolean }) {
   };
 
   /// 待办拖进时间格：按它新建一小时的日程（打开新建界面确认）
-  const dropTask = (start: number, text: string) => {
+  const dropTask = (start: number, text: string, task?:TaskItem) => {
     if (!writable.length) { toast(setup ? calendarBlockReason(setup) : t("正在加载…")); return; }
-    setOpen({ new: true, start, end: start + 3600_000, title: text });
+    setOpen({ new: true, start, end: start + 3600_000, title: text,task });
   };
   /// 待办拖进「全天」一栏或月历格子：改到期日
   const dropDue = (day: number, raw: string) => {
@@ -202,6 +214,14 @@ export function CalendarPage({ compact }: { compact?: boolean }) {
                 <button className="icon-btn" onClick={() => step(1)} aria-label={t("下一段")} title={t("下一段（J）")}><ChevronRight size={18} /></button>
               </div>
             )}
+            {!compact&&<button className="btn sm" title={t("时区")} onClick={()=>showZones(true)}>{clock().main.split("/").pop()}</button>}
+            {zones&&<Modal title={t("时区")} onClose={()=>showZones(false)} actions={<button className="btn primary" onClick={()=>{
+              try{const day=ymd(anchor);saveClock(main,other);setAnchor(fromYmd(day));showZones(false);loadEvents()}catch(e){setClockError(errorText(e))}
+            }}>{t("保存")}</button>}>
+              <ZonePicker value={main} change={changeMain} label={t("主时区（留空跟随设备）")}/>
+              <ZonePicker value={other} change={changeOther} label={t("辅助时区")}/>
+              {clockError&&<p className="error-text">{clockError}</p>}
+            </Modal>}
             <div className="spacer" />
             {!compact && (
               <div className="segmented" role="tablist">
@@ -232,7 +252,7 @@ export function CalendarPage({ compact }: { compact?: boolean }) {
             </div>
           )}
           {(!setup || accounts.length > 0 || dues.length > 0 || compact) && (view === "month"
-            ? <MonthBoard from={from} days={days} month={new Date(anchor).getMonth()} events={shown} calById={calById} dues={dues} today={todayStr} selected={selectedId}
+            ? <MonthBoard from={from} days={days} month={civil(anchor).getUTCMonth()} events={shown} calById={calById} dues={dues} today={todayStr} selected={selectedId}
                 onOpen={setOpen} onMenu={eventMenu} onDay={openDay} onDropDue={dropDue}
                 onCreate={(d) => writable.length && setOpen({ new: true, start: at(ymd(d), "09:00"), end: at(ymd(d), "10:00") })} />
             : <Grid from={from} days={days} events={shown} calById={calById} dues={dues} today={todayStr} selected={selectedId}
@@ -291,7 +311,7 @@ type Drag =
 function Grid({ from, days, events, calById, dues, today: todayStr, selected, onOpen, onMenu, onCreate, onMove, onDropTask, onDropDue, onDay }: {
   from: number; days: number; events: CalEvent[]; calById: Map<string, CalCalendar>; dues: TaskItem[]; today: string; selected: string | null;
   onOpen: (e: CalEvent) => void; onMenu: (ev: React.MouseEvent, e: CalEvent) => void; onCreate: (start: number, end: number, allDay?: boolean) => void;
-  onMove: (e: CalEvent, start: number, end: number) => void; onDropTask: (start: number, text: string) => void; onDropDue: (day: number, raw: string) => void;
+  onMove: (e: CalEvent, start: number, end: number) => void; onDropTask: (start: number, text: string,task?:TaskItem) => void; onDropDue: (day: number, raw: string) => void;
   onDay?: (d: number) => void;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
@@ -302,11 +322,13 @@ function Grid({ from, days, events, calById, dues, today: todayStr, selected, on
   const [dropDay, setDropDay] = useState<number | null>(null);
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 60_000); return () => clearInterval(t); }, []);
   const cols = Array.from({ length: days }, (_, i) => addDays(from, i));
-  const allDay = events.filter((e) => e.allDay || e.end - e.start >= DAY);
-  const timed = events.filter((e) => !(e.allDay || e.end - e.start >= DAY));
+  const allDay = events.filter(e=>e.allDay);
+  const timed = events.filter(e=>!e.allDay);
+  const hours=Math.max(...cols.map(d=>(addDays(d,1)-d)/3600000));
+  const aux=clock().other;
   // 换了日期范围时滚到 7:30，有更早的事件就滚到它前面一点
   const end = addDays(from, days);
-  const earliest = Math.min(7.5, ...timed.filter((e) => e.start >= from && e.start < end).map((e) => { const d = new Date(e.start); return d.getHours() + d.getMinutes() / 60 - 0.5; }));
+  const earliest = Math.min(7.5, ...timed.filter((e) => e.start >= from && e.start < end).map((e) => { return (e.start-startOfDay(e.start))/3600000-0.5; }));
   const scrolledFor = useRef<string | null>(null);
   useLayoutEffect(() => {
     const el = scroller.current, key = `${from}/${days}`;
@@ -364,8 +386,8 @@ function Grid({ from, days, events, calById, dues, today: todayStr, selected, on
     const mins = snap(d.dy);
     if (d.kind === "resize") return { start: d.ev.start, end: Math.max(d.ev.start + 15 * 60_000, d.ev.end + mins * 60_000) };
     const col = clientX != null ? locate(clientX, 0).col : Math.max(0, Math.min(days - 1, d.col0 + Math.round(d.dx / ((body.current?.querySelector<HTMLElement>(".cal-col")?.offsetWidth) || 1))));
-    const shift = (t: number) => { const x = new Date(addDays(t, col - d.col0)); x.setMinutes(x.getMinutes() + mins); return x.getTime(); };
-    return { start: shift(d.ev.start), end: shift(d.ev.end) };
+    const start=addDays(d.ev.start,col-d.col0)+mins*60000;
+    return {start,end:start+d.ev.end-d.ev.start};
   };
   const moving = drag && drag.kind !== "create" ? preview(drag) : null;
   const shownTimed = moving && drag && drag.kind !== "create" ? timed.map((e) => (e.id === drag.ev.id ? { ...e, ...moving } : e)) : timed;
@@ -383,10 +405,10 @@ function Grid({ from, days, events, calById, dues, today: todayStr, selected, on
       <div className="cal-row cal-days">
         <div className="cal-gutter" />
         {cols.map((d) => {
-          const dt = new Date(d);
+          const dt = civil(d);
           return (
             <button key={d} className={`cal-dayhead ${d === today ? "today" : ""}`} onClick={() => onDay?.(d)} disabled={!onDay || days === 1} title={onDay && days > 1 ? t("看这一天") : undefined}>
-              <span className="wd">{WEEKDAY[dt.getDay()]}</span><span className="dn">{dt.getDate()}</span>
+              <span className="wd">{WEEKDAY[dt.getUTCDay()]}</span><span className="dn">{dt.getUTCDate()}</span>
             </button>
           );
         })}
@@ -394,7 +416,7 @@ function Grid({ from, days, events, calById, dues, today: todayStr, selected, on
       <div className="cal-row cal-allday">
         <div className="cal-gutter">{t("全天")}</div>
         {cols.map((d) => {
-          const list = allDay.filter((e) => e.start < addDays(d, 1) && e.end > d);
+          const list=allDay.filter(e=>e.startDate&&e.endDate?e.startDate<=ymd(d)&&ymd(d)<e.endDate:e.start<addDays(d,1)&&e.end>d);
           const day = ymd(d);
           return (
             <div key={d} className={`cal-allday-cell ${dropDay === d ? "drop" : ""}`} onDoubleClick={(ev) => ev.target === ev.currentTarget && onCreate(d, addDays(d, 1), true)}
@@ -410,9 +432,9 @@ function Grid({ from, days, events, calById, dues, today: todayStr, selected, on
         })}
       </div>
       <div className="cal-scroll" ref={scroller}>
-        <div className="cal-row cal-body" style={{ height: HOUR * 24 }} ref={body}>
+        <div className="cal-row cal-body" style={{ height: HOUR * hours }} ref={body}>
           <div className="cal-gutter cal-hours">
-            {Array.from({ length: 24 }, (_, h) => <span key={h} style={{ top: h * HOUR }}>{h ? fmtHour(h) : ""}</span>)}
+            {Array.from({ length: Math.ceil(hours) }, (_, h) => <span key={h} title={stamp(from+h*3600000,clock().main)} style={{ top: h * HOUR }}>{hm(from+h*3600000)}{aux&&<small style={{display:"block"}}>{stamp(from+h*3600000,aux).slice(11,16)}</small>}</span>)}
           </div>
           {cols.map((d, ci) => {
             const next = addDays(d, 1);
@@ -436,7 +458,8 @@ function Grid({ from, days, events, calById, dues, today: todayStr, selected, on
                   setDropAt(null);
                   const raw = e.dataTransfer.getData(TASK_MIME);
                   const text = raw ? (JSON.parse(raw) as { text: string }).text : e.dataTransfer.getData("text/plain").trim();
-                  if (text) onDropTask(atMinutes(d, mins), text.slice(0, 200));
+                  const ref=raw?JSON.parse(raw):null;
+                  if (text) onDropTask(atMinutes(d, mins), text.slice(0, 200),ref?useTodos.getState().tasks.find(x=>x.noteId===ref.noteId&&x.line===ref.line):undefined);
                 }}>
                 {laid.map(({ item: e, col, cols: n }) => {
                   const top = y(e.start), h = Math.max(y(e.end) - top, 18);
@@ -513,13 +536,13 @@ function MonthBoard({ from, days, month, events, calById, dues, today, selected,
           const total = list.length + ts.length;
           const room = total > fit ? fit - 1 : fit;
           const shownEv = list.slice(0, room), shownTs = ts.slice(0, Math.max(0, room - shownEv.length));
-          const other = new Date(d).getMonth() !== month;
+          const other = civil(d).getUTCMonth() !== month;
           return (
             <div key={d} className={`cal-mcell ${other ? "other" : ""} ${d === todayTs ? "today" : ""} ${drop === d ? "drop" : ""}`}
               onDoubleClick={(e) => { if (e.target === e.currentTarget) onCreate(d); }}
               onDragOver={(e) => { if (hasTask(e)) { e.preventDefault(); setDrop(d); } }} onDragLeave={() => setDrop(null)}
               onDrop={(e) => { setDrop(null); const raw = e.dataTransfer.getData(TASK_MIME); if (raw) { e.preventDefault(); onDropDue(d, raw); } }}>
-              <button className="cal-mday" onClick={() => onDay(d)} title={t("看这一天")}>{new Date(d).getDate() === 1 ? fmtMonthShort(d) + " " : ""}{new Date(d).getDate()}</button>
+              <button className="cal-mday" onClick={() => onDay(d)} title={t("看这一天")}>{civil(d).getUTCDate() === 1 ? fmtMonthShort(d) + " " : ""}{civil(d).getUTCDate()}</button>
               {shownEv.map((e) => {
                 const c = colorOf(calById.get(e.calendar));
                 return (
@@ -541,7 +564,7 @@ function MonthBoard({ from, days, month, events, calById, dues, today, selected,
 
 // MARK: 事件：查看、新建、修改
 
-type Draft = { title: string; allDay: boolean; date: string; endDate: string; start: string; end: string; location: string; description: string; calendar: string };
+type Draft = { tzid?:string;endTzid?:string;first?:number;last?:number;rrule?:string;reminder?:number|null; title: string; allDay: boolean; date: string; endDate: string; start: string; end: string; location: string; description: string; calendar: string };
 
 function draftOf(v: CalEvent | NewEvent, defCal: string): Draft {
   if ("new" in v) {
@@ -549,9 +572,10 @@ function draftOf(v: CalEvent | NewEvent, defCal: string): Draft {
     const d: Draft = { title: v.title ?? "", allDay: !!v.allDay, date: ymd(v.start), endDate: ymd(v.allDay ? addDays(end, -1) : end), start: hm(v.start), end: hm(end), location: "", description: "", calendar: defCal };
     return v.fill ? applyDraft(d, v.fill) : d;
   }
+  const a=stamp(v.start,v.tzid||clock().main),b=stamp(v.end,v.endTzid||clock().main);
   const lastDay = v.allDay && v.endDate ? addDays(fromYmd(v.endDate), -1) : v.end;
   return {
-    title: v.title, allDay: v.allDay, date: v.startDate ?? ymd(v.start), endDate: ymd(lastDay), start: hm(v.start), end: hm(v.end),
+    title: v.title, allDay: v.allDay, date: v.startDate ?? a.slice(0,10), endDate: v.allDay?ymd(lastDay):b.slice(0,10), start:a.slice(11,16),end:b.slice(11,16),tzid:v.tzid,endTzid:v.endTzid,first:v.start,last:v.end,rrule:v.rrule,reminder:v.reminder,
     location: v.location, description: v.description, calendar: v.calendar,
   };
 }
@@ -562,10 +586,12 @@ function inputOf(d: Draft): EventInput | string {
     if (d.endDate < d.date) return t("结束日期要不早于开始日期");
     return { title: d.title.trim(), allDay: true, startDate: d.date, endDate: ymd(addDays(fromYmd(d.endDate), 1)), location: d.location, description: d.description };
   }
-  const start = at(d.date, d.start);
-  let end = at(d.date, d.end);
-  if (end <= start) end = addDays(end, 1);
-  return { title: d.title.trim(), start, end, location: d.location, description: d.description };
+  try{
+    const tzid=d.tzid??clock().main,endTzid=d.endTzid??tzid;
+    const start=wall(d.date,d.start,tzid,d.first),end=wall(d.endDate,d.end,endTzid,d.last);
+    if(end<=start)return t("结束时间要晚于开始时间");
+    return {title:d.title.trim(),start,end,location:d.location,description:d.description,tzid,endTzid};
+  }catch(e){return errorText(e)}
 }
 
 /// 把助理的结果填进表单（参与人写进备注，这里没有邀请字段）
@@ -576,7 +602,10 @@ function applyDraft(d: Draft, x: EventDraft): Draft {
   if (x.allDay && x.startDate && x.endDate) {
     return { ...base, allDay: true, date: x.startDate, endDate: ymd(addDays(fromYmd(x.endDate), -1)) };
   }
-  if (x.start != null && x.end != null) return { ...base, allDay: false, date: ymd(x.start), endDate: ymd(x.end), start: hm(x.start), end: hm(x.end) };
+  if(x.start!=null&&x.end!=null){
+    const z=x.tzid??clock().main,a=stamp(x.start,z),b=stamp(x.end,z);
+    return {...base,tzid:z,endTzid:z,allDay:false,date:a.slice(0,10),endDate:b.slice(0,10),start:a.slice(11,16),end:b.slice(11,16),first:x.start,last:x.end};
+  }
   return base;
 }
 
@@ -607,14 +636,18 @@ export function newEventFromDraft(fill: EventDraft): NewEvent {
   return { new: true, start, end, allDay: fill.allDay, fill };
 }
 
-export function EventDialog({ value, setup, panel, onClose, onDone }: {
+export function EventDialog({ value, setup, panel, onClose, onDone,beforeCreate }: {
+  beforeCreate?:(s:{start:number;end:number})=>Promise<void>;
   value: CalEvent | NewEvent;
   setup: CalSetup; panel?: boolean; onClose: () => void; onDone: (msg?: string) => void;
 }) {
+  const [,go]=useLocation();
   const isNew = "new" in value;
   const ev = isNew ? null : value;
   const writable = setup.calendars.filter(eventTarget);
-  const defCal = setup.agentCalendar && writable.some((c) => c.id === setup.agentCalendar) ? setup.agentCalendar : writable[0]?.id ?? "";
+  const defCal = setup.agentCalendar && writable.some((c) => c.id === setup.agentCalendar) ? setup.agentCalendar : setup.prefs.agentCalendar?"":writable[0]?.id ?? "";
+  const taskLink=useRef<string|null>(null);
+  const [requestId]=useState(()=>crypto.randomUUID());
   const [draft, setDraft] = useState(() => draftOf(value, defCal));
   const [editing, setEditing] = useState(isNew);
   const [busy, setBusy] = useState(false);
@@ -628,7 +661,7 @@ export function EventDialog({ value, setup, panel, onClose, onDone }: {
   const isInvite = !!ev && !ev.isOrganizer && ev.selfStatus !== null;
   const hasGuests = !!ev && ev.isOrganizer && ev.attendees.length > 1;
   const canEdit = !!cal?.writable && !isInvite;
-  const timeChanged = !!ev && (() => { const o = draftOf(ev, ""); return o.allDay !== draft.allDay || o.date !== draft.date || o.endDate !== draft.endDate || (!draft.allDay && (o.start !== draft.start || o.end !== draft.end)); })();
+  const timeChanged = !!ev && (() => { const o = draftOf(ev, ""); return o.allDay !== draft.allDay || o.date !== draft.date || o.endDate !== draft.endDate || (!draft.allDay && (o.start !== draft.start || o.end !== draft.end || o.tzid!==draft.tzid || o.endTzid!==draft.endTzid || o.first!==draft.first || o.last!==draft.last)); })();
   const set = (p: Partial<Draft>) => setDraft((d) => ({ ...d, ...p }));
 
   const run = async (f: () => Promise<unknown>, msg?: string) => {
@@ -638,10 +671,22 @@ export function EventDialog({ value, setup, panel, onClose, onDone }: {
 
   const save = () => {
     const input = inputOf(draft);
+    if(!draft.calendar){setError(t("请选择日历"));return}
     if (typeof input === "string") { setError(input); return; }
-    if (isNew) { void run(() => CalAPI.create(draft.calendar, input)); return; }
+    if(draft.calendar==="internal")Object.assign(input,{rrule:draft.rrule,reminder:draft.reminder,requestId});
+    if(isNew){void run(async()=>{
+      if(beforeCreate)await beforeCreate({start:input.start??fromYmd(input.startDate!),end:input.end??fromYmd(input.endDate!)});
+      if(value.task&&draft.calendar==="internal"){
+        const task=value.task;
+        const block=taskLink.current??task.blockId??await organizeTask(task,{});
+        taskLink.current=block;
+        input.taskRef=task.noteId+"#^"+block;
+      }
+      return CalAPI.create(draft.calendar,input);
+    });return}
     // 时间没变就只发其他字段（避免把这一次挪成例外）
     const send: EventInput = timeChanged ? input : { title: input.title, location: input.location, description: input.description };
+    if(draft.calendar==="internal")Object.assign(send,{rrule:draft.rrule,reminder:draft.reminder});
     if (ev!.recurring || (hasGuests && account?.kind === "google")) { setAsk({ kind: "save", input: send }); return; }
     void run(() => CalAPI.update(ev!.id, send, "single", false));
   };
@@ -686,6 +731,10 @@ export function EventDialog({ value, setup, panel, onClose, onDone }: {
       </>}>
         <div className="cal-detail">
           <div className="cal-when">{when}</div>
+          {ev.calendar==="eventkit"&&<p>Apple Calendar · {t("请在系统日历中编辑")}</p>}
+          {ev.noteId&&<button className="btn sm" onClick={()=>go("/notes/"+ev.noteId)}>{t("打开所在笔记")}</button>}
+          {ev.taskRef&&<button className="btn sm" onClick={()=>go("/notes/"+ev.taskRef)}>{t("待办")}</button>}
+          {!ev.allDay&&ev.tzid&&<p>{intervalText(ev.start,ev.end,ev.tzid)}</p>}
           <div className="cal-meta"><i style={{ background: colorOf(cal) }} />{cal?.name}{account ? ` · ${account.name}` : ""}</div>
           {ev.location && <div className="cal-meta"><MapPin size={14} />{ev.location}</div>}
           <EventMeetingLinks event={ev} calendar={cal} />
@@ -731,22 +780,27 @@ export function EventDialog({ value, setup, panel, onClose, onDone }: {
         </div>
       ) : (
         <div className="cal-times">
-          <label className="field"><span>{t("日期")}</span><input className="input" type="date" value={draft.date} onChange={(e) => set({ date: e.target.value })} /></label>
-          <label className="field"><span>{t("开始")}</span><input className="input" type="time" step={300} value={draft.start} onChange={(e) => {
-            // 挪开始时保持时长
-            const old = at(draft.date, draft.start), oldEnd = at(draft.date, draft.end), dur = oldEnd > old ? oldEnd - old : 3600_000;
-            const ns = at(draft.date, e.target.value || "00:00");
-            set({ start: e.target.value, end: hm(ns + dur) });
-          }} /></label>
-          <label className="field"><span>{t("结束")}</span><input className="input" type="time" step={300} value={draft.end} onChange={(e) => set({ end: e.target.value })} /></label>
+          <label className="field">{t("开始日期")}<input className="input" type="date" value={draft.date} onChange={e=>set({date:e.target.value,endDate:draft.date===draft.endDate?e.target.value:draft.endDate})}/></label>
+          <label className="field">{t("开始")}<input className="input" type="time" value={draft.start} onChange={e=>set({start:e.target.value})}/></label>
+          <label className="field">{t("结束日期")}<input className="input" type="date" value={draft.endDate} onChange={e=>set({endDate:e.target.value})}/></label>
+          <label className="field">{t("结束")}<input className="input" type="time" value={draft.end} onChange={e=>set({end:e.target.value})}/></label>
         </div>
       )}
+      {!draft.allDay&&<EventZones draft={draft} set={set}/>}
+      {draft.calendar==="internal"&&<>
+        {!setup.prefs.planAlerts&&<small>{t("推送提醒未开启，可在日历设置中开启")}</small>}
+        {!ev?.recurring&&<label className="field">{t("重复")}<select className="select" value={draft.rrule||""} onChange={e=>set({rrule:e.target.value})}>
+          {["","FREQ=DAILY","FREQ=WEEKLY","FREQ=MONTHLY","FREQ=YEARLY","FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR"].map((rule,i)=><option key={rule} value={rule}>{t(["不重复","每天","每周","每月","每年","工作日"][i])}</option>)}
+        </select></label>}
+        <label className="field">{t("提前提醒（分钟）")}<input className="input" type="number" min={0} max={10080} value={draft.reminder??""} onChange={e=>set({reminder:e.target.value===""?null:Number(e.target.value)})}/></label>
+      </>}
       {ev?.recurring && timeChanged && <p className="cal-hint">{t("改时间只会改这一次。")}</p>}
       <label className="field"><span>{t("地点")}</span><input className="input" value={draft.location} onChange={(e) => set({ location: e.target.value })} /></label>
       <label className="field"><span>{t("备注")}</span><textarea className="textarea" rows={3} value={draft.description} onChange={(e) => set({ description: e.target.value })} /></label>
       {isNew && (
         <label className="field"><span>{t("日历")}</span>
           <select className="select" value={draft.calendar} onChange={(e) => set({ calendar: e.target.value })}>
+            {!draft.calendar&&<option value="">{t("请选择日历")}</option>}
             {writable.map((c) => <option key={c.id} value={c.id}>{t("{calendar}（{account}）", { calendar: c.name, account: setup.accounts.find((a) => a.id === c.account)?.name ?? "" })}</option>)}
           </select>
         </label>
@@ -754,4 +808,40 @@ export function EventDialog({ value, setup, panel, onClose, onDone }: {
       {error && <p className="error-text">{error}</p>}
     </Frame>
   );
+}
+
+function EventZones({draft:d,set}:{draft:Draft;set:(p:Partial<Draft>)=>void}){
+  const a=d.tzid??clock().main,b=d.endTzid??a;
+  const [locked,lock]=useState(false);
+  const change=(z:string,last:boolean)=>{
+    const input=inputOf({...d,title:"-"});
+    const patch:Partial<Draft>=last?{endTzid:z}:{tzid:z,endTzid:a===b?z:b};
+    if(locked&&typeof input!=="string"){
+      try{
+        const x=stamp(input.start!,patch.tzid??a),y=stamp(input.end!,patch.endTzid??b);
+        Object.assign(patch,{date:x.slice(0,10),start:x.slice(11,16),endDate:y.slice(0,10),end:y.slice(11,16),first:input.start,last:input.end});
+      }catch{return}
+    }
+    set(patch);
+  };
+  const choice=(last:boolean)=>{
+    try{
+      const z=last?b:a,values=wallChoices(last?d.endDate:d.date,last?d.end:d.start,z);
+      if(values.length<2)return null;
+      return <select className="select" value={(last?d.last:d.first)??""} onChange={e=>set(last?{last:+e.target.value}:{first:+e.target.value})}>
+        <option value="">{t("选择偏移量")}</option>{values.map(v=><option key={v} value={v}>{stamp(v,z)}</option>)}
+      </select>;
+    }catch{return null}
+  };
+  const x=inputOf({...d,title:"-"});
+  return <>
+    <details open={a!==clock().main||a!==b}>
+      <summary>{t("时区")} · {a}</summary>
+      <label className="cal-check"><input type="checkbox" checked={locked} onChange={e=>lock(e.target.checked)}/>{t("切换时区时保持实际时刻")}</label>
+      <ZonePicker label={t("开始")} value={a} change={z=>change(z,false)}/>
+      <ZonePicker label={t("结束")} value={b} change={z=>change(z,true)}/>
+    </details>
+    {choice(false)}{choice(true)}
+    {typeof x==="string"?<p className="error-text">{x}</p>:[...new Set([a,b,clock().main,clock().other])].filter(Boolean).map(z=><p className="cal-hint" key={z}>{intervalText(x.start!,x.end!,z)}</p>)}
+  </>;
 }

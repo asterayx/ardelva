@@ -1,3 +1,4 @@
+import {Planner} from "./Planner";
 // 「计划」：今天（默认）/ 日历 / 待办 / 邮件。
 // 今天：左边是今天和之后 7 天的日程（会议点「记笔记」开始会议记录，「临时会议」不在日历里），右边是已过期、今天、明天的待办和今天完成的；
 // 日历：周 / 日视图（Calendar.tsx）；待办和邮件分别按 已过期 / 今天 / 明天 / 7 天内 / 以后 / 无日期 汇总。
@@ -110,6 +111,7 @@ function PlanToday() {
       </section>
       <section className="plan-col">
         <h2 className="plan-h">{t("待办")}<Link href="/plan/todo" className="plan-more">{t("全部待办")}<ChevronRight size={13} /></Link></h2>
+        <Planner open={task=>openTask(navigate,task)}/>
         <SoonTodos onOpen={(task) => openTask(navigate, task)} />
       </section>
     </div>

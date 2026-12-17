@@ -1,3 +1,7 @@
+import {changeEntry,editEntry,project} from "../src/calendar/library";
+import {instanceAt,originalKey,instances,readEntry,writeEntry,PlanError,zone} from "../src/calendar/personal";
+import type {EventInput} from "../src/calendar";
+import {inboxPath,organize,type Action} from "../src/notes/gtd";
 import {localHits,localTerms} from "../src/notes/deviceEvidence";
 // 本机的 /api/notes/…：App 里离线可用的页面（待办等）用的是网页端的同一份界面，它照常请求 /api/notes/…，
 // 这里用设备上的笔记库（一个文件夹）回答，接口的样子和服务器（src/notes/index.ts 的 handleHTTP）一样，规则用的是同一份代码。
@@ -303,7 +307,7 @@ export class LocalNotes {
       const out = this.route(req);
       return out === undefined ? { status: 404, body: JSON.stringify({ error: "not found" }) } : { status: 200, body: JSON.stringify(out) };
     } catch (e) {
-      if (e instanceof LocalError) return { status: e.status, body: JSON.stringify({ error: e.message }) };
+      if (e instanceof LocalError || e instanceof PlanError) return { status: e.status, body: JSON.stringify({ error: e.message }) };
       return { status: 500, body: JSON.stringify({ error: e instanceof Error ? e.message : String(e) }) };
     }
   }
@@ -321,6 +325,51 @@ export class LocalNotes {
     };
     const ref = () => ({ id: q.get("id"), path: q.get("path") });
 
+    if(route==="/notes/_events"){
+      const b=body<EventInput & {id?:string;scope?:"single"|"series"}>();
+      const tz=zone(q.get("tz")||Intl.DateTimeFormat().resolvedOptions().timeZone);
+      const files=this.mds().flatMap(c=>{
+        try{
+          const e=readEntry(this.content(c),tz);
+          return e?[{c,e,row:{id:encodeURIComponent(c.file.path),uid:e.uid,rev:c.rev,agent:0,data:""}}]:[];
+        }catch{return []}
+      });
+      const counts=new Map<string,number>();
+      for(const {e} of files)counts.set(e.uid,(counts.get(e.uid)??0)+1);
+      if(m==="GET"){
+        const from=Number(q.get("from")),to=Number(q.get("to"));
+        if(!isFinite(from)||!isFinite(to)||to<=from||to-from>100*86400000)throw new LocalError("时间范围不对");
+        return {events:files.flatMap(({e,row})=>counts.get(e.uid)===1?
+          [...instances(e,from,to)].map(([k,x])=>project(row,k,x)):[])};
+      }
+      if(m==="POST"){
+        const uid=b.requestId?.toUpperCase();
+        if(!uid||!/^[A-F0-9-]{36}$/.test(uid))throw new LocalError("日程标识无效");
+        const e=editEntry(b,tz,uid);
+        const old=files.find(x=>x.e.uid===uid);
+        if(old){
+          if(JSON.stringify(old.e)===JSON.stringify(e))return {event:project(old.row,originalKey(e),e)};
+          throw new LocalError("日程已存在",409);
+        }
+        const path=(this.settings.lang==="en"?"Events":"日程")+"/"+this.today().slice(0,7).replace("-","/")+"/"+uid+".md";
+        if(this.exists(path))throw new LocalError("文件已存在",409);
+        const {note}=this.save(path,writeEntry("",e));
+        return {event:project({id:encodeURIComponent(path),uid,agent:0,rev:note.rev,data:""},originalKey(e),e)};
+      }
+      if(m==="PATCH"||m==="DELETE"){
+        const [,id,rev,original]=String(b.id??q.get("id")).split(":");
+        const found=files.find(x=>x.row.id===id&&x.row.rev===+rev);
+        if(!found||counts.get(found.e.uid)!==1)throw new LocalError("日程已变化，请刷新",409);
+        const {c,e}=found,key=Number(original);
+        if(!Number.isSafeInteger(key))throw new LocalError("日程标识无效");
+        const current=instanceAt(e,key);
+        if(!current)throw new LocalError("日程已变化，请刷新",409);
+        const next=changeEntry(e,current,key,m==="DELETE"?null:b,{scope:b.scope??(q.get("scope")==="series"?"series":"single")},tz);
+        // Keep user-authored notes accessible even if the event is cancelled offline.
+        const {note}=this.save(c.file.path,writeEntry(this.content(c),next??{...e,status:"CANCELLED",exceptions:[]}));
+        return {id:"internal:"+id+":"+note.rev+":"+(e.rrule||!next?key:originalKey(next))};
+      }
+    }
     if (route === "/notes/_evidence" && m === "GET") {
       const terms=localTerms(q.get("q")??"");
       if(!terms.length)return [];
@@ -368,6 +417,11 @@ export class LocalNotes {
         return { ...this.intoToday(md => appendJotItem(md, line, JOT_HEADING, this.settings.lang)), line };
       }
       return this.addTask(String(b.text ?? ""), typeof b.due === "string" && b.due ? b.due : null, typeof b.defaultDue === "string" && b.defaultDue ? b.defaultDue : null);
+    }
+    if(route==="/notes/tasks/organize"&&m==="POST"){
+      const a=body<Action>();
+      const c=a.id?this.taskNote(a):this.find({path:inboxPath(a)});
+      return this.save(c?.file.path??inboxPath(a),organize(c?this.content(c):"",a));
     }
     if (route === "/notes/tasks/toggle" && m === "POST") return this.toggleTaskIn(body());
     if (route === "/notes/tasks/date" && m === "POST") return this.setTaskDateIn(body());

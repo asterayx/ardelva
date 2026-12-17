@@ -276,6 +276,9 @@ tags: [会议]
     name: "人",
     content: `---
 type: 人
+timezone:
+working_days: []
+working_hours:
 组织:
 职位:
 电话:
@@ -350,6 +353,8 @@ limit: 30
     name: "项目",
     content: `---
 type: 项目
+outcome:
+review_days:
 status: 进行中
 start: {{date}}
 due:
@@ -559,6 +564,9 @@ tags: [meeting]
     name: "Person",
     content: `---
 type: Person
+timezone:
+working_days: []
+working_hours:
 organization:
 role:
 phone:
@@ -633,6 +641,8 @@ limit: 30
     name: "Project",
     content: `---
 type: Project
+outcome:
+review_days:
 status: Active
 start: {{date}}
 due:

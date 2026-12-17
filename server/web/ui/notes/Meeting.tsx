@@ -17,14 +17,14 @@ import type { EditorHandle } from "./NoteEditor";
 /// 日程对应的会议输入（网页上的日程来自服务器同步的日历）
 export function eventMeetingInput(e: CalEvent, calendar?: CalCalendar): MeetingInput {
   return {
-    eventKey: `cal:${e.id}`, title: e.title || (lang === "en" ? "Meeting" : "会议"), start: e.allDay ? null : e.start, end: e.allDay ? null : e.end, allDay: e.allDay,
+    eventKey: `cal:${e.meetingKey??e.id}`, title: e.title || (lang === "en" ? "Meeting" : "会议"), start: e.allDay ? null : e.start, end: e.allDay ? null : e.end, allDay: e.allDay,
     calendar: calendar?.name ?? null, location: e.location || null,
     attendees: e.attendees.map((a) => a.name || a.email.split("@")[0]).filter(Boolean),
     people: e.attendees.map((a) => ({ name: a.name, email: a.email || null })),
   };
 }
 
-export const meetingForEvent = (list: Meeting[], e: CalEvent) => list.find((m) => m.eventKey === `cal:${e.id}`) ?? null;
+export const meetingForEvent = (list: Meeting[], e: CalEvent) => list.find((m) => m.eventKey === `cal:${e.meetingKey??e.id}`) ?? null;
 
 /// 打开会议笔记；新建的把光标放到最后，直接就能记
 async function goToMeeting(r: { meeting: Meeting; created: boolean }) {

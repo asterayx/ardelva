@@ -1,3 +1,5 @@
+import {CalendarPage} from "../ui/Calendar";
+import {enableNativeCalendarLibrary} from "../lib/calendar";
 import { NativeWriting } from "./NativeWriting";
 import { setLibraryPreferences } from "../lib/libraryNavigation";
 import "katex/dist/katex.min.css";
@@ -65,6 +67,7 @@ export const SCREENS: Record<string, () => ReactNode> = {
   "/stats": () => <StatsPage menu={null} />,
   "/skills": () => <SkillsPage menu={null} />,
   // 设置里的一节（网页设置页的同一个组件）
+  "/plan/calendar": () => {enableNativeCalendarLibrary();return <div className="page plan-page"><CalendarPage/></div>},
   "/plan/todo": () => <TodoScreen />,
   "/plan/mail": () => <TodoScreen mail />,
   // 翻译：听写用 App 的录音、转发实时识别，剪贴板由 App 读写；译文由 App 流式转发

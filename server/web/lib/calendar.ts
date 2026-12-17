@@ -1,11 +1,12 @@
+import type {PlanFields} from "../../src/calendar/personal";
 // 日历接口（/api/calendar/*）：服务器同步的 iCloud、飞书、Google 等日历
 import { canCreate, type CreationAccess } from "../../src/calendar/access";
-import { api } from "./api";
+import { auth, api } from "./api";
 import { lang, locale, t } from "./i18n";
 
 export interface CalAccount {
   id: string;
-  kind: "caldav" | "google" | "ics";
+  kind: "caldav" | "google" | "ics" | "internal";
   preset: string;
   name: string;
   url: string | null;
@@ -30,7 +31,9 @@ export interface CalCalendar {
 
 export const eventTarget = (c: CalCalendar) => c.enabled && canCreate(c);
 
-export interface CalEvent {
+export interface CalEvent extends PlanFields {
+  noteId?:string;
+  meetingKey?:string;
   id: string;
   calendar: string;
   start: number;
@@ -61,6 +64,7 @@ export interface CalPrefs {
   buffer: number;
   agentCalendar: string | null;
   agentWrite: boolean;
+  planAlerts?:boolean;
 }
 
 export interface CalLog { id: number; ts: number; who: string; action: string; calendar: string | null; title: string; detail: string }
@@ -87,7 +91,7 @@ export function calendarBlockReason(s: CalSetup) {
   return t("已连接的日历不允许新建日程，请选择可写日历。");
 }
 
-export interface EventInput {
+export interface EventInput extends PlanFields {
   title?: string;
   start?: number;
   end?: number;
@@ -102,6 +106,7 @@ export type Scope = "single" | "series";
 
 /// 助理按一句话描述填好的新建日程（时间是毫秒；全天时 endDate 不含）
 export interface EventDraft {
+  tzid?:string;
   title: string; allDay: boolean;
   start?: number; end?: number; startDate?: string; endDate?: string;
   location: string; description: string; attendees: string[]; note: string;
@@ -111,19 +116,66 @@ export type PlannedTask = {text: string; due: string | null};
 type InspirationResult = ({kind:"task"} & PlannedTask) | {kind:"event"; draft:EventDraft}
   | {kind:"batch"; tasks:PlannedTask[]; events:EventDraft[]};
 
+let nativeCalendar=false;
+export function enableNativeCalendarLibrary(){nativeCalendar=true}
+const replica=()=>nativeCalendar||auth.localLibrary||auth.syncedLibrary;
+const internal:CalCalendar={id:"internal",account:"internal",remoteId:"internal",name:"Ardelva",color:null,writable:true,enabled:true,busy:true,primary:false};
+function deviceCalendar(){
+  if(auth.localLibrary)try{
+    const {busy,enabled}=JSON.parse(localStorage.getItem("ardelva.internal."+auth.userId)||"{}");
+    return {...internal,busy:busy!==false,enabled:enabled!==false};
+  }catch{}
+  return internal;
+}
+function withInternal(s:CalSetup){
+  if(!s.calendars.some(c=>c.id==="internal")){
+    s.calendars.push(deviceCalendar());
+    s.accounts.push({id:"internal",kind:"internal",preset:"internal",name:"Ardelva",url:null,username:null,emails:[],error:null,syncedAt:null});
+    if(!s.agentCalendar&&!s.prefs.agentCalendar&&!s.calendars.some(c=>c.id!=="internal"&&eventTarget(c)))s.agentCalendar="internal";
+  }
+  return s;
+}
+async function setup(){
+  try{
+    const result=await api<CalSetup>("GET","/calendar/accounts");
+    return nativeCalendar||auth.localLibrary?withInternal(result):result;
+  }catch(e){
+    if(!replica()||auth.changed())throw e;
+    return withInternal({accounts:[],calendars:[],logs:[],agentCalendar:null,google:false,prefs:{workDays:[1,2,3,4,5],workStart:"09:00",workEnd:"18:00",lunchStart:"",lunchEnd:"",buffer:0,agentWrite:false,agentCalendar:null}});
+  }
+}
+type CalendarResult={events:CalEvent[];calendars:CalCalendar[];syncedAt:number|null};
+async function events(from:number,to:number,tz=Intl.DateTimeFormat().resolvedOptions().timeZone){
+  const query=`?from=${from}&to=${to}&tz=${encodeURIComponent(tz)}`;
+  if(!replica())return api<CalendarResult>("GET","/calendar/events"+query);
+  const [system,local,remote]=await Promise.all([nativeCalendar?api<CalEvent[]>("GET","/notes/_system-events"+query).catch(()=>[]):[],api<{events:CalEvent[]}>("GET","/notes/_events"+query),api<CalendarResult>("GET","/calendar/events"+query+"&external=1").catch(()=>null)]);
+  if(auth.changed())throw Error(t("登录身份已更新"));
+  const calendars=remote?.calendars??[];
+  if(!calendars.some(c=>c.id==="internal"))calendars.push(deviceCalendar());
+  if(system.length)calendars.push({...internal,id:"eventkit",account:"eventkit",remoteId:"eventkit",name:"Apple Calendar",writable:false,color:"#7286c5"});
+  const enabled=calendars.find(c=>c.id==="internal")!.enabled;
+  return {events:[...system,...(remote?.events??[]).filter(e=>e.calendar!=="internal"),...(enabled?local.events:[])].sort((a,b)=>a.start-b.start),calendars,syncedAt:remote?.syncedAt??null,offline:!remote};
+}
+const route=(local:boolean)=>local&&replica()?"/notes/_events":"/calendar/events";
 export const CalAPI = {
-  setup: () => api<CalSetup>("GET", "/calendar/accounts"),
+  setup,
   addCalDAV: (b: { preset: string; url?: string; username: string; password: string; name?: string; email?: string }) => api<{ account: CalAccount }>("POST", "/calendar/accounts", b),
   removeAccount: (id: string) => api("DELETE", `/calendar/accounts?id=${encodeURIComponent(id)}`),
   /// 连 Google 日历：返回授权地址；mail 顺便连同一个账号的 Gmail
   googleStart: (mail: boolean, hint?: string) => api<{ url: string }>("POST", "/calendar/google", { mail, hint }),
-  setCalendar: (id: string, patch: { enabled?: boolean; busy?: boolean }) => api<{ calendars: CalCalendar[] }>("PATCH", "/calendar/calendars", { id, ...patch }),
+  setCalendar: async(id:string,patch:{enabled?:boolean;busy?:boolean})=>{
+    if(auth.localLibrary&&id==="internal"){
+      localStorage.setItem("ardelva.internal."+auth.userId,JSON.stringify({...deviceCalendar(),...patch}));
+      return {calendars:(await setup()).calendars};
+    }
+    return api<{calendars:CalCalendar[]}>("PATCH","/calendar/calendars",{id,...patch});
+  },
   setPrefs: (p: Partial<CalPrefs>) => api<{ prefs: CalPrefs; agentCalendar: string | null }>("PUT", "/calendar/prefs", p),
   sync: () => api<{ accounts: CalAccount[] }>("POST", "/calendar/sync"),
-  events: (from: number, to: number) => api<{ events: CalEvent[]; calendars: CalCalendar[]; syncedAt: number | null }>("GET", `/calendar/events?from=${from}&to=${to}`),
-  create: (calendar: string, e: EventInput) => api<{ event: CalEvent | null }>("POST", "/calendar/events", { calendar, ...e }),
-  update: (id: string, e: EventInput, scope: Scope, notify: boolean) => api("PATCH", "/calendar/events", { id, ...e, scope, notify }),
-  remove: (id: string, scope: Scope, notify: boolean) => api("DELETE", `/calendar/events?id=${encodeURIComponent(id)}&scope=${scope}&notify=${notify ? 1 : 0}`),
+  events,
+  create: (calendar:string,e:EventInput)=>api<{event:CalEvent|null}>("POST",route(calendar==="internal"),{calendar,...e}),
+  update: (id:string,e:EventInput,scope:Scope,notify:boolean)=>api<{id?:string}>("PATCH",route(id.startsWith("internal:")),{id,...e,scope,notify}),
+  remove: (id:string,scope:Scope,notify:boolean)=>api("DELETE",route(id.startsWith("internal:"))+`?id=${encodeURIComponent(id)}&scope=${scope}&notify=${notify?1:0}`),
   inspiration: (text: string) => api<InspirationResult>("POST", "/calendar/draft", { text, classify: true, inspiration: true }),
   rsvp: (id: string, status: "ACCEPTED" | "DECLINED" | "TENTATIVE") => api("POST", "/calendar/rsvp", { id, status }),
 };

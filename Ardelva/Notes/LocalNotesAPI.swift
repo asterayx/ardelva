@@ -118,7 +118,8 @@ enum LocalNotesAPI {
         switch (method.uppercased(), route) {
         case ("GET", "/notes"), ("GET", "/notes/_evidence"), ("GET", "/notes/file"), ("PUT", "/notes/file"), ("POST", "/notes/today"), ("POST", "/notes/journal"),
              ("GET", "/notes/pages"), ("GET", "/notes/types"), ("POST", "/notes/pages/query"),
-             ("GET", "/notes/tasks"), ("POST", "/notes/tasks/add"), ("POST", "/notes/tasks/toggle"), ("POST", "/notes/tasks/date"):
+             ("GET", "/notes/tasks"), ("POST", "/notes/tasks/add"), ("POST", "/notes/tasks/toggle"), ("POST", "/notes/tasks/date"), ("POST", "/notes/tasks/organize"),
+             ("GET", "/notes/_events"), ("POST", "/notes/_events"), ("PATCH", "/notes/_events"), ("DELETE", "/notes/_events"):
             return true
         default:
             return false

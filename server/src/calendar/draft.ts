@@ -1,9 +1,12 @@
+import {wall,zone} from "./personal";
+import {addDaysStr} from "./ics";
 // 新建日程时「让助理填写」：用户用一句话描述（「下周二下午三点和张三评审方案，一小时，3 楼」），
 // 模型参考现在的时间、忙闲和工作时间填出表单的各个字段；客户端预填到新建界面，用户检查后自己保存（这里不写日历）。
 import { localParts, parseLocalDateTime } from "../tasks";
 import { type CalPrefs, type Interval, freeBusy } from "./slots";
 
 export interface EventDraft {
+  tzid?:string;
   title: string;
   allDay: boolean;
   /// 定时事件：毫秒
@@ -30,7 +33,7 @@ const pad = (n: number) => String(n).padStart(2, "0");
 export const DRAFT_SYSTEM = `你帮用户把一句话描述的日程填成新建日程表单。只输出一个 JSON 对象，不要别的文字：
 {"title": "标题", "allDay": false, "date": "YYYY-MM-DD", "start": "HH:MM", "end": "HH:MM", "endDate": "YYYY-MM-DD", "location": "", "description": "", "attendees": [], "note": ""}
 规则：
-- 时间按用户所在时区理解，「明天」「下周二」「月底」都按给出的「现在」推算；只说了开始没说时长的，会议默认 1 小时，吃饭 1 小时，电话 30 分钟。
+- 时间按给出的参考时区理解，若明确指定其他城市则按当地钟点输出并提供 tzid（IANA），不得用固定时差。对方所在城市无法确定时返回空日期，「明天」「下周二」「月底」都按给出的「现在」推算；只说了开始没说时长的，会议默认 1 小时，吃饭 1 小时，电话 30 分钟。
 - 全天的事（出差、休假、生日、「一整天」）allDay 为 true，用 date 和 endDate（包含这一天），start/end 省略。
 - 用户让你找时间（「找个空」「下周哪天有空」「别和别的会冲突」），从给出的工作时间空闲里挑最早合适的一段；没说要找时间就照用户说的填，即使和已有日程冲突，冲突时在 note 里提一句。
 - title 简短；title、description、note 都用用户描述的语言；不要把时间、地点写进标题；地点放 location；参与者的名字或邮箱放 attendees；其余补充信息（议程、链接、要带的东西）放 description。
@@ -157,9 +160,10 @@ export function parseDraft(out: string, tz: string): EventDraft {
   const hm = (v: unknown) => (/^\d{1,2}:\d{2}$/.test(str(v)) ? str(v) : null);
   const s = hm(j.start);
   if (!s) throw new DraftError("没能从描述里确定开始时间，请说清楚几点", 422);
-  const start = parseLocalDateTime(`${date} ${s}`, tz);
-  const e = hm(j.end);
-  let end = e ? parseLocalDateTime(`${date} ${e}`, tz) : start + 3600_000;
-  if (end <= start) end += 86400_000;
-  return { ...base, allDay: false, start, end };
+  const tzid=zone(str(j.tzid)||tz);
+  const start=wall(date,s.padStart(5,"0"),tzid);
+  const e=hm(j.end)?.padStart(5,"0");
+  const endDate=str(j.endDate)>date?str(j.endDate):e&&e<=s.padStart(5,"0")?addDaysStr(date,1):date;
+  const end=e?wall(endDate,e,tzid):start+3600000;
+  return { ...base, allDay: false, start, end,...(tzid!==tz||j.tzid?{tzid}:{}) };
 }

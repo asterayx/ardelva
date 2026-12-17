@@ -135,6 +135,7 @@ final class CalendarAgendaModel {
 
 struct CalendarAgendaView: View {
     @State private var model = CalendarAgendaModel()
+    @State private var personal = false
     @AppStorage("calendarMode") private var mode = CalendarMode.day
     @State private var sheet: CalendarSheet?
     @Environment(NotesStore.self) private var notes
@@ -174,6 +175,9 @@ struct CalendarAgendaView: View {
 
     var body: some View {
         Group {
+            if personal {
+                WebScreenView(path: "/plan/calendar", local: true)
+            } else {
             switch model.status {
             case .fullAccess:
                 if wide { wideContent } else { content }
@@ -182,11 +186,18 @@ struct CalendarAgendaView: View {
             default:
                 denied
             }
+            }
         }
         .planTitle("日历")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if model.authorized {
+            ToolbarItem(placement: .primaryAction) {
+                Button { personal.toggle() } label: {
+                    if personal { Label("日历", systemImage: "calendar") }
+                    else { Label("Ardelva", systemImage: "calendar.badge.plus") }
+                }.labelStyle(.titleAndIcon)
+            }
+            if model.authorized && !personal {
                 ToolbarItemGroup(placement: .primaryAction) {
                     if !wide && model.mode == .day {
                         Button { dayGrid.toggle() } label: {
@@ -203,6 +214,9 @@ struct CalendarAgendaView: View {
         .task {
             model.mode = mode
             await model.start()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .EKEventStoreChanged, object: model.store)) { _ in
+            if personal { NotificationCenter.default.post(name: .serverChanged, object: "calendar") }
         }
         .onChange(of: mode) { _, m in model.setMode(m) }
         .sheet(item: $editingDue) { t in

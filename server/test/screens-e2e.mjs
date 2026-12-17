@@ -247,6 +247,19 @@ try {
     await e.close();
   });
 
+  await test("内置日历在设备笔记库离线创建日程",async()=>{
+    const app=await localApp({});
+    const e=await open("/plan/calendar",{api:app.api,viewport:{width:390,height:840}});
+    try{
+      await e.page.getByRole("button",{name:"新建",exact:true}).click({timeout:8000});
+      await e.page.getByLabel("标题",{exact:true}).fill("离线评审",{timeout:5000});
+      await e.page.getByRole("button",{name:"保存",exact:true}).click();
+      await waitFor(()=>[...app.files.values()].some(x=>x.content.includes("title: 离线评审")),"没有写入日程");
+      assert.equal(app.files.size,1);
+      assert.deepEqual(e.errors,[]);
+    }finally{await e.close()}
+  });
+
   await test("待办（离线）：勾选写回笔记，原生批量添加后刷新列表，不联网", async () => {
     const fx = JSON.parse(readFileSync(new URL("./fixtures/local-vault.json", import.meta.url), "utf8"));
     const app = await localApp(fx.files, { now: fx.now, settings: fx.settings });
