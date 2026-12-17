@@ -63,7 +63,7 @@ try {
     ["desktop-en", { viewport: { width: 1366, height: 768 }, locale: "en-US", colorScheme: "light" }],
     ["mobile-en", { viewport: { width: 390, height: 844 }, locale: "en-US", colorScheme: "light", hasTouch: true, isMobile: true }],
   ];
-  for (const [name, options] of variants) {
+  for (const [name, options] of process.env.WEB_PHASE === "2" ? [] : variants) { // WEB_PHASE=2：只跑第二轮
     const context = await browser.newContext({ ...options, reducedMotion: "reduce", deviceScaleFactor: 1 });
     const page = await context.newPage();
     page.setDefaultTimeout(15000);
@@ -105,6 +105,47 @@ try {
       await page.waitForTimeout(400);
       await shot("palette");
     } catch (e) { console.log("✗", name, "palette", e.message.split("\n")[0]); }
+    await context.close();
+  }
+
+  // 第二轮：演示入口、组织（成员、用量）、团队空间、弹窗。要先建一个示例组织，所以放在上面那些页面（没有组织时的样子）之后
+  const { org } = await dev.api("POST", "/orgs", { name: "海棠项目", requestId: crypto.randomUUID(), example: true });
+  const space = await dev.api("GET", "/o/" + org.id + "/spaces").then((r) => r.spaces?.[0]?.id, () => undefined);
+  for (const [name, options] of variants) {
+    const context = await browser.newContext({ ...options, reducedMotion: "reduce", deviceScaleFactor: 1 });
+    const page = await context.newPage();
+    page.setDefaultTimeout(15000);
+    page.on("dialog", (d) => d.dismiss().catch(() => undefined)); // 没有应用内确认框的版本用的是浏览器自带的
+    const still = "*, *::before, *::after { transition: none !important; animation: none !important; } .conn, .conn * { visibility: hidden !important; }";
+    const shot = async (label) => {
+      await page.evaluate(async () => { await document.fonts.ready; await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); });
+      await page.waitForTimeout(700);
+      await page.screenshot({ path: join(out, `${name}--${label}.png`), animations: "disabled", caret: "hide" });
+      console.log("✓", name, label);
+    };
+    const step = async (label, run) => { try { await run(); await shot(label); } catch (e) { console.log("✗", name, label, e.message.split("\n")[0]); } };
+    const open = async (path) => { await page.goto(dev.base + path); await page.addStyleTag({ content: still }); await page.waitForLoadState("networkidle").catch(() => undefined); };
+
+    // 演示入口：服务器说自己是演示站时的登录页
+    await page.route(/\/api\/health(\?.*)?$/, (route) => route.fulfill({ json: { ok: true, service: "ardelva-agent", login: "oidc", demoSSO: true, revision: "visual" } }));
+    await step("demo-entry", async () => { await page.goto(dev.base + "/chat"); await page.waitForLoadState("networkidle").catch(() => undefined); await page.waitForTimeout(500); });
+    await page.unroute(/\/api\/health(\?.*)?$/);
+
+    await page.goto(dev.base + "/chat");
+    await page.locator("input").first().fill(dev.token);
+    await page.locator("form button, .login-card button").last().click();
+    await page.locator(".composer textarea").waitFor();
+
+    await step("org-list", () => open("/settings#org"));
+    await step("org-overview", () => open("/org/" + org.id));
+    await step("org-members", () => open("/org/" + org.id + "?tab=members"));
+    await step("org-member-detail", async () => { await page.locator(".member-tree .mt-group").first().click(); await page.locator(".member-tree .mt-name").first().click(); await page.getByRole("dialog").waitFor(); });
+    await step("org-usage", () => open("/org/" + org.id + "?tab=usage"));
+    await step("team-spaces", () => open("/spaces?org=" + org.id));
+    if (space) await step("team-space", () => open("/spaces?org=" + org.id + "&space=" + space));
+    // 弹窗：表单弹窗（新建组织）和确认弹窗（清空记忆）
+    await step("dialog-form", async () => { await open("/settings#org"); await page.getByRole("button", { name: /^(新建组织|New organization)$/ }).first().click(); await page.getByRole("dialog").waitFor(); });
+    await step("dialog-confirm", async () => { await open("/memory"); await page.getByRole("button", { name: /^(清空记忆|Clear memories)$/ }).first().click(); await page.waitForTimeout(400); });
     await context.close();
   }
 } finally {

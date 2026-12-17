@@ -3002,6 +3002,13 @@ button.dt-chip { cursor: pointer; }
 @media (max-width: 760px) {
   .settings-tabs { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
 }
+@media (max-width: 760px) {
+  /* 英文里最长的一格（Organization）在四列时差一两个像素放不下，会被拆成两行 */
+  :lang(en) .settings-tabs button { font-size: var(--fs-xs); letter-spacing: -0.01em; padding-inline: 1px; }
+  /* 标题和右边的切换放不下一行时，切换换到下一行，标题不被挤成三行 */
+  .section-head { flex-wrap: wrap; }
+  .section-head h2 { flex: 1 1 auto; }
+}
 @media (max-width: 374px) {
   .settings-tabs button { font-size: var(--fs-2xs); }
 }
