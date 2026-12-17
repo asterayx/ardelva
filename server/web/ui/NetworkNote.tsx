@@ -510,7 +510,7 @@ export function NetworkNote({
           <NoteControls
             reading={!editing}
             toggleMode={setEditing && !restoring ? toggleMode : undefined}
-            toggleOutline={toggleOutline}
+            toggleOutline={() => toggleOutline(!assistant && !sidePanel)}
           />
           {!editing && !s.demoReader && (
             <button

@@ -100,9 +100,10 @@ export function useNoteLayout(editor: RefObject<EditorHandle | null>, active = t
     };
   }, [active, editor]);
   const [outlinePop, setOutlinePop] = useState(false);
-  const toggleOutline = () => {
-    // 宽屏切换右侧栏，窄屏弹出
-    if (window.matchMedia("(max-width: 1180px)").matches) {
+  /// side：右侧放得下大纲栏（助理面板开着时那里让给了助理）
+  const toggleOutline = (side = true) => {
+    // 宽屏切换右侧栏；窄屏、或右侧让给了助理面板时弹出（否则点了没有任何反应）
+    if (!side || window.matchMedia("(max-width: 1180px)").matches) {
       setOutlinePop((v) => !v);
       return;
     }
