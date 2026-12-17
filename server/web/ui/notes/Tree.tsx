@@ -9,7 +9,7 @@ import { accountKey } from "../../lib/account";
 // 重命名、新建文件夹、移动、删除确认、回收站、笔记设置这些对话框由 TreeDialogs（侧栏里一直挂着）统一显示，
 // 笔记页的菜单和命令面板也通过 treeActions 打开同一套。新建页面发给笔记页（useNewPageRequest），那里有模板和类型。
 // 这个文件跟着侧栏一起加载，不要引入编辑器（CodeMirror）等大的模块。
-import { lazy, Suspense, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { create } from "zustand";
 import { navigate } from "wouter/use-browser-location";
 import {
@@ -639,12 +639,29 @@ export function RowMenu({ items, label, icon, ...ctl }: {
       window.removeEventListener("focusin", away);
     };
   }, [open]);
+  // 下面放不下（文件树最后几行、窗口底部）就向上弹，并把高度限制在看得见的范围里（#162）
+  const [place, setPlace] = useState<{ up: boolean; max?: number }>({ up: false });
+  useLayoutEffect(() => {
+    const box = ref.current, menu = box?.querySelector<HTMLElement>(".pop-menu");
+    if (!open || !box || !menu) { setPlace({ up: false }); return; }
+    const at = box.getBoundingClientRect();
+    let top = 0, bottom = window.innerHeight;
+    for (let p = box.parentElement; p; p = p.parentElement) {
+      if (!/auto|scroll|hidden|clip/.test(getComputedStyle(p).overflowY)) continue;
+      const r = p.getBoundingClientRect();
+      top = Math.max(top, r.top); bottom = Math.min(bottom, r.bottom);
+    }
+    const below = bottom - at.bottom - 8, above = at.top - top - 8, need = menu.offsetHeight;
+    if (need <= below) setPlace({ up: false });
+    else if (above > below) setPlace({ up: true, max: need > above ? above : undefined });
+    else setPlace({ up: false, max: below });
+  }, [open, items.length]);
   const Icon = icon ?? MoreHorizontal;
   return (
     <div className="row-menu" ref={ref} onClick={(e) => e.stopPropagation()}>
       <button className="icon-btn sm" aria-expanded={open} onClick={() => setOpen(!open)} aria-label={label ?? t("更多")} title={label}><Icon size={14} /></button>
       {open && (
-        <div className="pop-menu">
+        <div className={`pop-menu ${place.up ? "up" : ""}`} style={place.max ? { maxHeight: Math.max(place.max, 120) } : undefined}>
           {items.map((it,i) => (
             <Fragment key={it.label}>{i>0&&it.group!==items[i-1].group&&<hr/>}<button className={it.danger ? "danger" : ""} disabled={it.disabled} onClick={() => { setOpen(false); it.run(); }}><it.icon size={14} className={it.busy ? "spin" : undefined} />{it.label}</button></Fragment>
           ))}
