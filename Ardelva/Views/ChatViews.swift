@@ -23,6 +23,8 @@ struct ChatHost {
     /// 发送按钮换成带字的按钮（如手帐挑素材时的「开始」），输入框空着也能点
     var sendLabel: String? = nil
     var beforeSend: ((String) -> Bool)? = nil
+    /// 「链接分享」由外面的页面放进「更多」菜单（手机上标题栏放不下那么多按钮）
+    var shareInMenu = false
 }
 
 /// 一轮对话只显示一个过程入口，正文、文件、表格和暂停提示仍留在原位。
@@ -127,7 +129,7 @@ struct ChatView: View {
         }
         .background(Theme.canvas)
         .chatChrome(embedded: host?.embedded == true, title: host?.title ?? conversation?.title ?? String(localized: "对话")) {
-            if cloud.api != nil, conversation != nil {
+            if cloud.api != nil, conversation != nil, host?.shareInMenu != true {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("链接分享", systemImage: "square.and.arrow.up") { showLinks = true }
                 }
@@ -223,7 +225,7 @@ struct ChatView: View {
                     }
                     ForEach(chat.rows) { row in
                         if !row.steps.isEmpty {
-                            ReasoningView(steps: row.steps, active: isRunningHere && !chat.answering && chat.currentProcess == row.id)
+                            ReasoningView(steps: row.steps, active: isRunningHere && !chat.answering && chat.currentProcess == row.id, since: messages.last { $0.role == .user && !$0.isNote }?.createdAt)
                         }
                         if row.showMessage { messageRow(row.message).id(row.message.id) }
                     }
@@ -235,7 +237,7 @@ struct ChatView: View {
                         Button("重试") { cloud.retry(conversationID) }.buttonStyle(.bordered)
                     }
                     if isRunningHere && chat.currentProcess == nil {
-                        WorkingIndicator(text: runner.statusText(in: conversationID))
+                        WorkingIndicator(text: runner.statusText(in: conversationID), since: messages.last?.createdAt)
                     }
                     Color.clear.frame(height: 1).id("bottom")
                 }
@@ -530,6 +532,8 @@ struct ChatView: View {
         errorText = nil
         let atts = pending
         pending = []
+        // 手机上发出去就收起键盘，把屏幕让给回复（iPad、Mac 屏幕够大，留着方便接着打字）
+        if UIDevice.current.userInterfaceIdiom == .phone { inputFocused = false }
         submit(t, atts)
     }
 
@@ -716,6 +720,8 @@ struct CircleIcon: View {
 /// 任务进行中的状态：一行小字，前面一个呼吸的圆点
 private struct WorkingIndicator: View {
     let text: String
+    /// 这一轮从什么时候开始等的：等了一会儿之后在后面显示已经过了多久，让人知道没有卡住
+    var since: Date? = nil
     @State private var pulse = false
 
     var body: some View {
@@ -729,6 +735,17 @@ private struct WorkingIndicator: View {
                 .appFont(.footnote)
                 .foregroundStyle(Theme.secondaryInk)
                 .contentTransition(.opacity)
+            if let since {
+                TimelineView(.periodic(from: since, by: 1)) { context in
+                    let seconds = Int(context.date.timeIntervalSince(since))
+                    if seconds >= 5 {
+                        Text(seconds < 60 ? String(localized: "\(seconds) 秒") : String(localized: "\(seconds / 60) 分 \(seconds % 60) 秒"))
+                            .appFont(.footnote)
+                            .monospacedDigit()
+                            .foregroundStyle(Theme.secondaryInk.opacity(0.7))
+                    }
+                }
+            }
         }
         .onAppear { pulse = true }
         .accessibilityElement(children: .combine)
@@ -972,6 +989,7 @@ struct MessageRow: View {
 private struct ReasoningView: View {
     let steps: [ChatMessage]
     let active: Bool
+    var since: Date? = nil
     @State private var expanded = false
 
     var body: some View {
@@ -981,7 +999,7 @@ private struct ReasoningView: View {
             } label: {
                 HStack(spacing: 4) {
                     if active {
-                        WorkingIndicator(text: String(localized: "思考中…"))
+                        WorkingIndicator(text: String(localized: "思考中…"), since: since)
                     } else {
                         Text("思考过程").appFont(.footnote, weight: .medium)
                     }

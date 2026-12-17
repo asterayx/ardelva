@@ -412,9 +412,15 @@ private struct ConversationScreen: View {
     @Environment(NotesStore.self) private var notes
     @Environment(RunWatch.self) private var watch
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(CloudSession.self) private var cloud
+    @Environment(\.horizontalSizeClass) private var hsize
     @State private var note: MessageContext.NoteRef?
     @State private var errorText: String?
     @State private var deleting: [UUID]?
+    @State private var showLinks = false
+
+    /// 手机上标题栏只留「新对话」和「更多」，其余的收进菜单，把位置让给标题
+    private var compact: Bool { hsize == .compact }
 
     private var settings: NoteTemplates.Settings { NoteTemplates.settings(store.settings) }
     private var conversation: Conversation? { store.conversation(id) }
@@ -424,10 +430,11 @@ private struct ConversationScreen: View {
             title: conversation?.title ?? String(localized: "新对话"),
             welcomeText: String(localized: "对话会记入\(String(localized: "今日手帐"))的「随心聊」。"),
             placeholder: String(localized: "问点什么，或者记一笔…"),
-            onSend: send))
+            onSend: send, shareInMenu: compact))
             .id(id)
+            .sheet(isPresented: $showLinks) { ShareLinksSheet(kind: "chat", source: id.uuidString) }
             .toolbar {
-                if !inNote(conversation), let note {
+                if !compact, !inNote(conversation), let note {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button { openJournal(note.path) } label: { Image(systemName: "book.pages") }
                             .accessibilityLabel("打开今天的手帐")
@@ -442,6 +449,14 @@ private struct ConversationScreen: View {
                 if conversation != nil {
                     ToolbarItem(placement: .topBarTrailing) {
                         Menu {
+                            if compact {
+                                if !inNote(conversation), let note {
+                                    Button("打开今天的手帐", systemImage: "book.pages") { openJournal(note.path) }
+                                }
+                                if cloud.api != nil, !inNote(conversation) {
+                                    Button("链接分享", systemImage: "square.and.arrow.up") { showLinks = true }
+                                }
+                            }
                             PinButton(conversation: id)
                             Button("删除这个对话", systemImage: "trash", role: .destructive) { deleting = [id] }
                         } label: { Image(systemName: "ellipsis.circle") }
