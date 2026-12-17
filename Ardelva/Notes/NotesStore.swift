@@ -1147,6 +1147,9 @@ final class NotesStore {
         }
         let r = try JSONDecoder().decode(ImportResult.self, from: data)
         await sync()
+        // 已经有一轮同步在跑时 sync() 只是排队、马上返回：等它把导入的笔记取回来，
+        // 否则调用方接着打开的是一篇本机还没有的笔记（空白页，文件夹里也看不到）
+        while isSyncing && !Task.isCancelled { try? await Task.sleep(for: .milliseconds(80)) }
         return r
     }
 
