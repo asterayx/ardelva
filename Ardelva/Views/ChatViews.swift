@@ -184,6 +184,8 @@ struct ChatView: View {
                       allowsMultipleSelection: true) { result in
             importFiles(result)
         }
+        // 把文件拖到对话上：加成附件
+        .fileDrop(String(localized: "松开后添加到对话")) { importFiles(.success($0)) }
         .onChange(of: speech.transcript) {
             if speech.isRecording || !speech.transcript.isEmpty { input = speechPrefix + speech.transcript }
         }

@@ -292,6 +292,13 @@ struct NotesFolderView: View {
             guard case .success(let urls) = r, !urls.isEmpty else { return }
             importDocs(urls)
         }
+        // 把文件拖到文档列表上：Markdown 直接存进个人知识库并打开，别的文档交给服务器转成笔记
+        .fileDrop(String(localized: "松开后存入个人知识库")) { urls in
+            let markdown = urls.filter(ExternalNotes.accepts)
+            let others = urls.filter { !ExternalNotes.accepts($0) }
+            if !others.isEmpty { importDocs(others) }
+            ExternalNotes.open(markdown, notes: notes, cloud: cloud)
+        }
         .overlay(alignment: .bottom) {
             if let msg = importStatus {
                 Text(msg).appFont(.footnote).padding(.horizontal, 14).padding(.vertical, 9)
@@ -1629,6 +1636,7 @@ struct NoteDetailView: View {
     /// 打开时要跳到的位置（搜索结果、链接、光标）
     private func takePending() {
         guard !detached else { return }
+        if notes.pendingReading.remove(path) != nil { reading = true }
         if let sub = notes.pendingJump.removeValue(forKey: path) {
             reading = false
             jump = NoteJump(target: .sub(sub), n: (jump?.n ?? 0) + 1)

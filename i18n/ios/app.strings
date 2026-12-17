@@ -81,3 +81,13 @@
 "后退" = "Back";
 "前进" = "Forward";
 "全部对话" = "All chats";
+
+// 菜单栏命令、文件拖放（AppCommands.swift）
+"新建页面…" = "New page…";
+"快速打开…" = "Quick open…";
+"导入 Markdown 文件…" = "Import Markdown files…";
+"设置…" = "Settings…";
+"前往" = "Go";
+"拖进来的文件里没有 Markdown 文件" = "None of the dropped files are Markdown";
+"松开后存入个人知识库" = "Drop to save to personal library";
+"松开后添加到对话" = "Drop to add to chat";

@@ -603,6 +603,8 @@ final class NotesStore {
 
     /// 新建笔记后光标放到哪里（按路径，打开时取走）
     @ObservationIgnored var pendingCursor: [String: Int] = [:]
+    /// 打开这几篇时先是阅读状态（刚从外面导入的文件）
+    @ObservationIgnored var pendingReading: Set<String> = []
     /// 打开后滚到哪里（UTF-16 偏移；从待办列表打开时用）
     @ObservationIgnored var pendingOffset: [String: Int] = [:]
 
@@ -856,17 +858,25 @@ final class NotesStore {
         return path
     }
 
-    /// 用 Ardelva 打开外面的 Markdown 文件（「文件」、访达、别的 App 里选「用 Ardelva 打开」）：复制进笔记库的根目录，返回笔记路径。
-    /// 同名而且内容一样的笔记已经有了（同一个文件又打开一次）就直接用那一篇，不再多存一份
+    /// 用 Ardelva 打开外面的 Markdown 文件（「文件」、访达、别的 App 里选「用 Ardelva 打开」，或者拖进窗口）：
+    /// 存进个人库的根目录，返回笔记路径
     func importMarkdownFile(_ url: URL) throws -> String {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         let data = try Data(contentsOf: url)
         guard let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .utf16) else { throw CocoaError(.fileReadInapplicableStringEncoding) }
-        let title = url.deletingPathExtension().lastPathComponent
+        return try importMarkdown(title: url.deletingPathExtension().lastPathComponent, text: text)
+    }
+
+    /// 外面来的一篇 Markdown（用 Ardelva 打开的文件、分享过来的文件）存进个人库的根目录，返回笔记路径。
+    /// 同名而且内容一样的笔记已经有了（同一个文件又打开一次）就直接用那一篇，不再多存一份。
+    /// 打开时先是阅读状态（别人发来的文件多半是先看，不会一碰就改动）
+    func importMarkdown(title: String, text: String) throws -> String {
         let same = NotePaths.join("", NotePaths.safeFileName(title) + ".md")
-        if exists(same), read(same) == text { return same }
-        return try create(in: "", title: title, content: text)
+        let path = exists(same) && read(same) == text ? same : try create(in: "", title: title, content: text)
+        // 这一篇正开着（同一个文件又打开一次）：不动它现在的状态
+        if visiblePath != path { pendingReading.insert(path) }
+        return path
     }
 
     func mkdir(_ path: String) throws {

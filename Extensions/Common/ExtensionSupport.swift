@@ -8,6 +8,8 @@ enum ItemLoader {
         var url: URL?
         var attachments: [Attachment] = []
         var errors: [String] = []
+        /// 分享来的 Markdown 文件：除了交给助理，还可以直接存进笔记库
+        var notes: [InboxNote] = []
 
         var isEmpty: Bool { text.isEmpty && url == nil && attachments.isEmpty }
     }
@@ -24,7 +26,15 @@ enum ItemLoader {
             }
             for p in item.attachments ?? [] {
                 do {
-                    if importFiles, p.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+                    if importFiles, let type = markdownType(p) {
+                        // Markdown 文件：按文件取（当作文字取时系统给的可能是文件地址，读不到内容）
+                        let url = try await copyFile(p, type)
+                        let a = try await AttachmentStore.importFile(url)
+                        out.attachments.append(a)
+                        if let text = AttachmentStore.text(a) {
+                            out.notes.append(InboxNote(title: url.deletingPathExtension().lastPathComponent, text: text))
+                        }
+                    } else if importFiles, p.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
                         let data = try await loadData(p, .image)
                         out.attachments.append(try await AttachmentStore.importImage(data, filename: p.suggestedName ?? "image.jpg"))
                     } else if importFiles, let type = fileTypes.first(where: { p.hasItemConformingToTypeIdentifier($0.identifier) }) {
@@ -50,6 +60,16 @@ enum ItemLoader {
         return out
     }
 
+    static let markdown = UTType(importedAs: "net.daringfireball.markdown", conformingTo: .plainText)
+
+    /// 这一项是不是 Markdown 文件（有的 App 只标成纯文本，看文件名）
+    private static func markdownType(_ p: NSItemProvider) -> UTType? {
+        if p.hasItemConformingToTypeIdentifier(markdown.identifier) { return markdown }
+        let ext = ((p.suggestedName ?? "") as NSString).pathExtension.lowercased()
+        guard ["md", "markdown", "mdown"].contains(ext) else { return nil }
+        return [UTType.plainText, .data].first { p.hasItemConformingToTypeIdentifier($0.identifier) }
+    }
+
     private static func loadData(_ p: NSItemProvider, _ type: UTType) async throws -> Data {
         try await withCheckedThrowingContinuation { c in
             _ = p.loadDataRepresentation(forTypeIdentifier: type.identifier) { data, err in
@@ -65,7 +85,7 @@ enum ItemLoader {
                 guard let url else { c.resume(throwing: err ?? ToolError.message(String(localized: "无法读取文件"))); return }
                 let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
                 var name = p.suggestedName ?? url.lastPathComponent
-                if (name as NSString).pathExtension.isEmpty, let ext = type.preferredFilenameExtension {
+                if (name as NSString).pathExtension.isEmpty, let ext = type == markdown ? "md" : type.preferredFilenameExtension {
                     name += ".\(ext)"
                 }
                 let target = dir.appendingPathComponent(name)

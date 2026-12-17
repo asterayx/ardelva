@@ -88,7 +88,7 @@ final class AgentRunner {
     /// 取出分享扩展放进来的内容，各建一个对话，全部直接开始处理
     func importInbox() {
         guard cloud.api != nil else { return }
-        let items = Inbox.takeAll()
+        let items = Inbox.take(notes: false)
         guard !items.isEmpty else { return }
         var lastID: UUID?
         for item in items {

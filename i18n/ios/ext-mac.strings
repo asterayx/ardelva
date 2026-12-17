@@ -119,3 +119,6 @@
 "%lld 小时 %lld 分钟" = "%lld h %lld min";
 "%lld 段转写失败" = "%lld parts failed to transcribe";
 "转写中" = "Transcribing";
+"存入个人知识库" = "Save to personal library";
+"存好后打开 Ardelva 就能阅读和编辑。" = "Once saved, open Ardelva to read and edit it.";
+"点按打开「%@」" = "Tap to open “%@”";

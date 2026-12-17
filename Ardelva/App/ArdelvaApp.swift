@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import UserNotifications
 
 @main
@@ -85,7 +86,7 @@ struct ArdelvaApp: App {
                 .onOpenURL { url in
                     // 在「文件」、访达、别的 App 里用 Ardelva 打开 Markdown 文件：导入笔记库并打开
                     if url.isFileURL { openMarkdownFile(url); return }
-                    if url.host == "inbox" { runner.importInbox() }
+                    if url.host == "inbox" { importSharedNotes(); runner.importInbox() }
                     if url.host == "translate" { store.selectedTab = .translate }
                     // Mac：录音助手回话（交给它录音开始了、开始不了、停了）
                     if url.host == "recorder" { MeetingRecorder.shared.handleHelperURL(url) }
@@ -95,6 +96,7 @@ struct ArdelvaApp: App {
                     }
                 }
         }
+        .commands { AppCommands() }
         WindowGroup(for: LibraryWindow.self) { $document in
             LibraryDocumentWindow(window: document)
                 .environment(store)
@@ -109,14 +111,38 @@ struct ArdelvaApp: App {
 }
 
 extension ArdelvaApp {
-    /// 外面的 Markdown 文件导入笔记库后打开那篇笔记
-    @MainActor func openMarkdownFile(_ url: URL) {
-        guard ["md", "markdown", "mdown", "txt"].contains(url.pathExtension.lowercased()) else { return }
-        do {
-            CloudPush.shared.openNote(try notes.importMarkdownFile(url))
-        } catch {
-            cloud.report(String(localized: "「\(url.lastPathComponent)」没能导入：\(error.localizedDescription)"))
+    /// 外面的 Markdown 文件导入笔记库后打开那篇笔记（阅读状态）
+    @MainActor func openMarkdownFile(_ url: URL) { ExternalNotes.open([url], notes: notes, cloud: cloud) }
+    @MainActor func importSharedNotes() { ExternalNotes.importShared(notes: notes, cloud: cloud) }
+}
+
+/// 外面来的 Markdown 文件（「打开方式」、分享、拖进窗口）：都是存进个人库的根目录，再以阅读状态打开
+enum ItemTypes {
+    static let markdown = UTType(importedAs: "net.daringfireball.markdown", conformingTo: .plainText)
+}
+
+@MainActor enum ExternalNotes {
+    static let extensions: Set<String> = ["md", "markdown", "mdown", "txt"]
+    static func accepts(_ url: URL) -> Bool { url.isFileURL && extensions.contains(url.pathExtension.lowercased()) }
+
+    /// 几个文件一起来时都导入，打开最后一个
+    static func open(_ urls: [URL], notes: NotesStore, cloud: CloudSession) {
+        var last: String?
+        for url in urls where accepts(url) {
+            do { last = try notes.importMarkdownFile(url) }
+            catch { cloud.report(String(localized: "「\(url.lastPathComponent)」没能导入：\(error.localizedDescription)")) }
         }
+        if let last { CloudPush.shared.openNote(last) }
+    }
+
+    /// 分享扩展里点了「存入笔记库」的文件（扩展写不到笔记库，交给 App 存）
+    static func importShared(notes: NotesStore, cloud: CloudSession) {
+        var last: String?
+        for note in Inbox.take(notes: true).flatMap({ $0.notes ?? [] }) {
+            do { last = try notes.importMarkdown(title: note.title, text: note.text) }
+            catch { cloud.report(String(localized: "「\(note.title)」没能导入：\(error.localizedDescription)")) }
+        }
+        if let last { CloudPush.shared.openNote(last) }
     }
 }
 
@@ -170,6 +196,7 @@ struct ContentView: View {
         .onChange(of: scenePhase, initial: true) {
             cloud.scenePhaseChanged(scenePhase)
             if scenePhase == .active {
+                ExternalNotes.importShared(notes: notes, cloud: cloud)
                 runner.importInbox()
                 // 笔记可能在「文件」App 或其他编辑器里改过（后台扫描，不卡界面）
                 Task { await notes.reloadInBackground() }

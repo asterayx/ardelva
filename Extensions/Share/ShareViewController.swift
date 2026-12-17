@@ -135,6 +135,21 @@ final class ShareModel {
         }
     }
 
+    /// Markdown 文件存进笔记库：扩展写不到笔记库，交给主 App 存好再以阅读状态打开
+    func saveToLibrary() {
+        do {
+            try Inbox.put(InboxItem(prompt: "", notes: loaded.notes))
+            let content = UNMutableNotificationContent()
+            content.title = String(localized: "已发送到 Ardelva")
+            content.body = String(localized: "点按打开「\(loaded.notes.last?.title ?? "")」")
+            content.userInfo = ["url": "ardelva://inbox"]
+            UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+            finish()
+        } catch {
+            self.error = String(localized: "发送失败：\(error.localizedDescription)")
+        }
+    }
+
     func cancel() {
         task?.cancel()
         // 没发到 App 的附件是临时的，删掉
@@ -176,6 +191,16 @@ struct ShareView: View {
                     }
                     if !model.loaded.text.isEmpty {
                         Text(model.loaded.text).lineLimit(5).font(.callout)
+                    }
+                }
+
+                if !model.loaded.notes.isEmpty {
+                    Section {
+                        Button { model.saveToLibrary() } label: {
+                            Label("存入个人知识库", systemImage: "square.and.arrow.down").fontWeight(.semibold)
+                        }
+                    } footer: {
+                        Text("存好后打开 Ardelva 就能阅读和编辑。")
                     }
                 }
 

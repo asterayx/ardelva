@@ -276,6 +276,9 @@ struct SidebarRootView: View {
     @State private var columns: NavigationSplitViewVisibility = .all
     @State private var history = NavHistory()
     @State private var workspace = LibraryWorkspace()
+    @State private var quickOpen = false
+    @State private var newPage = false
+    @State private var importing = false
     @Environment(CloudSession.self) private var cloud
     @Environment(\.scenePhase) private var phase
 
@@ -298,6 +301,23 @@ struct SidebarRootView: View {
         }
         .navigationSplitViewStyle(.balanced)
         .environment(workspace)
+        // 菜单栏的命令由最前面的窗口执行
+        .focusedSceneValue(\.appCommands, AppCommandHandler(run: run))
+        .sheet(isPresented: $quickOpen) {
+            QuickOpenSheet { p in quickOpen = false; navigate(.notes); notesStore.openPath = p }
+        }
+        .sheet(isPresented: $newPage) {
+            NewPageSheet(parent: nil, initialFolder: "", onDaily: openDaily) { p in navigate(.notes); notesStore.openPath = p }
+        }
+        .fileImporter(isPresented: $importing, allowedContentTypes: [ItemTypes.markdown, .plainText], allowsMultipleSelection: true) { r in
+            guard case .success(let urls) = r else { return }
+            ExternalNotes.open(urls, notes: notesStore, cloud: cloud)
+        }
+        // 把 Markdown 文件拖到侧栏等没有自己接文件的地方：存进个人知识库并打开
+        .fileDrop(String(localized: "松开后存入个人知识库")) { urls in
+            if urls.contains(where: ExternalNotes.accepts) { ExternalNotes.open(urls, notes: notesStore, cloud: cloud) }
+            else { cloud.report(String(localized: "拖进来的文件里没有 Markdown 文件")) }
+        }
         .task(id: [cloud.api?.token, notesStore.library.organization]) {
             await workspace.catalog.load(cloud.api, preferred: notesStore.library.organization)
         }
@@ -313,23 +333,6 @@ struct SidebarRootView: View {
             workspace.request = nil
             workspace.current = .home
             history = NavHistory()
-        }
-        // ⌘[ / ⌘]：侧栏收起时也能用
-        .background {
-            Group {
-                Button("") { go(-1) }.keyboardShortcut("[", modifiers: .command)
-                Button("") { go(1) }.keyboardShortcut("]", modifiers: .command)
-                Button("新对话") {
-                    navigate(.chats)
-                    store.openConversationID = UUID()
-                }
-                .keyboardShortcut("n", modifiers: [.command, .shift])
-                // ⌘,：Mac 和接了键盘的 iPad 上打开设置
-                Button("设置") { navigate(.settings) }.keyboardShortcut(",", modifiers: .command)
-            }
-            .opacity(0)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
         }
         // 推送、链接、完成提示等改了 selectedTab：侧栏跟着切换（「更多」里的几项之间切换不受影响）
         .onChange(of: store.selectedTab) { _, tab in
@@ -355,6 +358,30 @@ struct SidebarRootView: View {
 
     private func go(_ d: Int) {
         history.go(d, navigate: navigate, store: store, notes: notesStore, workspace: workspace)
+    }
+
+    /// 菜单栏的命令（快捷键 ⌘[ ⌘] ⇧⌘N ⌘, 等也是从菜单来，见 AppCommands）
+    private func run(_ command: AppCommand) {
+        switch command {
+        case .newChat:
+            navigate(.chats)
+            store.openConversationID = UUID()
+        case .newPage: newPage = true
+        case .daily: openDaily()
+        case .importFile: importing = true
+        case .quickOpen: quickOpen = true
+        case .back: go(-1)
+        case .forward: go(1)
+        case .settings: navigate(.settings)
+        case .go(let item): navigate(item)
+        }
+    }
+
+    private func openDaily() {
+        guard let r = try? notesStore.openDaily(NoteTemplates.settings(store.settings)) else { return }
+        if let c = r.cursor { notesStore.pendingCursor[r.path] = c }
+        navigate(.notes)
+        notesStore.openPath = r.path
     }
 }
 
