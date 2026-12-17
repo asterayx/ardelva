@@ -72,7 +72,14 @@ struct MeetingAgendaView: View {
                 }
                 .disabled(busy != nil)
             }
-            if !model.authorized, model.status != .notDetermined {
+            if model.status == .notDetermined {
+                // 不在进页面时弹系统的权限询问：点了这一行再问
+                Button {
+                    Task { await model.requestAccess(); load() }
+                } label: {
+                    Label("显示日历里的日程", systemImage: "calendar.badge.plus").appFont(.subheadline)
+                }
+            } else if !model.authorized {
                 Text("没有日历权限：在「设置 > Ardelva > 日历」里允许「完全访问」后，这里会列出最近的日程。")
                     .appFont(.footnote).foregroundStyle(Theme.secondaryInk)
             }

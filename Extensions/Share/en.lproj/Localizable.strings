@@ -300,6 +300,8 @@
 "停止语音输入" = "Stop dictation";
 "健康" = "Health";
 "允许" = "Allow";
+"允许 Ardelva 访问日历后，这里会显示手机上的日程，也可以直接新建和修改。" = "Once Ardelva can access your calendar, your events appear here and you can add or change them.";
+"允许访问日历" = "Allow calendar access";
 "先在 Google 账号里开启两步验证，再到 myaccount.google.com/apppasswords 生成一个 16 位密码填在这里（不是 Google 账号密码）。Gmail 默认开着 IMAP。" = "Turn on 2-Step Verification in your Google account, then generate a 16-character password at myaccount.google.com/apppasswords and enter it here (not your Google account password). IMAP is on by default in Gmail.";
 "先给我确认" = "Ask me first";
 "入 %@ · 出 %@" = "in %@ · out %@";
@@ -537,6 +539,7 @@
 "在这一列右边加一列" = "Add a column to the right of this one";
 "在这一行下面加一行" = "Add a row below this one";
 "在这里回答" = "Answer here";
+"在这里查看和安排日程" = "See and plan your schedule here";
 "在这里翻译" = "Translate here";
 "在页面上查看" = "View on the page";
 "地图" = "Maps";
@@ -962,6 +965,7 @@
 "昨天 %@" = "Yesterday %@";
 "显示" = "Show";
 "显示思考摘要（adaptive thinking）" = "Show thinking summaries (adaptive thinking)";
+"显示日历里的日程" = "Show calendar events";
 "显示更多（剩余 %lld 项）" = "Show more (%lld remaining)";
 "暂无可访问的空间" = "No spaces available";
 "暂无待办。在笔记里写「- [ ] 交报价单」即可添加。" = "No open tasks. Type “- [ ] Send quote” in a note to add one.";

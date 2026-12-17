@@ -56,17 +56,22 @@ final class CalendarAgendaModel {
 
     var authorized: Bool { status == .fullAccess }
 
+    /// 进页面时不主动弹系统的权限询问：先在页面上说明用途，用户点了「允许访问日历」再问（requestAccess）
     func start() async {
-        if status == .notDetermined {
-            _ = try? await store.requestFullAccessToEvents()
-            status = EKEventStore.authorizationStatus(for: .event)
-        }
+        status = EKEventStore.authorizationStatus(for: .event)
         if observer == nil {
             // 在别处（系统日历、同步）改了也跟着刷新
             observer = NotificationCenter.default.addObserver(forName: .EKEventStoreChanged, object: store, queue: .main) { [weak self] _ in
                 Task { @MainActor in self?.reload() }
             }
         }
+        reload()
+    }
+
+    /// 用户点了「允许访问日历」：这时才弹系统的询问
+    func requestAccess() async {
+        _ = try? await store.requestFullAccessToEvents()
+        status = EKEventStore.authorizationStatus(for: .event)
         reload()
     }
 
@@ -173,7 +178,7 @@ struct CalendarAgendaView: View {
             case .fullAccess:
                 if wide { wideContent } else { content }
             case .notDetermined:
-                ProgressView()
+                ask
             default:
                 denied
             }
@@ -486,6 +491,20 @@ struct CalendarAgendaView: View {
 
     private func act(_ f: () throws -> Void) {
         do { try f() } catch { errorText = error.localizedDescription }
+    }
+
+    /// 还没问过权限：先说明用途，点了按钮再弹系统的询问
+    private var ask: some View {
+        VStack(spacing: 14) {
+            Image(systemName: "calendar").font(.system(size: 40)).foregroundStyle(.secondary)
+            Text("在这里查看和安排日程").appFont(.headline)
+            Text("允许 Ardelva 访问日历后，这里会显示手机上的日程，也可以直接新建和修改。")
+                .appFont(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            Button("允许访问日历") { Task { await model.requestAccess() } }
+                .buttonStyle(.borderedProminent)
+        }
+        .padding(32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var denied: some View {
