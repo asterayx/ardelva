@@ -32,7 +32,7 @@ import { InspirationTask } from "./notes/InspirationTask";
 import { TranslateNote } from "./notes/TranslateNote";
 import { LibraryNav, PersonalTags, SideTables } from "./notes/LibraryNav";
 import { useLibraryTab, useLibrarySelection, showPersonal } from "../lib/libraryNavigation";
-import { PdfExportsAPI, floatTip, usePdfExports, type PdfExport } from "../lib/pdfExports";
+import { PdfExportsAPI, busyTip, floatTip, usePdfExports, type PdfExport } from "../lib/pdfExports";
 import { Modal, TopBar, errorText, formatSize, formatTime, toast, useConfirm } from "./common";
 import { NoteSurface } from "./notes/NoteSurface";
 import { type EditorHandle, type SaveState } from "./notes/NoteEditor";
@@ -337,7 +337,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
       void cachedText(file).then((html) => setWebFile({ note: file, html })).catch((e) => setError(t("打不开：{error}", { error: errorText(e) })));
       return;
     }
-    if (file) { void openAttachment(file).catch((e) => setError(t("打不开：{error}", { error: errorText(e) }))); return; }
+    if (file) { void busyTip(t("正在下载「{name}」…", { name: baseName(file.path) }), openAttachment(file)).catch((e) => setError(t("打不开：{error}", { error: errorText(e) }))); return; }
     const p = normalizePath(target);
     if (!p) return;
     setNewPage({ name: baseName(p), dir: note ? parentDir(note.path) : "", linkDir: parentDir(p) || null, parent: note?.kind === "md" ? note : null });
@@ -698,7 +698,7 @@ function pdfItems(job: PdfExport | undefined, onExport: (force?: boolean) => voi
   return items;
 }
 
-const downloadFile = (note: NoteMeta) => void cachedRaw(note).then((u) => { const a = document.createElement("a"); a.href = u; a.download = note.path.split("/").pop()!; a.click(); });
+const downloadFile = (note: NoteMeta) => void busyTip(t("正在下载「{name}」…", { name: note.path.split("/").pop()! }), cachedRaw(note)).then((u) => { const a = document.createElement("a"); a.href = u; a.download = note.path.split("/").pop()!; a.click(); }, (e) => floatTip(t("打不开：{error}", { error: errorText(e) }), undefined, true));
 
 function pickFile(cb: (f: File) => void) {
   const input = document.createElement("input");

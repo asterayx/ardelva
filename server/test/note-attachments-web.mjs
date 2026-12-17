@@ -1,6 +1,7 @@
 // 个人笔记的附件在浏览器里的上传和下载：
 // - 超过上限的附件和导入文件，选完就说明上限，不发上传请求（#148、#111）
 // - 传到一半切到别的笔记或者刷新，不悄悄丢掉（#147）
+// - 下载要等的时候有提示（#146）
 // PERSONAL_STORAGE=server：个人库直接读写服务器，上传请求能在网络上看到。
 import assert from "node:assert/strict";
 import {closeSync,ftruncateSync,mkdtempSync,openSync,rmSync} from "node:fs";
@@ -79,7 +80,25 @@ try {
   // 没有在传的文件时刷新不问
   await p.reload();
   assert.deepEqual(asked,["beforeunload"]);
-  assert.deepEqual(errors,[]);
   console.log("PASS leaving a note or reloading during an upload is not silent");
 
+  // 下载要等：点正文里的附件链接、附件页的「下载」，等的时候页面底部有提示，下载开始后撤掉
+  await p.route("**/api/notes/raw*",async route=>{await new Promise(done=>setTimeout(done,1500));await route.continue().catch(()=>{})});
+  await p.locator(`.tree-row[data-tree-key="${note.id}"]`).click();
+  for(const start of [
+    ()=>p.locator(".note-editor .cm-content").getByText("small.bin").click(),
+    async()=>{
+      const file=(await dev.api("GET","/notes")).changes.find(n=>n.path.endsWith("/small.bin"));
+      await p.goto(dev.base+"/notes/"+file.id);
+      await p.locator(".file-actions").getByRole("button",{name:"下载"}).click();
+    },
+  ]){
+    const download=p.waitForEvent("download");
+    await start();
+    await p.locator(".float-tip").getByText("正在下载「small.bin」…").waitFor();
+    assert.equal((await download).suggestedFilename(),"small.bin");
+    await p.locator(".float-tip").waitFor({state:"detached"});
+  }
+  assert.deepEqual(errors,[]);
+  console.log("PASS a slow attachment download shows a hint until it starts");
 } finally {await browser?.close();dev.stop();rmSync(dir,{recursive:true,force:true})}

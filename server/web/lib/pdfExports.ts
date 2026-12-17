@@ -102,3 +102,13 @@ export function floatTip(text: string, action?: { label: string; run: () => void
   document.body.appendChild(tip);
   setTimeout(() => tip.remove(), action ? 12_000 : 6000);
 }
+
+/// 要等一阵、又没有别的进度可看的事（下载大附件）：半秒还没做完就在页面底部提示，做完撤掉
+export async function busyTip<T>(text: string, work: Promise<T>): Promise<T> {
+  const tip = document.createElement("div");
+  tip.className = "float-tip";
+  tip.setAttribute("role", "status");
+  tip.textContent = text;
+  const timer = setTimeout(() => document.body.appendChild(tip), 500);
+  try { return await work; } finally { clearTimeout(timer); tip.remove(); }
+}
