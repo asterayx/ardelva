@@ -91,3 +91,15 @@
 "拖进来的文件里没有 Markdown 文件" = "None of the dropped files are Markdown";
 "松开后存入个人知识库" = "Drop to save to personal library";
 "松开后添加到对话" = "Drop to add to chat";
+
+// 系统搜索、桌面小组件
+"在系统搜索里显示笔记" = "Show notes in system search";
+"在 Spotlight 里可以搜到这台设备上的笔记，点开直接打开那一篇。索引只存在这台设备上" = "Notes on this device show up in Spotlight; tap a result to open it. The index stays on this device";
+"今天的待办" = "Today's tasks";
+"已过期和今天要做的待办。" = "Overdue tasks and tasks due today.";
+"今天没有要做的" = "Nothing due today";
+"还有 %lld 项" = "%lld more";
+"常用入口" = "Shortcuts";
+"新对话、今日手帐、记一条灵感。" = "New chat, today's journal, jot an idea.";
+"整理会议纪要" = "Write up meeting notes";
+"回复报价" = "Reply to the quote";

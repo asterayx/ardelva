@@ -120,6 +120,8 @@ targets:
         platformFilter: iOS
       - target: TranslateExtension
         platformFilter: iOS
+      - target: WidgetsExtension
+        platformFilter: iOS
       - package: SwiftMarkdown
         product: Markdown
       - package: SwiftMath
@@ -288,6 +290,30 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.ardelva.app.translate
+        APPLICATION_EXTENSION_API_ONLY: YES
+
+  # 桌面小组件：今天的待办、常用入口。只读主 App 写在 App Group 里的一小份数据（Ardelva/Shared/WidgetSnapshot.swift），不联网
+  WidgetsExtension:
+    type: app-extension
+    platform: iOS
+    sources:
+      - Extensions/Widgets
+      - path: Ardelva/Shared/WidgetSnapshot.swift
+      - path: Ardelva/Shared/AppGroup.swift
+    entitlements:
+      path: Extensions/Widgets/WidgetsExtension.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.com.ardelva.app
+    info:
+      path: Extensions/Widgets/Info.plist
+      properties:
+        CFBundleDisplayName: Ardelva
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.ardelva.app.widgets
         APPLICATION_EXTENSION_API_ONLY: YES
 
   # Mac 录音助手（菜单栏小工具，macOS 14.4+）：桌面版会议软件开会时，麦克风记成「我」、电脑播放的声音

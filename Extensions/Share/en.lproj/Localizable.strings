@@ -227,6 +227,8 @@
 "今天和明天没有要办的事。" = "Nothing due today or tomorrow.";
 "今天和明天没有要办的事。之后还有 [%lld 条](ardelva://plan/todo)。" = "Nothing due today or tomorrow. [%lld more](ardelva://plan/todo) later.";
 "今天完成" = "Done today";
+"今天没有要做的" = "Nothing due today";
+"今天的待办" = "Today's tasks";
 "今天的日记：%@\n格式里可以用 YYYY（年）MM / M（月）DD / D（日）dddd（星期六）ddd（周六）WW（周数），方括号里的原样保留；用斜杠可以按年、月分文件夹。" = "Today's daily note: %@\nThe format can use YYYY (year), MM / M (month), DD / D (day), dddd (Saturday), ddd (Sat), WW (week number); text in square brackets is kept as is. Use slashes to make folders by year or month.";
 "今天还没有新邮件。" = "No new mail today.";
 "今天：%lld 封新邮件，%lld 封变成待办，%lld 封群发 / 通知直接跳过。" = "Today: %lld new emails, %lld became tasks, %lld bulk mail / notifications skipped.";
@@ -515,6 +517,7 @@
 "回到今天（⌘T）" = "Go to today (⌘T)";
 "回到最新消息" = "Jump to latest message";
 "回声消除（用外放开会时打开）" = "Echo cancellation (turn on when using speakers)";
+"回复报价" = "Reply to the quote";
 "回复正文" = "Reply text";
 "回复被服务商的内容过滤拦截。" = "The reply was blocked by the provider's content filter.";
 "回忆中…" = "Recalling…";
@@ -531,12 +534,14 @@
 "图片加载失败" = "Image failed to load";
 "图片编码失败" = "Couldn't encode the image";
 "图片读取失败：%@" = "Couldn't read the image: %@";
+"在 Spotlight 里可以搜到这台设备上的笔记，点开直接打开那一篇。索引只存在这台设备上" = "Notes on this device show up in Spotlight; tap a result to open it. The index stays on this device";
 "在对话中发送 Word、Excel、PPT、PDF 后，会自动加入这里" = "Word, Excel, PowerPoint and PDF files you send in chats are added here automatically";
 "在对话中提示记忆变化" = "Show memory changes in chats";
 "在开%@会议？" = "In a %@ meeting?";
 "在手机上直接下载网页并去掉标签。不需要密钥，但读不了需要 JavaScript 渲染的页面。" = "Downloads the page on your phone and strips the markup. No key needed, but can't read pages that need JavaScript to render.";
 "在新窗口中打开" = "Open in New Window";
 "在浏览器里完成 Google 授权后回到这里，账户会出现在上面（下拉刷新）。" = "Finish Google authorization in the browser and come back here. The account will appear above (pull to refresh).";
+"在系统搜索里显示笔记" = "Show notes in system search";
 "在这一列右边加一列" = "Add a column to the right of this one";
 "在这一行下面加一行" = "Add a row below this one";
 "在这里回答" = "Answer here";
@@ -692,9 +697,11 @@
 "已转写 %@" = "Transcribed %@";
 "已达到最大步数（%lld），任务暂停。可以回复“继续”。" = "Reached the step limit (%lld); the task is paused. Reply \"continue\" to go on.";
 "已过期" = "Overdue";
+"已过期和今天要做的待办。" = "Overdue tasks and tasks due today.";
 "已连接" = "Connected";
 "已连接 %@，正在检查最近 3 天的邮件…" = "Connected %@. Checking mail from the last 3 days…";
 "帮我整理今天的任务，按优先级列出时间安排。" = "Help me organize today's tasks into a schedule by priority.";
+"常用入口" = "Shortcuts";
 "常用工具" = "Top tools";
 "平均 %@" = "avg. %@";
 "平均耗时" = "Avg. duration";
@@ -875,6 +882,7 @@
 "整个技能文件夹移进笔记回收站，可以恢复。" = "The whole skill folder moves to the notes trash and can be restored.";
 "整段对话" = "Whole conversation";
 "整理" = "Upkeep";
+"整理会议纪要" = "Write up meeting notes";
 "整理完成：%lld 处修改" = "Consolidation done: %lld changes";
 "整理成一篇独立页面（会议、人、项目、文档……），这里留下链接" = "Turn it into its own page (meeting, person, project, document…) and leave a link here";
 "整理旧记忆" = "Organize older memories";
@@ -910,6 +918,7 @@
 "新增「%@」" = "added \"%@\"";
 "新增：%@" = "Add: %@";
 "新对话" = "New chat";
+"新对话、今日手帐、记一条灵感。" = "New chat, today's journal, jot an idea.";
 "新建" = "Create";
 "新建「%@」" = "Create \"%@\"";
 "新建子页面" = "New subpage";

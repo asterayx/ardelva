@@ -61,6 +61,8 @@ struct SettingsView: View {
     @AppStorage(ReadingFont.storageKey) private var readingFont: ReadingFont = .serif
     /// 打开时显示（StartPage）；空 = 没选过，回到上次的位置
     @AppStorage(StartPage.storageKey) private var startPage = ""
+    @Environment(NotesStore.self) private var notes
+    @AppStorage(SpotlightIndex.enabledKey) private var spotlight = true
     @AppStorage(LatinSerif.storageKey) private var latinSerif: LatinSerif = .noto
     /// 宽屏设置页（SettingsSplitView）只显示这一类；nil 是手机上的整页（全部）
     var pane: SettingsPane? = nil
@@ -186,6 +188,13 @@ struct SettingsView: View {
     }
 
     @ViewBuilder private var readingSections: some View {
+            Section {
+                Toggle("在系统搜索里显示笔记", isOn: Binding(
+                    get: { spotlight },
+                    set: { spotlight = $0; SpotlightIndex.setEnabled($0, notes: notes) }))
+            } footer: {
+                Text("在 Spotlight 里可以搜到这台设备上的笔记，点开直接打开那一篇。索引只存在这台设备上").appFont(.footnote)
+            }
             Section {
                 Picker("打开时显示", selection: Binding(
                     get: { StartPage(rawValue: startPage) ?? .last },

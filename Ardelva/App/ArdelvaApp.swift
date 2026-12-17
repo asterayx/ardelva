@@ -1,4 +1,5 @@
 import SwiftUI
+import CoreSpotlight
 import UniformTypeIdentifiers
 import UserNotifications
 
@@ -73,6 +74,8 @@ struct ArdelvaApp: App {
                     // 整屏网页（记忆、定时任务、运行统计、待办…）也备一个，第一次进去不用对着空白等
                     try? await Task.sleep(for: .seconds(2))
                     ScreenPool.warm()
+                    // 系统搜索的索引：启动后补上不在线时变了的笔记
+                    SpotlightIndex.schedule(notes, after: 3)
                 }
                 // 会议录音的实时字幕开关（设置里，各设备同步）
                 .onChange(of: store.settings.meetingLiveCaptions, initial: true) { _, v in MeetingRecorder.shared.liveCaptions = v == true }
@@ -82,12 +85,24 @@ struct ArdelvaApp: App {
                     await memory.load()
                     LocalModeMigration.runIfNeeded(store: store, notes: notes)
                 }
+                // 在系统搜索（Spotlight）里点了一篇笔记
+                .onContinueUserActivity(CSSearchableItemActionType) { SpotlightIndex.open($0) }
+                // 笔记变了：过一会儿更新系统搜索的索引（只处理变了的几篇）
+                .onReceive(NotificationCenter.default.publisher(for: .localNotesChanged)) { _ in SpotlightIndex.schedule(notes) }
                 // ardelva://inbox （分享扩展的通知、快捷指令会打开这个地址）
                 .onOpenURL { url in
                     // 在「文件」、访达、别的 App 里用 Ardelva 打开 Markdown 文件：导入笔记库并打开
                     if url.isFileURL { openMarkdownFile(url); return }
                     if url.host == "inbox" { importSharedNotes(); runner.importInbox() }
                     if url.host == "translate" { store.selectedTab = .translate }
+                    // 桌面小组件的几个入口
+                    if url.host == "plan" { store.selectedTab = .plan }
+                    if url.host == "new-chat" { store.selectedTab = .chats; store.openConversationID = UUID() }
+                    if url.host == "daily", let r = try? notes.openDaily(NoteTemplates.settings(store.settings)) {
+                        if let c = r.cursor { notes.pendingCursor[r.path] = c }
+                        CloudPush.shared.openNote(r.path)
+                    }
+                    if url.host == "inspiration", let p = try? notes.createInspiration() { CloudPush.shared.openNote(p) }
                     // Mac：录音助手回话（交给它录音开始了、开始不了、停了）
                     if url.host == "recorder" { MeetingRecorder.shared.handleHelperURL(url) }
                     // ardelva://note?path=… （Mac 录音助手里点「会议笔记」）
@@ -207,6 +222,10 @@ struct ContentView: View {
                 let saving = BackgroundTime("state-save")
                 store.save { Task { @MainActor in saving.end() } }
                 if scenePhase == .background {
+                    // 桌面小组件（只有 iPhone / iPad 有）：把今天前后的待办写给它
+                    #if !targetEnvironment(macCatalyst)
+                    WidgetFeed.refresh(notes: notes, store: store)
+                    #endif
                     // 刚改完笔记就切走：安排好的同步还没到时间 App 就被挂起了，改动要等下次回到前台才上传。
                     // 向系统要一段后台时间，现在就传上去
                     let time = BackgroundTime("notes-sync")

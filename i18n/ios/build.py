@@ -12,7 +12,7 @@ import glob, os, re, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 HERE = os.path.join(ROOT, "i18n", "ios")
-TARGETS = ["Ardelva/Resources", "Extensions/Share", "Extensions/Translate", "Mac"]
+TARGETS = ["Ardelva/Resources", "Extensions/Share", "Extensions/Translate", "Extensions/Widgets", "Mac"]
 ENTRY = re.compile(r'^\s*"((?:[^"\\]|\\.)*)"\s*=\s*"((?:[^"\\]|\\.)*)"\s*;\s*$')
 
 def main():
