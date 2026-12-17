@@ -1,4 +1,6 @@
-// 超过上限的附件和导入文件：浏览器里选完就说明上限，不发上传请求（#148、#111）。
+// 个人笔记的附件在浏览器里的上传和下载：
+// - 超过上限的附件和导入文件，选完就说明上限，不发上传请求（#148、#111）
+// - 传到一半切到别的笔记或者刷新，不悄悄丢掉（#147）
 // PERSONAL_STORAGE=server：个人库直接读写服务器，上传请求能在网络上看到。
 import assert from "node:assert/strict";
 import {closeSync,ftruncateSync,mkdtempSync,openSync,rmSync} from "node:fs";
@@ -7,13 +9,14 @@ import {join} from "node:path";
 import {startDevServer,launchBrowser} from "./embed/host.mjs";
 
 const MiB=1024*1024;
-const dir=mkdtempSync(join(tmpdir(),"ardelva-upload-limits-"));
+const dir=mkdtempSync(join(tmpdir(),"ardelva-note-attachments-"));
 // 稀疏文件：只占文件名那么点磁盘
 const sparse=(name,size)=>{const path=join(dir,name),fd=openSync(path,"w");ftruncateSync(fd,size);closeSync(fd);return path};
-const dev=await startDevServer(19210,"upload-limits",{},"PERSONAL_STORAGE=server\n");
+const dev=await startDevServer(19210,"note-attachments",{},"PERSONAL_STORAGE=server\n");
 let browser;
 try {
   const {note}=await dev.api("PUT","/notes/file",{path:"上传.md",baseRev:0,content:"# 上传\n\n"});
+  const {note:other}=await dev.api("PUT","/notes/file",{path:"另一篇.md",baseRev:0,content:"# 另一篇\n\n"});
   browser=await launchBrowser();
   const p=await browser.newPage({locale:"zh-CN",viewport:{width:1280,height:900}});
   p.setDefaultTimeout(15000);
@@ -54,4 +57,29 @@ try {
   assert.deepEqual(uploads,[]);
   assert.deepEqual(errors,[]);
   console.log("PASS oversized import is refused before upload with both limits in the message");
+
+  // 传到一半切走：文件照样存进知识库，传完说明没有插进正文；传到一半刷新先问一声
+  await dialog.getByRole("button",{name:"关闭"}).click();
+  await p.route("**/api/notes/blob*",async route=>{await new Promise(done=>setTimeout(done,1500));await route.continue().catch(()=>{})});
+  await drop("slow.bin",1024);
+  await p.locator(".cm-uploading").waitFor();
+  await p.locator(`.tree-row[data-tree-key="${other.id}"]`).click();
+  await p.waitForURL("**/notes/"+other.id);
+  await p.locator(".float-tip").getByText("「slow.bin」传完了，但那篇笔记已经关掉，没有插进正文。在笔记里输入 [[slow.bin]] 就能引用它").waitFor();
+  assert.ok((await dev.api("GET","/notes")).changes.some(n=>n.path.endsWith("/slow.bin")&&!n.deleted));
+  await p.locator(".note-editor .cm-content").waitFor();
+  await drop("lost.bin",1024);
+  await p.locator(".cm-uploading").waitFor();
+  const asked=[];
+  p.on("dialog",d=>{asked.push(d.type());void d.accept()});
+  await p.reload();
+  assert.deepEqual(asked,["beforeunload"]);
+  await p.locator(".note-editor .cm-content").waitFor();
+  await p.unroute("**/api/notes/blob*");
+  // 没有在传的文件时刷新不问
+  await p.reload();
+  assert.deepEqual(asked,["beforeunload"]);
+  assert.deepEqual(errors,[]);
+  console.log("PASS leaving a note or reloading during an upload is not silent");
+
 } finally {await browser?.close();dev.stop();rmSync(dir,{recursive:true,force:true})}
