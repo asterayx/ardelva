@@ -1946,7 +1946,7 @@ struct NoteDetailView: View {
             } catch {
                 // 离线或服务器没有沙盒：退回手机上排版
             }
-            exportLocally()
+            await exportLocally()
         }
     }
 
@@ -1960,8 +1960,18 @@ struct NoteDetailView: View {
     }
 
     /// 在手机上排版（很快，不用后台任务）
-    private func exportLocally() {
-        do { deliverPDF(try NotePDF.make(path: path, text: text, notes: notes, brand: store.settings.brand)) }
+    private func exportLocally() async {
+        let api = CloudBridge.api, settings = store.settings
+        let exportPath = path, exportText = text
+        do {
+            let source = try await NoteBrandExport.resolve(settings, api: api)
+            try Task.checkCancellation()
+            // 读取期间切换账号、模板或文档时丢弃结果，不把旧账号的品牌交给新页面。
+            guard CloudBridge.api?.base == api?.base, CloudBridge.api?.token == api?.token,
+                  store.settings == settings, path == exportPath else { return }
+            deliverPDF(try NotePDF.make(path: exportPath, text: exportText, notes: notes,
+                                       brand: source.brand, logo: source.logo))
+        } catch is CancellationError { }
         catch { errorText = String(localized: "导出 PDF 失败：\(error.localizedDescription)") }
     }
 

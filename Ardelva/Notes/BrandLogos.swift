@@ -23,6 +23,15 @@ enum BrandLogos {
         return UIImage(contentsOfFile: file(ref).path)
     }
 
+    /// 组织 Logo 仅用于当前导出，不写入个人 Logo 缓存，避免跨账号复用或被个人同步清理。
+    static func image(_ ref: BrandSettings.Logo, data: Data) async -> UIImage? {
+        if ref.isSVG {
+            guard let png = await SVGSnapshot.png(svg: data) else { return nil }
+            return UIImage(data: png)
+        }
+        return UIImage(data: data)
+    }
+
     private static var syncing = false
 
     /// 按设置里的 Logo 更新缓存：新的下载下来，设置里不再引用的删掉

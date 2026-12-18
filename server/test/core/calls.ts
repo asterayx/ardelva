@@ -194,6 +194,17 @@ export function syncCalls(): Call[] {
   ];
 }
 
+export function brandCalls(): Call[] {
+  const company = {id:"o-"+"a".repeat(20),publication:{rev:1,allowPersonal:true,required:false,brand:{enabled:true,company:"Team"}}};
+  const candidates = [company];
+  const calls:Call[] = [];
+  for (const settings of [{}, {defaultBrand:"none"}, {defaultBrand:"personal",brand:{enabled:false,company:"Personal"}}, {defaultBrand:company.id}, {brand:{enabled:true,company:"Personal"}}]) {
+    calls.push(["brand.lookup",[settings]], ["brand.selectPersonal",[settings,candidates]], ["brand.selectPersonal",[settings,[]]]);
+  }
+  calls.push(["brand.selectPersonal",[{},[company,{...company,id:"o-"+"b".repeat(20)}]]]);
+  return calls;
+}
+
 export const allCalls = (): Call[] => [
-  ...todoCalls(), ...structureCalls(), ...propertiesCalls(), ...calqueryCalls(), ...templateCalls(), ...journalCalls(), ...memoryCalls(), ...localCalls(), ...syncCalls(),
+  ...brandCalls(), ...todoCalls(), ...structureCalls(), ...propertiesCalls(), ...calqueryCalls(), ...templateCalls(), ...journalCalls(), ...memoryCalls(), ...localCalls(), ...syncCalls(),
 ];

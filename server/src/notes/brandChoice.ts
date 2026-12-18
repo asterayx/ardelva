@@ -35,3 +35,22 @@ export function selectBrand(settings: BrandSettings, org: string, published?: Pu
   if (personal && (personal.enabled || skill)) return use("personal", personal);
   return autoOrg && company && autoUsable(published) ? use(autoOrg, company) : use("none", null);
 }
+
+export type BrandCandidate = {id:string; publication:PublishedBrand};
+
+// null means enumerate current memberships; [] means no organization lookup is needed.
+export function personalBrandLookup(settings: BrandSettings, skill = false): {orgs:string[] | null} {
+  const choice = settings.defaultBrand ?? "auto";
+  if (/^o-[a-z0-9]{20}$/.test(choice)) return {orgs:[choice]};
+  return {orgs:choice === "auto" && !selectBrand(settings,"",undefined,undefined,skill).brand ? null : []};
+}
+
+// Native PDF export passes publications fetched under the current account. Keep
+// precedence and the unique-candidate rule in the shared JavaScript code.
+export function selectPersonalBrand(settings: BrandSettings, candidates: BrandCandidate[], skill = false) {
+  const choice = settings.defaultBrand ?? "auto";
+  if (choice !== "auto") return selectBrand(settings,"",candidates.find(c=>c.id===choice)?.publication,undefined,skill);
+  const usable = candidates.filter(c=>autoUsable(c.publication));
+  const only = usable.length === 1 ? usable[0] : undefined;
+  return selectBrand(settings,"",only?.publication,undefined,skill,only?.id);
+}

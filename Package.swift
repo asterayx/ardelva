@@ -57,6 +57,7 @@ let package = Package(
                 "Notes/LineDiff.swift",
                 "Notes/NoteAnchor.swift",
                 "Notes/NoteBrand.swift",
+                "Notes/NoteBrandSelection.swift",
                 "Shared/AppGroup.swift",
                 "Shared/AppLanguage.swift",
                 "Shared/ExportStore.swift",
@@ -72,6 +73,7 @@ let package = Package(
             path: "ArdelvaTests",
             sources: [
                 "CloudAccountTests.swift",
+                "NoteBrandSelectionTests.swift",
                 "ChatHistoryTests.swift",
                 "SidebarPagesTests.swift",
                 "FixtureSupport.swift",

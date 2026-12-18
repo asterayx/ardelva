@@ -983,6 +983,7 @@
 "无法解析服务端事件（%@）：%@" = "Couldn't parse server event (%1$@): %2$@";
 "无法读取图片" = "Couldn't read the image";
 "无法读取文件" = "Couldn't read the file";
+"无法读取组织品牌" = "Could not load organization branding";
 "无衬线（Noto Sans）" = "Sans serif (Noto Sans)";
 "日" = "Day";
 "日历" = "Calendar";
