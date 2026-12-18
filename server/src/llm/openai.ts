@@ -31,8 +31,22 @@ export class OpenAIClient implements LLMClient {
       messages.push(...convert(history, o.attachments ?? emptyAttachmentCache, p.visionInput ?? true));
       return { ...settings, messages };
     });
-    const resp = await fetchWithRetry(rootBase(p) + "/chat/completions",
+    const request = () => fetchWithRetry(rootBase(p) + "/chat/completions",
       { method: "POST", headers: providerHeaders(p, this.apiKey), body: JSON.stringify(body) }, o.signal, 4, o.beforeSend);
+    let resp: Response;
+    try {
+      resp = await request();
+    } catch (error) {
+      // Some compatible endpoints accept low/high/max, but not our balanced (medium) level.
+      // Retry once only when the validation error explicitly lists high and excludes medium.
+      const allowed = error instanceof LLMError && error.status === 400
+        ? error.message.match(/reasoning_effort\s+should be one of\s*\[([^\]]+)\]/i)?.[1]
+          .match(/["']([^"']+)["']/g)?.map((value) => value.slice(1, -1))
+        : undefined;
+      if (effort !== "medium" || !allowed?.includes("high") || allowed.includes("medium")) throw error;
+      body.reasoning_effort = "high";
+      resp = await request();
+    }
 
     if (!stream) {
       const obj: any = await resp.json();
