@@ -1,3 +1,6 @@
+import { SenderButton } from "./MailSenders";
+import { CampaignAPI } from "../lib/campaigns";
+import type { CampaignSetup } from "../../src/mail/campaignTypes";
 // 设置页的「邮件」：连接 Gmail（Google 账号授权，或应用专用密码）、QQ、163、企业邮箱等（IMAP），补充说明、每天分析上限、立即检查、最近的处理记录。
 // 需要跟踪的邮件会变成「邮件/邮件待办.md」里的待办，每条链到一篇详情笔记（摘要、建议回复、原邮件）。
 import { useCallback, useEffect, useState, type ReactNode } from "react";
@@ -38,6 +41,7 @@ async function openNotePath(path: string) {
 }
 
 export function MailSection() {
+  const [senders,setSenders] = useState<CampaignSetup>();
   const [s, setS] = useState<MailSetup | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -47,7 +51,9 @@ export function MailSection() {
   const [instructions, setInstructions] = useState<string | null>(null);
   const version = useStore((x) => x.mailVersion);
   const confirm = useConfirm();
-  const load = useCallback(() => { MailAPI.setup().then(setS).catch((e) => setError(errorText(e))); }, []);
+  const load = useCallback(() => {
+    if(!auth.demoReader) void CampaignAPI.setup().then(setSenders).catch(()=>setSenders(undefined));
+    MailAPI.setup().then(setS).catch((e) => setError(errorText(e))); }, []);
   useEffect(load, [load, version]);
   // Google 授权回来（/settings?google=…#mail）：显示结果
   useEffect(() => {
@@ -97,7 +103,7 @@ export function MailSection() {
             <h4>{t("账户")}</h4>
             {s.accounts.length === 0 && <p className="cal-hint">{t("还没有连接邮箱。")}{auth.demoReader && t("当前使用 Demo 单点登录。通过内部令牌连接的日历和邮箱只在原令牌账号下显示。")}</p>}
             {s.accounts.map((a) => (
-              <MailAccountRow key={a.id} a={a} onRemove={async () => {
+              <MailAccountRow key={a.id} a={a} outgoing={senders && <SenderButton account={a} setup={senders} reload={load}/>} onRemove={async () => {
                 if (await confirm.ask(t("断开「{name}」？", { name: a.name }), { body: t("不再检查这个邮箱。已经生成的待办和笔记保留。"), confirm: t("断开"), danger: true })) void act(() => MailAPI.remove(a.id));
               }} />
             ))}
@@ -106,6 +112,14 @@ export function MailSection() {
               <button className="btn sm" onClick={() => setAdding("other")}>+ {t("其他 IMAP")}</button>
             </div>
 
+            {senders && <>
+              <h4>{t("专业发送服务")}</h4>
+              <div className="cal-add">
+                <SenderButton service="ses" setup={senders} reload={load}/>
+                <SenderButton service="smartlead" setup={senders} reload={load}/>
+              </div>
+              <p className="cal-hint">{t("在客户表格勾选收件人后打开「邮件活动」。SES 用于已订阅的新闻邮件，Smartlead 用于客户开发。")}</p>
+            </>}
             {s.accounts.length > 0 && <>
               <h4>{t("检查")}</h4>
               <div className="cal-pref-row">
@@ -161,7 +175,7 @@ export function MailSection() {
   );
 }
 
-function MailAccountRow({ a, onRemove }: { a: MailAccount; onRemove: () => void }) {
+function MailAccountRow({ a, onRemove, outgoing }: { a: MailAccount; outgoing?:ReactNode; onRemove: () => void }) {
   return (
     <div className="cal-account">
       <div className="cal-account-head">
@@ -170,6 +184,7 @@ function MailAccountRow({ a, onRemove }: { a: MailAccount; onRemove: () => void 
           <div className="sub">{a.auth === "google" ? t("Google 账号授权") : a.host} · {a.checkedAt ? t("{time} 检查", { time: formatTime(a.checkedAt) }) : t("等待第一次检查")}</div>
           {a.error && <div className="error-text">{a.error}</div>}
         </div>
+        {outgoing}
         <button className="icon-btn" title={t("断开")} onClick={onRemove}><Trash2 size={15} /></button>
       </div>
     </div>

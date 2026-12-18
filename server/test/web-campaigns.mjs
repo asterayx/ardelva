@@ -1,0 +1,44 @@
+import assert from "node:assert/strict";
+import { launchBrowser, startDevServer } from "./embed/host.mjs";
+
+// Only preview synthetic data. Never approve a real provider request.
+const dev = await startDevServer(19386, "mail-tester", {}, "PERSONAL_STORAGE=server\n");
+let browser;
+try {
+  browser = await launchBrowser();
+  const page = await browser.newPage({ viewport: { width: 1366, height: 768 }, locale: "zh-CN" });
+  page.setDefaultTimeout(12000);
+  page.on("pageerror", e => console.error(e.message));
+  await page.goto(dev.base + "/tables");
+  await page.getByPlaceholder("访问令牌").fill(dev.token);
+  const button = name => page.getByRole("button", { name, exact: true });
+  await button("进入").click();
+  await page.locator(".main").waitFor();
+  const id = await page.evaluate(async () => {
+    const { api } = await import("/web/lib/api.ts");
+    const table = await api("POST", "/tables", {
+      name:"客户名单", columns:["邮箱","邮件主题","邮件正文"].map(name=>({name,type:"text"})),
+    });
+    await api("POST","/tables/"+table.id+"/rows",{rows:[{邮箱:"test@example.org",邮件主题:"合作",邮件正文:"Hello"}]});
+    await api("POST","/mail/campaigns",{action:"configure",id:"smartlead",campaign:"241",password:"test",
+      webhook:"whsec_"+btoa("test".repeat(8)),limit:10,outreach:true});
+    return table.id;
+  });
+  await page.goto(dev.base+"/tables/"+id);
+  await page.locator("td.dt-idx").first().hover();
+  await page.locator("input.dt-check").first().check();
+  await button("邮件活动").click();
+  await page.getByLabel("发件渠道").selectOption("smartlead");
+  await button("预览收件人与邮件").click();
+  await page.getByText("可提交 1 封，排除 0 条").waitFor();
+  assert.ok(await button("确认导入活动").isDisabled());
+  await page.getByText("Hello",{exact:true}).last().waitFor();
+  await button("修改").click();
+  await button("投递记录").click();
+  await page.getByText(/本表还没有邮件活动/).waitFor();
+  assert.deepEqual((await dev.api("GET","/mail/campaigns")).campaigns,[]);
+  console.log("Campaign preview passed without sending");
+} finally {
+  await browser?.close();
+  dev.stop();
+}
