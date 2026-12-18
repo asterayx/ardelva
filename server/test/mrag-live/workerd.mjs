@@ -17,7 +17,7 @@ const proxy=source && (await import("data:text/javascript;base64,"+source.toStri
 const cfg=JSON.parse(readFileSync("dist/demo/wrangler.json"));
 assert.equal(cfg.name,"ardelva-demo");
 const root=dirname(cfg.main),revision=cfg.vars.DEMO_REVISION;
-const chunks=readdirSync(root,{recursive:true}).filter(f=>f.endsWith(".js")).map(f=>join(root,f)).filter(p=>p!==cfg.main);
+const chunks=readdirSync(root,{recursive:true}).filter(f=>/\.(?:m?js|wasm)$/.test(f)).map(f=>join(root,f)).filter(p=>p!==cfg.main);
 const tokens=Array.from({length:50},()=>randomBytes(32).toString("base64url"));
 const issued=Date.now();
 const hashes=tokens.map(token=>createHash("sha256").update(token).digest("base64url"));
@@ -25,7 +25,7 @@ const counts={embed:0,rerank:0,ask:0,blocked:0};
 const topic=s=>s.includes("青杉实验盒");
 const worker=new Miniflare(convertV4MiniflareOptions({
   name:cfg.name,compatibilityDate:cfg.compatibility_date,compatibilityFlags:cfg.compatibility_flags,
-  modulesRoot:root,modules:[cfg.main,...chunks].map(path=>({type:"ESModule",path})),
+  modulesRoot:root,modules:[cfg.main,...chunks].map(path=>({type:path.endsWith(".wasm")?"CompiledWasm":"ESModule",path})),
   host:"127.0.0.1",cf:false,
   bindings:{...cfg.vars,OIDC_CLIENT_SECRET:"synthetic",MASTER_KEY:"synthetic",
     DEMO_PROBE:[revision,issued,hashes.join(",")].join(".")},

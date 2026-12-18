@@ -9,11 +9,11 @@ async function cloudWorker(t, { googleToken, publicURL } = {}) {
   const root = resolve("dist/ardelva_agent");
   const cfg = JSON.parse(readFileSync(join(root, "wrangler.json")));
   const main = join(root, cfg.main);
-  const chunks = readdirSync(root, { recursive: true }).filter(f => f.endsWith(".js") && f !== cfg.main);
+  const chunks = readdirSync(root, { recursive: true }).filter(f => /\.(?:m?js|wasm)$/.test(f) && f !== cfg.main);
   const issuer = "https://login.example.test/oidc";
   const mf = new Miniflare(convertV4MiniflareOptions({
     name: cfg.name, compatibilityDate: cfg.compatibility_date, compatibilityFlags: cfg.compatibility_flags,
-    modulesRoot: root, modules: [main, ...chunks.map(f => join(root, f))].map(path => ({ type: "ESModule", path })),
+    modulesRoot: root, modules: [main, ...chunks.map(f => join(root, f))].map(path => ({ type: path.endsWith(".wasm") ? "CompiledWasm" : "ESModule", path })),
     host: "127.0.0.1", cf: false,
     bindings: { ...cfg.vars, OIDC_ISSUER: issuer, OIDC_CLIENT_SECRET: "test", MASTER_KEY: "test",
       ...(publicURL && { PUBLIC_URL: publicURL }),
