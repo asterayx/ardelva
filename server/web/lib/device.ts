@@ -164,8 +164,17 @@ export async function executeLocal(store:Store,path:string,init:RequestInit) {
   const changes=new Map<string,string|null>();
   try {
     const request=new Request("https://device.invalid"+path,{method:init.method,body:init.body,signal:init.signal,headers:{"content-type":new Headers(init.headers).get("content-type")??"application/json"}});
+    // The browser reopens SQLite for each call. Keep the derived calendar index
+    // across reads, but never queue a note edit or a sync just for a projection.
+    const calendarRead = request.method === "GET" && new URL(request.url).pathname === "/notes/_events";
+    const cursor = () => db.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cal_meta'").length
+      ? db.exec("SELECT v FROM cal_meta WHERE k='plan_cursor'")[0]?.values[0]?.[0] : undefined;
+    const before = calendarRead ? cursor() : undefined;
     const response=await deviceRequest(request,sqlAdapter(db),bucket,(kind,id)=>changes.set(kind,id??null),Intl.DateTimeFormat().resolvedOptions().timeZone,store.nativePages);
-    if(response.ok&&(changes.size||writes.size||(!["GET","HEAD"].includes(request.method)&&!path.startsWith("/tables")))){
+    if (calendarRead && response.ok && !changes.size && !writes.size) {
+      if (cursor() !== before) await store.write(new Map([["sqlite", db.export()]]));
+      else await store.read("generation"); // Recheck concurrent commits even on a hot query.
+    } else if(response.ok&&(changes.size||writes.size||(!["GET","HEAD"].includes(request.method)&&!path.startsWith("/tables")))){
       // One durable, coalesced outbox per library. The payload is already
       // committed in SQLite/blob pages. Never replay raw UI commands.
       if (!store.nativePages) {

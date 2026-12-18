@@ -1,3 +1,4 @@
+import { reminders } from "../src/calendar/reminders";
 import { NoteError } from "../src/notes/errors";
 import { changeEntry, compareEventPaths, editEntry, project } from "../src/calendar/library";
 import { instanceAt, originalKey, instances, readEntry, writeEntry, PlanError, zone } from "../src/calendar/personal";
@@ -46,6 +47,7 @@ export const hostVault: Vault = {
 
 export interface LocalRequest {
   vaultGeneration?: string;
+  vaultRevision?: number;
   method: string;
   /// /api 后面的路径，带查询参数：/notes/tasks?all=1
   path: string;
@@ -75,10 +77,124 @@ const pad = (n: number) => String(n).padStart(2, "0");
 const day = (d: DateParts) => `${d.year}-${pad(d.month)}-${pad(d.day)}`;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
+type IndexedEvent = {
+  c: Cached;
+  e: NonNullable<ReturnType<typeof readEntry>>;
+  row: { id: string; uid: string; rev: number; agent: number; data: string };
+};
+
+function eventBuckets(start: number, end: number) {
+  const month = (t: number) => {
+    const d = new Date(t);
+    return d.getUTCFullYear() * 12 + d.getUTCMonth();
+  };
+  const first = month(start), last = month(end - 1);
+  if (!Number.isFinite(first + last) || last - first > 24) return ["series"];
+  return Array.from({ length: last - first + 1 }, (_, i) => String(first + i));
+}
+
 export class LocalNotes {
+  private lastRevision?: number;
+  private dirty = new Set<string>();
+  private indexedFolder?: string;
+  private indexed = new Map<string, IndexedEvent>();
+  private primary = new Map<string, IndexedEvent>();
+  private byMonth = new Map<string, Set<IndexedEvent>>();
+  private conflicts = new Map<string, Set<string>>();
+  private invalid = new Map<string, string>();
+  private owners = new Map<string, string>();
+
+  private indexEvents() {
+    const folder = this.settings.templateFolder;
+    if (this.indexedFolder !== folder) {
+      this.indexedFolder = folder;
+      for (const path of this.cache.keys()) this.dirty.add(path);
+    }
+    const touched = new Set<string>();
+    for (const path of this.dirty) {
+      const prev = this.indexed.get(path);
+      if (prev) {
+        this.conflicts.get(prev.e.uid)?.delete(path);
+        touched.add(prev.e.uid);
+        this.indexed.delete(path);
+      }
+      this.invalid.delete(path);
+      const c = this.cache.get(path);
+      if (!c || this.kind(c.file) !== "md" || this.under(folder, path)) continue;
+      try {
+        // DATEs are indexed at UTC midnight and projected only for the requested display zone.
+        const md = this.content(c);
+        if (!md.startsWith("---")) continue;
+        const e = readEntry(md, "UTC");
+        if (!e) continue;
+        if (e.exceptions.length) instances(e, e.start, e.start + 1);
+        const row = { id: encodeURIComponent(path), uid: e.uid, rev: c.rev, agent: 0, data: "" };
+        this.indexed.set(path, { c, e, row });
+        const paths = this.conflicts.get(e.uid) ?? new Set<string>();
+        paths.add(path);
+        this.conflicts.set(e.uid, paths);
+        touched.add(e.uid);
+      } catch (err) {
+        this.invalid.set(path, err instanceof PlanError ? err.message : "请检查日程属性");
+      }
+    }
+    this.dirty.clear();
+    const buckets = ({ e }: IndexedEvent) => (e.rrule ? ["series"] : eventBuckets(e.start, e.end));
+    for (const uid of touched) {
+      const previous = this.primary.get(uid);
+      if (previous)
+        for (const key of buckets(previous)) {
+          const bucket = this.byMonth.get(key);
+          bucket?.delete(previous);
+          if (!bucket?.size) this.byMonth.delete(key);
+        }
+      this.primary.delete(uid);
+      const paths = this.conflicts.get(uid)!;
+      if (!paths.size) {
+        this.conflicts.delete(uid);
+        this.owners.delete(uid);
+        continue;
+      }
+      const owner = this.owners.get(uid);
+      const candidates = [...paths].filter((p) => !this.invalid.has(p));
+      const winner =
+        owner && paths.has(owner)
+          ? owner
+          : candidates.sort((a, b) => {
+              const x = this.cache.get(a)!.file,
+                y = this.cache.get(b)!.file;
+              return (x.created ?? 0) - (y.created ?? 0) || compareEventPaths(uid, a, b);
+            })[0];
+      if (!winner) continue;
+      this.owners.set(uid, winner);
+      for (const path of paths) {
+        if (path !== winner) this.invalid.set(path, "重复的日程标识");
+        else this.invalid.delete(path);
+      }
+      const item = this.indexed.get(winner)!;
+      this.primary.set(uid, item);
+      for (const key of buckets(item)) {
+        const bucket = this.byMonth.get(key) ?? new Set<IndexedEvent>();
+        bucket.add(item);
+        this.byMonth.set(key, bucket);
+      }
+    }
+  }
+
+  private eventRange(from: number, to: number, tz: string) {
+    const margin = 2 * 86400000;
+    const selected = new Set<IndexedEvent>();
+    for (const key of ["series", ...eventBuckets(from - margin, to + margin)])
+      for (const item of this.byMonth.get(key) ?? []) selected.add(item);
+    return [...selected].flatMap(({ e, row }) => {
+      if (e.allDay && e.tzid !== tz) e = readEntry(writeEntry("", e), tz)!;
+      return [...instances(e, from, to)].map(([k, x]) => project(row, k, x));
+    });
+  }
+
   private cache = new Map<string, Cached>();
   /// 不在了的文件：告诉网页删掉（路径 → 是哪一次变化）
-  private gone = new Map<string, { seq: number; kind: NoteMeta["kind"] }>();
+  private gone = new Map<string, { rev: number; seq: number; kind: NoteMeta["kind"] }>();
   private seq = 0;
   private settings: NoteSettings = noteSettings(null);
   private now: DateParts = { year: 1970, month: 1, day: 1, hour: 0, minute: 0, second: 0 };
@@ -88,19 +204,21 @@ export class LocalNotes {
   // MARK: 笔记库的样子
 
   /// 看一遍笔记库：大小或修改时间变了的文件当作改过（版本加一），不在了的记成删除
-  private scan() {
+  private scan(force?: string) {
     const seen = new Set<string>();
     for (const f of this.vault.list()) {
       seen.add(f.path);
       const c = this.cache.get(f.path);
-      if (c && c.file.size === f.size && c.file.mtime === f.mtime && c.file.dir === f.dir) continue;
-      this.cache.set(f.path, { file: f, rev: (c?.rev ?? 0) + 1, seq: ++this.seq });
+      if (c && f.path !== force && c.file.size === f.size && c.file.mtime === f.mtime && c.file.dir === f.dir) continue;
+      this.dirty.add(f.path);
+      this.cache.set(f.path, { file: f, rev: (c?.rev ?? this.gone.get(f.path)?.rev ?? 0) + 1, seq: ++this.seq });
       this.gone.delete(f.path);
     }
     for (const [path, c] of this.cache) {
       if (seen.has(path)) continue;
+      this.dirty.add(path);
       this.cache.delete(path);
-      this.gone.set(path, { seq: ++this.seq, kind: this.kind(c.file) });
+      this.gone.set(path, { rev: c.rev, seq: ++this.seq, kind: this.kind(c.file) });
     }
   }
 
@@ -155,7 +273,7 @@ export class LocalNotes {
   /// 写一篇 Markdown，返回它现在的样子
   private save(path: string, content: string): NoteSaveResult {
     this.vault.write(path, content);
-    this.scan();
+    this.scan(path);
     const c = this.cache.get(path);
     if (!c) throw new LocalError("保存失败", 500);
     c.content = content;
@@ -306,7 +424,8 @@ export class LocalNotes {
     try {
       this.now = req.now;
       this.settings = noteSettings(req.settings ?? null);
-      this.scan();
+      if (req.vaultRevision === undefined || req.vaultRevision !== this.lastRevision) this.scan();
+      this.lastRevision = req.vaultRevision;
       const out = this.route(req);
       return out === undefined ? { status: 404, body: JSON.stringify({ error: "not found" }) } : { status: 200, body: JSON.stringify(out) };
     } catch (e) {
@@ -328,54 +447,42 @@ export class LocalNotes {
     };
     const ref = () => ({ id: q.get("id"), path: q.get("path") });
 
+    // Internal JSCore call from the native notification scheduler. No notes leave the vault.
+    if (route === "/notes/_plan-alerts" && m === "GET") {
+      const now = Number(q.get("now"));
+      if (!Number.isFinite(now)) throw new LocalError("时间范围不对");
+      const tz = zone(q.get("tz") || Intl.DateTimeFormat().resolvedOptions().timeZone);
+      this.indexEvents();
+      const events = this.eventRange(now, now + 38 * 86400000, tz);
+      return reminders(events, this.allTasks(), tz)
+        .filter((x) => x.at > now && x.at <= now + 30 * 86400000)
+        .slice(0, 50)
+        .map(({ key, at }) => ({ key, at }));
+    }
     if (route === "/notes/_events") {
       const b = body<EventInput & { id?: string; scope?: "single" | "series" }>();
       const tz = zone(q.get("tz") || Intl.DateTimeFormat().resolvedOptions().timeZone);
-      const problems: { id: string; path: string; reason: string }[] = [];
-      const files = this.mds().flatMap((c) => {
-        try {
-          if (this.under(this.settings.templateFolder, c.file.path)) return [];
-          const e = readEntry(this.content(c), tz);
-          if (e?.exceptions.length) instances(e, e.start, e.start + 1);
-          return e
-            ? [{ c, e, row: { id: encodeURIComponent(c.file.path), uid: e.uid, rev: c.rev, agent: 0, data: "" } }]
-            : [];
-        } catch (error) {
-          problems.push({
-            id: c.file.path,
-            path: c.file.path,
-            reason: error instanceof PlanError ? error.message : "请检查日程属性",
-          });
-          return [];
-        }
-      });
-      const primary = new Map<string, (typeof files)[number]>();
-      for (const file of files) {
-        const old = primary.get(file.e.uid);
-        if (!old || compareEventPaths(file.e.uid, file.c.file.path, old.c.file.path) < 0) primary.set(file.e.uid, file);
-      }
+      this.indexEvents();
+      const primary = this.primary;
       if (m === "GET") {
         const from = Number(q.get("from")),
           to = Number(q.get("to"));
         if (!isFinite(from) || !isFinite(to) || to <= from || to - from > 100 * 86400000)
           throw new LocalError("时间范围不对");
-        for (const file of files)
-          if (primary.get(file.e.uid) !== file)
-            problems.push({ id: file.c.file.path, path: file.c.file.path, reason: "重复的日程标识" });
-        return {
-          problems: problems.slice(0, 50),
-          events: [...primary.values()].flatMap(({ e, row }) =>
-            [...instances(e, from, to)].map(([k, x]) => project(row, k, x)),
-          ),
-        };
+        const problems = [];
+        for (const [path, reason] of this.invalid) {
+          problems.push({ id: path, path, reason });
+          if (problems.length === 50) break;
+        }
+        return { problems, events: this.eventRange(from, to, tz) };
       }
       if (m === "POST") {
-        const uid = b.requestId?.toUpperCase();
+        const uid = typeof b.requestId === "string" && b.requestId.toUpperCase();
         if (!uid || !/^[A-F0-9-]{36}$/.test(uid)) throw new LocalError("日程标识无效");
         const e = editEntry(b, tz, uid);
         const old = primary.get(uid);
         if (old) {
-          if (JSON.stringify(old.e) === JSON.stringify(e)) return { event: project(old.row, originalKey(e), e) };
+          if (writeEntry("", old.e) === writeEntry("", e)) return { event: project(old.row, originalKey(e), e) };
           throw new LocalError("日程已存在", 409);
         }
         const path =
@@ -393,9 +500,11 @@ export class LocalNotes {
       }
       if (m === "PATCH" || m === "DELETE") {
         const [, id, rev, original] = String(b.id ?? q.get("id")).split(":");
-        const found = files.find((x) => x.row.id === id && x.row.rev === +rev);
-        if (!found || primary.get(found.e.uid) !== found) throw new LocalError("日程已变化，请刷新", 409);
-        const { c, e } = found,
+        const found = this.indexed.get(decodeURIComponent(id));
+        if (!found || found.row.rev !== +rev || primary.get(found.e.uid) !== found)
+          throw new LocalError("日程已变化，请刷新", 409);
+        const { c } = found,
+          e = found.e.allDay ? readEntry(this.content(c), tz)! : found.e,
           key = Number(original);
         if (!Number.isSafeInteger(key)) throw new LocalError("日程标识无效");
         const current = instanceAt(e, key);

@@ -61,6 +61,7 @@ final class NotesStore {
         var isDir: Bool
         var size: Int
         var modified: Date
+        var created: Date? = nil
         var id: String { path }
         var name: String { NotePaths.fileName(path) }
         var isMarkdown: Bool { !isDir && NotePaths.isMarkdown(path) }
@@ -205,6 +206,7 @@ final class NotesStore {
         pendingChanges = state.pending?.items ?? [:]
         items = found.values.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
         childIndex = nil
+        LocalNotesAPI.revision = scanGeneration
         NotificationCenter.default.post(name: .localNotesChanged, object: nil)
         refreshTagIndex()
     }
@@ -212,14 +214,15 @@ final class NotesStore {
     /// 只更新刚写过的这一项（编辑器每次自动保存都会走到这里，笔记多时重扫整个文件夹要一秒多）。
     /// 是新文件、或者对不上已有的条目（大小写不同等）时退回整个重扫
     private func refreshItem(_ path: String) {
-        let keys: Set<URLResourceKey> = [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey]
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey, .creationDateKey]
         guard let p = NotePaths.normalize(path.precomposedStringWithCanonicalMapping),
               let i = items.firstIndex(where: { $0.path == p }),
               let v = try? url(p).resourceValues(forKeys: keys), v.isDirectory != true
         else { reload(); return }
         scanGeneration += 1
-        items[i] = Item(path: p, isDir: false, size: v.fileSize ?? 0, modified: v.contentModificationDate ?? .distantPast)
+        items[i] = Item(path: p, isDir: false, size: v.fileSize ?? 0, modified: v.contentModificationDate ?? .distantPast, created: v.creationDate)
         childIndex = nil
+        LocalNotesAPI.revision = scanGeneration
         NotificationCenter.default.post(name: .localNotesChanged, object: nil)
         refreshTagIndex()
     }
@@ -227,7 +230,7 @@ final class NotesStore {
     nonisolated private static func scan(_ root: URL) -> [String: Item] {
         let fm = FileManager.default
         var out: [String: Item] = [:]
-        let keys: [URLResourceKey] = [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey]
+        let keys: [URLResourceKey] = [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey, .creationDateKey]
         guard let e = fm.enumerator(at: root, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { return out }
         let base = root.standardizedFileURL.path
         for case let u as URL in e {
@@ -236,7 +239,7 @@ final class NotesStore {
             let rel = String(full.dropFirst(base.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/")).precomposedStringWithCanonicalMapping
             guard let path = NotePaths.normalize(rel) else { continue }
             let v = try? u.resourceValues(forKeys: Set(keys))
-            out[path] = Item(path: path, isDir: v?.isDirectory ?? false, size: v?.fileSize ?? 0, modified: v?.contentModificationDate ?? .distantPast)
+            out[path] = Item(path: path, isDir: v?.isDirectory ?? false, size: v?.fileSize ?? 0, modified: v?.contentModificationDate ?? .distantPast, created: v?.creationDate)
         }
         return out
     }

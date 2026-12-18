@@ -1,7 +1,7 @@
 import { api, auth } from "./api";
 import { CalAPI } from "./calendar";
 import { deviceZone } from "./clock";
-import { reminders } from "../../src/calendar/reminders";
+import { reminders, deviceOwnsAlerts, type Reminder } from "../../src/calendar/reminders";
 import { stamp, wallChoices } from "../../src/calendar/personal";
 import { t } from "./i18n";
 import type { TaskItem } from "./todo";
@@ -21,10 +21,17 @@ export function saveNotifications(p: Preferences) {
   window.dispatchEvent(new Event("plan-alerts"));
 }
 export function listenForAlerts(show: (title: string) => void) {
-  const account = auth.userId;
+  const account = auth.userId,
+    library = auth.localLibraryId;
   let live = true,
     pending = false;
-  const current = () => live && !!account && !auth.changed() && auth.userId === account && notificationPrefs().enabled;
+  const current = () =>
+    live &&
+    library === auth.localLibraryId &&
+    !!account &&
+    !auth.changed() &&
+    auth.userId === account &&
+    notificationPrefs().enabled;
   async function run() {
     if (!current() || pending) return;
     pending = true;
@@ -34,15 +41,30 @@ export function listenForAlerts(show: (title: string) => void) {
         p = notificationPrefs();
       const start = now - 120000,
         until = now + 8 * 86400000;
-      const [calendar, taskList] = await Promise.all([
-        CalAPI.events(start, until, tz),
-        api<{ tasks: TaskItem[] }>("GET", "/notes/tasks"),
-      ]);
-      if (!current()) return;
-      const list = reminders(
-        calendar.events.filter((e) => e.calendar === "internal"),
-        taskList.tasks,
-      );
+      const list: Reminder[] = [];
+      try {
+        const setup = await CalAPI.setup();
+        if (!current()) return;
+        const apple = /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent);
+        if (deviceOwnsAlerts(auth.localLibrary, apple, !!setup.prefs.planAlerts)) {
+          const home = auth.localLibrary ? tz : setup.timeZone || tz;
+          const [calendar, taskList] = await Promise.all([
+            CalAPI.events(start, until, home),
+            api<{ tasks: TaskItem[] }>("GET", "/notes/tasks"),
+          ]);
+          if (!current()) return;
+          if (auth.localLibrary || !("offline" in calendar && calendar.offline))
+            list.push(
+              ...reminders(
+                calendar.events.filter((e) => e.calendar === "internal"),
+                taskList.tasks,
+                home,
+              ),
+            );
+        }
+      } catch {
+        // The device habit must still work when the calendar is offline.
+      }
       if (p.habit && p.time) {
         const date = stamp(now, tz).slice(0, 10);
         const [hours, minutes] = p.time.split(":").map(Number);

@@ -2,7 +2,7 @@ import {people,reference} from "./planning";
 import {reminders} from "./reminders";
 import {claim} from "./delivery";
 import {PersonalCalendar} from "./library";
-import {INTERNAL, PlanError, zone, wall} from "./personal";
+import {INTERNAL, PlanError, stamp, zone, wall} from "./personal";
 import {NoteError} from "../notes/errors";
 import type {NotesService} from "../notes";
 import type {PlanFields} from "./personal";
@@ -22,7 +22,7 @@ import {
   addDaysStr, deleteOccurrence, editOccurrence, editWhole, newEventICS, occurrences, parseICS, prop, serializeICS, setPartstat, unescapeText,
   type CalTime, type EventFields,
 } from "./ics";
-import { type CalPrefs, type Interval, findSlots, freeBusy, normalizePrefs } from "./slots";
+import { type CalPrefs, type Interval, days, workWindows, findSlots, freeBusy, normalizePrefs } from "./slots";
 import { DRAFT_SYSTEM, INSPIRATION_SYSTEM, DraftError, type EventDraft, QUICK_SYSTEM, type QuickResult, draftUserMessage, parseDraft, parseQuick } from "./draft";
 
 export interface CalendarDeps {
@@ -157,6 +157,7 @@ export class CalendarService {
   private get sql() { return this.d.sql; }
 
   init() {
+    this.sql.exec("CREATE TABLE IF NOT EXISTS cal_operations(id TEXT PRIMARY KEY,target TEXT,ref TEXT,fingerprint TEXT)");
     for (const q of [
       `CREATE TABLE IF NOT EXISTS cal_accounts (
         id TEXT PRIMARY KEY, kind TEXT NOT NULL, preset TEXT NOT NULL, name TEXT NOT NULL, url TEXT, username TEXT,
@@ -683,7 +684,20 @@ export class CalendarService {
 
   /// 新建事件。agent = 助理建的（只能写到助理的日历，打上标记）
   async create(calendarId: string, input: EventInput, opt: { agent?: boolean } = {}): Promise<CalEvent | null> {
+    if (input.requestId != null && typeof input.requestId !== "string") throw new CalendarError("日程标识无效", 400);
+    const op = input.requestId?.toUpperCase();
+    if (op && !/^[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}$/.test(op))
+      throw new CalendarError("日程标识无效", 400);
+    const fingerprint = op && calendarId !== INTERNAL ? await shortHash(JSON.stringify([
+      !!opt.agent, input.title, input.start, input.end, input.startDate, input.endDate, !!input.allDay,
+      input.tzid, input.location, input.description,
+    ])) : null;
+    const prior = op && this.sql.exec<{ target: string; ref: string | null; fingerprint: string | null }>(
+      "SELECT target,ref,fingerprint FROM cal_operations WHERE id=?", op,
+    ).toArray()[0];
+    if (prior && prior.target !== calendarId) throw new CalendarError("写入目标已变化，请先核对原日历", 409);
     if(calendarId===INTERNAL){
+      if (op && !prior) this.sql.exec("INSERT INTO cal_operations VALUES(?,?,NULL,NULL)", op, calendarId);
       const event=await this.writeInternal(opt.agent).create(input,opt.agent);
       this.d.changed();return event;
     }
@@ -694,6 +708,15 @@ export class CalendarService {
     const t = this.toTimes(input, tz);
     const title = (input.title ?? "").trim();
     if (!t || !title) throw new CalendarError("要给出标题和时间");
+    // Reserve before the first remote await. An unknown receipt must never result in a second POST.
+    if (prior) {
+      if (!prior.ref) throw new CalendarError("上次写入结果未知，请先刷新原日历核对", 409);
+      if (prior.fingerprint !== fingerprint) throw new CalendarError("日程内容已变化，请先核对原日历", 409);
+      const saved = this.sql.exec<EventRow>("SELECT * FROM cal_events WHERE calendar=? AND ref=? LIMIT 1", cal.id, prior.ref).toArray()[0];
+      if (!saved) throw new CalendarError("请先刷新原日历核对", 409);
+      return toEvent(saved);
+    }
+    if (op) this.sql.exec("INSERT INTO cal_operations VALUES(?,?,NULL,?)", op, calendarId, fingerprint);
     const fields = { title, start: t.start, end: t.end, location: input.location, description: input.description };
     let ref: string;
     if (account.kind === "caldav") {
@@ -711,6 +734,7 @@ export class CalendarService {
       });
       ref = ev.id;
     }
+    if (op) this.sql.exec("UPDATE cal_operations SET ref=? WHERE id=?", ref, op);
     this.log(opt.agent ? "助理" : "我", "新建", cal.id, title, describeTimes(t, tz));
     await this.syncAccount(account.id, cal.id);
     this.d.changed();
@@ -828,7 +852,7 @@ export class CalendarService {
     const now=this.now();
     const since=Number(this.sql.exec<{v:string}>("SELECT v FROM cal_meta WHERE k='alerts_since'").toArray()[0]?.v??0);
     const events=this.internal.events(Math.max(now-30*86400000,since),now+9*86400000);
-    const list=reminders(events,this.d.library!()!.allTasks()).filter(x=>x.at>=since);
+    const list=reminders(events, this.d.library!()!.allTasks(), this.prefs().homeZone || this.d.timeZone()).filter(x=>x.at>=since);
     for(const item of claim(this.sql,list,now))deliver(item.title);
     return Math.min(now+86400000,list.find(x=>x.at>now)?.at??Infinity);
   }
@@ -925,7 +949,11 @@ export class CalendarService {
 
   tools(): AgentToolDef[] {
     if (!this.internal&&!this.hasAccounts()) return [];
-    const tz = () => this.d.timeZone();
+    const tz = () => this.prefs().homeZone || this.d.timeZone();
+    const coverage = () => "忙闲来源 · " + (this.calendars().filter(c => c.enabled && c.busy).map(c => c.name).join("、") || "无") + "\n";
+    const matchesTarget = (requested: string, cal: CalCalendar) =>
+      !requested || requested === cal.id ||
+      (cal.name === requested && this.calendars().filter(c => c.name === requested).length === 1);
     const fmt = (ms: number) => { const p = localParts(ms, tz()); return `${p.y}-${pad(p.m)}-${pad(p.d)} ${pad(p.h)}:${pad(p.min)}`; };
     const hhmm = (ms: number) => { const p = localParts(ms, tz()); return `${pad(p.h)}:${pad(p.min)}`; };
     const range = (a: Record<string, unknown>, defDays: number) => {
@@ -1006,7 +1034,7 @@ export class CalendarService {
           const p = this.prefs();
           const out = freeBusy(this.busy(from, to), from, to, p, tz()).map((d) =>
             `${d.date} ${WEEK[d.weekday]}：忙 ${d.busy.map((b) => `${hhmm(b.start)}–${hhmm(b.end)}`).join("、") || "无"}；工作时间空闲 ${d.free.map((b) => `${hhmm(b.start)}–${hhmm(b.end)}`).join("、") || (p.workDays.includes(d.weekday) ? "无" : "（非工作日）")}`);
-          return `工作时间 ${p.workStart}–${p.workEnd}${p.lunchStart ? `，午休 ${p.lunchStart}–${p.lunchEnd}` : ""}，会议前后留 ${p.buffer} 分钟。\n` + out.join("\n");
+          return coverage() + `工作时间 ${p.workStart}–${p.workEnd}${p.lunchStart ? `，午休 ${p.lunchStart}–${p.lunchEnd}` : ""}，会议前后留 ${p.buffer} 分钟。\n` + out.join("\n");
         }),
       },
       {
@@ -1033,8 +1061,8 @@ export class CalendarService {
             from, to, duration: Number(a.duration_minutes) || 30, earliest: argString(a, "earliest"), latest: argString(a, "latest"),
             anyTime: a.any_time === true, limit: Math.min(Number(a.limit) || 8, 30), now: this.now(),
           }, this.prefs(), tz());
-          if (!slots.length) return "这段时间里没有合适的空档，可以放宽时间范围、缩短时长，或者不限工作时间再找。";
-          return "可以安排的时间：\n" + slots.map((s) => `- ${fmt(s.start)}–${hhmm(s.end)}（${WEEK[weekdayOf(s.start, tz())]}）`).join("\n");
+          if (!slots.length) return coverage() + "这段时间里没有合适的空档，可以放宽时间范围、缩短时长，或者不限工作时间再找。";
+          return coverage() + "可以安排的时间：\n" + slots.map((s) => `- ${fmt(s.start)}–${hhmm(s.end)}（${WEEK[weekdayOf(s.start, tz())]}）`).join("\n");
         }),
       },
       {
@@ -1046,6 +1074,7 @@ export class CalendarService {
             title: { type: "string", description: "标题" },
             start: { type: "string", description: "开始 YYYY-MM-DD HH:MM（全天事件只写 YYYY-MM-DD）" },
             end: { type: "string", description: "结束 YYYY-MM-DD HH:MM；不给就用 duration_minutes（默认 60）。全天事件写最后一天" },
+            target: { type: "string", description: "用户明确要求写入某个日历时必须填其名称或 ID，未指定时省略。不能擅自替换目标" },
             tzid:{type:"string",description:"按指定城市的 IANA 时区填写当地日期和时间。有歧义先询问用户"},
             duration_minutes: { type: "integer", description: "时长（分钟），没给 end 时用" },
             all_day: { type: "boolean", description: "全天事件" },
@@ -1057,10 +1086,36 @@ export class CalendarService {
         where: "server",
         sideEffect: true,
         needsApproval: () => true,
+        prepareApproval: (args) => {
+          const target = this.agentCalendar();
+          const tzid = argString(args, "tzid") || tz();
+          const requested = argString(args, "target") || "";
+          let detail = `写入日历 · ${target?.name ?? "无可写日历"} · ${tzid}`;
+          if (target && !matchesTarget(requested, target)) detail = `无法写入指定日历「${requested}」，请核对权限和助理目标`;
+          else try {
+            const { start, end } = timesArg(args);
+            if (start && end) {
+              const span = (z: string) => [start, end].map(ms => stamp(ms, z) + " " + WEEK[weekdayOf(ms, z)]).join(" – ");
+              detail += "\n" + span(tzid);
+              if (tzid !== tz()) detail += "\n" + tz() + " · " + span(tz());
+              const first = days(start, start + 1, tz())[0];
+              if (!first || !workWindows(first, this.prefs(), tz()).some(w => w.start <= start && end <= w.end))
+                detail += "\n超出本人的工作时段";
+            }
+          } catch { detail += "\n请先核对时间和时区"; }
+          return {
+            args: { ...args, tzid, requestId: newId(), approvedTarget: target?.id ?? "" },
+            detail: detail + "\n" + coverage().trim(),
+          };
+        },
         run: (a) => wrap(async () => {
           const c = agentCal();
-          const ev = await this.create(c.id, { ...timesArg(a), title: argString(a, "title"), location: argString(a, "location"), description: argString(a, "notes") }, { agent: true });
-          return ev ? `已加到「${c.name}」：\n${line(ev)}` : `已加到「${c.name}」。`;
+          if (!matchesTarget(argString(a, "target") || "", c)) throw new ToolError("无法写入指定日历，请核对权限和助理目标，未经同意不能改存其他日历");
+          if (a.approvedTarget !== undefined && a.approvedTarget !== c.id)
+            throw new ToolError("写入目标已变化，请重新确认日历");
+          const ev = await this.create(c.id, { ...timesArg(a), requestId: argString(a, "requestId"), title: argString(a, "title"), location: argString(a, "location"), description: argString(a, "notes") }, { agent: true });
+          const result = `已加到「${c.name}」 · ${argString(a, "tzid") || tz()}\n${coverage()}`;
+          return ev ? result + line(ev) : result.trim();
         }),
       },
       {

@@ -147,12 +147,13 @@ export function localCalls(): Call[] {
     // #174 内置日程与 GTD：纽约每周五 10:00（跨 3 月夏令时），在北京显示；同一 requestId 重试只建一篇
     ...((): Call[] => {
       const start = Date.parse("2027-03-05T10:00:00-05:00"), from = Date.parse("2027-03-01T00:00:00Z"), to = from + 30 * 86400000;
-      const event = { title: "周会", start, end: start + 3600000, tzid: "America/New_York", rrule: "FREQ=WEEKLY;COUNT=3", requestId: "1B2C3D4E-0000-4000-8000-000000000174" };
+      const event = { title: "周会", reminder: 30, start, end: start + 3600000, tzid: "America/New_York", rrule: "FREQ=WEEKLY;COUNT=3", requestId: "1B2C3D4E-0000-4000-8000-000000000174" };
       const range = `/notes/_events?from=${from}&to=${to}&tz=Asia%2FShanghai`;
       return [
         req("POST", "/notes/_events?tz=Asia%2FShanghai", event),
         req("POST", "/notes/_events?tz=Asia%2FShanghai", event),
         req("GET", range),
+        req("GET", `/notes/_plan-alerts?now=${from}&tz=Asia%2FShanghai`),
         req("GET", "/notes/_events?from=1&to=0"),
         req("POST", "/notes/_events?tz=Asia%2FShanghai", { ...event, requestId: "1B2C3D4E-0000-4000-8000-000000000175", rrule: "", start: Date.parse("2027-03-14T01:30:00-05:00"), end: Date.parse("2027-03-14T03:30:00-04:00") }),
         req("POST", "/notes/tasks/organize", { block: "jsc1", text: "周五前交报价" }),
