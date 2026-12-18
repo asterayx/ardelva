@@ -46,3 +46,13 @@ test("demo sync requires an exact verified domain and keeps the visitor identity
   assert.equal(demoPersonalSync(env, "tester", member), false);
   assert.equal(isDemoVisitor(env, id), true);
 });
+
+test("Demo brand allowlist permits only metadata and exact hashed logo GETs", () => {
+  assert.equal(demoReadAllowed("GET","/brand"),true);
+  assert.equal(demoReadAllowed("GET","/brand/logo/"+"a".repeat(64)),true);
+  for (const path of ["/brand","/brand/logo/"+"a".repeat(64)]) {
+    for (const method of ["POST","PUT","PATCH","DELETE"]) assert.equal(demoReadAllowed(method,path),false);
+  }
+  for (const path of ["/brand/","/brand/logo","/brand/logo/light","/brand/logo/abc","/brand/logo/%61","/brand/../config"])
+    assert.equal(demoReadAllowed("GET",path),false);
+});

@@ -418,10 +418,13 @@ export class UserAgent extends DurableObject<Env> {
     const id = settings.defaultBrand ?? "auto";
     const personal: BrandSource = {brand:selectBrand(settings,"",undefined,undefined,skill).brand,readLogo:ref=>this.brandLogos.read(ref)};
     if (!orgsEnabled(this.env)) return personal;
+    let demoCompany: Promise<{id:string}> | undefined;
+    const demoOrg = () => demoCompany ??= call<{id:string}>(directoryStub(this.env), "/internal/demo-company", {});
     // 组织的品牌：没有权限或组织不在了时为 null
     const orgBrand = async (org: string) => {
+      if (this.demoVisitor && org !== (await demoOrg()).id) return null;
       const stub = orgStub(this.env,org);
-      const get = (suffix:string) => stub.fetch(`https://do/api/o/${org}/brand${suffix}`,{headers:callerHeaders(this.caller())});
+      const get = (suffix:string) => stub.fetch(`https://do/api/o/${org}/brand${suffix}`,{headers:{...callerHeaders(this.caller()),...(this.demoVisitor ? {"x-demo-read":"1"} : {})}});
       const response = await get("");
       if (response.status === 403 || response.status === 404) return null;
       if (!response.ok) throw Error("无法读取组织品牌");
@@ -438,9 +441,10 @@ export class UserAgent extends DurableObject<Env> {
     }
     // 「自动」：没开个人品牌时，用所在组织发布的品牌（恰好一个组织可用时）
     const own = brandOf(settings);
-    if (id !== "auto" || (own && (own.enabled || skill)) || this.demoVisitor) return personal;
+    if (id !== "auto" || (own && (own.enabled || skill))) return personal;
     // Membership exists independently of managed service policies; separate mode has no overlay.
-    const {orgs} = await call<{orgs: OrgSummary[]}>(directoryStub(this.env), "/internal/me", {user:this.caller()});
+    const orgs = this.demoVisitor ? [await demoOrg()]
+      : (await call<{orgs: OrgSummary[]}>(directoryStub(this.env), "/internal/me", {user:this.caller()})).orgs;
     const usable = (await Promise.all(orgs.map(o => orgBrand(o.id)))).filter(x => x && autoUsable(x.published));
     const only = usable.length === 1 ? usable[0] : null;
     if (!only) return personal;

@@ -523,7 +523,7 @@ export class Org extends DurableObject<Env> {
         if (!b.id) return json(skills.list());
         const content = await skills.load(String(b.id));
         const published = this.publishedBrand();
-        if (content.skill.brand && published.rev && !identity().demo) {
+        if (content.skill.brand && published.rev && (!identity().demo || published.allowPersonal)) {
           const {brand,rev} = published;
           content.text += "\n\n## 管理员已发布的品牌模板\n企业材料的颜色、字体、页眉页脚及 Logo 以此版本为准。\n" +
             JSON.stringify({company:brand.company,fonts:brand.fonts,theme:brandTheme(brand),header:brand.header,footer:brand.footer});
@@ -655,7 +655,12 @@ export class Org extends DurableObject<Env> {
       this.ctx.storage.transactionSync(()=>syncDirectoryNotes(this.sql, this.demoPeople));
     }
     if (seg[0] === "brand") {
-      const current = () => this.publishedBrand();
+      const current = () => {
+        const published = this.publishedBrand();
+        // Visitors can only read the published template authorized for personal use.
+        return viewer && (!published.rev || !published.allowPersonal)
+          ? {rev:0,brand:normalizeBrand(null),allowPersonal:false,required:false} : published;
+      };
       const logos = this.brandFiles();
       if (path === "/brand" && m === "GET") return spaceJSON({...current(),canEdit:admin && !viewer});
       if (m === "GET" && seg[1] === "logo" && seg.length === 3) {

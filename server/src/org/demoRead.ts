@@ -30,7 +30,8 @@ export function demoAIPreparation(method: string, path: string) {
 export function demoReadAllowed(method: string, path: string) {
   if (method === "GET") {
     return ["", "/", "/dashboard", "/index-status", "/groups", "/members", "/usage",
-      "/spaces", "/spaces/shared", "/spaces/names", "/spaces/templates"].includes(path)
+      "/brand", "/spaces", "/spaces/shared", "/spaces/names", "/spaces/templates"].includes(path)
+      || /^\/brand\/logo\/[0-9a-f]{64}$/.test(path)
       || /^\/spaces\/[0-9a-f-]+(?:\/index|\/(?:detail|file)\/[0-9a-f-]+|\/version\/[0-9a-f-]+\/[0-9]+)?$/.test(path);
   }
   // These queries take structured filters and cursors, but never save them.
