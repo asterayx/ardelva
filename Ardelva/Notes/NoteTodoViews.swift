@@ -14,6 +14,9 @@ struct TodosView: View {
     @Environment(CloudSession.self) private var cloud
     @AppStorage(TodoReminders.enabledKey) private var reminders = false
 
+    @State private var planEnabled = false
+    @State private var permissionDenied = false
+
     var mail = false
     @State private var selected: String?
     @State private var selection = ""
@@ -71,13 +74,39 @@ struct TodosView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
+                        if notes.deviceOnly && !mail {
+                            Toggle(isOn: Binding(get: { planEnabled }, set: { value in
+                                let account = notes.accountKey
+                                Task { @MainActor in
+                                    let allowed = value ? (try? await UNUserNotificationCenter.current()
+                                        .requestAuthorization(options: [.alert, .sound])) == true : false
+                                    guard notes.accountKey == account, notes.deviceOnly, cloud.isSignedIn else { return }
+                                    permissionDenied = value && !allowed
+                                    planEnabled = allowed
+                                    DevicePlanAlerts.setEnabled(allowed, account: account)
+                                    DevicePlanAlerts.refresh(notes, store: store, cloud: cloud)
+                                }
+                            })) { Label("本机日程与跟进提醒", systemImage: "bell.badge") }
+                            if permissionDenied {
+                                Button("通知未授权，打开设置") {
+                                    if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                                }
+                            }
+                        }
                         Toggle(isOn: $reminders) { Label("到期提醒（上午 9 点）", systemImage: "bell") }
                     } label: { Image(systemName: "ellipsis.circle") }
                 }
             }
+            .task(id: notes.accountKey) {
+                planEnabled = DevicePlanAlerts.enabled(notes.accountKey)
+                let settings = await UNUserNotificationCenter.current().notificationSettings()
+                permissionDenied = settings.authorizationStatus == .denied
+            }
             .onChange(of: reminders) {
                 if reminders { TodoReminders.requestAuthorization() }
                 TodoReminders.reschedule(notes.allTasks(excluding: NoteTemplates.settings(store.settings).templateFolder))
+                // 两种提醒共用 iOS 的 64 条上限：到期提醒开关变了，本机日程提醒要按新的配额重排
+                DevicePlanAlerts.refresh(notes, store: store, cloud: cloud)
             }
     }
 }
@@ -730,6 +759,80 @@ enum TodoReminders {
                 let comps = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: at)
                 let id = prefix + String(NotesStore.sha256(Data("\(t.path)\n\(t.text)\n\(t.due ?? "")".utf8)).prefix(24))
                 center.add(UNNotificationRequest(identifier: id, content: c, trigger: UNCalendarNotificationTrigger(dateMatching: comps, repeats: false)))
+            }
+        }
+    }
+}
+
+
+// Device-only libraries never register their content with the server scheduler.
+@MainActor
+enum DevicePlanAlerts {
+    private static let prefix = "ardelva.plan."
+    private static var worker: Task<Void, Never>?
+    private struct Item: Decodable { let key: String; let at: Double }
+    /// 查询参数里可以原样出现的字符（「+」会被当成空格，要编码，例如 Etc/GMT+8）
+    static let queryValue = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_./")
+
+    private static func preference(_ account: String) -> String {
+        prefix + NotesStore.sha256(Data(account.utf8))
+    }
+
+    static func enabled(_ account: String) -> Bool {
+        !account.isEmpty && UserDefaults.standard.bool(forKey: preference(account))
+    }
+
+    static func setEnabled(_ value: Bool, account: String) {
+        UserDefaults.standard.set(value, forKey: preference(account))
+    }
+
+    static func refresh(_ notes: NotesStore, store: AppStore, cloud: CloudSession) {
+        let previous = worker
+        previous?.cancel()
+        // Serialize replacements so a late add cannot undo sign-out or cancellation.
+        worker = Task { @MainActor in
+            await previous?.value
+            guard !Task.isCancelled else { return }
+            let center = UNUserNotificationCenter.current()
+            let account = notes.accountKey
+            let active = notes.deviceOnly && cloud.isSignedIn && enabled(account)
+            if active { try? await Task.sleep(for: .milliseconds(250)) }
+            guard !Task.isCancelled else { return }
+            let pending = await center.pendingNotificationRequests()
+            let owned = Set(pending.map(\.identifier).filter { $0.hasPrefix(prefix) })
+            let permission = await center.notificationSettings().authorizationStatus
+            guard !Task.isCancelled else { return }
+            guard active, notes.accountKey == account, notes.deviceOnly, cloud.isSignedIn,
+                  permission == .authorized || permission == .provisional else {
+                center.removePendingNotificationRequests(withIdentifiers: Array(owned))
+                let delivered = await center.deliveredNotifications()
+                center.removeDeliveredNotifications(withIdentifiers: delivered.map { $0.request.identifier }.filter { $0.hasPrefix(prefix) })
+                return
+            }
+            let now = Int64(Date().timeIntervalSince1970 * 1000)
+            // 带上现在的时区：长期运行的 JSContext 不一定跟着系统换时区
+            let tz = TimeZone.autoupdatingCurrent.identifier.addingPercentEncoding(withAllowedCharacters: DevicePlanAlerts.queryValue) ?? ""
+            let reply = LocalNotesAPI.request(method: "GET", path: "/notes/_plan-alerts?now=\(now)&tz=\(tz)",
+                                              body: nil, settings: LocalNotesAPI.settings(store.settings))
+            let items = (try? JSONDecoder().decode([Item].self, from: Data(reply.body.utf8))) ?? []
+            // Reserve room for the existing 50 due-date notifications when they are enabled.
+            let limit = UserDefaults.standard.bool(forKey: TodoReminders.enabledKey) ? 12 : 50
+            let available = max(0, min(limit, 62 - pending.count + owned.count))
+            let upcoming = items.prefix(available).map { item in
+                (prefix + NotesStore.sha256(Data((account + "\n" + item.key).utf8)), Date(timeIntervalSince1970: item.at / 1000))
+            }
+            center.removePendingNotificationRequests(withIdentifiers: Array(owned.subtracting(upcoming.map { $0.0 })))
+            for (id, date) in upcoming where !owned.contains(id) && date > Date() {
+                guard !Task.isCancelled, notes.accountKey == account, cloud.isSignedIn, notes.deviceOnly else { return }
+                let content = UNMutableNotificationContent()
+                content.title = "Ardelva"
+                content.body = String(localized: "日程或待办提醒")
+                content.sound = .default
+                var utc = Calendar(identifier: .gregorian)
+                utc.timeZone = TimeZone(secondsFromGMT: 0)!
+                let parts = utc.dateComponents([.timeZone, .year, .month, .day, .hour, .minute, .second], from: date)
+                let trigger = UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)
+                try? await center.add(UNNotificationRequest(identifier: id, content: content, trigger: trigger))
             }
         }
     }

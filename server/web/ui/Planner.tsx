@@ -19,6 +19,10 @@ interface Suggestion {
   task?: TaskItem;
   outside: number[];
 }
+function incomplete(result: Awaited<ReturnType<typeof CalAPI.events>>, setup: CalSetup) {
+  return ("offline" in result && result.offline) || setup.accounts.some(a => a.error) ||
+    (result.incomplete && setup.calendars.some(c => c.id === "internal" && c.enabled && c.busy));
+}
 function busy(events: CalEvent[], setup: CalSetup) {
   return events.filter(
     (e) =>
@@ -73,8 +77,8 @@ function PlanningDialog({ group, open, close }: { group: boolean; open: (task: T
         configure(s);
         setEvents(busy(r.events, s));
         setPages(p.pages);
-        setReady(true);
-        if (("offline" in r && r.offline) || s.accounts.some((a) => a.error)) fail(t("部分日历不可用，忙闲信息不完整"));
+        if (incomplete(r, s)) fail(t("部分日历不可用，忙闲信息不完整"));
+        else setReady(true);
       })
       .catch((e) => {
         if (live) fail(errorText(e));
@@ -178,8 +182,8 @@ function PlanningDialog({ group, open, close }: { group: boolean; open: (task: T
   }
   async function recheck(s: { start: number; end: number }) {
     const [r, fresh] = await Promise.all([CalAPI.events(s.start, s.end, tz), CalAPI.setup()]);
-    if (fresh.accounts.some((a) => a.error)) throw Error(t("部分日历不可用，忙闲信息不完整"));
-    if (("offline" in r && r.offline) || busy(r.events, fresh).some((x) => x.start < s.end && x.end > s.start))
+    if (incomplete(r, fresh)) throw Error(t("部分日历不可用，忙闲信息不完整"));
+    if (busy(r.events, fresh).some((x) => x.start < s.end && x.end > s.start))
       throw Error(t("忙闲已变化，请重新排期"));
   }
   async function check(s: Suggestion) {
@@ -187,6 +191,7 @@ function PlanningDialog({ group, open, close }: { group: boolean; open: (task: T
       await recheck(s);
       choose(s);
     } catch (e) {
+      setReady(false);
       fail(errorText(e));
     }
   }

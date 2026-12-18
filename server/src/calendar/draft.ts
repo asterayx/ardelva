@@ -40,17 +40,17 @@ export const DRAFT_SYSTEM = `你帮用户把一句话描述的日程填成新建
 - 没提到的字段给空字符串或空数组，不要编造。`;
 
 /// 发给模型的内容：现在、时区、工作时间、接下来两周的忙闲，以及用户的描述
-export function draftUserMessage(text: string, now: number, tz: string, prefs: CalPrefs, busy: Interval[]): string {
+export function draftUserMessage(text: string, now: number, tz: string, prefs: CalPrefs, busy: Interval[] | null): string {
   const p = localParts(now, tz);
   const wd = ((new Date(Date.UTC(p.y, p.m - 1, p.d)).getUTCDay() + 6) % 7) + 1;
   const hhmm = (ms: number) => { const x = localParts(ms, tz); return `${pad(x.h)}:${pad(x.min)}`; };
   const from = now - (p.h * 60 + p.min) * 60_000;
-  const days = freeBusy(busy, from, from + 15 * 86400_000, prefs, tz).map((d) =>
+  const days = busy && freeBusy(busy, from, from + 15 * 86400_000, prefs, tz).map((d) =>
     `${d.date} ${WEEK[d.weekday]}：忙 ${d.busy.map((b) => `${hhmm(b.start)}–${hhmm(b.end)}`).join("、") || "无"}；工作时间空闲 ${d.free.map((b) => `${hhmm(b.start)}–${hhmm(b.end)}`).join("、") || (prefs.workDays.includes(d.weekday) ? "无" : "（非工作日）")}`);
   return [
     `现在：${p.y}-${pad(p.m)}-${pad(p.d)} ${WEEK[wd]} ${pad(p.h)}:${pad(p.min)}（时区 ${tz}）`,
     `工作时间 ${prefs.workStart}–${prefs.workEnd}${prefs.lunchStart ? `，午休 ${prefs.lunchStart}–${prefs.lunchEnd}` : ""}，会议前后留 ${prefs.buffer} 分钟。`,
-    `接下来两周的忙闲：\n${days.join("\n")}`,
+    days ? `接下来两周的忙闲：\n${days.join("\n")}` : "日历信息不完整。请照常区分日程和待办，不要推测空闲时间或推荐时段。",
     `<描述>\n${text.trim()}\n</描述>`,
   ].join("\n\n");
 }

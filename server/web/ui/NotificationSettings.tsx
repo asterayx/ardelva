@@ -15,6 +15,7 @@ export function NotificationSettings() {
         <span>
           {t("在此设备提醒")}
           <small>{t("需要保持网页打开。没有通知权限时在应用内提示。")}</small>
+          {value.enabled && <small>{t("等待事项默认在跟进日 09:00 提醒，已指定提醒时间时以指定时间为准。Apple 设备开启服务器推送后，网页仅提醒本机习惯。")}</small>}
         </span>
         <Toggle
           checked={value.enabled}

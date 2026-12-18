@@ -31,7 +31,7 @@ export function compareEventPaths(uid: string, a: string, b: string): number {
 type Row = { id: string; rev: number; uid: string; data: string; agent: number };
 type Options = { agent?: boolean; scope?: "single" | "series" };
 export function project(r: Row, key: number, e: Entry): CalEvent {
-  const { exceptions, uid, ...fields } = e;
+  const { exceptions, excluded, uid, ...fields } = e;
   return {
     ...fields,
     id: `internal:${r.id}:${r.rev}:${key}`,
@@ -69,6 +69,7 @@ export function editEntry(input: EventInput, tz: string, uid: string, old?: Entr
     reminder: input.reminder === undefined ? old?.reminder : input.reminder,
     status: old?.status ?? "CONFIRMED",
     transparent: old?.transparent ?? false,
+    excluded: old?.excluded,
     exceptions: old?.exceptions ?? [],
   };
   if (!allDay && (!Number.isFinite(entry.start) || !Number.isFinite(entry.end))) throw new PlanError("请检查日程时间");
@@ -87,6 +88,7 @@ export class PersonalCalendar {
     sql.exec("CREATE TABLE IF NOT EXISTS plan_invalid(id TEXT PRIMARY KEY,reason TEXT)");
     sql.exec("CREATE INDEX IF NOT EXISTS plan_range ON plan_index(series,end,start)");
     sql.exec("CREATE INDEX IF NOT EXISTS plan_uid ON plan_index(uid)");
+    sql.exec("CREATE TABLE IF NOT EXISTS plan_owner(uid TEXT PRIMARY KEY, note TEXT NOT NULL)");
     sql.exec("CREATE TABLE IF NOT EXISTS plan_origin(id TEXT PRIMARY KEY,uid TEXT,agent INTEGER)");
   }
   // Cursor advances only after every changed document is projected. Replaying a page is safe.
@@ -95,15 +97,16 @@ export class PersonalCalendar {
       high = notes.seq(),
       tz = this.tz();
     const folder = notes.noteSettings().templateFolder.toLowerCase() + "/";
-    const prefix = JSON.stringify([3, tz, folder]) + "|";
+    const prefix = JSON.stringify([4, tz, folder]) + "|";
     const cursor = this.sql.exec<{ v: string }>("SELECT v FROM cal_meta WHERE k='plan_cursor'").toArray()[0]?.v;
     let since = cursor?.startsWith(prefix) ? Number(cursor.slice(prefix.length)) : 0;
-    if (since === high && cursor === prefix + high) return;
+    if (since === high && cursor === prefix + high) return this.reconcileOwners(false);
     if (!since || since > high) {
       this.sql.exec("DELETE FROM plan_index");
       this.sql.exec("DELETE FROM plan_invalid");
       since = 0;
     }
+    const rebuild = !since;
     while (since < high) {
       const rows = this.sql
         .exec<{ id: string; path: string; rev: number; seq: number; content: string }>(
@@ -131,6 +134,7 @@ export class PersonalCalendar {
           );
           continue;
         }
+        if (e && !rebuild) this.sql.exec("INSERT OR IGNORE INTO plan_owner VALUES(?,?)", e.uid, r.id);
         if (e)
           this.sql.exec(
             "INSERT INTO plan_index VALUES(?,?,?,?,?,?,?)",
@@ -144,54 +148,73 @@ export class PersonalCalendar {
           );
       }
     }
+    this.reconcileOwners(rebuild);
     if (cursor !== prefix + high)
       this.sql.exec("INSERT OR REPLACE INTO cal_meta VALUES('plan_cursor',?)", prefix + high);
   }
+  // Ownership survives rebuild, rename, trash and restore. Never promote a shadow while the owner is in the trash.
+  // An owner that no longer carries the UID (edited away, or purged from the trash) hands over, so the
+  // remaining copy is not hidden forever. Pick by trusted origin, then creation order, not by last edit or filename.
+  private reconcileOwners(rebuild: boolean) {
+    const stale = this.sql
+      .exec<{ uid: string }>(
+        `SELECT w.uid FROM plan_owner w
+       WHERE NOT EXISTS (SELECT 1 FROM plan_index p WHERE p.uid=w.uid AND p.id=w.note)
+       AND NOT EXISTS (SELECT 1 FROM plan_invalid i WHERE i.id=w.note)
+       AND NOT EXISTS (SELECT 1 FROM note_trash t WHERE t.id=w.note)`,
+      )
+      .toArray();
+    for (const { uid } of stale) this.sql.exec("DELETE FROM plan_owner WHERE uid=?", uid);
+    if (rebuild || stale.length)
+      this.sql.exec(`INSERT OR IGNORE INTO plan_owner(uid,note)
+      SELECT p.uid,p.id FROM plan_index p JOIN notes n ON n.id=p.id
+      LEFT JOIN plan_origin o ON p.id=o.id AND p.uid=o.uid
+      ORDER BY (o.id IS NOT NULL) DESC,n.created,n.rowid`);
+  }
   private rows(condition: string, ...args: (string | number)[]) {
     this.refresh();
-    const rows = this.sql
-      .exec<Row & { duplicate: number }>(
-        `SELECT p.*,coalesce(o.agent,0) AS agent,
-          EXISTS(SELECT 1 FROM plan_index x WHERE x.uid=p.uid AND x.id<>p.id) AS duplicate
-        FROM plan_index p LEFT JOIN plan_origin o ON o.id=p.id AND o.uid=p.uid
-        WHERE (${condition})`,
+    return this.sql
+      .exec<Row>(
+        `SELECT p.*,coalesce(o.agent,0) AS agent FROM plan_index p
+       JOIN plan_owner w ON w.uid=p.uid AND w.note=p.id
+       LEFT JOIN plan_origin o ON o.id=p.id AND o.uid=p.uid WHERE (${condition})`,
         ...args,
       )
       .toArray();
-    // Resolve against all copies, including ones outside the requested time range.
-    const winners = new Map<string, string>();
-    return rows.filter(({ id, uid, duplicate }) => {
-      if (!duplicate) return true;
-      if (!winners.has(uid)) {
-        const copies = this.sql
-          .exec<{ id: string; path: string }>(
-            "SELECT p.id,n.path FROM plan_index p JOIN notes n ON n.id=p.id WHERE p.uid=?",
-            uid,
-          )
-          .toArray();
-        copies.sort((a, b) => compareEventPaths(uid, a.path, b.path));
-        winners.set(uid, copies[0].id);
-      }
-      return winners.get(uid) === id;
-    });
   }
   problems() {
     this.refresh();
-    return this.sql
+    const list = this.sql
       .exec<{ id: string; path: string; reason: string }>(
         `
       SELECT n.id,n.path,i.reason FROM plan_invalid i JOIN notes n ON n.id=i.id
       UNION ALL SELECT n.id,n.path,'重复的日程标识' FROM plan_index p JOIN notes n ON n.id=p.id
-      WHERE p.uid IN (SELECT uid FROM plan_index GROUP BY uid HAVING count(*)>1) LIMIT 50`,
+      JOIN plan_owner w ON w.uid=p.uid WHERE w.note<>p.id LIMIT 50`,
       )
       .toArray();
+    for (const [id, reason] of this.unexpanded) {
+      const path = this.sql.exec<{ path: string }>("SELECT path FROM notes WHERE id=?", id).toArray()[0]?.path;
+      if (path && list.length < 50) list.push({ id, path, reason });
+    }
+    return list;
+  }
+  /// 最近一次查询里展开失败的重复日程（笔记 id → 原因）：只跳过这一条，其余照常
+  private unexpanded = new Map<string, string>();
+  get incomplete() {
+    return this.unexpanded.size > 0;
   }
   events(from: number, to: number, display = this.tz()) {
     const list: CalEvent[] = [];
+    this.unexpanded.clear();
     for (const r of this.rows("series=1 OR (end>? AND start<?)", from - 86400000 * 2, to + 86400000 * 2)) {
       let e: Entry = JSON.parse(r.data);
-      if (e.allDay && display !== e.tzid) e = readEntry(writeEntry("", e), display)!;
-      for (const [key, v] of instances(e, from, to)) list.push(project(r, key, v));
+      try {
+        if (e.allDay && display !== e.tzid) e = readEntry(writeEntry("", e), display)!;
+        for (const [key, v] of instances(e, from, to)) list.push(project(r, key, v));
+      } catch (error) {
+        if (!(error instanceof PlanError)) throw error;
+        this.unexpanded.set(r.id, error.message);
+      }
     }
     return list;
   }
@@ -221,7 +244,7 @@ export class PersonalCalendar {
       ".md";
     const saved = await n.saveMd({ id, path, baseRev: 0, content: writeEntry("", e) }, null, () => {
       this.refresh();
-      if (n.occupied(path) || this.sql.exec("SELECT 1 FROM plan_index WHERE uid=?", id).toArray().length)
+      if (n.occupied(path) || this.sql.exec("SELECT 1 FROM plan_owner WHERE uid=?", id).toArray().length)
         throw new PlanError("日程已存在，请刷新", 409);
     });
     n.notify();
@@ -266,30 +289,39 @@ export function changeEntry(
   opt: Options,
   tz: string,
 ) {
-  let next = entry;
+  let next = { ...entry };
   if (entry.rrule && opt.scope !== "series") {
     const override = input
-      ? writeEntry("", editEntry({ ...input, rrule: "" }, tz, entry.uid, { ...current, exceptions: [] }))
+      ? writeEntry(
+          "",
+          editEntry({ ...input, rrule: "" }, tz, entry.uid, { ...current, exceptions: [], excluded: undefined }),
+        )
       : null;
     next.exceptions = entry.exceptions.filter((s) => JSON.parse(s)[0] !== key).concat(JSON.stringify([key, override]));
   } else if (input) {
+    if (entry.excluded?.length && input.rrule !== undefined && input.rrule !== entry.rrule)
+      throw new PlanError(seriesConflict, 409);
     next = editEntry(input, tz, entry.uid, entry);
     // Preserve exceptions by original civil date. Refuse changes that cannot be mapped safely.
-    if (entry.exceptions.length) {
+    if (entry.exceptions.length || entry.excluded?.length) {
       if (entry.rrule !== next.rrule || entry.allDay !== next.allDay || entry.tzid !== next.tzid)
         throw new PlanError(seriesConflict, 409);
       if (entry.start !== next.start) {
         const date = (ms: number) => stamp(ms, entry.tzid).slice(0, 10);
         if (date(entry.start) !== date(next.start)) throw new PlanError(seriesConflict, 409);
-        const series = { ...next, exceptions: [] };
-        next.exceptions = entry.exceptions.map((raw) => {
-          const [key, value] = JSON.parse(raw);
+        const series = { ...next, exceptions: [], excluded: undefined };
+        const remap = (key: number) => {
           const from = midnight(date(key), entry.tzid);
           const keys = [...instances(series, from, midnight(addDaysStr(date(key), 1), entry.tzid)).keys()].filter(
             (k) => k >= from,
           );
           if (keys.length !== 1) throw new PlanError(seriesConflict, 409);
-          return JSON.stringify([keys[0], value]);
+          return keys[0];
+        };
+        next.excluded = entry.excluded?.map(remap);
+        next.exceptions = entry.exceptions.map((raw) => {
+          const [key, value] = JSON.parse(raw);
+          return JSON.stringify([remap(key), value]);
         });
       }
     }

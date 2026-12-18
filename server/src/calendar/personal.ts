@@ -72,6 +72,7 @@ export interface Entry extends PlanFields {
   status: string;
   transparent: boolean;
   exceptions: string[];
+  excluded?: number[];
 }
 export const isEventType = (v: unknown) => typeof v === "string" && /^(event|日程)$/i.test(v.trim());
 export function props(md: string) {
@@ -110,8 +111,37 @@ export function readEntry(md: string, display: string): Entry | null {
       !parseRRule(rrule, tzid))
   )
     throw new PlanError("不支持的重复规则");
+  // EXDATE is keyed by the original occurrence, even after an override moved it.
+  const excluded: number[] = [];
+  for (const field of list.filter((x) => /^exdates?$/i.test(x.key))) {
+    if (!rrule) throw new PlanError("排除日期需要重复规则");
+    const values = Array.isArray(field.value) ? field.value : [field.value];
+    for (const value of values) {
+      if (typeof value !== "string" && !(allDay && typeof value === "number" && /^\d{8}$/.test(String(value))))
+        throw new PlanError("无效的排除日期");
+      for (const part of String(value).split(",")) {
+        const date = part
+          .trim()
+          .replace(
+            /^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})(Z)?)?$/,
+            (_, y, m, d, h, min, sec, z) =>
+              y + "-" + m + "-" + d + (h ? "T" + h + ":" + min + ":" + sec + (z || "") : ""),
+          );
+        let key: number;
+        if (allDay) key = midnight(date, "UTC");
+        else if (/^\d{4}-\d\d-\d\dT\d\d:\d\d(:00)?$/.test(date))
+          key = wall(date.slice(0, 10), date.slice(11, 16), tzid);
+        else key = checkedStamp(date, date.endsWith("Z") ? "UTC" : tzid);
+        excluded.push(key);
+        if (excluded.length > 2000) throw new PlanError("排除日期过多");
+      }
+    }
+  }
   const reminder = p.reminder;
-  if (reminder != null && (typeof reminder !== "number" || !Number.isInteger(reminder) || reminder < 0 || reminder > 10080))
+  if (
+    reminder != null &&
+    (typeof reminder !== "number" || !Number.isInteger(reminder) || reminder < 0 || reminder > 10080)
+  )
     throw new PlanError("请检查提醒时间");
   return {
     uid,
@@ -130,6 +160,7 @@ export function readEntry(md: string, display: string): Entry | null {
     transparent: p.busy === false,
     taskRef: str("task_ref"),
     reminder: reminder ?? null,
+    ...(excluded.length ? { excluded: [...new Set(excluded)] } : {}),
     exceptions: Array.isArray(p.exceptions) ? p.exceptions : [],
   };
 }
@@ -150,9 +181,12 @@ export function writeEntry(md: string, e: Entry) {
     rrule: e.rrule || null,
     task_ref: e.taskRef || null,
     reminder: e.reminder ?? null,
+    exdate: e.excluded?.length
+      ? e.excluded.map((k) => (e.allDay ? new Date(k).toISOString().slice(0, 10) : stamp(k, e.tzid)))
+      : null,
     exceptions: e.exceptions.length ? e.exceptions : null,
   };
-  const keep = (props(md) ?? []).filter((x) => !Object.hasOwn(fields, x.key));
+  const keep = (props(md) ?? []).filter((x) => !Object.hasOwn(fields, x.key) && !/^exdates?$/i.test(x.key));
   for (const [key, value] of Object.entries(fields)) {
     if (value == null) continue;
     if (typeof value === "string" && /[\r\n]/.test(value))
@@ -187,7 +221,9 @@ export function instances(e: Entry, from: number, to: number) {
   const first = e.allDay
     ? { date: e.startDate! }
     : { ms: e.start, tz: e.tzid, local: { ...localParts(e.start, e.tzid), s: new Date(e.start).getUTCSeconds() } };
-  for (const t of expandRRule(first, parseRRule(e.rrule, e.tzid)!, to, e.tzid, from - duration - 86400000)) {
+  for (const t of expandRRule(first, parseRRule(e.rrule, e.tzid)!, to, e.tzid, from - duration - 86400000, () => {
+    throw new PlanError("重复日程展开达到上限，请缩小查询范围");
+  })) {
     const start = timeMs(t, e.tzid),
       startDate = "date" in t ? t.date : null,
       endDate = startDate ? addDaysStr(startDate, days) : null;
@@ -210,6 +246,7 @@ export function instances(e: Entry, from: number, to: number) {
       include(key, { ...edited, rrule: e.rrule });
     }
   }
+  for (const key of e.excluded ?? []) result.delete(key);
   return result;
 }
 
@@ -219,6 +256,7 @@ export function originalKey(e: Entry) {
 }
 export function instanceAt(entry: Entry, key: number) {
   if (!Number.isSafeInteger(key) || Math.abs(key) > 8640000000000000) return null;
+  if (entry.excluded?.includes(key)) return null;
   const moved = entry.exceptions.map((s) => JSON.parse(s)).find(([k]) => k === key);
   if (moved) return moved[1] ? readEntry(moved[1], entry.tzid) : null;
   const from = entry.allDay ? midnight(new Date(key).toISOString().slice(0, 10), entry.tzid) : key;

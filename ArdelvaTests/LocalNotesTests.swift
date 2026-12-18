@@ -143,4 +143,21 @@ final class LocalNotesTests: XCTestCase {
         XCTAssertTrue(LocalNotesAPI.prefersServer(method: "POST", path: "/notes/tasks/add"))
         XCTAssertFalse(LocalNotesAPI.prefersServer(method: "POST", path: "/notes/tasks/toggle"))
     }
+    // 规则包按毫秒读 created；没有创建时间时要退回 mtime，不能变成 1970 年。
+    func testCreatedTimeIsMillisecondsAndOptional() throws {
+        let modified = Date(timeIntervalSince1970: 1_796_000_000)
+        let created = Date(timeIntervalSince1970: 1_780_000_000)
+        let files = [
+            LocalNotesAPI.File(path: "with-created.md", isDir: false, size: 3, modified: modified, created: created),
+            LocalNotesAPI.File(path: "without-created.md", isDir: false, size: 3, modified: modified),
+        ]
+        LocalNotesAPI.vault = LocalNotesAPI.Vault(list: { files }, read: { _ in "abc" }, write: { _, _ in })
+        let pages = list(try call("GET", "/notes/pages").json["pages"])
+        let a = try XCTUnwrap(pages.first { str($0["path"]) == "with-created.md" })
+        let b = try XCTUnwrap(pages.first { str($0["path"]) == "without-created.md" })
+        XCTAssertEqual((a["created"] as? NSNumber)?.int64Value, 1_780_000_000_000)
+        XCTAssertEqual((b["created"] as? NSNumber)?.int64Value, 1_796_000_000_000)
+        XCTAssertFalse((str(a["date"]) ?? "1970").hasPrefix("1970"))
+        XCTAssertFalse((str(b["date"]) ?? "1970").hasPrefix("1970"))
+    }
 }

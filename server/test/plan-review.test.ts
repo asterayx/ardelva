@@ -3,6 +3,7 @@
 // 其余为补齐覆盖的回归用例，当前应通过。
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { pushConfigured } from "../src/secure";
 import { fakeSql } from "./memory-helpers";
 import { NotesService } from "../src/notes";
 import { CalendarService } from "../src/calendar";
@@ -17,7 +18,7 @@ const ny = "America/New_York",
   hour = 3600000,
   day = 86400000;
 
-function service(opts: { tz?: string; complete?: (system: string, user: string) => Promise<string> } = {}) {
+function service(opts: { now?: () => number; tz?: string; complete?: (system: string, user: string) => Promise<string> } = {}) {
   const sql = fakeSql(),
     timeZone = () => opts.tz ?? sh;
   const n = new NotesService({
@@ -35,6 +36,7 @@ function service(opts: { tz?: string; complete?: (system: string, user: string) 
     sql,
     timeZone,
     library: () => n,
+    now: opts.now,
     complete: opts.complete,
     changed: () => {},
     google: {} as any,
@@ -364,7 +366,7 @@ test("待办提醒按带偏移的时刻计算，换设备时区不漂移", () =>
 });
 
 // ───────────────────── App 本机库（core/local.ts）与服务器对照 ─────────────────────
-import { LocalNotes, type Vault, type VaultFile } from "../core/local";
+import { LocalNotes, hostVault, localRequest, resetLocal, type Vault, type VaultFile } from "../core/local";
 function vault(init: Record<string, string> = {}) {
   const files = new Map(Object.entries(init).map(([p, content]) => [p, { content, mtime: 1000 }]));
   let clock = 1000;
@@ -494,13 +496,24 @@ test("性能：一万条日程 + 两千篇普通笔记，记录首次索引、�
   for (let i = 0; i < 2000; i++) await n.saveMd({ path: `笔记/${i}.md`, baseRev: 0, content: "# 普通笔记\n\n- [ ] 待办 " + i }, null);
   const time = (f: () => unknown) => { const t = performance.now(); const r = f(); return [performance.now() - t, r] as const; };
   const week = midnight("2027-03-01", sh), month = midnight("2027-03-01", sh);
+  let reads = 0;
+  const exec = sql.exec.bind(sql);
+  sql.exec = ((query: string, ...bindings: any[]) => {
+    const cursor = exec(query, ...bindings);
+    if (query.includes("AS content FROM notes WHERE seq>")) reads += cursor.rowsRead;
+    return cursor;
+  }) as typeof sql.exec;
   const [first, w1] = time(() => c.events(week, week + 7 * day));
+  const coldReads = reads;
+  assert.ok(coldReads >= 12000);
   const [hotWeek, w2] = time(() => c.events(week + 7 * day, week + 14 * day));
   const [hotMonth, m] = time(() => c.events(month, midnight("2027-04-01", sh)));
+  assert.equal(reads, coldReads);
   const target = (w1 as any[]).find((e) => !e.recurring)!;
   await c.update(target.id, { title: "改过" });
   const [incremental] = time(() => c.events(week, week + 7 * day));
-  console.log(JSON.stringify({ firstIndexMs: Math.round(first), hotWeekMs: Math.round(hotWeek), hotMonthMs: Math.round(hotMonth), incrementalMs: Math.round(incremental),
+  assert.equal(reads - coldReads, 1);
+  console.log(JSON.stringify({ coldReads, incrementalReads: reads - coldReads, firstIndexMs: Math.round(first), hotWeekMs: Math.round(hotWeek), hotMonthMs: Math.round(hotMonth), incrementalMs: Math.round(incremental),
     weekEvents: (w2 as any[]).length, monthEvents: (m as any[]).length, indexed: (sql.exec("SELECT count(*) AS n FROM plan_index").toArray()[0] as any).n }));
   assert.equal((sql.exec("SELECT count(*) AS n FROM plan_index").toArray()[0] as any).n, 10000);
   assert.ok(c.events(week, week + 7 * day).some((e) => e.title === "改过"));
@@ -512,4 +525,374 @@ test("R9 GTD 元数据不应污染待办正文和知识库标签（#176：保留
   const t = parseTaskLine("- [ ] 报价 @deadline(2027-01-15T17:00:00-05:00|America/New_York) @project([[报价]]) @estimate(30) #gtd/next ^a")!;
   assert.equal(t.text, "报价", "列表、搜索和日历里显示的正文应只有「报价」");
   assert.ok(!t.tags.includes("gtd/next"), "GTD 分类不应变成用户标签");
+});
+
+import { instances, wallChoices } from "../src/calendar/personal";
+import { deviceOwnsAlerts } from "../src/calendar/reminders";
+import { occurrences, parseICS } from "../src/calendar/ics";
+
+test("#180 a persisted approval binds target, timezone and operation, not the meeting title", async () => {
+  const { c, n } = service();
+  const add = c.tools().find((t) => t.name === "calendar_add_event")!;
+  const args = { title: "Review", start: "2027-01-15 10:00", tzid: ny, requestId: "untrusted" };
+  const approval = add.prepareApproval!(args);
+  assert.ok(add.needsApproval!(args));
+  assert.match(approval.detail, /Ardelva.*America\/New_York/);
+  assert.deepEqual(n.mdPaths(), []);
+  const execute = (input: Record<string, unknown>) => add.run!(input, {} as any);
+  assert.match(approval.detail, /2027-01-15T23:00/);
+  await assert.rejects(execute(add.prepareApproval!({ ...args, target: "飞书" }).args), /指定日历/);
+  assert.deepEqual(n.mdPaths(), []);
+  assert.match(approval.detail, /超出本人的工作时段/);
+  const receipt = await execute(approval.args);
+  assert.match(receipt.text, /Ardelva.*America\/New_York/);
+  assert.match(receipt.text, /忙闲来源 · Ardelva/);
+  await execute(JSON.parse(JSON.stringify(approval.args)));
+  assert.equal(c.events(nyTen, nyTen + 1).length, 1);
+  await execute(add.prepareApproval!(args).args);
+  assert.equal(c.events(nyTen, nyTen + 1).length, 2);
+  await assert.rejects(execute({ ...approval.args, approvedTarget: "removed" }), /目标已变化/);
+  c.setPrefs({ agentWrite: false });
+  await assert.rejects(execute(approval.args), /关闭/);
+  assert.equal(n.mdPaths().length, 2);
+});
+
+const sample = (uid: string, title = "Original") =>
+  `---\ntype: event\nuid: ${uid}\ntitle: ${title}\nstart: 2027-01-15T10:00:00-05:00\nend: 2027-01-15T11:00:00-05:00\ntzid: America/New_York\nreminder: 30\n---\n`;
+
+test("#175 an earlier sorting duplicate never takes over, including rebuild, move, trash and restore", async () => {
+  const { n, c, sql } = service();
+  const first = await n.saveMd({ path: "Z.md", content: sample("EVT001") }, null);
+  const titles = () => c.events(nyTen, nyTen + 1).map((e) => e.title);
+  assert.deepEqual(titles(), ["Original"]);
+  await n.saveMd({ path: "A.md", content: sample("EVT001", "Copy") }, null);
+  assert.deepEqual(titles(), ["Original"]);
+  sql.exec("DELETE FROM cal_meta WHERE k='plan_cursor'");
+  assert.deepEqual(titles(), ["Original"]);
+  assert.equal(reminders(c.events(nyTen, nyTen + 1), [])[0].title, "Original");
+  await n.move({ id: first.note.id }, "Z2.md", null);
+  assert.deepEqual(titles(), ["Original"]);
+  await n.remove({ id: first.note.id });
+  assert.deepEqual(titles(), []);
+  await n.restore([n.trash().entries[0].id], null);
+  assert.deepEqual(titles(), ["Original"]);
+  const local = vault({ "Z.md": sample("EVT001") });
+  const visible = () => local.call("GET", q(nyTen, nyTen + 1)).body;
+  assert.equal(visible().events[0].title, "Original");
+  local.files.set("A.md", { content: sample("EVT001", "Copy"), mtime: 2000 });
+  assert.equal(visible().events[0].title, "Original");
+  assert.equal(visible().problems[0].path, "A.md");
+});
+
+test("#177 device index reads changed bodies only and skips listing on unchanged native revision", () => {
+  let reads = 0,
+    lists = 0,
+    version = 1;
+  const notes = new LocalNotes({
+    list: () => {
+      lists++;
+      return Array.from({ length: 12000 }, (_, i) => ({
+        path: i + ".md",
+        dir: false,
+        size: 123,
+        mtime: i ? 1 : version,
+      }));
+    },
+    read: (path) => {
+      reads++;
+      return Number.parseInt(path) < 10000 ? sample("uid-" + path, path === "0.md" ? "v" + version : path) : "body";
+    },
+    write: () => assert.fail(),
+  });
+  const samples: { ms: number; reads: number; lists: number }[] = [];
+  const read = (from: number, to: number) => {
+    const t = performance.now(), before = reads, enumerations = lists;
+    const r = notes.handle({ method: "GET", path: q(from, to), vaultRevision: version, now: {} as any });
+    assert.equal(r.status, 200);
+    samples.push({ ms: Math.round(performance.now() - t), reads: reads - before, lists: lists - enumerations });
+    return JSON.parse(r.body).events;
+  };
+  assert.equal(read(nyTen, nyTen + day).length, 10000);
+  assert.equal(read(nyTen + 70 * day, nyTen + 77 * day).length, 0);
+  assert.equal(read(nyTen + 70 * day, nyTen + 100 * day).length, 0);
+  assert.deepEqual([reads, lists], [12000, 1]);
+  version++;
+  assert.ok(read(nyTen, nyTen + day).some((e: any) => e.title === "v2"));
+  assert.deepEqual([reads, lists], [12001, 2]);
+  const [cold, hotWeek, hotMonth, incremental] = samples;
+  console.log(JSON.stringify({ device: { cold, hotWeek, hotMonth, incremental } }));
+});
+
+test("#181 EXDATE matches ICS, local projections, override cancellation, edits and reminder windows", async () => {
+  const md = sample("series").replace(
+    "reminder:",
+    "rrule: FREQ=WEEKLY;COUNT=3\nexdate: 2027-01-22T10:00:00-05:00\nreminder:",
+  );
+  const ics = parseICS(
+    "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:series\nDTSTART;TZID=America/New_York:20270115T100000\nDTEND;TZID=America/New_York:20270115T110000\nRRULE:FREQ=WEEKLY;COUNT=3\nEXDATE:20270122T150000Z\nEND:VEVENT\nEND:VCALENDAR",
+  )!;
+  const end = nyTen + 20 * day;
+  const keys = occurrences(ics, nyTen, end, ny).map((x) => ("ms" in x.start ? x.start.ms : 0));
+  assert.deepEqual(keys, [nyTen, nyTen + 14 * day]);
+  const local = vault({ "series.md": md });
+  assert.deepEqual(
+    local.call("GET", q(nyTen, end)).body.events.map((e: any) => e.start),
+    keys,
+  );
+  const { n, c, sql } = service();
+  await n.saveMd({ path: "series.md", content: md }, null);
+  const range = () => c.events(nyTen, end);
+  assert.deepEqual(
+    range().map((e) => e.start),
+    keys,
+  );
+  await c.update(range()[0].id, { start: nyTen + hour, end: nyTen + 2 * hour }, { scope: "series" });
+  sql.exec("DELETE FROM cal_meta WHERE k='plan_cursor'");
+  assert.deepEqual(
+    reminders(range(), []).map((r) => r.at),
+    keys.map((k) => k + hour / 2),
+  );
+  const restored = readEntry(n.read({ path: "series.md" }).content!, ny)!;
+  assert.deepEqual(restored.excluded, [nyTen + 7 * day + hour]);
+  assert.throws(() => readEntry(md.replace("2027-01-22T10:00:00-05:00", "invalid"), ny));
+});
+
+test("#181 explicit second fold, all-day exclusions, UNTIL and visible expansion limit", () => {
+  const fold = wallChoices("2027-11-07", "01:30", ny)[1];
+  const md = sample("fold")
+    .replace("2027-01-15T10:00:00-05:00", "2027-11-07T01:30:00-05:00")
+    .replace("2027-01-15T11:00:00-05:00", "2027-11-07T02:30:00-05:00")
+    .replace("reminder:", "rrule: FREQ=DAILY;COUNT=2\nreminder:");
+  assert.equal(instances(readEntry(md, ny)!, fold - hour, fold + hour).has(fold), true);
+  const all =
+    "---\ntype: event\nuid: days\ntitle: test\nall_day: true\nstart: 2027-01-15\nend: 2027-01-16\nrrule: FREQ=DAILY;UNTIL=20270118\nEXDATE: [2027-01-16, 2027-01-17]\n---\n";
+  for (const tz of [ny, sh]) {
+    const e = readEntry(all, tz)!;
+    assert.deepEqual(
+      [...instances(e, nyTen - day, nyTen + 7 * day).values()].map((x) => x.startDate),
+      ["2027-01-15", "2027-01-18"],
+    );
+    assert.throws(() => instances({ ...e, rrule: "FREQ=DAILY" }, nyTen, nyTen + 2100 * day), /上限/);
+  }
+});
+
+test("#183 waiting uses home time, explicit override wins, completed and date-only tasks stay silent", () => {
+  const local = vault({
+    "T.md":
+      "- [ ] wait #gtd/waiting @follow(2027-01-16) ^w\n- [ ] due 📅 2027-01-16 ^d\n- [x] closed #gtd/waiting @follow(2027-01-16) ^c\n",
+  });
+  const get = () => local.call("GET", "/notes/_plan-alerts?now=" + nyTen + "&tz=Asia%2FShanghai").body;
+  assert.deepEqual(
+    get().map((x: any) => x.at),
+    [wall("2027-01-16", "09:00", sh)],
+  );
+  assert.equal(JSON.stringify(get()).includes("wait"), false);
+  local.files.set("T.md", {
+    mtime: 2000,
+    content: "- [ ] wait #gtd/waiting @follow(2027-01-16) @remind(2027-01-16T17:00:00-05:00|America/New_York) ^w",
+  });
+  assert.deepEqual(
+    get().map((x: any) => x.at),
+    [wall("2027-01-16", "17:00", ny)],
+  );
+  local.files.delete("T.md");
+  assert.deepEqual(get(), []);
+  assert.equal(deviceOwnsAlerts(false, true, true), false);
+  assert.equal(deviceOwnsAlerts(false, false, true), true);
+  assert.equal(deviceOwnsAlerts(true, true, true), true);
+  assert.equal(deviceOwnsAlerts(false, true, false), true);
+});
+
+test("#175 device all-day retries and edits preserve dates across display zones", () => {
+  const { call, files } = vault();
+  const path = "/notes/_events?tz=Asia%2FShanghai";
+  const input = {
+    title: "Holiday",
+    allDay: true,
+    startDate: "2027-01-15",
+    endDate: "2027-01-16",
+    requestId: crypto.randomUUID(),
+  };
+  const first = call("POST", path, input);
+  assert.equal(first.status, 200);
+  const retry = call("POST", path, input);
+  assert.equal(retry.status, 200);
+  assert.equal(retry.body.event.id, first.body.event.id);
+  assert.equal(call("PATCH", path, { id: retry.body.event.id, title: "Changed" }).status, 200);
+  assert.equal(files.size, 1);
+  const events = call("GET", q(nyTen - day, nyTen + day)).body.events;
+  assert.deepEqual(
+    events.map((e: any) => [e.title, e.startDate, e.endDate]),
+    [["Changed", "2027-01-15", "2027-01-16"]],
+  );
+});
+
+test("#183 rescheduling and cancelling a series occurrence invalidate previous delivery times", async () => {
+  let now = nyTen - hour;
+  const { c, sql } = service({ now: () => now });
+  c.setPrefs({ planAlerts: true });
+  await c.create("internal", { ...meeting, rrule: "FREQ=WEEKLY;COUNT=3", reminder: 30 });
+  const deliveries: string[] = [];
+  const poll = () => c.runReminders((x) => deliveries.push(x));
+  assert.equal(poll(), nyTen - hour / 2);
+  const series = () => c.events(nyTen, nyTen + 20 * day);
+  await c.update(series()[0].id, { start: nyTen + hour, end: nyTen + 2 * hour }, { scope: "single" });
+  now = nyTen - hour / 2;
+  assert.equal(poll(), nyTen + hour / 2);
+  assert.equal(deliveries.length, 0);
+  now += hour;
+  poll();
+  sql.exec("DELETE FROM cal_meta WHERE k='plan_cursor'");
+  poll();
+  assert.equal(deliveries.length, 1);
+  await c.remove(series()[1].id, { scope: "single" });
+  now = nyTen + 7 * day - hour / 2;
+  poll();
+  assert.equal(deliveries.length, 1);
+});
+
+test("#177 switching vault generation drops projections even with matching paths and revision numbers", (t) => {
+  let title = "A";
+  t.mock.method(hostVault, "list", () => [{ path: "same.md", dir: false, size: 123, mtime: 1 }]);
+  t.mock.method(hostVault, "read", () => sample("same", title));
+  const read = (vaultGeneration: string) => {
+    const r = localRequest({ method: "GET", path: q(nyTen, nyTen + day), now: {} as any, vaultRevision: 1, vaultGeneration });
+    return JSON.parse(r.body).events.map((e: any) => e.title);
+  };
+  try {
+    assert.deepEqual(read("user1-device"), ["A"]);
+    title = "B";
+    assert.deepEqual(read("user1-other-library"), ["B"]);
+    title = "C";
+    assert.deepEqual(read("user2-device"), ["C"]);
+  } finally {
+    resetLocal();
+  }
+});
+
+test("#194 one series that hits the expansion limit is reported without hiding other events or reminders", async () => {
+  let answer = JSON.stringify({kind: "task", due: "2027-01-15"});
+  const { c, n } = service({ tz: ny, now: () => nyTen - 2 * hour, complete: async (_, prompt) => {
+    assert.match(prompt, /日历信息不完整/);
+    assert.doesNotMatch(prompt, /工作时间空闲/);
+    return answer;
+  } });
+  c.setPrefs({ planAlerts: true });
+  const old = wall("2008-01-01", "08:00", ny);
+  const long = { title: "Long", start: old, end: old + hour, tzid: ny, rrule: "FREQ=DAILY;COUNT=9000" };
+  const longEvent = (await c.create("internal", long))!;
+  await c.create("internal", { ...meeting, reminder: 30 });
+  const titles = c.events(nyTen - hour, nyTen + 2 * hour).map((e) => e.title);
+  assert.deepEqual(titles, ["Review"]);
+  const problems = (c as any).internal.problems();
+  assert.deepEqual(
+    problems.map((p: any) => [p.id, /上限/.test(p.reason)]),
+    [[longEvent.noteId, true]],
+  );
+  assert.doesNotThrow(() => c.runReminders(() => {}));
+  assert.throws(() => c.busy(nyTen - 2 * hour, nyTen - hour), /忙闲信息不完整/);
+  for (const name of ["calendar_free_busy", "calendar_find_slots"]) {
+    const tool = c.tools().find(t => t.name === name)!;
+    await assert.rejects(tool.run!({ from: "2027-01-15", to: "2027-01-15", duration_minutes: 30 }, {} as any), /忙闲信息不完整/);
+  }
+  const signal = new AbortController().signal;
+  assert.equal((await c.quick("交报价", [], signal)).kind, "task");
+  answer = JSON.stringify({kind: "event", title: "开会", date: "2027-01-15", start: "10:00", end: "11:00"});
+  await assert.rejects(c.quick("找时间开会", [], signal), /忙闲信息不完整/);
+  await assert.rejects(c.draft("找时间开会", [], signal), /忙闲信息不完整/);
+  const agenda = c.tools().find(t => t.name === "calendar_agenda")!;
+  const partial = await agenda.run!({ from: "2027-01-15", to: "2027-01-15" }, {} as any);
+  assert.match(partial.text, /结果不完整/);
+  assert.match(partial.text, /Review/);
+  c.setCalendar("internal", { busy: false });
+  assert.deepEqual(c.busy(nyTen, nyTen + hour), []);
+  c.setCalendar("internal", { busy: true });
+  assert.equal(c.busy(old, old + hour).length, 1, "a complete window clears the previous failure");
+
+  const md = (id: string) => n.read({ id }).content!;
+  const local = vault({ "long.md": md(longEvent.noteId), "review.md": md(c.events(nyTen, nyTen + 1)[0].noteId) });
+  const r = local.call("GET", q(nyTen - hour, nyTen + 2 * hour, ny));
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body.events.map((e: any) => e.title), ["Review"]);
+  assert.deepEqual(r.body.problems.map((p: any) => p.path), ["long.md"]);
+  assert.equal(r.body.incomplete, true);
+  const alerts = local.call("GET", `/notes/_plan-alerts?now=${nyTen - 2 * hour}&tz=${encodeURIComponent(ny)}`);
+  assert.equal(alerts.status, 200);
+  assert.equal(alerts.body.length, 1);
+});
+
+test("#194 a copy takes over once the owner stops carrying the UID or is purged, but not while it is in the trash", async () => {
+  const { n, c } = service();
+  const titles = () => c.events(nyTen, nyTen + 1).map((e) => e.title);
+  const problems = () => (c as any).internal.problems().map((p: any) => p.path);
+  const first = await n.saveMd({ path: "Z.md", content: sample("EVT194") }, null);
+  await n.saveMd({ path: "A.md", content: sample("EVT194", "Copy") }, null);
+  assert.deepEqual(titles(), ["Original"]);
+  assert.deepEqual(problems(), ["A.md"]);
+  // Trash keeps ownership; emptying the trash hands over.
+  await n.remove({ id: first.note.id });
+  assert.deepEqual(titles(), []);
+  await n.purge();
+  assert.deepEqual(titles(), ["Copy"]);
+  assert.deepEqual(problems(), []);
+
+  // Changing the owner's UID hands over too, and the owner keeps its own new event.
+  const second = await n.saveMd({ path: "Y.md", content: sample("EVT195") }, null);
+  await n.saveMd({ path: "B.md", content: sample("EVT195", "Copy 2") }, null);
+  const cur = n.read({ id: second.note.id });
+  await n.saveMd({ id: cur.note.id, path: cur.note.path, baseRev: cur.note.rev, content: sample("EVT196", "Renamed") }, null);
+  assert.deepEqual(titles().sort(), ["Copy", "Copy 2", "Renamed"]);
+  assert.deepEqual(problems(), []);
+});
+
+test("#194 device: deleting the owner lets the copy take over in the same session, as after a cold start", () => {
+  const local = vault({ "Z.md": sample("EVT001") });
+  const visible = () => local.call("GET", q(nyTen, nyTen + 1)).body;
+  assert.equal(visible().events[0].title, "Original");
+  local.files.set("A.md", { content: sample("EVT001", "Copy"), mtime: 2000 });
+  assert.deepEqual(visible().problems.map((p: any) => p.path), ["A.md"]);
+  local.files.delete("Z.md");
+  const after = visible();
+  assert.deepEqual(after.events.map((e: any) => e.title), ["Copy"]);
+  assert.deepEqual(after.problems, []);
+  const cold = vault({ "A.md": sample("EVT001", "Copy") });
+  assert.deepEqual(cold.call("GET", q(nyTen, nyTen + 1)).body.events.map((e: any) => e.title), ["Copy"]);
+});
+
+test("#194 setup reports whether server push can reach a registered device", async () => {
+  const config = { key: "key", keyId: "id", teamId: "team", topic: "app" };
+  assert.equal(pushConfigured(config), true);
+  for (const field of Object.keys(config)) assert.equal(pushConfigured({ ...config, [field]: undefined }), false);
+  const setup = async (pushReachable?: () => boolean) => {
+    const { c } = service();
+    (c as any).d.google = { configured: () => false };
+    if (pushReachable) (c as any).d.pushReachable = pushReachable;
+    const url = new URL("https://x.test/calendar/accounts");
+    const res = await c.handleHTTP(new Request(url), "accounts", url, "owner");
+    return (await res.json()) as { push: boolean };
+  };
+  assert.equal((await setup()).push, false);
+  assert.equal((await setup(() => false)).push, false);
+  assert.equal((await setup(() => true)).push, true);
+  // A browser on a Mac keeps its own alerts unless push really reaches a device.
+  const mac = true;
+  assert.equal(deviceOwnsAlerts(false, mac && false, true), true);
+  assert.equal(deviceOwnsAlerts(false, mac && true, true), false);
+});
+
+test("#194 missing creation dates use mtime when choosing the owner on cold start", () => {
+  for (const created of [1000, undefined]) {
+    const notes = new LocalNotes({
+      list: () => [
+        { path: "A.md", dir: false, size: 100, mtime: 2000 },
+        { path: "Z.md", dir: false, size: 100, mtime: 1000, created },
+      ],
+      read: path => sample("SAME", path === "Z.md" ? "Original" : "Copy"),
+      write: () => assert.fail(),
+    });
+    const response = notes.handle({ method: "GET", path: q(nyTen, nyTen + day), now: {} as any });
+    const { events, problems } = JSON.parse(response.body);
+    assert.deepEqual(events.map((e: any) => e.title), ["Original"]);
+    assert.deepEqual(problems.map((p: any) => p.path), ["A.md"]);
+  }
 });

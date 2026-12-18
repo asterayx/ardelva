@@ -531,3 +531,7 @@
 "允许 Ardelva 访问日历后，这里会显示手机上的日程，也可以直接新建和修改。" = "Once Ardelva can access your calendar, your events appear here and you can add or change them.";
 "允许访问日历" = "Allow calendar access";
 "显示日历里的日程" = "Show calendar events";
+
+"本机日程与跟进提醒" = "Local event and follow-up reminders";
+"通知未授权，打开设置" = "Notifications disabled. Open Settings";
+"日程或待办提醒" = "Calendar or task reminder";

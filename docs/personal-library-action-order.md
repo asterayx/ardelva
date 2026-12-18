@@ -110,4 +110,4 @@ node --import tsx test/mrag-eval/run.ts --check
 
 ## 内置日历与收件箱
 
-个人日程和收件箱沿用个人笔记的保存和同步顺序。日程时间索引从文档派生，外部日历单独读写。详见[个人计划](architecture/personal-planning.md)。
+个人日程和收件箱沿用个人笔记的保存和同步顺序。复制为独立日程会经当前库的同一保存入口创建新 UID。仅本机和访客库的日程识别、索引和设备提醒不会触发上传。日程时间索引从文档派生，外部日历单独读写。详见[个人计划](architecture/personal-planning.md)。

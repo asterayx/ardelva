@@ -2,7 +2,7 @@ import {people,reference} from "./planning";
 import {reminders} from "./reminders";
 import {claim} from "./delivery";
 import {PersonalCalendar} from "./library";
-import {INTERNAL, PlanError, zone, wall} from "./personal";
+import {INTERNAL, PlanError, stamp, zone, wall} from "./personal";
 import {NoteError} from "../notes/errors";
 import type {NotesService} from "../notes";
 import type {PlanFields} from "./personal";
@@ -22,8 +22,14 @@ import {
   addDaysStr, deleteOccurrence, editOccurrence, editWhole, newEventICS, occurrences, parseICS, prop, serializeICS, setPartstat, unescapeText,
   type CalTime, type EventFields,
 } from "./ics";
-import { type CalPrefs, type Interval, findSlots, freeBusy, normalizePrefs } from "./slots";
+import { type CalPrefs, type Interval, days, workWindows, findSlots, freeBusy, normalizePrefs } from "./slots";
 import { DRAFT_SYSTEM, INSPIRATION_SYSTEM, DraftError, type EventDraft, QUICK_SYSTEM, type QuickResult, draftUserMessage, parseDraft, parseQuick } from "./draft";
+
+/// 远端明确拒绝（4xx，超时 408 除外）：这次写入肯定没有生效
+function definitelyRejected(e: unknown): boolean {
+  const status = e instanceof CalDAVError || e instanceof GoogleError ? e.status : 0;
+  return status >= 400 && status < 500 && status !== 408;
+}
 
 export interface CalendarDeps {
   library?:()=>NotesService|null;
@@ -38,6 +44,8 @@ export interface CalendarDeps {
   now?(): number;
   /// 文字生成（新建日程时让助理填写）
   complete?(system: string, user: string, signal: AbortSignal): Promise<string>;
+  /// 服务器推送能真的送到某台登记过的设备（配置了 APNs 且至少一台设备登记）
+  pushReachable?(): boolean;
 }
 
 export interface CalAccount {
@@ -97,6 +105,7 @@ export interface CalEvent extends PlanFields {
 
 const SYNC_INTERVAL = 10 * 60_000;
 const PAST = 30 * 86400_000, FUTURE = 120 * 86400_000;
+const incompleteAvailability = () => new PlanError("部分日历不可用，忙闲信息不完整", 409);
 const HOLIDAY = /节假日|假期|holiday|birthday|生日|week numbers|周数/i;
 
 const json = (data: unknown, status = 200) =>
@@ -157,6 +166,7 @@ export class CalendarService {
   private get sql() { return this.d.sql; }
 
   init() {
+    this.sql.exec("CREATE TABLE IF NOT EXISTS cal_operations(id TEXT PRIMARY KEY,target TEXT,ref TEXT,fingerprint TEXT)");
     for (const q of [
       `CREATE TABLE IF NOT EXISTS cal_accounts (
         id TEXT PRIMARY KEY, kind TEXT NOT NULL, preset TEXT NOT NULL, name TEXT NOT NULL, url TEXT, username TEXT,
@@ -614,17 +624,25 @@ export class CalendarService {
     return this.ask(QUICK_SYSTEM, text, extraBusy, signal, parseQuick);
   }
 
-  private async ask<T>(system: string, text: string, extraBusy: Interval[], signal: AbortSignal, parse: (out: string, tz: string) => T, wholeNote = false, captured?:number): Promise<T> {
+  private async ask<T extends EventDraft | QuickResult>(system: string, text: string, extraBusy: Interval[], signal: AbortSignal, parse: (out: string, tz: string) => T, wholeNote = false, captured?:number): Promise<T> {
     if (!this.d.complete) throw new CalendarError("服务器没有配置模型", 500);
     text = text.trim();
     if (!wholeNote) text = text.slice(0, 2000);
     if (!text) throw new CalendarError("先说说是什么日程");
     const now=captured??this.now(),home=this.prefs().homeZone||this.d.timeZone();
     const tz=wholeNote && /[\r\n]/.test(text)?home:reference(text,home,()=>people(this.d.library?.()?.pageIndex()??[]));
-    const busy = [...this.busy(now - 86400_000, now + 16 * 86400_000), ...extraBusy];
+    const availability = this.availability(now - 86400_000, now + 16 * 86400_000);
+    // The quick input also handles tasks. Never infer free time from a partial list.
+    if (!availability && system === DRAFT_SYSTEM) throw incompleteAvailability();
+    const busy = availability ? [...availability, ...extraBusy] : null;
     const out = await this.d.complete(system, draftUserMessage(text, now, tz, this.prefs(), busy), signal);
     try {
       const result=parse(out,tz);
+      if (!availability) {
+        const tasksOnly = "kind" in result &&
+          (result.kind === "task" || (result.kind === "batch" && !result.events.length));
+        if (!tasksOnly) throw incompleteAvailability();
+      }
       if(home!==tz&&result&&typeof result==="object"){
         const draft="draft" in result?result.draft:result;
         if(draft&&typeof draft==="object"&&"start" in draft){
@@ -644,11 +662,21 @@ export class CalendarService {
 
   /// 计入忙闲的时间段：不透明、没取消、没拒绝、不是全天
   busy(from: number, to: number): Interval[] {
+    const result = this.availability(from, to);
+    if (!result) throw incompleteAvailability();
+    return result;
+  }
+
+  private availability(from: number, to: number): Interval[] | null {
     const busyCals = new Set(this.calendars().filter((c) => c.enabled && c.busy).map((c) => c.id));
+    // Calendar views can show partial results. Scheduling requires complete coverage.
+    const personal = busyCals.has(INTERNAL) ? this.internal!.events(from, to) : [];
+    if (busyCals.has(INTERNAL) && this.internal!.incomplete)
+      return null;
     return this.sql.exec<EventRow>("SELECT * FROM cal_events WHERE start < ? AND end > ?", to, from).toArray()
       .filter((r) => busyCals.has(r.calendar) && !r.all_day && !r.transparent && r.status !== "CANCELLED" && r.self_status !== "DECLINED")
       .map((r) => ({ start: r.start, end: r.end }))
-      .concat(busyCals.has(INTERNAL)?this.internal!.events(from,to).filter(e=>!e.allDay&&!e.transparent).map(({start,end})=>({start,end})):[]);
+      .concat(personal.filter(e => !e.allDay && !e.transparent).map(({ start, end }) => ({ start, end })));
   }
 
   // MARK: 写入
@@ -683,7 +711,20 @@ export class CalendarService {
 
   /// 新建事件。agent = 助理建的（只能写到助理的日历，打上标记）
   async create(calendarId: string, input: EventInput, opt: { agent?: boolean } = {}): Promise<CalEvent | null> {
+    if (input.requestId != null && typeof input.requestId !== "string") throw new CalendarError("日程标识无效", 400);
+    const op = input.requestId?.toUpperCase();
+    if (op && !/^[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}$/.test(op))
+      throw new CalendarError("日程标识无效", 400);
+    const fingerprint = op && calendarId !== INTERNAL ? await shortHash(JSON.stringify([
+      !!opt.agent, input.title, input.start, input.end, input.startDate, input.endDate, !!input.allDay,
+      input.tzid, input.location, input.description,
+    ])) : null;
+    const prior = op && this.sql.exec<{ target: string; ref: string | null; fingerprint: string | null }>(
+      "SELECT target,ref,fingerprint FROM cal_operations WHERE id=?", op,
+    ).toArray()[0];
+    if (prior && prior.target !== calendarId) throw new CalendarError("写入目标已变化，请先核对原日历", 409);
     if(calendarId===INTERNAL){
+      if (op && !prior) this.sql.exec("INSERT INTO cal_operations VALUES(?,?,NULL,NULL)", op, calendarId);
       const event=await this.writeInternal(opt.agent).create(input,opt.agent);
       this.d.changed();return event;
     }
@@ -694,23 +735,43 @@ export class CalendarService {
     const t = this.toTimes(input, tz);
     const title = (input.title ?? "").trim();
     if (!t || !title) throw new CalendarError("要给出标题和时间");
-    const fields = { title, start: t.start, end: t.end, location: input.location, description: input.description };
-    let ref: string;
-    if (account.kind === "caldav") {
-      const uid = `${newId()}@ardelva`;
-      ref = eventHref(cal.remoteId, uid);
-      await (await this.davClient(account)).put(ref, newEventICS(uid, fields, !!opt.agent), null);
-    } else {
-      const g = await this.googleClient(account.id);
-      const ev = await g.insert(cal.remoteId, {
-        summary: title, location: input.location || undefined, description: input.description || undefined,
-        start: "date" in t.start ? { date: t.start.date } : { dateTime: new Date(t.start.ms).toISOString(), timeZone: tz },
-        end: "date" in t.end ? { date: t.end.date } : { dateTime: new Date(t.end.ms).toISOString(), timeZone: tz },
-        ...(input.allDay ? { transparency: "transparent" } : {}),
-        ...(opt.agent ? { extendedProperties: { private: { ardelva: "agent" } } } : {}),
-      });
-      ref = ev.id;
+    // Reserve before the first remote await. An unknown receipt must never result in a second POST.
+    if (prior) {
+      if (!prior.ref) throw new CalendarError("上次写入结果未知，请先刷新原日历核对", 409);
+      if (prior.fingerprint !== fingerprint) throw new CalendarError("日程内容已变化，请先核对原日历", 409);
+      const saved = this.sql.exec<EventRow>("SELECT * FROM cal_events WHERE calendar=? AND ref=? LIMIT 1", cal.id, prior.ref).toArray()[0];
+      if (!saved) throw new CalendarError("请先刷新原日历核对", 409);
+      return toEvent(saved);
     }
+    if (op) this.sql.exec("INSERT INTO cal_operations VALUES(?,?,NULL,?)", op, calendarId, fingerprint);
+    const fields = { title, start: t.start, end: t.end, location: input.location, description: input.description };
+    let ref = "";
+    let sent = false;
+    try {
+      if (account.kind === "caldav") {
+        const uid = `${newId()}@ardelva`;
+        ref = eventHref(cal.remoteId, uid);
+        const dav = await this.davClient(account);
+        sent = true;
+        await dav.put(ref, newEventICS(uid, fields, !!opt.agent), null);
+      } else {
+        const g = await this.googleClient(account.id);
+        sent = true;
+        const ev = await g.insert(cal.remoteId, {
+          summary: title, location: input.location || undefined, description: input.description || undefined,
+          start: "date" in t.start ? { date: t.start.date } : { dateTime: new Date(t.start.ms).toISOString(), timeZone: tz },
+          end: "date" in t.end ? { date: t.end.date } : { dateTime: new Date(t.end.ms).toISOString(), timeZone: tz },
+          ...(input.allDay ? { transparency: "transparent" } : {}),
+          ...(opt.agent ? { extendedProperties: { private: { ardelva: "agent" } } } : {}),
+        });
+        ref = ev.id;
+      }
+    } catch (e) {
+      // 只有确定没写进去（请求没发出，或对方明确拒绝）才释放预留；结果未知时保留，防止重复写入。
+      if (op && (!sent || definitelyRejected(e))) this.sql.exec("DELETE FROM cal_operations WHERE id=? AND ref IS NULL", op);
+      throw e;
+    }
+    if (op) this.sql.exec("UPDATE cal_operations SET ref=? WHERE id=?", ref, op);
     this.log(opt.agent ? "助理" : "我", "新建", cal.id, title, describeTimes(t, tz));
     await this.syncAccount(account.id, cal.id);
     this.d.changed();
@@ -828,7 +889,7 @@ export class CalendarService {
     const now=this.now();
     const since=Number(this.sql.exec<{v:string}>("SELECT v FROM cal_meta WHERE k='alerts_since'").toArray()[0]?.v??0);
     const events=this.internal.events(Math.max(now-30*86400000,since),now+9*86400000);
-    const list=reminders(events,this.d.library!()!.allTasks()).filter(x=>x.at>=since);
+    const list=reminders(events, this.d.library!()!.allTasks(), this.prefs().homeZone || this.d.timeZone()).filter(x=>x.at>=since);
     for(const item of claim(this.sql,list,now))deliver(item.title);
     return Math.min(now+86400000,list.find(x=>x.at>now)?.at??Infinity);
   }
@@ -857,7 +918,7 @@ export class CalendarService {
       }
       if (sub === "accounts" && m === "GET") {
         if (this.hasAccounts()) void this.syncIfDue(2 * 60_000).catch(() => undefined);
-        return json({ missed:this.missed(),timeZone:this.prefs().homeZone||this.d.timeZone(),accounts: this.accountsForDisplay(), calendars: this.calendars(), prefs: this.prefs(), agentCalendar: this.agentCalendar()?.id ?? null, google: this.d.google.configured(), logs: this.logs(30) });
+        return json({ missed:this.missed(),timeZone:this.prefs().homeZone||this.d.timeZone(),accounts: this.accountsForDisplay(), calendars: this.calendars(), prefs: this.prefs(), agentCalendar: this.agentCalendar()?.id ?? null, google: this.d.google.configured(), push: this.d.pushReachable?.() ?? false, logs: this.logs(30) });
       }
       if (sub === "accounts" && m === "POST") {
         const b = await body();
@@ -886,7 +947,12 @@ export class CalendarService {
         const from = Number(q.get("from")), to = Number(q.get("to"));
         if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from || to - from > 100 * 86400_000) throw new CalendarError("时间范围不对");
         if (this.hasAccounts()) void this.syncIfDue(2 * 60_000).catch(() => undefined);
-        return json({ problems:q.get("external")==="1"?[]:this.internal?.problems(),events: this.events(from, to, q.get("tz")?zone(q.get("tz")!):this.d.timeZone(),q.get("external")==="1"), calendars: this.calendars(), syncedAt: this.lastSync() });
+        // 先展开事件：展开失败的重复日程会记进 problems
+        const events = this.events(from, to, q.get("tz")?zone(q.get("tz")!):this.d.timeZone(),q.get("external")==="1");
+        const calendars = this.calendars();
+        const include = q.get("external") !== "1" && calendars.some(c => c.id === INTERNAL && c.enabled);
+        return json({ problems: include ? this.internal?.problems() : [], incomplete: include && !!this.internal?.incomplete,
+          events, calendars, syncedAt: this.lastSync() });
       }
       if (sub === "events" && m === "POST") {
         const b = await body();
@@ -925,7 +991,11 @@ export class CalendarService {
 
   tools(): AgentToolDef[] {
     if (!this.internal&&!this.hasAccounts()) return [];
-    const tz = () => this.d.timeZone();
+    const tz = () => this.prefs().homeZone || this.d.timeZone();
+    const coverage = () => "忙闲来源 · " + (this.calendars().filter(c => c.enabled && c.busy).map(c => c.name).join("、") || "无") + "\n";
+    const matchesTarget = (requested: string, cal: CalCalendar) =>
+      !requested || requested === cal.id ||
+      (cal.name === requested && this.calendars().filter(c => c.name === requested).length === 1);
     const fmt = (ms: number) => { const p = localParts(ms, tz()); return `${p.y}-${pad(p.m)}-${pad(p.d)} ${pad(p.h)}:${pad(p.min)}`; };
     const hhmm = (ms: number) => { const p = localParts(ms, tz()); return `${pad(p.h)}:${pad(p.min)}`; };
     const range = (a: Record<string, unknown>, defDays: number) => {
@@ -991,6 +1061,8 @@ export class CalendarService {
           const { from, to } = range(a, 7);
           const qs = argString(a, "query")?.trim().toLowerCase();
           const list = this.events(from, to).filter((e) => e.status !== "CANCELLED" && (!qs || `${e.title} ${e.location}`.toLowerCase().includes(qs)));
+          if (this.internal?.incomplete && this.calendars().some(c => c.id === INTERNAL && c.enabled))
+            return "部分重复日程无法展开，以下结果不完整，不能据此判断空闲。\n" + list.slice(0, 200).map(line).join("\n");
           if (!list.length) return `${fmt(from)} 到 ${fmt(to)} 没有事件。`;
           return `${fmt(from)} 到 ${fmt(to)}，共 ${list.length} 个事件（时区 ${tz()}）：\n` + list.slice(0, 200).map(line).join("\n");
         }),
@@ -1006,7 +1078,7 @@ export class CalendarService {
           const p = this.prefs();
           const out = freeBusy(this.busy(from, to), from, to, p, tz()).map((d) =>
             `${d.date} ${WEEK[d.weekday]}：忙 ${d.busy.map((b) => `${hhmm(b.start)}–${hhmm(b.end)}`).join("、") || "无"}；工作时间空闲 ${d.free.map((b) => `${hhmm(b.start)}–${hhmm(b.end)}`).join("、") || (p.workDays.includes(d.weekday) ? "无" : "（非工作日）")}`);
-          return `工作时间 ${p.workStart}–${p.workEnd}${p.lunchStart ? `，午休 ${p.lunchStart}–${p.lunchEnd}` : ""}，会议前后留 ${p.buffer} 分钟。\n` + out.join("\n");
+          return coverage() + `工作时间 ${p.workStart}–${p.workEnd}${p.lunchStart ? `，午休 ${p.lunchStart}–${p.lunchEnd}` : ""}，会议前后留 ${p.buffer} 分钟。\n` + out.join("\n");
         }),
       },
       {
@@ -1033,8 +1105,8 @@ export class CalendarService {
             from, to, duration: Number(a.duration_minutes) || 30, earliest: argString(a, "earliest"), latest: argString(a, "latest"),
             anyTime: a.any_time === true, limit: Math.min(Number(a.limit) || 8, 30), now: this.now(),
           }, this.prefs(), tz());
-          if (!slots.length) return "这段时间里没有合适的空档，可以放宽时间范围、缩短时长，或者不限工作时间再找。";
-          return "可以安排的时间：\n" + slots.map((s) => `- ${fmt(s.start)}–${hhmm(s.end)}（${WEEK[weekdayOf(s.start, tz())]}）`).join("\n");
+          if (!slots.length) return coverage() + "这段时间里没有合适的空档，可以放宽时间范围、缩短时长，或者不限工作时间再找。";
+          return coverage() + "可以安排的时间：\n" + slots.map((s) => `- ${fmt(s.start)}–${hhmm(s.end)}（${WEEK[weekdayOf(s.start, tz())]}）`).join("\n");
         }),
       },
       {
@@ -1046,6 +1118,7 @@ export class CalendarService {
             title: { type: "string", description: "标题" },
             start: { type: "string", description: "开始 YYYY-MM-DD HH:MM（全天事件只写 YYYY-MM-DD）" },
             end: { type: "string", description: "结束 YYYY-MM-DD HH:MM；不给就用 duration_minutes（默认 60）。全天事件写最后一天" },
+            target: { type: "string", description: "用户明确要求写入某个日历时必须填其名称或 ID，未指定时省略。不能擅自替换目标" },
             tzid:{type:"string",description:"按指定城市的 IANA 时区填写当地日期和时间。有歧义先询问用户"},
             duration_minutes: { type: "integer", description: "时长（分钟），没给 end 时用" },
             all_day: { type: "boolean", description: "全天事件" },
@@ -1057,10 +1130,36 @@ export class CalendarService {
         where: "server",
         sideEffect: true,
         needsApproval: () => true,
+        prepareApproval: (args) => {
+          const target = this.agentCalendar();
+          const tzid = argString(args, "tzid") || tz();
+          const requested = argString(args, "target") || "";
+          let detail = `写入日历 · ${target?.name ?? "无可写日历"} · ${tzid}`;
+          if (target && !matchesTarget(requested, target)) detail = `无法写入指定日历「${requested}」，请核对权限和助理目标`;
+          else try {
+            const { start, end } = timesArg(args);
+            if (start && end) {
+              const span = (z: string) => [start, end].map(ms => stamp(ms, z) + " " + WEEK[weekdayOf(ms, z)]).join(" – ");
+              detail += "\n" + span(tzid);
+              if (tzid !== tz()) detail += "\n" + tz() + " · " + span(tz());
+              const first = days(start, start + 1, tz())[0];
+              if (!first || !workWindows(first, this.prefs(), tz()).some(w => w.start <= start && end <= w.end))
+                detail += "\n超出本人的工作时段";
+            }
+          } catch { detail += "\n请先核对时间和时区"; }
+          return {
+            args: { ...args, tzid, requestId: newId(), approvedTarget: target?.id ?? "" },
+            detail: detail + "\n" + coverage().trim(),
+          };
+        },
         run: (a) => wrap(async () => {
           const c = agentCal();
-          const ev = await this.create(c.id, { ...timesArg(a), title: argString(a, "title"), location: argString(a, "location"), description: argString(a, "notes") }, { agent: true });
-          return ev ? `已加到「${c.name}」：\n${line(ev)}` : `已加到「${c.name}」。`;
+          if (!matchesTarget(argString(a, "target") || "", c)) throw new ToolError("无法写入指定日历，请核对权限和助理目标，未经同意不能改存其他日历");
+          if (a.approvedTarget !== undefined && a.approvedTarget !== c.id)
+            throw new ToolError("写入目标已变化，请重新确认日历");
+          const ev = await this.create(c.id, { ...timesArg(a), requestId: argString(a, "requestId"), title: argString(a, "title"), location: argString(a, "location"), description: argString(a, "notes") }, { agent: true });
+          const result = `已加到「${c.name}」 · ${argString(a, "tzid") || tz()}\n${coverage()}`;
+          return ev ? result + line(ev) : result.trim();
         }),
       },
       {

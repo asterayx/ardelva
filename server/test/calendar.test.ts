@@ -596,3 +596,46 @@ test("整篇灵感分开处理完成期限与服务日期，合并重复项，�
   assert.throws(() => parse([hair,{...car,forDate:"2026-02-31"}]), /日期/);
   assert.throws(() => parse([{...hair,dueTime:"25:00"}]), /时间/);
 });
+
+test("#194 rejected CalDAV write releases the reservation so the same request can retry", async () => {
+  const dav = fakeDav();
+  let puts = 0;
+  const { s } = service(async (url, init) => {
+    if (init.method === "PUT" && ++puts === 1) return new Response("forbidden", { status: 403 });
+    return dav.fetcher(url, init);
+  });
+  await s.addCalDAV({ preset: "other", url: "https://dav.test/", username: "me@x.com", password: "app-pass" });
+  const id = s.agentCalendar()!.id;
+  const input = { title: "Meeting", start: sh(2026, 12, 8, 9), end: sh(2026, 12, 8, 10), requestId: crypto.randomUUID() };
+  await assert.rejects(s.create(id, input), /403/);
+  const first = await s.create(id, input);
+  assert.equal(first?.title, "Meeting");
+  const again = await s.create(id, input);
+  assert.equal(again?.id, first?.id);
+  assert.equal(puts, 2);
+});
+
+test("#180 lost CalDAV receipt never retries PUT or switches targets", async () => {
+  const dav = fakeDav();
+  let puts = 0;
+  const { s } = service(async (url, init) => {
+    const response = await dav.fetcher(url, init);
+    if (init.method === "PUT") {
+      puts++;
+      throw new Error("lost response");
+    }
+    return response;
+  });
+  await s.addCalDAV({ preset: "other", url: "https://dav.test/", username: "me@x.com", password: "app-pass" });
+  const id = s.agentCalendar()!.id;
+  const input = {
+    title: "Meeting",
+    start: sh(2026, 12, 8, 9),
+    end: sh(2026, 12, 8, 10),
+    requestId: crypto.randomUUID(),
+  };
+  await assert.rejects(s.create(id, input));
+  await assert.rejects(s.create(id, input), /结果未知/);
+  await assert.rejects(s.create("internal", input), /目标已变化/);
+  assert.equal(puts, 1);
+});
