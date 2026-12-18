@@ -1,3 +1,5 @@
+import { prospectingTools } from "./prospecting";
+import { Schema, argString, type AgentToolDef } from "../tool";
 import type { MailAccount, MailDeps } from "./index";
 import type { ParsedMail } from "./mime";
 import type { Activity, CampaignInput, CampaignSetup, Delivery, Letter, Preview, Sender } from "./campaignTypes";
@@ -28,7 +30,8 @@ export class Campaigns {
     return this.d.sql.exec(sql, ...args).toArray() as T[];
   }
   init() {
-    this.d.sql.exec(`CREATE TABLE IF NOT EXISTS mail_senders (
+    this.d.sql.exec(`CREATE TABLE IF NOT EXISTS mail_prospecting (id TEXT PRIMARY KEY, sealed TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS mail_senders (
         id TEXT PRIMARY KEY, config TEXT NOT NULL, credentials TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS mail_permissions (
         email TEXT, topic TEXT, allowed INTEGER, evidence TEXT, updated INTEGER, PRIMARY KEY(email,topic));
@@ -43,6 +46,30 @@ export class Campaigns {
       CREATE INDEX IF NOT EXISTS mail_due ON mail_deliveries(state,due);
       CREATE INDEX IF NOT EXISTS mail_claimed ON mail_deliveries(claimed);
       CREATE INDEX IF NOT EXISTS mail_replies ON mail_deliveries(provider_id)`);
+  }
+  private apolloKey() {
+    return this.query<{sealed:string}>("SELECT sealed FROM mail_prospecting WHERE id='apollo'")[0]?.sealed;
+  }
+  tools(): AgentToolDef[] {
+    const tools = this.apolloKey() ? prospectingTools(async () =>
+      await this.d.outboundBox?.open(this.apolloKey()) ?? "", this.d.dispatch) : [];
+    if (this.query("SELECT id FROM mail_campaigns LIMIT 1").length) tools.push({
+      name: "mail_campaign_stats", where: "server", untrusted: true,
+      description: "只读查询最近 50 场邮件活动。提供活动 ID 可查询独立收件人统计。打开不代表真人阅读，未记录的事件视为未知。",
+      schema: Schema.object({table:Schema.string("来源表格 ID"), id:Schema.string("活动 ID")}),
+      run: async args => {
+        const key = argString(args,"id");
+        if (!key) return {text: JSON.stringify(this.activities(argString(args,"table")))};
+        const counts = this.query(`SELECT COUNT(*) total,COUNT(sent) sent,COUNT(delivered) delivered,
+          COUNT(opened) opened,COUNT(clicked) clicked,COUNT(replied) replied,
+          COUNT(CASE WHEN blocked='unsubscribe' THEN 1 END) unsubscribed,
+          COUNT(CASE WHEN blocked='bounce' THEN 1 END) bounced,
+          COUNT(CASE WHEN blocked='complaint' THEN 1 END) complaints
+          FROM mail_deliveries WHERE campaign_id=?`,key)[0];
+        return {text: JSON.stringify({key, counts, asOf: this.now()})};
+      },
+    });
+    return tools;
   }
   private sender(id: string) {
     const row = this.query<SenderRow>("SELECT * FROM mail_senders WHERE id=?", id)[0];
@@ -164,6 +191,7 @@ export class Campaigns {
         if (url.searchParams.has("id")) return Response.json(this.details(text(url.searchParams.get("id"))));
         const setup: CampaignSetup = {
           senders:this.query<SenderRow>("SELECT config FROM mail_senders").map(r=>JSON.parse(r.config)),
+          apollo:!!this.apolloKey(),
           gmail:this.accounts().filter(a=>a.auth==="google" && this.d.google.has(a.email,"send")).map(a=>a.id),
           campaigns:this.activities(text(url.searchParams.get("table"))),callback:base,
         };
@@ -175,6 +203,17 @@ export class Campaigns {
       const b=await new Response(bytes).json<any>().catch(()=>null);
       const key=text(b?.id);
       switch(b?.action) {
+        case "apollo": {
+          if (b.remove === true) this.query("DELETE FROM mail_prospecting WHERE id='apollo'");
+          else {
+            const password = text(b.password,2048);
+            check(password, "请填写发件密钥");
+            const sealed = await this.d.outboundBox?.seal(password);
+            check(sealed?.startsWith("g:") && sealed, "请配置 MASTER_KEY");
+            this.query("INSERT OR REPLACE INTO mail_prospecting VALUES ('apollo',?)",sealed);
+          }
+          break;
+        }
         case "configure": await this.save(b); break;
         case "remove": this.remove(key); break;
         case "permission": {

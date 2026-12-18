@@ -148,3 +148,55 @@ test("超时不自动重发，拒绝注入和过期预览",async()=>{
   const {id}=await call("preview",draft);await approve(id);await c.tick();await c.tick();
   assert.equal(attempts,1);assert.equal(c.details(id)[0].state,"unknown");
 });
+
+test("Apollo 按 ID 补全并限制对外参数，搜索不返回邮箱，移除密钥后旧工具也失效",async()=>{
+  const {c,call,deps}=fixture();
+  const seen:Request[]=[];
+  const person={id:"a01",name:"Test",email:address,personal_emails:["private@example.org"],email_status:"verified"};
+  deps.dispatch=async(input,init)=>{
+    seen.push(new Request(input,init));
+    return Response.json({people:[person],person});
+  };
+  await call("apollo",{password:credentials.password});
+  const setup=await (await c.handle(new Request(base),base)).text();
+  assert.ok(!setup.includes(credentials.password));
+  const [search,enrich]=c.tools();
+  const ctx={signal:new AbortController().signal} as never;
+  assert.ok(enrich.needsApproval?.({id:"a01"}));
+  const result=await search.run!({title:"Director",domain:"example.org"},ctx);
+  assert.ok(!result.text.includes("@"));
+  assert.equal(seen[0].headers.get("X-Api-Key"),credentials.password);
+  assert.deepEqual((await seen[0].json()).person_titles,["Director"]);
+  const enriched=await enrich.run!({id:"a01",reveal_phone_number:true},ctx);
+  assert.equal(JSON.parse(enriched.text).email,address);
+  assert.ok(!enriched.text.includes("private"));
+  assert.deepEqual(await seen[1].json(),{id:"a01",reveal_personal_emails:false,reveal_phone_number:false});
+  await call("apollo",{remove:true});
+  assert.equal(c.tools().length,0);
+  await assert.rejects(enrich.run!({id:"a01"},ctx));
+  assert.equal(seen.length,2);
+});
+
+test("SMTP 通过独立 TLS 连接逐封投递，活动统计工具只返回聚合值",async()=>{
+  const {c,call,account,deps,approve}=fixture();
+  account.auth="password";
+  let raw="";
+  deps.connect=(host,port,tls)=>{
+    assert.deepEqual([host,port,tls],["smtp.example.org",465,true]);
+    return {
+      readable:new ReadableStream({start(controller){
+        controller.enqueue(new TextEncoder().encode("220 OK\r\n250-test\r\n250 AUTH LOGIN\r\n334 user\r\n334 pass\r\n235 OK\r\n250 OK\r\n250 OK\r\n354 DATA\r\n250 OK\r\n"));
+      }}),
+      writable:new WritableStream({write(chunk){raw+=new TextDecoder().decode(chunk);}}),close(){},
+    };
+  };
+  await call("configure",{...sender,host:"smtp.example.org",username:ses.from,password:"specific"});
+  const {id}=await call("preview",draft);
+  await approve(id);await c.tick();
+  assert.ok(raw.includes("AUTH LOGIN\r\n"+btoa(ses.from)+"\r\n"+btoa("specific")+"\r\n"));
+  assert.ok(raw.endsWith("\r\n.\r\n"));
+  assert.ok(raw.includes("RCPT TO:<"+address+">"));
+  const stats=await c.tools()[0].run!({id},{} as never);
+  assert.equal(JSON.parse(stats.text).counts.sent,1);
+  assert.ok(!stats.text.includes(address));
+});

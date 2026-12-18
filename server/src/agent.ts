@@ -200,6 +200,7 @@ export class UserAgent extends DurableObject<Env> {
         ...(this.localLibrary ? [] : this.getTables.tools()),
         ...(this.getNotes.existing() ? this.skills.tools() : []),
         ...this.calendar.tools(), ...(this.getMail.existing()?.tools() ?? []),
+        ...(this.demoVisitor || restricted(this.store.overlay()) ? [] : this.getMail.existing()?.campaigns.tools() ?? []),
       ],
       skillsSection: async convId => (this.getNotes.existing() ? this.skills.section(this.lang) : "") + await this.companySkills.section(convId),
       beforeServerTool: (convId,name) => this.companySkills.beforeTool(convId,name),

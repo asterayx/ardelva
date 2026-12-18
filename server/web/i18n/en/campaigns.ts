@@ -1,4 +1,9 @@
 export const campaigns: Record<string, string> = {
+  "客户发现":"Find prospects",
+  "连接 Apollo":"Connect Apollo",
+  "管理 Apollo":"Manage Apollo",
+  "断开 Apollo":"Disconnect Apollo",
+  "授权助理搜索商务联系人。按人补全工作邮箱可能消耗额度，每次调用前需确认。":"Allow the assistant to find business contacts. Work email enrichment may consume credits. Each request requires confirmation.",
   "排队中": "Queued",
   "已暂停": "Paused",
   "提交结束": "Submissions complete",

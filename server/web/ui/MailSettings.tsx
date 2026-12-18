@@ -1,4 +1,4 @@
-import { SenderButton } from "./MailSenders";
+import { ApolloButton, SenderButton } from "./MailSenders";
 import { CampaignAPI } from "../lib/campaigns";
 import type { CampaignSetup } from "../../src/mail/campaignTypes";
 // 设置页的「邮件」：连接 Gmail（Google 账号授权，或应用专用密码）、QQ、163、企业邮箱等（IMAP），补充说明、每天分析上限、立即检查、最近的处理记录。
@@ -113,6 +113,8 @@ export function MailSection() {
             </div>
 
             {senders && <>
+              <h4>{t("客户发现")}</h4>
+              <ApolloButton enabled={senders.apollo} reload={load}/>
               <h4>{t("专业发送服务")}</h4>
               <div className="cal-add">
                 <SenderButton service="ses" setup={senders} reload={load}/>

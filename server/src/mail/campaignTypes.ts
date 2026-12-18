@@ -60,6 +60,7 @@ export interface Activity {
 export interface CampaignSetup {
   senders: Sender[];
   gmail: string[];
+  apollo: boolean;
   callback: string;
   campaigns: Activity[];
 }

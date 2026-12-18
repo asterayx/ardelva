@@ -89,3 +89,34 @@ function EditSender({account,service,setup,reload,saved,close}:Props & {saved?:S
     </form>
   </Modal>;
 }
+
+export function ApolloButton({enabled,reload}:{enabled:boolean;reload:()=>void}) {
+  const [open,toggle]=useState(false);
+  const [busy,wait]=useState(false);
+  const [error,fail]=useState("");
+  async function save(fields:object) {
+    wait(true);
+    try {
+      await CampaignAPI.post("apollo",fields);
+      reload();toggle(false);toast(t("已保存"));
+    } catch(e) {fail(errorText(e));} finally {wait(false);}
+  }
+  return <>
+    <button className="btn sm" onClick={()=>{fail("");toggle(true);}}>{enabled?t("管理 Apollo"):t("连接 Apollo")}</button>
+    {open && <Modal title="Apollo" onClose={()=>toggle(false)} protect>
+      <form onSubmit={e=>{
+        e.preventDefault();
+        void save({password:new FormData(e.currentTarget).get("password")});
+      }}>
+        <p>{t("授权助理搜索商务联系人。按人补全工作邮箱可能消耗额度，每次调用前需确认。")}</p>
+        <label className="field"><span>API Key</span><input required className="input" type="password" autoComplete="new-password" name="password"/></label>
+        {error && <p role="alert" className="error-text">{error}</p>}
+        <div className="modal-actions">
+          {enabled && <button type="button" disabled={busy} className="btn ghost" onClick={()=>void save({remove:true})}>{t("断开 Apollo")}</button>}
+          <button type="button" className="btn ghost" onClick={()=>toggle(false)}>{t("取消")}</button>
+          <button disabled={busy} className="btn primary">{t("保存")}</button>
+        </div>
+      </form>
+    </Modal>}
+  </>;
+}
