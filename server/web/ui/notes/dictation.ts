@@ -35,7 +35,8 @@ import { PcmCapture, STREAM_RATE, markStreamUnavailable, openSpeechStream, pcmWa
 const LONG = STREAM_RATE * 45;
 // rolling 常规每 2 秒出字。错过一次更新后允许 HTTP 追赶。
 const STALL_MS = 3500;
-const FINAL_TIDY_MS = 2500;
+// 从按下停止开始计时。尾段转写必须等完，长录音整理只用剩余时间。
+const FINAL_TIDY_MS = 1500;
 const REFRESH_MS = 30_000;
 /// 写正文的切点：在最后这么长里找最安静的一刻
 const CUT_SEARCH = STREAM_RATE * 2;
@@ -599,6 +600,7 @@ export class Dictation {
 
   /// 停止：把最后没写进正文的识别出来接上，再把这次听写的正文整理后替换；用户改过正文时只接上，不整理
   private async wrapUp() {
+    const tidyUntil = this.samples >= LONG ? Date.now() + FINAL_TIDY_MS : undefined;
     // 正在定时写正文的那段不等：后面那段同时开始识别（识别服务慢时省一大截时间）
     const tailFrom = this.writing ? this.writingTo : this.written;
     const early = !this.mark()?.edited && tailFrom < this.samples && this.samples - tailFrom <= MAX_CHUNK
@@ -628,7 +630,7 @@ export class Dictation {
     this.refresh();
     let tidy = text;
     try {
-      tidy = (await this.revision.finish(this.samples >= LONG ? FINAL_TIDY_MS : undefined)) || text;
+      tidy = (await this.revision.finish(tidyUntil === undefined ? undefined : tidyUntil - Date.now())) || text;
     } catch (e) {
       tidy = this.revision.snapshot() || text;
       this.report(t("听写没有整理：{error}", { error: e instanceof Error ? e.message : String(e) }));

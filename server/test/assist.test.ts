@@ -36,6 +36,8 @@ test("识别提示词最多约 300 字", () => {
 test("听写整理：提示词带常用词；空的不调模型，太长的不整理", async () => {
   assert.match(tidyDictationPrompt(["RoCE", "陆家嘴"]), /用户常用的词（识别错时按这些写）：RoCE、陆家嘴/);
   assert.doesNotMatch(tidyDictationPrompt([]), /常用的词/);
+  assert.match(tidyDictationPrompt([]), /数字、日期、单位、否定词/);
+  assert.match(tidyDictationPrompt([]), /首尾的短句、半句/);
   const deps = { config: () => { throw new Error("不该调模型"); }, speechHints: () => [] } as unknown as AssistDeps;
   const signal = new AbortController().signal;
   assert.equal(await tidyDictation(deps, { text: "  " }, signal), "");

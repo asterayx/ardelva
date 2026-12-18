@@ -670,6 +670,40 @@ await test("编辑器：末句 partial 未 commit，写入正文后等待整理�
   }
 });
 
+await test("编辑器：长录音停止后整理只用剩余时间，不能截断尾段识别或迟到覆盖", async () => {
+  for (const asrMs of [1200, 2300]) {
+    let transcribed, revised;
+    const asr = new Promise(resolve => { transcribed = resolve; });
+    const tidy = new Promise(resolve => { revised = resolve; });
+    const { e, heard, tidied, open } = await startDictation({
+      virtualClock: true, refreshMs: 60000, transcribe: () => asr, tidy: () => tidy,
+    });
+    try {
+      await e.call("speechSocket", open.id, "open");
+      await e.call("speechSocket", open.id, "message", JSON.stringify({ type: "ready", mode: "rolling" }));
+      await e.call("pcm", Buffer.alloc(45 * 32000, 12).toString("base64"));
+      await e.page.clock.fastForward(100);
+      const from = e.messages.length;
+      await e.call("tool", "dictate");
+      await waitFor(() => heard.length === 1, "未送出最后一段");
+      await e.page.clock.fastForward(asrMs);
+      assert.ok(!e.messages.slice(from).some(m => m.type === "dictating" && !m.on && !m.busy));
+      transcribed({ body: { text: "最后的原话" } });
+      if (asrMs < 1500) {
+        await waitFor(() => tidied.length === 1, "没有使用剩下的整理时间");
+        await e.page.clock.fastForward(300);
+      }
+      await e.wait("dictating", m => !m.on && !m.busy, { from });
+      assert.equal(tidied.length, asrMs < 1500 ? 1 : 0);
+      revised({ body: { text: "最后的原话。" } });
+      await e.page.waitForTimeout(100);
+      assert.equal((await e.call("cmd", "text")).trim(), "开头。最后的原话结尾");
+    } finally {
+      await e.close();
+    }
+  }
+});
+
 await test("编辑器：断线后保留灰字，rolling 追上后允许整句回改", async () => {
   const { e, open, gray } = await startDictation({ virtualClock: true });
   try {

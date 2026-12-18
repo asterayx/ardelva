@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { checkedRevision, DictationRevision, joinSentences } from "../web/lib/dictationRevision";
+import { checkedRevision, DictationRevision, faithfulRevision, joinSentences } from "../web/lib/dictationRevision";
 
 test("听写：在途请求只用一次，停止时合并积压，保留英文空格和段落", async () => {
   const calls: string[] = [];
@@ -138,6 +138,23 @@ test("听写：最后一次整理慢时按时返回，快时仍使用完整整�
   assert.equal(await fast.finish(500), "整理后。");
 });
 
+test("听写：剩余时间远短于已完成批次时不再启动尾段整理", async t => {
+  let now = 1000;
+  t.mock.method(Date, "now", () => now);
+  let calls = 0;
+  const d = new DictationRevision(async s => {
+    calls++;
+    now += 8000;
+    return s + "。";
+  });
+  d.add("前文");
+  d.prepare();
+  d.add("末句");
+  await new Promise(r => setTimeout(r, 0));
+  assert.equal(await d.finish(1000), "前文。末句");
+  assert.equal(calls, 1);
+});
+
 test("听写：长批次保护被删掉的限定语，保留正常改口和重复修正", () => {
   const lead = "会议已经开始，参会人员正在核对明天的议程。".repeat(4);
   const output = lead + "这条规则今天生效。";
@@ -150,6 +167,48 @@ test("听写：空的静音句不参与拼接", () => {
   const parts = ["First."];
   parts[2] = "Next.";
   assert.equal(joinSentences(parts), "First. Next.");
+});
+
+test("听写：分批整理只回退被改写的句子，保留其他句子的断句、去重和分段", () => {
+  const input = "这次行动持续十天。结束之后我们我们立刻回家。下一次会议另行通知。";
+  const result = "这次行动持续十年。结束之后，我们立刻回家。\n\n下一次会议，另行通知。";
+  assert.equal(faithfulRevision(input, result), result.replace("十年", "十天"));
+  assert.equal(faithfulRevision("目前条件还不成熟。", "目前条件已经成熟。"), "目前条件还不成熟。");
+  assert.equal(faithfulRevision("周二，不对，周四开会。", "周四开会。"), "周四开会。");
+  assert.equal(faithfulRevision("嗯，接下来开始。", "接下来开始。"), "接下来开始。");
+  assert.equal(faithfulRevision("The launch is tomorrow", "The launch is tomorrow."), "The launch is tomorrow.");
+  assert.equal(faithfulRevision("部署十天的军事军事力量。", "部署十年的军事力量。"), "部署十天的军事力量。");
+  assert.equal(faithfulRevision("历史上人人都可以参加。", "所有人都能参加。"), "历史上人人都可以参加。");
+  assert.equal(faithfulRevision("明明今天没有来。", "明明今天来了。"), "明明今天没有来。");
+});
+
+test("听写：整理不能更换数值、单位、否定和限定条件，不能用扩写抵消漏字", () => {
+  for (const [before, after] of [
+    ["预算是 3.5 万。", "预算是35万。"], ["下跌 -6%。", "下跌6。"],
+    ["温度是11度。", "温度是1度。"], ["降价 5%。", "降价 5。"],
+    ["文森峰四千二百九十二米。", "文森峰四千八百九十二米。"],
+    ["Do not submit yet.", "Do submit yet."],
+    ["We are now here.", "We are nowhere."],
+    ["这条规则仅在本地生效。", "这条规则在所有设备上生效。"],
+    ["这是李明的意见。暂不执行。", "这是李铭的意见。马上执行。"],
+  ]) assert.equal(faithfulRevision(before, after), before);
+});
+
+test("听写：后台和最后一批使用同一保真检查，超时后保住尚未整理的尾句", async () => {
+  const d = new DictationRevision(async s => s.replace("十天", "十年").replace("不允许", "允许"));
+  d.add("行动持续十天。");
+  d.add("预算暂时不变。");
+  d.add("随后举行会议。");
+  d.prepareBatch();
+  d.add("不允许提前提交。");
+  assert.equal(await d.finish(500), "行动持续十天。预算暂时不变。随后举行会议。不允许提前提交。");
+
+  const calls: string[] = [];
+  const late = new DictationRevision(async s => { calls.push(s); return "错误的改写"; });
+  late.add("完整的原文。");
+  assert.equal(await late.finish(-100), "完整的原文。");
+  assert.equal(await late.finish(0), "完整的原文。");
+  assert.deepEqual(calls, []);
 });
 
 test("听写：整理从新段开始时补回跨批次末句，保留新段的整理结果", async () => {
