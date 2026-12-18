@@ -372,6 +372,8 @@ struct AppSettings: Codable, Hashable {
     var language: String?
     /// 公司品牌：导出 PDF 的颜色、字体、Logo、页眉页脚（云端设置，各设备同步，见 BrandSettings）
     var brand: BrandSettings?
+    /// auto / personal / none / organization ID，和服务器使用同一选择规则
+    var defaultBrand: String?
 
     var autoMemory: Bool { memoryAuto ?? true }
     var confirmMemory: Bool { memoryConfirm ?? false }

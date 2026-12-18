@@ -5,14 +5,15 @@ import UIKit
 // A4，第一页是大标题和「文件夹 · 最后修改日期」，从第二页起页眉左边是标题、右边是导出日期，页脚左边是文件夹、右边是页码。
 // 先把笔记整理成通用的 Markdown（去掉属性和 %%注释%%、[[双链]] 换成文字、![[图片]] 嵌进去、![[笔记]] 展开一层、
 // 表格公式换成结果、查询块去掉、$$公式$$ 和画好的 Mermaid 图换成图片），再用系统的排版引擎分页。
-// 设置里打开了「导出 PDF 时套用品牌」时（设置 → 品牌，BrandSettings）按公司品牌排：品牌色、品牌字体（设备上没有时退回原来的字体，
+// 调用方按默认模板解析品牌（NoteBrandSelection）后传入；组织 Logo 在线读取，个人 Logo 可用本机缓存。
+// 解析出的模板按品牌色、品牌字体排版（设备上没有时退回原来的字体，
 // NoteBrand.swift），页眉左右两格和页脚按设置画（Renderer）；有浅色背景用的 Logo 时第一页标题上面放大 Logo。
-// Logo 用本机缓存的（BrandLogos：设置同步时下载，SVG 下载时画成 PNG），离线也能用；还没下载到时不放 Logo。
+// 个人 Logo 使用 BrandLogos 缓存；组织 Logo 由调用方在本次导出时读取并传入。
 
 @MainActor
 enum NotePDF {
     /// 生成 PDF，写到临时文件夹，返回文件地址
-    static func make(path: String, text: String, notes: NotesStore, brand settingsBrand: BrandSettings? = nil) throws -> URL {
+    static func make(path: String, text: String, notes: NotesStore, brand settingsBrand: BrandSettings? = nil, logo suppliedLogo: UIImage? = nil) throws -> URL {
         var images: [String: String] = [:]
         var md = prepare(text, path: path, notes: notes, images: &images, depth: 0)
 
@@ -33,7 +34,7 @@ enum NotePDF {
         let modified = notes.items.first { $0.path == path }?.modified ?? Date()
         let meta = [folder, String(localized: "最后修改 \(dateText(modified, long: true))")].filter { !$0.isEmpty }.joined(separator: " · ")
         let brand = settingsBrand?.enabled == true ? settingsBrand : nil
-        let logo = brand.flatMap { BrandLogos.image($0.logo.light) }
+        let logo = suppliedLogo ?? brand.flatMap { BrandLogos.image($0.logo.light) }
         let style = css + (brand.map { "\n" + NoteBrand.css($0, serifFallback: serifFonts, sansFallback: sansFonts) } ?? "")
         let page = brand.map { PageSetup($0, hasLogo: logo != nil) } ?? PageSetup()
         // 第一页标题上面的大 Logo：第一页也显示页眉、而且页眉里已经有 Logo 时不放

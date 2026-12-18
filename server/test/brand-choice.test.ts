@@ -54,3 +54,20 @@ test("common-space guideline placeholders and paired lines",()=>{
   assert.deepEqual(r?.colors.accents,["123456","ABCDEF"]);
   assert.equal(r?.fonts.body?.latin,"Calibri");
 });
+
+test("native personal export lookup and selection follow shared precedence",async()=>{
+  const {personalBrandLookup,selectPersonalBrand}=await import("../src/notes/brandChoice");
+  const candidates=[{id:org,publication:pub}];
+  assert.deepEqual(personalBrandLookup({}),{orgs:null});
+  assert.deepEqual(personalBrandLookup({defaultBrand:org}),{orgs:[org]});
+  for(const settings of [{defaultBrand:"none"},{defaultBrand:"personal",brand},{brand:{...brand,enabled:true}}])
+    assert.deepEqual(personalBrandLookup(settings),{orgs:[]});
+  assert.equal(selectPersonalBrand({},candidates).id,org);
+  assert.equal(selectPersonalBrand({defaultBrand:"personal",brand},candidates).brand?.enabled,true);
+  assert.equal(selectPersonalBrand({defaultBrand:"none",brand},candidates).brand,null);
+  assert.equal(selectPersonalBrand({brand:{...brand,enabled:true}},candidates).id,"personal");
+  assert.equal(selectPersonalBrand({},[...candidates,{id:"o-"+"b".repeat(20),publication:pub}]).brand,null);
+  assert.equal(selectPersonalBrand({defaultBrand:org},[]).brand,null);
+  assert.equal(selectPersonalBrand({},[{id:org,publication:{...pub,allowPersonal:false}}]).brand,null);
+  assert.equal(selectPersonalBrand({},[{id:org,publication:{...pub,rev:0}}]).brand,null);
+});

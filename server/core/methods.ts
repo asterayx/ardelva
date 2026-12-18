@@ -26,9 +26,13 @@ import { localRequest, type LocalRequest } from "./local";
 import { forgetMissing, hostFiles, syncResume, syncStart, type SyncReply, type SyncStart, type SyncState } from "./sync";
 import { absorbCopies, diffLines, merge3 } from "../src/notes/merge";
 
+import { personalBrandLookup, selectPersonalBrand } from "../src/notes/brandChoice";
+
 type Task = NoteTask & { path: string };
 
 export const methods = {
+  "brand.lookup": personalBrandLookup,
+  "brand.selectPersonal": selectPersonalBrand,
   // MARK: 待办（src/notes/todo.ts）
   "todo.parseLine": (raw: string, line = 0) => parseTaskLine(raw, line),
   "todo.parse": (md: string) => parseTasks(md),
