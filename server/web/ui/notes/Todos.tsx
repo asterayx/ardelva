@@ -1,3 +1,12 @@
+import {clock} from "../../lib/clock";
+import {stamp} from "../../../src/calendar/personal";
+function deadlineText(ms:number,original:string){
+  const main=clock().main;
+  const format=(z:string)=>stamp(ms,z).slice(0,16).replace("T"," ")+" "+z;
+  try{return format(main)+(original&&main!==original?" · "+format(original):"")}catch{return format(main)}
+}
+import {ActionEditor,labels} from "../ActionEditor";
+import {stageOf,stages,details} from "../../../src/notes/gtd";
 // 待办：侧栏的「待办」汇总（已过期 / 今天 / 明天 / 7 天内 / 以后 / 无日期）、笔记里的 ```tasks 查询块。到期日显示在日历页。
 import { useEffect, useMemo, useRef, useState } from "react";
 import { CalendarClock, CalendarDays, CalendarSearch, CalendarX, CheckCircle2, ChevronDown, ChevronRight, Circle, Copy, FileText, Repeat } from "lucide-react";
@@ -26,13 +35,15 @@ export function TaskRow({ t, today, onOpen, showPath = true, selected, onSelect,
   t: TaskItem; today: string; onOpen?: (t: TaskItem) => void; showPath?: boolean; selected?: boolean; onSelect?: () => void;
 }) {
   const [err, setErr] = useState<string | null>(null);
+  const [editing,edit]=useState(false);
   const menu = useContextMenu();
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => { if (selected) ref.current?.scrollIntoView({ block: "nearest" }); }, [selected]);
   const done = t.done || t.cancelled;
   const mail = mailTaskTarget(t.path, t.text);
   const suffix = mail && /\[\[[^\]\n]+\|(详情|details)\]\]\s*$/i.exec(t.text);
-  const late = !done && !!t.due && t.due < today;
+  const deadline=Date.parse(details(t.raw).deadline.split("|")[0]);
+  const late = !done && (Number.isFinite(deadline)?deadline<Date.now():!!t.due && t.due < today);
   const fail = (x: unknown) => setErr(errorText(x));
   const resched = (anchor: HTMLElement): MenuItem[] => [
     ...quickDates(today).map((q): MenuItem => ({ label: `${q.label} · ${shortDateLabel(q.date, today)}`, icon: CalendarDays, disabled: t.due === q.date, run: () => void rescheduleTask(t, q.date, toast).catch(fail) })),
@@ -42,6 +53,7 @@ export function TaskRow({ t, today, onOpen, showPath = true, selected, onSelect,
   const items = (anchor: HTMLElement): MenuItem[] => [
     { label: t.done ? tr("取消完成") : tr("完成"), icon: t.done ? Circle : CheckCircle2, hint: "X", run: () => void toggleTask(t, toast).catch(fail) },
     "-",
+    {label:tr("理清待办"),run:()=>edit(true)},
     { heading: tr("改期") },
     ...resched(anchor),
     "-",
@@ -64,6 +76,7 @@ export function TaskRow({ t, today, onOpen, showPath = true, selected, onSelect,
               📅 {relDate(t.due, today)}
             </button>
           )}
+          {Number.isFinite(deadline)&&<span className="todo-date" title={details(t.raw).deadline}>{deadlineText(deadline,details(t.raw).deadline.split("|")[1])}</span>}
           {t.scheduled && <span className="todo-date sub">⏳ {relDate(t.scheduled, today)}</span>}
           {t.recurrence && <span className="todo-date sub"><Repeat size={11} /> {t.recurrence}</span>}
           {showPath && <span className="todo-path">{baseName(t.path)}</span>}
@@ -76,6 +89,7 @@ export function TaskRow({ t, today, onOpen, showPath = true, selected, onSelect,
           <CalendarClock size={14} />
         </button>
       )}
+      {editing&&<ActionEditor task={t} close={()=>edit(false)}/>}
       {menu.node}
     </div>
   );
@@ -117,7 +131,19 @@ export function TodoPanel({ onOpen, mail = false, onSelection }: {
   onSelection?: (task: TaskItem | undefined) => void;
 }) {
   const { tasks: all, today, loaded, error, closed, setClosed } = useTodoSync();
-  const tasks = useMemo(() => all.filter(t => !!mailTaskTarget(t.path, t.text) === mail), [all, mail]);
+  const [filter,setFilter]=useState(""),[capture,setCapture]=useState(false);
+  const [limits,limit]=useState({context:"",energy:"",minutes:"",priority:""});
+  const tasks=useMemo(()=>all.filter(t=>{
+    if(!!mailTaskTarget(t.path,t.text)!==mail)return false;
+    if(mail||!filter)return true;
+    if(stageOf(t.raw)!==filter)return false;
+    if(filter!=="next")return true;
+    const a=details(t.raw);
+    return (!limits.context||!a.context||a.context.includes(limits.context))
+      &&(!limits.energy||!a.energy||a.energy===limits.energy)
+      &&(!limits.minutes||!a.estimate||Number(a.estimate)<=Number(limits.minutes))
+      &&(!limits.priority||!t.priority||t.priority===limits.priority);
+  }),[all,mail,filter,limits]);
   const { groups, hidden, doneToday } = useMemo(() => {
     const g = new Map<TaskGroup, TaskItem[]>();
     let hidden = 0;
@@ -156,6 +182,21 @@ export function TodoPanel({ onOpen, mail = false, onSelection }: {
   );
   return (
     <div className="todo-panel" tabIndex={0} onKeyDown={keys.onKeyDown} aria-label={mail ? tr("邮件") : tr("待办")}>
+      {!mail&&<div style={{display:"flex",gap:8,padding:8,flexWrap:"wrap"}}>
+        <select className="select" style={{width:"auto"}} aria-label="GTD" value={filter} onChange={e=>setFilter(e.target.value)}>
+          <option value="">{tr("全部待办")}</option>
+          {stages.map(k=><option key={k} value={k}>{tr(labels[k])}</option>)}
+        </select>
+        <button className="btn sm" onClick={()=>setCapture(true)}>+ {tr("收件箱")}</button>
+        {filter==="next"&&<>
+          {(["context","energy","minutes"] as const).map(k=><input key={k} className="input" style={{width:110}} type={k==="minutes"?"number":"text"} min={1} placeholder={tr(k==="minutes"?"剩余分钟数":k==="context"?"情境":"精力")} value={limits[k]} onChange={e=>limit({...limits,[k]:e.target.value})}/>)}
+          <select className="select" style={{width:"auto"}} value={limits.priority} onChange={e=>limit({...limits,priority:e.target.value})}>
+            <option value="">{tr("优先级")}</option>
+            {Object.entries(PRIORITY_SIGN).map(([k,v])=><option key={k} value={k}>{v}</option>)}
+          </select>
+        </>}
+        {capture&&<ActionEditor close={()=>setCapture(false)}/>}
+      </div>}
       {error && <TodoRetry error={error} />}
       {groups.size === 0 && !doneToday.length && <div className="empty">{mail ? tr("暂无需要跟进的重要邮件") : tr("暂无待办。在笔记里写「- [ ] 交报价单」即可添加。")}</div>}
       {GROUP_ORDER.filter((k) => groups.has(k)).map((k) => section(k, tr(GROUP_LABEL[k]), groups.get(k)!, k))}

@@ -371,6 +371,11 @@ export function expandRRule(start: CalTime, rule: RRule, windowEnd: number, tz: 
     const ms = timeMs(t, tz);
     if (ms < startMs) return true;
     if (ms > untilMs || ms > windowEnd) return false;
+    // RFC 5545 §3.3.10: a generated wall time in a DST gap does not consume COUNT.
+    if ("ms" in t && t.tz) {
+      const actual = localParts(ms,t.tz);
+      if (actual.h !== t.local.h || actual.min !== t.local.min || actual.d !== t.local.d) return true;
+    }
     if (rule.count !== null && count >= rule.count) return false;
     count++;
     if (ms < windowStart) return true;

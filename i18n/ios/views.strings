@@ -51,6 +51,7 @@
 "出错了" = "Something went wrong";
 "这一天没有日程" = "No events on this day";
 "待办到期" = "Tasks due";
+"系统日历未开启，内置日程仍可用" = "System calendar access is off. Built-in events are still available.";
 "没有日历权限" = "No calendar access";
 "到 设置 > 隐私与安全性 > 日历 里允许 Ardelva「完全访问」，这里就能看到手机上的所有日历。" = "Give Ardelva “Full Access” in Settings > Privacy & Security > Calendars to see all the calendars on your phone here.";
 "打开设置" = "Open Settings";

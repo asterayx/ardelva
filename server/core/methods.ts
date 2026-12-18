@@ -84,7 +84,7 @@ export const methods = {
   // MARK: 模板（src/notes/template.ts）
   "template.format": (fmt: string, d: DateParts) => formatDate(fmt, d),
   "template.stripTypeKeys": (tpl: string) => stripTypeKeys(tpl),
-  "template.render": (tpl: string, title: string, date: DateParts) => renderTemplate(tpl, { title, date }),
+  "template.render": (tpl: string, title: string, date: DateParts,eventUid?:string) => renderTemplate(tpl, { title, date,eventUid }),
   "template.insert": (current: string, at: number, rendered: { text: string; cursor?: number | null }) =>
     insertTemplate(current, at, { text: rendered.text, cursor: rendered.cursor ?? null }),
   /// 某种语言的默认模板（每种页面类型一个）

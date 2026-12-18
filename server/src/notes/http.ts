@@ -1,3 +1,4 @@
+import {inboxPath,organize,type Action} from "./gtd";
 import type { NotesService } from "./index";
 import { NoteError } from "./errors";
 import { withTitle } from "./print";
@@ -160,6 +161,17 @@ export async function handleNotesHTTP(notes: NotesService, req: Request, seg: st
           typeof b.defaultDue === "string" && b.defaultDue ? b.defaultDue : null);
         notes.notify();
         return json(res);
+      }
+      if(act==="organize"&&m==="POST"){
+        const a=await req.json<Action>();
+        const path=a.id?undefined:inboxPath(a);
+        const r=notes.find(a.id?{id:a.id}:{path});
+        if(a.id&&!r||r&&(r.deleted||r.kind!=="md"))throw new NoteError("笔记不存在",404);
+        const content=organize(r?.content??"",a);
+        const result=await notes.saveMd({id:r?.id,path:r?.path??path!,baseRev:r?.rev??0,content},device,()=>{
+          if(!r&&notes.occupied(path!))throw new NoteError("笔记已变化，请刷新",409);
+        });
+        notes.notify();return json(result);
       }
       if (act === "toggle" && m === "POST") {
         const res = await notes.toggleTaskIn(await req.json(), device);

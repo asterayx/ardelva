@@ -33,10 +33,13 @@ struct MeetingAgendaView: View {
     @Environment(CloudSession.self) private var cloud
     @State private var model = CalendarAgendaModel()
     @State private var days: [AgendaDay] = []
+    @State private var selectedOccurrence: LibraryOccurrence?
+    @Environment(AppStore.self) private var agendaStore
+    @Environment(\.scenePhase) private var agendaPhase
 
     struct AgendaDay: Identifiable {
         let day: Date
-        let events: [EKEvent]
+        let events: [AgendaItem]
         var id: Date { day }
     }
     @State private var busy: String?
@@ -54,6 +57,11 @@ struct MeetingAgendaView: View {
             await meetings.refresh()
         }
         .onReceive(NotificationCenter.default.publisher(for: .EKEventStoreChanged)) { _ in load() }
+        .onReceive(NotificationCenter.default.publisher(for: .localNotesChanged)) { _ in load() }
+        .onChange(of: agendaPhase) { _, phase in if phase == .active { load() } }
+        .sheet(item: $selectedOccurrence, onDismiss: { load() }) { occurrence in
+            NavigationStack { WebScreenView(path: occurrence.editor, local: true) }
+        }
         .alert("出错了", isPresented: Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })) {
             Button("好", role: .cancel) {}
         } message: { Text(errorText ?? "") }
@@ -86,7 +94,14 @@ struct MeetingAgendaView: View {
             ForEach(days) { d in
                 Section(showTodos ? String(localized: "日程 · \(dayName(d.day))") : dayName(d.day)) {
                     if d.events.isEmpty { Text("没有日程").appFont(.footnote).foregroundStyle(Theme.tertiaryInk) }
-                    ForEach(d.events, id: \.self) { e in row(e) }
+                    ForEach(d.events, id: \.self) { item in
+                        if let e = item.systemEvent { row(e) }
+                        else if let occurrence = item.personal {
+                            Button { selectedOccurrence = occurrence } label: {
+                                EventRow(event: item, day: d.day)
+                            }.buttonStyle(.plain)
+                        }
+                    }
                 }
             }
         }
@@ -137,12 +152,15 @@ struct MeetingAgendaView: View {
     }
 
     private func load() {
-        guard model.authorized else { days = []; return }
+        model.status = EKEventStore.authorizationStatus(for: .event)
         let cal = Calendar.current
         let today = cal.startOfDay(for: .now)
         guard let end = cal.date(byAdding: .day, value: 8, to: today) else { return }
-        let all = model.store.events(matching: model.store.predicateForEvents(withStart: today, end: end, calendars: nil))
-            .filter { $0.status != .canceled }
+        var all = LibraryOccurrence.read(from: today, to: end, settings: LocalNotesAPI.settings(agendaStore.settings))
+        if model.authorized {
+            all += model.store.events(matching: model.store.predicateForEvents(withStart: today, end: end, calendars: nil))
+                .filter { $0.status != .canceled }.map(AgendaItem.system)
+        }
         var out: [AgendaDay] = []
         for i in 0..<8 {
             guard let d = cal.date(byAdding: .day, value: i, to: today), let next = cal.date(byAdding: .day, value: 1, to: d) else { continue }

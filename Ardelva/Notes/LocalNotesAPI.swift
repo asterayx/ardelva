@@ -18,6 +18,7 @@ enum LocalNotesAPI {
         /// 不存在时返回 nil
         var read: (String) -> String?
         var write: (String, String) throws -> Void
+        var remove: ((String) throws -> Void)? = nil
 
         /// 直接用一个文件夹（测试、没有 NotesStore 的地方）
         static func folder(_ root: URL) -> Vault {
@@ -43,6 +44,11 @@ enum LocalNotesAPI {
                     let u = root.appendingPathComponent(path)
                     try fm.createDirectory(at: u.deletingLastPathComponent(), withIntermediateDirectories: true)
                     try Data(content.utf8).write(to: u, options: .atomic)
+                },
+                remove: { path in
+                    let file = root.appendingPathComponent(path).standardizedFileURL
+                    guard file.path.hasPrefix(root.standardizedFileURL.path + "/") else { throw CocoaError(.fileWriteNoPermission) }
+                    try fm.removeItem(at: file)
                 })
         }
     }
@@ -75,6 +81,11 @@ enum LocalNotesAPI {
             guard let v = vault else { throw NoVault() }
             guard let path = args.first as? String else { return nil }
             return v.read(path)
+        }
+        JSCore.provide("vault.remove") { args in
+            guard let remove = vault?.remove, let path = args.first as? String else { throw NoVault() }
+            try remove(path)
+            return nil
         }
         JSCore.provide("vault.write") { args in
             guard let v = vault else { throw NoVault() }
@@ -118,7 +129,8 @@ enum LocalNotesAPI {
         switch (method.uppercased(), route) {
         case ("GET", "/notes"), ("GET", "/notes/_evidence"), ("GET", "/notes/file"), ("PUT", "/notes/file"), ("POST", "/notes/today"), ("POST", "/notes/journal"),
              ("GET", "/notes/pages"), ("GET", "/notes/types"), ("POST", "/notes/pages/query"),
-             ("GET", "/notes/tasks"), ("POST", "/notes/tasks/add"), ("POST", "/notes/tasks/toggle"), ("POST", "/notes/tasks/date"):
+             ("GET", "/notes/tasks"), ("POST", "/notes/tasks/add"), ("POST", "/notes/tasks/toggle"), ("POST", "/notes/tasks/date"), ("POST", "/notes/tasks/organize"),
+             ("GET", "/notes/_events"), ("POST", "/notes/_events"), ("PATCH", "/notes/_events"), ("DELETE", "/notes/_events"):
             return true
         default:
             return false

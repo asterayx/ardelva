@@ -42,6 +42,7 @@ export const HOST_JS = `
       return out;
     },
     "vault.read": function (p) { return files[p] ? files[p].content : null; },
+    "vault.remove": function(p){ delete files[p]; return null; },
     "vault.write": function (p, content) { files[p] = { content: content, mtime: ++clock }; return null; },
     // 同步用的那几个（core/sync.ts 的 hostFiles）。哈希用一个简单的替身：这里只比较两个引擎的结果是否一样
     "sync.list": function () { return fns["vault.list"]().map(function (f) { return { path: f.path, dir: f.dir, size: f.size }; }); },

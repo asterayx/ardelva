@@ -33,6 +33,7 @@ struct CalEvent: Decodable, Identifiable, Hashable {
     struct Attendee: Decodable, Hashable { var email: String; var name: String? }
     var id: String
     var calendar: String
+    var meetingKey: String?
     var start: Double
     var end: Double
     var allDay: Bool
@@ -63,7 +64,7 @@ struct MeetingInput: Encodable {
     }
 
     init(event e: CalEvent, calendarName: String?) {
-        eventKey = "cal:\(e.id)"
+        eventKey = "cal:\(e.meetingKey ?? e.id)"
         title = e.title.isEmpty ? String(localized: "会议") : e.title
         start = e.allDay ? nil : e.start
         end = e.allDay ? nil : e.end
@@ -129,7 +130,7 @@ final class MeetingStore {
         if Account.shared.matches(api) { loadedAt = now }
     }
 
-    func meeting(for e: CalEvent) -> Meeting? { meetings.first { $0.eventKey == "cal:\(e.id)" } }
+    func meeting(for e: CalEvent) -> Meeting? { meetings.first { $0.eventKey == "cal:\(e.meetingKey ?? e.id)" } }
 
     /// 正在进行（或 10 分钟内开始）的日程
     var current: CalEvent? {

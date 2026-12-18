@@ -118,7 +118,7 @@ export async function startDevServer(port, token = "embed-test-token", extraUser
   const { spawn } = await import("node:child_process");
   const cwd = testWorkspace(settings + `AUTH_TOKENS=${JSON.stringify({ ...extraUsers, [token]: "tester" })}\nMASTER_KEY=local-master-key\nDEFAULT_LLM_BASE_URL=\nDEFAULT_SEARCH_MCP=off\nALLOW_PRIVATE_HOSTS=127.0.0.1\n`);
   let out = "";
-  const p = spawn("npx", ["vite", "--port", String(port), "--host", "127.0.0.1", "--strictPort"], { cwd, stdio: ["ignore", "pipe", "pipe"], detached: true });
+  const p = spawn("npx", ["vite", "--port", String(port), "--host", "127.0.0.1", "--strictPort"], { cwd, env:{...process.env,ARDELVA_TEST_NO_INSPECTOR:"1"}, stdio: ["ignore", "pipe", "pipe"], detached: true });
   p.stdout.on("data", (d) => (out += d));
   p.stderr.on("data", (d) => (out += d));
   const base = `http://127.0.0.1:${port}`;
@@ -158,13 +158,14 @@ export async function localApp(files, { now, settings = { language: "zh" }, onli
       return out;
     },
     "vault.read": (p) => store.get(p)?.content ?? null,
+    "vault.remove": (p)=>{ store.delete(p); return null; },
     "vault.write": (p, content) => { store.set(p, { content, mtime: ++clock }); return null; },
   };
   const ctx = vm.createContext({
     ArdelvaHost: { call: (name, argsJSON) => { try { return JSON.stringify({ ok: fns[name](...JSON.parse(argsJSON)) ?? null }); } catch (e) { return JSON.stringify({ error: String(e) }); } } },
   });
   vm.runInContext(readFileSync(fileURLToPath(new URL("../../../Ardelva/Resources/ArdelvaCore.js", import.meta.url)), "utf8"), ctx);
-  const LOCAL = /^(GET \/notes|GET \/notes\/_evidence|GET \/notes\/file|PUT \/notes\/file|POST \/notes\/today|POST \/notes\/journal|GET \/notes\/pages|GET \/notes\/types|POST \/notes\/pages\/query|GET \/notes\/tasks|POST \/notes\/tasks\/(add|toggle|date))$/;
+  const LOCAL = /^(GET \/notes|GET \/notes\/_evidence|GET \/notes\/file|PUT \/notes\/file|POST \/notes\/today|POST \/notes\/journal|GET \/notes\/pages|GET \/notes\/types|POST \/notes\/pages\/query|GET \/notes\/tasks|POST \/notes\/tasks\/(add|toggle|date|organize)|(GET|POST|PATCH|DELETE) \/notes\/_events)$/;
   const api = async (method, path, body) => {
     if (!LOCAL.test(`${method} ${path.split("?")[0]}`)) return online ? online(method, path, body) : { status: 502, body: { error: "offline" } };
     const d = new Date();

@@ -199,7 +199,7 @@ export class UserAgent extends DurableObject<Env> {
           : this.getNotes.tools()),
         ...(this.localLibrary ? [] : this.getTables.tools()),
         ...(this.getNotes.existing() ? this.skills.tools() : []),
-        ...(this.getCalendar.existing()?.tools() ?? []), ...(this.getMail.existing()?.tools() ?? []),
+        ...this.calendar.tools(), ...(this.getMail.existing()?.tools() ?? []),
       ],
       skillsSection: async convId => (this.getNotes.existing() ? this.skills.section(this.lang) : "") + await this.companySkills.section(convId),
       beforeServerTool: (convId,name) => this.companySkills.beforeTool(convId,name),
@@ -247,7 +247,10 @@ export class UserAgent extends DurableObject<Env> {
       sql: ctx.storage.sql,
       bucket: env.FILES,
       blobPrefix: () => `u/${this.userId}/notes/`,
-      changed: (seq) => this.emit({ type: "notes_changed", notesSeq: seq }, false),
+      changed: (seq) => {
+        this.emit({ type:"notes_changed",notesSeq:seq },false);
+        if(this.getCalendar.existing()?.prefs().planAlerts)this.ctx.waitUntil(this.wakeAt(Date.now()+1000));
+      },
       index: (id, path, text) => this.memory.indexNote(id, path, text),
       unindex: (id) => {
         this.memory.deleteNote(id);
@@ -356,12 +359,16 @@ export class UserAgent extends DurableObject<Env> {
       connected: (email, wanted, granted) => this.googleConnected(email, wanted, granted),
     }));
     this.getCalendar = lazyService(() => new CalendarService({
+      library:()=>this.localLibrary?null:this.notes,
       sql: ctx.storage.sql,
       timeZone: () => this.timeZone(),
       secret: (k) => this.secret(k),
       setSecret: async (k, v) => { this.store.setSecretRaw(k, v ? await this.box.seal(v) : null); },
       google: this.google,
-      changed: () => this.emit({ type: "calendar_changed" }, false),
+      changed: () => {
+        this.emit({type:"calendar_changed"},false);
+        this.ctx.waitUntil(this.wakeAt(Date.now()+1000));
+      },
       complete: (system, user, signal) => complete(this.assistDeps(), { system, user, label: "日历", effort: "low" }, () => undefined, signal),
     }), () => ctx.storage.sql.exec("PRAGMA table_info(cal_accounts)").toArray().length > 0);
     this.getMail = lazyService(() => new MailService({
@@ -1105,6 +1112,12 @@ export class UserAgent extends DurableObject<Env> {
       if (this.pumpLoop) await this.pumpLoop;
       const nextPdf = this.getNotes.existing()?.pdfExports?.nextDueAt() ?? null;
       const nextTask = this.store.nextTaskTime();
+      let reminderAt=Infinity;
+      try{
+        reminderAt=this.getCalendar.existing()?.runReminders(()=>{
+          this.ctx.waitUntil(this.push("","done","Ardelva",this.lang==="en"?"Calendar or task reminder":"日程或待办提醒"));
+        })??Infinity;
+      }catch(e){console.error("plan reminder",e);reminderAt=Date.now()+60000}
       const nextCal = this.getCalendar.existing()?.nextSyncAt() ?? null;
       const nextMeeting = this.getMeetings.existing()?.nextDueAt() ?? null;
       const nextMail = this.getMail.existing()?.nextCheckAt() ?? null;
@@ -1117,7 +1130,7 @@ export class UserAgent extends DurableObject<Env> {
       const nextTables = later(this.getTables.existing()?.nextPurgeAt() ?? null);
       const nextAudio = later(this.getMeetings.existing()?.nextCleanupAt() ?? null);
       if (this.store.runs().some((r) => r.state === "running")) { await this.ctx.storage.setAlarm(Date.now()); return; }
-      const due = Math.min(this.runner.nextWaitExpiry() ?? Infinity, this.demoVisitor ? this.sessions.nextExpiry() ?? Infinity : Infinity, this.usageQueue.pending() ? Date.now() + 60_000 : Infinity, nextTask ?? Infinity, nextCal ?? Infinity, nextMeeting ?? Infinity, nextMail ?? Infinity, nextMemory ?? Infinity, nextPdf ?? Infinity,
+      const due = Math.min(this.runner.nextWaitExpiry() ?? Infinity, this.demoVisitor ? this.sessions.nextExpiry() ?? Infinity : Infinity, this.usageQueue.pending() ? Date.now() + 60_000 : Infinity, nextTask ?? Infinity, nextCal ?? Infinity, reminderAt, nextMeeting ?? Infinity, nextMail ?? Infinity, nextMemory ?? Infinity, nextPdf ?? Infinity,
         nextMaint ?? Infinity, nextTrash ?? Infinity, nextTables ?? Infinity, nextAudio ?? Infinity, nextNoteChats ?? Infinity);
       const cur = await this.ctx.storage.getAlarm();
       if (due === Infinity) return; // 没有到期的事：不设（这期间别处设的 alarm 保留）

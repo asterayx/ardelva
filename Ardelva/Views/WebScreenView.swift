@@ -1,3 +1,4 @@
+import EventKit
 import SwiftUI
 import UIKit
 import WebKit
@@ -63,7 +64,12 @@ struct WebScreenView: View {
     }
 
     /// 网页里点了这一屏以外的地方：对话（/c/<id>）、笔记（/notes/<服务器上的 id>）
+    @Environment(\.dismiss) private var dismissScreen
     private func open(_ href: String, line: Int?) {
+        if path.hasPrefix("/plan/occurrence?") && (href == "/plan/done" || href.hasPrefix("/notes/")) {
+            dismissScreen()
+            if href == "/plan/done" { return }
+        }
         let bare = String(href.split(whereSeparator: { $0 == "?" || $0 == "#" }).first ?? "")
         if local, bare.hasPrefix("/notes/") {
             // 本机页面里笔记的 id 就是路径；从待办打开时光标放到那一行
@@ -173,6 +179,37 @@ struct WebScreenWebView: UIViewRepresentable {
             streams = [:]
         }
 
+        // Only the bundled calendar screen may read EventKit. Never route this request to the network.
+        @MainActor private static func systemEvents(_ path: String) -> String {
+            guard EKEventStore.authorizationStatus(for: .event) == .fullAccess,
+                  let items = URLComponents(string: path)?.queryItems,
+                  let from = Double(items.first(where: { $0.name == "from" })?.value ?? ""),
+                  let to = Double(items.first(where: { $0.name == "to" })?.value ?? ""),
+                  from.isFinite, to.isFinite, to > from, to - from <= 100 * 86400000 else { return "[]" }
+            let store = EventKitService.shared.store
+            let predicate = store.predicateForEvents(withStart: Date(timeIntervalSince1970: from / 1000),
+                end: Date(timeIntervalSince1970: to / 1000), calendars: nil)
+            var rows = [[String: Any]]()
+            for event in store.events(matching: predicate) where event.status != .canceled {
+                guard let key = event.eventIdentifier, let start = event.startDate, let end = event.endDate else { continue }
+                var row: [String: Any] = [
+                    "id": "ek:" + key + ":" + String(start.timeIntervalSince1970),
+                    "calendar": "eventkit", "title": event.title ?? "", "location": event.location ?? "",
+                    "description": "", "start": start.timeIntervalSince1970 * 1000, "end": end.timeIntervalSince1970 * 1000,
+                    "allDay": event.isAllDay, "status": "CONFIRMED", "transparent": event.availability == .free,
+                    "isOrganizer": false, "attendees": [String](), "selfStatus": NSNull(), "recurring": event.hasRecurrenceRules,
+                    "agent": false, "nativeId": key
+                ]
+                if event.isAllDay {
+                    row["startDate"] = NoteTodo.today(start)
+                    row["endDate"] = NoteTodo.today(end)
+                }
+                rows.append(row)
+            }
+            guard let data = try? JSONSerialization.data(withJSONObject: rows) else { return "[]" }
+            return String(decoding: data, as: UTF8.self)
+        }
+
         init(_ parent: WebScreenWebView) {
             self.parent = parent
             super.init()
@@ -205,6 +242,11 @@ struct WebScreenWebView: UIViewRepresentable {
                 let method = body["method"] as? String ?? "GET", path = body["path"] as? String ?? ""
                 let text = body["body"] as? String, base64 = body["base64"] as? String
                 let contentType = body["contentType"] as? String
+                if parent.path == "/plan/calendar", method == "GET", path.hasPrefix("/notes/_system-events?") {
+                    let result = Self.systemEvents(path)
+                    page.call("apiReply", id, 200, result, false)
+                    return
+                }
                 if parent.path.hasPrefix("/note-writing?"), method == "PUT", path.hasPrefix("/notes/blob?") {
                     guard let file = URLComponents(string: path)?.queryItems?.first(where: { $0.name == "path" })?.value,
                           let document = URLComponents(string: parent.path)?.queryItems?.first(where: { $0.name == "path" })?.value,
