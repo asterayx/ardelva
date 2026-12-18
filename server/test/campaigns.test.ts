@@ -160,6 +160,9 @@ test("Smartlead 导入区别于已发送，回调须验签并绑定活动与地�
   assert.equal(c.details(id)[0].state, "imported");
   assert.equal(c.details(id)[0].sent, null);
   const r = requests[0];
+  assert.equal(r.method, "POST");
+  assert.equal(r.url, "https://server.smartlead.ai/api/v1/campaigns/241/leads");
+  assert.equal(r.redirect, "error");
   assert.equal(r.headers.get("X-API-Key"), smart.password);
   assert.match((await r.json()).lead_list[0].custom_fields.ardelva_body, /&lt;script&gt;/);
   const event = (campaign_id: number, valid = true) => {
@@ -545,4 +548,16 @@ test("正文链接排除中英文标点，保留 URL 中配对括号和转义", 
   assert.match(html, /demo">https:\/\/example.org\/demo<\/a>，欢迎回复。/);
   assert.ok(html.includes('href="https://example.org/wiki/A(b)"'));
   assert.ok(html.includes('href="https://a.test/?x=1&amp;y=2"'));
+});
+
+test("网址后紧接汉字、引号或全角符号时，链接与正文分开", () => {
+  for (const suffix of ["欢迎回复", "」结束", "』详情", "…更多", "～请查收", "✨<内容>"]) {
+    const url = "https://example.com/demo";
+    assert.equal(
+      htmlBody("详情见" + url + suffix),
+      '详情见<a href="' + url + '">' + url + "</a>" + suffix.replace("<", "&lt;").replace(">", "&gt;"),
+    );
+  }
+  const encoded = "https://example.com/%E4%B8%AD%E6%96%87";
+  assert.equal(htmlBody(encoded + "详情"), '<a href="' + encoded + '">' + encoded + "</a>详情");
 });

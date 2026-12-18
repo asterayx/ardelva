@@ -1,3 +1,4 @@
+import { smartleadCampaign } from "./smartlead";
 import { AwsClient } from "aws4fetch";
 import { bytesToBase64 } from "../secure";
 import type { Sender, Letter } from "./campaignTypes";
@@ -37,8 +38,9 @@ const escape = (s: string) =>
 
 // Only literal HTTP(S) URLs become links. Treat all pasted markup as text.
 export function htmlBody(body: string) {
+  // Stop before adjacent prose in CJK text. Non-ASCII URL components must be percent-encoded.
   return body
-    .split(/(https?:\/\/[^\s<>"'，。！？、；：（）【】《》“”‘’]+)/gi)
+    .split(/(https?:\/\/[a-z0-9._~:/?#\[\]@!$&()*+,;=%-]+)/gi)
     .map((part, index) => {
       const label = escape(part);
       if (index % 2) {
@@ -201,10 +203,12 @@ export async function deliver(
   };
   if (s.channel === "smartlead") {
     // An existing, user-configured campaign owns the sequence and opt-out.
-    const res = await send(
-      "https://server.smartlead.ai/api/v1/campaigns/" + s.campaign + "/leads",
-      post(
-        {
+    const res = await smartleadCampaign(
+      s.campaign,
+      secret.password,
+      {
+        path: "/leads",
+        body: {
           lead_list: [
             { email: m.email, custom_fields: { ardelva_subject: m.subject, ardelva_body: htmlBody(m.body) } },
           ],
@@ -214,8 +218,8 @@ export async function deliver(
             ignore_unsubscribe_list: false,
           },
         },
-        { "X-API-Key": secret.password },
-      ),
+      },
+      send,
     );
     const result = await read(res);
     if (result.upload_count === 0) throw new RecipientRejected("Smartlead");

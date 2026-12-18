@@ -37,7 +37,8 @@ export async function verifySes(candidate: string | null, secret: string) {
   if (!candidate || !secret) return false;
   const hash = (value: string) => crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
   const [a, b] = await Promise.all([hash(candidate), hash(secret)]);
-  if (crypto.subtle.timingSafeEqual) return crypto.subtle.timingSafeEqual(a, b);
+  if ("timingSafeEqual" in crypto.subtle && typeof crypto.subtle.timingSafeEqual === "function")
+    return crypto.subtle.timingSafeEqual(a, b);
   // Node Web Crypto lacks the Workers extension. Always compare all 32 bytes.
   const x = new Uint8Array(a),
     y = new Uint8Array(b);
