@@ -29,3 +29,14 @@
 录音和语音转写（需要 Mac 录音助手或麦克风）、Python 沙盒（本机没有 Docker）、真实 Gmail 和手机推送、真实发信、运行统计（新环境只有一天的模拟数据，不具代表性）。
 
 `07-private/4-install-terminal.png` 的每一行都来自 `server/selfhost/install.sh` 及其调用的检查脚本的真实输出，构建日志折叠成一行；访问令牌和发布目录后缀是随机占位。
+
+## 导出 PowerPoint 后放回录屏
+
+幻灯片导出 PowerPoint 或 PDF 时，录屏会变成封面图片。需要能播放的 PowerPoint 时，在仓库根目录运行：
+
+```bash
+pip install python-pptx
+python3 docs/product/media/put_videos.py 导出的.pptx 带录屏.pptx
+```
+
+脚本按图片的替代文字（「录屏：…」）或页面上的「场景X · 实际操作」找到七个演示页，把封面图换成对应的 `anim.mp4`（封面图留作预览帧），放映时点击播放。也可以直接在网页上放映，或者导出 HTML，录屏会自动循环播放。
