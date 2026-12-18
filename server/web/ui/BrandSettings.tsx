@@ -62,7 +62,7 @@ export function BrandSection() {
           <option value="none">{t("不使用品牌")}</option>
         </select>
       </label>
-      <p className="cal-hint">{t("选择后自动保存。个人文档和品牌技能优先使用默认模板，企业文档遵循所属组织的品牌规则。")}</p>
+      <p className="cal-hint">{t("选择后自动保存。个人文档和品牌技能优先使用默认模板；选「自动」时用个人品牌，没有开启个人品牌时用所在组织发布的品牌（只有一个组织的品牌可用时）。企业文档遵循所属组织的品牌规则。")}</p>
       {orgs.length>0 && <label className="field"><span>{t("查看或管理品牌")}</span>
         <select className="select" value={org} disabled={busy || dirty} onChange={e=>setOrg(e.target.value)}>
           <option value="">{t("个人品牌")}</option>

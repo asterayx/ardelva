@@ -29,6 +29,24 @@ test("enterprise policies stay within the owning organization",()=>{
   assert.equal(selectBrand(settings,org,{...pub,required:true},"none").id,org);
   assert.equal(selectBrand(settings,"",{...pub,required:true}).id,"personal");
 });
+test("auto mode uses the only published organization brand for personal documents",()=>{
+  assert.equal(selectBrand({brand},"",pub,undefined,false,org).id,org);
+  assert.equal(selectBrand({},"",pub,undefined,false,org).brand?.company,"企业");
+  // The brand skill keeps using filled-in personal details, and falls back to the organization without them.
+  assert.equal(selectBrand({brand},"",pub,undefined,true,org).id,"personal");
+  assert.equal(selectBrand({},"",pub,undefined,true,org).id,org);
+  // An enabled personal brand stays ahead of the organization brand.
+  assert.equal(selectBrand({brand:{...brand,enabled:true}},"",pub,undefined,false,org).id,"personal");
+  // Unusable publications and explicit choices never fall back to an organization.
+  assert.equal(selectBrand({brand},"",{...pub,allowPersonal:false},undefined,false,org).brand,null);
+  assert.equal(selectBrand({brand},"",{...pub,brand:normalizeBrand({company:"企业",enabled:false})},undefined,false,org).brand,null);
+  assert.equal(selectBrand({brand},"",{...pub,rev:0},undefined,false,org).brand,null);
+  assert.equal(selectBrand({brand,defaultBrand:"none"},"",pub,undefined,false,org).brand,null);
+  assert.equal(selectBrand({brand,defaultBrand:"personal"},"",pub,undefined,false,org).id,"personal");
+  assert.equal(selectBrand({brand},"",pub,"none",false,org).brand,null);
+  // Without a single candidate, auto mode keeps the previous behavior.
+  assert.equal(selectBrand({brand},"",pub).brand,null);
+});
 test("common-space guideline placeholders and paired lines",()=>{
   const r=importBrandPage("- 公司全称：待填写\n- 主色 / 辅色（HEX）：#123456 / #abcdef\n- 标题 / 正文字体：Georgia / Calibri");
   assert.equal(r?.company,undefined);
