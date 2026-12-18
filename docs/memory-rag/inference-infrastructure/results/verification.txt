@@ -1,0 +1,25 @@
+$ node --test server/test/mrag-inference/plan.test.mjs
+✔ matrix is complete, accounts for serial calls, and preserves recovery ordering (4.990817ms)
+✔ fixture mapping covers each synthetic identity and question once per stage (0.57071ms)
+✔ offline entry point rejects live flags and endpoints (143.84086ms)
+ℹ tests 3
+ℹ suites 0
+ℹ pass 3
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 261.400022
+
+
+$ python -B -m unittest discover -s server/test/mrag-inference -p test_*.py
+
+..
+----------------------------------------------------------------------
+Ran 2 tests in 0.000s
+
+OK
+
+Existing gateway-pairs reproduction: exact match; original verdict assertions passed.
+Offline plan: exact reproduction; 120 cells, 18000 nominal model calls, 6000 controls, none executed.
+Sanitization pattern scan, JSON parse and relative Markdown link checks: passed; manual scope review completed.

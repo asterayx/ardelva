@@ -1,0 +1,1819 @@
+{
+  "schema": "inference-plan-v1",
+  "mode": "offline-plan",
+  "liveAuthorized": false,
+  "fixture": "server/test/mrag-live/synthetic.json",
+  "fixtureSha256": "58cd24b1fe734d7f3b55982e6681d3d0376a64247b7f89307fbe481046e13834",
+  "fixtureUsers": 50,
+  "fixtureQuestions": 100,
+  "sequencing": "Each route/scenario independently: baseline, normal, peak, burst, immediate recovery.",
+  "inputMapping": "Within each stage: user=index%50; question=floor(index/50); index=0..99.",
+  "mixedMeaning": "Concurrent workflows; embedding then rerank then LLM per workflow. Not three independent concurrency ceilings.",
+  "cells": [
+    {
+      "route": "A",
+      "scenario": "embedding",
+      "phase": "baseline",
+      "concurrency": 1,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 100,
+      "modelCalls": 100,
+      "operations": [
+        "embedding"
+      ],
+      "ready": false
+    },
+    {
+      "route": "A",
+      "scenario": "embedding",
+      "phase": "normal",
+      "concurrency": 10,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 10,
+      "modelCalls": 100,
+      "operations": [
+        "embedding"
+      ],
+      "ready": false
+    },
+    {
+      "route": "A",
+      "scenario": "embedding",
+      "phase": "peak",
+      "concurrency": 20,
+      "retrievalTargetMs": 300,
+      "samples": 100,
+      "batches": 5,
+      "modelCalls": 100,
+      "operations": [
+        "embedding"
+      ],
+      "ready": false
+    },
+    {
+      "route": "A",
+      "scenario": "embedding",
+      "phase": "burst",
+      "concurrency": 50,
+      "retrievalTargetMs": 1000,
+      "samples": 100,
+      "batches": 2,
+      "modelCalls": 100,
+      "operations": [
+        "embedding"
+      ],
+      "ready": false
+    },
+    {
+      "route": "A",
+      "scenario": "embedding",
+      "phase": "recovery",
+      "concurrency": 10,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 10,
+      "modelCalls": 100,
+      "operations": [
+        "embedding"
+      ],
+      "ready": false
+    },
+    {
+      "route": "A",
+      "scenario": "rerank",
+      "phase": "baseline",
+      "concurrency": 1,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 100,
+      "modelCalls": 100,
+      "operations": [
+        "rerank"
+      ],
+      "ready": false
+    },
+    {
+      "route": "A",
+      "scenario": "rerank",
+      "phase": "normal",
+      "concurrency": 10,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 10,
+      "modelCalls": 100,
+      "operations": [
+        "rerank"
+      ],
+      "ready": false
+    },
+    {
+      "route": "A",
+      "scenario": "rerank",
+      "phase": "peak",
+      "concurrency": 20,
+      "retrievalTargetMs": 300,
+      "samples": 100,
+      "batches": 5,
+      "modelCalls": 100,
+      "operations": [
+        "rerank"
+      ],
+      "ready": false
+    },
+    {
+      "route": "A",
+      "scenario": "rerank",
+      "phase": "burst",
+      "concurrency": 50,
+      "retrievalTargetMs": 1000,
+      "samples": 100,
+      "batches": 2,
+      "modelCalls": 100,
+      "operations": [
+        "rerank"
+      ],
+      "ready": false
+    },
+    {
+      "route": "A",
+      "scenario": "rerank",
+      "phase": "recovery",
+      "concurrency": 10,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 10,
+      "modelCalls": 100,
+      "operations": [
+        "rerank"
+      ],
+      "ready": false
+    },
+    {
+      "route": "A",
+      "scenario": "llm",
+      "phase": "baseline",
+      "concurrency": 1,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 100,
+      "modelCalls": 100,
+      "operations": [
+        "llm"
+      ],
+      "ready": false
+    },
+    {
+      "route": "A",
+      "scenario": "llm",
+      "phase": "normal",
+      "concurrency": 10,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 10,
+      "modelCalls": 100,
+      "operations": [
+        "llm"
+      ],
+      "ready": false
+    },
+    {
+      "route": "A",
+      "scenario": "llm",
+      "phase": "peak",
+      "concurrency": 20,
+      "retrievalTargetMs": 300,
+      "samples": 100,
+      "batches": 5,
+      "modelCalls": 100,
+      "operations": [
+        "llm"
+      ],
+      "ready": false
+    },
+    {
+      "route": "A",
+      "scenario": "llm",
+      "phase": "burst",
+      "concurrency": 50,
+      "retrievalTargetMs": 1000,
+      "samples": 100,
+      "batches": 2,
+      "modelCalls": 100,
+      "operations": [
+        "llm"
+      ],
+      "ready": false
+    },
+    {
+      "route": "A",
+      "scenario": "llm",
+      "phase": "recovery",
+      "concurrency": 10,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 10,
+      "modelCalls": 100,
+      "operations": [
+        "llm"
+      ],
+      "ready": false
+    },
+    {
+      "route": "A",
+      "scenario": "asr",
+      "phase": "baseline",
+      "concurrency": 1,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 100,
+      "modelCalls": 100,
+      "operations": [
+        "asr"
+      ],
+      "ready": false
+    },
+    {
+      "route": "A",
+      "scenario": "asr",
+      "phase": "normal",
+      "concurrency": 10,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 10,
+      "modelCalls": 100,
+      "operations": [
+        "asr"
+      ],
+      "ready": false
+    },
+    {
+      "route": "A",
+      "scenario": "asr",
+      "phase": "peak",
+      "concurrency": 20,
+      "retrievalTargetMs": 300,
+      "samples": 100,
+      "batches": 5,
+      "modelCalls": 100,
+      "operations": [
+        "asr"
+      ],
+      "ready": false
+    },
+    {
+      "route": "A",
+      "scenario": "asr",
+      "phase": "burst",
+      "concurrency": 50,
+      "retrievalTargetMs": 1000,
+      "samples": 100,
+      "batches": 2,
+      "modelCalls": 100,
+      "operations": [
+        "asr"
+      ],
+      "ready": false
+    },
+    {
+      "route": "A",
+      "scenario": "asr",
+      "phase": "recovery",
+      "concurrency": 10,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 10,
+      "modelCalls": 100,
+      "operations": [
+        "asr"
+      ],
+      "ready": false
+    },
+    {
+      "route": "A",
+      "scenario": "serial",
+      "phase": "baseline",
+      "concurrency": 1,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 100,
+      "modelCalls": 200,
+      "operations": [
+        "embedding",
+        "rerank"
+      ],
+      "ready": false
+    },
+    {
+      "route": "A",
+      "scenario": "serial",
+      "phase": "normal",
+      "concurrency": 10,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 10,
+      "modelCalls": 200,
+      "operations": [
+        "embedding",
+        "rerank"
+      ],
+      "ready": false
+    },
+    {
+      "route": "A",
+      "scenario": "serial",
+      "phase": "peak",
+      "concurrency": 20,
+      "retrievalTargetMs": 300,
+      "samples": 100,
+      "batches": 5,
+      "modelCalls": 200,
+      "operations": [
+        "embedding",
+        "rerank"
+      ],
+      "ready": false
+    },
+    {
+      "route": "A",
+      "scenario": "serial",
+      "phase": "burst",
+      "concurrency": 50,
+      "retrievalTargetMs": 1000,
+      "samples": 100,
+      "batches": 2,
+      "modelCalls": 200,
+      "operations": [
+        "embedding",
+        "rerank"
+      ],
+      "ready": false
+    },
+    {
+      "route": "A",
+      "scenario": "serial",
+      "phase": "recovery",
+      "concurrency": 10,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 10,
+      "modelCalls": 200,
+      "operations": [
+        "embedding",
+        "rerank"
+      ],
+      "ready": false
+    },
+    {
+      "route": "A",
+      "scenario": "mixed",
+      "phase": "baseline",
+      "concurrency": 1,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 100,
+      "modelCalls": 300,
+      "operations": [
+        "embedding",
+        "rerank",
+        "llm"
+      ],
+      "ready": false
+    },
+    {
+      "route": "A",
+      "scenario": "mixed",
+      "phase": "normal",
+      "concurrency": 10,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 10,
+      "modelCalls": 300,
+      "operations": [
+        "embedding",
+        "rerank",
+        "llm"
+      ],
+      "ready": false
+    },
+    {
+      "route": "A",
+      "scenario": "mixed",
+      "phase": "peak",
+      "concurrency": 20,
+      "retrievalTargetMs": 300,
+      "samples": 100,
+      "batches": 5,
+      "modelCalls": 300,
+      "operations": [
+        "embedding",
+        "rerank",
+        "llm"
+      ],
+      "ready": false
+    },
+    {
+      "route": "A",
+      "scenario": "mixed",
+      "phase": "burst",
+      "concurrency": 50,
+      "retrievalTargetMs": 1000,
+      "samples": 100,
+      "batches": 2,
+      "modelCalls": 300,
+      "operations": [
+        "embedding",
+        "rerank",
+        "llm"
+      ],
+      "ready": false
+    },
+    {
+      "route": "A",
+      "scenario": "mixed",
+      "phase": "recovery",
+      "concurrency": 10,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 10,
+      "modelCalls": 300,
+      "operations": [
+        "embedding",
+        "rerank",
+        "llm"
+      ],
+      "ready": false
+    },
+    {
+      "route": "B",
+      "scenario": "embedding",
+      "phase": "baseline",
+      "concurrency": 1,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 100,
+      "modelCalls": 100,
+      "operations": [
+        "embedding"
+      ],
+      "ready": false
+    },
+    {
+      "route": "B",
+      "scenario": "embedding",
+      "phase": "normal",
+      "concurrency": 10,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 10,
+      "modelCalls": 100,
+      "operations": [
+        "embedding"
+      ],
+      "ready": false
+    },
+    {
+      "route": "B",
+      "scenario": "embedding",
+      "phase": "peak",
+      "concurrency": 20,
+      "retrievalTargetMs": 300,
+      "samples": 100,
+      "batches": 5,
+      "modelCalls": 100,
+      "operations": [
+        "embedding"
+      ],
+      "ready": false
+    },
+    {
+      "route": "B",
+      "scenario": "embedding",
+      "phase": "burst",
+      "concurrency": 50,
+      "retrievalTargetMs": 1000,
+      "samples": 100,
+      "batches": 2,
+      "modelCalls": 100,
+      "operations": [
+        "embedding"
+      ],
+      "ready": false
+    },
+    {
+      "route": "B",
+      "scenario": "embedding",
+      "phase": "recovery",
+      "concurrency": 10,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 10,
+      "modelCalls": 100,
+      "operations": [
+        "embedding"
+      ],
+      "ready": false
+    },
+    {
+      "route": "B",
+      "scenario": "rerank",
+      "phase": "baseline",
+      "concurrency": 1,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 100,
+      "modelCalls": 100,
+      "operations": [
+        "rerank"
+      ],
+      "ready": false
+    },
+    {
+      "route": "B",
+      "scenario": "rerank",
+      "phase": "normal",
+      "concurrency": 10,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 10,
+      "modelCalls": 100,
+      "operations": [
+        "rerank"
+      ],
+      "ready": false
+    },
+    {
+      "route": "B",
+      "scenario": "rerank",
+      "phase": "peak",
+      "concurrency": 20,
+      "retrievalTargetMs": 300,
+      "samples": 100,
+      "batches": 5,
+      "modelCalls": 100,
+      "operations": [
+        "rerank"
+      ],
+      "ready": false
+    },
+    {
+      "route": "B",
+      "scenario": "rerank",
+      "phase": "burst",
+      "concurrency": 50,
+      "retrievalTargetMs": 1000,
+      "samples": 100,
+      "batches": 2,
+      "modelCalls": 100,
+      "operations": [
+        "rerank"
+      ],
+      "ready": false
+    },
+    {
+      "route": "B",
+      "scenario": "rerank",
+      "phase": "recovery",
+      "concurrency": 10,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 10,
+      "modelCalls": 100,
+      "operations": [
+        "rerank"
+      ],
+      "ready": false
+    },
+    {
+      "route": "B",
+      "scenario": "llm",
+      "phase": "baseline",
+      "concurrency": 1,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 100,
+      "modelCalls": 100,
+      "operations": [
+        "llm"
+      ],
+      "ready": false
+    },
+    {
+      "route": "B",
+      "scenario": "llm",
+      "phase": "normal",
+      "concurrency": 10,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 10,
+      "modelCalls": 100,
+      "operations": [
+        "llm"
+      ],
+      "ready": false
+    },
+    {
+      "route": "B",
+      "scenario": "llm",
+      "phase": "peak",
+      "concurrency": 20,
+      "retrievalTargetMs": 300,
+      "samples": 100,
+      "batches": 5,
+      "modelCalls": 100,
+      "operations": [
+        "llm"
+      ],
+      "ready": false
+    },
+    {
+      "route": "B",
+      "scenario": "llm",
+      "phase": "burst",
+      "concurrency": 50,
+      "retrievalTargetMs": 1000,
+      "samples": 100,
+      "batches": 2,
+      "modelCalls": 100,
+      "operations": [
+        "llm"
+      ],
+      "ready": false
+    },
+    {
+      "route": "B",
+      "scenario": "llm",
+      "phase": "recovery",
+      "concurrency": 10,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 10,
+      "modelCalls": 100,
+      "operations": [
+        "llm"
+      ],
+      "ready": false
+    },
+    {
+      "route": "B",
+      "scenario": "asr",
+      "phase": "baseline",
+      "concurrency": 1,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 100,
+      "modelCalls": 100,
+      "operations": [
+        "asr"
+      ],
+      "ready": false
+    },
+    {
+      "route": "B",
+      "scenario": "asr",
+      "phase": "normal",
+      "concurrency": 10,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 10,
+      "modelCalls": 100,
+      "operations": [
+        "asr"
+      ],
+      "ready": false
+    },
+    {
+      "route": "B",
+      "scenario": "asr",
+      "phase": "peak",
+      "concurrency": 20,
+      "retrievalTargetMs": 300,
+      "samples": 100,
+      "batches": 5,
+      "modelCalls": 100,
+      "operations": [
+        "asr"
+      ],
+      "ready": false
+    },
+    {
+      "route": "B",
+      "scenario": "asr",
+      "phase": "burst",
+      "concurrency": 50,
+      "retrievalTargetMs": 1000,
+      "samples": 100,
+      "batches": 2,
+      "modelCalls": 100,
+      "operations": [
+        "asr"
+      ],
+      "ready": false
+    },
+    {
+      "route": "B",
+      "scenario": "asr",
+      "phase": "recovery",
+      "concurrency": 10,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 10,
+      "modelCalls": 100,
+      "operations": [
+        "asr"
+      ],
+      "ready": false
+    },
+    {
+      "route": "B",
+      "scenario": "serial",
+      "phase": "baseline",
+      "concurrency": 1,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 100,
+      "modelCalls": 200,
+      "operations": [
+        "embedding",
+        "rerank"
+      ],
+      "ready": false
+    },
+    {
+      "route": "B",
+      "scenario": "serial",
+      "phase": "normal",
+      "concurrency": 10,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 10,
+      "modelCalls": 200,
+      "operations": [
+        "embedding",
+        "rerank"
+      ],
+      "ready": false
+    },
+    {
+      "route": "B",
+      "scenario": "serial",
+      "phase": "peak",
+      "concurrency": 20,
+      "retrievalTargetMs": 300,
+      "samples": 100,
+      "batches": 5,
+      "modelCalls": 200,
+      "operations": [
+        "embedding",
+        "rerank"
+      ],
+      "ready": false
+    },
+    {
+      "route": "B",
+      "scenario": "serial",
+      "phase": "burst",
+      "concurrency": 50,
+      "retrievalTargetMs": 1000,
+      "samples": 100,
+      "batches": 2,
+      "modelCalls": 200,
+      "operations": [
+        "embedding",
+        "rerank"
+      ],
+      "ready": false
+    },
+    {
+      "route": "B",
+      "scenario": "serial",
+      "phase": "recovery",
+      "concurrency": 10,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 10,
+      "modelCalls": 200,
+      "operations": [
+        "embedding",
+        "rerank"
+      ],
+      "ready": false
+    },
+    {
+      "route": "B",
+      "scenario": "mixed",
+      "phase": "baseline",
+      "concurrency": 1,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 100,
+      "modelCalls": 300,
+      "operations": [
+        "embedding",
+        "rerank",
+        "llm"
+      ],
+      "ready": false
+    },
+    {
+      "route": "B",
+      "scenario": "mixed",
+      "phase": "normal",
+      "concurrency": 10,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 10,
+      "modelCalls": 300,
+      "operations": [
+        "embedding",
+        "rerank",
+        "llm"
+      ],
+      "ready": false
+    },
+    {
+      "route": "B",
+      "scenario": "mixed",
+      "phase": "peak",
+      "concurrency": 20,
+      "retrievalTargetMs": 300,
+      "samples": 100,
+      "batches": 5,
+      "modelCalls": 300,
+      "operations": [
+        "embedding",
+        "rerank",
+        "llm"
+      ],
+      "ready": false
+    },
+    {
+      "route": "B",
+      "scenario": "mixed",
+      "phase": "burst",
+      "concurrency": 50,
+      "retrievalTargetMs": 1000,
+      "samples": 100,
+      "batches": 2,
+      "modelCalls": 300,
+      "operations": [
+        "embedding",
+        "rerank",
+        "llm"
+      ],
+      "ready": false
+    },
+    {
+      "route": "B",
+      "scenario": "mixed",
+      "phase": "recovery",
+      "concurrency": 10,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 10,
+      "modelCalls": 300,
+      "operations": [
+        "embedding",
+        "rerank",
+        "llm"
+      ],
+      "ready": false
+    },
+    {
+      "route": "C",
+      "scenario": "embedding",
+      "phase": "baseline",
+      "concurrency": 1,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 100,
+      "modelCalls": 100,
+      "operations": [
+        "embedding"
+      ],
+      "ready": false
+    },
+    {
+      "route": "C",
+      "scenario": "embedding",
+      "phase": "normal",
+      "concurrency": 10,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 10,
+      "modelCalls": 100,
+      "operations": [
+        "embedding"
+      ],
+      "ready": false
+    },
+    {
+      "route": "C",
+      "scenario": "embedding",
+      "phase": "peak",
+      "concurrency": 20,
+      "retrievalTargetMs": 300,
+      "samples": 100,
+      "batches": 5,
+      "modelCalls": 100,
+      "operations": [
+        "embedding"
+      ],
+      "ready": false
+    },
+    {
+      "route": "C",
+      "scenario": "embedding",
+      "phase": "burst",
+      "concurrency": 50,
+      "retrievalTargetMs": 1000,
+      "samples": 100,
+      "batches": 2,
+      "modelCalls": 100,
+      "operations": [
+        "embedding"
+      ],
+      "ready": false
+    },
+    {
+      "route": "C",
+      "scenario": "embedding",
+      "phase": "recovery",
+      "concurrency": 10,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 10,
+      "modelCalls": 100,
+      "operations": [
+        "embedding"
+      ],
+      "ready": false
+    },
+    {
+      "route": "C",
+      "scenario": "rerank",
+      "phase": "baseline",
+      "concurrency": 1,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 100,
+      "modelCalls": 100,
+      "operations": [
+        "rerank"
+      ],
+      "ready": false
+    },
+    {
+      "route": "C",
+      "scenario": "rerank",
+      "phase": "normal",
+      "concurrency": 10,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 10,
+      "modelCalls": 100,
+      "operations": [
+        "rerank"
+      ],
+      "ready": false
+    },
+    {
+      "route": "C",
+      "scenario": "rerank",
+      "phase": "peak",
+      "concurrency": 20,
+      "retrievalTargetMs": 300,
+      "samples": 100,
+      "batches": 5,
+      "modelCalls": 100,
+      "operations": [
+        "rerank"
+      ],
+      "ready": false
+    },
+    {
+      "route": "C",
+      "scenario": "rerank",
+      "phase": "burst",
+      "concurrency": 50,
+      "retrievalTargetMs": 1000,
+      "samples": 100,
+      "batches": 2,
+      "modelCalls": 100,
+      "operations": [
+        "rerank"
+      ],
+      "ready": false
+    },
+    {
+      "route": "C",
+      "scenario": "rerank",
+      "phase": "recovery",
+      "concurrency": 10,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 10,
+      "modelCalls": 100,
+      "operations": [
+        "rerank"
+      ],
+      "ready": false
+    },
+    {
+      "route": "C",
+      "scenario": "llm",
+      "phase": "baseline",
+      "concurrency": 1,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 100,
+      "modelCalls": 100,
+      "operations": [
+        "llm"
+      ],
+      "ready": false
+    },
+    {
+      "route": "C",
+      "scenario": "llm",
+      "phase": "normal",
+      "concurrency": 10,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 10,
+      "modelCalls": 100,
+      "operations": [
+        "llm"
+      ],
+      "ready": false
+    },
+    {
+      "route": "C",
+      "scenario": "llm",
+      "phase": "peak",
+      "concurrency": 20,
+      "retrievalTargetMs": 300,
+      "samples": 100,
+      "batches": 5,
+      "modelCalls": 100,
+      "operations": [
+        "llm"
+      ],
+      "ready": false
+    },
+    {
+      "route": "C",
+      "scenario": "llm",
+      "phase": "burst",
+      "concurrency": 50,
+      "retrievalTargetMs": 1000,
+      "samples": 100,
+      "batches": 2,
+      "modelCalls": 100,
+      "operations": [
+        "llm"
+      ],
+      "ready": false
+    },
+    {
+      "route": "C",
+      "scenario": "llm",
+      "phase": "recovery",
+      "concurrency": 10,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 10,
+      "modelCalls": 100,
+      "operations": [
+        "llm"
+      ],
+      "ready": false
+    },
+    {
+      "route": "C",
+      "scenario": "asr",
+      "phase": "baseline",
+      "concurrency": 1,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 100,
+      "modelCalls": 100,
+      "operations": [
+        "asr"
+      ],
+      "ready": false
+    },
+    {
+      "route": "C",
+      "scenario": "asr",
+      "phase": "normal",
+      "concurrency": 10,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 10,
+      "modelCalls": 100,
+      "operations": [
+        "asr"
+      ],
+      "ready": false
+    },
+    {
+      "route": "C",
+      "scenario": "asr",
+      "phase": "peak",
+      "concurrency": 20,
+      "retrievalTargetMs": 300,
+      "samples": 100,
+      "batches": 5,
+      "modelCalls": 100,
+      "operations": [
+        "asr"
+      ],
+      "ready": false
+    },
+    {
+      "route": "C",
+      "scenario": "asr",
+      "phase": "burst",
+      "concurrency": 50,
+      "retrievalTargetMs": 1000,
+      "samples": 100,
+      "batches": 2,
+      "modelCalls": 100,
+      "operations": [
+        "asr"
+      ],
+      "ready": false
+    },
+    {
+      "route": "C",
+      "scenario": "asr",
+      "phase": "recovery",
+      "concurrency": 10,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 10,
+      "modelCalls": 100,
+      "operations": [
+        "asr"
+      ],
+      "ready": false
+    },
+    {
+      "route": "C",
+      "scenario": "serial",
+      "phase": "baseline",
+      "concurrency": 1,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 100,
+      "modelCalls": 200,
+      "operations": [
+        "embedding",
+        "rerank"
+      ],
+      "ready": false
+    },
+    {
+      "route": "C",
+      "scenario": "serial",
+      "phase": "normal",
+      "concurrency": 10,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 10,
+      "modelCalls": 200,
+      "operations": [
+        "embedding",
+        "rerank"
+      ],
+      "ready": false
+    },
+    {
+      "route": "C",
+      "scenario": "serial",
+      "phase": "peak",
+      "concurrency": 20,
+      "retrievalTargetMs": 300,
+      "samples": 100,
+      "batches": 5,
+      "modelCalls": 200,
+      "operations": [
+        "embedding",
+        "rerank"
+      ],
+      "ready": false
+    },
+    {
+      "route": "C",
+      "scenario": "serial",
+      "phase": "burst",
+      "concurrency": 50,
+      "retrievalTargetMs": 1000,
+      "samples": 100,
+      "batches": 2,
+      "modelCalls": 200,
+      "operations": [
+        "embedding",
+        "rerank"
+      ],
+      "ready": false
+    },
+    {
+      "route": "C",
+      "scenario": "serial",
+      "phase": "recovery",
+      "concurrency": 10,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 10,
+      "modelCalls": 200,
+      "operations": [
+        "embedding",
+        "rerank"
+      ],
+      "ready": false
+    },
+    {
+      "route": "C",
+      "scenario": "mixed",
+      "phase": "baseline",
+      "concurrency": 1,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 100,
+      "modelCalls": 300,
+      "operations": [
+        "embedding",
+        "rerank",
+        "llm"
+      ],
+      "ready": false
+    },
+    {
+      "route": "C",
+      "scenario": "mixed",
+      "phase": "normal",
+      "concurrency": 10,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 10,
+      "modelCalls": 300,
+      "operations": [
+        "embedding",
+        "rerank",
+        "llm"
+      ],
+      "ready": false
+    },
+    {
+      "route": "C",
+      "scenario": "mixed",
+      "phase": "peak",
+      "concurrency": 20,
+      "retrievalTargetMs": 300,
+      "samples": 100,
+      "batches": 5,
+      "modelCalls": 300,
+      "operations": [
+        "embedding",
+        "rerank",
+        "llm"
+      ],
+      "ready": false
+    },
+    {
+      "route": "C",
+      "scenario": "mixed",
+      "phase": "burst",
+      "concurrency": 50,
+      "retrievalTargetMs": 1000,
+      "samples": 100,
+      "batches": 2,
+      "modelCalls": 300,
+      "operations": [
+        "embedding",
+        "rerank",
+        "llm"
+      ],
+      "ready": false
+    },
+    {
+      "route": "C",
+      "scenario": "mixed",
+      "phase": "recovery",
+      "concurrency": 10,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 10,
+      "modelCalls": 300,
+      "operations": [
+        "embedding",
+        "rerank",
+        "llm"
+      ],
+      "ready": false
+    },
+    {
+      "route": "D",
+      "scenario": "embedding",
+      "phase": "baseline",
+      "concurrency": 1,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 100,
+      "modelCalls": 100,
+      "operations": [
+        "embedding"
+      ],
+      "ready": false
+    },
+    {
+      "route": "D",
+      "scenario": "embedding",
+      "phase": "normal",
+      "concurrency": 10,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 10,
+      "modelCalls": 100,
+      "operations": [
+        "embedding"
+      ],
+      "ready": false
+    },
+    {
+      "route": "D",
+      "scenario": "embedding",
+      "phase": "peak",
+      "concurrency": 20,
+      "retrievalTargetMs": 300,
+      "samples": 100,
+      "batches": 5,
+      "modelCalls": 100,
+      "operations": [
+        "embedding"
+      ],
+      "ready": false
+    },
+    {
+      "route": "D",
+      "scenario": "embedding",
+      "phase": "burst",
+      "concurrency": 50,
+      "retrievalTargetMs": 1000,
+      "samples": 100,
+      "batches": 2,
+      "modelCalls": 100,
+      "operations": [
+        "embedding"
+      ],
+      "ready": false
+    },
+    {
+      "route": "D",
+      "scenario": "embedding",
+      "phase": "recovery",
+      "concurrency": 10,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 10,
+      "modelCalls": 100,
+      "operations": [
+        "embedding"
+      ],
+      "ready": false
+    },
+    {
+      "route": "D",
+      "scenario": "rerank",
+      "phase": "baseline",
+      "concurrency": 1,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 100,
+      "modelCalls": 100,
+      "operations": [
+        "rerank"
+      ],
+      "ready": false
+    },
+    {
+      "route": "D",
+      "scenario": "rerank",
+      "phase": "normal",
+      "concurrency": 10,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 10,
+      "modelCalls": 100,
+      "operations": [
+        "rerank"
+      ],
+      "ready": false
+    },
+    {
+      "route": "D",
+      "scenario": "rerank",
+      "phase": "peak",
+      "concurrency": 20,
+      "retrievalTargetMs": 300,
+      "samples": 100,
+      "batches": 5,
+      "modelCalls": 100,
+      "operations": [
+        "rerank"
+      ],
+      "ready": false
+    },
+    {
+      "route": "D",
+      "scenario": "rerank",
+      "phase": "burst",
+      "concurrency": 50,
+      "retrievalTargetMs": 1000,
+      "samples": 100,
+      "batches": 2,
+      "modelCalls": 100,
+      "operations": [
+        "rerank"
+      ],
+      "ready": false
+    },
+    {
+      "route": "D",
+      "scenario": "rerank",
+      "phase": "recovery",
+      "concurrency": 10,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 10,
+      "modelCalls": 100,
+      "operations": [
+        "rerank"
+      ],
+      "ready": false
+    },
+    {
+      "route": "D",
+      "scenario": "llm",
+      "phase": "baseline",
+      "concurrency": 1,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 100,
+      "modelCalls": 100,
+      "operations": [
+        "llm"
+      ],
+      "ready": false
+    },
+    {
+      "route": "D",
+      "scenario": "llm",
+      "phase": "normal",
+      "concurrency": 10,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 10,
+      "modelCalls": 100,
+      "operations": [
+        "llm"
+      ],
+      "ready": false
+    },
+    {
+      "route": "D",
+      "scenario": "llm",
+      "phase": "peak",
+      "concurrency": 20,
+      "retrievalTargetMs": 300,
+      "samples": 100,
+      "batches": 5,
+      "modelCalls": 100,
+      "operations": [
+        "llm"
+      ],
+      "ready": false
+    },
+    {
+      "route": "D",
+      "scenario": "llm",
+      "phase": "burst",
+      "concurrency": 50,
+      "retrievalTargetMs": 1000,
+      "samples": 100,
+      "batches": 2,
+      "modelCalls": 100,
+      "operations": [
+        "llm"
+      ],
+      "ready": false
+    },
+    {
+      "route": "D",
+      "scenario": "llm",
+      "phase": "recovery",
+      "concurrency": 10,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 10,
+      "modelCalls": 100,
+      "operations": [
+        "llm"
+      ],
+      "ready": false
+    },
+    {
+      "route": "D",
+      "scenario": "asr",
+      "phase": "baseline",
+      "concurrency": 1,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 100,
+      "modelCalls": 100,
+      "operations": [
+        "asr"
+      ],
+      "ready": false
+    },
+    {
+      "route": "D",
+      "scenario": "asr",
+      "phase": "normal",
+      "concurrency": 10,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 10,
+      "modelCalls": 100,
+      "operations": [
+        "asr"
+      ],
+      "ready": false
+    },
+    {
+      "route": "D",
+      "scenario": "asr",
+      "phase": "peak",
+      "concurrency": 20,
+      "retrievalTargetMs": 300,
+      "samples": 100,
+      "batches": 5,
+      "modelCalls": 100,
+      "operations": [
+        "asr"
+      ],
+      "ready": false
+    },
+    {
+      "route": "D",
+      "scenario": "asr",
+      "phase": "burst",
+      "concurrency": 50,
+      "retrievalTargetMs": 1000,
+      "samples": 100,
+      "batches": 2,
+      "modelCalls": 100,
+      "operations": [
+        "asr"
+      ],
+      "ready": false
+    },
+    {
+      "route": "D",
+      "scenario": "asr",
+      "phase": "recovery",
+      "concurrency": 10,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 10,
+      "modelCalls": 100,
+      "operations": [
+        "asr"
+      ],
+      "ready": false
+    },
+    {
+      "route": "D",
+      "scenario": "serial",
+      "phase": "baseline",
+      "concurrency": 1,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 100,
+      "modelCalls": 200,
+      "operations": [
+        "embedding",
+        "rerank"
+      ],
+      "ready": false
+    },
+    {
+      "route": "D",
+      "scenario": "serial",
+      "phase": "normal",
+      "concurrency": 10,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 10,
+      "modelCalls": 200,
+      "operations": [
+        "embedding",
+        "rerank"
+      ],
+      "ready": false
+    },
+    {
+      "route": "D",
+      "scenario": "serial",
+      "phase": "peak",
+      "concurrency": 20,
+      "retrievalTargetMs": 300,
+      "samples": 100,
+      "batches": 5,
+      "modelCalls": 200,
+      "operations": [
+        "embedding",
+        "rerank"
+      ],
+      "ready": false
+    },
+    {
+      "route": "D",
+      "scenario": "serial",
+      "phase": "burst",
+      "concurrency": 50,
+      "retrievalTargetMs": 1000,
+      "samples": 100,
+      "batches": 2,
+      "modelCalls": 200,
+      "operations": [
+        "embedding",
+        "rerank"
+      ],
+      "ready": false
+    },
+    {
+      "route": "D",
+      "scenario": "serial",
+      "phase": "recovery",
+      "concurrency": 10,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 10,
+      "modelCalls": 200,
+      "operations": [
+        "embedding",
+        "rerank"
+      ],
+      "ready": false
+    },
+    {
+      "route": "D",
+      "scenario": "mixed",
+      "phase": "baseline",
+      "concurrency": 1,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 100,
+      "modelCalls": 300,
+      "operations": [
+        "embedding",
+        "rerank",
+        "llm"
+      ],
+      "ready": false
+    },
+    {
+      "route": "D",
+      "scenario": "mixed",
+      "phase": "normal",
+      "concurrency": 10,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 10,
+      "modelCalls": 300,
+      "operations": [
+        "embedding",
+        "rerank",
+        "llm"
+      ],
+      "ready": false
+    },
+    {
+      "route": "D",
+      "scenario": "mixed",
+      "phase": "peak",
+      "concurrency": 20,
+      "retrievalTargetMs": 300,
+      "samples": 100,
+      "batches": 5,
+      "modelCalls": 300,
+      "operations": [
+        "embedding",
+        "rerank",
+        "llm"
+      ],
+      "ready": false
+    },
+    {
+      "route": "D",
+      "scenario": "mixed",
+      "phase": "burst",
+      "concurrency": 50,
+      "retrievalTargetMs": 1000,
+      "samples": 100,
+      "batches": 2,
+      "modelCalls": 300,
+      "operations": [
+        "embedding",
+        "rerank",
+        "llm"
+      ],
+      "ready": false
+    },
+    {
+      "route": "D",
+      "scenario": "mixed",
+      "phase": "recovery",
+      "concurrency": 10,
+      "retrievalTargetMs": 150,
+      "samples": 100,
+      "batches": 10,
+      "modelCalls": 300,
+      "operations": [
+        "embedding",
+        "rerank",
+        "llm"
+      ],
+      "ready": false
+    }
+  ],
+  "totals": {
+    "cells": 120,
+    "workflows": 12000,
+    "modelCalls": 18000
+  },
+  "controls": {
+    "routes": [
+      "A",
+      "B",
+      "C",
+      "D"
+    ],
+    "profiles": [
+      "json-1KiB",
+      "json-32KiB",
+      "sse-8x256B"
+    ],
+    "stages": [
+      {
+        "phase": "baseline",
+        "concurrency": 1,
+        "samples": 100
+      },
+      {
+        "phase": "normal",
+        "concurrency": 10,
+        "samples": 100
+      },
+      {
+        "phase": "peak",
+        "concurrency": 20,
+        "samples": 100
+      },
+      {
+        "phase": "burst",
+        "concurrency": 50,
+        "samples": 100
+      },
+      {
+        "phase": "recovery",
+        "concurrency": 10,
+        "samples": 100
+      }
+    ],
+    "requests": 6000,
+    "modelCalls": 0,
+    "ready": false
+  },
+  "comparisonE": "Existing Demo archive only; no new Demo calls in this plan.",
+  "prerequisites": [
+    "SSH audit",
+    "business baseline and stop thresholds",
+    "ASR speech fixture and gold transcript",
+    "frozen request adapters and quality checks",
+    "reviewed monitoring and fixed-response endpoint",
+    "explicit user authorization: 可以开始压测"
+  ],
+  "excludes": [
+    "warmup",
+    "extra repetitions",
+    "quality regression",
+    "new E run",
+    "long-context variants"
+  ],
+  "warning": "Counts are estimates, not executed requests. No real-model runner is included."
+}
