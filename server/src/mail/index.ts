@@ -1,3 +1,5 @@
+import { Campaigns } from "./campaigns";
+import type { SecretBox } from "../secure";
 // 邮件待办：定时检查 Gmail / QQ / 163 / 企业邮箱等（IMAP，只读），把需要跟踪的邮件变成笔记里的待办，
 // 每条待办链到一篇详情笔记（摘要、建议回复、原邮件链接和原文）。
 // 新邮件先经规则筛掉明显的群发，再交给用户配置的模型判断；同一会话的后续邮件补进原来的详情笔记。
@@ -23,6 +25,10 @@ const byteLength = (s: string) => new TextEncoder().encode(s).byteLength;
 
 export interface MailDeps {
   sql: SqlStorage;
+  outboundBox?: Pick<SecretBox,"seal"|"open">;
+  sourceAvailable?(id: string): boolean;
+  atomic?(f:()=>void): void;
+  dispatch?: typeof fetch;
   notes: NotesService;
   connect: Connector;
   timeZone(): string;
@@ -130,14 +136,16 @@ type AccountRow = {
 const GMAIL_API_HOST = "gmail.googleapis.com";
 
 export class MailService {
+  readonly campaigns: Campaigns;
   private checking: Promise<{ todos: number; processed: number }> | null = null;
-  constructor(private d: MailDeps) {}
+  constructor(private d: MailDeps) { this.campaigns = new Campaigns(d, () => this.accounts()); }
 
   private now() { return this.d.now?.() ?? Date.now(); }
   private get sql() { return this.d.sql; }
   private rows<T>(q: string, ...a: unknown[]): T[] { return this.sql.exec(q, ...a).toArray() as T[]; }
 
   init() {
+    this.campaigns.init();
     for (const q of [
       `CREATE TABLE IF NOT EXISTS mail_accounts (
         id TEXT PRIMARY KEY, preset TEXT NOT NULL, name TEXT NOT NULL, host TEXT NOT NULL, port INTEGER NOT NULL, tls INTEGER NOT NULL,
@@ -253,6 +261,7 @@ export class MailService {
 
   async removeAccount(id: string) {
     const a = this.account(id);
+    this.campaigns.remove(id);
     this.sql.exec("DELETE FROM mail_accounts WHERE id = ?", id);
     this.sql.exec("DELETE FROM mail_items WHERE account = ?", id);
     await this.d.setSecret(`mail.${id}`, null);
@@ -266,6 +275,7 @@ export class MailService {
     email = email.toLowerCase();
     const existing = this.rows<AccountRow>("SELECT * FROM mail_accounts WHERE email = ? AND (auth = 'google' OR host = 'imap.gmail.com')", email)[0];
     if (existing) {
+      if (existing.auth !== "google") this.campaigns.remove(existing.id);
       const cursor = existing.cursor ?? existing.checked_at ?? this.now();
       this.sql.exec("UPDATE mail_accounts SET auth = 'google', preset = 'gmail', host = ?, port = 443, tls = 1, username = ?, gmail = 1, error = NULL, cursor = ?, checked_at = NULL WHERE id = ?",
         GMAIL_API_HOST, email, cursor, existing.id);
@@ -546,6 +556,7 @@ export class MailService {
 
     for (const f of msgs) {
       const m = parseMail(f.raw);
+      this.campaigns.reply(m);
       const itemId = `${a.id}:${f.gid ?? f.uid}`;
       const at = this.now();
       if (m.messageId && this.rows("SELECT 1 FROM mail_items WHERE message_id = ? AND verdict != 'failed' AND verdict != 'limit'", m.messageId).length) {
@@ -917,8 +928,8 @@ export class MailService {
       if (sub === "prefs" && m === "PUT") { this.setPrefs(await req.json()); return json({ prefs: this.prefs() }); }
       if (sub === "google" && m === "POST") {
         // 用 Google 账号连 Gmail，可以顺便连同一个账号的日历
-        const b = await req.json().catch(() => ({})) as { calendar?: boolean; hint?: string };
-        return json({ url: this.d.google.start(url.origin, objectId, b.calendar ? ["mail", "calendar"] : ["mail"], "mail", typeof b.hint === "string" ? b.hint : undefined) });
+        const b = await req.json().catch(() => ({})) as { calendar?: boolean; hint?: string; send?: boolean };
+        return json({ url: this.d.google.start(url.origin, objectId, b.send === true ? ["mail","send"] : b.calendar ? ["mail", "calendar"] : ["mail"], "mail", typeof b.hint === "string" ? b.hint : undefined) });
       }
       if (sub === "check" && m === "POST") return json(await this.checkAll(undefined, req.signal));
       return json({ error: "接口不存在" }, 404);

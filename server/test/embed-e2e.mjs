@@ -82,6 +82,30 @@ await test("阅读器：大表格先显示前 30 行，点按钮显示全部；�
   assert.ok(await e.page.$eval(".md-table tbody td", (el) => el.getBoundingClientRect().left >= 0));
   // 固定的这一列限宽：不超过屏幕的三分之一多一点
   assert.ok(await e.page.$eval(".md-table tbody td", (el) => el.getBoundingClientRect().width <= innerWidth * 0.45));
+  // 固定首帧时刻，验证时间戳倒退、相同或只够移动不足一像素时不会反向或提前停止。
+  const samples = await e.page.evaluate(([x, y]) => {
+    const table = document.querySelector(".md-table"), raf = window.requestAnimationFrame;
+    let next;
+    try {
+      performance.now = () => 100;
+      window.requestAnimationFrame = (fn) => { next = fn; return 0; };
+      return [99, 100, 100.1].map((first) => {
+        table.scrollLeft = 120;
+        window.ardelva.fling(x, y, -900);
+        return [first, 116].map((time) => {
+          const frame = next;
+          next = undefined;
+          frame?.(time);
+          return table.scrollLeft;
+        });
+      });
+    } finally {
+      delete performance.now;
+      window.requestAnimationFrame = raf;
+      table.scrollLeft = 120;
+    }
+  }, [x + w / 2, y + 60]);
+  for (const [first, second] of samples) assert.ok(first === 120 && second > first, JSON.stringify(samples));
   assert.equal(await e.call("fling", x + w / 2, y + 60, -900), true);
   await waitFor(async () => (await e.page.$eval(".md-table", (el) => el.scrollLeft)) > 160, "松手后没有再滑一段");
   assert.equal(await e.call("pan", x + w / 2, y - 12, -50), false, "不在表格上：告诉 App 没东西可滚");

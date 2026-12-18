@@ -1,3 +1,4 @@
+import { MailCampaigns } from "./MailCampaigns";
 import {TablePage, TableGrid, useGridDensity} from "./TableGrid";
 // 表格页：/tables 列出全部表格（新建、导入、回收站）；/tables/<id> 是一张表的网格。
 // 网格里点格子直接改（文字、数字、日期就地输入；单选、多选、关联弹出选择框；勾选点一下）；公式列只读。
@@ -7,7 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type
 import { createPortal } from "react-dom";
 import { Link, useLocation, useSearch } from "wouter";
 import {
-  Table2, Link2, ListFilter, ArrowUpDown, EyeOff, Eye, Plus, Trash2,
+  Mail, Table2, Link2, ListFilter, ArrowUpDown, EyeOff, Eye, Plus, Trash2,
   Ellipsis, Maximize2, Download, Upload, Search, X, Pencil, RotateCcw, ArrowUp, ArrowDown, Check, FileText, Copy, ChevronLeft, Sparkles, BarChart3, History,
 } from "lucide-react";
 import { Tables, tableHost, useTablesVersion, type CellValue, type Choice, type FormulaSuggestion, type ImportPreview, type Column, type ColumnType, type FilterOp, type LinkRef, type RowOut, type TableMeta, type TableView, type ViewFilter, type ViewSort, type RowLogEntry, type RowSuggestionView, type ChangeField } from "../lib/tables";
@@ -195,6 +196,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   const [agentReq, setAgentReq] = useState<TableAgentRequest | null>(null);
   const [addRows, setAddRows] = useState(false);
   const [shareSource, setShareSource] = useState("");
+  const [mailRows,setMailRows] = useState<RowOut[]>();
   const [chartOpen, setChartOpen] = useState(false);
   /// 修改记录：整张表的，或者只看某一行（row）
   const [history, setHistory] = useState<{ row?: string } | null>(null);
@@ -308,9 +310,15 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
     navigator.clipboard.writeText(src).then(() => toast(t("已复制，粘贴到笔记里就会显示这张表"))).catch((e) => toast(errorText(e)));
   };
 
+  const openCampaign = () => {
+    const snapshot = rows.filter(r=>selected.has(r.id));
+    if (snapshot.length!==selected.size) { toast(t("所选行已变化，请重新选择")); return; }
+    setMailRows(snapshot);
+  };
   const moreMenu = (el: HTMLElement) => {
     if (!meta || !view) return;
     ctx.open(el, [
+      ...(tableHost.agent && !auth.demoReader ? [{ label: t("邮件活动"), icon: Mail, run: openCampaign }] : []),
       ...(!auth.localLibrary && tableHost.canShare?.() !== false ? [{ label: t("链接分享"), icon: Link2, run: async () => {
         try {
           await tableSource(id, view, [], sourceSeq);
@@ -377,6 +385,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
         </span>
       } />
       {shareSource && <ShareDialog target={{ kind: "table", source: shareSource }} close={() => setShareSource("")} />}
+      {mailRows && <MailCampaigns table={meta} rows={mailRows} close={()=>setMailRows(undefined)}/>}
       <TablePage agent={tableHost.agent && <TableAgentPanel visible={agentOpen} onConsumed={() => setAgentReq(null)} sourceSeq={sourceSeq} table={meta} view={view} selected={[...selected]} onClearSelected={() => setSelected(new Set())}
         onClose={() => setAgentOpen(false)} request={agentReq} />}>
         <div className="dt-views">
@@ -406,6 +415,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
           </div>
           <span className="dt-space" />
           {density.control}
+          {tableHost.agent && !auth.demoReader && selected.size>0 && <button className="icon-btn" title={t("邮件活动")} aria-label={t("邮件活动")} onClick={openCampaign}><Mail size={16}/></button>}
           {selected.size > 0 && <button className="btn sm danger" onClick={deleteSelected}><Trash2 size={14} />{t("删除 {n} 行", { n: selected.size })}</button>}
           <button className="btn sm primary dt-add-row" onClick={addRow}><Plus size={14} />{t("新建行")}</button>
           <button className="icon-btn" onClick={() => setChartOpen(true)} aria-label={t("图表")} title={t("图表")}><BarChart3 size={16} /></button>

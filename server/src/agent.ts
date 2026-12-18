@@ -200,6 +200,7 @@ export class UserAgent extends DurableObject<Env> {
         ...(this.localLibrary ? [] : this.getTables.tools()),
         ...(this.getNotes.existing() ? this.skills.tools() : []),
         ...this.calendar.tools(), ...(this.getMail.existing()?.tools() ?? []),
+        ...(this.demoVisitor || restricted(this.store.overlay()) ? [] : this.getMail.existing()?.campaigns.tools() ?? []),
       ],
       skillsSection: async convId => (this.getNotes.existing() ? this.skills.section(this.lang) : "") + await this.companySkills.section(convId),
       beforeServerTool: (convId,name) => this.companySkills.beforeTool(convId,name),
@@ -286,6 +287,7 @@ export class UserAgent extends DurableObject<Env> {
     // 表格（结构化数据）：关联列可以指向笔记
     this.getTables = lazyToolService(() => new TablesService({
       sql: ctx.storage.sql,
+      removedTable: id => this.getMail.existing()?.campaigns.pauseTable(id),
       removedView: source => {
         for (const revoke of this.shares.removeLive(source)) {
           this.ctx.waitUntil(revoke.catch(e => console.error("share index", e)));
@@ -375,6 +377,9 @@ export class UserAgent extends DurableObject<Env> {
       }) && this.store.devices().length > 0,
     }), () => ctx.storage.sql.exec("PRAGMA table_info(cal_accounts)").toArray().length > 0);
     this.getMail = lazyService(() => new MailService({
+      sourceAvailable: id => !this.localLibrary && !!this.tables.get(id),
+      outboundBox: this.box,
+      atomic: f => ctx.storage.transactionSync(f),
       sql: ctx.storage.sql,
       notes: this.notes,
       // IMAP 走 TCP（cloudflare:sockets；私有化部署的 workerd 一样支持）
@@ -996,6 +1001,11 @@ export class UserAgent extends DurableObject<Env> {
   private async googleConnected(email: string, wanted: GoogleFeature[], granted: GoogleFeature[]): Promise<string> {
     const done: string[] = [], missing: string[] = [];
     for (const f of wanted) {
+      if (f==="send") {
+        if (granted.includes("send")) done.push("Gmail Send");
+        else missing.push("Gmail Send");
+        continue;
+      }
       // 列出的是 Google 授权页上勾选项的文字（按用户的语言显示）
       if (!granted.includes(f)) { missing.push(tr(this.lang, f === "mail" ? "查看您的电子邮件" : "查看和编辑日历")); continue; }
       done.push(trError(this.lang, f === "mail" ? await this.mail.connectGoogle(email) : await this.calendar.connectGoogle(email)));
@@ -1123,6 +1133,18 @@ export class UserAgent extends DurableObject<Env> {
       }catch(e){console.error("plan reminder",e);reminderAt=Date.now()+60000}
       const nextCal = this.getCalendar.existing()?.nextSyncAt() ?? null;
       const nextMeeting = this.getMeetings.existing()?.nextDueAt() ?? null;
+      let nextSend: number | null = null;
+      const allowed = () => this.accountConfirmed() && !this.demoVisitor && !restricted(this.store.overlay());
+      try {
+        const out = allowed() ? this.getMail.existing()?.campaigns : undefined;
+        if (out && (out.nextDue() ?? Infinity) <= Date.now()) {
+          await out.tick(10, () => allowed() && !this.pumpLoop);
+        }
+        nextSend = out?.nextDue() ?? null;
+      } catch (e) {
+        console.error("mail queue", e);
+        nextSend = Date.now() + 60_000;
+      }
       const nextMail = this.getMail.existing()?.nextCheckAt() ?? null;
       const nextMemory = this.memory.nextDueAt();
       // 整理、清理这一轮刚做过：还显示到期说明没做成（模型不可用、删除失败、节流），一小时后再试，不要每秒醒一次
@@ -1133,7 +1155,7 @@ export class UserAgent extends DurableObject<Env> {
       const nextTables = later(this.getTables.existing()?.nextPurgeAt() ?? null);
       const nextAudio = later(this.getMeetings.existing()?.nextCleanupAt() ?? null);
       if (this.store.runs().some((r) => r.state === "running")) { await this.ctx.storage.setAlarm(Date.now()); return; }
-      const due = Math.min(this.runner.nextWaitExpiry() ?? Infinity, this.demoVisitor ? this.sessions.nextExpiry() ?? Infinity : Infinity, this.usageQueue.pending() ? Date.now() + 60_000 : Infinity, nextTask ?? Infinity, nextCal ?? Infinity, reminderAt, nextMeeting ?? Infinity, nextMail ?? Infinity, nextMemory ?? Infinity, nextPdf ?? Infinity,
+      const due = Math.min(this.runner.nextWaitExpiry() ?? Infinity, this.demoVisitor ? this.sessions.nextExpiry() ?? Infinity : Infinity, this.usageQueue.pending() ? Date.now() + 60_000 : Infinity, nextTask ?? Infinity, nextCal ?? Infinity, reminderAt, nextMeeting ?? Infinity, nextMail ?? Infinity, nextSend ?? Infinity, nextMemory ?? Infinity, nextPdf ?? Infinity,
         nextMaint ?? Infinity, nextTrash ?? Infinity, nextTables ?? Infinity, nextAudio ?? Infinity, nextNoteChats ?? Infinity);
       const cur = await this.ctx.storage.getAlarm();
       if (due === Infinity) return; // 没有到期的事：不设（这期间别处设的 alarm 保留）
@@ -1329,6 +1351,13 @@ export class UserAgent extends DurableObject<Env> {
         if (!sending) this.ensureAlarm();
       }
     };
+    if (url.pathname.startsWith("/internal/outbound/")) {
+      if (!this.accountConfirmed()) return new Response(null,{status:404});
+      const service = this.getMail.existing();
+      if (!service) return new Response(null,{status:404});
+      const [, , , action, key] = url.pathname.split("/");
+      return service.campaigns.callback(req,action,key).catch(()=>new Response(null,{status:400}));
+    }
     // 会话请求等校验通过后再安排维护；/internal 请求只在身份验证过的账号上安排
     if (internal && this.accountConfirmed()) maintain();
     let verified = false;
@@ -1927,6 +1956,14 @@ export class UserAgent extends DurableObject<Env> {
     if (path === "/speech-hints" && m === "GET") return json({ hints: this.memory.speechHints(100) });
 
     if (seg[0] === "calendar") return this.calendar.handleHTTP(req, seg[1] ?? "", url, this.ctx.id.toString());
+    if (path === "/mail/campaigns") {
+      if (this.demoVisitor || restricted(this.store.overlay())) return fail("当前账号不能使用邮件活动",403);
+      const origin = this.env.PUBLIC_URL ? new URL(this.env.PUBLIC_URL).origin : url.origin;
+      const result = await this.mail.campaigns.handle(req,origin + "/api/outbound/" + this.ctx.id.toString());
+      const next = this.mail.campaigns.nextDue();
+      if (next != null) await this.wakeAt(next);
+      return result;
+    }
     if (seg[0] === "mail") {
       const r = await this.mail.handleHTTP(req, seg[1] ?? "", url, this.ctx.id.toString());
       // 加了账户、改了设置：按新的时间安排下一次检查
@@ -1991,6 +2028,7 @@ export class UserAgent extends DurableObject<Env> {
         if (seq !== b.since) {
           tables.replicaCommitted(b.batch ? [] : b.items.map(item => "definition" in item ? item.id : item.table));
           if (b.batch || b.items.some(item => "definition" in item)) {
+            this.getMail.existing()?.campaigns.reconcileSources();
             const revoked = this.shares.reconcileTables((id, view) => !!tables.get(id)?.views.some(v => v.id === view));
             for (const revoke of revoked) this.ctx.waitUntil(revoke.catch(e => console.error("share index", e)));
           }

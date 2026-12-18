@@ -9,6 +9,7 @@ export interface GoogleApp { clientId: string; clientSecret: string }
 export const GOOGLE_SCOPES = {
   calendar: "https://www.googleapis.com/auth/calendar",
   mail: "https://www.googleapis.com/auth/gmail.readonly",
+  send: "https://www.googleapis.com/auth/gmail.send",
 } as const;
 export type GoogleFeature = keyof typeof GOOGLE_SCOPES;
 const FEATURES = Object.keys(GOOGLE_SCOPES) as GoogleFeature[];

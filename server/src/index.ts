@@ -1,3 +1,4 @@
+import { forwardOutbound } from "./mail/outbound";
 import { limitedBody } from "./requestLimit";
 import { limitPublic, tooLarge } from "./limits";
 import type { Proof } from "./linkAccess";
@@ -29,6 +30,8 @@ export default {
     // Anonymous calendar and share reads are authorized by the owner's UserAgent.
     if (env.DEMO_SSO==="on" && (url.pathname==="/api/demo" || (url.pathname.startsWith("/auth/") &&
       !["/auth/login","/auth/callback","/auth/logout","/auth/google/callback","/auth/redeem","/auth/handoff"].includes(url.pathname)))) return new Response(null,{status:404});
+    const outbound = /^\/api\/outbound\/([a-f0-9]{64})\/(open|unsubscribe|events)\/([a-f0-9-]{36}|ses|smartlead)$/.exec(url.pathname);
+    if (outbound) return forwardOutbound(req, env, outbound[1], outbound[2], outbound[3]);
     if (url.pathname === "/api/health") {
       const demo = env.DEMO_SSO === "on";
       // Only the release check reads the fixed Demo organization's readiness bit.
