@@ -3,22 +3,24 @@
 导出 PowerPoint 时视频会变成封面图片。这个脚本找到替代文字以「录屏：」开头的图片，
 在同一位置换成对应的 mp4（封面图保留为视频的预览帧），点击即播放。
 
-加 --gif 时换成动态 GIF（1280 宽、每秒 10 帧，由 ffmpeg 从 mp4 转出）：放映时自动循环，
+加 --gif 时换成动态 GIF（1120 宽、每秒 8 帧，由 ffmpeg 从 mp4 转出，装了 gifsicle 时再有损压缩）：放映时自动循环，
 Google 幻灯片、Keynote、WPS 里也会动，但画质低于 mp4、文件更大，也不能暂停。
 
 用法：python3 put_videos.py [--gif] 导出的.pptx 输出.pptx [媒体目录，默认 docs/product/media]
-需要：pip install python-pptx；--gif 还需要 ffmpeg
+需要：pip install python-pptx；--gif 还需要 ffmpeg，最好再装 gifsicle（九段合计约 16 MB，不装约 28 MB）
 """
-import io, sys, os, subprocess, tempfile
+import io, sys, os, shutil, subprocess, tempfile
 from pptx import Presentation
 
-GIF_FILTER = ("fps=10,scale=1280:-1:flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff[p];"
-              "[b][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle")
+GIF_FILTER = ("fps=8,scale=1120:-1:flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff[p];"
+              "[b][p]paletteuse=dither=none:diff_mode=rectangle")
 
 def to_gif(mp4, cache):
     gif = os.path.join(cache, mp4.replace(os.sep, "_").replace("/", "_") + ".gif")
     if not os.path.exists(gif):
         subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", mp4, "-vf", GIF_FILTER, gif], check=True)
+        if shutil.which("gifsicle"):
+            subprocess.run(["gifsicle", "--no-warnings", "-O3", "--lossy=30", "--batch", gif], check=True)
     return gif
 
 # 幻灯片上录屏的替代文字里的关键词 → 媒体目录下的文件

@@ -50,7 +50,7 @@ python3 docs/product/media/put_videos.py 导出的.pptx 带录屏.pptx
 
 脚本按图片的替代文字（「录屏：…」）或页面上的「实际操作」找到九个演示页，把封面图换成对应的 `anim.mp4`（封面图留作预览帧），放映时点击播放。也可以直接在网页上放映，或者导出 HTML，录屏会自动循环播放。
 
-想让录屏自动循环播放、或者要在 Google 幻灯片 / Keynote / WPS 里打开，加 `--gif`，把录屏换成动态 GIF（1280 宽、每秒 10 帧，需要 ffmpeg）。九段 GIF 合计约 40 MB，画质低于 mp4，不能暂停，未放映时显示的是 GIF 的第一帧：
+想让录屏自动循环播放、或者要在 Google 幻灯片 / Keynote / WPS 里打开，加 `--gif`，把录屏换成动态 GIF（1120 宽、每秒 8 帧，需要 ffmpeg，最好再装 gifsicle 做有损压缩）。九段 GIF 合计约 16 MB，画质低于 mp4，不能暂停，未放映时显示的是 GIF 的第一帧：
 
 ```bash
 python3 docs/product/media/put_videos.py --gif 导出的.pptx GIF版.pptx
