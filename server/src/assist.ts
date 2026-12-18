@@ -229,13 +229,14 @@ export async function complete(
   return r.text;
 }
 
-/// 听写停止后的整理稿最长（字）
+/// 单次听写整理请求最长（字）
 const MAX_DICTATION_CHARS = 30_000;
 
 export function tidyDictationPrompt(hints: string[]): string {
   return [
     "你在整理一份语音听写稿：用户对着麦克风边想边说，语音识别出了下面的文字。把它整理成可以直接放进笔记的正文。",
     "- 去掉口头语和无意义的重复（嗯、啊、那个、就是说、说了一半又重说的部分），保留用户真正想表达的每一层意思；",
+    "- 遇到明确的改口（如周二，不对，周四），只保留更正后的意思；末句没说完时保留原意，不猜测后文；",
     "- 修正明显的识别错误（同音字、断错的词、英文术语和专有名词的写法），补全标点，按意思分段；",
     "- 不总结、不扩写、不加标题和解释，不改变用户的观点和语气，原文用什么语言就用什么语言；",
     "- 只输出整理后的正文。",
@@ -243,7 +244,7 @@ export function tidyDictationPrompt(hints: string[]): string {
   ].join("\n");
 }
 
-/// 听写停止后：整段识别的文字交给模型整理（去口头语、改识别错误、标点、分段）
+/// 听写：识别的文字交给模型整理（去口头语、改识别错误、标点、分段）
 export async function tidyDictation(deps: AssistDeps, body: { text?: string; providerId?: string }, signal: AbortSignal): Promise<string> {
   const text = (body.text ?? "").trim();
   if (!text) return "";

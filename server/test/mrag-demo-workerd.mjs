@@ -15,13 +15,13 @@ assert.equal(cfg.vars.DEMO_SSO,"on");
 const revision=cfg.vars.DEMO_REVISION;
 assert.match(revision,/^[a-f0-9]{40}$/);
 const root=dirname(cfg.main);
-const chunks=readdirSync(root,{recursive:true}).filter(f=>f.endsWith(".js")).map(f=>join(root,f)).filter(p=>p!==cfg.main);
+const chunks=readdirSync(root,{recursive:true}).filter(f=>/\.(?:m?js|wasm)$/.test(f)).map(f=>join(root,f)).filter(p=>p!==cfg.main);
 const token=randomBytes(32).toString("base64url");
 const digest=createHash("sha256").update(token).digest("base64url");
 const calls=[];
 const worker=new Miniflare(convertV4MiniflareOptions({
   name:cfg.name,compatibilityDate:cfg.compatibility_date,compatibilityFlags:cfg.compatibility_flags,
-  modulesRoot:root,modules:[cfg.main,...chunks].map(path=>({type:"ESModule",path})),
+  modulesRoot:root,modules:[cfg.main,...chunks].map(path=>({type:path.endsWith(".wasm")?"CompiledWasm":"ESModule",path})),
   host:"127.0.0.1",cf:false,
   bindings:{...cfg.vars,OIDC_CLIENT_SECRET:"synthetic",MASTER_KEY:"synthetic",
     DEMO_PROBE:[revision,Date.now(),digest].join(".")},

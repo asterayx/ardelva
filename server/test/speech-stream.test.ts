@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { opusFactory } from "../src/opus";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { FixFilter, SeamFilter, StreamDisabled, TagFilter, relaySpeech, resetStreamCache, speechChunkMs, speechMaxUtteranceBytes, speechRealtimeMode, stripTags, type SocketLike, type StreamDeps, type StreamTarget } from "../src/speech-stream";
@@ -16,7 +18,7 @@ class FakeSocket implements SocketLike {
 
 const target: StreamTarget = { key: "k", url: "https://asr.example/v1/realtime", headers: new Headers(), model: "Qwen3-ASR-1.7B", language: "zh", prompt: "以下对话中可能出现这些词：Ardelva。" };
 
-function setup(connect?: StreamDeps["connect"], utteranceBytes?: number, chunkMs?: number, mode?: string) {
+function setup(connect?: StreamDeps["connect"], utteranceBytes?: number, chunkMs?: number, mode?: string, createOpusDecoder?: StreamDeps["createOpusDecoder"]) {
   resetStreamCache();
   const client = new FakeSocket();
   const up = new FakeSocket();
@@ -26,6 +28,7 @@ function setup(connect?: StreamDeps["connect"], utteranceBytes?: number, chunkMs
     connect: connect ?? (async () => ({ ws: up })),
     setTimeout: (fn, ms) => { const t = { fn, ms, done: false }; timers.push(t); return t; },
     clearTimeout: (h) => { (h as { done: boolean }).done = true; },
+    createOpusDecoder,
     utteranceBytes,
     chunkMs,
     mode,
@@ -535,4 +538,57 @@ test("实时识别：握手期间、换句时浏览器的 commit 按顺序排着
   const parts = m.client.json().filter((x: any) => x.type === "partial").map((x: any) => `${x.sentence}:${x.text}`);
   assert.deepEqual(parts, ["0:第一句。", "1:第二句。", "2:第三", "2:第三句。", "4:第五句", "4:第五句。"]);
   assert.deepEqual(m.client.json().at(-1), { type: "done", text: "第一句。第二句。第三句。第五句。" });
+});
+
+const createDecoder = opusFactory(new WebAssembly.Module(readFileSync(new URL("../node_modules/@evan/opus/wasm/opus.wasm", import.meta.url))));
+// Opus 静音包，前 20 ms 扣除 104 个预读样本，尾包只取余下的 104 个样本。
+const silence = [0, 3, 0xf8, 0xff, 0xfe];
+
+test("流式 Opus：每句独立裁预读和填充，连接之间不共用状态", () => {
+  const a = createDecoder(), b = createDecoder();
+  const packet = (count: number) => Uint8Array.of(count >> 8, count & 255, ...silence);
+  try {
+    assert.equal(a.decode(packet(216)).length, 432);
+    assert.equal(a.decode(packet(320)).length, 640);
+    assert.throws(() => b.decode(packet(320)), /truncated/);
+    b.reset();
+    assert.throws(() => b.decode(Uint8Array.of(6, 64, ...silence)), /size/);
+    a.reset();
+    assert.equal(a.decode(Uint8Array.of(1, 64, ...silence, ...silence)).length, 640);
+    assert.throws(() => a.decode(Uint8Array.of(0, 1, 0, 10, 1)), /packet/);
+    assert.throws(() => a.decode(Uint8Array.of(255, 255)), /size/);
+  } finally { a.close(); b.close(); }
+  assert.throws(() => a.decode(packet(216)));
+});
+
+test("流式 Opus：显式选择后服务器解码再转发，损坏的包不能作为 PCM 发送", async () => {
+  const { client, up, runTimers } = setup(undefined, undefined, undefined, undefined, createDecoder);
+  await tick();
+  up.msg({ type: "session.created" });
+  runTimers();
+  assert.equal(client.json()[0].opus, true);
+  client.msg({ type: "opus" });
+  client.fire("message", { data: Uint8Array.of(1, 64, ...silence, ...silence) });
+  client.msg({ type: "commit" });
+  await tick();
+  const out = up.json();
+  assert.equal(Buffer.from(out.find(x => x.audio).audio, "base64").length, 640);
+  assert.equal(out.at(-1).final, true);
+  client.fire("message", { data: new Uint8Array([1, 2, 3]) });
+  await tick();
+  assert.deepEqual(client.json().at(-1), { type: "error", message: "opus" });
+  assert.ok(client.closed && up.closed);
+});
+
+test("流式 Opus：旧客户端不选择时保持 PCM，禁止中途切换", async () => {
+  const { client, up, runTimers } = setup(undefined, undefined, undefined, undefined, createDecoder);
+  await tick();
+  up.msg({ type: "session.created" });
+  runTimers();
+  const pcm = Uint8Array.of(0, 1, 2, 3);
+  client.fire("message", { data: pcm });
+  client.msg({ type: "opus" });
+  await tick();
+  assert.equal(up.json().find(x => x.audio).audio, Buffer.from(pcm).toString("base64"));
+  assert.equal(client.json().at(-1).message, "opus");
 });

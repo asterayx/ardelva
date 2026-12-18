@@ -566,7 +566,7 @@ async function main() {
       ws.send(JSON.stringify({ type: "end" }));
       await closed;
       // 识别服务确认了 rolling 模式；这个连接没说认 partial（旧版浏览器），收接得上的追加部分
-      assert.deepEqual(got, [{ type: "ready", chunkMs: 2000, mode: "rolling" }, { type: "delta", text: "你好，" }, { type: "delta", text: "大家" }, { type: "done", text: "你好，大家" }]);
+      assert.deepEqual(got, [{ type: "ready", opus: true, chunkMs: 2000, mode: "rolling" }, { type: "delta", text: "你好，" }, { type: "delta", text: "大家" }, { type: "done", text: "你好，大家" }]);
       assert.equal(realtimeEvents[0].auth, "Bearer sk-stt");
       assert.deepEqual(realtimeEvents.slice(1, 3), [
         { type: "session.update", model: "whisper-1", prompt: "以下对话中可能出现这些词：听出来、大家、Ardelva、陆家嘴。", chunk_duration_ms: 2000, transcription_mode: "rolling" },

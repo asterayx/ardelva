@@ -8,7 +8,7 @@ import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 const cfg=JSON.parse(readFileSync("dist/demo/wrangler.json"));
 assert.equal(cfg.name,"ardelva-demo");
 const root=dirname(cfg.main);
-const chunks=readdirSync(root,{recursive:true}).filter(f=>f.endsWith(".js")).map(f=>join(root,f)).filter(p=>p!==cfg.main);
+const chunks=readdirSync(root,{recursive:true}).filter(f=>/\.(?:m?js|wasm)$/.test(f)).map(f=>join(root,f)).filter(p=>p!==cfg.main);
 const users=Array.from({length:50},(_,i)=>({
   id:"local-synthetic-"+i, token:randomBytes(32).toString("base64url"), text:"合成青杉交接编号为 TEST"+(10000+i),
 }));
@@ -16,7 +16,7 @@ const verified=Object.fromEntries(users.map(u=>[createHash("sha256").update(u.to
 const count={embedding:0,rerank:0,blocked:0};
 const worker=new Miniflare(convertV4MiniflareOptions({
   name:cfg.name,compatibilityDate:cfg.compatibility_date,compatibilityFlags:cfg.compatibility_flags,
-  modulesRoot:root,modules:[cfg.main,...chunks].map(path=>({type:"ESModule",path})),
+  modulesRoot:root,modules:[cfg.main,...chunks].map(path=>({type:path.endsWith(".wasm")?"CompiledWasm":"ESModule",path})),
   host:"127.0.0.1",cf:false,
   bindings:{...cfg.vars,OIDC_CLIENT_SECRET:"synthetic",MASTER_KEY:"synthetic",AUTH_TOKEN_DIGESTS:JSON.stringify(verified)},
   durableObjects:Object.fromEntries(cfg.durable_objects.bindings.map(b=>[b.name,{className:b.class_name,useSQLite:true}])),
