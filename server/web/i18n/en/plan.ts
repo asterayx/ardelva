@@ -1,5 +1,10 @@
 // English for the web UI: key = the Chinese source string, value = English. See web/lib/i18n.ts.
 export const plan: Record<string, string> = {
+  "等待事项默认在跟进日 09:00 提醒，已指定提醒时间时以指定时间为准。Apple 设备开启服务器推送后，网页仅提醒本机习惯。": "Waiting tasks use 09:00 on the follow-up date unless a reminder time is set. With server push enabled on Apple devices, the browser only sends device habits.",
+  "写入目标已变化，请先核对原日历": "The destination changed. Check the original calendar first.",
+  "日程内容已变化，请先核对原日历": "The event changed. Check the original calendar first.",
+  "上次写入结果未知，请先刷新原日历核对": "The last save could not be confirmed. Refresh the original calendar before trying again.",
+  "请先刷新原日历核对": "Refresh the original calendar to check the event first.",
   "在此设备提醒": "Remind me on this device",
   "需要保持网页打开。没有通知权限时在应用内提示。": "Keep this page open. If notifications are blocked, reminders appear in the app.",
   "每天按设备当地时间提醒": "Remind me daily in device local time",
@@ -7,6 +12,11 @@ export const plan: Record<string, string> = {
   "请检查日程属性": "Check event properties",
   "内置日程改时间只会改这一次。要从另一天开始重复，请新建系列。": "Time changes apply to this occurrence only. To repeat from a different date, create a new series.",
   "这个系列中有单独改过或取消的日程。为保留这些改动，未保存本次修改。请只改这一次，或新建系列。": "Some occurrences were edited or canceled. Your changes were not saved to preserve those exceptions. Edit just this occurrence or create a new series.",
+  "复制为独立日程": "Duplicate as a separate event",
+  "重复日程展开达到上限，请缩小查询范围": "Recurrence limit reached. Select a shorter range.",
+  "无效的排除日期": "Invalid exclusion date",
+  "排除日期过多": "Too many exclusion dates",
+  "排除日期需要重复规则": "Exclusion dates require a recurrence rule",
   "重复的日程标识": "Duplicate event UID",
   "使用账号时区": "Use account time zone",
   "常驻时区（留空使用账号默认值）": "Home time zone (leave blank for account default)",

@@ -30,7 +30,7 @@ const HOUR = 48;
 const narrow = () => window.matchMedia("(max-width: 820px)").matches;
 const colorOf = (c?: CalCalendar | null) => c?.color || "#1078C3";
 type View = "day" | "week" | "month";
-type NewEvent = { new: true; start: number; end: number; allDay?: boolean; title?: string; task?:TaskItem; fill?: EventDraft };
+type NewEvent = { new: true; copyOf?: CalEvent; start: number; end: number; allDay?: boolean; title?: string; task?:TaskItem; fill?: EventDraft };
 const startOfMonth=(ms:number)=>addMonths(ms,0);
 const atMinutes=(day:number,mins:number)=>Math.min(addDays(day,1),day+Math.max(0,mins)*60000);
 const snap = (y: number) => Math.round((y / HOUR) * 4) * 15;
@@ -165,6 +165,10 @@ export function CalendarPage({ compact }: { compact?: boolean }) {
         run: () => void CalAPI.rsvp(e.id, s).then(() => { toast(t("已回复：{status}", { status: statusName(s) })); loadEvents(); }, (x) => toast(errorText(x))),
       }))] : []),
       "-",
+      ...(e.calendar === "internal" && cal?.writable ? [{
+        label: t("复制为独立日程"), icon: Copy,
+        run: () => setOpen({ new: true, start: e.start, end: e.end, copyOf: e }),
+      } as MenuItem] : []),
       { label: t("拷贝标题"), icon: Copy, run: () => void navigator.clipboard?.writeText(e.title) },
       ...(cal?.writable && !invite ? [{ label: t("删除"), icon: Trash2, danger: true, run: () => void remove(e) } as MenuItem] : []),
     ];
@@ -586,6 +590,7 @@ type Draft = { tzid?:string;endTzid?:string;first?:number;last?:number;rrule?:st
 
 function draftOf(v: CalEvent | NewEvent, defCal: string): Draft {
   if ("new" in v) {
+    if (v.copyOf) return { ...draftOf(v.copyOf, defCal), rrule: "", reminder: null };
     const end = v.end > v.start ? v.end : v.start + 3600_000;
     const d: Draft = { title: v.title ?? "", allDay: !!v.allDay, date: ymd(v.start), endDate: ymd(v.allDay ? addDays(end, -1) : end), start: hm(v.start), end: hm(end), location: "", description: "", calendar: defCal };
     return v.fill ? applyDraft(d, v.fill) : d;
@@ -665,7 +670,8 @@ export function EventDialog({ value, setup, panel, onClose, onDone,beforeCreate 
   const writable = setup.calendars.filter(eventTarget);
   const defCal = setup.agentCalendar && writable.some((c) => c.id === setup.agentCalendar) ? setup.agentCalendar : setup.prefs.agentCalendar?"":writable[0]?.id ?? "";
   const taskLink=useRef<string|null>(null);
-  const [requestId]=useState(()=>crypto.randomUUID());
+  const [requestId] = useState(() => crypto.randomUUID());
+  const submittedTarget = useRef<string | null>(null);
   const [draft, setDraft] = useState(() => draftOf(value, defCal));
   const [editing, setEditing] = useState(isNew);
   const [busy, setBusy] = useState(false);
@@ -691,7 +697,12 @@ export function EventDialog({ value, setup, panel, onClose, onDone,beforeCreate 
     const input = inputOf(draft);
     if(!draft.calendar){setError(t("请选择日历"));return}
     if (typeof input === "string") { setError(input); return; }
-    if(draft.calendar==="internal")Object.assign(input,{rrule:draft.rrule,reminder:draft.reminder,requestId});
+    if (isNew && submittedTarget.current && submittedTarget.current !== draft.calendar) {
+      setError(t("写入目标已变化，请先核对原日历"));
+      return;
+    }
+    if (isNew) Object.assign(input, { requestId });
+    if (draft.calendar === "internal") Object.assign(input, { rrule: draft.rrule, reminder: draft.reminder });
     if(isNew){void run(async()=>{
       if(beforeCreate)await beforeCreate({start:input.start??fromYmd(input.startDate!),end:input.end??fromYmd(input.endDate!)});
       if(value.task&&draft.calendar==="internal"){
@@ -700,6 +711,7 @@ export function EventDialog({ value, setup, panel, onClose, onDone,beforeCreate 
         taskLink.current=block;
         input.taskRef=task.noteId+"#^"+block;
       }
+      submittedTarget.current = draft.calendar;
       return CalAPI.create(draft.calendar,input);
     });return}
     // 时间没变就只发其他字段（避免把这一次挪成例外）

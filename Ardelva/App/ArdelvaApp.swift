@@ -91,7 +91,19 @@ struct ArdelvaApp: App {
                 // 在系统搜索（Spotlight）里点了一篇笔记
                 .onContinueUserActivity(CSSearchableItemActionType) { SpotlightIndex.open($0) }
                 // 笔记变了：过一会儿更新系统搜索的索引（只处理变了的几篇）
-                .onReceive(NotificationCenter.default.publisher(for: .localNotesChanged)) { _ in SpotlightIndex.schedule(notes, cloud: cloud) }
+                .onReceive(NotificationCenter.default.publisher(for: .localNotesChanged)) { _ in
+                    SpotlightIndex.schedule(notes, cloud: cloud)
+                    DevicePlanAlerts.refresh(notes, store: store, cloud: cloud)
+                }
+                .onChange(of: notes.deviceOnly && cloud.isSignedIn, initial: true) { _, _ in
+                    DevicePlanAlerts.refresh(notes, store: store, cloud: cloud)
+                }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+                    DevicePlanAlerts.refresh(notes, store: store, cloud: cloud)
+                }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
+                    DevicePlanAlerts.refresh(notes, store: store, cloud: cloud)
+                }
                 // ardelva://inbox （分享扩展的通知、快捷指令会打开这个地址）
                 .onOpenURL { url in
                     // 在「文件」、访达、别的 App 里用 Ardelva 打开 Markdown 文件：导入笔记库并打开

@@ -166,6 +166,20 @@ try {
   await page.keyboard.insertText("另外还要评审和复盘。");
   access = "read";
   await plan.click();
+  // Read-only Feishu must never receive a write. The device calendar remains available.
+  const target = modal.getByRole("combobox", { name: "日历", exact: true });
+  await target.waitFor();
+  assert.equal(await target.inputValue(), "internal");
+  assert.equal(await target.locator('option[value="local"]').count(), 0);
+  await button("取消", modal).click();
+  await modal.waitFor({state:"hidden"});
+  assert.equal(events.length, 1);
+  // With the internal calendar disabled the same draft must still offer ICS and retry.
+  await page.evaluate(async () => {
+    const { CalAPI } = await import("/web/lib/calendar.ts");
+    await CalAPI.setCalendar("internal", { enabled: false });
+  });
+  await plan.click();
   await modal.getByText(/飞书已连接/).waitFor();
   assert.equal(await modal.getByRole("button",{name:"保存"}).count(),0);
   assert.equal(events.length,1);
@@ -181,7 +195,7 @@ try {
   await modal.getByLabel("标题").waitFor();
   assert.equal(syncs,1);
   assert.equal(drafts.length,calls);
-  assert.equal(await modal.locator("select").inputValue(),"local");
+  assert.equal(await target.inputValue(),"local");
   await button("取消",modal).click();
   await plan.click();
   await button("保存",modal).click();
@@ -262,8 +276,9 @@ try {
     access = rights;
     await page.setViewportSize({width,height:844});
     await page.goto(dev.base + "/settings?test=" + rights + "#calendar");
-    await page.locator("#calendar .cal-cal small").filter({hasText:label}).waitFor();
-    assert.ok(await page.locator("#calendar .cal-cal").evaluate(row => {
+    const feishu = page.locator("#calendar .cal-cal").filter({ hasText: "跨部门联合项目的飞书工作日历" });
+    await feishu.locator("small").filter({hasText:label}).waitFor();
+    assert.ok(await feishu.evaluate(row => {
       const bounds = row.getBoundingClientRect(), name = row.querySelector(".n > span").getBoundingClientRect();
       const role = row.querySelector("small").getBoundingClientRect();
       return role.width > 0 && role.right <= Math.min(bounds.right, innerWidth) + 1 &&

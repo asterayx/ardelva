@@ -26,6 +26,18 @@ try {
   await page.getByLabel("标题", { exact: true }).waitFor({ state: "hidden" });
   await page.goto(dev.base + "/plan/calendar?date=2027-01-15");
   await page.getByText("跨时区计划", { exact: true }).first().waitFor();
+  const original = page.locator(".cal-ev").filter({ hasText: "跨时区计划" }).first();
+  await original.scrollIntoViewIfNeeded();
+  await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+  await original.click({ button: "right" });
+  await page.getByText("复制为独立日程", { exact: true }).first().click();
+  const title = page.getByLabel("标题", { exact: true });
+  assert.equal(await title.inputValue(), "跨时区计划");
+  await title.fill("独立副本");
+  await click("保存");
+  await title.waitFor({ state: "hidden" });
+  await page.goto(dev.base + "/plan/calendar?date=2027-01-15");
+  for (const text of ["跨时区计划", "独立副本"]) await page.getByText(text, { exact: true }).first().waitFor();
   console.log("calendar OK");
   await page.goto(dev.base + "/plan/todo");
   await page.getByRole("button", { name: /收件箱/ }).click();
@@ -57,8 +69,54 @@ try {
   await page.locator(".modal select").first().selectOption("+");
   await page.locator(".modal input[list]").first().fill("Asia/Tokyo");
   await page.getByRole("button", { name: "检查并安排" }).first().waitFor();
+  // An unavailable source between recommendation and confirmation invalidates the picks.
+  await page.route("**/api/calendar/events?**", r => r.fulfill({status: 503, json: { error: "offline" }}));
+  await page.getByRole("button", { name: "检查并安排" }).first().click();
+  await page.locator(".modal").getByText("部分日历不可用，忙闲信息不完整").waitFor();
+  assert.equal(await page.getByRole("button", { name: "检查并安排" }).count(), 0);
+  await page.keyboard.press("Escape");
+  await click("多人排期");
+  await page.locator(".modal select").first().selectOption("+");
+  await page.locator(".modal input[list]").first().fill("Asia/Tokyo");
+  await page.locator(".modal").getByText("部分日历不可用，忙闲信息不完整").waitFor();
+  assert.equal(await page.getByRole("button", { name: "检查并安排" }).count(), 0);
   assert.deepEqual(errors, []);
   console.log("review and scheduling OK");
+
+  // Reopen SQLite between requests as a browser does. The first GET should
+  // checkpoint the projection, the second should neither rewrite nor enqueue.
+  const projection = await page.evaluate(async () => {
+    const { executeLocal, engine } = await import("/web/lib/device.ts");
+    const values = new Map(), commits = [];
+    const store = {
+      read: async key => values.get(key),
+      write: async changes => {
+        commits.push([...changes.keys()]);
+        for (const [key, value] of changes) values.set(key, value);
+      },
+    };
+    const start = Date.parse("2027-01-15T15:00:00Z");
+    const path = "/notes/_events";
+    const created = await executeLocal(store, path, {
+      method: "POST", body: JSON.stringify({
+        requestId: crypto.randomUUID(), title: "Indexed", start, end: start + 3600000, tzid: "America/New_York",
+      }),
+    });
+    if (!created.ok) throw Error(await created.text());
+    commits.length = 0;
+    const result = [];
+    for (const zone of ["Asia/Shanghai", "America/New_York"]) {
+      const response = await executeLocal(store, path + "?from=" + start + "&to=" + (start + 1) + "&tz=" + zone, {});
+      result.push((await response.json()).events[0].title);
+    }
+    const SQL = await engine;
+    const db = new SQL.Database(values.get("sqlite"));
+    try {
+      return { result, commits, count: db.exec("SELECT count(*) FROM plan_index")[0].values[0][0] };
+    } finally { db.close(); }
+  });
+  assert.deepEqual(projection, { result: ["Indexed", "Indexed"], commits: [["sqlite"]], count: 1 });
+  console.log("calendar browser index OK");
 } catch (e) {
   console.error(errors, (await page.locator("body").innerText()).slice(-550));
   throw e;

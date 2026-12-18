@@ -12,7 +12,7 @@ extension LocalNotesAPI {
     @MainActor static func attach(_ notes: NotesStore) {
         vault = Vault(
             list: { [weak notes] in
-                MainActor.assumeIsolated { (notes?.items ?? []).map { File(path: $0.path, isDir: $0.isDir, size: $0.size, modified: $0.modified) } }
+                MainActor.assumeIsolated { (notes?.items ?? []).map { File(path: $0.path, isDir: $0.isDir, size: $0.size, modified: $0.modified, created: $0.created) } }
             },
             read: { [weak notes] path in
                 MainActor.assumeIsolated { notes.flatMap { $0.exists(path) ? $0.read(path) : nil } }

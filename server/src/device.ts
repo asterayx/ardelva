@@ -32,7 +32,8 @@ export async function deviceRequest(req:Request, sql:SqlStorage, bucket:R2Bucket
       if(req.method==="GET"){
         const from=Number(q.get("from")),to=Number(q.get("to"));
         if(!Number.isFinite(from)||!Number.isFinite(to)||to<=from||to-from>100*86400000)throw new PlanError("时间范围不对");
-        return Response.json({problems:calendar.problems(),events:calendar.events(from,to,validZone(q.get("tz")||zone))});
+        const events=calendar.events(from,to,validZone(q.get("tz")||zone));
+        return Response.json({problems:calendar.problems(),events,incomplete:calendar.incomplete});
       }
       if(req.method==="POST")return Response.json({event:await calendar.create(await req.json())});
       if(req.method==="PATCH"||req.method==="DELETE"){

@@ -992,6 +992,7 @@
 "日本語" = "Japanese";
 "日程" = "Events";
 "日程 · %@" = "Events · %@";
+"日程或待办提醒" = "Calendar or task reminder";
 "日记" = "Daily note";
 "日记模板" = "Journal template";
 "日语" = "Japanese";
@@ -1082,6 +1083,7 @@
 "本机待同步 %lld 项" = "%lld local changes pending";
 "本机提取" = "Local extraction";
 "本机提取（免费）" = "Local extraction (free)";
+"本机日程与跟进提醒" = "Local event and follow-up reminders";
 "本机模式" = "Local mode";
 "本机模式下只能查看和忽略；切换到云端模式后可以接受。" = "In on-device mode you can only view and ignore suggestions; switch to cloud mode to accept them.";
 "条数" = "Items";
@@ -1685,6 +1687,7 @@
 "选日期" = "Pick date";
 "选日期…" = "Pick a date…";
 "通用" = "General";
+"通知未授权，打开设置" = "Notifications disabled. Open Settings";
 "通过 Parallel.ai 搜索网页。密钥可选。" = "Search the web with Parallel.ai. API key optional.";
 "通过 Parallel.ai 读取网页全文。密钥可选。" = "Read full web pages with Parallel.ai. API key optional.";
 "邀请 · %@" = "Invitation · %@";

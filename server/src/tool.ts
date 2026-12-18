@@ -56,6 +56,8 @@ export interface AgentToolDef {
   reversible?: boolean;
   /// 结果包含外部不可信内容（网页、搜索结果、MCP 返回），执行后本轮标记为 tainted
   untrusted?: boolean;
+  /// Bind server-selected values to the persisted approval, never to model-supplied identifiers.
+  prepareApproval?(args: Record<string, unknown>): { args: Record<string, unknown>; detail: string };
   needsApproval?(args: Record<string, unknown>): boolean;
   run?(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutput>;
 }

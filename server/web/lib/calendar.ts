@@ -79,12 +79,19 @@ export interface CalSetup {
   prefs: CalPrefs;
   agentCalendar: string | null;
   google: boolean;
+  /// 服务器推送能送到至少一台登记过的设备
+  push?: boolean;
   logs: CalLog[];
 }
 
 export function calendarBlockReason(s: CalSetup) {
   if (!s.accounts.length) return t("还没有连接日历。");
-  if (s.calendars.some(c => !c.enabled && canCreate(c))) return t("可新建日程的日历未启用。请在日历设置中勾选「显示」。");
+  const enabled = s.calendars.filter(c => c.enabled);
+  const onlyFeishu = enabled.length > 0 && enabled.every(c =>
+    c.creation === "read" && s.accounts.some(a => a.id === c.account && a.preset === "feishu"));
+  if (s.calendars.some(c => !c.enabled && canCreate(c)))
+    return (onlyFeishu ? t("飞书已连接，当前启用的日历没有新建日程的权限。") : "") +
+      t("可新建日程的日历未启用。请在日历设置中勾选「显示」。");
   const failed = s.accounts.find(a => a.error);
   if (failed) return t("「{name}」同步失败，请在日历设置中检查连接。", {name:failed.name});
   if (!s.calendars.length) return t("账户已连接，尚未同步到日历。");
@@ -149,17 +156,25 @@ async function setup(){
   }
 }
 export type CalendarProblem={id:string;path:string;reason:string};
-type CalendarResult={problems?:CalendarProblem[];events:CalEvent[];calendars:CalCalendar[];syncedAt:number|null};
+type CalendarResult={incomplete?:boolean;problems?:CalendarProblem[];events:CalEvent[];calendars:CalCalendar[];syncedAt:number|null};
 async function events(from:number,to:number,tz=Intl.DateTimeFormat().resolvedOptions().timeZone){
+  const owner = auth.userId, library = auth.localLibraryId;
   const query=`?from=${from}&to=${to}&tz=${encodeURIComponent(tz)}`;
-  if(!replica())return api<CalendarResult>("GET","/calendar/events"+query);
-  const [system,local,remote]=await Promise.all([nativeCalendar?api<CalEvent[]>("GET","/notes/_system-events"+query).catch(()=>[]):[],api<Pick<CalendarResult,"events"|"problems">>("GET","/notes/_events"+query),api<CalendarResult>("GET","/calendar/events"+query+"&external=1").catch(()=>null)]);
-  if(auth.changed())throw Error(t("登录身份已更新"));
+  const assertCurrent = () => {
+    if (auth.changed() || owner !== auth.userId || library !== auth.localLibraryId) throw Error(t("登录身份已更新"));
+  };
+  if (!replica()) {
+    const result = await api<CalendarResult>("GET", "/calendar/events" + query);
+    assertCurrent();
+    return result;
+  }
+  const [system,local,remote]=await Promise.all([nativeCalendar?api<CalEvent[]>("GET","/notes/_system-events"+query).catch(()=>[]):[],api<Pick<CalendarResult,"events"|"problems"|"incomplete">>("GET","/notes/_events"+query),api<CalendarResult>("GET","/calendar/events"+query+"&external=1").catch(()=>null)]);
+  assertCurrent();
   const calendars=remote?.calendars??[];
   if(!calendars.some(c=>c.id==="internal"))calendars.push(deviceCalendar());
   if(system.length)calendars.push({...internal,id:"eventkit",account:"eventkit",remoteId:"eventkit",name:"Apple Calendar",writable:false,color:"#7286c5"});
   const enabled=calendars.find(c=>c.id==="internal")!.enabled;
-  return {problems:local.problems,events:[...system,...(remote?.events??[]).filter(e=>e.calendar!=="internal"),...(enabled?local.events:[])].sort((a,b)=>a.start-b.start),calendars,syncedAt:remote?.syncedAt??null,offline:!remote};
+  return {incomplete:enabled && !!local.incomplete,problems:local.problems,events:[...system,...(remote?.events??[]).filter(e=>e.calendar!=="internal"),...(enabled?local.events:[])].sort((a,b)=>a.start-b.start),calendars,syncedAt:remote?.syncedAt??null,offline:!remote};
 }
 const route=(local:boolean)=>local&&replica()?"/notes/_events":"/calendar/events";
 export const CalAPI = {

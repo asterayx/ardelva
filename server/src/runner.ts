@@ -717,7 +717,13 @@ export class Runner {
         continue;
       }
       if (confirm) {
-        run.pending.push({ callId: call.id, name: call.name, arguments: call.arguments, kind: "approval", detail, ...this.approver(run.convId) });
+        const bound = tool.prepareApproval?.(args);
+        run.pending.push({
+          callId: call.id, name: call.name, kind: "approval",
+          arguments: bound ? JSON.stringify(bound.args) : call.arguments,
+          detail: bound ? bound.detail + "\n\n" + detail : detail,
+          ...this.approver(run.convId),
+        });
         continue;
       }
       jobs.push((async () => {
