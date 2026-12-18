@@ -1,3 +1,4 @@
+import {BUILTIN_SKILLS} from "../src/skills/builtin";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {fakeSql} from "./memory-helpers";
@@ -57,7 +58,7 @@ test('room and document permissions apply to company skills and references',asyn
 test('bundled instructions use edited enterprise body and current support files',async()=>{
   const f=fixture();
   f.call('owner','POST',f.common,'seedSkills',{lang:'zh'});
-  assert.equal(f.repo().list().length,8);
+  assert.equal(f.repo().list().length,BUILTIN_SKILLS.length);
   const ppt=f.repo().list().find(s=>s.name==='pptx') ?? f.repo().list().find(s=>s.name.includes('pptx'))!;
   assert.ok(ppt);
   f.call('owner','POST',f.common,'save/'+ppt.id,{rev:1,text:'---\nname: pptx\ndescription: company deck\n---\nUPDATED'});

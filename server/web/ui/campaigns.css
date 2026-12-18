@@ -1,12 +1,53 @@
-.campaign { font-size: 14px; overflow-wrap: anywhere; line-height: 1.55; }
-.campaign fieldset { margin:0; padding:0; border:none; min-width:0; }
-.campaign .field { grid-template-columns:minmax(0,1fr); margin:10px 0; }
-.campaign fieldset > label:not(.field) { display:block; margin:10px 0; }
-.campaign .modal-actions { flex-wrap:wrap; }
-.campaign article { padding:10px 0; border-bottom:1px solid var(--hairline); }
-.campaign .mail-list { max-height:38vh; overflow:auto; padding:0 8px; border-radius:10px; background:var(--bg); }
-.campaign summary { cursor:pointer; }
-.campaign .mail-list p { white-space:pre-wrap; margin:8px 0; }
-.campaign .hint { margin:8px 0; }
-.campaign .btn { white-space:normal; }
-.campaign .mail-actions { display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin-top:8px; }
+.campaign {
+  font-size: 14px;
+  overflow-wrap: anywhere;
+  line-height: 1.55;
+}
+.campaign fieldset {
+  margin: 0;
+  padding: 0;
+  border: none;
+  min-width: 0;
+}
+.campaign .field {
+  grid-template-columns: minmax(0, 1fr);
+  margin: 10px 0;
+}
+.campaign fieldset > label:not(.field) {
+  display: block;
+  margin: 10px 0;
+}
+.campaign .modal-actions {
+  flex-wrap: wrap;
+}
+.campaign article {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--hairline);
+}
+.campaign .mail-list {
+  max-height: 38vh;
+  overflow: auto;
+  padding: 0 8px;
+  border-radius: 10px;
+  background: var(--bg);
+}
+.campaign summary {
+  cursor: pointer;
+}
+.campaign .mail-list p {
+  white-space: pre-wrap;
+  margin: 8px 0;
+}
+.campaign .hint {
+  margin: 8px 0;
+}
+.campaign .btn {
+  white-space: normal;
+}
+.campaign .mail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  margin-top: 8px;
+}

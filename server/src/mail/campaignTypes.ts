@@ -18,8 +18,14 @@ export interface Sender {
   configurationSet: string;
   campaign: string;
 }
-export interface Letter { email: string; subject: string; body: string; row?: string }
+export interface Letter {
+  email: string;
+  subject: string;
+  body: string;
+  row?: string;
+}
 export interface CampaignInput {
+  proof?: boolean;
   sender: string;
   purpose: Purpose;
   title: string;
@@ -29,6 +35,7 @@ export interface CampaignInput {
   letters: Letter[];
 }
 export interface Preview {
+  proof?: boolean;
   id: string;
   sender: Sender;
   letters: Letter[];
