@@ -5,7 +5,7 @@ export const settings: Record<string, string> = {
   "个人品牌": "Personal brand",
   "原品牌不可用": "Previous brand unavailable",
   "不使用品牌": "No brand",
-  "选择后自动保存。个人文档和品牌技能优先使用默认模板，企业文档遵循所属组织的品牌规则。": "Saved automatically. Personal documents and the brand skill use your default template. Organization documents follow their own brand policy.",
+  "选择后自动保存。个人文档和品牌技能优先使用默认模板；选「自动」时用个人品牌，没有开启个人品牌时用所在组织发布的品牌（只有一个组织的品牌可用时）。企业文档遵循所属组织的品牌规则。": "Saved automatically. Personal documents and the brand skill use your default template. With Automatic, they use your personal brand, or, if it is off, your organization's published brand (when exactly one is available). Organization documents follow their own brand policy.",
   "查看或管理品牌": "View or manage brand",
   "无法读取组织品牌": "Could not load organization branding",
   "已发布到组织": "Published to the organization",

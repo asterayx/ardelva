@@ -60,9 +60,9 @@ import { pinFolderSettings } from "./notes/lang";
 import { NotesService } from "./notes";
 import { RecentService } from "./recent";
 import { SkillsService } from "./skills";
-import { selectBrand, type BrandSource, type PublishedBrand } from "./notes/brandChoice";
+import { autoUsable, selectBrand, type BrandSource, type PublishedBrand } from "./notes/brandChoice";
 import { BrandLogos } from "./brandlogo";
-import { brandOf, findBrandPage, importBrandPage, normalizeBrand } from "./notes/brand";
+import { brandOf, findBrandPage, importBrandPage, normalizeBrand, type LogoRef } from "./notes/brand";
 import { DEFAULT_AUDIO_IMPORT_MB, MeetingService } from "./meetings";
 import { TablesService } from "./tables";
 import { needsDirectories, seedDirectories } from "./tables/personalDirectory";
@@ -415,21 +415,37 @@ export class UserAgent extends DurableObject<Env> {
 
   private async defaultBrand(skill: boolean): Promise<BrandSource> {
     const settings = this.store.config().settings;
-    const id = settings.defaultBrand;
-    if (id && ORG_ID.test(id) && orgsEnabled(this.env)) {
-      const stub = orgStub(this.env,id);
-      const get = (suffix:string) => stub.fetch(`https://do/api/o/${id}/brand${suffix}`,{headers:callerHeaders(this.caller())});
+    const id = settings.defaultBrand ?? "auto";
+    const personal: BrandSource = {brand:selectBrand(settings,"",undefined,undefined,skill).brand,readLogo:ref=>this.brandLogos.read(ref)};
+    if (!orgsEnabled(this.env)) return personal;
+    // 组织的品牌：没有权限或组织不在了时为 null
+    const orgBrand = async (org: string) => {
+      const stub = orgStub(this.env,org);
+      const get = (suffix:string) => stub.fetch(`https://do/api/o/${org}/brand${suffix}`,{headers:callerHeaders(this.caller())});
       const response = await get("");
-      if (response.status === 403 || response.status === 404) return {brand:null};
+      if (response.status === 403 || response.status === 404) return null;
       if (!response.ok) throw Error("无法读取组织品牌");
-      const published = await response.json<PublishedBrand>();
-      const {brand} = selectBrand(settings,"",published,undefined,skill);
-      return {brand,readLogo:async ref=>{
+      const readLogo = async (ref: LogoRef) => {
         const file = await get("/logo/"+ref.hash);
         return file.ok ? new Uint8Array(await file.arrayBuffer()) : null;
-      }};
+      };
+      return {org,published:await response.json<PublishedBrand>(),readLogo};
+    };
+    if (ORG_ID.test(id)) {
+      const found = await orgBrand(id);
+      if (!found) return {brand:null};
+      return {brand:selectBrand(settings,"",found.published,undefined,skill).brand,readLogo:found.readLogo};
     }
-    return {brand:selectBrand(settings,"",undefined,undefined,skill).brand,readLogo:ref=>this.brandLogos.read(ref)};
+    // 「自动」：没开个人品牌时，用所在组织发布的品牌（恰好一个组织可用时）
+    const own = brandOf(settings);
+    if (id !== "auto" || (own && (own.enabled || skill)) || this.demoVisitor) return personal;
+    // Membership exists independently of managed service policies; separate mode has no overlay.
+    const {orgs} = await call<{orgs: OrgSummary[]}>(directoryStub(this.env), "/internal/me", {user:this.caller()});
+    const usable = (await Promise.all(orgs.map(o => orgBrand(o.id)))).filter(x => x && autoUsable(x.published));
+    const only = usable.length === 1 ? usable[0] : null;
+    if (!only) return personal;
+    const picked = selectBrand(settings,"",only.published,undefined,skill,only.org);
+    return {brand:picked.brand,readLogo:picked.id === only.org ? only.readLogo : personal.readLogo};
   }
 
   private get demoVisitor() { return isDemoVisitor(this.env,this.userId); }

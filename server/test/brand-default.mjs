@@ -42,13 +42,23 @@ try {
   const asset=o+"/brand/logo/"+published.brand.logo.light.hash;
   assert.equal(await (await staff("GET",asset)).text(),svg);
   await assert.rejects(api("PUT",o+"/brand",initial),/409/);
+  // Auto mode: an enabled personal brand wins; without it personal notes use the only published organization brand.
+  const {note}=await api("PUT","/notes/file",{path:"报告.md",baseRev:0,content:"# 报告"});
+  const personal=enabled=>api("POST","/config/ops",{ops:[{op:"settings",patch:{brand:{company:"个人工作室",enabled}}}]});
+  await p.goto(dev.base+"/print/"+note.id);
+  await p.locator(".print-pages .pagedjs_page").first().waitFor();
+  assert.equal(await p.locator(".print-pages img.brand-logo").count(),0);
+  await personal(false);
+  await p.goto(dev.base+"/print/"+note.id);
+  await p.locator(".print-pages img.brand-logo").first().waitFor();
+  await personal(true);
+  await p.goto(dev.base+"/settings#brand");
   const saved=p.waitForResponse(r=>r.url().endsWith("/config/ops")&&r.ok());
   await p.getByLabel("默认品牌模板").selectOption(org.id);
   await saved;
   const settings=async()=>(await api("GET","/config")).config.settings;
   assert.equal((await settings()).brand.company,"个人工作室");
   assert.equal((await settings()).defaultBrand,org.id);
-  const {note}=await api("PUT","/notes/file",{path:"报告.md",baseRev:0,content:"# 报告"});
   await p.goto(dev.base+"/print/"+note.id);
   await p.locator(".print-pages img.brand-logo").first().waitFor();
   await p.goto(dev.base+"/print/"+id+"?org="+org.id+"&space="+space);
@@ -67,5 +77,5 @@ try {
   assert.equal(await p.locator(".print-pages img.brand-logo").count(),0);
   await api("DELETE",o+"/members/staff");
   assert.equal((await staff("GET",asset)).status,404);
-  console.log("PASS organization brand import, permissions, default and one-off export");
+  console.log("PASS organization brand import, permissions, auto and explicit defaults, one-off export");
 } finally {await browser?.close();dev.stop()}

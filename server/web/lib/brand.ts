@@ -8,7 +8,7 @@ import { documentName, type Entry } from "../../src/org/spaceTypes";
 import { readFolder } from "./networkFolder";
 import type { CompanyBrandPage } from "../../src/org/companySkillTypes";
 import { findBrandPage, printBrand } from "../../src/notes/brand";
-import { selectBrand, type BrandSettings, type PublishedBrand } from "../../src/notes/brandChoice";
+import { autoUsable, selectBrand, type BrandSettings, type PublishedBrand } from "../../src/notes/brandChoice";
 
 const urls = new Map<string, Promise<string>>();
 
@@ -70,6 +70,7 @@ export async function printSelection(org:string, override?:string) {
   const {config} = await api<{config:{settings:BrandSettings}}>("GET","/config");
   const options = [{id:"auto",name:t("使用默认品牌")},{id:"none",name:t("不使用品牌")}];
   let published:PublishedBrand|undefined;
+  let autoOrg:string|undefined;
   if (org && !auth.demoReader) {
     published = await organizationBrand(org);
     if (published.rev) options.push({id:org,name:t("组织品牌")});
@@ -79,8 +80,11 @@ export async function printSelection(org:string, override?:string) {
     const usable = list.filter(i=>i.publication.rev && i.publication.allowPersonal);
     options.push(...usable.map(({id,name})=>({id,name})));
     published = usable.find(i=>i.id===(override ?? config.settings.defaultBrand))?.publication;
+    // 「自动」：没开个人品牌时用所在组织发布的品牌（恰好一个组织可用时，和服务器导出一致）
+    const auto = usable.filter(i=>autoUsable(i.publication));
+    if ((override ?? config.settings.defaultBrand ?? "auto")==="auto" && auto.length===1) { published = auto[0].publication; autoOrg = auto[0].id; }
   }
-  const {brand,id} = selectBrand(config.settings,org,published,override);
+  const {brand,id} = selectBrand(config.settings,org,published,override,false,autoOrg);
   const logo = brand?.logo.light ? await BrandAPI.logoURL(brand.logo.light,id==="personal"?"":id) : null;
   return {brand:brand ? printBrand(brand,logo):null,options:published?.required && org ? [] : options,id};
 }
