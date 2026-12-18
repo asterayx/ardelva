@@ -5,6 +5,15 @@ import { normalizeBrand } from "../src/notes/brand";
 
 // Exercise the production resolver without starting a Cloudflare runtime.
 const hooks = registerHooks({
+  // Match Workers' compiled module import without linking WASI in Node.
+  load(url, context, next) {
+    if (!url.endsWith("/@evan/opus/wasm/opus.wasm")) return next(url, context);
+    return {
+      shortCircuit: true, format: "module",
+      source: `import { readFileSync } from "node:fs";
+        export default new WebAssembly.Module(readFileSync(new URL(import.meta.url)));`,
+    };
+  },
   resolve(specifier, context, next) {
     if (specifier === "cloudflare:workers" || specifier === "cloudflare:sockets") {
       return { shortCircuit: true, url: "data:text/javascript,export class DurableObject {} export function connect(){throw Error('Unexpected socket')}" };
