@@ -98,6 +98,9 @@ export function TableAgentPanel({ sourceSeq, table, view, selected, onClearSelec
     t("找出重复、缺漏或可疑的行"),
     ...(hasDate && hasNumber ? [t("按月汇总，和上个月比一比")] : []),
     ...(selected.length ? [t("对比勾选的这几行")] : []),
+    ...(table.columns.some(c => /邮箱|e-?mail/i.test(c.name)) ? rows.length
+      ? [t("核实勾选客户的工作邮箱，付费查询前先问我"), t("为勾选客户分别起草邮件，写入邮件主题和邮件正文列，不发送")]
+      : [t("根据客户画像寻找潜在客户，先核对条件和已有记录")] : []),
   ];
   const conv = related.find((c) => c.id === convId);
 

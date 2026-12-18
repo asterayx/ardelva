@@ -102,6 +102,20 @@ export const BUILTIN_SKILLS: BuiltinSkill[] = [
     },
     sources: (lang) => ["skill-creator/common/", `skill-creator/${lang}/`],
   },
+  {
+    id: "prospecting",
+    folder: { zh: "客户开发", en: "prospecting" },
+    title: { zh: "客户开发", en: "Prospecting" },
+    description: { zh: "发现目标客户、核实工作邮箱，结合产品笔记按表格行撰写开发信。", en: "Find prospects, check work emails and draft tailored outreach from table rows and product notes." },
+    sources: lang => [`prospecting/${lang}/`],
+  },
+  {
+    id: "newsletter",
+    folder: { zh: "新闻邮件", en: "newsletter" },
+    title: { zh: "新闻邮件", en: "Newsletter" },
+    description: { zh: "根据知识库起草 Newsletter，准备订阅分群、校样和投递复盘。", en: "Draft newsletters from notes, prepare subscriber segments, review proofs and measure results." },
+    sources: lang => [`newsletter/${lang}/`],
+  },
 ];
 
 export function builtinSkill(id: string): BuiltinSkill | undefined {

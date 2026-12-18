@@ -1,5 +1,8 @@
 // English for the web UI: key = the Chinese source string, value = English. See web/lib/i18n.ts.
 export const chat: Record<string, string> = {
+  "核实勾选客户的工作邮箱，付费查询前先问我": "Check selected work emails. Ask before paid lookups.",
+  "为勾选客户分别起草邮件，写入邮件主题和邮件正文列，不发送": "Draft individual emails in Subject and Body for selected rows. Do not send.",
+  "根据客户画像寻找潜在客户，先核对条件和已有记录": "Find prospects after checking criteria and existing records.",
   "请重新登录": "Please sign in again.",
   "PNG 图片超过 32 MB，请降低分辨率后再下载。": "This PNG exceeds 32 MB. Lower the resolution and try again.",
   "无法下载图片，请确认预览生成了有效的 PNG 文件。": "Could not download the image. Check that the preview generated a valid PNG.",
