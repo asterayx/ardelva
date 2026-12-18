@@ -35,9 +35,11 @@ export function alignedEnd(fin: string, rt: string): number {
     }
     [prev, cur] = [cur, prev];
   }
-  // rt 的结尾可以多出来：取距离最小的位置（一样小取靠前的，多出来的字留给灰字）
+  // rt 的结尾可以多出来：取距离最小的位置（同分取靠后的边界，前面多认的字不应使定稿末字又闪现一次）
   let best = 0;
-  for (let j = 1; j <= m; j++) if (prev[j] < prev[best]) best = j;
+  for (let j = 1; j <= m; j++) {
+    if (prev[j] <= prev[best]) best = j;
+  }
   return best === 0 ? 0 : r.ends[best - 1];
 }
 
@@ -49,8 +51,35 @@ export function liveTail(fin: string, rt: string): string {
 /// 两边都很长时把对齐过的前面去掉，免得每次从头算：留下 fin 的最后 keep 个字和 rt 里对应的部分
 export function trimAligned(fin: string, rt: string, keep = 80): { fin: string; rt: string } {
   const { chars, ends } = letters(fin);
-  if (chars.length <= keep * 2) return { fin, rt };
+  // 落后时不能裁掉实时接口还没返回的那段正文，否则迟到的字会再次显示。
+  if (chars.length <= keep * 2 || letters(rt).chars.length < chars.length - keep) return { fin, rt };
   const cut = ends[chars.length - keep - 1];
   const head = fin.slice(0, cut);
   return { fin: fin.slice(cut), rt: rt.slice(alignedEnd(head, rt)) };
+}
+
+/// 实时接口追赶轮询预览时可能多出标点。不能让标点挤掉已经看见的字。
+export function previewBehind(current: string, next: string): boolean {
+  if (!current || next.startsWith(current)) return false;
+  if (next.length < current.length) return true;
+  return letters(next).chars.length < letters(current).chars.length;
+}
+
+/// 流式识别停滞时，整段回显可能已经纠正了错字。恢复后若两路末尾有唯一的
+/// 连续匹配，就从那里续写，避免旧的流式前缀又把错字换回来。
+export function resumePreview(confirmed: string, stream: string): string {
+  if (!confirmed || stream.startsWith(confirmed)) return stream;
+  const a = letters(confirmed), b = letters(stream);
+  const size = 8;
+  if (a.chars.length < size) return stream;
+  if (b.chars.length <= a.chars.length) return confirmed;
+  const anchor = a.chars.slice(-size);
+  let end = -1;
+  for (let i = size; i <= b.chars.length; i++) {
+    if (!anchor.every((ch, j) => ch === b.chars[i - size + j])) continue;
+    if (end !== -1) return stream;
+    end = i;
+  }
+  if (end < 0 || Math.abs(end - a.chars.length) > 4) return stream;
+  return confirmed.slice(0, a.ends.at(-1)) + stream.slice(b.ends[end - 1]);
 }

@@ -2,6 +2,7 @@
 // 用浏览器打开构建产物（Ardelva/Resources/WebEmbed），测试顶替 App 那一侧（test/embed/host.mjs）：
 // 收网页发来的消息、回答 /api/… 请求、调 window.ardelva 上的方法，检查网页显示和发回来的东西。
 // 用法：npm run embed:build && node test/embed-e2e.mjs
+import { replayDictation } from "./embed/dictation-replay.mjs";
 import assert from "node:assert/strict";
 import { launchBrowser, openEmbed, startEmbedServer } from "./embed/host.mjs";
 
@@ -363,7 +364,7 @@ await test("编辑器：打字后自动保存到 App（带 baseRev），工具�
 });
 
 /// 听写测试共用：笔记、假的识别服务（按调用次数给「第N段」，整理加上「整理：」）、开始听写
-async function startDictation({ refreshMs = 1500, transcribe } = {}) {
+async function startDictation({ refreshMs = 1500, transcribe, virtualClock } = {}) {
   const v = vault({ "a.md": "开头。结尾\n" });
   const heard = [];
   const tidied = [];
@@ -379,6 +380,12 @@ async function startDictation({ refreshMs = 1500, transcribe } = {}) {
   await e.call("open", { note: noteMeta("a.md"), notes: v.metas() });
   await e.wait("loaded");
   await e.page.waitForSelector(".cm-content");
+  if (virtualClock) {
+    await e.page.evaluate(() => { window.AudioEncoder = undefined; });
+    const now = Date.now();
+    await e.page.clock.install({ time: now });
+    await e.page.clock.pauseAt(now + 1000);
+  }
   await e.page.evaluate((ms) => { window.ardelvaTest = { dictationRefreshMs: ms }; }, refreshMs);
   await e.call("cmd", "cursor", 3);
   const from = e.messages.length;
@@ -400,6 +407,73 @@ async function startDictation({ refreshMs = 1500, transcribe } = {}) {
   const gray = () => e.page.locator(".cm-dictating-text").textContent().catch(() => "");
   return { e, heard, tidied, open, speak, gray };
 }
+
+await test("编辑器：实时连接停滞时回显补位，迟到的回显不覆盖恢复后的新字", async () => {
+  let resolveSlow;
+  const slow = new Promise((r) => { resolveSlow = r; });
+  const { e, heard, open, gray } = await startDictation({
+    virtualClock: true, refreshMs: 30000,
+    transcribe: (n) => n === 1 ? { body: { text: "嗯。" } }
+      : n === 2 ? { body: { text: "西班牙人开始了" } }
+      : n === 3 ? slow : { body: { text: "西班牙人开始了长达三个世纪的殖民时期。" } },
+  });
+  const send = (data) => e.call("speechSocket", open.id, "message", JSON.stringify(data));
+  const pcm = (ms) => e.call("pcm", Buffer.alloc(32 * ms, 12).toString("base64"));
+  await e.call("speechSocket", open.id, "open");
+  await send({ type: "ready" });
+  await pcm(500);
+  await e.page.clock.fastForward(500);
+  await waitFor(() => heard.length === 1, "没有首次回显请求");
+  await e.page.waitForTimeout(100);
+  assert.equal(await gray(), "", "开头只有一声嗯时不应闪现灰字");
+  await send({ type: "delta", text: "西班牙人" });
+  await pcm(8100);
+  await e.page.clock.fastForward(8100);
+  await waitFor(async () => (await gray()) === "西班牙人开始了", "停滞时没有补字");
+  await pcm(8100);
+  await e.page.clock.fastForward(8100);
+  await waitFor(() => heard.length === 3, "未发送第二次补字请求");
+  await send({ type: "delta", text: "开始了长达三个世纪" });
+  resolveSlow({ body: { text: "这是过期的回显，不能把实时的新文字换掉" } });
+  await e.page.waitForTimeout(100);
+  assert.equal(await gray(), "西班牙人开始了长达三个世纪");
+  const from = e.messages.length;
+  await e.call("tool", "dictate");
+  await e.wait("dictating", (m) => !m.on, { from });
+  assert.deepEqual(e.errors, []);
+  await e.close();
+});
+
+await test("编辑器：断线后保留灰字，rolling 追上后允许整句回改", async () => {
+  const { e, open, gray } = await startDictation({ virtualClock: true });
+  try {
+    const send = (id, data) => e.call("speechSocket", id, "message", JSON.stringify(data));
+    const connect = async (id) => {
+      await e.call("speechSocket", id, "open");
+      await send(id, { type: "ready", mode: "rolling" });
+    };
+    const part = (id, text) => send(id, { type: "partial", sentence: 0, text });
+    await connect(open.id);
+    await e.call("pcm", Buffer.alloc(3200, 12).toString("base64"));
+    await part(open.id, "明天开会");
+    const from = e.messages.length;
+    await e.call("speechSocket", open.id, "close");
+    assert.equal(await gray(), "明天开会");
+    await e.page.clock.fastForward(1000);
+    const next = await e.wait("speechOpen", () => true, { from });
+    await connect(next.id);
+    await part(next.id, "明天");
+    assert.equal(await gray(), "明天开会");
+    await part(next.id, "明天开会开会");
+    assert.equal(await gray(), "明天开会开会");
+    await part(next.id, "明天开会。");
+    assert.equal(await gray(), "明天开会。");
+  } finally {
+    await e.close();
+  }
+});
+
+await test("编辑器：10 分钟持续灰字、识别延迟与断线重连", () => replayDictation(startDictation));
 
 await test("编辑器：听写（App 录音，灰字回显，定时写正文，停止时只识别最后没写进去的、整理后替换）", async () => {
   const { e, heard, tidied, open, speak, gray } = await startDictation();

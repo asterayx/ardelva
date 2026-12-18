@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { alignedEnd, liveTail, trimAligned } from "../web/lib/livealign";
+import { alignedEnd, liveTail, previewBehind, resumePreview, trimAligned } from "../web/lib/livealign";
 
 test("灰字：实时文字里定稿之后的部分", () => {
   assert.equal(liveTail("", "葱油饼很好吃"), "葱油饼很好吃");
@@ -25,4 +25,41 @@ test("灰字：去掉对齐过的前面，结果不变", () => {
   assert.equal(liveTail(t.fin, t.rt), "后面的话");
   assert.equal(liveTail(fin, rt), "后面的话");
   assert.equal(alignedEnd("", "abc"), 0);
+});
+
+test("灰字：末字同音替换不应当作下一句的开头", () => {
+  assert.equal(liveTail("第一句。", "第一据。第二句。"), "第二句。");
+});
+
+test("灰字：实时识别落后超过保留窗口时，等追上后再裁剪", () => {
+  const fin = "开始" + "中间".repeat(45) + "结束";
+  const rt = fin.slice(0, 40);
+  const t = trimAligned(fin, rt, 20);
+  assert.equal(liveTail(t.fin, t.rt + fin.slice(40) + "后续"), "后续");
+});
+
+test("灰字：重连后多了标点也不能把末字挤掉", () => {
+  const current = "这段路频繁的途经多处偏僻的边。";
+  const delayed = "这段路，频繁的。途经多处偏僻的";
+  assert.equal(previewBehind(current, delayed), true);
+  assert.equal(previewBehind(current, delayed + "边远地区。"), false);
+  assert.equal(previewBehind("Hello world", "Hello, worl"), true);
+});
+
+test("灰字：实时稿前面多一个字，迟到的定稿末尾不能闪现", () => {
+  const fin = "1789年王后玛丽·安托瓦内特。";
+  const rt = "一七八九。九年王后玛丽·安托瓦。马";
+  assert.equal(liveTail(fin, rt + "内"), "");
+  assert.equal(liveTail(fin, rt + "内特"), "");
+  assert.equal(liveTail(fin, rt + "内特和"), "和");
+  assert.equal(liveTail("可以。", "可以。可以。"), "可以。");
+});
+
+test("灰字：停滞回显纠正的字不会被恢复后的流式前缀再次覆盖", () => {
+  const corrected = "自然主义者和哲学家关注古典文本，特别是拉丁文版的《圣经》。";
+  const stream = "自然主义者和哲学。学家关注古典文本，特别是拉丁文版的《圣经》。";
+  assert.equal(resumePreview(corrected, stream + "警方说"), corrected + "警方说");
+  assert.equal(resumePreview(corrected, stream + stream), stream + stream);
+  assert.equal(resumePreview("然而，我们百分之八十的商品在。", "然而，我。我们百分之八十的商品"), "然而，我们百分之八十的商品在。");
+  assert.equal(resumePreview("开始了茶。", "开始了长达"), "开始了长达");
 });
