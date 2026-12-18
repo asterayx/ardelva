@@ -13,6 +13,7 @@ from pptx import Presentation
 VIDEOS = {
     "按下录音": "01-meeting/voice.mp4",
     "灵感随口说": "02-idea/voice.mp4",
+    "脑力激荡": "02-idea/brainstorm.mp4",
     "一句话找客户": "05-outreach/full.mp4",
     "一句话排会": "09-schedule/anim.mp4",
     "周会": "01-meeting/anim.mp4",
