@@ -105,6 +105,8 @@ struct TodosView: View {
             .onChange(of: reminders) {
                 if reminders { TodoReminders.requestAuthorization() }
                 TodoReminders.reschedule(notes.allTasks(excluding: NoteTemplates.settings(store.settings).templateFolder))
+                // 两种提醒共用 iOS 的 64 条上限：到期提醒开关变了，本机日程提醒要按新的配额重排
+                DevicePlanAlerts.refresh(notes, store: store, cloud: cloud)
             }
     }
 }
@@ -769,6 +771,8 @@ enum DevicePlanAlerts {
     private static let prefix = "ardelva.plan."
     private static var worker: Task<Void, Never>?
     private struct Item: Decodable { let key: String; let at: Double }
+    /// 查询参数里可以原样出现的字符（「+」会被当成空格，要编码，例如 Etc/GMT+8）
+    static let queryValue = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_./")
 
     private static func preference(_ account: String) -> String {
         prefix + NotesStore.sha256(Data(account.utf8))
@@ -806,7 +810,9 @@ enum DevicePlanAlerts {
                 return
             }
             let now = Int64(Date().timeIntervalSince1970 * 1000)
-            let reply = LocalNotesAPI.request(method: "GET", path: "/notes/_plan-alerts?now=\(now)",
+            // 带上现在的时区：长期运行的 JSContext 不一定跟着系统换时区
+            let tz = TimeZone.autoupdatingCurrent.identifier.addingPercentEncoding(withAllowedCharacters: DevicePlanAlerts.queryValue) ?? ""
+            let reply = LocalNotesAPI.request(method: "GET", path: "/notes/_plan-alerts?now=\(now)&tz=\(tz)",
                                               body: nil, settings: LocalNotesAPI.settings(store.settings))
             let items = (try? JSONDecoder().decode([Item].self, from: Data(reply.body.utf8))) ?? []
             // Reserve room for the existing 50 due-date notifications when they are enabled.

@@ -100,7 +100,7 @@ export class PersonalCalendar {
     const prefix = JSON.stringify([4, tz, folder]) + "|";
     const cursor = this.sql.exec<{ v: string }>("SELECT v FROM cal_meta WHERE k='plan_cursor'").toArray()[0]?.v;
     let since = cursor?.startsWith(prefix) ? Number(cursor.slice(prefix.length)) : 0;
-    if (since === high && cursor === prefix + high) return;
+    if (since === high && cursor === prefix + high) return this.reconcileOwners(false);
     if (!since || since > high) {
       this.sql.exec("DELETE FROM plan_index");
       this.sql.exec("DELETE FROM plan_invalid");
@@ -148,15 +148,28 @@ export class PersonalCalendar {
           );
       }
     }
-    // Ownership survives rebuild, rename, trash and restore. Never promote a shadow on delete.
-    // Bootstrap pre-migration notes by trusted creation order, not by last edit or filename.
-    if (rebuild)
+    this.reconcileOwners(rebuild);
+    if (cursor !== prefix + high)
+      this.sql.exec("INSERT OR REPLACE INTO cal_meta VALUES('plan_cursor',?)", prefix + high);
+  }
+  // Ownership survives rebuild, rename, trash and restore. Never promote a shadow while the owner is in the trash.
+  // An owner that no longer carries the UID (edited away, or purged from the trash) hands over, so the
+  // remaining copy is not hidden forever. Pick by trusted origin, then creation order, not by last edit or filename.
+  private reconcileOwners(rebuild: boolean) {
+    const stale = this.sql
+      .exec<{ uid: string }>(
+        `SELECT w.uid FROM plan_owner w
+       WHERE NOT EXISTS (SELECT 1 FROM plan_index p WHERE p.uid=w.uid AND p.id=w.note)
+       AND NOT EXISTS (SELECT 1 FROM plan_invalid i WHERE i.id=w.note)
+       AND NOT EXISTS (SELECT 1 FROM note_trash t WHERE t.id=w.note)`,
+      )
+      .toArray();
+    for (const { uid } of stale) this.sql.exec("DELETE FROM plan_owner WHERE uid=?", uid);
+    if (rebuild || stale.length)
       this.sql.exec(`INSERT OR IGNORE INTO plan_owner(uid,note)
       SELECT p.uid,p.id FROM plan_index p JOIN notes n ON n.id=p.id
       LEFT JOIN plan_origin o ON p.id=o.id AND p.uid=o.uid
       ORDER BY (o.id IS NOT NULL) DESC,n.created,n.rowid`);
-    if (cursor !== prefix + high)
-      this.sql.exec("INSERT OR REPLACE INTO cal_meta VALUES('plan_cursor',?)", prefix + high);
   }
   private rows(condition: string, ...args: (string | number)[]) {
     this.refresh();
@@ -171,7 +184,7 @@ export class PersonalCalendar {
   }
   problems() {
     this.refresh();
-    return this.sql
+    const list = this.sql
       .exec<{ id: string; path: string; reason: string }>(
         `
       SELECT n.id,n.path,i.reason FROM plan_invalid i JOIN notes n ON n.id=i.id
@@ -179,13 +192,26 @@ export class PersonalCalendar {
       JOIN plan_owner w ON w.uid=p.uid WHERE w.note<>p.id LIMIT 50`,
       )
       .toArray();
+    for (const [id, reason] of this.unexpanded) {
+      const path = this.sql.exec<{ path: string }>("SELECT path FROM notes WHERE id=?", id).toArray()[0]?.path;
+      if (path && list.length < 50) list.push({ id, path, reason });
+    }
+    return list;
   }
+  /// 最近一次查询里展开失败的重复日程（笔记 id → 原因）：只跳过这一条，其余照常
+  private unexpanded = new Map<string, string>();
   events(from: number, to: number, display = this.tz()) {
     const list: CalEvent[] = [];
+    this.unexpanded.clear();
     for (const r of this.rows("series=1 OR (end>? AND start<?)", from - 86400000 * 2, to + 86400000 * 2)) {
       let e: Entry = JSON.parse(r.data);
-      if (e.allDay && display !== e.tzid) e = readEntry(writeEntry("", e), display)!;
-      for (const [key, v] of instances(e, from, to)) list.push(project(r, key, v));
+      try {
+        if (e.allDay && display !== e.tzid) e = readEntry(writeEntry("", e), display)!;
+        for (const [key, v] of instances(e, from, to)) list.push(project(r, key, v));
+      } catch (error) {
+        if (!(error instanceof PlanError)) throw error;
+        this.unexpanded.set(r.id, error.message);
+      }
     }
     return list;
   }

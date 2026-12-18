@@ -45,7 +45,8 @@ export function listenForAlerts(show: (title: string) => void) {
       try {
         const setup = await CalAPI.setup();
         if (!current()) return;
-        const apple = /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent);
+        // 只在服务器推送真的能送到某台登记过的设备时才让出：没装 App 的 Mac 浏览器仍要自己提醒
+        const apple = /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent) && setup.push === true;
         if (deviceOwnsAlerts(auth.localLibrary, apple, !!setup.prefs.planAlerts)) {
           const home = auth.localLibrary ? tz : setup.timeZone || tz;
           const [calendar, taskList] = await Promise.all([

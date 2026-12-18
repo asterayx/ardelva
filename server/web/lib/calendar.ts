@@ -79,6 +79,8 @@ export interface CalSetup {
   prefs: CalPrefs;
   agentCalendar: string | null;
   google: boolean;
+  /// 服务器推送能送到至少一台登记过的设备
+  push?: boolean;
   logs: CalLog[];
 }
 

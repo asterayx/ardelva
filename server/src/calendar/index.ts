@@ -25,6 +25,12 @@ import {
 import { type CalPrefs, type Interval, days, workWindows, findSlots, freeBusy, normalizePrefs } from "./slots";
 import { DRAFT_SYSTEM, INSPIRATION_SYSTEM, DraftError, type EventDraft, QUICK_SYSTEM, type QuickResult, draftUserMessage, parseDraft, parseQuick } from "./draft";
 
+/// 远端明确拒绝（4xx，超时 408 除外）：这次写入肯定没有生效
+function definitelyRejected(e: unknown): boolean {
+  const status = e instanceof CalDAVError || e instanceof GoogleError ? e.status : 0;
+  return status >= 400 && status < 500 && status !== 408;
+}
+
 export interface CalendarDeps {
   library?:()=>NotesService|null;
   sql: SqlStorage;
@@ -38,6 +44,8 @@ export interface CalendarDeps {
   now?(): number;
   /// 文字生成（新建日程时让助理填写）
   complete?(system: string, user: string, signal: AbortSignal): Promise<string>;
+  /// 服务器推送能真的送到某台登记过的设备（配置了 APNs 且至少一台设备登记）
+  pushReachable?(): boolean;
 }
 
 export interface CalAccount {
@@ -718,21 +726,31 @@ export class CalendarService {
     }
     if (op) this.sql.exec("INSERT INTO cal_operations VALUES(?,?,NULL,?)", op, calendarId, fingerprint);
     const fields = { title, start: t.start, end: t.end, location: input.location, description: input.description };
-    let ref: string;
-    if (account.kind === "caldav") {
-      const uid = `${newId()}@ardelva`;
-      ref = eventHref(cal.remoteId, uid);
-      await (await this.davClient(account)).put(ref, newEventICS(uid, fields, !!opt.agent), null);
-    } else {
-      const g = await this.googleClient(account.id);
-      const ev = await g.insert(cal.remoteId, {
-        summary: title, location: input.location || undefined, description: input.description || undefined,
-        start: "date" in t.start ? { date: t.start.date } : { dateTime: new Date(t.start.ms).toISOString(), timeZone: tz },
-        end: "date" in t.end ? { date: t.end.date } : { dateTime: new Date(t.end.ms).toISOString(), timeZone: tz },
-        ...(input.allDay ? { transparency: "transparent" } : {}),
-        ...(opt.agent ? { extendedProperties: { private: { ardelva: "agent" } } } : {}),
-      });
-      ref = ev.id;
+    let ref = "";
+    let sent = false;
+    try {
+      if (account.kind === "caldav") {
+        const uid = `${newId()}@ardelva`;
+        ref = eventHref(cal.remoteId, uid);
+        const dav = await this.davClient(account);
+        sent = true;
+        await dav.put(ref, newEventICS(uid, fields, !!opt.agent), null);
+      } else {
+        const g = await this.googleClient(account.id);
+        sent = true;
+        const ev = await g.insert(cal.remoteId, {
+          summary: title, location: input.location || undefined, description: input.description || undefined,
+          start: "date" in t.start ? { date: t.start.date } : { dateTime: new Date(t.start.ms).toISOString(), timeZone: tz },
+          end: "date" in t.end ? { date: t.end.date } : { dateTime: new Date(t.end.ms).toISOString(), timeZone: tz },
+          ...(input.allDay ? { transparency: "transparent" } : {}),
+          ...(opt.agent ? { extendedProperties: { private: { ardelva: "agent" } } } : {}),
+        });
+        ref = ev.id;
+      }
+    } catch (e) {
+      // 只有确定没写进去（请求没发出，或对方明确拒绝）才释放预留；结果未知时保留，防止重复写入。
+      if (op && (!sent || definitelyRejected(e))) this.sql.exec("DELETE FROM cal_operations WHERE id=? AND ref IS NULL", op);
+      throw e;
     }
     if (op) this.sql.exec("UPDATE cal_operations SET ref=? WHERE id=?", ref, op);
     this.log(opt.agent ? "助理" : "我", "新建", cal.id, title, describeTimes(t, tz));
@@ -881,7 +899,7 @@ export class CalendarService {
       }
       if (sub === "accounts" && m === "GET") {
         if (this.hasAccounts()) void this.syncIfDue(2 * 60_000).catch(() => undefined);
-        return json({ missed:this.missed(),timeZone:this.prefs().homeZone||this.d.timeZone(),accounts: this.accountsForDisplay(), calendars: this.calendars(), prefs: this.prefs(), agentCalendar: this.agentCalendar()?.id ?? null, google: this.d.google.configured(), logs: this.logs(30) });
+        return json({ missed:this.missed(),timeZone:this.prefs().homeZone||this.d.timeZone(),accounts: this.accountsForDisplay(), calendars: this.calendars(), prefs: this.prefs(), agentCalendar: this.agentCalendar()?.id ?? null, google: this.d.google.configured(), push: this.d.pushReachable?.() ?? false, logs: this.logs(30) });
       }
       if (sub === "accounts" && m === "POST") {
         const b = await body();
@@ -910,7 +928,9 @@ export class CalendarService {
         const from = Number(q.get("from")), to = Number(q.get("to"));
         if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from || to - from > 100 * 86400_000) throw new CalendarError("时间范围不对");
         if (this.hasAccounts()) void this.syncIfDue(2 * 60_000).catch(() => undefined);
-        return json({ problems:q.get("external")==="1"?[]:this.internal?.problems(),events: this.events(from, to, q.get("tz")?zone(q.get("tz")!):this.d.timeZone(),q.get("external")==="1"), calendars: this.calendars(), syncedAt: this.lastSync() });
+        // 先展开事件：展开失败的重复日程会记进 problems
+        const events = this.events(from, to, q.get("tz")?zone(q.get("tz")!):this.d.timeZone(),q.get("external")==="1");
+        return json({ problems:q.get("external")==="1"?[]:this.internal?.problems(),events, calendars: this.calendars(), syncedAt: this.lastSync() });
       }
       if (sub === "events" && m === "POST") {
         const b = await body();

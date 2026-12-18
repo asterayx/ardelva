@@ -156,7 +156,9 @@ export class LocalNotes {
         continue;
       }
       const owner = this.owners.get(uid);
-      const candidates = [...paths].filter((p) => !this.invalid.has(p));
+      // conflicts 里只有读得通的文件，它们身上的 invalid 只可能是上一轮标的「重复的日程标识」：
+      // 原件删掉或不再带这个 UID 时要重新挑，和冷启动、服务器（原件彻底删除后交接）一致。
+      const candidates = [...paths];
       const winner =
         owner && paths.has(owner)
           ? owner
@@ -186,11 +188,21 @@ export class LocalNotes {
     const selected = new Set<IndexedEvent>();
     for (const key of ["series", ...eventBuckets(from - margin, to + margin)])
       for (const item of this.byMonth.get(key) ?? []) selected.add(item);
-    return [...selected].flatMap(({ e, row }) => {
-      if (e.allDay && e.tzid !== tz) e = readEntry(writeEntry("", e), tz)!;
-      return [...instances(e, from, to)].map(([k, x]) => project(row, k, x));
+    this.unexpanded.clear();
+    return [...selected].flatMap(({ c, e, row }) => {
+      try {
+        if (e.allDay && e.tzid !== tz) e = readEntry(writeEntry("", e), tz)!;
+        return [...instances(e, from, to)].map(([k, x]) => project(row, k, x));
+      } catch (err) {
+        // 一条重复日程展开失败只跳过它自己，不能让整个日历和提醒都失败
+        if (!(err instanceof PlanError)) throw err;
+        this.unexpanded.set(c.file.path, err.message);
+        return [];
+      }
     });
   }
+  /// 最近一次查询里展开失败的重复日程（路径 → 原因）
+  private unexpanded = new Map<string, string>();
 
   private cache = new Map<string, Cached>();
   /// 不在了的文件：告诉网页删掉（路径 → 是哪一次变化）
@@ -469,12 +481,13 @@ export class LocalNotes {
           to = Number(q.get("to"));
         if (!isFinite(from) || !isFinite(to) || to <= from || to - from > 100 * 86400000)
           throw new LocalError("时间范围不对");
+        const events = this.eventRange(from, to, tz);
         const problems = [];
-        for (const [path, reason] of this.invalid) {
+        for (const [path, reason] of [...this.invalid, ...this.unexpanded]) {
           problems.push({ id: path, path, reason });
           if (problems.length === 50) break;
         }
-        return { problems, events: this.eventRange(from, to, tz) };
+        return { problems, events };
       }
       if (m === "POST") {
         const uid = typeof b.requestId === "string" && b.requestId.toUpperCase();

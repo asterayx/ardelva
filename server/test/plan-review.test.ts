@@ -768,3 +768,86 @@ test("#177 switching vault generation drops projections even with matching paths
     resetLocal();
   }
 });
+
+test("#194 one series that hits the expansion limit is reported without hiding other events or reminders", async () => {
+  const { c, n } = service({ tz: ny, now: () => nyTen - 2 * hour });
+  c.setPrefs({ planAlerts: true });
+  const old = wall("2008-01-01", "08:00", ny);
+  const long = { title: "Long", start: old, end: old + hour, tzid: ny, rrule: "FREQ=DAILY;COUNT=9000" };
+  const longEvent = (await c.create("internal", long))!;
+  await c.create("internal", { ...meeting, reminder: 30 });
+  const titles = c.events(nyTen - hour, nyTen + 2 * hour).map((e) => e.title);
+  assert.deepEqual(titles, ["Review"]);
+  const problems = (c as any).internal.problems();
+  assert.deepEqual(
+    problems.map((p: any) => [p.id, /上限/.test(p.reason)]),
+    [[longEvent.noteId, true]],
+  );
+  assert.doesNotThrow(() => c.runReminders(() => {}));
+
+  const md = (id: string) => n.read({ id }).content!;
+  const local = vault({ "long.md": md(longEvent.noteId), "review.md": md(c.events(nyTen, nyTen + 1)[0].noteId) });
+  const r = local.call("GET", q(nyTen - hour, nyTen + 2 * hour, ny));
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body.events.map((e: any) => e.title), ["Review"]);
+  assert.deepEqual(r.body.problems.map((p: any) => p.path), ["long.md"]);
+  const alerts = local.call("GET", `/notes/_plan-alerts?now=${nyTen - 2 * hour}&tz=${encodeURIComponent(ny)}`);
+  assert.equal(alerts.status, 200);
+  assert.equal(alerts.body.length, 1);
+});
+
+test("#194 a copy takes over once the owner stops carrying the UID or is purged, but not while it is in the trash", async () => {
+  const { n, c } = service();
+  const titles = () => c.events(nyTen, nyTen + 1).map((e) => e.title);
+  const problems = () => (c as any).internal.problems().map((p: any) => p.path);
+  const first = await n.saveMd({ path: "Z.md", content: sample("EVT194") }, null);
+  await n.saveMd({ path: "A.md", content: sample("EVT194", "Copy") }, null);
+  assert.deepEqual(titles(), ["Original"]);
+  assert.deepEqual(problems(), ["A.md"]);
+  // Trash keeps ownership; emptying the trash hands over.
+  await n.remove({ id: first.note.id });
+  assert.deepEqual(titles(), []);
+  await n.purge();
+  assert.deepEqual(titles(), ["Copy"]);
+  assert.deepEqual(problems(), []);
+
+  // Changing the owner's UID hands over too, and the owner keeps its own new event.
+  const second = await n.saveMd({ path: "Y.md", content: sample("EVT195") }, null);
+  await n.saveMd({ path: "B.md", content: sample("EVT195", "Copy 2") }, null);
+  const cur = n.read({ id: second.note.id });
+  await n.saveMd({ id: cur.note.id, path: cur.note.path, baseRev: cur.note.rev, content: sample("EVT196", "Renamed") }, null);
+  assert.deepEqual(titles().sort(), ["Copy", "Copy 2", "Renamed"]);
+  assert.deepEqual(problems(), []);
+});
+
+test("#194 device: deleting the owner lets the copy take over in the same session, as after a cold start", () => {
+  const local = vault({ "Z.md": sample("EVT001") });
+  const visible = () => local.call("GET", q(nyTen, nyTen + 1)).body;
+  assert.equal(visible().events[0].title, "Original");
+  local.files.set("A.md", { content: sample("EVT001", "Copy"), mtime: 2000 });
+  assert.deepEqual(visible().problems.map((p: any) => p.path), ["A.md"]);
+  local.files.delete("Z.md");
+  const after = visible();
+  assert.deepEqual(after.events.map((e: any) => e.title), ["Copy"]);
+  assert.deepEqual(after.problems, []);
+  const cold = vault({ "A.md": sample("EVT001", "Copy") });
+  assert.deepEqual(cold.call("GET", q(nyTen, nyTen + 1)).body.events.map((e: any) => e.title), ["Copy"]);
+});
+
+test("#194 setup reports whether server push can reach a registered device", async () => {
+  const setup = async (pushReachable?: () => boolean) => {
+    const { c } = service();
+    (c as any).d.google = { configured: () => false };
+    if (pushReachable) (c as any).d.pushReachable = pushReachable;
+    const url = new URL("https://x.test/calendar/accounts");
+    const res = await c.handleHTTP(new Request(url), "accounts", url, "owner");
+    return (await res.json()) as { push: boolean };
+  };
+  assert.equal((await setup()).push, false);
+  assert.equal((await setup(() => false)).push, false);
+  assert.equal((await setup(() => true)).push, true);
+  // A browser on a Mac keeps its own alerts unless push really reaches a device.
+  const mac = true;
+  assert.equal(deviceOwnsAlerts(false, mac && false, true), true);
+  assert.equal(deviceOwnsAlerts(false, mac && true, true), false);
+});

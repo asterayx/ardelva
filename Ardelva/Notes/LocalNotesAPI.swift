@@ -68,6 +68,8 @@ enum LocalNotesAPI {
 
     nonisolated(unsafe) private static var installed = false
 
+    static func millis(_ date: Date) -> Int { Int((date.timeIntervalSince1970 * 1000).rounded()) }
+
     /// 把笔记库的读写登记给规则包（vault.list / vault.read / vault.write，对应 server/core/local.ts 的 hostVault）
     private static func install() {
         guard !installed else { return }
@@ -76,7 +78,10 @@ enum LocalNotesAPI {
         JSCore.provide("vault.list") { _ in
             guard let v = vault else { throw NoVault() }
             return v.list().map { f -> [String: Any] in
-                ["created": f.created?.timeIntervalSince1970 ?? 0, "path": f.path, "dir": f.isDir, "size": f.size, "mtime": Int((f.modified.timeIntervalSince1970 * 1000).rounded())]
+                var row: [String: Any] = ["path": f.path, "dir": f.isDir, "size": f.size, "mtime": millis(f.modified)]
+                // 和 mtime 一样用毫秒；没有创建时间时不传，规则包会退回 mtime
+                if let created = f.created { row["created"] = millis(created) }
+                return row
             }
         }
         JSCore.provide("vault.read") { args in
