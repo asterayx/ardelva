@@ -26,6 +26,8 @@ export interface AssistDeps {
   /// 确认过的语音识别纠错（识别结果里直接替换，和会议转写一样）
   speechFixes(): SpeechFixRef[];
   timeZone(): string;
+  /// 账号的界面语言（识别服务没设语言时，识别提示用这个语言写）
+  lang?(): "zh" | "en";
 }
 
 // MARK: 翻译
@@ -274,8 +276,9 @@ function speechService(cfg: UserConfig, id?: string | null): ServiceConfig {
   return s;
 }
 
-/// OpenAI 兼容接口的提示词：「以下对话中可能出现这些词：……」，最多约 300 字
-export function hintPrompt(hints: string[]): string | null {
+/// OpenAI 兼容接口的提示词：「以下对话中可能出现这些词：……」，最多约 300 字。
+/// 提示词的语言会影响识别结果的语言：按识别服务设置的语言写，没设时按账号语言。
+export function hintPrompt(hints: string[], language?: string | null): string | null {
   if (!hints.length) return null;
   const words: string[] = [];
   let length = 0;
@@ -285,6 +288,7 @@ export function hintPrompt(hints: string[]): string | null {
     length += [...h].length + 1;
   }
   if (!words.length) return null;
+  if (language && !/^zh\b/i.test(language)) return "The following terms may come up in this conversation: " + words.join(", ") + ".";
   return "以下对话中可能出现这些词：" + words.join("、") + "。";
 }
 
@@ -326,7 +330,7 @@ async function transcribeRaw(deps: AssistDeps, audio: Uint8Array, contentType: s
     form.set("model", cfg.model || "whisper-1");
     form.set("response_format", "json");
     if (cfg.language) form.set("language", cfg.language);
-    const prompt = hintPrompt(hints);
+    const prompt = hintPrompt(hints, cfg.language || deps.lang?.());
     if (prompt) form.set("prompt", prompt);
     form.set("file", new Blob([audio], { type: contentType || "audio/m4a" }), `audio.${extFor(contentType)}`);
     if (key) headers.set("authorization", `Bearer ${key}`);
@@ -352,7 +356,7 @@ export async function speechStreamTarget(deps: AssistDeps, serviceId: string | n
     headers,
     model: cfg.model || "whisper-1",
     language: cfg.language || null,
-    prompt: hintPrompt(deps.speechHints()),
+    prompt: hintPrompt(deps.speechHints(), cfg.language || deps.lang?.()),
     fixes: deps.speechFixes(),
     ...(cfg.realtimeChunkSec ? { chunkMs: Math.min(5, Math.max(2, Math.round(cfg.realtimeChunkSec))) * 1000 } : {}),
   };

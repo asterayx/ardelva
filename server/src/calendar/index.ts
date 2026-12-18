@@ -11,6 +11,7 @@ import type {PlanFields} from "./personal";
 
 import type { AgentToolDef, ToolOutput } from "../tool";
 import { ToolError, argString } from "../tool";
+import { tr, type Lang, type Vars } from "../i18n";
 import { localParts, parseLocalDateTime } from "../tasks";
 import { addMissingColumns } from "../schema";
 import { canCreate, type CreationAccess } from "./access";
@@ -46,6 +47,8 @@ export interface CalendarDeps {
   complete?(system: string, user: string, signal: AbortSignal): Promise<string>;
   /// 服务器推送能真的送到某台登记过的设备（配置了 APNs 且至少一台设备登记）
   pushReachable?(): boolean;
+  /// 账号的界面语言（工具结果、确认卡片给用户看的文字）
+  lang?(): Lang;
 }
 
 export interface CalAccount {
@@ -992,7 +995,10 @@ export class CalendarService {
   tools(): AgentToolDef[] {
     if (!this.internal&&!this.hasAccounts()) return [];
     const tz = () => this.prefs().homeZone || this.d.timeZone();
-    const coverage = () => "忙闲来源 · " + (this.calendars().filter(c => c.enabled && c.busy).map(c => c.name).join("、") || "无") + "\n";
+    const lang = () => this.d.lang?.() ?? "zh";
+    const t = (zh: string, vars?: Vars) => tr(lang(), zh, vars);
+    const day = (ms: number, z: string) => t(WEEK[weekdayOf(ms, z)]);
+    const coverage = () => t("忙闲来源 · {list}", { list: this.calendars().filter(c => c.enabled && c.busy).map(c => c.name).join(lang() === "en" ? ", " : "、") || t("无") }) + "\n";
     const matchesTarget = (requested: string, cal: CalCalendar) =>
       !requested || requested === cal.id ||
       (cal.name === requested && this.calendars().filter(c => c.name === requested).length === 1);
@@ -1062,9 +1068,9 @@ export class CalendarService {
           const qs = argString(a, "query")?.trim().toLowerCase();
           const list = this.events(from, to).filter((e) => e.status !== "CANCELLED" && (!qs || `${e.title} ${e.location}`.toLowerCase().includes(qs)));
           if (this.internal?.incomplete && this.calendars().some(c => c.id === INTERNAL && c.enabled))
-            return "部分重复日程无法展开，以下结果不完整，不能据此判断空闲。\n" + list.slice(0, 200).map(line).join("\n");
-          if (!list.length) return `${fmt(from)} 到 ${fmt(to)} 没有事件。`;
-          return `${fmt(from)} 到 ${fmt(to)}，共 ${list.length} 个事件（时区 ${tz()}）：\n` + list.slice(0, 200).map(line).join("\n");
+            return t("部分重复日程无法展开，以下结果不完整，不能据此判断空闲。") + "\n" + list.slice(0, 200).map(line).join("\n");
+          if (!list.length) return t("{from} 到 {to} 没有事件。", { from: fmt(from), to: fmt(to) });
+          return t("{from} 到 {to}，共 {n} 个事件（时区 {zone}）：", { from: fmt(from), to: fmt(to), n: list.length, zone: tz() }) + "\n" + list.slice(0, 200).map(line).join("\n");
         }),
       },
       {
@@ -1076,9 +1082,13 @@ export class CalendarService {
           await fresh();
           const { from, to } = range(a, 7);
           const p = this.prefs();
+          const sep = lang() === "en" ? ", " : "、";
+          const spans = (list: Interval[]) => list.map((b) => `${hhmm(b.start)}–${hhmm(b.end)}`).join(sep);
           const out = freeBusy(this.busy(from, to), from, to, p, tz()).map((d) =>
-            `${d.date} ${WEEK[d.weekday]}：忙 ${d.busy.map((b) => `${hhmm(b.start)}–${hhmm(b.end)}`).join("、") || "无"}；工作时间空闲 ${d.free.map((b) => `${hhmm(b.start)}–${hhmm(b.end)}`).join("、") || (p.workDays.includes(d.weekday) ? "无" : "（非工作日）")}`);
-          return coverage() + `工作时间 ${p.workStart}–${p.workEnd}${p.lunchStart ? `，午休 ${p.lunchStart}–${p.lunchEnd}` : ""}，会议前后留 ${p.buffer} 分钟。\n` + out.join("\n");
+            t("{date} {day}：忙 {busy}；工作时间空闲 {free}", { date: d.date, day: t(WEEK[d.weekday]), busy: spans(d.busy) || t("无"),
+              free: spans(d.free) || (p.workDays.includes(d.weekday) ? t("无") : t("（非工作日）")) }));
+          const lunch = p.lunchStart ? t("，午休 {from}–{to}", { from: p.lunchStart, to: p.lunchEnd }) : "";
+          return coverage() + t("工作时间 {from}–{to}{lunch}，会议前后留 {n} 分钟。", { from: p.workStart, to: p.workEnd, lunch, n: p.buffer }) + "\n" + out.join("\n");
         }),
       },
       {
@@ -1105,8 +1115,8 @@ export class CalendarService {
             from, to, duration: Number(a.duration_minutes) || 30, earliest: argString(a, "earliest"), latest: argString(a, "latest"),
             anyTime: a.any_time === true, limit: Math.min(Number(a.limit) || 8, 30), now: this.now(),
           }, this.prefs(), tz());
-          if (!slots.length) return coverage() + "这段时间里没有合适的空档，可以放宽时间范围、缩短时长，或者不限工作时间再找。";
-          return coverage() + "可以安排的时间：\n" + slots.map((s) => `- ${fmt(s.start)}–${hhmm(s.end)}（${WEEK[weekdayOf(s.start, tz())]}）`).join("\n");
+          if (!slots.length) return coverage() + t("这段时间里没有合适的空档，可以放宽时间范围、缩短时长，或者不限工作时间再找。");
+          return coverage() + t("可以安排的时间：") + "\n" + slots.map((s) => `- ${fmt(s.start)}–${hhmm(s.end)}` + t("（{day}）", { day: day(s.start, tz()) })).join("\n");
         }),
       },
       {
@@ -1134,19 +1144,19 @@ export class CalendarService {
           const target = this.agentCalendar();
           const tzid = argString(args, "tzid") || tz();
           const requested = argString(args, "target") || "";
-          let detail = `写入日历 · ${target?.name ?? "无可写日历"} · ${tzid}`;
-          if (target && !matchesTarget(requested, target)) detail = `无法写入指定日历「${requested}」，请核对权限和助理目标`;
+          let detail = t("写入日历 · {name} · {zone}", { name: target?.name ?? t("无可写日历"), zone: tzid });
+          if (target && !matchesTarget(requested, target)) detail = t("无法写入指定日历「{name}」，请核对权限和助理目标", { name: requested });
           else try {
             const { start, end } = timesArg(args);
             if (start && end) {
-              const span = (z: string) => [start, end].map(ms => stamp(ms, z) + " " + WEEK[weekdayOf(ms, z)]).join(" – ");
+              const span = (z: string) => [start, end].map(ms => stamp(ms, z) + " " + day(ms, z)).join(" – ");
               detail += "\n" + span(tzid);
               if (tzid !== tz()) detail += "\n" + tz() + " · " + span(tz());
               const first = days(start, start + 1, tz())[0];
               if (!first || !workWindows(first, this.prefs(), tz()).some(w => w.start <= start && end <= w.end))
-                detail += "\n超出本人的工作时段";
+                detail += "\n" + t("超出本人的工作时段");
             }
-          } catch { detail += "\n请先核对时间和时区"; }
+          } catch { detail += "\n" + t("请先核对时间和时区"); }
           return {
             args: { ...args, tzid, requestId: newId(), approvedTarget: target?.id ?? "" },
             detail: detail + "\n" + coverage().trim(),

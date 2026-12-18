@@ -145,7 +145,7 @@ export class Runner {
       conv = this.store.conversation(convId)!;
       this.h.emit({ type: "conversation", conversation: conv });
     }
-    const title = user.text.trim().replace(/\s+/g, " ").slice(0, 24);
+    const title = chatTitle(user.text);
     if (!conv) {
       const folder = user.context?.folder;
       const n = user.context?.note;
@@ -1463,4 +1463,16 @@ export function exfilRisk(raw: string, knownHosts: Set<string>): string | null {
   if (!known && (query || frag)) return `访问的是对话中没有出现过的网站（${host}）并带有参数`;
   if (host.split(".").some((l) => l.length > 40)) return "域名里带有一长串数据";
   return null;
+}
+
+/// 新对话的标题：第一句话的前 24 个字。英文等用空格分词的不从单词中间切开，
+/// 退到前一个空格（整段只有一个长单词时才硬切）。
+export function chatTitle(text: string, max = 24): string {
+  const s = text.trim().replace(/\s+/g, " ");
+  if (s.length <= max) return s;
+  const cut = s.slice(0, max);
+  const word = /[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}\p{N}'’-]/u;
+  if (!word.test(s[max]) || !word.test(cut.at(-1)!)) return cut.trimEnd();
+  const space = cut.lastIndexOf(" ");
+  return space > 0 ? cut.slice(0, space).replace(/[\s,;:–—-]+$/u, "") : cut;
 }

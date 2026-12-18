@@ -1063,17 +1063,19 @@ export class MemoryService {
 
   /// 待确认条目的说明（update / delete 显示原内容）
   describe(op: MemoryOp): string {
-    const old = (op.id ? this.memories.find((m) => m.id === op.id)?.content : undefined) ?? "（已不存在）";
+    const old = (op.id ? this.memories.find((m) => m.id === op.id)?.content : undefined) ?? this.t("（已不存在）");
     switch (op.op) {
-      case "add": return `新增：${op.content ?? ""}`;
-      case "update": return `修改：${old}\n→ ${op.content ?? old}`;
-      default: return `删除：${old}` + (op.reason ? `\n原因：${op.reason}` : "");
+      case "add": return this.t("新增：{content}", { content: op.content ?? "" });
+      case "update": return this.t("修改：{before}\n→ {after}", { before: old, after: op.content ?? old });
+      default: return this.t("删除：{content}", { content: old }) + (op.reason ? this.t("\n原因：{reason}", { reason: op.reason }) : "");
     }
   }
 
   private describePage(p: PageSuggestion): string {
     const where = p.anchor ? `${p.page}#${p.anchor}` : p.page;
-    return `${p.action === "replace" ? "改写" : "写进"}页面 [[${where}]]${p.newPage ? "（新建）" : ""}：${p.text}`;
+    const vars = { page: `[[${where}]]`, text: p.text };
+    if (p.action === "replace") return this.t(p.newPage ? "改写页面 {page}（新建）：{text}" : "改写页面 {page}：{text}", vars);
+    return this.t(p.newPage ? "写进页面 {page}（新建）：{text}" : "写进页面 {page}：{text}", vars);
   }
 
   // MARK: 页面修改建议

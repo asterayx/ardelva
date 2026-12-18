@@ -715,7 +715,7 @@ function Room({
           <ChevronLeft size={16} />
           {entry ? s?.name : rooms ? t("企业知识库") : t("全部空间")}
         </button>
-        {s && <small className="room-members">{permissions()[s.role]} · {s.people.length} {t("成员")}</small>}
+        {s && <small className="room-members">{permissions()[s.role]} · {t("{n} 位成员", { n: s.people.length })}</small>}
         {s && editor && <button className="btn primary sm" onClick={() => create(true)}><Plus size={15}/>{t("新建内容")}</button>}
         <button
           className="btn sm"
@@ -1185,7 +1185,7 @@ function NewItem({
                 {formatNames()[f]}
               </button>)}
             </div>
-            {formatOf(kind)==="markdown"&&<label>文档用途
+            {formatOf(kind)==="markdown"&&<label>{t("文档用途")}
               <select className="select" value={kind} onChange={e=>{ const kind=e.target.value as ItemKind; setKind(kind); if(kind==="task"){setText(taskDocument(text,{title:title||t("任务"),assignee:s.actor},s.people));resetText(n=>n+1)} }}>
                 {kinds.filter(k=>formatOf(k)==="markdown").map(k=><option key={k} value={k}>{names()[k]}</option>)}
               </select>

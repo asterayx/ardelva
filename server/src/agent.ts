@@ -376,6 +376,7 @@ export class UserAgent extends DurableObject<Env> {
         this.ctx.waitUntil(this.wakeAt(Date.now()+1000));
       },
       complete: (system, user, signal) => complete(this.assistDeps(), { system, user, label: "日历", effort: "low" }, () => undefined, signal),
+      lang: () => this.lang,
       pushReachable: () => pushConfigured({
         key: this.env.APNS_KEY, keyId: this.env.APNS_KEY_ID, teamId: this.env.APNS_TEAM_ID, topic: this.env.APNS_TOPIC,
       }) && this.store.devices().length > 0,
@@ -632,7 +633,7 @@ export class UserAgent extends DurableObject<Env> {
             throw new InternalError("组织密钥无效",403);
           return (await call<{value:string}>(stub,"/internal/secrets",{userId:this.userId,key,rev})).value;
         },
-        readBlob: async () => null, speechHints: () => hints, speechFixes: () => fixes, timeZone: () => "UTC",
+        readBlob: async () => null, speechHints: () => hints, speechFixes: () => fixes, timeZone: () => "UTC", lang: () => this.lang,
       };
       const ticket = this.env.ORG_SINGLE === "on" ? await call<{day:string}>(stub, "/internal/start-team", {
         userId:this.userId,model,rev,
@@ -1236,6 +1237,7 @@ export class UserAgent extends DurableObject<Env> {
       speechHints: () => this.memory.speechHints(100),
       speechFixes: () => this.memory.speechFixes(),
       timeZone: () => this.timeZone(),
+      lang: () => this.lang,
     };
   }
 

@@ -351,7 +351,7 @@ export function MailCampaigns({ table, rows, close }: { table?: TableMeta; rows:
                     fail("");
                   }}
                 >
-                  {t("修改")}
+                  {t("返回修改")}
                 </button>
                 <button
                   className="btn primary"

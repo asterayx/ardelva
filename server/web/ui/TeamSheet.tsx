@@ -17,6 +17,7 @@ import type { Send } from "./TeamSpaces";
 import { api, APIError } from "../lib/api";
 import { Modal, errorText, formatTime, useConfirm } from "./common";
 import { t } from "../lib/i18n";
+import { laneOrder } from "../lib/boardLanes";
 
 type Draft = {
   row: string;
@@ -589,8 +590,8 @@ function SheetEditor({
             )
           ) : (
             <div className={"team-lanes " + layout}>
-              {[...groups]
-                .sort(([a], [b]) => a.localeCompare(b))
+              {laneOrder(groups.keys(), groupField?.type === "select" ? groupField.choices : [])
+                .map((k) => [k, groups.get(k)!] as const)
                 .map(([k, list]) => (
                   <div
                     className="team-lane"
