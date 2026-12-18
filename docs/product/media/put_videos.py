@@ -6,6 +6,7 @@
 加 --gif 时换成动态 GIF（1120 宽、每秒 8 帧，由 ffmpeg 从 mp4 转出，装了 gifsicle 时再有损压缩）：放映时自动循环，
 Google 幻灯片、Keynote、WPS 里也会动，但画质低于 mp4、文件更大，也不能暂停。
 
+英文版：媒体目录换成英文录屏的目录（同样的 01-meeting/voice.mp4 等文件名）。
 用法：python3 put_videos.py [--gif] 导出的.pptx 输出.pptx [媒体目录，默认 docs/product/media]
 需要：pip install python-pptx；--gif 还需要 ffmpeg，最好再装 gifsicle（九段合计约 16 MB，不装约 28 MB）
 """
@@ -37,6 +38,16 @@ VIDEOS = {
     "潜客表": "05-outreach/anim.mp4",
     "定时任务": "06-daily/anim.mp4",
     "内网": "07-private/anim.mp4",
+    # 英文版（媒体目录用英文录屏，目录结构相同）
+    "Press record": "01-meeting/voice.mp4",
+    "Speak an idea": "02-idea/voice.mp4",
+    "Brainstorm": "02-idea/brainstorm.mp4",
+    "Suggested edit": "03-team/anim.mp4",
+    "Payment edit": "04-order/anim.mp4",
+    "Find prospects": "05-outreach/full.mp4",
+    "morning brief": "06-daily/anim.mp4",
+    "books a meeting": "09-schedule/anim.mp4",
+    "Intranet models": "07-private/anim.mp4",
 }
 
 def alt_text(shape):
@@ -49,11 +60,11 @@ def main(src, dst, media, gif=False):
     done = 0
     for no, slide in enumerate(prs.slides, 1):
         pics = [s for s in slide.shapes if s.shape_type == 13]  # 13 = 图片
-        targets = [s for s in pics if alt_text(s).startswith("录屏")]
+        targets = [s for s in pics if alt_text(s).startswith(("录屏", "Screen recording"))]
         if not targets:
             # 替代文字没带出来时：按「场景X · 实际操作」认出演示页，取最大的那张图
             text = " ".join(s.text_frame.text for s in slide.shapes if s.has_text_frame)
-            if "实际操作" in text and pics:
+            if ("实际操作" in text or "LIVE DEMO" in text.upper()) and pics:
                 big = max(pics, key=lambda s: s.width * s.height)
                 big._alt = text
                 targets = [big]
