@@ -1,4 +1,14 @@
 export const campaigns: Record<string, string> = {
+  "请先同步来源表格再准备发件。": "Sync the source table before preparing a campaign.",
+  全部邮件活动: "All email campaigns",
+  "进行中或已暂停 {n} 场": "{n} active or paused",
+  暂无邮件活动: "No email campaigns yet",
+  "重新订阅此主题（单人）": "Resubscribe one person to this topic",
+  "解除全局停发（单人）": "Remove the global block for one person",
+  "已取得 {email} 的新授权，确认恢复？退信或投诉地址不可恢复。":
+    "Confirm renewed consent for {email}? Bounces and complaints cannot be cleared.",
+  "已跳过 {n} 个退订或停发的地址，恢复需单独确认。":
+    "Skipped {n} unsubscribed or blocked addresses. Confirm each separately to restore.",
   预览试发给自己: "Preview a test to myself",
   "试发仅取第一封，收件人为发件地址。Newsletter 试发也需登记该地址的主题许可。":
     "The first message goes only to the sender address. For newsletters, record consent for that address and topic first.",

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { auth } from "../lib/api";
 import { CampaignAPI } from "../lib/campaigns";
 import type { RowOut, TableMeta } from "../lib/tables";
 import type { Activity, CampaignSetup, Delivery, Preview, Purpose, Sender } from "../../src/mail/campaignTypes";
@@ -22,8 +23,8 @@ const states = {
   imported: t("已导入 Smartlead"),
 };
 
-export function MailCampaigns({ table, rows, close }: { table: TableMeta; rows: RowOut[]; close: () => void }) {
-  const cols = table.columns.filter((c) => c.type === "text");
+export function MailCampaigns({ table, rows, close }: { table?: TableMeta; rows: RowOut[]; close: () => void }) {
+  const cols = (table?.columns ?? []).filter((c) => c.type === "text");
   const detect = (pattern: RegExp) => cols.find((c) => pattern.test(c.name))?.id ?? "";
   const [email, setEmail] = useState(() => detect(/邮箱|e-?mail/i));
   const [subjectCol, setSubjectCol] = useState(() => detect(/^邮件主题$|^subject$/i));
@@ -32,11 +33,13 @@ export function MailCampaigns({ table, rows, close }: { table: TableMeta; rows: 
   const [purpose, choose] = useState<Purpose>("outreach");
   const [sender, setSender] = useState("");
   const [topic, setTopic] = useState("Newsletter");
-  const [title, setTitle] = useState(table.name);
+  const [title, setTitle] = useState(table?.name ?? "");
   const [subject, setSubject] = useState("");
   const [body, setBody] = useState("");
   const [start, setStart] = useState("");
   const [permission, setPermission] = useState("subscribe");
+  const recovery = permission === "restore" || permission === "unblock";
+  const global = permission === "block" || permission === "unblock";
   const [evidence, setEvidence] = useState("");
   const [review, setReview] = useState<Preview>();
   const [confirmed, confirm] = useState(false);
@@ -57,7 +60,7 @@ export function MailCampaigns({ table, rows, close }: { table: TableMeta; rows: 
       wait(false);
     }
   }
-  const load = async () => setSetup(await CampaignAPI.setup(table.id));
+  const load = async () => setSetup(await CampaignAPI.setup(table?.id));
   useEffect(() => {
     void run(load);
   }, []);
@@ -89,6 +92,10 @@ export function MailCampaigns({ table, rows, close }: { table: TableMeta; rows: 
     await read(item.id);
   };
   const preview = async (proof = false) => {
+    if (auth.localLibrary) {
+      fail(t("请先同步来源表格再准备发件。"));
+      return;
+    }
     const letters = (proof ? rows.slice(0, 1) : rows).map((r) => ({
       row: proof ? "" : r.id,
       email: proof ? "" : cell(r, email),
@@ -101,7 +108,7 @@ export function MailCampaigns({ table, rows, close }: { table: TableMeta; rows: 
       sender,
       title,
       topic,
-      table: table.id,
+      table: table?.id,
       letters,
       start: start ? new Date(start).getTime() : 0,
     });
@@ -125,7 +132,7 @@ export function MailCampaigns({ table, rows, close }: { table: TableMeta; rows: 
     <Modal title={t("邮件活动")} onClose={dismiss}>
       <div className="campaign">
         <fieldset disabled={busy}>
-          {!review && (
+          {table && !review && (
             <div className="mail-actions">
               {(["draft", "permission", "history"] as const).map((k, i) => (
                 <button
@@ -158,9 +165,15 @@ export function MailCampaigns({ table, rows, close }: { table: TableMeta; rows: 
                   <option value="subscribe">{t("登记已有订阅许可")}</option>
                   <option value="remove">{t("退订此主题")}</option>
                   <option value="block">{t("禁止全部发送")}</option>
+                  <option disabled={rows.length !== 1} value="restore">
+                    {t("重新订阅此主题（单人）")}
+                  </option>
+                  <option disabled={rows.length !== 1} value="unblock">
+                    {t("解除全局停发（单人）")}
+                  </option>
                 </select>
               </label>
-              {permission !== "block" && (
+              {!global && (
                 <label className="field">
                   <span>{t("订阅主题")}</span>
                   <input className="input" value={topic} onChange={(e) => setTopic(e.target.value)} />
@@ -178,17 +191,32 @@ export function MailCampaigns({ table, rows, close }: { table: TableMeta; rows: 
               </label>
               <button
                 className="btn"
-                disabled={!rows.length || !email || !evidence.trim() || (permission !== "block" && !topic.trim())}
+                disabled={!rows.length || !email || !evidence.trim() || (!global && !topic.trim())}
                 onClick={() =>
                   void run(async () => {
-                    await CampaignAPI.post("permission", {
-                      emails: rows.map((r) => cell(r, email)),
-                      topic: permission === "block" ? "*" : topic,
-                      allow: permission === "subscribe",
-                      evidence,
-                    });
+                    const scope = global ? "*" : topic;
+                    if (recovery) {
+                      const recipient = cell(rows[0], email);
+                      if (
+                        !window.confirm(
+                          t("已取得 {email} 的新授权，确认恢复？退信或投诉地址不可恢复。", { email: recipient }),
+                        )
+                      )
+                        return;
+                      await CampaignAPI.post("restore", { email: recipient, topic: scope, confirm: true, evidence });
+                      toast(t("已保存"));
+                    } else {
+                      const { skipped } = await CampaignAPI.post<{ skipped: number }>("permission", {
+                        emails: rows.map((r) => cell(r, email)),
+                        topic: scope,
+                        allow: permission === "subscribe",
+                        evidence,
+                      });
+                      toast(
+                        skipped ? t("已跳过 {n} 个退订或停发的地址，恢复需单独确认。", { n: skipped }) : t("已保存"),
+                      );
+                    }
                     setEvidence("");
-                    toast(t("已保存"));
                   })
                 }
               >
@@ -351,7 +379,7 @@ export function MailCampaigns({ table, rows, close }: { table: TableMeta; rows: 
                 </button>
               </div>
               {setup && !setup.campaigns.length && (
-                <p className="hint">{t("本表还没有邮件活动。勾选收件人后可准备邮件。")}</p>
+                <p className="hint">{table ? t("本表还没有邮件活动。勾选收件人后可准备邮件。") : t("暂无邮件活动")}</p>
               )}
               {setup?.campaigns.map((c) => (
                 <article key={c.id}>

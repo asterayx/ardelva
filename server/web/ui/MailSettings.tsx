@@ -1,3 +1,4 @@
+import { MailCampaigns } from "./MailCampaigns";
 import { ApolloButton, SenderButton } from "./MailSenders";
 import { CampaignAPI } from "../lib/campaigns";
 import type { CampaignSetup } from "../../src/mail/campaignTypes";
@@ -41,6 +42,7 @@ async function openNotePath(path: string) {
 }
 
 export function MailSection() {
+  const [activities,showActivities] = useState(false);
   const [senders,setSenders] = useState<CampaignSetup>();
   const [s, setS] = useState<MailSetup | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -113,6 +115,10 @@ export function MailSection() {
             </div>
 
             {senders && <>
+              <button className="btn sm" onClick={()=>showActivities(true)}>
+                {t("全部邮件活动")} · {t("进行中或已暂停 {n} 场",{n:senders.campaigns.filter(c=>c.state==="active"||c.state==="paused").length})}
+              </button>
+              {activities && <MailCampaigns rows={[]} close={()=>{showActivities(false);load();}}/>}
               <h4>{t("客户发现")}</h4>
               <ApolloButton enabled={senders.apollo} reload={load}/>
               <h4>{t("专业发送服务")}</h4>

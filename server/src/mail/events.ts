@@ -22,3 +22,26 @@ export async function verifySmartlead(headers: Headers, raw: string, secret: str
   }
   return false;
 }
+
+export function validSigningSecret(secret: string) {
+  if (!/^whsec_[a-zA-Z0-9+/]{32,86}={0,2}$/.test(secret)) return false;
+  try {
+    const n = atob(secret.slice(6)).length;
+    return n >= 24 && n <= 64;
+  } catch {
+    return false;
+  }
+}
+
+export async function verifySes(candidate: string | null, secret: string) {
+  if (!candidate || !secret) return false;
+  const hash = (value: string) => crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  const [a, b] = await Promise.all([hash(candidate), hash(secret)]);
+  if (crypto.subtle.timingSafeEqual) return crypto.subtle.timingSafeEqual(a, b);
+  // Node Web Crypto lacks the Workers extension. Always compare all 32 bytes.
+  const x = new Uint8Array(a),
+    y = new Uint8Array(b);
+  let difference = 0;
+  for (let i = 0; i < x.length; i++) difference |= x[i] ^ y[i];
+  return difference === 0;
+}

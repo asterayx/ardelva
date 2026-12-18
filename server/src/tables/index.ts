@@ -37,6 +37,7 @@ export type * from "./types";
 export interface TablesDeps {
   sql: SqlStorage;
   /// 有变化：通知各端（tableId 为 null 表示表的清单变了）
+  removedTable?: (id: string) => void;
   removedView?: (source: string) => void;
   changed: (tableId: string | null, seq: number) => void;
   timeZone: () => string;
@@ -401,6 +402,7 @@ export class TablesService extends TableReader {
     this.d.sql.exec("UPDATE tbl_tables SET deleted = 1, seq = ?, mtime = ? WHERE id = ?", seq, Date.now(), t.id);
     this.metaCache = null;
     this.cache.delete(t.id);
+    this.d.removedTable?.(t.id);
     for (const view of t.views) this.d.removedView?.(t.id + ":" + view.id);
     this.d.changed(null, seq);
   }

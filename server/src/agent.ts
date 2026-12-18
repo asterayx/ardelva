@@ -287,6 +287,7 @@ export class UserAgent extends DurableObject<Env> {
     // 表格（结构化数据）：关联列可以指向笔记
     this.getTables = lazyToolService(() => new TablesService({
       sql: ctx.storage.sql,
+      removedTable: id => this.getMail.existing()?.campaigns.pauseTable(id),
       removedView: source => {
         for (const revoke of this.shares.removeLive(source)) {
           this.ctx.waitUntil(revoke.catch(e => console.error("share index", e)));
@@ -373,6 +374,7 @@ export class UserAgent extends DurableObject<Env> {
       complete: (system, user, signal) => complete(this.assistDeps(), { system, user, label: "日历", effort: "low" }, () => undefined, signal),
     }), () => ctx.storage.sql.exec("PRAGMA table_info(cal_accounts)").toArray().length > 0);
     this.getMail = lazyService(() => new MailService({
+      sourceAvailable: id => !this.localLibrary && !!this.tables.get(id),
       outboundBox: this.box,
       atomic: f => ctx.storage.transactionSync(f),
       sql: ctx.storage.sql,
@@ -1092,10 +1094,6 @@ export class UserAgent extends DurableObject<Env> {
     }
     // 后台导出 PDF 和对话任务各跑各的（导出不用等对话跑完）
     const pdf = this.getNotes.existing()?.pdfExports?.runDue().catch((e) => console.error("pdf export", e));
-    if (this.accountConfirmed() && !this.demoVisitor && !restricted(this.store.overlay())) {
-      const out = this.getMail.existing()?.campaigns;
-      if (out && (out.nextDue() ?? Infinity) <= Date.now()) await out.tick();
-    }
     await this.pumpRuns();
     // 还有没跑完的（时间片到了）就马上接着跑；否则按下一件到期的事安排（定时任务、日历、邮件、记忆整理、回收站……），
     // 什么都没有就不设 alarm：空闲用户不再每小时醒一次，用户下次来时 ensureAlarm 再安排
@@ -1132,7 +1130,18 @@ export class UserAgent extends DurableObject<Env> {
       }catch(e){console.error("plan reminder",e);reminderAt=Date.now()+60000}
       const nextCal = this.getCalendar.existing()?.nextSyncAt() ?? null;
       const nextMeeting = this.getMeetings.existing()?.nextDueAt() ?? null;
-      const nextSend = this.demoVisitor || restricted(this.store.overlay()) ? null : this.getMail.existing()?.campaigns.nextDue();
+      let nextSend: number | null = null;
+      const allowed = () => this.accountConfirmed() && !this.demoVisitor && !restricted(this.store.overlay());
+      try {
+        const out = allowed() ? this.getMail.existing()?.campaigns : undefined;
+        if (out && (out.nextDue() ?? Infinity) <= Date.now()) {
+          await out.tick(10, () => allowed() && !this.pumpLoop);
+        }
+        nextSend = out?.nextDue() ?? null;
+      } catch (e) {
+        console.error("mail queue", e);
+        nextSend = Date.now() + 60_000;
+      }
       const nextMail = this.getMail.existing()?.nextCheckAt() ?? null;
       const nextMemory = this.memory.nextDueAt();
       // 整理、清理这一轮刚做过：还显示到期说明没做成（模型不可用、删除失败、节流），一小时后再试，不要每秒醒一次
@@ -2016,6 +2025,7 @@ export class UserAgent extends DurableObject<Env> {
         if (seq !== b.since) {
           tables.replicaCommitted(b.batch ? [] : b.items.map(item => "definition" in item ? item.id : item.table));
           if (b.batch || b.items.some(item => "definition" in item)) {
+            this.getMail.existing()?.campaigns.reconcileSources();
             const revoked = this.shares.reconcileTables((id, view) => !!tables.get(id)?.views.some(v => v.id === view));
             for (const revoke of revoked) this.ctx.waitUntil(revoke.catch(e => console.error("share index", e)));
           }

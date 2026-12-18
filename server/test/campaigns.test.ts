@@ -1,3 +1,4 @@
+import { htmlBody } from "../src/mail/delivery";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createHmac } from "node:crypto";
@@ -182,6 +183,7 @@ test("Smartlead 导入区别于已发送，回调须验签并绑定活动与地�
     );
   };
   assert.equal((await event(241, false)).status, 404);
+  await call("remove", { id: "smartlead" });
   await event(123);
   assert.equal(c.details(id)[0].replied, null);
   await event(241);
@@ -366,4 +368,181 @@ test("试发单独确认且只投递到发件地址，不会批准正式名单",
   assert.ok(raw.includes("To: " + ses.from));
   assert.ok(!raw.includes(address));
   assert.equal(c.activities().length, 1);
+});
+
+const optIn = { emails: [address], topic: "news", allow: true, evidence: "Signed form" };
+const issue = { ...draft, purpose: "newsletter", topic: "news" };
+const recovery = { email: address, topic: "news", confirm: true, evidence: "New form after opt-out" };
+const unsub = (c: Campaigns, token: string) => c.callback(new Request(base, { method: "POST" }), "unsubscribe", token);
+
+test("批量登记跳过退订，单人重新授权后同一封旧邮件仍能退订", async () => {
+  const { c, call, approve, token } = fixture();
+  await call("configure", sender);
+  await call("permission", optIn);
+  const { id } = await call("preview", issue);
+  await approve(id);
+  await c.tick();
+  await unsub(c, token());
+  const updated = await call("permission", { ...optIn, emails: [address, "second@example.org"] });
+  assert.equal(updated.skipped, 1);
+  assert.equal((await call("preview", issue)).letters.length, 0);
+  await call("restore", { ...recovery, confirm: false }, 400);
+  await call("restore", { ...recovery, emails: [address] }, 400);
+  await call("restore", recovery);
+  assert.equal((await call("preview", issue)).letters.length, 1);
+  await unsub(c, token());
+  assert.equal((await call("preview", issue)).letters.length, 0);
+  assert.equal((await call("preview", draft)).letters.length, 1);
+});
+
+test("试发邮件退订不影响真实许可，解除全局停发只作用于单个地址", async () => {
+  const { c, call, approve, token, deps } = fixture();
+  await call("configure", sender);
+  const { id } = await call("preview", { ...draft, proof: true });
+  await approve(id);
+  await c.tick();
+  assert.match(await (await unsub(c, token())).text(), /unchanged/);
+  const own = { ...draft, letters: [{ ...letter, email: ses.from }] };
+  assert.equal((await call("preview", own)).letters.length, 1);
+  await call("permission", { ...optIn, emails: [ses.from, address], topic: "*", allow: false, evidence: "manual" });
+  await call("restore", { ...recovery, topic: "*", email: ses.from });
+  assert.equal((await call("preview", own)).letters.length, 1);
+  assert.equal((await call("preview", draft)).letters.length, 0);
+  assert.equal(deps.sql.exec("SELECT * FROM mail_permission_log WHERE topic='*' AND allowed=1").toArray().length, 1);
+});
+
+test("停用 SES 后仍验证历史事件，旧密钥不能给新活动发事件，投诉不能被手工停发覆盖", async () => {
+  const { c, call, approve, token, advance, deps } = fixture();
+  await call("configure", ses);
+  await call("permission", optIn);
+  const first = await call("preview", { ...issue, sender: "ses" });
+  await approve(first.id);
+  await c.tick();
+  const event = (key: string, target: string, eventType = "Complaint") =>
+    c.callback(
+      new Request(base, {
+        method: "POST",
+        headers: { "x-ardelva-event-key": key },
+        body: JSON.stringify({ detail: { eventType, mail: { tags: { ardelva: [target] } } } }),
+      }),
+      "events",
+      "ses",
+    );
+  await call("remove", { id: "ses" });
+  assert.equal(deps.sql.exec("SELECT * FROM mail_senders").toArray().length, 0);
+  assert.equal((await event("no", token())).status, 404);
+  assert.equal((await event(ses.webhook, token())).status, 204);
+  assert.equal(c.details(first.id)[0].blocked, "complaint");
+  await call("permission", { ...optIn, topic: "*", allow: false, evidence: "manual" });
+  await call("restore", { ...recovery, topic: "*" }, 400);
+  const other = "second@example.org";
+  await call("configure", { ...ses, webhook: "s".repeat(42), limit: 5 });
+  await call("permission", { ...optIn, emails: [other] });
+  const next = await call("preview", { ...issue, sender: "ses", letters: [{ ...letter, email: other }] });
+  await approve(next.id);
+  await c.tick();
+  const otherToken = String(deps.sql.exec("SELECT token FROM mail_deliveries WHERE email=?", other).toArray()[0].token);
+  assert.equal((await event(ses.webhook, otherToken)).status, 404);
+  assert.equal((await event(ses.webhook, token(), "Delivery")).status, 204);
+  advance(91 * 86400000);
+  await c.tick();
+  assert.equal((await event(ses.webhook, token(), "Click")).status, 404);
+  assert.equal(deps.sql.exec("SELECT * FROM mail_callback_keys").toArray().length, 1);
+});
+
+test("删除来源表格暂停队列并拒绝恢复和旧预览，仍可从全部活动取消", async () => {
+  const { c, call, approve, requests, deps } = fixture();
+  await call("configure", sender);
+  const a = await call("preview", draft),
+    b = await call("preview", draft);
+  await approve(a.id);
+  deps.sourceAvailable = () => false;
+  c.pauseTable(draft.table);
+  assert.equal(c.activities()[0].state, "paused");
+  await call("resume", { id: a.id }, 400);
+  await call("approve", { id: b.id, confirm: true }, 400);
+  await c.tick();
+  assert.equal(requests.length, 0);
+  await call("cancel", { id: a.id });
+  assert.equal(c.details(a.id)[0].state, "cancelled");
+});
+
+test("429 和明确的 408 遵守 Retry-After，重试成功后清除提示", async () => {
+  const { c, call, approve, deps, now, advance } = fixture();
+  await call("configure", sender);
+  let n = 0;
+  deps.dispatch = async () => {
+    n++;
+    if (n === 1) return new Response(null, { status: 429, headers: { "Retry-After": "5" } });
+    if (n === 2)
+      return new Response(null, { status: 408, headers: { "Retry-After": new Date(now() + 10000).toUTCString() } });
+    return Response.json({ id: "MsgID" });
+  };
+  const { id } = await call("preview", draft);
+  await approve(id);
+  await c.tick(10);
+  assert.equal(c.nextDue(), now() + 5000);
+  assert.equal(c.activities()[0].state, "active");
+  advance(5000);
+  await c.tick();
+  assert.equal(c.nextDue(), now() + 10000);
+  advance(9999);
+  await c.tick();
+  assert.equal(n, 2);
+  advance(1);
+  await c.tick();
+  assert.equal(n, 3);
+  assert.equal(c.details(id)[0].reason, null);
+  c.reply(parseMail("From: " + address + "\r\nIn-Reply-To: <MSGID@example.org>\r\n\r\nOK"));
+  assert.equal(c.details(id)[0].replied, now());
+});
+
+test("SMTP 550 只跳过单个收件人，后续同一批成功邮件复用 TLS 登录", async () => {
+  const { c, call, approve, deps, account } = fixture();
+  account.auth = "password";
+  let sessions = 0,
+    output = "";
+  deps.connect = () => {
+    sessions++;
+    const responses =
+      "220 hi\r\n250 ok\r\n334 user\r\n334 pass\r\n235 logged in\r\n" +
+      (sessions === 1 ? "250 ok\r\n550 no such recipient\r\n" : "250 ok\r\n250 ok\r\n354 data\r\n250 ok\r\n".repeat(2));
+    return {
+      readable: new ReadableStream({
+        start(ctrl) {
+          ctrl.enqueue(new TextEncoder().encode(responses));
+          ctrl.close();
+        },
+      }),
+      writable: new WritableStream({
+        write(chunk) {
+          output += new TextDecoder().decode(chunk);
+        },
+      }),
+      close() {},
+    };
+  };
+  await call("configure", { ...sender, limit: 5, host: "smtp.example.org", username: ses.from, password: "specific" });
+  const { id } = await call("preview", {
+    ...draft,
+    letters: [1, 2, 3].map((i) => ({ ...letter, email: i + "@example.org" })),
+  });
+  await approve(id);
+  await c.tick(10);
+  assert.deepEqual(
+    c.details(id).map((d) => d.state),
+    ["failed", "accepted", "accepted"],
+  );
+  assert.equal(sessions, 2);
+  assert.equal(output.match(/AUTH LOGIN/g)?.length, 2);
+  assert.equal(c.activities()[0].state, "done");
+});
+
+test("正文链接排除中英文标点，保留 URL 中配对括号和转义", () => {
+  const html = htmlBody(
+    "详情见 https://example.org/demo，欢迎回复。 (https://example.org/wiki/A(b)). https://a.test/?x=1&y=2.",
+  );
+  assert.match(html, /demo">https:\/\/example.org\/demo<\/a>，欢迎回复。/);
+  assert.ok(html.includes('href="https://example.org/wiki/A(b)"'));
+  assert.ok(html.includes('href="https://a.test/?x=1&amp;y=2"'));
 });

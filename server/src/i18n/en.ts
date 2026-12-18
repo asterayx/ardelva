@@ -4,6 +4,10 @@
 
 const general: Record<string, string> = {
   // 邮件活动
+  "服务商暂时拒绝，稍后重试":"Temporarily rejected by the provider. Retry scheduled.",
+  "来源表格已删除或尚未同步，无法发件":"Cannot send until the source table is restored and synced",
+  "请核对停发范围和重新授权凭据":"Check the opt-out scope and renewed consent evidence",
+  "退信或投诉地址不可解除停发":"Bounced addresses and complaints cannot be unblocked",
   "发件账户不存在": "Sending account not found",
   "发件配置已变化，请取消并重新审核": "Sending settings changed. Cancel and review again.",
   "字段无效或内容过长": "Invalid field or content too long",

@@ -75,7 +75,10 @@ try {
   await button("投递记录").click();
   await page.getByText(/本表还没有邮件活动/).waitFor();
   assert.deepEqual((await dev.api("GET", "/mail/campaigns")).campaigns, []);
-  console.log("Campaign preview passed without sending");
+  await page.goto(dev.base + "/settings#mail");
+  await page.getByRole("button", { name: /全部邮件活动/ }).click();
+  await page.getByText("暂无邮件活动").waitFor();
+  console.log("Campaign preview and account-wide controls passed without sending");
 } finally {
   await browser?.close();
   dev.stop();

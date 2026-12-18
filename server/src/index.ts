@@ -34,8 +34,14 @@ export default {
       const [, owner, action, key] = outbound;
       if (action === "events" ? req.method !== "POST" : !(req.method === "GET" || action === "unsubscribe" && req.method === "POST"))
         return new Response(null,{status:405});
-      const limited = limitPublic(req,env,"outbound-"+action);
-      if (limited) return limited;
+      // Mail proxies and event sources share IPs across unrelated accounts.
+      // Throttle reads per link. Never drop a one-click opt-out due to a shared bucket.
+      if (action !== "events" && req.method === "GET") {
+        const limited = limitPublic(req,env,"outbound-"+action+"-"+owner+"-"+key);
+        if (limited) return limited;
+      }
+      if (action === "events" && !(key==="ses" ? req.headers.has("x-ardelva-event-key")
+        : key==="smartlead" && req.headers.has("webhook-signature"))) return new Response(null,{status:404});
       let stub;
       try { stub = env.USER.get(env.USER.idFromString(owner)); } catch { return new Response(null,{status:404}); }
       const headers = new Headers();

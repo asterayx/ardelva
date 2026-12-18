@@ -164,7 +164,7 @@ function EditSender({ account, service, setup, reload, saved, close }: Props & {
                   type="number"
                   name="limit"
                   min={1}
-                  max={100000}
+                  max={10000}
                   required
                   defaultValue={saved?.limit ?? (service ? 500 : 25)}
                 />

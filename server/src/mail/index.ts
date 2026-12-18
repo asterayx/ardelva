@@ -26,6 +26,7 @@ const byteLength = (s: string) => new TextEncoder().encode(s).byteLength;
 export interface MailDeps {
   sql: SqlStorage;
   outboundBox?: Pick<SecretBox,"seal"|"open">;
+  sourceAvailable?(id: string): boolean;
   atomic?(f:()=>void): void;
   dispatch?: typeof fetch;
   notes: NotesService;

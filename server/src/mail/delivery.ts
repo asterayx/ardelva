@@ -12,6 +12,20 @@ export interface Envelope extends Letter {
   base: string;
 }
 export class Rejected extends Error {}
+export class RecipientRejected extends Rejected {}
+export class RetryLater extends Rejected {
+  constructor(readonly after: string | null = null) {
+    super("Temporary rejection");
+  }
+  delay(now: number, retries: number) {
+    const value = this.after?.trim();
+    const minimum = 1000;
+    const fallback = 30000 * 2 ** retries;
+    if (!value) return fallback;
+    const delay = /^\d+$/.test(value) ? Number(value) * 1000 : Date.parse(value) - now;
+    return Number.isSafeInteger(delay) && delay < 86400000 * 365 ? Math.max(minimum, delay) : fallback;
+  }
+}
 const encode = (s: string) => bytesToBase64(new TextEncoder().encode(s));
 const utf8 = (s: string) => "=?UTF-8?B?" + encode(s) + "?=";
 const wrap = (s: string) =>
@@ -22,15 +36,20 @@ const escape = (s: string) =>
   s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
 
 // Only literal HTTP(S) URLs become links. Treat all pasted markup as text.
-function htmlBody(body: string) {
+export function htmlBody(body: string) {
   return body
-    .split(/(https?:\/\/[^\s<>"']+)/gi)
+    .split(/(https?:\/\/[^\s<>"'，。！？、；：（）【】《》“”‘’]+)/gi)
     .map((part, index) => {
       const label = escape(part);
       if (index % 2) {
         try {
-          const url = new URL(part);
-          if (!url.username && !url.password) return '<a href="' + escape(url.href) + '">' + label + "</a>";
+          let end = part.length;
+          let excess = (part.match(/\)/g)?.length ?? 0) - (part.match(/\(/g)?.length ?? 0);
+          while (end && (/[.,;:!?]/.test(part[end - 1]) || (part[end - 1] === ")" && excess-- > 0))) end--;
+          const link = part.slice(0, end);
+          const url = new URL(link);
+          if (!url.username && !url.password)
+            return '<a href="' + escape(url.href) + '">' + escape(link) + "</a>" + escape(part.slice(end));
         } catch {
           /* Keep malformed URLs as plain text. */
         }
@@ -84,11 +103,11 @@ export function renderMail(s: Sender, m: Envelope) {
 
 // TLS from the first byte. Never fall back to plaintext or copy credentials
 // from an incoming server to a differently configured host.
-async function smtp(connect: Connector, sender: Sender, password: string, to: string, raw: string) {
+function smtpSession(connect: Connector, sender: Sender, password: string) {
   const socket = connect(sender.host, 465, true);
   const reader = socket.readable.getReader(),
     writer = socket.writable.getWriter();
-  const timer = setTimeout(() => socket.close(), 30000);
+  let ready = false;
   let buffer = "";
   async function command(line: string, codes: number[]) {
     if (line) await writer.write(new TextEncoder().encode(line + "\r\n"));
@@ -101,28 +120,72 @@ async function smtp(connect: Connector, sender: Sender, password: string, to: st
       const end = buffer.indexOf("\r\n");
       const reply = buffer.slice(0, end);
       buffer = buffer.slice(end + 2);
-      if (!codes.includes(Number(reply.slice(0, 3)))) throw new Rejected("SMTP " + reply.slice(0, 3));
+      const code = Number(reply.slice(0, 3));
+      if (!codes.includes(code)) {
+        if (code >= 400 && code < 500) throw new RetryLater();
+        if (line.startsWith("RCPT TO:") && code >= 500 && code < 600) throw new RecipientRejected("SMTP " + code);
+        if (code >= 500 && code < 600) throw new Rejected("SMTP " + code);
+        throw Error("Unexpected SMTP response");
+      }
       if (reply[3] !== "-") return;
     }
     throw Error("SMTP protocol");
   }
-  try {
-    await command("", [220]);
-    await command("EHLO " + sender.from.split("@")[1], [250]);
-    await command("AUTH LOGIN", [334]);
-    await command(encode(sender.username), [334]);
-    await command(encode(password), [235]);
-    await command("MAIL FROM:<" + sender.from + ">", [250]);
-    await command("RCPT TO:<" + to + ">", [250, 251]);
-    await command("DATA", [354]);
-    await command(raw.replace(/^\./gm, "..") + ".", [250]);
-  } finally {
-    clearTimeout(timer);
-    await Promise.resolve(socket.close()).catch(() => {});
+  const close = () => Promise.resolve(socket.close()).catch(() => {});
+  return {
+    revision: sender.revision,
+    close,
+    async send(to: string, raw: string) {
+      const timer = setTimeout(() => void close(), 30000);
+      try {
+        if (!ready) {
+          await command("", [220]);
+          await command("EHLO " + sender.from.split("@")[1], [250]);
+          await command("AUTH LOGIN", [334]);
+          await command(encode(sender.username), [334]);
+          await command(encode(password), [235]);
+          ready = true;
+        }
+        await command("MAIL FROM:<" + sender.from + ">", [250]);
+        await command("RCPT TO:<" + to + ">", [250, 251]);
+        await command("DATA", [354]);
+        await command(raw.replace(/^\./gm, "..") + ".", [250]);
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+  };
+}
+
+// One TLS connection at most per maintenance slice. Never share across
+// revisions or reuse a connection after an interrupted SMTP transaction.
+export class SmtpBatch {
+  private session?: ReturnType<typeof smtpSession>;
+  async close() {
+    const old = this.session;
+    this.session = undefined;
+    await old?.close();
+  }
+  async send(connect: Connector, sender: Sender, password: string, to: string, raw: string) {
+    if (this.session && this.session.revision !== sender.revision) await this.close();
+    this.session ??= smtpSession(connect, sender, password);
+    try {
+      await this.session.send(to, raw);
+    } catch (err) {
+      await this.close();
+      throw err;
+    }
   }
 }
 
-export async function deliver(s: Sender, secret: Credentials, m: Envelope, connect: Connector, send = fetch) {
+export async function deliver(
+  s: Sender,
+  secret: Credentials,
+  m: Envelope,
+  connect: Connector,
+  send: typeof fetch = fetch,
+  batch?: SmtpBatch,
+) {
   const post = (body: unknown, headers: Record<string, string> = {}): RequestInit => ({
     method: "POST",
     redirect: "error",
@@ -131,6 +194,7 @@ export async function deliver(s: Sender, secret: Credentials, m: Envelope, conne
     body: JSON.stringify(body),
   });
   const read = async (res: Response) => {
+    if (res.status === 429 || res.status === 408) throw new RetryLater(res.headers.get("Retry-After"));
     if (res.status >= 400 && res.status < 500) throw new Rejected("HTTP " + res.status);
     if (!res.ok) throw Error("Uncertain delivery");
     return res.json<{ id?: string; MessageId?: string; ok?: boolean; upload_count?: number }>();
@@ -154,13 +218,18 @@ export async function deliver(s: Sender, secret: Credentials, m: Envelope, conne
       ),
     );
     const result = await read(res);
-    if (result.upload_count === 0) throw new Rejected("Smartlead");
+    if (result.upload_count === 0) throw new RecipientRejected("Smartlead");
     if (result.ok !== true || result.upload_count !== 1) throw Error("Uncertain import");
     return "";
   }
   const raw = renderMail(s, m);
   if (s.channel === "smtp") {
-    await smtp(connect, s, secret.password, m.email, raw);
+    const pool = batch ?? new SmtpBatch();
+    try {
+      await pool.send(connect, s, secret.password, m.email, raw);
+    } finally {
+      if (!batch) await pool.close();
+    }
     return "";
   }
   if (s.channel === "gmail") {
