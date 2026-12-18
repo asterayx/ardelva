@@ -255,8 +255,8 @@ try{
    await seed.click();
    await e.page.getByText(width===390?/新增 9 个技能，跳过 1 个已有技能/:/跳过 10 个已有技能/).waitFor();
    const packages=e.page.getByRole("button",{name:"下载技能包"});
-   await packages.nth(7).waitFor();
-   assert.equal(await packages.count(),8);
+   await packages.nth(9).waitFor();
+   assert.equal(await packages.count(),10);
    await packages.first().click();
    const file=await e.wait("spaceFile");
    assert.match(file.name,/\.zip$/);
