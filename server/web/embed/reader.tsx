@@ -76,14 +76,18 @@ function fling(x: number, y: number, v: number): boolean {
   cancelAnimationFrame(glide);
   const t = tableAt(x, y);
   if (!t) return false;
-  let speed = -v, last = performance.now();
+  // 首帧时间戳可能早于松手时间。累计小数位移，不能把取整后不变的 scrollLeft 当成滚到了边界。
+  let speed = -v, last = performance.now(), position = t.scrollLeft;
   const step = (now: number) => {
     const dt = Math.min(now - last, 48);
-    last = now;
-    const before = t.scrollLeft;
-    t.scrollLeft += speed * dt / 1000;
-    speed *= Math.pow(0.996, dt);
-    if (Math.abs(speed) > 12 && t.scrollLeft !== before) glide = requestAnimationFrame(step);
+    if (dt > 0) {
+      last = now;
+      position += speed * dt / 1000;
+      t.scrollLeft = position;
+      speed *= Math.pow(0.996, dt);
+    }
+    const canScroll = speed > 0 ? position < t.scrollWidth - t.clientWidth : position > 0;
+    if (Math.abs(speed) > 12 && canScroll) glide = requestAnimationFrame(step);
   };
   if (Math.abs(speed) > 60) glide = requestAnimationFrame(step);
   return true;
