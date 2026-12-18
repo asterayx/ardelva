@@ -3,11 +3,23 @@
 导出 PowerPoint 时视频会变成封面图片。这个脚本找到替代文字以「录屏：」开头的图片，
 在同一位置换成对应的 mp4（封面图保留为视频的预览帧），点击即播放。
 
-用法：python3 put_videos.py 导出的.pptx 输出.pptx [媒体目录，默认 docs/product/media]
-需要：pip install python-pptx
+加 --gif 时换成动态 GIF（1280 宽、每秒 10 帧，由 ffmpeg 从 mp4 转出）：放映时自动循环，
+Google 幻灯片、Keynote、WPS 里也会动，但画质低于 mp4、文件更大，也不能暂停。
+
+用法：python3 put_videos.py [--gif] 导出的.pptx 输出.pptx [媒体目录，默认 docs/product/media]
+需要：pip install python-pptx；--gif 还需要 ffmpeg
 """
-import io, sys, os
+import io, sys, os, subprocess, tempfile
 from pptx import Presentation
+
+GIF_FILTER = ("fps=10,scale=1280:-1:flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff[p];"
+              "[b][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle")
+
+def to_gif(mp4, cache):
+    gif = os.path.join(cache, mp4.replace(os.sep, "_").replace("/", "_") + ".gif")
+    if not os.path.exists(gif):
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", mp4, "-vf", GIF_FILTER, gif], check=True)
+    return gif
 
 # 幻灯片上录屏的替代文字里的关键词 → 媒体目录下的文件
 VIDEOS = {
@@ -29,8 +41,9 @@ def alt_text(shape):
     el = shape._element.find(".//{http://schemas.openxmlformats.org/presentationml/2006/main}cNvPr")
     return (el.get("descr") or el.get("title") or "") if el is not None else ""
 
-def main(src, dst, media):
+def main(src, dst, media, gif=False):
     prs = Presentation(src)
+    cache = tempfile.mkdtemp() if gif else None
     done = 0
     for no, slide in enumerate(prs.slides, 1):
         pics = [s for s in slide.shapes if s.shape_type == 13]  # 13 = 图片
@@ -48,10 +61,14 @@ def main(src, dst, media):
             if not key:
                 print(f"第 {no} 页：没有对应的视频（{alt}）"); continue
             path = os.path.join(media, VIDEOS[key])
-            poster = io.BytesIO(shape.image.blob)
-            movie = slide.shapes.add_movie(path, shape.left, shape.top, shape.width, shape.height,
-                                           poster_frame_image=poster, mime_type="video/mp4")
-            shape._element.addprevious(movie._element)  # 放回原来的层次
+            if gif:
+                new = slide.shapes.add_picture(to_gif(path, cache), shape.left, shape.top, shape.width, shape.height)
+                new._element.nvPicPr.cNvPr.set("descr", alt)
+            else:
+                poster = io.BytesIO(shape.image.blob)
+                new = slide.shapes.add_movie(path, shape.left, shape.top, shape.width, shape.height,
+                                             poster_frame_image=poster, mime_type="video/mp4")
+            shape._element.addprevious(new._element)  # 放回原来的层次
             shape._element.getparent().remove(shape._element)
             done += 1
             print(f"第 {no} 页：{VIDEOS[key]}")
@@ -59,5 +76,6 @@ def main(src, dst, media):
     print(f"放回 {done} 段录屏 → {dst}")
 
 if __name__ == "__main__":
-    if len(sys.argv) < 3: sys.exit(__doc__)
-    main(sys.argv[1], sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else "docs/product/media")
+    args = [a for a in sys.argv[1:] if a != "--gif"]
+    if len(args) < 2: sys.exit(__doc__)
+    main(args[0], args[1], args[2] if len(args) > 2 else "docs/product/media", gif="--gif" in sys.argv)
