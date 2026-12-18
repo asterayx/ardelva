@@ -364,7 +364,7 @@ await test("编辑器：打字后自动保存到 App（带 baseRev），工具�
 });
 
 /// 听写测试共用：笔记、假的识别服务（按调用次数给「第N段」，整理加上「整理：」）、开始听写
-async function startDictation({ refreshMs = 1500, transcribe, virtualClock } = {}) {
+async function startDictation({ refreshMs = 1500, transcribe, tidy, virtualClock } = {}) {
   const v = vault({ "a.md": "开头。结尾\n" });
   const heard = [];
   const tidied = [];
@@ -373,7 +373,7 @@ async function startDictation({ refreshMs = 1500, transcribe, virtualClock } = {
       heard.push({ bytes: Buffer.from(base64, "base64").length, type });
       return transcribe?.(heard.length) ?? { body: { text: `第${heard.length}段` } };
     }
-    if (method === "POST" && path === "/speech/tidy") { tidied.push(body.text); return { body: { text: `整理：${body.text}` } }; }
+    if (method === "POST" && path === "/speech/tidy") { tidied.push(body.text); return tidy?.(body.text) ?? { body: { text: `整理：${body.text}` } }; }
     return v.api(method, path, body, base64);
   };
   const e = await openEmbed(browser, server.origin, "editor", { api });
@@ -430,21 +430,113 @@ await test("编辑器：实时连接停滞时回显补位，迟到的回显不�
   await e.page.waitForTimeout(100);
   assert.equal(await gray(), "", "开头只有一声嗯时不应闪现灰字");
   await send({ type: "delta", text: "西班牙人" });
-  await pcm(8100);
-  await e.page.clock.fastForward(8100);
+  await pcm(3800);
+  await e.page.clock.fastForward(3800);
   await waitFor(async () => (await gray()) === "西班牙人开始了", "停滞时没有补字");
-  await pcm(8100);
-  await e.page.clock.fastForward(8100);
+  await pcm(3800);
+  await e.page.clock.fastForward(3800);
   await waitFor(() => heard.length === 3, "未发送第二次补字请求");
-  await send({ type: "delta", text: "开始了长达三个世纪" });
+  await pcm(7200);
+  await e.page.clock.fastForward(7200);
+  await waitFor(() => heard.length === 4, "补字超时后没有追赶新音频");
+  await waitFor(async () => (await gray()) === "西班牙人开始了长达三个世纪的殖民时期。", "较新的补字没有显示");
+  await send({ type: "delta", text: "开始了长达三个世纪的殖民时期。后来" });
   resolveSlow({ body: { text: "这是过期的回显，不能把实时的新文字换掉" } });
   await e.page.waitForTimeout(100);
-  assert.equal(await gray(), "西班牙人开始了长达三个世纪");
+  assert.equal(await gray(), "西班牙人开始了长达三个世纪的殖民时期。后来");
   const from = e.messages.length;
   await e.call("tool", "dictate");
   await e.wait("dictating", (m) => !m.on, { from });
   assert.deepEqual(e.errors, []);
   await e.close();
+});
+
+await test("编辑器：上一段回显卡住不阻塞下一段，迟到的旧结果不能覆盖新灰字", async () => {
+  let release;
+  const slow = new Promise(resolve => { release = resolve; });
+  const { e, open, gray, heard } = await startDictation({
+    virtualClock: true, refreshMs: 10000,
+    transcribe: n => n === 1 ? slow : { body: { text: n === 2 ? "前段。" : "后段。" } },
+  });
+  try {
+    const send = data => e.call("speechSocket", open.id, "message", JSON.stringify(data));
+    const advance = async ms => {
+      await e.call("pcm", Buffer.alloc(32 * ms, 12).toString("base64"));
+      await e.page.clock.fastForward(ms);
+    };
+    await e.call("speechSocket", open.id, "open");
+    await send({ type: "ready", mode: "rolling" });
+    await send({ type: "partial", sentence: 0, text: "前段" });
+    await advance(4000);
+    await waitFor(() => heard.length === 1, "未启动补字");
+    await advance(6000);
+    await waitFor(async () => (await e.call("cmd", "text")).includes("前段。"), "正文未写入");
+    await advance(4000);
+    await waitFor(async () => await gray() === "后段。", "上一段请求阻塞了下一段");
+    release({ body: { text: "过期的旧结果" } });
+    await e.page.waitForTimeout(100);
+    assert.equal(await gray(), "后段。");
+  } finally {
+    await e.close();
+  }
+});
+
+await test("编辑器：正文转写长时间无响应时继续补字，定稿时只留下切点后的灰字", async () => {
+  let release;
+  const slow = new Promise(resolve => { release = resolve; });
+  const { e, open, gray, heard } = await startDictation({
+    virtualClock: true, refreshMs: 10000,
+    transcribe: n => n === 1 ? slow : { body: { text: "第一段。下一句。" } },
+  });
+  try {
+    const send = data => e.call("speechSocket", open.id, "message", JSON.stringify(data));
+    const advance = async ms => {
+      await e.call("pcm", Buffer.alloc(32 * ms, 12).toString("base64"));
+      await e.page.clock.fastForward(ms);
+    };
+    await e.call("speechSocket", open.id, "open");
+    await send({ type: "ready", mode: "rolling" });
+    await send({ type: "partial", sentence: 0, text: "第一段。" });
+    await advance(10000);
+    await waitFor(() => heard.length === 1, "没有定时转写");
+    await advance(4000);
+    assert.equal(heard.length, 1);
+    await advance(3200);
+    await waitFor(async () => await gray() === "第一段。下一句。", "等待正文时未补字");
+    release({ body: { text: "第一段。" } });
+    await waitFor(async () => await gray() === "下一句。", "补字没有对齐正文");
+    assert.equal((await e.call("cmd", "text")).trim(), "开头。第一段。结尾");
+  } finally {
+    await e.close();
+  }
+});
+
+await test("编辑器：末句 partial 未 commit，写入正文后等待整理期间不重复显示", async () => {
+  let release;
+  const slow = new Promise(resolve => { release = resolve; });
+  const { e, open, gray, tidied } = await startDictation({
+    virtualClock: true, refreshMs: 30000,
+    transcribe: () => ({ body: { text: "末句正文。" } }),
+    tidy: () => slow,
+  });
+  try {
+    const send = data => e.call("speechSocket", open.id, "message", JSON.stringify(data));
+    await e.call("speechSocket", open.id, "open");
+    await send({ type: "ready", mode: "rolling" });
+    await e.call("pcm", Buffer.alloc(32000, 12).toString("base64"));
+    await send({ type: "partial", sentence: 0, text: "末句预览。" });
+    assert.equal(await gray(), "末句预览。");
+    const from = e.messages.length;
+    await e.call("tool", "dictate");
+    await waitFor(() => tidied.length === 1, "未开始整理");
+    assert.equal((await e.call("cmd", "text")).trim(), "开头。末句正文。结尾");
+    assert.equal(await gray(), "");
+    release({ body: { text: "整理结果。" } });
+    await e.wait("dictating", m => !m.on && !m.busy, { from });
+    assert.equal((await e.call("cmd", "text")).trim(), "开头。整理结果。结尾");
+  } finally {
+    await e.close();
+  }
 });
 
 await test("编辑器：断线后保留灰字，rolling 追上后允许整句回改", async () => {

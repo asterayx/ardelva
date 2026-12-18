@@ -108,3 +108,40 @@ test("听写：合并短段，长段直接整理，停止后不等凑批", async
   assert.equal(await d.finish(), parts.join(""));
   assert.equal(calls.length, 3);
 });
+
+test("听写：整理超时保留前缀、在途原文和新尾段，不再追加请求", async () => {
+  let release!: (s: string) => void;
+  const slow = new Promise<string>(resolve => { release = resolve; });
+  const calls: string[] = [];
+  const d = new DictationRevision(async text => {
+    calls.push(text);
+    return calls.length === 1 ? "已整理。Alpha" : slow;
+  });
+  d.add("原文。Alpha");
+  d.prepare();
+  await new Promise(r => setTimeout(r, 0));
+  d.add("beta");
+  d.prepare();
+  d.add("gamma");
+  assert.equal(await d.finish(5), "已整理。Alpha beta gamma");
+  release("迟到的结果");
+  await new Promise(r => setTimeout(r, 0));
+  assert.deepEqual(calls, ["原文。Alpha", "Alpha beta"]);
+});
+
+test("听写：最后一次整理慢时按时返回，快时仍使用完整整理稿", async () => {
+  const slow = new DictationRevision(() => new Promise(() => {}));
+  slow.add("原始尾段。");
+  assert.equal(await slow.finish(5), "原始尾段。");
+  const fast = new DictationRevision(async () => "整理后。");
+  fast.add("原始尾段。");
+  assert.equal(await fast.finish(500), "整理后。");
+});
+
+test("听写：长批次保护被删掉的限定语，保留正常改口和重复修正", () => {
+  const lead = "会议已经开始，参会人员正在核对明天的议程。".repeat(4);
+  const output = lead + "这条规则今天生效。";
+  assert.equal(checkedRevision(lead + "这条规则仅在本地今天生效。", output), lead + "这条规则仅在本地今天生效。");
+  assert.equal(checkedRevision(lead + "这条规则明天，不对，今天生效。", output), output);
+  assert.equal(checkedRevision(lead + "这条规则这条规则今天生效。", output), output);
+});

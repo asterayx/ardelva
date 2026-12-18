@@ -3,20 +3,30 @@ export function joiner(before: string, text: string): string {
   return /[A-Za-z0-9.,!?;:]$/.test(before) && /^[A-Za-z0-9]/.test(text) ? " " : "";
 }
 
-/// 整理偶尔会把话题切换处的一整段当成废话删掉。只在稿子明显缩短且连续
-/// 20 个字里连一个三字片段都没留下时，保留这一批原稿。标点、大小写、重复句不影响判断。
+/// 整理偶尔吞掉话题切换处的内容。长稿中即使别处补了字也检查局部遗漏。
+/// 允许标点、大小写、重复句和明确改口，不让数字格式转换触发短缺口保护。
 export function checkedRevision(input: string, output: string): string {
   const text = output.trim();
   if (!text) return input;
   const normalize = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
   const before = normalize(input), after = normalize(text);
-  if (before.length - after.length < 18) return text;
+  const shorter = before.length - after.length;
+  if (shorter < 4 || (shorter < 18 && before.length < 80)) return text;
   const kept = new Set<string>();
   for (let i = 0; i + 3 <= after.length; i++) kept.add(after.slice(i, i + 3));
   let missing = 0;
   for (let i = 0; i + 3 <= before.length; i++) {
-    if (kept.has(before.slice(i, i + 3))) missing = 0;
-    else if (++missing >= 18) return input;
+    if (!kept.has(before.slice(i, i + 3))) {
+      if (++missing >= 18) return input;
+      continue;
+    }
+    // 去掉缺口两端跨界的三字片段。仅当整理稿中前后各四个字直接相接时，
+    // 才把局部差异判作删除，避免把人名纠错、数字格式变化当成漏字。
+    const start = i - missing + 2;
+    if (missing >= 6 && start >= 4 && i + 4 <= before.length &&
+        after.includes(before.slice(start - 4, start) + before.slice(i, i + 4)) &&
+        !/不对|改成|我是说|应该是|就是说|那个/u.test(before.slice(start, i))) return input;
+    missing = 0;
   }
   return text;
 }
@@ -39,6 +49,7 @@ export class DictationRevision {
   private pending = "";
   private segments = 0;
   private busy?: Promise<void>;
+  private inFlight = "";
   private failed = false;
 
   constructor(private tidy: (text: string) => Promise<string>) {}
@@ -53,12 +64,13 @@ export class DictationRevision {
 
   // 每次整理要重发上次的末句。短段攒三段，文字较多时提早发，停止时直接清空积压。
   prepareBatch() {
-    if (this.segments >= 3 || this.pending.length >= 180) this.prepare();
+    if (this.segments >= 3 || this.pending.length >= 100) this.prepare();
   }
 
   prepare() {
     if (this.busy || this.failed || !this.pending) return;
     const input = this.input();
+    this.inFlight = input;
     this.pending = "";
     this.segments = 0;
     this.busy = this.tidy(input).then((result) => {
@@ -70,17 +82,39 @@ export class DictationRevision {
       this.segments++;
       this.pending = input + joiner(input, this.pending) + this.pending;
       this.tail = "";
-    }).finally(() => { this.busy = undefined; });
+    }).finally(() => { this.inFlight = ""; this.busy = undefined; });
   }
 
   private input() {
     return this.tail + joiner(this.tail, this.pending) + this.pending;
   }
 
-  async finish() {
-    await this.busy;
-    if (!this.pending) return this.prefix + this.tail;
-    const input = this.input();
-    return this.prefix + checkedRevision(input, await this.tidy(input));
+  // 长听写限制停止后的等待。未完成的批次保留原文，已整理的前缀不回退。
+  private snapshot() {
+    const tail = this.inFlight || this.tail;
+    return this.prefix + tail + joiner(tail, this.pending) + this.pending;
+  }
+
+  async finish(budgetMs?: number) {
+    let expired = false;
+    const complete = async () => {
+      await this.busy;
+      if (expired || !this.pending) return this.snapshot();
+      const input = this.input();
+      return this.prefix + checkedRevision(input, await this.tidy(input));
+    };
+    if (budgetMs === undefined) return complete();
+    let timer: ReturnType<typeof setTimeout>;
+    const deadline = new Promise<string>(resolve => {
+      timer = setTimeout(() => {
+        expired = true;
+        resolve(this.snapshot());
+      }, budgetMs);
+    });
+    try {
+      return await Promise.race([complete(), deadline]);
+    } finally {
+      clearTimeout(timer!);
+    }
   }
 }
