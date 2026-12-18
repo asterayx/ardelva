@@ -16,8 +16,9 @@
 //   （例如报 "Maximum utterance duration is 60 seconds"），设 SPEECH_REALTIME_MAX_SEC，送满就这样换句。
 //
 // 浏览器这一侧（GET /api/speech/stream，WebSocket）：
-//   浏览器 → 服务器：二进制帧 = 16 kHz 单声道 PCM16（小端），文字帧 {"type":"commit"} = 这一句说完了（接着可能还有下一句），
+//   浏览器 → 服务器：二进制帧默认是 16 kHz 单声道 PCM16（小端），文字帧 {"type":"commit"} = 这一句说完了（接着可能还有下一句），
 //   {"type":"end"} = 整个听写说完了；
+//   ready 有 opus:true 时，浏览器可在首个音频帧前发 {"type":"opus"}，之后二进制为分组的 20 ms Opus 包（见 opus.ts）。
 //   浏览器开头可以发 {"type":"hello","partial":true}：认 partial，服务器就改发 {"type":"partial","sentence","text"}
 //   （第 sentence 句现在的全文，覆盖显示；句子从 0 数，第 n 句就是浏览器第 n 个 commit 之前说的，
 //   握手期间、换句时收到的 commit 按顺序排着，一个不丢），不再发 delta；没说的（旧版）照旧收 delta。
@@ -54,6 +55,7 @@ export interface StreamTarget {
 export class StreamDisabled extends Error {}
 
 export interface StreamDeps {
+  createOpusDecoder?: () => import("./opus").StreamDecoder;
   /// 准备连接参数（出错时抛出的消息作为 unavailable 的原因）
   target(): Promise<StreamTarget>;
   /// 连上游；连不上返回 null 和原因（HTTP 状态码等）
@@ -277,6 +279,8 @@ function bytesOf(data: unknown): Uint8Array | null {
 /// 转发一次听写。client 是已经 accept 的浏览器连接
 export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Date.now()): void {
   type Phase = "connecting" | "confirming" | "settling" | "streaming" | "finishing" | "closed";
+  let decoder: import("./opus").StreamDecoder | undefined;
+  let receivedAudio = false;
   let phase: Phase = "connecting";
   let upstream: SocketLike | null = null;
   /// 还不能送上去的声音和浏览器的 commit（握手期间、换段时），按顺序
@@ -297,6 +301,7 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
   const close = (msg: Record<string, unknown> | null) => {
     if (phase === "closed") return;
     phase = "closed";
+    decoder?.close();
     if (timer != null) deps.clearTimeout(timer);
     if (msg) sendClient(msg);
     try { upstream?.close(1000); } catch { /* 忽略 */ }
@@ -422,10 +427,14 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
 
   const onClientData = (data: unknown) => {
     if (phase === "closed") return;
-    const bytes = bytesOf(data);
+    let bytes = bytesOf(data);
     if (bytes) {
       if (ended) return;
       if (now() - started > MAX_SESSION_MS) { ended = true; if (phase === "streaming" && !switching) finishUp(); return; }
+      receivedAudio = true;
+      if (decoder) {
+        try { bytes = decoder.decode(bytes); } catch { fail("opus"); return; }
+      }
       if (phase === "streaming") appendUp(bytes);
       else if (pendingBytes + bytes.byteLength <= MAX_PENDING_BYTES) {
         // 先复制：底层缓冲区可能被复用
@@ -438,12 +447,21 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
     try { msg = JSON.parse(String(data)); } catch { return; }
     // 新版浏览器开头说一声认 partial（已经发过字的就不换了，免得两种混着）
     if (msg?.type === "hello") { if (!sentText) partialClient = msg.partial === true; return; }
+    // 二进制默认始终是 PCM，只有 ready 明确支持、客户端显式选择后才切换。
+    if (msg?.type === "opus") {
+      if (phase !== "streaming" || !deps.createOpusDecoder || receivedAudio || decoder || ended) return fail("opus");
+      try { decoder = deps.createOpusDecoder(); } catch { fail("opus"); }
+      return;
+    }
     if (msg?.type === "end" && !ended) {
       ended = true;
       // 正在换段时等上一段的 done 再收尾（nextUtterance）
       if (phase === "streaming" && !switching) finishUp();
     }
-    if (msg?.type === "commit" && !ended) clientCommit();
+    if (msg?.type === "commit" && !ended) {
+      try { decoder?.reset(); } catch { return fail("opus"); }
+      clientCommit();
+    }
   };
   // 二进制帧有时是 Blob（经过开发服务器的代理时）：要异步读，所以按顺序排队处理，免得 end 跑到声音前面
   let queue: Promise<void> = Promise.resolve();
@@ -481,7 +499,7 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
     if (timer != null) deps.clearTimeout(timer);
     timer = null;
     // 带上请识别服务多久出一段、它确认的识别模式，App 的调试日志里看得到
-    sendClient({ type: "ready", ...(chunkMs ? { chunkMs } : {}), ...(acceptedMode ? { mode: acceptedMode } : {}) });
+    sendClient({ type: "ready", ...(deps.createOpusDecoder ? { opus: true } : {}), ...(chunkMs ? { chunkMs } : {}), ...(acceptedMode ? { mode: acceptedMode } : {}) });
     replay();
   };
 

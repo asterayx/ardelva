@@ -91,10 +91,15 @@ export function cutPreview(body: string, spoken: string): string {
   const b = letters(spoken);
   const n = 6;
   if (a.length < n || b.chars.length <= n) return "";
-  const anchor = a.slice(-n);
+  // 灰字可能用「4岁」，正文用「四岁」。只折叠一对一的数字，保留原文索引。
+  const digit = (ch: string) => {
+    const index = "零一二三四五六七八九".indexOf(ch);
+    return index < 0 ? ch : String(index);
+  };
+  const anchor = a.slice(-n).map(digit);
   let end = -1;
   for (let i = n; i <= b.chars.length; i++) {
-    if (!anchor.every((ch, j) => ch === b.chars[i - n + j])) continue;
+    if (!anchor.every((ch, j) => ch === digit(b.chars[i - n + j]))) continue;
     if (end >= 0) return "";
     end = i;
   }

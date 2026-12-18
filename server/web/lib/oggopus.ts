@@ -13,18 +13,18 @@ const PRE_SKIP = 312;
 /// 每页最多放几个包（20 ms 一个，约 1 秒）
 const PACKETS_PER_PAGE = 50;
 
-type Encoder = {
+export type Encoder = {
   configure(c: unknown): void;
   encode(d: unknown): void;
   flush(): Promise<void>;
   close(): void;
 };
-type WebCodecs = {
+export type WebCodecs = {
   AudioEncoder?: { new(init: { output: (chunk: any) => void; error: (e: unknown) => void }): Encoder; isConfigSupported(c: unknown): Promise<{ supported?: boolean }> };
   AudioData?: new (init: unknown) => { close(): void };
 };
 
-function config(rate: number) {
+export function config(rate: number) {
   return { codec: "opus", sampleRate: rate, numberOfChannels: 1, bitrate: BITRATE, opus: { frameDuration: FRAME_US, format: "opus" } };
 }
 

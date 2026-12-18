@@ -77,3 +77,10 @@ test("听写：静音切点落在实时句尾之前，只保留能唯一定位�
   assert.equal(cutPreview("第一句", "第二句"), "");
   assert.equal(cutPreview(body, body + "很长".repeat(10)), "");
 });
+
+test("听写：Opus 灰字与正文数字格式不同也保留切点后的人名", () => {
+  const text = "两个孩子——十一岁的玛丽·特蕾莎和四岁的。";
+  const live = "两个孩子，11岁的玛丽·特蕾莎和4岁的路易斯·查尔斯。";
+  assert.equal(cutPreview(text, live), "路易斯·查尔斯。");
+  assert.equal(cutPreview(text, live.replace("4岁", "5岁")), "");
+});

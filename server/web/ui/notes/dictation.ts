@@ -26,6 +26,7 @@ import { API, APIError } from "../../lib/api";
 import { DictationRevision, joiner } from "../../lib/dictationRevision";
 import { cutPreview, joinPreview, liveTail, previewBehind, resumePreview, trimAligned } from "../../lib/livealign";
 import { Vad } from "../../lib/vad";
+import { StreamOpus } from "../../lib/streamOpus";
 import { encodeOggOpus } from "../../lib/oggopus";
 import { PcmCapture, STREAM_RATE, markStreamUnavailable, openSpeechStream, pcmWav, streamRecentlyUnavailable, streamWorthTrying,
   type OpenSpeechStream, type SpeechSocket, type StreamEvent } from "../../lib/speechstream";
@@ -241,6 +242,8 @@ export class Dictation {
   private ws: SpeechSocket | null = null;
   /// 实时接口已经答应了（还没出字时灰字仍用回显）
   private streamReady = false;
+  private opus?: StreamOpus;
+  private disableOpus = false;
   private openStream: OpenSpeechStream;
   private outbox: (ArrayBuffer | string)[] = [];
   /// 说话检测：实时接口只送说话的部分，一句说完（静音 500 ms）就让它马上识别完这一句（见 lib/vad.ts）
@@ -380,7 +383,10 @@ export class Dictation {
   private sendStream(data: ArrayBuffer | string) {
     const ws = this.ws;
     if (!ws || !this.streamReady || ws.readyState === 0) this.outbox.push(data);
-    else if (ws.readyState === 1) ws.send(data);
+    else if (ws.readyState === 1) {
+      if (this.opus) this.opus.push(data);
+      else ws.send(data);
+    }
   }
 
   private tick() {
@@ -723,6 +729,8 @@ export class Dictation {
 
   private dropSocket() {
     const ws = this.ws;
+    this.opus?.close();
+    this.opus = undefined;
     this.ws = null;
     this.outbox = [];
     if (!ws) return;
@@ -739,7 +747,15 @@ export class Dictation {
         // 答应了，但要等出了字才改用它的灰字（之前继续回显）
         if (this.streamReady || !this.ws) break;
         this.streamReady = true;
-        for (const b of this.outbox) this.ws.send(b);
+        if (e.opus && !this.disableOpus) {
+          const ws = this.ws;
+          this.opus = new StreamOpus(data => ws.send(data), () => {
+            if (this.ws !== ws) return;
+            this.disableOpus = true;
+            this.fallback();
+          });
+        }
+        for (const b of this.outbox) this.sendStream(b);
         this.outbox = [];
         break;
       case "delta":
@@ -756,6 +772,7 @@ export class Dictation {
         break;
       case "error":
       case "unavailable":
+        if (e.type === "error" && e.message === "opus") this.disableOpus = true;
         if (e.type === "unavailable" && !e.disabled) markStreamUnavailable();
         this.fallback(e.type === "error");
         break;

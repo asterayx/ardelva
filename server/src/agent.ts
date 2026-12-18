@@ -48,6 +48,8 @@ import type { PdfExport } from "./notes/pdfexports";
 import { splitAudioInSandbox } from "./meetings/audio";
 import { knowledgeEffort, verbatimIdentifier } from "./org/knowledge";
 import { AssistError, ask, ask as teamPrompt, type StreamEvent, complete, ndjsonStream, noteEdit, speak, speechStreamTarget, tidyDictation, transcribe, translate, type AssistDeps } from "./assist";
+import opusModule from "@evan/opus/wasm/opus.wasm";
+import { opusFactory } from "./opus";
 import { relaySpeech, speechChunkMs, speechMaxUtteranceBytes, speechRealtimeMode, type SocketLike } from "./speech-stream";
 import { assertPublicURL, safeFetch } from "./netguard";
 import { readWebPage } from "./tools/web";
@@ -76,6 +78,8 @@ import { Membership } from "./org/membership";
 import { ORG_ID, type OrgSummary, type OrgOverlayEntry } from "./org/model";
 import { checkOps, configOrgInfo, overlaySecretKeys, restricted, secretOrg } from "./org/overlay";
 import { InternalError, call, callerHeaders, directoryStub, orgStub, orgsEnabled, type Caller } from "./org/stubs";
+
+const createOpusDecoder = opusFactory(opusModule);
 
 installApiTracking();
 
@@ -2104,6 +2108,7 @@ export class UserAgent extends DurableObject<Env> {
     const deps = this.assistDeps();
     const sink = this.apiLog;
     relaySpeech(server as unknown as SocketLike, {
+      createOpusDecoder,
       target: () => speechStreamTarget(deps, url.searchParams.get("serviceId")),
       connect: (t) => withApiSink(sink, () => withApiLabel({ kind: "speech", model: t.model || undefined, note: "实时语音识别" }, async () => {
         const u = t.url.replace(/^ws/, "http");

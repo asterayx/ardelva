@@ -557,6 +557,79 @@ await test("编辑器：听写的灰字来自实时识别（App 转发），出�
   await e.close();
 });
 
+await test("编辑器：协商 Opus 后才压缩，两句尾音都在 commit 前发出", async () => {
+  const { e, open } = await startDictation({ refreshMs: 60000 });
+  try {
+    await e.call("speechSocket", open.id, "open");
+    await e.call("speechSocket", open.id, "message", JSON.stringify({ type: "ready", opus: true }));
+    const pcm = data => e.call("pcm", data.toString("base64"));
+    const start = e.messages.length;
+    for (let i = 0; i < 2; i++) {
+      await pcm(Buffer.alloc(16000, 12));
+      await pcm(Buffer.alloc(16000));
+    }
+    const controls = () => e.messages.slice(start).filter(m => m.type === "speechSend");
+    const isCommit = m => m.text === JSON.stringify({ type: "commit" });
+    await waitFor(() => controls().filter(isCommit).length === 2, "没有发完两句");
+    const packets = controls();
+    if (await e.page.evaluate(() => typeof AudioEncoder !== "undefined")) {
+      assert.equal(packets.shift().text, JSON.stringify({ type: "opus" }));
+      let samples = 0, bytes = 0;
+      for (const packet of packets) {
+        if (isCommit(packet)) {
+          assert.equal(samples, 16000, "分句时不能多发填充或丢尾音");
+          assert.ok(bytes < 8000, "压缩后仍过大");
+          samples = bytes = 0;
+        } else {
+          const b = Buffer.from(packet.b64, "base64");
+          samples += b.readUInt16BE(0);
+          bytes += b.length;
+        }
+      }
+      assert.equal(samples, 0);
+    } else {
+      assert.equal(Buffer.from(packets[0].b64, "base64").length, 16000);
+    }
+    assert.deepEqual(e.errors, []);
+  } finally { await e.close(); }
+});
+
+await test("编辑器：客户端没有 AudioEncoder 时即使服务器支持 Opus 也原样发送 PCM", async () => {
+  const { e, open } = await startDictation({ virtualClock: true });
+  try {
+    await e.call("speechSocket", open.id, "open");
+    await e.call("speechSocket", open.id, "message", JSON.stringify({ type: "ready", opus: true }));
+    const pcm = Buffer.alloc(3200, 12).toString("base64");
+    await e.call("pcm", pcm);
+    const sent = await e.wait("speechSend", m => !!m.b64);
+    assert.equal(sent.b64, pcm);
+    assert.ok(!e.messages.some(m => m.text === JSON.stringify({ type: "opus" })));
+  } finally { await e.close(); }
+});
+
+await test("编辑器：服务端解码失败时重连补发 PCM，不在原连接混发", async () => {
+  const { e, open } = await startDictation({ refreshMs: 60000 });
+  try {
+    const ready = async id => {
+      await e.call("speechSocket", id, "open");
+      await e.call("speechSocket", id, "message", JSON.stringify({ type: "ready", opus: true }));
+    };
+    await ready(open.id);
+    const pcm = Buffer.alloc(6400, 12).toString("base64");
+    await e.call("pcm", pcm);
+    const first = await e.wait("speechSend", m => m.id === open.id && m.b64);
+    if (first.b64 === pcm) return; // 浏览器本身不支持 Opus
+    const from = e.messages.length;
+    await e.call("speechSocket", open.id, "message", JSON.stringify({ type: "error", message: "opus" }));
+    const next = await e.wait("speechOpen", () => true, { from });
+    await ready(next.id);
+    const replay = await e.wait("speechSend", m => m.id === next.id && m.b64, { from });
+    assert.equal(replay.b64, pcm);
+    assert.ok(!e.messages.slice(from).some(m => m.text === JSON.stringify({ type: "opus" })));
+    assert.deepEqual(e.errors, []);
+  } finally { await e.close(); }
+});
+
 await test("编辑器：听写的实时识别只送说话的部分，一句说完（静音 500 ms）发 commit，再说话时接着送", async () => {
   const { e, open, speak } = await startDictation({ refreshMs: 60000 });
   await e.call("speechSocket", open.id, "open");
@@ -636,7 +709,7 @@ await test("编辑器：静音切点早于实时句尾，保留未写入的灰�
     const pcm = Buffer.alloc(32000 * 3, 12);
     pcm.fill(0, 32000 * 2, 32000 * 2.05);
     await e.call("pcm", pcm.toString("base64"));
-    await send({ type: "partial", sentence: 0, text: "他们的两个孩子和四岁的路易斯。" });
+    await send({ type: "partial", sentence: 0, text: "他们的两个孩子和4岁的路易斯。" });
     await e.page.clock.fastForward(3000);
     await waitFor(async () => (await e.call("cmd", "text")).includes(body), "未写正文");
     assert.equal(await gray(), "路易斯。");
