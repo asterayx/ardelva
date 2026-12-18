@@ -165,8 +165,17 @@ try {
   await page.keyboard.press("Control+End");
   await page.keyboard.insertText("另外还要评审和复盘。");
   access = "read";
+  // Local libraries now have a writable Ardelva calendar as well. Check the
+  // Feishu-only reason, then disable the local target to exercise ICS fallback.
+  const reason = await page.evaluate(async () => {
+    const {CalAPI, calendarBlockReason} = await import("/web/lib/calendar.ts");
+    await CalAPI.setCalendar("internal", {enabled:false});
+    const setup = await CalAPI.setup();
+    return calendarBlockReason({...setup, calendars:setup.calendars.filter(c=>c.account==="fs")});
+  });
+  assert.match(reason,/飞书已连接/);
   await plan.click();
-  await modal.getByText(/飞书已连接/).waitFor();
+  await modal.getByText(/可新建日程的日历未启用/).waitFor();
   assert.equal(await modal.getByRole("button",{name:"保存"}).count(),0);
   assert.equal(events.length,1);
   const download = page.waitForEvent("download");
@@ -262,8 +271,9 @@ try {
     access = rights;
     await page.setViewportSize({width,height:844});
     await page.goto(dev.base + "/settings?test=" + rights + "#calendar");
-    await page.locator("#calendar .cal-cal small").filter({hasText:label}).waitFor();
-    assert.ok(await page.locator("#calendar .cal-cal").evaluate(row => {
+    const feishuRow=page.locator("#calendar .cal-cal").filter({hasText:"跨部门联合项目的飞书工作日历"});
+    await feishuRow.locator("small").filter({hasText:label}).waitFor();
+    assert.ok(await feishuRow.evaluate(row => {
       const bounds = row.getBoundingClientRect(), name = row.querySelector(".n > span").getBoundingClientRect();
       const role = row.querySelector("small").getBoundingClientRect();
       return role.width > 0 && role.right <= Math.min(bounds.right, innerWidth) + 1 &&

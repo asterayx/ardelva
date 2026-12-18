@@ -100,7 +100,10 @@ export function CalendarSection() {
       ) : (
         <div className="cal-settings">
           <h4>{t("账户")}</h4>
-          {s.accounts.length === 0 && <p className="cal-hint">{t("还没有连接日历。")}{auth.demoReader && t("当前使用 Demo 单点登录。通过内部令牌连接的日历和邮箱只在原令牌账号下显示。")}</p>}
+          {s.accounts.length === 0 && <p className="cal-hint">{t("还没有连接日历。")}</p>}
+          {auth.demoReader && !s.accounts.some(a => a.kind !== "internal") && (
+            <p className="cal-hint">{t("当前使用 Demo 单点登录。通过内部令牌连接的日历和邮箱只在原令牌账号下显示。")}</p>
+          )}
           {s.accounts.map((a) => (
             <AccountRow key={a.id} a={a} calendars={s.calendars.filter((c) => c.account === a.id)}
               onRemove={async () => { if (await confirm.ask(t("断开「{name}」？", { name: a.name }), { body: t("只是不再同步到这里，原日历里的事件不受影响。"), confirm: t("断开"), danger: true })) void act(() => CalAPI.removeAccount(a.id)); }}
