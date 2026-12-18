@@ -10,14 +10,14 @@ const titles: Record<string, string> = {
   search_web: "搜索", fetch_webpage: "阅读网页", get_current_datetime: "查看时间", get_current_location: "获取位置",
   calendar_create_event: "添加日程", calendar_list_events: "查看日程", reminders_create: "添加提醒事项",
   reminders_list: "查看提醒事项", reminders_complete: "完成提醒事项", schedule_notification: "设置通知",
-  clipboard_read: "读取剪贴板", clipboard_write: "写入剪贴板", open_url: "打开链接", create_file: "生成文件",
+  clipboard_read: "读取剪贴板", clipboard_write: "写入剪贴板", open_url: "打开链接", create_file: "生成文件", read_attachment: "读取附件",
   http_request: "发送请求", search_places: "搜索地点", geocode: "查找地址", travel_time: "估算路程",
   memory_search: "查找记忆", memory_save: "记住", memory_update: "更新记忆", memory_delete: "删除记忆",
   run_python: "运行代码", schedule_task: "创建定时任务", list_scheduled_tasks: "查看定时任务",
   update_scheduled_task: "修改定时任务", delete_scheduled_task: "删除定时任务",
   folder_note_list: "查看文件夹", folder_note_read: "读取笔记", folder_note_edit: "修改笔记", folder_note_move: "移动", folder_note_delete: "删除",
   folder_note_create: "新建笔记", folder_note_append: "追加到已有笔记",
-  note_create: "新建笔记", note_append: "追加到已有笔记",
+  note_create: "新建笔记", note_append: "追加到已有笔记", note_read: "读取笔记", note_edit: "修改笔记", note_move: "重命名或移动", note_delete: "删除笔记",
   table_list: "查看表格", table_query: "查询表格", table_create: "新建表格", table_alter: "修改表格结构", table_insert: "写入表格",
   table_update: "修改表格", table_delete_rows: "删除表格行", table_export: "导出表格", table_import: "导入表格",
 };
@@ -37,7 +37,7 @@ export function toolIcon(name: string): LucideIcon {
   if (name === "schedule_notification") return Bell;
   if (name.startsWith("reminders_")) return ListChecks;
   if (name.startsWith("clipboard_")) return ClipboardCopy;
-  if (name === "create_file") return FileText;
+  if (name === "create_file" || name === "read_attachment") return FileText;
   if (name === "http_request") return ArrowUpDown;
   if (name.startsWith("memory_")) return Brain;
   if (name === "run_python") return Code2;

@@ -21,7 +21,14 @@ export function describe(s: Schedule): string {
       return t("每周{days} {time}", { days: w.map((d) => WEEK[d - 1]).join(lang === "zh" ? "、" : ", "), time: s.time });
     }
     case "monthly": return t("每月 {day} 日 {time}", { day: s.day, time: s.time });
-    case "interval": return s.minutes % 60 === 0 ? t("每 {n} 小时", { n: s.minutes / 60 }) : t("每 {n} 分钟", { n: s.minutes });
+    // 用最大的整单位说：10080 分钟是「每周」，不是「每 168 小时」
+    case "interval": {
+      const weeks = s.minutes / 10080, days = s.minutes / 1440, hours = s.minutes / 60;
+      if (Number.isInteger(weeks)) return weeks === 1 ? t("每周") : t("每 {n} 周", { n: weeks });
+      if (Number.isInteger(days)) return days === 1 ? t("每天") : t("每 {n} 天", { n: days });
+      if (Number.isInteger(hours)) return hours === 1 ? t("每小时") : t("每 {n} 小时", { n: hours });
+      return t("每 {n} 分钟", { n: s.minutes });
+    }
   }
 }
 

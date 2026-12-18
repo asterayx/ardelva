@@ -1,8 +1,12 @@
+import { AttachmentImage } from "./AttachmentImage";
+import { imageType } from "../lib/teamImage";
 import { NoteIcon } from "./notes/NoteIcon";
 import { TeamDocumentMenu } from "./TeamDocumentMenu";
 import { taskDocument } from "../../src/org/taskMarkdown";
 import { LibraryTabs } from "./notes/LibraryTabs";
-import { useLibraryTab } from "../lib/libraryNavigation";
+import { locateTreeRow } from "./notes/locateTreeRow";
+import { FileBreadcrumb } from "./notes/FileBreadcrumb";
+import { expandSpacePath, useLibraryTab } from "../lib/libraryNavigation";
 import {SpaceTemplatePicker} from "./notes/OrganizationTemplates";
 import { directoryOrder } from "../../src/org/spaceTypes";
 import {TablePage} from "./TableGrid";
@@ -10,7 +14,8 @@ import {readFolder,type Page} from "../lib/networkFolder";
 import {DocumentAccess} from "./DocumentAccess";
 import { Link, useLocation, useSearch } from "wouter";
 import { useStore } from "../lib/store";
-import { CompanyTree, FolderItems, isResource, RoomTree, KnowledgeAsk } from "./Enterprise";
+import { CompanyTree, FolderItems, isResource, LocatedDocument, RoomTree } from "./Enterprise";
+import { KnowledgeAsk } from "./KnowledgeAsk";
 import { TeamAssistant } from "./TeamAssistant";
 import { TeamDirectory, SpaceStructure, pathName } from "./TeamDirectory";
 import { TeamActivity } from "./TeamActivity";
@@ -35,7 +40,7 @@ import { api, APIError, saveBlob } from "../lib/api";
 import { NotesAPI, useNotes } from "../lib/notes";
 import { Orgs, type MyOrgs } from "../lib/orgs";
 import { lang, t } from "../lib/i18n";
-import { TopBar, Modal, formatTime, errorText, useConfirm } from "./common";
+import { TopBar, Modal, formatTime, errorText, useConfirm, askConfirm } from "./common";
 import { post } from "../embed/bridge";
 import {
   kinds,
@@ -491,7 +496,7 @@ function CompanyResources({base,rooms,resource,open,native,demoReader}:{
     (row.room+"/"+row.title).toLowerCase().includes(filter.trim().toLowerCase()));
   return <div className="notes-home room-tree">
     <h1 className="page-title">{templates?t("企业模板"):t("企业技能")}</h1>
-    <p className="page-sub">{templates?t("新建文档时可选择有权访问的企业模板。"):t("成员可查阅技能说明，下载技能包后导入个人技能。生成时会跳过已有技能，不会自动启用。")}</p>
+    <p className="page-sub">{templates?t("新建文档时可选择有权访问的企业模板。"):t("有权限的成员可在个人助理中直接使用企业技能，企业更新后自动生效。企业品牌规范默认供全公司使用。")}</p>
     <div className="team-line">
       <input type="search" className="input" placeholder={t("按名字筛选")} value={filter} onChange={e=>search(e.target.value)}/>
       {current && <>
@@ -567,6 +572,11 @@ function Room({
   });
   const route = useSpaceRoute(native);
   const [localEntry, open] = useState(initial);
+  const [target, locate] = useState<string>();
+  const treeRoot = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (target && treeRoot.current) return locateTreeRow(treeRoot.current, target, row => row.classList.add("active"));
+  }, [target]);
   const entry = native ? localEntry : route.item;
   const [folder, chooseFolder] = useState("");
   const [localTab, setTab] = useState("items");
@@ -670,7 +680,20 @@ function Room({
   ).sort(directoryOrder);
   if (s && entry) return <>
     {node}{failure}{status}
-    <Detail onTag={filterTag} onFiles={refresh} key={entry} {...{base,s,entry,native,counter,send,exit,go}}/>
+    {target && rooms && <Modal title={t("企业知识库")} onClose={()=>locate(undefined)}
+      actions={<button className="btn ghost" onClick={()=>locate(undefined)}>{t("关闭")}</button>}>
+      <div ref={treeRoot} className="library-nav located-tree">
+        <div data-tree-key="library"><LibraryTabs/></div>
+        <LocatedDocument.Provider value={entry}>
+          <CompanyTree org={org} rooms={rooms} tab={libraryTab} open={(room,id)=>{
+            locate(undefined);
+            if (room === s.id) go(id ?? "");
+            else navigate(room,id);
+          }}/>
+        </LocatedDocument.Provider>
+      </div>
+    </Modal>}
+    <Detail tree={rooms ? {rooms,org,onLocate:native ? locate : undefined} : undefined} onTag={filterTag} onFiles={refresh} key={entry} {...{base,s,entry,native,counter,send,exit,go}}/>
   </>;
   const trash = (path:string) => run(async()=>{
     if (!s) return;
@@ -692,7 +715,7 @@ function Room({
           <ChevronLeft size={16} />
           {entry ? s?.name : rooms ? t("企业知识库") : t("全部空间")}
         </button>
-        {s && <small className="room-members">{permissions()[s.role]} · {s.people.length} {t("成员")}</small>}
+        {s && <small className="room-members">{permissions()[s.role]} · {t("{n} 位成员", { n: s.people.length })}</small>}
         {s && editor && <button className="btn primary sm" onClick={() => create(true)}><Plus size={15}/>{t("新建内容")}</button>}
         <button
           className="btn sm"
@@ -803,10 +826,11 @@ function Room({
                     {home && !found && !tag && libraryTab==="files" &&
                       <button className="room-readme-link" onClick={()=>go(home.id)}><FileText size={15}/>README.md</button>}
 
-                    {!found && !tag && rooms.filter(r=>r.parent===s.id&&!r.archived).map(r=>
-                      <RoomTree key={r.id} s={r} {...{rooms,org}} open={navigate} tab={libraryTab}/>)}
                     {(libraryTab!=="tags"||tag||found) && <div className="library-folder">
                       <FolderItems key={libraryTab} items={list} folderKey={"space/"+org+"/"+s.id}
+                        subspaces={found||tag ? [] : rooms.filter(r=>r.parent===s.id&&!r.archived).map(r=>({
+                          name:r.name, node:<RoomTree key={"space/"+r.id} s={r} {...{rooms,org}} open={navigate} tab={libraryTab}/>
+                        }))}
                         reveal={!!found||!!tag}
                         action={editor&&!found&&!tag?path=><button className="folder-overview folder-trash"
                           disabled={busy} onClick={()=>void trash(path)}
@@ -1161,7 +1185,7 @@ function NewItem({
                 {formatNames()[f]}
               </button>)}
             </div>
-            {formatOf(kind)==="markdown"&&<label>文档用途
+            {formatOf(kind)==="markdown"&&<label>{t("文档用途")}
               <select className="select" value={kind} onChange={e=>{ const kind=e.target.value as ItemKind; setKind(kind); if(kind==="task"){setText(taskDocument(text,{title:title||t("任务"),assignee:s.actor},s.people));resetText(n=>n+1)} }}>
                 {kinds.filter(k=>formatOf(k)==="markdown").map(k=><option key={k} value={k}>{names()[k]}</option>)}
               </select>
@@ -1253,6 +1277,7 @@ function NewItem({
   );
 }
 function Detail({
+  tree,
   onTag,
   base,
   s,
@@ -1268,6 +1293,7 @@ function Detail({
   base: string;
   s: SpaceData;
   entry: string;
+  tree?: { rooms: SpaceHome["spaces"]; org: string; onLocate?: (key:string)=>void };
   onFiles:()=>void;
   onTag?:(tag:string)=>void;
   native: boolean;
@@ -1317,18 +1343,34 @@ function Detail({
     await send(op + "/" + entry, b);
     refresh();
   };
-  const download = () =>
+  const downloadFile = (file: Item) =>
     run(async () => {
-      const { bytes } = await api<{ bytes: string }>("GET", base + "/file/" + entry);
-      const filename = item.title.split("/").at(-1) || "file";
+      const { bytes } = await api<{ bytes: string }>("GET", base + "/file/" + file.id);
+      const filename = file.title.split("/").at(-1) || "file";
       if (native) post("spaceFile", { bytes, name: filename });
       else saveBlob(new Blob([Uint8Array.from(atob(bytes), (c) => c.charCodeAt(0))]), filename);
     });
+  const download = () => downloadFile(item);
   const upload=async(file:File)=>{
-    const name=file.name.replace(/[\/\[\]#|]/g,"_");
-    await api<{id:string}>("POST",base+"/create",{kind:"file",title:name,bytes:await encode(file),text:""});
+    const name=file.name.replace(/[\/\\[\]#|\r\n]/g,"_");
+    const result=await api<{id:string;title:string}>("POST",base+"/create",{
+      kind:"file",title:name,attachmentSource:item.id,bytes:await encode(file),text:""
+    });
     onFiles();
-    return name;
+    return result.title;
+  };
+  const canUpload = editor && roles.indexOf(folderRole)>=2;
+  const attachments = {
+    download: downloadFile,
+    canDelete: (file:Item) => canUpload && (roles.indexOf(folderRole)>=3 || file.author===s.actor),
+    remove: async (file:Item, unlink:()=>Promise<boolean>) => {
+      if (!await ask(t("删除附件？"), {danger:true, confirm:t("删除"),
+        body:t("移除本页对「{name}」的所有引用。若没有其他文档引用该文件，将它移入回收站。",{name:file.title})})) return;
+      await run(async()=>{
+        if (!await unlink()) return;
+        await send("delete/"+file.id,{rev:file.rev,onlyIfUnused:true});
+      });
+    },
   };
   const markdown=item.kind!=="file" && item.kind!=="table";
   const actions=(flush?:()=>Promise<boolean>)=><>
@@ -1344,7 +1386,28 @@ function Detail({
       properties={()=>{inspect(true);setEdit(true)}} details={()=>showPanel("details")} createTask={()=>createTask(true)}/>
   </>;
   const discussion=panel==="discussion" ? <Discussion key={item.id} {...{s,item,submit,base}} canPost={rank>=1} editor={editor} close={()=>showPanel(undefined)}/> : undefined;
-  const heading=<NetworkTitle parent={parent} title={item.title} exit={exit}/>;
+  let breadcrumb: ReactNode;
+  if (tree && !isResource(item.title)) {
+    const rooms = new Map(tree.rooms.filter(room=>!room.archived).map(room=>[room.id,room]));
+    const chain: SpaceHome["spaces"] = [];
+    let room = rooms.get(s.id);
+    while (room) {
+      chain.unshift(room);
+      rooms.delete(room.id);
+      room = room.parent ? rooms.get(room.parent) : undefined;
+    }
+    if (chain.length) {
+      const file = item.home ? "README.md" : item.filename ?? documentName(item.title,item.kind);
+      const parts = [t("企业知识库"), ...chain.map(r=>r.name), ...file.split("/")];
+      breadcrumb = <FileBreadcrumb onLocate={tree.onLocate} parts={parts} title={file.split("/").at(-1)!.replace(/\.md$/i,"")}
+        reveal={index=>{
+          const folder = expandSpacePath(tree.org, chain.slice(0,index).map(r=>r.id),
+            parts.slice(chain.length+1,Math.min(index+1,parts.length-1)), item.kind==="table"?"tables":"files");
+          return index === parts.length-1 ? item.id : folder;
+        }} />;
+    }
+  }
+  const heading=<NetworkTitle breadcrumb={breadcrumb} parent={parent} title={item.title} exit={exit}/>;
   return <>
     {status}{node}
     {panel==="details"&&<Modal title={t("文档属性")} onClose={()=>showPanel(undefined)} actions={<button className="btn ghost" onClick={()=>showPanel(undefined)}>{t("关闭")}</button>}>
@@ -1376,16 +1439,23 @@ function Detail({
       )}
     {!panel&&failure}
     {markdown?(
-          <NetworkNote sidePanel={discussion} key={initial!==undefined?"restoring":editor?"editable":"readonly"} exit={exit} actions={actions} native={native} properties={properties} closeProperties={()=>inspect(false)} {...{s,base,item,go,refresh,initial,onTag}} upload={roles.indexOf(folderRole)>=2?upload:undefined}
-            saved={(rev,text)=>update(previous=>previous && previous.rev<rev?{...previous,rev,text}:previous)}
+          <NetworkNote breadcrumb={breadcrumb} sidePanel={discussion} key={initial!==undefined?"restoring":editor?"editable":"readonly"} exit={exit} actions={actions} native={native} properties={properties} closeProperties={()=>inspect(false)} {...{s,base,item,go,refresh,initial,onTag}} attachments={attachments} upload={canUpload?upload:undefined}
+            saved={(rev,text)=>{
+              update(previous=>previous && previous.rev<rev?{...previous,rev,text}:previous);
+              if (text.includes("[[") || item.text.includes("[[")) onFiles();
+            }}
             editing={(edit??!item.home)&&editor} setEditing={editor?value=>{restore(undefined);setEdit(value)}:undefined}/>
     ):<div className="team-document-layout"><div className="team-document-main">
       <TopBar bordered menu={null} title={heading}>{actions()}</TopBar>
       {item.kind==="table"?<TablePage>
         <TeamSheet {...{base,s,item,submit,counter,native}} editor={editor&&!item.directory} admin={admin&&!item.directory}/>
-      </TablePage>:<div className="notes-page file-preview">
-        <button className="btn" onClick={download}>{t("下载")}</button>
-      </div>}
+      </TablePage>:<div className="notes-scroll"><div className="notes-page file-preview">
+        <h2>{item.title.split("/").at(-1)}</h2>
+        {imageType(item.title) && <AttachmentImage key={item.id+":"+item.rev} base={base} id={item.id} path={item.title}/>}
+        <div className="file-actions">
+          <button className="btn" onClick={download}><Download size={15}/>{t("下载")}</button>
+        </div>
+      </div></div>}
     </div>{discussion}</div>}
   </>;
 }
@@ -1463,7 +1533,7 @@ function Discussion({
       notify("");
     });
   const quoted = (id: string) => byID.get(id);
-  const dismiss=()=>{if(!busy&&(!text||window.confirm(t("放弃未保存的修改？"))))close()};
+  const dismiss=async()=>{if(!busy&&(!text||await askConfirm(t("放弃未保存的修改？"),{confirm:t("放弃"),danger:true})))close()};
   return (
     <aside ref={pane} className="discussion-pane" aria-label={t("讨论")} onKeyDown={e=>{
       if(e.key==="Escape"){e.stopPropagation();dismiss()}

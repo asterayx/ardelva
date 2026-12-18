@@ -1,7 +1,7 @@
 // 导入前的预览和整理方案：表头在哪一行、跳过哪些行（标题、空行、合计）、每列叫什么、什么类型、要不要。
 // 方案只描述结构，数据本身由这里按方案确定地处理；助理（模型）只负责提出方案，提出的方案先校验再用。
 import { inferType } from "./csv";
-import { LIMITS, type Column, type ColumnType } from "./types";
+import type { Column, ColumnType } from "./types";
 
 export interface ImportColumnPlan {
   /// 文件里的第几列（从 0 开始）
@@ -43,13 +43,13 @@ const TAIL = 5;
 
 const nonEmpty = (r: string[] | undefined) => (r ?? []).filter((c) => (c ?? "").trim() !== "").length;
 
-/// 文件的宽度：前面一些行里最多有几个非空格子的位置
-function widthOf(rows: string[][]): number {
+/// 文件的宽度：包括文件后面才出现的非空列
+export function widthOf(rows: string[][]): number {
   let w = 0;
-  for (const r of rows.slice(0, 200)) {
+  for (const r of rows) {
     for (let i = r.length - 1; i >= 0; i--) if ((r[i] ?? "").trim()) { w = Math.max(w, i + 1); break; }
   }
-  return Math.min(w, LIMITS.columns);
+  return w;
 }
 
 /// 默认方案：表头是前几行里第一个「格子差不多填满」的行（跳过上面的标题、说明），类型按内容推断
@@ -143,7 +143,7 @@ export function checkPlan(raw: unknown, totalRows: number, width: number): Impor
 /// 按方案把文件内容变成「列定义 + 表头 + 数据行」（表头用方案里的列名，交给 appendMatrix 按名字对应）
 export function applyPlan(rows: string[][], plan: ImportPlan): { columns: Partial<Column>[]; matrix: string[][] } {
   const kept = plan.columns.filter((c) => c.keep);
-  const body = bodyRows(rows, plan.headerRow, plan.skipRows, plan.skipWhen).slice(0, LIMITS.rowsPerTable);
+  const body = bodyRows(rows, plan.headerRow, plan.skipRows, plan.skipWhen);
   const columns: Partial<Column>[] = kept.map((c) => ({
     name: c.name, type: c.type,
     ...(c.type === "date" && c.time ? { time: true } : {}),

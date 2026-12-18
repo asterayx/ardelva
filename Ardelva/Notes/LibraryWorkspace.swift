@@ -270,6 +270,7 @@ struct LibraryRoomPane: View {
             if tags.isEmpty { Text("没有找到").foregroundStyle(.secondary) }
         } else {
             let level = LibraryLevel(items, folder: folder, tab: notes.library.tab)
+            files(level.files.filter { $0.isReadme }, url: url)
             if !level.folders.isEmpty {
                 LibraryGrid {
                     ForEach(level.folders, id: \.name) { sub in
@@ -278,7 +279,7 @@ struct LibraryRoomPane: View {
                     }
                 }
             }
-            files(level.files, url: url)
+            files(level.files.filter { !$0.isReadme }, url: url)
             if level.files.isEmpty && level.folders.isEmpty { Text("没有找到").foregroundStyle(.secondary) }
         }
     }

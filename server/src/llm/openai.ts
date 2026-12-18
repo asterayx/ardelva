@@ -93,6 +93,7 @@ export class OpenAIClient implements LLMClient {
           if (tc.function?.name && !cur.name) cur.name = tc.function.name;
           if (typeof tc.function?.arguments === "string") cur.args += tc.function.arguments;
           calls.set(i, cur);
+          if (cur.name && cur.args) o.onToolProgress?.(cur.name, cur.args.length);
         });
       }
     });

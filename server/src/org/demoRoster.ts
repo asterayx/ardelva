@@ -37,8 +37,9 @@ export type DemoContacts = ReadonlyMap<string, { name: string; email: string }>;
 const contacts: DemoContacts = new Map(staff.map(([id, name, alias]) =>
   [id, { name, email: alias + "@xinglan.example" }]));
 
+export const DEMO_ORG_ID = "o-3km0zd39qgzpuo6cy82u";
 export function demoContacts(env: { DEMO_SSO?: string; ORG_SINGLE?: string }, orgId: string) {
-  return env.DEMO_SSO === "on" && env.ORG_SINGLE === "on" && orgId === "o-3km0zd39qgzpuo6cy82u"
+  return env.DEMO_SSO === "on" && env.ORG_SINGLE === "on" && orgId === DEMO_ORG_ID
     ? contacts : undefined;
 }
 

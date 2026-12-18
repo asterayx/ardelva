@@ -185,6 +185,7 @@ test("内置技能：列表、一键添加 pptx、更新恢复成内置版本", 
   assert.deepEqual(body.builtin.map((b) => [b.id, b.installed, b.folder, b.page]), [
     ["pptx", false, "pptx", null], ["docx", false, "docx", null], ["xlsx", false, "xlsx", null], ["pdf", false, "pdf", null], ["brand", false, "品牌", "品牌规范"],
     ["doc-coauthoring", false, "文档协作", null], ["internal-comms", false, "内部沟通", null], ["skill-creator", false, "技能创建", null],
+    ["prospecting", false, "客户开发", null], ["newsletter", false, "新闻邮件", null],
   ]);
 
   r = await api(skills, "POST", "skills/builtin", { id: "pptx" });

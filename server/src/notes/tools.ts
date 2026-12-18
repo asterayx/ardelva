@@ -1,7 +1,9 @@
 import type { NotesService, NoteTaskItem } from "./index";
 import { fmtSize } from "./formatSize";
 import type { AgentToolDef } from "../tool";
-import { ToolError, argString, truncate } from "../tool";
+import { pageParams } from "../tools/pagination";
+import { documentParams, readDocument } from "../tools/document";
+import { ToolError, argString } from "../tool";
 import { withParent, pageResultText } from "./pages";
 import { BUILTIN_TYPES } from "./pagetypes";
 import { extractSubpath, parseSubpath } from "./structure";
@@ -105,10 +107,18 @@ export function noteTools(notes: NotesService): AgentToolDef[] {
     },
     {
       name: "note_read",
-      description: "读取一篇笔记的全文；路径后面加「#标题」只读那一节，加「#^块ID」只读那一段。也能读笔记库里的附件（PDF、Word、Excel、PPT、文本），返回其中的文字。",
-      schema: { type: "object", properties: { path: { type: "string", description: "笔记路径，例如「读书/思考快与慢.md」「读书/思考快与慢#要点」" } }, required: ["path"] },
+      description: "读取笔记或笔记库附件（PDF、Word、Excel、PPT、文本）的文字。可先用 query 搜索定位，再按 PDF/PPT 页码 pages、Word 段落 paragraphs 或 Excel 的 sheet、rows、columns 读原文。笔记和 Word 路径加「#标题」读章节，笔记加「#^块ID」读一段。长内容分段返回，续读时保持路径和筛选条件不变，按结果末尾的 offset 继续读到结尾。省略 offset 会从头读。",
+      schema: {
+        type: "object",
+        properties: {
+          path: { type: "string", description: "笔记或附件路径，例如「读书/思考快与慢.md」「读书/思考快与慢#要点」「资料/规格.pdf」" },
+          ...pageParams,
+          ...documentParams,
+        },
+        required: ["path"],
+      },
       where: "server",
-      run: async (a) => {
+      run: async (a, ctx) => {
         const full = argString(a, "path") ?? "";
         const hash = full.indexOf("#");
         const raw = hash >= 0 ? full.slice(0, hash) : full;
@@ -121,18 +131,18 @@ export function noteTools(notes: NotesService): AgentToolDef[] {
         if (!r || r.deleted) throw new ToolError(`没有找到笔记「${raw}」`);
         if (r.kind === "dir") return { text: `「${r.path}」是文件夹，可以用 note_list 看里面有什么。` };
         if (r.kind !== "md") {
-          const t = await notes.attachmentText(r).catch((e: Error) => ({ att: null, text: null, error: e.message }));
+          const t = await notes.readable(r, a, ctx).catch((e: Error) => ({ att: null, text: null, error: e.message }));
           if ("error" in t) return { text: `「${r.path}」是附件（${fmtSize(r.size)}），没能读取：${t.error}` };
           if (!t.text) return { text: `「${r.path}」是附件（${t.att.summary ?? fmtSize(r.size)}），里面没有能读出的文字${t.att.kind === "image" ? "。这是图片，工具看不到图片内容；可以请用户在笔记旁的助理侧栏里把它勾选为输入" : ""}。` };
-          return { text: `# ${r.path}（附件 · ${t.att.summary ?? fmtSize(r.size)}）\n\n${truncate(t.text, 30000)}` };
+          return { text: readDocument(`# ${r.path}${sub ? "#" + sub : ""}（附件 · ${t.att.summary ?? fmtSize(r.size)}）\n`, t.text, a, sub) };
         }
         notes.markRead(r.id);
         if (sub && (parseSubpath(sub).heading || parseSubpath(sub).block)) {
           const part = extractSubpath(r.content ?? "", sub);
           if (part === null) throw new ToolError(`「${r.path}」里没有「${sub}」`);
-          return { text: `# ${r.path}#${sub}\n\n${truncate(part, 30000)}` };
+          return { text: readDocument(`# ${r.path}#${sub}\n`, part, a) };
         }
-        return { text: `# ${r.path}\n\n${truncate(r.content ?? "", 30000)}` };
+        return { text: readDocument(`# ${r.path}\n`, r.content ?? "", a) };
       },
     },
     {
@@ -307,7 +317,7 @@ export function noteTools(notes: NotesService): AgentToolDef[] {
       needsApproval: () => true,
       run: async (a) => {
         const r = need(argString(a, "path"));
-        await notes.remove({ id: r.id });
+        await notes.remove({ id: r.id }, r.rev, "助理");
         return { text: `已删除「${r.path}」，放进了回收站。` };
       },
     },
@@ -317,6 +327,8 @@ export function noteTools(notes: NotesService): AgentToolDef[] {
 // Folder tools execute only on the initiating device, against its bound folder ID.
 export function localFolderTools(tools: AgentToolDef[]): AgentToolDef[] {
   return tools.filter(t => ["note_list", "note_read", "note_create", "note_append", "note_edit", "note_move", "note_delete"].includes(t.name))
-    .map(t => ({name: "folder_" + t.name, schema: t.schema, description: t.description + " 仅操作当前工作文件夹内的本机资料；工具名使用 folder_ 前缀。",
+    .map(t => ({name: "folder_" + t.name, schema: t.name === "note_read"
+      ? { type: "object", properties: { path: { type: "string" } }, required: ["path"] } : t.schema,
+      description: (t.name === "note_read" ? "按路径读取本机笔记。" : t.description) + " 仅操作当前工作文件夹内的本机资料；工具名使用 folder_ 前缀。",
       where: "client", sideEffect: t.sideEffect, reversible: t.reversible, needsApproval: () => !!t.sideEffect}));
 }

@@ -46,6 +46,7 @@ try {
     const url = await page.getByLabel("分享地址").inputValue();
     await anon.goto(url);
     await anon.locator(".link-document").waitFor();
+    await anon.locator(".link-byline").waitFor();
     assert.doesNotMatch(await anon.locator("body").innerText(), /保密|访问令牌/);
     await fits(anon, ".link-reader");
     await click("更新快照");
@@ -56,7 +57,7 @@ try {
     await page.setViewportSize({ width: 1200, height: 800 });
     await page.waitForLoadState("networkidle");
     await page.goto(dev.base + "/settings");
-    await click("我的分享");
+    await page.getByRole("tab",{name:"我的分享"}).click();
     await click("访问设置");
     await page.getByLabel("访问密码").fill("a-valid-password");
     await click("保存");
@@ -88,7 +89,7 @@ try {
     await page.getByText("需要准备什么？").first().waitFor();
     await page.waitForLoadState("networkidle");
     await page.goto(dev.base + "/settings");
-    await click("我的分享");
+    await page.getByRole("tab",{name:"我的分享"}).click();
     await click("撤销链接");
     await click("确认撤销");
     await page.getByText("链接已撤销").waitFor();
@@ -118,6 +119,30 @@ try {
     await button("删除", page.getByRole("dialog")).click();
     await page.waitForURL(dev.base + "/notes");
     assert.equal(await hasSnapshot(), false);
+    const table = await dev.api("POST", "/tables", { name: "行程", columns: [{ name: "地点", type: "text" }] });
+    await dev.api("POST", "/tables/" + table.id + "/rows", { rows: [{ 地点: "老桥" }] });
+    await page.goto(dev.base + "/tables/" + table.id);
+    await page.getByText("老桥", { exact: true }).first().waitFor();
+    await page.locator('button[title="更多"]').click();
+    await page.getByText("链接分享", { exact: true }).click();
+    await click("预览分享内容");
+    await page.locator(".link-preview .link-grid").getByText("老桥").waitFor();
+    await click("创建链接");
+    await anon.goto(await page.getByLabel("分享地址").inputValue());
+    await anon.locator(".link-grid").getByText("老桥").waitFor();
+    await anon.locator(".link-byline").waitFor();
+    await fits(anon, ".link-reader");
+    await page.keyboard.press("Escape");
+    await page.locator(".dt-crumb-back").click();
+    await page.getByRole("tab", { name: "表格", selected: true }).first().waitFor();
+    // 各浏览器共用测试账号。撤销本轮表格链接，避免下一轮的分享管理出现多条记录。
+    const shared = (await dev.api("GET", "/links")).links.find(item =>
+      item.kind === "table" && item.source === table.id + ":" + table.views[0].id);
+    assert.ok(shared);
+    await dev.api("DELETE", "/links/" + shared.id);
+    await anon.reload();
+    await anon.getByText(/链接可能已撤销/).waitFor();
+    console.log("✓", engine, "表格预览、匿名阅读、作者、知识库导航和撤销");
     console.log("✓", engine, "删除笔记时可选择撤销快照，取消后原链接保留");
     assert.deepEqual(errors, []);
     console.log("✓", engine, "手机分享与预览、匿名阅读、更新、撤销、桌面对话复制");

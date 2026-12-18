@@ -21,38 +21,109 @@ async function openStore(name:string):Promise<IDBDatabase> {
   return new Promise((resolve,reject)=>{
     const request=indexedDB.open(name,1);
     request.onupgradeneeded=()=>request.result.createObjectStore("vault");
-    request.onsuccess=()=>resolve(request.result);
-    request.onerror=()=>reject(request.error);
+    // Opening a suspended browser database may never fire an error. A late
+    // connection must be closed without running work outside the library lock.
+    const timer=setTimeout(()=>{
+      request.onsuccess=()=>request.result.close();
+      reject(Error("打开本机知识库超时，请重试"));
+    },30000);
+    request.onsuccess=()=>{clearTimeout(timer);resolve(request.result)};
+    request.onerror=()=>{clearTimeout(timer);reject(request.error)};
   });
 }
-function browserStore(database:IDBDatabase):Store {
+// Read the manifest and its pages in ONE readonly transaction. A different tab
+// may be preparing a write, but IndexedDB only exposes a complete commit.
+function readVault(database:IDBDatabase, keys:string[]) {
+  // A suspended WebKit transaction can stop delivering request events
+  // even after open() succeeded. Expire only reads, never race a commit.
+  return new Promise<{values:Map<string,unknown>;paged?:Uint8Array}>((resolve,reject)=>{
+    const tx=database.transaction("vault");
+    const vault=tx.objectStore("vault");
+    const requests=new Map([...new Set(keys)].map(key=>[key,vault.get(key)]));
+    const sqlite=requests.get("sqlite");
+    let pages:IDBRequest[]=[];
+    // Enqueue synchronously in onsuccess. WebKit can auto-close the transaction
+    // before an async continuation. Legacy stores contain sqlite bytes directly.
+    if (sqlite) sqlite.onsuccess=()=>{
+      const size=sqlite.result;
+      if (typeof size!=="number") return;
+      try {
+        if (!Number.isSafeInteger(size) || size<=0) throw Error("本地数据库不完整");
+        pages=Array.from({length:Math.ceil(size/pageSize)},(_,i)=>vault.get("sqlite:"+i));
+      } catch (error) { reject(error); tx.abort(); }
+    };
+    const timer=setTimeout(()=>{
+      reject(Error("读取本机知识库超时，请重试"));
+      try { tx.abort(); } catch { /* already finished */ }
+    },30000);
+    tx.oncomplete=()=>{
+      clearTimeout(timer);
+      try {
+        const values=new Map<string,unknown>();
+        for (const [key,request] of requests) values.set(key,request.result);
+        const paged=pages.length ? joinPages(pages.map(page=>page.result),sqlite!.result) : undefined;
+        if (paged) values.set("sqlite",paged);
+        resolve({values,paged});
+      } catch (error) { reject(error); }
+    };
+    tx.onabort=()=>{
+      clearTimeout(timer);
+      reject(tx.error??Error("读取本机知识库失败，请重试"));
+    };
+  });
+}
+
+export async function readReplica(user:string,keys:string[]) {
+  if(!user||!navigator.locks)throw Error("当前浏览器无法安全打开本机知识库");
+  const db=await openStore("ardelva.library."+user);
+  try { return (await readVault(db,keys)).values; }
+  finally { db.close(); }
+}
+
+class StaleSnapshot extends Error {}
+
+// SQLite 计算、附件读取都在锁外。每次读取都带上同一事务里的版本，
+// 最后在短写锁内比较版本，旧快照只重算、绝不覆盖其他页面的提交。
+function browserStore(database:IDBDatabase, check:()=>void):Store {
+  let generation:unknown;
+  let started=false;
   let previous:Uint8Array|undefined;
-  const read=(key:string)=>new Promise<unknown>((resolve,reject)=>{
-      const r=database.transaction("vault").objectStore("vault").get(key);
-      r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);
-    });
   return {
     async read(key){
-      const value=await read(key);
-      if(key!=="sqlite"||typeof value!=="number")return value;
-      const parts=await Promise.all(Array.from({length:Math.ceil(value/pageSize)},(_,i)=>read("sqlite:"+i)));
-      previous=joinPages(parts,value);
-      return previous;
+      const {values,paged}=await readVault(database,[key,"generation"]);
+      if (started && generation!==values.get("generation")) throw new StaleSnapshot();
+      generation=values.get("generation");
+      started=true;
+      if (key==="sqlite") previous=paged;
+      return values.get(key);
     },
-    write(changes){
+    async write(changes){
+      if (!started) await this.read("generation");
       const bytes=changes.get("sqlite");
       if(bytes instanceof Uint8Array){
         for(const [i,page] of changedPages(previous,bytes))changes.set("sqlite:"+i,page);
         changes.set("sqlite",bytes.length);
       }
-      return new Promise<void>((resolve,reject)=>{
       changes.set("generation",crypto.randomUUID());
-      const tx=database.transaction("vault","readwrite");
-      tx.oncomplete=()=>resolve();tx.onabort=()=>reject(tx.error??Error("本机存储不可用"));
-      const store=tx.objectStore("vault");
-      try{for(const [key,data] of changes)data==null?store.delete(key):store.put(data,key)}
-      catch(e){tx.abort();reject(e)}
-    })},
+      // 兼容仍持有旧版写锁的页面。只在锁内创建事务，后续顺序由 IndexedDB 保证。
+      const start = () => new Promise<void>((resolve,reject)=>{
+        check();
+        const tx=database.transaction("vault","readwrite");
+        tx.oncomplete=()=>resolve();
+        tx.onabort=()=>reject(tx.error??Error("本机存储不可用"));
+        const store=tx.objectStore("vault");
+        const version=store.get("generation");
+        version.onsuccess=()=>{
+          try {
+            check();
+            if(version.result!==generation) throw new StaleSnapshot();
+            for(const [key,data] of changes) data==null?store.delete(key):store.put(data,key);
+          } catch(e) { tx.abort(); reject(e); }
+        };
+      });
+      const { finished } = await navigator.locks.request(database.name, () => ({ finished: start() }));
+      await finished;
+    },
   };
 }
 
@@ -93,8 +164,17 @@ export async function executeLocal(store:Store,path:string,init:RequestInit) {
   const changes=new Map<string,string|null>();
   try {
     const request=new Request("https://device.invalid"+path,{method:init.method,body:init.body,signal:init.signal,headers:{"content-type":new Headers(init.headers).get("content-type")??"application/json"}});
+    // The browser reopens SQLite for each call. Keep the derived calendar index
+    // across reads, but never queue a note edit or a sync just for a projection.
+    const calendarRead = request.method === "GET" && new URL(request.url).pathname === "/notes/_events";
+    const cursor = () => db.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cal_meta'").length
+      ? db.exec("SELECT v FROM cal_meta WHERE k='plan_cursor'")[0]?.values[0]?.[0] : undefined;
+    const before = calendarRead ? cursor() : undefined;
     const response=await deviceRequest(request,sqlAdapter(db),bucket,(kind,id)=>changes.set(kind,id??null),Intl.DateTimeFormat().resolvedOptions().timeZone,store.nativePages);
-    if(response.ok&&(changes.size||writes.size||(!["GET","HEAD"].includes(request.method)&&!path.startsWith("/tables")))){
+    if (calendarRead && response.ok && !changes.size && !writes.size) {
+      if (cursor() !== before) await store.write(new Map([["sqlite", db.export()]]));
+      else await store.read("generation"); // Recheck concurrent commits even on a hot query.
+    } else if(response.ok&&(changes.size||writes.size||(!["GET","HEAD"].includes(request.method)&&!path.startsWith("/tables")))){
       // One durable, coalesced outbox per library. The payload is already
       // committed in SQLite/blob pages. Never replay raw UI commands.
       if (!store.nativePages) {
@@ -129,16 +209,30 @@ export async function commitLocal(store:Store,db:Database,writes:Map<string,unkn
       await store.write(writes,catalog,definitions);
 }
 
-export async function withLibrary<T>(user:string,work:(store:Store)=>Promise<T>) {
+export async function withLibrary<T>(user:string,work:(store:Store)=>Promise<T>,check=()=>{}) {
   if(!user||!navigator.locks)throw Error("当前浏览器无法安全打开本机知识库");
-  const name="ardelva.library."+user;
-  return navigator.locks.request(name,async()=>{
-    const db=await openStore(name);
-    try{return await work(browserStore(db))}
-    finally{db.close()}
-  });
+  const db=await openStore("ardelva.library."+user);
+  try {
+    for (;;) {
+      check();
+      try { return await work(browserStore(db,check)); }
+      catch (e) { if (!(e instanceof StaleSnapshot)) throw e; }
+    }
+  } finally { db.close(); }
 }
 
 export async function localRequest(user:string,path:string,init:RequestInit) {
+  // Only the manifest and note body are pure SQLite reads. Other routes may
+  // fetch blobs or seed data, so keep them on the serialized path.
+  if ((init.method??"GET")==="GET" && /^\/notes(?:\/file)?(?:\?|$)/.test(path)) {
+    const snapshot=await readReplica(user,["sqlite"]);
+    return executeLocal({
+      async read(key) {
+        if (key!=="sqlite") throw Error("只读快照不包含附件");
+        return snapshot.get(key);
+      },
+      async write() { throw Error("不能修改只读快照"); },
+    },path,init);
+  }
   return withLibrary(user,store=>executeLocal(store,path,init));
 }

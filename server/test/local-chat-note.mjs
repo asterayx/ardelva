@@ -76,14 +76,16 @@ try {
   // 旧版服务器成功创建的文章，第一次查看时迁入。
   const old = uuid(), legacy = noteCall("文章/旧稿", "旧稿正文");
   await dev.api("POST", "/conversations", {id:old, title:"旧对话"});
-  await page.route("**/api/conversations/"+old, route => route.fulfill({json:{
+  const asked = [];
+  await page.route(url => url.pathname === "/api/conversations/" + old, route => (asked.push(new URL(route.request().url()).searchParams), route.fulfill({json:{
     conversation:{id:old,title:"旧对话",createdAt:1,updatedAt:2},run:null,messages:[
       {id:uuid(),role:"assistant",text:"",toolCalls:[legacy],createdAt:1},
       {id:uuid(),role:"tool",text:"已新建「文章/旧稿.md」。",toolCalls:[],toolName:legacy.name,toolCallId:legacy.id,createdAt:2},
     ],
-  }}));
+  }})));
   await page.goto(dev.base+"/c/"+old);
   await page.getByRole("link",{name:"文章/旧稿.md"}).click();
+  assert.ok(asked.length > 0 && asked.every(q => q.get("limit") === "200" && !q.has("before")), asked.join(" "));
   await page.locator(".cm-content").filter({hasText:"旧稿正文"}).first().waitFor();
   const text = await page.evaluate(async old => {
     const {NotesAPI} = await import("/web/lib/notes.ts");
@@ -108,7 +110,10 @@ try {
     await NotesAPI.remove({id:note.id});
   },[old,legacy]);
   await page.goto(dev.base+"/c/"+old);
-  await page.locator(".msg-assistant").first().waitFor({state:"attached"});
+  // 旧对话只有工具调用，没有回答正文。等折叠入口渲染后检查删除记录。
+  await page.locator(".chat-process").first().waitFor();
+  assert.equal(await page.locator(".chat-process[open]").count(), 0);
+  assert.equal(await page.getByRole("link", { name: "文章/旧稿.md" }).count(), 0);
   const removed = await page.evaluate(async ([id, legacy]) => {
     const {NotesAPI} = await import("/web/lib/notes.ts");
     return NotesAPI.assistantNote(id, legacy.id, legacy.name, legacy.arguments);

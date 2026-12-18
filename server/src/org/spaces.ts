@@ -1,3 +1,5 @@
+import { projectAttachments, stillReferenced } from "./attachments";
+import { COMPANY_BRAND, COMPANY_BRAND_SKILL } from "./companySkills";
 import { taskDocument, taskMetadata, updateTaskDocument } from "./taskMarkdown";
 import {ViewError} from "../views/protocol";
 import { editRoster, rosterVersion } from "./roster";
@@ -35,7 +37,7 @@ type ItemRow = {
 const itemCols = "id,title,kind,rev,author,modified,deleted,extra";
 function meta({ extra, ...row }: ItemRow): Item {
   // Listing a new item must not reveal the ID of a now-restricted predecessor.
-  const {supersedes: _, ...metadata} = JSON.parse(extra);
+  const {supersedes: _, attachmentSource: _owner, ...metadata} = JSON.parse(extra);
   return { ...row, ...metadata, format:formatOf(row.kind), filename:documentName(row.title,row.kind) };
 }
 function content(value: unknown, max = 250000) {
@@ -146,6 +148,59 @@ export class Spaces {
       }
       db.exec("INSERT INTO kv VALUES(?, '1')", key);
     }
+    this.ensureCompanyBrand(owner);
+  }
+  companySkillNames(actor:string,admin:boolean,demo:boolean) {
+    const visible=this.run(actor,"GET",["spaces","names"],{},false,false,admin,undefined,demo) as (Item & {space:string;room:string})[];
+    const seen=new Set(visible.map(n=>n.id));
+    const shared=this.run(actor,"GET",["spaces","shared"],{},false,false,admin,undefined,demo) as {space:string;item:Item}[];
+    for(const ref of shared) {
+      if(seen.has(ref.item.id))continue;
+      // Full resource paths stay inside Org; public descriptions expose only the
+      // skill's name, not the restricted room's title or its ancestors.
+      const row=this.db.exec<ItemRow>(`SELECT ${itemCols} FROM space_items WHERE id=? AND deleted=0`,ref.item.id).toArray()[0];
+      if(row)visible.push({...meta(row),space:ref.space,room:""});
+    }
+    return visible;
+  }
+  companyBrandId() {
+    return this.db.exec<{value:string}>("SELECT value FROM kv WHERE key='company.brand.skill'").toArray()[0]?.value;
+  }
+  companyBrandPage(actor:string,admin:boolean,demo:boolean,create=false) {
+    const common=this.db.exec<{space:string}>("SELECT space FROM space_categories WHERE category='common'").toArray()[0]?.space;
+    check(common,"全员空间不存在或无权访问",404);
+    const room=(this.run(actor,"GET",["spaces"],{},false,false,admin,undefined,demo) as {spaces:{id:string;role:string;archived:number}[]}).spaces.find(s=>s.id===common&&!s.archived);
+    check(room,"全员空间不存在或无权访问",404);
+    const canCreate=!demo && ["editor","admin","owner"].includes(room.role);
+    if(create)check(canCreate,"没有创建企业品牌规范的权限",403);
+    const pinned=this.db.exec<{id:string}>("SELECT id FROM space_items WHERE space=? AND id=(SELECT value FROM kv WHERE key='company.brand.page') AND kind='note' AND deleted=0",common).toArray();
+    const existing=pinned.length?pinned:this.db.exec<{id:string}>("SELECT id FROM space_items WHERE space=? AND title IN ('品牌规范','品牌规范.md') AND kind='note' AND deleted=0",common).toArray();
+    check(existing.length<=1,"品牌规范存在重名，请联系管理员",409);
+    let id=existing[0]?.id??null;
+    if(!id && create)id=(this.run(actor,"POST",["spaces",common,"create"],{kind:"note",title:"品牌规范",text:COMPANY_BRAND},false,false,admin,undefined,demo) as {id:string}).id;
+    if(id) {
+      this.run(actor,"GET",["spaces",common,"detail",id],{},false,false,admin,undefined,demo);
+      this.db.exec("INSERT OR REPLACE INTO kv VALUES('company.brand.page',?)",id);
+    }
+    return {space:common,id,canCreate};
+  }
+  ensureCompanyBrand(owner:string) {
+    if(!this.enterprise || this.db.exec("SELECT 1 FROM kv WHERE key='company.brand.seeded'").toArray().length)return;
+    const common=this.db.exec<{space:string}>("SELECT space FROM space_categories WHERE category='common'").toArray()[0]?.space;
+    if(!common)return;
+    for(const [title,text,brand] of [["品牌规范",COMPANY_BRAND,false],["技能/品牌规范",COMPANY_BRAND_SKILL,true]] as const) {
+      const exists=this.db.exec<{id:string}>("SELECT id FROM space_items WHERE space=? AND title IN (?,?)",common,title,title+".md").toArray()[0];
+      if(exists) {
+        if(brand)this.db.exec("INSERT OR REPLACE INTO kv VALUES('company.brand.skill',?)",exists.id);
+        continue; // Never overwrite or resurrect an existing company document.
+      }
+      const result=this.run(owner,"POST",["spaces",common,"create"],{kind:"note",title,text}) as {id:string};
+      if(brand) {
+        this.db.exec("UPDATE space_items SET extra=json_set(extra,'$.builtinSkill',json(?)) WHERE id=?",JSON.stringify({id:"brand",lang:"zh"}),result.id);
+        this.db.exec("INSERT OR REPLACE INTO kv VALUES('company.brand.skill',?)",result.id);
+      }
+    }
+    this.db.exec("INSERT INTO kv VALUES('company.brand.seeded','1')");
   }
   private category(space: string) {
     return this.db.exec<{category:string}>("SELECT category FROM space_categories WHERE space=?",space).toArray()[0]?.category ?? "department";
@@ -165,9 +220,24 @@ export class Spaces {
   }
   // Daily org alarm, plus immediate evaluation when a due date is entered.
   // Send one table-level notice per owner per batch, never copy the row into the inbox.
+  /// 清理很旧的历史版本：每次保存都存一份全文，从不删除的话活跃组织的库会一直涨。
+  /// 只删同时满足三条的：不是第一版、比当前版本落后 100 版以上（历史列表本来就只列最近 100 版）、
+  /// 早于 keepDays 天。当前版本、最近 100 版、近期的版本都留着。返回删掉的条数
+  pruneVersions(now: number, keepDays: number): number {
+    if (!(keepDays > 0)) return 0;
+    const before = now - keepDays * 86400_000;
+    const n = this.db.exec<{ n: number }>(
+      `SELECT COUNT(*) n FROM space_versions WHERE rev > 1 AND modified < ?
+       AND rev < (SELECT i.rev FROM space_items i WHERE i.id = space_versions.item) - 100`, before).one().n;
+    if (n) this.db.exec(
+      `DELETE FROM space_versions WHERE rev > 1 AND modified < ?
+       AND rev < (SELECT i.rev FROM space_items i WHERE i.id = space_versions.item) - 100`, before);
+    return n;
+  }
+
   deadlines(item?: string) {
     const now = Date.now();
-    const day = (plus: number) => new Date(now + plus * 812800000).toISOString().slice(0, 10);
+    const day = (plus: number) => new Date(now + plus * 86_400_000).toISOString().slice(0, 10);
     const rows = this.db
       .exec<{ item: string; rowId: string; owner: string; space: string; manager: string }>(
         `SELECT d.item,d.rowId,d.owner,i.space,s.owner manager FROM space_deadlines d
@@ -594,6 +664,7 @@ export class Spaces {
         : this.list(space).filter(i => (!i.deleted || editor)&&!denied.includes(i.id));
       const more = paged && items.length > 100;
       if (more) items.pop();
+      if (paged) projectAttachments(db, space, items, denied);
       const members = admin || manager ? this.members() : [];
       const people = this.people(s);
       const requests = new Set(
@@ -685,12 +756,31 @@ export class Spaces {
       check(editor);
       const kind = b.kind as ItemKind;
       check(kinds.includes(kind), "内容类型无效", 400);
-      const title = short(b.title, 240),
-        key = uploaded?.id ?? crypto.randomUUID();
+      let title = short(b.title, 240);
+      const key = uploaded?.id ?? crypto.randomUUID();
+      let originalAccess;
+      if (b.attachmentSource !== undefined) {
+        check(kind === "file" && !/[\/\\#|\[\]\r\n]/.test(title));
+        const origin = short(b.attachmentSource);
+        const from = db.exec<{title:string}>(
+          "SELECT title FROM space_items WHERE space=? AND id=? AND deleted=0 AND kind NOT IN ('file','table')",
+          space, origin).toArray()[0];
+        check(from && b.writingSource === undefined);
+        originalAccess = policy(db, origin);
+        check(originalAccess.inherit || s.owner === actor || manager || grant(db,origin,actor) >= 2);
+        const dir = from.title.slice(0, from.title.lastIndexOf("/") + 1);
+        const names = new Set(db.exec<{title:string}>(
+          "SELECT title FROM space_items WHERE space=? AND kind='file' AND deleted=0",space
+        ).toArray().map(f => f.title.toLowerCase()));
+        const dot = title.lastIndexOf(".");
+        const stem = dot > 0 ? title.slice(0,dot) : title, ext = title.slice(stem.length);
+        title = dir + title;
+        for (let n=2; names.has(title.toLowerCase()); n++) title = dir + stem + " (" + n + ")" + ext;
+        short(title,240);
+      }
       this.checkName(title,kind,space);
       // A translation or figure must not silently widen the source audience.
       // File uploads re-enter this check after object storage I/O.
-      let originalAccess;
       if(b.writingSource!==undefined){
         const origin=short(b.writingSource);
         const from=db.exec<{rev:number;title:string}>(
@@ -714,6 +804,7 @@ export class Spaces {
       }
       if (kind === "task") text = taskDocument(text, { title, assignee: String(b.assignee ?? actor), due: String(b.due ?? ""), done: b.done === true }, this.members());
       const extra = kind === "task" ? this.task(s, actor, key, taskMetadata(text, this.members(), String(b.assignee ?? actor))) : kind === "memory" ? { approved: false, ...factProposal(db,space,key,b,{},admin) } : {};
+      if (kind === "file" && b.attachmentSource !== undefined) Object.assign(extra, {attachmentSource:short(b.attachmentSource)});
       if(kind === "task") Object.assign(extra, { taskMarkdown: true });
       if(formatOf(kind)==="markdown")Object.assign(extra,{tags:parseTags(text),icon:parseIconProp(text)});
       db.exec(
@@ -730,7 +821,7 @@ export class Spaces {
       if(originalAccess?.version)setAccess(db,key,{...originalAccess,version:0});
       if (kind === "table") new TeamEngine(db, key, actor, true).validate();
       this.audit(actor, "space.create." + kind, key);
-      return { id: key };
+      return b.attachmentSource !== undefined ? { id: key, title } : { id: key };
     }
     check(id, "内容不存在", 404);
     const row = db
@@ -1106,8 +1197,9 @@ export class Spaces {
             "内容已更改，请刷新",
             409,
           );
-          const base = this.version(id, b.rev);
-          const result = merge3(base, text, next);
+          // 基于的那一版已经被清理（落后 100 版以上且很久以前）：没法合并，按冲突处理，把当前内容给客户端
+          const base = this.db.exec<{ text: string }>("SELECT text FROM space_versions WHERE item=? AND rev=?", id, b.rev).toArray()[0]?.text;
+          const result = base === undefined ? { ok: false as const } : merge3(base, text, next);
           if (!result.ok) throw new SpaceError("同一段内容已被修改", 409, { current: text, rev: item.rev });
           next = content(result.text);
           merged = true;
@@ -1119,6 +1211,8 @@ export class Spaces {
           extra.tags=[...new Set(b.tags.map(x=>short(x,80)))];
         }else if (op === "delete" || op === "restore") {
           check(admin || item.author === actor);
+          if (op === "delete" && item.kind === "file" && b.onlyIfUnused === true &&
+              stillReferenced(db, space, item.title)) return { retained: true };
           deleted = op === "delete" ? now : 0;
         } else if (op === "rename") {
           title=short(b.title,240);

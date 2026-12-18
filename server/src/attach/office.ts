@@ -1,6 +1,7 @@
 // docx / xlsx / pptx → Markdown，并取出内嵌图片。逻辑与 iOS 的 OfficeExtractor 一致
 // （按 presentation.xml 的顺序排幻灯片、Excel 日期样式、演讲者备注、图片占位）。
 // 用一个很小的流式 XML 扫描器，不依赖 DOMParser（Worker 里没有）。
+import type { CaptureDocument, DocumentSheet } from "./document";
 import { readZip, type ZipReader } from "./zip";
 
 export interface OfficeOutput {
@@ -15,8 +16,8 @@ export async function officeToMarkdown(data: Uint8Array, ext: string, opts: Offi
   const zip = readZip(data);
   switch (ext) {
     case "docx": return { out: await docx(zip, opts), zip };
-    case "xlsx": return { out: await xlsx(zip), zip };
-    case "pptx": return { out: await pptx(zip), zip };
+    case "xlsx": return { out: await xlsx(zip, opts.capture), zip };
+    case "pptx": return { out: await pptx(zip, opts.capture), zip };
     default: throw new Error(`不支持的 Office 格式：${ext}`);
   }
 }
@@ -62,6 +63,7 @@ export function walkXML(xml: string, h: Handlers) {
 // MARK: - Word
 
 export interface OfficeOptions {
+  capture?: CaptureDocument;
   /// Word 里的图片：返回在图片位置插入的文字（导入成笔记时是 ![[附件]] 的占位）；不给时图片不进正文
   image?: (path: string) => string;
 }
@@ -170,6 +172,7 @@ async function docx(zip: ZipReader, opts: OfficeOptions = {}): Promise<OfficeOut
     text(s) { if (inText) push(s); },
   });
 
+  opts.capture?.({ kind: "docx", parts: out });
   // 连续的列表项之间不空行
   const blocks: string[] = [];
   for (const line of out.filter(Boolean)) {
@@ -197,7 +200,7 @@ function headingPrefix(style: string, isList: boolean): string {
 
 // MARK: - PowerPoint
 
-async function pptx(zip: ZipReader): Promise<OfficeOutput> {
+async function pptx(zip: ZipReader, capture?: CaptureDocument): Promise<OfficeOutput> {
   const slides = await slideOrder(zip);
   if (!slides.length) throw new Error("不是有效的 PowerPoint 文档");
   const out: string[] = [];
@@ -226,6 +229,7 @@ async function pptx(zip: ZipReader): Promise<OfficeOutput> {
     }
     out.push(section);
   }
+  capture?.({ kind: "pptx", parts: out });
   return { markdown: out.join("\n\n"), images, summary: `PPT · ${slides.length} 页 · ${images.length} 张图片` };
 }
 
@@ -251,7 +255,7 @@ async function slideOrder(zip: ZipReader): Promise<string[]> {
 
 // MARK: - Excel
 
-async function xlsx(zip: ZipReader): Promise<OfficeOutput> {
+async function xlsx(zip: ZipReader, capture?: CaptureDocument): Promise<OfficeOutput> {
   const workbook = await zip.text("xl/workbook.xml");
   if (!workbook) throw new Error("不是有效的 Excel 文档");
   const shared = await sharedStrings(zip);
@@ -267,11 +271,14 @@ async function xlsx(zip: ZipReader): Promise<OfficeOutput> {
   for (const r of await relationships(zip, "xl/_rels/workbook.xml.rels")) targets.set(r.id, resolve("xl", r.target));
 
   const out: string[] = [];
+  const full: DocumentSheet[] = [];
   for (const sheet of sheets) {
     const path = targets.get(sheet.rid);
     const xml = path ? await zip.text(path) : null;
     if (xml == null) continue;
-    const rows = sheetRows(xml, shared, dateStyles);
+    const numbers: number[] = [];
+    const rows = sheetRows(xml, shared, dateStyles, numbers);
+    if (capture) full.push({ name: sheet.name, hidden: sheet.hidden, rows, numbers });
     const shown = rows.slice(0, MAX_ROWS_PER_SHEET);
     const cols = Math.max(0, ...shown.map((r) => r.length));
     let header = `## 工作表：${sheet.name}（${rows.length} 行 × ${cols} 列`;
@@ -280,6 +287,7 @@ async function xlsx(zip: ZipReader): Promise<OfficeOutput> {
     header += "）";
     out.push(header + "\n" + (shown.length ? markdownTable(shown) : "（空）"));
   }
+  capture?.({ kind: "xlsx", sheets: full });
   return { markdown: out.join("\n\n"), images: mediaFiles(zip, "xl/media/"), summary: `Excel · ${sheets.length} 个工作表` };
 }
 
@@ -356,7 +364,7 @@ function isDateFormat(code: string): boolean {
   return /[yd年月日]/.test(f);
 }
 
-function sheetRows(xml: string, shared: string[], dateStyles: Set<number>): string[][] {
+function sheetRows(xml: string, shared: string[], dateStyles: Set<number>, numbers?: number[]): string[][] {
   const rows: string[][] = [];
   let cells = new Map<number, string>();
   let ref = "", type = "", style = 0, value = "";
@@ -364,7 +372,11 @@ function sheetRows(xml: string, shared: string[], dateStyles: Set<number>): stri
   walkXML(xml, {
     start(name, attrs) {
       switch (name) {
-        case "row": cells = new Map(); nextCol = 1; break;
+        case "row":
+          cells = new Map();
+          nextCol = 1;
+          numbers?.push(Number(attrs.r) || (numbers.at(-1) ?? 0) + 1);
+          break;
         case "c": ref = attrs.r ?? ""; type = attrs.t ?? ""; style = Number(attrs.s) || 0; value = ""; break;
         case "v": case "t": inValue = true; break;
       }
@@ -389,6 +401,7 @@ function sheetRows(xml: string, shared: string[], dateStyles: Set<number>): stri
     text(s) { if (inValue) value += s; },
   });
   while (rows.length && !rows[rows.length - 1].length) rows.pop();
+  if (numbers) numbers.length = rows.length;
   return rows;
 }
 
@@ -486,7 +499,7 @@ function numberIn(s: string): number {
 }
 
 export function markdownTable(rows: string[][]): string {
-  const cols = Math.max(0, ...rows.map((r) => r.length));
+  const cols = rows.reduce((max, row) => Math.max(max, row.length), 0);
   if (!cols || !rows.length) return "";
   const clean = (s: string) => s.replace(/\|/g, "\\|").replace(/\n/g, " ").trim();
   const line = (r: string[]) => "| " + Array.from({ length: cols }, (_, i) => clean(r[i] ?? "")).join(" | ") + " |";

@@ -1,5 +1,7 @@
+import { isReadme } from "../../lib/libraryOrder";
+import { locateTreeRow } from "./locateTreeRow";
 import { LibraryMatches } from "./LibrarySearch";
-import { lazy, Suspense, useState, useEffect, useMemo } from "react";
+import { lazy, Suspense, useState, useEffect, useMemo, useRef } from "react";
 import { Link, useLocation } from "wouter";
 import { ArrowUpRight, ChevronDown, Cloud, HardDrive, Plus, Table2, Search, X } from "lucide-react";
 import { auth } from "../../lib/api";
@@ -31,6 +33,8 @@ export function LibraryNav({
   const tab = useLibraryTab();
   const [location] = useLocation();
   const [query, search] = useState("");
+  const root = useRef<HTMLDivElement>(null);
+  const locate = useSidebar(s => sidebar ? s.locate : undefined);
   const filter = query.trim();
   const personal = tab === "files" ? (
     sidebar ? <KnowledgeTree activeId={activeId} /> : <MobileFiles />
@@ -41,16 +45,26 @@ export function LibraryNav({
   );
   const { orgs, org, loading, invited } = useLibrarySelection();
   const local = !org && auth.localLibrary;
+  const replica = !org && auth.syncedLibrary;
   const Source = local ? HardDrive : Cloud;
   const overview = org ? "/spaces?org=" + org.id : "/spaces";
 
+  useEffect(() => {
+    if (!locate || loading) return;
+    if (query) { search(""); return; }
+    const container = root.current;
+    if (!container) return;
+    return locateTreeRow(container, locate.key, () => useSidebar.setState({ locate: undefined }));
+  }, [locate, loading, query, tab, org?.id]);
   if (loading) return <p className="hint">{t("正在加载…")}</p>;
   return (
-    <div className={sidebar ? "side-kb library-nav" : "library-nav"}>
+    <div ref={root} className={sidebar ? "side-kb library-nav" : "library-nav"}>
       <div className="library-switcher library-root">
-        <div className="library-heading">
-          <label className="library-choice">
-            <Source size={17} aria-label={local ? t("本机") : t("网络")} />
+        <div data-tree-key="library" className="library-heading">
+          <div className="library-choice">
+            {replica ? (
+              <Suspense fallback={<Cloud size={17} aria-hidden />}><ReplicaStatus indicator /></Suspense>
+            ) : <Source size={17} aria-label={local ? t("本机") : t("网络")} />}
             {orgs.length ? (
               <>
                 <select aria-label={t("选择知识库")} value={org?.id ?? ""}
@@ -63,7 +77,7 @@ export function LibraryNav({
                 <ChevronDown size={16} aria-hidden />
               </>
             ) : <span>{t("个人知识库")}</span>}
-          </label>
+          </div>
           {org && <Link className="folder-overview" href={overview} title={t("空间概览")} aria-label={t("空间概览")}><ArrowUpRight size={17}/></Link>}
           <KnowledgeShortcuts org={org?.id} />
         </div>
@@ -86,7 +100,7 @@ export function LibraryNav({
             )}
           </label>
         )}
-        {!org && auth.syncedLibrary && <Suspense fallback={null}><ReplicaStatus /></Suspense>}
+        {replica && <Suspense fallback={null}><ReplicaStatus /></Suspense>}
         {!filter && <LibraryTabs />}
       </div>
       {filter ? (
@@ -133,7 +147,7 @@ function MobileFiles() {
     <>
       <HomeTree notes={notes} />
       {loaded && !notes.some(n => !n.deleted) && <p className="hint">{t("笔记库还是空的。")}</p>}
-      <Unfiled loose={loose} />
+      <Unfiled loose={loose.filter(n=>!isReadme(n.path))} />
     </>
   );
 }

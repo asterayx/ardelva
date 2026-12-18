@@ -138,6 +138,9 @@ async function runPython(args: Record<string, unknown>, ctx: ToolContext, box: S
       throw new ToolError(`代码沙箱启动失败：${errMsg(e)}`);
     }
 
+    await ctx.prepareSandbox?.(box);
+    ctx.signal.throwIfAborted();
+
     // 1. 复制附件到 input/（同名同大小的已经在里面就跳过）
     const { picks, missing } = pickAttachments(ctx.attachments(), requested);
     if (missing.length) notes.push(`未找到附件：${missing.join("、")}`);

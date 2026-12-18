@@ -392,7 +392,11 @@ export class QwenIndex {
       throw error;
     }
     if (!this.index) {
-      const n = sql.exec<{n:number}>("SELECT count(*) n FROM memory_chunks").one().n;
+      // Keep the cheap count and existing snapshot sizing for small stores.
+      // Extra lexical-only rows must not disable the 50k vector index.
+      let n = sql.exec<{n:number}>("SELECT count(*) n FROM memory_chunks").one().n;
+      if (n > MAX_ROWS) n = sql.exec<{n:number}>(
+        "SELECT count(*) n FROM memory_chunks WHERE embedding IS NOT NULL AND embed_sig=?",signature).one().n;
       if (n<=PAGE || n>MAX_ROWS) return null;
       try {
         const key=this.snapshot && {...this.snapshot,cursor,nonce,signature,rows:n};

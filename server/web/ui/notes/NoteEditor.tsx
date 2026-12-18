@@ -7,6 +7,7 @@ import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirro
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { languages } from "@codemirror/language-data";
 import { syntaxHighlighting, HighlightStyle, indentUnit, syntaxTree } from "@codemirror/language";
+import { copySelection, pasteDocument } from "./documentCopy";
 import { htmlToMarkdown } from "./pasteHtml";
 import { autocompletion, closeBrackets, type CompletionContext, type CompletionResult } from "@codemirror/autocomplete";
 import { search, searchKeymap } from "@codemirror/search";
@@ -100,6 +101,7 @@ function scrollToPos(view: EditorView, pos: number) {
 }
 
 export interface EditorHandle {
+  copySource?: {id:string; base?:string};
   view: EditorView | null;
   /// 滚动到某个位置并闪一下
   jumpTo(pos: number): void;
@@ -113,7 +115,7 @@ export interface EditorHandle {
   /// 光标所在（选中的）行设成 level 级标题，0 = 正文；已经是这一级时变回正文
   heading(level: number): void;
   /// 上传文件，插到光标处（上传期间显示占位）
-  upload(files: File[]): void;
+  upload(files: File[], append?: boolean): void;
   /// 选中的每一行变成 kind 列表（全部已经是时变回普通文字），有序列表重新编号
   list(kind: ListKind): void;
   /// 在光标处（单独成段）插入一张空表格，直接编辑第一格
@@ -135,6 +137,7 @@ const fromServer = Annotation.define<boolean>();
 
 export type NoteSource = Pick<typeof NotesAPI, "read"|"save"> & {
   key:string;
+  copyBase?:string;
   table:import("./ViewSource").EmbedSource;
   list():NoteMeta[];
   image(file:NoteMeta):Promise<string|null>;
@@ -145,9 +148,10 @@ export type NoteSource = Pick<typeof NotesAPI, "read"|"save"> & {
   allowChange?(before:string,after:string):boolean;
 };
 
-export function NoteEditor({ source, note, nativeCopy, onOpen, onState, handle, onUpload, onOutline, jump, onTag, onAI, readOnly, selectionToolbar, onTemplate }: {
+export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpen, onState, handle, onUpload, onOutline, jump, onTag, onAI, readOnly, selectionToolbar, onTemplate }: {
   source?: NoteSource;
   nativeCopy?: (text: string) => void;
+  nativeDocumentCopy?: (text:string)=>void;
   /// 只读（App 的阅读模式）：照常排版、能点链接，不能编辑
   readOnly?: boolean;
   /// 选中文字后浮出格式条（网页用；App 里有系统的选择菜单和键盘工具栏）
@@ -302,6 +306,7 @@ export function NoteEditor({ source, note, nativeCopy, onOpen, onState, handle, 
       rev.current = restored?.baseRev ?? n.rev;
       const initial = restored?.content ?? saved.current;
       if (prior && !restored) draft.write(undefined);
+      const copySource = source ? source.copyBase ? {id:note.id,base:source.copyBase} : undefined : {id:note.id};
       const notes = () => current.current?.list() ?? Object.values(useNotes.getState().notes);
       const mdPaths = () => notes().filter((x) => x.kind === "md").map((x) => x.path);
       const fileByTarget = (target: string) => {
@@ -530,12 +535,8 @@ export function NoteEditor({ source, note, nativeCopy, onOpen, onState, handle, 
             cb.current.onTag(t);
             return true;
           },
-          paste: (e, view) => pasteFiles([...(e.clipboardData?.files ?? [])], view) || pasteHtml(e.clipboardData, view, e),
-          drop: (e, view) => {
-            const pos = view.posAtCoords({ x: e.clientX, y: e.clientY });
-            if (pos !== null) view.dispatch({ selection: { anchor: pos } });
-            return pasteFiles([...(e.dataTransfer?.files ?? [])], view);
-          },
+          copy: (e,view) => !!copySource && copySelection(e,view,copySource,nativeDocumentCopy),
+          paste: (e, view) => (!!copySource && pasteDocument(e,view,copySource,cb.current.onUpload,msg=>cb.current.onState("error",msg),!!nativeDocumentCopy)) || pasteFiles([...(e.clipboardData?.files ?? [])], view) || pasteHtml(e.clipboardData, view, e),
         }),
         EditorView.contentAttributes.of({ spellcheck: "false", autocapitalize: "sentences" }),
       ];
@@ -564,7 +565,7 @@ export function NoteEditor({ source, note, nativeCopy, onOpen, onState, handle, 
         view.focus();
       };
       handle?.({
-        view,
+        view, copySource,
         saveNow: async () => {
           if (timer.current) { clearTimeout(timer.current); timer.current = null; }
           await save();
@@ -585,7 +586,7 @@ export function NoteEditor({ source, note, nativeCopy, onOpen, onState, handle, 
         insertTable: () => insertTable(view),
         insertCode: () => insertCode(view),
         heading: (level) => { view.dispatch(headingSpec(view.state, level)); view.focus(); },
-        upload: (files) => { pasteFiles(files, view); },
+        upload: (files, append) => { pasteFiles(files, view, append); },
         linePrefix: (prefix) => {
           // 「## 」这样的标题：换级别而不是叠加（App 的键盘工具栏也走这里）
           const hm = /^(#{1,6}) $/.exec(prefix);
@@ -607,7 +608,8 @@ export function NoteEditor({ source, note, nativeCopy, onOpen, onState, handle, 
           }
           const cur = parseTaskLine(l.text)?.due ?? null;
           const lineNo = l.number;
-          pickDate(anchor, cur ?? (useTodos.getState().loaded ? useTodos.getState().today : localToday()), (v) => {
+          // 还没有日期就让选择器空着（它自己会停在今天）：预先填上今天的话，点「今天」值没变、不触发 change，等于没选（#171）
+          pickDate(anchor, cur, (v) => {
             const ln = view.state.doc.line(Math.min(lineNo, view.state.doc.lines));
             if (!parseTaskLine(ln.text)) return;
             view.dispatch({ changes: { from: ln.from, to: ln.to, insert: setTaskDate(ln.text, "due", v) }, userEvent: "input.task" });
@@ -743,15 +745,34 @@ export function NoteEditor({ source, note, nativeCopy, onOpen, onState, handle, 
   }
 
   /// 粘贴、拖进来、「/」菜单选的文件：上传期间显示占位，传完插入 ![[文件名]]（uploads.ts）
-  function pasteFiles(files: File[], view: EditorView): boolean {
+  function pasteFiles(files: File[], view: EditorView, append = false): boolean {
     if (!files.length) return false;
     if(view.state.readOnly)return false;
-    uploadFiles(view, files, (f) => cb.current.onUpload(f), (msg) => cb.current.onState("error", msg));
+    uploadFiles(view, files, (f) => cb.current.onUpload(f), (msg) => cb.current.onState("error", msg), append);
     return true;
   }
 
   if (loadError) return <div className="empty">{loadError}</div>;
-  return <div className="note-editor" ref={host} />;
+  // Capture external files across the whole editor, including preview widgets
+  // and empty margins. Leave text drags to CodeMirror's native move handler.
+  return <div className="note-editor" ref={host}
+    onDragOverCapture={e=>{
+      if (!e.dataTransfer.types.includes("Files")) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = readOnly ? "none" : "copy";
+    }}
+    onDropCapture={e=>{
+      const files = Array.from(e.dataTransfer.files);
+      if (!files.length) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const view = viewRef.current;
+      if (!view || view.state.readOnly) return;
+      const pos = view.posAtCoords({x:e.clientX,y:e.clientY},false);
+      view.dispatch({selection:{anchor:pos}});
+      pasteFiles(files,view);
+    }}
+  />;
 }
 
 /// 服务器返回的内容和提交的不一样：把「提交的 → 服务器的」这处差异，映射到保存期间用户又做的修改之后

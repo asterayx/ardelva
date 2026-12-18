@@ -144,14 +144,22 @@ try {
           console.log("✓", label);
         }
       }
+      console.log("→", engine, "touch and draft persistence");
       await page.setViewportSize({ width: 390, height: 844 });
       await page.getByRole("button", { name: "提炼要点", exact: true }).tap();
       assert.match(await input.inputValue(), /总结/);
+      // 再点别的快捷提示：换掉上一条，不叠在一起；自己打的字留着（#121）
+      await page.getByRole("button", { name: "润色文字", exact: true }).tap();
+      assert.equal(await input.inputValue(), "请保留原意，把下面这段话改得更简洁自然。\n");
+      await input.pressSequentially("我的原文");
+      await page.getByRole("button", { name: "安排今天", exact: true }).tap();
+      assert.equal(await input.inputValue(), "帮我整理今天的任务，按优先级列出时间安排。\n我的原文");
       await input.fill("未发送草稿");
       await synced();
       await page.reload();
       await input.waitFor();
       assert.equal(await input.inputValue(), "未发送草稿");
+      console.log("→", engine, "upload failure and retry");
       await page.route("**/api/attachments?*", r => r.fulfill({ status: 503, json: { error: "上传中断" } }), { times: 1 });
       await page.locator('.composer input[type=file]').setInputFiles(["a","b"].map(name => ({
         name: name + ".txt", mimeType: "text/plain", buffer: Buffer.from("test " + name),
@@ -166,12 +174,13 @@ try {
       await page.locator(".draft .icon-btn").first().click();
       await page.setViewportSize({ width: 844, height: 390 });
       assert.equal(await input.inputValue(), "未发送草稿");
+      console.log("→", engine, "sync and settings navigation");
       await synced();
       await page.goto(dev.base + "/settings");
       await page.setViewportSize({ width: 320, height: 568 });
-      await page.locator(".settings-jump").getByText("模型服务商").click();
+      await page.getByRole("tab",{name:"模型服务商"}).click();
       await page.locator("#settings-providers h2").first().waitFor();
-      assert.equal(await page.evaluate(() => document.activeElement.id), "settings-providers");
+      assert.equal(await page.getByRole("tab",{selected:true}).innerText(), "模型服务商");
       assert.equal(await page.evaluate(() => document.querySelector(".page").scrollWidth <= innerWidth + 1), true);
       console.log("✓", engine, "touch, draft, multiple attachments, retry, landscape, settings");
       await synced();
@@ -224,12 +233,18 @@ try {
       }));
       messages.at(-1).text = "## 结果\n\n| 名称 | 数据 |\n|---|---|\n| A | 42 |\n\n~~~txt\n" + "Wide ".repeat(100) + "\n~~~";
       messages.at(-1).files = [{ id: "test", filename: "report.txt", remoteKey: key, size: content.length }];
-      await page.route("**/api/conversations/" + id, route => route.fulfill({ json: {
-        conversation: { id, title: "历史对话", createdAt: Date.now(), updatedAt: Date.now() }, messages, run: null,
-      } }));
+      const asked = [];
+      await page.route(url => url.pathname === "/api/conversations/" + id, route => {
+        asked.push(new URL(route.request().url()).searchParams);
+        return route.fulfill({ json: {
+          conversation: { id, title: "历史对话", createdAt: Date.now(), updatedAt: Date.now() }, messages, run: null,
+        } });
+      });
       await synced();
       await page.goto(dev.base + "/c/" + id);
       await page.locator(".md-table").waitFor();
+      // 详情按页取：第一页只带条数，不带往前翻的位置
+      assert.ok(asked.length > 0 && asked.every(q => q.get("limit") === "200" && !q.has("before")), asked.join(" "));
       // The initial 64 messages alternate between user and assistant.
       // Only user messages have a .bubble. Verify both ends of the page.
       const bubbles = page.locator(".convs-main .chat .bubble");

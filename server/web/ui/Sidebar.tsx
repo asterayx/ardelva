@@ -1,26 +1,27 @@
 import { InspirationButton } from "./notes/InspirationButton";
 import { LibraryNav } from "./notes/LibraryNav";
 // 侧栏（同 Claude 桌面版）：最上面一行是 Ardelva 和后退 / 前进；下面三个图标切换知识库、助理、计划，
-// 切到哪块就去那块上次停的页面，下面的列表也换成那块的：知识库是新建页面、今日手帐、最近打开的笔记、文件树、表格、模板、技能；
+// 切到哪块就去那块上次停的页面，下面的列表也换成那块的：知识库是新建页面、今日手帐、文件树、表格、模板、技能；
 // 助理是新对话和最近的对话；计划是今天、日历、待办。打开不属于三块的页面（翻译、记忆、设置……）时侧栏停在原来那块。
 // 最下面固定灵感、记忆、定时任务、运行统计、设置。右边缘可以拖动调整宽度。
 // ⌥N（哪个页面都能用）打开新建页面框。
-import { useCallback, useEffect, useMemo, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useMemo, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { Link, useLocation } from "wouter";
 import {
-  LogOut, ShieldCheck, Building2, Brain, AlarmClock, BarChart3, Settings, NotebookPen, CalendarCheck, CalendarDays, FileText, MessagesSquare, MessageSquare,
-  ChevronDown, ChevronLeft, ChevronRight, Plus, FileUp, FolderPlus, Trash2, Settings2, Table2, SquarePen, Sun, ListTodo,
+  Brain, AlarmClock, BarChart3, Settings, NotebookPen, CalendarCheck, CalendarDays, FileText, MessagesSquare, MessageSquare,
+  ChevronDown, ChevronLeft, ChevronRight, Plus, FileUp, FolderPlus, Trash2, Settings2, Table2, SquarePen, Sun, ListTodo, Mail,
   type LucideIcon,
 } from "lucide-react";
 import { NoteIcon } from "./notes/NoteIcon";
 import { useStore } from "../lib/store";
+import { useMenuRow } from "./useMenuRow";
 import { useRecent } from "../lib/recent";
 import {populateTemplates} from "./notes/Templates";
 import { useNotes } from "../lib/notes";
 import { usePins } from "../lib/pins";
 import { openTodayJournal } from "./MobileTabs";
 import { useRunWatch } from "../lib/runWatch";
-import { DEFAULT_WIDTH, useSidebar, type Mode } from "../lib/sidebar";
+import { DEFAULT_WIDTH, modeOf, useSidebar, type Mode } from "../lib/sidebar";
 import { t } from "../lib/i18n";
 import { RowMenu, TreeDialogs, treeActions } from "./notes/Tree";
 import { inNote, lastConversationHref, noteTitle } from "./Conversations";
@@ -28,7 +29,7 @@ import { inNote, lastConversationHref, noteTitle } from "./Conversations";
 import symbol from "../symbol.svg";
 import { useBuildVersion } from "../lib/version";
 
-const RECENT = 10;
+const RECENT = 5;
 /// 侧栏里列出的对话个数（其余的在「全部对话」页）
 const CONVS = 30;
 
@@ -38,15 +39,18 @@ const MODE_ITEMS: { mode: Mode; label: string; icon: LucideIcon }[] = [
   { mode: "plan", label: t("计划"), icon: CalendarCheck },
 ];
 
-export function Sidebar({ open, adminOrg, demoReader = false, onLogout }: { open: boolean; adminOrg?: string; demoReader?: boolean; onLogout?: () => void | Promise<void> }) {
+export function Sidebar({ open, demoReader = false, userEmail }: { open: boolean; demoReader?: boolean; userEmail?: string | null }) {
   const connection = useStore((s) => s.connection);
   const version = useBuildVersion();
   const [location, navigate] = useLocation();
   const recentItems = useRecent((s) => s.items);
-  const notes = useNotes((s) => s.notes);
+  const rowOf = useMenuRow();
+  const [showMore, setShowMore] = useState(false);
   const notesLoaded = useNotes((s) => s.loaded);
   const storedMode = useSidebar((s) => s.mode);
   const mode = storedMode;
+  // 记忆、设置、统计等不属于三块：下面的列表停在原来那块，但顶上不高亮任何一块（高亮的是底部那一项）
+  const outside = modeOf(location) === null;
   const recentOpen = useSidebar((s) => s.recentOpen);
   const width = useSidebar((s) => s.width);
   useEffect(() => { if (!useNotes.getState().loaded) void useNotes.getState().refresh(); }, []);
@@ -61,17 +65,9 @@ export function Sidebar({ open, adminOrg, demoReader = false, onLogout }: { open
   },[notesLoaded]);
   // 打开了哪块的页面（链接、推送、后退……）：侧栏跟着切到那块，并记下那块停在哪
   useEffect(() => { useSidebar.getState().visit(location); }, [location]);
-  // 最近打开的笔记（对话在「助理」下面按时间列着）；删掉的不显示
-  const recent = useMemo(() => {
-    const out: { id: string; href: string; title: string; tip: string; icon?: string }[] = [];
-    for (const it of recentItems) {
-      if (it.kind !== "note") continue;
-      const n = notes[it.id];
-      if (n && !n.deleted) out.push({ id: n.id, href: `/notes/${n.id}`, title: n.path.split("/").pop()!.replace(/\.md$/i, ""), tip: n.path, icon: n.icon });
-      if (out.length >= RECENT) break;
-    }
-    return out;
-  }, [recentItems, notes]);
+  // 三个标签共用打开顺序，先跳过已删除的条目，再截取前五项。
+  // 助理那块下面紧接着就是对话列表，「最近打开」里不再重复列对话。
+  const recent = useMemo(() => recentItems.map(rowOf).filter((r) => r !== null).filter((r) => mode !== "chats" || r.kind === "note"), [recentItems, rowOf, mode]);
 
   const newPage = useCallback(() => treeActions.newPage(), []);
   // ⌥N 哪个页面都能新建（浏览器不让网页用 ⌘N，装成应用后 ⌘N 也行）
@@ -92,25 +88,23 @@ export function Sidebar({ open, adminOrg, demoReader = false, onLogout }: { open
     { href: "/memory", label: t("记忆"), icon: Brain, active: location.startsWith("/memory") },
     { href: "/tasks", label: t("定时任务"), icon: AlarmClock, active: location.startsWith("/tasks") },
     { href: "/stats", label: t("运行统计"), icon: BarChart3, active: location.startsWith("/stats") },
-    ...(adminOrg?[{href:"/org/"+adminOrg,label:t("组织管理中心"),icon:Building2,active:location==="/org/"+adminOrg}]:[]),
     { href: "/settings", label: t("设置"), icon: Settings, active: location.startsWith("/settings") },
   ];
 
   /// 点顶上的图标：切到那块，去它上次停的页面（没有就是那块的首页）；已经在那块里时回到那块的首页
   const switchTo = (m: Mode) => {
     const sb = useSidebar.getState();
-    const here = sb.mode === m && location === sb.lastHref[m];
+    const last = sb.lastHref[m];
+    const here = sb.mode === m && location === last;
     sb.setMode(m);
     const home = m === "notes" ? "/notes" : m === "plan" ? "/plan" : lastConversationHref(useStore.getState().conversations);
-    navigate(here || !sb.lastHref[m] ? home : sb.lastHref[m]!);
+    navigate(here || !last || modeOf(last) !== m ? home : last);
   };
 
   const openToday = () => openTodayJournal(navigate);
   const pins = usePins((s) => s.items);
-  const pinnedNotes = useMemo(() => pins.filter((p) => p.kind === "note").map((p) => notes[p.id]).filter((n) => n && !n.deleted)
-    .map((n) => ({ id: n!.id, href: `/notes/${n!.id}`, title: n!.path.split("/").pop()!.replace(/\.md$/i, ""), tip: n!.path, icon: n!.icon })), [pins, notes]);
+  const pinnedNotes = useMemo(() => pins.filter((p) => p.kind === "note").map(rowOf).filter((r) => r !== null), [pins, rowOf]);
 
-  const recentNotes = recent.filter((r) => !pins.some((p) => p.kind === "note" && p.id === r.id));
   return (
     <aside className={`sidebar ${open ? "open" : ""}`} style={{ ["--sidebar-w" as string]: `${width}px` }}>
       <div className="sidebar-head">
@@ -120,7 +114,7 @@ export function Sidebar({ open, adminOrg, demoReader = false, onLogout }: { open
       </div>
       <div className="mode-switch" role="tablist" aria-label={t("主菜单")}>
         {MODE_ITEMS.map(({ mode: m, label, icon: Icon }) => (
-          <button key={m} role="tab" aria-selected={mode === m} className={mode === m ? "on" : ""} title={label} aria-label={label}
+          <button key={m} role="tab" aria-selected={mode === m && !outside} className={mode === m && !outside ? "on" : ""} title={label} aria-label={label}
             onClick={() => switchTo(m)}>
             <Icon size={17} strokeWidth={1.75} /><span>{label}</span>
             {m === "chats" && running > 0 && <i className="live-dot" title={t("{n} 个对话在运行", { n: running })} />}
@@ -128,6 +122,26 @@ export function Sidebar({ open, adminOrg, demoReader = false, onLogout }: { open
         ))}
       </div>
       <div className="sidebar-scroll">
+        <div className="conv-list side-recent shared-recent">
+          <button className="side-group-toggle" aria-expanded={recentOpen} onClick={() => {
+            setShowMore(false);
+            useSidebar.getState().toggleRecent();
+          }}>
+            {recentOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}{t("最近打开")}
+          </button>
+          {recentOpen && (showMore ? recent : recent.slice(0, RECENT)).map((r) => (
+            <Link key={r.key} href={r.href} className={`conv-item recent-item ${(r.kind === "note" ? activeNote : activeConv) === r.id.toUpperCase() ? "active" : ""}`} title={r.tip ?? r.title}>
+              <div className="conv-title">
+                {r.kind === "note" ? <NoteIcon icon={r.icon} size={13} className="recent-icon" /> : <MessageSquare size={13} className="recent-icon" />}
+                <span>{r.title}</span>
+              </div>
+            </Link>
+          ))}
+          {recentOpen && notesLoaded && !recent.length && <div className="side-empty">{t("打开过的笔记和对话会列在这里")}</div>}
+          {recentOpen && recent.length > RECENT && <button className="side-more" aria-expanded={showMore} onClick={() => setShowMore(!showMore)}>
+            {showMore ? t("收起") : t("更多")}
+          </button>}
+        </div>
         {mode === "notes" ? <>
           <nav className="sidebar-main">
             <div className="nav-row">
@@ -151,16 +165,6 @@ export function Sidebar({ open, adminOrg, demoReader = false, onLogout }: { open
               </Link>
             ))}
           </div>}
-          {recentNotes.length > 0 && <div className="conv-list side-recent">
-            <button className="side-group-toggle" onClick={() => useSidebar.getState().toggleRecent()} aria-expanded={recentOpen}>
-              {recentOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}{t("最近打开")}
-            </button>
-            {recentOpen && recentNotes.map((r) => (
-              <Link key={r.id} href={r.href} className={`conv-item recent-item ${location === r.href ? "active" : ""}`} title={r.tip}>
-                <div className="conv-title"><NoteIcon icon={r.icon} size={13} className="recent-icon" /><span>{r.title}</span></div>
-              </Link>
-            ))}
-          </div>}
           <LibraryNav sidebar activeId={activeNote}/>
         </> : mode === "chats" ? <>
           <nav className="sidebar-main">
@@ -170,7 +174,7 @@ export function Sidebar({ open, adminOrg, demoReader = false, onLogout }: { open
           <SideConversations activeId={activeConv} />
         </> : (
           <nav className="sidebar-main">
-            {([["/plan", t("今天"), Sun], ["/plan/calendar", t("日历"), CalendarDays], ["/plan/todo", t("待办"), ListTodo]] as [string, string, LucideIcon][]).map(([href, label, Icon]) => (
+            {([["/plan", t("今天"), Sun], ["/plan/calendar", t("日历"), CalendarDays], ["/plan/todo", t("待办"), ListTodo], ["/plan/mail", t("邮件"), Mail]] as [string, string, LucideIcon][]).map(([href, label, Icon]) => (
               <Link key={href} href={href} className={`nav-item ${location === href ? "active" : ""}`}><Icon size={16} strokeWidth={1.75} />{label}</Link>
             ))}
           </nav>
@@ -178,15 +182,17 @@ export function Sidebar({ open, adminOrg, demoReader = false, onLogout }: { open
       </div>
       <nav className="sidebar-nav">
         <InspirationButton />
-        {tools.map(({ href, label, icon: Icon, active }) => (
+        {tools.filter(tool=>!demoReader || tool.href!=="/settings").map(({ href, label, icon: Icon, active }) => (
           <Link key={href} href={href} title={label} aria-current={active ? "page" : undefined} className={`nav-item ${active ? "active" : ""}`}>
             <Icon size={16} strokeWidth={1.75} /><span>{label}</span>
           </Link>
         ))}
-        {demoReader && <button className="nav-item" onClick={() => void onLogout?.()}><LogOut size={16}/>{t("退出登录")}</button>}
       </nav>
       <div className={`conn ${connection}`}>
-        {demoReader ? <><ShieldCheck size={14}/>{t("只读管理员")}</> : <><i />{connection === "online" ? t("已连接") : connection === "connecting" ? t("正在连接…") : t("连接已断开，正在重试")}</>}
+        {demoReader ? <>
+          <Link href="/settings" className="icon-btn" title={t("设置")} aria-label={t("设置")} aria-current={location.startsWith("/settings")?"page":undefined}><Settings size={16}/></Link>
+          <span className="demo-account"><span>{t("只读管理员")}</span>{userEmail && <span className="demo-account-email" title={userEmail}>{userEmail}</span>}</span>
+        </> : <><i />{connection === "online" ? t("已连接") : connection === "connecting" ? t("正在连接…") : t("连接已断开，正在重试")}</>}
         {version && <span className="conn-ver" title={t("版本 {hash}，构建于 {time}", { hash: version.hash, time: new Date(version.builtAt).toLocaleString() })}>{version.hash.slice(0, 7)}</span>}
       </div>
       <ResizeHandle />

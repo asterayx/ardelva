@@ -1,3 +1,5 @@
+import { uploadIndexText } from "./attach/indexText";
+import { CompanySkills } from "./skills/company";
 import { compareEvidence, comparisonRequest } from "./rag/compare";
 import { applyReplicaUpload, type UploadBatch, tablePage, type Change as TableChange } from "./tables/replica";
 import { TableError as ReplicaError } from "./tables/engine";
@@ -6,7 +8,7 @@ import { historyDependencies } from "./org/historyAccess";
 import { KnowledgeHistory, type KnowledgeTurn } from "./org/knowledgeHistory";
 import { checkedAnswer } from "./org/answerStream";
 import { dictationVocabulary, type Vocabulary } from "./org/vocabulary";
-import { demoRead, demoAIRequest, isDemoVisitor } from "./org/demoRead";
+import { demoRead, demoAIRequest, isDemoVisitor, demoPersonalSync } from "./org/demoRead";
 import { isDemoProbeUser } from "./demoProbe";
 import { withProbeGateway } from "./probeGateway";
 import { limitedBody } from "./requestLimit";
@@ -30,21 +32,24 @@ import { Store } from "./store";
 import { noteChatRetentionDays, staleNoteChats } from "./noteChats";
 import { defaultModelsFromEnv, defaultSearchMCPEnabled } from "./defaults";
 import { Runner } from "./runner";
-import { SecretBox, sendPush } from "./secure";
+import { SecretBox, sendPush, pushConfigured } from "./secure";
 import { completeText } from "./llm";
 import { MemoryService, notesBridge, type MemoryNotes } from "./memory";
 import { TaskService, localParts } from "./tasks";
-import { Sessions, type Profile } from "./sessions";
+import { Sessions, isTestSession, type Profile } from "./sessions";
 import { applyOps, obsoleteSecrets, publicConfig, type ConfigOp } from "./configsync";
 import type { ClientToolSpec } from "./types";
 import { ApiLog, installApiTracking, withApiLabel, withApiSink } from "./apilog";
 import type { ApprovalBody, DeviceInfo, HelloAck, SandboxStats, ToolResultBody } from "./protocol";
+import { chatDocumentKey, processChatAttachment } from "./attach/chat";
 import { AttachmentError, processAttachment } from "./attach";
 import { renderPDF } from "./notes/pdf";
 import type { PdfExport } from "./notes/pdfexports";
 import { splitAudioInSandbox } from "./meetings/audio";
 import { knowledgeEffort, verbatimIdentifier } from "./org/knowledge";
 import { AssistError, ask, ask as teamPrompt, type StreamEvent, complete, ndjsonStream, noteEdit, speak, speechStreamTarget, tidyDictation, transcribe, translate, type AssistDeps } from "./assist";
+import opusModule from "@evan/opus/wasm/opus.wasm";
+import { opusFactory } from "./opus";
 import { relaySpeech, speechChunkMs, speechMaxUtteranceBytes, speechRealtimeMode, type SocketLike } from "./speech-stream";
 import { assertPublicURL, safeFetch } from "./netguard";
 import { readWebPage } from "./tools/web";
@@ -55,8 +60,9 @@ import { pinFolderSettings } from "./notes/lang";
 import { NotesService } from "./notes";
 import { RecentService } from "./recent";
 import { SkillsService } from "./skills";
+import { autoUsable, selectBrand, type BrandSource, type PublishedBrand } from "./notes/brandChoice";
 import { BrandLogos } from "./brandlogo";
-import { brandOf, findBrandPage, importBrandPage, normalizeBrand } from "./notes/brand";
+import { brandOf, findBrandPage, importBrandPage, normalizeBrand, type LogoRef } from "./notes/brand";
 import { DEFAULT_AUDIO_IMPORT_MB, MeetingService } from "./meetings";
 import { TablesService } from "./tables";
 import { needsDirectories, seedDirectories } from "./tables/personalDirectory";
@@ -65,11 +71,15 @@ import { CalendarService } from "./calendar";
 import { MailService } from "./mail";
 import { GoogleAuth, type GoogleFeature } from "./google/auth";
 import { langOf, localizeJSON, tr, trError, type Lang } from "./i18n";
+import { publicMessage } from "./limits";
+import { MAX_ATTACHMENT_BYTES } from "./notes/paths";
 import { UsageQueue } from "./org/usage";
 import { Membership } from "./org/membership";
 import { ORG_ID, type OrgSummary, type OrgOverlayEntry } from "./org/model";
 import { checkOps, configOrgInfo, overlaySecretKeys, restricted, secretOrg } from "./org/overlay";
 import { InternalError, call, callerHeaders, directoryStub, orgStub, orgsEnabled, type Caller } from "./org/stubs";
+
+const createOpusDecoder = opusFactory(opusModule);
 
 installApiTracking();
 
@@ -77,11 +87,17 @@ const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8" } });
 const fail = (error: string, status = 400) => json({ error }, status);
 
+/// 可以建立新账号的内部入口：用户 ID 来自登录回调（身份服务器确认过）或组织自己的成员表。
+/// 其余内部入口（兑换码、跳转码、退出、分享链接等）带的是还没校验的用户 ID，不能建立账号。
+const IDENTITY_VERIFIED = new Set(["/internal/session", "/internal/auth-code", "/internal/org-changed"]);
+
 /// 每个用户一个 Durable Object：保存全部数据，运行 agent 任务，维护 WebSocket 连接
 export class UserAgent extends DurableObject<Env> {
   private shareService?: Shares;
   private get shares() {
-    return this.shareService ??= new Shares(this.ctx.storage.sql, this.env, this.userId, this.ctx.id.toString(), this.store, () => this.notes, this.ctx.storage);
+    return this.shareService ??= new Shares(this.ctx.storage.sql, this.env, this.userId, this.ctx.id.toString(), this.store, () => this.notes, this.ctx.storage,
+      () => this.demoPersonalAccount, () => this.caller(),
+      source => this.localLibrary ? null : this.tables.shareContent(source));
   }
   private store: Store;
   private apiLog: ApiLog;
@@ -96,6 +112,7 @@ export class UserAgent extends DurableObject<Env> {
   private readonly getRecent: () => RecentService;
   private get recent() { return this.getRecent(); }
   private readonly getSkills: () => SkillsService;
+  private companySkills:CompanySkills;
   private get skills() { return this.getSkills(); }
   private brandLogos: BrandLogos;
   private readonly getMeetings: ReturnType<typeof lazyService<MeetingService>>;
@@ -141,10 +158,9 @@ export class UserAgent extends DurableObject<Env> {
       config: () => this.store.config(),
       secret: (k) => this.secret(k),
       complete: (system, user) => this.completeForMemory(system, user),
-      readText: async (key) => {
-        const b = await this.readBlob(key);
-        return b ? new TextDecoder().decode(b) : null;
-      },
+      readText: key => uploadIndexText(this.userId, key, k => this.readBlob(k)),
+      attachments: convId => this.store.conversationAttachments(convId),
+      transaction: work => ctx.storage.transactionSync(work),
       note: (convId, text) => {
         if (convId && this.store.conversation(convId)) {
           const m = newMessage("assistant", { text, isNote: true });
@@ -164,6 +180,7 @@ export class UserAgent extends DurableObject<Env> {
       wakeAt: (at) => { this.ctx.waitUntil(this.wakeAt(at)); },
     });
     this.memory.init();
+    this.companySkills = new CompanySkills(env,()=>this.caller(),this.store);
     this.runner = new Runner({
       env, userId: () => this.userId, store: this.store, memory: this.memory,
       secret: (k) => this.secret(k),
@@ -177,6 +194,7 @@ export class UserAgent extends DurableObject<Env> {
       deviceName: (id) => this.sessions.get(id)?.name ?? null,
       push: (convId, kind, title, body, deviceId) => { this.ctx.waitUntil(this.push(convId, kind, title, body, deviceId)); },
       schedule: () => this.schedule(),
+      companyTools: () => this.companySkills.tools(),
       extraTools: (run) => run.localLibraryId && this.store.conversation(run.convId)?.subject?.kind === "folder"
         ? localFolderTools(this.getNotes.tools()) : [
         ...this.tasks.tools(),
@@ -185,9 +203,12 @@ export class UserAgent extends DurableObject<Env> {
           : this.getNotes.tools()),
         ...(this.localLibrary ? [] : this.getTables.tools()),
         ...(this.getNotes.existing() ? this.skills.tools() : []),
-        ...(this.getCalendar.existing()?.tools() ?? []), ...(this.getMail.existing()?.tools() ?? []),
+        ...this.calendar.tools(), ...(this.getMail.existing()?.tools() ?? []),
+        ...(this.demoVisitor || restricted(this.store.overlay()) ? [] : this.getMail.existing()?.campaigns.tools() ?? []),
       ],
-      skillsSection: () => this.getNotes.existing() ? this.skills.section(this.lang) : "",
+      skillsSection: async convId => (this.getNotes.existing() ? this.skills.section(this.lang) : "") + await this.companySkills.section(convId),
+      beforeServerTool: (convId,name) => this.companySkills.beforeTool(convId,name),
+      prepareSandbox: (convId,box) => this.companySkills.prepareFiles(convId,box),
       scopeApproval: (convId, tool, args) => {
         const subject = this.store.conversation(convId)?.subject;
         if (this.localLibrary) return null;
@@ -231,7 +252,10 @@ export class UserAgent extends DurableObject<Env> {
       sql: ctx.storage.sql,
       bucket: env.FILES,
       blobPrefix: () => `u/${this.userId}/notes/`,
-      changed: (seq) => this.emit({ type: "notes_changed", notesSeq: seq }, false),
+      changed: (seq) => {
+        this.emit({ type:"notes_changed",notesSeq:seq },false);
+        if(this.getCalendar.existing()?.prefs().planAlerts)this.ctx.waitUntil(this.wakeAt(Date.now()+1000));
+      },
       index: (id, path, text) => this.memory.indexNote(id, path, text),
       unindex: (id) => {
         this.memory.deleteNote(id);
@@ -244,8 +268,8 @@ export class UserAgent extends DurableObject<Env> {
       read: (id) => this.memory.noteRead(id),
       timeZone: () => this.timeZone(),
       settings: () => noteSettings(this.store.config().settings),
-      brand: () => brandOf(this.store.config().settings),
-      brandLogo: (ref) => this.brandLogos.read(ref),
+      brand: () => selectBrand(this.store.config().settings,"").brand,
+      resolveBrand: () => this.defaultBrand(false),
       objectId: () => this.ctx.id.toString(),
       // 笔记附件的解析结果单独放在 notes-x/ 下：引用它的对话被删除时不跟着删
       pdf: env.SANDBOX ? (job, files) => renderPDF(this.attachmentDeps(`u/${this.userId}/tmp/`), job, files, this.timeZone()) : undefined,
@@ -257,7 +281,7 @@ export class UserAgent extends DurableObject<Env> {
         this.ctx.waitUntil(this.notes.pdfExports?.runDue().catch((e) => console.error("pdf export", e)) ?? Promise.resolve());
         this.ctx.waitUntil(this.wakeAt(Date.now() + 6 * 60_000));
       },
-      extract: (data, filename, type) => processAttachment(data, filename, type, this.attachmentDeps(`u/${this.userId}/notes-x/${crypto.randomUUID()}/`)),
+      extract: (data, filename, type, capture) => processAttachment(data, filename, type, { ...this.attachmentDeps(`u/${this.userId}/notes-x/${crypto.randomUUID()}/`), capture }),
       conversation: (id) => {
         const conv = this.store.conversation(id);
         return conv ? { conv, messages: this.store.messages(id) } : null;
@@ -267,6 +291,12 @@ export class UserAgent extends DurableObject<Env> {
     // 表格（结构化数据）：关联列可以指向笔记
     this.getTables = lazyToolService(() => new TablesService({
       sql: ctx.storage.sql,
+      removedTable: id => this.getMail.existing()?.campaigns.pauseTable(id),
+      removedView: source => {
+        for (const revoke of this.shares.removeLive(source)) {
+          this.ctx.waitUntil(revoke.catch(e => console.error("share index", e)));
+        }
+      },
       changed: (tableId, seq) => this.emit({ type: "tables_changed", tableId, tablesSeq: seq }, false),
       timeZone: () => this.timeZone(),
       note: (id) => {
@@ -299,8 +329,7 @@ export class UserAgent extends DurableObject<Env> {
     }));
     this.getSkills = lazyService(() => new SkillsService({
       sql: ctx.storage.sql, bucket: env.FILES, notes: this.notes, sandbox: env.SANDBOX ? defaultSandboxGetter : null,
-      brand: () => brandOf(this.store.config().settings),
-      brandLogo: (ref) => this.brandLogos.read(ref),
+      resolveBrand: () => this.defaultBrand(true),
     }));
     this.getMeetings = lazyService(() => new MeetingService({
       sql: ctx.storage.sql,
@@ -336,15 +365,26 @@ export class UserAgent extends DurableObject<Env> {
       connected: (email, wanted, granted) => this.googleConnected(email, wanted, granted),
     }));
     this.getCalendar = lazyService(() => new CalendarService({
+      library:()=>this.localLibrary?null:this.notes,
       sql: ctx.storage.sql,
       timeZone: () => this.timeZone(),
       secret: (k) => this.secret(k),
       setSecret: async (k, v) => { this.store.setSecretRaw(k, v ? await this.box.seal(v) : null); },
       google: this.google,
-      changed: () => this.emit({ type: "calendar_changed" }, false),
+      changed: () => {
+        this.emit({type:"calendar_changed"},false);
+        this.ctx.waitUntil(this.wakeAt(Date.now()+1000));
+      },
       complete: (system, user, signal) => complete(this.assistDeps(), { system, user, label: "日历", effort: "low" }, () => undefined, signal),
+      lang: () => this.lang,
+      pushReachable: () => pushConfigured({
+        key: this.env.APNS_KEY, keyId: this.env.APNS_KEY_ID, teamId: this.env.APNS_TEAM_ID, topic: this.env.APNS_TOPIC,
+      }) && this.store.devices().length > 0,
     }), () => ctx.storage.sql.exec("PRAGMA table_info(cal_accounts)").toArray().length > 0);
     this.getMail = lazyService(() => new MailService({
+      sourceAvailable: id => !this.localLibrary && !!this.tables.get(id),
+      outboundBox: this.box,
+      atomic: f => ctx.storage.transactionSync(f),
       sql: ctx.storage.sql,
       notes: this.notes,
       // IMAP 走 TCP（cloudflare:sockets；私有化部署的 workerd 一样支持）
@@ -374,8 +414,52 @@ export class UserAgent extends DurableObject<Env> {
 
   // MARK: 公共能力
 
+  private async defaultBrand(skill: boolean): Promise<BrandSource> {
+    const settings = this.store.config().settings;
+    const id = settings.defaultBrand ?? "auto";
+    const personal: BrandSource = {brand:selectBrand(settings,"",undefined,undefined,skill).brand,readLogo:ref=>this.brandLogos.read(ref)};
+    if (!orgsEnabled(this.env)) return personal;
+    let demoCompany: Promise<{id:string}> | undefined;
+    const demoOrg = () => demoCompany ??= call<{id:string}>(directoryStub(this.env), "/internal/demo-company", {});
+    // 组织的品牌：没有权限或组织不在了时为 null
+    const orgBrand = async (org: string) => {
+      if (this.demoVisitor && org !== (await demoOrg()).id) return null;
+      const stub = orgStub(this.env,org);
+      const get = (suffix:string) => stub.fetch(`https://do/api/o/${org}/brand${suffix}`,{headers:{...callerHeaders(this.caller()),...(this.demoVisitor ? {"x-demo-read":"1"} : {})}});
+      const response = await get("");
+      if (response.status === 403 || response.status === 404) return null;
+      if (!response.ok) throw Error("无法读取组织品牌");
+      const readLogo = async (ref: LogoRef) => {
+        const file = await get("/logo/"+ref.hash);
+        return file.ok ? new Uint8Array(await file.arrayBuffer()) : null;
+      };
+      return {org,published:await response.json<PublishedBrand>(),readLogo};
+    };
+    if (ORG_ID.test(id)) {
+      const found = await orgBrand(id);
+      if (!found) return {brand:null};
+      return {brand:selectBrand(settings,"",found.published,undefined,skill).brand,readLogo:found.readLogo};
+    }
+    // 「自动」：没开个人品牌时，用所在组织发布的品牌（恰好一个组织可用时）
+    const own = brandOf(settings);
+    if (id !== "auto" || (own && (own.enabled || skill))) return personal;
+    // Membership exists independently of managed service policies; separate mode has no overlay.
+    const orgs = this.demoVisitor ? [await demoOrg()]
+      : (await call<{orgs: OrgSummary[]}>(directoryStub(this.env), "/internal/me", {user:this.caller()})).orgs;
+    const usable = (await Promise.all(orgs.map(o => orgBrand(o.id)))).filter(x => x && autoUsable(x.published));
+    const only = usable.length === 1 ? usable[0] : null;
+    if (!only) return personal;
+    const picked = selectBrand(settings,"",only.published,undefined,skill,only.org);
+    return {brand:picked.brand,readLogo:picked.id === only.org ? only.readLogo : personal.readLogo};
+  }
+
   private get demoVisitor() { return isDemoVisitor(this.env,this.userId); }
-  private get localLibrary() { return this.env.PERSONAL_STORAGE === "local" || this.demoVisitor; }
+  private get demoPersonalAccount() {
+    return this.demoVisitor && demoPersonalSync(this.env, this.userId, this.caller());
+  }
+  private get localLibrary() {
+    return this.env.PERSONAL_STORAGE === "local" || (this.demoVisitor && !this.demoPersonalAccount);
+  }
 
   private async secret(key: string): Promise<string> {
     const managed = await this.membership.secret(key);
@@ -446,6 +530,10 @@ export class UserAgent extends DurableObject<Env> {
   private async orgProxy(req: Request, orgId: string, url: URL): Promise<Response> {
     if (!orgsEnabled(this.env) || !ORG_ID.test(orgId)) return fail("组织不存在", 404);
     const headers = new Headers(callerHeaders(this.caller()));
+    if (url.pathname.includes("/pdf/")) {
+      const choice = this.store.config().settings.defaultBrand;
+      if (choice === "none" || choice === orgId) headers.set("x-brand-default",choice);
+    }
     if (this.demoVisitor) headers.set("x-demo-read","1");
     const type = req.headers.get("content-type");
     if (type) headers.set("content-type", type);
@@ -545,7 +633,7 @@ export class UserAgent extends DurableObject<Env> {
             throw new InternalError("组织密钥无效",403);
           return (await call<{value:string}>(stub,"/internal/secrets",{userId:this.userId,key,rev})).value;
         },
-        readBlob: async () => null, speechHints: () => hints, speechFixes: () => fixes, timeZone: () => "UTC",
+        readBlob: async () => null, speechHints: () => hints, speechFixes: () => fixes, timeZone: () => "UTC", lang: () => this.lang,
       };
       const ticket = this.env.ORG_SINGLE === "on" ? await call<{day:string}>(stub, "/internal/start-team", {
         userId:this.userId,model,rev,
@@ -833,7 +921,7 @@ export class UserAgent extends DurableObject<Env> {
     const out = persist ? { ...ev, seq: this.store.appendEvent(ev) } : ev;
     const text = JSON.stringify(out);
     for (const ws of this.ctx.getWebSockets()) {
-      try { ws.send(text); } catch { /* 连接已断开 */ }
+      try { if (this.socketActive(ws)) ws.send(text); } catch { /* 连接已断开 */ }
     }
   }
 
@@ -894,8 +982,43 @@ export class UserAgent extends DurableObject<Env> {
 
   private schedule() {
     if (this.pumping) { this.wake?.(); return; }
+    // 正在做后台维护（记忆整理、日历、会议转写、邮件）：alarm 同一时刻只跑一个，
+    // 等它返回的话新消息会一直停在「准备中」。这里直接开始跑任务，维护照常进行
+    if (this.maintaining) {
+      this.ctx.waitUntil(this.pumpRuns(this.alarmStart).then(async () => {
+        if (this.store.runs().some((r) => r.state === "running")) await this.ctx.storage.setAlarm(Date.now() + 500);
+      }).catch((e) => console.error("pump", e)));
+      return;
+    }
     this.alarmEnsured = true;
     this.ctx.waitUntil(this.ctx.storage.setAlarm(Date.now()));
+  }
+
+  /// 跑对话任务直到都停下（做完、等确认、等设备，或者时间片用完）。同一时刻只有一个循环，再次调用只是叫醒它
+  private maintaining = false;
+  private alarmStart = 0;
+  private pumpLoop?: Promise<void>;
+  private pumpRuns(since?: number): Promise<void> {
+    if (this.pumpLoop) { this.wake?.(); return this.pumpLoop; }
+    this.pumping = true;
+    this.runner.beginSlice(since);
+    this.pumpLoop = (async () => {
+      for (;;) {
+        try { this.runner.expireWaiting(); } catch (e) { console.error("expire", e); }
+        try { this.tasks.fireDue(); } catch (e) { console.error("tasks", e); }
+        const running = this.runner.pump();
+        if (!running.length) break;
+        const woken = new Promise<void>((r) => { this.wake = r; });
+        // 任务跑着的时候也要按时触发定时任务
+        const nextTask = this.store.nextTaskTime();
+        const wait = Math.max(1000, Math.min(60_000, (nextTask ?? Infinity) - Date.now()));
+        let timeout: ReturnType<typeof setTimeout> | undefined;
+        const timer = new Promise<void>((r) => { timeout = setTimeout(r, wait); });
+        try { await Promise.race([Promise.allSettled(running), woken, timer]); }
+        finally { if (timeout !== undefined) clearTimeout(timeout); this.wake = undefined; }
+      }
+    })().finally(() => { this.pumping = false; this.pumpLoop = undefined; });
+    return this.pumpLoop;
   }
 
   /// 让 alarm 不晚于 at（会议录音转写重试等）
@@ -903,6 +1026,11 @@ export class UserAgent extends DurableObject<Env> {
   private async googleConnected(email: string, wanted: GoogleFeature[], granted: GoogleFeature[]): Promise<string> {
     const done: string[] = [], missing: string[] = [];
     for (const f of wanted) {
+      if (f==="send") {
+        if (granted.includes("send")) done.push("Gmail Send");
+        else missing.push("Gmail Send");
+        continue;
+      }
       // 列出的是 Google 授权页上勾选项的文字（按用户的语言显示）
       if (!granted.includes(f)) { missing.push(tr(this.lang, f === "mail" ? "查看您的电子邮件" : "查看和编辑日历")); continue; }
       done.push(trError(this.lang, f === "mail" ? await this.mail.connectGoogle(email) : await this.calendar.connectGoogle(email)));
@@ -950,6 +1078,21 @@ export class UserAgent extends DurableObject<Env> {
     return withApiSink(this.apiLog, () => this.onSocketMessage(ws, message));
   }
 
+  /// 账号的身份是否验证过：登录回调、有效会话、固定令牌都算。旧版本建立的账号按已有的登录资料或会话判断
+  private confirmed = false;
+  private accountConfirmed(): boolean {
+    if (!this.confirmed && this.userId) {
+      this.confirmed = this.store.getKV("account.confirmed") === "1"
+        || !!this.store.getKV("profile") || this.sessions.list().length > 0;
+    }
+    return this.confirmed;
+  }
+  private confirmAccount() {
+    if (this.confirmed || !this.userId) return;
+    this.confirmed = true;
+    if (this.store.getKV("account.confirmed") !== "1") this.store.setKV("account.confirmed", "1");
+  }
+
   /// 这次激活里是否已经确认过 alarm（用户来了：空闲时没设 alarm 的，安排一次，让 runAlarm 重新算下一件到期的事）
   private freshAccount = false;
   private alarmEnsured = false;
@@ -965,41 +1108,34 @@ export class UserAgent extends DurableObject<Env> {
 
   private async runAlarm() {
     this.inAlarm = true;
+    this.alarmStart = Date.now();
     try { await this.runAlarmInner(); } finally { this.inAlarm = false; }
   }
 
   private async runAlarmInner() {
+    if (this.demoVisitor) for (const sid of this.sessions.expired()) this.revokeSession(sid);
     if (this.usageQueue.pending()) this.ctx.waitUntil(this.flushUsage());
-    try { await this.membership.ensure(); } catch {
+    // 身份没有验证过的账号（旧版本里由未验证的请求留下的）不加入目录和默认组织
+    try { if (this.accountConfirmed()) await this.membership.ensure(); } catch {
       await this.ctx.storage.setAlarm(Date.now() + 60_000);
       return;
     }
     // 后台导出 PDF 和对话任务各跑各的（导出不用等对话跑完）
     const pdf = this.getNotes.existing()?.pdfExports?.runDue().catch((e) => console.error("pdf export", e));
-    this.pumping = true;
-    this.runner.beginSlice();
-    try {
-      for (;;) {
-        try { this.tasks.fireDue(); } catch (e) { console.error("tasks", e); }
-        const running = this.runner.pump();
-        if (!running.length) break;
-        const woken = new Promise<void>((r) => { this.wake = r; });
-        // 任务跑着的时候也要按时触发定时任务
-        const nextTask = this.store.nextTaskTime();
-        const wait = Math.max(1000, Math.min(60_000, (nextTask ?? Infinity) - Date.now()));
-        let timeout: ReturnType<typeof setTimeout> | undefined;
-        const timer = new Promise<void>((r) => { timeout = setTimeout(r, wait); });
-        try { await Promise.race([Promise.allSettled(running), woken, timer]); }
-        finally { if (timeout !== undefined) clearTimeout(timeout); this.wake = undefined; }
-      }
-    } finally {
-      this.pumping = false;
-    }
+    await this.pumpRuns();
     // 还有没跑完的（时间片到了）就马上接着跑；否则按下一件到期的事安排（定时任务、日历、邮件、记忆整理、回收站……），
     // 什么都没有就不设 alarm：空闲用户不再每小时醒一次，用户下次来时 ensureAlarm 再安排
     if (this.store.runs().some((r) => r.state === "running")) {
       await this.ctx.storage.setAlarm(Date.now() + 500);
     } else {
+      this.maintaining = true;
+      try { await this.maintain(pdf); } finally { this.maintaining = false; }
+    }
+  }
+
+  /// 后台维护：没有对话任务在跑时做。期间来的新消息由 schedule() 直接开始处理
+  private async maintain(pdf: Promise<unknown> | undefined) {
+    {
       try { await this.memory.runDue(); } catch (e) { console.error("memory derive", e); }
       try { await this.memory.consolidateIfDue(); } catch (e) { console.error("consolidate", e); }
       try { await this.getCalendar.existing()?.syncIfDue(); } catch (e) { console.error("calendar", e); }
@@ -1010,10 +1146,30 @@ export class UserAgent extends DurableObject<Env> {
       let nextNoteChats: number | null = null;
       try { nextNoteChats = this.trashStaleNoteChats(); } catch (e) { console.error("note chats", e); nextNoteChats = Date.now() + 3600_000; }
       await pdf;
+      // 上面这些做的时候来的新消息已经在跑：等它停下再安排下一次，免得 alarm 空转；时间片用完还没做完的马上接着跑
+      if (this.pumpLoop) await this.pumpLoop;
       const nextPdf = this.getNotes.existing()?.pdfExports?.nextDueAt() ?? null;
       const nextTask = this.store.nextTaskTime();
+      let reminderAt=Infinity;
+      try{
+        reminderAt=this.getCalendar.existing()?.runReminders(()=>{
+          this.ctx.waitUntil(this.push("","done","Ardelva",this.lang==="en"?"Calendar or task reminder":"日程或待办提醒"));
+        })??Infinity;
+      }catch(e){console.error("plan reminder",e);reminderAt=Date.now()+60000}
       const nextCal = this.getCalendar.existing()?.nextSyncAt() ?? null;
       const nextMeeting = this.getMeetings.existing()?.nextDueAt() ?? null;
+      let nextSend: number | null = null;
+      const allowed = () => this.accountConfirmed() && !this.demoVisitor && !restricted(this.store.overlay());
+      try {
+        const out = allowed() ? this.getMail.existing()?.campaigns : undefined;
+        if (out && (out.nextDue() ?? Infinity) <= Date.now()) {
+          await out.tick(10, () => allowed() && !this.pumpLoop);
+        }
+        nextSend = out?.nextDue() ?? null;
+      } catch (e) {
+        console.error("mail queue", e);
+        nextSend = Date.now() + 60_000;
+      }
       const nextMail = this.getMail.existing()?.nextCheckAt() ?? null;
       const nextMemory = this.memory.nextDueAt();
       // 整理、清理这一轮刚做过：还显示到期说明没做成（模型不可用、删除失败、节流），一小时后再试，不要每秒醒一次
@@ -1023,9 +1179,8 @@ export class UserAgent extends DurableObject<Env> {
       const nextTrash = later(this.getNotes.existing()?.nextPurgeAt() ?? null);
       const nextTables = later(this.getTables.existing()?.nextPurgeAt() ?? null);
       const nextAudio = later(this.getMeetings.existing()?.nextCleanupAt() ?? null);
-      // 上面这些做的时候可能来了新消息（schedule() 把 alarm 设成了现在）：不能把它推后，否则对话一直停在「准备中」
       if (this.store.runs().some((r) => r.state === "running")) { await this.ctx.storage.setAlarm(Date.now()); return; }
-      const due = Math.min(this.usageQueue.pending() ? Date.now() + 60_000 : Infinity, nextTask ?? Infinity, nextCal ?? Infinity, nextMeeting ?? Infinity, nextMail ?? Infinity, nextMemory ?? Infinity, nextPdf ?? Infinity,
+      const due = Math.min(this.runner.nextWaitExpiry() ?? Infinity, this.demoVisitor ? this.sessions.nextExpiry() ?? Infinity : Infinity, this.usageQueue.pending() ? Date.now() + 60_000 : Infinity, nextTask ?? Infinity, nextCal ?? Infinity, reminderAt, nextMeeting ?? Infinity, nextMail ?? Infinity, nextSend ?? Infinity, nextMemory ?? Infinity, nextPdf ?? Infinity,
         nextMaint ?? Infinity, nextTrash ?? Infinity, nextTables ?? Infinity, nextAudio ?? Infinity, nextNoteChats ?? Infinity);
       const cur = await this.ctx.storage.getAlarm();
       if (due === Infinity) return; // 没有到期的事：不设（这期间别处设的 alarm 保留）
@@ -1064,7 +1219,7 @@ export class UserAgent extends DurableObject<Env> {
     const keys = new Set<string>();
     for (const m of messages) {
       for (const a of m.attachments ?? []) {
-        for (const k of [a.fileKey, a.textKey, ...(a.imageKeys ?? [])]) if (k) keys.add(k);
+        for (const k of [a.fileKey, a.textKey, chatDocumentKey(a, this.userId), ...(a.imageKeys ?? [])]) if (k) keys.add(k);
       }
       for (const f of m.files ?? []) if (f.remoteKey) keys.add(f.remoteKey);
     }
@@ -1082,13 +1237,15 @@ export class UserAgent extends DurableObject<Env> {
       speechHints: () => this.memory.speechHints(100),
       speechFixes: () => this.memory.speechFixes(),
       timeZone: () => this.timeZone(),
+      lang: () => this.lang,
     };
   }
 
   private attachmentDeps(prefix = `u/${this.userId}/att/${crypto.randomUUID()}/`) {
     return {
       put: async (name: string, data: Uint8Array | string, contentType: string) => {
-        const key = prefix + name.replace(/[\/\\]/g, "_").slice(0, 200);
+        // 上传文件名最多 200 个字符，给 .txt、.md 等派生文件后缀保留空间，避免覆盖原件。
+        const key = prefix + name.replace(/[\/\\]/g, "_").slice(0, 240);
         await this.env.FILES.put(key, data, { httpMetadata: { contentType } });
         return key;
       },
@@ -1197,39 +1354,76 @@ export class UserAgent extends DurableObject<Env> {
   private async handleFetch(req: Request): Promise<Response> {
     const uid = req.headers.get("x-user-id") ?? "";
     if (uid && this.userId && uid !== this.userId) return fail("用户身份不匹配", 403);
-    if (uid && !this.userId) {
+    const url = new URL(req.url);
+    const internal = url.pathname.startsWith("/internal/");
+    const sid = req.headers.get("x-session-id") ?? "";
+    // Worker 只解析令牌的格式，会话在这里才校验。x-user-id 因此可能来自从未签发过的令牌：
+    // 只有身份已经验证过的入口才能建立账号，其他请求不写入状态、不安排后台维护。
+    const trusted = internal ? IDENTITY_VERIFIED.has(url.pathname) : sid === "legacy";
+    if (uid && !this.userId && trusted) {
       this.userId = uid;
       this.store.setKV("userId", uid);
     }
-    const url = new URL(req.url);
+    // 组织的通知只说明这个用户 ID 是它的成员，不代表有人用这个账号登录过
+    if (trusted && url.pathname !== "/internal/org-changed") this.confirmAccount();
+    if (!this.userId && !internal) return fail("登录已失效，请重新登录", 401);
     // 新消息会在保存运行记录时立即安排 alarm，避免先单独写一次 5 秒后的维护闹钟。
     const sending = req.method === "POST" && /^\/api\/conversations\/[^/]+\/send$/.test(url.pathname);
     // 新账号仅查配置、组织列表或接收组织通知时，还没有任何待维护的任务。
-    if (!this.freshAccount || (url.pathname !== "/internal/org-changed" && !(req.method === "GET" &&
-        ["/api/config", "/api/orgs", "/api/ws"].includes(url.pathname)))) {
-      this.freshAccount = false;
-      if (!sending) this.ensureAlarm();
+    const maintain = () => {
+      if (!this.freshAccount || (url.pathname !== "/internal/org-changed" && !(req.method === "GET" &&
+          ["/api/config", "/api/orgs", "/api/ws"].includes(url.pathname)))) {
+        this.freshAccount = false;
+        if (!sending) this.ensureAlarm();
+      }
+    };
+    if (url.pathname.startsWith("/internal/outbound/")) {
+      if (!this.accountConfirmed()) return new Response(null,{status:404});
+      const service = this.getMail.existing();
+      if (!service) return new Response(null,{status:404});
+      const [, , , action, key] = url.pathname.split("/");
+      return service.campaigns.callback(req,action,key).catch(()=>new Response(null,{status:400}));
     }
+    // 会话请求等校验通过后再安排维护；/internal 请求只在身份验证过的账号上安排
+    if (internal && this.accountConfirmed()) maintain();
+    let verified = false;
     try {
       // 只有 Worker 会调用（它只把 /api/* 转发进来，外部到不了 /internal）
       if (url.pathname.startsWith("/internal/")) return await this.internal(req, url.pathname);
 
       // 校验会话（Worker 已经解析过令牌；旧版固定令牌在 Worker 里校验过，会话 ID 为 legacy）
-      const sid = req.headers.get("x-session-id") ?? "";
+      if (isTestSession(sid) && !this.demoVisitor) return fail("登录已失效，请重新登录",401);
       if (sid !== "legacy" && !(await this.sessions.verify(sid, req.headers.get("x-session-secret") ?? ""))) {
         return fail("登录已失效，请重新登录", 401);
+      }
+      verified = true;
+      this.confirmAccount();
+      maintain();
+      if (url.pathname === "/api/test-tokens" && req.method === "POST") {
+        // Require a primary SSO browser session. A token cannot mint a successor.
+        const issuer = this.sessions.get(sid);
+        if (!this.demoVisitor || issuer?.platform !== "web" || issuer.expires != null)
+          return fail("请使用 Demo 网页单点登录",403);
+        const bytes = await limitedBody(req,1024);
+        const body = bytes && await new Response(bytes).json<{name?:string;hours?:number}>().catch(() => null);
+        if (typeof body?.name !== "string" || typeof body.hours !== "number") return fail("请检查令牌名称和有效期");
+        const issued = await this.sessions.createTest(body.name,body.hours);
+        if ("error" in issued) return fail(issued.error,issued.status);
+        this.ctx.waitUntil(this.wakeAt(issued.session.expires!));
+        return Response.json(issued,{status:201,headers:{"cache-control":"no-store"}});
       }
       if (this.demoVisitor) {
         const org = /^\/api\/o\/(o-[a-z0-9]+)(\/.*)?$/.exec(url.pathname);
         if (org && demoAIRequest(req.method,org[2] ?? "")) {
           const company = await call<{id:string}>(directoryStub(this.env),"/internal/demo-company",{});
           if (org[1] !== company.id) return fail("演示组织仅供查看",403);
-          return await this.localized(await this.orgProxy(req,org[1],url));
+          return await this.localized(await this.orgProxy(req,org[1],url), req);
         }
         if (/^\/api\/(me|orgs|o)(?:\/|$)/.test(url.pathname))
-          return await demoRead(this.env,req,url,sid,this.userId);
+          return await demoRead(this.env,req,url,sid,this.userId,this.caller());
         // These endpoints require a server-authoritative personal library.
-        if (/^\/api\/(personal|notes|tables|shares)(?:\/|$)/.test(url.pathname))
+        if (/^\/api\/shares(?:\/|$)/.test(url.pathname) ||
+            (this.localLibrary && /^\/api\/(personal|notes|tables)(?:\/|$)/.test(url.pathname)))
           return fail("请使用本机个人知识库",403);
       }
       const path = url.pathname.replace(/^\/api/, "");
@@ -1250,18 +1444,18 @@ export class UserAgent extends DurableObject<Env> {
       }
       if (directory && path === "/orgs" && req.method === "GET") return json(directory);
       if (path === "/ws") return this.acceptSocket(req, sid);
-      if (path === "/speech/stream") return this.acceptSpeechStream(req, url);
+      if (path === "/speech/stream") return this.acceptSpeechStream(req, url, sid);
       const om = /^\/o\/([^/]+)(\/.*)?$/.exec(path);
-      if (om) return await this.localized(await this.orgProxy(req, om[1], url));
-      return await this.localized(await this.route(req, path, url, sid));
+      if (om) return await this.localized(await this.orgProxy(req, om[1], url), req);
+      return await this.localized(await this.route(req, path, url, sid), req);
     } catch (e) {
       // 组织、目录返回的错误（权限、邀请失效等）：原样转给客户端
-      if (e instanceof InternalError) return this.localized(fail(e.message, e.status));
+      if (e instanceof InternalError || e instanceof ReplicaError) return this.localized(fail(e.message, e.status), req);
       console.error(e);
-      return this.localized(fail((e as Error)?.message ?? String(e), 500));
+      return this.localized(fail(publicMessage(e), 500), req);
     } finally {
       // 重发、排队或请求失败时仍要安排必要的后台维护。
-      if (sending) this.ensureAlarm();
+      if (sending && verified) this.ensureAlarm();
     }
   }
 
@@ -1273,8 +1467,10 @@ export class UserAgent extends DurableObject<Env> {
 
   /// 出口翻译：英文账号的 JSON 返回里，error 字段（出错消息，以及日历、邮箱、会议、运行记录里保存的出错原因）翻译成英文。
   /// 服务里照常写中文；中文账号原样返回
-  private async localized(res: Response): Promise<Response> {
-    const lang = this.lang;
+  private async localized(res: Response, req?: Request): Promise<Response> {
+    // 网页带上它正在显示的语言（账号没设置语言时网页按浏览器语言显示，和账号里的可能不一样）；没带的客户端按账号的
+    const shown = req?.headers.get("x-ardelva-lang");
+    const lang: Lang = shown === "en" || shown === "zh" ? shown : this.lang;
     if (lang === "zh" || !(res.headers.get("content-type") ?? "").startsWith("application/json")) return res;
     const text = await res.text();
     if (!/"(error|errors|notice|lastError|degraded|reason)":/.test(text)) return new Response(text, res);
@@ -1293,13 +1489,14 @@ export class UserAgent extends DurableObject<Env> {
       // 历史 userId 会对 sub 作截断和字符替换，不能让不同身份覆盖同一账号。
       const prior = JSON.parse(this.store.getKV("profile") ?? "null") as Profile | null;
       if (!p?.sub || (prior?.sub && prior.sub !== p.sub)) throw new InternalError("登录身份不匹配", 403);
-      if(this.env.DEMO_SSO==="on")return; // No email, directory entry or default membership for visitors.
       this.store.setKV("profile", JSON.stringify(p));
+      if(this.env.DEMO_SSO==="on")return; // Identity stays in this account; visitors never join the directory or default organization.
       // 登录后：记到目录、加入默认组织、拉取组织配置
       this.ctx.waitUntil(this.membership.refresh().catch(() => undefined));
     };
     switch (path) {
       case "/internal/open-link":
+        if (this.env.DEMO_SSO === "on" && !this.demoPersonalAccount) return fail("分享链接不存在或已失效", 404);
         if (!this.userId || typeof b.digest !== "string") return fail("分享链接不存在或已失效", 404);
         return this.shares.open(b.digest, b.viewer, b.proof);
       case "/internal/org-changed": {
@@ -1322,6 +1519,7 @@ export class UserAgent extends DurableObject<Env> {
         return "error" in r ? fail(r.error, 400) : json(r);
       }
       case "/internal/tasks-feed": {
+        if (this.env.DEMO_SSO === "on" && !this.demoPersonalAccount) return new Response("Not found", {status:404});
         // 待办的日历订阅（不经过登录，凭地址里的令牌）
         const ics = await this.notes.feedICS(String(b.token ?? ""));
         if (ics === null) return new Response("Not found", { status: 404 });
@@ -1357,6 +1555,10 @@ export class UserAgent extends DurableObject<Env> {
     for (const child of this.sessions.children(id)) this.revokeSession(child);
     this.sessions.revoke(id);
     this.store.removeDevicesOfSession(id);
+    for (const [ws, owner] of this.testSpeech) if (owner === id) {
+      this.testSpeech.delete(ws);
+      try { ws.close(4001,"session revoked"); } catch { /* already closed */ }
+    }
     for (const ws of this.ctx.getWebSockets(`s:${id}`)) {
       try { ws.close(4001, "session revoked"); } catch { /* 已关闭 */ }
     }
@@ -1419,8 +1621,12 @@ export class UserAgent extends DurableObject<Env> {
 
     // App 打开网页（设置等）：要一个一次性跳转链接，在浏览器里打开就是已登录状态
     if (path === "/handoff" && m === "POST") {
+      if (isTestSession(sid)) return fail("请使用 Demo 网页单点登录",403);
       const b = await req.json<{ path?: string }>().catch(() => ({} as { path?: string }));
       const to = typeof b.path === "string" && /^\/(?![/\\])[^\s]*$/.test(b.path) ? b.path.slice(0, 300) : "/";
+      if (this.env.DEMO_SSO === "on" && (!this.demoVisitor || sid === "legacy" ||
+          !(to === "/settings?embed=1#mail" || (this.demoPersonalAccount && to === "/settings?embed=1#calendar"))))
+        return fail("不支持的跳转", 403);
       const code = await this.sessions.createHandoff(sid, to);
       return json({ url: `${url.origin}/auth/handoff?code=${encodeURIComponent(code)}` });
     }
@@ -1476,6 +1682,7 @@ export class UserAgent extends DurableObject<Env> {
           const cur = this.store.config();
           const settings = { ...rest.settings, timeZone: cur.settings.timeZone };
           // 旧版 iOS 不认识品牌设置：没带上时保留原来的
+          settings.defaultBrand = cur.settings.defaultBrand;
           if (rest.settings?.brand) settings.brand = normalizeBrand(rest.settings.brand);
           else if (cur.settings.brand) settings.brand = cur.settings.brand;
           for (const key of obsoleteSecrets(cur, { ...emptyConfig(), ...rest })) this.store.setSecretRaw(key, null);
@@ -1522,10 +1729,15 @@ export class UserAgent extends DurableObject<Env> {
           const runs = new Map(this.store.runs().map((r) => [r.convId, r]));
           // ?trashed=1：回收站里的对话，带上自动清理的天数（界面上的说明用）
           const trashed = url.searchParams.get("trashed") === "1";
-          const list = this.store.conversations({ trashed }).map((c) => {
-            const last = this.store.lastMessage(c.id);
-            return { ...c, preview: last?.text.slice(0, 80) ?? "", run: runs.get(c.id) ?? null };
-          });
+          // ?limit=N[&cursor=…]：一页一页取（最近更新的在前）；不带 limit 的旧客户端仍然一次拿全部
+          const limit = Number(url.searchParams.get("limit") ?? "");
+          if (!trashed && Number.isInteger(limit) && limit > 0) {
+            const page = this.store.conversationsPage(Math.min(limit, 200), url.searchParams.get("cursor"));
+            const texts = this.store.previews(page.conversations.map((c) => c.id));
+            return json({ conversations: page.conversations.map((c) => ({ ...c, preview: texts.get(c.id) ?? "", run: runs.get(c.id) ?? null })), next: page.next });
+          }
+          const previews = this.store.previews();
+          const list = this.store.conversations({ trashed }).map((c) => ({ ...c, preview: previews.get(c.id) ?? "", run: runs.get(c.id) ?? null }));
           return json(trashed ? { days: noteChatRetentionDays(this.env), conversations: list } : list);
         }
         if (m === "POST") {
@@ -1540,7 +1752,13 @@ export class UserAgent extends DurableObject<Env> {
         const conv = this.store.conversation(id);
         if (m === "GET") {
           if (!conv) return fail("对话不存在", 404);
-          return json({ conversation: conv, messages: this.store.messages(id), run: this.store.run(id) });
+          // ?limit=N[&before=消息id]：只取最近的一页（长对话不必整个读出来）；不带 limit 的旧客户端仍然拿全部
+          const limit = Number(url.searchParams.get("limit") ?? "");
+          if (Number.isInteger(limit) && limit > 0) {
+            const page = this.store.messagesPage(id, Math.min(limit, 500), url.searchParams.get("before"));
+            return json({ conversation: conv, messages: this.runner.withLiveText(id, page.messages), run: this.store.run(id), more: page.more });
+          }
+          return json({ conversation: conv, messages: this.runner.withLiveText(id, this.store.messages(id)), run: this.store.run(id) });
         }
         if (m === "PATCH") {
           if (!conv) return fail("对话不存在", 404);
@@ -1588,7 +1806,16 @@ export class UserAgent extends DurableObject<Env> {
             const library = this.localLibrary && typeof body.localLibraryId === "string"
               && /^[0-9a-f-]{36}$/i.test(body.localLibraryId) ? body.localLibraryId : undefined;
             const r = this.runner.start(id, msg, "user", msg.context?.local ? evidence : undefined, library);
-            return "error" in r ? fail(r.error, 409) : json(r);
+            return "error" in r ? json({ error: r.error, code: r.code }, 409) : json(r);
+          }
+          case "retry": {
+            // 和发送时一样带上这台设备的个人库身份：重跑的任务才有本机笔记工具（存进我的知识库）。
+            // 用的是现在发起重试的这台设备的库，不沿用出错那次的
+            const body = await req.json<{ localLibraryId?: string }>().catch(() => ({} as { localLibraryId?: string }));
+            const library = this.localLibrary && typeof body.localLibraryId === "string"
+              && /^[0-9a-f-]{36}$/i.test(body.localLibraryId) ? body.localLibraryId : undefined;
+            const r = this.runner.retry(id, library);
+            return "error" in r ? json({ error: r.error }, 409) : json(r);
           }
           case "cancel":
             this.runner.cancel(id);
@@ -1665,7 +1892,7 @@ export class UserAgent extends DurableObject<Env> {
       const type = (req.headers.get("content-type") ?? "application/octet-stream").split(";")[0].trim().toLowerCase();
       try {
         const data = new Uint8Array(await req.arrayBuffer());
-        const att = await processAttachment(data, filename, type, this.attachmentDeps());
+        const att = await processChatAttachment(data, filename, type, this.attachmentDeps(), this.env.FILES, this.userId);
         // 附件下面的一行说明（「PDF · 3 页」）按用户的语言
         return json({ ...att, summary: att.summary && this.trError(att.summary) });
       } catch (e) {
@@ -1679,6 +1906,10 @@ export class UserAgent extends DurableObject<Env> {
         const name = seg.slice(2).join("_").replace(/[\/\\]/g, "_").slice(0, 200);
         const key = `u/${this.userId}/att/${crypto.randomUUID()}/${name}`;
         const type = req.headers.get("content-type") ?? "application/octet-stream";
+        // 直接流进存储，不经过内存；大小只能看请求头（和笔记附件同一个上限）
+        const size = Number(req.headers.get("content-length") ?? "");
+        if (!Number.isFinite(size) || size <= 0) return fail("缺少 content-length", 411);
+        if (size > MAX_ATTACHMENT_BYTES) return fail("附件超过 50 MiB", 413);
         await this.env.FILES.put(key, req.body, { httpMetadata: { contentType: type } });
         return json({ key });
       }
@@ -1751,6 +1982,14 @@ export class UserAgent extends DurableObject<Env> {
     if (path === "/speech-hints" && m === "GET") return json({ hints: this.memory.speechHints(100) });
 
     if (seg[0] === "calendar") return this.calendar.handleHTTP(req, seg[1] ?? "", url, this.ctx.id.toString());
+    if (path === "/mail/campaigns") {
+      if (this.demoVisitor || restricted(this.store.overlay())) return fail("当前账号不能使用邮件活动",403);
+      const origin = this.env.PUBLIC_URL ? new URL(this.env.PUBLIC_URL).origin : url.origin;
+      const result = await this.mail.campaigns.handle(req,origin + "/api/outbound/" + this.ctx.id.toString());
+      const next = this.mail.campaigns.nextDue();
+      if (next != null) await this.wakeAt(next);
+      return result;
+    }
     if (seg[0] === "mail") {
       const r = await this.mail.handleHTTP(req, seg[1] ?? "", url, this.ctx.id.toString());
       // 加了账户、改了设置：按新的时间安排下一次检查
@@ -1761,6 +2000,8 @@ export class UserAgent extends DurableObject<Env> {
       return this.meetings.handleHTTP(req, seg, url, this.sessions.get(sid)?.name ?? null,
         (work) => ndjsonStream(req.signal, work, this.trError), (p) => this.ctx.waitUntil(p));
     }
+    if (path === "/skills/company-brand" && (m === "GET" || m === "POST")) return json({pages:await this.companySkills.brandPages(url.searchParams.get("org")??undefined,m==="POST")});
+    if (path === "/skills/company" && m === "GET") return json({skills:await this.companySkills.list()});
     if (seg[0] === "skills") return this.skills.handleHTTP(req, seg, url, this.sessions.get(sid)?.name ?? null);
     if (seg[0] === "brand" && seg[1] === "import" && m === "GET") {
       // 从知识库的「品牌规范」页读出颜色、字体、页脚、公司和可能的 Logo（手机用；网页在本地解析，规则一样）
@@ -1780,6 +2021,8 @@ export class UserAgent extends DurableObject<Env> {
     // 页面上的页面修改建议（实现在记忆服务）：/api/notes/suggestions、/api/notes/<笔记 id>/suggestions
     if (seg[0] === "notes" && m === "GET" && seg.length === 2 && seg[1] === "suggestions") return this.memory.handleHTTP(req, "/suggestions");
     if (seg[0] === "notes" && m === "GET" && seg.length === 3 && seg[2] === "suggestions") return this.memory.handleHTTP(req, `/suggestions/${encodeURIComponent(seg[1])}`);
+    if (this.env.DEMO_SSO === "on" && seg[0] === "notes" && seg[1] === "tasks" && seg[2] === "feed" && !this.demoPersonalAccount)
+      return fail("不支持日历订阅", 403);
     if (seg[0] === "notes") return this.notes.handleHTTP(req, seg, url, this.sessions.get(sid)?.name ?? null, sid);
 
     if (path === "/personal/tables" && m === "POST") {
@@ -1808,7 +2051,14 @@ export class UserAgent extends DurableObject<Env> {
             sql.exec("INSERT INTO tbl_meta(k,v) VALUES('personal.directories',?)", JSON.stringify(b.directories));
           return next;
         });
-        if (seq!==b.since) tables.replicaCommitted(b.batch ? [] : b.items.map(item => "definition" in item ? item.id : item.table));
+        if (seq !== b.since) {
+          tables.replicaCommitted(b.batch ? [] : b.items.map(item => "definition" in item ? item.id : item.table));
+          if (b.batch || b.items.some(item => "definition" in item)) {
+            this.getMail.existing()?.campaigns.reconcileSources();
+            const revoked = this.shares.reconcileTables((id, view) => !!tables.get(id)?.views.some(v => v.id === view));
+            for (const revoke of revoked) this.ctx.waitUntil(revoke.catch(e => console.error("share index", e)));
+          }
+        }
         return json({seq,more:false,items:[]});
       } catch(e) {
         if (e instanceof ReplicaError) return fail(e.message,e.status);
@@ -1838,23 +2088,49 @@ export class UserAgent extends DurableObject<Env> {
 
   // MARK: WebSocket（休眠式：连接保持时对象可以被休眠，不占资源）
 
+  // A busy alarm can run past the deadline. Guard both directions of live sockets.
+  private socketActive(ws: WebSocket) {
+    if (this.env.DEMO_SSO !== "on") return true;
+    const expiry = this.ctx.getTags(ws).find(t => t.startsWith("expires:"));
+    if (!expiry || Number(expiry.slice(8)) > Date.now()) return true;
+    try { ws.close(4001,"session expired"); } catch { /* already closed */ }
+    return false;
+  }
+
   private acceptSocket(req: Request, sid: string): Response {
     if (req.headers.get("upgrade")?.toLowerCase() !== "websocket") return fail("需要 WebSocket", 426);
     const pair = new WebSocketPair();
     const client = new URL(req.url).searchParams.get("client") === "web" ? "web" : "phone";
-    this.ctx.acceptWebSocket(pair[1], [client, `s:${sid}`]);
+    const tags = [client, `s:${sid}`];
+    if (isTestSession(sid)) {
+      const expiry = this.sessions.get(sid)?.expires;
+      if (!expiry || expiry <= Date.now()) return fail("登录已失效，请重新登录",401);
+      tags.push("expires:" + expiry);
+    }
+    this.ctx.acceptWebSocket(pair[1], tags);
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
 
   /// 实时语音识别（听写）：浏览器 ⇄ 识别服务的转发，见 speech-stream.ts。连接不休眠（转发期间对象一直在运行），结束就关
-  private acceptSpeechStream(req: Request, url: URL): Response {
+  private testSpeech = new Map<WebSocket,string>();
+  private acceptSpeechStream(req: Request, url: URL, sid: string): Response {
     if (req.headers.get("upgrade")?.toLowerCase() !== "websocket") return fail("需要 WebSocket", 426);
     const pair = new WebSocketPair();
     const server = pair[1];
     server.accept();
+    if (isTestSession(sid)) {
+      const expiry = this.sessions.get(sid)?.expires;
+      if (!expiry || expiry <= Date.now()) { server.close(4001,"session expired"); return fail("登录已失效，请重新登录",401); }
+      this.testSpeech.set(server,sid);
+      const timer = setTimeout(() => server.close(4001,"session expired"), Math.min(2147483647,expiry - Date.now()));
+      const cleanup = () => { clearTimeout(timer); this.testSpeech.delete(server); };
+      server.addEventListener("close",cleanup);
+      server.addEventListener("error",cleanup);
+    }
     const deps = this.assistDeps();
     const sink = this.apiLog;
     relaySpeech(server as unknown as SocketLike, {
+      createOpusDecoder,
       target: () => speechStreamTarget(deps, url.searchParams.get("serviceId")),
       connect: (t) => withApiSink(sink, () => withApiLabel({ kind: "speech", model: t.model || undefined, note: "实时语音识别" }, async () => {
         const u = t.url.replace(/^ws/, "http");
@@ -1876,6 +2152,7 @@ export class UserAgent extends DurableObject<Env> {
   }
 
   private async onSocketMessage(ws: WebSocket, message: string | ArrayBuffer) {
+    if (!this.socketActive(ws)) return;
     if (!this.freshAccount) this.ensureAlarm();
     if (typeof message !== "string") return;
     let msg: any;

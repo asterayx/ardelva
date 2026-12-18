@@ -84,7 +84,11 @@ struct NotesRouteView: View {
         case .folder(let f): NotesFolderView(folder: f, path: $path)
         case .note(let p): NoteDetailView(path: p, nav: $path)
         case .tags(let t): TagsView(tag: t, path: $path)
-        case .todos: TodosView(path: $path)
+        case .todos:
+            VStack(spacing: 0) {
+                TaskQuickAdd.bar()
+                TodosView(path: $path)
+            }
         case .agenda: MeetingAgendaView(path: $path)
         case .tables(let start):
             TablesView(start: start).navigationTitle(String(localized: "表格")).navigationBarTitleDisplayMode(.inline)
@@ -181,6 +185,9 @@ struct NotesFolderView: View {
     @Environment(NotesStore.self) private var notes
     @Environment(CloudSession.self) private var cloud
     @State private var query = ""
+    /// 上一次查到的结果和它对应的搜索词（见 searchResults）
+    @State private var searchHits: [NotesStore.SearchHit] = []
+    @State private var searchedQuery = ""
     @State private var prompt: NamePrompt?
     @State private var errorText: String?
     @State private var pickingDocs = false
@@ -214,140 +221,17 @@ struct NotesFolderView: View {
         var value = ""
     }
 
-    var body: some View {
+    private var libraryList: some View {
         List {
             if !query.trimmingCharacters(in: .whitespaces).isEmpty {
-                let hits = selectedOrg == nil ? notes.search(query) : []
-                LibrarySearchMatches(query: query, org: selectedOrg) { path.append(.tables($0)) }.id(selectedOrg)
-                if selectedOrg == nil && hits.isEmpty { Text("个人笔记中没有匹配项").foregroundStyle(Theme.tertiaryInk) }
-                ForEach(hits) { h in
-                    Button { open(h.path) } label: {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(NotePaths.baseName(h.path)).appFont(.body, weight: .medium).foregroundStyle(Theme.ink).lineLimit(1)
-                            Text(h.path).appFont(.caption).foregroundStyle(Theme.tertiaryInk)
-                            if !h.snippet.isEmpty { Text(h.snippet).appFont(.footnote).foregroundStyle(Theme.secondaryInk).lineLimit(2) }
-                        }
-                    }
-                    .contextMenu { OpenLibraryWindow(document: .personal(h.path)) }
-                }
+                searchResults
             } else {
-                if folder.isEmpty, let n = notes.pendingMassDelete {
-                    // 本机一下子少了很多文件：问清楚再从服务器上删除
-                    VStack(alignment: .leading, spacing: 8) {
-                        Label("本机少了 \(n) 个文件，暂时没有从服务器上删除", systemImage: "exclamationmark.triangle")
-                            .appFont(.footnote).foregroundStyle(.orange)
-                        HStack(spacing: 12) {
-                            Button("重新下载") { notes.restoreMissing() }
-                            Button("也从服务器删除", role: .destructive) { notes.confirmMassDelete() }
-                        }
-                        .appFont(.footnote)
-                        .buttonStyle(.bordered)
-                    }
-                }
-                if folder.isEmpty && notes.pendingCount > 0 {
-                    Label("本机待同步 \(notes.pendingCount) 项", systemImage: "icloud.and.arrow.up")
-                        .appFont(.footnote).foregroundStyle(Theme.secondaryInk)
-                }
-                if folder.isEmpty && !notes.blockedPaths.isEmpty {
-                    DisclosureGroup("未能同步的文件") {
-                        ForEach(notes.blockedPaths, id: \.self) { path in
-                            Text(path).textSelection(.enabled)
-                        }
-                    }.appFont(.footnote)
-                }
-                if folder.isEmpty && !notes.recoveryFiles.isEmpty {
-                    DisclosureGroup("已删除文件的本机恢复稿") {
-                        ForEach(notes.recoveryFiles, id: \.self) { file in
-                            HStack {
-                                Button(file.lastPathComponent) { previewRecovery = file }
-                                Spacer()
-                                Menu {
-                                    Button("预览") { previewRecovery = file }
-                                    Button("另存为新文件") {
-                                        act {
-                                            let saved = try notes.restoreRecovery(file)
-                                            if file.pathExtension.lowercased() == "md" { open(saved) }
-                                            else { importStatus = saved }
-                                        }
-                                    }
-                                    ShareLink(item: file)
-                                    Button("删除恢复稿", role: .destructive) { removeRecovery = file }
-                                } label: { Image(systemName: "ellipsis.circle") }
-                                .accessibilityLabel("更多")
-                            }
-                            .buttonStyle(.borderless)
-                        }
-                    }
-                    .appFont(.footnote)
-                }
-                if folder.isEmpty, let e = notes.syncError {
-                    // 冲突时点一下打开副本对照；右边的 × 关掉提示
-                    HStack(alignment: .top, spacing: 8) {
-                        Button {
-                            if let p = notes.syncConflictPath, notes.exists(p) { open(p) }
-                        } label: {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Label(e, systemImage: "exclamationmark.triangle").appFont(.footnote).foregroundStyle(.red)
-                                if notes.syncConflictPath.map(notes.exists) == true {
-                                    Text("点这里打开副本，把需要的内容合并回原文后删掉副本").appFont(.caption).foregroundStyle(Theme.secondaryInk)
-                                }
-                            }
-                        }
-                        .buttonStyle(.plain)
-                        Spacer(minLength: 0)
-                        Button {
-                            notes.syncError = nil
-                            notes.syncConflictPath = nil
-                        } label: { Image(systemName: "xmark").appFont(.footnote).foregroundStyle(Theme.tertiaryInk) }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("关闭提示")
-                    }
-                }
-                if folder.isEmpty, let id = MeetingRecorder.shared.meetingID {
-                    // 正在录音：点一下回到那场会议的笔记
-                    Button {
-                        if let p = MeetingStore.shared.meetings.first(where: { $0.id == id })?.notePath { open(p) }
-                    } label: {
-                        Label(MeetingRecorder.shared.state == .interrupted ? String(localized: "录音被打断了 · \(MeetingRecorder.shared.title)") : String(localized: "录音中 · \(MeetingRecorder.shared.title)"),
-                              systemImage: "record.circle")
-                            .appFont(.subheadline).foregroundStyle(.red)
-                    }
-                }
-                if let workspace {
-                    libraryContents(workspace)
-                } else {
-                    if folder.isEmpty {
-                        LibraryPicker(catalog: catalog) { path.append($0) }
-                            .listRowSeparator(.hidden)
-                        LibraryTabPicker().listRowSeparator(.hidden)
-                    }
-                    if folder.isEmpty && selectedOrg == nil && sideTab == "files" {
-                        NewPageSuggestionsSection(onOpen: open)
-                    }
-                    if let selectedOrg {
-                        OrganizationFolders(catalog: catalog, org: selectedOrg)
-                    } else if folder.isEmpty && sideTab == "tags" {
-                        PersonalLibraryTags(open: open) { item in
-                            row(item, depth: 1).contextMenu { itemMenu(item) }
-                        }
-                    } else if folder.isEmpty && sideTab == "tables" {
-                        LibraryTables { path.append(.tables($0)) }
-                    } else {
-                    ForEach(treeRows, id: \.item.id) { r in
-                        let it = r.item
-                        row(it, depth: r.depth)
-                            .swipeActions {
-                                Button(role: .destructive) { confirmDelete = it } label: { Label("删除", systemImage: "trash") }
-                                Button { prompt = NamePrompt(kind: .rename(it), value: it.displayName) } label: { Label("重命名", systemImage: "pencil") }
-                                    .tint(.gray)
-                            }
-                            .contextMenu { itemMenu(it) }
-                    }
-                    }
-                }
+                libraryNotices
+                browsingRows
             }
         }
         .listStyle(.plain)
+        .environment(\.compactLibraryPath, $path)
         .overlay {
             if workspace == nil && folder.isEmpty && notes.items.isEmpty && query.isEmpty && cloud.api == nil {
                 ContentUnavailableView {
@@ -356,6 +240,7 @@ struct NotesFolderView: View {
                     Text("用 Markdown 记录想法，[[双链]] 连接笔记。")
                         .appFont(.subheadline)
                 }
+                .allowsHitTesting(false)
             }
         }
         .task(id: [cloud.api?.token, notes.library.organization]) {
@@ -376,7 +261,7 @@ struct NotesFolderView: View {
             await NoteSuggestionStore.shared.refresh()
         }
         .toolbar {
-            if notes.isSyncing {
+            if notes.isSyncing && !folder.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) { ProgressView() }
             }
             // 和网页一样：「新建页面」直接点，其余收进「⋯」
@@ -399,13 +284,24 @@ struct NotesFolderView: View {
                 .accessibilityLabel("更多")
             }
         }
+    }
+
+    private var libraryActions: some View {
+        libraryList
         .fileImporter(isPresented: $pickingDocs, allowedContentTypes: Self.docTypes, allowsMultipleSelection: true) { r in
             guard case .success(let urls) = r, !urls.isEmpty else { return }
             importDocs(urls)
         }
+        // 把文件拖到文档列表上：Markdown 直接存进个人知识库并打开，别的文档交给服务器转成笔记
+        .fileDrop(String(localized: "松开后存入个人知识库")) { urls in
+            let markdown = urls.filter(ExternalNotes.accepts)
+            let others = urls.filter { !ExternalNotes.accepts($0) }
+            if !others.isEmpty { importDocs(others) }
+            ExternalNotes.open(markdown, notes: notes, cloud: cloud)
+        }
         .overlay(alignment: .bottom) {
             if let msg = importStatus {
-                Text(msg).appFont(.footnote).padding(.horizontal, 14).padding(.vertical, 9)
+                Text(msg).appFont(.footnote).padding(.horizontal, 14).padding(.vertical, 10)
                     .background(.regularMaterial, in: Capsule()).padding(.bottom, 24)
                     .onTapGesture { importStatus = nil }
             }
@@ -434,6 +330,10 @@ struct NotesFolderView: View {
         .alert("出错了", isPresented: Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })) {
             Button("好", role: .cancel) {}
         } message: { Text(errorText ?? "") }
+    }
+
+    var body: some View {
+        libraryActions
         .sheet(item: Binding(get: { backlinksOf.map { BacklinkTarget(path: $0) } }, set: { backlinksOf = $0?.path })) { t in
             BacklinksSheet(path: t.path) { p in backlinksOf = nil; path.append(.note(p)) }
                 .presentationDetents([.medium, .large])
@@ -461,6 +361,196 @@ struct NotesFolderView: View {
             notes.scheduleSync()
             await NoteSuggestionStore.shared.refresh()
             await notes.seedTemplatesIfNeeded(NoteTemplates.settings(store.settings))
+        }
+    }
+
+    @ViewBuilder private var searchResults: some View {
+        // 搜索要读全库正文：停手 0.25 秒后查一次并记下结果，不在每次重画（每敲一个字好几次）时都读一遍
+        let hits = selectedOrg == nil ? searchHits : []
+        LibrarySearchMatches(query: query, org: selectedOrg) { path.append(.tables($0)) }.id(selectedOrg)
+            .task(id: query) {
+                try? await Task.sleep(for: .milliseconds(250))
+                guard !Task.isCancelled else { return }
+                let hits = await notes.search(query)
+                guard !Task.isCancelled else { return }
+                searchHits = hits
+                searchedQuery = query
+            }
+        if selectedOrg == nil && hits.isEmpty && searchedQuery == query { Text("个人笔记中没有匹配项").foregroundStyle(Theme.tertiaryInk) }
+        ForEach(hits) { h in
+            Button { open(h.path) } label: {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(NotePaths.baseName(h.path)).appFont(.body, weight: .medium).foregroundStyle(Theme.ink).lineLimit(1)
+                    Text(h.path).appFont(.caption).foregroundStyle(Theme.tertiaryInk)
+                    if !h.snippet.isEmpty { Text(h.snippet).appFont(.footnote).foregroundStyle(Theme.secondaryInk).lineLimit(2) }
+                }
+            }
+            .contextMenu { OpenLibraryWindow(document: .personal(h.path)) }
+        }
+    }
+
+    @ViewBuilder private var personalSyncNotice: some View {
+        let count = notes.pendingSyncCount(organization: selectedOrg)
+        if count != nil || notes.syncFailure != nil {
+            HStack(alignment: .top, spacing: 12) {
+                VStack(alignment: .leading, spacing: 6) {
+                    if let count {
+                        DisclosureGroup {
+                            ForEach(notes.pendingChanges.values.sorted { $0.path < $1.path }, id: \.generation) { item in
+                                Label(item.path, systemImage: item.deleted ? "trash" : "doc")
+                                    .textSelection(.enabled)
+                            }
+                        } label: {
+                            Label("本机待同步 \(count) 项", systemImage: "icloud.and.arrow.up")
+                        }
+                    }
+                    if let failure = notes.syncFailure {
+                        Label("笔记同步失败：\(failure)", systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(.orange).textSelection(.enabled)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if notes.isSyncing {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Button("重试") { Task { await notes.sync() } }.buttonStyle(.borderless)
+                }
+            }
+            .appFont(.footnote)
+        }
+    }
+
+    @ViewBuilder private var libraryNotices: some View {
+        if folder.isEmpty, let n = notes.pendingMassDelete {
+            // 本机一下子少了很多文件：问清楚再从服务器上删除
+            VStack(alignment: .leading, spacing: 8) {
+                Label("本机少了 \(n) 个文件，暂时没有从服务器上删除", systemImage: "exclamationmark.triangle")
+                    .appFont(.footnote).foregroundStyle(.orange)
+                HStack(spacing: 12) {
+                    Button("重新下载") { notes.restoreMissing() }
+                    Button("也从服务器删除", role: .destructive) { notes.confirmMassDelete() }
+                }
+                .appFont(.footnote)
+                .buttonStyle(.bordered)
+            }
+        }
+        if folder.isEmpty, cloud.api != nil, selectedOrg == nil {
+            personalSyncNotice
+        }
+        if folder.isEmpty && !notes.blockedPaths.isEmpty {
+            DisclosureGroup("未能同步的文件") {
+                ForEach(notes.blockedPaths, id: \.self) { path in
+                    Text(path).textSelection(.enabled)
+                }
+            }.appFont(.footnote)
+        }
+        if folder.isEmpty && !notes.recoveryFiles.isEmpty {
+            DisclosureGroup("已删除文件的本机恢复稿") {
+                ForEach(notes.recoveryFiles, id: \.self) { file in
+                    HStack {
+                        Button(file.lastPathComponent) { previewRecovery = file }
+                        Spacer()
+                        Menu {
+                            Button("预览") { previewRecovery = file }
+                            Button("另存为新文件") {
+                                act {
+                                    let saved = try notes.restoreRecovery(file)
+                                    if file.pathExtension.lowercased() == "md" { open(saved) }
+                                    else { importStatus = saved }
+                                }
+                            }
+                            ShareLink(item: file)
+                            Button("删除恢复稿", role: .destructive) { removeRecovery = file }
+                        } label: { Image(systemName: "ellipsis.circle") }
+                        .accessibilityLabel("更多")
+                    }
+                    .buttonStyle(.borderless)
+                }
+            }
+            .appFont(.footnote)
+        }
+        if folder.isEmpty, let e = notes.syncError {
+            // 冲突时点一下打开副本对照；右边的 × 关掉提示
+            HStack(alignment: .top, spacing: 8) {
+                Button {
+                    if let p = notes.syncConflictPath, notes.exists(p) { open(p) }
+                } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label(e, systemImage: "exclamationmark.triangle").appFont(.footnote).foregroundStyle(.red)
+                        if notes.syncConflictPath.map(notes.exists) == true {
+                            Text("点这里打开副本，把需要的内容合并回原文后删掉副本").appFont(.caption).foregroundStyle(Theme.secondaryInk)
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+                Spacer(minLength: 0)
+                Button {
+                    notes.syncError = nil
+                    notes.syncConflictPath = nil
+                } label: { Image(systemName: "xmark").appFont(.footnote).foregroundStyle(Theme.tertiaryInk) }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("关闭提示")
+            }
+        }
+        recordingBanner
+    }
+
+    @ViewBuilder private var recordingBanner: some View {
+        if folder.isEmpty, let id = MeetingRecorder.shared.meetingID {
+            let recorder = MeetingRecorder.shared
+            let title: String = recorder.state == .interrupted
+                ? String(localized: "录音被打断了 · \(recorder.title)")
+                : String(localized: "录音中 · \(recorder.title)")
+            Button {
+                if let notePath = MeetingStore.shared.meetings.first(where: { $0.id == id })?.notePath {
+                    open(notePath)
+                }
+            } label: {
+                Label(title, systemImage: "record.circle")
+                    .appFont(.subheadline).foregroundStyle(.red)
+            }
+        }
+    }
+
+    @ViewBuilder private var browsingRows: some View {
+        if let workspace {
+            libraryContents(workspace)
+        } else {
+            if folder.isEmpty {
+                VStack(spacing: 8) {
+                    LibraryPicker(catalog: catalog) { path.append($0) }
+                    LibraryTabPicker()
+                }
+                .listRowSeparator(.hidden)
+            }
+            if folder.isEmpty && selectedOrg == nil && sideTab == "files" {
+                NewPageSuggestionsSection(onOpen: open)
+            }
+            if let selectedOrg {
+                OrganizationFolders(catalog: catalog, org: selectedOrg)
+            } else if folder.isEmpty && sideTab == "tags" {
+                PersonalLibraryTags(open: open) { item in
+                    row(item, depth: 1).contextMenu { itemMenu(item) }
+                }
+            } else if folder.isEmpty && sideTab == "tables" {
+                LibraryTables { path.append(.tables($0)) }
+            } else {
+                ForEach(treeRows, id: \.item.id) { r in
+                    let it = r.item
+                    row(it, depth: r.depth)
+                        .swipeActions {
+                            Button(role: .destructive) { confirmDelete = it } label: { Label("删除", systemImage: "trash") }
+                            Button { prompt = NamePrompt(kind: .rename(it), value: it.displayName) } label: { Label("重命名", systemImage: "pencil") }
+                                .tint(.gray)
+                        }
+                        .contextMenu { itemMenu(it) }
+                }
+                if folder.isEmpty {
+                    PersonalUnfiled(excludeReadme: true) { item in
+                        row(item, depth: 1).contextMenu { itemMenu(item) }
+                    }
+                }
+            }
         }
     }
 
@@ -501,6 +591,9 @@ struct NotesFolderView: View {
         } else {
             let special = notes.specialKeys(NoteTemplates.settings(store.settings))
             let items = notes.children(of: folder).filter { !notes.isSpecial($0.path, keys: special) }
+            ForEach(items.filter(\.isReadme)) { item in
+                row(item, depth: 0).contextMenu { itemMenu(item) }
+            }
             let folders = items.filter(\.isDir)
             if !folders.isEmpty {
                 LibraryGrid {
@@ -515,7 +608,7 @@ struct NotesFolderView: View {
                     }
                 }
             }
-            ForEach(items.filter { !$0.isDir }) { item in
+            ForEach(items.filter { !$0.isDir && !$0.isReadme }) { item in
                 row(item, depth: 0).contextMenu { itemMenu(item) }
             }
             if items.isEmpty { Text("还没有笔记").foregroundStyle(Theme.secondaryInk) }
@@ -565,7 +658,7 @@ struct NotesFolderView: View {
         let special = folder.isEmpty ? notes.specialKeys(NoteTemplates.settings(store.settings)) : []
         func walk(_ dir: String, _ depth: Int) {
             for it in notes.children(of: dir) where !notes.isSpecial(it.path, keys: special) {
-                if dir.isEmpty && !it.isDir { continue }
+                if dir.isEmpty && !it.isDir && !it.isReadme { continue }
                 out.append((it, depth))
                 if it.isDir, open.contains(NotePaths.key(it.path)) { walk(it.path, depth + 1) }
             }
@@ -781,6 +874,60 @@ private struct ResetTemplateDialog: ViewModifier {
 /// 导出的 PDF：生成好后弹出系统分享面板（存到「文件」、发给别人、打印）
 private struct PDFShare: Identifiable { let id = UUID(); let url: URL }
 
+/// 在独立导航栈中定位，不改变编辑器的返回历史或知识库筛选条件。
+private struct NotePathSheet: View {
+    @Environment(NotesStore.self) private var notes
+    @Environment(\.dismiss) private var dismiss
+    let file: String
+    let open: (String) -> Void
+
+    private var levels: [String] {
+        var paths = [""]
+        for name in file.split(separator: "/") {
+            paths.append(NotePaths.join(paths.last ?? "", String(name)))
+        }
+        return paths
+    }
+
+    var body: some View {
+        NavigationStack {
+            List(levels, id: \.self) { level in
+                NavigationLink(value: level) {
+                    Label(level.isEmpty ? String(localized: "个人知识库") : NotePaths.fileName(level),
+                          systemImage: level.isEmpty ? "books.vertical" : level == file ? "doc.text" : "folder")
+                }
+            }
+            .navigationTitle("文件路径")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
+            }
+            .navigationDestination(for: String.self) { level in
+                let folder = level == file ? NotePaths.parent(file) : level
+                let focus = levels.first { !$0.isEmpty && NotePaths.parent($0) == folder }
+                ScrollViewReader { reader in
+                    List(notes.children(of: folder)) { item in
+                        Group {
+                            if item.isDir {
+                                NavigationLink(value: item.path) { Label(item.name, systemImage: "folder") }
+                            } else if item.isMarkdown {
+                                Button { open(item.path) } label: { Label(item.name, systemImage: "doc.text") }
+                            } else {
+                                ShareLink(item: notes.url(item.path)) { Label(item.name, systemImage: "paperclip") }
+                            }
+                        }
+                        .listRowBackground(item.path == focus ? Color.accentColor.opacity(0.14) : Color.clear)
+                        .id(item.path)
+                    }
+                    .onAppear { if let focus { reader.scrollTo(focus, anchor: .center) } }
+                }
+                .navigationTitle(folder.isEmpty ? String(localized: "个人知识库") : NotePaths.fileName(folder))
+                .navigationBarTitleDisplayMode(.inline)
+            }
+        }
+    }
+}
+
 struct NoteDetailView: View {
     @Environment(\.isDetachedLibraryWindow) private var detached
     @State var path: String
@@ -794,6 +941,7 @@ struct NoteDetailView: View {
     @State private var text = ""
     @State private var loaded = false
     @State private var reading = false
+    @State private var showFilePath = false
     @State private var showBacklinks = false
     @State private var renaming: String?
     @State private var confirmReset = false
@@ -810,16 +958,7 @@ struct NoteDetailView: View {
     @State private var editorActions = WebNoteEditor.Actions()
     @State private var inspirationJob: Task<Void, Never>?
     @State private var scheduling = false
-    @State private var scheduledBody: String?
-    @State private var pendingEvents: [CalendarEventDraft] = []
-    @State private var eventSaved = false
-    @State private var planNotice: String?
-    private struct EventPreview: Identifiable {
-        let id = UUID()
-        let draft: CalendarEventDraft
-        let source: String
-    }
-    @State private var eventPreview: EventPreview?
+    @State private var capture = PlanCapture()
     @State private var reloadToken = 0
     @State private var showHistory = false
     @State private var showLinks = false
@@ -841,7 +980,7 @@ struct NoteDetailView: View {
         let before: String
         let after: String
         let summary: String
-        let anchor: NoteAnchor?
+        let anchor: NoteAnchor
     }
     /// 嵌入的表格里点了「打开表格」：弹出表格页
     @State private var tablePage: TablePage?
@@ -855,6 +994,18 @@ struct NoteDetailView: View {
         let id = UUID()
         let html: String
         let title: String
+    }
+    @Environment(CloudSession.self) private var cloud
+    @State private var consumedPrompt: UUID?
+    @State private var applyingEdit: NoteChange?
+    @State private var pendingEdit: PendingEdit?
+    private struct PendingEdit {
+        let session: UUID
+        let path: String
+        let request: AgentRequest
+        let conversation: UUID
+        let message: UUID
+        let anchor: NoteAnchor
     }
     @State private var agent: AgentRequest?
     /// 宽屏时助理栏交给导航栈外面的 inspector（NoteSidePanelHost）；没有时（别处打开的笔记页）退回放在笔记右边
@@ -892,28 +1043,84 @@ struct NoteDetailView: View {
     /// 点 ✨（选中文字的菜单、键盘上方的工具条，或单独一行写「@ai 指令」回车）：打开助理，记下选区 / 光标，回答写回这里
     /// 和网页一样：点 ✨（anchored）才记下选中的文字或光标位置，回答写回那里；
     /// 从工具栏打开（网页的「打开助理侧栏」）不记位置，结果按页面类型默认（只回答，或用 note_edit 直接改这篇）
-    private func openAgent(_ range: NSRange? = nil, instruction: String? = nil, anchored: Bool = true) {
+    private func openAgent(_ range: NSRange? = nil, instruction: String? = nil, anchored: Bool = true, snapshot: String? = nil) {
         save()
+        let text = snapshot ?? self.text
         let ns = text as NSString
-        let r = NSIntersectionRange(range ?? selection, NSRange(location: 0, length: ns.length))
-        let a: NoteAnchor? = reading || !anchored ? nil : NoteAnchor(doc: text, range: r)
+        let captured = NoteAnchor(doc: text, range: range ?? selection)
+        let r = captured.range
+        if let edit = pendingEdit, edit.path == path, instruction == nil,
+           !anchored || (captured.range == edit.anchor.range && captured.original.utf16.elementsEqual(edit.anchor.original.utf16)) {
+            agent = edit.request
+            return
+        }
+        let a: NoteAnchor? = reading || !anchored ? nil : captured
         agent = AgentRequest(selection: reading || r.length == 0 ? "" : ns.substring(with: r), text: text, prompt: instruction, anchor: a)
     }
 
-    /// 助理的内容写到记下的位置：直接写进笔记，底部提示里可以撤销（笔记也有历史版本）
-    private func answered(_ raw: String, anchor: NoteAnchor?) {
-        save()
-        let doc = text
-        guard let anchor, let at = anchor.resolve(in: doc) else {
-            errorText = String(localized: "找不到当时选中的位置了（那段文字可能被改过），请重新选中再点 ✨")
+    /// 只接收服务器为本次指令标记的完整回答。错过推送时向服务器核实。
+    private func finishEdit(_ edit: PendingEdit) async {
+        let id = edit.conversation
+        var tick = 0
+        var failures = 0
+        while !Task.isCancelled, pendingEdit?.message == edit.message, path == edit.path, notes.library.session == edit.session {
+            let messages = store.conversation(id)?.messages ?? []
+            if let reply = messages.first(where: {
+                $0.noteEditFor == edit.message && $0.role == .assistant && !$0.isNote && !$0.isError && $0.toolCalls.isEmpty
+            }) {
+                pendingEdit = nil
+                answered(reply.text, edit: edit)
+                return
+            }
+            tick += 1
+            if !cloud.isSending(id), tick % (cloud.isRunning(id) ? 32 : 4) == 0 {
+                if let api = cloud.api,
+                   let detail = try? await api.request("GET", "/conversations/" + id.uuidString, as: CloudConversationDetail.self) {
+                    guard !Task.isCancelled, pendingEdit?.message == edit.message, path == edit.path, notes.library.session == edit.session else { return }
+                    failures = 0
+                    if let reply = detail.messages.first(where: {
+                        $0.noteEditFor == edit.message && $0.role == .assistant && !$0.isNote && !$0.isError && $0.toolCalls.isEmpty
+                    }) {
+                        pendingEdit = nil
+                        answered(reply.text, edit: edit)
+                        return
+                    }
+                    if detail.run == nil { break }
+                } else {
+                    failures += 1
+                    if failures >= 3 { break }
+                }
+            }
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+        guard !Task.isCancelled, pendingEdit?.message == edit.message, path == edit.path, notes.library.session == edit.session else { return }
+        pendingEdit = nil
+        errorText = String(localized: "未收到完整的修改结果，笔记未改动")
+    }
+
+    private func answered(_ raw: String, edit: PendingEdit) {
+        let anchor = edit.anchor
+        let doc = anchor.original
+        let at = anchor.range
+        let replacement = NoteAnchor.unwrap(raw)
+        guard !replacement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            errorText = String(localized: "未收到完整的修改结果，笔记未改动")
             return
         }
-        let after = NoteAnchor.place(doc, at: at, text: NoteAnchor.unwrap(raw))
-        guard after != doc else { return }
-        let line = (doc as NSString).substring(to: at.location).components(separatedBy: "\n").count
+        guard !deleted, agent == nil || agent?.id == edit.request.id else {
+            errorText = String(localized: "选区已改变，未自动写入，请查看助理回复")
+            return
+        }
+        let after = NoteAnchor.place(doc, at: at, text: replacement)
+        guard after != doc else {
+            errorText = String(localized: "回答与原文相同，笔记未改动")
+            return
+        }
+        let inserted = (after as NSString).substring(with: NSRange(location: at.location, length: after.utf16.count - doc.utf16.count + at.length))
+        let change = NoteChange(before: doc, after: after, summary: at.length > 0 ? String(localized: "助理替换了选中的 \(at.length) 个字") : String(localized: "助理写到了第 \(anchor.line) 行"), anchor: anchor)
+        applyingEdit = change
         reading = false
-        jump = NoteJump(target: .apply(after), n: (jump?.n ?? 0) + 1)
-        aiEdit = NoteChange(before: doc, after: after, summary: at.length > 0 ? String(localized: "助理替换了选中的 \(at.length) 个字") : String(localized: "助理写到了第 \(line) 行"), anchor: anchor)
+        jump = NoteJump(target: .noteEdit(doc, at, inserted, change.id), n: (jump?.n ?? 0) + 1)
         agent = nil
     }
 
@@ -928,6 +1135,9 @@ struct NoteDetailView: View {
     var body: some View {
         // 拆成两段：整条修饰链太长，编译器在合理时间内推不出类型
         lifecycle(pageWithAgent)
+            .task(id: pendingEdit?.message) {
+                if let edit = pendingEdit { await finishEdit(edit) }
+            }
     }
 
     /// Mac 和 iPad 宽屏：助理在笔记右侧（和网页的助理侧栏一样），笔记照样能看、能改；iPhone 上是从底部弹出的面板
@@ -1000,7 +1210,19 @@ struct NoteDetailView: View {
             }
         } else {
         NoteAgentSheet(path: path, selection: a.selection, text: a.text, initialPrompt: a.prompt, initialOutput: a.output,
-                       jot: a.jot, anchor: a.anchor, onAnswer: a.anchor == nil ? nil : { t in answered(t, anchor: a.anchor) },
+                       jot: a.jot, anchor: a.anchor,
+                       resumeConversation: pendingEdit?.request.id == a.id ? pendingEdit?.conversation : nil,
+                       beginEdit: { conversation, message in
+                           guard let anchor = a.anchor, pendingEdit == nil, applyingEdit == nil, agent?.id == a.id else { return false }
+                           pendingEdit = PendingEdit(session: notes.library.session, path: path, request: a, conversation: conversation, message: message, anchor: anchor)
+                           return true
+                       }, cancelEdit: { id in
+                           if pendingEdit?.request.id == a.id, pendingEdit?.conversation == id { pendingEdit = nil }
+                       }, consumePrompt: {
+                           guard consumedPrompt != a.id else { return false }
+                           consumedPrompt = a.id
+                           return true
+                       },
                        onClose: onClose, flushEdits: flushForCommand)
         }
     }
@@ -1034,7 +1256,13 @@ struct NoteDetailView: View {
                               onOpenWeb: { html, title in webPage = WebPage(html: html, title: title) },
                               onTag: { t in save(); nav.append(.tags(t)) },
                               onSelection: { cursor = $0.location; selection = $0 },
-                              onAI: { r, instruction in openAgent(r, instruction: instruction) },
+                              onAI: { r, instruction, doc in openAgent(r, instruction: instruction, snapshot: doc) },
+                              onEdit: { id, ok in
+                                  guard let change = applyingEdit, change.id == id else { return }
+                                  applyingEdit = nil
+                                  if ok { aiEdit = change }
+                                  else { errorText = String(localized: "选区已改变，未自动写入，请查看助理回复") }
+                              },
                               onJot: { kind, item in if let a = JotAction(rawValue: kind) { jotAction(a, item) } },
                               onSaved: { saved in
                                   lastSaved = saved
@@ -1093,11 +1321,11 @@ struct NoteDetailView: View {
             }
         }
         .task(id: path) { await MeetingStore.shared.refresh() }
-        .background(Color(.systemBackground))
+        .background(Theme.canvas)
         .navigationTitle(NotePaths.baseName(path))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            // 标题和 Claude App 一样：胶囊里上面是页面名，下面小字是上级页面或所在文件夹（代替原来的面包屑）
+            // 副标题可显示逻辑上级，点标题始终查看实际存放路径。
             ToolbarItem(placement: .principal) { titleCapsule }
             if NoteLang.isInspiration(path) {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -1231,21 +1459,7 @@ struct NoteDetailView: View {
                 save()
             }
         }
-        .sheet(item: $eventPreview, onDismiss: {
-            guard eventSaved else { return }
-            eventSaved = false
-            if let next = pendingEvents.first, let body = scheduledBody {
-                eventPreview = EventPreview(draft: next, source: body)
-            }
-        }) { preview in
-            let day = Date(timeIntervalSince1970: (preview.draft.start ?? Date.now.timeIntervalSince1970 * 1000) / 1000)
-            EventEditSheet(store: EventKitService.shared.store, day: day, draft: preview.draft, onSaved: {
-                guard scheduledBody == preview.source, !pendingEvents.isEmpty else { return }
-                pendingEvents.removeFirst()
-                eventSaved = true
-                planNotice = String(localized: "已添加日程")
-            }).ignoresSafeArea()
-        }
+        .modifier(PlanEventSheets(capture: capture))
         .sheet(isPresented: $showOutline) {
             OutlineSheet(text: text) { from in
                 showOutline = false
@@ -1273,12 +1487,12 @@ struct NoteDetailView: View {
         }
         .overlay(alignment: .bottom) { pdfBanner }
         .overlay(alignment: .bottom) {
-            if let planNotice {
+            if let planNotice = capture.notice {
                 Text(planNotice).font(.callout).padding(12).background(.regularMaterial, in: Capsule())
                     .padding().allowsHitTesting(false)
                     .task(id: planNotice) {
                         try? await Task.sleep(for: .seconds(3))
-                        if !Task.isCancelled { self.planNotice = nil }
+                        if !Task.isCancelled { capture.notice = nil }
                     }
             }
         }
@@ -1314,6 +1528,11 @@ struct NoteDetailView: View {
             openWritingTemplate()
         }
         .onChange(of: switchTo) { _, p in if let p { switchNote(to: p) } }
+        // 阅读状态按笔记记着（这次打开 App 期间）：切到别的页面再回来，这一页会重建，不能又变回编辑
+        .onChange(of: reading) { _, on in
+            guard !detached else { return }
+            if on { notes.pendingReading.insert(path) } else { notes.pendingReading.remove(path) }
+        }
         .onChange(of: text) { scheduleSave() }
         // 同步改写了这篇（别处的修改、合并结果）：没有未保存的修改时重新载入；
         // 有还没保存的修改时按行合并（合不了就先留着编辑器里的，不覆盖正在写的内容）
@@ -1329,11 +1548,7 @@ struct NoteDetailView: View {
         // 移动、重命名后侧栏跟着高亮新路径
         .onChange(of: path) { old, new in
             stopInspirationJob()
-            scheduledBody = nil
-            pendingEvents = []
-            eventSaved = false
-            planNotice = nil
-            eventPreview = nil
+            capture = PlanCapture()
             if !detached && notes.visiblePath == old { notes.visiblePath = new }
         }
         .onDisappear {
@@ -1391,29 +1606,14 @@ struct NoteDetailView: View {
                     errorText = String(localized: "请先输入内容"); return
                 }
                 if case .schedule = action {
-                    if body != scheduledBody {
-                        guard let api = notes.cloudAPI else { throw CloudError.notConfigured }
-                        let plan = try await CalendarEventDraft.inspirationPlan(api: api, store: EventKitService.shared.store, text: body)
-                        guard !Task.isCancelled, session == notes.library.session, path == original else { return }
+                    try await capture.schedule(body, notes: notes, settings: NoteTemplates.settings(store.settings)) {
+                        guard path == original else { return false }
                         guard !editor.isDictating, try await editor.flushEdits(), text == source else {
                             if !Task.isCancelled { errorText = String(localized: "原文有改动，请重新添加") }
-                            return
+                            return false
                         }
-                        guard !Task.isCancelled, session == notes.library.session, path == original else { return }
-                        if !plan.tasks.isEmpty {
-                            try await notes.addPlannedTasks(plan.tasks, NoteTemplates.settings(store.settings))
-                            guard !Task.isCancelled, session == notes.library.session, path == original else { return }
-                            planNotice = plan.tasks.count == 1 ? String(localized: "已添加待办") + " · " + plan.tasks[0].text
-                                : String(localized: "已添加 \(plan.tasks.count) 条待办")
-                        }
-                        scheduledBody = body
-                        pendingEvents = plan.events
-                        if pendingEvents.isEmpty { return }
+                        return path == original
                     }
-                    guard let draft = pendingEvents.first else { planNotice = String(localized: "已添加到计划"); return }
-                    _ = try await EventKitService.shared.events()
-                    guard !Task.isCancelled, session == notes.library.session, path == original else { return }
-                    eventPreview = EventPreview(draft: draft, source: body)
                     return
                 }
                 guard case .translate(let target) = action else { return }
@@ -1441,6 +1641,7 @@ struct NoteDetailView: View {
     /// 打开时要跳到的位置（搜索结果、链接、光标）
     private func takePending() {
         guard !detached else { return }
+        if notes.pendingReading.contains(path) { reading = true }
         if let sub = notes.pendingJump.removeValue(forKey: path) {
             reading = false
             jump = NoteJump(target: .sub(sub), n: (jump?.n ?? 0) + 1)
@@ -1473,6 +1674,8 @@ struct NoteDetailView: View {
             jump = nil
             // 上一篇的弹框、提示、助理面板、待确认的改动都不能带到新的一篇上
             agent = nil
+            pendingEdit = nil
+            applyingEdit = nil
             aiEdit = nil
             errorText = nil
             pdfNotice = nil
@@ -1546,7 +1749,7 @@ struct NoteDetailView: View {
     /// 复制全文：不含开头的属性块
     private func copyAll() {
         let body = (text as NSString).substring(from: min(NotePaths.bodyStart(text), (text as NSString).length))
-        UIPasteboard.general.string = String(body.drop(while: \.isWhitespace))
+        notes.copyDocument(String(body.drop(while: \.isWhitespace)), path: path)
         UINotificationFeedbackGenerator().notificationOccurred(.success)
     }
 
@@ -1614,7 +1817,20 @@ struct NoteDetailView: View {
         return NotePaths.parent(path)
     }
 
-    private var titleCapsule: some View { TitleCapsule(title: NotePaths.baseName(path), subtitle: subtitle) }
+    private var titleCapsule: some View {
+        Button { showFilePath = true } label: {
+            TitleCapsule(title: NotePaths.baseName(path), subtitle: subtitle, showsPath: true)
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("文件路径")
+        .help(path)
+        .sheet(isPresented: $showFilePath) {
+            NotePathSheet(file: path) { target in
+                showFilePath = false
+                if target != path { save(); nav.append(.note(target)) }
+            }
+        }
+    }
 
     /// 这篇笔记最近一次在服务器上的导出
     private var pdfJob: PdfExport? {
@@ -1673,7 +1889,7 @@ struct NoteDetailView: View {
                     .accessibilityLabel(String(localized: "关闭"))
             }
             .padding(.horizontal, 16).padding(.vertical, 12)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Theme.Radius.xl))
             .padding(.horizontal, 16).padding(.bottom, 12)
             .transition(.move(edge: .bottom).combined(with: .opacity))
         } else if let e = aiEdit {
@@ -1683,12 +1899,13 @@ struct NoteDetailView: View {
                 Button("撤销") {
                     aiEdit = nil
                     // 之后又改过的不动（用编辑器的撤销或历史版本）
-                    guard text == e.after else { return }
-                    jump = NoteJump(target: .apply(e.before), n: (jump?.n ?? 0) + 1)
+                    let original = e.anchor.range
+                    let range = NSRange(location: original.location, length: e.after.utf16.count - e.before.utf16.count + original.length)
+                    jump = NoteJump(target: .noteEdit(e.after, range, e.anchor.text, e.id), n: (jump?.n ?? 0) + 1)
                 }.bold()
             }
             .padding(.horizontal, 16).padding(.vertical, 12)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Theme.Radius.xl))
             .padding(.horizontal, 16).padding(.bottom, 12)
             .transition(.move(edge: .bottom).combined(with: .opacity))
             .task(id: e.id) {
@@ -1699,7 +1916,7 @@ struct NoteDetailView: View {
             Text(pdfNotice)
                 .appFont(.subheadline)
                 .padding(.horizontal, 16).padding(.vertical, 12)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Theme.Radius.xl))
                 .padding(.horizontal, 16).padding(.bottom, 12)
                 .onTapGesture { self.pdfNotice = nil }
                 .task(id: pdfNotice) {
@@ -1729,7 +1946,7 @@ struct NoteDetailView: View {
             } catch {
                 // 离线或服务器没有沙盒：退回手机上排版
             }
-            exportLocally()
+            await exportLocally()
         }
     }
 
@@ -1743,8 +1960,18 @@ struct NoteDetailView: View {
     }
 
     /// 在手机上排版（很快，不用后台任务）
-    private func exportLocally() {
-        do { deliverPDF(try NotePDF.make(path: path, text: text, notes: notes, brand: store.settings.brand)) }
+    private func exportLocally() async {
+        let api = CloudBridge.api, settings = store.settings
+        let exportPath = path, exportText = text
+        do {
+            let source = try await NoteBrandExport.resolve(settings, api: api)
+            try Task.checkCancellation()
+            // 读取期间切换账号、模板或文档时丢弃结果，不把旧账号的品牌交给新页面。
+            guard CloudBridge.api?.base == api?.base, CloudBridge.api?.token == api?.token,
+                  store.settings == settings, path == exportPath else { return }
+            deliverPDF(try NotePDF.make(path: exportPath, text: exportText, notes: notes,
+                                       brand: source.brand, logo: source.logo))
+        } catch is CancellationError { }
         catch { errorText = String(localized: "导出 PDF 失败：\(error.localizedDescription)") }
     }
 
@@ -1902,7 +2129,7 @@ struct NoteDetailView: View {
             do {
                 guard let data = try await item.loadTransferable(type: Data.self) else { return }
                 let jpeg = UIImage(data: data)?.jpegData(compressionQuality: 0.85) ?? data
-                let name = try notes.saveAttachment(jpeg, preferredName: "\(notes.lang == .en ? "Image" : "图片") \(Date().formatted(.dateTime.year().month().day().hour().minute())).jpg")
+                let name = try notes.saveAttachment(jpeg, preferredName: "\(notes.lang == .en ? "Image" : "图片") \(Date().formatted(.dateTime.year().month().day().hour().minute())).jpg", document: path)
                 // 插在光标处（编辑器里插入，可以撤销）
                 reading = false
                 jump = NoteJump(target: .insert("![[\(name)]]\n"), n: (jump?.n ?? 0) + 1)
@@ -2054,12 +2281,16 @@ struct BacklinksSheet: View {
     let path: String
     var onOpen: (String) -> Void
     @Environment(NotesStore.self) private var notes
+    /// 后台查出来的结果；nil 是还在查
+    @State private var found: [NotesStore.Backlink]?
 
     var body: some View {
         NavigationStack {
-            let links = notes.backlinks(to: path)
+            let links = found ?? []
             List {
-                if links.isEmpty {
+                if found == nil {
+                    ProgressView().frame(maxWidth: .infinity)
+                } else if links.isEmpty {
                     Text(path.lowercased().hasSuffix(".md")
                          ? String(localized: "还没有其他笔记链接到这里。在别的笔记里写 [[\(NotePaths.baseName(path))]] 就会出现在这里。")
                          : String(localized: "还没有笔记引用这个附件。在笔记里写 [[\((path as NSString).lastPathComponent)]] 或 ![[\((path as NSString).lastPathComponent)]] 就会出现在这里。"))
@@ -2076,6 +2307,7 @@ struct BacklinksSheet: View {
             }
             .navigationTitle("反向链接")
             .navigationBarTitleDisplayMode(.inline)
+            .task(id: path) { found = await notes.backlinks(to: path) }
         }
     }
 }
@@ -2449,7 +2681,7 @@ struct ConflictCopiesBar: View {
                                 }
                             }
                             .appFont(.footnote).frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(8).background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
+                            .padding(8).background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: Theme.Radius.md))
                         }
                     }
                 }

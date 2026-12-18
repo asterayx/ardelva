@@ -1,12 +1,16 @@
 import { parallelResults } from "./parallel";
 // fetch_webpage：本机提取 / Jina Reader / Firecrawl v2 / Tavily Extract（对应 iOS WebExtractClient）
-import { Schema, ToolError, argNumber, argString, type AgentToolDef, type ToolContext } from "../tool";
+import { Schema, ToolError, argString, type AgentToolDef, type ToolContext } from "../tool";
+import { preparePages, readDocument, pageRangeParams, searchParams } from "./document";
+import type { DocumentData } from "../attach/document";
+import { pageParams } from "./pagination";
 import { MAX_ATTACHMENT_BYTES, pdfText, type AttachmentDeps } from "../attach";
 import { withApiLabel } from "../apilog";
 import type { ServiceConfig, UserConfig } from "../types";
+import { baseURL, htmlToMarkdown } from "./htmlmd";
 import { applyHeaderLines, baseOf, doFetch, readCapped, fetchSignal, getSecret, htmlToText, pickService, sendJSON, servicesOf } from "./util";
 
-export interface Page { title?: string; content: string; source: string }
+export interface Page { title?: string; content: string; source: string; document?: DocumentData; pdfBytes?: Uint8Array }
 
 type DocDeps = Pick<AttachmentDeps, "sandbox" | "recordSandbox" | "newId">;
 
@@ -67,7 +71,10 @@ export async function localExtract(url: URL, signal?: AbortSignal, docs?: DocDep
   if (!(ctype === "" || ctype.includes("html") || ctype.includes("xml"))) {
     return { content: html, source: "本机" };
   }
-  return { title: htmlTitle(html), content: htmlToText(mainHTML(html)), source: "本机" };
+  // 转成 Markdown：标题层级、列表、代码块、表格、图片（补成完整地址）都留着，翻译、总结时排版和插图才不会丢
+  let page = url;
+  try { if (resp.url) page = new URL(resp.url); } catch { /* 用请求的地址 */ }
+  return { title: htmlTitle(html), content: htmlToMarkdown(mainHTML(html), baseURL(html, page)), source: "本机" };
 }
 
 const isPDF = (d: Uint8Array) => d.length > 4 && d[0] === 0x25 && d[1] === 0x50 && d[2] === 0x44 && d[3] === 0x46; // %PDF
@@ -78,7 +85,7 @@ async function pdfPage(url: URL, data: Uint8Array, docs?: DocDeps): Promise<Page
   try {
     const doc = await pdfText(data, docs ?? noBox);
     const name = decodeURIComponent(url.pathname.split("/").pop() || "") || undefined;
-    return { title: name, content: doc.text || "[PDF 里没有文字]", source: `本机解析 PDF · ${doc.pages} 页${doc.ocrPages ? ` · ${doc.ocrPages} 页 OCR` : ""}` };
+    return { title: name, document: doc.document, pdfBytes: doc.document.pending.length && docs ? data : undefined, content: doc.text || "[PDF 里没有文字]", source: `本机解析 PDF · ${doc.pages} 页${doc.ocrPages ? ` · ${doc.ocrPages} 页 OCR` : ""}` };
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     throw new ToolError(/password/i.test(msg) ? "PDF 有密码保护，无法读取" : `无法解析 PDF：${msg}`);
@@ -156,9 +163,6 @@ async function tavily(url: URL, cfg: ServiceConfig, key: string, signal?: AbortS
   throw new ToolError(`Tavily 提取失败：${typeof failed === "string" ? failed : JSON.stringify(obj)}`);
 }
 
-/// 一次最多返回多少字（运行器对工具结果的总上限是 20000 字，留出标题行的位置）
-export const PAGE_CHUNK = 18_000;
-
 /// 读过的网页 / PDF 在内存里留一会儿，往后翻页时不用重新下载和解析（按用户隔离；Durable Object 重启后清空）
 const CACHE_TTL = 30 * 60_000;
 const CACHE_MAX = 12;
@@ -171,35 +175,30 @@ async function cachedPage(key: string, load: () => Promise<Page>): Promise<Page>
   if (hit) return hit.page;
   const page = await load();
   pageCache.set(key, { page, at: now });
-  while (pageCache.size > CACHE_MAX) pageCache.delete(pageCache.keys().next().value!);
-  return page;
-}
-
-/// 从 offset 开始取一段；尽量在换行处断开。返回正文和结尾提示
-export function pageSlice(content: string, offset: number, limit: number): string {
-  const total = content.length;
-  const start = Math.min(Math.max(0, Math.trunc(offset)), total);
-  let end = Math.min(total, start + limit);
-  if (end < total) {
-    const nl = content.lastIndexOf("\n", end);
-    if (nl > start + limit * 0.6) end = nl + 1;
+  // 有待识别页的 PDF 还会留原文件。按大小和数量同时淘汰，避免多个大文件占满 Worker。
+  const size = (p: Page) => p.content.length * (p.document ? 4 : 2) + (p.pdfBytes?.byteLength ?? 0);
+  let bytes = 0;
+  for (const v of pageCache.values()) bytes += size(v.page);
+  for (const [k, v] of pageCache) {
+    if (pageCache.size <= CACHE_MAX && bytes <= 32 * 1024 * 1024) break;
+    bytes -= size(v.page);
+    pageCache.delete(k);
   }
-  const head = start > 0 || end < total ? `（全文 ${total} 字，这一段是第 ${start}–${end} 字）\n` : "";
-  const tail = end < total ? `\n…[后面还有 ${total - end} 字没读，需要时用 offset=${end} 继续读]` : start > 0 ? "\n[已读到结尾]" : "";
-  return head + "\n" + content.slice(start, end) + tail;
+  return page;
 }
 
 export function webTool(config: UserConfig): AgentToolDef {
   const names = servicesOf(config, "extract").map((s) => s.name);
   const props: Record<string, unknown> = {
     url: Schema.string("完整的 http(s) 地址"),
-    offset: Schema.number("从全文的第几个字开始读，默认 0。内容较长时结果末尾会给出下一段的 offset"),
-    max_chars: Schema.number(`这一段最多返回多少字，默认也是上限 ${PAGE_CHUNK}`),
+    ...pageParams,
+    ...pageRangeParams,
+    ...searchParams,
   };
   if (names.length > 1) props.engine = Schema.enumString(names, "使用哪个提取服务，默认用当前选中的；某个服务失败时可以换一个再试");
   return {
     name: "fetch_webpage",
-    description: "读取网页或网上 PDF 的正文，返回 Markdown/纯文本（PDF 按页标出页码，扫描页自动 OCR）。内容长时分段返回：要读完整原文，按结果末尾给出的 offset 接着读，不要只凭开头下结论。",
+    description: "读取网页或网上 PDF 的正文，返回 Markdown/纯文本（PDF 按页标出页码，扫描页自动 OCR）。可用 query 搜索关键词，用 pages 指定 PDF 页码。内容长时保持查询条件不变，按结果末尾给出的 offset 接着读，不要只凭开头下结论。",
     schema: Schema.object(props, ["url"]),
     where: "server",
     untrusted: true,
@@ -213,16 +212,25 @@ export function webTool(config: UserConfig): AgentToolDef {
         throw new ToolError("需要有效的 http(s) url");
       }
       const engine = argString(args, "engine");
-      const page = await readWebPage(url,config,ctx,engine);
-      const limit = Math.max(1000, Math.min(Math.trunc(argNumber(args, "max_chars") ?? PAGE_CHUNK), PAGE_CHUNK));
+      const page = await loadWebPage(url, config, ctx, engine);
+      if (page.document && page.pdfBytes) {
+        await preparePages(page.document, args, async () => page.pdfBytes!, ctx.docDeps?.());
+        if (page.document.kind === "pdf" && !page.document.pending.length) page.pdfBytes = undefined;
+      }
       let out = `来源：${url.toString()}（${page.source}）\n`;
       if (page.title) out += `标题：${page.title}\n`;
-      return { text: out + pageSlice(page.content, argNumber(args, "offset") ?? 0, limit) };
+      return { text: readDocument(out, page.document ?? page.content, args) };
     },
   };
 }
 
-export async function readWebPage(url:URL, config:UserConfig, ctx:Pick<ToolContext,"userId"|"signal"|"secret"|"docDeps">, engine?:string):Promise<Page> {
+// 网页导入和团队写作接口只返回文本，分页缓存和 PDF 原件留在服务端。
+export async function readWebPage(url: URL, config: UserConfig, ctx: Pick<ToolContext, "userId" | "signal" | "secret" | "docDeps">, engine?: string) {
+  const { title, content, source } = await loadWebPage(url, config, ctx, engine);
+  return { title, content, source };
+}
+
+async function loadWebPage(url: URL, config: UserConfig, ctx: Pick<ToolContext, "userId" | "signal" | "secret" | "docDeps">, engine?: string): Promise<Page> {
   const cfg = pickService(config, "extract", engine);
   const backup = !engine && cfg?.kind === "parallelExtract" && !url.pathname.toLowerCase().endsWith(".pdf")
     ? servicesOf(config, "extract").find((s) => s.kind === "jinaReader" && s.managedBy?.id === cfg.managedBy?.id) : undefined;

@@ -80,7 +80,7 @@ export class PcmCapture {
 }
 
 export type StreamEvent =
-  | { type: "ready"; chunkMs?: number; mode?: string }
+  | { type: "ready"; opus?: boolean; chunkMs?: number; mode?: string }
   | { type: "delta"; text: string }
   /// 第 sentence 句（从 0 数）现在的全文：覆盖显示（识别服务会回头改字、改标点）。开头发了 hello {partial:true} 才有
   | { type: "partial"; sentence: number; text: string }

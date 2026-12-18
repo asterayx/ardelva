@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Square } from "lucide-react";
 import { writingSettings } from "../../src/notes/writing";
 import { splitFrontmatterBlock } from "../../src/notes/properties";
 import { Composition, saveEditions } from "../lib/composeRun";
 import type { Bundle, Turn } from "../lib/compose";
 import { AgentFrame } from "./AgentFrame";
+import { Markdown } from "../markdown/Markdown";
 import "./writing.css";
 
 const modes = {
@@ -15,6 +16,8 @@ const modes = {
 };
 
 type Props = {
+  /// 文档的固定身份（个人笔记的 note.id、团队文档的 id）：任务按它找回，改名、移动后还在，同一路径的新文档拿不到旧任务
+  id:string;
   path:string;
   settings:NonNullable<ReturnType<typeof writingSettings>>;
   team?:{base:string;id:string;path:string;rev:number;canCreate:boolean};
@@ -25,24 +28,69 @@ type Props = {
   native?:boolean;
 };
 
-export function WritingAssistant({path,settings,team,current,apply,close,standard,native}:Props){
+// 一次写作流程（读网页、逐段翻译、分章写作……）要跑好几分钟，由网页一步步向服务器要结果。
+// 流程和已经得到的内容放在这里（按文档各一份，只在内存里），不跟着面板走：
+// 中途去看别的笔记、对话，流程接着跑，回来时进度或结果还在。关掉面板、刷新页面才会丢。
+// 什么时候放掉：关掉面板；离开时还没开始或者已经写入文档；文档被删除（pruneWriting）。
+type Session={scope:string;doc:string;job:Composition|null;snapshot:string;rev?:number;values:Record<string,unknown>;listeners:Set<()=>void>};
+const sessions=new Map<string,Session>();
+const PERSONAL="personal";
+
+/// 个人库里已经不在的文档（删除了）：停掉它的流程，放掉内容
+export function pruneWriting(alive:(id:string)=>boolean){
+  for(const [key,s] of sessions)if(s.scope===PERSONAL&&!alive(s.doc)){s.job?.cancel();sessions.delete(key);}
+}
+function useField<T>(s:Session,name:string,initial:T):[T,(v:T|((old:T)=>T))=>void]{
+  if(!(name in s.values))s.values[name]=initial;
+  const value=useSyncExternalStore(cb=>{s.listeners.add(cb);return ()=>{s.listeners.delete(cb);};},()=>s.values[name] as T);
+  const set=useCallback((v:T|((old:T)=>T))=>{
+    s.values[name]=typeof v==="function"?(v as (old:T)=>T)(s.values[name] as T):v;
+    for(const f of [...s.listeners])f();
+  },[s,name]);
+  return [value,set];
+}
+
+export function WritingAssistant({id,path,settings,team,current,apply,close,standard,native}:Props){
   const {mode}=settings;
   const [name,hint,action]=modes[mode];
-  const [input,edit]=useState(settings.prompt), [files,choose]=useState<File[]>([]);
-  const [turns,remember]=useState<Turn[]>([]), [count,chapters]=useState(6), [min,words]=useState(300);
-  const [busy,wait]=useState(false),[progress,report]=useState(""),[error,fail]=useState("");
-  const [result,preview]=useState<Bundle>(),[saved,mark]=useState(false);
-  const [index,select]=useState(0),[partial,stream]=useState("");
-  const job=useRef<Composition|null>(null), snapshot=useRef(""), active=useRef(true);
-  useEffect(()=>{job.current?.cancel();job.current=null;},[team?.rev]);
+  const scope=team?.base??PERSONAL;
+  const key=[scope,id,mode].join("\n");
+  const [session]=useState(()=>{
+    let s=sessions.get(key);
+    if(!s)sessions.set(key,s={scope,doc:id,job:null,snapshot:"",rev:team?.rev,values:{},listeners:new Set()});
+    return s;
+  });
+  const [input,edit]=useField(session,"input",settings.prompt), [files,choose]=useField<File[]>(session,"files",[]);
+  const [turns,remember]=useField<Turn[]>(session,"turns",[]), [count,chapters]=useField(session,"count",6), [min,words]=useField(session,"min",300);
+  const [busy,wait]=useField(session,"busy",false),[progress,report]=useField(session,"progress",""),[error,fail]=useField(session,"error","");
+  const [result,preview]=useField<Bundle|undefined>(session,"result",undefined),[saved,mark]=useField(session,"saved",false);
+  const [index,select]=useField(session,"index",0),[partial,stream]=useField(session,"partial","");
+  const job={get current(){return session.job;},set current(v:Composition|null){session.job=v;}};
+  const snapshot={get current(){return session.snapshot;},set current(v:string){session.snapshot=v;}};
+  const active=useRef(true);
+  useEffect(()=>{
+    if(session.rev===team?.rev)return;
+    session.rev=team?.rev;job.current?.cancel();job.current=null;
+  },[team?.rev]);
   const log=useRef<HTMLDivElement>(null);
-  useEffect(()=>{active.current=true;return ()=>{active.current=false;job.current?.cancel();};},[]);
+  useEffect(()=>{
+    active.current=true;
+    return ()=>{
+      active.current=false;
+      // 什么都没开始的、已经写入文档的不用留着
+      const v=session.values;
+      if(v.saved&&!v.busy&&sessions.get(key)===session)sessions.delete(key);
+      else if(!v.busy&&!v.result&&!(v.turns as Turn[]).length&&!v.input&&!(v.files as File[]).length&&sessions.get(key)===session)sessions.delete(key);
+    };
+  },[]);
   useEffect(()=>{
     if(log.current)log.current.scrollTop=result?0:log.current.scrollHeight;
   },[turns,result,index]);
   const leave=(fn:()=>void)=>{
     if(!saved&&(busy||result||turns.length)&&!confirm("关闭后将丢弃未写入的内容，继续吗？"))return;
-    job.current?.cancel();fn();
+    job.current?.cancel();
+    if(sessions.get(key)===session)sessions.delete(key);
+    fn();
   };
   async function run(chat=false){
     if(busy)return;
@@ -94,7 +142,7 @@ export function WritingAssistant({path,settings,team,current,apply,close,standar
         {result.docs[index].body.split(/(!\[[^\n]*?\]\(figures\/[\w-]+\.svg\))/g).map((part,i)=>{
           const file=/^!\[([^\n]*)\]\(figures\/([\w-]+\.svg)\)$/.exec(part);
           const figure=file&&result.figures.find(f=>f.name===file[2]);
-          return figure?<img key={i} loading="lazy" alt={file![1]} src={"data:image/svg+xml;charset=utf-8,"+encodeURIComponent(figure.body)}/>:<span key={i}>{part}</span>;
+          return figure?<img key={i} loading="lazy" alt={file![1]} src={"data:image/svg+xml;charset=utf-8,"+encodeURIComponent(figure.body)}/>:<Markdown key={i} text={part}/>;
         })}
       </>}
     </div>

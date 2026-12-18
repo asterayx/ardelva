@@ -5,7 +5,7 @@ import {Spaces} from "../src/org/spaces";
 import {withNoteIcon} from "../src/notes/icons";
 function setup(){
   const db=fakeSql();
-  db.exec(`CREATE TABLE members(user_id TEXT PRIMARY KEY,name TEXT,status TEXT); CREATE TABLE groups(id TEXT PRIMARY KEY); CREATE TABLE group_members(user_id TEXT,group_id TEXT);`);
+  db.exec(`CREATE TABLE members(user_id TEXT PRIMARY KEY,name TEXT,status TEXT); CREATE TABLE groups(id TEXT PRIMARY KEY,name TEXT); CREATE TABLE group_members(user_id TEXT,group_id TEXT);`);
   db.exec("INSERT INTO members VALUES('owner','所有者','active'),('reader','读者','active'),('outsider','其他成员','active')");
   const spaces=new Spaces(db,()=>{},true);
   db.exec("INSERT INTO spaces VALUES('room','工作区','owner',0,1)");
@@ -64,4 +64,37 @@ test("万条讨论按 50 条翻页，跨页引用保留，翻页时复查权限"
   assert.equal(second.text,undefined);
   db.exec("DELETE FROM space_grants WHERE subject='u:reader'");
   assert.throws(()=>call("reader","GET","detail/"+id,next),{status:404});
+});
+
+test("附件按文档目录命名，继承权限，旧链接按当前可见版本归组",()=>{
+  const {db,spaces,call,id}=setup();
+  db.exec("CREATE TABLE IF NOT EXISTS pending_space_files(id TEXT PRIMARY KEY, created INTEGER)");
+  const add=(key:string,title:string,source?:string)=>spaces.run("owner","POST",["spaces","room","create"],
+    {kind:"file",title,attachmentSource:source},false,false,false,{id:key,size:3}) as {title:string};
+  add("legacy","old.png");
+  assert.equal(add("logo","logo.png",id).title,"项目/logo.png");
+  assert.equal(add("copy","logo.png",id).title,"项目/logo (2).png");
+  assert.throws(()=>add("bad","other/logo.png",id));
+  const text="![[old.png]] [[项目/logo.png|图标]] ![[old.png]] `[[项目/logo (2).png]]`";
+  call("owner","POST","save/"+id,{rev:1,text});
+  const list=(user:string)=>call(user,"GET","",{page:true}).items;
+  assert.deepEqual(list("reader").find((i:any)=>i.id===id).attachmentIds,["legacy","logo"]);
+  assert.deepEqual(list("reader").find((i:any)=>i.id===id).ownedAttachmentIds.sort(),["copy","logo"]);
+  assert.equal(list("reader").find((i:any)=>i.id==="logo").attachmentSource,undefined);
+  const linked=call("owner","POST","create",{kind:"note",title:"链接",text:"[[项目/logo.png]]"});
+  assert.equal(list("reader").find((i:any)=>i.id===linked.id).ownedAttachmentIds,undefined);
+  db.exec("INSERT INTO document_access VALUES('logo',1,0)");
+  assert.deepEqual(list("reader").find((i:any)=>i.id===id).ownedAttachmentIds,["copy"]);
+  assert.deepEqual(list("reader").find((i:any)=>i.id===id).attachmentIds,["legacy"]);
+  db.exec("INSERT INTO document_access VALUES(?,1,0)",id);
+  add("restricted","restricted.txt",id);
+  assert.ok(!list("reader").some((i:any)=>i.id==="restricted"));
+  assert.throws(()=>call("reader","POST","delete/legacy",{rev:1,onlyIfUnused:true}),{status:403});
+  assert.equal(call("owner","POST","delete/legacy",{rev:1,onlyIfUnused:true}).retained,true);
+  call("owner","POST","save/"+id,{rev:2,text:"已移除"});
+  const other=call("owner","POST","create",{kind:"note",title:"另一篇",text:"![图](old.png)"});
+  assert.equal(call("owner","POST","delete/legacy",{rev:1,onlyIfUnused:true}).retained,true);
+  call("owner","POST","save/"+other.id,{rev:1,text:"[示例](https://example.org/old.png)"});
+  call("owner","POST","delete/legacy",{rev:1,onlyIfUnused:true});
+  assert.ok(list("owner").find((i:any)=>i.id==="legacy").deleted);
 });

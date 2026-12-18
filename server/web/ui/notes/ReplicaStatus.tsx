@@ -1,15 +1,24 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import RecoveryDialog from "./RecoveryDialog";
-import { CloudCheck, CloudUpload, RefreshCw, CloudAlert } from "lucide-react";
+import { CloudCheck, CloudUpload, CloudSync, CloudAlert } from "lucide-react";
 import { backupDevice, conflictData, synchronize, useReplica } from "../../lib/personalSync";
+import { useNotes } from "../../lib/notes";
 import { lang } from "../../lib/i18n";
 
-export default function ReplicaStatus() {
-  const {phase, error, conflicts, last, pendingItems, recovery, copy}=useReplica();
+export default function ReplicaStatus({ indicator = false }: { indicator?: boolean }) {
+  const loaded=useNotes(s=>s.loaded);
+  const {phase, stage, received, error, conflicts, last, pendingItems, recovery, copy}=useReplica();
   const [manage,setManage]=useState(false);
+  const waiting=!indicator && phase==="syncing" && (stage==="lock" || stage==="writer");
+  const [slowLock,setSlowLock]=useState(false);
+  useEffect(()=>{
+    if (!waiting) { setSlowLock(false); return; }
+    const timer=window.setTimeout(()=>setSlowLock(true),2500);
+    return ()=>window.clearTimeout(timer);
+  },[waiting]);
   const en=lang==="en";
   const migration=phase==="migration", deletion=phase==="deletion";
-  const Icon=phase==="synced"?CloudCheck:phase==="syncing"?RefreshCw:phase==="failed"?CloudAlert:CloudUpload;
+  const Icon=phase==="synced"?CloudCheck:phase==="syncing"?CloudSync:phase==="failed"?CloudAlert:CloudUpload;
   const text={
     synced:en?"Synced":"已同步",pending:en?"Saved on device":"已存至本机",
     syncing:en?"Syncing…":"正在同步…",failed:en?"Retry sync":"同步失败，重试",
@@ -31,9 +40,36 @@ export default function ReplicaStatus() {
     setTimeout(()=>URL.revokeObjectURL(link.href),1000);
     } catch(e) {window.alert(String(e));}
   }
+  if (indicator) {
+    const label = pendingItems && phase !== "synced" ? text + " (" + pendingItems + ")" : text;
+    const hint = phase === "synced" ? (en ? "Sync now" : "立即同步") : error;
+    const title = [label, hint, last && new Date(last).toLocaleString()].filter(Boolean).join(" · ");
+    return <button type="button" className="replica-indicator" data-phase={phase}
+      disabled={phase === "syncing"} onClick={run} title={title} aria-label={title}>
+      <Icon size={18} strokeWidth={2.2} aria-hidden />
+    </button>;
+  }
+  if (waiting && slowLock) return <div className="hint" role="status" data-stage={stage}>
+    {en ? "Syncing in the background…" : "正在后台同步…"}
+  </div>;
+  if (!loaded && phase==="syncing") {
+    const status = {
+      lock: en ? "Preparing to sync" : "正在准备同步",
+      engine: en ? "Starting the local database" : "正在启动本机数据库",
+      local: en ? "Reading local library" : "正在读取本机资料",
+      manifest: en ? "Fetching the file list" : "正在获取云端文件清单",
+      file: en ? "Syncing files" : "正在同步文件",
+      tables: en ? "Syncing tables" : "正在同步表格",
+      writer: en ? "Waiting to save on this device" : "正在等待写入本机资料",
+      commit: en ? "Saving on this device" : "正在保存到本机",
+    }[stage];
+    return <div className="hint" data-stage={stage}>{status}
+      {received > 0 && <div>{en ? `Received ${received} files` : `已接收 ${received} 个文件`}</div>}
+    </div>;
+  }
+  if (!migration && !deletion && !recovery && !conflicts && !copy && !manage) return null;
   return <div className="replica-status">
-    <button type="button" className="btn ghost sm" disabled={phase==="syncing"} onClick={run}
-      title={error || (last?new Date(last).toLocaleString():text)}><Icon size={14}/>{text}{pendingItems>0 && !migration && phase!=="synced" ? " ("+pendingItems+")" : ""}</button>
+    {(migration || deletion) && <button type="button" className="btn ghost sm" onClick={run} title={error || text}>{text}</button>}
     {manage && <RecoveryDialog close={()=>setManage(false)}/>}
     {(recovery>0 || conflicts>0) && <button className="btn sm ghost" onClick={()=>setManage(true)}>
       {en?"Local recovery":"本机恢复稿"} ({recovery+conflicts})</button>}

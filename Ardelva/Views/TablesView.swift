@@ -16,6 +16,8 @@ struct TablesView: View {
     @State private var exported: ExportedFile?
     @State private var errorText: String?
     /// 表格页里点了 ✨：打开助理面板（带上这张表）
+    private struct SharedView: Identifiable { let id: String }
+    @State private var sharedView: SharedView?
     @State private var agent: TableAgentTarget?
 
     struct ExportedFile: Identifiable {
@@ -24,7 +26,8 @@ struct TablesView: View {
     }
 
     var body: some View {
-        TablesWebView(start: start, onNav: open, onDownload: download, onAgent: { agent = $0 })
+        TablesWebView(start: start, onNav: open, onDownload: download, onAgent: { agent = $0 }, onShare: { sharedView = SharedView(id: $0) })
+            .sheet(item: $sharedView) { ShareLinksSheet(kind: "table", source: $0.id) }
             .sheet(item: $exported) { ShareFileSheet(url: $0.url) }
             .sheet(item: $agent) { TableAgentSheet(target: $0) }
             .alert(String(localized: "导出失败"), isPresented: Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })) {
@@ -34,6 +37,13 @@ struct TablesView: View {
 
     /// 表格页以外的地方：关联的笔记（/notes/<服务器上的 id>）
     private func open(_ href: String) {
+        if href == "/notes?tab=tables" {
+            notes.library.tab = "tables"
+            notes.showRoot = true
+            store.selectedTab = .notes
+            onLeave()
+            return
+        }
         guard href.hasPrefix("/notes/") else { return }
         let id = String(href.dropFirst("/notes/".count)).removingPercentEncoding ?? ""
         guard let path = notes.path(forServerId: id) else {
@@ -60,6 +70,7 @@ struct TablesWebView: UIViewRepresentable {
     var onNav: (String) -> Void
     var onDownload: (String, String) -> Void
     var onAgent: (TableAgentTarget) -> Void = { _ in }
+    var onShare: (String) -> Void = { _ in }
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicType
@@ -128,6 +139,8 @@ struct TablesWebView: UIViewRepresentable {
                 if let href = body["href"] as? String { parent.onNav(href) }
             case "download":
                 if let path = body["path"] as? String { parent.onDownload(path, body["filename"] as? String ?? "table.csv") }
+            case "shareTable":
+                if let source = body["source"] as? String { parent.onShare(source) }
             case "agent":
                 if let t = TableAgentTarget(body) { parent.onAgent(t) }
             default: break

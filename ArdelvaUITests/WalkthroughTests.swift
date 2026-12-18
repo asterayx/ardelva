@@ -1,0 +1,175 @@
+import XCTest
+
+/// 在模拟器里把 App 真的跑一遍：登录、按步骤点按和输入、每一步截图。
+/// 用来看界面上的实际效果（白屏、流式输出、切后台），单元测试看不到这些。
+///
+/// 需要一台测试服务器和它的访问令牌，所以平时不跑；给了配置文件才跑：
+///   ARDELVA_UITEST_CONFIG  JSON 文件：{"server": "https://…", "token": "…"}（放在仓库外面，不要提交）
+///   ARDELVA_UITEST_STEPS   JSON 文件：要做的步骤（见 Step），不给就只登录、截一张图
+///   ARDELVA_UITEST_OUT     截图和界面结构写到哪个文件夹
+/// 用 xcodebuild 跑时变量名前面加 TEST_RUNNER_：
+///   xcodebuild -project Ardelva.xcodeproj -scheme ArdelvaUITests -destination 'platform=iOS Simulator,name=…' test \
+///     TEST_RUNNER_ARDELVA_UITEST_CONFIG=/path/config.json TEST_RUNNER_ARDELVA_UITEST_STEPS=/path/steps.json TEST_RUNNER_ARDELVA_UITEST_OUT=/path/out
+final class WalkthroughTests: XCTestCase {
+    private struct Config: Decodable {
+        var server: String
+        var token: String
+    }
+
+    /// 一步：只填用到的那几项
+    private struct Step: Decodable {
+        /// tap、tapAt、drag、type、snap、burst、dump、wait、waitFor、background、foreground、swipe、back
+        var `do`: String
+        /// tap / waitFor：界面上的文字或读屏标签（包含即可）
+        var label: String?
+        /// 同名的有好几个时取第几个（从 0 数）
+        var index: Int?
+        /// type：要输入的文字
+        var text: String?
+        /// snap / burst / dump：文件名
+        var name: String?
+        /// wait / waitFor：秒；burst：两张之间隔多久
+        var seconds: Double?
+        /// burst：连拍几张
+        var count: Int?
+        /// tapAt：屏幕上的位置，0–1；swipe：up / down / left / right
+        var x: Double?
+        var y: Double?
+        var direction: String?
+        /// drag：从 (x, y) 慢慢拖到 (toX, toY)，用来滑某一块里的内容
+        var toX: Double?
+        var toY: Double?
+        /// 找不到也接着往下做（默认找不到就算失败）
+        var optional: Bool?
+    }
+
+    private var app: XCUIApplication!
+    private var out: URL!
+
+    override func setUpWithError() throws {
+        continueAfterFailure = true
+        let env = ProcessInfo.processInfo.environment
+        guard env["ARDELVA_UITEST_CONFIG"] != nil else { throw XCTSkip("没有给 ARDELVA_UITEST_CONFIG，不跑界面走查") }
+        out = URL(fileURLWithPath: env["ARDELVA_UITEST_OUT"] ?? NSTemporaryDirectory()).appendingPathComponent("", isDirectory: true)
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+    }
+
+    func testWalkthrough() throws {
+        let env = ProcessInfo.processInfo.environment
+        let config = try JSONDecoder().decode(Config.self, from: Data(contentsOf: URL(fileURLWithPath: env["ARDELVA_UITEST_CONFIG"]!)))
+        var steps: [Step] = []
+        if let path = env["ARDELVA_UITEST_STEPS"] {
+            steps = try JSONDecoder().decode([Step].self, from: Data(contentsOf: URL(fileURLWithPath: path)))
+        }
+
+        app = XCUIApplication()
+        app.launch()
+        try signInIfNeeded(config)
+        snap("00-start")
+        dump("00-start")
+
+        for (i, step) in steps.enumerated() {
+            try XCTContext.runActivity(named: "\(i) \(step.do) \(step.label ?? step.name ?? "")") { _ in try run(step, i) }
+        }
+    }
+
+    // MARK: 登录
+
+    private func signInIfNeeded(_ config: Config) throws {
+        let tokenRow = element("使用访问令牌")
+        guard tokenRow.waitForExistence(timeout: 12) else { return }   // 已经登录过了
+        let server = app.textFields.firstMatch
+        if server.waitForExistence(timeout: 3), (server.value as? String) != config.server {
+            // 点在输入框最右边，光标才在文字末尾（点中间的话只删得掉光标前面那一半）
+            server.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap()
+            let old = (server.value as? String) ?? ""
+            server.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: old.count + 2))
+            server.typeText(config.server + "\n")
+        }
+        tokenRow.tap()
+        let field = app.secureTextFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5), "没有出现令牌输入框")
+        field.tap()
+        field.typeText(config.token)
+        element("使用这个令牌").tap()
+        XCTAssertTrue(waitGone(tokenRow, timeout: 30), "登录没有成功：还停在登录页")
+        // 第一次登录后的系统询问（通知等）
+        for label in ["允许", "Allow", "好", "OK"] {
+            let b = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons[label]
+            if b.waitForExistence(timeout: 1) { b.tap() }
+        }
+    }
+
+    // MARK: 步骤
+
+    private func run(_ s: Step, _ i: Int) throws {
+        switch s.do {
+        case "tap":
+            let e = element(s.label ?? "", index: s.index ?? 0)
+            guard e.waitForExistence(timeout: s.seconds ?? 8) else { return missing(s) }
+            if e.isHittable { e.tap() } else { e.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
+        case "tapAt":
+            app.coordinate(withNormalizedOffset: CGVector(dx: s.x ?? 0.5, dy: s.y ?? 0.5)).tap()
+        case "drag":
+            let from = app.coordinate(withNormalizedOffset: CGVector(dx: s.x ?? 0.5, dy: s.y ?? 0.5))
+            let to = app.coordinate(withNormalizedOffset: CGVector(dx: s.toX ?? 0.5, dy: s.toY ?? 0.5))
+            from.press(forDuration: 0.05, thenDragTo: to)
+        case "type":
+            app.typeText(s.text ?? "")
+        case "snap":
+            snap(s.name ?? "step-\(i)")
+        case "burst":
+            // 连拍：看转场和加载的过程（白屏有多久、转圈有没有出来）
+            for n in 0..<(s.count ?? 5) {
+                snap("\(s.name ?? "burst-\(i)")-\(n)")
+                Thread.sleep(forTimeInterval: s.seconds ?? 0.3)
+            }
+        case "dump":
+            dump(s.name ?? "step-\(i)")
+        case "wait":
+            Thread.sleep(forTimeInterval: s.seconds ?? 1)
+        case "waitFor":
+            if !element(s.label ?? "", index: s.index ?? 0).waitForExistence(timeout: s.seconds ?? 20) { missing(s) }
+        case "background":
+            XCUIDevice.shared.press(.home)
+        case "foreground":
+            app.activate()
+        case "swipe":
+            switch s.direction {
+            case "down": app.swipeDown()
+            case "left": app.swipeLeft()
+            case "right": app.swipeRight()
+            default: app.swipeUp()
+            }
+        case "back":
+            app.navigationBars.buttons.firstMatch.tap()
+        default:
+            XCTFail("不认识的步骤：\(s.do)")
+        }
+    }
+
+    private func missing(_ s: Step) {
+        if s.optional != true { XCTFail("没有找到「\(s.label ?? "")」") }
+    }
+
+    /// 文字或读屏标签包含 label 的第 index 个东西（按钮、文字、输入框都算）
+    private func element(_ label: String, index: Int = 0) -> XCUIElement {
+        let p = NSPredicate(format: "label CONTAINS %@ OR identifier CONTAINS %@ OR placeholderValue CONTAINS %@", label, label, label)
+        return app.descendants(matching: .any).matching(p).element(boundBy: index)
+    }
+
+    private func waitGone(_ e: XCUIElement, timeout: TimeInterval) -> Bool {
+        let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: e)
+        return XCTWaiter.wait(for: [gone], timeout: timeout) == .completed
+    }
+
+    private func snap(_ name: String) {
+        let png = XCUIScreen.main.screenshot().pngRepresentation
+        try? png.write(to: out.appendingPathComponent(name + ".png"))
+    }
+
+    /// 界面上现在有哪些东西（写步骤时用来查按钮叫什么）
+    private func dump(_ name: String) {
+        try? app.debugDescription.write(to: out.appendingPathComponent(name + ".txt"), atomically: true, encoding: .utf8)
+    }
+}

@@ -26,6 +26,8 @@ export interface AssistDeps {
   /// 确认过的语音识别纠错（识别结果里直接替换，和会议转写一样）
   speechFixes(): SpeechFixRef[];
   timeZone(): string;
+  /// 账号的界面语言（识别服务没设语言时，识别提示用这个语言写）
+  lang?(): "zh" | "en";
 }
 
 // MARK: 翻译
@@ -229,21 +231,22 @@ export async function complete(
   return r.text;
 }
 
-/// 听写停止后的整理稿最长（字）
+/// 单次听写整理请求最长（字）
 const MAX_DICTATION_CHARS = 30_000;
 
 export function tidyDictationPrompt(hints: string[]): string {
   return [
-    "你在整理一份语音听写稿：用户对着麦克风边想边说，语音识别出了下面的文字。把它整理成可以直接放进笔记的正文。",
-    "- 去掉口头语和无意义的重复（嗯、啊、那个、就是说、说了一半又重说的部分），保留用户真正想表达的每一层意思；",
-    "- 修正明显的识别错误（同音字、断错的词、英文术语和专有名词的写法），补全标点，按意思分段；",
-    "- 不总结、不扩写、不加标题和解释，不改变用户的观点和语气，原文用什么语言就用什么语言；",
+    "请对语音听写稿做最少量的校对，逐句保留原话、语序和语言，补标点、断句和分段。",
+    "- 这可能是连续录音中的一段。首尾的短句、半句和话题切换都要原样保留，不续写、不概括、不用近义词润色；",
+    "- 保留原文的数字、日期、单位、否定词、限定条件、人名和术语。不根据常识推断或更改事实；",
+    "- 只删明确的语气填充和无意义的结巴重复。明确改口（如周二，不对，周四）只留更正后的说法，保留有意的强调；",
+    "- 仅在上下文或常用词能明确确认时修正识别错字，拿不准就照录。不要加标题或解释；",
     "- 只输出整理后的正文。",
     ...(hints.length ? [`用户常用的词（识别错时按这些写）：${hints.slice(0, 100).join("、")}`] : []),
   ].join("\n");
 }
 
-/// 听写停止后：整段识别的文字交给模型整理（去口头语、改识别错误、标点、分段）
+/// 听写：识别的文字交给模型整理（去口头语、改识别错误、标点、分段）
 export async function tidyDictation(deps: AssistDeps, body: { text?: string; providerId?: string }, signal: AbortSignal): Promise<string> {
   const text = (body.text ?? "").trim();
   if (!text) return "";
@@ -273,8 +276,9 @@ function speechService(cfg: UserConfig, id?: string | null): ServiceConfig {
   return s;
 }
 
-/// OpenAI 兼容接口的提示词：「以下对话中可能出现这些词：……」，最多约 300 字
-export function hintPrompt(hints: string[]): string | null {
+/// OpenAI 兼容接口的提示词：「以下对话中可能出现这些词：……」，最多约 300 字。
+/// 提示词的语言会影响识别结果的语言：按识别服务设置的语言写，没设时按账号语言。
+export function hintPrompt(hints: string[], language?: string | null): string | null {
   if (!hints.length) return null;
   const words: string[] = [];
   let length = 0;
@@ -284,6 +288,7 @@ export function hintPrompt(hints: string[]): string | null {
     length += [...h].length + 1;
   }
   if (!words.length) return null;
+  if (language && !/^zh\b/i.test(language)) return "The following terms may come up in this conversation: " + words.join(", ") + ".";
   return "以下对话中可能出现这些词：" + words.join("、") + "。";
 }
 
@@ -325,7 +330,7 @@ async function transcribeRaw(deps: AssistDeps, audio: Uint8Array, contentType: s
     form.set("model", cfg.model || "whisper-1");
     form.set("response_format", "json");
     if (cfg.language) form.set("language", cfg.language);
-    const prompt = hintPrompt(hints);
+    const prompt = hintPrompt(hints, cfg.language || deps.lang?.());
     if (prompt) form.set("prompt", prompt);
     form.set("file", new Blob([audio], { type: contentType || "audio/m4a" }), `audio.${extFor(contentType)}`);
     if (key) headers.set("authorization", `Bearer ${key}`);
@@ -351,7 +356,7 @@ export async function speechStreamTarget(deps: AssistDeps, serviceId: string | n
     headers,
     model: cfg.model || "whisper-1",
     language: cfg.language || null,
-    prompt: hintPrompt(deps.speechHints()),
+    prompt: hintPrompt(deps.speechHints(), cfg.language || deps.lang?.()),
     fixes: deps.speechFixes(),
     ...(cfg.realtimeChunkSec ? { chunkMs: Math.min(5, Math.max(2, Math.round(cfg.realtimeChunkSec))) * 1000 } : {}),
   };

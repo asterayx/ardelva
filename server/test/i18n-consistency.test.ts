@@ -106,3 +106,9 @@ test("iOS 的 en.lproj 是由 i18n/ios 的片段生成的、没有过期", () =>
   assert.equal(r.error, undefined, `运行 python3 失败：${r.error?.message}`);
   assert.equal(r.status, 0, r.stderr);
 });
+
+test("Swift 里的界面文字在 i18n/ios 里都有英文", () => {
+  const r = spawnSync("python3", [`${repo}i18n/ios/missing.py`], { encoding: "utf8" });
+  assert.equal(r.error, undefined, `运行 python3 失败：${r.error?.message}`);
+  assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+});

@@ -81,6 +81,8 @@ ORG_CREATORS=owner
 # DEFAULT_ORG_OWNER=owner
 ```
 
+默认组织的所有者被别的账号占了（例如旧版本上线后、管理员登录之前被抢先注册）时：填上 `DEFAULT_ORG_OWNER`，再加一行 `DEFAULT_ORG_OWNER_RECOVER=1` 并重启，该账号下次登录即恢复为所有者，然后在成员列表里降级或移除不认识的账号。恢复后去掉这一行。
+
 启用向导前，将 `ORG_CREATORS` 设为首位负责初始化的个人账号 ID，并留空 `DEFAULT_ORG`。该用户可以选择导入个人资料，默认不复制密钥。中断时使用同一账号和组织名重试，组织已建立时进入管理中心继续初始化。启用单组织模式不会合并已有组织。已有多个组织的服务器请先分开部署。
 
 旧实例已设置 DEFAULT_ORG 且未指定 ORG_SERVICE_MODE 时，继续使用 managed 受管模式。切换到 separate 可能恢复原先被隐藏的个人服务，管理员应先确认允许成员使用外部服务。不要修改 MASTER_KEY。重启后从 Web、iOS 或 Mac 的「设置 → 组织与邀请」核对成员、邀请和服务配置。

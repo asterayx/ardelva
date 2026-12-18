@@ -166,6 +166,20 @@ try {
   await page.keyboard.insertText("另外还要评审和复盘。");
   access = "read";
   await plan.click();
+  // Read-only Feishu must never receive a write. The device calendar remains available.
+  const target = modal.getByRole("combobox", { name: "日历", exact: true });
+  await target.waitFor();
+  assert.equal(await target.inputValue(), "internal");
+  assert.equal(await target.locator('option[value="local"]').count(), 0);
+  await button("取消", modal).click();
+  await modal.waitFor({state:"hidden"});
+  assert.equal(events.length, 1);
+  // With the internal calendar disabled the same draft must still offer ICS and retry.
+  await page.evaluate(async () => {
+    const { CalAPI } = await import("/web/lib/calendar.ts");
+    await CalAPI.setCalendar("internal", { enabled: false });
+  });
+  await plan.click();
   await modal.getByText(/飞书已连接/).waitFor();
   assert.equal(await modal.getByRole("button",{name:"保存"}).count(),0);
   assert.equal(events.length,1);
@@ -181,7 +195,7 @@ try {
   await modal.getByLabel("标题").waitFor();
   assert.equal(syncs,1);
   assert.equal(drafts.length,calls);
-  assert.equal(await modal.locator("select").inputValue(),"local");
+  assert.equal(await target.inputValue(),"local");
   await button("取消",modal).click();
   await plan.click();
   await button("保存",modal).click();
@@ -197,10 +211,13 @@ try {
   const submit = button("添加到计划");
   async function checkBar(width, href) {
     await page.setViewportSize({width, height:800});
-    await nav.locator(`a[aria-current="page"][href="${href}"]`).waitFor();
+    // 宽屏上几个入口在侧栏里，顶栏这个位置换成页面标题；窄屏上是页签
+    const lead = width >= 821 ? page.locator(".topbar .plan-title") : nav;
+    await nav.locator(`a[aria-current="page"][href="${href}"]`).waitFor({state: width >= 821 ? "attached" : "visible"});
+    await lead.waitFor();
     await input.waitFor();
     assert.equal(await page.locator(".todo-add-input").count(), 1);
-    const tabs = await nav.boundingBox();
+    const tabs = await lead.boundingBox();
     const form = await page.locator(".topbar .plan-input").boundingBox();
     assert.ok(tabs.x + tabs.width <= form.x && form.x + form.width <= width);
     assert.ok(Math.abs(tabs.y + tabs.height / 2 - form.y - form.height / 2) <= 1);
@@ -214,7 +231,7 @@ try {
   await page.getByText(/模拟识别失败/).first().waitFor();
   assert.equal(await input.inputValue(), "整理供应商清单");
   assert.equal((await tasks()).length, before+5);
-  await nav.getByRole("link", {name:"日历"}).click();
+  await page.locator('a[href="/plan/calendar"]:visible').first().click();
   await checkBar(320, "/plan/calendar");
   assert.equal(await input.inputValue(), "整理供应商清单");
   await submit.click();
@@ -259,8 +276,9 @@ try {
     access = rights;
     await page.setViewportSize({width,height:844});
     await page.goto(dev.base + "/settings?test=" + rights + "#calendar");
-    await page.locator("#calendar .cal-cal small").filter({hasText:label}).waitFor();
-    assert.ok(await page.locator("#calendar .cal-cal").evaluate(row => {
+    const feishu = page.locator("#calendar .cal-cal").filter({ hasText: "跨部门联合项目的飞书工作日历" });
+    await feishu.locator("small").filter({hasText:label}).waitFor();
+    assert.ok(await feishu.evaluate(row => {
       const bounds = row.getBoundingClientRect(), name = row.querySelector(".n > span").getBoundingClientRect();
       const role = row.querySelector("small").getBoundingClientRect();
       return role.width > 0 && role.right <= Math.min(bounds.right, innerWidth) + 1 &&

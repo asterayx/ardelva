@@ -29,6 +29,7 @@
 "这个对话已有任务在云端进行，请等它完成或先停止。" = "This chat already has a task running in the cloud. Wait for it to finish or stop it first.";
 "发送到云端失败：%@" = "Couldn't send to the cloud: %@";
 "停止失败：%@" = "Couldn't stop: %@";
+"重试失败：%@" = "Couldn't retry: %@";
 "回传工具结果失败：%@" = "Couldn't send tool result: %@";
 "回传工具结果失败，重连后重试：%@" = "Couldn't send tool result, will retry after reconnecting: %@";
 "同步配置失败：%@" = "Couldn't sync settings: %@";

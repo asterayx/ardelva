@@ -21,6 +21,9 @@ export interface Provider {
   effort: string;
   refusalFallback: boolean;
   serverWebSearch: boolean;
+  /// Anthropic 格式的中转 / 网关也加提示缓存标记（cache_control）。官方地址总是加；别的地址默认不加，
+  /// 因为有的兼容服务不认这个字段会报 400
+  promptCache?: boolean | null;
   visionInput?: boolean | null;
   /// 由组织管理的条目（服务端叠加进来，只读，见 src/org/overlay.ts）：组织 ID 和名称。个人的条目没有这个字段
   managedBy?: { id: string; name: string } | null;
@@ -120,6 +123,7 @@ export interface AppSettings {
   /// 界面和助理的语言：zh（默认）/ en。界面、模板、默认文件夹名、系统提示跟着它
   language?: "zh" | "en" | null;
   /// 公司品牌：导出 PDF 的颜色、字体、Logo、页眉页脚，品牌技能也用（见 notes/brand.ts）。整个对象一起提交，服务器整理后保存
+  defaultBrand?: string;
   brand?: import("./notes/brand").BrandConfig | null;
 }
 
@@ -172,9 +176,9 @@ export interface Attachment {
   filename: string;
   mimeType: string;
   summary?: string | null;
-  /// R2 key：原文件（图片、PDF 才需要）
+  /// R2 key：原文件（旧版客户端上传的附件可能缺失）
   fileKey?: string | null;
-  /// R2 key：提取出的文字
+  /// R2 key：提取出的文字预览，长文档通过 read_attachment 读完整内容
   textKey?: string | null;
   /// R2 key：派生图片（JPEG）
   imageKeys?: string[] | null;
@@ -200,6 +204,11 @@ export interface ChatMessage {
   isError: boolean;
   isNote: boolean;
   fromShare?: boolean;
+  /// max_steps：到了步数上限，可以回复「继续」；error：任务出错结束，可以重试（POST /conversations/:id/retry）
+  noteKind?: "max_steps" | "error";
+  /// 只有可写回编辑器的完整回答才携带原始用户消息 id。
+  noteEditFor?: string;
+  createdTable?: { id: string; name: string };
   anthropicContent?: unknown;
   sourceFormat?: APIFormat | null;
   createdAt: number;
@@ -389,7 +398,7 @@ export interface ToolResultBody { callId: string; text: string; isError?: boolea
 /// POST /conversations/:id/approvals
 export interface ApprovalBody { callId: string; approved: boolean }
 
-export interface ToolResultRecord { text: string; isError: boolean; files?: OutputFile[] | null }
+export interface ToolResultRecord { createdTable?: ChatMessage["createdTable"]; text: string; isError: boolean; files?: OutputFile[] | null }
 
 export interface RunRecord {
   // Retain the initiating source even after unrelated follow-ups are drained.

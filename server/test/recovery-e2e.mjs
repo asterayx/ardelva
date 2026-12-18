@@ -27,7 +27,7 @@ try {
   await page.addInitScript(failSaves);
   await page.evaluate(failSaves);
   const failed=direct ? page.locator(".notes-error").filter({ hasText: "offline" })
-    : page.locator('.replica-status button[title*="offline"]').first();
+    : page.locator('.replica-indicator[title*="offline"]').first();
   await editor.click();
   await page.keyboard.insertText("不能丢失的内容");
   await failed.waitFor();
@@ -48,7 +48,7 @@ try {
     // Release the fault in the very same event as the manual retry. Otherwise
     // an automatic retry can complete and remove the failure button first.
     await failed.evaluate(button=>{ window.allowSave=true; button.click(); });
-    await page.locator(".replica-status").filter({hasText:"已同步"}).first().waitFor();
+    await page.locator('.replica-indicator[data-phase="synced"][aria-label*="已同步"]').first().waitFor();
   }
   assert.equal((await dev.api("GET", "/notes/file?id=" + note.id)).content, "不能丢失的内容");
   console.log("✓ 保存失败后切页、刷新、恢复并重试");
@@ -56,24 +56,27 @@ try {
   await page.evaluate(()=>sessionStorage.setItem("notes-online","1"));
   await page.goto(dev.base + "/chat");
   const ids = [];
+  let offline = true;
   await page.route("**/api/conversations/*/send", route => {
     ids.push(route.request().postDataJSON().message.id);
-    return route.fulfill(ids.length === 1 ? { status: 503, json: { error: "offline" } } : { json: { ok: true } });
+    return route.fulfill(offline ? { status: 503, json: { error: "offline" } } : { json: { ok: true } });
   });
   const text = page.locator(".composer textarea");
   await text.fill("我的计划");
   await text.press("Enter");
   const retry = page.getByRole("button", { name: "重新发送" });
   await retry.waitFor();
+  assert.equal(ids.length, 3); // 首次发送和两次自动重试均未送达
   await page.reload();
   await retry.waitFor();
   await page.getByText("我的计划", { exact: true }).first().waitFor();
   const resent = page.waitForResponse(/\/api\/conversations\/[^/]+\/send$/);
+  offline = false;
   await retry.click();
   await resent;
   await retry.waitFor({ state: "hidden" });
-  assert.equal(ids.length, 2);
-  assert.equal(ids[0], ids[1]);
+  assert.equal(ids.length, 4);
+  assert.equal(new Set(ids).size, 1);
   console.log("✓ 未发送的消息刷新后沿用同一 ID 重新发送");
 
   await page.goto(dev.base + "/notes");
@@ -87,9 +90,13 @@ try {
     assert.deepEqual(await shortcuts.evaluateAll(links=>links.map(link=>[link.title,link.getAttribute("aria-label")])),
       [["模板","模板"],["技能","技能"]]);
     assert.ok(await shortcuts.evaluateAll(links=>links.every(link=>link.clientWidth>=36&&link.clientHeight>=36)));
-    assert.ok(await page.locator(".mtabs-label").evaluateAll(
-      labels => labels.every(el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight)
-    ), "Bottom tab labels are clipped" );
+    await page.evaluate(() => document.fonts.ready);
+    const labels = await page.locator(".mtabs-label").evaluateAll(els => els.map(el => {
+      const s = getComputedStyle(el);
+      return { text: el.textContent, font: s.fontSize + "/" + s.lineHeight, client: [el.clientWidth, el.clientHeight], scroll: [el.scrollWidth, el.scrollHeight] };
+    }));
+    assert.ok(labels.every(l => l.scroll[0] <= l.client[0] && l.scroll[1] <= l.client[1]),
+      "Bottom tab labels are clipped at " + width + "px: " + JSON.stringify(labels));
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   }
   await page.goto(dev.base + "/translate");

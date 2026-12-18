@@ -1,3 +1,4 @@
+import { initBudget } from "../rag/budget";
 import { addMissingColumns } from "../schema";
 import type { ClientOpResult, MemoryMirror, ChunkSource, DocumentSummary, KnowledgeChunk, MemoryItem, MemoryLogEntry, MemoryOp, MemorySource, PageSuggestion, PendingOp, SpeechFix } from "./model";
 import type { SnapshotConfig } from "./indexSnapshot";
@@ -92,11 +93,13 @@ export class MemoryDB {
       this.run(`DELETE FROM memory_chunks WHERE source='note' AND source_id IN
         (SELECT id FROM notes WHERE deleted<>0 OR indexed_rev<rev)`);
     }
+    initBudget(this.sql, "memory_chunks");
     // Local experiment only. No cached answer or separate source of truth.
     // SQLite maintains both indexes in the source transaction.
     if (this.indexedCounts) {
       this.run("CREATE INDEX IF NOT EXISTS memory_chunks_ready ON memory_chunks(embed_sig) WHERE embedding IS NOT NULL");
       this.run("CREATE INDEX IF NOT EXISTS memory_chunks_kind ON memory_chunks(source)");
+      this.run("CREATE INDEX IF NOT EXISTS memory_chunks_targets ON memory_chunks(source) WHERE dense=1");
     }
     initPostings(this.sql, "memory_chunks");
     addMissingColumns(this.sql, "memories", memoryColumns);
@@ -392,15 +395,16 @@ export class MemoryDB {
 
   // MARK: 知识库片段
 
-  insertChunks(chunks: KnowledgeChunk[], vectors: (Float32Array | null)[], sig: string | null): void {
+  insertChunks(chunks: KnowledgeChunk[], vectors: (Float32Array | null)[], sig: string | null, selected?: ReadonlySet<number>): void {
     chunks.forEach((c, i) => {
       this.run("DELETE FROM memory_chunks WHERE id=?",c.id);
-      const v = vectors[i] ?? null;
+      const dense = !selected || selected.has(c.ord);
+      const v = dense ? vectors[i] ?? null : null;
       this.run(
-        `INSERT OR REPLACE INTO memory_chunks(id, source, source_id, conv_id, title, content, context, ord, created, embedding, embed_sig)
-         VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+        `INSERT OR REPLACE INTO memory_chunks(id, source, source_id, conv_id, title, content, context, ord, created, embedding, embed_sig, dense)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
         c.id, c.source, c.sourceID, c.convID, c.title, c.content, c.context, c.ord, c.created,
-        v ? VectorMath.toBlob(v) : null, v ? sig : null);
+        v ? VectorMath.toBlob(v) : null, v ? sig : null, Number(dense));
     });
     this.backfill(Math.max(chunks.length, 64));
   }
@@ -426,13 +430,13 @@ export class MemoryDB {
   }
 
   missing(sig: string, cursor: number) {
-    return this.chunkRows("WHERE rowid>? AND (embedding IS NULL OR embed_sig IS NOT ?) ORDER BY rowid LIMIT 32", [cursor,sig],false);
+    return this.chunkRows("WHERE dense=1 AND rowid>? AND (embedding IS NULL OR embed_sig IS NOT ?) ORDER BY rowid LIMIT 32", [cursor,sig],false);
   }
 
   chunkStats(sig: string | null) {
     if (this.indexedCounts) {
       const r = this.rows(`SELECT
-        (SELECT count(*) FROM memory_chunks INDEXED BY memory_chunks_kind) total,
+        (SELECT count(*) FROM memory_chunks INDEXED BY memory_chunks_targets WHERE dense=1) total,
         (SELECT count(*) FROM memory_chunks INDEXED BY memory_chunks_ready
           WHERE embedding IS NOT NULL AND embed_sig=?) done,
         (SELECT count(*) FROM memory_chunks INDEXED BY memory_chunks_kind
@@ -440,7 +444,7 @@ export class MemoryDB {
       return {total:num(r.total),done:num(r.done),conversations:num(r.conversations)};
     }
     const r = this.rows(`SELECT count(*) total, sum(embedding IS NOT NULL AND embed_sig=?) done,
-      sum(source='conversation') conversations FROM memory_chunks`, sig)[0];
+      sum(source='conversation') conversations FROM memory_chunks WHERE dense=1`, sig)[0];
     return {total:num(r.total),done:num(r.done),conversations:num(r.conversations)};
   }
 
@@ -476,7 +480,7 @@ export class MemoryDB {
   }
 
   setChunkVector(id: string, v: Float32Array, sig: string): void {
-    this.run("UPDATE memory_chunks SET embedding=?, embed_sig=? WHERE id=?", VectorMath.toBlob(v), sig, id);
+    this.run("UPDATE memory_chunks SET embedding=?, embed_sig=? WHERE id=? AND dense=1", VectorMath.toBlob(v), sig, id);
   }
 
   hasChunks(sourceID: string, source?: ChunkSource): boolean {

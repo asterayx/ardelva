@@ -79,6 +79,24 @@ export function showPersonal(tab: LibraryTab) {
   if (!native) chooseLibrary("");
   chooseLibraryTab(tab);
 }
+export function expandSpacePath(org: string, spaces: string[], folders: string[], tab: LibraryTab) {
+  chooseLibrary(org);
+  chooseLibraryTab(tab);
+  let key = "library";
+  for (const space of spaces) {
+    key = "space/" + org + "/" + space;
+    write(folderKey(key), "1");
+  }
+  const root = key + "/dir/";
+  let path = "";
+  for (const part of folders) {
+    path += part + "/";
+    key = root + path;
+    write(folderKey(key), "1");
+  }
+  return key;
+}
+
 export function useLibraryFolder(id: string, initial = false) {
   const key = folderKey(id);
   const value = usePreference(key);

@@ -26,6 +26,12 @@ function sse(res, chunks) {
   res.write("data: [DONE]\n\n");
   res.end();
 }
+/// 响应头已经发过：接着写剩下的块并结束
+function sseEnd(res, chunks) {
+  for (const c of chunks) res.write(`data: ${JSON.stringify(c)}\n\n`);
+  res.write("data: [DONE]\n\n");
+  res.end();
+}
 const textChunks = (text) => [...text].reduce((acc, ch, i) => (i % 5 === 0 ? acc.push(ch) : (acc[acc.length - 1] += ch), acc), [])
   .map((t) => ({ choices: [{ delta: { content: t } }] })).concat([{ choices: [{ delta: {}, finish_reason: "stop" }] }]);
 const toolChunks = (calls) => [
@@ -34,6 +40,7 @@ const toolChunks = (calls) => [
   { choices: [{ delta: {}, finish_reason: "tool_calls" }] },
 ];
 
+let dropped = 0, rejected = 0;
 const llm = http.createServer((req, res) => {
   if (req.url === "/page") { res.end("ok"); return; }
   // 语音识别、朗读（OpenAI 兼容）
@@ -82,8 +89,54 @@ const llm = http.createServer((req, res) => {
     if (sys.includes("你是专业翻译")) return sse(res, textChunks(`[译文:${/翻译成(.+?)。/.exec(sys)[1]}]${u.slice(0, 20)}`));
     if (sys.includes("你是 Ardelva，用户的助理")) return sse(res, textChunks(`快问快答：${u}`));
     if (last.role === "user") {
+      // 输出到一半断开：第一次只写半截就断，重发后完整输出
+      if (u.includes("断流重试")) {
+        if (++dropped === 1) {
+          res.writeHead(200, { "content-type": "text/event-stream" });
+          res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "半截" } }] })}\n\n`);
+          setTimeout(() => res.destroy(), 50);
+          return;
+        }
+        return sse(res, textChunks("重试后完整"));
+      }
+      // 慢慢输出：前半段出完停 2.5 秒再出后半段（测中途取对话能看到已经出来的字）
+      if (u.includes("慢速输出")) {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "前半段，" } }] })}\n\n`);
+        setTimeout(() => sseEnd(res, textChunks("后半段")), 2500);
+        return;
+      }
+      // 写长笔记：工具参数分几段慢慢来（测「正在撰写内容」的进度）
+      if (u.includes("写长笔记")) {
+        const args = JSON.stringify({ path: "进度测试/长文.md", content: "很长的正文。".repeat(300) });
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, id: "call_long", function: { name: "note_create", arguments: "" } }] } }] })}\n\n`);
+        const parts = args.match(/[\s\S]{1,500}/g);
+        let i = 0;
+        const timer = setInterval(() => {
+          if (i < parts.length) { res.write(`data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: parts[i++] } }] } }] })}\n\n`); return; }
+          clearInterval(timer);
+          sseEnd(res, [{ choices: [{ delta: {}, finish_reason: "tool_calls" }] }]);
+        }, 700);
+        return;
+      }
+      // 请求本身被拒绝：不自动重发，用户点重试后成功
+      if (u.includes("请求被拒")) {
+        if (++rejected === 1) { res.writeHead(400, { "content-type": "application/json" }); res.end(JSON.stringify({ error: { message: "bad request for test" } })); return; }
+        return sse(res, textChunks("这次成功"));
+      }
+      if (u === "改成晴朗") return sse(res, textChunks("晴朗"));
+      if (u.includes("搜索结果整理成表格")) return sse(res, toolChunks([
+        { id: "call_table", name: "table_create", args: { name: "搜索结果", columns: [{ name: "标题", type: "text" }], rows: [{ 标题: "结果一" }] } },
+      ]));
       if (u.includes("scope-inside")) return sse(res, toolChunks([{ id: "scope_in", name: "note_create", args: { path: "范围测试/子目录/结果.md", content: "范围内整理" } }]));
       if (u.includes("scope-outside") || u.includes("scope-followup")) return sse(res, toolChunks([{ id: u.includes("scope-followup") ? "scope_follow" : "scope_out", name: "note_create", args: { path: "范围外/结果.md", content: "不应直接写入" } }]));
+      if (u.includes("搜对话附件")) return sse(res, toolChunks([
+        { id: "call_find_upload", name: "read_attachment", args: { filename: "测试长文.pdf", query: "delivery-day" } },
+      ]));
+      if (u.includes("查看刚才找到的页")) return sse(res, toolChunks([
+        { id: "call_read_upload", name: "read_attachment", args: { filename: "测试长文.pdf", pages: "231" } },
+      ]));
       if (u.includes("外泄测试")) return sse(res, toolChunks([
         { id: "call_web3", name: "fetch_webpage", args: { url: `http://127.0.0.1:${LLM_PORT}/page` } },
       ]));
@@ -303,6 +356,7 @@ async function main() {
     const reply = got.data.messages.find((m) => m.role === "assistant" && !m.isNote);
     assert.match(reply.text, /你好/);
     assert.equal(got.data.conversation.title, "我住在上海浦东");
+    assert.ok(!llmCalls.find(j => j.stream).tools.some(t => t.function.name === "read_attachment"));
     log("plain reply ok:", reply.text);
 
     // 记忆提取（后台）
@@ -400,6 +454,45 @@ async function main() {
     assert.equal(bad.status, 415);
     log("server-side attachments ok:", docAtt.summary, "|", pdfAtt.summary);
 
+    // 直接在对话里上传长 PDF，查找超出预览的内容。在下一条消息里读原文。
+    // 这个用例只测对话附件，避免后台给长文档的每个分块发起摘要请求。
+    await api("PUT", "/api/config", { config: { ...config, settings: { ...config.settings, memoryContextualDocs: false } } });
+    const longPDF = makePDF([...Array(230).fill("abcdefghi".repeat(100)), "delivery-day: Friday. This line is past the preview limit."], 8000);
+    const upload = await attach(longPDF, "测试长文.pdf", "application/pdf");
+    assert.doesNotMatch(await readKey(upload.textKey), /delivery-day/);
+    const uploadConv = uuid();
+    const searchUpload = { ...userMsg("搜对话附件"), attachments: [upload] };
+    const firstCall = llmCalls.length;
+    for (const message of [searchUpload, userMsg("查看刚才找到的页")]) {
+      assert.equal((await api("POST", `/api/conversations/${uploadConv}/send`, { message })).status, 200);
+      await c.wait(e => e.type === "run" && e.convId === uploadConv && !e.run);
+    }
+    const uploadCalls = llmCalls.slice(firstCall).filter(j => j.stream);
+    const firstUpload = uploadCalls[0];
+    assert.ok(firstUpload.tools.some(t => t.function.name === "read_attachment"));
+    const inline = JSON.stringify(firstUpload.messages.at(-1).content);
+    assert.ok(inline.length < 8000 && inline.includes("attachment_id=" + upload.id));
+    assert.doesNotMatch(inline, /delivery-day/);
+    const uploadResults = (await api("GET", `/api/conversations/${uploadConv}`)).data.messages.filter(m => m.role === "tool");
+    assert.match(uploadResults[0].text, /pages=231 .*delivery-day: Friday/);
+    assert.match(uploadResults[1].text, /第 231 页 ---\ndelivery-day: Friday/);
+    assert.doesNotMatch(uploadResults[1].text, /第 230 页/);
+    // Search the index independently of the tool response and chat history.
+    let tailHit;
+    for (let n = 0; n < 40 && !tailHit; n++) {
+      const rag = await api("POST", "/api/memory/search", { query: "delivery-day", scope: "documents" });
+      tailHit = rag.data.hits.find(h => h.chunk?.sourceID === upload.id);
+      if (!tailHit) await new Promise(r => setTimeout(r, 100));
+    }
+    assert.match(tailHit?.chunk.content ?? "", /delivery-day: Friday/);
+    const cacheURL = "/api/blobs/" + upload.fileKey.split("/").map(encodeURIComponent).join("/") + "/document-v1.json";
+    assert.equal((await api("GET", cacheURL)).status, 200);
+    await api("DELETE", `/api/conversations/${uploadConv}`);
+    for (let n = 0; n < 20 && (await api("GET", cacheURL)).status === 200; n++) await new Promise(r => setTimeout(r, 100));
+    assert.equal((await api("GET", cacheURL)).status, 404);
+    await api("PUT", "/api/config", { config });
+    log("long chat attachment search, follow-up and cleanup ok");
+
     // 4c. 翻译、快捷问答（NDJSON 流）、语音识别、朗读：都用服务器上的密钥
     const ndjson = async (path, body) => {
       const r = await fetch(BASE + path, { method: "POST", headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" }, body: JSON.stringify(body) });
@@ -415,7 +508,7 @@ async function main() {
     assert.match(ev.at(-1).text, /^\[译文:日本語（ja）\]/);
     ev = await ndjson("/api/ask", { prompt: "一加一等于几", attachments: [docAtt] });
     assert.match(ev.at(-1).text, /^快问快答：/);
-    assert.match(JSON.stringify(llmCalls.at(-1)), /要点一/, "附件内容（Word 转出的 Markdown）应发给模型");
+    assert.match(JSON.stringify(llmCalls.findLast(j => j.stream)), /要点一/, "附件内容（Word 转出的 Markdown）应发给模型");
     ev = await ndjson("/api/translate", { text: "" });
     assert.equal(ev.length, 1);
     assert.match(ev[0].error, /没有要翻译/);
@@ -473,7 +566,7 @@ async function main() {
       ws.send(JSON.stringify({ type: "end" }));
       await closed;
       // 识别服务确认了 rolling 模式；这个连接没说认 partial（旧版浏览器），收接得上的追加部分
-      assert.deepEqual(got, [{ type: "ready", chunkMs: 2000, mode: "rolling" }, { type: "delta", text: "你好，" }, { type: "delta", text: "大家" }, { type: "done", text: "你好，大家" }]);
+      assert.deepEqual(got, [{ type: "ready", opus: true, chunkMs: 2000, mode: "rolling" }, { type: "delta", text: "你好，" }, { type: "delta", text: "大家" }, { type: "done", text: "你好，大家" }]);
       assert.equal(realtimeEvents[0].auth, "Bearer sk-stt");
       assert.deepEqual(realtimeEvents.slice(1, 3), [
         { type: "session.update", model: "whisper-1", prompt: "以下对话中可能出现这些词：听出来、大家、Ardelva、陆家嘴。", chunk_duration_ms: 2000, transcription_mode: "rolling" },
@@ -541,6 +634,49 @@ async function main() {
     // 9. 对话列表、删除
     const list = await api("GET", "/api/conversations");
     assert.ok(list.data.length >= 8);
+    // 出错说明按界面正在用的语言给（网页带 x-ardelva-lang；没带的按账号语言，这个账号是中文）
+    const missing = `${BASE}/api/conversations/${uuid()}`;
+    assert.equal((await (await fetch(missing, { headers: { authorization: `Bearer ${TOKEN}` } })).json()).error, "对话不存在");
+    assert.doesNotMatch((await (await fetch(missing, { headers: { authorization: `Bearer ${TOKEN}`, "x-ardelva-lang": "en" } })).json()).error, /[\u4e00-\u9fff]/);
+    // 分页：对话列表一页页取，拼起来和一次取全部一样；消息只取最近的一页，再往前翻
+    {
+      const paged = [];
+      for (let cursor = null; ;) {
+        const page = (await api("GET", `/api/conversations?limit=3${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`)).data;
+        assert.ok(page.conversations.length <= 3);
+        paged.push(...page.conversations);
+        if (!page.next) break;
+        cursor = page.next;
+      }
+      assert.deepEqual(paged.map((c) => c.id).sort(), list.data.map((c) => c.id).sort());
+      assert.deepEqual(paged.map((c) => c.updatedAt), [...paged.map((c) => c.updatedAt)].sort((a, b) => b - a));
+      assert.equal(paged[0].preview, list.data.find((c) => c.id === paged[0].id).preview);
+
+      const long = list.data.map((c) => c.id);
+      let all = null, cid = null;
+      for (const id of long) { const d = (await api("GET", `/api/conversations/${id}`)).data; if (d.messages.length >= 4) { all = d.messages; cid = id; break; } }
+      assert.ok(all, "需要一个至少四条消息的对话");
+      const tail = (await api("GET", `/api/conversations/${cid}?limit=2`)).data;
+      assert.deepEqual(tail.messages.map((m) => m.id), all.slice(-2).map((m) => m.id));
+      assert.equal(tail.more, true);
+      const rest = (await api("GET", `/api/conversations/${cid}?limit=500&before=${tail.messages[0].id}`)).data;
+      assert.deepEqual(rest.messages.map((m) => m.id), all.slice(0, -2).map((m) => m.id));
+      assert.equal(rest.more, false);
+      assert.deepEqual((await api("GET", `/api/conversations/${cid}?limit=5&before=${uuid()}`)).data.messages, []);
+    }
+    // 预览取自每个对话最后一条消息：去掉 Markdown 标记，最多 80 个字，截断时以省略号结尾
+    for (const c of list.data.slice(0, 5)) {
+      const full = (await api("GET", `/api/conversations/${c.id}`)).data;
+      const text = full.messages.at(-1)?.text ?? "";
+      const flat = (v) => v.replace(/[\s`*#>~=_\[\]()|-]/g, "");
+      // 截断的预览是 80 个码元加省略号；第 80 格正好是表情的前一半时退一格，是 79 个
+      const body = c.preview.length >= 80 ? c.preview.replace(/…$/, "") : c.preview;
+      assert.ok(body.length <= 80, c.preview);
+      assert.ok(!/```|\*\*|^#+\s/m.test(c.preview), c.preview);
+      assert.ok(flat(text).includes(flat(body.slice(0, 20))), `${c.preview} ⊄ ${text.slice(0, 120)}`);
+      const cut = body !== c.preview && body.length >= 79;
+      assert.equal(cut, flat(text).length > flat(body).length, c.preview);
+    }
     await api("DELETE", `/api/conversations/${conv8}`);
     await c2.wait((e) => e.type === "conversation_deleted" && e.convId === conv8);
     assert.equal((await api("GET", `/api/conversations/${conv8}`)).status, 404);
@@ -652,6 +788,8 @@ async function main() {
     const steer = userMsg("另外顺便问候一下");
     const q = await api("POST", `/api/conversations/${conv16}/send`, { message: steer });
     assert.deepEqual(q.data, { ok: true, queued: true });
+    const retry = await api("POST", `/api/conversations/${conv16}/send`, { message: steer });
+    assert.deepEqual(retry.data, { ok: true, queued: true, duplicate: true });
     const queuedRun = await c4.wait((e) => e.type === "run" && e.convId === conv16 && e.run?.queued?.length === 1);
     assert.equal(queuedRun.run.queued[0].id, steer.id);
     await c4.wait((e) => e.type === "run" && e.convId === conv16 && e.run === null, 20000);
@@ -790,6 +928,16 @@ async function main() {
     const raw = await fetch(`${BASE}/api/notes/raw?id=${imgMeta.id}`, { headers: { authorization: `Bearer ${TOKEN}` } });
     assert.equal(raw.headers.get("content-type"), "image/png");
     assert.equal(raw.headers.get("content-security-policy"), "sandbox");
+    // 附件可以被覆盖：不带内容哈希的地址每次都要问一下（ETag 没变回 304），带了哈希才长期缓存
+    assert.equal(raw.headers.get("cache-control"), "private, no-cache");
+    const tag = raw.headers.get("etag");
+    assert.equal(tag, `"${imgMeta.hash}"`);
+    await raw.arrayBuffer();
+    const again = await fetch(`${BASE}/api/notes/raw?id=${imgMeta.id}`, { headers: { authorization: `Bearer ${TOKEN}`, "if-none-match": tag } });
+    assert.equal(again.status, 304);
+    const pinned = await fetch(`${BASE}/api/notes/raw?id=${imgMeta.id}&v=${imgMeta.hash}`, { headers: { authorization: `Bearer ${TOKEN}` } });
+    assert.match(pinned.headers.get("cache-control"), /immutable/);
+    await pinned.arrayBuffer();
     // 后台导出 PDF：提交马上返回；本地 wrangler dev 不启动容器，后台试两次后报错，状态推到 WebSocket
     const pdfNote = (await api("PUT", "/api/notes/file", { path: "导出.md", baseRev: 0, content: "# 导出" })).data.note;
     const pdfWs = new Client();
@@ -943,6 +1091,44 @@ async function main() {
     }
     assert.equal(blobStatus, 404, "删除对话后文件应被删除");
     log("r2 cleanup ok");
+    // 写到这里：最终回答与用户的修改指令一一对应，实时推送和重新加载都能认出来。
+    const editConv = uuid();
+    const target = await api("PUT", "/api/notes/file", { path: "选词测试.md", baseRev: 0, content: "今天天气很好。" });
+    const edit = { ...userMsg("改成晴朗"), context: {
+      note: { id: target.data.note.id, path: target.data.note.path }, output: "note", selection: "很好",
+      anchor: { selected: true, before: "今天天气", after: "。" },
+    } };
+    for (const selection of ["字".repeat(8001), "   "]) {
+      const invalid = { ...edit, context: { ...edit.context, selection } };
+      assert.equal((await api("POST", `/api/conversations/${editConv}/send`, { message: invalid })).status, 409);
+    }
+    await api("POST", `/api/conversations/${editConv}/send`, { message: edit });
+    const finalEdit = await c4.wait((e) => e.type === "message" && e.convId === editConv && e.message.noteEditFor === edit.id);
+    assert.equal(finalEdit.message.text, "晴朗");
+    await c4.wait((e) => e.type === "run" && e.convId === editConv && e.run === null);
+    const savedEdit = (await api("GET", `/api/conversations/${editConv}`)).data.messages.at(-1);
+    assert.equal(savedEdit.noteEditFor, edit.id);
+    assert.equal(savedEdit.text, "晴朗");
+    log("selected text edit ok");
+
+    // 建表后正好达到步数上限，链接和暂停状态在重新加载对话后仍可用。
+    await api("PUT", "/api/config", { config: { ...config, settings: { ...config.settings, maxSteps: 1 } } });
+    const tableChat = uuid();
+    const sendTableChat = async (text) => {
+      await api("POST", `/api/conversations/${tableChat}/send`, { message: userMsg(text) });
+      await c4.wait((e) => e.type === "run" && e.convId === tableChat && e.run === null);
+      return (await api("GET", `/api/conversations/${tableChat}`)).data.messages;
+    };
+    const paused = await sendTableChat("把搜索结果整理成表格");
+    assert.equal(paused.at(-1).noteKind, "max_steps");
+    const result = paused.find((m) => m.toolName === "table_create");
+    assert.equal(result.createdTable.name, "搜索结果");
+    assert.equal(result.files?.length ?? 0, 0);
+    assert.equal((await api("GET", `/api/tables/${result.createdTable.id}`)).data.rows, 1);
+    const resumed = await sendTableChat("继续");
+    assert.equal(resumed.at(-1).isNote, false);
+    assert.equal(resumed.filter((m) => m.createdTable).length, 1);
+    log("table link and continuation ok");
     c4.close();
 
 
@@ -967,6 +1153,53 @@ async function main() {
       assert.equal((await api("GET", `/api/notes/file?path=${encodeURIComponent("范围外/结果.md")}`)).status, 404);
       client.close();
       log("folder scope and approval ok");
+    }
+    {
+      // 输出途中断开：这一步自动重发，半截文字不留在对话里，也不算出错
+      const client = new Client(); await client.connect();
+      const id = uuid();
+      await api("POST", `/api/conversations/${id}/send`, { message: userMsg("断流重试") });
+      await client.wait((e) => e.type === "run" && e.convId === id && /正在重试（1\/2）/.test(e.run?.status ?? ""));
+      await client.wait((e) => e.type === "run" && e.convId === id && e.run === null, 30000);
+      let conv = await api("GET", `/api/conversations/${id}`);
+      assert.deepEqual(conv.data.messages.filter((m) => m.role === "assistant").map((m) => [m.text, m.isError, m.isNote]), [["重试后完整", false, false]]);
+      assert.equal(dropped, 2);
+
+      // 请求被拒绝：不自动重发，留下可重试的错误提示；重试不新增用户消息
+      const id2 = uuid();
+      await api("POST", `/api/conversations/${id2}/send`, { message: userMsg("请求被拒") });
+      await client.wait((e) => e.type === "run" && e.convId === id2 && e.run === null);
+      conv = await api("GET", `/api/conversations/${id2}`);
+      assert.equal(rejected, 1);
+      assert.equal(conv.data.messages.at(-1).noteKind, "error");
+      assert.match(conv.data.messages.at(-1).text, /bad request for test/);
+      assert.equal((await api("POST", `/api/conversations/${id2}/retry`, {})).status, 200);
+      await client.wait((e) => e.type === "run" && e.convId === id2 && e.run === null);
+      conv = await api("GET", `/api/conversations/${id2}`);
+      assert.deepEqual(conv.data.messages.map((m) => [m.role, m.text]), [["user", "请求被拒"], ["assistant", "这次成功"]]);
+      // 没有出错的对话不能重试
+      assert.equal((await api("POST", `/api/conversations/${id2}/retry`, {})).status, 409);
+
+      // 流到一半才来取对话（刷新、换设备）：占位消息里已经有流出来的那部分，不是空的
+      const id3 = uuid();
+      await api("POST", `/api/conversations/${id3}/send`, { message: userMsg("慢速输出") });
+      await client.wait((e) => e.type === "delta" && e.convId === id3 && e.text);
+      conv = await api("GET", `/api/conversations/${id3}`);
+      assert.equal(conv.data.messages.at(-1).text, "前半段，");
+      await client.wait((e) => e.type === "run" && e.convId === id3 && e.run === null, 30000);
+      conv = await api("GET", `/api/conversations/${id3}`);
+      assert.equal(conv.data.messages.at(-1).text, "前半段，后半段");
+
+      // 模型在写很长的工具参数：运行状态里有「正在撰写内容（已写 N 字）」
+      const id4 = uuid();
+      await api("POST", `/api/conversations/${id4}/send`, { message: userMsg("写长笔记") });
+      const writing = await client.wait((e) => e.type === "run" && e.convId === id4 && /正在撰写内容（已写 \d+ 字）/.test(e.run?.status ?? ""), 30000);
+      assert.ok(Number(/已写 (\d+) 字/.exec(writing.run.status)[1]) >= 400);
+      await client.wait((e) => e.type === "run" && e.convId === id4 && e.run === null, 30000);
+      assert.equal((await api("GET", `/api/notes/file?path=${encodeURIComponent("进度测试/长文.md")}`)).status, 200);
+      client.close();
+      log("step retry and manual retry ok");
+      log("live text on reconnect and writing progress ok");
     }
     log(`ALL PASSED (${llmCalls.length} model calls)`);
   } catch (e) {

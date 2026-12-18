@@ -11,7 +11,7 @@ import {tableDocument} from "../library";
 // - 助理用 table_* 工具查询和写入；查询是结构化的条件（筛选、排序、分组汇总），由服务器执行，不让模型写 SQL。
 import type { AgentToolDef, ToolContext } from "../tool";
 import type { MessageContext } from "../protocol";
-import { ToolError, argNumber, argString } from "../tool";
+import { type ToolOutput, ToolError, argNumber, argString } from "../tool";
 import { localParts } from "../tasks";
 import { makeXlsx } from "../export/xlsx";
 import { xlsxSheets } from "../attach/office";
@@ -23,7 +23,7 @@ import { ViewService } from "../views/service";
 import { ViewError, viewSource, type ViewSpecV1 } from "../views/protocol";
 import { parseTable as parseMdTable } from "../notes/table";
 const CHART_TYPES = ["bar", "line", "share"] as const;
-import { PLAN_SYSTEM, applyPlan, checkPlan, planPrompt, previewOf, type ImportPlan, type ImportPreview } from "./importPlan";
+import { PLAN_SYSTEM, applyPlan, checkPlan, planPrompt, previewOf, widthOf, type ImportPlan, type ImportPreview } from "./importPlan";
 import { trError } from "../i18n";
 import {
   COLUMN_TYPES, FILTER_OPS, LIMITS, type CellValue, type Choice, type Column, type ColumnType, type QueryResult, type RowOut,
@@ -37,6 +37,8 @@ export type * from "./types";
 export interface TablesDeps {
   sql: SqlStorage;
   /// 有变化：通知各端（tableId 为 null 表示表的清单变了）
+  removedTable?: (id: string) => void;
+  removedView?: (source: string) => void;
   changed: (tableId: string | null, seq: number) => void;
   timeZone: () => string;
   /// 关联笔记用：按 id 取笔记的标题；按名字、路径或 id 找笔记；搜索笔记（关联选择器）
@@ -376,6 +378,9 @@ export class TablesService extends TableReader {
     if (patch.description !== undefined) next.description = String(patch.description).slice(0, 2000);
     if (patch.views !== undefined) next.views = cleanViews(patch.views, t);
     const saved = this.saveTable(next);
+    for (const v of t.views) {
+      if (!saved.views.some(other => other.id === v.id)) this.d.removedView?.(t.id + ":" + v.id);
+    }
     this.d.changed(t.id, saved.seq);
     return saved;
   }
@@ -397,6 +402,8 @@ export class TablesService extends TableReader {
     this.d.sql.exec("UPDATE tbl_tables SET deleted = 1, seq = ?, mtime = ? WHERE id = ?", seq, Date.now(), t.id);
     this.metaCache = null;
     this.cache.delete(t.id);
+    this.d.removedTable?.(t.id);
+    for (const view of t.views) this.d.removedView?.(t.id + ":" + view.id);
     this.d.changed(null, seq);
   }
 
@@ -1257,6 +1264,30 @@ export class TablesService extends TableReader {
 
   // MARK: 导入导出
 
+  // 仅序列化已保存视图的显示文字。视图消失时不能退回整张表。
+  shareContent(source: string): import("../shareContent").ShareContent | null {
+    const split = source.indexOf(":");
+    if (split < 1) return null;
+    const t = this.get(source.slice(0, split));
+    const view = t?.views.find(v => v.id === source.slice(split + 1));
+    if (!t || !view) return null;
+    const cols = t.columns.filter(c => !view.hidden.includes(c.id));
+    if (!cols.length) return null;
+    const engine = this.engine();
+    const rows: string[][] = [];
+    const selected = engine.select(t, { filters: view.filters, match: view.match, sorts: view.sorts });
+    // 实时链接发布后数据仍会增长，逐行检查，避免先构造整张超大表。
+    const encoder = new TextEncoder();
+    let bytes = 0;
+    for (const row of selected) {
+      const cells = cols.map(c => engine.display(t, c, engine.value(t, row, c)));
+      bytes += encoder.encode(JSON.stringify(cells)).length + 1;
+      if (bytes > 1_800_000) throw new TableError("分享内容过大", 413);
+      rows.push(cells);
+    }
+    return { title: t.name, blocks: [], table: { view: view.name, columns: cols.map(c => c.name), rows } };
+  }
+
   /// 表格 → 二维文字（第一行是列名）
   matrix(tableId: string, q: { filters?: ViewFilter[]; match?: "all" | "any"; sorts?: ViewSort[]; columns?: string[] } = {}): { header: string[]; rows: (string | number | boolean)[][] } {
     const t = this.need(tableId);
@@ -1305,13 +1336,16 @@ export class TablesService extends TableReader {
   }
 
   /// 新建一张表，导入二维文字（第一行是列名，类型按内容推断）
-  importNew(name: string, rows: string[][], description = "", strict = false): TableMeta {
+  importNew(name: string, rows: string[][], description = "", strict = false): TableMeta & { skippedCells: number } {
     if (strict && (rows.length > LIMITS.rowsPerTable + 1 || rows.some((r) => r.length > LIMITS.columns)))
       throw new TableError("文件超过表格行列上限");
-    const header = (rows[0] ?? []).map((h, i) => (h ?? "").trim() || `${this.word("列")} ${i + 1}`);
-    if (!header.length) throw new TableError("文件是空的");
-    const body = rows.slice(1, 1 + LIMITS.rowsPerTable);
-    const cols: Partial<Column>[] = header.slice(0, LIMITS.columns).map((h, i) => {
+    const width = Math.max(rows[0]?.length ?? 0, widthOf(rows));
+    if (!width) throw new TableError("文件是空的");
+    if (rows.length - 1 > LIMITS.rowsPerTable) throw new TableError(`一张表最多 ${LIMITS.rowsPerTable} 行`);
+    if (width > LIMITS.columns) throw new TableError(`一张表最多 ${LIMITS.columns} 列`);
+    const header = Array.from({ length: width }, (_, i) => (rows[0][i] ?? "").trim() || `${this.word("列")} ${i + 1}`);
+    const body = rows.slice(1);
+    const cols: Partial<Column>[] = header.map((h, i) => {
       const sample = body.map((r) => r[i] ?? "");
       const inf = i === 0 ? { type: "text" as const } : inferType(sample);
       const col: Partial<Column> = { name: h, type: inf.type, ...(inf.time ? { time: true } : {}) };
@@ -1326,7 +1360,7 @@ export class TablesService extends TableReader {
       // 列名可能因空白、重复或长度被规整：按创建后的列名逐列对应，不能把数据写到同一列。
       const result = this.appendMatrix(t.id, [t.columns.map((c) => c.name), ...body], null);
       if (strict && (result.skippedCells || result.unknownColumns.length)) throw new TableError("部分单元格无法转换，已保留原文件");
-      return this.get(t.id)!;
+      return { ...this.get(t.id)!, skippedCells: result.skippedCells };
     } catch (e) {
       this.deleteTable(t.id);
       throw e;
@@ -1344,17 +1378,26 @@ export class TablesService extends TableReader {
   /// 导入前的预览：前几行、最后几行和程序猜的方案
   importPreview(name: string, rows: string[][]): ImportPreview {
     if (!rows.length) throw new TableError("文件是空的");
+    if (widthOf(rows) > LIMITS.columns) throw new TableError(`一张表最多 ${LIMITS.columns} 列`);
     return previewOf(name, rows, this.word("列"));
   }
 
   /// 按方案新建表格导入（方案来自预览对话框，用户可能改过、也可能是助理提的）
-  importWithPlan(rows: string[][], raw: unknown): TableMeta {
+  importWithPlan(rows: string[][], raw: unknown): TableMeta & { skippedCells: number } {
+    const width = widthOf(rows);
+    if (width > LIMITS.columns) throw new TableError(`一张表最多 ${LIMITS.columns} 列`);
     let plan: ImportPlan;
-    try { plan = checkPlan(raw, rows.length, Math.max(1, ...rows.slice(0, 200).map((r) => r.length))); } catch (e) { throw new TableError(`导入方案有问题：${(e as Error).message}`); }
+    try { plan = checkPlan(raw, rows.length, Math.max(1, width)); } catch (e) { throw new TableError(`导入方案有问题：${(e as Error).message}`); }
     const { columns, matrix } = applyPlan(rows, plan);
+    if (matrix.length - 1 > LIMITS.rowsPerTable) throw new TableError(`一张表最多 ${LIMITS.rowsPerTable} 行`);
     const t = this.createTable({ name: plan.name || this.word("未命名表格"), columns });
-    this.appendMatrix(t.id, matrix, null);
-    return this.get(t.id)!;
+    try {
+      const { skippedCells } = this.appendMatrix(t.id, matrix, null);
+      return { ...this.get(t.id)!, skippedCells };
+    } catch (e) {
+      this.deleteTable(t.id);
+      throw e;
+    }
   }
 
   /// 请模型看预览提一个整理方案（表头、跳过的行、列名、类型、去掉的列）；方案不合格时把问题告诉它再试一次
@@ -1499,7 +1542,8 @@ export class TablesService extends TableReader {
     if (picked.length) {
       const rows = this.query(t.id, { ids: picked, limit: 50 }).rows;
       out.push(`${en ? `The user selected these ${rows.length} rows; the question is most likely about them:` : `用户勾选了这 ${rows.length} 行，问题多半是针对它们的：`}\n<rows>\n${this.rowsText(t, rows, cols)}\n</rows>`);
-      if ((ref.rows ?? []).length > 50) out.push(`（还勾选了另外 ${(ref.rows ?? []).length - 50} 行，没有列出）`);
+      const more = ref.rows?.slice(50, 200);
+      if (more?.length) out.push((en ? "Also selected (use table_query with ids for details): " : "还勾选了以下行，请用 table_query 的 ids 参数查看详情：") + more.join(", "));
     } else {
       const q = this.query(t.id, { view: view?.id, limit: 30 });
       if (q.total > 0 && q.total <= 30) out.push(`${en ? "All rows in the current view:" : `当前视图里的全部 ${q.total} 行：`}\n<rows>\n${this.rowsText(t, q.rows, cols)}\n</rows>`);
@@ -1615,8 +1659,11 @@ export class TablesService extends TableReader {
   }
 
   tools({ empty = false } = {}): AgentToolDef[] {
-    const wrap = async (f: () => Promise<string> | string) => {
-      try { return { text: await f() }; } catch (e) {
+    const wrap = async (f: () => Promise<string> | string | ToolOutput) => {
+      try {
+        const result = await f();
+        return typeof result === "string" ? { text: result } : result;
+      } catch (e) {
         if (e instanceof ViewError) throw new ToolError(`${e.message} (${e.path})`);
         if (e instanceof TableError) throw new ToolError(e.message);
         throw e;
@@ -1694,6 +1741,7 @@ export class TablesService extends TableReader {
         schema: {
           type: "object",
           properties: {
+            ids: { type: "array", items: { type: "string" }, description: "只查询或汇总指定的行 id" },
             table: tableArg,
             filters: filterSchema,
             match: { type: "string", enum: ["all", "any"] },
@@ -1713,10 +1761,11 @@ export class TablesService extends TableReader {
           const filters = parseFilters(a);
           const match = argString(a, "match") === "any" ? "any" : "all";
           const search = argString(a, "search");
+          const ids = Array.isArray(a.ids) ? a.ids.map(String) : undefined;
           const groupBy = Array.isArray(a.group_by) ? (a.group_by as unknown[]).map(String) : [];
           const aggs = Array.isArray(a.aggregates) ? (a.aggregates as any[]).map((x) => ({ fn: String(x?.fn) as AggFn, column: x?.column ? String(x.column) : undefined })) : [];
           if (groupBy.length || aggs.length) {
-            const r = this.summarize(t.id, { filters, match, search, groupBy, metrics: aggs.length ? aggs : [{ fn: "count" }] });
+            const r = this.summarize(t.id, { ids, filters, match, search, groupBy, metrics: aggs.length ? aggs : [{ fn: "count" }] });
             const eng = this.engine();
             const fmt = (v: Val, i: number) => {
               const m = aggs[i];
@@ -1731,7 +1780,7 @@ export class TablesService extends TableReader {
           }
           const limit = Math.min(200, Math.max(1, argNumber(a, "limit") ?? 50));
           const offset = Math.max(0, argNumber(a, "offset") ?? 0);
-          const res = this.query(t.id, { filters, match, search, sorts: parseSorts(a), limit, offset });
+          const res = this.query(t.id, { ids, filters, match, search, sorts: parseSorts(a), limit, offset });
           const cols = Array.isArray(a.columns) && a.columns.length ? (a.columns as unknown[]).map((c) => needColumn(t, String(c))) : t.columns;
           if (!res.total) return `表格「${t.name}」里没有符合条件的行。`;
           const range = res.rows.length < res.total ? `，下面是第 ${offset + 1}–${offset + res.rows.length} 行（用 offset 看后面的）` : "";
@@ -1780,7 +1829,7 @@ export class TablesService extends TableReader {
       },
       {
         name: "table_create",
-        description: "新建表格。用户要长期记录一类结构相同的东西（开销、客户、订单、读书清单……）、或要把一批数据整理成表时用。第一列是每条记录的名字。可以同时用 rows 写入初始数据。",
+        description: "在个人知识库新建表格。整理搜索结果时直接用 rows 写入，成功后对话会显示链接，无需另行导出。用户要长期记录一类结构相同的东西（开销、客户、订单、读书清单……）、或要把一批数据整理成表时用。第一列是每条记录的名字。可以同时用 rows 写入初始数据。",
         schema: {
           type: "object",
           properties: {
@@ -1799,7 +1848,10 @@ export class TablesService extends TableReader {
           const t = this.createTable({ name: argString(a, "name"), description: argString(a, "description"), columns: cols });
           const rows = Array.isArray(a.rows) ? (a.rows as Record<string, unknown>[]) : [];
           if (rows.length) this.insertRows(t.id, rows, { by: "assistant" });
-          return `已新建表格「${t.name}」${rows.length ? `，写入 ${rows.length} 行` : ""}。\n${this.describe(this.get(t.id)!)}`;
+          return {
+            createdTable: { id: t.id, name: t.name },
+            text: `已新建表格「${t.name}」${rows.length ? `，写入 ${rows.length} 行` : ""}。对话已显示表格链接；回答里要再给这张表加链接时写 [${t.name}](/tables/${t.id})，不要写成 [[${t.name}]]（那是笔记链接），也不要用别的地址。\n${this.describe(this.get(t.id)!)}`,
+          };
         }),
       },
       {
@@ -1957,7 +2009,7 @@ export class TablesService extends TableReader {
               return { text: `已往「${t.name}」追加 ${r.added} 行${r.skippedCells ? `，${r.skippedCells} 个格子的值不合格留空了` : ""}${r.unknownColumns.length ? `；表里没有这些列，已跳过：${r.unknownColumns.join("、")}` : ""}。` };
             }
             const t = this.importNew(argString(a, "name") || m.name, m.rows, argString(a, "description") ?? "");
-            return { text: `已新建表格「${t.name}」，导入 ${t.rows} 行。\n${this.describe(t)}` };
+            return { text: `已新建表格「${t.name}」，导入 ${t.rows} 行${t.skippedCells ? `，${t.skippedCells} 个格子的值不合格留空了` : ""}。\n${this.describe(t)}` };
           } catch (e) {
             if (e instanceof ViewError) throw new ToolError(`${e.message} (${e.path})`);
         if (e instanceof TableError) throw new ToolError(e.message);

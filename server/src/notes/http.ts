@@ -1,8 +1,9 @@
+import {inboxPath,organize,type Action} from "./gtd";
 import type { NotesService } from "./index";
 import { NoteError } from "./errors";
 import { withTitle } from "./print";
 import { CHAT_HEADING } from "./journal";
-import { MAX_IMPORT_BYTES } from "./importer";
+import { importSizeLimit } from "./importer";
 import { baseName } from "./paths";
 
 export async function handleNotesHTTP(notes: NotesService, req: Request, seg: string[], url: URL, device: string | null, session: string | null = null): Promise<Response> {
@@ -41,6 +42,12 @@ export async function handleNotesHTTP(notes: NotesService, req: Request, seg: st
       const r = notes.read(ref());
       if (r.note.kind === "md") return new Response(r.content ?? "", { headers: { "content-type": "text/markdown; charset=utf-8" } });
       if (!r.blobKey) throw new NoteError("文件不存在", 404);
+      // 同一个 id 的附件可以被覆盖：地址里带了当前内容的哈希（v=）才让浏览器长期缓存，
+      // 否则每次带 ETag 来问一下（没变就 304，不重新下载），替换图片后不会一直显示旧图
+      const etag = `"${r.note.hash}"`;
+      const pinned = q.get("v") === r.note.hash;
+      const cache = pinned ? "private, max-age=31536000, immutable" : "private, no-cache";
+      if (req.headers.get("if-none-match") === etag) return new Response(null, { status: 304, headers: { etag, "cache-control": cache } });
       const obj = await notes.readBlob(r.blobKey);
       if (!obj) throw new NoteError("文件不存在", 404);
       const type = obj.httpMetadata?.contentType ?? "application/octet-stream";
@@ -50,8 +57,8 @@ export async function handleNotesHTTP(notes: NotesService, req: Request, seg: st
           "content-type": type,
           "content-disposition": `${inline ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(baseName(r.note.path))}`,
           "content-security-policy": "sandbox", "x-content-type-options": "nosniff",
-          "cache-control": "private, max-age=31536000, immutable",
-          etag: `"${r.note.hash}"`,
+          "cache-control": cache,
+          etag,
         },
       });
     }
@@ -74,14 +81,15 @@ export async function handleNotesHTTP(notes: NotesService, req: Request, seg: st
       if (!ex) throw new NoteError("服务器没有启用沙盒，不能生成 PDF", 503);
       if (m === "POST" && !seg[2]) {
         const b = await req.json<{ id?: string; path?: string; force?: boolean; revisions?: Record<string,number> }>();
+        const brand = await notes.currentPdfBrandKey();
         if (b.revisions && !notes.matchesVersions(b.revisions)) throw new NoteError("文件已变化，请同步后重试",409);
         const r = notes.read({ id: b.id ?? null, path: b.path ?? null });
         if (r.note.kind !== "md" || r.content == null) throw new NoteError("只能导出 Markdown 笔记");
         const job = ex.submit({ id: r.note.id, path: r.note.path, title: withTitle(r.content, r.note.path).title, content: r.content, hash: r.note.hash },
-          req.headers.get("x-session-id"), b.force === true);
+          req.headers.get("x-session-id"), b.force === true, brand);
         return json({ job });
       }
-      if (m === "GET" && !seg[2]) return json({ job: ex.latest(q.get("id") ?? notes.read(ref()).note.id) });
+      if (m === "GET" && !seg[2]) return json({ job: ex.latest(q.get("id") ?? notes.read(ref()).note.id, await notes.currentPdfBrandKey()) });
       if (m === "GET" && seg[3] === "file") {
         const f = await ex.file(seg[2]);
         if (!f) throw new NoteError("PDF 不存在或已过期，请重新导出", 404);
@@ -100,7 +108,8 @@ export async function handleNotesHTTP(notes: NotesService, req: Request, seg: st
     if (sub === "import" && m === "POST") {
       // 导入文档：请求体是文件本身（.md、.docx 或 .zip），?name=文件名&folder=导入到的文件夹
       const len = Number(req.headers.get("content-length")) || 0;
-      if (len > MAX_IMPORT_BYTES) throw new NoteError(`文件超过 ${MAX_IMPORT_BYTES / 1024 / 1024} MB`, 413);
+      const limit = importSizeLimit(q.get("name") ?? "");
+      if (len > limit) throw new NoteError(`文件超过 ${limit / 1024 / 1024} MiB`, 413);
       return json(await notes.importFile(q.get("name") ?? "", new Uint8Array(await req.arrayBuffer()), q.get("folder") ?? "", device));
     }
     if (sub === "dir" && m === "POST") {
@@ -137,7 +146,7 @@ export async function handleNotesHTTP(notes: NotesService, req: Request, seg: st
       notes.notify();
       return json(res);
     }
-    if (sub === "seed-templates" && m === "POST") return json(await notes.seedTemplates(device));
+    if (sub === "seed-templates" && m === "POST") return json(await notes.seedTemplates(device, q.get("restore") === "1"));
     if (sub === "pages" && m === "GET") return json({ today: notes.today(), exclude: [notes.noteSettings().templateFolder, notes.folder("skills")], pages: notes.pageIndex() });
     if (sub === "types" && m === "GET") return json({ types: notes.pageTypes() });
     if (sub === "tasks") {
@@ -152,6 +161,17 @@ export async function handleNotesHTTP(notes: NotesService, req: Request, seg: st
           typeof b.defaultDue === "string" && b.defaultDue ? b.defaultDue : null);
         notes.notify();
         return json(res);
+      }
+      if(act==="organize"&&m==="POST"){
+        const a=await req.json<Action>();
+        const path=a.id?undefined:inboxPath(a);
+        const r=notes.find(a.id?{id:a.id}:{path});
+        if(a.id&&!r||r&&(r.deleted||r.kind!=="md"))throw new NoteError("笔记不存在",404);
+        const content=organize(r?.content??"",a);
+        const result=await notes.saveMd({id:r?.id,path:r?.path??path!,baseRev:r?.rev??0,content},device,()=>{
+          if(!r&&notes.occupied(path!))throw new NoteError("笔记已变化，请刷新",409);
+        });
+        notes.notify();return json(result);
       }
       if (act === "toggle" && m === "POST") {
         const res = await notes.toggleTaskIn(await req.json(), device);

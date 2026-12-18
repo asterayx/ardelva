@@ -14,6 +14,7 @@ import { redo, undo } from "@codemirror/commands";
 import { NoteEditor, type EditorHandle } from "../ui/notes/NoteEditor";
 import { formatTools, plainLabel, selectionTools } from "../ui/notes/tools";
 import { useNotes, type NoteMeta } from "../lib/notes";
+import { applyNoteEdit } from "../lib/noteAnchor";
 import { useAgentRequest } from "../lib/agentRequest";
 import { MarkdownHost } from "../markdown/Markdown";
 import type { ListKind } from "../../src/notes/lists";
@@ -51,6 +52,7 @@ const current = (): EditorHandle | null => (shownId ? handles.get(shownId) ?? nu
 let pending: Open | null = null;
 
 const host = {
+  alwaysWrapCode: true,
   copy: (text: string) => post("copy", { text }),
   fullscreen: (html: string, title: string) => post("fullscreen", { html, title }),
   openNote: (target: string) => post("open", { target }),
@@ -152,6 +154,7 @@ function App() {
             <NoteEditor
               note={o.note}
               nativeCopy={host.copy}
+              nativeDocumentCopy={text=>post("copyDocument",{text})}
               readOnly={active ? readOnly : !!o.readOnly}
               jump={active ? jump : undefined}
               onOpen={(t) => post("open", { target: t })}
@@ -163,7 +166,7 @@ function App() {
               }}
               onUpload={async (file) => {
                 // 粘贴的图片等：App 存进附件文件夹，返回文件名
-                const r = await fetch(`/api/notes/attach?filename=${encodeURIComponent(file.name || "image.png")}`, { method: "POST", body: file });
+                const r = await fetch(`/api/notes/attach?document=${encodeURIComponent(o.note.id)}&filename=${encodeURIComponent(file.name || "image.png")}`, { method: "POST", body: file });
                 if (!r.ok) throw new Error(`HTTP ${r.status}`);
                 return ((await r.json()) as { name: string }).name;
               }}
@@ -265,6 +268,10 @@ function cmd(name: string, a?: unknown, b?: unknown, c?: unknown, revision?: num
     case "list": h.list(a as ListKind); break;
     case "insertTable": h.insertTable(); break;
     case "insertCode": h.insertCode(); break;
+    case "noteEdit": {
+      const edit = a as { original: string; from: number; to: number; insert: string; path: string };
+      return shownId === edit.path && applyNoteEdit(view, edit.original, edit.from, edit.to, edit.insert);
+    }
     case "replaceAll": h.replaceAll(String(a ?? ""), Number(b ?? 0)); break;
     case "rebase": h.rebase(String(a ?? ""), String(b ?? ""), c === undefined ? undefined : Number(c),revision); break;
     case "jumpTo": h.jumpTo(Number(a ?? 0)); break;

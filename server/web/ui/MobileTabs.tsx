@@ -83,7 +83,7 @@ export function MobileTabs({libraryOnly = false}: {libraryOnly?: boolean}) {
     const last = m === "notes" ? localStorage.getItem(accountKey(LAST_NOTES)) : useSidebar.getState().lastHref[m];
     // 已经在这块（不是在今日手帐）：回到这块的首页；否则回到上次停的页面（知识库上次停的就是现在这页时也回首页）
     if ((here === m && !onToday) || (last && last === location)) navigate(home[m]());
-    else navigate(last ? last : m === "chats" ? lastConversationHref(useStore.getState().conversations) : home[m]());
+    else navigate(last && modeOf(last) === m ? last : m === "chats" ? lastConversationHref(useStore.getState().conversations) : home[m]());
   };
   const tabs: { key: string; label: string; icon: LucideIcon | typeof TodayIcon; active: boolean; run: () => void; dot?: boolean }[] = [
     { key: "notes", label: t("知识库"), icon: NotebookPen, active: here === "notes" && !onToday, run: () => go("notes") },
@@ -96,7 +96,7 @@ export function MobileTabs({libraryOnly = false}: {libraryOnly?: boolean}) {
       {tabs.filter(tab => !libraryOnly || tab.key === "notes" || tab.key === "today").map(({ key, label, icon: Icon, active, run, dot }) => (
         <button key={key} className={active ? "on" : ""} onClick={run} aria-current={active ? "page" : undefined} aria-label={label} title={label}>
           <span className="mtabs-icon"><Icon size={22} strokeWidth={active ? 1.8 : 1.5} />{dot && <i className="live-dot" />}</span>
-          <span className="mtabs-label">{lang === "en" && key === "today" ? t("手帐") : lang === "en" && key === "notes" ? t("文档") : label}</span>
+          <span className="mtabs-label">{lang === "en" && key === "today" ? t("手帐") : label}</span>
         </button>
       ))}
     </nav>

@@ -1,8 +1,9 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 // iPad / 宽窗口（水平尺寸类为 regular，且不是手机）：和网页一样用左侧栏代替标签栏（见 server/web/ui/Sidebar.tsx），样子学 Claude 桌面版：
 // 标题栏上是后退 / 前进（⌘[ / ⌘]）；最上面三个图标切换知识库、助理、计划，切到哪块就去那块上次停的地方，下面的列表也换成那块的：
-// 知识库是新建页面、今日手帐、最近打开的笔记、文件树、表格、模板、技能；助理是新对话、全部对话和最近的对话；计划是今天、日历、待办。
+// 知识库是新建页面、今日手帐、文件树、表格、模板、技能；助理是新对话、全部对话和最近的对话；计划是今天、日历、待办。
 // 打开不属于三块的页面（翻译、记忆……）时停在原来那块。最下面是灵感、记忆、定时任务、运行统计，左下角是账号和设置。
 // 置顶的笔记、对话（按账号同步）列在那块的最上面。
 // 手机上底部是知识库、助理、计划、今日手帐四个图标，左上角的菜单按钮滑出主菜单：置顶、工具、最近（见 PhoneMenuRoot）。store.selectedTab 照常是「当前在哪」：推送、链接、完成提示改它时侧栏跟着切换，侧栏切换时也写回它。
@@ -100,7 +101,10 @@ enum NavPlace: Equatable {
         let now = Date()
         guard now >= quietUntil else { return }
         if index >= 0, entries[index] == p { return }
-        if index >= 0, now.timeIntervalSince(lastPush) < 0.8, case .page(let item) = entries[index], p.refines(item) {
+        // 对话页进来就自动打开一个对话，「对话页」和里面的对话是同一个地方：不管隔了多久都并成一步，
+        // 否则（比如启动慢，自动打开晚于 0.8 秒）后退到「对话页」界面什么都不变，按钮像是坏的（#51）
+        if index >= 0, case .page(let item) = entries[index], p.refines(item),
+           item == .chats || now.timeIntervalSince(lastPush) < 0.8 {
             entries[index] = p
             lastPush = now
             return
@@ -276,6 +280,9 @@ struct SidebarRootView: View {
     @State private var columns: NavigationSplitViewVisibility = .all
     @State private var history = NavHistory()
     @State private var workspace = LibraryWorkspace()
+    @State private var quickOpen = false
+    @State private var newPage = false
+    @State private var importing = false
     @Environment(CloudSession.self) private var cloud
     @Environment(\.scenePhase) private var phase
 
@@ -298,6 +305,23 @@ struct SidebarRootView: View {
         }
         .navigationSplitViewStyle(.balanced)
         .environment(workspace)
+        // 菜单栏的命令由最前面的窗口执行
+        .focusedSceneValue(\.appCommands, AppCommandHandler(run: run))
+        .sheet(isPresented: $quickOpen) {
+            QuickOpenSheet { p in quickOpen = false; navigate(.notes); notesStore.openPath = p }
+        }
+        .sheet(isPresented: $newPage) {
+            NewPageSheet(parent: nil, initialFolder: "", onDaily: openDaily) { p in navigate(.notes); notesStore.openPath = p }
+        }
+        .fileImporter(isPresented: $importing, allowedContentTypes: [ItemTypes.markdown, .plainText], allowsMultipleSelection: true) { r in
+            guard case .success(let urls) = r else { return }
+            ExternalNotes.open(urls, notes: notesStore, cloud: cloud)
+        }
+        // 把 Markdown 文件拖到侧栏等没有自己接文件的地方：存进个人知识库并打开
+        .fileDrop(String(localized: "松开后存入个人知识库")) { urls in
+            if urls.contains(where: ExternalNotes.accepts) { ExternalNotes.open(urls, notes: notesStore, cloud: cloud) }
+            else { cloud.report(String(localized: "拖进来的文件里没有 Markdown 文件")) }
+        }
         .task(id: [cloud.api?.token, notesStore.library.organization]) {
             await workspace.catalog.load(cloud.api, preferred: notesStore.library.organization)
         }
@@ -314,26 +338,14 @@ struct SidebarRootView: View {
             workspace.current = .home
             history = NavHistory()
         }
-        // ⌘[ / ⌘]：侧栏收起时也能用
-        .background {
-            Group {
-                Button("") { go(-1) }.keyboardShortcut("[", modifiers: .command)
-                Button("") { go(1) }.keyboardShortcut("]", modifiers: .command)
-                Button("新对话") {
-                    navigate(.chats)
-                    store.openConversationID = UUID()
-                }
-                .keyboardShortcut("n", modifiers: [.command, .shift])
-            }
-            .opacity(0)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-        }
         // 推送、链接、完成提示等改了 selectedTab：侧栏跟着切换（「更多」里的几项之间切换不受影响）
         .onChange(of: store.selectedTab) { _, tab in
             if selection.tab != tab { selection = SidebarItem(tab: tab) }
         }
         // 表格、模板、技能页里打开了一篇笔记（它们和笔记同属知识库，selectedTab 不变）：换到笔记页
+        .onChange(of: notesStore.showRoot) { _, show in
+            if show, selection == .tables { selection = .notes }
+        }
         .onChange(of: notesStore.openPath) { _, p in
             if p != nil, selection != .notes, selection.inKnowledge { selection = .notes }
         }
@@ -350,6 +362,30 @@ struct SidebarRootView: View {
 
     private func go(_ d: Int) {
         history.go(d, navigate: navigate, store: store, notes: notesStore, workspace: workspace)
+    }
+
+    /// 菜单栏的命令（快捷键 ⌘[ ⌘] ⇧⌘N ⌘, 等也是从菜单来，见 AppCommands）
+    private func run(_ command: AppCommand) {
+        switch command {
+        case .newChat:
+            navigate(.chats)
+            store.openConversationID = UUID()
+        case .newPage: newPage = true
+        case .daily: openDaily()
+        case .importFile: importing = true
+        case .quickOpen: quickOpen = true
+        case .back: go(-1)
+        case .forward: go(1)
+        case .settings: navigate(.settings)
+        case .go(let item): navigate(item)
+        }
+    }
+
+    private func openDaily() {
+        guard let r = try? notesStore.openDaily(NoteTemplates.settings(store.settings)) else { return }
+        if let c = r.cursor { notesStore.pendingCursor[r.path] = c }
+        navigate(.notes)
+        notesStore.openPath = r.path
     }
 }
 
@@ -400,6 +436,7 @@ struct AppSidebar: View {
     @AppStorage("sidebar.lastNote") private var lastNote = ""
     @State private var libraryQuery = ""
     @AppStorage("sidebar.recentOpen") private var recentOpen = true
+    @State private var showMoreRecent = false
     @AppStorage("planTab") private var planTab = PlanTab.today
     @State private var newPage = false
     @State private var errorText: String?
@@ -412,6 +449,7 @@ struct AppSidebar: View {
 
     var body: some View {
         List {
+            recentSection
             switch mode {
             case .notes: notesList
             case .chats: chatsList
@@ -466,6 +504,56 @@ struct AppSidebar: View {
 
     // MARK: 三块的列表
 
+    private var recentSection: some View {
+        let limit = 5
+        return Section {
+            Button {
+                recentOpen.toggle()
+                showMoreRecent = false
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: recentOpen ? "chevron.down" : "chevron.right")
+                    Text("最近打开")
+                }
+                .appFont(.footnote)
+                .foregroundStyle(Theme.secondaryInk)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .compactSidebarRow()
+            if recentOpen {
+                let list = PinnedEntry.recent(notes: notes, store: store)
+                if list.isEmpty {
+                    Text("打开过的笔记和对话会列在这里")
+                        .appFont(.footnote)
+                        .foregroundStyle(Theme.tertiaryInk)
+                }
+                ForEach(list.prefix(showMoreRecent ? list.count : limit)) { entry in
+                    switch entry {
+                    case .note(let path):
+                        SidebarNoteLink(path: path, active: activeNote.map { NotePaths.key($0) == NotePaths.key(path) } == true) { openNote(path) }
+                    case .conversation(let c):
+                        SidebarConversationRow(conversation: c, running: runner.isBusy(in: c.id), unread: watch.unread.contains(c.id),
+                                               active: selection == .chats && c.id == store.visibleConversationID, showIcon: true) { openConversation(c.id) }
+                            .compactSidebarRow()
+                            .contextMenu { conversationMenu(c.id) }
+                    }
+                }
+                if list.count > limit {
+                    Button(showMoreRecent ? String(localized: "收起") : String(localized: "更多")) { showMoreRecent.toggle() }
+                        .buttonStyle(.plain)
+                        .appFont(.footnote)
+                        .foregroundStyle(Theme.secondaryInk)
+                        .compactSidebarRow()
+                }
+            }
+        } footer: {
+            // 不用 Divider：侧栏的分区页脚里它会被排成一小段竖线
+            Rectangle().fill(Theme.hairline).frame(height: 1).frame(maxWidth: .infinity)
+        }
+    }
+
     @ViewBuilder private var notesList: some View {
         Section {
             SidebarNavRow(String(localized: "知识库首页"), icon: "house",
@@ -488,8 +576,6 @@ struct AppSidebar: View {
                 Text("已置顶")
             }
         }
-        SidebarRecentSection(isExpanded: $recentOpen, activePath: activeNote,
-                             hidden: Set(pinnedNotes.map(NotePaths.key)), open: openNote)
         Section {
             let org = workspace.catalog.selected(notes.library)?.id
             SidebarFilterField(text: $libraryQuery)
@@ -638,6 +724,7 @@ extension PlanTab {
         case .today: return "sun.max"
         case .calendar: return "calendar"
         case .todo: return "checklist"
+        case .mail: return "envelope"
         }
     }
 }
@@ -671,7 +758,7 @@ private struct SidebarModeSwitch: View {
                         .frame(maxWidth: .infinity, minHeight: height)
                         .background {
                             if on {
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous)
                                     .fill(Color(uiColor: .systemBackground))
                                     .shadow(color: .black.opacity(0.08), radius: 1, y: 1)
                             }
@@ -685,7 +772,7 @@ private struct SidebarModeSwitch: View {
             }
         }
         .padding(3)
-        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.06)))
+        .background(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous).fill(Color.primary.opacity(0.06)))
         .padding(.horizontal, 12)
         .padding(.top, 4)
         .padding(.bottom, 6)
@@ -772,7 +859,7 @@ private struct SidebarAccountBar: View {
                 .fixedSize()
         }
         .padding(.horizontal, 8).padding(.vertical, 6)
-        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(active ? Color.primary.opacity(0.1) : .clear))
+        .background(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous).fill(active ? Color.primary.opacity(0.1) : .clear))
         .contentShape(Rectangle())
     }
 
@@ -834,7 +921,7 @@ private struct SidebarHighlight: ViewModifier {
         content
             .onHover { hovering = $0 }
             .listRowBackground(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous)
                     .fill(active ? Theme.actionBackground : Color.primary.opacity(hovering ? 0.06 : 0))
                     .padding(.horizontal, 8)
             )
@@ -1031,6 +1118,7 @@ private struct SidebarConversationRow: View {
     let running: Bool
     let unread: Bool
     let active: Bool
+    var showIcon = false
     let action: () -> Void
 
     private var title: String { conversation.title.isEmpty ? String(localized: "新对话") : conversation.title }
@@ -1038,7 +1126,8 @@ private struct SidebarConversationRow: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 8) {
-                indicator.frame(width: 14, height: 14)
+                // 和笔记混排时（最近打开）图标占的宽度、缩进都跟笔记那一行对齐
+                indicator.frame(width: showIcon ? 22 : 14, height: 14)
                 Text(title)
                     .appFont(.subheadline, weight: active ? FontWeight.medium : nil)
                     .foregroundStyle(active ? Theme.ink : Theme.secondaryInk)
@@ -1053,7 +1142,7 @@ private struct SidebarConversationRow: View {
                         .accessibilityLabel(NotePaths.baseName(s.path))
                 }
             }
-            .padding(.leading, 18)
+            .padding(.leading, showIcon ? 0 : 18)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -1067,6 +1156,8 @@ private struct SidebarConversationRow: View {
             ProgressView().controlSize(.mini).accessibilityLabel("正在运行")
         } else if unread {
             Circle().fill(Color.accentColor).frame(width: 7, height: 7).accessibilityLabel("有新回复")
+        } else if showIcon {
+            Image(systemName: "bubble.left").foregroundStyle(Theme.secondaryInk)
         } else {
             Color.clear
         }
@@ -1127,9 +1218,8 @@ struct SidebarNoteTree: View {
         }
         var out: [Row] = []
         func walk(_ folder: String, _ depth: Int) {
-            let kids = (byParent[folder] ?? []).filter { keep?.contains($0.path) ?? (!folder.isEmpty || $0.isDir) }.sorted { a, b in
-                a.isDir != b.isDir ? a.isDir : a.name.localizedStandardCompare(b.name) == .orderedAscending
-            }
+            let kids = (byParent[folder] ?? []).filter { keep?.contains($0.path) ?? (!folder.isEmpty || $0.isDir || $0.isReadme) }
+                .sorted(by: NotesStore.Item.navigationOrder)
             let page = pages.page(kids, in: folder) { !reveal.isEmpty && reveal.contains(NotePaths.key($0.path)) }
             for it in page.items {
                 let isOpen = it.isDir && (keep != nil || opened.contains(NotePaths.key(it.path)))
@@ -1222,9 +1312,9 @@ private struct SidebarFilterField: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
+            RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous)
                 .strokeBorder(focused ? Color.accentColor : Theme.hairline, lineWidth: focused ? 1.5 : 0.5)
                 .allowsHitTesting(false)
         }
@@ -1388,39 +1478,6 @@ private struct SidebarTreeRow: View {
 
 // MARK: - 最近打开
 
-/// 最近打开的笔记（NotesStore.recent：云端模式合并了服务器的「最近打开」），可收起
-private struct SidebarRecentSection: View {
-    @Binding var isExpanded: Bool
-    var activePath: String?
-    /// 已置顶的（列在上面，这里不再列）
-    var hidden: Set<String> = []
-    let open: (String) -> Void
-    @Environment(NotesStore.self) private var notes
-
-    static let limit = 10
-
-    private var paths: [String] {
-        Array(notes.recent.lazy.filter { NotePaths.isMarkdown($0) && notes.exists($0) && !hidden.contains(NotePaths.key($0)) }.prefix(Self.limit))
-    }
-
-    var body: some View {
-        Section(isExpanded: $isExpanded) {
-            let list = paths
-            if list.isEmpty {
-                Text("打开过的笔记会列在这里")
-                    .appFont(.footnote)
-                    .foregroundStyle(Theme.tertiaryInk)
-                    .listRowBackground(Color.clear)
-            }
-            ForEach(list, id: \.self) { p in
-                SidebarNoteLink(path: p, active: activePath.map { NotePaths.key($0) == NotePaths.key(p) } == true) { open(p) }
-            }
-        } header: {
-            Text("最近打开")
-        }
-    }
-}
-
 /// 侧栏里一篇笔记（最近打开、置顶）：图标和名字，右键可以置顶 / 取消置顶
 private struct SidebarNoteLink: View {
     let path: String
@@ -1514,12 +1571,14 @@ extension EnvironmentValues {
 struct TitleCapsule: View {
     let title: String
     var subtitle: String = ""
+    var showsPath = false
 
     var body: some View {
         let label = VStack(spacing: 1) {
-            Text(title)
-                .appFont(.subheadline, weight: .semibold)
-                .foregroundStyle(Theme.ink)
+            HStack(spacing: 4) {
+                Text(title).appFont(.subheadline, weight: .semibold).foregroundStyle(Theme.ink)
+                if showsPath { Image(systemName: "chevron.down").font(.caption2).foregroundStyle(.secondary) }
+            }
             if !subtitle.isEmpty {
                 Text(subtitle)
                     .appFont(.caption2)
@@ -1573,6 +1632,11 @@ extension View {
     func mainMenuButton(title: String?, _ enabled: Bool = true) -> some View { modifier(MainMenuButton(title: title, enabled: enabled)) }
 }
 
+extension EnvironmentValues {
+    /// 手机底部的图标栏盖住页面底部多少（iPad、Mac 和键盘弹出时是 0）
+    @Entry var phoneBarOverlap: CGFloat = 0
+}
+
 /// 手机的根：页面在上面，主菜单在下面；点左上角的 Ardelva 图标，页面整体右移露出主菜单（和 Claude iOS 一样）
 struct PhoneMenuRoot: View {
     @Environment(AppStore.self) private var store
@@ -1580,6 +1644,8 @@ struct PhoneMenuRoot: View {
     @State private var selection: SidebarItem
     @State private var open = false
     @State private var keyboard = false
+    /// 底部那一块（搜索框 + 四个图标）现在有多高
+    @State private var barHeight: CGFloat = 0
     /// 当前页面的搜索框（phoneSearchable 登记进来）：和底部四个图标画在同一块里
     @State private var search = PhoneSearchHost()
     @GestureState private var drag: CGFloat = 0
@@ -1613,6 +1679,9 @@ struct PhoneMenuRoot: View {
                     .id(selection)
                     .environment(\.mainMenu, MainMenuAction { showMenu() })
                     .environment(search)
+                    // 页面在自己的导航栈里只避开了主屏指示条，没有避开底部这一块：把盖住的高度告诉页面，
+                    // 固定在底部的内容（对话的输入框）自己让出来
+                    .environment(\.phoneBarOverlap, max(0, barHeight - insets.bottom))
                     // 底部导航在键盘弹出时让开。
                     // 列表的搜索框也画在这里、紧挨在四个图标上面：页面在自己的导航栈里再加一层底部安全区时，
                     // 外面这一层的高度没有算进去，搜索框会被四个图标压住一截；放在同一个竖排里就不会叠在一起
@@ -1625,6 +1694,7 @@ struct PhoneMenuRoot: View {
                                 PhoneTabBar(selection: selection, navigate: navigate)
                             }
                         }
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { barHeight = $0 }
                     }
                     .frame(width: geo.size.width, height: geo.size.height)
                     .background(Color(.systemBackground).ignoresSafeArea())
@@ -1659,6 +1729,9 @@ struct PhoneMenuRoot: View {
             if selection.tab != tab { selection = SidebarItem(tab: tab) }
         }
         // 表格、模板、技能页里打开了一篇笔记（它们和笔记同属知识库，selectedTab 不变）：换到笔记页
+        .onChange(of: notesStore.showRoot) { _, show in
+            if show, selection == .tables { selection = .notes }
+        }
         .onChange(of: notesStore.openPath) { _, p in
             if p != nil, selection != .notes, selection.inKnowledge { selection = .notes }
         }
@@ -1716,8 +1789,7 @@ private struct PhoneTabBar: View {
             tab("今日手帐", icon: nil, active: onToday, action: openDaily)
         }
         .padding(.horizontal, 12)
-        .padding(.top, 6)
-        .padding(.bottom, 2)
+        .padding(.vertical, 4)
         .background(Theme.surface)
         .overlay(alignment: .top) { Divider() }
         // 记下知识库停在哪篇（宽屏侧栏也用这个）
@@ -1732,23 +1804,17 @@ private struct PhoneTabBar: View {
     /// icon 为 nil 时是「今日手帐」：日历上写着今天几号
     private func tab(_ title: LocalizedStringKey, icon: String?, active: Bool, running: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(spacing: 2) {
-                Group {
-                    if let icon {
-                        Image(systemName: icon).font(.system(size: 19, weight: .medium))
-                    } else {
-                        TodayGlyph()
-                    }
+            Group {
+                if let icon {
+                    Image(systemName: icon).iconFont(.xl, weight: .medium)
+                } else {
+                    TodayGlyph()
                 }
-                .frame(width: 48, height: 30)
-                .background(active ? Theme.actionBackground : Color.clear, in: Capsule())
-                .overlay(alignment: .topTrailing) {
-                    if running { Circle().fill(Theme.action).frame(width: 7, height: 7).offset(x: -5, y: 2) }
-                }
-                Text(title)
-                    .appFont(.caption2, weight: active ? .semibold : .medium)
-                    .lineLimit(1).minimumScaleFactor(0.75)
-                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+            }
+            .frame(width: 48, height: 34)
+            .background(active ? Theme.actionBackground : Color.clear, in: Capsule())
+            .overlay(alignment: .topTrailing) {
+                if running { Circle().fill(Theme.action).frame(width: 7, height: 7).offset(x: -5, y: 4) }
             }
             .foregroundStyle(active ? Theme.action : Theme.secondaryInk)
             .animation(.easeOut(duration: 0.2), value: active)
@@ -1854,7 +1920,7 @@ struct PhoneSearchField: View {
         HStack(spacing: 10) {
             HStack(spacing: 10) {
                 Image(systemName: "magnifyingglass")
-                    .font(.system(size: 17, weight: .medium))
+                    .iconFont(.lg, weight: .medium)
                     .foregroundStyle(Theme.secondaryInk)
                 TextField(prompt, text: $text)
                     .appFont(.body)
@@ -1886,11 +1952,8 @@ struct PhoneSearchField: View {
         .padding(.horizontal, 16)
         .padding(.top, 8)
         .padding(.bottom, 6)
-        // 列表从下面滑过时渐隐，不和搜索框叠在一起
-        .background(alignment: .bottom) {
-            LinearGradient(colors: [Color(.systemBackground).opacity(0), Color(.systemBackground)], startPoint: .top, endPoint: .center)
-                .allowsHitTesting(false)
-        }
+        // 列表仍可滚过底部安全区，整块搜索区都要遮住背后的行。
+        .background(Color(.systemBackground), ignoresSafeAreaEdges: [])
     }
 }
 
@@ -1907,7 +1970,7 @@ private struct PhoneTabPress: ButtonStyle {
 private struct TodayGlyph: View {
     var body: some View {
         ZStack(alignment: .top) {
-            RoundedRectangle(cornerRadius: 5, style: .continuous)
+            RoundedRectangle(cornerRadius: Theme.Radius.xs, style: .continuous)
                 .frame(width: 20, height: 19)
                 .padding(.top, 2.5)
             // 两个挂环
@@ -1918,7 +1981,7 @@ private struct TodayGlyph: View {
             // 顶上一道和日期镂空
             Rectangle().frame(width: 20, height: 1.4).padding(.top, 7).blendMode(.destinationOut)
             Text(verbatim: "\(Calendar.current.component(.day, from: Date()))")
-                .font(.system(size: 10, weight: .bold, design: .rounded))
+                .iconFont(.xs, weight: .bold, design: .rounded)
                 .monospacedDigit()
                 .padding(.top, 9)
                 .blendMode(.destinationOut)
@@ -1950,6 +2013,21 @@ enum PinnedEntry: Hashable, Identifiable {
         return nil
     }
 
+    /// 最近：服务器的「最近打开」（笔记和对话混在一起，按打开时间）；本机模式时是最近打开的笔记接最近的对话。手机菜单排除已置顶的
+    @MainActor static func recent(notes: NotesStore, store: AppStore, excluding pinned: Set<String> = []) -> [PinnedEntry] {
+        var seen = pinned
+        var list: [PinnedEntry] = []
+        if !notes.serverRecent.isEmpty {
+            list = notes.serverRecent.compactMap { PinnedEntry.resolve($0, notes: notes, store: store) }
+        } else {
+            let byKey = Dictionary(notes.items.map { (NotePaths.key($0.path), $0) }, uniquingKeysWith: { a, _ in a })
+            let recentNotes: [String] = notes.recent.filter { NotePaths.isMarkdown($0) }.compactMap { byKey[NotePaths.key($0)]?.path }
+            let recentConversations: [Conversation] = store.conversations.sorted { $0.updatedAt > $1.updatedAt }
+            list = recentNotes.prefix(15).map { PinnedEntry.note($0) } + recentConversations.prefix(15).map { PinnedEntry.conversation($0) }
+        }
+        return Array(list.filter { seen.insert($0.id).inserted }.prefix(30))
+    }
+
     @MainActor static func pinned(notes: NotesStore, store: AppStore) -> [PinnedEntry] {
         var seen = Set<String>()
         return notes.pins.compactMap { resolve($0, notes: notes, store: store) }.filter { seen.insert($0.id).inserted }
@@ -1973,21 +2051,6 @@ private struct PhoneMainMenu: View {
     @State private var errorText: String?
     /// 工具按钮的图标占一样高（各个 SF 符号高矮不同，否则下面的名字对不齐）
     @ScaledMetric(relativeTo: .title3) private var toolIconHeight: CGFloat = 26
-
-    /// 最近：服务器的「最近打开」（笔记和对话混在一起，按打开时间）；本机模式时是最近打开的笔记接最近的对话。去掉已置顶的
-    private func recent(excluding pinned: Set<String>) -> [PinnedEntry] {
-        var seen = pinned
-        var list: [PinnedEntry] = []
-        if !notes.serverRecent.isEmpty {
-            list = notes.serverRecent.compactMap { PinnedEntry.resolve($0, notes: notes, store: store) }
-        } else {
-            let byKey = Dictionary(notes.items.map { (NotePaths.key($0.path), $0) }, uniquingKeysWith: { a, _ in a })
-            let recentNotes: [String] = notes.recent.filter { NotePaths.isMarkdown($0) }.compactMap { byKey[NotePaths.key($0)]?.path }
-            let recentConversations: [Conversation] = store.conversations.sorted { $0.updatedAt > $1.updatedAt }
-            list = recentNotes.prefix(15).map { PinnedEntry.note($0) } + recentConversations.prefix(15).map { PinnedEntry.conversation($0) }
-        }
-        return Array(list.filter { seen.insert($0.id).inserted }.prefix(30))
-    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -2027,7 +2090,7 @@ private struct PhoneMainMenu: View {
                         .padding(.vertical, 10)
 
                     sectionLabel("最近")
-                    let list = recent(excluding: Set(pinned.map(\.id)))
+                    let list = PinnedEntry.recent(notes: notes, store: store, excluding: Set(pinned.map(\.id)))
                     if list.isEmpty {
                         Text("打开过的笔记和对话会列在这里")
                             .appFont(.footnote).foregroundStyle(Theme.tertiaryInk)
@@ -2051,7 +2114,7 @@ private struct PhoneMainMenu: View {
         .sheet(isPresented: $showNewTask) {
             NavigationStack {
                 VStack(spacing: 0) {
-                    TaskQuickAdd.bar(kind: .any, autoFocus: true)
+                    TaskQuickAdd.bar(autoFocus: true)
                     Spacer(minLength: 0)
                 }
                 .navigationTitle("新建待办或日程")
@@ -2065,14 +2128,14 @@ private struct PhoneMainMenu: View {
         } message: { Text(errorText ?? "") }
     }
 
-    /// 灵感、记忆、定时任务、运行统计：自适应网格，不被很长的「最近」挤到底下
+    /// 灵感、记忆、定时任务、运行统计：与移动 Web 一样始终等宽排成一行
     private var toolStrip: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: 6)], spacing: 6) {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: 4), count: 4)) {
             tool("灵感", icon: "lightbulb", item: .notes) {
                 do { openNote(try notes.createInspiration()) }
                 catch { errorText = error.localizedDescription }
             }
-            tool("记忆", icon: "brain.head.profile", item: .memory)
+            tool("记忆", icon: "brain", item: .memory)
             tool("定时任务", icon: "alarm", item: .tasks)
             tool("运行统计", icon: "chart.bar", item: .stats)
         }
@@ -2087,9 +2150,10 @@ private struct PhoneMainMenu: View {
                 Image(systemName: icon).font(.title3).foregroundStyle(Theme.ink)
                     .frame(height: toolIconHeight)
                 Text(title).appFont(.caption).foregroundStyle(Theme.secondaryInk).multilineTextAlignment(.center)
+                    .lineLimit(2).minimumScaleFactor(0.8)
             }
-            .frame(maxWidth: .infinity, minHeight: 58)
-            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.primary.opacity(active ? 0.12 : 0.05)))
+            .frame(minWidth: 0, maxWidth: .infinity, minHeight: 58)
+            .background(RoundedRectangle(cornerRadius: Theme.Radius.xl, style: .continuous).fill(Color.primary.opacity(active ? 0.12 : 0.05)))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -2175,12 +2239,14 @@ private struct PhoneMainMenu: View {
         }
         .padding(.horizontal, 20)
         .padding(.bottom, 8)
-        .background(alignment: .bottom) {
-            LinearGradient(colors: [Color(.systemBackground).opacity(0), Color(.systemBackground)], startPoint: .top, endPoint: .center)
-                .frame(height: 110)
-                .ignoresSafeArea()
+        // 按钮上方一小段渐隐；按钮这一条连同底部安全区是实底，列表不会从按钮下面漏出来
+        .background(alignment: .top) {
+            LinearGradient(colors: [Color(.systemBackground).opacity(0), Color(.systemBackground)], startPoint: .top, endPoint: .bottom)
+                .frame(height: 44)
+                .offset(y: -44)
                 .allowsHitTesting(false)
         }
+        .background(Color(.systemBackground).ignoresSafeArea(edges: .bottom))
     }
 
     private func recentButton(title: String, icon: String, active: Bool, running: Bool, unread: Bool, action: @escaping () -> Void) -> some View {
@@ -2204,7 +2270,7 @@ private struct PhoneMainMenu: View {
                 }
             }
             .padding(.horizontal, 12).padding(.vertical, 12)
-            .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(active ? Color.primary.opacity(0.1) : .clear))
+            .background(RoundedRectangle(cornerRadius: Theme.Radius.xxl, style: .continuous).fill(active ? Color.primary.opacity(0.1) : .clear))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

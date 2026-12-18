@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { readWebPage } from "../src/tools/web";
 import { MCPClient } from "../src/tools/mcp";
 import { preferredSearch } from "../src/tools/parallel";
 // 服务端工具测试：用本地 node:http 模拟各个第三方接口和 MCP 服务器。
@@ -11,6 +13,7 @@ import { ToolError, type AgentToolDef, type ToolContext } from "../src/tool";
 import { emptyConfig, type CustomToolDef, type MCPServer, type ServiceConfig, type ServiceKind, type UserConfig } from "../src/types";
 import { serverTools, loadMCPTools } from "../src/tools";
 import { htmlToText, DateParse, encodeStrict } from "../src/tools/util";
+import { baseURL, htmlToMarkdown } from "../src/tools/htmlmd";
 import { CoordConvert, mapsTools } from "../src/tools/maps";
 import { exposedName, mcpClient } from "../src/tools/mcp";
 import { timeTool } from "../src/tools/time";
@@ -94,12 +97,12 @@ test("serverTools：内置开关、自定义工具去重、地图服务选择", 
   });
   let names = serverTools(cfg).map((t) => t.name);
   // Apple 地图是当前地图服务（第一个）→ 服务端不提供地点工具
-  assert.deepEqual(names, ["get_current_datetime", "search_web", "fetch_webpage", "create_file", "http_request", "my_api"]);
+  assert.deepEqual(names, ["get_current_datetime", "search_web", "fetch_webpage", "create_file", "http_request", "read_attachment", "my_api"]);
   for (const t of serverTools(cfg)) assert.equal(t.where, "server");
 
   cfg = { ...cfg, activeServiceIDs: { maps: "m2" }, settings: { ...cfg.settings, disabledBuiltins: ["files", "http"] } };
   names = serverTools(cfg).map((t) => t.name);
-  assert.deepEqual(names, ["get_current_datetime", "search_web", "fetch_webpage", "search_places", "geocode", "my_api", "http_request"]);
+  assert.deepEqual(names, ["get_current_datetime", "search_web", "fetch_webpage", "search_places", "geocode", "read_attachment", "my_api", "http_request"]);
   // 只有一个服务端可用的地图服务 → 没有 engine 参数
   const sp = tool(serverTools(cfg), "search_places").schema as any;
   assert.equal(sp.properties.engine, undefined);
@@ -180,6 +183,31 @@ test("htmlToText", () => {
   assert.equal(htmlToText(html), "标题 \n第一段 文字 <tag> &lt; \n第二段 \n\n项一 \n项二");
 });
 
+test("htmlToMarkdown：标题、列表、代码块、表格、图片、公式都留着，地址补全（#168）", () => {
+  const html = readFileSync(new URL("./fixtures/web/paper.html", import.meta.url), "utf8");
+  const md = htmlToMarkdown(html, new URL("https://arxiv.org/html/2610.14224v1/"));
+  // 不是正文的：脚本、样式、导航
+  for (const gone of ["injected", "color:red", "Listing", "Sample Paper & Notes", "⬇", "t.gif"]) assert.ok(!md.includes(gone), gone);
+  for (const part of [
+    "# Sample Paper: Structure *Matters*\n\nAda Lovelace\n\n## 1 Introduction\n\n",
+    "We study **structured** translation of [web pages](https://arxiv.org/abs/1234.5678) and cite [1]. Inline `fetch_webpage` matters; so does $E=mc^{2}$.",
+    "\n\n![Architecture overview](https://arxiv.org/html/2610.14224v1/x1.png)\n\nFigure 1: The pipeline.\n\n### 1.1 Contributions\n\n",
+    "- Keep headings\n- Keep code & lists\n\n  1. nested one\n  2. nested two\n\n## 2 Method\n\n",
+    "```python\ndef f(x):\n    if x < 1:\n        return \"<b>\"\n\n    return x * 2\n```",
+    "```\nSELECT *\nFROM t;\n```",
+    "\n\n> Structure is meaning.\n\n$$a^{2}+b^{2}=c^{2}$$\n\n(1)\n\n",
+    "| Model | BLEU |\n| --- | --- |\n| Base \\| plain | 31.2 |\n| Ours | **35.9** |",
+    "![lazy pic](https://cdn.example.org/img/a%20b.png)",
+    "\n\n---\n\nFirst line\nsecond line",
+  ]) assert.ok(md.includes(part), `缺少：${part}\n\n${md}`);
+  // <base href> 定基准地址；没闭合的标签、实体、危险地址
+  assert.equal(baseURL(`<head><base href="/html/2610.14224v1/"></head>`, new URL("https://arxiv.org/html/2610.14224v1")).href, "https://arxiv.org/html/2610.14224v1/");
+  assert.equal(htmlToMarkdown(`<p>a &amp;lt; b &#x4E2D;&#25991;<p>second <a href="javascript:alert(1)">x</a> <a href="https://a.b/c">https://a.b/c</a><ul><li>one<li>two</ul>`),
+    "a &lt; b 中文\n\nsecond x <https://a.b/c>\n\n- one\n- two");
+  // 用表格排版的页面：不画成表格
+  assert.equal(htmlToMarkdown(`<table><tr><td><p>左栏第一段</p><p>左栏第二段</p></td><td>右栏</td></tr></table>`), "左栏第一段\n\n左栏第二段\n\n右栏");
+});
+
 test("fetch_webpage：本机提取（article 正文、标题、截断）", async () => {
   const para = "这是一段很长的正文内容。".repeat(100);
   routes.set("/page", (_req, res) => {
@@ -191,7 +219,7 @@ test("fetch_webpage：本机提取（article 正文、标题、截断）", async
   const cfg = configWith({ services: [svc("e1", "localExtract", "本机提取")] });
   const t = tool(serverTools(cfg), "fetch_webpage");
   const out = await t.run!({ url: base + "/page" }, ctx(cfg));
-  assert.ok(out.text.startsWith(`来源：${base}/page（本机）\n标题：测试 & 页面\n\n文章`), out.text.slice(0, 200));
+  assert.ok(out.text.startsWith(`来源：${base}/page（本机）\n标题：测试 & 页面\n\n# 文章\n\n这是一段`), out.text.slice(0, 200));
   assert.ok(!out.text.includes("导航栏") && !out.text.includes("页脚"));
   assert.ok(out.text.includes(para));
   const ua = lastTo("/page").headers["user-agent"] ?? "";
@@ -258,8 +286,17 @@ test("fetch_webpage：网上的 PDF 在服务器上解析全文（即使选了 J
   assert.match(out.text, /--- 第 1 页 ---\nFirst page[\s\S]*--- 第 2 页 ---\nSecond page explains the job differences/);
   assert.ok(!log.slice(before).some((l) => l.url.startsWith("/http")), "PDF 不交给 Jina");
   const local = configWith({});
+  const imported = await readWebPage(new URL(base + "/download"), local, ctx(local));
+  assert.deepEqual(Object.keys(imported).sort(), ["content", "source", "title"]);
   const out2 = await tool(serverTools(local), "fetch_webpage").run!({ url: base + "/download" }, ctx(local));
   assert.match(out2.text, /Second page explains/);
+  const read = tool(serverTools(local), "fetch_webpage");
+  const page = await read.run!({ url: base + "/download", pages: "2" }, ctx(local));
+  assert.match(page.text, /Second page explains/);
+  assert.doesNotMatch(page.text, /First page/);
+  const results = await read.run!({ url: base + "/download", query: "DIFFERENCES" }, ctx(local));
+  assert.match(results.text, /pages=2 .*job differences/);
+  assert.equal(log.slice(before).filter(l => l.url === "/download").length, 1);
 });
 
 test("fetch_webpage：长内容分段读，offset 接着读，翻页不重新下载", async () => {
@@ -611,4 +648,28 @@ test("Parallel 搜索成功不触发 Exa，限流后才发送备用查询", asyn
   const q = preferredSearch(primary, backup);
   for (let i = 0; i < 2; i++) await q.run!({objective:"查询"}, ctx(cfg));
   assert.deepEqual(calls, ["Parallel", "Parallel", "Exa 查询"]);
+});
+
+test("htmlToMarkdown：隐藏的空元素不截断后面的正文，链接包着的图片地址不错位（#173 评审 R1、R3）", async () => {
+  for (const html of [
+    `<p>First</p><hr aria-hidden="true"><h2>Second</h2><p>Last</p>`,
+    `<p>First</p><br aria-hidden="true"><h2>Second</h2><p>Last</p>`,
+    `<p>First</p><img aria-hidden="true" src="x.png"><wbr aria-hidden="true"><h2>Second</h2><p>Last</p>`,
+  ]) {
+    const md = htmlToMarkdown(html);
+    assert.ok(md.includes("First") && md.includes("## Second") && md.includes("Last"), md);
+  }
+  // 隐藏的容器照样整段跳过，跳过之后的正文还在
+  const nested = htmlToMarkdown(`<p>A</p><div aria-hidden="true"><div><p>hidden</p></div><br><hr></div><p>B</p>`);
+  assert.ok(!nested.includes("hidden") && nested.includes("A") && nested.includes("B"), nested);
+
+  const md = htmlToMarkdown(`<p>See <a href="https://e.org/big"><img alt="Fig [1]" src="https://e.org/small.png"></a> here</p>`);
+  const { fromMarkdown } = await import("mdast-util-from-markdown");
+  const nodes: { type: string; url?: string; alt?: string }[] = [];
+  const walk = (n: { type: string; url?: string; alt?: string; children?: unknown[] }) => { nodes.push(n); for (const c of n.children ?? []) walk(c as never); };
+  walk(fromMarkdown(md) as never);
+  assert.deepEqual(nodes.filter((n) => n.type === "link").map((n) => n.url), ["https://e.org/big"], md);
+  assert.deepEqual(nodes.filter((n) => n.type === "image").map((n) => [n.url, n.alt]), [["https://e.org/small.png", "Fig 1"]], md);
+  // 页面自带的占位控制字符不会被当成图片、代码块
+  assert.equal(htmlToMarkdown("<p>a\u00010\u0001b\u00000\u0000c</p>"), "a0b0c");
 });

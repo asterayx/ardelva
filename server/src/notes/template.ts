@@ -127,7 +127,14 @@ export function formatDate(fmt: string, d: DateParts): string {
 }
 
 /// 替换模板变量。cursor：{{cursor}} 的位置（UTF-16 偏移），没有为 null
-export function renderTemplate(tpl: string, v: { title: string; date: DateParts }): { text: string; cursor: number | null } {
+export function renderTemplate(tpl: string, v: { title: string; date: DateParts; eventUid?:string }): { text: string; cursor: number | null } {
+  if(tpl.includes("uid: {{event_uid}}")){
+    const id=v.eventUid??(typeof crypto!=="undefined" ? crypto.randomUUID?.():undefined)??"xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g,c=>{
+      const n=Math.floor(Math.random()*16);
+      return (c==="x"?n:(n&3)|8).toString(16);
+    });
+    tpl=tpl.replace("uid: {{event_uid}}","uid: "+id.toUpperCase()).replace("title: {{title}}",()=> "title: "+JSON.stringify(v.title));
+  }
   tpl = stripTypeKeys(tpl); // 定义类型用的属性（助理、快捷指令等）不带进新笔记
   let cursor: number | null = null;
   let out = "";
@@ -276,6 +283,9 @@ tags: [会议]
     name: "人",
     content: `---
 type: 人
+timezone:
+working_days: []
+working_hours:
 组织:
 职位:
 电话:
@@ -347,9 +357,24 @@ limit: 30
 `,
   },
   {
+    name: "日程",
+    content: `---
+type: 日程
+uid: {{event_uid}}
+title: {{title}}
+all_day: true
+start: {{date}}
+end: {{tomorrow}}
+busy: false
+---
+{{cursor}}`,
+  },
+  {
     name: "项目",
     content: `---
 type: 项目
+outcome:
+review_days:
 status: 进行中
 start: {{date}}
 due:
@@ -559,6 +584,9 @@ tags: [meeting]
     name: "Person",
     content: `---
 type: Person
+timezone:
+working_days: []
+working_hours:
 organization:
 role:
 phone:
@@ -630,9 +658,24 @@ limit: 30
 `,
   },
   {
+    name: "Event",
+    content: `---
+type: Event
+uid: {{event_uid}}
+title: {{title}}
+all_day: true
+start: {{date}}
+end: {{tomorrow}}
+busy: false
+---
+{{cursor}}`,
+  },
+  {
     name: "Project",
     content: `---
 type: Project
+outcome:
+review_days:
 status: Active
 start: {{date}}
 due:

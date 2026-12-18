@@ -3,7 +3,8 @@ import type {
   ChatMessage, Conversation, RunRecord, UserConfig, ScheduledTask, Schedule, RunLog, OutputFile,
 } from "../../src/protocol";
 import type { MemoryItem, KnowledgeChunk } from "../../src/memory/model";
-import { t } from "./i18n";
+import { deliver, temporaryFailure, UnconfirmedDelivery } from "./delivery";
+import { t, lang } from "./i18n";
 import { shell, shellInvoke } from "./shell";
 import type { ConfigOrgInfo } from "../../src/org/model";
 
@@ -69,6 +70,8 @@ export const auth = {
     if (this.token) h.set("authorization", `Bearer ${this.token}`);
     // cookie 会话的写操作必须带这个头（服务端据此防跨站请求）
     h.set("x-ardelva", "1");
+    // 界面正在用的语言：服务器返回的出错说明按它翻译（账号没设语言时界面跟浏览器走）
+    h.set("x-ardelva-lang", lang);
   },
   login(returnTo = location.pathname) {
     // App 壳：内置网页里不能做 Google 等登录，交给壳用系统浏览器走 PKCE，由壳直接交换为 HttpOnly 会话后重新载入
@@ -91,7 +94,7 @@ export const auth = {
     return fresh;
   },
   signedIn(userId: string, storage?:string, demo = false) {
-    identity = { userId, token: storedToken(),local:demo || storage==="local", synced:!demo && storage==="sync", demo };
+    identity = { userId, token: storedToken(),local:storage==="local" || (demo && storage!=="sync"), synced:storage==="sync", demo };
     localStorage.setItem(OWNER_KEY, userId);
     localStorage.removeItem(SIGNED_OUT_KEY);
   },
@@ -105,21 +108,31 @@ export const auth = {
   },
 };
 
+// 兼容没有 AbortSignal.timeout 的旧版 Safari。
+async function timedRequest<T>(ms: number, request: (signal: AbortSignal) => Promise<T>) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), ms);
+  try { return await request(controller.signal); }
+  finally { clearTimeout(timer); }
+}
+
 export class APIError extends Error {
-  constructor(message: string, public status: number, public conflict?: {current:string;rev?:number;version?:number}) { super(message); }
+  constructor(message: string, public status: number, public conflict?: {current:string;rev?:number;version?:number}, public code?: string) { super(message); }
 }
 
 async function responseError(res: Response): Promise<never> {
   let msg = `${res.status} ${res.statusText}`;
   let conflict: APIError["conflict"];
+  let code: string | undefined;
   try {
-    const j = await res.json() as { error?: string; current?: string; rev?: number; version?: number };
+    const j = await res.json() as { error?: string; code?: string; current?: string; rev?: number; version?: number };
     if (j.error) msg = j.error;
+    code = j.code;
     if (res.status === 409 && typeof j.current === "string") {
       conflict = { current: j.current, rev: j.rev, version: j.version };
     }
   } catch { /* 不是 JSON */ }
-  throw new APIError(msg, res.status, conflict);
+  throw new APIError(msg, res.status, conflict, code);
 }
 
 /// 401 时通知界面回到登录页
@@ -129,7 +142,7 @@ export const personalPath=(path:string)=>/^\/(notes|tables)(?:[/?]|$)/.test(path
 export async function libraryFetch(path:string,init:RequestInit) {
   const publishesLink=init.method==="POST" && /^\/links(?:\/preview|\/[^/]+\/publish)?$/.test(path);
   if (auth.syncedLibrary && (personalPath(path) || publishesLink ||
-      /^\/(skills|meetings(?!\/[^/]+\/chunks)|shares|mail\/check|conversations\/[^/]+\/send|o\/[^/]+\/spaces\/[^/]+\/copyTables)(?:[/?]|$)/.test(path))) {
+      /^\/(skills|meetings(?!\/[^/]+\/chunks)|shares|mail\/check|o\/[^/]+\/spaces\/[^/]+\/copyTables)(?:[/?]|$)/.test(path))) {
     if (auth.changed()) throw Error("登录身份已更新");
     return (await import("./personalSync")).personalRequest(path,init);
   }
@@ -236,45 +249,105 @@ export async function ndjson(path: string, body: unknown, h: StreamHandlers): Pr
 export type ConversationSummary = Conversation & { preview: string; run: RunRecord | null };
 
 export interface Me { demoOrg?:string; personalStorage?:string; userId: string; sessionId: string; email: string | null; name: string | null }
-export interface Session { id: string; platform: string; name: string; created: number; lastSeen: number; timeZone: string | null; tools: string[]; current: boolean }
+export interface Session { expires?: number; id: string; platform: string; name: string; created: number; lastSeen: number; timeZone: string | null; tools: string[]; current: boolean }
 export interface ConfigState { config: UserConfig; rev: number; secretKeys: string[]; org?: ConfigOrgInfo | null }
 
 export const API = {
   health: () => fetch("/api/health").then((r) => r.json() as Promise<{ demoSSO?:boolean; ok: boolean; login: "oidc" | "token" }>),
   me: () => api<Me>("GET", "/me"),
+  createTestToken: (name: string, hours: number) =>
+    api<{token:string;session:Session}>("POST", "/test-tokens", {name,hours}),
   sessions: () => api<Session[]>("GET", "/sessions"),
   revokeSession: (id: string) => api("DELETE", `/sessions/${id}`),
   config: () => api<ConfigState>("GET", "/config"),
   configOps: (ops: unknown[], secrets?: Record<string, string>) => api<ConfigState>("POST", "/config/ops", { ops, secrets }),
   conversations: () => api<ConversationSummary[]>("GET", "/conversations"),
+  conversationsPage: (limit: number, cursor?: string | null) =>
+    api<{ conversations: ConversationSummary[]; next: string | null }>("GET", `/conversations?limit=${limit}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`),
   conversation: (id: string) => api<{ conversation: Conversation; messages: ChatMessage[]; run: RunRecord | null }>("GET", `/conversations/${id}`),
+  /// 最近的一页消息（before：从这条消息往前）；more 表示更早还有
+  conversationPage: (id: string, limit: number, before?: string) =>
+    api<{ conversation: Conversation; messages: ChatMessage[]; run: RunRecord | null; more?: boolean }>("GET", `/conversations/${id}?limit=${limit}${before ? `&before=${encodeURIComponent(before)}` : ""}`),
   createConversation: (id: string, title?: string) => api<Conversation>("POST", "/conversations", { id, title }),
   rename: (id: string, title: string) => api("PATCH", `/conversations/${id}`, { title }),
   remove: (id: string) => api("DELETE", `/conversations/${id}`),
   /// 回收站：自动清理的笔记助理对话（列表里看不见，内容都在）
   trashedConversations: () => api<{ days: number; conversations: ConversationSummary[] }>("GET", "/conversations?trashed=1"),
   restore: (id: string) => api("PATCH", `/conversations/${id}`, { trashed: false }),
-  /// 发消息：网络出错（手机 Safari 复用了已经断开的连接时报「Load failed」、回应在路上丢了、20 秒没回应）自动重发两次。
-  /// 消息 id 不变，服务器已经收到过的同一条不会重复处理
-  send: async (id: string, message: ChatMessage, localEvidence?: string) => {
+  send: async (id: string, message: ChatMessage, localEvidence?: string, recovered?: (messages: ChatMessage[], run: RunRecord | null) => void, retry = false, waitForTurn?: () => Promise<void>) => {
+    const owner = auth.userId, library = auth.localLibraryId;
+    const checkOwner = () => {
+      if (auth.changed() || owner !== auth.userId || library !== auth.localLibraryId) throw new APIError(t("请重新登录"), 401);
+    };
+    let busy = false;
+    const lookup = async () => {
+      checkOwner();
+      const snapshot = await timedRequest(5000, (signal) =>
+        api<{ messages: ChatMessage[]; run: RunRecord | null }>("GET", `/conversations/${id}`, undefined, { signal, cache: "no-store" }));
+      checkOwner();
+      busy = !!snapshot.run;
+      const start = snapshot.messages.findIndex((m) => m.role === "user" && m.id === message.id);
+      if (start >= 0) {
+        recovered?.(snapshot.messages.slice(start), snapshot.run);
+        return { ok: true as const };
+      }
+      if (snapshot.run?.queued?.some((m) => m.id === message.id)) return { ok: true as const, queued: true };
+    };
+    // 手动重试时原消息可能已完成，先查回执，避免重新同步或被新的文件版本挡住。
+    if (retry) {
+      try {
+        const receipt = await lookup();
+        if (receipt) return receipt;
+      } catch (e) {
+        if (!(e instanceof APIError && e.status === 404) && !temporaryFailure(e)) throw e;
+      }
+      checkOwner();
+    }
     if (auth.localLibrary) {
       const folder = message.context?.folder ?? (await API.conversation(id).catch(() => null))?.conversation.subject;
+      checkOwner();
       if (folder && (message.context?.folder || "kind" in folder && folder.kind === "folder")) {
         const data = await api<{text:string}>("GET", "/notes/_folder?id=" + encodeURIComponent(folder.id));
         message.context = {...message.context, note:null, folder:{id:folder.id,path:folder.path}, local:true};
         localEvidence = data.text;
       }
     }
-    for (let attempt = 0; ; attempt++) {
+    const path = `/conversations/${id}/send`;
+    const body = { message, localEvidence, localLibraryId: library };
+    // 同步有自己的超时和版本校验，不能占用 POST 的 20 秒，也不能把同步错误报成回执丢失。
+    let headers: HeadersInit | undefined;
+    if (auth.syncedLibrary) {
+      const { prepareCommand } = await import("./personalSync");
+      checkOwner();
+      headers = (await prepareCommand(path, { body: JSON.stringify(body) })).headers;
+    }
+    // 忙碌是暂时状态。仍用原始消息 ID、附件和版本，不能把文件冲突也当作排队。
+    const post = () => {
+      checkOwner();
+      return timedRequest(20_000, (signal) => api<{ ok: true; queued?: boolean }>("POST", path, body, { headers, signal }));
+    };
+    for (;;) {
+      while (busy && waitForTurn) {
+        await waitForTurn();
+        const receipt = await lookup();
+        if (receipt) return receipt;
+      }
       try {
-        return await api<{ ok: true; queued?: boolean }>("POST", `/conversations/${id}/send`, { message, localEvidence, localLibraryId: auth.localLibraryId }, { signal: AbortSignal.timeout(20_000) });
+        return await deliver(id, message.id, post, lookup);
       } catch (e) {
-        if (e instanceof APIError || attempt >= 2) throw e;
-        await new Promise((r) => setTimeout(r, attempt === 0 ? 800 : 2500));
+        if (waitForTurn && e instanceof APIError && e.status === 409 && e.code === "conversation_busy") {
+          busy = true;
+          continue;
+        }
+        if (e instanceof UnconfirmedDelivery) throw new APIError(t("网络中断，暂时无法确认是否已发送。请先查看对话记录，避免重复提交。"), 0);
+        throw e;
       }
     }
   },
   cancel: (id: string) => api("POST", `/conversations/${id}/cancel`),
+  /// 上一次任务出错结束后，从最后一条用户消息重新开始
+  // 带上这个浏览器的个人库身份（和发送时一样），重跑的任务才能往本机知识库里写
+  retry: (id: string) => api("POST", `/conversations/${id}/retry`, { localLibraryId: auth.localLibraryId }),
   toolResult: (id: string, callId: string, text: string, isError: boolean) =>
     api("POST", `/conversations/${id}/tool-results`, { callId, text, isError }),
   approve: (id: string, callId: string, approved: boolean) => api("POST", `/conversations/${id}/approvals`, { callId, approved }),
@@ -356,4 +429,11 @@ export function saveBlob(blob: Blob, filename: string) {
   setTimeout(() => URL.revokeObjectURL(url), 30_000);
 }
 
-export const newID = () => crypto.randomUUID().toUpperCase();
+export function newID(): string {
+  if (typeof crypto.randomUUID === "function") return crypto.randomUUID().toUpperCase();
+  // 部分手机内置浏览器只提供 getRandomValues。
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 15) | 64;
+  bytes[8] = (bytes[8] & 63) | 128;
+  return Array.from(bytes, (v, i) => ([4, 6, 8, 10].includes(i) ? "-" : "") + v.toString(16).padStart(2, "0")).join("").toUpperCase();
+}

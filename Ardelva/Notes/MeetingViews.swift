@@ -33,10 +33,13 @@ struct MeetingAgendaView: View {
     @Environment(CloudSession.self) private var cloud
     @State private var model = CalendarAgendaModel()
     @State private var days: [AgendaDay] = []
+    @State private var selectedOccurrence: LibraryOccurrence?
+    @Environment(AppStore.self) private var agendaStore
+    @Environment(\.scenePhase) private var agendaPhase
 
     struct AgendaDay: Identifiable {
         let day: Date
-        let events: [EKEvent]
+        let events: [AgendaItem]
         var id: Date { day }
     }
     @State private var busy: String?
@@ -44,20 +47,8 @@ struct MeetingAgendaView: View {
     private var meetings: MeetingStore { MeetingStore.shared }
 
     var body: some View {
-        Group {
-            if model.status == .notDetermined {
-                ProgressView()
-            } else if showTodos && listTodos {
-                // 今天页：顶上和日历、待办页同一条输入框（写了钟点建日程，没写加待办）
-                VStack(spacing: 0) {
-                    TaskQuickAdd.bar(kind: .any, defaultToday: true)
-                    list
-                }
-                .background(Color(uiColor: .systemGroupedBackground))
-            } else {
-                list
-            }
-        }
+        // 日历权限还没问过时也先把待办列出来（待办不需要日历），不用整页转圈等权限的结果
+        list
         .modifier(AgendaTitle(today: showTodos))
         .navigationBarTitleDisplayMode(.inline)
         .task {
@@ -66,6 +57,11 @@ struct MeetingAgendaView: View {
             await meetings.refresh()
         }
         .onReceive(NotificationCenter.default.publisher(for: .EKEventStoreChanged)) { _ in load() }
+        .onReceive(NotificationCenter.default.publisher(for: .localNotesChanged)) { _ in load() }
+        .onChange(of: agendaPhase) { _, phase in if phase == .active { load() } }
+        .sheet(item: $selectedOccurrence, onDismiss: { load() }) { occurrence in
+            NavigationStack { WebScreenView(path: occurrence.editor, local: true) }
+        }
         .alert("出错了", isPresented: Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })) {
             Button("好", role: .cancel) {}
         } message: { Text(errorText ?? "") }
@@ -83,17 +79,29 @@ struct MeetingAgendaView: View {
                     Label("临时会议（不在日历里）", systemImage: "plus.circle").appFont(.subheadline)
                 }
                 .disabled(busy != nil)
-            } footer: {
-                Text("在手机上录的是现场的声音。用手机开线上会议时，iOS 不允许别的 App 同时录会议声音，请用电脑上的网页录，或会后导入会议软件的转写。")
             }
-            if !model.authorized {
+            if model.status == .notDetermined {
+                // 不在进页面时弹系统的权限询问：点了这一行再问
+                Button {
+                    Task { await model.requestAccess(); load() }
+                } label: {
+                    Label("显示日历里的日程", systemImage: "calendar.badge.plus").appFont(.subheadline)
+                }
+            } else if !model.authorized {
                 Text("没有日历权限：在「设置 > Ardelva > 日历」里允许「完全访问」后，这里会列出最近的日程。")
                     .appFont(.footnote).foregroundStyle(Theme.secondaryInk)
             }
             ForEach(days) { d in
                 Section(showTodos ? String(localized: "日程 · \(dayName(d.day))") : dayName(d.day)) {
                     if d.events.isEmpty { Text("没有日程").appFont(.footnote).foregroundStyle(Theme.tertiaryInk) }
-                    ForEach(d.events, id: \.self) { e in row(e) }
+                    ForEach(d.events, id: \.self) { item in
+                        if let e = item.systemEvent { row(e) }
+                        else if let occurrence = item.personal {
+                            Button { selectedOccurrence = occurrence } label: {
+                                EventRow(event: item, day: d.day)
+                            }.buttonStyle(.plain)
+                        }
+                    }
                 }
             }
         }
@@ -144,12 +152,15 @@ struct MeetingAgendaView: View {
     }
 
     private func load() {
-        guard model.authorized else { days = []; return }
+        model.status = EKEventStore.authorizationStatus(for: .event)
         let cal = Calendar.current
         let today = cal.startOfDay(for: .now)
         guard let end = cal.date(byAdding: .day, value: 8, to: today) else { return }
-        let all = model.store.events(matching: model.store.predicateForEvents(withStart: today, end: end, calendars: nil))
-            .filter { $0.status != .canceled }
+        var all = LibraryOccurrence.read(from: today, to: end, settings: LocalNotesAPI.settings(agendaStore.settings))
+        if model.authorized {
+            all += model.store.events(matching: model.store.predicateForEvents(withStart: today, end: end, calendars: nil))
+                .filter { $0.status != .canceled }.map(AgendaItem.system)
+        }
         var out: [AgendaDay] = []
         for i in 0..<8 {
             guard let d = cal.date(byAdding: .day, value: i, to: today), let next = cal.date(byAdding: .day, value: 1, to: d) else { continue }
@@ -407,7 +418,7 @@ struct PasteTranscriptSheet: View {
                 TextEditor(text: $text)
                     .font(.callout)
                     .padding(6)
-                    .background(Theme.codeBackground, in: RoundedRectangle(cornerRadius: 10))
+                    .background(Theme.codeBackground, in: RoundedRectangle(cornerRadius: Theme.Radius.lg))
                 if let e = errorText { Text(e).appFont(.footnote).foregroundStyle(.red) }
             }
             .padding(16)

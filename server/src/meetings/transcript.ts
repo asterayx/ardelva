@@ -51,11 +51,15 @@ export function parseEntries(md: string): TranscriptEntry[] {
   return out;
 }
 
+/// 冒号跟着说的话走：有中日韩文字用全角「：」，英文等用「: 」（解析时两种都认）
+const colonFor = (s: string) => (/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(s) ? "：" : ": ");
+
 /// 一行转写稿；id 为空时不带块 ID
 export function formatLine(l: TranscriptLine, id: string | null): string {
   const text = l.text.replace(/\s*\n\s*/g, " ").trim();
-  if (l.ms == null) return l.speaker ? `**${l.speaker}**：${text}` : text;
-  return `**[${clock(l.ms)}]${l.speaker ? ` ${l.speaker}` : ""}**：${text}${id ? ` ^${id}` : ""}`;
+  const colon = colonFor((l.speaker ?? "") + text);
+  if (l.ms == null) return l.speaker ? `**${l.speaker}**${colon}${text}` : text;
+  return `**[${clock(l.ms)}]${l.speaker ? ` ${l.speaker}` : ""}**${colon}${text}${id ? ` ^${id}` : ""}`;
 }
 
 /// 把几行按时间插进转写稿：放在时间不晚于它的最后一行后面（录音分段可能乱序到达；用户改过的地方不动）。

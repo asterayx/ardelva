@@ -52,7 +52,7 @@ try {
   page.on("download", download => names.push(download.suggestedFilename()));
   const id = crypto.randomUUID().toUpperCase();
   const messages = [{id:crypto.randomUUID().toUpperCase(),role:"assistant",text:"~~~html\n"+html+"\n~~~",toolCalls:[],createdAt:Date.now()}];
-  await page.route("**/api/conversations/"+id, route=>route.fulfill({json:{
+  await page.route(url => url.pathname === "/api/conversations/" + id, route=>route.fulfill({json:{
     conversation:{id,title:"图卡",createdAt:Date.now(),updatedAt:Date.now()}, messages, run:null,
   }}));
   await page.goto(dev.base+"/chat");

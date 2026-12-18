@@ -1,3 +1,7 @@
+import { isEventType, props as eventProps } from "../calendar/personal";
+import { splitFrontmatterBlock } from "./properties";
+import { finishMailTasks, mailLists } from "./mailTasks";
+import { indexText } from "../attach/indexText";
 import { addMissingColumns } from "../schema";
 import type { PrintSources } from "./print";
 // 笔记库：用户的 Markdown 知识库，网页和 iOS 都能编辑，在服务器上汇总同步。
@@ -16,7 +20,10 @@ import { noteTools } from "./tools";
 import { fmtSize } from "./formatSize";
 import { derivedFields, metadata, readManifest } from "./manifest";
 import { EntityIndex } from "./entities";
-import type { AgentToolDef } from "../tool";
+import { preparePages } from "../tools/document";
+import { decodeText } from "../attach";
+import { parseDocument, type CaptureDocument, type DocumentData } from "../attach/document";
+import type { AgentToolDef, ToolContext } from "../tool";
 import { truncate } from "../tool";
 import type { Attachment, ChatMessage, Conversation, MessageContext, OutputFile } from "../protocol";
 import { merge3 } from "./merge";
@@ -35,6 +42,16 @@ import { DEFAULT_TEMPLATES, DEFAULT_TEMPLATES_EN, OBSOLETE_TEMPLATES, dailyPath,
 import { importReport } from "./importReport";
 import { ImportError, importDocuments, type ImportResult, type ImportDeps } from "./importer";
 import { MAX_ATTACHMENT_BYTES, MAX_NOTE_BYTES, baseName, conflictPath, isMarkdown, linkKey, noteTitle, normalizePath, parentDir, parseLinks, parseTags, pathKey, resolveLink, rewriteLinks, safeFileName, sha256Hex } from "./paths";
+
+// General note tools may write minutes, but calendar metadata belongs to calendar tools.
+function protectEvent(old: string | null | undefined, next?: string) {
+  const event = (s?: string | null) => s && eventProps(s)?.some(p => p.key === "type" && isEventType(p.value));
+  if ((event(old) || event(next)) && (!old || !next || splitFrontmatterBlock(old)?.fm !== splitFrontmatterBlock(next)?.fm))
+    throw new NoteError("请使用日历工具修改日程", 403);
+}
+
+
+type CachedAttachment = Attachment & { documentKey?: string | null };
 
 type Row = {
   id: string; path: string; path_key: string | null; kind: NoteKind; rev: number; seq: number; content: string | null;
@@ -80,10 +97,11 @@ export interface NotesDeps {
   /// 本用户 Durable Object 的 ID（日历订阅地址里用，Worker 凭它找到用户）
   objectId?: () => string;
   /// 解析附件（和对话附件同一套：PDF、Office、文本、图片），结果的文件存在 R2，不随对话删除
-  extract?: (data: Uint8Array, filename: string, mimeType: string) => Promise<Attachment>;
+  extract?: (data: Uint8Array, filename: string, mimeType: string, capture: CaptureDocument) => Promise<Attachment>;
   /// 在沙盒里把排好的笔记生成 PDF（没有沙盒时不提供，网页退回浏览器打印）；失败返回 null
   pdf?: (job: PrintJob, files: { name: string; data: Uint8Array }[]) => Promise<Uint8Array | null>;
   /// 设置里的品牌（导出 PDF 用）和读品牌 Logo 文件
+  resolveBrand?: () => Promise<import("../notes/brandChoice").BrandSource>;
   brand?: () => BrandConfig | null;
   brandLogo?: (ref: LogoRef) => Promise<Uint8Array | null>;
   /// 后台导出 PDF（见 pdfexports.ts）：状态变了广播、完成后推送给不在线的发起设备、有新任务时安排处理
@@ -162,6 +180,12 @@ export class NotesService {
     this.d.sql.exec("CREATE INDEX IF NOT EXISTS note_trash_batch ON note_trash(batch)");
     // 附件解析结果（按内容 hash 缓存）
     this.d.sql.exec("CREATE TABLE IF NOT EXISTS note_extracts (id TEXT PRIMARY KEY, hash TEXT NOT NULL, att TEXT NOT NULL)");
+    if (this.d.extract && !this.d.sql.exec("SELECT 1 FROM notes_meta WHERE k='fulltext_v1'").toArray().length) {
+      // Use the ordinary revision queue, including its stale-source checks.
+      this.d.sql.exec("UPDATE notes SET indexed_rev=0 WHERE kind='file' AND deleted=0");
+      this.d.sql.exec("INSERT INTO notes_meta(k,v) VALUES('fulltext_v1','1')");
+      this.scheduleIndex();
+    }
     this.pdfExports?.init();
   }
 
@@ -178,6 +202,36 @@ export class NotesService {
     return this.rows(`SELECT id, path, path_key, kind, rev, seq, NULL AS content, blob_key, size, hash, mtime, created, deleted, device, title, tags, links, indexed_rev, icon, derived
       FROM notes WHERE deleted = 0 ORDER BY path`);
   }
+  /// 只读指定几篇的正文
+  private withContent(ids: string[]): Row[] {
+    const out: Row[] = [];
+    for (let i = 0; i < ids.length; i += 50) {
+      const part = ids.slice(i, i + 50);
+      out.push(...this.rows(`SELECT * FROM notes WHERE deleted = 0 AND id IN (${part.map(() => "?").join(",")})`, ...part));
+    }
+    return out;
+  }
+  /// 链接到 keys 里任何一篇的 Markdown 笔记（带正文）。links 列在保存时已经算好，不用读全库正文来找
+  private linking(keys: Set<string>): Row[] {
+    const ids = this.liveMeta().filter((n) => n.kind === "md" && safeJSON<string[]>(n.links, []).some((k) => keys.has(k))).map((n) => n.id);
+    return this.withContent(ids).sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  }
+  /// 每篇 Markdown 笔记按正文算出来的东西（待办、属性、摘要）：按版本缓存，只重读改过的笔记。
+  /// 笔记多了以后，打开待办页、页面查询不用每次把全库正文读进内存
+  private derive<T>(cache: Map<string, { key: string; value: T }>, compute: (content: string) => T): { row: Row; value: T }[] {
+    const meta = this.liveMeta().filter((r) => r.kind === "md");
+    const key = (r: Row) => `${r.rev}:${r.hash}`;
+    const stale = meta.filter((r) => cache.get(r.id)?.key !== key(r)).map((r) => r.id);
+    for (const r of this.withContent(stale)) cache.set(r.id, { key: key(r), value: compute(r.content ?? "") });
+    if (cache.size > meta.length) {
+      const ids = new Set(meta.map((r) => r.id));
+      for (const id of cache.keys()) if (!ids.has(id)) cache.delete(id);
+    }
+    return meta.flatMap((row) => { const c = cache.get(row.id); return c ? [{ row, value: c.value }] : []; });
+  }
+  private taskCache = new Map<string, { key: string; value: NoteTask[] }>();
+  private pageCache = new Map<string, { key: string; value: { type: string; props: Record<string, PropValue>; excerpt: string } }>();
+
   mdPaths(): string[] {
     return this.d.sql.exec<{ path: string }>("SELECT path FROM notes WHERE deleted = 0 AND kind = 'md'").toArray().map((r) => r.path);
   }
@@ -289,11 +343,11 @@ export class NotesService {
     if (chat) out.push(chat);
     const where = live?.kind === "md" ? live.path : null;
     const anchor = ctx.anchor;
-    if (ctx.output === "note" && where && anchor) {
+    if (ctx.output === "note" && anchor && ref && (!live || where)) {
       out.push([
         sel ? "用户选中了上面那段文字，要把结果写在那里（替换选中的文字）。" : "用户把光标放在了笔记里的某个位置，要把结果写在那里（插入到光标处）。",
         `光标前后的原文（⟨这里⟩ 是${sel ? "选中的文字" : "光标"}的位置）：\n<around>\n${String(anchor.before ?? "").slice(-800)}⟨这里⟩${String(anchor.after ?? "").slice(0, 800)}\n</around>`,
-        `这次的回答就是要放在那里的内容本身：${sel ? "输出替换后的整段文字（不需要改的部分照抄）" : "只输出要插入的内容"}，用 Markdown，和前后文衔接；不要加开场白、解释或总结，不要用代码块把整个回答包起来，也不要调用 note_edit。用户会看到改动对比，确认后才写进笔记。`,
+        `这次的回答就是要放在那里的内容本身：${sel ? "输出替换后的整段文字（不需要改的部分照抄）" : "只输出要插入的内容"}，用 Markdown，和前后文衔接；不要加开场白、解释或总结，不要用代码块把整个回答包起来，也不要调用 note_edit。客户端会将回答原样写入编辑器。`,
       ].join("\n"));
     } else if (ctx.output === "note" && where) out.push(`用户希望把结果写进这篇笔记：用 note_edit 改「${where}」（选中了文字时改那一段，否则放在合适的位置），不要只在回答里给出；改完用一两句话说明改了什么。`);
     else if (ctx.output === "new_note") out.push(`用户希望把结果存成一篇新笔记：用 note_create 新建${where ? `（放在「${parentDir(where) || "根目录"}」，正文开头注明「来源：[[${baseName(where)}]]」）` : ""}，完成后告诉用户新笔记的路径；回答里只简要概括。`);
@@ -351,11 +405,11 @@ export class NotesService {
     if (chat) out.push(chat);
     const where = live?.kind === "md" ? live.path : null;
     const anchor = ctx.anchor;
-    if (ctx.output === "note" && where && anchor) {
+    if (ctx.output === "note" && anchor && ref && (!live || where)) {
       out.push([
         sel ? "The user selected the text above and wants the result written there (replacing the selection)." : "The user put the cursor somewhere in the note and wants the result written there (inserted at the cursor).",
         `The text around the cursor (⟨here⟩ marks the ${sel ? "selection" : "cursor"}):\n<around>\n${String(anchor.before ?? "").slice(-800)}⟨here⟩${String(anchor.after ?? "").slice(0, 800)}\n</around>`,
-        `Your answer this time is exactly the content to put there: ${sel ? "output the whole replaced passage (copy the parts that don't need changing)" : "output only the content to insert"}, in Markdown, flowing with the surrounding text; no preamble, explanation or summary, don't wrap the whole answer in a code block, and don't call note_edit. The user will see a diff and confirm before it's written into the note.`,
+        `Your answer this time is exactly the content to put there: ${sel ? "output the whole replaced passage (copy the parts that don't need changing)" : "output only the content to insert"}, in Markdown, flowing with the surrounding text; no preamble, explanation or summary, don't wrap the whole answer in a code block, and don't call note_edit. The editor inserts your answer verbatim.`,
       ].join("\n"));
     } else if (ctx.output === "note" && where) out.push(`The user wants the result written into this note: use note_edit on "${where}" (change the selected passage if there is one, otherwise put it in a suitable place); don't only give it in your answer. After editing, say in a sentence or two what you changed.`);
     else if (ctx.output === "new_note") out.push(`The user wants the result saved as a new note: create it with note_create${where ? ` (put it in "${parentDir(where) || "the top level"}" and start the body with "Source: [[${baseName(where)}]]")` : ""}, then tell the user the new note's path; keep your answer to a brief summary.`);
@@ -489,25 +543,101 @@ export class NotesService {
 
   /// 附件的解析结果（同一内容只解析一次）
   async extracted(r: Row): Promise<Attachment> {
+    const { documentKey, ...att } = await this.cachedAttachment(r);
+    return att;
+  }
+
+  private readonly extracting = new Map<string, Promise<CachedAttachment>>();
+
+  private async cachedAttachment(r: Row, forRead = false, invalidKey?: string): Promise<CachedAttachment> {
     if (r.kind !== "file" || r.deleted) throw new NoteError("附件不存在", 404);
-    if (!this.d.extract) throw new NoteError("服务器没有启用附件解析", 501);
     const c = this.d.sql.exec<{ hash: string; att: string }>("SELECT hash, att FROM note_extracts WHERE id = ?", r.id).toArray()[0];
-    if (c && c.hash === r.hash) return JSON.parse(c.att) as Attachment;
+    const cached = c?.hash === r.hash ? JSON.parse(c.att) as CachedAttachment : null;
+    // 首次读老缓存或发现派生数据损坏时重建。只替换这次读到的版本，保留历史消息引用的预览。
+    if (cached && (!forRead || !["pdf", "office"].includes(cached.kind) || cached.documentKey !== invalidKey)) return cached;
+    const key = r.id + ":" + r.hash;
+    const pending = this.extracting.get(key);
+    if (pending) return pending;
+    const task = this.extractAttachment(r, cached, c?.att).finally(() => this.extracting.delete(key));
+    this.extracting.set(key, task);
+    return task;
+  }
+
+  private async extractAttachment(r: Row, cached: CachedAttachment | null, previous?: string) {
+    if (!this.d.extract) throw new NoteError("服务器没有启用附件解析", 501);
     if (!r.blob_key) throw new NoteError("附件不存在", 404);
     const obj = await this.d.bucket.get(r.blob_key);
     if (!obj) throw new NoteError("附件文件不见了", 404);
     const data = new Uint8Array(await obj.arrayBuffer());
-    const att = await this.d.extract(data, baseName(r.path), obj.httpMetadata?.contentType ?? "application/octet-stream");
+    let document: DocumentData | undefined;
+    const fresh = await this.d.extract(data, baseName(r.path), obj.httpMetadata?.contentType ?? "application/octet-stream", doc => { document = doc; });
+    const att: CachedAttachment = cached ?? fresh;
     att.filename = baseName(r.path);
-    if (c) await this.dropExtract(c.att);
+    att.documentKey = null;
+    if (document) {
+      att.documentKey = `${this.d.blobPrefix().replace(/notes\/$/, "notes-x/")}${r.id}/read-${crypto.randomUUID()}.json`;
+      try {
+        await this.d.bucket.put(att.documentKey, new TextEncoder().encode(JSON.stringify(document)));
+      } catch (error) {
+        // 完整缓存写入失败时仍可用预览建索引，下次精读再尝试生成。
+        console.warn("note attachment cache", error);
+        delete att.documentKey;
+      }
+    }
+    if (cached) await this.dropExtract(JSON.stringify(fresh), cached);
+    // 解析期间原文件可能已被替换或删除，不让慢请求覆盖新版本。
+    const live = this.byId(r.id);
+    if (!live || live.deleted || live.hash !== r.hash) {
+      await this.dropExtract(JSON.stringify(att), safeJSON<Attachment | null>(previous ?? null, null) ?? undefined);
+      throw new NoteError("附件已变更，请重新读取");
+    }
     this.d.sql.exec("INSERT OR REPLACE INTO note_extracts (id, hash, att) VALUES (?, ?, ?)", r.id, r.hash, JSON.stringify(att));
+    if (previous) await this.dropExtract(previous, att);
     return att;
   }
 
-  private async dropExtract(raw: string | null | undefined) {
-    const a = safeJSON<Attachment | null>(raw ?? null, null);
-    const keys = a ? [a.fileKey, a.textKey, ...(a.imageKeys ?? [])].filter((k): k is string => !!k) : [];
+  private async dropExtract(raw: string | null | undefined, keep?: CachedAttachment) {
+    const files = (a?: CachedAttachment | null) => a ? [a.fileKey, a.textKey, a.documentKey, ...(a.imageKeys ?? [])] : [];
+    const retained = files(keep);
+    const keys = files(safeJSON<CachedAttachment | null>(raw ?? null, null)).filter((k): k is string => !!k && !retained.includes(k));
     if (keys.length) await this.d.bucket.delete(keys).catch(() => undefined);
+  }
+
+  async readable(r: Row, args: Record<string, unknown>, ctx: ToolContext) {
+    const result = await this.readAttachment(r, args, ctx);
+    const live = this.byId(r.id);
+    if (!live || live.deleted || live.rev !== r.rev) throw new NoteError("附件已变更，请重新读取");
+    return result;
+  }
+
+  private async readAttachment(r: Row, args: Record<string, unknown>, ctx?: ToolContext) {
+    let att = await this.cachedAttachment(r, true);
+    if (att.documentKey === undefined && ["pdf", "office"].includes(att.kind))
+      throw new NoteError("无法保存完整解析结果，请稍后重试", 503);
+    if (att.kind === "text" && r.blob_key) {
+      const obj = await this.d.bucket.get(r.blob_key);
+      if (!obj) throw new NoteError("附件文件不见了", 404);
+      return { att, text: decodeText(new Uint8Array(await obj.arrayBuffer()), att.filename) };
+    }
+    if (att.documentKey) {
+      const load = async (key: string) => {
+        const obj = await this.d.bucket.get(key);
+        return obj ? parseDocument(await obj.text()) : undefined;
+      };
+      let text = await load(att.documentKey);
+      if (!text) {
+        att = await this.cachedAttachment(r, true, att.documentKey);
+        text = att.documentKey ? await load(att.documentKey) : undefined;
+      }
+      if (!text || !att.documentKey) throw new NoteError("找不到附件的完整解析结果", 503);
+      if (ctx && r.blob_key && await preparePages(text, args, () => ctx.readBlob(r.blob_key!), ctx.docDeps?.())) {
+        const live = this.byId(r.id);
+        if (!live || live.deleted || live.rev !== r.rev) throw new NoteError("附件已变更，请重新读取");
+        await this.d.bucket.put(att.documentKey, new TextEncoder().encode(JSON.stringify(text)));
+      }
+      return { att, text };
+    }
+    return this.attachmentText(r);
   }
 
   /// 附件里的文字（给 note_read 和知识库）；没有文字时返回 null
@@ -564,8 +694,9 @@ export class NotesService {
   folder(kind: FolderKind, parent = ""): string { return localName(kind, this.lang(), (p) => this.exists(p), parent); }
   today(): string { const d = nowParts(this.d.timeZone()); return `${d.year}-${String(d.month).padStart(2, "0")}-${String(d.day).padStart(2, "0")}`; }
 
-  /// 放进默认模板：第一次用时（模板文件夹还不存在）全部放进去；以后新加的默认模板补放一次。放过的删掉不会再补回来
-  async seedTemplates(device: string | null): Promise<{ seeded: string[] }> {
+  /// 放进默认模板：第一次用时（模板文件夹还不存在）全部放进去；以后新加的默认模板补放一次。放过的删掉不会自动补回来；
+  /// restore 是用户在模板页点了「补回默认模板」：现在没有的默认模板都重新放一份（还在的不动，改过的也不动）
+  async seedTemplates(device: string | null, restore = false): Promise<{ seeded: string[] }> {
     await this.dropObsoleteTemplates(device);
     await this.upgradeDailyTemplate(device);
     const done = this.d.sql.exec<{ v: string }>("SELECT v FROM notes_meta WHERE k = 'templates_seeded'").toArray()[0];
@@ -574,7 +705,7 @@ export class NotesService {
     const set = seededNames.some((n) => DEFAULT_TEMPLATES.some((t) => t.name === n)) ? DEFAULT_TEMPLATES
       : seededNames.some((n) => DEFAULT_TEMPLATES_EN.some((t) => t.name === n)) ? DEFAULT_TEMPLATES_EN : defaultTemplates(this.lang());
     const names = set.map((t) => t.name);
-    if (done && names.every((n) => seededNames.includes(n))) return { seeded: [] };
+    if (!restore && done && names.every((n) => seededNames.includes(n))) return { seeded: [] };
     const s = this.noteSettings();
     const folder = normalizePath(s.templateFolder);
     if (!folder) return { seeded: [] };
@@ -582,7 +713,7 @@ export class NotesService {
     // completion only after all writes succeed so interrupted seeds can retry.
     const out: string[] = [];
     for (const t of set) {
-      if (seededNames.includes(t.name)) continue;
+      if (!restore && seededNames.includes(t.name)) continue;
       const p = normalizePath(templatePath(s, t.name));
       if (!p || this.occupied(p)) continue;
       await this.saveMd({ path: p, baseRev: 0, content: t.content }, device);
@@ -727,10 +858,9 @@ export class NotesService {
   allTasks(): NoteTaskItem[] {
     const tf = normalizePath(this.noteSettings().templateFolder);
     const out: NoteTaskItem[] = [];
-    for (const r of this.live()) {
-      if (r.kind !== "md" || !r.content || !r.content.includes("[")) continue;
+    for (const { row: r, value } of this.derive(this.taskCache, (content) => (content.includes("[") ? listedTasks(content) : []))) {
       if (tf && pathKey(r.path).startsWith(pathKey(tf) + "/")) continue;
-      for (const t of listedTasks(r.content)) out.push({ ...t, noteId: r.id, path: r.path, rev: r.rev });
+      for (const t of value) out.push({ ...t, noteId: r.id, path: r.path, rev: r.rev });
     }
     return out;
   }
@@ -740,16 +870,18 @@ export class NotesService {
     const tz = this.d.timeZone();
     const day = (ms: number) => { const d = nowParts(tz, new Date(ms)); return `${d.year}-${String(d.month).padStart(2, "0")}-${String(d.day).padStart(2, "0")}`; };
     const out: PageEntry[] = [];
-    for (const r of this.live()) {
-      if (r.kind !== "md") continue;
-      const content = r.content ?? "";
+    const entries = this.derive(this.pageCache, (content) => {
       const props: Record<string, PropValue> = {};
       for (const p of noteProps(content) ?? []) props[p.key] = p.value;
+      return { type: noteType(content), props, excerpt: excerptOf(content) };
+    });
+    for (const { row: r, value } of entries) {
+      const props = { ...value.props };
       const pd = [props.date, props["日期"], props.start].map((v) => (typeof v === "string" ? v : "")).find((v) => /^\d{4}-\d{2}-\d{2}/.test(v));
       out.push({
-        id: r.id, path: r.path, title: r.title, type: noteType(content) || this.defaultType(r.path), props,
+        id: r.id, path: r.path, title: r.title, type: value.type || this.defaultType(r.path), props,
         tags: safeJSON<string[]>(r.tags, []), links: safeJSON<string[]>(r.links, []),
-        date: pd ? pd.slice(0, 10) : day(r.created), mtime: r.mtime, created: r.created, excerpt: excerptOf(content),
+        date: pd ? pd.slice(0, 10) : day(r.created), mtime: r.mtime, created: r.created, excerpt: value.excerpt,
       });
     }
     return out;
@@ -770,7 +902,9 @@ export class NotesService {
   /// 页面类型：内置的 + 模板文件夹里写了 type 的模板
   pageTypes(): PageType[] {
     const tf = normalizePath(this.noteSettings().templateFolder);
-    const tpls = tf ? this.live().filter((r) => r.kind === "md" && pathKey(r.path).startsWith(pathKey(tf) + "/")).map((r) => ({ path: r.path, content: r.content ?? "" })) : [];
+    const prefix = tf ? pathKey(tf) + "/" : "";
+    const tpls = tf ? this.rows("SELECT * FROM notes WHERE deleted = 0 AND kind = 'md' AND substr(path_key, 1, ?) = ? ORDER BY path", prefix.length, prefix)
+      .map((r) => ({ path: r.path, content: r.content ?? "" })) : [];
     return pageTypes(tpls, this.lang(), (p) => this.exists(p));
   }
 
@@ -953,6 +1087,7 @@ export class NotesService {
       if (other && other.deleted === 0) cur = other.kind === "md" ? other : null;
       if (other && other.kind !== "md") throw new NoteError("这个路径已经有同名的文件或文件夹", 409);
     }
+    if (device === "助理") protectEvent(cur?.content, content);
     if (cur && cur.kind !== "md") throw new NoteError("这个路径已经有同名的文件或文件夹", 409);
 
     // 只有显式恢复才能重新启用已删除的 ID。
@@ -1033,11 +1168,9 @@ export class NotesService {
     const ren = headingRename(before, after);
     if (!ren) return;
     const key = linkKey(path);
-    const live = this.live();
-    const paths = live.filter((n) => n.kind === "md").map((n) => n.path);
-    for (const n of live) {
-      if (n.kind !== "md" || !n.content || n.path === path) continue;
-      if (!safeJSON<string[]>(n.links, []).includes(key)) continue;
+    const paths = this.mdPaths().sort();
+    for (const n of this.linking(new Set([key]))) {
+      if (!n.content || n.path === path) continue;
       const text = rewriteHeadingLinks(n.content, (t) => resolveLink(t, paths, n.path) === path, ren[0], ren[1]);
       if (text === null) continue;
       await this.saveMd({ id: n.id, path: n.path, baseRev: n.rev, content: text }, device);
@@ -1048,7 +1181,7 @@ export class NotesService {
   async saveBlob(rawPath: string, data: Uint8Array, contentType: string, device: string | null, reqId?: string | null, baseRev?: number): Promise<NoteMeta> {
     const path = this.requirePath(rawPath);
     if (isMarkdown(path)) throw new NoteError("Markdown 笔记请用 PUT /notes/file");
-    if (data.byteLength > MAX_ATTACHMENT_BYTES) throw new NoteError("附件超过 20 MB");
+    if (data.byteLength > MAX_ATTACHMENT_BYTES) throw new NoteError("附件超过 50 MiB");
     const hash = await sha256Hex(data);
     let cur = reqId ? this.byId(reqId.toUpperCase()) : null;
     if (cur?.deleted || (cur && cur.path !== path) || (!cur && reqId && baseRev))
@@ -1162,6 +1295,11 @@ export class NotesService {
   /// 删除一篇笔记或附件（放进回收站）；baseRev 给了且服务器上已有更新的修改时拒绝（409），避免删掉别处刚写的内容
   async remove(ref: { id?: string | null; path?: string | null }, baseRev?: number | null, device: string | null = null, emptyOnly = false): Promise<NoteMeta[]> {
     const r = this.find(ref);
+    if (device === "助理") {
+      protectEvent(r?.content);
+      const path = r?.path ?? ref.path;
+      if (path && (!r || r.kind === "dir")) for (const child of this.under(path)) protectEvent(child.content);
+    }
     if (emptyOnly && !r) throw new NoteError("笔记不存在", 404);
     if (emptyOnly && r && !r.deleted) {
       const k = pathKey(r.path);
@@ -1185,6 +1323,22 @@ export class NotesService {
     }
     if (baseRev && r.kind !== "dir" && baseRev !== r.rev) {
       throw new NoteError("这篇笔记在别处有新的修改，没有删除", 409, { note: this.meta(r) });
+    }
+    // Prepare hashes before committing the delete. Never overwrite a concurrent
+    // edit of either the mail detail or its list with an older snapshot.
+    const folder = parentDir(r.path);
+    const updates: { list: Row; content: string; hash: string }[] = [];
+    if (r.kind === "md" && folder) {
+      for (const name of mailLists) {
+        const list = this.byPath(folder + "/" + name + ".md");
+        if (!list?.content || list.id === r.id || list.kind !== "md") continue;
+        const content = finishMailTasks(list.path, list.content, r.path, this.today());
+        if (content !== list.content) updates.push({ list, content, hash: await sha256Hex(content) });
+      }
+      if (updates.length && [r, ...updates.map(u => u.list)].some(n => this.byId(n.id)?.rev !== n.rev))
+        throw new NoteError("笔记已修改，请刷新后确认", 409);
+      for (const {list, content, hash} of updates)
+        this.writeMd(list.id, list.path, content, hash, list.rev + 1, Date.now(), device, list.created);
     }
     const out: NoteMeta[] = [];
     if (!emptyOnly && r.kind === "dir") for (const u of this.under(r.path)) out.push(this.tombstone(u, batch, r.path, device));
@@ -1396,6 +1550,7 @@ export class NotesService {
     const items: [Row, string][] = [];
     if (r && !r.deleted) items.push([r, to]);
     for (const c of children) items.push([c, to + c.path.slice(fromPath.length)]);
+    if (device === "助理") for (const [item] of items) protectEvent(item.content);
     const ids = new Set(items.map(([x]) => x.id));
     for (const [, np] of items) {
       const o = this.byPath(np);
@@ -1422,9 +1577,8 @@ export class NotesService {
     const pairs = items.filter(([x]) => x.kind !== "dir").map(([x, np]) => [x.path, np] as const);
     if (pairs.length) {
       const keys = new Set(pairs.map(([o]) => linkKey(o)));
-      for (const n of this.live()) {
-        if (n.kind !== "md" || !n.content) continue;
-        if (!safeJSON<string[]>(n.links, []).some((k) => keys.has(k))) continue;
+      for (const n of this.linking(keys)) {
+        if (!n.content) continue;
         let text = n.content;
         for (const [o, np] of pairs) text = rewriteLinks(text, o, np, (target) => resolveLink(target, oldPaths, oldSource.get(n.id))) ?? text;
         if (text === n.content) continue;
@@ -1455,8 +1609,17 @@ export class NotesService {
     if (self && !self.deleted && self.kind === "file") {
       const files = this.rows("SELECT path FROM notes WHERE deleted = 0 AND kind = 'file'").map((f) => f.path);
       const res: { note: NoteMeta; lines: string[] }[] = [];
-      for (const n of this.live()) {
-        if (n.kind !== "md" || !n.content?.includes("[[")) continue;
+      // 先在数据库里按文件名筛一遍，少读正文。SQLite 的 lower() 只管英文字母，也不做 Unicode 归一：
+      // 文件名里有带大小写的非英文字母（É/é）或者能拆成组合字符的（NFC/NFD 写法不同），数据库里筛会漏掉 resolveLink 认的链接，
+      // 这种文件名只按「有没有 [[」筛
+      const stem = baseName(self.path).replace(/\.[^.]+$/, "");
+      const rest = stem.replace(/[\x00-\x7f]/g, "");
+      const exact = rest === rest.toLowerCase() && rest === rest.toUpperCase() && rest.normalize("NFD") === rest && rest.normalize("NFC") === rest;
+      const candidates = exact
+        ? this.rows("SELECT * FROM notes WHERE deleted = 0 AND kind = 'md' AND instr(content, '[[') > 0 AND instr(lower(content), lower(?)) > 0 ORDER BY path", stem)
+        : this.rows("SELECT * FROM notes WHERE deleted = 0 AND kind = 'md' AND instr(content, '[[') > 0 ORDER BY path");
+      for (const n of candidates) {
+        if (!n.content) continue;
         const targets = [...n.content.matchAll(/!?\[\[([^\]|#^]+)/g)].map((m) => m[1].trim()).filter((t) => resolveLink(t, files, n.path) === self.path);
         if (!targets.length) continue;
         const lines = n.content.split("\n").filter((l) => targets.some((t) => l.includes(t))).map((l) => l.trim()).slice(0, 5);
@@ -1467,8 +1630,8 @@ export class NotesService {
     const key = linkKey(path);
     const paths = this.mdPaths();
     const out: { note: NoteMeta; lines: string[] }[] = [];
-    for (const n of this.live()) {
-      if (n.kind !== "md" || pathKey(n.path) === pathKey(path) || !safeJSON<string[]>(n.links, []).includes(key)) continue;
+    for (const n of this.linking(new Set([key]))) {
+      if (pathKey(n.path) === pathKey(path)) continue;
       const hits = parseLinks(n.content ?? "").filter((l) => linkKey(l.target) === key && resolveLink(l.target, paths, n.path) === path);
       if (!hits.length) continue;
       const lines = (n.content ?? "").split("\n").filter((l) => hits.some((h) => l.includes(h.target))).map((l) => l.trim()).slice(0, 5);
@@ -1482,7 +1645,14 @@ export class NotesService {
     const words = q.toLowerCase().split(/\s+/).filter(Boolean).slice(0, 5);
     if (!words.length) return [];
     const scored: { r: Row; score: number; snippet: string }[] = [];
-    for (const r of this.live()) {
+    // 让数据库先筛出包含每个词的笔记，只把命中的正文读进内存。SQLite 的 lower() 只转换英文字母，
+    // 带其他有大小写文字（é、я 等）的词仍按原来的办法逐篇比较
+    const ascii = words.every((w) => ![...w].some((ch) => ch > "\x7f" && ch.toUpperCase() !== ch.toLowerCase()));
+    const hayExpr = "lower(path || char(10) || title || char(10) || coalesce(content, ''))";
+    const candidates = ascii
+      ? this.rows(`SELECT * FROM notes WHERE deleted = 0 AND kind != 'dir' AND ${words.map(() => `instr(${hayExpr}, ?) > 0`).join(" AND ")} ORDER BY path`, ...words)
+      : this.live();
+    for (const r of candidates) {
       if (r.kind === "dir") continue;
       const hay = `${r.path}\n${r.title}\n${r.content ?? ""}`.toLowerCase();
       if (!words.every((w) => hay.includes(w))) continue;
@@ -1573,7 +1743,7 @@ export class NotesService {
 
   /// 存一个附件到「附件」文件夹，返回文件名。同样内容的附件已经有了就用那个；和已有的文件名重了就加后缀（链接按文件名找）
   async storeAttachment(data: Uint8Array, filename: string, contentType: string, device: string | null): Promise<string> {
-    if (data.byteLength > MAX_ATTACHMENT_BYTES) throw new NoteError("附件超过 20 MB");
+    if (data.byteLength > MAX_ATTACHMENT_BYTES) throw new NoteError("附件超过 50 MiB");
     const hash = await sha256Hex(data);
     const same = this.liveMeta().find((r) => r.kind === "file" && r.hash === hash);
     if (same) return baseName(same.path);
@@ -1673,7 +1843,7 @@ export class NotesService {
           this.d.sql.exec("UPDATE notes SET indexed_rev = ? WHERE id = ? AND rev=? AND deleted=0", r.rev, r.id, r.rev);
         }
       }
-      // 附件（PDF、Office、文本）解析出的文字也进知识库；解析失败的不再重试
+      // 附件（PDF、Office、文本）解析出的文字也进知识库；无效文件跳过，暂时的存储错误稍后重试
       if (this.d.extract) for (;;) {
         const due = this.rows("SELECT * FROM notes WHERE deleted = 0 AND kind = 'file' AND indexed_rev < rev LIMIT 5");
         if (!due.length) break;
@@ -1681,9 +1851,16 @@ export class NotesService {
           // 先记成已处理：解析时进程崩溃（内存耗尽等）不会每次重启都再解析同一个文件
           this.d.sql.exec("UPDATE notes SET indexed_rev = ? WHERE id = ?", r.rev, r.id);
           if (!INDEXABLE_FILE.test(r.path) || this.byId(r.id)?.rev !== r.rev) continue;
-          const t = await this.attachmentText(r).catch(() => null);
           try {
-            if (t?.text && this.byId(r.id)?.rev === r.rev) await this.d.index(r.id, r.path, `附件「${r.path}」\n\n${t.text.slice(0, 60_000)}`); // 太长的只取前面，控制向量化的量
+            const t = await this.readAttachment(r, {}).catch(error => {
+              if (error instanceof NoteError && error.status < 500) return null;
+              throw error;
+            });
+            const live = this.byId(r.id);
+            if (t?.text && live && !live.deleted && live.rev === r.rev) {
+              const body = typeof t.text === "string" ? t.text : indexText(t.text);
+              await this.d.index(r.id, r.path, `附件「${r.path}」\n\n${body}`);
+            }
           } catch (e) {
             // 向量服务暂时失败：稍后重试
             this.d.sql.exec("UPDATE notes SET indexed_rev = ? WHERE id = ? AND indexed_rev = ?", r.indexed_rev, r.id, r.rev);
@@ -1731,7 +1908,8 @@ export class NotesService {
     const byPath = new Map(all.map((x) => [x.path, x]));
     const deps: Record<string, string | null> = {};
     const use = (p: string) => { const x = byPath.get(p); deps[p] = x?.hash ?? null; return x; };
-    const brand = this.d.brand?.() ?? null;
+    const source = await this.d.resolveBrand?.();
+    const brand = source ? source.brand : this.d.brand?.() ?? null;
     const today = this.today();
     const viewVersion = this.d.viewVersion?.();
     const { job, files } = await buildPrintJob({
@@ -1744,7 +1922,7 @@ export class NotesService {
         return obj ? new Uint8Array(await obj.arrayBuffer()) : null;
       },
       brand,
-      readLogo: this.d.brandLogo,
+      readLogo: source?.readLogo ?? this.d.brandLogo,
     });
     const pdf = await this.d.pdf(job, files);
     if (!pdf) throw new Error("生成 PDF 失败，请稍后再试");
@@ -1752,6 +1930,10 @@ export class NotesService {
   }
 
   /// 现在的指纹（deps：上次生成时读到的路径）
+  async currentPdfBrandKey() {
+    return this.d.resolveBrand ? brandKey((await this.d.resolveBrand()).brand) : undefined;
+  }
+
   private pdfFingerprint(id: string, deps: string[]): PdfFingerprint | null {
     const note = this.byId(id);
     if (!note || note.deleted) return null;

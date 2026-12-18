@@ -170,8 +170,8 @@ export const NotesAPI = {
     useNotes.getState().apply([r.note]);
     return r.note;
   },
-  /// 第一次用时放进默认模板（服务器只放一次）
-  seedTemplates: (prefs?: {notesTemplateFolder:string;language?:string;notesDailyTemplate:string}) => api<{ seeded: string[] }>("POST", "/notes/seed-templates",prefs),
+  /// 第一次用时放进默认模板（服务器只放一次）；restore：用户点了「补回默认模板」，删掉的也重新放一份
+  seedTemplates: (prefs?: {notesTemplateFolder:string;language?:string;notesDailyTemplate:string}, restore = false) => api<{ seeded: string[] }>("POST", `/notes/seed-templates${restore ? "?restore=1" : ""}`,prefs),
   backlinks: (path: string) => api<{ note: NoteMeta; lines: string[] }[]>("GET", `/notes/backlinks?${q({ path })}`),
   search: (text: string) => api<{ note: NoteMeta; snippet: string }[]>("GET", `/notes/search?${q({ q: text })}`),
   revisions: (id: string) => api<{ rev: number; mtime: number; device: string | null; size: number }[]>("GET", `/notes/revisions?${q({ id })}`),
@@ -224,7 +224,7 @@ export function cachedText(n: NoteMeta): Promise<string> {
 
 // MARK: 路径工具（和服务器 src/notes/paths.ts 同一套规则）
 
-export { normalizePath, baseName, parentDir, isMarkdown, resolveLink, parseLinks, safeFileName, linkKey } from "../../src/notes/paths";
+export { normalizePath, baseName, parentDir, isMarkdown, resolveLink, parseLinks, safeFileName, linkKey, MAX_ATTACHMENT_BYTES, MAX_IMPORT_BYTES, MAX_NOTE_BYTES, importSizeLimit, markdownTooLarge } from "../../src/notes/paths";
 
 const blobCache = new Map<string, Promise<string>>();
 const BLOB_CACHE_MAX = 150;

@@ -355,7 +355,7 @@ function daysInMonth(y: number, m: number, r: RRule, defaultDay: number): number
 /// 展开重复事件：返回每一次的开始（和 start 同一种类型），只到 windowEnd 为止，最多 2000 次
 /// 展开重复规则到 windowEnd 为止。给了 windowStart 时只返回这之后的（没有 COUNT 的规则直接跳到窗口附近开始算，
 /// 很多年前开始的每天重复的事件也能展开到今天）
-export function expandRRule(start: CalTime, rule: RRule, windowEnd: number, tz: string, windowStart = -Infinity): CalTime[] {
+export function expandRRule(start: CalTime, rule: RRule, windowEnd: number, tz: string, windowStart = -Infinity, truncated?: () => void): CalTime[] {
   const out: CalTime[] = [];
   const base: YMD = "date" in start
     ? { y: +start.date.slice(0, 4), m: +start.date.slice(5, 7), d: +start.date.slice(8, 10) }
@@ -367,15 +367,21 @@ export function expandRRule(start: CalTime, rule: RRule, windowEnd: number, tz: 
   const startMs = timeMs(start, tz);
   let count = 0;
   const emit = (x: YMD): boolean => {
-    const t = make(x);
+    const t = x.y === base.y && x.m === base.m && x.d === base.d ? start : make(x);
     const ms = timeMs(t, tz);
     if (ms < startMs) return true;
     if (ms > untilMs || ms > windowEnd) return false;
+    // RFC 5545 §3.3.10: a generated wall time in a DST gap does not consume COUNT.
+    if ("ms" in t && t.tz) {
+      const actual = localParts(ms,t.tz);
+      if (actual.h !== t.local.h || actual.min !== t.local.min || actual.d !== t.local.d) return true;
+    }
     if (rule.count !== null && count >= rule.count) return false;
     count++;
     if (ms < windowStart) return true;
+    if (out.length >= 2000) { truncated?.(); return false; }
     out.push(t);
-    return out.length < 2000;
+    return true;
   };
   const monthOK = (m: number) => !rule.byMonth.length || rule.byMonth.includes(m);
   // 没有 COUNT 时前面的次数不影响结果：从窗口前一个周期开始
@@ -388,7 +394,8 @@ export function expandRRule(start: CalTime, rule: RRule, windowEnd: number, tz: 
       : ws.y - base.y;
     i0 = Math.max(0, Math.floor(periods / rule.interval) - 1);
   }
-  for (let i = i0, guard = 0; guard < 5000; i++, guard++) {
+  let guard = 0;
+  for (let i = i0; guard < 5000; i++, guard++) {
     let cands: YMD[] = [];
     if (rule.freq === "DAILY") {
       const x = fromDayNum(dayNum(base) + i * rule.interval);
@@ -417,6 +424,7 @@ export function expandRRule(start: CalTime, rule: RRule, windowEnd: number, tz: 
     for (const x of cands) if (!emit(x)) { stop = true; break; }
     if (stop) break;
   }
+  if (guard === 5000 && count !== rule.count) truncated?.();
   return out;
 }
 

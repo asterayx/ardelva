@@ -1,3 +1,9 @@
+import {useEffect,useState} from "react";
+import {api} from "../lib/api";
+import {type CalEvent, type CalSetup} from "../lib/calendar";
+import {defaultPrefs} from "../../src/calendar/slots";
+import {CalendarPage,EventDialog} from "../ui/Calendar";
+import {enableNativeCalendarLibrary} from "../lib/calendar";
 import { NativeWriting } from "./NativeWriting";
 import { setLibraryPreferences } from "../lib/libraryNavigation";
 import "katex/dist/katex.min.css";
@@ -20,7 +26,7 @@ import { TasksPage } from "../ui/Tasks";
 import { StatsPage } from "../ui/Stats";
 import { SkillsPage } from "../ui/KnowledgeAdmin";
 import { BrandSection } from "../ui/BrandSettings";
-import { OfflineTaskAdd, TodoPanel } from "../ui/notes/Todos";
+import { TodoPanel } from "../ui/notes/Todos";
 import { openTask } from "../ui/Plan";
 import type { TaskItem } from "../lib/todo";
 import { ToastHost } from "../ui/common";
@@ -35,12 +41,11 @@ installFetchShim();
 
 /// 待办（网页「计划 → 待办」的那一页）。离线可用：App 用设备上的笔记库回答 /api/notes/…（server/core/local.ts），笔记的 id 就是路径。
 /// 点一条待办：交给 App 打开那篇笔记，光标放到那一行
-function TodoScreen() {
+function TodoScreen({mail = false}: {mail?:boolean}) {
   const open = (task: TaskItem) => openTask((to) => post("nav", { href: to, line: to === `/notes/${task.noteId}` ? task.line : undefined }), task);
   return (
     <div className="page plan-page">
-      <div className="plan-add"><OfflineTaskAdd /></div>
-      <div className="plan-single"><TodoPanel onOpen={open} /></div>
+      <div className="plan-single"><TodoPanel key={String(mail)} mail={mail} onOpen={open} /></div>
     </div>
   );
 }
@@ -56,8 +61,32 @@ function LinkScreen() {
   const source = q.get("source");
   return <div className="page"><div className="page-inner">
     <SharePanel key={kind + "/" + source} nativeCopy={nativeClipboard.copy}
-      target={source && (kind === "note" || kind === "chat") ? { kind, source } : undefined} />
+      target={source && (kind === "note" || kind === "chat" || kind === "table") ? { kind, source } : undefined} />
   </div></div>;
+}
+
+// Use the raw query: useSearch decodes escapes before URLSearchParams and corrupts path-based IDs.
+function OccurrenceScreen(){
+  const query=mem.searchHook();
+  const params=new URLSearchParams(query);
+  const start=Number(params.get("start")),id=params.get("id");
+  const [event,select]=useState<CalEvent>();
+  const [error,fail]=useState("");
+  useEffect(()=>{
+    if(!id)return;
+    let live=true;
+    api<{events:CalEvent[]}>("GET","/notes/_events?from="+start+"&to="+(start+1)).then(r=>{
+      if(!live)return;
+      const found=r.events.find(e=>e.id===id);
+      if(found)select(found);else fail("日程已变化，请刷新");
+    }).catch(e=>{if(live)fail(String(e))});
+    return ()=>{live=false};
+  },[id,start]);
+  const close=()=>post("nav",{href:"/plan/done"});
+  if(error)return <button className="btn" onClick={close}>{error}</button>;
+  if(id&&!event)return null;
+  const setup:CalSetup={accounts:[],calendars:[{id:"internal",account:"internal",name:"Ardelva",remoteId:"internal",color:null,writable:true,enabled:true,busy:true,primary:false}],agentCalendar:"internal",prefs:defaultPrefs,google:false,logs:[]};
+  return <EventDialog value={event??{new:true,start,end:start+3600000,title:params.get("title")??""}} setup={setup} onClose={close} onDone={close}/>;
 }
 
 export const SCREENS: Record<string, () => ReactNode> = {
@@ -66,7 +95,10 @@ export const SCREENS: Record<string, () => ReactNode> = {
   "/stats": () => <StatsPage menu={null} />,
   "/skills": () => <SkillsPage menu={null} />,
   // 设置里的一节（网页设置页的同一个组件）
+  "/plan/occurrence":()=>{enableNativeCalendarLibrary();return <OccurrenceScreen/>},
+  "/plan/calendar": () => {enableNativeCalendarLibrary();return <div className="page plan-page"><CalendarPage/></div>},
   "/plan/todo": () => <TodoScreen />,
+  "/plan/mail": () => <TodoScreen mail />,
   // 翻译：听写用 App 的录音、转发实时识别，剪贴板由 App 读写；译文由 App 流式转发
   "/enterprise": () => <div className="page"><div className="page-inner"><OrgSection /></div></div>,
   "/spaces": () => <SpaceScreen/>,

@@ -19,6 +19,9 @@ iOS App、网页版与 Cloudflare Worker 之间的接口。服务端为每个用
 与 iOS 模型相同，区别如下（完整定义见 `src/types.ts`）：
 
 - `ChatMessage`：`createdAt` 为毫秒；`anthropicContent` 为任意 JSON；`attachments` 用下面的云端附件结构；`files` 里的 `OutputFile` 多一个 `remoteKey`。
+  - 笔记的「写到这里」请求成功时，完整的助理回答带 `noteEditFor`，值为对应的用户消息 id。客户端只在原选区仍有效时写回该条回答。
+  - 最新消息是 `isNote: true`、`noteKind: "max_steps"` 且没有运行中的任务时，显示「继续」，点击后在同一对话发送「继续」。
+  - 建表成功的工具消息带 `createdTable: { id, name }`，在折叠的工具详情外显示链接，打开 `/tables/<id>`。
 - `Attachment`（云端）：`{ id, kind: "image"|"pdf"|"text"|"office", filename, mimeType, summary?, fileKey?, textKey?, imageKeys? }`。`*Key` 是 R2 key，由 `POST /api/attachments` 生成（见下面「附件」）。
   - image：`fileKey` = 原图（JPEG/PNG），可选 `textKey` = OCR 文字
   - pdf：`fileKey` = 原 PDF，`textKey` = 文字层 + OCR，`imageKeys` = 扫描页渲染图
@@ -182,6 +185,19 @@ iOS 的做法：记住上次和服务端一致的配置，本机保存后与之�
 
 `imageKeys` 的图片类型按 key 的扩展名判断（`.png` `.gif` `.webp`，其余是 JPEG）。
 
+### 检索命中后核对原文
+
+个人库自动召回和 `memory_search` 返回索引片段。笔记命中附带 `note_read` 路径，当前对话仍持有的上传附件命中附带 `read_attachment` ID。跨对话的命中不授予原件读取权限。已知文件可直接用 `query` 查完整解析结果，并按位置核对命中片段。搜索原件不增加向量片段和重排候选数。企业库继续按组织授权和版本校验检索，不使用个人附件缓存。
+
+### 在对话里读取上传的附件
+
+普通对话有上传附件时，模型可用 `read_attachment` 读取本次和此前消息中的附件。直接上传无需先存进笔记库。长文档在模型请求中只显示带附件 ID 的预览，单份正文最多 6000 字符，多份按 18000 字符分配。完整读取和关键词搜索使用服务器保存的解析结果或原件。短文档保留原有输入方式。
+
+- 不传参数列出当前对话的上传附件。传 `filename` 或 `attachment_id` 选文件，同名时按 ID 区分。工具不接受存储路径。
+- 用 `query` 在文件或选定范围内搜索。按位置读取原文时去掉 `query`，清除旧的 `offset`。例如 `{"filename":"账单.xlsx","query":"尾款"}`，再用 `{"filename":"账单.xlsx","sheet":"明细","rows":"2300","columns":"B:D"}`。
+- PDF 和 PPTX 用 `pages`，DOCX 用 `section`（标题文字）或 `paragraphs`，XLSX 用 `sheet`、`rows`、`columns`。范围和分段规则与下文 `note_read` 相同。单段最多 18000 字符，沿用相同参数并传入返回的 `offset` 可继续读原文或搜索结果。
+- PDF 与 Office 的完整解析缓存跟随对话附件清理。旧附件有原件时可重新解析，只有预览时会注明可能不完整。普通文本从原件解码。图片仅搜索已有的 OCR 文字，扫描 PDF 可按页补识别，需要沙盒。
+
 ## 翻译、问答、语音
 
 这些单次能力不经过 Agent 循环，也由服务器用**服务器上保存的密钥**调用第三方服务。客户端不需要持有任何 API Key，新设备登录后马上能用；调用也计入「外部 API 调用」统计。
@@ -287,7 +303,18 @@ Apple 语音识别、Apple 系统朗读是设备能力，仍在设备上做（�
 
 回收站：`DELETE /api/notes/file` 照旧同步成一条删除（客户端看到的是墓碑），但删除前的内容和附件文件留在服务器的回收站（`note_trash` 表），保留天数是设置 `notesTrashDays`（7、30〔默认〕、90，-1 = 一直保留），过期由 alarm 彻底删除。一次删除算一项（删文件夹时连同里面的内容；手机上逐个删掉的文件和随后删掉的文件夹在 2 分钟内也合成一项）。恢复时同一个 id 以新的 rev 复活，各端按普通更新下载；已删除的 id 又被别处写回来时，回收站里那条作废。
 
-附件作为助理输入：`MessageContext.files`（笔记库附件的 id 列表）随侧栏消息发来时，服务器用对话附件的同一套解析（PDF、Office、文本、图片）把它们变成这条消息的附件发给模型；解析结果按附件内容 hash 缓存在 `note_extracts` 表，文件放在 R2 的 `u/<用户>/notes-x/` 下（删除对话时不删）。`note_read` 也能读附件，返回其中的文字；PDF、Office、文本类附件的文字进知识库（最多前 6 万字），图片不进。
+附件作为助理输入：`MessageContext.files`（笔记库附件的 id 列表）随侧栏消息发来时，服务器用对话附件的同一套解析（PDF、Office、文本、图片）把它们变成这条消息的附件发给模型；解析结果按附件内容 hash 缓存在 `note_extracts` 表，文件放在 R2 的 `u/<用户>/notes-x/` 下（删除对话时不删）。`note_read` 也能读附件，返回其中的文字。笔记、章节和附件均可用 `max_chars` 分段读取（默认和上限为 18000 字符），保持 `path` 和查询条件不变并传入上一段末尾的 `offset` 续读，省略时从头开始。笔记和对话上传的 PDF、Office、文本附件按完整可提取正文建关键词索引，纯图片不进。每份文档最多选 60 段生成向量，详见[覆盖范围与预算](../docs/memory-rag/document-read.md)。
+
+笔记库中的 PDF、DOCX、PPTX、XLSX 另存完整解析结果，`note_extracts.att.documentKey` 仅在服务端使用。旧笔记附件在后台重新索引或首次通过工具读取时补建。随消息发送的预览仍限制在 20 万字符内，Excel 预览每张表最多 2000 行。工具读取完整解析结果，不受这两个预览限制。
+
+| `note_read` 可选参数 | 范围与示例 |
+| --- | --- |
+| `query` | 在全文或选定范围内做忽略大小写的字面搜索。每个命中的页、段或单元格返回位置和首个匹配片段。读取原文时去掉 `query`，重置 `offset`。 |
+| `pages` | PDF、PPTX 的页码，如 `"5-10"`。PDF 最初尝试 OCR 前 30 个缺少文字的页面。指定页码时可补识别，一批最多 30 个待识别页，需要启用沙盒。 |
+| `paragraphs` | DOCX 的非空段落，如 `"8-12"`，标题、列表项、整张表各计一段。也可以用 `path="报告.docx#交付"` 选章节。 |
+| `sheet`、`rows`、`columns` | Excel 工作表名、实际行号和列字母，可分别省略。例如 `{"path":"账单.xlsx","sheet":"明细","rows":"2001-2050","columns":"B:AD"}`。 |
+
+页、段、行从 1 开始，范围包含两端。`offset` 从 0 开始，相对当前选择或搜索结果。`fetch_webpage` 同样接受 `query`，网上 PDF 还可使用 `pages`。
 
 今日手帐的随手记和随心聊（`src/notes/journal.ts`）：今天的日记（按日记设置的文件夹和文件名，类型「手帐」）里「## 随手记」（用户自己写的，助理的 note_jot 也记在这里）和「## 随心聊」（首页说的话，`POST /api/notes/journal` 记在这里；没有这一节时加在随手记后面）两节，每条一行 `- HH:MM 内容`（多行的后续行缩进两格）。`POST /api/notes/journal {text}` → `SaveResult`：在这一节末尾加一条（时间按请求设备的时区；今天的日记不存在就按日记模板新建；没有这一节就在「## 明天」前面或文末新建）。助理工具 `note_jot {text}` 记进「随手记」（不需要确认，只在用户明确让它记时用）。网页首页（`/`）是对话式的今日手帐：每条消息先 `POST /api/notes/journal` 记一条（客气话不记），再发给助理，对话的 `subject` 是今天的手帐，消息的 `context` 为 `{ note, output: "answer", source: "home" }`——服务器不附手帐全文，只告诉模型这条已经记进随心聊、不要再 note_jot。对话的 `subject.via` 记下从哪里开始：`home`（首页）或 `note`（笔记的助理面板），首页只接着 `via` 不是 `note` 的对话。网页编辑器在这两节的每条后面（悬停时）显示「转成页面 / 并入… / 写成博客」，点了把对应的话发给这篇旁边的助理侧栏（带上这一条作为选中文字、结果放「写进这篇」）。随心聊的一条先挑素材：`GET /api/notes/journal/chats?id=<手帐 id>` → `{ items: [{ id, convId, title, time, text, links }] }`，这篇手帐「随手记」「随心聊」里对得上最近 90 天首页某句话的条目（`id` 是那条用户消息，`text` 去掉了时间和 `→ [[…]]`，`links` 是条目后面已经加的 `→ [[页面]]`）。客户端默认挑同一次对话的几条，发出时 `context.chats` 是挑中的消息 id：服务器只把这几问连同助理对它们的回答附给模型（按对话分组、按时间排）；`chats` 是空数组时什么都不附。没有 `chats` 时（旧客户端），选中的文字对得上随心聊的一条就附上它所在的整次对话，请模型只用同一个话题的部分。以前放进去的日记模板有「## 随手记」、没有「## 随心聊」（或旧名「## 对话记」）的，在放模板（`POST /api/notes/seed-templates`）或新建今天的手帐时一次性在随手记后面补上「## 随心聊」（`withChatSection`，只做一次，记在 `notes_meta.daily_chat_v1`）。今天的手帐被新建时（`POST /api/notes/today`、`/notes/journal`，或客户端 `PUT /api/notes/file` 新建这个路径，比如删掉后重建），服务器把今天在首页发的用户消息（`context.source = "home"`，客气话除外）按时间补进「随心聊」（同一时间同样的话不重复），客户端新建时把补好的内容放在 `SaveResult.content`（`merged: true`）返回。首页按 `subject.id` 或 `subject.path` 是今天手帐的对话接着聊（手帐删掉重建后 id 变了也认）。过时的默认模板（`OBSOLETE_TEMPLATES`：待办、会议记录、读书笔记、周回顾、文章）在放模板时一次性移进回收站，不再自动升级旧版模板。助理侧栏的消息带上笔记时，服务器把这篇的类型、所属大类的规矩、页面里查询块的结果一起给模型。
 
@@ -648,3 +675,9 @@ RunLog {
 
 - 一轮里读过外部内容后，`fetch_webpage` 访问的网址如果带有长参数 / 长编码串，或者是对话里（用户消息、搜索结果）没出现过的网站并且带参数，需要用户确认（`client_call` 的 `kind: "approval"`，`detail` 里说明原因）。这是为了防止网页里的指令让模型把对话内容拼进网址发出去。
 - 读过外部内容的一轮，自动提取的记忆一律进入待确认列表（`GET /api/memory` 的 `pending`），并在对话里加一条提示。
+
+## 表格链接分享
+
+与笔记共用 `POST /api/links/preview` 和 `POST /api/links`。表格传 `kind: "table"`，`source` 为 `表格ID:已保存视图ID`，创建和重新发布时需要预览返回的 `revision`。支持实时只读、固定快照和可更新快照。删除表格或该视图会撤销实时链接，快照需单独撤销。
+
+公开内容的 `author` 为分享账号的显示名，无可公开名称时为 `null`。表格的 `blocks` 为空，`table` 包含视图名 `view`、可见列名 `columns` 和按视图筛选排序后的显示文字 `rows`。临时搜索与勾选不限制分享范围。仅存于设备的个人库不提供公开分享。

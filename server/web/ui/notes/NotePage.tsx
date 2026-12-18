@@ -1,6 +1,7 @@
 import { type ReactNode, type RefObject, useEffect, useState } from "react";
 import { BookOpen, CloudCheck, ListTree, Pencil } from "lucide-react";
 import { t } from "../../lib/i18n";
+import { copyDocument, fullSelection } from "./documentCopy";
 import { bodyRange, readingSelect } from "./readingSelect";
 import type { EditorHandle, SaveState } from "./NoteEditor";
 
@@ -9,17 +10,19 @@ export function NotePage({
   outline,
   header,
   agent,
+  agentVisible = true,
   children,
 }: {
   active?: boolean;
   outline?: boolean;
   header: ReactNode;
   agent?: ReactNode;
+  agentVisible?: boolean;
   children: ReactNode;
 }) {
   return (
     <div
-      className={`notes ${active ? "has-note" : ""} ${outline ? "with-outline" : ""} ${agent ? "with-agent" : ""}`}
+      className={`notes ${active ? "has-note" : ""} ${outline ? "with-outline" : ""} ${agent && agentVisible ? "with-agent" : ""}`}
     >
       <div className="notes-main">
         {header}
@@ -85,7 +88,10 @@ export function useNoteLayout(editor: RefObject<EditorHandle | null>, active = t
       const r = view.state.selection.main;
       if (r.empty) return;
       e.preventDefault();
-      void navigator.clipboard.writeText(view.state.sliceDoc(r.from, r.to));
+      const src=editor.current?.copySource;
+      const text=view.state.sliceDoc(r.from,r.to);
+      if (src && fullSelection(view)) void copyDocument(text,src);
+      else void navigator.clipboard.writeText(text);
     };
     document.addEventListener("keydown", onKey);
     return () => {
@@ -94,9 +100,10 @@ export function useNoteLayout(editor: RefObject<EditorHandle | null>, active = t
     };
   }, [active, editor]);
   const [outlinePop, setOutlinePop] = useState(false);
-  const toggleOutline = () => {
-    // 宽屏切换右侧栏，窄屏弹出
-    if (window.matchMedia("(max-width: 1180px)").matches) {
+  /// side：右侧放得下大纲栏（助理面板开着时那里让给了助理）
+  const toggleOutline = (side = true) => {
+    // 宽屏切换右侧栏；窄屏、或右侧让给了助理面板时弹出（否则点了没有任何反应）
+    if (!side || window.matchMedia("(max-width: 1180px)").matches) {
       setOutlinePop((v) => !v);
       return;
     }
@@ -116,7 +123,7 @@ export function SaveBadge({
   state: { s: SaveState; msg?: string };
 }) {
   const text = {
-    saved: local ? "已存至本机" : t("已同步"),
+    saved: local ? t("已存至本机") : t("已同步"),
     dirty: t("编辑中"),
     saving: t("正在保存…"),
     error: t("未保存"),

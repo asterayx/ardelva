@@ -247,7 +247,62 @@ try {
     await e.close();
   });
 
-  await test("待办（离线）：数据来自设备上的笔记库，勾选、改期、快速添加都写回文件，不联网", async () => {
+  await test("原生时间轴打开内置实例，离线改标题并返回原生页面",async()=>{
+    const app=await localApp({});
+    const start=Date.now()-Date.now()%60000;
+    const r=await app.api("POST","/notes/_events",{title:"原生实例",start,end:start+3600000,tzid:"Asia/Shanghai",requestId:crypto.randomUUID()});
+    const e=await open("/plan/occurrence?start="+start+"&id="+encodeURIComponent(r.body.event.id),{api:app.api});
+    try{
+      await e.page.getByRole("button",{name:"编辑",exact:true}).first().click({timeout:5000});
+      await e.page.getByLabel("标题",{exact:true}).fill("修改后的实例");
+      await e.page.getByRole("button",{name:"保存",exact:true}).click();
+      await e.wait("nav",m=>m.href==="/plan/done");
+      assert.equal(app.files.size,1);
+      assert.ok([...app.files.values()][0].content.includes("修改后的实例"));
+      assert.deepEqual(e.errors,[]);
+    }finally{await e.close()}
+  });
+
+  await test("内置日历在设备笔记库离线创建日程",async()=>{
+    const app=await localApp({});
+    const e=await open("/plan/calendar",{api:app.api,viewport:{width:390,height:840}});
+    try{
+      await e.page.getByRole("button",{name:"新建",exact:true}).click({timeout:8000});
+      await e.page.getByLabel("标题",{exact:true}).fill("离线评审",{timeout:5000});
+      await e.page.getByRole("button",{name:"保存",exact:true}).click();
+      await waitFor(()=>[...app.files.values()].some(x=>x.content.includes("title: 离线评审")),"没有写入日程");
+      assert.equal(app.files.size,1);
+      assert.deepEqual(e.errors,[]);
+    }finally{await e.close()}
+  });
+
+  // #179：App 用 EventKit 读系统日历，经 /notes/_system-events 交给内置网页；网页只读显示，与内置日程同一时间轴，不写系统日历
+  await test("内置日历：系统日历事件只读叠加，内置日程可改，不向系统日历写入", async () => {
+    const app = await localApp({});
+    const day = new Date(); day.setHours(0, 0, 0, 0);
+    const at = (h) => day.getTime() + h * 3600000;
+    const system = [{ id: "ek:A:1", calendar: "eventkit", title: "系统日历会议", location: "", description: "", start: at(9), end: at(10), allDay: false,
+      status: "CONFIRMED", transparent: false, isOrganizer: false, attendees: [], selfStatus: null, recurring: false, agent: false, nativeId: "A" }];
+    const sent = [];
+    const api = async (method, path, body) => {
+      sent.push(`${method} ${path.split("?")[0]}`);
+      if (method === "GET" && path.startsWith("/notes/_system-events?")) return { status: 200, body: system };
+      return app.api(method, path, body);
+    };
+    await app.api("POST", "/notes/_events", { title: "内置评审", start: at(14), end: at(15), tzid: Intl.DateTimeFormat().resolvedOptions().timeZone, requestId: crypto.randomUUID() });
+    const e = await open("/plan/calendar", { api, viewport: { width: 1180, height: 820 } });
+    try {
+      await e.page.getByText("系统日历会议").first().waitFor({ timeout: 8000 });
+      await e.page.getByText("内置评审").first().waitFor();
+      await e.page.getByText("系统日历会议").first().click();
+      await e.page.getByText("这个日历是只读的。").waitFor();
+      assert.equal(await e.page.getByRole("button", { name: "删除" }).count(), 0, "系统日历事件不能在网页里删");
+      assert.ok(!sent.some((s) => /^(POST|PATCH|DELETE) \/notes\/_system-events/.test(s)), "网页不能写系统日历");
+      assert.deepEqual(e.errors, []);
+    } finally { await e.close(); }
+  });
+
+  await test("待办（离线）：勾选写回笔记，原生批量添加后刷新列表，不联网", async () => {
     const fx = JSON.parse(readFileSync(new URL("./fixtures/local-vault.json", import.meta.url), "utf8"));
     const app = await localApp(fx.files, { now: fx.now, settings: fx.settings });
     const e = await openEmbed(browser, server.origin, "screen", { api: app.api });
@@ -263,11 +318,19 @@ try {
     await e.page.locator(".todo-row", { hasText: "定稿首页" }).locator("input.cm-task").click();
     await waitFor(() => /- \[x\] 定稿首页 📅 2026-12-08 ⏫ ✅ 2026-12-10/.test(app.read("项目/官网改版.md")), "勾选没有写回笔记：\n" + app.read("项目/官网改版.md"));
 
-    // 快速添加：记进今天的手帐（按日记模板新建）
-    await e.page.locator(".todo-add-input").fill("给李四回电话 @明天");
-    await e.page.locator(".todo-add-input").press("Enter");
-    await waitFor(() => (app.read("日记/2026-12-10.md") ?? "").includes("- [ ] 给李四回电话 📅 2026-12-11"), "快速添加没有写进今天的手帐");
-    await e.page.getByText("给李四回电话").first().waitFor();
+    // 快速添加由原生计划页统一提供，嵌入列表不能再显示第二个输入框。
+    assert.equal(await e.page.locator(".todo-add-input").count(), 0);
+
+    // 模拟原生 addPlannedTasks 写入和 localNotesChanged 通知。
+    const added = await app.api("POST", "/notes/tasks/add", { items: [
+      {text: "给李四回电话", due: "2026-12-11"}, {text: "整理会议材料", due: "2026-12-10"},
+    ] });
+    assert.equal(added.status, 200);
+    assert.ok(app.read("日记/2026-12-10.md").includes("- [ ] 给李四回电话 📅 2026-12-11"));
+    await e.call("changed", "notes");
+    for (const title of ["给李四回电话", "整理会议材料"]) {
+      await e.page.locator(".todo-row", {hasText: title}).waitFor();
+    }
 
     // 别处改了笔记（同步下来、在「文件」里改）：App 告诉网页，列表跟着变
     app.write("读书/思考快与慢.md", "# 思考快与慢\n\n- [ ] 读完第三章 📅 2026-12-10\n");
@@ -280,6 +343,21 @@ try {
     const nav = await e.wait("nav", () => true, { from });
     assert.equal(decodeURIComponent(nav.href), "/notes/读书/思考快与慢.md");
     assert.equal(nav.line, 2);
+
+    app.write("邮件/询价.md", "# 询价");
+    app.write("邮件/邮件待办.md", "- [ ] 回复询价 [[邮件/询价|详情]] 📅 2026-12-10");
+    await e.call("changed", "notes");
+    await e.call("go", "/plan/mail");
+    const mail = e.page.locator(".mail-task", {hasText:"回复询价"});
+    await mail.waitFor();
+    assert.equal(await e.page.getByText("读完第三章").count(),0);
+    const start = e.messages.length;
+    await mail.locator(".todo-text").click();
+    const detail = await e.wait("nav", () => true, {from:start});
+    assert.equal(decodeURIComponent(detail.href), "/notes/邮件/询价.md");
+    await e.call("go", "/plan/todo");
+    await e.page.getByText("读完第三章").waitFor();
+    assert.equal(await mail.count(),0);
 
     // 全程没有一个请求需要服务器
     const apis = e.messages.filter((m) => m.type === "api").map((m) => `${m.method} ${m.path.split("?")[0]}`);

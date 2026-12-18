@@ -10,7 +10,7 @@ import { Orgs, joinURL, type AuditEntry, type OrgGroup, type OrgInfo, type OrgMe
 import { canInviteAs, isAdmin, MAX_MEMBERS } from "../../src/org/model";
 import { useStore } from "../lib/store";
 import { locale, t } from "../lib/i18n";
-import { Modal, Toggle, TopBar, errorText, formatTime, toast, useConfirm } from "./common";
+import { Modal, Toggle, TopBar, errorText, formatTime, toast, useConfirm, askConfirm } from "./common";
 import { OrgConfigSections } from "./ConfigEditors";
 import { MemberTree, memberRole as roleLabel } from "./MemberTree";
 
@@ -54,7 +54,7 @@ function useLoad<T>(request: (signal: AbortSignal) => Promise<T>) {
 
 // MARK: 设置页的一节
 
-export function OrgSection() {
+export function OrgSection({ shortcutOrg }: { shortcutOrg?: string }) {
   const [creating, setCreating] = useState<"blank" | "example" | null>(null);
   const [code, setCode] = useState("");
   const [, go] = useLocation();
@@ -92,7 +92,7 @@ export function OrgSection() {
         {mine.orgs.map((o) => (
           <Link key={o.id} href={`/org/${o.id}`} className="row row-button" style={{ alignItems: "center", textDecoration: "none", color: "inherit" }}>
             <span className="muted" style={{ display: "flex" }}><Building2 size={17} /></span>
-            <div className="row-main"><div className="row-title">{o.name}</div><div className="row-meta"><span>{roleLabel(o.role)}</span>{isAdmin(o.role)&&<span>{t("组织管理中心")}</span>}</div></div>
+            <div className="row-main"><div className="row-title">{o.name}</div><div className="row-meta"><span>{roleLabel(o.role)}</span>{o.id !== shortcutOrg && isAdmin(o.role) && <span>{t("组织管理中心")}</span>}</div></div>
             <ChevronRight size={16} className="muted" />
           </Link>
         ))}
@@ -158,7 +158,7 @@ export function JoinPage({ code, menu }: { code: string; menu: ReactNode }) {
           {info.member
             ? <button className="btn primary" onClick={() => go(`/org/${info.orgId}`)}>{t("打开组织")}</button>
             : <button className="btn primary" disabled={busy} onClick={() => act(async () => { const r = await Orgs.join(code); go(`/org/${r.org.id}`); })}>{t("加入")}</button>}
-          <button className="btn ghost" onClick={() => go("/settings")}>{t("取消")}</button>
+          <button className="btn ghost" onClick={() => go("/settings#org")}>{t("取消")}</button>
         </div>}
         {error && <p className="error-text">{error}</p>}
       </div></div>
@@ -179,7 +179,7 @@ export function OrgPage({ id, menu }: { id: string; menu: ReactNode }) {
   const admin = isAdmin(info?.role);
   const canInvite = info && canInviteAs(info.role, "member", info.policies.invite);
   const tabs: [Tab, string][] = [
-    ...(admin && info?.single ? [["overview", "管理中心"]] as [Tab,string][] : []),
+    ...(admin && info?.single ? [["overview", t("管理中心")]] as [Tab,string][] : []),
     ["members", t("成员")],
     ...(admin ? [["groups", t("组")]] as [Tab, string][] : []),
     ...(canInvite ? [["invites", t("邀请")]] as [Tab, string][] : []),
@@ -252,7 +252,7 @@ function MembersTab({ info, onChanged }: { info: OrgInfo; onChanged: () => void 
   };
   const leave = async () => {
     if (!await ask(t("退出「{name}」？", { name: info.name }), { body: t("退出后将无法使用组织配置的模型和服务。如需重新加入，请联系管理员恢复成员资格。"), confirm: t("退出组织"), danger: true })) return;
-    if (await act(() => Orgs.leave(info.id))) go("/settings");
+    if (await act(() => Orgs.leave(info.id))) go("/settings#org");
   };
 
   return (
@@ -404,7 +404,7 @@ function InvitesTab({ info }: { info: OrgInfo }) {
             <div className="row" key={i.id} style={{ alignItems: "center" }}>
               <div className="row-main"><div className="row-title">{i.email}</div>
                 <div className="row-meta"><span>{roleLabel(i.role)}</span><span>{t("{time} 前有效", { time: new Date(i.expires).toLocaleDateString(locale) })}</span></div></div>
-              {canInviteAs(info.role, i.role, info.policies.invite) && <button className="icon-btn" title={t("撤销邀请")} onClick={() => window.confirm(t("确认作废此邀请？")) && act(async () => { await Orgs.revokeInvite(info.id, i.id); load(); })}><X size={15} /></button>}
+              {canInviteAs(info.role, i.role, info.policies.invite) && <button className="icon-btn" title={t("撤销邀请")} onClick={async () => { if (await askConfirm(t("确认作废此邀请？"), { confirm: t("作废"), danger: true })) void act(async () => { await Orgs.revokeInvite(info.id, i.id); load(); }); }}><X size={15} /></button>}
             </div>
           ))}
         </div>}
@@ -436,7 +436,7 @@ function InvitesTab({ info }: { info: OrgInfo }) {
               <div className="row" key={l.id} style={{ alignItems: "center", opacity: dead ? 0.6 : 1 }}>
                 <div className="row-main"><div className="row-title">{roleLabel(l.role)} · {t("已使用 {n} 次", { n: l.uses })}{l.maxUses ? ` / ${l.maxUses}` : ""}</div>
                   <div className="row-meta"><span>{dead ? t("已失效") : t("{time} 前有效", { time: new Date(l.expires).toLocaleDateString(locale) })}</span><span>{formatTime(l.created)}</span></div></div>
-                {canInviteAs(info.role, l.role, info.policies.invite, true) && <button className="icon-btn" title={t("作废")} onClick={() => window.confirm(t("确认作废此邀请？")) && act(async () => { await Orgs.revokeLink(info.id, l.id); load(); })}><Trash2 size={15} /></button>}
+                {canInviteAs(info.role, l.role, info.policies.invite, true) && <button className="icon-btn" title={t("作废")} onClick={async () => { if (await askConfirm(t("确认作废此邀请？"), { confirm: t("作废"), danger: true })) void act(async () => { await Orgs.revokeLink(info.id, l.id); load(); }); }}><Trash2 size={15} /></button>}
               </div>
             );
           })}

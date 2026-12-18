@@ -47,7 +47,58 @@ enum Theme {
     static let codeNumber = dynamic(light: 0x9A5B13, dark: 0xE0A66B)
     static let codeType = dynamic(light: 0x1B688E, dark: 0x7FC4D6)
 
-    static let cornerRadius: CGFloat = 12
+    /// 卡片、输入框默认的圆角（= Radius.xl，同网页的 --radius）
+    static let cornerRadius: CGFloat = Radius.xl
+
+    /// 圆角的刻度，和网页 styles.css 的 --r-xs … --r-3xl 一一对应。界面里的圆角从这里取，不直接写数字
+    ///（3 以下的小细条、胶囊形、跟着动画变的除外）。ArdelvaTests/DesignTokenTests 检查
+    enum Radius {
+        static let xs: CGFloat = 4
+        static let sm: CGFloat = 6
+        static let md: CGFloat = 8
+        static let lg: CGFloat = 10
+        static let xl: CGFloat = 12
+        static let xxl: CGFloat = 16
+        static let xxxl: CGFloat = 20
+    }
+
+    /// 间距的刻度（2 的倍数）。新写的界面从这里取；小标签上下 5（配左右 10）是现有的固定搭配
+    enum Space {
+        static let xxs: CGFloat = 2
+        static let xs: CGFloat = 4
+        static let sm: CGFloat = 6
+        static let md: CGFloat = 8
+        static let lg: CGFloat = 12
+        static let xl: CGFloat = 16
+        static let xxl: CGFloat = 20
+        static let xxxl: CGFloat = 24
+        static let chipVertical: CGFloat = 5
+        static let chipHorizontal: CGFloat = 10
+    }
+}
+
+/// 图标（SF 符号）和个别不走正文字号的小字的大小。文字用 .appFont(.caption) 这样的样式，不用这个
+enum IconSize: CGFloat {
+    case xxs = 9, xs = 11, sm = 13, md = 15, lg = 17, xl = 19, xxl = 22, hero = 40
+}
+
+/// 固定刻度的图标字号，跟随「动态字体」放大（最多放大到 1.35 倍：图标多半放在固定大小的框里，再大会撑出去）
+struct IconFontModifier: ViewModifier {
+    let size: IconSize
+    var weight: Font.Weight = .regular
+    var design: Font.Design = .default
+    @ScaledMetric(relativeTo: .body) private var scale: CGFloat = 1
+
+    func body(content: Content) -> some View {
+        content.font(.system(size: (size.rawValue * min(scale, 1.35)).rounded(), weight: weight, design: design))
+    }
+}
+
+extension View {
+    /// 图标字号从刻度里取：.iconFont(.lg, weight: .medium)
+    func iconFont(_ size: IconSize, weight: Font.Weight = .regular, design: Font.Design = .default) -> some View {
+        modifier(IconFontModifier(size: size, weight: weight, design: design))
+    }
 }
 
 extension UIColor {
@@ -74,7 +125,7 @@ struct CardBackground: ViewModifier {
 extension View {
     /// 首页和知识库的快捷操作。
     func shortcutTile() -> some View {
-        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: Theme.Radius.xl, style: .continuous)
         return background(Theme.surface, in: shape)
             .overlay(shape.strokeBorder(Theme.hairline, lineWidth: 1))
             .shadow(color: .black.opacity(0.04), radius: 4, y: 2)

@@ -147,9 +147,11 @@ try{
    const icons=root.querySelector(":scope > .library-heading > .kb-shortcuts").getBoundingClientRect();
    return title.right <= icons.left && Math.abs((title.top+title.bottom)-(icons.top+icons.bottom))<2;
  })));
- const folderColumns=await side.locator(".ent-tree .tree-row.dir .name").evaluateAll(nodes=>nodes.map(el=>el.getBoundingClientRect().left));
- assert.ok(folderColumns.length>=2);
- assert.equal(new Set(folderColumns).size,1,"Space and directory labels must share a single column");
+ const folderOffset=await side.getByText("培训资料",{exact:true}).evaluate(label=>{
+   const parent=label.closest(".library-children").parentElement.querySelector(":scope > .tree-row.dir .name");
+   return label.getBoundingClientRect().left-parent.getBoundingClientRect().left;
+ });
+ assert.equal(folderOffset,14,"A nested folder must be indented one level from its space");
  await page.mouse.move(500,20);
  const opened=side.locator(":is(.library-folder,.library-heading) > .tree-row.dir.open");
  assert.ok(await opened.count()>=2);
@@ -160,6 +162,7 @@ try{
  await side.locator('a[aria-current="page"]').filter({hasText:"入门.md"}).waitFor();
  assert.equal(page.context().pages().length,1);
  assert.equal(await side.locator(".tree-row.active").count(),1);
+ assert.equal(await side.getByText("map.txt",{exact:true}).count(),0);
  await choose.selectOption("");
  assert.equal(await side.locator(".ent-tree").count(),0);
  await side.getByText("行程",{exact:true}).click({button:"right"});
@@ -168,7 +171,7 @@ try{
  const separate=await popup;
  await separate.waitForURL("**/notes/"+ids[0]);
  await separate.close();
- assert.equal(await side.getByText("map.txt",{exact:true}).count(),0);
+ await side.locator(".personal-tree").getByText("map.txt",{exact:true}).waitFor();
  assert.equal(await side.getByText("预算",{exact:true}).count(),0);
  await tabs.nth(1).click();
  await side.locator(".side-tables").getByText("预算",{exact:true}).waitFor();
@@ -292,7 +295,7 @@ try{
  await picker.selectOption(org.id);
  await home.getByText(rooms[0],{exact:true}).waitFor();
  assert.equal(await home.getByText("青岚试点周报",{exact:true}).count(),0);
- assert.deepEqual(await home.locator(".ent-tree .with-overview > button.dir .name").allTextContents(),["全员空间",...rooms.reverse()]);
+ assert.deepEqual(await home.locator(".ent-tree .with-overview > button.dir .name").allTextContents(),["全员空间",...rooms.slice().sort(new Intl.Collator("zh-CN",{numeric:true}).compare)]);
  for(const width of [390,320]){
    await page.setViewportSize({width,height:670});
    for(const top of [130,10000]){
@@ -321,13 +324,17 @@ try{
  await picker.selectOption(org.id);
  await tree.getByText("成员名录",{exact:true}).waitFor();
  await page.locator(".menu-btn:visible").click();
- const admin=page.locator(".mmenu").getByRole("button",{name:"组织管理中心"});
+ assert.equal(await page.locator(".mmenu, .sidebar").getByText("组织管理中心").count(),0);
+ await page.locator(".mmenu-foot").getByRole("button",{name:"设置"}).click();
+ await page.getByRole("tab",{name:"组织",exact:true}).click();
+ const admin=page.locator(".settings-admin").getByRole("link",{name:"组织管理中心"});
  await admin.click();
  await page.waitForURL(dev.base+"/org/"+org.id);
  await page.evaluate(async ()=>(await import("/web/lib/api.ts")).auth.logout());
  await page.goto("about:blank");
  await signIn("member");
- assert.equal(await page.locator(".mmenu").getByText("组织管理中心").count(),0);
+ await page.locator(".settings-page").waitFor();
+ assert.equal(await page.locator(".settings-page, .mmenu").getByText("组织管理中心").count(),0);
  await page.goto(dev.base+"/notes");
  await home.getByText("笔记库还是空的。",{exact:true}).waitFor();
  assert.equal(await home.locator(".ent-nav").count(),0);

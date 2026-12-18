@@ -98,6 +98,9 @@ struct ChatMessage: Codable, Identifiable, Hashable {
     /// role == .tool 时对应的调用 id
     var toolCallId: String?
     var toolName: String?
+    var noteKind: String?
+    var noteEditFor: UUID?
+    var createdTable: MessageContext.TableRef?
     var isError: Bool = false
     /// 仅用于界面展示的提示（错误信息等），不会发送给模型
     var isNote: Bool = false
@@ -137,6 +140,12 @@ struct MessageContext: Codable, Hashable {
     var table: TableRef?
     /// 手帐里随心聊的一条交给助理时用户挑的素材：首页那几句话（用户消息的 id）。给了（哪怕是空的）服务器就只附这些问答
     var chats: [String]?
+    /// 问的是本机知识库里的内容（内容只在设备上，服务器没有）
+    var local: Bool?
+
+    /// 这条提问出错后不能原样重跑，要带着最新的内容重新发送（绑定了文档版本、表格选区、本机内容）。
+    /// 和服务器 src/retry.ts 的 retryPlan 是同一条规则，服务器也会拒绝
+    var needsResend: Bool { revisions != nil || table != nil || local == true }
 }
 
 /// 对话关联的笔记（在笔记旁边或首页开始的对话）
@@ -363,6 +372,8 @@ struct AppSettings: Codable, Hashable {
     var language: String?
     /// 公司品牌：导出 PDF 的颜色、字体、Logo、页眉页脚（云端设置，各设备同步，见 BrandSettings）
     var brand: BrandSettings?
+    /// auto / personal / none / organization ID，和服务器使用同一选择规则
+    var defaultBrand: String?
 
     var autoMemory: Bool { memoryAuto ?? true }
     var confirmMemory: Bool { memoryConfirm ?? false }

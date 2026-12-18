@@ -1,3 +1,4 @@
+import { available, DOCUMENT_VECTORS, initBudget, TEAM_DOCUMENT_VECTORS, vectorParts } from "../rag/budget";
 import { EmbeddingClient, VectorMath } from "../memory/retrieval";
 import { initPostings, indexPassage } from "../rag/postings";
 import { check } from "./spaceError";
@@ -69,6 +70,12 @@ export function initKnowledge(db:SqlStorage) {
         (SELECT 1 FROM team_passages p WHERE p.id=i.id AND p.rev=i.rev AND p.part=0)`);
     db.exec("INSERT INTO team_text_schema VALUES(1)");
   }
+  initBudget(db, "team_passages");
+  if (!db.exec("SELECT 1 FROM team_text_schema WHERE version=2").toArray().length) {
+    db.exec("INSERT OR IGNORE INTO team_text_missing SELECT id FROM team_passages WHERE part=?", DOCUMENT_VECTORS);
+    db.exec("INSERT OR IGNORE INTO team_index_jobs(id) SELECT id FROM team_passages WHERE part=?", DOCUMENT_VECTORS);
+    db.exec("INSERT INTO team_text_schema VALUES(2)");
+  }
   initGeneration(db);
   initPostings(db,"team_passages");
   for(const table of ["document_access","document_grants"]) {
@@ -82,14 +89,22 @@ export function initKnowledge(db:SqlStorage) {
 
 export function materialize(db:SqlStorage,id:string,rev:number,body:string){
   const chunks=[];
-  for(let i=0;i<Math.max(1,body.length);i+=1100)chunks.push(body.slice(i,i+1250));
-  db.exec(`INSERT INTO team_passages(id,rev,part,text)
-    SELECT ?,?,key,value FROM json_each(?) WHERE 1
-    ON CONFLICT(id,part) DO UPDATE SET rev=excluded.rev,text=excluded.text,
-    signature=CASE WHEN text=excluded.text THEN signature END,
-    vector=CASE WHEN text=excluded.text THEN vector END`,id,rev,JSON.stringify(chunks));
+  for(let i=0;i<Math.max(1,body.length);i+=1100) {
+    const start = /[\uDC00-\uDFFF]/.test(body[i]) ? i - 1 : i;
+    const end = /[\uDC00-\uDFFF]/.test(body[i+1250]) ? i + 1251 : i + 1250;
+    chunks.push(body.slice(start, end));
+  }
+  const prior = db.exec<{n:number}>("SELECT count(*) n FROM team_passages WHERE id=? AND dense=1",id).one().n;
+  const item=db.exec<{title:string;shared:number}>(
+    `SELECT i.title,${automatic} shared FROM space_items i WHERE i.id=? AND i.rev=?`,id,rev).one();
+  const selected = vectorParts(chunks, item.shared ? available(db,"team_passages",TEAM_DOCUMENT_VECTORS,prior) : 0);
+  db.exec(`INSERT INTO team_passages(id,rev,part,text,dense)
+    SELECT ?,?,key,value,key IN (SELECT value FROM json_each(?)) FROM json_each(?) WHERE 1
+    ON CONFLICT(id,part) DO UPDATE SET rev=excluded.rev,text=excluded.text,dense=excluded.dense,
+    signature=CASE WHEN excluded.dense=1 AND text=excluded.text THEN signature END,
+    vector=CASE WHEN excluded.dense=1 AND text=excluded.text THEN vector END`,
+    id,rev,JSON.stringify([...selected]),JSON.stringify(chunks));
   db.exec("DELETE FROM team_passages WHERE id=? AND part>=?",id,chunks.length);
-  const item=db.exec<{title:string}>("SELECT title FROM space_items WHERE id=? AND rev=?",id,rev).one();
   if(initPostings(db,"team_passages")){
     for(const row of db.exec<{n:number;part:number}>(
       "SELECT rowid n,part FROM team_passages WHERE id=? AND rev=?",id,rev).toArray()) {
@@ -139,7 +154,9 @@ export class KnowledgeIndex {
     const cfg=this.service();
     const {updated}=this.db.exec<{updated:number|null}>("SELECT updated FROM team_index_state").one();
     const {total,failed,pending,lexical}=this.db.exec<{total:number;failed:number;pending:number;lexical:number}>(`
-      WITH docs AS (SELECT ${automatic} AS shared,j.due FROM space_items i
+      WITH docs AS (SELECT ${automatic} AND NOT EXISTS (
+        SELECT 1 FROM team_passages p WHERE p.id=i.id AND p.rev=i.rev AND p.part=0 AND p.dense=0
+      ) AS shared,j.due FROM space_items i
         JOIN spaces s ON s.id=i.space LEFT JOIN team_index_jobs j ON j.id=i.id
         WHERE s.archived=0 AND ${eligible})
       SELECT count(*) FILTER(WHERE shared) total,count(*) FILTER(WHERE NOT shared) lexical,
@@ -167,12 +184,12 @@ export class KnowledgeIndex {
         this.db.exec("DELETE FROM team_index_jobs WHERE id=?",job.id);
         continue;
       }
-      if(!this.db.exec("SELECT 1 FROM team_passages WHERE id=? AND rev=? LIMIT 1",doc.id,doc.rev).toArray().length){
+      if(!this.db.exec("SELECT 1 FROM team_passages WHERE id=? AND rev=? AND part=0 AND dense=1 AND id NOT IN (SELECT id FROM team_text_missing) LIMIT 1",doc.id,doc.rev).toArray().length){
         const body=this.db.exec<{text:string}>("SELECT text FROM space_versions WHERE item=? AND rev=?",doc.id,doc.rev).one();
         materialize(this.db,doc.id,doc.rev,body.text);
       }
       const rows=this.db.exec<Piece>(`SELECT id,rev,? title,part,text FROM team_passages WHERE id=? AND rev=?
-        AND (vector IS NULL OR signature IS NOT ?) ORDER BY part LIMIT ?`,doc.title,doc.id,doc.rev,signature,limit-pieces.length).toArray();
+        AND dense=1 AND (vector IS NULL OR signature IS NOT ?) ORDER BY part LIMIT ?`,doc.title,doc.id,doc.rev,signature,limit-pieces.length).toArray();
       if(!rows.length)this.db.exec("DELETE FROM team_index_jobs WHERE id=?",job.id);
       pieces.push(...rows);
       // Retry documents separately so one bad input cannot exhaust the others.
@@ -218,12 +235,12 @@ export class KnowledgeIndex {
         if(vectors){
           vectors.forEach((v,i)=>{
             const p=pieces[i];
-            if(valid.has(p.id))this.db.exec("UPDATE team_passages SET signature=?, vector=? WHERE id=? AND rev=? AND part=?",
+            if(valid.has(p.id))this.db.exec("UPDATE team_passages SET signature=?, vector=? WHERE dense=1 AND id=? AND rev=? AND part=?",
               signature,VectorMath.toBlob(v),p.id,p.rev,p.part);
           });
           for(const id of valid){
             this.db.exec(`DELETE FROM team_index_jobs WHERE id=? AND NOT EXISTS (
-              SELECT 1 FROM team_passages WHERE id=? AND (vector IS NULL OR signature IS NOT ?))`,id,id,signature);
+              SELECT 1 FROM team_passages WHERE id=? AND dense=1 AND (vector IS NULL OR signature IS NOT ?))`,id,id,signature);
             this.db.exec("UPDATE team_index_jobs SET attempts=0,due=? WHERE id=?",Date.now(),id);
           }
           if(valid.size)this.db.exec("UPDATE team_index_state SET updated=?",Date.now());
@@ -345,7 +362,7 @@ export function shardPage(db:SqlStorage,room:string,signature:string,after:numbe
     `SELECT p.rowid AS rowid,p.id,p.rev,p.part,CASE WHEN p.signature=? THEN p.vector END vector,
       CASE WHEN i.kind='memory' THEN coalesce(json_extract(i.extra,'$.effectiveUntil'),0) ELSE 0 END until
       FROM ${scan} CROSS JOIN space_items i ON i.id=p.id AND i.rev=p.rev CROSS JOIN spaces s ON s.id=i.space
-      WHERE ${filter} AND i.space=? AND s.archived=0 AND ${eligible} AND ${automatic}
+      WHERE ${filter} AND p.dense=1 AND i.space=? AND s.archived=0 AND ${eligible} AND ${automatic}
       ORDER BY ${byRoom?"a.n":"p.rowid"} LIMIT ?`,
     signature,...(byRoom?[room]:[]),after,room,limit).toArray();
   const rows=page.filter(p=>p.vector?.byteLength);

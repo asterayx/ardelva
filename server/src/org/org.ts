@@ -1,3 +1,6 @@
+import { CompanySkillRepository } from "./companySkills";
+import { shouldPromoteDefaultOwner } from "./defaultOwner";
+import { publicMessage } from "../limits";
 import { relevantPassages } from "../rag/compare";
 import { activeFact } from "./factPolicy";
 import { visibleTurns } from "./historyAccess";
@@ -6,12 +9,16 @@ import { defaultSandboxGetter } from "../tools/sandbox";
 import { bytesToBase64 } from "../secure";
 import { documentName, type Entry, type SpaceData } from "./spaceTypes";
 import { demoContacts, applyDemoNames, type DemoContacts } from "./demoRoster";
+import { enableDemoSearch, parallelSearchReady } from "./demoSearch";
 import { demoReadAllowed, demoAIPreparation, isDemoVisitor } from "./demoRead";
 import { initRoster, deletionBlock, removeGroup } from "./roster";
 import { activeService as retrievalService } from "../memory/retrieval";
 import { KnowledgeIndex, indexGeneration, signatureFor } from "./knowledgeIndex";
 import { ShardCoordinator } from "./shardCoordinator";
 import { initDirectoryNotes, syncDirectoryNotes } from "./directoryNotes";
+import { BrandLogos } from "../brandlogo";
+import { normalizeBrand, LOGO_TYPES, brandTheme } from "../notes/brand";
+import { selectBrand, type PublishedBrand } from "../notes/brandChoice";
 import { vocabulary, type Vocabulary } from "./vocabulary";
 import { activeService } from "../tools/util";
 import { recallsConversation, candidates, rankPassages, type Passage } from "./knowledge";
@@ -97,7 +104,23 @@ export class Org extends DurableObject<Env> {
     if(env.ORG_SINGLE === "on") {
       initDirectoryNotes(this.sql);
       this.demoPeople = demoContacts(env, this.id);
-      if (this.demoPeople) applyDemoNames(this.sql, this.demoPeople);
+      if (this.demoPeople) {
+        applyDemoNames(this.sql, this.demoPeople);
+        if (env.DEFAULT_SEARCH_MCP === "on" && !this.kv("demo.parallel.v1")) {
+          this.ctx.storage.transactionSync(() => {
+            const before = this.config();
+            const next = enableDemoSearch(before);
+            if (next !== before) {
+              this.setKV("config", JSON.stringify(next));
+              this.setKV("configRev", String(Number(this.kv("configRev") ?? 0) + 1));
+              this.audit("system", "config.change", null, describeConfigChange(before, next, []));
+              this.notifyAll();
+            }
+            // Do not override later changes by the administrator.
+            this.setKV("demo.parallel.v1", "1");
+          });
+        }
+      }
       this.index=new KnowledgeIndex(ctx.storage,()=>retrievalService(this.asUserConfig(this.config()),"embedding"),k=>this.readSecret(k));
     }
     if (this.id && env.ORG_SINGLE === "on") {
@@ -251,6 +274,9 @@ export class Org extends DurableObject<Env> {
       this.ctx.storage.transactionSync(()=>this.spaces.deadlines());
       this.sql.exec("DELETE FROM audit WHERE at < ?", Date.now() - AUDIT_KEEP);
       this.sql.exec("DELETE FROM invites WHERE expires <= ?", Date.now());
+      // 很旧的文档历史版本：默认永久保留。删历史是找不回来的，要管理员明确设了 ORG_VERSION_KEEP_DAYS（天数）才清理
+      const keep = Number(this.env.ORG_VERSION_KEEP_DAYS ?? "");
+      if (this.id && Number.isFinite(keep) && keep > 0) this.ctx.storage.transactionSync(() => this.spaces.pruneVersions(Date.now(), keep));
       // 每天核对成员，包括升级前可能漏写的移除记录。
       if (Number(this.kv("reconciled")) < Date.now() - 86400_000) {
         this.ctx.storage.transactionSync(() => {
@@ -324,7 +350,7 @@ export class Org extends DurableObject<Env> {
       }
       if (!this.member(callerFrom(req).userId)) return fail("组织不存在", 404);
       // 读完请求体再验证角色，后续同步完成权限检查与写入。
-      const data = req.method === "GET" ? {} : await req.json<any>().catch(() => ({}));
+      const data = req.method === "GET" || m[2] === "/brand/logo" ? {} : await req.json<any>().catch(() => ({}));
       const caller = callerFrom(req);
       const me = this.member(caller.userId);
       if (!me) return fail("组织不存在", 404);
@@ -339,8 +365,9 @@ export class Org extends DurableObject<Env> {
       return res;
     } catch (e) {
       if (e instanceof TableError) return fail(e.message, 400);
+      if (e instanceof SpaceError) return fail(e.message, e.status);
       if (!(e instanceof HttpError)) console.error("org", e);
-      return fail((e as Error).message, e instanceof HttpError ? e.status : 500);
+      return e instanceof HttpError ? fail(e.message, e.status) : fail(publicMessage(e), 500);
     } finally {
       if(this.index && this.id && (req.method!=="GET" || this.index.next()!=null)){
         this.ctx.waitUntil(this.scheduleMaintenance());
@@ -355,6 +382,8 @@ export class Org extends DurableObject<Env> {
 
   private async internal(path: string, b: any): Promise<Response> {
     switch (path) {
+      case "/internal/demo-search-status":
+        return json({ ready: !!this.demoPeople && parallelSearchReady(this.config()) });
       case "/internal/share": {
         const { action, owner, id, viewer } = b;
         const allowed = (value: boolean) => json({ allowed: value });
@@ -423,7 +452,7 @@ export class Org extends DurableObject<Env> {
         const owner = this.env.DEFAULT_ORG_OWNER ? this.env.DEFAULT_ORG_OWNER === u.userId : this.ownerCount() === 0;
         const joined = this.ctx.storage.transactionSync(() => {
           if (row) {
-            if (owner && this.ownerCount() === 0 && row.role !== "owner") {
+            if (row.role !== "owner" && shouldPromoteDefaultOwner(this.env, u.userId, this.ownerCount())) {
               this.sql.exec("UPDATE members SET role='owner' WHERE user_id=?", u.userId);
               this.audit(u.userId, "member.role", u.userId, row.role + " → owner");
               this.notify([u.userId]);
@@ -465,6 +494,54 @@ export class Org extends DurableObject<Env> {
           if (!member && this.addMember(b.user, l.role, "link")) this.sql.exec("UPDATE invite_links SET uses = uses + 1 WHERE id = ?", l.id);
           return json({ ok: true, org: { id: this.id, name: this.name, role: member?.role ?? l.role } });
         });
+      }
+      case "/internal/company-brand":
+      case "/internal/company-skills": {
+        if(this.env.ORG_SINGLE!=="on" || !spacesEnabled(this.env))return json(b.id?null:[]);
+        const identity=()=>{
+          const demo=this.demoMember(b);
+          const member=demo ?? this.member(String(b.userId??""));
+          if(!member)throw new HttpError("不是组织成员",403);
+          return {actor:demo?"demo-viewer":member.user_id,admin:isAdmin(member.role),demo:!!demo};
+        };
+        identity();
+        const owner=this.sql.exec<{user_id:string}>("SELECT user_id FROM members WHERE role='owner' AND status='active'").toArray()[0];
+        if(owner)this.ctx.storage.transactionSync(()=>this.spaces.ensureCompanyBrand(owner.user_id));
+        if(path==="/internal/company-brand") {
+          const me=identity();
+          return json({org:this.id,company:this.name,...this.ctx.storage.transactionSync(()=>this.spaces.companyBrandPage(me.actor,me.admin,me.demo,b.create===true))});
+        }
+        const readFile=async(space:string,id:string)=>{
+          const read=()=>{
+            const me=identity();
+            return this.spaces.run(me.actor,"GET",["spaces",space,"file",id],{},false,false,me.admin,undefined,me.demo);
+          };
+          const value=read();
+          return value instanceof ObjectFile ? (await this.spaceFiles.read(value,read)).bytes : (value as {bytes:string}).bytes;
+        };
+        const skills=new CompanySkillRepository(this.spaces,identity,this.id,this.name,readFile);
+        if (!b.id) return json(skills.list());
+        const content = await skills.load(String(b.id));
+        const published = this.publishedBrand();
+        if (content.skill.brand && published.rev && (!identity().demo || published.allowPersonal)) {
+          const {brand,rev} = published;
+          content.text += "\n\n## 管理员已发布的品牌模板\n企业材料的颜色、字体、页眉页脚及 Logo 以此版本为准。\n" +
+            JSON.stringify({company:brand.company,fonts:brand.fonts,theme:brandTheme(brand),header:brand.header,footer:brand.footer});
+          for (const slot of ["light","dark"] as const) {
+            const ref = brand.logo[slot];
+            if (!ref) continue;
+            const bytes = await this.brandFiles().read(ref);
+            identity();
+            if (this.publishedBrand().rev !== rev) throw new HttpError("组织配置已更新，请刷新后重试",409);
+            if (!bytes) throw new HttpError("请重新上传 Logo",409);
+            const path = `published/logo-${slot}.${LOGO_TYPES[ref.mime]}`;
+            content.files = content.files.filter(f=>f.path!==path);
+            content.files.push({path,bytes:bytesToBase64(bytes)});
+            content.text += "\nLogo (" + slot + ") " + path;
+          }
+          content.revision += "/brand/"+rev;
+        }
+        return json(content);
       }
       case "/internal/overlay": {
         const demo = this.demoMember(b);
@@ -557,6 +634,15 @@ export class Org extends DurableObject<Env> {
     };
   }
 
+  private publishedBrand(): PublishedBrand {
+    const raw = this.kv("brand.published");
+    return raw ? JSON.parse(raw) : {rev:0,brand:normalizeBrand(null),allowPersonal:true,required:false};
+  }
+
+  private brandFiles() {
+    return new BrandLogos({bucket:this.env.FILES, prefix:()=>`org/${this.id}/brand/`, brand:()=>this.publishedBrand().brand});
+  }
+
   private async route(req: Request, path: string, url: URL, caller: Caller, me: MemberRow, data: unknown): Promise<Response> {
     const m = req.method;
     const seg = path.split("/").filter(Boolean).map(decodeURIComponent);
@@ -567,6 +653,40 @@ export class Org extends DurableObject<Env> {
     const viewer = req.headers.get("x-demo-read")==="1";
     if (this.env.ORG_SINGLE==="on" && ["spaces","dashboard","index-status"].includes(seg[0]) && this.kv("directory.dirty")==="1") {
       this.ctx.storage.transactionSync(()=>syncDirectoryNotes(this.sql, this.demoPeople));
+    }
+    if (seg[0] === "brand") {
+      const current = () => {
+        const published = this.publishedBrand();
+        // Visitors can only read the published template authorized for personal use.
+        return viewer && (!published.rev || !published.allowPersonal)
+          ? {rev:0,brand:normalizeBrand(null),allowPersonal:false,required:false} : published;
+      };
+      const logos = this.brandFiles();
+      if (path === "/brand" && m === "GET") return spaceJSON({...current(),canEdit:admin && !viewer});
+      if (m === "GET" && seg[1] === "logo" && seg.length === 3) {
+        if ((!admin || viewer) && !Object.values(current().brand.logo).some(r=>r.hash===seg[2])) return fail("文件不存在",404);
+        return logos.handleHTTP(req,seg,url);
+      }
+      needAdmin();
+      if (viewer) return fail("演示组织仅供查看",403);
+      if (path === "/brand/logo" && m === "POST") return logos.handleHTTP(req,seg,url);
+      if (path !== "/brand" || m !== "PUT") return fail("无效请求",405);
+      const input = body<PublishedBrand>();
+      if (!input.brand || typeof input.brand !== "object" || typeof input.allowPersonal !== "boolean" || typeof input.required !== "boolean") return fail("品牌设置格式错误",400);
+      const brand = normalizeBrand(input.brand);
+      for (const ref of Object.values(brand.logo)) {
+        const file = await this.env.FILES.head(`org/${this.id}/brand/${ref.hash}`);
+        if (!file || file.httpMetadata?.contentType !== ref.mime) return fail("请重新上传 Logo",400);
+      }
+      if (!isAdmin(this.member(actor)?.role)) return fail("需要组织管理员权限",403);
+      if (input.rev !== current().rev) return fail("组织配置已更新，请刷新后重试",409);
+      if (input.required) brand.enabled = true;
+      const next = {rev:input.rev+1,brand,allowPersonal:input.allowPersonal,required:input.required};
+      this.ctx.storage.transactionSync(()=>{
+        this.setKV("brand.published",JSON.stringify(next));
+        this.audit(actor,"brand.publish",null,JSON.stringify({rev:next.rev}));
+      });
+      return spaceJSON({...next,canEdit:true});
     }
     const words = ():Vocabulary => JSON.parse(this.kv("speech.vocabulary") ?? '{"rev":0,"terms":[],"fixes":[]}');
     if (path === "/vocabulary") {
@@ -712,7 +832,9 @@ export class Org extends DurableObject<Env> {
           const timeZone=typeof args.timeZone==="string"?args.timeZone:"UTC";
           try {new Intl.DateTimeFormat("en",{timeZone})} catch {throw new SpaceError("日期无效",400)}
           const today=new Intl.DateTimeFormat("en-CA",{timeZone,year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date());
-          const result=await buildPrintJob({content:entry.text,path:documentName(entry.title,entry.kind),updated:entry.modified,today,paths:[...paths.keys()],
+          const published=this.publishedBrand();
+          const {brand}=selectBrand({defaultBrand:req.headers.get("x-brand-default") ?? "auto"},this.id,published);
+          const result=await buildPrintJob({brand,readLogo:ref=>this.brandFiles().read(ref),content:entry.text,path:documentName(entry.title,entry.kind),updated:entry.modified,today,paths:[...paths.keys()],
             read:async path=>{const i=paths.get(path);return i?detail(i.id).text:null},
             readBlob:async path=>{
               const i=paths.get(path);if(!i||i.kind!=="file")return null;detail(i.id);

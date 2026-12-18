@@ -34,7 +34,7 @@ struct NoteDiffView: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         .background(l.kind == .add ? Color.green.opacity(0.08) : l.kind == .del ? Color.red.opacity(0.06) : Color.clear,
-                                    in: RoundedRectangle(cornerRadius: 6))
+                                    in: RoundedRectangle(cornerRadius: Theme.Radius.sm))
                         .opacity(l.kind == .same ? 0.55 : l.kind == .del ? 0.75 : 1)
                         .overlay(alignment: .topTrailing) {
                             if l.kind != .same {
@@ -46,8 +46,8 @@ struct NoteDiffView: View {
             }
             .padding(6)
         }
-        .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.hairline))
+        .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: Theme.Radius.lg))
+        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.lg).stroke(Theme.hairline))
     }
 
     /// 预览用：开头的属性显示成代码块，其余和阅读模式一样（公式表格算出结果、双链显示成文字）
@@ -86,7 +86,7 @@ struct NoteDiffView: View {
                 .padding(.vertical, 4)
                 .textSelection(.enabled)
             }
-            .background(Theme.codeBackground, in: RoundedRectangle(cornerRadius: 10))
+            .background(Theme.codeBackground, in: RoundedRectangle(cornerRadius: Theme.Radius.lg))
         }
     }
 

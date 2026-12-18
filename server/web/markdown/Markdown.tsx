@@ -3,7 +3,6 @@ import { createContext, isValidElement, memo, useContext, useEffect, useMemo, us
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
-import rehypeKatex from "rehype-katex";
 import { useCopyFeedback } from "../lib/useCopyFeedback";
 import { Check, Copy, Maximize2, NotebookPen, WrapText } from "lucide-react";
 import { HtmlFrame, HtmlViewer, SvgImage, looksLikeHtml, looksLikeSvg, svgPage } from "../ui/HtmlPreview";
@@ -11,9 +10,13 @@ import { ClipContext } from "../lib/clipContext";
 import { clipCode, clipLabel, defaultClipName } from "../lib/clip";
 import { SaveToNote } from "../ui/notes/SaveToNote";
 import { preprocessMath } from "./math";
+import { splitBlocks } from "./split";
 import { highlight, cachedHighlight } from "./highlight";
 import { rehypeListNumbers } from "./listNumbers";
+import { rehypeTableCells } from "./tableCells";
 import { NOTE_HREF, remarkWikiLinks } from "./wikilinks";
+import { linkKind } from "./links";
+import { tableHost } from "../lib/tables";
 import { openNoteLink } from "../ui/notes/openNoteLink";
 import { t } from "../lib/i18n";
 
@@ -22,32 +25,62 @@ import { t } from "../lib/i18n";
 
 
 /// openNote：点了回复里的 [[笔记]]（App 里交给 App 打开；不给就由网页自己打开）
-export const MarkdownHost = createContext<{ image?:(alt:string)=>ReactNode; view?:(source:string)=>ReactNode; copy?: (text: string) => void; fullscreen?: (html: string, title: string) => void; openNote?: (target: string) => void } | null>(null);
+/// App 阅读器和编辑器的样式强制换行。网页也会提供笔记链接处理，仍需允许切换换行。
+export const MarkdownHost = createContext<{ /** 完整文档的阅读（不是对话里的回复）：长表格不折叠，页面查找、全选复制能覆盖全部行 */ fullTables?: boolean; alwaysWrapCode?: boolean; image?:(alt:string)=>ReactNode; view?:(source:string)=>ReactNode; copy?: (text: string) => void; fullscreen?: (html: string, title: string) => void; openNote?: (target: string) => void } | null>(null);
 
 /// Markdown 渲染：GFM（表格、任务列表、删除线、自动链接）+ 公式（KaTeX）+ 代码高亮（Shiki，按需加载）+ [[笔记]] 链接。
 /// 不渲染原始 HTML（react-markdown 默认行为），链接只允许 http(s)/mailto 等安全协议。
+// 公式渲染（KaTeX，约 75 kB gzip）只在正文里真的有公式时才下载；大多数对话用不到。
+// 下载完之前公式先按原样显示，完成后重画一次
+type RehypePlugin = typeof import("rehype-katex").default;
+let katex: RehypePlugin | null = null;
+let katexLoading: Promise<void> | null = null;
+const KATEX_OPTIONS = { throwOnError: false, strict: "ignore", trust: false, output: "htmlAndMathml" } as const;
+function useKatex(need: boolean): RehypePlugin | null {
+  const [, bump] = useState(0);
+  useEffect(() => {
+    if (!need || katex) return;
+    let live = true;
+    katexLoading ??= import("rehype-katex").then((m) => { katex = m.default; }, () => { katexLoading = null; });
+    void katexLoading.then(() => { if (live && katex) bump((n) => n + 1); });
+    return () => { live = false; };
+  }, [need]);
+  return need ? katex : null;
+}
+
 export const Markdown = memo(function Markdown({ text, className }: { text: string; className?: string }) {
   const source = useMemo(() => preprocessMath(text), [text]);
+  const math = useKatex(source.includes("$"));
+  // 切成各自渲染的几段：流式输出时每帧只有最后一段的文字在变，前面各段的解析和 React 对比都跳过。
+  // 各段直接并排放在同一个 .md 里（没有包一层），页面结构和整篇渲染时一样
+  const blocks = useMemo(() => splitBlocks(source), [source]);
   return (
     <div className={`md ${className ?? ""}`}>
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm, [remarkMath, { singleDollarTextMath: true }], remarkWikiLinks]}
-        rehypePlugins={[[rehypeKatex, { throwOnError: false, strict: "ignore", trust: false, output: "htmlAndMathml" }], rehypeListNumbers]}
-        components={components}
-      >
-        {source}
-      </ReactMarkdown>
+      {blocks.map((block, i) => <Block key={i} text={block} math={math} />)}
     </div>
   );
 });
 
+const REMARK = [remarkGfm, [remarkMath, { singleDollarTextMath: true }], remarkWikiLinks] as NonNullable<Parameters<typeof ReactMarkdown>[0]["remarkPlugins"]>;
+const REHYPE_PLAIN = [rehypeListNumbers, rehypeTableCells] as NonNullable<Parameters<typeof ReactMarkdown>[0]["rehypePlugins"]>;
+
+const Block = memo(function Block({ text, math }: { text: string; math: RehypePlugin | null }) {
+  const rehype = useMemo(() => (math ? [[math, KATEX_OPTIONS], rehypeListNumbers, rehypeTableCells] : REHYPE_PLAIN) as typeof REHYPE_PLAIN, [math]);
+  return <ReactMarkdown remarkPlugins={REMARK} rehypePlugins={rehype} components={components}>{text}</ReactMarkdown>;
+});
+
 const components: Components = {
-  a: ({ href, children }) => href?.startsWith(NOTE_HREF)
-    ? <NoteLink target={decodeURIComponent(href.slice(NOTE_HREF.length))}>{children}</NoteLink>
-    : <a href={href} target="_blank" rel="noopener noreferrer nofollow">{children}</a>,
-  table: ({ children }) => (
-    <div className="md-table"><table>{children}</table></div>
-  ),
+  a: ({ href, children }) => {
+    if (href?.startsWith(NOTE_HREF)) return <NoteLink target={decodeURIComponent(href.slice(NOTE_HREF.length))}>{children}</NoteLink>;
+    const link = linkKind(href, typeof location === "undefined" ? undefined : location.origin);
+    // 没有地址的链接（空、#、被去掉的自定义协议）点了只会把当前对话再打开一遍：显示成普通文字
+    if (link.kind === "none") return <span>{children}</span>;
+    // 站内表格在应用里打开（App 里交给 App），和工具卡片上的「打开表格」一样
+    if (link.kind === "table") return <a href={link.href} onClick={(e) => { e.preventDefault(); tableHost.open(link.href); }}>{children}</a>;
+    return <a href={href} target="_blank" rel="noopener noreferrer nofollow">{children}</a>;
+  },
+  table: ({ children, className, node }) => <MdTable className={className} rows={Number(node?.properties?.dataRows ?? 0)}>{children}</MdTable>,
+  tbody: ({ children }) => <MdTableBody>{children}</MdTableBody>,
   img: ({ src, alt }) => (typeof src === "string" ? <MdImage src={src} alt={alt ?? ""} /> : null),
   // 代码块：```围起来的（无论有没有语言、几行）。直接取子元素 <code> 的 class 和内容
   pre: ({ children }) => {
@@ -61,6 +94,34 @@ const components: Components = {
   code: ({ children }) => <code className="md-inline-code">{children}</code>,
 };
 
+/// 表格。行多的（超过 TABLE_FOLD 行）先只显示前 TABLE_FIRST 行，下面一个按钮接着显示：
+/// 几百行的表格全画出来又长又慢，多数时候看前面一段就够了。列怎么排见 tableCells.ts
+const TABLE_FOLD = 50, TABLE_FIRST = 30, TABLE_STEP = 500;
+const TableRows = createContext(Infinity);
+
+function MdTable({ children, className, rows }: { children: ReactNode; className?: string; rows: number }) {
+  const [shown, setShown] = useState(TABLE_FIRST);
+  const full = useContext(MarkdownHost)?.fullTables;
+  const folded = !full && rows > TABLE_FOLD && shown < rows;
+  const rest = rows - shown;
+  return (
+    <div className="md-table">
+      <table className={className}><TableRows.Provider value={folded ? shown : Infinity}>{children}</TableRows.Provider></table>
+      {folded && (
+        <button type="button" className="md-table-more" onClick={() => setShown(rest > TABLE_STEP ? shown + TABLE_STEP : rows)}>
+          {rest > TABLE_STEP ? t("再显示 {n} 行（共 {total} 行）", { n: TABLE_STEP, total: rows }) : t("显示全部 {n} 行", { n: rows })}
+        </button>
+      )}
+    </div>
+  );
+}
+
+function MdTableBody({ children }: { children?: ReactNode }) {
+  const limit = useContext(TableRows);
+  const rows = limit === Infinity ? children : (Array.isArray(children) ? children : [children]).filter(isValidElement).slice(0, limit);
+  return <tbody>{rows}</tbody>;
+}
+
 function MarkdownDataView({ source }: { source: string }) {
   const host = useContext(MarkdownHost);
   if (host?.view) return <>{host.view(source)}</>;
@@ -72,7 +133,7 @@ function NoteLink({ target, children }: { target: string; children?: ReactNode }
   const host = useContext(MarkdownHost);
   return (
     <a className="md-notelink" href={NOTE_HREF + encodeURIComponent(target)} title={target}
-      onClick={(e) => { e.preventDefault(); if (host?.openNote) host.openNote(target); else void openNoteLink(target); }}>
+      onClick={(e) => { e.preventDefault(); if(target.startsWith("org:"))void openNoteLink(target); else if (host?.openNote) host.openNote(target); else void openNoteLink(target); }}>
       {children}
     </a>
   );
@@ -133,7 +194,7 @@ function CodeBlock({ code, lang }: { code: string; lang?: string }) {
             </span>
           : <span>{lang ? displayLang(lang) : t("代码")}</span>}
         <span className="md-code-actions">
-          {!host && view === "code" && <button type="button" className="md-code-copy" aria-pressed={wrap}
+          {!host?.alwaysWrapCode && view === "code" && <button type="button" className="md-code-copy" aria-pressed={wrap}
             onClick={() => setWrap(!wrap)} title={t("代码自动换行")} aria-label={t("代码自动换行")}><WrapText size={15} /></button>}
           {page && <button type="button" className="md-code-copy" onClick={() => host?.fullscreen ? host.fullscreen(svg ? svgPage(code) : code, svg ? t("SVG 预览") : t("网页预览")) : setFull(true)} aria-label={t("全屏预览")}><Maximize2 size={13} /> {t("全屏")}</button>}
           {convId && <button type="button" className="md-code-copy" onClick={() => setClipping(true)} aria-label={t("存到笔记")}><NotebookPen size={13} /> {t("存到笔记")}</button>}

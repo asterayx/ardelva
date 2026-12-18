@@ -554,9 +554,49 @@ async function separateRound() {
   log("separate providers, same UUID, allowlist, usage, search defaults and departure ok");
 }
 
+// MARK: 未验证的请求不建立账号
+
+/// 默认组织没有指定 owner 时，第一个加入的人成为 owner。带着格式正确但从未签发过的令牌到达的请求
+/// 不能留下账号，也不能触发加入默认组织，否则任何人都能抢在管理员之前成为 owner，或者灌入假成员。
+async function unverifiedRound() {
+  const fake = (id) => `${id}~AAAAAAAAAAAAAAAAAAAAAA~BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB`;
+  const bearer = (id) => ({ authorization: `Bearer ${fake(id)}` });
+  for (const path of ["/api/me", "/api/config", "/api/orgs", "/api/conversations"]) {
+    assert.equal((await fetch(BASE + path, { headers: bearer("ghost-api") })).status, 401, path);
+  }
+  assert.equal((await fetch(`${BASE}/api/ws?token=${encodeURIComponent(fake("ghost-ws"))}`)).status, 401);
+  let r = await fetch(BASE + "/auth/redeem", { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ code: fake("ghost-redeem"), verifier: "v".repeat(43) }) });
+  assert.equal(r.status, 400);
+  r = await fetch(`${BASE}/auth/handoff?code=${encodeURIComponent(fake("ghost-handoff"))}`, { redirect: "manual" });
+  assert.equal(r.status, 400);
+  r = await fetch(BASE + "/auth/logout", { method: "POST", headers: bearer("ghost-logout") });
+  assert.equal(r.status, 200);
+  // 后台维护在请求之后几秒运行：等它有机会执行
+  await new Promise((done) => setTimeout(done, 8000));
+
+  // 第一位真正登录的人才是默认组织的 owner，成员里只有他
+  const tester = tokenUser("tester", TOKEN);
+  const orgs = await tester.ok("GET", "/orgs");
+  assert.equal(orgs.orgs.length, 1);
+  assert.equal(orgs.orgs[0].role, "owner");
+  const O = `/o/${orgs.orgs[0].id}`;
+  assert.deepEqual((await tester.ok("GET", `${O}/members`)).map((m) => m.userId), ["tester"]);
+  // 再来一批未验证的请求，成员仍然不变
+  await fetch(BASE + "/api/me", { headers: bearer("ghost-late") });
+  await new Promise((done) => setTimeout(done, 7000));
+  assert.deepEqual((await tester.ok("GET", `${O}/members`)).map((m) => m.userId), ["tester"]);
+  log("unverified requests ok");
+}
+
 async function main() {
   await new Promise((r) => idp.listen(IDP_PORT, r));
   await new Promise((r) => llm.listen(LLM_PORT, r));
+  if (process.argv.includes("--unverified")) {
+    const only = await startServer(["DEFAULT_ORG=示例公司"]);
+    try { await unverifiedRound(); } catch (e) { console.error(only.out.slice(-4000)); throw e; } finally { await stop(only); }
+    return log("ALL PASSED");
+  }
   // 云端模拟部署显式指定个人默认模型，私有化部署仍不预置模型。
   let st = await startServer(["ORG_SERVICE_MODE=managed", `DEFAULT_LLM_BASE_URL=http://127.0.0.1:${LLM_PORT}/v1`]);
   try {
@@ -573,6 +613,11 @@ async function main() {
   try {
     await separateRound();
   } catch (e) { console.error(st.out.slice(-2000)); throw e; } finally { await stop(st); }
+  st = await startServer(["DEFAULT_ORG=示例公司"]);
+  try {
+    log("round 4: unverified requests");
+    await unverifiedRound();
+  } catch (e) { console.error(st.out.slice(-4000)); throw e; } finally { await stop(st); }
   log("ALL PASSED");
 }
 

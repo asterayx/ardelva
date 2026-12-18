@@ -27,7 +27,7 @@ export function useConfigState() {
   return { state, error, apply };
 }
 
-export function ConfigSections() {
+export function ConfigSections({ section }: { section?: "providers" | "assistant" | "services" | "tools" | "mcp" }) {
   const { state, error, apply } = useConfigState();
   if (error) return <div className="section"><p className="error-text">{error}</p></div>;
   if (!state) return <div className="section"><p className="hint">{t("正在载入配置…")}</p></div>;
@@ -39,11 +39,11 @@ export function ConfigSections() {
           ? t("组织「{name}」要求只使用组织配置的模型和服务：你自己添加的不会使用，也不能再添加（策略打开后恢复）。", { name: org.orgs.map((o) => o.name).join("、") })
           : t("标着组织名称的模型和服务由组织管理员配置，可以选用，不能修改，也看不到 Key。")}
       </div>}
-      <ProvidersSection state={state} apply={apply} />
-      <AssistantSection state={state} apply={apply} />
-      <ServicesSection state={state} apply={apply} />
-      <ToolsSection state={state} apply={apply} />
-      <MCPSection state={state} apply={apply} />
+      {(!section || section === "providers") && <ProvidersSection state={state} apply={apply} />}
+      {(!section || section === "assistant") && <AssistantSection state={state} apply={apply} />}
+      {(!section || section === "services") && <ServicesSection state={state} apply={apply} />}
+      {(!section || section === "tools") && <ToolsSection state={state} apply={apply} />}
+      {(!section || section === "mcp") && <MCPSection state={state} apply={apply} />}
     </>
   );
 }
@@ -307,6 +307,7 @@ function ProviderModal({ provider, hasKey, onClose, onSave, orgId, rev }: { orgI
         <Switch label={t("显示思考摘要（adaptive thinking）")} checked={p.thinkingSummary} onChange={(v) => set("thinkingSummary", v)} />
         <Switch label={t("拒答时自动回退模型（仅官方 API）")} checked={p.refusalFallback} onChange={(v) => set("refusalFallback", v)} />
         <Switch label={t("服务端网页搜索 web_search")} checked={p.serverWebSearch} onChange={(v) => set("serverWebSearch", v)} />
+        <Switch label={t("提示缓存（中转或网关支持 cache_control 时开启）")} checked={!!p.promptCache} onChange={(v) => set("promptCache", v)} />
         <p className="hint">{t("第三方 Anthropic 兼容服务或旧模型可能不支持思考摘要、web_search 等参数，若报 400 错误请关闭。")}</p>
       </>}
     </EditModal>
@@ -339,7 +340,7 @@ function ServicesSection({ state, apply }: { state: ConfigState; apply: Apply })
           <div className="row">
             <div className="row-main">
               <div className="row-title">{searchDefaults.map(s => s.name).join(" · ")}</div>
-              <div className="hint">{t("免费搜索由 MCP 提供，可在下方管理。搜索词会发送给相应服务商。")}</div>
+              <div className="hint">{t("可在「MCP 服务器」中管理免费搜索。搜索词会发送给相应服务商。")}</div>
             </div>
           </div>
         ) : <div className="empty">{t("这一类还没有配置")}</div>)}

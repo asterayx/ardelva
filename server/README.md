@@ -214,9 +214,13 @@ node test/auth-e2e.mjs            # 端到端：模拟 Logto（ES384 签名的 I
 
 ## 限制
 
+[长文档的检索覆盖与原文读取](../docs/memory-rag/document-read.md)说明了索引范围、向量预算和单次工具上限。运行 `node --import tsx test/mrag-eval/document-budget.ts` 可复测长文检索覆盖、SQLite 空间和写入耗时。
+
 - 单个用户的所有任务在同一个 Durable Object 里运行（内存约 128 MB）。附件内容在任务期间缓存在内存里，超大的附件会占用较多内存。
 - 对话里让助理生成 PDF（`create_file` 的 pdf 格式）仍交给手机排版，需要手机在线；笔记的「导出 PDF」在沙盒里由服务器生成，不需要手机。
-- `fetch_webpage` 读网上的 PDF 在服务器上解析（和附件同一套：pdf.js 文字层 + 扫描页沙盒 OCR），不交给第三方提取服务；网页和 PDF 都分段返回（`offset` 参数，每段最多 18000 字，结尾给出下一段的 offset），读过的内容在 Durable Object 内存里缓存 30 分钟。
+- `read_attachment` 可以直接搜索、分段读取当前对话里上传的文件，支持按文件名或 ID 选择历史附件。长文件只随消息发送预览，完整读取时使用原件或完整解析缓存。
+- `note_read` 支持在笔记库附件里用 `query` 搜索并定位。PDF 和 PPT 可按页、Word 可按标题或段落、Excel 可按工作表和行列范围读取，支持 `offset` 续读（见 [PROTOCOL.md](PROTOCOL.md)）。
+- `fetch_webpage` 支持 `query` 搜索和 PDF 的 `pages` 页码范围。读网上的 PDF 在服务器上解析（和附件同一套：pdf.js 文字层 + 扫描页沙盒 OCR），不交给第三方提取服务；网页和 PDF 都分段返回（`offset` 参数，每段最多 18000 字，结尾给出下一段的 offset），读过的内容在 Durable Object 内存里缓存 30 分钟。 本机提取把网页 HTML 转成 Markdown（`src/tools/htmlmd.ts`：标题、列表、代码块、表格、链接、图片、`<math alttext>` 公式，图片和链接补成完整地址），「网页翻译」和助理翻译、总结网页时排版和插图得以保留。
 - 高德 / Google 地图在服务端执行；用 Apple 地图时由手机执行。
 
 ### 文件夹助理

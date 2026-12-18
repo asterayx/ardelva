@@ -15,15 +15,21 @@ const config={
   assets:{...assets,directory:resolve(base,assets.directory)},
   vars:{
     DEMO_REVISION:process.env.GITHUB_SHA,
+    DEMO_PERSONAL_SYNC_DOMAINS:'asterfusion.com,asteraix.com,ardelva.com,asternos.com,cloudssit.ch',
     DEMO_SSO:'on', OIDC_ISSUER:cfg.vars.OIDC_ISSUER, OIDC_CLIENT_ID:cfg.vars.OIDC_CLIENT_ID,
     SESSION_IDLE_DAYS:'1', ORG_SINGLE:'on', PERSONAL_STORAGE:'sync', ORG_CREATE:'allowlist', ORG_CREATORS:'demo-owner', ORG_SERVICE_MODE:'separate',
-    DEFAULT_SEARCH_MCP:'on',ALLOW_PUBLIC_LINKS:'0',DEFAULT_LLM_BASE_URL:'https://tg.ardelva.ai/v1',
+    DEFAULT_SEARCH_MCP:'on',ALLOW_PUBLIC_LINKS:'1',DEFAULT_LLM_BASE_URL:'https://tg.ardelva.ai/v1',
   },
-  durable_objects:{bindings:cfg.durable_objects.bindings.filter(b=>['USER','DIRECTORY','ORG'].includes(b.name))},
-  migrations:[{tag:'demo-v1',new_sqlite_classes:['UserAgent','Directory','Org']}],
+  durable_objects:{bindings:['USER','DIRECTORY','ORG','SANDBOX'].map(name=>cfg.durable_objects.bindings.find(b=>b.name===name))},
+  migrations:[{tag:'demo-v1',new_sqlite_classes:['UserAgent','Directory','Org']},{tag:'demo-v2',new_sqlite_classes:['Sandbox']}],
+  containers:(cfg.containers??[]).filter(c=>c.class_name==='Sandbox'),
   r2_buckets:[{binding:'FILES',bucket_name:'ardelva-demo-files'}],
 };
-assert.deepEqual(config.durable_objects.bindings.map(b=>b.class_name),['UserAgent','Directory','Org']);
+for(const c of config.containers) {
+  c.name='ardelva-demo-sandbox';
+  for(const image of Object.values(c.images??{}))image.dockerfile=resolve(base,image.dockerfile);
+}
+assert.deepEqual(config.durable_objects.bindings.map(b=>b.class_name),['UserAgent','Directory','Org','Sandbox']);
 assert.ok(config.durable_objects.bindings.every(b=>!b.script_name));
 assert.equal(config.no_bundle,true);
 assert.equal(config.vars.OIDC_ISSUER,"https://auth.asteraix.com/oidc");

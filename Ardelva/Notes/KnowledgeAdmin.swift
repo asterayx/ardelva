@@ -97,6 +97,20 @@ struct LibraryPicker: View {
     private var personal: String { String(localized: "个人知识库") }
     private var name: String { selection.map { title($0) } ?? personal }
 
+    private var status: (symbol: String, color: Color, label: String) {
+        if selection != nil { return ("cloud", Theme.secondaryInk, "") }
+        if notes.deviceOnly { return ("internaldrive", Theme.secondaryInk, String(localized: "本机")) }
+        if notes.migrationAccount != nil { return ("icloud.and.arrow.up", .orange, String(localized: "确认同步本机资料")) }
+        if notes.pendingMassDelete != nil { return ("exclamationmark.icloud", .orange, String(localized: "确认批量删除")) }
+        if notes.isSyncing { return ("arrow.triangle.2.circlepath.icloud", .blue, String(localized: "正在同步")) }
+        if notes.syncFailure != nil { return ("exclamationmark.icloud", .red, String(localized: "同步失败")) }
+        if notes.pendingSyncCount(organization: nil) != nil || !notes.blockedPaths.isEmpty {
+            return ("icloud.and.arrow.up", .orange, String(localized: "待同步"))
+        }
+        if notes.lastSync != nil { return ("checkmark.icloud", .green, String(localized: "已同步")) }
+        return ("cloud", Theme.secondaryInk, String(localized: "待同步"))
+    }
+
     var body: some View {
         HStack(spacing: 3) {
             if catalog.organizations.isEmpty {
@@ -113,19 +127,20 @@ struct LibraryPicker: View {
                 } label: { heading }
                 .menuIndicator(.hidden)
                 .accessibilityLabel("选择知识库")
-                .accessibilityValue(Text(name))
-                .help(name)
+                .accessibilityValue(Text(selection == nil ? name + "，" + status.label : name))
+                .help(selection == nil ? status.label : name)
             }
             if selection == nil && notes.migrationAccount != nil {
                 Button { confirmingLink = true } label: {
-                    Image(systemName: "icloud.and.arrow.up").foregroundStyle(.orange)
+                    Label("确认同步本机资料", systemImage: "icloud.and.arrow.up")
+                        .appFont(.footnote).foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .accessibilityLabel("确认同步本机资料")
                 .confirmationDialog("将本机文档、附件和表格与当前账号合并？共用账号请勿继续。", isPresented: $confirmingLink, titleVisibility: .visible) {
                     Button("确认同步本机资料") {
                         Task {
                             do { try await notes.linkPersonalLibrary() }
-                            catch { notes.syncError = error.localizedDescription }
+                            catch { if !NotesStore.isCancelled(error) { notes.syncError = error.localizedDescription } }
                         }
                     }
                 }
@@ -157,8 +172,11 @@ struct LibraryPicker: View {
 
     private var heading: some View {
         HStack(spacing: 6) {
-            Image(systemName: selection == nil && notes.deviceOnly ? "internaldrive" : "cloud")
-                .foregroundStyle(Theme.secondaryInk)
+            Image(systemName: status.symbol)
+                .foregroundStyle(status.color)
+                .frame(width: 22)
+                .accessibilityLabel(Text(status.label))
+                .help(status.label)
             Text(name).appFont(.subheadline, weight: .semibold).lineLimit(1)
                 .minimumScaleFactor(0.85).foregroundStyle(Theme.ink)
             Spacer(minLength: 0)
@@ -168,8 +186,24 @@ struct LibraryPicker: View {
         }
         .padding(.horizontal, 8)
         .frame(maxWidth: .infinity, minHeight: workspace == nil ? 42 : 32)
-        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 9))
+        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: Theme.Radius.lg))
         .contentShape(Rectangle())
+    }
+}
+
+struct PersonalUnfiled<LooseRow: View>: View {
+    var excludeReadme = false
+    @Environment(NotesStore.self) private var notes
+    @ViewBuilder var looseRow: (NotesStore.Item) -> LooseRow
+
+    var body: some View {
+        let loose = notes.children(of: "").filter { !$0.isDir && !(excludeReadme && $0.isReadme) }
+        if !loose.isEmpty {
+            Button { notes.library.toggle("personal/unfiled") } label: {
+                Label("未归档", systemImage: "number")
+            }.buttonStyle(.plain)
+            if notes.library.expanded("personal/unfiled") { ForEach(loose) { item in looseRow(item) } }
+        }
     }
 }
 
@@ -179,13 +213,7 @@ struct PersonalLibraryTags<LooseRow: View>: View {
     @ViewBuilder var looseRow: (NotesStore.Item) -> LooseRow
 
     var body: some View {
-        let loose = notes.children(of: "").filter { !$0.isDir }
-        if !loose.isEmpty {
-            Button { notes.library.toggle("personal/unfiled") } label: {
-                Label("未归档", systemImage: "number")
-            }.buttonStyle(.plain)
-            if notes.library.expanded("personal/unfiled") { ForEach(loose) { item in looseRow(item) } }
-        }
+        PersonalUnfiled { item in looseRow(item) }
         ForEach(notes.allTags().keys.sorted(), id: \.self) { name in
             let key = "personal/tag/" + name
             Button { notes.library.toggle(key) } label: { Label(name, systemImage: "number") }
@@ -321,7 +349,7 @@ struct TemplatesManagerView: View {
                 Label("日记模板", systemImage: "calendar")
                     .appFont(.caption2)
                     .foregroundStyle(Theme.secondaryInk)
-                    .padding(.horizontal, 7).padding(.vertical, 3)
+                    .padding(.horizontal, 8).padding(.vertical, 3)
                     .overlay(Capsule().stroke(Theme.hairline))
             }
         }
@@ -367,10 +395,11 @@ struct TemplatesManagerView: View {
                 struct R: Decodable { var seeded: [String] }
                 await notes.sync()
                 if try await DeviceLibrary.scope(api) != nil {
-                    await notes.seedTemplatesIfNeeded(settings)
+                    let n = await notes.seedTemplatesIfNeeded(settings, restore: true)
+                    notice = n == 0 ? String(localized: "默认模板都在，没有要补的") : String(localized: "已补回 \(n) 个默认模板")
                     return
                 }
-                let r = try await api.request("POST", "/notes/seed-templates", as: R.self)
+                let r = try await api.request("POST", "/notes/seed-templates?restore=1", as: R.self)
                 await notes.sync()
                 notice = r.seeded.isEmpty ? String(localized: "默认模板都在，没有要补的") : String(localized: "已补回 \(r.seeded.count) 个默认模板")
             } catch { errorText = error.localizedDescription }
@@ -421,7 +450,7 @@ struct LibraryFolderLabel: View {
                         .overlay(alignment: .bottomTrailing) {
                             if !source.isEmpty {
                                 Image(systemName: source == "网络" ? "cloud.fill" : "internaldrive.fill")
-                                    .font(.system(size: 9, weight: .medium))
+                                    .iconFont(.xxs, weight: .medium)
                                     .padding(1).background(.background, in: Capsule())
                                     .offset(x: 4, y: 3)
                             }
@@ -436,26 +465,31 @@ struct LibraryFolderLabel: View {
         }
         .buttonStyle(.plain)
         .background(workspace?.current == place ? Theme.actionBackground : Color.clear,
-                    in: RoundedRectangle(cornerRadius: 6))
+                    in: RoundedRectangle(cornerRadius: Theme.Radius.sm))
     }
 }
 
-/// Sidebar, filtered results and the main pane use the same route. On a
-/// compact screen the library already owns a NavigationStack.
+extension EnvironmentValues {
+    @Entry var compactLibraryPath: Binding<[NotesRoute]>? = nil
+}
+
+/// A List row can contain the entire space tree. NavigationLinks in that
+/// row share its tap, so each target needs its own plain button.
 struct NetworkLibraryLink<Content: View>: View {
     @Environment(LibraryWorkspace.self) private var workspace: LibraryWorkspace?
+    @Environment(\.compactLibraryPath) private var compactPath
     let path: String
     let title: String
     @ViewBuilder var label: () -> Content
 
     var body: some View {
-        Group {
+        Button {
             if let workspace {
-                Button { workspace.request = .network(path: path, title: title) } label: { label() }
+                workspace.request = .network(path: path, title: title)
             } else {
-                NavigationLink(value: NotesRoute.network(path, title)) { label() }
+                compactPath?.wrappedValue = [.network(path, title)]
             }
-        }
+        } label: { label() }
         .buttonStyle(.plain)
         .contextMenu { OpenLibraryWindow(document: .network(path: path, title: title)) }
     }
@@ -549,13 +583,16 @@ struct OrganizationFolders: View {
                 if workspace == nil {
                     NetworkLibraryLink(path: path, title: room.name) {
                         Image(systemName: "arrow.up.right").foregroundStyle(.secondary)
-                            .frame(width: 38, height: 38).accessibilityLabel("空间概览")
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
+                            .accessibilityLabel("空间概览").accessibilityValue(Text(room.name))
                     }
                 }
             }
             if expanded {
                 VStack(alignment: .leading, spacing: 2) {
-                    ForEach(catalog.rooms.filter { $0.parent == room.id }) { branch($0, org: org) }
+                    if notes.library.tab == "tags" || catalog.contents[room.id] == nil {
+                        ForEach(catalog.rooms.filter { $0.parent == room.id }) { branch($0, org: org) }
+                    }
                     if let items = catalog.contents[room.id] {
                         if notes.library.tab == "tags" {
                             ForEach(Set(items.flatMap { $0.tags ?? [] }).sorted(), id: \.self) { tag in
@@ -571,7 +608,7 @@ struct OrganizationFolders: View {
                     } else if catalog.failed.contains(room.id) {
                         Button("重试") { Task { await catalog.loadRoom(room.id, api: cloud.api) } }
                     } else { ProgressView().controlSize(.small) }
-                }.task(id: catalog.revision) {
+                }.padding(.leading, 14).task(id: catalog.revision) {
                     await catalog.loadRoom(room.id, api: cloud.api)
                 }
             }
@@ -580,17 +617,29 @@ struct OrganizationFolders: View {
 
     private func folders(_ items: [LibraryEntry], room: LibraryRoom, path: String, key: String, folder: String) -> AnyView {
         let level = LibraryLevel(items, folder: folder, tab: notes.library.tab)
+        var branches: [(id: String, name: String, space: LibraryRoom?)] = level.folders.map {
+            ("folder/" + $0.name, $0.name, nil)
+        }
+        if folder.isEmpty {
+            branches += catalog.rooms.filter { $0.parent == room.id }.map { ("space/" + $0.id, $0.name, $0) }
+            branches.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        }
         return AnyView(VStack(alignment: .leading, spacing: 2) {
             entries(level.files.filter { $0.order < 3 }, path: path)
-            ForEach(level.folders, id: \.name) { sub in
-                let next = NotePaths.join(folder, sub.name)
-                let id = key + "/dir/" + next + "/"
-                LibraryFolderLabel(name: sub.name, source: "", expanded: notes.library.expanded(id),
-                                   place: .room(id: room.id, folder: next)) { notes.library.toggle(id) }
-                    .help(room.name + " / " + next)
-                if notes.library.expanded(id) {
-                    folders(items.filter { $0.title.hasPrefix(next + "/") }, room: room,
-                            path: path, key: key, folder: next)
+            ForEach(branches, id: \.id) { sub in
+                if let child = sub.space {
+                    branch(child, org: org)
+                } else {
+                    let next = NotePaths.join(folder, sub.name)
+                    let id = key + "/dir/" + next + "/"
+                    LibraryFolderLabel(name: sub.name, source: "", expanded: notes.library.expanded(id),
+                                       place: .room(id: room.id, folder: next)) { notes.library.toggle(id) }
+                        .help(room.name + " / " + next)
+                    if notes.library.expanded(id) {
+                        folders(items.filter { $0.title.hasPrefix(next + "/") }, room: room,
+                                path: path, key: key, folder: next)
+                            .padding(.leading, 14)
+                    }
                 }
             }
             entries(level.files.filter { $0.order == 3 }, path: path)
@@ -609,7 +658,7 @@ struct OrganizationFolders: View {
                 .foregroundStyle(active ? Theme.action : Theme.secondaryInk)
                 .padding(.leading, 35)
                 .frame(maxWidth: .infinity, minHeight: workspace == nil ? 34 : 26, alignment: .leading)
-                .background(active ? Theme.actionBackground : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+                .background(active ? Theme.actionBackground : Color.clear, in: RoundedRectangle(cornerRadius: Theme.Radius.sm))
                 .contentShape(Rectangle())
             }.help(entry.title)
         }

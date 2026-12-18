@@ -1,5 +1,9 @@
 export const team: Record<string, string> = {
   "只有拥有文档访问权限的成员才能打开此链接。": "Only members with document access can open this link.",
+  "预览背景": "Preview background",
+  "透明背景": "Transparent background",
+  "删除附件？": "Delete attachment?",
+  "移除本页对「{name}」的所有引用。若没有其他文档引用该文件，将它移入回收站。": "Remove all references to “{name}” from this page. If no other document uses it, move the file to Trash.",
   "文档链接": "Document link",
   "名称不能包含斜杠": "Names cannot contain slashes.",
   "服务器未配置 PDF 导出": "PDF export is not configured on the server.",
@@ -358,5 +362,13 @@ export const team: Record<string, string> = {
   "请先在记忆设置中解除或更换失效的替代关系": "Clear or update the unavailable replacement in Memory settings first.",
   "保留原替代记录": "Keep existing replacement record",
   "保存后需要重新批准。仅在确认批准替代时，原记忆才会撤批。": "Saving requires a new approval. The previous memory remains approved until you confirm its replacement.",
-  "同时撤销以下记忆的批准": "Also withdraw approval for this memory"
+  "同时撤销以下记忆的批准": "Also withdraw approval for this memory",
+  "全员空间": "Company-wide spaces",
+  "部门空间": "Department spaces",
+  "文档用途": "Document type",
+  // 企业问答的检索方式
+  "全文检索": "Full-text search",
+  "向量检索": "Vector search",
+  "向量检索不可用": "Vector search unavailable",
+  "重排不可用": "Rerank unavailable",
 };

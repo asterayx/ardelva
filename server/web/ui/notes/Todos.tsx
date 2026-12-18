@@ -1,9 +1,19 @@
+import {clock} from "../../lib/clock";
+import {stamp} from "../../../src/calendar/personal";
+function deadlineText(ms:number,original:string){
+  const main=clock().main;
+  const format=(z:string)=>stamp(ms,z).slice(0,16).replace("T"," ")+" "+z;
+  try{return format(main)+(original&&main!==original?" · "+format(original):"")}catch{return format(main)}
+}
+import {ActionEditor,labels} from "../ActionEditor";
+import {stageOf,stages,details} from "../../../src/notes/gtd";
 // 待办：侧栏的「待办」汇总（已过期 / 今天 / 明天 / 7 天内 / 以后 / 无日期）、笔记里的 ```tasks 查询块。到期日显示在日历页。
 import { useEffect, useMemo, useRef, useState } from "react";
-import { CalendarClock, CalendarDays, CalendarSearch, CalendarX, CheckCircle2, ChevronDown, ChevronRight, Circle, Copy, FileText, Loader2, Plus, Repeat } from "lucide-react";
-import { GROUP_LABEL, GROUP_ORDER, PRIORITY_SIGN, compareTasks, dateFromWord, dueInText, runTaskQuery, taskGroup, type TaskGroup } from "../../../src/notes/todo";
-import { TASK_MIME, addTask, pickDate, plainTask, quickDates, relDateLabel, rescheduleTask, shortDateLabel, toggleTask, useTodoSync, useTodos, type TaskItem } from "../../lib/todo";
+import { CalendarClock, CalendarDays, CalendarSearch, CalendarX, CheckCircle2, ChevronDown, ChevronRight, Circle, Copy, FileText, Repeat } from "lucide-react";
+import { GROUP_LABEL, GROUP_ORDER, PRIORITY_SIGN, compareTasks, runTaskQuery, taskGroup, type TaskGroup } from "../../../src/notes/todo";
+import { TASK_MIME, pickDate, plainTask, quickDates, relDateLabel, rescheduleTask, shortDateLabel, toggleTask, useTodoSync, useTodos, type TaskItem } from "../../lib/todo";
 import { t as tr } from "../../lib/i18n";
+import { mailTaskTarget } from "../../../src/notes/mailTasks";
 import { baseName } from "../../lib/notes";
 import { errorText, toast, typingTarget, useContextMenu, type MenuItem } from "../common";
 
@@ -25,11 +35,15 @@ export function TaskRow({ t, today, onOpen, showPath = true, selected, onSelect,
   t: TaskItem; today: string; onOpen?: (t: TaskItem) => void; showPath?: boolean; selected?: boolean; onSelect?: () => void;
 }) {
   const [err, setErr] = useState<string | null>(null);
+  const [editing,edit]=useState(false);
   const menu = useContextMenu();
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => { if (selected) ref.current?.scrollIntoView({ block: "nearest" }); }, [selected]);
   const done = t.done || t.cancelled;
-  const late = !done && !!t.due && t.due < today;
+  const mail = mailTaskTarget(t.path, t.text);
+  const suffix = mail && /\[\[[^\]\n]+\|(详情|details)\]\]\s*$/i.exec(t.text);
+  const deadline=Date.parse(details(t.raw).deadline.split("|")[0]);
+  const late = !done && (Number.isFinite(deadline)?deadline<Date.now():!!t.due && t.due < today);
   const fail = (x: unknown) => setErr(errorText(x));
   const resched = (anchor: HTMLElement): MenuItem[] => [
     ...quickDates(today).map((q): MenuItem => ({ label: `${q.label} · ${shortDateLabel(q.date, today)}`, icon: CalendarDays, disabled: t.due === q.date, run: () => void rescheduleTask(t, q.date, toast).catch(fail) })),
@@ -39,6 +53,7 @@ export function TaskRow({ t, today, onOpen, showPath = true, selected, onSelect,
   const items = (anchor: HTMLElement): MenuItem[] => [
     { label: t.done ? tr("取消完成") : tr("完成"), icon: t.done ? Circle : CheckCircle2, hint: "X", run: () => void toggleTask(t, toast).catch(fail) },
     "-",
+    {label:tr("理清待办"),run:()=>edit(true)},
     { heading: tr("改期") },
     ...resched(anchor),
     "-",
@@ -46,20 +61,22 @@ export function TaskRow({ t, today, onOpen, showPath = true, selected, onSelect,
     { label: tr("拷贝"), icon: Copy, run: () => void navigator.clipboard?.writeText(plainTask(t.text)) },
   ];
   return (
-    <div ref={ref} className={`todo-row ${done ? "done" : ""} ${selected ? "selected" : ""}`} draggable={!done&&!readOnly}
+    <div ref={ref} className={`todo-row ${mail ? "mail-task" : ""} ${done ? "done" : ""} ${selected ? "selected" : ""}`} draggable={!done&&!readOnly}
       onDragStart={readOnly?undefined:(e) => { e.dataTransfer.setData(TASK_MIME, JSON.stringify({ noteId: t.noteId, line: t.line, text: plainTask(t.text) })); e.dataTransfer.setData("text/plain", plainTask(t.text)); e.dataTransfer.effectAllowed = "copy"; }}
       onMouseDown={() => onSelect?.()}
       onContextMenu={readOnly?undefined:(e) => menu.open(e, items(e.currentTarget))}>
       <input type="checkbox" className="cm-task" aria-label={plainTask(t.text)} checked={t.done} disabled={readOnly} onChange={() => { setErr(null); void toggleTask(t, toast).catch(fail); }} />
       <div className="todo-main" onClick={() => onOpen?.(t)} role={onOpen ? "button" : undefined}>
-        <span className="todo-text">{t.priority && <span className="todo-prio">{PRIORITY_SIGN[t.priority]}</span>}<TaskText text={t.text} /></span>
+        <span className="todo-text">{t.priority && <span className="todo-prio">{PRIORITY_SIGN[t.priority]}</span>}<TaskText text={suffix ? t.text.slice(0, suffix.index).trimEnd() : t.text} />{suffix && <span className="mail-detail-label"> {suffix[1]}</span>}</span>
         <span className="todo-meta">
+          {suffix && <span className="mail-inline-label">{suffix[1]}</span>}
           {t.due && (
             <button disabled={readOnly} className={`todo-date ${late ? "late" : ""} ${!done && t.due === today ? "now" : ""}`} title={tr("修改到期日")}
               onClick={(e) => { e.stopPropagation(); pickDate(e.currentTarget, t.due, (v) => void rescheduleTask(t, v, toast).catch(fail)); }}>
               📅 {relDate(t.due, today)}
             </button>
           )}
+          {Number.isFinite(deadline)&&<span className="todo-date" title={details(t.raw).deadline}>{deadlineText(deadline,details(t.raw).deadline.split("|")[1])}</span>}
           {t.scheduled && <span className="todo-date sub">⏳ {relDate(t.scheduled, today)}</span>}
           {t.recurrence && <span className="todo-date sub"><Repeat size={11} /> {t.recurrence}</span>}
           {showPath && <span className="todo-path">{baseName(t.path)}</span>}
@@ -72,14 +89,16 @@ export function TaskRow({ t, today, onOpen, showPath = true, selected, onSelect,
           <CalendarClock size={14} />
         </button>
       )}
+      {editing&&<ActionEditor task={t} close={()=>edit(false)}/>}
       {menu.node}
     </div>
   );
 }
 
 /// 待办列表的键盘操作（同 Todoist、Things）：↑↓ 或 J/K 选，X 或空格勾掉，回车打开，T 改到今天，M 改到明天，Esc 取消选择
-export function useTaskKeys(list: TaskItem[], onOpen: (t: TaskItem) => void, today: string) {
-  const [sel, setSel] = useState<string | null>(null);
+export function useTaskKeys(list: TaskItem[], onOpen: (t: TaskItem) => void, today: string, selectFirst = false) {
+  const [chosen, setSel] = useState<string | null>(null);
+  const sel = selectFirst && list.length && !list.some(t => taskKey(t) === chosen) ? taskKey(list[0]) : chosen;
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (typingTarget(e.nativeEvent) || e.metaKey || e.ctrlKey || e.altKey) return;
     const i = list.findIndex((x) => taskKey(x) === sel);
@@ -100,44 +119,31 @@ export function useTaskKeys(list: TaskItem[], onOpen: (t: TaskItem) => void, tod
   return { sel, setSel, onKeyDown };
 }
 
-/// 仅供 App 的独立待办屏离线使用，日期由本地规则解析。
-export function OfflineTaskAdd() {
-  const [text, setText] = useState("");
-  const [busy, setBusy] = useState(false);
-  const today = useTodos((s) => s.today);
-  const v = text.trim();
-  const m = /\s@(\S+)$/.exec(" " + v);
-  const atDue = m ? dateFromWord(m[1], today) : null;
-  // 没写 @ 时句子里的「后天」「周五」也算（服务器同一条规则）
-  const due = atDue ?? dueInText(v, today);
-  const go = async () => {
-    if (!v || busy) return;
-    setBusy(true);
-    try {
-      const {line, due: savedDue} = await addTask(v, atDue ? null : due);
-      toast(tr("已记进今天手帐：{line}", { line: line.replace(/^- \[ \] /, "").replace(/ 📅 \S+$/, "") }) + " · " + (savedDue ? relDate(savedDue, today) : tr("无日期")));
-      setText("");
-    } catch (e) { toast(errorText(e)); } finally { setBusy(false); }
-  };
-  return (
-    <div className={`todo-add ${busy ? "busy" : ""}`}>
-      {busy ? <Loader2 size={16} className="spin" /> : <Plus size={16} />}
-      <input className="todo-add-input" value={text} disabled={busy} placeholder={tr("添加待办，末尾写 @明天 设到期日")}
-        onChange={(e) => setText(e.target.value)}
-        onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) { e.preventDefault(); void go(); } else if (e.key === "Escape") (e.target as HTMLInputElement).blur(); }} />
-      {v && due && <span className="todo-date">📅 {relDate(due, today)}</span>}
-    </div>
-  );
-}
-
 // MARK: 侧栏
 
 export function TodoRetry({ error }: { error: string }) {
   return <div className="todo-err" role="alert">{error} <button className="btn sm" onClick={() => void useTodos.getState().refresh()}>{tr("重试")}</button></div>;
 }
 
-export function TodoPanel({ onOpen }: { onOpen: (t: TaskItem) => void }) {
-  const { tasks, today, loaded, error, closed, setClosed } = useTodoSync();
+export function TodoPanel({ onOpen, mail = false, onSelection }: {
+  onOpen: (t: TaskItem) => void;
+  mail?: boolean;
+  onSelection?: (task: TaskItem | undefined) => void;
+}) {
+  const { tasks: all, today, loaded, error, closed, setClosed } = useTodoSync();
+  const [filter,setFilter]=useState(""),[capture,setCapture]=useState(false);
+  const [limits,limit]=useState({context:"",energy:"",minutes:"",priority:""});
+  const tasks=useMemo(()=>all.filter(t=>{
+    if(!!mailTaskTarget(t.path,t.text)!==mail)return false;
+    if(mail||!filter)return true;
+    if(stageOf(t.raw)!==filter)return false;
+    if(filter!=="next")return true;
+    const a=details(t.raw);
+    return (!limits.context||!a.context||a.context.includes(limits.context))
+      &&(!limits.energy||!a.energy||a.energy===limits.energy)
+      &&(!limits.minutes||!a.estimate||Number(a.estimate)<=Number(limits.minutes))
+      &&(!limits.priority||!t.priority||t.priority===limits.priority);
+  }),[all,mail,filter,limits]);
   const { groups, hidden, doneToday } = useMemo(() => {
     const g = new Map<TaskGroup, TaskItem[]>();
     let hidden = 0;
@@ -161,7 +167,9 @@ export function TodoPanel({ onOpen }: { onOpen: (t: TaskItem) => void }) {
     ...GROUP_ORDER.filter((k) => groups.has(k) && !closed.has(k)).flatMap((k) => groups.get(k)!),
     ...(closed.has("done") ? [] : doneToday),
   ], [groups, closed, doneToday]);
-  const keys = useTaskKeys(visible, onOpen, today);
+  const keys = useTaskKeys(visible, onOpen, today, !!onSelection);
+  const current = visible.find(t => taskKey(t) === keys.sel);
+  useEffect(() => onSelection?.(current), [current, onSelection]);
   if (!loaded && error) return <TodoRetry error={error} />;
   if (!loaded) return <div className="empty">{tr("正在载入待办…")}</div>;
   const section = (k: string, label: string, list: TaskItem[], cls = "") => (
@@ -169,13 +177,28 @@ export function TodoPanel({ onOpen }: { onOpen: (t: TaskItem) => void }) {
       <button className="todo-group-head" onClick={() => toggleGroup(k)}>
         {closed.has(k) ? <ChevronRight size={13} /> : <ChevronDown size={13} />}<span>{label}</span><small>{list.length}</small>
       </button>
-      {!closed.has(k) && list.map((t) => <TaskRow key={taskKey(t)} t={t} today={today} onOpen={onOpen} selected={keys.sel === taskKey(t)} onSelect={() => keys.setSel(taskKey(t))} />)}
+      {!closed.has(k) && list.map((t) => <TaskRow key={taskKey(t)} t={t} today={today} onOpen={onOpen} selected={current === t} onSelect={() => keys.setSel(taskKey(t))} />)}
     </div>
   );
   return (
-    <div className="todo-panel" tabIndex={0} onKeyDown={keys.onKeyDown} aria-label={tr("待办")}>
+    <div className="todo-panel" tabIndex={0} onKeyDown={keys.onKeyDown} aria-label={mail ? tr("邮件") : tr("待办")}>
+      {!mail&&<div style={{display:"flex",gap:8,padding:8,flexWrap:"wrap"}}>
+        <select className="select" style={{width:"auto"}} aria-label="GTD" value={filter} onChange={e=>setFilter(e.target.value)}>
+          <option value="">{tr("全部待办")}</option>
+          {stages.map(k=><option key={k} value={k}>{tr(labels[k])}</option>)}
+        </select>
+        <button className="btn sm" onClick={()=>setCapture(true)}>+ {tr("收件箱")}</button>
+        {filter==="next"&&<>
+          {(["context","energy","minutes"] as const).map(k=><input key={k} className="input" style={{width:110}} type={k==="minutes"?"number":"text"} min={1} placeholder={tr(k==="minutes"?"剩余分钟数":k==="context"?"情境":"精力")} value={limits[k]} onChange={e=>limit({...limits,[k]:e.target.value})}/>)}
+          <select className="select" style={{width:"auto"}} value={limits.priority} onChange={e=>limit({...limits,priority:e.target.value})}>
+            <option value="">{tr("优先级")}</option>
+            {Object.entries(PRIORITY_SIGN).map(([k,v])=><option key={k} value={k}>{v}</option>)}
+          </select>
+        </>}
+        {capture&&<ActionEditor close={()=>setCapture(false)}/>}
+      </div>}
       {error && <TodoRetry error={error} />}
-      {groups.size === 0 && <div className="empty">{tr("暂无待办。在笔记里写「- [ ] 交报价单」即可添加。")}</div>}
+      {groups.size === 0 && !doneToday.length && <div className="empty">{mail ? tr("暂无需要跟进的重要邮件") : tr("暂无待办。在笔记里写「- [ ] 交报价单」即可添加。")}</div>}
       {GROUP_ORDER.filter((k) => groups.has(k)).map((k) => section(k, tr(GROUP_LABEL[k]), groups.get(k)!, k))}
       {doneToday.length > 0 && section("done", tr("今天完成"), doneToday, "done")}
       {hidden > 0 && <p className="todo-hidden">{tr("另有 {n} 条还没到开始日期（🛫）", { n: hidden })}</p>}

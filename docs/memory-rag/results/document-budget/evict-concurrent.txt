@@ -1,0 +1,23 @@
+{"stage":"pilot","size":50000,"rooms":0,"reset":false,"ms":82.48306999999477,"found":true,"coldRooms":0,"recoveredRooms":0,"restoreSteps":0,"forbidden":false,"partial":false,"serviceMs":73,"cold":false,"objectMs":75}
+{"stage":"pilot","size":50000,"rooms":1,"reset":false,"ms":410.6414530000038,"found":true,"coldRooms":1,"recoveredRooms":1,"restoreSteps":20,"forbidden":false,"partial":false,"serviceMs":376,"cold":false,"objectMs":377}
+{"cleared":true,"outbound":0}
+node:internal/modules/run_main:107
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+
+500 !== 200
+
+    at call (file:///workspace/ardelva-document-rag/server/test/mrag-scale/evict.mjs:19:10)
+    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+    at async file:///workspace/ardelva-document-rag/server/test/mrag-scale/evict.mjs:39:39 {
+  generatedMessage: true,
+  code: 'ERR_ASSERTION',
+  actual: 500,
+  expected: 200,
+  operator: 'strictEqual',
+  diff: 'simple'
+}
+
+Node.js v24.22.3
