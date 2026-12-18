@@ -24,7 +24,7 @@ import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemir
 import { t } from "../../lib/i18n";
 import { API, APIError } from "../../lib/api";
 import { DictationRevision, joiner, joinSentences } from "../../lib/dictationRevision";
-import { cutPreview, joinPreview, liveTail, previewBehind, resumePreview, trimAligned } from "../../lib/livealign";
+import { cutPreview, extendPreview, joinPreview, liveTail, previewBehind, resumePreview, trimAligned } from "../../lib/livealign";
 import { Vad } from "../../lib/vad";
 import { StreamOpus } from "../../lib/streamOpus";
 import { encodeOggOpus } from "../../lib/oggopus";
@@ -214,6 +214,10 @@ export class Dictation {
   private retryDelay = 1000;
   private lastPreview = 0;
   private stallPreview = "";
+  // 对应当前回显的音频终点。只在 HTTP 返回的预览仍显示时用它裁剪下一次上传。
+  private previewTo = 0;
+  private lastResync = 0;
+  private lastPartialAt = 0;
   private tryStream: boolean;
   private refreshMs: number;
   private loop: ReturnType<typeof setInterval> | null = null;
@@ -263,6 +267,8 @@ export class Dictation {
   private carry = "";
   /// 发给实时接口的 commit 数（一句说完）；最近一次说完一句在哪（样本位置）、那时的 commit 数
   private commits = 0;
+  // 每个自然停顿对应的下一句在录音中的起点；强制切分不复用。
+  private sentenceStarts: number[] = [];
   private lastEnd = 0;
   private endCommits = 0;
   /// 回显的灰字是哪段声音的（写了正文以后作废）
@@ -358,6 +364,7 @@ export class Dictation {
     if (!correction && text && previewBehind(this.live, text)) return;
     if (text === this.live) return;
     this.liveGen++;
+    this.previewTo = 0;
     this.live = text;
     this.lastPreview = Date.now();
     this.refresh();
@@ -375,8 +382,14 @@ export class Dictation {
     // 灰字用的实时接口：只送说话的部分（开头补上前面 300 ms），一句说完告诉它马上识别完（commit）。
     // 说完的地方也是写正文的好切点（见 nextCut）
     for (const e of this.vad.push(pcm)) {
-      if (e.type === "end") { this.lastEnd = end; if (this.mode !== "segments") this.commitStream(); this.endCommits = this.commits; }
-      else if (this.mode !== "segments") this.sendStream(e.pcm.slice().buffer as ArrayBuffer);
+      if (e.type === "end") {
+        this.lastEnd = end;
+        if (this.mode !== "segments") {
+          this.commitStream();
+          this.sentenceStarts[this.commits] = end;
+        }
+        this.endCommits = this.commits;
+      } else if (this.mode !== "segments") this.sendStream(e.pcm.slice().buffer as ArrayBuffer);
     }
   }
 
@@ -404,6 +417,7 @@ export class Dictation {
       this.commits = this.endCommits = this.grayFrom = this.lastEnd = 0;
       this.byPartial = false;
       this.sentences = [];
+      this.sentenceStarts = [];
       this.carry = "";
       this.fin = this.rt = "";
       this.vad = new Vad({ rate: STREAM_RATE });
@@ -535,6 +549,14 @@ export class Dictation {
       this.setLive(preview);
       this.stallPreview = preview;
     }
+    // 收到的句子即使落后于正文也说明连接还在追赶。重新握手可能超时，
+    // 只在仍有整句积压、连续两个补字窗口没有 partial 时才从正文切点重连。
+    const now = Date.now();
+    if (!this.stopped && this.mode === "stream" && this.byPartial && commits > this.sentences.length &&
+        now - this.lastPartialAt >= 2 * STALL_MS && now - this.lastResync >= 30000) {
+      this.lastResync = now;
+      this.fallback();
+    }
   }
 
   /// 高亮动画放完后去掉（免得重绘时又扫一遍）
@@ -567,6 +589,7 @@ export class Dictation {
   private afterWrite() {
     if (this.written === this.samples) this.carry = "";
     this.liveGen++;
+    this.previewTo = 0;
     this.live = this.stallPreview = "";
     this.voicedSince = this.samples > this.written;
     // 停止时最后一段没有对应的 commit。已写完就不能再从旧 partial 恢复灰字。
@@ -607,6 +630,7 @@ export class Dictation {
     try {
       tidy = (await this.revision.finish(this.samples >= LONG ? FINAL_TIDY_MS : undefined)) || text;
     } catch (e) {
+      tidy = this.revision.snapshot() || text;
       this.report(t("听写没有整理：{error}", { error: e instanceof Error ? e.message : String(e) }));
     }
     this.replaceBody(tidy);
@@ -668,18 +692,38 @@ export class Dictation {
   private async interim() {
     const request = { from: this.written, to: this.samples, sent: Date.now() };
     const { from, to, sent } = request;
+    // 上一次补字还没回来，无法确认裁剪点能否拼接。追赶请求保留本段完整上下文。
+    const catchingUp = [...this.interims].some(pending => pending.from === from);
     this.interims.add(request);
     if (this.writing) this.writingPreview = "";
     this.voicedSince = false;
     this.lastInterim = sent;
     const gen = this.liveGen;
     try {
-      const text = await this.recognize(from, to);
+      // rolling 开始下一句后，上句已结束。复用已显示的整句，只传停顿后的音频。
+      // HTTP 回显没有分句时间，用上一次送出的终点向前多取三秒来对齐。
+      const sentence = this.sentences.length - 1;
+      const boundary = this.sentenceStarts[sentence];
+      const prefix = !catchingUp && this.mode === "stream" && !this.stallPreview && !this.previewTo && sentence > this.grayFrom &&
+        boundary > from && boundary < to
+        ? joinPreview(this.carry, joinSentences(this.sentences.slice(this.grayFrom, sentence))) : "";
+      const overlap = this.previewTo - 3 * STREAM_RATE;
+      const clipped = !catchingUp && !prefix && this.live.length >= 8 && overlap >= from + 2 * STREAM_RATE;
+      const result = await this.recognize(prefix ? boundary : clipped ? overlap : from, to);
       if (gen !== this.liveGen || this.stopped) return;
+      const text = clipped ? extendPreview(this.live, result) : prefix + joiner(prefix, result) + result;
+      if ((clipped && !text) || (prefix && !result)) {
+        // 找不到可靠重叠时保持灰字，下一次从正文切点重新对齐。
+        this.previewTo = 0;
+        this.stallPreview = this.live;
+        return;
+      }
       // 极短的开头可能只返回「嗯。」或标点，等下一批再显示，保留定稿中的原话。
       if (text && !/^[嗯啊呃\s\p{P}]+$/u.test(text)) {
         this.setLive(text);
         if (this.live === text) {
+          // 同样的字可能只多录到了静音。不要把下一次对齐的起点推到这些字之后。
+          if (gen !== this.liveGen || !this.previewTo) this.previewTo = to;
           this.stallPreview = this.mode === "stream" ? text : "";
           if (this.writing && to > this.writingTo) this.writingPreview = text;
         }
@@ -713,7 +757,8 @@ export class Dictation {
       if (!this.lastInterim) return now - this.startedAt >= 1300;
       if (now - this.startedAt < 4000) return now - this.lastInterim >= 500;
     }
-    if (this.mode === "stream" && now - this.lastPreview < STALL_MS) return false;
+    // HTTP 结果到达时，识别耗时内说的新字仍未显示。按上次送出的音频终点计时。
+    if (this.mode === "stream" && !this.previewTo && now - this.lastPreview < STALL_MS) return false;
     // 快要定时识别时不要同时上传两份几乎相同的长音频。
     if (this.live && !this.writing && this.refreshMs - (now - this.lastWrite) < 3000) return false;
     // 请求耗时已经计入停顿。迟到的回显不应再让下一次补字等上十几秒。
@@ -795,6 +840,7 @@ export class Dictation {
         if (this.mode === "stream" && !this.tidying) { this.rt += e.text; this.updateLive(); }
         break;
       case "partial":
+        this.lastPartialAt = Date.now();
         this.streaming();
         this.byPartial = true;
         this.sentences[e.sentence] = e.text;

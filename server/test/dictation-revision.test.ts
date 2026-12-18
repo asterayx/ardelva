@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { checkedRevision, DictationRevision } from "../web/lib/dictationRevision";
+import { checkedRevision, DictationRevision, joinSentences } from "../web/lib/dictationRevision";
 
 test("听写：在途请求只用一次，停止时合并积压，保留英文空格和段落", async () => {
   const calls: string[] = [];
@@ -144,4 +144,52 @@ test("听写：长批次保护被删掉的限定语，保留正常改口和重�
   assert.equal(checkedRevision(lead + "这条规则仅在本地今天生效。", output), lead + "这条规则仅在本地今天生效。");
   assert.equal(checkedRevision(lead + "这条规则明天，不对，今天生效。", output), output);
   assert.equal(checkedRevision(lead + "这条规则这条规则今天生效。", output), output);
+});
+
+test("听写：空的静音句不参与拼接", () => {
+  const parts = ["First."];
+  parts[2] = "Next.";
+  assert.equal(joinSentences(parts), "First. Next.");
+});
+
+test("听写：整理从新段开始时补回跨批次末句，保留新段的整理结果", async () => {
+  const first = "商品被征收关税。我们对待你。";
+  const next = "两小时内，政府大楼附近又发生了三起炸弹爆炸事件。";
+  const revised = "两小时内，政府大楼附近又发生了三起爆炸事件。";
+  for (const background of [true, false]) {
+    const d = new DictationRevision(async text => text === first ? first : revised);
+    d.add(first);
+    d.prepare();
+    await new Promise(r => setTimeout(r, 0));
+    d.add(next);
+    if (background) d.prepare();
+    assert.equal(await d.finish(), first + revised);
+  }
+});
+
+test("听写：跨批次末句已保留、重复或改口时不额外拼接", () => {
+  const last = "周三下午开会。";
+  const next = "会议地点还是原来的办公室。";
+  assert.equal(checkedRevision(last + next, last + next, last), last + next);
+  assert.equal(checkedRevision(next + next, next, next), next);
+  const correction = "不对，周四下午开会才对。";
+  assert.equal(checkedRevision(last + correction, correction, last), correction);
+});
+
+test("听写：连续失败不再滚动重发整篇，末次失败仍能取到已整理前文", async () => {
+  const calls: string[] = [];
+  const d = new DictationRevision(async text => {
+    calls.push(text);
+    if (calls.length === 3) return "乙。丙已整理。丁。";
+    throw new Error("502");
+  });
+  for (const text of ["甲。", "乙。", "丙。丁。"]) {
+    d.add(text);
+    d.prepare();
+    await new Promise(r => setTimeout(r, 0));
+  }
+  d.add("戊。");
+  await assert.rejects(d.finish(), /502/);
+  assert.deepEqual(calls, ["甲。", "甲。乙。", "乙。丙。丁。", "丁。戊。"]);
+  assert.equal(d.snapshot(), "甲。乙。丙已整理。丁。戊。");
 });

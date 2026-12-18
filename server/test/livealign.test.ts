@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { alignedEnd, cutPreview, joinPreview, liveTail, previewBehind, resumePreview, trimAligned } from "../web/lib/livealign";
+import { extendPreview, alignedEnd, cutPreview, joinPreview, liveTail, previewBehind, resumePreview, trimAligned } from "../web/lib/livealign";
 
 test("灰字：实时文字里定稿之后的部分", () => {
   assert.equal(liveTail("", "葱油饼很好吃"), "葱油饼很好吃");
@@ -83,4 +83,14 @@ test("听写：Opus 灰字与正文数字格式不同也保留切点后的人名
   const live = "两个孩子，11岁的玛丽·特蕾莎和4岁的路易斯·查尔斯。";
   assert.equal(cutPreview(text, live), "路易斯·查尔斯。");
   assert.equal(cutPreview(text, live.replace("4岁", "5岁")), "");
+});
+
+test("听写：短回显只拼接唯一重叠，保留原文标点，允许纠正末尾两字", () => {
+  assert.equal(extendPreview("前言，新的工作计划今天。", "工作计划今天开始。"), "前言，新的工作计划今天开始。");
+  assert.equal(extendPreview("项目：上线时间定在周五。", "上线时间定在周四下午。"), "项目：上线时间定在周四下午。");
+  assert.equal(extendPreview("Try the new feature.", "NEW feature now."), "Try the new feature now.");
+  assert.equal(extendPreview("准备工作已经完成", "下一段完全不同"), undefined);
+  assert.equal(extendPreview("完成检查完成检查完成检查", "完成检查完成检查下一步"), undefined);
+  assert.equal(extendPreview("准备工作已经完成", "准备工作已经完成。准备工作已经完成。"), undefined);
+  assert.equal(extendPreview("准备工作已经完成", "工作已经完成。"), undefined);
 });

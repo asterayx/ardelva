@@ -364,7 +364,7 @@ await test("编辑器：打字后自动保存到 App（带 baseRev），工具�
 });
 
 /// 听写测试共用：笔记、假的识别服务（按调用次数给「第N段」，整理加上「整理：」）、开始听写
-async function startDictation({ refreshMs = 1500, transcribe, tidy, virtualClock } = {}) {
+async function startDictation({ refreshMs = 1500, transcribe, tidy, virtualClock, keepAudioEncoder } = {}) {
   const v = vault({ "a.md": "开头。结尾\n" });
   const heard = [];
   const tidied = [];
@@ -381,7 +381,7 @@ async function startDictation({ refreshMs = 1500, transcribe, tidy, virtualClock
   await e.wait("loaded");
   await e.page.waitForSelector(".cm-content");
   if (virtualClock) {
-    await e.page.evaluate(() => { window.AudioEncoder = undefined; });
+    if (!keepAudioEncoder) await e.page.evaluate(() => { window.AudioEncoder = undefined; });
     const now = Date.now();
     await e.page.clock.install({ time: now });
     await e.page.clock.pauseAt(now + 1000);
@@ -401,7 +401,8 @@ async function startDictation({ refreshMs = 1500, transcribe, tidy, virtualClock
       const pcm = new Int16Array(1600);
       for (let j = 0; j < pcm.length; j++) pcm[j] = loud ? Math.round(10000 * Math.sin(2 * Math.PI * 440 * (k * 1600 + j) / 16000)) : 0;
       await e.call("pcm", Buffer.from(pcm.buffer).toString("base64"));
-      await new Promise((r) => setTimeout(r, 100));
+      if (virtualClock) await e.page.clock.fastForward(100);
+      else await new Promise((r) => setTimeout(r, 100));
     }
   };
   const gray = () => e.page.locator(".cm-dictating-text").textContent().catch(() => "");
@@ -414,7 +415,7 @@ await test("编辑器：实时连接停滞时回显补位，迟到的回显不�
   const { e, heard, open, gray } = await startDictation({
     virtualClock: true, refreshMs: 30000,
     transcribe: (n) => n === 1 ? { body: { text: "嗯。" } }
-      : n === 2 ? { body: { text: "西班牙人开始了" } }
+      : n === 2 ? { body: { text: "西班牙人开始了长达" } }
       : n === 3 ? slow : { body: { text: "西班牙人开始了长达三个世纪的殖民时期。" } },
   });
   const send = (data) => e.call("speechSocket", open.id, "message", JSON.stringify(data));
@@ -432,13 +433,15 @@ await test("编辑器：实时连接停滞时回显补位，迟到的回显不�
   await send({ type: "delta", text: "西班牙人" });
   await pcm(3800);
   await e.page.clock.fastForward(3800);
-  await waitFor(async () => (await gray()) === "西班牙人开始了", "停滞时没有补字");
+  await waitFor(async () => (await gray()) === "西班牙人开始了长达", "停滞时没有补字");
   await pcm(3800);
   await e.page.clock.fastForward(3800);
   await waitFor(() => heard.length === 3, "未发送第二次补字请求");
+  assert.equal(heard[2].bytes, 6800 * 32 + 44, "首次补传只需尾段");
   await pcm(7200);
   await e.page.clock.fastForward(7200);
   await waitFor(() => heard.length === 4, "补字超时后没有追赶新音频");
+  assert.equal(heard[3].bytes, 16100 * 32 + 44, "追赶时不能重复使用可能无法拼接的切点");
   await waitFor(async () => (await gray()) === "西班牙人开始了长达三个世纪的殖民时期。", "较新的补字没有显示");
   await send({ type: "delta", text: "开始了长达三个世纪的殖民时期。后来" });
   resolveSlow({ body: { text: "这是过期的回显，不能把实时的新文字换掉" } });
@@ -450,6 +453,134 @@ await test("编辑器：实时连接停滞时回显补位，迟到的回显不�
   assert.deepEqual(e.errors, []);
   await e.close();
 });
+
+await test("编辑器：补字只送重叠尾音，匹配失败时保留灰字，定稿仍送完整录音", async () => {
+  const texts = ["第一段。准备工作已经完成。", "工作已经完成，下一步开始。", "完全无关。", "完整正文。"];
+  const { e, open, heard, gray } = await startDictation({
+    virtualClock: true, refreshMs: 30000,
+    transcribe: n => ({ body: { text: texts[n - 1] } }),
+  });
+  try {
+    const send = data => e.call("speechSocket", open.id, "message", JSON.stringify(data));
+    const advance = async ms => {
+      await e.call("pcm", Buffer.alloc(32 * ms, 12).toString("base64"));
+      await e.page.clock.fastForward(ms);
+    };
+    await e.call("speechSocket", open.id, "open");
+    await send({ type: "ready", mode: "rolling" });
+    await send({ type: "partial", sentence: 0, text: "第一段。" });
+    await advance(8000);
+    await waitFor(async () => await gray() === texts[0], "没有补字");
+    await advance(4000);
+    const joined = "第一段。准备工作已经完成，下一步开始。";
+    await waitFor(async () => await gray() === joined, "未接上新尾句");
+    assert.equal(heard[1].bytes, 7000 * 32 + 44);
+    await advance(4000);
+    await waitFor(() => heard.length === 3, "没有第三次补字");
+    await e.page.waitForTimeout(100);
+    assert.equal(await gray(), joined);
+    const from = e.messages.length;
+    await e.call("tool", "dictate");
+    await e.wait("dictating", m => !m.on && !m.busy, { from });
+    assert.equal(heard[3].bytes, 16000 * 32 + 44);
+    assert.equal((await e.call("cmd", "text")).trim(), "开头。整理：完整正文。结尾");
+  } finally {
+    await e.close();
+  }
+});
+
+await test("编辑器：停顿期间返回相同的灰字，不把重叠起点移进静音", async () => {
+  const first = "迈出的重要一步。";
+  const next = first + "身为国家安全顾问。";
+  const { e, open, heard, gray } = await startDictation({
+    virtualClock: true, refreshMs: 30000,
+    transcribe: n => ({ body: { text: n < 3 ? first : next } }),
+  });
+  try {
+    await e.call("speechSocket", open.id, "open");
+    await e.call("speechSocket", open.id, "message", JSON.stringify({ type: "ready", mode: "rolling" }));
+    for (const ms of [4900, 3600, 4000]) {
+      const count = heard.length;
+      await e.call("pcm", Buffer.alloc(32 * ms, 12).toString("base64"));
+      await e.page.clock.fastForward(ms);
+      await waitFor(() => heard.length > count, "补字请求未送出");
+      await e.page.waitForTimeout(100);
+    }
+    assert.equal(heard[2].bytes, 12500 * 32 + 44);
+    assert.equal(await gray(), next);
+  } finally {
+    await e.close();
+  }
+});
+
+await test("编辑器：复用滚动识别已完成的句子，只补传停顿后的音频", async () => {
+  const { e, open, heard, gray } = await startDictation({
+    virtualClock: true, refreshMs: 30000,
+    transcribe: () => ({ body: { text: "下一句。" } }),
+  });
+  try {
+    const send = data => e.call("speechSocket", open.id, "message", JSON.stringify(data));
+    const pcm = (ms, level) => e.call("pcm", Buffer.alloc(32 * ms, level).toString("base64"));
+    await e.call("speechSocket", open.id, "open");
+    await send({ type: "ready", mode: "rolling" });
+    await pcm(3000, 12);
+    await pcm(600, 0);
+    await send({ type: "partial", sentence: 0, text: "前一句。" });
+    await send({ type: "partial", sentence: 1, text: "下" });
+    await pcm(4000, 12);
+    await e.page.clock.fastForward(4000);
+    await waitFor(async () => await gray() === "前一句。下一句。", "灰字拼接失败");
+    assert.equal(heard[0].bytes, 4000 * 32 + 44);
+  } finally {
+    await e.close();
+  }
+});
+
+async function checkStreamBacklog(stalled) {
+  const { e, open, gray } = await startDictation({
+    virtualClock: true, refreshMs: 10000, transcribe: n => ({ body: { text: n === 1 ? "已确认。" : "新" } }),
+  });
+  try {
+    const send = (id, data) => e.call("speechSocket", id, "message", JSON.stringify(data));
+    const pcm = (ms, level) => e.call("pcm", Buffer.alloc(32 * ms, level).toString("base64"));
+    await e.call("speechSocket", open.id, "open");
+    await send(open.id, { type: "ready", mode: "rolling" });
+    await pcm(2200, 12);
+    await pcm(600, 0);
+    await pcm(2200, 12);
+    await pcm(600, 0);
+    await send(open.id, { type: "partial", sentence: 0, text: "第一句" });
+    const from = e.messages.length;
+    // 已有两次 commit，但只收到第 0 句。第 0 句的迟到更新也算连接仍在工作。
+    await e.page.clock.fastForward(3000);
+    if (!stalled) await send(open.id, { type: "partial", sentence: 0, text: "第一句。" });
+    await e.page.clock.fastForward(5000);
+    await waitFor(async () => (await e.call("cmd", "text")).includes("已确认。"), "正文未写入");
+    if (!stalled) {
+      await send(open.id, { type: "partial", sentence: 2, text: "新句子" });
+      assert.equal(await gray(), "新句子");
+      assert.ok(!e.messages.slice(from).some(m => m.type === "speechClose"));
+      return;
+    }
+    await e.wait("speechClose", m => m.id === open.id, { from });
+    await pcm(500, 18);
+    await e.page.clock.fastForward(1100);
+    const next = await e.wait("speechOpen", () => true, { from });
+    await e.call("speechSocket", next.id, "open");
+    await send(next.id, { type: "ready", mode: "rolling" });
+    const audio = await e.wait("speechSend", m => m.id === next.id && m.b64, { from });
+    assert.deepEqual(Buffer.from(audio.b64, "base64"), Buffer.alloc(500 * 32, 18));
+    await send(next.id, { type: "partial", sentence: 0, text: "新句子" });
+    await send(open.id, { type: "partial", sentence: 1, text: "迟到的旧句子" });
+    assert.equal(await gray(), "新句子");
+    assert.equal((await e.call("cmd", "text")).trim(), "开头。已确认。结尾");
+  } finally {
+    await e.close();
+  }
+}
+
+await test("编辑器：实时识别落后但仍在返回文字时保留原连接", () => checkStreamBacklog(false));
+await test("编辑器：实时识别积压且停滞时重连，不重发已写入的声音", () => checkStreamBacklog(true));
 
 await test("编辑器：上一段回显卡住不阻塞下一段，迟到的旧结果不能覆盖新灰字", async () => {
   let release;
@@ -571,15 +702,17 @@ await test("编辑器：断线后保留灰字，rolling 追上后允许整句回
 await test("编辑器：10 分钟持续灰字、识别延迟与断线重连", () => replayDictation(startDictation));
 
 await test("编辑器：听写（App 录音，灰字回显，定时写正文，停止时只识别最后没写进去的、整理后替换）", async () => {
-  const { e, heard, tidied, open, speak, gray } = await startDictation();
+  // 固定首个回显、写正文和停止的时序，避免机器繁忙时在停止前多触发一次回显。
+  const { e, heard, tidied, open, speak, gray } = await startDictation({ virtualClock: true, keepAudioEncoder: true });
   // 实时识别连不上：灰字用整段识别回显
   await e.call("speechSocket", open.id, "close");
-  await speak(8);
+  await speak(13);
   await waitFor(async () => /^第\d+段$/.test(await gray()), "没有灰字回显");
   assert.match(await e.call("cmd", "text"), /^开头。结尾/, "灰字不写进笔记");
   // 不按停顿切句：到了时间才把新说的写成正文
-  await speak(12);
+  await speak(2);
   await waitFor(async () => /^开头。第\d+段结尾/.test(await e.call("cmd", "text")), "到时间没有写正文");
+  await speak(5);
   // 浏览器能编 Opus 时送 Ogg Opus（小十几倍），不能时送 WAV
   const opus = await e.page.evaluate(() => typeof AudioEncoder !== "undefined");
   assert.ok(heard.every((h) => h.type === (opus ? "audio/ogg" : "audio/wav")), `交给 App 转发的是 ${opus ? "Ogg Opus" : "WAV"}：${heard.map((h) => h.type)}`);
