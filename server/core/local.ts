@@ -165,7 +165,7 @@ export class LocalNotes {
           : candidates.sort((a, b) => {
               const x = this.cache.get(a)!.file,
                 y = this.cache.get(b)!.file;
-              return (x.created ?? 0) - (y.created ?? 0) || compareEventPaths(uid, a, b);
+              return (x.created ?? x.mtime) - (y.created ?? y.mtime) || compareEventPaths(uid, a, b);
             })[0];
       if (!winner) continue;
       this.owners.set(uid, winner);
@@ -487,7 +487,7 @@ export class LocalNotes {
           problems.push({ id: path, path, reason });
           if (problems.length === 50) break;
         }
-        return { problems, events };
+        return { problems, events, incomplete: this.unexpanded.size > 0 };
       }
       if (m === "POST") {
         const uid = typeof b.requestId === "string" && b.requestId.toUpperCase();

@@ -105,6 +105,7 @@ export interface CalEvent extends PlanFields {
 
 const SYNC_INTERVAL = 10 * 60_000;
 const PAST = 30 * 86400_000, FUTURE = 120 * 86400_000;
+const incompleteAvailability = () => new PlanError("部分日历不可用，忙闲信息不完整", 409);
 const HOLIDAY = /节假日|假期|holiday|birthday|生日|week numbers|周数/i;
 
 const json = (data: unknown, status = 200) =>
@@ -623,17 +624,25 @@ export class CalendarService {
     return this.ask(QUICK_SYSTEM, text, extraBusy, signal, parseQuick);
   }
 
-  private async ask<T>(system: string, text: string, extraBusy: Interval[], signal: AbortSignal, parse: (out: string, tz: string) => T, wholeNote = false, captured?:number): Promise<T> {
+  private async ask<T extends EventDraft | QuickResult>(system: string, text: string, extraBusy: Interval[], signal: AbortSignal, parse: (out: string, tz: string) => T, wholeNote = false, captured?:number): Promise<T> {
     if (!this.d.complete) throw new CalendarError("服务器没有配置模型", 500);
     text = text.trim();
     if (!wholeNote) text = text.slice(0, 2000);
     if (!text) throw new CalendarError("先说说是什么日程");
     const now=captured??this.now(),home=this.prefs().homeZone||this.d.timeZone();
     const tz=wholeNote && /[\r\n]/.test(text)?home:reference(text,home,()=>people(this.d.library?.()?.pageIndex()??[]));
-    const busy = [...this.busy(now - 86400_000, now + 16 * 86400_000), ...extraBusy];
+    const availability = this.availability(now - 86400_000, now + 16 * 86400_000);
+    // The quick input also handles tasks. Never infer free time from a partial list.
+    if (!availability && system === DRAFT_SYSTEM) throw incompleteAvailability();
+    const busy = availability ? [...availability, ...extraBusy] : null;
     const out = await this.d.complete(system, draftUserMessage(text, now, tz, this.prefs(), busy), signal);
     try {
       const result=parse(out,tz);
+      if (!availability) {
+        const tasksOnly = "kind" in result &&
+          (result.kind === "task" || (result.kind === "batch" && !result.events.length));
+        if (!tasksOnly) throw incompleteAvailability();
+      }
       if(home!==tz&&result&&typeof result==="object"){
         const draft="draft" in result?result.draft:result;
         if(draft&&typeof draft==="object"&&"start" in draft){
@@ -653,11 +662,21 @@ export class CalendarService {
 
   /// 计入忙闲的时间段：不透明、没取消、没拒绝、不是全天
   busy(from: number, to: number): Interval[] {
+    const result = this.availability(from, to);
+    if (!result) throw incompleteAvailability();
+    return result;
+  }
+
+  private availability(from: number, to: number): Interval[] | null {
     const busyCals = new Set(this.calendars().filter((c) => c.enabled && c.busy).map((c) => c.id));
+    // Calendar views can show partial results. Scheduling requires complete coverage.
+    const personal = busyCals.has(INTERNAL) ? this.internal!.events(from, to) : [];
+    if (busyCals.has(INTERNAL) && this.internal!.incomplete)
+      return null;
     return this.sql.exec<EventRow>("SELECT * FROM cal_events WHERE start < ? AND end > ?", to, from).toArray()
       .filter((r) => busyCals.has(r.calendar) && !r.all_day && !r.transparent && r.status !== "CANCELLED" && r.self_status !== "DECLINED")
       .map((r) => ({ start: r.start, end: r.end }))
-      .concat(busyCals.has(INTERNAL)?this.internal!.events(from,to).filter(e=>!e.allDay&&!e.transparent).map(({start,end})=>({start,end})):[]);
+      .concat(personal.filter(e => !e.allDay && !e.transparent).map(({ start, end }) => ({ start, end })));
   }
 
   // MARK: 写入
@@ -930,7 +949,10 @@ export class CalendarService {
         if (this.hasAccounts()) void this.syncIfDue(2 * 60_000).catch(() => undefined);
         // 先展开事件：展开失败的重复日程会记进 problems
         const events = this.events(from, to, q.get("tz")?zone(q.get("tz")!):this.d.timeZone(),q.get("external")==="1");
-        return json({ problems:q.get("external")==="1"?[]:this.internal?.problems(),events, calendars: this.calendars(), syncedAt: this.lastSync() });
+        const calendars = this.calendars();
+        const include = q.get("external") !== "1" && calendars.some(c => c.id === INTERNAL && c.enabled);
+        return json({ problems: include ? this.internal?.problems() : [], incomplete: include && !!this.internal?.incomplete,
+          events, calendars, syncedAt: this.lastSync() });
       }
       if (sub === "events" && m === "POST") {
         const b = await body();
@@ -1039,6 +1061,8 @@ export class CalendarService {
           const { from, to } = range(a, 7);
           const qs = argString(a, "query")?.trim().toLowerCase();
           const list = this.events(from, to).filter((e) => e.status !== "CANCELLED" && (!qs || `${e.title} ${e.location}`.toLowerCase().includes(qs)));
+          if (this.internal?.incomplete && this.calendars().some(c => c.id === INTERNAL && c.enabled))
+            return "部分重复日程无法展开，以下结果不完整，不能据此判断空闲。\n" + list.slice(0, 200).map(line).join("\n");
           if (!list.length) return `${fmt(from)} 到 ${fmt(to)} 没有事件。`;
           return `${fmt(from)} 到 ${fmt(to)}，共 ${list.length} 个事件（时区 ${tz()}）：\n` + list.slice(0, 200).map(line).join("\n");
         }),

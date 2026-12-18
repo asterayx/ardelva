@@ -32,7 +32,7 @@ import { Store } from "./store";
 import { noteChatRetentionDays, staleNoteChats } from "./noteChats";
 import { defaultModelsFromEnv, defaultSearchMCPEnabled } from "./defaults";
 import { Runner } from "./runner";
-import { SecretBox, sendPush } from "./secure";
+import { SecretBox, sendPush, pushConfigured } from "./secure";
 import { completeText } from "./llm";
 import { MemoryService, notesBridge, type MemoryNotes } from "./memory";
 import { TaskService, localParts } from "./tasks";
@@ -370,7 +370,9 @@ export class UserAgent extends DurableObject<Env> {
         this.ctx.waitUntil(this.wakeAt(Date.now()+1000));
       },
       complete: (system, user, signal) => complete(this.assistDeps(), { system, user, label: "日历", effort: "low" }, () => undefined, signal),
-      pushReachable: () => !!this.env.APNS_KEY && this.store.devices().length > 0,
+      pushReachable: () => pushConfigured({
+        key: this.env.APNS_KEY, keyId: this.env.APNS_KEY_ID, teamId: this.env.APNS_TEAM_ID, topic: this.env.APNS_TOPIC,
+      }) && this.store.devices().length > 0,
     }), () => ctx.storage.sql.exec("PRAGMA table_info(cal_accounts)").toArray().length > 0);
     this.getMail = lazyService(() => new MailService({
       sql: ctx.storage.sql,

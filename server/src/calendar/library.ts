@@ -200,6 +200,9 @@ export class PersonalCalendar {
   }
   /// 最近一次查询里展开失败的重复日程（笔记 id → 原因）：只跳过这一条，其余照常
   private unexpanded = new Map<string, string>();
+  get incomplete() {
+    return this.unexpanded.size > 0;
+  }
   events(from: number, to: number, display = this.tz()) {
     const list: CalEvent[] = [];
     this.unexpanded.clear();

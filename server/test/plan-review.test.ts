@@ -3,6 +3,7 @@
 // 其余为补齐覆盖的回归用例，当前应通过。
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { pushConfigured } from "../src/secure";
 import { fakeSql } from "./memory-helpers";
 import { NotesService } from "../src/notes";
 import { CalendarService } from "../src/calendar";
@@ -770,7 +771,12 @@ test("#177 switching vault generation drops projections even with matching paths
 });
 
 test("#194 one series that hits the expansion limit is reported without hiding other events or reminders", async () => {
-  const { c, n } = service({ tz: ny, now: () => nyTen - 2 * hour });
+  let answer = JSON.stringify({kind: "task", due: "2027-01-15"});
+  const { c, n } = service({ tz: ny, now: () => nyTen - 2 * hour, complete: async (_, prompt) => {
+    assert.match(prompt, /日历信息不完整/);
+    assert.doesNotMatch(prompt, /工作时间空闲/);
+    return answer;
+  } });
   c.setPrefs({ planAlerts: true });
   const old = wall("2008-01-01", "08:00", ny);
   const long = { title: "Long", start: old, end: old + hour, tzid: ny, rrule: "FREQ=DAILY;COUNT=9000" };
@@ -784,6 +790,24 @@ test("#194 one series that hits the expansion limit is reported without hiding o
     [[longEvent.noteId, true]],
   );
   assert.doesNotThrow(() => c.runReminders(() => {}));
+  assert.throws(() => c.busy(nyTen - 2 * hour, nyTen - hour), /忙闲信息不完整/);
+  for (const name of ["calendar_free_busy", "calendar_find_slots"]) {
+    const tool = c.tools().find(t => t.name === name)!;
+    await assert.rejects(tool.run!({ from: "2027-01-15", to: "2027-01-15", duration_minutes: 30 }, {} as any), /忙闲信息不完整/);
+  }
+  const signal = new AbortController().signal;
+  assert.equal((await c.quick("交报价", [], signal)).kind, "task");
+  answer = JSON.stringify({kind: "event", title: "开会", date: "2027-01-15", start: "10:00", end: "11:00"});
+  await assert.rejects(c.quick("找时间开会", [], signal), /忙闲信息不完整/);
+  await assert.rejects(c.draft("找时间开会", [], signal), /忙闲信息不完整/);
+  const agenda = c.tools().find(t => t.name === "calendar_agenda")!;
+  const partial = await agenda.run!({ from: "2027-01-15", to: "2027-01-15" }, {} as any);
+  assert.match(partial.text, /结果不完整/);
+  assert.match(partial.text, /Review/);
+  c.setCalendar("internal", { busy: false });
+  assert.deepEqual(c.busy(nyTen, nyTen + hour), []);
+  c.setCalendar("internal", { busy: true });
+  assert.equal(c.busy(old, old + hour).length, 1, "a complete window clears the previous failure");
 
   const md = (id: string) => n.read({ id }).content!;
   const local = vault({ "long.md": md(longEvent.noteId), "review.md": md(c.events(nyTen, nyTen + 1)[0].noteId) });
@@ -791,6 +815,7 @@ test("#194 one series that hits the expansion limit is reported without hiding o
   assert.equal(r.status, 200);
   assert.deepEqual(r.body.events.map((e: any) => e.title), ["Review"]);
   assert.deepEqual(r.body.problems.map((p: any) => p.path), ["long.md"]);
+  assert.equal(r.body.incomplete, true);
   const alerts = local.call("GET", `/notes/_plan-alerts?now=${nyTen - 2 * hour}&tz=${encodeURIComponent(ny)}`);
   assert.equal(alerts.status, 200);
   assert.equal(alerts.body.length, 1);
@@ -835,6 +860,9 @@ test("#194 device: deleting the owner lets the copy take over in the same sessio
 });
 
 test("#194 setup reports whether server push can reach a registered device", async () => {
+  const config = { key: "key", keyId: "id", teamId: "team", topic: "app" };
+  assert.equal(pushConfigured(config), true);
+  for (const field of Object.keys(config)) assert.equal(pushConfigured({ ...config, [field]: undefined }), false);
   const setup = async (pushReachable?: () => boolean) => {
     const { c } = service();
     (c as any).d.google = { configured: () => false };
@@ -850,4 +878,21 @@ test("#194 setup reports whether server push can reach a registered device", asy
   const mac = true;
   assert.equal(deviceOwnsAlerts(false, mac && false, true), true);
   assert.equal(deviceOwnsAlerts(false, mac && true, true), false);
+});
+
+test("#194 missing creation dates use mtime when choosing the owner on cold start", () => {
+  for (const created of [1000, undefined]) {
+    const notes = new LocalNotes({
+      list: () => [
+        { path: "A.md", dir: false, size: 100, mtime: 2000 },
+        { path: "Z.md", dir: false, size: 100, mtime: 1000, created },
+      ],
+      read: path => sample("SAME", path === "Z.md" ? "Original" : "Copy"),
+      write: () => assert.fail(),
+    });
+    const response = notes.handle({ method: "GET", path: q(nyTen, nyTen + day), now: {} as any });
+    const { events, problems } = JSON.parse(response.body);
+    assert.deepEqual(events.map((e: any) => e.title), ["Original"]);
+    assert.deepEqual(problems.map((p: any) => p.path), ["A.md"]);
+  }
 });

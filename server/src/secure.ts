@@ -74,10 +74,14 @@ async function apnsJWT(keyP8: string, keyId: string, teamId: string): Promise<st
 
 export interface PushConfig { key?: string; keyId?: string; teamId?: string; topic?: string }
 
+export function pushConfigured(cfg: PushConfig): cfg is Required<PushConfig> {
+  return !!(cfg.key && cfg.keyId && cfg.teamId && cfg.topic);
+}
+
 /// 发一条推送。返回 false 表示设备令牌已失效，应删除
 export async function sendPush(cfg: PushConfig, device: { token: string; environment: string },
                                title: string, body: string, extra: Record<string, unknown>): Promise<boolean> {
-  if (!cfg.key || !cfg.keyId || !cfg.teamId || !cfg.topic) return true;
+  if (!pushConfigured(cfg)) return true;
   const host = device.environment === "production" ? "api.push.apple.com" : "api.sandbox.push.apple.com";
   const jwt = await apnsJWT(cfg.key, cfg.keyId, cfg.teamId);
   const resp = await fetch(`https://${host}/3/device/${device.token}`, {

@@ -69,6 +69,17 @@ try {
   await page.locator(".modal select").first().selectOption("+");
   await page.locator(".modal input[list]").first().fill("Asia/Tokyo");
   await page.getByRole("button", { name: "检查并安排" }).first().waitFor();
+  // An unavailable source between recommendation and confirmation invalidates the picks.
+  await page.route("**/api/calendar/events?**", r => r.fulfill({status: 503, json: { error: "offline" }}));
+  await page.getByRole("button", { name: "检查并安排" }).first().click();
+  await page.locator(".modal").getByText("部分日历不可用，忙闲信息不完整").waitFor();
+  assert.equal(await page.getByRole("button", { name: "检查并安排" }).count(), 0);
+  await page.keyboard.press("Escape");
+  await click("多人排期");
+  await page.locator(".modal select").first().selectOption("+");
+  await page.locator(".modal input[list]").first().fill("Asia/Tokyo");
+  await page.locator(".modal").getByText("部分日历不可用，忙闲信息不完整").waitFor();
+  assert.equal(await page.getByRole("button", { name: "检查并安排" }).count(), 0);
   assert.deepEqual(errors, []);
   console.log("review and scheduling OK");
 
