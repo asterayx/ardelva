@@ -22,8 +22,8 @@ export async function testDemo(base,token,setUser,loginPhone) {
     res.end(JSON.stringify({choices:[{message,finish_reason:save||companyCall?"tool_calls":"stop"}],usage:{prompt_tokens:12,completion_tokens:8}}));
   });
   await new Promise(resolve=>model.listen(0,"127.0.0.1",resolve));
-  const owner=async(path,body)=>{
-    const r=await fetch(base+"/api"+path,{method:body?"POST":"GET",headers:{authorization:"Bearer "+token,"content-type":"application/json"},body:JSON.stringify(body)});
+  const owner=async(path,body,method=body?"POST":"GET")=>{
+    const r=await fetch(base+"/api"+path,{method,headers:{authorization:"Bearer "+token,"content-type":"application/json"},body:JSON.stringify(body)});
     assert.equal(r.status,200,path+" "+r.status);
     return r.json();
   };
@@ -112,6 +112,37 @@ export async function testDemo(base,token,setUser,loginPhone) {
     await p.locator(".notes-home").waitFor();
     const identity=await (await api("/me")).json();
     assert.ok(identity.email);
+
+    // Real Demo SSO: read a published template, use it for personal printing,
+    // and observe withdrawal immediately without granting administrator rights.
+    const originalBrand=await owner(o+"/brand");
+    let demoBrand=await owner(o+"/brand",{...originalBrand,allowPersonal:true,
+      brand:{...originalBrand.brand,company:"Demo published brand",enabled:true}},"PUT");
+    const publication=await (await api(o+"/brand")).json();
+    assert.equal(publication.brand.company,"Demo published brand");
+    assert.equal(publication.canEdit,false);
+    await p.goto(base+"/settings#brand");
+    await p.getByLabel("查看或管理品牌").selectOption(org.id);
+    await p.getByText("由组织管理员统一维护",{exact:true}).waitFor();
+    assert.equal(await p.getByText("无法读取组织品牌",{exact:true}).count(),0);
+    assert.equal(await p.getByRole("button",{name:"保存并发布到组织",exact:true}).count(),0);
+    const printed=await p.evaluate(async()=>{
+      const {printSelection}=await import("/web/lib/brand.ts");
+      return (await printSelection("")).id;
+    });
+    assert.equal(printed,org.id);
+    demoBrand=await owner(o+"/brand",{...demoBrand,allowPersonal:false},"PUT");
+    const revoked=await (await api(o+"/brand")).json();
+    assert.equal(revoked.rev,0);
+    assert.equal(revoked.brand.company,undefined);
+    assert.equal(await p.evaluate(async()=>{
+      const {printSelection}=await import("/web/lib/brand.ts");
+      return (await printSelection("")).id;
+    }),"none");
+    await owner(o+"/brand",{...originalBrand,rev:demoBrand.rev},"PUT");
+    await p.goto(base+"/notes");
+    await p.locator(".notes-home").waitFor();
+
     const sidebar=p.locator(".sidebar");
     await sidebar.locator(".demo-account-email").waitFor({state:"attached"});
     assert.equal(await sidebar.locator(".demo-account-email").textContent(),identity.email);

@@ -41,7 +41,6 @@ export type OrganizationBrand = PublishedBrand & { canEdit:boolean };
 export const brandPath = (org:string) => `/o/${encodeURIComponent(org)}/brand`;
 export const organizationBrand = (org:string) => api<OrganizationBrand>("GET", brandPath(org));
 export async function availableBrands() {
-  if (auth.demoReader) return [];
   const {orgs} = await Orgs.mine();
   return Promise.all(orgs.map(async org => ({...org, publication:await organizationBrand(org.id)})));
 }
@@ -71,7 +70,7 @@ export async function printSelection(org:string, override?:string) {
   const options = [{id:"auto",name:t("使用默认品牌")},{id:"none",name:t("不使用品牌")}];
   let published:PublishedBrand|undefined;
   let autoOrg:string|undefined;
-  if (org && !auth.demoReader) {
+  if (org) {
     published = await organizationBrand(org);
     if (published.rev) options.push({id:org,name:t("组织品牌")});
   } else if (!org) {
