@@ -1,0 +1,150 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { createHmac } from "node:crypto";
+import { Campaigns } from "../src/mail/campaigns";
+import type { MailAccount, MailDeps } from "../src/mail";
+import { parseMail } from "../src/mail/mime";
+import { SecretBox } from "../src/secure";
+import { fakeSql } from "./memory-helpers";
+
+const base="https://mail.example.org/api/outbound/test";
+const address="person@example.org";
+const sender={id:"own",outreach:true,newsletter:true,limit:1,signature:"Regards",tracking:true};
+const credentials={password:"fake-test-secret",webhook:"whsec_"+btoa("test".repeat(8))};
+const ses={...sender,...credentials,id:"ses",username:"ABCDEF1234567890",region:"us-east-1",configurationSet:"events",from:"sender@example.org"};
+const smart={...sender,...credentials,id:"smartlead",campaign:"241"};
+const letter={email:address,subject:"测试",body:"正文<script>test</script>"};
+const draft={sender:"own",title:"Test",purpose:"outreach",table:"customers",letters:[letter]};
+function fixture() {
+  const sql=fakeSql();
+  let now=1800000000000;
+  const requests:Request[]=[];
+  const account={id:"own",email:ses.from,auth:"google"} as MailAccount;
+  const deps={
+    sql,now:()=>now,outboundBox:new SecretBox("test-only"),changed(){},
+    google:{has:()=>true,token:async()=>"token"},
+    dispatch:async(input:RequestInfo,init:RequestInit)=>{
+      requests.push(new Request(input,init));
+      return Response.json({id:"gmail",MessageId:"ses",ok:true,upload_count:1});
+    },
+  } as unknown as MailDeps;
+  const c=new Campaigns(deps,()=>[account]); c.init();
+  const call=async(action:string,fields:object,status=200)=>{
+    const r=await c.handle(new Request(base,{method:"POST",body:JSON.stringify({action,...fields})}),base);
+    const data=await r.json() as any;
+    assert.equal(r.status,status,JSON.stringify(data));
+    return data;
+  };
+  const approve=async(id:string)=>call("approve",{id,confirm:true});
+  const token=()=>sql.exec("SELECT token FROM mail_deliveries ORDER BY rowid").toArray()[0].token as string;
+  return {c,call,approve,token,requests,account,deps,now:()=>now,advance:(ms:number)=>{now+=ms;}};
+}
+
+test("Gmail 仅发送审核快照，重复审批和闹钟不重发，解析回复",async()=>{
+  const {c,call,requests,token,approve,now}=fixture();
+  await call("configure",sender);
+  const r=await call("preview",{...draft,letters:[letter,letter,{...letter,email:"bad"}]});
+  assert.equal(r.excluded.length,2);
+  await call("approve",{id:r.id},400);
+  await c.tick(); assert.equal(requests.length,0);
+  await call("approve",{id:r.id,confirm:true,letters:[{...letter,email:"different@example.org"}]});
+  await approve(r.id);
+  await Promise.all([c.tick(),c.tick()]);
+  assert.equal(requests.length,1);
+  assert.equal(requests[0].headers.get("Authorization"),"Bearer token");
+  const raw=Buffer.from((await requests[0].json()).raw,"base64url").toString();
+  assert.match(raw,/To: person@example.org/);
+  assert.match(raw,/List-Unsubscribe-Post:/);
+  assert.match(parseMail(raw).text,/Regards/);
+  const reply=parseMail("From: "+address+"\r\nIn-Reply-To: <"+token()+"@example.org>\r\n\r\nHello");
+  c.reply({...reply,auto:true});
+  assert.equal(c.details(r.id)[0].replied,null);
+  c.reply(reply);assert.equal(c.details(r.id)[0].replied,now());
+  const open=await c.callback(new Request(base),"open",token());
+  assert.equal(open.headers.get("content-type"),"image/gif");
+  assert.equal(c.details(r.id)[0].opened,now());
+  await c.callback(new Request(base),"unsubscribe",token());
+  assert.equal((await call("preview",draft)).letters.length,1);
+  await c.callback(new Request(base,{method:"POST"}),"unsubscribe",token());
+  assert.equal((await call("preview",draft)).letters.length,0);
+});
+
+test("端点强制限制场景，Newsletter 逐主题授权，审批后撤回仍会拦截",async()=>{
+  const {c,call,requests,approve}=fixture();
+  await call("configure",ses);await call("configure",smart);
+  await call("preview",{...draft,sender:"ses"},400);
+  await call("preview",{...draft,sender:"smartlead",purpose:"newsletter",topic:"news"},400);
+  const newsletter={...draft,purpose:"newsletter",topic:"news",sender:"ses"};
+  assert.equal((await call("preview",newsletter)).letters.length,0);
+  const consent={emails:[address],topic:"news",allow:true,evidence:"test opt-in"};
+  await call("permission",consent);
+  const {id}=await call("preview",newsletter);await approve(id);
+  await call("permission",{...consent,allow:false});
+  await c.tick();
+  assert.equal(requests.length,0);assert.equal(c.details(id)[0].state,"skipped");
+});
+
+test("SES 使用 SigV4，拒绝伪造的事件，退信后跨渠道停发",async()=>{
+  const {c,call,requests,approve,token}=fixture();
+  await call("configure",ses);
+  await call("permission",{emails:[address],topic:"news",allow:true,evidence:"form"});
+  const {id}=await call("preview",{...draft,purpose:"newsletter",topic:"news",sender:"ses"});
+  await approve(id);await c.tick();
+  const req=requests[0];
+  assert.match(req.url,/^https:\/\/email.us-east-1.amazonaws.com\//);
+  assert.match(req.headers.get("Authorization")!,/^AWS4-HMAC-SHA256/);
+  assert.equal((await req.json()).EmailTags[0].Value,token());
+  const event=(eventType:string,key=ses.webhook)=>c.callback(new Request(base,{method:"POST",headers:{"x-ardelva-event-key":key},
+    body:JSON.stringify({detail:{eventType,mail:{tags:{ardelva:[token()]}},bounce:{bounceType:"Permanent"}}})}),"events","ses");
+  assert.equal((await event("Open","bad")).status,404);
+  assert.equal(c.details(id)[0].opened,null);
+  await event("Delivery");await event("Bounce");await event("Open");await event("Open");
+  assert.ok(c.details(id)[0].delivered);
+  assert.equal(c.details(id)[0].blocked,"bounce");
+  await call("configure",sender);
+  assert.equal((await call("preview",draft)).letters.length,0);
+});
+
+test("Smartlead 导入区别于已发送，回调须验签并绑定活动与地址",async()=>{
+  const {c,call,requests,approve,now}=fixture();
+  await call("configure",smart);
+  const setup=await (await c.handle(new Request(base),base)).text();
+  assert.ok(!setup.includes(smart.password)&&!setup.includes(smart.webhook));
+  const {id}=await call("preview",{...draft,sender:"smartlead"});
+  await approve(id);await c.tick();
+  assert.equal(c.details(id)[0].state,"imported");assert.equal(c.details(id)[0].sent,null);
+  const r=requests[0];assert.equal(r.headers.get("X-API-Key"),smart.password);
+  assert.match((await r.json()).lead_list[0].custom_fields.ardelva_body,/&lt;script&gt;/);
+  const event=(campaign_id:number,valid=true)=>{
+    const body=JSON.stringify({event_type:"EMAIL_REPLY",campaign_id,to_email:address});
+    const ts=now()/1000;
+    const sig=createHmac("sha256",Buffer.from(smart.webhook.slice(6),"base64")).update("w."+ts+"."+body).digest("base64");
+    return c.callback(new Request(base,{method:"POST",headers:{"webhook-id":"w","webhook-timestamp":String(ts),"webhook-signature":"v1,"+(valid?sig:"bad")},body}),"events","smartlead");
+  };
+  assert.equal((await event(241,false)).status,404);
+  await event(123);assert.equal(c.details(id)[0].replied,null);
+  await event(241);assert.equal(c.details(id)[0].replied,now());
+});
+
+test("排期、暂停、日上限、配置变更及取消",async()=>{
+  const {c,call,requests,approve,advance,now}=fixture();
+  await call("configure",sender);
+  const {id}=await call("preview",{...draft,start:now()+5000,letters:[letter,{...letter,email:"b@example.org"}]});
+  await approve(id);await c.tick();assert.equal(requests.length,0);
+  await call("pause",{id});advance(5000);await c.tick();assert.equal(requests.length,0);
+  await call("resume",{id});await c.tick();await c.tick();
+  assert.equal(requests.length,1);assert.equal(c.nextDue(),now()+86400000);
+  await call("configure",sender);
+  await call("resume",{id},400);
+  await call("cancel",{id});assert.equal(c.details(id)[1].state,"cancelled");
+});
+
+test("超时不自动重发，拒绝注入和过期预览",async()=>{
+  const {c,call,advance,approve,deps}=fixture();
+  await call("configure",sender);
+  await call("preview",{...draft,letters:[{...letter,subject:"Hi\r\nBcc: a@example.org"}]},400);
+  const old=await call("preview",draft);advance(900001);await call("approve",{id:old.id,confirm:true},400);
+  let attempts=0;deps.dispatch=async()=>{attempts++;throw Error("timeout");};
+  const {id}=await call("preview",draft);await approve(id);await c.tick();await c.tick();
+  assert.equal(attempts,1);assert.equal(c.details(id)[0].state,"unknown");
+});

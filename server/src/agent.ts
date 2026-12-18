@@ -372,6 +372,8 @@ export class UserAgent extends DurableObject<Env> {
       complete: (system, user, signal) => complete(this.assistDeps(), { system, user, label: "日历", effort: "low" }, () => undefined, signal),
     }), () => ctx.storage.sql.exec("PRAGMA table_info(cal_accounts)").toArray().length > 0);
     this.getMail = lazyService(() => new MailService({
+      outboundBox: this.box,
+      atomic: f => ctx.storage.transactionSync(f),
       sql: ctx.storage.sql,
       notes: this.notes,
       // IMAP 走 TCP（cloudflare:sockets；私有化部署的 workerd 一样支持）
@@ -993,6 +995,11 @@ export class UserAgent extends DurableObject<Env> {
   private async googleConnected(email: string, wanted: GoogleFeature[], granted: GoogleFeature[]): Promise<string> {
     const done: string[] = [], missing: string[] = [];
     for (const f of wanted) {
+      if (f==="send") {
+        if (granted.includes("send")) done.push("Gmail Send");
+        else missing.push("Gmail Send");
+        continue;
+      }
       // 列出的是 Google 授权页上勾选项的文字（按用户的语言显示）
       if (!granted.includes(f)) { missing.push(tr(this.lang, f === "mail" ? "查看您的电子邮件" : "查看和编辑日历")); continue; }
       done.push(trError(this.lang, f === "mail" ? await this.mail.connectGoogle(email) : await this.calendar.connectGoogle(email)));
@@ -1084,6 +1091,10 @@ export class UserAgent extends DurableObject<Env> {
     }
     // 后台导出 PDF 和对话任务各跑各的（导出不用等对话跑完）
     const pdf = this.getNotes.existing()?.pdfExports?.runDue().catch((e) => console.error("pdf export", e));
+    if (this.accountConfirmed() && !this.demoVisitor && !restricted(this.store.overlay())) {
+      const out = this.getMail.existing()?.campaigns;
+      if (out && (out.nextDue() ?? Infinity) <= Date.now()) await out.tick();
+    }
     await this.pumpRuns();
     // 还有没跑完的（时间片到了）就马上接着跑；否则按下一件到期的事安排（定时任务、日历、邮件、记忆整理、回收站……），
     // 什么都没有就不设 alarm：空闲用户不再每小时醒一次，用户下次来时 ensureAlarm 再安排
@@ -1120,6 +1131,7 @@ export class UserAgent extends DurableObject<Env> {
       }catch(e){console.error("plan reminder",e);reminderAt=Date.now()+60000}
       const nextCal = this.getCalendar.existing()?.nextSyncAt() ?? null;
       const nextMeeting = this.getMeetings.existing()?.nextDueAt() ?? null;
+      const nextSend = this.demoVisitor || restricted(this.store.overlay()) ? null : this.getMail.existing()?.campaigns.nextDue();
       const nextMail = this.getMail.existing()?.nextCheckAt() ?? null;
       const nextMemory = this.memory.nextDueAt();
       // 整理、清理这一轮刚做过：还显示到期说明没做成（模型不可用、删除失败、节流），一小时后再试，不要每秒醒一次
@@ -1130,7 +1142,7 @@ export class UserAgent extends DurableObject<Env> {
       const nextTables = later(this.getTables.existing()?.nextPurgeAt() ?? null);
       const nextAudio = later(this.getMeetings.existing()?.nextCleanupAt() ?? null);
       if (this.store.runs().some((r) => r.state === "running")) { await this.ctx.storage.setAlarm(Date.now()); return; }
-      const due = Math.min(this.runner.nextWaitExpiry() ?? Infinity, this.demoVisitor ? this.sessions.nextExpiry() ?? Infinity : Infinity, this.usageQueue.pending() ? Date.now() + 60_000 : Infinity, nextTask ?? Infinity, nextCal ?? Infinity, reminderAt, nextMeeting ?? Infinity, nextMail ?? Infinity, nextMemory ?? Infinity, nextPdf ?? Infinity,
+      const due = Math.min(this.runner.nextWaitExpiry() ?? Infinity, this.demoVisitor ? this.sessions.nextExpiry() ?? Infinity : Infinity, this.usageQueue.pending() ? Date.now() + 60_000 : Infinity, nextTask ?? Infinity, nextCal ?? Infinity, reminderAt, nextMeeting ?? Infinity, nextMail ?? Infinity, nextSend ?? Infinity, nextMemory ?? Infinity, nextPdf ?? Infinity,
         nextMaint ?? Infinity, nextTrash ?? Infinity, nextTables ?? Infinity, nextAudio ?? Infinity, nextNoteChats ?? Infinity);
       const cur = await this.ctx.storage.getAlarm();
       if (due === Infinity) return; // 没有到期的事：不设（这期间别处设的 alarm 保留）
@@ -1326,6 +1338,13 @@ export class UserAgent extends DurableObject<Env> {
         if (!sending) this.ensureAlarm();
       }
     };
+    if (url.pathname.startsWith("/internal/outbound/")) {
+      if (!this.accountConfirmed()) return new Response(null,{status:404});
+      const service = this.getMail.existing();
+      if (!service) return new Response(null,{status:404});
+      const [, , , action, key] = url.pathname.split("/");
+      return service.campaigns.callback(req,action,key).catch(()=>new Response(null,{status:400}));
+    }
     // 会话请求等校验通过后再安排维护；/internal 请求只在身份验证过的账号上安排
     if (internal && this.accountConfirmed()) maintain();
     let verified = false;
@@ -1924,6 +1943,14 @@ export class UserAgent extends DurableObject<Env> {
     if (path === "/speech-hints" && m === "GET") return json({ hints: this.memory.speechHints(100) });
 
     if (seg[0] === "calendar") return this.calendar.handleHTTP(req, seg[1] ?? "", url, this.ctx.id.toString());
+    if (path === "/mail/campaigns") {
+      if (this.demoVisitor || restricted(this.store.overlay())) return fail("当前账号不能使用邮件活动",403);
+      const origin = this.env.PUBLIC_URL ? new URL(this.env.PUBLIC_URL).origin : url.origin;
+      const result = await this.mail.campaigns.handle(req,origin + "/api/outbound/" + this.ctx.id.toString());
+      const next = this.mail.campaigns.nextDue();
+      if (next != null) await this.wakeAt(next);
+      return result;
+    }
     if (seg[0] === "mail") {
       const r = await this.mail.handleHTTP(req, seg[1] ?? "", url, this.ctx.id.toString());
       // 加了账户、改了设置：按新的时间安排下一次检查

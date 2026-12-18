@@ -29,6 +29,24 @@ export default {
     // Anonymous calendar and share reads are authorized by the owner's UserAgent.
     if (env.DEMO_SSO==="on" && (url.pathname==="/api/demo" || (url.pathname.startsWith("/auth/") &&
       !["/auth/login","/auth/callback","/auth/logout","/auth/google/callback","/auth/redeem","/auth/handoff"].includes(url.pathname)))) return new Response(null,{status:404});
+    const outbound = /^\/api\/outbound\/([a-f0-9]{64})\/(open|unsubscribe|events)\/([a-f0-9-]{36}|ses|smartlead)$/.exec(url.pathname);
+    if (outbound) {
+      const [, owner, action, key] = outbound;
+      if (action === "events" ? req.method !== "POST" : !(req.method === "GET" || action === "unsubscribe" && req.method === "POST"))
+        return new Response(null,{status:405});
+      const limited = limitPublic(req,env,"outbound-"+action);
+      if (limited) return limited;
+      let stub;
+      try { stub = env.USER.get(env.USER.idFromString(owner)); } catch { return new Response(null,{status:404}); }
+      const headers = new Headers();
+      for (const name of ["webhook-id","webhook-timestamp","webhook-signature","x-ardelva-event-key"]) {
+        const value = req.headers.get(name);
+        if (value) headers.set(name,value);
+      }
+      const body = req.method === "POST" ? await limitedBody(req,256000) : undefined;
+      if (body === null) return new Response(null,{status:413});
+      return stub.fetch("https://do/internal/outbound/"+action+"/"+key,{method:req.method,headers,body});
+    }
     if (url.pathname === "/api/health") {
       const demo = env.DEMO_SSO === "on";
       // Only the release check reads the fixed Demo organization's readiness bit.
