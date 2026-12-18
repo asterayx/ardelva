@@ -15,6 +15,10 @@ type Page = {canCompare?:boolean; turns: KnowledgeTurn[]; before: number | null}
 const message = (id: string, role: "user" | "assistant", text: string, createdAt: number, isError = false): ChatMessage =>
   ({id, role, text, createdAt, isError, isNote: false, toolCalls: []});
 
+/// 服务器返回的检索方式（src/org/knowledge.ts 的 methods，中文原值）显示成界面文字
+const METHODS: Record<string, string> = { 全文: "全文检索", 向量: "向量检索", 向量不可用: "向量检索不可用" };
+const methodLabel = (m: string) => t(METHODS[m] ?? m);
+
 export function KnowledgeAsk({base,room,rooms,open,welcome,documents}: {
   welcome: ReactNode; documents: Item[];
   base: string; room: Space; rooms: Space[]; open: (id: string,item?: string) => void;
@@ -162,7 +166,7 @@ export function KnowledgeAsk({base,room,rooms,open,welcome,documents}: {
           if(unique.length===1)showSource(unique[0]);else setError(t("请从下方引用中打开文档"));
         }}}>{content}</MarkdownHost.Provider>}
         renderAfter={m=>{const turn=turns.find(turn=>turn.id===m.id),result=turn?.result;if(!turn||!result)return null;return <div className="ent-sources">
-          <p className="hint">{[...result.methods,...(result.partial?[t("检索不完整，部分资料待索引或服务不可用")]:[])].join(" · ")}</p>
+          <p className="hint">{[...result.methods.map(methodLabel),...(result.partial?[t("检索不完整，部分资料待索引或服务不可用")]:[])].join(" · ")}</p>
           <div className="team-line">{result.sources.map(source=><button className="btn sm" key={source.space+source.id}
             onClick={()=>showSource(source)}>{source.room} / {source.title} · v{source.rev}</button>)}
             {result.sources.every(source=>source.space===room.id)&&["owner","admin","editor"].includes(room.role)&&

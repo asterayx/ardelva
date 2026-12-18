@@ -387,7 +387,7 @@ export function CompanyTree({org,rooms,open,tab="files"}:{tab?:LibraryTab;org:st
   const visible=rooms.filter(s=>!s.archived).sort((a,b)=>compareNames(a.name,b.name));
   return <div className="ent-tree">{tab==="files"&&<TeamPins org={org} open={open}/>} {Object.entries(sections).map(([key,label])=>{
     const roots=visible.filter(s=>(s.category??"department")===key&&!visible.some(p=>p.id===s.parent));
-    return roots.length?<div key={key}>{key!=="common"&&<small>{label}</small>}{roots.map(s=><RoomTree key={s.id} s={s} rooms={visible} org={org} open={open} tab={tab}/>)}</div>:null;
+    return roots.length?<div key={key}>{key!=="common"&&<small>{t(label)}</small>}{roots.map(s=><RoomTree key={s.id} s={s} rooms={visible} org={org} open={open} tab={tab}/>)}</div>:null;
   })}</div>
 }
 // Refresh both memberships and space lists when returning to the app.

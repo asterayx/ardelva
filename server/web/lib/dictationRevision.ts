@@ -1,6 +1,13 @@
-/// 两段文字接在一起时，英文单词之间留空格。
+/// 两段文字接在一起时，英文单词之间留空格；中文、日文之间不加。
 export function joiner(before: string, text: string): string {
-  return /[A-Za-z0-9.,!?;:]$/.test(before) && /^[A-Za-z0-9]/.test(text) ? " " : "";
+  return /[A-Za-z0-9.,!?;:"')”’]$/.test(before) && /^["'(“‘]?[A-Za-z0-9]/.test(text) ? " " : "";
+}
+
+/// 实时接口按句给的文字拼成一段：英文句子之间留空格（「cards. After」），中文直接相连。
+export function joinSentences(parts: readonly string[]): string {
+  let out = "";
+  for (const p of parts) out += joiner(out, p) + p;
+  return out;
 }
 
 /// 整理偶尔吞掉话题切换处的内容。长稿中即使别处补了字也检查局部遗漏。

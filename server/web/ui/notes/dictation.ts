@@ -23,7 +23,7 @@ import { StateEffect, StateField, type Extension } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemirror/view";
 import { t } from "../../lib/i18n";
 import { API, APIError } from "../../lib/api";
-import { DictationRevision, joiner } from "../../lib/dictationRevision";
+import { DictationRevision, joiner, joinSentences } from "../../lib/dictationRevision";
 import { cutPreview, joinPreview, liveTail, previewBehind, resumePreview, trimAligned } from "../../lib/livealign";
 import { Vad } from "../../lib/vad";
 import { StreamOpus } from "../../lib/streamOpus";
@@ -347,8 +347,10 @@ export class Dictation {
     const m = this.mark();
     if (!m) return;
     const status = this.status();
-    if (m.text === this.live && m.status === status) return;
-    this.view.dispatch({ effects: setMark.of({ ...m, status, text: this.live }) });
+    // 黑字（已写进正文）和灰字接得上：英文之间留一个空格
+    const text = this.live && joiner(this.view.state.sliceDoc(Math.max(0, m.pos - 1), m.pos), this.live) + this.live;
+    if (m.text === text && m.status === status) return;
+    this.view.dispatch({ effects: setMark.of({ ...m, status, text }) });
   }
 
   private setLive(text: string, correction = false) {
@@ -522,7 +524,7 @@ export class Dictation {
     this.written = to;
     // commit 对应发送时刻，quietCut 最多早两秒。切点之后的字仍属于灰字。
     this.carry = splitSpeech && this.byPartial && this.mode === "stream"
-      ? cutPreview(text, this.sentences.slice(this.grayFrom, commits).join("")) : "";
+      ? cutPreview(text, joinSentences(this.sentences.slice(this.grayFrom, commits))) : "";
     this.grayFrom = Math.max(this.grayFrom, commits);
     // 正文返回前，补字可能已覆盖切点以后的录音。沿用 delta 的文字对齐，
     // 去掉定稿部分，不能把仍在说的尾句一起清空。
@@ -723,7 +725,7 @@ export class Dictation {
   private updateLive() {
     // 按句给的（partial）：写正文的切点和实时接口的句子对齐，没写进正文的那几句就是灰字
     if (this.byPartial) {
-      const next = joinPreview(this.carry, this.sentences.slice(this.grayFrom).join("").replace(/^[\s\p{P}]+/u, ""));
+      const next = joinPreview(this.carry, joinSentences(this.sentences.slice(this.grayFrom)).replace(/^[\s\p{P}]+/u, ""));
       if (next) {
         // 只在从 HTTP 回显切回来时等待追上，之后允许同一句变短、改字。
         if (this.stallPreview && previewBehind(this.live, next)) return;
