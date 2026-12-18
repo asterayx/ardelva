@@ -83,3 +83,35 @@ export function resumePreview(confirmed: string, stream: string): string {
   if (end < 0 || Math.abs(end - a.chars.length) > 4) return stream;
   return confirmed.slice(0, a.ends.at(-1)) + stream.slice(b.ends[end - 1]);
 }
+
+/// 正文在静音点提前切段，实时接口可能已读到切点之后。仅在末尾有唯一、
+/// 连续的锚点时保留多读的几个字，不把整句识别差异带进下一段。
+export function cutPreview(body: string, spoken: string): string {
+  const a = letters(body).chars;
+  const b = letters(spoken);
+  const n = 6;
+  if (a.length < n || b.chars.length <= n) return "";
+  const anchor = a.slice(-n);
+  let end = -1;
+  for (let i = n; i <= b.chars.length; i++) {
+    if (!anchor.every((ch, j) => ch === b.chars[i - n + j])) continue;
+    if (end >= 0) return "";
+    end = i;
+  }
+  if (end < 0 || end === b.chars.length || b.chars.length - end > 16) return "";
+  return spoken.slice(b.ends[end - 1]).replace(/^[\s\p{P}]+/u, "");
+}
+
+/// 下一句可能从同一处重说，也可能直接接在多读的字后面。
+export function joinPreview(carry: string, next: string): string {
+  if (!carry || !next) return carry || next;
+  const a = letters(carry).chars, b = letters(next);
+  if (b.chars.length && b.chars.every((c, i) => c === a[i])) return carry;
+  for (let n = Math.min(a.length, b.chars.length); n >= 2; n--) {
+    if (a.slice(-n).every((ch, i) => ch === b.chars[i])) {
+      if (n === a.length) return next;
+      return carry.replace(/[。.!?！？]+$/u, "") + next.slice(b.ends[n - 1]);
+    }
+  }
+  return carry + next;
+}

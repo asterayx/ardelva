@@ -24,7 +24,7 @@ import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemir
 import { t } from "../../lib/i18n";
 import { API, APIError } from "../../lib/api";
 import { DictationRevision, joiner } from "../../lib/dictationRevision";
-import { liveTail, previewBehind, resumePreview, trimAligned } from "../../lib/livealign";
+import { cutPreview, joinPreview, liveTail, previewBehind, resumePreview, trimAligned } from "../../lib/livealign";
 import { Vad } from "../../lib/vad";
 import { encodeOggOpus } from "../../lib/oggopus";
 import { PcmCapture, STREAM_RATE, markStreamUnavailable, openSpeechStream, pcmWav, streamRecentlyUnavailable, streamWorthTrying,
@@ -253,6 +253,7 @@ export class Dictation {
   private byPartial = false;
   private sentences: string[] = [];
   private grayFrom = 0;
+  private carry = "";
   /// 发给实时接口的 commit 数（一句说完）；最近一次说完一句在哪（样本位置）、那时的 commit 数
   private commits = 0;
   private lastEnd = 0;
@@ -384,13 +385,14 @@ export class Dictation {
 
   private tick() {
     const now = Date.now();
-    if (!this.stopped && !this.ended && this.samples >= LONG && this.mark()?.edited === false) this.revision.prepare();
+    if (!this.stopped && !this.ended && this.samples >= LONG && this.mark()?.edited === false) this.revision.prepareBatch();
     // 写入完成后再重建句号和 VAD 状态，避免旧连接的 commit 计数跨到新连接。
     if (!this.stopped && !this.writing && this.reconnectAt && now >= this.reconnectAt && this.samples - this.written <= LONG) {
       this.reconnectAt = 0;
       this.commits = this.endCommits = this.grayFrom = this.lastEnd = 0;
       this.byPartial = false;
       this.sentences = [];
+      this.carry = "";
       this.fin = this.rt = "";
       this.vad = new Vad({ rate: STREAM_RATE });
       this.probeStream();
@@ -495,6 +497,7 @@ export class Dictation {
     const from = this.written;
     if (to <= from) return;
     this.writingTo = to;
+    const splitSpeech = to < this.samples && to !== this.lastEnd && this.samples - to <= CUT_SEARCH;
     let text: string;
     try {
       text = await this.recognize(from, to);
@@ -507,6 +510,9 @@ export class Dictation {
     // 停止后也照样接上（wrapUp 等着它，接着识别后面的）；取消了就不要
     if (this.ended) return;
     this.written = to;
+    // commit 对应发送时刻，quietCut 最多早两秒。切点之后的字仍属于灰字。
+    this.carry = splitSpeech && this.byPartial && this.mode === "stream"
+      ? cutPreview(text, this.sentences.slice(this.grayFrom, commits).join("")) : "";
     this.grayFrom = Math.max(this.grayFrom, commits);
     this.append(text);
   }
@@ -539,6 +545,7 @@ export class Dictation {
 
   /// 写了正文：回显的灰字作废，实时接口的灰字去掉写进去的部分
   private afterWrite() {
+    if (this.written === this.samples) this.carry = "";
     this.liveGen++;
     this.live = this.stallPreview = "";
     this.voicedSince = this.samples > this.written;
@@ -663,6 +670,12 @@ export class Dictation {
   private interimDue(now: number): boolean {
     // 正文识别失败时保留原音频交给下一次定时识别，不能再为灰字反复上传积压的长录音。
     if (this.interimBusy || this.samples - this.written > LONG) return false;
+    // 首包半秒经常只有起音。等 1.3 秒再送，短句也能按计时器触发。
+    // 没出有效字时，首次请求完成后尽快补一次，不受常规轮询退避影响。
+    if (!this.written && !this.live && this.mode !== "stream") {
+      if (!this.lastInterim) return now - this.startedAt >= 1300;
+      if (now - this.startedAt < 4000) return now - this.lastInterim >= 500;
+    }
     if (this.mode === "stream" && now - this.lastPreview < STALL_MS) return false;
     // 快要定时识别时不要同时上传两份几乎相同的长音频。
     if (this.live && (this.writing || this.refreshMs - (now - this.lastWrite) < 3000)) return false;
@@ -674,7 +687,7 @@ export class Dictation {
   private updateLive() {
     // 按句给的（partial）：写正文的切点和实时接口的句子对齐，没写进正文的那几句就是灰字
     if (this.byPartial) {
-      const next = this.sentences.slice(this.grayFrom).join("").replace(/^[\s\p{P}]+/u, "");
+      const next = joinPreview(this.carry, this.sentences.slice(this.grayFrom).join("").replace(/^[\s\p{P}]+/u, ""));
       if (next) {
         // 只在从 HTTP 回显切回来时等待追上，之后允许同一句变短、改字。
         if (this.stallPreview && previewBehind(this.live, next)) return;

@@ -423,6 +423,9 @@ await test("编辑器：实时连接停滞时回显补位，迟到的回显不�
   await send({ type: "ready" });
   await pcm(500);
   await e.page.clock.fastForward(500);
+  assert.equal(heard.length, 0);
+  await pcm(800);
+  await e.page.clock.fastForward(800);
   await waitFor(() => heard.length === 1, "没有首次回显请求");
   await e.page.waitForTimeout(100);
   assert.equal(await gray(), "", "开头只有一声嗯时不应闪现灰字");
@@ -619,6 +622,29 @@ await test("编辑器：说完一句（停顿）且说了一半时间以上就�
   await waitFor(async () => (await gray()) === "第二句", "下一句的灰字没有显示");
   assert.deepEqual(e.errors, []);
   await e.close();
+});
+
+await test("编辑器：静音切点早于实时句尾，保留未写入的灰字且下一句不重复", async () => {
+  const body = "他们的两个孩子和四岁的。";
+  const { e, open, gray } = await startDictation({
+    refreshMs: 3000, virtualClock: true, transcribe: () => ({ body: { text: body } }),
+  });
+  try {
+    const send = (msg) => e.call("speechSocket", open.id, "message", JSON.stringify(msg));
+    await e.call("speechSocket", open.id, "open");
+    await send({ type: "ready", mode: "rolling" });
+    const pcm = Buffer.alloc(32000 * 3, 12);
+    pcm.fill(0, 32000 * 2, 32000 * 2.05);
+    await e.call("pcm", pcm.toString("base64"));
+    await send({ type: "partial", sentence: 0, text: "他们的两个孩子和四岁的路易斯。" });
+    await e.page.clock.fastForward(3000);
+    await waitFor(async () => (await e.call("cmd", "text")).includes(body), "未写正文");
+    assert.equal(await gray(), "路易斯。");
+    await send({ type: "partial", sentence: 1, text: "路易斯和妹妹。" });
+    assert.equal(await gray(), "路易斯和妹妹。");
+  } finally {
+    await e.close();
+  }
 });
 
 await test("编辑器：一直没停顿，到了时间照样写正文，同时让实时接口在这里结束一句", async () => {

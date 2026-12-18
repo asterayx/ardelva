@@ -37,6 +37,7 @@ export class DictationRevision {
   private prefix = "";
   private tail = "";
   private pending = "";
+  private segments = 0;
   private busy?: Promise<void>;
   private failed = false;
 
@@ -46,19 +47,27 @@ export class DictationRevision {
     if (!text) return;
     // 暂时的 502/503 不能让余下整场录音都等到停止才整理。
     this.failed = false;
+    this.segments++;
     this.pending += joiner(this.pending, text) + text;
+  }
+
+  // 每次整理要重发上次的末句。短段攒三段，文字较多时提早发，停止时直接清空积压。
+  prepareBatch() {
+    if (this.segments >= 3 || this.pending.length >= 180) this.prepare();
   }
 
   prepare() {
     if (this.busy || this.failed || !this.pending) return;
     const input = this.input();
     this.pending = "";
+    this.segments = 0;
     this.busy = this.tidy(input).then((result) => {
       const [prefix, tail] = splitLastSentence(checkedRevision(input, result));
       this.prefix += prefix;
       this.tail = tail;
     }).catch(() => {
       this.failed = true;
+      this.segments++;
       this.pending = input + joiner(input, this.pending) + this.pending;
       this.tail = "";
     }).finally(() => { this.busy = undefined; });

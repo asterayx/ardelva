@@ -94,3 +94,17 @@ test("听写：整理吞掉独立内容时保留原稿，正常去重和短句�
   assert.equal(checkedRevision(part + part, part), part);
   assert.equal(checkedRevision("周二，不对，周四。", "周四。"), "周四。");
 });
+
+test("听写：合并短段，长段直接整理，停止后不等凑批", async () => {
+  const calls: string[] = [];
+  const d = new DictationRevision(async text => { calls.push(text); return text; });
+  const parts = ["甲。", "乙。", "丙。", "长".repeat(180) + "。", "尾。"];
+  for (const [i, part] of parts.entries()) {
+    d.add(part);
+    d.prepareBatch();
+    await new Promise(r => setTimeout(r, 0));
+    assert.equal(calls.length, [0, 0, 1, 2, 2][i]);
+  }
+  assert.equal(await d.finish(), parts.join(""));
+  assert.equal(calls.length, 3);
+});
