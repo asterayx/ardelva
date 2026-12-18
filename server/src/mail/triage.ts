@@ -6,6 +6,10 @@ import type { Address, ParsedMail } from "./mime";
 
 export const CATEGORIES = ["报价要求", "项目需求", "需要回复", "账单", "安全事件", "其他"] as const;
 export type Category = (typeof CATEGORIES)[number];
+/// 分类在数据库、模型输出、工具参数里一直用上面的中文值（稳定的内部 id）；只在写给英文账号看的笔记里换成英文
+export const CATEGORY_EN: Record<Category, string> = {
+  报价要求: "Quote request", 项目需求: "Project request", 需要回复: "Needs reply", 账单: "Bill", 安全事件: "Security alert", 其他: "Other",
+};
 
 export interface Verdict {
   track: boolean;
@@ -230,7 +234,7 @@ export function detailNote(o: MailNoteInput): string {
     ...(o.person ? [`${en ? "person" : "人"}: ${JSON.stringify(o.person)}`] : []),
     ...(o.orgs?.length ? [`${en ? "organization" : "组织"}: ${o.orgs.length === 1 ? JSON.stringify(o.orgs[0]) : `[${o.orgs.map((x) => JSON.stringify(x)).join(", ")}]`}`] : []),
     `date: ${o.date}`,
-    `category: ${o.v.category}`,
+    `category: ${en ? CATEGORY_EN[o.v.category] : o.v.category}`,
     `account: ${o.accountName}`,
     en ? "tags: [email]" : "tags: [邮件]",
     "---",

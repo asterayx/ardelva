@@ -179,7 +179,7 @@ export function OrgPage({ id, menu }: { id: string; menu: ReactNode }) {
   const admin = isAdmin(info?.role);
   const canInvite = info && canInviteAs(info.role, "member", info.policies.invite);
   const tabs: [Tab, string][] = [
-    ...(admin && info?.single ? [["overview", "管理中心"]] as [Tab,string][] : []),
+    ...(admin && info?.single ? [["overview", t("管理中心")]] as [Tab,string][] : []),
     ["members", t("成员")],
     ...(admin ? [["groups", t("组")]] as [Tab, string][] : []),
     ...(canInvite ? [["invites", t("邀请")]] as [Tab, string][] : []),

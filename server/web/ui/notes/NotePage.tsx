@@ -123,7 +123,7 @@ export function SaveBadge({
   state: { s: SaveState; msg?: string };
 }) {
   const text = {
-    saved: local ? "已存至本机" : t("已同步"),
+    saved: local ? t("已存至本机") : t("已同步"),
     dirty: t("编辑中"),
     saving: t("正在保存…"),
     error: t("未保存"),

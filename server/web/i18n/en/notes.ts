@@ -414,6 +414,7 @@ export const notes: Record<string, string> = {
   "使用": "Use",
   "下载": "Download",
   "已同步": "Synced",
+  "已存至本机": "Saved on device",
   "编辑中": "Editing",
   "未保存": "Not saved",
   "撤销（⌘Z）": "Undo (⌘Z)",

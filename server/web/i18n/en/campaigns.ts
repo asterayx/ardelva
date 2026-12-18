@@ -1,4 +1,5 @@
 export const campaigns: Record<string, string> = {
+  "返回修改": "Edit",
   "请先同步来源表格再准备发件。": "Sync the source table before preparing a campaign.",
   全部邮件活动: "All email campaigns",
   "进行中或已暂停 {n} 场": "{n} active or paused",

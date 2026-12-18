@@ -362,5 +362,13 @@ export const team: Record<string, string> = {
   "请先在记忆设置中解除或更换失效的替代关系": "Clear or update the unavailable replacement in Memory settings first.",
   "保留原替代记录": "Keep existing replacement record",
   "保存后需要重新批准。仅在确认批准替代时，原记忆才会撤批。": "Saving requires a new approval. The previous memory remains approved until you confirm its replacement.",
-  "同时撤销以下记忆的批准": "Also withdraw approval for this memory"
+  "同时撤销以下记忆的批准": "Also withdraw approval for this memory",
+  "全员空间": "Company-wide spaces",
+  "部门空间": "Department spaces",
+  "文档用途": "Document type",
+  // 企业问答的检索方式
+  "全文检索": "Full-text search",
+  "向量检索": "Vector search",
+  "向量检索不可用": "Vector search unavailable",
+  "重排不可用": "Rerank unavailable",
 };
