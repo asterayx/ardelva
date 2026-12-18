@@ -165,6 +165,8 @@ npm run deploy                     # 构建、检查云端配置与两个模型�
 
 同一轮里处理工具结果的后续各步沿用同一档。翻译用 low，长对话的工作摘要用 low，记忆整理、文档摘要等后台任务用 medium。OpenAI 格式发送 `reasoning_effort`，Anthropic 格式发送 `output_config.effort`。每一步用的档位记在运行记录里（网页「运行统计」的运行详情可以看到）。
 
+部分 OpenAI 兼容接口只接受 `low / high / max`。如果 medium 请求返回 400，并明确列出允许 high、不允许 medium，请求层会改用 high 重试一次；运行记录仍保留原来选择的档位。其他错误照常报出。
+
 ## 网页版
 
 `web/` 是网页客户端，构建后作为 Workers 静态资源和 Agent 放在同一个 Worker 里：新旧入口各自同源访问 API，共用一份 wrangler 配置。部署后直接打开 `https://app.ardelva.com`，登录即可。
