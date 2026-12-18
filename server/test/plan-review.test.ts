@@ -380,7 +380,7 @@ function vault(init: Record<string, string> = {}) {
       for (const d of dirs) out.push({ path: d, dir: true, size: 0, mtime: 1000 });
       return out;
     },
-    remove: p=>{ files.delete(p); },
+    remove: (p) => { files.delete(p); },
     read: (p) => files.get(p)?.content ?? null,
     write: (p, content) => {
       files.set(p, { content, mtime: ++clock });
@@ -395,6 +395,41 @@ function vault(init: Record<string, string> = {}) {
   return { files, call };
 }
 const q = (from: number, to: number, tz = sh) => `/notes/_events?from=${from}&to=${to}&tz=${encodeURIComponent(tz)}`;
+
+test("R1 服务器和本机库使用相同路径挑选原件，不受文件顺序和查询范围影响", async () => {
+  const { c, n } = service();
+  const event = (await c.create("internal", meeting))!;
+  const { note, content } = n.read({ id: event.noteId });
+  const copy = content!.replace("title: Review", "title: Copy");
+  const path = "A/副本.md";
+  await n.saveMd({ path, content: copy }, null);
+  const local = vault({ [path]: copy, [note.path]: content! });
+  const titles = () => c.events(nyTen, nyTen + 1).map(e => e.title);
+  assert.deepEqual(titles(), ["Review"]);
+  assert.deepEqual(local.call("GET", q(nyTen, nyTen + 1)).body.events.map((e: { title: string }) => e.title), titles());
+
+  // A duplicate outside the query window must not become visible just because the original is absent.
+  const later = nyTen + 7 * day;
+  await c.update(event.id, { start: later, end: later + hour });
+  const moved = n.read({ id: note.id }).content!;
+  const reversed = vault({ [note.path]: moved, [path]: copy });
+  assert.deepEqual(titles(), []);
+  assert.deepEqual(reversed.call("GET", q(nyTen, nyTen + 1)).body.events, []);
+});
+
+test("R3 系列改日期与已有例外冲突时说明下一步并保留原日程", async () => {
+  const { c } = service({ tz: ny });
+  await c.create("internal", { ...meeting, rrule: "FREQ=WEEKLY;COUNT=4" });
+  const week2 = nyTen + 7 * day;
+  await c.remove(c.events(week2, week2 + 1)[0].id);
+  const first = c.events(nyTen, nyTen + 1)[0];
+  await assert.rejects(
+    c.update(first.id, { start: nyTen + day, end: nyTen + day + hour }, { scope: "series" }),
+    /未保存.*只改这一次.*新建系列/,
+  );
+  assert.equal(c.events(nyTen, nyTen + 1)[0].id, first.id);
+  assert.equal(c.events(week2, week2 + 1).length, 0);
+});
 
 test("本机库：新建、重试、改期、过期版本 409，与服务器展开结果一致", async () => {
   const { call, files } = vault();

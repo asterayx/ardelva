@@ -1386,6 +1386,7 @@
 "粘贴转写" = "Paste transcript";
 "粘贴转写…" = "Paste transcript…";
 "系统声音的格式不支持" = "The system audio format isn't supported";
+"系统日历未开启，内置日程仍可用" = "System calendar access is off. Built-in events are still available.";
 "紧急邮件推送" = "Urgent mail notifications";
 "累计时长" = "Total time";
 "繁體中文" = "Traditional Chinese";

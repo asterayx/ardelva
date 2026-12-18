@@ -730,11 +730,15 @@ export function EventDialog({ value, setup, panel, onClose, onDone,beforeCreate 
           {ev.recurring ? (ask.kind === "save" ? t("只改这一次") : t("只删这一次")) : ask.kind === "save" ? t("保存") : t("删除")}
         </button>
       </>}>
-        {ev.recurring && <p className="cal-hint">{ask.kind === "save" && timeChanged ? t("这是重复事件。改时间只能改这一次；要改整个系列的时间，请在原来的日历 App 里改。") : t("这是重复事件。要改哪些？")}</p>}
+        {ev.recurring && <p className="cal-hint">{ask.kind === "save" && timeChanged
+          ? draft.calendar === "internal"
+            ? t("内置日程改时间只会改这一次。要从另一天开始重复，请新建系列。")
+            : t("这是重复事件。改时间只能改这一次；要改整个系列的时间，请在原来的日历 App 里改。")
+          : t("这是重复事件。要改哪些？")}</p>}
         {hasGuests && account?.kind === "google" && (
           <label className="cal-check"><input type="checkbox" checked={notify} onChange={(e) => setNotify(e.target.checked)} />{t("通知参与者（{n} 人）", { n: ev.attendees.length - 1 })}</label>
         )}
-        {error && <p className="error-text">{error}</p>}
+        {error && <p className="error-text">{t(error)}</p>}
       </Modal>
     );
   }

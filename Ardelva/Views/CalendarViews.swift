@@ -94,7 +94,7 @@ final class CalendarAgendaModel {
     var mode: CalendarMode = .day
     /// 当前视图范围内的事件（日：这一天；周：这一周；月：这个月）
     var events: [AgendaItem] = []
-    var librarySettings: [String:String]?
+    var librarySettings: [String: String]?
     let store = EventKitService.shared.store
     @ObservationIgnored private var observer: NSObjectProtocol?
 
@@ -223,8 +223,28 @@ struct CalendarAgendaView: View {
         }
     }
 
+    private func openCalendarSettings() {
+        if let url = URL(string: UIApplication.openSettingsURLString) {
+            UIApplication.shared.open(url)
+        }
+    }
+
     var body: some View {
-        Group {
+        VStack(spacing: 0) {
+            if !model.authorized && model.status != .notDetermined {
+                Button(action: openCalendarSettings) {
+                    HStack {
+                        Label("系统日历未开启，内置日程仍可用", systemImage: "calendar.badge.exclamationmark")
+                            .foregroundStyle(Theme.secondaryInk)
+                        Spacer(minLength: 4)
+                        Text("打开设置")
+                    }
+                    .appFont(.caption)
+                    .padding(.horizontal)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+            }
             if wide { wideContent } else { content }
         }
         .planTitle("日历")
@@ -242,22 +262,20 @@ struct CalendarAgendaView: View {
                     } else if model.status == .notDetermined {
                         Button("允许访问日历") { Task { await model.requestAccess() } }
                     } else {
-                        Button("打开设置") {
-                            if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
-                        }
+                        Button("打开设置", action: openCalendarSettings)
                     }
                 } label: { Label("日历", systemImage: "calendar") }
             }
             ToolbarItemGroup(placement: .primaryAction) {
-                    if !wide && model.mode == .day {
-                        Button { dayGrid.toggle() } label: {
-                            Image(systemName: dayGrid ? "list.bullet" : "calendar.day.timeline.left")
-                        }
-                        .accessibilityLabel(dayGrid ? String(localized: "列表") : String(localized: "时间网格"))
+                if !wide && model.mode == .day {
+                    Button { dayGrid.toggle() } label: {
+                        Image(systemName: dayGrid ? "list.bullet" : "calendar.day.timeline.left")
                     }
-                    // 一句话新建在页面顶上的输入框（TaskQuickAdd）；这里直接打开空白的新建界面，自己填每一项
-                    Button { newEvent() } label: { Image(systemName: "plus") }
-                        .accessibilityLabel("新建日程")
+                    .accessibilityLabel(dayGrid ? String(localized: "列表") : String(localized: "时间网格"))
+                }
+                // 一句话新建在页面顶上的输入框（TaskQuickAdd）；这里直接打开空白的新建界面，自己填每一项
+                Button { newEvent() } label: { Image(systemName: "plus") }
+                    .accessibilityLabel("新建日程")
             }
         }
         .task {
@@ -1404,7 +1422,9 @@ struct EventRow: View {
         HStack(alignment: .top, spacing: 10) {
             Text(timeText)
                 .appFont(.caption).monospacedDigit().foregroundStyle(.secondary)
-                .frame(width: 44, alignment: .leading)
+                .fixedSize(horizontal: true, vertical: true)
+                .frame(minWidth: 44, alignment: .leading)
+                .layoutPriority(1)
             RoundedRectangle(cornerRadius: 2)
                 .fill(event.color)
                 .frame(width: 4)

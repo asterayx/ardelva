@@ -1,9 +1,9 @@
 import { NoteError } from "../src/notes/errors";
-import {changeEntry,editEntry,project} from "../src/calendar/library";
-import {instanceAt,originalKey,instances,readEntry,writeEntry,PlanError,zone} from "../src/calendar/personal";
-import type {EventInput} from "../src/calendar";
-import {inboxPath,organize,type Action} from "../src/notes/gtd";
-import {localHits,localTerms} from "../src/notes/deviceEvidence";
+import { changeEntry, compareEventPaths, editEntry, project } from "../src/calendar/library";
+import { instanceAt, originalKey, instances, readEntry, writeEntry, PlanError, zone } from "../src/calendar/personal";
+import type { EventInput } from "../src/calendar";
+import { inboxPath, organize, type Action } from "../src/notes/gtd";
+import { localHits, localTerms } from "../src/notes/deviceEvidence";
 // 本机的 /api/notes/…：App 里离线可用的页面（待办等）用的是网页端的同一份界面，它照常请求 /api/notes/…，
 // 这里用设备上的笔记库（一个文件夹）回答，接口的样子和服务器（src/notes/index.ts 的 handleHTTP）一样，规则用的是同一份代码。
 // 笔记库通过 Vault 读写：App 里是 JSCore 提供的本机文件（hostVault），测试里是内存里的假文件夹。
@@ -328,66 +328,95 @@ export class LocalNotes {
     };
     const ref = () => ({ id: q.get("id"), path: q.get("path") });
 
-    if(route==="/notes/_events"){
-      const b=body<EventInput & {id?:string;scope?:"single"|"series"}>();
-      const tz=zone(q.get("tz")||Intl.DateTimeFormat().resolvedOptions().timeZone);
-      const problems:{id:string;path:string;reason:string}[]=[];
-      const files=this.mds().flatMap(c=>{
-        try{
-          if(this.under(this.settings.templateFolder,c.file.path))return [];
-          const e=readEntry(this.content(c),tz);
-          if(e?.exceptions.length)instances(e,e.start,e.start+1);
-          return e?[{c,e,row:{id:encodeURIComponent(c.file.path),uid:e.uid,rev:c.rev,agent:0,data:""}}]:[];
-        }catch(error){
-          problems.push({id:c.file.path,path:c.file.path,reason:error instanceof PlanError?error.message:"请检查日程属性"});
-          return []
+    if (route === "/notes/_events") {
+      const b = body<EventInput & { id?: string; scope?: "single" | "series" }>();
+      const tz = zone(q.get("tz") || Intl.DateTimeFormat().resolvedOptions().timeZone);
+      const problems: { id: string; path: string; reason: string }[] = [];
+      const files = this.mds().flatMap((c) => {
+        try {
+          if (this.under(this.settings.templateFolder, c.file.path)) return [];
+          const e = readEntry(this.content(c), tz);
+          if (e?.exceptions.length) instances(e, e.start, e.start + 1);
+          return e
+            ? [{ c, e, row: { id: encodeURIComponent(c.file.path), uid: e.uid, rev: c.rev, agent: 0, data: "" } }]
+            : [];
+        } catch (error) {
+          problems.push({
+            id: c.file.path,
+            path: c.file.path,
+            reason: error instanceof PlanError ? error.message : "请检查日程属性",
+          });
+          return [];
         }
       });
-      const primary=new Map<string,typeof files[number]>();
-      const rank=({c,e}:typeof files[number])=>c.file.path.endsWith("/"+e.uid+".md")?0:/冲突|conflict/i.test(c.file.path)?2:1;
-      for(const file of files){
-        const old=primary.get(file.e.uid);
-        if(!old||rank(file)<rank(old)||rank(file)===rank(old)&&(file.c.file.created??Infinity)<(old.c.file.created??Infinity))primary.set(file.e.uid,file);
+      const primary = new Map<string, (typeof files)[number]>();
+      for (const file of files) {
+        const old = primary.get(file.e.uid);
+        if (!old || compareEventPaths(file.e.uid, file.c.file.path, old.c.file.path) < 0) primary.set(file.e.uid, file);
       }
-      if(m==="GET"){
-        const from=Number(q.get("from")),to=Number(q.get("to"));
-        if(!isFinite(from)||!isFinite(to)||to<=from||to-from>100*86400000)throw new LocalError("时间范围不对");
-        for(const file of files)if(primary.get(file.e.uid)!==file)problems.push({id:file.c.file.path,path:file.c.file.path,reason:"重复的日程标识"});
-        return {problems:problems.slice(0,50),events:[...primary.values()].flatMap(({e,row})=>
-          [...instances(e,from,to)].map(([k,x])=>project(row,k,x)))};
+      if (m === "GET") {
+        const from = Number(q.get("from")),
+          to = Number(q.get("to"));
+        if (!isFinite(from) || !isFinite(to) || to <= from || to - from > 100 * 86400000)
+          throw new LocalError("时间范围不对");
+        for (const file of files)
+          if (primary.get(file.e.uid) !== file)
+            problems.push({ id: file.c.file.path, path: file.c.file.path, reason: "重复的日程标识" });
+        return {
+          problems: problems.slice(0, 50),
+          events: [...primary.values()].flatMap(({ e, row }) =>
+            [...instances(e, from, to)].map(([k, x]) => project(row, k, x)),
+          ),
+        };
       }
-      if(m==="POST"){
-        const uid=b.requestId?.toUpperCase();
-        if(!uid||!/^[A-F0-9-]{36}$/.test(uid))throw new LocalError("日程标识无效");
-        const e=editEntry(b,tz,uid);
-        const old=files.find(x=>x.e.uid===uid);
-        if(old){
-          if(JSON.stringify(old.e)===JSON.stringify(e))return {event:project(old.row,originalKey(e),e)};
-          throw new LocalError("日程已存在",409);
+      if (m === "POST") {
+        const uid = b.requestId?.toUpperCase();
+        if (!uid || !/^[A-F0-9-]{36}$/.test(uid)) throw new LocalError("日程标识无效");
+        const e = editEntry(b, tz, uid);
+        const old = primary.get(uid);
+        if (old) {
+          if (JSON.stringify(old.e) === JSON.stringify(e)) return { event: project(old.row, originalKey(e), e) };
+          throw new LocalError("日程已存在", 409);
         }
-        const path=(this.settings.lang==="en"?"Events":"日程")+"/"+this.today().slice(0,7).replace("-","/")+"/"+uid+".md";
-        if(this.exists(path))throw new LocalError("文件已存在",409);
-        const {note}=this.save(path,writeEntry("",e));
-        return {event:project({id:encodeURIComponent(path),uid,agent:0,rev:note.rev,data:""},originalKey(e),e)};
+        const path =
+          (this.settings.lang === "en" ? "Events" : "日程") +
+          "/" +
+          this.today().slice(0, 7).replace("-", "/") +
+          "/" +
+          uid +
+          ".md";
+        if (this.exists(path)) throw new LocalError("文件已存在", 409);
+        const { note } = this.save(path, writeEntry("", e));
+        return {
+          event: project({ id: encodeURIComponent(path), uid, agent: 0, rev: note.rev, data: "" }, originalKey(e), e),
+        };
       }
-      if(m==="PATCH"||m==="DELETE"){
-        const [,id,rev,original]=String(b.id??q.get("id")).split(":");
-        const found=files.find(x=>x.row.id===id&&x.row.rev===+rev);
-        if(!found||primary.get(found.e.uid)!==found)throw new LocalError("日程已变化，请刷新",409);
-        const {c,e}=found,key=Number(original);
-        if(!Number.isSafeInteger(key))throw new LocalError("日程标识无效");
-        const current=instanceAt(e,key);
-        if(!current)throw new LocalError("日程已变化，请刷新",409);
-        const next=changeEntry(e,current,key,m==="DELETE"?null:b,{scope:b.scope??(q.get("scope")==="series"?"series":"single")},tz);
-        if(this.vault.read(c.file.path)!==this.content(c))throw new LocalError("日程已变化，请刷新",409);
-        if(!next){
-          if(!this.vault.remove)throw new LocalError("设备不支持移除日程",409);
+      if (m === "PATCH" || m === "DELETE") {
+        const [, id, rev, original] = String(b.id ?? q.get("id")).split(":");
+        const found = files.find((x) => x.row.id === id && x.row.rev === +rev);
+        if (!found || primary.get(found.e.uid) !== found) throw new LocalError("日程已变化，请刷新", 409);
+        const { c, e } = found,
+          key = Number(original);
+        if (!Number.isSafeInteger(key)) throw new LocalError("日程标识无效");
+        const current = instanceAt(e, key);
+        if (!current) throw new LocalError("日程已变化，请刷新", 409);
+        const next = changeEntry(
+          e,
+          current,
+          key,
+          m === "DELETE" ? null : b,
+          { scope: b.scope ?? (q.get("scope") === "series" ? "series" : "single") },
+          tz,
+        );
+        if (this.vault.read(c.file.path) !== this.content(c)) throw new LocalError("日程已变化，请刷新", 409);
+        if (!next) {
+          if (!this.vault.remove) throw new LocalError("设备不支持移除日程", 409);
           this.vault.remove(c.file.path);
           this.scan();
-          return {ok:true};
+          return { ok: true };
         }
-        const {note}=this.save(c.file.path,writeEntry(this.content(c),next));
-        return {id:"internal:"+id+":"+note.rev+":"+(e.rrule||!next?key:originalKey(next))};
+        const { note } = this.save(c.file.path, writeEntry(this.content(c), next));
+        return { id: "internal:" + id + ":" + note.rev + ":" + (e.rrule || !next ? key : originalKey(next)) };
       }
     }
     if (route === "/notes/_evidence" && m === "GET") {

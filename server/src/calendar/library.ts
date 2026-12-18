@@ -15,6 +15,19 @@ import {
   type Entry,
 } from "./personal";
 
+// Only paths and UIDs are stable on both hosts. Local creation dates can change
+// on download and the server's plan_origin is private authorization data.
+export function compareEventPaths(uid: string, a: string, b: string): number {
+  function rank(path: string) {
+    const name = path.slice(path.lastIndexOf("/") + 1).replace(/\.md$/i, "");
+    if (/冲突副本|conflict/i.test(name)) return 3;
+    if (name === uid) return 0;
+    if (name.endsWith("-" + uid.slice(0, 8))) return 1;
+    return 2;
+  }
+  return rank(a) - rank(b) || (a < b ? -1 : a > b ? 1 : 0);
+}
+
 type Row = { id: string; rev: number; uid: string; data: string; agent: number };
 type Options = { agent?: boolean; scope?: "single" | "series" };
 export function project(r: Row, key: number, e: Entry): CalEvent {
@@ -131,19 +144,36 @@ export class PersonalCalendar {
           );
       }
     }
-    if (cursor !== prefix + high) this.sql.exec("INSERT OR REPLACE INTO cal_meta VALUES('plan_cursor',?)", prefix + high);
+    if (cursor !== prefix + high)
+      this.sql.exec("INSERT OR REPLACE INTO cal_meta VALUES('plan_cursor',?)", prefix + high);
   }
   private rows(condition: string, ...args: (string | number)[]) {
     this.refresh();
-    return this.sql
-      .exec<Row>(
-        `SELECT p.*,coalesce(o.agent,0) AS agent FROM plan_index p LEFT JOIN plan_origin o ON o.id=p.id AND o.uid=p.uid
-      WHERE (${condition}) AND p.id=(SELECT x.id FROM plan_index x JOIN notes n ON n.id=x.id
-        LEFT JOIN plan_origin origin ON origin.id=x.id AND origin.uid=x.uid
-        WHERE x.uid=p.uid ORDER BY (origin.id IS NOT NULL) DESC,(x.id=x.uid) DESC,n.created,n.rowid LIMIT 1)`,
+    const rows = this.sql
+      .exec<Row & { duplicate: number }>(
+        `SELECT p.*,coalesce(o.agent,0) AS agent,
+          EXISTS(SELECT 1 FROM plan_index x WHERE x.uid=p.uid AND x.id<>p.id) AS duplicate
+        FROM plan_index p LEFT JOIN plan_origin o ON o.id=p.id AND o.uid=p.uid
+        WHERE (${condition})`,
         ...args,
       )
       .toArray();
+    // Resolve against all copies, including ones outside the requested time range.
+    const winners = new Map<string, string>();
+    return rows.filter(({ id, uid, duplicate }) => {
+      if (!duplicate) return true;
+      if (!winners.has(uid)) {
+        const copies = this.sql
+          .exec<{ id: string; path: string }>(
+            "SELECT p.id,n.path FROM plan_index p JOIN notes n ON n.id=p.id WHERE p.uid=?",
+            uid,
+          )
+          .toArray();
+        copies.sort((a, b) => compareEventPaths(uid, a.path, b.path));
+        winners.set(uid, copies[0].id);
+      }
+      return winners.get(uid) === id;
+    });
   }
   problems() {
     this.refresh();
@@ -226,7 +256,16 @@ export class PersonalCalendar {
     return "internal:" + row.id + ":" + updated.rev + ":" + (entry.rrule ? key : originalKey(next));
   }
 }
-export function changeEntry(entry: Entry, current: Entry, key: number, input: EventInput | null, opt: Options, tz: string) {
+const seriesConflict = "这个系列中有单独改过或取消的日程。为保留这些改动，未保存本次修改。请只改这一次，或新建系列。";
+
+export function changeEntry(
+  entry: Entry,
+  current: Entry,
+  key: number,
+  input: EventInput | null,
+  opt: Options,
+  tz: string,
+) {
   let next = entry;
   if (entry.rrule && opt.scope !== "series") {
     const override = input
@@ -238,10 +277,10 @@ export function changeEntry(entry: Entry, current: Entry, key: number, input: Ev
     // Preserve exceptions by original civil date. Refuse changes that cannot be mapped safely.
     if (entry.exceptions.length) {
       if (entry.rrule !== next.rrule || entry.allDay !== next.allDay || entry.tzid !== next.tzid)
-        throw new PlanError("系列已有例外，不能直接更换重复规则或时区", 409);
+        throw new PlanError(seriesConflict, 409);
       if (entry.start !== next.start) {
         const date = (ms: number) => stamp(ms, entry.tzid).slice(0, 10);
-        if (date(entry.start) !== date(next.start)) throw new PlanError("系列已有例外，不能直接改变起始日期", 409);
+        if (date(entry.start) !== date(next.start)) throw new PlanError(seriesConflict, 409);
         const series = { ...next, exceptions: [] };
         next.exceptions = entry.exceptions.map((raw) => {
           const [key, value] = JSON.parse(raw);
@@ -249,7 +288,7 @@ export function changeEntry(entry: Entry, current: Entry, key: number, input: Ev
           const keys = [...instances(series, from, midnight(addDaysStr(date(key), 1), entry.tzid)).keys()].filter(
             (k) => k >= from,
           );
-          if (keys.length !== 1) throw new PlanError("无法保留重复例外，请检查日期", 409);
+          if (keys.length !== 1) throw new PlanError(seriesConflict, 409);
           return JSON.stringify([keys[0], value]);
         });
       }

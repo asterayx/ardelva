@@ -5,6 +5,8 @@ export const plan: Record<string, string> = {
   "每天按设备当地时间提醒": "Remind me daily in device local time",
   "提醒内容（留空关闭）": "Reminder text (leave blank to disable)",
   "请检查日程属性": "Check event properties",
+  "内置日程改时间只会改这一次。要从另一天开始重复，请新建系列。": "Time changes apply to this occurrence only. To repeat from a different date, create a new series.",
+  "这个系列中有单独改过或取消的日程。为保留这些改动，未保存本次修改。请只改这一次，或新建系列。": "Some occurrences were edited or canceled. Your changes were not saved to preserve those exceptions. Edit just this occurrence or create a new series.",
   "重复的日程标识": "Duplicate event UID",
   "使用账号时区": "Use account time zone",
   "常驻时区（留空使用账号默认值）": "Home time zone (leave blank for account default)",
