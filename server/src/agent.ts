@@ -435,7 +435,8 @@ export class UserAgent extends DurableObject<Env> {
     // 「自动」：没开个人品牌时，用所在组织发布的品牌（恰好一个组织可用时）
     const own = brandOf(settings);
     if (id !== "auto" || (own && (own.enabled || skill)) || this.demoVisitor) return personal;
-    const orgs = this.store.overlay()?.orgs ?? [];
+    // Membership exists independently of managed service policies; separate mode has no overlay.
+    const {orgs} = await call<{orgs: OrgSummary[]}>(directoryStub(this.env), "/internal/me", {user:this.caller()});
     const usable = (await Promise.all(orgs.map(o => orgBrand(o.id)))).filter(x => x && autoUsable(x.published));
     const only = usable.length === 1 ? usable[0] : null;
     if (!only) return personal;
