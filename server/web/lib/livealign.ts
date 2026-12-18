@@ -120,3 +120,27 @@ export function joinPreview(carry: string, next: string): string {
   }
   return carry + next;
 }
+
+/// 只补传尾部时，重叠音频可能从半个词开始。只在两侧都能唯一定位的末尾
+/// 接上新文字。最多允许改写旧预览末尾两个字，不能把无关片段直接拼到一起。
+export function extendPreview(current: string, window: string): string | undefined {
+  const a = letters(current), b = letters(window);
+  const size = 6;
+  for (let back = 0; back <= 2; back++) {
+    const end = a.chars.length - back;
+    if (end < size) break;
+    const anchor = a.chars.slice(end - size, end);
+    const unique = (chars: string[]) => {
+      let match = -1;
+      for (let i = size; i <= chars.length; i++) {
+        if (!anchor.every((ch, j) => ch === chars[i - size + j])) continue;
+        if (match !== -1) return -1;
+        match = i;
+      }
+      return match;
+    };
+    const at = unique(b.chars);
+    if (at < 0 || at + back >= b.chars.length || unique(a.chars) !== end) continue;
+    return current.slice(0, a.ends[end - 1]) + window.slice(b.ends[at - 1]);
+  }
+}
