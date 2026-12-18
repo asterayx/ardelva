@@ -44,7 +44,8 @@ final class NoteBrandSelectionTests: XCTestCase {
         var paths: [String] = []
         let read: (String) async throws -> NoteBrandSelection.Reply = { path in
             paths.append(path)
-            return try self.reply(path == "/orgs" ? ["orgs":[["id":self.org]]] : self.publication())
+            if path == "/orgs" { return try self.reply(["orgs":[["id":self.org]]]) }
+            return try self.reply(self.publication())
         }
         let selected = try await NoteBrandSelection.resolve(settings, read: read)
         XCTAssertEqual(selected.id, org)
@@ -62,7 +63,8 @@ final class NoteBrandSelectionTests: XCTestCase {
     func testMultipleOrganizationsAndRevokedExplicitSelectionNeverChooseAnotherLogo() async throws {
         var settings = AppSettings()
         let read: (String) async throws -> NoteBrandSelection.Reply = { path in
-            try self.reply(path == "/orgs" ? ["orgs":[["id":self.org],["id":self.other]]] : self.publication())
+            if path == "/orgs" { return try self.reply(["orgs":[["id":self.org],["id":self.other]]]) }
+            return try self.reply(self.publication())
         }
         let ambiguous = try await NoteBrandSelection.resolve(settings, read: read)
         XCTAssertNil(ambiguous.brand)
@@ -94,7 +96,8 @@ final class NoteBrandSelectionTests: XCTestCase {
         let local = try await NoteBrandSelection.resolve(AppSettings(), read:nil)
         XCTAssertNil(local.brand)
         let disabled = try await NoteBrandSelection.resolve(AppSettings(), read:{ path in
-            try self.reply(path == "/orgs" ? ["orgs":[["id":self.org]]] : self.publication(enabled:false))
+            if path == "/orgs" { return try self.reply(["orgs":[["id":self.org]]]) }
+            return try self.reply(self.publication(enabled:false))
         })
         XCTAssertNil(disabled.brand)
         do {
