@@ -1,0 +1,1 @@
+import{registerPptxChartLibraryLoader as e}from"./dist18.js";import{p as t}from"./apiBridge.js";var n=()=>{e(async()=>(await t(async()=>{let{libraries:e}=await import(`./runtime.js`);return{libraries:e}},[])).libraries)};n();export{n as enableFileViewerPptxCharts};
