@@ -51,6 +51,8 @@ struct ArdelvaApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView()
+                // 系统控件的强调色：和资源里的 AccentColor 是同一个颜色，这里再明确设一次（只靠资源时模拟器里仍是系统蓝）
+                .tint(Theme.action)
                 .environment(store)
                 .environment(runner)
                 .environment(memory)
@@ -128,6 +130,7 @@ struct ArdelvaApp: App {
         .commands { AppCommands() }
         WindowGroup(for: LibraryWindow.self) { $document in
             LibraryDocumentWindow(window: document)
+                .tint(Theme.action)
                 .environment(store)
                 .environment(runner)
                 .environment(memory)

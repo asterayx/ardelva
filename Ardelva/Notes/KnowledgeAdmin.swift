@@ -297,7 +297,7 @@ struct TemplatesManagerView: View {
             if let notice {
                 Section { Text(notice).appFont(.footnote).foregroundStyle(.secondary) }
             }
-        }
+        }.canvasBackground()
         .overlay {
             if list.isEmpty {
                 ContentUnavailableView {

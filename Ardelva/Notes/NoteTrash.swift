@@ -72,7 +72,7 @@ struct NoteTrashSheet: View {
                         } footer: {
                             Text(days < 0 ? String(localized: "删掉的笔记、附件和文件夹一直保留，直到你清空。") : String(localized: "删掉的笔记、附件和文件夹保留 \(days) 天，过期自动彻底删除。天数在 笔记设置 里改。"))
                         }
-                    }
+                    }.canvasBackground()
                     .navigationDestination(for: CloudTrashEntry.self) { e in
                         TrashEntryView(entry: e, onRestore: { restore(e) }, onPurge: { confirmPurge = e })
                     }
@@ -175,7 +175,7 @@ private struct TrashEntryView: View {
             } else if entry.kind == "dir" {
                 List(entry.items) { i in
                     Label(String(i.path.dropFirst(min(i.path.count, entry.path.count + 1))), systemImage: i.kind == "dir" ? "folder" : i.kind == "md" ? "doc.text" : "paperclip")
-                }
+                }.canvasBackground()
             } else {
                 ContentUnavailableView(entry.name, systemImage: "paperclip", description: Text("附件 · \(ByteCountFormatter.string(fromByteCount: Int64(entry.size), countStyle: .file))。恢复后可以打开。"))
             }
@@ -232,7 +232,7 @@ struct NoteHistorySheet: View {
                                 Text("\(r.device ?? String(localized: "未知设备")) · \(ByteCountFormatter.string(fromByteCount: Int64(r.size), countStyle: .file))").appFont(.caption).foregroundStyle(.secondary)
                             }
                         }
-                    }
+                    }.canvasBackground()
                     .navigationDestination(for: CloudRevision.self) { r in
                         RevisionView(id: notes.serverId(for: path) ?? "", rev: r) { text in dismiss(); onRestore(text) }
                     }

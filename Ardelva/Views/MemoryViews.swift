@@ -133,7 +133,7 @@ struct KnowledgeView: View {
                      ? LocalizedStringKey("入库时会先让模型概括全文，再给每一段写一句说明后一起向量化，检索更准，但大文档入库要多花一些时间。")
                      : LocalizedStringKey("已关闭上下文增强，文档按原文切段入库。")).appFont(.footnote)
             }
-        }
+        }.canvasBackground()
         .navigationTitle("资料索引")
     }
 }

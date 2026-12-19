@@ -222,13 +222,14 @@ struct NotesFolderView: View {
     }
 
     private var libraryList: some View {
-        List {
+        List { Group {
             if !query.trimmingCharacters(in: .whitespaces).isEmpty {
                 searchResults
             } else {
                 libraryNotices
                 browsingRows
             }
+        }.listRowBackground(Theme.canvas)
         }
         .listStyle(.plain).canvasBackground()
         .environment(\.compactLibraryPath, $path)
@@ -896,7 +897,7 @@ private struct NotePathSheet: View {
                     Label(level.isEmpty ? String(localized: "个人知识库") : NotePaths.fileName(level),
                           systemImage: level.isEmpty ? "books.vertical" : level == file ? "doc.text" : "folder")
                 }
-            }
+            }.canvasBackground()
             .navigationTitle("文件路径")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -918,7 +919,7 @@ private struct NotePathSheet: View {
                         }
                         .listRowBackground(item.path == focus ? Color.accentColor.opacity(0.14) : Color.clear)
                         .id(item.path)
-                    }
+                    }.canvasBackground()
                     .onAppear { if let focus { reader.scrollTo(focus, anchor: .center) } }
                 }
                 .navigationTitle(folder.isEmpty ? String(localized: "个人知识库") : NotePaths.fileName(folder))
@@ -2304,7 +2305,7 @@ struct BacklinksSheet: View {
                         }
                     }
                 }
-            }
+            }.canvasBackground()
             .navigationTitle("反向链接")
             .navigationBarTitleDisplayMode(.inline)
             .task(id: path) { found = await notes.backlinks(to: path) }
@@ -2468,7 +2469,7 @@ struct OutlineSheet: View {
         let hs = NoteStructure.parse(text).headings
         let minLevel = hs.map(\.level).min() ?? 1
         NavigationStack {
-            List {
+            List { Group {
                 if hs.isEmpty {
                     Text("这篇还没有标题。用 # 开头的行写标题，就会出现在这里。").appFont(.footnote).foregroundStyle(Theme.tertiaryInk)
                 }
@@ -2481,6 +2482,7 @@ struct OutlineSheet: View {
                             .padding(.leading, CGFloat(h.level - minLevel) * 16)
                     }
                 }
+            }.listRowBackground(Theme.canvas)
             }
             .listStyle(.plain).canvasBackground()
             .navigationTitle("大纲")
@@ -2559,7 +2561,7 @@ struct QuickOpenSheet: View {
 
     var body: some View {
         NavigationStack {
-            List {
+            List { Group {
                 let q = query.trimmingCharacters(in: .whitespaces)
                 ForEach(hits) { h in
                     Button { open(h.path) } label: {
@@ -2572,6 +2574,7 @@ struct QuickOpenSheet: View {
                 if !q.isEmpty && !notes.markdownPaths.contains(where: { NotePaths.baseName($0).lowercased() == q.lowercased() }) {
                     Button { create(q) } label: { Label("新建「\(q)」", systemImage: "square.and.pencil") }
                 }
+            }.listRowBackground(Theme.canvas)
             }
             .listStyle(.plain).canvasBackground()
             .safeAreaInset(edge: .top) {

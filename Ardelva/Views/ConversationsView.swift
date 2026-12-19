@@ -140,7 +140,7 @@ struct ConversationsView: View {
     }
 
     private var list: some View {
-            List {
+            List { Group {
                 Picker("筛选", selection: $filter) {
                     Text("全部").tag("all")
                     Text("随心聊").tag("home")
@@ -174,6 +174,7 @@ struct ConversationsView: View {
                     }
                 }
                 }
+            }.listRowBackground(Theme.canvas)
             }
             .listStyle(.plain).canvasBackground()
             .confirmDeleteConversations($deleting)

@@ -85,7 +85,7 @@ struct ToolsView: View {
             } footer: {
                 Text("把任何第三方 HTTP API 包装成工具，模型会按需调用。示例已预填一个天气查询。").appFont(.footnote)
             }
-        }
+        }.canvasBackground()
         .navigationTitle("工具")
         .sheet(item: $editing) { t in
             NavigationStack { CustomToolEditView(original: t) }

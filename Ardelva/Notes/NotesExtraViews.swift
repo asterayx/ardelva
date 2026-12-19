@@ -33,7 +33,7 @@ struct TagsView: View {
             } else {
                 TopTagRows()
             }
-        }
+        }.canvasBackground()
         .navigationTitle(tag.map { "#\($0)" } ?? String(localized: "标签"))
     }
 
@@ -109,7 +109,7 @@ struct TemplatePickerSheet: View {
                             .foregroundStyle(Theme.ink)
                     }
                 }
-            }
+            }.canvasBackground()
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } } }

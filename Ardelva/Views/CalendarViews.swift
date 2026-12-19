@@ -337,8 +337,9 @@ struct CalendarAgendaView: View {
                              onCreate: create(at:title:), onDay: { _ in }, task: taskChip, showHeader: false)
                         .id(NoteTodo.today(model.day))
                 } else {
-                    List {
+                    List { Group {
                         daySection(model.day, dues: dues[NoteTodo.today(model.day)] ?? [], header: false)
+                    }.listRowBackground(Theme.canvas)
                     }
                     .listStyle(.plain).canvasBackground()
                     .refreshable { model.reload() }
@@ -346,10 +347,11 @@ struct CalendarAgendaView: View {
             case .week:
                 PeriodHeader(title: weekTitle, onPrev: { model.shift(-1) }, onNext: { model.shift(1) }, onToday: { model.select(.now) })
                 Divider()
-                List {
+                List { Group {
                     ForEach(model.daysInRange, id: \.self) { d in
                         daySection(d, dues: dues[NoteTodo.today(d)] ?? [], header: true)
                     }
+                }.listRowBackground(Theme.canvas)
                 }
                 .listStyle(.plain).canvasBackground()
                 .refreshable { model.reload() }
@@ -360,8 +362,9 @@ struct CalendarAgendaView: View {
                           dots: { dayDots($0, hasDue: dues[NoteTodo.today($0)] != nil) },
                           onSelect: { model.select($0) })
                 Divider()
-                List {
+                List { Group {
                     daySection(model.day, dues: dues[NoteTodo.today(model.day)] ?? [], header: true)
+                }.listRowBackground(Theme.canvas)
                 }
                 .listStyle(.plain).canvasBackground()
                 .refreshable { model.reload() }

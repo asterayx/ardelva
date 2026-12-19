@@ -105,7 +105,7 @@ struct MeetingAgendaView: View {
                     }
                 }
             }
-        }
+        }.canvasBackground()
         .refreshable {
             load()
             await meetings.refresh()

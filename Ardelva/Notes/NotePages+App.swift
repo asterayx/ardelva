@@ -122,7 +122,7 @@ struct ChildPagesSheet: View {
                 } footer: {
                     Text(kids.isEmpty ? String(localized: "还没有子页面。子页面的属性里写着「上级: \"[[\(NotePaths.baseName(path))]]\"」，和放在哪个文件夹无关。") : String(localized: "父子关系由子页面属性里的「上级」决定，和放在哪个文件夹无关。"))
                 }
-            }
+            }.canvasBackground()
             .navigationTitle("子页面")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

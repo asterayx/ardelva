@@ -261,6 +261,8 @@ enum Typography {
 
     @MainActor
     static func applyAppearance() {
+        // UIKit 的控件（系统的日期选择、提示框、分享面板）跟窗口的 tintColor 走
+        UIWindow.appearance().tintColor = UIColor(Theme.action)
         let metrics = UIFontMetrics.default
         // 和系统一样：导航栏标题 17、大标题 34、按钮 17
         // （Mac 版按 baseSize 小一号）
