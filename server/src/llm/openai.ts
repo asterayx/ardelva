@@ -71,7 +71,7 @@ export class OpenAIClient implements LLMClient {
     let usage: LLMResult["usage"];
     const calls = new Map<number, { id: string; name: string; args: string }>();
     await readSSE(resp, (payload) => {
-      if (payload === "[DONE]") return;
+      if (payload === "[DONE]") return "done";
       let obj: any;
       try { obj = JSON.parse(payload); } catch { return; }
       if (obj.error) throw new LLMError(`API 错误：${obj.error.message ?? payload}`);

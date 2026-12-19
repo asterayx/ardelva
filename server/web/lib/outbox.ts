@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { API, type ChatMessage } from "./api";
 import { draftSlot } from "./drafts";
-import { useStore } from "./store";
+import { runClock, touchedSince, useStore } from "./store";
 import { sendAcked, sendFailed, sendStarted } from "./timing";
 
 type Entry = { localEvidence?: string; convId: string; message: ChatMessage; fresh: boolean; error?: string; sending?: boolean; waiting?: boolean };
@@ -103,7 +103,8 @@ async function sendEntry(entry: Entry, onAccepted?: (convId: string, messageId: 
   };
   sendStarted(convId);
   try {
-    const initialRun = useStore.getState().runs[convId];
+    // 运行状态可能从空变为运行中再回到空，不能只比前后值。
+    const since = runClock();
     const r = await API.send(convId, message, entry.localEvidence, (tail, run) => {
       const state = useStore.getState();
       const seen = new Map(state.messages[convId]?.map(m => [m.id, m]));
@@ -111,7 +112,7 @@ async function sendEntry(entry: Entry, onAccepted?: (convId: string, messageId: 
         const old = seen.get(m.id);
         if (!old || (m.noteEditFor && !old.noteEditFor) || (m.text.length > old.text.length && m.text.startsWith(old.text))) state.upsertMessage(convId, m);
       }
-      if (state.runs[convId] === initialRun) state.setRun(convId, run);
+      if (!touchedSince(convId, since)) state.setRun(convId, run);
     }, entry.sending === false, waitForTurn);
     if (!account.currentAccount()) return false;
     sendAcked(convId, !!r.queued);

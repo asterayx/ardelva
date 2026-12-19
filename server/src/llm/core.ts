@@ -176,7 +176,7 @@ export const HEADER_TIMEOUT = 180_000;
 export const STREAM_IDLE_TIMEOUT = 300_000;
 
 /// 读取 SSE 流，把每个 data: 行交给 handler。长时间收不到数据就放弃（连接卡住时不至于永远等下去）
-export async function readSSE(resp: Response, handle: (payload: string) => void, idleMs = STREAM_IDLE_TIMEOUT): Promise<void> {
+export async function readSSE(resp: Response, handle: (payload: string) => "done" | void, idleMs = STREAM_IDLE_TIMEOUT): Promise<void> {
   if (!resp.body) return;
   const reader = resp.body.pipeThrough(new TextDecoderStream()).getReader();
   const read = () => new Promise<ReadableStreamReadResult<string>>((resolve, reject) => {
@@ -197,7 +197,11 @@ export async function readSSE(resp: Response, handle: (payload: string) => void,
       buf = buf.slice(nl + 1);
       if (!line.startsWith("data:")) continue;
       const payload = line.slice(5).trim();
-      if (payload) handle(payload);
+      // 服务商发完结束标记后可能仍保持连接，此时不能让下一条消息一直排队。
+      if (payload && handle(payload) === "done") {
+        void reader.cancel().catch(() => undefined);
+        return;
+      }
     }
   }
   const last = buf.trim();

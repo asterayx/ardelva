@@ -66,9 +66,11 @@ let listTurn = 0;
 // 每个对话的任务状态最后一次单独更新（WebSocket 事件）是第几次。列表分页、重连快照是先取后用的，
 // 用的时候如果这个对话在取之后又更新过，就不用它盖
 let runTick = 0;
+// 握手快照涵盖所有对话，包括已经结束、未出现在快照里的任务。
+let snapshotTick = 0;
 const runTouched = new Map<string, number>();
 export const runClock = () => runTick;
-const touchedSince = (id: string, since: number) => (runTouched.get(id) ?? 0) > since;
+export const touchedSince = (id: string, since: number) => snapshotTick > since || (runTouched.get(id) ?? 0) > since;
 // 最近到的消息事件（新消息、改了的、删掉的）。对话详情也是先取后用的：取的时候服务器还没有、
 // 用之前 WebSocket 已经送到的消息，要在详情上面再放一遍，不然刚收到的回答会被旧的详情盖没。只留最近几百条
 const messageLog: { tick: number; convId: string; id: string; message: ChatMessage | null }[] = [];
@@ -195,13 +197,13 @@ export const useStore = create<State>((set, get) => ({
       // 任务状态也一样：这期间 WebSocket 单独更新过（比如已经结束）就不用详情里的旧状态。
       // 最后一次动它的如果是另一份（更早发出的）详情，不算：这一份比那一份新
       const touched = runTouched.get(id) ?? 0;
-      const stale = touched > asked && touched !== detailTouch.get(id);
+      const stale = snapshotTick > asked || (touched > asked && touched !== detailTouch.get(id));
       // 用了详情里的状态：它比这之前取的列表页、重连快照都新，记一笔，免得它们回头又盖上来
       if (!stale) { runTouched.set(id, ++runTick); detailTouch.set(id, runTick); }
       return { messages: { ...s.messages, [id]: [...kept, ...messages] }, runs: stale ? s.runs : { ...s.runs, [id]: r.run },
         more: { ...s.more, [id]: at > 0 ? !!s.more[id] : !!r.more } };
     });
-    get().upsertConversation(r.conversation);
+    get().upsertConversation(r.conversation, { run: get().runs[id] ?? null });
     return confirmed;
   },
 
@@ -263,6 +265,7 @@ export const useStore = create<State>((set, get) => ({
       const runs: Record<string, RunRecord | null> = {};
       for (const k of Object.keys(s.runs)) runs[k] = touchedSince(k, since) ? s.runs[k] : null;
       for (const r of list) if (!touchedSince(r.convId, since)) runs[r.convId] = r;
+      snapshotTick = ++runTick;
       return { runs, conversations: s.conversations.map((c) => ({ ...c, run: runs[c.id] ?? null })) };
     });
   },
