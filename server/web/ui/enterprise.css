@@ -88,12 +88,21 @@
 .library-nav .tree-row[aria-expanded=true]>.chev{transform:rotate(90deg)}
 .library-nav .notes-hit{max-width:100%;overflow-wrap:anywhere}
 .notes-home .library-tabs button{min-height:34px}
-/* Keep the selected library, shortcuts and tabs together while the tree scrolls. */
-.notes-scroll:has(> .notes-home .library-switcher) {scroll-padding-top:100px}
+/* The switcher is in the mobile header. Keep the tabs above the scrolling tree. */
+.notes-scroll:has(> .notes-home .library-switcher) {scroll-padding-top:54px}
 .notes-home .library-switcher {
   position:sticky; top:0; z-index:3; padding-block:6px; background:var(--bg);
 }
-.notes-home .library-switcher .library-tabs {margin:8px 0 0}
+.notes-home .library-switcher .library-tabs {margin:0}
+.topbar:has(.library-choice), .topbar.library-search-bar {gap:2px; padding-inline:8px}
+.topbar .library-choice select {border:0; background:transparent; padding-right:22px}
+.topbar .library-choice:has(select) > svg:last-child {right:3px}
+.topbar .library-choice > span {overflow:hidden; text-overflow:ellipsis}
+.topbar.library-search-bar .notes-search {flex:1; min-width:0; margin:0}
+.notes-home .tree-row:has(> .row-menu) {min-height:44px; -webkit-touch-callout:none; user-select:none; -webkit-user-select:none; -webkit-user-drag:none}
+.notes-home .tree-row > .row-menu > button.icon-btn:not(:focus-visible) {
+  position:absolute; width:1px; height:1px; min-width:0; min-height:0; padding:0; overflow:hidden; clip-path:inset(50%);
+}
 .library-choice {
   position:relative; min-width:0; display:flex; align-items:center; gap:8px;
   min-height:42px; font-size:var(--fs-xl); font-weight:600; color:var(--ink);

@@ -42,19 +42,26 @@ try{
  assert.equal(await side.locator(".personal-tree").count(),0);
  await page.setViewportSize({width:390,height:844});
  const home=page.locator(".notes-home");
- const picker=home.getByRole("combobox",{name:"选择知识库"});
- const shortcuts=home.locator(".kb-shortcut");
+ const picker=page.locator(".main .topbar").getByRole("combobox",{name:"选择知识库"});
+ const checkTemplates=async expected=>{
+   const bar=page.locator(".main .topbar");
+   await bar.getByRole("button",{name:"更多",exact:true}).click();
+   await bar.getByRole("button",{name:"模板",exact:true}).click();
+   await page.waitForURL(dev.base+expected);
+   await page.goBack();
+   await picker.waitFor();
+ };
  await picker.waitFor();
  assert.deepEqual(await picker.locator("option").allTextContents(),["个人知识库","企业知识库"]);
  assert.equal(await picker.inputValue(),org.id);
  await picker.selectOption("");
  assert.equal(await home.locator(".ent-nav").count(),0);
- assert.equal(await shortcuts.first().getAttribute("href"),"/templates");
+ await checkTemplates("/templates");
  await picker.selectOption(org.id);
  const common=home.getByText("全员空间",{exact:true});
  await common.waitFor();
  assert.equal(await home.locator(".home-tree").count(),0);
- assert.equal(await shortcuts.first().getAttribute("href"),"/spaces?org="+org.id+"&tab=templates");
+ await checkTemplates("/spaces?org="+org.id+"&tab=templates");
  assert.equal(await common.evaluate(b=>getComputedStyle(b.parentElement).borderTopWidth),"0px");
  await common.click();
  const tree=page.locator(".notes-home .ent-tree .library-children");
@@ -302,14 +309,14 @@ try{
      await scroll.evaluate((el,y)=>el.scrollTop=y,top);
      assert.ok(await scroll.evaluate((el,atEnd)=>{
        const tabs=el.querySelector(".library-tabs");
-       const heading=el.querySelector(".library-heading");
+       const heading=document.querySelector(".main .topbar");
        const visible=node=>{
          const r=node.getBoundingClientRect();
-         return r.left>=0 && r.right<=innerWidth && r.top>=el.getBoundingClientRect().top &&
+         return r.left>=0 && r.right<=innerWidth && r.top>=0 &&
            r.bottom<=el.getBoundingClientRect().bottom && node.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
        };
        return el.scrollWidth<=el.clientWidth && heading.getBoundingClientRect().bottom<=tabs.getBoundingClientRect().top &&
-         [...tabs.children,...heading.querySelectorAll("select,a")].every(visible) &&
+         [...tabs.children,...heading.querySelectorAll("select")].every(visible) &&
          (!atEnd || visible([...el.querySelectorAll(".ent-tree .with-overview > button.dir")].at(-1)));
      },top===10000),"Tabs, shortcuts and last space must remain reachable at "+width+"px, scroll "+top);
    }

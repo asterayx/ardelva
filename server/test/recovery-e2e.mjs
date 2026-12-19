@@ -90,20 +90,42 @@ try {
   await page.locator(".recent-doc").filter({ hasText: "离线编辑" }).waitFor();
   for (const width of [390, 320]) {
     await page.setViewportSize({ width, height: 844 });
-    await page.locator(".mtabs-label").first().waitFor();
-    assert.equal(await page.locator(".mtabs-label").count(), 4);
-    const shortcuts = page.locator(".notes-home .kb-shortcut");
-    await shortcuts.first().waitFor();
-    assert.deepEqual(await shortcuts.evaluateAll(links=>links.map(link=>[link.title,link.getAttribute("aria-label")])),
-      [["模板","模板"],["技能","技能"]]);
-    assert.ok(await shortcuts.evaluateAll(links=>links.every(link=>link.clientWidth>=36&&link.clientHeight>=36)));
+    await page.locator(".mtabs button").first().waitFor();
+    assert.equal(await page.locator(".mtabs button").count(), 4);
+    const bar = page.locator(".main .topbar");
+    await bar.locator(".library-choice").waitFor();
+    await bar.getByRole("button", {name:"更多", exact:true}).click();
+    for (const name of ["模板","技能"]) await bar.getByRole("button", {name, exact:true}).waitFor();
+    await page.keyboard.press("Escape");
+    await bar.getByRole("button", {name:"搜索", exact:true}).click();
+    const input = bar.locator("input");
+    assert.ok(await input.evaluate(el => document.activeElement === el));
+    await input.fill("离线");
+    await bar.getByText("取消").click();
+    await page.locator(".notes-home .library-tabs").waitFor();
+    const loose = page.locator(".notes-home").getByRole("button", {name:/未归档/});
+    if (await loose.getAttribute("aria-expanded") === "false") await loose.click();
+    const row = page.locator(".notes-home .tree-row").filter({hasText:"离线编辑"}).first();
+    await row.waitFor();
+    assert.ok((await row.locator(".row-menu > button").boundingBox()).width <= 1);
+    const down = {pointerType:"touch", isPrimary:true, clientX:80, clientY:200};
+    await row.dispatchEvent("pointerdown", down);
+    await row.dispatchEvent("pointermove", {...down, clientY:170});
+    await page.waitForTimeout(550);
+    assert.equal(await row.locator(".pop-menu").count(), 0);
+    await row.dispatchEvent("pointerdown", down);
+    await row.locator(".pop-menu").waitFor({timeout:2000});
+    await row.dispatchEvent("pointerup", down);
+    await row.dispatchEvent("click", {detail:1});
+    assert.ok(await row.locator(".pop-menu").isVisible());
+    await page.keyboard.press("Escape");
+    assert.ok(await row.evaluate(el => el === document.activeElement));
+    await page.mouse.move(0, 0);
+    if (process.env.WEB_SHOTS) await page.screenshot({path:process.env.WEB_SHOTS+"/library-"+width+".png"});
     await page.evaluate(() => document.fonts.ready);
-    const labels = await page.locator(".mtabs-label").evaluateAll(els => els.map(el => {
-      const s = getComputedStyle(el);
-      return { text: el.textContent, font: s.fontSize + "/" + s.lineHeight, client: [el.clientWidth, el.clientHeight], scroll: [el.scrollWidth, el.scrollHeight] };
-    }));
-    assert.ok(labels.every(l => l.scroll[0] <= l.client[0] && l.scroll[1] <= l.client[1]),
-      "Bottom tab labels are clipped at " + width + "px: " + JSON.stringify(labels));
+    assert.ok(await page.locator(".mtabs button").evaluateAll(buttons =>
+      buttons.every(b => b.clientWidth >= 44 && b.clientHeight >= 44 && b.scrollWidth <= b.clientWidth && b.scrollHeight <= b.clientHeight)
+    ), "Bottom tabs are too small or clipped at " + width + "px");
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   }
   await page.goto(dev.base + "/translate");

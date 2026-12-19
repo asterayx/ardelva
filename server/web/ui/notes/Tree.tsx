@@ -508,7 +508,37 @@ function TreeRow(p: TreeProps & { openDirs: Set<string>; toggle: (p: string) => 
   const active = !node.dir && node.note!.id === p.activeId;
   // 打开的笔记滚到看得见的地方
   useEffect(() => { if (active) rowRef.current?.scrollIntoView({ block: "nearest" }); }, [active]);
-  const keyboard = {
+  const hold = useRef<{timer: number; x: number; y: number} | null>(null);
+  const held = useRef(false);
+  function cancelHold() {
+    if (hold.current) window.clearTimeout(hold.current.timer);
+    hold.current = null;
+  }
+  useEffect(() => cancelHold, []);
+  const rowEvents = {
+    onPointerDown: (e: React.PointerEvent<HTMLDivElement>) => {
+      cancelHold();
+      held.current = false;
+      if (e.pointerType === "mouse" || !e.isPrimary || !e.currentTarget.closest(".notes-home") ||
+          (e.target as Element).closest(".row-menu")) return;
+      hold.current = { x: e.clientX, y: e.clientY, timer: window.setTimeout(() => {
+        held.current = true;
+        setMenu(true);
+      }, 500) };
+    },
+    onPointerMove: (e: React.PointerEvent) => {
+      const start = hold.current;
+      if (start && Math.hypot(start.x - e.clientX, start.y - e.clientY) > 10) cancelHold();
+    },
+    onPointerUp: cancelHold,
+    onPointerCancel: cancelHold,
+    onClickCapture: (e: React.MouseEvent) => {
+      if (held.current && e.detail && !(e.target as Element).closest(".row-menu")) {
+        held.current = false;
+        e.stopPropagation();
+        e.preventDefault();
+      }
+    },
     tabIndex: 0, role: "button", "aria-label": node.name,
     onKeyDown: (e: React.KeyboardEvent<HTMLDivElement>) => {
       if (e.target !== e.currentTarget) return;
@@ -524,7 +554,7 @@ function TreeRow(p: TreeProps & { openDirs: Set<string>; toggle: (p: string) => 
   if (node.dir) {
     return (
       <div>
-        <div ref={rowRef} data-tree-key={"dir/"+node.path.toLowerCase()} {...keyboard} className={`tree-row dir ${isOpen ? "open" : ""} ${over ? "drop" : ""}`} style={pad} draggable aria-expanded={isOpen}
+        <div ref={rowRef} data-tree-key={"dir/"+node.path.toLowerCase()} {...rowEvents} className={`tree-row dir ${isOpen ? "open" : ""} ${over ? "drop" : ""}`} style={pad} draggable aria-expanded={isOpen}
           onDragStart={(e) => e.dataTransfer.setData("application/x-note", `dir:${node.path}`)}
           onDragOver={(e) => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)}
           onDrop={(e) => { setOver(false); onDropTo(e, node.path, p.notes, treeActions.move); }}
@@ -560,7 +590,7 @@ function TreeRow(p: TreeProps & { openDirs: Set<string>; toggle: (p: string) => 
   const pinned = usePins.getState().isPinned({ kind: "note", id: n.id });
   const Icon = n.kind === "md" ? FileText : /\.(png|jpe?g|gif|webp|svg|heic)$/i.test(n.path) ? ImageIcon : Paperclip;
   return (
-    <div ref={rowRef} data-tree-key={n.id} {...keyboard} title={n.path} aria-current={active?"page":undefined} className={`tree-row ${active ? "active" : ""}`} style={pad} draggable
+    <div ref={rowRef} data-tree-key={n.id} {...rowEvents} title={n.path} aria-current={active?"page":undefined} className={`tree-row ${active ? "active" : ""}`} style={pad} draggable
       onDragStart={(e) => e.dataTransfer.setData("application/x-note", n.id)}
       onContextMenu={(e) => { e.preventDefault(); setMenu(true); }}
       onClick={() => p.onOpen(n)}>
@@ -636,7 +666,11 @@ export function RowMenu({ items, label, icon, ...ctl }: {
   // 文件树的一行右键时由外面打开
   const open = ctl.open ?? own, setOpen = ctl.setOpen ?? setOwn;
   const ref = useRef<HTMLDivElement>(null);
-  useEscape(() => { setOpen(false); ref.current?.querySelector("button")?.focus(); }, open);
+  useEscape(() => {
+    setOpen(false);
+    const row = ref.current?.closest<HTMLElement>(".notes-home .tree-row");
+    (row ?? ref.current?.querySelector("button"))?.focus({ preventScroll: true });
+  }, open);
   useEffect(() => {
     if (!open) return;
     ref.current?.querySelector<HTMLButtonElement>(".pop-menu button:enabled")?.focus({ preventScroll: true });

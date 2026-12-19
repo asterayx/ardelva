@@ -111,7 +111,7 @@ try {
     // Mobile shares the folder state opened on desktop.
     const folder = page.locator(".notes-home .library-folder > button").filter({hasText:"未归档"}).first();
     assert.equal(await folder.getAttribute("aria-expanded"), "true");
-    const hit = await page.locator(".notes-home .tree-row .row-menu button.icon-btn").first().boundingBox();
+    const hit = await page.locator(".notes-home .tree-row:has(.row-menu)").first().boundingBox();
     assert.ok(hit && Math.min(hit.width, hit.height) >= 40);
     await page.setViewportSize({width:1366,height:768});
   }

@@ -19,6 +19,32 @@ import { KnowledgeShortcuts } from "./KnowledgeShortcuts";
 
 const ReplicaStatus = lazy(()=>import("./ReplicaStatus"));
 
+export function LibraryChoice() {
+  const { orgs, org } = useLibrarySelection();
+  const local = !org && auth.localLibrary;
+  const replica = !org && auth.syncedLibrary;
+  const Source = local ? HardDrive : Cloud;
+  return (
+    <div className="library-choice">
+      {replica ? (
+        <Suspense fallback={<Cloud size={17} aria-hidden />}><ReplicaStatus indicator /></Suspense>
+      ) : <Source size={17} aria-label={local ? t("本机") : t("网络")} />}
+      {orgs.length ? (
+        <>
+          <select aria-label={t("选择知识库")} value={org?.id ?? ""}
+            onChange={e => chooseLibrary(e.target.value)}>
+            <option value="">{t("个人知识库")}</option>
+            {orgs.map(o => <option key={o.id} value={o.id}>
+              {orgs.length === 1 ? t("企业知识库") : o.name}
+            </option>)}
+          </select>
+          <ChevronDown size={16} aria-hidden />
+        </>
+      ) : <span>{t("个人知识库")}</span>}
+    </div>
+  );
+}
+
 export function LibraryNav({
   sidebar = false,
   activeId,
@@ -43,10 +69,9 @@ export function LibraryNav({
   ) : (
     <PersonalTags {...{ activeId, tag, onTag }} />
   );
-  const { orgs, org, loading, invited } = useLibrarySelection();
+  const { org, loading, invited } = useLibrarySelection();
   const local = !org && auth.localLibrary;
   const replica = !org && auth.syncedLibrary;
-  const Source = local ? HardDrive : Cloud;
   const overview = org ? "/spaces?org=" + org.id : "/spaces";
 
   useEffect(() => {
@@ -60,27 +85,11 @@ export function LibraryNav({
   return (
     <div ref={root} className={sidebar ? "side-kb library-nav" : "library-nav"}>
       <div className="library-switcher library-root">
-        <div data-tree-key="library" className="library-heading">
-          <div className="library-choice">
-            {replica ? (
-              <Suspense fallback={<Cloud size={17} aria-hidden />}><ReplicaStatus indicator /></Suspense>
-            ) : <Source size={17} aria-label={local ? t("本机") : t("网络")} />}
-            {orgs.length ? (
-              <>
-                <select aria-label={t("选择知识库")} value={org?.id ?? ""}
-                  onChange={e => chooseLibrary(e.target.value)}>
-                  <option value="">{t("个人知识库")}</option>
-                  {orgs.map(o => <option key={o.id} value={o.id}>
-                    {orgs.length === 1 ? t("企业知识库") : o.name}
-                  </option>)}
-                </select>
-                <ChevronDown size={16} aria-hidden />
-              </>
-            ) : <span>{t("个人知识库")}</span>}
-          </div>
+        {sidebar && <div data-tree-key="library" className="library-heading">
+          <LibraryChoice />
           {org && <Link className="folder-overview" href={overview} title={t("空间概览")} aria-label={t("空间概览")}><ArrowUpRight size={17}/></Link>}
           <KnowledgeShortcuts org={org?.id} />
-        </div>
+        </div>}
         {sidebar && (
           <label className="side-filter">
             <Search size={14} />
