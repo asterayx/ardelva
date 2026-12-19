@@ -212,6 +212,20 @@ try {
     try{
       await e.page.getByRole("button",{name:"新建",exact:true}).click({timeout:8000});
       await e.page.getByLabel("标题",{exact:true}).fill("离线评审",{timeout:5000});
+      // 手机宽度：开始日期和开始一行、结束日期和结束一行，输入框都在对话框里面
+      await e.page.getByRole("heading",{name:"新建日程",exact:true}).waitFor();
+      const layout=await e.page.evaluate(()=>{
+        const edge=document.querySelector(".modal").getBoundingClientRect().right;
+        return [...document.querySelectorAll(".cal-times .field")].map(f=>{
+          const r=f.querySelector("input").getBoundingClientRect();
+          return {label:f.querySelector("span").textContent,top:Math.round(r.top),inside:r.right<=edge+0.5&&r.width>60};
+        });
+      });
+      assert.deepEqual(layout.map(f=>f.label),["开始日期","开始","结束日期","结束"]);
+      assert.ok(layout.every(f=>f.inside),"日期、时间输入框撑出了对话框："+JSON.stringify(layout));
+      assert.equal(layout[0].top,layout[1].top);
+      assert.equal(layout[2].top,layout[3].top);
+      assert.ok(layout[2].top>layout[0].top);
       await e.page.getByRole("button",{name:"保存",exact:true}).click();
       await waitFor(()=>[...app.files.values()].some(x=>x.content.includes("title: 离线评审")),"没有写入日程");
       assert.equal(app.files.size,1);

@@ -238,7 +238,7 @@ struct NewPageSheet: View {
                 } footer: {
                     if !canCreate { Text("填上页面名字后才能新建。") }
                 }
-            }
+            }.canvasBackground()
             .navigationTitle("新建页面")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

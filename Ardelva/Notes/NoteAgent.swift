@@ -114,7 +114,7 @@ struct NoteAgentSheet: View {
                     Divider()
                     chat
                 }
-                .background(Color(.systemBackground))
+                .background(Theme.canvas)
             } else {
                 NavigationStack {
                     chat.toolbar {
@@ -270,7 +270,7 @@ struct NoteAgentSheet: View {
                     Text(o.1).appFont(.caption).lineLimit(1)
                         .padding(.horizontal, 10).padding(.vertical, 4)
                         .foregroundStyle(output == o.0 ? Theme.ink : Theme.secondaryInk)
-                        .background(output == o.0 ? Color(.systemBackground) : .clear, in: Capsule())
+                        .background(output == o.0 ? Theme.surface : .clear, in: Capsule())
                 }
                 .buttonStyle(.plain)
             }

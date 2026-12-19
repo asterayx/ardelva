@@ -723,7 +723,7 @@ struct CircleIcon: View {
     private var foreground: Color {
         switch style {
         case .prominent: return .white
-        case .ink: return Color(.systemBackground)
+        case .ink: return Theme.canvas
         case .quiet: return Theme.ink
         case .disabled: return Theme.tertiaryInk
         }
@@ -1358,7 +1358,7 @@ struct FileCard: View {
                         .iconFont(.xl, weight: .light)
                         .foregroundStyle(Theme.ink)
                         .frame(width: 40, height: 40)
-                        .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous))
+                        .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 0.5))
                     VStack(alignment: .leading, spacing: 2) {
                         Text(file.filename)

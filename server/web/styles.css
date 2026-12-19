@@ -1187,6 +1187,11 @@ table.plain tr.clickable:hover td { background: rgba(127, 120, 105, 0.05); }
 .cal-check { display: flex; align-items: center; gap: 6px; font-size: var(--fs-md); margin: 0 0 12px; cursor: pointer; }
 .cal-times { display: grid; grid-template-columns: 1.4fr 1fr 1fr; gap: 10px; }
 .cal-times:has(> :nth-child(2):last-child) { grid-template-columns: 1fr 1fr; }
+/* 四项（开始日期、开始、结束日期、结束）排成两行，日期和时间各对齐一列 */
+.cal-times:has(> :nth-child(4):last-child) { grid-template-columns: 1.4fr 1fr; }
+/* 日期、时间输入框在 iOS 上有自己的最小宽度，不收住会撑出对话框 */
+.cal-times .field { min-width: 0; }
+.cal-times .input { min-width: 0; width: 100%; max-width: 100%; box-sizing: border-box; }
 
 .cal-settings-box { padding: 16px; }
 .cal-settings-box .modal-actions { margin-top: 12px; }
@@ -1240,7 +1245,8 @@ table.plain tr.clickable:hover td { background: rgba(127, 120, 105, 0.05); }
   .cal-grid.week .cal-dayhead .dn { font-size: var(--fs-lg); width: 26px; height: 26px; line-height: 26px; }
   .cal-grid.week .cal-ev .m { display: none; }
   .cal-times { grid-template-columns: 1fr 1fr; }
-  .cal-times > :first-child:not(:only-child):not(:nth-last-child(2)) { grid-column: 1 / -1; }
+  /* 四项时两两一行：开始日期 | 开始，结束日期 | 结束；只有三项时第一项占一整行 */
+  .cal-times > :first-child:nth-last-child(3) { grid-column: 1 / -1; }
 }
 
 /* 笔记里的 ```calendar 日程块 */

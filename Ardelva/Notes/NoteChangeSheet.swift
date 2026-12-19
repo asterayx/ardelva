@@ -46,7 +46,7 @@ struct NoteDiffView: View {
             }
             .padding(6)
         }
-        .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: Theme.Radius.lg))
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.Radius.lg))
         .overlay(RoundedRectangle(cornerRadius: Theme.Radius.lg).stroke(Theme.hairline))
     }
 

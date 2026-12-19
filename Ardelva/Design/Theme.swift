@@ -150,6 +150,11 @@ extension View {
             .background(tone.opacity(0.1), in: RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous))
     }
 
+    /// 列表、表单的底：去掉系统的白 / 分组灰，换成页面底色。每个 List、Form 后面都加（DesignTokenTests 检查）
+    func canvasBackground() -> some View {
+        scrollContentBackground(.hidden).background(Theme.canvas)
+    }
+
     func cardBackground(radius: CGFloat = Theme.cornerRadius) -> some View {
         modifier(CardBackground(radius: radius))
     }

@@ -183,7 +183,7 @@ struct CustomToolEditView: View {
             } header: {
                 Text("参数").appFont(.footnote)
             }
-        }
+        }.canvasBackground()
         .navigationTitle(draft.name.isEmpty ? String(localized: "API 工具") : draft.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -262,7 +262,7 @@ struct MCPServerEditView: View {
                 Text("额外请求头（每行 Header: value）").appFont(.footnote)
             }
             }
-        }
+        }.canvasBackground()
         .navigationTitle(draft.isDefaultSearch ? String(localized: String.LocalizationValue(draft.name))
                          : draft.name.isEmpty ? String(localized: "MCP 服务器") : draft.name)
         .navigationBarTitleDisplayMode(.inline)

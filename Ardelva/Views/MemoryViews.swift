@@ -78,7 +78,7 @@ struct PageSuggestionEditView: View {
             } footer: {
                 Text("写入时会在后面注明日期和来源对话。").appFont(.footnote)
             }
-        }
+        }.canvasBackground()
         .navigationTitle("修改建议")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -244,7 +244,7 @@ struct MemorySettingsView: View {
                 Button("清空所有记忆", role: .destructive) { confirmWipe = .memories }
                 Button("清空资料索引", role: .destructive) { confirmWipe = .knowledge }
             }
-        }
+        }.canvasBackground()
         .navigationTitle("记忆设置")
         .confirmationDialog("确定清空吗？此操作无法撤销。", isPresented: Binding(get: { confirmWipe != nil }, set: { if !$0 { confirmWipe = nil } }),
                             titleVisibility: .visible, presenting: confirmWipe) { t in

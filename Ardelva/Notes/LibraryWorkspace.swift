@@ -257,7 +257,7 @@ struct LibraryRoomPane: View {
                 Button("知识库首页") { workspace.request = .home }
             }
         }
-        .listStyle(.plain)
+        .listStyle(.plain).canvasBackground()
         .navigationTitle(folder.isEmpty ? catalog.rooms.first(where: { $0.id == id })?.name ?? "" : NotePaths.fileName(folder))
         .onAppear { tts?.teamView(speechScope, visible: true) }
         .onDisappear { tts?.teamView(speechScope, visible: false) }

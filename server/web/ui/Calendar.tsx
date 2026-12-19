@@ -800,7 +800,7 @@ export function EventDialog({ value, setup, panel, onClose, onDone,beforeCreate 
   }
 
   return (
-    <Frame panel={panel} title={isNew ? t("新建事件") : t("编辑事件")} onClose={onClose} actions={<>
+    <Frame panel={panel} title={isNew ? t("新建日程") : t("编辑日程")} onClose={onClose} actions={<>
       <button className="btn ghost" onClick={isNew ? onClose : () => setEditing(false)} disabled={busy}>{t("取消")}</button>
       <button className="btn primary" onClick={save} disabled={busy}>{busy ? t("保存中…") : t("保存")}</button>
     </>}>
@@ -814,19 +814,19 @@ export function EventDialog({ value, setup, panel, onClose, onDone,beforeCreate 
         </div>
       ) : (
         <div className="cal-times">
-          <label className="field">{t("开始日期")}<input className="input" type="date" value={draft.date} onChange={e=>set({date:e.target.value,endDate:draft.date===draft.endDate?e.target.value:draft.endDate})}/></label>
-          <label className="field">{t("开始")}<input className="input" type="time" value={draft.start} onChange={e=>set({start:e.target.value})}/></label>
-          <label className="field">{t("结束日期")}<input className="input" type="date" value={draft.endDate} onChange={e=>set({endDate:e.target.value})}/></label>
-          <label className="field">{t("结束")}<input className="input" type="time" value={draft.end} onChange={e=>set({end:e.target.value})}/></label>
+          <label className="field"><span>{t("开始日期")}</span><input className="input" type="date" value={draft.date} onChange={e=>set({date:e.target.value,endDate:draft.date===draft.endDate?e.target.value:draft.endDate})}/></label>
+          <label className="field"><span>{t("开始")}</span><input className="input" type="time" value={draft.start} onChange={e=>set({start:e.target.value})}/></label>
+          <label className="field"><span>{t("结束日期")}</span><input className="input" type="date" value={draft.endDate} onChange={e=>set({endDate:e.target.value})}/></label>
+          <label className="field"><span>{t("结束")}</span><input className="input" type="time" value={draft.end} onChange={e=>set({end:e.target.value})}/></label>
         </div>
       )}
       {!draft.allDay&&<EventZones draft={draft} set={set}/>}
       {draft.calendar==="internal"&&<>
         {!setup.prefs.planAlerts&&<small>{t("推送提醒未开启，可在日历设置中开启")}</small>}
-        {!ev?.recurring&&<label className="field">{t("重复")}<select className="select" value={draft.rrule||""} onChange={e=>set({rrule:e.target.value})}>
+        {!ev?.recurring&&<label className="field"><span>{t("重复")}</span><select className="select" value={draft.rrule||""} onChange={e=>set({rrule:e.target.value})}>
           {["","FREQ=DAILY","FREQ=WEEKLY","FREQ=MONTHLY","FREQ=YEARLY","FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR"].map((rule,i)=><option key={rule} value={rule}>{t(["不重复","每天","每周","每月","每年","工作日"][i])}</option>)}
         </select></label>}
-        <label className="field">{t("提前提醒（分钟）")}<input className="input" type="number" min={0} max={10080} value={draft.reminder??""} onChange={e=>set({reminder:e.target.value===""?null:Number(e.target.value)})}/></label>
+        <label className="field"><span>{t("提前提醒（分钟）")}</span><input className="input" type="number" min={0} max={10080} value={draft.reminder??""} onChange={e=>set({reminder:e.target.value===""?null:Number(e.target.value)})}/></label>
       </>}
       {ev?.recurring && timeChanged && <p className="cal-hint">{t("改时间只会改这一次。")}</p>}
       <label className="field"><span>{t("地点")}</span><input className="input" value={draft.location} onChange={(e) => set({ location: e.target.value })} /></label>

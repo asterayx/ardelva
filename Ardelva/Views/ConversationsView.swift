@@ -175,7 +175,7 @@ struct ConversationsView: View {
                 }
                 }
             }
-            .listStyle(.plain)
+            .listStyle(.plain).canvasBackground()
             .confirmDeleteConversations($deleting)
             .phoneSearchable(text: $query, prompt: "搜标题、内容或笔记名", active: path.isEmpty)
             .overlay {

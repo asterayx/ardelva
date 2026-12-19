@@ -340,7 +340,7 @@ struct CalendarAgendaView: View {
                     List {
                         daySection(model.day, dues: dues[NoteTodo.today(model.day)] ?? [], header: false)
                     }
-                    .listStyle(.plain)
+                    .listStyle(.plain).canvasBackground()
                     .refreshable { model.reload() }
                 }
             case .week:
@@ -351,7 +351,7 @@ struct CalendarAgendaView: View {
                         daySection(d, dues: dues[NoteTodo.today(d)] ?? [], header: true)
                     }
                 }
-                .listStyle(.plain)
+                .listStyle(.plain).canvasBackground()
                 .refreshable { model.reload() }
             case .month:
                 PeriodHeader(title: model.day.formatted(.dateTime.year().month(.wide)),
@@ -363,7 +363,7 @@ struct CalendarAgendaView: View {
                 List {
                     daySection(model.day, dues: dues[NoteTodo.today(model.day)] ?? [], header: true)
                 }
-                .listStyle(.plain)
+                .listStyle(.plain).canvasBackground()
                 .refreshable { model.reload() }
             }
         }

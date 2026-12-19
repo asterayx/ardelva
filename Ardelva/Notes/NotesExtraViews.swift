@@ -315,7 +315,7 @@ struct PropertiesSheet: View {
                         }
                     } footer: { Text("tags、aliases 默认是列表，date、due 等默认是日期；点左边的图标可以改类型。左滑删除。") }
                 }
-            }
+            }.canvasBackground()
             .navigationTitle("属性")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -505,7 +505,7 @@ struct NoteSettingsSheet: View {
                 } header: { Text("回收站") } footer: {
                     Text("登录云端时，删掉的笔记、附件和文件夹先放进服务器的回收站，保留期内可以恢复（笔记列表右上角的 + 菜单 → 回收站）。")
                 }
-            }
+            }.canvasBackground()
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
             .navigationTitle("笔记设置")

@@ -756,7 +756,7 @@ private struct SidebarModeSwitch: View {
                         .background {
                             if on {
                                 RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous)
-                                    .fill(Color(uiColor: .systemBackground))
+                                    .fill(Theme.surface)
                                     .shadow(color: .black.opacity(0.08), radius: 1, y: 1)
                             }
                         }
@@ -1694,7 +1694,7 @@ struct PhoneMenuRoot: View {
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { barHeight = $0 }
                     }
                     .frame(width: geo.size.width, height: geo.size.height)
-                    .background(Color(.systemBackground).ignoresSafeArea())
+                    .background(Theme.canvas.ignoresSafeArea())
                     .clipShape(RoundedRectangle(cornerRadius: 28 * progress, style: .continuous))
                     .shadow(color: .black.opacity(0.18 * progress), radius: 16)
                     .disabled(open)
@@ -1934,7 +1934,7 @@ struct PhoneSearchField: View {
             }
             .padding(.horizontal, 18)
             .frame(height: 52)
-            .background(Capsule().fill(Color(.secondarySystemBackground)))
+            .background(Capsule().fill(Theme.card))
             .overlay(Capsule().strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.5))
             .contentShape(Capsule())
             .onTapGesture { focused = true }
@@ -1950,7 +1950,7 @@ struct PhoneSearchField: View {
         .padding(.top, 8)
         .padding(.bottom, 6)
         // 列表仍可滚过底部安全区，整块搜索区都要遮住背后的行。
-        .background(Color(.systemBackground), ignoresSafeAreaEdges: [])
+        .background(Theme.canvas, ignoresSafeAreaEdges: [])
     }
 }
 
@@ -2101,7 +2101,7 @@ private struct PhoneMainMenu: View {
             .scrollIndicators(.hidden)
         }
         .overlay(alignment: .bottom) { bottomBar }
-        .background(Color(.systemBackground))
+        .background(Theme.canvas)
         .sheet(isPresented: $showSearch) {
             QuickOpenSheet { p in showSearch = false; openNote(p) }
         }
@@ -2195,7 +2195,7 @@ private struct PhoneMainMenu: View {
             Label(String(localized: "新建（菜单）", defaultValue: "新建"), systemImage: "plus")
                 .appFont(.body, weight: .medium)
                 .padding(.horizontal, 22).frame(height: 52)
-                .foregroundStyle(Color(.systemBackground))
+                .foregroundStyle(Theme.canvas)
                 .background(Capsule().fill(Theme.ink))
         }
         .menuOrder(.fixed)
@@ -2238,12 +2238,12 @@ private struct PhoneMainMenu: View {
         .padding(.bottom, 8)
         // 按钮上方一小段渐隐；按钮这一条连同底部安全区是实底，列表不会从按钮下面漏出来
         .background(alignment: .top) {
-            LinearGradient(colors: [Color(.systemBackground).opacity(0), Color(.systemBackground)], startPoint: .top, endPoint: .bottom)
+            LinearGradient(colors: [Theme.canvas.opacity(0), Theme.canvas], startPoint: .top, endPoint: .bottom)
                 .frame(height: 44)
                 .offset(y: -44)
                 .allowsHitTesting(false)
         }
-        .background(Color(.systemBackground).ignoresSafeArea(edges: .bottom))
+        .background(Theme.canvas.ignoresSafeArea(edges: .bottom))
     }
 
     private func recentButton(title: String, icon: String, active: Bool, running: Bool, unread: Bool, action: @escaping () -> Void) -> some View {

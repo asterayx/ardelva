@@ -55,7 +55,7 @@ enum CalendarQueryRender {
         let title = single ? dayLabel(q.from) : "\(dayLabel(q.from)) – \(dayLabel(NoteCalendarQuery.addDays(q.to, -1)))"
         var lines = ["> " + String(localized: "**📅 日程** · \(title)"), ">"]
         if EKEventStore.authorizationStatus(for: .event) != .fullAccess {
-            lines.append("> " + String(localized: "没有日历权限：在「工具 → 日历」里允许访问后，这里会显示手机上的日程。"))
+            lines.append("> " + String(localized: "没有日历权限：在「设置 > Ardelva > 日历」里允许「完全访问」后，这里会显示手机上的日程。"))
         }
         if let start = NoteTodo.localDate(q.from), let end = NoteTodo.localDate(q.to) {
             let store = EventKitService.shared.store

@@ -89,7 +89,7 @@ struct SettingsView: View {
             if has(.general) { readingSections }
             if pane == nil { memorySection }
             if pane == .about { aboutSection }
-        }
+        }.canvasBackground()
         .navigationTitle(pane?.title ?? "设置")
         .onDisappear { store.save() }
     }
@@ -308,7 +308,7 @@ struct SettingsSplitView: View {
             }
             .id(shown)
         }
-        .background(Color(uiColor: .systemGroupedBackground))
+        .background(Theme.canvas)
         // Claude 的设置页字号比正文小一号
         .dynamicTypeSize(.small)
     }

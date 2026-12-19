@@ -126,7 +126,7 @@ struct CloudSettingsView: View {
                     Text("左滑可以让其他设备退出登录。").appFont(.footnote)
                 }
             }
-        }
+        }.canvasBackground()
         .navigationTitle(gate ? String(localized: "登录 Ardelva") : String(localized: "服务器与账号"))
         .onAppear {
             url = CloudAccount.loginAddress(store.settings.cloudURL)
@@ -225,7 +225,7 @@ struct CloudSettingsView: View {
             await refresh()
             show(String(localized: "令牌有效"), ok: true)
         } catch {
-            show(String(localized: "令牌无效：\(error.localizedDescription)"), ok: false)
+            show(String(localized: "登录失败：\(error.localizedDescription)"), ok: false)
         }
     }
 

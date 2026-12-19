@@ -78,7 +78,7 @@
 "待定" = "Maybe";
 "未回复" = "Not replied";
 "**📅 日程** · %@" = "**📅 Events** · %@";
-"没有日历权限：在「工具 → 日历」里允许访问后，这里会显示手机上的日程。" = "No calendar access. Allow access in Tools → Calendar to see your phone's events here.";
+"没有日历权限：在「设置 > Ardelva > 日历」里允许「完全访问」后，这里会显示手机上的日程。" = "No calendar access. Allow “Full Access” in Settings > Ardelva > Calendars to see your phone's events here.";
 "全天" = "All day";
 "（无标题）" = "(Untitled)";
 "邀请：%@" = "Invitation: %@";

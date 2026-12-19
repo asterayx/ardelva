@@ -91,7 +91,7 @@ struct PlanView: View {
                 case .todo, .mail: TodosView(path: $path, mail: tab == .mail).id(tab)
                 }
             }
-            .background(Color(uiColor: .systemGroupedBackground))
+            .background(Theme.canvas)
             // 没单独设字体的文字（待办、日程行等）用和别的页面一样的正文字体字号，不用系统默认的大一号
             .appFont(.body)
             #if targetEnvironment(macCatalyst)
@@ -128,7 +128,7 @@ private struct TodayWideView: View {
                 MeetingAgendaView(path: $path, showTodos: true)
             }
         }
-        .background(Color(uiColor: .systemGroupedBackground))
+        .background(Theme.canvas)
         .planTitle("今天")
     }
 
@@ -140,10 +140,10 @@ private struct TodayWideView: View {
                 List(selection: $selection) {
                     TodoSections(path: $path, only: [.overdue, .today, .tomorrow])
                 }
-                .listStyle(.insetGrouped)
+                .listStyle(.insetGrouped).canvasBackground()
                 .modifier(TaskKeys(selection: $selection, path: $path))
             }
-            .background(Color(uiColor: .systemGroupedBackground))
+            .background(Theme.canvas)
             .frame(minWidth: 320, idealWidth: 400, maxWidth: 440)
     }
 }

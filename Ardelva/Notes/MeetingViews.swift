@@ -277,7 +277,7 @@ struct MeetingBar: View {
             }
         }
         .padding(.horizontal, 14).padding(.vertical, 8)
-        .background(mine ? Theme.danger.opacity(0.06) : Color(.secondarySystemBackground))
+        .background(mine ? Theme.danger.opacity(0.06) : Theme.card)
         .overlay(alignment: .bottom) { Divider() }
         .task(id: "\(meeting.id)-\(MeetingStore.shared.version)-\(uploader.pending)") { await refreshStats() }
         .task(id: mine) {

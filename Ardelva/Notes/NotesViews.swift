@@ -230,7 +230,7 @@ struct NotesFolderView: View {
                 browsingRows
             }
         }
-        .listStyle(.plain)
+        .listStyle(.plain).canvasBackground()
         .environment(\.compactLibraryPath, $path)
         .overlay {
             if workspace == nil && folder.isEmpty && notes.items.isEmpty && query.isEmpty && cloud.api == nil {
@@ -2380,7 +2380,7 @@ struct SaveToNoteSheet: View {
                         Label(f.filename, systemImage: "paperclip").appFont(.footnote).foregroundStyle(Theme.secondaryInk)
                     }
                 } header: { Text("内容预览") } footer: { if let clip { Text(clip.label) } }
-            }
+            }.canvasBackground()
             .navigationTitle(clip == nil ? String(localized: "存为笔记") : String(localized: "存到笔记"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -2482,7 +2482,7 @@ struct OutlineSheet: View {
                     }
                 }
             }
-            .listStyle(.plain)
+            .listStyle(.plain).canvasBackground()
             .navigationTitle("大纲")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
@@ -2573,7 +2573,7 @@ struct QuickOpenSheet: View {
                     Button { create(q) } label: { Label("新建「\(q)」", systemImage: "square.and.pencil") }
                 }
             }
-            .listStyle(.plain)
+            .listStyle(.plain).canvasBackground()
             .safeAreaInset(edge: .top) {
                 TextField("查找或新建笔记…", text: $query)
                     .textFieldStyle(.roundedBorder)
@@ -2681,7 +2681,7 @@ struct ConflictCopiesBar: View {
                                 }
                             }
                             .appFont(.footnote).frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(8).background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: Theme.Radius.md))
+                            .padding(8).background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.Radius.md))
                         }
                     }
                 }

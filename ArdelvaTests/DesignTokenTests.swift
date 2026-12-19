@@ -78,6 +78,15 @@ final class DesignTokenTests: XCTestCase {
         XCTAssertEqual(bad, [], "原生和网页的颜色要一样（Ardelva/Design/Theme.swift 和 server/web/styles.css）")
     }
 
+    func testAccentColorIsTheActionColor() throws {
+        // 系统控件（导航栏按钮、链接样式的按钮、开关）用的全局强调色是资源里的 AccentColor，要和 Theme.action 一样
+        let json = try read("Ardelva/Assets.xcassets/AccentColor.colorset/Contents.json")
+        let found = try matches(#""red" : "0x([0-9A-Fa-f]{2})", "green" : "0x([0-9A-Fa-f]{2})", "blue" : "0x([0-9A-Fa-f]{2})""#, in: json)
+            .map { "#" + ($0[1] + $0[2] + $0[3]).lowercased() }
+        let action = try XCTUnwrap(try nativeColors()["action"])
+        XCTAssertEqual(found, [action.light, action.dark], "AccentColor（浅色、深色）和 Theme.action 一样")
+    }
+
     func testRadiusScaleMatchesTheWeb() throws {
         let web = try webVariables(dark: false)
         let theme = try read("Ardelva/Design/Theme.swift")
@@ -101,6 +110,14 @@ final class DesignTokenTests: XCTestCase {
         let system = try offenders(#"(?:Color\.|[(,:?] ?\.)(?:red|green|orange|blue|yellow|purple|pink|teal|indigo|mint|cyan)\b(?!:)"#)
             .filter { line in !skip.contains { line.hasPrefix($0) } }
         XCTAssertEqual(system, [], "出错、完成、提醒用 Theme.danger / .ok / .warn，强调用 Theme.action，不直接用系统的红绿橙蓝")
+    }
+
+    func testBackgroundsComeFromTheTheme() throws {
+        // 系统的底色（白、分组灰，深色下是纯黑）和网页的暖白 / 深青不是一套：页面底用 Theme.canvas，浮起来的面用 Theme.surface，卡片用 Theme.card
+        let bad = try offenders(#"Color\((?:uiColor: )?\.(?:system|secondarySystem|tertiarySystem)(?:Grouped)?Background\)"#)
+        XCTAssertEqual(bad, [], "底色用 Theme.canvas / .surface / .card")
+        let lists = try offenders(#"\.listStyle\(\.(?:plain|insetGrouped)\)(?!\.canvasBackground\(\))"#)
+        XCTAssertEqual(lists, [], "List 的 .listStyle(…) 后面接 .canvasBackground()")
     }
 
     func testTextUsesTheAppFont() throws {
