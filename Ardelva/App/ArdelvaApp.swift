@@ -285,6 +285,8 @@ struct SignInGate: View {
             CloudSettingsView(gate: true)
                 .frame(maxWidth: 640)
                 .frame(maxWidth: .infinity)
+                // 宽窗口（Mac、iPad）里表单两边也是页面底色，不露出系统的灰底
+                .background(Theme.canvas.ignoresSafeArea())
         }
         .appFont(.body)
         .onChange(of: scenePhase, initial: true) { cloud.scenePhaseChanged(scenePhase) }
