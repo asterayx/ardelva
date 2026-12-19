@@ -95,6 +95,12 @@ function safeError(error: string | null, status: number): string | null {
   return error === "AbortError" || error === "TimeoutError" ? error : "RequestFailed";
 }
 
+// SSE 的协议结束标记可能早于 HTTP EOF。先完成计量，再释放流，避免把成功响应记成取消。
+const streamFinishes = new WeakMap<Response, () => void>();
+export function finishApiStream(response: Response) {
+  streamFinishes.get(response)?.();
+}
+
 let installed = false;
 
 /// 包装全局 fetch（每个 isolate 一次）。不在任何用户对象里（比如 Worker 入口）的请求不记录
@@ -151,6 +157,7 @@ export function installApiTracking() {
       cancel(reason: unknown) { finish(reason ?? "已取消"); },
     } as Transformer<Uint8Array, Uint8Array>);
     const wrapped = new Response(resp.body.pipeThrough(counter), { status: resp.status, statusText: resp.statusText, headers: resp.headers });
+    if (label?.defer) streamFinishes.set(wrapped, finish);
     // 网页提取等要用跳转后的最终地址
     Object.defineProperty(wrapped, "url", { value: resp.url });
     Object.defineProperty(wrapped, "redirected", { value: resp.redirected });
