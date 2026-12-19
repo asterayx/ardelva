@@ -1,5 +1,6 @@
 import type { ChatMessage, Provider, RunRecord, ToolCall } from "../types";
 import { parseHeaderLines } from "../tool";
+import { finishApiStream } from "../apilog";
 import { NetGuardError, safeFetch } from "../netguard";
 
 export interface LLMToolSpec { name: string; description: string; schema: Record<string, unknown> }
@@ -199,6 +200,7 @@ export async function readSSE(resp: Response, handle: (payload: string) => "done
       const payload = line.slice(5).trim();
       // 服务商发完结束标记后可能仍保持连接，此时不能让下一条消息一直排队。
       if (payload && handle(payload) === "done") {
+        finishApiStream(resp);
         void reader.cancel().catch(() => undefined);
         return;
       }
