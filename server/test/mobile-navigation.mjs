@@ -20,6 +20,11 @@ try {
   const keys = page.locator(".settings-tabs").getByRole("tab");
   await keys.first().waitFor();
   assert.equal(await keys.count(),12);
+  const chatPreview = page.getByRole("checkbox", { name: "聊天语音输入时显示实时灰字" });
+  assert.equal(await chatPreview.isChecked(), false);
+  await chatPreview.check();
+  assert.equal(await page.evaluate(() => localStorage.getItem("ardelva.chatLivePreview")), "true");
+  await chatPreview.uncheck();
   assert.equal(await admin.isVisible(),false);
   await keys.first().press("ArrowDown");
   await page.locator("#settings-calendar").waitFor();
@@ -77,8 +82,14 @@ try {
     ["/chats","助理"], ["/chat","助理"], ["/translate","知识库"], ["/memory"], ["/tasks"], ["/stats"],
     ["/plan","计划"], ["/plan/calendar","计划"], ["/plan/todo","计划"], ["/settings"], ["/org/"+org.id],
   ];
+  let inspirationUrl;
   for (const [path,active] of pages) {
     await page.goto(dev.base + path);
+    if (path === "/translate") {
+      await page.waitForURL(/\/notes\/[^/]+$/);
+      inspirationUrl = page.url();
+      await page.getByRole("button", { name:"翻译", exact:true }).first().waitFor();
+    }
     await page.locator(".main .topbar:visible, .main .convs-head:visible").first().waitFor();
     await page.evaluate(() => document.fonts.ready);
     assert.deepEqual(await tabs.locator(".mtabs-label").allTextContents(),["知识库","助理","计划","今日手帐"],path);
@@ -91,8 +102,11 @@ try {
     console.log("Checked",path);
   }
   await tabs.getByLabel("知识库").click();
-  await page.waitForURL(dev.base+"/skills");
+  // 旧翻译链接打开的灵感是最后一次访问的知识库页面。
+  assert.ok(inspirationUrl);
+  await page.waitForURL(inspirationUrl);
   await tabs.getByLabel("今日手帐").click();
+  await page.waitForURL(url => url.href !== inspirationUrl && /^\/notes\/[^/]+$/.test(url.pathname));
   await page.locator(".path-title").waitFor();
   assert.equal(await tabs.locator(".on").getAttribute("aria-label"),"今日手帐");
   await page.locator(".path-title").click();
