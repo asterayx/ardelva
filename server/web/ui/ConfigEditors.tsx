@@ -417,10 +417,11 @@ function ServicesSection({ state, apply, organization, initialCategory }: { init
 
   return (
     <div className="section">
-      <div className="section-head"><h2>{t("外部服务")}</h2>{!state.org?.restricted && !(organization && (cat === "tts" || (state.internalAI?.length === 0 && ["embedding","rerank"].includes(cat)))) && <button className="btn sm" onClick={() => setPicking(true)}><Plus size={14} />{t("添加")}</button>}</div>
+      <div className="section-head"><h2>{t("外部服务")}</h2>{!state.org?.restricted && !(organization && ((cat === "tts" && !state.managedPersonal) || (state.internalAI?.length === 0 && ["embedding","rerank"].includes(cat)))) && <button className="btn sm" onClick={() => setPicking(true)}><Plus size={14} />{t("添加")}</button>}</div>
       <div className="tabs" style={{ flexWrap: "wrap", rowGap: 0 }}>
-        {categories.filter(c => !organization || c.id !== "tts" || config.services.some(s => kindCategory[s.kind] === "tts")).map((c) => <button key={c.id} className={cat === c.id ? "on" : ""} onClick={() => setCat(c.id)}>{c.title}</button>)}
+        {categories.filter(c => !organization || state.managedPersonal || c.id !== "tts" || config.services.some(s => kindCategory[s.kind] === "tts")).map((c) => <button key={c.id} className={cat === c.id ? "on" : ""} onClick={() => setCat(c.id)}>{c.title}</button>)}
       </div>
+      {organization && state.managedPersonal && cat === "tts" && <p className="hint">{t("组织提供的朗读服务仅供成员在个人库使用。")}</p>}
       <div className="list">
         {cat === "search" && list.length > 0 && <div className="row">
           <button className={`radio${!active ? " on" : ""}`} aria-label={t("恢复自动选择")}

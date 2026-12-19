@@ -34,7 +34,7 @@
 | `ORG_CREATE=allowlist` | 只有 `ORG_CREATORS` 中的用户 ID 可创建组织。为空则无人可建。已有成员与受邀者仍可加入 |
 | `ORG_CREATORS` | 逗号分隔的实际用户 ID，取自登录后的 `/api/me`。在 Cloudflare 用 Secret 保存，不填邮箱、访问令牌或客户端提交的身份 |
 | `ORG_CREATE=off` 或 `anyone` | 禁止新建或允许所有登录用户新建。不会删除已有组织 |
-| `ORG_SERVICE_MODE=separate` | 团队助理只使用当前组织的模型和密钥。个人不会因加入组织而失去内置服务，团队也不能借用个人服务 |
+| `ORG_SERVICE_MODE=separate` | 个人与组织配置分开保存。组织库按组织策略选择服务，新建和升级时未设置策略的组织默认允许个人 API、个人优先。资料可能发送给成员的服务商，详见[升级说明](../server/selfhost/README.md) |
 | `ORG_SERVICE_MODE=managed` | 延续企业受管配置。组织可限制私人对话中的服务。在多个受管组织中执行较严格的限制 |
 | `DEFAULT_ORG` 和 `DEFAULT_ORG_OWNER` | 仅适合要求所有登录用户加入同一组织的部署。未显式指定模式且有默认组织时保留 managed 行为。共用云端不要设置默认组织 |
 | `TEAM_SPACES=off` | 暂停空间读写，保留空间数据、个人功能和组织管理。恢复为 on 后再查验。此项不撤销独立的分享链接或邀请 |

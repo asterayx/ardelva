@@ -1,3 +1,4 @@
+import { prioritizeParallel } from "../src/tools/parallel";
 import { readFileSync } from "node:fs";
 import { readWebPage } from "../src/tools/web";
 import { MCPClient } from "../src/tools/mcp";
@@ -687,4 +688,24 @@ test("automatic search preserves unrelated defaults and explicitly selectable Ex
   config.services.shift();
   assert.match((await run("Exa")).text,/Exa/);
   await assert.rejects(run(),/429/);
+});
+
+test("Parallel first keeps both explicit Exa variants and their approval checks", async () => {
+  for (const name of ["Exa__web_search_exa", "search_web"]) {
+    const calls:string[]=[];
+    const parallel:AgentToolDef={name:"Parallel__web_search",schema:{},description:"",where:"server",
+      run:async()=>{calls.push("Parallel");throw new ToolError("429")}};
+    const exa:AgentToolDef={...parallel,name,needsApproval:()=>true,
+      run:async()=>{calls.push("Exa");return {text:"result"}}};
+    const list=[exa,parallel];
+    prioritizeParallel(list,parallel,exa);
+    assert.deepEqual(list.map(t=>t.name),[parallel.name,name]);
+    const context=ctx(configWith({}));
+    await assert.rejects(list[0].run!({},context),/429/);
+    assert.deepEqual(calls,["Parallel"]);
+    assert.equal(list[1].needsApproval?.({}),true);
+    assert.match(list[1].description,/明确选择 Exa/);
+    await list[1].run!({},context);
+    assert.deepEqual(calls,["Parallel","Exa"]);
+  }
 });

@@ -93,10 +93,13 @@ final class ShareModel {
                 if let u = loaded.url {
                     let svc = cfg?.activeService(.extract)
                     if let svc, svc.kind != .localExtract, u.pathExtension.lowercased() != "pdf" {
-                        pageText = try await ServerAssist.required().extractSharedPage(u, serviceID: svc.id)
-                    } else {
+                        pageText = try? await ServerAssist.required().extractSharedPage(u, serviceID: svc.id)
+                    }
+                    try Task.checkCancellation()
+                    if pageText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
                         pageText = try? await WebExtractClient.local(u).content
                     }
+                    try Task.checkCancellation()
                 }
                 let onDelta: (String) async -> Void = { t in await MainActor.run { self.answer += t } }
                 if action == .translate {

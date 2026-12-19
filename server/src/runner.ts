@@ -1,3 +1,4 @@
+import { prioritizeParallel } from "./tools/parallel";
 import { isChatUpload, uploadKey } from "./attach/keys";
 import type { SandboxHandle } from "./tools/sandbox";
 import { providerHeaders, stepRetryable } from "./llm/core";
@@ -1056,16 +1057,10 @@ export class Runner {
         if (i >= 0) { list.splice(i, 1); names.delete("search_web"); }
       }
       const primary = tools.find((t) => defaults.has(t) && t.name === "Parallel__web_search");
-      const backup = exaKey ? list.find((t) => t.name === "search_web")
-        : tools.find((t) => defaults.has(t) && t.name === "Exa__web_search_exa");
-      if (primary && backup && !names.has(primary.name)) {
-        // Keep a separately approved fallback visible for explicit use only.
-        if (!backup.needsApproval?.({}) && !backup.sideEffect) {
-          if (exaKey) list.splice(list.indexOf(backup), 1);
-          else tools.splice(tools.indexOf(backup), 1);
-        }
-      }
+      const exa = exaKey ? list.find(t => t.name === "search_web")
+        : tools.find(t => defaults.has(t) && t.name === "Exa__web_search_exa");
       for (const t of tools) if (!names.has(t.name)) { list.push(t); names.add(t.name); }
+      if (primary && exa) prioritizeParallel(list, primary, exa);
     }
     if (sessions !== this.mcpSessions) throw new Error("配置已变更，请重试");
     this.toolCache.set(convId, { tools: list, at: Date.now() });

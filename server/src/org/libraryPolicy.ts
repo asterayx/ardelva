@@ -23,13 +23,14 @@ function internal(env: Policy, base: string): boolean {
   return internalBases(env)?.includes(base.replace(/\/+$/, "")) ?? true;
 }
 
-export function orgAllows(env: Policy, collection: string, item: object): boolean {
+// Only the managed personal settings overlay can include organization-provided TTS.
+export function orgAllows(env: Policy, collection: string, item: object, managedPersonal = false): boolean {
   if (!item || typeof item !== "object") return false;
   const base = "baseURL" in item && typeof item.baseURL === "string" ? item.baseURL : "";
   if (collection === "providers") return "format" in item && (item.format === "openai" || item.format === "anthropic") && internal(env, base);
   if (collection !== "services") return true;
   switch ("kind" in item ? item.kind : undefined) {
-    case "appleTTS": case "openaiTTS": return false;
+    case "appleTTS": case "openaiTTS": return managedPersonal;
     case "deepgram": return internal(env, "https://api.deepgram.com/v1");
     case "openaiTranscription": case "openaiEmbedding": case "rerankAPI":
       return internal(env, base);
@@ -41,8 +42,8 @@ export function orgAllows(env: Policy, collection: string, item: object): boolea
   }
 }
 
-export function orgRuntimeConfig(env: Policy, raw: OrgConfig): OrgConfig {
+export function orgRuntimeConfig(env: Policy, raw: OrgConfig, managedPersonal = false): OrgConfig {
   const providers = raw.providers.filter(p => orgAllows(env,"providers",p));
-  const services = raw.services.filter(s => orgAllows(env,"services",s));
+  const services = raw.services.filter(s => orgAllows(env,"services",s,managedPersonal));
   return { ...raw, providers, services };
 }

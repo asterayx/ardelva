@@ -7,7 +7,7 @@ const general: Record<string, string> = {
   "无效的向量数据": "Invalid embedding data",
   "关联服务密钥不可用": "The linked service key is unavailable",
   "模型配置已更改，请重新发送":"Model settings changed. Send your message again.",
-  "此服务仅限个人库":"This service is available only in personal libraries",
+  "对话已失效，或服务配置、访问范围已变更。请新建对话，旧记录不会发送给新服务。":"This conversation expired, or the service or access scope changed. Start a new conversation. Previous messages will not be sent to a new service.",
   "组织库不允许使用此服务，请检查部署限制和服务类型":"This service is unavailable in organization libraries. Check deployment restrictions and service type.",
   "组织服务不可用":"Organization service unavailable",
   "请填写 ElevenLabs Voice ID":"Enter an ElevenLabs voice ID",

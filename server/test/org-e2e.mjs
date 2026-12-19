@@ -73,6 +73,11 @@ const llm = http.createServer((req, res) => {
       res.writeHead(200, { "content-type": "application/json" });
       return res.end(JSON.stringify({ data: [{ id: "alpha" }, { id: "alpha" }, { id: "<html>" }, { id: "beta" }] }));
     }
+    if (req.url === "/v1/audio/speech") {
+      assert.equal(req.headers.authorization,"Bearer managed-voice");
+      res.writeHead(200,{"content-type":"audio/mpeg"});
+      return res.end("managed audio");
+    }
     llmAuth.push(req.headers.authorization ?? "");
     const j = JSON.parse(body || "{}");
     if (!j.stream) {
@@ -274,7 +279,7 @@ async function cloudRound() {
   const PID = uuid();
   for (const [coll,item] of [
     ["providers",{...provider(PID,"external"),baseURL:"https://api.mistral.ai/v1"}],
-    ...["appleTTS","openaiTTS","openaiEmbedding","rerankAPI","openaiTranscription","deepgram"].map(kind =>
+    ...["openaiEmbedding","rerankAPI","openaiTranscription","deepgram"].map(kind =>
       ["services",{id:uuid(),kind,baseURL:"https://api.elevenlabs.io/v1"}]),
   ]) {
     assert.equal((await alice.no("POST", O+"/config/ops",{baseRev:0,ops:[{op:"put",coll,item}]})).status,403);
@@ -456,7 +461,16 @@ async function selfhostRound() {
   // 组织配置一个模型：新成员登录后直接用它，个人默认的外部服务不出现
   const PID = uuid();
   await tester.ok("POST", `${O}/config/ops`, { baseRev: 0, ops: [{ op: "put", coll: "providers", item: provider(PID, "内部模型") }, { op: "select", providerID: PID }], secrets: { [`provider.${PID}`]: "internal-key" } });
-  const cold = await tokenUser("cold", "cold-config").ok("GET", "/config");
+  const voice = uuid();
+  await tester.ok("POST", O+"/config/ops", {baseRev:1,ops:[
+    {op:"put",coll:"services",item:{kind:"openaiTTS",id:voice,name:"Managed voice",model:"tts",baseURL:provider(PID,"").baseURL,extraHeaders:""}},
+    {op:"active",category:"tts",serviceID:voice}
+  ],secrets:{["service."+voice]:"managed-voice"}});
+  const member=tokenUser("cold", "cold-config");
+  const cold = await member.ok("GET", "/config");
+  assert.ok(cold.config.services.some(s=>s.id===voice && s.managedBy?.id===info.id));
+  assert.ok(!JSON.stringify(cold).includes("managed-voice"));
+  assert.equal(await member.ok("POST","/tts",{serviceId:voice,text:"个人库朗读"}),"managed audio");
   assert.equal(cold.org.restricted, true);
   assert.deepEqual(cold.config.providers.map(p => p.id), [PID]);
   const first = tokenUser("first", "cold-run");
@@ -527,6 +541,10 @@ async function separateRound() {
     await alice.ok("POST", path + "/access", { version: 1, subject: "*", role: "editor" });
     const chat = await alice.ok("POST", path + "/create", { kind: "chat", title: "chat" });
     const ask = path + "/ask/" + chat.id;
+    for (const kind of ["openaiTTS","appleTTS"]) {
+      const item={id:uuid(),kind,name:"voice"};
+      assert.equal((await alice.no("POST",O+"/config/ops",{baseRev:0,ops:[{op:"put",coll:"services",item}]})).status,403);
+    }
     await bob.ok("POST",ask,{text:"personal by default"});
     assert.equal(llmAuth.pop(),"Bearer personal");
     await alice.ok("PUT", O+"/policies",{teamApiPriority:"organization"});

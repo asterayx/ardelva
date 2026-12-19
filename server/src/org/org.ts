@@ -155,8 +155,8 @@ export class Org extends DurableObject<Env> {
     };
   }
 
-  private config(): OrgConfig {
-    return orgRuntimeConfig(this.env, this.storedConfig());
+  private config(managedPersonal = false): OrgConfig {
+    return orgRuntimeConfig(this.env, this.storedConfig(), managedPersonal && managedServices(this.env));
   }
 
   // Retain blocked legacy entries for explicit removal and key cleanup.
@@ -561,7 +561,7 @@ export class Org extends DurableObject<Env> {
           teamPersonalApi: demo || (managedServices(this.env) && policy.membersOwnProviders === "off") ? "off" : policy.teamPersonalApi,
           teamApiPriority: policy.teamApiPriority,
           ownProviders: demo ? true : policy.membersOwnProviders === "on", invitePolicy: demo ? "admins" : policy.invite,
-          config: demo ? {...this.config(),mcpServers:[],customTools:[]} : this.config(), configRev: Number(this.kv("configRev") ?? 0),
+          config: demo ? {...this.config(),mcpServers:[],customTools:[]} : this.config(b.managedPersonal === true), configRev: Number(this.kv("configRev") ?? 0),
           secretKeys: this.sql.exec<{ key: string }>("SELECT key FROM secrets ORDER BY key").toArray().map((r) => r.key),
         };
         if (demo) entry.secretKeys = entry.secretKeys.filter(k => /^(provider|service)\./.test(k));
@@ -583,7 +583,7 @@ export class Org extends DurableObject<Env> {
         };
         checkAccess();
         if (typeof b.key !== "string" || !SECRET_KEY.test(b.key)) return fail("组织密钥无效");
-        const allowed = this.config();
+        const allowed = this.config(b.managedPersonal === true && !this.demoMember(b));
         if (!collections.some(c => allowed[c].some(item => secretPrefix[c]+"."+item.id === b.key)))
           return fail("组织服务不可用",403);
         const value = await this.readSecret(b.key);
@@ -1122,10 +1122,12 @@ export class Org extends DurableObject<Env> {
 
     // 组织配置：模型服务商、外部服务、工具、MCP（和个人配置一样的编辑方式；密钥只写不读）
     if (seg[0] === "config") {
+      const managedPersonal = managedServices(this.env);
       const state = () => ({
+        managedPersonal,
         internalAI: internalBases(this.env),
         blocked: (["providers","services"] as const).flatMap(coll =>
-          this.storedConfig()[coll].filter(x => !orgAllows(this.env,coll,x)).map(x => coll+"."+x.id)),
+          this.storedConfig()[coll].filter(x => !orgAllows(this.env,coll,x,managedPersonal)).map(x => coll+"."+x.id)),
         config: publicConfig(this.asUserConfig(this.storedConfig())),
         rev: Number(this.kv("configRev") ?? 0),
         secretKeys: this.sql.exec<{ key: string }>("SELECT key FROM secrets ORDER BY key").toArray().map((r) => r.key),
@@ -1161,7 +1163,7 @@ export class Org extends DurableObject<Env> {
         const ops = b.ops ?? [];
         const before = this.storedConfig();
         for (const op of ops) {
-          if (op?.op === "put" && op.item && !orgAllows(this.env, op.coll, op.item))
+          if (op?.op === "put" && op.item && !orgAllows(this.env, op.coll, op.item,managedPersonal))
             return fail("组织库不允许使用此服务，请检查部署限制和服务类型", 403);
         }
         const r = applyOps(this.asUserConfig(before), ops);
@@ -1171,10 +1173,10 @@ export class Org extends DurableObject<Env> {
           customTools: r.config.customTools.map(strip), mcpServers: r.config.mcpServers.map(strip),
           selectedProviderID: r.config.selectedProviderID ?? null, activeServiceIDs: r.config.activeServiceIDs,
         };
-        const runtime = orgRuntimeConfig(this.env, next);
+        const runtime = orgRuntimeConfig(this.env, next, managedPersonal);
         if (ops.some(op => (op.op === "select" && op.providerID && !runtime.providers.some(p => p.id === op.providerID))
           || (op.op === "active" && op.serviceID && !runtime.services.some(s => s.id === op.serviceID))))
-          return fail("此服务仅限个人库", 403);
+          return fail("组织库不允许使用此服务，请检查部署限制和服务类型", 403);
         const validKeys = new Set(collections.flatMap(c => runtime[c].map(item => secretPrefix[c] + "." + item.id)));
         const changes = Object.entries(b.secrets ?? {});
         if (changes.some(([key, value]) => !SECRET_KEY.test(key) || typeof value !== "string" || (value && !validKeys.has(key)))) return fail("组织密钥无效");

@@ -582,7 +582,7 @@ export class UserAgent extends DurableObject<Env> {
         const prefix = coll === "providers" ? "provider." : coll === "services" ? "service." : "mcp.";
         for (const item of current[coll]) {
           if (!b.services.includes(coll+":"+item.id) || item.managedBy) continue;
-          if (!orgAllows(this.env, coll, item)) return fail("此服务仅限个人库",403);
+          if (!orgAllows(this.env, coll, item, managedServices(this.env))) return fail("组织库不允许使用此服务，请检查部署限制和服务类型",403);
           const id = crypto.randomUUID().toUpperCase();
           ops.push({op:"put",coll,item:{...item,id,extraHeaders:"",headers:""}});
           if (coll==="providers" && item.id===current.selectedProviderID) ops.push({op:"select",providerID:id});
@@ -809,7 +809,7 @@ export class UserAgent extends DurableObject<Env> {
       const saved = knowledge && typeof query.previous === "string" ? history!.previous(orgId,ask[1],query.previous) : undefined;
       const prior = saved?.context;
       if (knowledge && query.previous && (!prior || prior.scope!==scopeKey))
-        return fail("对话已失效或范围已改变，请新建对话",409);
+        return fail("对话已失效，或服务配置、访问范围已变更。请新建对话，旧记录不会发送给新服务。",409);
       const ticket = !personal && this.env.ORG_SINGLE==="on" ? await call<{day:string}>(stub,"/internal/start-team",{
         userId:this.userId,model:provider.model,rev:entry.configRev,demoReader:this.demoVisitor,
         ...(knowledge ? {room:ask[1],scope:query.scope,rooms:query.rooms} : {}),
@@ -1667,7 +1667,7 @@ export class UserAgent extends DurableObject<Env> {
     return {
       config: publicConfig(this.store.config()), rev: this.store.configRev(),
       orgImportable: restricted(o) ? [] : (["providers","services","mcpServers"] as const).flatMap(coll =>
-        this.store.personalConfig()[coll].filter(item => orgAllows(this.env,coll,item)).map(item=>coll+":"+item.id)),
+        this.store.personalConfig()[coll].filter(item => orgAllows(this.env,coll,item,managedServices(this.env))).map(item=>coll+":"+item.id)),
       secretKeys: [...new Set([...(restricted(o) ? [] : this.store.secretKeys()), ...overlaySecretKeys(o)])].sort(),
       org: configOrgInfo(o),
     };

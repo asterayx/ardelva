@@ -22,6 +22,12 @@ test("organization rejects external, lookalike and untrusted AI bases, including
     assert.equal(orgAllows(policy,"services",{...s,baseURL:"https://api.voyageai.com/v1"}),false);
   }
   assert.ok(personal.services.some(s=>s.kind==="appleTTS"));
+  for (const kind of ["appleTTS","openaiTTS"] as const) {
+    const voice={...personal.services[0],kind};
+    const managed=orgRuntimeConfig(policy,{...personal,services:[voice]},true);
+    assert.deepEqual(managed.services,[voice]);
+    assert.equal(teamServices({config:managed}).service("tts"),undefined);
+  }
   assert.ok(!orgRuntimeConfig(policy,personal).services.some(s=>s.kind==="appleTTS"));
 });
 
