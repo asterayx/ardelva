@@ -690,3 +690,15 @@ test("direct search prioritizes Parallel regardless of list order, respects sele
   await run();
   assert.deepEqual(calls,["parallel","parallel","exa","exa"]);
 });
+
+test("automatic search preserves unrelated defaults and explicitly selectable Exa",async t=>{
+  const config = configWith({services:[svc("t","tavily","Tavily",base),
+    svc("p","parallelSearch","Parallel"),{...svc("e","exa","Exa",base),managedBy:{id:"org",name:"team"}}]});
+  t.mock.method(MCPClient.prototype,"callTool",async()=>{ throw new ToolError("429"); });
+  routes.set("/search",(_,res)=>json(res,{results:[]}));
+  const run=(engine?:string)=>tool(serverTools(config),"search_web").run!({query:"x",engine},ctx(config));
+  assert.match((await run()).text,/Tavily/);
+  config.services.shift();
+  assert.match((await run("Exa")).text,/Exa/);
+  await assert.rejects(run(),/429/);
+});

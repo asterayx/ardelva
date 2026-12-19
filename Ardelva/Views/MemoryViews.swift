@@ -161,7 +161,7 @@ struct MemorySettingsView: View {
                 }
                 Toggle("对话里的事实直接写进页面和表格", isOn: bind(\.memoryPageEditsDirect, default: true))
                 Toggle("在对话中提示记忆变化", isOn: bind(\.memoryNotifyInChat, default: true))
-                WebSettingsRow(title: "整理用的模型", systemImage: "cpu", section: "providers",
+                AccountConfigRow(title: "整理用的模型", systemImage: "cpu", section: "providers",
                                value: store.providers.first { $0.id == store.settings.memoryProviderID }?.name
                                     ?? String(localized: "跟随当前服务商"))
             } header: {

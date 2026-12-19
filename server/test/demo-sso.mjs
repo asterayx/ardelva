@@ -422,8 +422,7 @@ async function testPersonalSync(b, base, root, setUser, loginPhone) {
     assert.equal(appMe.personalStorage,"sync");
     const mac = await loginPhone("mac");
     assert.equal((await (await mac.api("GET","/me")).json()).userId,linked.userId);
-    for (const section of ["calendar","providers","services/tts","services/embedding"])
-      assert.equal((await mac.api("POST","/handoff",{path:"/settings?embed=1#"+section})).status,200);
+    assert.equal((await mac.api("POST","/handoff",{path:"/settings?embed=1#calendar"})).status,200);
     assert.equal((await mac.api("POST","/handoff",{path:"/settings?embed=1#services/other"})).status,403);
     assert.equal((await mac.api("GET","/skills")).status,200);
     assert.equal((await phone.api("POST",root+"/create",{kind:"note",title:"denied"})).status,403);

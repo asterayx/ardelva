@@ -1,3 +1,5 @@
+import { ConfigSections } from "../ui/ConfigEditors";
+import { categories } from "../lib/presets";
 import {useEffect,useState} from "react";
 import {api} from "../lib/api";
 import {type CalEvent, type CalSetup} from "../lib/calendar";
@@ -105,6 +107,9 @@ export const SCREENS: Record<string, () => ReactNode> = {
   "/links": () => <LinkScreen />,
   "/note-writing": () => <NativeWriting/>,
   "/translate": () => <TranslatePage menu={null} app={{ dictation: nativeDictation, ...nativeClipboard }} />,
+  "/settings/providers": () => <div className="page"><div className="page-inner"><ConfigSections section="providers" /></div></div>,
+  ...Object.fromEntries(categories.map(({ id }) => ["/settings/services/" + id, () =>
+    <div className="page"><div className="page-inner"><ConfigSections key={id} section="services" initialCategory={id} /></div></div>])),
   "/settings/brand": () => <div className="page"><div className="page-inner"><BrandSection /></div></div>,
 };
 

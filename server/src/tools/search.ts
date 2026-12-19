@@ -120,10 +120,11 @@ export function parseSearch(kind: ServiceKind, obj: Record<string, any>, limit: 
 
 export function searchTool(config: UserConfig): AgentToolDef {
   const services = servicesOf(config, "search");
-  const automatic = !config.activeServiceIDs?.search;
+  const automatic = !services.some(s => s.id === config.activeServiceIDs?.search)
+    && ["exa","parallelSearch"].includes(services[0]?.kind);
   const primary = automatic && services.find(s => s.kind === "parallelSearch");
   const backup = primary && services.find(s => s.kind === "exa" && s.managedBy?.id === primary.managedBy?.id);
-  const engines = services.filter(s => !primary || s.kind !== "exa").map((s) => s.name);
+  const engines = services.map((s) => s.name);
   const props: Record<string, unknown> = {
     query: Schema.string("搜索关键词"),
     count: Schema.number("返回结果数，1–10，默认 6"),
@@ -149,10 +150,10 @@ export function searchTool(config: UserConfig): AgentToolDef {
       };
       try {
         const result = await run(cfg);
-        if (result.hits.length || result.answer || cfg !== primary || !backup)
+        if (result.hits.length || result.answer || cfg !== primary || !backup || engine)
           return {text: "["+cfg.name+"] "+formatSearch(result)};
       } catch (error) {
-        if (cfg !== primary || !backup || ctx.signal?.aborted) throw error;
+        if (cfg !== primary || !backup || engine || ctx.signal?.aborted) throw error;
       }
       return {text: "["+backup.name+"] "+formatSearch(await run(backup))};
     },

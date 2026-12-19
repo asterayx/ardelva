@@ -124,6 +124,8 @@ export function checkEnv(v) {
       "ORG_CREATORS 应为逗号分隔的用户 ID",
     );
   if (v.ALLOW_PRIVATE_HOSTS === "*") notes.push("已允许访问所有内网地址，建议按域名或网段限制");
+  if (v.ORG_INTERNAL_AI_URLS === undefined)
+    notes.push("未设置 ORG_INTERNAL_AI_URLS，请在升级前核对组织内部 AI 接口，公网自定义域名和仅匹配网段的旧接口不会自动启用");
   if (!v.DEFAULT_LLM_BASE_URL) notes.push("新个人账号需自行配置模型 API");
   if (v.DEFAULT_SEARCH_MCP !== "off") notes.push("新个人账号默认启用外部搜索，请确认符合本单位数据政策");
   return notes;

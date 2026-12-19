@@ -1,5 +1,10 @@
 // English for the web UI: key = the Chinese source string, value = English. See web/lib/i18n.ts.
 export const settings: Record<string, string> = {
+  "请由部署管理员配置 ORG_INTERNAL_AI_URLS，指定组织内部接口。": "Ask your deployment administrator to set ORG_INTERNAL_AI_URLS for internal AI services.",
+  "已被组织策略停用": "Disabled by organization policy",
+  "测试已保存的服务": "Test saved service",
+  "输入地址或地名": "Enter an address or place",
+  "输入要提取的网址": "Enter a URL to extract",
   "恢复自动选择": "Restore automatic selection",
   "自动选择（Parallel 优先于 Exa）": "Automatic (Parallel before Exa)",
   "个人库快速连接": "Quick setup for personal library",

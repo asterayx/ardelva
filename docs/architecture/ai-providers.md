@@ -1,19 +1,19 @@
 # Ardelva 自备密钥与 AI 服务分配
 
-设计提案，供产品和工程评审。本文描述目标行为，尚未上线。适用于云端和私有部署，已有账号在库权限允许的范围内保留手动选择。供应商型号是待联调的预设候选，发布以目标区域的真实 API 测试为准。
+本文区分首批实现与后续设计目标。适用于云端和私有部署，已有账号在库权限允许的范围内保留手动选择。供应商型号是待联调的预设候选，发布以目标区域的真实 API 测试为准。
 
 ## 首批实现范围
 
-- 团队听写按请求合并组织词汇和当前成员的个人热词、纠错规则。冲突时组织规则优先。合并后的提示词会随录音送往组织批准的内部识别服务。使用组织凭据，不写回组织词表，不跨成员缓存。
-- 组织模型、嵌入、重排和语音识别只接受部署方在 `ORG_INTERNAL_AI_URLS` 中指定的内部接口。旧配置保留供管理员清理，执行时过滤。组织禁用系统和云端朗读。
-- 个人库 Web 设置支持 Mistral、Voyage、Jina 和 ElevenLabs 的配对预设。每对使用一个密钥，授权后可切换原有选择。Gemini 等单独添加。自动搜索先用 Parallel，再尝试已授权的 Exa。
+- 保留已有的团队听写行为，按请求合并组织词汇和当前成员的个人热词、纠错规则。冲突时组织规则优先。合并后的提示词会随录音送往组织批准的内部识别服务。使用组织凭据，不写回组织词表，不跨成员缓存。
+- 组织模型、嵌入、重排和语音识别只接受可信内部接口。部署方通过 `ORG_INTERNAL_AI_URLS` 指定完整地址，升级兼容范围见[私有部署指南](../../server/selfhost/README.md)。旧配置保留供管理员清理，执行时过滤。组织禁用系统和云端朗读。
+- 个人库 Web 设置支持 Mistral、Voyage、Jina 和 ElevenLabs 的配对预设。每对使用一个密钥，授权后可切换原有选择。Gemini 等单独添加。自动搜索在 Parallel 与 Exa 之间优先 Parallel，只向同一管理范围的 Exa 回退。保留其他原有首选服务和手动选择。
 - 下文为完整目标。双索引无中断迁移、费用预算、全部辅助任务的自动分配仍待实现。
 
 ### Apple 客户端设置
 
-iPhone、iPad 和 Mac 复用邮件的单次登录跳转。模型和记忆整理模型打开 `/settings?embed=1#providers`，外部服务直接打开 `/settings?embed=1#services/<类别>`。部署时先更新服务端及 Web，再更新客户端。普通用户遵守账号和组织策略，Demo 的新入口仅开放给获准同步个人库的账号。
+iPhone、iPad 和 Mac 从 App 包内加载与 Web 共用的设置组件。模型及记忆整理入口为 `/settings/providers`，服务入口为 `/settings/services/<类别>`。App 在本地展示当前选择，经 CloudBridge 读取和保存账号配置，修改时需要联网。邮件和日历的 OAuth 授权继续使用 Safari 或默认浏览器。
 
-Web 是供应商、密钥和功能分配的编辑入口。App 显示当前选择，收到配置变化或返回时刷新。一次性链接不携带供应商密钥。系统声音选择、试听、自动朗读、录音与权限仍留在设备上。
+第三方地图和分享扩展的在线网页提取使用服务端密钥。Apple 地图、本机正文提取、系统声音、试听、自动朗读、录音与权限留在设备上。
 
 ## 产品边界
 
@@ -113,5 +113,5 @@ P1 与 P2 之间禁止新设置页直接修改活动向量配置。发布开关�
 
 - [默认配置](../../server/src/defaults.ts)、[配置同步](../../server/src/configsync.ts)、[协议](../../server/src/protocol.ts) 扩展连接与授权。保留部署默认值和旧账号实际生效配置。旧条目按 ID 映射，避免同主机不同账号自动合并。旧客户端仅可编辑能安全映射的字段。
 - [主循环](../../server/src/runner.ts)、[后台任务](../../server/src/agent.ts)、[辅助接口](../../server/src/assist.ts)、[工具选择](../../server/src/tools/util.ts) 和检索统一走服务端决策。替换各处列表第一项回退，避免显式关闭后重新启用。
-- [模型接口](../../server/src/llm/openai.ts)、[语音流](../../server/src/speech-stream.ts)、[调用统计](../../server/src/apilog.ts) 增加厂商差异处理。现有实时路径使用 vLLM 协议，ElevenLabs 需单独适配。
+- [模型接口](../../server/src/llm/openai.ts)、[语音流](../../server/src/speech-stream.ts)、[调用统计](../../server/src/apilog.ts) 增加厂商差异处理。vLLM 和 ElevenLabs 使用独立的实时协议适配。
 - [Web 预设](../../server/web/lib/presets.ts)、[Apple 模型](../../Ardelva/Models/Models.swift)、[Apple 服务](../../Ardelva/Models/Services.swift) 过渡到统一目录。自动化测试以模拟厂商覆盖失败路径，真实联调使用限额测试账号，避免真实客户内容。

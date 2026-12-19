@@ -3,6 +3,9 @@
 // 写法要和代码里的中文一字不差（包括全角标点）。
 
 const general: Record<string, string> = {
+  "服务测试失败": "Service test failed",
+  "无效的向量数据": "Invalid embedding data",
+  "关联服务密钥不可用": "The linked service key is unavailable",
   "模型配置已更改，请重新发送":"Model settings changed. Send your message again.",
   "此服务仅限个人库":"This service is available only in personal libraries",
   "外部 AI 服务及朗读仅限个人库，组织库请使用部署指定的内部服务":"External AI and read-aloud are for personal libraries only. Use the deployment’s internal services in organization libraries.",

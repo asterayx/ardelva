@@ -1,4 +1,4 @@
-// Same isolated Web page that Safari opens after the App handoff.
+// Browser coverage for the same configuration editors bundled in the App.
 import assert from "node:assert/strict";
 import { launchBrowser, startDevServer } from "./embed/host.mjs";
 
@@ -19,6 +19,13 @@ try {
   const dialog = page.getByRole("dialog");
   await dialog.locator('input[type="password"]').fill("test-only-credential");
   assert.ok(await button("保存").isDisabled());
+  await dialog.locator(".switch").last().click();
+  await page.route("**/api/config/ops", route => route.fulfill({status:409,json:{error:"配置已更新"}}), {times:1});
+  const reloaded = page.waitForResponse(r => r.url().endsWith("/api/config") && r.request().method()==="GET");
+  await button("保存").click();
+  await reloaded;
+  await button("+ Mistral").click();
+  await dialog.locator('input[type="password"]').fill("test-only-credential");
   await dialog.locator(".switch").last().click();
   await button("保存").click();
   await dialog.waitFor({state:"hidden"});
@@ -51,6 +58,11 @@ try {
       const embed = result.config.services.find(s=>s.model==="voyage-4-large");
       const rerank = result.config.services.find(s=>s.model==="rerank-3-lite");
       assert.equal(rerank.credentialOwner,embed.id);
+      await page.locator(".row",{hasText:"Voyage 4 Large"}).getByTitle("编辑").click();
+      await dialog.getByLabel("名称").fill("My Voyage");
+      assert.ok(await button("保存").isEnabled());
+      await button("保存").click();
+      await dialog.waitFor({state:"hidden"});
       assert.equal(result.config.activeServiceIDs.embedding,embed.id);
       assert.ok(!JSON.stringify(result).includes("test-voyage-credential"));
     }

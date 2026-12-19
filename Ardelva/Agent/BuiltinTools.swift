@@ -110,15 +110,8 @@ enum BuiltinTools {
 
     @MainActor
     static func locationTools(_ store: AppStore) -> [any AgentTool] {
-        @MainActor func mapsConfig(_ engine: String?) -> ServiceConfig? {
-            store.servicesOf(.maps).first { $0.name == engine } ?? store.activeService(.maps)
-        }
-        let engines = store.servicesOf(.maps).map(\.name)
-        func withEngine(_ props: [String: [String: Any]]) -> [String: [String: Any]] {
-            var p = props
-            if engines.count > 1 { p["engine"] = Schema.enumString(engines, "使用哪个地图服务，默认用当前选中的") }
-            return p
-        }
+        // Network map providers run on the server. The device advertises only Apple Maps.
+        let apple = store.servicesOf(.maps).first { $0.kind == .appleMaps }
         /// near 为空或「我的位置」时用当前定位，否则当作地址做地理编码
         func resolveNear(_ near: String?, cfg: ServiceConfig?) async throws -> (CLLocation?, String) {
             let n = near?.trimmingCharacters(in: .whitespaces) ?? ""
@@ -149,20 +142,19 @@ enum BuiltinTools {
             FunctionTool(
                 name: "search_places",
                 description: "搜索地点、商户、POI，例如“附近的咖啡店”“国贸附近的停车场”“上海迪士尼”。返回名称、地址、距离、电话等。",
-                schema: Schema.object(withEngine([
+                schema: Schema.object([
                     "query": Schema.string("搜索什么，例如 咖啡、加油站、某家店名"),
                     "near": Schema.string("在哪里附近：留空或“我的位置”表示当前定位；也可以是地址或地名；“不限”表示不限范围"),
                     "radius_m": Schema.number("搜索半径（米），默认 3000"),
                     "count": Schema.number("返回数量，默认 8，最多 20"),
-                ]), required: ["query"]),
+                ], required: ["query"]),
                 handler: { args in
                     guard let q = args.string("query"), !q.isEmpty else { throw ToolError.message("query 为空") }
-                    let cfg = await MainActor.run { mapsConfig(args.string("engine")) }
+                    let cfg = apple
                     let (near, label) = try await resolveNear(args.string("near"), cfg: cfg)
-                    let key = cfg.flatMap { Keychain.get($0.keychainKey) } ?? ""
                     let count = min(max(Int(args.number("count") ?? 8), 1), 20)
                     let places = try await MapsClient.search(q, near: near, radius: args.number("radius_m") ?? 3000,
-                                                             count: count, cfg: cfg, key: key)
+                                                             count: count, cfg: cfg, key: "")
                     if places.isEmpty { return "在\(label)附近没有找到「\(q)」。" }
                     return "[\(cfg?.name ?? "Apple 地图")] 在\(label)附近找到 \(places.count) 个结果（\(MapsClient.coordinateNote(cfg))）：\n\n"
                         + places.enumerated().map { $1.line($0 + 1) }.joined(separator: "\n")
@@ -170,12 +162,11 @@ enum BuiltinTools {
             FunctionTool(
                 name: "geocode",
                 description: "把地址或地名转换成坐标和标准地址。",
-                schema: Schema.object(withEngine(["address": Schema.string("地址或地名")]), required: ["address"]),
+                schema: Schema.object(["address": Schema.string("地址或地名")], required: ["address"]),
                 handler: { args in
                     guard let a = args.string("address"), !a.isEmpty else { throw ToolError.message("address 为空") }
-                    let cfg = await MainActor.run { mapsConfig(args.string("engine")) }
-                    let key = cfg.flatMap { Keychain.get($0.keychainKey) } ?? ""
-                    let places = try await MapsClient.geocode(a, cfg: cfg, key: key)
+                    let cfg = apple
+                    let places = try await MapsClient.geocode(a, cfg: cfg, key: "")
                     if places.isEmpty { return "找不到「\(a)」。" }
                     return "（\(MapsClient.coordinateNote(cfg))）\n" + places.prefix(5).enumerated().map { $1.line($0 + 1) }.joined(separator: "\n")
                 }),

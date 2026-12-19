@@ -1,4 +1,4 @@
-import { orgAllows, orgRuntimeConfig } from "./libraryPolicy";
+import { internalBases, legacyBases, orgAllows, orgRuntimeConfig } from "./libraryPolicy";
 import { CompanySkillRepository } from "./companySkills";
 import { shouldPromoteDefaultOwner } from "./defaultOwner";
 import { publicMessage } from "../limits";
@@ -71,6 +71,7 @@ export class Org extends DurableObject<Env> {
   private sql: SqlStorage;
   private readonly demoPeople?: DemoContacts;
   private spaces: Spaces;
+  private readonly policy: { ORG_INTERNAL_AI_URLS: string };
   private readonly index?:KnowledgeIndex;
   private coordinator?:ShardCoordinator;
   private spaceFiles: SpaceFiles;
@@ -99,6 +100,11 @@ export class Org extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS team_metrics(day TEXT,model TEXT,attempts INTEGER DEFAULT 0,completed INTEGER DEFAULT 0,failed INTEGER DEFAULT 0,elapsed INTEGER DEFAULT 0,PRIMARY KEY(day,model));
       CREATE TABLE IF NOT EXISTS usage_daily (day TEXT NOT NULL, user_id TEXT NOT NULL, runs INTEGER NOT NULL, tokens_in INTEGER NOT NULL, tokens_out INTEGER NOT NULL, PRIMARY KEY (day, user_id));
     `);
+    const pins = "internalAI.v1";
+    if (env.SELFHOSTED === "1" && !this.kv(pins))
+      this.setKV(pins, JSON.stringify(legacyBases(env, this.storedConfig())));
+    const pinned: string[] = JSON.parse(this.kv(pins) ?? "[]");
+    this.policy = { ORG_INTERNAL_AI_URLS: internalBases(env, pinned).join(",") };
     this.spaceFiles = new SpaceFiles(this.sql, env.FILES, () => this.id);
     this.spaces = new Spaces(this.sql, (user,action,id)=>this.audit(user,action,id), env.ORG_SINGLE === "on");
     initRoster(this.sql);
@@ -154,7 +160,7 @@ export class Org extends DurableObject<Env> {
   }
 
   private config(): OrgConfig {
-    return orgRuntimeConfig(this.env, this.storedConfig());
+    return orgRuntimeConfig(this.policy, this.storedConfig());
   }
 
   // Retain blocked legacy entries for explicit removal and key cleanup.
@@ -1117,6 +1123,9 @@ export class Org extends DurableObject<Env> {
     // 组织配置：模型服务商、外部服务、工具、MCP（和个人配置一样的编辑方式；密钥只写不读）
     if (seg[0] === "config") {
       const state = () => ({
+        internalAI: internalBases(this.policy),
+        blocked: (["providers","services"] as const).flatMap(coll =>
+          this.storedConfig()[coll].filter(x => !orgAllows(this.policy,coll,x)).map(x => coll+"."+x.id)),
         config: publicConfig(this.asUserConfig(this.storedConfig())),
         rev: Number(this.kv("configRev") ?? 0),
         secretKeys: this.sql.exec<{ key: string }>("SELECT key FROM secrets ORDER BY key").toArray().map((r) => r.key),
@@ -1152,7 +1161,7 @@ export class Org extends DurableObject<Env> {
         const ops = b.ops ?? [];
         const before = this.storedConfig();
         for (const op of ops) {
-          if (op?.op === "put" && op.item && !orgAllows(this.env, op.coll, op.item))
+          if (op?.op === "put" && op.item && !orgAllows(this.policy, op.coll, op.item))
             return fail("外部 AI 服务及朗读仅限个人库，组织库请使用部署指定的内部服务", 403);
         }
         const r = applyOps(this.asUserConfig(before), ops);
@@ -1162,7 +1171,7 @@ export class Org extends DurableObject<Env> {
           customTools: r.config.customTools.map(strip), mcpServers: r.config.mcpServers.map(strip),
           selectedProviderID: r.config.selectedProviderID ?? null, activeServiceIDs: r.config.activeServiceIDs,
         };
-        const runtime = orgRuntimeConfig(this.env, next);
+        const runtime = orgRuntimeConfig(this.policy, next);
         if (ops.some(op => (op.op === "select" && op.providerID && !runtime.providers.some(p => p.id === op.providerID))
           || (op.op === "active" && op.serviceID && !runtime.services.some(s => s.id === op.serviceID))))
           return fail("此服务仅限个人库", 403);

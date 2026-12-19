@@ -142,7 +142,7 @@ struct SettingsView: View {
 
     @ViewBuilder private var modelSections: some View {
         Section {
-            WebSettingsRow(title: "当前服务商", systemImage: "cpu", section: "providers",
+            AccountConfigRow(title: "当前服务商", systemImage: "cpu", section: "providers",
                            value: store.currentProvider?.name ?? String(localized: "未设置"))
         } header: {
             Text("模型服务").appFont(.footnote)
@@ -354,13 +354,37 @@ struct SettingsSplitView: View {
     }
 }
 
+/// Reuse the bundled Web editor. Configuration writes go through CloudBridge.
+struct AccountConfigRow: View {
+    let title: LocalizedStringKey
+    let systemImage: String
+    let section: String
+    let value: String
+    @Environment(CloudSession.self) private var cloud
+
+    var body: some View {
+        NavigationLink {
+            WebScreenView(path: "/settings/" + section)
+                .navigationTitle(title)
+                .navigationBarTitleDisplayMode(.inline)
+                .onDisappear { Task { await cloud.syncConfig(force: true) } }
+        } label: {
+            Label {
+                LabeledContent(title, value: value)
+            } icon: {
+                Image(systemName: systemImage)
+            }
+        }
+    }
+}
+
 /// 账号配置只在 Web 修改。这里展示服务器同步回来的选择。
 struct ServiceSettingsRow: View {
     let category: ServiceCategory
     @Environment(AppStore.self) private var store
 
     var body: some View {
-        WebSettingsRow(title: LocalizedStringKey(category.title), systemImage: category.icon,
+        AccountConfigRow(title: LocalizedStringKey(category.title), systemImage: category.icon,
                        section: "services/" + category.rawValue,
                        value: store.activeService(category)?.name ?? String(localized: "未设置"))
     }
@@ -412,7 +436,6 @@ struct WebSettingsRow: View {
     let systemImage: String
     /// 网页设置页的分节（mail、calendar…）
     let section: String
-    var value: String? = nil
     @Environment(\.scenePhase) private var phase
     @State private var awaitingReturn = false
     @Environment(CloudSession.self) private var cloud
@@ -429,7 +452,6 @@ struct WebSettingsRow: View {
             HStack {
                 Label(title, systemImage: systemImage)
                 Spacer()
-                if let value { Text(value).foregroundStyle(.secondary).lineLimit(1) }
                 if busy { ProgressView() } else {
                     Image(systemName: "arrow.up.forward.square").foregroundStyle(.tertiary).imageScale(.small)
                 }

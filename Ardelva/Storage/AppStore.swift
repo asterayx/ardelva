@@ -373,7 +373,7 @@ final class AppStore {
     func activeService(_ c: ServiceCategory) -> ServiceConfig? {
         let list = servicesOf(c)
         if let selected = list.first(where: { $0.id == activeServiceIDs[c.rawValue] }) { return selected }
-        if c == .search, let parallel = list.first(where: { $0.kind == .parallelSearch }) { return parallel }
+        if c == .search, list.first?.kind == .exa, let parallel = list.first(where: { $0.kind == .parallelSearch }) { return parallel }
         return list.first
     }
 

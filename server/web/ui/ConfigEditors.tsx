@@ -2,12 +2,12 @@
 // 每次修改只把「改动」发给服务端（POST /api/config/ops），其他设备收到 config_changed 后自己拉取。
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Check, ChevronDown, ChevronRight, ChevronUp, Pencil, Plus, Trash2 } from "lucide-react";
-import { api, API, newID, type ConfigState } from "../lib/api";
+import { api, API, APIError, newID, type ConfigState } from "../lib/api";
 import type { AppSettings, CustomToolDef, CustomToolParam, MCPServer, Provider, ServiceCategory, ServiceConfig, ServiceKind } from "../../src/protocol";
 import { isDefaultSearchMCP, usesDefaultSearch } from "../../src/defaults";
 import { useStore } from "../lib/store";
 import { builtinCatalog, categories, kindCategory, kindFlags, kinds, providerPresets, servicePresets } from "../lib/presets";
-import { Modal, Toggle, errorText, useConfirm } from "./common";
+import { toast, Modal, Toggle, errorText, useConfirm } from "./common";
 import { t } from "../lib/i18n";
 import { SearchIndexPanel } from "./Memory";
 
@@ -19,10 +19,26 @@ export function useConfigState() {
   const version = useStore((s) => s.configVersion);
   const [state, setState] = useState<ConfigState | null>(null);
   const [error, setError] = useState<string | null>(null);
-  useEffect(() => { API.config().then((r) => { setState(r); setError(null); }).catch((e) => setError(errorText(e))); }, [version]);
+  const [reload, refresh] = useState(0);
+  useEffect(() => {
+    let current = true;
+    API.config().then(r => {
+      if (current) { setState(old => old && old.rev > r.rev ? old : r); setError(null); }
+    }).catch(e => { if (current) setError(errorText(e)); });
+    return () => { current = false; };
+  }, [version, reload]);
   const apply: Apply = useCallback(async (ops, secrets) => {
-    const r = await API.configOps(ops, secrets, state?.rev);
-    setState(r);
+    try {
+      const r = await API.configOps(ops, secrets, state?.rev);
+      setState(old => old && old.rev > r.rev ? old : r);
+    } catch (e) {
+      if (e instanceof APIError && e.status === 409) {
+        toast(errorText(e));
+        setState(null);
+        refresh(n => n + 1);
+      }
+      throw e;
+    }
   }, [state?.rev]);
   return { state, error, apply };
 }
@@ -53,6 +69,7 @@ export function ConfigSections({ section, initialCategory }: { initialCategory?:
 export function OrgConfigSections({ state, apply, orgId }: { state: ConfigState; apply: Apply; orgId: string }) {
   return (
     <>
+      {!state.internalAI?.length && <p className="notice">{t("请由部署管理员配置 ORG_INTERNAL_AI_URLS，指定组织内部接口。")}</p>}
       <ProvidersSection state={state} apply={apply} orgId={orgId} />
       <ServicesSection state={state} apply={apply} organization />
       <ToolsSection state={state} apply={apply} />
@@ -243,12 +260,12 @@ function ProvidersSection({ state, apply, orgId }: { state: ConfigState; apply: 
 
   return (
     <div className="section">
-      <div className="section-head"><h2>{t("模型服务商")}</h2>{!state.org?.restricted && <button className="btn sm" onClick={() => setPicking(true)}><Plus size={14} />{t("添加")}</button>}</div>
+      <div className="section-head"><h2>{t("模型服务商")}</h2>{!state.org?.restricted && (!orgId || !!state.internalAI?.length) && <button className="btn sm" onClick={() => setPicking(true)}><Plus size={14} />{t("添加")}</button>}</div>
       <div className="list">
         {config.providers.length === 0 && <div className="empty">{t("还没有模型服务商")}</div>}
         {config.providers.map((p, i) => (
           <div className="row" key={p.id} style={{ alignItems: "center" }}>
-            <button className={`radio${p.id === selected ? " on" : ""}`} title={t("设为当前模型")} aria-label={t("设为当前模型")}
+            <button className={`radio${p.id === selected ? " on" : ""}`} disabled={state.blocked?.includes("providers."+p.id)} title={t("设为当前模型")} aria-label={t("设为当前模型")}
               onClick={() => act(() => apply([{ op: "select", providerID: p.id }]))}>{p.id === selected && <Check size={12} strokeWidth={3} />}</button>
             <div className="row-main">
               <div className="row-title">{p.name}</div>
@@ -256,6 +273,7 @@ function ProvidersSection({ state, apply, orgId }: { state: ConfigState; apply: 
                 <span className="mono">{p.model || t("未填写模型")}</span>
                 <span className="chip">{p.format === "anthropic" ? "Anthropic" : "OpenAI"}</span>
                 <ManagedChip by={p.managedBy} />
+                {state.blocked?.includes("providers."+p.id) && <span className="chip danger">{t("已被组织策略停用")}</span>}
                 {!secretKeys.includes(`provider.${p.id}`) && !(p.credentialOwner && secretKeys.includes("provider."+p.credentialOwner)) && <span className="chip">{t("无 API Key")}</span>}
               </div>
             </div>
@@ -282,7 +300,7 @@ function ProvidersSection({ state, apply, orgId }: { state: ConfigState; apply: 
           {config.providers.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
         </select>
       </label>}
-      {picking && <PresetPicker title={t("添加模型服务商")} presets={orgId ? providerPresets.filter(p => p.baseURL === "https://" || p.baseURL === "https://tg.ardelva.ai/v1") : providerPresets} describe={(p) => p.baseURL === "https://" ? t("填写自己的地址") : `${p.baseURL}${p.model ? " · " + p.model : ""}`}
+      {picking && <PresetPicker title={t("添加模型服务商")} presets={orgId ? (state.internalAI ?? []).flatMap(baseURL => providerPresets.filter(p => p.baseURL === "https://" || p.baseURL === baseURL).map(p => ({ ...p, baseURL }))) : providerPresets} describe={(p) => p.baseURL === "https://" ? t("填写自己的地址") : `${p.baseURL}${p.model ? " · " + p.model : ""}`}
         onClose={() => setPicking(false)} onPick={(p) => { setPicking(false); setEditing({ ...p, id: "" }); }} />}
       {editing && <ProviderModal provider={editing} orgId={orgId} rev={state.rev} hasKey={secretKeys.includes(`provider.${editing.id}`)} onClose={() => setEditing(null)}
         onSave={async (p, key) => {
@@ -387,6 +405,17 @@ function ProviderModal({ provider, hasKey, onClose, onSave, orgId, rev }: { orgI
 
 // MARK: - 外部服务
 
+function orgServicePresets(cat: ServiceCategory, urls: string[]) {
+  const local = servicePresets[cat].filter(p => p.kind === "appleSpeech");
+  const kind = cat === "speech" ? "openaiTranscription" : cat === "embedding" ? "openaiEmbedding" : "rerankAPI";
+  return [...local, ...urls.flatMap(baseURL => {
+    const known = servicePresets[cat].filter(p => p.kind === kind && p.baseURL === baseURL);
+    const custom = { ...servicePresets[cat].find(p => p.kind === kind)!, name: baseURL, baseURL,
+      model: "", dimensions: null, qwenTemplate: false };
+    return [...known, custom];
+  })];
+}
+
 function ServicesSection({ state, apply, organization, initialCategory }: { initialCategory?: ServiceCategory; state: ConfigState; apply: Apply; organization?: boolean }) {
   const { config, secretKeys } = state;
   const [cat, setCat] = useState<ServiceCategory>(initialCategory ?? "search");
@@ -402,7 +431,7 @@ function ServicesSection({ state, apply, organization, initialCategory }: { init
 
   return (
     <div className="section">
-      <div className="section-head"><h2>{t("外部服务")}</h2>{!state.org?.restricted && !(organization && cat === "tts") && <button className="btn sm" onClick={() => setPicking(true)}><Plus size={14} />{t("添加")}</button>}</div>
+      <div className="section-head"><h2>{t("外部服务")}</h2>{!state.org?.restricted && !(organization && (cat === "tts" || (!state.internalAI?.length && ["embedding","rerank"].includes(cat)))) && <button className="btn sm" onClick={() => setPicking(true)}><Plus size={14} />{t("添加")}</button>}</div>
       <div className="tabs" style={{ flexWrap: "wrap", rowGap: 0 }}>
         {categories.filter(c => !organization || c.id !== "tts" || config.services.some(s => kindCategory[s.kind] === "tts")).map((c) => <button key={c.id} className={cat === c.id ? "on" : ""} onClick={() => setCat(c.id)}>{c.title}</button>)}
       </div>
@@ -424,7 +453,7 @@ function ServicesSection({ state, apply, organization, initialCategory }: { init
         ) : <div className="empty">{t("这一类还没有配置")}</div>)}
         {list.map((s) => (
           <div className="row" key={s.id} style={{ alignItems: "center" }}>
-            <button className={`radio${s.id === active ? " on" : ""}`} title={s.id === active && cat === "search" ? t("恢复自动选择") : t("设为当前使用")} aria-label={t("设为当前使用")}
+            <button className={`radio${s.id === active ? " on" : ""}`} disabled={state.blocked?.includes("services."+s.id)} title={s.id === active && cat === "search" ? t("恢复自动选择") : t("设为当前使用")} aria-label={t("设为当前使用")}
               onClick={async () => {
                 if (!organization && (cat === "embedding" || cat === "rerank") &&
                   !await ask(t("启用检索会向该服务商发送历史记忆、知识库片段和查询，可能产生重建费用。"))) return;
@@ -437,6 +466,7 @@ function ServicesSection({ state, apply, organization, initialCategory }: { init
                 {s.kind === "appleMaps" && <span>{t("需在 Apple 设备上使用，网页端不支持")}</span>}
                 {s.model && <span className="mono">{s.model}</span>}
                 <ManagedChip by={s.managedBy} />
+                {state.blocked?.includes("services."+s.id) && <span className="chip danger">{t("已被组织策略停用")}</span>}
                 {kindFlags.needsKey(s.kind as ServiceKind) && !secretKeys.includes(`service.${s.id}`) && !(s.credentialOwner && secretKeys.includes("service."+s.credentialOwner)) && <span className="chip danger">{t("缺少 API Key")}</span>}
               </div>
             </div>
@@ -452,9 +482,9 @@ function ServicesSection({ state, apply, organization, initialCategory }: { init
       {error && <p className="error-text">{error}</p>}
       {!organization && !state.org?.restricted &&
         <PersonalConnections key={cat} state={state} apply={apply} category={cat} />}
-      {picking && <PresetPicker title={t("添加{category}服务", { category: categories.find((c) => c.id === cat)!.title })} presets={organization && ["speech","embedding","rerank"].includes(cat) ? servicePresets[cat].filter(s => s.baseURL === "https://" || s.baseURL === "https://tg.ardelva.ai/v1") : servicePresets[cat]} describe={(p) => kinds[p.kind].label}
+      {picking && <PresetPicker title={t("添加{category}服务", { category: categories.find((c) => c.id === cat)!.title })} presets={organization && ["speech","embedding","rerank"].includes(cat) ? orgServicePresets(cat, state.internalAI ?? []) : servicePresets[cat]} describe={(p) => kinds[p.kind].label}
         onClose={() => setPicking(false)} onPick={(p) => { setPicking(false); setEditing({ ...p, id: "" }); }} />}
-      {editing && <ServiceModal organization={organization} service={editing} hasKey={secretKeys.includes(`service.${editing.id}`)} onClose={() => setEditing(null)}
+      {editing && <ServiceModal rev={state.rev} organization={organization} service={editing} hasKey={secretKeys.includes(`service.${editing.id}`)} onClose={() => setEditing(null)}
         onSave={async (s, key) => {
           const id = s.id || newID();
           const ops: Op[] = [{ op: "put", coll: "services", item: { ...s, id } }];
@@ -468,16 +498,40 @@ function ServicesSection({ state, apply, organization, initialCategory }: { init
   );
 }
 
-function ServiceModal({ organization, service, hasKey, onClose, onSave }: { organization?: boolean; service: ServiceConfig; hasKey: boolean; onClose: () => void; onSave: (s: ServiceConfig, key: string | null) => Promise<void> }) {
+function TestService({service, rev}: {service: ServiceConfig; rev: number}) {
+  const [input,setInput] = useState("");
+  const [result,setResult] = useState("");
+  const [busy,setBusy] = useState(false);
+  const test = async () => {
+    setBusy(true);
+    try {
+      const data = await api<{text:string}>("POST","/config/service-test",{id:service.id,baseRev:rev,input:input.trim()});
+      setResult(data.text);
+    } catch (e) { setResult(errorText(e)); }
+    finally { setBusy(false); }
+  };
+  return <>
+    <Text label={kindCategory[service.kind] === "maps" ? t("输入地址或地名") : t("输入要提取的网址")} value={input} onChange={setInput}/>
+    <button type="button" className="btn sm" onClick={test} disabled={busy || !input.trim()}>{t("测试已保存的服务")}</button>
+    {result && <p className="hint">{result}</p>}
+  </>;
+}
+
+function ServiceModal({ rev, organization, service, hasKey, onClose, onSave }: { rev: number; organization?: boolean; service: ServiceConfig; hasKey: boolean; onClose: () => void; onSave: (s: ServiceConfig, key: string | null) => Promise<void> }) {
   const [s, setS] = useState(service);
   const [key, setKey] = useState<string | null>(null);
   const set = <K extends keyof ServiceConfig>(k: K, v: ServiceConfig[K]) => setS((x) => ({ ...x, [k]: v }));
   const k = s.kind as ServiceKind;
   const cat = kindCategory[k];
   const [confirmed,confirm]=useState(false);
-  const retrieval = !organization && (cat === "embedding" || cat === "rerank");
+  const retrieval = !organization && (cat === "embedding" || cat === "rerank") &&
+    (!service.id || key !== null || s.model !== service.model || s.dimensions !== service.dimensions ||
+      s.baseURL !== service.baseURL || s.extraHeaders !== service.extraHeaders || s.qwenTemplate !== service.qwenTemplate);
+  useEffect(() => confirm(false), [s.model, s.dimensions, s.baseURL, s.extraHeaders, s.qwenTemplate, key]);
   return (
     <EditModal title={service.id ? t("编辑服务") : t("添加服务")} onClose={onClose} onSave={() => onSave(s, key)} disabled={!s.name.trim() || (retrieval && !confirmed)}>
+      {!organization && service.id && (cat === "extract" || (cat === "maps" && k !== "appleMaps")) &&
+        <TestService service={service} rev={rev}/>}
       {retrieval && <Switch label={t("启用检索会向该服务商发送历史记忆、知识库片段和查询，可能产生重建费用。")} checked={confirmed} onChange={confirm}/>}
       <p className="hint" style={{ marginTop: 0 }}>{kinds[k]?.hint}</p>
       <Text label={t("名称")} value={s.name} onChange={(v) => set("name", v)} />

@@ -1,4 +1,5 @@
-import { personalSettingsPath } from "./protocol";
+import { serviceCategory } from "./protocol";
+import { geocode, isServerMaps, placeLine } from "./tools/maps";
 import { linkedCredential } from "./personalConnections";
 import { orgAllows } from "./org/libraryPolicy";
 import { uploadIndexText } from "./attach/indexText";
@@ -55,7 +56,7 @@ import opusModule from "@evan/opus/wasm/opus.wasm";
 import { opusFactory } from "./opus";
 import { relaySpeech, speechChunkMs, speechMaxUtteranceBytes, speechRealtimeMode, type SocketLike } from "./speech-stream";
 import { assertPublicURL, safeFetch } from "./netguard";
-import { readWebPage } from "./tools/web";
+import { extractPage, readWebPage } from "./tools/web";
 import { defaultSandboxGetter } from "./tools/sandbox";
 import { pickDevice } from "./devicetools";
 import { noteSettings } from "./notes/template";
@@ -1636,7 +1637,7 @@ export class UserAgent extends DurableObject<Env> {
       const b = await req.json<{ path?: string }>().catch(() => ({} as { path?: string }));
       const to = typeof b.path === "string" && /^\/(?![/\\])[^\s]*$/.test(b.path) ? b.path.slice(0, 300) : "/";
       if (this.env.DEMO_SSO === "on" && (!this.demoVisitor || sid === "legacy" ||
-          !(to === "/settings?embed=1#mail" || (this.demoPersonalAccount && personalSettingsPath(to)))))
+          !(to === "/settings?embed=1#mail" || (this.demoPersonalAccount && to === "/settings?embed=1#calendar"))))
         return fail("不支持的跳转", 403);
       const code = await this.sessions.createHandoff(sid, to);
       return json({ url: `${url.origin}/auth/handoff?code=${encodeURIComponent(code)}` });
@@ -1705,6 +1706,29 @@ export class UserAgent extends DurableObject<Env> {
         this.configChanged();
         return json({ ok: true });
       }
+    }
+    if (path === "/config/service-test" && m === "POST") {
+      const { id, input, baseRev } = await req.json<{ id:string; input:string; baseRev:number }>();
+      const c = this.store.config();
+      const service = c.services.find(s => s.id === id && !s.managedBy);
+      if (!service || restricted(this.store.overlay())) return fail("无法使用该服务商", 403);
+      const maps = isServerMaps(service);
+      if ((!maps && serviceCategory[service.kind] !== "extract") ||
+          c.settings.disabledBuiltins?.includes(maps ? "location" : "web")) return fail("无法使用该服务商", 403);
+      if (typeof input !== "string" || !input.trim() || input.length > 4096) return fail("参数错误");
+      if (baseRev !== this.store.configRev()) return fail("请先保存服务商设置",409);
+      const key = await this.secret("service." + service.id);
+      if (baseRev !== this.store.configRev()) return fail("请先保存服务商设置",409);
+      try {
+        if (maps) {
+          const places = await geocode(input, service, key, req.signal);
+          return json({text: places.slice(0,5).map((p,i) => placeLine(p,i+1)).join("\n") || "没有结果"});
+        }
+        const target = assertPublicURL(input);
+        if (target.username || target.password) return fail("请移除网址中的登录信息");
+        const page = await extractPage(target, service, key, req.signal);
+        return json({text:page.content.slice(0,500)});
+      } catch { return fail("服务测试失败",502); }
     }
     if (path === "/config/models" && m === "POST") {
       const { id, baseURL } = await req.json<{ id: string; baseURL: string }>();
@@ -1849,7 +1873,9 @@ export class UserAgent extends DurableObject<Env> {
     if (m === "POST" && path === "/compose/web") {
       const config = this.store.config();
       if (config.settings.disabledBuiltins?.includes("web")) return fail("网页提取已停用",403);
-      const body = await req.json<{url?:string}>();
+      const body = await req.json<{url?:string;serviceId?:string}>();
+      if (body.serviceId !== undefined && activeService(config,"extract")?.id !== body.serviceId)
+        return fail("请先保存服务商设置",409);
       if (typeof body.url !== "string" || body.url.length>4096) return fail("请提供有效的网址");
       let target: URL;
       try { target = assertPublicURL(body.url); } catch { return fail("请提供公开的 HTTP 或 HTTPS 网址"); }

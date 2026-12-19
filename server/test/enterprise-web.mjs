@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {forwardApi,launchBrowser,startDevServer,startEmbedServer,openEmbed} from "./embed/host.mjs";
 const ids=Array.from({length:200},(_,i)=>"colleague"+i);
-const dev=await startDevServer(18998,"boss",Object.fromEntries(ids.map(x=>[x,x])),"ORG_SINGLE=on\nORG_CREATE=allowlist\nORG_CREATORS=tester\n");
+const dev=await startDevServer(18998,"boss",Object.fromEntries(ids.map(x=>[x,x])),"ORG_SINGLE=on\nORG_CREATE=allowlist\nORG_CREATORS=tester\nORG_INTERNAL_AI_URLS=http://127.0.0.1:18998/v1\n");
 const browser=await launchBrowser(), server=await startEmbedServer();
 const page=await browser.newPage({locale:"zh-CN",viewport:{width:390,height:844}});
 page.on("pageerror",e=>console.error(e.message));

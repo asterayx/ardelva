@@ -33,6 +33,16 @@ async function open(path, opts = {}) {
 }
 
 try {
+  await test("内置模型与外部服务设置直接打开对应分类", async () => {
+    const e = await open("/settings/providers");
+    await e.page.getByText("模型服务商", {exact:true}).waitFor();
+    for (const [category,label] of [["embedding","向量化"],["speech","语音识别"],["tts","朗读"]]) {
+      await e.call("go","/settings/services/"+category);
+      await e.page.locator(".tabs button.on",{hasText:label}).waitFor();
+    }
+    assert.deepEqual(e.errors,[]);
+    await e.close();
+  });
   await test("分享面板：同步笔记、预览、复制到 App、管理和撤销", async () => {
     const { note } = await dev.api("PUT", "/notes/file", { path: "旅行.md", content: "出发时间", baseRev: 0 });
     const e = await open("/links?kind=note&source=" + note.id, { viewport: { width: 375, height: 760 } });

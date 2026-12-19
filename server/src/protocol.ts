@@ -69,15 +69,9 @@ export const serviceCategory: Record<ServiceKind, ServiceCategory> = {
   appleTTS: "tts", openaiTTS: "tts",
 };
 
-// Shared by the App handoff allowlist and the embedded Web settings router.
+// Resolve only known service categories in embedded settings.
 export function settingsServiceCategory(section: string): ServiceCategory | undefined {
   return Object.values(serviceCategory).find(category => section === "services/" + category);
-}
-export function personalSettingsPath(path: string): boolean {
-  const prefix = "/settings?embed=1#";
-  if (!path.startsWith(prefix)) return false;
-  const section = path.slice(prefix.length);
-  return ["calendar", "providers", "services"].includes(section) || !!settingsServiceCategory(section);
 }
 
 export interface CustomToolParam { id: string; name: string; type: string; description: string; required: boolean }

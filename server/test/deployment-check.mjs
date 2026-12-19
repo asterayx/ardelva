@@ -61,7 +61,8 @@ test("校验登录、组织所有者、默认模型和外部搜索策略，不�
     DEFAULT_LLM_BASE_URL: "https://tg.asteraix.com/v1",
     DEFAULT_SEARCH_MCP: "off",
   };
-  assert.deepEqual(checkEnv(oidc), []);
+  assert.ok(checkEnv(oidc).some(n => n.includes("ORG_INTERNAL_AI_URLS")));
+  assert.deepEqual(checkEnv({...oidc, ORG_INTERNAL_AI_URLS:"https://llm.internal/v1"}), []);
   for (const patch of [
     { PUBLIC_URL: "invalid" },
     { OIDC_ISSUER: "partial" },

@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { orgAllows, orgRuntimeConfig } from "../src/org/libraryPolicy";
+import { resumeModel } from "../src/runner";
+import { internalBases, legacyBases, orgAllows, orgRuntimeConfig } from "../src/org/libraryPolicy";
 import { defaultConfig } from "../src/defaults";
 
 const gateway = "https://internal.example/v1";
@@ -90,4 +91,34 @@ test("ElevenLabs authenticated file transcription, live target and voice synthes
   assert.equal(await transcribe(deps,new Uint8Array([1]),"audio/wav",null,signal),"你好");
   assert.equal((await speechStreamTarget(deps,null)).model,"scribe_v3_live");
   assert.equal(await (await speak(deps,{text:"Hello"},signal)).text(),"audio");
+});
+
+test("self-host upgrades pin existing trusted AI paths only, explicit policy wins", () => {
+  const baseURL = "https://models.internal/v1";
+  const c = defaultConfig(false, {baseURL});
+  const env = { SELFHOSTED:"1", ALLOW_PRIVATE_HOSTS:"models.internal", DEFAULT_LLM_BASE_URL:"https://api.mistral.ai/v1" };
+  const pins = legacyBases(env, c);
+  assert.deepEqual(pins,[baseURL]);
+  assert.deepEqual(legacyBases({...env,ALLOW_PRIVATE_HOSTS:"*"},c),[]);
+  assert.deepEqual(internalBases(env,pins),[baseURL]);
+  assert.deepEqual(internalBases({...env,ORG_INTERNAL_AI_URLS:""},pins),[]);
+  assert.deepEqual(internalBases({...env,DEFAULT_LLM_BASE_URL:baseURL}),[baseURL]);
+  assert.ok(orgAllows({ORG_INTERNAL_AI_URLS:baseURL},"providers",{baseURL,format:"anthropic"}));
+});
+
+test("turn keeps original model after selection or effort changes, never follows replaced destinations",()=>{
+  const c = defaultConfig(false,{baseURL:gateway});
+  const p = c.providers[0];
+  const snapshot = JSON.stringify([null,p.id,p.format,gateway,"old","low"]);
+  c.providers.unshift({...p,id:"new"});
+  c.selectedProviderID="new";
+  p.model="changed"; p.effort="high";
+  assert.deepEqual(resumeModel(c,snapshot),{...p,model:"old",effort:"low"});
+  p.baseURL+=".other";
+  assert.equal(resumeModel(c,snapshot),undefined);
+  p.baseURL=gateway;
+  p.managedBy={id:"org",name:"team"};
+  assert.equal(resumeModel(c,snapshot),undefined);
+  c.providers=[];
+  assert.equal(resumeModel(c,snapshot),undefined);
 });

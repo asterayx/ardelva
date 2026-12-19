@@ -1,7 +1,7 @@
 import { isChatUpload, uploadKey } from "./attach/keys";
 import type { SandboxHandle } from "./tools/sandbox";
 import { preferredSearch } from "./tools/parallel";
-import { stepRetryable } from "./llm/core";
+import { providerHeaders, stepRetryable } from "./llm/core";
 import { inputBudget } from "./llm/budget";
 import { DIRECT_IMAGE_LIMIT } from "./llm/pages";
 import { completeAnswer } from "./llm/ending";
@@ -27,6 +27,15 @@ import { defaultExaSearchTool } from "./tools/search";
 import { bytesToBase64 } from "./secure";
 import { langOf, tr, trError } from "./i18n";
 import { retryPlan } from "./retry";
+
+export function resumeModel(config: UserConfig, route: string): Provider | undefined {
+  if (!route) return;
+  const [org, id, format, base, model, effort] = JSON.parse(route);
+  const live = config.providers.find(p => p.id === id && (p.managedBy?.id ?? null) === org &&
+    p.format === format && (p.baseURL ?? null) === base);
+  if (!live || (live.managedBy && live.model !== model)) return;
+  return { ...live, model, effort };
+}
 
 /// 运行器需要的宿主能力（由 Durable Object 提供）
 export interface RunHost {
@@ -450,25 +459,30 @@ export class Runner {
   }
 
   private async loop(convId: string, signal: AbortSignal) {
-    const provider = this.currentProvider();
-    if (!provider) { this.note(convId, "请先在 设置 > 模型服务 中添加服务商。"); return this.finish(convId, "error", "没有服务商"); }
-    if (!provider.model) { this.note(convId, `服务商「${provider.name}」还没有填写模型 ID。`); return this.finish(convId, "error", "没有模型 ID"); }
     let run = this.store.run(convId);
     if (!run) return;
-    const route = this.modelRoute(provider);
-    if (run.modelRoute != null && run.modelRoute !== route) {
+    // Keep the turn's model across tool approvals and worker restarts. Resolve
+    // access, endpoint and credentials against current policy on every send.
+    const route = run.modelRoute;
+    const provider = route === undefined ? this.currentProvider() : resumeModel(this.config, route);
+    if (!provider && route) {
       this.note(convId, "模型配置已更改，请重新发送", "error");
       return this.finish(convId, "error", "模型配置已更改，请重新发送");
     }
-    const keyName = "provider."+provider.id;
-    const apiKey = await this.h.secret(keyName);
-    const client = llmClient(provider, apiKey);
+    if (!provider) { this.note(convId, "请先在 设置 > 模型服务 中添加服务商。"); return this.finish(convId, "error", "没有服务商"); }
+    if (!provider.model) { this.note(convId, `服务商「${provider.name}」还没有填写模型 ID。`); return this.finish(convId, "error", "没有模型 ID"); }
+    const snapshot = this.modelRoute(provider);
+    const client = llmClient(provider, "");
     const maxSteps = Math.max(1, this.config.settings.maxSteps || 20);
-    const checkRoute = async () => {
-      const key = await this.h.secret(keyName);
-      const current = this.currentProvider();
-      if (key !== apiKey || current?.baseURL !== provider.baseURL || this.modelRoute(current) !== route)
+    const checkRoute = async (headers: Headers) => {
+      const key = await this.h.secret("provider." + provider.id);
+      const current = resumeModel(this.config, snapshot);
+      if (!current || current.extraHeaders !== provider.extraHeaders || current.authStyle !== provider.authStyle)
         throw new Error("模型配置已更改，请重新发送");
+      // The client starts without credentials. Each retry gets a fresh copy.
+      providerHeaders(current, key).forEach((value, name) => {
+        if (name === "authorization" || name === "x-api-key") headers.set(name, value);
+      });
     };
     // 本轮的动态上下文（时间、召回的记忆）写进触发这一轮的用户消息，只算一次。
     // 系统提示和历史因此保持不变，模型服务的前缀缓存可以命中。记忆检索和工具加载同时进行
