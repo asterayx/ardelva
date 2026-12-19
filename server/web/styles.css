@@ -433,6 +433,25 @@ table.plain .num { text-align: right; }
 }
 .composer-bar { display: flex; align-items: center; gap: 4px; }
 .composer-bar .spacer { flex: 1; }
+/* 保留同一个 textarea 和工具按钮，收起时将输入区排在两侧操作之间。 */
+/* 减少动态效果模式的全局过渡也会延迟一帧，测量 scrollHeight 时需要新布局。 */
+.composer-entry, .composer-field, .composer-entry textarea, .composer-entry .composer-bar { transition-property: none; }
+.composer-entry.compact { display: flex; align-items: center; gap: 4px; }
+.composer-entry.compact .composer-bar { display: contents; }
+.composer-entry.compact .spacer { display: none; }
+.composer-entry.compact .composer-field { order: 1; flex: 1; min-width: 0; position: relative; }
+.composer-entry.compact textarea { height: max(1lh, 34px); padding: 0; opacity: 0; overflow: hidden; }
+.composer-field .draft-summary { display: none; }
+.composer-entry.compact .draft-summary {
+  display: block; position: absolute; inset-inline: 4px; top: 50%; transform: translateY(-50%); pointer-events: none;
+  font-size: var(--fs-lg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.agent-panel .composer-entry.compact .draft-summary { font-size: var(--fs-md); }
+.composer-entry.compact .spacer ~ button { order: 2; }
+@media (max-width: 600px) {
+  .composer-entry.compact .effort-btn span, .composer-entry.compact .effort-btn svg:last-child { display: none; }
+  .composer-entry.compact .effort-btn { padding: 0 8px; }
+}
 .circle { width: 34px; height: 34px; border-radius: 50%; border: 0; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; flex: none; }
 .circle.primary { background: var(--action); color: var(--card); }
 .circle.primary:disabled { opacity: 0.25; cursor: default; }
@@ -2471,6 +2490,8 @@ button.dt-chip { cursor: pointer; }
   .convs-main > .composer-wrap .composer { padding: 6px 8px 6px 12px; }
   .convs-main > .composer-wrap textarea { max-height: min(25dvh, 160px, calc(var(--keyboard-height, 100dvh) * .32)); }
   .convs-main > .composer-wrap .circle { height: 42px; width: 42px; }
+  .convs-main .composer-entry.compact .draft-summary { font-size: var(--fs-xl); }
+  .convs-main .composer-entry.compact textarea { min-height: 42px; }
   .convs-main > .composer-wrap .composer-foot:empty { display: none; }
   .convs-main > .chat .chat-inner { padding-inline: 15px; gap: 18px; }
   .convs-main > .chat .msg-tools { opacity: 1; }

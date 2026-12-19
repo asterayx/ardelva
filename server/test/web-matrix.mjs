@@ -144,6 +144,30 @@ try {
           console.log("✓", label);
         }
       }
+      console.log("→", engine, "compact and expanded composer");
+      const composer = page.locator(".convs-main .composer");
+      const height = () => composer.evaluate(el => el.offsetHeight);
+      for (const width of [320, 390, 1366]) {
+        await page.setViewportSize({ width, height: 844 });
+        await input.blur();
+        const compact = await height();
+        assert.ok(compact <= 64, "输入框和操作按钮应在同一行");
+        await input.tap();
+        const focused = await height();
+        assert.ok(focused > compact);
+        await input.fill("首行");
+        await input.press("Shift+Enter");
+        await page.keyboard.insertText("第二行");
+        const multiline = await height();
+        assert.ok(multiline > focused);
+        await input.blur();
+        assert.equal(await height(), compact);
+        assert.equal(await input.inputValue(), "首行\n第二行");
+        await input.tap();
+        assert.equal(await height(), multiline);
+        assert.equal(await input.inputValue(), "首行\n第二行");
+        await input.fill("");
+      }
       console.log("→", engine, "touch and draft persistence");
       await page.setViewportSize({ width: 390, height: 844 });
       await page.getByRole("button", { name: "提炼要点", exact: true }).tap();

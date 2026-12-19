@@ -334,10 +334,14 @@ struct ChatView: View {
                     .foregroundStyle(.red)
                     .padding(.horizontal, 6)
             }
-            VStack(spacing: 2) {
+            ChatInputLayout(editing: inputFocused) {
+                HStack(spacing: 0) {
+                    attachMenu
+                    if store.currentProvider?.supportsEffort == true { effortMenu }
+                }
                 TextField(placeholder, text: $input, axis: .vertical)
                     .appFont(.body)
-                    .lineLimit(1...6)
+                    .lineLimit(1...(inputFocused ? 6 : 1))
                     .focused($inputFocused)
                     #if targetEnvironment(macCatalyst)
                     // Mac：回车发送，Shift / Option + 回车换行
@@ -347,17 +351,16 @@ struct ChatView: View {
                         return .handled
                     }
                     #endif
-                    .padding(.horizontal, 10)
-                    .padding(.top, 10)
+                    .padding(.horizontal, inputFocused ? 10 : 4)
+                    .padding(.top, inputFocused ? 10 : 0)
+                    .frame(minHeight: inputFocused ? 0 : 44)
                 HStack(spacing: 0) {
-                    attachMenu
-                    if store.currentProvider?.supportsEffort == true { effortMenu }
-                    Spacer(minLength: 0)
                     fieldTrailingButton
                     primaryButton
                 }
             }
             .padding(.horizontal, 5)
+            .padding(.top, inputFocused ? 0 : 3)
             .padding(.bottom, 3)
             .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.Radius.xxxl, style: .continuous))
             .shadow(color: Theme.lake.opacity(0.08), radius: 12, y: 4)
@@ -824,6 +827,40 @@ struct AttachmentThumb: View {
         case "pptx": return "rectangle.on.rectangle"
         case "pdf": return "doc.richtext"
         default: return "doc.plaintext"
+        }
+    }
+}
+
+/// 始终用同一个输入框，避免调整布局时丢失焦点、选区和中文输入法的候选词。
+private struct ChatInputLayout: Layout {
+    let editing: Bool
+
+    // 三个子视图依次是附件等工具、输入框、语音与发送按钮。
+    private func frames(_ views: Subviews, width: CGFloat) -> [CGRect] {
+        let left = views[0].sizeThatFits(.unspecified)
+        let right = views[2].sizeThatFits(.unspecified)
+        let fieldWidth = editing ? width : max(0, width - left.width - right.width)
+        let field = views[1].sizeThatFits(ProposedViewSize(width: fieldWidth, height: nil))
+        let rowHeight = max(left.height, right.height, editing ? 0 : field.height)
+        let rowY = editing ? field.height + 2 : 0
+        return [
+            CGRect(x: 0, y: rowY + (rowHeight - left.height) / 2, width: left.width, height: left.height),
+            CGRect(x: editing ? 0 : left.width, y: editing ? 0 : (rowHeight - field.height) / 2,
+                   width: fieldWidth, height: field.height),
+            CGRect(x: width - right.width, y: rowY + (rowHeight - right.height) / 2, width: right.width, height: right.height)
+        ]
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = min(proposal.width ?? 760, 760)
+        let rects = frames(subviews, width: width)
+        return CGSize(width: width, height: rects.map(\.maxY).max() ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for (view, rect) in zip(subviews, frames(subviews, width: bounds.width)) {
+            view.place(at: CGPoint(x: bounds.minX + rect.minX, y: bounds.minY + rect.minY),
+                       proposal: ProposedViewSize(rect.size))
         }
     }
 }

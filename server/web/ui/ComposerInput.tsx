@@ -3,8 +3,10 @@ import { ArrowUp } from "lucide-react";
 import { t } from "../lib/i18n";
 
 // Shared by personal chat and enterprise search. Each host owns its context and send path.
-export function ComposerInput({ inputRef, value, onChange, onSubmit, placeholder, label, disabled, maxLength, onPaste }: {
+export function ComposerInput({ inputRef, editing, onEditing, value, onChange, onSubmit, placeholder, label, disabled, maxLength, onPaste }: {
   inputRef?: RefObject<HTMLTextAreaElement | null>;
+  editing: boolean;
+  onEditing: (editing: boolean) => void;
   value: string;
   onChange: (value: string) => void;
   onSubmit: () => void;
@@ -19,23 +21,30 @@ export function ComposerInput({ inputRef, value, onChange, onSubmit, placeholder
   const composing = useRef(false);
   useLayoutEffect(() => {
     const el = ta.current!;
-    el.style.height = "auto";
-    el.style.height = Math.min(el.scrollHeight, 240) + "px";
-  }, [ta, value]);
+    el.style.height = "";
+    if (editing) el.style.height = Math.min(el.scrollHeight, 240) + "px";
+  }, [ta, value, editing]);
 
-  return <textarea
-    ref={ta} rows={1} aria-label={label ?? placeholder} placeholder={placeholder}
-    value={value} disabled={disabled} maxLength={maxLength} onPaste={onPaste}
-    onChange={e => onChange(e.target.value)}
-    onCompositionStart={() => (composing.current = true)}
-    onCompositionEnd={() => (composing.current = false)}
-    onKeyDown={e => {
-      if (e.key === "Enter" && !e.shiftKey && !composing.current && !e.nativeEvent.isComposing) {
-        e.preventDefault();
-        onSubmit();
-      }
-    }}
-  />;
+  return <div className="composer-field">
+    {!editing && <span aria-hidden="true" className={value.trim() ? "draft-summary" : "draft-summary muted"}>{value.trim() || placeholder}</span>}
+    <textarea
+      ref={ta} rows={1} aria-label={label ?? placeholder} placeholder={placeholder}
+      value={value} disabled={disabled} maxLength={maxLength} onPaste={onPaste}
+      onFocus={() => onEditing(true)}
+      onClick={() => onEditing(true)}
+      onBlur={() => onEditing(false)}
+      onChange={e => { onEditing(true); onChange(e.target.value); }}
+      onCompositionStart={() => { composing.current = true; onEditing(true); }}
+      onCompositionEnd={() => (composing.current = false)}
+      onKeyDown={e => {
+        if (!editing && /^(Arrow|Home|End)/.test(e.key)) onEditing(true);
+        if (e.key === "Enter" && !e.shiftKey && !composing.current && !e.nativeEvent.isComposing) {
+          e.preventDefault();
+          onSubmit();
+        }
+      }}
+    />
+  </div>;
 }
 
 export function ComposerSend({ onSend, disabled }: { onSend: () => void; disabled: boolean }) {

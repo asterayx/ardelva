@@ -697,6 +697,7 @@ export function Composer({ draftId, starter, running, onSend, onStop, placeholde
   const effortOK = useEffortSupported();
   const [slot] = useState(() => draftId ? draftSlot<string>("composer", draftId) : null);
   const [text, setText] = useState(() => slot?.read() ?? "");
+  const [editing, setEditing] = useState(false);
   useEffect(() => slot?.write(text || undefined), [text, slot]);
   /// 上一次点快捷提示填进去的那一段：再点别的提示时换掉它（不是一段段叠上去），自己打的字原样留着
   const started = useRef("");
@@ -705,6 +706,7 @@ export function Composer({ draftId, starter, running, onSend, onStop, placeholde
     started.current = next;
     setText(old => last && old.includes(last) ? old.replace(last, () => next) : (old ? old + "\n" : "") + next);
     ta.current?.focus();
+    setEditing(true);
   }, []);
   const [drafts, setDrafts] = useState<Draft[]>([]);
   const [drag, setDrag] = useState(false);
@@ -725,14 +727,19 @@ export function Composer({ draftId, starter, running, onSend, onStop, placeholde
     const pos = (before + sep + t).length;
     requestAnimationFrame(() => {
       if (!el) return;
-      // 触屏设备上不主动弹出键盘，只把光标放好
-      if (!matchMedia("(pointer: coarse)").matches) el.focus();
+      // 听写完成时只定位光标，不抢焦点或展开已收起的输入框。
       el.setSelectionRange(pos, pos);
     });
   };
 
   // 有键盘的设备打开就能打字；触屏设备不自动聚焦，否则一打开就弹出键盘
-  useEffect(() => { if (autoFocus && !matchMedia("(pointer: coarse)").matches) ta.current?.focus(); }, [autoFocus]);
+  useEffect(() => {
+    if (autoFocus && !matchMedia("(pointer: coarse)").matches) {
+      ta.current?.focus();
+      // 桌面端只准备接收键盘输入，等点击或实际输入时才展开。
+      setEditing(false);
+    }
+  }, [autoFocus]);
 
   const resources = useRef(new Map<string, { abort: AbortController; url?: string }>());
   const release = (id: string) => {
@@ -820,31 +827,36 @@ export function Composer({ draftId, starter, running, onSend, onStop, placeholde
           </div>
         )}
         {preview && <div className="composer-voice-preview" ref={el => { if (el) el.scrollTop = el.scrollHeight; }}>{preview}</div>}
-        <ComposerInput
-          inputRef={ta}
-          disabled={disabled} maxLength={maxLength}
-          label={placeholder ?? t("给 Ardelva 发消息")}
-          value={text}
-          placeholder={running ? t("补充说明，助理会在下一步看到…") : placeholder ?? t("给 Ardelva 发消息")}
-          onChange={setText}
-          onSubmit={submit}
-          onPaste={(e) => {
-            const files = [...e.clipboardData.files];
-            if (files.length) { e.preventDefault(); add(files); }
-          }}
-        />
-        <div className="composer-bar">
-          {!textOnly && <button className="circle plain" onClick={() => file.current?.click()} aria-label={t("添加附件")} title={t("添加图片或文件")}><Plus size={19} /></button>}
-          <input ref={file} type="file" multiple hidden onChange={(e) => { add([...(e.target.files ?? [])]); e.target.value = ""; }} />
-          {!textOnly && effortOK && <EffortPicker value={effort} onChange={setEffort} />}
-          {bottom}
-          <div className="spacer" />
-          {!textOnly && <MicButton disabled={disabled} onPreview={setPreview} onText={insertText} onError={setNotice} onState={setVoice} />}
-          {showStop
-            ? <button className="circle primary" onClick={onStop} aria-label={t("停止")} title={t("停止")}><Square size={13} fill="currentColor" /></button>
-            : sendLabel
-              ? <button className="btn sm primary composer-send-label" onClick={submit} disabled={!canSend} title={t("{label}（Enter）", { label: sendLabel })}>{sendLabel}</button>
-              : <ComposerSend onSend={submit} disabled={!canSend} />}
+        <div className={editing || bottom ? "composer-entry" : "composer-entry compact"}>
+          <ComposerInput
+            inputRef={ta} editing={editing} onEditing={setEditing}
+            disabled={disabled} maxLength={maxLength}
+            label={placeholder ?? t("给 Ardelva 发消息")}
+            value={text}
+            placeholder={running ? t("补充说明，助理会在下一步看到…") : placeholder ?? t("给 Ardelva 发消息")}
+            onChange={setText}
+            onSubmit={submit}
+            onPaste={(e) => {
+              const files = [...e.clipboardData.files];
+              if (files.length) { e.preventDefault(); add(files); }
+            }}
+          />
+          <div className="composer-bar" onMouseDown={e => {
+            // 点发送等按钮时，避免输入框在 click 前收起，导致按钮移出指针。
+            if (editing && (e.target as Element).closest("button")) e.preventDefault();
+          }}>
+            {!textOnly && <button className="circle plain" onClick={() => file.current?.click()} aria-label={t("添加附件")} title={t("添加图片或文件")}><Plus size={19} /></button>}
+            <input ref={file} type="file" multiple hidden onChange={(e) => { add([...(e.target.files ?? [])]); e.target.value = ""; }} />
+            {!textOnly && effortOK && <EffortPicker value={effort} onChange={setEffort} />}
+            {bottom}
+            <div className="spacer" />
+            {!textOnly && <MicButton disabled={disabled} onPreview={setPreview} onText={insertText} onError={setNotice} onState={setVoice} />}
+            {showStop
+              ? <button className="circle primary" onClick={onStop} aria-label={t("停止")} title={t("停止")}><Square size={13} fill="currentColor" /></button>
+              : sendLabel
+                ? <button className="btn sm primary composer-send-label" onClick={submit} disabled={!canSend} title={t("{label}（Enter）", { label: sendLabel })}>{sendLabel}</button>
+                : <ComposerSend onSend={submit} disabled={!canSend} />}
+          </div>
         </div>
       </div>
       <div role="status" className={`composer-foot ${(failed || notice) && voice === null ? "warn" : ""}`}>
