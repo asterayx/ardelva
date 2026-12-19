@@ -343,7 +343,7 @@ function RecentDocuments({onClose}:{onClose:()=>void}) {
     <button className="btn ghost" onClick={onClose}>{t("关闭")}</button>
     <button className="btn primary" onClick={()=>{onClose();treeActions.importDocs();}}>{t("继续导入")}</button>
   </>}>
-    <label><input type="checkbox" checked={enabled} onChange={e=>setEnabled(autoArchive(e.target.checked))}/> {t("自动归档新导入的 PDF 和演示文稿")}</label>
+    <label><input type="checkbox" checked={enabled} onChange={e=>setEnabled(autoArchive(e.target.checked))}/> {t("自动生成摘要并归档新导入的 PDF 和演示文稿")}</label>
     <p className="muted">{t("仅匹配已有目录。无法确定时保留在待整理，指定目录优先。")}</p>
     {!items.length && <p>{t("此设备暂无导入记录")}</p>}
     {items.map(h=>{

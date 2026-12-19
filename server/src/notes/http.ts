@@ -47,16 +47,17 @@ export async function handleNotesHTTP(notes: NotesService, req: Request, seg: st
       const etag = `"${r.note.hash}"`;
       const pinned = q.get("v") === r.note.hash;
       const cache = pinned ? "private, max-age=31536000, immutable" : "private, no-cache";
-      if (req.headers.get("if-none-match") === etag) return new Response(null, { status: 304, headers: { etag, "cache-control": cache } });
-      const want = req.headers.get("range");
       if (q.has("hash") && q.get("hash") !== r.note.hash) throw new NoteError("文件已更新",409);
+      if (req.headers.get("if-none-match") === etag) return new Response(null, { status: 304, headers: { etag, "cache-control": cache } });
+      // Ignore unsupported units and multipart ranges, serving the full representation.
+      const pair = /^bytes=(\d*)-(\d*)$/i.exec(req.headers.get("range")?.trim() ?? "");
       let range: {offset:number;length:number} | undefined;
-      if (want) {
-        const pair = /^bytes=(\d+)-(\d*)$/.exec(want);
-        const offset = Number(pair?.[1]);
-        const end = Math.min(r.note.size - 1, pair?.[2] ? Number(pair[2]) : Infinity);
-        if (!pair || !Number.isSafeInteger(offset) || offset > end)
-          return new Response(null,{status:416,headers:{"content-range":"bytes */"+r.note.size}});
+      if (pair && (pair[1] || pair[2])) {
+        const size = r.note.size;
+        const offset = pair[1] ? Number(pair[1]) : Math.max(0,size-Number(pair[2]));
+        const end = pair[1] && pair[2] ? Math.min(size-1,Number(pair[2])) : size-1;
+        if (offset > end)
+          return new Response(null,{status:416,headers:{"content-range":"bytes */"+size}});
         range = {offset,length:end-offset+1};
       }
       const obj = await notes.readBlob(r.blobKey,range);

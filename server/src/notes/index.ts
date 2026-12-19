@@ -624,6 +624,38 @@ export class NotesService {
     return reading(this.d.sql,id,hash,change);
   }
 
+  // Serialize just the merge, not the sandbox work. Chat and summary can recognize different pages.
+  private ocrWrites=Promise.resolve();
+  private mergeOCR(row:Row,key:string,update:Extract<DocumentData,{kind:"pdf"}>){
+    const current=()=>{
+      const live=this.byId(row.id);
+      const cached=this.d.sql.exec<{att:string}>("SELECT att FROM note_extracts WHERE id=? AND hash=?",row.id,row.hash).toArray()[0];
+      return live && !live.deleted && live.hash===row.hash && cached && JSON.parse(cached.att).documentKey===key;
+    };
+    const task=this.ocrWrites.then(async()=>{
+      const object=await this.d.bucket.get(key);
+      const latest=object && parseDocument(await object.text());
+      if(latest?.kind!=="pdf" || !current())throw new NoteError("附件已变更，请重新读取",409);
+      latest.pending=latest.pending.filter(n=>{
+        if(!Number.isInteger(n) || n<1 || n>latest.parts.length)return false;
+        const part=update.parts[n-1];
+        if(!part?.includes("（扫描页，OCR 识别）"))return true;
+        latest.parts[n-1]=part;
+        return false;
+      });
+      await this.d.bucket.put(key,new TextEncoder().encode(JSON.stringify(latest)));
+      if(!current()){
+        // Extraction keys contain a unique UUID, never reused for another extraction.
+        await this.d.bucket.delete(key);
+        throw new NoteError("附件已变更，请重新读取",409);
+      }
+      return latest;
+    });
+    this.ocrWrites=task.then(()=>{},()=>{});
+    return task;
+  }
+
+  private readonly retriedAt=new Map<string,number>();
   private readonly pendingBriefs = new Map<string, Promise<Brief>>();
 
   async documentBrief(id: string, hash: string, english: boolean, retry: boolean) {
@@ -635,6 +667,12 @@ export class NotesService {
     const key = JSON.stringify([id, hash, lang]);
     const pending = this.pendingBriefs.get(key);
     if (pending) return pending;
+    if(retry){
+      const now=Date.now();
+      for(const [file,at] of this.retriedAt)if(now-at>=10000)this.retriedAt.delete(file);
+      if(this.retriedAt.has(id))throw new NoteError("请稍后再生成摘要",429);
+      this.retriedAt.set(id,now);
+    }
     if (!retry) {
       const saved = this.d.sql.exec<{ data: string }>("SELECT data FROM note_briefs WHERE id=? AND hash=? AND lang=?", id, hash, lang).toArray()[0];
       if (saved) return JSON.parse(saved.data) as Brief;
@@ -642,7 +680,10 @@ export class NotesService {
     const task = (async () => {
       let pages: string[];
       let pending=0,recognized=0;
-      if (/\.ppt$/i.test(row.path)) {
+      if (/\.ppt$/i.test(row.path) && row.size>5*1024*1024) {
+        // Avoid allocating large legacy presentations inside the user’s agent.
+        pages=[];
+      } else if (/\.ppt$/i.test(row.path)) {
         const blob = await this.d.bucket.get(row.blob_key!);
         if (!blob) throw new NoteError("附件文件不见了", 404);
         const { parsePpt } = await import("@file-viewer/ppt/parser");
@@ -658,17 +699,7 @@ export class NotesService {
               const blob=await this.d.bucket.get(row.blob_key!);
               return blob ? new Uint8Array(await blob.arrayBuffer()) : null;
             },this.d.ocr());
-            if(ok && this.byId(id)?.hash===hash) {
-              const object=await this.d.bucket.get(att.documentKey);
-              const latest=object && parseDocument(await object.text());
-              if(latest?.kind==="pdf"){
-                for(const n of missing.slice(0,MAX_OCR_PAGES)) if(!copy.pending.includes(n) && latest.pending.includes(n))
-                  latest.parts[n-1]=copy.parts[n-1];
-                latest.pending=latest.pending.filter(n=>!latest.parts[n-1].includes("（扫描页，OCR 识别）"));
-                await this.d.bucket.put(att.documentKey,new TextEncoder().encode(JSON.stringify(latest)));
-                text.parts=latest.parts;
-              }
-            }
+            if(ok) text.parts=(await this.mergeOCR(row,att.documentKey,copy)).parts;
           }
           pending=text.parts.filter(s=>/\[(扫描页，|本页没有识别)/.test(s)).length;
           recognized=text.parts.filter(s=>s.includes("（扫描页，OCR 识别）")).length;
@@ -709,7 +740,7 @@ export class NotesService {
       if (ctx && r.blob_key && await preparePages(text, args, () => ctx.readBlob(r.blob_key!), ctx.docDeps?.())) {
         const live = this.byId(r.id);
         if (!live || live.deleted || live.rev !== r.rev) throw new NoteError("附件已变更，请重新读取");
-        await this.d.bucket.put(att.documentKey, new TextEncoder().encode(JSON.stringify(text)));
+        if(text.kind==="pdf")text=await this.mergeOCR(r,att.documentKey,text);
       }
       return { att, text };
     }

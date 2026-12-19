@@ -83,12 +83,12 @@ export async function archive(n:NoteMeta,folder:string) {
 let queue=Promise.resolve();
 export function afterImport(n:NoteMeta,atRoot:boolean,notify:(message:string)=>void) {
   const key=briefKey(n);
-  const allow=atRoot && autoArchive();
+  const enabled=autoArchive();
   remember({id:n.id});
   queue=queue.then(async()=>{
-    if (auth.changed() || key!==briefKey(n)) return;
+    if (!enabled || !autoArchive() || auth.changed() || key!==briefKey(n)) return;
     const brief=await loadBrief(n);
-    if (!allow || !autoArchive() || !brief.automatic || !brief.folder || parentDir(n.path)!==inbox || key!==briefKey(n)) return;
+    if (!atRoot || !autoArchive() || !brief.automatic || !brief.folder || parentDir(n.path)!==inbox || key!==briefKey(n)) return;
     await archive(n,brief.folder);
   }).catch(()=>notify(t("文件已保存，请在附件页检查摘要和归档位置")));
 }

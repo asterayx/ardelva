@@ -60,7 +60,11 @@ function readVault(database:IDBDatabase, keys:string[]) {
       clearTimeout(timer);
       try {
         const values=new Map<string,unknown>();
-        for (const [key,request] of requests) values.set(key,request.result);
+        for (const [key,request] of requests) {
+          const value=request.result;
+          values.set(key,value?.ardelvaBlobBytes instanceof ArrayBuffer && typeof value.type==="string"
+            ? new Blob([value.ardelvaBlobBytes],{type:value.type}) : value);
+        }
         const paged=pages.length ? joinPages(pages.map(page=>page.result),sqlite!.result) : undefined;
         if (paged) values.set("sqlite",paged);
         resolve({values,paged});
@@ -121,8 +125,23 @@ function browserStore(database:IDBDatabase, check:()=>void):Store {
           } catch(e) { tx.abort(); reject(e); }
         };
       });
-      const { finished } = await navigator.locks.request(database.name, () => ({ finished: start() }));
-      await finished;
+      const commit=async()=>{
+        const { finished } = await navigator.locks.request(database.name, () => ({ finished: start() }));
+        await finished;
+      };
+      try { await commit(); }
+      catch(error) {
+        // Private WebKit profiles can reject Blob serialization. Only retry this
+        // specific abort, rechecking generation and committing SQLite + files together.
+        if(!(error instanceof Error) || !/preparing Blob\/File data/i.test(error.message))throw error;
+        let converted=false;
+        for(const [key,data] of changes)if(data instanceof Blob){
+          changes.set(key,{ardelvaBlobBytes:await data.arrayBuffer(),type:data.type});
+          converted=true;
+        }
+        if(!converted)throw error;
+        await commit();
+      }
     },
   };
 }

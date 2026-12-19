@@ -241,7 +241,7 @@ export function cachedRaw(n: NoteMeta): Promise<string> {
     if(bytes<=budget && blobCache.size<=150) break;
     blobCache.delete(key);
     bytes-=old.size;
-    void old.url.then(u=>setTimeout(()=>URL.revokeObjectURL(u),5000),()=>undefined);
+    void old.url.then(u=>setTimeout(()=>URL.revokeObjectURL(u),60000),()=>undefined);
   }
   return url;
 }

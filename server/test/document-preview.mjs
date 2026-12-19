@@ -84,12 +84,65 @@ try {
   await button("确认移动 1 个文件").click();
   await panel.getByText("已处理 1 个文件").waitFor();
   await button("关闭").click();
+  // Simulate Safari quitting after journaling a move but before sending it.
+  await p.evaluate(()=>{
+    const key=Object.keys(localStorage).find(k=>k.includes("documents.undo.v1"));
+    if(!key)throw Error("missing journal");
+    const stale=JSON.parse(localStorage.getItem(key));
+    stale[0].rev++;
+    localStorage.setItem(key.slice(0,key.lastIndexOf(":"))+":zzzz",JSON.stringify(stale));
+  });
   await openOrganizer();
+  await panel.getByText(/撤销上次整理/).click();
+  await panel.getByText(/文件已变化/).waitFor();
   await panel.getByText(/撤销上次整理/).click();
   await panel.getByText("已处理 1 个文件").waitFor();
   await button("关闭").click();
   console.log("PASS preview, confirm and undo");
-  await p.locator(".doc-bar [aria-label=下一页]").click();
+  if((process.env.PERSONAL_TEST_MODE||"server")==="server"){
+    await openOrganizer();
+    const first=panel.locator("select").first();
+    const original=await first.getAttribute("aria-label");
+    await first.selectOption("Asterfusion");
+    await p.getByRole("button",{name:/预览方案/}).click();
+    await p.route("**/api/notes/move",async route=>{
+      const accepted=await route.fetch();
+      assert.ok(accepted.ok());
+      await route.abort();
+    },{times:1});
+    await button("确认移动 1 个文件").click();
+    await panel.getByText(/撤销上次整理/).click();
+    await panel.getByText("已处理 1 个文件").waitFor();
+    await panel.locator("select").filter({visible:true}).first().waitFor();
+    assert.ok(await panel.locator("select").evaluateAll(nodes=>nodes.map(n=>n.getAttribute("aria-label"))).then(paths=>paths.includes(original)));
+    await button("关闭").click();
+    console.log("PASS undo after committed move with lost response");
+  }
+  if(process.env.PERSONAL_TEST_MODE==="sync"){
+    // Background replication may already be scheduled after undo. Isolate the
+    // reading request and ensure it reaches fetch before any replica work.
+    await p.evaluate(async()=>{
+      const {personalRequest,synchronize}=await import("/web/lib/personalSync.ts");
+      await synchronize();
+      const original=window.fetch;
+      let direct=false;
+      try {
+        window.fetch=(url,init)=>{
+          if(url!=="/api/notes/reading")return original(url,init);
+          direct=true;
+          return Promise.resolve(new Response("{}"));
+        };
+        const probe=personalRequest("/notes/reading",{method:"POST",body:"{}"});
+        const immediate=direct;
+        await probe;
+        if(!immediate)throw Error("reading triggered replica preparation");
+      } finally {window.fetch=original;}
+    });
+    const saved=p.waitForResponse(r=>r.url().endsWith("/api/notes/reading")&&r.request().method()==="POST"&&r.ok());
+    await p.locator(".doc-bar [aria-label=下一页]").click();
+    assert.equal((await saved).request().headers()["x-ardelva-revisions"],undefined);
+    console.log("PASS page change without replica sync");
+  } else await p.locator(".doc-bar [aria-label=下一页]").click();
   await button("摘录本页").click();
   await p.getByPlaceholder("我的批注").fill("review this page");
   await p.locator(".reading-notes").getByText("保存",{exact:true}).click();
@@ -99,7 +152,7 @@ try {
   await p.locator(".reading-notes").getByText("review this page").waitFor();
   await p.locator(".doc-bar").getByText("2 / 2").waitFor();
   console.log("PASS reading progress and annotation");
-  if(process.env.STRESS_DIR){
+  if(process.env.STRESS_DIR && (process.env.PERSONAL_TEST_MODE||"server")==="server"){
     for(const name of ["chart.pptx","images.pdf"]){
       const picker=p.waitForEvent("filechooser");
       await p.locator(".sidebar-main .nav-actions button").first().click();
@@ -107,6 +160,9 @@ try {
       await (await picker).setFiles(process.env.STRESS_DIR+"/"+name);
       await p.locator(".doc-notice").getByText("查看结果").click();
       const ranges=[];
+      if(name==="images.pdf"){
+        await p.route("**/api/notes/raw?*",route=>route.fulfill({status:503,body:"temporary"}),{times:1});
+      }
       p.on("response",r=>{if(r.url().includes("/notes/raw?")&&r.status()===206)ranges.push(r.headers()["content-range"])});
       await p.locator(".modal .row-button").filter({hasText:name}).click();
       if(name==="chart.pptx"){
@@ -123,6 +179,21 @@ try {
       }
       console.log("PASS",name);
     }
+  }
+  if((process.env.PERSONAL_TEST_MODE||"server")==="server"){
+    await p.evaluate(async()=>{(await import("/web/lib/documentImports.ts")).autoArchive(false)});
+    const briefs=[];
+    p.on("request",req=>{if(req.url().endsWith("/api/notes/brief"))briefs.push(req.url())});
+    const picker=p.waitForEvent("filechooser");
+    await p.locator(".sidebar-main .nav-actions button").first().click();
+    await p.getByText("导入文档…").click();
+    await (await picker).setFiles({name:"Manual.pdf",mimeType:"application/pdf",buffer:Buffer.from(makePDF(["manual"]))});
+    await p.locator(".doc-notice").getByText("查看结果").click();
+    await p.locator(".modal .row-button").filter({hasText:"Manual.pdf"}).click();
+    await p.locator(".doc-stage canvas").waitFor();
+    await button("生成摘要").waitFor();
+    assert.deepEqual(briefs,[]);
+    console.log("PASS disabled automatic summaries");
   }
   assert.deepEqual(errors,[]);
 } catch(e){console.error((await p?.locator("body").innerText())?.slice(-800));throw e} finally {await browser?.close(); dev.stop();}

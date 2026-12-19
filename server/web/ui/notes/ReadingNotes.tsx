@@ -20,7 +20,7 @@ export function useReading(note:NoteMeta) {
     const action=async()=>{
       if(auth.changed() || owner!==auth.userId)throw Error(t("登录身份已更新"));
       const rev=++sequence.current;
-      const result=await api<Reading>("POST","/notes/reading",{id,hash,change});
+      const result=await api<Reading>("POST","/notes/reading",{id,hash,change},{keepalive:"page" in change});
       if(rev===sequence.current)setMarks(result.marks);
       setError("");
     };
@@ -99,9 +99,9 @@ export function ReadingNotes({reading,text}:{reading:ReturnType<typeof useReadin
       <button className="btn primary" disabled={busy||!(comment+quote).trim()} onClick={()=>void submit()}>{t("保存")}</button>
       <button className="btn ghost" disabled={busy} onClick={()=>{setEditing(undefined);setComment("");setQuote("");}}>{t("取消")}</button>
     </>}
-    {marks.map(m=><div key={m.id}>
-      <button className="btn ghost" onClick={()=>go(m.page)}>{t("第 {n} 页",{n:m.page})}</button>
-      <button className="btn ghost" onClick={()=>void save({remove:m.id}).then(()=>toast(t("已删除"),()=>{void save({add:m}).catch(()=>{});})).catch(()=>{})}>{t("删除")}</button>
+    {marks.map(m=><div key={(m.previous??"")+m.id}>
+      {m.previous ? <span>{t("旧版本")} · {t("第 {n} 页",{n:m.page})}</span> : <button className="btn ghost" onClick={()=>go(m.page)}>{t("第 {n} 页",{n:m.page})}</button>}
+      <button className="btn ghost" onClick={()=>void save({remove:m.id,version:m.previous}).then(()=>toast(t("已删除"),()=>{void save({add:m,version:m.previous}).catch(()=>{});})).catch(()=>{})}>{t("删除")}</button>
       {m.quote && <blockquote>{m.quote}</blockquote>}
       {m.comment && <p>{m.comment}</p>}
     </div>)}

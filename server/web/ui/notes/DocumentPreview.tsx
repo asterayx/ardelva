@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronLeft, ChevronRight, Maximize2, Minimize2, Minus, Plus, Search, Sparkles, FolderInput } from "lucide-react";
 import { inbox } from "../../../src/notes/documentBrief";
-import { archive, briefKey, loadBrief, recent, useBriefs } from "../../lib/documentImports";
+import { autoArchive, archive, briefKey, loadBrief, recent, useBriefs } from "../../lib/documentImports";
 import { openReader, type Reader } from "../../lib/documentReader";
 import { t } from "../../lib/i18n";
 import { baseName, parentDir, type NoteMeta } from "../../lib/notes";
@@ -16,6 +16,7 @@ function Pages({note,page,go,expanded,expand,source}:{source:React.RefObject<Rea
   const [zoom,setZoom]=useState(1);
   const [search,setSearch]=useState(false);
   const [query,setQuery]=useState("");
+  const [scanned,setScanned]=useState(0);
   const [hits,setHits]=useState<number[]>();
   const [attempt,retry]=useState(0);
   const stage=useRef<HTMLDivElement>(null);
@@ -47,16 +48,17 @@ function Pages({note,page,go,expanded,expand,source}:{source:React.RefObject<Rea
     reader.draw(page-1,canvas,slide,render.signal).then(()=>{
       if(!stopped) { if(!pptx) host.replaceChildren(canvas);host.scrollTo(0,0); }
     }).catch(()=>{if(!stopped)setFailed(true);});
-    return ()=>{stopped=true; render.abort(); if(canvas.isConnected) {canvas.width=canvas.height=0;} };
+    return ()=>{stopped=true; render.abort(); canvas.width=canvas.height=0; };
   },[reader,page,expanded]);
   useEffect(()=>{
-    setHits(undefined);
+    setHits(undefined);setScanned(0);
     if(!reader || !query.trim() || !search) return;
     let cancelled=false;
     const timer=setTimeout(async()=>{
       const matches:number[]=[];
       for(let i=0;i<reader.count && !cancelled;i++) {
         const text=await reader.text(i).catch(()=>"");
+        if(!cancelled && i%5===0)setScanned(i+1);
         if(text.replace(/\s/g,"").toLowerCase().includes(query.replace(/\s/g,"").toLowerCase())) matches.push(i+1);
       }
       if(!cancelled)setHits(matches);
@@ -96,7 +98,7 @@ function Pages({note,page,go,expanded,expand,source}:{source:React.RefObject<Rea
     </div>
     {search && <div className="doc-search"><input autoFocus value={query} placeholder={t("搜索文档")} onChange={e=>setQuery(e.target.value)} />
       {hits?.map(n=><button key={n} onClick={()=>go(n)}>{t("第 {n} 页",{n})}</button>)}
-      {query.trim() && (!hits?"…":!hits.length?t("未找到匹配内容"):null)}</div>}
+      {query.trim() && (!hits?scanned+" / "+(reader?.count??"…"):!hits.length?t("未找到匹配内容"):null)}</div>}
   </section>;
   return expanded ? createPortal(view,document.body) : view;
 }
@@ -110,7 +112,7 @@ export function DocumentPreview({note,onMove,ask,children}:{note:NoteMeta;onMove
   const data=state?.data;
   const dir=parentDir(note.path);
   const undo=recent().some(h=>h.id===note.id && h.movedRev===note.rev);
-  useEffect(()=>{void loadBrief(note).catch(()=>{});},[note.id,note.hash]);
+  useEffect(()=>{if(autoArchive()) void loadBrief(note).catch(()=>{});},[note.id,note.hash]);
   const move=(folder:string)=>void archive(note,folder).catch(e=>toast(errorText(e)));
   return <div className="notes-scroll doc-container"><article className="doc-layout">
     <Pages source={source} note={note} page={page} go={go} expanded={expanded} expand={expand}/>
@@ -131,7 +133,7 @@ export function DocumentPreview({note,onMove,ask,children}:{note:NoteMeta;onMove
         {data?.partial && data.points.length>0 && <small>{t("仅依据部分可读内容生成")}</small>}
         {data?.points.map((p,i)=><button className="doc-point" key={i} onClick={()=>{go(p.page);if(window.innerWidth<780)expand(true);}}>
           <span>{p.text}</span><b>{t("第 {n} 页",{n:p.page})}</b></button>)}
-        {!state?.busy && <button className="doc-path" onClick={()=>void loadBrief(note,true).catch(()=>{})}>{data?.ocr?.pending?t("补识别并更新摘要"):t("重新生成")}</button>}
+        {!state?.busy && <button className="doc-path" onClick={()=>void loadBrief(note,!!data).catch(()=>{})}>{data?.ocr?.pending?t("补识别并更新摘要"):data?t("重新生成"):t("生成摘要")}</button>}
       </section>
       <div className="file-actions">
         <button className="btn" onClick={()=>expand(true)}>{t("查看原文")}</button>

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { destinations, inbox, isDocument } from "../../../src/notes/documentBrief";
 import { accountKey } from "../../lib/account";
-import { auth } from "../../lib/api";
+import { APIError, auth } from "../../lib/api";
 import { loadBrief } from "../../lib/documentImports";
 import { t } from "../../lib/i18n";
 import { baseName, NotesAPI, parentDir, useNotes, type NoteMeta } from "../../lib/notes";
@@ -26,19 +26,26 @@ function candidates(notes:NoteMeta[],all:boolean):Plan[] {
 
 // Record the inverse before sending the move. Only its exact resulting version is eligible for undo.
 function journalKey(){return accountKey("documents.undo.v1");}
-function journal():Move[][] {
-  const data=JSON.parse(localStorage.getItem(journalKey())||"[]");
-  if(!Array.isArray(data))throw Error(t("无法读取撤销记录"));
-  return data;
+// Separate keys keep concurrent tabs from rewriting another batch even without Web Locks.
+function journal() {
+  const prefix=journalKey()+":";
+  const key=Object.keys(localStorage).filter(k=>k.startsWith(prefix)).sort().at(-1);
+  const moves:Move[]=JSON.parse(key ? localStorage.getItem(key)??"[]" : "[]");
+  if(!Array.isArray(moves)) throw Error(t("无法读取撤销记录"));
+  return {key,moves};
 }
-function record(batches:Move[][]) {
-  localStorage.setItem(journalKey(),JSON.stringify(batches.filter(b=>b.length)));
+function record(key:string,moves:Move[]) {
+  if(moves.length) localStorage.setItem(key,JSON.stringify(moves));
+  else localStorage.removeItem(key);
+}
+function matches(m:Move) {
+  const n=useNotes.getState().notes[m.id];
+  return n && n.path===m.path && n.hash===m.hash && n.rev===m.rev;
 }
 async function move(m:Move,key:string) {
-  const n=useNotes.getState().notes[m.id];
-  if(auth.changed()||key!==journalKey()||!n||n.path!==m.path||n.hash!==m.hash||n.rev!==m.rev)
+  if(auth.changed()||key!==journalKey()||!matches(m))
     throw Error(t("文件已变化，请刷新后重试"));
-  await NotesAPI.move({id:m.id,from:m.path,baseRev:m.rev},m.to);
+  return NotesAPI.move({id:m.id,from:m.path,baseRev:m.rev},m.to);
 }
 
 export function DocumentOrganizer({onClose}:{onClose:()=>void}) {
@@ -51,11 +58,18 @@ export function DocumentOrganizer({onClose}:{onClose:()=>void}) {
   const [messages,setMessages]=useState<string[]>([]);
   const [limit,setLimit]=useState(20);
   const stop=useRef(false);
-  useEffect(()=>()=>{stop.current=true;},[]);
+  useEffect(()=>()=>{
+    stop.current=true;
+  },[]);
+  useEffect(()=>{
+    const update=()=>setMessages([]);
+    window.addEventListener("storage",update);
+    return ()=>window.removeEventListener("storage",update);
+  },[]);
   const selected=rows.filter(r=>r.selected && r.target);
   const key=journalKey();
-  let undo:Move[]=[];
-  try { undo=journal().at(-1)??[]; } catch { /* Writes also check storage before any move. */ }
+  let undo:Move[]=[], undoKey:string|undefined;
+  try { ({moves:undo,key:undoKey}=journal()); } catch { /* Writes also check storage before any move. */ }
   const change=(row:Plan,patch:Partial<Plan>)=>setRows(old=>old.map(r=>r.note.id===row.note.id?{...r,...patch}:r));
   const analyze=async()=>{
     stop.current=false;setMessages([]);
@@ -79,31 +93,59 @@ export function DocumentOrganizer({onClose}:{onClose:()=>void}) {
     const batch:Move[]=reverse?[...undo].reverse():selected.map(({note:{id,hash,rev,path},target})=>({id,hash,rev,path,to:target+"/"+baseName(path)}));
     setBusy(t("处理中…"));
     try {
-      const batches=journal();
-      if(!reverse)batches.push([]);
-      const current=batches.at(-1)!;
-      for(const [i,m] of batch.entries()) {
-        if(stop.current || key!==journalKey() || auth.changed()) break;
-        setBusy((i+1)+"/"+batch.length);
-        if(!reverse) {
-          const dest=parentDir(m.to);
-          if(dest!==inbox && !destinations(Object.values(useNotes.getState().notes)).includes(dest)){
-            errors.push(m.to+" · "+t("文件夹不存在")); continue;
+      const run=async()=>{
+        if(key!==journalKey() || auth.changed())return;
+        const last=journal();
+        if(reverse && (!undoKey || undoKey!==last.key || JSON.stringify(last.moves)!==JSON.stringify(undo)))
+          throw Error(t("整理记录已更新，请重新确认"));
+        const batchKey=reverse?undoKey!:key+":"+Date.now()+":"+crypto.randomUUID();
+        const current:Move[]=reverse?last.moves:[];
+        const forget=(m:Move)=>{
+          const index=current.findIndex(x=>x.id===m.id);
+          if(index>=0)current.splice(index,1);
+        };
+        if(reverse){
+          await useNotes.getState().refresh();
+          if(useNotes.getState().error)throw Error(useNotes.getState().error!);
+        }
+        for(const [i,m] of batch.entries()) {
+          if(stop.current || key!==journalKey() || auth.changed()) break;
+          setBusy((i+1)+"/"+batch.length);
+          if(!matches(m)){
+            errors.push(m.path+" · "+t("文件已变化，请刷新后重试"));
+            if(reverse){forget(m);record(batchKey,current);}
+            continue;
           }
-          current.push({...m,path:m.to,to:m.path,rev:m.rev+1});
-          record(batches);
+          if(!reverse) {
+            const dest=parentDir(m.to);
+            if(dest!==inbox && !destinations(Object.values(useNotes.getState().notes)).includes(dest)){
+              errors.push(m.to+" · "+t("文件夹不存在")); continue;
+            }
+            current.push({...m,path:m.to,to:m.path,rev:m.rev+1});
+            record(batchKey,current);
+          }
+          try {
+            const result=await move(m,key);
+            count++;
+            if(reverse)forget(m);
+            else current[current.length-1].rev=result.moved.find(n=>n.id===m.id)?.rev??m.rev+1;
+          } catch(e) {
+            errors.push(m.path+" · "+errorText(e));
+            if(key!==journalKey() || auth.changed())break;
+            const rejected=e instanceof APIError && e.status>=400 && e.status<500 && e.status!==408;
+            if(!reverse && rejected)current.pop();
+            else {
+              // An interrupted response may already have committed the move.
+              await useNotes.getState().refresh();
+              if(reverse && !useNotes.getState().error && !matches(m))forget(m);
+            }
+          }
+          if(key!==journalKey())break;
+          record(batchKey,current);
         }
-        try {
-          await move(m,key);
-          count++;
-          if(reverse) current.splice(current.findIndex(x=>x.id===m.id),1);
-        } catch(e) {
-          errors.push(m.path+" · "+errorText(e));
-          if(!reverse)current.pop();
-        }
-        if(key!==journalKey())break;
-        record(batches);
-      }
+      };
+      if(navigator.locks)await navigator.locks.request(key,run);
+      else await run();
     } catch(e){errors.push(errorText(e));}
     setMessages([t("已处理 {n} 个文件",{n:count}),...errors]);
     setConfirm(false);setBusy("");

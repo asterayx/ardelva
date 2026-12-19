@@ -1,6 +1,6 @@
 import { legacyPages } from "../../src/notes/documentBrief";
 import type { NoteMeta } from "./notes";
-import { apiResponse } from "./api";
+import { APIError, apiResponse } from "./api";
 
 export interface Reader {
   count: number;
@@ -12,7 +12,7 @@ export interface Reader {
 export async function openReader(note: NoteMeta, controller = new AbortController()): Promise<Reader> {
   const mobile = matchMedia("(max-width:780px), (pointer:coarse)").matches;
   const width=mobile ? Math.min(1200,Math.max(720,Math.ceil(innerWidth*Math.min(devicePixelRatio,2)))) : 1800;
-  const read=async(begin?:number,end?:number)=>{
+  const fetchBytes=async(begin?:number,end?:number)=>{
     const path="/notes/raw?"+new URLSearchParams({id:note.id,hash:note.hash});
     const r=await apiResponse("GET",path,undefined,{signal:controller.signal,
       headers:begin===undefined ? {} : {Range:"bytes="+begin+"-"+(end!-1)}});
@@ -24,6 +24,17 @@ export async function openReader(note: NoteMeta, controller = new AbortControlle
   if (/\.pdf$/i.test(note.path)) {
     const [pdf, worker] = await Promise.all([import("pdfjs-dist/legacy/build/pdf.mjs"), import("pdfjs-dist/legacy/build/pdf.worker.min.mjs?url")]);
     pdf.GlobalWorkerOptions.workerSrc = worker.default;
+    const read=async(begin?:number,end?:number)=>{
+      for(let attempt=0;;attempt++){
+        controller.signal.throwIfAborted();
+        try { return await fetchBytes(begin,end); }
+        catch(e) {
+          if(begin===undefined || controller.signal.aborted || attempt>=2 ||
+             (e instanceof APIError && e.status<500 && e.status!==408)) throw e;
+          await new Promise(resolve=>setTimeout(resolve,250*(attempt+1)));
+        }
+      }
+    };
     const chunk=256*1024;
     const range=note.size>2*1024*1024
       ? new pdf.PDFDataRangeTransport(note.size,new Uint8Array(await read(0,chunk))) : undefined;
@@ -39,6 +50,8 @@ export async function openReader(note: NoteMeta, controller = new AbortControlle
         }).catch(()=>{if(!controller.signal.aborted)void loading.destroy();});
       };
     }
+    const texts=new Map<number,string>();
+    let remaining=4*1024*1024;
     const doc = await loading.promise.catch(e => { void loading.destroy(); throw e; });
     return {
       count: doc.numPages,
@@ -58,13 +71,17 @@ export async function openReader(note: NoteMeta, controller = new AbortControlle
         }
       },
       async text(i) {
+        const saved=texts.get(i);
+        if(saved!==undefined)return saved;
         const page = await doc.getPage(i + 1);
-        return (await page.getTextContent()).items.map(t => "str" in t ? t.str : "").join(" ");
+        const text=(await page.getTextContent()).items.map(t => "str" in t ? t.str : "").join(" ");
+        if(text.length<=remaining){texts.set(i,text);remaining-=text.length;}
+        return text;
       },
       close() { controller.abort(); void loading.destroy(); }
     };
   }
-  const data=await read();
+  const data=await fetchBytes();
   if (/\.ppt$/i.test(note.path)) {
     const {createPptViewer} = await import("@file-viewer/ppt");
     const runtime = await createPptViewer({ worker:false });
@@ -72,14 +89,20 @@ export async function openReader(note: NoteMeta, controller = new AbortControlle
     const pages = legacyPages(doc.model.slides);
     return {
       count:doc.slideCount,
-      async draw(i,canvas) {
+      async draw(i,canvas,_host,signal) {
+        if(signal?.aborted)return;
         // releaseSlide clears the renderer-owned buffer. Keep a detached copy for display.
         const buffer = document.createElement("canvas");
-        await doc.renderSlide(i,buffer,{scale:Math.min(width,1600)/Math.max(doc.width,doc.height),pixelRatio:1});
-        canvas.width=buffer.width;
-        canvas.height=buffer.height;
-        canvas.getContext("2d")!.drawImage(buffer,0,0);
-        await doc.releaseSlide(i);
+        try {
+          await doc.renderSlide(i,buffer,{scale:Math.min(width,1600)/Math.max(doc.width,doc.height),pixelRatio:1});
+          if(signal?.aborted)return;
+          canvas.width=buffer.width;
+          canvas.height=buffer.height;
+          canvas.getContext("2d")!.drawImage(buffer,0,0);
+        } finally {
+          buffer.width=buffer.height=0;
+          await doc.releaseSlide(i);
+        }
       },
       async text(i) { return pages[i]; },
       close() { void runtime.close(); }

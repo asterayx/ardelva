@@ -258,11 +258,11 @@ export async function conflictData() {
 // substitute a different input. A 409 also prevents the chat transport retry.
 async function captureInputs(user:string, path:string, body:RequestInit["body"]) {
   if (typeof body!=="string" || !(path.endsWith("/send") || path==="/meetings" ||
-      (path==="/notes/pdf-export" || path==="/notes/brief" || path==="/notes/reading") || path.startsWith("/links"))) return [];
+      (path==="/notes/pdf-export" || path==="/notes/brief") || path.startsWith("/links"))) return [];
   const data=JSON.parse(body);
   const context=data.message?.context;
   const ids:string[]=path.endsWith("/send") ? [context?.note?.id,...(context?.files??[])] :
-    [path==="/meetings"?data.noteId:(path==="/notes/pdf-export" || path==="/notes/brief" || path==="/notes/reading")?data.id:data.kind==="note"?data.source:null];
+    [path==="/meetings"?data.noteId:(path==="/notes/pdf-export" || path==="/notes/brief")?data.id:data.kind==="note"?data.source:null];
   const sources=[...new Set(ids.filter(Boolean).map(id=>id.toUpperCase()))];
   if (!sources.length) return [];
   const SQL=await engine;
@@ -323,7 +323,12 @@ export async function personalRequest(path:string,init:RequestInit) {
   const personal=/^\/(notes|tables)(?:[/?]|$)/.test(path);
   // These are server jobs (chat, model, history or sharing). Push pending edits before
   // executing a command and pull its output through the same replication channel.
-  const job=/^\/notes\/(reading|brief|trash|revisions|from-chat|chat-files|pdf|pdf-export|suggestions|[^/]+\/suggestions|tasks\/feed|journal\/chats|seed-templates|ai-edit)(?:[/?]|$)/.test(path)
+  // Reading metadata is versioned by the server and never changes the note replica.
+  if (/^\/notes\/reading(?:[?]|$)/.test(path)) {
+    check();
+    return fetch("/api"+path,init);
+  }
+  const job=/^\/notes\/(brief|trash|revisions|from-chat|chat-files|pdf|pdf-export|suggestions|[^/]+\/suggestions|tasks\/feed|journal\/chats|seed-templates|ai-edit)(?:[/?]|$)/.test(path)
     || path.startsWith("/notes/attach") && new Headers(init.headers).get("content-type")==="application/json"
     || /^\/tables\/.*\/(?:suggest|suggestions|history)(?:[/?]|$)/.test(path) || path.startsWith("/tables/import/suggest");
   if (!personal || job) {
@@ -338,7 +343,7 @@ export async function personalRequest(path:string,init:RequestInit) {
       check();
     }
     const response=await fetch("/api"+path,init);
-    if (response.ok && write && path!=="/notes/reading" && !path.endsWith("/send") && !path.startsWith("/links")) {
+    if (response.ok && write && !path.endsWith("/send") && !path.startsWith("/links")) {
       check();
       // A run started before this response might already have read the old cursor.
       // Never turn a failed pull into a retry of an accepted server command.

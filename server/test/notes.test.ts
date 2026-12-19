@@ -1535,9 +1535,13 @@ test("阅读笔记按当前内容隔离、按 ID 去重，跨服务实例和改�
   assert.deepEqual(other.reading(n.id,n.hash),{page:2,marks:[add]});
   assert.throws(()=>s.reading(n.id,n.hash,{page:-1}));
   assert.equal(other.reading(n.id,n.hash,{remove:add.id}).marks.length,0);
+  s.reading(n.id,n.hash,{add});
   const updated=await s.saveBlob("另一个/图.pdf",makePDF(["new"]),"application/pdf",null,n.id,2);
   assert.throws(()=>s.reading(n.id,n.hash,{page:1}),/更新/);
-  assert.deepEqual(s.reading(updated.id,updated.hash),{page:1,marks:[]});
+  assert.deepEqual(s.reading(updated.id,updated.hash),{page:1,marks:[{...add,previous:n.hash}]});
+  assert.equal(s.reading(updated.id,updated.hash,{remove:add.id,version:n.hash}).marks.length,0);
+  for(let i=0;i<500;i++) sql.exec("INSERT INTO note_reading VALUES(?,?,?,?,?,?,?)",n.id,n.hash,crypto.randomUUID(),1,"","x",i);
+  assert.throws(()=>s.reading(updated.id,updated.hash,{add}),/500/);
 });
 
 test("PDF 范围读取校验版本与字节边界",async()=>{
@@ -1552,6 +1556,18 @@ test("PDF 范围读取校验版本与字节边界",async()=>{
   assert.equal(r.status,206);
   assert.equal(r.headers.get("content-range"),"bytes 3-10/"+bytes.length);
   assert.deepEqual(new Uint8Array(await r.arrayBuffer()),bytes.slice(3,11));
+  assert.deepEqual(new Uint8Array(await (await request("bytes=-8")).arrayBuffer()),bytes.slice(-8));
+  assert.equal((await request("bytes=1-3,5-7")).status,200);
+  assert.equal((await request("bytes=-0")).status,416);
+  const old=new URL("https://test/notes/raw?id="+n.id+"&hash=old");
+  assert.equal((await s.handleHTTP(new Request(old,{headers:{"if-none-match":'"'+n.hash+'"'}}),["notes","raw"],old,null)).status,409);
   assert.equal((await request("bytes=3-1")).status,416);
   assert.equal((await request("bytes=0-10","old")).status,409);
+});
+
+test("大 PPT 跳过服务端解析，短时间重复请求摘要受限",async()=>{
+  const {s}=service();
+  const n=await s.saveBlob("large.ppt",new Uint8Array(6*1024*1024),"application/vnd.ms-powerpoint",null);
+  assert.deepEqual((await s.documentBrief(n.id,n.hash,false,true)).points,[]);
+  await assert.rejects(s.documentBrief(n.id,n.hash,false,true),{status:429});
 });
