@@ -92,8 +92,14 @@ try {
     }
     await page.locator(".main .topbar:visible, .main .convs-head:visible").first().waitFor();
     await page.evaluate(() => document.fonts.ready);
-    assert.deepEqual(await tabs.locator(".mtabs-label").allTextContents(),["知识库","助理","计划","今日手帐"],path);
-    assert.deepEqual(await tabs.locator(".on .mtabs-label").allTextContents(),active?[active]:[],path);
+    assert.deepEqual(await tabs.locator("button").evaluateAll(nodes => nodes.map(n => n.getAttribute("aria-label"))),["知识库","助理","计划","今日手帐"],path);
+    assert.equal(await tabs.locator("button .mtabs-icon svg:visible").count(),4,path);
+    assert.equal(await tabs.evaluate(nav => {
+      const copy = nav.cloneNode(true);
+      copy.querySelectorAll("svg").forEach(icon => icon.remove()); // 日期属于手帐图标
+      return copy.textContent.trim();
+    }), "", path);
+    assert.deepEqual(await tabs.locator("button.on").evaluateAll(nodes => nodes.map(n => n.getAttribute("aria-label"))),active?[active]:[],path);
     for (const width of [320,390,430]) {
       await page.setViewportSize({width,height:800});
       if (width === 390) await capture(path.split("/").slice(1).join("-"));

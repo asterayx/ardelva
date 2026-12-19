@@ -20,7 +20,7 @@ import { useLocation } from "wouter";
 import {
   ChevronDown, ChevronLeft, ChevronRight, FilePlus, FileText, FileUp, FolderPlus, History, FolderTree,
   Link2, Pencil, BookOpen, Search, Trash2, Download, Hash, X,
-  ListTree, Command as CommandIcon, SquarePen, Copy, CalendarDays, Tags, LayoutTemplate, Settings2, Sparkles, ListTodo, CalendarClock, NotebookPen, CornerDownRight, Plus, FolderInput, RotateCcw, FileDown, Loader2,
+  ListTree, Command as CommandIcon, SquarePen, Puzzle, ArrowUpRight, Copy, CalendarDays, Tags, LayoutTemplate, Settings2, Sparkles, ListTodo, CalendarClock, NotebookPen, CornerDownRight, Plus, FolderInput, RotateCcw, FileDown, Loader2,
   RefreshCw, Smile,
 } from "lucide-react";
 import { pinMenuItem, usePins } from "../lib/pins";
@@ -30,7 +30,7 @@ import { auth, saveBlob } from "../lib/api";
 import { isInspiration, newNotePath } from "../lib/personalNote";
 import { InspirationTask } from "./notes/InspirationTask";
 import { TranslateNote } from "./notes/TranslateNote";
-import { LibraryNav, PersonalTags, SideTables } from "./notes/LibraryNav";
+import { LibraryChoice, LibraryNav, PersonalTags, SideTables } from "./notes/LibraryNav";
 import { useLibraryTab, useLibrarySelection, showPersonal } from "../lib/libraryNavigation";
 import { PdfExportsAPI, busyTip, floatTip, usePdfExports, type PdfExport } from "../lib/pdfExports";
 import { Modal, TopBar, errorText, formatSize, formatTime, toast, useConfirm } from "./common";
@@ -157,6 +157,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   useLayoutEffect(() => {
     if (homeScroll.current) homeScroll.current.scrollTop = 0;
   }, [homeTab, compact, libraryId]);
+  const [searching, setSearching] = useState(false);
   const searchBox = useRef<HTMLInputElement>(null);
 
   useEffect(() => { if (id) touchRecent(id); }, [id]);
@@ -443,7 +444,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
       { id: "new", label: t("新建页面"), icon: <FilePlus size={15} />, run: () => setNewPage({ name: "", dir: note ? parentDir(note.path) : "" }) },
       { id: "folder", label: t("新建文件夹"), icon: <FolderPlus size={15} />, run: () => treeActions.newFolder("") },
       { id: "import", label: t("导入外部库（ZIP、Markdown、Word、Excel、附件）"), icon: <FileUp size={15} />, run: () => treeActions.importDocs(note ? parentDir(note.path) : "") },
-      { id: "search", label: t("全文搜索"), icon: <Search size={15} />, run: () => { if (id) navigate("/notes"); setTimeout(() => searchBox.current?.focus(), 60); } },
+      { id: "search", label: t("全文搜索"), icon: <Search size={15} />, run: () => { setSearching(true); if (id) navigate("/notes"); setTimeout(() => searchBox.current?.focus(), 60); } },
       { id: "daily", label: t("打开今日手帐"), icon: <CalendarDays size={15} />, run: () => void openDaily() },
       { id: "todo", label: t("查看待办"), icon: <ListTodo size={15} />, run: () => navigate("/plan/todo") },
       { id: "agenda", label: t("查看日程（会议记笔记）"), icon: <CalendarDays size={15} />, run: () => navigate("/plan") },
@@ -486,13 +487,19 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   };
 
   // 知识库首页（没打开笔记时，和 iOS 一样）：全文搜索、文件 / 标签切换、建议新建的页面、可展开的文件树
-  const home = (
-    <div className="notes-scroll" ref={homeScroll}><div className="notes-home">
+  const cancelSearch = () => { setQuery(""); setSearching(false); };
+  const searchField = (
       <div className="notes-search notes-home-search">
         <Search size={15} />
-        <input ref={searchBox} placeholder={libraryId ? t("按名字筛选") : t("搜索名称、笔记全文或 #标签")} value={query} onChange={(e) => setQuery(e.target.value)} />
+        <input ref={searchBox} autoFocus={compact} onKeyDown={e => { if (compact && e.key === "Escape") cancelSearch(); }} placeholder={libraryId ? t("按名字筛选") : t("搜索名称、笔记全文或 #标签")} value={query} onChange={(e) => setQuery(e.target.value)} />
         {query && <button className="icon-btn sm" onClick={() => setQuery("")} aria-label={t("清除")}><X size={14} /></button>}
       </div>
+  );
+  const mobileHome = compact && !id;
+  const shortcutBase = org ? "/spaces?org=" + org.id + "&tab=" : "/";
+  const home = (
+    <div className="notes-scroll" ref={homeScroll}><div className="notes-home">
+      {!compact && searchField}
       {loadingLibrary || (!org && !loaded && !loadError) ? <div className="empty">{t("正在加载…")}</div> : null}
       {!org && loadError && <div className="empty" role="alert">{loadError}{" "}
         <button className="btn sm" onClick={() => void useNotes.getState().refresh()}>{t("重试")}</button>
@@ -550,7 +557,12 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
             saveCurrent={()=>editor.current?.saveNow() ?? Promise.resolve(true)}
             onAnswer={note.kind === "md" ? (t,before) => applyText(t, true,before) : undefined} ask={ask?.noteId === note.id ? ask : null} />
         )} header={
-          <TopBar menu={<>{/* 打开了笔记（二级页面）：手机上和 iOS 一样只有返回 */}{!note && menu}{note && <button className="icon-btn mobile-only" onClick={() => navigate("/notes")} aria-label={t("全部笔记")}><ChevronLeft size={19} /></button>}</>} title={note ? <span className="notes-crumb" title={note.path}>
+          mobileHome && (searching || query) ? (
+            <header className="topbar bordered library-search-bar">
+              {searchField}
+              <button className="btn ghost" onClick={cancelSearch}>{t("取消")}</button>
+            </header>
+          ) : <TopBar menu={<>{/* 打开了笔记（二级页面）：手机上和 iOS 一样只有返回 */}{!note && menu}{note && <button className="icon-btn mobile-only" onClick={() => navigate("/notes")} aria-label={t("全部笔记")}><ChevronLeft size={19} /></button>}</>} title={note ? <span className="notes-crumb" title={note.path}>
             <FileBreadcrumb parts={[t("个人知识库"), ...note.path.split("/")]} title={baseName(note.path)}
               icon={note.kind === "md" && <button className="crumb-icon" title={t("图标…")} aria-label={t("图标…")} onClick={() => treeActions.setIcon(note)}><NoteIcon icon={note.icon} size={15} /></button>}
               parents={parents.length ? parents.map(p => {
@@ -565,15 +577,20 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
                 openDirs(dir);
                 return index === parts.length ? note.id : dir ? "dir/"+dir.toLowerCase() : "library";
               }} />
-          </span> : <span className="hide-mobile">{t("知识库")}</span>} capsule={note ? undefined : t("知识库")} bordered>
+          </span> : mobileHome ? <LibraryChoice /> : <span className="hide-mobile">{t("知识库")}</span>} bordered>
             {note && <SaveBadge state={saveState} local={auth.localLibrary || auth.syncedLibrary} />}
             {note && pdfJob && <PdfBadge job={pdfJob} />}
             {inspiration && <InspirationTask key={"plan-" + note.id} editor={editor} />}
             {inspiration && <TranslateNote key={"translate-" + note.id} note={note} editor={editor} open={open} />}
             {note?.kind==="md" && <NoteControls reading={reading} toggleMode={()=>setReading(r=>!r)} toggleOutline={()=>toggleOutline(!agentOpen)}/>}
             {note?.kind === "file" && <button className={`icon-btn ai-btn ${agentOpen ? "on" : ""}`} title={t("问助理（⌘L）")} aria-label={t("问助理")} aria-pressed={agentOpen} onClick={toggleAgent}><Sparkles size={16} /></button>}
-            {!id && <button className="icon-btn" title={t("新建页面")} aria-label={t("新建页面")} onClick={() => setNewPage({ name: "", dir: "" })}><SquarePen size={16} /></button>}
+            {!id && <button className="icon-btn" title={t("新建页面")} aria-label={t("新建页面")} onClick={() => setNewPage({ name: "", dir: "" })}>{mobileHome ? <Plus size={20} /> : <SquarePen size={16} />}</button>}
             {!id && <RowMenu label={t("更多")} items={[
+              ...(mobileHome ? [
+                ...(org ? [{ label: t("空间概览"), icon: ArrowUpRight, run: () => navigate("/spaces?org=" + org.id) }] : []),
+                { label: t("模板"), icon: LayoutTemplate, run: () => navigate(shortcutBase + "templates") },
+                { label: t("技能"), icon: Puzzle, run: () => navigate(shortcutBase + "skills") },
+              ] : []),
               { label: t("新建文件夹"), icon: FolderPlus, run: () => treeActions.newFolder("") },
               { label: t("导入文档…"), icon: FileUp, run: () => treeActions.importDocs("") },
               { label: t("快速打开"), icon: Search, run: () => setPalette("switch") },
@@ -581,6 +598,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
               { label: t("回收站"), icon: Trash2, run: treeActions.trash },
               { label: t("笔记设置"), icon: Settings2, run: treeActions.settings },
             ]} />}
+            {mobileHome && <button className="icon-btn" aria-label={t("搜索")} onClick={() => setSearching(true)}><Search size={19} /></button>}
             <button className="icon-btn hide-mobile" title={t("命令（⌘P）")} aria-label={t("命令")} onClick={() => setPalette("command")}><CommandIcon size={15} /></button>
             {note && <NoteMenu key={note.id} note={note} save={() => editor.current?.saveNow() ?? Promise.resolve(true)} pdf={pdfJob} onExport={(force) => void runExport(note, force)}
               onRename={() => treeActions.rename(note)}

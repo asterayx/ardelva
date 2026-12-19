@@ -150,7 +150,7 @@ export async function testDemo(base,token,setUser,loginPhone) {
     assert.equal(await sidebar.locator(".sidebar-nav").getByRole("link",{name:"设置",exact:true,includeHidden:true}).count(),0);
     assert.equal(await sidebar.locator(".conn").getByRole("link",{name:"设置",exact:true,includeHidden:true}).count(),1);
     await shot("sso-personal-mobile");
-    const picker=p.locator(".notes-home").getByRole("combobox",{name:"选择知识库"});
+    const picker=p.locator(".main .topbar").getByRole("combobox",{name:"选择知识库"});
     await picker.selectOption(org.id);
     await p.locator(".notes-home").getByText(common.name,{exact:true}).waitFor();
     await picker.selectOption("");

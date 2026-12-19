@@ -7,7 +7,7 @@ import { CalendarCheck, MessagesSquare, NotebookPen, type LucideIcon, type Lucid
 import { NotesAPI } from "../lib/notes";
 import { useStore } from "../lib/store";
 import { modeOf, useSidebar, type Mode } from "../lib/sidebar";
-import { lang, t } from "../lib/i18n";
+import { t } from "../lib/i18n";
 import { lastConversationHref } from "./Conversations";
 import { errorText } from "./common";
 import { floatTip } from "../lib/pdfExports";
@@ -96,7 +96,6 @@ export function MobileTabs({libraryOnly = false}: {libraryOnly?: boolean}) {
       {tabs.filter(tab => !libraryOnly || tab.key === "notes" || tab.key === "today").map(({ key, label, icon: Icon, active, run, dot }) => (
         <button key={key} className={active ? "on" : ""} onClick={run} aria-current={active ? "page" : undefined} aria-label={label} title={label}>
           <span className="mtabs-icon"><Icon size={22} strokeWidth={active ? 1.8 : 1.5} />{dot && <i className="live-dot" />}</span>
-          <span className="mtabs-label">{lang === "en" && key === "today" ? t("手帐") : label}</span>
         </button>
       ))}
     </nav>
