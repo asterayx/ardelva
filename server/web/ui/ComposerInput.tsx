@@ -35,13 +35,16 @@ export function ComposerInput({ inputRef, editing, onEditing, value, onChange, o
     if (!editing) return;
     const el = ta.current!;
     let width = el.clientWidth;
+    let frame = 0;
     const observer = new ResizeObserver(() => {
       if (width === el.clientWidth) return;
       width = el.clientWidth;
-      fitDraft(el);
+      // 在下一帧调整高度，避免在同一轮 ResizeObserver 中再次改变观测尺寸。
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => fitDraft(el));
     });
     observer.observe(el);
-    return () => observer.disconnect();
+    return () => { observer.disconnect(); cancelAnimationFrame(frame); };
   }, [ta, editing]);
 
   return <div className="composer-field">

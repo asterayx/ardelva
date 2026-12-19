@@ -436,6 +436,7 @@ table.plain .num { text-align: right; }
 /* 保留同一个 textarea 和工具按钮，收起时将输入区排在两侧操作之间。 */
 /* 减少动态效果模式的全局过渡也会延迟一帧，测量 scrollHeight 时需要新布局。 */
 .composer-entry, .composer-field, .composer-entry textarea, .composer-entry .composer-bar { transition-property: none; }
+.composer-entry .circle { transition-property: background-color, color, opacity; }
 .composer-entry.compact { display: flex; align-items: center; gap: 4px; }
 .composer-entry.compact .composer-bar { display: contents; }
 .composer-entry.compact .spacer { display: none; }

@@ -150,8 +150,11 @@ try {
       for (const width of [320, 390, 1366]) {
         await page.setViewportSize({ width, height: 844 });
         await input.blur();
+        await composer.locator(".composer-entry.compact").waitFor();
+        // 跨越移动端断点后，等浏览器应用新的按钮尺寸再量高度。
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
         const compact = await height();
-        assert.ok(compact <= 64, "输入框和操作按钮应在同一行");
+        assert.ok(compact <= 64, `${width}px 窗口下输入框和按钮应在同一行，实际高度 ${compact}px`);
         await input.tap();
         const focused = await height();
         assert.ok(focused > compact);
