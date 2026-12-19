@@ -1,4 +1,4 @@
-import{An as e}from"./mermaid.core.js";var t=e(()=>`
+import{kn as e}from"./mermaid.core.js";var t=e(()=>`
   /* Font Awesome icon styling - consolidated */
   .label-icon {
     display: inline-block;

@@ -624,3 +624,23 @@ test("首次关联同名同内容的本机模板沿用服务器身份，不删�
   assert.equal(sv.s.read({path}).note.id, note.id);
   assert.equal(sv.s.trash().entries.length, 0);
 });
+
+test("历史附件本机移动、同步、按确切版本撤销后再次同步",async()=>{
+  const sv=server(), a=device(sv,"手机");
+  const from="待整理/文档.pdf", to="项目/文档.pdf";
+  a.put(from,new Uint8Array([1,2,3]));
+  await a.sync();
+  const before=sv.s.read({path:from}).note;
+  a.fs.move(from,to);
+  await a.sync();
+  const moved=sv.s.read({path:to}).note;
+  assert.equal(moved.id,before.id);
+  assert.equal(moved.rev,before.rev+1);
+  assert.equal(moved.hash,before.hash);
+  a.fs.move(to,from);
+  await a.sync();
+  const restored=sv.s.read({path:from}).note;
+  assert.equal(restored.id,before.id);
+  assert.equal(restored.rev,moved.rev+1);
+  assert.equal(restored.hash,before.hash);
+});

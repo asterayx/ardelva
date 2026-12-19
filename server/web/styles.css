@@ -1499,6 +1499,8 @@ html.print-page, html.print-page body, html.print-page #root { height: auto; min
 /* 页面底部的临时提示（导出 PDF 等） */
 .float-tip { position: fixed; left: 50%; bottom: calc(28px + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: var(--z-top);
   background: var(--ink); color: var(--bg); font-size: var(--fs-sm); padding: 8px 14px; border-radius: var(--r-md); box-shadow: var(--shadow-3); max-width: 86vw; }
+.float-tip.doc-notice { width:max-content; flex-wrap:wrap; bottom:calc(74px + env(safe-area-inset-bottom)); }
+.doc-notice button { min-height:30px; white-space:nowrap; }
 .float-tip.error { background: var(--danger, #b3261e); color: #fff; }
 /* 顶栏上的导出状态：生成中、下载 */
 .save-badge.exporting { display: inline-flex; align-items: center; gap: 5px; color: var(--accent); }
@@ -3340,3 +3342,8 @@ button.dt-chip { cursor: pointer; }
   .plan-tabs:lang(zh) svg { display: inline; }
   .plan-tabs:lang(zh) span { display: none; }
 }
+.organizer { overflow-wrap:anywhere; }
+.organizer section { margin-top:12px; padding-top:12px; border-top:1px solid var(--hairline); }
+.organizer label { display:flex; align-items:baseline; gap:8px; }
+.organizer input { flex:none; accent-color:var(--accent); }
+.organizer select { display:block; margin:8px 0; max-width:100%; min-height:40px; background:var(--card); border:1px solid var(--hairline); border-radius:8px; padding:6px; }

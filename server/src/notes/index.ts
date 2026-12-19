@@ -1,3 +1,6 @@
+import { reading, type ReadingChange } from "./reading";
+import { completePdfPages, MAX_OCR_PAGES, type SandboxDeps } from "../attach";
+import { destinations, isDocument, legacyPages, makeBrief, type Brief, type Summarize } from "./documentBrief";
 import { isEventType, props as eventProps } from "../calendar/personal";
 import { splitFrontmatterBlock } from "./properties";
 import { finishMailTasks, mailLists } from "./mailTasks";
@@ -71,6 +74,8 @@ function matchHome<T extends { text: string }>(key: string, msgs: T[]): T | unde
 }
 
 export interface NotesDeps {
+  summarize?: Summarize;
+  ocr?: () => SandboxDeps;
   view?: PrintSources["view"];
   viewVersion?: () => string;
   importTables?: ImportDeps["tables"];
@@ -179,6 +184,8 @@ export class NotesService {
       )`);
     this.d.sql.exec("CREATE INDEX IF NOT EXISTS note_trash_batch ON note_trash(batch)");
     // 附件解析结果（按内容 hash 缓存）
+    this.d.sql.exec("CREATE TABLE IF NOT EXISTS note_reading (file TEXT, hash TEXT, id TEXT, page INTEGER, quote TEXT, comment TEXT, created INTEGER, PRIMARY KEY(file,hash,id))");
+    this.d.sql.exec("CREATE TABLE IF NOT EXISTS note_briefs (id TEXT, hash TEXT NOT NULL, lang TEXT, data TEXT NOT NULL, PRIMARY KEY(id,lang))");
     this.d.sql.exec("CREATE TABLE IF NOT EXISTS note_extracts (id TEXT PRIMARY KEY, hash TEXT NOT NULL, att TEXT NOT NULL)");
     if (this.d.extract && !this.d.sql.exec("SELECT 1 FROM notes_meta WHERE k='fulltext_v1'").toArray().length) {
       // Use the ordinary revision queue, including its stale-source checks.
@@ -610,6 +617,106 @@ export class NotesService {
     return result;
   }
 
+  reading(id:string,hash:string,change?:ReadingChange) {
+    const file=this.byId(id);
+    if(!file || file.deleted || file.kind!=="file" || !isDocument(file.path)) throw new NoteError("找不到文档",404);
+    if(file.hash!==hash) throw new NoteError("文件已更新",409);
+    return reading(this.d.sql,id,hash,change);
+  }
+
+  // Serialize just the merge, not the sandbox work. Chat and summary can recognize different pages.
+  private ocrWrites=Promise.resolve();
+  private mergeOCR(row:Row,key:string,update:Extract<DocumentData,{kind:"pdf"}>){
+    const current=()=>{
+      const live=this.byId(row.id);
+      const cached=this.d.sql.exec<{att:string}>("SELECT att FROM note_extracts WHERE id=? AND hash=?",row.id,row.hash).toArray()[0];
+      return live && !live.deleted && live.hash===row.hash && cached && JSON.parse(cached.att).documentKey===key;
+    };
+    const task=this.ocrWrites.then(async()=>{
+      const object=await this.d.bucket.get(key);
+      const latest=object && parseDocument(await object.text());
+      if(latest?.kind!=="pdf" || !current())throw new NoteError("附件已变更，请重新读取",409);
+      latest.pending=latest.pending.filter(n=>{
+        if(!Number.isInteger(n) || n<1 || n>latest.parts.length)return false;
+        const part=update.parts[n-1];
+        if(!part?.includes("（扫描页，OCR 识别）"))return true;
+        latest.parts[n-1]=part;
+        return false;
+      });
+      await this.d.bucket.put(key,new TextEncoder().encode(JSON.stringify(latest)));
+      if(!current()){
+        // Extraction keys contain a unique UUID, never reused for another extraction.
+        await this.d.bucket.delete(key);
+        throw new NoteError("附件已变更，请重新读取",409);
+      }
+      return latest;
+    });
+    this.ocrWrites=task.then(()=>{},()=>{});
+    return task;
+  }
+
+  private readonly retriedAt=new Map<string,number>();
+  private readonly pendingBriefs = new Map<string, Promise<Brief>>();
+
+  async documentBrief(id: string, hash: string, english: boolean, retry: boolean) {
+    const row = this.byId(id);
+    if (!row || row.deleted || row.kind !== "file" || !isDocument(row.path) || !row.blob_key)
+      throw new NoteError("找不到文档", 404);
+    if (row.hash !== hash) throw new NoteError("文件已更新，请刷新后重试", 409);
+    const lang = english ? "en" : "zh";
+    const key = JSON.stringify([id, hash, lang]);
+    const pending = this.pendingBriefs.get(key);
+    if (pending) return pending;
+    if(retry){
+      const now=Date.now();
+      for(const [file,at] of this.retriedAt)if(now-at>=10000)this.retriedAt.delete(file);
+      if(this.retriedAt.has(id))throw new NoteError("请稍后再生成摘要",429);
+      this.retriedAt.set(id,now);
+    }
+    if (!retry) {
+      const saved = this.d.sql.exec<{ data: string }>("SELECT data FROM note_briefs WHERE id=? AND hash=? AND lang=?", id, hash, lang).toArray()[0];
+      if (saved) return JSON.parse(saved.data) as Brief;
+    }
+    const task = (async () => {
+      let pages: string[];
+      let pending=0,recognized=0;
+      if (/\.ppt$/i.test(row.path) && row.size>5*1024*1024) {
+        // Avoid allocating large legacy presentations inside the user’s agent.
+        pages=[];
+      } else if (/\.ppt$/i.test(row.path)) {
+        const blob = await this.d.bucket.get(row.blob_key!);
+        if (!blob) throw new NoteError("附件文件不见了", 404);
+        const { parsePpt } = await import("@file-viewer/ppt/parser");
+        pages = legacyPages(parsePpt(await blob.arrayBuffer()).slides);
+      } else {
+        const { text, att } = await this.readAttachment(row, {});
+        if(text && typeof text!=="string" && text.kind==="pdf") {
+          // Retry one bounded batch of unreadable pages. Do not replace an existing text layer.
+          const missing=text.pending.filter(n=>text.parts[n-1]?.includes("[扫描页")||text.parts[n-1]?.includes("[本页没有识别"));
+          if(retry && missing.length && this.d.ocr && "documentKey" in att && att.documentKey) {
+            const copy={...text,parts:[...text.parts],pending:missing.slice(0,MAX_OCR_PAGES)};
+            const ok=await completePdfPages(copy,1,copy.parts.length,async()=>{
+              const blob=await this.d.bucket.get(row.blob_key!);
+              return blob ? new Uint8Array(await blob.arrayBuffer()) : null;
+            },this.d.ocr());
+            if(ok) text.parts=(await this.mergeOCR(row,att.documentKey,copy)).parts;
+          }
+          pending=text.parts.filter(s=>/\[(扫描页，|本页没有识别)/.test(s)).length;
+          recognized=text.parts.filter(s=>s.includes("（扫描页，OCR 识别）")).length;
+        }
+        pages = typeof text === "string" ? [text] : text && text.kind !== "xlsx" ? text.parts : [];
+      }
+      const result = await makeBrief(pages, destinations(this.liveMeta()), this.d.summarize, english);
+      if(pending || recognized) result.ocr={pending,recognized};
+      const live = this.byId(id);
+      if (!live || live.deleted || live.hash !== hash) throw new NoteError("文件已变化，请重试",409);
+      this.d.sql.exec("INSERT OR REPLACE INTO note_briefs (id,hash,lang,data) VALUES (?,?,?,?)", id,hash,lang,JSON.stringify(result));
+      return result;
+    })();
+    this.pendingBriefs.set(key, task);
+    try { return await task; } finally { this.pendingBriefs.delete(key); }
+  }
+
   private async readAttachment(r: Row, args: Record<string, unknown>, ctx?: ToolContext) {
     let att = await this.cachedAttachment(r, true);
     if (att.documentKey === undefined && ["pdf", "office"].includes(att.kind))
@@ -633,7 +740,7 @@ export class NotesService {
       if (ctx && r.blob_key && await preparePages(text, args, () => ctx.readBlob(r.blob_key!), ctx.docDeps?.())) {
         const live = this.byId(r.id);
         if (!live || live.deleted || live.rev !== r.rev) throw new NoteError("附件已变更，请重新读取");
-        await this.d.bucket.put(att.documentKey, new TextEncoder().encode(JSON.stringify(text)));
+        if(text.kind==="pdf")text=await this.mergeOCR(r,att.documentKey,text);
       }
       return { att, text };
     }
@@ -1225,7 +1332,7 @@ export class NotesService {
   }
 
   /// 导入现有文档（Markdown、Word、zip）到 folder，见 importer.ts
-  async importFile(name: string, data: Uint8Array, rawFolder: string, device: string | null): Promise<ImportResult> {
+  async importFile(name: string, data: Uint8Array, rawFolder: string, device: string | null, direct = false): Promise<ImportResult> {
     const folder = rawFolder.trim() ? normalizePath(rawFolder) : "";
     if (folder == null) throw new NoteError("文件夹路径不合法");
     const f = folder ? this.byPath(folder) : null;
@@ -1243,6 +1350,12 @@ export class NotesService {
           saveFile: async (path, bytes, type) => { await this.saveBlob(path, bytes, type, device); },
           storeAttachment: (bytes, filename, type) => this.storeAttachment(bytes, filename, type, device),
         });
+        // 网页单份阅读资料使用文件本身作为入口，避免在目标目录生成额外笔记。
+        if (direct && isDocument(name) && result.files.length === 1) {
+          const file = this.byPath(result.files[0]);
+          if (file) result.document = this.meta(file);
+          return result;
+        }
         // 清单在知识库里持久保存，关闭结果弹窗后仍能继续整理。
         const reportPath = `${folder ? folder + "/" : ""}导入记录/${new Date().toISOString().replace(/[:.]/g, "-")}-${crypto.randomUUID().slice(0, 8)}.md`;
         try {
@@ -1527,6 +1640,8 @@ export class NotesService {
       if (t.blob_key) blobs.push(t.blob_key);
       const x = this.d.sql.exec<{ att: string }>("SELECT att FROM note_extracts WHERE id = ?", t.id).toArray()[0];
       if (x) await this.dropExtract(x.att);
+      this.d.sql.exec("DELETE FROM note_reading WHERE file=?",t.id);
+      this.d.sql.exec("DELETE FROM note_briefs WHERE id = ?", t.id);
       this.d.sql.exec("DELETE FROM note_extracts WHERE id = ?", t.id);
       this.d.sql.exec("DELETE FROM note_revs WHERE note_id = ?", t.id);
       this.d.sql.exec("DELETE FROM note_trash WHERE id = ?", t.id);
@@ -1948,7 +2063,7 @@ export class NotesService {
 
   tools(): AgentToolDef[] { return noteTools(this); }
 
-  readBlob(key: string) { return this.d.bucket.get(key); }
+  readBlob(key: string, range?: {offset:number; length:number}) { return this.d.bucket.get(key, range ? {range} : undefined); }
   get pdfEnabled() { return !!this.d.pdf; }
   taskFeedURL() { const f = this.feed(); return f ? this.feedURL(f) : null; }
   deleteTaskFeed() { this.d.sql.exec("DELETE FROM notes_meta WHERE k = 'tasks_feed'"); }

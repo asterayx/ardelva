@@ -1,3 +1,5 @@
+import { isDocument } from "../../src/notes/documentBrief";
+import { DocumentPreview } from "./notes/DocumentPreview";
 import { AttachmentImage } from "./AttachmentImage";
 import { imageType } from "../lib/teamImage";
 import {openNoteLink} from "./notes/openNoteLink";
@@ -340,6 +342,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
       void cachedText(file).then((html) => setWebFile({ note: file, html })).catch((e) => setError(t("打不开：{error}", { error: errorText(e) })));
       return;
     }
+    if (file && isDocument(file.path)) { open(file); return; }
     if (file) { void busyTip(t("正在下载「{name}」…", { name: baseName(file.path) }), openAttachment(file)).catch((e) => setError(t("打不开：{error}", { error: errorText(e) }))); return; }
     const p = normalizePath(target);
     if (!p) return;
@@ -593,6 +596,8 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
               ] : []),
               { label: t("新建文件夹"), icon: FolderPlus, run: () => treeActions.newFolder("") },
               { label: t("导入文档…"), icon: FileUp, run: () => treeActions.importDocs("") },
+              { label: t("最近导入"), icon: History, run: treeActions.recent },
+              { label: t("整理历史资料"), icon: FolderPlus, run: treeActions.organizeHistory },
               { label: t("快速打开"), icon: Search, run: () => setPalette("switch") },
               { label: t("打开今日手帐"), icon: CalendarDays, run: () => void openDaily() },
               { label: t("回收站"), icon: Trash2, run: treeActions.trash },
@@ -649,6 +654,15 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
                 </Modal>
               )}
             </>
+          ) : note?.kind === "file" && isDocument(note.path) ? (
+            <DocumentPreview key={note.id+note.hash} note={note} onMove={()=>treeActions.moveTo(note)} ask={()=>setAgentOpen(true)}>
+              <div className="file-actions">
+                <button className="btn ghost" onClick={()=>downloadFile(note)}><Download size={15}/>{t("下载")}</button>
+                <button className="btn ghost" onClick={()=>treeActions.moveTo(note)}>{t("移动到…")}</button>
+                <button className="btn ghost danger" onClick={()=>treeActions.remove(note)}>{t("删除")}</button>
+              </div>
+              <Backlinks note={note} onOpen={open}/>
+            </DocumentPreview>
           ) : note && note.kind === "file" ? (
             <FilePreview note={note} onMove={() => treeActions.moveTo(note)} onDelete={() => treeActions.remove(note)} onOpen={open} />
           ) : id && loaded ? (

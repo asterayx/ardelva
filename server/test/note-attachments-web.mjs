@@ -49,10 +49,13 @@ try {
   uploads.length=0;
   const dialog=p.locator(".modal").filter({hasText:"导入文档"});
   const files=[sparse("market.zip",100*MiB+1),sparse("manual.pdf",50*MiB+1),sparse("long.md",MiB+1)];
-  const chooser=p.waitForEvent("filechooser");
-  await p.locator(".sidebar-main .nav-actions button").first().click();
-  await p.getByText("导入文档…").click();
-  await (await chooser).setFiles(files);
+  const choose=async()=>{
+    const chooser=p.waitForEvent("filechooser");
+    await p.locator(".sidebar-main .nav-actions button").first().click();
+    await p.getByText("导入文档…").click();
+    return chooser;
+  };
+  await (await choose()).setFiles(files);
   await dialog.getByText("market.zip：文件有 100.0 MB，超过上限（单个文档最多 50 MB，.zip 最多 100 MB）").waitFor();
   await dialog.getByText("manual.pdf：文件有 50.0 MB，超过上限（单个文档最多 50 MB，.zip 最多 100 MB）").waitFor();
   // Markdown 导入就是一篇笔记：超过单篇笔记的 1 MB 也不上传
@@ -61,8 +64,40 @@ try {
   assert.deepEqual(errors,[]);
   console.log("PASS oversized import is refused before upload with both limits in the message");
 
-  // 传到一半切走：文件照样存进知识库，传完说明没有插进正文；传到一半刷新先问一声
   await dialog.getByRole("button",{name:"关闭"}).click();
+  // 连续三次分别选择同一文件，每次都必须完成一次独立导入。
+  const cancelled=await choose();
+  await cancelled.element().evaluate(el=>el.dispatchEvent(new Event("cancel")));
+  assert.equal(await cancelled.element().evaluate(el=>el.isConnected),false);
+  const doc={name:"repeat.md",mimeType:"text/markdown",buffer:Buffer.from("# repeat")};
+  for(let i=1;i<=3;i++){
+    await (await choose()).setFiles(doc);
+    await dialog.getByText(/导入了 1 篇笔记/).waitFor();
+    await dialog.getByRole("button",{name:"关闭"}).click();
+    assert.equal(uploads.length,i);
+  }
+  // 多选时第二个文件读不了，仍应显示结果，下一批也能正常导入。
+  await p.evaluate(()=>{
+    const slice=File.prototype.slice;
+    File.prototype.slice=function(...args){
+      const part=slice.apply(this,args);
+      if(this.name==="broken.md"){
+        File.prototype.slice=slice;
+        part.arrayBuffer=()=>Promise.reject(new Error("模拟文件读取失败"));
+      }
+      return part;
+    };
+  });
+  await (await choose()).setFiles([doc,{...doc,name:"broken.md",buffer:Buffer.alloc(MiB+1)}]);
+  await dialog.getByText(/broken.md：模拟文件读取失败/).waitFor();
+  await dialog.getByRole("button",{name:"关闭"}).click();
+  await (await choose()).setFiles(doc);
+  await dialog.getByText(/导入了 1 篇笔记/).waitFor();
+  await dialog.getByRole("button",{name:"关闭"}).click();
+  assert.equal(uploads.length,5);
+  assert.deepEqual(errors,[]);
+  console.log("PASS repeated imports and recovery from file read failure");
+
   await p.route("**/api/notes/blob*",async route=>{await new Promise(done=>setTimeout(done,1500));await route.continue().catch(()=>{})});
   await drop("slow.bin",1024);
   await p.locator(".cm-uploading").waitFor();

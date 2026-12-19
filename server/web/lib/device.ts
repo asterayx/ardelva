@@ -60,7 +60,11 @@ function readVault(database:IDBDatabase, keys:string[]) {
       clearTimeout(timer);
       try {
         const values=new Map<string,unknown>();
-        for (const [key,request] of requests) values.set(key,request.result);
+        for (const [key,request] of requests) {
+          const value=request.result;
+          values.set(key,value?.ardelvaBlobBytes instanceof ArrayBuffer && typeof value.type==="string"
+            ? new Blob([value.ardelvaBlobBytes],{type:value.type}) : value);
+        }
         const paged=pages.length ? joinPages(pages.map(page=>page.result),sqlite!.result) : undefined;
         if (paged) values.set("sqlite",paged);
         resolve({values,paged});
@@ -121,8 +125,23 @@ function browserStore(database:IDBDatabase, check:()=>void):Store {
           } catch(e) { tx.abort(); reject(e); }
         };
       });
-      const { finished } = await navigator.locks.request(database.name, () => ({ finished: start() }));
-      await finished;
+      const commit=async()=>{
+        const { finished } = await navigator.locks.request(database.name, () => ({ finished: start() }));
+        await finished;
+      };
+      try { await commit(); }
+      catch(error) {
+        // Private WebKit profiles can reject Blob serialization. Only retry this
+        // specific abort, rechecking generation and committing SQLite + files together.
+        if(!(error instanceof Error) || !/preparing Blob\/File data/i.test(error.message))throw error;
+        let converted=false;
+        for(const [key,data] of changes)if(data instanceof Blob){
+          changes.set(key,{ardelvaBlobBytes:await data.arrayBuffer(),type:data.type});
+          converted=true;
+        }
+        if(!converted)throw error;
+        await commit();
+      }
     },
   };
 }
@@ -152,8 +171,10 @@ export async function executeLocal(store:Store,path:string,init:RequestInit) {
   const db=new SQL.Database(bytes);
   const writes=new Map<string,unknown>();
   const bucket={
-    async get(key:string){
-      const blob=(writes.has(key)?writes.get(key):await store.read(key)) as Blob|undefined;
+    async get(key:string,opts?:{range?:{offset:number;length:number}}){
+      let blob=(writes.has(key)?writes.get(key):await store.read(key)) as Blob|undefined;
+      const range=opts?.range;
+      if(blob && range) blob=blob.slice(range.offset,range.offset+range.length,blob.type);
       return blob?{httpMetadata:{contentType:blob.type},body:blob.stream(),arrayBuffer:()=>blob.arrayBuffer(),text:()=>blob.text()}:null;
     },
     async put(key:string,data:BlobPart,meta?:{httpMetadata?:{contentType:string}}){
@@ -163,7 +184,7 @@ export async function executeLocal(store:Store,path:string,init:RequestInit) {
   };
   const changes=new Map<string,string|null>();
   try {
-    const request=new Request("https://device.invalid"+path,{method:init.method,body:init.body,signal:init.signal,headers:{"content-type":new Headers(init.headers).get("content-type")??"application/json"}});
+    const request=new Request("https://device.invalid"+path,{method:init.method,body:init.body,signal:init.signal,headers:{"content-type":new Headers(init.headers).get("content-type")??"application/json",...(new Headers(init.headers).has("range")?{range:new Headers(init.headers).get("range")!}:{})}});
     // The browser reopens SQLite for each call. Keep the derived calendar index
     // across reads, but never queue a note edit or a sync just for a projection.
     const calendarRead = request.method === "GET" && new URL(request.url).pathname === "/notes/_events";

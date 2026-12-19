@@ -96,10 +96,11 @@ function fakeBucket() {
     m,
     bucket: {
       put: async (k: string, data: Uint8Array, o?: { httpMetadata?: { contentType?: string } }) => { m.set(k, { data, type: o?.httpMetadata?.contentType ?? "" }); },
-      get: async (k: string) => {
+      get: async (k: string,options?: {range?:{offset:number;length:number}}) => {
         const v = m.get(k);
+        const slice=options?.range;
         return v ? {
-          body: new Blob([v.data as BlobPart]).stream(), httpMetadata: { contentType: v.type },
+          body: new Blob([(slice?v.data.slice(slice.offset,slice.offset+slice.length):v.data) as BlobPart]).stream(), httpMetadata: { contentType: v.type },
           arrayBuffer: async () => v.data.slice().buffer, text: async () => new TextDecoder().decode(v.data),
         } : null;
       },
@@ -786,11 +787,12 @@ test("note_read：长 Excel 跨工作表续读到最后一个单元格", async (
   await checkPagedAttachment("汇总.xlsx", book.bytes, book.mimeType, expected);
 });
 
-function documentService(index?: NotesDeps["index"]) {
+function documentService(index?: NotesDeps["index"], summarize?: NotesDeps["summarize"]) {
   const sql = fakeSql();
   let calls = 0;
   const { s, b } = service({
     ...(index && { index }),
+    summarize,
     extract: async (data, name, type, capture) => processAttachment(data, name, type, {
       capture,
       newId: () => String(++calls), sandbox: () => null,
@@ -1469,4 +1471,103 @@ test("搜索、待办、页面索引只读命中或改过的笔记正文", async
   await s.remove({ path: "b.md" });
   assert.deepEqual(s.allTasks().map((t) => t.text), ["买梨"]);
   assert.equal(s.pageIndex().length, 2);
+});
+
+test("文档摘要：只引用真实页，移动后复用，版本变化拒绝旧请求", async () => {
+  let calls=0;
+  const {s}=documentService(undefined,async (_,input)=>{
+    calls++;
+    assert.match(input,/Ardelva/);
+    return JSON.stringify({summary:"融资概览",points:[{page:2,text:"预算"},{page:90,text:"不存在"}],folder:1});
+  });
+  s.mkdir("Ardelva","web");
+  const r=await s.importFile("report.pdf",makePDF(["Ardelva roadmap","Ardelva budget"]),"待整理","web",true);
+  assert.ok(!r.report && r.document);
+  const {id,hash}=r.document;
+  const brief=await s.documentBrief(id,hash,false,false);
+  assert.equal(brief.summary,"融资概览");
+  assert.deepEqual(brief.points,[{page:2,text:"预算"}]);
+  assert.equal(brief.folder,"Ardelva");
+  assert.equal(brief.automatic,true);
+  await s.move({id},"Ardelva/report.pdf","web");
+  assert.deepEqual(await s.documentBrief(id,hash,false,false),brief);
+  assert.equal(calls,1);
+  await assert.rejects(s.documentBrief(id,"old",false,false),/文件已更新/);
+});
+
+test("PPTX 无模型时使用分页摘录，多个目录匹配不能自动移动",async()=>{
+  const {s}=documentService();
+  s.mkdir("销售","web");s.mkdir("产品","web");
+  const ppt=makeFile("pptx",{title:"内部",content:"",slides:["销售","产品"].map(title=>({title,bullets:[title+"计划"]}))});
+  const n=await s.saveBlob("待整理/季度.pptx",ppt.bytes,ppt.mimeType,null);
+  const result=await s.documentBrief(n.id,n.hash,false,false);
+  assert.equal(result.ai,false);
+  assert.equal(result.automatic,false);
+  assert.ok(result.points.some(p=>p.text.includes("销售")));
+});
+
+test("扫描页占位符不交给模型，目录选择不会越过候选列表",async()=>{
+  const { makeBrief, destinations } = await import("../src/notes/documentBrief");
+  const dirs=destinations([{path:"待整理/附件.pdf",kind:"file"},{path:"导入资料/记录.md",kind:"md"},{path:"项目/预算",kind:"dir"}]);
+  assert.deepEqual(dirs,["项目/预算","项目"]);
+  let calls=0;
+  const empty=await makeBrief(["--- 第 1 页 ---\n[扫描页，服务器没有启用沙盒，无法识别]"],dirs,async()=>{calls++;return "{}";});
+  assert.equal(calls,0);
+  assert.deepEqual(empty.points,[]);
+  const b=await makeBrief(["第一次预算"],dirs,async()=>JSON.stringify({summary:"测试",folder:"任意目录"}));
+  assert.equal(b.folder,undefined);
+  assert.equal(b.automatic,false);
+  const c=await makeBrief(["项目预算和项目预算比较"],dirs,async()=>JSON.stringify({summary:"测试",folder:2}));
+  assert.equal(c.folder,"项目");
+  assert.equal(c.automatic,false);
+});
+
+test("阅读笔记按当前内容隔离、按 ID 去重，跨服务实例和改名保留",async()=>{
+  const sql=fakeSql();
+  const {s}=service({},sql);
+  const n=await s.saveBlob("资料/图.pdf",makePDF(["first","second"]),"application/pdf",null);
+  const add={id:crypto.randomUUID(),page:2,quote:"second",comment:"复核"};
+  s.reading(n.id,n.hash,{page:2});
+  s.reading(n.id,n.hash,{add});
+  s.reading(n.id,n.hash,{add});
+  await s.move({id:n.id},"另一个/图.pdf","测试");
+  const other=service({},sql).s;
+  assert.deepEqual(other.reading(n.id,n.hash),{page:2,marks:[add]});
+  assert.throws(()=>s.reading(n.id,n.hash,{page:-1}));
+  assert.equal(other.reading(n.id,n.hash,{remove:add.id}).marks.length,0);
+  s.reading(n.id,n.hash,{add});
+  const updated=await s.saveBlob("另一个/图.pdf",makePDF(["new"]),"application/pdf",null,n.id,2);
+  assert.throws(()=>s.reading(n.id,n.hash,{page:1}),/更新/);
+  assert.deepEqual(s.reading(updated.id,updated.hash),{page:1,marks:[{...add,previous:n.hash}]});
+  assert.equal(s.reading(updated.id,updated.hash,{remove:add.id,version:n.hash}).marks.length,0);
+  for(let i=0;i<500;i++) sql.exec("INSERT INTO note_reading VALUES(?,?,?,?,?,?,?)",n.id,n.hash,crypto.randomUUID(),1,"","x",i);
+  assert.throws(()=>s.reading(updated.id,updated.hash,{add}),/500/);
+});
+
+test("PDF 范围读取校验版本与字节边界",async()=>{
+  const {s}=service();
+  const bytes=makePDF(["sample"]);
+  const n=await s.saveBlob("图.pdf",bytes,"application/pdf",null);
+  const request=(range:string,hash=n.hash)=>{
+    const u=new URL("https://test/notes/raw?id="+n.id+"&hash="+hash);
+    return s.handleHTTP(new Request(u,{headers:{range}}),["notes","raw"],u,null);
+  };
+  const r=await request("bytes=3-10");
+  assert.equal(r.status,206);
+  assert.equal(r.headers.get("content-range"),"bytes 3-10/"+bytes.length);
+  assert.deepEqual(new Uint8Array(await r.arrayBuffer()),bytes.slice(3,11));
+  assert.deepEqual(new Uint8Array(await (await request("bytes=-8")).arrayBuffer()),bytes.slice(-8));
+  assert.equal((await request("bytes=1-3,5-7")).status,200);
+  assert.equal((await request("bytes=-0")).status,416);
+  const old=new URL("https://test/notes/raw?id="+n.id+"&hash=old");
+  assert.equal((await s.handleHTTP(new Request(old,{headers:{"if-none-match":'"'+n.hash+'"'}}),["notes","raw"],old,null)).status,409);
+  assert.equal((await request("bytes=3-1")).status,416);
+  assert.equal((await request("bytes=0-10","old")).status,409);
+});
+
+test("大 PPT 跳过服务端解析，短时间重复请求摘要受限",async()=>{
+  const {s}=service();
+  const n=await s.saveBlob("large.ppt",new Uint8Array(6*1024*1024),"application/vnd.ms-powerpoint",null);
+  assert.deepEqual((await s.documentBrief(n.id,n.hash,false,true)).points,[]);
+  await assert.rejects(s.documentBrief(n.id,n.hash,false,true),{status:429});
 });

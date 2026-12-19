@@ -242,8 +242,11 @@ Apple 语音识别、Apple 系统朗读是设备能力，仍在设备上做（�
 | `PUT /api/notes/file` | 保存 Markdown，body 是 `NoteSaveBody`。返回 `NoteSaveResult`，见下 |
 | `DELETE /api/notes/file?id=&baseRev=` | 删除；`baseRev` 和服务器不一致（别处刚改过）返回 409。`?path=<文件夹>` 删除整个文件夹。同步客户端删除已跟踪的目录时传 `id` 和 `emptyOnly=1`，目录非空返回 409 |
 | `PUT /api/notes/blob?path=&id=` | 上传附件，body 是文件内容，`Content-Type` 是文件类型。同路径覆盖 |
-| `GET /api/notes/raw?id=` | 附件原文（图片、PDF 内联显示，带 `download=1` 作为下载；一律 `CSP: sandbox`） |
-| `POST /api/notes/import?name=&folder=` | 导入文档：请求体是文件本身（`.md`、`.docx` 或 `.zip`，最大 50 MB），导入到 `folder`（空是根目录）。返回 `{ notes: [路径], files: [路径], root, skipped: [{ name, reason }] }`；`root` 是导入的那篇笔记或顶层文件夹 |
+| `GET /api/notes/raw?id=` | 附件原文，支持可选 hash 校验和单段 Range（支持 bytes=start-end、bytes=start- 和 bytes=-N，成功 206，不可满足 416，多段回退 200）。原文（图片、PDF 内联显示，带 `download=1` 作为下载；一律 `CSP: sandbox`） |
+| `POST /api/notes/import?name=&folder=` | 请求体是原始文件，单个文件最大 50 MiB，ZIP 最大 100 MiB。返回 `{ notes, files, tables, root, skipped, warnings, report?, document? }`。单独导入 PDF、PPT 或 PPTX 时可带 `direct=1`，成功后返回附件元数据 `document`，省去单独的清单笔记。其余导入保留原清单流程。 |
+| `GET /api/notes/reading?id=&hash=` | 返回 `{page, marks:[{id,page,quote,comment,previous?}]}`，进度按当前内容版本读取，旧批注以 previous 标出原内容 hash，页码从 1 开始。 |
+| `POST /api/notes/reading` | 传入 `{id,hash,change}`，change 为 `{page}`、`{add:{id,page,quote,comment}}` 或 `{remove:批注ID}`。新增使用客户端 UUID 去重，每文件最多 500 条。删除或恢复旧版本批注时在 change 中附 version（原 hash）。返回最新阅读记录。 |
+| `POST /api/notes/brief` | 传入 `{id, hash, lang?, retry?}`，按当前文件内容与语言缓存。返回 `{summary, ai, partial, points:[{page,text}], folder?, automatic?}`，页码从 1 开始。模型不可用时 `ai=false`，仅列出可提取的原文片段。可选 ocr 字段含 pending、recognized 页数。retry 可触发扫描页补识别，每次最多 30 页，同实例同文件重试间隔 10 秒。超过 5 MiB 的旧版 PPT 跳过服务端解析。此接口只建议目录。网页仅为根目录新导入且内容明确匹配的文件自动调用现有 move 接口，带原路径与版本，支持撤销。 |
 | `POST /api/notes/dir` | `{ path }` 新建空文件夹（有内容的文件夹不用建，由文件路径隐含） |
 | `POST /api/notes/folder-icon` | `{ path, icon }` 设置文件夹图标（emoji 或内置图标名，`null` 去掉）→ `{ note }`；由文件路径隐含的文件夹会先建一行。图标随改名、移动跟着走 |
 | `POST /api/notes/move` | `{ id 或 from, to }` 改名 / 移动笔记、附件或文件夹，返回 `{ moved, relinked }`。Markdown 改名后，其他笔记里指向它的 `[[链接]]` 一并改写（`relinked` 是被改写的笔记） |
