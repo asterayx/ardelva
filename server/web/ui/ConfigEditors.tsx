@@ -55,7 +55,6 @@ export function ConfigSections({ section, initialCategory }: { initialCategory?:
           ? t("组织「{name}」要求只使用组织配置的模型和服务：你自己添加的不会使用，也不能再添加（策略打开后恢复）。", { name: org.orgs.map((o) => o.name).join("、") })
           : t("标着组织名称的模型和服务由组织管理员配置，可以选用，不能修改，也看不到 Key。")}
       </div>}
-      {!org?.restricted && (!section || section === "providers") && <PersonalConnections state={state} apply={apply} />}
       {(!section || section === "providers") && <ProvidersSection state={state} apply={apply} />}
       {(!section || section === "assistant") && <AssistantSection state={state} apply={apply} />}
       {(!section || section === "services") && <ServicesSection state={state} apply={apply} initialCategory={initialCategory} />}
@@ -69,7 +68,7 @@ export function ConfigSections({ section, initialCategory }: { initialCategory?:
 export function OrgConfigSections({ state, apply, orgId }: { state: ConfigState; apply: Apply; orgId: string }) {
   return (
     <>
-      {!state.internalAI?.length && <p className="notice">{t("请由部署管理员配置 ORG_INTERNAL_AI_URLS，指定组织内部接口。")}</p>}
+      {state.internalAI?.length === 0 && <p className="notice">{t("请由部署管理员配置 ORG_INTERNAL_AI_URLS，指定组织内部接口。")}</p>}
       <ProvidersSection state={state} apply={apply} orgId={orgId} />
       <ServicesSection state={state} apply={apply} organization />
       <ToolsSection state={state} apply={apply} />
@@ -194,18 +193,14 @@ function PersonalConnections({state,apply,category}:{state:ConfigState;apply:App
   const [activate,setActivate]=useState(false);
   const [accepted,accept]=useState(false);
   const bundles = [
-    {name:"Mistral", models:["mistral-5-flash","mistral-5-nano"]},
     {name:"Voyage AI", models:["voyage-4-large","rerank-3-lite"]},
     {name:"Jina AI", models:["jina-embeddings-v4","jina-reranker-v3"]},
     {name:"ElevenLabs", models:["scribe_v3","eleven_v4_turbo"]},
   ];
-  const available = bundles.filter(b => category
-    ? servicePresets[category].some(p => b.models.includes(p.model))
-    : b.name === "Mistral");
+  const available = bundles.filter(b => category && servicePresets[category].some(p => b.models.includes(p.model)));
   if (!available.length) return null;
   const bundle=available.find(b=>b.name===choice);
   const indexing=bundle?.models[0].includes("embedding") || choice==="Voyage AI";
-  const modelPair=choice==="Mistral";
   const close=()=>{choose("");setKey(null);setActivate(false);accept(false);};
   const save=async()=>{
     if(!bundle || !key?.trim()) return;
@@ -214,21 +209,13 @@ function PersonalConnections({state,apply,category}:{state:ConfigState;apply:App
     for (const [i,model] of bundle.models.entries()) {
       const id=i===0 ? owner : newID();
       const credentialOwner=i===0 ? null : owner;
-      if(modelPair) {
-        const p=providerPresets.find(x=>x.model===model)!;
-        ops.push({op:"put",coll:"providers",item:{...p,id,credentialOwner}});
-        if (!i && (activate || !config.providers.length)) ops.push({op:"select",providerID:id});
-        if (i && (activate || !config.settings.memoryProviderID))
-          ops.push({op:"settings",patch:{memoryProviderID:id}});
-      } else {
-        const s=Object.values(servicePresets).flat().find(x=>x.model===model)!;
-        const category=kindCategory[s.kind];
-        ops.push({op:"put",coll:"services",item:{...s,id,credentialOwner}});
-        if (activate || !config.services.some(x=>kindCategory[x.kind]===category))
-          ops.push({op:"active",category,serviceID:id});
-      }
+      const s=Object.values(servicePresets).flat().find(x=>x.model===model)!;
+      const category=kindCategory[s.kind];
+      ops.push({op:"put",coll:"services",item:{...s,id,credentialOwner}});
+      if (activate || !config.services.some(x=>kindCategory[x.kind]===category))
+        ops.push({op:"active",category,serviceID:id});
     }
-    await apply(ops,{[(modelPair?"provider.":"service.")+owner]:key.trim()});
+    await apply(ops,{["service."+owner]:key.trim()});
   };
   return <div className="section">
     <div className="section-head"><h2>{t("个人库快速连接")}</h2></div>
@@ -236,9 +223,8 @@ function PersonalConnections({state,apply,category}:{state:ConfigState;apply:App
       <button key={b.name} onClick={()=>choose(b.name)}>+ {b.name}</button>)}</div>
     {bundle && <EditModal title={bundle.name} onClose={close} onSave={save} disabled={!key?.trim() || !accepted}>
       <p>{bundle.models.join(" · ")}</p>
-      <p className="hint">{t("仅用于个人库。两个预设共用第一项的密钥，删除第一项会停用共享密钥。已有选择默认保留，未配置的功能会启用。")}</p>
+      <p className="hint">{t("两个预设共用第一项的密钥，删除第一项会停用共享密钥。已有选择默认保留，未配置的功能会启用。")}</p>
       <p className="notice">{indexing ? t("启用检索会向该服务商发送历史记忆、知识库片段和查询，可能产生重建费用。") :
-        modelPair ? t("主模型处理对话和工具结果，辅助模型处理记忆整理。") :
         t("语音识别会发送录音，朗读会发送待朗读的文字。")}</p>
       <SecretField label="API Key" saved={false} value={key} onChange={setKey}/>
       <Switch label={t("替换已有功能选择")} checked={activate} onChange={setActivate}/>
@@ -260,7 +246,7 @@ function ProvidersSection({ state, apply, orgId }: { state: ConfigState; apply: 
 
   return (
     <div className="section">
-      <div className="section-head"><h2>{t("模型服务商")}</h2>{!state.org?.restricted && (!orgId || !!state.internalAI?.length) && <button className="btn sm" onClick={() => setPicking(true)}><Plus size={14} />{t("添加")}</button>}</div>
+      <div className="section-head"><h2>{t("模型服务商")}</h2>{!state.org?.restricted && (!orgId || state.internalAI?.length !== 0) && <button className="btn sm" onClick={() => setPicking(true)}><Plus size={14} />{t("添加")}</button>}</div>
       <div className="list">
         {config.providers.length === 0 && <div className="empty">{t("还没有模型服务商")}</div>}
         {config.providers.map((p, i) => (
@@ -300,7 +286,7 @@ function ProvidersSection({ state, apply, orgId }: { state: ConfigState; apply: 
           {config.providers.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
         </select>
       </label>}
-      {picking && <PresetPicker title={t("添加模型服务商")} presets={orgId ? (state.internalAI ?? []).flatMap(baseURL => providerPresets.filter(p => p.baseURL === "https://" || p.baseURL === baseURL).map(p => ({ ...p, baseURL }))) : providerPresets} describe={(p) => p.baseURL === "https://" ? t("填写自己的地址") : `${p.baseURL}${p.model ? " · " + p.model : ""}`}
+      {picking && <PresetPicker title={t("添加模型服务商")} presets={orgId && state.internalAI ? state.internalAI.flatMap(baseURL => providerPresets.filter(p => p.baseURL === "https://" || p.baseURL === baseURL).map(p => ({ ...p, baseURL }))) : providerPresets} describe={(p) => p.baseURL === "https://" ? t("填写自己的地址") : `${p.baseURL}${p.model ? " · " + p.model : ""}`}
         onClose={() => setPicking(false)} onPick={(p) => { setPicking(false); setEditing({ ...p, id: "" }); }} />}
       {editing && <ProviderModal provider={editing} orgId={orgId} rev={state.rev} hasKey={secretKeys.includes(`provider.${editing.id}`)} onClose={() => setEditing(null)}
         onSave={async (p, key) => {
@@ -431,7 +417,7 @@ function ServicesSection({ state, apply, organization, initialCategory }: { init
 
   return (
     <div className="section">
-      <div className="section-head"><h2>{t("外部服务")}</h2>{!state.org?.restricted && !(organization && (cat === "tts" || (!state.internalAI?.length && ["embedding","rerank"].includes(cat)))) && <button className="btn sm" onClick={() => setPicking(true)}><Plus size={14} />{t("添加")}</button>}</div>
+      <div className="section-head"><h2>{t("外部服务")}</h2>{!state.org?.restricted && !(organization && (cat === "tts" || (state.internalAI?.length === 0 && ["embedding","rerank"].includes(cat)))) && <button className="btn sm" onClick={() => setPicking(true)}><Plus size={14} />{t("添加")}</button>}</div>
       <div className="tabs" style={{ flexWrap: "wrap", rowGap: 0 }}>
         {categories.filter(c => !organization || c.id !== "tts" || config.services.some(s => kindCategory[s.kind] === "tts")).map((c) => <button key={c.id} className={cat === c.id ? "on" : ""} onClick={() => setCat(c.id)}>{c.title}</button>)}
       </div>
@@ -482,7 +468,7 @@ function ServicesSection({ state, apply, organization, initialCategory }: { init
       {error && <p className="error-text">{error}</p>}
       {!organization && !state.org?.restricted &&
         <PersonalConnections key={cat} state={state} apply={apply} category={cat} />}
-      {picking && <PresetPicker title={t("添加{category}服务", { category: categories.find((c) => c.id === cat)!.title })} presets={organization && ["speech","embedding","rerank"].includes(cat) ? orgServicePresets(cat, state.internalAI ?? []) : servicePresets[cat]} describe={(p) => kinds[p.kind].label}
+      {picking && <PresetPicker title={t("添加{category}服务", { category: categories.find((c) => c.id === cat)!.title })} presets={organization && state.internalAI && ["speech","embedding","rerank"].includes(cat) ? orgServicePresets(cat, state.internalAI ?? []) : servicePresets[cat]} describe={(p) => kinds[p.kind].label}
         onClose={() => setPicking(false)} onPick={(p) => { setPicking(false); setEditing({ ...p, id: "" }); }} />}
       {editing && <ServiceModal rev={state.rev} organization={organization} service={editing} hasKey={secretKeys.includes(`service.${editing.id}`)} onClose={() => setEditing(null)}
         onSave={async (s, key) => {

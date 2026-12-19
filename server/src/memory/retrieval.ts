@@ -206,7 +206,7 @@ export class RerankClient {
   constructor(readonly cfg: ServiceConfig, readonly key: string, private readonly current?: () => void) {}
 
   /// 返回 (原下标, 相关度)，按相关度从高到低
-  async rerank(query: string, documents: string[], topN?: number, signal?:AbortSignal, beforeSend?: () => void): Promise<{ index: number; score: number }[]> {
+  async rerank(query: string, documents: string[], topN?: number, signal?:AbortSignal, beforeSend?: () => void | Promise<void>): Promise<{ index: number; score: number }[]> {
     if (documents.length === 0) return [];
     const url = RetrievalHTTP.endpoint(this.cfg, "/rerank");
     if (!url) throw new Error("重排服务地址无效");
@@ -222,7 +222,7 @@ export class RerankClient {
       method: "POST", signal,
       headers: RetrievalHTTP.headers(this.cfg, this.key),
       body: JSON.stringify(body),
-    }, undefined, () => { this.current?.(); beforeSend?.(); }))) as Record<string, unknown>;
+    }, undefined, () => { this.current?.(); return beforeSend?.(); }))) as Record<string, unknown>;
     // vLLM / Jina / Cohere 用 results，有的实现用 data
     const items = (Array.isArray(obj?.results) ? obj.results : Array.isArray(obj?.data) ? obj.data : []) as Record<string, unknown>[];
     if (items.length === 0) throw new Error(`返回格式不对：${JSON.stringify(obj).slice(0, 300)}`);

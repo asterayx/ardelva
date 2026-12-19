@@ -68,7 +68,7 @@ export const notes: Record<string, string> = {
   "无法加载组织目录": "Could not load the organization directory",
   "未归档的文件可在「标签」中查看": "Find unfiled documents under Tags",
   "按成员汇总组织模型调用和令牌用量，包括个人任务中使用组织模型的步骤。与个人运行统计有重叠。": "Organization calls and tokens by member, including steps in personal runs that used organization models. The two reports overlap.",
-  "按本账号的任务统计，包含任务中调用组织模型的步骤。独立的空间助理请求计入组织用量。": "Includes this account’s runs, even steps using organization models. Separate space assistant requests appear in organization usage.",
+  "按本账号的任务统计，包含任务中调用组织模型的步骤。空间助理仅在使用组织模型时计入组织用量。": "Includes this account’s runs, even steps using organization models. Space assistant calls count toward organization usage only when using an organization model.",
   "选择知识库": "Select library",
   "暂无可访问的空间": "No spaces available",
   "个人知识库": "Personal library",

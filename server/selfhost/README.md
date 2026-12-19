@@ -28,7 +28,7 @@ Cloudflare Workers 的运行时 workerd 是开源的，wrangler 能在本机完�
 
 服务器发出的请求（网页读取、HTTP 工具、自定义工具、MCP、模型服务、日历订阅、IMAP 等）默认只能访问公网，访问不了本机和内网地址，防止有人借助理或填写的地址读到本机的调试接口和内网服务（SSRF）。模型、搜索、MCP 部署在内网时，在 `ardelva.env` 的 `ALLOW_PRIVATE_HOSTS` 里列出这些主机（见 `ardelva.env.example`）。这个检查只看地址本身，不做 DNS 解析；条件允许时再在防火墙上限制 Worker 的出站。
 
-团队库的内部模型、嵌入、重排和语音识别使用 `ORG_INTERNAL_AI_URLS`，例如 `https://llm.internal.example.com/v1,https://speech.internal.example.com/v1`。按完整基础地址匹配，只填写可信内部服务。内网地址仍需通过 `ALLOW_PRIVATE_HOSTS`。显式空值停用组织推理，系统及云端朗读始终仅限个人库。
+可选的 `ORG_INTERNAL_AI_URLS` 按完整 Base URL 限制组织库中可使用的模型、向量化、重排与语音识别服务，包括成员个人配置。多个地址以逗号分隔。未设置时允许外部服务，显式留空禁用。私网地址仍需通过网络安全检查。
 
 升级前请核对组织管理员页面中的服务地址。未设置该变量时，私有部署仅兼容以下来源。
 

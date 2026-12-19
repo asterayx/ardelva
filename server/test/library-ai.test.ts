@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { resumeModel } from "../src/runner";
-import { internalBases, legacyBases, orgAllows, orgRuntimeConfig } from "../src/org/libraryPolicy";
+import { internalBases, orgAllows, orgRuntimeConfig } from "../src/org/libraryPolicy";
 import { defaultConfig } from "../src/defaults";
 
 const gateway = "https://internal.example/v1";
@@ -12,7 +12,7 @@ test("organization rejects external, lookalike and untrusted AI bases, including
   for (const baseURL of [gateway+"2",gateway+"/../v2","https://internal.example:8080/v1","https://api.mistral.ai/v1"]) {
     assert.equal(orgAllows(policy,"providers",{...p,baseURL}),false);
   }
-  assert.equal(orgRuntimeConfig({},personal).providers.length,0);
+  assert.equal(orgRuntimeConfig({},personal).providers.length,1);
   assert.equal(orgRuntimeConfig(policy,personal).providers.length,1);
   for(const kind of ["appleTTS","openaiTTS","deepgram"] as const)
     assert.equal(orgAllows(policy,"services",{...personal.services[0],kind}),false);
@@ -93,17 +93,31 @@ test("ElevenLabs authenticated file transcription, live target and voice synthes
   assert.equal(await (await speak(deps,{text:"Hello"},signal)).text(),"audio");
 });
 
-test("self-host upgrades pin existing trusted AI paths only, explicit policy wins", () => {
-  const baseURL = "https://models.internal/v1";
-  const c = defaultConfig(false, {baseURL});
-  const env = { SELFHOSTED:"1", ALLOW_PRIVATE_HOSTS:"models.internal", DEFAULT_LLM_BASE_URL:"https://api.mistral.ai/v1" };
-  const pins = legacyBases(env, c);
-  assert.deepEqual(pins,[baseURL]);
-  assert.deepEqual(legacyBases({...env,ALLOW_PRIVATE_HOSTS:"*"},c),[]);
-  assert.deepEqual(internalBases(env,pins),[baseURL]);
-  assert.deepEqual(internalBases({...env,ORG_INTERNAL_AI_URLS:""},pins),[]);
-  assert.deepEqual(internalBases({...env,DEFAULT_LLM_BASE_URL:baseURL}),[baseURL]);
-  assert.ok(orgAllows({ORG_INTERNAL_AI_URLS:baseURL},"providers",{baseURL,format:"anthropic"}));
+import { teamServices } from "../src/org/teamServices";
+test("team capabilities resolve independently, preserving owner even on ID collisions",()=>{
+  const org=defaultConfig(false,{baseURL:gateway});
+  const personal=structuredClone(org);
+  const entry={config:org,teamPersonalApi:"on" as const};
+  assert.equal(internalBases({}),undefined);
+  assert.deepEqual(internalBases({ORG_INTERNAL_AI_URLS:""}),[]);
+  assert.ok(orgAllows({},"services",{kind:"deepgram"}));
+  assert.ok(orgAllows({},"providers",{format:"anthropic",baseURL:"https://api.anthropic.com"}));
+  personal.providers[0].model="personal";
+  personal.services=personal.services.filter(s=>s.kind!=="openaiTranscription");
+  const routes=teamServices(entry,personal);
+  assert.equal(routes.llm?.item.model,"personal");
+  assert.equal(routes.speech?.personal,false);
+  assert.equal(routes.rerank?.personal,true);
+  assert.equal(routes.service("embedding")?.personal,false);
+  assert.equal(routes.service("tts"),undefined);
+  const first={...entry,teamApiPriority:"organization" as const};
+  assert.equal(teamServices(first,personal).llm?.personal,false);
+  org.providers=[];
+  assert.equal(teamServices(first,personal).llm?.personal,true);
+  assert.equal(teamServices({...entry,teamPersonalApi:"off"},personal).llm,undefined);
+  org.services=[];
+  assert.equal(teamServices(entry,personal).service("embedding"),undefined);
+  assert.equal(teamServices(entry).llm,undefined);
 });
 
 test("turn keeps original model after selection or effort changes, never follows replaced destinations",()=>{
@@ -121,4 +135,20 @@ test("turn keeps original model after selection or effort changes, never follows
   assert.equal(resumeModel(c,snapshot),undefined);
   c.providers=[];
   assert.equal(resumeModel(c,snapshot),undefined);
+});
+
+test("a personal rerank retry rechecks organization access before sending", async t=>{
+  const c=defaultConfig(false,{baseURL:gateway});
+  const service=c.services.find(s=>s.kind==="rerankAPI")!;
+  let sent=0,checks=0;
+  t.mock.method(globalThis,"fetch",async ()=>{
+    sent++;
+    return new Response("busy",{status:429,headers:{"retry-after":"0.001"}});
+  });
+  await assert.rejects(new RerankClient(service,"key").rerank("q",["a","b"],2,undefined,async()=>{
+    await Promise.resolve();
+    if(++checks>1) throw Error("revoked");
+  }),/revoked/);
+  assert.equal(checks,2);
+  assert.equal(sent,1);
 });

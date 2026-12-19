@@ -15,10 +15,11 @@ const sleep = (ms: number, signal?:AbortSignal|null) => new Promise<void>((resol
 /// 重试前等待的毫秒数（测试里可以调小）
 export const retryConfig = { baseDelayMs: 800, maxDelayMs: 8000 };
 
-export async function sendJSON(url: string, init: RequestInit, timeoutMs = 60000, beforeSend?: () => void): Promise<unknown> {
+export async function sendJSON(url: string, init: RequestInit, timeoutMs = 60000, beforeSend?: () => void | Promise<void>): Promise<unknown> {
   for (let attempt = 0; ; attempt++) {
     init.signal?.throwIfAborted();
-    beforeSend?.();
+    const check = beforeSend?.();
+    if (check) await check;
     let res: Response;
     try {
       res = await safeFetch(url, { ...init, redirect: "error", signal: init.signal ? AbortSignal.any([init.signal,AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs) });

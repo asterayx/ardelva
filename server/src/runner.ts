@@ -1,6 +1,5 @@
 import { isChatUpload, uploadKey } from "./attach/keys";
 import type { SandboxHandle } from "./tools/sandbox";
-import { preferredSearch } from "./tools/parallel";
 import { providerHeaders, stepRetryable } from "./llm/core";
 import { inputBudget } from "./llm/budget";
 import { DIRECT_IMAGE_LIMIT } from "./llm/pages";
@@ -1064,7 +1063,6 @@ export class Runner {
         if (!backup.needsApproval?.({}) && !backup.sideEffect) {
           if (exaKey) list.splice(list.indexOf(backup), 1);
           else tools.splice(tools.indexOf(backup), 1);
-          tools[tools.indexOf(primary)] = preferredSearch(primary, backup);
         }
       }
       for (const t of tools) if (!names.has(t.name)) { list.push(t); names.add(t.name); }

@@ -98,7 +98,7 @@ const permissions = () => ({
   owner: t("所有者"),
 });
 const person = (list: Member[], id: string) => list.find((p) => p.id === id)?.name ?? id;
-function useData<T>(read: (s: AbortSignal) => Promise<T>, version = 0) {
+function useData<T>(read: (s: AbortSignal) => Promise<T>, version: number | string = 0) {
   const [data, update] = useState<T>();
   const [error, setError] = useState("");
   const [count, bump] = useState(0);
@@ -185,6 +185,7 @@ export function TeamSpaces({ menu, native = false, demoReader }: { menu: ReactNo
   const route = useSpaceRoute(native);
   const [local, setLocal] = useState(route.org);
   const chosen = native ? local : route.org;
+  const policy=useData(async signal=>chosen && !demoReader ? Orgs.info(chosen,signal) : null,chosen+"-"+version).data;
   const select = (org: string, replace = false) => {
     if (native) setLocal(org);
     else route.go(org, "", "", "items", replace);
@@ -229,6 +230,9 @@ export function TeamSpaces({ menu, native = false, demoReader }: { menu: ReactNo
           </header>}
           {status}
           {failure}
+          {policy && policy.id===org && policy.policies.teamPersonalApi==="on" &&
+            (policy.managedServices===false || policy.policies.membersOwnProviders==="on") &&
+            <p className="hint">{policy.policies.teamApiPriority==="organization"?t("组织优先"):t("个人优先")} · {t("使用个人 API 时，相关组织资料会发送到你选择的服务商，费用由你承担。")}</p>}
           {data && !paused && data.invites.map((i) => (
             <section className="team-card team-line" key={i.inviteId}>
               <strong>{i.orgName} · {t("邀请你加入")}</strong>
@@ -1614,7 +1618,7 @@ function Discussion({
           {item.kind === "chat" && (
             <details>
               <summary>{t("附上空间资料")}</summary>
-              <p className="hint">{t("组织模型将收到最近讨论、已批准的空间记忆及勾选的资料。")}</p>
+              <p className="hint">{t("当前模型将收到最近讨论、已批准的空间记忆及勾选的资料。")}</p>
               {s.items
                 .filter((i) => !i.deleted && ["note", "meeting"].includes(i.kind))
                 .map((i) => (

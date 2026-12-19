@@ -631,7 +631,7 @@ export function NetworkNote({
                   }
                 />
                 <div className="composer-bar">
-                  <small>{t("组织模型")}</small>
+                  <small>{t("当前模型")}</small>
                   <span className="spacer" />
                   <button
                     className="circle primary"

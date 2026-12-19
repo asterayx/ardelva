@@ -251,7 +251,7 @@ export async function tidyDictation(deps: AssistDeps, body: { text?: string; pro
   const text = (body.text ?? "").trim();
   if (!text) return "";
   if (text.length > MAX_DICTATION_CHARS) throw new AssistError("听写太长了，没有整理", 413);
-  const out = await complete(deps, { system: tidyDictationPrompt(deps.speechHints()), user: text, label: "听写整理", effort: "low", providerId: body.providerId }, () => undefined, signal);
+  const out = await complete(deps, { system: tidyDictationPrompt(deps.speechHints()), user: text, label: "听写整理", beforeSend:deps.beforeSend, effort: "low", providerId: body.providerId }, () => undefined, signal);
   return out.trim() || text;
 }
 
@@ -309,6 +309,7 @@ async function transcribeRaw(deps: AssistDeps, audio: Uint8Array, contentType: s
   const cfg = speechService(config, serviceId);
   // 服务自己没填 Key 时，只借用同源且管理方一致的模型服务商的 Key
   const key = await RetrievalHTTP.key(cfg, config, deps.secret);
+  await deps.beforeSend?.();
   const hints = deps.speechHints();
   const headers = new Headers();
   applyHeaderLines(headers, cfg.extraHeaders);

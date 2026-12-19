@@ -123,7 +123,6 @@ export function searchTool(config: UserConfig): AgentToolDef {
   const automatic = !services.some(s => s.id === config.activeServiceIDs?.search)
     && ["exa","parallelSearch"].includes(services[0]?.kind);
   const primary = automatic && services.find(s => s.kind === "parallelSearch");
-  const backup = primary && services.find(s => s.kind === "exa" && s.managedBy?.id === primary.managedBy?.id);
   const engines = services.map((s) => s.name);
   const props: Record<string, unknown> = {
     query: Schema.string("搜索关键词"),
@@ -148,14 +147,7 @@ export function searchTool(config: UserConfig): AgentToolDef {
         return withApiLabel({kind:"search",service:service.name}, () =>
           webSearch(service,key,q,argNumber(args,"count") ?? 6,ctx.signal));
       };
-      try {
-        const result = await run(cfg);
-        if (result.hits.length || result.answer || cfg !== primary || !backup || engine)
-          return {text: "["+cfg.name+"] "+formatSearch(result)};
-      } catch (error) {
-        if (cfg !== primary || !backup || engine || ctx.signal?.aborted) throw error;
-      }
-      return {text: "["+backup.name+"] "+formatSearch(await run(backup))};
+      return {text: "["+cfg.name+"] "+formatSearch(await run(cfg))};
     },
   };
 }

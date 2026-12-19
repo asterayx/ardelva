@@ -8,7 +8,7 @@ const general: Record<string, string> = {
   "关联服务密钥不可用": "The linked service key is unavailable",
   "模型配置已更改，请重新发送":"Model settings changed. Send your message again.",
   "此服务仅限个人库":"This service is available only in personal libraries",
-  "外部 AI 服务及朗读仅限个人库，组织库请使用部署指定的内部服务":"External AI and read-aloud are for personal libraries only. Use the deployment’s internal services in organization libraries.",
+  "组织库不允许使用此服务，请检查部署限制和服务类型":"This service is unavailable in organization libraries. Check deployment restrictions and service type.",
   "组织服务不可用":"Organization service unavailable",
   "请填写 ElevenLabs Voice ID":"Enter an ElevenLabs voice ID",
   // 邮件活动
@@ -94,7 +94,8 @@ const general: Record<string, string> = {
   "请选择有编辑权限的负责人": "Choose an assignee with edit access",
   "链接已过期": "Link expired",
   "附件不可用或超出上限": "Attachment unavailable or over the limit",
-  "请先配置组织模型": "Configure an organization model first",
+  "当前组织策略下没有可用的模型": "No model is available under the current organization policy.",
+  "当前组织策略下没有可用的语音识别服务": "No speech recognition service is available under the current organization policy.",
   "请先转移团队空间的所有权": "Transfer ownership of team spaces first",
   "一次最多选 200 行，请分批处理": "Select up to 200 rows at a time.",
   "请选择 1 至 8000 个非空白字符，较长的内容请分段修改": "Select up to 8,000 characters including some text. Split longer edits into sections.",

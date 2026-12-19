@@ -30,7 +30,7 @@ export function FormatBar({ get, onAttach, onAI, onError, dictate, dictation, sp
   useEffect(() => () => dict?.cancel(), [dict]);
   const toggleOwn = async () => {
     if (dict) { dict.stop(); return; }
-    if (speech && !speech.configured) { onError(t("请先配置组织语音识别服务")); return; }
+    if (speech && !speech.configured) { onError(t("当前组织策略下没有可用的语音识别服务")); return; }
     const view = get()?.view;
     if (!view) return;
     onError(null);
