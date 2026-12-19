@@ -48,12 +48,12 @@ body.embed-screen .page-title { display: none; }
 
 /* 待办页（/plan/todo）：网页端的字号是按桌面定的（13.5px），在手机上偏小。
    和原生的「今天」页用同一档（比正文小一档，默认 15；输入框同正文），跟随「动态字体」 */
-body.embed-screen .todo-text { font-size: calc(var(--embed-size, 17px) - 2px); }
+body.embed-screen .todo-text, body.embed-screen .todo-group-head { font-size: calc(var(--embed-size, 17px) - 2px); }
 body.embed-screen .todo-meta, body.embed-screen .todo-date { font-size: calc(var(--embed-size, 17px) - 5px); }
 body.embed-screen .todo-hidden, body.embed-screen .todo-err { font-size: calc(var(--embed-size, 17px) - 4px); }
 body.embed-screen .todo-add-input { font-size: var(--embed-size, 17px); }
 body.embed-screen .todo-group { margin-inline: 6px; }
-body.embed-screen .todo-group-head { font-size: calc(var(--embed-size, 17px) - 2px); font-weight: 400; padding: 8px 20px; }
+body.embed-screen .todo-group-head { font-weight: 400; padding: 8px 20px; }
 body.embed-screen .todo-card { border: 0; border-radius: var(--r-3xl); }
 body.embed-screen .todo-card > .todo-row { padding: 12px 20px; }
 body.embed-screen .todo-row .cm-task { width: 20px; height: 20px; margin-top: 1px; }
