@@ -4,7 +4,7 @@ set -euo pipefail
 case "${1:-}" in
   ui)
     npm run typecheck
-    npx tsx --test test/i18n-consistency.test.ts test/web-boundaries.test.mjs test/demo-test-tokens.test.ts test/chat-rows.test.ts test/delivery.test.ts test/device-assistant.test.ts
+    npx tsx --test test/i18n-consistency.test.ts test/design-tokens.test.ts test/web-boundaries.test.mjs test/demo-test-tokens.test.ts test/chat-rows.test.ts test/delivery.test.ts test/device-assistant.test.ts
     npm run build
     node scripts/check-first-paint.mjs
     npm run embed:build

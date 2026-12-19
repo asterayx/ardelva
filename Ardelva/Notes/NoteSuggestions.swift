@@ -138,7 +138,7 @@ struct NoteSuggestionsBar: View {
                             VStack(alignment: .leading, spacing: 10) {
                                 ForEach(server, id: \.id) { p in serverCard(p) }
                                 if let errorText {
-                                    Label(errorText, systemImage: "exclamationmark.triangle").appFont(.footnote).foregroundStyle(.orange)
+                                    Label(errorText, systemImage: "exclamationmark.triangle").appFont(.footnote).foregroundStyle(Theme.warn)
                                 }
                             }
                             .padding(.horizontal, 16).padding(.bottom, 10)
@@ -198,7 +198,7 @@ struct NoteSuggestionsBar: View {
                 Text("来自对话「\(from)」").appFont(.caption).foregroundStyle(Theme.tertiaryInk)
             }
             if let e = p.preview?.error, !e.isEmpty {
-                Label(e, systemImage: "exclamationmark.triangle").appFont(.footnote).foregroundStyle(.orange)
+                Label(e, systemImage: "exclamationmark.triangle").appFont(.footnote).foregroundStyle(Theme.warn)
             }
             HStack {
                 Button("接受") { run(p.id) { save(); try await store.approve(p) } }
@@ -266,7 +266,7 @@ struct NewPageSuggestionsSection: View {
                     }
                     .padding(.vertical, 2)
                 }
-                if let errorText { Text(errorText).appFont(.footnote).foregroundStyle(.orange) }
+                if let errorText { Text(errorText).appFont(.footnote).foregroundStyle(Theme.warn) }
             } header: {
                 Text("建议新建页面")
             }

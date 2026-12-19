@@ -100,14 +100,14 @@ struct LibraryPicker: View {
     private var status: (symbol: String, color: Color, label: String) {
         if selection != nil { return ("cloud", Theme.secondaryInk, "") }
         if notes.deviceOnly { return ("internaldrive", Theme.secondaryInk, String(localized: "本机")) }
-        if notes.migrationAccount != nil { return ("icloud.and.arrow.up", .orange, String(localized: "确认同步本机资料")) }
-        if notes.pendingMassDelete != nil { return ("exclamationmark.icloud", .orange, String(localized: "确认批量删除")) }
-        if notes.isSyncing { return ("arrow.triangle.2.circlepath.icloud", .blue, String(localized: "正在同步")) }
-        if notes.syncFailure != nil { return ("exclamationmark.icloud", .red, String(localized: "同步失败")) }
+        if notes.migrationAccount != nil { return ("icloud.and.arrow.up", Theme.warn, String(localized: "确认同步本机资料")) }
+        if notes.pendingMassDelete != nil { return ("exclamationmark.icloud", Theme.warn, String(localized: "确认批量删除")) }
+        if notes.isSyncing { return ("arrow.triangle.2.circlepath.icloud", Theme.action, String(localized: "正在同步")) }
+        if notes.syncFailure != nil { return ("exclamationmark.icloud", Theme.danger, String(localized: "同步失败")) }
         if notes.pendingSyncCount(organization: nil) != nil || !notes.blockedPaths.isEmpty {
-            return ("icloud.and.arrow.up", .orange, String(localized: "待同步"))
+            return ("icloud.and.arrow.up", Theme.warn, String(localized: "待同步"))
         }
-        if notes.lastSync != nil { return ("checkmark.icloud", .green, String(localized: "已同步")) }
+        if notes.lastSync != nil { return ("checkmark.icloud", Theme.ok, String(localized: "已同步")) }
         return ("cloud", Theme.secondaryInk, String(localized: "待同步"))
     }
 
@@ -133,7 +133,7 @@ struct LibraryPicker: View {
             if selection == nil && notes.migrationAccount != nil {
                 Button { confirmingLink = true } label: {
                     Label("确认同步本机资料", systemImage: "icloud.and.arrow.up")
-                        .appFont(.footnote).foregroundStyle(.orange)
+                        .appFont(.footnote).foregroundStyle(Theme.warn)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .confirmationDialog("将本机文档、附件和表格与当前账号合并？共用账号请勿继续。", isPresented: $confirmingLink, titleVisibility: .visible) {
@@ -181,7 +181,7 @@ struct LibraryPicker: View {
                 .minimumScaleFactor(0.85).foregroundStyle(Theme.ink)
             Spacer(minLength: 0)
             if !catalog.organizations.isEmpty {
-                Image(systemName: "chevron.down").font(.caption2).foregroundStyle(.secondary)
+                Image(systemName: "chevron.down").appFont(.caption2).foregroundStyle(.secondary)
             }
         }
         .padding(.horizontal, 8)
@@ -251,7 +251,7 @@ struct LibraryShortcut: View {
         let label = kind == .templates ? String(localized: "模板") : String(localized: "技能")
         let size: CGFloat = workspace == nil ? 42 : 28
         Image(systemName: kind == .templates ? "rectangle.3.group" : "puzzlepiece.extension")
-            .font(.subheadline).foregroundStyle(Theme.secondaryInk)
+            .appFont(.subheadline).foregroundStyle(Theme.secondaryInk)
             .frame(width: size, height: size).contentShape(Rectangle())
             .accessibilityLabel(label).help(label)
     }
@@ -414,7 +414,7 @@ struct LibraryDisclosure: View {
     var body: some View {
         Button(action: toggle) {
             Image(systemName: "chevron.right")
-                .font(.caption2.weight(.semibold))
+                .appFont(.caption2, weight: .semibold)
                 .rotationEffect(.degrees(expanded ? 90 : 0))
                 .foregroundStyle(Theme.secondaryInk)
                 .frame(width: 18, height: 24).contentShape(Rectangle())
@@ -439,9 +439,9 @@ struct LibraryFolderLabel: View {
             Button {
                 if let workspace { workspace.request = place } else { toggle() }
             } label: {
-                HStack(spacing: 7) {
+                HStack(spacing: 8) {
                     if workspace == nil {
-                        Image(systemName: "chevron.right").font(.caption2)
+                        Image(systemName: "chevron.right").appFont(.caption2)
                             .rotationEffect(.degrees(expanded ? 90 : 0)).foregroundStyle(.secondary)
                     }
                     Image(systemName: expanded ? "folder.fill" : "folder")
@@ -569,7 +569,7 @@ struct OrganizationFolders: View {
                 ProgressView().controlSize(.small)
             }
         }
-        .font(.subheadline).buttonStyle(.plain)
+        .appFont(.subheadline).buttonStyle(.plain)
     }
 
     private func branch(_ room: LibraryRoom, org: String) -> AnyView {
@@ -651,7 +651,7 @@ struct OrganizationFolders: View {
             let url = path + "&item=" + entry.id
             let active = workspace?.current == .network(path: url, title: entry.displayName)
             NetworkLibraryLink(path: url, title: entry.displayName) {
-                HStack(spacing: 7) {
+                HStack(spacing: 8) {
                     Image(systemName: entry.symbol).frame(width: 16)
                     Text(entry.displayName).lineLimit(1)
                 }

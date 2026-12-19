@@ -110,12 +110,12 @@ struct NoteTrashSheet: View {
             Image(systemName: e.icon).foregroundStyle(.secondary).frame(width: 22)
             VStack(alignment: .leading, spacing: 2) {
                 Text(e.name.replacingOccurrences(of: ".md", with: "")).lineLimit(1)
-                Text(e.kind == "dir" ? String(localized: "\(e.path) · \(e.count) 个文件") : e.path).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text(e.kind == "dir" ? String(localized: "\(e.path) · \(e.count) 个文件") : e.path).appFont(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer()
             VStack(alignment: .trailing, spacing: 2) {
-                Text(e.deletedDate, style: .date).font(.caption2).foregroundStyle(.secondary)
-                Text(e.leftText).font(.caption2).foregroundStyle(.secondary)
+                Text(e.deletedDate, style: .date).appFont(.caption2).foregroundStyle(.secondary)
+                Text(e.leftText).appFont(.caption2).foregroundStyle(.secondary)
             }
         }
     }
@@ -229,7 +229,7 @@ struct NoteHistorySheet: View {
                         NavigationLink(value: r) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(r.date, format: .dateTime.month().day().hour().minute()) + Text(r.rev == revs.first?.rev ? String(localized: "（最新）") : "")
-                                Text("\(r.device ?? String(localized: "未知设备")) · \(ByteCountFormatter.string(fromByteCount: Int64(r.size), countStyle: .file))").font(.caption).foregroundStyle(.secondary)
+                                Text("\(r.device ?? String(localized: "未知设备")) · \(ByteCountFormatter.string(fromByteCount: Int64(r.size), countStyle: .file))").appFont(.caption).foregroundStyle(.secondary)
                             }
                         }
                     }

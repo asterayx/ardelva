@@ -121,7 +121,7 @@ struct CustomToolEditView: View {
             } header: {
                 Text("基本").appFont(.footnote)
             } footer: {
-                if let error { Text(error).foregroundStyle(.red) }
+                if let error { Text(error).foregroundStyle(Theme.danger) }
             }
 
             Section {

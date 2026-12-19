@@ -24,21 +24,21 @@ struct PageDiffLines: View {
             ForEach(LineDiff.compact(before, after)) { c in
                 switch c {
                 case .skip(_, let n):
-                    Text("⋯ \(n) 行没变").font(.caption).foregroundStyle(Theme.tertiaryInk)
+                    Text("⋯ \(n) 行没变").appFont(.caption).foregroundStyle(Theme.tertiaryInk)
                         .padding(.horizontal, 8).padding(.vertical, 2)
                 case .line(let l):
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text(verbatim: l.kind == .add ? "+" : l.kind == .del ? "−" : " ")
-                            .foregroundStyle(l.kind == .add ? Color.green : l.kind == .del ? Color.red : Theme.tertiaryInk)
+                            .foregroundStyle(l.kind == .add ? Theme.ok : l.kind == .del ? Theme.danger : Theme.tertiaryInk)
                             .frame(width: 12)
                         Text(verbatim: l.text.isEmpty ? " " : l.text)
-                            .strikethrough(l.kind == .del, color: .red.opacity(0.5))
+                            .strikethrough(l.kind == .del, color: Theme.danger.opacity(0.5))
                             .foregroundStyle(l.kind == .del ? Theme.secondaryInk : Theme.ink)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .font(.system(.footnote, design: .monospaced))
                     .padding(.horizontal, 8).padding(.vertical, 1)
-                    .background(l.kind == .add ? Color.green.opacity(0.12) : l.kind == .del ? Color.red.opacity(0.08) : Color.clear)
+                    .background(l.kind == .add ? Theme.ok.opacity(0.12) : l.kind == .del ? Theme.danger.opacity(0.08) : Color.clear)
                 }
             }
         }

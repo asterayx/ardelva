@@ -255,7 +255,7 @@ struct NoteAgentSheet: View {
                 }
             }
             if !isFile && !staging { outputPicker.padding(.horizontal, 6) }
-            if let errorText { Text(errorText).appFont(.caption).foregroundStyle(.red).padding(.horizontal, 6) }
+            if let errorText { Text(errorText).appFont(.caption).foregroundStyle(Theme.danger).padding(.horizontal, 6) }
         }
     }
 

@@ -59,7 +59,7 @@ struct TranslateSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     if let e = job.error {
-                        Label(e, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                        Label(e, systemImage: "exclamationmark.triangle").foregroundStyle(Theme.warn)
                     }
                     if job.output.isEmpty && job.running {
                         ProgressView().frame(maxWidth: .infinity)

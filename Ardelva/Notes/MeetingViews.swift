@@ -222,18 +222,18 @@ struct MeetingBar: View {
         HStack(spacing: 10) {
             if mine && rec.state == .recording {
                 Button { rec.stop() } label: { Label("停止", systemImage: "stop.fill") }
-                    .buttonStyle(.bordered).tint(.red).controlSize(.small)
-                Circle().fill(.red).frame(width: 8, height: 8)
+                    .buttonStyle(.bordered).tint(Theme.danger).controlSize(.small)
+                Circle().fill(Theme.danger).frame(width: 8, height: 8)
                 TimelineView(.periodic(from: .now, by: 1)) { _ in
                     Text(meetingElapsed(Date().timeIntervalSince(rec.startedAt))).monospacedDigit().appFont(.subheadline, weight: .semibold)
                 }
                 Capsule().fill(Theme.hairline).frame(width: 44, height: 5)
-                    .overlay(alignment: .leading) { Capsule().fill(.green).frame(width: 44 * CGFloat(rec.level), height: 5) }
+                    .overlay(alignment: .leading) { Capsule().fill(Theme.ok).frame(width: 44 * CGFloat(rec.level), height: 5) }
             } else if mine && rec.state == .helper {
                 // Mac：录音助手在录（菜单栏里也能停）
                 Button { rec.stop() } label: { Label("停止", systemImage: "stop.fill") }
-                    .buttonStyle(.bordered).tint(.red).controlSize(.small)
-                Circle().fill(.red).frame(width: 8, height: 8)
+                    .buttonStyle(.bordered).tint(Theme.danger).controlSize(.small)
+                Circle().fill(Theme.danger).frame(width: 8, height: 8)
                 TimelineView(.periodic(from: .now, by: 1)) { _ in
                     Text(meetingElapsed(Date().timeIntervalSince(rec.startedAt))).monospacedDigit().appFont(.subheadline, weight: .semibold)
                 }
@@ -241,7 +241,7 @@ struct MeetingBar: View {
             } else if mine && rec.state == .interrupted {
                 Button { Task { await rec.resume() } } label: { Label("继续录音", systemImage: "mic.fill") }
                     .buttonStyle(.borderedProminent).controlSize(.small)
-                Text("录音被打断了").appFont(.caption).foregroundStyle(.orange)
+                Text("录音被打断了").appFont(.caption).foregroundStyle(Theme.warn)
             } else {
                 Button { start() } label: { Label((stats?.done ?? 0) + (stats?.pending ?? 0) > 0 ? String(localized: "继续录音") : String(localized: "录音"), systemImage: "mic.fill") }
                     .buttonStyle(.borderedProminent).controlSize(.small)
@@ -277,7 +277,7 @@ struct MeetingBar: View {
             }
         }
         .padding(.horizontal, 14).padding(.vertical, 8)
-        .background(mine ? Color.red.opacity(0.06) : Color(.secondarySystemBackground))
+        .background(mine ? Theme.danger.opacity(0.06) : Color(.secondarySystemBackground))
         .overlay(alignment: .bottom) { Divider() }
         .task(id: "\(meeting.id)-\(MeetingStore.shared.version)-\(uploader.pending)") { await refreshStats() }
         .task(id: mine) {
@@ -334,12 +334,12 @@ struct MeetingBar: View {
                 }
             } label: {
                 Label(String(localized: "「\(f.name)」没能导入：\(f.error)"), systemImage: "xmark.circle")
-                    .appFont(.caption).foregroundStyle(.orange).lineLimit(1)
+                    .appFont(.caption).foregroundStyle(Theme.warn).lineLimit(1)
             }.buttonStyle(.plain)
         } else if !parts.isEmpty {
-            Text(parts.joined(separator: " · ")).appFont(.caption).foregroundStyle(c.failed > 0 ? .orange : Theme.secondaryInk).lineLimit(1)
+            Text(parts.joined(separator: " · ")).appFont(.caption).foregroundStyle(c.failed > 0 ? Theme.warn : Theme.secondaryInk).lineLimit(1)
         } else if let e = uploader.lastError, mine {
-            Text(e).appFont(.caption).foregroundStyle(.orange).lineLimit(1)
+            Text(e).appFont(.caption).foregroundStyle(Theme.warn).lineLimit(1)
         }
     }
 
@@ -417,10 +417,10 @@ struct PasteTranscriptSheet: View {
                 Text("把飞书妙记、腾讯会议、Zoom、Teams 导出的转写粘贴到这里，说话人和时间会尽量保留。")
                     .appFont(.footnote).foregroundStyle(Theme.secondaryInk)
                 TextEditor(text: $text)
-                    .font(.callout)
+                    .appFont(.callout)
                     .padding(6)
                     .background(Theme.codeBackground, in: RoundedRectangle(cornerRadius: Theme.Radius.lg))
-                if let e = errorText { Text(e).appFont(.footnote).foregroundStyle(.red) }
+                if let e = errorText { Text(e).appFont(.footnote).foregroundStyle(Theme.danger) }
             }
             .padding(16)
             .navigationTitle("粘贴转写")
@@ -470,7 +470,7 @@ struct MeetingEnhanceSheet: View {
                     }
                     Spacer()
                 case .error(let e):
-                    Text(e).foregroundStyle(.red)
+                    Text(e).foregroundStyle(Theme.danger)
                     Button("重新生成", systemImage: "arrow.counterclockwise") { run() }
                     Spacer()
                 }

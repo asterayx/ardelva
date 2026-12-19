@@ -75,7 +75,7 @@ struct CloudSettingsView: View {
                 if let message {
                     Label(message, systemImage: messageOK ? "checkmark.circle" : "xmark.octagon")
                         .appFont(.footnote)
-                        .foregroundStyle(messageOK ? Color.green : Color.red)
+                        .foregroundStyle(messageOK ? Theme.ok : Theme.danger)
                         .textSelection(.enabled)
                 }
                 if !signedIn {
@@ -156,7 +156,7 @@ struct CloudSettingsView: View {
                 LabeledContent("配置已同步", value: d.formatted(date: .omitted, time: .shortened))
             }
             if let e = cloud.lastError {
-                Text(e).appFont(.footnote).foregroundStyle(.red)
+                Text(e).appFont(.footnote).foregroundStyle(Theme.danger)
             }
             Button("重新连接") {
                 cloud.reconnectNow()

@@ -26,9 +26,9 @@ enum Theme {
     /// 代码块、表格表头等的底色
     static let codeBackground = dynamic(light: 0xF6F5F2, dark: 0x1D1D20)
     /// 行内代码底色
-    static let inlineCodeBackground = dynamic(light: 0xEDECE8, dark: 0x2C2C30)
+    static let inlineCodeBackground = dynamic(light: 0xEFEDE8, dark: 0x2A2A2E)
     /// 细线（表格边框、代码块描边、引用竖线）
-    static let hairline = dynamic(light: 0xDFE5E3, dark: 0x374952)
+    static let hairline = dynamic(light: 0xDFE5E3, dark: 0x2D3E46)
     /// 卡片（文件、附件）底色
     static let card = dynamic(light: 0xF6F5F2, dark: 0x1F1F22)
     /// 输入框底色
@@ -36,9 +36,20 @@ enum Theme {
     /// 正文颜色：不用纯黑，减少刺眼
     static let ink = dynamic(light: 0x1A2D34, dark: 0xEDF2EF)
     /// 次要文字
-    static let secondaryInk = dynamic(light: 0x52666E, dark: 0xB2C2C7)
+    static let secondaryInk = dynamic(light: 0x465960, dark: 0xC4D0D4)
     /// 再次要的文字（时间、提示）
-    static let tertiaryInk = dynamic(light: 0x9A9893, dark: 0x6E6C68)
+    static let tertiaryInk = dynamic(light: 0x627176, dark: 0xA6B7BD)
+
+    // 状态色，和网页的 --danger / --ok / --warn / --link 一样。出错、完成、提醒都用这几个，
+    // 不直接写系统的 .red / .green / .orange / .blue（ArdelvaTests/DesignTokenTests 检查）
+    static let danger = dynamic(light: 0xC2382F, dark: 0xE5675C)
+    static let ok = dynamic(light: 0x2F7D4F, dark: 0x5FBF85)
+    static let warn = dynamic(light: 0x96580C, dark: 0xD9A04E)
+    static let link = dynamic(light: 0x1078C3, dark: 0x5FB4E8)
+    /// 公式的颜色（传给 SwiftMath，要 UIColor）
+    static func mathInk(dark: Bool) -> UIColor { UIColor(hex: dark ? 0xE8E6E1 : 0x1F1F1E) }
+    /// ==高亮== 的底色，同网页的 mark
+    static let highlight = Color(red: 1, green: 214.0 / 255, blue: 0).opacity(0.38)
 
     // 代码高亮：低饱和，只区分大类
     static let codeKeyword = dynamic(light: 0x8A3B8F, dark: 0xC792EA)
@@ -62,7 +73,8 @@ enum Theme {
         static let xxxl: CGFloat = 20
     }
 
-    /// 间距的刻度（2 的倍数）。新写的界面从这里取；小标签上下 5（配左右 10）是现有的固定搭配
+    /// 间距的刻度（2 的倍数）。新写的界面从这里取；小标签上下 5（配左右 10）是现有的固定搭配。
+    /// 排列用的 spacing 只写 0–4、6、8、10、12、14、16、20、24 或更大的版面留白，DesignTokenTests 检查
     enum Space {
         static let xxs: CGFloat = 2
         static let xs: CGFloat = 4
@@ -135,7 +147,7 @@ extension View {
     func shortcutIcon(_ tone: Color) -> some View {
         foregroundStyle(tone)
             .frame(width: 32, height: 32)
-            .background(tone.opacity(0.1), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .background(tone.opacity(0.1), in: RoundedRectangle(cornerRadius: Radius.lg, style: .continuous))
     }
 
     func cardBackground(radius: CGFloat = Theme.cornerRadius) -> some View {

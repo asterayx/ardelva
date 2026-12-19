@@ -406,7 +406,7 @@ struct NotesFolderView: View {
                     }
                     if let failure = notes.syncFailure {
                         Label("笔记同步失败：\(failure)", systemImage: "exclamationmark.triangle")
-                            .foregroundStyle(.orange).textSelection(.enabled)
+                            .foregroundStyle(Theme.warn).textSelection(.enabled)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -425,7 +425,7 @@ struct NotesFolderView: View {
             // 本机一下子少了很多文件：问清楚再从服务器上删除
             VStack(alignment: .leading, spacing: 8) {
                 Label("本机少了 \(n) 个文件，暂时没有从服务器上删除", systemImage: "exclamationmark.triangle")
-                    .appFont(.footnote).foregroundStyle(.orange)
+                    .appFont(.footnote).foregroundStyle(Theme.warn)
                 HStack(spacing: 12) {
                     Button("重新下载") { notes.restoreMissing() }
                     Button("也从服务器删除", role: .destructive) { notes.confirmMassDelete() }
@@ -476,7 +476,7 @@ struct NotesFolderView: View {
                     if let p = notes.syncConflictPath, notes.exists(p) { open(p) }
                 } label: {
                     VStack(alignment: .leading, spacing: 4) {
-                        Label(e, systemImage: "exclamationmark.triangle").appFont(.footnote).foregroundStyle(.red)
+                        Label(e, systemImage: "exclamationmark.triangle").appFont(.footnote).foregroundStyle(Theme.danger)
                         if notes.syncConflictPath.map(notes.exists) == true {
                             Text("点这里打开副本，把需要的内容合并回原文后删掉副本").appFont(.caption).foregroundStyle(Theme.secondaryInk)
                         }
@@ -507,7 +507,7 @@ struct NotesFolderView: View {
                 }
             } label: {
                 Label(title, systemImage: "record.circle")
-                    .appFont(.subheadline).foregroundStyle(.red)
+                    .appFont(.subheadline).foregroundStyle(Theme.danger)
             }
         }
     }
@@ -692,7 +692,7 @@ struct NotesFolderView: View {
                     .frame(width: 26)
                     Text(it.name).appFont(.body, weight: isOpen ? FontWeight.semibold : nil).foregroundStyle(Theme.ink).lineLimit(1).truncationMode(.tail)
                     Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
+                        .appFont(.caption, weight: .semibold)
                         .foregroundStyle(Theme.tertiaryInk)
                         .rotationEffect(.degrees(isOpen ? 90 : 0))
                     Spacer(minLength: 0)
@@ -1488,7 +1488,7 @@ struct NoteDetailView: View {
         .overlay(alignment: .bottom) { pdfBanner }
         .overlay(alignment: .bottom) {
             if let planNotice = capture.notice {
-                Text(planNotice).font(.callout).padding(12).background(.regularMaterial, in: Capsule())
+                Text(planNotice).appFont(.callout).padding(12).background(.regularMaterial, in: Capsule())
                     .padding().allowsHitTesting(false)
                     .task(id: planNotice) {
                         try? await Task.sleep(for: .seconds(3))
@@ -2640,7 +2640,7 @@ struct ConflictCopiesBar: View {
         let copies = self.copies
         if !copies.isEmpty, notes.exists(original) {
             HStack(spacing: 10) {
-                Image(systemName: "doc.on.doc").foregroundStyle(.orange)
+                Image(systemName: "doc.on.doc").foregroundStyle(Theme.warn)
                 Text(path == original ? String(localized: "这篇有 \(copies.count) 个冲突副本") : String(localized: "这是「\(NotePaths.baseName(original))」的冲突副本"))
                     .appFont(.caption).foregroundStyle(Theme.secondaryInk).lineLimit(2)
                 Spacer(minLength: 0)
@@ -2674,10 +2674,10 @@ struct ConflictCopiesBar: View {
                         ForEach(Array(NoteMerge.diff(b, p.after.components(separatedBy: "\n")).enumerated()), id: \.offset) { _, h in
                             VStack(alignment: .leading, spacing: 2) {
                                 ForEach(Array(b[h.start..<h.end].enumerated()), id: \.offset) { _, l in
-                                    Text("− " + l).strikethrough().foregroundStyle(.red)
+                                    Text("− " + l).strikethrough().foregroundStyle(Theme.danger)
                                 }
                                 ForEach(Array(h.lines.enumerated()), id: \.offset) { _, l in
-                                    Text("+ " + l).foregroundStyle(.green)
+                                    Text("+ " + l).foregroundStyle(Theme.ok)
                                 }
                             }
                             .appFont(.footnote).frame(maxWidth: .infinity, alignment: .leading)

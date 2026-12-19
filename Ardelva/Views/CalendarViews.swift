@@ -382,7 +382,7 @@ struct CalendarAgendaView: View {
             let id: String = e.calendar?.calendarIdentifier ?? ""
             if seen.insert(id).inserted { out.append(e.color) }
         }
-        if hasDue && out.count < 3 { out.append(.orange) }
+        if hasDue && out.count < 3 { out.append(Theme.warn) }
         return out
     }
 
@@ -807,7 +807,7 @@ private struct TaskChip: View {
     var body: some View {
         HStack(spacing: 4) {
             Button(action: onToggle) {
-                Image(systemName: "circle").font(.caption2)
+                Image(systemName: "circle").appFont(.caption2)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("完成")
@@ -815,9 +815,9 @@ private struct TaskChip: View {
             Spacer(minLength: 0)
         }
         .appFont(.caption)
-        .foregroundStyle(Color.orange)
+        .foregroundStyle(Theme.warn)
         .padding(.horizontal, 5).padding(.vertical, 2)
-        .background(Color.orange.opacity(hovering ? 0.22 : 0.12), in: RoundedRectangle(cornerRadius: Theme.Radius.xs))
+        .background(Theme.warn.opacity(hovering ? 0.22 : 0.12), in: RoundedRectangle(cornerRadius: Theme.Radius.xs))
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
         .onTapGesture(count: 2, perform: onOpen)
@@ -957,7 +957,7 @@ private struct TimeGrid: View {
                             .fontWeight(.semibold)
                             .foregroundStyle(today ? Color.white : Theme.ink)
                             .padding(.horizontal, 6).padding(.vertical, 1)
-                            .background(Capsule().fill(today ? Color.red : .clear))
+                            .background(Capsule().fill(today ? Theme.danger : .clear))
                     }
                     .appFont(.subheadline)
                     .frame(maxWidth: .infinity)
@@ -1100,8 +1100,8 @@ private struct DayColumn: View {
             let secs: TimeInterval = ctx.date.timeIntervalSince(Calendar.current.startOfDay(for: day))
             let y: CGFloat = CGFloat(secs / 3600) * h
             ZStack(alignment: .leading) {
-                Rectangle().fill(Color.red).frame(height: 1.5)
-                Circle().fill(Color.red).frame(width: 8, height: 8).offset(x: -4)
+                Rectangle().fill(Theme.danger).frame(height: 1.5)
+                Circle().fill(Theme.danger).frame(width: 8, height: 8).offset(x: -4)
             }
             .offset(y: y - 0.75)
             .allowsHitTesting(false)
@@ -1240,7 +1240,7 @@ private struct MonthBoard: View {
                         .appFont(.callout, weight: isToday || isSel ? FontWeight.semibold : nil)
                         .foregroundStyle(isToday ? Color.white : Theme.ink)
                         .frame(minWidth: 24, minHeight: 24)
-                        .background(Circle().fill(isToday ? Color.red : isSel ? Color.primary.opacity(0.1) : .clear))
+                        .background(Circle().fill(isToday ? Theme.danger : isSel ? Color.primary.opacity(0.1) : .clear))
                 }
                 ForEach(shownEvents, id: \.self) { e in
                     MonthItem(event: e, selected: inspected == e, onOpen: { onOpen(e) }, onDelete: { onDelete(e) })
@@ -1251,7 +1251,7 @@ private struct MonthBoard: View {
                         Text(TodoRow.plain(t.text)).lineLimit(1)
                     }
                     .appFont(.caption2)
-                    .foregroundStyle(Color.orange)
+                    .foregroundStyle(Theme.warn)
                     .draggable(TodoRow.plain(t.text))
                 }
                 if total > room {
@@ -1439,7 +1439,7 @@ struct EventRow: View {
                 HStack(spacing: 6) {
                     Text(event.calendar?.title ?? "Ardelva")
                     if event.hasRecurrenceRules { Image(systemName: "repeat") }
-                    if let s = inviteStatus { Text("邀请 · \(s)").foregroundStyle(unanswered ? Color.orange : .secondary) }
+                    if let s = inviteStatus { Text("邀请 · \(s)").foregroundStyle(unanswered ? Theme.warn : .secondary) }
                 }
                 .appFont(.caption).foregroundStyle(.secondary)
             }

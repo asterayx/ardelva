@@ -214,7 +214,7 @@ struct NewPageSheet: View {
                         .focused($nameFocused)
                         .submitLabel(.done)
                         .onSubmit { if canCreate { create(s) } }
-                    if exists(s) { Text("这个文件夹里已经有同名页面，会自动加上编号。").appFont(.caption).foregroundStyle(.orange) }
+                    if exists(s) { Text("这个文件夹里已经有同名页面，会自动加上编号。").appFont(.caption).foregroundStyle(Theme.warn) }
                 }
                 Section {
                     TextField("（最外层）", text: $folder)
@@ -225,7 +225,7 @@ struct NewPageSheet: View {
                         Toggle("上级是「\(NotePaths.baseName(parent))」", isOn: $withParent)
                     }
                 }
-                if let errorText { Text(errorText).foregroundStyle(.red) }
+                if let errorText { Text(errorText).foregroundStyle(Theme.danger) }
                 // 「新建」放在最下面：先选类型、填名字（必填），最后点它
                 Section {
                     Button { create(s) } label: {
@@ -300,7 +300,7 @@ struct NewPageSheet: View {
 
     private func typeCard(_ label: String, icon: String, on: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(spacing: 5) {
+            VStack(spacing: 6) {
                 Image(systemName: icon).iconFont(.xl, weight: .light)
                 Text(label).appFont(.caption).lineLimit(1)
             }
