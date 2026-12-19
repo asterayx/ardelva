@@ -1,5 +1,6 @@
 // 不访问麦克风和外部识别服务。合成 PCM 经过浏览器里的采集、切段、编码和重传队列。
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { chromium } from "playwright";
 import { startDevServer } from "./embed/host.mjs";
 
@@ -13,6 +14,137 @@ try {
   await page.getByPlaceholder("访问令牌").fill(dev.token);
   await page.getByRole("button", { name: "进入" }).click();
   await page.locator(".composer textarea").waitFor();
+
+  // 走真实的 Composer 和浏览器录音适配层，只有麦克风与识别接口由测试替换。
+  const chat = await ctx.newPage();
+  await chat.goto(dev.base + "/chat");
+  const draft = chat.locator(".composer textarea");
+  await draft.fill("原稿");
+  const routes = [];
+  await chat.route("**/api/speech/**", route => {
+    const path = new URL(route.request().url()).pathname;
+    routes.push(path);
+    return route.fulfill({ json: { text: path.endsWith("tidy") ? "语音结果。" : "语音结果" } });
+  });
+  await chat.evaluate(() => {
+    window.speechConnections = 0;
+    window.tracksStopped = 0;
+    navigator.mediaDevices.getUserMedia = async () => ({
+      getTracks: () => [{ stop: () => { window.tracksStopped++; } }],
+    });
+    window.AudioContext = class {
+      sampleRate = 16000;
+      createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
+      createScriptProcessor() { return window.capture = { connect() {}, disconnect() {} }; }
+      async close() {}
+    };
+    const Socket = WebSocket;
+    window.WebSocket = class {
+      constructor(url, ...args) {
+        if (new URL(url).pathname !== "/api/speech/stream") return new Socket(url, ...args);
+        window.speechConnections++;
+        queueMicrotask(() => this.onopen?.());
+      }
+      send(data) {
+        if (typeof data === "string" && JSON.parse(data).type === "hello") {
+          this.onmessage({ data: JSON.stringify({ type: "ready" }) });
+          window.capture.onaudioprocess({ inputBuffer: { getChannelData: () => new Float32Array(12800).fill(0.2) } });
+          this.onmessage({ data: JSON.stringify({ type: "partial", sentence: 0, text: "临时预览" }) });
+        }
+      }
+      close() {}
+    };
+  });
+  const start = chat.locator('.composer [aria-label="语音输入"]');
+  const preview = chat.locator(".composer-voice-preview");
+  await start.click();
+  await chat.waitForFunction(() => !!window.capture?.onaudioprocess);
+  await chat.evaluate(() => window.capture.onaudioprocess({
+    inputBuffer: { getChannelData: () => new Float32Array(32000).fill(0.2) },
+  }));
+  await chat.waitForTimeout(1800);
+  assert.equal(await chat.evaluate(() => window.speechConnections), 0);
+  assert.equal(await preview.count(), 0);
+  assert.deepEqual(routes, []);
+  assert.equal(await draft.inputValue(), "原稿");
+  await draft.fill("录音时手打");
+  await draft.press("Enter");
+  assert.equal(await draft.inputValue(), "录音时手打");
+  await draft.blur();
+  const compact = chat.locator(".composer-entry.compact");
+  await compact.waitFor();
+  await chat.locator('.composer [aria-label="停止录音"]').click();
+  await start.waitFor();
+  assert.equal(await draft.inputValue(), "录音时手打语音结果。");
+  assert.equal(await compact.locator(".draft-summary").innerText(), "录音时手打语音结果。");
+  assert.equal(await draft.evaluate(el => document.activeElement === el), false);
+  assert.deepEqual(routes, ["/api/speech/transcribe", "/api/speech/tidy"]);
+  await chat.evaluate(() => localStorage.setItem("ardelva.chatLivePreview", "true"));
+  await start.click();
+  await preview.waitFor();
+  assert.equal(await preview.innerText(), "临时预览");
+  await chat.keyboard.press("Escape");
+  await preview.waitFor({ state: "hidden" });
+  assert.equal(await draft.inputValue(), "录音时手打语音结果。");
+  assert.equal(await chat.evaluate(() => window.tracksStopped), 2);
+  assert.equal(routes.length, 2);
+  await chat.evaluate(() => localStorage.removeItem("ardelva.chatLivePreview"));
+  await chat.close();
+  console.log("✓ 聊天默认零预览请求、开启后独立预览、保护手打草稿、禁止抢发、结束插入一次、Esc 取消");
+
+  const { meeting: minutes } = await dev.api("POST", "/meetings", { title: "自动整理" });
+  const note = await ctx.newPage();
+  let scenario = "direct", cached, clears = 0;
+  const reply = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  await note.route("**/api/meetings/*/enhance", async route => {
+    if (route.request().method() === "DELETE") {
+      clears++;
+      return route.fulfill({ json: { ok: true } });
+    }
+    if (route.request().method() === "GET") return route.fulfill({ json: { status: "done", result: cached } });
+    const { content } = route.request().postDataJSON();
+    const sourceHash = createHash("sha256").update(scenario === "stale" ? "旧版本" : content).digest("hex");
+    cached = { noteId: minutes.noteId, sourceHash, content: content + "\n会议整理结果" };
+    if (scenario === "interrupted") return route.abort();
+    if (scenario === "editing") { started.resolve(); await reply.promise; }
+    return route.fulfill({ contentType: "application/x-ndjson", body: JSON.stringify({ done: true, text: JSON.stringify(cached) }) + "\n" });
+  });
+  await note.goto(dev.base + "/notes/" + minutes.noteId);
+  const edit = note.locator(".cm-content[contenteditable=true]").first();
+  const enhance = note.getByRole("button", { name: "整理笔记", exact: true });
+  await edit.waitFor();
+  const original = await edit.innerText();
+  for (scenario of ["direct", "interrupted"]) {
+    // 清理是异步请求。先等待本次清理返回，再开始下一次整理。
+    const cleared = note.waitForResponse(r => r.request().method() === "DELETE" &&
+      new URL(r.url()).pathname === "/api/meetings/" + minutes.id + "/enhance");
+    await enhance.click();
+    await edit.getByText("会议整理结果").waitFor();
+    await cleared;
+    assert.equal(await note.locator(".enhance-modal, .ai-diff").count(), 0);
+    await note.keyboard.press("Control+z");
+    await note.waitForFunction(text => document.querySelector(".cm-content[contenteditable=true]").innerText === text, original);
+  }
+  scenario = "stale";
+  await enhance.click();
+  const conflict = note.getByText("整理期间笔记又改过了，请重新生成");
+  await conflict.waitFor();
+  assert.equal(await edit.innerText(), original);
+  assert.equal(clears, 2);
+  await note.getByRole("button", { name: "取消", exact: true }).click();
+  scenario = "editing";
+  await enhance.click();
+  await started.promise;
+  await edit.click();
+  await note.keyboard.press("Control+End");
+  await note.keyboard.insertText("手动补充");
+  reply.resolve();
+  await conflict.waitFor();
+  assert.match(await edit.innerText(), /手动补充/);
+  assert.doesNotMatch(await edit.innerText(), /会议整理结果/);
+  await note.close();
+  console.log("✓ 会议整理和断线恢复均直接写入、单步撤销，过期结果与并发修改不覆盖");
 
   const result = await page.evaluate(async () => {
     const { useRecorder, MeetingsAPI } = await import("/web/lib/meetings.ts");

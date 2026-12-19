@@ -1430,6 +1430,7 @@
 "翻译文本" = "Translate text";
 "耗时" = "Duration";
 "耗时 %@" = "took %@";
+"聊天语音输入时显示实时灰字" = "Show live text during chat dictation";
 "联网后发给服务器，之后可以接受或忽略。" = "Sent to the server when you're online; then you can accept or ignore it.";
 "脚注" = "Footnotes";
 "脚注 %@" = "Footnote %@";

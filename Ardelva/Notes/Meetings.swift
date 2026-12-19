@@ -347,7 +347,7 @@ final class MeetingRecorder {
         guard let id = meetingID else { return }
         let session = self.session, start = Int64(sessionStart.timeIntervalSince1970 * 1000)
         let caps = liveCaptions ? MeetingCaptions { [weak self] text in self?.caption = text } : nil
-        let onFrame: (([Float], SpeechCutter.Step) -> Void)? = caps.map { c in { frame, step in c.push(frame, step) } }
+        let onFrame: (([Float], SpeechCutter.Step) -> Void)? = caps.map { c in { frame, _ in c.push(frame) } }
         let writer = TrackWriter(track: "room", directory: MeetingUploader.shared.directory, onFrame: onFrame) { seg in
             Task { @MainActor in
                 if seg.peak < Self.silencePeak || seg.duration < 0.5 { try? FileManager.default.removeItem(at: seg.url); return }

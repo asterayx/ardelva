@@ -6,8 +6,7 @@
 import { create } from "zustand";
 import { recordings, type RecordingKey, type Segment } from "./recordingStore";
 import { api, auth, onSessionEnd, APIError, ndjson, upload, type StreamHandlers } from "./api";
-import { PcmCapture, pcmWav } from "./speechstream";
-import { encodeOggOpus } from "./oggopus";
+import { PcmCapture, speechAudio } from "./speechstream";
 import { LiveCaptions } from "./meetingCaptions";
 import { SpeechCutter, pcmRms } from "../../src/speech-cutter";
 import { t } from "./i18n";
@@ -46,6 +45,8 @@ export type Track = "me" | "others" | "room";
 
 const qs = (o: Record<string, string | number>) => Object.entries(o).map(([k, v]) => `${k}=${encodeURIComponent(String(v))}`).join("&");
 
+export type EnhancedNote = { content: string; noteId: string; path: string; baseRev: number; sourceHash?: string };
+
 export const MeetingsAPI = {
   list: () => api<{ meetings: Meeting[] }>("GET", "/meetings").then((r) => r.meetings),
   open: async (input: MeetingInput) => {
@@ -64,10 +65,10 @@ export const MeetingsAPI = {
     upload<{ id: string; status: string }>(`/meetings/${id}/audio?${qs({ name: file.name })}`, file, onProgress),
   clearAudioErrors: (id: string) => api("DELETE", `/meetings/${id}/audio`),
   /// 整理在服务器后台做（断开了也会做完）：最近一次的状态和结果
-  enhanceState: (id: string) => api<{ status: "none" | "running" | "done" | "failed"; result?: { content: string }; error?: string }>("GET", `/meetings/${id}/enhance`),
+  enhanceState: (id: string) => api<{ status: "none" | "running" | "done" | "failed"; result?: EnhancedNote; error?: string }>("GET", `/meetings/${id}/enhance`),
   clearEnhance: (id: string) => api("DELETE", `/meetings/${id}/enhance`).catch(() => undefined),
   enhance: async (id: string, content: string, h: StreamHandlers) =>
-    JSON.parse(await ndjson(`/meetings/${id}/enhance`, { content }, h)) as { content: string; noteId: string; path: string; baseRev: number },
+    JSON.parse(await ndjson(`/meetings/${id}/enhance`, { content }, h)) as EnhancedNote,
 };
 
 /// 全部会议（按笔记 / 日程找会议用）
@@ -336,7 +337,7 @@ function enqueue(c: Omit<Segment, "blob"> & { start: number; session: string; tr
   const key: RecordingKey = [auth.userId, start, session, seq, track];
   // 停止采集时同步排队。即使队首正在重试，也要立即编码并保存后续每一段。
   const ready = (async () => {
-    const blob = await encodeOggOpus(chunks).catch(() => null) ?? pcmWav(chunks);
+    const blob = await speechAudio(chunks);
     const segment = { ...info, blob };
     if (key[0]) {
       try { await recordings.save(key, segment); return; }

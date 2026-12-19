@@ -44,7 +44,7 @@ const NotesPage = lazy(() => loadNotes().then((m) => ({ default: m.NotesPage }))
   throw e;
 }));
 
-const TranslatePage = lazy(() => import("./ui/Translate").then(m => ({ default: m.TranslatePage })));
+const LegacyTranslateLink = lazy(() => import("./ui/notes/InspirationButton").then(m => ({ default: m.LegacyTranslateLink })));
 const TeamSpaces = lazy(() => import("./ui/TeamSpaces").then(m=>({default:m.TeamSpaces})));
 const TablesPage = lazy(() => import("./ui/Tables").then((m) => ({ default: m.TablesPage })));
 const TemplatesPage = lazy(() => import("./ui/KnowledgeAdmin").then((m) => ({ default: m.TemplatesPage })));
@@ -306,7 +306,7 @@ function Shell({ onLogout, demoOrg, userEmail }: { onLogout: () => void | Promis
     const name = ({
       notes: t("知识库"), tables: t("表格"), templates: t("模板"), skills: t("技能"), spaces: t("团队空间"),
       plan: t("计划"), calendar: t("计划"), memory: t("记忆"), tasks: t("定时任务"), stats: t("运行统计"),
-      settings: t("设置"), translate: t("翻译"), members: t("成员"), usage: t("用量"), org: t("组织"), join: t("组织"),
+      settings: t("设置"), members: t("成员"), usage: t("用量"), org: t("组织"), join: t("组织"),
       c: t("助理"), chat: t("助理"), chats: t("全部对话"), "": t("助理"),
     } as Record<string, string>)[first];
     document.title = name ? `${name} · Ardelva` : "Ardelva";
@@ -371,7 +371,7 @@ function Shell({ onLogout, demoOrg, userEmail }: { onLogout: () => void | Promis
           <Route path="/skills"><PageBoundary label={t("技能")} resetKey={location}><SkillsPage menu={menu} /></PageBoundary></Route>
           <Route path="/chats"><PageBoundary label={t("助理")} resetKey={location}><ConversationsPage mode="list" menu={menu} /></PageBoundary></Route>
           <Route path="/chat"><PageBoundary label={t("助理")} resetKey={location}><ConversationsPage mode="new" menu={menu} /></PageBoundary></Route>
-          <Route path="/translate"><PageBoundary label={t("翻译")} resetKey={location}><TranslatePage menu={menu} /></PageBoundary></Route>
+          <Route path="/translate"><LegacyTranslateLink /></Route>
           <Route path="/memory"><PageBoundary label={t("记忆")} resetKey={location}><MemoryPage menu={menu} /></PageBoundary></Route>
           <Route path="/plan"><PageBoundary label={t("计划")} resetKey={location}><PlanPage view="today" menu={menu} /></PageBoundary></Route>
           <Route path="/plan/calendar"><PageBoundary label={t("计划")} resetKey={location}><PlanPage view="calendar" menu={menu} /></PageBoundary></Route>

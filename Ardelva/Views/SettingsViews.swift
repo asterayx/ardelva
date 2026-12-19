@@ -60,6 +60,7 @@ struct SettingsView: View {
     @Environment(CloudSession.self) private var cloud
     @AppStorage(ReadingFont.storageKey) private var readingFont: ReadingFont = .serif
     /// 打开时显示（StartPage）；空 = 没选过，回到上次的位置
+    @AppStorage(SpeechInput.previewKey) private var chatPreview = false
     @AppStorage(StartPage.storageKey) private var startPage = ""
     @Environment(NotesStore.self) private var notes
     @AppStorage(SpotlightIndex.enabledKey) private var spotlight = false
@@ -207,6 +208,7 @@ struct SettingsView: View {
                 Text("关掉 Ardelva 或被系统清掉后再打开时先看到的页面。从后台切回来时停在原来的地方").appFont(.footnote)
             }
             Section {
+                Toggle("聊天语音输入时显示实时灰字", isOn: $chatPreview)
                 Picker("回复正文", selection: $readingFont) {
                     ForEach(ReadingFont.allCases) { Text($0.label).tag($0) }
                 }

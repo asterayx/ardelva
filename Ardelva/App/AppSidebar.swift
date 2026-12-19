@@ -4,14 +4,14 @@ import UniformTypeIdentifiers
 // iPad / 宽窗口（水平尺寸类为 regular，且不是手机）：和网页一样用左侧栏代替标签栏（见 server/web/ui/Sidebar.tsx），样子学 Claude 桌面版：
 // 标题栏上是后退 / 前进（⌘[ / ⌘]）；最上面三个图标切换知识库、助理、计划，切到哪块就去那块上次停的地方，下面的列表也换成那块的：
 // 知识库是新建页面、今日手帐、文件树、表格、模板、技能；助理是新对话、全部对话和最近的对话；计划是今天、日历、待办。
-// 打开不属于三块的页面（翻译、记忆……）时停在原来那块。最下面是灵感、记忆、定时任务、运行统计，左下角是账号和设置。
+// 打开不属于三块的页面（记忆、定时任务等）时停在原来那块。最下面是灵感、记忆、定时任务、运行统计，左下角是账号和设置。
 // 置顶的笔记、对话（按账号同步）列在那块的最上面。
 // 手机上底部是知识库、助理、计划、今日手帐四个图标，左上角的菜单按钮滑出主菜单：置顶、工具、最近（见 PhoneMenuRoot）。store.selectedTab 照常是「当前在哪」：推送、链接、完成提示改它时侧栏跟着切换，侧栏切换时也写回它。
 // 标题一律单行、末尾省略，右边的按钮不会被长标题挤走。
 
 /// 侧栏里的去处（详情栏显示哪个页面）
 enum SidebarItem: String, Hashable {
-    case chats, notes, plan, translate, tables, templates, skills, memory, tasks, stats, tools, settings
+    case chats, notes, plan, tables, templates, skills, memory, tasks, stats, tools, settings
 
     /// 对应的标签页（「更多」里的几项都算 .more；表格、模板、技能在知识库下面）
     var tab: AppTab {
@@ -19,7 +19,6 @@ enum SidebarItem: String, Hashable {
         case .chats: return .chats
         case .notes, .tables, .templates, .skills: return .notes
         case .plan: return .plan
-        case .translate: return .translate
         case .memory, .tasks, .stats, .tools, .settings: return .more
         }
     }
@@ -32,7 +31,6 @@ enum SidebarItem: String, Hashable {
         case .chats: self = .chats
         case .notes: self = .notes
         case .plan: self = .plan
-        case .translate: self = .translate
         case .more: self = .settings
         }
     }
@@ -402,7 +400,6 @@ struct SidebarDetail: View {
         case .chats: ConversationsView()
         case .notes: NotesHomeView()
         case .plan: PlanView()
-        case .translate: NavigationStack { TranslateScreen().mainMenuButton(title: String(localized: "翻译")) }
         case .tables: NavigationStack { TablesView(start: tablesPath).mainMenuButton(title: String(localized: "表格")) }
         case .templates:
             NavigationStack {

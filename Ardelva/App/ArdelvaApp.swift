@@ -109,7 +109,6 @@ struct ArdelvaApp: App {
                     // 在「文件」、访达、别的 App 里用 Ardelva 打开 Markdown 文件：导入笔记库并打开
                     if url.isFileURL { openMarkdownFile(url); return }
                     if url.host == "inbox" { importSharedNotes(); runner.importInbox() }
-                    if url.host == "translate" { store.selectedTab = .translate }
                     // 桌面小组件的几个入口
                     if url.host == "plan" { store.selectedTab = .plan }
                     if url.host == "new-chat" { store.selectedTab = .chats; store.openConversationID = UUID() }
@@ -117,7 +116,7 @@ struct ArdelvaApp: App {
                         if let c = r.cursor { notes.pendingCursor[r.path] = c }
                         CloudPush.shared.openNote(r.path)
                     }
-                    if url.host == "inspiration", let p = try? notes.createInspiration() { CloudPush.shared.openNote(p) }
+                    if url.host == "inspiration" || url.host == "translate", let p = try? notes.createInspiration() { CloudPush.shared.openNote(p) }
                     // Mac：录音助手回话（交给它录音开始了、开始不了、停了）
                     if url.host == "recorder" { MeetingRecorder.shared.handleHelperURL(url) }
                     // ardelva://note?path=… （Mac 录音助手里点「会议笔记」）

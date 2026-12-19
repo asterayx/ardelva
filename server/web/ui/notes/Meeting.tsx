@@ -1,16 +1,15 @@
 // 会议笔记（网页）：侧栏「日程」页签（今天、明天、之后 7 天，每个日程可以「记笔记」）、
-// 会议笔记上方的录音条（录音、转写进度、转写稿、导入转写、整理笔记）、整理笔记的预览。
+// 会议笔记上方的录音条（录音、转写进度、转写稿、导入转写、整理笔记）、整理进度。
 import { useEffect, useMemo, useRef, useState } from "react";
 import { navigate } from "wouter/use-browser-location";
-import { Check, FileAudio, FileText, FileUp, Loader2, Mic, MonitorSpeaker, NotebookPen, Plus, RotateCcw, Sparkles, Square, X } from "lucide-react";
+import { FileAudio, FileText, FileUp, Loader2, Mic, MonitorSpeaker, NotebookPen, Plus, RotateCcw, Sparkles, Square, X } from "lucide-react";
 import { CalAPI, addDays, fmtDay, fmtTime, startOfDay, ymd, type CalCalendar, type CalEvent } from "../../lib/calendar";
 import { lang, t, tx } from "../../lib/i18n";
-import { MeetingsAPI, elapsed, meetingOfNote, useMeetings, useRecorder, type Meeting, type MeetingInput } from "../../lib/meetings";
-import { blockDiff, compactDiff, lineDiff } from "../../lib/linediff";
+import { MeetingsAPI, elapsed, meetingOfNote, useMeetings, useRecorder, type EnhancedNote, type Meeting, type MeetingInput } from "../../lib/meetings";
+import { sha256Hex } from "../../../src/notes/paths";
 import { useStore } from "../../lib/store";
 import { NotesAPI, type NoteMeta } from "../../lib/notes";
 import { setPendingCursor, useNoteSettings } from "./Templates";
-import { Markdown } from "../../markdown/Markdown";
 import { Modal, errorText } from "../common";
 import type { EditorHandle } from "./NoteEditor";
 
@@ -139,7 +138,7 @@ export function MeetingBar({ note, editor, onError, meetingPage }: { note: NoteM
   const audioInput = useRef<HTMLInputElement>(null);
   const [enhancing, setEnhancing] = useState(false);
   const [, tick] = useState(0);
-  // 从转写稿点「整理笔记」跳过来的（?enhance=1）：会议笔记打开后直接弹出整理
+  // 从转写稿点「整理笔记」跳过来的（?enhance=1）：会议笔记打开后开始整理
   useEffect(() => {
     if (!m || m.noteId !== note.id || !new URLSearchParams(location.search).has("enhance")) return;
     history.replaceState(history.state, "", location.pathname);
@@ -258,11 +257,11 @@ export function MeetingBar({ note, editor, onError, meetingPage }: { note: NoteM
       {audioButton}
       <button className="btn ghost sm" onClick={() => setImporting(true)}><FileUp size={13} />{t("导入转写")}</button>
       {/* 在转写稿上点：回到会议笔记再整理（纪要写进会议笔记，不写进转写稿） */}
-      <button className="btn ghost sm ai-btn" onClick={() => (isTranscript ? navigate(`/notes/${m.noteId}?enhance=1`) : setEnhancing(true))}
+      <button className="btn ghost sm ai-btn" disabled={enhancing} onClick={() => (isTranscript ? navigate(`/notes/${m.noteId}?enhance=1`) : setEnhancing(true))}
         title={t("把你记的要点和转写稿合成纪要")}><Sparkles size={13} />{t("整理笔记")}</button>
       {mine && rec.caption && <div className="rec-caption" aria-live="polite">{rec.caption}</div>}
       {importing && <ImportModal meeting={m} onClose={() => setImporting(false)} />}
-      {enhancing && <EnhanceModal meeting={m} editor={editor} onClose={() => setEnhancing(false)} />}
+      {enhancing && <EnhanceProgress meeting={m} editor={editor} onClose={() => setEnhancing(false)} />}
     </div>
   );
 }
@@ -320,101 +319,64 @@ function ImportModal({ meeting, onClose }: { meeting: Meeting; onClose: () => vo
 
 // MARK: 整理笔记
 
-function EnhanceModal({ meeting, editor, onClose }: { meeting: Meeting; editor: () => EditorHandle | null; onClose: () => void }) {
-  const [phase, setPhase] = useState<{ k: "running"; chars: number } | { k: "result"; content: string } | { k: "error"; msg: string }>({ k: "running", chars: 0 });
-  const [mode, setMode] = useState<"render" | "source">(() => (localStorage.getItem("ardelva.aiEditView") === "source" ? "source" : "render"));
-  const snap = useRef<string>("");
+function EnhanceProgress({ meeting, editor, onClose }: { meeting: Meeting; editor: () => EditorHandle | null; onClose: () => void }) {
+  const [phase, setPhase] = useState<{ chars: number } | { error: string }>({ chars: 0 });
   const abort = useRef<AbortController | null>(null);
 
   const run = async () => {
-    const v = editor()?.view;
-    if (!v) { setPhase({ k: "error", msg: t("请先打开会议笔记") }); return; }
-    snap.current = v.state.doc.toString();
+    const view = editor()?.view;
+    if (!view) { setPhase({ error: t("请先打开会议笔记") }); return; }
+    const source = view.state.doc.toString();
     abort.current?.abort();
     const ac = new AbortController();
     abort.current = ac;
     let chars = 0;
-    setPhase({ k: "running", chars: 0 });
+    setPhase({ chars });
+    let result: EnhancedNote | undefined;
     try {
-      const r = await MeetingsAPI.enhance(meeting.id, snap.current, { signal: ac.signal, onDelta: (d) => { chars += d.length; setPhase({ k: "running", chars }); } });
-      if (!ac.signal.aborted) setPhase({ k: "result", content: r.content });
+      result = await MeetingsAPI.enhance(meeting.id, source, {
+        signal: ac.signal,
+        onDelta: d => { if (!ac.signal.aborted) setPhase({ chars: chars += d.length }); },
+      });
     } catch (e) {
-      if (ac.signal.aborted) return;
-      // 连接断了（手机锁屏、切走、网络切换）：服务器还在整理，等它做完取结果
+      // 断网或锁屏后，取回同一份结果，仍需核对原文。
       for (let i = 0; i < 200 && !ac.signal.aborted; i++) {
-        const s = await MeetingsAPI.enhanceState(meeting.id).catch(() => null);
+        const state = await MeetingsAPI.enhanceState(meeting.id).catch(() => null);
         if (ac.signal.aborted) return;
-        if (s?.status === "done" && s.result) { setPhase({ k: "result", content: s.result.content }); return; }
-        if (s?.status === "failed") { setPhase({ k: "error", msg: s.error ?? errorText(e) }); return; }
-        if (s && s.status !== "running") break;
-        await new Promise((r) => setTimeout(r, 3000));
+        if (state?.status === "done") { result = state.result; break; }
+        if (state?.status === "failed") { setPhase({ error: state.error ?? errorText(e) }); return; }
+        if (state && state.status !== "running") break;
+        await new Promise(r => setTimeout(r, 3000));
       }
-      if (!ac.signal.aborted) setPhase({ k: "error", msg: errorText(e) });
+      if (!result && !ac.signal.aborted) setPhase({ error: errorText(e) });
+    }
+    if (ac.signal.aborted || !result) return;
+    try {
+      const hash = await sha256Hex(source);
+      if (ac.signal.aborted) return;
+      const h = editor();
+      if (!h || h.view !== view || !view.dom.isConnected || view.state.doc.toString() !== source ||
+          result.noteId !== meeting.noteId || result.sourceHash !== hash || !result.content?.trim()) {
+        setPhase({ error: t("整理期间笔记又改过了，请重新生成") });
+        return;
+      }
+      if (result.content !== source) h.replaceAll(result.content, 0);
+      void MeetingsAPI.clearEnhance(meeting.id);
+      onClose();
+    } catch (e) {
+      if (!ac.signal.aborted) setPhase({ error: errorText(e) });
     }
   };
   useEffect(() => { void run(); return () => abort.current?.abort(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const accept = () => {
-    if (phase.k !== "result") return;
-    const h = editor();
-    const v = h?.view;
-    if (!h || !v) return;
-    if (v.state.doc.toString() !== snap.current) { setPhase({ k: "error", msg: t("整理期间笔记又改过了，请重新生成") }); return; }
-    h.replaceAll(phase.content, 0);
-    void MeetingsAPI.clearEnhance(meeting.id);
-    onClose();
-  };
-  const diff = useMemo(() => phase.k !== "result" ? []
-    : mode === "source" ? compactDiff(lineDiff(snap.current, phase.content)) : blockDiff(snap.current, phase.content), [phase, mode]);
-  // 放弃或取消：服务器上的结果（或者正在做的）不要了
   const close = () => { abort.current?.abort(); void MeetingsAPI.clearEnhance(meeting.id); onClose(); };
 
-  return (
-    <Modal title={t("整理笔记")} onClose={close} actions={<>
-      <button className="btn ghost" onClick={close}>{phase.k === "result" ? t("放弃") : t("取消")}</button>
-      {phase.k !== "running" && <button className="btn ghost" onClick={() => void run()}><RotateCcw size={13} />{t("重新生成")}</button>}
-      {phase.k === "result" && <button className="btn primary" onClick={accept}><Check size={14} />{t("接受")}</button>}
-    </>}>
-      <div className="enhance-modal">
-        {phase.k === "running" && (
-          <p className="muted"><Loader2 size={14} className="spin" /> {phase.chars ? t("正在结合转写稿整理你的笔记（{n} 字）", { n: phase.chars }) : t("正在结合转写稿整理你的笔记…")}</p>
-        )}
-        {phase.k === "error" && <div className="todo-err">{phase.msg}</div>}
-        {phase.k === "result" && (
-          <>
-            <div className="ai-edit-bar">
-              <span className="ai-edit-summary">{t("你写的每一条都保留了；原始记录放在最后的折叠块里。时间点可以点开转写稿对应的段落。")}</span>
-              <div className="seg">
-                <button className={mode === "render" ? "on" : ""} onClick={() => { setMode("render"); localStorage.setItem("ardelva.aiEditView", "render"); }}>{t("效果")}</button>
-                <button className={mode === "source" ? "on" : ""} onClick={() => { setMode("source"); localStorage.setItem("ardelva.aiEditView", "source"); }}>{t("源码")}</button>
-              </div>
-            </div>
-            {mode === "render" ? (
-              <div className="ai-diff ai-render enhance-diff">
-                {diff.map((d, i) => d.kind === "skip"
-                  ? <div key={i} className="ai-diff-skip">⋯ {t("{n} 段没变", { n: d.count })}</div>
-                  : <div key={i} className={`ai-block ${d.kind}`}>
-                      {d.kind !== "same" && <span className="ai-block-tag">{d.kind === "add" ? t("新") : t("删")}</span>}
-                      <Markdown text={renderable(d.text)} />
-                    </div>)}
-              </div>
-            ) : (
-              <div className="ai-diff enhance-diff">
-                {diff.map((d, i) => d.kind === "skip"
-                  ? <div key={i} className="ai-diff-skip">⋯ {t("{n} 行没变", { n: d.count })}</div>
-                  : <div key={i} className={`ai-diff-line ${d.kind}`}><span>{d.kind === "add" ? "+" : d.kind === "del" ? "−" : " "}</span>{d.text || " "}</div>)}
-              </div>
-            )}
-          </>
-        )}
-      </div>
-    </Modal>
-  );
-}
-
-function renderable(block: string): string {
-  if (/^---\n[\s\S]*\n---$/.test(block)) return "```yaml\n" + block.slice(4, -4) + "\n```";
-  return block.replace(/!?\[\[([^\]|]+)\|([^\]]+)\]\]/g, "`$2`").replace(/!?\[\[([^\]]+)\]\]/g, "$1");
+  return <>
+    {"error" in phase ? <>
+      <span className="warn" role="alert">{phase.error}</span>
+      <button className="btn ghost sm" onClick={() => void run()}><RotateCcw size={13} />{t("重新生成")}</button>
+    </> : <span className="muted" role="status"><Loader2 size={14} className="spin" /> {phase.chars ? t("正在结合转写稿整理你的笔记（{n} 字）", { n: phase.chars }) : t("正在结合转写稿整理你的笔记…")}</span>}
+    <button className="btn ghost sm" onClick={close}>{t("取消")}</button>
+  </>;
 }
 
 /// 日历事件详情里：这个日程的会议笔记 / 转写稿，或者「记笔记」

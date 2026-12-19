@@ -73,14 +73,6 @@ struct ServerAssist: Sendable {
 
     // MARK: 语音
 
-    /// serviceID：用哪个语音识别服务（服务器上的配置）；热词由服务器从记忆和自定义热词里取
-    func transcribe(_ audio: Data, contentType: String = "audio/m4a", serviceID: UUID?) async throws -> String {
-        var path = "/speech/transcribe"
-        if let serviceID { path += "?serviceId=" + serviceID.uuidString }
-        let d = try await send(path, body: audio, contentType: contentType, timeout: 120)
-        return (try JSONSerialization.jsonObject(with: d) as? [String: Any])?["text"] as? String ?? ""
-    }
-
     /// 返回 MP3
     func speak(_ text: String, serviceID: UUID?) async throws -> Data {
         var body: [String: Any] = ["text": text]

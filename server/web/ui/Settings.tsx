@@ -1,3 +1,4 @@
+import { chatPreviewEnabled, chatPreviewKey } from "../lib/voice";
 import { DemoTokens } from "./DemoTokens";
 import { SharePanel } from "./LinkSharing";
 import { Activity, useEffect, useState, type ReactNode } from "react";
@@ -104,6 +105,7 @@ export function SettingsPage({ menu, onLogout, adminOrg }: SettingsProps) {
 
 function AppearanceSection() {
   usePrefs();
+  const [chatPreview, setChatPreview] = useState(chatPreviewEnabled);
   return (
     <div className="section">
       <div className="section-head"><h2>{t("外观")}</h2></div>
@@ -131,6 +133,14 @@ function AppearanceSection() {
           </div>
         </div>
         <div className="row"><div className="row-main"><Markdown text={SAMPLE} /></div></div>
+        <div className="row" style={{ alignItems: "center" }}>
+          <label className="cal-check">
+            <input type="checkbox" checked={chatPreview} onChange={e => {
+              localStorage.setItem(chatPreviewKey, String(e.target.checked));
+              setChatPreview(e.target.checked);
+            }} />{t("聊天语音输入时显示实时灰字")}
+          </label>
+        </div>
         <div className="row" style={{ alignItems: "center" }}>
           <div className="row-main">{t("编辑笔记时显示 Markdown 标记")}<div className="row-meta">{t("「只在光标处」只露出光标碰到的那个标记（加粗、链接、标题的 #），文字跳动更少")}</div></div>
           <div className="segmented">

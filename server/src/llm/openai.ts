@@ -25,7 +25,7 @@ export class OpenAIClient implements LLMClient {
       settings.stream = true;
       settings.stream_options = { include_usage: true };
     }
-    const body = fitRequest(p, o.messages, o.budgetTurn, history => {
+    const body: Record<string, unknown> = fitRequest(p, o.messages, o.budgetTurn, history => {
       const messages: any[] = [];
       if (o.system) messages.push({ role: "system", content: o.system });
       messages.push(...convert(history, o.attachments ?? emptyAttachmentCache, p.visionInput ?? true));
