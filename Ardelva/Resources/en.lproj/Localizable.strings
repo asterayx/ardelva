@@ -164,6 +164,7 @@
 "上一个（K 或 ⌘←）" = "Previous (K or ⌘←)";
 "上一个（⌘←）" = "Previous (⌘←)";
 "上一格" = "Previous cell";
+"上一段" = "Previous";
 "上传" = "Upload";
 "上传 zip" = "Upload zip";
 "上传失败，稍后自动重试" = "Upload failed; retrying automatically";
@@ -176,6 +177,7 @@
 "下一个（J 或 ⌘→）" = "Next (J or ⌘→)";
 "下一个（⌘→）" = "Next (⌘→)";
 "下一格" = "Next cell";
+"下一段" = "Next";
 "下个月" = "Next month";
 "下周" = "Next week";
 "下周一" = "Next Monday";

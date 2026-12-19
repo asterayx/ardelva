@@ -633,6 +633,7 @@ private struct WeekStrip: View {
         VStack(spacing: 6) {
             HStack {
                 Button { if let d = cal.date(byAdding: .day, value: -7, to: selected) { onSelect(d) } } label: { Image(systemName: "chevron.left") }
+                    .accessibilityLabel(Text("上一段"))
                 Spacer()
                 Text(selected.formatted(.dateTime.year().month(.wide).day().weekday(.wide)))
                     .appFont(.subheadline, weight: .medium)
@@ -641,6 +642,7 @@ private struct WeekStrip: View {
                     .accessibilityHint(Text("双击回到今天"))
                 Spacer()
                 Button { if let d = cal.date(byAdding: .day, value: 7, to: selected) { onSelect(d) } } label: { Image(systemName: "chevron.right") }
+                    .accessibilityLabel(Text("下一段"))
             }
             .padding(.horizontal, 16)
             HStack(spacing: 0) {
@@ -681,6 +683,7 @@ private struct PeriodHeader: View {
     var body: some View {
         HStack {
             Button(action: onPrev) { Image(systemName: "chevron.left") }
+                .accessibilityLabel(Text("上一段"))
             Spacer()
             Text(title)
                 .appFont(.subheadline, weight: .medium)
@@ -689,6 +692,7 @@ private struct PeriodHeader: View {
                 .accessibilityHint(Text("双击回到今天"))
             Spacer()
             Button(action: onNext) { Image(systemName: "chevron.right") }
+                .accessibilityLabel(Text("下一段"))
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
@@ -1400,7 +1404,7 @@ struct EventRow: View {
 
     private var timeText: String {
         if event.isAllDay { return String(localized: "全天") }
-        let f = Date.FormatStyle.dateTime.hour(.twoDigits(amPM: .omitted)).minute()
+        let f = Date.FormatStyle.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits)
         let cal = Calendar.current
         // 跨天的事件：这一天之前开始的显示「…」
         let s = cal.isDate(event.startDate, inSameDayAs: day) ? event.startDate.formatted(f) : "…"

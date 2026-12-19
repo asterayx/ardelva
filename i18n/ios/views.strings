@@ -47,6 +47,8 @@
 
 // 日历
 "新建日程" = "New event";
+"上一段" = "Previous";
+"下一段" = "Next";
 "到期日期" = "Due date";
 "出错了" = "Something went wrong";
 "这一天没有日程" = "No events on this day";
