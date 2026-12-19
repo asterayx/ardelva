@@ -277,7 +277,7 @@ struct TemplatesManagerView: View {
     var body: some View {
         let s = settings
         let list = notes.templates(s)
-        List {
+        List { Group {
             Section {
                 ForEach(list) { it in
                     Button { open(it.path) } label: { row(it, s) }
@@ -297,6 +297,7 @@ struct TemplatesManagerView: View {
             if let notice {
                 Section { Text(notice).appFont(.footnote).foregroundStyle(.secondary) }
             }
+        }.listRowBackground(Theme.surface)
         }.canvasBackground()
         .overlay {
             if list.isEmpty {

@@ -69,7 +69,7 @@ struct MeetingAgendaView: View {
     }
 
     private var list: some View {
-        List {
+        List { Group {
             if showTodos && listTodos {
                 TodoSections(path: $path, only: [.overdue, .today, .tomorrow])
             }
@@ -105,6 +105,7 @@ struct MeetingAgendaView: View {
                     }
                 }
             }
+        }.listRowBackground(Theme.surface)
         }.canvasBackground()
         .refreshable {
             load()

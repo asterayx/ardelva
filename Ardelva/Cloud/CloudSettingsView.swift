@@ -23,7 +23,7 @@ struct CloudSettingsView: View {
     private var signedIn: Bool { !cloud.token.isEmpty && !cloud.signedOut }
 
     var body: some View {
-        Form {
+        Form { Group {
             if gate { introSection }
             Section {
                 TextField(CloudAccount.defaultServer, text: $url)
@@ -126,6 +126,7 @@ struct CloudSettingsView: View {
                     Text("左滑可以让其他设备退出登录。").appFont(.footnote)
                 }
             }
+        }.listRowBackground(Theme.surface)
         }.canvasBackground()
         .navigationTitle(gate ? String(localized: "登录 Ardelva") : String(localized: "服务器与账号"))
         .onAppear {

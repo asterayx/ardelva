@@ -137,8 +137,9 @@ private struct TodayWideView: View {
                 .frame(maxWidth: .infinity)
             Divider()
             VStack(spacing: 0) {
-                List(selection: $selection) {
+                List(selection: $selection) { Group {
                     TodoSections(path: $path, only: [.overdue, .today, .tomorrow])
+                }.listRowBackground(Theme.surface)
                 }
                 .listStyle(.insetGrouped).canvasBackground()
                 .modifier(TaskKeys(selection: $selection, path: $path))

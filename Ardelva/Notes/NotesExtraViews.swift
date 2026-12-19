@@ -10,7 +10,7 @@ struct TagsView: View {
     @Environment(NotesStore.self) private var notes
 
     var body: some View {
-        List {
+        List { Group {
             if let tag {
                 let children = childTags(of: tag)
                 if !children.isEmpty {
@@ -33,6 +33,7 @@ struct TagsView: View {
             } else {
                 TopTagRows()
             }
+        }.listRowBackground(Theme.surface)
         }.canvasBackground()
         .navigationTitle(tag.map { "#\($0)" } ?? String(localized: "标签"))
     }
@@ -95,7 +96,7 @@ struct TemplatePickerSheet: View {
         let s = NoteTemplates.settings(store.settings)
         let list = notes.templates(s)
         NavigationStack {
-            List {
+            List { Group {
                 if title.contains("新建") {
                     Button { onPick(nil) } label: { Label("空白", systemImage: "doc") }
                 }
@@ -109,6 +110,7 @@ struct TemplatePickerSheet: View {
                             .foregroundStyle(Theme.ink)
                     }
                 }
+            }.listRowBackground(Theme.surface)
             }.canvasBackground()
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
@@ -289,7 +291,7 @@ struct PropertiesSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            Form { Group {
                 if rawMode || unsupported {
                     Section {
                         TextEditor(text: $raw)
@@ -315,6 +317,7 @@ struct PropertiesSheet: View {
                         }
                     } footer: { Text("tags、aliases 默认是列表，date、due 等默认是日期；点左边的图标可以改类型。左滑删除。") }
                 }
+            }.listRowBackground(Theme.surface)
             }.canvasBackground()
             .navigationTitle("属性")
             .navigationBarTitleDisplayMode(.inline)
@@ -471,7 +474,7 @@ struct NoteSettingsSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            Form { Group {
                 Section("模板") {
                     LabeledContent("模板文件夹") { TextField(lang.name(.templates), text: $templateFolder).multilineTextAlignment(.trailing) }
                 }
@@ -505,6 +508,7 @@ struct NoteSettingsSheet: View {
                 } header: { Text("回收站") } footer: {
                     Text("登录云端时，删掉的笔记、附件和文件夹先放进服务器的回收站，保留期内可以恢复（笔记列表右上角的 + 菜单 → 回收站）。")
                 }
+            }.listRowBackground(Theme.surface)
             }.canvasBackground()
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()

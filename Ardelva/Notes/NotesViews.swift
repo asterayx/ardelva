@@ -892,11 +892,12 @@ private struct NotePathSheet: View {
 
     var body: some View {
         NavigationStack {
-            List(levels, id: \.self) { level in
+            List(levels, id: \.self) { level in Group {
                 NavigationLink(value: level) {
                     Label(level.isEmpty ? String(localized: "个人知识库") : NotePaths.fileName(level),
                           systemImage: level.isEmpty ? "books.vertical" : level == file ? "doc.text" : "folder")
                 }
+            }.listRowBackground(Theme.surface)
             }.canvasBackground()
             .navigationTitle("文件路径")
             .navigationBarTitleDisplayMode(.inline)
@@ -2288,7 +2289,7 @@ struct BacklinksSheet: View {
     var body: some View {
         NavigationStack {
             let links = found ?? []
-            List {
+            List { Group {
                 if found == nil {
                     ProgressView().frame(maxWidth: .infinity)
                 } else if links.isEmpty {
@@ -2305,6 +2306,7 @@ struct BacklinksSheet: View {
                         }
                     }
                 }
+            }.listRowBackground(Theme.surface)
             }.canvasBackground()
             .navigationTitle("反向链接")
             .navigationBarTitleDisplayMode(.inline)
@@ -2340,7 +2342,7 @@ struct SaveToNoteSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            Form { Group {
                 Picker("方式", selection: $mode) {
                     Text("新建笔记").tag(0)
                     Text("追加到已有").tag(1)
@@ -2381,6 +2383,7 @@ struct SaveToNoteSheet: View {
                         Label(f.filename, systemImage: "paperclip").appFont(.footnote).foregroundStyle(Theme.secondaryInk)
                     }
                 } header: { Text("内容预览") } footer: { if let clip { Text(clip.label) } }
+            }.listRowBackground(Theme.surface)
             }.canvasBackground()
             .navigationTitle(clip == nil ? String(localized: "存为笔记") : String(localized: "存到笔记"))
             .navigationBarTitleDisplayMode(.inline)

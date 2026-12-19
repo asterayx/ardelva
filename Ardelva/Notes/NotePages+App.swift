@@ -108,7 +108,7 @@ struct ChildPagesSheet: View {
         let s = NoteTemplates.settings(store.settings)
         let kids = notes.childPages(of: path, s)
         NavigationStack {
-            List {
+            List { Group {
                 Section {
                     ForEach(kids) { e in
                         Button { onOpen(e.path) } label: {
@@ -122,6 +122,7 @@ struct ChildPagesSheet: View {
                 } footer: {
                     Text(kids.isEmpty ? String(localized: "还没有子页面。子页面的属性里写着「上级: \"[[\(NotePaths.baseName(path))]]\"」，和放在哪个文件夹无关。") : String(localized: "父子关系由子页面属性里的「上级」决定，和放在哪个文件夹无关。"))
                 }
+            }.listRowBackground(Theme.surface)
             }.canvasBackground()
             .navigationTitle("子页面")
             .navigationBarTitleDisplayMode(.inline)
@@ -185,7 +186,7 @@ struct NewPageSheet: View {
         let s = NoteTemplates.settings(store.settings)
         let tpls = notes.templates(s)
         NavigationStack {
-            Form {
+            Form { Group {
                 Section("类型") {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 72), spacing: 8)], spacing: 8) {
                         if let onDaily {
@@ -238,6 +239,7 @@ struct NewPageSheet: View {
                 } footer: {
                     if !canCreate { Text("填上页面名字后才能新建。") }
                 }
+            }.listRowBackground(Theme.surface)
             }.canvasBackground()
             .navigationTitle("新建页面")
             .navigationBarTitleDisplayMode(.inline)

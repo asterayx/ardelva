@@ -64,7 +64,7 @@ struct PageSuggestionEditView: View {
     }
 
     var body: some View {
-        Form {
+        Form { Group {
             Section {
                 LabeledContent("页面", value: p.pageTarget)
             }
@@ -78,6 +78,7 @@ struct PageSuggestionEditView: View {
             } footer: {
                 Text("写入时会在后面注明日期和来源对话。").appFont(.footnote)
             }
+        }.listRowBackground(Theme.surface)
         }.canvasBackground()
         .navigationTitle("修改建议")
         .navigationBarTitleDisplayMode(.inline)
@@ -105,7 +106,7 @@ struct KnowledgeView: View {
     @Environment(AppStore.self) private var store
 
     var body: some View {
-        List {
+        List { Group {
             Section {
                 LabeledContent("对话片段", value: "\(memory.conversationChunks)")
                 LabeledContent("已建立向量索引", value: memory.indexedRatio)
@@ -133,6 +134,7 @@ struct KnowledgeView: View {
                      ? LocalizedStringKey("入库时会先让模型概括全文，再给每一段写一句说明后一起向量化，检索更准，但大文档入库要多花一些时间。")
                      : LocalizedStringKey("已关闭上下文增强，文档按原文切段入库。")).appFont(.footnote)
             }
+        }.listRowBackground(Theme.surface)
         }.canvasBackground()
         .navigationTitle("资料索引")
     }
@@ -152,7 +154,7 @@ struct MemorySettingsView: View {
 
     var body: some View {
         @Bindable var store = store
-        Form {
+        Form { Group {
             Section {
                 Toggle("自动记忆", isOn: bind(\.memoryAuto, default: true))
                 Picker("保存方式", selection: bind(\.memoryConfirm, default: false)) {
@@ -244,6 +246,7 @@ struct MemorySettingsView: View {
                 Button("清空所有记忆", role: .destructive) { confirmWipe = .memories }
                 Button("清空资料索引", role: .destructive) { confirmWipe = .knowledge }
             }
+        }.listRowBackground(Theme.surface)
         }.canvasBackground()
         .navigationTitle("记忆设置")
         .confirmationDialog("确定清空吗？此操作无法撤销。", isPresented: Binding(get: { confirmWipe != nil }, set: { if !$0 { confirmWipe = nil } }),

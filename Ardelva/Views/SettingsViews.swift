@@ -71,7 +71,7 @@ struct SettingsView: View {
     private func has(_ p: SettingsPane) -> Bool { pane == nil || pane == p }
 
     var body: some View {
-        Form {
+        Form { Group {
             if has(.general) { LanguageSection() }
             if has(.connections) { cloudSection }
             if has(.models) { modelSections }
@@ -89,6 +89,7 @@ struct SettingsView: View {
             if has(.general) { readingSections }
             if pane == nil { memorySection }
             if pane == .about { aboutSection }
+        }.listRowBackground(Theme.surface)
         }.canvasBackground()
         .navigationTitle(pane?.title ?? "设置")
         .onDisappear { store.save() }
