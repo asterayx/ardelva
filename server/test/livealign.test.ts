@@ -76,6 +76,9 @@ test("听写：静音切点落在实时句尾之前，只保留能唯一定位�
   assert.equal(cutPreview(body, body + body + "多余"), "");
   assert.equal(cutPreview("第一句", "第二句"), "");
   assert.equal(cutPreview(body, body + "很长".repeat(10)), "");
+  const dense = "第0058句。第0059句。第0060句。";
+  assert.equal(cutPreview("第0056句。第0057句。", "第0056句。第0057句。" + dense), dense);
+  assert.equal(cutPreview("第0056句。第0057句。", "第0055句。第0057句。" + dense), "");
 });
 
 test("听写：Opus 灰字与正文数字格式不同也保留切点后的人名", () => {
