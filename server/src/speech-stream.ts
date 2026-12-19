@@ -334,13 +334,20 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
   let base = "";
   let utt = "";
   let shown = "";
+  let provisionalShown = false;
   let curSent = "";
   const sentences: string[] = [];
   /// 这一句的文字变了
-  const display = (text: string) => {
-    if (text === shown && (partialClient || text === curSent)) return;
+  const display = (text: string, provisional: boolean) => {
+    // 同一段文字从试探结果变为稳定结果时也要通知客户端，避免被在途回显覆盖。
+    if (text === shown && (partialClient ? provisional === provisionalShown : text === curSent)) return;
     shown = text;
-    if (partialClient) { sentText = true; sendClient({ type: "partial", sentence, text }); return; }
+    provisionalShown = provisional;
+    if (partialClient) {
+      sentText = true;
+      sendClient({ type: "partial", sentence, text, ...(provisional ? { provisional: true } : {}) });
+      return;
+    }
     // 旧版浏览器只能追加：接着前面的才发，改了前面的字就等它再接上（灰字而已，正文另外识别）
     if (text.length > curSent.length && text.startsWith(curSent)) {
       sendClient({ type: "delta", text: text.slice(curSent.length) });
@@ -348,7 +355,7 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
       curSent = text;
     }
   };
-  const showUtt = (text: string) => { utt = text; display(base + text); };
+  const showUtt = (text: string, provisional = false) => { utt = text; display(base + text, provisional && !base); };
   /// 逐字追加的识别服务来了新字（先去掉语言标记、分块处的毛病，再按纠错替换）
   const appendText = (out: string) => { if (out) showUtt(utt + out); };
   /// preview / rolling 模式的全文：去掉语言标记，按纠错替换
@@ -367,6 +374,7 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
     sentence++;
     base = "";
     shown = "";
+    provisionalShown = false;
     curSent = "";
   };
   const done = (text?: unknown) => {
@@ -613,8 +621,9 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
         if (Number.isFinite(r)) { if (r <= revision) return; revision = r; }
         const text = cleanFull(msg.text, false);
         // 首包可能只有未确认的语气词，等下一版再显示。done 和已有稳定字的结果始终保留。
-        if (acceptedMode === "preview" && !utt && msg.stable_chars === 0 && /^[嗯啊呃\s\p{P}]+$/u.test(text)) return;
-        showUtt(text);
+        const provisional = acceptedMode === "preview" && msg.stable_chars === 0;
+        if (provisional && !utt && /^[嗯啊呃\s\p{P}]*$/u.test(text)) return;
+        showUtt(text, provisional);
         return;
       }
       if (type === "transcription.delta" && typeof msg.delta === "string" && msg.delta) {

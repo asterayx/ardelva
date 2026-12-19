@@ -523,6 +523,36 @@ async function startDictation({ refreshMs = 1500, transcribe, tidy, virtualClock
   return { e, heard, tidied, open, speak, gray };
 }
 
+await test("编辑器：首个 HTTP 回显能纠正未稳定的起音，不能覆盖已确认或更新过的灰字", async () => {
+  for (const state of ["provisional", "confirmed", "newer", "punctuation"]) {
+    let resolve;
+    const response = new Promise(r => { resolve = r; });
+    const { e, heard, open, gray, speak } = await startDictation({
+      virtualClock: true, refreshMs: 30000,
+      transcribe: () => response,
+    });
+    const send = data => e.call("speechSocket", open.id, "message", JSON.stringify(data));
+    try {
+      await e.call("speechSocket", open.id, "open");
+      await send({ type: "ready", mode: "preview", chunkMs: 5000 });
+      await speak(14);
+      await waitFor(() => heard.length === 1, "首次 HTTP 回显没有发出");
+      const part = { type: "partial", sentence: 0, text: "是。" };
+      await send({ ...part, provisional: true });
+      assert.equal(await gray(), "是。", "不要等分段确认才显示");
+      if (state === "confirmed") await send(part);
+      if (state === "newer") await send({ ...part, provisional: true, text: "西班" });
+      resolve({ body: { text: state === "punctuation" ? "西……" : "西班牙。" } });
+      await e.page.waitForTimeout(100);
+      assert.equal(await gray(), state === "provisional" ? "西班牙。" : state === "newer" ? "西班" : "是。", state);
+      await send({ ...part, text: "西班牙人开始了" });
+      assert.equal(await gray(), "西班牙人开始了");
+      assert.equal(heard.length, 1);
+      assert.deepEqual(e.errors, []);
+    } finally { await e.close(); }
+  }
+});
+
 await test("编辑器：实时连接停滞时回显补位，迟到的回显不覆盖恢复后的新字", async () => {
   let resolveSlow;
   const slow = new Promise((r) => { resolveSlow = r; });

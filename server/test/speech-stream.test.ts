@@ -561,7 +561,8 @@ test("实时识别 preview：Qwen3-ASR 自动协商，上游定分段，Opus 解
   assert.equal(Buffer.from(up.json()[2].audio, "base64").length, 640);
   up.msg({ type: "transcription.delta", delta: "忽略" });
   up.msg({ type: "transcription.partial", revision: 1, text: "嗯。", stable_chars: 0 });
-  up.msg({ type: "transcription.partial", revision: 2, text: "你好", stable_chars: 1 });
+  up.msg({ type: "transcription.partial", revision: 2, text: "你好", stable_chars: 0 });
+  up.msg({ type: "transcription.partial", revision: 3, text: "你好", stable_chars: 1 });
   up.msg({ type: "transcription.partial", revision: 1, text: "过时" });
   client.msg({ type: "commit" });
   client.fire("message", { data: Uint8Array.of(1, 64, ...silence, ...silence) });
@@ -572,6 +573,7 @@ test("实时识别 preview：Qwen3-ASR 自动协商，上游定分段，Opus 解
   // 很短的一句可能没有 partial，done 中的语气词也要保留。
   up.msg({ type: "transcription.done", text: "嗯。" });
   assert.deepEqual(client.json().slice(1), [
+    { type: "partial", sentence: 0, text: "你好", provisional: true },
     { type: "partial", sentence: 0, text: "你好" },
     { type: "partial", sentence: 0, text: "你好。" },
     { type: "partial", sentence: 1, text: "嗯。" },

@@ -14,9 +14,9 @@
 // 灰字：
 // - 识别服务有实时接口（vLLM 部署的 Qwen3-ASR 等，见 server/src/speech-stream.ts）时，声音同时一路送过去，实时接口的文字就是灰字；
 //   只送说话的部分，一句说完（静音 500 ms）马上让它识别完这一句，不用等攒够一个分块（lib/vad.ts）。
-//   识别服务能回头修正时（rolling 模式）服务器按句发最新全文（partial），灰字整句覆盖；不能时只追加（delta）。
+//   识别服务能回头修正时（preview / rolling 模式）服务器按句发最新全文（partial），灰字整句覆盖；不能时只追加（delta）。
 //   已经写进正文的部分按文字对齐去掉（lib/livealign.ts）。实时接口断了只是灰字改用下面的回显。
-//   实时接口要攒够一段声音才出第一批字（vLLM 的 Qwen3-ASR 是 5 秒一段），出字之前灰字先用下面的回显，不空着。
+//   preview 可以在分段定稿前返回试探结果。首包迟迟没来时用下面的回显补位。
 // - 没有实时接口时，把还没写进正文的声音反复送去整段识别（同时只有一个请求，回来了再发下一个，至少隔 1.2 秒），结果作为灰字。
 // 不用浏览器自带的语音识别：Chrome 的会把声音发给 Google，数据要留在用户自己选的服务里。
 import { t } from "./i18n";
@@ -208,6 +208,7 @@ export class DictationSession {
   private endCommits = 0;
   /// 回显的灰字是哪段声音的（写了正文以后作废）
   private liveGen = 0;
+  private provisionalStart = false;
 
   constructor(private output: DictationOutput, private onError: (msg: string) => void, private onEnd: () => void, opts: DictationOptions = {}) {
     this.source = opts.source ?? micSource();
@@ -597,7 +598,13 @@ export class DictationSession {
       const overlap = this.previewTo - 3 * STREAM_RATE;
       const clipped = !catchingUp && !prefix && this.live.length >= 8 && overlap >= from + 2 * STREAM_RATE;
       const result = await this.recognize(prefix ? boundary : clipped ? overlap : from, to);
-      if (gen !== this.liveGen || this.stopped) return;
+      if (this.stopped) return;
+      if (gen !== this.liveGen) {
+        // 唯一例外：首个 HTTP 请求还在途中时，流式只给过一版未确认的起音。
+        // 允许更长的识别结果纠正它；后续版本、已确认的字和正文仍按原规则保护。
+        if (gen !== 0 || this.liveGen !== 1 || !this.provisionalStart || this.mode !== "stream" ||
+            this.commits || this.written || result.replace(/[\s\p{P}]/gu, "").length <= this.live.replace(/[\s\p{P}]/gu, "").length) return;
+      }
       const text = clipped ? extendPreview(this.live, result) : prefix + joiner(prefix, result) + result;
       if ((clipped && !text) || (prefix && !result)) {
         // 找不到可靠重叠时保持灰字，下一次从正文切点重新对齐。
@@ -689,6 +696,7 @@ export class DictationSession {
       case "partial":
         this.lastPartialAt = Date.now();
         this.streaming();
+        this.provisionalStart = !this.byPartial && e.sentence === 0 && e.provisional === true;
         this.byPartial = true;
         this.sentences[e.sentence] = e.text;
         if (this.mode === "stream" && !this.tidying) this.updateLive();
