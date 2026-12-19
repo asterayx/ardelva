@@ -287,10 +287,10 @@ export const API = {
       checkOwner();
       busy = !!snapshot.run;
       const start = snapshot.messages.findIndex((m) => m.role === "user" && m.id === message.id);
-      if (start >= 0) {
-        recovered?.(snapshot.messages.slice(start), snapshot.run);
-        return { ok: true as const };
-      }
+      // Even when this message has not been accepted, the snapshot can confirm
+      // that the previous run has ended (e.g. its terminal push was missed).
+      recovered?.(start >= 0 ? snapshot.messages.slice(start) : [], snapshot.run);
+      if (start >= 0) return { ok: true as const };
       if (snapshot.run?.queued?.some((m) => m.id === message.id)) return { ok: true as const, queued: true };
     };
     // 手动重试时原消息可能已完成，先查回执，避免重新同步或被新的文件版本挡住。

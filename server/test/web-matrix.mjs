@@ -269,10 +269,13 @@ try {
       messages.at(-1).text = "## 结果\n\n| 名称 | 数据 |\n|---|---|\n| A | 42 |\n\n~~~txt\n" + "Wide ".repeat(100) + "\n~~~";
       messages.at(-1).files = [{ id: "test", filename: "report.txt", remoteKey: key, size: content.length }];
       const asked = [];
+      let snapshotRun = null;
       await page.route(url => url.pathname === "/api/conversations/" + id, route => {
-        asked.push(new URL(route.request().url()).searchParams);
+        const params = new URL(route.request().url()).searchParams;
+        asked.push(params);
         return route.fulfill({ json: {
-          conversation: { id, title: "历史对话", createdAt: Date.now(), updatedAt: Date.now() }, messages, run: null,
+          conversation: { id, title: "历史对话", createdAt: Date.now(), updatedAt: Date.now() },
+          messages: params.get("limit") === "1" ? messages.slice(-1) : messages, run: snapshotRun,
         } });
       });
       await synced();
@@ -325,6 +328,80 @@ try {
       assert.equal(download.suggestedFilename(), "report.txt");
       assert.deepEqual(readFileSync(await download.path()), content);
       console.log("✓", engine, "160 messages, Markdown table, wide code, download");
+      // Inject a real store run, a streaming answer and a lost terminal push.
+      // The first 24px of an upward gesture used to be swallowed by the 80px
+      // auto-follow threshold on the next layout commit.
+      const live = { id: crypto.randomUUID(), role: "assistant", text: "", reasoning: "正在分析", toolCalls: [], createdAt: Date.now() };
+      snapshotRun = { convId: id, logId: crypto.randomUUID(), state: "running", status: "思考中…", step: 0, pending: [], calls: [], results: {}, queued: [], updatedAt: Date.now(), trigger: "user" };
+      messages.push(live);
+      await page.evaluate(async ({ id, live, run }) => {
+        const { useStore } = await import("/web/lib/store.ts");
+        useStore.getState().upsertMessage(id, live);
+        useStore.getState().setRun(id, run);
+      }, { id, live, run: snapshotRun });
+      await page.getByRole("button", { name: "停止", exact: true }).waitFor();
+      await chat.evaluate(el => { el.scrollTop = el.scrollHeight; });
+      await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+      const before = await chat.evaluate(el => el.scrollTop);
+      await page.evaluate(async ({ id, live }) => {
+        const { useStore } = await import("/web/lib/store.ts");
+        const el = document.querySelector(".convs-main .chat");
+        el.scrollTop -= 24;
+        el.dispatchEvent(new Event("scroll"));
+        useStore.getState().upsertMessage(id, { ...live, text: "流式正文\n\n".repeat(60) });
+      }, { id, live });
+      await jump.waitFor({ state: "visible" });
+      await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+      assert.ok(await chat.evaluate((el, top) => el.scrollTop <= top - 12, before), "streaming must not pull history back to bottom");
+      await jump.click();
+      await jump.waitFor({ state: "hidden" });
+      assert.ok(await chat.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop < 2));
+      // No terminal WS event: only the authoritative REST snapshot changes.
+      messages[messages.length - 1] = { ...live, text: "最终回答", reasoning: null };
+      snapshotRun = null;
+      await page.getByRole("button", { name: "停止", exact: true }).waitFor({ state: "hidden", timeout: 20000 });
+      assert.ok(asked.some(q => q.get("limit") === "1"), "active run must be reconciled");
+      // Send the next message while the client still believes a previous run
+      // is active. The server accepts it directly; no WebSocket events arrive.
+      const staleRun = { convId: id, logId: crypto.randomUUID(), state: "running", status: "思考中…", step: 0, pending: [], calls: [], results: {}, queued: [], updatedAt: Date.now(), trigger: "user" };
+      await page.evaluate(async ({ id, run }) => {
+        const { useStore } = await import("/web/lib/store.ts");
+        useStore.getState().setRun(id, run);
+      }, { id, run: staleRun });
+      let posts = 0;
+      await page.route(url => url.pathname === "/api/conversations/" + id + "/send", route => {
+        posts++;
+        const { message } = route.request().postDataJSON();
+        messages.push(message, { ...live, id: crypto.randomUUID(), text: "第二轮最终回答", reasoning: null });
+        return route.fulfill({ json: { ok: true } });
+      });
+      await input.fill("下一条消息");
+      assert.ok(await page.getByRole("button", { name: "发送", exact: true }).isEnabled());
+      await input.press("Enter");
+      await chat.getByText("第二轮最终回答", { exact: true }).waitFor();
+      await page.getByRole("button", { name: "停止", exact: true }).waitFor({ state: "hidden" });
+      assert.equal(posts, 1);
+      assert.equal(await chat.getByText("下一条消息", { exact: true }).count(), 1);
+      assert.equal(await chat.getByText("等助理这一步做完后插入", { exact: true }).count(), 0);
+      // A REST detail request started before a reconnect snapshot must not
+      // resurrect a run that the newer snapshot cleared.
+      const stale = await page.evaluate(async ({ id, run, messages }) => {
+        const { useStore } = await import("/web/lib/store.ts");
+        const { API } = await import("/web/lib/api.ts");
+        const original = API.conversationPage;
+        let release;
+        API.conversationPage = () => new Promise(resolve => { release = resolve; });
+        try {
+          useStore.getState().setRun(id, run);
+          const pending = useStore.getState().loadConversation(id);
+          useStore.getState().setRuns([]);
+          release({ conversation: { id, title: "历史对话" }, messages, run });
+          await pending;
+          return useStore.getState().runs[id];
+        } finally { API.conversationPage = original; }
+      }, { id, run: staleRun, messages });
+      assert.equal(stale, null);
+      console.log("✓", engine, "streaming scroll, lost terminal run event, direct follow-up and stale REST recovery");
       assert.deepEqual(errors, []);
     } catch (e) {
       console.error(engine, e);
