@@ -1,3 +1,4 @@
+import { BrowserFullscreen } from "./BrowserFullscreen";
 import { InspirationButton } from "./notes/InspirationButton";
 // 手机上的主菜单（和 iOS App 的 PhoneMainMenu 一样，见 Ardelva/App/AppSidebar.swift；样子学 Claude 手机版）：
 // 点左上角的 Ardelva 图标，页面整体右移露出下面的主菜单。几块主要的去处在页面底部的四个图标里（MobileTabs），
@@ -64,6 +65,7 @@ export function MobileMenu({ open }: { open: boolean }) {
     <nav className={`mmenu ${open ? "open" : ""}`} aria-label={t("主菜单")} aria-hidden={!open} inert={!open}>
       <div className="mmenu-head">
         <span className="mmenu-brand">Ardelva</span>
+        <BrowserFullscreen onMobileClose={close} />
         <button className="mmenu-round" onClick={() => setSearch(true)} aria-label={t("快速打开")}><Search size={20} /></button>
         <button className="mmenu-round mmenu-close" onClick={close} aria-label={t("关闭主菜单")}><X size={20} /></button>
       </div>
