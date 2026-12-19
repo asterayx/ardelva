@@ -38,7 +38,7 @@ try {
   } finally { tables.resolve(); }
   const folder = home.getByText("本机已有",{exact:true});
   await folder.waitFor();
-  await home.locator('.replica-indicator[data-phase="synced"]').waitFor();
+  await page.locator('.main .topbar .replica-indicator[data-phase="synced"]').waitFor();
   // An older mobile tab can be suspended with the library write lock held.
   const user = await page.evaluate(async () => (await import("/web/lib/api.ts")).auth.userId);
   await page.goto("about:blank");
@@ -56,7 +56,7 @@ try {
     await folder.or(home.getByRole("alert")).first().waitFor({timeout:8000});
     assert.equal(await folder.isVisible(),true,await home.innerText());
     await home.locator('[data-stage="writer"][role="status"]').waitFor({timeout:10000});
-    await home.locator('.replica-indicator[data-phase="syncing"]').waitFor();
+    await page.locator('.main .topbar .replica-indicator[data-phase="syncing"]').waitFor();
     assert.equal(await home.getByText("待提交",{exact:true}).count(),0);
     const body=await page.evaluate(async () => {
       const {api}=await import("/web/lib/api.ts");
@@ -68,7 +68,7 @@ try {
     await other.close();
   }
   await home.getByText("待提交",{exact:true}).waitFor();
-  await home.locator('.replica-indicator[data-phase="synced"]').waitFor();
+  await page.locator('.main .topbar .replica-indicator[data-phase="synced"]').waitFor();
   assert.equal(await home.locator('[data-stage="writer"]').count(),0);
   console.log("Cached manifest and note readable during write lock, cloud update visible only after commit");
   await page.goto("about:blank");
@@ -80,7 +80,7 @@ try {
   const request=page.waitForRequest(/\/api\/notes\?.*replica=1/);
   await page.goto(dev.base+"/notes");
   await request;
-  await home.locator('.replica-indicator[data-phase="syncing"]').waitFor();
+  await page.locator('.main .topbar .replica-indicator[data-phase="syncing"]').waitFor();
   await folder.waitFor({timeout:5000});
   assert.equal(await home.getByText("正在加载…").count(),0);
   assert.equal(await home.getByText("云端新增",{exact:true}).count(),0);
@@ -94,7 +94,7 @@ try {
   gate.resolve();
   await page.goBack();
   await home.getByText("云端新增",{exact:true}).waitFor();
-  await home.locator('.replica-indicator[data-phase="synced"]').waitFor();
+  await page.locator('.main .topbar .replica-indicator[data-phase="synced"]').waitFor();
   await home.getByText("本机新增",{exact:true}).waitFor();
   assert.equal((await dev.api("GET","/notes/file?path="+encodeURIComponent("本机新增/临时.md"))).content,"等待上传");
   // Simulate a mobile connection that never finishes fetching the SQLite engine.
@@ -110,7 +110,7 @@ try {
   await home.locator('[data-stage="engine"]').waitFor({timeout:6000});
   await folder.waitFor({timeout:16000});
   await home.getByText("本机新增",{exact:true}).waitFor();
-  await home.locator('.replica-indicator[data-phase="synced"]').waitFor();
+  await page.locator('.main .topbar .replica-indicator[data-phase="synced"]').waitFor();
   assert.deepEqual(errors,[]);
   console.log("Cached folder and body available during stalled sync, new cloud folder visible after commit");
   // 两个页面在同一代快照上交错提交，恢复的旧页面必须重新读取，不能覆盖新修改。
