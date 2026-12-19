@@ -1,6 +1,7 @@
 // 翻译：输入、粘贴或说一段话，由服务器用账号设置里的翻译模型翻译（POST /api/translate，流式）。
 // 不上传文档：文档解析出来的文字格式不对，翻出来也乱。与 iOS 的翻译页、翻译扩展、快捷指令用同一个接口，长文字按段落分块，保留 Markdown 格式。
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { history, historyKeymap } from "@codemirror/commands";
 import { EditorView, keymap, placeholder } from "@codemirror/view";
 import { ArrowRightLeft, Check, ClipboardPaste, Copy, Download, Eraser, Languages, Mic, Square, X } from "lucide-react";
 import { API, saveBlob } from "../lib/api";
@@ -46,7 +47,7 @@ export function TranslatePage({ menu, app }: { menu: ReactNode; app?: TranslateA
       extensions: [
         EditorView.lineWrapping,
         placeholder(t("要翻译的内容（⌘/Ctrl + Enter 翻译）")),
-        dictationField,
+        dictationField, history(), keymap.of(historyKeymap),
         keymap.of([{ key: "Mod-Enter", run: () => { runRef.current(); return true; } }]),
         EditorView.updateListener.of((u) => { if (u.docChanged) setText(u.state.doc.toString()); }),
       ],
@@ -78,13 +79,16 @@ export function TranslatePage({ menu, app }: { menu: ReactNode; app?: TranslateA
     setError(null);
     const opts = { ...app?.dictation((reason) => { if (reason) setError(reason); d.stop(); }), onStopped: () => setStopping(true) };
     const d: Dictation = new Dictation(v, (msg) => setError(msg), () => { setDict((cur) => (cur === d ? null : cur)); setStopping(false); }, opts);
-    try { await d.start(); } catch (e) { setError(errorText(e)); return; }
     setDict(d);
+    try { await d.start(); } catch (e) {
+      setDict(cur => cur === d ? null : cur);
+      setError(errorText(e));
+      return;
+    }
   };
   const run = async () => {
     const source = text;
-    if (!source.trim() || busy) return;
-    dict?.stop();
+    if (!source.trim() || busy || dict) return;
     const document = source.length > DOCUMENT_CHARS;
     ac.current = new AbortController();
     setBusy(true);
@@ -147,7 +151,7 @@ export function TranslatePage({ menu, app }: { menu: ReactNode; app?: TranslateA
             <div className="spacer" />
             {busy
               ? <button className="btn" onClick={() => ac.current?.abort()}><Square size={12} fill="currentColor" />{t("停止")}</button>
-              : <button className="btn primary" disabled={!text.trim()} onClick={() => void run()}>
+              : <button className="btn primary" disabled={!text.trim() || !!dict} onClick={() => void run()}>
                   <ArrowRightLeft size={15} />{t("翻译")}
                 </button>}
           </div>

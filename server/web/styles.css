@@ -445,6 +445,7 @@ table.plain .num { text-align: right; }
 .draft img { width: 26px; height: 26px; object-fit: cover; border-radius: var(--r-sm); }
 .draft .n { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .draft.error { border-color: var(--danger); color: var(--danger); }
+.composer-voice-preview { max-height: 4.5em; overflow-y: auto; overflow-wrap: anywhere; white-space: pre-wrap; line-height: 1.5; color: var(--ink-3); padding-inline: 6px; }
 .composer-foot { max-width: var(--col); margin: 6px auto 0; text-align: center; font-size: var(--fs-xs); color: var(--ink-3); min-height: 16px; }
 
 .lightbox { position: fixed; inset: 0; background: rgba(0,0,0,0.82); z-index: var(--z-modal); display: grid; place-items: center; cursor: zoom-out; animation: fade 0.15s; }

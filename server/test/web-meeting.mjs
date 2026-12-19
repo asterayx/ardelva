@@ -14,6 +14,67 @@ try {
   await page.getByRole("button", { name: "进入" }).click();
   await page.locator(".composer textarea").waitFor();
 
+  // 走真实的 Composer 和浏览器录音适配层，只有麦克风与识别接口由测试替换。
+  const chat = await ctx.newPage();
+  await chat.goto(dev.base + "/chat");
+  const draft = chat.locator(".composer textarea");
+  await draft.fill("原稿");
+  const routes = [];
+  await chat.route("**/api/speech/**", route => {
+    const path = new URL(route.request().url()).pathname;
+    routes.push(path);
+    return route.fulfill({ json: { text: path.endsWith("tidy") ? "语音结果。" : "语音结果" } });
+  });
+  await chat.evaluate(() => {
+    window.tracksStopped = 0;
+    navigator.mediaDevices.getUserMedia = async () => ({
+      getTracks: () => [{ stop: () => { window.tracksStopped++; } }],
+    });
+    window.AudioContext = class {
+      sampleRate = 16000;
+      createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
+      createScriptProcessor() { return window.capture = { connect() {}, disconnect() {} }; }
+      async close() {}
+    };
+    const Socket = WebSocket;
+    window.WebSocket = class {
+      constructor(url, ...args) {
+        if (new URL(url).pathname !== "/api/speech/stream") return new Socket(url, ...args);
+        queueMicrotask(() => this.onopen?.());
+      }
+      send(data) {
+        if (typeof data === "string" && JSON.parse(data).type === "hello") {
+          this.onmessage({ data: JSON.stringify({ type: "ready" }) });
+          window.capture.onaudioprocess({ inputBuffer: { getChannelData: () => new Float32Array(12800).fill(0.2) } });
+          this.onmessage({ data: JSON.stringify({ type: "partial", sentence: 0, text: "临时预览" }) });
+        }
+      }
+      close() {}
+    };
+  });
+  const start = chat.locator('.composer [aria-label="语音输入"]');
+  const preview = chat.locator(".composer-voice-preview");
+  await start.click();
+  await preview.waitFor();
+  assert.equal(await draft.inputValue(), "原稿");
+  assert.equal(await preview.innerText(), "临时预览");
+  await draft.fill("录音时手打");
+  await draft.press("Enter");
+  assert.equal(await draft.inputValue(), "录音时手打");
+  await chat.locator('.composer [aria-label="停止录音"]').click();
+  await start.waitFor();
+  assert.equal(await draft.inputValue(), "录音时手打语音结果。");
+  assert.deepEqual(routes, ["/api/speech/transcribe", "/api/speech/tidy"]);
+  await start.click();
+  await preview.waitFor();
+  await chat.keyboard.press("Escape");
+  await preview.waitFor({ state: "hidden" });
+  assert.equal(await draft.inputValue(), "录音时手打语音结果。");
+  assert.equal(await chat.evaluate(() => window.tracksStopped), 2);
+  assert.equal(routes.length, 2);
+  await chat.close();
+  console.log("✓ 聊天灰字独立预览、保护手打草稿、禁止抢发、结束插入一次、Esc 取消");
+
   const result = await page.evaluate(async () => {
     const { useRecorder, MeetingsAPI } = await import("/web/lib/meetings.ts");
     const { oggOpusSupported } = await import("/web/lib/oggopus.ts");

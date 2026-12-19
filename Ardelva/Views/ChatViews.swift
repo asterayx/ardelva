@@ -101,7 +101,6 @@ struct ChatView: View {
     @State private var translating: TranslateText?
     @State private var previewURL: URL?
     @State private var speech = SpeechInput()
-    @State private var speechPrefix = ""
     /// 实时语音对话（全屏）
     @State private var showVoice = false
     @FocusState private var inputFocused: Bool
@@ -119,7 +118,7 @@ struct ChatView: View {
         !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !pending.isEmpty
     }
     private var canSend: Bool {
-        runner.canSend(in: conversationID) && processing == 0 && (hasDraft || host?.sendLabel != nil)
+        !speech.busy && runner.canSend(in: conversationID) && processing == 0 && (hasDraft || host?.sendLabel != nil)
     }
     @State private var history = ChatHistory()
     @State private var viewport: ChatViewport?
@@ -186,19 +185,17 @@ struct ChatView: View {
         }
         // 把文件拖到对话上：加成附件
         .fileDrop(String(localized: "松开后添加到对话")) { importFiles(.success($0)) }
-        .onChange(of: speech.transcript) {
-            if speech.isRecording || !speech.transcript.isEmpty { input = speechPrefix + speech.transcript }
-        }
         .onAppear {
             store.visibleConversationID = conversationID
             // 切到别的页面再回来，这一页会重建：把没发出去的文字和附件放回来
             if input.isEmpty, let text = ChatDrafts.shared.text[conversationID] { input = text }
             if pending.isEmpty, let files = ChatDrafts.shared.attachments[conversationID] { pending = files }
         }
+        .onChange(of: conversationID) { speech.cancel() }
         .onChange(of: input) { ChatDrafts.shared.text[conversationID] = input.isEmpty ? nil : input }
         .onDisappear {
             ChatDrafts.shared.attachments[conversationID] = pending.isEmpty ? nil : pending
-            if speech.isRecording { speech.stop() }
+            speech.cancel()
             if store.visibleConversationID == conversationID { store.visibleConversationID = nil }
         }
         // 云端模式：打开时从服务端加载完整消息
@@ -323,6 +320,14 @@ struct ChatView: View {
         VStack(alignment: .leading, spacing: 8) {
             if let a = host?.accessory { a }
             if !pending.isEmpty || processing > 0 { pendingStrip }
+            if !speech.preview.isEmpty {
+                Text(speech.preview)
+                    .appFont(.body)
+                    .foregroundStyle(Theme.secondaryInk)
+                    .lineLimit(3)
+                    .truncationMode(.head)
+                    .padding(.horizontal, 6)
+            }
             if let msg = errorText ?? speech.errorMessage {
                 Text(msg)
                     .appFont(.caption)
@@ -377,11 +382,10 @@ struct ChatView: View {
             Button("文件（Word、Excel、PPT、PDF…）", systemImage: "doc") { showFileImporter = true }
             Divider()
             Button("语音对话", systemImage: "waveform") {
-                if speech.isRecording { speech.stop() }
                 tts.stop()
                 showVoice = true
             }
-            .disabled(speech.isTranscribing || isRunningHere)
+            .disabled(speech.busy || isRunningHere)
         } label: {
             Image(systemName: "plus")
                 .iconFont(.lg, weight: .regular)
@@ -435,13 +439,16 @@ struct ChatView: View {
     /// 输入框里右侧：语音输入（听写）
     @ViewBuilder
     private var fieldTrailingButton: some View {
-        if speech.isTranscribing {
+        if speech.busy && !speech.isRecording {
             ProgressView().controlSize(.small).frame(width: 44, height: 44)
         } else {
             Button {
-                if !speech.isRecording { speechPrefix = input.isEmpty ? "" : input + " " }
                 let speechCfg = store.activeService(.speech)
-                speech.toggle(config: speechCfg, hints: memory.speechHints())
+                speech.toggle(config: speechCfg, hints: memory.speechHints()) { [draft = $input] text in
+                    let before = draft.wrappedValue
+                    let space = before.last?.isASCII == true && before.last?.isWhitespace == false && text.first?.isASCII == true
+                    draft.wrappedValue = before + (space ? " " : "") + text
+                }
             } label: {
                 Image(systemName: speech.isRecording ? "waveform" : "mic")
                     .iconFont(.lg, weight: .regular)
@@ -527,20 +534,18 @@ struct ChatView: View {
 
     private var placeholder: String {
         if speech.isRecording { return String(localized: "正在听…") }
-        if speech.isTranscribing { return String(localized: "识别中…") }
+        if speech.busy && !speech.isRecording { return String(localized: "识别中…") }
         if willQueue { return String(localized: "补充说明，助理下一步会看到") }
         return host?.placeholder ?? String(localized: "问点什么，或让 Ardelva 帮你做事")
     }
 
     private func send() {
-        if speech.isRecording { speech.stop() }
+        guard !speech.busy else { return }
         let t = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty || !pending.isEmpty || host?.sendLabel != nil else { return }
         guard host?.beforeSend?(t) != false else { return }
         history.latest()
         input = ""
-        speechPrefix = ""
-        speech.transcript = ""
         errorText = nil
         let atts = pending
         pending = []
@@ -609,7 +614,7 @@ struct ChatView: View {
             .shortcutTile()
         }
         .buttonStyle(.plain)
-        .disabled(speech.isRecording || speech.isTranscribing)
+        .disabled(speech.busy)
         .accessibilityHint(Text(prompt))
         .help(Text(prompt))
     }

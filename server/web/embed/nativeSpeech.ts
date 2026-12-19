@@ -1,27 +1,20 @@
 // App 里的听写和剪贴板（笔记编辑器、翻译页共用）。听写：录音由 App 做（Ardelva/Notes/DictationMic.swift），PCM 一块块交给网页；
 // 实时识别的 WebSocket 网页在 ardelva-embed:// 里连不了服务器，由 App 转发（同一文件的 SpeechSocketRelay，App 一侧只开、发、收、关）。
-// 切句、识别、插入还是网页同一份 ui/notes/dictation.ts。
-import type { DictationOptions, PcmSource } from "../ui/notes/dictation";
+// 切句、识别、插入还是网页同一份 lib/dictationSession.ts。
+import type { DictationOptions, PcmSource } from "../lib/dictationSession";
 import type { OpenSpeechStream, SpeechSocket, StreamEvent } from "../lib/speechstream";
+import { t } from "../lib/i18n";
 import { post } from "./bridge";
 
-let mic: { onPcm: (pcm: Int16Array) => void; resolve: () => void; reject: (e: Error) => void } | null = null;
-/// App 那边的录音被打断了（来电等）：交给正在听写的页面
-let interrupted: ((reason: string | null) => void) | null = null;
-
-const nativeMic: PcmSource = {
-  start: (onPcm) => new Promise<void>((resolve, reject) => {
-    mic = { onPcm, resolve, reject };
-    post("mic", { on: true });
-  }),
-  stop: () => {
-    if (!mic) return;
-    mic = null;
-    post("mic", { on: false });
-  },
+type ActiveMic = {
+  onPcm: (pcm: Int16Array) => void;
+  resolve: () => void;
+  reject: (e: Error) => void;
+  interrupted: (reason: string | null) => void;
 };
+let mic: ActiveMic | null = null;
 
-function pcmOf(b64: string): Int16Array {
+export function pcmOf(b64: string): Int16Array {
   const bin = atob(b64);
   const bytes = new Uint8Array(bin.length & ~1);
   for (let i = 0; i < bytes.length; i++) bytes[i] = bin.charCodeAt(i);
@@ -38,7 +31,7 @@ function bytesB64(buf: ArrayBuffer): string {
   return btoa(bin);
 }
 
-const nativeStream: OpenSpeechStream = (onEvent, onClose) => {
+export const nativeStream: OpenSpeechStream = (onEvent, onClose) => {
   const id = ++socketSeq;
   const sock: SpeechSocket & { readyState: number } = {
     readyState: 0,
@@ -68,8 +61,21 @@ const nativeStream: OpenSpeechStream = (onEvent, onClose) => {
 
 /// 听写用 App 的录音和转发；onInterrupted：App 那边的录音停了（reason 是给用户看的原因），页面该结束听写
 export function nativeDictation(onInterrupted: (reason: string | null) => void): DictationOptions {
-  interrupted = onInterrupted;
-  return { source: nativeMic, openStream: nativeStream };
+  let owner: ActiveMic | undefined;
+  const source: PcmSource = {
+    start: onPcm => new Promise<void>((resolve, reject) => {
+      if (mic) { reject(new Error(t("无法打开麦克风"))); return; }
+      mic = owner = { onPcm, resolve, reject, interrupted: onInterrupted };
+      post("mic", { on: true });
+    }),
+    stop() {
+      if (!mic || owner !== mic) return;
+      mic = null;
+      owner.resolve();
+      post("mic", { on: false });
+    },
+  };
+  return { source, openStream: nativeStream };
 }
 
 /// 剪贴板由 App 读写（内置网页的地址不算安全来源，读写不了系统剪贴板）
@@ -91,7 +97,7 @@ export const speechHooks = {
   micStarted: () => mic?.resolve(),
   micError: (msg: string) => { const m = mic; mic = null; m?.reject(new Error(msg)); },
   /// 原生那边停了（来电等打断）：已经录到的照样识别完
-  micEnded: (reason: string | null) => { mic = null; interrupted?.(reason); },
+  micEnded: (reason: string | null) => { const m = mic; mic = null; m?.interrupted(reason); m?.resolve(); },
   /// 转发的实时识别连接：open / message（服务器发来的文字）/ close
   speechSocket: (id: number, type: string, data?: string) => {
     const s = sockets.get(id);

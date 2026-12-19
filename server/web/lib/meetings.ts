@@ -6,8 +6,7 @@
 import { create } from "zustand";
 import { recordings, type RecordingKey, type Segment } from "./recordingStore";
 import { api, auth, onSessionEnd, APIError, ndjson, upload, type StreamHandlers } from "./api";
-import { PcmCapture, pcmWav } from "./speechstream";
-import { encodeOggOpus } from "./oggopus";
+import { PcmCapture, speechAudio } from "./speechstream";
 import { LiveCaptions } from "./meetingCaptions";
 import { SpeechCutter, pcmRms } from "../../src/speech-cutter";
 import { t } from "./i18n";
@@ -336,7 +335,7 @@ function enqueue(c: Omit<Segment, "blob"> & { start: number; session: string; tr
   const key: RecordingKey = [auth.userId, start, session, seq, track];
   // 停止采集时同步排队。即使队首正在重试，也要立即编码并保存后续每一段。
   const ready = (async () => {
-    const blob = await encodeOggOpus(chunks).catch(() => null) ?? pcmWav(chunks);
+    const blob = await speechAudio(chunks);
     const segment = { ...info, blob };
     if (key[0]) {
       try { await recordings.save(key, segment); return; }

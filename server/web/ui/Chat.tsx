@@ -709,6 +709,7 @@ export function Composer({ draftId, starter, running, onSend, onStop, placeholde
   const [drafts, setDrafts] = useState<Draft[]>([]);
   const [drag, setDrag] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [preview, setPreview] = useState("");
   const [voice, setVoice] = useState<number | null>(null);
   const ta = useRef<HTMLTextAreaElement>(null);
   const file = useRef<HTMLInputElement>(null);
@@ -766,7 +767,7 @@ export function Composer({ draftId, starter, running, onSend, onStop, placeholde
   const busy = drafts.some((d) => d.status === "processing");
   const ready = drafts.filter((d) => d.status === "ready");
   const failed = drafts.find(d => d.status === "error");
-  const canSend = !disabled && !busy && !failed && (!!sendLabel || text.trim().length > 0 || ready.length > 0);
+  const canSend = voice === null && !disabled && !busy && !failed && (!!sendLabel || text.trim().length > 0 || ready.length > 0);
 
   const submitting = useRef(false);
   const submit = async () => {
@@ -818,6 +819,7 @@ export function Composer({ draftId, starter, running, onSend, onStop, placeholde
             ))}
           </div>
         )}
+        {preview && <div className="composer-voice-preview" ref={el => { if (el) el.scrollTop = el.scrollHeight; }}>{preview}</div>}
         <ComposerInput
           inputRef={ta}
           disabled={disabled} maxLength={maxLength}
@@ -837,7 +839,7 @@ export function Composer({ draftId, starter, running, onSend, onStop, placeholde
           {!textOnly && effortOK && <EffortPicker value={effort} onChange={setEffort} />}
           {bottom}
           <div className="spacer" />
-          {!textOnly && <MicButton onText={insertText} onError={setNotice} onState={setVoice} />}
+          {!textOnly && <MicButton disabled={disabled} onPreview={setPreview} onText={insertText} onError={setNotice} onState={setVoice} />}
           {showStop
             ? <button className="circle primary" onClick={onStop} aria-label={t("停止")} title={t("停止")}><Square size={13} fill="currentColor" /></button>
             : sendLabel
