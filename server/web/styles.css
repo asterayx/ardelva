@@ -1801,7 +1801,8 @@ body.sidebar-resizing { cursor: col-resize; user-select: none; }
   .shell.dragging .main { transition: none; }
   .page-scrim { position: absolute; inset: 0; z-index: var(--z-bar); background: rgba(0, 0, 0, 0.12); touch-action: none; }
 
-  .mmenu-head { display: flex; align-items: center; padding: 8px 12px 8px 20px; }
+  .mmenu-head { display: flex; align-items: center; gap: 4px; padding: 8px 12px 8px 20px; }
+  @media (max-width: 360px) { .mmenu-head .mmenu-brand { font-size: var(--fs-3xl); } }
   .mmenu-brand { flex: 1; font-family: var(--serif); font-weight: 600; font-size: var(--fs-5xl); color: var(--ink); }
   .mmenu-round {
     width: 44px; height: 44px; border-radius: 50%; border: 0; display: inline-flex; align-items: center; justify-content: center;

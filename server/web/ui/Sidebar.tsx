@@ -1,3 +1,4 @@
+import { BrowserFullscreen } from "./BrowserFullscreen";
 import { InspirationButton } from "./notes/InspirationButton";
 import { LibraryNav } from "./notes/LibraryNav";
 // 侧栏（同 Claude 桌面版）：最上面一行是 Ardelva 和后退 / 前进；下面三个图标切换知识库、助理、计划，
@@ -108,7 +109,7 @@ export function Sidebar({ open, demoReader = false, userEmail }: { open: boolean
   return (
     <aside className={`sidebar ${open ? "open" : ""}`} style={{ ["--sidebar-w" as string]: `${width}px` }}>
       <div className="sidebar-head">
-        <div className="brand"><img src={symbol} alt="" />Ardelva</div>
+        <div className="brand"><img src={symbol} alt="" />{width >= 248 && "Ardelva"}</div>
         <span className="spacer" />
         <HistoryButtons />
       </div>
@@ -215,6 +216,7 @@ function HistoryButtons() {
     <span className="history-btns">
       <button className="icon-btn" disabled={nav ? !nav.canGoBack : false} onClick={() => history.back()} title={t("后退")} aria-label={t("后退")}><ChevronLeft size={17} /></button>
       <button className="icon-btn" disabled={nav ? !nav.canGoForward : false} onClick={() => history.forward()} title={t("前进")} aria-label={t("前进")}><ChevronRight size={17} /></button>
+      <BrowserFullscreen />
     </span>
   );
 }
