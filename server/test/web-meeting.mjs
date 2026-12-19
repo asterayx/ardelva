@@ -111,8 +111,12 @@ try {
   await edit.waitFor();
   const original = await edit.innerText();
   for (scenario of ["direct", "interrupted"]) {
+    // 清理是异步请求。先等待本次清理返回，再开始下一次整理。
+    const cleared = note.waitForResponse(r => r.request().method() === "DELETE" &&
+      new URL(r.url()).pathname === "/api/meetings/" + minutes.id + "/enhance");
     await enhance.click();
     await edit.getByText("会议整理结果").waitFor();
+    await cleared;
     assert.equal(await note.locator(".enhance-modal, .ai-diff").count(), 0);
     await note.keyboard.press("Control+z");
     await note.waitForFunction(text => document.querySelector(".cm-content[contenteditable=true]").innerText === text, original);
