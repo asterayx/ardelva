@@ -573,12 +573,58 @@ test("实时识别 preview：Qwen3-ASR 自动协商，上游定分段，Opus 解
   // 很短的一句可能没有 partial，done 中的语气词也要保留。
   up.msg({ type: "transcription.done", text: "嗯。" });
   assert.deepEqual(client.json().slice(1), [
-    { type: "partial", sentence: 0, text: "你好", provisional: true },
-    { type: "partial", sentence: 0, text: "你好" },
-    { type: "partial", sentence: 0, text: "你好。" },
-    { type: "partial", sentence: 1, text: "嗯。" },
+    { type: "partial", sentence: 0, text: "你好", revision: 2, stable_chars: 0, provisional: true },
+    { type: "partial", sentence: 0, text: "你好", revision: 3, stable_chars: 1 },
+    { type: "partial", sentence: 0, text: "你好。", revision: 4, stable_chars: 3, final: true },
+    { type: "partial", sentence: 1, text: "嗯。", revision: 0, stable_chars: 2, final: true },
     { type: "done", text: "你好。嗯。" },
   ]);
+});
+
+test("实时识别 preview：稳定前缀按码点计，跨标签、纠错和硬切段后仍只允许改写尾部", async () => {
+  const m = multiSetup("preview");
+  m.deps.target = async () => ({ ...target, fixes: [{ wrong: "阿德", right: "Ardelva" }] });
+  m.deps.utteranceBytes = 4;
+  m.start();
+  m.client.msg({ type: "hello", partial: true });
+  await tick();
+  const up = m.ups[0];
+  up.msg({ type: "session.created" });
+  up.msg({ type: "session.updated", transcription_mode: "preview" });
+  m.client.fire("message", { data: new Uint8Array(6) });
+  await tick();
+  const tag = "language Chinese<asr_text>";
+  const send = (revision: number, text: string, stable_chars: number) =>
+    up.msg({ type: "transcription.partial", revision, text: tag + text, stable_chars: tag.length + stable_chars });
+  send(1, "🌏阿德来了", 2);
+  send(2, "🌏阿德来了", 3);
+  send(3, "🌏阿德来了", 4);
+  send(4, "🌏阿德变了", 5);
+  send(3, "🌏阿德来过", 5);
+  send(5, "🌏阿德来", 1);
+  send(6, "🌏阿德来啦", 99);
+  send(7, "🌏阿德来吧", 4.5);
+  up.msg({ type: "transcription.done", text: "🌏阿德到。" });
+  await tick();
+  send(1, "下一段", 1);
+  assert.deepEqual(m.client.json().slice(1).map(({ revision, text, stable_chars }) => [revision, text, stable_chars]), [
+    [1, "🌏Ardelva来了", 1], [2, "🌏Ardelva来了", 8], [3, "🌏Ardelva来了", 9],
+    [5, "🌏Ardelva来", 9], [6, "🌏Ardelva来啦", 9], [7, "🌏Ardelva来吧", 9],
+    [8, "🌏Ardelva到。", 10], [9, "🌏Ardelva到。下一段", 11],
+  ]);
+});
+
+test("实时识别 preview：只隐藏稳定句末后临时多出的句号，定稿可覆盖前缀", async () => {
+  const { client, up } = setup(undefined, undefined, undefined, "preview");
+  client.msg({ type: "hello", partial: true });
+  await tick();
+  up.msg({ type: "session.created" });
+  up.msg({ type: "session.updated", transcription_mode: "preview" });
+  up.msg({ type: "transcription.partial", revision: 1, text: "结束。", stable_chars: 3 });
+  up.msg({ type: "transcription.partial", revision: 2, text: "结束。。", stable_chars: 3 });
+  up.msg({ type: "transcription.partial", revision: 3, text: "结束。继续", stable_chars: 3 });
+  up.msg({ type: "transcription.done", text: "结束，继续。" });
+  assert.deepEqual(client.json().filter(x => x.type === "partial").map(x => x.text), ["结束。", "结束。继续", "结束，继续。"]);
 });
 
 test("实时识别 preview：不支持时恢复 rolling 分段，按模式缓存并且只回放一次", async () => {

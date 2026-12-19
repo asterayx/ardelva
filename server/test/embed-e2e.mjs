@@ -460,15 +460,16 @@ await test("会议字幕：不另开麦克风，握手后发 Opus 和句末标�
     assert.ok(audio.length > 0);
     assert.ok(e.messages.some(m => m.text === '{"type":"opus"}'));
     assert.ok(audio.every(m => Buffer.from(m.b64, "base64").length < 3200));
-    await send({ type: "partial", sentence: 0, text: "第一句" });
+    await send({ type: "partial", sentence: 0, text: "第一句", revision: 5, stable_chars: 2 });
     await e.wait("caption", m => m.text === "第一句");
+    await send({ type: "partial", sentence: 0, text: "错误", revision: 6, stable_chars: 2 });
     const from = e.messages.length;
     await e.call("speechSocket", audio[0].id, "close");
     const next = await e.wait("speechOpen", () => true, { from });
     await e.call("speechSocket", next.id, "open");
     await e.call("speechSocket", next.id, "message", JSON.stringify({ type: "ready" }));
     await send({ type: "partial", sentence: 0, text: "旧连接" });
-    await e.call("speechSocket", next.id, "message", JSON.stringify({ type: "partial", sentence: 0, text: "第二句" }));
+    await e.call("speechSocket", next.id, "message", JSON.stringify({ type: "partial", sentence: 0, text: "第二句", revision: 1, stable_chars: 1 }));
     await e.wait("caption", m => m.text === "第一句 第二句");
     await e.call("cancel");
     await e.wait("speechClose", m => m.id === next.id);
@@ -551,6 +552,59 @@ await test("编辑器：首个 HTTP 回显能纠正未稳定的起音，不能�
       assert.deepEqual(e.errors, []);
     } finally { await e.close(); }
   }
+});
+
+await test("编辑器：HTTP 先出字时，不让无关的未确认起音覆盖它，吻合即恢复预览", async () => {
+  const { e, open, gray, speak } = await startDictation({
+    virtualClock: true, refreshMs: 30000, transcribe: () => ({ body: { text: "西班牙。" } }),
+  });
+  try {
+    const send = data => e.call("speechSocket", open.id, "message", JSON.stringify(data));
+    await e.call("speechSocket", open.id, "open");
+    await send({ type: "ready", mode: "preview", chunkMs: 5000 });
+    await speak(14);
+    await waitFor(async () => await gray() === "西班牙。", "未收到 HTTP 起音");
+    const part = { type: "partial", sentence: 0, stable_chars: 0 };
+    await send({ ...part, revision: 1, text: "Okay." });
+    assert.equal(await gray(), "西班牙。");
+    await send({ ...part, revision: 2, text: "." });
+    assert.equal(await gray(), "西班牙。");
+    await send({ ...part, revision: 3, text: "西班牙人开始。" });
+    assert.equal(await gray(), "西班牙人开始。");
+  } finally { await e.close(); }
+});
+
+await test("编辑器：同文稳定边界前进，拒绝乱序、冲突与 HTTP 覆盖，允许缩短未稳定尾部", async () => {
+  const { e, heard, open, gray, speak } = await startDictation({
+    virtualClock: true, refreshMs: 30000,
+    transcribe: n => ({ body: { text: n === 1 ? "🌏错字不能覆盖前缀" : "🌏明早九点见" } }),
+  });
+  try {
+    const send = data => e.call("speechSocket", open.id, "message", JSON.stringify(data));
+    await e.call("speechSocket", open.id, "open");
+    await send({ type: "ready", mode: "preview", chunkMs: 5000 });
+    const part = (revision, text, stable_chars, sentence = 0) => send({ type: "partial", sentence, text, revision, stable_chars });
+    await speak(6);
+    await part(1, "🌏明天下午", 1);
+    await part(2, "🌏明天下午", 2);
+    await part(2, "🌏明天过期", 4);
+    await part(3, "🌏去年", 3);
+    assert.equal(await gray(), "🌏明天下午");
+    await part(4, "🌏明早", 0);
+    assert.equal(await gray(), "🌏明早");
+    await speak(38);
+    await waitFor(() => heard.length === 1, "未补字");
+    await e.page.waitForTimeout(100);
+    assert.equal(await gray(), "🌏明早");
+    await speak(38);
+    await waitFor(async () => await gray() === "🌏明早九点见", "允许同前缀的 HTTP 补字");
+    await part(5, "🌏明晚", 3);
+    assert.equal(await gray(), "🌏明晚");
+    await part(1, "再见", 1, 1);
+    await part(6, "🌏明晚过期", 3);
+    assert.equal(await gray(), "🌏明晚再见");
+    assert.deepEqual(e.errors, []);
+  } finally { await e.close(); }
 });
 
 await test("编辑器：实时连接停滞时回显补位，迟到的回显不覆盖恢复后的新字", async () => {
@@ -877,6 +931,7 @@ await test("编辑器：断线后保留灰字，rolling 追上后允许整句回
   }
 });
 
+await test("编辑器：preview 10 分钟稳定前缀、尾部回改、乱序与断线重连", () => replayDictation(startDictation, true));
 await test("编辑器：10 分钟持续灰字、识别延迟与断线重连", () => replayDictation(startDictation));
 
 await test("编辑器：听写（App 录音，灰字回显，定时写正文，停止时只识别最后没写进去的、整理后替换）", async () => {

@@ -103,7 +103,15 @@ export function cutPreview(body: string, spoken: string): string {
     if (end >= 0) return "";
     end = i;
   }
-  if (end < 0 || end === b.chars.length || b.chars.length - end > 16) return "";
+  if (end < 0 || end === b.chars.length) return "";
+  // 切点最多提前两秒，密集数字和英文可能超过 16 个字符。长尾需额外核对前六字。
+  const remaining = b.chars.length - end;
+  if (remaining > 16) {
+    if (remaining > 24 || end < 2 * n || a.length < 2 * n) return "";
+    if (!a.slice(-2 * n, -n).every((ch, j) => digit(ch) === digit(b.chars[end - 2 * n + j]))) return "";
+    // 连续数字或英文单词按一组计，纯中文仍限制在 16 字内。
+    if (b.chars.slice(end).join("").replace(/[a-z0-9]+/g, "x").length > 16) return "";
+  }
   return spoken.slice(b.ends[end - 1]).replace(/^[\s\p{P}]+/u, "");
 }
 

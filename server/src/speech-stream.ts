@@ -28,6 +28,7 @@
 // 不是 vLLM 的实时接口（没有这个地址、OpenAI 的 Realtime 等别的协议、模型不支持）一律算 unavailable，
 // 结果在这个对象里记 10 分钟，免得每次听写都先试一次。
 
+import { SpeechPartial } from "./speechPartial";
 import { applySpeechFixes, type SpeechFixRef } from "./meetings/transcript";
 
 export interface SocketLike {
@@ -153,6 +154,16 @@ export class FixFilter {
     const d = out.slice(this.sent);
     this.sent = out.length;
     return d;
+  }
+  // 稳定边界可能落在一个纠错词中间，英文整词还要等右侧词界确定。
+  stablePrefix(text: string): string {
+    for (let i = Math.max(0, text.length - this.longest); i < text.length; i++) {
+      const tail = text.slice(i);
+      if (this.fixes.some(({ wrong }) => wrong.startsWith(tail) && (wrong !== tail || /^[\x20-\x7e]+$/.test(wrong)))) {
+        return this.fix(text.slice(0, i));
+      }
+    }
+    return this.fix(text);
   }
   fix(text: string): string { return this.fixes.length ? applySpeechFixes(text, this.fixes) : text; }
 }
@@ -327,25 +338,33 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
   let sentText = false;
   /// 识别服务发 transcription.partial（preview / rolling 模式：这一句的最新全文，会回头改字、改标点）；revision 只增不减，每句从头算
   let fullText = false;
-  let revision = 0;
+  let partial = new SpeechPartial();
   /// 句子按浏览器的 commit 数：第几句、这一句里前面几段（送满一句最长、换了段的）的文字、这一段的文字、
   /// 发给浏览器的这一句的文字、旧版浏览器已经收到的这一句的文字、说完了的句子
   let sentence = 0;
   let base = "";
   let utt = "";
   let shown = "";
-  let provisionalShown = false;
+  let shownStable: number | undefined;
+  let sentRevision = -1;
   let curSent = "";
   const sentences: string[] = [];
   /// 这一句的文字变了
-  const display = (text: string, provisional: boolean) => {
-    // 同一段文字从试探结果变为稳定结果时也要通知客户端，避免被在途回显覆盖。
-    if (text === shown && (partialClient ? provisional === provisionalShown : text === curSent)) return;
+  const display = (text: string, stable?: number, final = false) => {
+    if (text === shown && (partialClient ? stable === shownStable : text === curSent)) return;
     shown = text;
-    provisionalShown = provisional;
+    shownStable = stable;
     if (partialClient) {
       sentText = true;
-      sendClient({ type: "partial", sentence, text, ...(provisional ? { provisional: true } : {}) });
+      // 上游硬切换段会重置 revision，浏览器按整句排序。
+      if (stable !== undefined) sentRevision = Math.max(sentRevision + 1, partial.revision);
+      const meta = stable === undefined ? {} : {
+        revision: sentRevision,
+        stable_chars: stable,
+        ...(stable === 0 ? { provisional: true } : {}),
+        ...(final ? { final: true } : {}),
+      };
+      sendClient({ type: "partial", sentence, text, ...meta });
       return;
     }
     // 旧版浏览器只能追加：接着前面的才发，改了前面的字就等它再接上（灰字而已，正文另外识别）
@@ -355,18 +374,25 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
       curSent = text;
     }
   };
-  const showUtt = (text: string, provisional = false) => { utt = text; display(base + text, provisional && !base); };
+  const showUtt = (text: string, stable?: string, final = false) => {
+    utt = text;
+    display(base + text, stable === undefined ? undefined : Array.from(base + stable).length, final);
+  };
   /// 逐字追加的识别服务来了新字（先去掉语言标记、分块处的毛病，再按纠错替换）
   const appendText = (out: string) => { if (out) showUtt(utt + out); };
   /// preview / rolling 模式的全文：去掉语言标记，按纠错替换
   const cleanFull = (text: string, final: boolean) => fixer.fix(stripTags(text, final));
   /// 识别服务这一段结束（done）。text：这一段的最终文字（整句模式）；sentenceEnds：是浏览器说的一句说完（不是送满了换段）
   const closeUtterance = (text: unknown, sentenceEnds: boolean) => {
-    if (fullText) { if (typeof text === "string") showUtt(cleanFull(text, true)); }
-    else appendText(fixer.push(seam.push(filter.flush()) + seam.end()) + fixer.flush());
+    if (fullText) {
+      if (typeof text === "string") {
+        const clean = cleanFull(text, true);
+        showUtt(clean, acceptedMode === "preview" ? clean : undefined, true);
+      }
+    } else appendText(fixer.push(seam.push(filter.flush()) + seam.end()) + fixer.flush());
     base += utt;
     utt = "";
-    revision = 0;
+    partial = new SpeechPartial();
     if (sentenceEnds) nextSentence();
   };
   const nextSentence = () => {
@@ -374,7 +400,8 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
     sentence++;
     base = "";
     shown = "";
-    provisionalShown = false;
+    shownStable = undefined;
+    sentRevision = -1;
     curSent = "";
   };
   const done = (text?: unknown) => {
@@ -617,13 +644,16 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
       if (type === "transcription.partial" && typeof msg.text === "string") {
         ready();
         fullText = true;
-        const r = Number(msg.revision);
-        if (Number.isFinite(r)) { if (r <= revision) return; revision = r; }
-        const text = cleanFull(msg.text, false);
+        const preview = acceptedMode === "preview";
+        if (!partial.accept({ text: msg.text, revision: msg.revision, stable_chars: preview ? msg.stable_chars : undefined })) return;
+        // 5 秒切块后偶尔先收到一个孤立的重复句号。只隐藏尚未确认的这一字，不修改定稿。
+        const raw = partial.stable.endsWith("。") && msg.text === partial.stable + "。" ? partial.stable : msg.text;
+        const text = cleanFull(raw, false);
         // 首包可能只有未确认的语气词，等下一版再显示。done 和已有稳定字的结果始终保留。
-        const provisional = acceptedMode === "preview" && msg.stable_chars === 0;
-        if (provisional && !utt && /^[嗯啊呃\s\p{P}]*$/u.test(text)) return;
-        showUtt(text, provisional);
+        if (partial.count === 0 && !utt && /^[嗯啊呃\s\p{P}]*$/u.test(text)) return;
+        // 语言标记和识别纠错都会改变显示长度，不能原样转发上游的计数。
+        const stable = partial.count === undefined ? undefined : fixer.stablePrefix(stripTags(partial.stable, false));
+        showUtt(text, stable && !text.startsWith(stable) ? "" : stable);
         return;
       }
       if (type === "transcription.delta" && typeof msg.delta === "string" && msg.delta) {

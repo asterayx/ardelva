@@ -1,4 +1,5 @@
 // 个人听写和会议字幕共用一条传输协议。等服务器确认格式后再按原顺序发送音频和句末标记。
+import { SpeechPartial } from "../../src/speechPartial";
 import { StreamOpus } from "./streamOpus";
 import { STREAM_RATE, type OpenSpeechStream, type SpeechSocket, type StreamEvent } from "./speechstream";
 
@@ -16,8 +17,19 @@ export class SpeechTransport {
   open() {
     this.close();
     try {
+      let sentence = -1;
+      let partial = new SpeechPartial();
       const ws = this.connect(e => {
         if (ws !== this.ws) return;
+        if (e.type === "partial") {
+          if (!Number.isSafeInteger(e.sentence) || e.sentence < 0 || e.sentence < sentence) return;
+          if (e.sentence !== sentence) {
+            sentence = e.sentence;
+            partial = new SpeechPartial();
+          }
+          if (!partial.accept(e)) return;
+          if (partial.count !== undefined) e = { ...e, stable_chars: partial.count };
+        }
         if (e.type === "error" && e.message === "opus") this.disableOpus = true;
         if (e.type === "ready") {
           if (this.ready) return;

@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 
 // 10 分钟的录音按半秒编号，编号写进每块 PCM 的首尾。识别只看实际收到的音频，
 // 断线后漏发、重发、发错起点都会体现在文字上。时间用 Playwright 虚拟时钟。
-export async function replayDictation(startDictation) {
+export async function replayDictation(startDictation, preview = false) {
   const { e, open } = await startDictation({ refreshMs: 30000, virtualClock: true });
   const { page } = e;
   try {
-    await page.evaluate((id) => {
+    await page.evaluate(({ id, preview }) => {
       const host = window.webkit.messageHandlers.ardelva;
       const original = host.postMessage;
       const app = window.ardelva;
@@ -14,7 +14,7 @@ export async function replayDictation(startDictation) {
       const full = source.join("");
       let frame = 0, socket, previous = "", lastAdvance = 0;
       let lastNode, lastBody;
-      const stats = { replaced: 0, connections: 0, deltas: 0, fallback: 0, samples: 0, regressions: 0, invalid: 0, stall: 0, examples: [] };
+      const stats = { replaced: 0, connections: 0, updates: 0, fallback: 0, samples: 0, regressions: 0, invalid: 0, stall: 0, examples: [] };
       function check() {
         const body = app.cmd("text").trim().slice(3, -2);
         const node = document.querySelector(".cm-dictating-text");
@@ -40,11 +40,11 @@ export async function replayDictation(startDictation) {
       const emit = (s, data) => app.speechSocket(s.id, "message", JSON.stringify(data));
       function connect(id) {
         stats.connections++;
-        const s = socket = { id, queue: [], start: frame };
+        const s = socket = { id, queue: [], start: frame, sentence: 0, snapshots: [] };
         setTimeout(() => app.speechSocket(id, "open"), 500);
         setTimeout(() => {
           s.ready = true;
-          emit(s, { type: "ready" });
+          emit(s, preview ? { type: "ready", mode: "preview", chunkMs: 5000 } : { type: "ready" });
         }, 1500);
       }
       function index(bin, offset) {
@@ -52,10 +52,14 @@ export async function replayDictation(startDictation) {
       }
       host.postMessage = (m) => {
         if (m.type === "speechOpen") return connect(m.id);
+        if (m.type === "speechSend" && m.text && JSON.parse(m.text).type === "commit") {
+          socket.sentence++;
+          return;
+        }
         if (m.type === "speechSend" && m.b64) {
           if (!socket?.ready) throw new Error("握手完成前补发了音频");
           const bin = atob(m.b64);
-          for (let j = 0; j < bin.length; j += 16000) socket.queue.push(index(bin, j));
+          for (let j = 0; j < bin.length; j += 16000) socket.queue.push({ i: index(bin, j), sentence: socket.sentence });
           return;
         }
         if (m.type === "api" && m.path === "/speech/transcribe") {
@@ -85,19 +89,36 @@ export async function replayDictation(startDictation) {
           socket = null;
           if (old) {
             app.speechSocket(old.id, "close");
-            setTimeout(() => emit(old, { type: "delta", text: "旧连接" }), 2000);
+            setTimeout(() => emit(old, preview
+              ? { type: "partial", sentence: 0, revision: 9999, stable_chars: 3, text: "旧连接" }
+              : { type: "delta", text: "旧连接" }), 2000);
           }
         }
         if (!socket || frame - socket.start < 10) return;
         const lag = frame % 80 < 20 ? 8 : 1;
         if (socket.queue.length > lag) {
-          const text = socket.queue.splice(0, socket.queue.length - lag).map((i) => i % 3 === 2 ? source[i].replace("句", "据") : source[i]).join("");
-          emit(socket, { type: "delta", text });
-          stats.deltas++;
+          const packets = socket.queue.splice(0, socket.queue.length - lag);
+          if (preview) {
+            for (const { i, sentence } of packets) {
+              const snapshot = socket.snapshots[sentence] ??= { text: "", revision: 0 };
+              snapshot.text += source[i];
+              // 每 5 秒确认前缀，未稳定的最后一个同音字下次回改。间歇插入旧版本。
+              const stable_chars = Math.floor(snapshot.text.length / 70) * 70;
+              const text = i % 3 === 2 && stable_chars < snapshot.text.length
+                ? snapshot.text.slice(0, -2) + "据。" : snapshot.text;
+              const part = { type: "partial", sentence, revision: ++snapshot.revision, stable_chars, text };
+              emit(socket, part);
+              if (i % 17 === 0) emit(socket, { ...part, revision: part.revision - 1, text: "过时" });
+            }
+          } else {
+            const text = packets.map(({ i }) => i % 3 === 2 ? source[i].replace("句", "据") : source[i]).join("");
+            emit(socket, { type: "delta", text });
+          }
+          stats.updates++;
         }
       };
       window.replayResult = () => ({ stats, correct: app.cmd("text").trim() === "开头。" + full + "结尾" });
-    }, open.id);
+    }, { id: open.id, preview });
     for (let i = 0; i < 1200; i++) {
       await page.evaluate(() => window.stepAudio());
       await page.clock.fastForward(500);
@@ -107,11 +128,11 @@ export async function replayDictation(startDictation) {
     for (let i = 0; i < 12; i++) await page.clock.fastForward(500);
     await e.wait("dictating", (m) => !m.on && !m.busy, { from });
     const { stats, correct } = await page.evaluate(() => window.replayResult());
-    console.log("[dictation replay]", stats);
+    console.log("[dictation replay]", preview ? "preview" : "delta", stats);
     assert.deepEqual(e.errors, []);
     assert.ok(correct, "最终正文缺字或重复");
     assert.equal(stats.connections, 4);
-    assert.ok(stats.deltas > 900 && stats.fallback > 0 && stats.samples > 900);
+    assert.ok(stats.updates > 900 && stats.fallback > 0 && stats.samples > 900);
     assert.equal(stats.replaced, 0);
     assert.equal(stats.regressions, 0);
     assert.equal(stats.invalid, 0);

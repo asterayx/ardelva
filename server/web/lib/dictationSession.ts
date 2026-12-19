@@ -28,6 +28,11 @@ import { SpeechTransport } from "./speechTransport";
 import { PcmCapture, STREAM_RATE, markStreamUnavailable, openSpeechStream, speechAudio, streamRecentlyUnavailable, streamWorthTrying,
   type OpenSpeechStream, type StreamEvent } from "./speechstream";
 
+function sameOpening(a: string, b: string): boolean {
+  const first = (s: string) => s.match(/[\p{L}\p{N}]/u)?.[0].toLowerCase();
+  return first(a) === first(b);
+}
+
 /// 隔多久把新说的写成正文
 const LONG = STREAM_RATE * 45;
 // rolling 常规每 2 秒出字。错过一次更新后允许 HTTP 追赶。
@@ -198,8 +203,10 @@ export class DictationSession {
   /// 实时接口按句给的全文（partial，覆盖显示）；从第几句起还没写进正文
   private byPartial = false;
   private sentences: string[] = [];
+  private stablePrefix?: string;
   private grayFrom = 0;
   private carry = "";
+  private carryCut?: { from: number; text: string };
   /// 发给实时接口的 commit 数（一句说完）；最近一次说完一句在哪（样本位置）、那时的 commit 数
   private commits = 0;
   // 每个自然停顿对应的下一句在录音中的起点；强制切分不复用。
@@ -292,7 +299,7 @@ export class DictationSession {
 
   private setLive(text: string, correction = false) {
     // 两路识别可能有同音字。切换时等新预览追上已显示的长度，写正文时另行裁剪。
-    if (!correction && text && previewBehind(this.live, text)) return;
+    if (!correction && text && (previewBehind(this.live, text) || !text.startsWith(this.stablePreview()))) return;
     if (text === this.live) return;
     this.liveGen++;
     this.previewTo = 0;
@@ -339,8 +346,10 @@ export class DictationSession {
       this.commits = this.endCommits = this.grayFrom = this.lastEnd = 0;
       this.byPartial = false;
       this.sentences = [];
+      this.stablePrefix = undefined;
       this.sentenceStarts = [];
       this.carry = "";
+      this.carryCut = undefined;
       this.fin = this.rt = "";
       this.vad = new Vad({ rate: STREAM_RATE });
       this.probeStream();
@@ -461,9 +470,9 @@ export class DictationSession {
     if (this.ended) return;
     this.written = to;
     // commit 对应发送时刻，quietCut 最多早两秒。切点之后的字仍属于灰字。
-    this.carry = splitSpeech && this.byPartial && this.mode === "stream"
-      ? cutPreview(text, joinSentences(this.sentences.slice(this.grayFrom, commits))) : "";
+    this.carryCut = splitSpeech && commits > this.grayFrom ? { from: this.grayFrom, text } : undefined;
     this.grayFrom = Math.max(this.grayFrom, commits);
+    this.alignCarry();
     // 正文返回前，补字可能已覆盖切点以后的录音。沿用 delta 的文字对齐，
     // 去掉定稿部分，不能把仍在说的尾句一起清空。
     const preview = this.writingPreview && this.writingPreview === this.live
@@ -660,14 +669,36 @@ export class DictationSession {
     return now - this.lastInterim >= Math.max(INTERIM_EVERY_MS, this.interimTook * 1.5);
   }
 
+  // HTTP 可能早于上一句的最后几个 partial 返回。直到新句开始，仍用刚写入的正文
+  // 对齐上一句的新版本，只补回静音切点至 commit 之间尚未写入的字。
+  private alignCarry() {
+    const cut = this.carryCut;
+    this.carry = cut ? cutPreview(cut.text, joinSentences(this.sentences.slice(cut.from, this.grayFrom))) : "";
+  }
+
+  private preview(parts: string[]) {
+    return joinPreview(this.carry, joinSentences(parts).replace(/^[\s\p{P}]+/u, ""));
+  }
+
+  // 正文切点可能在 HTTP 请求期间前移。按当前未落笔的句子重算，而不锁住整条灰字。
+  private stablePreview() {
+    if (this.stablePrefix === undefined || this.grayFrom >= this.sentences.length) return "";
+    return this.preview([...this.sentences.slice(this.grayFrom, -1), this.stablePrefix]);
+  }
+
   /// 实时接口的灰字 = 它的文字里还没写进正文的部分
   private updateLive() {
     // 按句给的（partial）：写正文的切点和实时接口的句子对齐，没写进正文的那几句就是灰字
     if (this.byPartial) {
-      const next = joinPreview(this.carry, joinSentences(this.sentences.slice(this.grayFrom)).replace(/^[\s\p{P}]+/u, ""));
+      const next = this.preview(this.sentences.slice(this.grayFrom));
       if (next) {
         // 只在从 HTTP 回显切回来时等待追上，之后允许同一句变短、改字。
-        if (this.stallPreview && previewBehind(this.live, next)) return;
+        if (this.stallPreview) {
+          const stable = this.stablePreview();
+          if (previewBehind(this.live, next) && this.live.startsWith(stable)) return;
+          // HTTP 先到，未确认的流式起音即使更长也要等首字吻合或出现稳定字。
+          if (this.stablePrefix === "" && !stable && !sameOpening(this.live, next)) return;
+        }
         this.stallPreview = "";
         this.setLive(next, true);
       }
@@ -696,9 +727,12 @@ export class DictationSession {
       case "partial":
         this.lastPartialAt = Date.now();
         this.streaming();
-        this.provisionalStart = !this.byPartial && e.sentence === 0 && e.provisional === true;
+        this.stablePrefix = e.stable_chars === undefined ? undefined : Array.from(e.text).slice(0, e.stable_chars).join("");
+        this.provisionalStart = !this.byPartial && e.sentence === 0 && (this.stablePrefix === undefined ? e.provisional === true : !this.stablePrefix);
         this.byPartial = true;
         this.sentences[e.sentence] = e.text;
+        if (e.sentence >= this.grayFrom) this.carryCut = undefined;
+        else if (this.carryCut && e.sentence === this.grayFrom - 1) this.alignCarry();
         if (this.mode === "stream" && !this.tidying) this.updateLive();
         break;
       case "done":
