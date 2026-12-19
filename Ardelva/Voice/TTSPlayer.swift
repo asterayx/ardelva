@@ -13,7 +13,19 @@ import Observation
 @MainActor
 @Observable
 final class TTSPlayer {
+    nonisolated static let deviceVoiceKey = "tts.deviceVoice"
     @ObservationIgnored weak var store: AppStore?
+
+    // A room and its detail screen can overlap during navigation.
+    private var teamViews = Set<UUID>()
+    func teamView(_ id: UUID, visible: Bool) {
+        if visible {
+            teamViews.insert(id)
+            stop()
+        } else {
+            teamViews.remove(id)
+        }
+    }
 
     /// 正在朗读的句子
     private(set) var currentSentence = ""
@@ -37,7 +49,6 @@ final class TTSPlayer {
     private struct Item {
         let text: String
         let cfg: ServiceConfig
-        let key: String
         var audio: Task<Data, Error>?
     }
 
@@ -76,11 +87,11 @@ final class TTSPlayer {
     // MARK: 对外接口
 
     /// 朗读一段完整文字（打断正在读的内容）
-    func speak(_ text: String, config: ServiceConfig? = nil, key: String? = nil) {
+    func speak(_ text: String, config: ServiceConfig? = nil) {
         stop()
         var s = SentenceSplitter()
         let sentences = s.feed(text) + s.flush()
-        enqueue(sentences, config: config, key: key)
+        enqueue(sentences, config: config)
     }
 
     /// 停止朗读，清空队列；正在流式到达的那条回复后面的内容也不再读
@@ -103,25 +114,29 @@ final class TTSPlayer {
     }
 
     /// 测试按钮：OpenAI 兼容服务先请求一次确认能用，再播放
-    func test(_ text: String, config: ServiceConfig, key: String) async throws -> String {
+    func test(_ text: String, config: ServiceConfig) async throws -> String {
         stop()
+        guard teamViews.isEmpty else { throw CancellationError() }
+        let ticket = generation
         if config.kind == .openaiTTS {
             let t0 = Date()
             let data = try await TTSClient.fetch(text, cfg: config)
+            guard generation == ticket else { throw CancellationError() }
             let ms = Int(Date().timeIntervalSince(t0) * 1000)
-            var item = Item(text: text, cfg: config, key: key, audio: nil)
+            var item = Item(text: text, cfg: config, audio: nil)
             item.audio = Task<Data, Error> { data }
             queue.append(item)
             playNext()
             return String(localized: "成功：\(data.count / 1024) KB 音频，用时 \(ms) 毫秒，正在播放")
         }
-        speak(text, config: config, key: key)
+        speak(text, config: config)
         return String(localized: "正在朗读")
     }
 
     // MARK: 回复（由 AgentRunner / CloudSession 调用）
 
     private func shouldRead(_ convID: UUID) -> Bool {
+        guard teamViews.isEmpty else { return false }
         if let f = followConversationID { return f == convID }
         guard let store else { return false }
         return store.settings.autoReadReplies && store.visibleConversationID == convID
@@ -188,12 +203,11 @@ final class TTSPlayer {
         return ServiceConfig(name: String(localized: "Apple 系统朗读"), kind: .appleTTS)
     }
 
-    private func enqueue(_ sentences: [String], config: ServiceConfig? = nil, key: String? = nil) {
-        guard !sentences.isEmpty else { return }
+    private func enqueue(_ sentences: [String], config: ServiceConfig? = nil) {
+        guard teamViews.isEmpty, !sentences.isEmpty else { return }
         let cfg = resolvedConfig(config)
-        let k = key ?? (cfg.kind.acceptsKey ? (Keychain.get(cfg.keychainKey) ?? "") : "")
         for s in sentences {
-            queue.append(Item(text: s, cfg: cfg, key: k, audio: nil))
+            queue.append(Item(text: s, cfg: cfg, audio: nil))
         }
         prefetchNext()
         playNext()
@@ -274,7 +288,8 @@ final class TTSPlayer {
         } else {
             lang = Self.containsCJK(text) ? "zh-CN" : "en-US"
         }
-        if cfg.kind == .appleTTS, !cfg.model.isEmpty, let v = AVSpeechSynthesisVoice(identifier: cfg.model) {
+        let identifier = UserDefaults.standard.string(forKey: Self.deviceVoiceKey) ?? cfg.model
+        if cfg.kind == .appleTTS, !identifier.isEmpty, let v = AVSpeechSynthesisVoice(identifier: identifier) {
             u.voice = v
         } else {
             u.voice = AVSpeechSynthesisVoice(language: lang)

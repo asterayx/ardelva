@@ -4,6 +4,7 @@
 export type APIFormat = "openai" | "anthropic";
 
 export interface Provider {
+  credentialOwner?: string | null;
   id: string;
   name: string;
   format: APIFormat;
@@ -39,6 +40,7 @@ export type ServiceKind =
   | "appleTTS" | "openaiTTS";
 
 export interface ServiceConfig {
+  credentialOwner?: string | null;
   id: string;
   name: string;
   kind: ServiceKind;
@@ -66,6 +68,11 @@ export const serviceCategory: Record<ServiceKind, ServiceCategory> = {
   openaiEmbedding: "embedding", rerankAPI: "rerank",
   appleTTS: "tts", openaiTTS: "tts",
 };
+
+// Resolve only known service categories in embedded settings.
+export function settingsServiceCategory(section: string): ServiceCategory | undefined {
+  return Object.values(serviceCategory).find(category => section === "services/" + category);
+}
 
 export interface CustomToolParam { id: string; name: string; type: string; description: string; required: boolean }
 export interface CustomToolDef {
@@ -401,6 +408,8 @@ export interface ApprovalBody { callId: string; approved: boolean }
 export interface ToolResultRecord { createdTable?: ChatMessage["createdTable"]; text: string; isError: boolean; files?: OutputFile[] | null }
 
 export interface RunRecord {
+  // Resume only with the same provider identity. Do not persist headers or keys.
+  modelRoute?: string;
   // Retain the initiating source even after unrelated follow-ups are drained.
   sourceMessageId?: string;
   /// 仅由服务端记录的本轮起点、自动召回在 contextBlock 中的 UTF-16 区间。

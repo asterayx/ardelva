@@ -16,14 +16,17 @@ export class OpenAIClient implements LLMClient {
     if (p.maxTokens) settings.max_tokens = p.maxTokens;
     // 推理模型的思考强度（Inkling、OpenAI o 系列、DeepSeek 等兼容 reasoning_effort 的服务）
     const effort = effortOf(p, o);
-    if (effort) settings.reasoning_effort = effort;
+    const mistral = /^mistral-5-(flash|nano)$/.test(p.model) && rootBase(p) === "https://api.mistral.ai/v1";
+    if (mistral && o.cacheKey) settings.prompt_cache_key = o.cacheKey;
+    if (effort) settings.reasoning_effort = mistral
+      ? ({medium:"high", xhigh:"max"} as Record<string,string>)[effort] ?? effort : effort;
     if (o.thinkingTokenBudget != null) settings.thinking_token_budget = o.thinkingTokenBudget;
     if (o.tools.length) {
       settings.tools = o.tools.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.schema } }));
     }
     if (stream) {
       settings.stream = true;
-      settings.stream_options = { include_usage: true };
+      if (!mistral) settings.stream_options = { include_usage: true };
     }
     const body: Record<string, unknown> = fitRequest(p, o.messages, o.budgetTurn, history => {
       const messages: any[] = [];
@@ -84,7 +87,8 @@ export class OpenAIClient implements LLMClient {
       // DeepSeek / Qwen / vLLM 用 reasoning_content，OpenRouter 用 reasoning
       const r = delta.reasoning_content ?? delta.reasoning;
       if (typeof r === "string" && r) { reasoning += r; o.onDelta?.({ kind: "reasoning", text: r }); }
-      if (typeof delta.content === "string" && delta.content) { text += delta.content; o.onDelta?.({ kind: "text", text: delta.content }); }
+      const fragment = textContent(delta.content);
+      if (fragment) { text += fragment; o.onDelta?.({ kind: "text", text: fragment }); }
       if (Array.isArray(delta.tool_calls)) {
         delta.tool_calls.forEach((tc: any, pos: number) => {
           const i = tc.index ?? pos;
@@ -117,7 +121,7 @@ function notice(finish?: string): string | undefined {
 
 function textContent(v: unknown): string {
   if (typeof v === "string") return v;
-  if (Array.isArray(v)) return v.map((x: any) => x?.text ?? "").join("");
+  if (Array.isArray(v)) return v.map((x: any) => x?.type === "thinking" ? "" : x?.text ?? "").join("");
   return "";
 }
 

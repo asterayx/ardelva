@@ -119,7 +119,11 @@ export function parseSearch(kind: ServiceKind, obj: Record<string, any>, limit: 
 }
 
 export function searchTool(config: UserConfig): AgentToolDef {
-  const engines = servicesOf(config, "search").map((s) => s.name);
+  const services = servicesOf(config, "search");
+  const automatic = !services.some(s => s.id === config.activeServiceIDs?.search)
+    && ["exa","parallelSearch"].includes(services[0]?.kind);
+  const primary = automatic && services.find(s => s.kind === "parallelSearch");
+  const engines = services.map((s) => s.name);
   const props: Record<string, unknown> = {
     query: Schema.string("搜索关键词"),
     count: Schema.number("返回结果数，1–10，默认 6"),
@@ -134,11 +138,16 @@ export function searchTool(config: UserConfig): AgentToolDef {
     async run(args, ctx) {
       const q = argString(args, "query");
       if (!q) throw new ToolError("query 为空");
-      const cfg = pickService(config, "search", argString(args, "engine"));
+      const engine = argString(args, "engine");
+      const cfg = primary && (!engine || !engines.includes(engine)) ? primary : pickService(config, "search", engine);
       if (!cfg) throw new ToolError("还没有配置搜索服务。请告诉用户到 设置 > 网页搜索 中添加（如 Tavily、Brave）。");
-      const key = await getSecret(ctx, `service.${cfg.id}`);
-      const res = await withApiLabel({ kind: "search", service: cfg.name }, () => webSearch(cfg, key, q, argNumber(args, "count") ?? 6, ctx.signal));
-      return { text: `[${cfg.name}] ${formatSearch(res)}` };
+      const run = async (service: ServiceConfig) => {
+        ctx.signal?.throwIfAborted();
+        const key = await getSecret(ctx, "service."+service.id);
+        return withApiLabel({kind:"search",service:service.name}, () =>
+          webSearch(service,key,q,argNumber(args,"count") ?? 6,ctx.signal));
+      };
+      return {text: "["+cfg.name+"] "+formatSearch(await run(cfg))};
     },
   };
 }

@@ -71,6 +71,13 @@ struct ServerAssist: Sendable {
         return try JSONSerialization.jsonObject(with: d)
     }
 
+    func extractSharedPage(_ url: URL, serviceID: UUID) async throws -> String {
+        let body = try JSONSerialization.data(withJSONObject: ["url": url.absoluteString, "serviceId": serviceID.uuidString])
+        let data = try await send("/compose/web", body: body, contentType: "application/json", timeout: 120)
+        struct Page: Decodable { let content: String }
+        return try JSONDecoder().decode(Page.self, from: data).content
+    }
+
     // MARK: 语音
 
     /// 返回 MP3

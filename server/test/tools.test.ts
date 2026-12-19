@@ -1,7 +1,7 @@
+import { prioritizeParallel } from "../src/tools/parallel";
 import { readFileSync } from "node:fs";
 import { readWebPage } from "../src/tools/web";
 import { MCPClient } from "../src/tools/mcp";
-import { preferredSearch } from "../src/tools/parallel";
 // 服务端工具测试：用本地 node:http 模拟各个第三方接口和 MCP 服务器。
 // 运行：npx tsx --test test/tools.test.ts
 import { test, before, after } from "node:test";
@@ -614,7 +614,7 @@ test("MCP：相同的组织配置在两个用户间隔离，在同一用户内�
   assert.notEqual(first, mcpClient(s, "rotated", a));
 });
 
-test("默认 Parallel 读全文，摘要不冒充全文，回退到同范围 Jina，手选不切换", async (t) => {
+test("默认 Parallel 读全文，摘要不冒充全文，失败不自动转发到 Jina", async (t) => {
   const cfg = configWith({ services: [
     svc("p", "parallelExtract", "Parallel.ai Extract"), svc("j", "jinaReader", "Jina Reader", base),
   ] });
@@ -630,24 +630,11 @@ test("默认 Parallel 读全文，摘要不冒充全文，回退到同范围 Jin
   const url = "https://example.com/parallel";
   routes.set("/" + url, (req, res) => json(res, { data:{content:"备用正文"} }));
   assert.match((await web.run!({url:url+"ok"}, context)).text, /全文/);
-  assert.match((await web.run!({url}, context)).text, /备用正文/);
+  await assert.rejects(web.run!({url},context),/未返回网页全文/);
+  assert.match((await web.run!({url,engine:"Jina Reader"}, context)).text, /备用正文/);
   assert.equal(lastTo("/" + url).headers.authorization, "Bearer jina-key");
   await assert.rejects(web.run!({url, engine:"Parallel.ai Extract"}, context), /未返回网页全文/);
   assert.deepEqual(calls, Array(3).fill("parallel-key:web_fetch:true"));
-});
-
-test("Parallel 搜索成功不触发 Exa，限流后才发送备用查询", async () => {
-  const cfg = configWith({});
-  const calls: string[] = [];
-  const primary: AgentToolDef = { name:"Parallel", schema:{}, description:"", where:"server", run: async () => {
-    calls.push("Parallel");
-    if (calls.length > 1) throw new ToolError("429");
-    return { text:"结果" };
-  } };
-  const backup: AgentToolDef = { ...primary, name:"Exa", run: async args => { calls.push("Exa " + args.query); return {text:"备用"}; } };
-  const q = preferredSearch(primary, backup);
-  for (let i = 0; i < 2; i++) await q.run!({objective:"查询"}, ctx(cfg));
-  assert.deepEqual(calls, ["Parallel", "Parallel", "Exa 查询"]);
 });
 
 test("htmlToMarkdown：隐藏的空元素不截断后面的正文，链接包着的图片地址不错位（#173 评审 R1、R3）", async () => {
@@ -672,4 +659,53 @@ test("htmlToMarkdown：隐藏的空元素不截断后面的正文，链接包着
   assert.deepEqual(nodes.filter((n) => n.type === "image").map((n) => [n.url, n.alt]), [["https://e.org/small.png", "Fig 1"]], md);
   // 页面自带的占位控制字符不会被当成图片、代码块
   assert.equal(htmlToMarkdown("<p>a\u00010\u0001b\u00000\u0000c</p>"), "a0b0c");
+});
+
+test("direct search prioritizes Parallel regardless of list order, respects selection and never retries with Exa",async t=>{
+  const config=configWith({services:[svc("ex","exa","Exa",base),svc("pa","parallelSearch","Parallel")]});
+  const calls:string[]=[];
+  t.mock.method(MCPClient.prototype,"callTool",async()=>{
+    calls.push("parallel");
+    if(calls.length>1) throw new ToolError("429");
+    return {text:JSON.stringify({results:[{url:"https://example.com",title:"ok"}]}),isError:false};
+  });
+  routes.set("/search",(_,res)=>{calls.push("exa");json(res,{results:[]})});
+  const run=()=>tool(serverTools(config),"search_web").run!({query:"x"},ctx(config));
+  await run();
+  await assert.rejects(run(),/429/);
+  config.activeServiceIDs.search="ex";
+  await run();
+  assert.deepEqual(calls,["parallel","parallel","exa"]);
+});
+
+test("automatic search preserves unrelated defaults and explicitly selectable Exa",async t=>{
+  const config = configWith({services:[svc("t","tavily","Tavily",base),
+    svc("p","parallelSearch","Parallel"),{...svc("e","exa","Exa",base),managedBy:{id:"org",name:"team"}}]});
+  t.mock.method(MCPClient.prototype,"callTool",async()=>{ throw new ToolError("429"); });
+  routes.set("/search",(_,res)=>json(res,{results:[]}));
+  const run=(engine?:string)=>tool(serverTools(config),"search_web").run!({query:"x",engine},ctx(config));
+  assert.match((await run()).text,/Tavily/);
+  config.services.shift();
+  assert.match((await run("Exa")).text,/Exa/);
+  await assert.rejects(run(),/429/);
+});
+
+test("Parallel first keeps both explicit Exa variants and their approval checks", async () => {
+  for (const name of ["Exa__web_search_exa", "search_web"]) {
+    const calls:string[]=[];
+    const parallel:AgentToolDef={name:"Parallel__web_search",schema:{},description:"",where:"server",
+      run:async()=>{calls.push("Parallel");throw new ToolError("429")}};
+    const exa:AgentToolDef={...parallel,name,needsApproval:()=>true,
+      run:async()=>{calls.push("Exa");return {text:"result"}}};
+    const list=[exa,parallel];
+    prioritizeParallel(list,parallel,exa);
+    assert.deepEqual(list.map(t=>t.name),[parallel.name,name]);
+    const context=ctx(configWith({}));
+    await assert.rejects(list[0].run!({},context),/429/);
+    assert.deepEqual(calls,["Parallel"]);
+    assert.equal(list[1].needsApproval?.({}),true);
+    assert.match(list[1].description,/明确选择 Exa/);
+    await list[1].run!({},context);
+    assert.deepEqual(calls,["Parallel","Exa"]);
+  }
 });

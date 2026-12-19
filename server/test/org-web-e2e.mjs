@@ -2,7 +2,7 @@
 import { launchBrowser, startDevServer } from "./embed/host.mjs";
 import assert from "node:assert/strict";
 
-const dev = await startDevServer(18785);
+const dev = await startDevServer(18785, undefined, {}, "ORG_INTERNAL_AI_URLS=https://gateway.invalid/v1\n");
 let browser;
 try {
   browser = await launchBrowser();
@@ -32,6 +32,24 @@ try {
   assert.equal(await page.getByLabel("组织概览").locator("strong").first().innerText(),"6");
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
   if(process.env.ORG_CAPTURE) await page.screenshot({path:process.env.ORG_CAPTURE+"-mobile.png"});
+  await tab("设置");
+  const priority=page.getByLabel("组织库 API 优先级");
+  const allow=page.locator(".switch").filter({has:page.getByLabel("允许组织库使用个人 API")});
+  assert.equal(await priority.inputValue(),"personal");
+  const change=async act=>{
+    const response=page.waitForResponse(r=>r.url().endsWith("/policies")&&r.request().method()==="PUT");
+    await act();
+    assert.ok((await response).ok());
+  };
+  await change(()=>priority.selectOption("organization"));
+  await page.locator('select[aria-label="组织库 API 优先级"] option[value="organization"]:checked').waitFor({state:"attached"});
+  await change(()=>allow.click());
+  await page.locator('select[aria-label="组织库 API 优先级"]:disabled').waitFor();
+  await change(()=>allow.click());
+  await page.locator('select[aria-label="组织库 API 优先级"]:enabled').waitFor();
+  assert.equal(await priority.inputValue(),"organization");
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+  await tab("成员");
   const tree = page.locator(".member-tree");
   await tree.locator(".mt-group").filter({hasText:"研发"}).click();
   await tree.getByText("陈澄 · 示例").click();
@@ -113,7 +131,7 @@ try {
   await dev.api("POST",configPath + "/ops", { baseRev:saved.rev, ops:[{op:"put",coll:"providers",item:provider}] });
   await tab("模型和服务");
   await page.locator("h2", { hasText: "模型服务商" }).first().waitFor();
-  await page.getByText(/这里的模型仅用于本组织/).waitFor();
+  await page.getByText(/每项能力仅在首选方未配置时使用另一方/).waitFor();
   await page.locator(".row").filter({hasText:"目录验证"}).getByTitle("编辑").click();
   const dialog = page.getByRole("dialog");
   await page.route("**/api"+configPath+"/models", route=>route.fulfill({json:{models:["demo","next"]}}));

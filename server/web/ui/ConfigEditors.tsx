@@ -2,12 +2,12 @@
 // 每次修改只把「改动」发给服务端（POST /api/config/ops），其他设备收到 config_changed 后自己拉取。
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Check, ChevronDown, ChevronRight, ChevronUp, Pencil, Plus, Trash2 } from "lucide-react";
-import { api, API, newID, type ConfigState } from "../lib/api";
+import { api, API, APIError, newID, type ConfigState } from "../lib/api";
 import type { AppSettings, CustomToolDef, CustomToolParam, MCPServer, Provider, ServiceCategory, ServiceConfig, ServiceKind } from "../../src/protocol";
 import { isDefaultSearchMCP, usesDefaultSearch } from "../../src/defaults";
 import { useStore } from "../lib/store";
 import { builtinCatalog, categories, kindCategory, kindFlags, kinds, providerPresets, servicePresets } from "../lib/presets";
-import { Modal, Toggle, errorText, useConfirm } from "./common";
+import { toast, Modal, Toggle, errorText, useConfirm } from "./common";
 import { t } from "../lib/i18n";
 import { SearchIndexPanel } from "./Memory";
 
@@ -19,15 +19,31 @@ export function useConfigState() {
   const version = useStore((s) => s.configVersion);
   const [state, setState] = useState<ConfigState | null>(null);
   const [error, setError] = useState<string | null>(null);
-  useEffect(() => { API.config().then((r) => { setState(r); setError(null); }).catch((e) => setError(errorText(e))); }, [version]);
+  const [reload, refresh] = useState(0);
+  useEffect(() => {
+    let current = true;
+    API.config().then(r => {
+      if (current) { setState(old => old && old.rev > r.rev ? old : r); setError(null); }
+    }).catch(e => { if (current) setError(errorText(e)); });
+    return () => { current = false; };
+  }, [version, reload]);
   const apply: Apply = useCallback(async (ops, secrets) => {
-    const r = await API.configOps(ops, secrets);
-    setState(r);
-  }, []);
+    try {
+      const r = await API.configOps(ops, secrets, state?.rev);
+      setState(old => old && old.rev > r.rev ? old : r);
+    } catch (e) {
+      if (e instanceof APIError && e.status === 409) {
+        toast(errorText(e));
+        setState(null);
+        refresh(n => n + 1);
+      }
+      throw e;
+    }
+  }, [state?.rev]);
   return { state, error, apply };
 }
 
-export function ConfigSections({ section }: { section?: "providers" | "assistant" | "services" | "tools" | "mcp" }) {
+export function ConfigSections({ section, initialCategory }: { initialCategory?: ServiceCategory; section?: "providers" | "assistant" | "services" | "tools" | "mcp" }) {
   const { state, error, apply } = useConfigState();
   if (error) return <div className="section"><p className="error-text">{error}</p></div>;
   if (!state) return <div className="section"><p className="hint">{t("正在载入配置…")}</p></div>;
@@ -41,7 +57,7 @@ export function ConfigSections({ section }: { section?: "providers" | "assistant
       </div>}
       {(!section || section === "providers") && <ProvidersSection state={state} apply={apply} />}
       {(!section || section === "assistant") && <AssistantSection state={state} apply={apply} />}
-      {(!section || section === "services") && <ServicesSection state={state} apply={apply} />}
+      {(!section || section === "services") && <ServicesSection state={state} apply={apply} initialCategory={initialCategory} />}
       {(!section || section === "tools") && <ToolsSection state={state} apply={apply} />}
       {(!section || section === "mcp") && <MCPSection state={state} apply={apply} />}
     </>
@@ -52,8 +68,9 @@ export function ConfigSections({ section }: { section?: "providers" | "assistant
 export function OrgConfigSections({ state, apply, orgId }: { state: ConfigState; apply: Apply; orgId: string }) {
   return (
     <>
+      {state.internalAI?.length === 0 && <p className="notice">{t("请由部署管理员配置 ORG_INTERNAL_AI_URLS，指定组织内部接口。")}</p>}
       <ProvidersSection state={state} apply={apply} orgId={orgId} />
-      <ServicesSection state={state} apply={apply} />
+      <ServicesSection state={state} apply={apply} organization />
       <ToolsSection state={state} apply={apply} />
       <MCPSection state={state} apply={apply} />
     </>
@@ -114,7 +131,7 @@ function Switch({ label, checked, onChange, hint }: { label: string; checked: bo
   return (
     <div className="field" style={{ gridTemplateColumns: "1fr auto", alignItems: "center" }}>
       <div><div style={{ fontSize: 14 }}>{label}</div>{hint && <div className="hint">{hint}</div>}</div>
-      <Toggle checked={checked} onChange={onChange} />
+      <Toggle label={label} checked={checked} onChange={onChange} />
     </div>
   );
 }
@@ -169,6 +186,53 @@ function useAct() {
 
 const secretsOf = (key: string, v: string | null): Record<string, string> | undefined => (v === null ? undefined : { [key]: v });
 
+function PersonalConnections({state,apply,category}:{state:ConfigState;apply:Apply;category?:ServiceCategory}) {
+  const {config}=state;
+  const [choice,choose]=useState("");
+  const [key,setKey]=useState<string|null>(null);
+  const [activate,setActivate]=useState(false);
+  const [accepted,accept]=useState(false);
+  const bundles = [
+    {name:"Voyage AI", models:["voyage-4-large","rerank-3-lite"]},
+    {name:"Jina AI", models:["jina-embeddings-v4","jina-reranker-v3"]},
+    {name:"ElevenLabs", models:["scribe_v3","eleven_v4_turbo"]},
+  ];
+  const available = bundles.filter(b => category && servicePresets[category].some(p => b.models.includes(p.model)));
+  if (!available.length) return null;
+  const bundle=available.find(b=>b.name===choice);
+  const indexing=bundle?.models[0].includes("embedding") || choice==="Voyage AI";
+  const close=()=>{choose("");setKey(null);setActivate(false);accept(false);};
+  const save=async()=>{
+    if(!bundle || !key?.trim()) return;
+    const owner=newID();
+    const ops: Op[]=[];
+    for (const [i,model] of bundle.models.entries()) {
+      const id=i===0 ? owner : newID();
+      const credentialOwner=i===0 ? null : owner;
+      const s=Object.values(servicePresets).flat().find(x=>x.model===model)!;
+      const category=kindCategory[s.kind];
+      ops.push({op:"put",coll:"services",item:{...s,id,credentialOwner}});
+      if (activate || !config.services.some(x=>kindCategory[x.kind]===category))
+        ops.push({op:"active",category,serviceID:id});
+    }
+    await apply(ops,{["service."+owner]:key.trim()});
+  };
+  return <div className="section">
+    <div className="section-head"><h2>{t("个人库快速连接")}</h2></div>
+    <div className="tabs" style={{flexWrap:"wrap"}}>{available.map(b=>
+      <button key={b.name} onClick={()=>choose(b.name)}>+ {b.name}</button>)}</div>
+    {bundle && <EditModal title={bundle.name} onClose={close} onSave={save} disabled={!key?.trim() || !accepted}>
+      <p>{bundle.models.join(" · ")}</p>
+      <p className="hint">{t("两个预设共用第一项的密钥，删除第一项会停用共享密钥。已有选择默认保留，未配置的功能会启用。")}</p>
+      <p className="notice">{indexing ? t("启用检索会向该服务商发送历史记忆、知识库片段和查询，可能产生重建费用。") :
+        t("语音识别会发送录音，朗读会发送待朗读的文字。")}</p>
+      <SecretField label="API Key" saved={false} value={key} onChange={setKey}/>
+      <Switch label={t("替换已有功能选择")} checked={activate} onChange={setActivate}/>
+      <Switch label={t("同意向该服务商发送所需数据并承担 API 费用")} checked={accepted} onChange={accept}/>
+    </EditModal>}
+  </div>;
+}
+
 // MARK: - 模型服务商
 
 function ProvidersSection({ state, apply, orgId }: { state: ConfigState; apply: Apply; orgId?: string }) {
@@ -182,12 +246,12 @@ function ProvidersSection({ state, apply, orgId }: { state: ConfigState; apply: 
 
   return (
     <div className="section">
-      <div className="section-head"><h2>{t("模型服务商")}</h2>{!state.org?.restricted && <button className="btn sm" onClick={() => setPicking(true)}><Plus size={14} />{t("添加")}</button>}</div>
+      <div className="section-head"><h2>{t("模型服务商")}</h2>{!state.org?.restricted && (!orgId || state.internalAI?.length !== 0) && <button className="btn sm" onClick={() => setPicking(true)}><Plus size={14} />{t("添加")}</button>}</div>
       <div className="list">
         {config.providers.length === 0 && <div className="empty">{t("还没有模型服务商")}</div>}
         {config.providers.map((p, i) => (
           <div className="row" key={p.id} style={{ alignItems: "center" }}>
-            <button className={`radio${p.id === selected ? " on" : ""}`} title={t("设为当前模型")} aria-label={t("设为当前模型")}
+            <button className={`radio${p.id === selected ? " on" : ""}`} disabled={state.blocked?.includes("providers."+p.id)} title={t("设为当前模型")} aria-label={t("设为当前模型")}
               onClick={() => act(() => apply([{ op: "select", providerID: p.id }]))}>{p.id === selected && <Check size={12} strokeWidth={3} />}</button>
             <div className="row-main">
               <div className="row-title">{p.name}</div>
@@ -195,7 +259,8 @@ function ProvidersSection({ state, apply, orgId }: { state: ConfigState; apply: 
                 <span className="mono">{p.model || t("未填写模型")}</span>
                 <span className="chip">{p.format === "anthropic" ? "Anthropic" : "OpenAI"}</span>
                 <ManagedChip by={p.managedBy} />
-                {!secretKeys.includes(`provider.${p.id}`) && <span className="chip">{t("无 API Key")}</span>}
+                {state.blocked?.includes("providers."+p.id) && <span className="chip danger">{t("已被组织策略停用")}</span>}
+                {!secretKeys.includes(`provider.${p.id}`) && !(p.credentialOwner && secretKeys.includes("provider."+p.credentialOwner)) && <span className="chip">{t("无 API Key")}</span>}
               </div>
             </div>
             {!p.managedBy && <div className="row-actions">
@@ -211,7 +276,17 @@ function ProvidersSection({ state, apply, orgId }: { state: ConfigState; apply: 
         ))}
       </div>
       {error && <p className="error-text">{error}</p>}
-      {picking && <PresetPicker title={t("添加模型服务商")} presets={providerPresets} describe={(p) => p.baseURL === "https://" ? t("填写自己的地址") : `${p.baseURL}${p.model ? " · " + p.model : ""}`}
+      {!orgId && config.providers.length > 0 && <label className="field">
+        <span>{t("整理记忆用的模型")}</span>
+        <select className="select" value={config.settings.memoryProviderID ?? ""} onChange={e => {
+          const memoryProviderID = e.target.value || null;
+          void act(() => apply([{ op: "settings", patch: { memoryProviderID } }]));
+        }}>
+          <option value="">{t("跟随当前模型")}</option>
+          {config.providers.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+        </select>
+      </label>}
+      {picking && <PresetPicker title={t("添加模型服务商")} presets={orgId && state.internalAI ? state.internalAI.flatMap(baseURL => providerPresets.filter(p => p.baseURL === "https://" || p.baseURL === baseURL).map(p => ({ ...p, baseURL }))) : providerPresets} describe={(p) => p.baseURL === "https://" ? t("填写自己的地址") : `${p.baseURL}${p.model ? " · " + p.model : ""}`}
         onClose={() => setPicking(false)} onPick={(p) => { setPicking(false); setEditing({ ...p, id: "" }); }} />}
       {editing && <ProviderModal provider={editing} orgId={orgId} rev={state.rev} hasKey={secretKeys.includes(`provider.${editing.id}`)} onClose={() => setEditing(null)}
         onSave={async (p, key) => {
@@ -316,9 +391,20 @@ function ProviderModal({ provider, hasKey, onClose, onSave, orgId, rev }: { orgI
 
 // MARK: - 外部服务
 
-function ServicesSection({ state, apply }: { state: ConfigState; apply: Apply }) {
+function orgServicePresets(cat: ServiceCategory, urls: string[]) {
+  const local = servicePresets[cat].filter(p => p.kind === "appleSpeech");
+  const kind = cat === "speech" ? "openaiTranscription" : cat === "embedding" ? "openaiEmbedding" : "rerankAPI";
+  return [...local, ...urls.flatMap(baseURL => {
+    const known = servicePresets[cat].filter(p => p.kind === kind && p.baseURL === baseURL);
+    const custom = { ...servicePresets[cat].find(p => p.kind === kind)!, name: baseURL, baseURL,
+      model: "", dimensions: null, qwenTemplate: false };
+    return [...known, custom];
+  })];
+}
+
+function ServicesSection({ state, apply, organization, initialCategory }: { initialCategory?: ServiceCategory; state: ConfigState; apply: Apply; organization?: boolean }) {
   const { config, secretKeys } = state;
-  const [cat, setCat] = useState<ServiceCategory>("search");
+  const [cat, setCat] = useState<ServiceCategory>(initialCategory ?? "search");
   const [editing, setEditing] = useState<ServiceConfig | null>(null);
   const [picking, setPicking] = useState(false);
   const { ask, node } = useConfirm();
@@ -331,11 +417,19 @@ function ServicesSection({ state, apply }: { state: ConfigState; apply: Apply })
 
   return (
     <div className="section">
-      <div className="section-head"><h2>{t("外部服务")}</h2>{!state.org?.restricted && <button className="btn sm" onClick={() => setPicking(true)}><Plus size={14} />{t("添加")}</button>}</div>
+      <div className="section-head"><h2>{t("外部服务")}</h2>{!state.org?.restricted && !(organization && ((cat === "tts" && !state.managedPersonal) || (state.internalAI?.length === 0 && ["embedding","rerank"].includes(cat)))) && <button className="btn sm" onClick={() => setPicking(true)}><Plus size={14} />{t("添加")}</button>}</div>
       <div className="tabs" style={{ flexWrap: "wrap", rowGap: 0 }}>
-        {categories.map((c) => <button key={c.id} className={cat === c.id ? "on" : ""} onClick={() => setCat(c.id)}>{c.title}</button>)}
+        {categories.filter(c => !organization || state.managedPersonal || c.id !== "tts" || config.services.some(s => kindCategory[s.kind] === "tts")).map((c) => <button key={c.id} className={cat === c.id ? "on" : ""} onClick={() => setCat(c.id)}>{c.title}</button>)}
       </div>
+      {organization && state.managedPersonal && cat === "tts" && <p className="hint">{t("组织提供的朗读服务仅供成员在个人库使用。")}</p>}
       <div className="list">
+        {cat === "search" && list.length > 0 && <div className="row">
+          <button className={`radio${!active ? " on" : ""}`} aria-label={t("恢复自动选择")}
+            onClick={() => act(() => apply([{ op: "active", category: cat, serviceID: null }]))}>
+            {!active && <Check size={12} strokeWidth={3} />}
+          </button>
+          <span>{t("自动选择（Parallel 优先于 Exa）")}</span>
+        </div>}
         {list.length === 0 && (searchDefaults.length ? (
           <div className="row">
             <div className="row-main">
@@ -346,8 +440,12 @@ function ServicesSection({ state, apply }: { state: ConfigState; apply: Apply })
         ) : <div className="empty">{t("这一类还没有配置")}</div>)}
         {list.map((s) => (
           <div className="row" key={s.id} style={{ alignItems: "center" }}>
-            <button className={`radio${s.id === active ? " on" : ""}`} title={s.id === active ? t("停用") : t("设为当前使用")} aria-label={t("设为当前使用")}
-              onClick={() => act(() => apply([{ op: "active", category: cat, serviceID: s.id === active ? null : s.id }]))}>{s.id === active && <Check size={12} strokeWidth={3} />}</button>
+            <button className={`radio${s.id === active ? " on" : ""}`} disabled={state.blocked?.includes("services."+s.id)} title={s.id === active && cat === "search" ? t("恢复自动选择") : t("设为当前使用")} aria-label={t("设为当前使用")}
+              onClick={async () => {
+                if (!organization && (cat === "embedding" || cat === "rerank") &&
+                  !await ask(t("启用检索会向该服务商发送历史记忆、知识库片段和查询，可能产生重建费用。"))) return;
+                await act(() => apply([{ op: "active", category: cat, serviceID: s.id === active ? null : s.id }]));
+              }}>{s.id === active && <Check size={12} strokeWidth={3} />}</button>
             <div className="row-main">
               <div className="row-title">{s.name}</div>
               <div className="row-meta">
@@ -355,7 +453,8 @@ function ServicesSection({ state, apply }: { state: ConfigState; apply: Apply })
                 {s.kind === "appleMaps" && <span>{t("需在 Apple 设备上使用，网页端不支持")}</span>}
                 {s.model && <span className="mono">{s.model}</span>}
                 <ManagedChip by={s.managedBy} />
-                {kindFlags.needsKey(s.kind as ServiceKind) && !secretKeys.includes(`service.${s.id}`) && <span className="chip danger">{t("缺少 API Key")}</span>}
+                {state.blocked?.includes("services."+s.id) && <span className="chip danger">{t("已被组织策略停用")}</span>}
+                {kindFlags.needsKey(s.kind as ServiceKind) && !secretKeys.includes(`service.${s.id}`) && !(s.credentialOwner && secretKeys.includes("service."+s.credentialOwner)) && <span className="chip danger">{t("缺少 API Key")}</span>}
               </div>
             </div>
             {!s.managedBy && <div className="row-actions">
@@ -368,15 +467,17 @@ function ServicesSection({ state, apply }: { state: ConfigState; apply: Apply })
         ))}
       </div>
       {error && <p className="error-text">{error}</p>}
-      {picking && <PresetPicker title={t("添加{category}服务", { category: categories.find((c) => c.id === cat)!.title })} presets={servicePresets[cat]} describe={(p) => kinds[p.kind].label}
+      {!organization && !state.org?.restricted &&
+        <PersonalConnections key={cat} state={state} apply={apply} category={cat} />}
+      {picking && <PresetPicker title={t("添加{category}服务", { category: categories.find((c) => c.id === cat)!.title })} presets={organization && state.internalAI && ["speech","embedding","rerank"].includes(cat) ? orgServicePresets(cat, state.internalAI ?? []) : servicePresets[cat]} describe={(p) => kinds[p.kind].label}
         onClose={() => setPicking(false)} onPick={(p) => { setPicking(false); setEditing({ ...p, id: "" }); }} />}
-      {editing && <ServiceModal service={editing} hasKey={secretKeys.includes(`service.${editing.id}`)} onClose={() => setEditing(null)}
+      {editing && <ServiceModal rev={state.rev} organization={organization} service={editing} hasKey={secretKeys.includes(`service.${editing.id}`)} onClose={() => setEditing(null)}
         onSave={async (s, key) => {
           const id = s.id || newID();
           const ops: Op[] = [{ op: "put", coll: "services", item: { ...s, id } }];
           // 这一类还没有在用的服务时，新加的直接启用
           const c = kindCategory[s.kind as ServiceKind];
-          if (!config.activeServiceIDs[c]) ops.push({ op: "active", category: c, serviceID: id });
+          if (c !== "search" && !config.activeServiceIDs[c] && !config.services.some(x=>kindCategory[x.kind]===c)) ops.push({ op: "active", category: c, serviceID: id });
           await apply(ops, secretsOf(`service.${id}`, key));
         }} />}
       {node}
@@ -384,14 +485,41 @@ function ServicesSection({ state, apply }: { state: ConfigState; apply: Apply })
   );
 }
 
-function ServiceModal({ service, hasKey, onClose, onSave }: { service: ServiceConfig; hasKey: boolean; onClose: () => void; onSave: (s: ServiceConfig, key: string | null) => Promise<void> }) {
+function TestService({service, rev}: {service: ServiceConfig; rev: number}) {
+  const [input,setInput] = useState("");
+  const [result,setResult] = useState("");
+  const [busy,setBusy] = useState(false);
+  const test = async () => {
+    setBusy(true);
+    try {
+      const data = await api<{text:string}>("POST","/config/service-test",{id:service.id,baseRev:rev,input:input.trim()});
+      setResult(data.text);
+    } catch (e) { setResult(errorText(e)); }
+    finally { setBusy(false); }
+  };
+  return <>
+    <Text label={kindCategory[service.kind] === "maps" ? t("输入地址或地名") : t("输入要提取的网址")} value={input} onChange={setInput}/>
+    <button type="button" className="btn sm" onClick={test} disabled={busy || !input.trim()}>{t("测试已保存的服务")}</button>
+    {result && <p className="hint">{result}</p>}
+  </>;
+}
+
+function ServiceModal({ rev, organization, service, hasKey, onClose, onSave }: { rev: number; organization?: boolean; service: ServiceConfig; hasKey: boolean; onClose: () => void; onSave: (s: ServiceConfig, key: string | null) => Promise<void> }) {
   const [s, setS] = useState(service);
   const [key, setKey] = useState<string | null>(null);
   const set = <K extends keyof ServiceConfig>(k: K, v: ServiceConfig[K]) => setS((x) => ({ ...x, [k]: v }));
   const k = s.kind as ServiceKind;
   const cat = kindCategory[k];
+  const [confirmed,confirm]=useState(false);
+  const retrieval = !organization && (cat === "embedding" || cat === "rerank") &&
+    (!service.id || key !== null || s.model !== service.model || s.dimensions !== service.dimensions ||
+      s.baseURL !== service.baseURL || s.extraHeaders !== service.extraHeaders || s.qwenTemplate !== service.qwenTemplate);
+  useEffect(() => confirm(false), [s.model, s.dimensions, s.baseURL, s.extraHeaders, s.qwenTemplate, key]);
   return (
-    <EditModal title={service.id ? t("编辑服务") : t("添加服务")} onClose={onClose} onSave={() => onSave(s, key)} disabled={!s.name.trim()}>
+    <EditModal title={service.id ? t("编辑服务") : t("添加服务")} onClose={onClose} onSave={() => onSave(s, key)} disabled={!s.name.trim() || (retrieval && !confirmed)}>
+      {!organization && service.id && (cat === "extract" || (cat === "maps" && k !== "appleMaps")) &&
+        <TestService service={service} rev={rev}/>}
+      {retrieval && <Switch label={t("启用检索会向该服务商发送历史记忆、知识库片段和查询，可能产生重建费用。")} checked={confirmed} onChange={confirm}/>}
       <p className="hint" style={{ marginTop: 0 }}>{kinds[k]?.hint}</p>
       <Text label={t("名称")} value={s.name} onChange={(v) => set("name", v)} />
       {kindFlags.usesBaseURL(k) && <Text label="Base URL" mono value={s.baseURL} onChange={(v) => set("baseURL", v)} />}

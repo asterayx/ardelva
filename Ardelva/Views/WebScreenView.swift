@@ -10,6 +10,8 @@ import WebKit
 // 网页里点了对话、笔记由这里打开。自动测试在 server/test/screens-e2e.mjs（浏览器 + 本机服务器，不需要 Mac）。
 
 struct WebScreenView: View {
+    @Environment(TTSPlayer.self) private var tts: TTSPlayer?
+    @State private var speechScope = UUID()
     /// 哪一屏：/memory、/tasks、/stats、/skills、/settings/brand（server/web/embed/screen.tsx 的 SCREENS）
     let path: String
     var title: String?
@@ -42,6 +44,10 @@ struct WebScreenView: View {
     var body: some View {
         WebScreenWebView(path: path, local: local, onNav: open, onShare: { sharedURL = SharedURL(url: $0) }, onFile: shareFile,
                          onReady: { loaded = true })
+            .onChange(of: path, initial: true) { _, route in
+                tts?.teamView(speechScope, visible: route.hasPrefix("/spaces"))
+            }
+            .onDisappear { tts?.teamView(speechScope, visible: false) }
             .overlay { if !loaded { ProgressView().controlSize(.large) } }
             .sheet(item: $sharedURL, onDismiss: {
                 if let folder = temporaryFolder {

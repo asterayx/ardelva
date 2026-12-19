@@ -1,7 +1,7 @@
+import { prioritizeParallel } from "./tools/parallel";
 import { isChatUpload, uploadKey } from "./attach/keys";
 import type { SandboxHandle } from "./tools/sandbox";
-import { preferredSearch } from "./tools/parallel";
-import { stepRetryable } from "./llm/core";
+import { providerHeaders, stepRetryable } from "./llm/core";
 import { inputBudget } from "./llm/budget";
 import { DIRECT_IMAGE_LIMIT } from "./llm/pages";
 import { completeAnswer } from "./llm/ending";
@@ -27,6 +27,15 @@ import { defaultExaSearchTool } from "./tools/search";
 import { bytesToBase64 } from "./secure";
 import { langOf, tr, trError } from "./i18n";
 import { retryPlan } from "./retry";
+
+export function resumeModel(config: UserConfig, route: string): Provider | undefined {
+  if (!route) return;
+  const [org, id, format, base, model, effort] = JSON.parse(route);
+  const live = config.providers.find(p => p.id === id && (p.managedBy?.id ?? null) === org &&
+    p.format === format && (p.baseURL ?? null) === base);
+  if (!live || (live.managedBy && live.model !== model)) return;
+  return { ...live, model, effort };
+}
 
 /// 运行器需要的宿主能力（由 Durable Object 提供）
 export interface RunHost {
@@ -169,6 +178,7 @@ export class Runner {
     }
     const logId = crypto.randomUUID().toUpperCase();
     const run: RunRecord = {
+      modelRoute: this.modelRoute(this.currentProvider()),
       budgetTurn: { id: user.id },
       sourceMessageId: user.context?.revisions || user.context?.table ? user.id : undefined,
       convId, localLibraryId, state: "running", step: 0, tainted: !!conv.imported, status: this.t("准备中…"),
@@ -203,6 +213,7 @@ export class Runner {
     const logId = crypto.randomUUID().toUpperCase();
     const trigger = user.origin === "scheduled" ? "scheduled" : "user";
     const run: RunRecord = {
+      modelRoute: this.modelRoute(this.currentProvider()),
       budgetTurn: { id: user.id },
       // 出错前这一轮可能已经读过外部内容：按读过处理，有副作用的工具仍要确认
       convId, localLibraryId, state: "running", step: 0, tainted: !!this.store.conversation(convId)?.imported || msgs.slice(at).some((m) => m.role === "tool"),
@@ -438,20 +449,41 @@ export class Runner {
 
   // MARK: 主循环
 
+  private modelRoute(p?: Provider): string {
+    return p ? JSON.stringify([p.managedBy?.id, p.id, p.format, p.baseURL, p.model, p.effort]) : "";
+  }
+
   private currentProvider(): Provider | undefined {
     const c = this.config;
     return c.providers.find((p) => p.id === c.selectedProviderID) ?? c.providers[0];
   }
 
   private async loop(convId: string, signal: AbortSignal) {
-    const provider = this.currentProvider();
-    if (!provider) { this.note(convId, "请先在 设置 > 模型服务 中添加服务商。"); return this.finish(convId, "error", "没有服务商"); }
-    if (!provider.model) { this.note(convId, `服务商「${provider.name}」还没有填写模型 ID。`); return this.finish(convId, "error", "没有模型 ID"); }
-    const client = llmClient(provider, await this.h.secret(`provider.${provider.id}`));
-    const maxSteps = Math.max(1, this.config.settings.maxSteps || 20);
-
     let run = this.store.run(convId);
     if (!run) return;
+    // Keep the turn's model across tool approvals and worker restarts. Resolve
+    // access, endpoint and credentials against current policy on every send.
+    const route = run.modelRoute;
+    const provider = route === undefined ? this.currentProvider() : resumeModel(this.config, route);
+    if (!provider && route) {
+      this.note(convId, "模型配置已更改，请重新发送", "error");
+      return this.finish(convId, "error", "模型配置已更改，请重新发送");
+    }
+    if (!provider) { this.note(convId, "请先在 设置 > 模型服务 中添加服务商。"); return this.finish(convId, "error", "没有服务商"); }
+    if (!provider.model) { this.note(convId, `服务商「${provider.name}」还没有填写模型 ID。`); return this.finish(convId, "error", "没有模型 ID"); }
+    const snapshot = this.modelRoute(provider);
+    const client = llmClient(provider, "");
+    const maxSteps = Math.max(1, this.config.settings.maxSteps || 20);
+    const checkRoute = async (headers: Headers) => {
+      const key = await this.h.secret("provider." + provider.id);
+      const current = resumeModel(this.config, snapshot);
+      if (!current || current.extraHeaders !== provider.extraHeaders || current.authStyle !== provider.authStyle)
+        throw new Error("模型配置已更改，请重新发送");
+      // The client starts without credentials. Each retry gets a fresh copy.
+      providerHeaders(current, key).forEach((value, name) => {
+        if (name === "authorization" || name === "x-api-key") headers.set(name, value);
+      });
+    };
     // 本轮的动态上下文（时间、召回的记忆）写进触发这一轮的用户消息，只算一次。
     // 系统提示和历史因此保持不变，模型服务的前缀缓存可以命中。记忆检索和工具加载同时进行
     const trigger = run.budgetTurn ? this.store.message(convId, run.budgetTurn.id) : this.store.lastUserMessage(convId);
@@ -563,7 +595,7 @@ export class Runner {
       try {
         result = await span(`第 ${stepNo} 步：模型`, () => completeAnswer(client, {
           system, messages: history, tools: hasUploads ? specs : withoutUploads, attachments, signal, effort,
-          budgetTurn: run?.budgetTurn, pageCache,
+          budgetTurn: run?.budgetTurn, pageCache, cacheKey: convId, beforeSend: checkRoute,
           onPages: (done, total) => {
             if (!run || signal.aborted) return;
             this.setStatus(run, done === 0 ? `正在识别 ${total} 张图片…`
@@ -1008,7 +1040,8 @@ export class Runner {
     const fallbackSearch = !restricted(this.store.overlay()) && usesDefaultSearch(cfg);
     // 服务器配了 Exa Key 时，没有搜索服务的账号用它走 Exa 搜索接口（search_web），不再连免 Key 的 Exa MCP
     const env = this.h.env;
-    const exaKey = fallbackSearch && defaultSearchMCPEnabled(env) ? (env.DEFAULT_EXA_API_KEY ?? "").trim() : "";
+    const exaEnabled = cfg.mcpServers.some(s => isDefaultSearchMCP(s) && s.enabled && !s.requiresApproval && s.url.startsWith("https://mcp.exa.ai/"));
+    const exaKey = fallbackSearch && exaEnabled && defaultSearchMCPEnabled(env) ? (env.DEFAULT_EXA_API_KEY ?? "").trim() : "";
     if (exaKey) {
       const i = list.findIndex((t) => t.name === "search_web");
       if (i >= 0) list[i] = defaultExaSearchTool(exaKey);
@@ -1024,17 +1057,10 @@ export class Runner {
         if (i >= 0) { list.splice(i, 1); names.delete("search_web"); }
       }
       const primary = tools.find((t) => defaults.has(t) && t.name === "Parallel__web_search");
-      const backup = exaKey ? list.find((t) => t.name === "search_web")
-        : tools.find((t) => defaults.has(t) && t.name === "Exa__web_search_exa");
-      if (primary && backup && !names.has(primary.name)) {
-        // Keep a separately approved fallback visible for explicit use only.
-        if (!backup.needsApproval?.({}) && !backup.sideEffect) {
-          if (exaKey) list.splice(list.indexOf(backup), 1);
-          else tools.splice(tools.indexOf(backup), 1);
-          tools[tools.indexOf(primary)] = preferredSearch(primary, backup);
-        }
-      }
+      const exa = exaKey ? list.find(t => t.name === "search_web")
+        : tools.find(t => defaults.has(t) && t.name === "Exa__web_search_exa");
       for (const t of tools) if (!names.has(t.name)) { list.push(t); names.add(t.name); }
+      if (primary && exa) prioritizeParallel(list, primary, exa);
     }
     if (sessions !== this.mcpSessions) throw new Error("配置已变更，请重试");
     this.toolCache.set(convId, { tools: list, at: Date.now() });

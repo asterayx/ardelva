@@ -104,6 +104,11 @@ function allowed(host: string): boolean {
 export function privateHostReason(hostname: string): string | null {
   const host = hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
   if (allowed(host)) return null;
+  return intrinsicHostReason(host);
+}
+
+export function intrinsicHostReason(hostname: string): string | null {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
   const v4 = ipv4(host);
   if (v4 !== null) return privateV4(v4) ? "内网或本机地址" : null;
   const v6 = ipv6Groups(host);

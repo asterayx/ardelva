@@ -459,7 +459,7 @@ function ConfigTab({ info }: { info: OrgInfo }) {
   }, [info.id, state, load, setData]);
   return (
     <>
-      <p className="hint">{info.managedServices === false ? t("这里的模型仅用于本组织的团队助理。个人服务、密钥和用量独立，团队助理不会使用个人密钥。") : t("这里配置的模型服务商、外部服务、工具和 MCP 会出现在每个成员的设置里：成员可以选用，不能修改，也看不到 Key。打勾的是组织的默认。")}</p>
+      <p className="hint">{info.managedServices === false ? t("每项能力仅在首选方未配置时使用另一方，调用失败不会自动切换。向量化和后台任务始终使用组织配置。") : t("这里配置的模型服务商、外部服务、工具和 MCP 会出现在每个成员的设置里：成员可以选用，不能修改，也看不到 Key。打勾的是组织的默认。")}</p>
       {status}
       {state && <OrgConfigSections orgId={info.id} state={state} apply={apply} />}
     </>
@@ -491,6 +491,8 @@ function OrgShares({ info }: { info: OrgInfo }) {
 function PoliciesTab({ info, onChanged }: { info: OrgInfo; onChanged: (i: OrgInfo) => void }) {
   const [renaming, setRenaming] = useState(false);
   const { error, act } = useAct();
+  const locked = info.managedServices !== false && info.policies.membersOwnProviders === "off";
+  const allowed = !locked && info.policies.teamPersonalApi !== "off";
   const set = (p: Partial<OrgInfo["policies"]>) => act(async () => onChanged(await Orgs.setPolicies(info.id, p)));
   return (
     <div className="section">
@@ -506,6 +508,26 @@ function PoliciesTab({ info, onChanged }: { info: OrgInfo; onChanged: (i: OrgInf
           </div>
           <Toggle checked={info.policies.membersOwnProviders === "on"} onChange={(v) => set({ membersOwnProviders: v ? "on" : "off" })} />
         </div>}
+        <div className="row" style={{ alignItems: "center" }}>
+          <div className="row-main">
+            <div className="row-title">{t("允许组织库使用个人 API")}</div>
+            <div className="hint">{t("使用个人 API 时，组织资料可能发送到成员选择的服务商，费用由成员承担。关闭后仅使用组织 API。")}</div>
+          </div>
+          <Toggle label={t("允许组织库使用个人 API")} disabled={locked} checked={allowed}
+            onChange={v=>set({teamPersonalApi:v?"on":"off"})}/>
+        </div>
+        <div className="row">
+          <div className="row-main">
+            <div className="row-title">{t("组织库 API 优先级")}</div>
+            <div className="hint">{t("每项能力仅在首选方未配置时使用另一方，调用失败不会自动切换。向量化和后台任务始终使用组织配置。")}</div>
+          </div>
+          <select className="select" aria-label={t("组织库 API 优先级")} disabled={!allowed}
+            value={allowed ? info.policies.teamApiPriority ?? "personal" : "organization"}
+            onChange={e=>set({teamApiPriority:e.target.value==="personal"?"personal":"organization"})}>
+            <option value="personal">{t("个人优先")}</option>
+            <option value="organization">{t("组织优先")}</option>
+          </select>
+        </div>
         <div className="row" style={{ alignItems: "center" }}>
           <div className="row-main">
             <div className="row-title">{t("普通成员可以邀请别人")}</div>

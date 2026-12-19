@@ -73,6 +73,11 @@ const llm = http.createServer((req, res) => {
       res.writeHead(200, { "content-type": "application/json" });
       return res.end(JSON.stringify({ data: [{ id: "alpha" }, { id: "alpha" }, { id: "<html>" }, { id: "beta" }] }));
     }
+    if (req.url === "/v1/audio/speech") {
+      assert.equal(req.headers.authorization,"Bearer managed-voice");
+      res.writeHead(200,{"content-type":"audio/mpeg"});
+      return res.end("managed audio");
+    }
     llmAuth.push(req.headers.authorization ?? "");
     const j = JSON.parse(body || "{}");
     if (!j.stream) {
@@ -152,7 +157,7 @@ const provider = (id, name) => ({ id, name, format: "openai", baseURL: `http://1
 
 async function startServer(vars) {
   const cwd = testWorkspace([
-    `AUTH_TOKENS={"${TOKEN}":"tester","cold-config":"cold","cold-run":"first"}`, "MASTER_KEY=local-master-key", "DEFAULT_SEARCH_MCP=off", "ALLOW_PRIVATE_HOSTS=127.0.0.1",
+    `AUTH_TOKENS={"${TOKEN}":"tester","cold-config":"cold","cold-run":"first"}`, "MASTER_KEY=local-master-key", "DEFAULT_SEARCH_MCP=off", "ALLOW_PRIVATE_HOSTS=127.0.0.1", `ORG_INTERNAL_AI_URLS=http://127.0.0.1:${LLM_PORT}/v1`,
     `OIDC_ISSUER=${ISSUER}`, `OIDC_CLIENT_ID=${CLIENT_ID}`, `OIDC_CLIENT_SECRET=${CLIENT_SECRET}`, ...vars,
   ].join("\n") + "\n");
   const dev = spawn("npx", ["vite", "--port", String(WORKER_PORT), "--host", "127.0.0.1", "--strictPort"], { cwd, stdio: ["ignore", "pipe", "pipe"], detached: true });
@@ -272,6 +277,13 @@ async function cloudRound() {
   // 组织配置：只有管理员能看、能改；成员能用，看不到 Key
   assert.equal((await bob.no("GET", `${O}/config`)).status, 403);
   const PID = uuid();
+  for (const [coll,item] of [
+    ["providers",{...provider(PID,"external"),baseURL:"https://api.mistral.ai/v1"}],
+    ...["openaiEmbedding","rerankAPI","openaiTranscription","deepgram"].map(kind =>
+      ["services",{id:uuid(),kind,baseURL:"https://api.elevenlabs.io/v1"}]),
+  ]) {
+    assert.equal((await alice.no("POST", O+"/config/ops",{baseRev:0,ops:[{op:"put",coll,item}]})).status,403);
+  }
   r = await alice.ok("POST", `${O}/config/ops`, { baseRev: 0, ops: [{ op: "put", coll: "providers", item: provider(PID, "Acme 模型") }, { op: "select", providerID: PID }], secrets: { [`provider.${PID}`]: "org-secret-key" } });
   assert.deepEqual(r.secretKeys, [`provider.${PID}`]);
   assert.equal(r.config.selectedProviderID, PID);
@@ -449,7 +461,16 @@ async function selfhostRound() {
   // 组织配置一个模型：新成员登录后直接用它，个人默认的外部服务不出现
   const PID = uuid();
   await tester.ok("POST", `${O}/config/ops`, { baseRev: 0, ops: [{ op: "put", coll: "providers", item: provider(PID, "内部模型") }, { op: "select", providerID: PID }], secrets: { [`provider.${PID}`]: "internal-key" } });
-  const cold = await tokenUser("cold", "cold-config").ok("GET", "/config");
+  const voice = uuid();
+  await tester.ok("POST", O+"/config/ops", {baseRev:1,ops:[
+    {op:"put",coll:"services",item:{kind:"openaiTTS",id:voice,name:"Managed voice",model:"tts",baseURL:provider(PID,"").baseURL,extraHeaders:""}},
+    {op:"active",category:"tts",serviceID:voice}
+  ],secrets:{["service."+voice]:"managed-voice"}});
+  const member=tokenUser("cold", "cold-config");
+  const cold = await member.ok("GET", "/config");
+  assert.ok(cold.config.services.some(s=>s.id===voice && s.managedBy?.id===info.id));
+  assert.ok(!JSON.stringify(cold).includes("managed-voice"));
+  assert.equal(await member.ok("POST","/tts",{serviceId:voice,text:"个人库朗读"}),"managed audio");
   assert.equal(cold.org.restricted, true);
   assert.deepEqual(cold.config.providers.map(p => p.id), [PID]);
   const first = tokenUser("first", "cold-run");
@@ -520,10 +541,21 @@ async function separateRound() {
     await alice.ok("POST", path + "/access", { version: 1, subject: "*", role: "editor" });
     const chat = await alice.ok("POST", path + "/create", { kind: "chat", title: "chat" });
     const ask = path + "/ask/" + chat.id;
+    for (const kind of ["openaiTTS","appleTTS"]) {
+      const item={id:uuid(),kind,name:"voice"};
+      assert.equal((await alice.no("POST",O+"/config/ops",{baseRev:0,ops:[{op:"put",coll:"services",item}]})).status,403);
+    }
+    await bob.ok("POST",ask,{text:"personal by default"});
+    assert.equal(llmAuth.pop(),"Bearer personal");
+    await alice.ok("PUT", O+"/policies",{teamApiPriority:"organization"});
+    await bob.ok("POST",ask,{text:"organization not configured"});
+    assert.equal(llmAuth.pop(),"Bearer personal");
+    await alice.ok("PUT", O+"/policies",{teamPersonalApi:"off"});
     assert.equal((await bob.no("POST", ask, { text: "no fallback" })).status, 409);
     assert.equal(llmAuth.length, 0);
-    const cfg = await alice.ok("POST", O + "/config/ops", { baseRev: 0, ...setProvider(key) });
-    const params = { ...query, baseRev: cfg.rev };
+    await alice.ok("POST", O + "/config/ops", { baseRev: (await alice.ok("GET",O+"/config")).rev, ...setProvider(key) });
+    if(key==="company-a") await alice.ok("PUT",O+"/policies",{teamPersonalApi:"on"});
+    const params = { ...query, baseRev: (await alice.ok("GET",O+"/config")).rev };
     assert.equal((await bob.no("POST", O + "/config/models", params)).status, 403);
     assert.equal((await alice.no("POST", O + "/config/models", { ...params, baseRev: -1 })).status, 409);
     assert.deepEqual((await alice.ok("POST", O + "/config/models", params)).models, ["alpha", "beta"]);

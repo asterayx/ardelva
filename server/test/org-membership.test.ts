@@ -14,7 +14,7 @@ function fixture() {
   const source = {
     read: async (): Promise<unknown> => ({ entry }),
     key: async (request: unknown) => {
-      assert.deepEqual(request, { userId: "member", key: "provider.A", rev: 7 });
+      assert.deepEqual(request, { userId: "member", key: "provider.A", rev: 7, managedPersonal: true });
       return Response.json({ value: "secret" });
     },
   };
@@ -24,7 +24,9 @@ function fixture() {
       async fetch(url: string, options: { body: string }) {
         switch (new URL(url).pathname) {
           case "/internal/me": return Response.json({ orgs: [summary], invites: [], canCreate: false });
-          case "/internal/overlay": return Response.json(await source.read());
+          case "/internal/overlay":
+            assert.deepEqual(JSON.parse(options.body), {userId:"member", managedPersonal:true});
+            return Response.json(await source.read());
           case "/internal/secrets": return source.key(JSON.parse(options.body));
           default: throw new Error("Unexpected request");
         }

@@ -32,7 +32,7 @@ export class Membership {
     const original = org.sourceKeys?.[key] ?? key;
     try {
       const result = await call<{ value: string }>(orgStub(this.env, id), "/internal/secrets",
-        { userId: this.userId(), key: original, rev: org.configRev, ...(isDemoVisitor(this.env,this.userId()) ? {demoReader:true} : {}) });
+        { userId: this.userId(), key: original, rev: org.configRev, managedPersonal:true, ...(isDemoVisitor(this.env,this.userId()) ? {demoReader:true} : {}) });
       if (typeof result.value !== "string" || this.store.overlay() !== overlay) {
         throw new InternalError("组织配置已更新，请刷新后重试", 409);
       }
@@ -86,7 +86,7 @@ export class Membership {
           : [...new Set([...(prior?.orgs.map(o => o.id) ?? []), ...dirty])];
         const entries = await Promise.all(ids.map(async id => {
           if (!full && !dirty.has(id)) return prior?.orgs.find(o => o.id === id);
-          const { entry } = await call<{ entry: OrgOverlayEntry | null }>(orgStub(this.env, id), "/internal/overlay", { userId: this.userId(), ...(demo ? {demoReader:true} : {}) });
+          const { entry } = await call<{ entry: OrgOverlayEntry | null }>(orgStub(this.env, id), "/internal/overlay", { userId: this.userId(), managedPersonal:true, ...(demo ? {demoReader:true} : {}) });
           if (entry !== null && (entry?.id !== id || typeof entry.ownProviders !== "boolean" || !Array.isArray(entry.secretKeys))) {
             throw new Error("Invalid organization policy response");
           }

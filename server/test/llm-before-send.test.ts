@@ -36,3 +36,17 @@ test("a verified endpoint cannot redirect the body to another provider", async t
   await assert.rejects(fetchWithRetry("https://example.org", {method:"POST",body:"test"}, undefined, 4, async()=>{}), /307/);
   assert.equal(fetch.mock.callCount(), 1);
 });
+
+test("retries start with fresh headers and cannot reuse a removed key", async t => {
+  const sent: (string | null)[] = [];
+  t.mock.method(globalThis,"fetch",async (_url: string, init: RequestInit) => {
+    sent.push(new Headers(init.headers).get("authorization"));
+    return sent.length === 1
+      ? new Response("busy", {status:429,headers:{"retry-after":"0.001"}})
+      : Response.json({});
+  });
+  await fetchWithRetry("https://example.org", {}, undefined, 2, async headers => {
+    if (!sent.length) headers.set("authorization","Bearer first");
+  });
+  assert.deepEqual(sent, ["Bearer first", null]);
+});

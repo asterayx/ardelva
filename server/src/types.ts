@@ -41,6 +41,7 @@ export interface Env {
   ALLOW_PRIVATE_HOSTS?: string;
   /// 可选：新账号默认的模型服务地址（OpenAI 兼容，含 /v1）和模型名。不设置时新账号不带模型服务商
   DEFAULT_LLM_BASE_URL?: string;
+  ORG_INTERNAL_AI_URLS?: string;
   DEFAULT_LLM_MODEL?: string;
   /// 可选：登录会话多少天没用过就失效，默认 90；0 表示不过期
   SESSION_IDLE_DAYS?: string;

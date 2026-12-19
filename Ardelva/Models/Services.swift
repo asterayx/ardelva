@@ -144,6 +144,7 @@ struct ServiceConfig: Codable, Identifiable, Hashable {
     var realtime: Bool?
     /// 实时接口多少秒出一段灰字（2–5）；nil 用服务器的默认（2 秒）
     var realtimeChunkSec: Int?
+    var credentialOwner: String?
 
     var keychainKey: String { "service.\(id.uuidString)" }
 

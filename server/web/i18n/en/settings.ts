@@ -1,5 +1,20 @@
 // English for the web UI: key = the Chinese source string, value = English. See web/lib/i18n.ts.
 export const settings: Record<string, string> = {
+  "请由部署管理员配置 ORG_INTERNAL_AI_URLS，指定组织内部接口。": "Ask your deployment administrator to set ORG_INTERNAL_AI_URLS for internal AI services.",
+  "组织提供的朗读服务仅供成员在个人库使用。": "Members can use organization-provided read-aloud services only in their personal library.",
+  "已被组织策略停用": "Disabled by organization policy",
+  "测试已保存的服务": "Test saved service",
+  "输入地址或地名": "Enter an address or place",
+  "输入要提取的网址": "Enter a URL to extract",
+  "恢复自动选择": "Restore automatic selection",
+  "自动选择（Parallel 优先于 Exa）": "Automatic (Parallel before Exa)",
+  "个人库快速连接": "Quick setup for personal library",
+  "两个预设共用第一项的密钥，删除第一项会停用共享密钥。已有选择默认保留，未配置的功能会启用。": "Both presets use the first entry’s key. Removing it disables the shared key. Existing choices are kept by default. Unconfigured features will be enabled.",
+  "启用检索会向该服务商发送历史记忆、知识库片段和查询，可能产生重建费用。": "Enabling retrieval sends existing memories, document excerpts and queries to this provider. Reindexing may incur charges.",
+
+  "语音识别会发送录音，朗读会发送待朗读的文字。": "Transcription sends recordings. Speech synthesis sends the text to read aloud.",
+  "替换已有功能选择": "Replace existing selections",
+  "同意向该服务商发送所需数据并承担 API 费用": "I agree to send the required data to this provider and pay API charges",
   "默认品牌模板": "Default brand template",
   "自动（按文档归属）": "Automatic (by document owner)",
   "个人品牌": "Personal brand",

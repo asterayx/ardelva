@@ -1,3 +1,4 @@
+import { internalBases, orgAllows, orgRuntimeConfig } from "./libraryPolicy";
 import { CompanySkillRepository } from "./companySkills";
 import { shouldPromoteDefaultOwner } from "./defaultOwner";
 import { publicMessage } from "../limits";
@@ -108,7 +109,7 @@ export class Org extends DurableObject<Env> {
         applyDemoNames(this.sql, this.demoPeople);
         if (env.DEFAULT_SEARCH_MCP === "on" && !this.kv("demo.parallel.v1")) {
           this.ctx.storage.transactionSync(() => {
-            const before = this.config();
+            const before = this.storedConfig();
             const next = enableDemoSearch(before);
             if (next !== before) {
               this.setKV("config", JSON.stringify(next));
@@ -147,12 +148,19 @@ export class Org extends DurableObject<Env> {
     return {
       // 私有化部署的默认组织：默认只能用组织配置的服务（数据只发到组织指定的服务）
       membersOwnProviders: p.membersOwnProviders ?? (this.isDefault ? "off" : "on"),
+      teamPersonalApi: p.teamPersonalApi ?? "on",
+      teamApiPriority: p.teamApiPriority ?? "personal",
       invite: p.invite ?? "members",
       publicLinks: p.publicLinks ?? "off",
     };
   }
 
-  private config(): OrgConfig {
+  private config(managedPersonal = false): OrgConfig {
+    return orgRuntimeConfig(this.env, this.storedConfig(), managedPersonal && managedServices(this.env));
+  }
+
+  // Retain blocked legacy entries for explicit removal and key cleanup.
+  private storedConfig(): OrgConfig {
     return { ...emptyOrgConfig(), ...JSON.parse(this.kv("config") ?? "{}") };
   }
 
@@ -550,8 +558,10 @@ export class Org extends DurableObject<Env> {
         const policy = this.policies();
         const entry: OrgOverlayEntry = {
           id: this.id, name: this.name, role: me.role,
+          teamPersonalApi: demo || (managedServices(this.env) && policy.membersOwnProviders === "off") ? "off" : policy.teamPersonalApi,
+          teamApiPriority: policy.teamApiPriority,
           ownProviders: demo ? true : policy.membersOwnProviders === "on", invitePolicy: demo ? "admins" : policy.invite,
-          config: demo ? {...this.config(),mcpServers:[],customTools:[]} : this.config(), configRev: Number(this.kv("configRev") ?? 0),
+          config: demo ? {...this.config(),mcpServers:[],customTools:[]} : this.config(b.managedPersonal === true), configRev: Number(this.kv("configRev") ?? 0),
           secretKeys: this.sql.exec<{ key: string }>("SELECT key FROM secrets ORDER BY key").toArray().map((r) => r.key),
         };
         if (demo) entry.secretKeys = entry.secretKeys.filter(k => /^(provider|service)\./.test(k));
@@ -573,6 +583,9 @@ export class Org extends DurableObject<Env> {
         };
         checkAccess();
         if (typeof b.key !== "string" || !SECRET_KEY.test(b.key)) return fail("组织密钥无效");
+        const allowed = this.config(b.managedPersonal === true && !this.demoMember(b));
+        if (!collections.some(c => allowed[c].some(item => secretPrefix[c]+"."+item.id === b.key)))
+          return fail("组织服务不可用",403);
         const value = await this.readSecret(b.key);
         checkAccess(); // 解密等待期间可能移除成员或轮换密钥。
         return json({ value });
@@ -754,7 +767,7 @@ export class Org extends DurableObject<Env> {
         }
         if (this.env.ORG_SINGLE==="on" && req.headers.get("x-space-ai")==="1" && m==="POST" &&
             (seg[2]==="retrieve" || seg[2]==="verify")) {
-          const b=body<{text:string;scope:string;rooms?:string[];sources?:Passage[];historySources?:Passage[];previousQuestion?:string;configRev:number}>();
+          const b=body<{text:string;scope:string;rooms?:string[];sources?:Passage[];personalRerank?:boolean;historySources?:Passage[];previousQuestion?:string;configRev:number}>();
           if(typeof b.text!=="string"||!b.text.trim()||b.text.length>500)return fail("问题需要 1 至 500 个字");
           const allowed=()=>{
             const current=viewer ? me : this.member(actor);
@@ -785,6 +798,8 @@ export class Org extends DurableObject<Env> {
           const denied=this.spaces.hidden(actor,admin);
           const {docs,partial,complete}=this.ctx.storage.transactionSync(()=>candidates(this.sql,rooms,search,denied));
           const config=this.asUserConfig(this.config());
+          if (b.personalRerank && this.policies().teamPersonalApi === "on")
+            config.services=config.services.filter(s=>s.kind!=="rerankAPI");
           const embed=retrievalService(config,"embedding");
           const mode=this.env.MRAG_SHARD_MODE;
           let provider;
@@ -870,7 +885,7 @@ export class Org extends DurableObject<Env> {
         }
         if (m === "GET" && seg.length===4 && seg[2] === "detail" && result && typeof result==="object") {
           const speech = activeService(this.asUserConfig(this.config()), "speech");
-          return spaceJSON({...result, canDictate:!viewer && (speech?.kind==="openaiTranscription" || speech?.kind==="deepgram")});
+          return spaceJSON({...result, canDictate:!viewer && ((this.policies().teamPersonalApi==="on" && req.headers.has("x-personal-speech")) || speech?.kind==="openaiTranscription" || speech?.kind==="deepgram")});
         }
         if (result instanceof FileUpload)
           return spaceJSON(await this.spaceFiles.upload(result, file =>
@@ -1107,8 +1122,13 @@ export class Org extends DurableObject<Env> {
 
     // 组织配置：模型服务商、外部服务、工具、MCP（和个人配置一样的编辑方式；密钥只写不读）
     if (seg[0] === "config") {
+      const managedPersonal = managedServices(this.env);
       const state = () => ({
-        config: publicConfig(this.asUserConfig(this.config())),
+        managedPersonal,
+        internalAI: internalBases(this.env),
+        blocked: (["providers","services"] as const).flatMap(coll =>
+          this.storedConfig()[coll].filter(x => !orgAllows(this.env,coll,x,managedPersonal)).map(x => coll+"."+x.id)),
+        config: publicConfig(this.asUserConfig(this.storedConfig())),
         rev: Number(this.kv("configRev") ?? 0),
         secretKeys: this.sql.exec<{ key: string }>("SELECT key FROM secrets ORDER BY key").toArray().map((r) => r.key),
       });
@@ -1141,7 +1161,11 @@ export class Org extends DurableObject<Env> {
         if (b.ops != null && (!Array.isArray(b.ops) || b.ops.some(o => o?.op === "settings"))) return fail("未知的操作");
         if (b.secrets != null && (typeof b.secrets !== "object" || Array.isArray(b.secrets))) return fail("组织密钥无效");
         const ops = b.ops ?? [];
-        const before = this.config();
+        const before = this.storedConfig();
+        for (const op of ops) {
+          if (op?.op === "put" && op.item && !orgAllows(this.env, op.coll, op.item,managedPersonal))
+            return fail("组织库不允许使用此服务，请检查部署限制和服务类型", 403);
+        }
         const r = applyOps(this.asUserConfig(before), ops);
         if (r.errors.length) return fail(r.errors.join("；"));
         const next: OrgConfig = {
@@ -1149,7 +1173,11 @@ export class Org extends DurableObject<Env> {
           customTools: r.config.customTools.map(strip), mcpServers: r.config.mcpServers.map(strip),
           selectedProviderID: r.config.selectedProviderID ?? null, activeServiceIDs: r.config.activeServiceIDs,
         };
-        const validKeys = new Set(collections.flatMap(c => next[c].map(item => secretPrefix[c] + "." + item.id)));
+        const runtime = orgRuntimeConfig(this.env, next, managedPersonal);
+        if (ops.some(op => (op.op === "select" && op.providerID && !runtime.providers.some(p => p.id === op.providerID))
+          || (op.op === "active" && op.serviceID && !runtime.services.some(s => s.id === op.serviceID))))
+          return fail("组织库不允许使用此服务，请检查部署限制和服务类型", 403);
+        const validKeys = new Set(collections.flatMap(c => runtime[c].map(item => secretPrefix[c] + "." + item.id)));
         const changes = Object.entries(b.secrets ?? {});
         if (changes.some(([key, value]) => !SECRET_KEY.test(key) || typeof value !== "string" || (value && !validKeys.has(key)))) return fail("组织密钥无效");
         const sealed = await Promise.all(changes.map(async ([key, value]) =>
@@ -1189,13 +1217,21 @@ export class Org extends DurableObject<Env> {
       needAdmin();
       const b = body<Partial<OrgPolicies>>();
       const cur = this.policies();
+      if ((b.teamPersonalApi !== undefined && !["on","off"].includes(b.teamPersonalApi)) ||
+          (b.teamApiPriority !== undefined && !["personal","organization"].includes(b.teamApiPriority)))
+        return fail("无效请求",400);
       const next: OrgPolicies = {
+        teamPersonalApi: b.teamPersonalApi ?? cur.teamPersonalApi,
+        teamApiPriority: b.teamApiPriority ?? cur.teamApiPriority,
         membersOwnProviders: b.membersOwnProviders === "off" || b.membersOwnProviders === "on" ? b.membersOwnProviders : cur.membersOwnProviders,
         publicLinks: b.publicLinks === "on" || b.publicLinks === "off" ? b.publicLinks : cur.publicLinks,
         invite: b.invite === "admins" || b.invite === "members" ? b.invite : cur.invite,
       };
       this.ctx.storage.transactionSync(() => {
         this.setKV("policies", JSON.stringify(next));
+        if (next.teamPersonalApi !== cur.teamPersonalApi || next.teamApiPriority !== cur.teamApiPriority ||
+            (managedServices(this.env) && next.membersOwnProviders !== cur.membersOwnProviders))
+          this.setKV("configRev", String(Number(this.kv("configRev") ?? 0) + 1));
         const changes = (Object.keys(next) as (keyof OrgPolicies)[]).filter((k) => next[k] !== cur[k]).map((k) => `${k}: ${cur[k]} → ${next[k]}`);
         if (changes.length) {
           this.audit(actor, "policy.change", null, changes.join("；"));

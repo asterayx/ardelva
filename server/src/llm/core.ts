@@ -39,6 +39,7 @@ export interface CompleteOptions {
   messages: ChatMessage[];
   tools: LLMToolSpec[];
   attachments?: AttachmentCache;
+  cacheKey?: string;
   budgetTurn?: RunRecord["budgetTurn"];
   /** Validated transcripts scoped to this conversation, keyed by attachment fileKey. */
   pageCache?: { get(key: string): string | undefined; set(key: string, text: string): void };
@@ -48,7 +49,7 @@ export interface CompleteOptions {
   onToolProgress?: (name: string, chars: number) => void;
   signal?: AbortSignal;
   /** Reauthorize this request after any backoff and before each transport attempt. */
-  beforeSend?: () => Promise<void>;
+  beforeSend?: (headers: Headers) => Promise<void>;
   /// 不要流式（例如记忆整理），即使服务商开了流式
   noStream?: boolean;
   /// 这次请求的思考强度（见 effort.ts）。不传时用服务商里固定的值（auto 不传）；null 表示不传
@@ -122,8 +123,11 @@ export async function fetchWithRetry(url: string, init: RequestInit, signal?: Ab
   for (let i = 0; i < attempts; i++) {
     if (signal?.aborted) throw signal.reason ?? new Error("aborted");
     // A policy failure must not be interpreted as a retryable transport error.
+    let request = init;
     if (beforeSend) {
-      await beforeSend();
+      const headers = new Headers(init.headers);
+      await beforeSend(headers);
+      request = { ...init, headers };
       signal?.throwIfAborted();
     }
     try {
@@ -132,7 +136,7 @@ export async function fetchWithRetry(url: string, init: RequestInit, signal?: Ab
       const timer = setTimeout(() => ctl.abort(new LLMError(`模型服务 ${Math.round(HEADER_TIMEOUT / 1000)} 秒没有响应`, 0, true)), HEADER_TIMEOUT);
       let resp: Response;
       try {
-        resp = await safeFetch(url, { ...init, ...(beforeSend ? { redirect: "manual" } : {}), signal: signal ? AbortSignal.any([signal, ctl.signal]) : ctl.signal });
+        resp = await safeFetch(url, { ...request, ...(beforeSend ? { redirect: "manual" } : {}), signal: signal ? AbortSignal.any([signal, ctl.signal]) : ctl.signal });
       } catch (e) {
         throw ctl.signal.aborted && !signal?.aborted ? ctl.signal.reason : e;
       } finally {

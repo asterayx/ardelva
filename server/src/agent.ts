@@ -1,3 +1,10 @@
+import { serviceCategory } from "./protocol";
+import { geocode, isServerMaps, placeLine } from "./tools/maps";
+import { linkedCredential } from "./personalConnections";
+import { teamServices } from "./org/teamServices";
+import { RerankClient } from "./memory/retrieval";
+import { exactHits, identifiers } from "./rag/lexical";
+import { orgAllows, orgRuntimeConfig } from "./org/libraryPolicy";
 import { uploadIndexText } from "./attach/indexText";
 import { CompanySkills } from "./skills/company";
 import { compareEvidence, comparisonRequest } from "./rag/compare";
@@ -52,7 +59,7 @@ import opusModule from "@evan/opus/wasm/opus.wasm";
 import { opusFactory } from "./opus";
 import { relaySpeech, speechChunkMs, speechMaxUtteranceBytes, speechRealtimeMode, type SocketLike } from "./speech-stream";
 import { assertPublicURL, safeFetch } from "./netguard";
-import { readWebPage } from "./tools/web";
+import { extractPage, readWebPage } from "./tools/web";
 import { defaultSandboxGetter } from "./tools/sandbox";
 import { pickDevice } from "./devicetools";
 import { noteSettings } from "./notes/template";
@@ -463,7 +470,12 @@ export class UserAgent extends DurableObject<Env> {
 
   private async secret(key: string): Promise<string> {
     const managed = await this.membership.secret(key);
-    return managed ?? this.box.open(this.store.secretRaw(key));
+    if (managed != null) return managed;
+    const raw = this.store.secretRaw(key);
+    if (raw) return this.box.open(raw);
+    if (restricted(this.store.overlay())) return "";
+    const owner = linkedCredential(this.store.personalConfig(),key);
+    return owner ? this.box.open(this.store.secretRaw(owner)) : "";
   }
 
   // MARK: 组织
@@ -526,6 +538,27 @@ export class UserAgent extends DurableObject<Env> {
     return fail("接口不存在", 404);
   }
 
+  private teamRoutes(entry: OrgOverlayEntry) {
+    const personal = !this.demoVisitor && entry.teamPersonalApi==="on" && !restricted(this.store.overlay())
+      ? this.store.personalConfig() : undefined;
+    const routes = teamServices(entry,personal && {...personal,...orgRuntimeConfig(this.env,personal)});
+    const rev = this.store.configRev();
+    const current = () => {
+      if (personal && (rev!==this.store.configRev() || restricted(this.store.overlay())))
+        throw new AssistError("组织配置已更新，请刷新后重试",409);
+    };
+    const secret = async (key:string, own:boolean) => {
+      if (!own) return (await call<{value:string}>(orgStub(this.env,entry.id),"/internal/secrets",
+        {userId:this.userId,key,rev:entry.configRev,demoReader:this.demoVisitor})).value;
+      current();
+      if (!personal) throw new InternalError("组织密钥无效",403);
+      const raw=this.store.secretRaw(key);
+      const linked=!raw && linkedCredential(personal,key);
+      return this.box.open(linked ? this.store.secretRaw(linked) : raw);
+    };
+    return {...routes,secret,current,rev};
+  }
+
   /// /api/o/<组织ID>/…：转给那个组织的 Org（由它检查成员资格和权限）
   private async orgProxy(req: Request, orgId: string, url: URL): Promise<Response> {
     if (!orgsEnabled(this.env) || !ORG_ID.test(orgId)) return fail("组织不存在", 404);
@@ -549,6 +582,7 @@ export class UserAgent extends DurableObject<Env> {
         const prefix = coll === "providers" ? "provider." : coll === "services" ? "service." : "mcp.";
         for (const item of current[coll]) {
           if (!b.services.includes(coll+":"+item.id) || item.managedBy) continue;
+          if (!orgAllows(this.env, coll, item, managedServices(this.env))) return fail("组织库不允许使用此服务，请检查部署限制和服务类型",403);
           const id = crypto.randomUUID().toUpperCase();
           ops.push({op:"put",coll,item:{...item,id,extraHeaders:"",headers:""}});
           if (coll==="providers" && item.id===current.selectedProviderID) ops.push({op:"select",providerID:id});
@@ -596,14 +630,18 @@ export class UserAgent extends DurableObject<Env> {
         method: "POST", headers, body: JSON.stringify({ snapshots }),
       });
     }
-    // Only vocabulary is combined. The provider, secrets and usage belong to this organization.
+    if (req.method==="GET" && url.pathname.includes("/detail/") && !this.demoVisitor && !restricted(this.store.overlay())) {
+      const speech=activeService(this.store.personalConfig(),"speech");
+      if (speech && ["openaiTranscription","deepgram"].includes(speech.kind) && orgAllows(this.env,"services",speech))
+        headers.set("x-personal-speech","1");
+    }
     const voice = /^\/api\/o\/[^/]+\/spaces\/([0-9a-f-]+)\/(transcribe|tidy)\/([0-9a-f-]+)$/.exec(url.pathname);
     if (voice && req.method === "POST" && body) {
       const stub = orgStub(this.env, orgId);
       const { entry } = await call<{ entry: OrgOverlayEntry | null }>(stub, "/internal/overlay", { userId: this.userId, demoReader:this.demoVisitor });
       if (!entry || entry.id !== orgId) return fail("不是组织成员", 403);
       const rev = entry.configRev;
-      const config = { ...emptyConfig(), ...entry.config };
+      const routes=this.teamRoutes(entry);
       headers.set("content-type", "application/json");
       headers.set("x-space-ai", "1");
       const authorize = (wordRev?:number) => stub.fetch(`https://do/api/o/${orgId}/spaces/${voice[1]}/dictation/${voice[3]}`, {
@@ -613,11 +651,10 @@ export class UserAgent extends DurableObject<Env> {
       if (!allowed.ok) return allowed;
       const words=await allowed.json<Vocabulary>();
       const {hints,fixes}=dictationVocabulary(words,this.memory.speechHints(100),this.memory.speechFixes());
-      const speech = activeService(config, "speech");
+      const speech = routes.speech?.item;
       if (!speech || !["openaiTranscription", "deepgram"].includes(speech.kind))
-        return fail("请先配置组织语音识别服务", 409);
-      const provider = config.providers.find(p => p.model && p.id === config.selectedProviderID)
-        ?? config.providers.find(p => p.model);
+        return fail("当前组织策略下没有可用的语音识别服务", 409);
+      const provider = routes.llm?.item;
       const recognize = voice[2] === "transcribe";
       const raw = recognize ? null : await new Response(body).json<{text?:string}>().catch(()=>null);
       if (recognize && (!body.byteLength || !type?.startsWith("audio/"))) return fail("录音是空的",400);
@@ -625,17 +662,23 @@ export class UserAgent extends DurableObject<Env> {
       // An ASR-only deployment still supports dictation without a cleanup model.
       const result = (text:string) => Response.json({text},{headers:{"Cache-Control":"private, no-store"}});
       if (!recognize && !provider) return result(raw!.text!);
+      const personal = recognize ? routes.speech!.personal : routes.llm!.personal;
       const model = recognize ? (speech.model || speech.name) : provider!.model;
       const deps: AssistDeps = {
-        config: () => config,
+        beforeSend:async()=>{
+          const check=await authorize(words.rev);
+          if(!check.ok) throw new AssistError("资料或权限已更改，请刷新后重试",check.status);
+          routes.current();
+        },
+        config: () => recognize ? {...emptyConfig(),services:[speech]} : routes.modelConfig,
         secret: async key => {
-          if (key !== "service."+speech.id && !config.providers.some(p => key === "provider."+p.id))
+          if (key !== (recognize ? "service."+speech.id : "provider."+provider!.id))
             throw new InternalError("组织密钥无效",403);
-          return (await call<{value:string}>(stub,"/internal/secrets",{userId:this.userId,key,rev})).value;
+          return routes.secret(key,personal);
         },
         readBlob: async () => null, speechHints: () => hints, speechFixes: () => fixes, timeZone: () => "UTC", lang: () => this.lang,
       };
-      const ticket = this.env.ORG_SINGLE === "on" ? await call<{day:string}>(stub, "/internal/start-team", {
+      const ticket = !personal && this.env.ORG_SINGLE === "on" ? await call<{day:string}>(stub, "/internal/start-team", {
         userId:this.userId,model,rev,
       }) : null;
       const began = Date.now();
@@ -643,12 +686,13 @@ export class UserAgent extends DurableObject<Env> {
       try {
         const text = recognize
           ? await transcribe(deps, new Uint8Array(body), type!.split(";")[0], speech.id, req.signal)
-          : await withApiSink({record:c=>{
+          : await withApiSink(personal ? this.apiLog : {record:c=>{
               if(c.kind==="llm" && c.ok) {
                 this.usageQueue.enqueueTeam(orgId,c.inputTokens??0,c.outputTokens??0);
                 this.ctx.waitUntil(this.flushUsage());
               }
             }},()=>tidyDictation(deps,{text:raw!.text,providerId:provider!.id},req.signal));
+        routes.current();
         const checked = await authorize(words.rev);
         if (!checked.ok) return checked;
         ok = true;
@@ -699,7 +743,7 @@ export class UserAgent extends DurableObject<Env> {
       return Response.json({...page,canCompare,turns:page.turns.filter((_,i)=>visible[i]===true)},
         {headers:{"Cache-Control":"private, no-store"}});
     }
-    // 只有本服务构造内部身份标头。团队提问不进入个人 Agent、记忆、工具或私人模型。
+    // 只有本服务构造内部身份标头。团队提问不进入个人 Agent、记忆或工具。
     const ask = /^\/api\/o\/[^/]+\/spaces\/([0-9a-f-]+)\/(?:ask|analyze|synthesize|knowledge)\/([0-9a-f-]+)$/.exec(url.pathname);
     const knowledge=url.pathname.includes("/knowledge/");
     if(ask && knowledge && this.env.ORG_SINGLE!=="on")return fail("未启用企业检索",404);
@@ -715,34 +759,58 @@ export class UserAgent extends DurableObject<Env> {
       const query = knowledge ? await new Response(body).json<any>().catch(()=>null) : null;
       if (knowledge && (ask[1]!==ask[2] || typeof query?.text!=="string" || !query.text.trim() || query.text.length>500))
         return fail("问题或空间无效");
-      // Resolve only this organization's current config. An identical personal UUID
-      // or another organization's default must never become a credential fallback.
       const { entry } = await call<{ entry: OrgOverlayEntry | null }>(stub, "/internal/overlay", { userId: this.userId, demoReader:this.demoVisitor });
       if (!entry || entry.id !== orgId) return fail("不是组织成员", 403);
       headers.set("x-org-config-rev",String(entry.configRev));
-      const config = entry.config;
-      const providers = config.providers.filter(p => p.model);
-      const provider = providers.find(p => p.id === config.selectedProviderID) ?? providers[0];
-      if (!provider) return fail("请先配置组织模型", 409);
-      // 限定候选模型，通用补全逻辑的回退选择也必须留在当前组织。
+      const routes=this.teamRoutes(entry);
+      // Fetching a URL is an extraction request and consumes no model quota.
+      if (synthesis) {
+        const writing=await new Response(body).json<{mode?:string;url?:string}>();
+        if(writing?.mode==="writing" && writing.url!==undefined){
+          if(typeof writing.url!=="string"||writing.url.length>4096)return fail("请提供有效的网址");
+          let target:URL;
+          try{target=assertPublicURL(writing.url)}catch{return fail("请提供公开的 HTTP 或 HTTPS 网址")}
+          if(target.username||target.password)return fail("请移除网址中的登录信息");
+          const extract=routes.extract;
+          const signal=req.signal;
+          const verify=async()=>{
+            const fresh=await stub.fetch(endpoint(source),{method:"POST",headers,body,signal});
+            if (!fresh.ok) throw new AssistError("资料或权限已更改，请刷新后重试",fresh.status);
+            routes.current();
+          };
+          await verify();
+          const page=await readWebPage(target,{...emptyConfig(),services:extract?[extract.item]:[]},{
+            beforeSend:verify,
+            userId:[orgId,entry.configRev,this.userId,extract?.personal,routes.rev].join(":"),signal,
+            secret:async key=>{
+              if(!extract || "service."+extract.item.id!==key)throw new InternalError("组织密钥无效",403);
+              return routes.secret(key,extract.personal);
+            },
+          });
+          if(page.content.length>250000)return fail("网页过长，请按章节提供网址",413);
+          await verify();
+          return Response.json(page,{headers:{"Cache-Control":"private, no-store"}});
+        }
+      }
+      const provider=routes.llm?.item;
+      const personal=routes.llm?.personal;
+      if (!provider) return fail("当前组织策略下没有可用的模型", 409);
       const deps: AssistDeps = {
-        config: () => ({ ...emptyConfig(), providers, selectedProviderID: provider.id }),
+        config: () => routes.modelConfig,
         secret: async key => {
           if (key !== "provider." + provider.id) throw new InternalError("组织密钥无效", 403);
-          const result = await call<{ value: string }>(stub, "/internal/secrets",
-            { userId: this.userId, key, rev: entry.configRev, demoReader:this.demoVisitor });
-          return result.value;
+          return routes.secret(key,!!personal);
         },
         readBlob: async () => null, speechHints: () => [], speechFixes: () => [], timeZone: () => "UTC",
       };
-      const scopeKey = knowledge ? JSON.stringify([orgId,ask[1],entry.configRev,query.scope,
+      const scopeKey = knowledge ? JSON.stringify([orgId,ask[1],entry.configRev,personal,provider.id,personal || routes.rerank?.personal ? routes.rev : null,query.scope,
         query.scope==="custom" && Array.isArray(query.rooms) ? [...query.rooms].sort() : []]) : "";
       const history = knowledge ? new KnowledgeHistory(this.ctx.storage.sql) : undefined;
       const saved = knowledge && typeof query.previous === "string" ? history!.previous(orgId,ask[1],query.previous) : undefined;
       const prior = saved?.context;
       if (knowledge && query.previous && (!prior || prior.scope!==scopeKey))
-        return fail("对话已失效或范围已改变，请新建对话",409);
-      const ticket = this.env.ORG_SINGLE==="on" ? await call<{day:string}>(stub,"/internal/start-team",{
+        return fail("对话已失效，或服务配置、访问范围已变更。请新建对话，旧记录不会发送给新服务。",409);
+      const ticket = !personal && this.env.ORG_SINGLE==="on" ? await call<{day:string}>(stub,"/internal/start-team",{
         userId:this.userId,model:provider.model,rev:entry.configRev,demoReader:this.demoVisitor,
         ...(knowledge ? {room:ask[1],scope:query.scope,rooms:query.rooms} : {}),
       }) : null;
@@ -758,7 +826,7 @@ export class UserAgent extends DurableObject<Env> {
       let stream: ReturnType<typeof checkedAnswer> | undefined;
       try {
         const requestBody=knowledge?JSON.stringify({text:query.text,rooms:query.rooms,scope:query.scope,configRev:entry.configRev,
-          historySources:prior?.sources,previousQuestion:prior?.turns.at(-1)?.question}):body;
+          personalRerank:routes.rerank?.personal,historySources:prior?.sources,previousQuestion:prior?.turns.at(-1)?.question}):body;
         const input = prepared ?? await stub.fetch(endpoint("retrieve"), { method:"POST",headers,body:requestBody,signal });
         if(!input.ok)return input;
         const preparedPayload = await input.json<{sourceRevisions?:[string, number, number?][];mode?:string;text?:string;question:string;version:number;sources?:import("./org/knowledge").Passage[];methods?:string[];partial?:boolean}>();
@@ -767,19 +835,43 @@ export class UserAgent extends DurableObject<Env> {
         const sources = [...new Map([...(payload.sources??[]).map(({text,...ref})=>ref),...(prior?.sources??[])]
           .map(s=>[s.id,s])).values()];
         const verify = async () => {
+          routes.current();
           signal.throwIfAborted();
           if (!knowledge) {
             const fresh = await stub.fetch(endpoint(source), {method:"POST",headers,body,signal});
             if (!fresh.ok || JSON.stringify(await fresh.json())!==JSON.stringify(preparedPayload))
               throw new AssistError("资料或权限已更改，请刷新后重试",fresh.ok ? 409 : fresh.status);
+            routes.current();
             return;
           }
           const check=await stub.fetch(endpoint("verify"),{method:"POST",headers,body:JSON.stringify({
             text:query.text,scope:query.scope,rooms:query.rooms,configRev:entry.configRev,sources
           })});
           if (!check.ok) throw new AssistError("知识或权限已更改，请重新提问",check.status);
+          routes.current();
         };
         signal.throwIfAborted();
+        if (knowledge && routes.rerank?.personal && payload.sources && payload.sources.length>1) {
+          const batch=payload.sources;
+          const service=routes.rerank.item;
+          const key=await routes.secret("service."+service.id,true);
+          try {
+            const question=[query.text,prior?.turns.at(-1)?.question].filter(Boolean).join("\n");
+            const docs=batch.map(d=>d.title+"\n"+d.text);
+            const scores=await new RerankClient(service,key,routes.current).rerank(question,docs,batch.length,
+              AbortSignal.any([signal,AbortSignal.timeout(18000)]),verify);
+            const codes=identifiers(question);
+            const hits=docs.map(text=>exactHits(codes,text));
+            if (scores.length!==batch.length || new Set(scores.map(s=>s.index)).size!==batch.length || scores.some(s=>!batch[s.index] || !Number.isFinite(s.score)))
+              throw Error("重排结果不完整");
+            payload.sources=scores.sort((a,b)=>hits[b.index]-hits[a.index]||b.score-a.score).map(s=>batch[s.index]);
+            payload.methods?.push("重排");
+          } catch {
+            payload.partial=true;
+            payload.methods?.push("重排不可用");
+          }
+          await verify();
+        }
         if (emit) {
           emit({phase:"generating"});
           stream=checkedAnswer(signal,verify,delta=>emit({delta}));
@@ -787,29 +879,11 @@ export class UserAgent extends DurableObject<Env> {
         const writing = synthesis && payload.mode==="writing" ? await new Response(body).json<{
           url?:string;prompt?:string;attachments?:import("./types").Attachment[];
         }>() : undefined;
-        if(writing?.url!==undefined){
-          if(typeof writing.url!=="string"||writing.url.length>4096)return fail("请提供有效的网址");
-          let target:URL;
-          try{target=assertPublicURL(writing.url)}catch{return fail("请提供公开的 HTTP 或 HTTPS 网址")}
-          if(target.username||target.password)return fail("请移除网址中的登录信息");
-          const page=await readWebPage(target,{...emptyConfig(),...config},{
-            userId:orgId+":"+entry.configRev+":"+this.userId,signal,
-            secret:async key=>{
-              if(!config.services.some(s=>"service."+s.id===key))throw new InternalError("组织密钥无效",403);
-              return (await call<{value:string}>(stub,"/internal/secrets",{userId:this.userId,key,rev:entry.configRev})).value;
-            },
-          });
-          if(page.content.length>250000)return fail("网页过长，请按章节提供网址",413);
-          const check=await stub.fetch(endpoint(source),{method:"POST",headers,body});
-          if(!check.ok)return check;
-          answer=page.content;
-          return Response.json(page,{headers:{"Cache-Control":"private, no-store"}});
-        }
         if(writing && (typeof writing.prompt!=="string"||writing.prompt.length>250000||
           !Array.isArray(writing.attachments)||writing.attachments.length>1||
           writing.attachments.some(a=>a?.kind!=="image"||typeof a.fileKey!=="string"||!a.fileKey.startsWith("u/"+this.userId+"/"))))
           return fail("写作内容或附件无效");
-        answer = await withApiSink({ record: c => {
+        answer = await withApiSink(personal ? this.apiLog : { record: c => {
           if (c.kind !== "llm" || !c.ok) return;
           this.usageQueue.enqueueTeam(orgId, c.inputTokens ?? 0, c.outputTokens ?? 0);
           this.ctx.waitUntil(this.flushUsage());
@@ -827,6 +901,7 @@ export class UserAgent extends DurableObject<Env> {
             question:payload.question,
           } : payload),
         }, e=>{if("delta" in e)stream?.push(e.delta);},stream?.signal??signal));
+        routes.current();
         if (knowledge) {
           if(stream)await stream.finish();
           else await verify();
@@ -1591,6 +1666,8 @@ export class UserAgent extends DurableObject<Env> {
     const o = this.store.overlay();
     return {
       config: publicConfig(this.store.config()), rev: this.store.configRev(),
+      orgImportable: restricted(o) ? [] : (["providers","services","mcpServers"] as const).flatMap(coll =>
+        this.store.personalConfig()[coll].filter(item => orgAllows(this.env,coll,item,managedServices(this.env))).map(item=>coll+":"+item.id)),
       secretKeys: [...new Set([...(restricted(o) ? [] : this.store.secretKeys()), ...overlaySecretKeys(o)])].sort(),
       org: configOrgInfo(o),
     };
@@ -1695,13 +1772,36 @@ export class UserAgent extends DurableObject<Env> {
         return json({ ok: true });
       }
     }
+    if (path === "/config/service-test" && m === "POST") {
+      const { id, input, baseRev } = await req.json<{ id:string; input:string; baseRev:number }>();
+      const c = this.store.config();
+      const service = c.services.find(s => s.id === id && !s.managedBy);
+      if (!service || restricted(this.store.overlay())) return fail("无法使用该服务商", 403);
+      const maps = isServerMaps(service);
+      if ((!maps && serviceCategory[service.kind] !== "extract") ||
+          c.settings.disabledBuiltins?.includes(maps ? "location" : "web")) return fail("无法使用该服务商", 403);
+      if (typeof input !== "string" || !input.trim() || input.length > 4096) return fail("参数错误");
+      if (baseRev !== this.store.configRev()) return fail("请先保存服务商设置",409);
+      const key = await this.secret("service." + service.id);
+      if (baseRev !== this.store.configRev()) return fail("请先保存服务商设置",409);
+      try {
+        if (maps) {
+          const places = await geocode(input, service, key, req.signal);
+          return json({text: places.slice(0,5).map((p,i) => placeLine(p,i+1)).join("\n") || "没有结果"});
+        }
+        const target = assertPublicURL(input);
+        if (target.username || target.password) return fail("请移除网址中的登录信息");
+        const page = await extractPage(target, service, key, req.signal);
+        return json({text:page.content.slice(0,500)});
+      } catch { return fail("服务测试失败",502); }
+    }
     if (path === "/config/models" && m === "POST") {
       const { id, baseURL } = await req.json<{ id: string; baseURL: string }>();
       const p = this.store.config().providers.find(item => item.id === id && !item.managedBy);
       if (!p || restricted(this.store.overlay())) return fail("无法使用该服务商", 403);
       if (p.baseURL !== baseURL) return fail("请先保存服务商设置", 409);
       const rev = this.store.configRev();
-      const key = await this.box.open(this.store.secretRaw("provider." + p.id));
+      const key = await this.secret("provider."+p.id);
       if (this.store.configRev() !== rev) return fail("请先保存服务商设置", 409);
       return modelCatalog(p, key);
     }
@@ -1838,7 +1938,9 @@ export class UserAgent extends DurableObject<Env> {
     if (m === "POST" && path === "/compose/web") {
       const config = this.store.config();
       if (config.settings.disabledBuiltins?.includes("web")) return fail("网页提取已停用",403);
-      const body = await req.json<{url?:string}>();
+      const body = await req.json<{url?:string;serviceId?:string}>();
+      if (body.serviceId !== undefined && activeService(config,"extract")?.id !== body.serviceId)
+        return fail("请先保存服务商设置",409);
       if (typeof body.url !== "string" || body.url.length>4096) return fail("请提供有效的网址");
       let target: URL;
       try { target = assertPublicURL(body.url); } catch { return fail("请提供公开的 HTTP 或 HTTPS 网址"); }

@@ -161,11 +161,9 @@ struct MemorySettingsView: View {
                 }
                 Toggle("对话里的事实直接写进页面和表格", isOn: bind(\.memoryPageEditsDirect, default: true))
                 Toggle("在对话中提示记忆变化", isOn: bind(\.memoryNotifyInChat, default: true))
-                Picker("整理用的模型", selection: Binding(get: { store.settings.memoryProviderID },
-                                                     set: { store.settings.memoryProviderID = $0; store.save() })) {
-                    Text("跟随当前服务商").tag(UUID?.none)
-                    ForEach(store.providers) { Text($0.name).tag(Optional($0.id)) }
-                }
+                AccountConfigRow(title: "整理用的模型", systemImage: "cpu", section: "providers",
+                               value: store.providers.first { $0.id == store.settings.memoryProviderID }?.name
+                                    ?? String(localized: "跟随当前服务商"))
             } header: {
                 Text("提取").appFont(.footnote)
             } footer: {
@@ -201,12 +199,8 @@ struct MemorySettingsView: View {
             }
 
             Section {
-                NavigationLink { ServiceListView(category: .embedding) } label: {
-                    LabeledContent("向量化", value: store.activeService(.embedding)?.name ?? String(localized: "未设置"))
-                }
-                NavigationLink { ServiceListView(category: .rerank) } label: {
-                    LabeledContent("重排", value: store.activeService(.rerank)?.name ?? String(localized: "未设置"))
-                }
+                ServiceSettingsRow(category: .embedding)
+                ServiceSettingsRow(category: .rerank)
                 LabeledContent("已建立索引", value: memory.indexedRatio)
                 Button("重建向量索引") { memory.rebuildIndex() }
             } header: {

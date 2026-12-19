@@ -3,6 +3,14 @@
 // 写法要和代码里的中文一字不差（包括全角标点）。
 
 const general: Record<string, string> = {
+  "服务测试失败": "Service test failed",
+  "无效的向量数据": "Invalid embedding data",
+  "关联服务密钥不可用": "The linked service key is unavailable",
+  "模型配置已更改，请重新发送":"Model settings changed. Send your message again.",
+  "对话已失效，或服务配置、访问范围已变更。请新建对话，旧记录不会发送给新服务。":"This conversation expired, or the service or access scope changed. Start a new conversation. Previous messages will not be sent to a new service.",
+  "组织库不允许使用此服务，请检查部署限制和服务类型":"This service is unavailable in organization libraries. Check deployment restrictions and service type.",
+  "组织服务不可用":"Organization service unavailable",
+  "请填写 ElevenLabs Voice ID":"Enter an ElevenLabs voice ID",
   // 邮件活动
   "服务商暂时拒绝，稍后重试":"Temporarily rejected by the provider. Retry scheduled.",
   "来源表格已删除或尚未同步，无法发件":"Cannot send until the source table is restored and synced",
@@ -86,7 +94,8 @@ const general: Record<string, string> = {
   "请选择有编辑权限的负责人": "Choose an assignee with edit access",
   "链接已过期": "Link expired",
   "附件不可用或超出上限": "Attachment unavailable or over the limit",
-  "请先配置组织模型": "Configure an organization model first",
+  "当前组织策略下没有可用的模型": "No model is available under the current organization policy.",
+  "当前组织策略下没有可用的语音识别服务": "No speech recognition service is available under the current organization policy.",
   "请先转移团队空间的所有权": "Transfer ownership of team spaces first",
   "一次最多选 200 行，请分批处理": "Select up to 200 rows at a time.",
   "请选择 1 至 8000 个非空白字符，较长的内容请分段修改": "Select up to 8,000 characters including some text. Split longer edits into sections.",

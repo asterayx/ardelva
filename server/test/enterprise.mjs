@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { startDevServer } from "./embed/host.mjs";
 import { createServer } from "node:http";
+const modelCalls=[];
 let recorded=[],duringVoice,lastPrompt,truncate=false;
 const mock=createServer(async(req,res)=>{
  let raw="";for await(const c of req) raw+=c;
@@ -10,6 +11,7 @@ const mock=createServer(async(req,res)=>{
    res.setHeader("content-type","application/json");
    return res.end(JSON.stringify({text:"青兰与 MAIL AI，蓝图"}));
  }
+ modelCalls.push([req.url,req.headers.authorization]);
  const b=JSON.parse(raw);
  res.setHeader("content-type","application/json");
  if(req.url.endsWith("/embeddings"))return res.end(JSON.stringify({data:b.input.map((text,index)=>({index,embedding:/极光|BACK-907/.test(text)?[0,1]:[1,0]}))}));
@@ -19,7 +21,7 @@ const mock=createServer(async(req,res)=>{
 });
 await new Promise(resolve=>mock.listen(0,"127.0.0.1",resolve));
 const baseURL="http://127.0.0.1:"+mock.address().port+"/v1";
-const dev=await startDevServer(18991,"boss",{lead:"lead",staff:"staff",other:"other"},"ORG_SINGLE=on\nMRAG_COMPARE=on\nORG_CREATE=allowlist\nORG_CREATORS=tester,other\n");
+const dev=await startDevServer(18991,"boss",{lead:"lead",staff:"staff",other:"other"},"ORG_INTERNAL_AI_URLS="+baseURL+"\nORG_SINGLE=on\nMRAG_COMPARE=on\nORG_CREATE=allowlist\nORG_CREATORS=tester,other\n");
 const req=async (token,m,path,data,status=200)=>{
   const r=await fetch(dev.base+"/api"+path,{method:m,headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify(data)});
   const body=await r.text();
@@ -332,7 +334,14 @@ try{
   };
   const mic={op:"put",coll:"services",item:{kind:"openaiTranscription",id:"SPEECH",name:"Org speech",model:"org-asr",baseURL,extraHeaders:""}};
   await post(owner,"/config/ops",{ops:[mic],secrets:{"service.SPEECH":"personal"}});
+  const policy=async patch=>(await req(owner,"PUT",o+"/policies",patch)).policies;
+  assert.equal((await get(owner,o)).policies.teamPersonalApi,"on");
+  assert.equal((await get(owner,o)).policies.teamApiPriority,"personal");
+  await speech(owner,200);
+  assert.equal(recorded.pop().key,"Bearer personal");
+  await policy({teamPersonalApi:"off"});
   await speech(owner,409);
+  await policy({teamPersonalApi:"on"});
   await post(owner,o+"/config/ops",{baseRev:(await get(owner,o+"/config")).rev,ops:[mic],secrets:{"service.SPEECH":"org-only"}});
   await speech("staff",404);
   await post("staff",homePath+"/tidy/"+home.id,{text:"只读"},403);
@@ -361,6 +370,31 @@ try{
   assert.ok(recorded[0].raw.indexOf("青岚")<recorded[0].raw.indexOf("个人蓝图"));
   await speech(owner,200);
   assert.doesNotMatch(recorded.at(-1).raw,/个人同音词|个人蓝图/);
+  assert.equal(recorded.at(-1).key,"Bearer personal");
+  await req("staff","PUT",o+"/policies",{teamPersonalApi:"off"},403);
+  await req(owner,"PUT",o+"/policies",{teamApiPriority:"invalid"},400);
+  await post(owner,"/config/ops",{ops:[],secrets:{"provider.MODEL":"my-model","service.EMBED":"my-embed","service.RERANK":"my-rerank"}});
+  const usageBefore=(await get(owner,o+"/dashboard")).used;
+  modelCalls.length=0;
+  const personalAnswer=await post(owner,q,question);
+  assert.ok(personalAnswer.methods.includes("重排"));
+  assert.ok(modelCalls.some(([url,key])=>url.endsWith("/rerank") && key==="Bearer my-rerank"));
+  assert.ok(modelCalls.some(([url,key])=>url.endsWith("/chat/completions") && key==="Bearer my-model"));
+  assert.ok(modelCalls.some(([url])=>url.endsWith("/embeddings")));
+  assert.ok(!modelCalls.some(([,key])=>key==="Bearer my-embed"));
+  assert.equal((await get(owner,o+"/dashboard")).used,usageBefore);
+  await policy({teamApiPriority:"organization"});
+  await post(owner,q,{...question,previous:personalAnswer.previous},409);
+  modelCalls.length=0;
+  await post(owner,q,question);
+  assert.ok(!modelCalls.some(([,key])=>key?.includes("my-")));
+  assert.equal((await get(owner,o+"/dashboard")).used,usageBefore+1);
+  await speech(owner,200);
+  assert.equal(recorded.at(-1).key,"Bearer org-only");
+  await policy({teamPersonalApi:"off",teamApiPriority:"personal"});
+  await speech(owner,200);
+  assert.equal(recorded.at(-1).key,"Bearer org-only");
+  await policy({teamPersonalApi:"on"});
   console.log("org voice, vocabulary, direct grant, revocation and endpoint isolation OK");
   const [g1,g2]=await get(owner,o+"/groups");
   await post(owner,root+"/directory",{group:g2.id,parent:g1.id});

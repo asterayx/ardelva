@@ -13,7 +13,12 @@ export function canInviteAs(actor: OrgRole, target: OrgRole, policy: OrgPolicies
 }
 
 /// 组织策略
-export interface OrgPolicies {
+export interface TeamPolicy {
+  teamPersonalApi?: "on" | "off";
+  teamApiPriority?: "personal" | "organization";
+}
+
+export interface OrgPolicies extends TeamPolicy {
   /// 成员的私人对话能否用自己配置的模型服务商和外部服务。off：只能用组织配置的（数据只发到组织指定的服务）
   membersOwnProviders: "on" | "off";
   publicLinks?: "on" | "off";
@@ -96,7 +101,7 @@ export interface UsageRow { userId: string; name: string | null; email: string |
 export interface UsageReport { days: number; total: { runs: number; inputTokens: number; outputTokens: number }; byUser: UsageRow[]; byDay: { day: string; runs: number; inputTokens: number; outputTokens: number }[] }
 
 /// 用户所在组织给个人配置叠加的部分（UserAgent 保存，见 overlay.ts）
-export interface OrgOverlayEntry {
+export interface OrgOverlayEntry extends TeamPolicy {
   id: string;
   name: string;
   role: OrgRole;

@@ -132,7 +132,7 @@ export function WritingAssistant({id,path,settings,team,current,apply,close,stan
   const panel=<div className="writing-assistant">
     <div className="writing-log" ref={log}>
       <p className="hint">{hint}</p>
-      {team&&<small>组织模型 · 当前文档</small>}
+      {team&&<small>当前模型 · 当前文档</small>}
       {settings.skill&&<small>推荐技能 · {settings.skill}</small>}
       {turns.map((t,i)=><div key={i}><strong>{t.user}</strong><p>{t.answer}</p></div>)}
       {partial&&!progress.includes("核对")&&!progress.includes("梳理")&&<p>{partial}</p>}

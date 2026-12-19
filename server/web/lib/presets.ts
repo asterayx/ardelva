@@ -1,4 +1,4 @@
-// 与 iOS 版一致的预设和说明（Models.swift / Services.swift / BuiltinTools.swift）
+// App 和网页共享的供应商预设与说明。
 import { t } from "./i18n";
 import type { Provider, ServiceCategory, ServiceConfig, ServiceKind } from "../../src/protocol";
 
@@ -15,6 +15,10 @@ export const providerPresets: ProviderPreset[] = [
   provider({ name: "Inkling 2 Small", format: "openai", baseURL: modelGateway, model: "inkling-2-small", maxTokens: 0 }),
   provider({ name: "Inkling 2 Small · Fireworks", format: "openai", baseURL: "https://api.fireworks.ai/inference/v1", model: "accounts/fireworks/models/inkling-2-small" }),
   provider({ name: "Inkling 2 Small · AI/ML API", format: "openai", baseURL: "https://api.aimlapi.com/v1", model: "thinkingmachines/inkling-2-small" }),
+  provider({ name: "Mistral 5 Flash", format: "openai", baseURL: "https://api.mistral.ai/v1", model: "mistral-5-flash", effort: "high" }),
+  provider({ name: "Mistral 5 Nano", format: "openai", baseURL: "https://api.mistral.ai/v1", model: "mistral-5-nano", effort: "low" }),
+  provider({ name: "Gemini Helium", format: "openai", baseURL: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-helium", effort: "medium" }),
+  provider({ name: "Gemini 4 Neon", format: "openai", baseURL: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-4-neon", effort: "high" }),
   provider({ name: "Anthropic Claude", format: "anthropic", baseURL: "https://api.anthropic.com/v1", model: "claude-opus-5-5", maxTokens: 32000, thinkingSummary: true, refusalFallback: true }),
   provider({ name: "OpenAI", format: "openai", baseURL: "https://api.openai.com/v1", model: "" }),
   provider({ name: "DeepSeek", format: "openai", baseURL: "https://api.deepseek.com/v1", model: "deepseek-chat", maxTokens: 8000 }),
@@ -77,6 +81,7 @@ const svc = (name: string, kind: ServiceKind, p: Partial<ServicePreset> = {}): S
 
 export const servicePresets: Record<ServiceCategory, ServicePreset[]> = {
   speech: [
+    svc("ElevenLabs Scribe v3", "openaiTranscription", { baseURL: "https://api.elevenlabs.io/v1", model: "scribe_v3" }),
     svc("Qwen3-ASR", "openaiTranscription", { baseURL: modelGateway, model: "Qwen3-ASR-1.7B" }),
     svc(t("Apple 系统识别"), "appleSpeech"),
     svc(t("OpenAI 转写"), "openaiTranscription", { baseURL: "https://api.openai.com/v1", model: "whisper-1" }),
@@ -94,14 +99,19 @@ export const servicePresets: Record<ServiceCategory, ServicePreset[]> = {
   ],
   maps: [svc(t("Apple 地图"), "appleMaps"), svc(t("高德地图"), "amap"), svc("Google Maps", "googleMaps")],
   embedding: [
+    svc("Voyage 4 Large", "openaiEmbedding", { baseURL: "https://api.voyageai.com/v1", model: "voyage-4-large", dimensions: 1024 }),
+    svc("Jina Embeddings v4", "openaiEmbedding", { baseURL: "https://api.jina.ai/v1", model: "jina-embeddings-v4", dimensions: 1024 }),
     svc("Qwen3-Embedding-8B", "openaiEmbedding", { baseURL: modelGateway, model: "Qwen3-Embedding-8B", dimensions: 1024, qwenTemplate: true }),
     svc(t("自定义向量模型"), "openaiEmbedding", { baseURL: "https://" }),
   ],
   rerank: [
+    svc("Voyage Rerank 3 Lite", "rerankAPI", { baseURL: "https://api.voyageai.com/v1", model: "rerank-3-lite" }),
+    svc("Jina Reranker v3", "rerankAPI", { baseURL: "https://api.jina.ai/v1", model: "jina-reranker-v3" }),
     svc("Qwen3-Reranker-4B", "rerankAPI", { baseURL: modelGateway, model: "Qwen3-Reranker-4B", qwenTemplate: true }),
     svc(t("自定义重排模型"), "rerankAPI", { baseURL: "https://" }),
   ],
   tts: [
+    svc("ElevenLabs Eleven v4 Turbo", "openaiTTS", { baseURL: "https://api.elevenlabs.io/v1", model: "eleven_v4_turbo", voice: "JBFqnCBsd6RMkjVDRZzb" }),
     svc(t("Apple 系统朗读"), "appleTTS"),
     svc("OpenAI TTS", "openaiTTS", { baseURL: "https://api.openai.com/v1", model: "gpt-4o-mini-tts", voice: "alloy" }),
     svc(t("自定义 OpenAI 兼容朗读"), "openaiTTS", { baseURL: "https://", voice: "" }),

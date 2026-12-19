@@ -225,24 +225,19 @@ export function webTool(config: UserConfig): AgentToolDef {
 }
 
 // 网页导入和团队写作接口只返回文本，分页缓存和 PDF 原件留在服务端。
-export async function readWebPage(url: URL, config: UserConfig, ctx: Pick<ToolContext, "userId" | "signal" | "secret" | "docDeps">, engine?: string) {
+export async function readWebPage(url: URL, config: UserConfig, ctx: Pick<ToolContext, "userId" | "signal" | "secret" | "docDeps"> & {beforeSend?:()=>Promise<void>}, engine?: string) {
   const { title, content, source } = await loadWebPage(url, config, ctx, engine);
   return { title, content, source };
 }
 
-async function loadWebPage(url: URL, config: UserConfig, ctx: Pick<ToolContext, "userId" | "signal" | "secret" | "docDeps">, engine?: string): Promise<Page> {
+async function loadWebPage(url: URL, config: UserConfig, ctx: Pick<ToolContext, "userId" | "signal" | "secret" | "docDeps"> & {beforeSend?:()=>Promise<void>}, engine?: string): Promise<Page> {
   const cfg = pickService(config, "extract", engine);
-  const backup = !engine && cfg?.kind === "parallelExtract" && !url.pathname.toLowerCase().endsWith(".pdf")
-    ? servicesOf(config, "extract").find((s) => s.kind === "jinaReader" && s.managedBy?.id === cfg.managedBy?.id) : undefined;
-  return cachedPage(`${ctx.userId}|${cfg?.id ?? "local"}|${backup?.id ?? ""}|${url}`, async () => {
+  return cachedPage(`${ctx.userId}|${cfg?.id ?? "local"}|${url}`, async () => {
     const read = async (s: ServiceConfig | undefined) => {
       const key = s ? await getSecret(ctx, `service.${s.id}`) : "";
+      await ctx.beforeSend?.();
       return withApiLabel({ kind: "extract", service: s?.name ?? "本机提取" }, () => extractPage(url, s, key, ctx.signal, ctx.docDeps?.()));
     };
-    try { return await read(cfg); }
-    catch (err) {
-      if (!backup || ctx.signal?.aborted) throw err;
-      return read(backup);
-    }
+    return read(cfg);
   });
 }

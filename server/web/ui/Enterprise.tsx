@@ -35,7 +35,7 @@ export function EnterpriseSetup({info,close,done}:{info?:OrgInfo;close:()=>void;
     version(tables.seq);
     const c=cfg.config;
     list([
-      ...(["providers","services","mcpServers"] as const).flatMap(coll=>c[coll].filter(x=>!x.managedBy).map(x=>({
+      ...(["providers","services","mcpServers"] as const).flatMap(coll=>c[coll].filter(x=>!x.managedBy && cfg.orgImportable?.includes(coll+":"+x.id)).map(x=>({
         kind:"service" as const,id:coll+":"+x.id,label:({providers:"模型",services:"辅助服务",mcpServers:"MCP"})[coll]+" · "+x.name}))),
       ...notes.changes.filter(n=>!n.deleted&&/\.md$/i.test(n.path)).map(n=>({kind:meetings.meetings.some(m=>m.noteId===n.id)?"meeting" as const:"note" as const,id:n.id,label:n.path})),
       ...tables.tables.map(x=>({kind:"table" as const,id:x.id,label:x.name})),
