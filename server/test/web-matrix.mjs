@@ -194,6 +194,9 @@ try {
       await page.reload();
       await input.waitFor();
       assert.equal(await input.inputValue(), "未发送草稿");
+      // Wait for the reloaded page's sync module and first replica pass before
+      // installing a one-shot network route during attachment uploads.
+      await synced();
       console.log("→", engine, "upload failure and retry");
       await page.route("**/api/attachments?*", r => r.fulfill({ status: 503, json: { error: "上传中断" } }), { times: 1 });
       await page.locator('.composer input[type=file]').setInputFiles(["a","b"].map(name => ({
