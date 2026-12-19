@@ -147,7 +147,7 @@ extension View {
     func shortcutIcon(_ tone: Color) -> some View {
         foregroundStyle(tone)
             .frame(width: 32, height: 32)
-            .background(tone.opacity(0.1), in: RoundedRectangle(cornerRadius: Radius.lg, style: .continuous))
+            .background(tone.opacity(0.1), in: RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous))
     }
 
     func cardBackground(radius: CGFloat = Theme.cornerRadius) -> some View {
