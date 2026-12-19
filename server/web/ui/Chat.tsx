@@ -29,7 +29,8 @@ import { ClipContext } from "../lib/clipContext";
 import { clipFile, clipLabel } from "../lib/clip";
 import { AuthImage, Lightbox, Modal, TopBar, errorText, formatSize, useConfirm, askConfirm } from "./common";
 import { t } from "../lib/i18n";
-import { deliver, discardMessage, failedMessage, useOutbox } from "../lib/outbox";
+import { deliver, discardMessage, failedMessage, loadConfirmed, useOutbox } from "../lib/outbox";
+import { ChatFollow } from "../lib/chatInteraction";
 import symbol from "../symbol.svg";
 
 const EMPTY: ChatMessage[] = [];
@@ -188,14 +189,48 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
   // 出错后显示「重试」还是提示重新发送：和服务器同一份判断（绑定了文档版本、表格选区、本机内容的提问不能原样重跑）
   const afterError = last?.isNote && last.noteKind === "error" ? retryPlan(messages).kind : "none";
   const scroller = useRef<HTMLDivElement>(null);
-  const stick = useRef(true);
+  const stick = useRef(new ChatFollow());
+  const touch = useRef<{ x: number; y: number } | null>(null);
   const jump = useRef<HTMLButtonElement>(null);
+  const updateJump = () => {
+    if (jump.current && jump.current.hidden !== stick.current.following) jump.current.hidden = stick.current.following;
+  };
+  const pauseFollow = () => {
+    if ((scroller.current?.scrollTop ?? 0) <= 0) return;
+    stick.current.pause();
+    updateJump();
+  };
   const latest = () => {
-    stick.current = true;
     const el = scroller.current;
     if (el) el.scrollTop = el.scrollHeight;
-    if (jump.current) jump.current.hidden = true;
+    stick.current.jump(el?.scrollTop ?? 0);
+    updateJump();
   };
+
+  // A missed terminal WebSocket event must not leave the composer in a phantom
+  // running state. Read the server only while an active conversation is visible;
+  // keep streaming updates and genuinely active runs untouched.
+  const hasRun = !!run;
+  useEffect(() => {
+    if (!id || !hasRun) return;
+    let live = true, checking = false;
+    const check = async () => {
+      if (!live || checking || document.visibilityState !== "visible" || !useStore.getState().runs[id]) return;
+      // Do not replace optimistic history while a send acknowledgement is in flight.
+      if (useOutbox.getState().items.some(e => e.convId === id && e.sending && !e.waiting)) return;
+      checking = true;
+      try { await loadConfirmed(id, true); } catch { /* network failure is not completion */ }
+      finally { checking = false; }
+    };
+    const timer = window.setInterval(() => void check(), 5000);
+    const visible = () => { if (document.visibilityState === "visible") void check(); };
+    document.addEventListener("visibilitychange", visible);
+    return () => {
+      live = false;
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", visible);
+    };
+  }, [id, hasRun]);
   // 仅限制渲染，完整消息仍留在 store 中供工具结果、搜索和导出使用。
   const [history, setHistory] = useState<{ id?: string; first: string }>();
   const offset = history && history.id === id ? messages.findIndex(m => m.id === history.first) : -1;
@@ -222,31 +257,38 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
   const { rows, currentProcess } = useMemo(() => chatRows(messages.slice(first)), [messages, first]);
   const queued = (run?.queued ?? []).filter((q) => !messages.some((m) => m.id === q.id) && !outbox.some(e => e.message.id === q.id && e.waiting));
 
-  // 在底部附近时跟随新内容滚动；用户往上翻时不打扰
+  // Upward input pauses before the browser dispatches its scroll event.
+  // In particular, a streaming layout effect must not undo a short touch/wheel gesture.
   const onScroll = () => {
-    const el = scroller.current!;
-    const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
-    stick.current = distance < 80;
-    // 滚动时只更新按钮，避免重新渲染长消息列表。
-    if (jump.current && jump.current.hidden !== stick.current) jump.current.hidden = stick.current;
+    const el = scroller.current;
+    if (!el) return;
+    stick.current.observe(el.scrollTop, el.scrollHeight - el.scrollTop - el.clientHeight);
+    updateJump();
   };
   useLayoutEffect(() => {
     const el = scroller.current;
     if (el && anchor.current && anchor.current.id === id) {
       el.scrollTop = el.scrollHeight - anchor.current.bottom;
-      stick.current = false;
-    } else if (el && stick.current) el.scrollTop = el.scrollHeight;
+      stick.current.pause();
+      stick.current.wrote(el.scrollTop);
+    } else if (el && stick.current.following) {
+      if (el.scrollHeight - el.scrollTop - el.clientHeight > 0.5) el.scrollTop = el.scrollHeight;
+      stick.current.wrote(el.scrollTop);
+    }
     anchor.current = null;
+    updateJump();
   });
-  // 自己刚发出的消息：无论翻到哪里都回到底部
+  // A new or acknowledged user message must not override an active reader.
   const lastUser = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i--) if (messages[i].role === "user") return messages[i].id;
   }, [messages]) ?? queued[queued.length - 1]?.id;
   const previousUser = useRef(lastUser);
+  const previousId = useRef(id);
   useLayoutEffect(() => {
     // A knowledge stream replaces its temporary question ID on completion.
     // Preserve the reader's position when the same turn becomes durable.
-    if (id || previousUser.current !== "pending-question") latest();
+    if (previousId.current !== id || (stick.current.following && (id || previousUser.current !== "pending-question"))) latest();
+    previousId.current = id;
     previousUser.current = lastUser;
   }, [id, lastUser]);
 
@@ -260,7 +302,23 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
   }
 
   return (
-    <div className="chat" ref={scroller} onScroll={onScroll}>
+    <div className="chat" ref={scroller} onScroll={onScroll}
+      onWheel={e => { if (e.deltaY < 0) pauseFollow(); }}
+      onTouchStart={e => {
+        const p = e.touches[0];
+        touch.current = e.touches.length === 1 ? { x: p.clientX, y: p.clientY } : null;
+      }}
+      onTouchMove={e => {
+        const p = e.touches[0], previous = touch.current;
+        if (!previous || e.touches.length !== 1) return;
+        const dx = p.clientX - previous.x, dy = p.clientY - previous.y;
+        if (Math.abs(dy) > 4 && Math.abs(dy) > Math.abs(dx)) {
+          if (dy > 0) pauseFollow();
+          touch.current = { x: p.clientX, y: p.clientY };
+        }
+      }}
+      onTouchEnd={() => { touch.current = null; }}
+      onTouchCancel={() => { touch.current = null; }}>
       <div className="chat-inner">
         {loading && <div className="working"><i />{t("正在加载…")}</div>}
         {(first > 0 || more) && <button className="more-rows" disabled={fetching} onClick={() => void earlier()}>{fetching ? t("正在加载…") : t("查看更早的消息")}</button>}

@@ -146,8 +146,8 @@ export function acknowledge(convId: string, messages: ChatMessage[]) {
 }
 
 // 仅核对本次请求实际返回的记录，不能把本机乐观显示的消息当成回执。
-export async function loadConfirmed(convId: string) {
+export async function loadConfirmed(convId: string, onlySettled = false) {
   const account = slot();
-  const messages = await useStore.getState().loadConversation(convId);
+  const messages = await useStore.getState().loadConversation(convId, onlySettled);
   if (account.currentAccount()) acknowledge(convId, messages);
 }

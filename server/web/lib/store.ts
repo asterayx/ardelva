@@ -1,7 +1,8 @@
 // 全局状态：对话列表、各对话的消息、运行状态。WebSocket 事件和 REST 结果都汇到这里
 import { applyDeltas, type Delta } from "./joinDelta";
 import { create } from "zustand";
-import { API, type ChatMessage, type ConversationSummary, type Conversation, type RunRecord } from "./api";
+import { API, auth, type ChatMessage, type ConversationSummary, type Conversation, type RunRecord } from "./api";
+import { canApplySettledRun } from "./chatInteraction";
 
 interface State {
   conversations: ConversationSummary[];
@@ -26,7 +27,7 @@ interface State {
   handled: Record<string, true>;
 
   loadList(): Promise<void>;
-  loadConversation(id: string): Promise<ChatMessage[]>;
+  loadConversation(id: string, onlySettled?: boolean): Promise<ChatMessage[]>;
   /// 更早还有没读下来的消息（按对话）
   more: Record<string, boolean>;
   /// 再往前读一页，返回读完后的整个列表
@@ -161,9 +162,14 @@ export const useStore = create<State>((set, get) => ({
     return get().messages[id] ?? [];
   },
 
-  async loadConversation(id) {
+  async loadConversation(id, onlySettled = false) {
+    const initialRun = get().runs[id];
+    const owner = auth.userId, library = auth.localLibraryId;
+    if (onlySettled && (!initialRun || auth.changed())) return [];
     const asked = runTick, seq = ++detailSeq;
-    const r = await API.conversationPage(id, PAGE);
+    const r = await API.conversationPage(id, PAGE, undefined, onlySettled);
+    if (onlySettled && !canApplySettledRun(initialRun, get().runs[id], r.run,
+      !auth.changed() && owner === auth.userId && library === auth.localLibraryId)) return [];
     // 回执只认这次响应里服务器真有的：本机先显示出来的消息（还没送到）不能算
     const confirmed = [...r.messages, ...(r.run?.queued ?? [])];
     // 比它晚发出的请求已经先回来并且用上了：这一份是旧的，不动界面
@@ -201,7 +207,7 @@ export const useStore = create<State>((set, get) => ({
       return { messages: { ...s.messages, [id]: [...kept, ...messages] }, runs: stale ? s.runs : { ...s.runs, [id]: r.run },
         more: { ...s.more, [id]: at > 0 ? !!s.more[id] : !!r.more } };
     });
-    get().upsertConversation(r.conversation);
+    get().upsertConversation(r.conversation, { run: get().runs[id] ?? null });
     return confirmed;
   },
 
