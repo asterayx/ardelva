@@ -193,7 +193,8 @@ try {
     return !!useStore.getState().runs[id];
   }, groupId);
   const readsBefore = reads;
-  while (reads === readsBefore) await page.waitForTimeout(100);
+  for (let i = 0; i < 120 && reads === readsBefore; i++) await page.waitForTimeout(100);
+  assert.ok(reads > readsBefore, "运行状态核对未触发");
   assert.equal(await stop.isVisible(), true);
   history.push({ ...stream, text: "服务端已完成的最终正文", createdAt: Date.now() });
   remoteRun = null; // no socket notification
@@ -205,7 +206,14 @@ try {
   }, groupId);
   assert.equal(repaired, null);
   assert.equal(await chat.getByText("已排队，当前回复结束后自动发送").count(), 0);
-  console.log("✓ 流式滚动位置、真实运行保留、漏结束推送后的服务端状态恢复");
+  await page.evaluate(async id => {
+    const { sendChat } = await import("/web/ui/Chat.tsx");
+    await sendChat({ id, text: "恢复后继续提问", attachments: [], effort: null });
+  }, groupId);
+  assert.deepEqual(sequence, ["第一条", "第二条", "恢复后继续提问"]);
+  assert.equal(await chat.getByText("恢复后继续提问", { exact: true }).count(), 1);
+  assert.equal(await chat.getByText("已排队，当前回复结束后自动发送").count(), 0);
+  console.log("✓ 流式滚动位置、真实运行保留、漏结束推送后的服务端状态恢复及下一轮发送");
   assert.deepEqual(errors, []);
   console.log("✓ 手机选区改写、手动重发复用 ID、漏推送后自动写回");
 } finally { await browser?.close(); dev.stop(); }

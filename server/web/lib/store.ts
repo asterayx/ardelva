@@ -166,10 +166,15 @@ export const useStore = create<State>((set, get) => ({
     const initialRun = get().runs[id];
     const owner = auth.userId, library = auth.localLibraryId;
     if (onlySettled && (!initialRun || auth.changed())) return [];
+    const sameAccount = () => !auth.changed() && owner === auth.userId && library === auth.localLibraryId;
     const asked = runTick, seq = ++detailSeq;
+    if (onlySettled) {
+      // A healthy long-running turn should not repeatedly transfer its full history.
+      const probe = await API.conversationPage(id, 1, undefined, true);
+      if (!canApplySettledRun(initialRun, get().runs[id], probe.run, sameAccount())) return [];
+    }
     const r = await API.conversationPage(id, PAGE, undefined, onlySettled);
-    if (onlySettled && !canApplySettledRun(initialRun, get().runs[id], r.run,
-      !auth.changed() && owner === auth.userId && library === auth.localLibraryId)) return [];
+    if (onlySettled && !canApplySettledRun(initialRun, get().runs[id], r.run, sameAccount())) return [];
     // 回执只认这次响应里服务器真有的：本机先显示出来的消息（还没送到）不能算
     const confirmed = [...r.messages, ...(r.run?.queued ?? [])];
     // 比它晚发出的请求已经先回来并且用上了：这一份是旧的，不动界面
