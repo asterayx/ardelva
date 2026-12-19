@@ -1,4 +1,4 @@
-// App 里的听写和剪贴板（笔记编辑器、翻译页共用）。听写：录音由 App 做（Ardelva/Notes/DictationMic.swift），PCM 一块块交给网页；
+// App 里的听写和剪贴板（笔记、组织文档和聊天共用）。听写：录音由 App 做（Ardelva/Notes/DictationMic.swift），PCM 一块块交给网页；
 // 实时识别的 WebSocket 网页在 ardelva-embed:// 里连不了服务器，由 App 转发（同一文件的 SpeechSocketRelay，App 一侧只开、发、收、关）。
 // 切句、识别、插入还是网页同一份 lib/dictationSession.ts。
 import type { DictationOptions, PcmSource } from "../lib/dictationSession";

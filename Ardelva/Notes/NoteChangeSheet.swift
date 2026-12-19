@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 两版笔记的差异：效果（渲染后的块）或源码（按行）。助理写回、整理会议笔记共用
+/// 两版笔记的差异：效果（渲染后的块）或源码（按行）。供助理写回时预览
 struct NoteDiffView: View {
     let old: String
     let new: String

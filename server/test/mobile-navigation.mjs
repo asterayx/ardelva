@@ -74,7 +74,7 @@ try {
   }
   const pages = [
     ["/notes","知识库"], ["/tables","知识库"], ["/templates","知识库"], ["/skills","知识库"], ["/spaces","知识库"],
-    ["/chats","助理"], ["/chat","助理"], ["/translate"], ["/memory"], ["/tasks"], ["/stats"],
+    ["/chats","助理"], ["/chat","助理"], ["/translate","知识库"], ["/memory"], ["/tasks"], ["/stats"],
     ["/plan","计划"], ["/plan/calendar","计划"], ["/plan/todo","计划"], ["/settings"], ["/org/"+org.id],
   ];
   for (const [path,active] of pages) {

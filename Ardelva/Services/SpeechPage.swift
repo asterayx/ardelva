@@ -22,7 +22,7 @@ final class SpeechPage {
                 guard !started else { fail(); return }
                 deadline?.cancel()
                 started = true
-                page.call("start", mode.rawValue)
+                page.call("start", mode.rawValue, UserDefaults.standard.bool(forKey: SpeechInput.previewKey))
                 if mode == .captions { onEvent?("ready", "") }
             case "api", "speechOpen":
                 // 录音期间切换账号，旧录音不能交给新账号的服务。

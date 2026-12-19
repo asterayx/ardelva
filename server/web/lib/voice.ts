@@ -2,6 +2,11 @@ import { DictationSession, type DictationOptions, type DictationOutput } from ".
 import { faithfulRevision, joiner } from "./dictationRevision";
 import { t } from "./i18n";
 
+export const chatPreviewKey = "ardelva.chatLivePreview";
+export function chatPreviewEnabled() {
+  try { return localStorage.getItem(chatPreviewKey) === "true"; } catch { return false; }
+}
+
 export function voiceSupported(): boolean {
   return typeof window !== "undefined" && !!navigator.mediaDevices?.getUserMedia && typeof AudioContext !== "undefined";
 }

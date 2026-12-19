@@ -34,8 +34,7 @@ import { useStore } from "../lib/store";
 import { useNotes } from "../lib/notes";
 import { applyLook, post, type Look } from "./bridge";
 import { apiChunk, apiEnd, apiReply, apiStart, installFetchShim } from "./apiBridge";
-import { nativeClipboard, nativeDictation, speechHooks } from "./nativeSpeech";
-import { TranslatePage } from "../ui/Translate";
+import { nativeClipboard, speechHooks } from "./nativeSpeech";
 
 installFetchShim();
 
@@ -99,12 +98,10 @@ export const SCREENS: Record<string, () => ReactNode> = {
   "/plan/calendar": () => {enableNativeCalendarLibrary();return <div className="page plan-page"><CalendarPage/></div>},
   "/plan/todo": () => <TodoScreen />,
   "/plan/mail": () => <TodoScreen mail />,
-  // 翻译：听写用 App 的录音、转发实时识别，剪贴板由 App 读写；译文由 App 流式转发
   "/enterprise": () => <div className="page"><div className="page-inner"><OrgSection /></div></div>,
   "/spaces": () => <SpaceScreen/>,
   "/links": () => <LinkScreen />,
   "/note-writing": () => <NativeWriting/>,
-  "/translate": () => <TranslatePage menu={null} app={{ dictation: nativeDictation, ...nativeClipboard }} />,
   "/settings/brand": () => <div className="page"><div className="page-inner"><BrandSection /></div></div>,
 };
 

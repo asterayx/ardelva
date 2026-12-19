@@ -45,6 +45,8 @@ export type Track = "me" | "others" | "room";
 
 const qs = (o: Record<string, string | number>) => Object.entries(o).map(([k, v]) => `${k}=${encodeURIComponent(String(v))}`).join("&");
 
+export type EnhancedNote = { content: string; noteId: string; path: string; baseRev: number; sourceHash?: string };
+
 export const MeetingsAPI = {
   list: () => api<{ meetings: Meeting[] }>("GET", "/meetings").then((r) => r.meetings),
   open: async (input: MeetingInput) => {
@@ -63,10 +65,10 @@ export const MeetingsAPI = {
     upload<{ id: string; status: string }>(`/meetings/${id}/audio?${qs({ name: file.name })}`, file, onProgress),
   clearAudioErrors: (id: string) => api("DELETE", `/meetings/${id}/audio`),
   /// 整理在服务器后台做（断开了也会做完）：最近一次的状态和结果
-  enhanceState: (id: string) => api<{ status: "none" | "running" | "done" | "failed"; result?: { content: string }; error?: string }>("GET", `/meetings/${id}/enhance`),
+  enhanceState: (id: string) => api<{ status: "none" | "running" | "done" | "failed"; result?: EnhancedNote; error?: string }>("GET", `/meetings/${id}/enhance`),
   clearEnhance: (id: string) => api("DELETE", `/meetings/${id}/enhance`).catch(() => undefined),
   enhance: async (id: string, content: string, h: StreamHandlers) =>
-    JSON.parse(await ndjson(`/meetings/${id}/enhance`, { content }, h)) as { content: string; noteId: string; path: string; baseRev: number },
+    JSON.parse(await ndjson(`/meetings/${id}/enhance`, { content }, h)) as EnhancedNote,
 };
 
 /// 全部会议（按笔记 / 日程找会议用）

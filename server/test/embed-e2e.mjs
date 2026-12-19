@@ -367,7 +367,7 @@ const sound = Buffer.from(new Int16Array(1600).fill(5300).buffer).toString("base
 const silence = Buffer.alloc(3200).toString("base64");
 
 async function connectSpeech(e, mode) {
-  await e.call("start", mode);
+  await e.call("start", mode, true);
   if (mode === "chat") {
     await e.wait("mic", m => m.on);
     await e.call("micStarted");
@@ -378,6 +378,31 @@ async function connectSpeech(e, mode) {
   await e.wait("speechSend", m => m.id === id && JSON.parse(m.text).partial);
   return data => e.call("speechSocket", id, "message", JSON.stringify(data));
 }
+
+await test("聊天听写：默认不打开实时连接、不轮询预览，停止后仍准确交付", async () => {
+  const e = await openEmbed(browser, server.origin, "speech", {
+    api: () => ({ body: { text: "保留原话" } }),
+  });
+  try {
+    const now = Date.now();
+    await e.page.clock.install({ time: now });
+    await e.page.clock.pauseAt(now + 1000);
+    await e.call("start", "chat");
+    await e.wait("mic", m => m.on);
+    await e.call("micStarted");
+    await e.wait("recording");
+    for (let i = 0; i < 50; i++) {
+      await e.call("pcm", sound);
+      await e.page.clock.fastForward(100);
+    }
+    assert.ok(!e.messages.some(m => ["speechOpen", "preview", "api"].includes(m.type)));
+    await e.call("stop");
+    assert.equal((await e.wait("result")).text, "保留原话");
+    assert.ok(!e.messages.some(m => ["speechOpen", "preview"].includes(m.type)));
+    assert.deepEqual(e.messages.filter(m => m.type === "api").map(m => m.path), ["/speech/transcribe", "/speech/tidy"]);
+    assert.deepEqual(e.errors, []);
+  } finally { await e.close(); }
+});
 
 await test("聊天听写：灰字覆盖，打断时只交付一次，整理篡改数字时保留原话", async () => {
   const raw = "明天上午十点开会，预算是3500元。";

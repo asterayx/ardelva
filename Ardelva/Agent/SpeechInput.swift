@@ -4,11 +4,12 @@ import Speech
 import Observation
 
 /// 语音输入，两种模式：
-/// - Apple 系统识别：边说边出字
-/// - 服务器识别（OpenAI 兼容转写 / Deepgram 等，服务器上配置）：复用笔记、翻译的流式听写
+/// - Apple 系统识别：按聊天灰字设置请求中间结果
+/// - 服务器识别（OpenAI 兼容转写 / Deepgram 等，服务器上配置）：与笔记复用听写引擎，实时灰字默认关闭
 @MainActor
 @Observable
 final class SpeechInput {
+    nonisolated static let previewKey = "ardelva.chatLivePreview"
     var isRecording = false
     var isTranscribing = false
     private(set) var preview = ""
@@ -69,14 +70,25 @@ final class SpeechInput {
             isRecording = false
             isTranscribing = true
             cloud.stop()
-        } else {
+        } else if request?.shouldReportPartialResults == true {
             stopApple()
             finish(preview)
+        } else {
+            // 只请求最终结果时，先交出尾音，再等待系统识别回调。
+            isRecording = false
+            isTranscribing = true
+            endAppleAudio()
+            let gen = generation
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(10))
+                guard let self, self.generation == gen else { return }
+                self.completeApple(nil)
+            }
         }
     }
 
     func cancel() {
-        if isRecording && cloud == nil { stopApple() }
+        if request != nil { stopApple() }
         finish(nil)
     }
 
@@ -126,7 +138,7 @@ final class SpeechInput {
             try session.setActive(true, options: .notifyOthersOnDeactivation)
 
             let req = SFSpeechAudioBufferRecognitionRequest()
-            req.shouldReportPartialResults = true
+            req.shouldReportPartialResults = UserDefaults.standard.bool(forKey: Self.previewKey)
             req.addsPunctuation = true
             if !hints.isEmpty { req.contextualStrings = Array(hints.prefix(100)) }
             request = req
@@ -145,8 +157,8 @@ final class SpeechInput {
                 let done = error != nil || (result?.isFinal ?? false)
                 Task { @MainActor in
                     guard let self, self.generation == gen else { return }
-                    if let text { self.preview = text }
-                    if done { self.stop() }
+                    if done { self.completeApple(text); return }
+                    if self.request?.shouldReportPartialResults == true, let text { self.preview = text }
                 }
             }
         } catch {
@@ -155,16 +167,27 @@ final class SpeechInput {
         }
     }
 
-    private func stopApple() {
+    private func completeApple(_ text: String?) {
+        let result = text ?? preview
+        if result.isEmpty { errorMessage = String(localized: "没有识别到内容。") }
+        stopApple()
+        finish(result)
+    }
+
+    private func endAppleAudio() {
         if engine.isRunning {
             engine.stop()
             engine.inputNode.removeTap(onBus: 0)
         }
         request?.endAudio()
-        task?.finish()
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+
+    private func stopApple() {
+        if !isTranscribing { endAppleAudio() }
+        task?.cancel()
         request = nil
         task = nil
         isRecording = false
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 }

@@ -129,6 +129,8 @@ export type DictationService = Pick<typeof API, "transcribe" | "tidyDictation">;
 export interface DictationOptions {
   /// 聊天短句也限制整理耗时。
   message?: boolean;
+  /// 关闭时只做正文识别，不建实时连接，也不做 HTTP 灰字回显。
+  livePreview?: boolean;
   /// Scoped services cannot use the personal speech socket, including via the native relay.
   service?: DictationService;
   /// 声音来源（默认浏览器麦克风）
@@ -156,6 +158,7 @@ export class DictationSession {
   private lastResync = 0;
   private lastPartialAt = 0;
   private tryStream: boolean;
+  private readonly livePreview: boolean;
   private refreshMs: number;
   private loop: ReturnType<typeof setInterval> | null = null;
   /// 未写入的录音（[起点样本, 数据]）和一共多少样本
@@ -211,7 +214,8 @@ export class DictationSession {
     this.message = !!opts.message;
     this.transport = new SpeechTransport(opts.openStream ?? openSpeechStream, e => this.onStream(e), () => this.fallback());
     this.service = opts.service ?? API;
-    this.tryStream = !opts.service && (opts.stream ?? (opts.openStream ? !streamRecentlyUnavailable() : streamWorthTrying()));
+    this.livePreview = opts.livePreview ?? !this.message;
+    this.tryStream = this.livePreview && !opts.service && (opts.stream ?? (opts.openStream ? !streamRecentlyUnavailable() : streamWorthTrying()));
     this.refreshMs = opts.refreshMs ?? REFRESH_MS;
     this.onStopped = opts.onStopped;
   }
@@ -282,7 +286,7 @@ export class DictationSession {
 
   /// 更新占位：灰字 + 状态
   private refresh() {
-    this.output.preview(this.live, this.status());
+    if (this.livePreview || !this.message) this.output.preview(this.live, this.status());
   }
 
   private setLive(text: string, correction = false) {
@@ -347,7 +351,7 @@ export class DictationSession {
     }
     const cut = !this.stopped && !this.writing ? this.nextCut(now) : null;
     if (cut) this.writing = this.writeNew(cut.to, cut.commits).finally(() => { this.writing = null; });
-    if (!this.stopped && this.voicedSince && this.interimDue(now) && this.samples - this.written >= STREAM_RATE / 2) {
+    if (this.livePreview && !this.stopped && this.voicedSince && this.interimDue(now) && this.samples - this.written >= STREAM_RATE / 2) {
       void this.interim();
     }
     if (now % 1000 < 100) this.refresh();

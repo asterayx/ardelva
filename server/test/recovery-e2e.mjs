@@ -100,7 +100,10 @@ try {
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   }
   await page.goto(dev.base + "/translate");
+  await page.waitForURL(/\/notes\/[^/]+$/);
   await page.locator(".cm-content").first().waitFor();
+  await page.getByRole("button", { name: "翻译", exact: true }).first().click();
+  await page.getByRole("button", { name: "生成译文" }).waitFor();
   assert.deepEqual(errors, []);
   console.log("✓ 最近编辑、窄屏导航和组件键");
 } finally {

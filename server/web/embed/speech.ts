@@ -9,7 +9,7 @@ installFetchShim();
 let chat: ReturnType<typeof voiceInput> | undefined;
 let captions: CaptionSession | undefined;
 
-function start(mode: string) {
+function start(mode: string, livePreview = false) {
   if (chat || captions) return;
   if (mode === "captions") {
     captions = new CaptionSession(text => post("caption", { text }), nativeStream);
@@ -21,7 +21,7 @@ function start(mode: string) {
     if (reason) post("error", { message: reason });
     chat?.stop();
   });
-  const input = voiceInput({ ...options, onStopped: () => { stopped = true; post("stopping"); } }, {
+  const input = voiceInput({ ...options, livePreview, onStopped: () => { stopped = true; post("stopping"); } }, {
     preview: text => post("preview", { text }),
     error: message => post("error", { message }),
     result: text => post("result", { text }),

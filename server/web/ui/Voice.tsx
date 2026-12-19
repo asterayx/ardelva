@@ -1,7 +1,7 @@
 // 麦克风按钮：点一下开始录音，再点一下停止并识别；Esc 取消。识别出的文字交给 onText。
 import { useEffect, useRef, useState } from "react";
 import { Mic, Loader2, Square } from "lucide-react";
-import { voiceInput, voiceSupported } from "../lib/voice";
+import { chatPreviewEnabled, voiceInput, voiceSupported } from "../lib/voice";
 import { t } from "../lib/i18n";
 
 type State = "idle" | "starting" | "recording" | "transcribing";
@@ -45,7 +45,7 @@ export function MicButton({ onText, onPreview, onError, onState, disabled }: {
     if (rec.current) return;
     onError(null);
     setState("starting");
-    const r = voiceInput({ onStopped: () => setState("transcribing") }, {
+    const r = voiceInput({ livePreview: chatPreviewEnabled(), onStopped: () => setState("transcribing") }, {
       preview: onPreview,
       error: onError,
       result(text) {

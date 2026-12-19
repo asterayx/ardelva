@@ -274,7 +274,7 @@ private final class PcmConverter: @unchecked Sendable {
     }
 }
 
-/// 内置网页的听写（网页切句、识别、插入，App 只开关麦克风、转发实时识别的连接）：笔记编辑器和整屏网页（翻译）共用
+/// 内置网页的听写（网页切句、识别、插入，App 只开关麦克风、转发实时识别的连接）：笔记、组织文档和聊天共用
 @MainActor
 final class EmbedDictation {
     private let relay = SpeechSocketRelay()
