@@ -189,11 +189,16 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
   const afterError = last?.isNote && last.noteKind === "error" ? retryPlan(messages).kind : "none";
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
+  const inner = useRef<HTMLDivElement>(null);
+  const lastTop = useRef(0);
   const jump = useRef<HTMLButtonElement>(null);
   const latest = () => {
     stick.current = true;
     const el = scroller.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+      lastTop.current = el.scrollTop;
+    }
     if (jump.current) jump.current.hidden = true;
   };
   // 仅限制渲染，完整消息仍留在 store 中供工具结果、搜索和导出使用。
@@ -226,7 +231,8 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
   const onScroll = () => {
     const el = scroller.current!;
     const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
-    stick.current = distance < 80;
+    lastTop.current = el.scrollTop;
+    stick.current = distance <= 1;
     // 滚动时只更新按钮，避免重新渲染长消息列表。
     if (jump.current && jump.current.hidden !== stick.current) jump.current.hidden = stick.current;
   };
@@ -235,9 +241,23 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
     if (el && anchor.current && anchor.current.id === id) {
       el.scrollTop = el.scrollHeight - anchor.current.bottom;
       stick.current = false;
-    } else if (el && stick.current) el.scrollTop = el.scrollHeight;
+    }
     anchor.current = null;
-  });
+  }, [history, id]);
+  // 思考过程每帧都会重绘。只在尺寸变化时跟随，手指刚上滑、滚动事件还没到时也不拉回。
+  const hasList = !!id || messages.length > 0;
+  useLayoutEffect(() => {
+    const el = scroller.current, content = inner.current;
+    if (!el || !content) return;
+    const observer = new ResizeObserver(() => {
+      if (!stick.current || el.scrollTop < lastTop.current - 1) return;
+      if (el.scrollHeight - el.clientHeight - el.scrollTop > 1) el.scrollTop = el.scrollHeight;
+      lastTop.current = el.scrollTop;
+    });
+    observer.observe(content);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [hasList]);
   // 自己刚发出的消息：无论翻到哪里都回到底部
   const lastUser = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i--) if (messages[i].role === "user") return messages[i].id;
@@ -261,7 +281,7 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
 
   return (
     <div className="chat" ref={scroller} onScroll={onScroll}>
-      <div className="chat-inner">
+      <div className="chat-inner" ref={inner}>
         {loading && <div className="working"><i />{t("正在加载…")}</div>}
         {(first > 0 || more) && <button className="more-rows" disabled={fetching} onClick={() => void earlier()}>{fetching ? t("正在加载…") : t("查看更早的消息")}</button>}
         {rows.map((row) => {

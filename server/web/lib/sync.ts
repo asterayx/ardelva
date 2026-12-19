@@ -11,7 +11,7 @@ import { useSuggestions } from "./suggestions";
 import { useRecent } from "./recent";
 import { usePins } from "./pins";
 import type { Delta } from "./joinDelta";
-import { runClock, useStore } from "./store";
+import { useStore } from "./store";
 import { textShown } from "./timing";
 import { useTablesVersion } from "./tables";
 
@@ -135,6 +135,7 @@ class Sync {
       }, 30_000);
     };
     ws.onmessage = (e) => {
+      if (this.ws !== ws) return;
       this.lastHeard = Date.now();
       try { this.handle(JSON.parse(e.data as string)); } catch (err) { console.error(err); }
     };
@@ -205,19 +206,17 @@ class Sync {
         if (useSuggestions.getState().loaded) void useSuggestions.getState().refresh(); // 页面修改建议
         void useRecent.getState().refresh(); // 最近打开（别的设备打开过的）
         void usePins.getState().refresh(); // 置顶
+        // 立即恢复运行状态，不让上一轮的停止按钮一直留到所有分页加载完成。
+        s.setRuns(ev.runs ?? []);
         if (ev.resync) {
           this.lastSeq = ev.seq;
           sessionStorage.setItem(SEQ_KEY, String(ev.seq));
-          // 列表要读好几页，这期间到的任务事件比这份快照新：读完再用快照时不盖住它们；又重连过一次的话这份快照作废
-          const since = runClock();
-          void s.loadList().then(() => { if (this.snapshotSeq === ev.seq) useStore.getState().setRuns(ev.runs ?? [], since); });
+          void s.loadList();
           // 已经打开过的对话都重新拉取，当前打开的优先
           const open = Object.keys(useStore.getState().messages);
           if (this.openConversation && !open.includes(this.openConversation)) open.unshift(this.openConversation);
           // 只有对话确实不在了（404）才从列表去掉；网络错误等下次重连再拉
           for (const id of open) void loadConfirmed(id).catch((e) => { if (e instanceof APIError && e.status === 404) s.removeConversation(id); });
-        } else {
-          s.setRuns(ev.runs ?? []);
         }
         break;
       case "conversation":
