@@ -168,6 +168,14 @@ try {
         assert.equal(await input.inputValue(), "首行\n第二行");
         await input.fill("");
       }
+      // 只改变宽度，不再键入，输入框也要按新的折行数增高再缩小。
+      await input.fill("这是一段会自动换行的文字。".repeat(3));
+      const wide = await height();
+      await page.setViewportSize({ width: 320, height: 844 });
+      await page.waitForFunction(h => document.querySelector(".convs-main .composer").offsetHeight > h, wide);
+      await page.setViewportSize({ width: 1366, height: 844 });
+      await page.waitForFunction(h => document.querySelector(".convs-main .composer").offsetHeight === h, wide);
+      await input.fill("");
       console.log("→", engine, "touch and draft persistence");
       await page.setViewportSize({ width: 390, height: 844 });
       await page.getByRole("button", { name: "提炼要点", exact: true }).tap();

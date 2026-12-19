@@ -2,6 +2,11 @@ import { useLayoutEffect, useRef, type ClipboardEventHandler, type RefObject } f
 import { ArrowUp } from "lucide-react";
 import { t } from "../lib/i18n";
 
+function fitDraft(el: HTMLTextAreaElement) {
+  el.style.height = "";
+  el.style.height = Math.min(el.scrollHeight, 240) + "px";
+}
+
 // Shared by personal chat and enterprise search. Each host owns its context and send path.
 export function ComposerInput({ inputRef, editing, onEditing, value, onChange, onSubmit, placeholder, label, disabled, maxLength, onPaste }: {
   inputRef?: RefObject<HTMLTextAreaElement | null>;
@@ -21,9 +26,23 @@ export function ComposerInput({ inputRef, editing, onEditing, value, onChange, o
   const composing = useRef(false);
   useLayoutEffect(() => {
     const el = ta.current!;
-    el.style.height = "";
-    if (editing) el.style.height = Math.min(el.scrollHeight, 240) + "px";
+    if (editing) fitDraft(el);
+    else el.style.height = "";
   }, [ta, value, editing]);
+
+  // 横竖屏切换或调整侧栏宽度时，草稿没变，换行位置也会变。
+  useLayoutEffect(() => {
+    if (!editing) return;
+    const el = ta.current!;
+    let width = el.clientWidth;
+    const observer = new ResizeObserver(() => {
+      if (width === el.clientWidth) return;
+      width = el.clientWidth;
+      fitDraft(el);
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [ta, editing]);
 
   return <div className="composer-field">
     {!editing && <span aria-hidden="true" className={value.trim() ? "draft-summary" : "draft-summary muted"}>{value.trim() || placeholder}</span>}

@@ -70,9 +70,14 @@ try {
   await draft.fill("录音时手打");
   await draft.press("Enter");
   assert.equal(await draft.inputValue(), "录音时手打");
+  await draft.blur();
+  const compact = chat.locator(".composer-entry.compact");
+  await compact.waitFor();
   await chat.locator('.composer [aria-label="停止录音"]').click();
   await start.waitFor();
   assert.equal(await draft.inputValue(), "录音时手打语音结果。");
+  assert.equal(await compact.locator(".draft-summary").innerText(), "录音时手打语音结果。");
+  assert.equal(await draft.evaluate(el => document.activeElement === el), false);
   assert.deepEqual(routes, ["/api/speech/transcribe", "/api/speech/tidy"]);
   await chat.evaluate(() => localStorage.setItem("ardelva.chatLivePreview", "true"));
   await start.click();

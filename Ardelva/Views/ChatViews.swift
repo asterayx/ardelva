@@ -265,6 +265,7 @@ struct ChatView: View {
                 }
             }
             .scrollDismissesKeyboard(.interactively)
+            .onTapGesture { inputFocused = false }
             .onChange(of: restoreTop) { _, id in
                 guard let id else { return }
                 proxy.scrollTo(id, anchor: .top)
