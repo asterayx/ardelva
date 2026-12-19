@@ -1,6 +1,7 @@
 // 会议笔记：转写稿格式、导入解析、时间引用链接、建会议（去重）、分段转写、重试、录音保留、整理笔记
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { sha256Hex } from "../src/notes/paths";
 import { NotesService } from "../src/notes/index";
 import { MeetingService, type MeetingDeps } from "../src/meetings/index";
 import {
@@ -263,6 +264,7 @@ test("整理笔记：保留原始记录，时间引用变成链接，再整理�
   const n = notes.read({ id: meeting.noteId });
   await notes.saveMd({ id: n.note.id, path: n.note.path, baseRev: n.note.rev, content: n.content + "- 新方案？\n" }, null);
   const r1 = JSON.parse(await m.enhance(meeting.id, () => undefined, new AbortController().signal));
+  assert.equal(r1.sourceHash, await sha256Hex(n.content + "- 新方案？\n"));
   assert.match(calls.prompts[0], /<用户的笔记>\n- 新方案？\n<\/用户的笔记>/);
   assert.match(calls.prompts[0], /\[00:05\] 张三：开始\n\[00:31\] 李四：用新方案/);
   const tr = meeting.transcriptPath!.replace(/\.md$/, "");

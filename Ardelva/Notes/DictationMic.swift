@@ -1,7 +1,7 @@
 import AVFoundation
 
-// 笔记听写的麦克风：App 内置的编辑器网页拿不到麦克风（ardelva-embed:// 不算安全的地址），由这里录音，
-// 转成 16 kHz 单声道 PCM16 后（base64，约每 0.1 秒一块）交给网页。切句、灰字回显、识别、插入都在网页里（server/web/ui/notes/dictation.ts）。
+// 听写的麦克风：App 内置的编辑器网页拿不到麦克风（ardelva-embed:// 不算安全的地址），由这里录音，
+// 转成 16 kHz 单声道 PCM16 后（base64，约每 0.1 秒一块）交给网页。切句、灰字回显、识别、插入都在网页里（server/web/lib/dictationSession.ts）。
 @MainActor
 final class DictationMic {
     static let shared = DictationMic()
@@ -97,7 +97,7 @@ final class DictationMic {
 }
 
 /// 听写的实时识别：内置网页（ardelva-embed://）连不了服务器，由这里转发 WebSocket /api/speech/stream。
-/// 只开、发、收、关；协议和切句、灰字都在网页里（server/web/embed/editor.tsx 的 nativeStream、ui/notes/dictation.ts）
+/// 只开、发、收、关；协议和切句、灰字都在网页里（server/web/embed/nativeSpeech.ts 的 nativeStream、lib/dictationSession.ts）
 @MainActor
 final class SpeechSocketRelay {
     /// id → 连接（一般同时只有一个）
@@ -115,8 +115,9 @@ final class SpeechSocketRelay {
     /// 通知网页：(id, open / message / close, 文字)
     var onEvent: ((Int, String, String?) -> Void)?
 
-    func open(_ id: Int) {
-        guard let api = CloudBridge.api, let req = try? api.webSocketRequest("/speech/stream") else {
+    func open(_ id: Int, serviceID: UUID?) {
+        let path = "/speech/stream" + (serviceID.map { "?serviceId=" + $0.uuidString } ?? "")
+        guard let api = CloudBridge.api, let req = try? api.webSocketRequest(path) else {
             onEvent?(id, "close", nil)
             return
         }
@@ -273,10 +274,35 @@ private final class PcmConverter: @unchecked Sendable {
     }
 }
 
-/// 内置网页的听写（网页切句、识别、插入，App 只开关麦克风、转发实时识别的连接）：笔记编辑器和整屏网页（翻译）共用
+/// 内置网页的听写（网页切句、识别、插入，App 只开关麦克风、转发实时识别的连接）：笔记、组织文档和聊天共用
 @MainActor
 final class EmbedDictation {
     private let relay = SpeechSocketRelay()
+    private let serviceID: UUID?
+    private static weak var owner: EmbedDictation?
+    private var generation = 0
+
+    init(serviceID: UUID? = nil) { self.serviceID = serviceID }
+
+    private func releaseMic() {
+        guard Self.owner === self else { return }
+        generation += 1
+        Self.owner = nil
+        DictationMic.shared.stop()
+    }
+
+    func forwardSpeech(_ body: [String: Any], page: EmbedPage) -> Bool {
+        guard let id = body["id"] as? Int, let path = body["path"] as? String,
+              path == "/speech/transcribe" || path == "/speech/tidy" else { return false }
+        let query = path == "/speech/transcribe" ? (serviceID.map { "?serviceId=" + $0.uuidString } ?? "") : ""
+        let text = body["body"] as? String, b64 = body["base64"] as? String, type = body["contentType"] as? String
+        Task { [weak page] in
+            let r = await CloudBridge.send(method: "POST", path: path + query, body: text, base64: b64, contentType: type,
+                                           offline: String(localized: "听写要用云端的语音识别，连接云端后才能使用"))
+            page?.call("apiReply", id, r.status, r.body)
+        }
+        return true
+    }
 
     /// 网页发来的听写消息：mic（开 / 关麦克风，PCM 一块块交回网页）、speechOpen / speechSend / speechClose（转发 WebSocket）。
     /// 不是听写的消息返回 false
@@ -286,7 +312,7 @@ final class EmbedDictation {
             // 听写的实时识别：App 转发 WebSocket（网页连不了服务器）
             guard let id = body["id"] as? Int else { return true }
             relay.onEvent = { [weak page] id, type, data in page?.call("speechSocket", id, type, data.map { $0 as Any } ?? NSNull()) }
-            relay.open(id)
+            relay.open(id, serviceID: serviceID)
         case "speechSend":
             guard let id = body["id"] as? Int else { return true }
             relay.send(id, text: body["text"] as? String, base64: body["b64"] as? String)
@@ -295,20 +321,36 @@ final class EmbedDictation {
             relay.close(id)
         case "mic":
             if body["on"] as? Bool == true {
-                Task { [weak page] in
+                guard Self.owner == nil else {
+                    page.call("micError", String(localized: "无法打开麦克风"))
+                    return true
+                }
+                Self.owner = self
+                generation += 1
+                let gen = generation
+                Task { [weak self, weak page] in
+                    guard let self, generation == gen else { return }
                     do {
                         try await DictationMic.shared.start(
-                            onPcm: { page?.call("pcm", $0) },
-                            onEnd: { page?.call("micEnded", $0.map { $0 as Any } ?? NSNull()) })
+                            onPcm: { [weak self] data in
+                                if self?.generation == gen { page?.call("pcm", data) }
+                            },
+                            onEnd: { [weak self] reason in
+                                guard let self, self.generation == gen else { return }
+                                self.releaseMic()
+                                page?.call("micEnded", reason.map { $0 as Any } ?? NSNull())
+                            })
+                        guard generation == gen else { return }
+                        if page == nil { releaseMic(); return }
                         page?.call("micStarted")
-                    } catch is CancellationError {
-                        // 还没开好就停了：网页那边已经结束听写
                     } catch {
+                        guard generation == gen else { return }
+                        releaseMic()
                         page?.call("micError", error.localizedDescription)
                     }
                 }
             } else {
-                DictationMic.shared.stop()
+                releaseMic()
             }
         default:
             return false
@@ -318,7 +360,7 @@ final class EmbedDictation {
 
     /// 离开页面：关麦克风、断开转发的连接
     func stop() {
-        if DictationMic.shared.running { DictationMic.shared.stop() }
+        releaseMic()
         relay.closeAll()
     }
 }

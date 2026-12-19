@@ -62,8 +62,15 @@ try {
     return route.fulfill(offline ? { status: 503, json: { error: "offline" } } : { json: { ok: true } });
   });
   const text = page.locator(".composer textarea");
-  await text.fill("我的计划");
-  await text.press("Enter");
+  // 桌面端初始保持单行且可直接打字。按下发送时不能因失焦收起而点空。
+  await text.waitFor();
+  const composer = page.locator(".convs-main .composer");
+  await page.waitForFunction(() => document.activeElement === document.querySelector(".composer textarea"));
+  const compact = await composer.evaluate(el => el.offsetHeight);
+  await page.keyboard.insertText("我的计划");
+  assert.ok(await composer.evaluate(el => el.offsetHeight) > compact);
+  if (direct) await text.press("Enter");
+  else await composer.getByRole("button", { name: "发送", exact: true }).click();
   const retry = page.getByRole("button", { name: "重新发送" });
   await retry.waitFor();
   assert.equal(ids.length, 3); // 首次发送和两次自动重试均未送达
@@ -100,7 +107,10 @@ try {
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   }
   await page.goto(dev.base + "/translate");
+  await page.waitForURL(/\/notes\/[^/]+$/);
   await page.locator(".cm-content").first().waitFor();
+  await page.getByRole("button", { name: "翻译", exact: true }).first().click();
+  await page.getByRole("button", { name: "生成译文" }).waitFor();
   assert.deepEqual(errors, []);
   console.log("✓ 最近编辑、窄屏导航和组件键");
 } finally {

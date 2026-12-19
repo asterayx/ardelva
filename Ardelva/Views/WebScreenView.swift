@@ -173,7 +173,7 @@ struct WebScreenWebView: UIViewRepresentable {
         var libraryPreferences: [String: String]?
         var started: String?
         private var observer: NSObjectProtocol?
-        /// 翻译页的听写：开关麦克风、转发实时识别
+        /// 组织文档的听写：开关麦克风、转发实时识别
         let dictation = EmbedDictation()
         /// 正在流式转发的请求（网页取消时停掉）
         private var streams: [Int: Task<Void, Never>] = [:]
@@ -370,11 +370,6 @@ struct SkillsSettingsView: View {
 /// 品牌设置（网页设置页的「品牌」一节）
 struct BrandSettingsView: View {
     var body: some View { WebScreenView(path: "/settings/brand", title: String(localized: "品牌")) }
-}
-
-/// 翻译（网页的 /translate）：原文可以输入、粘贴、听写（和笔记同一套听写，App 开麦克风、转发实时识别），译文流式显示
-struct TranslateScreen: View {
-    var body: some View { WebScreenView(path: "/translate") }
 }
 
 /// 记忆（网页的 /memory）。右上角是这台设备上的记忆设置（MemorySettingsView）

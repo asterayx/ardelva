@@ -1,3 +1,4 @@
+import CryptoKit
 import EventKit
 import SwiftUI
 import UniformTypeIdentifiers
@@ -455,9 +456,8 @@ struct MeetingEnhanceSheet: View {
     @State private var phase: Phase = .running
     @State private var chars = 0
     @State private var task: Task<Void, Never>?
-    @AppStorage("notes.aiEditView") private var mode = "render"
 
-    enum Phase { case running, result(String), error(String) }
+    enum Phase { case running, error(String) }
 
     var body: some View {
         NavigationStack {
@@ -473,21 +473,6 @@ struct MeetingEnhanceSheet: View {
                     Text(e).foregroundStyle(.red)
                     Button("重新生成", systemImage: "arrow.counterclockwise") { run() }
                     Spacer()
-                case .result(let new):
-                    Text("你写的每一条都保留了；原始记录放在最后的折叠块里。时间点可以点开转写稿对应的段落。")
-                        .appFont(.footnote).foregroundStyle(Theme.secondaryInk)
-                    Picker("显示", selection: $mode) {
-                        Text("效果").tag("render")
-                        Text("源码").tag("source")
-                    }
-                    .pickerStyle(.segmented)
-                    NoteDiffView(old: content, new: new, mode: mode)
-                    HStack {
-                        Button("重新生成", systemImage: "arrow.counterclockwise") { run() }
-                        Spacer()
-                        Button("放弃", role: .cancel) { clear(); dismiss() }
-                        Button("接受") { onAccept(new); clear(); dismiss() }.buttonStyle(.borderedProminent)
-                    }
                 }
             }
             .padding(16)
@@ -501,7 +486,7 @@ struct MeetingEnhanceSheet: View {
 
     /// 服务器上最近一次整理的状态（整理在服务器后台做：锁屏、切走断开了也会做完，回来取结果）
     private struct EnhanceState: Decodable {
-        struct Result: Decodable { var content: String }
+        struct Result: Decodable { var noteId: String; var sourceHash: String?; var content: String }
         var status: String
         var result: Result?
         var error: String?
@@ -512,14 +497,31 @@ struct MeetingEnhanceSheet: View {
         return try? await api.request("GET", "/meetings/\(CloudAPI.segment(meeting.id))/enhance", as: EnhanceState.self)
     }
 
-    /// 接受、放弃或取消：服务器上的结果不要了
+    /// 已写入或主动取消后清除后台任务。
     private func clear() {
         guard let api = MeetingStore.shared.api else { return }
         let id = meeting.id
         Task { _ = try? await api.raw("DELETE", "/meetings/\(CloudAPI.segment(id))/enhance") }
     }
 
-    /// resume：打开时先看服务器上有没有做好的结果（上次锁屏、切走时做完的），有就直接显示
+    private func matches(_ result: EnhanceState.Result) -> Bool {
+        let hash = SHA256.hash(data: Data(content.utf8)).map { String(format: "%02x", $0) }.joined()
+        return result.noteId == meeting.noteId && result.sourceHash == hash &&
+            !result.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private func apply(_ result: EnhanceState.Result) {
+        guard !Task.isCancelled else { return }
+        guard matches(result) else {
+            phase = .error(String(localized: "整理期间笔记又改过了，请重新生成"))
+            return
+        }
+        onAccept(result.content)
+        clear()
+        dismiss()
+    }
+
+    /// 只恢复用当前版本生成的结果。笔记已修改就发起新的整理。
     private func run(resume: Bool = false) {
         task?.cancel()
         phase = .running
@@ -527,19 +529,22 @@ struct MeetingEnhanceSheet: View {
         let id = meeting.id, content = self.content
         task = Task {
             guard let server = ServerAssist.current() else { phase = .error(String(localized: "没有登录云端")); return }
-            if resume, let s = await state(), s.status == "done", let c = s.result?.content {
-                phase = .result(c)
+            if resume, let s = await state(), s.status == "done", let result = s.result, matches(result) {
+                apply(result)
                 return
             }
+            guard !Task.isCancelled else { return }
             do {
                 // 正在整理时服务器接上那一次，不重新开始
                 let raw = try await server.meetingEnhance(id: id, content: content) { d in
                     await MainActor.run { chars += d.count }
                 }
                 guard !Task.isCancelled else { return }
-                guard let obj = (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) as? [String: Any],
-                      let c = obj["content"] as? String else { phase = .error(String(localized: "服务器返回的内容无法识别")); return }
-                phase = .result(c)
+                guard let result = try? JSONDecoder().decode(EnhanceState.Result.self, from: Data(raw.utf8)) else {
+                    phase = .error(String(localized: "服务器返回的内容无法识别"))
+                    return
+                }
+                apply(result)
             } catch {
                 guard !Task.isCancelled else { return }
                 // 连接断了（锁屏、切到别的 App、网络切换）：服务器还在整理，等它做完取结果
@@ -555,7 +560,7 @@ struct MeetingEnhanceSheet: View {
             case let s? where s.status == "running":
                 try? await Task.sleep(for: .seconds(3))
             case let s? where s.status == "done":
-                if let c = s.result?.content { phase = .result(c) } else { phase = .error(fallback) }
+                if let result = s.result { apply(result) } else { phase = .error(fallback) }
                 return
             case let s? where s.status == "failed":
                 phase = .error(s.error ?? fallback)

@@ -363,6 +363,120 @@ await test("编辑器：打字后自动保存到 App（带 baseRev），工具�
   await e.close();
 });
 
+const sound = Buffer.from(new Int16Array(1600).fill(5300).buffer).toString("base64");
+const silence = Buffer.alloc(3200).toString("base64");
+
+async function connectSpeech(e, mode) {
+  await e.call("start", mode, true);
+  if (mode === "chat") {
+    await e.wait("mic", m => m.on);
+    await e.call("micStarted");
+    await e.wait("recording");
+  }
+  const { id } = await e.wait("speechOpen");
+  await e.call("speechSocket", id, "open");
+  await e.wait("speechSend", m => m.id === id && JSON.parse(m.text).partial);
+  return data => e.call("speechSocket", id, "message", JSON.stringify(data));
+}
+
+await test("聊天听写：默认不打开实时连接、不轮询预览，停止后仍准确交付", async () => {
+  const e = await openEmbed(browser, server.origin, "speech", {
+    api: () => ({ body: { text: "保留原话" } }),
+  });
+  try {
+    const now = Date.now();
+    await e.page.clock.install({ time: now });
+    await e.page.clock.pauseAt(now + 1000);
+    await e.call("start", "chat");
+    await e.wait("mic", m => m.on);
+    await e.call("micStarted");
+    await e.wait("recording");
+    for (let i = 0; i < 50; i++) {
+      await e.call("pcm", sound);
+      await e.page.clock.fastForward(100);
+    }
+    assert.ok(!e.messages.some(m => ["speechOpen", "preview", "api"].includes(m.type)));
+    await e.call("stop");
+    assert.equal((await e.wait("result")).text, "保留原话");
+    assert.ok(!e.messages.some(m => ["speechOpen", "preview"].includes(m.type)));
+    assert.deepEqual(e.messages.filter(m => m.type === "api").map(m => m.path), ["/speech/transcribe", "/speech/tidy"]);
+    assert.deepEqual(e.errors, []);
+  } finally { await e.close(); }
+});
+
+await test("聊天听写：灰字覆盖，打断时只交付一次，整理篡改数字时保留原话", async () => {
+  const raw = "明天上午十点开会，预算是3500元。";
+  const e = await openEmbed(browser, server.origin, "speech", {
+    api: (_, path) => ({ body: { text: path === "/speech/tidy" ? "明天不开会，预算是八万。" : raw } }),
+  });
+  try {
+    const send = await connectSpeech(e, "chat");
+    await send({ type: "ready" });
+    for (let i = 0; i < 9; i++) await e.call("pcm", sound);
+    await send({ type: "partial", sentence: 0, text: "明天" });
+    await send({ type: "partial", sentence: 0, text: "明天上午" });
+    await e.wait("preview", m => m.text === "明天上午");
+    assert.ok(!e.messages.some(m => m.type === "result"));
+    await e.call("micEnded", "来电");
+    await e.call("stop");
+    await e.wait("stopping");
+    assert.equal((await e.wait("result")).text, raw);
+    assert.equal(e.messages.filter(m => m.type === "result").length, 1);
+    assert.deepEqual(e.messages.filter(m => m.type === "api").map(m => m.path), ["/speech/transcribe", "/speech/tidy"]);
+    assert.deepEqual(e.errors, []);
+  } finally { await e.close(); }
+});
+
+await test("聊天听写：取消时不交付已在途的识别结果", async () => {
+  let release;
+  const e = await openEmbed(browser, server.origin, "speech", {
+    api: () => new Promise(resolve => { release = resolve; }),
+  });
+  try {
+    const send = await connectSpeech(e, "chat");
+    await send({ type: "unavailable", disabled: true });
+    for (let i = 0; i < 8; i++) await e.call("pcm", sound);
+    await e.call("stop");
+    await e.wait("api");
+    await e.call("cancel");
+    release({ body: { text: "旧的草稿" } });
+    await e.page.waitForTimeout(150);
+    assert.ok(!e.messages.some(m => m.type === "result" || m.type === "preview"));
+    assert.equal(e.messages.filter(m => m.type === "api").length, 1);
+    assert.deepEqual(e.errors, []);
+  } finally { await e.close(); }
+});
+
+await test("会议字幕：不另开麦克风，握手后发 Opus 和句末标记，重连忽略旧字幕，不发起正式转写", async () => {
+  const e = await openEmbed(browser, server.origin, "speech");
+  try {
+    const send = await connectSpeech(e, "captions");
+    for (let i = 0; i < 4; i++) await e.call("pcm", sound);
+    assert.ok(!e.messages.some(m => m.b64));
+    await send({ type: "ready", opus: true });
+    for (let i = 0; i < 7; i++) await e.call("pcm", silence);
+    await e.wait("speechSend", m => m.text === '{"type":"commit"}');
+    const audio = e.messages.filter(m => m.type === "speechSend" && m.b64);
+    assert.ok(audio.length > 0);
+    assert.ok(e.messages.some(m => m.text === '{"type":"opus"}'));
+    assert.ok(audio.every(m => Buffer.from(m.b64, "base64").length < 3200));
+    await send({ type: "partial", sentence: 0, text: "第一句" });
+    await e.wait("caption", m => m.text === "第一句");
+    const from = e.messages.length;
+    await e.call("speechSocket", audio[0].id, "close");
+    const next = await e.wait("speechOpen", () => true, { from });
+    await e.call("speechSocket", next.id, "open");
+    await e.call("speechSocket", next.id, "message", JSON.stringify({ type: "ready" }));
+    await send({ type: "partial", sentence: 0, text: "旧连接" });
+    await e.call("speechSocket", next.id, "message", JSON.stringify({ type: "partial", sentence: 0, text: "第二句" }));
+    await e.wait("caption", m => m.text === "第一句 第二句");
+    await e.call("cancel");
+    await e.wait("speechClose", m => m.id === next.id);
+    assert.ok(!e.messages.some(m => ["api", "mic"].includes(m.type) || m.text === "旧连接"));
+    assert.deepEqual(e.errors, []);
+  } finally { await e.close(); }
+});
+
 /// 听写测试共用：笔记、假的识别服务（按调用次数给「第N段」，整理加上「整理：」）、开始听写
 async function startDictation({ refreshMs = 1500, transcribe, tidy, virtualClock, keepAudioEncoder } = {}) {
   const v = vault({ "a.md": "开头。结尾\n" });

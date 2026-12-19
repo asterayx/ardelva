@@ -40,10 +40,15 @@ export function FormatBar({ get, onAttach, onAI, onError, dictate, dictation, sp
         service: speech?.service,
         onStopped: () => setStopping(true),
       });
-    try { await d.start(); } catch (e) { onError(errorText(e)); return; }
+    setDict(d);
+    try { await d.start(); } catch (e) {
+      setDict(cur => cur === d ? null : cur);
+      onError(errorText(e));
+      return;
+    }
+    if (!d.active) return;
     if (!view.dom.isConnected || view.state.readOnly) { d.cancel(); return; }
     view.focus();
-    setDict(d);
   };
   const on = dictation ? dictation.on : !!dict && !stopping;
   const busy = dictation ? dictation.busy : stopping;

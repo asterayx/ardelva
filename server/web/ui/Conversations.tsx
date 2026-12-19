@@ -313,7 +313,8 @@ function ConversationPane({ id, menu }: { id?: string; menu: ReactNode }) {
           { icon: ListChecks, title: t("安排今天"), prompt: t("帮我整理今天的任务，按优先级列出时间安排。") },
           { icon: PenLine, title: t("润色文字"), prompt: t("请保留原意，把下面这段话改得更简洁自然。") },
         ].map(({ icon: Icon, title, prompt }) =>
-          <button key={title} title={prompt} onClick={() => starter.current?.(prompt)}>
+          // 提示词会继续编辑当前草稿。保持输入焦点，避免按下到松开之间按钮移位。
+          <button key={title} title={prompt} onMouseDown={e => e.preventDefault()} onClick={() => starter.current?.(prompt)}>
             <span className="starter-icon"><Icon size={18} strokeWidth={1.75} /></span>{title}
           </button>)}
       </div>

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Lightbulb } from "lucide-react";
 import { useLocation } from "wouter";
 import { auth } from "../../lib/api";
@@ -9,6 +9,37 @@ import { useSidebar } from "../../lib/sidebar";
 import { errorText, toast } from "../common";
 import { setPendingCursor } from "./Templates";
 
+async function createInspiration() {
+  const account = auth.userId;
+  try {
+    if (!useNotes.getState().loaded) await useNotes.getState().refresh();
+    if (account !== auth.userId) return;
+    if (!useNotes.getState().loaded) throw Error(useNotes.getState().error || t("加载失败"));
+    const { note } = await NotesAPI.save({ path: inspirationPath(), baseRev: 0, content: "" });
+    if (account !== auth.userId) return;
+    setPendingCursor(note.id, 0);
+    return "/notes/" + note.id;
+  } catch (error) {
+    toast(errorText(error));
+    return undefined;
+  }
+}
+
+// 兼容旧书签。与点侧栏的「灵感」共用创建路径，后退不会再创建一篇。
+export function LegacyTranslateLink() {
+  const [, navigate] = useLocation();
+  const pending = useRef<Promise<string | undefined> | null>(null);
+  useEffect(() => {
+    let active = true;
+    pending.current ??= createInspiration();
+    void pending.current.then(path => {
+      if (active) navigate(path ?? "/notes", { replace: true });
+    });
+    return () => { active = false; };
+  }, [navigate]);
+  return null;
+}
+
 export function InspirationButton({ mobile = false }: { mobile?: boolean }) {
   const [location, navigate] = useLocation();
   const [creating, setCreating] = useState(false);
@@ -17,18 +48,11 @@ export function InspirationButton({ mobile = false }: { mobile?: boolean }) {
   async function create() {
     if (creating) return;
     setCreating(true);
-    const account = auth.userId;
     try {
-      if (!useNotes.getState().loaded) await useNotes.getState().refresh();
-      if (account !== auth.userId) return;
-      if (!useNotes.getState().loaded) throw Error(useNotes.getState().error || t("加载失败"));
-      const { note } = await NotesAPI.save({ path: inspirationPath(), baseRev: 0, content: "" });
-      if (account !== auth.userId) return;
-      setPendingCursor(note.id, 0);
+      const path = await createInspiration();
+      if (!path) return;
       if (mobile) useSidebar.getState().setDrawer(false);
-      navigate("/notes/" + note.id);
-    } catch (error) {
-      toast(errorText(error));
+      navigate(path);
     } finally {
       setCreating(false);
     }

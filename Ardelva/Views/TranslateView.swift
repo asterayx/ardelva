@@ -1,6 +1,6 @@
 import SwiftUI
 
-// 翻译页本身是内置网页（WebScreenView 的 TranslateScreen，和网页同一页）；这里是对话里长按消息「翻译」弹出的小窗。
+// 独立翻译页已并入个人灵感。这里是对话里长按消息「翻译」弹出的小窗。
 
 /// 翻译状态：流式显示译文，支持中途停止
 @MainActor

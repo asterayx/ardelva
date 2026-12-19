@@ -8,7 +8,7 @@ import type { NotesService } from "../notes";
 import { NoteError } from "../notes";
 import type { NoteSettings } from "../notes/template";
 import { nowParts } from "../notes/template";
-import { safeFileName } from "../notes/paths";
+import { safeFileName, sha256Hex } from "../notes/paths";
 import type { StreamEvent } from "../assist";
 import {
   applySpeechFixes, enhancePrompt, enhanceUserMessage, type SpeechFixRef, insertLines, linkCitations, meetingNoteContent, originalCallout, parseEntries, parseImport, removeEcho,
@@ -118,7 +118,7 @@ export class MeetingError extends Error {
 export type EnhanceState =
   | { status: "none" }
   | { status: "running"; started: number }
-  | { status: "done"; result: { content: string; noteId: string; path: string; baseRev: number }; finished: number }
+  | { status: "done"; result: { content: string; noteId: string; path: string; baseRev: number; sourceHash?: string }; finished: number }
   | { status: "failed"; error: string; finished: number };
 
 export class MeetingService {
@@ -651,7 +651,8 @@ export class MeetingService {
     const tr = this.d.notes.find({ id: r.transcript_id });
     const trMd = tr && !tr.deleted ? tr.content ?? "" : "";
     const entries = parseEntries(trMd);
-    const { fm, body, original } = splitMeetingNote(typeof content === "string" ? content : note.content ?? "");
+    const source = typeof content === "string" ? content : note.content ?? "";
+    const { fm, body, original } = splitMeetingNote(source);
     const { title, rest } = stripTitle(body);
     // 再次整理时：之前换成链接的时间引用还原成 [03:12]
     const notes = rest.replace(/\[\[[^\]|\n]*#\^[\w-]+\|(\d{1,2}(?::\d{2}){1,2})\]\]/g, "[$1]");
@@ -666,7 +667,8 @@ export class MeetingService {
     if (tr && !tr.deleted) gen = linkCitations(gen, tr.path.replace(/\.md$/i, ""), entries);
     const keep = original ?? (notes.trim() ? originalCallout(notes, lang) : null);
     const out2 = `${fm}${fm && !fm.endsWith("\n") ? "\n" : ""}${fm ? "\n" : ""}# ${info.title}\n\n${gen}\n${keep ? `\n${keep}\n` : ""}`;
-    return JSON.stringify({ content: out2, noteId: note.id, path: note.path, baseRev: note.rev });
+    // 同一会议的并发请求会接入同一任务。客户端自动写入前须核对实际参与生成的原文。
+    return JSON.stringify({ content: out2, noteId: note.id, path: note.path, baseRev: note.rev, sourceHash: await sha256Hex(source) });
   }
 
   // MARK: HTTP：/meetings…

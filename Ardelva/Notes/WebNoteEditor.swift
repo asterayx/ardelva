@@ -277,17 +277,7 @@ struct WebNoteEditor: UIViewRepresentable {
             case "api":
                 guard let id = body["id"] as? Int else { return }
                 let path = body["path"] as? String ?? ""
-                if path.hasPrefix("/speech/transcribe") || path.hasPrefix("/speech/tidy") {
-                    // 听写：录音交给服务器识别（用设置里选的语音识别服务）；停止后整段文字交给服务器整理
-                    let method = body["method"] as? String ?? "POST", text = body["body"] as? String
-                    let b64 = body["base64"] as? String, type = body["contentType"] as? String
-                    Task { [page] in
-                        let r = await CloudBridge.send(method: method, path: path, body: text, base64: b64, contentType: type,
-                                                       offline: String(localized: "听写要用云端的语音识别，连接云端后才能使用"))
-                        page.call("apiReply", id, r.status, r.body)
-                    }
-                    return
-                }
+                if dictation.forwardSpeech(body, page: page) { return }
                 if TablesBridge.handles(path) {
                     // 嵌入的表格：转给服务器（表格只在服务器上）
                     let method = body["method"] as? String ?? "GET", text = body["body"] as? String

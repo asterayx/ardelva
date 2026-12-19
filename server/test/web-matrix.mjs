@@ -144,6 +144,41 @@ try {
           console.log("✓", label);
         }
       }
+      console.log("→", engine, "compact and expanded composer");
+      const composer = page.locator(".convs-main .composer");
+      const height = () => composer.evaluate(el => el.offsetHeight);
+      for (const width of [320, 390, 1366]) {
+        await page.setViewportSize({ width, height: 844 });
+        await input.blur();
+        await composer.locator(".composer-entry.compact").waitFor();
+        // 跨越移动端断点后，等浏览器应用新的按钮尺寸再量高度。
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        const compact = await height();
+        assert.ok(compact <= 64, `${width}px 窗口下输入框和按钮应在同一行，实际高度 ${compact}px`);
+        await input.tap();
+        const focused = await height();
+        assert.ok(focused > compact);
+        await input.fill("首行");
+        await input.press("Shift+Enter");
+        await page.keyboard.insertText("第二行");
+        const multiline = await height();
+        assert.ok(multiline > focused);
+        await input.blur();
+        assert.equal(await height(), compact);
+        assert.equal(await input.inputValue(), "首行\n第二行");
+        await input.tap();
+        assert.equal(await height(), multiline);
+        assert.equal(await input.inputValue(), "首行\n第二行");
+        await input.fill("");
+      }
+      // 只改变宽度，不再键入，输入框也要按新的折行数增高再缩小。
+      await input.fill("这是一段会自动换行的文字。".repeat(3));
+      const wide = await height();
+      await page.setViewportSize({ width: 320, height: 844 });
+      await page.waitForFunction(h => document.querySelector(".convs-main .composer").offsetHeight > h, wide);
+      await page.setViewportSize({ width: 1366, height: 844 });
+      await page.waitForFunction(h => document.querySelector(".convs-main .composer").offsetHeight === h, wide);
+      await input.fill("");
       console.log("→", engine, "touch and draft persistence");
       await page.setViewportSize({ width: 390, height: 844 });
       await page.getByRole("button", { name: "提炼要点", exact: true }).tap();
