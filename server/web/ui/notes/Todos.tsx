@@ -177,7 +177,7 @@ export function TodoPanel({ onOpen, mail = false, onSelection }: {
       <button className="todo-group-head" onClick={() => toggleGroup(k)}>
         {closed.has(k) ? <ChevronRight size={13} /> : <ChevronDown size={13} />}<span>{label}</span><small>{list.length}</small>
       </button>
-      {!closed.has(k) && list.map((t) => <TaskRow key={taskKey(t)} t={t} today={today} onOpen={onOpen} selected={current === t} onSelect={() => keys.setSel(taskKey(t))} />)}
+      {!closed.has(k) && <div className="todo-card">{list.map((t) => <TaskRow key={taskKey(t)} t={t} today={today} onOpen={onOpen} selected={current === t} onSelect={() => keys.setSel(taskKey(t))} />)}</div>}
     </div>
   );
   return (

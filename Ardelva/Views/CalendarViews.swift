@@ -347,14 +347,21 @@ struct CalendarAgendaView: View {
             case .week:
                 PeriodHeader(title: weekTitle, onPrev: { model.shift(-1) }, onNext: { model.shift(1) }, onToday: { model.select(.now) })
                 Divider()
-                List { Group {
-                    ForEach(model.daysInRange, id: \.self) { d in
-                        daySection(d, dues: dues[NoteTodo.today(d)] ?? [], header: true)
+                // 打开这一周、点「今天」时滚到选中的那一天（不然总是停在周一）
+                ScrollViewReader { proxy in
+                    List { Group {
+                        ForEach(model.daysInRange, id: \.self) { d in
+                            daySection(d, dues: dues[NoteTodo.today(d)] ?? [], header: true)
+                        }
+                    }.listRowBackground(Theme.canvas)
                     }
-                }.listRowBackground(Theme.canvas)
+                    .listStyle(.plain).canvasBackground()
+                    .refreshable { model.reload() }
+                    .task(id: NoteTodo.today(model.day)) {
+                        try? await Task.sleep(for: .milliseconds(80))
+                        proxy.scrollTo(NoteTodo.today(model.day), anchor: .top)
+                    }
                 }
-                .listStyle(.plain).canvasBackground()
-                .refreshable { model.reload() }
             case .month:
                 PeriodHeader(title: model.day.formatted(.dateTime.year().month(.wide)),
                              onPrev: { model.shift(-1) }, onNext: { model.shift(1) }, onToday: { model.select(.now) })
@@ -415,6 +422,7 @@ struct CalendarAgendaView: View {
                         .foregroundStyle(Calendar.current.isDateInToday(d) ? Color.accentColor : Color.primary)
                 }
                 .buttonStyle(.plain)
+                .id(NoteTodo.today(d))
             }
         } else {
             if events.isEmpty && dues.isEmpty {

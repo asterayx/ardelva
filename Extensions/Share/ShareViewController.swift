@@ -257,7 +257,7 @@ struct ShareView: View {
                 }
 
                 if let e = model.error {
-                    Section { Label(e, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
+                    Section { Label(e, systemImage: "exclamationmark.triangle").foregroundStyle(StatusColor.warn) }
                 }
                 if !model.answer.isEmpty {
                     Section {

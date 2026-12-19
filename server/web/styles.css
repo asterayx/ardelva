@@ -105,7 +105,8 @@ body {
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;
-  font-feature-settings: "kern", "liga";
+  /* chws：两个全角标点挨着时收掉中间一半空白（字体里没有这个特性时不起作用） */
+  font-feature-settings: "kern", "liga", "chws";
 }
 button, input, textarea, select { font: inherit; color: inherit; }
 a { color: var(--link); text-decoration: none; }
@@ -1958,6 +1959,19 @@ body.sidebar-resizing { cursor: col-resize; user-select: none; }
 .todo-add-input { flex: 1; min-width: 0; border: 0; outline: none; background: none; font: inherit; font-size: var(--fs-md); color: var(--ink); }
 .todo-add .todo-date { flex: none; }
 .todo-keys { font-size: var(--fs-xs); color: var(--ink-3); margin: 14px 6px 0; }
+/* 待办页和 App 原生的「今天」一个样子（NoteTodoViews.swift）：分组标题在外，下面一张圆角卡片，行之间一条细线，圆形勾选框 */
+.todo-group { margin-bottom: 14px; }
+.todo-group-head { padding: 6px 12px; font-size: var(--fs-sm); }
+.todo-group.overdue .todo-group-head span { color: var(--danger); }
+.todo-group.today .todo-group-head span { color: var(--warn); }
+.todo-card { background: var(--card); border: 1px solid var(--hairline); border-radius: var(--r-xl); overflow: hidden; }
+.todo-card > .todo-row { padding: 9px 12px; border-radius: 0; gap: 10px; }
+.todo-card > .todo-row + .todo-row { border-top: 1px solid var(--hairline); }
+.todo-row .cm-task { -webkit-appearance: none; appearance: none; box-sizing: border-box; width: 18px; height: 18px; margin: 2px 0 0; border: 1.5px solid var(--ink-3); border-radius: 50%; background: none; display: grid; place-content: center; }
+.todo-row .cm-task:checked { border-color: var(--action); background: var(--action); }
+.todo-row .cm-task:checked::after { content: ""; width: 9px; height: 5px; margin-top: -2px; border: solid var(--card); border-width: 0 0 2px 2px; transform: rotate(-45deg); }
+.todo-row .cm-task:focus-visible { outline: 2px solid color-mix(in srgb, var(--action) 55%, transparent); outline-offset: 2px; }
+.todo-row .cm-task:disabled { opacity: 0.6; cursor: default; }
 
 /* 日历：右边详情栏 */
 .cal-wrap { flex: 1; min-height: 0; display: flex; }

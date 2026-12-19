@@ -2,6 +2,7 @@ import { ConfigSections } from "../ui/ConfigEditors";
 import { categories } from "../lib/presets";
 import {useEffect,useState} from "react";
 import {api} from "../lib/api";
+import { t } from "../lib/i18n";
 import {type CalEvent, type CalSetup} from "../lib/calendar";
 import {defaultPrefs} from "../../src/calendar/slots";
 import {CalendarPage,EventDialog} from "../ui/Calendar";
@@ -79,15 +80,16 @@ function OccurrenceScreen(){
     api<{events:CalEvent[]}>("GET","/notes/_events?from="+start+"&to="+(start+1)).then(r=>{
       if(!live)return;
       const found=r.events.find(e=>e.id===id);
-      if(found)select(found);else fail("日程已变化，请刷新");
+      if(found)select(found);else fail(t("日程已变化，请刷新"));
     }).catch(e=>{if(live)fail(String(e))});
     return ()=>{live=false};
   },[id,start]);
   const close=()=>post("nav",{href:"/plan/done"});
-  if(error)return <button className="btn" onClick={close}>{error}</button>;
+  if(error)return <div className="occurrence-screen"><div className="empty"><p className="error-text">{error}</p><button className="btn" onClick={close}>{t("关闭")}</button></div></div>;
   if(id&&!event)return null;
   const setup:CalSetup={accounts:[],calendars:[{id:"internal",account:"internal",name:"Ardelva",remoteId:"internal",color:null,writable:true,enabled:true,busy:true,primary:false}],agentCalendar:"internal",prefs:defaultPrefs,google:false,logs:[]};
-  return <EventDialog value={event??{new:true,start,end:start+3600000,title:params.get("title")??""}} setup={setup} onClose={close} onDone={close}/>;
+  // App 已经把这一屏放在一张面板里：这里用整页的一栏（顶上有关闭按钮），不再套一层带遮罩的网页弹窗
+  return <div className="occurrence-screen"><EventDialog panel value={event??{new:true,start,end:start+3600000,title:params.get("title")??""}} setup={setup} onClose={close} onDone={close}/></div>;
 }
 
 export const SCREENS: Record<string, () => ReactNode> = {

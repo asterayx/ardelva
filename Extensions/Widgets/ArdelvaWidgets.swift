@@ -96,7 +96,7 @@ struct TodosWidgetView: View {
                 ForEach(entry.all.prefix(limit)) { t in
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Image(systemName: "circle").font(.caption2)
-                            .foregroundStyle(entry.overdue.contains(t) ? Color.red : Color.secondary)
+                            .foregroundStyle(entry.overdue.contains(t) ? StatusColor.danger : Color.secondary)
                         Text(t.text).font(.subheadline).lineLimit(1).privacySensitive()
                     }
                 }

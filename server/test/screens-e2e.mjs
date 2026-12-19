@@ -197,6 +197,11 @@ try {
     const e=await open("/plan/occurrence?start="+start+"&id="+encodeURIComponent(r.body.event.id),{api:app.api});
     try{
       await e.page.getByRole("button",{name:"编辑",exact:true}).first().click({timeout:5000});
+      // App 已经把这一屏放在面板里：网页铺满整页，没有第二层遮罩，顶上有关闭按钮
+      assert.equal(await e.page.locator(".modal-scrim").count(),0);
+      const fill=await e.page.evaluate(()=>{const r=document.querySelector(".cal-side").getBoundingClientRect();return [r.left,r.top,innerWidth-r.right,innerHeight-r.bottom].map(Math.round)});
+      assert.deepEqual(fill,[0,0,0,0]);
+      assert.equal(await e.page.getByRole("button",{name:"关闭",exact:true}).count(),1);
       await e.page.getByLabel("标题",{exact:true}).fill("修改后的实例");
       await e.page.getByRole("button",{name:"保存",exact:true}).click();
       await e.wait("nav",m=>m.href==="/plan/done");
@@ -270,6 +275,16 @@ try {
     // 已过期、今天分组在；模板里的待办不出现
     await e.page.getByText("已过期").waitFor();
     assert.equal(await e.page.getByText("模板里的待办不算").count(), 0);
+
+    // 和原生的「今天」一个样子：每组一张圆角卡片，圆形勾选框
+    const look=await e.page.evaluate(()=>{
+      const row=document.querySelector(".todo-row"),card=row.parentElement,box=row.querySelector("input.cm-task");
+      return {card:card.className,radius:parseFloat(getComputedStyle(card).borderTopLeftRadius),round:getComputedStyle(box).borderTopLeftRadius,box:box.getBoundingClientRect().width};
+    });
+    assert.equal(look.card,"todo-card");
+    assert.ok(look.radius>=10,"待办分组不是圆角卡片："+JSON.stringify(look));
+    assert.equal(look.round,"50%");
+    assert.ok(look.box>=20,"手机上的勾选框太小："+JSON.stringify(look));
 
     // 勾掉一条：写回那篇笔记
     await e.page.locator(".todo-row", { hasText: "定稿首页" }).locator("input.cm-task").click();

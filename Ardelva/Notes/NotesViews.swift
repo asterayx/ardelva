@@ -470,7 +470,8 @@ struct NotesFolderView: View {
             }
             .appFont(.footnote)
         }
-        if folder.isEmpty, let e = notes.syncError {
+        // 和上面「笔记同步失败：…」是同一句话时（都是连不上服务器）只留上面那一条
+        if folder.isEmpty, let e = notes.syncError, e != notes.syncFailure {
             // 冲突时点一下打开副本对照；右边的 × 关掉提示
             HStack(alignment: .top, spacing: 8) {
                 Button {

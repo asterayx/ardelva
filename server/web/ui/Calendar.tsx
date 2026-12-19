@@ -844,6 +844,12 @@ export function EventDialog({ value, setup, panel, onClose, onDone,beforeCreate 
   );
 }
 
+/// 表单下面按时区各写一行起止时间。只有一个时区、而且就是当前时区时不写：上面的日期和时间已经说清楚了
+function zonesShown(a:string,b:string){
+  const list=[...new Set([a,b,clock().main,clock().other])].filter(Boolean) as string[];
+  return list.length<2?[]:list;
+}
+
 function EventZones({draft:d,set}:{draft:Draft;set:(p:Partial<Draft>)=>void}){
   const a=d.tzid??clock().main,b=d.endTzid??a;
   const [locked,lock]=useState(false);
@@ -876,6 +882,6 @@ function EventZones({draft:d,set}:{draft:Draft;set:(p:Partial<Draft>)=>void}){
       <ZonePicker label={t("结束")} value={b} change={z=>change(z,true)}/>
     </details>
     {choice(false)}{choice(true)}
-    {typeof x==="string"?<p className="error-text">{x}</p>:[...new Set([a,b,clock().main,clock().other])].filter(Boolean).map(z=><p className="cal-hint" key={z}>{intervalText(x.start!,x.end!,z)}</p>)}
+    {typeof x==="string"?<p className="error-text">{x}</p>:zonesShown(a,b).map(z=><p className="cal-hint" key={z}>{intervalText(x.start!,x.end!,z)}</p>)}
   </>;
 }

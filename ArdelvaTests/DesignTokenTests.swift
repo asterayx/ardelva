@@ -11,7 +11,8 @@ final class DesignTokenTests: XCTestCase {
         var out: [String] = []
         let files = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)
         while let url = files?.nextObject() as? URL {
-            guard url.pathExtension == "swift", !url.path.hasSuffix("Design/Theme.swift"), !url.path.hasSuffix("Design/Typography.swift") else { continue }
+            guard url.pathExtension == "swift", !url.path.hasSuffix("Design/Theme.swift"), !url.path.hasSuffix("Design/Typography.swift"),
+                  !url.path.hasSuffix("Shared/StatusColor.swift") else { continue }
             let text = try String(contentsOf: url, encoding: .utf8)
             for (i, line) in text.components(separatedBy: "\n").enumerated()
             where rx.firstMatch(in: line, range: NSRange(location: 0, length: (line as NSString).length)) != nil {
@@ -76,6 +77,32 @@ final class DesignTokenTests: XCTestCase {
             if n.dark != dark[variable] { bad.append("Theme.\(name) 深色 \(n.dark)，网页 \(variable) 是 \(dark[variable] ?? "没有")") }
         }
         XCTAssertEqual(bad, [], "原生和网页的颜色要一样（Ardelva/Design/Theme.swift 和 server/web/styles.css）")
+    }
+
+    func testExtensionColorsMatchTheTheme() throws {
+        // 扩展、小组件、Mac 录音助手用 StatusColor（那几个目标里没有 Theme），数值要和 Theme 的同名颜色一样
+        let native = try nativeColors()
+        let shared = try matches(#"static let (\w+) = shared\(light: 0x([0-9A-Fa-f]{6}), dark: 0x([0-9A-Fa-f]{6})\)"#, in: try read("Ardelva/Shared/StatusColor.swift"))
+        XCTAssertEqual(shared.map { $0[1] }.sorted(), ["action", "danger", "ok", "warn"])
+        for m in shared {
+            let theme = try XCTUnwrap(native[m[1]], "Theme.\(m[1])")
+            XCTAssertEqual(["#" + m[2].lowercased(), "#" + m[3].lowercased()], [theme.light, theme.dark], "StatusColor.\(m[1]) 和 Theme.\(m[1]) 一样")
+        }
+        // 这几个目标里也不直接写系统的红绿橙蓝和 accentColor（扩展里的 accentColor 是系统蓝）
+        var bad: [String] = []
+        let pattern = try NSRegularExpression(pattern: #"(?:Color\.|[(,:?] ?\.)(?:red|green|orange|blue|yellow|purple|pink|teal|indigo|mint|cyan|accentColor)\b(?!:)"#)
+        for dir in ["Extensions", "Mac"] {
+            let base = Self.root.appendingPathComponent(dir)
+            guard let files = FileManager.default.enumerator(at: base, includingPropertiesForKeys: nil) else { continue }
+            for case let url as URL in files where url.pathExtension == "swift" {
+                let text = try String(contentsOf: url, encoding: .utf8)
+                for (i, line) in text.components(separatedBy: "\n").enumerated()
+                where pattern.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) != nil {
+                    bad.append("\(url.lastPathComponent):\(i + 1)")
+                }
+            }
+        }
+        XCTAssertEqual(bad, [], "扩展、小组件、Mac 录音助手的颜色用 StatusColor.action / .danger / .ok / .warn")
     }
 
     func testAccentColorIsTheActionColor() throws {
