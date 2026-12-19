@@ -666,7 +666,11 @@ export function RowMenu({ items, label, icon, ...ctl }: {
   // 文件树的一行右键时由外面打开
   const open = ctl.open ?? own, setOpen = ctl.setOpen ?? setOwn;
   const ref = useRef<HTMLDivElement>(null);
-  useEscape(() => { setOpen(false); ref.current?.querySelector("button")?.focus(); }, open);
+  useEscape(() => {
+    setOpen(false);
+    const row = ref.current?.closest<HTMLElement>(".notes-home .tree-row");
+    (row ?? ref.current?.querySelector("button"))?.focus({ preventScroll: true });
+  }, open);
   useEffect(() => {
     if (!open) return;
     ref.current?.querySelector<HTMLButtonElement>(".pop-menu button:enabled")?.focus({ preventScroll: true });
