@@ -486,7 +486,7 @@ async function testPersonalSync(b, base, root, setUser, loginPhone) {
         await fresh.locator('.notes-home [data-stage="manifest"]').waitFor();
         assert.equal(await fresh.getByText("笔记库还是空的。").count(),0);
       } finally { manifestGate.resolve(); }
-      const icon=fresh.locator('.notes-home .replica-indicator[data-phase="synced"]');
+      const icon=fresh.locator('.main .topbar .replica-indicator[data-phase="synced"]');
       for (const reload of [false,true]) {
         if (reload) await fresh.reload();
         await icon.waitFor();
