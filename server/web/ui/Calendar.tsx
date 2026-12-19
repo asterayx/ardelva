@@ -835,7 +835,7 @@ export function EventDialog({ value, setup, panel, onClose, onDone,beforeCreate 
         <label className="field"><span>{t("日历")}</span>
           <select className="select" value={draft.calendar} onChange={(e) => set({ calendar: e.target.value })}>
             {!draft.calendar&&<option value="">{t("请选择日历")}</option>}
-            {writable.map((c) => <option key={c.id} value={c.id}>{t("{calendar}（{account}）", { calendar: c.name, account: setup.accounts.find((a) => a.id === c.account)?.name ?? "" })}</option>)}
+            {writable.map((c) => { const account = setup.accounts.find((a) => a.id === c.account)?.name; return <option key={c.id} value={c.id}>{account ? t("{calendar}（{account}）", { calendar: c.name, account }) : c.name}</option>; })}
           </select>
         </label>
       )}

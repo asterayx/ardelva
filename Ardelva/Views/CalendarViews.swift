@@ -314,7 +314,9 @@ struct CalendarAgendaView: View {
         .sheet(item: $sheet, onDismiss: { model.reload() }) { s in
             switch s {
             case .personal(let path):
+                // 面板的底色和网页那一页一样（不然网页下面露出一条系统的白底）
                 NavigationStack { WebScreenView(path: path, local: true) }
+                    .presentationBackground(Theme.canvas)
             case .view(let e):
                 EventDetailSheet(event: e).ignoresSafeArea()
             case .new(let d):
