@@ -184,10 +184,16 @@ struct NavHistoryButtons: View {
                     .frame(width: size, height: size)
                     .contentShape(Rectangle())
             } else {
+                // 标题栏里：和旁边的「显示 / 隐藏侧栏」按钮一样大的图标。系统的无边框样式在 Mac 的标题栏里
+                // 会把不可用的按钮画成一小块发灰的凸起，这里自己画，不可用时只是变淡
                 Image(systemName: icon)
+                    .appFont(.body, weight: .medium)
+                    .foregroundStyle(enabled ? Theme.ink : Theme.tertiaryInk.opacity(0.45))
+                    .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
             }
         }
-        .buttonStyle(.borderless)
+        .buttonStyle(.plain)
         .disabled(!enabled)
         .help(label)
         .accessibilityLabel(label)
