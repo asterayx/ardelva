@@ -23,6 +23,7 @@ final class SpeechPage {
                 deadline?.cancel()
                 started = true
                 page.call("start", mode.rawValue)
+                if mode == .captions { onEvent?("ready", "") }
             case "api", "speechOpen":
                 // 录音期间切换账号，旧录音不能交给新账号的服务。
                 let current = CloudBridge.api

@@ -13,6 +13,7 @@ final class MeetingCaptions {
         let page = SpeechPage(.captions)
         self.page = page
         page.onEvent = { [weak self] type, text in
+            if type == "ready" { self?.drain() }
             if type == "caption" { self?.onText(text) }
             if type == "error" { self?.stop() }
         }
@@ -40,7 +41,8 @@ final class MeetingCaptions {
 private final class CaptionBuffer: @unchecked Sendable {
     private let lock = NSLock()
     private var pending = Data()
-    private var busy = false
+    // 内置页面启动期间也积攒开头的声音，由 ready 触发第一次发送。
+    private var busy = true
     private var stopped = false
     private let batchBytes = 3200
 
