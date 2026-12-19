@@ -29,6 +29,7 @@ export interface ImportDeps {
 }
 
 export interface ImportResult {
+  document?: import("./types").NoteMeta;
   /// 导入后的笔记路径（按包里的顺序）
   notes: string[];
   files: string[];
@@ -51,6 +52,7 @@ const TYPES: Record<string, string> = {
   mp3: "audio/mpeg", m4a: "audio/mp4", wav: "audio/wav", mp4: "video/mp4", mov: "video/quicktime",
   docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
   xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  ppt: "application/vnd.ms-powerpoint",
   pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
 };
 /// docx 里能在网页、App 里直接显示的图片（EMF / WMF 等矢量图跳过）

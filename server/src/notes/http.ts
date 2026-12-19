@@ -48,12 +48,26 @@ export async function handleNotesHTTP(notes: NotesService, req: Request, seg: st
       const pinned = q.get("v") === r.note.hash;
       const cache = pinned ? "private, max-age=31536000, immutable" : "private, no-cache";
       if (req.headers.get("if-none-match") === etag) return new Response(null, { status: 304, headers: { etag, "cache-control": cache } });
-      const obj = await notes.readBlob(r.blobKey);
+      const want = req.headers.get("range");
+      if (q.has("hash") && q.get("hash") !== r.note.hash) throw new NoteError("文件已更新",409);
+      let range: {offset:number;length:number} | undefined;
+      if (want) {
+        const pair = /^bytes=(\d+)-(\d*)$/.exec(want);
+        const offset = Number(pair?.[1]);
+        const end = Math.min(r.note.size - 1, pair?.[2] ? Number(pair[2]) : Infinity);
+        if (!pair || !Number.isSafeInteger(offset) || offset > end)
+          return new Response(null,{status:416,headers:{"content-range":"bytes */"+r.note.size}});
+        range = {offset,length:end-offset+1};
+      }
+      const obj = await notes.readBlob(r.blobKey,range);
       if (!obj) throw new NoteError("文件不存在", 404);
       const type = obj.httpMetadata?.contentType ?? "application/octet-stream";
       const inline = /^image\/|^application\/pdf$|^audio\/|^video\//.test(type) && q.get("download") !== "1";
       return new Response(obj.body, {
+        status:range ? 206 : 200,
         headers: {
+          "accept-ranges":"bytes",
+          ...(range ? {"content-range":"bytes "+range.offset+"-"+(range.offset+range.length-1)+"/"+r.note.size,"content-length":String(range.length)} : {}),
           "content-type": type,
           "content-disposition": `${inline ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(baseName(r.note.path))}`,
           "content-security-policy": "sandbox", "x-content-type-options": "nosniff",
@@ -105,12 +119,23 @@ export async function handleNotesHTTP(notes: NotesService, req: Request, seg: st
       const b = await req.json<{ path?: string; icon?: string | null }>();
       return json({ note: notes.setFolderIcon(b.path ?? "", b.icon ?? null, device) });
     }
+    if(sub==="reading" && (m==="GET" || m==="POST")) {
+      if(m==="GET")return json(notes.reading(q.get("id")??"",q.get("hash")??""));
+      const b=await req.json<{id:string;hash:string;change:import("./reading").ReadingChange}>();
+      if(!b || typeof b.id!=="string" || typeof b.hash!=="string" || !b.change) throw new NoteError("阅读记录无效");
+      return json(notes.reading(b.id,b.hash,b.change));
+    }
+    if (sub === "brief" && m === "POST") {
+      const b = await req.json<{id: string; hash: string; lang?: string; retry?: boolean}>();
+      if (typeof b.id !== "string" || typeof b.hash !== "string") throw new NoteError("缺少文件版本");
+      return json(await notes.documentBrief(b.id, b.hash, b.lang === "en", b.retry === true));
+    }
     if (sub === "import" && m === "POST") {
       // 导入文档：请求体是文件本身（.md、.docx 或 .zip），?name=文件名&folder=导入到的文件夹
       const len = Number(req.headers.get("content-length")) || 0;
       const limit = importSizeLimit(q.get("name") ?? "");
       if (len > limit) throw new NoteError(`文件超过 ${limit / 1024 / 1024} MiB`, 413);
-      return json(await notes.importFile(q.get("name") ?? "", new Uint8Array(await req.arrayBuffer()), q.get("folder") ?? "", device));
+      return json(await notes.importFile(q.get("name") ?? "", new Uint8Array(await req.arrayBuffer()), q.get("folder") ?? "", device, q.get("direct") === "1"));
     }
     if (sub === "dir" && m === "POST") {
       const b = await req.json<{ path?: string; id?: string }>();

@@ -152,8 +152,10 @@ export async function executeLocal(store:Store,path:string,init:RequestInit) {
   const db=new SQL.Database(bytes);
   const writes=new Map<string,unknown>();
   const bucket={
-    async get(key:string){
-      const blob=(writes.has(key)?writes.get(key):await store.read(key)) as Blob|undefined;
+    async get(key:string,opts?:{range?:{offset:number;length:number}}){
+      let blob=(writes.has(key)?writes.get(key):await store.read(key)) as Blob|undefined;
+      const range=opts?.range;
+      if(blob && range) blob=blob.slice(range.offset,range.offset+range.length,blob.type);
       return blob?{httpMetadata:{contentType:blob.type},body:blob.stream(),arrayBuffer:()=>blob.arrayBuffer(),text:()=>blob.text()}:null;
     },
     async put(key:string,data:BlobPart,meta?:{httpMetadata?:{contentType:string}}){
@@ -163,7 +165,7 @@ export async function executeLocal(store:Store,path:string,init:RequestInit) {
   };
   const changes=new Map<string,string|null>();
   try {
-    const request=new Request("https://device.invalid"+path,{method:init.method,body:init.body,signal:init.signal,headers:{"content-type":new Headers(init.headers).get("content-type")??"application/json"}});
+    const request=new Request("https://device.invalid"+path,{method:init.method,body:init.body,signal:init.signal,headers:{"content-type":new Headers(init.headers).get("content-type")??"application/json",...(new Headers(init.headers).has("range")?{range:new Headers(init.headers).get("range")!}:{})}});
     // The browser reopens SQLite for each call. Keep the derived calendar index
     // across reads, but never queue a note edit or a sync just for a projection.
     const calendarRead = request.method === "GET" && new URL(request.url).pathname === "/notes/_events";

@@ -91,8 +91,8 @@ async function assistantNotePath(convId: string, callId: string, name: string, a
 
 export const NotesAPI = {
   /// 导入文档（.md、.docx、.zip）到文件夹
-  importFile: (file: File, folder: string, onProgress?: (loaded: number, total: number) => void) =>
-    upload<ImportResult>(`/notes/import?${q({ name: file.name, folder })}`, file, onProgress),
+  importFile: (file: File, folder: string, onProgress?: (loaded: number, total: number) => void, direct = false) =>
+    upload<ImportResult>(`/notes/import?${q({ name: file.name, folder, direct: direct ? "1" : "0" })}`, file, onProgress),
   read: (id: string) => api<{ note: NoteMeta; content: string | null }>("GET", `/notes/file?${q({ id })}`),
   /// keepalive：页面关掉时也把请求发完（浏览器限制请求体 64 KB，超过时不带这个标记）
   save: async (body: { id?: string; path: string; baseRev: number; content: string }, opts?: { keepalive?: boolean }) => {
@@ -160,7 +160,7 @@ export const NotesAPI = {
     useNotes.getState().apply([r.note]);
     return r.note;
   },
-  move: async (ref: { id?: string; from?: string }, to: string) => {
+  move: async (ref: { id?: string; from?: string; baseRev?: number }, to: string) => {
     const r = await api<{ moved: NoteMeta[]; relinked: NoteMeta[] }>("POST", "/notes/move", { ...ref, to });
     useNotes.getState().apply([...r.moved, ...r.relinked]);
     return r;
@@ -226,22 +226,24 @@ export function cachedText(n: NoteMeta): Promise<string> {
 
 export { normalizePath, baseName, parentDir, isMarkdown, resolveLink, parseLinks, safeFileName, linkKey, MAX_ATTACHMENT_BYTES, MAX_IMPORT_BYTES, MAX_NOTE_BYTES, importSizeLimit, markdownTooLarge } from "../../src/notes/paths";
 
-const blobCache = new Map<string, Promise<string>>();
-const BLOB_CACHE_MAX = 150;
-/// 同一个附件版本只下载一次；最多留 BLOB_CACHE_MAX 个，最久没用的释放掉（已经显示出来的图片不受影响）
+const blobCache = new Map<string, {url:Promise<string>;size:number}>();
+const mobileReader = () => matchMedia("(max-width: 780px), (pointer: coarse)").matches;
 export function cachedRaw(n: NoteMeta): Promise<string> {
-  const k = `${n.id}:${n.rev}`;
-  let p = blobCache.get(k);
-  if (p) { blobCache.delete(k); blobCache.set(k, p); return p; }
-  p = NotesAPI.rawURL(n.id);
-  blobCache.set(k, p);
-  p.catch(() => blobCache.delete(k));
-  while (blobCache.size > BLOB_CACHE_MAX) {
-    const [old, url] = blobCache.entries().next().value as [string, Promise<string>];
-    blobCache.delete(old);
-    void url.then((u) => setTimeout(() => URL.revokeObjectURL(u), 60_000), () => undefined);
+  const k = JSON.stringify([auth.userId,n.id,n.hash || n.rev]);
+  const entry = blobCache.get(k);
+  if (entry) { blobCache.delete(k); blobCache.set(k,entry); return entry.url; }
+  const url = NotesAPI.rawURL(n.id);
+  const budget = (mobileReader() ? 64 : 256)*1024*1024;
+  blobCache.set(k,{url,size:n.size});
+  url.catch(()=>{ if(blobCache.get(k)?.url===url)blobCache.delete(k); });
+  let bytes=Array.from(blobCache.values()).reduce((sum,e)=>sum+e.size,0);
+  for(const [key,old] of blobCache) {
+    if(bytes<=budget && blobCache.size<=150) break;
+    blobCache.delete(key);
+    bytes-=old.size;
+    void old.url.then(u=>setTimeout(()=>URL.revokeObjectURL(u),5000),()=>undefined);
   }
-  return p;
+  return url;
 }
 
 /// 能直接在新标签页里显示、自己不会运行脚本的类型；其他的（SVG、HTML、XML 等）按下载处理，

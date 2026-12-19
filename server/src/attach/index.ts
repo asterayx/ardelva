@@ -277,14 +277,23 @@ out = []
 for n in job["pages"]:
     page = doc[n - 1]
     r = page.rect
-    s = min(2.0, job["side"] / max(r.width, r.height, 1))
+    s = min(3.0, job["side"] / max(r.width, r.height, 1))
     pix = page.get_pixmap(matrix=fitz.Matrix(s, s), alpha=False)
     path = f"{job['dir']}/p{n}.jpg"
     pix.save(path, jpg_quality=80)
     text = ""
     if ocr:
         try:
-            text = subprocess.run(["tesseract", path, "-", "-l", job["lang"]], capture_output=True, text=True, timeout=60).stdout
+            # Use a lossless grayscale source for small type. Keep the JPEG for the preview.
+            scale = min(3.5, 2400 / max(r.width, r.height, 1))
+            gray = page.get_pixmap(matrix=fitz.Matrix(scale, scale), colorspace=fitz.csGRAY, alpha=False)
+            source = gray.tobytes("png")
+            args = ["tesseract", "stdin", "stdout", "-l", job["lang"]]
+            result = subprocess.run(args, input=source, capture_output=True, timeout=45)
+            text = result.stdout.decode("utf-8", "replace")
+            if not text.strip():
+                retry = subprocess.run(args + ["--psm", "11"], input=source, capture_output=True, timeout=15)
+                text = retry.stdout.decode("utf-8", "replace")
         except Exception:
             pass
     out.append({"page": n, "image": path, "text": text})

@@ -8,7 +8,7 @@ import { LibraryNav } from "./notes/LibraryNav";
 import { useCallback, useEffect, useMemo, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { Link, useLocation } from "wouter";
 import {
-  Brain, AlarmClock, BarChart3, Settings, NotebookPen, CalendarCheck, CalendarDays, FileText, MessagesSquare, MessageSquare,
+  Brain, History, AlarmClock, BarChart3, Settings, NotebookPen, CalendarCheck, CalendarDays, FileText, MessagesSquare, MessageSquare,
   ChevronDown, ChevronLeft, ChevronRight, Plus, FileUp, FolderPlus, Trash2, Settings2, Table2, SquarePen, Sun, ListTodo, Mail,
   type LucideIcon,
 } from "lucide-react";
@@ -150,6 +150,8 @@ export function Sidebar({ open, demoReader = false, userEmail }: { open: boolean
                 <RowMenu items={[
                   { label: t("新建文件夹"), icon: FolderPlus, run: () => treeActions.newFolder("") },
                   { label: t("导入文档…"), icon: FileUp, run: () => treeActions.importDocs("") },
+              { label: t("最近导入"), icon: History, run: treeActions.recent },
+              { label: t("整理历史资料"), icon: FolderPlus, run: treeActions.organizeHistory },
                   { label: t("回收站"), icon: Trash2, run: treeActions.trash },
                   { label: t("笔记设置"), icon: Settings2, run: treeActions.settings },
                 ]} />

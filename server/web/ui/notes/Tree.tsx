@@ -1,3 +1,5 @@
+import { isDocument, inbox } from "../../../src/notes/documentBrief";
+import { afterImport, recent, autoArchive, useBriefs, briefKey, archive } from "../../lib/documentImports";
 import { compareTreeNodes, isReadme } from "../../lib/libraryOrder";
 import { Fragment } from "react";
 import { showPersonal } from "../../lib/libraryNavigation";
@@ -16,13 +18,13 @@ import {
   Sparkles, ExternalLink, ChevronDown, ChevronRight, FilePlus, FileText, FileUp, Loader2, Folder, FolderInput, FolderOpen, FolderPlus, Image as ImageIcon, MoreHorizontal, Paperclip, Pencil, Smile, Trash2,
 } from "lucide-react";
 import { lang, t } from "../../lib/i18n";
-import { MAX_ATTACHMENT_BYTES, MAX_IMPORT_BYTES, MAX_NOTE_BYTES, NotesAPI, markdownTooLarge, baseName, importSizeLimit, normalizePath, parentDir, safeFileName, useNotes, type ImportResult, type NoteMeta } from "../../lib/notes";
+import { MAX_ATTACHMENT_BYTES, MAX_IMPORT_BYTES, MAX_NOTE_BYTES, NotesAPI, isMarkdown, markdownTooLarge, baseName, importSizeLimit, normalizePath, parentDir, safeFileName, useNotes, type ImportResult, type NoteMeta } from "../../lib/notes";
 import { pinMenuItem, usePins } from "../../lib/pins";
 import { SuggestionsAPI, useSuggestions } from "../../lib/suggestions";
 import { useAgentRequest } from "../../lib/agentRequest";
 import { useNewPageRequest } from "../../lib/newPage";
 import { useSidebar } from "../../lib/sidebar";
-import { Modal, errorText, formatSize, useConfirm, useEscape } from "../common";
+import { Modal, toast, errorText, formatSize, useConfirm, useEscape } from "../common";
 import { MoveToDialog } from "./MoveTo";
 import { NoteIcon, NoteIconPicker } from "./NoteIcon";
 import { TrashModal } from "./Trash";
@@ -62,7 +64,11 @@ export function buildTree(notes: NoteMeta[]): TreeNode {
 
 const FolderAgentPanel = lazy(() => import("../AgentPanel").then((m) => ({ default: m.AgentPanel })));
 
+const DocumentOrganizer=lazy(()=>import("./DocumentOrganizer").then(m=>({default:m.DocumentOrganizer})));
 interface TreeUI {
+  organizer?:boolean;
+  recent?: boolean;
+  notice?: {count:number};
   folderAgent: NoteMeta | null;
   dialog: null | { kind: "folder" | "rename"; dir?: string; target?: Target; value: string };
   moving: Target | null;
@@ -78,30 +84,49 @@ interface TreeUI {
 }
 const useTreeUI = create<TreeUI>(() => ({ folderAgent: null, dialog: null, moving: null, deleting: null, trash: false, settings: false, icon: null, error: null, importing: null, imported: null }));
 
-/// 导入 Markdown / Word / zip 到 dir：一个个上传，导入完显示结果
+function importBusy() {
+  if (!useTreeUI.getState().importing) return false;
+  toast(t("上一批文档仍在导入，请完成后再试"));
+  return true;
+}
+
+/// 逐个上传，读取或上传失败只影响当前文件。
 async function importDocs(dir: string, files: File[]) {
-  if (useTreeUI.getState().importing) return;
+  if (importBusy()) return;
+  useTreeUI.setState({notice:undefined});
+  const root = !dir;
   if (!dir) dir = `导入资料/${new Date().toISOString().replace(/[:.]/g, "-")}-${crypto.randomUUID().slice(0, 6)}`;
   const results: (ImportResult & { name: string })[] = [];
   const errors: { name: string; error: string }[] = [];
   for (const [i, f] of files.entries()) {
-    // 超过上限的不上传，直接说明上限（服务器的上限和这里是同一个）
-    if (f.size > importSizeLimit(f.name)) {
-      errors.push({ name: f.name, error: t("文件有 {size}，超过上限（单个文档最多 {doc} MB，.zip 最多 {zip} MB）", { size: formatSize(f.size), doc: MAX_ATTACHMENT_BYTES / 1024 / 1024, zip: MAX_IMPORT_BYTES / 1024 / 1024 }) });
-      continue;
-    }
-    // Markdown 导入后就是一篇笔记：原文一定超过单篇笔记上限的也不上传（转换后的正文仍由服务器检查）
-    if (markdownTooLarge(f.name, f.size, new Uint8Array(await f.slice(0, 2).arrayBuffer()))) {
-      errors.push({ name: f.name, error: t("文件有 {size}，超过单篇笔记的上限（{limit} MB），请拆成几篇再导入", { size: formatSize(f.size), limit: MAX_NOTE_BYTES / 1024 / 1024 }) });
-      continue;
-    }
     useTreeUI.setState({ importing: { name: f.name, index: i, count: files.length, pct: 0 } });
     try {
-      const r = await NotesAPI.importFile(f, dir, (done, total) => useTreeUI.setState({ importing: { name: f.name, index: i, count: files.length, pct: total ? done / total : 0 } }));
+      // 超过上限的不上传，直接说明上限（服务器的上限和这里是同一个）
+      if (f.size > importSizeLimit(f.name)) {
+        errors.push({ name: f.name, error: t("文件有 {size}，超过上限（单个文档最多 {doc} MB，.zip 最多 {zip} MB）", { size: formatSize(f.size), doc: MAX_ATTACHMENT_BYTES / 1024 / 1024, zip: MAX_IMPORT_BYTES / 1024 / 1024 }) });
+        continue;
+      }
+      // Markdown 导入后就是一篇笔记：原文一定超过单篇笔记上限的也不上传（转换后的正文仍由服务器检查）
+      if (f.size > MAX_NOTE_BYTES && isMarkdown(f.name) && markdownTooLarge(f.name, f.size, new Uint8Array(await f.slice(0, 2).arrayBuffer()))) {
+        errors.push({ name: f.name, error: t("文件有 {size}，超过单篇笔记的上限（{limit} MB），请拆成几篇再导入", { size: formatSize(f.size), limit: MAX_NOTE_BYTES / 1024 / 1024 }) });
+        continue;
+      }
+      const direct = isDocument(f.name);
+      const r = await NotesAPI.importFile(f, direct && root ? inbox : dir, (done, total) => useTreeUI.setState({ importing: { name: f.name, index: i, count: files.length, pct: total ? done / total : 0 } }), direct);
+      if (r.document) {
+        useNotes.getState().apply([r.document]);
+        afterImport(r.document,root,toast);
+      }
       results.push({ ...r, name: f.name });
     } catch (e) { errors.push({ name: f.name, error: errorText(e) }); }
   }
-  useTreeUI.setState({ importing: null, imported: { dir, results, errors } });
+  if (!errors.length && results.length && results.every(r=>r.document)) {
+    const notice={count:results.length};
+    useTreeUI.setState({ importing:null, notice });
+    setTimeout(()=>{
+      if(useTreeUI.getState().notice===notice) useTreeUI.setState({notice:undefined});
+    },10000);
+  } else useTreeUI.setState({ importing: null, imported: { dir, results, errors } });
   void useNotes.getState().refresh();
 }
 const fail = (e: unknown) => useTreeUI.setState({ error: errorText(e) });
@@ -110,6 +135,8 @@ const fail = (e: unknown) => useTreeUI.setState({ error: errorText(e) });
 const currentNoteId = () => /^\/notes\/([^/]+)/.exec(window.location.pathname)?.[1]?.toUpperCase();
 
 export const treeActions = {
+  organizeHistory:()=>useTreeUI.setState({organizer:true,recent:false,notice:undefined}),
+  recent: () => useTreeUI.setState({recent:true,notice:undefined}),
   async organizeFolder(path: string) {
     try {
       // 隐含目录补一个目录节点，以稳定 ID 关联对话，移动或改名后仍能找到。
@@ -134,12 +161,28 @@ export const treeActions = {
   settings: () => useTreeUI.setState({ settings: true }),
   /// 导入文档：选文件（可以多选）后导入到 dir
   importDocs(dir = "") {
+    if (importBusy()) return;
+    // 选取期间保持控件挂载，重复选择同一文件也会触发 change。
     const input = document.createElement("input");
     input.type = "file";
     input.multiple = true;
-    // 不限制类型：PDF 和未知格式作为附件导入。
-    input.onchange = () => { const files = [...(input.files ?? [])]; if (files.length) void importDocs(dir, files); };
-    input.click();
+    document.querySelector("input[data-document-picker]")?.remove();
+    input.dataset.documentPicker = "";
+    input.tabIndex=-1;
+    input.style.cssText="position:fixed;left:0;top:0;width:1px;height:1px;opacity:0;pointer-events:none";
+    input.oncancel = () => input.remove();
+    input.onchange = () => {
+      const files = [...(input.files ?? [])];
+      input.remove();
+      if (files.length) void importDocs(dir, files).catch(fail);
+    };
+    document.body.append(input);
+    try {
+      input.click();
+    } catch (e) {
+      input.remove();
+      fail(e);
+    }
   },
   async move(from: Target, toDir: string) {
     const path = typeof from === "string" ? from : from.path;
@@ -263,6 +306,13 @@ export function TreeDialogs() {
         {ui.importing.pct < 1 ? t("正在上传「{name}」{pct}%", { name: ui.importing.name, pct: Math.round(ui.importing.pct * 100) }) : t("正在导入「{name}」…", { name: ui.importing.name })}
       </div>
     )}
+    {ui.notice && <div role="status" className="float-tip doc-notice">
+      <span>{t("已导入 {n} 个文件",{n:ui.notice.count})}</span>
+      <button className="float-tip-action" onClick={treeActions.recent}>{t("查看结果")}</button>
+      <button className="float-tip-action" onClick={()=>treeActions.importDocs()}>{t("继续导入")}</button>
+    </div>}
+    {ui.organizer && <Suspense fallback={null}><DocumentOrganizer onClose={()=>useTreeUI.setState({organizer:false})}/></Suspense>}
+    {ui.recent && <RecentDocuments onClose={()=>useTreeUI.setState({recent:false})} />}
     {ui.imported && <ImportResultModal r={ui.imported} onClose={() => useTreeUI.setState({ imported: null })} />}
     {ui.error && <div className="float-tip error" role="alert" onClick={() => useTreeUI.setState({ error: null })}>{ui.error}</div>}
     {confirm.node}
@@ -282,6 +332,33 @@ function FolderAgent({ folder, onClose }: { folder: NoteMeta; onClose: () => voi
         <FolderAgentPanel key={current.id} subject={{ kind: "folder", id: current.id, path: current.path, title: baseName(current.path) }} selection="" onClose={onClose} />
       </Suspense>}
   </div>;
+}
+
+function RecentDocuments({onClose}:{onClose:()=>void}) {
+  const notes=useNotes(s=>s.notes);
+  const briefs=useBriefs();
+  const [enabled,setEnabled]=useState(()=>autoArchive());
+  const items=recent().filter(h=>notes[h.id]);
+  return <Modal title={t("最近导入")} onClose={onClose} actions={<>
+    <button className="btn ghost" onClick={onClose}>{t("关闭")}</button>
+    <button className="btn primary" onClick={()=>{onClose();treeActions.importDocs();}}>{t("继续导入")}</button>
+  </>}>
+    <label><input type="checkbox" checked={enabled} onChange={e=>setEnabled(autoArchive(e.target.checked))}/> {t("自动归档新导入的 PDF 和演示文稿")}</label>
+    <p className="muted">{t("仅匹配已有目录。无法确定时保留在待整理，指定目录优先。")}</p>
+    {!items.length && <p>{t("此设备暂无导入记录")}</p>}
+    {items.map(h=>{
+      const n=notes[h.id], state=briefs[briefKey(n)];
+      const dir=parentDir(n.path);
+      const target=h.movedRev===n.rev ? inbox : dir===inbox ? state?.data?.folder : undefined;
+      return <div key={h.id} style={{paddingBlock:10,borderTop:"1px solid var(--hairline)",overflowWrap:"anywhere"}}>
+        <button className="row-button" onClick={()=>{onClose();useSidebar.getState().setDrawer(false);navigate("/notes/"+n.id);}}>{baseName(n.path)}
+          <div className="muted">{dir} {state?.busy?t("正在分析文档…"):state?.error}</div>
+        </button>
+        {target && <button className="btn ghost" onClick={()=>void archive(n,target).catch(fail)}>{target===inbox?t("撤销归档"):t("归档至「{dir}」",{dir:target})}</button>}
+        <button className="btn ghost" onClick={()=>{onClose();treeActions.moveTo(n);}}>{t("移动到…")}</button>
+      </div>;
+    })}
+  </Modal>;
 }
 
 function ImportResultModal({ r, onClose }: { r: NonNullable<TreeUI["imported"]>; onClose: () => void }) {
@@ -309,7 +386,7 @@ function ImportResultModal({ r, onClose }: { r: NonNullable<TreeUI["imported"]>;
     onClose();
     const first = r.results[0];
     if (!first) return;
-    const note = Object.values(useNotes.getState().notes).find((x) => x.path === first.root);
+    const note = first.document || Object.values(useNotes.getState().notes).find((x) => x.path === first.root);
     if (note) navigate(`/notes/${note.id}`);
     else revealFolder(first.root || r.dir);
   };
@@ -318,11 +395,11 @@ function ImportResultModal({ r, onClose }: { r: NonNullable<TreeUI["imported"]>;
       <button className="btn ghost" onClick={onClose}>{t("关闭")}</button>
       {r.results.length > 0 && <>
         <button className="btn ghost" disabled={organizing} onClick={open}>{t("打开")}</button>
-        <button className="btn primary" disabled={organizing} onClick={() => void organize()}>{organizing ? t("正在整理…") : t("AI 整理")}</button>
+        {r.results.every(x=>!x.document) && <button className="btn primary" disabled={organizing} onClick={() => void organize()}>{organizing ? t("正在整理…") : t("AI 整理")}</button>}
       </>}
     </>}>
-      {r.results.length > 0 && <p style={{ marginTop: 0 }}>{t("导入了 {notes} 篇笔记、{tables} 张表格、{files} 个附件", { notes, tables, files })}{r.dir ? t("，在「{dir}」里", { dir: r.dir }) : ""}。</p>}
-      <p className="muted">{t("Markdown 保留原文，Word 转为笔记，Excel / CSV 按工作表转为表格，PDF 和其他文件保留为附件。导入清单保存在知识库，可随时继续与 AI 整理分类、命名和内容。")}</p>
+      {r.results.length > 0 && <p style={{ marginTop: 0 }}>{t("导入了 {notes} 篇笔记、{tables} 张表格、{files} 个附件", { notes, tables, files })}{r.dir && !r.results.some(x=>x.document) ? t("，在「{dir}」里", { dir: r.dir }) : ""}。</p>}
+      <p className="muted">{t("Markdown 保留原文，Word 转为笔记，Excel / CSV 按工作表转为表格，PDF、PPTX 和其他文件保留为附件。导入清单保存在知识库，可随时继续与 AI 整理分类、命名和内容。")}</p>
       {warnings.length > 0 && <details><summary>{t("转换说明（{n}）", { n: warnings.length })}</summary><ul className="import-list">{warnings.map((x, i) => <li key={i}>{x.name}：{x.reason}</li>)}</ul></details>}
       {r.results.filter((x) => x.report).map((x, i) => <button key={i} className="btn ghost" onClick={async () => {
         await useNotes.getState().refresh();
