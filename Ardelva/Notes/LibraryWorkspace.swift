@@ -220,6 +220,8 @@ struct LibraryOverview: View {
 }
 
 struct LibraryRoomPane: View {
+    @Environment(TTSPlayer.self) private var tts: TTSPlayer?
+    @State private var speechScope = UUID()
     let id: String
     let folder: String
     @Environment(CloudSession.self) private var cloud
@@ -257,6 +259,8 @@ struct LibraryRoomPane: View {
         }
         .listStyle(.plain)
         .navigationTitle(folder.isEmpty ? catalog.rooms.first(where: { $0.id == id })?.name ?? "" : NotePaths.fileName(folder))
+        .onAppear { tts?.teamView(speechScope, visible: true) }
+        .onDisappear { tts?.teamView(speechScope, visible: false) }
         .task(id: catalog.revision) { await catalog.loadRoom(id, api: cloud.api) }
         .refreshable { await catalog.load(cloud.api, preferred: notes.library.organization) }
     }

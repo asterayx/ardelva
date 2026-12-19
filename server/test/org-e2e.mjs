@@ -152,7 +152,7 @@ const provider = (id, name) => ({ id, name, format: "openai", baseURL: `http://1
 
 async function startServer(vars) {
   const cwd = testWorkspace([
-    `AUTH_TOKENS={"${TOKEN}":"tester","cold-config":"cold","cold-run":"first"}`, "MASTER_KEY=local-master-key", "DEFAULT_SEARCH_MCP=off", "ALLOW_PRIVATE_HOSTS=127.0.0.1",
+    `AUTH_TOKENS={"${TOKEN}":"tester","cold-config":"cold","cold-run":"first"}`, "MASTER_KEY=local-master-key", "DEFAULT_SEARCH_MCP=off", "ALLOW_PRIVATE_HOSTS=127.0.0.1", `ORG_INTERNAL_AI_URLS=http://127.0.0.1:${LLM_PORT}/v1`,
     `OIDC_ISSUER=${ISSUER}`, `OIDC_CLIENT_ID=${CLIENT_ID}`, `OIDC_CLIENT_SECRET=${CLIENT_SECRET}`, ...vars,
   ].join("\n") + "\n");
   const dev = spawn("npx", ["vite", "--port", String(WORKER_PORT), "--host", "127.0.0.1", "--strictPort"], { cwd, stdio: ["ignore", "pipe", "pipe"], detached: true });
@@ -272,6 +272,13 @@ async function cloudRound() {
   // 组织配置：只有管理员能看、能改；成员能用，看不到 Key
   assert.equal((await bob.no("GET", `${O}/config`)).status, 403);
   const PID = uuid();
+  for (const [coll,item] of [
+    ["providers",{...provider(PID,"external"),baseURL:"https://api.mistral.ai/v1"}],
+    ...["appleTTS","openaiTTS","openaiEmbedding","rerankAPI","openaiTranscription","deepgram"].map(kind =>
+      ["services",{id:uuid(),kind,baseURL:"https://api.elevenlabs.io/v1"}]),
+  ]) {
+    assert.equal((await alice.no("POST", O+"/config/ops",{baseRev:0,ops:[{op:"put",coll,item}]})).status,403);
+  }
   r = await alice.ok("POST", `${O}/config/ops`, { baseRev: 0, ops: [{ op: "put", coll: "providers", item: provider(PID, "Acme 模型") }, { op: "select", providerID: PID }], secrets: { [`provider.${PID}`]: "org-secret-key" } });
   assert.deepEqual(r.secretKeys, [`provider.${PID}`]);
   assert.equal(r.config.selectedProviderID, PID);

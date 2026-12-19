@@ -250,7 +250,7 @@ export type ConversationSummary = Conversation & { preview: string; run: RunReco
 
 export interface Me { demoOrg?:string; personalStorage?:string; userId: string; sessionId: string; email: string | null; name: string | null }
 export interface Session { expires?: number; id: string; platform: string; name: string; created: number; lastSeen: number; timeZone: string | null; tools: string[]; current: boolean }
-export interface ConfigState { config: UserConfig; rev: number; secretKeys: string[]; org?: ConfigOrgInfo | null }
+export interface ConfigState { orgImportable?: string[]; config: UserConfig; rev: number; secretKeys: string[]; org?: ConfigOrgInfo | null }
 
 export const API = {
   health: () => fetch("/api/health").then((r) => r.json() as Promise<{ demoSSO?:boolean; ok: boolean; login: "oidc" | "token" }>),
@@ -260,7 +260,7 @@ export const API = {
   sessions: () => api<Session[]>("GET", "/sessions"),
   revokeSession: (id: string) => api("DELETE", `/sessions/${id}`),
   config: () => api<ConfigState>("GET", "/config"),
-  configOps: (ops: unknown[], secrets?: Record<string, string>) => api<ConfigState>("POST", "/config/ops", { ops, secrets }),
+  configOps: (ops: unknown[], secrets?: Record<string, string>, baseRev?: number) => api<ConfigState>("POST", "/config/ops", { ops, secrets, baseRev }),
   conversations: () => api<ConversationSummary[]>("GET", "/conversations"),
   conversationsPage: (limit: number, cursor?: string | null) =>
     api<{ conversations: ConversationSummary[]; next: string | null }>("GET", `/conversations?limit=${limit}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`),

@@ -1,3 +1,6 @@
+import { personalSettingsPath } from "./protocol";
+import { linkedCredential } from "./personalConnections";
+import { orgAllows } from "./org/libraryPolicy";
 import { uploadIndexText } from "./attach/indexText";
 import { CompanySkills } from "./skills/company";
 import { compareEvidence, comparisonRequest } from "./rag/compare";
@@ -463,7 +466,12 @@ export class UserAgent extends DurableObject<Env> {
 
   private async secret(key: string): Promise<string> {
     const managed = await this.membership.secret(key);
-    return managed ?? this.box.open(this.store.secretRaw(key));
+    if (managed != null) return managed;
+    const raw = this.store.secretRaw(key);
+    if (raw) return this.box.open(raw);
+    if (restricted(this.store.overlay())) return "";
+    const owner = linkedCredential(this.store.personalConfig(),key);
+    return owner ? this.box.open(this.store.secretRaw(owner)) : "";
   }
 
   // MARK: 组织
@@ -549,6 +557,7 @@ export class UserAgent extends DurableObject<Env> {
         const prefix = coll === "providers" ? "provider." : coll === "services" ? "service." : "mcp.";
         for (const item of current[coll]) {
           if (!b.services.includes(coll+":"+item.id) || item.managedBy) continue;
+          if (!orgAllows(this.env, coll, item)) return fail("此服务仅限个人库",403);
           const id = crypto.randomUUID().toUpperCase();
           ops.push({op:"put",coll,item:{...item,id,extraHeaders:"",headers:""}});
           if (coll==="providers" && item.id===current.selectedProviderID) ops.push({op:"select",providerID:id});
@@ -1591,6 +1600,8 @@ export class UserAgent extends DurableObject<Env> {
     const o = this.store.overlay();
     return {
       config: publicConfig(this.store.config()), rev: this.store.configRev(),
+      orgImportable: restricted(o) ? [] : (["providers","services","mcpServers"] as const).flatMap(coll =>
+        this.store.personalConfig()[coll].filter(item => orgAllows(this.env,coll,item)).map(item=>coll+":"+item.id)),
       secretKeys: [...new Set([...(restricted(o) ? [] : this.store.secretKeys()), ...overlaySecretKeys(o)])].sort(),
       org: configOrgInfo(o),
     };
@@ -1625,7 +1636,7 @@ export class UserAgent extends DurableObject<Env> {
       const b = await req.json<{ path?: string }>().catch(() => ({} as { path?: string }));
       const to = typeof b.path === "string" && /^\/(?![/\\])[^\s]*$/.test(b.path) ? b.path.slice(0, 300) : "/";
       if (this.env.DEMO_SSO === "on" && (!this.demoVisitor || sid === "legacy" ||
-          !(to === "/settings?embed=1#mail" || (this.demoPersonalAccount && to === "/settings?embed=1#calendar"))))
+          !(to === "/settings?embed=1#mail" || (this.demoPersonalAccount && personalSettingsPath(to)))))
         return fail("不支持的跳转", 403);
       const code = await this.sessions.createHandoff(sid, to);
       return json({ url: `${url.origin}/auth/handoff?code=${encodeURIComponent(code)}` });
@@ -1701,7 +1712,7 @@ export class UserAgent extends DurableObject<Env> {
       if (!p || restricted(this.store.overlay())) return fail("无法使用该服务商", 403);
       if (p.baseURL !== baseURL) return fail("请先保存服务商设置", 409);
       const rev = this.store.configRev();
-      const key = await this.box.open(this.store.secretRaw("provider." + p.id));
+      const key = await this.secret("provider."+p.id);
       if (this.store.configRev() !== rev) return fail("请先保存服务商设置", 409);
       return modelCatalog(p, key);
     }

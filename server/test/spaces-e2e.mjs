@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import http from "node:http";
 import { startDevServer } from "./embed/host.mjs";
-const dev = await startDevServer(18872, "team-owner", { "member-token": "member", "guest-token": "guest" });
+const dev = await startDevServer(18872, "team-owner", { "member-token": "member", "guest-token": "guest" }, "ORG_INTERNAL_AI_URLS=http://127.0.0.1:18873/v1\n");
 let input, onRequest;
 const llm = http.createServer((req, res) => {
   let data = "";

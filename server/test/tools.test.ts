@@ -673,3 +673,20 @@ test("htmlToMarkdown：隐藏的空元素不截断后面的正文，链接包着
   // 页面自带的占位控制字符不会被当成图片、代码块
   assert.equal(htmlToMarkdown("<p>a\u00010\u0001b\u00000\u0000c</p>"), "a0b0c");
 });
+
+test("direct search prioritizes Parallel regardless of list order, respects selection and falls back only on failure",async t=>{
+  const config=configWith({services:[svc("ex","exa","Exa",base),svc("pa","parallelSearch","Parallel")]});
+  const calls:string[]=[];
+  t.mock.method(MCPClient.prototype,"callTool",async()=>{
+    calls.push("parallel");
+    if(calls.length>1) throw new ToolError("429");
+    return {text:JSON.stringify({results:[{url:"https://example.com",title:"ok"}]}),isError:false};
+  });
+  routes.set("/search",(_,res)=>{calls.push("exa");json(res,{results:[]})});
+  const run=()=>tool(serverTools(config),"search_web").run!({query:"x"},ctx(config));
+  await run();
+  await run();
+  config.activeServiceIDs.search="ex";
+  await run();
+  assert.deepEqual(calls,["parallel","parallel","exa","exa"]);
+});

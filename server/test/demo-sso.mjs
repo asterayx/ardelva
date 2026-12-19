@@ -21,7 +21,7 @@ export async function testDemo(base,token,setUser,loginPhone) {
     const message=companyCall?{role:"assistant",content:"",tool_calls:[{id:"company_load",type:"function",function:{name:"company_skill_load",arguments:JSON.stringify({name:selected})}}]}:save?{role:"assistant",content:"",tool_calls:[{id:"save_demo",type:"function",function:{name:"note_create",arguments:JSON.stringify({path:"助理保存.md",content:"# 助理写入当前浏览器"})}}]}:{role:"assistant",content};
     res.end(JSON.stringify({choices:[{message,finish_reason:save||companyCall?"tool_calls":"stop"}],usage:{prompt_tokens:12,completion_tokens:8}}));
   });
-  await new Promise(resolve=>model.listen(0,"127.0.0.1",resolve));
+  await new Promise(resolve=>model.listen(18953,"127.0.0.1",resolve));
   const owner=async(path,body,method=body?"POST":"GET")=>{
     const r=await fetch(base+"/api"+path,{method,headers:{authorization:"Bearer "+token,"content-type":"application/json"},body:JSON.stringify(body)});
     assert.equal(r.status,200,path+" "+r.status);
@@ -422,7 +422,9 @@ async function testPersonalSync(b, base, root, setUser, loginPhone) {
     assert.equal(appMe.personalStorage,"sync");
     const mac = await loginPhone("mac");
     assert.equal((await (await mac.api("GET","/me")).json()).userId,linked.userId);
-    assert.equal((await mac.api("POST","/handoff",{path:"/settings?embed=1#calendar"})).status,200);
+    for (const section of ["calendar","providers","services/tts","services/embedding"])
+      assert.equal((await mac.api("POST","/handoff",{path:"/settings?embed=1#"+section})).status,200);
+    assert.equal((await mac.api("POST","/handoff",{path:"/settings?embed=1#services/other"})).status,403);
     assert.equal((await mac.api("GET","/skills")).status,200);
     assert.equal((await phone.api("POST",root+"/create",{kind:"note",title:"denied"})).status,403);
     assert.equal((await phone.api("POST","/shares",{})).status,403);

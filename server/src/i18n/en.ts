@@ -3,6 +3,11 @@
 // 写法要和代码里的中文一字不差（包括全角标点）。
 
 const general: Record<string, string> = {
+  "模型配置已更改，请重新发送":"Model settings changed. Send your message again.",
+  "此服务仅限个人库":"This service is available only in personal libraries",
+  "外部 AI 服务及朗读仅限个人库，组织库请使用部署指定的内部服务":"External AI and read-aloud are for personal libraries only. Use the deployment’s internal services in organization libraries.",
+  "组织服务不可用":"Organization service unavailable",
+  "请填写 ElevenLabs Voice ID":"Enter an ElevenLabs voice ID",
   // 邮件活动
   "服务商暂时拒绝，稍后重试":"Temporarily rejected by the provider. Retry scheduled.",
   "来源表格已删除或尚未同步，无法发件":"Cannot send until the source table is restored and synced",

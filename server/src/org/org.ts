@@ -1,3 +1,4 @@
+import { orgAllows, orgRuntimeConfig } from "./libraryPolicy";
 import { CompanySkillRepository } from "./companySkills";
 import { shouldPromoteDefaultOwner } from "./defaultOwner";
 import { publicMessage } from "../limits";
@@ -108,7 +109,7 @@ export class Org extends DurableObject<Env> {
         applyDemoNames(this.sql, this.demoPeople);
         if (env.DEFAULT_SEARCH_MCP === "on" && !this.kv("demo.parallel.v1")) {
           this.ctx.storage.transactionSync(() => {
-            const before = this.config();
+            const before = this.storedConfig();
             const next = enableDemoSearch(before);
             if (next !== before) {
               this.setKV("config", JSON.stringify(next));
@@ -153,6 +154,11 @@ export class Org extends DurableObject<Env> {
   }
 
   private config(): OrgConfig {
+    return orgRuntimeConfig(this.env, this.storedConfig());
+  }
+
+  // Retain blocked legacy entries for explicit removal and key cleanup.
+  private storedConfig(): OrgConfig {
     return { ...emptyOrgConfig(), ...JSON.parse(this.kv("config") ?? "{}") };
   }
 
@@ -573,6 +579,9 @@ export class Org extends DurableObject<Env> {
         };
         checkAccess();
         if (typeof b.key !== "string" || !SECRET_KEY.test(b.key)) return fail("组织密钥无效");
+        const allowed = this.config();
+        if (!collections.some(c => allowed[c].some(item => secretPrefix[c]+"."+item.id === b.key)))
+          return fail("组织服务不可用",403);
         const value = await this.readSecret(b.key);
         checkAccess(); // 解密等待期间可能移除成员或轮换密钥。
         return json({ value });
@@ -1108,7 +1117,7 @@ export class Org extends DurableObject<Env> {
     // 组织配置：模型服务商、外部服务、工具、MCP（和个人配置一样的编辑方式；密钥只写不读）
     if (seg[0] === "config") {
       const state = () => ({
-        config: publicConfig(this.asUserConfig(this.config())),
+        config: publicConfig(this.asUserConfig(this.storedConfig())),
         rev: Number(this.kv("configRev") ?? 0),
         secretKeys: this.sql.exec<{ key: string }>("SELECT key FROM secrets ORDER BY key").toArray().map((r) => r.key),
       });
@@ -1141,7 +1150,11 @@ export class Org extends DurableObject<Env> {
         if (b.ops != null && (!Array.isArray(b.ops) || b.ops.some(o => o?.op === "settings"))) return fail("未知的操作");
         if (b.secrets != null && (typeof b.secrets !== "object" || Array.isArray(b.secrets))) return fail("组织密钥无效");
         const ops = b.ops ?? [];
-        const before = this.config();
+        const before = this.storedConfig();
+        for (const op of ops) {
+          if (op?.op === "put" && op.item && !orgAllows(this.env, op.coll, op.item))
+            return fail("外部 AI 服务及朗读仅限个人库，组织库请使用部署指定的内部服务", 403);
+        }
         const r = applyOps(this.asUserConfig(before), ops);
         if (r.errors.length) return fail(r.errors.join("；"));
         const next: OrgConfig = {
@@ -1149,7 +1162,11 @@ export class Org extends DurableObject<Env> {
           customTools: r.config.customTools.map(strip), mcpServers: r.config.mcpServers.map(strip),
           selectedProviderID: r.config.selectedProviderID ?? null, activeServiceIDs: r.config.activeServiceIDs,
         };
-        const validKeys = new Set(collections.flatMap(c => next[c].map(item => secretPrefix[c] + "." + item.id)));
+        const runtime = orgRuntimeConfig(this.env, next);
+        if (ops.some(op => (op.op === "select" && op.providerID && !runtime.providers.some(p => p.id === op.providerID))
+          || (op.op === "active" && op.serviceID && !runtime.services.some(s => s.id === op.serviceID))))
+          return fail("此服务仅限个人库", 403);
+        const validKeys = new Set(collections.flatMap(c => runtime[c].map(item => secretPrefix[c] + "." + item.id)));
         const changes = Object.entries(b.secrets ?? {});
         if (changes.some(([key, value]) => !SECRET_KEY.test(key) || typeof value !== "string" || (value && !validKeys.has(key)))) return fail("组织密钥无效");
         const sealed = await Promise.all(changes.map(async ([key, value]) =>

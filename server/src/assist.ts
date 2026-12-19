@@ -269,6 +269,9 @@ async function attachmentCache(deps: AssistDeps, atts: Attachment[]): Promise<At
 // MARK: 语音识别
 
 /// 识别用的服务：指定的，或当前选中的「语音识别」服务（只认云端服务；Apple 语音识别在设备上做）
+const ELEVEN = "https://api.elevenlabs.io/v1";
+const isEleven = (cfg: ServiceConfig) => baseOf(cfg,"") === ELEVEN;
+
 function speechService(cfg: UserConfig, id?: string | null): ServiceConfig {
   const s = id ? cfg.services.find((x) => x.id === id) : activeService(cfg, "speech");
   if (!s) throw new AssistError("还没有配置语音识别服务", 409);
@@ -325,6 +328,16 @@ async function transcribeRaw(deps: AssistDeps, audio: Uint8Array, contentType: s
       const obj = await sendJSON(url, { method: "POST", headers, body: audio, signal: timeout });
       return String(obj.results?.channels?.[0]?.alternatives?.[0]?.transcript ?? "");
     }
+    if (isEleven(cfg)) {
+      const form = new FormData();
+      form.set("model_id", cfg.model || "scribe_v3");
+      if (cfg.language) form.set("language_code",cfg.language);
+      form.set("file",new Blob([audio],{type:contentType || "audio/mp4"}),"audio."+extFor(contentType));
+      const result = await sendJSON(ELEVEN+"/speech-to-text",{
+        method:"POST",redirect:"error",headers:{"xi-api-key":key},body:form,signal:timeout,
+      });
+      return String(result.text ?? "");
+    }
     const base = baseOf(cfg, "https://api.openai.com/v1").replace(/\/audio\/transcriptions$/, "");
     const form = new FormData();
     form.set("model", cfg.model || "whisper-1");
@@ -334,7 +347,7 @@ async function transcribeRaw(deps: AssistDeps, audio: Uint8Array, contentType: s
     if (prompt) form.set("prompt", prompt);
     form.set("file", new Blob([audio], { type: contentType || "audio/m4a" }), `audio.${extFor(contentType)}`);
     if (key) headers.set("authorization", `Bearer ${key}`);
-    const obj = await sendJSON(`${base}/audio/transcriptions`, { method: "POST", headers, body: form, signal: timeout });
+    const obj = await sendJSON(`${base}/audio/transcriptions`, { method: "POST", redirect:"error", headers, body: form, signal: timeout });
     return String(obj.text ?? "");
   });
 }
@@ -348,6 +361,15 @@ export async function speechStreamTarget(deps: AssistDeps, serviceId: string | n
   const key = await RetrievalHTTP.key(cfg, config, deps.secret);
   const headers = new Headers();
   applyHeaderLines(headers, cfg.extraHeaders);
+  if (isEleven(cfg)) {
+    const url = new URL(ELEVEN+"/speech-to-text/realtime");
+    url.searchParams.set("model_id","scribe_v3_live");
+    url.searchParams.set("audio_format","pcm_16000");
+    url.searchParams.set("commit_strategy","manual");
+    if (cfg.language) url.searchParams.set("language_code",cfg.language);
+    return {protocol:"eleven", key:"eleven-"+cfg.id, url:url.href, headers:new Headers({"xi-api-key":key}),
+      model:"scribe_v3_live",language:cfg.language || null,prompt:null,fixes:deps.speechFixes()};
+  }
   if (key) headers.set("authorization", `Bearer ${key}`);
   const base = baseOf(cfg, "https://api.openai.com/v1").replace(/\/audio\/transcriptions$/, "").replace(/\/+$/, "");
   return {
@@ -388,9 +410,15 @@ export async function speak(deps: AssistDeps, body: { text?: string; serviceId?:
   applyHeaderLines(headers, cfg.extraHeaders);
   const voice = (cfg.voice ?? "").trim() || "alloy";
   return withApiLabel({ kind: "speech", service: cfg.name, model: cfg.model || undefined, note: "朗读" }, async () => {
-    const resp = await doFetch(`${base}/audio/speech`, {
-      method: "POST", headers, signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]),
-      body: JSON.stringify({ model: cfg.model || "gpt-4o-mini-tts", input: text, voice, response_format: "mp3" }),
+    const eleven = isEleven(cfg);
+    if (eleven) {
+      if (!cfg.voice?.trim()) throw new AssistError("请填写 ElevenLabs Voice ID");
+      headers.delete("authorization");
+      headers.set("xi-api-key", key);
+    }
+    const resp = await doFetch(eleven ? ELEVEN+"/text-to-speech/"+encodeURIComponent(voice) : `${base}/audio/speech`, {
+      method: "POST", redirect:"error", headers, signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]),
+      body: JSON.stringify(eleven ? {text,model_id:cfg.model || "eleven_v4_turbo"} : { model: cfg.model || "gpt-4o-mini-tts", input: text, voice, response_format: "mp3" }),
     });
     if (!resp.ok) throw new AssistError(`「${cfg.name}」朗读失败：HTTP ${resp.status}：${extractMessage(await resp.text())}`, 502);
     const audio = await resp.arrayBuffer();

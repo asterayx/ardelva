@@ -38,6 +38,7 @@ export interface CompleteOptions {
   messages: ChatMessage[];
   tools: LLMToolSpec[];
   attachments?: AttachmentCache;
+  cacheKey?: string;
   budgetTurn?: RunRecord["budgetTurn"];
   /** Validated transcripts scoped to this conversation, keyed by attachment fileKey. */
   pageCache?: { get(key: string): string | undefined; set(key: string, text: string): void };

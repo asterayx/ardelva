@@ -815,7 +815,7 @@
 "打开上次的 PDF（%@，之后改过）" = "Open previous PDF (%@, changed since)";
 "打开今天的手帐" = "Open today's journal";
 "打开会议笔记" = "Open meeting notes";
-"打开后，正在查看的对话里助理的回复会边生成边读出来。声音在「外部服务 > 朗读」中选择；长按任意回复也可以选「朗读」。" = "When on, the assistant's replies in the chat you're viewing are read aloud as they're written. Choose the voice in Services > Read aloud; you can also long-press any reply and choose Read aloud.";
+"打开后，正在查看的对话里助理的回复会边生成边读出来。朗读服务在「外部服务 > 朗读」中选择。长按任意回复也可以选「朗读」。" = "Read replies aloud as they arrive in the current chat. Choose a provider in Services > Read aloud. You can also long-press any reply and choose Read aloud.";
 "打开对话" = "Open chat";
 "打开所在笔记" = "Open note";
 "打开时显示" = "Show on launch";

@@ -2,7 +2,7 @@
 import { launchBrowser, startDevServer } from "./embed/host.mjs";
 import assert from "node:assert/strict";
 
-const dev = await startDevServer(18785);
+const dev = await startDevServer(18785, undefined, {}, "ORG_INTERNAL_AI_URLS=https://gateway.invalid/v1\n");
 let browser;
 try {
   browser = await launchBrowser();

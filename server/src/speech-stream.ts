@@ -38,6 +38,7 @@ export interface SocketLike {
 }
 
 export interface StreamTarget {
+  protocol?: "eleven";
   /// 缓存「没有实时接口」用的键
   key: string;
   url: string;
@@ -295,7 +296,13 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
   const started = now();
 
   const sendClient = (msg: Record<string, unknown>) => { try { client.send(JSON.stringify(msg)); } catch { /* 浏览器已经断开 */ } };
-  const sendUp = (msg: Record<string, unknown>) => { try { upstream?.send(JSON.stringify(msg)); } catch { /* 上游已经断开 */ } };
+  let eleven = false;
+  const sendUp = (msg: Record<string, unknown>) => {
+    if (eleven) {
+      if (msg.type !== "input_audio_buffer.append" && !msg.final) return;
+      msg = {message_type:"input_audio_chunk",audio_base_64:msg.audio ?? "",sample_rate:16000,commit:!!msg.final};
+    }
+    try { upstream?.send(JSON.stringify(msg)); } catch { /* 上游已经断开 */ } };
   const arm = (ms: number, fn: () => void) => { if (timer != null) deps.clearTimeout(timer); timer = deps.setTimeout(fn, ms); };
 
   const close = (msg: Record<string, unknown> | null) => {
@@ -516,6 +523,7 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
     }
     if ((phase as Phase) === "closed") { if ("ws" in r) try { r.ws.close(1000); } catch { /* 忽略 */ } return; }
     if ("error" in r) { unavailable(r.error); return; }
+    eleven = t.protocol === "eleven";
     const ws = r.ws;
     upstream = ws;
     const plainAgain = (why: string) => {
@@ -530,6 +538,23 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
       if (phase === "closed" || upstream !== ws) return;
       let msg: any;
       try { msg = JSON.parse(String(e.data)); } catch { return; }
+      if (eleven) {
+        switch (msg?.message_type) {
+          case "session_started":
+            if (phase === "connecting") { phase = "settling"; open = true; ready(); }
+            return;
+          case "partial_transcript": msg.type = "transcription.partial"; break;
+          case "committed_transcript":
+            if (!switching && phase !== "finishing") {
+              closeUtterance(msg.text,false);
+              return;
+            }
+            msg.type = "transcription.done"; break;
+          default:
+            if (String(msg?.message_type).includes("error")) fail("ElevenLabs transcription error");
+            return;
+        }
+      }
       const type = msg?.type;
       if (phase === "connecting") {
         // vLLM：{"type":"session.created","id":…}；OpenAI Realtime 也叫 session.created，但带 session 对象、协议不同

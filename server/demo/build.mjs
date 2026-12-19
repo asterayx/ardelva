@@ -18,7 +18,7 @@ const config={
     DEMO_PERSONAL_SYNC_DOMAINS:'asterfusion.com,asteraix.com,ardelva.com,asternos.com,cloudssit.ch',
     DEMO_SSO:'on', OIDC_ISSUER:cfg.vars.OIDC_ISSUER, OIDC_CLIENT_ID:cfg.vars.OIDC_CLIENT_ID,
     SESSION_IDLE_DAYS:'1', ORG_SINGLE:'on', PERSONAL_STORAGE:'sync', ORG_CREATE:'allowlist', ORG_CREATORS:'demo-owner', ORG_SERVICE_MODE:'separate',
-    DEFAULT_SEARCH_MCP:'on',ALLOW_PUBLIC_LINKS:'1',DEFAULT_LLM_BASE_URL:'https://tg.ardelva.ai/v1',
+    DEFAULT_SEARCH_MCP:'on',ALLOW_PUBLIC_LINKS:'1',ORG_INTERNAL_AI_URLS:'https://tg.ardelva.ai/v1',DEFAULT_LLM_BASE_URL:'https://tg.ardelva.ai/v1',
   },
   durable_objects:{bindings:['USER','DIRECTORY','ORG','SANDBOX'].map(name=>cfg.durable_objects.bindings.find(b=>b.name===name))},
   migrations:[{tag:'demo-v1',new_sqlite_classes:['UserAgent','Directory','Org']},{tag:'demo-v2',new_sqlite_classes:['Sandbox']}],

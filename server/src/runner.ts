@@ -169,6 +169,7 @@ export class Runner {
     }
     const logId = crypto.randomUUID().toUpperCase();
     const run: RunRecord = {
+      modelRoute: this.modelRoute(this.currentProvider()),
       budgetTurn: { id: user.id },
       sourceMessageId: user.context?.revisions || user.context?.table ? user.id : undefined,
       convId, localLibraryId, state: "running", step: 0, tainted: !!conv.imported, status: this.t("准备中…"),
@@ -203,6 +204,7 @@ export class Runner {
     const logId = crypto.randomUUID().toUpperCase();
     const trigger = user.origin === "scheduled" ? "scheduled" : "user";
     const run: RunRecord = {
+      modelRoute: this.modelRoute(this.currentProvider()),
       budgetTurn: { id: user.id },
       // 出错前这一轮可能已经读过外部内容：按读过处理，有副作用的工具仍要确认
       convId, localLibraryId, state: "running", step: 0, tainted: !!this.store.conversation(convId)?.imported || msgs.slice(at).some((m) => m.role === "tool"),
@@ -438,6 +440,10 @@ export class Runner {
 
   // MARK: 主循环
 
+  private modelRoute(p?: Provider): string {
+    return p ? JSON.stringify([p.managedBy?.id, p.id, p.format, p.baseURL, p.model, p.effort]) : "";
+  }
+
   private currentProvider(): Provider | undefined {
     const c = this.config;
     return c.providers.find((p) => p.id === c.selectedProviderID) ?? c.providers[0];
@@ -447,11 +453,23 @@ export class Runner {
     const provider = this.currentProvider();
     if (!provider) { this.note(convId, "请先在 设置 > 模型服务 中添加服务商。"); return this.finish(convId, "error", "没有服务商"); }
     if (!provider.model) { this.note(convId, `服务商「${provider.name}」还没有填写模型 ID。`); return this.finish(convId, "error", "没有模型 ID"); }
-    const client = llmClient(provider, await this.h.secret(`provider.${provider.id}`));
-    const maxSteps = Math.max(1, this.config.settings.maxSteps || 20);
-
     let run = this.store.run(convId);
     if (!run) return;
+    const route = this.modelRoute(provider);
+    if (run.modelRoute != null && run.modelRoute !== route) {
+      this.note(convId, "模型配置已更改，请重新发送", "error");
+      return this.finish(convId, "error", "模型配置已更改，请重新发送");
+    }
+    const keyName = "provider."+provider.id;
+    const apiKey = await this.h.secret(keyName);
+    const client = llmClient(provider, apiKey);
+    const maxSteps = Math.max(1, this.config.settings.maxSteps || 20);
+    const checkRoute = async () => {
+      const key = await this.h.secret(keyName);
+      const current = this.currentProvider();
+      if (key !== apiKey || current?.baseURL !== provider.baseURL || this.modelRoute(current) !== route)
+        throw new Error("模型配置已更改，请重新发送");
+    };
     // 本轮的动态上下文（时间、召回的记忆）写进触发这一轮的用户消息，只算一次。
     // 系统提示和历史因此保持不变，模型服务的前缀缓存可以命中。记忆检索和工具加载同时进行
     const trigger = run.budgetTurn ? this.store.message(convId, run.budgetTurn.id) : this.store.lastUserMessage(convId);
@@ -563,7 +581,7 @@ export class Runner {
       try {
         result = await span(`第 ${stepNo} 步：模型`, () => completeAnswer(client, {
           system, messages: history, tools: hasUploads ? specs : withoutUploads, attachments, signal, effort,
-          budgetTurn: run?.budgetTurn, pageCache,
+          budgetTurn: run?.budgetTurn, pageCache, cacheKey: convId, beforeSend: checkRoute,
           onPages: (done, total) => {
             if (!run || signal.aborted) return;
             this.setStatus(run, done === 0 ? `正在识别 ${total} 张图片…`
@@ -1008,7 +1026,8 @@ export class Runner {
     const fallbackSearch = !restricted(this.store.overlay()) && usesDefaultSearch(cfg);
     // 服务器配了 Exa Key 时，没有搜索服务的账号用它走 Exa 搜索接口（search_web），不再连免 Key 的 Exa MCP
     const env = this.h.env;
-    const exaKey = fallbackSearch && defaultSearchMCPEnabled(env) ? (env.DEFAULT_EXA_API_KEY ?? "").trim() : "";
+    const exaEnabled = cfg.mcpServers.some(s => isDefaultSearchMCP(s) && s.enabled && !s.requiresApproval && s.url.startsWith("https://mcp.exa.ai/"));
+    const exaKey = fallbackSearch && exaEnabled && defaultSearchMCPEnabled(env) ? (env.DEFAULT_EXA_API_KEY ?? "").trim() : "";
     if (exaKey) {
       const i = list.findIndex((t) => t.name === "search_web");
       if (i >= 0) list[i] = defaultExaSearchTool(exaKey);

@@ -19,7 +19,7 @@ const mock=createServer(async(req,res)=>{
 });
 await new Promise(resolve=>mock.listen(0,"127.0.0.1",resolve));
 const baseURL="http://127.0.0.1:"+mock.address().port+"/v1";
-const dev=await startDevServer(18991,"boss",{lead:"lead",staff:"staff",other:"other"},"ORG_SINGLE=on\nMRAG_COMPARE=on\nORG_CREATE=allowlist\nORG_CREATORS=tester,other\n");
+const dev=await startDevServer(18991,"boss",{lead:"lead",staff:"staff",other:"other"},"ORG_INTERNAL_AI_URLS="+baseURL+"\nORG_SINGLE=on\nMRAG_COMPARE=on\nORG_CREATE=allowlist\nORG_CREATORS=tester,other\n");
 const req=async (token,m,path,data,status=200)=>{
   const r=await fetch(dev.base+"/api"+path,{method:m,headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify(data)});
   const body=await r.text();

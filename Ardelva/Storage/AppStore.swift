@@ -240,23 +240,6 @@ final class AppStore {
         providers.first { $0.id == selectedProviderID } ?? providers.first
     }
 
-    func upsertProvider(_ p: Provider, apiKey: String) {
-        if let i = providers.firstIndex(where: { $0.id == p.id }) { providers[i] = p }
-        else { providers.append(p) }
-        Keychain.set(apiKey, for: p.keychainKey)
-        if selectedProviderID == nil || !providers.contains(where: { $0.id == selectedProviderID }) {
-            selectedProviderID = p.id
-        }
-        save()
-    }
-
-    func deleteProvider(_ id: UUID) {
-        if let p = providers.first(where: { $0.id == id }) { Keychain.delete(p.keychainKey) }
-        providers.removeAll { $0.id == id }
-        if selectedProviderID == id { selectedProviderID = providers.first?.id }
-        save()
-    }
-
     // MARK: 对话
 
     func newConversation() -> UUID {
@@ -389,31 +372,11 @@ final class AppStore {
 
     func activeService(_ c: ServiceCategory) -> ServiceConfig? {
         let list = servicesOf(c)
-        return list.first { $0.id == activeServiceIDs[c.rawValue] } ?? list.first
+        if let selected = list.first(where: { $0.id == activeServiceIDs[c.rawValue] }) { return selected }
+        if c == .search, let parallel = list.first(where: { $0.kind == .parallelSearch }) { return parallel }
+        return list.first
     }
 
-    func setActiveService(_ s: ServiceConfig) {
-        activeServiceIDs[s.kind.category.rawValue] = s.id
-        save()
-    }
-
-    func upsertService(_ s: ServiceConfig, key: String) {
-        if let i = services.firstIndex(where: { $0.id == s.id }) { services[i] = s }
-        else { services.append(s) }
-        Keychain.set(key, for: s.keychainKey)
-        if activeServiceIDs[s.kind.category.rawValue] == nil { activeServiceIDs[s.kind.category.rawValue] = s.id }
-        save()
-    }
-
-    func deleteService(_ id: UUID) {
-        guard let s = services.first(where: { $0.id == id }) else { return }
-        Keychain.delete(s.keychainKey)
-        services.removeAll { $0.id == id }
-        if activeServiceIDs[s.kind.category.rawValue] == id {
-            activeServiceIDs[s.kind.category.rawValue] = servicesOf(s.kind.category).first?.id
-        }
-        save()
-    }
 }
 
 enum AppTab: Hashable {

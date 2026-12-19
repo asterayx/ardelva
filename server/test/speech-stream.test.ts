@@ -592,3 +592,20 @@ test("流式 Opus：旧客户端不选择时保持 PCM，禁止中途切换", as
   assert.equal(up.json().find(x => x.audio).audio, Buffer.from(pcm).toString("base64"));
   assert.equal(client.json().at(-1).message, "opus");
 });
+
+test("ElevenLabs uses manual commit and accepts partial and committed transcripts",async()=>{
+  resetStreamCache();
+  const client=new FakeSocket(),up=new FakeSocket();
+  relaySpeech(client,{target:async()=>({...target,protocol:"eleven"}),connect:async()=>({ws:up}),setTimeout:()=>1,clearTimeout:()=>{}});
+  await tick();
+  up.msg({message_type:"session_started"});
+  client.fire("message",{data:new Uint8Array([1,0,2,0])});
+  await tick();
+  assert.deepEqual(up.json()[0],{message_type:"input_audio_chunk",sample_rate:16000,audio_base_64:"AQACAA==",commit:false});
+  up.msg({message_type:"partial_transcript",text:"你好"});
+  client.msg({type:"end"});
+  await tick();
+  assert.equal(up.json().at(-1).commit,true);
+  up.msg({message_type:"committed_transcript",text:"你好世界"});
+  assert.equal(client.json().at(-1).text,"你好世界");
+});

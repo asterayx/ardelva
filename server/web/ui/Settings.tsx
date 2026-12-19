@@ -1,3 +1,4 @@
+import { settingsServiceCategory } from "../../src/protocol";
 import { DemoTokens } from "./DemoTokens";
 import { SharePanel } from "./LinkSharing";
 import { Activity, useEffect, useState, type ReactNode } from "react";
@@ -149,6 +150,8 @@ const SECTIONS: Record<string, () => ReactNode> = {
   org: () => <OrgSection />,
   calendar: () => <CalendarSection />,
   mail: () => <MailSection />,
+  providers: () => <ConfigSections section="providers" />,
+  services: () => <ConfigSections section="services" />,
   skills: () => <SkillsSection />,
   brand: () => <BrandSection />,
 };
@@ -161,11 +164,13 @@ export function EmbeddedSettings() {
     addEventListener("hashchange", on);
     return () => removeEventListener("hashchange", on);
   }, []);
-  const one = SECTIONS[hash];
+  const category = settingsServiceCategory(hash);
+  const one = Object.hasOwn(SECTIONS, hash) ? SECTIONS[hash] : undefined;
   return (
     <div className="page">
       <div className="page-inner">
-        {one ? one() : <><CalendarSection /><MailSection /><SkillsSection /><BrandSection /><ConfigSections /></>}
+        {category ? <ConfigSections key={category} section="services" initialCategory={category} /> :
+          one ? one() : <><CalendarSection /><MailSection /><SkillsSection /><BrandSection /><ConfigSections /></>}
       </div>
     </div>
   );

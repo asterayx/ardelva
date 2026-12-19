@@ -38,6 +38,7 @@ struct Provider: Codable, Identifiable, Hashable {
     /// 模型是否支持图片输入。可选类型以兼容旧数据，nil 视为支持
     var visionInput: Bool?
 
+    var credentialOwner: String?
     var supportsVision: Bool { visionInput ?? true }
 
     /// 是否支持思考强度：设了 effort（含 auto），或者是 Inkling（不指定时按 high 思考）。
