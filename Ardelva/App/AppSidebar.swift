@@ -184,11 +184,12 @@ struct NavHistoryButtons: View {
                     .frame(width: size, height: size)
                     .contentShape(Rectangle())
             } else {
-                // 标题栏里：和旁边的「显示 / 隐藏侧栏」按钮一样大的图标。系统的无边框样式在 Mac 的标题栏里
-                // 会把不可用的按钮画成一小块发灰的凸起，这里自己画，不可用时只是变淡
+                // 标题栏里：和旁边系统的侧栏开关一个样子，同样粗细、同样颜色的图标，不带底；
+                // 没有可退 / 可进的历史时只是变淡
                 Image(systemName: icon)
-                    .appFont(.body, weight: .medium)
-                    .foregroundStyle(enabled ? Theme.ink : Theme.tertiaryInk.opacity(0.45))
+                    .appFont(.body)
+                    .foregroundStyle(.primary)
+                    .opacity(enabled ? 1 : 0.4)
                     .frame(width: 28, height: 28)
                     .contentShape(Rectangle())
             }
@@ -197,6 +198,34 @@ struct NavHistoryButtons: View {
         .disabled(!enabled)
         .help(label)
         .accessibilityLabel(label)
+    }
+}
+
+/// 侧栏顶上的后退 / 前进。Mac 上系统的侧栏开关是标题栏里一个不带底的图标，
+/// 这两个按钮也去掉系统给工具栏按钮加的玻璃圆底，三个图标才是一个样子；iPad 上系统的开关有圆底，保持默认
+struct NavHistoryToolbar: ToolbarContent {
+    let history: NavHistory
+    let go: (Int) -> Void
+
+    var body: some ToolbarContent {
+        #if targetEnvironment(macCatalyst)
+        if #available(iOS 26.0, *) {
+            ToolbarItem(placement: .topBarTrailing) {
+                NavHistoryButtons(history: history, go: go)
+            }
+            .sharedBackgroundVisibility(.hidden)
+        } else {
+            group
+        }
+        #else
+        group
+        #endif
+    }
+
+    private var group: some ToolbarContent {
+        ToolbarItemGroup(placement: .topBarTrailing) {
+            NavHistoryButtons(history: history, go: go)
+        }
     }
 }
 
@@ -298,11 +327,7 @@ struct SidebarRootView: View {
         NavigationSplitView(columnVisibility: $columns) {
             AppSidebar(selection: selection, navigate: navigate)
                 .navigationSplitViewColumnWidth(min: 240, ideal: 292, max: 420)
-                .toolbar {
-                    ToolbarItemGroup(placement: .topBarTrailing) {
-                        NavHistoryButtons(history: history, go: go)
-                    }
-                }
+                .toolbar { NavHistoryToolbar(history: history, go: go) }
         } detail: {
             SidebarDetail(item: selection, navigate: navigate)
                 .id(selection)

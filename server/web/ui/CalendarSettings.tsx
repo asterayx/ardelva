@@ -103,7 +103,7 @@ export function CalendarSection() {
           {!s.accounts.some(a => a.kind !== "internal") && (auth.demoReader || !s.accounts.length) && <p className="cal-hint">{!s.accounts.length && t("还没有连接日历。")}{auth.demoReader && t("当前使用 Demo 单点登录。通过内部令牌连接的日历和邮箱只在原令牌账号下显示。")}</p>}
           {s.accounts.map((a) => (
             <AccountRow key={a.id} a={a} calendars={s.calendars.filter((c) => c.account === a.id)}
-              onRemove={async () => { if (await confirm.ask(t("断开「{name}」？", { name: a.name }), { body: t("只是不再同步到这里，原日历里的事件不受影响。"), confirm: t("断开"), danger: true })) void act(() => CalAPI.removeAccount(a.id)); }}
+              onRemove={async () => { if (await confirm.ask(t("断开「{name}」？", { name: a.name }), { body: t("只是不再同步到这里，原日历里的日程不受影响。"), confirm: t("断开"), danger: true })) void act(() => CalAPI.removeAccount(a.id)); }}
               onCalendar={(id, p) => act(() => CalAPI.setCalendar(id, p))} />
           ))}
           <div className="cal-add">
@@ -124,7 +124,7 @@ export function CalendarSection() {
             <Toggle checked={!!s.prefs.planAlerts} onChange={planAlerts=>setPrefs({planAlerts})}/></div>}
             <h4>{t("助理")}</h4>
             <div className="cal-pref-row">
-              <span>{t("允许助理写日历")}<small>{t("每次新建、修改、删除都要你确认；只能改它自己建的事件")}</small></span>
+              <span>{t("允许助理写日历")}<small>{t("每次新建、修改、删除都要你确认；只能改它自己建的日程")}</small></span>
               <Toggle checked={s.prefs.agentWrite} onChange={(v) => setPrefs({ agentWrite: v })} />
             </div>
             <div className="cal-pref-row">
@@ -208,7 +208,7 @@ function AccountRow({ a, calendars, onRemove, onCalendar }: {
             <small>{c.creation === "unknown" ? t("权限未知") : canCreate(c) ? t("可新建") : c.writable ? t("不可新建") : t("只读")}</small>
           </span>
           <label title={t("在日历里显示，并同步")}><input type="checkbox" checked={c.enabled} onChange={(e) => onCalendar(c.id, { enabled: e.target.checked })} />{t("显示")}</label>
-          <label title={t("助理找空档时把这个日历里的事件算作忙")}><input type="checkbox" checked={c.busy} disabled={!c.enabled} onChange={(e) => onCalendar(c.id, { busy: e.target.checked })} />{t("算忙")}</label>
+          <label title={t("助理找空档时把这个日历里的日程算作忙")}><input type="checkbox" checked={c.busy} disabled={!c.enabled} onChange={(e) => onCalendar(c.id, { busy: e.target.checked })} />{t("算忙")}</label>
         </div>
       ))}
     </div>

@@ -238,6 +238,65 @@ try {
     }finally{await e.close()}
   });
 
+  await test("内置日历手机宽度：停在早上、报错只写一遍、结束跟着开始挪、详情写出重复和提醒、删除重复日程问范围",async()=>{
+    const app=await localApp({});
+    const e=await open("/plan/calendar",{api:app.api,viewport:{width:390,height:840}});
+    const p=e.page,btn=name=>p.getByRole("button",{name,exact:true});
+    const errors=()=>p.locator(".modal .error-text").allTextContents();
+    try{
+      await btn("新建").waitFor({timeout:8000});
+      // 只有时间格自己滚动，打开时停在早上；只用内置日历时离线不提示「外部日历暂不可用」
+      await waitFor(()=>p.evaluate(()=>{const s=document.querySelector(".cal-scroll");return !!s&&s.scrollHeight>s.clientHeight&&s.scrollTop>0&&document.documentElement.scrollHeight<=innerHeight}),"日视图没有停在早上，或者整页在滚动");
+      assert.equal(await p.getByText("外部日历暂不可用").count(),0);
+      await btn("新建").click();
+      await btn("保存").click();
+      assert.deepEqual(await errors(),["请填写标题"]);
+      await p.getByLabel("标题",{exact:true}).fill("评审会");
+      assert.deepEqual(await errors(),[]);
+      await p.getByLabel("开始",{exact:true}).fill("10:00");
+      await p.getByLabel("结束",{exact:true}).fill("11:30");
+      await p.getByLabel("开始",{exact:true}).fill("14:00");
+      assert.equal(await p.getByLabel("结束",{exact:true}).inputValue(),"15:30");
+      await p.getByLabel("结束",{exact:true}).fill("13:00");
+      await btn("保存").click();
+      assert.deepEqual(await errors(),["结束时间要晚于开始时间"]);
+      await p.getByLabel("结束",{exact:true}).fill("15:00");
+      await p.getByLabel("重复").selectOption("FREQ=WEEKLY");
+      await p.getByLabel("提前提醒（分钟）").fill("10");
+      // 设备笔记库只有一个「Ardelva」日历，不写成「Ardelva（Ardelva）」
+      assert.deepEqual(await p.locator(".modal label.field").filter({hasText:/^日历/}).locator("option").allTextContents(),["Ardelva"]);
+      await btn("保存").click();
+      await waitFor(()=>[...app.files.values()].some(x=>/rrule: FREQ=WEEKLY/.test(x.content)&&/reminder: 10/.test(x.content)),"没有写入重复和提醒");
+      await p.getByText("评审会").first().click();
+      await p.getByText("重复：每周").waitFor();
+      await p.getByText("提前 10 分钟提醒").waitFor();
+      assert.deepEqual(await p.locator(".modal .cal-meta").first().allTextContents(),["Ardelva"]);
+      await btn("删除").click();
+      await p.getByRole("heading",{name:"删除日程",exact:true}).waitFor();
+      await p.getByText("这是重复日程。要删哪些？").waitFor();
+      // 两个删除按钮都是普通底色上的红字（和其他确认框一样），不是主色底上的红字
+      const colors=await p.evaluate(()=>[...document.querySelectorAll(".modal .btn.danger")].map(b=>{const c=getComputedStyle(b);return c.backgroundColor!==getComputedStyle(document.querySelector(".btn.primary")??document.body).backgroundColor}));
+      assert.deepEqual(colors,[true,true]);
+      assert.equal(await p.locator(".modal .btn.primary.danger").count(),0);
+      await btn("只删这一次").click();
+      await waitFor(()=>[...app.files.values()].some(x=>/exceptions|excluded/.test(x.content)),"没有只删这一次");
+      assert.deepEqual(e.errors,[]);
+    }finally{await e.close()}
+  });
+
+  await test("内置日历：跨夜日程的详情写出结束日期",async()=>{
+    const app=await localApp({});
+    const day=new Date();day.setHours(0,0,0,0);
+    await app.api("POST","/notes/_events",{title:"跨夜值班",start:day.getTime()+22*3600000,end:day.getTime()+26*3600000,tzid:Intl.DateTimeFormat().resolvedOptions().timeZone,requestId:crypto.randomUUID()});
+    const e=await open("/plan/calendar",{api:app.api,viewport:{width:1180,height:820}});
+    try{
+      await e.page.getByText("跨夜值班").first().click({timeout:8000});
+      const when=await e.page.locator(".cal-when").textContent();
+      assert.match(when,/22:00 – \S+.* 2:00$/,when);
+      assert.deepEqual(e.errors,[]);
+    }finally{await e.close()}
+  });
+
   // #179：App 用 EventKit 读系统日历，经 /notes/_system-events 交给内置网页；网页只读显示，与内置日程同一时间轴，不写系统日历
   await test("内置日历：系统日历事件只读叠加，内置日程可改，不向系统日历写入", async () => {
     const app = await localApp({});

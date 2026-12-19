@@ -73,3 +73,5 @@ body.embed-screen #root:has(> .notes.has-note, > .dt-body) {
 .occurrence-screen .cal-hint { margin: 6px 0 10px; }
 .occurrence-screen .cal-side-actions .btn { flex: 1; min-height: 44px; }
 .occurrence-screen :is(.input, .textarea, .select) { background: var(--card); }
+/* 日历占满一屏，只有时间格自己滚动：日期行、工具条不跟着滚走，打开时能停在早上而不是 0 点 */
+body.embed-screen .plan-page:has(> .cal-wrap) { height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
