@@ -1,4 +1,4 @@
-.demo-shell{height:100dvh;overflow:auto;background:#f7f8f5;color:#193c39;font:15px/1.65 system-ui,sans-serif;text-align:left}
+.demo-shell{height:100dvh;overflow:auto;background:#f7f8f5;color:#193c39;font:var(--fs-lg)/1.65 system-ui,sans-serif;text-align:left}
 .demo-wrap{width:min(1160px,92%);margin:auto;padding-bottom:40px}
 .demo-wrap header,.demo-heading{display:flex;align-items:center;gap:14px;justify-content:space-between;padding:24px 0}
 .demo-wrap header b{display:flex;align-items:center;font:bold 25px Georgia;gap:10px}

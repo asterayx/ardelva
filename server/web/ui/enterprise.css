@@ -219,7 +219,7 @@
 }
 .room-tree:has(.room-browser-tools) {container:knowledge-home / inline-size}
 .space-context {display:none;min-width:0;overflow:auto;border-left:1px solid var(--hairline);padding:14px 0 10px clamp(18px,2.2vw,32px)}
-.team .space-context h3 {font:600 14px/1.5 var(--sans);color:var(--ink);margin:0 0 14px}
+.team .space-context h3 {font:600 var(--fs-md)/1.5 var(--sans);color:var(--ink);margin:0 0 14px}
 .space-context dl {margin:0 0 22px;padding-bottom:18px;border-bottom:1px solid var(--hairline)}
 .space-context dl div,.space-context dt {display:flex;align-items:center;gap:10px}
 .space-context dl div {justify-content:space-between;min-height:36px;font-size:var(--fs-sm)}

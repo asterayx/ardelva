@@ -109,7 +109,7 @@ struct JotItemsSheet: View {
 
     var body: some View {
         NavigationStack {
-            List {
+            List { Group {
                 Section {
                     ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                         VStack(alignment: .leading, spacing: 8) {
@@ -129,7 +129,8 @@ struct JotItemsSheet: View {
                 } footer: {
                     Text("交给助理去做：转成独立页面、并入已有页面或写成博客。改动前会请你确认，原条目后面留下 → [[链接]]。也可以在助理里点「整理今天」一次看全部建议。")
                 }
-            }
+            }.listRowBackground(Theme.surface)
+            }.canvasBackground()
             .navigationTitle("处理随手记和随心聊")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("完成") { dismiss() } } }

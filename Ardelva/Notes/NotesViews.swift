@@ -222,15 +222,16 @@ struct NotesFolderView: View {
     }
 
     private var libraryList: some View {
-        List {
+        List { Group {
             if !query.trimmingCharacters(in: .whitespaces).isEmpty {
                 searchResults
             } else {
                 libraryNotices
                 browsingRows
             }
+        }.listRowBackground(Theme.canvas)
         }
-        .listStyle(.plain)
+        .listStyle(.plain).canvasBackground()
         .environment(\.compactLibraryPath, $path)
         .overlay {
             if workspace == nil && folder.isEmpty && notes.items.isEmpty && query.isEmpty && cloud.api == nil {
@@ -406,7 +407,7 @@ struct NotesFolderView: View {
                     }
                     if let failure = notes.syncFailure {
                         Label("笔记同步失败：\(failure)", systemImage: "exclamationmark.triangle")
-                            .foregroundStyle(.orange).textSelection(.enabled)
+                            .foregroundStyle(Theme.warn).textSelection(.enabled)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -425,7 +426,7 @@ struct NotesFolderView: View {
             // 本机一下子少了很多文件：问清楚再从服务器上删除
             VStack(alignment: .leading, spacing: 8) {
                 Label("本机少了 \(n) 个文件，暂时没有从服务器上删除", systemImage: "exclamationmark.triangle")
-                    .appFont(.footnote).foregroundStyle(.orange)
+                    .appFont(.footnote).foregroundStyle(Theme.warn)
                 HStack(spacing: 12) {
                     Button("重新下载") { notes.restoreMissing() }
                     Button("也从服务器删除", role: .destructive) { notes.confirmMassDelete() }
@@ -469,14 +470,15 @@ struct NotesFolderView: View {
             }
             .appFont(.footnote)
         }
-        if folder.isEmpty, let e = notes.syncError {
+        // 和上面「笔记同步失败：…」是同一句话时（都是连不上服务器）只留上面那一条
+        if folder.isEmpty, let e = notes.syncError, e != notes.syncFailure {
             // 冲突时点一下打开副本对照；右边的 × 关掉提示
             HStack(alignment: .top, spacing: 8) {
                 Button {
                     if let p = notes.syncConflictPath, notes.exists(p) { open(p) }
                 } label: {
                     VStack(alignment: .leading, spacing: 4) {
-                        Label(e, systemImage: "exclamationmark.triangle").appFont(.footnote).foregroundStyle(.red)
+                        Label(e, systemImage: "exclamationmark.triangle").appFont(.footnote).foregroundStyle(Theme.danger)
                         if notes.syncConflictPath.map(notes.exists) == true {
                             Text("点这里打开副本，把需要的内容合并回原文后删掉副本").appFont(.caption).foregroundStyle(Theme.secondaryInk)
                         }
@@ -507,7 +509,7 @@ struct NotesFolderView: View {
                 }
             } label: {
                 Label(title, systemImage: "record.circle")
-                    .appFont(.subheadline).foregroundStyle(.red)
+                    .appFont(.subheadline).foregroundStyle(Theme.danger)
             }
         }
     }
@@ -692,7 +694,7 @@ struct NotesFolderView: View {
                     .frame(width: 26)
                     Text(it.name).appFont(.body, weight: isOpen ? FontWeight.semibold : nil).foregroundStyle(Theme.ink).lineLimit(1).truncationMode(.tail)
                     Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
+                        .appFont(.caption, weight: .semibold)
                         .foregroundStyle(Theme.tertiaryInk)
                         .rotationEffect(.degrees(isOpen ? 90 : 0))
                     Spacer(minLength: 0)
@@ -891,12 +893,13 @@ private struct NotePathSheet: View {
 
     var body: some View {
         NavigationStack {
-            List(levels, id: \.self) { level in
+            List(levels, id: \.self) { level in Group {
                 NavigationLink(value: level) {
                     Label(level.isEmpty ? String(localized: "个人知识库") : NotePaths.fileName(level),
                           systemImage: level.isEmpty ? "books.vertical" : level == file ? "doc.text" : "folder")
                 }
-            }
+            }.listRowBackground(Theme.surface)
+            }.canvasBackground()
             .navigationTitle("文件路径")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -918,7 +921,7 @@ private struct NotePathSheet: View {
                         }
                         .listRowBackground(item.path == focus ? Color.accentColor.opacity(0.14) : Color.clear)
                         .id(item.path)
-                    }
+                    }.canvasBackground()
                     .onAppear { if let focus { reader.scrollTo(focus, anchor: .center) } }
                 }
                 .navigationTitle(folder.isEmpty ? String(localized: "个人知识库") : NotePaths.fileName(folder))
@@ -1488,7 +1491,7 @@ struct NoteDetailView: View {
         .overlay(alignment: .bottom) { pdfBanner }
         .overlay(alignment: .bottom) {
             if let planNotice = capture.notice {
-                Text(planNotice).font(.callout).padding(12).background(.regularMaterial, in: Capsule())
+                Text(planNotice).appFont(.callout).padding(12).background(.regularMaterial, in: Capsule())
                     .padding().allowsHitTesting(false)
                     .task(id: planNotice) {
                         try? await Task.sleep(for: .seconds(3))
@@ -2287,7 +2290,7 @@ struct BacklinksSheet: View {
     var body: some View {
         NavigationStack {
             let links = found ?? []
-            List {
+            List { Group {
                 if found == nil {
                     ProgressView().frame(maxWidth: .infinity)
                 } else if links.isEmpty {
@@ -2304,7 +2307,8 @@ struct BacklinksSheet: View {
                         }
                     }
                 }
-            }
+            }.listRowBackground(Theme.surface)
+            }.canvasBackground()
             .navigationTitle("反向链接")
             .navigationBarTitleDisplayMode(.inline)
             .task(id: path) { found = await notes.backlinks(to: path) }
@@ -2339,7 +2343,7 @@ struct SaveToNoteSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            Form { Group {
                 Picker("方式", selection: $mode) {
                     Text("新建笔记").tag(0)
                     Text("追加到已有").tag(1)
@@ -2380,7 +2384,8 @@ struct SaveToNoteSheet: View {
                         Label(f.filename, systemImage: "paperclip").appFont(.footnote).foregroundStyle(Theme.secondaryInk)
                     }
                 } header: { Text("内容预览") } footer: { if let clip { Text(clip.label) } }
-            }
+            }.listRowBackground(Theme.surface)
+            }.canvasBackground()
             .navigationTitle(clip == nil ? String(localized: "存为笔记") : String(localized: "存到笔记"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -2468,7 +2473,7 @@ struct OutlineSheet: View {
         let hs = NoteStructure.parse(text).headings
         let minLevel = hs.map(\.level).min() ?? 1
         NavigationStack {
-            List {
+            List { Group {
                 if hs.isEmpty {
                     Text("这篇还没有标题。用 # 开头的行写标题，就会出现在这里。").appFont(.footnote).foregroundStyle(Theme.tertiaryInk)
                 }
@@ -2481,8 +2486,9 @@ struct OutlineSheet: View {
                             .padding(.leading, CGFloat(h.level - minLevel) * 16)
                     }
                 }
+            }.listRowBackground(Theme.canvas)
             }
-            .listStyle(.plain)
+            .listStyle(.plain).canvasBackground()
             .navigationTitle("大纲")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
@@ -2559,7 +2565,7 @@ struct QuickOpenSheet: View {
 
     var body: some View {
         NavigationStack {
-            List {
+            List { Group {
                 let q = query.trimmingCharacters(in: .whitespaces)
                 ForEach(hits) { h in
                     Button { open(h.path) } label: {
@@ -2572,8 +2578,9 @@ struct QuickOpenSheet: View {
                 if !q.isEmpty && !notes.markdownPaths.contains(where: { NotePaths.baseName($0).lowercased() == q.lowercased() }) {
                     Button { create(q) } label: { Label("新建「\(q)」", systemImage: "square.and.pencil") }
                 }
+            }.listRowBackground(Theme.canvas)
             }
-            .listStyle(.plain)
+            .listStyle(.plain).canvasBackground()
             .safeAreaInset(edge: .top) {
                 TextField("查找或新建笔记…", text: $query)
                     .textFieldStyle(.roundedBorder)
@@ -2640,7 +2647,7 @@ struct ConflictCopiesBar: View {
         let copies = self.copies
         if !copies.isEmpty, notes.exists(original) {
             HStack(spacing: 10) {
-                Image(systemName: "doc.on.doc").foregroundStyle(.orange)
+                Image(systemName: "doc.on.doc").foregroundStyle(Theme.warn)
                 Text(path == original ? String(localized: "这篇有 \(copies.count) 个冲突副本") : String(localized: "这是「\(NotePaths.baseName(original))」的冲突副本"))
                     .appFont(.caption).foregroundStyle(Theme.secondaryInk).lineLimit(2)
                 Spacer(minLength: 0)
@@ -2674,14 +2681,14 @@ struct ConflictCopiesBar: View {
                         ForEach(Array(NoteMerge.diff(b, p.after.components(separatedBy: "\n")).enumerated()), id: \.offset) { _, h in
                             VStack(alignment: .leading, spacing: 2) {
                                 ForEach(Array(b[h.start..<h.end].enumerated()), id: \.offset) { _, l in
-                                    Text("− " + l).strikethrough().foregroundStyle(.red)
+                                    Text("− " + l).strikethrough().foregroundStyle(Theme.danger)
                                 }
                                 ForEach(Array(h.lines.enumerated()), id: \.offset) { _, l in
-                                    Text("+ " + l).foregroundStyle(.green)
+                                    Text("+ " + l).foregroundStyle(Theme.ok)
                                 }
                             }
                             .appFont(.footnote).frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(8).background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: Theme.Radius.md))
+                            .padding(8).background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.Radius.md))
                         }
                     }
                 }

@@ -197,6 +197,11 @@ try {
     const e=await open("/plan/occurrence?start="+start+"&id="+encodeURIComponent(r.body.event.id),{api:app.api});
     try{
       await e.page.getByRole("button",{name:"编辑",exact:true}).first().click({timeout:5000});
+      // App 已经把这一屏放在面板里：网页铺满整页，没有第二层遮罩，顶上有关闭按钮
+      assert.equal(await e.page.locator(".modal-scrim").count(),0);
+      const fill=await e.page.evaluate(()=>{const r=document.querySelector(".cal-side").getBoundingClientRect();return [r.left,r.top,innerWidth-r.right,innerHeight-r.bottom].map(Math.round)});
+      assert.deepEqual(fill,[0,0,0,0]);
+      assert.equal(await e.page.getByRole("button",{name:"关闭",exact:true}).count(),1);
       await e.page.getByLabel("标题",{exact:true}).fill("修改后的实例");
       await e.page.getByRole("button",{name:"保存",exact:true}).click();
       await e.wait("nav",m=>m.href==="/plan/done");
@@ -212,9 +217,82 @@ try {
     try{
       await e.page.getByRole("button",{name:"新建",exact:true}).click({timeout:8000});
       await e.page.getByLabel("标题",{exact:true}).fill("离线评审",{timeout:5000});
+      // 手机宽度：开始日期和开始一行、结束日期和结束一行，输入框都在对话框里面
+      await e.page.getByRole("heading",{name:"新建日程",exact:true}).waitFor();
+      const layout=await e.page.evaluate(()=>{
+        const edge=document.querySelector(".modal").getBoundingClientRect().right;
+        return [...document.querySelectorAll(".cal-times .field")].map(f=>{
+          const r=f.querySelector("input").getBoundingClientRect();
+          return {label:f.querySelector("span").textContent,top:Math.round(r.top),inside:r.right<=edge+0.5&&r.width>60};
+        });
+      });
+      assert.deepEqual(layout.map(f=>f.label),["开始日期","开始","结束日期","结束"]);
+      assert.ok(layout.every(f=>f.inside),"日期、时间输入框撑出了对话框："+JSON.stringify(layout));
+      assert.equal(layout[0].top,layout[1].top);
+      assert.equal(layout[2].top,layout[3].top);
+      assert.ok(layout[2].top>layout[0].top);
       await e.page.getByRole("button",{name:"保存",exact:true}).click();
       await waitFor(()=>[...app.files.values()].some(x=>x.content.includes("title: 离线评审")),"没有写入日程");
       assert.equal(app.files.size,1);
+      assert.deepEqual(e.errors,[]);
+    }finally{await e.close()}
+  });
+
+  await test("内置日历手机宽度：停在早上、报错只写一遍、结束跟着开始挪、详情写出重复和提醒、删除重复日程问范围",async()=>{
+    const app=await localApp({});
+    const e=await open("/plan/calendar",{api:app.api,viewport:{width:390,height:840}});
+    const p=e.page,btn=name=>p.getByRole("button",{name,exact:true});
+    const errors=()=>p.locator(".modal .error-text").allTextContents();
+    try{
+      await btn("新建").waitFor({timeout:8000});
+      // 只有时间格自己滚动，打开时停在早上；只用内置日历时离线不提示「外部日历暂不可用」
+      await waitFor(()=>p.evaluate(()=>{const s=document.querySelector(".cal-scroll");return !!s&&s.scrollHeight>s.clientHeight&&s.scrollTop>0&&document.documentElement.scrollHeight<=innerHeight}),"日视图没有停在早上，或者整页在滚动");
+      assert.equal(await p.getByText("外部日历暂不可用").count(),0);
+      await btn("新建").click();
+      await btn("保存").click();
+      assert.deepEqual(await errors(),["请填写标题"]);
+      await p.getByLabel("标题",{exact:true}).fill("评审会");
+      assert.deepEqual(await errors(),[]);
+      await p.getByLabel("开始",{exact:true}).fill("10:00");
+      await p.getByLabel("结束",{exact:true}).fill("11:30");
+      await p.getByLabel("开始",{exact:true}).fill("14:00");
+      assert.equal(await p.getByLabel("结束",{exact:true}).inputValue(),"15:30");
+      await p.getByLabel("结束",{exact:true}).fill("13:00");
+      await btn("保存").click();
+      assert.deepEqual(await errors(),["结束时间要晚于开始时间"]);
+      await p.getByLabel("结束",{exact:true}).fill("15:00");
+      await p.getByLabel("重复").selectOption("FREQ=WEEKLY");
+      await p.getByLabel("提前提醒（分钟）").fill("10");
+      // 设备笔记库只有一个「Ardelva」日历，不写成「Ardelva（Ardelva）」
+      assert.deepEqual(await p.locator(".modal label.field").filter({hasText:/^日历/}).locator("option").allTextContents(),["Ardelva"]);
+      await btn("保存").click();
+      await waitFor(()=>[...app.files.values()].some(x=>/rrule: FREQ=WEEKLY/.test(x.content)&&/reminder: 10/.test(x.content)),"没有写入重复和提醒");
+      await p.getByText("评审会").first().click();
+      await p.getByText("重复：每周").waitFor();
+      await p.getByText("提前 10 分钟提醒").waitFor();
+      assert.deepEqual(await p.locator(".modal .cal-meta").first().allTextContents(),["Ardelva"]);
+      await btn("删除").click();
+      await p.getByRole("heading",{name:"删除日程",exact:true}).waitFor();
+      await p.getByText("这是重复日程。要删哪些？").waitFor();
+      // 两个删除按钮都是普通底色上的红字（和其他确认框一样），不是主色底上的红字
+      const colors=await p.evaluate(()=>[...document.querySelectorAll(".modal .btn.danger")].map(b=>{const c=getComputedStyle(b);return c.backgroundColor!==getComputedStyle(document.querySelector(".btn.primary")??document.body).backgroundColor}));
+      assert.deepEqual(colors,[true,true]);
+      assert.equal(await p.locator(".modal .btn.primary.danger").count(),0);
+      await btn("只删这一次").click();
+      await waitFor(()=>[...app.files.values()].some(x=>/exceptions|excluded/.test(x.content)),"没有只删这一次");
+      assert.deepEqual(e.errors,[]);
+    }finally{await e.close()}
+  });
+
+  await test("内置日历：跨夜日程的详情写出结束日期",async()=>{
+    const app=await localApp({});
+    const day=new Date();day.setHours(0,0,0,0);
+    await app.api("POST","/notes/_events",{title:"跨夜值班",start:day.getTime()+22*3600000,end:day.getTime()+26*3600000,tzid:Intl.DateTimeFormat().resolvedOptions().timeZone,requestId:crypto.randomUUID()});
+    const e=await open("/plan/calendar",{api:app.api,viewport:{width:1180,height:820}});
+    try{
+      await e.page.getByText("跨夜值班").first().click({timeout:8000});
+      const when=await e.page.locator(".cal-when").textContent();
+      assert.match(when,/22:00 – \S+.* 2:00$/,when);
       assert.deepEqual(e.errors,[]);
     }finally{await e.close()}
   });
@@ -256,6 +334,16 @@ try {
     // 已过期、今天分组在；模板里的待办不出现
     await e.page.getByText("已过期").waitFor();
     assert.equal(await e.page.getByText("模板里的待办不算").count(), 0);
+
+    // 和原生的「今天」一个样子：每组一张圆角卡片，圆形勾选框
+    const look=await e.page.evaluate(()=>{
+      const row=document.querySelector(".todo-row"),card=row.parentElement,box=row.querySelector("input.cm-task");
+      return {card:card.className,radius:parseFloat(getComputedStyle(card).borderTopLeftRadius),round:getComputedStyle(box).borderTopLeftRadius,box:box.getBoundingClientRect().width};
+    });
+    assert.equal(look.card,"todo-card");
+    assert.ok(look.radius>=10,"待办分组不是圆角卡片："+JSON.stringify(look));
+    assert.equal(look.round,"50%");
+    assert.ok(look.box>=20,"手机上的勾选框太小："+JSON.stringify(look));
 
     // 勾掉一条：写回那篇笔记
     await e.page.locator(".todo-row", { hasText: "定稿首页" }).locator("input.cm-task").click();

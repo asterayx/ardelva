@@ -179,18 +179,53 @@ struct NavHistoryButtons: View {
         Button { go(d) } label: {
             if size > 0 {
                 Image(systemName: icon)
-                    .font(.body.weight(.medium))
+                    .appFont(.body, weight: .medium)
                     .foregroundStyle(Theme.ink)
                     .frame(width: size, height: size)
                     .contentShape(Rectangle())
             } else {
+                // 标题栏里：和旁边系统的侧栏开关一个样子，同样粗细、同样颜色的图标，不带底；
+                // 没有可退 / 可进的历史时只是变淡
                 Image(systemName: icon)
+                    .appFont(.body)
+                    .foregroundStyle(.primary)
+                    .opacity(enabled ? 1 : 0.4)
+                    .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
             }
         }
-        .buttonStyle(.borderless)
+        .buttonStyle(.plain)
         .disabled(!enabled)
         .help(label)
         .accessibilityLabel(label)
+    }
+}
+
+/// 侧栏顶上的后退 / 前进。Mac 上系统的侧栏开关是标题栏里一个不带底的图标，
+/// 这两个按钮也去掉系统给工具栏按钮加的玻璃圆底，三个图标才是一个样子；iPad 上系统的开关有圆底，保持默认
+struct NavHistoryToolbar: ToolbarContent {
+    let history: NavHistory
+    let go: (Int) -> Void
+
+    var body: some ToolbarContent {
+        #if targetEnvironment(macCatalyst)
+        if #available(iOS 26.0, *) {
+            ToolbarItem(placement: .topBarTrailing) {
+                NavHistoryButtons(history: history, go: go)
+            }
+            .sharedBackgroundVisibility(.hidden)
+        } else {
+            group
+        }
+        #else
+        group
+        #endif
+    }
+
+    private var group: some ToolbarContent {
+        ToolbarItemGroup(placement: .topBarTrailing) {
+            NavHistoryButtons(history: history, go: go)
+        }
     }
 }
 
@@ -292,11 +327,7 @@ struct SidebarRootView: View {
         NavigationSplitView(columnVisibility: $columns) {
             AppSidebar(selection: selection, navigate: navigate)
                 .navigationSplitViewColumnWidth(min: 240, ideal: 292, max: 420)
-                .toolbar {
-                    ToolbarItemGroup(placement: .topBarTrailing) {
-                        NavHistoryButtons(history: history, go: go)
-                    }
-                }
+                .toolbar { NavHistoryToolbar(history: history, go: go) }
         } detail: {
             SidebarDetail(item: selection, navigate: navigate)
                 .id(selection)
@@ -508,7 +539,7 @@ struct AppSidebar: View {
                 recentOpen.toggle()
                 showMoreRecent = false
             } label: {
-                HStack(spacing: 5) {
+                HStack(spacing: 6) {
                     Image(systemName: recentOpen ? "chevron.down" : "chevron.right")
                     Text("最近打开")
                 }
@@ -739,24 +770,24 @@ private struct SidebarModeSwitch: View {
                 let on = m == mode
                 Button { pick(m) } label: {
                     ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 5) {
+                        HStack(spacing: 6) {
                             Image(systemName: m.icon)
                             Text(m.title).appFont(.caption, weight: .medium)
                         }.fixedSize()
                         Image(systemName: m.icon)
                     }
-                        .font(.subheadline)
+                        .appFont(.subheadline)
                         .foregroundStyle(on ? Theme.action : Theme.secondaryInk)
                         .overlay(alignment: .topTrailing) {
                             if m == .chats, running > 0 {
-                                Circle().fill(Color.green).frame(width: 6, height: 6).offset(x: 5, y: -3)
+                                Circle().fill(Theme.ok).frame(width: 6, height: 6).offset(x: 5, y: -3)
                             }
                         }
                         .frame(maxWidth: .infinity, minHeight: height)
                         .background {
                             if on {
                                 RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous)
-                                    .fill(Color(uiColor: .systemBackground))
+                                    .fill(Theme.surface)
                                     .shadow(color: .black.opacity(0.08), radius: 1, y: 1)
                             }
                         }
@@ -991,7 +1022,7 @@ private struct SidebarRunningBadge: View {
 
     var body: some View {
         HStack(spacing: 3) {
-            Circle().fill(Color.green).frame(width: 6, height: 6)
+            Circle().fill(Theme.ok).frame(width: 6, height: 6)
             Text("\(count)").appFont(.caption2).foregroundStyle(Theme.secondaryInk)
         }
         .fixedSize()
@@ -1009,7 +1040,7 @@ struct SidebarIconButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: icon)
-                .font(.subheadline)
+                .appFont(.subheadline)
                 .foregroundStyle(Theme.secondaryInk)
                 .frame(width: 28, height: 28)
                 .contentShape(Rectangle())
@@ -1133,7 +1164,7 @@ private struct SidebarConversationRow: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if conversation.startedInNote, let s = conversation.subject {
                     Image(systemName: "doc.text")
-                        .font(.caption)
+                        .appFont(.caption)
                         .foregroundStyle(Theme.tertiaryInk)
                         .fixedSize()
                         .accessibilityLabel(NotePaths.baseName(s.path))
@@ -1285,7 +1316,7 @@ private struct SidebarFilterField: View {
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass")
-                .font(.caption)
+                .appFont(.caption)
                 .foregroundStyle(Theme.tertiaryInk)
             TextField(String(localized: "按名字筛选"), text: $text)
                 .appFont(.subheadline)
@@ -1350,7 +1381,7 @@ struct SidebarSubRow: View {
         Button(action: action) {
             HStack(spacing: 6) {
                 Image(systemName: icon)
-                    .font(.footnote)
+                    .appFont(.footnote)
                     .foregroundStyle(active ? Color.accentColor : Theme.tertiaryInk)
                     .frame(width: 18)
                 Text(title)
@@ -1574,7 +1605,7 @@ struct TitleCapsule: View {
         let label = VStack(spacing: 1) {
             HStack(spacing: 4) {
                 Text(title).appFont(.subheadline, weight: .semibold).foregroundStyle(Theme.ink)
-                if showsPath { Image(systemName: "chevron.down").font(.caption2).foregroundStyle(.secondary) }
+                if showsPath { Image(systemName: "chevron.down").appFont(.caption2).foregroundStyle(.secondary) }
             }
             if !subtitle.isEmpty {
                 Text(subtitle)
@@ -1694,7 +1725,7 @@ struct PhoneMenuRoot: View {
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { barHeight = $0 }
                     }
                     .frame(width: geo.size.width, height: geo.size.height)
-                    .background(Color(.systemBackground).ignoresSafeArea())
+                    .background(Theme.canvas.ignoresSafeArea())
                     .clipShape(RoundedRectangle(cornerRadius: 28 * progress, style: .continuous))
                     .shadow(color: .black.opacity(0.18 * progress), radius: 16)
                     .disabled(open)
@@ -1934,7 +1965,7 @@ struct PhoneSearchField: View {
             }
             .padding(.horizontal, 18)
             .frame(height: 52)
-            .background(Capsule().fill(Color(.secondarySystemBackground)))
+            .background(Capsule().fill(Theme.card))
             .overlay(Capsule().strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.5))
             .contentShape(Capsule())
             .onTapGesture { focused = true }
@@ -1950,7 +1981,7 @@ struct PhoneSearchField: View {
         .padding(.top, 8)
         .padding(.bottom, 6)
         // 列表仍可滚过底部安全区，整块搜索区都要遮住背后的行。
-        .background(Color(.systemBackground), ignoresSafeAreaEdges: [])
+        .background(Theme.canvas, ignoresSafeAreaEdges: [])
     }
 }
 
@@ -1971,7 +2002,7 @@ private struct TodayGlyph: View {
                 .frame(width: 20, height: 19)
                 .padding(.top, 2.5)
             // 两个挂环
-            HStack(spacing: 7) {
+            HStack(spacing: 7) { // 图形尺寸
                 Capsule().frame(width: 2.2, height: 5)
                 Capsule().frame(width: 2.2, height: 5)
             }
@@ -2057,7 +2088,7 @@ private struct PhoneMainMenu: View {
                 Spacer(minLength: 0)
                 Button { showSearch = true } label: {
                     Image(systemName: "magnifyingglass")
-                        .font(.title3)
+                        .appFont(.title3)
                         .foregroundStyle(Theme.ink)
                         .frame(width: 44, height: 44)
                         .background(Circle().fill(Color.primary.opacity(0.08)))
@@ -2101,7 +2132,7 @@ private struct PhoneMainMenu: View {
             .scrollIndicators(.hidden)
         }
         .overlay(alignment: .bottom) { bottomBar }
-        .background(Color(.systemBackground))
+        .background(Theme.canvas)
         .sheet(isPresented: $showSearch) {
             QuickOpenSheet { p in showSearch = false; openNote(p) }
         }
@@ -2144,7 +2175,7 @@ private struct PhoneMainMenu: View {
             if let action { action() } else { navigate(item) }
         } label: {
             VStack(spacing: 4) {
-                Image(systemName: icon).font(.title3).foregroundStyle(Theme.ink)
+                Image(systemName: icon).appFont(.title3).foregroundStyle(Theme.ink)
                     .frame(height: toolIconHeight)
                 Text(title).appFont(.caption).foregroundStyle(Theme.secondaryInk).multilineTextAlignment(.center)
                     .lineLimit(2).minimumScaleFactor(0.8)
@@ -2195,7 +2226,7 @@ private struct PhoneMainMenu: View {
             Label(String(localized: "新建（菜单）", defaultValue: "新建"), systemImage: "plus")
                 .appFont(.body, weight: .medium)
                 .padding(.horizontal, 22).frame(height: 52)
-                .foregroundStyle(Color(.systemBackground))
+                .foregroundStyle(Theme.canvas)
                 .background(Capsule().fill(Theme.ink))
         }
         .menuOrder(.fixed)
@@ -2216,7 +2247,7 @@ private struct PhoneMainMenu: View {
         HStack {
             Button { navigate(.settings) } label: {
                 Image(systemName: "gearshape")
-                    .font(.title3)
+                    .appFont(.title3)
                     .foregroundStyle(Theme.ink)
                     .frame(width: 52, height: 52)
                     .background(Circle().fill(.regularMaterial))
@@ -2238,19 +2269,19 @@ private struct PhoneMainMenu: View {
         .padding(.bottom, 8)
         // 按钮上方一小段渐隐；按钮这一条连同底部安全区是实底，列表不会从按钮下面漏出来
         .background(alignment: .top) {
-            LinearGradient(colors: [Color(.systemBackground).opacity(0), Color(.systemBackground)], startPoint: .top, endPoint: .bottom)
+            LinearGradient(colors: [Theme.canvas.opacity(0), Theme.canvas], startPoint: .top, endPoint: .bottom)
                 .frame(height: 44)
                 .offset(y: -44)
                 .allowsHitTesting(false)
         }
-        .background(Color(.systemBackground).ignoresSafeArea(edges: .bottom))
+        .background(Theme.canvas.ignoresSafeArea(edges: .bottom))
     }
 
     private func recentButton(title: String, icon: String, active: Bool, running: Bool, unread: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 14) {
                 Image(systemName: icon)
-                    .font(.title3)
+                    .appFont(.title3)
                     .frame(width: 28)
                     .foregroundStyle(Theme.secondaryInk)
                 // 列表行用正文字号（系统标准 17，和「设置」「邮件」的列表一样）

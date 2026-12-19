@@ -121,7 +121,8 @@ struct AnswerText: View {
 /// 把 SwiftUI 界面放进扩展的视图控制器
 extension UIViewController {
     func embed<V: View>(_ view: V) {
-        let host = UIHostingController(rootView: view)
+        // 扩展里系统控件的强调色默认是系统蓝，这里换成和 App 一样的青色
+        let host = UIHostingController(rootView: view.tint(StatusColor.action))
         addChild(host)
         host.view.frame = self.view.bounds
         host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]

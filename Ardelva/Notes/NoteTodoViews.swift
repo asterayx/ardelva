@@ -157,7 +157,7 @@ struct TodoSections: View {
                 }
             }
             ForEach(NoteTodo.Group.allCases, id: \.self) { g in
-                if let list = shown[g] { section(g.rawValue, only == nil ? g.label : String(localized: "待办 · \(g.label)"), list, color: g == .overdue ? .red : g == .today ? .orange : nil) }
+                if let list = shown[g] { section(g.rawValue, only == nil ? g.label : String(localized: "待办 · \(g.label)"), list, color: g == .overdue ? Theme.danger : g == .today ? Theme.warn : nil) }
             }
             if !doneToday.isEmpty { section("done", only == nil ? String(localized: "今天完成") : String(localized: "待办 · 今天完成"), doneToday, color: nil) }
             if only == nil, hidden > 0 {
@@ -199,7 +199,7 @@ struct TodoSections: View {
                 closedRaw = c.sorted().joined(separator: ",")
             } label: {
                 HStack(spacing: 4) {
-                    if only == nil { Image(systemName: isClosed ? "chevron.right" : "chevron.down").font(.caption2.weight(.semibold)) }
+                    if only == nil { Image(systemName: isClosed ? "chevron.right" : "chevron.down").appFont(.caption2, weight: .semibold) }
                     Text(label).foregroundStyle(color ?? Theme.secondaryInk)
                     Spacer()
                     Text("\(list.count)").foregroundStyle(Theme.tertiaryInk)
@@ -276,7 +276,7 @@ struct TodoRow: View {
             .accessibilityLabel(t.done ? String(localized: "取消完成") : String(localized: "完成"))
             VStack(alignment: .leading, spacing: 4) {
                 let stamp = [t.due.map { "📅 " + NoteTodo.relDate($0, today: today) }, showPath ? NotePaths.baseName(t.path) : nil].compactMap { $0 }.joined(separator: "  ")
-                (Text(title) + Text(inlineMail ? "  " + stamp : "").font(.caption).foregroundColor(Theme.tertiaryInk))
+                (Text(title) + Text(inlineMail ? "  " + stamp : "").font(Typography.font(.caption)).foregroundColor(Theme.tertiaryInk))
                     // 比正文小一档（15），和内置网页的待办页一样大（embed.css）
                     .appFont(.subheadline)
                     .foregroundStyle(finished ? Theme.tertiaryInk : Theme.ink)
@@ -286,16 +286,16 @@ struct TodoRow: View {
                         let late = !finished && d < today, now = !finished && d == today
                         Button(action: onDate) {
                             Text("📅 " + NoteTodo.relDate(d, today: today))
-                                .font(.caption)
+                                .appFont(.caption)
                                 .padding(.horizontal, 6).padding(.vertical, 1)
-                                .foregroundStyle(late ? Color.red : now ? Color.orange : Theme.secondaryInk)
-                                .background((late ? Color.red : now ? Color.orange : Color.gray).opacity(0.12), in: RoundedRectangle(cornerRadius: Theme.Radius.xs))
+                                .foregroundStyle(late ? Theme.danger : now ? Theme.warn : Theme.secondaryInk)
+                                .background((late ? Theme.danger : now ? Theme.warn : Color.gray).opacity(0.12), in: RoundedRectangle(cornerRadius: Theme.Radius.xs))
                         }
                         .buttonStyle(.borderless)
                     }
-                    if let s = t.scheduled { Text("⏳ " + NoteTodo.relDate(s, today: today)).font(.caption).foregroundStyle(Theme.tertiaryInk) }
-                    if let r = t.recurrence { Label(r, systemImage: "repeat").font(.caption).foregroundStyle(Theme.tertiaryInk).lineLimit(1) }
-                    if showPath && !inlineMail { Text(NotePaths.baseName(t.path)).font(.caption).foregroundStyle(Theme.tertiaryInk).lineLimit(1) }
+                    if let s = t.scheduled { Text("⏳ " + NoteTodo.relDate(s, today: today)).appFont(.caption).foregroundStyle(Theme.tertiaryInk) }
+                    if let r = t.recurrence { Label(r, systemImage: "repeat").appFont(.caption).foregroundStyle(Theme.tertiaryInk).lineLimit(1) }
+                    if showPath && !inlineMail { Text(NotePaths.baseName(t.path)).appFont(.caption).foregroundStyle(Theme.tertiaryInk).lineLimit(1) }
                 }
             }
             Spacer(minLength: 0)
@@ -327,12 +327,12 @@ struct TodoRow: View {
             Button(action: onToggle) {
                 if t.done { Label("取消完成", systemImage: "arrow.uturn.backward") } else { Label("完成", systemImage: "checkmark") }
             }
-            .tint(.green)
+            .tint(Theme.ok)
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            Button(action: onDate) { Label("选日期", systemImage: "calendar") }.tint(.orange)
+            Button(action: onDate) { Label("选日期", systemImage: "calendar") }.tint(Theme.warn)
             if let onSetDue, !finished, let tomorrow = NoteTodo.dateFromWord("明天", today: today), t.due != tomorrow {
-                Button { onSetDue(tomorrow) } label: { Label("明天", systemImage: "sunrise") }.tint(.blue)
+                Button { onSetDue(tomorrow) } label: { Label("明天", systemImage: "sunrise") }.tint(Theme.action)
             }
         }
     }
@@ -540,7 +540,7 @@ struct TaskQuickAdd: View {
                 ProgressView().controlSize(.small)
             } else {
                 Button { Task { await add() } } label: {
-                    Image(systemName: "plus.circle.fill").font(.title3)
+                    Image(systemName: "plus.circle.fill").appFont(.title3)
                 }
                 .accessibilityLabel("新建待办或日程")
                 .disabled(input.isEmpty)
@@ -551,7 +551,7 @@ struct TaskQuickAdd: View {
                 .onSubmit { Task { await add() } }
                 .disabled(busy)
             if let notice = capture.notice {
-                Text(notice).font(.caption).foregroundStyle(.green).lineLimit(1)
+                Text(notice).appFont(.caption).foregroundStyle(Theme.ok).lineLimit(1)
                     .task(id: notice) {
                         try? await Task.sleep(for: .seconds(3))
                         if !Task.isCancelled { capture.notice = nil }

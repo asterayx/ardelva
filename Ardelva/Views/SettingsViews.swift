@@ -71,7 +71,7 @@ struct SettingsView: View {
     private func has(_ p: SettingsPane) -> Bool { pane == nil || pane == p }
 
     var body: some View {
-        Form {
+        Form { Group {
             if has(.general) { LanguageSection() }
             if has(.connections) { cloudSection }
             if has(.models) { modelSections }
@@ -89,7 +89,8 @@ struct SettingsView: View {
             if has(.general) { readingSections }
             if pane == nil { memorySection }
             if pane == .about { aboutSection }
-        }
+        }.listRowBackground(Theme.surface)
+        }.canvasBackground()
         .navigationTitle(pane?.title ?? "设置")
         .onDisappear { store.save() }
     }
@@ -308,7 +309,7 @@ struct SettingsSplitView: View {
             }
             .id(shown)
         }
-        .background(Color(uiColor: .systemGroupedBackground))
+        .background(Theme.canvas)
         // Claude 的设置页字号比正文小一号
         .dynamicTypeSize(.small)
     }

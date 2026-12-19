@@ -219,7 +219,14 @@ enum Typography {
 
     private static func makeFont(_ family: FontFamily, _ weight: FontWeight, italic: Bool, size: CGFloat, latin: LatinSerif) -> UIFont {
         let systemWeight: UIFont.Weight = weight == .regular ? .regular : weight == .medium ? .medium : .semibold
-        let cjk = UIFontDescriptor(fontAttributes: [.name: cjkName(family, weight)])
+        // chws：两个全角标点挨着时（「：「」「。」」）把中间的空白收掉一半；字体里没有这个特性时不起作用
+        let cjk = UIFontDescriptor(fontAttributes: [
+            .name: cjkName(family, weight),
+            .featureSettings: [[
+                UIFontDescriptor.FeatureKey(rawValue: kCTFontOpenTypeFeatureTag as String): "chws",
+                UIFontDescriptor.FeatureKey(rawValue: kCTFontOpenTypeFeatureValue as String): 1,
+            ]],
+        ])
 
         if family == .mono {
             // 代码用 JetBrains Mono；没打包进来时退回系统等宽字体（SF Mono）
@@ -261,6 +268,8 @@ enum Typography {
 
     @MainActor
     static func applyAppearance() {
+        // UIKit 的控件（系统的日期选择、提示框、分享面板）跟窗口的 tintColor 走
+        UIWindow.appearance().tintColor = UIColor(Theme.action)
         let metrics = UIFontMetrics.default
         // 和系统一样：导航栏标题 17、大标题 34、按钮 17
         // （Mac 版按 baseSize 小一号）

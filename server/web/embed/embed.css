@@ -48,14 +48,30 @@ body.embed-screen .page-title { display: none; }
 
 /* 待办页（/plan/todo）：网页端的字号是按桌面定的（13.5px），在手机上偏小。
    和原生的「今天」页用同一档（比正文小一档，默认 15；输入框同正文），跟随「动态字体」 */
-body.embed-screen .todo-text { font-size: calc(var(--embed-size, 17px) - 2px); }
+body.embed-screen .todo-text, body.embed-screen .todo-group-head { font-size: calc(var(--embed-size, 17px) - 2px); }
 body.embed-screen .todo-meta, body.embed-screen .todo-date { font-size: calc(var(--embed-size, 17px) - 5px); }
-body.embed-screen .todo-group-head, body.embed-screen .todo-hidden, body.embed-screen .todo-err { font-size: calc(var(--embed-size, 17px) - 4px); }
+body.embed-screen .todo-hidden, body.embed-screen .todo-err { font-size: calc(var(--embed-size, 17px) - 4px); }
 body.embed-screen .todo-add-input { font-size: var(--embed-size, 17px); }
-body.embed-screen .todo-row { gap: 10px; padding: 7px 6px; }
-body.embed-screen .todo-row .cm-task { width: 18px; height: 18px; margin-top: 2px; }
+body.embed-screen .todo-group { margin-inline: 6px; }
+body.embed-screen .todo-group-head { font-weight: 400; padding: 8px 20px; }
+body.embed-screen .todo-card { border: 0; border-radius: var(--r-3xl); }
+body.embed-screen .todo-card > .todo-row { padding: 12px 20px; }
+body.embed-screen .todo-row .cm-task { width: 20px; height: 20px; margin-top: 1px; }
+body.embed-screen .todo-row .cm-task:checked::after { width: 10px; height: 5px; }
 
 /* Documents own their scroll area, keeping the shared toolbar in view. */
 body.embed-screen #root:has(> .notes.has-note, > .dt-body) {
   height:100dvh; display:flex; flex-direction:column; overflow:hidden;
 }
+
+/* 日程的新建、编辑页（/plan/occurrence）：App 把它放在一张面板里，网页这边铺满整页，底色和 App 的页面一样 */
+.occurrence-screen { position: fixed; inset: 0; display: flex; background: var(--bg); }
+.occurrence-screen .cal-side { width: 100%; border: 0; background: var(--bg); animation: none; }
+.occurrence-screen .cal-side-head { padding: 16px 12px 8px 18px; align-items: center; }
+.occurrence-screen .cal-side-head .icon-btn { width: 44px; height: 44px; }
+.occurrence-screen .cal-side-actions { padding: 10px 18px calc(12px + env(safe-area-inset-bottom)); }
+.occurrence-screen .cal-hint { margin: 6px 0 10px; }
+.occurrence-screen .cal-side-actions .btn { flex: 1; min-height: 44px; }
+.occurrence-screen :is(.input, .textarea, .select) { background: var(--card); }
+/* 日历占满一屏，只有时间格自己滚动：日期行、工具条不跟着滚走，打开时能停在早上而不是 0 点 */
+body.embed-screen .plan-page:has(> .cal-wrap) { height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }

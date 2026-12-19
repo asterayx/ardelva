@@ -300,6 +300,7 @@ targets:
       - Extensions/Widgets
       - path: Ardelva/Shared/WidgetSnapshot.swift
       - path: Ardelva/Shared/AppGroup.swift
+      - path: Ardelva/Shared/StatusColor.swift
     entitlements:
       path: Extensions/Widgets/WidgetsExtension.entitlements
       properties:
@@ -327,6 +328,7 @@ targets:
     sources:
       - Mac
       - path: Ardelva/Shared/CloudAccount.swift
+      - path: Ardelva/Shared/StatusColor.swift
       # 会议录音在停顿处切段（和 App、网页同一套规则）
       - path: Ardelva/Notes/SpeechCutter.swift
     entitlements:

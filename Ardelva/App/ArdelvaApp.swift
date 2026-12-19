@@ -51,6 +51,8 @@ struct ArdelvaApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView()
+                // 系统控件的强调色：和资源里的 AccentColor 是同一个颜色，这里再明确设一次（只靠资源时模拟器里仍是系统蓝）
+                .tint(Theme.action)
                 .environment(store)
                 .environment(runner)
                 .environment(memory)
@@ -128,6 +130,7 @@ struct ArdelvaApp: App {
         .commands { AppCommands() }
         WindowGroup(for: LibraryWindow.self) { $document in
             LibraryDocumentWindow(window: document)
+                .tint(Theme.action)
                 .environment(store)
                 .environment(runner)
                 .environment(memory)
@@ -282,6 +285,8 @@ struct SignInGate: View {
             CloudSettingsView(gate: true)
                 .frame(maxWidth: 640)
                 .frame(maxWidth: .infinity)
+                // 宽窗口（Mac、iPad）里表单两边也是页面底色，不露出系统的灰底
+                .background(Theme.canvas.ignoresSafeArea())
         }
         .appFont(.body)
         .onChange(of: scenePhase, initial: true) { cloud.scenePhaseChanged(scenePhase) }

@@ -389,7 +389,7 @@ export function EventMeetingLinks({ event, calendar }: { event: CalEvent; calend
   const m = meetingForEvent(meetings, event);
   return (
     <div className="cal-meeting">
-      <NotebookPen size={14} />
+      {m && <NotebookPen size={14} />}
       {m ? (
         <>
           {m.notePath && <a href={`/notes/${m.noteId}`} onClick={(e) => { e.preventDefault(); navigate(`/notes/${m.noteId}`); }}>{t("会议笔记")}</a>}

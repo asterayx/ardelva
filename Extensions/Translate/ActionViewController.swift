@@ -90,7 +90,7 @@ struct TranslateActionView: View {
                         .lineLimit(6)
                     Divider()
                     if let e = model.error {
-                        Label(e, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                        Label(e, systemImage: "exclamationmark.triangle").foregroundStyle(StatusColor.warn)
                     }
                     if model.output.isEmpty && model.running {
                         ProgressView().frame(maxWidth: .infinity)

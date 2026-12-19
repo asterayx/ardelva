@@ -22,23 +22,23 @@ struct NoteDiffView: View {
                 ForEach(chunks) { c in
                     switch c {
                     case .skip(_, let n):
-                        Text("⋯ \(n) 段没变").font(.caption).foregroundStyle(Theme.tertiaryInk).padding(.horizontal, 10)
+                        Text("⋯ \(n) 段没变").appFont(.caption).foregroundStyle(Theme.tertiaryInk).padding(.horizontal, 10)
                     case .line(let l):
                         HStack(spacing: 0) {
                             Rectangle()
-                                .fill(l.kind == .add ? Color.green : l.kind == .del ? Color.red : Color.clear)
+                                .fill(l.kind == .add ? Theme.ok : l.kind == .del ? Theme.danger : Color.clear)
                                 .frame(width: 3)
                             // 和阅读模式同一套排版；删掉的块靠红条、底色和「删」标出来
                             ReplyTextView(text: Self.renderable(l.text))
                                 .padding(.horizontal, 10).padding(.vertical, 6)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        .background(l.kind == .add ? Color.green.opacity(0.08) : l.kind == .del ? Color.red.opacity(0.06) : Color.clear,
+                        .background(l.kind == .add ? Theme.ok.opacity(0.08) : l.kind == .del ? Theme.danger.opacity(0.06) : Color.clear,
                                     in: RoundedRectangle(cornerRadius: Theme.Radius.sm))
                         .opacity(l.kind == .same ? 0.55 : l.kind == .del ? 0.75 : 1)
                         .overlay(alignment: .topTrailing) {
                             if l.kind != .same {
-                                Text(l.kind == .add ? String(localized: "新") : String(localized: "删")).font(.caption2).foregroundStyle(Theme.tertiaryInk).padding(4)
+                                Text(l.kind == .add ? String(localized: "新") : String(localized: "删")).appFont(.caption2).foregroundStyle(Theme.tertiaryInk).padding(4)
                             }
                         }
                     }
@@ -46,7 +46,7 @@ struct NoteDiffView: View {
             }
             .padding(6)
         }
-        .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: Theme.Radius.lg))
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.Radius.lg))
         .overlay(RoundedRectangle(cornerRadius: Theme.Radius.lg).stroke(Theme.hairline))
     }
 
@@ -65,21 +65,21 @@ struct NoteDiffView: View {
                     ForEach(chunks) { c in
                         switch c {
                         case .skip(_, let n):
-                            Text("⋯ \(n) 行没变").font(.caption).foregroundStyle(Theme.tertiaryInk)
+                            Text("⋯ \(n) 行没变").appFont(.caption).foregroundStyle(Theme.tertiaryInk)
                                 .padding(.horizontal, 10).padding(.vertical, 2)
                         case .line(let l):
                             HStack(alignment: .firstTextBaseline, spacing: 6) {
                                 Text(l.kind == .add ? "+" : l.kind == .del ? "−" : " ")
-                                    .foregroundStyle(l.kind == .add ? Color.green : l.kind == .del ? Color.red : Theme.tertiaryInk)
+                                    .foregroundStyle(l.kind == .add ? Theme.ok : l.kind == .del ? Theme.danger : Theme.tertiaryInk)
                                     .frame(width: 12)
                                 Text(l.text.isEmpty ? " " : l.text)
-                                    .strikethrough(l.kind == .del, color: .red.opacity(0.5))
+                                    .strikethrough(l.kind == .del, color: Theme.danger.opacity(0.5))
                                     .foregroundStyle(l.kind == .del ? Theme.secondaryInk : Theme.ink)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                             }
                             .font(.system(.footnote, design: .monospaced))
                             .padding(.horizontal, 8).padding(.vertical, 1)
-                            .background(l.kind == .add ? Color.green.opacity(0.12) : l.kind == .del ? Color.red.opacity(0.08) : Color.clear)
+                            .background(l.kind == .add ? Theme.ok.opacity(0.12) : l.kind == .del ? Theme.danger.opacity(0.08) : Color.clear)
                         }
                     }
                 }

@@ -23,7 +23,7 @@ struct CloudSettingsView: View {
     private var signedIn: Bool { !cloud.token.isEmpty && !cloud.signedOut }
 
     var body: some View {
-        Form {
+        Form { Group {
             if gate { introSection }
             Section {
                 TextField(CloudAccount.defaultServer, text: $url)
@@ -75,7 +75,7 @@ struct CloudSettingsView: View {
                 if let message {
                     Label(message, systemImage: messageOK ? "checkmark.circle" : "xmark.octagon")
                         .appFont(.footnote)
-                        .foregroundStyle(messageOK ? Color.green : Color.red)
+                        .foregroundStyle(messageOK ? Theme.ok : Theme.danger)
                         .textSelection(.enabled)
                 }
                 if !signedIn {
@@ -126,7 +126,8 @@ struct CloudSettingsView: View {
                     Text("左滑可以让其他设备退出登录。").appFont(.footnote)
                 }
             }
-        }
+        }.listRowBackground(Theme.surface)
+        }.canvasBackground()
         .navigationTitle(gate ? String(localized: "登录 Ardelva") : String(localized: "服务器与账号"))
         .onAppear {
             url = CloudAccount.loginAddress(store.settings.cloudURL)
@@ -156,7 +157,7 @@ struct CloudSettingsView: View {
                 LabeledContent("配置已同步", value: d.formatted(date: .omitted, time: .shortened))
             }
             if let e = cloud.lastError {
-                Text(e).appFont(.footnote).foregroundStyle(.red)
+                Text(e).appFont(.footnote).foregroundStyle(Theme.danger)
             }
             Button("重新连接") {
                 cloud.reconnectNow()
@@ -225,7 +226,7 @@ struct CloudSettingsView: View {
             await refresh()
             show(String(localized: "令牌有效"), ok: true)
         } catch {
-            show(String(localized: "令牌无效：\(error.localizedDescription)"), ok: false)
+            show(String(localized: "登录失败：\(error.localizedDescription)"), ok: false)
         }
     }
 

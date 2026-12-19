@@ -60,7 +60,6 @@
 "已登录" = "Signed in";
 "登录失败：%@" = "Sign-in failed: %@";
 "令牌有效" = "Token is valid";
-"令牌无效：%@" = "Invalid token: %@";
 "一次 %@" = "Once on %@";
 "每天 %@" = "Every day at %@";
 "每个工作日 %@" = "Every weekday at %@";

@@ -314,7 +314,9 @@ struct CalendarAgendaView: View {
         .sheet(item: $sheet, onDismiss: { model.reload() }) { s in
             switch s {
             case .personal(let path):
+                // 面板的底色和网页那一页一样（不然网页下面露出一条系统的白底）
                 NavigationStack { WebScreenView(path: path, local: true) }
+                    .presentationBackground(Theme.canvas)
             case .view(let e):
                 EventDetailSheet(event: e).ignoresSafeArea()
             case .new(let d):
@@ -337,22 +339,31 @@ struct CalendarAgendaView: View {
                              onCreate: create(at:title:), onDay: { _ in }, task: taskChip, showHeader: false)
                         .id(NoteTodo.today(model.day))
                 } else {
-                    List {
+                    List { Group {
                         daySection(model.day, dues: dues[NoteTodo.today(model.day)] ?? [], header: false)
+                    }.listRowBackground(Theme.canvas)
                     }
-                    .listStyle(.plain)
+                    .listStyle(.plain).canvasBackground()
                     .refreshable { model.reload() }
                 }
             case .week:
                 PeriodHeader(title: weekTitle, onPrev: { model.shift(-1) }, onNext: { model.shift(1) }, onToday: { model.select(.now) })
                 Divider()
-                List {
-                    ForEach(model.daysInRange, id: \.self) { d in
-                        daySection(d, dues: dues[NoteTodo.today(d)] ?? [], header: true)
+                // 打开这一周、点「今天」时滚到选中的那一天（不然总是停在周一）
+                ScrollViewReader { proxy in
+                    List { Group {
+                        ForEach(model.daysInRange, id: \.self) { d in
+                            daySection(d, dues: dues[NoteTodo.today(d)] ?? [], header: true)
+                        }
+                    }.listRowBackground(Theme.canvas)
+                    }
+                    .listStyle(.plain).canvasBackground()
+                    .refreshable { model.reload() }
+                    .task(id: NoteTodo.today(model.day)) {
+                        try? await Task.sleep(for: .milliseconds(80))
+                        proxy.scrollTo(NoteTodo.today(model.day), anchor: .top)
                     }
                 }
-                .listStyle(.plain)
-                .refreshable { model.reload() }
             case .month:
                 PeriodHeader(title: model.day.formatted(.dateTime.year().month(.wide)),
                              onPrev: { model.shift(-1) }, onNext: { model.shift(1) }, onToday: { model.select(.now) })
@@ -360,10 +371,11 @@ struct CalendarAgendaView: View {
                           dots: { dayDots($0, hasDue: dues[NoteTodo.today($0)] != nil) },
                           onSelect: { model.select($0) })
                 Divider()
-                List {
+                List { Group {
                     daySection(model.day, dues: dues[NoteTodo.today(model.day)] ?? [], header: true)
+                }.listRowBackground(Theme.canvas)
                 }
-                .listStyle(.plain)
+                .listStyle(.plain).canvasBackground()
                 .refreshable { model.reload() }
             }
         }
@@ -382,7 +394,7 @@ struct CalendarAgendaView: View {
             let id: String = e.calendar?.calendarIdentifier ?? ""
             if seen.insert(id).inserted { out.append(e.color) }
         }
-        if hasDue && out.count < 3 { out.append(.orange) }
+        if hasDue && out.count < 3 { out.append(Theme.warn) }
         return out
     }
 
@@ -412,6 +424,7 @@ struct CalendarAgendaView: View {
                         .foregroundStyle(Calendar.current.isDateInToday(d) ? Color.accentColor : Color.primary)
                 }
                 .buttonStyle(.plain)
+                .id(NoteTodo.today(d))
             }
         } else {
             if events.isEmpty && dues.isEmpty {
@@ -807,7 +820,7 @@ private struct TaskChip: View {
     var body: some View {
         HStack(spacing: 4) {
             Button(action: onToggle) {
-                Image(systemName: "circle").font(.caption2)
+                Image(systemName: "circle").appFont(.caption2)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("完成")
@@ -815,9 +828,9 @@ private struct TaskChip: View {
             Spacer(minLength: 0)
         }
         .appFont(.caption)
-        .foregroundStyle(Color.orange)
+        .foregroundStyle(Theme.warn)
         .padding(.horizontal, 5).padding(.vertical, 2)
-        .background(Color.orange.opacity(hovering ? 0.22 : 0.12), in: RoundedRectangle(cornerRadius: Theme.Radius.xs))
+        .background(Theme.warn.opacity(hovering ? 0.22 : 0.12), in: RoundedRectangle(cornerRadius: Theme.Radius.xs))
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
         .onTapGesture(count: 2, perform: onOpen)
@@ -957,7 +970,7 @@ private struct TimeGrid: View {
                             .fontWeight(.semibold)
                             .foregroundStyle(today ? Color.white : Theme.ink)
                             .padding(.horizontal, 6).padding(.vertical, 1)
-                            .background(Capsule().fill(today ? Color.red : .clear))
+                            .background(Capsule().fill(today ? Theme.danger : .clear))
                     }
                     .appFont(.subheadline)
                     .frame(maxWidth: .infinity)
@@ -1100,8 +1113,8 @@ private struct DayColumn: View {
             let secs: TimeInterval = ctx.date.timeIntervalSince(Calendar.current.startOfDay(for: day))
             let y: CGFloat = CGFloat(secs / 3600) * h
             ZStack(alignment: .leading) {
-                Rectangle().fill(Color.red).frame(height: 1.5)
-                Circle().fill(Color.red).frame(width: 8, height: 8).offset(x: -4)
+                Rectangle().fill(Theme.danger).frame(height: 1.5)
+                Circle().fill(Theme.danger).frame(width: 8, height: 8).offset(x: -4)
             }
             .offset(y: y - 0.75)
             .allowsHitTesting(false)
@@ -1240,7 +1253,7 @@ private struct MonthBoard: View {
                         .appFont(.callout, weight: isToday || isSel ? FontWeight.semibold : nil)
                         .foregroundStyle(isToday ? Color.white : Theme.ink)
                         .frame(minWidth: 24, minHeight: 24)
-                        .background(Circle().fill(isToday ? Color.red : isSel ? Color.primary.opacity(0.1) : .clear))
+                        .background(Circle().fill(isToday ? Theme.danger : isSel ? Color.primary.opacity(0.1) : .clear))
                 }
                 ForEach(shownEvents, id: \.self) { e in
                     MonthItem(event: e, selected: inspected == e, onOpen: { onOpen(e) }, onDelete: { onDelete(e) })
@@ -1251,7 +1264,7 @@ private struct MonthBoard: View {
                         Text(TodoRow.plain(t.text)).lineLimit(1)
                     }
                     .appFont(.caption2)
-                    .foregroundStyle(Color.orange)
+                    .foregroundStyle(Theme.warn)
                     .draggable(TodoRow.plain(t.text))
                 }
                 if total > room {
@@ -1439,7 +1452,7 @@ struct EventRow: View {
                 HStack(spacing: 6) {
                     Text(event.calendar?.title ?? "Ardelva")
                     if event.hasRecurrenceRules { Image(systemName: "repeat") }
-                    if let s = inviteStatus { Text("邀请 · \(s)").foregroundStyle(unanswered ? Color.orange : .secondary) }
+                    if let s = inviteStatus { Text("邀请 · \(s)").foregroundStyle(unanswered ? Theme.warn : .secondary) }
                 }
                 .appFont(.caption).foregroundStyle(.secondary)
             }

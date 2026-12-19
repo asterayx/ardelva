@@ -208,7 +208,7 @@ struct ChatView: View {
         let chat = ChatRows(Array(messages[first...]))
         return ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 22) {
+                LazyVStack(alignment: .leading, spacing: 20) {
                     if let host, messages.isEmpty, !isRunningHere {
                         hostWelcome(host)
                             .frame(minHeight: host.welcome == nil ? max(0, (viewport?.visibleHeight ?? 0) - 64) : nil)
@@ -332,7 +332,7 @@ struct ChatView: View {
             if let msg = errorText ?? speech.errorMessage {
                 Text(msg)
                     .appFont(.caption)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(Theme.danger)
                     .padding(.horizontal, 6)
             }
             ChatInputLayout(editing: inputFocused) {
@@ -723,7 +723,7 @@ struct CircleIcon: View {
     private var foreground: Color {
         switch style {
         case .prominent: return .white
-        case .ink: return Color(.systemBackground)
+        case .ink: return Theme.canvas
         case .quiet: return Theme.ink
         case .disabled: return Theme.tertiaryInk
         }
@@ -1134,7 +1134,7 @@ private struct ToolResultView: View {
                         .iconFont(.xxs, weight: .semibold)
                         .rotationEffect(.degrees(expanded ? 90 : 0))
                 }
-                .foregroundStyle(message.isError ? Color.red.opacity(0.8) : Theme.tertiaryInk)
+                .foregroundStyle(message.isError ? Theme.danger.opacity(0.8) : Theme.tertiaryInk)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -1358,7 +1358,7 @@ struct FileCard: View {
                         .iconFont(.xl, weight: .light)
                         .foregroundStyle(Theme.ink)
                         .frame(width: 40, height: 40)
-                        .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous))
+                        .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 0.5))
                     VStack(alignment: .leading, spacing: 2) {
                         Text(file.filename)
@@ -1367,7 +1367,7 @@ struct FileCard: View {
                             .lineLimit(1)
                         Text(subtitle)
                             .appFont(.caption)
-                            .foregroundStyle(downloadError == nil ? Theme.tertiaryInk : Color.red)
+                            .foregroundStyle(downloadError == nil ? Theme.tertiaryInk : Theme.danger)
                             .lineLimit(2)
                     }
                     Spacer(minLength: 0)
@@ -1423,7 +1423,7 @@ struct ApprovalView: View {
                     if let other = otherConversation {
                         Label("来自对话「\(other)」", systemImage: "bubble.left.and.bubble.right")
                             .appFont(.footnote, weight: .medium)
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(Theme.warn)
                     }
                     HStack(spacing: 10) {
                         Image(systemName: ToolPresentation.icon(request.toolName))

@@ -7,6 +7,7 @@ import XCTest
 ///   ARDELVA_UITEST_CONFIG  JSON 文件：{"server": "https://…", "token": "…"}（放在仓库外面，不要提交）
 ///   ARDELVA_UITEST_STEPS   JSON 文件：要做的步骤（见 Step），不给就只登录、截一张图
 ///   ARDELVA_UITEST_OUT     截图和界面结构写到哪个文件夹
+///   ARDELVA_UITEST_ATTACH  =1 时不重新启动、不登录，接着用已经开着的 App
 /// 用 xcodebuild 跑时变量名前面加 TEST_RUNNER_：
 ///   xcodebuild -project Ardelva.xcodeproj -scheme ArdelvaUITests -destination 'platform=iOS Simulator,name=…' test \
 ///     TEST_RUNNER_ARDELVA_UITEST_CONFIG=/path/config.json TEST_RUNNER_ARDELVA_UITEST_STEPS=/path/steps.json TEST_RUNNER_ARDELVA_UITEST_OUT=/path/out
@@ -51,7 +52,8 @@ final class WalkthroughTests: XCTestCase {
         let env = ProcessInfo.processInfo.environment
         guard env["ARDELVA_UITEST_CONFIG"] != nil else { throw XCTSkip("没有给 ARDELVA_UITEST_CONFIG，不跑界面走查") }
         out = URL(fileURLWithPath: env["ARDELVA_UITEST_OUT"] ?? NSTemporaryDirectory()).appendingPathComponent("", isDirectory: true)
-        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        // Mac 上测试进程在沙盒里，可能建不了这个文件夹：截图另外放在测试结果里，这里不算失败
+        try? FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
     }
 
     func testWalkthrough() throws {
@@ -63,8 +65,9 @@ final class WalkthroughTests: XCTestCase {
         }
 
         app = XCUIApplication()
-        app.launch()
-        try signInIfNeeded(config)
+        // ARDELVA_UITEST_ATTACH=1：不重新启动，接着用已经开着的 App（Mac 上先手动登录好再走查）
+        if env["ARDELVA_UITEST_ATTACH"] == "1" { app.activate() } else { app.launch() }
+        if env["ARDELVA_UITEST_ATTACH"] != "1" { try signInIfNeeded(config) }
         snap("00-start")
         dump("00-start")
 
@@ -83,14 +86,22 @@ final class WalkthroughTests: XCTestCase {
             // 点在输入框最右边，光标才在文字末尾（点中间的话只删得掉光标前面那一半）
             server.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap()
             let old = (server.value as? String) ?? ""
-            server.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: old.count + 2))
-            server.typeText(config.server + "\n")
+            // 往 App 里打字（不指定输入框）：Mac 版上输入框拿到了焦点，XCUITest 也常说它没有
+            Thread.sleep(forTimeInterval: 0.5)
+            app.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: old.count + 2))
+            // Mac 版上回车会直接按下默认的「登录」按钮（打开浏览器登录），所以只在 iOS 上用回车收起键盘
+            #if targetEnvironment(macCatalyst)
+            app.typeText(config.server)
+            #else
+            app.typeText(config.server + "\n")
+            #endif
         }
         tokenRow.tap()
         let field = app.secureTextFields.firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 5), "没有出现令牌输入框")
         field.tap()
-        field.typeText(config.token)
+        Thread.sleep(forTimeInterval: 0.5)
+        app.typeText(config.token)
         element("使用这个令牌").tap()
         XCTAssertTrue(waitGone(tokenRow, timeout: 30), "登录没有成功：还停在登录页")
         // 第一次登录后的系统询问（通知等）
@@ -131,7 +142,12 @@ final class WalkthroughTests: XCTestCase {
         case "waitFor":
             if !element(s.label ?? "", index: s.index ?? 0).waitForExistence(timeout: s.seconds ?? 20) { missing(s) }
         case "background":
+            // Mac 上没有主屏幕键：把别的 App 切到前面
+            #if targetEnvironment(macCatalyst)
+            XCUIApplication(bundleIdentifier: "com.apple.finder").activate()
+            #else
             XCUIDevice.shared.press(.home)
+            #endif
         case "foreground":
             app.activate()
         case "swipe":
@@ -164,12 +180,27 @@ final class WalkthroughTests: XCTestCase {
     }
 
     private func snap(_ name: String) {
-        let png = XCUIScreen.main.screenshot().pngRepresentation
-        try? png.write(to: out.appendingPathComponent(name + ".png"))
+        // Mac 上只截 App 的窗口，不截整个桌面
+        #if targetEnvironment(macCatalyst)
+        let shot = app.windows.firstMatch.exists ? app.windows.firstMatch.screenshot() : XCUIScreen.main.screenshot()
+        #else
+        let shot = XCUIScreen.main.screenshot()
+        #endif
+        try? shot.pngRepresentation.write(to: out.appendingPathComponent(name + ".png"))
+        // 同时放进测试结果里：Mac 上测试进程在沙盒里，写不到外面的文件夹（xcresulttool export attachments 取出来）
+        let a = XCTAttachment(screenshot: shot)
+        a.name = name + ".png"
+        a.lifetime = .keepAlways
+        add(a)
     }
 
     /// 界面上现在有哪些东西（写步骤时用来查按钮叫什么）
     private func dump(_ name: String) {
-        try? app.debugDescription.write(to: out.appendingPathComponent(name + ".txt"), atomically: true, encoding: .utf8)
+        let text = app.debugDescription
+        try? text.write(to: out.appendingPathComponent(name + ".txt"), atomically: true, encoding: .utf8)
+        let a = XCTAttachment(string: text)
+        a.name = name + ".txt"
+        a.lifetime = .keepAlways
+        add(a)
     }
 }

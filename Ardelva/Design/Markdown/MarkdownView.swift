@@ -56,7 +56,7 @@ struct MarkdownView: View {
         let style = MDStyle(
             family: family ?? readingFont.family,
             size: Typography.scaledSize(textStyle, dynamicType),
-            mathColor: colorScheme == .dark ? UIColor(hex: 0xE8E6E1) : UIColor(hex: 0x1F1F1E))
+            mathColor: Theme.mathInk(dark: colorScheme == .dark))
         MDBlocksView(blocks: MarkdownParser.parse(text), style: style, spacing: style.blockSpacing)
             .foregroundStyle(Theme.ink)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -254,7 +254,7 @@ final class MDInlineRenderer {
             a.strikethroughStyle = Text.LineStyle.single
             a.foregroundColor = Theme.secondaryInk
         }
-        if t.highlight { a.backgroundColor = Color(red: 1, green: 0.84, blue: 0).opacity(0.38) }
+        if t.highlight { a.backgroundColor = Theme.highlight }
         if let url = t.link {
             a.link = url
             a.foregroundColor = Color.accentColor
