@@ -119,3 +119,14 @@ test("偶尔失败一次：重试后接着读完，不算失败", async () => {
   await useStore.getState().loadList();
   assert.deepEqual([useStore.getState().listComplete, useStore.getState().listFailed], [true, false]);
 });
+
+test("重连快照已确认结束：之前发出的详情请求不能恢复旧任务", async () => {
+  const id = "reconnected";
+  useStore.setState({ conversations: [conv(id, running(id))], runs: { [id]: running(id) } });
+  API.conversationPage = (async () => ({ conversation: conv(id), messages: [], run: running(id), more: false })) as never;
+  const loading = useStore.getState().loadConversation(id);
+  useStore.getState().setRuns([]);
+  await loading;
+  assert.equal(useStore.getState().runs[id], null);
+  assert.equal(useStore.getState().conversations[0].run, null);
+});

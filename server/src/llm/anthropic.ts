@@ -112,6 +112,8 @@ export class AnthropicClient implements LLMClient {
           if (ev.delta?.stop_details) stopDetails = ev.delta.stop_details;
           if (ev.usage) usage = mergeUsage(usage, ev.usage);
           break;
+        case "message_stop":
+          return "done";
         case "error":
           throw new LLMError(`API 错误：${ev.error?.message ?? payload}`, 0, ev.error?.type === "overloaded_error");
       }
