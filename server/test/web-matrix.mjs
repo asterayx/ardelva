@@ -361,10 +361,47 @@ try {
       snapshotRun = null;
       await page.getByRole("button", { name: "停止", exact: true }).waitFor({ state: "hidden", timeout: 20000 });
       assert.ok(asked.some(q => q.get("limit") === "1"), "active run must be reconciled");
+      // Send the next message while the client still believes a previous run
+      // is active. The server accepts it directly; no WebSocket events arrive.
+      const staleRun = { convId: id, logId: crypto.randomUUID(), state: "running", status: "思考中…", step: 0, pending: [], calls: [], results: {}, queued: [], updatedAt: Date.now(), trigger: "user" };
+      await page.evaluate(async ({ id, run }) => {
+        const { useStore } = await import("/web/lib/store.ts");
+        useStore.getState().setRun(id, run);
+      }, { id, run: staleRun });
+      let posts = 0;
+      await page.route(url => url.pathname === "/api/conversations/" + id + "/send", route => {
+        posts++;
+        const { message } = route.request().postDataJSON();
+        messages.push(message, { ...live, id: crypto.randomUUID(), text: "第二轮最终回答", reasoning: null });
+        return route.fulfill({ json: { ok: true } });
+      });
       await input.fill("下一条消息");
       assert.ok(await page.getByRole("button", { name: "发送", exact: true }).isEnabled());
-      await input.fill("");
-      console.log("✓", engine, "streaming scroll and lost terminal run event recovery");
+      await input.press("Enter");
+      await chat.getByText("第二轮最终回答", { exact: true }).waitFor();
+      await page.getByRole("button", { name: "停止", exact: true }).waitFor({ state: "hidden" });
+      assert.equal(posts, 1);
+      assert.equal(await chat.getByText("下一条消息", { exact: true }).count(), 1);
+      assert.equal(await chat.getByText("等助理这一步做完后插入", { exact: true }).count(), 0);
+      // A REST detail request started before a reconnect snapshot must not
+      // resurrect a run that the newer snapshot cleared.
+      const stale = await page.evaluate(async ({ id, run, messages }) => {
+        const { useStore } = await import("/web/lib/store.ts");
+        const { API } = await import("/web/lib/api.ts");
+        const original = API.conversationPage;
+        let release;
+        API.conversationPage = () => new Promise(resolve => { release = resolve; });
+        try {
+          useStore.getState().setRun(id, run);
+          const pending = useStore.getState().loadConversation(id);
+          useStore.getState().setRuns([]);
+          release({ conversation: { id, title: "历史对话" }, messages, run });
+          await pending;
+          return useStore.getState().runs[id];
+        } finally { API.conversationPage = original; }
+      }, { id, run: staleRun, messages });
+      assert.equal(stale, null);
+      console.log("✓", engine, "streaming scroll, lost terminal run event, direct follow-up and stale REST recovery");
       assert.deepEqual(errors, []);
     } catch (e) {
       console.error(engine, e);
