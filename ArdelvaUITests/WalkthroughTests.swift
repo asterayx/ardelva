@@ -131,7 +131,12 @@ final class WalkthroughTests: XCTestCase {
         case "waitFor":
             if !element(s.label ?? "", index: s.index ?? 0).waitForExistence(timeout: s.seconds ?? 20) { missing(s) }
         case "background":
+            // Mac 上没有主屏幕键：把别的 App 切到前面
+            #if targetEnvironment(macCatalyst)
+            XCUIApplication(bundleIdentifier: "com.apple.finder").activate()
+            #else
             XCUIDevice.shared.press(.home)
+            #endif
         case "foreground":
             app.activate()
         case "swipe":
