@@ -269,10 +269,13 @@ try {
       messages.at(-1).text = "## 结果\n\n| 名称 | 数据 |\n|---|---|\n| A | 42 |\n\n~~~txt\n" + "Wide ".repeat(100) + "\n~~~";
       messages.at(-1).files = [{ id: "test", filename: "report.txt", remoteKey: key, size: content.length }];
       const asked = [];
+      let snapshotRun = null;
       await page.route(url => url.pathname === "/api/conversations/" + id, route => {
-        asked.push(new URL(route.request().url()).searchParams);
+        const params = new URL(route.request().url()).searchParams;
+        asked.push(params);
         return route.fulfill({ json: {
-          conversation: { id, title: "历史对话", createdAt: Date.now(), updatedAt: Date.now() }, messages, run: null,
+          conversation: { id, title: "历史对话", createdAt: Date.now(), updatedAt: Date.now() },
+          messages: params.get("limit") === "1" ? messages.slice(-1) : messages, run: snapshotRun,
         } });
       });
       await synced();
@@ -325,6 +328,43 @@ try {
       assert.equal(download.suggestedFilename(), "report.txt");
       assert.deepEqual(readFileSync(await download.path()), content);
       console.log("✓", engine, "160 messages, Markdown table, wide code, download");
+      // Inject a real store run, a streaming answer and a lost terminal push.
+      // The first 24px of an upward gesture used to be swallowed by the 80px
+      // auto-follow threshold on the next layout commit.
+      const live = { id: crypto.randomUUID(), role: "assistant", text: "", reasoning: "正在分析", toolCalls: [], createdAt: Date.now() };
+      snapshotRun = { convId: id, logId: crypto.randomUUID(), state: "running", status: "思考中…", step: 0, pending: [], calls: [], results: {}, queued: [], updatedAt: Date.now(), trigger: "user" };
+      messages.push(live);
+      await page.evaluate(async ({ id, live, run }) => {
+        const { useStore } = await import("/web/lib/store.ts");
+        useStore.getState().upsertMessage(id, live);
+        useStore.getState().setRun(id, run);
+      }, { id, live, run: snapshotRun });
+      await page.getByRole("button", { name: "停止", exact: true }).waitFor();
+      await chat.evaluate(el => { el.scrollTop = el.scrollHeight; });
+      await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+      const before = await chat.evaluate(el => el.scrollTop);
+      await page.evaluate(async ({ id, live }) => {
+        const { useStore } = await import("/web/lib/store.ts");
+        const el = document.querySelector(".convs-main .chat");
+        el.scrollTop -= 24;
+        el.dispatchEvent(new Event("scroll"));
+        useStore.getState().upsertMessage(id, { ...live, text: "流式正文\n\n".repeat(60) });
+      }, { id, live });
+      await jump.waitFor({ state: "visible" });
+      await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+      assert.ok(await chat.evaluate((el, top) => el.scrollTop <= top - 12, before), "streaming must not pull history back to bottom");
+      await jump.click();
+      await jump.waitFor({ state: "hidden" });
+      assert.ok(await chat.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop < 2));
+      // No terminal WS event: only the authoritative REST snapshot changes.
+      messages[messages.length - 1] = { ...live, text: "最终回答", reasoning: null };
+      snapshotRun = null;
+      await page.getByRole("button", { name: "停止", exact: true }).waitFor({ state: "hidden", timeout: 20000 });
+      assert.ok(asked.some(q => q.get("limit") === "1"), "active run must be reconciled");
+      await input.fill("下一条消息");
+      assert.ok(await page.getByRole("button", { name: "发送", exact: true }).isEnabled());
+      await input.fill("");
+      console.log("✓", engine, "streaming scroll and lost terminal run event recovery");
       assert.deepEqual(errors, []);
     } catch (e) {
       console.error(engine, e);

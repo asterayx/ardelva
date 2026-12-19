@@ -116,7 +116,10 @@ async function sendEntry(entry: Entry, onAccepted?: (convId: string, messageId: 
     if (!account.currentAccount()) return false;
     sendAcked(convId, !!r.queued);
     update(message.id);
-    if (!useStore.getState().messages[convId] || entry.error !== undefined || waits > 0) {
+    // A direct acceptance despite a locally active run is evidence that our
+    // cached state may be stale. Also recover a missed start event.
+    if (!useStore.getState().messages[convId] || !useStore.getState().runs[convId] ||
+        (initialRun && !r.queued) || entry.error !== undefined || waits > 0) {
       void loadConfirmed(convId).catch(() => undefined);
     }
   } catch (error) {
@@ -143,6 +146,18 @@ export function acknowledge(convId: string, messages: ChatMessage[]) {
       accept(convId, e.message);
     }
   }
+}
+
+// Check only the current visible run. A one-row snapshot is cheap; fetch the
+// complete recent page only when the server says the run ended or changed.
+// Never clear a run just because a timer expired or the network failed.
+export async function reconcileRun(convId: string) {
+  const current = useStore.getState().runs[convId];
+  if (!current) return;
+  const account = slot();
+  const snapshot = await API.conversationPage(convId, 1);
+  if (!account.currentAccount() || useStore.getState().runs[convId] !== current) return;
+  if (!snapshot.run || snapshot.run.logId !== current.logId) await loadConfirmed(convId);
 }
 
 // 仅核对本次请求实际返回的记录，不能把本机乐观显示的消息当成回执。

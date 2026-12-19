@@ -261,8 +261,16 @@ export const useStore = create<State>((set, get) => ({
   setRuns(list, since = runTick) {
     set((s) => {
       const runs: Record<string, RunRecord | null> = {};
-      for (const k of Object.keys(s.runs)) runs[k] = touchedSince(k, since) ? s.runs[k] : null;
-      for (const r of list) if (!touchedSince(r.convId, since)) runs[r.convId] = r;
+      const snapshot = new Map(list.map(r => [r.convId, r]));
+      for (const k of new Set([...Object.keys(s.runs), ...snapshot.keys()])) {
+        if (touchedSince(k, since)) runs[k] = s.runs[k];
+        else {
+          runs[k] = snapshot.get(k) ?? null;
+          // A reconnect snapshot is also authoritative; an older REST response
+          // still in flight must not resurrect the run it just cleared.
+          runTouched.set(k, ++runTick);
+        }
+      }
       return { runs, conversations: s.conversations.map((c) => ({ ...c, run: runs[c.id] ?? null })) };
     });
   },
