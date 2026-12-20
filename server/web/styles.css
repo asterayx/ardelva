@@ -2547,7 +2547,8 @@ button.dt-chip { cursor: pointer; }
   .settings-page .segmented { display: flex; width: 100%; }
   .settings-page .segmented button { flex: 1; padding: 7px 5px; min-height: 38px; }
   .shell .tabs button, .shell .topbar .icon-btn { min-height: 44px; }
-  .shell .topbar .icon-btn { min-width: 44px; }
+  /* 点按范围 44，左右各收 2px：占的宽度和原来的 40 一样，窄屏（320）上标题不被挤掉 */
+  .shell .topbar .icon-btn { min-width: 44px; margin-inline: -2px; }
 }
 @media (prefers-reduced-motion: no-preference) {
   .chat-jump button, .format-bar .icon-btn, .msg-tools .icon-btn, .md-code-copy {
