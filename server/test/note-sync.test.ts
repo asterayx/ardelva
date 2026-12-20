@@ -310,7 +310,8 @@ test("下载期间本机新建了同名文件：不覆盖", async () => {
   b.put("图.png", new Uint8Array([9, 9]));
   await b.sync();
   const r = await a.sync((q) => {
-    if (q.kind === "json" && q.path.startsWith("/notes/file?id=")) a.put("新.md", "手机上刚写的\n");
+    // 正文可能随清单到达（content=1），也可能逐篇下载：两种时机都在拉取开始之后写入
+    if (q.kind === "json" && (q.path.startsWith("/notes/file?id=") || q.path.startsWith("/notes?since="))) a.put("新.md", "手机上刚写的\n");
     if (q.kind === "download") a.put("图.png", new Uint8Array([7]));
   });
   assert.equal(r.error, undefined);
@@ -644,3 +645,50 @@ test("历史附件本机移动、同步、按确切版本撤销后再次同步",
   assert.equal(restored.rev,moved.rev+1);
   assert.equal(restored.hash,before.hash);
 });
+
+test("首次同步：小篇笔记的正文随清单返回，不逐篇请求；大篇和附件照旧单独下载", async () => {
+  const sv = server(), a = device(sv, "手机"), b = device(sv, "电脑");
+  for (let i = 0; i < 40; i++) a.put(`笔记/${i}.md`, `# 第 ${i} 篇\n\n正文 ${i}\n`);
+  const big = "# 大篇\n\n" + "长".repeat(100 * 1024); // 约 300 KB，超过每篇 256 KB 的上限
+  a.put("笔记/大篇.md", big);
+  a.put("附件/图.png", new Uint8Array([9, 8, 7]));
+  assert.equal((await a.sync()).error, undefined);
+  const r = await b.sync();
+  assert.equal(r.error, undefined);
+  const gets = r.requests.filter((q) => q.kind === "json" && q.path.startsWith("/notes/file?"));
+  assert.equal(gets.length, 1, "只有超过上限的那一篇单独请求");
+  assert.equal(r.requests.filter((q) => q.kind === "download").length, 1, "附件仍然单独下载");
+  assert.equal(b.text("笔记/7.md"), "# 第 7 篇\n\n正文 7\n");
+  assert.equal(b.text("笔记/大篇.md"), big);
+  assert.equal(b.paths().length, 42);
+  assert.deepEqual(b.state.entries, a.state.entries, "两台设备记下的版本一样");
+  // 正文不进同步状态
+  assert.ok(!JSON.stringify(b.state).includes("正文 7"));
+});
+
+test("清单正文每页合计不超过 2 MB，超出的逐篇请求", async () => {
+  const sv = server(), b = device(sv, "电脑");
+  const body = "# x\n\n" + "a".repeat(200 * 1024);
+  for (let i = 0; i < 12; i++) await sv.s.saveMd({ path: `大/${i}.md`, content: body + i }, null);
+  const page = sv.s.changes(0, 256, true);
+  const inline = page.changes.filter((c) => typeof (c as { content?: string }).content === "string").length;
+  assert.equal(inline, 10, "200 KB × 10 = 2 MB 之内");
+  const r = await b.sync();
+  assert.equal(r.error, undefined);
+  assert.equal(r.requests.filter((q) => q.kind === "json" && q.path.startsWith("/notes/file?")).length, 2);
+  assert.equal(b.text("大/11.md"), body + 11);
+});
+
+test("老服务器不带正文：退回逐篇下载，结果一样", async () => {
+  const sv = server(), a = device(sv, "手机"), b = device(sv, "电脑");
+  for (let i = 0; i < 5; i++) a.put(`${i}.md`, `第 ${i} 篇\n`);
+  await a.sync();
+  const http = sv.http;
+  sv.http = (method, path, ...rest) => http(method, path.replace("&content=1", ""), ...rest);
+  const r = await b.sync();
+  sv.http = http;
+  assert.equal(r.error, undefined);
+  assert.equal(r.requests.filter((q) => q.kind === "json" && q.path.startsWith("/notes/file?")).length, 5);
+  assert.equal(b.text("3.md"), "第 3 篇\n");
+});
+

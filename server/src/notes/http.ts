@@ -14,7 +14,7 @@ export async function handleNotesHTTP(notes: NotesService, req: Request, seg: st
   try {
     const sub = seg[1] ?? "";
     if (!sub && m === "GET") {
-      const page = notes.changes(Number(q.get("since")) || 0, Number(q.get("limit")));
+      const page = notes.changes(Number(q.get("since")) || 0, Number(q.get("limit")), q.get("content") === "1");
       return json(q.has("replica") ? {...page, prefs:notes.noteSettings()} : page);
     }
     if (sub === "file") {

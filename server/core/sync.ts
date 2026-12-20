@@ -173,8 +173,14 @@ export function* runSync(files: SyncFiles, start: SyncStart): Run<SyncDone> {
   };
 
   /// 下载并写到本机。expect：开始下载时本机文件的哈希（null = 没有这个文件）；写入前本机已经变了就不写，返回 false
-  function* download(m: NoteMeta, expect?: string | null): Run<boolean> {
+  function* download(m: NoteMeta & { content?: string }, expect?: string | null): Run<boolean> {
     const id = encodeURIComponent(m.id);
+    if (m.kind === "md" && typeof m.content === "string") {
+      // 清单里已经带了这一版的正文（服务器同一行读出，哈希就是 m.hash）
+      if (expect !== undefined && files.hash(m.path) !== expect) return false;
+      writeLocal(m.path, m.content);
+      return true;
+    }
     if (m.kind === "md") {
       const r = yield* json<{ note: NoteMeta; content?: string | null }>("GET", `/notes/file?id=${id}`);
       if (r.note.id !== m.id || r.note.hash !== m.hash || r.note.path !== m.path || typeof r.content !== "string")
@@ -193,7 +199,8 @@ export function* runSync(files: SyncFiles, start: SyncStart): Run<SyncDone> {
     const local = scan();
     const byId = new Map([...local.values()].filter(f=>f.id).map(f=>[f.id,f]));
     while (true) {
-      const ch = yield* json<{ seq: number; changes: NoteMeta[]; more?: boolean }>("GET", `/notes?since=${state.seq}&limit=256`);
+      // content=1：小篇笔记的正文随清单返回，首次同步不必逐篇请求（老服务器忽略这个参数）
+      const ch = yield* json<{ seq: number; changes: (NoteMeta & { content?: string })[]; more?: boolean }>("GET", `/notes?since=${state.seq}&limit=256&content=1`);
       yield* applyPage(ch.changes, local, byId);
       // A native download lost its compare-and-swap. Leave the page unacknowledged
       // and keep this path out of the upload pass until the next scan.
@@ -204,7 +211,7 @@ export function* runSync(files: SyncFiles, start: SyncStart): Run<SyncDone> {
     }
   }
 
-  function* applyPage(changes: NoteMeta[], local: Map<string, SyncFile>, byId: Map<string|undefined,SyncFile>): Run<void> {
+  function* applyPage(changes: (NoteMeta & { content?: string })[], local: Map<string, SyncFile>, byId: Map<string|undefined,SyncFile>): Run<void> {
     for (const m of changes) {
       const e = state.entries[m.id];
       if (m.deleted) {

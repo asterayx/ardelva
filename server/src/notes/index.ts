@@ -250,9 +250,9 @@ export class NotesService {
 
   private meta(r: Row): NoteMeta { return metadata(r); }
 
-  changes(since: number, limit?: number) {
+  changes(since: number, limit?: number, inline = false) {
     this.scheduleIndex();
-    return readManifest(this.d.sql, since, limit);
+    return readManifest(this.d.sql, since, limit, inline);
   }
 
   /// 文件夹是独立工作对象：只按 ID 定位，删除后不悄悄切换到同路径的新对象。
