@@ -2945,7 +2945,7 @@ button.dt-chip { cursor: pointer; }
 @media (max-width: 650px) { .org-summary { grid-template-columns: repeat(2,minmax(0,1fr)); } }
 .org-tabs { flex-wrap: wrap; row-gap: 0; }
 /* 手机上组织的十个标签排成一行横向滑动，不折成两行；单字的「组」也给够 44px 的点按宽度 */
-@media (max-width: 650px) {
+@media (max-width: 820px) {
   .org-tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; gap: 4px; margin-inline: -4px; padding-inline: 4px; scroll-padding-inline: 4px; }
   .org-tabs::-webkit-scrollbar { display: none; }
   .org-tabs button { flex: none; min-width: 44px; min-height: 44px; padding: 8px 8px; text-align: center; }
