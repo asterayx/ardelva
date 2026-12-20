@@ -317,9 +317,11 @@ async function main() {
       log("sandbox ok:", f.filename, `${sb.totalMs} ms（冷启动等待 ${sb.avgColdStartMs} ms）`);
 
       // 附件处理：扫描页在沙盒里渲染 + OCR；大图片在沙盒里缩小成 JPEG
+      // 每次上传给 2 分钟：沙盒卡住时尽快失败，而不是等 fetch 默认的 300 秒
       const attach = async (data, name, type) => {
         const r = await fetch(`${BASE}/api/attachments?filename=${encodeURIComponent(name)}`, {
           method: "POST", headers: { authorization: `Bearer ${TOKEN}`, "content-type": type }, body: data,
+          signal: AbortSignal.timeout(120_000),
         });
         const j = await r.json();
         assert.equal(r.status, 200, JSON.stringify(j));
@@ -342,6 +344,18 @@ async function main() {
       const sb2 = (await api("GET", "/api/sandbox-stats?days=1")).data;
       assert.equal(sb2.recent.filter((r) => r.purpose === "attachment" && r.ok).length, 2, JSON.stringify(sb2.recent));
       log("attachments in sandbox ok:", scan.summary, "| big png →", big.filename);
+
+      // 连续处理附件：本机容器读回约 1 MB 的结果文件时曾经卡死，之后同一个沙盒的所有调用都跟着挂住
+      //（x86 上连续 3～8 次出现一次，arm64 上第一张大图就出现）
+      const scanPdf = makePDF(["The first page has a normal text layer in it", ""]);
+      const loopStart = Date.now();
+      for (let i = 0; i < 8; i++) {
+        const a = await attach(scanPdf, `scan-${i}.pdf`, "application/pdf");
+        assert.equal(a.summary, "PDF · 2 页 · 1 页扫描件已 OCR", `第 ${i + 1} 次 PDF：${JSON.stringify(a)}`);
+        const b = await attach(png, `big-${i}.png`, "image/png");
+        assert.equal(b.mimeType, "image/jpeg", `第 ${i + 1} 次大图：${JSON.stringify(b)}`);
+      }
+      log("repeated attachments ok:", `8 × (PDF + 大图) ${Date.now() - loopStart} ms`);
 
       // 导出 PDF：容器里的 Chromium 打开网页端的排版页（镜像里的 /opt/print-web），A4 分页，图片附件、公式、Mermaid 都排进去
       const putFile = async (path, body) => {

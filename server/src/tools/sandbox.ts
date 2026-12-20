@@ -51,16 +51,33 @@ export type SandboxGetter = (env: Env, name: string) => SandboxHandle;
 /// 每个对话一个沙箱：同一对话里多次调用共享 /workspace 里的文件
 export const sandboxName = (userId: string, convId: string) => `py:${userId}:${convId}`;
 
+/// Sandbox Durable Object 和容器的通道卡住时，错误信息里带这一句（sandbox-do.ts 的 guard）
+export const SANDBOX_STUCK = "沙盒容器没有响应";
+
+/// 卡住过的沙箱名 → 现在用第几代（name#1、name#2…）。只记在内存里：卡住只出现在本机容器上，
+/// Worker 重启后容器通道也是新的，回到原来的名字没有问题
+const generations = new Map<string, number>();
+
 export const defaultSandboxGetter: SandboxGetter = (env, name) => {
-  const stub = env.SANDBOX!.getByName(name);
+  const gen = generations.get(name) ?? 0;
+  const stub = env.SANDBOX!.getByName(gen ? `${name}#${gen}` : name);
+  // 卡住的那个调用照样失败（已经写进去的文件也在旧容器里），之后再拿这个名字的沙箱就是新的
+  const call = async <T>(p: Promise<T>): Promise<T> => {
+    try {
+      return await p;
+    } catch (e) {
+      if (String((e as Error)?.message ?? e).includes(SANDBOX_STUCK) && (generations.get(name) ?? 0) === gen) generations.set(name, gen + 1);
+      throw e;
+    }
+  };
   // 显式转一层，避免 RPC 存根的类型和接口对不上
   return {
-    prepare: () => stub.prepare(),
-    writeFile: (p, d) => stub.writeFile(p, d),
-    listFiles: async (d) => (await stub.listFiles(d)) as SandboxEntry[],
-    readFile: async (p) => (await stub.readFile(p)) as Uint8Array,
-    runPython: async (id, c, t) => (await stub.runPython(id, c, t)) as RunResult,
-    abort: (id) => stub.abort(id),
+    prepare: () => call(stub.prepare()),
+    writeFile: (p, d) => call(stub.writeFile(p, d)),
+    listFiles: async (d) => (await call(stub.listFiles(d))) as SandboxEntry[],
+    readFile: async (p) => (await call(stub.readFile(p))) as Uint8Array,
+    runPython: async (id, c, t) => (await call(stub.runPython(id, c, t))) as RunResult,
+    abort: (id) => call(stub.abort(id)),
   };
 };
 
