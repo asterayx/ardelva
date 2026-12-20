@@ -174,6 +174,25 @@ const termKey = (word: string) => word.normalize("NFKC").toLowerCase();
 const DAY_H = 3600 * 1000;
 
 const memoryKey = (s: string) => s.normalize("NFKC").trim().replace(/\s+/g, " ").replace(/[。.]$/, "");
+/// 用过企业检索（company_search）的一轮：回答里可能引用了企业资料。这一轮不进个人的对话片段，
+/// 也不做记忆提取，后面几轮提取时也不拿它当上下文——和企业问答的历史「不进入个人记忆提取」一致，
+/// 撤权后个人库里不会留着企业原文（docs/architecture/organizations.md §8.1）。
+export const COMPANY_KNOWLEDGE_TOOLS = new Set(["company_search"]);
+/// 去掉用过企业检索的整轮（这条用户消息到下一条用户消息之前的全部消息）
+export function withoutCompanyTurns(messages: ChatMessage[]): ChatMessage[] {
+  const out: ChatMessage[] = [];
+  let turn: ChatMessage[] = [];
+  const flush = () => {
+    if (!turn.some((m) => COMPANY_KNOWLEDGE_TOOLS.has(m.toolName ?? "") || m.toolCalls?.some((c) => COMPANY_KNOWLEDGE_TOOLS.has(c.name)))) out.push(...turn);
+    turn = [];
+  };
+  for (const m of messages) {
+    if (m.role === "user") flush();
+    turn.push(m);
+  }
+  flush();
+  return out;
+}
 const privateTurn = (s: string) => /(?:不要|请勿|别|禁止)\s*(?:记住|记下|记录|保存|写入记忆|存入记忆)|仅限本轮|本轮不(?:记录|保存|记忆)|\b(?:do not|don['’]t|never) (?:remember|memorize|save this|store this|record this)\b/i.test(s);
 const spokenCorrection = (s: string) => /转写|听写|识别|听错|语音|录音|字幕|\b(?:ASR|transcri(?:pt|ption|bed)|dictation|misheard)\b/i.test(s)
   && !/打字|笔误|typo/i.test(s);
@@ -1173,9 +1192,10 @@ export class MemoryService {
       let user: ChatMessage | undefined;
       for (let i = msgs.length - 1; i >= 0; i--) if (msgs[i].role === "user") { user = msgs[i]; break; }
       if (!user || privateTurn(user.text)) return;
-      if (memory === this.memoryEpoch && st.autoMemory && !user.fromShare && user.origin !== "scheduled" && !trivialTurn(user)) await this.extract(convId, t, msgs, !!opts.untrusted);
+      const company = withoutCompanyTurns(msgs.slice(msgs.lastIndexOf(user))).length === 0;
+      if (!company && memory === this.memoryEpoch && st.autoMemory && !user.fromShare && user.origin !== "scheduled" && !trivialTurn(user)) await this.extract(convId, t, msgs, !!opts.untrusted);
       if (!valid()) return;
-      if (st.indexConversations) await this.indexLastExchange(convId, t, msgs, valid);
+      if (st.indexConversations && !company) await this.indexLastExchange(convId, t, msgs, valid);
       if (!valid()) return;
       await this.indexNewDocuments(convId, msgs, valid);
       // 之前向量化失败的，顺便补上
@@ -1206,8 +1226,8 @@ export class MemoryService {
     if (cpLen(u) < 2) return;
     const tz = this.tz;
 
-    // 前两轮作为上下文
-    const history = messages.slice(0, messages.lastIndexOf(user));
+    // 前两轮作为上下文（不含用过企业检索的轮次）
+    const history = withoutCompanyTurns(messages.slice(0, messages.lastIndexOf(user)));
     let start = 0;
     for (const [i, m] of history.entries()) {
       if (m.role !== "user") continue;
@@ -1370,7 +1390,7 @@ export class MemoryService {
       this.ensureLoaded();
       const all: KnowledgeChunk[] = [];
       for (const conv of convs) {
-        const msgs = conv.messages;
+        const msgs = withoutCompanyTurns(conv.messages);
         msgs.forEach((m, i) => {
           if (m.role !== "user") return;
           let end = msgs.findIndex((x, j) => j > i && x.role === "user");

@@ -5,6 +5,7 @@ import { test, before, after } from "node:test";
 import { configureNetGuard } from "../src/netguard";
 import assert from "node:assert/strict";
 import { MemoryService, recallQuery, parseOps, parseTerms, chunkText, KeywordScorer, type MemoryItem } from "../src/memory";
+import { withoutCompanyTurns } from "../src/memory/service";
 import { retryConfig } from "../src/memory/http";
 import { RerankClient } from "../src/memory/retrieval";
 import { consolidateSystem, docSummarySystem, chunkContextSystem, extractSystem, vocabSystem } from "../src/memory/prompts";
@@ -947,4 +948,31 @@ test("个人提取与使用分开验证：外部轮次待确认，批准后跨�
   assert.match(await prompt(restarted), /用户偏好晨间散步/);
   assert.doesNotMatch(await prompt(restarted), /夜跑/);
   assert.equal(await prompt(harness().svc), "");
+});
+
+// 用过企业检索的一轮不进个人对话片段、不做记忆提取，之后几轮提取时也不拿它当上下文（organizations.md §8.1）
+test("企业检索那一轮不进个人对话片段和记忆提取", async () => {
+  const h = harness();
+  const company = (text: string) => msg("assistant", text, {
+    toolCalls: [{ id: "T1", name: "company_search", arguments: { query: "交付验收" } } as unknown as ChatMessage["toolCalls"][number]],
+  });
+  const turn1 = [msg("user", "交付验收要归档哪些材料？"), company(""), msg("assistant", "企业资料要求一同归档 SECRET_SIGNOFF 和验收清单")];
+  await h.svc.afterTurn("CONV-ORG", turn1);
+  assert.equal(snapshot(h).conversationChunks, 0);
+  assert.equal(h.calls.filter((c) => c.system === extractSystem).length, 0);
+
+  const turn2 = [...turn1, msg("user", "我下周三请假"), msg("assistant", "好的")];
+  await h.svc.afterTurn("CONV-ORG", turn2);
+  assert.equal(snapshot(h).conversationChunks, 1);
+  const extraction = h.calls.filter((c) => c.system === extractSystem);
+  assert.equal(extraction.length, 1);
+  assert.doesNotMatch(extraction[0].user, /SECRET_SIGNOFF|交付验收/);
+
+  const h2 = harness();
+  await h2.svc.backfillConversations([{ id: "H", title: "旧对话", messages: turn2 }]);
+  assert.equal(snapshot(h2).conversationChunks, 1);
+  const hits = await h2.svc.search("SECRET_SIGNOFF", { scope: "conversations" });
+  assert.ok(!hits.hits.some((x) => x.chunk?.content.includes("SECRET_SIGNOFF")));
+
+  assert.deepEqual(withoutCompanyTurns(turn2).map((m) => m.text), ["我下周三请假", "好的"]);
 });
