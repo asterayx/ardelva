@@ -1,6 +1,6 @@
 // 私有化部署的端到端测试：用 selfhost/server.mjs（和客户机器上完全相同的启动方式）运行同一份构建产物，
 // 验证：令牌登录、对话、run_python 沙盒（本机 Docker）生成 SVG、文件下载、WebSocket、
-// 调试接口不对外、默认组织（DEFAULT_ORG）、重启后数据仍在。
+// 调试接口不对外、默认组织（DEFAULT_ORG）、系统日历（CalDAV）读写、重启后数据仍在。
 // 用法：npm run build && node selfhost/prepare.mjs && node test/selfhost-e2e.mjs
 //   SANDBOX=off：机器上没有 Docker 时跳过沙盒部分（prepare.mjs 也要用 SANDBOX=off 生成）
 import { makeNoisePNG, makePDF } from "./fixtures.mjs";
@@ -202,6 +202,31 @@ async function main() {
     const key = new URL(issued.url).hash.slice(1);
     assert.equal((await api("POST", "/api/links/read", { key })).status, 423);
 
+    // 系统日历（CalDAV）：添加设备拿到的地址用 PUBLIC_URL，经启动器转到 Durable Object；写进来的日程网页能读到
+    const davSetup = await api("POST", "/api/calendar/devices", { name: "测试 iPhone" });
+    assert.equal(davSetup.status, 200, JSON.stringify(davSetup.data));
+    const davURL = new URL(davSetup.data.url);
+    assert.equal(davURL.origin, "https://agent.example.test", "CalDAV 地址用 PUBLIC_URL");
+    const davUser = davURL.pathname.split("/")[3];
+    const davAuth = "Basic " + Buffer.from(davUser + ":" + davSetup.data.password).toString("base64");
+    const dav = (path, init = {}) => fetch(BASE + path, { redirect: "manual", ...init, headers: { authorization: davAuth, ...init.headers } });
+    const known = await dav("/.well-known/caldav", { method: "PROPFIND" });
+    assert.equal(known.status, 301);
+    assert.equal(known.headers.get("location"), davURL.pathname);
+    assert.equal((await dav(davURL.pathname, { method: "PROPFIND", headers: { depth: "1" } })).status, 207);
+    const davUID = uuid();
+    const davItem = davURL.pathname + "ardelva/" + davUID + ".ics";
+    const davICS = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Apple Inc.//iOS 18.0//EN", "BEGIN:VEVENT", "UID:" + davUID, "DTSTAMP:20261220T010000Z",
+      "DTSTART;TZID=Asia/Shanghai:20270115T150000", "DTEND;TZID=Asia/Shanghai:20270115T160000", "SUMMARY:私有化日程",
+      "BEGIN:VALARM", "TRIGGER:-PT15M", "ACTION:DISPLAY", "DESCRIPTION:Reminder", "END:VALARM", "END:VEVENT", "END:VCALENDAR"].join("\r\n");
+    const davPut = await dav(davItem, { method: "PUT", headers: { "if-none-match": "*", "content-type": "text/calendar" }, body: davICS });
+    assert.equal(davPut.status, 201, await davPut.text());
+    const calQuery = `?from=${Date.UTC(2027, 0, 14)}&to=${Date.UTC(2027, 0, 17)}&tz=Asia%2FShanghai`;
+    const calEvents = async () => (await api("GET", "/api/calendar/events" + calQuery)).data.events ?? [];
+    assert.ok((await calEvents()).some((e) => e.title === "私有化日程" && e.uid === davUID), "网页日历读到系统日历写的日程");
+    assert.equal((await fetch(BASE + davURL.pathname, { method: "PROPFIND", headers: { authorization: "Basic " + Buffer.from(davUser + ":wrong").toString("base64") } })).status, 401);
+    log("caldav ok");
+
     // 默认配置 + 换成模拟模型
     const cfg = (await api("GET", "/api/config")).data;
     // 私有化部署没配 DEFAULT_LLM_BASE_URL：新账号不带默认模型（不会把对话发到我们的服务）
@@ -381,6 +406,9 @@ async function main() {
       const opened = await api("POST", "/api/links/read", { key, password });
       assert.equal(opened.data.content.blocks[0].text, "成员资料");
       assert.equal(await readFile(), attachment);
+      const davAgain = await dav(davItem);
+      assert.equal(davAgain.status, 200, "重启后设备密码和日程仍在");
+      assert.match(await davAgain.text(), /SUMMARY:私有化日程[\s\S]*TRIGGER:-PT15M/);
       log("restart persistence ok", runtime);
     }
     log("ALL PASSED");
