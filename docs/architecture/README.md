@@ -272,7 +272,7 @@ sudo bash /opt/ardelva/selfhost/install.sh --domain agent.example.com
 
 恢复备份：`systemctl stop ardelva && tar -xzf 备份文件 -C /var/lib/ardelva && systemctl start ardelva`。
 
-**也可以用 Docker 镜像部署**（`server/selfhost/Dockerfile` + `compose.yaml`，见 [selfhost/README.md](../../server/selfhost/README.md#用-docker-部署)）：镜像里是同一份构建产物和同一个启动器，数据卷结构和上面一样。沙盒通过挂进去的 `docker.sock` 在宿主机的 Docker 里启动（所以用 `network_mode: host`）；HTTPS 可以用同一个 compose 里的 Cloudflare Tunnel（证书在 Cloudflare，服务器不开端口），也可以照旧用 Caddy。私有化部署的端到端测试（`test/selfhost-e2e.mjs`）就是跑这个镜像。
+**也可以用 Docker 镜像部署**（`server/selfhost/Dockerfile` + `compose.yaml`，见 [selfhost/README.md](../../server/selfhost/README.md#用-docker-部署)）：镜像里是同一份构建产物和同一个启动器，数据卷结构和上面一样。沙盒通过挂进去的 `docker.sock` 在宿主机的 Docker 里启动（所以用 `network_mode: host`）；HTTPS 可以用同一个 compose 里的 Cloudflare Tunnel（证书在 Cloudflare，服务器不开端口），也可以照旧用 Caddy。私有化部署的端到端测试（`test/selfhost-e2e.mjs`）就是跑这个镜像。沙盒镜像按宿主机 Docker 的架构构建（ARM 服务器、Apple 芯片的 Mac 上原生 arm64）：wrangler 固定用 x86，由 `selfhost/docker-platform.sh` 替换；Cloudflare 只发布 x86 的 `sandbox-shim`，arm64 时 `sandbox/Dockerfile` 从同一版本源码编译。云端版仍是 x86。
 
 > **`MASTER_KEY` 必须和数据一起保存。** 服务器上保存的 API Key 是用它加密的，丢了就解不开。
 

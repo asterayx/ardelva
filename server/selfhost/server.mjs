@@ -12,9 +12,10 @@
 //   PORT       对外端口，默认 8787
 //   ENV_FILE   运行时配置文件，默认 DATA_DIR/ardelva.env
 //   SELFHOST_RUNTIME  无沙盒默认 miniflare，可切回 wrangler。容器依赖 Wrangler。
+//   SANDBOX_PLATFORM  沙盒镜像的架构 linux/amd64 或 linux/arm64，默认和宿主机 Docker 一样
 import http from "node:http";
 import net from "node:net";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -51,6 +52,27 @@ let worker = null;
 let stopping = false;
 let restarts = 0;
 
+/// 沙盒镜像的架构：默认跟宿主机 Docker 一样（ARM 服务器、Apple 芯片的 Mac 上是 linux/arm64），SANDBOX_PLATFORM 可以指定。
+/// wrangler 自己固定用 linux/amd64，由 selfhost/docker-platform.sh 替换
+function sandboxPlatform() {
+  if (process.env.SANDBOX_PLATFORM) return process.env.SANDBOX_PLATFORM;
+  const docker = process.env.WRANGLER_DOCKER_BIN || "docker";
+  const r = spawnSync(docker, ["info", "--format", "{{.Architecture}}"], { encoding: "utf8" });
+  const arch = (r.stdout || "").trim();
+  return /^(aarch64|arm64)$/.test(arch) ? "linux/arm64" : "linux/amd64";
+}
+const dockerEnv = {};
+if (containers) {
+  dockerEnv.SANDBOX_PLATFORM = sandboxPlatform();
+  if (!["linux/amd64", "linux/arm64"].includes(dockerEnv.SANDBOX_PLATFORM)) {
+    console.error("SANDBOX_PLATFORM 只能是 linux/amd64 或 linux/arm64");
+    process.exit(1);
+  }
+  dockerEnv.ARDELVA_DOCKER_BIN = process.env.WRANGLER_DOCKER_BIN || "docker";
+  dockerEnv.WRANGLER_DOCKER_BIN = resolve(root, "selfhost/docker-platform.sh");
+  log(`沙盒镜像架构 ${dockerEnv.SANDBOX_PLATFORM}`);
+}
+
 function startWorker() {
   const direct = runtime === "miniflare";
   const bin = direct ? process.execPath : resolve(root, "node_modules/.bin/wrangler");
@@ -64,7 +86,7 @@ function startWorker() {
     "--env-file", ENV_FILE,
     "--show-interactive-dev-session=false", "--live-reload=false", "--log-level", process.env.LOG_LEVEL || "info",
   ], { cwd: root, stdio: ["ignore", "inherit", "inherit"], detached: true, env: {
-    ...process.env, WRANGLER_SEND_METRICS: "false",
+    ...process.env, ...dockerEnv, WRANGLER_SEND_METRICS: "false",
     // wrangler 默认把每个请求的 trace 和日志记到 state/v3/observability 里（本地调试界面用），从不清理：
     // 每个对话轮次约 160 KB，200 人一年能到几百 GB。私有化部署不用这个界面（/cdn-cgi 也不对外），关掉
     X_LOCAL_OBSERVABILITY: process.env.X_LOCAL_OBSERVABILITY ?? "false",

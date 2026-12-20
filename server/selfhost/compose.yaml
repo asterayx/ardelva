@@ -20,6 +20,8 @@ services:
       PUBLIC_URL: ${PUBLIC_URL:-http://localhost:8787}
       HOST: ${HOST:-127.0.0.1}
       PORT: ${PORT:-8787}
+      # 沙盒镜像的架构，默认和宿主机 Docker 一样（ARM 服务器、Apple 芯片的 Mac 上是 linux/arm64）
+      SANDBOX_PLATFORM: ${SANDBOX_PLATFORM:-}
     volumes:
       - ${ARDELVA_DATA:-./data}:/data
       # 去掉这一行就不提供代码沙盒（run_python、附件 OCR），导出 PDF 退回浏览器打印

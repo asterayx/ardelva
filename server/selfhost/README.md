@@ -72,6 +72,7 @@ docker compose logs ardelva | grep 访问令牌   # 第一次启动生成的访�
 
 - **HTTPS**：最省事的是 Cloudflare Tunnel，证书在 Cloudflare，服务器不用开任何端口。在 Cloudflare 控制台（Zero Trust → Networks → Tunnels）新建 Tunnel，公网主机名填你的域名、服务填 `http://localhost:8787`，把令牌填进 `.env` 的 `TUNNEL_TOKEN`，然后 `docker compose --profile tunnel up -d`。不用 Tunnel 时，在宿主机上用 Caddy / Nginx 转发到 `127.0.0.1:8787`（WebSocket 要开）。
 - **代码沙盒**：Ardelva 通过挂进去的 `/var/run/docker.sock` 在宿主机的 Docker 里构建沙盒镜像、启动沙盒容器（第一次要几分钟），停止时一起删掉。不要沙盒就去掉 `compose.yaml` 里挂 docker.sock 的那一行。挂 docker.sock 等同于给容器 root 权限，机器最好只跑 Ardelva。
+- **ARM 服务器和 Apple 芯片的 Mac**：沙盒镜像默认按宿主机 Docker 的架构构建，ARM 上原生运行 arm64，不用模拟（`SANDBOX_PLATFORM` 可以指定 `linux/amd64` 或 `linux/arm64`）。Cloudflare 只发布 x86 的 `sandbox-shim`，arm64 镜像第一次构建时从同一版本的源码编译，要多几分钟。云端版仍然是 x86。`install.sh` 装的也一样。
 - **网络**：用 `network_mode: host`，因为 Ardelva 要从 `127.0.0.1` 连沙盒容器映射出来的端口。默认只监听 `127.0.0.1`。
 - **配置和升级**：应用配置在数据目录的 `ardelva.env`，改完 `docker compose restart ardelva`。升级：更新代码后 `docker compose up -d --build`。备份：停掉后打包整个数据目录（含 `ardelva.env` 里的 `MASTER_KEY`）。
 - **构建镜像**：`docker build -f selfhost/Dockerfile -t ardelva-server .`（在 `server/` 目录，或 `npm run selfhost:image`），可以推到自己的镜像仓库，在别的机器上用 `.env` 的 `ARDELVA_IMAGE` 拉取。

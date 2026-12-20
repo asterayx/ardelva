@@ -3,6 +3,7 @@
 // 调试接口不对外、默认组织（DEFAULT_ORG）、系统日历（CalDAV）读写、重启后数据仍在。
 // 用法（Linux，需要 Docker）：docker build -f selfhost/Dockerfile -t ardelva-server . && node test/selfhost-e2e.mjs
 //   ARDELVA_IMAGE：要测的镜像，默认 ardelva-server
+//   SANDBOX_PLATFORM：沙盒镜像的架构（linux/amd64、linux/arm64），默认和本机 Docker 一样
 //   SANDBOX=off：不挂 docker.sock，跳过沙盒部分，并在 wrangler / miniflare 两种运行方式之间切换重启
 import { makeNoisePNG, makePDF } from "./fixtures.mjs";
 import { startImapServer, makeMail } from "./imap-fake.mjs";
@@ -123,6 +124,7 @@ function startServer(dataDir, runtime = "") {
   const args = ["run", "--rm", "--name", CONTAINER, "--network", "host", "-v", `${dataDir}:/data`,
     "-e", `PORT=${PORT}`, "-e", "X_LOCAL_OBSERVABILITY=false", "-e", `SANDBOX=${withSandbox ? "on" : "off"}`];
   if (runtime) args.push("-e", `SELFHOST_RUNTIME=${runtime}`);
+  if (process.env.SANDBOX_PLATFORM) args.push("-e", `SANDBOX_PLATFORM=${process.env.SANDBOX_PLATFORM}`);
   if (withSandbox) args.push("-v", "/var/run/docker.sock:/var/run/docker.sock");
   // 测试机走 TLS 检查代理时（SSL_CERT_FILE 指向代理的根证书），容器里构建沙盒镜像的 docker 命令行也要用它
   if (process.env.SSL_CERT_FILE) args.push("-v", `${process.env.SSL_CERT_FILE}:/etc/ssl/extra-ca.pem:ro`, "-e", "SSL_CERT_FILE=/etc/ssl/extra-ca.pem", "-e", "NODE_EXTRA_CA_CERTS=/etc/ssl/extra-ca.pem");
