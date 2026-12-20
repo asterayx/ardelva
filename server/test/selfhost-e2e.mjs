@@ -1,19 +1,18 @@
-// 私有化部署的端到端测试：用 selfhost/server.mjs（和客户机器上完全相同的启动方式）运行同一份构建产物，
+// 私有化部署的端到端测试：在私有化部署镜像（selfhost/Dockerfile，客户机器上同一个镜像）里运行同一份构建产物，
 // 验证：令牌登录、对话、run_python 沙盒（本机 Docker）生成 SVG、文件下载、WebSocket、
 // 调试接口不对外、默认组织（DEFAULT_ORG）、系统日历（CalDAV）读写、重启后数据仍在。
-// 用法：npm run build && node selfhost/prepare.mjs && node test/selfhost-e2e.mjs
-//   SANDBOX=off：机器上没有 Docker 时跳过沙盒部分（prepare.mjs 也要用 SANDBOX=off 生成）
+// 用法（Linux，需要 Docker）：docker build -f selfhost/Dockerfile -t ardelva-server . && node test/selfhost-e2e.mjs
+//   ARDELVA_IMAGE：要测的镜像，默认 ardelva-server
+//   SANDBOX=off：不挂 docker.sock，跳过沙盒部分，并在 wrangler / miniflare 两种运行方式之间切换重启
 import { makeNoisePNG, makePDF } from "./fixtures.mjs";
 import { startImapServer, makeMail } from "./imap-fake.mjs";
 import http from "node:http";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 import assert from "node:assert/strict";
 
-const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const LLM_PORT = 18941;
 const PORT = 18810;
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -112,18 +111,29 @@ async function waitRunDone(convId, ms) {
   throw new Error("等待回复超时");
 }
 
+// 服务器跑在私有化部署镜像里（selfhost/Dockerfile），和客户机器上的启动方式相同：
+// 数据目录挂到 /data，沙盒通过挂进去的 docker.sock 在宿主机的 Docker 里另起容器。
+// --network host：workerd 按 127.0.0.1 上映射的端口连沙盒容器，模拟模型、IMAP 也在本机
+const IMAGE = process.env.ARDELVA_IMAGE || "ardelva-server";
+const CONTAINER = "ardelva-selfhost-e2e";
+const docker = (args) => spawnSync("docker", args, { encoding: "utf8" });
 function startServer(dataDir, runtime = "") {
+  docker(["rm", "-f", CONTAINER]);
   let out = "";
-  const p = spawn("node", [join(root, "selfhost/server.mjs")], {
-    env: { ...process.env, SELFHOST_RUNTIME: runtime, X_LOCAL_OBSERVABILITY: "false", DATA_DIR: dataDir, PORT: String(PORT), HOST: "127.0.0.1" }, stdio: ["ignore", "pipe", "pipe"], detached: true,
-  });
+  const args = ["run", "--rm", "--name", CONTAINER, "--network", "host", "-v", `${dataDir}:/data`,
+    "-e", `PORT=${PORT}`, "-e", "X_LOCAL_OBSERVABILITY=false", "-e", `SANDBOX=${withSandbox ? "on" : "off"}`];
+  if (runtime) args.push("-e", `SELFHOST_RUNTIME=${runtime}`);
+  if (withSandbox) args.push("-v", "/var/run/docker.sock:/var/run/docker.sock");
+  // 测试机走 TLS 检查代理时（SSL_CERT_FILE 指向代理的根证书），容器里构建沙盒镜像的 docker 命令行也要用它
+  if (process.env.SSL_CERT_FILE) args.push("-v", `${process.env.SSL_CERT_FILE}:/etc/ssl/extra-ca.pem:ro`, "-e", "SSL_CERT_FILE=/etc/ssl/extra-ca.pem", "-e", "NODE_EXTRA_CA_CERTS=/etc/ssl/extra-ca.pem");
+  const p = spawn("docker", [...args, IMAGE], { stdio: ["ignore", "pipe", "pipe"] });
   p.stdout.on("data", (d) => (out += d));
   p.stderr.on("data", (d) => (out += d));
   return { p, output: () => out };
 }
 const stopServer = async (s) => {
-  try { process.kill(-s.p.pid, "SIGTERM"); } catch { /* 已退出 */ }
-  await new Promise((r) => setTimeout(r, 4000));
+  docker(["stop", "-t", "20", CONTAINER]);
+  await new Promise((r) => (s.p.exitCode === null ? s.p.once("exit", r) : r()));
 };
 async function waitUp(s) {
   for (let i = 0; i < 300; i++) {
@@ -141,6 +151,7 @@ async function main() {
   writeFileSync(join(dataDir, "ardelva.env"),
     `MASTER_KEY=${Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64")}\n` +
     `PUBLIC_URL=https://agent.example.test\nAUTH_TOKENS={"${TOKEN}":"owner"}\nDEFAULT_SEARCH_MCP=off\nALLOW_PRIVATE_HOSTS=127.0.0.1\nDEFAULT_ORG=示例公司\nORG_SINGLE=on\n`);
+  const sessionsBefore = new Set(docker(["ps", "-a", "--filter", "label=dev.workerd.session", "--format", "{{.Label \"dev.workerd.session\"}}"]).stdout.split("\n"));
   let s = startServer(dataDir);
   try {
     await waitUp(s);
@@ -411,6 +422,13 @@ async function main() {
       assert.match(await davAgain.text(), /SUMMARY:私有化日程[\s\S]*TRIGGER:-PT15M/);
       log("restart persistence ok", runtime);
     }
+    if (withSandbox) {
+      // 停服务器时要连带删掉它启动的沙盒容器（Miniflare 按 dev.workerd.session 标记删）
+      await stopServer(s);
+      const left = docker(["ps", "-a", "--filter", "label=dev.workerd.session", "--format", "{{.Label \"dev.workerd.session\"}}"]).stdout.split("\n").filter((x) => x && !sessionsBefore.has(x));
+      assert.deepEqual(left, [], "停止后不能留下沙盒容器");
+      log("sandbox containers removed on stop");
+    }
     log("ALL PASSED");
   } catch (e) {
     console.error(s.output().slice(-4000));
@@ -418,6 +436,8 @@ async function main() {
   } finally {
     await stopServer(s);
     llm.close();
+    // 容器里以 root 写的文件，用同一个镜像删掉
+    docker(["run", "--rm", "-v", `${dataDir}:/data`, "--entrypoint", "sh", IMAGE, "-c", "rm -rf /data/* /data/.[!.]*"]);
     rmSync(dataDir, { recursive: true, force: true });
   }
 }

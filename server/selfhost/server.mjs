@@ -15,7 +15,7 @@
 import http from "node:http";
 import net from "node:net";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -154,11 +154,36 @@ server.on("upgrade", (req, socket, head) => {
 server.listen(PORT, HOST, () => log(`对外地址 http://${HOST}:${PORT}，数据目录 ${DATA_DIR}`));
 startWorker();
 
+/// Miniflare 停止时另起一个脱离的 node 进程，按 dev.workerd.session 标记删掉这次启动的沙盒容器。
+/// 启动器先退出的话，容器（或 systemd 的 KillMode=mixed）会把这个进程一起杀掉，沙盒容器就一直留在 Docker 里
+function sandboxCleanupRunning() {
+  try {
+    return readdirSync("/proc").some((pid) => {
+      if (!/^\d+$/.test(pid)) return false;
+      try { return readFileSync(`/proc/${pid}/cmdline`, "utf8").includes("dev.workerd.session"); } catch { return false; }
+    });
+  } catch {
+    return false; // 不是 Linux：没有 /proc，不等
+  }
+}
+
+let exiting = false;
+async function exitAfterWorker() {
+  if (exiting) return;
+  exiting = true;
+  const deadline = Date.now() + 15000;
+  await new Promise((r) => setTimeout(r, 300)); // 清理进程在 wrangler 退出前后才起来
+  while (sandboxCleanupRunning() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 200));
+  process.exit(0);
+}
+
 for (const sig of ["SIGINT", "SIGTERM"]) {
   process.on(sig, () => {
     log("正在停止");
-    stopWorker();
     server.close();
-    setTimeout(() => process.exit(0), 3000).unref();
+    if (!worker) process.exit(0);
+    worker.once("exit", exitAfterWorker);
+    stopWorker();
+    setTimeout(() => process.exit(0), 20000);
   });
 }

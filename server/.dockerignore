@@ -1,0 +1,8 @@
+node_modules
+dist
+.wrangler
+.dev.vars
+data
+sandbox/print-web
+selfhost/.env
+selfhost/data

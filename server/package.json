@@ -27,6 +27,7 @@
     "test:deployment": "node --test test/deployment-check.mjs test/domains.mjs",
     "selfhost:prepare": "node selfhost/prepare.mjs",
     "selfhost:start": "node selfhost/server.mjs",
+    "selfhost:image": "docker build -f selfhost/Dockerfile -t ardelva-server .",
     "test:upgrade": "node test/upgrade.mjs",
     "test:selfhost": "node test/selfhost-e2e.mjs",
     "embed:build": "vite build -c vite.embed.config.ts",

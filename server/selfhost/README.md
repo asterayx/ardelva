@@ -59,6 +59,24 @@ sudo bash /opt/ardelva-source/selfhost/install.sh --domain agent.example.com
 
 其他选项：`--no-caddy`（已经有 Nginx 等反向代理，把它转发到 `127.0.0.1:8787` 即可，WebSocket 要开）、`--no-sandbox`（不装 Docker，不提供代码沙盒；笔记导出 PDF 退回浏览器打印）、`--data`、`--port`。
 
+## 用 Docker 部署
+
+不想在系统上装 Node.js、systemd 服务时，用镜像部署：任何装了 Docker 的 Linux 都可以（Mac 上用 Colima 或打开了主机网络的 Docker Desktop，适合试用和测试）。镜像里是同一份构建产物和同一个启动器（`selfhost/server.mjs`），数据目录的结构和 `install.sh` 装的一样，可以互相迁移。
+
+```bash
+cd server/selfhost
+cp compose.env.example .env          # 填 PUBLIC_URL；数据默认放在 ./data
+docker compose up -d --build
+docker compose logs ardelva | grep 访问令牌   # 第一次启动生成的访问令牌，只显示这一次
+```
+
+- **HTTPS**：最省事的是 Cloudflare Tunnel，证书在 Cloudflare，服务器不用开任何端口。在 Cloudflare 控制台（Zero Trust → Networks → Tunnels）新建 Tunnel，公网主机名填你的域名、服务填 `http://localhost:8787`，把令牌填进 `.env` 的 `TUNNEL_TOKEN`，然后 `docker compose --profile tunnel up -d`。不用 Tunnel 时，在宿主机上用 Caddy / Nginx 转发到 `127.0.0.1:8787`（WebSocket 要开）。
+- **代码沙盒**：Ardelva 通过挂进去的 `/var/run/docker.sock` 在宿主机的 Docker 里构建沙盒镜像、启动沙盒容器（第一次要几分钟），停止时一起删掉。不要沙盒就去掉 `compose.yaml` 里挂 docker.sock 的那一行。挂 docker.sock 等同于给容器 root 权限，机器最好只跑 Ardelva。
+- **网络**：用 `network_mode: host`，因为 Ardelva 要从 `127.0.0.1` 连沙盒容器映射出来的端口。默认只监听 `127.0.0.1`。
+- **配置和升级**：应用配置在数据目录的 `ardelva.env`，改完 `docker compose restart ardelva`。升级：更新代码后 `docker compose up -d --build`。备份：停掉后打包整个数据目录（含 `ardelva.env` 里的 `MASTER_KEY`）。
+- **构建镜像**：`docker build -f selfhost/Dockerfile -t ardelva-server .`（在 `server/` 目录，或 `npm run selfhost:image`），可以推到自己的镜像仓库，在别的机器上用 `.env` 的 `ARDELVA_IMAGE` 拉取。
+- **测试**：`npm run selfhost:image && npm run test:selfhost` 用这个镜像跑私有化部署的端到端测试（Linux，需要 Docker）。
+
 ## 登录方式
 
 编辑 `/var/lib/ardelva/ardelva.env`，然后 `systemctl restart ardelva`：
