@@ -40,6 +40,10 @@ final class SharedLogicTests: XCTestCase {
 
     // 要存进笔记库的：只给出分享时登录的那个账号的，取的时候不删（存好一项才删那一项）
     func testInboxNotesStayUntilRemoved() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("inbox-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        Inbox.directoryOverride = tmp
+        defer { Inbox.directoryOverride = nil; try? FileManager.default.removeItem(at: tmp) }
         let mine = InboxItem(prompt: "", notes: [InboxNote(title: "甲", text: "a")], account: "s|u1")
         let other = InboxItem(prompt: "", notes: [InboxNote(title: "乙", text: "b")], account: "s|u2")
         let unowned = InboxItem(prompt: "", notes: [InboxNote(title: "丙", text: "c")])

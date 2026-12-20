@@ -20,7 +20,9 @@ struct InboxNote: Codable {
 }
 
 enum Inbox {
-    static var dir: URL { AppGroup.directory("inbox") }
+    /// 测试用：指向临时目录，不碰本机真实的 App Group 容器（里面是用户分享过来的内容）
+    nonisolated(unsafe) static var directoryOverride: URL?
+    static var dir: URL { directoryOverride ?? AppGroup.directory("inbox") }
 
     static func put(_ item: InboxItem) throws {
         let data = try JSONEncoder().encode(item)
