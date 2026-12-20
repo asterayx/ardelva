@@ -869,6 +869,7 @@
 "换一种语言" = "Change language";
 "换了声音输出设备后录不了电脑的声音：%@" = "Can't record your computer's audio after the output device changed: %@";
 "换了账号，但没能把上一个账号的笔记移开：%@" = "You switched accounts, but the previous account's notes couldn't be moved: %@";
+"换了账号：上一个账号的笔记已移到「%@」文件夹，点这里在访达中打开" = "You switched accounts. The previous account's notes were moved to the \"%@\" folder. Click here to open it in Finder";
 "换了账号：上一个账号的笔记已移到「文件」App 里的「%@」" = "You switched accounts. The previous account's notes were moved to \"%@\" in the Files app";
 "授权在浏览器里完成，完成后回到 App。" = "Authorization happens in the browser. Come back to the app when done.";
 "授权码" = "Authorization code";

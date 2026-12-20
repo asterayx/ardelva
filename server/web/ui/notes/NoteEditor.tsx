@@ -12,7 +12,7 @@ import { htmlToMarkdown } from "./pasteHtml";
 import { autocompletion, closeBrackets, type CompletionContext, type CompletionResult } from "@codemirror/autocomplete";
 import { search, searchKeymap } from "@codemirror/search";
 import { tags as t } from "@lezer/highlight";
-import { takePendingCursor, takePendingLine, takePendingSub } from "./Templates";
+import { takeDiscardIfEmpty, takePendingCursor, takePendingLine, takePendingSub } from "./Templates";
 import { splitFrontmatterBlock } from "../../../src/notes/properties";
 import { livePreview, refreshPreview } from "./livePreview";
 import { headingSpec, linkSpec, toggleMarkSpec } from "./format";
@@ -147,6 +147,9 @@ export type NoteSource = Pick<typeof NotesAPI, "read"|"save"> & {
   blocked?():boolean;
   allowChange?(before:string,after:string):boolean;
 };
+
+/// 每篇笔记当前打开着几个编辑器（新建的空灵感离开时才删）
+const openEditors = new Map<string, number>();
 
 export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpen, onState, handle, onUpload, onOutline, jump, onTag, onAI, readOnly, selectionToolbar, onTemplate }: {
   source?: NoteSource;
@@ -298,6 +301,7 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
   useEffect(() => {
     let disposed = false;
     setLoadError(null);
+    openEditors.set(note.id, (openEditors.get(note.id) ?? 0) + 1);
     data().read(note.id).then(({ note: n, content }) => {
       if (disposed || !host.current) return;
       saved.current = content ?? "";
@@ -659,6 +663,7 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
     const offPrefs = onPrefsChange(() => viewRef.current?.dispatch({ effects: refreshPreview.of(null) }));
     return () => {
       disposed = true;
+      openEditors.set(note.id, (openEditors.get(note.id) ?? 1) - 1);
       window.removeEventListener("online", online);
       offPrefs();
       window.removeEventListener("beforeunload", flush);
@@ -672,11 +677,19 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
       // 切换笔记时把没保存的修改发出去：等正在进行的保存结束（它返回的合并结果会套到 detached 上），用它返回的版本号
       detached.current = v.state.doc.toString();
       const leaving = remember(detached.current);
+      const discard = takeDiscardIfEmpty(note.id, pathOf()) && !current.current;
       v.destroy();
       void (async () => {
         if (saving.current) await saving.current.catch(() => undefined);
         const content = detached.current;
         detached.current = null;
+        // 换了排版、编辑器重建时同一篇马上又打开了：不算离开
+        if (discard) await new Promise(r => setTimeout(r, 0));
+        if (discard && content !== null && content.trim() === "" && !openEditors.get(note.id)) {
+          draft.write(undefined);
+          try { await NotesAPI.remove({ id: note.id }, rev.current || undefined); } catch { /* 删不掉就留着这篇空笔记 */ }
+          return;
+        }
         if (content === null || !leaving || !draft.currentAccount() || current.current?.blocked?.()) return;
         if (draft.enabled && draft.read() !== leaving) return;
         const snapshot = remember(content);

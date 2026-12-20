@@ -302,6 +302,7 @@
 "也从服务器删除" = "Delete from server too";
 "笔记（上一个账号 %@）" = "Notes (previous account %@)";
 "换了账号：上一个账号的笔记已移到「文件」App 里的「%@」" = "You switched accounts. The previous account's notes were moved to \"%@\" in the Files app";
+"换了账号：上一个账号的笔记已移到「%@」文件夹，点这里在访达中打开" = "You switched accounts. The previous account's notes were moved to the \"%@\" folder. Click here to open it in Finder";
 "换了账号，但没能把上一个账号的笔记移开：%@" = "You switched accounts, but the previous account's notes couldn't be moved: %@";
 
 // 知识库：文档、表格、模板、技能

@@ -131,6 +131,8 @@ final class NotesStore {
     private var pendingCount: Int { pendingChanges.count }
     private(set) var syncFailure: String?
     var syncError: String?
+    /// 不是出错、只是告诉用户一声（例如换了账号，上一个账号的笔记挪到了哪里）；folder：点一下在「文件」/访达里打开
+    var syncInfo: (text: String, folder: URL?)?
     /// 上次同步冲突时另存的副本（提示可以点开它，对照后合并、删除）
     var syncConflictPath: String?
     /// 本机一下子少了很多文件（文件夹被清空、被别的 App 移走等）：先不在服务器上删除，等用户确认
@@ -608,6 +610,8 @@ final class NotesStore {
 
     /// 新建笔记后光标放到哪里（按路径，打开时取走）
     @ObservationIgnored var pendingCursor: [String: Int] = [:]
+    /// 点「灵感」新建的笔记：第一次离开时还是空的就删掉，不留一堆只有时间的空笔记（和网页一样）
+    @ObservationIgnored var discardIfEmpty: Set<String> = []
     /// 这几篇打开时是阅读状态：刚从外面导入的文件，和这次打开 App 期间切到阅读的（页面重建后接着是阅读，见 NoteDetailView）
     @ObservationIgnored var pendingReading: Set<String> = []
     /// 打开后滚到哪里（UTF-16 偏移；从待办列表打开时用）
@@ -854,7 +858,15 @@ final class NotesStore {
         let folder = lang.localName(.inspiration, exists: exists)
         let path = try create(in: folder, title: NoteLang.inspirationTitle())
         pendingCursor[path] = 0
+        discardIfEmpty.insert(path)
         return path
+    }
+
+    /// 离开一篇笔记时调用：是刚点「灵感」建的、而且还是空的，就删掉
+    func leave(_ path: String) {
+        guard discardIfEmpty.remove(path) != nil, exists(path),
+              read(path).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        try? delete(path)
     }
 
     /// 在 folder 下新建笔记，名字重复时加 2、3…，返回路径
@@ -1189,6 +1201,7 @@ final class NotesStore {
                 excerptPending.removeAll()
                 pendingJump.removeAll()
                 pendingCursor.removeAll()
+                discardIfEmpty.removeAll()
                 pendingOffset.removeAll()
                 serverRecent = []
                 recentVersion += 1
@@ -1373,7 +1386,11 @@ final class NotesStore {
             n += 1
         }
         if try NoteSync.prepareFolder(root, backup: dest) {
-            syncError = String(localized: "换了账号：上一个账号的笔记已移到「文件」App 里的「\(dest.lastPathComponent)」")
+            #if targetEnvironment(macCatalyst)
+            syncInfo = (String(localized: "换了账号：上一个账号的笔记已移到「\(dest.lastPathComponent)」文件夹，点这里在访达中打开"), dest)
+            #else
+            syncInfo = (String(localized: "换了账号：上一个账号的笔记已移到「文件」App 里的「\(dest.lastPathComponent)」"), nil)
+            #endif
         }
         reload()
     }

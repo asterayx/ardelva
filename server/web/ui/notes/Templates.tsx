@@ -107,6 +107,15 @@ export function takePendingSub(id: string): string | undefined {
   pendingSub.delete(id);
   return v;
 }
+/// 点「灵感」新建的笔记：第一次离开时还是空的就删掉，不留一堆只有时间的空笔记
+/// 改了名字就算用户要留着这篇
+const discardIfEmpty = new Map<string, string>();
+export const setDiscardIfEmpty = (id: string, path: string) => discardIfEmpty.set(id, path);
+export function takeDiscardIfEmpty(id: string, path: string): boolean {
+  const created = discardIfEmpty.get(id);
+  discardIfEmpty.delete(id);
+  return created === path;
+}
 export function takePendingCursor(id: string): number | undefined {
   const v = pendingCursor.get(id);
   pendingCursor.delete(id);

@@ -933,7 +933,8 @@ private struct SidebarAccountBar: View {
     private func load() async {
         guard let api = cloud.api,
               let me = try? await api.request("GET", "/me", as: CloudMe.self, timeout: 15) else { return }
-        name = me.name ?? me.email ?? ""
+        // 和网页一样：名字、邮箱、账号 ID 依次取第一个有的（令牌登录的账号没有名字和邮箱）
+        name = [me.name, me.email, me.userId].compactMap { $0?.isEmpty == false ? $0 : nil }.first ?? ""
         email = me.email ?? ""
     }
 }

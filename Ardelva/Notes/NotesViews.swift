@@ -494,6 +494,20 @@ struct NotesFolderView: View {
                     .accessibilityLabel("关闭提示")
             }
         }
+        if folder.isEmpty, let info = notes.syncInfo {
+            HStack(alignment: .top, spacing: 8) {
+                Button {
+                    if let f = info.folder { UIApplication.shared.open(f) }
+                } label: {
+                    Label(info.text, systemImage: "info.circle").appFont(.footnote).foregroundStyle(Theme.secondaryInk)
+                }
+                .buttonStyle(.plain)
+                Spacer(minLength: 0)
+                Button { notes.syncInfo = nil } label: { Image(systemName: "xmark").appFont(.footnote).foregroundStyle(Theme.tertiaryInk) }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("关闭提示")
+            }
+        }
         recordingBanner
     }
 
@@ -727,7 +741,10 @@ struct NotesFolderView: View {
                             .appFont(.caption).foregroundStyle(Theme.tertiaryInk)
                             .fixedSize().layoutPriority(1)
                     }
-                    if let ex = notes.excerpt(it), !ex.isEmpty {
+                    // 模板的正文是 {{yesterday}}、{{cursor}} 这些变量：不当摘要显示，标明是模板
+                    if case let tf = NotePaths.key(NoteTemplates.settings(store.settings).templateFolder), !tf.isEmpty, NotePaths.key(it.path).hasPrefix(tf + "/") {
+                        Text("模板").appFont(.subheadline).foregroundStyle(Theme.secondaryInk).lineLimit(1)
+                    } else if let ex = notes.excerpt(it), !ex.isEmpty {
                         Text(ex).appFont(.subheadline).foregroundStyle(Theme.secondaryInk).lineLimit(1)
                     }
                 }
@@ -1558,6 +1575,7 @@ struct NoteDetailView: View {
             stopInspirationJob()
             save()
             if !detached && notes.visiblePath == path { notes.visiblePath = nil }
+            if !detached { notes.leave(path) }
         }
     }
 
@@ -1664,6 +1682,7 @@ struct NoteDetailView: View {
         guard p != path else { return }
         save()
         saveTask?.cancel()
+        if !detached { notes.leave(path) }
         let fresh = notes.read(p)
         var t = Transaction(); t.disablesAnimations = true
         withTransaction(t) {
