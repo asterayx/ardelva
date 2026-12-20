@@ -12,7 +12,10 @@
 | 0.2 | Swift 收件箱测试写进真实 App Group 目录 | `testInboxNotesStayUntilRemoved` 改成写临时目录（`Inbox.directoryOverride`）；容器里没有 Swift，等 CI 或 Mac 上验证 | 完成 efa74db |
 | 0.3 | `PublicDemo.tsx` 可能是死代码 | 确认是旧访客演示页，整套只互相引用、没有入口：删 `PublicDemo.tsx`、`demo.css`、`src/org/visitors.ts`、`src/org/showcase.ts` 和 `visitors.test.ts` | 完成 |
 | 0.4 | 合入最新 `demo` | 合入 #234（沙盒读大文件卡死），没有冲突；单元测试 1297 项通过，构建产物没变 | 完成 75db7b2 |
-| 0.5 | W8：种子数据补带个人信息的对话 | 让记忆提取有东西可评；评一遍记忆功能 | |
+| 0.5 | W8：种子数据补带个人信息的对话 | `test/memory-probe.mjs`：记住 9/9、用上 9/9、闲聊没记。新问题 M1（重复记忆）、M2（起草邮件 66 秒）、M3（繁体和英文混入），记在走查记录 | 完成 |
+| 0.7 | M1：自动提取的记忆没有去重 | 同一件事记了两条，查提取后的合并逻辑 | |
+| 0.8 | M2：简单任务调用太多工具 | 起草邮件调用 8 次工具、66 秒，查提示词和工具选择 | |
+| 0.9 | CI：web 检查在 4122029 后失败 | 320 宽下笔记标题被顶栏按钮挤掉，cd50379 已修，等 CI 复核 | |
 | 0.6 | 部署到 home.ardelva.com | 0.1–0.5 和 a43cb9a 一起，切换前给你看 diff | |
 
 ## 第 1 阶段：App（iOS / Mac，需要 Mac）
