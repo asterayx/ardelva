@@ -537,3 +537,36 @@
 "本机日程与跟进提醒" = "Local event and follow-up reminders";
 "通知未授权，打开设置" = "Notifications disabled. Open Settings";
 "日程或待办提醒" = "Calendar or task reminder";
+
+// 工具调用的显示名（ToolPresentation.swift，和网页 server/web/i18n/en/chat.ts 等一致）
+"查看文件夹" = "View folder";
+"修改笔记" = "Edit note";
+"移动" = "Move";
+"追加到已有笔记" = "Append to existing note";
+"重命名或移动" = "Rename or move";
+"删除笔记" = "Delete note";
+"查看表格" = "Read tables";
+"查询表格" = "Query table";
+"新建表格" = "New table";
+"修改表格结构" = "Change table columns";
+"写入表格" = "Add to table";
+"修改表格" = "Update table";
+"删除表格行" = "Delete table rows";
+"导出表格" = "Export table";
+"导入表格" = "Import table";
+"生成图表" = "Create chart";
+"查看忙闲" = "Check availability";
+"查找空档" = "Find open slots";
+"编辑日程" = "Edit event";
+"删除日程" = "Delete event";
+"查看页面" = "View pages";
+"记到随手记" = "Add a quick note";
+"写入今日手帐" = "Add to today's journal";
+"查看待办" = "View tasks";
+"更新待办" = "Update task";
+"搜索邮件" = "Search mail";
+"读取邮件" = "Read email";
+"查看邮件活动数据" = "View campaign stats";
+"搜索潜在客户" = "Search prospects";
+"补全客户资料" = "Enrich contact";
+"加载技能" = "Load skill";

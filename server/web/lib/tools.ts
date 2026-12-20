@@ -19,7 +19,13 @@ const titles: Record<string, string> = {
   folder_note_create: "新建笔记", folder_note_append: "追加到已有笔记",
   note_create: "新建笔记", note_append: "追加到已有笔记", note_read: "读取笔记", note_edit: "修改笔记", note_move: "重命名或移动", note_delete: "删除笔记",
   table_list: "查看表格", table_query: "查询表格", table_create: "新建表格", table_alter: "修改表格结构", table_insert: "写入表格",
-  table_update: "修改表格", table_delete_rows: "删除表格行", table_export: "导出表格", table_import: "导入表格",
+  table_update: "修改表格", table_delete_rows: "删除表格行", table_export: "导出表格", table_import: "导入表格", table_chart: "生成图表",
+  calendar_agenda: "查看日程", calendar_free_busy: "查看忙闲", calendar_find_slots: "查找空档",
+  calendar_add_event: "添加日程", calendar_update_event: "编辑日程", calendar_delete_event: "删除日程",
+  note_search: "搜索笔记", note_list: "查看文件夹", note_pages: "查看页面", note_jot: "记到随手记",
+  note_daily_append: "写入今日手帐", note_tasks: "查看待办", note_task_update: "更新待办",
+  mail_search: "搜索邮件", mail_read: "读取邮件", mail_campaign_stats: "查看邮件活动数据",
+  apollo_people_search: "搜索潜在客户", apollo_enrich_person: "补全客户资料", skill_load: "加载技能",
 };
 
 export function toolTitle(name: string): string {

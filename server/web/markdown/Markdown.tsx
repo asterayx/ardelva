@@ -3,6 +3,8 @@ import { createContext, isValidElement, memo, useContext, useEffect, useMemo, us
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
+// 中文里 **加粗** 紧挨着引号、括号等标点时也能识别（CommonMark 原规则会把星号原样显示）
+import remarkCjkFriendly from "remark-cjk-friendly";
 import { useCopyFeedback } from "../lib/useCopyFeedback";
 import { Check, Copy, Maximize2, NotebookPen, WrapText } from "lucide-react";
 import { HtmlFrame, HtmlViewer, SvgImage, looksLikeHtml, looksLikeSvg, svgPage } from "../ui/HtmlPreview";
@@ -61,7 +63,7 @@ export const Markdown = memo(function Markdown({ text, className }: { text: stri
   );
 });
 
-const REMARK = [remarkGfm, [remarkMath, { singleDollarTextMath: true }], remarkWikiLinks] as NonNullable<Parameters<typeof ReactMarkdown>[0]["remarkPlugins"]>;
+const REMARK = [remarkGfm, remarkCjkFriendly, [remarkMath, { singleDollarTextMath: true }], remarkWikiLinks] as NonNullable<Parameters<typeof ReactMarkdown>[0]["remarkPlugins"]>;
 const REHYPE_PLAIN = [rehypeListNumbers, rehypeTableCells] as NonNullable<Parameters<typeof ReactMarkdown>[0]["rehypePlugins"]>;
 
 const Block = memo(function Block({ text, math }: { text: string; math: RehypePlugin | null }) {

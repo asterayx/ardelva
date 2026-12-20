@@ -301,6 +301,9 @@
 "修改失败：%@" = "Couldn't update: %@";
 "修改定时任务" = "Edit scheduled task";
 "修改建议" = "Edit suggestion";
+"修改笔记" = "Edit note";
+"修改表格" = "Update table";
+"修改表格结构" = "Change table columns";
 "修改记录" = "Change history";
 "修改：%@\n→ %@" = "Change: %1$@\n→ %2$@";
 "偏好" = "Preferences";
@@ -356,9 +359,11 @@
 "内置工具的开关、自定义工具和 MCP 服务器。" = "Built-in tool switches, custom tools and MCP servers.";
 "内置技能" = "Built-in skills";
 "再点一次切换日、周、月视图" = "Tap again to switch between day, week and month";
+"写入今日手帐" = "Add to today's journal";
 "写入剪贴板" = "Copy to clipboard";
 "写入方式" = "How to write";
 "写入时会在后面注明日期和来源对话。" = "The date and source chat are noted after the text when it's written.";
+"写入表格" = "Add to table";
 "写到%@" = "Write to %@";
 "写到这里" = "Write here";
 "写成博客" = "Write a blog post";
@@ -403,7 +408,10 @@
 "删除定时任务" = "Delete scheduled task";
 "删除恢复稿" = "Delete copy";
 "删除技能「%@」？" = "Delete skill \"%@\"?";
+"删除日程" = "Delete event";
 "删除模板「%@」？" = "Delete the template \"%@\"?";
+"删除笔记" = "Delete note";
+"删除表格行" = "Delete table rows";
 "删除记忆" = "Delete memory";
 "删除这一次和以后所有" = "Delete this and all future events";
 "删除这个对话" = "Delete this chat";
@@ -433,6 +441,7 @@
 "加入会议" = "Join meeting";
 "加载失败：%@" = "Couldn't load: %@";
 "加载对话失败：%@" = "Couldn't load chat: %@";
+"加载技能" = "Load skill";
 "加载详情失败：%@" = "Couldn't load details: %@";
 "助理" = "Assistant";
 "助理 · %@" = "Assistant · %@";
@@ -642,6 +651,7 @@
 "导入了 %lld 篇笔记、%lld 个文件" = "Imported %lld notes and %lld files";
 "导入了 %lld 篇笔记、%lld 个文件，跳过 %lld 个" = "Imported %lld notes and %lld files, skipped %lld";
 "导入文档…" = "Import documents…";
+"导入表格" = "Import table";
 "导入转写文件…" = "Import transcript file…";
 "导入音频" = "Import audio";
 "导入音频…" = "Import audio…";
@@ -656,6 +666,7 @@
 "导出失败：%@" = "Export failed: %@";
 "导出完成前不能编辑这篇笔记" = "You can't edit this note until the export finishes";
 "导出日期" = "Export date";
+"导出表格" = "Export table";
 "将本机文档、附件和表格与当前账号合并？共用账号请勿继续。" = "Merge this device’s documents, attachments and tables with the current account? Do not continue on a shared account.";
 "小节已不在" = "Section gone";
 "少思考，回答最快" = "Minimal thinking, fastest answers";
@@ -884,7 +895,9 @@
 "搜索" = "Search";
 "搜索和管理记忆，检索以前的对话和文档" = "Search and manage memory, search past chats and documents";
 "搜索地点" = "Search places";
+"搜索潜在客户" = "Search prospects";
 "搜索笔记" = "Search notes";
+"搜索邮件" = "Search mail";
 "摘要" = "Summary";
 "撤销" = "Undo";
 "撤销这一批" = "Undo this batch";
@@ -954,6 +967,7 @@
 "新建模板" = "New template";
 "新建灵感" = "New inspiration";
 "新建笔记" = "New note";
+"新建表格" = "New table";
 "新建页面" = "New page";
 "新建页面…" = "New page…";
 "新建页面时按类型选一个模板，内容照着它生成。模板就是知识库「%@」文件夹里的笔记：属性 type 是页面类型，「文件夹」是这类页面默认放在哪；正文可以用 {{title}}、{{date}}、{{cursor}} 等变量。模板不会出现在「文档」里。" = "When you create a page you pick a template by type, and the page starts from it. Templates are notes in the \"%@\" folder of your knowledge base: the type property is the page type, and \"folder\" is where pages of that type go by default; the body can use variables such as {{title}}, {{date}} and {{cursor}}. Templates don't show up under Documents.";
@@ -1019,6 +1033,7 @@
 "更改地址会清除旧密钥。如需继续使用，请重新填写。" = "Changing the address removes the old key. Re-enter it to keep using it.";
 "更新" = "Updated";
 "更新中" = "Updating";
+"更新待办" = "Update task";
 "更新记忆" = "Update memory";
 "更早" = "Earlier";
 "替换原文" = "Replace original";
@@ -1096,16 +1111,24 @@
 "查找企业资料" = "Search enterprise library";
 "查找地址" = "Look up address";
 "查找或新建笔记…" = "Find or create a note…";
+"查找空档" = "Find open slots";
 "查找记忆" = "Search memory";
 "查看定时任务" = "View scheduled tasks";
+"查看待办" = "View tasks";
+"查看忙闲" = "Check availability";
 "查看提醒事项" = "View reminders";
+"查看文件夹" = "View folder";
 "查看日程" = "View events";
 "查看时间" = "Check the time";
 "查看更早的消息" = "Show earlier messages";
 "查看系统日历里的日程" = "View events in your system calendars";
 "查看结果" = "View result";
+"查看表格" = "Read tables";
 "查看这一天" = "View this day";
+"查看邮件活动数据" = "View campaign stats";
+"查看页面" = "View pages";
 "查询、创建、完成提醒事项" = "Look up, create and complete reminders";
+"查询表格" = "Query table";
 "标签" = "Tags";
 "标题" = "Title";
 "标题 · 日期" = "Title · date";
@@ -1299,6 +1322,7 @@
 "独立索引的搜索引擎，有免费额度。" = "Search engine with its own index and a free tier.";
 "现场" = "Room";
 "生成 Word、Excel、PPT、PDF 等文件" = "Create Word, Excel, PowerPoint, PDF and other files";
+"生成图表" = "Create chart";
 "生成文件" = "Create files";
 "生成译文" = "Create translation";
 "生成语音热词失败：%@" = "Couldn't generate speech keywords: %@";
@@ -1360,6 +1384,7 @@
 "示例" = "Example";
 "私有化部署：用访问令牌登录" = "Self-hosted: sign in with an access token";
 "秒" = "Seconds";
+"移动" = "Move";
 "移动到" = "Move to";
 "移除" = "Remove";
 "移除 %@" = "Remove %@";
@@ -1422,6 +1447,7 @@
 "编辑" = "Edit";
 "编辑 YAML 原文" = "Edit raw YAML";
 "编辑定时任务" = "Edit scheduled task";
+"编辑日程" = "Edit event";
 "编辑表格" = "Edit table";
 "编辑表格的 Markdown 原文" = "Edit the table's Markdown source";
 "编辑记忆" = "Edit memory";
@@ -1473,6 +1499,7 @@
 "获取当前日期、时间和时区" = "Get the current date, time and time zone";
 "补充说明" = "Additional instructions";
 "补充说明，助理下一步会看到" = "Add details; the assistant sees them at its next step";
+"补全客户资料" = "Enrich contact";
 "补回默认模板" = "Restore default templates";
 "补进原来的待办" = "Added to existing task";
 "表头" = "Header";
@@ -1503,6 +1530,7 @@
 "让助理按时自动做事，例如每天早上汇总新闻。" = "Have the assistant do things on a schedule, like summarizing the news every morning.";
 "让助理添加行" = "Add rows with the assistant";
 "记住" = "Remember";
+"记到随手记" = "Add a quick note";
 "记忆" = "Memory";
 "记忆 · %@" = "Memory · %@";
 "记忆 · %@ · 核心" = "Memory · %@ · core";
@@ -1576,6 +1604,7 @@
 "读取系统声音的格式" = "Reading the system audio format";
 "读取网页" = "Read web pages";
 "读取输出设备" = "Reading the output device";
+"读取邮件" = "Read email";
 "读取附件" = "Read attachments";
 "调整「%@」" = "adjusted \"%@\"";
 "调用任意 HTTP API（非 GET 请求需确认）" = "Call any HTTP API (non-GET requests need approval)";
@@ -1684,6 +1713,7 @@
 "连接远程 MCP 服务器（Streamable HTTP），它提供的工具会自动加入助理。" = "Connect remote MCP servers (Streamable HTTP); their tools are added to the assistant automatically.";
 "追加到「%@」" = "Add to “%@”";
 "追加到已有" = "Append to existing";
+"追加到已有笔记" = "Append to existing note";
 "追加到这一节" = "Append to this section";
 "追加到页面末尾" = "Add to the end of the page";
 "退出" = "Quit";
@@ -1714,6 +1744,7 @@
 "配置已同步" = "Settings synced";
 "里面的内容会被彻底删除，找不回来。" = "Everything in it will be permanently deleted and can't be recovered.";
 "重命名" = "Rename";
+"重命名或移动" = "Rename or move";
 "重复" = "Repeat";
 "重建向量索引" = "Rebuild vector index";
 "重建工作知识" = "Rebuild work knowledge";
