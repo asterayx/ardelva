@@ -26,6 +26,7 @@ case "${1:-}" in
     npm run build
     npm run check:cloud
     SANDBOX=off npm run selfhost:prepare
+    node test/selfhost-origin.mjs
     npm run test:deployment
     TEAM_HOST=selfhost npm run test:company
     npm run embed:build

@@ -133,12 +133,17 @@ function blocked(path, req) {
   return p === "/cdn-cgi" || p.startsWith("/cdn-cgi/") || /(^|\/)\.\.?(\/|$)/.test(p);
 }
 
+/// 转给 Worker 时 Host 换成内部地址。wrangler 的开发代理会把请求头里所有带本次 Host 的地址
+/// 改写成 Worker 的内部地址（http://），浏览器的 Origin: https://<域名> 就成了 http://<域名>，
+/// 和 PUBLIC_URL 对不上，写操作和 WebSocket 都被同源检查拒绝。对外地址只看 PUBLIC_URL（checkEnv 要求必填）。
+const INTERNAL_HOST = `127.0.0.1:${INTERNAL_PORT}`;
+
 const server = http.createServer((req, res) => {
   const path = normalize(req.url);
   if (path === null || blocked(path, req)) { res.writeHead(404).end("Not found"); return; }
   const up = http.request({
     host: "127.0.0.1", port: INTERNAL_PORT, method: req.method, path,
-    headers: { ...req.headers, "x-forwarded-for": req.socket.remoteAddress ?? "" },
+    headers: { ...req.headers, host: INTERNAL_HOST, "x-forwarded-for": req.socket.remoteAddress ?? "" },
   }, (r) => {
     res.writeHead(r.statusCode ?? 502, r.headers);
     r.pipe(res);
@@ -160,7 +165,10 @@ server.on("upgrade", (req, socket, head) => {
   if (path === null || blocked(path, req)) { socket.end("HTTP/1.1 404 Not Found\r\n\r\n"); return; }
   const up = net.connect(INTERNAL_PORT, "127.0.0.1", () => {
     const lines = [`${req.method} ${path} HTTP/1.1`];
-    for (let i = 0; i < req.rawHeaders.length; i += 2) lines.push(`${req.rawHeaders[i]}: ${req.rawHeaders[i + 1]}`);
+    lines.push(`Host: ${INTERNAL_HOST}`);
+    for (let i = 0; i < req.rawHeaders.length; i += 2) {
+      if (req.rawHeaders[i].toLowerCase() !== "host") lines.push(`${req.rawHeaders[i]}: ${req.rawHeaders[i + 1]}`);
+    }
     up.write(lines.join("\r\n") + "\r\n\r\n");
     if (head?.length) up.write(head);
     up.pipe(socket);
