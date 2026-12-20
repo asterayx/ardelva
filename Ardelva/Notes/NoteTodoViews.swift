@@ -871,9 +871,9 @@ extension NoteTodo {
             else { text = n == 1 ? String(localized: "每周\(days)") : String(localized: "每 \(n) 周的周\(days)") }
         case .month:
             switch r.monthDay {
-            case nil: text = n == 1 ? String(localized: "每月") : String(localized: "每 \(n) 个月")
-            case -1?: text = n == 1 ? String(localized: "每月最后一天") : String(localized: "每 \(n) 个月的最后一天")
-            case let d?: text = n == 1 ? String(localized: "每月 \(d) 日") : String(localized: "每 \(n) 个月的 \(d) 日")
+            case .none: text = n == 1 ? String(localized: "每月") : String(localized: "每 \(n) 个月")
+            case .some(-1): text = n == 1 ? String(localized: "每月最后一天") : String(localized: "每 \(n) 个月的最后一天")
+            case .some(let d): text = n == 1 ? String(localized: "每月 \(d) 日") : String(localized: "每 \(n) 个月的 \(d) 日")
             }
         case .year: text = n == 1 ? String(localized: "每年") : String(localized: "每 \(n) 年")
         }
