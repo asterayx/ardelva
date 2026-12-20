@@ -60,10 +60,10 @@ for (const u of USERS) {
     const entitled = visible.has(space);
     if (entitled) { entitledN++; if (rank === 0) hit1++; if (rank >= 0) hitAny++; }
     else { blocked++; if (rank < 0) blockedOK++; }
-    const row = { u, q, title, space, entitled, status: r.status, ms, rank, top: src.slice(0, 3).map((s) => s.room + "/" + s.title),
+    const row = { u, q, title, space, entitled, status: r.status, ms, rank, sources: src.length, top: src.slice(0, 3).map((s) => s.room + "/" + s.title),
       leak: leak.map((s) => s.room + "/" + s.title), methods: r.data?.methods, answer: r.data?.answer ?? r.data };
     out.push(row);
-    console.log(`${u.padEnd(9)} ${entitled ? "有权" : "无权"} rank=${rank} ${(ms / 1000).toFixed(0)}s ${r.status} ${title}${leak.length ? " 泄漏:" + row.leak : ""}  top1=${row.top[0] ?? "-"}`);
+    console.log(`${u.padEnd(9)} ${entitled ? "有权" : "无权"} rank=${rank} 来源${src.length} ${(ms / 1000).toFixed(0)}s ${r.status} ${title}${leak.length ? " 泄漏:" + row.leak : ""}  top1=${row.top[0] ?? "-"}`);
   }
 }
 const summary = { entitledN, hit1, hitAny, blocked, blockedOK, leaks };
