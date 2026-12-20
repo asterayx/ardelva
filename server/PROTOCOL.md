@@ -36,7 +36,7 @@ iOS App、网页版与 Cloudflare Worker 之间的接口。服务端为每个用
   ```
 - `PendingCall`（等手机处理的事项）：
   ```json
-  { "callId": "call_x", "name": "calendar_create_event", "arguments": "{...JSON 字符串...}",
+  { "callId": "call_x", "name": "reminders_create", "arguments": "{...JSON 字符串...}",
     "kind": "client_tool" | "approval",
     "confirm": true,          // 仅 client_tool：执行前需要用户确认
     "detail": "给用户看的说明（approval 时是格式化后的参数）" }
@@ -105,7 +105,7 @@ iOS 的做法：记住上次和服务端一致的配置，本机保存后与之�
 ### 设备工具与时区
 日历、提醒、定位、通知、剪贴板、打开链接这些只能在用户设备上做的事（`clientTools`），以及设备时区，不属于账号配置，由每台设备在 WebSocket `hello` 里上报（见下）。服务端把最近 90 天活跃设备的工具合并后提供给模型，调用时转交给其中**一台**设备执行（见「按设备路由」）。
 ```json
-[{ "name": "calendar_create_event", "description": "...", "schema": { JSON Schema },
+[{ "name": "reminders_create", "description": "...", "schema": { JSON Schema },
    "sideEffect": true, "requiresApproval": false }]
 ```
 
@@ -113,7 +113,7 @@ iOS 的做法：记住上次和服务端一致的配置，本机保存后与之�
 
 | 工具 | 作用 | 副作用 |
 |---|---|---|
-| `calendar_list_events` / `calendar_create_event` | 列出 / 创建日历事件 | 创建有 |
+| `calendar_list_events` | 列出系统日历里的事件（只读；日程建在 Ardelva 日历里，系统日历通过 CalDAV 读到，旧版 App 上报的 `calendar_create_event` 服务器不再使用） | 无 |
 | `reminders_list` / `reminders_create` / `reminders_complete` | 提醒事项（没有系统提醒库的平台不上报） | 后两个有 |
 | `schedule_notification` | 本地通知 | 有 |
 | `clipboard_read` / `clipboard_write` | 剪贴板 | 写有 |

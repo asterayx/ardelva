@@ -851,7 +851,7 @@ export function EventDialog({ value, setup, panel, onClose, onDone,beforeCreate 
           {REPEATS.map(([rule,name])=><option key={rule} value={rule}>{t(name)}</option>)}
         </select></label>}
         <label className="field"><span>{t("提前提醒（分钟）")}</span><input className="input" type="number" min={0} max={10080} value={draft.reminder??""} onChange={e=>set({reminder:e.target.value===""?null:Number(e.target.value)})}/></label>
-        {draft.reminder!=null&&!setup.prefs.planAlerts&&!auth.localLibrary&&<p className="cal-hint">{t("推送提醒未开启，可在日历设置中开启")}</p>}
+        {draft.reminder!=null&&!auth.localLibrary&&(setup.devices?.length?<p className="cal-hint">{t("提醒由连接的系统日历发出")}</p>:!setup.prefs.planAlerts&&<p className="cal-hint">{t("推送提醒未开启，可在日历设置中开启")}</p>)}
       </>}
       {ev?.recurring && timeChanged && <p className="cal-hint">{t("改时间只会改这一次。")}</p>}
       <label className="field"><span>{t("地点")}</span><input className="input" value={draft.location} onChange={(e) => set({ location: e.target.value })} /></label>

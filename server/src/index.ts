@@ -51,6 +51,14 @@ export default {
       if (limited) return limited;
     }
     if (url.pathname.startsWith("/auth/")) return handleAuth(req, env, url).catch((e) => authError((e as Error).message));
+    // 手动添加 CalDAV 账户时日历 App 只知道服务器地址：用户名填设置里显示的账户 ID，转到这个用户的日历
+    if (url.pathname === "/.well-known/caldav") {
+      let user = "";
+      try { user = atob((req.headers.get("authorization") ?? "").replace(/^Basic\s+/i, "")).split(":")[0]; } catch {}
+      if (!/^[0-9a-f]{64}$/.test(user))
+        return new Response("Unauthorized", { status: 401, headers: { "WWW-Authenticate": 'Basic realm="Ardelva", charset="UTF-8"' } });
+      return new Response(null, { status: 301, headers: { Location: "/api/dav/" + user + "/" } });
+    }
     if (!url.pathname.startsWith("/api/")) return new Response("Ardelva agent", { status: 404 });
     if (url.pathname === "/api/link/read" && req.method === "POST") {
       const bytes = await limitedBody(req, 64 * 1024);
@@ -66,6 +74,22 @@ export default {
       let stub: DurableObjectStub;
       try { stub = env.USER.get(env.USER.idFromString(cal[1])); } catch { return new Response("Not found", { status: 404 }); }
       return stub.fetch("https://do/internal/tasks-feed", { method: "POST", body: JSON.stringify({ token: cal[2] }) });
+    }
+
+    // 系统日历（CalDAV）：/api/dav/<用户的 Durable Object ID>/…（日历 App 用设备密码认证，由用户的 Durable Object 校验）
+    const dav = /^\/api\/dav\/([0-9a-f]{64})\/(.*)$/.exec(url.pathname);
+    if (dav) {
+      let stub: DurableObjectStub;
+      try { stub = env.USER.get(env.USER.idFromString(dav[1])); } catch { return new Response("Not found", { status: 404 }); }
+      const headers = new Headers();
+      for (const k of ["authorization", "depth", "if-match", "if-none-match", "content-type"]) {
+        const v = req.headers.get(k);
+        if (v) headers.set(k, v);
+      }
+      headers.set("x-dav-base", "/api/dav/" + dav[1] + "/");
+      const body = ["GET", "HEAD", "OPTIONS", "DELETE"].includes(req.method) ? null : await limitedBody(req, 1024 * 1024);
+      if (body === null && !["GET", "HEAD", "OPTIONS", "DELETE"].includes(req.method)) return new Response(null, { status: 413 });
+      return stub.fetch("https://do/internal/dav/" + dav[2], { method: req.method, headers, body });
     }
 
     const exchange = url.pathname === "/api/me" && req.method === "GET" && req.headers.get("x-ardelva-browser") === "1";

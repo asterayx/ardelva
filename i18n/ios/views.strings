@@ -57,8 +57,6 @@
 "没有日历权限" = "No calendar access";
 "到 设置 > 隐私与安全性 > 日历 里允许 Ardelva「完全访问」，这里就能看到手机上的所有日历。" = "Give Ardelva “Full Access” in Settings > Privacy & Security > Calendars to see all the calendars on your phone here.";
 "打开设置" = "Open Settings";
-"Ardelva 日程" = "Ardelva event";
-"系统日历日程" = "System calendar event";
 "全天" = "All day";
 "已接受" = "Accepted";
 "已拒绝" = "Declined";

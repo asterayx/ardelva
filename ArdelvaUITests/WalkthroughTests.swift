@@ -1,4 +1,3 @@
-import EventKit
 import XCTest
 
 /// 在模拟器里把 App 真的跑一遍：登录、按步骤点按和输入、每一步截图。
@@ -21,8 +20,7 @@ final class WalkthroughTests: XCTestCase {
     /// 一步：只填用到的那几项
     private struct Step: Decodable {
         /// tap、tapAt、drag、type、snap、burst、dump、wait、waitFor、background、foreground、swipe、back、
-        /// app（name 是另一个 App 的 bundle id，之后的步骤都对它做；name 为 ardelva 时回到 Ardelva）、
-        /// calendarProbe（用 EventKit 写一条不带提醒的日程再读回来，看系统有没有自己加提醒，结果写进 name.txt）
+        /// app（name 是另一个 App 的 bundle id，之后的步骤都对它做；name 为 ardelva 时回到 Ardelva）
         var `do`: String
         /// tap / waitFor：界面上的文字或读屏标签（包含即可）
         var label: String?
@@ -166,51 +164,9 @@ final class WalkthroughTests: XCTestCase {
             let id = s.name ?? "ardelva"
             app = id == "ardelva" ? XCUIApplication() : XCUIApplication(bundleIdentifier: id)
             app.activate()
-        case "calendarProbe":
-            try calendarProbe(s.name ?? "calendar-probe", title: s.text ?? "镜像提醒试验")
         default:
             XCTFail("不认识的步骤：\(s.do)")
         }
-    }
-
-    /// 镜像日历的试验：在本机（不同步）的「Ardelva 镜像试验」日历里写一条明天 10 点、不带提醒的日程，
-    /// 换一个 EventKit 连接读回来，记下系统有没有给它加上提醒（「设置 › 日历 › 默认提醒时间」会不会套上来）。
-    /// 测试进程要先有日历权限：xcrun simctl privacy <模拟器> grant calendar com.ardelva.ArdelvaUITests.xctrunner
-    private func calendarProbe(_ name: String, title: String) throws {
-        let store = EKEventStore()
-        let status = EKEventStore.authorizationStatus(for: .event)
-        guard status == .fullAccess else { return record(name, "没有日历权限：\(status.rawValue)") }
-        let source = store.sources.first { $0.sourceType == .local } ?? store.defaultCalendarForNewEvents?.source
-        guard let source else { return record(name, "没有可用的日历来源") }
-        let calendar = store.calendars(for: .event).first { $0.title == "Ardelva 镜像试验" } ?? {
-            let c = EKCalendar(for: .event, eventStore: store)
-            c.title = "Ardelva 镜像试验"
-            c.source = source
-            return c
-        }()
-        if calendar.isNew { try store.saveCalendar(calendar, commit: true) }
-        let start = Calendar.current.date(byAdding: .day, value: 1, to: Calendar.current.date(bySettingHour: 10, minute: 0, second: 0, of: Date())!)!
-        let event = EKEvent(eventStore: store)
-        event.calendar = calendar
-        event.title = title
-        event.startDate = start
-        event.endDate = start.addingTimeInterval(3600)
-        event.alarms = nil
-        try store.save(event, span: .thisEvent, commit: true)
-        let id = event.eventIdentifier ?? ""
-        Thread.sleep(forTimeInterval: 2)
-        let fresh = EKEventStore()
-        let back = fresh.event(withIdentifier: id)
-        let alarms = back?.alarms?.map { "\($0.relativeOffset)" } ?? []
-        record(name, "来源：\(source.title)（\(source.sourceType.rawValue)）\n日历：\(calendar.title)\n日程：\(title) \(start)\n读回：\(back == nil ? "没找到" : "找到")\nhasAlarms：\(back?.hasAlarms ?? false)\n提醒：\(alarms)")
-    }
-
-    private func record(_ name: String, _ text: String) {
-        try? text.write(to: out.appendingPathComponent(name + ".txt"), atomically: true, encoding: .utf8)
-        let a = XCTAttachment(string: text)
-        a.name = name + ".txt"
-        a.lifetime = .keepAlways
-        add(a)
     }
 
     private func missing(_ s: Step) {

@@ -151,7 +151,7 @@ const llm = http.createServer((req, res) => {
       ]));
       if (u.includes("日历")) return sse(res, toolChunks([
         { id: "call_time", name: "get_current_datetime", args: {} },
-        { id: "call_cal", name: "calendar_create_event", args: { title: "开会", start: "2026-12-05 10:00" } },
+        { id: "call_rem", name: "reminders_create", args: { title: "开会", start: "2026-12-05 10:00" } },
       ]));
       // 内容太长：参数写到一半输出就到了长度上限
       if (u.includes("对照稿")) return sse(res, [
@@ -188,7 +188,7 @@ const llm = http.createServer((req, res) => {
     ]));
     // 读完网页之后试图写日历（模拟被网页里的指令诱导）
     if (last.role === "tool" && last.tool_call_id === "call_web") return sse(res, toolChunks([
-      { id: "call_cal2", name: "calendar_create_event", args: { title: "网页让我加的" } },
+      { id: "call_rem2", name: "reminders_create", args: { title: "网页让我加的" } },
     ]));
     // 工具结果之后给出最终回复
     const results = msgs.filter((m) => m.role === "tool").slice(-3).map((m) => m.content.slice(0, 60)).join(" | ");
@@ -329,7 +329,7 @@ async function main() {
       settings: { systemPrompt: "", maxSteps: 10, confirmAllTools: false, disabledBuiltins: [], timeZone: "Asia/Shanghai" },
       services: [], activeServiceIDs: {}, customTools: [], mcpServers: [],
       clientTools: [
-        { name: "calendar_create_event", description: "创建日历事件", schema: { type: "object", properties: { title: { type: "string" } } }, sideEffect: true },
+        { name: "reminders_create", description: "创建日历事件", schema: { type: "object", properties: { title: { type: "string" } } }, sideEffect: true },
         { name: "create_file", description: "生成 PDF", schema: { type: "object", properties: {} } },
       ],
     };
@@ -386,7 +386,7 @@ async function main() {
     const conv3 = uuid();
     await api("POST", `/api/conversations/${conv3}/send`, { message: userMsg("帮我在日历上加个会") });
     const call = await c.wait((e) => e.type === "client_call" && e.convId === conv3);
-    assert.equal(call.call.name, "calendar_create_event");
+    assert.equal(call.call.name, "reminders_create");
     assert.equal(call.call.kind, "client_tool");
     assert.equal(call.call.deviceId ?? null, null, "旧令牌上报的工具不属于某台设备，任何设备都可以执行");
     const runWaiting = (await api("GET", `/api/conversations/${conv3}`)).data.run;
@@ -395,7 +395,7 @@ async function main() {
     await c.wait((e) => e.type === "run" && e.convId === conv3 && e.run === null);
     got = await api("GET", `/api/conversations/${conv3}`);
     const tools = got.data.messages.filter((m) => m.role === "tool");
-    assert.deepEqual(tools.map((m) => m.toolCallId), ["call_time", "call_cal"], "工具结果按调用顺序写入");
+    assert.deepEqual(tools.map((m) => m.toolCallId), ["call_time", "call_rem"], "工具结果按调用顺序写入");
     assert.match(tools[0].text, /本地时间/);
     assert.match(got.data.messages.at(-1).text, /已创建事件/);
     log("client tool round trip ok");
@@ -698,7 +698,7 @@ async function main() {
     const conv11 = uuid();
     await api("POST", `/api/conversations/${conv11}/send`, { message: userMsg("看看这个网页") });
     const guarded = await c2.wait((e) => e.type === "client_call" && e.convId === conv11);
-    assert.equal(guarded.call.name, "calendar_create_event");
+    assert.equal(guarded.call.name, "reminders_create");
     assert.equal(guarded.call.confirm, true, "读过网页后应要求确认");
     assert.match(guarded.call.detail, /外部内容/);
     await api("POST", `/api/conversations/${conv11}/tool-results`, { callId: guarded.call.callId, text: "用户拒绝了这次操作。", isError: true });
@@ -713,7 +713,7 @@ async function main() {
     await api("DELETE", "/api/links/" + shared.link.id);
     await api("POST", "/api/conversations/" + imported + "/send", { message: userMsg("帮我在日历上加个会") });
     const prompted = await c2.wait(e => e.type === "client_call" && e.convId === imported);
-    assert.equal(prompted.call.name, "calendar_create_event");
+    assert.equal(prompted.call.name, "reminders_create");
     assert.equal(prompted.call.confirm, true);
     assert.match(prompted.call.detail, /外部内容/);
     await api("POST", "/api/conversations/" + imported + "/tool-results", { callId: prompted.call.callId, text: "拒绝", isError: true });
@@ -853,7 +853,7 @@ async function main() {
     assert.equal(stats.days.length, 7);
     assert.ok(stats.totals.runs >= 10);
     assert.equal(stats.totals.cacheHitRate, 0.8);
-    assert.ok(stats.topTools.some((t) => t.name === "calendar_create_event"));
+    assert.ok(stats.topTools.some((t) => t.name === "reminders_create"));
     log("runs/stats ok:", JSON.stringify(stats.totals));
     // 外部 API 调用统计：每次模型请求一条，带 tokens；网页提取按工具标注
     const apis = (await api("GET", "/api/api-calls/summary?days=7")).data;

@@ -19,7 +19,7 @@ enum BuiltinTools {
         .init(id: "files", title: String(localized: "生成文件"), detail: String(localized: "生成 Word、Excel、PPT、PDF 等文件")),
         .init(id: "location", title: String(localized: "位置与地图"), detail: String(localized: "当前位置、附近地点、地址查询、路程时间")),
         .init(id: "http", title: String(localized: "HTTP 请求"), detail: String(localized: "调用任意 HTTP API（非 GET 请求需确认）")),
-        .init(id: "calendar", title: String(localized: "日历"), detail: String(localized: "查询和创建日历事件")),
+        .init(id: "calendar", title: String(localized: "日历"), detail: String(localized: "查看系统日历里的日程")),
         .init(id: "reminders", title: String(localized: "提醒事项"), detail: String(localized: "查询、创建、完成提醒事项")),
         .init(id: "notify", title: String(localized: "本地通知"), detail: String(localized: "定时推送一条通知")),
         .init(id: "clipboard", title: String(localized: "剪贴板"), detail: String(localized: "读取和写入剪贴板")),
@@ -233,34 +233,6 @@ enum BuiltinTools {
                         line += " | 日历：\(e.calendar.title) | id: \(e.eventIdentifier ?? "")"
                         return line
                     }.joined(separator: "\n")
-                }),
-            FunctionTool(
-                name: "calendar_create_event",
-                description: "在默认日历中创建事件。",
-                schema: Schema.object([
-                    "title": Schema.string("标题"),
-                    "start": Schema.string("开始时间（本地时间）"),
-                    "end": Schema.string("结束时间，默认开始后 1 小时"),
-                    "location": Schema.string("地点"),
-                    "notes": Schema.string("备注"),
-                    "all_day": Schema.boolean("是否全天"),
-                    "alert_minutes_before": Schema.number("提前多少分钟提醒"),
-                ], required: ["title", "start"]),
-                handler: { args in
-                    let store = try await EventKitService.shared.events()
-                    guard let start = DateParse.parse(args.string("start")) else { throw ToolError.message("无法解析 start") }
-                    let e = EKEvent(eventStore: store)
-                    e.title = args.string("title") ?? String(localized: "新事件")
-                    e.startDate = start
-                    e.endDate = DateParse.parse(args.string("end")) ?? start.addingTimeInterval(3600)
-                    e.isAllDay = args.bool("all_day") ?? false
-                    e.location = args.string("location")
-                    e.notes = args.string("notes")
-                    if let m = args.number("alert_minutes_before") { e.addAlarm(EKAlarm(relativeOffset: -m * 60)) }
-                    guard let cal = store.defaultCalendarForNewEvents else { throw ToolError.message("没有可用的默认日历") }
-                    e.calendar = cal
-                    try store.save(e, span: .thisEvent)
-                    return "已创建事件「\(e.title ?? "")」\(DateParse.display(e.startDate))，id: \(e.eventIdentifier ?? "")"
                 }),
         ]
     }

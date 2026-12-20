@@ -2,6 +2,7 @@ import {people,reference} from "./planning";
 import {reminders} from "./reminders";
 import {claim} from "./delivery";
 import {PersonalCalendar} from "./library";
+import {DavAccess, handleDAV} from "./dav";
 import {INTERNAL, PlanError, stamp, zone, wall} from "./personal";
 import {NoteError} from "../notes/errors";
 import type {NotesService} from "../notes";
@@ -83,6 +84,8 @@ export interface CalCalendar {
 export interface CalEvent extends PlanFields {
   noteId?:string;
   meetingKey?:string;
+  /// Ardelva 日程的 UID（CalDAV 资源名、系统日历里的外部标识）
+  uid?:string;
   id: string;
   calendar: string;
   start: number;
@@ -167,6 +170,19 @@ export class CalendarService {
 
   private now() { return this.d.now?.() ?? Date.now(); }
   private get sql() { return this.d.sql; }
+  private davAccess?: DavAccess;
+  /// 连着系统日历的设备（CalDAV）。有设备时日程提醒交给系统日历
+  get dav() { return this.davAccess ??= new DavAccess(this.sql, () => this.now()); }
+
+  /// 系统日历的 CalDAV 请求（Worker 按地址里的 DO ID 转进来，凭设备密码）
+  async serveDAV(req: Request, rest: string, base: string): Promise<Response> {
+    if (!this.internal) return new Response("Not found", { status: 404 });
+    if (!(await this.dav.verify(req.headers.get("authorization"))))
+      return new Response("Unauthorized", { status: 401, headers: { "WWW-Authenticate": 'Basic realm="Ardelva", charset="UTF-8"' } });
+    const r = await handleDAV(req, rest, { calendar: this.internal, base, name: "Ardelva" });
+    if (!["GET", "HEAD", "PROPFIND", "REPORT", "OPTIONS"].includes(req.method.toUpperCase()) && r.status < 300) this.d.changed();
+    return r;
+  }
 
   init() {
     this.sql.exec("CREATE TABLE IF NOT EXISTS cal_operations(id TEXT PRIMARY KEY,target TEXT,ref TEXT,fingerprint TEXT)");
@@ -891,7 +907,8 @@ export class CalendarService {
     if(!this.prefs().planAlerts||!this.internal)return Infinity;
     const now=this.now();
     const since=Number(this.sql.exec<{v:string}>("SELECT v FROM cal_meta WHERE k='alerts_since'").toArray()[0]?.v??0);
-    const events=this.internal.events(Math.max(now-30*86400000,since),now+9*86400000);
+    // 系统日历连着时，日程由它提醒；待办仍由这里提醒
+    const events=this.dav.active()?[]:this.internal.events(Math.max(now-30*86400000,since),now+9*86400000);
     const list=reminders(events, this.d.library!()!.allTasks(), this.prefs().homeZone || this.d.timeZone()).filter(x=>x.at>=since);
     for(const item of claim(this.sql,list,now))deliver(item.title);
     return Math.min(now+86400000,list.find(x=>x.at>now)?.at??Infinity);
@@ -904,7 +921,7 @@ export class CalendarService {
   }
   // MARK: 接口
 
-  async handleHTTP(req: Request, sub: string, url: URL, objectId: string): Promise<Response> {
+  async handleHTTP(req: Request, sub: string, url: URL, objectId: string, origin = url.origin): Promise<Response> {
     const m = req.method;
     const q = url.searchParams;
     const body = async () => (await req.json().catch(() => ({}))) as any;
@@ -921,12 +938,20 @@ export class CalendarService {
       }
       if (sub === "accounts" && m === "GET") {
         if (this.hasAccounts()) void this.syncIfDue(2 * 60_000).catch(() => undefined);
-        return json({ missed:this.missed(),timeZone:this.prefs().homeZone||this.d.timeZone(),accounts: this.accountsForDisplay(), calendars: this.calendars(), prefs: this.prefs(), agentCalendar: this.agentCalendar()?.id ?? null, google: this.d.google.configured(), push: this.d.pushReachable?.() ?? false, logs: this.logs(30) });
+        return json({ missed:this.missed(),timeZone:this.prefs().homeZone||this.d.timeZone(),accounts: this.accountsForDisplay(), calendars: this.calendars(), prefs: this.prefs(), agentCalendar: this.agentCalendar()?.id ?? null, google: this.d.google.configured(), push: this.d.pushReachable?.() ?? false, logs: this.logs(30), devices: this.internal ? this.dav.list() : [] });
       }
       if (sub === "accounts" && m === "POST") {
         const b = await body();
         return json({ account: b.preset === "ics" ? await this.addICS(b) : await this.addCalDAV(b) });
       }
+      if (sub === "devices" && m === "POST") {
+        if (!this.internal) throw new CalendarError("日历不可写", 403);
+        const b = await body();
+        const d = await this.dav.create(String(b.name ?? ""));
+        this.d.changed();
+        return json({ device: { id: d.id, name: d.name }, password: d.password, url: origin + "/api/dav/" + objectId + "/", devices: this.dav.list() });
+      }
+      if (sub === "devices" && m === "DELETE") { this.dav.revoke(q.get("id") ?? ""); this.d.changed(); return json({ devices: this.dav.list() }); }
       if (sub === "accounts" && m === "DELETE") { this.removeAccount(q.get("id") ?? ""); return json({ ok: true }); }
       if (sub === "draft" && m === "POST") {
         const b = await body() as { captured?:number; text?: unknown; busy?: unknown; classify?: boolean; inspiration?: boolean };

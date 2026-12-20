@@ -2,6 +2,7 @@ import {ZonePicker} from "./ZonePicker";
 import {zone} from "../../src/calendar/personal";
 import {setAccountZone} from "../lib/clock";
 import {NotificationSettings} from "./NotificationSettings";
+import {CalendarDevices} from "./CalendarDevices";
 // 设置页的「日历」：连接 iCloud、飞书、其他 CalDAV、Google 账户和 ICS 订阅地址（只读，个人账户不用 Google 授权），每个日历显示 / 算忙，助理写日历的权限和工作时间。
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Trash2 } from "lucide-react";
@@ -120,8 +121,9 @@ export function CalendarSection() {
             {s.missed.map((at,i)=><p key={i}>{formatTime(at)}</p>)}
           </details>}
           {s.accounts.length > 0 && <>
-            {!auth.localLibrary&&<div className="cal-pref-row"><span>{t("日程与待办提醒")}<small>{t("仅为已同步的事项推送到已授权的 Apple 设备")}</small></span>
+            {!auth.localLibrary&&<div className="cal-pref-row"><span>{t("日程与待办提醒")}<small>{s.devices?.length?t("日程提醒由连接的系统日历发出，这里只推送待办提醒"):t("仅为已同步的事项推送到已授权的 Apple 设备")}</small></span>
             <Toggle checked={!!s.prefs.planAlerts} onChange={planAlerts=>setPrefs({planAlerts})}/></div>}
+            {!auth.localLibrary&&!auth.demoReader&&s.accounts.some(a=>a.id==="internal")&&<CalendarDevices devices={s.devices??[]} changed={devices=>setS({...s,devices})}/>}
             <h4>{t("助理")}</h4>
             <div className="cal-pref-row">
               <span>{t("允许助理写日历")}<small>{t("每次新建、修改、删除都要你确认；只能改它自己建的日程")}</small></span>

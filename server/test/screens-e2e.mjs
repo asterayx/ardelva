@@ -204,11 +204,33 @@ try {
       assert.equal(await e.page.getByRole("button",{name:"关闭",exact:true}).count(),1);
       await e.page.getByLabel("标题",{exact:true}).fill("修改后的实例");
       await e.page.getByRole("button",{name:"保存",exact:true}).click();
-      await e.wait("nav",m=>m.href==="/plan/done");
+      await e.wait("nav",m=>m.href==="/plan/saved");
       assert.equal(app.files.size,1);
       assert.ok([...app.files.values()][0].content.includes("修改后的实例"));
       assert.deepEqual(e.errors,[]);
     }finally{await e.close()}
+  });
+
+  await test("灵感排出的日程：带着助理填好的内容打开，存进 Ardelva 日历",async()=>{
+    const app=await localApp({});
+    const start=Date.UTC(2027,0,5,2,0);
+    const draft={title:"和李雷喝咖啡",start,end:start+1800000,location:"星巴克",description:"聊项目",attendees:[],note:"时间是猜的，请确认"};
+    const e=await open("/plan/occurrence?draft="+encodeURIComponent(JSON.stringify(draft)),{api:app.api});
+    try{
+      assert.equal(await e.page.getByLabel("标题",{exact:true}).inputValue(),"和李雷喝咖啡");
+      assert.ok(await e.page.getByText("时间是猜的，请确认").isVisible());
+      await e.page.getByRole("button",{name:"关闭",exact:true}).click();
+      await e.wait("nav",m=>m.href==="/plan/done");
+      assert.equal(app.files.size,0);
+    }finally{await e.close()}
+    const again=await open("/plan/occurrence?draft="+encodeURIComponent(JSON.stringify(draft)),{api:app.api});
+    try{
+      await again.page.getByRole("button",{name:"保存",exact:true}).click();
+      await again.wait("nav",m=>m.href==="/plan/saved");
+      const md=[...app.files.values()][0].content;
+      assert.ok(md.includes("和李雷喝咖啡")&&md.includes("星巴克"));
+      assert.deepEqual(again.errors,[]);
+    }finally{await again.close()}
   });
 
   await test("内置日历在设备笔记库离线创建日程",async()=>{
@@ -298,7 +320,7 @@ try {
   });
 
   // #179：App 用 EventKit 读系统日历，经 /notes/_system-events 交给内置网页；网页只读显示，与内置日程同一时间轴，不写系统日历
-  await test("内置日历：系统日历事件只读叠加，内置日程可改，不向系统日历写入", async () => {
+  await test("内置日历：系统日历事件只读叠加，内置日程可改，不向系统日历写入；系统日历经 CalDAV 读到的同一个日程只显示一次", async () => {
     const app = await localApp({});
     const day = new Date(); day.setHours(0, 0, 0, 0);
     const at = (h) => day.getTime() + h * 3600000;
@@ -310,11 +332,15 @@ try {
       if (method === "GET" && path.startsWith("/notes/_system-events?")) return { status: 200, body: system };
       return app.api(method, path, body);
     };
-    await app.api("POST", "/notes/_events", { title: "内置评审", start: at(14), end: at(15), tzid: Intl.DateTimeFormat().resolvedOptions().timeZone, requestId: crypto.randomUUID() });
+    const uid = crypto.randomUUID().toUpperCase();
+    await app.api("POST", "/notes/_events", { title: "内置评审", start: at(14), end: at(15), tzid: Intl.DateTimeFormat().resolvedOptions().timeZone, requestId: uid });
+    // 系统日历连着 Ardelva（CalDAV）：EventKit 里同一个日程的外部标识就是 UID
+    system.push({ ...system[0], id: "ek:B:1", title: "内置评审", start: at(14), end: at(15), nativeId: "B", uid });
     const e = await open("/plan/calendar", { api, viewport: { width: 1180, height: 820 } });
     try {
       await e.page.getByText("系统日历会议").first().waitFor({ timeout: 8000 });
       await e.page.getByText("内置评审").first().waitFor();
+      assert.equal(await e.page.locator(".cal-ev", { hasText: "内置评审" }).count(), 1, "同一个日程只显示 Ardelva 那一份");
       await e.page.getByText("系统日历会议").first().click();
       await e.page.getByText("这个日历是只读的。").waitFor();
       assert.equal(await e.page.getByRole("button", { name: "删除" }).count(), 0, "系统日历事件不能在网页里删");

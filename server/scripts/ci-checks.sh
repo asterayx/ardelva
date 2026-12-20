@@ -48,6 +48,7 @@ case "${1:-}" in
   library)
     node test/library-startup.mjs
     ONLY_SYNC=1 node test/personal-storage-audit.mjs
+    node test/dav-web.mjs
     npm run test:folder-ui
     npm run test:recovery
     ;;

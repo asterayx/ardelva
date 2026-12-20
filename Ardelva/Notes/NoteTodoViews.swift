@@ -460,8 +460,6 @@ final class PlanCapture {
             if remaining.isEmpty { return }
         }
         guard let draft = remaining.first else { notice = String(localized: "已添加到计划"); return }
-        _ = try await EventKitService.shared.events()
-        guard current() else { return }
         preview = Preview(draft: draft)
     }
 
@@ -506,10 +504,14 @@ struct PlanEventSheets: ViewModifier {
             capture.dismissed()
             onDismiss()
         }) { item in
-            let day = Date(timeIntervalSince1970: (item.draft.start ?? Date.now.timeIntervalSince1970 * 1000) / 1000)
-            EventEditSheet(store: EventKitService.shared.store, day: day, draft: item.draft, onSaved: {
-                capture.savedEvent(item)
-            }).ignoresSafeArea()
+            // 日程建在 Ardelva 日历里（设备上的笔记库，同步到服务器）；连着系统日历时，系统日历通过 CalDAV 读到
+            NavigationStack {
+                WebScreenView(path: item.draft.occurrencePath, local: true, onSaved: { capture.savedEvent(item) })
+            }
+            .presentationBackground(Theme.canvas)
+            #if targetEnvironment(macCatalyst)
+            .frame(minWidth: 560, idealWidth: 600, minHeight: 680, idealHeight: 760)
+            #endif
         }
     }
 }

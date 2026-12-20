@@ -1221,6 +1221,12 @@ table.plain tr.clickable:hover td { background: rgba(127, 120, 105, 0.05); }
 .cal-pref-row > span { display: flex; flex-direction: column; }
 .cal-pref-row small { margin: 2px 0 0; }
 .cal-pref-row .select { width: auto; max-width: 60%; }
+.cal-pref-row > .input { flex: 1; min-width: 0; }
+.cal-device-new { display: grid; gap: 8px; justify-items: start; padding: 10px 12px; border: 1px solid var(--hairline-strong); border-radius: var(--r-md); font-size: var(--fs-md); }
+.cal-device-new p { margin: 0; }
+.cal-device-fields { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 0; font-size: var(--fs-sm); }
+.cal-device-fields dt { color: var(--ink-3); }
+.cal-device-fields dd { margin: 0; min-width: 0; overflow-wrap: anywhere; font-family: var(--mono); user-select: all; }
 .cal-range { display: flex; align-items: center; gap: 6px; }
 .cal-range .input { width: 110px; }
 .cal-days-pick { display: flex; gap: 4px; }

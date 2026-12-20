@@ -18,15 +18,6 @@ export const STANDARD_DEVICE_TOOLS: Record<string, Spec> = {
     schema: obj({ start: str("开始时间，ISO8601 或 yyyy-MM-dd HH:mm（本地时间）"), end: str("结束时间，格式同上") }),
     sideEffect: false, requiresApproval: false,
   },
-  calendar_create_event: {
-    description: "在默认日历中创建事件。",
-    schema: obj({
-      title: str("标题"), start: str("开始时间（本地时间）"), end: str("结束时间，默认开始后 1 小时"),
-      location: str("地点"), notes: str("备注"), all_day: { type: "boolean", description: "是否全天" },
-      alert_minutes_before: num("提前多少分钟提醒"),
-    }, ["title", "start"]),
-    sideEffect: true, requiresApproval: false,
-  },
   // 提醒事项（没有系统提醒库的平台可以不上报）
   reminders_list: {
     description: "列出未完成的提醒事项。",
@@ -98,6 +89,10 @@ export const STANDARD_DEVICE_TOOLS: Record<string, Spec> = {
 export const PREFERS_MOBILE = new Set(["get_current_location", "travel_time", "search_places"]);
 
 /// 设备上报的工具 → 服务器使用的定义：标准工具用标准说明和参数，其他（例如 create_file 的本机生成）原样保留
+/// 不再提供的设备工具：旧版 App 还会上报，服务器不交给模型。
+/// 日程只建在 Ardelva 日历里（服务器的日历工具），系统日历通过 CalDAV 读到，不再由设备直接写系统日历。
+export const RETIRED_DEVICE_TOOLS = new Set(["calendar_create_event"]);
+
 export function normalizeDeviceTool(t: ClientToolSpec): ClientToolSpec {
   const std = STANDARD_DEVICE_TOOLS[t.name];
   return std ? { name: t.name, ...std } : t;

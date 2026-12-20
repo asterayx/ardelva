@@ -2,7 +2,7 @@
 // 令牌 = <用户ID>~<会话ID>~<密钥>，这里只存密钥的 SHA-256。
 // 设备还会在 WebSocket hello 里报告自己能执行的工具和时区。
 import { addMissingColumns } from "./schema";
-import { normalizeDeviceTool } from "./devicetools";
+import { RETIRED_DEVICE_TOOLS, normalizeDeviceTool } from "./devicetools";
 import type { ClientToolSpec, DeviceRef } from "./types";
 import { randomToken, sha256 } from "./oidc";
 
@@ -155,7 +155,7 @@ export class Sessions {
       try { tools = JSON.parse(r.tools) as ClientToolSpec[]; } catch { continue; } // 坏数据
       const device: DeviceRef = { id: r.id, name: r.name, platform: r.platform };
       for (const t of tools) {
-        if (!t?.name) continue;
+        if (!t?.name || RETIRED_DEVICE_TOOLS.has(t.name)) continue;
         const cur = out.get(t.name) ?? { ...normalizeDeviceTool(t), devices: [] };
         if (!cur.devices!.some((d) => d.id === device.id)) cur.devices!.push(device);
         out.set(t.name, cur);

@@ -1454,6 +1454,12 @@ export class UserAgent extends DurableObject<Env> {
         if (!sending) this.ensureAlarm();
       }
     };
+    // 系统日历（CalDAV）：Worker 原样转进来，凭设备密码，不经过登录
+    if (url.pathname.startsWith("/internal/dav/")) {
+      if (!this.accountConfirmed() || (this.env.DEMO_SSO === "on" && !this.demoPersonalAccount)) return new Response("Not found", { status: 404 });
+      const base = req.headers.get("x-dav-base") ?? "/";
+      return this.calendar.serveDAV(req, url.pathname.slice("/internal/dav/".length), base);
+    }
     if (url.pathname.startsWith("/internal/outbound/")) {
       if (!this.accountConfirmed()) return new Response(null,{status:404});
       const service = this.getMail.existing();
@@ -2085,7 +2091,7 @@ export class UserAgent extends DurableObject<Env> {
 
     if (path === "/speech-hints" && m === "GET") return json({ hints: this.memory.speechHints(100) });
 
-    if (seg[0] === "calendar") return this.calendar.handleHTTP(req, seg[1] ?? "", url, this.ctx.id.toString());
+    if (seg[0] === "calendar") return this.calendar.handleHTTP(req, seg[1] ?? "", url, this.ctx.id.toString(), this.env.PUBLIC_URL ? new URL(this.env.PUBLIC_URL).origin : url.origin);
     if (path === "/mail/campaigns") {
       if (this.demoVisitor || restricted(this.store.overlay())) return fail("当前账号不能使用邮件活动",403);
       const origin = this.env.PUBLIC_URL ? new URL(this.env.PUBLIC_URL).origin : url.origin;

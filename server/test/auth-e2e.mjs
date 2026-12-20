@@ -345,7 +345,7 @@ async function main() {
     const wsPhone = await socket({ authorization: `Bearer ${ios.body.token}` });
     wsPhone.ws.send(JSON.stringify({ type: "hello", lastSeq: 0, device: {
       timeZone: "Europe/Berlin",
-      tools: [{ name: "calendar_create_event", description: "日历", schema: { type: "object", properties: {} }, sideEffect: true }],
+      tools: [{ name: "reminders_create", description: "日历", schema: { type: "object", properties: {} }, sideEffect: true }],
     } }));
     await waitFor(() => wsPhone.events.find((e) => e.type === "hello_ack"));
     // 新账号带默认配置：与 iOS 第一次启动时一样
@@ -392,7 +392,7 @@ async function main() {
     assert.deepEqual(del.secretKeys, [`provider.${P2}`]);
     assert.equal((await web.api("POST", "/config/ops", { ops: [{ op: "nope" }] }, H)).status, 400);
     const devs = await (await web.api("GET", "/sessions")).json();
-    assert.deepEqual(devs.find((s) => s.platform === "ios").tools, ["calendar_create_event"]);
+    assert.deepEqual(devs.find((s) => s.platform === "ios").tools, ["reminders_create"]);
     // hello_ack 带上设备自己的会话 id：工具调用指定了 deviceId 时，设备据此判断是不是给自己的
     assert.equal(wsPhone.events.find((e) => e.type === "hello_ack").sessionId, devs.find((s) => s.platform === "ios").id);
     // 连接中途工具有变化：单独发 device

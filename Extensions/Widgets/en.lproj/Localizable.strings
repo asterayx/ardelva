@@ -72,7 +72,6 @@
 "Apple 系统识别（免费）" = "Apple speech recognition (free)";
 "Ardelva App" = "the Ardelva app";
 "Ardelva 录音助手" = "Ardelva Recorder";
-"Ardelva 日程" = "Ardelva event";
 "Base URL 无效：%@" = "Invalid base URL: %@";
 "Deutsch" = "German";
 "Español" = "Spanish";
@@ -939,7 +938,6 @@
 "断开" = "Disconnect";
 "断开「%@」？" = "Disconnect \"%@\"?";
 "新" = "Added";
-"新事件" = "New event";
 "新增「%@」" = "added \"%@\"";
 "新增：%@" = "Add: %@";
 "新对话" = "New chat";
@@ -1102,10 +1100,10 @@
 "查看日程" = "View events";
 "查看时间" = "Check the time";
 "查看更早的消息" = "Show earlier messages";
+"查看系统日历里的日程" = "View events in your system calendars";
 "查看结果" = "View result";
 "查看这一天" = "View this day";
 "查询、创建、完成提醒事项" = "Look up, create and complete reminders";
-"查询和创建日历事件" = "Look up and create calendar events";
 "标签" = "Tags";
 "标题" = "Title";
 "标题 · 日期" = "Title · date";
@@ -1391,7 +1389,6 @@
 "粘贴转写" = "Paste transcript";
 "粘贴转写…" = "Paste transcript…";
 "系统声音的格式不支持" = "The system audio format isn't supported";
-"系统日历日程" = "System calendar event";
 "系统日历未开启，内置日程仍可用" = "System calendar access is off. Built-in events are still available.";
 "紧急邮件推送" = "Urgent mail notifications";
 "累计时长" = "Total time";

@@ -57,7 +57,8 @@ export function listenForAlerts(show: (title: string) => void) {
           if (auth.localLibrary || !("offline" in calendar && calendar.offline))
             list.push(
               ...reminders(
-                calendar.events.filter((e) => e.calendar === "internal"),
+                // 连着系统日历时日程由它提醒，这里只提醒待办
+                setup.devices?.length ? [] : calendar.events.filter((e) => e.calendar === "internal"),
                 taskList.tasks,
                 home,
               ),

@@ -19,6 +19,8 @@ struct WebScreenView: View {
     var local = false
     /// 本机页面里点了一篇笔记（没给时切到知识库打开）
     var onOpenNote: ((String) -> Void)?
+    /// 日程那一屏（/plan/occurrence）保存了；直接关掉的不算
+    var onSaved: (() -> Void)?
     @Environment(AppStore.self) private var store
     @Environment(NotesStore.self) private var notes
     @State private var errorText: String?
@@ -72,9 +74,10 @@ struct WebScreenView: View {
     /// 网页里点了这一屏以外的地方：对话（/c/<id>）、笔记（/notes/<服务器上的 id>）
     @Environment(\.dismiss) private var dismissScreen
     private func open(_ href: String, line: Int?) {
-        if path.hasPrefix("/plan/occurrence?") && (href == "/plan/done" || href.hasPrefix("/notes/")) {
+        if path.hasPrefix("/plan/occurrence?") && (href == "/plan/done" || href == "/plan/saved" || href.hasPrefix("/notes/")) {
+            if href == "/plan/saved" { onSaved?() }
             dismissScreen()
-            if href == "/plan/done" { return }
+            if href == "/plan/done" || href == "/plan/saved" { return }
         }
         let bare = String(href.split(whereSeparator: { $0 == "?" || $0 == "#" }).first ?? "")
         if local, bare.hasPrefix("/notes/") {
@@ -204,7 +207,9 @@ struct WebScreenWebView: UIViewRepresentable {
                     "description": "", "start": start.timeIntervalSince1970 * 1000, "end": end.timeIntervalSince1970 * 1000,
                     "allDay": event.isAllDay, "status": "CONFIRMED", "transparent": event.availability == .free,
                     "isOrganizer": false, "attendees": [String](), "selfStatus": NSNull(), "recurring": event.hasRecurrenceRules,
-                    "agent": false, "nativeId": key
+                    "agent": false, "nativeId": key,
+                    // CalDAV 日历里的外部标识就是 UID：网页用它去掉和 Ardelva 日程重复的那一份
+                    "uid": event.calendarItemExternalIdentifier ?? ""
                 ]
                 if event.isAllDay {
                     row["startDate"] = NoteTodo.today(start)

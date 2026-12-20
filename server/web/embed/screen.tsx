@@ -5,8 +5,8 @@ import {api} from "../lib/api";
 import { t } from "../lib/i18n";
 import {type CalEvent, type CalSetup} from "../lib/calendar";
 import {defaultPrefs} from "../../src/calendar/slots";
-import {CalendarPage,EventDialog} from "../ui/Calendar";
-import {enableNativeCalendarLibrary} from "../lib/calendar";
+import {CalendarPage,EventDialog,newEventFromDraft} from "../ui/Calendar";
+import {enableNativeCalendarLibrary,type EventDraft} from "../lib/calendar";
 import { NativeWriting } from "./NativeWriting";
 import { setLibraryPreferences } from "../lib/libraryNavigation";
 import "katex/dist/katex.min.css";
@@ -84,12 +84,17 @@ function OccurrenceScreen(){
     }).catch(e=>{if(live)fail(String(e))});
     return ()=>{live=false};
   },[id,start]);
-  const close=()=>post("nav",{href:"/plan/done"});
+  // 保存了（/plan/saved）和直接关掉（/plan/done）分开告诉 App：灵感里排出的几个日程，存了一个才接着下一个
+  const close=()=>post("nav",{href:"/plan/done"}),saved=()=>post("nav",{href:"/plan/saved"});
   if(error)return <div className="occurrence-screen"><div className="empty"><p className="error-text">{error}</p><button className="btn" onClick={close}>{t("关闭")}</button></div></div>;
   if(id&&!event)return null;
   const setup:CalSetup={accounts:[],calendars:[{id:"internal",account:"internal",name:"Ardelva",remoteId:"internal",color:null,writable:true,enabled:true,busy:true,primary:false}],agentCalendar:"internal",prefs:defaultPrefs,google:false,logs:[]};
   // App 已经把这一屏放在一张面板里：这里用整页的一栏（顶上有关闭按钮），不再套一层带遮罩的网页弹窗
-  return <div className="occurrence-screen"><EventDialog panel value={event??{new:true,start,end:start+3600000,title:params.get("title")??""}} setup={setup} onClose={close} onDone={close}/></div>;
+  // draft：助理按一句话排好的日程（App 的灵感、计划），打开时填好，用户确认后存进 Ardelva 日历
+  let draft:Partial<EventDraft>|null=null;
+  try{draft=params.get("draft")?JSON.parse(params.get("draft")!):null}catch{}
+  const fresh=draft&&typeof draft.title==="string"?newEventFromDraft({title:"",allDay:false,location:"",description:"",attendees:[],note:"",...draft}):{new:true as const,start,end:start+3600000,title:params.get("title")??""};
+  return <div className="occurrence-screen"><EventDialog panel value={event??fresh} setup={setup} onClose={close} onDone={saved}/></div>;
 }
 
 export const SCREENS: Record<string, () => ReactNode> = {

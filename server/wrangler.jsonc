@@ -29,7 +29,8 @@
 		"not_found_handling": "single-page-application",
 		"run_worker_first": [
 			"/api/*",
-			"/auth/*"
+			"/auth/*",
+			"/.well-known/caldav"
 		]
 	},
 	// agent 任务主要在等网络，CPU 用得很少；调高上限给附件编码、向量检索留余量（需要付费版）
