@@ -8,7 +8,7 @@
 
 CI：**推送** 每次推送和每晚全量跑（`.github/workflows/server.yml`，按组见 `server/scripts/ci-checks.sh`）· **Apple** `apple.yml` / `logic.yml`，只在改了 Apple 相关路径时跑 · **手动** 有脚本但要人工触发 · **无** 没有自动测试。
 
-优先级：**P0** 核心场景，先测 · **P1** 常用 · **P2** 其余。
+优先级：**P0** 核心场景，先测 · **P1** 常用 · **P2** 其余 · **暂不测** 这一轮不测（J2 群发、J3 潜客挖掘）。
 
 ## A. 登录、账号和设备
 
@@ -128,8 +128,8 @@ CI：**推送** 每次推送和每晚全量跑（`.github/workflows/server.yml`�
 | 编号 | 功能 | 端 | 界面 | 现有自动测试 | CI | 缺口 | 优先级 |
 |---|---|---|---|---|---|---|---|
 | J1 | 邮箱账户（IMAP、Gmail）、收信、分拣 | W | 网页 `MailSettings` | mail.test.ts（IMAP 假服务）、selfhost-e2e「mail ok」 | 推送、手动 | 浏览器测试不在 CI | P2 |
-| J2 | 群发活动、退订、打开追踪、事件回调 | W | 网页 `MailCampaigns` | campaigns.test.ts、smartlead.test.ts | 推送 | web-campaigns.mjs 不在 CI | P2 |
-| J3 | 潜客挖掘（Apollo） | 服务器 | 助理工具 | — | 无 | 无测试 | P2 |
+| J2 | 群发活动、退订、打开追踪、事件回调 | W | 网页 `MailCampaigns` | campaigns.test.ts、smartlead.test.ts | 推送 | web-campaigns.mjs 不在 CI | 暂不测 |
+| J3 | 潜客挖掘（Apollo） | 服务器 | 助理工具 | — | 无 | 无测试 | 暂不测 |
 
 ## K. 定时任务
 
