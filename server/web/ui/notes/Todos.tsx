@@ -11,7 +11,7 @@ import {stageOf,stages,details} from "../../../src/notes/gtd";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { CalendarClock, CalendarDays, CalendarSearch, CalendarX, CheckCircle2, ChevronDown, ChevronRight, Circle, Copy, FileText, Repeat } from "lucide-react";
 import { GROUP_LABEL, GROUP_ORDER, PRIORITY_SIGN, compareTasks, runTaskQuery, taskGroup, type TaskGroup } from "../../../src/notes/todo";
-import { TASK_MIME, pickDate, plainTask, quickDates, relDateLabel, rescheduleTask, shortDateLabel, toggleTask, useTodoSync, useTodos, type TaskItem } from "../../lib/todo";
+import { TASK_MIME, pickDate, plainTask, quickDates, recurrenceLabel, relDateLabel, rescheduleTask, shortDateLabel, toggleTask, useTodoSync, useTodos, type TaskItem } from "../../lib/todo";
 import { t as tr } from "../../lib/i18n";
 import { mailTaskTarget } from "../../../src/notes/mailTasks";
 import { baseName } from "../../lib/notes";
@@ -78,7 +78,7 @@ export function TaskRow({ t, today, onOpen, showPath = true, selected, onSelect,
           )}
           {Number.isFinite(deadline)&&<span className="todo-date" title={details(t.raw).deadline}>{deadlineText(deadline,details(t.raw).deadline.split("|")[1])}</span>}
           {t.scheduled && <span className="todo-date sub">⏳ {relDate(t.scheduled, today)}</span>}
-          {t.recurrence && <span className="todo-date sub"><Repeat size={11} /> {t.recurrence}</span>}
+          {t.recurrence && <span className="todo-date sub"><Repeat size={11} /> {recurrenceLabel(t.recurrence)}</span>}
           {showPath && <span className="todo-path">{baseName(t.path)}</span>}
         </span>
         {err && <span className="todo-err">{err}</span>}

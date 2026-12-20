@@ -471,9 +471,24 @@ struct CalendarAgendaView: View {
         }
     }
 
+    /// 窄一些时（iPad 竖屏开着侧栏）的标题：日视图不写年份、星期缩写
+    private var shortPeriodTitle: String {
+        switch model.mode {
+        case .day: return model.day.formatted(.dateTime.month(.abbreviated).day().weekday(.abbreviated))
+        case .week: return weekTitle
+        case .month: return model.day.formatted(.dateTime.year().month(.abbreviated))
+        }
+    }
+
     private var wideHeader: some View {
         HStack(spacing: 10) {
-            Text(periodTitle).appFont(.title3, weight: .semibold).lineLimit(1)
+            // 放不下时先换短标题、再截断，按钮和视图切换保持原样（不然「今天」会被挤成两行）
+            ViewThatFits(in: .horizontal) {
+                Text(periodTitle).lineLimit(1)
+                Text(shortPeriodTitle).lineLimit(1)
+                Text(shortPeriodTitle).lineLimit(1).truncationMode(.tail).frame(minWidth: 0)
+            }
+            .appFont(.title3, weight: .semibold)
             Spacer(minLength: 8)
             HStack(spacing: 2) {
                 Button { model.shift(-1) } label: { Image(systemName: "chevron.left").frame(width: 22, height: 18) }
@@ -487,6 +502,7 @@ struct CalendarAgendaView: View {
                     .help(Text("下一个（J 或 ⌘→）"))
             }
             .buttonStyle(.bordered)
+            .fixedSize()
             Picker("视图", selection: $mode) {
                 ForEach(CalendarMode.allCases, id: \.self) { Text($0.label).tag($0) }
             }
