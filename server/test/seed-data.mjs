@@ -15,6 +15,7 @@ import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { makeNoisePNG, makePDF } from "./fixtures.mjs";
+import { FINANCE, APPROVAL_TABLE, CULTURE, LEGAL, TECH } from "./seed-knowledge.mjs";
 
 const home = (p) => p.replace(/^~(?=\/)/, homedir());
 function initTokens() {
@@ -123,6 +124,23 @@ async function seedOrg() {
   } else log("组织已存在：", org.id);
   const o = `/api/o/${org.id}`;
 
+  // 组织的模型和服务：组织配置还是空的时，照所有者个人配置里的对话模型、向量、重排、语音识别配一套
+  // （新账号的个人配置来自部署的 DEFAULT_LLM_BASE_URL；只复制不需要密钥的条目）。没有向量服务时企业检索只有关键词召回。
+  const orgConf = await must(owner, "GET", `${o}/config`);
+  if (!orgConf.config.providers.length && !orgConf.config.services.length) {
+    const { config: mine, secretKeys = [] } = await must(owner, "GET", "/api/config");
+    const keyless = (x) => !secretKeys.some((k) => k.includes(x.id));
+    const fresh = (x) => ({ ...x, id: crypto.randomUUID().toUpperCase() });
+    const provider = mine.providers.find((p) => p.id === mine.selectedProviderID && keyless(p)) ?? mine.providers.find(keyless);
+    const services = mine.services.filter((s) => ["openaiEmbedding", "rerankAPI", "openaiTranscription"].includes(s.kind) && s.baseURL && keyless(s)).map(fresh);
+    const ops = services.map((item) => ({ op: "put", coll: "services", item }));
+    if (provider) { const p = fresh(provider); ops.unshift({ op: "put", coll: "providers", item: p }, { op: "select", providerID: p.id }); }
+    if (ops.length) {
+      await must(owner, "POST", `${o}/config/ops`, { baseRev: orgConf.rev, ops });
+      log("组织模型和服务：", [provider?.model, ...services.map((s) => s.model)].filter(Boolean).join("、"));
+    }
+  }
+
   // 成员：邀请链接加入，再设角色
   const roster = async () => { const r = await must(owner, "GET", `${o}/members`); return r.members ?? r; };
   const have = new Set((await roster()).map((m) => m.userId));
@@ -189,6 +207,31 @@ async function seedOrg() {
       ["准备", "执行", "复盘"].map((st, k) => [st, pick(staff, k), 10 + k * 6, 9 + k * 7]));
     log(`${name}：部门授权、周会纪要 ×3、工作指引、任务看板、工时登记`);
   }
+
+  // 知识文档：财务流程、公司文化与制度、法务文本与模板、技术架构与原理（按标题去重）
+  spaces = (await must(owner, "GET", spacesPath)).spaces;
+  let legal = spaces.find((s) => s.name === "法务合规");
+  if (!legal) {
+    legal = await must(owner, "POST", spacesPath, { name: "法务合规" });
+    let version = 1;
+    for (const g of groups) await op(legal, "access", { version: version++, subject: "g:" + g.id, role: "reader" });
+  }
+  const titles = async (s) => new Set(((await call(owner, "GET", `${spacesPath}/${s.id}`)).data?.items ?? []).map((i) => i.title));
+  const fill = async (s, docs, label) => {
+    if (!s) return;
+    const have = await titles(s);
+    const fresh = docs.filter((d) => !have.has(d.title));
+    for (const d of fresh) await create(s, { kind: "note", title: d.title, text: d.text });
+    if (fresh.length) log(`${label}：${fresh.map((d) => d.title).join("、")}`);
+    return have;
+  };
+  const byName = (n) => spaces.find((s) => s.name === n);
+  const finance = byName("财务工作区");
+  const financeHave = await fill(finance, FINANCE, "财务工作区知识");
+  if (finance && !financeHave.has(APPROVAL_TABLE.title)) await table(finance, APPROVAL_TABLE.title, APPROVAL_TABLE.fields, APPROVAL_TABLE.rows);
+  await fill(common, CULTURE, "全员空间制度");
+  await fill(legal, LEGAL, "法务合规");
+  await fill(byName("研发工作区"), TECH, "研发工作区技术文档");
   return org;
 }
 
