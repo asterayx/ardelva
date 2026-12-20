@@ -37,7 +37,7 @@ export function KnowledgeAsk({base,room,rooms,open,welcome,documents}: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [generating,setGenerating] = useState(false);
-  const [draft, setDraft] = useState<{question:string; answer:string}>();
+  const [draft, setDraft] = useState<{question:string; answer:string; sources?:KnowledgeSource[]}>();
   const [publishing, setPublishing] = useState<KnowledgeTurn>();
   const mounted = useRef(true);
   const active = useRef<AbortController|null>(null);
@@ -94,7 +94,11 @@ export function KnowledgeAsk({base,room,rooms,open,welcome,documents}: {
         text, scope, rooms:scope==="custom"?selected:[], previous:turns.filter(turn=>turn.result).at(-1)?.result?.previous,
       }, {
         signal:controller.signal,
-        onPhase:()=>{if(!controller.signal.aborted)setGenerating(true)},
+        onPhase:(_,sources)=>{
+          if(controller.signal.aborted)return;
+          setGenerating(true);
+          if(sources)setDraft(old=>old&&({...old,sources:sources as KnowledgeSource[]}));
+        },
         onMeta:value=>{meta=value as typeof meta;},
         onDelta:delta=>{if(!controller.signal.aborted)setDraft(old=>old&&({...old,answer:old.answer+delta}));},
       });
@@ -165,7 +169,12 @@ export function KnowledgeAsk({base,room,rooms,open,welcome,documents}: {
           const unique=[...new Map(sources.map(source=>[source.space+source.id,source])).values()];
           if(unique.length===1)showSource(unique[0]);else setError(t("请从下方引用中打开文档"));
         }}}>{content}</MarkdownHost.Provider>}
-        renderAfter={m=>{const turn=turns.find(turn=>turn.id===m.id),result=turn?.result;if(!turn||!result)return null;return <div className="ent-sources">
+        renderAfter={m=>{
+          if(m.id==="pending-answer")return draft?.sources?.length ? <div className="ent-sources">
+            <div className="team-line">{draft.sources.map(source=><button className="btn sm" key={source.space+source.id}
+              onClick={()=>showSource(source)}>{source.room} / {source.title} · v{source.rev}</button>)}</div>
+          </div> : null;
+          const turn=turns.find(turn=>turn.id===m.id),result=turn?.result;if(!turn||!result)return null;return <div className="ent-sources">
           <p className="hint">{[...result.methods.map(methodLabel),...(result.partial?[t("检索不完整，部分资料待索引或服务不可用")]:[])].join(" · ")}</p>
           <div className="team-line">{result.sources.map(source=><button className="btn sm" key={source.space+source.id}
             onClick={()=>showSource(source)}>{source.room} / {source.title} · v{source.rev}</button>)}

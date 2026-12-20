@@ -886,7 +886,10 @@ export class UserAgent extends DurableObject<Env> {
           sources=sourceRefs();
         }
         if (emit) {
-          emit({phase:"generating"});
+          // 企业知识问答：开始生成前再核对一次权限，先把来源（只有标题和位置，不含正文）发给界面，
+          // 用户可以边等答案边打开原文。最后的 meta 里是同一份来源。
+          if (knowledge) await verify();
+          emit(knowledge ? {phase:"generating",sources} : {phase:"generating"});
           stream=checkedAnswer(signal,verify,delta=>emit({delta}));
         }
         const writing = synthesis && payload.mode==="writing" ? await new Response(body).json<{
