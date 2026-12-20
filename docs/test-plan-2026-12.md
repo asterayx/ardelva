@@ -8,7 +8,7 @@
 
 | # | 事项 | 说明 | 状态 |
 |---|---|---|---|
-| 0.1 | 企业概览 `Center` 的中文没走翻译 | `server/web/ui/Enterprise.tsx`，英文界面显示中文；三本词典按同一译法 | |
+| 0.1 | 企业概览 `Center` 的中文没走翻译 | `server/web/ui/Enterprise.tsx`，英文界面显示中文；三本词典按同一译法。顺带：手机页签的底线改用内阴影，滚动时选中项下划线不被裁 | 完成 |
 | 0.2 | Swift 收件箱测试写进真实 App Group 目录 | `testInboxNotesStayUntilRemoved` 改成写临时目录 | |
 | 0.3 | `PublicDemo.tsx` 可能是死代码 | 核实引用，确认后删除 | |
 | 0.4 | 合入最新 `demo` | 现在落后 `origin/demo`（#234 之后），合并后全量测试 | |
