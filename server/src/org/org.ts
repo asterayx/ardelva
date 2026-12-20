@@ -384,6 +384,25 @@ export class Org extends DurableObject<Env> {
     }
   }
 
+  /// 分片向量检索（MRAG_SHARD_MODE=exact/shadow）：企业问答和私人助理的企业检索共用。范围变了（空间少了、
+  /// 新隐藏了文档）就中止，不用旧范围的结果。不满足条件时返回 undefined，用组织本库的向量。
+  private shardProvider(config:UserConfig, actor:string, rooms:string[], denied:string[], current:()=>{rooms:string[];denied:string[]}) {
+    const embed=retrievalService(config,"embedding");
+    const mode=this.env.MRAG_SHARD_MODE;
+    if(!this.env.SHARDS || (mode!=="exact" && mode!=="shadow") || rooms.length>16 || embed?.dimensions!==1024)return undefined;
+    const coordinator=this.coordinator??=new ShardCoordinator(this.sql,this.env.SHARDS,this.id);
+    const generation=indexGeneration(this.sql);
+    const signature=signatureFor(embed);
+    const validateScope=()=>{
+      const now=current();
+      if(rooms.some(room=>!now.rooms.includes(room)) || now.denied.some(id=>!denied.includes(id)))
+        throw new SpaceError("知识或权限已更改，请重新提问",409);
+    };
+    const provider=coordinator.provider(actor,validateScope,mode==="shadow");
+    this.ctx.waitUntil(Promise.allSettled(rooms.map(room=>coordinator.advance(room,signature,generation))));
+    return provider;
+  }
+
   private demoMember(b: {demoReader?:boolean;userId?:string}): MemberRow | undefined {
     return b.demoReader === true && isDemoVisitor(this.env,b.userId ?? "")
       ? {user_id:b.userId!,name:null,email:null,role:"admin",joined:0,status:"active"} : undefined;
@@ -582,8 +601,10 @@ export class Org extends DurableObject<Env> {
             throw new SpaceError("知识或权限已更改，请重新检索",409);
         };
         const {docs,partial,complete}=this.ctx.storage.transactionSync(()=>candidates(this.sql,first.rooms,text,first.denied));
-        const result=await rankPassages(this.sql,docs,text,this.asUserConfig(this.config()),k=>this.readSecret(k),validate,
-          first.rooms,first.denied,complete,AbortSignal.timeout(18000),Number(this.env.ORG_VECTOR_LIMIT));
+        const config=this.asUserConfig(this.config());
+        const provider=this.shardProvider(config,actor,first.rooms,first.denied,scope);
+        const result=await rankPassages(this.sql,docs,text,config,k=>this.readSecret(k),validate,
+          first.rooms,first.denied,complete,AbortSignal.timeout(18000),Number(this.env.ORG_VECTOR_LIMIT),provider);
         validate(result.sources);
         this.audit(actor,"assistant.knowledge",null,result.sources.map(d=>d.id).join(","));
         return spaceJSON({org:this.id,company:this.name,...result,partial:partial||result.partial});
@@ -837,21 +858,8 @@ export class Org extends DurableObject<Env> {
           const config=this.asUserConfig(this.config());
           if (b.personalRerank && this.policies().teamPersonalApi === "on")
             config.services=config.services.filter(s=>s.kind!=="rerankAPI");
-          const embed=retrievalService(config,"embedding");
-          const mode=this.env.MRAG_SHARD_MODE;
-          let provider;
-          if(this.env.SHARDS && (mode==="exact" || mode==="shadow") && rooms.length<=16 && embed?.dimensions===1024) {
-            const coordinator=this.coordinator??=new ShardCoordinator(this.sql,this.env.SHARDS,this.id);
-            const generation=indexGeneration(this.sql);
-            const signature=signatureFor(embed);
-            const validateScope=()=>{
-              const now=allowed(),hidden=new Set(this.spaces.hidden(actor,isAdmin((viewer ? me : this.member(actor)!).role)));
-              if(rooms.some(room=>!now.includes(room)) || [...hidden].some(id=>!denied.includes(id)))
-                throw new SpaceError("知识或权限已更改，请重新提问",409);
-            };
-            provider=coordinator.provider(actor,validateScope,mode==="shadow");
-            this.ctx.waitUntil(Promise.allSettled(rooms.map(room=>coordinator.advance(room,signature,generation))));
-          }
+          const provider=this.shardProvider(config,actor,rooms,denied,()=>({rooms:allowed(),
+            denied:this.spaces.hidden(actor,isAdmin((viewer ? me : this.member(actor)!).role))}));
           const result=await rankPassages(this.sql,docs,search,config,k=>this.readSecret(k),
             checked=>validate([...history,...checked]),rooms,denied,
             complete,AbortSignal.any([req.signal,AbortSignal.timeout(18000)]),Number(this.env.ORG_VECTOR_LIMIT),provider);
