@@ -75,10 +75,11 @@ body.embed-screen #root:has(> .notes.has-note, > .dt-body) {
 .occurrence-screen :is(.input, .textarea, .select) { background: var(--card); }
 /* 日历占满一屏，只有时间格自己滚动：日期行、工具条不跟着滚走，打开时能停在早上而不是 0 点 */
 body.embed-screen .plan-page:has(> .cal-wrap) { height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
-/* App 里 WKWebView 把底部安全区算进了内边距：铺满屏幕的层（遮罩、日程页）只到安全区上面，下面露出一条。
-   往下延伸一个安全区的高度；Mac 和浏览器里安全区是 0，不受影响 */
-body.embed-screen .modal-scrim, .occurrence-screen { bottom: calc(-1 * env(safe-area-inset-bottom, 0px)); }
+/* App 里 WKWebView 把底部安全区算进了内边距：铺满屏幕的遮罩只到安全区上面，下面露出一条。
+   往下延伸一个安全区的高度；Mac 和浏览器里安全区是 0，不受影响。
+   日程那一屏（.occurrence-screen）不用：App 给它关掉了这段内边距（WebScreenView），页面自己留出安全区 */
+body.embed-screen:not(:has(.occurrence-screen)) .modal-scrim { bottom: calc(-1 * env(safe-area-inset-bottom, 0px)); }
 /* 遮罩变高了，对话框仍按原来的可见区域居中 */
-body.embed-screen .modal-scrim { padding-bottom: calc(20px + env(safe-area-inset-bottom, 0px)); }
+body.embed-screen:not(:has(.occurrence-screen)) .modal-scrim { padding-bottom: calc(20px + env(safe-area-inset-bottom, 0px)); }
 /* 带背景模糊的遮罩在 WKWebView 里单独合成，会被裁在安全区上面：App 里只变暗不模糊（和系统弹窗一样） */
 body.embed-screen .modal-scrim { backdrop-filter: none; -webkit-backdrop-filter: none; }

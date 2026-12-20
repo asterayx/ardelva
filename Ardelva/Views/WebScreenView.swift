@@ -149,6 +149,10 @@ struct WebScreenWebView: UIViewRepresentable {
     func updateUIView(_ webView: WKWebView, context: Context) {
         let c = context.coordinator
         c.parent = self
+        // 日程那一屏铺满整个面板、自己留出底部安全区（env(safe-area-inset-bottom)）：不让滚动视图再留一截，
+        // 不然网页的遮罩、弹窗止步于安全区上方，底下露出一条没变暗的白边
+        let inset: UIScrollView.ContentInsetAdjustmentBehavior = path.hasPrefix("/plan/occurrence") ? .never : .automatic
+        if webView.scrollView.contentInsetAdjustmentBehavior != inset { webView.scrollView.contentInsetAdjustmentBehavior = inset }
         let look = WebEmbed.look(dark: colorScheme == .dark, reading: readingFont, latin: latinSerif,
                                  size: Typography.embedSize(dynamicType))
         let key = WebEmbed.js(look)
