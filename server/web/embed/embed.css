@@ -80,3 +80,5 @@ body.embed-screen .plan-page:has(> .cal-wrap) { height: 100dvh; display: flex; f
 body.embed-screen .modal-scrim, .occurrence-screen { bottom: calc(-1 * env(safe-area-inset-bottom, 0px)); }
 /* 遮罩变高了，对话框仍按原来的可见区域居中 */
 body.embed-screen .modal-scrim { padding-bottom: calc(20px + env(safe-area-inset-bottom, 0px)); }
+/* 带背景模糊的遮罩在 WKWebView 里单独合成，会被裁在安全区上面：App 里只变暗不模糊（和系统弹窗一样） */
+body.embed-screen .modal-scrim { backdrop-filter: none; -webkit-backdrop-filter: none; }
