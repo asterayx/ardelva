@@ -247,7 +247,7 @@ CI：**推送** 每次推送和每晚全量跑（`.github/workflows/server.yml`�
 3. **性能没有门槛**：除了首屏不预加载大包，没有任何数值门槛；检索容量的记录结果未通过；App 端没有性能测量。
 4. **十几个浏览器测试不在 CI**：附件和预览、设置编辑、聊天页、表格网格、计划和邮件、手机导航、全屏、英文界面等（见各行）。
 5. **私有化部署端到端只能手动**；邮件、ArdelvaRecorder、Android 和 Windows 外壳覆盖很薄。
-6. **待确认**：`server/web/ui/PublicDemo.tsx` 没有找到引用，可能是死代码。
+6. ~~`server/web/ui/PublicDemo.tsx` 没有引用~~：确认是旧的访客演示页，连同 `visitors.ts`、`showcase.ts`、`demo.css` 已删除（演示站用 `DemoWorkspace`）。
 
 ## 附录：助理工具（68 个）
 
