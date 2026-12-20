@@ -47,6 +47,8 @@ type Server = ReturnType<typeof server>;
 function device(sv: Server, name: string) {
   const files = new Map<string, Uint8Array>();
   const dirs = new Set<string>();
+  /// 同步写入时设的修改时间（毫秒）
+  const mtimes = new Map<string, number>();
   const parents = (p: string) => { const a = p.split("/"); for (let i = 1; i < a.length; i++) dirs.add(a.slice(0, i).join("/")); };
   const fs: SyncFiles = {
     list() {
@@ -57,7 +59,7 @@ function device(sv: Server, name: string) {
     },
     hash: (p) => (files.has(p) ? sha(files.get(p)!) : null),
     read: (p) => { try { return files.has(p) ? dec.decode(files.get(p)!) : null; } catch { return null; } },
-    write: (p, c) => { parents(p); files.set(p, enc.encode(c)); },
+    write: (p, c, t) => { parents(p); files.set(p, enc.encode(c)); if (t) mtimes.set(p, t); else mtimes.delete(p); },
     remove: (p) => { files.delete(p); dirs.delete(p); },
     move: (a, b) => {
       if (!files.has(a) && !dirs.has(a)) return false;
@@ -95,7 +97,7 @@ function device(sv: Server, name: string) {
         else {
           const data = new Uint8Array(await res.arrayBuffer());
           if (req.check && fs.hash(req.to) !== req.expect) reply = { status: 200, written: false };
-          else { parents(req.to); files.set(req.to, data); reply = { status: 200, written: true }; }
+          else { parents(req.to); files.set(req.to, data); if (req.mtime) mtimes.set(req.to, req.mtime); reply = { status: 200, written: true }; }
         }
       } else {
         const res = await sv.http("PUT", req.path, files.get(req.from)!, req.contentType, name);
@@ -108,7 +110,7 @@ function device(sv: Server, name: string) {
     return { ...step.value, requests };
   };
   return {
-    fs, files, dirs, sync,
+    fs, files, dirs, mtimes, sync,
     get state() { return state; },
     put: (p: string, c: string | Uint8Array) => { parents(p); files.set(p, typeof c === "string" ? enc.encode(c) : c); },
     text: (p: string) => fs.read(p),
@@ -137,6 +139,19 @@ test("离线写的笔记传上去，别的设备拉下来；再同步一次什�
   const again = await a.sync();
   assert.deepEqual(again.requests.map((q) => q.kind === "json" ? q.method : q.kind), ["GET"], "没有变化时只问一次有没有新东西");
   assert.deepEqual(again.written, []);
+});
+
+test("拉下来的笔记和附件带上服务器记录的修改时间（「最近打开」显示真正改过的时间，不是下载的时间）", async () => {
+  const sv = server(), a = device(sv, "手机"), b = device(sv, "电脑");
+  a.put("会议/周会.md", "# 周会\n");
+  a.put("附件/图.png", new Uint8Array([9, 8, 7]));
+  await a.sync();
+  const meta = (p: string) => sv.s.changes(0).changes.find((n) => n.path === p)!;
+  await b.sync();
+  for (const p of ["会议/周会.md", "附件/图.png"]) {
+    assert.ok(meta(p).mtime > 0, p);
+    assert.equal(b.mtimes.get(p), meta(p).mtime, p);
+  }
 });
 
 test("两台设备离线改了同一篇的不同段落：自动合并，两边最后一样", async () => {

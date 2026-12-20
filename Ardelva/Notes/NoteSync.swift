@@ -99,8 +99,8 @@ enum NoteSync {
         var data: (String) -> Data?
         /// 内容的 SHA-256（十六进制小写）；不存在或是文件夹时为 nil
         var hash: (String) -> String?
-        /// 写文件（上级文件夹不存在时建好）
-        var write: (String, Data) throws -> Void
+        /// 写文件（上级文件夹不存在时建好）。给了时间就把文件的修改时间设成它（服务器记录的修改时间）
+        var write: (String, Data, Date?) throws -> Void
         /// 删除文件或空文件夹
         var remove: (String) -> Void
         var move: (String, String) -> Bool
@@ -153,11 +153,13 @@ enum NoteSync {
                     if d.count == size { cache.hashes[p] = (size, mtime, h) }
                     return h
                 },
-                write: { p, d in
+                write: { p, d, modified in
                     NoteSync.fileLock.lock()
                     defer { NoteSync.fileLock.unlock() }
                     try fm.createDirectory(at: url(p).deletingLastPathComponent(), withIntermediateDirectories: true)
                     try d.write(to: url(p), options: .atomic)
+                    // 「最近打开」等列表按文件的修改时间显示：用笔记真正改过的时间，不用下载的时间
+                    if let modified { try? fm.setAttributes([.modificationDate: modified], ofItemAtPath: url(p).path) }
                     cache.hashes[p] = nil
                 },
                 remove: { p in
@@ -250,6 +252,7 @@ enum NoteSync {
         var expect: String?
         var from: String?
         var contentType: String?
+        var mtime: Double?
     }
 
     private struct Reply: Encodable {
@@ -277,12 +280,17 @@ enum NoteSync {
             return f
         }
         func path(_ args: [Any], _ i: Int = 0) -> String { args.count > i ? args[i] as? String ?? "" : "" }
+        /// 毫秒时间戳；没给或是 null 时为 nil
+        func date(_ args: [Any], _ i: Int) -> Date? {
+            guard args.count > i, let ms = (args[i] as? NSNumber)?.doubleValue, ms > 0 else { return nil }
+            return Date(timeIntervalSince1970: ms / 1000)
+        }
         JSCore.provide("sync.list") { _ in
             try files().list().map { f -> [String: Any] in ["path": f.path, "dir": f.isDir, "size": f.size] }
         }
         JSCore.provide("sync.hash") { a in try files().hash(path(a)) }
         JSCore.provide("sync.read") { a in try files().data(path(a)).flatMap { String(data: $0, encoding: .utf8) } }
-        JSCore.provide("sync.write") { a in try files().write(path(a), Data(path(a, 1).utf8)); return nil }
+        JSCore.provide("sync.write") { a in try files().write(path(a), Data(path(a, 1).utf8), date(a, 2)); return nil }
         JSCore.provide("sync.remove") { a in try files().remove(path(a)); return nil }
         JSCore.provide("sync.move") { a in try files().move(path(a), path(a, 1)) }
         JSCore.provide("sync.mkdir") { a in try files().mkdir(path(a)); return nil }
@@ -321,7 +329,7 @@ enum NoteSync {
                         } else if req.check == true, files.hash(req.to ?? "") != req.expect {
                             reply = Reply(status: r.status, written: false)   // 下载期间本机改了这个文件：不覆盖
                         } else {
-                            try files.write(req.to ?? "", r.body)
+                            try files.write(req.to ?? "", r.body, req.mtime.map { Date(timeIntervalSince1970: $0 / 1000) })
                             reply = Reply(status: r.status, written: true)
                         }
                     case "upload":

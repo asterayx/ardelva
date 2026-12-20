@@ -327,7 +327,9 @@ details:not(.reasoning)[open] > summary::before { transform: rotate(45deg); }
 .bars-x { display: flex; gap: 6px; padding: 6px 14px 12px; font-size: var(--fs-2xs); color: var(--ink-3); }
 .bars-x span { flex: 1; text-align: center; font-variant-numeric: tabular-nums; }
 table.plain { width: 100%; border-collapse: collapse; font-size: var(--fs-md); font-variant-numeric: tabular-nums; }
-table.plain th { text-align: left; font-weight: 500; color: var(--ink-3); font-size: var(--fs-xs); padding: 8px 14px; border-bottom: 1px solid var(--hairline); }
+table.plain th { text-align: left; font-weight: 500; color: var(--ink-3); font-size: var(--fs-xs); padding: 8px 14px; border-bottom: 1px solid var(--hairline); white-space: nowrap; }
+/* 数字列不折行（「次数」「1.6 秒」挤成两行很难读），放不下时整表横向滚动 */
+table.plain td.num { white-space: nowrap; }
 table.plain td { padding: 8px 14px; border-top: 1px solid var(--hairline); }
 table.plain tr:first-child td { border-top: 0; }
 table.plain .num { text-align: right; }
