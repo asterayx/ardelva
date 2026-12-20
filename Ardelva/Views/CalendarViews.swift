@@ -231,13 +231,17 @@ struct CalendarAgendaView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if !model.authorized && model.status != .notDetermined {
-                Button(action: openCalendarSettings) {
+            if !model.authorized {
+                // 还没问过就在这里问（系统只让问一次）；问过被拒绝了只能去系统设置里开
+                let ask = model.status == .notDetermined
+                Button {
+                    if ask { Task { await model.requestAccess() } } else { openCalendarSettings() }
+                } label: {
                     HStack {
                         Label("系统日历未开启，内置日程仍可用", systemImage: "calendar.badge.exclamationmark")
                             .foregroundStyle(Theme.secondaryInk)
                         Spacer(minLength: 4)
-                        Text("打开设置")
+                        Text(ask ? "允许访问日历" : "打开设置")
                     }
                     .appFont(.caption)
                     .padding(.horizontal)
@@ -250,22 +254,6 @@ struct CalendarAgendaView: View {
         .planTitle("日历")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Menu {
-                    Button("Ardelva") {
-                        let start = Calendar.current.date(bySettingHour: 9, minute: 0, second: 0, of: model.day) ?? model.day
-                        sheet = .personal("/plan/occurrence?start=\(Int64(start.timeIntervalSince1970 * 1000))")
-                    }
-                    Button("日历") { sheet = .personal("/plan/calendar") }
-                    if model.authorized {
-                        Button("新建日程") { sheet = .new(nil) }
-                    } else if model.status == .notDetermined {
-                        Button("允许访问日历") { Task { await model.requestAccess() } }
-                    } else {
-                        Button("打开设置", action: openCalendarSettings)
-                    }
-                } label: { Label("日历", systemImage: "calendar") }
-            }
             ToolbarItemGroup(placement: .primaryAction) {
                 if !wide && model.mode == .day {
                     Button { dayGrid.toggle() } label: {
@@ -273,9 +261,18 @@ struct CalendarAgendaView: View {
                     }
                     .accessibilityLabel(dayGrid ? String(localized: "列表") : String(localized: "时间网格"))
                 }
-                // 一句话新建在页面顶上的输入框（TaskQuickAdd）；这里直接打开空白的新建界面，自己填每一项
-                Button { newEvent() } label: { Image(systemName: "plus") }
+                // 一句话新建在页面顶上的输入框（TaskQuickAdd）；这里直接打开空白的新建界面，自己填每一项。
+                // 开了系统日历时先问建在哪里：Ardelva 里（笔记库）还是系统日历
+                if model.authorized {
+                    Menu {
+                        Button("Ardelva 日程", systemImage: "note.text") { newLibraryEvent() }
+                        Button("系统日历日程", systemImage: "calendar") { sheet = .new(nil) }
+                    } label: { Image(systemName: "plus") }
                     .accessibilityLabel("新建日程")
+                } else {
+                    Button { newLibraryEvent() } label: { Image(systemName: "plus") }
+                        .accessibilityLabel("新建日程")
+                }
             }
         }
         .task {
@@ -317,6 +314,10 @@ struct CalendarAgendaView: View {
                 // 面板的底色和网页那一页一样（不然网页下面露出一条系统的白底）
                 NavigationStack { WebScreenView(path: path, local: true) }
                     .presentationBackground(Theme.canvas)
+                    #if targetEnvironment(macCatalyst)
+                    // Mac 上默认的面板太小，表单挤成一团
+                    .frame(minWidth: 560, idealWidth: 600, minHeight: 680, idealHeight: 760)
+                    #endif
             case .view(let e):
                 EventDetailSheet(event: e).ignoresSafeArea()
             case .new(let d):
@@ -456,9 +457,15 @@ struct CalendarAgendaView: View {
     }
 
     /// 宽屏在右边详情栏打开，手机弹出系统的详情页
+    /// 快捷键新建（⌘N、C）：开了系统日历建在系统日历里，没开就建在 Ardelva 里
     private func newEvent() {
-        if model.authorized { sheet = .new(nil) }
-        else { create(at: Calendar.current.date(bySettingHour: 9, minute: 0, second: 0, of: model.day) ?? model.day, title: nil) }
+        if model.authorized { sheet = .new(nil) } else { newLibraryEvent() }
+    }
+
+    /// 在 Ardelva（笔记库）里新建：默认是选中那天的 9 点
+    private func newLibraryEvent() {
+        let start = Calendar.current.date(bySettingHour: 9, minute: 0, second: 0, of: model.day) ?? model.day
+        sheet = .personal("/plan/occurrence?start=\(Int64(start.timeIntervalSince1970 * 1000))")
     }
 
     private func openEvent(_ item: AgendaItem) {
