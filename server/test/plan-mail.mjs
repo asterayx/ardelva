@@ -24,7 +24,9 @@ try {
   await page.getByPlaceholder("访问令牌").fill(dev.token);
   await page.getByRole("button",{name:"进入",exact:true}).click();
   const row = text => page.locator(".todo-row",{hasText:text}).first();
-  const tab = name => page.locator(".plan-tabs").getByRole("link",{name,exact:true}).click();
+  // 宽屏顶栏的分段切换是隐藏的（侧栏里有这四项），点页面上可见的那个链接
+  const hrefs = {今天:"/plan",日历:"/plan/calendar",待办:"/plan/todo",邮件:"/plan/mail"};
+  const tab = name => page.locator(`a[href="${hrefs[name]}"]:visible`).first().click();
   await row("普通任务").waitFor();
   await row("手动录入").waitFor();
   assert.equal(await row("回复报价").count(),0);
