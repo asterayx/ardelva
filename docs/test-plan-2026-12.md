@@ -11,7 +11,7 @@
 | 0.1 | 企业概览 `Center` 的中文没走翻译 | `server/web/ui/Enterprise.tsx`，英文界面显示中文；三本词典按同一译法。顺带：手机页签的底线改用内阴影，滚动时选中项下划线不被裁 | 完成 |
 | 0.2 | Swift 收件箱测试写进真实 App Group 目录 | `testInboxNotesStayUntilRemoved` 改成写临时目录（`Inbox.directoryOverride`）；容器里没有 Swift，等 CI 或 Mac 上验证 | 完成 efa74db |
 | 0.3 | `PublicDemo.tsx` 可能是死代码 | 确认是旧访客演示页，整套只互相引用、没有入口：删 `PublicDemo.tsx`、`demo.css`、`src/org/visitors.ts`、`src/org/showcase.ts` 和 `visitors.test.ts` | 完成 |
-| 0.4 | 合入最新 `demo` | 现在落后 `origin/demo`（#234 之后），合并后全量测试 | |
+| 0.4 | 合入最新 `demo` | 合入 #234（沙盒读大文件卡死），没有冲突；单元测试 1297 项通过，构建产物没变 | 完成 75db7b2 |
 | 0.5 | W8：种子数据补带个人信息的对话 | 让记忆提取有东西可评；评一遍记忆功能 | |
 | 0.6 | 部署到 home.ardelva.com | 0.1–0.5 和 a43cb9a 一起，切换前给你看 diff | |
 
