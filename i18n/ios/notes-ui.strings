@@ -443,3 +443,16 @@
 "笔记超过 1 MB，请拆成几篇" = "The note is over 1 MB. Split it into several notes";
 
 "无法读取组织品牌" = "Could not load organization branding";
+
+// 待办的重复规则（NoteTodoViews.swift，和网页 server/web/i18n/en/plan.ts 一致）
+"每周" = "Every week";
+"每 %lld 周" = "Every %lld weeks";
+"每周%@" = "Every %@";
+"每 %lld 周的周%@" = "Every %lld weeks on %@";
+"每 %lld 个月" = "Every %lld months";
+"每月最后一天" = "Monthly on the last day";
+"每 %lld 个月的最后一天" = "Every %lld months on the last day";
+"每 %lld 个月的 %lld 日" = "Day %2$lld of every %1$lld months";
+"每年" = "Yearly";
+"每 %lld 年" = "Every %lld years";
+"%@（从完成日算）" = "%@ (counted from completion)";

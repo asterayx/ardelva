@@ -294,7 +294,7 @@ struct TodoRow: View {
                         .buttonStyle(.borderless)
                     }
                     if let s = t.scheduled { Text("⏳ " + NoteTodo.relDate(s, today: today)).appFont(.caption).foregroundStyle(Theme.tertiaryInk) }
-                    if let r = t.recurrence { Label(r, systemImage: "repeat").appFont(.caption).foregroundStyle(Theme.tertiaryInk).lineLimit(1) }
+                    if let r = t.recurrence { Label(NoteTodo.recurrenceLabel(r), systemImage: "repeat").appFont(.caption).foregroundStyle(Theme.tertiaryInk).lineLimit(1) }
                     if showPath && !inlineMail { Text(NotePaths.baseName(t.path)).appFont(.caption).foregroundStyle(Theme.tertiaryInk).lineLimit(1) }
                 }
             }
@@ -692,7 +692,7 @@ enum TodoQueryRender {
                 meta.append(!t.done && d < today ? "**\(s)**" : s)
             }
             if let s = t.scheduled { meta.append("⏳ " + NoteTodo.relDate(s, today: today)) }
-            if let rr = t.recurrence { meta.append("🔁 " + rr) }
+            if let rr = t.recurrence { meta.append("🔁 " + NoteTodo.recurrenceLabel(rr)) }
             let target = t.path.hasSuffix(".md") ? String(t.path.dropLast(3)) : t.path
             let enc = target.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
             meta.append("[\(NotePaths.baseName(t.path))](ardelva-note:\(enc))")
@@ -755,7 +755,7 @@ enum TodoReminders {
             for (t, at) in upcoming {
                 let c = UNMutableNotificationContent()
                 c.title = String(localized: "今天到期：\(TodoRow.plain(t.text))")
-                c.body = NotePaths.baseName(t.path) + (t.recurrence.map { " · 🔁 \($0)" } ?? "")
+                c.body = NotePaths.baseName(t.path) + (t.recurrence.map { " · 🔁 \(NoteTodo.recurrenceLabel($0))" } ?? "")
                 c.sound = .default
                 c.userInfo = ["notePath": t.path]
                 let comps = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: at)
@@ -837,5 +837,46 @@ enum DevicePlanAlerts {
                 try? await center.add(UNNotificationRequest(identifier: id, content: content, trigger: trigger))
             }
         }
+    }
+}
+
+// MARK: 重复规则的显示
+
+extension NoteTodo {
+    nonisolated(unsafe) private static var recurrenceLabels: [String: String] = [:]
+    private static let recurrenceLock = NSLock()
+
+    /// 重复规则按界面语言显示：「every week on Friday」→「每周五」/「Every Friday」，认不出的原样显示。
+    /// 规则由 todo.parseRecurrence 解析，文字和网页的 recurrenceLabel（server/web/lib/todo.ts）一致
+    static func recurrenceLabel(_ src: String) -> String {
+        if let hit = recurrenceLock.withLock({ recurrenceLabels[src] }) { return hit }
+        let text = parseRecurrence(src).map(recurrenceText) ?? src
+        recurrenceLock.withLock { recurrenceLabels[src] = text }
+        return text
+    }
+
+    private static func recurrenceText(_ r: Recurrence) -> String {
+        let n = r.interval
+        let zh = AppLanguage.current == .zh
+        var cal = Calendar(identifier: .gregorian)
+        cal.locale = Locale(identifier: Bundle.main.preferredLocalizations.first ?? "zh-Hans")
+        let names = zh ? ["日", "一", "二", "三", "四", "五", "六"] : cal.standaloneWeekdaySymbols
+        let days = (r.weekdays ?? []).filter { (0..<names.count).contains($0) }.map { names[$0] }.joined(separator: zh ? "、" : ", ")
+        let text: String
+        switch r.unit {
+        case .day: text = n == 1 ? String(localized: "每天") : String(localized: "每 \(n) 天")
+        case .week:
+            if r.weekdays?.isEmpty ?? true { text = n == 1 ? String(localized: "每周") : String(localized: "每 \(n) 周") }
+            else if n == 1 && r.weekdays == [1, 2, 3, 4, 5] { text = String(localized: "工作日") }
+            else { text = n == 1 ? String(localized: "每周\(days)") : String(localized: "每 \(n) 周的周\(days)") }
+        case .month:
+            switch r.monthDay {
+            case nil: text = n == 1 ? String(localized: "每月") : String(localized: "每 \(n) 个月")
+            case -1?: text = n == 1 ? String(localized: "每月最后一天") : String(localized: "每 \(n) 个月的最后一天")
+            case let d?: text = n == 1 ? String(localized: "每月 \(d) 日") : String(localized: "每 \(n) 个月的 \(d) 日")
+            }
+        case .year: text = n == 1 ? String(localized: "每年") : String(localized: "每 \(n) 年")
+        }
+        return r.whenDone ? String(localized: "\(text)（从完成日算）") : text
     }
 }
