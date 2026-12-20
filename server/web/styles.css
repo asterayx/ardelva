@@ -152,6 +152,14 @@ a:hover { text-decoration: underline; text-underline-offset: 2px; }
   align-items: center; gap: 6px; padding: 5px 12px; border-radius: var(--r-full); background: var(--card); border: 1px solid var(--hairline);
   box-shadow: var(--shadow); color: var(--ink-2); font-size: var(--fs-xs); white-space: nowrap; pointer-events: none; }
 .conn-notice i { width: 6px; height: 6px; border-radius: 50%; background: var(--danger); }
+/* 访问地址和 PUBLIC_URL 不一致：顶部一条，不挡住登录框和侧栏的操作 */
+.origin-notice { position: fixed; top: calc(env(safe-area-inset-top, 0px) + 8px); left: 50%; transform: translateX(-50%); z-index: var(--z-top);
+  display: flex; align-items: center; gap: 12px; width: min(720px, calc(100vw - 24px)); padding: 10px 12px 10px 14px; box-sizing: border-box;
+  border: 1px solid color-mix(in srgb, var(--danger) 35%, var(--hairline)); border-radius: var(--r-xl); background: var(--card); box-shadow: var(--shadow-3);
+  color: var(--ink); font-size: var(--fs-sm); line-height: 1.5; overflow-wrap: anywhere; }
+.origin-notice span { flex: 1; min-width: 0; }
+.origin-notice .btn { flex: none; }
+@media (max-width: 560px) { .origin-notice { flex-direction: column; align-items: stretch; } }
 .demo-account { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .demo-account-email { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .conn > .icon-btn, .conn-ver { flex-shrink: 0; }

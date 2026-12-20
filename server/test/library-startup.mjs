@@ -23,6 +23,7 @@ try {
   await page.getByRole("button",{name:"进入",exact:true}).click();
   const retry = home.getByRole("button",{name:"重试",exact:true});
   await retry.waitFor();
+  assert.equal(await page.locator(".origin-notice").count(),0,"访问地址和对外地址一致时不提示");
   assert.equal(await home.getByText("笔记库还是空的。").count(),0);
   const tables = Promise.withResolvers();
   await page.route("**/api/personal/tables",async route=>{

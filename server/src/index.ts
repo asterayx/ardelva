@@ -38,7 +38,8 @@ export default {
       const check = demo && env.ORG_SINGLE === "on" && env.ORG && env.DEMO_REVISION
         && req.method === "GET" && url.searchParams.get("release") === env.DEMO_REVISION;
       const status = check ? await call<{ready:boolean}>(orgStub(env, DEMO_ORG_ID), "/internal/demo-search-status", {}) : null;
-      return Response.json({ ok: true, service: "ardelva-agent", login: oidcEnabled(env) ? "oidc" : "token",
+      // origin：服务器认的对外地址（PUBLIC_URL）。网页拿它和地址栏比，对不上时提示改地址或改配置
+      return Response.json({ ok: true, service: "ardelva-agent", login: oidcEnabled(env) ? "oidc" : "token", origin: url.origin,
         ...(demo ? {demoSSO:true,revision:env.DEMO_REVISION} : {}), ...(status ? {parallelSearch:status.ready} : {}) });
     }
     // 请求头声明的大小超限：读进内存之前就拒绝
@@ -184,6 +185,16 @@ function publicURL(req: Request, env: Env): URL {
   return url;
 }
 
+/// 浏览器会话的来源和对外地址对不上：多半是 PUBLIC_URL 配错（端口、http/https、用了局域网地址），
+/// 在日志里写清两个地址。每个来源只写一次，最多记 20 个，跨站探测刷不满日志。
+const warnedOrigins = new Set<string>();
+function warnOrigin(origin: string, expected: string) {
+  if (warnedOrigins.has(origin) || warnedOrigins.size >= 20) return;
+  warnedOrigins.add(origin);
+  console.warn(`[ardelva] 拒绝来自 ${origin.slice(0, 200)} 的浏览器写操作或实时连接：服务器的对外地址是 ${expected}。` +
+    `如果这是你们自己的访问地址，把 PUBLIC_URL 改成浏览器地址栏里的地址（协议、主机名、端口都要一致）。`);
+}
+
 const userStub = (env: Env, userId: string) => env.USER.get(env.USER.idFromName(userId));
 
 // MARK: 会话
@@ -260,7 +271,7 @@ async function authenticate(req: Request, env: Env, url: URL): Promise<Auth> {
     if (!t) return { error: "未登录", status: 401 };
     // 浏览器会话：防跨站请求。写操作必须带自定义头（跨站页面不经预检带不了），WebSocket 必须同源
     const origin = req.headers.get("origin");
-    if (origin && origin !== url.origin) return { error: "跨站请求被拒绝", status: 403 };
+    if (origin && origin !== url.origin) { warnOrigin(origin, url.origin); return { error: "跨站请求被拒绝", status: 403 }; }
     const upgrade = req.headers.get("upgrade")?.toLowerCase() === "websocket";
     if (upgrade && !origin) return { error: "跨站请求被拒绝", status: 403 };
     if (!upgrade && !["GET", "HEAD"].includes(req.method) && req.headers.get("x-ardelva") !== "1") {

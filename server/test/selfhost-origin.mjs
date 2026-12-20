@@ -9,6 +9,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { launchBrowser } from "./embed/host.mjs";
 
 const PORT = 18970;
 const PUBLIC = "https://agent.example.test";
@@ -78,7 +79,23 @@ for (const runtime of ["wrangler", "miniflare"]) {
     assert.equal((await socket("https://evil.example")).status, 403, `${runtime} 跨站 WebSocket`);
     const crossExchange = await send({ path: "/api/me", headers: { authorization: "Bearer " + TOKEN, "x-ardelva-browser": "1", origin: "https://evil.example" } });
     assert.equal(crossExchange.status, 403, `${runtime} 跨站换会话`);
-    console.log(`PASS ${runtime}: 公网 Host 下浏览器会话的写操作和 WebSocket 通过，跨站请求仍被拒绝`);
+    // 配错 PUBLIC_URL 时能看出来：健康检查报对外地址；日志写明拒绝的来源和对外地址
+    assert.equal(JSON.parse((await send({ path: "/api/health" })).text).origin, PUBLIC, `${runtime} 健康检查的 origin`);
+    for (let i = 0; i < 20 && !out.includes("拒绝来自 https://evil.example"); i++) await wait(100);
+    assert.match(out, /拒绝来自 https:\/\/evil\.example 的浏览器写操作或实时连接：服务器的对外地址是 https:\/\/agent\.example\.test/, `${runtime} 日志说明来源不一致`);
+    // 浏览器从 http://127.0.0.1:<端口> 打开（和 PUBLIC_URL 不一致）：页面顶部说明原因，给出对外地址
+    if (runtime === "wrangler") {
+      const browser = await launchBrowser();
+      try {
+        const page = await browser.newPage({ locale: "zh-CN" });
+        await page.goto(`http://127.0.0.1:${PORT}/notes`);
+        const notice = page.locator(".origin-notice");
+        await notice.waitFor();
+        assert.match(await notice.innerText(), new RegExp(`当前访问地址 http://127\\.0\\.0\\.1:${PORT} 和服务器配置的对外地址 https://agent\\.example\\.test 不一致`));
+        assert.equal(await notice.getByRole("link", { name: "用对外地址打开" }).getAttribute("href"), PUBLIC + "/notes");
+      } finally { await browser.close(); }
+    }
+    console.log(`PASS ${runtime}: 公网 Host 下浏览器会话的写操作和 WebSocket 通过，跨站请求仍被拒绝，配错地址时有提示`);
   } finally {
     try { process.kill(-proc.pid, "SIGTERM"); } catch { /* 已退出 */ }
     await wait(1500);

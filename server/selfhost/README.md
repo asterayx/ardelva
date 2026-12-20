@@ -243,6 +243,8 @@ systemctl restart ardelva         # 重启
 docker ps                         # 正在运行的沙盒容器（每个对话一个，10 分钟没用自动回收）
 ```
 
+**网页能打开、能看笔记，但保存失败、一直显示「连接已断开」**：多半是 `PUBLIC_URL` 和浏览器地址栏里的地址不一致（端口、`http`/`https`、用局域网 IP 或另一个域名打开）。服务器只认 `PUBLIC_URL`，来源对不上的写操作和实时连接都会被同源检查拒绝。这时网页顶部会提示两个地址，日志里有一条「拒绝来自 … 的浏览器写操作或实时连接：服务器的对外地址是 …」。把 `PUBLIC_URL` 改成用户实际访问的地址后重启；`curl <地址>/api/health` 返回的 `origin` 就是服务器认的对外地址。
+
 ## 已知限制
 
 - **默认的免费网页搜索会访问外部服务**：每个账号预置了 Exa、Parallel 的免 Key 搜索 MCP，用户没有配置搜索服务时，搜索词会发到 `mcp.exa.ai` / `search.parallel.ai`。要让数据不出域，在 `ardelva.env` 里设置 `DEFAULT_SEARCH_MCP=off`（已有账号里的这两项也会移除），需要搜索时让用户添加自建 SearXNG 等搜索服务。
