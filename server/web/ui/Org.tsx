@@ -214,7 +214,7 @@ export function OrgPage({ id, menu }: { id: string; menu: ReactNode }) {
         {info && info.spacesEnabled !== false && <Link className="btn sm" href={"/spaces?org=" + encodeURIComponent(info.id)}>{t("团队空间")}</Link>}
         {status}
         {info?.id === id && <div key={info.role}>
-          <div className="tabs" style={{ flexWrap: "wrap", rowGap: 0 }}>
+          <div className="tabs org-tabs">
             {tabs.map(([k, l]) => <button key={k} aria-pressed={tab === k} className={tab === k ? "on" : ""} onClick={() => { if (admin && k !== tab) reload(); select({ id, role: info.role, tab: k }); }}>{l}</button>)}
           </div>
           {tab === "overview" && admin && <Center info={info}/>}

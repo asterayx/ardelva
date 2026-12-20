@@ -65,7 +65,7 @@ export function TaskRow({ t, today, onOpen, showPath = true, selected, onSelect,
       onDragStart={readOnly?undefined:(e) => { e.dataTransfer.setData(TASK_MIME, JSON.stringify({ noteId: t.noteId, line: t.line, text: plainTask(t.text) })); e.dataTransfer.setData("text/plain", plainTask(t.text)); e.dataTransfer.effectAllowed = "copy"; }}
       onMouseDown={() => onSelect?.()}
       onContextMenu={readOnly?undefined:(e) => menu.open(e, items(e.currentTarget))}>
-      <input type="checkbox" className="cm-task" aria-label={plainTask(t.text)} checked={t.done} disabled={readOnly} onChange={() => { setErr(null); void toggleTask(t, toast).catch(fail); }} />
+      <label className="todo-check"><input type="checkbox" className="cm-task" aria-label={plainTask(t.text)} checked={t.done} disabled={readOnly} onChange={() => { setErr(null); void toggleTask(t, toast).catch(fail); }} /></label>
       <div className="todo-main" onClick={() => onOpen?.(t)} role={onOpen ? "button" : undefined}>
         <span className="todo-text">{t.priority && <span className="todo-prio">{PRIORITY_SIGN[t.priority]}</span>}<TaskText text={suffix ? t.text.slice(0, suffix.index).trimEnd() : t.text} />{suffix && <span className="mail-detail-label"> {suffix[1]}</span>}</span>
         <span className="todo-meta">

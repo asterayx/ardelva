@@ -43,9 +43,10 @@ const exceptions: Record<string, string[]> = {
     "font-size: clamp(26px, 2.42vw, 34px)", "font: 600 26px/1.4 var(--serif)", "font: 600 clamp(26px,5vw,36px)/1.35 var(--serif)",
     "font:600 24px/1.45 var(--serif)", "font:600 21px/1.4 var(--serif)", "font: 600 24px/1.3 var(--sans)", // 衬线大标题、统计数字
   ],
-  // 公开演示页和企业看板的大数字：页面自己的展示字号
+  // 公开演示页的大数字：页面自己的展示字号
   "ui/demo.css": ["font:bold 25px Georgia", "border-radius:26px", 'font:600 clamp(30px,4.5vw,55px)/1.28 "Songti SC",serif', "font:34px Georgia"],
-  "ui/enterprise.css": ["font:600 23px/1.7 Georgia,serif", "font:600 24px Georgia,serif"],
+  // 企业看板的统计数字：和组织页顶部统计卡（styles.css .org-summary strong）同一个字
+  "ui/enterprise.css": ["font:600 24px/1.3 var(--sans)", "font:600 24px/1.3 var(--sans)"],
 };
 
 test("字号和圆角只用刻度变量，例外都登记过", () => {
