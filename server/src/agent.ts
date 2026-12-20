@@ -7,6 +7,7 @@ import { exactHits, identifiers } from "./rag/lexical";
 import { orgAllows, orgRuntimeConfig } from "./org/libraryPolicy";
 import { uploadIndexText } from "./attach/indexText";
 import { CompanySkills } from "./skills/company";
+import { CompanySearch } from "./org/assistantSearch";
 import { compareEvidence, comparisonRequest } from "./rag/compare";
 import { applyReplicaUpload, type UploadBatch, tablePage, type Change as TableChange } from "./tables/replica";
 import { TableError as ReplicaError } from "./tables/engine";
@@ -120,6 +121,7 @@ export class UserAgent extends DurableObject<Env> {
   private get recent() { return this.getRecent(); }
   private readonly getSkills: () => SkillsService;
   private companySkills:CompanySkills;
+  private companySearch:CompanySearch;
   private get skills() { return this.getSkills(); }
   private brandLogos: BrandLogos;
   private readonly getMeetings: ReturnType<typeof lazyService<MeetingService>>;
@@ -188,6 +190,10 @@ export class UserAgent extends DurableObject<Env> {
     });
     this.memory.init();
     this.companySkills = new CompanySkills(env,()=>this.caller(),this.store);
+    this.companySearch = new CompanySearch(env,()=>this.caller(),config=>{
+      const provider=config.providers.find(p=>p.id===config.selectedProviderID) ?? config.providers[0];
+      return {org:provider?.managedBy?.id ?? null,restricted:restricted(this.store.overlay())};
+    },()=>this.demoVisitor);
     this.runner = new Runner({
       env, userId: () => this.userId, store: this.store, memory: this.memory,
       secret: (k) => this.secret(k),
@@ -201,7 +207,7 @@ export class UserAgent extends DurableObject<Env> {
       deviceName: (id) => this.sessions.get(id)?.name ?? null,
       push: (convId, kind, title, body, deviceId) => { this.ctx.waitUntil(this.push(convId, kind, title, body, deviceId)); },
       schedule: () => this.schedule(),
-      companyTools: () => this.companySkills.tools(),
+      companyTools: () => [...this.companySkills.tools(), ...this.companySearch.tools()],
       extraTools: (run) => run.localLibraryId && this.store.conversation(run.convId)?.subject?.kind === "folder"
         ? localFolderTools(this.getNotes.tools()) : [
         ...this.tasks.tools(),

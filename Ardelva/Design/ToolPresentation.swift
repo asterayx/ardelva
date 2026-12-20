@@ -23,6 +23,7 @@ enum ToolPresentation {
         case "geocode": return String(localized: "查找地址")
         case "travel_time": return String(localized: "估算路程")
         case "memory_search": return String(localized: "查找记忆")
+        case "company_search": return String(localized: "查找企业资料")
         case "memory_save": return String(localized: "记住")
         case "memory_update": return String(localized: "更新记忆")
         case "memory_delete": return String(localized: "删除记忆")
@@ -41,7 +42,7 @@ enum ToolPresentation {
 
     static func icon(_ name: String) -> String {
         switch name {
-        case "search_web": return "magnifyingglass"
+        case "search_web", "company_search": return "magnifyingglass"
         case "fetch_webpage", "open_url": return "globe"
         case "get_current_datetime": return "clock"
         case "get_current_location", "search_places", "geocode", "travel_time": return "location"

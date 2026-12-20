@@ -14,7 +14,7 @@
 | 空间记忆 `space_items.kind=memory` | 组织 Org 的 SQLite，按空间和文档授权。编辑者可创建，默认未批准，正文修改或改名后重新批准 | 有阅读权的成员可以看到草案。批准控制 AI 对这份资料的引用。团队问答写入讨论，不自动提炼为记忆 |
 | 企业知识问答 | 组织索引，按所选范围与权限过滤，批准的记忆可与笔记等共同入选 | 企业模式可显式跨授权空间检索。按提问用户、组织和空间保存问答历史，复用前复查来源。历史不进入个人记忆提取 |
 
-[早期组织设计 §8](architecture/organizations.md)中的私人助理并行搜索各空间、空间独立运行记忆整理均未落地。当前 Web 的 `Memory.tsx` 与 Apple 的 `MemoryManager.swift` 读写 [个人 API](../server/MEMORY_API.md)，团队入口走 [空间接口](architecture/team-spaces.md)。本次没有新增自动共享或改变审批角色。
+[早期组织设计 §8.1](architecture/organizations.md#81-检索时按权限过滤)中私人助理检索各空间已落地为 `company_search`（见该节），空间独立运行记忆整理仍未落地。当前 Web 的 `Memory.tsx` 与 Apple 的 `MemoryManager.swift` 读写 [个人 API](../server/MEMORY_API.md)，团队入口走 [空间接口](architecture/team-spaces.md)。本次没有新增自动共享或改变审批角色。
 
 **两条数据流需要单独评估。** 个人助理可使用组织管理的生成、向量和重排服务，服务端点有机会处理个人内容。借用模型密钥要求同源且同一管理方。组织听写在请求时将组织词表和个人热词、纠错合并，冲突时组织规则优先，提示词可能发往组织语音或整理服务，不回写对方词库。依据为 `server/src/org/overlay.ts`、`memory/retrieval.ts`、`agent.ts` 的 dictation 路径与 `org/vocabulary.ts`。
 
