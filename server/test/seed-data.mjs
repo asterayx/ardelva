@@ -16,6 +16,8 @@ import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { makeNoisePNG, makePDF } from "./fixtures.mjs";
 import { FINANCE, APPROVAL_TABLE, CULTURE, LEGAL, TECH } from "./seed-knowledge.mjs";
+import { TOPICS } from "./seed-knowledge-topics.mjs";
+import { fileOf } from "./seed-knowledge-gen.mjs";
 
 const home = (p) => p.replace(/^~(?=\/)/, homedir());
 function initTokens() {
@@ -232,6 +234,20 @@ async function seedOrg() {
   await fill(common, CULTURE, "全员空间制度");
   await fill(legal, LEGAL, "法务合规");
   await fill(byName("研发工作区"), TECH, "研发工作区技术文档");
+  // 批量知识文档（seed-knowledge-gen.mjs 生成好的文件，缺的跳过）
+  const batch = new Map();
+  for (const t of TOPICS) {
+    if (!existsSync(fileOf(t))) continue;
+    if (!batch.has(t.space)) batch.set(t.space, []);
+    batch.get(t.space).push({ title: t.title, text: readFileSync(fileOf(t), "utf8") });
+  }
+  for (const [name, docs] of batch) {
+    const s = name === "全员空间" ? common : byName(name);
+    const have = await titles(s);
+    const fresh = docs.filter((d) => !have.has(d.title));
+    for (const d of fresh) await create(s, { kind: "note", title: d.title, text: d.text });
+    if (fresh.length) log(`${name}：批量知识文档 ${fresh.length} 篇`);
+  }
   return org;
 }
 
