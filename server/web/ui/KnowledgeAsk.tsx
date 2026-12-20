@@ -169,7 +169,7 @@ export function KnowledgeAsk({base,room,rooms,open,welcome,documents}: {
           <p className="hint">{[...result.methods.map(methodLabel),...(result.partial?[t("检索不完整，部分资料待索引或服务不可用")]:[])].join(" · ")}</p>
           <div className="team-line">{result.sources.map(source=><button className="btn sm" key={source.space+source.id}
             onClick={()=>showSource(source)}>{source.room} / {source.title} · v{source.rev}</button>)}
-            {result.sources.every(source=>source.space===room.id)&&["owner","admin","editor"].includes(room.role)&&
+            {result.sources.length>0&&result.sources.every(source=>source.space===room.id)&&["owner","admin","editor"].includes(room.role)&&
               <button className="btn sm" disabled={busy} onClick={()=>setPublishing(turn)}>{t("保存为当前空间文档")}</button>}
           </div>
         </div>;}}/>}

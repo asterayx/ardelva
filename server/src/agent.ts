@@ -54,7 +54,7 @@ import { AttachmentError, processAttachment } from "./attach";
 import { renderPDF } from "./notes/pdf";
 import type { PdfExport } from "./notes/pdfexports";
 import { splitAudioInSandbox } from "./meetings/audio";
-import { knowledgeEffort, verbatimIdentifier } from "./org/knowledge";
+import { calibratedRerank, knowledgeEffort, relevantEnough, verbatimIdentifier } from "./org/knowledge";
 import { AssistError, ask, ask as teamPrompt, type StreamEvent, complete, ndjsonStream, noteEdit, speak, speechStreamTarget, tidyDictation, transcribe, translate, type AssistDeps } from "./assist";
 import opusModule from "@evan/opus/wasm/opus.wasm";
 import { opusFactory } from "./opus";
@@ -872,7 +872,9 @@ export class UserAgent extends DurableObject<Env> {
             const hits=docs.map(text=>exactHits(codes,text));
             if (scores.length!==batch.length || new Set(scores.map(s=>s.index)).size!==batch.length || scores.some(s=>!batch[s.index] || !Number.isFinite(s.score)))
               throw Error("重排结果不完整");
-            payload.sources=scores.sort((a,b)=>hits[b.index]-hits[a.index]||b.score-a.score).map(s=>batch[s.index]);
+            const calibrated=calibratedRerank(service);
+            payload.sources=scores.sort((a,b)=>hits[b.index]-hits[a.index]||b.score-a.score)
+              .filter(s=>!calibrated || relevantEnough(question,batch[s.index].title,s.score,hits[s.index])).map(s=>batch[s.index]);
             payload.methods?.push("重排");
           } catch {
             payload.partial=true;

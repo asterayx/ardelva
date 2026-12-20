@@ -341,15 +341,15 @@ export async function rankPassages(db:SqlStorage, docs:Passage[], question:strin
       if(!ranks || best.some(({d})=>!ranks?.has(key(d))))ranks=await scorePassages(best.map(x=>x.d));
       const relevance=ranks;
       best.sort((a,b)=>b.exact-a.exact||relevance.get(key(b.d))!-relevance.get(key(a.d))!);
-      if (!partial && /^qwen3-reranker-4b$/i.test(rerank.model) && rerank.qwenTemplate) {
-        const limit=evidenceLimit(question,best.map(({d})=>({id:d.id,title:d.title,score:relevance.get(key(d))!})));
-        best=best.slice(0,limit);
+      if (calibratedRerank(rerank)) {
+        if(!partial)best=best.slice(0,evidenceLimit(question,best.map(({d})=>({id:d.id,title:d.title,score:relevance.get(key(d))!}))));
+        best=best.filter(({d,exact})=>relevantEnough(question,d.title,relevance.get(key(d))!,exact));
       }
       methods.push("重排");
     }catch(error){if(revoked)throw error;verify(docs);partial=true;methods.push("重排不可用")}
   }
   verify(docs);
-  check(best.length,"当前范围没有可用知识",404);
+  check(docs.length,"当前范围没有可用知识",404);
   // Keep the top two passages, then make room for other files on multi-note questions.
   if(/多篇|多份|[两二三四五六七八九十]篇|分别|跨文档|综合|对比|compare|across/i.test(question)){
     const seen=new Set(best.slice(0,2).map(x=>x.d.id));
@@ -384,13 +384,24 @@ export function recallsConversation(text:string):boolean {
   return /(?:第[一二三四五六七八九十\d]+轮|上[一几]?轮|刚才|之前|此前|本次对话|这次对话|开头|最初).{0,30}(?:我(?:说|提|问|起|给|设|定)|别名|口令|暗号|代号|问题|原话)|(?:复述|重复|回忆).{0,18}(?:我说|我问|我提|上次的对话)|(?:what did I (?:say|ask|call|name)|(?:alias|nickname|code word).{0,36}(?:earlier|first turn|previous turn))/i.test(text);
 }
 
-// Use a lower automatic reasoning budget only for short fact lookups.
-// Explicit model settings are still authoritative in resolveEffort().
+// 企业知识问答是按给定资料作答，推理帮助不大，却最耗时间：同一个问题 high 要 15–18 秒，
+// low 7–12 秒，答案几乎一样（docs/walkthrough-p0-2026-12-20.md K1）。所以默认 low，
+// 只有分析、比较、计算、写作这类问题用 medium。服务商里明确设的档位仍然优先（resolveEffort）。
 export function knowledgeEffort(text:string) {
-  if(text.length>160 || /分析|对比|推导|思考|分步|推演|规划|预测|百分比|利率|复利|逐项|多步|推算|详细过程|解释原因|think|prove|stepwise|评估|解释|为什么|复杂|逐步|仔细|详细|深[入度]|方案|撰写|总结|推理|比较|证明|步骤|analy[sz]|compare|explain|why|step.by.step|in detail|reasoning/i.test(text))
-    return "medium";
-  return /列出|单号|余额|编号|多少|几[个天晚次]|哪[一几天]|日期|谁|何时|原文|复述|what (?:is|was)|how (?:much|many)|when|who|list the/i.test(text)
-    ? "low" : "medium";
+  return text.length>160 || /分析|对比|推导|思考|分步|推演|规划|预测|百分比|利率|复利|逐项|多步|推算|详细过程|解释原因|think|prove|stepwise|评估|解释|为什么|复杂|逐步|仔细|详细|深[入度]|方案|撰写|总结|推理|比较|证明|步骤|设计|制定|起草|拟定|编写|写一|写个|计划|策略|优化|计算|算一下|统计|汇总|analy[sz]|compare|explain|why|step.by.step|in detail|reasoning|design|draft|write|plan|calculat|summari[sz]e/i.test(text)
+    ? "medium" : "low";
+}
+
+// 校准过的重排（Qwen3-Reranker-4B 加官方模板，相关度 0–1）下，和问题无关的片段分数在 0.02 以下，
+// 有关的在 0.07 以上（企业库 205 篇实测）。低于下限的片段不交给模型，也不出现在来源里；
+// 编号命中和问题里点名的文档保留。全都低于下限时来源为空，由模型如实说明资料里没有（K2）。
+export const RELEVANCE_FLOOR=0.03;
+export const calibratedRerank=(cfg:{model:string;qwenTemplate?:boolean|null})=>
+  /^qwen3-reranker-4b$/i.test(cfg.model) && !!cfg.qwenTemplate;
+export function relevantEnough(question:string, title:string, score:number, exact=0) {
+  if(exact>0 || !Number.isFinite(score) || score<0 || score>1 || score>=RELEVANCE_FLOOR)return true;
+  const q=question.toLowerCase(), t=title.toLowerCase();
+  return q.includes(t) || q.includes(t.split("/").pop()!);
 }
 
 // Only trim a clearly separated low-confidence tail for direct lookups.
