@@ -438,6 +438,107 @@ final class WalkthroughTests: XCTestCase {
         snap("doc-4-share")
     }
 
+    /// 会议录音（测试计划：会议）：新建临时会议、打开会议笔记、录音（实时字幕默认开、可以单独关）、停止后等服务器转写。
+    /// 要让模拟器听到说话：测试跑的同时在 Mac 上用 `say` 放中文语音。ARDELVA_UITEST_MEETING=1 才跑
+    func testMeetingRecording() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["ARDELVA_UITEST_MEETING"] == "1" else { throw XCTSkip("没有给 ARDELVA_UITEST_MEETING=1，不测会议录音") }
+        let config = try JSONDecoder().decode(Config.self, from: Data(contentsOf: URL(fileURLWithPath: env["ARDELVA_UITEST_CONFIG"]!)))
+        let f = DateFormatter(); f.dateFormat = "MMdd-HHmmss"
+        let body = try JSONSerialization.data(withJSONObject: ["title": "UI 测试会议 " + f.string(from: Date())])
+        let res = try apiJSON(config, "POST", "/meetings", body: body)
+        let meeting = try XCTUnwrap(res["meeting"] as? [String: Any])
+        let notePath = try XCTUnwrap(meeting["notePath"] as? String, "新会议没有会议笔记")
+
+        app = XCUIApplication()
+        if let k = env["ARDELVA_UITEST_KEYCHAIN"] { app.launchEnvironment["ARDELVA_UITEST_KEYCHAIN"] = k }
+        // 麦克风权限：预先 simctl privacy grant；没授权时点系统弹窗的「允许」
+        addUIInterruptionMonitor(withDescription: "麦克风") { alert in
+            for l in ["允许", "Allow", "好"] where alert.buttons[l].exists { alert.buttons[l].tap(); return true }
+            return false
+        }
+        app.launch()
+        try signInIfNeeded(config)
+        XCTAssertTrue(waitShown(app.buttons["知识库"].firstMatch, timeout: 60), "首页没出来")
+        var url = URLComponents(string: "ardelva://note")!
+        url.queryItems = [URLQueryItem(name: "path", value: notePath)]
+        #if targetEnvironment(macCatalyst)
+        app.open(url.url!)
+        let springboard = app
+        #else
+        XCUIDevice.shared.system.open(url.url!)
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        for label in ["打开", "Open"] where springboard.buttons[label].waitForExistence(timeout: 2) { springboard.buttons[label].tap() }
+        #endif
+
+        // 会议笔记要等同步到这台设备、会议列表刷新，录音条才出来
+        let record = app.buttons["录音"].firstMatch
+        XCTAssertTrue(record.waitForExistence(timeout: 60), "会议笔记上没有录音条")
+        let captions = app.buttons["meeting.captions"]
+        XCTAssertTrue(captions.exists, "录音条上没有字幕开关")
+        XCTAssertEqual(captions.label, "关闭实时字幕", "实时字幕默认应该开着")
+        snap("meeting-1-bar")
+        record.tap()
+        for l in ["允许", "Allow"] where springboard.buttons[l].waitForExistence(timeout: 3) { springboard.buttons[l].tap() }
+        app.tap() // 让中断监视器有机会处理弹窗
+        let stop = app.buttons["停止"].firstMatch
+        XCTAssertTrue(stop.waitForExistence(timeout: 15), "点了录音没开始录")
+
+        // 字幕：有人说话时 30 秒内应该出字；记下出字的时间
+        let caption = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "实时字幕：")).firstMatch
+        let t0 = Date()
+        let shown = caption.waitForExistence(timeout: 30)
+        let firstCaption = Date().timeIntervalSince(t0)
+        snap("meeting-2-recording")
+        if shown { print("UITEST 字幕出字用时 \(String(format: "%.1f", firstCaption)) 秒：\(caption.label)") }
+        else { print("UITEST 30 秒内没有字幕（没人说话，或者识别没出字）") }
+        Thread.sleep(forTimeInterval: 15)
+        snap("meeting-3-caption")
+        if caption.exists { print("UITEST 字幕：\(caption.label)") }
+
+        // 单独关掉这个会议的字幕，再打开
+        captions.tap()
+        XCTAssertTrue(app.buttons["打开实时字幕"].waitForExistence(timeout: 5), "关不掉字幕")
+        XCTAssertFalse(caption.exists, "关了字幕还在显示")
+        snap("meeting-4-captions-off")
+        Thread.sleep(forTimeInterval: 5)
+        app.buttons["meeting.captions"].tap()
+        XCTAssertTrue(app.buttons["关闭实时字幕"].waitForExistence(timeout: 5), "打不开字幕")
+        Thread.sleep(forTimeInterval: 15)
+        snap("meeting-5-captions-on")
+        if caption.exists { print("UITEST 重新打开后的字幕：\(caption.label)") }
+
+        stop.tap()
+        XCTAssertTrue(app.buttons["继续录音"].waitForExistence(timeout: 15), "停了之后没回到「继续录音」")
+        snap("meeting-6-stopped")
+        // 停止后上传、服务器转写：等「已转写」，最多 3 分钟
+        let done = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "已转写")).firstMatch
+        let end = Date().addingTimeInterval(180)
+        while !done.exists, Date() < end { Thread.sleep(forTimeInterval: 2) }
+        snap("meeting-7-transcribed")
+        XCTAssertTrue(done.exists, "3 分钟内没转写完")
+        let failed = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "段失败")).firstMatch
+        XCTAssertFalse(failed.exists, "有转写失败的段")
+        let m = try apiJSON(config, "GET", "/meetings/" + (meeting["id"] as! String))
+        print("UITEST 服务器上的会议：\(String(describing: (m["meeting"] as? [String: Any])?["chunks"]))")
+    }
+
+    /// 调接口拿 JSON
+    private func apiJSON(_ config: Config, _ method: String, _ path: String, body: Data? = nil) throws -> [String: Any] {
+        var req = URLRequest(url: URL(string: config.server.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/api" + path)!)
+        req.httpMethod = method
+        req.setValue("Bearer " + config.token, forHTTPHeaderField: "Authorization")
+        req.setValue("1", forHTTPHeaderField: "X-Ardelva")
+        if body != nil { req.setValue("application/json", forHTTPHeaderField: "Content-Type") }
+        req.httpBody = body
+        let done = expectation(description: method + " " + path)
+        var data = Data(), status = 0
+        URLSession.shared.dataTask(with: req) { d, r, _ in data = d ?? Data(); status = (r as? HTTPURLResponse)?.statusCode ?? 0; done.fulfill() }.resume()
+        wait(for: [done], timeout: 60)
+        XCTAssertEqual(status, 200, "\(method) \(path)")
+        return (try JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+    }
+
     /// 在下面没露出来的：往上滑几下。网页里的元素压在原生标签栏下面也算 hittable，要露到标签栏上方
     private func reveal(_ e: XCUIElement) {
         let bar = app.tabBars.firstMatch
