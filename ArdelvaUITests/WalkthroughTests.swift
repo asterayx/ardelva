@@ -226,6 +226,95 @@ final class WalkthroughTests: XCTestCase {
         add(a)
     }
 
+    // MARK: 性能（测试计划 3.4）
+    // 只在 ARDELVA_UITEST_PERF=1 时跑，结果打印成「[perf] …」并写到 ARDELVA_UITEST_OUT/perf-*.json：
+    //   xcodebuild test-without-building … -only-testing:ArdelvaUITests/WalkthroughTests/testPerfLaunch \
+    //     -only-testing:ArdelvaUITests/WalkthroughTests/testPerfReadyAndOpenNote TEST_RUNNER_ARDELVA_UITEST_PERF=1 …
+    //   ARDELVA_UITEST_NOTE       打开哪篇笔记（库里的路径），默认「关于我.md」（seed-data.mjs 给每个人造的）
+    //   ARDELVA_UITEST_NOTE_TEXT  正文里的一段字，出现在屏幕上才算打开了，默认「主要跟进」
+
+    /// 冷启动：XCTest 自带的启动指标（进程启动到第一帧、到能响应操作），跑 5 次
+    func testPerfLaunch() throws {
+        try perfSetUp()
+        let options = XCTMeasureOptions()
+        options.iterationCount = 5
+        measure(metrics: [XCTApplicationLaunchMetric(waitUntilResponsive: true)], options: options) {
+            app.launch()
+        }
+    }
+
+    /// 启动到首页可用（看到「知识库」入口和最近打开的内容），再打开一篇笔记到正文显示出来：各 5 次
+    /// 计时含 XCUITest 自己等界面空闲的时间，是上限；纯启动看 testPerfLaunch。
+    func testPerfReadyAndOpenNote() throws {
+        try perfSetUp()
+        let env = ProcessInfo.processInfo.environment
+        let note = env["ARDELVA_UITEST_NOTE"] ?? "关于我.md"
+        let body = env["ARDELVA_UITEST_NOTE_TEXT"] ?? "主要跟进"
+        var url = URLComponents(string: "ardelva://note")!
+        url.queryItems = [URLQueryItem(name: "path", value: note)]
+        var ready: [Double] = [], cold: [Double] = [], warm: [Double] = []
+        for _ in 0..<5 {
+            app.terminate()
+            var t = Date()
+            app.launch()
+            XCTAssertTrue(app.buttons["知识库"].waitForExistence(timeout: 30), "首页没出来")
+            XCTAssertTrue(element("最近打开").waitForExistence(timeout: 30), "首页内容没出来")
+            ready.append(Date().timeIntervalSince(t))
+            // 第一次打开（编辑器网页还没加载过）
+            t = Date()
+            try openNote(url.url!, body)
+            cold.append(Date().timeIntervalSince(t))
+            // 回到计划页再打开同一篇（编辑器已经加载过）
+            app.open(URL(string: "ardelva://plan")!)
+            Thread.sleep(forTimeInterval: 1)
+            t = Date()
+            try openNote(url.url!, body)
+            warm.append(Date().timeIntervalSince(t))
+        }
+        snap("perf-note")
+        report("启动到首页可用", ready, target: 1.5)
+        report("第一次打开笔记", cold, target: 0.3)
+        report("再次打开笔记", warm, target: 0.3)
+        let json = try JSONSerialization.data(withJSONObject: ["ready": ready, "openCold": cold, "openWarm": warm, "note": note], options: [.prettyPrinted])
+        try? json.write(to: out.appendingPathComponent("perf-ready.json"))
+        let a = XCTAttachment(data: json, uniformTypeIdentifier: "public.json")
+        a.name = "perf-ready.json"
+        a.lifetime = .keepAlways
+        add(a)
+    }
+
+    private func perfSetUp() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["ARDELVA_UITEST_PERF"] == "1" else { throw XCTSkip("没有给 ARDELVA_UITEST_PERF=1，不测性能") }
+        let config = try JSONDecoder().decode(Config.self, from: Data(contentsOf: URL(fileURLWithPath: env["ARDELVA_UITEST_CONFIG"]!)))
+        app = XCUIApplication()
+        if let k = env["ARDELVA_UITEST_KEYCHAIN"] { app.launchEnvironment["ARDELVA_UITEST_KEYCHAIN"] = k }
+        app.launch()
+        try signInIfNeeded(config)
+        // 登录后第一次同步完再开始计时
+        XCTAssertTrue(element("最近打开").waitForExistence(timeout: 60), "首页内容没出来")
+    }
+
+    /// 用链接打开笔记，等编辑器里出现正文
+    private func openNote(_ url: URL, _ body: String) throws {
+        app.open(url)
+        // 系统可能问一句「在 Ardelva 中打开？」
+        #if !targetEnvironment(macCatalyst)
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        for label in ["打开", "Open"] where springboard.buttons[label].exists { springboard.buttons[label].tap() }
+        #endif
+        // 只认屏幕上看得见的（藏在别的页面后面的旧编辑器不算）
+        let text = app.webViews.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", body)).firstMatch
+        let shown = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND hittable == true"), object: text)
+        XCTAssertEqual(XCTWaiter.wait(for: [shown], timeout: 20), .completed, "笔记正文没显示出来")
+    }
+
+    private func report(_ name: String, _ xs: [Double], target: Double) {
+        let s = xs.sorted()
+        let ms = { (x: Double) in Int((x * 1000).rounded()) }
+        print("[perf] \(name)：中位 \(ms(s[s.count / 2])) ms，最大 \(ms(s.last!)) ms（\(xs.count) 次，目标 ≤\(ms(target)) ms）")
+    }
+
     /// 界面上现在有哪些东西（写步骤时用来查按钮叫什么）
     private func dump(_ name: String) {
         let text = app.debugDescription
