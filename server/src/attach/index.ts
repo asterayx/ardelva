@@ -10,8 +10,8 @@ import { cpLen } from "../memory/prompts";
 import type { SandboxHandle } from "../tools/sandbox";
 import type { CaptureDocument, DocumentData } from "./document";
 import { officeToMarkdown } from "./office";
+import { MAX_ATTACHMENT_BYTES } from "../notes/paths";
 
-export const MAX_ATTACHMENT_BYTES = 30 * 1024 * 1024;
 const MAX_TEXT_CHARS = 200_000;
 /// 每个附件最多附带多少张派生图片（扫描页、文档内嵌图）
 const MAX_DERIVED_IMAGES = 8;
@@ -73,7 +73,7 @@ const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export async function processAttachment(data: Uint8Array, filename: string, mimeType: string, deps: AttachmentDeps): Promise<Attachment> {
   if (!data.byteLength) throw new AttachmentError("文件是空的");
-  if (data.byteLength > MAX_ATTACHMENT_BYTES) throw new AttachmentError(`文件超过 30 MB：${filename}`, 413);
+  if (data.byteLength > MAX_ATTACHMENT_BYTES) throw new AttachmentError(`文件超过 50 MiB：${filename}`, 413);
   const name = filename.replace(/[\/\\]/g, "_").slice(0, 200) || "file";
   const kind = kindOf(name, mimeType);
   const id = deps.newId();

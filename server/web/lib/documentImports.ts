@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { destinations, inbox, makeBrief, type Brief } from "../../src/notes/documentBrief";
 import { accountKey } from "./account";
-import { api, auth } from "./api";
+import { api, APIError, auth } from "./api";
 import { lang, t } from "./i18n";
 import { baseName, NotesAPI, parentDir, useNotes, type NoteMeta } from "./notes";
 
@@ -60,7 +60,9 @@ export function loadBrief(n:NoteMeta,retry=false):Promise<Brief> {
     useBriefs.setState({[key]:{data}});
     return data;
   }).catch(e=>{
-    useBriefs.setState({[key]:{data:saved,error:t("摘要暂时不可用，请稍后重试")}});
+    // 服务器说明了原因（文件太大、已加密、稍后再试等）就照实显示；其余才是「暂时不可用」。
+    const reason = e instanceof APIError && e.status>=400 && e.status<500 && e.status!==401 ? e.message : t("摘要暂时不可用，请稍后重试");
+    useBriefs.setState({[key]:{data:saved,error:reason}});
     throw e;
   }).finally(()=>active.delete(key));
   active.set(key,task);

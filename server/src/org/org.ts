@@ -577,11 +577,13 @@ export class Org extends DurableObject<Env> {
         if(this.env.ORG_SINGLE!=="on" || !spacesEnabled(this.env))return fail("未启用企业检索",404);
         const text=typeof b.text==="string" ? b.text.trim() : "";
         if(!text || text.length>500)return fail("问题需要 1 至 500 个字");
-        const actor=String(b.userId??"");
+        // 演示站的 SSO 访客只读：范围和网页上的只读入口一样（未归档的空间），不写成员表。
+        const visitor=this.demoMember(b);
+        const actor=visitor ? "demo-viewer" : String(b.userId??"");
         const model=b.model as ModelOwner|undefined;
         if(!model || (model.org!==null && typeof model.org!=="string") || typeof model.restricted!=="boolean")return fail("无效请求");
         const scope=()=>{
-          const member=this.member(actor);
+          const member=visitor ?? this.member(actor);
           if(!member)throw new SpaceError("不是组织成员",403);
           if(!companyKnowledgeAllowed(this.id,this.policies(),managedServices(this.env),model))throw new SpaceError(POLICY_REFUSED,422);
           const admin=isAdmin(member.role);

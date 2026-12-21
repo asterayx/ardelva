@@ -113,6 +113,15 @@ test("文本文件：UTF-8 和 GB18030", async () => {
   await assert.rejects(processAttachment(new Uint8Array([0, 1, 2, 0xff, 0xfe, 0, 0]), "c.bin", "application/octet-stream", d), AttachmentError);
 });
 
+test("解析上限和上传上限一致（50 MiB）：30 至 50 MiB 的文件能解析，超过的说明原因", async () => {
+  const { MAX_ATTACHMENT_BYTES } = await import("../src/notes/paths");
+  const big = new Uint8Array(37 * 1024 * 1024).fill(0x61);
+  const att = await processAttachment(big, "big.txt", "text/plain", deps().d);
+  assert.equal(att.kind, "text");
+  await assert.rejects(processAttachment(new Uint8Array(MAX_ATTACHMENT_BYTES + 1).fill(0x61), "huge.txt", "text/plain", deps().d),
+    (e: unknown) => e instanceof AttachmentError && e.status === 413 && /文件超过 50 MiB：huge\.txt/.test(e.message));
+});
+
 test("Word：标题、段落、表格", async () => {
   const { bytes } = makeFile("docx", { title: "报告", content: "# 第一章\n\n正文一段。\n\n| 名称 | 数量 |\n|---|---|\n| 苹果 | 3 |\n\n- 列表项" });
   const { d, text } = deps();
