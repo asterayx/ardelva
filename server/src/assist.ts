@@ -193,7 +193,9 @@ export async function noteEdit(
 
 /// 一次简单的文字生成（会议纪要等）：流式输出，返回全文
 export async function complete(
-  deps: AssistDeps, req: { system: string; instruction?: string; user: string; label: string; effort?: "low" | "medium" | "high"; beforeSend?: () => Promise<void>; directLookup?: () => Promise<void>; providerId?: string },
+  deps: AssistDeps, req: { system: string; instruction?: string; user: string; label: string; effort?: "low" | "medium" | "high"; beforeSend?: () => Promise<void>; directLookup?: () => Promise<void>; providerId?: string;
+    /// 模型的思考过程（有的模型先想再写，期间没有正文）：只用来报进度
+    onReasoning?: (text: string) => void },
   emit: (e: StreamEvent) => void, signal: AbortSignal,
 ): Promise<string> {
   const p = providerFor(deps.config(), req.providerId);
@@ -210,6 +212,7 @@ export async function complete(
     signal:quick?AbortSignal.any([signal,first.signal]):signal,
     effort:quick?"none":configured, thinkingTokenBudget:quick?32:undefined,
     onDelta: d => {
+      if(d.kind==="reasoning" && d.text) req.onReasoning?.(d.text);
       if(d.kind==="text" && d.text && !(quick && first.signal.aborted)){
         started=true;
         clearTimeout(timer);

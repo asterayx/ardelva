@@ -349,8 +349,15 @@ function ImportModal({ meeting, onClose }: { meeting: Meeting; onClose: () => vo
 // MARK: 整理笔记
 
 function EnhanceProgress({ meeting, editor, onClose }: { meeting: Meeting; editor: () => EditorHandle | null; onClose: () => void }) {
-  const [phase, setPhase] = useState<{ chars: number } | { error: string }>({ chars: 0 });
+  const [phase, setPhase] = useState<EnhancePhase | { error: string }>(() => freshPhase());
   const abort = useRef<AbortController | null>(null);
+  const [, tick] = useState(0);
+  const running = !("error" in phase);
+  useEffect(() => {
+    if (!running) return;
+    const t = setInterval(() => tick((n) => n + 1), 1000);
+    return () => clearInterval(t);
+  }, [running]);
 
   const run = async () => {
     const view = editor()?.view;
@@ -359,13 +366,19 @@ function EnhanceProgress({ meeting, editor, onClose }: { meeting: Meeting; edito
     abort.current?.abort();
     const ac = new AbortController();
     abort.current = ac;
-    let chars = 0;
-    setPhase({ chars });
+    let p = freshPhase();
+    setPhase(p);
+    const update = (patch: Partial<EnhancePhase>) => { if (!ac.signal.aborted) setPhase(p = { ...p, ...patch }); };
     let result: EnhancedNote | undefined;
     try {
       result = await MeetingsAPI.enhance(meeting.id, source, {
         signal: ac.signal,
-        onDelta: d => { if (!ac.signal.aborted) setPhase({ chars: chars += d.length }); },
+        onMeta: (m) => {
+          const e = m as { step?: string; transcriptChars?: number; lines?: number; chars?: number };
+          if (e.step === "reading") update({ reading: { chars: e.transcriptChars ?? 0, lines: e.lines ?? 0 } });
+          else if (e.step === "thinking") update({ thinking: e.chars ?? 0 });
+        },
+        onDelta: d => update({ text: p.text + d }),
       });
     } catch (e) {
       // 断网或锁屏后，取回同一份结果，仍需核对原文。
@@ -403,9 +416,26 @@ function EnhanceProgress({ meeting, editor, onClose }: { meeting: Meeting; edito
     {"error" in phase ? <>
       <span className="warn" role="alert">{phase.error}</span>
       <button className="btn ghost sm" onClick={() => void run()}><RotateCcw size={13} />{t("重新生成")}</button>
-    </> : <span className="muted" role="status"><Loader2 size={14} className="spin" /> {phase.chars ? t("正在结合转写稿整理你的笔记（{n} 字）", { n: phase.chars }) : t("正在结合转写稿整理你的笔记…")}</span>}
+    </> : <span className="muted" role="status"><Loader2 size={14} className="spin" /> {enhanceStatus(phase)} · {elapsed(Date.now() - phase.started).replace(/^0:/, "")}</span>}
     <button className="btn ghost sm" onClick={close}>{t("取消")}</button>
+    {running && phase.text && <div className="enhance-tail" aria-hidden>{tailLines(phase.text)}</div>}
   </>;
+}
+
+/// 整理进度：读了多少转写稿、模型想了多少字、写了多少字（写出来的字）
+interface EnhancePhase { started: number; reading?: { chars: number; lines: number }; thinking: number; text: string }
+const freshPhase = (): EnhancePhase => ({ started: Date.now(), thinking: 0, text: "" });
+
+function enhanceStatus(p: EnhancePhase): string {
+  if (p.text) return t("正在写纪要（{n} 字）", { n: p.text.length });
+  if (p.thinking) return t("模型在思考（已想 {n} 字）", { n: p.thinking });
+  if (p.reading) return p.reading.chars ? t("已读取转写稿（{n} 字），等模型回应…", { n: p.reading.chars }) : t("没有转写稿，按笔记整理，等模型回应…");
+  return t("正在结合转写稿整理你的笔记…");
+}
+
+/// 正在写的最后几行（让人看到在写什么）
+function tailLines(text: string): string {
+  return text.trimEnd().split("\n").filter((l) => l.trim()).slice(-3).join("\n");
 }
 
 /// 日历事件详情里：这个日程的会议笔记 / 转写稿，或者「记笔记」

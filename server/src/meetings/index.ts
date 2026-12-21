@@ -28,7 +28,8 @@ export interface MeetingDeps {
   /// 语音识别纠错（记忆里的纠错表）：confirmed 的转写时直接替换，全部交给整理纪要的模型参考
   speechFixes?: () => SpeechFixRef[];
   /// 文字生成（流式）
-  complete: (system: string, user: string, emit: (e: StreamEvent) => void, signal: AbortSignal) => Promise<string>;
+  /// onReasoning：模型的思考过程（只用来报进度）
+  complete: (system: string, user: string, emit: (e: StreamEvent) => void, signal: AbortSignal, onReasoning?: (text: string) => void) => Promise<string>;
   /// docx 等文件转成文字
   fileText: (data: Uint8Array, name: string, type: string) => Promise<string>;
   /// 整理笔记在后台做完了、发起的客户端已经断开（App 锁屏、切走）：推送通知，点开打开会议笔记
@@ -125,6 +126,20 @@ export class MeetingError extends Error {
   constructor(message: string, public status = 400) { super(message); }
 }
 
+/// 整理的进度（NDJSON 里的 {meta}）：读了多少转写稿、模型思考了多少字；正文照旧是 {delta}
+export type EnhanceProgress =
+  | { step: "reading"; transcriptChars: number; lines: number; noteChars: number }
+  | { step: "thinking"; chars: number };
+
+interface EnhanceJob {
+  listeners: Set<(e: StreamEvent) => void>;
+  promise: Promise<string>;
+  discarded?: boolean;
+  abort: () => void;
+  /// 中途接上的客户端（锁屏回来、另一台设备）先补上已有的进度和已经写出的字
+  replay: (emit: (e: StreamEvent) => void) => void;
+}
+
 export type EnhanceState =
   | { status: "none" }
   | { status: "running"; started: number }
@@ -136,7 +151,7 @@ export class MeetingService {
   private splitting = false;
   private lastCleanup = 0;
   /// 正在整理的会议：手机锁屏、切走断开了也接着做完，结果存起来；重新连上的客户端接着收进度
-  private jobs = new Map<string, { listeners: Set<(e: StreamEvent) => void>; promise: Promise<string>; discarded?: boolean; abort: () => void }>();
+  private jobs = new Map<string, EnhanceJob>();
   /// 整理笔记时模型多久没有新输出就停下（流式输出卡住）、整个最长多久：不然卡住的那次一直占着，再点整理也接回它
   enhanceIdleMs = 90_000;
   enhanceTotalMs = 5 * 60_000;
@@ -191,10 +206,22 @@ export class MeetingService {
     arm();
     // 模型不理会取消时也按时结束
     const aborted = new Promise<never>((_, reject) => ctrl.signal.addEventListener("abort", () => reject(ctrl.signal.reason), { once: true }));
-    const promise = Promise.race([this.enhance(id, (e) => { arm(); for (const l of listeners) l(e); }, ctrl.signal, content), aborted])
+    // 每一步最新的进度（读了多少转写稿、想了多少字）
+    const progress = new Map<string, EnhanceProgress>();
+    let written = "";
+    // 模型在思考（没有正文）也算有回应，不按「很久没有回应」停下
+    const send = (e: StreamEvent) => {
+      arm();
+      if ("meta" in e) progress.set((e.meta as EnhanceProgress).step, e.meta as EnhanceProgress);
+      if ("delta" in e) written += e.delta;
+      for (const l of listeners) l(e);
+    };
+    const promise = Promise.race([this.enhance(id, send, ctrl.signal, content), aborted])
       .finally(() => { if (idle !== undefined) clearTimeout(idle); clearTimeout(total); });
-    const job: { listeners: Set<(e: StreamEvent) => void>; promise: Promise<string>; discarded?: boolean; abort: () => void } =
-      { listeners, promise, abort: () => stop("已取消") };
+    const job: EnhanceJob = {
+      listeners, promise, abort: () => stop("已取消"),
+      replay: (emit) => { for (const p of progress.values()) emit({ meta: p }); if (written) emit({ delta: written }); },
+    };
     this.jobs.set(id, job);
     const finish = (ok: boolean, result: string | null, error: string | null) => {
       if (this.jobs.get(id) === job) this.jobs.delete(id);
@@ -730,7 +757,17 @@ export class MeetingService {
     if (!notes.trim() && !hasTranscript) throw new MeetingError("笔记和转写稿都是空的，先记一点或者录一段");
     const info = { ...this.info(r), title: title ?? this.info(r).title };
     const lang = this.d.settings().lang ?? "zh";
-    const out = await this.d.complete(enhancePrompt(lang), enhanceUserMessage(info, notes, hasTranscript ? transcript : "", lang, this.d.speechFixes?.() ?? []), emit, signal);
+    emit({ meta: { step: "reading", transcriptChars: hasTranscript ? transcript.length : 0, lines: entries.length, noteChars: notes.trim().length } satisfies EnhanceProgress });
+    // 模型的思考过程不显示，只报思考了多少字（最多每 0.3 秒一次）
+    let thought = 0, reported = 0;
+    const onReasoning = (text: string) => {
+      thought += text.length;
+      const now = Date.now();
+      if (now - reported < 300) return;
+      reported = now;
+      emit({ meta: { step: "thinking", chars: thought } satisfies EnhanceProgress });
+    };
+    const out = await this.d.complete(enhancePrompt(lang), enhanceUserMessage(info, notes, hasTranscript ? transcript : "", lang, this.d.speechFixes?.() ?? []), emit, signal, onReasoning);
     let gen = out.trim().replace(/^```(?:markdown|md)?\n([\s\S]*?)\n```$/, "$1").replace(/^#[ \t]+.+\n+/, "").trim();
     if (!gen) throw new MeetingError("模型没有给出内容", 502);
     if (tr && !tr.deleted) gen = linkCitations(gen, tr.path.replace(/\.md$/i, ""), entries);
@@ -819,6 +856,7 @@ export class MeetingService {
         const b = await req.json<{ content?: string }>().catch(() => ({} as { content?: string }));
         const job = this.enhanceJob(id, b.content, defer);
         return ndjson(async (emit, signal) => {
+          job.replay(emit);
           job.listeners.add(emit);
           signal.addEventListener("abort", () => job.listeners.delete(emit), { once: true });
           try { return await job.promise; } finally { job.listeners.delete(emit); }

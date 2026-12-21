@@ -148,6 +148,8 @@ export interface DictationOptions {
   refreshMs?: number;
   /// 点了停止（录音停了，还在识别最后一段、整理）：按钮马上变成灰色、不能点，等结束（onEnd）再恢复
   onStopped?: () => void;
+  /// 定稿时不再整段识别，直接把灰字转成正文（会议字幕：正式转写由服务器做，这里再识别一遍是重复的）
+  commitPreview?: boolean;
 }
 
 export class DictationSession {
@@ -226,7 +228,10 @@ export class DictationSession {
     this.tryStream = this.livePreview && !opts.service && (opts.stream ?? (opts.openStream ? !streamRecentlyUnavailable() : streamWorthTrying()));
     this.refreshMs = opts.refreshMs ?? REFRESH_MS;
     this.onStopped = opts.onStopped;
+    this.commitPreview = !!opts.commitPreview;
   }
+
+  private readonly commitPreview: boolean;
 
   private onStopped?: () => void;
 
@@ -453,13 +458,17 @@ export class DictationSession {
   private async writeNew(to: number, commits: number) {
     this.lastWrite = Date.now();
     const from = this.written;
+    // 灰字直接转正文：实时接口按句给的，取切点前说完的那几句；整段识别的回显，取它对应的那段声音
+    const byPreview = this.commitPreview && !(this.mode === "stream" && this.byPartial);
+    if (byPreview && this.mode !== "stream" && this.previewTo > from) to = this.previewTo;
     if (to <= from) return;
     this.writingTo = to;
     this.writingPreview = undefined;
     const splitSpeech = to < this.samples && to !== this.lastEnd && this.samples - to <= CUT_SEARCH;
     let text: string;
     try {
-      text = await this.recognize(from, to);
+      text = !this.commitPreview ? await this.recognize(from, to)
+        : byPreview ? this.live : this.preview(this.sentences.slice(this.grayFrom, commits));
     } catch (e) {
       // 临时的错（网络断了一下）先不提示，下次连同这段一起识别；连着两次或者不是临时的才提示
       if (!transient(e) || ++this.writeFails >= 2) this.transcribeError(e);
@@ -470,7 +479,7 @@ export class DictationSession {
     if (this.ended) return;
     this.written = to;
     // commit 对应发送时刻，quietCut 最多早两秒。切点之后的字仍属于灰字。
-    this.carryCut = splitSpeech && commits > this.grayFrom ? { from: this.grayFrom, text } : undefined;
+    this.carryCut = splitSpeech && commits > this.grayFrom && !this.commitPreview ? { from: this.grayFrom, text } : undefined;
     this.grayFrom = Math.max(this.grayFrom, commits);
     this.alignCarry();
     // 正文返回前，补字可能已覆盖切点以后的录音。沿用 delta 的文字对齐，

@@ -60,8 +60,10 @@ struct ServerAssist: Sendable {
     }
 
     /// 会议笔记「整理笔记」：返回 JSON {content, noteId, path, baseRev}（见 PROTOCOL.md「会议笔记」）
-    func meetingEnhance(id: String, content: String, onDelta: @escaping (String) async -> Void) async throws -> String {
-        try await stream("/meetings/\(id)/enhance", body: ["content": content], progress: { _, _ in }, onDelta: onDelta)
+    /// onMeta：整理进度（{"step":"reading",…} / {"step":"thinking","chars":…}，见 server/src/meetings/index.ts EnhanceProgress）
+    func meetingEnhance(id: String, content: String, onMeta: @escaping ([String: Any]) async -> Void = { _ in },
+                        onDelta: @escaping (String) async -> Void) async throws -> String {
+        try await stream("/meetings/\(id)/enhance", body: ["content": content], progress: { _, _ in }, onMeta: onMeta, onDelta: onDelta)
     }
 
     func attach(_ data: Data, filename: String, mimeType: String) async throws -> Any {
@@ -113,6 +115,7 @@ struct ServerAssist: Sendable {
 
     /// NDJSON 流：每行 {"delta"} 或 {"progress":[已完成,总数]}，最后一行 {"done":true,"text"} 或 {"error"}
     private func stream(_ path: String, body: [String: Any], progress: @escaping (Int, Int) async -> Void,
+                        onMeta: @escaping ([String: Any]) async -> Void = { _ in },
                         onDelta: @escaping (String) async -> Void) async throws -> String {
         let req = try request(path, body: try JSONSerialization.data(withJSONObject: body), contentType: "application/json", timeout: 300)
         let (bytes, resp) = try await URLSession.shared.bytes(for: req)
@@ -126,6 +129,7 @@ struct ServerAssist: Sendable {
             guard let obj = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any] else { continue }
             if let t = obj["delta"] as? String { await onDelta(t) }
             else if let p = obj["progress"] as? [Int], p.count == 2 { await progress(p[0], p[1]) }
+            else if let m = obj["meta"] as? [String: Any] { await onMeta(m) }
             else if let e = obj["error"] as? String { throw Failure(message: e) }
             else if obj["done"] as? Bool == true { return obj["text"] as? String ?? "" }
         }

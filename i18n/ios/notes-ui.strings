@@ -350,6 +350,10 @@
 "听写要用云端的语音识别，连接云端后才能使用" = "Dictation uses speech recognition on the cloud server. Connect to the cloud to use it.";
 "实时字幕：%@" = "Live captions: %@";
 "打开实时字幕" = "Turn on live captions";
+"正在写纪要（%lld 字）" = "Writing the notes (%lld characters)";
+"模型在思考（已想 %lld 字）" = "The model is thinking (%lld characters so far)";
+"已读取转写稿（%lld 字），等模型回应…" = "Read the transcript (%lld characters), waiting for the model…";
+"没有转写稿，按笔记整理，等模型回应…" = "No transcript, tidying your notes. Waiting for the model…";
 "关闭实时字幕" = "Turn off live captions";
 "重新转写" = "Transcribe again";
 "在新窗口中打开" = "Open in New Window";

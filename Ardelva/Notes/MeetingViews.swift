@@ -502,7 +502,11 @@ struct MeetingEnhanceSheet: View {
     let onAccept: (String) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var phase: Phase = .running
-    @State private var chars = 0
+    /// 进度：读了多少字转写稿（nil：还没报）、模型想了多少字、写出来的字、开始的时间
+    @State private var readChars: Int?
+    @State private var thinking = 0
+    @State private var written = ""
+    @State private var started = Date()
     @State private var task: Task<Void, Never>?
 
     enum Phase { case running, error(String) }
@@ -514,7 +518,16 @@ struct MeetingEnhanceSheet: View {
                 case .running:
                     HStack(spacing: 10) {
                         ProgressView()
-                        Text(chars > 0 ? String(localized: "正在结合转写稿整理你的笔记（\(chars) 字）") : String(localized: "正在结合转写稿整理你的笔记…")).appFont(.subheadline).foregroundStyle(Theme.secondaryInk)
+                        TimelineView(.periodic(from: .now, by: 1)) { _ in
+                            Text("\(status) · \(meetingElapsed(Date().timeIntervalSince(started)))")
+                                .appFont(.subheadline).foregroundStyle(Theme.secondaryInk).monospacedDigit()
+                        }
+                    }
+                    // 正在写的最后几行
+                    if !written.isEmpty {
+                        Text(Self.tail(written)).appFont(.footnote).foregroundStyle(Theme.tertiaryInk)
+                            .lineLimit(6).frame(maxWidth: .infinity, alignment: .leading)
+                            .accessibilityHidden(true)
                     }
                     Spacer()
                 case .error(let e):
@@ -530,6 +543,18 @@ struct MeetingEnhanceSheet: View {
             .onAppear { if task == nil { run(resume: true) } }
             .onDisappear { task?.cancel() }
         }
+    }
+
+    /// 和网页的 enhanceStatus 一样（server/web/ui/notes/Meeting.tsx）
+    private var status: String {
+        if !written.isEmpty { return String(localized: "正在写纪要（\(written.count) 字）") }
+        if thinking > 0 { return String(localized: "模型在思考（已想 \(thinking) 字）") }
+        if let n = readChars { return n > 0 ? String(localized: "已读取转写稿（\(n) 字），等模型回应…") : String(localized: "没有转写稿，按笔记整理，等模型回应…") }
+        return String(localized: "正在结合转写稿整理你的笔记…")
+    }
+
+    private static func tail(_ text: String) -> String {
+        text.split(separator: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.suffix(3).joined(separator: "\n")
     }
 
     /// 服务器上最近一次整理的状态（整理在服务器后台做：锁屏、切走断开了也会做完，回来取结果）
@@ -573,7 +598,10 @@ struct MeetingEnhanceSheet: View {
     private func run(resume: Bool = false) {
         task?.cancel()
         phase = .running
-        chars = 0
+        readChars = nil
+        thinking = 0
+        written = ""
+        started = Date()
         let id = meeting.id, content = self.content
         task = Task {
             guard let server = ServerAssist.current() else { phase = .error(String(localized: "没有登录云端")); return }
@@ -584,8 +612,15 @@ struct MeetingEnhanceSheet: View {
             guard !Task.isCancelled else { return }
             do {
                 // 正在整理时服务器接上那一次，不重新开始
-                let raw = try await server.meetingEnhance(id: id, content: content) { d in
-                    await MainActor.run { chars += d.count }
+                let raw = try await server.meetingEnhance(id: id, content: content, onMeta: { m in
+                    let step = m["step"] as? String
+                    let transcript = m["transcriptChars"] as? Int ?? 0, n = m["chars"] as? Int ?? 0
+                    await MainActor.run {
+                        if step == "reading" { readChars = transcript }
+                        if step == "thinking" { thinking = n }
+                    }
+                }) { d in
+                    await MainActor.run { written += d }
                 }
                 guard !Task.isCancelled else { return }
                 guard let result = try? JSONDecoder().decode(EnhanceState.Result.self, from: Data(raw.utf8)) else {

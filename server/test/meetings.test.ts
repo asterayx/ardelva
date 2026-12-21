@@ -8,6 +8,7 @@ import {
   applySpeechFixes, clock, enhancePrompt, enhanceUserMessage, insertLines, linkCitations, originalCallout, parseEntries, parseImport, removeEcho, shortClock, splitMeetingNote,
 } from "../src/meetings/transcript";
 import { noteSettings } from "../src/notes/template";
+import type { StreamEvent } from "../src/assist";
 import { fakeSql } from "./memory-helpers";
 
 test("时间格式", () => {
@@ -575,4 +576,50 @@ test("会议里的识别纠错：转写只换确认过的，整理纪要时确�
   await m.importTranscript(meeting.id, { text: "[00:00:05] 张三：开始" });
   await m.enhance(meeting.id, () => undefined, new AbortController().signal);
   assert.doesNotMatch(calls.prompts.at(-1)!, /识别纠错|speech_fixes/);
+});
+
+test("整理笔记：报进度（读了多少转写稿、模型想了多少字、写出来的字），模型在思考时不算没有回应", async () => {
+  const { m } = setup({
+    complete: async (_s, _u, emit, _signal, onReasoning) => {
+      // 先想 0.6 秒（一直在想，没有正文），比「很久没有回应」的时限长，再写
+      for (let i = 0; i < 12; i++) { onReasoning?.("想一想"); await new Promise((r) => setTimeout(r, 50)); }
+      emit({ delta: "## 结论\n\n" });
+      emit({ delta: "- 用新方案" });
+      return "## 结论\n\n- 用新方案";
+    },
+  });
+  m.enhanceIdleMs = 400;
+  const { meeting } = await m.open({ title: "会", start: T0 }, null);
+  await m.importTranscript(meeting.id, { text: "[00:00:05] 张三：大家好" });
+  const events: StreamEvent[] = [];
+  const job = m.enhanceJob(meeting.id, "# 会\n\n- 要点\n", () => undefined);
+  // 和 HTTP 接口一样：先补上已有的进度，再接着收
+  job.replay((e) => events.push(e));
+  job.listeners.add((e) => events.push(e));
+  await job.promise;
+  const metas = events.filter((e): e is { meta: unknown } => "meta" in e).map((e) => e.meta as { step: string; chars?: number });
+  assert.equal(metas[0].step, "reading");
+  assert.ok(metas.filter((x) => x.step === "thinking").length >= 2, JSON.stringify(metas));
+  assert.ok(metas.every((x, i) => i < 2 || x.step !== "thinking" || (x.chars ?? 0) > (metas[i - 1].chars ?? 0)), "思考的字数越来越多");
+  assert.equal(events.filter((e) => "delta" in e).map((e) => (e as { delta: string }).delta).join(""), "## 结论\n\n- 用新方案");
+});
+
+test("整理笔记：中途接上的客户端先收到已有的进度和已经写出的字", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  const { m } = setup({
+    complete: async (_s, _u, emit) => { emit({ delta: "已经写的" }); await gate; return "已经写的"; },
+  });
+  const { meeting } = await m.open({ title: "会", start: T0 }, null);
+  await m.importTranscript(meeting.id, { text: "[00:00:05] 张三：大家好" });
+  const job = m.enhanceJob(meeting.id, "# 会\n\n- 要点\n", () => undefined);
+  await new Promise((r) => setTimeout(r, 20));
+  const late: StreamEvent[] = [];
+  m.enhanceJob(meeting.id, null, () => undefined).replay((e) => late.push(e));
+  const first = (late[0] as { meta: { step: string; transcriptChars: number; lines: number; noteChars: number } }).meta;
+  assert.deepEqual({ step: first.step, lines: first.lines, noteChars: first.noteChars }, { step: "reading", lines: 1, noteChars: 4 });
+  assert.ok(first.transcriptChars > 0);
+  assert.deepEqual(late[1], { delta: "已经写的" });
+  release();
+  await job.promise;
 });

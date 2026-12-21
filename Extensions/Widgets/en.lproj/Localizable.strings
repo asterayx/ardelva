@@ -727,6 +727,7 @@
 "已置顶" = "Pinned";
 "已补回 %lld 个默认模板" = "Restored %lld default templates";
 "已装的技能" = "Installed skills";
+"已读取转写稿（%lld 字），等模型回应…" = "Read the transcript (%lld characters), waiting for the model…";
 "已跳过（上次还没跑完）" = "Skipped (previous run still in progress)";
 "已转写 %@" = "Transcribed %@";
 "已达到最大步数（%lld），任务暂停。可以回复“继续”。" = "Reached the step limit (%lld); the task is paused. Reply \"continue\" to go on.";
@@ -1153,6 +1154,7 @@
 "模型" = "Model";
 "模型 ID" = "Model ID";
 "模型与服务" = "Models & services";
+"模型在思考（已想 %lld 字）" = "The model is thinking (%lld characters so far)";
 "模型拒答" = "Model refused";
 "模型拒绝了这个请求。" = "The model declined this request.";
 "模型拒绝了这个请求：%@" = "The model declined this request: %@";
@@ -1165,6 +1167,7 @@
 "正在上传音频…" = "Uploading audio…";
 "正在下载 PDF…" = "Downloading PDF…";
 "正在下载…" = "Downloading…";
+"正在写纪要（%lld 字）" = "Writing the notes (%lld characters)";
 "正在分析「%@」%lld/%lld" = "Analyzing \"%1$@\" %2$lld/%3$lld";
 "正在切分音频" = "Preparing audio";
 "正在同步" = "Syncing";
@@ -1269,6 +1272,7 @@
 "没有设置类型" = "No type set";
 "没有识别到内容。" = "Nothing was recognized.";
 "没有读到可用的内容" = "Nothing usable was found";
+"没有转写稿，按笔记整理，等模型回应…" = "No transcript, tidying your notes. Waiting for the model…";
 "没有麦克风权限：请在「系统设置 → 隐私与安全性 → 麦克风」里允许 Ardelva 录音助手" = "No microphone access: allow Ardelva Recorder in System Settings → Privacy & Security → Microphone";
 "没有麦克风权限：请在「设置 > Ardelva」里允许使用麦克风" = "No microphone access. Allow the microphone in Settings > Ardelva.";
 "没能记进手帐：%@" = "Couldn't save to the journal: %@";

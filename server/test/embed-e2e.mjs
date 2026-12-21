@@ -479,6 +479,39 @@ await test("会议字幕：和听写同一个引擎，不另开麦克风；实�
   } finally { await e.close(); }
 });
 
+await test("会议字幕：定稿时灰字直接转黑字，不再整段识别（转写稿由服务器出，不重复识别）", async () => {
+  const e = await openEmbed(browser, server.origin, "speech", { api: () => ({ body: { text: "不该用到" } }) });
+  try {
+    const now = Date.now();
+    await e.page.clock.install({ time: now });
+    await e.page.clock.pauseAt(now + 1000);
+    const send = await connectSpeech(e, "captions");
+    await send({ type: "ready", opus: true });
+    // 说 16 秒（实时识别正常，每秒出一次字），停顿：到了定稿的时候
+    const words = "第一句说完了，这是会议里说的一段很长的话，一直在说没有停";
+    for (let i = 0; i < 160; i++) {
+      if (i % 10 === 0) await send({ type: "partial", sentence: 0, text: words.slice(0, i / 10 + 1), revision: i, stable_chars: i / 10 });
+      await e.call("pcm", sound);
+      await e.page.clock.fastForward(100);
+    }
+    const said = words.slice(0, 16);
+    await e.wait("captionLive", m => m.text === said);
+    const before = e.messages.filter(m => m.type === "api").length;
+    for (let i = 0; i < 10; i++) { await e.call("pcm", silence); await e.page.clock.fastForward(100); }
+    await e.wait("caption", m => m.text === said);
+    await e.wait("captionLive", m => m.text === "");
+    // 接着说的是新的灰字，黑字留着
+    for (let i = 0; i < 5; i++) { await e.call("pcm", sound); await e.page.clock.fastForward(100); }
+    await send({ type: "partial", sentence: 1, text: "第二句", revision: 1, stable_chars: 1 });
+    await e.wait("captionLive", m => m.text === "第二句");
+    // 实时识别一直正常出字：灰字不用补整段识别，定稿也不发
+    assert.equal(before, 0, "实时识别正常时不补整段识别");
+    assert.equal(e.messages.filter(m => m.type === "api").length, 0, "定稿不发整段识别");
+    await e.call("cancel");
+    assert.deepEqual(e.errors, []);
+  } finally { await e.close(); }
+});
+
 /// 听写测试共用：笔记、假的识别服务（按调用次数给「第N段」，整理加上「整理：」）、开始听写
 async function startDictation({ refreshMs = 1500, transcribe, tidy, virtualClock, keepAudioEncoder } = {}) {
   const v = vault({ "a.md": "开头。结尾\n" });

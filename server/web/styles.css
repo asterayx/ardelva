@@ -2597,6 +2597,7 @@ button.dt-chip { cursor: pointer; }
   .starter-icon { width: 20px; height: 24px; background: transparent; }
 }
 /* 会议的实时字幕（设置里打开）：录音条下面单独一行，最近说的一两句 */
+.meeting-bar .enhance-tail { flex-basis: 100%; order: 98; white-space: pre-wrap; font-size: var(--fs-sm); color: var(--ink-3); line-height: 1.5; max-height: 4.5em; overflow: hidden; padding: 2px 2px 0; }
 .meeting-bar .rec-caption-live { color: var(--ink-3); }
 .meeting-bar .link-btn { border: 0; background: none; padding: 0 0 0 6px; font: inherit; color: var(--link); cursor: pointer; }
 .meeting-bar .icon-btn.on { color: var(--accent); }

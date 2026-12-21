@@ -1,6 +1,7 @@
 // 会议的实时字幕（灰字）：和灵感听写同一个引擎（lib/dictationSession.ts）——有实时识别接口时用它出灰字，没有或者断了改成
-// 反复整段识别还没定稿的声音；每 15–30 秒在停顿处定稿一段（黑字），出错按听写的规则重试、提示。
-// 和听写不同的只有两点：声音来自会议录音（不另开麦克风），文字只显示在录音条上、不写进笔记，所以不整理、停止时不等最后一段。
+// 反复整段识别还没定稿的声音；每 15–30 秒在停顿处把灰字转成黑字，出错按听写的规则重试、提示。
+// 和听写不同的是：声音来自会议录音（不另开麦克风）；文字只显示在录音条上、不写进笔记，所以不整理、停止时不等最后一段；
+// 定稿时不再整段识别（commitPreview）——转写稿由服务器逐段识别，这里再识别一遍是重复的，识别量和灵感听写一样。
 // 转写稿照旧由服务器逐段转写（录音先存下来再传，锁屏、断网、关掉网页都不丢），字幕只是边录边看。
 import { DictationSession, type DictationOutput, type PcmSource } from "./dictationSession";
 import { joiner } from "./dictationRevision";
@@ -40,7 +41,7 @@ export class CaptionSession {
       replace: () => undefined,
       finish: () => undefined,
     };
-    this.session = new DictationSession(output, onError, () => undefined, { source, livePreview: true, ...(open ? { openStream: open } : {}) });
+    this.session = new DictationSession(output, onError, () => undefined, { source, livePreview: true, commitPreview: true, ...(open ? { openStream: open } : {}) });
   }
 
   start() { void this.session.start().catch(() => undefined); }
