@@ -448,7 +448,7 @@ struct ChatView: View {
         } else {
             Button {
                 let speechCfg = store.activeService(.speech)
-                speech.toggle(config: speechCfg, hints: memory.speechHints(), fixes: memory.speechFixes()) { [draft = $input] text in
+                speech.toggle(config: speechCfg, hints: memory.speechHints(), fixes: memory.recognitionFixes()) { [draft = $input] text in
                     let before = draft.wrappedValue
                     let space = before.last?.isASCII == true && before.last?.isWhitespace == false && text.first?.isASCII == true
                     draft.wrappedValue = before + (space ? " " : "") + text
