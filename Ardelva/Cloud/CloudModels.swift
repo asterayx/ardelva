@@ -318,7 +318,8 @@ struct CloudConfigResponse: Decodable {
 }
 
 struct CloudBlobKey: Decodable { var key: String }
-struct CloudSpeechHints: Decodable { var hints: [String] }
+/// GET /api/speech-hints：热词，和确认过的识别纠错（老服务器没有 fixes）
+struct CloudSpeechHints: Decodable { var hints: [String]; var fixes: [SpeechFix]? }
 
 // MARK: - 记忆
 
@@ -446,6 +447,14 @@ struct SpeechFix: Codable, Hashable, Identifiable {
     var wrong: String
     var right: String
     var id: String { wrong }
+}
+
+extension SpeechFix {
+    /// 系统识别出来的文字按确认过的纠错替换：和服务器转写同一套规则（server/src/meetings/speechFixes.ts，经 JSCore）
+    static func apply(_ text: String, _ fixes: [SpeechFix]) -> String {
+        guard !fixes.isEmpty, !text.isEmpty else { return text }
+        return JSCore.call("speech.applyFixes", text, fixes) ?? text
+    }
 }
 
 /// GET /api/memory

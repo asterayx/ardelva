@@ -14,7 +14,7 @@ export async function handleNotesHTTP(notes: NotesService, req: Request, seg: st
   try {
     const sub = seg[1] ?? "";
     if (!sub && m === "GET") {
-      const page = notes.changes(Number(q.get("since")) || 0, Number(q.get("limit")));
+      const page = notes.changes(Number(q.get("since")) || 0, Number(q.get("limit")), q.get("content") === "1");
       return json(q.has("replica") ? {...page, prefs:notes.noteSettings()} : page);
     }
     if (sub === "file") {
@@ -25,7 +25,9 @@ export async function handleNotesHTTP(notes: NotesService, req: Request, seg: st
       if (m === "PUT") {
         const b = await req.json() as Parameters<NotesService["saveMd"]>[0];
         // 客户端标识：登录会话（每台设备一个），网页每个标签页再带上自己的 client
-        const res = await notes.saveMd({ ...b, client: session ? `${session}${typeof b.client === "string" && b.client ? `:${b.client}` : ""}` : null }, device);
+        const input = { ...b, client: session ? `${session}${typeof b.client === "string" && b.client ? `:${b.client}` : ""}` : null };
+        const res = await notes.saveMd(input, device);
+        notes.userEdited(input, res);
         notes.notify();
         return json(res);
       }

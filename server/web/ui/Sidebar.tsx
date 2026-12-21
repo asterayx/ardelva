@@ -1,4 +1,5 @@
 import { BrowserFullscreen } from "./BrowserFullscreen";
+import { useOriginMismatch } from "./OriginNotice";
 import { InspirationButton } from "./notes/InspirationButton";
 import { LibraryNav } from "./notes/LibraryNav";
 // 侧栏（同 Claude 桌面版）：最上面一行是 Ardelva 和后退 / 前进；下面三个图标切换知识库、助理、计划，
@@ -42,6 +43,7 @@ const MODE_ITEMS: { mode: Mode; label: string; icon: LucideIcon }[] = [
 
 export function Sidebar({ open, demoReader = false, userEmail }: { open: boolean; demoReader?: boolean; userEmail?: string | null }) {
   const connection = useStore((s) => s.connection);
+  const mismatch = useOriginMismatch();
   const version = useBuildVersion();
   const [location, navigate] = useLocation();
   const recentItems = useRecent((s) => s.items);
@@ -195,7 +197,7 @@ export function Sidebar({ open, demoReader = false, userEmail }: { open: boolean
         {demoReader ? <>
           <Link href="/settings" className="icon-btn" title={t("设置")} aria-label={t("设置")} aria-current={location.startsWith("/settings")?"page":undefined}><Settings size={16}/></Link>
           <span className="demo-account"><span>{t("只读管理员")}</span>{userEmail && <span className="demo-account-email" title={userEmail}>{userEmail}</span>}</span>
-        </> : <><i />{connection === "online" ? t("已连接") : connection === "connecting" ? t("正在连接…") : t("连接已断开，正在重试")}</>}
+        </> : <><i />{connection === "online" ? t("已连接") : mismatch ? t("访问地址不对，连不上（见页面顶部）") : connection === "connecting" ? t("正在连接…") : t("连接已断开，正在重试")}</>}
         {version && <span className="conn-ver" title={t("版本 {hash}，构建于 {time}", { hash: version.hash, time: new Date(version.builtAt).toLocaleString() })}>{version.hash.slice(0, 7)}</span>}
       </div>
       <ResizeHandle />

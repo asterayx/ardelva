@@ -8,6 +8,7 @@
 // 不需要 Cloudflare 账号，不花钱。用法（在 server/ 下）：
 //   npm run build && SANDBOX=off node selfhost/prepare.mjs && node test/loadtest-org.mjs
 //   USERS=200 CHUNKS=20 CHUNK_MS=100 可以调整；KEEP_DATA=1 跑完保留数据目录（分析存储占用）
+//   PERF_CHECK=1 USERS=10：同时 10 个对话的首字 p95 超过 300 ms 时失败（CI 用，.github/workflows/performance.yml）
 import http from "node:http";
 import { spawn, execSync } from "node:child_process";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
@@ -236,6 +237,8 @@ async function main() {
       const w = workerd();
       report.push([`并发 ${n} 个对话`, `首字 ${stats(ttft)}；除模型外的耗时 ${stats(overhead)}；内存 ${w.rssMB} MB，CPU ${w.cpuS - cpu0} 秒`]);
       log(report.at(-1).join("："));
+      // 清单目标：助理首字的服务器自身开销 ≤300 ms。并发越高排队越久（一个 workerd 进程），门槛只管同时 10 个以内
+      if (process.env.PERF_CHECK && n <= 10) assert.ok(pct(ttft, 95) <= 300, `并发 ${n} 首字 p95 ${pct(ttft, 95)} ms，超过 300 ms`);
       const toModel = convs.map(id => arrived.get(model.get(id)) - start.get(id));
       assert.ok(toModel.every(Number.isFinite), "缺少模型到达时间");
       log(`并发 ${n} 分段 P95(ms) 请求确认 ${pct(convs.map(id => ack.get(id) - start.get(id)), 95)}，发出到模型 ${pct(toModel, 95)}，模型到首字 ${pct(convs.map((id, i) => ttft[i] - toModel[i]), 95)}`);

@@ -71,7 +71,7 @@ struct SettingsView: View {
     private func has(_ p: SettingsPane) -> Bool { pane == nil || pane == p }
 
     var body: some View {
-        Form {
+        Form { Group {
             if has(.general) { LanguageSection() }
             if has(.connections) { cloudSection }
             if has(.models) { modelSections }
@@ -89,7 +89,8 @@ struct SettingsView: View {
             if has(.general) { readingSections }
             if pane == nil { memorySection }
             if pane == .about { aboutSection }
-        }
+        }.listRowBackground(Theme.surface)
+        }.canvasBackground()
         .navigationTitle(pane?.title ?? "设置")
         .onDisappear { store.save() }
     }
@@ -207,7 +208,7 @@ struct SettingsView: View {
             } header: {
                 Text(String(localized: "settings.reading", defaultValue: "阅读")).appFont(.footnote)
             } footer: {
-                Text("界面使用 Noto Sans，中文对应 Noto Sans SC；回复正文可选 Noto Serif（中文 Noto Serif SC）。字号跟随系统的「文字大小」设置。").appFont(.footnote)
+                Text("界面使用 Noto Sans，中文用系统的苹方；回复正文可选 Noto Serif（中文 Noto Serif SC）。字号跟随系统的「文字大小」设置。").appFont(.footnote)
             }
             Section {
                 Toggle("自动朗读回复", isOn: Binding(get: { store.settings.autoReadReplies },
@@ -308,7 +309,7 @@ struct SettingsSplitView: View {
             }
             .id(shown)
         }
-        .background(Color(uiColor: .systemGroupedBackground))
+        .background(Theme.canvas)
         // Claude 的设置页字号比正文小一号
         .dynamicTypeSize(.small)
     }

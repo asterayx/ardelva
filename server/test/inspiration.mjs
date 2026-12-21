@@ -23,6 +23,16 @@ try {
   await button("进入").click();
   await button("灵感", page.locator(".sidebar")).click();
   await editor.waitFor();
+  // 什么都没写就离开（这里是再点一次「灵感」）：刚建的空笔记删掉，不留一堆只有时间的空笔记
+  const empty = await crumb.getAttribute("title");
+  await page.waitForTimeout(1100);
+  await page.locator(".sidebar button.nav-item[title=新建灵感]").click();
+  await page.waitForFunction(p => document.querySelector(".notes-crumb")?.getAttribute("title") !== p, empty);
+  await page.waitForFunction(async p => {
+    const { useNotes } = await import("/web/lib/notes.ts");
+    return !Object.values(useNotes.getState().notes).some(n => n.path === p);
+  }, empty);
+  await editor.waitFor();
   assert.match(await crumb.getAttribute("title"), /^灵感\/\d{4}-\d\d-\d\d \d\d-\d\d-\d\d\.md$/);
   await editor.click();
   await button("听写").waitFor();
@@ -287,7 +297,7 @@ try {
   }
   console.log("✓ 窄屏日历权限标记");
   console.log("✓ 整篇灵感：提取待办、避免重复、日程取消和保存、无邀请和无会话");
-  console.log("✓ 灵感：个人库、改名、听写入口、只译正文、保留原文、同名保护和窄屏空译文");
+  console.log("✓ 灵感：空的离开就删、个人库、改名、听写入口、只译正文、保留原文、同名保护和窄屏空译文");
 } finally {
   await browser.close();
   dev.stop();

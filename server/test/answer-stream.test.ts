@@ -2,7 +2,7 @@ import { AnswerBlocks } from "../web/lib/answerBlocks";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { checkedAnswer } from "../src/org/answerStream";
-import { knowledgeEffort,evidenceLimit } from "../src/org/knowledge";
+import { knowledgeEffort,evidenceLimit,relevantEnough,calibratedRerank } from "../src/org/knowledge";
 import { writingSettings,writingTemplates } from "../src/notes/writing";
 import { renderTemplate,nowParts } from "../src/notes/template";
 
@@ -39,6 +39,26 @@ test("automatic effort distinguishes direct retrieval from complex analysis",()=
   assert.equal(knowledgeEffort("详细分析余额变化的原因"),"medium");
   assert.equal(knowledgeEffort("compare these two reports and list the differences"),"medium");
   assert.equal(knowledgeEffort("设计一套工作流"),"medium");
+  // 按资料作答的一般问题默认 low（high 慢一倍，答案几乎一样）
+  assert.equal(knowledgeEffort("一个消费者实例挂掉后，它原来负责的分区是怎么交给组里其他实例的？"),"low");
+  assert.equal(knowledgeEffort("合同要盖公章需要走什么流程？"),"low");
+  for(const q of ["为什么要先加后减节点","帮我起草一份采购合同","算一下三个项目的工时合计","汇总各部门的预算"])
+    assert.equal(knowledgeEffort(q),"medium",q);
+});
+
+test("calibrated rerank drops unrelated passages unless named or matched by code",()=>{
+  assert.equal(calibratedRerank({model:"Qwen3-Reranker-4B",qwenTemplate:true}),true);
+  assert.equal(calibratedRerank({model:"Qwen3-Reranker-4B",qwenTemplate:false}),false);
+  assert.equal(calibratedRerank({model:"rerank-v3.5"}),false);
+  const q="一个消费者实例挂掉后，分区怎么交给别人？";
+  assert.equal(relevantEnough(q,"消息与流/Kafka 消费者组与分区再均衡",0.90),true);
+  assert.equal(relevantEnough(q,"分布式/一致性哈希",0.076),true);
+  assert.equal(relevantEnough(q,"渠道合作伙伴管理办法",0.0023),false);
+  assert.equal(relevantEnough(q,"渠道合作伙伴管理办法",0.0023,1),true);
+  assert.equal(relevantEnough("渠道合作伙伴管理办法里讲了什么分区？","渠道合作伙伴管理办法",0.001),true);
+  assert.equal(relevantEnough("一致性哈希怎么迁移数据","分布式/一致性哈希",0.001),true);
+  // 分数不在 0–1 之间说明不是校准过的分数，不过滤
+  for(const score of [-2,7,NaN])assert.equal(relevantEnough(q,"x",score),true);
 });
 
 test("writing templates opt in via frontmatter, never via ordinary article text",()=>{

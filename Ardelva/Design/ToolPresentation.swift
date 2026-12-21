@@ -23,6 +23,7 @@ enum ToolPresentation {
         case "geocode": return String(localized: "查找地址")
         case "travel_time": return String(localized: "估算路程")
         case "memory_search": return String(localized: "查找记忆")
+        case "company_search": return String(localized: "查找企业资料")
         case "memory_save": return String(localized: "记住")
         case "memory_update": return String(localized: "更新记忆")
         case "memory_delete": return String(localized: "删除记忆")
@@ -33,6 +34,44 @@ enum ToolPresentation {
         case "list_scheduled_tasks": return String(localized: "查看定时任务")
         case "update_scheduled_task": return String(localized: "修改定时任务")
         case "delete_scheduled_task": return String(localized: "删除定时任务")
+        // 以下和网页 server/web/lib/tools.ts 一致（server/test/tool-titles.test.ts 检查网页这份覆盖所有工具）
+        case "folder_note_list", "note_list": return String(localized: "查看文件夹")
+        case "folder_note_read": return String(localized: "读取笔记")
+        case "folder_note_edit", "note_edit": return String(localized: "修改笔记")
+        case "folder_note_move": return String(localized: "移动")
+        case "folder_note_delete": return String(localized: "删除")
+        case "folder_note_create", "note_create": return String(localized: "新建笔记")
+        case "folder_note_append", "note_append": return String(localized: "追加到已有笔记")
+        case "note_move": return String(localized: "重命名或移动")
+        case "note_delete": return String(localized: "删除笔记")
+        case "table_list": return String(localized: "查看表格")
+        case "table_query": return String(localized: "查询表格")
+        case "table_create": return String(localized: "新建表格")
+        case "table_alter": return String(localized: "修改表格结构")
+        case "table_insert": return String(localized: "写入表格")
+        case "table_update": return String(localized: "修改表格")
+        case "table_delete_rows": return String(localized: "删除表格行")
+        case "table_export": return String(localized: "导出表格")
+        case "table_import": return String(localized: "导入表格")
+        case "table_chart": return String(localized: "生成图表")
+        case "calendar_agenda": return String(localized: "查看日程")
+        case "calendar_free_busy": return String(localized: "查看忙闲")
+        case "calendar_find_slots": return String(localized: "查找空档")
+        case "calendar_add_event": return String(localized: "添加日程")
+        case "calendar_update_event": return String(localized: "编辑日程")
+        case "calendar_delete_event": return String(localized: "删除日程")
+        case "note_search": return String(localized: "搜索笔记")
+        case "note_pages": return String(localized: "查看页面")
+        case "note_jot": return String(localized: "记到随手记")
+        case "note_daily_append": return String(localized: "写入今日手帐")
+        case "note_tasks": return String(localized: "查看待办")
+        case "note_task_update": return String(localized: "更新待办")
+        case "mail_search": return String(localized: "搜索邮件")
+        case "mail_read": return String(localized: "读取邮件")
+        case "mail_campaign_stats": return String(localized: "查看邮件活动数据")
+        case "apollo_people_search": return String(localized: "搜索潜在客户")
+        case "apollo_enrich_person": return String(localized: "补全客户资料")
+        case "skill_load": return String(localized: "加载技能")
         default:
             if name.hasPrefix("mcp_") || name.contains("__") { return name.replacingOccurrences(of: "__", with: " · ") }
             return name
@@ -41,7 +80,7 @@ enum ToolPresentation {
 
     static func icon(_ name: String) -> String {
         switch name {
-        case "search_web": return "magnifyingglass"
+        case "search_web", "company_search": return "magnifyingglass"
         case "fetch_webpage", "open_url": return "globe"
         case "get_current_datetime": return "clock"
         case "get_current_location", "search_places", "geocode", "travel_time": return "location"

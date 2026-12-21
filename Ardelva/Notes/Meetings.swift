@@ -13,7 +13,8 @@ import UserNotifications
 // 来电等打断时这一段先存下，提示用户回来继续。
 
 struct CloudMeeting: Codable, Identifiable, Hashable {
-    struct Chunks: Codable, Hashable { var pending: Int; var done: Int; var failed: Int; var recordedMs: Int }
+    /// retryable：没转写成、录音还在、可以重新转写的段（旧服务器没有）
+    struct Chunks: Codable, Hashable { var pending: Int; var done: Int; var failed: Int; var recordedMs: Int; var retryable: Int? }
     var id: String
     var eventKey: String?
     var title: String
@@ -30,6 +31,8 @@ struct CloudMeeting: Codable, Identifiable, Hashable {
         var failed: [Failed]
     }
     var imports: Imports?
+    /// 这个会议录音时显示不显示实时字幕：nil 跟着设置（旧服务器没有）
+    var captions: Bool?
 }
 
 enum MeetingAPI {
@@ -96,6 +99,15 @@ enum MeetingAPI {
                 ?? (code == 413 ? String(localized: "文件太大") : String(data: data.prefix(300), encoding: .utf8) ?? "")
             throw CloudError.http(code, msg)
         }
+    }
+    private struct CaptionsBody: Encodable { var captions: Bool? }
+    /// 这个会议显示不显示实时字幕（nil：跟着设置）
+    static func setCaptions(_ api: CloudAPI, _ id: String, _ on: Bool?) async throws -> CloudMeeting {
+        try await api.request("PATCH", "/meetings/\(CloudAPI.segment(id))", body: CaptionsBody(captions: on), as: One.self).meeting
+    }
+    /// 重新转写没转写成的段
+    static func retry(_ api: CloudAPI, _ id: String) async throws {
+        try await api.perform("POST", "/meetings/\(CloudAPI.segment(id))/retry", body: [String: String]())
     }
     static func clearAudioErrors(_ api: CloudAPI, _ id: String) async throws {
         try await api.perform("DELETE", "/meetings/\(CloudAPI.segment(id))/audio")
@@ -191,10 +203,18 @@ final class MeetingRecorder {
     private(set) var level: Float = 0
     var error: String?
 
-    /// 实时字幕（设置里打开才有）：最近说的一两句
+    /// 实时字幕：定稿的最近几句（黑字）、还在说的（灰字）、识别出的错
     private(set) var caption = ""
-    /// 设置里打开了实时字幕（App 启动、设置改了时由 ArdelvaApp 设置）
-    @ObservationIgnored var liveCaptions = false
+    private(set) var captionLive = ""
+    private(set) var captionError: String?
+    /// 这次录音字幕开着没有（录音中可以切换）
+    private(set) var captionsOn = false
+    /// 设置里的实时字幕（默认开；App 启动、设置改了时由 ArdelvaApp 设置）。每个会议可以单独开关（CloudMeeting.captions）
+    @ObservationIgnored var liveCaptions = true
+    /// 这次录音开始时要不要字幕（打断后继续录时沿用）
+    @ObservationIgnored private var wantCaptions = false
+    /// 录音线程把每帧交给当前的字幕（录音中途开关字幕不用重建录音）
+    @ObservationIgnored private let captionTap = CaptionTap()
 
     @ObservationIgnored private var engine: AVAudioEngine?
     @ObservationIgnored private var writer: TrackWriter?
@@ -232,7 +252,7 @@ final class MeetingRecorder {
         sessionStart = Date()
         startedAt = sessionStart
         error = nil
-        caption = ""
+        wantCaptions = m.captions ?? liveCaptions
         do { try await beginEngine(owner: owner) } catch {
             AudioSessionQueue.deactivate()
             meetingID = nil
@@ -278,7 +298,6 @@ final class MeetingRecorder {
         state = .idle
         meetingID = nil
         level = 0
-        caption = ""
         AudioSessionQueue.deactivate()
     }
 
@@ -346,8 +365,8 @@ final class MeetingRecorder {
         guard captureOwner == owner, MeetingStore.shared.recordingOwner == owner else { throw CancellationError() }
         guard let id = meetingID else { return }
         let session = self.session, start = Int64(sessionStart.timeIntervalSince1970 * 1000)
-        let caps = liveCaptions ? MeetingCaptions { [weak self] text in self?.caption = text } : nil
-        let onFrame: (([Float], SpeechCutter.Step) -> Void)? = caps.map { c in { frame, _ in c.push(frame) } }
+        let tap = captionTap
+        let onFrame: (([Float], SpeechCutter.Step) -> Void)? = { frame, _ in tap.current?.push(frame) }
         let writer = TrackWriter(track: "room", directory: MeetingUploader.shared.directory, onFrame: onFrame) { seg in
             Task { @MainActor in
                 if seg.peak < Self.silencePeak || seg.duration < 0.5 { try? FileManager.default.removeItem(at: seg.url); return }
@@ -386,8 +405,37 @@ final class MeetingRecorder {
         }
         engine = box.engine
         self.writer = writer
-        captions = caps
-        caps?.start()
+        if wantCaptions { startCaptions() }
+    }
+
+    /// 录音中打开、关掉实时字幕
+    func setCaptions(_ on: Bool) {
+        guard engine != nil else { return }
+        wantCaptions = on
+        if on { startCaptions() } else { stopCaptions() }
+    }
+
+    private func startCaptions() {
+        guard captions == nil else { return }
+        let c = MeetingCaptions(onText: { [weak self] text, live in
+            self?.caption = text
+            self?.captionLive = live
+        }, onError: { [weak self] message in self?.captionError = message })
+        captions = c
+        captionTap.current = c
+        captionsOn = true
+        captionError = nil
+        c.start()
+    }
+
+    private func stopCaptions() {
+        captionTap.current = nil
+        captions?.stop()
+        captions = nil
+        captionsOn = false
+        caption = ""
+        captionLive = ""
+        captionError = nil
     }
 
     /// 停录音引擎，把最后一段收尾交给上传队列
@@ -399,8 +447,7 @@ final class MeetingRecorder {
         engine = nil
         writer?.finish()
         writer = nil
-        captions?.stop()
-        captions = nil
+        stopCaptions()
     }
 
     private func meter() {
@@ -514,6 +561,8 @@ final class MeetingUploader {
     func enqueue(file: URL, meta: Meta) {
         do { try JSONEncoder().encode(meta).write(to: file.appendingPathExtension("json"), options: .atomic) }
         catch { lastError = error.localizedDescription; return }
+        // 马上算进「还没传」：整理笔记要等它传完，不能等扫描完才知道（kick 是异步的）
+        pending = items().count
         kick()
     }
 
@@ -676,3 +725,13 @@ func meetingElapsed(_ seconds: Double) -> String {
 
 /// 录音引擎从录音会话的队列交回主线程
 private struct MeetingEngineBox: @unchecked Sendable { let engine: AVAudioEngine }
+
+/// 录音线程读、主线程换的当前字幕
+private final class CaptionTap: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: MeetingCaptions?
+    var current: MeetingCaptions? {
+        get { lock.withLock { value } }
+        set { lock.withLock { value = newValue } }
+    }
+}

@@ -19,14 +19,22 @@ struct WebScreenView: View {
     var local = false
     /// 本机页面里点了一篇笔记（没给时切到知识库打开）
     var onOpenNote: ((String) -> Void)?
+    /// 日程那一屏（/plan/occurrence）保存了；直接关掉的不算
+    var onSaved: (() -> Void)?
     @Environment(AppStore.self) private var store
     @Environment(NotesStore.self) private var notes
+    @Environment(AgentRunner.self) private var runner
+    @Environment(MemoryManager.self) private var memory
+    @Environment(CloudSession.self) private var cloud
     @State private var errorText: String?
     private struct SharedURL: Identifiable { let url: URL; var id: URL { url } }
     @State private var sharedURL: SharedURL?
     @State private var temporaryFolder: URL?
     /// 网页已经加载好、可以显示内容了（没好之前盖一个转圈，不让人对着空白等）
     @State private var loaded = false
+    /// 文档那一屏点了「问这份文件」
+    private struct AskFile: Identifiable { let path: String; var id: String { path } }
+    @State private var askFile: AskFile?
 
     private func shareFile(_ data: Data, _ name: String) {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -43,7 +51,7 @@ struct WebScreenView: View {
 
     var body: some View {
         WebScreenWebView(path: path, local: local, onNav: open, onShare: { sharedURL = SharedURL(url: $0) }, onFile: shareFile,
-                         onReady: { loaded = true })
+                         onReady: { loaded = true }, onAsk: { askFile = AskFile(path: $0) })
             .onChange(of: path, initial: true) { _, route in
                 tts?.teamView(speechScope, visible: route.hasPrefix("/spaces"))
             }
@@ -55,6 +63,16 @@ struct WebScreenView: View {
                     temporaryFolder = nil
                 }
             }) { ShareFileSheet(url: $0.url) }
+            .sheet(item: $askFile) { f in
+                // Mac（Catalyst）上弹出的页面拿不到上层的环境对象（点「问这份文件」就崩溃），显式传进去（同 ChatView 的语音对话）
+                NoteAgentSheet(path: f.path, selection: "", text: "", onClose: { askFile = nil })
+                    .environment(store)
+                    .environment(runner)
+                    .environment(memory)
+                    .environment(cloud)
+                    .environment(tts)
+                    .environment(notes)
+            }
             .ignoresSafeArea(.container, edges: .bottom)
             .modifier(ScreenTitle(title: title))
             .alert(String(localized: "打不开"), isPresented: Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })) {
@@ -72,9 +90,10 @@ struct WebScreenView: View {
     /// 网页里点了这一屏以外的地方：对话（/c/<id>）、笔记（/notes/<服务器上的 id>）
     @Environment(\.dismiss) private var dismissScreen
     private func open(_ href: String, line: Int?) {
-        if path.hasPrefix("/plan/occurrence?") && (href == "/plan/done" || href.hasPrefix("/notes/")) {
+        if path.hasPrefix("/plan/occurrence?") && (href == "/plan/done" || href == "/plan/saved" || href.hasPrefix("/notes/")) {
+            if href == "/plan/saved" { onSaved?() }
             dismissScreen()
-            if href == "/plan/done" { return }
+            if href == "/plan/done" || href == "/plan/saved" { return }
         }
         let bare = String(href.split(whereSeparator: { $0 == "?" || $0 == "#" }).first ?? "")
         if local, bare.hasPrefix("/notes/") {
@@ -116,6 +135,14 @@ struct WebScreenWebView: UIViewRepresentable {
     var onFile: (Data, String) -> Void
     /// 网页加载好了（预先建好的网页一拿来就是好的）
     var onReady: () -> Void = {}
+    /// 文档那一屏点了「问这份文件」（参数是笔记库里的路径）
+    var onAsk: (String) -> Void = { _ in }
+
+    /// 文档那一屏（/document?path=…）打开的是哪个文件：页面只能让 App 分享、提问这一个
+    fileprivate var documentPath: String? {
+        guard path.hasPrefix("/document?") else { return nil }
+        return URLComponents(string: path)?.queryItems?.first(where: { $0.name == "path" })?.value
+    }
 
     @Environment(AppStore.self) fileprivate var store
     @Environment(NotesStore.self) fileprivate var notes
@@ -130,6 +157,8 @@ struct WebScreenWebView: UIViewRepresentable {
     func makeUIView(context: Context) -> WKWebView {
         let c = context.coordinator
         c.page.onMessage = { [weak c] type, body in c?.handle(type, body) }
+        // 文档那一屏的原文从设备上的笔记库读（/api/notes/raw，id 是服务器上的 id 或路径）
+        if documentPath != nil { EmbedSchemeHandler.shared.fileResolver = EmbedSchemeHandler.resolver(notes) }
         // 备用的网页可能在后台被系统冻结或回收：拿来显示时问一下，没回应就重新加载
         c.page.checkAlive()
         if c.page.ready {
@@ -146,6 +175,10 @@ struct WebScreenWebView: UIViewRepresentable {
     func updateUIView(_ webView: WKWebView, context: Context) {
         let c = context.coordinator
         c.parent = self
+        // 日程那一屏铺满整个面板、自己留出底部安全区（env(safe-area-inset-bottom)）：不让滚动视图再留一截，
+        // 不然网页的遮罩、弹窗止步于安全区上方，底下露出一条没变暗的白边
+        let inset: UIScrollView.ContentInsetAdjustmentBehavior = path.hasPrefix("/plan/occurrence") ? .never : .automatic
+        if webView.scrollView.contentInsetAdjustmentBehavior != inset { webView.scrollView.contentInsetAdjustmentBehavior = inset }
         let look = WebEmbed.look(dark: colorScheme == .dark, reading: readingFont, latin: latinSerif,
                                  size: Typography.embedSize(dynamicType))
         let key = WebEmbed.js(look)
@@ -204,7 +237,9 @@ struct WebScreenWebView: UIViewRepresentable {
                     "description": "", "start": start.timeIntervalSince1970 * 1000, "end": end.timeIntervalSince1970 * 1000,
                     "allDay": event.isAllDay, "status": "CONFIRMED", "transparent": event.availability == .free,
                     "isOrganizer": false, "attendees": [String](), "selfStatus": NSNull(), "recurring": event.hasRecurrenceRules,
-                    "agent": false, "nativeId": key
+                    "agent": false, "nativeId": key,
+                    // CalDAV 日历里的外部标识就是 UID：网页用它去掉和 Ardelva 日程重复的那一份
+                    "uid": event.calendarItemExternalIdentifier ?? ""
                 ]
                 if event.isAllDay {
                     row["startDate"] = NoteTodo.today(start)
@@ -308,6 +343,10 @@ struct WebScreenWebView: UIViewRepresentable {
                 guard libraryPreferences != nil, let key = body["key"] as? String,
                       let value = body["value"] as? String else { return }
                 parent.notes.library.updateSpaceNavigation(key, value: value)
+            case "ask":
+                if let p = parent.documentPath, body["path"] as? String == p { parent.onAsk(p) }
+            case "shareFile":
+                if let p = parent.documentPath, body["path"] as? String == p, parent.notes.exists(p) { parent.onShare(parent.notes.url(p)) }
             case "ready":
                 parent.onReady()
             case "nav":

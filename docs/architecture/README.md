@@ -101,7 +101,7 @@ Ardelva 的服务端有两种部署方式，用的是**同一份代码、同一�
 
 ### 企业共享技能与品牌规范
 
-企业版（`ORG_SINGLE=on`）的个人助理通过 `company_skill_load` 直接使用有权读取的企业技能。来源为企业库的 `技能/<名称>` 或 `技能/<名称>/SKILL.md`（也支持 `Skills`），无需下载、导入或同步到个人库。目录和逐文件读取都由 Org 按当前成员、空间与单文档授权裁决；Demo 的只读访客可使用技能，但不能修改企业原文。
+企业版（`ORG_SINGLE=on`）的个人助理用 `company_search` 检索本人有权读取的企业库内容（按次由 Org 裁决范围和模型策略，见[组织设计 §8.1](organizations.md#81-检索时按权限过滤)），通过 `company_skill_load` 直接使用有权读取的企业技能。来源为企业库的 `技能/<名称>` 或 `技能/<名称>/SKILL.md`（也支持 `Skills`），无需下载、导入或同步到个人库。目录和逐文件读取都由 Org 按当前成员、空间与单文档授权裁决；Demo 的只读访客可使用技能，但不能修改企业原文。
 
 个人会话只保存技能 ID、可选参考文件名和版本摘要。每次模型请求重新读取企业技能；说明及双链引用只注入当次上下文，不作为技能加载回执保存。服务端工具执行前再次检查，发现更新或权限撤销则停止该次工具，下一步重新加载。运行脚本前重建当前会话沙盒的 `company-skills` 派生目录，同长度修改与删除也立即刷新。生成的结果沿用原有个人库写入入口；后续更新不会追溯改写已经生成的材料。
 
@@ -112,6 +112,8 @@ Demo 的 Sandbox 使用独立 Durable Object 命名空间，每用户、每会�
 **知识库的结构**：网页和 App 的知识库下面分「文档」（笔记文件树）、「表格」，最下面固定「模板」「技能」两个入口（`/templates`、`/skills`，各有管理页）。模板和技能在存储上仍是笔记库里的文件夹（同步、历史版本、助理读写都不变），只是不在文档树里列出、不进页面查询。
 
 **表格**（`src/tables`）：数据库式的表格（列有类型：文本、数字、日期、单选、多选、勾选、关联、公式），存在同一个 SQLite 里（`tbl_tables`、`tbl_rows`、`tbl_meta` 表），每行的值以 JSON 存。关联列可以指向另一张表或笔记，双向关联两边都存、写入时同步；公式（含跨关联的汇总）在读取时计算，不落库。同步型个人库可在本机查询和编辑，表定义与记录按 `seq` 增量同步。企业库由服务器按权限查询和提交；助理有一组 `table_*` 工具（改结构、删行需要用户确认）。笔记里可以用 ```view 块嵌入一张表或它的一个视图（只读，实时取数）；笔记里的 Markdown 表格只是排版用的静态表格（不再支持公式），需要计算时在编辑器里「转成表格」，升级成这里的表格并换成嵌入。iPhone、iPad、Mac 上的表格页和嵌入的表格用的是网页端同一套代码（App 内置网页，和笔记编辑器一样），App 按库类型将请求交给本机表格引擎或服务器。用到模型的地方（表格页的助理侧栏、一句话写公式、导入时的整理方案）都走用户自己配置的模型服务；写公式和整理导入时模型只给出公式或结构方案，服务器校验后再用，数据本身不经模型改写。图表同理：```view 块只写画什么（哪张表、按什么分组、统计什么），数字由服务器按表格算，网页用自己的 SVG 组件画（不依赖外部图表服务）；App 的对话和笔记里也是这同一个组件（内置网页）。
+
+**日历服务器**（`src/calendar/dav.ts`）：Ardelva 日历（笔记里的日程）用 CalDAV 提供给系统日历（iPhone、Mac 的「日历」、DAVx⁵ 等），地址 `<PUBLIC_URL>/api/dav/<账户 ID>/`，每台设备一个密码；读写都换成笔记，不另存一份。连着设备时日程提醒交给系统日历。见[个人计划](personal-planning.md)。
 
 **日历聚合**（`src/calendar`）：服务器用 CalDAV 连 iCloud、飞书等，用 Google Calendar API 连 Google，定时同步到同一个 SQLite（`cal_*` 表），忙闲和空档在服务器上算。网页上的修改直接写回原日历（带 ETag 防止覆盖别处的修改）。CalDAV 密码和 Google 授权加密保存。Google 授权回调走 `/auth/google/callback`（用 `PUBLIC_URL` 拼地址）。私有化部署时服务器要能访问这些日历服务，数据从客户自己的服务器直接到日历服务商，不经过我们。
 
@@ -269,6 +271,8 @@ sudo bash /opt/ardelva/selfhost/install.sh --domain agent.example.com
 - 机器最好只用来跑 Ardelva：沙盒需要 Docker 权限，而 Docker 权限等同于 root。
 
 恢复备份：`systemctl stop ardelva && tar -xzf 备份文件 -C /var/lib/ardelva && systemctl start ardelva`。
+
+**也可以用 Docker 镜像部署**（`server/selfhost/Dockerfile` + `compose.yaml`，见 [selfhost/README.md](../../server/selfhost/README.md#用-docker-部署)）：镜像里是同一份构建产物和同一个启动器，数据卷结构和上面一样。沙盒通过挂进去的 `docker.sock` 在宿主机的 Docker 里启动（所以用 `network_mode: host`）；HTTPS 可以用同一个 compose 里的 Cloudflare Tunnel（证书在 Cloudflare，服务器不开端口），也可以照旧用 Caddy。私有化部署的端到端测试（`test/selfhost-e2e.mjs`）就是跑这个镜像。沙盒镜像按宿主机 Docker 的架构构建（ARM 服务器、Apple 芯片的 Mac 上原生 arm64）：wrangler 固定用 x86，由 `selfhost/docker-platform.sh` 替换；Cloudflare 只发布 x86 的 `sandbox-shim`，arm64 时 `sandbox/Dockerfile` 从同一版本源码编译。云端版仍是 x86。
 
 > **`MASTER_KEY` 必须和数据一起保存。** 服务器上保存的 API Key 是用它加密的，丢了就解不开。
 

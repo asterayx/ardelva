@@ -49,6 +49,8 @@ const DATE_SIGNS: Record<DateField, string[]> = {
 export const FIELD_SIGN: Record<DateField, string> = { due: "📅", scheduled: "⏳", start: "🛫", done: "✅", created: "➕", cancelled: "❌" };
 const PRIORITY_SIGNS: [string, Priority][] = [["🔺", "highest"], ["⏫", "high"], ["🔼", "medium"], ["🔽", "low"], ["⏬", "lowest"]];
 export const PRIORITY_SIGN: Record<Priority, string> = { highest: "🔺", high: "⏫", medium: "🔼", low: "🔽", lowest: "⏬" };
+/// 给助理看的优先级名字（工具结果是中文，免得回答里冒出 Highest / High）
+export const PRIORITY_NAME: Record<Priority, string> = { highest: "最高", high: "高", medium: "中", low: "低", lowest: "最低" };
 /// 排序：数字小的在前（没有优先级排在「中」和「低」之间，和 Obsidian Tasks 一致）
 export const PRIORITY_RANK: Record<Priority | "none", number> = { highest: 0, high: 1, medium: 2, none: 3, low: 4, lowest: 5 };
 

@@ -4,10 +4,35 @@ import { create } from "zustand";
 import type { PlannedTask } from "./calendar";
 import { api } from "./api";
 import { useNotes } from "./notes";
-import { dateFromWord, shortDate, taskGroup, type NoteTask, type DateField } from "../../src/notes/todo";
+import { dateFromWord, parseRecurrence, shortDate, taskGroup, type NoteTask, type DateField } from "../../src/notes/todo";
 import { lang, locale, t } from "./i18n";
 
 const addDay = (d: string, n: number) => new Date(Date.UTC(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10) + n)).toISOString().slice(0, 10);
+
+/// 重复规则按界面语言显示：「🔁 every week on Friday」→「每周五」/「Every Friday」。认不出的规则原样显示
+export function recurrenceLabel(src: string): string {
+  const r = parseRecurrence(src);
+  if (!r) return src;
+  const n = r.interval;
+  const day = (d: number) => lang === "zh" ? "日一二三四五六"[d] : new Date(Date.UTC(2024, 0, 7 + d)).toLocaleDateString(locale, { weekday: "long", timeZone: "UTC" });
+  const days = (r.weekdays ?? []).map(day).join(lang === "zh" ? "、" : ", ");
+  let text: string;
+  switch (r.unit) {
+    case "day": text = n === 1 ? t("每天") : t("每 {n} 天", { n }); break;
+    case "week":
+      if (!r.weekdays) text = n === 1 ? t("每周") : t("每 {n} 周", { n });
+      else if (n === 1 && r.weekdays.join() === "1,2,3,4,5") text = t("工作日");
+      else text = n === 1 ? t("每周{days}", { days }) : t("每 {n} 周的周{days}", { n, days });
+      break;
+    case "month":
+      if (r.monthDay === null) text = n === 1 ? t("每月") : t("每 {n} 个月", { n });
+      else if (r.monthDay === -1) text = n === 1 ? t("每月最后一天") : t("每 {n} 个月的最后一天", { n });
+      else text = n === 1 ? t("每月 {day} 日", { day: r.monthDay }) : t("每 {n} 个月的 {day} 日", { n, day: r.monthDay });
+      break;
+    default: text = n === 1 ? t("每年") : t("每 {n} 年", { n });
+  }
+  return r.whenDone ? t("{rule}（从完成日算）", { rule: text }) : text;
+}
 
 /// 日期标签：「12月10日 周四」/「Thu, Dec 10」（不同年份带年份）
 export function shortDateLabel(d: string, today?: string): string {

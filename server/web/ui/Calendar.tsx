@@ -17,12 +17,13 @@ import {useLocation} from "wouter";
 import { TASK_MIME, plainTask, rescheduleTask, toggleTask, useTodoSync, useTodos, type TaskItem } from "../lib/todo";
 import { setPendingLine } from "./notes/Templates";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Check, ChevronLeft, ChevronRight, Copy, ExternalLink, HelpCircle, Info, MapPin, NotebookPen, Plus, RefreshCw, Repeat, Settings2, Trash2, Users, Bot, Video, X } from "lucide-react";
+import { Bell, Check, ChevronLeft, ChevronRight, Copy, ExternalLink, HelpCircle, Info, MapPin, NotebookPen, Plus, RefreshCw, Repeat, Settings2, Trash2, Users, Bot, Video, X } from "lucide-react";
 import {
   CalAPI, calendarBlockReason, eventTarget, type CalCalendar, type CalEvent, type CalSetup, type EventDraft, type EventInput, type Scope,
   DAY, layoutDay, statusName, WEEKDAY,
 } from "../lib/calendar";
 import { t } from "../lib/i18n";
+import { auth } from "../lib/api";
 import { useStore } from "../lib/store";
 import { Modal, errorText, formatTime, toast, typingTarget, useConfirm, useContextMenu, type MenuItem } from "./common";
 
@@ -88,9 +89,12 @@ export function CalendarPage({ compact }: { compact?: boolean }) {
     }
     setSetup(result);
   }).catch((e) => setError(errorText(e))); }, []);
+  /// 接了外部日历才需要说「外部日历暂不可用」；只用内置日历时离线和在线没有区别
+  const external=useRef(false);
+  external.current=!!setup?.accounts.some(a=>a.id!=="internal"&&a.id!=="eventkit");
   const loadEvents = useCallback(() => {
     const id=++loadId.current;
-    CalAPI.events(from,to,clock().main).then((r) => { if(id!==loadId.current)return; report(r.problems??[]);setEvents(r.events); setSyncedAt(r.syncedAt); setSetup((s) => (s ? { ...s, calendars: r.calendars } : s)); setError("offline" in r&&r.offline?t("外部日历暂不可用"):null); })
+    CalAPI.events(from,to,clock().main).then((r) => { if(id!==loadId.current)return; report(r.problems??[]);setEvents(r.events); setSyncedAt(r.syncedAt); setSetup((s) => (s ? { ...s, calendars: r.calendars } : s)); setError("offline" in r&&r.offline&&external.current?t("外部日历暂不可用"):null); })
       .catch((e) => {if(id===loadId.current)setError(errorText(e))});
   }, [from, to,setup?.timeZone]);
   useEffect(loadSetup, [loadSetup, version]);
@@ -603,6 +607,22 @@ function draftOf(v: CalEvent | NewEvent, defCal: string): Draft {
   };
 }
 
+const REPEATS:[string,string][]=[["","不重复"],["FREQ=DAILY","每天"],["FREQ=WEEKLY","每周"],["FREQ=MONTHLY","每月"],["FREQ=YEARLY","每年"],["FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR","工作日"]];
+/// 详情里写的重复方式；表单选不出来的规则只说「重复日程」
+function repeatName(rule:string){
+  const known=REPEATS.find(([r])=>r&&r===rule);
+  return known?t("重复：{rule}",{rule:t(known[1])}):t("重复日程");
+}
+
+/// 改开始日期或开始时间时，结束跟着挪，时长不变（原来的起止不合法时不动结束）
+function shiftEnd(d:Draft,p:{date?:string;start?:string}):Partial<Draft>{
+  const stampOf=(day:string,time:string)=>Date.parse(`${day}T${time||"00:00"}:00Z`);
+  const a=stampOf(d.date,d.start),b=stampOf(d.endDate,d.end),next=stampOf(p.date??d.date,p.start??d.start);
+  if(![a,b,next].every(Number.isFinite)||b<=a)return p;
+  const end=new Date(next+(b-a)).toISOString();
+  return {...p,endDate:end.slice(0,10),end:end.slice(11,16),first:undefined,last:undefined};
+}
+
 function inputOf(d: Draft): EventInput | string {
   if (!d.title.trim()) return t("请填写标题");
   if (d.allDay) {
@@ -728,25 +748,25 @@ export function EventDialog({ value, setup, panel, onClose, onDone,beforeCreate 
 
   const when = ev && (ev.allDay
     ? t("{date}（全天）", { date: `${fmtDay(fromYmd(ev.startDate!))}${ev.endDate && ev.endDate !== ymd(addDays(fromYmd(ev.startDate!), 1)) ? ` – ${fmtDay(addDays(fromYmd(ev.endDate), -1))}` : ""}` })
-    : `${fmtDay(ev.start)} ${fmtTime(ev.start)} – ${fmtTime(ev.end)}`);
+    : `${fmtDay(ev.start)} ${fmtTime(ev.start)} – ${startOfDay(ev.end)===startOfDay(ev.start)?"":fmtDay(ev.end)+" "}${fmtTime(ev.end)}`);
 
   if (ask && ev) {
     const series = (s: Scope) => ask.kind === "save" ? CalAPI.update(ev.id, ask.input!, s, notify) : CalAPI.remove(ev.id, s, notify);
     return (
-      <Modal title={ask.kind === "save" ? t("保存修改") : t("删除事件")} onClose={() => setAsk(null)} actions={<>
+      <Modal title={ask.kind === "save" ? t("保存修改") : t("删除日程")} onClose={() => setAsk(null)} actions={<>
         <button className="btn ghost" onClick={() => setAsk(null)} disabled={busy}>{t("取消")}</button>
         {ev.recurring && !(ask.kind === "save" && timeChanged) && (
           <button className={`btn ${ask.kind === "delete" ? "danger" : ""}`} disabled={busy} onClick={() => run(() => series("series"))}>{ask.kind === "save" ? t("整个系列") : t("删除整个系列")}</button>
         )}
-        <button className={`btn primary ${ask.kind === "delete" ? "danger" : ""}`} disabled={busy} onClick={() => run(() => series("single"))}>
+        <button className={`btn ${ask.kind === "delete" ? "danger" : "primary"}`} disabled={busy} onClick={() => run(() => series("single"))}>
           {ev.recurring ? (ask.kind === "save" ? t("只改这一次") : t("只删这一次")) : ask.kind === "save" ? t("保存") : t("删除")}
         </button>
       </>}>
         {ev.recurring && <p className="cal-hint">{ask.kind === "save" && timeChanged
           ? draft.calendar === "internal"
             ? t("内置日程改时间只会改这一次。要从另一天开始重复，请新建系列。")
-            : t("这是重复事件。改时间只能改这一次；要改整个系列的时间，请在原来的日历 App 里改。")
-          : t("这是重复事件。要改哪些？")}</p>}
+            : t("这是重复日程。改时间只能改这一次；要改整个系列的时间，请在原来的日历 App 里改。")
+          : ask.kind === "save" ? t("这是重复日程。要改哪些？") : t("这是重复日程。要删哪些？")}</p>}
         {hasGuests && account?.kind === "google" && (
           <label className="cal-check"><input type="checkbox" checked={notify} onChange={(e) => setNotify(e.target.checked)} />{t("通知参与者（{n} 人）", { n: ev.attendees.length - 1 })}</label>
         )}
@@ -768,11 +788,12 @@ export function EventDialog({ value, setup, panel, onClose, onDone,beforeCreate 
           {ev.calendar==="eventkit"&&<p>Apple Calendar · {t("请在系统日历中编辑")}</p>}
           {ev.noteId&&<button className="btn sm" onClick={()=>go("/notes/"+ev.noteId)}>{t("打开所在笔记")}</button>}
           {ev.taskRef&&<button className="btn sm" onClick={()=>go("/notes/"+ev.taskRef)}>{t("待办")}</button>}
-          {!ev.allDay&&ev.tzid&&<p>{intervalText(ev.start,ev.end,ev.tzid)}</p>}
-          <div className="cal-meta"><i style={{ background: colorOf(cal) }} />{cal?.name}{account ? ` · ${account.name}` : ""}</div>
+          {!ev.allDay&&ev.tzid&&zonesShown(ev.tzid,ev.endTzid??ev.tzid).map(z=><p className="cal-hint" key={z}>{intervalText(ev.start,ev.end,z)}</p>)}
+          <div className="cal-meta"><i style={{ background: colorOf(cal) }} />{cal?.name}{account && account.name !== cal?.name ? ` · ${account.name}` : ""}</div>
           {ev.location && <div className="cal-meta"><MapPin size={14} />{ev.location}</div>}
           <EventMeetingLinks event={ev} calendar={cal} />
-          {ev.recurring && <div className="cal-meta"><Repeat size={14} />{t("重复事件")}</div>}
+          {ev.recurring && <div className="cal-meta"><Repeat size={14} />{ev.rrule?repeatName(ev.rrule):t("重复日程")}</div>}
+          {ev.reminder!=null&&<div className="cal-meta"><Bell size={14} />{ev.reminder?t("提前 {n} 分钟提醒",{n:ev.reminder}):t("开始时提醒")}</div>}
           {ev.agent && <div className="cal-meta"><Bot size={14} />{t("助理建的")}</div>}
           {ev.attendees.length > 0 && (
             <div className="cal-meta top"><Users size={14} />
@@ -799,13 +820,17 @@ export function EventDialog({ value, setup, panel, onClose, onDone,beforeCreate 
     );
   }
 
+  // 起止时间不对时，时间下面已经写了原因，底部不再写第二遍
+  const live = draft.allDay ? null : inputOf({ ...draft, title: "-" });
+  const shownAbove = typeof live === "string" ? live : null;
   return (
-    <Frame panel={panel} title={isNew ? t("新建事件") : t("编辑事件")} onClose={onClose} actions={<>
+    <Frame panel={panel} title={isNew ? t("新建日程") : t("编辑日程")} onClose={onClose} actions={<>
       <button className="btn ghost" onClick={isNew ? onClose : () => setEditing(false)} disabled={busy}>{t("取消")}</button>
       <button className="btn primary" onClick={save} disabled={busy}>{busy ? t("保存中…") : t("保存")}</button>
     </>}>
       {isNew && "fill" in value && value.fill?.note && <p className="cal-hint">{value.fill.note}</p>}
-      <label className="field"><span>{t("标题")}</span><input className="input" autoFocus={!isNew} value={draft.title} onChange={(e) => set({ title: e.target.value })} onKeyDown={(e) => e.key === "Enter" && !e.nativeEvent.isComposing && save()} /></label>
+      <label className="field"><span>{t("标题")}</span><input className="input" autoFocus={!isNew} value={draft.title} onChange={(e) => { set({ title: e.target.value }); if (error === t("请填写标题")) setError(null); }} onKeyDown={(e) => e.key === "Enter" && !e.nativeEvent.isComposing && save()} aria-invalid={error===t("请填写标题")||undefined} aria-describedby={error===t("请填写标题")?"cal-title-error":undefined} /></label>
+      {error===t("请填写标题")&&<p className="error-text" id="cal-title-error">{error}</p>}
       <label className="cal-check"><input type="checkbox" checked={draft.allDay} onChange={(e) => set({ allDay: e.target.checked })} />{t("全天")}</label>
       {draft.allDay ? (
         <div className="cal-times">
@@ -814,19 +839,19 @@ export function EventDialog({ value, setup, panel, onClose, onDone,beforeCreate 
         </div>
       ) : (
         <div className="cal-times">
-          <label className="field">{t("开始日期")}<input className="input" type="date" value={draft.date} onChange={e=>set({date:e.target.value,endDate:draft.date===draft.endDate?e.target.value:draft.endDate})}/></label>
-          <label className="field">{t("开始")}<input className="input" type="time" value={draft.start} onChange={e=>set({start:e.target.value})}/></label>
-          <label className="field">{t("结束日期")}<input className="input" type="date" value={draft.endDate} onChange={e=>set({endDate:e.target.value})}/></label>
-          <label className="field">{t("结束")}<input className="input" type="time" value={draft.end} onChange={e=>set({end:e.target.value})}/></label>
+          <label className="field"><span>{t("开始日期")}</span><input className="input" type="date" value={draft.date} onChange={e=>set(shiftEnd(draft,{date:e.target.value}))}/></label>
+          <label className="field"><span>{t("开始")}</span><input className="input" type="time" value={draft.start} onChange={e=>set(shiftEnd(draft,{start:e.target.value}))}/></label>
+          <label className="field"><span>{t("结束日期")}</span><input className="input" type="date" value={draft.endDate} onChange={e=>set({endDate:e.target.value})}/></label>
+          <label className="field"><span>{t("结束")}</span><input className="input" type="time" value={draft.end} onChange={e=>set({end:e.target.value})}/></label>
         </div>
       )}
       {!draft.allDay&&<EventZones draft={draft} set={set}/>}
       {draft.calendar==="internal"&&<>
-        {!setup.prefs.planAlerts&&<small>{t("推送提醒未开启，可在日历设置中开启")}</small>}
-        {!ev?.recurring&&<label className="field">{t("重复")}<select className="select" value={draft.rrule||""} onChange={e=>set({rrule:e.target.value})}>
-          {["","FREQ=DAILY","FREQ=WEEKLY","FREQ=MONTHLY","FREQ=YEARLY","FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR"].map((rule,i)=><option key={rule} value={rule}>{t(["不重复","每天","每周","每月","每年","工作日"][i])}</option>)}
+        {!ev?.recurring&&<label className="field"><span>{t("重复")}</span><select className="select" value={draft.rrule||""} onChange={e=>set({rrule:e.target.value})}>
+          {REPEATS.map(([rule,name])=><option key={rule} value={rule}>{t(name)}</option>)}
         </select></label>}
-        <label className="field">{t("提前提醒（分钟）")}<input className="input" type="number" min={0} max={10080} value={draft.reminder??""} onChange={e=>set({reminder:e.target.value===""?null:Number(e.target.value)})}/></label>
+        <label className="field"><span>{t("提前提醒（分钟）")}</span><input className="input" type="number" min={0} max={10080} value={draft.reminder??""} onChange={e=>set({reminder:e.target.value===""?null:Number(e.target.value)})}/></label>
+        {draft.reminder!=null&&!auth.localLibrary&&(setup.devices?.length?<p className="cal-hint">{t("提醒由连接的系统日历发出")}</p>:!setup.prefs.planAlerts&&<p className="cal-hint">{t("推送提醒未开启，可在日历设置中开启")}</p>)}
       </>}
       {ev?.recurring && timeChanged && <p className="cal-hint">{t("改时间只会改这一次。")}</p>}
       <label className="field"><span>{t("地点")}</span><input className="input" value={draft.location} onChange={(e) => set({ location: e.target.value })} /></label>
@@ -835,13 +860,19 @@ export function EventDialog({ value, setup, panel, onClose, onDone,beforeCreate 
         <label className="field"><span>{t("日历")}</span>
           <select className="select" value={draft.calendar} onChange={(e) => set({ calendar: e.target.value })}>
             {!draft.calendar&&<option value="">{t("请选择日历")}</option>}
-            {writable.map((c) => <option key={c.id} value={c.id}>{t("{calendar}（{account}）", { calendar: c.name, account: setup.accounts.find((a) => a.id === c.account)?.name ?? "" })}</option>)}
+            {writable.map((c) => { const account = setup.accounts.find((a) => a.id === c.account)?.name; return <option key={c.id} value={c.id}>{account && account !== c.name ? t("{calendar}（{account}）", { calendar: c.name, account }) : c.name}</option>; })}
           </select>
         </label>
       )}
-      {error && <p className="error-text">{error}</p>}
+      {error && error!==t("请填写标题") && error!==shownAbove && <p className="error-text">{error}</p>}
     </Frame>
   );
+}
+
+/// 表单下面按时区各写一行起止时间。只有一个时区、而且就是当前时区时不写：上面的日期和时间已经说清楚了
+function zonesShown(a:string,b:string){
+  const list=[...new Set([a,b,clock().main,clock().other])].filter(Boolean) as string[];
+  return list.length<2?[]:list;
 }
 
 function EventZones({draft:d,set}:{draft:Draft;set:(p:Partial<Draft>)=>void}){
@@ -876,6 +907,6 @@ function EventZones({draft:d,set}:{draft:Draft;set:(p:Partial<Draft>)=>void}){
       <ZonePicker label={t("结束")} value={b} change={z=>change(z,true)}/>
     </details>
     {choice(false)}{choice(true)}
-    {typeof x==="string"?<p className="error-text">{x}</p>:[...new Set([a,b,clock().main,clock().other])].filter(Boolean).map(z=><p className="cal-hint" key={z}>{intervalText(x.start!,x.end!,z)}</p>)}
+    {typeof x==="string"?<p className="error-text">{x}</p>:zonesShown(a,b).map(z=><p className="cal-hint" key={z}>{intervalText(x.start!,x.end!,z)}</p>)}
   </>;
 }

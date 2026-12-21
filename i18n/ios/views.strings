@@ -47,6 +47,8 @@
 
 // 日历
 "新建日程" = "New event";
+"上一段" = "Previous";
+"下一段" = "Next";
 "到期日期" = "Due date";
 "出错了" = "Something went wrong";
 "这一天没有日程" = "No events on this day";
@@ -249,7 +251,7 @@
 "回到上次的位置" = "Where I left off";
 "关掉 Ardelva 或被系统清掉后再打开时先看到的页面。从后台切回来时停在原来的地方" = "The page you see when Ardelva starts again after being closed or cleared by the system. Switching back from the background keeps you where you were";
 "**Ardelva** 会把回复排成适合阅读的样子：标题、列表、表格、`代码`和公式 $e^{i\\pi}+1=0$ 都能正确显示。" = "**Ardelva** lays out replies for comfortable reading: headings, lists, tables, `code` and formulas like $e^{i\\pi}+1=0$ all display properly.";
-"界面使用 Noto Sans，中文对应 Noto Sans SC；回复正文可选 Noto Serif（中文 Noto Serif SC）。字号跟随系统的「文字大小」设置。" = "The interface uses Noto Sans (Noto Sans SC for Chinese); reply text can use Noto Serif (Noto Serif SC for Chinese). Text size follows the system Text Size setting.";
+"界面使用 Noto Sans，中文用系统的苹方；回复正文可选 Noto Serif（中文 Noto Serif SC）。字号跟随系统的「文字大小」设置。" = "The interface uses Noto Sans (PingFang for Chinese); reply text can use Noto Serif (Noto Serif SC for Chinese). Text size follows the system Text Size setting.";
 "自动朗读回复" = "Read replies aloud automatically";
 "朗读" = "Read aloud";
 "打开后，正在查看的对话里助理的回复会边生成边读出来。朗读服务在「外部服务 > 朗读」中选择。长按任意回复也可以选「朗读」。" = "Read replies aloud as they arrive in the current chat. Choose a provider in Services > Read aloud. You can also long-press any reply and choose Read aloud.";
@@ -535,3 +537,36 @@
 "本机日程与跟进提醒" = "Local event and follow-up reminders";
 "通知未授权，打开设置" = "Notifications disabled. Open Settings";
 "日程或待办提醒" = "Calendar or task reminder";
+
+// 工具调用的显示名（ToolPresentation.swift，和网页 server/web/i18n/en/chat.ts 等一致）
+"查看文件夹" = "View folder";
+"修改笔记" = "Edit note";
+"移动" = "Move";
+"追加到已有笔记" = "Append to existing note";
+"重命名或移动" = "Rename or move";
+"删除笔记" = "Delete note";
+"查看表格" = "Read tables";
+"查询表格" = "Query table";
+"新建表格" = "New table";
+"修改表格结构" = "Change table columns";
+"写入表格" = "Add to table";
+"修改表格" = "Update table";
+"删除表格行" = "Delete table rows";
+"导出表格" = "Export table";
+"导入表格" = "Import table";
+"生成图表" = "Create chart";
+"查看忙闲" = "Check availability";
+"查找空档" = "Find open slots";
+"编辑日程" = "Edit event";
+"删除日程" = "Delete event";
+"查看页面" = "View pages";
+"记到随手记" = "Add a quick note";
+"写入今日手帐" = "Add to today's journal";
+"查看待办" = "View tasks";
+"更新待办" = "Update task";
+"搜索邮件" = "Search mail";
+"读取邮件" = "Read email";
+"查看邮件活动数据" = "View campaign stats";
+"搜索潜在客户" = "Search prospects";
+"补全客户资料" = "Enrich contact";
+"加载技能" = "Load skill";

@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
+import remarkCjkFriendly from "remark-cjk-friendly";
 import rehypeKatex from "rehype-katex";
 import { ArrowLeft, FileDown } from "lucide-react";
 import { api } from "../lib/api";
@@ -334,7 +335,7 @@ export function PrintNote({ id, job }: { id?: string; job?: PrintJob }) {
       {state && !paged && (
         <div ref={source} className="print-doc print-source" aria-hidden>
           <ReactMarkdown
-            remarkPlugins={[remarkGfm, [remarkMath, { singleDollarTextMath: true }], remarkStyledSpans]}
+            remarkPlugins={[remarkGfm, remarkCjkFriendly, [remarkMath, { singleDollarTextMath: true }], remarkStyledSpans]}
             rehypePlugins={[[rehypeKatex, { throwOnError: false, strict: "ignore", trust: false, output: "htmlAndMathml" }], rehypeListNumbers]}
             components={components}
             urlTransform={(url) => (url.startsWith("blob:") ? url : defaultUrlTransform(url))}

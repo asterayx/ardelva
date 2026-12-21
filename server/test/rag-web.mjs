@@ -66,6 +66,9 @@ try {
       await input.fill("再问一次");
       await button("发送").click();
       await button("停止").waitFor();
+      // 来源在开始生成时先到：答案还没写完就能看到、能点开
+      await feed({phase:"generating",sources:[{space:room.id,room:"测试空间",id:"d1",rev:2,title:"预算说明",part:0}]});
+      await ask.getByRole("button",{name:"测试空间 / 预算说明 · v2",exact:true}).waitFor();
       await feed({delta:"未完成的草稿"});
       await box.getByText("未完成的草稿").waitFor();
       if(cancel)await button("停止").click();

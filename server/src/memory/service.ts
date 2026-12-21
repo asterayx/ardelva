@@ -15,10 +15,13 @@ import {
   chunkContextSystem, chunkText, consolidateSystem, cpLen, cpPrefix, cpSuffix, deriveSystem, displayDate, docSummarySystem,
   expiresAt, extractSystem, line, migrateSystem, pageSuggestion, parseExtraction, parseItems, parseMigration, parseOps, parseTerms, vocabSystem, ymd,
 } from "./prompts";
+import { editCandidates, editFixesInput, editFixesSystem, parseEditFixes } from "./speechEdits";
 import {
   applyToSection, deriveInput, isEntity, pageAnchors, pageName, sectionHash, sectionText, type MemoryNotes, type NotePage,
 } from "./pages";
 import { canonicalType } from "../notes/pagetypes";
+import { FOLDER_NAMES } from "../notes/lang";
+import { noteSettings } from "../notes/template";
 import {
   EmbeddingClient, KeywordScorer, RerankClient, RetrievalHTTP, VectorMath, activeService, embeddingSignature,
 } from "./retrieval";
@@ -106,6 +109,17 @@ export interface SearchOptions {
   useRerank?: boolean;
   /// 召回时为 true：来源正在更新的知识缓存也参与排名（换成指引行，不交给模型）
   includeStale?: boolean;
+  /// 向量、重排各自最多等多久（毫秒）；超时就不用这一步的结果，退回关键词 / 融合排序，不让整次检索卡住
+  stageTimeoutMs?: { embed: number; rerank: number };
+}
+
+/// 助理调用 memory_search 时每一步的时限：外部向量、重排服务慢时，工具照样在十几秒内返回关键词结果
+export const TOOL_SEARCH_TIMEOUT = { embed: 8000, rerank: 10000 };
+
+function stageSignal(outer: AbortSignal | undefined, ms: number | undefined): AbortSignal | undefined {
+  if (!ms) return outer;
+  const t = AbortSignal.timeout(ms);
+  return outer ? AbortSignal.any([outer, t]) : t;
 }
 
 /// 与 iOS 端 AppSettings 的计算属性默认值一致
@@ -172,11 +186,42 @@ const newBatch = () => crypto.randomUUID().toUpperCase();
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const termKey = (word: string) => word.normalize("NFKC").toLowerCase();
 const DAY_H = 3600 * 1000;
+/// 记住多少条拒绝过的识别纠错
+const REJECTED_SPEECH_LIMIT = 500;
 
 const memoryKey = (s: string) => s.normalize("NFKC").trim().replace(/\s+/g, " ").replace(/[。.]$/, "");
+/// 用过企业检索（company_search）的一轮：回答里可能引用了企业资料。这一轮不进个人的对话片段，
+/// 也不做记忆提取，后面几轮提取时也不拿它当上下文——和企业问答的历史「不进入个人记忆提取」一致，
+/// 撤权后个人库里不会留着企业原文（docs/architecture/organizations.md §8.1）。
+export const COMPANY_KNOWLEDGE_TOOLS = new Set(["company_search"]);
+/// 去掉用过企业检索的整轮（这条用户消息到下一条用户消息之前的全部消息）
+export function withoutCompanyTurns(messages: ChatMessage[]): ChatMessage[] {
+  const out: ChatMessage[] = [];
+  let turn: ChatMessage[] = [];
+  const flush = () => {
+    if (!turn.some((m) => COMPANY_KNOWLEDGE_TOOLS.has(m.toolName ?? "") || m.toolCalls?.some((c) => COMPANY_KNOWLEDGE_TOOLS.has(c.name)))) out.push(...turn);
+    turn = [];
+  };
+  for (const m of messages) {
+    if (m.role === "user") flush();
+    turn.push(m);
+  }
+  flush();
+  return out;
+}
 const privateTurn = (s: string) => /(?:不要|请勿|别|禁止)\s*(?:记住|记下|记录|保存|写入记忆|存入记忆)|仅限本轮|本轮不(?:记录|保存|记忆)|\b(?:do not|don['’]t|never) (?:remember|memorize|save this|store this|record this)\b/i.test(s);
-const spokenCorrection = (s: string) => /转写|听写|识别|听错|语音|录音|字幕|\b(?:ASR|transcri(?:pt|ption|bed)|dictation|misheard)\b/i.test(s)
-  && !/打字|笔误|typo/i.test(s);
+const typedSlip = (s: string) => /打字|笔误|typo/i.test(s);
+const spokenCorrection = (s: string) => /转写|听写|识别|听错|语音|录音|字幕|\b(?:ASR|transcri(?:pt|ption|bed)|dictation|misheard)\b/i.test(s) && !typedSlip(s);
+/// 正文来自语音识别的笔记：会议记录和转写稿（默认的会议文件夹和设置里改过的）、灵感（语音记下的）。
+/// 在它旁边的助理侧栏里说「把 X 改成 Y」也算识别纠错
+function speechNoteKind(path: string | undefined, config: UserConfig): "meeting" | "inspiration" | null {
+  if (!path) return null;
+  const under = (folder: string) => !!folder && path.startsWith(folder + "/");
+  const meetings = [FOLDER_NAMES.zh.meetings, FOLDER_NAMES.en.meetings, noteSettings(config.settings).meetingFolder];
+  if (meetings.some(under)) return "meeting";
+  if ([FOLDER_NAMES.zh.inspiration, FOLDER_NAMES.en.inspiration].some(under)) return "inspiration";
+  return null;
+}
 
 /// 记忆系统：
 /// - 记忆库与知识库存在 Durable Object 的 SQLite 里，资料片段按需分页读取
@@ -212,6 +257,8 @@ export class MemoryService {
 
   /// 防抖时长（测试里可以改成 0）
   deriveDelayMs = KNOWLEDGE.deriveDelayMs;
+  /// 用户停手多久后从修改里找识别纠错（测试里改短）
+  speechEditDelayMs = 180_000;
 
   constructor(private readonly deps: MemoryDeps) {
     // memories 与其余记忆表在同一次初始化中创建。空账号只登录、读配置或召回时无需建表。
@@ -494,12 +541,15 @@ export class MemoryService {
     let qvec: Float32Array | null = null;
     const e = opts.localOnly ? null : await this.embedder();
     if (e) {
+      const signal = stageSignal(opts.signal, opts.stageTimeoutMs?.embed);
       try {
-        qvec = await span("查询向量", () => e.embedOne(query, true, opts.signal, () => {
+        qvec = await span("查询向量", () => e.embedOne(query, true, signal, () => {
           if (e.signature !== this.currentSig()) throw Error("服务已变更");
         }));
       } catch (err) {
-        degraded = `向量服务不可用，已退回关键词检索（${errText(err)}）`;
+        degraded = signal?.aborted && !opts.signal?.aborted
+          ? `向量服务 ${opts.stageTimeoutMs!.embed / 1000} 秒没有响应，已退回关键词检索`
+          : `向量服务不可用，已退回关键词检索（${errText(err)}）`;
       }
     } else if (!opts.localOnly) {
       degraded = "未配置向量服务，只用关键词检索";
@@ -564,6 +614,7 @@ export class MemoryService {
     if (useRerank && top.length > 0) {
       const r = await this.reranker();
       if (r) {
+        const signal = stageSignal(opts.signal, opts.stageTimeoutMs?.rerank);
         try {
           if (this.invalidating.size) await this.settled();
           const eligible = rerankPool(ordered, poolSize, exact).filter(h => this.isCurrentHit(h));
@@ -571,7 +622,7 @@ export class MemoryService {
             if (eligible.some(h => !this.isCurrentHit(h))) throw Error("重排前来源已变更");
           };
           const ranked = eligible.length ? await span("重排",
-            () => r.rerank(query, eligible.map((h) => h.text), undefined, opts.signal, valid),
+            () => r.rerank(query, eligible.map((h) => h.text), undefined, signal, valid),
             () => `${eligible.length} 条`) : [];
           for (const { index, score } of ranked) {
             if (index >= 0 && index < eligible.length) { eligible[index].rerank = score; eligible[index].score = score; }
@@ -579,7 +630,9 @@ export class MemoryService {
           if (ranked.length) top = orderPersonalHits(eligible,byCode,
             !codes.length && !!r.cfg.qwenTemplate && /^qwen3-reranker-4b$/i.test(r.cfg.model));
         } catch (err) {
-          degraded = (degraded ? degraded + "；" : "") + `重排服务不可用（${errText(err)}）`;
+          degraded = (degraded ? degraded + "；" : "") + (signal?.aborted && !opts.signal?.aborted
+            ? `重排服务 ${opts.stageTimeoutMs!.rerank / 1000} 秒没有响应，按融合排序返回`
+            : `重排服务不可用（${errText(err)}）`);
         }
       }
     }
@@ -1036,6 +1089,7 @@ export class MemoryService {
     const p = this.db.pending().find((x) => x.id === pendingId);
     if (!p) return false;
     this.db.removePending(p.id);
+    if (p.kind === "speech" && p.speech) this.rememberRejected(p.speech);
     if (p.kind === "page") this.suggestionsChanged([p.noteId]);
     this.deps.changed();
     return true;
@@ -1173,9 +1227,10 @@ export class MemoryService {
       let user: ChatMessage | undefined;
       for (let i = msgs.length - 1; i >= 0; i--) if (msgs[i].role === "user") { user = msgs[i]; break; }
       if (!user || privateTurn(user.text)) return;
-      if (memory === this.memoryEpoch && st.autoMemory && !user.fromShare && user.origin !== "scheduled" && !trivialTurn(user)) await this.extract(convId, t, msgs, !!opts.untrusted);
+      const company = withoutCompanyTurns(msgs.slice(msgs.lastIndexOf(user))).length === 0;
+      if (!company && memory === this.memoryEpoch && st.autoMemory && !user.fromShare && user.origin !== "scheduled" && !trivialTurn(user)) await this.extract(convId, t, msgs, !!opts.untrusted);
       if (!valid()) return;
-      if (st.indexConversations) await this.indexLastExchange(convId, t, msgs, valid);
+      if (st.indexConversations && !company) await this.indexLastExchange(convId, t, msgs, valid);
       if (!valid()) return;
       await this.indexNewDocuments(convId, msgs, valid);
       // 之前向量化失败的，顺便补上
@@ -1206,8 +1261,8 @@ export class MemoryService {
     if (cpLen(u) < 2) return;
     const tz = this.tz;
 
-    // 前两轮作为上下文
-    const history = messages.slice(0, messages.lastIndexOf(user));
+    // 前两轮作为上下文（不含用过企业检索的轮次）
+    const history = withoutCompanyTurns(messages.slice(0, messages.lastIndexOf(user)));
     let start = 0;
     for (const [i, m] of history.entries()) {
       if (m.role !== "user") continue;
@@ -1237,7 +1292,10 @@ export class MemoryService {
     if (prior) input += `\n\n## 之前的对话（仅作上下文）\n${prior}`;
     input += `\n\n## 最近一轮对话\n用户：${u}`;
     const where = user.context?.note?.path;
-    if (where) input += `\n（用户是在笔记「${where}」旁边的助理侧栏里说的）`;
+    const spoken = speechNoteKind(where, this.deps.config());
+    const why = spoken === "meeting" ? "；这篇是会议记录，正文和转写稿来自语音识别，用户让改的人名、术语多半是识别错了"
+      : spoken === "inspiration" ? "；这篇是语音记下的灵感，正文来自语音识别，用户让改的人名、术语多半是识别错了" : "";
+    if (where) input += `\n（用户是在笔记「${where}」旁边的助理侧栏里说的${why}）`;
     const atts = user.attachments ?? [];
     if (atts.length > 0) input += `\n（附件：${atts.map((a) => a.filename).join("、")}）`;
     input += `\n助理：${cpPrefix(reply, 3000)}`;
@@ -1251,7 +1309,7 @@ export class MemoryService {
       const st = this.settings;
       if (parsed.pages.length > 0 && this.notes) await this.suggestPages(convId, title, parsed.pages, batch, untrusted);
       if (epoch !== this.memoryEpoch) return;
-      if (!untrusted && parsed.speech.length && spokenCorrection(u)) {
+      if (!untrusted && parsed.speech.length && (spokenCorrection(u) || (spoken && !typedSlip(u)))) {
         this.queueSpeechFixes(parsed.speech.filter((f) => u.includes(f.wrong) && u.includes(f.right)), batch, convId);
       }
       if (parsed.rows.length > 0 && tables && tablesText) {
@@ -1370,7 +1428,7 @@ export class MemoryService {
       this.ensureLoaded();
       const all: KnowledgeChunk[] = [];
       for (const conv of convs) {
-        const msgs = conv.messages;
+        const msgs = withoutCompanyTurns(conv.messages);
         msgs.forEach((m, i) => {
           if (m.role !== "user") return;
           let end = msgs.findIndex((x, j) => j > i && x.role === "user");
@@ -1652,7 +1710,10 @@ export class MemoryService {
 
   /// 下一次需要后台处理（重新提炼）的时间；没有为 null
   nextDueAt(): number | null {
-    return this.getDB.existing()?.nextDerive() ?? null;
+    const db = this.getDB.existing();
+    if (!db) return null;
+    const due = [db.nextDerive(), db.nextSpeechEdit()].filter((d): d is number => d != null);
+    return due.length ? Math.min(...due) : null;
   }
 
   /// DO alarm 调用：处理到期的重新提炼
@@ -1669,6 +1730,10 @@ export class MemoryService {
           this.lastError = `提炼知识缓存失败：${errText(e)}`;
           this.scheduleDerive(noteId, full, 30 * 60_000); // 稍后重试，期间过期的条目继续不用
         }
+      }
+      for (const e of this.db.dueSpeechEdits(Date.now())) {
+        this.db.removeSpeechEdit(e.noteId);
+        await this.fixesFromEdit(e.path, e.before, e.after);
       }
     });
   }
@@ -2157,7 +2222,61 @@ export class MemoryService {
 
   /// 确认一条纠错：同一个错误写法只留最新的
   saveSpeechFix(f: SpeechFix): void {
+    this.forgetRejected(f);
     this.writeSpeechFixes([...this.speechFixes().filter((x) => x.wrong !== f.wrong), { wrong: f.wrong, right: f.right, at: Date.now() }]);
+  }
+
+  /// 用户拒绝过的纠错对：自动提取时不再提（用户自己添加、确认，或者亲手又改了一次时解除）
+  rejectedSpeechFixes(): SpeechFix[] {
+    try {
+      const arr = JSON.parse(this.db.meta("speech.rejected") ?? "[]");
+      return Array.isArray(arr) ? arr.filter((f): f is SpeechFix => !!f && typeof f.wrong === "string" && typeof f.right === "string") : [];
+    } catch { return []; }
+  }
+
+  private rememberRejected(f: SpeechFix): void {
+    const list = this.rejectedSpeechFixes().filter((x) => !(x.wrong === f.wrong && x.right === f.right));
+    this.db.setMeta("speech.rejected", JSON.stringify([...list, { wrong: f.wrong, right: f.right, at: Date.now() }].slice(-REJECTED_SPEECH_LIMIT)));
+  }
+
+  private forgetRejected(f: SpeechFix): void {
+    const list = this.rejectedSpeechFixes();
+    const next = list.filter((x) => !(x.wrong === f.wrong && x.right === f.right));
+    if (next.length !== list.length) this.db.setMeta("speech.rejected", JSON.stringify(next));
+  }
+
+  /// 用户亲手改了一篇笔记（HTTP 保存，不含助理、转写、合并进来的修改）：会议记录、灵感笔记的修改攒起来，
+  /// 停手一会儿后比较第一次改之前和最后一次的内容，找识别纠错。before 是用户改的那一版，after 是用户交上来的
+  noteEdited(noteId: string, path: string, before: string, after: string): void {
+    if (!this.settings.autoMemory || before === after || !speechNoteKind(path, this.deps.config())) return;
+    const due = Date.now() + this.speechEditDelayMs;
+    const prev = this.db.speechEdit(noteId);
+    if (prev && prev.after === before) {
+      // 接着上一次改的（中间没有别人写过）：保留最早的改前内容，往后推
+      this.db.putSpeechEdit(noteId, path, prev.before, after, due);
+    } else {
+      // 接不上（中间别处改过）：之前攒的一段马上处理，这次另起一段
+      if (prev) void this.enqueue(() => this.fixesFromEdit(prev.path, prev.before, prev.after));
+      this.db.putSpeechEdit(noteId, path, before, after, due);
+    }
+    this.deps.wakeAt?.(due);
+  }
+
+  /// 比较一段修改，模型判断后把识别纠错放进待确认
+  private async fixesFromEdit(_path: string, before: string, after: string): Promise<void> {
+    const cands = editCandidates(before, after);
+    if (!cands.length) return;
+    const epoch = this.memoryEpoch;
+    try {
+      const fixes = parseEditFixes(await this.complete(editFixesSystem, editFixesInput(cands)), cands);
+      if (!fixes) throw new Error("模型输出无法解析");
+      if (epoch !== this.memoryEpoch || !fixes.length) return;
+      // 亲手改的是最直接的证据：以前拒绝过的同一对也重新提出来
+      for (const f of fixes) this.forgetRejected(f);
+      this.queueSpeechFixes(fixes, newBatch(), null);
+    } catch (err) {
+      this.lastError = `从修改里找识别纠错失败：${errText(err)}`;
+    }
   }
 
   removeSpeechFix(wrong: string): boolean {
@@ -2169,9 +2288,11 @@ export class MemoryService {
   }
 
   /// 从对话里提取到的纠错进待确认（已经确认过、已经在等确认的同一对不重复），在对话里说一声记了什么
-  private queueSpeechFixes(fixes: SpeechFix[], batch: string, convId: string): void {
+  private queueSpeechFixes(fixes: SpeechFix[], batch: string, convId: string | null): void {
     const known = this.allSpeechFixes();
-    const fresh = fixes.filter((f) => !known.some((k) => k.wrong === f.wrong && k.right === f.right));
+    const rejected = this.rejectedSpeechFixes();
+    const same = (a: SpeechFix) => (b: SpeechFix) => a.wrong === b.wrong && a.right === b.right;
+    const fresh = fixes.filter((f) => !known.some(same(f)) && !rejected.some(same(f)));
     if (!fresh.length) return;
     this.db.addPendingSpeech(fresh, batch, convId);
     const list = fresh.map((f) => this.t("「{wrong}」→「{right}」", { wrong: f.wrong, right: f.right })).join(this.lang === "en" ? ", " : "、");
@@ -2260,6 +2381,7 @@ export class MemoryService {
     this.db.wipe(memories, knowledge);
     if (memories) {
       this.saveVocabulary([]);
+      this.db.setMeta("speech.rejected", null);
       this.db.setMeta("migrate.progress", null);
       this.db.setMeta("migrate.seen", null);
     }
@@ -2288,7 +2410,7 @@ export class MemoryService {
           const s = argString(args, "scope") ?? "all";
           const scope: SearchScope = (["all", "memories", "conversations", "documents"] as const).find((x) => x === s) ?? "all";
           const limit = Math.min(Math.max(Math.trunc(argNumber(args, "limit") ?? 8), 1), 20);
-          const { hits, degraded } = await this.search(q, { scope, limit });
+          const { hits, degraded } = await this.search(q, { scope, limit, signal: ctx.signal, stageTimeoutMs: TOOL_SEARCH_TIMEOUT });
           if (hits.length === 0) return { text: "没有找到相关内容。" };
           const readable = hits.some(h => h.chunk?.source === "document" && h.chunk.convID === ctx.convId)
             ? { convId: ctx.convId, uploads: new Set(ctx.attachments().filter(a => isChatUpload(a, ctx.userId)).map(a => a.id)) }

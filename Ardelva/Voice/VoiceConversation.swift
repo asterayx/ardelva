@@ -63,6 +63,8 @@ final class VoiceConversation {
     /// 朗读时识别到的回声（正在读的内容），后面的识别结果去掉这一段
     @ObservationIgnored private var echoPrefix = ""
     @ObservationIgnored private var hints: [String] = []
+    /// 确认过的识别纠错：发出去之前按它替换（系统识别不经过服务器转写）
+    @ObservationIgnored private var fixes: [SpeechFix] = []
     /// 已经结束（权限弹窗期间就点了「结束」时，不再开始）
     @ObservationIgnored private var closed = false
 
@@ -81,10 +83,11 @@ final class VoiceConversation {
 
     // MARK: 开始 / 结束
 
-    func start(hints: [String], language: String) async {
+    func start(hints: [String], fixes: [SpeechFix] = [], language: String) async {
         guard !started else { return }
         errorMessage = nil
         self.hints = hints
+        self.fixes = fixes
         let speechOK = await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
             SFSpeechRecognizer.requestAuthorization { c.resume(returning: $0 == .authorized) }
         }
@@ -357,7 +360,8 @@ final class VoiceConversation {
         startRecognition()
     }
 
-    private func submit(_ text: String) {
+    private func submit(_ raw: String) {
+        let text = SpeechFix.apply(raw, fixes)
         lastUtterance = text
         tts.stop()
         submitting = true

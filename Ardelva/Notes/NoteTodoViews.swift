@@ -157,7 +157,7 @@ struct TodoSections: View {
                 }
             }
             ForEach(NoteTodo.Group.allCases, id: \.self) { g in
-                if let list = shown[g] { section(g.rawValue, only == nil ? g.label : String(localized: "待办 · \(g.label)"), list, color: g == .overdue ? .red : g == .today ? .orange : nil) }
+                if let list = shown[g] { section(g.rawValue, only == nil ? g.label : String(localized: "待办 · \(g.label)"), list, color: g == .overdue ? Theme.danger : g == .today ? Theme.warn : nil) }
             }
             if !doneToday.isEmpty { section("done", only == nil ? String(localized: "今天完成") : String(localized: "待办 · 今天完成"), doneToday, color: nil) }
             if only == nil, hidden > 0 {
@@ -199,7 +199,7 @@ struct TodoSections: View {
                 closedRaw = c.sorted().joined(separator: ",")
             } label: {
                 HStack(spacing: 4) {
-                    if only == nil { Image(systemName: isClosed ? "chevron.right" : "chevron.down").font(.caption2.weight(.semibold)) }
+                    if only == nil { Image(systemName: isClosed ? "chevron.right" : "chevron.down").appFont(.caption2, weight: .semibold) }
                     Text(label).foregroundStyle(color ?? Theme.secondaryInk)
                     Spacer()
                     Text("\(list.count)").foregroundStyle(Theme.tertiaryInk)
@@ -276,7 +276,7 @@ struct TodoRow: View {
             .accessibilityLabel(t.done ? String(localized: "取消完成") : String(localized: "完成"))
             VStack(alignment: .leading, spacing: 4) {
                 let stamp = [t.due.map { "📅 " + NoteTodo.relDate($0, today: today) }, showPath ? NotePaths.baseName(t.path) : nil].compactMap { $0 }.joined(separator: "  ")
-                (Text(title) + Text(inlineMail ? "  " + stamp : "").font(.caption).foregroundColor(Theme.tertiaryInk))
+                (Text(title) + Text(inlineMail ? "  " + stamp : "").font(Typography.font(.caption)).foregroundColor(Theme.tertiaryInk))
                     // 比正文小一档（15），和内置网页的待办页一样大（embed.css）
                     .appFont(.subheadline)
                     .foregroundStyle(finished ? Theme.tertiaryInk : Theme.ink)
@@ -286,18 +286,24 @@ struct TodoRow: View {
                         let late = !finished && d < today, now = !finished && d == today
                         Button(action: onDate) {
                             Text("📅 " + NoteTodo.relDate(d, today: today))
-                                .font(.caption)
+                                .appFont(.caption)
                                 .padding(.horizontal, 6).padding(.vertical, 1)
-                                .foregroundStyle(late ? Color.red : now ? Color.orange : Theme.secondaryInk)
-                                .background((late ? Color.red : now ? Color.orange : Color.gray).opacity(0.12), in: RoundedRectangle(cornerRadius: Theme.Radius.xs))
+                                .foregroundStyle(late ? Theme.danger : now ? Theme.warn : Theme.secondaryInk)
+                                .background((late ? Theme.danger : now ? Theme.warn : Color.gray).opacity(0.12), in: RoundedRectangle(cornerRadius: Theme.Radius.xs))
                         }
                         .buttonStyle(.borderless)
                     }
-                    if let s = t.scheduled { Text("⏳ " + NoteTodo.relDate(s, today: today)).font(.caption).foregroundStyle(Theme.tertiaryInk) }
-                    if let r = t.recurrence { Label(r, systemImage: "repeat").font(.caption).foregroundStyle(Theme.tertiaryInk).lineLimit(1) }
-                    if showPath && !inlineMail { Text(NotePaths.baseName(t.path)).font(.caption).foregroundStyle(Theme.tertiaryInk).lineLimit(1) }
+                    if let s = t.scheduled { Text("⏳ " + NoteTodo.relDate(s, today: today)).appFont(.caption).foregroundStyle(Theme.tertiaryInk) }
+                    if let r = t.recurrence {
+                        // 图标和文字挨着（Label 的间距太大，看着像两项），和内置网页的「⇄ 每周五」一样
+                        HStack(spacing: 2) { Image(systemName: "repeat").imageScale(.small); Text(NoteTodo.recurrenceLabel(r)) }
+                            .appFont(.caption).foregroundStyle(Theme.tertiaryInk).lineLimit(1)
+                    }
+                    if showPath && !inlineMail { Text(NotePaths.baseName(t.path)).appFont(.caption).foregroundStyle(Theme.tertiaryInk).lineLimit(1) }
                 }
             }
+            // 列表分隔线从标题那一列开始。不写的话系统会挑行里的某段文字对齐，带重复规则的行分隔线从「每周五」开始
+            .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
             Spacer(minLength: 0)
             if hsize == .regular, onSetDue != nil, hovering, !finished {
                 // 宽屏（iPad、Mac）鼠标移上来时右边出一个改期按钮
@@ -327,12 +333,12 @@ struct TodoRow: View {
             Button(action: onToggle) {
                 if t.done { Label("取消完成", systemImage: "arrow.uturn.backward") } else { Label("完成", systemImage: "checkmark") }
             }
-            .tint(.green)
+            .tint(Theme.ok)
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            Button(action: onDate) { Label("选日期", systemImage: "calendar") }.tint(.orange)
+            Button(action: onDate) { Label("选日期", systemImage: "calendar") }.tint(Theme.warn)
             if let onSetDue, !finished, let tomorrow = NoteTodo.dateFromWord("明天", today: today), t.due != tomorrow {
-                Button { onSetDue(tomorrow) } label: { Label("明天", systemImage: "sunrise") }.tint(.blue)
+                Button { onSetDue(tomorrow) } label: { Label("明天", systemImage: "sunrise") }.tint(Theme.action)
             }
         }
     }
@@ -460,8 +466,6 @@ final class PlanCapture {
             if remaining.isEmpty { return }
         }
         guard let draft = remaining.first else { notice = String(localized: "已添加到计划"); return }
-        _ = try await EventKitService.shared.events()
-        guard current() else { return }
         preview = Preview(draft: draft)
     }
 
@@ -506,10 +510,14 @@ struct PlanEventSheets: ViewModifier {
             capture.dismissed()
             onDismiss()
         }) { item in
-            let day = Date(timeIntervalSince1970: (item.draft.start ?? Date.now.timeIntervalSince1970 * 1000) / 1000)
-            EventEditSheet(store: EventKitService.shared.store, day: day, draft: item.draft, onSaved: {
-                capture.savedEvent(item)
-            }).ignoresSafeArea()
+            // 日程建在 Ardelva 日历里（设备上的笔记库，同步到服务器）；连着系统日历时，系统日历通过 CalDAV 读到
+            NavigationStack {
+                WebScreenView(path: item.draft.occurrencePath, local: true, onSaved: { capture.savedEvent(item) })
+            }
+            .presentationBackground(Theme.canvas)
+            #if targetEnvironment(macCatalyst)
+            .frame(minWidth: 560, idealWidth: 600, minHeight: 680, idealHeight: 760)
+            #endif
         }
     }
 }
@@ -540,7 +548,7 @@ struct TaskQuickAdd: View {
                 ProgressView().controlSize(.small)
             } else {
                 Button { Task { await add() } } label: {
-                    Image(systemName: "plus.circle.fill").font(.title3)
+                    Image(systemName: "plus.circle.fill").appFont(.title3)
                 }
                 .accessibilityLabel("新建待办或日程")
                 .disabled(input.isEmpty)
@@ -551,7 +559,7 @@ struct TaskQuickAdd: View {
                 .onSubmit { Task { await add() } }
                 .disabled(busy)
             if let notice = capture.notice {
-                Text(notice).font(.caption).foregroundStyle(.green).lineLimit(1)
+                Text(notice).appFont(.caption).foregroundStyle(Theme.ok).lineLimit(1)
                     .task(id: notice) {
                         try? await Task.sleep(for: .seconds(3))
                         if !Task.isCancelled { capture.notice = nil }
@@ -690,7 +698,7 @@ enum TodoQueryRender {
                 meta.append(!t.done && d < today ? "**\(s)**" : s)
             }
             if let s = t.scheduled { meta.append("⏳ " + NoteTodo.relDate(s, today: today)) }
-            if let rr = t.recurrence { meta.append("🔁 " + rr) }
+            if let rr = t.recurrence { meta.append("🔁 " + NoteTodo.recurrenceLabel(rr)) }
             let target = t.path.hasSuffix(".md") ? String(t.path.dropLast(3)) : t.path
             let enc = target.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
             meta.append("[\(NotePaths.baseName(t.path))](ardelva-note:\(enc))")
@@ -753,7 +761,7 @@ enum TodoReminders {
             for (t, at) in upcoming {
                 let c = UNMutableNotificationContent()
                 c.title = String(localized: "今天到期：\(TodoRow.plain(t.text))")
-                c.body = NotePaths.baseName(t.path) + (t.recurrence.map { " · 🔁 \($0)" } ?? "")
+                c.body = NotePaths.baseName(t.path) + (t.recurrence.map { " · 🔁 \(NoteTodo.recurrenceLabel($0))" } ?? "")
                 c.sound = .default
                 c.userInfo = ["notePath": t.path]
                 let comps = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: at)
@@ -835,5 +843,46 @@ enum DevicePlanAlerts {
                 try? await center.add(UNNotificationRequest(identifier: id, content: content, trigger: trigger))
             }
         }
+    }
+}
+
+// MARK: 重复规则的显示
+
+extension NoteTodo {
+    nonisolated(unsafe) private static var recurrenceLabels: [String: String] = [:]
+    private static let recurrenceLock = NSLock()
+
+    /// 重复规则按界面语言显示：「every week on Friday」→「每周五」/「Every Friday」，认不出的原样显示。
+    /// 规则由 todo.parseRecurrence 解析，文字和网页的 recurrenceLabel（server/web/lib/todo.ts）一致
+    static func recurrenceLabel(_ src: String) -> String {
+        if let hit = recurrenceLock.withLock({ recurrenceLabels[src] }) { return hit }
+        let text = parseRecurrence(src).map(recurrenceText) ?? src
+        recurrenceLock.withLock { recurrenceLabels[src] = text }
+        return text
+    }
+
+    private static func recurrenceText(_ r: Recurrence) -> String {
+        let n = r.interval
+        let zh = AppLanguage.current == .zh
+        var cal = Calendar(identifier: .gregorian)
+        cal.locale = Locale(identifier: Bundle.main.preferredLocalizations.first ?? "zh-Hans")
+        let names = zh ? ["日", "一", "二", "三", "四", "五", "六"] : cal.standaloneWeekdaySymbols
+        let days = (r.weekdays ?? []).filter { (0..<names.count).contains($0) }.map { names[$0] }.joined(separator: zh ? "、" : ", ")
+        let text: String
+        switch r.unit {
+        case .day: text = n == 1 ? String(localized: "每天") : String(localized: "每 \(n) 天")
+        case .week:
+            if r.weekdays?.isEmpty ?? true { text = n == 1 ? String(localized: "每周") : String(localized: "每 \(n) 周") }
+            else if n == 1 && r.weekdays == [1, 2, 3, 4, 5] { text = String(localized: "工作日") }
+            else { text = n == 1 ? String(localized: "每周\(days)") : String(localized: "每 \(n) 周的周\(days)") }
+        case .month:
+            switch r.monthDay {
+            case .none: text = n == 1 ? String(localized: "每月") : String(localized: "每 \(n) 个月")
+            case .some(-1): text = n == 1 ? String(localized: "每月最后一天") : String(localized: "每 \(n) 个月的最后一天")
+            case .some(let d): text = n == 1 ? String(localized: "每月 \(d) 日") : String(localized: "每 \(n) 个月的 \(d) 日")
+            }
+        case .year: text = n == 1 ? String(localized: "每年") : String(localized: "每 \(n) 年")
+        }
+        return r.whenDone ? String(localized: "\(text)（从完成日算）") : text
     }
 }

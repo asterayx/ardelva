@@ -58,6 +58,7 @@ export function useNoteSettings(): [NoteSettings, (patch: Partial<NoteSettings>)
     if (patch.audioRetention !== undefined) p.meetingAudioRetention = patch.audioRetention;
     if (patch.trashDays !== undefined) p.notesTrashDays = patch.trashDays;
     if (patch.liveCaptions !== undefined) p.meetingLiveCaptions = patch.liveCaptions;
+    if (patch.meetingCitations !== undefined) p.meetingCitations = patch.meetingCitations;
     if (auth.demoReader && auth.localLibrary) {
       const settings = {...demoSettings(), ...p};
       localStorage.setItem(accountKey("demo.noteSettings"), JSON.stringify(settings));
@@ -106,6 +107,15 @@ export function takePendingSub(id: string): string | undefined {
   const v = pendingSub.get(id);
   pendingSub.delete(id);
   return v;
+}
+/// 点「灵感」新建的笔记：第一次离开时还是空的就删掉，不留一堆只有时间的空笔记
+/// 改了名字就算用户要留着这篇
+const discardIfEmpty = new Map<string, string>();
+export const setDiscardIfEmpty = (id: string, path: string) => discardIfEmpty.set(id, path);
+export function takeDiscardIfEmpty(id: string, path: string): boolean {
+  const created = discardIfEmpty.get(id);
+  discardIfEmpty.delete(id);
+  return created === path;
 }
 export function takePendingCursor(id: string): number | undefined {
   const v = pendingCursor.get(id);
@@ -168,6 +178,7 @@ export function NoteSettingsModal({ onClose }: { onClose: () => void }) {
           </select>
         </label>
         <label className="cal-check"><input type="checkbox" checked={form.liveCaptions} onChange={(e) => setForm({ ...form, liveCaptions: e.target.checked })} />{t("会议录音时显示实时字幕")}</label>
+        <label className="cal-check"><input type="checkbox" checked={form.meetingCitations} onChange={(e) => setForm({ ...form, meetingCitations: e.target.checked })} />{t("整理笔记时在纪要里标出转写稿的时间和链接")}</label>
         <label>{t("回收站保留")}
           <select className="input" value={form.trashDays} onChange={(e) => setForm({ ...form, trashDays: Number(e.target.value) })}>
             <option value={7}>{t("{n} 天", { n: 7 })}</option>
@@ -178,7 +189,7 @@ export function NoteSettingsModal({ onClose }: { onClose: () => void }) {
         </label>
       </div>
       <p className="page-sub">{t("会议的转写稿放在「{path}」里。录音只用来转写，保留期过后自动删除；转写稿和笔记不受影响。", { path: `${form.meetingFolder || FOLDER_NAMES[form.lang ?? lang].meetings}/${localName("transcripts", form.lang ?? lang, existsIn(Object.values(useNotes.getState().notes).filter((n) => !n.deleted).map((n) => n.path)), form.meetingFolder || FOLDER_NAMES[form.lang ?? lang].meetings)}` })}</p>
-      <p className="page-sub">{t("实时字幕用实时语音识别边录边显示最近说的话，只是方便看，转写稿照旧以逐段识别为准；会多占用识别服务。")}</p>
+      <p className="page-sub">{t("实时字幕边录边显示说的话（还在说的是灰字），只是方便看，转写稿照旧以逐段识别为准；会多占用识别服务。每个会议可以在录音条上单独打开或关闭。")}</p>
       <p className="page-sub">{t("今天的日记：{path}", { path: preview })}</p>
       <p className="page-sub">{t("格式里可以用 YYYY（年）MM / M（月）DD / D（日）dddd（星期六）ddd（周六）WW（周数），方括号里的原样保留，例如 {example} 写成 {format}。用斜杠可以按年、月分文件夹。", { example: formatDate(t("YYYY/[第]WW[周]"), today()), format: t("YYYY/[第]WW[周]") })}</p>
     </Modal>

@@ -1,5 +1,5 @@
 .campaign {
-  font-size: 14px;
+  font-size: var(--fs-md);
   overflow-wrap: anywhere;
   line-height: 1.55;
 }
@@ -28,7 +28,7 @@
   max-height: 38vh;
   overflow: auto;
   padding: 0 8px;
-  border-radius: 10px;
+  border-radius: var(--r-lg);
   background: var(--bg);
 }
 .campaign summary {

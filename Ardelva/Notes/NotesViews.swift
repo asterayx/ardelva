@@ -82,7 +82,8 @@ struct NotesRouteView: View {
         switch route {
         case .network(let location, let title): WebScreenView(path: location, title: title)
         case .folder(let f): NotesFolderView(folder: f, path: $path)
-        case .note(let p): NoteDetailView(path: p, nav: $path)
+        // 按路径区分：链接把栈从 [A] 换成 [B] 时导航栈会沿用同一位置的页面，不加 id 的话还显示着 A
+        case .note(let p): NoteDetailView(path: p, nav: $path).id(p)
         case .tags(let t): TagsView(tag: t, path: $path)
         case .todos:
             VStack(spacing: 0) {
@@ -128,6 +129,33 @@ struct NotesHomeView: View {
             guard let p = notes.openPath else { return }
             notes.openPath = nil
             workspace?.current = .home
+            // 上一个附件的系统预览还开着：先关掉，不然盖住要打开的这一篇
+            notes.previewRequest = nil
+            notes.closePreviews &+= 1
+            // 链接到 PDF / PPT（对话里的引用、ardelva://note?path=）：打开文档那一屏
+            if NotePaths.isDocument(p) {
+                path = [.network(NotePaths.documentScreen(p), NotePaths.fileName(p))]
+                return
+            }
+            // 别的附件（用 Ardelva 打开、分享过来的 txt、图片、压缩包…）：打开它所在的文件夹，由文件夹页面弹出系统预览
+            //（和在列表里点附件同一条路。从这里直接弹，预览上的按钮点不动，Mac 上导航还会停在半路）
+            if !NotePaths.isMarkdown(p), notes.exists(p) {
+                let dir = (p as NSString).deletingLastPathComponent
+                var t = Transaction()
+                t.disablesAnimations = true
+                withTransaction(t) {
+                    root = nil
+                    if let workspace {
+                        // 宽屏（iPad、Mac）：右边直接换成这个文件夹，不往导航栈里推
+                        workspace.current = dir.isEmpty ? .home : .personal(dir)
+                        path = []
+                    } else {
+                        path = dir.isEmpty ? [] : [.folder(dir)]
+                    }
+                }
+                notes.previewRequest = p
+                return
+            }
             if hsize == .regular {
                 var t = Transaction()
                 t.disablesAnimations = true
@@ -193,7 +221,8 @@ struct NotesFolderView: View {
     @State private var pickingDocs = false
     @State private var importStatus: String?
     @State private var confirmDelete: NotesStore.Item?
-    @State private var previewRecovery: URL?
+    /// 用系统预览打开的本机文件（恢复的草稿、附件）
+    @State private var previewFile: URL?
     @State private var removeRecovery: URL?
     @State private var showQuickOpen = false
     @State private var pickTemplate = false
@@ -222,15 +251,16 @@ struct NotesFolderView: View {
     }
 
     private var libraryList: some View {
-        List {
+        List { Group {
             if !query.trimmingCharacters(in: .whitespaces).isEmpty {
                 searchResults
             } else {
                 libraryNotices
                 browsingRows
             }
+        }.listRowBackground(Theme.canvas)
         }
-        .listStyle(.plain)
+        .listStyle(.plain).canvasBackground()
         .environment(\.compactLibraryPath, $path)
         .overlay {
             if workspace == nil && folder.isEmpty && notes.items.isEmpty && query.isEmpty && cloud.api == nil {
@@ -262,7 +292,7 @@ struct NotesFolderView: View {
         }
         .toolbar {
             if notes.isSyncing && !folder.isEmpty {
-                ToolbarItem(placement: .topBarTrailing) { ProgressView() }
+                ToolbarSpinner()
             }
             // 和网页一样：「新建页面」直接点，其余收进「⋯」
             ToolbarItem(placement: .topBarTrailing) {
@@ -306,8 +336,18 @@ struct NotesFolderView: View {
                     .onTapGesture { importStatus = nil }
             }
         }
-        .quickLookPreview($previewRecovery)
-        .onChange(of: notes.library.session) { _, _ in previewRecovery = nil; removeRecovery = nil }
+        .quickLookPreview($previewFile)
+        // 用链接打开的附件在这个文件夹里：页面出来以后用系统预览打开（见 NotesHomeView 的 openPath）
+        .task(id: notes.previewRequest) {
+            guard let p = notes.previewRequest, (p as NSString).deletingLastPathComponent == folder else { return }
+            // 刚推进来的页面等动画走完再弹（同时弹，预览上的按钮会点不动）
+            try? await Task.sleep(for: .milliseconds(450))
+            guard !Task.isCancelled, notes.previewRequest == p else { return }
+            notes.previewRequest = nil
+            previewFile = notes.url(p)
+        }
+        .onChange(of: notes.closePreviews) { previewFile = nil }
+        .onChange(of: notes.library.session) { _, _ in previewFile = nil; removeRecovery = nil }
         .confirmationDialog("永久删除这份本机恢复稿？", isPresented: Binding(
             get: { removeRecovery != nil }, set: { if !$0 { removeRecovery = nil } }
         ), titleVisibility: .visible, presenting: removeRecovery) { file in
@@ -406,7 +446,7 @@ struct NotesFolderView: View {
                     }
                     if let failure = notes.syncFailure {
                         Label("笔记同步失败：\(failure)", systemImage: "exclamationmark.triangle")
-                            .foregroundStyle(.orange).textSelection(.enabled)
+                            .foregroundStyle(Theme.warn).textSelection(.enabled)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -425,7 +465,7 @@ struct NotesFolderView: View {
             // 本机一下子少了很多文件：问清楚再从服务器上删除
             VStack(alignment: .leading, spacing: 8) {
                 Label("本机少了 \(n) 个文件，暂时没有从服务器上删除", systemImage: "exclamationmark.triangle")
-                    .appFont(.footnote).foregroundStyle(.orange)
+                    .appFont(.footnote).foregroundStyle(Theme.warn)
                 HStack(spacing: 12) {
                     Button("重新下载") { notes.restoreMissing() }
                     Button("也从服务器删除", role: .destructive) { notes.confirmMassDelete() }
@@ -448,10 +488,10 @@ struct NotesFolderView: View {
             DisclosureGroup("已删除文件的本机恢复稿") {
                 ForEach(notes.recoveryFiles, id: \.self) { file in
                     HStack {
-                        Button(file.lastPathComponent) { previewRecovery = file }
+                        Button(file.lastPathComponent) { previewFile = file }
                         Spacer()
                         Menu {
-                            Button("预览") { previewRecovery = file }
+                            Button("预览") { previewFile = file }
                             Button("另存为新文件") {
                                 act {
                                     let saved = try notes.restoreRecovery(file)
@@ -469,14 +509,15 @@ struct NotesFolderView: View {
             }
             .appFont(.footnote)
         }
-        if folder.isEmpty, let e = notes.syncError {
+        // 和上面「笔记同步失败：…」是同一句话时（都是连不上服务器）只留上面那一条
+        if folder.isEmpty, let e = notes.syncError, e != notes.syncFailure {
             // 冲突时点一下打开副本对照；右边的 × 关掉提示
             HStack(alignment: .top, spacing: 8) {
                 Button {
                     if let p = notes.syncConflictPath, notes.exists(p) { open(p) }
                 } label: {
                     VStack(alignment: .leading, spacing: 4) {
-                        Label(e, systemImage: "exclamationmark.triangle").appFont(.footnote).foregroundStyle(.red)
+                        Label(e, systemImage: "exclamationmark.triangle").appFont(.footnote).foregroundStyle(Theme.danger)
                         if notes.syncConflictPath.map(notes.exists) == true {
                             Text("点这里打开副本，把需要的内容合并回原文后删掉副本").appFont(.caption).foregroundStyle(Theme.secondaryInk)
                         }
@@ -488,6 +529,20 @@ struct NotesFolderView: View {
                     notes.syncError = nil
                     notes.syncConflictPath = nil
                 } label: { Image(systemName: "xmark").appFont(.footnote).foregroundStyle(Theme.tertiaryInk) }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("关闭提示")
+            }
+        }
+        if folder.isEmpty, let info = notes.syncInfo {
+            HStack(alignment: .top, spacing: 8) {
+                Button {
+                    if let f = info.folder { UIApplication.shared.open(f) }
+                } label: {
+                    Label(info.text, systemImage: "info.circle").appFont(.footnote).foregroundStyle(Theme.secondaryInk)
+                }
+                .buttonStyle(.plain)
+                Spacer(minLength: 0)
+                Button { notes.syncInfo = nil } label: { Image(systemName: "xmark").appFont(.footnote).foregroundStyle(Theme.tertiaryInk) }
                     .buttonStyle(.plain)
                     .accessibilityLabel("关闭提示")
             }
@@ -507,7 +562,7 @@ struct NotesFolderView: View {
                 }
             } label: {
                 Label(title, systemImage: "record.circle")
-                    .appFont(.subheadline).foregroundStyle(.red)
+                    .appFont(.subheadline).foregroundStyle(Theme.danger)
             }
         }
     }
@@ -639,7 +694,7 @@ struct NotesFolderView: View {
         Button(it.isDir || it.isMarkdown ? String(localized: "删除") : String(localized: "删除附件"), systemImage: "trash", role: .destructive) { confirmDelete = it }
     }
 
-    /// 附件行右边的「⋯」（附件点了是打开 / 分享，删除、移动不放在这里就不好找）
+    /// 附件行右边的「⋯」（附件点了是预览，分享、删除、移动不放在这里就不好找）
     private func moreButton(_ it: NotesStore.Item) -> some View {
         Menu { itemMenu(it) } label: {
             Image(systemName: "ellipsis.circle").foregroundStyle(Theme.tertiaryInk).frame(width: 32, height: 32)
@@ -692,7 +747,7 @@ struct NotesFolderView: View {
                     .frame(width: 26)
                     Text(it.name).appFont(.body, weight: isOpen ? FontWeight.semibold : nil).foregroundStyle(Theme.ink).lineLimit(1).truncationMode(.tail)
                     Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
+                        .appFont(.caption, weight: .semibold)
                         .foregroundStyle(Theme.tertiaryInk)
                         .rotationEffect(.degrees(isOpen ? 90 : 0))
                     Spacer(minLength: 0)
@@ -725,7 +780,10 @@ struct NotesFolderView: View {
                             .appFont(.caption).foregroundStyle(Theme.tertiaryInk)
                             .fixedSize().layoutPriority(1)
                     }
-                    if let ex = notes.excerpt(it), !ex.isEmpty {
+                    // 模板的正文是 {{yesterday}}、{{cursor}} 这些变量：不当摘要显示，标明是模板
+                    if case let tf = NotePaths.key(NoteTemplates.settings(store.settings).templateFolder), !tf.isEmpty, NotePaths.key(it.path).hasPrefix(tf + "/") {
+                        Text("模板").appFont(.subheadline).foregroundStyle(Theme.secondaryInk).lineLimit(1)
+                    } else if let ex = notes.excerpt(it), !ex.isEmpty {
                         Text(ex).appFont(.subheadline).foregroundStyle(Theme.secondaryInk).lineLimit(1)
                     }
                 }
@@ -747,8 +805,12 @@ struct NotesFolderView: View {
             }
             .padding(.leading, indent)
         } else {
+            // 其他附件（图片、PDF、Office、音频、视频…）：点了用系统预览，「⋯」里可以分享
             HStack {
-                ShareLink(item: notes.url(it.path)) {
+                Button {
+                    if NotePaths.isDocument(it.path) { path.append(.network(NotePaths.documentScreen(it.path), it.name)) }
+                    else { previewFile = notes.url(it.path) }
+                } label: {
                     Label(it.name, systemImage: NotePaths.isImage(it.path) ? "photo" : "paperclip")
                         .appFont(.body).foregroundStyle(Theme.secondaryInk)
                         .lineLimit(1).truncationMode(.tail)
@@ -891,12 +953,13 @@ private struct NotePathSheet: View {
 
     var body: some View {
         NavigationStack {
-            List(levels, id: \.self) { level in
+            List(levels, id: \.self) { level in Group {
                 NavigationLink(value: level) {
                     Label(level.isEmpty ? String(localized: "个人知识库") : NotePaths.fileName(level),
                           systemImage: level.isEmpty ? "books.vertical" : level == file ? "doc.text" : "folder")
                 }
-            }
+            }.listRowBackground(Theme.surface)
+            }.canvasBackground()
             .navigationTitle("文件路径")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -918,7 +981,7 @@ private struct NotePathSheet: View {
                         }
                         .listRowBackground(item.path == focus ? Color.accentColor.opacity(0.14) : Color.clear)
                         .id(item.path)
-                    }
+                    }.canvasBackground()
                     .onAppear { if let focus { reader.scrollTo(focus, anchor: .center) } }
                 }
                 .navigationTitle(folder.isEmpty ? String(localized: "个人知识库") : NotePaths.fileName(folder))
@@ -990,6 +1053,8 @@ struct NoteDetailView: View {
     }
     /// 笔记里点了网页 / SVG 预览：全屏打开
     @State private var webPage: WebPage?
+    /// 用系统预览打开的附件
+    @State private var previewFile: URL?
     struct WebPage: Identifiable {
         let id = UUID()
         let html: String
@@ -1340,10 +1405,7 @@ struct NoteDetailView: View {
                 ToolbarItem(placement: .topBarTrailing) { translateButton.disabled(scheduling) }
             }
             if pdfJob?.inProgress == true || downloadingPDF {
-                ToolbarItem(placement: .topBarTrailing) {
-                    ProgressView().controlSize(.small)
-                        .accessibilityLabel(downloadingPDF ? String(localized: "正在下载 PDF…") : String(localized: "正在生成 PDF…"))
-                }
+                ToolbarSpinner(label: downloadingPDF ? String(localized: "正在下载 PDF…") : String(localized: "正在生成 PDF…"))
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Button { save(); reading.toggle() } label: { Image(systemName: reading ? "pencil" : "book") }
@@ -1421,6 +1483,7 @@ struct NoteDetailView: View {
                 .presentationBackgroundInteraction(.enabled(upThrough: .medium))
         }
         .fullScreenCover(item: $webPage) { p in WebPreviewScreen(html: p.html, title: p.title) }
+        .quickLookPreview($previewFile)
         .sheet(item: $tablePage) { p in TablesSheet(start: p.path) }
         .sheet(isPresented: $showIconPicker) {
             NoteIconPicker(name: NotePaths.baseName(path), current: NotePaths.iconProp(text)) { setIcon($0) }
@@ -1488,7 +1551,7 @@ struct NoteDetailView: View {
         .overlay(alignment: .bottom) { pdfBanner }
         .overlay(alignment: .bottom) {
             if let planNotice = capture.notice {
-                Text(planNotice).font(.callout).padding(12).background(.regularMaterial, in: Capsule())
+                Text(planNotice).appFont(.callout).padding(12).background(.regularMaterial, in: Capsule())
                     .padding().allowsHitTesting(false)
                     .task(id: planNotice) {
                         try? await Task.sleep(for: .seconds(3))
@@ -1555,6 +1618,7 @@ struct NoteDetailView: View {
             stopInspirationJob()
             save()
             if !detached && notes.visiblePath == path { notes.visiblePath = nil }
+            if !detached { notes.leave(path) }
         }
     }
 
@@ -1661,6 +1725,7 @@ struct NoteDetailView: View {
         guard p != path else { return }
         save()
         saveTask?.cancel()
+        if !detached { notes.leave(path) }
         let fresh = notes.read(p)
         var t = Transaction(); t.disablesAnimations = true
         withTransaction(t) {
@@ -2062,9 +2127,10 @@ struct NoteDetailView: View {
             return
         }
         if let f = notes.attachment(for: target) {
-            // 网页 / SVG 在 App 里打开（脚本能运行）；其他附件交给系统
+            // 网页 / SVG 在 App 里打开（脚本能运行）；其他附件用系统预览（离线可用，能分享、标注）
             if WebPreview.isWebFile(f.path), let page = WebPreview.page(forFile: notes.url(f.path)) { webPage = WebPage(html: page, title: f.name) }
-            else { UIApplication.shared.open(notes.url(f.path)) }
+            else if NotePaths.isDocument(f.path) { nav.append(.network(NotePaths.documentScreen(f.path), f.name)) }
+            else { previewFile = notes.url(f.path) }
             return
         }
         // 不存在：弹出新建页面（写了文件夹就放那里，否则按模板类型或当前文件夹），上级默认是这篇
@@ -2287,7 +2353,7 @@ struct BacklinksSheet: View {
     var body: some View {
         NavigationStack {
             let links = found ?? []
-            List {
+            List { Group {
                 if found == nil {
                     ProgressView().frame(maxWidth: .infinity)
                 } else if links.isEmpty {
@@ -2304,7 +2370,8 @@ struct BacklinksSheet: View {
                         }
                     }
                 }
-            }
+            }.listRowBackground(Theme.surface)
+            }.canvasBackground()
             .navigationTitle("反向链接")
             .navigationBarTitleDisplayMode(.inline)
             .task(id: path) { found = await notes.backlinks(to: path) }
@@ -2339,7 +2406,7 @@ struct SaveToNoteSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            Form { Group {
                 Picker("方式", selection: $mode) {
                     Text("新建笔记").tag(0)
                     Text("追加到已有").tag(1)
@@ -2380,7 +2447,8 @@ struct SaveToNoteSheet: View {
                         Label(f.filename, systemImage: "paperclip").appFont(.footnote).foregroundStyle(Theme.secondaryInk)
                     }
                 } header: { Text("内容预览") } footer: { if let clip { Text(clip.label) } }
-            }
+            }.listRowBackground(Theme.surface)
+            }.canvasBackground()
             .navigationTitle(clip == nil ? String(localized: "存为笔记") : String(localized: "存到笔记"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -2468,7 +2536,7 @@ struct OutlineSheet: View {
         let hs = NoteStructure.parse(text).headings
         let minLevel = hs.map(\.level).min() ?? 1
         NavigationStack {
-            List {
+            List { Group {
                 if hs.isEmpty {
                     Text("这篇还没有标题。用 # 开头的行写标题，就会出现在这里。").appFont(.footnote).foregroundStyle(Theme.tertiaryInk)
                 }
@@ -2481,8 +2549,9 @@ struct OutlineSheet: View {
                             .padding(.leading, CGFloat(h.level - minLevel) * 16)
                     }
                 }
+            }.listRowBackground(Theme.canvas)
             }
-            .listStyle(.plain)
+            .listStyle(.plain).canvasBackground()
             .navigationTitle("大纲")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
@@ -2523,6 +2592,9 @@ struct QuickOpenSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     @State private var webPage: NoteDetailView.WebPage?
+    @State private var previewFile: URL?
+    private struct DocumentFile: Identifiable { let path: String; var id: String { path } }
+    @State private var document: DocumentFile?
     @State private var errorText: String?
     @FocusState private var focused: Bool
 
@@ -2559,7 +2631,7 @@ struct QuickOpenSheet: View {
 
     var body: some View {
         NavigationStack {
-            List {
+            List { Group {
                 let q = query.trimmingCharacters(in: .whitespaces)
                 ForEach(hits) { h in
                     Button { open(h.path) } label: {
@@ -2572,8 +2644,9 @@ struct QuickOpenSheet: View {
                 if !q.isEmpty && !notes.markdownPaths.contains(where: { NotePaths.baseName($0).lowercased() == q.lowercased() }) {
                     Button { create(q) } label: { Label("新建「\(q)」", systemImage: "square.and.pencil") }
                 }
+            }.listRowBackground(Theme.canvas)
             }
-            .listStyle(.plain)
+            .listStyle(.plain).canvasBackground()
             .safeAreaInset(edge: .top) {
                 TextField("查找或新建笔记…", text: $query)
                     .textFieldStyle(.roundedBorder)
@@ -2584,6 +2657,14 @@ struct QuickOpenSheet: View {
                     .background(.bar)
             }
             .fullScreenCover(item: $webPage, onDismiss: { dismiss() }) { p in WebPreviewScreen(html: p.html, title: p.title) }
+            .quickLookPreview($previewFile)
+            .onChange(of: previewFile) { old, new in if old != nil && new == nil { dismiss() } }
+            .fullScreenCover(item: $document, onDismiss: { dismiss() }) { d in
+                NavigationStack {
+                    WebScreenView(path: NotePaths.documentScreen(d.path), title: NotePaths.baseName(d.path))
+                        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { document = nil } } }
+                }
+            }
             .navigationTitle("快速打开")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } } }
@@ -2597,7 +2678,8 @@ struct QuickOpenSheet: View {
     private func open(_ p: String) {
         if NotePaths.isMarkdown(p) { onOpen(p) }
         else if WebPreview.isWebFile(p), let page = WebPreview.page(forFile: notes.url(p)) { webPage = NoteDetailView.WebPage(html: page, title: NotePaths.baseName(p)) }
-        else { UIApplication.shared.open(notes.url(p)); dismiss() }
+        else if NotePaths.isDocument(p) { document = DocumentFile(path: p) }
+        else { previewFile = notes.url(p) }
     }
 
     private func create(_ name: String) {
@@ -2640,7 +2722,7 @@ struct ConflictCopiesBar: View {
         let copies = self.copies
         if !copies.isEmpty, notes.exists(original) {
             HStack(spacing: 10) {
-                Image(systemName: "doc.on.doc").foregroundStyle(.orange)
+                Image(systemName: "doc.on.doc").foregroundStyle(Theme.warn)
                 Text(path == original ? String(localized: "这篇有 \(copies.count) 个冲突副本") : String(localized: "这是「\(NotePaths.baseName(original))」的冲突副本"))
                     .appFont(.caption).foregroundStyle(Theme.secondaryInk).lineLimit(2)
                 Spacer(minLength: 0)
@@ -2674,14 +2756,14 @@ struct ConflictCopiesBar: View {
                         ForEach(Array(NoteMerge.diff(b, p.after.components(separatedBy: "\n")).enumerated()), id: \.offset) { _, h in
                             VStack(alignment: .leading, spacing: 2) {
                                 ForEach(Array(b[h.start..<h.end].enumerated()), id: \.offset) { _, l in
-                                    Text("− " + l).strikethrough().foregroundStyle(.red)
+                                    Text("− " + l).strikethrough().foregroundStyle(Theme.danger)
                                 }
                                 ForEach(Array(h.lines.enumerated()), id: \.offset) { _, l in
-                                    Text("+ " + l).foregroundStyle(.green)
+                                    Text("+ " + l).foregroundStyle(Theme.ok)
                                 }
                             }
                             .appFont(.footnote).frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(8).background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: Theme.Radius.md))
+                            .padding(8).background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.Radius.md))
                         }
                     }
                 }

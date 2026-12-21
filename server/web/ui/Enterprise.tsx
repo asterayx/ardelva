@@ -1,4 +1,5 @@
 import { compareNames, isReadme } from "../lib/libraryOrder";
+import { OriginStatus } from "./OriginStatus";
 import { TeamPins } from "./TeamPins";
 import { NoteIcon } from "./notes/NoteIcon";
 import { useLibraryFolder, useSelectionFor, LibrarySelection, type LibraryTab } from "../lib/libraryNavigation";
@@ -163,22 +164,23 @@ export function Center({info,readOnly}:{info:OrgInfo;readOnly?:boolean}) {
   useEffect(()=>{let active=true;show(undefined);warn("");
     get<CenterReport>(path).then(r=>{if(active){show(r);set(String(r.quota))}}).catch(e=>{if(active)warn(errorText(e))});
     return ()=>{active=false}},[path]);
-  if(!report)return <p>{failure||"加载组织概览…"}</p>;
-  const labels:Record<string,string>={markdown:"Markdown",attachment:"附件",table:"表格"};
+  if(!report)return <p>{failure||t("加载组织概览…")}</p>;
+  const labels:Record<string,string>={markdown:"Markdown",attachment:t("附件"),table:t("表格")};
   return <div className="ent-center">
-    <div className="section-head"><h2>组织运行概览</h2><select className="select" aria-label="统计周期" value={days} onChange={e=>period(Number(e.target.value))}>{[1,7,30,90,365].map(n=><option key={n} value={n}>近 {n} 天</option>)}</select></div>
-    <div className="ent-metrics">{[["已用名额",info.memberCount+"/200"],["活跃操作人",report.active],["知识空间",report.rooms.length],["逾期任务",report.overdue],
-      ["表格待审",report.pending],["讨论消息",report.comments],["分享记录",report.shares],["附件 MB",(report.files/1048576).toFixed(1)]].map(([title,n])=><div key={title}><small>{title}</small><strong>{n}</strong></div>)}</div>
+    <div className="section-head"><h2>{t("组织运行概览")}</h2><select className="select" aria-label={t("统计周期")} value={days} onChange={e=>period(Number(e.target.value))}>{[1,7,30,90,365].map(n=><option key={n} value={n}>{t("近 {n} 天",{n})}</option>)}</select></div>
+    <div className="ent-metrics">{([["已用名额",info.memberCount+"/200"],["活跃操作人",report.active],["知识空间",report.rooms.length],["逾期任务",report.overdue],
+      ["表格待审",report.pending],["讨论消息",report.comments],["分享记录",report.shares],["附件 MB",(report.files/1048576).toFixed(1)]] as const).map(([title,n])=><div key={title}><small>{t(title)}</small><strong>{n}</strong></div>)}</div>
     {report.index&&<IndexStatus readOnly={readOnly} key={info.id} org={info.id} initial={report.index}/>}
-    <h3>知识资产</h3><p className="hint">{report.kinds.map(x=>labels[String(x.kind)]+" "+x.n).join("　")}</p>
-    {report.rooms.map(s=><Link className="ent-room" key={String(s.id)} href={"/spaces?org="+info.id+"&space="+s.id}><b>{String(s.name)}</b><small>{Number(s.items)} 项 · 近期更新 {Number(s.changed)} 项　›</small></Link>)}
-    <h3>团队助理 · 服务健康</h3>
-    {report.health.map(m=><p key={String(m.model)}>{String(m.model)}　{Number(m.attempts)} 次请求 · {Number(m.failed)} 次失败 · 平均 {Number(m.ms)} ms</p>)}
-    {!report.health.length&&<p className="hint">暂无监测数据</p>}
-    {readOnly?<p>本月已用 {report.used} 次 · 上限 {report.quota||"不限"}</p>:<>
-    <label>本月调用上限 · 已用 {report.used} 次 <input className="input" type="number" min="0" placeholder="0 表示不限" value={limit} onChange={e=>set(e.target.value)}/></label>
-    <p className="hint">按 UTC 自然月恢复，0 表示不限。仅统计启用监控后的团队助理请求，包含失败尝试。不会清空历史用量。</p>
-    <button className="btn" disabled={!limit||Number(limit)===report.quota} onClick={()=>api<typeof report>("PUT",path,{limit:Number(limit)}).then(show).catch(e=>warn(errorText(e)))}>更新额度</button></>}
+    <h3>{t("知识资产")}</h3><p className="hint">{report.kinds.map(x=>labels[String(x.kind)]+" "+x.n).join("　")}</p>
+    {report.rooms.map(s=><Link className="ent-room" key={String(s.id)} href={"/spaces?org="+info.id+"&space="+s.id}><b>{String(s.name)}</b><small>{t("{n} 项 · 近期更新 {m} 项",{n:Number(s.items),m:Number(s.changed)})}　›</small></Link>)}
+    <h3>{t("团队助理 · 服务健康")}</h3>
+    {report.health.map(m=><p key={String(m.model)}>{String(m.model)}　{t("{n} 次请求 · {f} 次失败 · 平均 {ms} ms",{n:Number(m.attempts),f:Number(m.failed),ms:Number(m.ms)})}</p>)}
+    {!report.health.length&&<p className="hint">{t("暂无监测数据")}</p>}
+    {readOnly?<p>{t("本月已用 {n} 次 · 上限 {limit}",{n:report.used,limit:report.quota||t("不限")})}</p>:<>
+    <label>{t("本月调用上限 · 已用 {n} 次",{n:report.used})} <input className="input" type="number" min="0" placeholder={t("0 表示不限")} value={limit} onChange={e=>set(e.target.value)}/></label>
+    <p className="hint">{t("按 UTC 自然月恢复，0 表示不限。仅统计启用监控后的团队助理请求，包含失败尝试。不会清空历史用量。")}</p>
+    <button className="btn" disabled={!limit||Number(limit)===report.quota} onClick={()=>api<typeof report>("PUT",path,{limit:Number(limit)}).then(show).catch(e=>warn(errorText(e)))}>{t("更新额度")}</button></>}
+    {!readOnly&&<OriginStatus/>}
     {failure&&<p role="alert">{failure}</p>}
   </div>;
 }

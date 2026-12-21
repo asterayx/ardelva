@@ -1,0 +1,42 @@
+# Ardelva 私有化部署（Docker）。在 server/selfhost 目录运行：
+#   cp compose.env.example .env      # 填 PUBLIC_URL；用 Cloudflare Tunnel 时再填 TUNNEL_TOKEN
+#   docker compose up -d --build                     # 只有 Ardelva（前面自己放 Caddy / Nginx 做 HTTPS）
+#   docker compose --profile tunnel up -d --build    # 加上 Cloudflare Tunnel（HTTPS 证书在 Cloudflare，不用开端口）
+# 第一次启动的访问令牌在日志里：docker compose logs ardelva | grep 访问令牌
+#
+# 为什么用 network_mode: host：代码沙盒由 Ardelva 通过 docker.sock 在宿主机的 Docker 里另起容器，
+# 再从 127.0.0.1 上映射的端口连进去，所以 Ardelva 要和这些端口在同一个网络里。
+# 默认只监听 127.0.0.1，外面只能经过 Tunnel 或反向代理访问；要在局域网直接访问时把 HOST 设成 0.0.0.0。
+name: ardelva
+
+services:
+  ardelva:
+    build:
+      context: ..
+      dockerfile: selfhost/Dockerfile
+    image: ${ARDELVA_IMAGE:-ardelva-server}
+    network_mode: host
+    environment:
+      PUBLIC_URL: ${PUBLIC_URL:-http://localhost:8787}
+      HOST: ${HOST:-127.0.0.1}
+      PORT: ${PORT:-8787}
+      # 沙盒镜像的架构，默认和宿主机 Docker 一样（ARM 服务器、Apple 芯片的 Mac 上是 linux/arm64）
+      SANDBOX_PLATFORM: ${SANDBOX_PLATFORM:-}
+    volumes:
+      - ${ARDELVA_DATA:-./data}:/data
+      # 去掉这一行就不提供代码沙盒（run_python、附件 OCR），导出 PDF 退回浏览器打印
+      - /var/run/docker.sock:/var/run/docker.sock
+    restart: unless-stopped
+    # 停止时要先删掉它启动的沙盒容器
+    stop_grace_period: 30s
+
+  cloudflared:
+    image: cloudflare/cloudflared:2026.12.2
+    profiles: [tunnel]
+    network_mode: host
+    # Tunnel 在 Cloudflare 控制台建，公网主机名的服务填 http://localhost:8787（端口和上面的 PORT 一致）
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:-}
+    restart: unless-stopped
+    depends_on: [ardelva]

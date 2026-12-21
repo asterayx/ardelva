@@ -11,7 +11,7 @@ import {stageOf,stages,details} from "../../../src/notes/gtd";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { CalendarClock, CalendarDays, CalendarSearch, CalendarX, CheckCircle2, ChevronDown, ChevronRight, Circle, Copy, FileText, Repeat } from "lucide-react";
 import { GROUP_LABEL, GROUP_ORDER, PRIORITY_SIGN, compareTasks, runTaskQuery, taskGroup, type TaskGroup } from "../../../src/notes/todo";
-import { TASK_MIME, pickDate, plainTask, quickDates, relDateLabel, rescheduleTask, shortDateLabel, toggleTask, useTodoSync, useTodos, type TaskItem } from "../../lib/todo";
+import { TASK_MIME, pickDate, plainTask, quickDates, recurrenceLabel, relDateLabel, rescheduleTask, shortDateLabel, toggleTask, useTodoSync, useTodos, type TaskItem } from "../../lib/todo";
 import { t as tr } from "../../lib/i18n";
 import { mailTaskTarget } from "../../../src/notes/mailTasks";
 import { baseName } from "../../lib/notes";
@@ -65,7 +65,7 @@ export function TaskRow({ t, today, onOpen, showPath = true, selected, onSelect,
       onDragStart={readOnly?undefined:(e) => { e.dataTransfer.setData(TASK_MIME, JSON.stringify({ noteId: t.noteId, line: t.line, text: plainTask(t.text) })); e.dataTransfer.setData("text/plain", plainTask(t.text)); e.dataTransfer.effectAllowed = "copy"; }}
       onMouseDown={() => onSelect?.()}
       onContextMenu={readOnly?undefined:(e) => menu.open(e, items(e.currentTarget))}>
-      <input type="checkbox" className="cm-task" aria-label={plainTask(t.text)} checked={t.done} disabled={readOnly} onChange={() => { setErr(null); void toggleTask(t, toast).catch(fail); }} />
+      <label className="todo-check"><input type="checkbox" className="cm-task" aria-label={plainTask(t.text)} checked={t.done} disabled={readOnly} onChange={() => { setErr(null); void toggleTask(t, toast).catch(fail); }} /></label>
       <div className="todo-main" onClick={() => onOpen?.(t)} role={onOpen ? "button" : undefined}>
         <span className="todo-text">{t.priority && <span className="todo-prio">{PRIORITY_SIGN[t.priority]}</span>}<TaskText text={suffix ? t.text.slice(0, suffix.index).trimEnd() : t.text} />{suffix && <span className="mail-detail-label"> {suffix[1]}</span>}</span>
         <span className="todo-meta">
@@ -78,7 +78,7 @@ export function TaskRow({ t, today, onOpen, showPath = true, selected, onSelect,
           )}
           {Number.isFinite(deadline)&&<span className="todo-date" title={details(t.raw).deadline}>{deadlineText(deadline,details(t.raw).deadline.split("|")[1])}</span>}
           {t.scheduled && <span className="todo-date sub">⏳ {relDate(t.scheduled, today)}</span>}
-          {t.recurrence && <span className="todo-date sub"><Repeat size={11} /> {t.recurrence}</span>}
+          {t.recurrence && <span className="todo-date sub"><Repeat size={11} /> {recurrenceLabel(t.recurrence)}</span>}
           {showPath && <span className="todo-path">{baseName(t.path)}</span>}
         </span>
         {err && <span className="todo-err">{err}</span>}
@@ -177,20 +177,21 @@ export function TodoPanel({ onOpen, mail = false, onSelection }: {
       <button className="todo-group-head" onClick={() => toggleGroup(k)}>
         {closed.has(k) ? <ChevronRight size={13} /> : <ChevronDown size={13} />}<span>{label}</span><small>{list.length}</small>
       </button>
-      {!closed.has(k) && list.map((t) => <TaskRow key={taskKey(t)} t={t} today={today} onOpen={onOpen} selected={current === t} onSelect={() => keys.setSel(taskKey(t))} />)}
+      {!closed.has(k) && <div className="todo-card">{list.map((t) => <TaskRow key={taskKey(t)} t={t} today={today} onOpen={onOpen} selected={current === t} onSelect={() => keys.setSel(taskKey(t))} />)}</div>}
     </div>
   );
   return (
     <div className="todo-panel" tabIndex={0} onKeyDown={keys.onKeyDown} aria-label={mail ? tr("邮件") : tr("待办")}>
       {!mail&&<div style={{display:"flex",gap:8,padding:8,flexWrap:"wrap"}}>
-        <select className="select" style={{width:"auto"}} aria-label="GTD" value={filter} onChange={e=>setFilter(e.target.value)}>
+        {/* 选完就让下拉框失去焦点：WebKit（App 里的内置网页）里已经聚焦的下拉框再点不弹出选项，要先点别处 */}
+        <select className="select sm" style={{width:"auto"}} aria-label="GTD" value={filter} onChange={e=>{setFilter(e.target.value);e.currentTarget.blur();}}>
           <option value="">{tr("全部待办")}</option>
           {stages.map(k=><option key={k} value={k}>{tr(labels[k])}</option>)}
         </select>
-        <button className="btn sm" onClick={()=>setCapture(true)}>+ {tr("收件箱")}</button>
+        <button className="btn sm" title={tr("按 GTD 记一条待办：选好阶段，写进收件箱笔记")} onClick={()=>setCapture(true)}>+ {tr("记到收件箱")}</button>
         {filter==="next"&&<>
-          {(["context","energy","minutes"] as const).map(k=><input key={k} className="input" style={{width:110}} type={k==="minutes"?"number":"text"} min={1} placeholder={tr(k==="minutes"?"剩余分钟数":k==="context"?"情境":"精力")} value={limits[k]} onChange={e=>limit({...limits,[k]:e.target.value})}/>)}
-          <select className="select" style={{width:"auto"}} value={limits.priority} onChange={e=>limit({...limits,priority:e.target.value})}>
+          {(["context","energy","minutes"] as const).map(k=><input key={k} className="input sm" style={{width:110}} type={k==="minutes"?"number":"text"} min={1} placeholder={tr(k==="minutes"?"剩余分钟数":k==="context"?"情境":"精力")} value={limits[k]} onChange={e=>limit({...limits,[k]:e.target.value})}/>)}
+          <select className="select sm" style={{width:"auto"}} value={limits.priority} onChange={e=>{limit({...limits,priority:e.target.value});e.currentTarget.blur();}}>
             <option value="">{tr("优先级")}</option>
             {Object.entries(PRIORITY_SIGN).map(([k,v])=><option key={k} value={k}>{v}</option>)}
           </select>

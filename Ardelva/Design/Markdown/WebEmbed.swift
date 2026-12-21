@@ -49,6 +49,30 @@ final class EmbedSchemeHandler: NSObject, WKURLSchemeHandler {
     /// 笔记里的本机文件（路径是 /file/ 后面的部分，已解码）
     @MainActor var fileResolver: ((String) -> URL?)?
 
+    /// 编辑器和整屏网页共用：笔记库里的路径；文档那一屏用服务器上的 id（摘要、读书笔记按它存），也换成本机路径
+    @MainActor static func resolver(_ notes: NotesStore) -> (String) -> URL? {
+        { [weak notes] p in
+            guard let notes else { return nil }
+            if let path = notes.path(forServerId: p) { return notes.url(path) }
+            guard let p = NotePaths.normalize(p) else { return nil }
+            return notes.url(p)
+        }
+    }
+
+    /// Range: bytes=a-b（文档预览分段读大文件，pdf.js 要求回 206）
+    static func byteRange(_ header: String?, size: Int) -> Range<Int>? {
+        guard let header, header.hasPrefix("bytes="), !header.contains(","), size > 0 else { return nil }
+        let parts = header.dropFirst("bytes=".count).split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
+        guard parts.count == 2 else { return nil }
+        if parts[0].isEmpty {
+            guard let n = Int(parts[1]), n > 0 else { return nil }
+            return max(0, size - n)..<size
+        }
+        guard let a = Int(parts[0]), a < size else { return nil }
+        let b = parts[1].isEmpty ? size - 1 : min(Int(parts[1]) ?? -1, size - 1)
+        return b >= a ? a..<(b + 1) : nil
+    }
+
     /// 内置页面（阅读、编辑器）：只运行 App 自带的脚本，模型输出、笔记内容里混进来的脚本一律不执行（页面能调原生桥）
     private static let pageCSP = "script-src 'self' ardelva-embed: 'unsafe-eval' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'none'"
     /// 笔记里的附件原文件（SVG、HTML 等）：和内置页面同源，直接打开时不许运行脚本
@@ -84,6 +108,15 @@ final class EmbedSchemeHandler: NSObject, WKURLSchemeHandler {
             return
         }
         headers["Content-Type"] = Self.mime(file.pathExtension)
+        if path == "/api/notes/raw", let range = Self.byteRange(task.request.value(forHTTPHeaderField: "Range"), size: data.count) {
+            headers["Accept-Ranges"] = "bytes"
+            headers["Content-Range"] = "bytes \(range.lowerBound)-\(range.upperBound - 1)/\(data.count)"
+            headers["Content-Length"] = String(range.count)
+            task.didReceive(HTTPURLResponse(url: url, statusCode: 206, httpVersion: "HTTP/1.1", headerFields: headers)!)
+            task.didReceive(data.subdata(in: range))
+            task.didFinish()
+            return
+        }
         headers["Content-Length"] = String(data.count)
         task.didReceive(HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: headers)!)
         task.didReceive(data)
@@ -110,6 +143,8 @@ final class EmbedSchemeHandler: NSObject, WKURLSchemeHandler {
         case "woff2": return "font/woff2"
         case "wasm": return "application/wasm"
         case "pdf": return "application/pdf"
+        case "pptx": return "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+        case "ppt": return "application/vnd.ms-powerpoint"
         default: return "application/octet-stream"
         }
     }

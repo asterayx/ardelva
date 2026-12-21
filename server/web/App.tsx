@@ -1,4 +1,5 @@
 import {listenForAlerts} from "./lib/planAlerts";
+import { useOriginMismatch } from "./ui/OriginNotice";
 import {toast as showPlanReminder} from "./ui/common";
 import { isAdmin } from "../src/org/model";
 import { SharedReader } from "./ui/LinkSharing";
@@ -359,6 +360,7 @@ function Shell({ onLogout, demoOrg, userEmail }: { onLogout: () => void | Promis
       {tree && <div className="scrim mobile-only" onClick={() => useSidebar.getState().setTree(false)} />}
       <MobileMenu open={open} />
       <main className="main">
+        <ConnectionNotice />
         {open && <div className="page-scrim mobile-only" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={() => { start.current = null; setDrag(0); }}
           role="button" aria-label={t("关闭主菜单")} />}
         <Switch>
@@ -395,4 +397,19 @@ function Shell({ onLogout, demoOrg, userEmail }: { onLogout: () => void | Promis
     </div>
     </LibraryDirectory>
   );
+}
+
+/// 手机上侧栏收起，看不到底部的连接状态。连不上超过 5 秒就在页面上提示（桌面侧栏里本来就有），
+/// 切到后台再回来时短暂的重连不提示。
+function ConnectionNotice() {
+  const online = useStore((s) => s.connection === "online");
+  // 地址不一致时永远连不上，顶部已经说明了原因，这里不再重复「正在重试」
+  const mismatch = useOriginMismatch();
+  const [shown, setShown] = useState(false);
+  useEffect(() => {
+    if (online) { setShown(false); return; }
+    const timer = window.setTimeout(() => setShown(true), 5000);
+    return () => window.clearTimeout(timer);
+  }, [online]);
+  return shown && !mismatch ? <div className="conn-notice mobile-only" role="status"><i />{t("连接已断开，正在重试")}</div> : null;
 }

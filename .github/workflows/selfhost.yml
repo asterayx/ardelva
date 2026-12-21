@@ -1,4 +1,4 @@
-# 私有化部署测试：同一份构建产物用 selfhost/server.mjs 在本机运行（runner 自带 Docker，沙盒是真的容器）。
+# 私有化部署测试：同一份构建产物打进私有化部署镜像（selfhost/Dockerfile）运行（runner 自带 Docker，沙盒是真的容器）。
 # 为了节省每次推送的时间，不自动运行；改动了运行环境相关的代码、或者准备给客户部署前，在 Actions 页面手动运行。
 name: selfhost
 
@@ -27,7 +27,13 @@ jobs:
         run: npx wrangler deploy --dry-run --config dist/ardelva_agent/wrangler.json --outdir "$RUNNER_TEMP/dry-run"
       - run: npm run selfhost:prepare
       - run: npm run test:deployment
-      - name: 私有化部署端到端测试（本机 workerd + 本地存储 + Docker 沙盒）
+      - name: 构建私有化部署镜像
+        run: npm run selfhost:image
+      - name: 私有化部署端到端测试（镜像 + 本地存储 + Docker 沙盒）
         run: npm run test:selfhost
-      - name: 安装脚本语法检查
-        run: bash -n selfhost/install.sh && bash -n selfhost/backup.sh && bash -n selfhost/restore.sh
+      - name: 不挂沙盒，在 wrangler / miniflare 两种运行方式之间切换重启
+        run: SANDBOX=off npm run test:selfhost
+      - name: compose 文件和脚本语法检查
+        run: |
+          (cd selfhost && cp compose.env.example .env && docker compose --profile tunnel config -q && rm .env)
+          bash -n selfhost/install.sh && bash -n selfhost/backup.sh && bash -n selfhost/restore.sh && sh -n selfhost/docker-entrypoint.sh

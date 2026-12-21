@@ -1,5 +1,5 @@
 // 导入现有文档到知识库：Markdown、Word（docx）、Excel / CSV、附件或 zip（Obsidian / Notion / Typora 的导出、一个文件夹打的包）。
-// - Markdown 原样存成笔记；文件里指向包内其他文件的相对链接（![](images/a.png)、[页面](sub/page.md)）改成双链，导入后照样能打开
+// - Markdown、纯文本（txt）原样存成笔记；文件里指向包内其他文件的相对链接（![](images/a.png)、[页面](sub/page.md)）改成双链，导入后照样能打开
 // - docx 转成 Markdown（标题、列表、表格、粗体斜体、链接），图片存进「附件」文件夹并放回原来的位置
 // - zip 保留目录结构；其他文件（图片、PDF 等）原样存成文件。包里只有一个顶层文件夹时就用它，否则用 zip 的文件名建一个
 // - 和已有的同名时加编号，不覆盖已有内容
@@ -165,8 +165,10 @@ export async function importDocuments(name: string, data: Uint8Array, folder: st
     }
     const segs = (wrap ? [wrap, ...e.path.split("/")] : e.path.split("/")).filter(Boolean).map(cleanSegment);
     const leafExt = extOf(segs[segs.length - 1]);
-    const kind = leafExt === "md" || leafExt === "markdown" ? "md" : leafExt === "docx" ? "docx" : /^(xlsx|csv|tsv)$/.test(leafExt) ? "table" : "file";
-    if (kind !== "file") segs[segs.length - 1] = segs[segs.length - 1].replace(/\.(md|markdown|docx|xlsx|csv|tsv)$/i, "") + ".md";
+    // 纯文本（txt）和 Markdown 一样存成笔记、原文不动；超过单篇笔记上限的原样存成文件
+    const text = leafExt === "txt" && e.size <= MAX_NOTE_BYTES;
+    const kind = leafExt === "md" || leafExt === "markdown" || text ? "md" : leafExt === "docx" ? "docx" : /^(xlsx|csv|tsv)$/.test(leafExt) ? "table" : "file";
+    if (kind !== "file") segs[segs.length - 1] = segs[segs.length - 1].replace(/\.(md|markdown|txt|docx|xlsx|csv|tsv)$/i, "") + ".md";
     // 顶层文件夹已经存在：整个导入换一个名字（「资料 2」），不和已有的混在一起
     if (segs.length > 1) {
       const top = segs[0];
@@ -243,7 +245,9 @@ export async function importDocuments(name: string, data: Uint8Array, folder: st
     }
     let content: string;
     try {
-      content = p.kind === "md" ? relinkMarkdown(decodeText(bytes), p.src.path.normalize("NFC"), map) : await docxToNote(bytes, p.to, deps);
+      content = p.kind !== "md" ? await docxToNote(bytes, p.to, deps)
+        : extOf(p.src.path) === "txt" ? decodeText(bytes)
+        : relinkMarkdown(decodeText(bytes), p.src.path.normalize("NFC"), map);
     } catch (err) { skipped.push({ name: p.src.path, reason: msg(err) }); continue; }
     if (new TextEncoder().encode(content).byteLength > MAX_NOTE_BYTES) { skipped.push({ name: p.src.path, reason: "超过 1 MB" }); continue; }
     try { await deps.saveNote(p.to, content); notes.push(p.to); } catch (err) { skipped.push({ name: p.src.path, reason: msg(err) }); }

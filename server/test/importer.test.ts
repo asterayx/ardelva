@@ -181,3 +181,17 @@ test("Windows ZIP 路径可读取，越界路径跳过，未知附件可单独�
   assert.equal([...v.notes.values()][0], "正文");
   assert.deepEqual((await importDocuments("设计.bin", enc("data"), "", v.deps)).files, ["设计.bin"]);
 });
+
+test("纯文本（txt）和 Markdown 一样存成笔记，原文不动；超过 1 MB 的原样存成文件", async () => {
+  const v = vault(["会议记录.md"]);
+  const r = await importDocuments("会议记录.txt", enc("第一行\r\n见 [资料](a.md) *不是强调*"), "", v.deps);
+  assert.deepEqual(r.notes, ["会议记录 2.md"]);
+  assert.equal(r.root, "会议记录 2.md");
+  assert.equal(v.notes.get("会议记录 2.md"), "第一行\n见 [资料](a.md) *不是强调*");
+  const big = await importDocuments("日志.txt", enc("x".repeat(1024 * 1024 + 1)), "", v.deps);
+  assert.deepEqual(big.files, ["日志.txt"]);
+  assert.deepEqual(big.notes, []);
+  const z = await importDocuments("包.zip", zip({ "资料/说明.md": "看 [清单](清单.txt)", "资料/清单.txt": "一\n二" }), "", v.deps);
+  assert.deepEqual(z.notes.sort(), ["资料/清单.md", "资料/说明.md"]);
+  assert.equal(v.notes.get("资料/说明.md"), "看 [[资料/清单]]");
+});

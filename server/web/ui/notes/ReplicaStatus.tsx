@@ -7,6 +7,7 @@ import { lang } from "../../lib/i18n";
 
 export default function ReplicaStatus({ indicator = false }: { indicator?: boolean }) {
   const loaded=useNotes(s=>s.loaded);
+  const loadError=useNotes(s=>s.error);
   const {phase, stage, received, error, conflicts, last, pendingItems, recovery, copy}=useReplica();
   const [manage,setManage]=useState(false);
   const waiting=!indicator && phase==="syncing" && (stage==="lock" || stage==="writer");
@@ -52,6 +53,17 @@ export default function ReplicaStatus({ indicator = false }: { indicator?: boole
   if (waiting && slowLock) return <div className="hint" role="status" data-stage={stage}>
     {en ? "Syncing in the background…" : "正在后台同步…"}
   </div>;
+  // 第一次同步失败：目录还没有内容，不能只留「正在加载」。说明原因，告诉用户会自动重试
+  // 首页已经显示了读取错误和重试时不重复
+  if (!loaded && !loadError && phase==="failed") {
+    const offline = typeof navigator !== "undefined" && navigator.onLine === false;
+    return <div className="hint replica-failed" role="alert">
+      <div>{offline ? (en ? "You're offline. The library will sync when you reconnect." : "当前处于离线状态，联网后会自动同步个人库。")
+        : (en ? "Couldn't sync your library. Retrying automatically." : "个人库同步失败，正在自动重试。")}</div>
+      {!offline && error && <div className="replica-error">{error}</div>}
+      <button type="button" className="btn ghost sm" onClick={run}>{en ? "Retry now" : "立即重试"}</button>
+    </div>;
+  }
   if (!loaded && phase==="syncing") {
     const status = {
       lock: en ? "Preparing to sync" : "正在准备同步",

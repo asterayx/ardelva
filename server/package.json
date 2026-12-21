@@ -27,6 +27,7 @@
     "test:deployment": "node --test test/deployment-check.mjs test/domains.mjs",
     "selfhost:prepare": "node selfhost/prepare.mjs",
     "selfhost:start": "node selfhost/server.mjs",
+    "selfhost:image": "docker build -f selfhost/Dockerfile -t ardelva-server .",
     "test:upgrade": "node test/upgrade.mjs",
     "test:selfhost": "node test/selfhost-e2e.mjs",
     "embed:build": "vite build -c vite.embed.config.ts",
@@ -45,7 +46,7 @@
     "test:org-web": "node test/org-web-e2e.mjs",
     "test:app-settings": "node test/app-settings-e2e.mjs",
     "test:folder-ui": "node test/folder-ui-e2e.mjs && node test/local-folder.mjs && node test/local-folder.mjs --sync",
-    "test:embed": "node test/embed-e2e.mjs && node test/screens-e2e.mjs",
+    "test:embed": "node test/embed-e2e.mjs && node --import tsx test/screens-e2e.mjs",
     "core:build": "vite build -c vite.core.config.ts",
     "test:session": "node test/web-session.mjs",
     "test:web": "node test/web-matrix.mjs && node test/preview-png.mjs && node test/notes-ui.mjs",
@@ -53,6 +54,7 @@
     "test:meeting-web": "node test/web-meeting.mjs",
     "test:concurrency-web": "node test/web-concurrency.mjs",
     "test:perf-web": "node test/web-performance.mjs",
+    "test:perf-scale": "node test/perf-scale.mjs",
     "test:workflows-web": "node test/web-workflows.mjs"
   },
   "devDependencies": {
@@ -104,6 +106,7 @@
     "react-dom": "^19.3.1",
     "react-markdown": "^10.1.0",
     "rehype-katex": "^7.0.1",
+    "remark-cjk-friendly": "^2.3.5",
     "remark-gfm": "^4.0.1",
     "remark-math": "^6.0.0",
     "shiki": "^4.6.0",

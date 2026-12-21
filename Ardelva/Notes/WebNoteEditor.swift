@@ -61,10 +61,7 @@ struct WebNoteEditor: UIViewRepresentable {
 
     func makeUIView(context: Context) -> WKWebView {
         let c = context.coordinator
-        EmbedSchemeHandler.shared.fileResolver = { [notes] p in
-            guard let p = NotePaths.normalize(p) else { return nil }
-            return notes.url(p)
-        }
+        EmbedSchemeHandler.shared.fileResolver = EmbedSchemeHandler.resolver(notes)
         c.page.onMessage = { [weak c] type, body in c?.handle(type, body) }
         #if targetEnvironment(macCatalyst)
         // Mac 没有屏幕键盘，键盘上方那一排出不来：编辑栏（含听写）由网页画在顶上
@@ -249,6 +246,7 @@ struct WebNoteEditor: UIViewRepresentable {
         // MARK: 网页发来的消息
 
         func hideUntilLoaded() {
+            PerfMarks.mark("note.load")
             let web = page.webView
             web.alpha = 0
             let n = (shownToken &+ 1)
@@ -264,12 +262,14 @@ struct WebNoteEditor: UIViewRepresentable {
             shownToken &+= 1
             let web = page.webView
             guard web.alpha < 1 else { return }
+            PerfMarks.mark("note.shown")
             UIView.animate(withDuration: 0.12) { web.alpha = 1 }
         }
 
         func handle(_ type: String, _ body: [String: Any]) {
             switch type {
             case "loaded":
+                PerfMarks.mark("note.loaded")
                 reveal()
                 loadTools()
             case "pickImage":

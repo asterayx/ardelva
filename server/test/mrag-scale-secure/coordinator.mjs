@@ -15,7 +15,8 @@ const unit=k=>{const v=new Float32Array(1024);v[k]=1;return v};
 const originalFetch=globalThis.fetch;
 const results=[];
 
-async function trial(mode) {
+// via: "retrieve" 是企业问答，"member" 是私人对话里助理的企业检索（/internal/member-search）
+async function trial(mode, via="retrieve") {
   const store=storage(),db=store.sql,exec=db.exec;
   const replicas=new Map(),pending=[],failures=[],arrival=[];
   const second=Promise.withResolvers();
@@ -116,7 +117,10 @@ async function trial(mode) {
     } catch(e){ failures.push(e);throw e; }
   };
   try {
-    const res=await org.fetch(new Request("https://do/api/o/"+owner+"/spaces/main/retrieve",{
+    const res=await org.fetch(via==="member"
+      ? new Request("https://do/internal/member-search",{method:"POST",headers:{"content-type":"application/json"},
+          body:JSON.stringify({userId:"reader",text:"采购条件",model:{org:null,restricted:false}})})
+      : new Request("https://do/api/o/"+owner+"/spaces/main/retrieve",{
       method:"POST",headers:{"x-user-id":"reader","x-space-ai":"1","content-type":"application/json"},
       body:JSON.stringify({scope:"all",text:"采购条件",configRev:22})
     }));
@@ -131,12 +135,12 @@ async function trial(mode) {
       assert.equal(data.partial,mode!=="ordered-backwards");
       if(!data.partial)assert.equal(data.sources[0].id,"decision");
     }else{
-      assert.equal(res.status,mode==="rotation"?403:409,mode+" "+JSON.stringify(data));
+      assert.equal(res.status,mode==="rotation"?403:409,via+" "+mode+" "+JSON.stringify(data));
       assert.equal(reranks,0);
       assert.doesNotMatch(JSON.stringify(data),/BODY_|TITLE_/);
       assert.equal(exec("SELECT count(*) n FROM audit").one().n,0);
     }
-    results.push({mode,status:res.status,embeddings,reranks,partial:data.partial});
+    results.push({via,mode,status:res.status,embeddings,reranks,partial:data.partial});
   } finally {
     await Promise.all(pending);store.close();
   }
@@ -145,5 +149,9 @@ try {
   for(const mode of ["ordered-backwards","missing","shadow","request","subject","generation","model",
     "owner","room","misplaced","unauthorized","duplicate","access","withdraw","delete","edit","expire","membership","rotation"])
     await trial(mode);
+  // rotation 只换组织配置版本，不影响私人助理的检索范围
+  for(const mode of ["ordered-backwards","missing","shadow","request","subject","generation","model",
+    "owner","room","misplaced","unauthorized","duplicate","access","withdraw","delete","edit","expire","membership"])
+    await trial(mode,"member");
   console.log(JSON.stringify({runtime:process.version,synthetic:true,cases:results.length,results},null,2));
 }finally{globalThis.fetch=originalFetch}

@@ -1,21 +1,36 @@
 import Foundation
 
 /// 字幕只旁听 TrackWriter 的 16 kHz 音频。录音落盘、上传和正式转写不等待网页或网络。
+/// 识别和灵感听写是同一份网页代码（web/lib/meetingCaptions.ts → dictationSession.ts）：有实时识别用它，没有就整段识别出灰字。
 @MainActor
 final class MeetingCaptions {
     private var page: SpeechPage?
-    private let onText: @MainActor (String) -> Void
+    /// 定稿的黑字、还在说的灰字
+    private let onText: @MainActor (_ text: String, _ live: String) -> Void
+    private let onError: @MainActor (String) -> Void
+    private var text = ""
+    private var live = ""
     private nonisolated let buffer = CaptionBuffer()
 
-    init(onText: @escaping @MainActor (String) -> Void) { self.onText = onText }
+    init(onText: @escaping @MainActor (_ text: String, _ live: String) -> Void, onError: @escaping @MainActor (String) -> Void = { _ in }) {
+        self.onText = onText
+        self.onError = onError
+    }
 
     func start() {
         let page = SpeechPage(.captions)
         self.page = page
         page.onEvent = { [weak self] type, text in
             if type == "ready" { self?.drain() }
-            if type == "caption" { self?.onText(text) }
-            if type == "error" { self?.stop() }
+            guard let self else { return }
+            switch type {
+            case "caption": self.text = text; self.onText(self.text, self.live)
+            case "captionLive": self.live = text; self.onText(self.text, self.live)
+            // 识别出错（同一个错一次只报一次），字幕接着试
+            case "captionError": self.onError(text)
+            case "error": self.stop(); self.onText("", ""); self.onError(text)
+            default: break
+            }
         }
     }
 

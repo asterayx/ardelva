@@ -190,6 +190,13 @@ targets:
             LSHandlerRank: Default
             LSItemContentTypes:
               - net.daringfireball.markdown
+          # 别的文件（PDF、图片、压缩包…）也能用 Ardelva 打开（打开方式、分享到 Ardelva、拖到程序坞的图标上）：
+          # 原样存进知识库的「附件」后打开，见 ExternalNotes.openFiles。Alternate：只出现在「打开方式」里，不抢别的 App 的默认
+          - CFBundleTypeName: Document
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - public.data
         UTImportedTypeDeclarations:
           - UTTypeIdentifier: net.daringfireball.markdown
             UTTypeDescription: Markdown
@@ -300,6 +307,7 @@ targets:
       - Extensions/Widgets
       - path: Ardelva/Shared/WidgetSnapshot.swift
       - path: Ardelva/Shared/AppGroup.swift
+      - path: Ardelva/Shared/StatusColor.swift
     entitlements:
       path: Extensions/Widgets/WidgetsExtension.entitlements
       properties:
@@ -327,6 +335,7 @@ targets:
     sources:
       - Mac
       - path: Ardelva/Shared/CloudAccount.swift
+      - path: Ardelva/Shared/StatusColor.swift
       # 会议录音在停顿处切段（和 App、网页同一套规则）
       - path: Ardelva/Notes/SpeechCutter.swift
     entitlements:

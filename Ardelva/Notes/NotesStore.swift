@@ -118,6 +118,10 @@ final class NotesStore {
     }
     /// 要打开的笔记（存为笔记后点「打开」）
     var openPath: String?
+    /// 用链接打开的附件（不是笔记、不是 PDF/PPT）：它所在文件夹的页面出现后用系统预览打开（NotesFolderView）
+    var previewRequest: String?
+    /// 用链接打开了别的：开着的附件预览都关掉，不挡住新打开的
+    var closePreviews = 0
     /// 设置后知识库回到最外层（iPad 侧栏点「知识库」）
     var showRoot = false
     /// 正在显示的笔记（详情页出现时设置），iPad 侧栏用来高亮文件树里的这一篇
@@ -131,6 +135,8 @@ final class NotesStore {
     private var pendingCount: Int { pendingChanges.count }
     private(set) var syncFailure: String?
     var syncError: String?
+    /// 不是出错、只是告诉用户一声（例如换了账号，上一个账号的笔记挪到了哪里）；folder：点一下在「文件」/访达里打开
+    var syncInfo: (text: String, folder: URL?)?
     /// 上次同步冲突时另存的副本（提示可以点开它，对照后合并、删除）
     var syncConflictPath: String?
     /// 本机一下子少了很多文件（文件夹被清空、被别的 App 移走等）：先不在服务器上删除，等用户确认
@@ -608,6 +614,8 @@ final class NotesStore {
 
     /// 新建笔记后光标放到哪里（按路径，打开时取走）
     @ObservationIgnored var pendingCursor: [String: Int] = [:]
+    /// 点「灵感」新建的笔记：第一次离开时还是空的就删掉，不留一堆只有时间的空笔记（和网页一样）
+    @ObservationIgnored var discardIfEmpty: Set<String> = []
     /// 这几篇打开时是阅读状态：刚从外面导入的文件，和这次打开 App 期间切到阅读的（页面重建后接着是阅读，见 NoteDetailView）
     @ObservationIgnored var pendingReading: Set<String> = []
     /// 打开后滚到哪里（UTF-16 偏移；从待办列表打开时用）
@@ -854,7 +862,15 @@ final class NotesStore {
         let folder = lang.localName(.inspiration, exists: exists)
         let path = try create(in: folder, title: NoteLang.inspirationTitle())
         pendingCursor[path] = 0
+        discardIfEmpty.insert(path)
         return path
+    }
+
+    /// 离开一篇笔记时调用：是刚点「灵感」建的、而且还是空的，就删掉
+    func leave(_ path: String) {
+        guard discardIfEmpty.remove(path) != nil, exists(path),
+              read(path).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        try? delete(path)
     }
 
     /// 在 folder 下新建笔记，名字重复时加 2、3…，返回路径
@@ -876,6 +892,17 @@ final class NotesStore {
         let data = try Data(contentsOf: url)
         guard let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .utf16) else { throw CocoaError(.fileReadInapplicableStringEncoding) }
         return try importMarkdown(title: url.deletingPathExtension().lastPathComponent, text: text)
+    }
+
+    /// 外面来的别的文件（用 Ardelva 打开、分享过来的 PDF、图片、压缩包…）：原样存进个人库的「附件」，返回路径。
+    /// 同名同内容的已经有了就直接用那一个（同一个文件又打开一次不多存一份）
+    func importAttachmentFile(_ url: URL, name: String? = nil) throws -> String {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        guard size <= NotePaths.maxAttachmentBytes else { throw NotesError.fileTooBig }
+        let saved = try saveAttachment(Data(contentsOf: url), preferredName: name ?? url.lastPathComponent)
+        return NotePaths.join(folder(.attachments), saved)
     }
 
     /// 外面来的一篇 Markdown（用 Ardelva 打开的文件、分享过来的文件）存进个人库的根目录，返回笔记路径。
@@ -1189,6 +1216,7 @@ final class NotesStore {
                 excerptPending.removeAll()
                 pendingJump.removeAll()
                 pendingCursor.removeAll()
+                discardIfEmpty.removeAll()
                 pendingOffset.removeAll()
                 serverRecent = []
                 recentVersion += 1
@@ -1373,7 +1401,11 @@ final class NotesStore {
             n += 1
         }
         if try NoteSync.prepareFolder(root, backup: dest) {
-            syncError = String(localized: "换了账号：上一个账号的笔记已移到「文件」App 里的「\(dest.lastPathComponent)」")
+            #if targetEnvironment(macCatalyst)
+            syncInfo = (String(localized: "换了账号：上一个账号的笔记已移到「\(dest.lastPathComponent)」文件夹，点这里在访达中打开"), dest)
+            #else
+            syncInfo = (String(localized: "换了账号：上一个账号的笔记已移到「文件」App 里的「\(dest.lastPathComponent)」"), nil)
+            #endif
         }
         reload()
     }
@@ -1441,9 +1473,11 @@ enum NotesError: LocalizedError {
     case exists(String)
     case taskMoved
     case tooBig
+    case fileTooBig
     var errorDescription: String? {
         switch self {
         case .tooBig: return String(localized: "笔记超过 1 MB，请拆成几篇")
+        case .fileTooBig: return String(localized: "文件超过 50 MB，不能存进知识库")
         case .taskMoved: return String(localized: "这条待办在别处被改过了，刷新后再试")
         case .badPath: return String(localized: "名字不合法：不能以 . 开头，不能包含 / \\ : * ? \" < > | 等字符")
         case .exists(let p): return String(localized: "「\(NotePaths.fileName(p))」已经存在")

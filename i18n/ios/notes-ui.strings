@@ -118,7 +118,8 @@
 "录音保留" = "Keep recordings";
 "聊天语音输入时显示实时灰字" = "Show live text during chat dictation";
 "会议录音时显示实时字幕" = "Show live captions while recording meetings";
-"实时字幕用实时语音识别边录边显示最近说的话，只是方便看，转写稿照旧以逐段识别为准；会多占用识别服务。" = "Live captions use real-time speech recognition to show what was just said. They are only for reading along: the transcript still comes from segment-by-segment recognition. Uses more of your speech service.";
+"整理笔记时在纪要里标出转写稿的时间和链接" = "Mark transcript times and links when tidying up notes";
+"实时字幕边录边显示说的话（还在说的是灰字），只是方便看，转写稿照旧以逐段识别为准；会多占用识别服务。每个会议可以在录音条上单独打开或关闭。" = "Live captions show what is being said as you record (words still being spoken are gray). They are only for reading along: the transcript still comes from segment-by-segment recognition. Uses more of your speech service. You can turn them on or off for each meeting in the recording bar.";
 "转写完就删" = "Delete after transcription";
 "7 天" = "7 days";
 "30 天" = "30 days";
@@ -302,6 +303,7 @@
 "也从服务器删除" = "Delete from server too";
 "笔记（上一个账号 %@）" = "Notes (previous account %@)";
 "换了账号：上一个账号的笔记已移到「文件」App 里的「%@」" = "You switched accounts. The previous account's notes were moved to \"%@\" in the Files app";
+"换了账号：上一个账号的笔记已移到「%@」文件夹，点这里在访达中打开" = "You switched accounts. The previous account's notes were moved to the \"%@\" folder. Click here to open it in Finder";
 "换了账号，但没能把上一个账号的笔记移开：%@" = "You switched accounts, but the previous account's notes couldn't be moved: %@";
 
 // 知识库：文档、表格、模板、技能
@@ -348,6 +350,13 @@
 "听写被打断了" = "Dictation was interrupted";
 "听写要用云端的语音识别，连接云端后才能使用" = "Dictation uses speech recognition on the cloud server. Connect to the cloud to use it.";
 "实时字幕：%@" = "Live captions: %@";
+"打开实时字幕" = "Turn on live captions";
+"正在写纪要（%lld 字）" = "Writing the notes (%lld characters)";
+"模型在思考（已想 %lld 字）" = "The model is thinking (%lld characters so far)";
+"已读取转写稿（%lld 字），等模型回应…" = "Read the transcript (%lld characters), waiting for the model…";
+"没有转写稿，按笔记整理，等模型回应…" = "No transcript, tidying your notes. Waiting for the model…";
+"关闭实时字幕" = "Turn off live captions";
+"重新转写" = "Transcribe again";
 "在新窗口中打开" = "Open in New Window";
 "无法打开此文档" = "Unable to open this document";
 "知识库首页" = "Library home";
@@ -441,5 +450,20 @@
 "请在弹出的窗口里登录，登录完成后这个窗口会自动关闭。" = "Sign in in the window that opens. This window closes automatically when you're done.";
 "把 ${text} 翻译成 ${target}" = "Translate ${text} into ${target}";
 "笔记超过 1 MB，请拆成几篇" = "The note is over 1 MB. Split it into several notes";
+"文件超过 50 MB，不能存进知识库" = "The file is over 50 MB and can't be saved to the library";
+"不能导入文件夹" = "Folders can't be imported";
 
 "无法读取组织品牌" = "Could not load organization branding";
+
+// 待办的重复规则（NoteTodoViews.swift，和网页 server/web/i18n/en/plan.ts 一致）
+"每周" = "Every week";
+"每 %lld 周" = "Every %lld weeks";
+"每周%@" = "Every %@";
+"每 %lld 周的周%@" = "Every %lld weeks on %@";
+"每 %lld 个月" = "Every %lld months";
+"每月最后一天" = "Monthly on the last day";
+"每 %lld 个月的最后一天" = "Every %lld months on the last day";
+"每 %lld 个月的 %lld 日" = "Day %2$lld of every %1$lld months";
+"每年" = "Yearly";
+"每 %lld 年" = "Every %lld years";
+"%@（从完成日算）" = "%@ (counted from completion)";

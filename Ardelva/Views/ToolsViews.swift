@@ -6,7 +6,7 @@ struct ToolsView: View {
     @State private var editingMCP: MCPServer?
 
     var body: some View {
-        List {
+        List { Group {
             Section {
                 NavigationLink { ScheduledTasksView() } label: {
                     Label("定时任务", systemImage: "alarm")
@@ -85,7 +85,8 @@ struct ToolsView: View {
             } footer: {
                 Text("把任何第三方 HTTP API 包装成工具，模型会按需调用。示例已预填一个天气查询。").appFont(.footnote)
             }
-        }
+        }.listRowBackground(Theme.surface)
+        }.canvasBackground()
         .navigationTitle("工具")
         .sheet(item: $editing) { t in
             NavigationStack { CustomToolEditView(original: t) }
@@ -109,7 +110,7 @@ struct CustomToolEditView: View {
     }
 
     var body: some View {
-        Form {
+        Form { Group {
             Section {
                 TextField("工具名（英文、数字、下划线）", text: $draft.name)
                     .textInputAutocapitalization(.never)
@@ -121,7 +122,7 @@ struct CustomToolEditView: View {
             } header: {
                 Text("基本").appFont(.footnote)
             } footer: {
-                if let error { Text(error).foregroundStyle(.red) }
+                if let error { Text(error).foregroundStyle(Theme.danger) }
             }
 
             Section {
@@ -183,7 +184,8 @@ struct CustomToolEditView: View {
             } header: {
                 Text("参数").appFont(.footnote)
             }
-        }
+        }.listRowBackground(Theme.surface)
+        }.canvasBackground()
         .navigationTitle(draft.name.isEmpty ? String(localized: "API 工具") : draft.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -220,7 +222,7 @@ struct MCPServerEditView: View {
     }
 
     var body: some View {
-        Form {
+        Form { Group {
             if draft.isDefaultSearch {
                 // 预置的免费搜索：名称和地址固定，只能填 Key、开关
                 Section {
@@ -262,7 +264,8 @@ struct MCPServerEditView: View {
                 Text("额外请求头（每行 Header: value）").appFont(.footnote)
             }
             }
-        }
+        }.listRowBackground(Theme.surface)
+        }.canvasBackground()
         .navigationTitle(draft.isDefaultSearch ? String(localized: String.LocalizationValue(draft.name))
                          : draft.name.isEmpty ? String(localized: "MCP 服务器") : draft.name)
         .navigationBarTitleDisplayMode(.inline)

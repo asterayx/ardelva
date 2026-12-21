@@ -22,6 +22,9 @@
 
 规则：
 
+- 这些规则有自动检查：网页是 `server/test/design-tokens.test.ts`（字号、圆角只用刻度变量，例外要登记），原生是 `ArdelvaTests/DesignTokenTests.swift`（颜色、圆角和网页一致；页面里不直接写颜色数值、系统的红绿橙蓝、系统字体和刻度以外的圆角、间距）。原生的颜色在 `Ardelva/Design/Theme.swift`，改这里的颜色或圆角时两边一起改。
+- 分享 / 翻译扩展、桌面小组件、Mac 录音助手里没有 `Theme`：强调色和状态色用 `Ardelva/Shared/StatusColor.swift`（数值和 `Theme` 的同名颜色一样，同一个测试检查）；这几处的文字跟系统字体走（扩展有内存上限，不带 Noto 字体）。
+- 待办列表在网页和原生是同一个样子：分组标题在外，下面一张圆角卡片，行间细线，圆形勾选框（`server/test/screens-e2e.mjs` 检查网页这一份）。
 - 字号不用半像素，不写刻度以外的值。唯一的例外是手机上的输入框固定写 `16px`（小于 16 时 iOS 会自动放大页面）。
 - 跟随正文大小的地方（Markdown 正文里的标题、代码）继续用 `em`。
 - 颜色只用已有变量：主色 `--action`（按钮、选中、导航），正文里的链接 `--link`，文字三级 `--ink` / `--ink-2` / `--ink-3`，状态 `--danger` / `--ok` / `--warn`。

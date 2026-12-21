@@ -3,6 +3,7 @@ import { post } from "../embed/bridge";
 import { useEffect, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import remarkCjkFriendly from "remark-cjk-friendly";
 import { Check, Copy, Globe2, Link2, RefreshCw, ShieldCheck, Users } from "lucide-react";
 import type {
   ShareContent,
@@ -36,7 +37,7 @@ export function Document({ content }: { content: ShareContent }) {
           {role !== "note" && <strong>{role === "user" ? t("提问") : t("助理")}</strong>}
           <div className="md">
             <ReactMarkdown
-              remarkPlugins={[remarkGfm]}
+              remarkPlugins={[remarkGfm, remarkCjkFriendly]}
               skipHtml
               components={{
                 a: ({ children }) => <span>{children}</span>,

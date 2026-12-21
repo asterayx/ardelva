@@ -69,7 +69,7 @@ struct MeetingAgendaView: View {
     }
 
     private var list: some View {
-        List {
+        List { Group {
             if showTodos && listTodos {
                 TodoSections(path: $path, only: [.overdue, .today, .tomorrow])
             }
@@ -105,7 +105,8 @@ struct MeetingAgendaView: View {
                     }
                 }
             }
-        }
+        }.listRowBackground(Theme.surface)
+        }.canvasBackground()
         .refreshable {
             load()
             await meetings.refresh()
@@ -201,7 +202,10 @@ struct MeetingBar: View {
     let onOpen: (String) -> Void
     let onEnhanced: (_ old: String, _ new: String) -> Void
     @Environment(NotesStore.self) private var notes
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var stats: CloudMeeting.Chunks?
+    /// 这个会议单独设过的字幕开关（nil：跟着设置）；改过之后以这里为准，等服务器的列表刷新
+    @State private var captionsChoice: Bool??
     @State private var imports: CloudMeeting.Imports?
     @State private var pickingAudio = false
     @State private var uploadingAudio = false
@@ -221,34 +225,41 @@ struct MeetingBar: View {
         VStack(alignment: .leading, spacing: 4) {
         HStack(spacing: 10) {
             if mine && rec.state == .recording {
-                Button { rec.stop() } label: { Label("停止", systemImage: "stop.fill") }
-                    .buttonStyle(.bordered).tint(.red).controlSize(.small)
-                Circle().fill(.red).frame(width: 8, height: 8)
+                Button { rec.stop() } label: { barLabel("停止", systemImage: "stop.fill") }
+                    .buttonStyle(.bordered).tint(Theme.danger).controlSize(.small)
+                Circle().fill(Theme.danger).frame(width: 8, height: 8)
                 TimelineView(.periodic(from: .now, by: 1)) { _ in
                     Text(meetingElapsed(Date().timeIntervalSince(rec.startedAt))).monospacedDigit().appFont(.subheadline, weight: .semibold)
                 }
                 Capsule().fill(Theme.hairline).frame(width: 44, height: 5)
-                    .overlay(alignment: .leading) { Capsule().fill(.green).frame(width: 44 * CGFloat(rec.level), height: 5) }
+                    .overlay(alignment: .leading) { Capsule().fill(Theme.ok).frame(width: 44 * CGFloat(rec.level), height: 5) }
             } else if mine && rec.state == .helper {
                 // Mac：录音助手在录（菜单栏里也能停）
-                Button { rec.stop() } label: { Label("停止", systemImage: "stop.fill") }
-                    .buttonStyle(.bordered).tint(.red).controlSize(.small)
-                Circle().fill(.red).frame(width: 8, height: 8)
+                Button { rec.stop() } label: { barLabel("停止", systemImage: "stop.fill") }
+                    .buttonStyle(.bordered).tint(Theme.danger).controlSize(.small)
+                Circle().fill(Theme.danger).frame(width: 8, height: 8)
                 TimelineView(.periodic(from: .now, by: 1)) { _ in
                     Text(meetingElapsed(Date().timeIntervalSince(rec.startedAt))).monospacedDigit().appFont(.subheadline, weight: .semibold)
                 }
                 Text("录音助手在录：我 + 对方").appFont(.caption).foregroundStyle(Theme.secondaryInk).lineLimit(1)
             } else if mine && rec.state == .interrupted {
-                Button { Task { await rec.resume() } } label: { Label("继续录音", systemImage: "mic.fill") }
+                Button { Task { await rec.resume() } } label: { Label("继续录音", systemImage: "mic.fill").lineLimit(1).fixedSize() }
                     .buttonStyle(.borderedProminent).controlSize(.small)
-                Text("录音被打断了").appFont(.caption).foregroundStyle(.orange)
+                Text("录音被打断了").appFont(.caption).foregroundStyle(Theme.warn)
             } else {
-                Button { start() } label: { Label((stats?.done ?? 0) + (stats?.pending ?? 0) > 0 ? String(localized: "继续录音") : String(localized: "录音"), systemImage: "mic.fill") }
+                Button { start() } label: { Label((stats?.done ?? 0) + (stats?.pending ?? 0) > 0 ? String(localized: "继续录音") : String(localized: "录音"), systemImage: "mic.fill").lineLimit(1).fixedSize() }
                     .buttonStyle(.borderedProminent).controlSize(.small)
                     .disabled(rec.state != .idle)
             }
             statusText
             Spacer(minLength: 0)
+            Button { toggleCaptions() } label: {
+                Image(systemName: captionsOn ? "captions.bubble.fill" : "captions.bubble").imageScale(.large)
+            }
+            .buttonStyle(.plain).foregroundStyle(captionsOn ? Theme.action : Theme.secondaryInk)
+            .accessibilityLabel(captionsOn ? String(localized: "关闭实时字幕") : String(localized: "打开实时字幕"))
+            .help(captionsOn ? String(localized: "关闭实时字幕") : String(localized: "打开实时字幕"))
+            .accessibilityIdentifier("meeting.captions")
             Menu {
                 if isTranscript {
                     if let p = meeting.notePath { Button("会议笔记", systemImage: "note.text") { onOpen(p) } }
@@ -261,28 +272,35 @@ struct MeetingBar: View {
                 Button("粘贴转写…", systemImage: "doc.on.clipboard") { pasting = true }
                 if !isTranscript {
                     Divider()
-                    Button("整理笔记", systemImage: "sparkles") { enhance = EnhanceRequest(content: currentText()) }
+                    Button("整理笔记", systemImage: "wand.and.stars") { enhance = EnhanceRequest(content: currentText()) }
                 }
             } label: { Image(systemName: "ellipsis.circle").imageScale(.large) }
             if !isTranscript {
-                Button { enhance = EnhanceRequest(content: currentText()) } label: { Image(systemName: "sparkles") }
-                    .accessibilityLabel("整理笔记")
+                // 带文字、用魔棒：只有 ✦ 的话和编辑栏里「助理」的图标一模一样，分不清（和网页的「整理笔记」按钮一致）
+                Button { enhance = EnhanceRequest(content: currentText()) } label: { barLabel("整理笔记", systemImage: "wand.and.stars", compactWhenRecording: false) }
+                    .buttonStyle(.bordered).controlSize(.small)
             }
         }
-            // 实时字幕（设置里打开了才有）：最近说的一两句
-            if mine && rec.state == .recording && !rec.caption.isEmpty {
-                Text(rec.caption).appFont(.footnote).foregroundStyle(Theme.secondaryInk).lineLimit(2)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityLabel(String(localized: "实时字幕：\(rec.caption)"))
+            // 实时字幕：定稿的黑字接着还在说的灰字（和灵感听写一样）；识别出错时显示原因
+            if mine && rec.state == .recording && rec.captionsOn {
+                if let e = rec.captionError {
+                    Text("实时字幕：\(e)").appFont(.footnote).foregroundStyle(Theme.warn).lineLimit(2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } else if !rec.caption.isEmpty || !rec.captionLive.isEmpty {
+                    (Text(rec.caption).foregroundStyle(Theme.secondaryInk) + Text(rec.captionLive).foregroundStyle(Theme.tertiaryInk))
+                        .appFont(.footnote).lineLimit(2).truncationMode(.head)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityLabel(String(localized: "实时字幕：\(rec.caption + rec.captionLive)"))
+                }
             }
         }
         .padding(.horizontal, 14).padding(.vertical, 8)
-        .background(mine ? Color.red.opacity(0.06) : Color(.secondarySystemBackground))
+        .background(mine ? Theme.danger.opacity(0.06) : Theme.card)
         .overlay(alignment: .bottom) { Divider() }
         .task(id: "\(meeting.id)-\(MeetingStore.shared.version)-\(uploader.pending)") { await refreshStats() }
-        .task(id: mine) {
-            // 录音时每 10 秒刷新一次进度
-            while mine && !Task.isCancelled {
+        .task(id: mine || transcribing) {
+            // 录音时、还有段在转写时每 10 秒刷新一次进度
+            while (mine || transcribing) && !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(10))
                 await refreshStats()
             }
@@ -326,6 +344,17 @@ struct MeetingBar: View {
             c.done > 0 ? String(localized: "已转写 \(meetingElapsed(Double(c.recordedMs) / 1000))") : nil,
             c.failed > 0 ? String(localized: "\(c.failed) 段失败") : nil,
         ].compactMap { $0 }
+        if (c.retryable ?? 0) > 0 && im?.failed.first == nil {
+            Button {
+                Task {
+                    if let api = MeetingStore.shared.api {
+                        do { try await MeetingAPI.retry(api, meeting.id) } catch { errorText = error.localizedDescription }
+                    }
+                    await refreshStats()
+                }
+            } label: { Text("重新转写").appFont(.caption) }
+            .buttonStyle(.borderless)
+        }
         if let f = im?.failed.first {
             Button {
                 Task {
@@ -334,18 +363,50 @@ struct MeetingBar: View {
                 }
             } label: {
                 Label(String(localized: "「\(f.name)」没能导入：\(f.error)"), systemImage: "xmark.circle")
-                    .appFont(.caption).foregroundStyle(.orange).lineLimit(1)
+                    .appFont(.caption).foregroundStyle(Theme.warn).lineLimit(1)
             }.buttonStyle(.plain)
         } else if !parts.isEmpty {
-            Text(parts.joined(separator: " · ")).appFont(.caption).foregroundStyle(c.failed > 0 ? .orange : Theme.secondaryInk).lineLimit(1)
+            Text(parts.joined(separator: " · ")).appFont(.caption).foregroundStyle(c.failed > 0 ? Theme.warn : Theme.secondaryInk)
+                .lineLimit(1).minimumScaleFactor(0.8)
         } else if let e = uploader.lastError, mine {
-            Text(e).appFont(.caption).foregroundStyle(.orange).lineLimit(1)
+            Text(e).appFont(.caption).foregroundStyle(Theme.warn).lineLimit(1)
+        }
+    }
+
+    /// 录音条上的按钮文字不折行。手机竖屏放不下时只留图标（读屏照样读出文字）：
+    /// 「停止」只在录音时出现，录音时一行要放计时、音量，只留图标；「整理笔记」在录音时也只留图标
+    @ViewBuilder private func barLabel(_ title: LocalizedStringKey, systemImage: String, compactWhenRecording: Bool = true) -> some View {
+        let recording = mine && rec.state != .idle
+        if sizeClass == .compact && (compactWhenRecording || recording) {
+            Label(title, systemImage: systemImage).labelStyle(.iconOnly)
+        } else {
+            Label(title, systemImage: systemImage).lineLimit(1).fixedSize()
         }
     }
 
     private func start() {
         Task {
             do { try await rec.start(meeting, from: path) } catch { errorText = error.localizedDescription }
+        }
+    }
+
+    /// 还有段在转写、音频在切分
+    private var transcribing: Bool { (stats ?? meeting.chunks).pending > 0 || ((imports ?? meeting.imports)?.pending ?? 0) > 0 }
+
+    /// 这个会议的实时字幕：录音中按实际开着的，否则这个会议单独设过就按它，没设过跟着设置（默认开）
+    private var captionsOn: Bool {
+        if mine && rec.state == .recording { return rec.captionsOn }
+        return (captionsChoice ?? meeting.captions) ?? rec.liveCaptions
+    }
+
+    private func toggleCaptions() {
+        let on = !captionsOn
+        let choice: Bool? = on == rec.liveCaptions ? nil : on
+        captionsChoice = .some(choice)
+        if mine && rec.state == .recording { rec.setCaptions(on) }
+        Task {
+            guard let api = MeetingStore.shared.api else { return }
+            do { MeetingStore.shared.upsert(try await MeetingAPI.setCaptions(api, meeting.id, choice)) } catch { errorText = error.localizedDescription }
         }
     }
 
@@ -417,10 +478,10 @@ struct PasteTranscriptSheet: View {
                 Text("把飞书妙记、腾讯会议、Zoom、Teams 导出的转写粘贴到这里，说话人和时间会尽量保留。")
                     .appFont(.footnote).foregroundStyle(Theme.secondaryInk)
                 TextEditor(text: $text)
-                    .font(.callout)
+                    .appFont(.callout)
                     .padding(6)
                     .background(Theme.codeBackground, in: RoundedRectangle(cornerRadius: Theme.Radius.lg))
-                if let e = errorText { Text(e).appFont(.footnote).foregroundStyle(.red) }
+                if let e = errorText { Text(e).appFont(.footnote).foregroundStyle(Theme.danger) }
             }
             .padding(16)
             .navigationTitle("粘贴转写")
@@ -454,8 +515,16 @@ struct MeetingEnhanceSheet: View {
     let onAccept: (String) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var phase: Phase = .running
-    @State private var chars = 0
+    /// 进度：读了多少字转写稿（nil：还没报）、模型想了多少字、写出来的字、开始的时间
+    @State private var readChars: Int?
+    @State private var thinking = 0
+    @State private var written = ""
+    @State private var started = Date()
+    /// 整理前在等什么（和网页一样）：停止录音、录音上传、转写
+    @State private var waiting: Waiting?
     @State private var task: Task<Void, Never>?
+
+    enum Waiting: Equatable { case stopping, upload(Int), pending(Int) }
 
     enum Phase { case running, error(String) }
 
@@ -466,11 +535,20 @@ struct MeetingEnhanceSheet: View {
                 case .running:
                     HStack(spacing: 10) {
                         ProgressView()
-                        Text(chars > 0 ? String(localized: "正在结合转写稿整理你的笔记（\(chars) 字）") : String(localized: "正在结合转写稿整理你的笔记…")).appFont(.subheadline).foregroundStyle(Theme.secondaryInk)
+                        TimelineView(.periodic(from: .now, by: 1)) { _ in
+                            Text("\(status) · \(meetingElapsed(Date().timeIntervalSince(started)))")
+                                .appFont(.subheadline).foregroundStyle(Theme.secondaryInk).monospacedDigit()
+                        }
+                    }
+                    // 正在写的最后几行
+                    if !written.isEmpty {
+                        Text(Self.tail(written)).appFont(.footnote).foregroundStyle(Theme.tertiaryInk)
+                            .lineLimit(6).frame(maxWidth: .infinity, alignment: .leading)
+                            .accessibilityHidden(true)
                     }
                     Spacer()
                 case .error(let e):
-                    Text(e).foregroundStyle(.red)
+                    Text(e).foregroundStyle(Theme.danger)
                     Button("重新生成", systemImage: "arrow.counterclockwise") { run() }
                     Spacer()
                 }
@@ -482,6 +560,24 @@ struct MeetingEnhanceSheet: View {
             .onAppear { if task == nil { run(resume: true) } }
             .onDisappear { task?.cancel() }
         }
+    }
+
+    /// 和网页的 enhanceStatus 一样（server/web/ui/notes/Meeting.tsx）
+    private var status: String {
+        switch waiting {
+        case .stopping: return String(localized: "正在停止录音…")
+        case .upload(let n): return String(localized: "先等录音上传完（还有 \(n) 段）…")
+        case .pending(let n): return String(localized: "先等最后 \(n) 段转写完…")
+        case nil: break
+        }
+        if !written.isEmpty { return String(localized: "正在写纪要（\(written.count) 字）") }
+        if thinking > 0 { return String(localized: "模型在思考（已想 \(thinking) 字）") }
+        if let n = readChars { return n > 0 ? String(localized: "已读取转写稿（\(n) 字），等模型回应…") : String(localized: "没有转写稿，按笔记整理，等模型回应…") }
+        return String(localized: "正在结合转写稿整理你的笔记…")
+    }
+
+    private static func tail(_ text: String) -> String {
+        text.split(separator: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.suffix(3).joined(separator: "\n")
     }
 
     /// 服务器上最近一次整理的状态（整理在服务器后台做：锁屏、切走断开了也会做完，回来取结果）
@@ -525,7 +621,10 @@ struct MeetingEnhanceSheet: View {
     private func run(resume: Bool = false) {
         task?.cancel()
         phase = .running
-        chars = 0
+        readChars = nil
+        thinking = 0
+        written = ""
+        started = Date()
         let id = meeting.id, content = self.content
         task = Task {
             guard let server = ServerAssist.current() else { phase = .error(String(localized: "没有登录云端")); return }
@@ -534,10 +633,21 @@ struct MeetingEnhanceSheet: View {
                 return
             }
             guard !Task.isCancelled else { return }
+            // 还在录这个会议：先停掉，等最后几段上传、转写完再整理，纪要不会漏掉结尾
+            await settle()
+            waiting = nil
+            guard !Task.isCancelled else { return }
             do {
                 // 正在整理时服务器接上那一次，不重新开始
-                let raw = try await server.meetingEnhance(id: id, content: content) { d in
-                    await MainActor.run { chars += d.count }
+                let raw = try await server.meetingEnhance(id: id, content: content, onMeta: { m in
+                    let step = m["step"] as? String
+                    let transcript = m["transcriptChars"] as? Int ?? 0, n = m["chars"] as? Int ?? 0
+                    await MainActor.run {
+                        if step == "reading" { readChars = transcript }
+                        if step == "thinking" { thinking = n }
+                    }
+                }) { d in
+                    await MainActor.run { written += d }
                 }
                 guard !Task.isCancelled else { return }
                 guard let result = try? JSONDecoder().decode(EnhanceState.Result.self, from: Data(raw.utf8)) else {
@@ -550,6 +660,28 @@ struct MeetingEnhanceSheet: View {
                 // 连接断了（锁屏、切到别的 App、网络切换）：服务器还在整理，等它做完取结果
                 await poll(fallback: error.localizedDescription)
             }
+        }
+    }
+
+    /// 整理前：在录这个会议就先停掉；有没上传或还在转写的段就等它们（最多 3 分钟，之后用已有的转写稿整理）。和网页的 settle 一样
+    private func settle() async {
+        let rec = MeetingRecorder.shared, uploader = MeetingUploader.shared
+        let recording = rec.isRecording(meeting.id)
+        guard recording || uploader.pending > 0 || meeting.chunks.pending > 0 || (meeting.imports?.pending ?? 0) > 0 else { return }
+        // Mac 的录音助手停下后自己传尾段：多等一会儿再看服务器
+        let helper = rec.state == .helper && recording
+        if recording { waiting = .stopping; rec.stop() }
+        // 停下时最后一段写完文件后才排进上传队列（隔一下主线程）；录音助手停下后自己传尾段，多等一会儿
+        if recording { try? await Task.sleep(for: .seconds(helper ? 4 : 1)) }
+        let end = Date().addingTimeInterval(180)
+        while !Task.isCancelled, Date() < end {
+            var pending = 0
+            if let api = MeetingStore.shared.api, let m = try? await MeetingAPI.get(api, meeting.id) { pending = m.chunks.pending + (m.imports?.pending ?? 0) }
+            // 上传数在取完服务器之后再看：这期间刚传完的段已经算进服务器的「转写中」
+            let upload = uploader.pending
+            if upload == 0 && pending == 0 { return }
+            waiting = upload > 0 ? .upload(upload) : .pending(pending)
+            try? await Task.sleep(for: .seconds(2))
         }
     }
 

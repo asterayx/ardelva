@@ -14,6 +14,7 @@ import { MailSection } from "./MailSettings";
 import { SkillsSection } from "./SkillsSettings";
 import { BrandSection } from "./BrandSettings";
 import { OrgSection } from "./Org";
+import { OriginStatus } from "./OriginStatus";
 import { lang, setLocalLanguage, t, type Lang } from "../lib/i18n";
 import { prefs, usePrefs, type HomePref, type ReadingFont, type RevealPref, type ThemePref } from "../lib/prefs";
 import { Markdown } from "../markdown/Markdown";
@@ -242,6 +243,7 @@ function AccountSection({ onLogout }: { onLogout: () => void }) {
       {me?.demoOrg && !legacy && sessions && <DemoTokens key={me.userId}
         items={sessions.filter(s => s.expires != null)}
         canCreate={sessions.some(s => s.current && s.platform === "web")} reload={load} />}
+      <OriginStatus />
       {devices && devices.length > 0 && <>
         <div className="section-head" style={{ marginTop: 22 }}><h2>{t("已登录的设备")}</h2></div>
         <div className="list">

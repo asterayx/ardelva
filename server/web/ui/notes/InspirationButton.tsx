@@ -7,7 +7,7 @@ import { NotesAPI, useNotes } from "../../lib/notes";
 import { inspirationPath, isInspiration } from "../../lib/personalNote";
 import { useSidebar } from "../../lib/sidebar";
 import { errorText, toast } from "../common";
-import { setPendingCursor } from "./Templates";
+import { setDiscardIfEmpty, setPendingCursor } from "./Templates";
 
 async function createInspiration() {
   const account = auth.userId;
@@ -18,6 +18,7 @@ async function createInspiration() {
     const { note } = await NotesAPI.save({ path: inspirationPath(), baseRev: 0, content: "" });
     if (account !== auth.userId) return;
     setPendingCursor(note.id, 0);
+    setDiscardIfEmpty(note.id, note.path);
     return "/notes/" + note.id;
   } catch (error) {
     toast(errorText(error));

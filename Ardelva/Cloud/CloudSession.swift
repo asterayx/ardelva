@@ -55,6 +55,8 @@ final class CloudSession {
     private(set) var lastConfigSync: Date?
     /// 语音识别热词（GET /api/speech-hints）
     private(set) var speechHints: [String] = []
+    /// 确认过的识别纠错（同一个接口）：系统识别的结果在设备上按它替换
+    private(set) var speechFixes: [SpeechFix] = []
     /// 插话：任务进行中发出、还没被插入对话的用户消息 → 显示在消息下面的提示
     private(set) var queuedHints: [UUID: QueuedHint] = [:]
     /// 定时任务列表有变化（WebSocket tasks_changed）时加一，页面据此刷新
@@ -221,6 +223,7 @@ final class CloudSession {
         sending = [:]
         queuedHints = [:]
         speechHints = []
+        speechFixes = []
         lastError = nil
     }
 
@@ -1246,7 +1249,24 @@ final class CloudSession {
         if let h = try? await api.request("GET", "/speech-hints", as: CloudSpeechHints.self) {
             guard isCurrent(api), request == hintsRequest else { return }
             speechHints = h.hints
+            speechFixes = h.fixes ?? []
         }
+    }
+
+    /// 只在云端的对话附件（别的设备上传的）：下载到缓存目录给系统预览用，同一个文件只下载一次
+    func download(_ attachment: Attachment) async throws -> URL {
+        guard let key = attachment.fileKey else { throw CloudError.notConfigured }
+        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("attachment-preview", isDirectory: true)
+            .appendingPathComponent(attachment.id.uuidString, isDirectory: true)
+        let name = (attachment.filename as NSString).lastPathComponent
+        let url = dir.appendingPathComponent(name.isEmpty ? "file" : name)
+        if FileManager.default.fileExists(atPath: url.path) { return url }
+        guard let api = self.api else { throw CloudError.notConfigured }
+        let data = try await api.downloadBlob(key)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try data.write(to: url, options: .atomic)
+        return url
     }
 
     /// 下载服务端生成的文件到「导出/云端/<id>/」

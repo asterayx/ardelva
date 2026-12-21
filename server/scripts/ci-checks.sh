@@ -4,7 +4,7 @@ set -euo pipefail
 case "${1:-}" in
   ui)
     npm run typecheck
-    npx tsx --test test/i18n-consistency.test.ts test/web-boundaries.test.mjs test/demo-test-tokens.test.ts test/chat-rows.test.ts test/delivery.test.ts test/device-assistant.test.ts
+    npx tsx --test test/i18n-consistency.test.ts test/design-tokens.test.ts test/web-boundaries.test.mjs test/demo-test-tokens.test.ts test/chat-rows.test.ts test/delivery.test.ts test/device-assistant.test.ts
     npm run build
     node scripts/check-first-paint.mjs
     npm run embed:build
@@ -26,6 +26,7 @@ case "${1:-}" in
     npm run build
     npm run check:cloud
     SANDBOX=off npm run selfhost:prepare
+    node test/selfhost-origin.mjs
     npm run test:deployment
     TEAM_HOST=selfhost npm run test:company
     npm run embed:build
@@ -48,6 +49,7 @@ case "${1:-}" in
   library)
     node test/library-startup.mjs
     ONLY_SYNC=1 node test/personal-storage-audit.mjs
+    node test/dav-web.mjs
     npm run test:folder-ui
     npm run test:recovery
     ;;

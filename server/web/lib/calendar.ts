@@ -34,6 +34,8 @@ export const eventTarget = (c: CalCalendar) => c.enabled && canCreate(c);
 export interface CalEvent extends PlanFields {
   noteId?:string;
   meetingKey?:string;
+  /// Ardelva 日程的 UID；系统日历（App 里）的日程是它在日历里的外部标识
+  uid?:string;
   id: string;
   calendar: string;
   start: number;
@@ -82,7 +84,11 @@ export interface CalSetup {
   /// 服务器推送能送到至少一台登记过的设备
   push?: boolean;
   logs: CalLog[];
+  /// 连着系统日历（CalDAV）的设备；有设备时日程提醒由系统日历发
+  devices?: CalDevice[];
 }
+
+export interface CalDevice { id: string; name: string; created: number; used: number | null }
 
 export function calendarBlockReason(s: CalSetup) {
   if (!s.accounts.length) return t("还没有连接日历。");
@@ -174,13 +180,17 @@ async function events(from:number,to:number,tz=Intl.DateTimeFormat().resolvedOpt
   if(!calendars.some(c=>c.id==="internal"))calendars.push(deviceCalendar());
   if(system.length)calendars.push({...internal,id:"eventkit",account:"eventkit",remoteId:"eventkit",name:"Apple Calendar",writable:false,color:"#7286c5"});
   const enabled=calendars.find(c=>c.id==="internal")!.enabled;
-  return {incomplete:enabled && !!local.incomplete,problems:local.problems,events:[...system,...(remote?.events??[]).filter(e=>e.calendar!=="internal"),...(enabled?local.events:[])].sort((a,b)=>a.start-b.start),calendars,syncedAt:remote?.syncedAt??null,offline:!remote};
+  // 系统日历通过 CalDAV 连着 Ardelva：系统日历里的同一个日程只显示 Ardelva 这一份
+  const mirrored=new Set(local.events.map(e=>e.uid).filter(Boolean));
+  return {incomplete:enabled && !!local.incomplete,problems:local.problems,events:[...system.filter(e=>!e.uid||!mirrored.has(e.uid)),...(remote?.events??[]).filter(e=>e.calendar!=="internal"),...(enabled?local.events:[])].sort((a,b)=>a.start-b.start),calendars,syncedAt:remote?.syncedAt??null,offline:!remote};
 }
 const route=(local:boolean)=>local&&replica()?"/notes/_events":"/calendar/events";
 export const CalAPI = {
   setup,
   addCalDAV: (b: { preset: string; url?: string; username: string; password: string; name?: string; email?: string }) => api<{ account: CalAccount }>("POST", "/calendar/accounts", b),
   removeAccount: (id: string) => api("DELETE", `/calendar/accounts?id=${encodeURIComponent(id)}`),
+  addDevice: (name: string) => api<{ device: CalDevice; password: string; url: string; devices: CalDevice[] }>("POST", "/calendar/devices", { name }),
+  removeDevice: (id: string) => api<{ devices: CalDevice[] }>("DELETE", `/calendar/devices?id=${encodeURIComponent(id)}`),
   /// 连 Google 日历：返回授权地址；mail 顺便连同一个账号的 Gmail
   googleStart: (mail: boolean, hint?: string) => api<{ url: string }>("POST", "/calendar/google", { mail, hint }),
   setCalendar: async(id:string,patch:{enabled?:boolean;busy?:boolean})=>{

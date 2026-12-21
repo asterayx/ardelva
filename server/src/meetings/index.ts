@@ -11,8 +11,8 @@ import { nowParts } from "../notes/template";
 import { safeFileName, sha256Hex } from "../notes/paths";
 import type { StreamEvent } from "../assist";
 import {
-  applySpeechFixes, enhancePrompt, enhanceUserMessage, type SpeechFixRef, insertLines, linkCitations, meetingNoteContent, originalCallout, parseEntries, parseImport, removeEcho,
-  TRANSCRIPT_INTRO, speakerNames, splitMeetingNote, stripTitle, transcriptForPrompt, transcriptNoteContent, type MeetingInfo, type TranscriptLine,
+  applySpeechFixes, enhancePrompt, stripCitations, enhanceUserMessage, type SpeechFixRef, insertLines, linkCitations, meetingNoteContent, originalCallout, parseEntries, parseImport, removeEcho,
+  TRANSCRIPT_INTRO, dropFailedLines, failedLineText, speakerNames, splitMeetingNote, stripTitle, transcriptForPrompt, transcriptNoteContent, type MeetingInfo, type TranscriptLine,
 } from "./transcript";
 
 export interface MeetingDeps {
@@ -28,7 +28,8 @@ export interface MeetingDeps {
   /// 语音识别纠错（记忆里的纠错表）：confirmed 的转写时直接替换，全部交给整理纪要的模型参考
   speechFixes?: () => SpeechFixRef[];
   /// 文字生成（流式）
-  complete: (system: string, user: string, emit: (e: StreamEvent) => void, signal: AbortSignal) => Promise<string>;
+  /// onReasoning：模型的思考过程（只用来报进度）
+  complete: (system: string, user: string, emit: (e: StreamEvent) => void, signal: AbortSignal, onReasoning?: (text: string) => void) => Promise<string>;
   /// docx 等文件转成文字
   fileText: (data: Uint8Array, name: string, type: string) => Promise<string>;
   /// 整理笔记在后台做完了、发起的客户端已经断开（App 锁屏、切走）：推送通知，点开打开会议笔记
@@ -70,7 +71,9 @@ export interface Meeting {
   transcriptId: string;
   transcriptPath: string | null;
   /// 录音（转写）进度
-  chunks: { pending: number; done: number; failed: number; recordedMs: number };
+  chunks: { pending: number; done: number; failed: number; recordedMs: number; retryable: number };
+  /// 这个会议录音时显示不显示实时字幕（灰字）：null 跟着设置（默认显示）
+  captions: boolean | null;
   /// 最后一段录音结束的时间（毫秒，没录过为 null）：客户端用它判断是不是刚录过、还要不要突出「接着录」
   lastAt: number | null;
   /// 导入的音频：还在切分的个数，切分失败的文件
@@ -110,9 +113,31 @@ const ECHO_PAD = 3000;
 /// 「我」这一段结束后最多等「对方」同一时间的那一段多久
 const ECHO_WAIT = 60_000;
 const DAY = 86400_000;
+/// 没转写成的段的录音至少留这么久（保留期设成「转写完就删」也留着），好在改好识别设置后重新转写
+const FAILED_KEEP_DAYS = 7;
+
+/// 一会儿可能就好的错：网络、超时、限流、服务器或网关 5xx（和听写一样，见 web/lib/dictationSession.ts）；4xx 是设置或录音本身的问题
+function transient(e: unknown): boolean {
+  const status = (e as { status?: unknown } | null)?.status;
+  return typeof status !== "number" || status >= 500 || status === 408 || status === 429;
+}
 
 export class MeetingError extends Error {
   constructor(message: string, public status = 400) { super(message); }
+}
+
+/// 整理的进度（NDJSON 里的 {meta}）：读了多少转写稿、模型思考了多少字；正文照旧是 {delta}
+export type EnhanceProgress =
+  | { step: "reading"; transcriptChars: number; lines: number; noteChars: number }
+  | { step: "thinking"; chars: number };
+
+interface EnhanceJob {
+  listeners: Set<(e: StreamEvent) => void>;
+  promise: Promise<string>;
+  discarded?: boolean;
+  abort: () => void;
+  /// 中途接上的客户端（锁屏回来、另一台设备）先补上已有的进度和已经写出的字
+  replay: (emit: (e: StreamEvent) => void) => void;
 }
 
 export type EnhanceState =
@@ -126,7 +151,10 @@ export class MeetingService {
   private splitting = false;
   private lastCleanup = 0;
   /// 正在整理的会议：手机锁屏、切走断开了也接着做完，结果存起来；重新连上的客户端接着收进度
-  private jobs = new Map<string, { listeners: Set<(e: StreamEvent) => void>; promise: Promise<string>; discarded?: boolean }>();
+  private jobs = new Map<string, EnhanceJob>();
+  /// 整理笔记时模型多久没有新输出就停下（流式输出卡住）、整个最长多久：不然卡住的那次一直占着，再点整理也接回它
+  enhanceIdleMs = 90_000;
+  enhanceTotalMs = 5 * 60_000;
 
   constructor(private d: MeetingDeps) {}
 
@@ -167,13 +195,38 @@ export class MeetingService {
     if (cur) return cur;
     const listeners = new Set<(e: StreamEvent) => void>();
     this.d.sql.exec("INSERT OR REPLACE INTO meeting_enhance (meeting, status, result, error, started, finished) VALUES (?, 'running', NULL, NULL, ?, NULL)", id, Date.now());
-    const promise = this.enhance(id, (e) => { for (const l of listeners) l(e); }, new AbortController().signal, content);
-    const job: { listeners: Set<(e: StreamEvent) => void>; promise: Promise<string>; discarded?: boolean } = { listeners, promise };
+    const ctrl = new AbortController();
+    const stop = (why: string) => { if (!ctrl.signal.aborted) ctrl.abort(new MeetingError(why, 504)); };
+    let idle: ReturnType<typeof setTimeout> | undefined;
+    const arm = () => {
+      if (idle !== undefined) clearTimeout(idle);
+      idle = setTimeout(() => stop("模型很久没有回应，已停止整理，请重试"), this.enhanceIdleMs);
+    };
+    const total = setTimeout(() => stop("整理用时太长，已停止，请重试"), this.enhanceTotalMs);
+    arm();
+    // 模型不理会取消时也按时结束
+    const aborted = new Promise<never>((_, reject) => ctrl.signal.addEventListener("abort", () => reject(ctrl.signal.reason), { once: true }));
+    // 每一步最新的进度（读了多少转写稿、想了多少字）
+    const progress = new Map<string, EnhanceProgress>();
+    let written = "";
+    // 模型在思考（没有正文）也算有回应，不按「很久没有回应」停下
+    const send = (e: StreamEvent) => {
+      arm();
+      if ("meta" in e) progress.set((e.meta as EnhanceProgress).step, e.meta as EnhanceProgress);
+      if ("delta" in e) written += e.delta;
+      for (const l of listeners) l(e);
+    };
+    const promise = Promise.race([this.enhance(id, send, ctrl.signal, content), aborted])
+      .finally(() => { if (idle !== undefined) clearTimeout(idle); clearTimeout(total); });
+    const job: EnhanceJob = {
+      listeners, promise, abort: () => stop("已取消"),
+      replay: (emit) => { for (const p of progress.values()) emit({ meta: p }); if (written) emit({ delta: written }); },
+    };
     this.jobs.set(id, job);
     const finish = (ok: boolean, result: string | null, error: string | null) => {
-      this.jobs.delete(id);
-      // 用户点了取消：结果不要了，也不推送
-      if (job.discarded) { this.d.sql.exec("DELETE FROM meeting_enhance WHERE meeting = ?", id); return; }
+      if (this.jobs.get(id) === job) this.jobs.delete(id);
+      // 用户点了取消：结果不要了，也不推送（记录在取消时已经删掉，可能已经开始了新的一次）
+      if (job.discarded) return;
       this.d.sql.exec("UPDATE meeting_enhance SET status = ?, result = ?, error = ?, finished = ? WHERE meeting = ?", ok ? "done" : "failed", result, error, Date.now(), id);
       this.d.changed(id);
       // 没有客户端在等（锁屏、切走、关了网页）：推送
@@ -200,12 +253,17 @@ export class MeetingService {
     return { status: "failed", error: r.error ?? "整理失败", finished: r.finished ?? r.started };
   }
 
-  /// 接受、放弃了结果，或者取消了正在做的整理：清掉（正在做的做完后直接丢掉，不推送）
+  /// 接受、放弃了结果，或者取消了正在做的整理：清掉（正在做的停掉，结果丢掉，不推送）
   clearEnhance(id: string) {
     id = id.toUpperCase();
     const job = this.jobs.get(id);
-    if (job) job.discarded = true;
-    else this.d.sql.exec("DELETE FROM meeting_enhance WHERE meeting = ?", id);
+    if (job) {
+      // 取消正在做的：停掉模型请求，马上让出位置（再点整理是新的一次，不接回卡住的那次）
+      job.discarded = true;
+      this.jobs.delete(id);
+      job.abort();
+    }
+    this.d.sql.exec("DELETE FROM meeting_enhance WHERE meeting = ?", id);
   }
 
   private rows<T extends Record<string, SqlStorageValue>>(q: string, ...args: unknown[]): T[] {
@@ -224,7 +282,10 @@ export class MeetingService {
       id: r.id, eventKey: r.event_key, title: r.title, start: r.start,
       noteId: r.note_id, notePath: note && !note.deleted ? note.path : null,
       transcriptId: r.transcript_id, transcriptPath: tr && !tr.deleted ? tr.path : null,
-      chunks: { pending: count("pending"), done: count("done"), failed: count("failed"), recordedMs: c.reduce((a, x) => a + x.ms, 0) },
+      // recordedMs：已经转写出来的时长（还在转写、没转写成的不算）；retryable：没转写成、录音还在、可以重新转写的段
+      chunks: { pending: count("pending"), done: count("done"), failed: count("failed"), recordedMs: c.find((x) => x.status === "done")?.ms ?? 0,
+        retryable: this.rows<{ n: number }>("SELECT COUNT(*) AS n FROM meeting_chunks WHERE meeting = ? AND track != 'others' AND status = 'failed' AND r2_key IS NOT NULL", r.id)[0]?.n ?? 0 },
+      captions: this.info(r).captions ?? null,
       lastAt: last,
       imports: {
         pending: this.rows<{ n: number }>("SELECT COUNT(*) AS n FROM meeting_imports WHERE meeting = ? AND status = 'pending'", r.id)[0]?.n ?? 0,
@@ -245,6 +306,17 @@ export class MeetingService {
   }
 
   private info(r: MeetingRow): MeetingInfo { return JSON.parse(r.info) as MeetingInfo; }
+
+  /// 这个会议显示不显示实时字幕（null：跟着设置）
+  setCaptions(id: string, on: boolean | null): Meeting {
+    const r = this.row(id.toUpperCase());
+    if (!r) throw new MeetingError("会议不存在", 404);
+    const info = this.info(r);
+    if (on === null) delete info.captions; else info.captions = on;
+    this.d.sql.exec("UPDATE meetings SET info = ? WHERE id = ?", JSON.stringify(info), r.id);
+    this.d.changed(r.id);
+    return this.view(this.row(r.id)!);
+  }
 
   private today(): string {
     const p = nowParts(this.d.timeZone());
@@ -434,39 +506,62 @@ export class MeetingService {
     const where = "meeting = ? AND session = ? AND track = ? AND seq = ?";
     const ids = [c.meeting, c.session, c.track, c.seq];
     if (!r) { this.d.sql.exec(`DELETE FROM meeting_chunks WHERE ${where}`, ...ids); return; }
-    const obj = c.r2_key ? await this.d.bucket.get(c.r2_key) : null;
-    if (!obj) {
-      this.d.sql.exec(`UPDATE meeting_chunks SET status = 'failed', error = '录音文件不见了', done_at = ? WHERE ${where}`, Date.now(), ...ids);
-      return;
-    }
-    const info = this.info(r);
-    let text: string;
+    const ms = Math.max(0, c.at - (r.rec_start ?? c.at));
+    const lang = this.d.settings().lang === "en" ? "en" : "zh";
+    let line: string;
     try {
-      text = (await this.d.transcribe(new Uint8Array(await obj.arrayBuffer()), c.type, [info.title, ...info.attendees], signal)).trim();
+      // 读录音也算在这一次里：读不出来（存储一时出错）同样记失败次数，不会每次都卡在这一段、别的段也转不了
+      const obj = c.r2_key ? await this.d.bucket.get(c.r2_key) : null;
+      if (!obj) {
+        this.d.sql.exec(`UPDATE meeting_chunks SET status = 'failed', error = '录音文件不见了', done_at = ? WHERE ${where}`, Date.now(), ...ids);
+        this.d.changed(r.id);
+        return;
+      }
+      const info = this.info(r);
+      const text = this.fix((await this.d.transcribe(new Uint8Array(await obj.arrayBuffer()), c.type, [info.title, ...info.attendees], signal)).trim());
+      line = c.track === "me" ? removeEcho(text, this.othersText(c)) : text;
+      // 先写进转写稿，写好了才算这一段完成（写失败按失败重试，不会显示完成了却没有字）
+      if (line && !isNoise(line)) await this.appendLines(r, [{ ms, speaker: this.speaker(c.track), text: line }]);
+      this.d.sql.exec(`UPDATE meeting_chunks SET status = 'done', text = ?, error = NULL, done_at = ? WHERE ${where}`, text, Date.now(), ...ids);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       const attempts = c.attempts + 1;
-      if (attempts < MAX_ATTEMPTS) {
+      if (attempts < MAX_ATTEMPTS && transient(e)) {
         this.d.sql.exec(`UPDATE meeting_chunks SET attempts = ?, error = ?, next_try = ? WHERE ${where}`, attempts, msg, Date.now() + 30_000 * 2 ** (attempts - 1), ...ids);
       } else {
+        // 重试也没用的错（识别服务没配置、选的是设备上识别……）马上报，不白等几分钟；录音留着，改好设置后可以重新转写
         this.d.sql.exec(`UPDATE meeting_chunks SET status = 'failed', attempts = ?, error = ?, done_at = ? WHERE ${where}`, attempts, msg, Date.now(), ...ids);
-        await this.appendLines(r, [{ ms: Math.max(0, c.at - (r.rec_start ?? c.at)), speaker: this.speaker(c.track), text: this.d.settings().lang === "en" ? `(This segment couldn't be transcribed: ${msg.slice(0, 120)})` : `（这一段没能转写：${msg.slice(0, 120)}）` }]);
-        await this.dropAudio(c);
+        try { await this.appendLines(r, [{ ms, speaker: this.speaker(c.track), text: failedLineText(lang, msg) }]); } catch (e2) { console.error("meeting failed line", e2); }
       }
       this.d.changed(r.id);
       return;
     }
-    text = this.fix(text);
-    this.d.sql.exec(`UPDATE meeting_chunks SET status = 'done', text = ?, error = NULL, done_at = ? WHERE ${where}`, text, Date.now(), ...ids);
     // 对方这一段好了：在等它的「我」不用再等
     if (c.track === "others") {
       this.d.sql.exec("UPDATE meeting_chunks SET next_try = 0 WHERE meeting = ? AND session = ? AND track = 'me' AND status = 'pending' AND attempts = 0 AND at < ?",
         c.meeting, c.session, c.at + c.duration + ECHO_PAD);
     }
-    const line = c.track === "me" ? removeEcho(text, this.othersText(c)) : text;
-    if (line && !isNoise(line)) await this.appendLines(r, [{ ms: Math.max(0, c.at - (r.rec_start ?? c.at)), speaker: this.speaker(c.track), text: line }]);
     if (this.d.settings().audioRetention === 0) await this.dropAudio(c);
     this.d.changed(r.id);
+  }
+
+  /// 重新转写没转写成的段（录音还在的）：去掉转写稿里「没能转写」那行，排进队列
+  async retryFailed(id: string): Promise<{ queued: number }> {
+    const r = this.row(id.toUpperCase());
+    if (!r) throw new MeetingError("会议不存在", 404);
+    const failed = this.rows<ChunkRow>("SELECT * FROM meeting_chunks WHERE meeting = ? AND status = 'failed' AND r2_key IS NOT NULL", r.id);
+    if (!failed.length) return { queued: 0 };
+    const tr = this.d.notes.find({ id: r.transcript_id });
+    if (tr && !tr.deleted) {
+      const next = dropFailedLines(tr.content ?? "", failed.map((c) => Math.max(0, c.at - (r.rec_start ?? c.at))));
+      if (next !== tr.content) {
+        const res = await this.d.notes.saveMd({ id: tr.id, path: tr.path, baseRev: tr.rev, content: next }, "转写");
+        if (!res.conflict) this.d.notes.notify();
+      }
+    }
+    this.d.sql.exec("UPDATE meeting_chunks SET status = 'pending', attempts = 0, next_try = 0, error = NULL, done_at = NULL WHERE meeting = ? AND status = 'failed' AND r2_key IS NOT NULL", r.id);
+    this.d.changed(r.id);
+    return { queued: failed.length };
   }
 
   /// 按确认过的识别纠错替换
@@ -489,9 +584,9 @@ export class MeetingService {
       const tr = this.d.notes.find({ id });
       if (!tr || tr.deleted) return;
       const res = await this.d.notes.saveMd({ id: tr.id, path: tr.path, baseRev: tr.rev, content: insertLines(tr.content ?? "", lines) }, "转写");
-      if (!res.conflict) break;
+      if (!res.conflict) { this.d.notes.notify(); return; }
     }
-    this.d.notes.notify();
+    throw new MeetingError("转写稿一直在被修改，没能写进去", 503);
   }
 
   // MARK: 定时：重试、按保留期删录音
@@ -523,7 +618,8 @@ export class MeetingService {
     const days = this.d.settings().audioRetention;
     if (days < 0) return 0;
     const old = this.rows<ChunkRow>(
-      "SELECT * FROM meeting_chunks WHERE status != 'pending' AND r2_key IS NOT NULL AND done_at <= ? LIMIT 1000", now - days * DAY);
+      `SELECT * FROM meeting_chunks WHERE r2_key IS NOT NULL AND ((status = 'done' AND done_at <= ?) OR (status = 'failed' AND done_at <= ?)) LIMIT 1000`,
+      now - days * DAY, now - Math.max(days, FAILED_KEEP_DAYS) * DAY);
     if (!old.length) return 0;
     await this.d.bucket.delete(old.map((c) => c.r2_key!));
     for (const c of old) {
@@ -661,10 +757,22 @@ export class MeetingService {
     if (!notes.trim() && !hasTranscript) throw new MeetingError("笔记和转写稿都是空的，先记一点或者录一段");
     const info = { ...this.info(r), title: title ?? this.info(r).title };
     const lang = this.d.settings().lang ?? "zh";
-    const out = await this.d.complete(enhancePrompt(lang), enhanceUserMessage(info, notes, hasTranscript ? transcript : "", lang, this.d.speechFixes?.() ?? []), emit, signal);
+    emit({ meta: { step: "reading", transcriptChars: hasTranscript ? transcript.length : 0, lines: entries.length, noteChars: notes.trim().length } satisfies EnhanceProgress });
+    // 模型的思考过程不显示，只报思考了多少字（最多每 0.3 秒一次）
+    let thought = 0, reported = 0;
+    const onReasoning = (text: string) => {
+      thought += text.length;
+      const now = Date.now();
+      if (now - reported < 300) return;
+      reported = now;
+      emit({ meta: { step: "thinking", chars: thought } satisfies EnhanceProgress });
+    };
+    const cite = this.d.settings().meetingCitations;
+    const out = await this.d.complete(enhancePrompt(lang, cite), enhanceUserMessage(info, notes, hasTranscript ? transcript : "", lang, this.d.speechFixes?.() ?? []), emit, signal, onReasoning);
     let gen = out.trim().replace(/^```(?:markdown|md)?\n([\s\S]*?)\n```$/, "$1").replace(/^#[ \t]+.+\n+/, "").trim();
     if (!gen) throw new MeetingError("模型没有给出内容", 502);
-    if (tr && !tr.deleted) gen = linkCitations(gen, tr.path.replace(/\.md$/i, ""), entries);
+    if (!cite) gen = stripCitations(gen);
+    else if (tr && !tr.deleted) gen = linkCitations(gen, tr.path.replace(/\.md$/i, ""), entries);
     const keep = original ?? (notes.trim() ? originalCallout(notes, lang) : null);
     const out2 = `${fm}${fm && !fm.endsWith("\n") ? "\n" : ""}${fm ? "\n" : ""}# ${info.title}\n\n${gen}\n${keep ? `\n${keep}\n` : ""}`;
     // 同一会议的并发请求会接入同一任务。客户端自动写入前须核对实际参与生成的原文。
@@ -690,6 +798,17 @@ export class MeetingService {
         return json(res);
       }
       if (id && !act && m === "GET") return json({ meeting: this.get(id) });
+      if (id && !act && m === "PATCH") {
+        // 不带 captions（或 null）：跟着设置
+        const v = (await req.json<{ captions?: unknown }>()).captions ?? null;
+        if (v !== null && typeof v !== "boolean") throw new MeetingError("captions 只能是 true、false 或 null");
+        return json({ meeting: this.setCaptions(id, v) });
+      }
+      if (act === "retry" && m === "POST") {
+        const res = await this.retryFailed(id);
+        defer(this.pump());
+        return json(res);
+      }
       if (act === "chunks" && m === "POST") {
         const type = (req.headers.get("content-type") ?? "audio/mp4").split(";")[0].trim();
         const res = await this.addChunk(id, {
@@ -739,6 +858,7 @@ export class MeetingService {
         const b = await req.json<{ content?: string }>().catch(() => ({} as { content?: string }));
         const job = this.enhanceJob(id, b.content, defer);
         return ndjson(async (emit, signal) => {
+          job.replay(emit);
           job.listeners.add(emit);
           signal.addEventListener("abort", () => job.listeners.delete(emit), { once: true });
           try { return await job.promise; } finally { job.listeners.delete(emit); }

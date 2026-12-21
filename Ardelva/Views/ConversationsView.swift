@@ -140,7 +140,7 @@ struct ConversationsView: View {
     }
 
     private var list: some View {
-            List {
+            List { Group {
                 Picker("筛选", selection: $filter) {
                     Text("全部").tag("all")
                     Text("随心聊").tag("home")
@@ -174,8 +174,9 @@ struct ConversationsView: View {
                     }
                 }
                 }
+            }.listRowBackground(Theme.canvas)
             }
-            .listStyle(.plain)
+            .listStyle(.plain).canvasBackground()
             .confirmDeleteConversations($deleting)
             .phoneSearchable(text: $query, prompt: "搜标题、内容或笔记名", active: path.isEmpty)
             .overlay {
@@ -252,7 +253,7 @@ private struct ConversationTrashSection: View {
                     .listRowSeparator(.hidden)
             }
             if let errorText {
-                Text(errorText).appFont(.footnote).foregroundStyle(.red)
+                Text(errorText).appFont(.footnote).foregroundStyle(Theme.danger)
             }
             if list != nil && shown.isEmpty {
                 Group {
@@ -276,7 +277,7 @@ private struct ConversationTrashSection: View {
                     HStack(spacing: 16) {
                         Button("恢复", systemImage: "arrow.uturn.backward") { restore(c) }
                         Button("彻底删除", systemImage: "trash", role: .destructive) { deleting = c }
-                            .foregroundStyle(.red)
+                            .foregroundStyle(Theme.danger)
                     }
                     .buttonStyle(.borderless)
                     .appFont(.subheadline)
@@ -467,7 +468,7 @@ private struct ConversationScreen: View {
             .confirmDeleteConversations($deleting) { _ in onNew() }
             .safeAreaInset(edge: .top) {
                 if let errorText {
-                    Text(errorText).appFont(.caption).foregroundStyle(.red).padding(.horizontal)
+                    Text(errorText).appFont(.caption).foregroundStyle(Theme.danger).padding(.horizontal)
                 }
             }
             .task { await refresh() }
@@ -557,13 +558,13 @@ struct RunNoticeBanner: View {
         if let n = watch.notice {
             HStack(spacing: 10) {
                 Image(systemName: n.error ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
-                    .foregroundStyle(n.error ? .red : Color.accentColor)
+                    .foregroundStyle(n.error ? Theme.danger : Color.accentColor)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(n.error ? String(localized: "“\(n.title)”出错了") : String(localized: "“\(n.title)”已完成")).appFont(.subheadline, weight: .semibold).lineLimit(1)
                     Text("点一下查看").appFont(.caption).foregroundStyle(Theme.secondaryInk)
                 }
                 Spacer(minLength: 0)
-                Button { watch.dismiss() } label: { Image(systemName: "xmark").font(.caption.weight(.semibold)) }
+                Button { watch.dismiss() } label: { Image(systemName: "xmark").appFont(.caption, weight: .semibold) }
                     .foregroundStyle(Theme.tertiaryInk)
                     .accessibilityLabel("关闭")
             }
@@ -590,10 +591,10 @@ struct CloudFailureBanner: View {
     var body: some View {
         if let f = cloud.failure {
             HStack(spacing: 10) {
-                Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.red)
+                Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Theme.danger)
                 Text(f.message).appFont(.subheadline).lineLimit(3)
                 Spacer(minLength: 0)
-                Button { cloud.dismissFailure() } label: { Image(systemName: "xmark").font(.caption.weight(.semibold)) }
+                Button { cloud.dismissFailure() } label: { Image(systemName: "xmark").appFont(.caption, weight: .semibold) }
                     .foregroundStyle(Theme.tertiaryInk)
                     .accessibilityLabel("关闭")
             }

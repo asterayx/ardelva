@@ -8,7 +8,7 @@ import { withParent, pageResultText } from "./pages";
 import { BUILTIN_TYPES } from "./pagetypes";
 import { extractSubpath, parseSubpath } from "./structure";
 import type { SaveResult } from "./types";
-import { GROUP_LABEL, GROUP_ORDER, compareTasks, parseTaskLine, runTaskQuery, taskGroup, type DateField } from "./todo";
+import { GROUP_LABEL, GROUP_ORDER, PRIORITY_NAME, compareTasks, parseTaskLine, runTaskQuery, taskGroup, type DateField } from "./todo";
 import { baseName, normalizePath, pathKey, resolveLink } from "./paths";
 
 const BUILTIN_TYPE_NAMES = BUILTIN_TYPES.map((t) => `${t.type}（${t.category}）`).join("、");
@@ -211,7 +211,7 @@ export function noteTools(notes: NotesService): AgentToolDef[] {
       run: async (a) => {
         const today = notes.today();
         const all = notes.allTasks();
-        const fmt = (t: NoteTaskItem) => `- [${t.status}] ${t.text || "（空）"}${t.priority ? `（优先级 ${t.priority}）` : ""}${t.due ? ` 到期 ${t.due}` : ""}${t.scheduled ? ` 计划 ${t.scheduled}` : ""}${t.start ? ` 开始 ${t.start}` : ""}${t.recurrence ? ` 重复 ${t.recurrence}` : ""}${t.doneDate ? ` 完成 ${t.doneDate}` : ""} —「${t.path}」第 ${t.line + 1} 行`;
+        const fmt = (t: NoteTaskItem) => `- [${t.status}] ${t.text || "（空）"}${t.priority ? `（优先级${PRIORITY_NAME[t.priority]}）` : ""}${t.due ? ` 到期 ${t.due}` : ""}${t.scheduled ? ` 计划 ${t.scheduled}` : ""}${t.start ? ` 开始 ${t.start}` : ""}${t.recurrence ? ` 重复 ${t.recurrence}` : ""}${t.doneDate ? ` 完成 ${t.doneDate}` : ""} —「${t.path}」第 ${t.line + 1} 行`;
         const query = argString(a, "query")?.trim();
         if (query) {
           const r = runTaskQuery(all, query, today);

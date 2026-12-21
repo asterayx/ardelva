@@ -94,7 +94,7 @@ try {
 
   const { meeting: minutes } = await dev.api("POST", "/meetings", { title: "自动整理" });
   const note = await ctx.newPage();
-  let scenario = "direct", cached, clears = 0;
+  let scenario = "direct", cached, clears = 0, postAt = 0;
   const reply = Promise.withResolvers();
   const started = Promise.withResolvers();
   await note.route("**/api/meetings/*/enhance", async route => {
@@ -106,6 +106,7 @@ try {
     const { content } = route.request().postDataJSON();
     const sourceHash = createHash("sha256").update(scenario === "stale" ? "旧版本" : content).digest("hex");
     cached = { noteId: minutes.noteId, sourceHash, content: content + "\n会议整理结果" };
+    postAt = Date.now();
     if (scenario === "interrupted") return route.abort();
     if (scenario === "editing") { started.resolve(); await reply.promise; }
     return route.fulfill({ contentType: "application/x-ndjson", body: JSON.stringify({ done: true, text: JSON.stringify(cached) }) + "\n" });
@@ -143,8 +144,38 @@ try {
   await conflict.waitFor();
   assert.match(await edit.innerText(), /手动补充/);
   assert.doesNotMatch(await edit.innerText(), /会议整理结果/);
+
+  // 录音中点「整理笔记」：先停掉录音，等最后一段转写完再整理（纪要不漏结尾）
+  await note.getByRole("button", { name: "取消", exact: true }).click();
+  scenario = "direct";
+  await note.evaluate(async (id) => {
+    const { useRecorder, MeetingsAPI } = await import("/web/lib/meetings.ts");
+    const get = MeetingsAPI.get;
+    window.waitLog = { stoppedAt: 0 };
+    // 停止后 3 秒内服务器上还有 1 段在转写
+    MeetingsAPI.get = async (mid) => {
+      const m = await get(mid);
+      const { stoppedAt } = window.waitLog;
+      const busy = mid === id && (!stoppedAt || Date.now() < stoppedAt + 3000);
+      return busy ? { ...m, chunks: { ...m.chunks, pending: 1 } } : m;
+    };
+    useRecorder.setState({ meetingId: id, startedAt: Date.now(), stop: async () => {
+      window.waitLog.stoppedAt = Date.now();
+      useRecorder.setState({ meetingId: null });
+    } });
+  }, minutes.id);
+  postAt = 0;
+  await note.getByRole("button", { name: "停止" }).waitFor();
+  await enhance.click();
+  await note.getByText("先等最后 1 段转写完…").waitFor();
+  assert.equal(postAt, 0, "还在转写时不应开始整理");
+  await edit.getByText("会议整理结果").waitFor({ timeout: 15000 });
+  const { stoppedAt } = await note.evaluate(() => window.waitLog);
+  assert.ok(stoppedAt > 0, "整理前要先停掉录音");
+  assert.ok(postAt >= stoppedAt + 3000, "要等最后一段转写完再整理");
+  assert.equal(await note.getByRole("button", { name: "停止" }).count(), 0, "录音条回到没在录的样子");
   await note.close();
-  console.log("✓ 会议整理和断线恢复均直接写入、单步撤销，过期结果与并发修改不覆盖");
+  console.log("✓ 会议整理和断线恢复均直接写入、单步撤销，过期结果与并发修改不覆盖；录音中整理先停录、等转写完");
 
   const result = await page.evaluate(async () => {
     const { useRecorder, MeetingsAPI } = await import("/web/lib/meetings.ts");
@@ -200,7 +231,8 @@ try {
     const opus = await oggOpusSupported();
     const a = { id: "a", title: "上午" };
     await Promise.all([state().start(a, false), state().start(a, false)]);
-    const defaultOff = !noteSettings({}).liveCaptions && !socket && tracks.length === 1;
+    // 设置里默认打开字幕；这次录音没要字幕（这个会议单独关了）就不连实时识别
+    const defaultOff = noteSettings({}).liveCaptions && noteSettings({ meetingLiveCaptions: false }).liveCaptions === false && !socket && tracks.length === 1;
     const startA = state().startedAt;
     feed(nodes[0], 1, 0.17);
     await state().stop();
@@ -216,9 +248,13 @@ try {
     for (const [sentence, text] of ["旧句", "第二句", "第三句"].entries()) {
       socket.emit({ type: "partial", sentence, text });
     }
-    const caption = state().caption;
-    socket.emit({ type: "unavailable", disabled: true });
-    const stillRecording = state().meetingId === "b" && !state().caption;
+    // 和听写一样：实时识别的文字是灰字
+    const caption = state().captionLive;
+    state().setCaptions(false);
+    const toggledOff = !state().captionsOn && !state().captionLive && socket.readyState === 3;
+    state().setCaptions(true);
+    const toggledOn = state().captionsOn;
+    const stillRecording = state().meetingId === "b" && toggledOff && toggledOn;
     feed(nodes[1], 17, 0.25);
     feed(nodes[1], 1, 0);
     feed(nodes[1], 1, 0.2);
@@ -236,10 +272,14 @@ try {
   assert.ok(result.defaultOff && result.warned && result.stillRecording && result.done && result.fallback);
   assert.equal(result.queued, 1);
   assert.equal(result.user, "tester");
-  assert.match(result.caption, /^第二句\s*第三句$/);
+  assert.match(result.caption, /第三句$/);
   assert.equal(result.uploads.length, 4);
-  const [first, retry, b, tail] = result.uploads;
+  // 第一段临时失败：不挡住后面的段，后面的先传，失败的那段到点重试
+  const [first, ...rest] = result.uploads;
+  const retry = rest.find((u) => u.id === "a");
+  const [b, tail] = rest.filter((u) => u.id === "b");
   assert.deepEqual(retry, first);
+  assert.ok(result.uploads.indexOf(b) < result.uploads.indexOf(retry), "后面的段不等失败的那段");
   assert.equal(first.id, "a");
   assert.equal(first.start, result.startA);
   assert.equal(first.format, result.opus ? "OggS" : "RIFF");
@@ -356,7 +396,8 @@ try {
   });
   const { chunks } = (await dev.api("GET", "/meetings/" + meeting.id)).meeting;
   assert.equal(chunks.done + chunks.failed + chunks.pending, 2);
-  assert.equal(chunks.recordedMs, 2000);
+  // 「已转写」只算转写出来的（这里没有识别服务，转写不了的不算）
+  assert.ok(chunks.recordedMs <= 2000);
   assert.equal(sent.length, 2, "双标签页每段只应补传一次");
   assert.ok(sent.every(([user]) => user === "tester"));
   assert.ok(sent.some(([,blob]) => blob?.equals(interrupted)), "重传的音频必须与原片段一致");

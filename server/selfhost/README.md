@@ -59,6 +59,25 @@ sudo bash /opt/ardelva-source/selfhost/install.sh --domain agent.example.com
 
 其他选项：`--no-caddy`（已经有 Nginx 等反向代理，把它转发到 `127.0.0.1:8787` 即可，WebSocket 要开）、`--no-sandbox`（不装 Docker，不提供代码沙盒；笔记导出 PDF 退回浏览器打印）、`--data`、`--port`。
 
+## 用 Docker 部署
+
+不想在系统上装 Node.js、systemd 服务时，用镜像部署：任何装了 Docker 的 Linux 都可以（Mac 上用 Colima 或打开了主机网络的 Docker Desktop，适合试用和测试）。镜像里是同一份构建产物和同一个启动器（`selfhost/server.mjs`），数据目录的结构和 `install.sh` 装的一样，可以互相迁移。
+
+```bash
+cd server/selfhost
+cp compose.env.example .env          # 填 PUBLIC_URL；数据默认放在 ./data
+docker compose up -d --build
+docker compose logs ardelva | grep 访问令牌   # 第一次启动生成的访问令牌，只显示这一次
+```
+
+- **HTTPS**：最省事的是 Cloudflare Tunnel，证书在 Cloudflare，服务器不用开任何端口。在 Cloudflare 控制台（Zero Trust → Networks → Tunnels）新建 Tunnel，公网主机名填你的域名、服务填 `http://localhost:8787`，把令牌填进 `.env` 的 `TUNNEL_TOKEN`，然后 `docker compose --profile tunnel up -d`。不用 Tunnel 时，在宿主机上用 Caddy / Nginx 转发到 `127.0.0.1:8787`（WebSocket 要开）。
+- **代码沙盒**：Ardelva 通过挂进去的 `/var/run/docker.sock` 在宿主机的 Docker 里构建沙盒镜像、启动沙盒容器（第一次要几分钟），停止时一起删掉。不要沙盒就去掉 `compose.yaml` 里挂 docker.sock 的那一行。挂 docker.sock 等同于给容器 root 权限，机器最好只跑 Ardelva。
+- **ARM 服务器和 Apple 芯片的 Mac**：沙盒镜像默认按宿主机 Docker 的架构构建，ARM 上原生运行 arm64，不用模拟（`SANDBOX_PLATFORM` 可以指定 `linux/amd64` 或 `linux/arm64`）。Cloudflare 只发布 x86 的 `sandbox-shim`，arm64 镜像第一次构建时从同一版本的源码编译，要多几分钟。云端版仍然是 x86。`install.sh` 装的也一样。
+- **网络**：用 `network_mode: host`，因为 Ardelva 要从 `127.0.0.1` 连沙盒容器映射出来的端口。默认只监听 `127.0.0.1`。
+- **配置和升级**：应用配置在数据目录的 `ardelva.env`，改完 `docker compose restart ardelva`。升级：更新代码后 `docker compose up -d --build`。备份：停掉后打包整个数据目录（含 `ardelva.env` 里的 `MASTER_KEY`）。
+- **构建镜像**：`docker build -f selfhost/Dockerfile -t ardelva-server .`（在 `server/` 目录，或 `npm run selfhost:image`），可以推到自己的镜像仓库，在别的机器上用 `.env` 的 `ARDELVA_IMAGE` 拉取。
+- **测试**：`npm run selfhost:image && npm run test:selfhost` 用这个镜像跑私有化部署的端到端测试（Linux，需要 Docker）。
+
 ## 登录方式
 
 编辑 `/var/lib/ardelva/ardelva.env`，然后 `systemctl restart ardelva`：
@@ -95,7 +114,7 @@ ORG_CREATORS=owner
 
 旧实例已设置 DEFAULT_ORG 且未指定 ORG_SERVICE_MODE 时，继续使用 managed 受管模式。切换到 separate 可能恢复原先被隐藏的个人服务，管理员应先确认允许成员使用外部服务。不要修改 MASTER_KEY。重启后从 Web、iOS 或 Mac 的「设置 → 组织与邀请」核对成员、邀请和服务配置。
 
-从 server 目录运行只读检查。默认验证构建、配置和存储绑定，加上 `--health` 后还会访问回环地址并检查登录方式。若使用其他数据目录或端口，请同步更改参数。
+从 server 目录运行只读检查。默认验证构建、配置和存储绑定，加上 `--health` 后还会访问回环地址并检查登录方式，并真的从 `PUBLIC_URL` 访问一次，确认打到的是这台服务器（对外地址跳转、打到别的服务或另一台 Ardelva 时检查失败；这台机器访问不到自己的对外地址时只提示，内网和隧道里常见）。若使用其他数据目录或端口，请同步更改参数。
 
 ```bash
 sudo -u ardelva env DATA_DIR=/var/lib/ardelva node selfhost/check.mjs
@@ -223,6 +242,16 @@ journalctl -u ardelva -f          # 日志
 systemctl restart ardelva         # 重启
 docker ps                         # 正在运行的沙盒容器（每个对话一个，10 分钟没用自动回收）
 ```
+
+**网页能打开、能看笔记，但保存失败、一直显示「连接已断开」**：多半是 `PUBLIC_URL` 和浏览器地址栏里的地址不一致（端口、`http`/`https`、用局域网 IP 或另一个域名打开）。服务器只认 `PUBLIC_URL`，来源对不上的写操作和实时连接都会被同源检查拒绝。这时网页顶部会提示两个地址，日志里有一条「拒绝来自 … 的浏览器写操作或实时连接：服务器的对外地址是 …」。把 `PUBLIC_URL` 改成用户实际访问的地址后重启；`curl <地址>/api/health` 返回的 `origin` 就是服务器认的对外地址。
+
+**对外地址的验证**：`PUBLIC_URL` 只在 `ardelva.env` 里填（不在网页里改：填错会挡住所有人的保存，连改回来的设置都存不了）。有三处会验证它：
+
+- 服务启动后验证一次，结果写进日志：「对外地址 … 验证通过」，或者说明跳转到了哪里、打到了另一台 Ardelva、上面不是 Ardelva。
+- `node selfhost/check.mjs --health`（见上文）。
+- 网页「设置 → 账号」和管理中心的组织概览里有「对外地址」：显示配置的地址、服务器从对外地址访问自己的结果、当前浏览器的地址对不对，可以点「重新验证」。
+
+验证方法：`/api/health?probe=<随机数>` 返回用服务器密钥算的签名（不含密钥本身），本机和对外地址各要一次，一样就是同一台。
 
 ## 已知限制
 

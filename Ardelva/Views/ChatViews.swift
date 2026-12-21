@@ -208,7 +208,7 @@ struct ChatView: View {
         let chat = ChatRows(Array(messages[first...]))
         return ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 22) {
+                LazyVStack(alignment: .leading, spacing: 20) {
                     if let host, messages.isEmpty, !isRunningHere {
                         hostWelcome(host)
                             .frame(minHeight: host.welcome == nil ? max(0, (viewport?.visibleHeight ?? 0) - 64) : nil)
@@ -332,7 +332,7 @@ struct ChatView: View {
             if let msg = errorText ?? speech.errorMessage {
                 Text(msg)
                     .appFont(.caption)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(Theme.danger)
                     .padding(.horizontal, 6)
             }
             ChatInputLayout(editing: inputFocused) {
@@ -448,7 +448,7 @@ struct ChatView: View {
         } else {
             Button {
                 let speechCfg = store.activeService(.speech)
-                speech.toggle(config: speechCfg, hints: memory.speechHints()) { [draft = $input] text in
+                speech.toggle(config: speechCfg, hints: memory.speechHints(), fixes: memory.recognitionFixes()) { [draft = $input] text in
                     let before = draft.wrappedValue
                     let space = before.last?.isASCII == true && before.last?.isWhitespace == false && text.first?.isASCII == true
                     draft.wrappedValue = before + (space ? " " : "") + text
@@ -723,7 +723,7 @@ struct CircleIcon: View {
     private var foreground: Color {
         switch style {
         case .prominent: return .white
-        case .ink: return Color(.systemBackground)
+        case .ink: return Theme.canvas
         case .quiet: return Theme.ink
         case .disabled: return Theme.tertiaryInk
         }
@@ -770,6 +770,39 @@ private struct WorkingIndicator: View {
         }
         .onAppear { pulse = true }
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// 对话里用户发的附件：点了用系统预览。本机有原文件直接打开；只在云端的（别的设备上传的）先下载
+struct AttachmentPreviewButton: View {
+    let attachment: Attachment
+    var size: CGFloat
+    var onPreview: (URL) -> Void
+    @Environment(CloudSession.self) private var cloud
+    @State private var downloading = false
+    @State private var failed = false
+
+    var body: some View {
+        Button(action: open) {
+            AttachmentThumb(attachment: attachment, size: size)
+                .overlay {
+                    if downloading { ProgressView().controlSize(.small).accessibilityLabel(String(localized: "正在下载…")) }
+                    else if failed { Image(systemName: "exclamationmark.triangle").foregroundStyle(Theme.secondaryInk) }
+                }
+        }
+        .buttonStyle(.plain)
+        .disabled(downloading || (!attachment.isLocal && attachment.fileKey == nil))
+        .accessibilityLabel(attachment.filename)
+    }
+
+    private func open() {
+        if attachment.isLocal { onPreview(AttachmentStore.url(attachment)); return }
+        downloading = true
+        failed = false
+        Task {
+            do { onPreview(try await cloud.download(attachment)) } catch { failed = true }
+            downloading = false
+        }
     }
 }
 
@@ -956,7 +989,7 @@ struct MessageRow: View {
             if let atts = message.attachments, !atts.isEmpty {
                 // 多个附件放不下一行时换行（靠右）；之前排成一行，照片一多就比屏幕宽，整页跟着变宽、右边被切掉
                 TrailingFlow(spacing: 6) {
-                    ForEach(atts) { AttachmentThumb(attachment: $0, size: atts.count == 1 ? 168 : 92) }
+                    ForEach(atts) { AttachmentPreviewButton(attachment: $0, size: atts.count == 1 ? 168 : 92, onPreview: onPreview) }
                 }
                 .padding(.leading, 48)
             }
@@ -1134,7 +1167,7 @@ private struct ToolResultView: View {
                         .iconFont(.xxs, weight: .semibold)
                         .rotationEffect(.degrees(expanded ? 90 : 0))
                 }
-                .foregroundStyle(message.isError ? Color.red.opacity(0.8) : Theme.tertiaryInk)
+                .foregroundStyle(message.isError ? Theme.danger.opacity(0.8) : Theme.tertiaryInk)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -1358,7 +1391,7 @@ struct FileCard: View {
                         .iconFont(.xl, weight: .light)
                         .foregroundStyle(Theme.ink)
                         .frame(width: 40, height: 40)
-                        .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous))
+                        .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 0.5))
                     VStack(alignment: .leading, spacing: 2) {
                         Text(file.filename)
@@ -1367,7 +1400,7 @@ struct FileCard: View {
                             .lineLimit(1)
                         Text(subtitle)
                             .appFont(.caption)
-                            .foregroundStyle(downloadError == nil ? Theme.tertiaryInk : Color.red)
+                            .foregroundStyle(downloadError == nil ? Theme.tertiaryInk : Theme.danger)
                             .lineLimit(2)
                     }
                     Spacer(minLength: 0)
@@ -1423,7 +1456,7 @@ struct ApprovalView: View {
                     if let other = otherConversation {
                         Label("来自对话「\(other)」", systemImage: "bubble.left.and.bubble.right")
                             .appFont(.footnote, weight: .medium)
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(Theme.warn)
                     }
                     HStack(spacing: 10) {
                         Image(systemName: ToolPresentation.icon(request.toolName))

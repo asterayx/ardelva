@@ -40,7 +40,7 @@
 "HTTP 请求" = "HTTP request";
 "调用任意 HTTP API（非 GET 请求需确认）" = "Call any HTTP API (non-GET requests need approval)";
 "日历" = "Calendar";
-"查询和创建日历事件" = "Look up and create calendar events";
+"查看系统日历里的日程" = "View events in your system calendars";
 "提醒事项" = "Reminders";
 "查询、创建、完成提醒事项" = "Look up, create and complete reminders";
 "本地通知" = "Local notifications";
@@ -51,7 +51,6 @@
 "打开网页、地图、电话等（需确认）" = "Open web pages, maps, phone numbers, etc. (needs approval)";
 "记忆" = "Memory";
 "搜索和管理记忆，检索以前的对话和文档" = "Search and manage memory, search past chats and documents";
-"新事件" = "New event";
 "提醒" = "Reminder";
 // Design/ToolPresentation
 "搜索" = "Search";
@@ -72,6 +71,7 @@
 "查找地址" = "Look up address";
 "估算路程" = "Estimate travel time";
 "查找记忆" = "Search memory";
+"查找企业资料" = "Search enterprise library";
 "记住" = "Remember";
 "更新记忆" = "Update memory";
 "删除记忆" = "Delete memory";

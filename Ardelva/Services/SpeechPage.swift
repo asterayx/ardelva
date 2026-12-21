@@ -29,7 +29,8 @@ final class SpeechPage {
                 let current = CloudBridge.api
                 guard current?.base == account?.base, current?.token == account?.token else { fail(); return }
                 if type == "api" {
-                    if mode == .chat { _ = bridge.forwardSpeech(body, page: page) }
+                    // 字幕和听写同一个引擎：定稿、没有实时识别时的灰字也要整段识别
+                    _ = bridge.forwardSpeech(body, page: page)
                 } else {
                     _ = bridge.handle(type, body, page: page)
                 }

@@ -205,7 +205,8 @@ export function upload<T = unknown>(path: string, file: Blob, onProgress?: (load
 }
 
 export interface StreamHandlers {
-  onPhase?: (phase:"generating")=>void;
+  /// sources：企业知识问答在开始生成时先给出来源（答案写完前就能打开原文）
+  onPhase?: (phase:"generating", sources?: unknown[])=>void;
   onMeta?: (metadata:unknown)=>void;
   onDelta?: (text: string) => void;
   onProgress?: (done: number, total: number) => void;
@@ -233,10 +234,10 @@ export async function ndjson(path: string, body: unknown, h: StreamHandlers): Pr
       const line = buf.slice(0, i).trim();
       buf = buf.slice(i + 1);
       if (!line) continue;
-      let e: { phase?:string; meta?:unknown; delta?: string; progress?: [number, number]; done?: boolean; text?: string; error?: string };
+      let e: { phase?:string; sources?:unknown[]; meta?:unknown; delta?: string; progress?: [number, number]; done?: boolean; text?: string; error?: string };
       try { e = JSON.parse(line); } catch { continue; }
       if (typeof e.delta === "string") h.onDelta?.(e.delta);
-      else if (e.phase==="generating") h.onPhase?.(e.phase);
+      else if (e.phase==="generating") h.onPhase?.(e.phase, Array.isArray(e.sources) ? e.sources : undefined);
       else if (e.meta) h.onMeta?.(e.meta);
       else if (e.progress) h.onProgress?.(e.progress[0], e.progress[1]);
       else if (e.error) throw new APIError(e.error, 502);
@@ -252,8 +253,13 @@ export interface Me { demoOrg?:string; personalStorage?:string; userId: string; 
 export interface Session { expires?: number; id: string; platform: string; name: string; created: number; lastSeen: number; timeZone: string | null; tools: string[]; current: boolean }
 export interface ConfigState { managedPersonal?: boolean; internalAI?: string[]; blocked?: string[]; orgImportable?: string[]; config: UserConfig; rev: number; secretKeys: string[]; org?: ConfigOrgInfo | null }
 
+/// origin：服务器认的对外地址（私有化部署的 PUBLIC_URL）
+type Health = { demoSSO?: boolean; ok: boolean; login: "oidc" | "token"; origin?: string };
+/// 登录页、地址检查都要读，一个页面只请求一次
+let health: Promise<Health> | undefined;
+
 export const API = {
-  health: () => fetch("/api/health").then((r) => r.json() as Promise<{ demoSSO?:boolean; ok: boolean; login: "oidc" | "token" }>),
+  health: () => health ??= fetch("/api/health").then((r) => r.json() as Promise<Health>).catch((e) => { health = undefined; throw e; }),
   me: () => api<Me>("GET", "/me"),
   createTestToken: (name: string, hours: number) =>
     api<{token:string;session:Session}>("POST", "/test-tokens", {name,hours}),

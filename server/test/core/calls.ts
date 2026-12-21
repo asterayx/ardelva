@@ -116,6 +116,13 @@ export function memoryCalls(): Call[] {
   return calls;
 }
 
+/// 识别纠错替换：中文原样、英文整词、长的先换、换上去的不再被换
+export function speechCalls(): Call[] {
+  const fixes = [{ wrong: "华南医疗", right: "华澜医疗" }, { wrong: "阿德尔瓦", right: "Ardelva" }, { wrong: "AI", right: "A.I." }, { wrong: "华澜", right: "不该再换" }];
+  return ["和华南医疗开会", "阿德尔瓦的MAIL里说 AI 很好", "", "没有要换的"].map((t): Call => ["speech.applyFixes", [t, fixes]])
+    .concat([["speech.applyFixes", ["华南医疗", []]]]);
+}
+
 /// 本机的 /api/notes/…（core/local.ts）：对着假的笔记库（test/core/jsc.ts 的 HOST_JS）依次请求，后面的请求看得到前面的修改
 export function localCalls(): Call[] {
   const fx = fixture("local-vault");
@@ -206,5 +213,5 @@ export function brandCalls(): Call[] {
 }
 
 export const allCalls = (): Call[] => [
-  ...brandCalls(), ...todoCalls(), ...structureCalls(), ...propertiesCalls(), ...calqueryCalls(), ...templateCalls(), ...journalCalls(), ...memoryCalls(), ...localCalls(), ...syncCalls(),
+  ...brandCalls(), ...todoCalls(), ...structureCalls(), ...propertiesCalls(), ...calqueryCalls(), ...templateCalls(), ...journalCalls(), ...memoryCalls(), ...speechCalls(), ...localCalls(), ...syncCalls(),
 ];

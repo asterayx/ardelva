@@ -78,7 +78,7 @@
 "待定" = "Maybe";
 "未回复" = "Not replied";
 "**📅 日程** · %@" = "**📅 Events** · %@";
-"没有日历权限：在「工具 → 日历」里允许访问后，这里会显示手机上的日程。" = "No calendar access. Allow access in Tools → Calendar to see your phone's events here.";
+"没有日历权限：在「设置 > Ardelva > 日历」里允许「完全访问」后，这里会显示手机上的日程。" = "No calendar access. Allow “Full Access” in Settings > Ardelva > Calendars to see your phone's events here.";
 "全天" = "All day";
 "（无标题）" = "(Untitled)";
 "邀请：%@" = "Invitation: %@";
@@ -155,6 +155,9 @@
 "导入" = "Import";
 "正在结合转写稿整理你的笔记（%lld 字）" = "Tidying up your notes with the transcript (%lld characters)";
 "正在结合转写稿整理你的笔记…" = "Tidying up your notes with the transcript…";
+"正在停止录音…" = "Stopping the recording…";
+"先等录音上传完（还有 %lld 段）…" = "Waiting for the recording to upload (%lld segments left)…";
+"先等最后 %lld 段转写完…" = "Waiting for the last %lld segments to be transcribed…";
 "服务器返回的内容无法识别" = "Couldn't understand the server's response";
 "重新生成" = "Regenerate";
 "你写的每一条都保留了；原始记录放在最后的折叠块里。时间点可以点开转写稿对应的段落。" = "Everything you wrote is kept; your original notes are in a collapsed block at the end. Timestamps link to the matching part of the transcript.";

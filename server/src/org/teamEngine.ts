@@ -20,6 +20,9 @@ export type Config = {
 type Definition = { id: string; title: string; config: string; generation: number; seq: number; rev: number };
 type Model = Omit<TableMeta, "columns"> & { columns: Field[] };
 type Raw = { id: string; owner: string; data: string; deleted: number };
+// hasMatch 的缓存：每个数据库（组织）最多存这么多字符的显示文字，超出时先丢最久没用的表
+const MATCH_CACHE_CHARS = 8_000_000;
+const matchTexts = new WeakMap<SqlStorage, Map<string, { key: string; texts: string[]; size: number }>>();
 const asList = (v: string) => {
   if (!v) return [];
   if (v.startsWith("[")) {
@@ -351,22 +354,41 @@ export class TeamEngine {
     return { ...row, cells, display };
   }
   // Existence search only. Avoid retaining every row and stop at the first visible match.
+  /// 企业检索对每张表都要问一次「有没有行包含这些词」。大表逐行解析、算显示值要几十毫秒，
+  /// 所以按表格版本缓存每行的显示文字（各列用换行隔开，检索词按空白切开、不含换行，不会跨列命中）。
+  /// 版本：stamp() 覆盖列、关联表、权限、按日期变化的公式和成员目录表；seq 是单元格修改；
+  /// 行数、最大 rowid、活动记录覆盖追加、删除、恢复（「只看自己的行」时行数也覆盖归属转移）。
   hasMatch(query: string) {
     const t = this.visible()!;
     const words = query.trim().toLowerCase().split(/\s+/);
     const scope = this.scope();
-    const rows = this.db.exec<Raw>(
-      "SELECT id,owner,data,deleted FROM space_rows WHERE " + scope.where + " AND deleted=0", ...scope.args);
-    for (const { data, ...r } of rows) {
-      const row = this.typed(this.root, { ...r, ...JSON.parse(data) });
-      const pending = new Set(words);
-      for (const c of t.columns) {
-        const v = this.engine.display(t, c, this.engine.value(t, row, c)).toLowerCase();
-        for (const w of pending) if (v.includes(w)) pending.delete(w);
-        if (!pending.size) return true;
+    // 槽位：表格和这个人能看到的列、行范围；版本：表格内容
+    const slot = JSON.stringify([this.root, this.admin, t.columns.map((c) => c.id), scope.where, scope.args]);
+    const rows = this.db.exec<{ n: number; last: number | null }>(
+      "SELECT count(*) n, max(rowid) last FROM space_rows WHERE " + scope.where + " AND deleted=0", ...scope.args).one();
+    const activity = this.db.exec<{ last: number | null }>("SELECT max(rowid) last FROM space_activity WHERE item=?", this.root).one().last;
+    const key = JSON.stringify([this.stamp(), t.seq, rows.n, rows.last, activity]);
+    let cache = matchTexts.get(this.db);
+    if (!cache) matchTexts.set(this.db, (cache = new Map()));
+    let hit = cache.get(slot);
+    cache.delete(slot);
+    if (hit?.key !== key) {
+      const texts: string[] = [];
+      let size = 0;
+      for (const { data, ...r } of this.db.exec<Raw>(
+        "SELECT id,owner,data,deleted FROM space_rows WHERE " + scope.where + " AND deleted=0", ...scope.args)) {
+        const row = this.typed(this.root, { ...r, ...JSON.parse(data) });
+        const text = t.columns.map((c) => this.engine.display(t, c, this.engine.value(t, row, c)).toLowerCase()).join("\n");
+        texts.push(text);
+        size += text.length;
       }
+      hit = { key, texts, size };
+      let total = size;
+      for (const v of cache.values()) total += v.size;
+      for (const [id, v] of cache) { if (total <= MATCH_CACHE_CHARS) break; cache.delete(id); total -= v.size; }
     }
-    return false;
+    cache.set(slot, hit);
+    return hit.texts.some((text) => words.every((w) => text.includes(w)));
   }
   select(query: string, sort: string, desc: boolean, view: string) {
     const t = this.visible()!;

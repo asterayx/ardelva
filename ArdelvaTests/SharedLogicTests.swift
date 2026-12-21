@@ -40,6 +40,10 @@ final class SharedLogicTests: XCTestCase {
 
     // 要存进笔记库的：只给出分享时登录的那个账号的，取的时候不删（存好一项才删那一项）
     func testInboxNotesStayUntilRemoved() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("inbox-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        Inbox.directoryOverride = tmp
+        defer { Inbox.directoryOverride = nil; try? FileManager.default.removeItem(at: tmp) }
         let mine = InboxItem(prompt: "", notes: [InboxNote(title: "甲", text: "a")], account: "s|u1")
         let other = InboxItem(prompt: "", notes: [InboxNote(title: "乙", text: "b")], account: "s|u2")
         let unowned = InboxItem(prompt: "", notes: [InboxNote(title: "丙", text: "c")])
@@ -56,6 +60,30 @@ final class SharedLogicTests: XCTestCase {
     // 分享扩展里判断「能不能存进笔记库」用的上限和笔记库是同一个数
     func testInboxNoteLimitMatchesLibrary() {
         XCTAssertEqual(InboxNote.maxBytes, NotePaths.maxNoteBytes)
+        XCTAssertEqual(InboxFile.maxBytes, NotePaths.maxAttachmentBytes)
+    }
+
+    // 分享过来的别的文件：原样复制进收件箱，算「要存进笔记库的」（不新建对话），存好后连文件一起删
+    func testInboxFilesGoToLibrary() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("inbox-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        Inbox.directoryOverride = tmp
+        defer { Inbox.directoryOverride = nil; try? FileManager.default.removeItem(at: tmp) }
+        let source = tmp.appendingPathComponent("报价 单.zip")
+        try Data([1, 2, 3]).write(to: source)
+        let f = try Inbox.storeFile(source, name: "报价 单.zip")
+        XCTAssertEqual(try Data(contentsOf: Inbox.url(f)), Data([1, 2, 3]))
+        XCTAssertEqual(Inbox.url(f).lastPathComponent, "报价 单.zip", "保留原来的文件名")
+        let item = InboxItem(prompt: "", files: [f], account: "s|u1")
+        XCTAssertTrue(item.isLibrary)
+        try Inbox.put(item)
+        XCTAssertEqual(Inbox.pendingNotes(account: "s|u1").first?.files, [f])
+        XCTAssertTrue(Inbox.take(notes: false).isEmpty, "不会被当成交给助理的内容取走")
+        XCTAssertEqual(Inbox.pendingNotes(account: "s|u1").count, 1)
+        Inbox.removeFile(f)
+        Inbox.remove(item)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: Inbox.url(f).deletingLastPathComponent().path))
+        XCTAssertTrue(Inbox.pendingNotes(account: "s|u1").isEmpty)
     }
 
     // 分享过来的内容：要存进笔记库的和要新建对话的分开取，互不影响
@@ -89,5 +117,15 @@ final class SharedLogicTests: XCTestCase {
         let d = LineDiff.diff("甲\n乙\n丙", "甲\n丁\n丙")
         XCTAssertEqual(d.map(\.1), ["甲", "乙", "丁", "丙"])
         XCTAssertEqual(d.filter { $0.0 != d[0].0 }.count, 2)
+    }
+
+    // 系统识别的结果按确认过的纠错替换：和服务器转写同一套规则（中文原样、英文整词、长的先换、换上去的不再换）
+    func testSpeechFixesMatchServer() {
+        let fixes = [SpeechFix(wrong: "华南医疗", right: "华澜医疗"), SpeechFix(wrong: "阿德尔瓦", right: "Ardelva"),
+                     SpeechFix(wrong: "AI", right: "A.I."), SpeechFix(wrong: "华澜", right: "不该再换")]
+        XCTAssertEqual(SpeechFix.apply("和华南医疗开会", fixes), "和华澜医疗开会")
+        XCTAssertEqual(SpeechFix.apply("阿德尔瓦的MAIL里说 AI 很好", fixes), "Ardelva的MAIL里说 A.I. 很好")
+        XCTAssertEqual(SpeechFix.apply("华南医疗", []), "华南医疗")
+        XCTAssertEqual(SpeechFix.apply("", fixes), "")
     }
 }

@@ -233,6 +233,12 @@ final class MemoryManager {
         Array((cloud?.speechHints ?? []).prefix(max(0, limit)))
     }
 
+    /// 系统识别（不经过服务器转写）时在设备上替换用的纠错：热词接口随热词一起刷新的那份，没有时用记忆快照里的
+    func recognitionFixes() -> [SpeechFix] {
+        if let fixes = cloud?.speechFixes, !fixes.isEmpty { return fixes }
+        return speechFixes
+    }
+
     // MARK: 请求
 
     /// 调用一个记忆接口，成功后刷新；返回是否成功

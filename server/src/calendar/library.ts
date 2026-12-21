@@ -1,6 +1,7 @@
 import type { NotesService } from "../notes";
 import type { CalEvent, EventInput } from "./index";
 import { addDaysStr } from "./ics";
+import { icsToEntry } from "./davMap";
 import {
   stamp,
   midnight,
@@ -34,6 +35,8 @@ export function project(r: Row, key: number, e: Entry): CalEvent {
   const { exceptions, excluded, uid, ...fields } = e;
   return {
     ...fields,
+    // 系统日历通过 CalDAV 连着时，同一个日程在系统日历里也有一份（外部标识就是 UID），用它去重
+    uid,
     id: `internal:${r.id}:${r.rev}:${key}`,
     calendar: INTERNAL,
     noteId: r.id,
@@ -107,6 +110,7 @@ export class PersonalCalendar {
       since = 0;
     }
     const rebuild = !since;
+    let touched = rebuild ? high : 0;
     while (since < high) {
       const rows = this.sql
         .exec<{ id: string; path: string; rev: number; seq: number; content: string }>(
@@ -116,6 +120,7 @@ export class PersonalCalendar {
         .toArray();
       if (!rows.length) break;
       for (const r of rows) {
+        if (this.sql.exec("SELECT 1 FROM plan_index WHERE id=?", r.id).toArray().length) touched = r.seq;
         this.sql.exec("DELETE FROM plan_index WHERE id=?", r.id);
         this.sql.exec("DELETE FROM plan_invalid WHERE id=?", r.id);
         since = r.seq;
@@ -135,6 +140,7 @@ export class PersonalCalendar {
           continue;
         }
         if (e && !rebuild) this.sql.exec("INSERT OR IGNORE INTO plan_owner VALUES(?,?)", e.uid, r.id);
+        if (e) touched = r.seq;
         if (e)
           this.sql.exec(
             "INSERT INTO plan_index VALUES(?,?,?,?,?,?,?)",
@@ -149,6 +155,7 @@ export class PersonalCalendar {
       }
     }
     this.reconcileOwners(rebuild);
+    if (touched) this.sql.exec("INSERT OR REPLACE INTO cal_meta VALUES('plan_ctag',?)", String(touched));
     if (cursor !== prefix + high)
       this.sql.exec("INSERT OR REPLACE INTO cal_meta VALUES('plan_cursor',?)", prefix + high);
   }
@@ -219,8 +226,7 @@ export class PersonalCalendar {
     return list;
   }
   async create(input: EventInput, agent = false) {
-    const n = this.notes(),
-      id = (input.requestId || crypto.randomUUID()).toUpperCase();
+    const id = (input.requestId || crypto.randomUUID()).toUpperCase();
     if (!/^[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}$/.test(id)) throw new PlanError("日程标识无效");
     const e = editEntry(input, this.tz(), id);
     const existing = this.rows("p.uid=? OR p.id=?", id, id)[0];
@@ -229,6 +235,11 @@ export class PersonalCalendar {
         return project(existing, originalKey(e), e);
       throw new PlanError("日程已存在，请刷新", 409);
     }
+    const saved = await this.insert(id, e, agent);
+    return project({ id: saved.id, uid: id, rev: saved.rev, data: "", agent: +agent }, originalKey(e), e);
+  }
+  private async insert(id: string, e: Entry, agent: boolean) {
+    const n = this.notes();
     const folder = n.lang() === "en" ? "Events" : "日程";
     const path =
       folder +
@@ -240,16 +251,63 @@ export class PersonalCalendar {
         .trim()
         .slice(0, 60) +
       "-" +
-      id.slice(0, 8) +
+      e.uid.replace(/[^A-Za-z0-9]/g, "").slice(0, 8) +
       ".md";
     const saved = await n.saveMd({ id, path, baseRev: 0, content: writeEntry("", e) }, null, () => {
       this.refresh();
-      if (n.occupied(path) || this.sql.exec("SELECT 1 FROM plan_owner WHERE uid=?", id).toArray().length)
+      if (n.occupied(path) || this.sql.exec("SELECT 1 FROM plan_owner WHERE uid=?", e.uid).toArray().length)
         throw new PlanError("日程已存在，请刷新", 409);
     });
     n.notify();
-    this.sql.exec("INSERT INTO plan_origin VALUES(?,?,?)", saved.note.id, id, agent ? 1 : 0);
-    return project({ id: saved.note.id, uid: id, rev: saved.note.rev, data: "", agent: +agent }, originalKey(e), e);
+    this.sql.exec("INSERT INTO plan_origin VALUES(?,?,?)", saved.note.id, e.uid, agent ? 1 : 0);
+    return saved.note;
+  }
+
+  // MARK: CalDAV（系统日历是客户端）。资源名就是 UID，ETag 是笔记的版本号
+
+  /// 日历有没有变：最后一次改动日程笔记的序号（别的笔记变了不算）
+  davTag() {
+    this.refresh();
+    return this.sql.exec<{ v: string }>("SELECT v FROM cal_meta WHERE k='plan_ctag'").toArray()[0]?.v ?? "0";
+  }
+  davList() {
+    return this.rows("1").map((r) => ({ uid: r.uid, rev: r.rev }));
+  }
+  davRead(uid: string) {
+    const r = this.rows("p.uid=?", uid)[0];
+    return r ? { rev: r.rev, entry: JSON.parse(r.data) as Entry } : null;
+  }
+  /// 系统日历写进来的整个 .ics。rev：客户端以为的版本（If-Match），null 表示只能新建（If-None-Match: *）
+  async davWrite(uid: string, ics: string, rev: number | null | undefined) {
+    const n = this.notes(),
+      tz = this.tz();
+    const untitled = n.lang() === "en" ? "(Untitled)" : "（无标题）";
+    const row = this.rows("p.uid=?", uid)[0];
+    if (row ? rev === null || (rev !== undefined && rev !== row.rev) : rev != null)
+      throw new PlanError("日程已变化，请刷新", 412);
+    if (!row) {
+      const e = icsToEntry(ics, { tz, uid, untitled });
+      const id = /^[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}$/i.test(uid) && !this.sql.exec("SELECT 1 FROM notes WHERE id=?", uid.toUpperCase()).toArray().length
+        ? uid.toUpperCase()
+        : crypto.randomUUID().toUpperCase();
+      await this.insert(id, e, false);
+      return true;
+    }
+    const old: Entry = JSON.parse(row.data);
+    const next = icsToEntry(ics, { tz, uid, untitled, old });
+    if (JSON.stringify(next) === row.data) return false;
+    const { content, note } = n.read({ id: row.id });
+    await n.saveMd({ id: row.id, path: note.path, baseRev: row.rev, content: writeEntry(content!, next) }, null, () => {
+      if (this.rows("p.id=? AND p.rev=?", row.id, row.rev).length !== 1) throw new PlanError("日程已变化，请刷新", 412);
+    });
+    n.notify();
+    return false;
+  }
+  async davDelete(uid: string, rev?: number) {
+    const row = this.rows("p.uid=?", uid)[0];
+    if (!row) throw new PlanError("没有这个日程", 404);
+    if (rev !== undefined && rev !== row.rev) throw new PlanError("日程已变化，请刷新", 412);
+    await this.notes().remove({ id: row.id }, row.rev);
   }
   current(id: string) {
     const [, note, rev, original] = id.split(":");

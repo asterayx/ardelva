@@ -2,6 +2,7 @@ import {ZonePicker} from "./ZonePicker";
 import {zone} from "../../src/calendar/personal";
 import {setAccountZone} from "../lib/clock";
 import {NotificationSettings} from "./NotificationSettings";
+import {CalendarDevices} from "./CalendarDevices";
 // 设置页的「日历」：连接 iCloud、飞书、其他 CalDAV、Google 账户和 ICS 订阅地址（只读，个人账户不用 Google 授权），每个日历显示 / 算忙，助理写日历的权限和工作时间。
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Trash2 } from "lucide-react";
@@ -103,7 +104,7 @@ export function CalendarSection() {
           {!s.accounts.some(a => a.kind !== "internal") && (auth.demoReader || !s.accounts.length) && <p className="cal-hint">{!s.accounts.length && t("还没有连接日历。")}{auth.demoReader && t("当前使用 Demo 单点登录。通过内部令牌连接的日历和邮箱只在原令牌账号下显示。")}</p>}
           {s.accounts.map((a) => (
             <AccountRow key={a.id} a={a} calendars={s.calendars.filter((c) => c.account === a.id)}
-              onRemove={async () => { if (await confirm.ask(t("断开「{name}」？", { name: a.name }), { body: t("只是不再同步到这里，原日历里的事件不受影响。"), confirm: t("断开"), danger: true })) void act(() => CalAPI.removeAccount(a.id)); }}
+              onRemove={async () => { if (await confirm.ask(t("断开「{name}」？", { name: a.name }), { body: t("只是不再同步到这里，原日历里的日程不受影响。"), confirm: t("断开"), danger: true })) void act(() => CalAPI.removeAccount(a.id)); }}
               onCalendar={(id, p) => act(() => CalAPI.setCalendar(id, p))} />
           ))}
           <div className="cal-add">
@@ -120,11 +121,12 @@ export function CalendarSection() {
             {s.missed.map((at,i)=><p key={i}>{formatTime(at)}</p>)}
           </details>}
           {s.accounts.length > 0 && <>
-            {!auth.localLibrary&&<div className="cal-pref-row"><span>{t("日程与待办提醒")}<small>{t("仅为已同步的事项推送到已授权的 Apple 设备")}</small></span>
+            {!auth.localLibrary&&<div className="cal-pref-row"><span>{t("日程与待办提醒")}<small>{s.devices?.length?t("日程提醒由连接的系统日历发出，这里只推送待办提醒"):t("仅为已同步的事项推送到已授权的 Apple 设备")}</small></span>
             <Toggle checked={!!s.prefs.planAlerts} onChange={planAlerts=>setPrefs({planAlerts})}/></div>}
+            {!auth.localLibrary&&!auth.demoReader&&s.accounts.some(a=>a.id==="internal")&&<CalendarDevices devices={s.devices??[]} changed={devices=>setS({...s,devices})}/>}
             <h4>{t("助理")}</h4>
             <div className="cal-pref-row">
-              <span>{t("允许助理写日历")}<small>{t("每次新建、修改、删除都要你确认；只能改它自己建的事件")}</small></span>
+              <span>{t("允许助理写日历")}<small>{t("每次新建、修改、删除都要你确认；只能改它自己建的日程")}</small></span>
               <Toggle checked={s.prefs.agentWrite} onChange={(v) => setPrefs({ agentWrite: v })} />
             </div>
             <div className="cal-pref-row">
@@ -208,7 +210,7 @@ function AccountRow({ a, calendars, onRemove, onCalendar }: {
             <small>{c.creation === "unknown" ? t("权限未知") : canCreate(c) ? t("可新建") : c.writable ? t("不可新建") : t("只读")}</small>
           </span>
           <label title={t("在日历里显示，并同步")}><input type="checkbox" checked={c.enabled} onChange={(e) => onCalendar(c.id, { enabled: e.target.checked })} />{t("显示")}</label>
-          <label title={t("助理找空档时把这个日历里的事件算作忙")}><input type="checkbox" checked={c.busy} disabled={!c.enabled} onChange={(e) => onCalendar(c.id, { busy: e.target.checked })} />{t("算忙")}</label>
+          <label title={t("助理找空档时把这个日历里的日程算作忙")}><input type="checkbox" checked={c.busy} disabled={!c.enabled} onChange={(e) => onCalendar(c.id, { busy: e.target.checked })} />{t("算忙")}</label>
         </div>
       ))}
     </div>

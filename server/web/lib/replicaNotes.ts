@@ -87,6 +87,8 @@ export async function syncDocuments(db:Database, state:SyncState, remote:Remote,
         if (expected && expected.hash!==result.note.hash) throw Error("笔记版本已更新，请重新同步");
         received();
       }
+      // 清单里直接带来的正文也算作已收到（进度显示）
+      for (const m of (result.changes??[]) as (NoteMeta&{content?:string})[]) if (typeof m.content==="string") received();
       for (const m of [...(result.changes??[]),...(result.moved??[]),result.note,result.conflict] as NoteMeta[])
         if (m && !m.deleted) meta.set(m.path,m);
     }

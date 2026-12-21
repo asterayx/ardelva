@@ -12,6 +12,7 @@ import { demoProbe } from "./demoProbe";
 import type { Env } from "./types";
 import { configureNetGuard } from "./netguard";
 import { PREVIEW_SHELL } from "./previewShell";
+import { checkOrigin, probeProof } from "./originCheck";
 import { discover, exchangeCode, oidcEnabled, openState, randomToken, sealState, sha256, b64url, userIdFor } from "./oidc";
 export { UserAgent } from "./agent";
 export { Sandbox } from "./tools/sandbox-do";
@@ -38,7 +39,10 @@ export default {
       const check = demo && env.ORG_SINGLE === "on" && env.ORG && env.DEMO_REVISION
         && req.method === "GET" && url.searchParams.get("release") === env.DEMO_REVISION;
       const status = check ? await call<{ready:boolean}>(orgStub(env, DEMO_ORG_ID), "/internal/demo-search-status", {}) : null;
-      return Response.json({ ok: true, service: "ardelva-agent", login: oidcEnabled(env) ? "oidc" : "token",
+      // origin：服务器认的对外地址（PUBLIC_URL）。网页拿它和地址栏比，对不上时提示改地址或改配置
+      // proof：对外地址验证用（originCheck.ts），带 ?probe=<随机数> 时才有
+      const proof = await probeProof(env, url.searchParams.get("probe"));
+      return Response.json({ ok: true, service: "ardelva-agent", login: oidcEnabled(env) ? "oidc" : "token", origin: url.origin, ...(proof ? { proof } : {}),
         ...(demo ? {demoSSO:true,revision:env.DEMO_REVISION} : {}), ...(status ? {parallelSearch:status.ready} : {}) });
     }
     // 请求头声明的大小超限：读进内存之前就拒绝
@@ -51,6 +55,14 @@ export default {
       if (limited) return limited;
     }
     if (url.pathname.startsWith("/auth/")) return handleAuth(req, env, url).catch((e) => authError((e as Error).message));
+    // 手动添加 CalDAV 账户时日历 App 只知道服务器地址：用户名填设置里显示的账户 ID，转到这个用户的日历
+    if (url.pathname === "/.well-known/caldav") {
+      let user = "";
+      try { user = atob((req.headers.get("authorization") ?? "").replace(/^Basic\s+/i, "")).split(":")[0]; } catch {}
+      if (!/^[0-9a-f]{64}$/.test(user))
+        return new Response("Unauthorized", { status: 401, headers: { "WWW-Authenticate": 'Basic realm="Ardelva", charset="UTF-8"' } });
+      return new Response(null, { status: 301, headers: { Location: "/api/dav/" + user + "/" } });
+    }
     if (!url.pathname.startsWith("/api/")) return new Response("Ardelva agent", { status: 404 });
     if (url.pathname === "/api/link/read" && req.method === "POST") {
       const bytes = await limitedBody(req, 64 * 1024);
@@ -68,6 +80,22 @@ export default {
       return stub.fetch("https://do/internal/tasks-feed", { method: "POST", body: JSON.stringify({ token: cal[2] }) });
     }
 
+    // 系统日历（CalDAV）：/api/dav/<用户的 Durable Object ID>/…（日历 App 用设备密码认证，由用户的 Durable Object 校验）
+    const dav = /^\/api\/dav\/([0-9a-f]{64})\/(.*)$/.exec(url.pathname);
+    if (dav) {
+      let stub: DurableObjectStub;
+      try { stub = env.USER.get(env.USER.idFromString(dav[1])); } catch { return new Response("Not found", { status: 404 }); }
+      const headers = new Headers();
+      for (const k of ["authorization", "depth", "if-match", "if-none-match", "content-type"]) {
+        const v = req.headers.get(k);
+        if (v) headers.set(k, v);
+      }
+      headers.set("x-dav-base", "/api/dav/" + dav[1] + "/");
+      const body = ["GET", "HEAD", "OPTIONS", "DELETE"].includes(req.method) ? null : await limitedBody(req, 1024 * 1024);
+      if (body === null && !["GET", "HEAD", "OPTIONS", "DELETE"].includes(req.method)) return new Response(null, { status: 413 });
+      return stub.fetch("https://do/internal/dav/" + dav[2], { method: req.method, headers, body });
+    }
+
     const exchange = url.pathname === "/api/me" && req.method === "GET" && req.headers.get("x-ardelva-browser") === "1";
     if (exchange && (!req.headers.get("authorization")?.startsWith("Bearer ") ||
         (req.headers.has("origin") && req.headers.get("origin") !== url.origin) ||
@@ -82,6 +110,9 @@ export default {
     if ((expected !== null && expected !== encodeURIComponent(auth.userId)) || (socketOwner !== null && socketOwner !== auth.userId)) {
       return Response.json({ error: "登录账号已切换" }, { status: 401 });
     }
+    // 对外地址验证（管理中心、设置里的「对外地址」）：服务器去 PUBLIC_URL 要一次 proof。只访问固定的 PUBLIC_URL，结果缓存一分钟
+    if (url.pathname === "/api/origin-check" && (req.method === "GET" || req.method === "POST"))
+      return Response.json(await checkOrigin(env, { force: req.method === "POST" }), { headers: { "cache-control": "private, no-store" } });
     const headers = new Headers(req.headers);
     headers.delete("x-demo-read");
     headers.delete("authorization");
@@ -160,6 +191,16 @@ function publicURL(req: Request, env: Env): URL {
   return url;
 }
 
+/// 浏览器会话的来源和对外地址对不上：多半是 PUBLIC_URL 配错（端口、http/https、用了局域网地址），
+/// 在日志里写清两个地址。每个来源只写一次，最多记 20 个，跨站探测刷不满日志。
+const warnedOrigins = new Set<string>();
+function warnOrigin(origin: string, expected: string) {
+  if (warnedOrigins.has(origin) || warnedOrigins.size >= 20) return;
+  warnedOrigins.add(origin);
+  console.warn(`[ardelva] 拒绝来自 ${origin.slice(0, 200)} 的浏览器写操作或实时连接：服务器的对外地址是 ${expected}。` +
+    `如果这是你们自己的访问地址，把 PUBLIC_URL 改成浏览器地址栏里的地址（协议、主机名、端口都要一致）。`);
+}
+
 const userStub = (env: Env, userId: string) => env.USER.get(env.USER.idFromName(userId));
 
 // MARK: 会话
@@ -236,7 +277,7 @@ async function authenticate(req: Request, env: Env, url: URL): Promise<Auth> {
     if (!t) return { error: "未登录", status: 401 };
     // 浏览器会话：防跨站请求。写操作必须带自定义头（跨站页面不经预检带不了），WebSocket 必须同源
     const origin = req.headers.get("origin");
-    if (origin && origin !== url.origin) return { error: "跨站请求被拒绝", status: 403 };
+    if (origin && origin !== url.origin) { warnOrigin(origin, url.origin); return { error: "跨站请求被拒绝", status: 403 }; }
     const upgrade = req.headers.get("upgrade")?.toLowerCase() === "websocket";
     if (upgrade && !origin) return { error: "跨站请求被拒绝", status: 403 };
     if (!upgrade && !["GET", "HEAD"].includes(req.method) && req.headers.get("x-ardelva") !== "1") {

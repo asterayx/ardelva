@@ -304,11 +304,15 @@ export class Spaces {
       .toArray()
       .map((r) => r.id);
   }
+  /// 这个人当前能读的全部未归档空间（每次检索都重新算，不缓存授权）
+  readableRooms(actor:string, manager:boolean) {
+    return this.db.exec<SpaceRow>("SELECT * FROM spaces WHERE archived=0").toArray()
+      .filter(s=>manager || this.rank(s,actor)>=0);
+  }
   knowledgeRooms(actor:string, manager:boolean, current:string, scope:string, chosen:unknown) {
     check(["current","common","custom","all"].includes(scope),"无效的知识范围",400);
     if(scope==="custom") check(Array.isArray(chosen) && chosen.length<=500 && chosen.every(x=>typeof x==="string" && x.length<=64),"无效的空间选择",400);
-    const rooms = this.db.exec<SpaceRow>("SELECT * FROM spaces WHERE archived=0").toArray()
-      .filter(s=>manager || this.rank(s,actor)>=0);
+    const rooms = this.readableRooms(actor,manager);
     check(rooms.some(x=>x.id===current),"空间不存在或无权访问",404);
     const selected=rooms.filter(s=>scope==="all" || (scope==="custom" ? Array.isArray(chosen)&&chosen.includes(s.id) :
         s.id===current || (scope==="common" && this.category(s.id)==="common")));

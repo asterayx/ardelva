@@ -108,7 +108,7 @@ struct ChildPagesSheet: View {
         let s = NoteTemplates.settings(store.settings)
         let kids = notes.childPages(of: path, s)
         NavigationStack {
-            List {
+            List { Group {
                 Section {
                     ForEach(kids) { e in
                         Button { onOpen(e.path) } label: {
@@ -122,7 +122,8 @@ struct ChildPagesSheet: View {
                 } footer: {
                     Text(kids.isEmpty ? String(localized: "还没有子页面。子页面的属性里写着「上级: \"[[\(NotePaths.baseName(path))]]\"」，和放在哪个文件夹无关。") : String(localized: "父子关系由子页面属性里的「上级」决定，和放在哪个文件夹无关。"))
                 }
-            }
+            }.listRowBackground(Theme.surface)
+            }.canvasBackground()
             .navigationTitle("子页面")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -185,7 +186,7 @@ struct NewPageSheet: View {
         let s = NoteTemplates.settings(store.settings)
         let tpls = notes.templates(s)
         NavigationStack {
-            Form {
+            Form { Group {
                 Section("类型") {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 72), spacing: 8)], spacing: 8) {
                         if let onDaily {
@@ -214,7 +215,7 @@ struct NewPageSheet: View {
                         .focused($nameFocused)
                         .submitLabel(.done)
                         .onSubmit { if canCreate { create(s) } }
-                    if exists(s) { Text("这个文件夹里已经有同名页面，会自动加上编号。").appFont(.caption).foregroundStyle(.orange) }
+                    if exists(s) { Text("这个文件夹里已经有同名页面，会自动加上编号。").appFont(.caption).foregroundStyle(Theme.warn) }
                 }
                 Section {
                     TextField("（最外层）", text: $folder)
@@ -225,7 +226,7 @@ struct NewPageSheet: View {
                         Toggle("上级是「\(NotePaths.baseName(parent))」", isOn: $withParent)
                     }
                 }
-                if let errorText { Text(errorText).foregroundStyle(.red) }
+                if let errorText { Text(errorText).foregroundStyle(Theme.danger) }
                 // 「新建」放在最下面：先选类型、填名字（必填），最后点它
                 Section {
                     Button { create(s) } label: {
@@ -238,7 +239,8 @@ struct NewPageSheet: View {
                 } footer: {
                     if !canCreate { Text("填上页面名字后才能新建。") }
                 }
-            }
+            }.listRowBackground(Theme.surface)
+            }.canvasBackground()
             .navigationTitle("新建页面")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -300,7 +302,7 @@ struct NewPageSheet: View {
 
     private func typeCard(_ label: String, icon: String, on: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(spacing: 5) {
+            VStack(spacing: 6) {
                 Image(systemName: icon).iconFont(.xl, weight: .light)
                 Text(label).appFont(.caption).lineLimit(1)
             }

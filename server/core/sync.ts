@@ -29,7 +29,8 @@ export interface SyncFiles {
   hash(path: string): string | null;
   /// 读成文本；不存在或不是 UTF-8 时为 null
   read(path: string): string | null;
-  write(path: string, content: string): void;
+  /// mtime：服务器记录的修改时间（毫秒）。给了就把文件的修改时间设成它，「最近打开」等列表显示的是笔记真正改过的时间，不是下载的时间
+  write(path: string, content: string, mtime?: number): void;
   /// 删除文件或空文件夹
   remove(path: string): void;
   /// 移动（上级文件夹不存在时建好）；没移成返回 false
@@ -43,7 +44,7 @@ export const hostFiles: SyncFiles = {
   list: () => host<SyncFile[]>("sync.list"),
   hash: (p) => host<string | null>("sync.hash", p),
   read: (p) => host<string | null>("sync.read", p),
-  write: (p, c) => { host<null>("sync.write", p, c); },
+  write: (p, c, t) => { host<null>("sync.write", p, c, t ?? null); },
   remove: (p) => { host<null>("sync.remove", p); },
   move: (a, b) => host<boolean>("sync.move", a, b),
   mkdir: (p) => { host<null>("sync.mkdir", p); },
@@ -54,8 +55,9 @@ export const hostFiles: SyncFiles = {
 export type SyncRequest =
   /// body 是 JSON 文本
   | { kind: "json"; method: string; path: string; body?: string }
-  /// 下载到 to。check 为 true 时：写入前本机这个文件的哈希必须还是 expect（null = 没有这个文件），变了就不写，回答 written: false
-  | { kind: "download"; path: string; to: string; check: boolean; expect: string | null }
+  /// 下载到 to。check 为 true 时：写入前本机这个文件的哈希必须还是 expect（null = 没有这个文件），变了就不写，回答 written: false。
+  /// mtime：写好后把文件的修改时间设成它（服务器记录的修改时间，毫秒）
+  | { kind: "download"; path: string; to: string; check: boolean; expect: string | null; mtime?: number }
   /// 把 from 这个文件的内容原样 PUT 上去
   | { kind: "upload"; path: string; from: string; contentType: string };
 
@@ -150,8 +152,8 @@ export function* runSync(files: SyncFiles, start: SyncStart): Run<SyncDone> {
   const setEntry = (m: NoteMeta) => {
     state.entries[m.id] = { id: m.id, path: m.path, kind: m.kind, rev: m.rev, hash: m.hash, ...(m.kind === "dir" && m.icon ? { icon: m.icon } : {}) };
   };
-  const writeLocal = (path: string, content: string) => {
-    files.write(path, content);
+  const writeLocal = (path: string, content: string, mtime?: number) => {
+    files.write(path, content, mtime);
     out.written.push(path);
   };
   /// 扫描笔记库：路径 → 文件（不合规的路径不同步）
@@ -173,17 +175,23 @@ export function* runSync(files: SyncFiles, start: SyncStart): Run<SyncDone> {
   };
 
   /// 下载并写到本机。expect：开始下载时本机文件的哈希（null = 没有这个文件）；写入前本机已经变了就不写，返回 false
-  function* download(m: NoteMeta, expect?: string | null): Run<boolean> {
+  function* download(m: NoteMeta & { content?: string }, expect?: string | null): Run<boolean> {
     const id = encodeURIComponent(m.id);
+    if (m.kind === "md" && typeof m.content === "string") {
+      // 清单里已经带了这一版的正文（服务器同一行读出，哈希就是 m.hash）
+      if (expect !== undefined && files.hash(m.path) !== expect) return false;
+      writeLocal(m.path, m.content, m.mtime);
+      return true;
+    }
     if (m.kind === "md") {
       const r = yield* json<{ note: NoteMeta; content?: string | null }>("GET", `/notes/file?id=${id}`);
       if (r.note.id !== m.id || r.note.hash !== m.hash || r.note.path !== m.path || typeof r.content !== "string")
         throw new HttpError(409, "下载期间笔记已改变，请重新同步");
       if (expect !== undefined && files.hash(m.path) !== expect) return false;
-      writeLocal(m.path, r.content ?? "");
+      writeLocal(m.path, r.content ?? "", r.note.mtime);
       return true;
     }
-    const r = checked(yield { kind: "download", path: `/notes/raw?id=${id}&download=1`, to: m.path, check: expect !== undefined, expect: expect ?? null });
+    const r = checked(yield { kind: "download", path: `/notes/raw?id=${id}&download=1`, to: m.path, check: expect !== undefined, expect: expect ?? null, ...(m.mtime ? { mtime: m.mtime } : {}) });
     if (r.written === false) return false;
     out.written.push(m.path);
     return true;
@@ -193,7 +201,8 @@ export function* runSync(files: SyncFiles, start: SyncStart): Run<SyncDone> {
     const local = scan();
     const byId = new Map([...local.values()].filter(f=>f.id).map(f=>[f.id,f]));
     while (true) {
-      const ch = yield* json<{ seq: number; changes: NoteMeta[]; more?: boolean }>("GET", `/notes?since=${state.seq}&limit=256`);
+      // content=1：小篇笔记的正文随清单返回，首次同步不必逐篇请求（老服务器忽略这个参数）
+      const ch = yield* json<{ seq: number; changes: (NoteMeta & { content?: string })[]; more?: boolean }>("GET", `/notes?since=${state.seq}&limit=256&content=1`);
       yield* applyPage(ch.changes, local, byId);
       // A native download lost its compare-and-swap. Leave the page unacknowledged
       // and keep this path out of the upload pass until the next scan.
@@ -204,7 +213,7 @@ export function* runSync(files: SyncFiles, start: SyncStart): Run<SyncDone> {
     }
   }
 
-  function* applyPage(changes: NoteMeta[], local: Map<string, SyncFile>, byId: Map<string|undefined,SyncFile>): Run<void> {
+  function* applyPage(changes: (NoteMeta & { content?: string })[], local: Map<string, SyncFile>, byId: Map<string|undefined,SyncFile>): Run<void> {
     for (const m of changes) {
       const e = state.entries[m.id];
       if (m.deleted) {
@@ -364,7 +373,7 @@ export function* runSync(files: SyncFiles, start: SyncStart): Run<SyncDone> {
     // unchanged save). Keep the previous cursor until pull can move the file.
     if (r.note.path !== path) throw new HttpError(409,"笔记已移动，请先同步");
     if (r.content != null) {
-      writeLocal(r.note.path, r.content);   // 合并后的内容，或冲突时服务器上的版本
+      writeLocal(r.note.path, r.content, r.note.mtime);   // 合并后的内容，或冲突时服务器上的版本
     }
     setEntry(r.note);
     if (r.conflict) {
@@ -427,7 +436,7 @@ export function* runSync(files: SyncFiles, start: SyncStart): Run<SyncDone> {
             const r = yield* json<{ note: NoteMeta; content?: string | null }>("GET", `/notes/file?id=${id}`);
             if (r.note.id!==e.id || files.hash(r.note.path)!==null || scan().has(r.note.path))
               throw new HttpError(409,"删除期间路径已被占用，本机修改已保留");
-            if (r.note.kind === "md" && typeof r.content==="string") writeLocal(r.note.path,r.content);
+            if (r.note.kind === "md" && typeof r.content==="string") writeLocal(r.note.path,r.content,r.note.mtime);
             else if (!(yield* download(r.note,null))) throw new HttpError(409,"下载期间本机已编辑，请重新同步");
             setEntry(r.note);
           } else if (err instanceof HttpError && err.status === 404) {

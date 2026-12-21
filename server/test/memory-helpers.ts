@@ -99,6 +99,9 @@ export interface MockState {
   embedCalls: { auth: string | null; input: string[]; model: string }[];
   rerankCalls: { auth: string | null; query: string; documents: string[]; top_n?: number }[];
   dims: number;
+  /// 回应前先等多少毫秒（测试检索每一步的时限）
+  embedDelayMs?: number;
+  rerankDelayMs?: number;
 }
 
 export interface MockServer {
@@ -135,6 +138,7 @@ export async function startMockServer(): Promise<MockServer> {
     };
     const auth = (req.headers["authorization"] as string | undefined) ?? null;
     if (req.url === "/v1/embeddings" && req.method === "POST") {
+      if (state.embedDelayMs) await new Promise((r) => setTimeout(r, state.embedDelayMs));
       if (state.embedDown) return send(503, { error: "down" });
       if (state.embedFailOnce) { state.embedFailOnce = false; return send(503, { error: "busy" }); }
       const b = JSON.parse(body);
@@ -146,6 +150,7 @@ export async function startMockServer(): Promise<MockServer> {
       return send(200, { object: "list", data, model: b.model });
     }
     if (req.url === "/v1/rerank" && req.method === "POST") {
+      if (state.rerankDelayMs) await new Promise((r) => setTimeout(r, state.rerankDelayMs));
       if (state.rerankDown) return send(500, { error: "down" });
       const b = JSON.parse(body);
       state.rerankCalls.push({ auth, query: b.query, documents: b.documents, top_n: b.top_n });

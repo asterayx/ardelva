@@ -30,6 +30,7 @@ import { FileUpload, ObjectFile, SpaceFiles } from "./spaceFiles";
 import { modelCatalog } from "../llm/catalog";
 import { configureNetGuard } from "../netguard";
 import { managedServices, spacesEnabled } from "./deployment";
+import { companyKnowledgeAllowed, POLICY_REFUSED, type ModelOwner } from "./assistantSearch";
 import { Spaces, spaceJSON } from "./spaces";
 import { SpaceError, type Form } from "./spaceTables";
 // 组织（Durable Object，每个组织一个）：成员、组、角色、邀请、策略、组织配置和加密的 Key、审计日志、用量汇总。
@@ -383,6 +384,25 @@ export class Org extends DurableObject<Env> {
     }
   }
 
+  /// 分片向量检索（MRAG_SHARD_MODE=exact/shadow）：企业问答和私人助理的企业检索共用。范围变了（空间少了、
+  /// 新隐藏了文档）就中止，不用旧范围的结果。不满足条件时返回 undefined，用组织本库的向量。
+  private shardProvider(config:UserConfig, actor:string, rooms:string[], denied:string[], current:()=>{rooms:string[];denied:string[]}) {
+    const embed=retrievalService(config,"embedding");
+    const mode=this.env.MRAG_SHARD_MODE;
+    if(!this.env.SHARDS || (mode!=="exact" && mode!=="shadow") || rooms.length>16 || embed?.dimensions!==1024)return undefined;
+    const coordinator=this.coordinator??=new ShardCoordinator(this.sql,this.env.SHARDS,this.id);
+    const generation=indexGeneration(this.sql);
+    const signature=signatureFor(embed);
+    const validateScope=()=>{
+      const now=current();
+      if(rooms.some(room=>!now.rooms.includes(room)) || now.denied.some(id=>!denied.includes(id)))
+        throw new SpaceError("知识或权限已更改，请重新提问",409);
+    };
+    const provider=coordinator.provider(actor,validateScope,mode==="shadow");
+    this.ctx.waitUntil(Promise.allSettled(rooms.map(room=>coordinator.advance(room,signature,generation))));
+    return provider;
+  }
+
   private demoMember(b: {demoReader?:boolean;userId?:string}): MemberRow | undefined {
     return b.demoReader === true && isDemoVisitor(this.env,b.userId ?? "")
       ? {user_id:b.userId!,name:null,email:null,role:"admin",joined:0,status:"active"} : undefined;
@@ -550,6 +570,44 @@ export class Org extends DurableObject<Env> {
           content.revision += "/brand/"+rev;
         }
         return json(content);
+      }
+      case "/internal/member-search": {
+        // 私人对话里的助理按发起人身份检索企业库（organizations.md §8.1）：每次都按当前成员资格和
+        // 空间授权重新算范围，不建跨空间汇总索引；返回前再核对一次，权限变了就不返回。
+        if(this.env.ORG_SINGLE!=="on" || !spacesEnabled(this.env))return fail("未启用企业检索",404);
+        const text=typeof b.text==="string" ? b.text.trim() : "";
+        if(!text || text.length>500)return fail("问题需要 1 至 500 个字");
+        const actor=String(b.userId??"");
+        const model=b.model as ModelOwner|undefined;
+        if(!model || (model.org!==null && typeof model.org!=="string") || typeof model.restricted!=="boolean")return fail("无效请求");
+        const scope=()=>{
+          const member=this.member(actor);
+          if(!member)throw new SpaceError("不是组织成员",403);
+          if(!companyKnowledgeAllowed(this.id,this.policies(),managedServices(this.env),model))throw new SpaceError(POLICY_REFUSED,422);
+          const admin=isAdmin(member.role);
+          return {admin,rooms:this.spaces.readableRooms(actor,admin).map(s=>s.id),denied:this.spaces.hidden(actor,admin)};
+        };
+        const first=scope();
+        if(!first.rooms.length)return spaceJSON({sources:[],methods:[],partial:false});
+        const validate=(docs:Passage[])=>{
+          const now=scope(), denied=new Set(now.denied);
+          const refs=docs.map(d=>[d.id,d.space,d.rev]);
+          if(docs.some(d=>denied.has(d.id)||!now.rooms.includes(d.space)) || this.sql.exec(
+            `SELECT 1 FROM json_each(?) r WHERE NOT EXISTS (
+              SELECT 1 FROM space_items i WHERE id=json_extract(r.value,'$[0]')
+              AND space=json_extract(r.value,'$[1]') AND rev=json_extract(r.value,'$[2]')
+              AND deleted=0 AND (kind!='memory' OR ${activeFact})
+            ) LIMIT 1`, JSON.stringify(refs)).toArray().length)
+            throw new SpaceError("知识或权限已更改，请重新检索",409);
+        };
+        const {docs,partial,complete}=this.ctx.storage.transactionSync(()=>candidates(this.sql,first.rooms,text,first.denied));
+        const config=this.asUserConfig(this.config());
+        const provider=this.shardProvider(config,actor,first.rooms,first.denied,scope);
+        const result=await rankPassages(this.sql,docs,text,config,k=>this.readSecret(k),validate,
+          first.rooms,first.denied,complete,AbortSignal.timeout(18000),Number(this.env.ORG_VECTOR_LIMIT),provider);
+        validate(result.sources);
+        this.audit(actor,"assistant.knowledge",null,result.sources.map(d=>d.id).join(","));
+        return spaceJSON({org:this.id,company:this.name,...result,partial:partial||result.partial});
       }
       case "/internal/overlay": {
         const demo = this.demoMember(b);
@@ -800,21 +858,8 @@ export class Org extends DurableObject<Env> {
           const config=this.asUserConfig(this.config());
           if (b.personalRerank && this.policies().teamPersonalApi === "on")
             config.services=config.services.filter(s=>s.kind!=="rerankAPI");
-          const embed=retrievalService(config,"embedding");
-          const mode=this.env.MRAG_SHARD_MODE;
-          let provider;
-          if(this.env.SHARDS && (mode==="exact" || mode==="shadow") && rooms.length<=16 && embed?.dimensions===1024) {
-            const coordinator=this.coordinator??=new ShardCoordinator(this.sql,this.env.SHARDS,this.id);
-            const generation=indexGeneration(this.sql);
-            const signature=signatureFor(embed);
-            const validateScope=()=>{
-              const now=allowed(),hidden=new Set(this.spaces.hidden(actor,isAdmin((viewer ? me : this.member(actor)!).role)));
-              if(rooms.some(room=>!now.includes(room)) || [...hidden].some(id=>!denied.includes(id)))
-                throw new SpaceError("知识或权限已更改，请重新提问",409);
-            };
-            provider=coordinator.provider(actor,validateScope,mode==="shadow");
-            this.ctx.waitUntil(Promise.allSettled(rooms.map(room=>coordinator.advance(room,signature,generation))));
-          }
+          const provider=this.shardProvider(config,actor,rooms,denied,()=>({rooms:allowed(),
+            denied:this.spaces.hidden(actor,isAdmin((viewer ? me : this.member(actor)!).role))}));
           const result=await rankPassages(this.sql,docs,search,config,k=>this.readSecret(k),
             checked=>validate([...history,...checked]),rooms,denied,
             complete,AbortSignal.any([req.signal,AbortSignal.timeout(18000)]),Number(this.env.ORG_VECTOR_LIMIT),provider);

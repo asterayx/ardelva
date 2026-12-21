@@ -85,6 +85,8 @@ export class MemoryDB {
       `CREATE TABLE IF NOT EXISTS memory_sources(note_id TEXT PRIMARY KEY, path TEXT, state TEXT, derived REAL)`,
       // 助理用 note_read 读笔记的次数（按天），每晚补热数据用
       `CREATE TABLE IF NOT EXISTS memory_reads(note_id TEXT, day TEXT, n INTEGER, PRIMARY KEY(note_id, day))`,
+      // 用户在会议记录、灵感笔记里接连做的修改：before = 第一次改之前，after = 最后一次交上来的；停手 due 之后找识别纠错
+      `CREATE TABLE IF NOT EXISTS memory_speech_edits(note_id TEXT PRIMARY KEY, path TEXT, before TEXT, after TEXT, due REAL)`,
     ]) this.run(q);
     // An older runtime could leave v1 chunks on disk after committing v2.
     // Check at startup, before reading or migrating the derived index. The
@@ -254,6 +256,30 @@ export class MemoryDB {
   }
 
   removeDerive(noteId: string): void { this.run("DELETE FROM memory_derive WHERE note_id=?", noteId); }
+
+  // MARK: 手动修改里的识别纠错（防抖）
+
+  speechEdit(noteId: string): { path: string; before: string; after: string } | null {
+    const r = this.rows("SELECT path, before, after FROM memory_speech_edits WHERE note_id=?", noteId)[0];
+    return r ? { path: str(r.path), before: str(r.before), after: str(r.after) } : null;
+  }
+
+  putSpeechEdit(noteId: string, path: string, before: string, after: string, due: number): void {
+    this.run(`INSERT INTO memory_speech_edits(note_id, path, before, after, due) VALUES(?,?,?,?,?)
+      ON CONFLICT(note_id) DO UPDATE SET path=excluded.path, before=excluded.before, after=excluded.after, due=excluded.due`, noteId, path, before, after, due);
+  }
+
+  dueSpeechEdits(now: number): { noteId: string; path: string; before: string; after: string }[] {
+    return this.rows("SELECT note_id, path, before, after FROM memory_speech_edits WHERE due<=? ORDER BY due", now)
+      .map((r) => ({ noteId: str(r.note_id), path: str(r.path), before: str(r.before), after: str(r.after) }));
+  }
+
+  nextSpeechEdit(): number | null {
+    const v = this.rows("SELECT MIN(due) AS d FROM memory_speech_edits")[0]?.d;
+    return typeof v === "number" ? v : null;
+  }
+
+  removeSpeechEdit(noteId: string): void { this.run("DELETE FROM memory_speech_edits WHERE note_id=?", noteId); }
 
   derivations(): { noteId: string; due: number; full: boolean }[] {
     return this.rows("SELECT note_id, due, full FROM memory_derive ORDER BY due")
@@ -523,6 +549,7 @@ export class MemoryDB {
       this.run("DELETE FROM memory_derive");
       this.run("DELETE FROM memory_sources");
       this.run("DELETE FROM memory_reads");
+      this.run("DELETE FROM memory_speech_edits");
       // 删除记录也清掉：旧游标一律拿全量
       this.run("DELETE FROM memory_tombs");
       this.setMeta("mirror_floor", String(this.bump()));
