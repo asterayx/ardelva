@@ -108,11 +108,13 @@ final class WalkthroughTests: XCTestCase {
         app.typeText(config.token)
         element("使用这个令牌").tap()
         XCTAssertTrue(waitGone(tokenRow, timeout: 30), "登录没有成功：还停在登录页")
-        // 第一次登录后的系统询问（通知等）
+        // 第一次登录后的系统询问（通知等）；Mac 上没有 springboard，系统询问在通知中心，不挡 App
+        #if !targetEnvironment(macCatalyst)
         for label in ["允许", "Allow", "好", "OK"] {
             let b = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons[label]
             if b.waitForExistence(timeout: 1) { b.tap() }
         }
+        #endif
     }
 
     // MARK: 步骤
