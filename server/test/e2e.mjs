@@ -1169,6 +1169,12 @@ async function main() {
       let conv = await api("GET", `/api/conversations/${id}`);
       assert.deepEqual(conv.data.messages.filter((m) => m.role === "assistant").map((m) => [m.text, m.isError, m.isNote]), [["重试后完整", false, false]]);
       assert.equal(dropped, 2);
+      // 运行记录里每一步都留着出错原文：断开后重试的那一步有，重发成功的一步没有
+      const runOf = async (conv) => (await api("GET", `/api/runs/${(await api("GET", `/api/runs?convId=${conv}&limit=5`)).data[0].id}`)).data;
+      const retried = await runOf(id);
+      assert.equal(retried.status, "ok");
+      assert.deepEqual(retried.stepDetails.map((s) => [s.stopReason === "error", typeof s.error === "string" && s.error.length > 0]),
+        [[true, true], [false, false]]);
 
       // 请求被拒绝：不自动重发，留下可重试的错误提示；重试不新增用户消息
       const id2 = uuid();
@@ -1178,6 +1184,7 @@ async function main() {
       assert.equal(rejected, 1);
       assert.equal(conv.data.messages.at(-1).noteKind, "error");
       assert.match(conv.data.messages.at(-1).text, /bad request for test/);
+      assert.match((await runOf(id2)).stepDetails.at(-1).error, /bad request for test/);
       assert.equal((await api("POST", `/api/conversations/${id2}/retry`, {})).status, 200);
       await client.wait((e) => e.type === "run" && e.convId === id2 && e.run === null);
       conv = await api("GET", `/api/conversations/${id2}`);

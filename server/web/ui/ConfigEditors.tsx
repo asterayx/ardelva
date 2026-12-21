@@ -5,6 +5,7 @@ import { Check, ChevronDown, ChevronRight, ChevronUp, Pencil, Plus, Trash2 } fro
 import { api, API, APIError, newID, type ConfigState } from "../lib/api";
 import type { AppSettings, CustomToolDef, CustomToolParam, MCPServer, Provider, ServiceCategory, ServiceConfig, ServiceKind } from "../../src/protocol";
 import { isDefaultSearchMCP, usesDefaultSearch } from "../../src/defaults";
+import { effortLevels } from "../../src/llm/effort";
 import { useStore } from "../lib/store";
 import { builtinCatalog, categories, kindCategory, kindFlags, kinds, providerPresets, servicePresets } from "../lib/presets";
 import { toast, Modal, Toggle, errorText, useConfirm } from "./common";
@@ -366,7 +367,7 @@ function ProviderModal({ provider, hasKey, onClose, onSave, orgId, rev }: { orgI
         <select className="select" value={p.effort} onChange={(e) => set("effort", e.target.value)}>
           <option value="">{/inkling/i.test(p.model) ? t("默认（Inkling：按问题自动）") : t("默认（不指定）")}</option>
           <option value="auto">{t("按问题自动")}</option>
-          {["low", "medium", "high", "xhigh", "max"].map((x) => <option key={x} value={x}>{x}</option>)}
+          {(effortLevels(p) ?? ["low", "medium", "high", "xhigh", "max"]).map((x) => <option key={x} value={x}>{x}</option>)}
         </select>
         <span className="hint">{t("按问题自动：简单的问题少想、复杂的任务多想（low / medium / high），回答更快。推理模型不指定时通常按 high 思考。OpenAI 格式发送 reasoning_effort，Anthropic 格式发送 output_config.effort；不支持的服务可能报 400，改回默认即可。")}</span>
       </label>
