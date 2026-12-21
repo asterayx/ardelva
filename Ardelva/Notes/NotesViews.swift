@@ -82,7 +82,8 @@ struct NotesRouteView: View {
         switch route {
         case .network(let location, let title): WebScreenView(path: location, title: title)
         case .folder(let f): NotesFolderView(folder: f, path: $path)
-        case .note(let p): NoteDetailView(path: p, nav: $path)
+        // 按路径区分：链接把栈从 [A] 换成 [B] 时导航栈会沿用同一位置的页面，不加 id 的话还显示着 A
+        case .note(let p): NoteDetailView(path: p, nav: $path).id(p)
         case .tags(let t): TagsView(tag: t, path: $path)
         case .todos:
             VStack(spacing: 0) {
