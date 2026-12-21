@@ -640,7 +640,7 @@ export class Runner {
           stepRetries += 1;
           this.store.deleteMessage(placeholder.id);
           this.h.emit({ type: "message_deleted", convId, messageId: placeholder.id });
-          this.logStep(convId, provider, t0, firstToken, null, effort);
+          this.logStep(convId, provider, t0, firstToken, null, effort, e);
           this.setStatus(run, `连接中断，正在重试（${stepRetries}/${STEP_RETRIES}）…`);
           try { await abortableSleep(1500 * stepRetries, signal); } catch { return; }
           continue;
@@ -655,7 +655,7 @@ export class Runner {
           this.h.emit({ type: "message_deleted", convId, messageId: placeholder.id });
         }
         if (signal.aborted) return;
-        this.logStep(convId, provider, t0, firstToken, null, effort);
+        this.logStep(convId, provider, t0, firstToken, null, effort, e);
         this.note(convId, `请求失败：${(e as Error)?.message ?? e}`, "error");
         return this.finish(convId, "error", String((e as Error)?.message ?? e));
       }
@@ -972,7 +972,7 @@ export class Runner {
   }
 
   /// 记录一次模型请求
-  private logStep(convId: string, provider: Provider, t0: number, firstToken: number | null, r: LLMResult | null, effort: string | null) {
+  private logStep(convId: string, provider: Provider, t0: number, firstToken: number | null, r: LLMResult | null, effort: string | null, error?: unknown) {
     const run = this.store.run(convId);
     this.updateLog(run?.logId, (l) => {
       const dur = Date.now() - t0;
@@ -983,6 +983,8 @@ export class Runner {
         inputTokens: r?.usage?.input ?? 0, outputTokens: r?.usage?.output ?? 0, cacheReadTokens: r?.usage?.cacheRead ?? 0,
         stopReason: r ? (r.stopReason ?? (r.toolCalls.length ? "tool_calls" : "end")) : "error", tools: [],
         ...(effort ? { effort } : {}),
+        // 出错原文：重试的步只在这里留得下来（最后失败的那一步另外记在 RunLog.error）
+        ...(error !== undefined ? { error: String((error as Error)?.message ?? error).slice(0, 300) } : {}),
       });
       l.model = provider.model;
       l.steps = steps.length;

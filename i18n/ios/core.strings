@@ -142,6 +142,8 @@
 "少思考，回答最快" = "Minimal thinking, fastest answers";
 "适度思考" = "Moderate thinking";
 "复杂任务，想得更久更周全" = "For complex tasks: thinks longer and more thoroughly";
+"最深思考" = "Deepest";
+"最难的任务，想得最久" = "For the hardest tasks: thinks the longest";
 "新对话" = "New chat";
 // Models/Services
 "语音识别" = "Speech recognition";

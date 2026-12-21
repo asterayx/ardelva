@@ -15,7 +15,7 @@ import {
   MoreHorizontal, Pencil, Trash2, ShieldCheck, Smartphone, NotebookPen, Copy, Check, TextCursorInput,
 } from "lucide-react";
 import { MicButton, voiceStatus } from "./Voice";
-import { EffortPicker, effortLabel, useEffortChoice, useEffortSupported } from "./Effort";
+import { EffortPicker, effortLabel, effortToSend, useEffortChoice, useEffortChoices } from "./Effort";
 import { API, auth, newID, saveBlob, type ChatMessage, type PendingCall, type RunRecord, type OutputFile, type Attachment } from "../lib/api";
 import type { ConversationSubject, MessageContext } from "../../src/protocol";
 import { chatRows } from "../lib/chatRows";
@@ -186,7 +186,7 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
   };
   const sending = outbox.some(e => e.sending);
   const [effort] = useEffortChoice();
-  const effortOK = useEffortSupported();
+  const effortChoices = useEffortChoices();
   const last = messages.at(-1);
   // 出错后显示「重试」还是提示重新发送：和服务器同一份判断（绑定了文档版本、表格选区、本机内容的提问不能原样重跑）
   const afterError = last?.isNote && last.noteKind === "error" ? retryPlan(messages).kind : "none";
@@ -304,7 +304,7 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
           return <Fragment key={m.id}>{wrapMessage ? wrapMessage(m,element) : element}{renderAfter?.(m)}</Fragment>;
         })}
         {id && onSend && !run && last?.isNote && last.noteKind === "max_steps" && (
-          <button className="btn primary sm" onClick={() => void onSend(t("继续"), [], effortOK && effort !== "auto" ? effort : null)}>
+          <button className="btn primary sm" onClick={() => void onSend(t("继续"), [], effortToSend(effort, effortChoices))}>
             {t("继续")}
           </button>
         )}
@@ -726,7 +726,7 @@ export function Composer({ draftId, starter, running, onSend, onStop, placeholde
   sendLabel?: string;
 }) {
   const [effort, setEffort] = useEffortChoice();
-  const effortOK = useEffortSupported();
+  const effortChoices = useEffortChoices();
   const [slot] = useState(() => draftId ? draftSlot<string>("composer", draftId) : null);
   const [text, setText] = useState(() => slot?.read() ?? "");
   const [editing, setEditing] = useState(false);
@@ -821,7 +821,7 @@ export function Composer({ draftId, starter, running, onSend, onStop, placeholde
     setDrafts([]);
     setNotice(null);
     try {
-      if (await onSend(t, atts, effortOK && effort !== "auto" ? effort : null) === false) throw new DOMException("", "AbortError");
+      if (await onSend(t, atts, effortToSend(effort, effortChoices)) === false) throw new DOMException("", "AbortError");
     } catch (e) {
       // A preflight can reject before a message reaches the outbox.
       setText(next => next ? t + "\n" + next : t);
@@ -879,7 +879,7 @@ export function Composer({ draftId, starter, running, onSend, onStop, placeholde
           }}>
             {!textOnly && <button className="circle plain" onClick={() => file.current?.click()} aria-label={t("添加附件")} title={t("添加图片或文件")}><Plus size={19} /></button>}
             <input ref={file} type="file" multiple hidden onChange={(e) => { add([...(e.target.files ?? [])]); e.target.value = ""; }} />
-            {!textOnly && effortOK && <EffortPicker value={effort} onChange={setEffort} />}
+            {!textOnly && effortChoices && <EffortPicker value={effort} choices={effortChoices} onChange={setEffort} />}
             {bottom}
             <div className="spacer" />
             {!textOnly && <MicButton disabled={disabled} onPreview={setPreview} onText={insertText} onError={setNotice} onState={setVoice} />}

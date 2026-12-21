@@ -2,7 +2,7 @@
 // 运行：npx tsx --test test/effort.test.ts
 import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { autoEffort, classifyEffort, resolveEffort } from "../src/llm/effort";
+import { autoEffort, classifyEffort, effortChoices, nearestEffort, resolveEffort } from "../src/llm/effort";
 import { OpenAIClient } from "../src/llm/openai";
 import { AnthropicClient } from "../src/llm/anthropic";
 import type { Provider } from "../src/protocol";
@@ -93,28 +93,33 @@ for (const stream of [false, true]) test(`medium 不受支持时按接口允许�
       : new Response(JSON.stringify({ choices: [{ message: { content: "ok" }, finish_reason: "stop" }] }));
   }) as typeof fetch;
   const deltas: string[] = [];
-  const result = await new OpenAIClient(provider({ stream, effort: "medium" }), "k")
+  const p = provider({ stream, effort: "medium", model: `no-medium-${stream}` });
+  const result = await new OpenAIClient(p, "k")
     .complete({ system: "", messages: msg, tools: [], onDelta: (d) => deltas.push(d.text) });
   assert.equal(result.text, "ok");
   assert.deepEqual(bodies.map((b) => b.reasoning_effort), ["medium", "high"]);
   assert.deepEqual(bodies[1], { ...bodies[0], reasoning_effort: "high" });
   if (stream) assert.deepEqual(deltas, ["ok"]);
+  // 记住了：同一个服务的下一次请求直接发 high，不再先被拒一次
+  await new OpenAIClient(p, "k").complete({ system: "", messages: msg, tools: [] });
+  assert.deepEqual(bodies.map((b) => b.reasoning_effort), ["medium", "high", "high"]);
 });
 
-test("只对明确的不兼容 medium 重试一次", async () => {
+test("只在报错列出了接受的档位、而且不含这次的档位时换一档重试一次", async () => {
   for (const [effort, message, expectedCalls] of [
     ["medium", "invalid messages", 1],
     ["medium", "reasoning_effort should be one of ['low', 'medium', 'high']", 1],
-    ["medium", "reasoning_effort should be one of ['low', 'max']", 1],
-    ["low", "reasoning_effort should be one of ['high', 'max']", 1],
+    ["medium", "reasoning_effort should be one of ['low', 'max']", 2],
+    ["low", "reasoning_effort should be one of ['high', 'max']", 2],
     ["medium", "reasoning_effort should be one of ['low', 'high', 'max']", 2],
   ] as const) {
+    const model = `once-${effort}-${message}`;
     let calls = 0;
     globalThis.fetch = (async () => {
       calls++;
       return new Response(JSON.stringify({ error: { message } }), { status: 400 });
     }) as typeof fetch;
-    await assert.rejects(new OpenAIClient(provider({ effort: "auto" }), "k")
+    await assert.rejects(new OpenAIClient(provider({ effort: "auto", model }), "k")
       .complete({ system: "", messages: msg, tools: [], effort }), { status: 400 });
     assert.equal(calls, expectedCalls, message);
   }
@@ -129,4 +134,38 @@ test("用户手动选的档位优先；服务商不支持思考强度时忽略",
   assert.equal(resolveEffort(provider({ effort: "auto" }), () => "medium", null), "medium");
   assert.equal(effortSelectable(provider({ model: "inkling-2-small" })), true);
   assert.equal(effortSelectable(provider({})), false);
+});
+
+// Inkling 只接受 low / high / max（实测 medium、none、minimal、xhigh 都返回 400）：一开始就按它接受的发，不先被拒
+test("Inkling：思考强度换成它接受的 low / high / max，一次 400 也没有", async () => {
+  const bodies = capture({ choices: [{ message: { role: "assistant", content: "ok" }, finish_reason: "stop" }] });
+  const c = new OpenAIClient(provider({ model: "inkling-2-small", baseURL: "https://inkling.example/v1" }), "k");
+  for (const effort of ["medium", "none", "minimal", "low", "high", "xhigh", "max"])
+    await c.complete({ system: "", messages: msg, tools: [], effort });
+  await c.complete({ system: "", messages: msg, tools: [] });
+  assert.deepEqual(bodies.map((b) => b.reasoning_effort), ["high", "low", "low", "low", "high", "max", "max", undefined]);
+  // 别家托管的 Inkling 也一样；设了固定的 medium 也按 high 发
+  await new OpenAIClient(provider({ model: "accounts/fireworks/models/inkling-2-small", effort: "medium" }), "k")
+    .complete({ system: "", messages: msg, tools: [] });
+  assert.equal(bodies.at(-1).reasoning_effort, "high");
+});
+
+test("Inkling：自动选档、手动选档都落在 low / high / max", () => {
+  const inkling = provider({ model: "inkling-2-small" });
+  assert.equal(resolveEffort(inkling, () => "medium"), "high", "自动选到「均衡」按 high");
+  assert.equal(resolveEffort(inkling, () => "low"), "low");
+  assert.equal(resolveEffort(inkling, () => "low", "max"), "max", "可以手动选 max");
+  assert.equal(resolveEffort(inkling, () => "low", "medium"), "high", "别的设备记的「均衡」按 high");
+  assert.equal(resolveEffort(provider({ model: "inkling-2-small", effort: "medium" }), () => "low"), "high");
+  assert.deepEqual(effortChoices(inkling), ["low", "high", "max"]);
+  assert.deepEqual(effortChoices(provider({ effort: "auto" })), ["low", "medium", "high"]);
+  assert.equal(resolveEffort(provider({ effort: "auto" }), () => "medium"), "medium", "其他服务照常发 medium");
+});
+
+test("nearestEffort：同档优先，没有就往高找一档，再没有往低找", () => {
+  const allowed = ["low", "high", "max"];
+  assert.deepEqual(["none", "minimal", "low", "medium", "high", "xhigh", "max"].map((e) => nearestEffort(e, allowed)),
+    ["low", "low", "low", "high", "high", "max", "max"]);
+  assert.equal(nearestEffort("max", ["low", "medium"]), "medium");
+  assert.equal(nearestEffort("weird", allowed), "weird");
 });

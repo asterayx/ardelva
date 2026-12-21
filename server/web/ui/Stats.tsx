@@ -174,7 +174,7 @@ function RunDetail({ r, onClose }: { r: RunLog; onClose: () => void }) {
               <tr key={s.index}>
                 <td>{s.index}</td><td>{s.effort ?? "—"}</td><td>{ms(s.firstTokenMs)}</td><td>{ms(s.durationMs)}</td>
                 <td>{num(s.inputTokens)} / {num(s.outputTokens)}{s.cacheReadTokens ? <span className="muted">{t("（缓存 {n}）", { n: num(s.cacheReadTokens) })}</span> : null}</td>
-                <td>{s.tools.map((x, i) => <div key={i} style={{ color: x.isError ? "var(--danger)" : undefined }}>{toolTitle(x.name)}{x.where === "client" ? t("（手机）") : ""} · {ms(x.durationMs)}</div>)}</td>
+                <td>{s.error && <div style={{ color: "var(--danger)" }}>{s.error}</div>}{s.tools.map((x, i) => <div key={i} style={{ color: x.isError ? "var(--danger)" : undefined }}>{toolTitle(x.name)}{x.where === "client" ? t("（手机）") : ""} · {ms(x.durationMs)}</div>)}</td>
               </tr>
             ))}
           </tbody>

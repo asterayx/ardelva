@@ -189,6 +189,8 @@ export const chat: Record<string, string> = {
   "适度思考": "Moderate thinking",
   "深度思考": "Deep",
   "复杂任务，想得更久更周全": "For complex tasks: thinks longer and more thoroughly",
+  "最深思考": "Deepest",
+  "最难的任务，想得最久": "For the hardest tasks: thinks the longest",
   "思考强度：{label}（{hint}）": "Reasoning effort: {label} ({hint})",
   "思考：自动": "Effort: Auto",
   "思考强度": "Reasoning effort",

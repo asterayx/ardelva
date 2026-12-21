@@ -229,7 +229,7 @@ export interface ChatMessage {
   /// 用户消息：从哪台设备发出（设备会话 id，服务端填写）。设备工具默认交给这台设备执行
   deviceId?: string | null;
   /// 用户消息：用户手动指定的思考强度（输入框旁的选择）。不填 = 按问题自动（见 llm/effort.ts）
-  effort?: "low" | "medium" | "high" | null;
+  effort?: "low" | "medium" | "high" | "max" | null;
   /// 仅服务端使用：发送时附在这条用户消息前面的动态上下文（当时的时间、召回的记忆）。
   /// 固定保存在消息里，之后每次请求原样发送，保证请求前缀不变、模型服务的前缀缓存能命中
   contextBlock?: string | null;
@@ -337,6 +337,8 @@ export interface RunStepLog {
   tools: RunToolLog[];
   /// 这一步请求模型时的思考强度（low / medium / high…；没有指定时不记）
   effort?: string;
+  /// 这一步出错时的原文（模型服务的报错、连接中断的原因），最多 300 字。出错后重试的步也记
+  error?: string;
 }
 /// 一轮里的一段耗时（src/profile.ts）。at：相对这一轮开始（RunLog.startedAt）的毫秒数；depth：嵌套层级；
 /// api：一次外部请求（挂在发出它的那一段下面）
