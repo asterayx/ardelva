@@ -60,6 +60,30 @@ final class SharedLogicTests: XCTestCase {
     // 分享扩展里判断「能不能存进笔记库」用的上限和笔记库是同一个数
     func testInboxNoteLimitMatchesLibrary() {
         XCTAssertEqual(InboxNote.maxBytes, NotePaths.maxNoteBytes)
+        XCTAssertEqual(InboxFile.maxBytes, NotePaths.maxAttachmentBytes)
+    }
+
+    // 分享过来的别的文件：原样复制进收件箱，算「要存进笔记库的」（不新建对话），存好后连文件一起删
+    func testInboxFilesGoToLibrary() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("inbox-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        Inbox.directoryOverride = tmp
+        defer { Inbox.directoryOverride = nil; try? FileManager.default.removeItem(at: tmp) }
+        let source = tmp.appendingPathComponent("报价 单.zip")
+        try Data([1, 2, 3]).write(to: source)
+        let f = try Inbox.storeFile(source, name: "报价 单.zip")
+        XCTAssertEqual(try Data(contentsOf: Inbox.url(f)), Data([1, 2, 3]))
+        XCTAssertEqual(Inbox.url(f).lastPathComponent, "报价 单.zip", "保留原来的文件名")
+        let item = InboxItem(prompt: "", files: [f], account: "s|u1")
+        XCTAssertTrue(item.isLibrary)
+        try Inbox.put(item)
+        XCTAssertEqual(Inbox.pendingNotes(account: "s|u1").first?.files, [f])
+        XCTAssertTrue(Inbox.take(notes: false).isEmpty, "不会被当成交给助理的内容取走")
+        XCTAssertEqual(Inbox.pendingNotes(account: "s|u1").count, 1)
+        Inbox.removeFile(f)
+        Inbox.remove(item)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: Inbox.url(f).deletingLastPathComponent().path))
+        XCTAssertTrue(Inbox.pendingNotes(account: "s|u1").isEmpty)
     }
 
     // 分享过来的内容：要存进笔记库的和要新建对话的分开取，互不影响

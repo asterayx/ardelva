@@ -129,9 +129,31 @@ struct NotesHomeView: View {
             guard let p = notes.openPath else { return }
             notes.openPath = nil
             workspace?.current = .home
+            // 上一个附件的系统预览还开着：先关掉，不然盖住要打开的这一篇
+            notes.previewRequest = nil
+            notes.closePreviews &+= 1
             // 链接到 PDF / PPT（对话里的引用、ardelva://note?path=）：打开文档那一屏
             if NotePaths.isDocument(p) {
                 path = [.network(NotePaths.documentScreen(p), NotePaths.fileName(p))]
+                return
+            }
+            // 别的附件（用 Ardelva 打开、分享过来的 txt、图片、压缩包…）：打开它所在的文件夹，由文件夹页面弹出系统预览
+            //（和在列表里点附件同一条路。从这里直接弹，预览上的按钮点不动，Mac 上导航还会停在半路）
+            if !NotePaths.isMarkdown(p), notes.exists(p) {
+                let dir = (p as NSString).deletingLastPathComponent
+                var t = Transaction()
+                t.disablesAnimations = true
+                withTransaction(t) {
+                    root = nil
+                    if let workspace {
+                        // 宽屏（iPad、Mac）：右边直接换成这个文件夹，不往导航栈里推
+                        workspace.current = dir.isEmpty ? .home : .personal(dir)
+                        path = []
+                    } else {
+                        path = dir.isEmpty ? [] : [.folder(dir)]
+                    }
+                }
+                notes.previewRequest = p
                 return
             }
             if hsize == .regular {
@@ -315,6 +337,16 @@ struct NotesFolderView: View {
             }
         }
         .quickLookPreview($previewFile)
+        // 用链接打开的附件在这个文件夹里：页面出来以后用系统预览打开（见 NotesHomeView 的 openPath）
+        .task(id: notes.previewRequest) {
+            guard let p = notes.previewRequest, (p as NSString).deletingLastPathComponent == folder else { return }
+            // 刚推进来的页面等动画走完再弹（同时弹，预览上的按钮会点不动）
+            try? await Task.sleep(for: .milliseconds(450))
+            guard !Task.isCancelled, notes.previewRequest == p else { return }
+            notes.previewRequest = nil
+            previewFile = notes.url(p)
+        }
+        .onChange(of: notes.closePreviews) { previewFile = nil }
         .onChange(of: notes.library.session) { _, _ in previewFile = nil; removeRecovery = nil }
         .confirmationDialog("永久删除这份本机恢复稿？", isPresented: Binding(
             get: { removeRecovery != nil }, set: { if !$0 { removeRecovery = nil } }

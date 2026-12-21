@@ -12,8 +12,33 @@ enum ItemLoader {
         var notes: [InboxNote] = []
         /// 超过单篇笔记上限（1 MB）的 Markdown 文件：不能存进笔记库（不截断着存），界面上说明
         var tooBig: [String] = []
+        /// 分享来的别的文件（PDF、图片、压缩包…）的原样副本：可以存进笔记库的「附件」
+        var files: [URL] = []
 
-        var isEmpty: Bool { text.isEmpty && url == nil && attachments.isEmpty }
+        /// 没有助理能读的内容（只有压缩包这类只能存进笔记库的文件）
+        var nothingForAssistant: Bool { text.isEmpty && url == nil && attachments.isEmpty }
+        /// 有能存进笔记库的（Markdown 或别的文件）
+        var hasLibraryItems: Bool { !notes.isEmpty || !files.isEmpty }
+
+        var isEmpty: Bool { text.isEmpty && url == nil && attachments.isEmpty && files.isEmpty }
+
+        /// 存进笔记库的副本：超过附件上限的不存，记下名字在界面上说明
+        /// Markdown、txt 文件存成笔记，存的是原文件的全文（交给助理的附件会按模型能读的长度截断，不能拿它当原文）。
+        /// Markdown 超过单篇上限的不存；txt 读不出文字或太长的原样存进「附件」（和网页导入一样）
+        mutating func keepText(_ url: URL) {
+            let data = try? Data(contentsOf: url)
+            let title = url.deletingPathExtension().lastPathComponent
+            let txt = url.pathExtension.lowercased() == "txt"
+            let text = data.flatMap { String(data: $0, encoding: .utf8) ?? String(data: $0, encoding: .utf16) }
+            if let text, let data, data.count <= InboxNote.maxBytes { notes.append(InboxNote(title: title, text: text)) }
+            else if txt { keep(url) }
+            else if text != nil { tooBig.append(title) }
+        }
+
+        mutating func keep(_ file: URL) {
+            let size = (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            if size > InboxFile.maxBytes { tooBig.append(file.lastPathComponent) } else { files.append(file) }
+        }
     }
 
     private static var fileTypes: [UTType] {
@@ -29,26 +54,28 @@ enum ItemLoader {
             for p in item.attachments ?? [] {
                 do {
                     if importFiles, let type = markdownType(p) {
-                        // Markdown 文件：按文件取（当作文字取时系统给的可能是文件地址，读不到内容）
+                        // Markdown、txt 文件：按文件取（当作文字取时系统给的可能是文件地址，读不到内容）
                         let url = try await copyFile(p, type)
-                        // 存进笔记库的是原文件的全文：交给助理的附件会按模型能读的长度截断，不能拿它当原文
-                        let data = try? Data(contentsOf: url)
-                        let title = url.deletingPathExtension().lastPathComponent
                         out.attachments.append(try await AttachmentStore.importFile(url))
-                        if let data, let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .utf16) {
-                            if data.count <= InboxNote.maxBytes { out.notes.append(InboxNote(title: title, text: text)) }
-                            else { out.tooBig.append(title) }
-                        }
+                        out.keepText(url)
                     } else if importFiles, p.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
                         let data = try await loadData(p, .image)
-                        out.attachments.append(try await AttachmentStore.importImage(data, filename: p.suggestedName ?? "image.jpg"))
+                        let name = p.suggestedName.map { ($0 as NSString).pathExtension.isEmpty ? $0 + ".jpg" : $0 } ?? "image.jpg"
+                        out.keep(try write(data, name: name))
+                        out.attachments.append(try await AttachmentStore.importImage(data, filename: name))
                     } else if importFiles, let type = fileTypes.first(where: { p.hasItemConformingToTypeIdentifier($0.identifier) }) {
                         let url = try await copyFile(p, type)
+                        // 先留好原样副本：交给助理时读不了（太大、格式不支持）也还能存进笔记库
+                        out.keep(url)
                         out.attachments.append(try await AttachmentStore.importFile(url))
                     } else if p.hasItemConformingToTypeIdentifier(UTType.url.identifier) {
                         guard let u = try await p.loadItem(forTypeIdentifier: UTType.url.identifier) as? URL else { continue }
                         if u.isFileURL {
-                            if importFiles { out.attachments.append(try await AttachmentStore.importFile(u)) }
+                            if importFiles {
+                                let copied = try copy(u)
+                                if textExtensions.contains(copied.pathExtension.lowercased()) { out.keepText(copied) } else { out.keep(copied) }
+                                out.attachments.append(try await AttachmentStore.importFile(u))
+                            }
                         } else if out.url == nil {
                             out.url = u
                         }
@@ -56,6 +83,9 @@ enum ItemLoader {
                         let obj = try await p.loadItem(forTypeIdentifier: UTType.plainText.identifier)
                         let s = (obj as? String) ?? (obj as? Data).flatMap { String(data: $0, encoding: .utf8) } ?? ""
                         if !s.isEmpty && !out.text.contains(s) { out.text += (out.text.isEmpty ? "" : "\n\n") + s }
+                    } else if importFiles, p.hasItemConformingToTypeIdentifier(UTType.data.identifier) {
+                        // 别的文件（压缩包、音频、视频…）：助理读不了，只能存进笔记库
+                        out.keep(try await copyFile(p, .data))
                     }
                 } catch {
                     out.errors.append(error.localizedDescription)
@@ -67,11 +97,14 @@ enum ItemLoader {
 
     static let markdown = UTType(importedAs: "net.daringfireball.markdown", conformingTo: .plainText)
 
-    /// 这一项是不是 Markdown 文件（有的 App 只标成纯文本，看文件名）
+    /// 存成笔记的文件：Markdown 和纯文本（txt）
+    static let textExtensions: Set<String> = ["md", "markdown", "mdown", "txt"]
+
+    /// 这一项是不是 Markdown 或 txt 文件（有的 App 只标成纯文本，看文件名）
     private static func markdownType(_ p: NSItemProvider) -> UTType? {
         if p.hasItemConformingToTypeIdentifier(markdown.identifier) { return markdown }
         let ext = ((p.suggestedName ?? "") as NSString).pathExtension.lowercased()
-        guard ["md", "markdown", "mdown"].contains(ext) else { return nil }
+        guard textExtensions.contains(ext) else { return nil }
         return [UTType.plainText, .data].first { p.hasItemConformingToTypeIdentifier($0.identifier) }
     }
 
@@ -81,6 +114,26 @@ enum ItemLoader {
                 if let data { c.resume(returning: data) } else { c.resume(throwing: err ?? ToolError.message(String(localized: "无法读取图片"))) }
             }
         }
+    }
+
+    /// 图片数据写成临时文件（存进笔记库用）
+    private static func write(_ data: Data, name: String) throws -> URL {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let target = dir.appendingPathComponent(name)
+        try data.write(to: target)
+        return target
+    }
+
+    /// 别的 App 给的文件地址：复制一份到自己的临时目录
+    private static func copy(_ u: URL) throws -> URL {
+        let scoped = u.startAccessingSecurityScopedResource()
+        defer { if scoped { u.stopAccessingSecurityScopedResource() } }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let target = dir.appendingPathComponent(u.lastPathComponent)
+        try FileManager.default.copyItem(at: u, to: target)
+        return target
     }
 
     /// 系统给的临时文件在回调结束后就会删除，必须马上复制出来

@@ -23,6 +23,9 @@ struct WebScreenView: View {
     var onSaved: (() -> Void)?
     @Environment(AppStore.self) private var store
     @Environment(NotesStore.self) private var notes
+    @Environment(AgentRunner.self) private var runner
+    @Environment(MemoryManager.self) private var memory
+    @Environment(CloudSession.self) private var cloud
     @State private var errorText: String?
     private struct SharedURL: Identifiable { let url: URL; var id: URL { url } }
     @State private var sharedURL: SharedURL?
@@ -60,7 +63,16 @@ struct WebScreenView: View {
                     temporaryFolder = nil
                 }
             }) { ShareFileSheet(url: $0.url) }
-            .sheet(item: $askFile) { f in NoteAgentSheet(path: f.path, selection: "", text: "", onClose: { askFile = nil }) }
+            .sheet(item: $askFile) { f in
+                // Mac（Catalyst）上弹出的页面拿不到上层的环境对象（点「问这份文件」就崩溃），显式传进去（同 ChatView 的语音对话）
+                NoteAgentSheet(path: f.path, selection: "", text: "", onClose: { askFile = nil })
+                    .environment(store)
+                    .environment(runner)
+                    .environment(memory)
+                    .environment(cloud)
+                    .environment(tts)
+                    .environment(notes)
+            }
             .ignoresSafeArea(.container, edges: .bottom)
             .modifier(ScreenTitle(title: title))
             .alert(String(localized: "打不开"), isPresented: Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })) {

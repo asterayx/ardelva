@@ -120,7 +120,7 @@
 "%lld 段转写失败" = "%lld parts failed to transcribe";
 "转写中" = "Transcribing";
 "存入个人知识库" = "Save to personal library";
-"存好后打开 Ardelva 就能阅读和编辑。" = "Once saved, open Ardelva to read and edit it.";
+"Markdown 和 txt 文件存成笔记，别的文件存进「附件」。存好后打开 Ardelva 就会打开它。" = "Markdown and txt files are saved as notes and other files go to Attachments. Open Ardelva afterwards and it opens them.";
 "点按打开「%@」" = "Tap to open “%@”";
 "请先打开 Ardelva 登录，再存入知识库" = "Open Ardelva and sign in first, then save to the library";
-"「%@」超过 1 MB，不能存入知识库，可以交给助理处理" = "“%@” is over 1 MB and can't be saved to the library. You can still send it to the assistant";
+"「%@」太大（笔记最多 1 MB、附件最多 50 MB），不能存入知识库" = "“%@” is too big to save to the library (notes up to 1 MB, attachments up to 50 MB)";

@@ -308,11 +308,8 @@ final class WalkthroughTests: XCTestCase {
     /// 用链接打开笔记，等编辑器里出现正文
     private func openNote(_ url: URL, _ body: String) throws {
         // 交给系统打开，App 在前台时直接收到链接（app.open(url) 会先把 App 关掉再带着链接重新启动，量的就成了冷启动）
-        #if targetEnvironment(macCatalyst)
-        app.open(url)
-        #else
+        // Mac 上也一样，而且重新启动会丢掉内存里的登录（ARDELVA_UITEST_KEYCHAIN=memory）
         XCUIDevice.shared.system.open(url)
-        #endif
         // 系统可能问一句「在 Ardelva 中打开？」
         #if !targetEnvironment(macCatalyst)
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
@@ -323,7 +320,8 @@ final class WalkthroughTests: XCTestCase {
 
     /// 编辑器里的一段正文
     private func noteText(_ body: String) -> XCUIElement {
-        app.webViews.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", body)).firstMatch
+        // 网页里的文字：iOS 上在 label 里，Mac 上在 value 里
+        app.webViews.staticTexts.matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", body, body)).firstMatch
     }
 
     /// 等到出现在屏幕上、能点（藏在别的页面后面的不算）
@@ -407,16 +405,15 @@ final class WalkthroughTests: XCTestCase {
         XCTAssertTrue(waitShown(app.buttons["知识库"].firstMatch, timeout: 60), "首页没出来")
         var url = URLComponents(string: "ardelva://note")!
         url.queryItems = [URLQueryItem(name: "path", value: file)]
-        #if targetEnvironment(macCatalyst)
-        app.open(url.url!)
-        #else
         XCUIDevice.shared.system.open(url.url!)
+        #if !targetEnvironment(macCatalyst)
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         for label in ["打开", "Open"] where springboard.buttons[label].waitForExistence(timeout: 2) { springboard.buttons[label].tap() }
         #endif
 
         let web = app.webViews.firstMatch
-        let text = { (s: String) in web.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", s)).firstMatch }
+        // 网页里的文字：iOS 上在 label 里，Mac 上在 value 里
+        let text = { (s: String) in web.staticTexts.matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", s, s)).firstMatch }
         // 原文要等同步到这台设备：没到之前显示「无法预览」，点重试
         let end = Date().addingTimeInterval(60)
         while !text("1 / 2").exists, Date() < end {
@@ -428,7 +425,7 @@ final class WalkthroughTests: XCTestCase {
         web.buttons["下一页"].firstMatch.tap()
         XCTAssertTrue(text("2 / 2").waitForExistence(timeout: 10), "翻不到第 2 页")
         // 摘要：AI 摘要，或原文摘录（没配模型、模型超时）。服务器等模型最多 45 秒
-        let heading = web.staticTexts.matching(NSPredicate(format: "label == %@ OR label == %@", "AI 摘要", "原文摘录")).firstMatch
+        let heading = web.staticTexts.matching(NSPredicate(format: "label IN %@ OR value IN %@", ["AI 摘要", "原文摘录"], ["AI 摘要", "原文摘录"])).firstMatch
         XCTAssertTrue(heading.waitForExistence(timeout: 90), "摘要没出来")
         XCTAssertFalse(text("摘要暂时不可用").exists, "摘要报错")
         snap("doc-2-summary")
@@ -446,13 +443,121 @@ final class WalkthroughTests: XCTestCase {
         ask.tap()
         XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@ OR placeholderValue CONTAINS %@", "问这个文件", "问这个文件")).firstMatch.waitForExistence(timeout: 10), "没打开文档问答")
         snap("doc-3-ask")
+        #if targetEnvironment(macCatalyst)
+        app.typeKey(.escape, modifierFlags: [])   // Mac 上的弹出页不能往下滑关掉
+        #else
         app.swipeDown(velocity: .fast)
+        #endif
         let share = web.buttons["分享"].firstMatch
         XCTAssertTrue(share.waitForExistence(timeout: 10))
         reveal(share)
         share.tap()
         XCTAssertTrue(app.otherElements["ActivityListView"].waitForExistence(timeout: 10) || app.navigationBars["UIActivityContentView"].waitForExistence(timeout: 3), "没弹出分享")
         snap("doc-4-share")
+    }
+
+    /// 用 Ardelva 打开别的 App 里的文件（打开方式、分享到 Ardelva、拖到程序坞图标）：
+    /// 别的文件原样存进知识库的「附件」并用系统预览打开；Markdown、txt 存成笔记直接打开（盖着的预览要关掉）；都要同步到服务器。
+    /// ARDELVA_UITEST_DOCS=1 才跑（会往测试账号里存两个文件，跑完删掉）
+    func testOpenFilesFromOtherApps() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["ARDELVA_UITEST_DOCS"] == "1" else { throw XCTSkip("没有给 ARDELVA_UITEST_DOCS=1，不测打开文件") }
+        let config = try JSONDecoder().decode(Config.self, from: Data(contentsOf: URL(fileURLWithPath: env["ARDELVA_UITEST_CONFIG"]!)))
+        let fmt = DateFormatter(); fmt.dateFormat = "MMdd-HHmmss"
+        let stamp = fmt.string(from: Date())
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("open-files-\(stamp)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fileName = "UI打开测试 \(stamp).log", txtName = "UI打开测试 \(stamp) 文本.txt", mdName = "UI打开测试 \(stamp).md"
+        let file = dir.appendingPathComponent(fileName), txt = dir.appendingPathComponent(txtName), md = dir.appendingPathComponent(mdName)
+        try Data(String(repeating: "别的 App 导出的一行日志\n", count: 100).utf8).write(to: file)
+        let txtBody = "别的 App 里复制出来的一段文字 \(stamp)"
+        try Data(String(repeating: txtBody + "\n", count: 50).utf8).write(to: txt)
+        let body = "从别的 App 打开的 Markdown \(stamp)"
+        try Data("# UI打开测试\n\n\(body)\n".utf8).write(to: md)
+
+        app = XCUIApplication()
+        if let k = env["ARDELVA_UITEST_KEYCHAIN"] { app.launchEnvironment["ARDELVA_UITEST_KEYCHAIN"] = k }
+        app.launch()
+        try signInIfNeeded(config)
+        XCTAssertTrue(waitShown(app.buttons["知识库"].firstMatch, timeout: 60), "首页没出来")
+
+        // Mac 上交给系统打开会用这种文件的默认 App（压缩包是「归档实用工具」），Ardelva 只是「打开方式」里的备选。
+        // 这时由跑测试的脚本代替「打开方式 → Ardelva」：测试留一个「<文件>.open-request」，脚本看到后 open -a Ardelva <文件>
+        let external = env["ARDELVA_UITEST_OPEN_EXTERNALLY"] == "1"
+        func open(_ url: URL) {
+            if external { try? Data().write(to: url.appendingPathExtension("open-request")); return }
+            XCUIDevice.shared.system.open(url)
+            #if !targetEnvironment(macCatalyst)
+            let confirm = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons.matching(NSPredicate(format: "label == %@ OR label == %@", "打开", "Open")).firstMatch
+            if confirm.waitForExistence(timeout: 3) { confirm.tap() }
+            #endif
+        }
+        // 别的文件（这里是 .log；CSV 在 Mac 上用网页显示，读界面结构会超时）：存进「附件」，系统预览里显示文件名
+        open(file)
+        let stem = (fileName as NSString).deletingPathExtension
+        let preview = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", stem, stem)).firstMatch
+        XCTAssertTrue(preview.waitForExistence(timeout: external ? 40 : 20), "别的文件没打开预览")
+        snap("open-1-file")
+        // 预览上的按钮要能点：点关闭，预览关掉（曾经弹出来以后什么都点不动，只能滚动）
+        let close = app.buttons.matching(NSPredicate(format: "label IN %@ OR identifier IN %@", ["关闭", "完成", "Close", "Done"], ["QLOverlayDoneButtonAccessibilityIdentifier", "Done", "close panel button"])).firstMatch
+        XCTAssertTrue(close.waitForExistence(timeout: 10), "预览上没有关闭按钮")
+        close.tap()
+        // 文件夹列表里也有这个文件名，看关闭按钮还在不在
+        XCTAssertTrue(waitGone(close, timeout: 10), "点了关闭，预览没关掉")
+        snap("open-1b-closed")
+        // 纯文本（txt）：和 Markdown 一样存成笔记直接打开
+        open(txt)
+        XCTAssertTrue(waitShown(noteText(txtBody), timeout: external ? 40 : 20), "txt 没打开成笔记")
+        snap("open-2-txt")
+        // Markdown：存成笔记直接打开
+        open(md)
+        XCTAssertTrue(waitShown(noteText(body), timeout: external ? 40 : 20), "Markdown 没打开成笔记")
+        snap("open-3-md")
+
+        // 冷启动：App 没开着时被别的 App 叫起来打开文件（真机上从别的 App 分享、打开常是这样），预览的按钮也要能点
+        let coldName = "UI打开测试 \(stamp) 冷启动.log"
+        #if !targetEnvironment(macCatalyst)
+        let cold = dir.appendingPathComponent(coldName)
+        try Data("冷启动打开的日志\n".utf8).write(to: cold)
+        app.terminate()
+        open(cold)
+        let coldStem = (coldName as NSString).deletingPathExtension
+        let coldPreview = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", coldStem, coldStem)).firstMatch
+        XCTAssertTrue(coldPreview.waitForExistence(timeout: 30), "冷启动时别的文件没打开预览")
+        snap("open-4-cold")
+        XCTAssertTrue(close.waitForExistence(timeout: 10), "冷启动的预览上没有关闭按钮")
+        close.tap()
+        XCTAssertTrue(waitGone(close, timeout: 10), "冷启动：点了关闭，预览没关掉")
+        snap("open-4b-cold-closed")
+        #endif
+
+        // 都同步到了服务器：.log 在「附件」里，txt、Markdown 存成的笔记内容一字不差
+        let base = config.server.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/api"
+        func get(_ path: String) -> (Int, [String: Any]) {
+            var req = URLRequest(url: URL(string: base + "/notes/file?path=" + path.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!)!)
+            req.setValue("Bearer " + config.token, forHTTPHeaderField: "Authorization")
+            req.setValue("1", forHTTPHeaderField: "X-Ardelva")
+            let done = expectation(description: "GET " + path)
+            var status = 0, data = Data()
+            URLSession.shared.dataTask(with: req) { d, r, _ in data = d ?? Data(); status = (r as? HTTPURLResponse)?.statusCode ?? 0; done.fulfill() }.resume()
+            wait(for: [done], timeout: 30)
+            return (status, (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:])
+        }
+        let txtNote = (txtName as NSString).deletingPathExtension + ".md"
+        var fileOnServer = false, txtOnServer = "", mdOnServer = ""
+        let until = Date().addingTimeInterval(60)
+        repeat {
+            fileOnServer = get("附件/" + fileName).0 == 200
+            txtOnServer = get(txtNote).1["content"] as? String ?? ""
+            mdOnServer = get(mdName).1["content"] as? String ?? ""
+            if fileOnServer && txtOnServer.contains(txtBody) && mdOnServer.contains(body) { break }
+            Thread.sleep(forTimeInterval: 2)
+        } while Date() < until
+        XCTAssertTrue(fileOnServer, ".log 没有同步到服务器的「附件」")
+        XCTAssertTrue(txtOnServer.contains(txtBody), "txt 存成的笔记没有同步到服务器")
+        XCTAssertTrue(mdOnServer.contains(body), "笔记没有同步到服务器")
+        for p in ["附件/" + fileName, txtNote, mdName, "附件/" + coldName] { try? notesAPI(config, "DELETE", "/notes/file?path=" + p.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!) }
     }
 
     /// 会议录音（测试计划：会议）：新建临时会议、打开会议笔记、录音（实时字幕默认开、可以单独关）、停止后等服务器转写。
@@ -492,10 +597,8 @@ final class WalkthroughTests: XCTestCase {
         let title = meeting["title"] as? String ?? ""
         let heading = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", title)).firstMatch
         for _ in 0..<6 where !heading.exists {
-            #if targetEnvironment(macCatalyst)
-            app.open(url.url!)
-            #else
             XCUIDevice.shared.system.open(url.url!)
+            #if !targetEnvironment(macCatalyst)
             // 系统先问「在 Ardelva 中打开？」，有时过几秒才弹出来
             let confirm = springboard.buttons.matching(NSPredicate(format: "label == %@ OR label == %@", "打开", "Open")).firstMatch
             if confirm.waitForExistence(timeout: 8) { confirm.tap() }
