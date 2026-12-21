@@ -118,6 +118,10 @@ final class NotesStore {
     }
     /// 要打开的笔记（存为笔记后点「打开」）
     var openPath: String?
+    /// 用链接打开的附件（不是笔记、不是 PDF/PPT）：它所在文件夹的页面出现后用系统预览打开（NotesFolderView）
+    var previewRequest: String?
+    /// 用链接打开了别的：开着的附件预览都关掉，不挡住新打开的
+    var closePreviews = 0
     /// 设置后知识库回到最外层（iPad 侧栏点「知识库」）
     var showRoot = false
     /// 正在显示的笔记（详情页出现时设置），iPad 侧栏用来高亮文件树里的这一篇
