@@ -333,6 +333,28 @@ test("混合检索 + 重排：召回相关记忆，按阈值过滤", async () =>
   assert.ok(r2.memories[0].score > 0 && r2.memories[0].score < 0.05);
 });
 
+test("检索每一步有时限：向量、重排服务慢时按时退回关键词 / 融合排序，不等满 60 秒", async () => {
+  const h = harness();
+  await seed(h);
+  mock.state.embedDelayMs = 800;
+  mock.state.rerankDelayMs = 800;
+  try {
+    const t0 = Date.now();
+    const { hits, degraded } = await h.svc.search("花生过敏要注意什么", { stageTimeoutMs: { embed: 150, rerank: 150 } });
+    assert.ok(Date.now() - t0 < 700, `用了 ${Date.now() - t0} ms`);
+    assert.equal(degraded, "向量服务 0.15 秒没有响应，已退回关键词检索；重排服务 0.15 秒没有响应，按融合排序返回");
+    assert.equal(hits[0].memory?.content, "用户对花生过敏");
+    assert.equal(hits[0].rerank, null);
+    // 不给时限时照常等到结果
+    const slow = await h.svc.search("花生过敏要注意什么");
+    assert.equal(slow.degraded, null);
+    assert.ok(slow.hits[0].rerank != null);
+  } finally {
+    mock.state.embedDelayMs = 0;
+    mock.state.rerankDelayMs = 0;
+  }
+});
+
 test("向量服务不可用时退回关键词检索；重排失败也降级", async () => {
   const h = harness();
   await seed(h);

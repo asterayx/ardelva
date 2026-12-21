@@ -106,6 +106,17 @@ export interface SearchOptions {
   useRerank?: boolean;
   /// 召回时为 true：来源正在更新的知识缓存也参与排名（换成指引行，不交给模型）
   includeStale?: boolean;
+  /// 向量、重排各自最多等多久（毫秒）；超时就不用这一步的结果，退回关键词 / 融合排序，不让整次检索卡住
+  stageTimeoutMs?: { embed: number; rerank: number };
+}
+
+/// 助理调用 memory_search 时每一步的时限：外部向量、重排服务慢时，工具照样在十几秒内返回关键词结果
+export const TOOL_SEARCH_TIMEOUT = { embed: 8000, rerank: 10000 };
+
+function stageSignal(outer: AbortSignal | undefined, ms: number | undefined): AbortSignal | undefined {
+  if (!ms) return outer;
+  const t = AbortSignal.timeout(ms);
+  return outer ? AbortSignal.any([outer, t]) : t;
 }
 
 /// 与 iOS 端 AppSettings 的计算属性默认值一致
@@ -515,12 +526,15 @@ export class MemoryService {
     let qvec: Float32Array | null = null;
     const e = opts.localOnly ? null : await this.embedder();
     if (e) {
+      const signal = stageSignal(opts.signal, opts.stageTimeoutMs?.embed);
       try {
-        qvec = await span("查询向量", () => e.embedOne(query, true, opts.signal, () => {
+        qvec = await span("查询向量", () => e.embedOne(query, true, signal, () => {
           if (e.signature !== this.currentSig()) throw Error("服务已变更");
         }));
       } catch (err) {
-        degraded = `向量服务不可用，已退回关键词检索（${errText(err)}）`;
+        degraded = signal?.aborted && !opts.signal?.aborted
+          ? `向量服务 ${opts.stageTimeoutMs!.embed / 1000} 秒没有响应，已退回关键词检索`
+          : `向量服务不可用，已退回关键词检索（${errText(err)}）`;
       }
     } else if (!opts.localOnly) {
       degraded = "未配置向量服务，只用关键词检索";
@@ -585,6 +599,7 @@ export class MemoryService {
     if (useRerank && top.length > 0) {
       const r = await this.reranker();
       if (r) {
+        const signal = stageSignal(opts.signal, opts.stageTimeoutMs?.rerank);
         try {
           if (this.invalidating.size) await this.settled();
           const eligible = rerankPool(ordered, poolSize, exact).filter(h => this.isCurrentHit(h));
@@ -592,7 +607,7 @@ export class MemoryService {
             if (eligible.some(h => !this.isCurrentHit(h))) throw Error("重排前来源已变更");
           };
           const ranked = eligible.length ? await span("重排",
-            () => r.rerank(query, eligible.map((h) => h.text), undefined, opts.signal, valid),
+            () => r.rerank(query, eligible.map((h) => h.text), undefined, signal, valid),
             () => `${eligible.length} 条`) : [];
           for (const { index, score } of ranked) {
             if (index >= 0 && index < eligible.length) { eligible[index].rerank = score; eligible[index].score = score; }
@@ -600,7 +615,9 @@ export class MemoryService {
           if (ranked.length) top = orderPersonalHits(eligible,byCode,
             !codes.length && !!r.cfg.qwenTemplate && /^qwen3-reranker-4b$/i.test(r.cfg.model));
         } catch (err) {
-          degraded = (degraded ? degraded + "；" : "") + `重排服务不可用（${errText(err)}）`;
+          degraded = (degraded ? degraded + "；" : "") + (signal?.aborted && !opts.signal?.aborted
+            ? `重排服务 ${opts.stageTimeoutMs!.rerank / 1000} 秒没有响应，按融合排序返回`
+            : `重排服务不可用（${errText(err)}）`);
         }
       }
     }
@@ -2310,7 +2327,7 @@ export class MemoryService {
           const s = argString(args, "scope") ?? "all";
           const scope: SearchScope = (["all", "memories", "conversations", "documents"] as const).find((x) => x === s) ?? "all";
           const limit = Math.min(Math.max(Math.trunc(argNumber(args, "limit") ?? 8), 1), 20);
-          const { hits, degraded } = await this.search(q, { scope, limit });
+          const { hits, degraded } = await this.search(q, { scope, limit, signal: ctx.signal, stageTimeoutMs: TOOL_SEARCH_TIMEOUT });
           if (hits.length === 0) return { text: "没有找到相关内容。" };
           const readable = hits.some(h => h.chunk?.source === "document" && h.chunk.convID === ctx.convId)
             ? { convId: ctx.convId, uploads: new Set(ctx.attachments().filter(a => isChatUpload(a, ctx.userId)).map(a => a.id)) }
