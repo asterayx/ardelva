@@ -54,6 +54,7 @@
     "test:meeting-web": "node test/web-meeting.mjs",
     "test:concurrency-web": "node test/web-concurrency.mjs",
     "test:perf-web": "node test/web-performance.mjs",
+    "test:perf-scale": "node test/perf-scale.mjs",
     "test:workflows-web": "node test/web-workflows.mjs"
   },
   "devDependencies": {
