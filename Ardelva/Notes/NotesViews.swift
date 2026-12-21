@@ -107,12 +107,15 @@ struct NotesHomeView: View {
     /// 宽屏（iPad、Mac，左边有侧栏）从侧栏、链接打开的笔记直接换掉导航栈最底下这一页：不经过文件夹列表、
     /// 没有推入动画（Mac 上把 [A] 换成 [B] 导航栈有时不跳，先退回再进又会闪一下列表）。返回靠侧栏
     @State private var root: String?
+    /// 链接打开的附件（不是笔记、不是 PDF/PPT）：系统预览
+    @State private var previewFile: URL?
 
     var body: some View {
         NavigationStack(path: $path) {
             rootView
                 .navigationDestination(for: NotesRoute.self) { NotesRouteView(route: $0, path: $path) }
         }
+        .quickLookPreview($previewFile)
         .modifier(NoteSidePanelHost())
         .onChange(of: workspace?.request, initial: true) {
             guard let workspace, let place = workspace.request else { return }
@@ -132,6 +135,14 @@ struct NotesHomeView: View {
             // 链接到 PDF / PPT（对话里的引用、ardelva://note?path=）：打开文档那一屏
             if NotePaths.isDocument(p) {
                 path = [.network(NotePaths.documentScreen(p), NotePaths.fileName(p))]
+                return
+            }
+            // 别的附件（用 Ardelva 打开、分享过来的图片、压缩包…）：打开它所在的文件夹，再用系统预览
+            if !NotePaths.isMarkdown(p), notes.exists(p) {
+                let dir = (p as NSString).deletingLastPathComponent
+                root = nil
+                path = dir.isEmpty ? [] : [.folder(dir)]
+                previewFile = notes.url(p)
                 return
             }
             if hsize == .regular {

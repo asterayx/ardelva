@@ -890,6 +890,17 @@ final class NotesStore {
         return try importMarkdown(title: url.deletingPathExtension().lastPathComponent, text: text)
     }
 
+    /// 外面来的别的文件（用 Ardelva 打开、分享过来的 PDF、图片、压缩包…）：原样存进个人库的「附件」，返回路径。
+    /// 同名同内容的已经有了就直接用那一个（同一个文件又打开一次不多存一份）
+    func importAttachmentFile(_ url: URL, name: String? = nil) throws -> String {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        guard size <= NotePaths.maxAttachmentBytes else { throw NotesError.fileTooBig }
+        let saved = try saveAttachment(Data(contentsOf: url), preferredName: name ?? url.lastPathComponent)
+        return NotePaths.join(folder(.attachments), saved)
+    }
+
     /// 外面来的一篇 Markdown（用 Ardelva 打开的文件、分享过来的文件）存进个人库的根目录，返回笔记路径。
     /// 同名而且内容一样的笔记已经有了（同一个文件又打开一次）就直接用那一篇，不再多存一份。
     /// 打开时先是阅读状态（别人发来的文件多半是先看，不会一碰就改动）
@@ -1458,9 +1469,11 @@ enum NotesError: LocalizedError {
     case exists(String)
     case taskMoved
     case tooBig
+    case fileTooBig
     var errorDescription: String? {
         switch self {
         case .tooBig: return String(localized: "笔记超过 1 MB，请拆成几篇")
+        case .fileTooBig: return String(localized: "文件超过 50 MB，不能存进知识库")
         case .taskMoved: return String(localized: "这条待办在别处被改过了，刷新后再试")
         case .badPath: return String(localized: "名字不合法：不能以 . 开头，不能包含 / \\ : * ? \" < > | 等字符")
         case .exists(let p): return String(localized: "「\(NotePaths.fileName(p))」已经存在")

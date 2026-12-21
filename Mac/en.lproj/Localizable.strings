@@ -91,6 +91,7 @@
 "MCP 服务器" = "MCP servers";
 "MCP 服务器「%@」连接失败：%@" = "Couldn't connect to MCP server \"%1$@\": %2$@";
 "MCP 错误：%@" = "MCP error: %@";
+"Markdown 文件存成笔记，别的文件存进「附件」。存好后打开 Ardelva 就会打开它。" = "Markdown files are saved as notes and other files go to Attachments. Open Ardelva afterwards and it opens them.";
 "Mermaid 图" = "Mermaid diagram";
 "Noto Serif（默认）" = "Noto Serif (default)";
 "OpenAI 兼容 /audio/speech" = "OpenAI-compatible /audio/speech";
@@ -138,6 +139,7 @@
 "「%@」不是 UTF-8 文本，没有同步" = "\"%@\" isn't UTF-8 text and wasn't synced";
 "「%@」不是云端语音识别服务" = "\"%@\" is not a cloud speech recognition service";
 "「%@」在别处也改了同一处，你的版本另存为「%@」" = "\"%@\" was changed in the same place elsewhere; your version was saved as \"%@\"";
+"「%@」太大（笔记最多 1 MB、附件最多 50 MB），不能存入知识库" = "“%@” is too big to save to the library (notes up to 1 MB, attachments up to 50 MB)";
 "「%@」已开始运行，结果会出现在它的对话里。" = "\"%@\" is running. The result will appear in its chat.";
 "「%@」已经存在" = "\"%@\" already exists";
 "「%@」文件夹里还没有模板。在那里新建笔记就是模板，可以用 {{title}}、{{date}}、{{time}}、{{cursor}} 等变量。" = "There are no templates in the \"%@\" folder yet. Any note you create there is a template and can use variables like {{title}}, {{date}}, {{time}} and {{cursor}}.";
@@ -150,7 +152,6 @@
 "「%@」的录音已暂停，回到 Ardelva 点「继续录音」。" = "Recording of “%@” is paused. Go back to Ardelva and tap Resume recording.";
 "「%@」识别失败：%@" = "Transcription with \"%1$@\" failed: %2$@";
 "「%@」请先在对应的 Apple App 中导出为 Word / Excel / PowerPoint 或 PDF。" = "Export \"%@\" to Word / Excel / PowerPoint or PDF in its Apple app first.";
-"「%@」超过 1 MB，不能存入知识库，可以交给助理处理" = "“%@” is over 1 MB and can't be saved to the library. You can still send it to the assistant";
 "「%@」超过 1 MB，没有同步" = "\"%@\" is larger than 1 MB and wasn't synced";
 "「%@」超过 50 MiB，没有同步" = "\"%@\" is larger than 50 MiB and wasn't synced";
 "「导出 PDF 时套用品牌」是关着的，导出的 PDF 不会有品牌页眉、页脚和 Logo。" = "\"Apply brand to PDF exports\" is off, so exported PDFs won't have the brand header, footer or logo.";
@@ -201,6 +202,7 @@
 "不用" = "Don't use";
 "不用「%@」" = "Don't use \"%@\"";
 "不用跟踪" = "No follow-up needed";
+"不能导入文件夹" = "Folders can't be imported";
 "专为 AI 设计的搜索，会附带答案摘要。" = "Search built for AI, includes an answer summary.";
 "丢弃" = "Discard";
 "个人信息" = "Personal info";
@@ -612,7 +614,6 @@
 "存为笔记" = "Save to notes";
 "存入个人知识库" = "Save to personal library";
 "存到笔记" = "Save to notes";
-"存好后打开 Ardelva 就能阅读和编辑。" = "Once saved, open Ardelva to read and edit it.";
 "安全事件和高优先级的邮件，点开看详情" = "Security events and high-priority mail; tap to see details";
 "安排今天" = "Plan my day";
 "完成" = "Done";
@@ -946,6 +947,7 @@
 "文件已损坏或不是 Office 文档（找不到 ZIP 目录）" = "The file is damaged or not an Office document (ZIP directory not found)";
 "文件已被删除" = "File was deleted";
 "文件超过 30MB：%@" = "File is larger than 30 MB: %@";
+"文件超过 50 MB，不能存进知识库" = "The file is over 50 MB and can't be saved to the library";
 "文件路径" = "File path";
 "文件（Word、Excel、PPT、PDF…）" = "Files (Word, Excel, PowerPoint, PDF…)";
 "文字" = "Text";
