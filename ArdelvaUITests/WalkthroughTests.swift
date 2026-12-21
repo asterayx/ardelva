@@ -274,6 +274,7 @@ final class WalkthroughTests: XCTestCase {
         report("启动到可用", ready, target: 1.5)
         report("启动到上次的笔记正文显示", restore, target: 1.5)
         report("从计划页打开笔记", open, target: 0.3)
+        print("[perf] 以上计时含 XCUITest 等界面空闲的时间；App 自己的时间点在系统日志 com.ardelva.perf（PerfMarks）")
         let json = try JSONSerialization.data(withJSONObject: ["ready": ready, "restoreNote": restore, "openNote": open, "note": note], options: [.prettyPrinted])
         try? json.write(to: out.appendingPathComponent("perf-ready.json"))
         let a = XCTAttachment(data: json, uniformTypeIdentifier: "public.json")
@@ -295,7 +296,12 @@ final class WalkthroughTests: XCTestCase {
 
     /// 用链接打开笔记，等编辑器里出现正文
     private func openNote(_ url: URL, _ body: String) throws {
+        // 交给系统打开，App 在前台时直接收到链接（app.open(url) 会先把 App 关掉再带着链接重新启动，量的就成了冷启动）
+        #if targetEnvironment(macCatalyst)
         app.open(url)
+        #else
+        XCUIDevice.shared.system.open(url)
+        #endif
         // 系统可能问一句「在 Ardelva 中打开？」
         #if !targetEnvironment(macCatalyst)
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
