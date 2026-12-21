@@ -1,9 +1,11 @@
 // WebSocket 实时同步：hello / lastSeq 续传、resync、心跳、断线重连
-import { API, APIError, auth, unauthorized } from "./api";
+import { acknowledge, loadConfirmed } from "./outbox";
+import { confirmDelivery } from "./delivery";
+import { API, APIError, auth, unauthorized, type RunRecord } from "./api";
 import { shell, shellNotifyIfAway } from "./shell";
 import { autoRunnable, runShellTool, setDisabledBuiltins, shellToolSpecs } from "./shellTools";
 import { t } from "./i18n";
-import { useNotes } from "./notes";
+import { NotesAPI, useNotes } from "./notes";
 import { usePdfExports } from "./pdfExports";
 import { useSuggestions } from "./suggestions";
 import { useRecent } from "./recent";
@@ -14,12 +16,31 @@ import { textShown } from "./timing";
 import { useTablesVersion } from "./tables";
 
 const SEQ_KEY = "ardelva.lastSeq";
+type DeviceChange = { kind: "tables" | "notes"; id: string | null };
+
+function refreshDevice(change: DeviceChange) {
+  if (change?.kind === "tables") useTablesVersion.getState().bump(change.id);
+  if (change?.kind === "notes") void useNotes.getState().refresh();
+}
+
+// 内嵌表格也通过这个事件刷新，独立页面不一定启动 WebSocket。
+if (typeof window !== "undefined") window.addEventListener("device-library", event => {
+  refreshDevice((event as CustomEvent<DeviceChange>).detail);
+});
 
 class Sync {
+  // 同账号的标签页共用 IndexedDB。只广播提交后的失效通知，不复制内容，也不回送收到的消息。
+  private libraryChannel?: BroadcastChannel;
+  private deviceChanged = (event: Event) => {
+    if ((!auth.localLibrary && !auth.syncedLibrary) || auth.changed()) return;
+    const { kind, id } = (event as CustomEvent<DeviceChange>).detail;
+    this.libraryChannel?.postMessage({ kind, id });
+  };
   private ws?: WebSocket;
   private lastSeq = Number(sessionStorage.getItem(SEQ_KEY)) || 0;
   private ping?: number;
   private lastHeard = 0;
+  private snapshotSeq = 0;
   private retry = 0;
   private timer?: number;
   private stopped = true;
@@ -33,6 +54,19 @@ class Sync {
   start() {
     if (!this.stopped) return;
     this.stopped = false;
+    if (auth.syncedLibrary) void import("./personalSync").then(m=>m.schedulePersonal(0));
+    if (auth.localLibrary || auth.syncedLibrary) {
+      window.addEventListener("device-library", this.deviceChanged);
+      if (typeof BroadcastChannel !== "undefined") {
+        const user = auth.userId;
+        try {
+          this.libraryChannel = new BroadcastChannel("ardelva.library." + user);
+          this.libraryChannel.onmessage = ({ data }) => {
+            if (!this.stopped && (auth.localLibrary || auth.syncedLibrary) && auth.userId === user && !auth.changed()) refreshDevice(data);
+          };
+        } catch { /* 禁用跨页通信时，回到前台再刷新 */ }
+      }
+    }
     // 首次连接做全量同步：列表在 hello_ack 之后拉
     this.lastSeq = 0;
     this.connect();
@@ -42,6 +76,10 @@ class Sync {
 
   stop() {
     this.stopped = true;
+    if (auth.syncedLibrary) void import("./personalSync").then(m=>m.stopPersonal());
+    window.removeEventListener("device-library", this.deviceChanged);
+    this.libraryChannel?.close();
+    this.libraryChannel = undefined;
     this.deltas = [];
     this.cancelFrame();
     clearTimeout(this.timer);
@@ -67,6 +105,8 @@ class Sync {
 
   private onVisible = () => {
     if (document.visibilityState !== "visible" || this.stopped) return;
+    if (auth.syncedLibrary) void import("./personalSync").then(m=>m.schedulePersonal(0));
+    if (auth.localLibrary && !auth.changed() && useNotes.getState().loaded) void useNotes.getState().refresh();
     // 回到前台：连接看着还开着但很久没消息了，多半已经断了
     if (this.ws && this.ws.readyState === WebSocket.OPEN && Date.now() - this.lastHeard > 45_000) { this.drop(this.ws); return; }
     if (!this.ws || this.ws.readyState > WebSocket.OPEN) {
@@ -95,6 +135,7 @@ class Sync {
       }, 30_000);
     };
     ws.onmessage = (e) => {
+      if (this.ws !== ws) return;
       this.lastHeard = Date.now();
       try { this.handle(JSON.parse(e.data as string)); } catch (err) { console.error(err); }
     };
@@ -154,25 +195,28 @@ class Sync {
     }
     switch (ev.type) {
       case "hello_ack":
+        if (auth.syncedLibrary) void import("./personalSync").then(m=>m.schedulePersonal(0));
         this.retry = 0;
         this.sessionId = ev.sessionId ?? null;
+        this.snapshotSeq = ev.seq;
+        for (const run of ev.runs ?? []) void this.saveLocalNotes(run);
         if (shell) void this.refreshDeviceTools();
         useStore.setState({ connection: "online" });
         if (useNotes.getState().loaded) void useNotes.getState().refresh(); // 断线期间的笔记变化
         if (useSuggestions.getState().loaded) void useSuggestions.getState().refresh(); // 页面修改建议
         void useRecent.getState().refresh(); // 最近打开（别的设备打开过的）
         void usePins.getState().refresh(); // 置顶
+        // 立即恢复运行状态，不让上一轮的停止按钮一直留到所有分页加载完成。
+        s.setRuns(ev.runs ?? []);
         if (ev.resync) {
           this.lastSeq = ev.seq;
           sessionStorage.setItem(SEQ_KEY, String(ev.seq));
-          void s.loadList().then(() => useStore.getState().setRuns(ev.runs ?? []));
+          void s.loadList();
           // 已经打开过的对话都重新拉取，当前打开的优先
           const open = Object.keys(useStore.getState().messages);
           if (this.openConversation && !open.includes(this.openConversation)) open.unshift(this.openConversation);
           // 只有对话确实不在了（404）才从列表去掉；网络错误等下次重连再拉
-          for (const id of open) void s.loadConversation(id).catch((e) => { if (e instanceof APIError && e.status === 404) s.removeConversation(id); });
-        } else {
-          s.setRuns(ev.runs ?? []);
+          for (const id of open) void loadConfirmed(id).catch((e) => { if (e instanceof APIError && e.status === 404) s.removeConversation(id); });
         }
         break;
       case "conversation":
@@ -182,13 +226,19 @@ class Sync {
         s.removeConversation(ev.convId);
         break;
       case "message":
+        if (ev.message.role === "user") confirmDelivery(ev.convId, ev.message.id);
         s.upsertMessage(ev.convId, ev.message);
+        if (ev.message.role === "user") acknowledge(ev.convId, [ev.message]);
         break;
       case "message_deleted":
         s.removeMessage(ev.convId, ev.messageId);
         break;
       case "run":
+        for (const m of ev.run?.queued ?? []) confirmDelivery(ev.convId, m.id, true);
         s.setRun(ev.convId, ev.run);
+        if (ev.run?.queued?.length) acknowledge(ev.convId, ev.run.queued);
+        // 重连时以 hello_ack 中的任务为准，不执行随后回放的旧调用。
+        if (ev.run && ev.seq > this.snapshotSeq) void this.saveLocalNotes(ev.run);
         break;
       case "client_call": {
         const run = s.runs[ev.convId];
@@ -196,6 +246,7 @@ class Sync {
           s.setRun(ev.convId, { ...run, pending: [...run.pending, ev.call] });
         }
         // 需要用户确认的（不会自动执行）：窗口不在前台时发系统通知。服务器指定了别的设备时不通知（那台设备会弹）
+        if ((NotesAPI.isLocalNoteWrite(ev.call.name) || NotesAPI.isLocalFolderTool(ev.call.name)) && !ev.call.confirm) break;
         const elsewhere = !!ev.call.deviceId && ev.call.deviceId !== this.sessionId;
         if (!autoRunnable(ev.call, this.sessionId) && !elsewhere) {
           const conv = s.conversations.find((c) => c.id === ev.convId);
@@ -207,6 +258,7 @@ class Sync {
         useStore.setState((x) => ({ memoryVersion: x.memoryVersion + 1 }));
         break;
       case "config_changed":
+        if (auth.syncedLibrary) void import("./personalSync").then(m=>m.schedulePersonal());
         useStore.setState((x) => ({ configVersion: x.configVersion + 1 }));
         if (shell) void this.refreshDeviceTools();
         break;
@@ -214,15 +266,17 @@ class Sync {
         usePdfExports.getState().set(ev.job);
         break;
       case "notes_changed":
-        if (ev.notesSeq > useNotes.getState().seq) void useNotes.getState().refresh();
+        // 本机库和服务端的游标各自独立，不能跨库比较。
+        if (auth.syncedLibrary) void import("./personalSync").then(m=>m.schedulePersonal());
+        else if (!auth.localLibrary && ev.notesSeq > useNotes.getState().seq) void useNotes.getState().refresh();
         break;
       case "note_suggestions_changed":
         useSuggestions.getState().changed(ev.noteIds ?? [], ev.counts, ev.newPages);
         break;
-      case "recent_changed":
+      case "recent_changed": if(auth.localLibrary)break;
         useRecent.getState().apply(ev.items);
         break;
-      case "pins_changed":
+      case "pins_changed": if(auth.localLibrary)break;
         usePins.getState().apply(ev.items);
         break;
       case "meeting_changed":
@@ -235,7 +289,8 @@ class Sync {
         useStore.setState((x) => ({ calendarVersion: x.calendarVersion + 1 }));
         break;
       case "tables_changed":
-        useTablesVersion.getState().bump(ev.tableId ?? null);
+        if (auth.syncedLibrary) void import("./personalSync").then(m=>m.schedulePersonal());
+        else if (!auth.localLibrary) useTablesVersion.getState().bump(ev.tableId ?? null);
         break;
       case "tasks_changed":
         useStore.setState((x) => ({ tasksVersion: x.tasksVersion + 1 }));
@@ -245,6 +300,37 @@ class Sync {
         break;
     }
     if (shell && (ev.type === "hello_ack" || ev.type === "run" || ev.type === "client_call")) this.runDeviceTools();
+  }
+
+  // 即使用户已切到知识库页，也要完成本轮写入。按调用顺序新建、追加，
+  // 仅在浏览器事务提交后回传状态，绝不把个人库正文发回服务器。
+  private async saveLocalNotes(run: RunRecord) {
+    if (!run.localLibraryId || run.localLibraryId !== auth.localLibraryId || run.state === "running") return;
+    const key = `notes:${run.logId}:${run.step}`;
+    if (this.running.has(key)) return;
+    this.running.add(key);
+    try {
+      for (const p of run.pending) {
+        if (p.kind !== "client_tool" || p.confirm || !(NotesAPI.isLocalNoteWrite(p.name) || NotesAPI.isLocalFolderTool(p.name))) continue;
+        if (this.stopped || auth.changed()) return;
+        let failed = false;
+        let result = "已保存到用户当前浏览器的个人知识库。";
+        try {
+          if (NotesAPI.isLocalFolderTool(p.name)) result=await NotesAPI.runFolderTool(run.convId,p.callId,p.name,p.arguments);
+          else await NotesAPI.saveAssistantNote(run.convId, p.callId, p.name, p.arguments);
+        } catch { failed = true; }
+        if (this.stopped || auth.changed()) return;
+        try {
+          await API.toolResult(run.convId, p.callId, failed
+            ? "本机笔记保存失败。请勿重试或声称已保存，请直接在回答中给出完整正文。"
+            : result, failed);
+        } catch (e) {
+          // 网络回执丢失时通过下一次任务快照重试，本机回执保证写入幂等。
+          if (!(e instanceof APIError && e.status === 409) && this.ws) this.drop(this.ws);
+          return;
+        }
+      }
+    } finally { this.running.delete(key); }
   }
 
   /// App 壳：账号里关掉的内置工具不上报；有变化时发 device 消息

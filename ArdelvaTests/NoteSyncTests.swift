@@ -82,6 +82,38 @@ final class NoteSyncTests: XCTestCase {
         XCTAssertNil(r.state.entries.values.first { $0.path == "附件/a.bin" })
     }
 
+    @MainActor func testRenameAndEditWithRestart() async throws {
+        let original = server.add("old.md", Data("v1".utf8))
+        let initial = try await sync()
+        var pending = NoteSync.Pending()
+        pending.record("old.md", to: "new.md", entries: initial.state.entries)
+        XCTAssertTrue(files.move("old.md", "new.md"))
+        try put("new.md", "v2")
+        var snapshot = initial.state
+        let sent = try JSONDecoder().decode(NoteSync.Pending.self, from: JSONEncoder().encode(pending))
+        snapshot.identities = sent.identities
+        let result = try await sync(snapshot)
+        XCTAssertNil(result.error)
+        XCTAssertEqual(server.note("new.md")?.id, original.id)
+        XCTAssertEqual(server.text("new.md"), "v2")
+        pending.record("new.md", entries: result.state.entries)
+        pending.acknowledge(sent, previous: snapshot.entries, result: result, files: files)
+        XCTAssertEqual(pending.items.count, 1)
+    }
+
+    @MainActor func testDeletionPreservesLocalDraftOutsideScan() async throws {
+        let original = server.add("gone.md", Data("v1".utf8))
+        let initial = try await sync()
+        try put("gone.md", "offline")
+        _ = try await server.transport.json("DELETE", "/notes/file?id=" + original.id, nil)
+        let result = try await sync(initial.state)
+        XCTAssertEqual(result.notices.first?.kind, "recovery")
+        XCTAssertEqual(read(try XCTUnwrap(result.notices.first?.copy)), "offline")
+        XCTAssertTrue(files.list().isEmpty)
+        _ = try await sync(result.state)
+        XCTAssertNil(server.note("gone.md"))
+    }
+
     @MainActor func testOfflineKeepsWhatWasDone() async throws {
         try put("a.md", "甲\n")
         try put("b.md", "乙\n")
@@ -102,6 +134,55 @@ final class NoteSyncTests: XCTestCase {
         XCTAssertNil(again.error)
         XCTAssertEqual(again.state.entries.count, 2)
         XCTAssertEqual(server.notes.count, 2)
+    }
+
+    @MainActor func testPartialSyncOnlyAcknowledgesConfirmedUnchangedItems() async throws {
+        var pending = NoteSync.Pending()
+        for i in 1...14 {
+            let path = String(format: "%02d.md", i)
+            try put(path, "v1")
+            pending.record(path, entries: [:])
+        }
+        let sent = pending
+        var transport = server.transport
+        let real = transport.json
+        transport.json = { method, path, body in
+            if method == "PUT", body?.contains("14.md") == true { throw URLError(.timedOut) }
+            return try await real(method, path, body)
+        }
+        let result = try await sync(.init(identities: sent.identities), transport: transport)
+        XCTAssertNotNil(result.error)
+        XCTAssertEqual(result.state.entries.count, 13)
+        try put("01.md", "v2")
+        pending.record("02.md", entries: result.state.entries)
+        pending.acknowledge(sent, previous: [:], result: result, files: files)
+        XCTAssertEqual(Set(pending.identities.keys), ["01.md", "02.md", "14.md"])
+
+        var next = result.state
+        next.identities = pending.identities
+        let retry = try await sync(next)
+        XCTAssertNil(retry.error)
+        let retried = pending
+        pending.acknowledge(retried, previous: next.entries, result: retry, files: files)
+        XCTAssertTrue(pending.items.isEmpty)
+        XCTAssertEqual(server.notes.count, 14)
+        XCTAssertEqual(server.text("01.md"), "v2")
+    }
+
+    @MainActor func testRemoteUpdateRestoredAfterLocalDeleteSettlesPendingChange() async throws {
+        let file = server.add("a.md", Data("v1".utf8))
+        let initial = try await sync()
+        var pending = NoteSync.Pending()
+        pending.record("a.md", delete: true, entries: initial.state.entries)
+        let sent = pending
+        files.remove("a.md")
+        server.add("a.md", Data("v2".utf8), id: file.id)
+        let result = try await sync(initial.state)
+        XCTAssertNil(result.error)
+        XCTAssertEqual(read("a.md"), "v2")
+        pending.acknowledge(sent, previous: initial.state.entries, result: result, files: files)
+        XCTAssertTrue(pending.items.isEmpty)
+        XCTAssertEqual(server.text("a.md"), "v2")
     }
 
     @MainActor func testServerErrorCarriesStatus() async throws {
@@ -180,6 +261,10 @@ private final class FakeServer: @unchecked Sendable {
                 case ("PUT", "/notes/file"):
                     let n = add(b["path"] as? String ?? "", Data((b["content"] as? String ?? "").utf8), id: b["id"] as? String)
                     return json(["note": meta(n)])
+                case ("POST", "/notes/move"):
+                    guard let id = b["id"] as? String, let n = notes[id], let dest = b["to"] as? String,
+                          n.rev == b["baseRev"] as? Int, n.path == b["from"] as? String else { return json(["error":"stale"],409) }
+                    return json(["moved":[meta(add(dest, n.data, id: id))], "relinked":[]])
                 case ("POST", "/notes/dir"):
                     var n = add(b["path"] as? String ?? "", Data())
                     n.kind = "dir"

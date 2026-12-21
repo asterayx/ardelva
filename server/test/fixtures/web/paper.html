@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Sample Paper &amp; Notes</title>
+<style>h1{color:red}</style><script>if (a < b) { document.write("<p>injected</p>"); }</script></head>
+<body>
+<nav><a href="/">Home</a> <a href="/list">Listing</a></nav>
+<article class="ltx_document">
+<h1 class="ltx_title">Sample Paper: Structure <em>Matters</em></h1>
+<div class="ltx_authors">Ada Lovelace</div>
+<section id="S1">
+<h2><span class="ltx_tag">1 </span>Introduction</h2>
+<p>We study <strong>structured</strong> translation of <a href="/abs/1234.5678">web pages</a> and
+  cite <a href="#bib1">[1]</a>. Inline <code>fetch_webpage</code> matters; so does
+  <math alttext="E=mc^{2}" display="inline"><semantics><mi>E</mi><annotation encoding="application/x-tex">E=mc^{2}</annotation></semantics></math>.</p>
+<figure id="F1" class="ltx_figure"><img src="x1.png" alt="Architecture overview" width="598" height="300">
+<figcaption><span class="ltx_tag">Figure 1: </span>The pipeline.</figcaption></figure>
+<h3>1.1 Contributions</h3>
+<ul>
+  <li>Keep headings</li>
+  <li><p>Keep code &amp; lists</p>
+    <ol><li>nested one</li><li>nested two</li></ol>
+  </li>
+</ul>
+</section>
+<section id="S2">
+<h2>2 Method</h2>
+<pre><code class="language-python">def f(x):
+    if x &lt; 1:
+        return "&lt;b&gt;"
+
+    return x * 2
+</code></pre>
+<div class="ltx_listing ltx_lstlisting"><div class="ltx_listing_data"><a download href="data:text/plain;base64,AAAA">⬇</a></div>
+<div class="ltx_listingline"><span class="ltx_text">SELECT</span> <span>*</span></div>
+<div class="ltx_listingline"><span>FROM</span> t;</div>
+</div>
+<blockquote><p>Structure is meaning.</p></blockquote>
+<table class="ltx_equation ltx_eqn_table"><tr><td></td><td><math alttext="a^{2}+b^{2}=c^{2}" display="block"><mi>a</mi></math></td><td>(1)</td></tr></table>
+<table>
+  <thead><tr><th>Model</th><th>BLEU</th></tr></thead>
+  <tbody><tr><td>Base | plain</td><td>31.2</td></tr><tr><td>Ours</td><td><b>35.9</b></td></tr></tbody>
+</table>
+<p>Lazy image: <img src="data:image/gif;base64,R0lGOD" data-src="//cdn.example.org/img/a b.png" alt="lazy [pic]"> and a tracker <img src="/t.gif" width="1" height="1">.</p>
+<hr>
+<p>First line<br>second line</p>
+</section>
+</article>
+<footer>Site footer</footer>
+</body></html>

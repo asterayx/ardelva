@@ -58,7 +58,7 @@ struct NoteTrashSheet: View {
                 } else if let entries, entries.isEmpty {
                     ContentUnavailableView("回收站是空的", systemImage: "trash", description: Text(days < 0 ? String(localized: "删掉的笔记会在这里保留到你清空为止。") : String(localized: "删掉的笔记会在这里保留 \(days) 天。")))
                 } else if let entries {
-                    List {
+                    List { Group {
                         Section {
                             ForEach(entries) { e in
                                 NavigationLink(value: e) { row(e) }
@@ -72,7 +72,8 @@ struct NoteTrashSheet: View {
                         } footer: {
                             Text(days < 0 ? String(localized: "删掉的笔记、附件和文件夹一直保留，直到你清空。") : String(localized: "删掉的笔记、附件和文件夹保留 \(days) 天，过期自动彻底删除。天数在 笔记设置 里改。"))
                         }
-                    }
+                    }.listRowBackground(Theme.surface)
+                    }.canvasBackground()
                     .navigationDestination(for: CloudTrashEntry.self) { e in
                         TrashEntryView(entry: e, onRestore: { restore(e) }, onPurge: { confirmPurge = e })
                     }
@@ -110,12 +111,12 @@ struct NoteTrashSheet: View {
             Image(systemName: e.icon).foregroundStyle(.secondary).frame(width: 22)
             VStack(alignment: .leading, spacing: 2) {
                 Text(e.name.replacingOccurrences(of: ".md", with: "")).lineLimit(1)
-                Text(e.kind == "dir" ? String(localized: "\(e.path) · \(e.count) 个文件") : e.path).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text(e.kind == "dir" ? String(localized: "\(e.path) · \(e.count) 个文件") : e.path).appFont(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer()
             VStack(alignment: .trailing, spacing: 2) {
-                Text(e.deletedDate, style: .date).font(.caption2).foregroundStyle(.secondary)
-                Text(e.leftText).font(.caption2).foregroundStyle(.secondary)
+                Text(e.deletedDate, style: .date).appFont(.caption2).foregroundStyle(.secondary)
+                Text(e.leftText).appFont(.caption2).foregroundStyle(.secondary)
             }
         }
     }
@@ -173,9 +174,10 @@ private struct TrashEntryView: View {
                         .frame(maxWidth: .infinity, alignment: .leading).padding()
                 }
             } else if entry.kind == "dir" {
-                List(entry.items) { i in
+                List(entry.items) { i in Group {
                     Label(String(i.path.dropFirst(min(i.path.count, entry.path.count + 1))), systemImage: i.kind == "dir" ? "folder" : i.kind == "md" ? "doc.text" : "paperclip")
-                }
+                }.listRowBackground(Theme.surface)
+                }.canvasBackground()
             } else {
                 ContentUnavailableView(entry.name, systemImage: "paperclip", description: Text("附件 · \(ByteCountFormatter.string(fromByteCount: Int64(entry.size), countStyle: .file))。恢复后可以打开。"))
             }
@@ -225,14 +227,15 @@ struct NoteHistorySheet: View {
                 } else if notes.serverId(for: path) == nil {
                     ContentUnavailableView("还没有同步过", systemImage: "clock.arrow.circlepath", description: Text("这篇笔记同步到服务器后就有历史版本了。"))
                 } else if let revs {
-                    List(revs) { r in
+                    List(revs) { r in Group {
                         NavigationLink(value: r) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(r.date, format: .dateTime.month().day().hour().minute()) + Text(r.rev == revs.first?.rev ? String(localized: "（最新）") : "")
-                                Text("\(r.device ?? String(localized: "未知设备")) · \(ByteCountFormatter.string(fromByteCount: Int64(r.size), countStyle: .file))").font(.caption).foregroundStyle(.secondary)
+                                Text("\(r.device ?? String(localized: "未知设备")) · \(ByteCountFormatter.string(fromByteCount: Int64(r.size), countStyle: .file))").appFont(.caption).foregroundStyle(.secondary)
                             }
                         }
-                    }
+                    }.listRowBackground(Theme.surface)
+                    }.canvasBackground()
                     .navigationDestination(for: CloudRevision.self) { r in
                         RevisionView(id: notes.serverId(for: path) ?? "", rev: r) { text in dismiss(); onRestore(text) }
                     }

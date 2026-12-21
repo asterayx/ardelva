@@ -110,7 +110,7 @@ test("caldav：发现日历、只要能放事件的、密码错", async () => {
 
 // MARK: 服务层
 
-function service(fetcher: Fetcher, now = sh(2026, 12, 7, 8)) {
+function service(fetcher: Fetcher, now = sh(2026, 12, 7, 8), complete?: (system: string, user: string) => Promise<string>) {
   const secrets = new Map<string, string>();
   let changed = 0;
   let google: { clientId: string; clientSecret: string } | null = null;
@@ -125,7 +125,7 @@ function service(fetcher: Fetcher, now = sh(2026, 12, 7, 8)) {
     connected: async (email, _wanted, granted) => (granted.includes("calendar") ? `已连接 ${await s.connectGoogle(email)}` : "没有日历权限"),
   });
   auth.init();
-  s = new CalendarService({ sql, timeZone: () => SH, secret, setSecret, google: auth, changed: () => { changed++; }, fetcher, now: () => now });
+  s = new CalendarService({ sql, complete, timeZone: () => SH, secret, setSecret, google: auth, changed: () => { changed++; }, fetcher, now: () => now });
   s.init();
   return { s, auth, secrets, changed: () => changed, setGoogle: (g: typeof google) => { google = g; } };
 }
@@ -138,6 +138,56 @@ test("服务：用户名不是邮箱（飞书）时用表单填的邮箱认出�
   await assert.rejects(s.addCalDAV({ preset: "other", url: "https://dav.test/", username: "u_8f3k2", password: "app-pass", email: "not-an-email" }), /邮箱地址格式不对/);
   const a = await s.addCalDAV({ preset: "other", url: "https://dav.test/", username: "u_8f3k2", password: "app-pass", email: " Me@Company.com " });
   assert.deepEqual(a.emails, ["me@company.com"]);
+});
+
+test("飞书 CalDAV：目录只报读取，单日历返回 bind，允许手动新建但不能修改、删除或让助理写入", async () => {
+  const dav = fakeDav("feishu-user");
+  let direct = "<d:privilege><d:bind/></d:privilege>";
+  const {s} = service(async (url, init) => {
+    const res = await dav.fetcher(url, init);
+    if (init.method !== "PROPFIND") return res;
+    const body = (await res.text()).replace("<d:privilege><d:write/></d:privilege>", "");
+    // Only a direct query on the main calendar can see the extra permission.
+    const isHome = url.endsWith("/cal/u/home/") && String(init.body).includes("current-user-privilege-set");
+    const prop = "<d:current-user-privilege-set><d:privilege><d:read/></d:privilege>" + direct + "</d:current-user-privilege-set>";
+    return new Response(isHome ? body.replace("</d:prop>", prop + "</d:prop>") : body, {status:res.status});
+  });
+  const account = await s.addCalDAV({preset:"feishu", url:"https://dav.test/", username:"feishu-user", password:"app-pass"});
+  const home = () => s.calendars().find(c => c.name === "日历")!;
+  const holiday = s.calendars().find(c => c.name !== "日历")!;
+  assert.equal(home().creation, "bind");
+  assert.equal(home().writable, false);
+  assert.equal(s.agentCalendar(), null);
+  const event = {title:"周会",start:sh(2026,12,8,10),end:sh(2026,12,8,11)};
+  await assert.rejects(s.create(holiday.id, event), /只读/);
+  await assert.rejects(s.create(home().id, event, {agent:true}), /只读/);
+  // 助理新建时说清原因（#69：只说「没有可以写入的日历」，模型猜成了「日历没有同步过来」）
+  await assert.rejects(tool(s, "calendar_add_event").run!({ title: "周会", start: "2026-12-08 10:00" }, ctx), /没有可以写入的日历：已连接的日历（.*日历.*）对方没有给修改权限.*飞书的 CalDAV/);
+  assert.equal(dav.requests.some(r => r.method === "PUT"), false);
+  const created = await s.create(home().id, event);
+  assert.equal(created?.title, "周会");
+  await assert.rejects(s.update(created!.id, {title:"更名"}), /只读/);
+  await assert.rejects(s.remove(created!.id), /只读/);
+  direct = "";
+  await s.syncAccount(account.id);
+  assert.equal(home().creation, "read");
+  await assert.rejects(s.create(home().id, event), /只读/);
+  assert.equal(dav.requests.filter(r => r.method === "PUT").length, 1);
+  assert.ok(!dav.requests.some(r => r.method === "DELETE"));
+});
+
+test("CalDAV：日历被隐藏时不写入，重新启用后可新建", async () => {
+  const dav = fakeDav();
+  const {s} = service(dav.fetcher);
+  await s.addCalDAV({preset:"feishu",url:"https://dav.test/",username:"me@x.com",password:"app-pass"});
+  const cal = s.agentCalendar()!;
+  s.setCalendar(cal.id, {enabled:false});
+  assert.equal(s.agentCalendar(),null);
+  const event = {title:"新建",start:sh(2026,12,8,10),end:sh(2026,12,8,11)};
+  await assert.rejects(s.create(cal.id,event), /显示/);
+  assert.equal(dav.requests.some(r => r.method === "PUT"),false);
+  s.setCalendar(cal.id, {enabled:true});
+  assert.equal((await s.create(cal.id,event))?.title,"新建");
 });
 
 test("服务：添加 iCloud 式账户 → 同步、日历开关、忙闲", async () => {
@@ -484,6 +534,13 @@ test("新建日程让助理填写：服务没配模型时报错", async () => {
 test("待办还是日程：模型判断，待办只要截止日期，日程给表单", async () => {
   const { parseQuick, QUICK_SYSTEM } = await import("../src/calendar/draft");
   assert.match(QUICK_SYSTEM, /"kind"/);
+  const item = {kind:"task", title:"提交报价", due:"2026-12-18", location:"上海", description:"下午五点前，附清单"};
+  assert.deepEqual(parseQuick(JSON.stringify(item), SH, true), {
+    kind:"task", text:"提交报价 · 上海 · 下午五点前，附清单", due:item.due,
+  });
+  assert.throws(() => parseQuick('{"kind":"none"}', SH, true), /未识别/);
+  assert.throws(() => parseQuick('{"kind":"task","due":"2026-12-18"}', SH, true), /未识别/);
+  assert.throws(() => parseQuick(JSON.stringify({...item,due:"2026-02-30"}), SH, true), /日期/);
   assert.deepEqual(parseQuick('{"kind":"task","due":"2026-12-09"}', SH), { kind: "task", due: "2026-12-09" });
   assert.deepEqual(parseQuick('结果：{"kind":"task","due":""}', SH), { kind: "task", due: null });
   const e = parseQuick('{"kind":"event","title":"评审","allDay":false,"date":"2026-12-15","start":"15:00"}', SH);
@@ -505,4 +562,80 @@ test("订阅文件按 UID 拆开存（每份带时区）", async () => {
   assert.deepEqual(parts.map((p) => p[0]), ["ics#a", "ics#b"]);
   assert.ok(parts.every((p) => p[1].includes("TZID:Asia/Shanghai")));
   assert.equal(parts[0][1].split("BEGIN:VEVENT").length - 1, 2);
+});
+
+test("整篇灵感保留 2000 字后的时间更正，解析本身不写日历", async () => {
+  const body = "准备材料。".repeat(500) + "更正：周五下午两点，在三楼评审。";
+  const {s, changed} = service(async () => { throw Error("unexpected external request"); }, undefined, async (system, user) => {
+    assert.match(system, /完整笔记/);
+    assert.ok(user.includes(body));
+    return JSON.stringify({kind:"event", title:"评审", date:"2026-12-11", start:"14:00", location:"三楼", description:"准备材料"});
+  });
+  const result = await s.quick(body, [], new AbortController().signal, true);
+  assert.equal(result.kind, "event");
+  assert.equal(result.draft.location, "三楼");
+  assert.equal(result.draft.start, sh(2026,12,11,14));
+  assert.equal(changed(), 0);
+});
+
+test("整篇灵感分开处理完成期限与服务日期，合并重复项，支持混合日程", async () => {
+  const {parseQuick} = await import("../src/calendar/draft");
+  const hair = {kind:"task",title:"剪头发",due:"2026-12-15",dueTime:"16:00"};
+  const car = {kind:"task",title:"预订去浦东机场的车",due:"2026-12-14",forDate:"2026-12-16",forLabel:"用车"};
+  const event = {kind:"event",title:"项目评审",date:"2026-12-17",start:"09:00"};
+  const parse = (items:unknown[]) => parseQuick(JSON.stringify({items}), SH, true);
+  const result = parse([hair, car, hair, event]);
+  assert.equal(result.kind,"batch");
+  assert.deepEqual(result.tasks, [
+    {text:"剪头发 · 16:00 前",due:"2026-12-15"},
+    {text:"预订去浦东机场的车 · 用车 2026-12-16",due:"2026-12-14"},
+  ]);
+  assert.equal(result.events[0].start, sh(2026,12,17,9));
+  assert.deepEqual(parse([hair]), {kind:"task",...result.tasks[0]});
+  assert.throws(() => parse([]), /未识别/);
+  assert.throws(() => parse([hair,{...car,forDate:"2026-02-31"}]), /日期/);
+  assert.throws(() => parse([{...hair,dueTime:"25:00"}]), /时间/);
+});
+
+test("#194 rejected CalDAV write releases the reservation so the same request can retry", async () => {
+  const dav = fakeDav();
+  let puts = 0;
+  const { s } = service(async (url, init) => {
+    if (init.method === "PUT" && ++puts === 1) return new Response("forbidden", { status: 403 });
+    return dav.fetcher(url, init);
+  });
+  await s.addCalDAV({ preset: "other", url: "https://dav.test/", username: "me@x.com", password: "app-pass" });
+  const id = s.agentCalendar()!.id;
+  const input = { title: "Meeting", start: sh(2026, 12, 8, 9), end: sh(2026, 12, 8, 10), requestId: crypto.randomUUID() };
+  await assert.rejects(s.create(id, input), /403/);
+  const first = await s.create(id, input);
+  assert.equal(first?.title, "Meeting");
+  const again = await s.create(id, input);
+  assert.equal(again?.id, first?.id);
+  assert.equal(puts, 2);
+});
+
+test("#180 lost CalDAV receipt never retries PUT or switches targets", async () => {
+  const dav = fakeDav();
+  let puts = 0;
+  const { s } = service(async (url, init) => {
+    const response = await dav.fetcher(url, init);
+    if (init.method === "PUT") {
+      puts++;
+      throw new Error("lost response");
+    }
+    return response;
+  });
+  await s.addCalDAV({ preset: "other", url: "https://dav.test/", username: "me@x.com", password: "app-pass" });
+  const id = s.agentCalendar()!.id;
+  const input = {
+    title: "Meeting",
+    start: sh(2026, 12, 8, 9),
+    end: sh(2026, 12, 8, 10),
+    requestId: crypto.randomUUID(),
+  };
+  await assert.rejects(s.create(id, input));
+  await assert.rejects(s.create(id, input), /结果未知/);
+  await assert.rejects(s.create("internal", input), /目标已变化/);
+  assert.equal(puts, 1);
 });

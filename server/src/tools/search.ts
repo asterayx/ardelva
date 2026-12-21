@@ -1,3 +1,4 @@
+import { parallelResults } from "./parallel";
 // search_web：Tavily / Brave / Serper / Exa / SearXNG（对应 iOS WebSearchClient）
 import { Schema, ToolError, argNumber, argString, type AgentToolDef } from "../tool";
 import { withApiLabel } from "../apilog";
@@ -25,6 +26,13 @@ export function formatSearch(r: SearchResponse): string {
 
 export async function webSearch(cfg: ServiceConfig, key: string, query: string, count = 6, signal?: AbortSignal): Promise<SearchResponse> {
   const n = Math.max(1, Math.min(Math.trunc(count) || 6, 10));
+  if (cfg.kind === "parallelSearch") {
+    const pages = await parallelResults(cfg, key, "web_search", { objective: query, search_queries: [query] }, signal);
+    return { hits: pages.slice(0, n).map((p) => ({
+      title: String(p.title ?? ""), url: String(p.url ?? ""),
+      snippet: Array.isArray(p.excerpts) ? p.excerpts.join("\n").slice(0, 1600) : "",
+    })) };
+  }
   // Workers 的 fetch 默认不带 User-Agent，前面有 Cloudflare 防火墙的服务可能直接 403
   const headers = new Headers({ "User-Agent": "Ardelva-Search/1.0", Accept: "application/json" });
   let url: string;
@@ -111,7 +119,11 @@ export function parseSearch(kind: ServiceKind, obj: Record<string, any>, limit: 
 }
 
 export function searchTool(config: UserConfig): AgentToolDef {
-  const engines = servicesOf(config, "search").map((s) => s.name);
+  const services = servicesOf(config, "search");
+  const automatic = !services.some(s => s.id === config.activeServiceIDs?.search)
+    && ["exa","parallelSearch"].includes(services[0]?.kind);
+  const primary = automatic && services.find(s => s.kind === "parallelSearch");
+  const engines = services.map((s) => s.name);
   const props: Record<string, unknown> = {
     query: Schema.string("搜索关键词"),
     count: Schema.number("返回结果数，1–10，默认 6"),
@@ -126,11 +138,16 @@ export function searchTool(config: UserConfig): AgentToolDef {
     async run(args, ctx) {
       const q = argString(args, "query");
       if (!q) throw new ToolError("query 为空");
-      const cfg = pickService(config, "search", argString(args, "engine"));
+      const engine = argString(args, "engine");
+      const cfg = primary && (!engine || !engines.includes(engine)) ? primary : pickService(config, "search", engine);
       if (!cfg) throw new ToolError("还没有配置搜索服务。请告诉用户到 设置 > 网页搜索 中添加（如 Tavily、Brave）。");
-      const key = await getSecret(ctx, `service.${cfg.id}`);
-      const res = await withApiLabel({ kind: "search", service: cfg.name }, () => webSearch(cfg, key, q, argNumber(args, "count") ?? 6, ctx.signal));
-      return { text: `[${cfg.name}] ${formatSearch(res)}` };
+      const run = async (service: ServiceConfig) => {
+        ctx.signal?.throwIfAborted();
+        const key = await getSecret(ctx, "service."+service.id);
+        return withApiLabel({kind:"search",service:service.name}, () =>
+          webSearch(service,key,q,argNumber(args,"count") ?? 6,ctx.signal));
+      };
+      return {text: "["+cfg.name+"] "+formatSearch(await run(cfg))};
     },
   };
 }

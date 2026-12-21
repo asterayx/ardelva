@@ -23,6 +23,7 @@ struct Provider: Codable, Identifiable, Hashable {
     var baseURL: String
     var model: String
     var maxTokens: Int = 16000
+    var contextWindow: Int?
     var stream: Bool = true
     /// 每行一个 "Header-Name: value"
     var extraHeaders: String = ""
@@ -37,6 +38,7 @@ struct Provider: Codable, Identifiable, Hashable {
     /// 模型是否支持图片输入。可选类型以兼容旧数据，nil 视为支持
     var visionInput: Bool?
 
+    var credentialOwner: String?
     var supportsVision: Bool { visionInput ?? true }
 
     /// 是否支持思考强度：设了 effort（含 auto），或者是 Inkling（不指定时按 high 思考）。
@@ -97,6 +99,9 @@ struct ChatMessage: Codable, Identifiable, Hashable {
     /// role == .tool 时对应的调用 id
     var toolCallId: String?
     var toolName: String?
+    var noteKind: String?
+    var noteEditFor: UUID?
+    var createdTable: MessageContext.TableRef?
     var isError: Bool = false
     /// 仅用于界面展示的提示（错误信息等），不会发送给模型
     var isNote: Bool = false
@@ -120,6 +125,7 @@ struct ChatMessage: Codable, Identifiable, Hashable {
 struct MessageContext: Codable, Hashable {
     struct NoteRef: Codable, Hashable { var id: String; var path: String }
     var note: NoteRef?
+    var revisions: [String: Int]?
     var selection: String?
     /// answer = 只回答；note = 写进当前笔记；new_note = 存成新笔记
     var output: String?
@@ -131,10 +137,16 @@ struct MessageContext: Codable, Hashable {
     struct Anchor: Codable, Hashable { var selected: Bool; var before: String; var after: String }
     var anchor: Anchor?
     /// 在表格页的助理面板里发的：哪张表、哪个视图、勾选的行（服务器附上表结构和数据，见 server/src/tables/index.ts 的 contextFor）
-    struct TableRef: Codable, Hashable { var id: String; var name: String; var view: String?; var rows: [String]? }
+    struct TableRef: Codable, Hashable { var id: String; var name: String; var view: String?; var rows: [String]?; var seq: Int? }
     var table: TableRef?
     /// 手帐里随心聊的一条交给助理时用户挑的素材：首页那几句话（用户消息的 id）。给了（哪怕是空的）服务器就只附这些问答
     var chats: [String]?
+    /// 问的是本机知识库里的内容（内容只在设备上，服务器没有）
+    var local: Bool?
+
+    /// 这条提问出错后不能原样重跑，要带着最新的内容重新发送（绑定了文档版本、表格选区、本机内容）。
+    /// 和服务器 src/retry.ts 的 retryPlan 是同一条规则，服务器也会拒绝
+    var needsResend: Bool { revisions != nil || table != nil || local == true }
 }
 
 /// 对话关联的笔记（在笔记旁边或首页开始的对话）
@@ -243,10 +255,10 @@ extension MCPServer {
     /// 预置的免费搜索 MCP。与服务端 defaults.ts 的 DEFAULT_SEARCH_MCP 完全一致（固定 id），登录时不会重复添加。
     /// 不能删除、不能改名称和地址，只能填 Key、开关
     static let defaultSearchPresets: [MCPServer] = [
-        MCPServer(id: UUID(uuidString: "5EA4C400-0000-4000-8000-0000000000A1")!, name: "Exa 搜索（免费）",
-                  url: "https://mcp.exa.ai/mcp?tools=web_search_exa", headers: "", enabled: true, requiresApproval: false, defaultSearch: true),
         MCPServer(id: UUID(uuidString: "5EA4C400-0000-4000-8000-0000000000A2")!, name: "Parallel 搜索（免费）",
                   url: "https://search.parallel.ai/mcp", headers: "", enabled: true, requiresApproval: false, defaultSearch: true),
+        MCPServer(id: UUID(uuidString: "5EA4C400-0000-4000-8000-0000000000A1")!, name: "Exa 搜索（免费）",
+                  url: "https://mcp.exa.ai/mcp?tools=web_search_exa", headers: "", enabled: true, requiresApproval: false, defaultSearch: true),
     ]
 
     var isDefaultSearch: Bool { defaultSearch == true || Self.defaultSearchPresets.contains { $0.id == id } }
@@ -353,14 +365,18 @@ struct AppSettings: Codable, Hashable {
     /// 会议笔记文件夹（默认「会议」）；会议录音保留天数：0 = 转写完就删（默认），7、30，-1 = 永久
     var notesMeetingFolder: String?
     var meetingAudioRetention: Int?
-    /// 会议录音时显示实时字幕（默认关）
+    /// 会议录音时显示实时字幕（默认开）
     var meetingLiveCaptions: Bool?
+    /// 整理会议纪要时标出转写稿时间并链接到转写稿（默认开）
+    var meetingCitations: Bool?
     /// 删除的笔记在服务器回收站里保留几天：7、30（默认）、90，-1 = 一直保留
     var notesTrashDays: Int?
     /// 界面和助理的语言：zh / en（各设备同步，见 AppLanguage）
     var language: String?
     /// 公司品牌：导出 PDF 的颜色、字体、Logo、页眉页脚（云端设置，各设备同步，见 BrandSettings）
     var brand: BrandSettings?
+    /// auto / personal / none / organization ID，和服务器使用同一选择规则
+    var defaultBrand: String?
 
     var autoMemory: Bool { memoryAuto ?? true }
     var confirmMemory: Bool { memoryConfirm ?? false }
@@ -372,10 +388,4 @@ struct AppSettings: Codable, Hashable {
     var recallChunks: Int { knowledgeTopK ?? 6 }
     var speechUseMemory: Bool { speechMemoryHints ?? true }
     var autoReadReplies: Bool { ttsAutoRead ?? false }
-    var speechCustomTerms: [String] {
-        (speechCustomWords ?? "")
-            .components(separatedBy: CharacterSet(charactersIn: ",，、;；\n"))
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
-    }
 }

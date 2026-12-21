@@ -19,10 +19,15 @@ struct NoteAgentSheet: View {
     var jot: JotAction? = nil
     /// 点 ✨ 时记下的位置（选中的文字或光标）：结果放「写到这里」时，回答就是要写在那里的内容
     var anchor: NoteAnchor? = nil
-    /// 写到这里的回答出来了：交给笔记页显示改动（会先关掉这个面板）
-    var onAnswer: ((String) -> Void)? = nil
+    /// 让笔记页接管本次请求，收起面板后仍能收到结果。
+    var resumeConversation: UUID? = nil
+    var beginEdit: ((UUID, UUID) -> Bool)? = nil
+    var cancelEdit: (UUID) -> Void = { _ in }
+    var consumePrompt: () -> Bool = { true }
     /// 嵌在笔记右侧（Mac / iPad 宽屏，和网页的助理侧栏一样）：自己画标题栏，点 × 调这个；nil = 弹出的面板
     var onClose: (() -> Void)? = nil
+    var flushEdits: (@MainActor () async throws -> Void)? = nil
+    @State private var preparing = false
     @Environment(AppStore.self) private var store
     @Environment(AgentRunner.self) private var runner
     @Environment(NotesStore.self) private var notes
@@ -36,8 +41,6 @@ struct NoteAgentSheet: View {
     @State private var pageType: NotePageType?
     @State private var sentInitial = false
     @State private var useAnchor = true
-    /// 写到这里：等这次回答结束，取这条之后最后的回答
-    @State private var pendingFrom: Int?
     /// 正在挑素材（和网页 web/ui/JotMaterial.tsx 一致）；material 为 nil 时还在找这一条所在的对话
     @State private var staging = false
     @State private var material: [NotesStore.JotChat]?
@@ -46,7 +49,7 @@ struct NoteAgentSheet: View {
     /// 并入时选好的页面（今天已经写成的，条目后面的 → [[页面]]）；nil = 让助理去找
     @State private var mergeTarget: String?
 
-    private var here: NoteAnchor? { useAnchor && output == "note" && onAnswer != nil ? anchor : nil }
+    private var here: NoteAnchor? { useAnchor && output == "note" && beginEdit != nil ? anchor : nil }
 
     /// 关联对话用的 id：服务器的笔记 id（和网页同一个）；还没同步上去时用路径
     private var subjectId: String { notes.serverId(for: path) ?? path }
@@ -111,7 +114,7 @@ struct NoteAgentSheet: View {
                     Divider()
                     chat
                 }
-                .background(Color(.systemBackground))
+                .background(Theme.canvas)
             } else {
                 NavigationStack {
                     chat.toolbar {
@@ -124,15 +127,14 @@ struct NoteAgentSheet: View {
             // 删了正在看的对话：换成新对话
             if ids.contains(convID) { convID = UUID() }
         }
-        .onChange(of: runner.isBusy(in: convID)) { _, busy in if !busy { answerFinished() } }
-        .onChange(of: convID) { _, id in started = !(store.conversation(id)?.messages.isEmpty ?? true) }
+        .onChange(of: convID) { old, id in cancelEdit(old); started = !(store.conversation(id)?.messages.isEmpty ?? true) }
         .onAppear {
-            // 每次打开都是新对话（上下文就是这篇）；以前的对话在右上角的对话列表里
+            if let resumeConversation { convID = resumeConversation }
             if isFile { picked = [path] }
             let t = notes.pageType(of: path, content: text, NoteTemplates.settings(store.settings))
             pageType = t
             output = initialOutput ?? (isFile ? "answer" : anchor != nil ? "note" : t.output)
-            if let p = initialPrompt, !sentInitial {
+            if let p = initialPrompt, !sentInitial, jot != nil || consumePrompt() {
                 sentInitial = true
                 if jot != nil { stage(p) } else { send(p, [], nil) }
             }
@@ -149,7 +151,8 @@ struct NoteAgentSheet: View {
             onSend: send,
             embedded: onClose != nil,
             // 挑素材时输入框的发送按钮就是「开始」，卡片里不再另放一个，免得两个按钮分不清
-            sendLabel: staging && material != nil ? String(localized: "开始") : nil))
+            sendLabel: staging && material != nil ? String(localized: "开始") : nil,
+            beforeSend: { _ in validateEdit() }))
         .id(convID)
     }
 
@@ -163,22 +166,11 @@ struct NoteAgentSheet: View {
             .accessibilityLabel("关闭")
     }
 
-    /// 写到这里的回答结束了：交给笔记页
-    private func answerFinished() {
-        guard let from = pendingFrom, !runner.isBusy(in: convID) else { return }
-        pendingFrom = nil
-        let msgs = store.conversation(convID)?.messages ?? []
-        guard from < msgs.count,
-              let last = msgs[from...].last(where: { $0.role == .assistant && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }),
-              !last.isError else { return }
-        onAnswer?(last.text)
-    }
-
     // MARK: 空白页（和网页一样：页面类型 + 这类页面的快捷指令）
 
     private var welcome: some View {
         VStack(spacing: 14) {
-            Image(systemName: "sparkles").font(.system(size: 22, weight: .light)).foregroundStyle(Theme.secondaryInk)
+            Image(systemName: "sparkles").iconFont(.xxl, weight: .light).foregroundStyle(Theme.secondaryInk)
             if let t = typeLabel {
                 Text(categoryLabel.map { "\(t) · \($0)" } ?? t)
                     .appFont(.caption)
@@ -198,8 +190,8 @@ struct NoteAgentSheet: View {
                                 .foregroundStyle(Theme.ink)
                                 .multilineTextAlignment(.leading)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, 14).padding(.vertical, 11)
-                                .background(Theme.composer, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .padding(.horizontal, 14).padding(.vertical, 12)
+                                .background(Theme.composer, in: RoundedRectangle(cornerRadius: Theme.Radius.xl, style: .continuous))
                         }
                         .buttonStyle(.plain)
                     }
@@ -233,14 +225,14 @@ struct NoteAgentSheet: View {
                     .padding(.horizontal, 6)
                 }
             }
-            let showAnchor = anchor != nil && useAnchor && output == "note" && onAnswer != nil
+            let showAnchor = anchor != nil && useAnchor && output == "note" && beginEdit != nil
             // 挑素材时：素材卡片已经说清楚用哪几问、结果放哪由这个动作自己决定，不再显示选中的文字和「结果放哪」
             let showSel = !staging && !selection.isEmpty && withSelection && here?.text != selection
             if showAnchor || showSel || !files.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
                         if showAnchor, let a = anchor {
-                            chip(String(localized: "写到\(a.label)"), system: "text.insert") { useAnchor = false }
+                            chip(String(localized: "写到\(a.label)"), system: "text.insert") { useAnchor = false; cancelEdit(convID) }
                         }
                         if showSel {
                             chip(String(localized: "选中的「\(Self.short(selection))」"), system: "text.cursor") { withSelection = false }
@@ -263,7 +255,7 @@ struct NoteAgentSheet: View {
                 }
             }
             if !isFile && !staging { outputPicker.padding(.horizontal, 6) }
-            if let errorText { Text(errorText).appFont(.caption).foregroundStyle(.red).padding(.horizontal, 6) }
+            if let errorText { Text(errorText).appFont(.caption).foregroundStyle(Theme.danger).padding(.horizontal, 6) }
         }
     }
 
@@ -278,7 +270,7 @@ struct NoteAgentSheet: View {
                     Text(o.1).appFont(.caption).lineLimit(1)
                         .padding(.horizontal, 10).padding(.vertical, 4)
                         .foregroundStyle(output == o.0 ? Theme.ink : Theme.secondaryInk)
-                        .background(output == o.0 ? Color(.systemBackground) : .clear, in: Capsule())
+                        .background(output == o.0 ? Theme.surface : .clear, in: Capsule())
                 }
                 .buttonStyle(.plain)
             }
@@ -295,7 +287,7 @@ struct NoteAgentSheet: View {
             if let t = x.time { Text(t).monospacedDigit().foregroundStyle(Color.accentColor) }
             Text(x.text).foregroundStyle(Theme.ink).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
             Button { chatPicked.removeAll { $0 == x.id } } label: {
-                Image(systemName: "xmark").font(.system(size: 9, weight: .semibold))
+                Image(systemName: "xmark").iconFont(.xxs, weight: .semibold)
             }
             .buttonStyle(.plain)
             .foregroundStyle(Theme.secondaryInk)
@@ -303,14 +295,14 @@ struct NoteAgentSheet: View {
         }
         .appFont(.caption)
         .padding(.horizontal, 8).padding(.vertical, 5)
-        .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous))
     }
 
     private func chip(_ label: String, system: String, remove: @escaping () -> Void) -> some View {
         HStack(spacing: 4) {
             Image(systemName: system)
             Text(label).lineLimit(1)
-            Button(action: remove) { Image(systemName: "xmark").font(.system(size: 9, weight: .semibold)) }
+            Button(action: remove) { Image(systemName: "xmark").iconFont(.xxs, weight: .semibold) }
                 .buttonStyle(.plain)
                 .accessibilityLabel("不带")
         }
@@ -398,7 +390,7 @@ struct NoteAgentSheet: View {
                 Text("\(jot?.label ?? "")：用哪几问当素材").appFont(.caption).foregroundStyle(Theme.ink)
                 Spacer()
                 Button { staging = false; material = nil } label: {
-                    Image(systemName: "xmark").font(.system(size: 11, weight: .semibold))
+                    Image(systemName: "xmark").iconFont(.xs, weight: .semibold)
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(Theme.secondaryInk)
@@ -469,7 +461,7 @@ struct NoteAgentSheet: View {
             }
         }
         .padding(10)
-        .background(Theme.composer, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(Theme.composer, in: RoundedRectangle(cornerRadius: Theme.Radius.xl, style: .continuous))
         .padding(.horizontal, 6)
     }
 
@@ -481,20 +473,42 @@ struct NoteAgentSheet: View {
         else { sendNow(text, attachments, effort, chats: nil) }
     }
 
+    private func validateEdit() -> Bool {
+        guard !preparing else { return false }
+        guard let here else { return true }
+        if here.text.utf16.count > 8000 || (!here.text.isEmpty && here.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
+            errorText = String(localized: "请选择 1 至 8000 个非空白字符，较长的内容请分段修改")
+            return false
+        }
+        if runner.isBusy(in: convID) {
+            errorText = String(localized: "请等待上一次修改完成")
+            return false
+        }
+        return true
+    }
+
     private func sendNow(_ text: String, _ attachments: [Attachment], _ effort: String?, chats: [String]?) {
         let here = self.here
         let sel = here.map { $0.text.isEmpty ? nil : $0.text } ?? (withSelection && !selection.isEmpty ? selection : nil)
         let target = convID
-        let ref = MessageContext.NoteRef(id: subjectId, path: path)
+        guard validateEdit() else { return }
+        preparing = true
         let chosen = files.filter { picked.contains($0.path) }
         Task {
+            defer { preparing = false }
+            let source: (id: String, files: [String], revisions: [String: Int])
+            do {
+                try await flushEdits?()
+                source = try await notes.confirmedSources(path, attachments: chosen.map(\.path))
+            } catch { errorText = error.localizedDescription; return }
+            guard target == convID else { return }
+            let ref = MessageContext.NoteRef(id: source.id, path: path)
             // 写到这里时，回答结束后由这里写回笔记
             var ctx = MessageContext(note: ref, selection: sel, output: isFile ? "answer" : here != nil ? "note" : output)
+            ctx.revisions = source.revisions
             ctx.anchor = here?.context
             // 服务器按 id 读笔记附件
-            let ids = chosen.compactMap { notes.serverId(for: $0.path) }
-            if ids.count < chosen.count { errorText = String(localized: "有附件还没同步到云端，先不带上它") }
-            ctx.files = ids.isEmpty ? nil : ids
+            ctx.files = source.files.isEmpty ? nil : source.files
             ctx.chats = chats
             if store.conversation(target) == nil {
                 var c = Conversation()
@@ -502,9 +516,18 @@ struct NoteAgentSheet: View {
                 c.subject = ConversationSubject(id: ref.id, path: ref.path, via: "note")
                 store.conversations.append(c)
             }
-            if here != nil { pendingFrom = store.conversation(target)?.messages.count ?? 0 }
+            let messageID = UUID()
+            guard here == nil || !runner.isBusy(in: target) else {
+                errorText = String(localized: "请等待上一次修改完成")
+                return
+            }
+            if here != nil, beginEdit?(target, messageID) != true {
+                errorText = String(localized: "请等待上一次修改完成")
+                return
+            }
+            errorText = nil
             started = true
-            runner.send(text, attachments: attachments, effort: effort, context: ctx, in: target)
+            runner.send(text, attachments: attachments, effort: effort, context: ctx, in: target, messageID: messageID)
         }
     }
 }

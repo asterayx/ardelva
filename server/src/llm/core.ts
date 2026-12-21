@@ -1,5 +1,6 @@
-import type { ChatMessage, Provider, ToolCall } from "../types";
+import type { ChatMessage, Provider, RunRecord, ToolCall } from "../types";
 import { parseHeaderLines } from "../tool";
+import { finishApiStream } from "../apilog";
 import { NetGuardError, safeFetch } from "../netguard";
 
 export interface LLMToolSpec { name: string; description: string; schema: Record<string, unknown> }
@@ -38,12 +39,23 @@ export interface CompleteOptions {
   messages: ChatMessage[];
   tools: LLMToolSpec[];
   attachments?: AttachmentCache;
+  cacheKey?: string;
+  budgetTurn?: RunRecord["budgetTurn"];
+  /** Validated transcripts scoped to this conversation, keyed by attachment fileKey. */
+  pageCache?: { get(key: string): string | undefined; set(key: string, text: string): void };
+  onPages?: (done:number,total:number) => void;
   onDelta?: (d: LLMDelta) => void;
+  /** 模型正在生成某个工具调用的参数（写笔记、建文件时可能持续几十秒）：工具名和已生成的参数长度 */
+  onToolProgress?: (name: string, chars: number) => void;
   signal?: AbortSignal;
+  /** Reauthorize this request after any backoff and before each transport attempt. */
+  beforeSend?: (headers: Headers) => Promise<void>;
   /// 不要流式（例如记忆整理），即使服务商开了流式
   noStream?: boolean;
   /// 这次请求的思考强度（见 effort.ts）。不传时用服务商里固定的值（auto 不传）；null 表示不传
   effort?: string | null;
+  /** vLLM direct fact lookups only. Does not limit the visible answer. */
+  thinkingTokenBudget?: number;
 }
 
 /// 实际发给模型的 effort
@@ -105,17 +117,26 @@ const sleep = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve, 
 });
 
 /// 发请求；429 / 5xx / 网络错误时指数退避重试（只在拿到响应头之前重试，流式输出开始后不重试）
-export async function fetchWithRetry(url: string, init: RequestInit, signal?: AbortSignal, attempts = 4): Promise<Response> {
+export async function fetchWithRetry(url: string, init: RequestInit, signal?: AbortSignal, attempts = 4, beforeSend?: CompleteOptions["beforeSend"]): Promise<Response> {
   let lastErr: unknown;
+  let timeouts = 0;
   for (let i = 0; i < attempts; i++) {
     if (signal?.aborted) throw signal.reason ?? new Error("aborted");
+    // A policy failure must not be interpreted as a retryable transport error.
+    let request = init;
+    if (beforeSend) {
+      const headers = new Headers(init.headers);
+      await beforeSend(headers);
+      request = { ...init, headers };
+      signal?.throwIfAborted();
+    }
     try {
       // 等响应头最多 HEADER_TIMEOUT；拿到响应头后就取消这个计时（流式输出可以很长）
       const ctl = new AbortController();
       const timer = setTimeout(() => ctl.abort(new LLMError(`模型服务 ${Math.round(HEADER_TIMEOUT / 1000)} 秒没有响应`, 0, true)), HEADER_TIMEOUT);
       let resp: Response;
       try {
-        resp = await safeFetch(url, { ...init, signal: signal ? AbortSignal.any([signal, ctl.signal]) : ctl.signal });
+        resp = await safeFetch(url, { ...request, ...(beforeSend ? { redirect: "manual" } : {}), signal: signal ? AbortSignal.any([signal, ctl.signal]) : ctl.signal });
       } catch (e) {
         throw ctl.signal.aborted && !signal?.aborted ? ctl.signal.reason : e;
       } finally {
@@ -134,12 +155,25 @@ export async function fetchWithRetry(url: string, init: RequestInit, signal?: Ab
       if (e instanceof NetGuardError) throw new LLMError(e.message);
       if (signal?.aborted) throw e;
       lastErr = e;
+      // 等了很久都没有响应头：只再试一次，不让用户等上十几分钟才看到失败
+      if (e instanceof LLMError && e.status === 0 && ++timeouts > 1) break;
       if (i === attempts - 1) break;
       await sleep(1000 * 2 ** i + Math.random() * 300, signal);
     }
   }
-  if (lastErr instanceof Error) throw lastErr;
-  throw new LLMError(String(lastErr));
+  // 这里已经重试过几次：标记出来，调用方不再把同一个请求整步重发
+  if (lastErr instanceof Error) throw Object.assign(lastErr, { exhausted: true });
+  throw Object.assign(new LLMError(String(lastErr)), { exhausted: true });
+}
+
+/// 一步模型请求失败后，整步重发有没有意义：流式输出中途断开、服务过载、长时间没有输出时值得再试；
+/// 请求本身被拒绝（参数、额度、策略），或者发请求时已经重试过几次的，不再重发。
+/// started：这一步是否已经收到过输出（收到过说明是输出途中断开的）
+export function stepRetryable(e: unknown, started: boolean): boolean {
+  if ((e as { exhausted?: boolean } | null)?.exhausted) return false;
+  if (e instanceof LLMError) return e.retryable;
+  if (e instanceof NetGuardError) return false;
+  return started && e instanceof Error;
 }
 
 /// 等响应头、流式输出两次数据之间最多等多久（推理模型思考时也会定期发数据或 ping）
@@ -147,13 +181,13 @@ export const HEADER_TIMEOUT = 180_000;
 export const STREAM_IDLE_TIMEOUT = 300_000;
 
 /// 读取 SSE 流，把每个 data: 行交给 handler。长时间收不到数据就放弃（连接卡住时不至于永远等下去）
-export async function readSSE(resp: Response, handle: (payload: string) => void, idleMs = STREAM_IDLE_TIMEOUT): Promise<void> {
+export async function readSSE(resp: Response, handle: (payload: string) => "done" | void, idleMs = STREAM_IDLE_TIMEOUT): Promise<void> {
   if (!resp.body) return;
   const reader = resp.body.pipeThrough(new TextDecoderStream()).getReader();
   const read = () => new Promise<ReadableStreamReadResult<string>>((resolve, reject) => {
     const t = setTimeout(() => {
       reader.cancel().catch(() => undefined);
-      reject(new LLMError(`模型服务 ${Math.round(idleMs / 1000)} 秒没有输出，已中断`));
+      reject(new LLMError(`模型服务 ${Math.round(idleMs / 1000)} 秒没有输出，已中断`, 0, true));
     }, idleMs);
     reader.read().then((r) => { clearTimeout(t); resolve(r); }, (e) => { clearTimeout(t); reject(e); });
   });
@@ -168,7 +202,12 @@ export async function readSSE(resp: Response, handle: (payload: string) => void,
       buf = buf.slice(nl + 1);
       if (!line.startsWith("data:")) continue;
       const payload = line.slice(5).trim();
-      if (payload) handle(payload);
+      // 服务商发完结束标记后可能仍保持连接，此时不能让下一条消息一直排队。
+      if (payload && handle(payload) === "done") {
+        finishApiStream(resp);
+        void reader.cancel().catch(() => undefined);
+        return;
+      }
     }
   }
   const last = buf.trim();

@@ -49,6 +49,8 @@ const DATE_SIGNS: Record<DateField, string[]> = {
 export const FIELD_SIGN: Record<DateField, string> = { due: "📅", scheduled: "⏳", start: "🛫", done: "✅", created: "➕", cancelled: "❌" };
 const PRIORITY_SIGNS: [string, Priority][] = [["🔺", "highest"], ["⏫", "high"], ["🔼", "medium"], ["🔽", "low"], ["⏬", "lowest"]];
 export const PRIORITY_SIGN: Record<Priority, string> = { highest: "🔺", high: "⏫", medium: "🔼", low: "🔽", lowest: "⏬" };
+/// 给助理看的优先级名字（工具结果是中文，免得回答里冒出 Highest / High）
+export const PRIORITY_NAME: Record<Priority, string> = { highest: "最高", high: "高", medium: "中", low: "低", lowest: "最低" };
 /// 排序：数字小的在前（没有优先级排在「中」和「低」之间，和 Obsidian Tasks 一致）
 export const PRIORITY_RANK: Record<Priority | "none", number> = { highest: 0, high: 1, medium: 2, none: 3, low: 4, lowest: 5 };
 
@@ -60,7 +62,7 @@ const VS = "\\uFE0F?";
 const DATE_RE: [DateField, RegExp][] = (Object.keys(DATE_SIGNS) as DateField[]).map((f) =>
   [f, new RegExp(`(?:^|\\s)(?:${DATE_SIGNS[f].join("|")})${VS}\\s*(\\d{4}-\\d{2}-\\d{2})`, "u")]);
 const PRIORITY_RE = new RegExp(`(?:^|\\s)(${PRIORITY_SIGNS.map(([s]) => s).join("|")})${VS}(?=\\s|$)`, "u");
-const RECUR_RE = new RegExp(`(?:^|\\s)🔁${VS}\\s*(.*?)(?=\\s+(?:${signAlt})|\\s+\\^[A-Za-z0-9-]+\\s*$|\\s*$)`, "u");
+const RECUR_RE = new RegExp(`(?:^|\\s)🔁${VS}\\s*(.*?)(?=\\s+(?:${signAlt})|\\s+@[\\p{L}\\p{N}_.-]+(?=\\s|$)|\\s+\\^[A-Za-z0-9-]+\\s*$|\\s*$)`, "u");
 const BLOCK_RE = /\s\^([A-Za-z0-9-]+)\s*$/;
 
 /// 解析一行；不是待办返回 null
@@ -91,6 +93,9 @@ export function parseTaskLine(raw: string, line = 0): NoteTask | null {
   }
   const p = cut(PRIORITY_RE);
   if (p) t.priority = PRIORITY_SIGNS.find(([s]) => s === p[1])![1];
+  if (/(?:^|\s)#gtd\/(?:inbox|next|waiting|someday|reference)(?=\s|$)/.test(body)) {
+    body=body.replace(/(?:^|\s)(?:#gtd\/(?:inbox|next|waiting|someday|reference)|@(?:captured|deadline|remind|follow|estimate|context|owner|energy|project)\([^()]*\))(?=\s|$)/g," ");
+  }
   t.text = body.replace(/\s+/g, " ").trim();
   t.tags = parseTags(t.text);
   return t;

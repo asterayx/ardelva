@@ -1,0 +1,15 @@
+.writing-assistant {display:flex;flex:1;flex-direction:column;min-height:0;max-height:100%;overflow:auto;overflow-wrap:anywhere}
+.writing-log {flex:1;min-height:90px;overflow:auto;padding:12px 16px;line-height:1.7;font-size:var(--fs-md);white-space:pre-wrap}
+.writing-log p {margin:0 0 12px}
+/* 译文、成稿按 Markdown 排版（标题、代码块、表格、图片） */
+.writing-log .md {white-space:normal}
+.writing-assistant .composer-wrap {padding:10px;max-width:100%;font-size:var(--fs-md)}
+.writing-assistant .composer {position:static;width:100%;margin-top:8px;padding:10px}
+.writing-assistant textarea {width:100%;resize:vertical;color:var(--ink);font:inherit;background:none;border:0;line-height:1.6}
+.writing-assistant input {max-width:100%;font:inherit;color:inherit}
+.writing-actions {display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:8px 0}
+.writing-actions input {width:62px;height:var(--compact-h);background:var(--card);border:1px solid var(--hairline);border-radius:var(--r-md)}
+.writing-assistant [role=alert] {color:var(--danger)}
+.writing-actions button[aria-pressed=true] {background:var(--action-bg);color:var(--action)}
+@media(max-width:820px){.writing-assistant textarea,.writing-actions input{font-size:var(--fs-xl)}}
+.writing-log img {display:block;max-width:100%;height:auto;background:white;border-radius:var(--r-md)}

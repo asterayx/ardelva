@@ -1,6 +1,7 @@
 // 服务端可执行的工具集合（对应 iOS BuiltinTools.catalog 中能在云端运行的部分 + 自定义工具 + MCP）
 import type { AgentToolDef } from "../tool";
 import type { Env, UserConfig } from "../types";
+import { readAttachmentTool } from "./attachments";
 import { customTool } from "./custom";
 import { createFileTool } from "./files";
 import { httpTool } from "./http";
@@ -31,6 +32,8 @@ function builtin(id: (typeof serverBuiltinIDs)[number], config: UserConfig, env?
 export function serverTools(config: UserConfig, env?: Env): AgentToolDef[] {
   const disabled = new Set(config.settings?.disabledBuiltins ?? []);
   const tools: AgentToolDef[] = serverBuiltinIDs.filter((id) => !disabled.has(id)).flatMap((id) => builtin(id, config, env));
+  // 读取用户上传的附件不依赖「生成文件」开关，运行器仅在有附件的对话中展示。
+  tools.push(readAttachmentTool);
   const names = new Set(tools.map((t) => t.name));
   for (const def of config.customTools ?? []) {
     if (!def.enabled || !def.name || names.has(def.name)) continue;

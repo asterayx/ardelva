@@ -1,14 +1,17 @@
+import { BrowserFullscreen } from "./BrowserFullscreen";
+import { InspirationButton } from "./notes/InspirationButton";
 // 手机上的主菜单（和 iOS App 的 PhoneMainMenu 一样，见 Ardelva/App/AppSidebar.swift；样子学 Claude 手机版）：
 // 点左上角的 Ardelva 图标，页面整体右移露出下面的主菜单。几块主要的去处在页面底部的四个图标里（MobileTabs），
-// 这里是：最上面置顶的笔记和对话，然后一排小图标（翻译、记忆、定时任务、运行统计），再下面是最近打开的笔记和对话。
-// 最下面左边是设置，右边是「新对话」。点页面露出的部分或往左拖关上。桌面上不显示（用左侧栏）。
+// 这里是：最上面置顶的笔记和对话，然后一排小图标（灵感、记忆、定时任务、运行统计），再下面是最近打开的笔记和对话。
+// 最下面左边是设置，右边是「新建」。点关闭、点页面露出的部分或往左拖关上。桌面上不显示（用左侧栏）。
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useLocation } from "wouter";
-import { Brain, AlarmClock, BarChart3, FilePlus, ListPlus, Settings, Languages, MessageSquare, Plus, Search, SquarePen, type LucideIcon } from "lucide-react";
+import { Brain, AlarmClock, BarChart3, FilePlus, ListPlus, Settings, MessageSquare, Plus, Search, X, SquarePen, type LucideIcon } from "lucide-react";
 import { useStore } from "../lib/store";
 import { useRecent } from "../lib/recent";
-import { usePins, type PinItem } from "../lib/pins";
+import { useMenuRow, type MenuRow as Row } from "./useMenuRow";
+import { usePins } from "../lib/pins";
 import { useNotes } from "../lib/notes";
 import { useRunWatch } from "../lib/runWatch";
 import { useSidebar } from "../lib/sidebar";
@@ -20,12 +23,9 @@ import { useBuildVersion } from "../lib/version";
 
 const RECENT = 30;
 
-interface Row { key: string; href: string; title: string; kind: "note" | "conv"; id: string; icon?: string }
-
 export function MobileMenu({ open }: { open: boolean }) {
   const [location, navigate] = useLocation();
   const version = useBuildVersion();
-  const conversations = useStore((s) => s.conversations);
   const runs = useStore((s) => s.runs);
   const unread = useRunWatch((s) => s.unread);
   const recentItems = useRecent((s) => s.items);
@@ -35,18 +35,7 @@ export function MobileMenu({ open }: { open: boolean }) {
   const close = () => useSidebar.getState().setDrawer(false);
   const go = (href: string) => { close(); navigate(href); };
 
-  // 置顶和最近打开里的一项：笔记、对话还在才列出（删掉的不列）
-  const rowOf = useMemo(() => {
-    const byId = new Map(conversations.map((c) => [c.id.toUpperCase(), c]));
-    return (it: PinItem): Row | null => {
-      if (it.kind === "note") {
-        const n = notes[it.id] ?? notes[it.id.toUpperCase()];
-        return n && !n.deleted ? { key: `n:${n.id}`, href: `/notes/${n.id}`, title: n.path.split("/").pop()!.replace(/\.md$/i, ""), kind: "note", id: n.id, icon: n.icon } : null;
-      }
-      const c = byId.get(it.id.toUpperCase());
-      return c ? { key: `c:${c.id}`, href: `/c/${c.id}`, title: c.title || t("新对话"), kind: "conv", id: c.id } : null;
-    };
-  }, [conversations, notes]);
+  const rowOf = useMenuRow();
   const pinned = useMemo(() => pinItems.map(rowOf).filter((x): x is Row => !!x), [pinItems, rowOf]);
   const recent = useMemo(() => {
     const skip = new Set(pinned.map((r) => r.key));
@@ -56,7 +45,6 @@ export function MobileMenu({ open }: { open: boolean }) {
   const activeConv = /^\/c\/([^/]+)/.exec(location)?.[1]?.toUpperCase();
   const activeNote = /^\/notes\/([^/]+)/.exec(location)?.[1]?.toUpperCase();
   const tools: { href: string; label: string; icon: LucideIcon }[] = [
-    { href: "/translate", label: t("翻译"), icon: Languages },
     { href: "/memory", label: t("记忆"), icon: Brain },
     { href: "/tasks", label: t("定时任务"), icon: AlarmClock },
     { href: "/stats", label: t("运行统计"), icon: BarChart3 },
@@ -77,7 +65,9 @@ export function MobileMenu({ open }: { open: boolean }) {
     <nav className={`mmenu ${open ? "open" : ""}`} aria-label={t("主菜单")} aria-hidden={!open} inert={!open}>
       <div className="mmenu-head">
         <span className="mmenu-brand">Ardelva</span>
+        <BrowserFullscreen onMobileClose={close} />
         <button className="mmenu-round" onClick={() => setSearch(true)} aria-label={t("快速打开")}><Search size={20} /></button>
+        <button className="mmenu-round mmenu-close" onClick={close} aria-label={t("关闭主菜单")}><X size={20} /></button>
       </div>
       <div className="mmenu-scroll">
         {pinned.length > 0 && <>
@@ -85,6 +75,7 @@ export function MobileMenu({ open }: { open: boolean }) {
           {pinned.map(item)}
         </>}
         <div className="mmenu-tools">
+          <InspirationButton mobile />
           {tools.map(({ href, label, icon: Icon }) => (
             <button key={href} className={location.startsWith(href) ? "active" : ""} onClick={() => go(href)}><Icon size={20} strokeWidth={1.6} /><span>{label}</span></button>
           ))}

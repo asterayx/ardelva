@@ -8,6 +8,7 @@
 // 不需要 Cloudflare 账号，不花钱。用法（在 server/ 下）：
 //   npm run build && SANDBOX=off node selfhost/prepare.mjs && node test/loadtest-org.mjs
 //   USERS=200 CHUNKS=20 CHUNK_MS=100 可以调整；KEEP_DATA=1 跑完保留数据目录（分析存储占用）
+//   PERF_CHECK=1 USERS=10：同时 10 个对话的首字 p95 超过 300 ms 时失败（CI 用，.github/workflows/performance.yml）
 import http from "node:http";
 import { spawn, execSync } from "node:child_process";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
@@ -23,7 +24,7 @@ const BASE = `http://127.0.0.1:${PORT}`;
 const USERS = Number(process.env.USERS ?? 200);
 const CHUNKS = Number(process.env.CHUNKS ?? 20);
 const CHUNK_MS = Number(process.env.CHUNK_MS ?? 100);
-assert.ok(Number.isInteger(USERS) && USERS >= 1 && USERS <= 500, "USERS must be 1..500");
+assert.ok(Number.isInteger(USERS) && USERS >= 1 && USERS <= 200, "USERS must be 1..200");
 assert.ok(Number.isSafeInteger(CHUNKS) && CHUNKS > 0 && Number.isSafeInteger(CHUNK_MS) && CHUNK_MS >= 0);
 const levels = [...new Set([50, 100, USERS].map(n => Math.min(n, USERS)))];
 const MODEL_MS = CHUNKS * CHUNK_MS;
@@ -120,31 +121,56 @@ function workerd() {
 async function main() {
   await new Promise((r) => llm.listen(LLM_PORT, "127.0.0.1", r));
   const dataDir = mkdtempSync(join(tmpdir(), "ardelva-load-"));
-  const tokens = Object.fromEntries(Array.from({ length: USERS }, (_, i) => [token(i), userId(i)]));
+  const tokens = Object.fromEntries(Array.from({ length: USERS + 1 }, (_, i) => [token(i), userId(i)]));
   writeFileSync(join(dataDir, "ardelva.env"),
     `MASTER_KEY=${Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64")}\n` +
-    `ORG_SERVICE_MODE=managed\nPUBLIC_URL=https://agent.example.test\nAUTH_TOKENS=${JSON.stringify(tokens)}\nDEFAULT_SEARCH_MCP=off\nALLOW_PRIVATE_HOSTS=127.0.0.1\n` +
+    `ORG_SERVICE_MODE=managed\nORG_INTERNAL_AI_URLS=http://127.0.0.1:${LLM_PORT}/v1\nPUBLIC_URL=https://agent.example.test\nAUTH_TOKENS=${JSON.stringify(tokens)}\nDEFAULT_SEARCH_MCP=off\nALLOW_PRIVATE_HOSTS=127.0.0.1\n` +
     `DEFAULT_ORG=压测公司\nDEFAULT_ORG_OWNER=${userId(0)}\n`);
   server = startServer(dataDir);
   const report = [];
   try {
     await waitUp();
-    // 先让所有者建好组织，避免把「第一个人」算进并发
-    const owner = (await api(0, "GET", "/api/orgs")).data;
-    const orgId = owner.orgs[0].id;
+    // OWNER_LAST=1 tests the reserved seat without changing the normal benchmark.
+    const ownerLast = process.env.OWNER_LAST === "1" && USERS === 200;
+    const first = (await api(ownerLast ? 1 : 0, "GET", "/api/orgs")).data;
+    const orgId = first.orgs[0].id;
     log(`server up，组织 ${orgId}，空载内存 ${workerd().rssMB} MB`);
 
     // 1) 其余的人同时第一次登录
     let t0 = Date.now();
     const lat = await Promise.all(Array.from({ length: USERS - 1 }, async (_, k) => {
       const s = Date.now();
-      const r = await api(k + 1, "GET", "/api/orgs");
+      const r = await api(k + (ownerLast ? 2 : 1), "GET", "/api/orgs");
+      if (ownerLast && r.status === 409) return null;
       assert.equal(r.data.orgs?.[0]?.id, orgId, JSON.stringify(r.data));
       return Date.now() - s;
     }));
+    const joinedMs = Date.now() - t0;
+    if (ownerLast) {
+      assert.equal(lat.filter(ms => ms === null).length, 1);
+      const owner = await api(0, "GET", "/api/orgs");
+      assert.equal(owner.data.orgs[0].role, "owner");
+      assert.equal((await api(0, "GET", `/api/o/${orgId}/members`)).data.length, USERS);
+      log("199 staff admitted, last seat reserved for configured owner OK");
+      return;
+    }
     const members = (await api(0, "GET", `/api/o/${orgId}/members`)).data;
     assert.equal(members.length, USERS);
-    report.push(["首次登录并加入组织", `${USERS - 1} 人同时：${stats(lat)}；全部完成 ${Date.now() - t0} ms`]);
+    if (USERS === 200) {
+      const path = "/api/o/" + orgId + "/members/" + userId(199);
+      for (const route of ["/api/me", "/api/orgs"]) {
+        const denied = await api(200, "GET", route);
+        assert.equal(denied.status, 409);
+        assert.match(denied.data.error, /200/);
+      }
+      assert.equal((await api(0, "DELETE", path)).status, 200);
+      assert.equal((await api(200, "GET", "/api/orgs")).status, 200);
+      assert.equal((await api(0, "POST", path + "/restore")).status, 409);
+      assert.equal((await api(0, "DELETE", "/api/o/" + orgId + "/members/" + userId(200))).status, 200);
+      assert.equal((await api(0, "POST", path + "/restore")).status, 200);
+      log("200 active members, admission and restore limits OK");
+    }
+    report.push(["首次登录并加入组织", `${USERS - 1} 人同时：${stats(lat)}；全部完成 ${joinedMs} ms`]);
     log(report.at(-1).join("："), `| 内存 ${workerd().rssMB} MB`);
 
     // 2) 组织配置模型（密钥由组织保管），推送到所有人
@@ -211,6 +237,8 @@ async function main() {
       const w = workerd();
       report.push([`并发 ${n} 个对话`, `首字 ${stats(ttft)}；除模型外的耗时 ${stats(overhead)}；内存 ${w.rssMB} MB，CPU ${w.cpuS - cpu0} 秒`]);
       log(report.at(-1).join("："));
+      // 清单目标：助理首字的服务器自身开销 ≤300 ms。并发越高排队越久（一个 workerd 进程），门槛只管同时 10 个以内
+      if (process.env.PERF_CHECK && n <= 10) assert.ok(pct(ttft, 95) <= 300, `并发 ${n} 首字 p95 ${pct(ttft, 95)} ms，超过 300 ms`);
       const toModel = convs.map(id => arrived.get(model.get(id)) - start.get(id));
       assert.ok(toModel.every(Number.isFinite), "缺少模型到达时间");
       log(`并发 ${n} 分段 P95(ms) 请求确认 ${pct(convs.map(id => ack.get(id) - start.get(id)), 95)}，发出到模型 ${pct(toModel, 95)}，模型到首字 ${pct(convs.map((id, i) => ttft[i] - toModel[i]), 95)}`);

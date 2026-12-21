@@ -1,12 +1,14 @@
 // 会议笔记：转写稿格式、导入解析、时间引用链接、建会议（去重）、分段转写、重试、录音保留、整理笔记
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { sha256Hex } from "../src/notes/paths";
 import { NotesService } from "../src/notes/index";
 import { MeetingService, type MeetingDeps } from "../src/meetings/index";
 import {
-  applySpeechFixes, clock, enhancePrompt, enhanceUserMessage, insertLines, linkCitations, originalCallout, parseEntries, parseImport, removeEcho, shortClock, splitMeetingNote,
+  applySpeechFixes, clock, enhancePrompt, enhanceUserMessage, insertLines, linkCitations, stripCitations, originalCallout, parseEntries, parseImport, removeEcho, shortClock, splitMeetingNote,
 } from "../src/meetings/transcript";
 import { noteSettings } from "../src/notes/template";
+import type { StreamEvent } from "../src/assist";
 import { fakeSql } from "./memory-helpers";
 
 test("时间格式", () => {
@@ -96,8 +98,9 @@ function fakeBucket() {
 function setup(over: Partial<MeetingDeps> = {}, settings: Record<string, unknown> = {}) {
   const sql = fakeSql();
   const b = fakeBucket();
+  const notifications: number[] = [];
   const notes = new NotesService({
-    sql, bucket: b.bucket, blobPrefix: () => "u/U/notes/", changed: () => undefined, index: async () => undefined, unindex: () => undefined,
+    sql, bucket: b.bucket, blobPrefix: () => "u/U/notes/", changed: seq => notifications.push(seq), index: async () => undefined, unindex: () => undefined,
     timeZone: () => "Asia/Shanghai", conversation: () => null,
   });
   notes.init();
@@ -115,7 +118,7 @@ function setup(over: Partial<MeetingDeps> = {}, settings: Record<string, unknown
     ...over,
   });
   m.init();
-  return { m, notes, b, calls, setReply: (f: typeof reply) => { reply = f; } };
+  return { m, notes, notifications, b, calls, setReply: (f: typeof reply) => { reply = f; } };
 }
 
 const T0 = Date.UTC(2026, 11, 7, 2, 0); // 北京时间 12 月 7 日 10:00
@@ -170,7 +173,7 @@ test("分段转写：按时间进转写稿，重传不重复，转写完删录�
   const tr = notes.read({ id: meeting.transcriptId }).content!;
   assert.deepEqual(parseEntries(tr).map((e) => `${clock(e.ms)} ${e.speaker} ${e.text}`), ["00:00:00 我 第一段", "00:00:01 对方 对方说的", "00:00:30 我 第二段"]);
   assert.equal(b.m.size, 0);
-  assert.deepEqual(m.get(meeting.id).chunks, { pending: 0, done: 2, failed: 0, recordedMs: 60_000 });  // 最后一段录音结束的时间：第二段 30 秒开始、长 30 秒
+  assert.deepEqual(m.get(meeting.id).chunks, { pending: 0, done: 2, failed: 0, recordedMs: 60_000, retryable: 0 });  // 最后一段录音结束的时间：第二段 30 秒开始、长 30 秒
   assert.equal(m.get(meeting.id).lastAt, T0 + 60_000);
 });
 
@@ -209,7 +212,7 @@ test("去掉回声：先转写同一时间的「对方」；对方那一段还�
     ["对方 我们下周三上线新版本，测试那边已经过了。", "我 我准备一下监控。"]);
 });
 
-test("转写失败：退避重试，五次后在转写稿里留一行", async () => {
+test("转写失败：退避重试，五次后在转写稿里留一行，录音留着可以重新转写", async () => {
   let fail = true;
   const { m, notes, calls } = setup({ transcribe: async () => { if (fail) throw new Error("服务挂了"); return "好了"; } });
   const { meeting } = await m.open({ title: "会", start: T0 }, null);
@@ -223,7 +226,78 @@ test("转写失败：退避重试，五次后在转写稿里留一行", async ()
   for (let i = 0; i < 4; i++) { sql.exec("UPDATE meeting_chunks SET next_try = 0"); await m.pump(); }
   assert.equal(m.get(meeting.id).chunks.failed, 1);
   assert.match(notes.read({ id: meeting.transcriptId }).content!, /\*\*\[00:00:00\]\*\*：（这一段没能转写：服务挂了） \^t000000/);
+  // 录音留着：服务好了以后可以重新转写，「没能转写」那行换成真正的文字
+  assert.equal(m.get(meeting.id).chunks.retryable, 1);
+  assert.equal(m.get(meeting.id).chunks.recordedMs, 0);
   fail = false;
+  assert.deepEqual(await m.retryFailed(meeting.id), { queued: 1 });
+  assert.equal(m.get(meeting.id).chunks.pending, 1);
+  await m.pump();
+  const tr = notes.read({ id: meeting.transcriptId }).content!;
+  assert.doesNotMatch(tr, /没能转写/);
+  assert.deepEqual(parseEntries(tr).map((e) => e.text), ["好了"]);
+  assert.deepEqual({ ...m.get(meeting.id).chunks }, { pending: 0, done: 1, failed: 0, recordedMs: 30_000, retryable: 0 });
+});
+
+test("转写失败：重试也没用的错（识别服务没配置、在设备上识别）马上报，不白等几分钟", async () => {
+  const err = Object.assign(new Error("「Apple 语音识别」在设备上识别，不经过服务器"), { status: 409 });
+  const { m, notes } = setup({ transcribe: async () => { throw err; } });
+  const { meeting } = await m.open({ title: "会", start: T0 }, null);
+  await m.addChunk(meeting.id, { session: "s", track: "room", seq: 0, at: T0, start: T0, duration: 30_000 }, enc.encode("x"), "audio/mp4");
+  await m.pump();
+  assert.equal(m.get(meeting.id).chunks.failed, 1);
+  assert.equal(m.get(meeting.id).chunks.pending, 0);
+  assert.match(notes.read({ id: meeting.transcriptId }).content!, /没能转写：「Apple 语音识别」在设备上识别/);
+});
+
+test("转写：存储一时读不出录音也记一次失败，不会每次都卡在这一段、后面的也转不了", async () => {
+  const { m, b, notes } = setup();
+  const { meeting } = await m.open({ title: "会", start: T0 }, null);
+  await m.addChunk(meeting.id, { session: "s", track: "room", seq: 0, at: T0, start: T0, duration: 30_000 }, enc.encode("第一段"), "audio/mp4");
+  await m.addChunk(meeting.id, { session: "s", track: "room", seq: 1, at: T0 + 30_000, start: T0, duration: 30_000 }, enc.encode("第二段"), "audio/mp4");
+  const get = b.bucket.get.bind(b.bucket);
+  let broken = true;
+  b.bucket.get = (async (key: string) => { if (broken && key.endsWith("-00000")) throw new Error("R2 503"); return get(key); }) as typeof b.bucket.get;
+  await m.pump();
+  // 第一段等着重试，第二段照样转写
+  assert.deepEqual(parseEntries(notes.read({ id: meeting.transcriptId }).content!).map((e) => e.text), ["第二段"]);
+  assert.equal(m.get(meeting.id).chunks.pending, 1);
+  broken = false;
+  (m as unknown as { d: MeetingDeps }).d.sql.exec("UPDATE meeting_chunks SET next_try = 0");
+  await m.pump();
+  assert.deepEqual(parseEntries(notes.read({ id: meeting.transcriptId }).content!).map((e) => e.text), ["第一段", "第二段"]);
+});
+
+test("转写：写不进转写稿时这一段不算完成，下次重试（不会显示转写完了却没有字）", async () => {
+  const { m, notes } = setup();
+  const { meeting } = await m.open({ title: "会", start: T0 }, null);
+  await m.addChunk(meeting.id, { session: "s", track: "room", seq: 0, at: T0, start: T0, duration: 30_000 }, enc.encode("要写的话"), "audio/mp4");
+  const save = notes.saveMd.bind(notes);
+  let fails = 1;
+  notes.saveMd = (async (...args: Parameters<typeof save>) => { if (fails-- > 0) throw new Error("笔记太大"); return save(...args); }) as typeof notes.saveMd;
+  await m.pump();
+  assert.deepEqual({ pending: m.get(meeting.id).chunks.pending, done: m.get(meeting.id).chunks.done }, { pending: 1, done: 0 });
+  (m as unknown as { d: MeetingDeps }).d.sql.exec("UPDATE meeting_chunks SET next_try = 0");
+  await m.pump();
+  assert.equal(m.get(meeting.id).chunks.done, 1);
+  assert.deepEqual(parseEntries(notes.read({ id: meeting.transcriptId }).content!).map((e) => e.text), ["要写的话"]);
+});
+
+test("实时字幕：每个会议可以单独打开、关闭，没设过跟着设置", async () => {
+  const { m } = setup();
+  const { meeting } = await m.open({ title: "会", start: T0 }, null);
+  assert.equal(meeting.captions, null);
+  assert.equal(m.setCaptions(meeting.id, false).captions, false);
+  assert.equal(m.get(meeting.id).captions, false);
+  // 改标题等不会冲掉这个设置
+  assert.equal((await m.open({ title: "会", start: T0 }, null)).meeting.captions, false);
+  assert.equal(m.setCaptions(meeting.id, null).captions, null);
+  const res = await m.handleHTTP(new Request("https://x/meetings/" + meeting.id, { method: "PATCH", body: JSON.stringify({ captions: true }) }),
+    ["meetings", meeting.id], new URL("https://x/meetings/" + meeting.id), null, () => new Response(), () => undefined);
+  assert.equal(((await res.json()) as { meeting: { captions: boolean } }).meeting.captions, true);
+  const bad = await m.handleHTTP(new Request("https://x/meetings/" + meeting.id, { method: "PATCH", body: JSON.stringify({ captions: "on" }) }),
+    ["meetings", meeting.id], new URL("https://x/meetings/" + meeting.id), null, () => new Response(), () => undefined);
+  assert.equal(bad.status, 400);
 });
 
 test("录音保留：7 天后删除，永久不删", async () => {
@@ -262,6 +336,7 @@ test("整理笔记：保留原始记录，时间引用变成链接，再整理�
   const n = notes.read({ id: meeting.noteId });
   await notes.saveMd({ id: n.note.id, path: n.note.path, baseRev: n.note.rev, content: n.content + "- 新方案？\n" }, null);
   const r1 = JSON.parse(await m.enhance(meeting.id, () => undefined, new AbortController().signal));
+  assert.equal(r1.sourceHash, await sha256Hex(n.content + "- 新方案？\n"));
   assert.match(calls.prompts[0], /<用户的笔记>\n- 新方案？\n<\/用户的笔记>/);
   assert.match(calls.prompts[0], /\[00:05\] 张三：开始\n\[00:31\] 李四：用新方案/);
   const tr = meeting.transcriptPath!.replace(/\.md$/, "");
@@ -276,6 +351,29 @@ test("整理笔记：保留原始记录，时间引用变成链接，再整理�
   assert.match(calls.prompts[1], /- 用新方案 \[00:31\]/);
   assert.doesNotMatch(calls.prompts[1], /原始记录/);
   assert.equal(r2.content.match(/我的原始记录/g).length, 1);
+});
+
+test("设置里关了「标出转写稿时间」：纪要不带时间和转写稿链接，提示词也不让模型标时间", async () => {
+  const systems: string[] = [];
+  const { m, notes } = setup({
+    complete: async (system) => { systems.push(system); return "## 结论\n\n- 用新方案 [00:31]\n- 两处 [00:05][00:31]，列表 [00:05, 00:31]\n- 链接 [[会议/转写/a#^t000031|00:31]]。\n- 网址 [00:31](http://x) 和 [[笔记]]\n\n```\n[00:31] 代码里不动\n```"; },
+  }, { meetingCitations: false });
+  const { meeting } = await m.open({ eventKey: "k", title: "周会", start: T0 }, null);
+  await m.importTranscript(meeting.id, { text: "[00:00:05] 张三：开始\n[00:00:31] 李四：用新方案" });
+  const r = JSON.parse(await m.enhance(meeting.id, () => undefined, new AbortController().signal));
+  assert.ok(r.content.includes("## 结论\n\n- 用新方案\n- 两处，列表\n- 链接。\n- 网址 [00:31](http://x) 和 [[笔记]]\n\n```\n[00:31] 代码里不动\n```"), r.content);
+  assert.doesNotMatch(r.content, /#\^t0000/);
+  assert.match(systems[0], /纪要里不要标转写稿的时间/);
+  assert.doesNotMatch(systems[0], /引用转写稿时在句末标出时间/);
+  assert.match(enhancePrompt("en", false), /Don't put transcript times/);
+  assert.doesNotMatch(enhancePrompt("en", false), /put the time at the end of the sentence/);
+  assert.equal(enhancePrompt("zh", true), enhancePrompt("zh"));
+  // 默认开：照旧标时间、链接到转写稿
+  assert.equal(noteSettings({}).meetingCitations, true);
+  assert.equal(stripCitations("a [1:02:03] b"), "a b");
+  // 开着的时候，挨着的两个时间都变成链接
+  const entries = parseEntries(insertLines("# 转写\n", [{ ms: 5_000, speaker: "张三", text: "开始" }, { ms: 31_000, speaker: "李四", text: "用新方案" }]));
+  assert.equal(linkCitations("两处 [00:05][00:31]", "T", entries), "两处 [[T#^t000005|00:05]][[T#^t000031|00:31]]");
 });
 
 test("整理笔记是后台任务：客户端断开也做完、存结果、推送；再连上接着收；接受后清掉", async () => {
@@ -314,14 +412,58 @@ test("整理笔记是后台任务：客户端断开也做完、存结果、推�
   assert.equal(pushed.length, 1);
   assert.ok(got.length > 0);
 
-  // 取消正在做的：做完直接丢掉，不推送
+  // 取消正在做的：停掉、丢掉，不推送
   m.clearEnhance(meeting.id);
   const j3 = m.enhanceJob(meeting.id, null, (p) => deferred.push(p));
   m.clearEnhance(meeting.id);
-  await j3.promise;
+  await assert.rejects(j3.promise, /已取消/);
   await Promise.all(deferred);
   assert.equal(pushed.length, 1);
   assert.equal(m.enhanceState(meeting.id).status, "none");
+});
+
+test("整理笔记：模型卡住时按时停下报错；取消卡住的那次后再整理是新的一次，不接回旧的", async () => {
+  let hang = true;
+  const seen: AbortSignal[] = [];
+  const { m } = setup({
+    complete: (_s, _u, emit, signal) => {
+      seen.push(signal);
+      if (hang) return new Promise(() => undefined); // 不理会取消
+      emit({ delta: "x" });
+      return Promise.resolve("## 结论\n\n- 好");
+    },
+  });
+  m.enhanceIdleMs = 50;
+  const { meeting } = await m.open({ title: "会", start: T0 }, null);
+  await m.importTranscript(meeting.id, { text: "[00:00:05] 张三：开始" });
+  const deferred: Promise<unknown>[] = [];
+  // 卡住：按时停下，状态是失败，带原因
+  const j1 = m.enhanceJob(meeting.id, null, (p) => deferred.push(p));
+  await assert.rejects(j1.promise, /很久没有回应/);
+  await Promise.all(deferred);
+  assert.ok(seen[0].aborted, "模型请求也取消了");
+  const s = m.enhanceState(meeting.id);
+  assert.equal(s.status, "failed");
+  assert.match(s.status === "failed" ? s.error : "", /很久没有回应/);
+  // 卡住时点取消：马上让位，再整理是新的一次
+  m.enhanceIdleMs = 60_000;
+  m.clearEnhance(meeting.id);
+  const j2 = m.enhanceJob(meeting.id, null, (p) => deferred.push(p));
+  m.clearEnhance(meeting.id);
+  assert.equal(m.enhanceState(meeting.id).status, "none");
+  hang = false;
+  const j3 = m.enhanceJob(meeting.id, null, (p) => deferred.push(p));
+  assert.notEqual(j3, j2);
+  await assert.rejects(j2.promise, /已取消/);
+  await j3.promise;
+  await Promise.all(deferred);
+  assert.equal(m.enhanceState(meeting.id).status, "done", "旧的那次结束时不能把新的一次的结果删掉");
+  // 一直有输出的不算卡住；总时长有上限
+  m.clearEnhance(meeting.id);
+  hang = true;
+  m.enhanceTotalMs = 50;
+  const j4 = m.enhanceJob(meeting.id, null, (p) => deferred.push(p));
+  await assert.rejects(j4.promise, /用时太长/);
 });
 
 test("整理笔记：服务重启后还标着进行中的算中断", async () => {
@@ -414,4 +556,93 @@ test("识别纠错：转写按确认过的纠错替换（英文只换整个词�
   assert.match(enhanceUserMessage(info, "", "安德瓦", "zh", [{ wrong: "安德瓦", right: "Ardelva" }]), /<识别纠错>\n安德瓦 → Ardelva\n<\/识别纠错>/);
   assert.doesNotMatch(enhanceUserMessage(info, "", "安德瓦", "zh"), /识别纠错/);
   assert.match(enhancePrompt("zh"), /<识别纠错>/);
+});
+
+test("重新打开已有会议时，重建转写稿也发布最终文档版本", async () => {
+  const { m, notes, notifications } = setup();
+  const { meeting } = await m.open({ title: "进展" }, null);
+  await notes.remove({ id: meeting.transcriptId }, null, null);
+  const before = notes.seq();
+  await m.open({ noteId: meeting.noteId }, null);
+  assert.ok(notes.seq() > before);
+  assert.equal(notifications.at(-1), notes.seq());
+});
+
+test("SSOT 会议不能挂到同名替换文件或较新版本",async()=>{
+  const {m,notes}=setup();
+  const {note}=await notes.saveMd({path:"测试.md",content:"original"},"A");
+  const source={noteId:note.id,expectedRev:note.rev};
+  const changed=await notes.saveMd({...note,baseRev:note.rev,content:"changed"},"B");
+  await assert.rejects(m.open(source,"A"),/已变化/);
+  await notes.remove({id:note.id},changed.note.rev,"B");
+  const next=await notes.saveMd({path:note.path,content:"new"},"B");
+  await assert.rejects(m.open(source,"A"),/已变化/);
+  assert.equal(notes.read({id:next.note.id}).content,"new");
+  assert.equal((await m.open({noteId:next.note.id,expectedRev:next.note.rev},"A")).meeting.noteId,next.note.id);
+});
+
+test("会议里的识别纠错：转写只换确认过的，整理纪要时确认过的和待确认的都交给模型（中英文）", async () => {
+  for (const language of ["zh", "en"] as const) {
+    const fixes = [{ wrong: "安德瓦", right: "Ardelva", confirmed: true }, { wrong: "青兰", right: "青岚", confirmed: false }, { wrong: "AI", right: "AI 助理", confirmed: true }];
+    const { m, notes, calls } = setup({ speechFixes: () => fixes }, { language });
+    const { meeting } = await m.open({ eventKey: "k" + language, title: "周会", start: T0, attendees: ["钟言"] }, null);
+    await m.importTranscript(meeting.id, { text: "[00:00:05] 张三：安德瓦 和 青兰 的方案\n[00:00:31] 李四：MAIL 里的 AI 说明" });
+    const lines = parseEntries(notes.read({ id: meeting.transcriptId }).content!).map((x) => x.text);
+    assert.deepEqual(lines, ["Ardelva 和 青兰 的方案", "MAIL 里的 AI 助理 说明"], language);
+    await m.enhance(meeting.id, () => undefined, new AbortController().signal);
+    const tag = language === "en" ? "speech_fixes" : "识别纠错";
+    assert.match(calls.prompts.at(-1)!, new RegExp(`<${tag}>\\n安德瓦 → Ardelva\\n青兰 → 青岚\\nAI → AI 助理\\n</${tag}>`), language);
+  }
+  // 没有纠错时不加这一段
+  const { m, calls } = setup({ speechFixes: () => [] });
+  const { meeting } = await m.open({ eventKey: "none", title: "周会", start: T0 }, null);
+  await m.importTranscript(meeting.id, { text: "[00:00:05] 张三：开始" });
+  await m.enhance(meeting.id, () => undefined, new AbortController().signal);
+  assert.doesNotMatch(calls.prompts.at(-1)!, /识别纠错|speech_fixes/);
+});
+
+test("整理笔记：报进度（读了多少转写稿、模型想了多少字、写出来的字），模型在思考时不算没有回应", async () => {
+  const { m } = setup({
+    complete: async (_s, _u, emit, _signal, onReasoning) => {
+      // 先想 0.6 秒（一直在想，没有正文），比「很久没有回应」的时限长，再写
+      for (let i = 0; i < 12; i++) { onReasoning?.("想一想"); await new Promise((r) => setTimeout(r, 50)); }
+      emit({ delta: "## 结论\n\n" });
+      emit({ delta: "- 用新方案" });
+      return "## 结论\n\n- 用新方案";
+    },
+  });
+  m.enhanceIdleMs = 400;
+  const { meeting } = await m.open({ title: "会", start: T0 }, null);
+  await m.importTranscript(meeting.id, { text: "[00:00:05] 张三：大家好" });
+  const events: StreamEvent[] = [];
+  const job = m.enhanceJob(meeting.id, "# 会\n\n- 要点\n", () => undefined);
+  // 和 HTTP 接口一样：先补上已有的进度，再接着收
+  job.replay((e) => events.push(e));
+  job.listeners.add((e) => events.push(e));
+  await job.promise;
+  const metas = events.filter((e): e is { meta: unknown } => "meta" in e).map((e) => e.meta as { step: string; chars?: number });
+  assert.equal(metas[0].step, "reading");
+  assert.ok(metas.filter((x) => x.step === "thinking").length >= 2, JSON.stringify(metas));
+  assert.ok(metas.every((x, i) => i < 2 || x.step !== "thinking" || (x.chars ?? 0) > (metas[i - 1].chars ?? 0)), "思考的字数越来越多");
+  assert.equal(events.filter((e) => "delta" in e).map((e) => (e as { delta: string }).delta).join(""), "## 结论\n\n- 用新方案");
+});
+
+test("整理笔记：中途接上的客户端先收到已有的进度和已经写出的字", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  const { m } = setup({
+    complete: async (_s, _u, emit) => { emit({ delta: "已经写的" }); await gate; return "已经写的"; },
+  });
+  const { meeting } = await m.open({ title: "会", start: T0 }, null);
+  await m.importTranscript(meeting.id, { text: "[00:00:05] 张三：大家好" });
+  const job = m.enhanceJob(meeting.id, "# 会\n\n- 要点\n", () => undefined);
+  await new Promise((r) => setTimeout(r, 20));
+  const late: StreamEvent[] = [];
+  m.enhanceJob(meeting.id, null, () => undefined).replay((e) => late.push(e));
+  const first = (late[0] as { meta: { step: string; transcriptChars: number; lines: number; noteChars: number } }).meta;
+  assert.deepEqual({ step: first.step, lines: first.lines, noteChars: first.noteChars }, { step: "reading", lines: 1, noteChars: 4 });
+  assert.ok(first.transcriptChars > 0);
+  assert.deepEqual(late[1], { delta: "已经写的" });
+  release();
+  await job.promise;
 });

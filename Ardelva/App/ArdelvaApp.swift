@@ -1,5 +1,32 @@
 import SwiftUI
+import CoreSpotlight
+import UniformTypeIdentifiers
 import UserNotifications
+import os
+
+/// 性能测量的时间点（测试计划 3.4）：调试版写到系统日志，记距进程启动多少毫秒，正式版什么也不做。
+///   xcrun simctl spawn <模拟器> log show --last 10m --style compact --predicate 'subsystem == "com.ardelva.perf"'
+/// 界面测试（WalkthroughTests 的 testPerf…）自己计时含 XCUITest 等界面空闲的时间，App 真正花的时间看这里。
+enum PerfMarks {
+    #if DEBUG
+    private static let log = Logger(subsystem: "com.ardelva.perf", category: "marks")
+    private static let start: Date = {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()]
+        guard sysctl(&mib, 4, &info, &size, nil, 0) == 0 else { return Date() }
+        let t = info.kp_proc.p_un.__p_starttime
+        return Date(timeIntervalSince1970: Double(t.tv_sec) + Double(t.tv_usec) / 1_000_000)
+    }()
+    nonisolated(unsafe) private static var once = Set<String>()
+    static func mark(_ name: String, once: Bool = false) {
+        if once { guard Self.once.insert(name).inserted else { return } }
+        log.notice("\(name, privacy: .public) \(Int(Date().timeIntervalSince(start) * 1000), privacy: .public) ms")
+    }
+    #else
+    @inline(__always) static func mark(_ name: String, once: Bool = false) {}
+    #endif
+}
 
 @main
 struct ArdelvaApp: App {
@@ -49,6 +76,9 @@ struct ArdelvaApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView()
+                .onAppear { PerfMarks.mark("app.appear", once: true) }
+                // 系统控件的强调色：和资源里的 AccentColor 是同一个颜色，这里再明确设一次（只靠资源时模拟器里仍是系统蓝）
+                .tint(Theme.action)
                 .environment(store)
                 .environment(runner)
                 .environment(memory)
@@ -69,21 +99,52 @@ struct ArdelvaApp: App {
                     ReaderPool.warm()
                     // 页面索引（子页面数、页面查询用）也趁空闲在后台读好，第一次打开笔记时就不用再读全库
                     await notes.warmPageIndex(NoteTemplates.settings(store.settings))
+                    // 整屏网页（记忆、定时任务、运行统计、待办…）也备一个，第一次进去不用对着空白等
+                    try? await Task.sleep(for: .seconds(2))
+                    ScreenPool.warm()
+                    // 系统搜索的索引：启动后补上不在线时变了的笔记
+                    SpotlightIndex.schedule(notes, cloud: cloud, after: 3)
                 }
                 // 会议录音的实时字幕开关（设置里，各设备同步）
-                .onChange(of: store.settings.meetingLiveCaptions, initial: true) { _, v in MeetingRecorder.shared.liveCaptions = v == true }
+                .onChange(of: store.settings.meetingLiveCaptions, initial: true) { _, v in MeetingRecorder.shared.liveCaptions = v != false }
                 // 登录后：拉记忆；旧版本「本机模式」的对话和记忆存成笔记（只做一次，见 LocalModeMigration）
                 .task(id: cloud.isSignedIn) {
-                    guard cloud.isSignedIn else { return }
+                    // 没登录（退出了、登录失效了、还没登录过）：系统搜索和桌面小组件里不留笔记和待办
+                    guard cloud.isSignedIn else { SpotlightIndex.clear(); WidgetFeed.clear(); Inbox.owner = ""; return }
+                    Inbox.owner = notes.accountKey
+                    SpotlightIndex.schedule(notes, cloud: cloud, after: 3)
                     await memory.load()
                     LocalModeMigration.runIfNeeded(store: store, notes: notes)
+                }
+                // 在系统搜索（Spotlight）里点了一篇笔记
+                .onContinueUserActivity(CSSearchableItemActionType) { SpotlightIndex.open($0) }
+                // 笔记变了：过一会儿更新系统搜索的索引（只处理变了的几篇）
+                .onReceive(NotificationCenter.default.publisher(for: .localNotesChanged)) { _ in
+                    SpotlightIndex.schedule(notes, cloud: cloud)
+                    DevicePlanAlerts.refresh(notes, store: store, cloud: cloud)
+                }
+                .onChange(of: notes.deviceOnly && cloud.isSignedIn, initial: true) { _, _ in
+                    DevicePlanAlerts.refresh(notes, store: store, cloud: cloud)
+                }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+                    DevicePlanAlerts.refresh(notes, store: store, cloud: cloud)
+                }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
+                    DevicePlanAlerts.refresh(notes, store: store, cloud: cloud)
                 }
                 // ardelva://inbox （分享扩展的通知、快捷指令会打开这个地址）
                 .onOpenURL { url in
                     // 在「文件」、访达、别的 App 里用 Ardelva 打开 Markdown 文件：导入笔记库并打开
                     if url.isFileURL { openMarkdownFile(url); return }
-                    if url.host == "inbox" { runner.importInbox() }
-                    if url.host == "translate" { store.selectedTab = .translate }
+                    if url.host == "inbox" { importSharedNotes(); runner.importInbox() }
+                    // 桌面小组件的几个入口
+                    if url.host == "plan" { store.selectedTab = .plan }
+                    if url.host == "new-chat" { store.selectedTab = .chats; store.openConversationID = UUID() }
+                    if url.host == "daily", let r = try? notes.openDaily(NoteTemplates.settings(store.settings)) {
+                        if let c = r.cursor { notes.pendingCursor[r.path] = c }
+                        CloudPush.shared.openNote(r.path)
+                    }
+                    if url.host == "inspiration" || url.host == "translate", let p = try? notes.createInspiration() { CloudPush.shared.openNote(p) }
                     // Mac：录音助手回话（交给它录音开始了、开始不了、停了）
                     if url.host == "recorder" { MeetingRecorder.shared.handleHelperURL(url) }
                     // ardelva://note?path=… （Mac 录音助手里点「会议笔记」）
@@ -92,18 +153,115 @@ struct ArdelvaApp: App {
                     }
                 }
         }
+        .commands { AppCommands() }
+        WindowGroup(for: LibraryWindow.self) { $document in
+            LibraryDocumentWindow(window: document)
+                .tint(Theme.action)
+                .environment(store)
+                .environment(runner)
+                .environment(memory)
+                .environment(cloud)
+                .environment(tts)
+                .environment(notes)
+                .appFont(.body)
+        }
     }
 }
 
 extension ArdelvaApp {
-    /// 外面的 Markdown 文件导入笔记库后打开那篇笔记
-    @MainActor func openMarkdownFile(_ url: URL) {
-        guard ["md", "markdown", "mdown", "txt"].contains(url.pathExtension.lowercased()) else { return }
-        do {
-            CloudPush.shared.openNote(try notes.importMarkdownFile(url))
-        } catch {
-            cloud.lastError = String(localized: "「\(url.lastPathComponent)」没能导入：\(error.localizedDescription)")
+    /// 外面的 Markdown 文件导入笔记库后打开那篇笔记（阅读状态）
+    @MainActor func openMarkdownFile(_ url: URL) { ExternalNotes.openFiles([url], notes: notes, cloud: cloud) }
+    @MainActor func importSharedNotes() { ExternalNotes.importShared(notes: notes, cloud: cloud) }
+}
+
+/// 外面来的文件（「打开方式」、分享、拖进窗口）：Markdown、txt 存进个人库的根目录，以阅读状态打开；别的文件存进「附件」
+enum ItemTypes {
+    static let markdown = UTType(importedAs: "net.daringfireball.markdown", conformingTo: .plainText)
+}
+
+enum ExternalNotes {
+    static let extensions: Set<String> = ["md", "markdown", "mdown", "txt"]
+    static func accepts(_ url: URL) -> Bool { url.isFileURL && extensions.contains(url.pathExtension.lowercased()) }
+
+    /// 几个文件一起来时都导入，打开最后一个
+    @MainActor static func open(_ urls: [URL], notes: NotesStore, cloud: CloudSession) {
+        var last: String?
+        for url in urls where accepts(url) {
+            do { last = try notes.importMarkdownFile(url) }
+            catch { cloud.report(String(localized: "「\(url.lastPathComponent)」没能导入：\(error.localizedDescription)")) }
         }
+        if let last { CloudPush.shared.openNote(last) }
+    }
+
+    static let markdownExtensions: Set<String> = ["md", "markdown", "mdown"]
+    static func isMarkdown(_ url: URL) -> Bool { markdownExtensions.contains(url.pathExtension.lowercased()) }
+    /// 纯文本（txt）和 Markdown 一样存成笔记直接打开；读不出文字或超过单篇笔记上限的，原样存进「附件」（和网页导入一样）
+    static func isPlainText(_ url: URL) -> Bool { url.pathExtension.lowercased() == "txt" }
+
+    /// 用 Ardelva 打开的文件（「文件」「访达」里的打开方式、分享到 Ardelva、拖到程序坞的图标上）：
+    /// Markdown、txt 存成笔记，别的文件原样存进「附件」；几个一起来时都存，打开最后一个
+    @MainActor static func openFiles(_ urls: [URL], notes: NotesStore, cloud: CloudSession) {
+        var last: String?
+        for url in urls where url.isFileURL {
+            do {
+                if (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
+                    throw CocoaError(.fileReadUnsupportedScheme, userInfo: [NSLocalizedDescriptionKey: String(localized: "不能导入文件夹")])
+                }
+                if isMarkdown(url) { last = try notes.importMarkdownFile(url) }
+                else if isPlainText(url), let p = try? notes.importMarkdownFile(url) { last = p }
+                else { last = try notes.importAttachmentFile(url) }
+            } catch {
+                cloud.report(String(localized: "「\(url.lastPathComponent)」没能导入：\(error.localizedDescription)"))
+            }
+        }
+        if let last { CloudPush.shared.openNote(last) }
+    }
+
+    /// 分享扩展里点了「存入笔记库」的文件（扩展写不到笔记库，交给 App 存）。
+    /// 一项存好了才从待存的里面删掉，没存成的（磁盘满了、中途退出）留着下次再试；只存分享时登录的那个账号的
+    @MainActor static func importShared(notes: NotesStore, cloud: CloudSession) {
+        guard cloud.isSignedIn else { return }
+        var last: String?
+        for item in Inbox.pendingNotes(account: notes.accountKey) {
+            var failed: [InboxNote] = []
+            for note in item.notes ?? [] {
+                do { last = try notes.importMarkdown(title: note.title, text: note.text) }
+                catch NotesError.tooBig {
+                    // 再试也存不进去：说明原因，不留着反复提示
+                    cloud.report(String(localized: "「\(note.title)」没能导入：\(NotesError.tooBig.localizedDescription)"))
+                }
+                catch {
+                    failed.append(note)
+                    cloud.report(String(localized: "「\(note.title)」没能导入：\(error.localizedDescription)"))
+                }
+            }
+            // 别的文件：原样存进「附件」，存好的文件从收件箱里删掉
+            var failedFiles: [InboxFile] = []
+            for file in item.files ?? [] {
+                do {
+                    last = try notes.importAttachmentFile(Inbox.url(file), name: file.name)
+                    Inbox.removeFile(file)
+                } catch NotesError.fileTooBig {
+                    cloud.report(String(localized: "「\(file.name)」没能导入：\(NotesError.fileTooBig.localizedDescription)"))
+                    Inbox.removeFile(file)
+                } catch CocoaError.fileReadNoSuchFile {
+                    // 文件已经不在了（收件箱被清过）：没法再试
+                    Inbox.removeFile(file)
+                } catch {
+                    failedFiles.append(file)
+                    cloud.report(String(localized: "「\(file.name)」没能导入：\(error.localizedDescription)"))
+                }
+            }
+            // 只留没存成的那几项下次再试：已经存好的不会再存一遍（重名时会多出一份「名字 2」）
+            if failed.isEmpty && failedFiles.isEmpty { Inbox.remove(item) }
+            else if failed.count < (item.notes ?? []).count || failedFiles.count < (item.files ?? []).count {
+                var rest = item
+                if item.notes != nil { rest.notes = failed }
+                if item.files != nil { rest.files = failedFiles }
+                try? Inbox.put(rest)
+            }
+        }
+        if let last { CloudPush.shared.openNote(last) }
     }
 }
 
@@ -136,7 +294,14 @@ struct ContentView: View {
                 PhoneMenuRoot(initial: store.selectedTab)
             }
         }
-        .overlay(alignment: .top) { RunNoticeBanner().animation(.snappy, value: watch.notice) }
+        .overlay(alignment: .top) {
+            VStack(spacing: 8) {
+                RunNoticeBanner()
+                CloudFailureBanner()
+            }
+            .animation(.snappy, value: watch.notice)
+            .animation(.snappy, value: cloud.failure)
+        }
         // 多个对话同时运行：别的对话跑完时提示（未读点、顶部横幅）
         .onChange(of: runner.busyConversationIDs, initial: true) { watch.update(runner.busyConversationIDs, store: store) }
         .environment(watch)
@@ -150,13 +315,29 @@ struct ContentView: View {
         .onChange(of: scenePhase, initial: true) {
             cloud.scenePhaseChanged(scenePhase)
             if scenePhase == .active {
+                ExternalNotes.importShared(notes: notes, cloud: cloud)
                 runner.importInbox()
                 // 笔记可能在「文件」App 或其他编辑器里改过（后台扫描，不卡界面）
                 Task { await notes.reloadInBackground() }
                 notes.scheduleSync(after: 1)
             } else {
-                // 进后台：等存完再说（之后 App 可能随时被系统结束）
-                store.save(wait: true)
+                // 进后台：之后 App 可能随时被挂起。向系统要一段后台时间把状态写完，不在主线程上等
+                //（对话多了以后编码要一会儿，等在主线程上会让切换应用的动画卡一下）
+                let saving = BackgroundTime("state-save")
+                store.save { Task { @MainActor in saving.end() } }
+                if scenePhase == .background {
+                    // 桌面小组件（只有 iPhone / iPad 有）：把今天前后的待办写给它
+                    #if !targetEnvironment(macCatalyst)
+                    WidgetFeed.refresh(notes: notes, store: store, cloud: cloud)
+                    #endif
+                    // 刚改完笔记就切走：安排好的同步还没到时间 App 就被挂起了，改动要等下次回到前台才上传。
+                    // 向系统要一段后台时间，现在就传上去
+                    let time = BackgroundTime("notes-sync")
+                    Task {
+                        await notes.sync()
+                        time.end()
+                    }
+                }
             }
         }
     }
@@ -172,6 +353,8 @@ struct SignInGate: View {
             CloudSettingsView(gate: true)
                 .frame(maxWidth: 640)
                 .frame(maxWidth: .infinity)
+                // 宽窗口（Mac、iPad）里表单两边也是页面底色，不露出系统的灰底
+                .background(Theme.canvas.ignoresSafeArea())
         }
         .appFont(.body)
         .onChange(of: scenePhase, initial: true) { cloud.scenePhaseChanged(scenePhase) }

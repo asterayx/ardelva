@@ -6,6 +6,15 @@ import Security
 enum Keychain {
     private static let service = "com.ardelva.app"
 
+    #if DEBUG
+    /// 只给界面测试用：本机签名（不带开发团队）的 Mac 测试包写不进钥匙串，登录会报「未能保存文件」。
+    /// 走查在虚拟机里跑时由测试传 `ARDELVA_UITEST_KEYCHAIN=memory`，密钥只放在内存里，退出即丢。正式版（Release）没有这段。
+    nonisolated(unsafe) private static var memory: [String: String]? =
+        ProcessInfo.processInfo.environment["ARDELVA_UITEST_KEYCHAIN"] == "memory" ? [:] : nil
+    #else
+    private static let memory: [String: String]? = nil
+    #endif
+
     private static let accountKey = "cloud.account.v1"
     static var account: CloudAccount? {
         guard let value = get(accountKey) else { return nil }
@@ -40,6 +49,9 @@ enum Keychain {
     static func set(_ value: String, for key: String) {
         delete(key)
         guard !value.isEmpty, let data = value.data(using: .utf8) else { return }
+        #if DEBUG
+        if memory != nil { memory?[scoped(key)] = value; return }
+        #endif
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -57,6 +69,7 @@ enum Keychain {
 
     /// 不指定访问组：会在本 App 能访问的所有组里查找，旧版本保存的条目也能读到
     static func get(_ key: String) -> String? {
+        if let memory { return memory[scoped(key)] }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -71,6 +84,9 @@ enum Keychain {
     }
 
     static func delete(_ key: String) {
+        #if DEBUG
+        if memory != nil { memory?[scoped(key)] = nil; return }
+        #endif
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,

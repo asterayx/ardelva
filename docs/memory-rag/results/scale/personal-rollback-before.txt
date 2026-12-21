@@ -1,0 +1,68 @@
+✖ 事务回滚复用变更序号后仍按已提交的来源隔离 (204.365325ms)
+✖ 事务回滚复用变更序号后仍按已提交的来源隔离，含后续变更 (142.26627ms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 0
+ℹ fail 2
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 987.269679
+
+✖ failing tests:
+
+test at test/mrag-personal-index.test.ts:1:6468
+✖ 事务回滚复用变更序号后仍按已提交的来源隔离 (204.365325ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+  + actual - expected
+
+  + [
+  +   {
+  +     row: 1,
+  +     score: 1
+  +   }
+  + ]
+  - []
+
+      at compare (test/mrag-personal-index.test.ts:43:12)
+      at TestContext.<anonymous> (test/mrag-personal-index.test.ts:168:16)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.start (node:internal/test_runner/test:1262:17)
+      at startSubtestAfterBootstrap (node:internal/test_runner/harness:387:17) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: [Array],
+    expected: [],
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+
+test at test/mrag-personal-index.test.ts:1:6468
+✖ 事务回滚复用变更序号后仍按已提交的来源隔离，含后续变更 (142.26627ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+  + actual - expected
+
+  + [
+  +   {
+  +     row: 1,
+  +     score: 1
+  +   }
+  + ]
+  - []
+
+      at compare (test/mrag-personal-index.test.ts:43:12)
+      at TestContext.<anonymous> (test/mrag-personal-index.test.ts:168:16)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: [Array],
+    expected: [],
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }

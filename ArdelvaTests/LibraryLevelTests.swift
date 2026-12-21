@@ -1,0 +1,62 @@
+import XCTest
+@testable import Ardelva
+
+final class LibraryLevelTests: XCTestCase {
+    func testInspirationFolderAndLocalClock() throws {
+        let date = try XCTUnwrap(Calendar(identifier: .gregorian).date(from:
+            DateComponents(year: 2026, month: 3, day: 8, hour: 15, minute: 6, second: 9)))
+        XCTAssertEqual(NoteLang.inspirationTitle(date), "2026-03-08 15-06-09")
+        XCTAssertEqual(NoteLang.en.localName(.inspiration, exists: { $0 == "灵感" }), "灵感")
+        XCTAssertTrue(NoteLang.isInspiration("灵感/改名.md"))
+        XCTAssertTrue(NoteLang.isInspiration("Inspiration/Note.md"))
+        XCTAssertFalse(NoteLang.isInspiration("灵感集/测试.md"))
+    }
+
+    func testPendingChangesOnlyAppearInSyncingPersonalLibrary() {
+        for mode in [PersonalLibraryMode.unknown, .local, .awaitingLink("account")] {
+            XCTAssertNil(mode.pendingSyncCount(14, organization: nil))
+        }
+        let mode = PersonalLibraryMode.sync
+        XCTAssertNil(mode.pendingSyncCount(14, organization: "org"))
+        XCTAssertEqual(mode.pendingSyncCount(14, organization: nil), 14)
+        XCTAssertNil(mode.pendingSyncCount(0, organization: nil))
+    }
+
+    func testLibraryChoiceRequiresCurrentMembership() throws {
+        let membership = try JSONDecoder().decode(LibraryMembership.self, from: Data("""
+        {"orgs":[{"id":"a","name":"A"},{"id":"b","name":"B"}]}
+        """.utf8))
+        XCTAssertNil(membership.selected(nil))
+        XCTAssertEqual(membership.selected("b")?.name, "B")
+        XCTAssertNil(membership.selected("removed"))
+        let disabled = try JSONDecoder().decode(LibraryMembership.self, from: Data("""
+        {"spacesEnabled":false,"orgs":[{"id":"b","name":"B"}]}
+        """.utf8))
+        XCTAssertTrue(disabled.available.isEmpty)
+        XCTAssertNil(disabled.selected("b"))
+    }
+
+    func testCurrentFolderAndTab() throws {
+        let data = Data("""
+        [
+          {"id":"a","title":"产品/说明.md","deleted":0},
+          {"id":"b","title":"产品/版本/2.md","deleted":0},
+          {"id":"c","title":"产品/版本/1.md","deleted":0},
+          {"id":"d","title":"产品/版本/计划","format":"table","deleted":0},
+          {"id":"e","title":"产品/版本/3.md","deleted":1},
+          {"id":"f","title":"产品研发/研发.md","deleted":0},
+          {"id":"g","title":"模板/空白.md","deleted":0},
+          {"id":"h","title":"技能/读书.md","deleted":0}
+        ]
+        """.utf8)
+        let entries = try JSONDecoder().decode([LibraryEntry].self, from: data)
+        let root = LibraryLevel(entries, folder: "", tab: "files")
+        XCTAssertEqual(Set(root.folders.map(\.name)), ["产品", "产品研发"])
+        let files = LibraryLevel(entries, folder: "产品", tab: "files")
+        XCTAssertEqual(files.files.map(\.displayName), ["说明"])
+        XCTAssertEqual(files.folders.map(\.name), ["版本"])
+        XCTAssertEqual(files.folders.first?.count, 2)
+        XCTAssertEqual(LibraryLevel(entries, folder: "产品/版本", tab: "files").files.map(\.id), ["c", "b"])
+        XCTAssertEqual(LibraryLevel(entries, folder: "产品/版本", tab: "tables").files.map(\.id), ["d"])
+    }
+}

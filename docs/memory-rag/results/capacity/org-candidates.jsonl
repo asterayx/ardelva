@@ -1,0 +1,6 @@
+{"domain":"org","intent":"id","count":50,"p95":45.96,"max":47.14,"cpuMs":47.702,"statements":153,"deliveredRows":96}
+{"domain":"org","intent":"condition","count":50,"p95":849.84,"max":864.71,"cpuMs":936.698,"statements":700,"deliveredRows":5040}
+{"domain":"org","intent":"terms","count":50,"p95":254,"max":261.36,"cpuMs":227.131,"statements":250,"deliveredRows":4850}
+{"domain":"sparse","intent":"id","count":50,"p95":28.25,"max":29.29,"cpuMs":29.905,"statements":150,"deliveredRows":95}
+{"domain":"sparse","intent":"condition","count":50,"p95":415.59,"max":428.86,"cpuMs":398.269,"statements":700,"deliveredRows":5040}
+{"domain":"sparse","intent":"terms","count":50,"p95":985.55,"max":1025.25,"cpuMs":969.093,"statements":250,"deliveredRows":4850}

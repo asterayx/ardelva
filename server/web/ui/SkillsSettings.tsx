@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation } from "wouter";
 import { FileText, Link2, Plus, RefreshCw, Trash2, Upload } from "lucide-react";
-import { api } from "../lib/api";
+import { api, auth } from "../lib/api";
 import { useNotes } from "../lib/notes";
 import { errorText, formatSize, useConfirm } from "./common";
 import { lang, t, tx } from "../lib/i18n";
@@ -28,6 +28,26 @@ export const SkillsAPI = {
 };
 
 export function SkillsSection() {
+  return <><CompanySkillsSection/>{(!auth.demoReader || auth.syncedLibrary) && <PersonalSkillsSection/>}</>;
+}
+function CompanySkillsSection() {
+  const [skills,setSkills]=useState<import("../../src/org/companySkillTypes").CompanySkill[]>([]);
+  const [error,setError]=useState("");
+  const load=()=>{void api<{skills:import("../../src/org/companySkillTypes").CompanySkill[]}>("GET","/skills/company")
+    .then(r=>{setSkills(r.skills);setError("")}).catch(e=>setError(errorText(e)));};
+  useEffect(()=>{load();},[]);
+  return <div className="section company-skills">
+    <div className="section-head"><h2>{t("企业共享技能")}</h2><button className="btn sm" onClick={load}>{t("刷新")}</button></div>
+    <p className="page-sub">{t("无需安装，按当前权限加载企业最新版本。")}</p>
+    {error && <p role="alert">{error}</p>}
+    {skills.map(s=><div className="skill-row" key={s.org+":"+s.id}>
+      <div className="skill-main"><a href={`/spaces?org=${s.org}&space=${s.space}&item=${s.id}`}>{s.name}</a>
+      <div className="skill-meta">{s.company}{s.brand && " · "+t("全公司默认")}</div><p>{s.description}</p></div>
+    </div>)}
+    {!skills.length && !error && <p className="cal-hint">{t("暂无可用的企业技能。")}</p>}
+  </div>;
+}
+function PersonalSkillsSection() {
   const [data, setData] = useState<SkillList | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -66,10 +86,12 @@ export function SkillsSection() {
   return (
     <div className="section" id="skills">
       <div className="section-head"><h2>{t("技能")}</h2></div>
-      <p className="page-sub" style={{ marginTop: 0 }}>
+      <p className="page-sub">{t("为助理提供操作步骤和参考文件，处理相关任务时自动调用。")}</p>
+      <details className="usage-guide"><summary>{t("技能使用说明")}</summary>
+      <p>
         {t("技能是一套做事的方法，加上要用到的文件：比如「按公司模板做 PPT」带上模板、Logo 和配色说明。助理做相关的事时自己加载，脚本和模板会放进代码沙盒里用。技能放在笔记库的「{dir}」文件夹，每个子文件夹一个，里面的 SKILL.md 写名字、什么时候用和怎么做（Anthropic Agent Skills 格式），可以在笔记里直接改，也可以导入别人写好的。", { dir: data?.dir ?? FOLDER_NAMES[lang].skills })}
       </p>
-      <p className="page-sub" style={{ marginTop: 0 }}>{t("SKILL.md 里可以用 [[页面]] 引用知识库里已有的资料（品牌规范、产品介绍、模板文件等），助理加载技能时一起读进来，附件放进沙盒。资料只在知识库放一份，改了下次就用新的。")}</p>
+      <p className="page-sub" style={{ marginTop: 0 }}>{t("SKILL.md 里可以用 [[页面]] 引用知识库里已有的资料（品牌规范、产品介绍、模板文件等），助理加载技能时一起读进来，附件放进沙盒。资料只在知识库放一份，改了下次就用新的。")}</p></details>
       <div className="list cal-settings-box">
         {error && <p className="error-text">{error}</p>}
         {notice && <p className="cal-notice" onClick={() => setNotice(null)}>{notice}</p>}

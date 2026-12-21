@@ -46,6 +46,16 @@ targetTemplates:
       - Ardelva/Services/WebExtractClient.swift
       - Extensions/Common
 
+schemes:
+  ArdelvaUITests:
+    build:
+      targets:
+        Ardelva: all
+        ArdelvaUITests: [test]
+    test:
+      targets:
+        - ArdelvaUITests
+
 targets:
   # 单元测试：和服务器共用的对照用例（server/test/fixtures，打进测试包的 fixtures 文件夹），在模拟器上跑
   ArdelvaTests:
@@ -61,6 +71,20 @@ targets:
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
+
+  # 界面走查：在模拟器里登录测试服务器，按步骤点按、截图（见 ArdelvaUITests/WalkthroughTests.swift）。
+  # 不在 Ardelva 的 scheme 里，平时编译、测试都不带它；要跑时用下面的 ArdelvaUITests scheme
+  ArdelvaUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: ArdelvaUITests
+    dependencies:
+      - target: Ardelva
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: Ardelva
 
   Ardelva:
     type: application
@@ -95,6 +119,8 @@ targets:
       - target: ShareExtension
         platformFilter: iOS
       - target: TranslateExtension
+        platformFilter: iOS
+      - target: WidgetsExtension
         platformFilter: iOS
       - package: SwiftMarkdown
         product: Markdown
@@ -140,7 +166,7 @@ targets:
           - JetBrainsMonoNL-SemiBold.ttf
         UILaunchScreen: {}
         UIApplicationSceneManifest:
-          UIApplicationSupportsMultipleScenes: false
+          UIApplicationSupportsMultipleScenes: true
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft
@@ -164,6 +190,13 @@ targets:
             LSHandlerRank: Default
             LSItemContentTypes:
               - net.daringfireball.markdown
+          # 别的文件（PDF、图片、压缩包…）也能用 Ardelva 打开（打开方式、分享到 Ardelva、拖到程序坞的图标上）：
+          # 原样存进知识库的「附件」后打开，见 ExternalNotes.openFiles。Alternate：只出现在「打开方式」里，不抢别的 App 的默认
+          - CFBundleTypeName: Document
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - public.data
         UTImportedTypeDeclarations:
           - UTTypeIdentifier: net.daringfireball.markdown
             UTTypeDescription: Markdown
@@ -266,6 +299,31 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.ardelva.app.translate
         APPLICATION_EXTENSION_API_ONLY: YES
 
+  # 桌面小组件：今天的待办、常用入口。只读主 App 写在 App Group 里的一小份数据（Ardelva/Shared/WidgetSnapshot.swift），不联网
+  WidgetsExtension:
+    type: app-extension
+    platform: iOS
+    sources:
+      - Extensions/Widgets
+      - path: Ardelva/Shared/WidgetSnapshot.swift
+      - path: Ardelva/Shared/AppGroup.swift
+      - path: Ardelva/Shared/StatusColor.swift
+    entitlements:
+      path: Extensions/Widgets/WidgetsExtension.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.com.ardelva.app
+    info:
+      path: Extensions/Widgets/Info.plist
+      properties:
+        CFBundleDisplayName: Ardelva
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.ardelva.app.widgets
+        APPLICATION_EXTENSION_API_ONLY: YES
+
   # Mac 录音助手（菜单栏小工具，macOS 14.4+）：桌面版会议软件开会时，麦克风记成「我」、电脑播放的声音
   # （Core Audio 系统音频旁路）记成「对方」，分段上传转写进会议笔记。不用 App Sandbox（系统音频旁路、
   # 聚合设备），开启 Hardened Runtime，用 Developer ID 签名、公证后分发。
@@ -277,6 +335,7 @@ targets:
     sources:
       - Mac
       - path: Ardelva/Shared/CloudAccount.swift
+      - path: Ardelva/Shared/StatusColor.swift
       # 会议录音在停顿处切段（和 App、网页同一套规则）
       - path: Ardelva/Notes/SpeechCutter.swift
     entitlements:

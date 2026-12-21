@@ -1,0 +1,165 @@
+{
+  "handoff": {
+    "byMode": {
+      "keyword": {
+        "found": 13,
+        "relevant": 15,
+        "microRecall3": 0.8667,
+        "mrr3": 0.7917,
+        "complete3": 10,
+        "macroRecall6": 0.8333,
+        "misses": [
+          {
+            "id": "offboarding",
+            "missing": [
+              9
+            ]
+          },
+          {
+            "id": "crossLingual",
+            "missing": [
+              17
+            ]
+          }
+        ]
+      },
+      "dense": {
+        "found": 15,
+        "relevant": 15,
+        "microRecall3": 1,
+        "mrr3": 0.9583,
+        "complete3": 12,
+        "macroRecall6": 1,
+        "misses": []
+      },
+      "hybrid": {
+        "found": 14,
+        "relevant": 15,
+        "microRecall3": 0.9333,
+        "mrr3": 0.9167,
+        "complete3": 11,
+        "macroRecall6": 1,
+        "misses": [
+          {
+            "id": "crossLingual",
+            "missing": [
+              17
+            ]
+          }
+        ]
+      },
+      "rerank": {
+        "found": 15,
+        "relevant": 15,
+        "microRecall3": 1,
+        "mrr3": 1,
+        "complete3": 12,
+        "macroRecall6": 1,
+        "misses": []
+      },
+      "int8_512": {
+        "found": 15,
+        "relevant": 15,
+        "microRecall3": 1,
+        "mrr3": 1,
+        "complete3": 12,
+        "macroRecall6": 1,
+        "misses": []
+      }
+    },
+    "personalRecall": {
+      "allRequired": 4,
+      "questions": 4,
+      "degraded": 0,
+      "over4s": 0,
+      "distractorD4": 4,
+      "total": 20
+    }
+  },
+  "integrated": {
+    "byMode": {
+      "keyword": {
+        "found": 13,
+        "relevant": 15,
+        "microRecall3": 0.8667,
+        "mrr3": 0.7917,
+        "complete3": 10,
+        "macroRecall6": 0.8333,
+        "misses": [
+          {
+            "id": "offboarding",
+            "missing": [
+              9
+            ]
+          },
+          {
+            "id": "crossLingual",
+            "missing": [
+              17
+            ]
+          }
+        ]
+      },
+      "dense": {
+        "found": 15,
+        "relevant": 15,
+        "microRecall3": 1,
+        "mrr3": 0.9583,
+        "complete3": 12,
+        "macroRecall6": 1,
+        "misses": []
+      },
+      "hybrid": {
+        "found": 14,
+        "relevant": 15,
+        "microRecall3": 0.9333,
+        "mrr3": 0.9167,
+        "complete3": 11,
+        "macroRecall6": 1,
+        "misses": [
+          {
+            "id": "crossLingual",
+            "missing": [
+              17
+            ]
+          }
+        ]
+      },
+      "rerank": {
+        "found": 15,
+        "relevant": 15,
+        "microRecall3": 1,
+        "mrr3": 1,
+        "complete3": 12,
+        "macroRecall6": 1,
+        "misses": []
+      },
+      "int8_512": {
+        "found": 15,
+        "relevant": 15,
+        "microRecall3": 1,
+        "mrr3": 1,
+        "complete3": 12,
+        "macroRecall6": 1,
+        "misses": []
+      }
+    },
+    "personalRecall": {
+      "allRequired": 4,
+      "questions": 4,
+      "degraded": 0,
+      "over4s": 0,
+      "distractorD4": 4,
+      "total": 20
+    }
+  },
+  "org": {
+    "exact": 10,
+    "requests": {
+      "documents": 0,
+      "query": 10,
+      "rerank": 10,
+      "completions": 10
+    }
+  }
+}

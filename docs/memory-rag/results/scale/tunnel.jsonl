@@ -1,0 +1,16 @@
+{"at":"2026-12-14T16:49:14.715Z","route":"embeddings","status":530,"tunnel":true,"valid":false}
+{"at":"2026-12-14T16:49:14.837Z","route":"chat/completions","status":530,"tunnel":true,"valid":false}
+{"at":"2026-12-14T16:51:02.206Z","route":"embeddings","valid":false,"status":530,"tunnel":true}
+{"at":"2026-12-14T16:51:02.465Z","route":"chat/completions","valid":false,"status":530,"tunnel":true}
+{"at":"2026-12-14T16:54:15.952Z","route":"embeddings","valid":false,"status":530,"tunnel":true}
+{"at":"2026-12-14T16:54:16.238Z","route":"chat/completions","valid":false,"status":530,"tunnel":true}
+{"at":"2026-12-14T16:58:36.508Z","route":"embeddings","valid":false,"status":530,"tunnel":true}
+{"at":"2026-12-14T16:58:36.856Z","route":"chat/completions","valid":false,"status":530,"tunnel":true}
+{"at":"2026-12-14T17:05:57.723Z","route":"embeddings","valid":true,"status":200,"tunnel":false}
+{"at":"2026-12-14T17:05:59.891Z","route":"chat/completions","valid":false,"status":200,"tunnel":false}
+{"at":"2026-12-14T17:18:16.275Z","route":"embeddings","valid":false,"status":530,"tunnel":true}
+{"at":"2026-12-14T17:18:16.591Z","route":"chat/completions","valid":false,"status":530,"tunnel":true}
+{"at":"2026-12-14T17:24:54.096Z","route":"embeddings","valid":false,"status":530,"tunnel":true}
+{"at":"2026-12-14T17:24:54.489Z","route":"chat/completions","valid":false,"status":530,"tunnel":true}
+{"at":"2026-12-14T17:31:23.545Z","route":"embeddings","valid":true,"status":200,"tunnel":false}
+{"at":"2026-12-14T17:31:24.701Z","route":"chat/completions","valid":false,"status":200,"tunnel":false}

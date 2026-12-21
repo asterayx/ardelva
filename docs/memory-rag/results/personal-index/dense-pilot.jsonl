@@ -1,0 +1,16 @@
+{"phase":"setup","runtime":"v24.22.3","sqlite":"3.54.1","n":50000,"dim":1024,"seed":71933,"generation":"dense-normalized-synthetic","bytes":230973440,"ms":4477.27}
+{"phase":"cold","ms":2381.19,"cpu":2531.65,"rows":50393,"retainedMiB":28.92}
+{"phase":"hot","i":0,"scope":"all","exclude":null,"tailDominant":false,"top":256,"covered":10,"exactMs":586.9,"exactCpu":721.98,"exactRows":50000,"ms":88,"cpu":106.7,"rows":392}
+{"phase":"hot","i":1,"scope":"documents","exclude":null,"tailDominant":true,"top":234,"covered":10,"exactMs":398.52,"exactCpu":507.17,"exactRows":30000,"ms":97.52,"cpu":155.6,"rows":240}
+{"phase":"hot","i":2,"scope":"conversations","exclude":"A","tailDominant":false,"top":78,"covered":10,"exactMs":199.07,"exactCpu":251.25,"exactRows":10000,"ms":59.99,"cpu":66.31,"rows":10089}
+{"phase":"hot","i":3,"scope":"all","exclude":null,"tailDominant":true,"top":256,"covered":10,"exactMs":703.62,"exactCpu":812.1,"exactRows":50000,"ms":99.88,"cpu":145.64,"rows":392}
+{"phase":"hot","i":4,"scope":"documents","exclude":null,"tailDominant":false,"top":235,"covered":10,"exactMs":332.67,"exactCpu":410.42,"exactRows":30000,"ms":69.97,"cpu":94.03,"rows":247}
+{"phase":"hot","i":5,"scope":"conversations","exclude":null,"tailDominant":true,"top":157,"covered":10,"exactMs":228.12,"exactCpu":297.78,"exactRows":20000,"ms":47.93,"cpu":66.71,"rows":167}
+{"phase":"hot","i":6,"scope":"all","exclude":"A","tailDominant":false,"top":256,"covered":10,"exactMs":448.27,"exactCpu":566.77,"exactRows":40000,"ms":106.72,"cpu":124.45,"rows":10314}
+{"phase":"hot","i":7,"scope":"documents","exclude":null,"tailDominant":true,"top":235,"covered":10,"exactMs":343.63,"exactCpu":441.2,"exactRows":30000,"ms":70.74,"cpu":89.29,"rows":246}
+{"phase":"hot","i":8,"scope":"conversations","exclude":null,"tailDominant":false,"top":156,"covered":10,"exactMs":300.24,"exactCpu":346.75,"exactRows":20000,"ms":40.99,"cpu":76.48,"rows":175}
+{"phase":"hot","i":9,"scope":"all","exclude":null,"tailDominant":true,"top":256,"covered":10,"exactMs":602.97,"exactCpu":736.45,"exactRows":50000,"ms":93.74,"cpu":111.57,"rows":392}
+{"phase":"hot","i":10,"scope":"documents","exclude":"A","tailDominant":false,"top":234,"covered":10,"exactMs":342.75,"exactCpu":437.85,"exactRows":30000,"ms":109.81,"cpu":137.4,"rows":10250}
+{"phase":"hot","i":11,"scope":"conversations","exclude":null,"tailDominant":true,"top":157,"covered":10,"exactMs":252.43,"exactCpu":303.52,"exactRows":20000,"ms":59.7,"cpu":79.17,"rows":167}
+{"phase":"mutation","changedMs":72.32,"changedRows":395,"deletedMs":84.72,"deletedRows":393}
+{"phase":"summary","found":120,"total":120,"coverage":1,"exactRanking":true,"p50":70.74,"p95":109.81,"p99":109.81,"peakRssMiB":181.12}

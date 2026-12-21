@@ -1,30 +1,29 @@
 // 会议笔记（网页）：侧栏「日程」页签（今天、明天、之后 7 天，每个日程可以「记笔记」）、
-// 会议笔记上方的录音条（录音、转写进度、转写稿、导入转写、整理笔记）、整理笔记的预览。
+// 会议笔记上方的录音条（录音、转写进度、转写稿、导入转写、整理笔记）、整理进度。
 import { useEffect, useMemo, useRef, useState } from "react";
 import { navigate } from "wouter/use-browser-location";
-import { Check, FileAudio, FileText, FileUp, Loader2, Mic, MonitorSpeaker, NotebookPen, Plus, RotateCcw, Sparkles, Square, X } from "lucide-react";
+import { Captions, CaptionsOff, FileAudio, FileText, FileUp, Loader2, Mic, MonitorSpeaker, NotebookPen, Plus, RotateCcw, Square, WandSparkles, X } from "lucide-react";
 import { CalAPI, addDays, fmtDay, fmtTime, startOfDay, ymd, type CalCalendar, type CalEvent } from "../../lib/calendar";
 import { lang, t, tx } from "../../lib/i18n";
-import { MeetingsAPI, elapsed, meetingOfNote, useMeetings, useRecorder, type Meeting, type MeetingInput } from "../../lib/meetings";
-import { blockDiff, compactDiff, lineDiff } from "../../lib/linediff";
+import { MeetingsAPI, elapsed, meetingOfNote, useMeetings, useRecorder, type EnhancedNote, type Meeting, type MeetingInput } from "../../lib/meetings";
+import { sha256Hex } from "../../../src/notes/paths";
 import { useStore } from "../../lib/store";
 import { NotesAPI, type NoteMeta } from "../../lib/notes";
 import { setPendingCursor, useNoteSettings } from "./Templates";
-import { Markdown } from "../../markdown/Markdown";
 import { Modal, errorText } from "../common";
 import type { EditorHandle } from "./NoteEditor";
 
 /// 日程对应的会议输入（网页上的日程来自服务器同步的日历）
 export function eventMeetingInput(e: CalEvent, calendar?: CalCalendar): MeetingInput {
   return {
-    eventKey: `cal:${e.id}`, title: e.title || (lang === "en" ? "Meeting" : "会议"), start: e.allDay ? null : e.start, end: e.allDay ? null : e.end, allDay: e.allDay,
+    eventKey: `cal:${e.meetingKey??e.id}`, title: e.title || (lang === "en" ? "Meeting" : "会议"), start: e.allDay ? null : e.start, end: e.allDay ? null : e.end, allDay: e.allDay,
     calendar: calendar?.name ?? null, location: e.location || null,
     attendees: e.attendees.map((a) => a.name || a.email.split("@")[0]).filter(Boolean),
     people: e.attendees.map((a) => ({ name: a.name, email: a.email || null })),
   };
 }
 
-export const meetingForEvent = (list: Meeting[], e: CalEvent) => list.find((m) => m.eventKey === `cal:${e.id}`) ?? null;
+export const meetingForEvent = (list: Meeting[], e: CalEvent) => list.find((m) => m.eventKey === `cal:${e.meetingKey??e.id}`) ?? null;
 
 /// 打开会议笔记；新建的把光标放到最后，直接就能记
 async function goToMeeting(r: { meeting: Meeting; created: boolean }) {
@@ -139,7 +138,8 @@ export function MeetingBar({ note, editor, onError, meetingPage }: { note: NoteM
   const audioInput = useRef<HTMLInputElement>(null);
   const [enhancing, setEnhancing] = useState(false);
   const [, tick] = useState(0);
-  // 从转写稿点「整理笔记」跳过来的（?enhance=1）：会议笔记打开后直接弹出整理
+  const [poll, setPoll] = useState(0);
+  // 从转写稿点「整理笔记」跳过来的（?enhance=1）：会议笔记打开后开始整理
   useEffect(() => {
     if (!m || m.noteId !== note.id || !new URLSearchParams(location.search).has("enhance")) return;
     history.replaceState(history.state, "", location.pathname);
@@ -158,7 +158,14 @@ export function MeetingBar({ note, editor, onError, meetingPage }: { note: NoteM
     let live = true;
     MeetingsAPI.get(listed.id).then((x) => { if (live) setM(x); }).catch(() => undefined);
     return () => { live = false; };
-  }, [listed?.id, version, rec.queued]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [listed?.id, version, rec.queued, poll]); // eslint-disable-line react-hooks/exhaustive-deps
+  // 还有段在转写：隔 10 秒再取一次进度（服务器的变更通知是尽力而为的，连接断过一次就收不到了）
+  const transcribing = !!m && (m.chunks.pending > 0 || !!m.imports?.pending);
+  useEffect(() => {
+    if (!transcribing) return;
+    const t = setInterval(() => setPoll((n) => n + 1), 10_000);
+    return () => clearInterval(t);
+  }, [transcribing]);
   useEffect(() => {
     if (!rec.meetingId) return;
     const t = setInterval(() => tick((n) => n + 1), 1000);
@@ -187,13 +194,18 @@ export function MeetingBar({ note, editor, onError, meetingPage }: { note: NoteM
   /// 还不是会议：先登记（建转写稿、写进属性），再录音或导入
   const ensure = async (): Promise<Meeting> => {
     if (m) return m;
+    const handle = editor();
+    if (handle && !await handle.saveNow()) throw Error(t("未保存"));
     const r = await MeetingsAPI.open({ noteId: note.id });
     setM(r.meeting);
     return r.meeting;
   };
   const start = async (sys: boolean) => {
     setMenu(false);
-    try { await rec.start(await ensure(), sys, { captions: settings.liveCaptions }); } catch (e) { onError(errorText(e)); }
+    try {
+      const mt = await ensure();
+      await rec.start(mt, sys, { captions: mt.captions ?? settings.liveCaptions });
+    } catch (e) { onError(errorText(e)); }
   };
   const startButton = (
     <div className="rec-start">
@@ -222,6 +234,14 @@ export function MeetingBar({ note, editor, onError, meetingPage }: { note: NoteM
   }
   const isTranscript = m.transcriptId === note.id;
   const c = m.chunks;
+  // 实时字幕：这个会议单独设过就按它，没设过跟着设置（默认开）；录音中切换马上生效
+  const captionsOn = mine ? rec.captionsOn : (m.captions ?? settings.liveCaptions);
+  const toggleCaptions = () => {
+    const on = !captionsOn;
+    if (mine) rec.setCaptions(on);
+    void MeetingsAPI.setCaptions(m.id, on === settings.liveCaptions ? null : on).then(setM).catch((e) => onError(errorText(e)));
+  };
+  const retry = () => void MeetingsAPI.retry(m.id).then(() => MeetingsAPI.get(m.id)).then(setM).catch((e) => onError(errorText(e)));
   return (
     <div className={`meeting-bar ${mine ? "recording" : ""}`}>
       {mine ? (
@@ -240,7 +260,8 @@ export function MeetingBar({ note, editor, onError, meetingPage }: { note: NoteM
         {c.pending > 0 && <><Loader2 size={12} className="spin" />{t("转写中 {n} 段", { n: c.pending })} · </>}
         {rec.queued > 0 && <>{t("待上传 {n} 段", { n: rec.queued })} · </>}
         {c.done > 0 && <>{t("已转写 {time}", { time: elapsed(c.recordedMs) })}</>}
-        {c.failed > 0 && <span className="warn"> · {t("{n} 段失败", { n: c.failed })}</span>}
+        {c.failed > 0 && <span className="warn"> · {t("{n} 段失败", { n: c.failed })}
+          {!!c.retryable && <button className="link-btn" onClick={retry}>{t("重新转写")}</button>}</span>}
         {m.imports?.failed.map((f) => (
           <span key={f.name} className="warn" title={f.error}> · {t("「{name}」没能导入：{error}", { name: f.name, error: f.error })}
             <button className="icon-btn xs" aria-label={t("知道了")} title={t("知道了")} onClick={() => void MeetingsAPI.clearAudioErrors(m.id).then(() => MeetingsAPI.get(m.id)).then(setM).catch(() => undefined)}><X size={11} /></button>
@@ -253,14 +274,23 @@ export function MeetingBar({ note, editor, onError, meetingPage }: { note: NoteM
       {isTranscript
         ? m.notePath && <button className="btn ghost sm" onClick={() => navigate(`/notes/${m.noteId}`)}><NotebookPen size={13} />{t("会议笔记")}</button>
         : m.transcriptPath && <button className="btn ghost sm" onClick={() => navigate(`/notes/${m.transcriptId}`)}><FileText size={13} />{t("转写稿")}</button>}
+      <button className={`icon-btn sm${captionsOn ? " on" : ""}`} aria-pressed={captionsOn} onClick={toggleCaptions}
+        aria-label={captionsOn ? t("关闭实时字幕") : t("打开实时字幕")} title={captionsOn ? t("关闭实时字幕") : t("打开实时字幕")}>
+        {captionsOn ? <Captions size={14} /> : <CaptionsOff size={14} />}
+      </button>
       {audioButton}
       <button className="btn ghost sm" onClick={() => setImporting(true)}><FileUp size={13} />{t("导入转写")}</button>
       {/* 在转写稿上点：回到会议笔记再整理（纪要写进会议笔记，不写进转写稿） */}
-      <button className="btn ghost sm ai-btn" onClick={() => (isTranscript ? navigate(`/notes/${m.noteId}?enhance=1`) : setEnhancing(true))}
-        title={t("把你记的要点和转写稿合成纪要")}><Sparkles size={13} />{t("整理笔记")}</button>
-      {mine && rec.caption && <div className="rec-caption" aria-live="polite">{rec.caption}</div>}
+      <button className="btn ghost sm ai-btn" disabled={enhancing} onClick={() => (isTranscript ? navigate(`/notes/${m.noteId}?enhance=1`) : setEnhancing(true))}
+        title={t("把你记的要点和转写稿合成纪要")}><WandSparkles size={13} />{t("整理笔记")}</button>
+      {mine && rec.captionsOn && (rec.caption || rec.captionLive || rec.captionError) && (
+        <div className="rec-caption" aria-live="polite">
+          {rec.captionError ? <span className="warn">{t("实时字幕：{error}", { error: rec.captionError })}</span>
+            : <>{rec.caption}<span className="rec-caption-live">{rec.captionLive}</span></>}
+        </div>
+      )}
       {importing && <ImportModal meeting={m} onClose={() => setImporting(false)} />}
-      {enhancing && <EnhanceModal meeting={m} editor={editor} onClose={() => setEnhancing(false)} />}
+      {enhancing && <EnhanceProgress meeting={m} editor={editor} onClose={() => setEnhancing(false)} />}
     </div>
   );
 }
@@ -318,101 +348,123 @@ function ImportModal({ meeting, onClose }: { meeting: Meeting; onClose: () => vo
 
 // MARK: 整理笔记
 
-function EnhanceModal({ meeting, editor, onClose }: { meeting: Meeting; editor: () => EditorHandle | null; onClose: () => void }) {
-  const [phase, setPhase] = useState<{ k: "running"; chars: number } | { k: "result"; content: string } | { k: "error"; msg: string }>({ k: "running", chars: 0 });
-  const [mode, setMode] = useState<"render" | "source">(() => (localStorage.getItem("ardelva.aiEditView") === "source" ? "source" : "render"));
-  const snap = useRef<string>("");
+function EnhanceProgress({ meeting, editor, onClose }: { meeting: Meeting; editor: () => EditorHandle | null; onClose: () => void }) {
+  const [phase, setPhase] = useState<EnhancePhase | { error: string }>(() => freshPhase());
   const abort = useRef<AbortController | null>(null);
+  const [, tick] = useState(0);
+  const running = !("error" in phase);
+  useEffect(() => {
+    if (!running) return;
+    const t = setInterval(() => tick((n) => n + 1), 1000);
+    return () => clearInterval(t);
+  }, [running]);
 
   const run = async () => {
-    const v = editor()?.view;
-    if (!v) { setPhase({ k: "error", msg: t("请先打开会议笔记") }); return; }
-    snap.current = v.state.doc.toString();
+    const view = editor()?.view;
+    if (!view) { setPhase({ error: t("请先打开会议笔记") }); return; }
+    const source = view.state.doc.toString();
     abort.current?.abort();
     const ac = new AbortController();
     abort.current = ac;
-    let chars = 0;
-    setPhase({ k: "running", chars: 0 });
+    let p = freshPhase();
+    setPhase(p);
+    const update = (patch: Partial<EnhancePhase>) => { if (!ac.signal.aborted) setPhase(p = { ...p, ...patch }); };
+    let result: EnhancedNote | undefined;
+    // 还在录这个会议：先停掉，等最后几段上传、转写完再整理，纪要不会漏掉结尾
+    await settle(meeting, ac.signal, (waiting) => update({ waiting }));
+    if (ac.signal.aborted) return;
+    update({ waiting: undefined });
     try {
-      const r = await MeetingsAPI.enhance(meeting.id, snap.current, { signal: ac.signal, onDelta: (d) => { chars += d.length; setPhase({ k: "running", chars }); } });
-      if (!ac.signal.aborted) setPhase({ k: "result", content: r.content });
+      result = await MeetingsAPI.enhance(meeting.id, source, {
+        signal: ac.signal,
+        onMeta: (m) => {
+          const e = m as { step?: string; transcriptChars?: number; lines?: number; chars?: number };
+          if (e.step === "reading") update({ reading: { chars: e.transcriptChars ?? 0, lines: e.lines ?? 0 } });
+          else if (e.step === "thinking") update({ thinking: e.chars ?? 0 });
+        },
+        onDelta: d => update({ text: p.text + d }),
+      });
     } catch (e) {
-      if (ac.signal.aborted) return;
-      // 连接断了（手机锁屏、切走、网络切换）：服务器还在整理，等它做完取结果
+      // 断网或锁屏后，取回同一份结果，仍需核对原文。
       for (let i = 0; i < 200 && !ac.signal.aborted; i++) {
-        const s = await MeetingsAPI.enhanceState(meeting.id).catch(() => null);
+        const state = await MeetingsAPI.enhanceState(meeting.id).catch(() => null);
         if (ac.signal.aborted) return;
-        if (s?.status === "done" && s.result) { setPhase({ k: "result", content: s.result.content }); return; }
-        if (s?.status === "failed") { setPhase({ k: "error", msg: s.error ?? errorText(e) }); return; }
-        if (s && s.status !== "running") break;
-        await new Promise((r) => setTimeout(r, 3000));
+        if (state?.status === "done") { result = state.result; break; }
+        if (state?.status === "failed") { setPhase({ error: state.error ?? errorText(e) }); return; }
+        if (state && state.status !== "running") break;
+        await new Promise(r => setTimeout(r, 3000));
       }
-      if (!ac.signal.aborted) setPhase({ k: "error", msg: errorText(e) });
+      if (!result && !ac.signal.aborted) setPhase({ error: errorText(e) });
+    }
+    if (ac.signal.aborted || !result) return;
+    try {
+      const hash = await sha256Hex(source);
+      if (ac.signal.aborted) return;
+      const h = editor();
+      if (!h || h.view !== view || !view.dom.isConnected || view.state.doc.toString() !== source ||
+          result.noteId !== meeting.noteId || result.sourceHash !== hash || !result.content?.trim()) {
+        setPhase({ error: t("整理期间笔记又改过了，请重新生成") });
+        return;
+      }
+      if (result.content !== source) h.replaceAll(result.content, 0);
+      void MeetingsAPI.clearEnhance(meeting.id);
+      onClose();
+    } catch (e) {
+      if (!ac.signal.aborted) setPhase({ error: errorText(e) });
     }
   };
   useEffect(() => { void run(); return () => abort.current?.abort(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const accept = () => {
-    if (phase.k !== "result") return;
-    const h = editor();
-    const v = h?.view;
-    if (!h || !v) return;
-    if (v.state.doc.toString() !== snap.current) { setPhase({ k: "error", msg: t("整理期间笔记又改过了，请重新生成") }); return; }
-    h.replaceAll(phase.content, 0);
-    void MeetingsAPI.clearEnhance(meeting.id);
-    onClose();
-  };
-  const diff = useMemo(() => phase.k !== "result" ? []
-    : mode === "source" ? compactDiff(lineDiff(snap.current, phase.content)) : blockDiff(snap.current, phase.content), [phase, mode]);
-  // 放弃或取消：服务器上的结果（或者正在做的）不要了
   const close = () => { abort.current?.abort(); void MeetingsAPI.clearEnhance(meeting.id); onClose(); };
 
-  return (
-    <Modal title={t("整理笔记")} onClose={close} actions={<>
-      <button className="btn ghost" onClick={close}>{phase.k === "result" ? t("放弃") : t("取消")}</button>
-      {phase.k !== "running" && <button className="btn ghost" onClick={() => void run()}><RotateCcw size={13} />{t("重新生成")}</button>}
-      {phase.k === "result" && <button className="btn primary" onClick={accept}><Check size={14} />{t("接受")}</button>}
-    </>}>
-      <div className="enhance-modal">
-        {phase.k === "running" && (
-          <p className="muted"><Loader2 size={14} className="spin" /> {phase.chars ? t("正在结合转写稿整理你的笔记（{n} 字）", { n: phase.chars }) : t("正在结合转写稿整理你的笔记…")}</p>
-        )}
-        {phase.k === "error" && <div className="todo-err">{phase.msg}</div>}
-        {phase.k === "result" && (
-          <>
-            <div className="ai-edit-bar">
-              <span className="ai-edit-summary">{t("你写的每一条都保留了；原始记录放在最后的折叠块里。时间点可以点开转写稿对应的段落。")}</span>
-              <div className="seg">
-                <button className={mode === "render" ? "on" : ""} onClick={() => { setMode("render"); localStorage.setItem("ardelva.aiEditView", "render"); }}>{t("效果")}</button>
-                <button className={mode === "source" ? "on" : ""} onClick={() => { setMode("source"); localStorage.setItem("ardelva.aiEditView", "source"); }}>{t("源码")}</button>
-              </div>
-            </div>
-            {mode === "render" ? (
-              <div className="ai-diff ai-render enhance-diff">
-                {diff.map((d, i) => d.kind === "skip"
-                  ? <div key={i} className="ai-diff-skip">⋯ {t("{n} 段没变", { n: d.count })}</div>
-                  : <div key={i} className={`ai-block ${d.kind}`}>
-                      {d.kind !== "same" && <span className="ai-block-tag">{d.kind === "add" ? t("新") : t("删")}</span>}
-                      <Markdown text={renderable(d.text)} />
-                    </div>)}
-              </div>
-            ) : (
-              <div className="ai-diff enhance-diff">
-                {diff.map((d, i) => d.kind === "skip"
-                  ? <div key={i} className="ai-diff-skip">⋯ {t("{n} 行没变", { n: d.count })}</div>
-                  : <div key={i} className={`ai-diff-line ${d.kind}`}><span>{d.kind === "add" ? "+" : d.kind === "del" ? "−" : " "}</span>{d.text || " "}</div>)}
-              </div>
-            )}
-          </>
-        )}
-      </div>
-    </Modal>
-  );
+  return <>
+    {"error" in phase ? <>
+      <span className="warn" role="alert">{phase.error}</span>
+      <button className="btn ghost sm" onClick={() => void run()}><RotateCcw size={13} />{t("重新生成")}</button>
+    </> : <span className="muted" role="status"><Loader2 size={14} className="spin" /> {enhanceStatus(phase)} · {elapsed(Date.now() - phase.started).replace(/^0:/, "")}</span>}
+    <button className="btn ghost sm" onClick={close}>{t("取消")}</button>
+    {running && phase.text && <div className="enhance-tail" aria-hidden>{tailLines(phase.text)}</div>}
+  </>;
 }
 
-function renderable(block: string): string {
-  if (/^---\n[\s\S]*\n---$/.test(block)) return "```yaml\n" + block.slice(4, -4) + "\n```";
-  return block.replace(/!?\[\[([^\]|]+)\|([^\]]+)\]\]/g, "`$2`").replace(/!?\[\[([^\]]+)\]\]/g, "$1");
+/// 整理进度：读了多少转写稿、模型想了多少字、写了多少字（写出来的字）
+interface EnhancePhase { started: number; waiting?: Waiting; reading?: { chars: number; lines: number }; thinking: number; text: string }
+/// 整理前在等什么：停止录音、录音上传（还有几段）、转写（还有几段）
+type Waiting = { stopping: true } | { upload: number; pending: number };
+const freshPhase = (): EnhancePhase => ({ started: Date.now(), thinking: 0, text: "" });
+
+function enhanceStatus(p: EnhancePhase): string {
+  const w = p.waiting;
+  if (w) {
+    if ("stopping" in w) return t("正在停止录音…");
+    if (w.upload) return t("先等录音上传完（还有 {n} 段）…", { n: w.upload });
+    return t("先等最后 {n} 段转写完…", { n: w.pending });
+  }
+  if (p.text) return t("正在写纪要（{n} 字）", { n: p.text.length });
+  if (p.thinking) return t("模型在思考（已想 {n} 字）", { n: p.thinking });
+  if (p.reading) return p.reading.chars ? t("已读取转写稿（{n} 字），等模型回应…", { n: p.reading.chars }) : t("没有转写稿，按笔记整理，等模型回应…");
+  return t("正在结合转写稿整理你的笔记…");
+}
+
+/// 整理前：在录这个会议就先停掉；有没上传或还在转写的段就等它们（最多 3 分钟，之后用已有的转写稿整理）
+async function settle(meeting: Meeting, signal: AbortSignal, onWait: (w: Waiting) => void) {
+  const rec = useRecorder.getState();
+  const recording = rec.meetingId === meeting.id;
+  if (!recording && !rec.queued && !meeting.chunks.pending && !meeting.imports?.pending) return;
+  if (recording) { onWait({ stopping: true }); await rec.stop(); }
+  const end = Date.now() + 180_000;
+  while (!signal.aborted && Date.now() < end) {
+    const upload = useRecorder.getState().queued;
+    const m = await MeetingsAPI.get(meeting.id).catch(() => null);
+    const pending = m ? m.chunks.pending + (m.imports?.pending ?? 0) : 0;
+    if (!upload && !pending) return;
+    onWait({ upload, pending });
+    await new Promise((r) => setTimeout(r, 2000));
+  }
+}
+
+/// 正在写的最后几行（让人看到在写什么）
+function tailLines(text: string): string {
+  return text.trimEnd().split("\n").filter((l) => l.trim()).slice(-3).join("\n");
 }
 
 /// 日历事件详情里：这个日程的会议笔记 / 转写稿，或者「记笔记」
@@ -425,7 +477,7 @@ export function EventMeetingLinks({ event, calendar }: { event: CalEvent; calend
   const m = meetingForEvent(meetings, event);
   return (
     <div className="cal-meeting">
-      <NotebookPen size={14} />
+      {m && <NotebookPen size={14} />}
       {m ? (
         <>
           {m.notePath && <a href={`/notes/${m.noteId}`} onClick={(e) => { e.preventDefault(); navigate(`/notes/${m.noteId}`); }}>{t("会议笔记")}</a>}

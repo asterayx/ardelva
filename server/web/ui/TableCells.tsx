@@ -1,4 +1,4 @@
-// 表格格子的只读显示：表格页的网格和笔记里嵌入的表格（```table 块）共用
+// 表格格子的只读显示：表格页的网格和笔记里嵌入的表格（```view 块）共用
 import { Type, Hash, Calendar, CircleDot, Tags, SquareCheck, Link2, Sigma, Check, FileText, type LucideIcon } from "lucide-react";
 import { tableHost, type CellValue, type Column, type ColumnType, type LinkRef, type RowOut, type TableMeta } from "../lib/tables";
 import { formatNumber } from "../../src/tables/engine";
@@ -19,23 +19,23 @@ export function formatValue(col: Column, v: CellValue): string {
   return String(v);
 }
 
-export function CellView({ table, col, row }: { table?: TableMeta; col: Column; row: RowOut }) {
+export function CellView({ table, col, row, onOpen }: { table?: TableMeta; col: Column; row: RowOut; onOpen?: (href: string) => void }) {
   const v = row.values[col.id];
   if (row.errors?.[col.id]) return <span className="dt-err" title={t("公式出错")}>{row.errors[col.id]}</span>;
   switch (col.type) {
     case "checkbox": return <span className={`dt-box ${v === true ? "on" : ""}`}>{v === true && <Check size={12} strokeWidth={3} />}</span>;
     case "select": return v ? <span className={`dt-chip c-${choiceColor(col, String(v))}`}>{String(v)}</span> : null;
     case "multi": return <span className="dt-chips">{(Array.isArray(v) ? v : []).map((x) => <span key={x} className={`dt-chip c-${choiceColor(col, x)}`}>{x}</span>)}</span>;
-    case "relation": return <LinkChips table={table} col={col} links={row.links[col.id] ?? []} />;
+    case "relation": return <LinkChips table={table} col={col} links={row.links[col.id] ?? []} onOpen={onOpen} />;
     default: return <span className="dt-text">{formatValue(col, v ?? null)}</span>;
   }
 }
 
-export function LinkChips({ col, links }: { table?: TableMeta; col: Column; links: LinkRef[] }) {
+export function LinkChips({ col, links, onOpen = tableHost.open }: { table?: TableMeta; col: Column; links: LinkRef[]; onOpen?: (href: string) => void }) {
   const open = (l: LinkRef) => {
     if (l.missing || !col.target) return;
-    if ("note" in col.target) tableHost.open(`/notes/${l.id}`);
-    else tableHost.open(`/tables/${col.target.table}?row=${encodeURIComponent(l.id)}`);
+    if ("note" in col.target) onOpen(`/notes/${l.id}`);
+    else onOpen(`/tables/${col.target.table}?row=${encodeURIComponent(l.id)}`);
   };
   return (
     <span className="dt-chips">

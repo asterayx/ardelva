@@ -7,6 +7,7 @@ import { noteSettings } from "../src/notes/template.ts";
 import { fakeSql } from "./memory-helpers.ts";
 import { createFileTool } from "../src/tools/files.ts";
 import { Runner } from "../src/runner.ts";
+import { OpenAIClient } from "../src/llm/openai.ts";
 import { Store } from "../src/store.ts";
 import { newMessage } from "../src/types.ts";
 
@@ -57,13 +58,13 @@ test("03 同一附件并发写入后，已提交的哈希和字节一致", async
   assert.equal(new Set(revisions).size, revisions.length);
 });
 
-function agent() {
+function agent(overrides={}) {
   const store = new Store(fakeSql(), {defaultSearchMCP: false});
   store.init();
   const events = [];
   const runner = new Runner({
     store, env: {}, userId: () => "test", schedule() {}, emit(e) { events.push(e); },
-    finished() {}, pickDevice: () => null, isOnline: () => false,
+    finished() {}, pickDevice: () => null, isOnline: () => false, ...overrides,
   });
   runner.start("C", newMessage("user", {text: "test"}));
   return {runner, store, events};
@@ -86,6 +87,17 @@ test("04 工具晚于取消返回，不应恢复已经取消的运行", async ()
   await job;
   assert.equal(store.runLog(run.logId).status, "cancelled");
   assert.equal(store.run("C")?.state, undefined);
+});
+
+test("企业权限复核等待期间取消，不得开始工具副作用", async()=>{
+  let release,executed=false;
+  const {runner,store}=agent({beforeServerTool:()=>new Promise(resolve=>{release=resolve;})});
+  const run=store.run("C"), abort=new AbortController();
+  run.calls=[{id:"test",name:"write",arguments:"{}"}];store.saveRun(run);
+  runner.active.set("C",{abort,promise:Promise.resolve()});
+  const job=runner.executeCalls(run,[{where:"server",name:"write",run:async()=>{executed=true;return {text:"ok"};}}],abort.signal);
+  assert.ok(release);runner.cancel("C");release();await job;
+  assert.equal(executed,false);assert.equal(store.run("C"),null);
 });
 
 function exporter() {
@@ -178,3 +190,120 @@ for (const sandbox of [false, true]) {
     assert.equal(ctx.draft.get("sample.pdf"), "");
   });
 }
+
+test("11 张图片生成九宫格，补传正文时不重复识别", async t => {
+  const store = new Store(fakeSql(), {defaultSearchMCP: false});
+  store.init();
+  const config = store.config();
+  config.providers = [{id: "mock", format: "openai", model: "mock"}];
+  store.setConfig(config);
+  const statuses = [], batches = [], saved = [], steps = [];
+  const runner = new Runner({
+    store, env: {}, userId: () => "test", schedule() {}, finished() {}, hasClients: () => true,
+    secret: async () => "", extraTools: () => [], readBlob: async () => new Uint8Array([1]),
+    memory: {tools: () => [], recall: async () => null, coreSection: () => "", afterTurn: async () => {}},
+    emit(e) { if (e.type === "run" && e.run) statuses.push(e.run.status); },
+    async saveFile(bytes, filename) {
+      saved.push(new TextDecoder().decode(bytes));
+      return {id: "file", filename, size: bytes.length};
+    },
+  });
+  const attachments = Array.from({length: 11}, (_, i) => ({
+    id: String(i + 1), fileKey: String(i + 1), kind: "image", filename: (i + 1) + ".png", mimeType: "image/png",
+  }));
+  const html = '<!DOCTYPE html><html><style>section{width:1080px}</style>' +
+    Array.from({length: 9}, (_, i) => '<section>' + (i + 1) + '</section>').join("") + '</html>';
+  t.mock.method(OpenAIClient.prototype, "complete", async o => {
+    const files = o.messages[0].attachments;
+    if (files?.length) {
+      batches.push(files.length);
+      return {text: JSON.stringify(files.map(f => ({page: Number(f.id), text: f.filename}))), toolCalls: []};
+    }
+    steps.push(o.messages);
+    const args = {filename: "九宫格", format: "html"};
+    if (steps.length === 2) args.content = html;
+    return {text: "", toolCalls: steps.length > 2 ? [] : [
+      {id: String(steps.length), name: "create_file", arguments: JSON.stringify(args)},
+    ]};
+  });
+  runner.start("C", newMessage("user", {text: "生成九宫格", attachments}));
+  runner.beginSlice();
+  await Promise.all(runner.pump());
+  assert.deepEqual(batches, [4, 4, 3]);
+  assert.deepEqual(statuses.filter(s => s.includes("图片")), [
+    "正在识别 11 张图片…", "已识别 4/11 张图片…", "已识别 8/11 张图片…", "图片识别完成（11/11），思考中…",
+  ]);
+  assert.equal(steps.length, 3);
+  for (const step of steps) assert.match(step[0].text, /"page":1\}.*"page":11\}/);
+  assert.match(steps[1].at(-1).text, /重新调用 create_file.*content/);
+  assert.equal(steps[2].at(-1).files[0].filename, "九宫格.html");
+  assert.deepEqual(saved, [html]);
+  assert.equal(store.messages("C")[0].attachments.length, 11);
+  assert.equal(store.run("C"), null);
+});
+
+test("HTML 正文兼容分段 html 参数，空白或无关参数不能生成空文件", async () => {
+  const {ctx, part} = exporter();
+  const args = {format: "html", filename: "sample"};
+  assert.ok(createFileTool.schema.required.includes("content"));
+  await assert.rejects(createFileTool.run({...args, content: " ", slides: [{title: "x"}]}, ctx), /content/);
+  assert.equal(ctx.saved, undefined);
+  await createFileTool.run({...args, html: "<html><body>", more: true}, ctx);
+  await createFileTool.run({...args, content: "", html: "正文</body></html>"}, ctx);
+  assert.equal(ctx.saved, "<html><body>\n正文</body></html>");
+  await part("html", "# 标题\n\n<script>alert(1)</script>");
+  assert.match(ctx.saved, /<h1>标题<\/h1>/);
+  assert.doesNotMatch(ctx.saved, /<script>/);
+});
+
+test("跨轮改稿复用已校验的图片转写，重启后只读新增附件，按对话隔离和清理", async t => {
+  const sql = fakeSql();
+  const reads = [], batches = [], answers = [], statuses = [];
+  const image = n => ({id: String(n), fileKey: String(n), kind: "image", filename: n + ".png", mimeType: "image/png"});
+  const images = Array.from({length: 11}, (_, i) => image(i + 1));
+  t.mock.method(OpenAIClient.prototype, "complete", async o => {
+    const files = o.messages[0].attachments;
+    if (files?.length) {
+      batches.push(files.map(f => f.fileKey));
+      return {text: JSON.stringify(files.map(f => ({page: Number(f.id), text: "正文" + f.id}))), toolCalls: []};
+    }
+    answers.push(o.messages);
+    return {text: "改稿" + answers.length, toolCalls: []};
+  });
+  async function turn(id, text, attachments = []) {
+    // 每轮重建 Store 和 Runner，确保不依赖进程内缓存。
+    const store = new Store(sql, {defaultSearchMCP: false});
+    store.init();
+    store.setConfig({...store.config(), providers: [{id: "mock", format: "openai", model: "mock"}]});
+    const runner = new Runner({
+      store, env: {}, userId: () => "test", schedule() {}, finished() {}, hasClients: () => true,
+      secret: async () => "", extraTools: () => [],
+      async readBlob(key) { reads.push(key); return new Uint8Array([1]); },
+      memory: {tools: () => [], recall: async () => null, coreSection: () => "", afterTurn: async () => {}},
+      emit(e) { if (e.type === "run" && e.run) statuses.push(e.run.status); },
+    });
+    runner.start(id, newMessage("user", {text, attachments}));
+    runner.beginSlice();
+    await Promise.all(runner.pump());
+    assert.equal(store.lastMessage(id).text, "改稿" + answers.length);
+    return store;
+  }
+  await turn("A", "写文章", images);
+  assert.deepEqual(batches.map(b => b.length), [4, 4, 3]);
+  reads.length = batches.length = statuses.length = 0;
+  await turn("A", "把标题改得更有趣");
+  assert.deepEqual(reads, []);
+  assert.deepEqual(batches, []);
+  assert.ok(!statuses.some(s => s.includes("识别")));
+  assert.match(answers[1][0].text, /正文1".*正文11"/);
+  assert.equal(answers[1][1].text, "改稿1");
+  await turn("A", "加上新图", [image(12)]);
+  assert.deepEqual(reads, ["12"]);
+  assert.deepEqual(batches, [["12"]]);
+  assert.match(answers[2].at(-1).text, /正文12"/);
+  const store = await turn("B", "另一篇文章", images);
+  assert.deepEqual(batches.slice(1).map(b => b.length), [4, 4, 3]);
+  store.deleteConversation("A");
+  assert.equal(store.imagePageCache("A").get("1"), undefined);
+  assert.equal(store.imagePageCache("B").get("1"), "正文1");
+});

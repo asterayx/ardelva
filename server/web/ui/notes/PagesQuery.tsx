@@ -17,13 +17,17 @@ const dayLabel = (d: string) => {
   return lang === "zh" ? `${t.getFullYear()}年${t.getMonth() + 1}月${t.getDate()}日 周${"日一二三四五六"[t.getDay()]}` : t.toLocaleDateString(locale, { weekday: "short", year: "numeric", month: "short", day: "numeric" });
 };
 
-export function PagesQueryView({ query, self, onOpen }: {
+type PageProps={
   query: string;
   /// 查询块所在的页面（this）
   self: { path: string; props: Record<string, PropValue> } | null;
   onOpen: (target: string) => void;
-}) {
+};
+export function PagesQueryView(props:PageProps){
   const { pages, today, exclude, loaded } = usePagesSync();
+  return <PageResults {...props} {...{pages,today,exclude,loaded}}/>;
+}
+export function PageResults({query,self,onOpen,pages,today,exclude,loaded}:PageProps & {pages:PageEntry[];today:string;exclude:string[];loaded:boolean}) {
   const q = useMemo(() => parsePageQuery(query), [query]);
   const r = useMemo(() => runPageQuery(pages, q, { self, today, exclude }), [pages, q, self, today, exclude]);
   const open = (p: PageEntry) => onOpen(p.path.replace(/\.md$/i, ""));

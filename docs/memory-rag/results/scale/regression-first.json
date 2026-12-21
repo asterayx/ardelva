@@ -1,0 +1,32 @@
+{
+  "primary": "41a0976363470b6527872a1ff446cee44e13a4fd",
+  "holdout": null,
+  "stats": {
+    "found6": 240,
+    "citations": 180,
+    "answers": 197,
+    "abstentions": 19,
+    "transfer6": 48,
+    "transfer1": 46
+  },
+  "minima": {
+    "found6": 240,
+    "citations": 180,
+    "answers": 198,
+    "abstentions": 20,
+    "transfer6": 48,
+    "transfer1": 46
+  },
+  "errors": [
+    "Q053",
+    "Q064",
+    "Q069",
+    "Q198"
+  ],
+  "failures": [
+    "answers",
+    "abstentions",
+    "unverifiedRevision"
+  ],
+  "ok": false
+}

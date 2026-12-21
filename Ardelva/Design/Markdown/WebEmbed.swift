@@ -49,6 +49,30 @@ final class EmbedSchemeHandler: NSObject, WKURLSchemeHandler {
     /// 笔记里的本机文件（路径是 /file/ 后面的部分，已解码）
     @MainActor var fileResolver: ((String) -> URL?)?
 
+    /// 编辑器和整屏网页共用：笔记库里的路径；文档那一屏用服务器上的 id（摘要、读书笔记按它存），也换成本机路径
+    @MainActor static func resolver(_ notes: NotesStore) -> (String) -> URL? {
+        { [weak notes] p in
+            guard let notes else { return nil }
+            if let path = notes.path(forServerId: p) { return notes.url(path) }
+            guard let p = NotePaths.normalize(p) else { return nil }
+            return notes.url(p)
+        }
+    }
+
+    /// Range: bytes=a-b（文档预览分段读大文件，pdf.js 要求回 206）
+    static func byteRange(_ header: String?, size: Int) -> Range<Int>? {
+        guard let header, header.hasPrefix("bytes="), !header.contains(","), size > 0 else { return nil }
+        let parts = header.dropFirst("bytes=".count).split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
+        guard parts.count == 2 else { return nil }
+        if parts[0].isEmpty {
+            guard let n = Int(parts[1]), n > 0 else { return nil }
+            return max(0, size - n)..<size
+        }
+        guard let a = Int(parts[0]), a < size else { return nil }
+        let b = parts[1].isEmpty ? size - 1 : min(Int(parts[1]) ?? -1, size - 1)
+        return b >= a ? a..<(b + 1) : nil
+    }
+
     /// 内置页面（阅读、编辑器）：只运行 App 自带的脚本，模型输出、笔记内容里混进来的脚本一律不执行（页面能调原生桥）
     private static let pageCSP = "script-src 'self' ardelva-embed: 'unsafe-eval' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'none'"
     /// 笔记里的附件原文件（SVG、HTML 等）：和内置页面同源，直接打开时不许运行脚本
@@ -84,6 +108,15 @@ final class EmbedSchemeHandler: NSObject, WKURLSchemeHandler {
             return
         }
         headers["Content-Type"] = Self.mime(file.pathExtension)
+        if path == "/api/notes/raw", let range = Self.byteRange(task.request.value(forHTTPHeaderField: "Range"), size: data.count) {
+            headers["Accept-Ranges"] = "bytes"
+            headers["Content-Range"] = "bytes \(range.lowerBound)-\(range.upperBound - 1)/\(data.count)"
+            headers["Content-Length"] = String(range.count)
+            task.didReceive(HTTPURLResponse(url: url, statusCode: 206, httpVersion: "HTTP/1.1", headerFields: headers)!)
+            task.didReceive(data.subdata(in: range))
+            task.didFinish()
+            return
+        }
         headers["Content-Length"] = String(data.count)
         task.didReceive(HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: headers)!)
         task.didReceive(data)
@@ -110,6 +143,8 @@ final class EmbedSchemeHandler: NSObject, WKURLSchemeHandler {
         case "woff2": return "font/woff2"
         case "wasm": return "application/wasm"
         case "pdf": return "application/pdf"
+        case "pptx": return "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+        case "ppt": return "application/vnd.ms-powerpoint"
         default: return "application/octet-stream"
         }
     }
@@ -194,6 +229,19 @@ final class EmbedPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         if type == "ready" {
             ready = true
             for s in sticky { webView.evaluateJavaScript(s.js, completionHandler: nil) }
+        }
+        if type == "library" {
+            guard message.frameInfo.isMainFrame, message.frameInfo.request.url?.scheme == WebEmbed.scheme,
+                  let id = body["id"] as? Int else { return }
+            Task { @MainActor [weak self] in
+                do {
+                    let result = try await DeviceLibrary.bridge(body)
+                    self?.call("apiReply", id, 200, result)
+                } catch {
+                    self?.call("apiReply", id, 409, #"{"error":"本地表格不可用或已在其他窗口更新，请重新打开"}"#)
+                }
+            }
+            return
         }
         onMessage?(type, body)
     }
@@ -373,6 +421,8 @@ struct WebMarkdownView: UIViewRepresentable {
         var lookKey = ""
         var onHeight: ((CGFloat) -> Void)?
         var lastWidth: CGFloat = 0
+        /// 网页里能横着滚的几块（宽表格），网页报上来的；手指在这些地方横向拖动时转给网页
+        var wide: [CGRect] = []
 
         private var activeObserver: NSObjectProtocol?
 
@@ -420,7 +470,7 @@ struct WebMarkdownView: UIViewRepresentable {
         }
     }
 
-    @MainActor final class Coordinator: NSObject {
+    @MainActor final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         var parent: WebMarkdownView
         weak var host: Host?
         private var tablesObserver: NSObjectProtocol?
@@ -445,9 +495,41 @@ struct WebMarkdownView: UIViewRepresentable {
             host.page.evaluate("tap", Double(p.x), Double(p.y)) { _ in }
         }
 
+        /// 宽表格横着滚：网页收不到触摸，手指的横向移动一段一段转给网页，松手时把速度也给它
+        @objc func panned(_ g: UIPanGestureRecognizer) {
+            guard let host else { return }
+            let p = g.location(in: host)
+            switch g.state {
+            case .changed:
+                let dx = g.translation(in: host).x
+                g.setTranslation(.zero, in: host)
+                if dx != 0 { host.page.evaluate("pan", Double(p.x), Double(p.y), Double(dx)) { _ in } }
+            case .ended:
+                host.page.evaluate("fling", Double(p.x), Double(p.y), Double(g.velocity(in: host).x)) { _ in }
+            default: break
+            }
+        }
+
+        /// 只接管宽表格上的横向拖动；上下滑、别处的滑动都留给外面的列表
+        func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+            guard let pan = g as? UIPanGestureRecognizer, let host else { return true }
+            let v = pan.velocity(in: host), p = pan.location(in: host)
+            return abs(v.x) > abs(v.y) && host.wide.contains { $0.contains(p) }
+        }
+
+        /// 外面列表的滚动等这个手势先判断完（不是横向就立刻让出去），否则两边抢
+        func gestureRecognizer(_ g: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+            g is UIPanGestureRecognizer && other is UIPanGestureRecognizer && other.view is UIScrollView
+        }
+
         func handle(_ type: String, _ body: [String: Any]) {
             guard let host else { return }
             switch type {
+            case "wide":
+                let rects = body["rects"] as? [[NSNumber]] ?? []
+                host.wide = rects.filter { $0.count == 4 }.map {
+                    CGRect(x: $0[0].doubleValue, y: $0[1].doubleValue, width: $0[2].doubleValue, height: $0[3].doubleValue)
+                }
             case "height":
                 guard let n = body["height"] as? NSNumber else { return }
                 let h = CGFloat(truncating: n)
@@ -460,7 +542,7 @@ struct WebMarkdownView: UIViewRepresentable {
             case "copy":
                 UIPasteboard.general.string = body["text"] as? String
             case "api":
-                // 回复里的 ```chart 块取数：表格的请求带上登录信息转给服务器，别的不支持
+                // 回复里的 ```view 块取数：表格的请求带上登录信息转给服务器，别的不支持
                 guard let id = body["id"] as? Int else { return }
                 let path = body["path"] as? String ?? "", page = host.page
                 guard TablesBridge.handles(path) else {
@@ -503,6 +585,10 @@ struct WebMarkdownView: UIViewRepresentable {
             let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tapped(_:)))
             tap.cancelsTouchesInView = false
             host.addGestureRecognizer(tap)
+            let pan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.panned(_:)))
+            pan.delegate = context.coordinator
+            pan.maximumNumberOfTouches = 1
+            host.addGestureRecognizer(pan)
         }
         host.setContentHuggingPriority(.defaultLow, for: .vertical)
         host.setContentCompressionResistancePriority(.defaultLow, for: .vertical)

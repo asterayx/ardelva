@@ -7,11 +7,12 @@ import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirro
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { languages } from "@codemirror/language-data";
 import { syntaxHighlighting, HighlightStyle, indentUnit, syntaxTree } from "@codemirror/language";
+import { copySelection, pasteDocument } from "./documentCopy";
 import { htmlToMarkdown } from "./pasteHtml";
 import { autocompletion, closeBrackets, type CompletionContext, type CompletionResult } from "@codemirror/autocomplete";
 import { search, searchKeymap } from "@codemirror/search";
 import { tags as t } from "@lezer/highlight";
-import { takePendingCursor, takePendingLine, takePendingSub } from "./Templates";
+import { takeDiscardIfEmpty, takePendingCursor, takePendingLine, takePendingSub } from "./Templates";
 import { splitFrontmatterBlock } from "../../../src/notes/properties";
 import { livePreview, refreshPreview } from "./livePreview";
 import { headingSpec, linkSpec, toggleMarkSpec } from "./format";
@@ -100,6 +101,7 @@ function scrollToPos(view: EditorView, pos: number) {
 }
 
 export interface EditorHandle {
+  copySource?: {id:string; base?:string};
   view: EditorView | null;
   /// 滚动到某个位置并闪一下
   jumpTo(pos: number): void;
@@ -113,7 +115,7 @@ export interface EditorHandle {
   /// 光标所在（选中的）行设成 level 级标题，0 = 正文；已经是这一级时变回正文
   heading(level: number): void;
   /// 上传文件，插到光标处（上传期间显示占位）
-  upload(files: File[]): void;
+  upload(files: File[], append?: boolean): void;
   /// 选中的每一行变成 kind 列表（全部已经是时变回普通文字），有序列表重新编号
   list(kind: ListKind): void;
   /// 在光标处（单独成段）插入一张空表格，直接编辑第一格
@@ -123,7 +125,7 @@ export interface EditorHandle {
   /// 整篇换成 text，光标放到 cursor（插入模板用；可以撤销）
   replaceAll(text: string, cursor: number): void;
   /// 外面（App 的同步）把内容从 base 改成了 next：把这处修改套到编辑器当前内容上，还没存的输入保留
-  rebase(base: string, next: string, cursor?: number): void;
+  rebase(base: string, next: string, cursor?: number, revision?: number): void;
   /// 给光标所在行的待办设到期日（不是待办先变成待办），在 anchor 旁边弹出日期选择器
   setDue(anchor: HTMLElement): void;
   /// 马上保存没保存的修改；编辑器内容和服务器一致时返回 true（导出 PDF 前用）
@@ -133,8 +135,26 @@ export interface EditorHandle {
 /// 服务器那边来的修改（保存时合并、别处改了这篇）
 const fromServer = Annotation.define<boolean>();
 
-export function NoteEditor({ note, nativeCopy, onOpen, onState, handle, onUpload, onOutline, jump, onTag, onAI, readOnly, selectionToolbar, onTemplate }: {
+export type NoteSource = Pick<typeof NotesAPI, "read"|"save"> & {
+  key:string;
+  copyBase?:string;
+  table:import("./ViewSource").EmbedSource;
+  list():NoteMeta[];
+  image(file:NoteMeta):Promise<string|null>;
+  changed?(content:string):void;
+  mentions?(): { label: string; apply: string; detail: string }[];
+  transient?:boolean;
+  blocked?():boolean;
+  allowChange?(before:string,after:string):boolean;
+};
+
+/// 每篇笔记当前打开着几个编辑器（新建的空灵感离开时才删）
+const openEditors = new Map<string, number>();
+
+export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpen, onState, handle, onUpload, onOutline, jump, onTag, onAI, readOnly, selectionToolbar, onTemplate }: {
+  source?: NoteSource;
   nativeCopy?: (text: string) => void;
+  nativeDocumentCopy?: (text:string)=>void;
   /// 只读（App 的阅读模式）：照常排版、能点链接，不能编辑
   readOnly?: boolean;
   /// 选中文字后浮出格式条（网页用；App 里有系统的选择菜单和键盘工具栏）
@@ -159,12 +179,17 @@ export function NoteEditor({ note, nativeCopy, onOpen, onState, handle, onUpload
   const viewRef = useRef<EditorView | null>(null);
   const rev = useRef(0);          // 编辑器内容基于的版本
   const saved = useRef("");       // 最后一次和服务器一致的内容
-  const draft = draftSlot<NoteDraft>("note", note.id);
+  const current=useRef(source);
+  current.current=source;
+  const data=()=>current.current ?? NotesAPI;
+  const draft = draftSlot<NoteDraft>(source?.key??"note", note.id,source?.transient);
+  const pathOf=()=>source ? note.path : useNotes.getState().notes[note.id]?.path ?? note.path;
   const checkpoint = useRef<number | null>(null);
   const remember = (content: string) => {
     if (checkpoint.current) clearTimeout(checkpoint.current);
     checkpoint.current = null;
-    const snapshot = content === saved.current && !saving.current ? undefined : { content, baseRev: rev.current };
+    if(source && readOnlyRef.current) return;
+    const snapshot = content === saved.current && !saving.current ? undefined : { content, baseRev: rev.current, ...(current.current?.blocked?.() ? {manual:true} : {}) };
     draft.write(snapshot);
     return snapshot;
   };
@@ -178,7 +203,8 @@ export function NoteEditor({ note, nativeCopy, onOpen, onState, handle, onUpload
   const readOnlyRef = useRef(readOnly);
   readOnlyRef.current = readOnly;
   const editableExt = (ro?: boolean) => [EditorView.editable.of(!ro), EditorState.readOnly.of(!!ro)];
-  const live = useNotes((s) => s.notes[note.id]);
+  const personal = useNotes((s) => source ? undefined : s.notes[note.id]);
+  const live=source ? note : personal;
   // 页面修改建议：就地显示在要改的地方（Suggestions.ts）
   const suggestVersion = useSuggestions((s) => s.versions[note.id] ?? 0);
   const suggestCount = useSuggestions((s) => s.counts[note.id] ?? 0);
@@ -217,19 +243,19 @@ export function NoteEditor({ note, nativeCopy, onOpen, onState, handle, onUpload
 
   const save = async (opts?: { keepalive?: boolean }): Promise<void> => {
     const view = viewRef.current;
-    if (!view || !draft.currentAccount()) return;
+    if (!view || !draft.currentAccount() || (source && (readOnlyRef.current || current.current?.blocked?.()))) return;
     if (retry.current) { clearTimeout(retry.current); retry.current = null; }
     if (saving.current) { await saving.current; return save(opts); }
     const content = view.state.doc.toString();
     const sent = remember(content);
     if (!sent) { cb.current.onState("saved"); return; }
-    const path = useNotes.getState().notes[note.id]?.path ?? note.path;
+    const path = pathOf();
     cb.current.onState("saving");
     sinceSave.current = ChangeSet.empty(content.length);
     saving.current = (async () => {
       try {
-        const r = await NotesAPI.save({ id: note.id, path, baseRev: rev.current, content }, opts);
-        rev.current = r.note.rev;
+        const r = await data().save({ id: note.id, path, baseRev: rev.current, content }, opts);
+        rev.current = Math.max(rev.current,r.note.rev);
         if (draft.read() === sent) draft.write(undefined);
         // 保存期间编辑器被关掉了（切换了笔记）：服务器的合并结果套到关掉时的最终内容上，不再碰已销毁的编辑器
         const apply = (server: string) => {
@@ -275,15 +301,17 @@ export function NoteEditor({ note, nativeCopy, onOpen, onState, handle, onUpload
   useEffect(() => {
     let disposed = false;
     setLoadError(null);
-    NotesAPI.read(note.id).then(({ note: n, content }) => {
+    openEditors.set(note.id, (openEditors.get(note.id) ?? 0) + 1);
+    data().read(note.id).then(({ note: n, content }) => {
       if (disposed || !host.current) return;
       saved.current = content ?? "";
-      const prior = draft.read();
+      const prior = source && readOnlyRef.current ? undefined : draft.read();
       const restored = prior && prior.content !== saved.current ? prior : undefined;
       rev.current = restored?.baseRev ?? n.rev;
       const initial = restored?.content ?? saved.current;
       if (prior && !restored) draft.write(undefined);
-      const notes = () => Object.values(useNotes.getState().notes);
+      const copySource = source ? source.copyBase ? {id:note.id,base:source.copyBase} : undefined : {id:note.id};
+      const notes = () => current.current?.list() ?? Object.values(useNotes.getState().notes);
       const mdPaths = () => notes().filter((x) => x.kind === "md").map((x) => x.path);
       const fileByTarget = (target: string) => {
         const all = notes().filter((x) => x.kind === "file");
@@ -336,7 +364,7 @@ export function NoteEditor({ note, nativeCopy, onOpen, onState, handle, onUpload
         if (n.id === note.id) return { note: null, content: view.state.doc.toString() };
         const c = contentCache.get(n.id);
         if (c && c.rev === n.rev) return { note: n, content: c.content };
-        const r = await NotesAPI.read(n.id);
+        const r = await data().read(n.id);
         contentCache.set(n.id, { rev: r.note.rev, content: r.content ?? "" });
         return { note: r.note, content: r.content ?? "" };
       };
@@ -349,14 +377,16 @@ export function NoteEditor({ note, nativeCopy, onOpen, onState, handle, onUpload
         const at = m.from + m.text.indexOf("@");
         const today = useTodos.getState().loaded ? useTodos.getState().today : localToday();
         const list = todoSuggestions(ctx.state.sliceDoc(at + 1, ctx.pos), today, lang);
-        if (!list.length) return null;
+        const query = ctx.state.sliceDoc(at + 1, ctx.pos).toLowerCase();
+        const members = (current.current?.mentions?.() ?? []).filter(p => (p.label + " " + p.detail).toLowerCase().includes(query));
+        if (!list.length && !members.length) return null;
         return {
           from: at, filter: false,
-          options: list.map((x, i) => {
+          options: [...members.map(p => ({ ...p, type: "variable", boost: 1 })), ...list.map((x, i) => {
             // 日期的说明按界面语言显示（插入的内容不变）
             const dm = /^(\S+) (\d{4}-\d{2}-\d{2})$/.exec(x.insert);
             return { label: "@" + x.label, detail: dm ? `${dm[1]} ${shortDateLabel(dm[2], today)}` : x.detail, apply: x.insert, boost: -i, type: "keyword" };
-          }),
+          })],
         };
       };
       const completeSub = async (ctx: CompletionContext): Promise<CompletionResult | null> => {
@@ -382,7 +412,7 @@ export function NoteEditor({ note, nativeCopy, onOpen, onState, handle, onUpload
             })),
           };
         }
-        const blocks = st.blocks.filter((b) => b.text.trim() && (b.text.toLowerCase().includes(q) || b.id?.toLowerCase().includes(q))).slice(0, 80);
+        const blocks = st.blocks.filter((b) => (!source || !src.note || b.id) && b.text.trim() && (b.text.toLowerCase().includes(q) || b.id?.toLowerCase().includes(q))).slice(0, 80);
         return {
           from, filter: false,
           options: blocks.map((b) => ({
@@ -405,10 +435,10 @@ export function NoteEditor({ note, nativeCopy, onOpen, onState, handle, onUpload
               v.dispatch({ changes: { from: f, to, insert: ins }, selection: sel });
               // 别的笔记：读最新内容加 ID 后保存（服务器会和别处的修改合并）
               const tn = src.note;
-              void NotesAPI.read(tn.id).then(async (r) => {
+              void data().read(tn.id).then(async (r) => {
                 const res = ensureBlockId(r.content ?? "", b.startLine, id);
                 if (!res || res.text === r.content) return;
-                await NotesAPI.save({ id: tn.id, path: r.note.path, baseRev: r.note.rev, content: res.text });
+                await data().save({ id: tn.id, path: r.note.path, baseRev: r.note.rev, content: res.text });
                 contentCache.delete(tn.id);
               }).catch((e) => cb.current.onState("error", tr("给「{name}」加段落 ID 失败：{error}", { name: baseName(tn.path), error: errorText(e) })));
             },
@@ -418,6 +448,11 @@ export function NoteEditor({ note, nativeCopy, onOpen, onState, handle, onUpload
       const extensions: Extension[] = [
         editable.current.of(editableExt(readOnlyRef.current)),
         flashField,
+        EditorState.changeFilter.of(tr=>{
+          if(!source || !tr.docChanged || tr.annotation(fromServer)) return true;
+          if(tr.startState.readOnly) return false;
+          return current.current?.allowChange?.(tr.startState.doc.toString(),tr.newDoc.toString()) ?? true;
+        }),
         suggestionsExtension({
           accept: (id) => suggestActions.current.accept(id),
           reject: (id) => suggestActions.current.reject(id),
@@ -447,10 +482,15 @@ export function NoteEditor({ note, nativeCopy, onOpen, onState, handle, onUpload
           reveal: () => prefs.reveal,
           openLink: (target) => cb.current.onOpen(target),
           exists: (target) => !!resolveLink(target, mdPaths(), note.path) || !!fileByTarget(target),
-          host: () => useNotes.getState().notes[note.id] ?? note,
+          host: () => source ? note : useNotes.getState().notes[note.id] ?? note,
+          library:source ? {
+            table:{index:()=>current.current!.table.index(),subscribe:fn=>current.current!.table.subscribe(fn),load:(spec,offset)=>current.current!.table.load(spec,offset),open:id=>current.current!.table.open(id)},
+            list:()=>current.current!.list(),
+            read:id=>current.current!.read(id),
+          } : undefined,
           imageURL: (target) => {
             const f = fileByTarget(target.replace(/^\.\//, ""));
-            return f ? cachedRaw(f) : null;
+            return f ? source ? current.current!.image(f) : cachedRaw(f) : null;
           },
         }),
         Prec.high(keymap.of([
@@ -481,7 +521,8 @@ export function NoteEditor({ note, nativeCopy, onOpen, onState, handle, onUpload
         keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab]),
         EditorView.updateListener.of((u) => {
           if (u.docChanged || u.selectionSet) pushOutline(u.view);
-          if (!u.docChanged) return;
+          if (!u.docChanged || u.transactions.every(tr=>tr.annotation(fromServer))) return;
+          current.current?.changed?.(u.state.doc.toString());
           if (sinceSave.current) sinceSave.current = sinceSave.current.compose(u.changes);
           if (!checkpoint.current) checkpoint.current = window.setTimeout(() => remember(u.view.state.doc.toString()), 200);
           cb.current.onState("dirty");
@@ -498,12 +539,8 @@ export function NoteEditor({ note, nativeCopy, onOpen, onState, handle, onUpload
             cb.current.onTag(t);
             return true;
           },
-          paste: (e, view) => pasteFiles([...(e.clipboardData?.files ?? [])], view) || pasteHtml(e.clipboardData, view, e),
-          drop: (e, view) => {
-            const pos = view.posAtCoords({ x: e.clientX, y: e.clientY });
-            if (pos !== null) view.dispatch({ selection: { anchor: pos } });
-            return pasteFiles([...(e.dataTransfer?.files ?? [])], view);
-          },
+          copy: (e,view) => !!copySource && copySelection(e,view,copySource,nativeDocumentCopy),
+          paste: (e, view) => (!!copySource && pasteDocument(e,view,copySource,cb.current.onUpload,msg=>cb.current.onState("error",msg),!!nativeDocumentCopy)) || pasteFiles([...(e.clipboardData?.files ?? [])], view) || pasteHtml(e.clipboardData, view, e),
         }),
         EditorView.contentAttributes.of({ spellcheck: "false", autocapitalize: "sentences" }),
       ];
@@ -519,7 +556,7 @@ export function NoteEditor({ note, nativeCopy, onOpen, onState, handle, onUpload
         return true;
       };
       if (jumpRef.current) { const sub = jumpRef.current.sub; requestAnimationFrame(() => jumpToSub(sub)); }
-      const ps = takePendingSub(note.id);
+      const ps = source ? undefined : takePendingSub(note.id);
       if (ps) requestAnimationFrame(() => jumpToSub(ps));
       const replaceAll = (text: string, cursor: number) => {
         const old = view.state.doc.toString();
@@ -532,7 +569,7 @@ export function NoteEditor({ note, nativeCopy, onOpen, onState, handle, onUpload
         view.focus();
       };
       handle?.({
-        view,
+        view, copySource,
         saveNow: async () => {
           if (timer.current) { clearTimeout(timer.current); timer.current = null; }
           await save();
@@ -553,7 +590,7 @@ export function NoteEditor({ note, nativeCopy, onOpen, onState, handle, onUpload
         insertTable: () => insertTable(view),
         insertCode: () => insertCode(view),
         heading: (level) => { view.dispatch(headingSpec(view.state, level)); view.focus(); },
-        upload: (files) => { pasteFiles(files, view); },
+        upload: (files, append) => { pasteFiles(files, view, append); },
         linePrefix: (prefix) => {
           // 「## 」这样的标题：换级别而不是叠加（App 的键盘工具栏也走这里）
           const hm = /^(#{1,6}) $/.exec(prefix);
@@ -575,7 +612,8 @@ export function NoteEditor({ note, nativeCopy, onOpen, onState, handle, onUpload
           }
           const cur = parseTaskLine(l.text)?.due ?? null;
           const lineNo = l.number;
-          pickDate(anchor, cur ?? (useTodos.getState().loaded ? useTodos.getState().today : localToday()), (v) => {
+          // 还没有日期就让选择器空着（它自己会停在今天）：预先填上今天的话，点「今天」值没变、不触发 change，等于没选（#171）
+          pickDate(anchor, cur, (v) => {
             const ln = view.state.doc.line(Math.min(lineNo, view.state.doc.lines));
             if (!parseTaskLine(ln.text)) return;
             view.dispatch({ changes: { from: ln.from, to: ln.to, insert: setTaskDate(ln.text, "due", v) }, userEvent: "input.task" });
@@ -583,7 +621,8 @@ export function NoteEditor({ note, nativeCopy, onOpen, onState, handle, onUpload
           });
         },
         replaceAll,
-        rebase: (base, next, cursor) => {
+        rebase: (base, next, cursor, revision) => {
+          if (revision!==undefined) rev.current=revision;
           const doc = view.state.doc.toString();
           const local = serverChange(base, doc, null);
           // 编辑器里没有还没存的输入：和整篇替换一样，光标放到改动处
@@ -592,15 +631,15 @@ export function NoteEditor({ note, nativeCopy, onOpen, onState, handle, onUpload
           if (change) view.dispatch({ changes: change });
         },
       });
-      const pl = takePendingLine(note.id);
+      const pl = source ? undefined : takePendingLine(note.id);
       if (pl !== undefined && pl < view.state.doc.lines) {
         const l = view.state.doc.line(pl + 1);
         requestAnimationFrame(() => { scrollToPos(view, l.from); view.dispatch({ selection: { anchor: l.to } }); });
       }
-      const pc = takePendingCursor(note.id);
+      const pc = source ? undefined : takePendingCursor(note.id);
       if (pc !== undefined) { view.dispatch({ selection: { anchor: Math.min(Math.max(pc, bodyStart(view.state.doc.toString())), view.state.doc.length) }, scrollIntoView: true }); view.focus(); }
       // 新建的空笔记直接进入编辑
-      if (!saved.current || saved.current.length < 40) view.focus();
+      if (!source && (!saved.current || saved.current.length < 40)) view.focus();
       cb.current.onState(restored ? "dirty" : "saved");
       if (restored) timer.current = window.setTimeout(() => void save(), 800);
     }).catch((e) => setLoadError(errorText(e)));
@@ -624,6 +663,7 @@ export function NoteEditor({ note, nativeCopy, onOpen, onState, handle, onUpload
     const offPrefs = onPrefsChange(() => viewRef.current?.dispatch({ effects: refreshPreview.of(null) }));
     return () => {
       disposed = true;
+      openEditors.set(note.id, (openEditors.get(note.id) ?? 1) - 1);
       window.removeEventListener("online", online);
       offPrefs();
       window.removeEventListener("beforeunload", flush);
@@ -637,19 +677,27 @@ export function NoteEditor({ note, nativeCopy, onOpen, onState, handle, onUpload
       // 切换笔记时把没保存的修改发出去：等正在进行的保存结束（它返回的合并结果会套到 detached 上），用它返回的版本号
       detached.current = v.state.doc.toString();
       const leaving = remember(detached.current);
+      const discard = takeDiscardIfEmpty(note.id, pathOf()) && !current.current;
       v.destroy();
       void (async () => {
         if (saving.current) await saving.current.catch(() => undefined);
         const content = detached.current;
         detached.current = null;
-        if (content === null || !leaving || !draft.currentAccount()) return;
+        // 换了排版、编辑器重建时同一篇马上又打开了：不算离开
+        if (discard) await new Promise(r => setTimeout(r, 0));
+        if (discard && content !== null && content.trim() === "" && !openEditors.get(note.id)) {
+          draft.write(undefined);
+          try { await NotesAPI.remove({ id: note.id }, rev.current || undefined); } catch { /* 删不掉就留着这篇空笔记 */ }
+          return;
+        }
+        if (content === null || !leaving || !draft.currentAccount() || current.current?.blocked?.()) return;
         if (draft.enabled && draft.read() !== leaving) return;
         const snapshot = remember(content);
         if (!snapshot) return;
-        const path = useNotes.getState().notes[note.id]?.path ?? note.path;
+        const path = pathOf();
         const body = { id: note.id, path, baseRev: rev.current, content };
         try {
-          await NotesAPI.save(body);
+          await data().save(body);
           if (draft.read() === snapshot) draft.write(undefined);
         } catch { /* 草稿仍在，重新打开时从原 baseRev 合并 */ }
       })();
@@ -663,6 +711,7 @@ export function NoteEditor({ note, nativeCopy, onOpen, onState, handle, onUpload
 
   // 页面修改建议：打开时、服务器说这一页的建议变了时（新增、处理了、页面内容变了）重新拉
   useEffect(() => {
+    if (source) return;
     if (suggestVersion === 0 && suggestCount === 0 && useSuggestions.getState().loaded) return;
     void loadSuggestions();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -681,9 +730,9 @@ export function NoteEditor({ note, nativeCopy, onOpen, onState, handle, onUpload
   // 别处修改了这篇：没有未保存的修改就重新载入
   useEffect(() => {
     const view = viewRef.current;
-    if (!view || !live || live.rev <= rev.current || saving.current) return;
+    if (source?.transient || !view || !live || live.rev <= rev.current || saving.current) return;
     if (view.state.doc.toString() !== saved.current) return; // 有未保存的修改：下次保存时合并
-    NotesAPI.read(note.id).then(({ note: n, content }) => {
+    data().read(note.id).then(({ note: n, content }) => {
       if (viewRef.current !== view || n.rev <= rev.current || view.state.doc.toString() !== saved.current) return;
       rev.current = n.rev;
       saved.current = content ?? "";
@@ -693,6 +742,7 @@ export function NoteEditor({ note, nativeCopy, onOpen, onState, handle, onUpload
 
   /// 粘贴网页内容（对话里选中复制的回答等）：HTML 转成 Markdown，列表、粗体、标题、链接不丢；在代码里照常粘纯文字
   function pasteHtml(data: DataTransfer | null, view: EditorView, e: ClipboardEvent): boolean {
+    if(view.state.readOnly)return false;
     const html = data?.getData("text/html");
     if (!html) return false;
     const pos = view.state.selection.main.from;
@@ -708,14 +758,34 @@ export function NoteEditor({ note, nativeCopy, onOpen, onState, handle, onUpload
   }
 
   /// 粘贴、拖进来、「/」菜单选的文件：上传期间显示占位，传完插入 ![[文件名]]（uploads.ts）
-  function pasteFiles(files: File[], view: EditorView): boolean {
+  function pasteFiles(files: File[], view: EditorView, append = false): boolean {
     if (!files.length) return false;
-    uploadFiles(view, files, (f) => cb.current.onUpload(f), (msg) => cb.current.onState("error", msg));
+    if(view.state.readOnly)return false;
+    uploadFiles(view, files, (f) => cb.current.onUpload(f), (msg) => cb.current.onState("error", msg), append);
     return true;
   }
 
   if (loadError) return <div className="empty">{loadError}</div>;
-  return <div className="note-editor" ref={host} />;
+  // Capture external files across the whole editor, including preview widgets
+  // and empty margins. Leave text drags to CodeMirror's native move handler.
+  return <div className="note-editor" ref={host}
+    onDragOverCapture={e=>{
+      if (!e.dataTransfer.types.includes("Files")) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = readOnly ? "none" : "copy";
+    }}
+    onDropCapture={e=>{
+      const files = Array.from(e.dataTransfer.files);
+      if (!files.length) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const view = viewRef.current;
+      if (!view || view.state.readOnly) return;
+      const pos = view.posAtCoords({x:e.clientX,y:e.clientY},false);
+      view.dispatch({selection:{anchor:pos}});
+      pasteFiles(files,view);
+    }}
+  />;
 }
 
 /// 服务器返回的内容和提交的不一样：把「提交的 → 服务器的」这处差异，映射到保存期间用户又做的修改之后

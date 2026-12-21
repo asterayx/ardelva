@@ -1,6 +1,6 @@
-// 内置技能：随应用发布、在「知识库 → 技能」里一键添加的技能。文件在这个文件夹里（pptx/、docx/、xlsx/、pdf/、brand/、doc-coauthoring/、internal-comms/、skill-creator/），
+// 内置技能：随应用发布、在「知识库 → 技能」里一键添加的技能。文件在这个文件夹里（pptx/、docx/、xlsx/、pdf/、brand/、doc-coauthoring/、internal-comms/、skill-creator/、prospecting/、newsletter/），
 // 构建时由 bundle.mjs 打包进 files.gen.ts。添加 = 把文件复制进用户的技能文件夹（和导入一样，之后用户可以自己改）；
-// 有的技能还要一篇知识库页面（品牌规范：文字规范和模板文件；颜色、字体、Logo 在设置里），没有时建一篇模板，已有的不覆盖。
+// 有的技能还要一篇知识库页面（品牌规范：颜色、字体、Logo、文字规范和模板文件；填好后在设置里导入），没有时建一篇模板，已有的不覆盖。
 import { BUILTIN_FILES } from "./files.gen";
 
 export type BuiltinLang = "zh" | "en";
@@ -63,8 +63,8 @@ export const BUILTIN_SKILLS: BuiltinSkill[] = [
     folder: { zh: "品牌", en: "brand" },
     title: { zh: "品牌规范", en: "Brand guidelines" },
     description: {
-      zh: "对外的 PPT、Word 文档、Excel 表格、PDF 和图表按公司的颜色、字体、Logo 和模板来做。品牌色、字体和 Logo 在「设置 → 品牌」里填（笔记导出 PDF 也用它们）；文字上的规范（Logo 使用规则、文风）和 PPT / Word / Excel 模板文件放在知识库的「品牌规范」页面（没有的话添加时建一篇模板）。",
-      en: "Makes outward-facing decks, Word documents, spreadsheets, PDFs and charts follow your company's colors, fonts, logo and templates. Brand colors, fonts and logos are set in Settings → Brand (notes exported to PDF use them too); written rules (logo usage, tone of voice) and PowerPoint / Word / Excel template files live on the \"Brand Guidelines\" page in your notes (created from a template when you add the skill).",
+      zh: "对外的 PPT、Word 文档、Excel 表格、PDF 和图表按公司的颜色、字体、Logo 和模板来做。品牌色、字体、Logo、使用规则、文风和 PPT / Word / Excel 模板文件写在知识库的「品牌规范」页面（没有的话添加时建一篇模板）；填好后在「设置 → 品牌」点「从品牌规范页导入」，导出 PDF 和这个技能用的颜色、字体、Logo 以设置里保存的为准。",
+      en: "Makes outward-facing decks, Word documents, spreadsheets, PDFs and charts follow your company's colors, fonts, logo and templates. Brand colors, fonts, logos, usage rules, tone of voice and PowerPoint / Word / Excel template files are written on the \"Brand Guidelines\" page in your notes (created from a template when you add the skill); once it is filled in, click \"Import from the Brand Guidelines page\" in Settings → Brand — Export PDF and this skill use the colors, fonts and logos saved in settings.",
     },
     sources: (lang) => ["brand/common/", `brand/${lang}/`],
     starter: {
@@ -101,6 +101,20 @@ export const BUILTIN_SKILLS: BuiltinSkill[] = [
       en: "Have the assistant create new skills and improve existing ones: it asks what the skill should do and when to use it, writes the SKILL.md into your Skills folder (skills with scripts are packaged as a zip to import), suggests test requests, refines the skill from how they go, and checks the description is clear enough for the assistant to pick it up. Adapted from Anthropic's skill-creator skill (Apache 2.0).",
     },
     sources: (lang) => ["skill-creator/common/", `skill-creator/${lang}/`],
+  },
+  {
+    id: "prospecting",
+    folder: { zh: "客户开发", en: "prospecting" },
+    title: { zh: "客户开发", en: "Prospecting" },
+    description: { zh: "发现目标客户、核实工作邮箱，结合产品笔记按表格行撰写开发信。", en: "Find prospects, check work emails and draft tailored outreach from table rows and product notes." },
+    sources: lang => [`prospecting/${lang}/`],
+  },
+  {
+    id: "newsletter",
+    folder: { zh: "新闻邮件", en: "newsletter" },
+    title: { zh: "新闻邮件", en: "Newsletter" },
+    description: { zh: "根据知识库起草 Newsletter，准备订阅分群、校样和投递复盘。", en: "Draft newsletters from notes, prepare subscriber segments, review proofs and measure results." },
+    sources: lang => [`newsletter/${lang}/`],
   },
 ];
 

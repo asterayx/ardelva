@@ -1,0 +1,130 @@
+name: demo
+on:
+  push:
+    branches: [demo]
+  workflow_dispatch:
+    inputs:
+      force_full:
+        description: "强制完整验证，不复用检查结果"
+        type: boolean
+        default: false
+      publish:
+        description: "验证后发布 Demo（取消可只运行检查）"
+        type: boolean
+        default: true
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  plan:
+    if: github.ref == 'refs/heads/demo' && !github.event.deleted
+    runs-on: ubuntu-latest
+    outputs:
+      mode: ${{ steps.scope.outputs.mode }}
+      publish: ${{ steps.scope.outputs.publish }}
+      reused: ${{ steps.scope.outputs.reused }}
+      tree: ${{ steps.scope.outputs.tree }}
+      revision: ${{ steps.scope.outputs.revision }}
+      matrix: ${{ steps.scope.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - id: scope
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE_FULL: ${{ inputs.force_full || false }}
+          PUBLISH: ${{ github.event_name == 'workflow_dispatch' && inputs.publish || false }}
+          CHECK_ONLY: ${{ github.event_name == 'workflow_dispatch' && !inputs.publish }}
+        run: node server/scripts/ci-scope.mjs --demo
+      - name: Test verification policy
+        run: node --test server/test/ci-scope.test.mjs
+
+  checks:
+    needs: plan
+    if: needs.plan.outputs.mode != 'none' && needs.plan.outputs.reused != 'true'
+    concurrency:
+      group: ardelva-demo-verify-${{ github.event_name }}-${{ matrix.group }}
+      cancel-in-progress: true
+    strategy:
+      fail-fast: false
+      matrix:
+        group: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    uses: ./.github/workflows/server-group.yml
+    with:
+      group: ${{ matrix.group }}
+      revision: ${{ needs.plan.outputs.revision }}
+
+  # Publish reusable evidence only after every selected matrix cell passed.
+  verify:
+    needs: [plan, checks]
+    if: always() && !cancelled() && needs.plan.outputs.mode != 'none' && needs.plan.outputs.reused != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - name: Confirm successful verification
+        env:
+          SCOPE: ${{ needs.plan.result }}
+          CHECKS: ${{ needs.checks.result }}
+          TREE: ${{ needs.plan.outputs.tree }}
+        run: |
+          [[ "$SCOPE" == success && "$CHECKS" == success ]]
+          printf '%s\n' "$TREE" > verified-tree.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-tree-${{ needs.plan.outputs.tree }}-${{ needs.plan.outputs.mode }}
+          path: verified-tree.txt
+          retention-days: 7
+          overwrite: true
+
+  publish-demo:
+    needs: [plan, verify]
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/demo' && github.event_name != 'schedule' &&
+      needs.plan.outputs.revision == github.sha && needs.plan.result == 'success' && needs.plan.outputs.publish == 'true' &&
+      (needs.verify.result == 'success' || needs.plan.outputs.reused == 'true')
+    concurrency:
+      group: ardelva-demo
+      cancel-in-progress: false
+    environment:
+      name: demo
+      url: https://demo.ardelva.com
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: server
+    env:
+      WRANGLER_SEND_METRICS: "false"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build && node demo/build.mjs
+      - run: node_modules/.bin/wrangler deploy --config dist/demo/wrangler.json --dry-run
+      - name: Verify current demo head
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/release-head.sh demo
+      - name: Publish isolated demo only
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: bash demo/publish.sh
+      - name: Check live Demo version, SSO and anonymous access
+        run: node demo/smoke.mjs

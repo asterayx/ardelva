@@ -51,11 +51,15 @@ export function parseEntries(md: string): TranscriptEntry[] {
   return out;
 }
 
+/// 冒号跟着说的话走：有中日韩文字用全角「：」，英文等用「: 」（解析时两种都认）
+const colonFor = (s: string) => (/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(s) ? "：" : ": ");
+
 /// 一行转写稿；id 为空时不带块 ID
 export function formatLine(l: TranscriptLine, id: string | null): string {
   const text = l.text.replace(/\s*\n\s*/g, " ").trim();
-  if (l.ms == null) return l.speaker ? `**${l.speaker}**：${text}` : text;
-  return `**[${clock(l.ms)}]${l.speaker ? ` ${l.speaker}` : ""}**：${text}${id ? ` ^${id}` : ""}`;
+  const colon = colonFor((l.speaker ?? "") + text);
+  if (l.ms == null) return l.speaker ? `**${l.speaker}**${colon}${text}` : text;
+  return `**[${clock(l.ms)}]${l.speaker ? ` ${l.speaker}` : ""}**${colon}${text}${id ? ` ^${id}` : ""}`;
 }
 
 /// 把几行按时间插进转写稿：放在时间不晚于它的最后一行后面（录音分段可能乱序到达；用户改过的地方不动）。
@@ -84,6 +88,20 @@ export function insertLines(md: string, add: TranscriptLine[]): string {
     else lines.push("", text);
   }
   return lines.join("\n").replace(/\n{3,}/g, "\n\n") + "\n";
+}
+
+/// 转写失败时写进转写稿的那行（「（这一段没能转写：…）」）
+const FAILED_TEXT = /^[（(](这一段没能转写|This segment couldn't be transcribed)/;
+export const failedLineText = (lang: "zh" | "en", error: string) =>
+  lang === "en" ? `(This segment couldn't be transcribed: ${error.slice(0, 120)})` : `（这一段没能转写：${error.slice(0, 120)}）`;
+
+/// 重新转写前去掉这几段（按开始时间，秒）之前写下的「没能转写」那行，转写好了换成真正的文字
+export function dropFailedLines(md: string, ms: number[]): string {
+  const secs = new Set(ms.map((x) => Math.floor(x / 1000)));
+  const drop = new Set(parseEntries(md).filter((e) => secs.has(e.ms / 1000) && FAILED_TEXT.test(e.text.trim())).map((e) => e.line));
+  if (!drop.size) return md;
+  const lines = md.split("\n");
+  return lines.filter((_, i) => !drop.has(i)).join("\n").replace(/\n{3,}/g, "\n\n");
 }
 
 // MARK: 导入
@@ -195,11 +213,29 @@ export function originalCallout(notes: string, lang: "zh" | "en" = "zh"): string
   return [lang === "en" ? ORIGINAL_CALLOUT_EN : ORIGINAL_CALLOUT, ...lines].join("\n");
 }
 
+const EN_CITE = "- When citing the transcript, put the time at the end of the sentence in square brackets, as in the transcript, e.g. [03:12]. At most one or two times per point.";
+const ZH_CITE = "- 引用转写稿时在句末标出时间，格式是方括号里的时间，和转写稿一样，例如 [03:12]。每个要点最多标一两个时间。";
+const EN_NO_CITE = "- Don't put transcript times (like [03:12]) in the minutes.";
+const ZH_NO_CITE = "- 纪要里不要标转写稿的时间（例如 [03:12]）。";
+
+/// 去掉纪要里的转写稿时间：[03:12]、[03:12][05:40]、[03:12, 05:40] 和链接成的 [[转写稿#^id|03:12]]，连同前面的空格。
+/// 代码块里的不动。
+export function stripCitations(md: string): string {
+  const time = String.raw`(?:\d{1,2}:)?\d{1,2}:\d{2}`;
+  const one = String.raw`(?:\[\[[^\]|\n]*#\^[\w-]+\|${time}\]\]|(?<![\[\w])\[${time}(?:\s*[,，、]\s*${time})*\](?![(\]]))`;
+  const run = new RegExp(String.raw`[ \t]*(?:${one})(?:[ \t]*(?:${one}))*`, "g");
+  let fence = false;
+  return md.split("\n").map((line) => {
+    if (/^\s*(```|~~~)/.test(line)) { fence = !fence; return line; }
+    return fence ? line : line.replace(run, "");
+  }).join("\n");
+}
+
 /// 正文里的 [03:12] / [1:03:12] / [00:03:12] 换成指向转写稿那一段的链接（取不晚于这个时间的最后一段）
 export function linkCitations(body: string, target: string, entries: TranscriptEntry[]): string {
   const timed = entries.filter((e) => e.id).sort((a, b) => a.ms - b.ms);
   if (!timed.length) return body;
-  return body.replace(/(?<![\[\w])\[(?:(\d{1,2}):)?(\d{1,2}):(\d{2})\](?![(\[\]])/g, (all, h, m, s) => {
+  return body.replace(/(?<![\[\w])\[(?:(\d{1,2}):)?(\d{1,2}):(\d{2})\](?![(\]])/g, (all, h, m, s) => {
     const ms = toMs(h, m, s);
     let hit = timed[0];
     for (const e of timed) { if (e.ms <= ms) hit = e; else break; }
@@ -227,6 +263,8 @@ export interface MeetingInfo {
   calendar: string | null;
   location: string | null;
   attendees: string[];
+  /// 这个会议录音时显示不显示实时字幕；没有时跟着设置
+  captions?: boolean;
 }
 
 /// lang：写进笔记用的语言（英文账号：type: Meeting、tags: [meeting]）
@@ -261,7 +299,9 @@ export function transcriptNoteContent(i: MeetingInfo, meetingLink: string, lang:
     `> 会议笔记：[[${meetingLink}]]。录音时每 30 秒转写一段；「我」是麦克风，「对方」是共享的会议声音。\n`;
 }
 
-export function enhancePrompt(lang: "zh" | "en" = "zh"): string {
+export function enhancePrompt(lang: "zh" | "en" = "zh", citations = true): string {
+  // 设置里关了「标出转写稿时间」：不让模型标时间（写了也会被 stripCitations 去掉）
+  if (!citations) return enhancePrompt(lang).replace(lang === "en" ? EN_CITE : ZH_CITE, lang === "en" ? EN_NO_CITE : ZH_NO_CITE);
   if (lang === "en") return `You are a meeting-minutes assistant. During the meeting the user jotted down some notes, and there is also a transcript of the meeting. Turn the user's notes into complete meeting minutes.
 
 Principles:
@@ -292,21 +332,8 @@ Output only the minutes: no frontmatter, no top-level heading (# Title), no open
 只输出纪要正文：不要 frontmatter，不要一级标题（# 标题），不要「以下是纪要」之类的开场白和结尾说明。`;
 }
 
-export interface SpeechFixRef { wrong: string; right: string; confirmed?: boolean }
-
-/// 转写出来的文字按确认过的识别纠错替换：长的错误写法先换（免得短的先换掉一部分）；
-/// 错误写法是英文字母、数字时只换整个词（「AI」不换掉「MAIL」里的 AI），中文按原样匹配
-export function applySpeechFixes(text: string, fixes: SpeechFixRef[]): string {
-  let out = text;
-  for (const f of [...fixes].filter((x) => x.wrong && x.right && x.wrong !== x.right).sort((a, b) => b.wrong.length - a.wrong.length)) {
-    if (!out.includes(f.wrong)) continue;
-    const esc = f.wrong.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    out = /^[\x20-\x7e]+$/.test(f.wrong)
-      ? out.replace(new RegExp(`(?<![A-Za-z0-9])${esc}(?![A-Za-z0-9])`, "g"), () => f.right)
-      : out.split(f.wrong).join(f.right);
-  }
-  return out;
-}
+export { applySpeechFixes, type SpeechFixRef } from "./speechFixes";
+import type { SpeechFixRef } from "./speechFixes";
 
 /// 整理纪要时交给模型的识别纠错（确认过的和待确认的都给，让它把谐音、近似的错误也按正确写法写）
 function fixesBlock(fixes: SpeechFixRef[], lang: "zh" | "en"): string {

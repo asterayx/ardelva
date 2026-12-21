@@ -1,7 +1,8 @@
+import { sha256Hex } from "../../src/notes/paths";
 // 网页端的笔记库：清单按 seq 增量同步（收到 notes_changed 就拉一次），内容按需读取。
 import { t } from "./i18n";
 import { create } from "zustand";
-import { api, auth, APIError, upload } from "./api";
+import { api, auth, API, libraryFetch, APIError, upload } from "./api";
 import type { NoteMeta, SaveResult, TrashEntry } from "../../src/notes/types";
 
 export type { NoteMeta, SaveResult, TrashEntry };
@@ -79,12 +80,19 @@ const TAB_CLIENT = Math.random().toString(36).slice(2, 10);
 
 /// 手帐里能交给助理当素材的一条：首页说的那句话（id 是那条用户消息）、所在对话、已经写成的页面（→ [[页面]]）
 export interface JotChat { id: string; convId: string; title: string; time: string | null; text: string; links: string[] }
-export interface ImportResult { notes: string[]; files: string[]; root: string; skipped: { name: string; reason: string }[] }
+export type { ImportResult } from "../../src/notes/importer";
+import type { ImportResult } from "../../src/notes/importer";
+
+async function assistantNotePath(convId: string, callId: string, name: string, args: string) {
+  const receipt = await sha256Hex(JSON.stringify([convId, callId, name, JSON.parse(args)]));
+  if (!auth.localLibrary || auth.changed()) throw new Error(t("登录身份已更新"));
+  return "/notes/_assistant?receipt=" + receipt;
+}
 
 export const NotesAPI = {
   /// 导入文档（.md、.docx、.zip）到文件夹
-  importFile: (file: File, folder: string, onProgress?: (loaded: number, total: number) => void) =>
-    upload<ImportResult>(`/notes/import?${q({ name: file.name, folder })}`, file, onProgress),
+  importFile: (file: File, folder: string, onProgress?: (loaded: number, total: number) => void, direct = false) =>
+    upload<ImportResult>(`/notes/import?${q({ name: file.name, folder, direct: direct ? "1" : "0" })}`, file, onProgress),
   read: (id: string) => api<{ note: NoteMeta; content: string | null }>("GET", `/notes/file?${q({ id })}`),
   /// keepalive：页面关掉时也把请求发完（浏览器限制请求体 64 KB，超过时不带这个标记）
   save: async (body: { id?: string; path: string; baseRev: number; content: string }, opts?: { keepalive?: boolean }) => {
@@ -92,6 +100,25 @@ export const NotesAPI = {
     const r = await api<SaveResult>("PUT", "/notes/file", { ...body, client: TAB_CLIENT }, keepalive ? { keepalive } : undefined);
     useNotes.getState().apply([r.note, ...(r.conflict ? [r.conflict] : [])]);
     return r;
+  },
+  isLocalFolderTool: (name:string) => auth.localLibrary && /^folder_note_(list|read|create|append|edit|move|delete)$/.test(name),
+  runFolderTool: async (convId:string,callId:string,name:string,args:string) => {
+    const {conversation,run}=await API.conversation(convId);
+    if(!auth.localLibrary || auth.changed() || run?.localLibraryId!==auth.localLibraryId || conversation.subject?.kind!=="folder") throw new Error("工作知识库已变化，请重新选择");
+    const receipt=await sha256Hex(JSON.stringify([convId,callId,name,JSON.parse(args)]));
+    const result=await api<{text:string}>("POST","/notes/_folder?id="+encodeURIComponent(conversation.subject.id),{name:name.replace(/^folder_/,""),args:JSON.parse(args),receipt});
+    await useNotes.getState().refresh();
+    return result.text;
+  },
+  isLocalNoteWrite: (name: string) => auth.localLibrary && (name === "note_create" || name === "note_append"),
+  // 只允许写当前浏览器的个人库。API 返回前 IndexedDB 事务已经提交。
+  assistantNote: async (convId: string, callId: string, name: string, args: string) =>
+    api<{ note: NoteMeta | null; deleted?: boolean }>("GET", await assistantNotePath(convId, callId, name, args)),
+  saveAssistantNote: async (convId: string, callId: string, name: string, args: string, restore = false) => {
+    const path = await assistantNotePath(convId, callId, name, args);
+    const { note } = await api<{ note: NoteMeta }>("POST", path, { name, args: JSON.parse(args), restore });
+    useNotes.getState().apply([note]);
+    return note;
   },
   /// 今天的手帐：有就返回，没有就按日记模板新建
   today: async () => {
@@ -117,7 +144,7 @@ export const NotesAPI = {
   trashFile: (id: string) => api<{ path: string; content: string }>("GET", `/notes/trash/file?${q({ id })}`),
   restore: async (ids: string[]) => {
     const r = await api<{ restored: NoteMeta[] }>("POST", "/notes/trash/restore", { ids });
-    useNotes.getState().apply(r.restored);
+    if (!auth.syncedLibrary) useNotes.getState().apply(r.restored);
     return r.restored;
   },
   purge: (ids: string[]) => api<{ purged: number }>("POST", "/notes/trash/purge", { ids }),
@@ -133,7 +160,7 @@ export const NotesAPI = {
     useNotes.getState().apply([r.note]);
     return r.note;
   },
-  move: async (ref: { id?: string; from?: string }, to: string) => {
+  move: async (ref: { id?: string; from?: string; baseRev?: number }, to: string) => {
     const r = await api<{ moved: NoteMeta[]; relinked: NoteMeta[] }>("POST", "/notes/move", { ...ref, to });
     useNotes.getState().apply([...r.moved, ...r.relinked]);
     return r;
@@ -143,15 +170,15 @@ export const NotesAPI = {
     useNotes.getState().apply([r.note]);
     return r.note;
   },
-  /// 第一次用时放进默认模板（服务器只放一次）
-  seedTemplates: () => api<{ seeded: string[] }>("POST", "/notes/seed-templates"),
+  /// 第一次用时放进默认模板（服务器只放一次）；restore：用户点了「补回默认模板」，删掉的也重新放一份
+  seedTemplates: (prefs?: {notesTemplateFolder:string;language?:string;notesDailyTemplate:string}, restore = false) => api<{ seeded: string[] }>("POST", `/notes/seed-templates${restore ? "?restore=1" : ""}`,prefs),
   backlinks: (path: string) => api<{ note: NoteMeta; lines: string[] }[]>("GET", `/notes/backlinks?${q({ path })}`),
   search: (text: string) => api<{ note: NoteMeta; snippet: string }[]>("GET", `/notes/search?${q({ q: text })}`),
   revisions: (id: string) => api<{ rev: number; mtime: number; device: string | null; size: number }[]>("GET", `/notes/revisions?${q({ id })}`),
   revision: (id: string, rev: number) => api<{ rev: number; content: string }>("GET", `/notes/revisions?${q({ id, rev })}`),
   fromChat: async (body: { convId: string; messageIds?: string[]; appendTo?: string; folder?: string; title?: string }) => {
     const r = await api<SaveResult>("POST", "/notes/from-chat", body);
-    useNotes.getState().apply([r.note]);
+    if (!auth.syncedLibrary) useNotes.getState().apply([r.note]);
     return r;
   },
   /// 存一个附件（服务器起不重复的名字，同样内容不重复存），返回文件名
@@ -171,7 +198,7 @@ export const NotesAPI = {
   rawURL: async (id: string): Promise<string> => {
     const h = new Headers();
     auth.headers(h);
-    const res = await fetch(`/api/notes/raw?${q({ id })}`, { headers: h });
+    const res = await libraryFetch(`/notes/raw?${q({ id })}`, { headers: h });
     if (!res.ok) throw new APIError(t("读取失败（{status}）", { status: res.status }), res.status);
     return URL.createObjectURL(await res.blob());
   },
@@ -185,7 +212,7 @@ export function cachedText(n: NoteMeta): Promise<string> {
   if (!p) {
     const h = new Headers();
     auth.headers(h);
-    p = fetch(`/api/notes/raw?${q({ id: n.id })}`, { headers: h }).then((r) => {
+    p = libraryFetch(`/notes/raw?${q({ id: n.id })}`, { headers: h }).then((r) => {
       if (!r.ok) throw new APIError(t("读取失败（{status}）", { status: r.status }), r.status);
       return r.text();
     });
@@ -197,24 +224,26 @@ export function cachedText(n: NoteMeta): Promise<string> {
 
 // MARK: 路径工具（和服务器 src/notes/paths.ts 同一套规则）
 
-export { normalizePath, baseName, parentDir, isMarkdown, resolveLink, parseLinks, safeFileName, linkKey } from "../../src/notes/paths";
+export { normalizePath, baseName, parentDir, isMarkdown, resolveLink, parseLinks, safeFileName, linkKey, MAX_ATTACHMENT_BYTES, MAX_IMPORT_BYTES, MAX_NOTE_BYTES, importSizeLimit, markdownTooLarge } from "../../src/notes/paths";
 
-const blobCache = new Map<string, Promise<string>>();
-const BLOB_CACHE_MAX = 150;
-/// 同一个附件版本只下载一次；最多留 BLOB_CACHE_MAX 个，最久没用的释放掉（已经显示出来的图片不受影响）
+const blobCache = new Map<string, {url:Promise<string>;size:number}>();
+const mobileReader = () => matchMedia("(max-width: 780px), (pointer: coarse)").matches;
 export function cachedRaw(n: NoteMeta): Promise<string> {
-  const k = `${n.id}:${n.rev}`;
-  let p = blobCache.get(k);
-  if (p) { blobCache.delete(k); blobCache.set(k, p); return p; }
-  p = NotesAPI.rawURL(n.id);
-  blobCache.set(k, p);
-  p.catch(() => blobCache.delete(k));
-  while (blobCache.size > BLOB_CACHE_MAX) {
-    const [old, url] = blobCache.entries().next().value as [string, Promise<string>];
-    blobCache.delete(old);
-    void url.then((u) => setTimeout(() => URL.revokeObjectURL(u), 60_000), () => undefined);
+  const k = JSON.stringify([auth.userId,n.id,n.hash || n.rev]);
+  const entry = blobCache.get(k);
+  if (entry) { blobCache.delete(k); blobCache.set(k,entry); return entry.url; }
+  const url = NotesAPI.rawURL(n.id);
+  const budget = (mobileReader() ? 64 : 256)*1024*1024;
+  blobCache.set(k,{url,size:n.size});
+  url.catch(()=>{ if(blobCache.get(k)?.url===url)blobCache.delete(k); });
+  let bytes=Array.from(blobCache.values()).reduce((sum,e)=>sum+e.size,0);
+  for(const [key,old] of blobCache) {
+    if(bytes<=budget && blobCache.size<=150) break;
+    blobCache.delete(key);
+    bytes-=old.size;
+    void old.url.then(u=>setTimeout(()=>URL.revokeObjectURL(u),60000),()=>undefined);
   }
-  return p;
+  return url;
 }
 
 /// 能直接在新标签页里显示、自己不会运行脚本的类型；其他的（SVG、HTML、XML 等）按下载处理，
@@ -225,7 +254,7 @@ const PASSIVE = /^(image\/(png|jpe?g|gif|webp|avif|bmp)|application\/pdf|audio\/
 export async function openAttachment(n: NoteMeta): Promise<void> {
   const h = new Headers();
   auth.headers(h);
-  const res = await fetch(`/api/notes/raw?${q({ id: n.id })}`, { headers: h });
+  const res = await libraryFetch(`/notes/raw?${q({ id: n.id })}`, { headers: h });
   if (!res.ok) throw new APIError(t("读取失败（{status}）", { status: res.status }), res.status);
   const blob = await res.blob();
   const url = URL.createObjectURL(PASSIVE.test(blob.type) ? blob : new Blob([blob], { type: "application/octet-stream" }));

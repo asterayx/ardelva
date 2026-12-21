@@ -12,13 +12,19 @@ extension LocalNotesAPI {
     @MainActor static func attach(_ notes: NotesStore) {
         vault = Vault(
             list: { [weak notes] in
-                MainActor.assumeIsolated { (notes?.items ?? []).map { File(path: $0.path, isDir: $0.isDir, size: $0.size, modified: $0.modified) } }
+                MainActor.assumeIsolated { (notes?.items ?? []).map { File(path: $0.path, isDir: $0.isDir, size: $0.size, modified: $0.modified, created: $0.created) } }
             },
             read: { [weak notes] path in
                 MainActor.assumeIsolated { notes.flatMap { $0.exists(path) ? $0.read(path) : nil } }
             },
             write: { [weak notes] path, content in
                 try MainActor.assumeIsolated { try notes?.writeFromPage(path, content) }
+            },
+            remove: { [weak notes] path in
+                try MainActor.assumeIsolated {
+                    guard let notes else { throw CocoaError(.fileNoSuchFile) }
+                    try notes.delete(path)
+                }
             })
     }
 
@@ -35,18 +41,34 @@ extension LocalNotesAPI {
 
     /// 回答离线可用的网页页面的一个 /api 请求：
     /// - 本机能答的（笔记、待办、页面）用设备上的笔记库答，不联网
-    /// - 往今天手帐里写的（快速添加待办等）连得上服务器时由服务器写，写完同步下来；连不上就在本机写
+    /// - 往今天手帐里写的（快速添加待办等）先选定一个写入端；请求发出后即使超时也不在另一端重写
     /// - 其余的（日程、助理）是服务器上才有的，转给服务器
     @MainActor static func answer(method: String, path: String, body: String?, base64: String?, contentType: String?,
                                   settings: AppSettings, notes: NotesStore) async -> CloudBridge.Reply {
         guard handles(method: method, path: path) else {
             return await CloudBridge.send(method: method, path: path, body: body, base64: base64, contentType: contentType)
         }
-        if prefersServer(method: method, path: path), CloudBridge.api != nil {
-            let r = await CloudBridge.send(method: method, path: path, body: body, base64: nil)
-            // 502：没连上（断网、超时）。别的都是服务器的回答（包括「内容是空的」这类错误），原样给网页
-            if r.status != 502 {
+        if prefersServer(method: method, path: path), let api = CloudBridge.api {
+            // 只在发出写请求前选择目的地。离线时无法确认策略，用设备上的笔记库。
+            let remote: Bool
+            do {
+                let local = try await DeviceLibrary.scope(api)
+                let replica = try await DeviceLibrary.replica(api)
+                remote = local == nil && replica == nil
+            }
+            catch is URLError { remote = false }
+            catch {
+                return CloudBridge.Reply(status: (error as? CloudError)?.statusCode ?? 503,
+                                         body: CloudBridge.error(error.localizedDescription))
+            }
+            guard let current = CloudBridge.api, current.base == api.base, current.token == api.token else {
+                return CloudBridge.Reply(status: 401, body: CloudBridge.error(String(localized: "登录身份已更新")))
+            }
+            if remote {
+                let r = await CloudBridge.send(method: method, path: path, body: body, base64: nil)
+                // 502 也可能是服务器已提交但回包丢失。交给同步核对，保留错误让界面知道结果未确认。
                 if r.status < 300 { await notes.sync() }
+                else if r.status == 502 { notes.scheduleSync() }
                 return r
             }
         }

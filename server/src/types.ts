@@ -9,6 +9,12 @@ export interface Env {
   MAX_AUDIO_IMPORT_MB?: string;
   /// 可选（旧版 / 管理用）：JSON {"令牌": "用户ID"}，用 wrangler secret put AUTH_TOKENS 设置
   AUTH_TOKENS?: string;
+  /** SHA-256 base64url verifiers for independently generated 256-bit access tokens. */
+  AUTH_TOKEN_DIGESTS?: string;
+  /// 未登录也能调的接口每个来源每分钟的次数（默认 60，0 不限）
+  PUBLIC_RATE_PER_MIN?: string;
+  /// 单个请求体的上限，MiB（默认 110）
+  MAX_REQUEST_MB?: string;
   /// OIDC 登录（Logto 等）：签发者，例如 https://auth.example.com/oidc
   OIDC_ISSUER?: string;
   OIDC_CLIENT_ID?: string;
@@ -35,6 +41,7 @@ export interface Env {
   ALLOW_PRIVATE_HOSTS?: string;
   /// 可选：新账号默认的模型服务地址（OpenAI 兼容，含 /v1）和模型名。不设置时新账号不带模型服务商
   DEFAULT_LLM_BASE_URL?: string;
+  ORG_INTERNAL_AI_URLS?: string;
   DEFAULT_LLM_MODEL?: string;
   /// 可选：登录会话多少天没用过就失效，默认 90；0 表示不过期
   SESSION_IDLE_DAYS?: string;
@@ -49,7 +56,22 @@ export interface Env {
   DEFAULT_ORG?: string;
   /// 可选：默认组织的所有者（用户 ID）；不设置时第一个加入的人是所有者
   DEFAULT_ORG_OWNER?: string;
+  /// "1"：把 DEFAULT_ORG_OWNER 指定的账号恢复为默认组织的所有者，即使组织已有其他所有者（取回被占的组织）
+  DEFAULT_ORG_OWNER_RECOVER?: string;
   /// 可选：谁能建新组织：anyone / allowlist / off。白名单按服务端 userId 精确匹配
+  ORG_SINGLE?: string;
+  ORG_VECTOR_LIMIT?: string;
+  /// 团队文档的历史版本保留天数（默认 180；0 永久保留）。最近 100 版和第一版总是保留
+  ORG_VERSION_KEEP_DAYS?: string;
+  MRAG_SHARD_MODE?: "shadow" | "exact";
+  SHARDS?: DurableObjectNamespace<import("./rag/retrievalShard").RetrievalShard>;
+  MRAG_COMPARE?: string;
+  MRAG_QWEN_INDEX?: string;
+  PERSONAL_STORAGE?: "local" | "server" | "sync";
+  DEMO_SSO?: string;
+  DEMO_PERSONAL_SYNC_DOMAINS?: string;
+  DEMO_REVISION?: string;
+  DEMO_PROBE?: string;
   ORG_CREATE?: string;
   ORG_CREATORS?: string;
   ORG_SERVICE_MODE?: string;

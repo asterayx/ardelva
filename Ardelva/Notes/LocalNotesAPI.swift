@@ -10,6 +10,7 @@ enum LocalNotesAPI {
         var isDir: Bool
         var size: Int
         var modified: Date
+        var created: Date? = nil
     }
 
     /// 笔记库：路径相对笔记库、用 / 分隔
@@ -18,6 +19,7 @@ enum LocalNotesAPI {
         /// 不存在时返回 nil
         var read: (String) -> String?
         var write: (String, String) throws -> Void
+        var remove: ((String) throws -> Void)? = nil
 
         /// 直接用一个文件夹（测试、没有 NotesStore 的地方）
         static func folder(_ root: URL) -> Vault {
@@ -43,16 +45,30 @@ enum LocalNotesAPI {
                     let u = root.appendingPathComponent(path)
                     try fm.createDirectory(at: u.deletingLastPathComponent(), withIntermediateDirectories: true)
                     try Data(content.utf8).write(to: u, options: .atomic)
+                },
+                remove: { path in
+                    let file = root.appendingPathComponent(path).standardizedFileURL
+                    guard file.path.hasPrefix(root.standardizedFileURL.path + "/") else { throw CocoaError(.fileWriteNoPermission) }
+                    try fm.removeItem(at: file)
                 })
         }
     }
 
     /// 现在用的笔记库（App 启动时设成 NotesStore 的那个文件夹，见 LocalNotesAPI+App.swift）
     nonisolated(unsafe) static var vault: Vault? {
-        didSet { install() }
+        didSet { revision = nil; invalidateVault(); install() }
+    }
+
+    // 目录切换后即使两个文件同名、同大小、同时间也不能复用上个账号的正文或待办。
+    nonisolated(unsafe) static var revision: Int?
+    nonisolated(unsafe) private static var generation = UUID().uuidString
+    static func invalidateVault() {
+        generation = UUID().uuidString
     }
 
     nonisolated(unsafe) private static var installed = false
+
+    static func millis(_ date: Date) -> Int { Int((date.timeIntervalSince1970 * 1000).rounded()) }
 
     /// 把笔记库的读写登记给规则包（vault.list / vault.read / vault.write，对应 server/core/local.ts 的 hostVault）
     private static func install() {
@@ -62,13 +78,21 @@ enum LocalNotesAPI {
         JSCore.provide("vault.list") { _ in
             guard let v = vault else { throw NoVault() }
             return v.list().map { f -> [String: Any] in
-                ["path": f.path, "dir": f.isDir, "size": f.size, "mtime": Int((f.modified.timeIntervalSince1970 * 1000).rounded())]
+                var row: [String: Any] = ["path": f.path, "dir": f.isDir, "size": f.size, "mtime": millis(f.modified)]
+                // 和 mtime 一样用毫秒；没有创建时间时不传，规则包会退回 mtime
+                if let created = f.created { row["created"] = millis(created) }
+                return row
             }
         }
         JSCore.provide("vault.read") { args in
             guard let v = vault else { throw NoVault() }
             guard let path = args.first as? String else { return nil }
             return v.read(path)
+        }
+        JSCore.provide("vault.remove") { args in
+            guard let remove = vault?.remove, let path = args.first as? String else { throw NoVault() }
+            try remove(path)
+            return nil
         }
         JSCore.provide("vault.write") { args in
             guard let v = vault else { throw NoVault() }
@@ -79,6 +103,8 @@ enum LocalNotesAPI {
     }
 
     private struct Request: Encodable {
+        var vaultGeneration: String
+        var vaultRevision: Int?
         var method: String
         var path: String
         var body: String?
@@ -95,7 +121,7 @@ enum LocalNotesAPI {
     ///（notesTemplateFolder、notesDailyFolder、notesDailyFormat、notesDailyTemplate、language，没设置的不放）
     static func request(method: String, path: String, body: String?, settings: [String: String],
                         now: NoteTemplates.DateParts = NoteTemplates.now()) -> (status: Int, body: String) {
-        let req = Request(method: method, path: path, body: body, now: now, settings: settings)
+        let req = Request(vaultGeneration: generation, vaultRevision: revision, method: method, path: path, body: body, now: now, settings: settings)
         do {
             guard let r: Reply = try JSCore.tryCall("local.request", req) else { return (500, #"{"error":"no reply"}"#) }
             return (r.status, r.body)
@@ -109,9 +135,10 @@ enum LocalNotesAPI {
     static func handles(method: String, path: String) -> Bool {
         let route = String(path.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false).first ?? "")
         switch (method.uppercased(), route) {
-        case ("GET", "/notes"), ("GET", "/notes/file"), ("PUT", "/notes/file"), ("POST", "/notes/today"), ("POST", "/notes/journal"),
+        case ("GET", "/notes"), ("GET", "/notes/_evidence"), ("GET", "/notes/file"), ("PUT", "/notes/file"), ("POST", "/notes/today"), ("POST", "/notes/journal"),
              ("GET", "/notes/pages"), ("GET", "/notes/types"), ("POST", "/notes/pages/query"),
-             ("GET", "/notes/tasks"), ("POST", "/notes/tasks/add"), ("POST", "/notes/tasks/toggle"), ("POST", "/notes/tasks/date"):
+             ("GET", "/notes/tasks"), ("POST", "/notes/tasks/add"), ("POST", "/notes/tasks/toggle"), ("POST", "/notes/tasks/date"), ("POST", "/notes/tasks/organize"),
+             ("GET", "/notes/_events"), ("POST", "/notes/_events"), ("PATCH", "/notes/_events"), ("DELETE", "/notes/_events"):
             return true
         default:
             return false
@@ -119,7 +146,7 @@ enum LocalNotesAPI {
     }
 
     /// 这几个请求连得上服务器时由服务器做（往今天的手帐里写：本机副本可能还没同步到，两边各写一份会冲突；
-    /// 服务器还能让模型判断「月底前」这样的日期），连不上再在本机做，之后同步上去
+    /// 服务器还能让模型判断「月底前」这样的日期），发请求前已离线时在本机做，之后同步上去
     static func prefersServer(method: String, path: String) -> Bool {
         let route = String(path.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false).first ?? "")
         return method.uppercased() == "POST" && ["/notes/today", "/notes/journal", "/notes/tasks/add"].contains(route)

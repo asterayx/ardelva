@@ -1,3 +1,4 @@
+import { parseView, validateView, tableViewSpec, viewSource, ViewError, type ViewSpecV1 } from "../src/views/protocol";
 // 表格功能（src/tables）：公式、规整输入、关联两边同步、改列、查询汇总、导入导出、助理工具
 // 运行：npx tsx --test test/datatables.test.ts
 import { test } from "node:test";
@@ -35,6 +36,21 @@ function calc(src: string, values: Record<string, Val> = {}, cols: Column[] = []
   });
   return evaluate(node, { get: (id) => values[id] ?? null, lookup: () => [], today: "2026-12-09", now: "2026-12-09 10:30" });
 }
+
+test("公式文本上限适用于计算中间值和最终值", () => {
+  const full = "好".repeat(16384);
+  assert.equal(calc('CONCAT({a}, "")', { a: full }), full);
+  for (const expr of ['{a} & "x"', 'CONCAT({a},"x")', 'SUBSTITUTE({a},"好","多字")', 'JOIN({a},"xy")']) {
+    const a = expr.startsWith("JOIN") ? Array(5000).fill("xx") : full;
+    assert.deepEqual(calc(expr, { a }), {err:"#VALUE!"});
+  }
+});
+
+test("外部库严格导入不能静默丢弃单元格或留下半成品表", () => {
+  const { svc } = service();
+  assert.throws(() => svc.importNew("过长", [["内容"], ["x".repeat(10001)]], "", true), /无法转换/);
+  assert.equal(svc.list().length, 0);
+});
 
 test("公式：运算、函数、文字、比较", () => {
   assert.equal(calc("{单价}*{数量}", { 单价: 12.5, 数量: 4 }), 50);
@@ -309,11 +325,13 @@ test("助理工具：建表、写入、查询汇总、修改", async () => {
   const { svc } = service();
   const tools = Object.fromEntries(svc.tools().map((t) => [t.name, t]));
   const ctx = {} as never;
-  await tools.table_create.run!({
+  const created = await tools.table_create.run!({
     name: "读书", description: "读过的书",
     columns: [{ name: "书名", type: "text" }, { name: "评分", type: "number" }, { name: "标签", type: "multi" }, { name: "读完", type: "date" }],
     rows: [{ 书名: "三体", 评分: 9, 标签: ["科幻"], 读完: "2026-10-01" }, { 书名: "活着", 评分: 8, 标签: "小说, 经典", 读完: "2026-11-15" }],
   }, ctx);
+  assert.deepEqual(created.createdTable, { id: svc.list()[0].id, name: "读书" });
+  assert.equal(created.files, undefined);
   assert.match(svc.tools()[0].description, /读书：读过的书。列：书名（文本）、评分（数字）/);
   const q = await tools.table_query.run!({ table: "读书", filters: [{ column: "标签", op: "eq", value: "经典" }] }, ctx);
   assert.match(q.text, /共 1 行/);
@@ -321,6 +339,11 @@ test("助理工具：建表、写入、查询汇总、修改", async () => {
   const agg = await tools.table_query.run!({ table: "读书", aggregates: [{ fn: "avg", column: "评分" }, { fn: "count" }] }, ctx);
   assert.match(agg.text, /\| 8\.5 \| 2 \|/);
   const id = /\| (r[0-9a-z]+) \| 活着/.exec(q.text)![1];
+  const selected = await tools.table_query.run!({ table: "读书", ids: [id] }, ctx);
+  assert.match(selected.text, /活着/);
+  assert.doesNotMatch(selected.text, /三体/);
+  const selectedAvg = await tools.table_query.run!({ table: "读书", ids: [id], aggregates: [{ fn: "avg", column: "评分" }] }, ctx);
+  assert.match(selectedAvg.text, /\| 8 \|/);
   const u = await tools.table_update.run!({ table: "读书", updates: [{ id, values: { 评分: 9.5 } }] }, ctx);
   assert.match(u.text, /9\.5/);
   const bulk = await tools.table_update.run!({ table: "读书", filters: [{ column: "评分", op: "gte", value: 9 }], values: { 标签: ["推荐"] } }, ctx);
@@ -330,37 +353,44 @@ test("助理工具：建表、写入、查询汇总、修改", async () => {
   assert.equal(tools.table_insert.sideEffect, true);
 });
 
-test("笔记里的 ```table 块：解析、视图、列、行数、写错的地方", async () => {
-  const { parseTableEmbed } = await import("../src/tables/embed");
-  assert.deepEqual(parseTableEmbed("订单\n视图：大单\n列: 订单号，金额\nlimit: 5\n乱写"), { table: "订单", view: "大单", columns: ["订单号", "金额"], limit: 5, errors: ["乱写"] });
-  assert.equal(parseTableEmbed("table: 订单\nrows: 999").limit, 200);
-
-  const { svc } = service({ N1: { title: "合同", path: "合同.md" } });
-  const t = svc.createTable({ name: "订单", columns: [{ name: "订单号", type: "text" }, { name: "金额", type: "number" }, { name: "已付", type: "checkbox" }, { name: "资料", type: "relation", target: { note: true } }] });
-  svc.insertRows(t.id, [{ 订单号: "A1", 金额: 100, 已付: true, 资料: "合同" }, { 订单号: "A2|x", 金额: 5000 }, { 订单号: "A3", 金额: 800 }]);
-  const view = { id: "vbig", name: "大单", filters: [{ column: t.columns[1].id, op: "gte" as const, value: 500 }], sorts: [{ column: t.columns[1].id, desc: true }], hidden: [t.columns[2].id] };
-  svc.updateTable(t.id, { views: [...svc.get(t.id)!.views, view] });
-
-  const all = svc.embed("订单");
-  assert.equal(all.total, 3);
-  assert.equal(all.columns.length, 4);
-  assert.match(all.markdown, /^\*\*订单\*\* · 共 3 行\n\n\| 订单号 \| 金额 \| 已付 \| 资料 \|\n\|---\|---:\|---\|---\|\n\| A1 \| 100 \| ☑ \| \[\[合同\]\] \|\n\| A2\\\|x \| 5000 \| ☐ \|  \|/);
-
-  const big = svc.embed("订单\nview: 大单\nlimit: 1");
-  assert.equal(big.view?.name, "大单");
-  assert.deepEqual(big.columns.map((c) => c.name), ["订单号", "金额", "资料"]);
-  assert.equal(big.rows.length, 1);
-  assert.equal(big.total, 2);
-  assert.match(big.markdown, /A2\\\|x[\s\S]*还有 1 行没显示/);
-
-  const cols = svc.embed("订单\n列: 金额, 不存在");
-  assert.deepEqual(cols.columns.map((c) => c.name), ["金额"]);
-  assert.deepEqual(cols.errors, ["表格「订单」里没有「不存在」这一列"]);
-
-  const missing = svc.embed("没有这张");
-  assert.equal(missing.table, null);
-  assert.deepEqual(missing.errors, ["没有找到表格「没有这张」"]);
-  assert.equal(svc.embed("").errors[0], "写上要嵌入的表格名");
+test("view：严格协议、稳定引用、字段裁剪、分页、保存筛选与块筛选分组", async () => {
+  const { svc } = service();
+  const t = svc.createTable({ name: '订单', columns: [{ name: '名称', type: 'text' }, { name: '金额', type: 'number' }, { name: '状态', type: 'text' }] });
+  const [name, amount, status] = t.columns.map(c => c.id);
+  svc.insertRows(t.id, [{ 名称: 'A', 金额: 10, 状态: '已付' }, { 名称: 'B', 金额: 100, 状态: '未付' }, { 名称: 'C', 金额: 100, 状态: '已付' }]);
+  svc.updateTable(t.id, { views: [{ id: 'v1', name: '候选', match: 'any', filters: [{ column: amount, op: 'lt', value: 50 }, { column: status, op: 'eq', value: '未付' }], sorts: [], hidden: [status] }] });
+  const spec: ViewSpecV1 = { ...tableViewSpec(t.id, 'v1'), query: { kind: 'rows', columns: [name], pageSize: 1, filters: [{ column: status, op: 'eq', value: '已付' }] }, presentation: { kind: 'table' } };
+  const r = svc.view(spec);
+  assert.equal(r.data.kind, 'rows');
+  if (r.data.kind !== 'rows') throw Error();
+  assert.equal(r.data.total, 1);
+  assert.deepEqual(r.data.rows[0].values, { [name]: 'A' });
+  assert.deepEqual(r.data.rows[0].links, {});
+  assert.equal(r.page?.hasMore, false);
+  svc.updateTable(t.id, { name: '改名' });
+  assert.equal(svc.view(spec).source.table.name, '改名');
+  const all = { ...tableViewSpec(t.id), query: { kind: 'rows' as const, pageSize: 1, sorts: [{ column: amount, desc: false }] } };
+  const first = svc.view(all), next = svc.view(all, { offset: 1 });
+  assert.equal(first.page?.hasMore, true);
+  assert.notDeepEqual(first.data, next.data);
+  assert.throws(() => svc.view({ ...spec, source: { kind: 'table', tableId: '订单' } }), (e: any) => e.code === 'SOURCE_UNAVAILABLE');
+  assert.throws(() => svc.view({ ...spec, source: { ...spec.source, viewId: 'missing' } }), (e: any) => e.code === 'INVALID_REFERENCE');
+  assert.throws(() => svc.view({ ...spec, query: { kind: 'rows', columns: ['missing'] } }), (e: any) => e.code === 'INVALID_REFERENCE');
+  assert.throws(() => svc.view({ ...spec, query: { kind: 'rows', filters: [{ column: 'missing', op: 'eq', value: 1 }] } }), (e: any) => e.code === 'INVALID_REFERENCE');
+  assert.throws(() => validateView({ ...spec, query: { kind: 'rows', pageSize: 201 } }), (e: any) => e.code === 'QUERY_LIMIT_EXCEEDED');
+  assert.throws(() => validateView({ ...spec, version: 2 }), (e: any) => e.code === 'UNSUPPORTED_VERSION');
+  assert.throws(() => validateView({ ...spec, permissions: { admin: true } }), ViewError);
+  assert.throws(() => parseView('table: 订单'), ViewError);
+  assert.deepEqual(parseView(viewSource(spec).slice(8, -4)), spec);
+  for (const old of ['embed', 'chart']) {
+    const url = new URL(`https://local/tables/${old}`);
+    const response = await svc.handleHTTP(new Request(url, { method: 'POST', body: '{}' }), ['tables', old], url);
+    assert.equal(response.status, 404);
+  }
+  const url = new URL('https://local/tables/view');
+  const response = await svc.handleHTTP(new Request(url, { method: 'POST', body: JSON.stringify({ spec: { ...spec, version: 2 } }) }), ['tables', 'view'], url);
+  assert.equal(response.status, 400);
+  assert.equal((await response.json() as any).code, 'UNSUPPORTED_VERSION');
 });
 
 test("表格页助理的上下文：表结构、视图、勾选的行", () => {
@@ -386,6 +416,9 @@ test("表格页助理的上下文：表结构、视图、勾选的行", () => {
   assert.match(picked, /勾选了这 1 行/);
   assert.doesNotMatch(picked.split("<rows>")[1], /乙/);
 
+  const extra = svc.insertRows(t.id, Array.from({ length: 51 }, (_, i) => ({ 名称: "客户" + i })));
+  const many = svc.contextFor({ table: { id: t.id, name: "客户", rows: extra.map((r) => r.id) } });
+  assert.ok(many.includes(extra[50].id));
   assert.match(svc.contextFor({ table: { id: "nope", name: "旧表" } }), /已经不存在/);
 });
 
@@ -442,6 +475,12 @@ test("导入预览和整理方案：找表头、跳过合计、按方案导入�
   assert.equal(suggested.name, "销售");
   assert.equal(suggested.note, "去掉了标题和合计");
   assert.deepEqual(suggested.columns.find((c) => c.source === 2), { source: 2, name: "备注", type: "text", keep: false });
+  const tooMany = [rows[0], rows[1], rows[2], ...Array(20001).fill(["甲", "1", ""])];
+  assert.throws(() => svc.importWithPlan(tooMany, suggested), /最多 20000 行/);
+  assert.throws(() => svc.importPreview("超宽", [Array(121).fill("列")]), /最多 120 列/);
+  assert.equal(svc.list().length, 0);
+  const invalid = svc.importWithPlan([...rows, ["丙", "不是金额", ""]], suggested);
+  assert.equal(invalid.skippedCells, 1);
   const t = svc.importWithPlan(rows, suggested);
   assert.equal(t.rows, 2);
   assert.deepEqual(svc.query(t.id, {}).rows.map((r) => r.values[t.columns[1].id]), [1200, 300]);
@@ -449,21 +488,7 @@ test("导入预览和整理方案：找表头、跳过合计、按方案导入�
   await assert.rejects(svc.suggestImportPlan(p), /没能整理出可用的方案/);
 });
 
-test("```chart 块：解析、按月汇总补齐、拆分、筛选、占比、写错的地方", async () => {
-  const { parseChart, parseMetric, parseWhere, chartSource } = await import("../src/tables/chart");
-  assert.deepEqual(parseMetric("sum(金额)"), { fn: "sum", column: "金额" });
-  assert.deepEqual(parseMetric("金额 平均"), { fn: "avg", column: "金额" });
-  assert.deepEqual(parseMetric("count"), { fn: "count" });
-  assert.equal(parseMetric("乱写(金额)"), null);
-  assert.deepEqual(parseWhere("状态 不为空"), { column: "状态", op: "not_empty", value: "" });
-  assert.deepEqual(parseWhere("金额 >= 100"), { column: "金额", op: "gte", value: "100" });
-  const q = parseChart("订单\n图: 饼图\n按: 渠道\n值: sum(金额), 乱\n条件: 状态 = 已付\nfoo");
-  assert.equal(q.type, "share");
-  assert.deepEqual(q.y, [{ fn: "sum", column: "金额" }]);
-  assert.deepEqual(q.errors, ["值: 乱", "foo"]);
-  assert.equal(chartSource({ table: "订单", type: "line", x: "日期:month", y: [{ fn: "sum", column: "金额" }], where: [{ column: "状态", op: "eq", value: "已付" }] }),
-    "```chart\n订单\ntype: line\nx: 日期:month\ny: sum(金额)\nwhere: 状态 = 已付\n```");
-
+test("view 聚合：补齐月份、拆分、筛选、占比、严格引用、AI 输出稳定 ID", async () => {
   const { svc } = service();
   const t = svc.createTable({ name: "订单", columns: [{ name: "订单号", type: "text" }, { name: "金额", type: "number", format: { style: "currency", symbol: "¥" } }, { name: "日期", type: "date" }, { name: "渠道", type: "select" }, { name: "状态", type: "select" }] });
   svc.insertRows(t.id, [
@@ -473,40 +498,39 @@ test("```chart 块：解析、按月汇总补齐、拆分、筛选、占比、�
     { 订单号: "4", 金额: 200, 日期: "2026-03-09", 渠道: "线上", 状态: "已付" },
   ]);
 
-  const line = svc.chart("订单\ntype: line\nx: 日期:month\ny: sum(金额)");
-  assert.equal(line.xKind, "date");
-  assert.deepEqual(line.labels, ["2026-01", "2026-02", "2026-03"]);
-  assert.deepEqual(line.series, [{ name: "金额合计", values: [150, 0, 230] }]);
-  assert.equal(line.format?.style, "currency");
+  const col = (name: string) => t.columns.find(c => c.name === name)!.id;
+  const chart = (query: Partial<Extract<ViewSpecV1['query'], { kind: 'aggregate' }>>, type: 'bar' | 'line' | 'share' = 'bar') => {
+    const spec: ViewSpecV1 = { version: 1, source: { kind: 'table', tableId: t.id }, query: { kind: 'aggregate', groupBy: [{ columnId: col('日期'), bucket: 'month' }], metrics: [{ id: 'sum', fn: 'sum', columnId: col('金额') }], ...query }, presentation: { kind: 'chart', chartType: type } };
+    const r = svc.view(spec);
+    if (r.data.kind !== 'aggregate') throw Error();
+    return r.data.chart;
+  };
+  const line = chart({}, 'line');
+  assert.deepEqual(line.labels, ['2026-01', '2026-02', '2026-03']);
+  assert.deepEqual(line.series[0].values, [150, 0, 230]);
   assert.equal(line.rows, 4);
-  assert.match(line.markdown, /\| 2026-03 \| ¥230/);
-
-  const split = svc.chart("订单\nx: 日期:month\nseries: 渠道\nwhere: 状态 = 已付");
-  assert.deepEqual(split.series.map((s) => [s.name, s.values]), [["线上", [1, 0, 1]], ["线下", [1, 0, 0]]]);
-  assert.equal(split.rows, 3);
-
-  const share = svc.chart("订单\ntype: pie\nx: 渠道\ny: sum(金额)");
-  assert.equal(share.type, "share");
-  assert.deepEqual(share.labels, ["线上", "线下"]);
+  const split = chart({ seriesColumnId: col('渠道'), metrics: [{ id: 'n', fn: 'count' }], filters: [{ column: col('状态'), op: 'eq', value: '已付' }] });
+  assert.deepEqual(split.series.map(s => [s.name, s.values]), [['线上', [1, 0, 1]], ['线下', [1, 0, 0]]]);
+  const share = chart({ groupBy: [{ columnId: col('渠道') }] }, 'share');
   assert.deepEqual(share.series[0].values, [330, 50]);
-
-  const top = svc.chart("订单\nx: 订单号\ny: sum(金额)\nlimit: 2");
-  assert.deepEqual(top.labels, ["4", "1"]);
+  const top = chart({ groupBy: [{ columnId: col('订单号') }], groupLimit: 2 });
+  assert.deepEqual(top.labels, ['4', '1']);
   assert.equal(top.more, 2);
+  assert.throws(() => chart({ metrics: [{ id: 'bad', fn: 'sum', columnId: 'missing' }] }), ViewError);
+  assert.throws(() => chart({ seriesColumnId: col('渠道') }, 'share'), ViewError);
+  assert.throws(() => chart({ groupBy: [{ columnId: col('渠道'), bucket: 'month' }] }), ViewError);
+  const tool = svc.tools().find(x => x.name === 'table_chart')!;
+  const out = await tool.run({ table: '订单', type: 'line', x: '日期:month', y: [{ fn: 'sum', column: '金额' }] }, {} as never);
+  const text = (out as { text: string }).text;
+  const spec = parseView(/```view\n([\s\S]*?)\n```/.exec(text)![1]);
+  assert.equal(spec.source.tableId, t.id);
+  assert.equal(spec.query.kind, 'aggregate');
+  assert.equal(svc.view(spec).data.kind, 'aggregate');
 
-  const bad = svc.chart("订单\nx: 日期:month\ny: sum(不存在)\nseries: 渠道\ntype: share");
-  assert.equal(bad.type, "bar");
-  assert.ok(bad.errors.some((e) => /不存在/.test(e)));
-  assert.equal(svc.chart("订单").errors[0], "写上按哪一列分组（x: 列名）");
-  assert.equal(svc.chart("没有\nx: a").table, null);
-
-  const tool = svc.tools().find((x) => x.name === "table_chart")!;
-  const out = await tool.run({ table: "订单", type: "line", x: "日期:month", y: [{ fn: "sum", column: "金额" }] }, {} as never);
-  assert.match((out as { text: string }).text, /```chart\n订单\ntype: line\nx: 日期:month\ny: sum\(金额\)\n```/);
 });
 
 test("笔记里的 Markdown 表格转成表格：去掉行内标记、推断类型、重名加编号、不是表格时拒绝", async () => {
-  const { plainCell } = await import("../src/tables/embed");
+  const { plainCell } = await import("../src/tables/cells");
   assert.equal(plainCell("**加粗** `代码` [[笔记|别名]] [[项目#进度]] [文字](https://x.y) ~~删~~ ==亮== *斜* a_b_c<br>换行"), "加粗 代码 别名 项目 文字 删 亮 斜 a_b_c 换行");
   const { svc } = service();
   const md = "| 名称 | 金额 | 日期 | 备注 |\n| --- | ---: | :-: | --- |\n| **苹果** | 12.5 | 2026-12-01 | a\\|b |\n|  |  |  |  |\n| 香蕉 | 3 | 2026-12-02 | `x` |";
@@ -670,4 +694,13 @@ test("记录建议：校验、去重、接受才写进表格、忽略、给提�
   assert.ok(svc.query(customers.id, { search: "丁" }).total === 1);
   assert.deepEqual(svc.history(customers.id, { limit: 2 }).entries.map((e) => [e.action, e.actor]), [["update", "assistant"], ["add", "assistant"]]);
   assert.equal(svc.suggestions(customers.id).filter((x) => !x.missing).length, 0);
+});
+
+test("直接导入保留表头之后才出现的列，实时分享超限时拒绝返回", () => {
+  const { svc } = service({});
+  const t = svc.importNew("名单", [["姓名"], ...Array(201).fill(["甲"]), ["乙", "备注"]]);
+  assert.equal(t.columns.length, 2);
+  assert.deepEqual(svc.shareContent(t.id + ":" + t.views[0].id)?.table?.rows.at(-1), ["乙", "备注"]);
+  const large = svc.importNew("大表", [["内容"], ...Array(70).fill(["甲".repeat(9000)])]);
+  assert.throws(() => svc.shareContent(large.id + ":" + large.views[0].id), /分享内容过大/);
 });

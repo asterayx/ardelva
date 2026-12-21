@@ -1,10 +1,24 @@
+import type {Presentation} from "../tables/presentation";
 import type { Column, TableView } from "../tables/types";
-// 空间的 HTTP 数据契约。角色按权限递增，组织管理员没有隐含的空间权限。
+// 空间的 HTTP 数据契约。角色按权限递增，单组织模式的管理权限与内容编辑权限分开。
 export const roles = ["reader", "commenter", "editor", "admin", "owner"] as const;
 export type SpaceRole = (typeof roles)[number];
 export const kinds = ["note", "file", "table", "chat", "memory", "task", "meeting"] as const;
 export type ItemKind = (typeof kinds)[number];
+// kind describes behavior, not another document format. Tables retain their
+// structured rows and permissions. Only Markdown bodies have a .md file name.
+export const formats = ["markdown","table","attachment"] as const;
+export type SpaceFormat = (typeof formats)[number];
+export function formatOf(kind:ItemKind):SpaceFormat {
+  return kind==="file" ? "attachment" : kind==="table" ? "table" : "markdown";
+}
+export function documentName(title:string,kind:ItemKind) {
+  return formatOf(kind)==="markdown" && !/\.md$/i.test(title) ? title+".md" : title;
+}
 export interface Space {
+  category?: "common" | "department";
+  manager?: boolean;
+  demoReader?: boolean;
   parent?: string;
   inherit?: number;
   id: string;
@@ -15,6 +29,7 @@ export interface Space {
   version: number;
 }
 export interface Member {
+  sample?: boolean;
   id: string;
   name: string;
 }
@@ -23,6 +38,18 @@ export interface Grant {
   role: SpaceRole;
 }
 export interface Item {
+  icon?: string | null;
+  pinned?: boolean;
+  builtinSkill?: { id: string; lang: "zh" | "en" };
+  tags?: string[];
+  documentRole?:SpaceRole|"reviewer";
+  format?: SpaceFormat;
+  filename?: string;
+  attachmentIds?: string[];
+  /** Files uploaded by this document. A link alone never grants ownership. */
+  ownedAttachmentIds?: string[];
+  home?: boolean;
+  directory?: import("./directoryTypes").DirectoryKind;
   id: string;
   title: string;
   kind: ItemKind;
@@ -30,12 +57,24 @@ export interface Item {
   author: string;
   modified: number;
   deleted: number;
+  taskMarkdown?: boolean;
   assignee?: string;
   done?: boolean;
   due?: string;
+  factType?: "fact" | "decision" | "rule" | "experience";
+  effectiveFrom?: number;
+  effectiveUntil?: number;
+  supersedes?: {id: string; rev: number};
+  supersessionRev?: number;
+  unavailablePredecessor?: boolean;
   approved?: boolean;
+  approvedRev?: number;
+  approvedBy?: string;
+  reviewRequired?: boolean;
 }
 export interface Comment {
+  quoted?: string;
+  version?: number;
   id: string;
   author: string;
   text: string;
@@ -84,6 +123,7 @@ export interface SheetCursor {
   seq: number;
 }
 export interface Sheet {
+  presentation?:Presentation;
   cursor: SheetCursor;
   total: number;
   offset: number;
@@ -99,9 +139,12 @@ export interface Sheet {
   changes: EditLog[];
 }
 export interface Entry extends Item {
+  canDictate?: boolean;
   tableVersion?: string;
   text: string;
   comments: Comment[];
+  commentsBefore?: number | null;
+  commentCount?: number;
   sheet?: Sheet;
   history: { rev: number; author: string; modified: number }[];
 }
@@ -135,4 +178,20 @@ export interface Activity {
   mention: string;
   resolved: number;
   stale?: boolean;
+}
+
+export const documentRoles=["reader","commenter","reviewer","editor"] as const;
+export type DocumentRole=typeof documentRoles[number];
+export type AccessRule={subject:string;role:DocumentRole};
+export type Policy={version:number;inherit:boolean;rules:AccessRule[]};
+
+export interface FolderIndex {
+  pages: import("../notes/pages").PageEntry[];
+  tasks: (import("../notes/todo").NoteTask & { noteId: string; path: string; rev: number })[];
+}
+
+/** Pin the shared directories ahead of other tables. */
+export function directoryOrder(a:Item,b:Item) {
+  const priority=(i:Item)=>i.directory==="departments"?0:i.directory==="people"?1:2;
+  return priority(a)-priority(b);
 }

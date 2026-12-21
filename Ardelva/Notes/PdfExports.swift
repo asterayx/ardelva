@@ -53,10 +53,10 @@ final class PdfExportStore {
     /// force：内容没改也重新生成（比如改了品牌设置）
     func submit(path: String, notes: NotesStore, force: Bool = false) async throws -> PdfExport? {
         guard let api = notes.cloudAPI else { return nil }
-        await notes.sync()
-        guard let id = notes.serverId(path) else { return nil }
-        struct Body: Encodable { var id: String; var force: Bool? }
-        guard let job = try await api.request("POST", "/notes/pdf-export", body: Body(id: id, force: force ? true : nil), as: PdfExportResponse.self, timeout: 30).job else { return nil }
+        guard let source = try? await notes.confirmedSources(path) else { return nil }
+        let id = source.id
+        struct Body: Encodable { var id: String; var force: Bool?; var revisions: [String: Int] }
+        guard let job = try await api.request("POST", "/notes/pdf-export", body: Body(id: id, force: force ? true : nil, revisions: source.revisions), as: PdfExportResponse.self, timeout: 30).job else { return nil }
         if job.inProgress { mine.insert(job.id) }
         apply(job)
         return job

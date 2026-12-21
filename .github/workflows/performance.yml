@@ -1,0 +1,74 @@
+# 性能门槛（测试计划 3.5）：清单「性能指标」里能在 Linux 上自动测的几项，超过门槛就失败。
+#   - 服务器：放大规模（1 万篇笔记、5 千篇组织文档、1 万行表格）下打开/保存笔记、同步、检索、表格、日历、CalDAV 的 p95（test/perf-scale.mjs）
+#   - 网页：首屏 LCP、交互延迟、CLS、1 万篇筛选（test/web-performance.mjs）
+#   - 助理：同时 10 个对话的首字（模拟模型，test/loadtest-org.mjs）
+# App 冷启动要在 macOS 上测（ArdelvaUITests 的 testPerf…），不在这里。
+# 改到服务器、网页或这几个脚本的 PR 会跑；另外每天跑一次，看机器和依赖变化带来的漂移。
+name: performance
+
+on:
+  pull_request:
+    paths:
+      - "server/src/**"
+      - "server/web/**"
+      - "server/selfhost/**"
+      - "server/package.json"
+      - "server/package-lock.json"
+      - "server/test/perf-scale.mjs"
+      - "server/test/web-performance.mjs"
+      - "server/test/loadtest-org.mjs"
+      - ".github/workflows/performance.yml"
+  schedule:
+    - cron: "37 19 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+    working-directory: server
+
+jobs:
+  performance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      WRANGLER_SEND_METRICS: "false"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - name: Identify Chromium cache
+        id: browser
+        run: |
+          version=$(node -p "require('playwright/package.json').version")
+          echo "key=pw-shell-v1-$RUNNER_OS-$ImageOS-$RUNNER_ARCH-$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ steps.browser.outputs.key }}
+      - name: Check Chromium and install missing libraries if necessary
+        run: node scripts/ci-chromium.mjs
+      - run: npm run build
+      - run: SANDBOX=off npm run selfhost:prepare
+      - name: 服务器（放大规模）
+        run: PERF_CHECK=1 OUT="$RUNNER_TEMP/perf-scale.json" node test/perf-scale.mjs
+      - name: 网页首屏和交互
+        run: PERF_CHECK=1 node test/web-performance.mjs
+      - name: 助理首字（同时 10 个对话）
+        run: PERF_CHECK=1 USERS=10 node test/loadtest-org.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: performance
+          path: ${{ runner.temp }}/perf-scale.json
+          if-no-files-found: ignore
+          retention-days: 30

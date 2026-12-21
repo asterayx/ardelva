@@ -7,7 +7,7 @@ import { CalendarCheck, MessagesSquare, NotebookPen, type LucideIcon, type Lucid
 import { NotesAPI } from "../lib/notes";
 import { useStore } from "../lib/store";
 import { modeOf, useSidebar, type Mode } from "../lib/sidebar";
-import { lang, t } from "../lib/i18n";
+import { t } from "../lib/i18n";
 import { lastConversationHref } from "./Conversations";
 import { errorText } from "./common";
 import { floatTip } from "../lib/pdfExports";
@@ -61,7 +61,7 @@ function useKeyboardOpen() {
   return open;
 }
 
-export function MobileTabs() {
+export function MobileTabs({libraryOnly = false}: {libraryOnly?: boolean}) {
   const [location, navigate] = useLocation();
   const running = useStore((s) => Object.values(s.runs).filter(Boolean).length);
   const keyboard = useKeyboardOpen();
@@ -70,7 +70,7 @@ export function MobileTabs() {
   const onToday = !!noteId && noteId === todayJournalId()?.toUpperCase();
   // 记下知识库停在哪（今日手帐不算）
   useEffect(() => {
-    if (here === "notes" && !onToday) try { localStorage.setItem(accountKey(LAST_NOTES), location); } catch { /* 存储已满 */ }
+    if (here === "notes" && location !== "/spaces" && !onToday) try { localStorage.setItem(accountKey(LAST_NOTES), location); } catch { /* 存储已满 */ }
   }, [here, onToday, location]);
   if (keyboard) return null;
 
@@ -83,7 +83,7 @@ export function MobileTabs() {
     const last = m === "notes" ? localStorage.getItem(accountKey(LAST_NOTES)) : useSidebar.getState().lastHref[m];
     // 已经在这块（不是在今日手帐）：回到这块的首页；否则回到上次停的页面（知识库上次停的就是现在这页时也回首页）
     if ((here === m && !onToday) || (last && last === location)) navigate(home[m]());
-    else navigate(last ? last : m === "chats" ? lastConversationHref(useStore.getState().conversations) : home[m]());
+    else navigate(last && modeOf(last) === m ? last : m === "chats" ? lastConversationHref(useStore.getState().conversations) : home[m]());
   };
   const tabs: { key: string; label: string; icon: LucideIcon | typeof TodayIcon; active: boolean; run: () => void; dot?: boolean }[] = [
     { key: "notes", label: t("知识库"), icon: NotebookPen, active: here === "notes" && !onToday, run: () => go("notes") },
@@ -93,10 +93,9 @@ export function MobileTabs() {
   ];
   return (
     <nav className="mtabs mobile-only" aria-label={t("主菜单")}>
-      {tabs.map(({ key, label, icon: Icon, active, run, dot }) => (
+      {tabs.filter(tab => !libraryOnly || tab.key === "notes" || tab.key === "today").map(({ key, label, icon: Icon, active, run, dot }) => (
         <button key={key} className={active ? "on" : ""} onClick={run} aria-current={active ? "page" : undefined} aria-label={label} title={label}>
           <span className="mtabs-icon"><Icon size={22} strokeWidth={active ? 1.8 : 1.5} />{dot && <i className="live-dot" />}</span>
-          <span className="mtabs-label">{lang === "en" && key === "today" ? t("手帐") : lang === "en" && key === "notes" ? t("文档") : label}</span>
         </button>
       ))}
     </nav>

@@ -13,7 +13,8 @@ import UserNotifications
 // 来电等打断时这一段先存下，提示用户回来继续。
 
 struct CloudMeeting: Codable, Identifiable, Hashable {
-    struct Chunks: Codable, Hashable { var pending: Int; var done: Int; var failed: Int; var recordedMs: Int }
+    /// retryable：没转写成、录音还在、可以重新转写的段（旧服务器没有）
+    struct Chunks: Codable, Hashable { var pending: Int; var done: Int; var failed: Int; var recordedMs: Int; var retryable: Int? }
     var id: String
     var eventKey: String?
     var title: String
@@ -30,6 +31,8 @@ struct CloudMeeting: Codable, Identifiable, Hashable {
         var failed: [Failed]
     }
     var imports: Imports?
+    /// 这个会议录音时显示不显示实时字幕：nil 跟着设置（旧服务器没有）
+    var captions: Bool?
 }
 
 enum MeetingAPI {
@@ -38,6 +41,8 @@ enum MeetingAPI {
 
     struct Input: Encodable {
         var eventKey: String?
+        var noteId: String?
+        var expectedRev: Int?
         var notePath: String?
         var title: String?
         var start: Double?
@@ -59,7 +64,10 @@ enum MeetingAPI {
         try await api.request("GET", "/meetings", as: List.self).meetings
     }
     static func open(_ api: CloudAPI, _ input: Input) async throws -> Opened {
-        try await api.request("POST", "/meetings", body: input, as: Opened.self)
+        let result = try await api.request("POST", "/meetings", body: input, as: Opened.self)
+        guard let current = ServerAssist.current(), CloudAccount.endpoint(current.base) == api.base,
+              current.token == api.token else { throw CancellationError() }
+        return result
     }
     static func get(_ api: CloudAPI, _ id: String) async throws -> CloudMeeting {
         try await api.request("GET", "/meetings/\(CloudAPI.segment(id))", as: One.self).meeting
@@ -91,6 +99,15 @@ enum MeetingAPI {
                 ?? (code == 413 ? String(localized: "文件太大") : String(data: data.prefix(300), encoding: .utf8) ?? "")
             throw CloudError.http(code, msg)
         }
+    }
+    private struct CaptionsBody: Encodable { var captions: Bool? }
+    /// 这个会议显示不显示实时字幕（nil：跟着设置）
+    static func setCaptions(_ api: CloudAPI, _ id: String, _ on: Bool?) async throws -> CloudMeeting {
+        try await api.request("PATCH", "/meetings/\(CloudAPI.segment(id))", body: CaptionsBody(captions: on), as: One.self).meeting
+    }
+    /// 重新转写没转写成的段
+    static func retry(_ api: CloudAPI, _ id: String) async throws {
+        try await api.perform("POST", "/meetings/\(CloudAPI.segment(id))/retry", body: [String: String]())
     }
     static func clearAudioErrors(_ api: CloudAPI, _ id: String) async throws {
         try await api.perform("DELETE", "/meetings/\(CloudAPI.segment(id))/audio")
@@ -130,11 +147,22 @@ final class MeetingStore {
         return CloudAPI(base: s.base, token: s.token)
     }
 
+    func resetForAccountChange() {
+        meetings.removeAll()
+        version += 1
+        MeetingRecorder.shared.accountChanged()
+    }
+
+    var recordingOwner: String? {
+        guard let api, let identity = Keychain.account, identity.token(for: api.base) == api.token else { return nil }
+        return identity.scope
+    }
+
     func refresh() async {
         guard let api, !refreshing else { return }
         refreshing = true
         defer { refreshing = false }
-        if let l = try? await MeetingAPI.list(api) { meetings = l }
+        if let l = try? await MeetingAPI.list(api), self.api?.base == api.base, self.api?.token == api.token { meetings = l }
     }
 
     func changed() {
@@ -166,6 +194,7 @@ final class MeetingRecorder {
     /// helper：Mac 上交给了 Ardelva 录音助手在录（App 自己不录）
     enum State: Equatable { case idle, recording, interrupted, helper }
     private(set) var state: State = .idle
+    private var captureOwner: String?
     private(set) var meetingID: String?
     private(set) var title = ""
     /// 这次录音开始的时间（打断后继续算新的一次）
@@ -174,10 +203,18 @@ final class MeetingRecorder {
     private(set) var level: Float = 0
     var error: String?
 
-    /// 实时字幕（设置里打开才有）：最近说的一两句
+    /// 实时字幕：定稿的最近几句（黑字）、还在说的（灰字）、识别出的错
     private(set) var caption = ""
-    /// 设置里打开了实时字幕（App 启动、设置改了时由 ArdelvaApp 设置）
-    @ObservationIgnored var liveCaptions = false
+    private(set) var captionLive = ""
+    private(set) var captionError: String?
+    /// 这次录音字幕开着没有（录音中可以切换）
+    private(set) var captionsOn = false
+    /// 设置里的实时字幕（默认开；App 启动、设置改了时由 ArdelvaApp 设置）。每个会议可以单独开关（CloudMeeting.captions）
+    @ObservationIgnored var liveCaptions = true
+    /// 这次录音开始时要不要字幕（打断后继续录时沿用）
+    @ObservationIgnored private var wantCaptions = false
+    /// 录音线程把每帧交给当前的字幕（录音中途开关字幕不用重建录音）
+    @ObservationIgnored private let captionTap = CaptionTap()
 
     @ObservationIgnored private var engine: AVAudioEngine?
     @ObservationIgnored private var writer: TrackWriter?
@@ -200,11 +237,14 @@ final class MeetingRecorder {
     /// from：在哪篇笔记上点的录音（Mac 上交给录音助手时，录音助手里点「会议笔记」回到这篇）
     func start(_ m: CloudMeeting, from notePath: String? = nil) async throws {
         if state == .recording || state == .helper { return }
+        guard let owner = MeetingStore.shared.recordingOwner else { throw Failure(message: String(localized: "请重新登录后录音")) }
+        captureOwner = owner
         // Mac 上先交给录音助手（能分出「我 / 对方」）；没装、没登录同一个账号、开不了时 App 自己录
         if Self.onMac, await startInHelper(m, from: notePath ?? m.notePath) { return }
         guard await AVAudioApplication.requestRecordPermission() else {
             throw Failure(message: String(localized: "没有麦克风权限：请在「设置 > Ardelva」里允许使用麦克风"))
         }
+        guard captureOwner == owner, MeetingStore.shared.recordingOwner == owner else { throw CancellationError() }
         try await AudioSessionQueue.activate()
         meetingID = m.id
         title = m.title
@@ -212,8 +252,8 @@ final class MeetingRecorder {
         sessionStart = Date()
         startedAt = sessionStart
         error = nil
-        caption = ""
-        do { try await beginEngine() } catch {
+        wantCaptions = m.captions ?? liveCaptions
+        do { try await beginEngine(owner: owner) } catch {
             AudioSessionQueue.deactivate()
             meetingID = nil
             throw error
@@ -230,6 +270,7 @@ final class MeetingRecorder {
     /// 打断后继续（算新的一次录音，时间接着会议的时间轴）
     func resume() async {
         guard state == .interrupted, let id = meetingID else { return }
+        guard let captureOwner, captureOwner == MeetingStore.shared.recordingOwner else { stop(); return }
         let m = MeetingStore.shared.meetings.first { $0.id == id }
             ?? CloudMeeting(id: id, eventKey: nil, title: title, start: nil, noteId: "", notePath: nil, transcriptId: "", transcriptPath: nil,
                             chunks: .init(pending: 0, done: 0, failed: 0, recordedMs: 0))
@@ -237,7 +278,13 @@ final class MeetingRecorder {
         do { try await start(m) } catch { self.error = error.localizedDescription; stop() }
     }
 
+    func accountChanged() {
+        if state != .idle { stop() }
+        captureOwner = nil
+    }
+
     func stop() {
+        captureOwner = nil
         if state == .helper {
             if let id = meetingID, let url = URL(string: "ardelva-recorder://stop?meeting=\(id)") { UIApplication.shared.open(url) }
             state = .idle
@@ -251,7 +298,6 @@ final class MeetingRecorder {
         state = .idle
         meetingID = nil
         level = 0
-        caption = ""
         AudioSessionQueue.deactivate()
     }
 
@@ -286,7 +332,7 @@ final class MeetingRecorder {
                 self.finishWaiting(m.id, false)
             }
         }
-        guard ok else { return false }
+        guard ok, captureOwner == MeetingStore.shared.recordingOwner, captureOwner != nil else { return false }
         meetingID = m.id
         title = m.title
         startedAt = Date()
@@ -315,16 +361,17 @@ final class MeetingRecorder {
     }
 
     /// 开录音引擎：麦克风的声音交给 TrackWriter（转成 16 kHz、在停顿处切段、写 m4a）；打开了实时字幕时每帧也交给字幕
-    private func beginEngine() async throws {
+    private func beginEngine(owner: String) async throws {
+        guard captureOwner == owner, MeetingStore.shared.recordingOwner == owner else { throw CancellationError() }
         guard let id = meetingID else { return }
         let session = self.session, start = Int64(sessionStart.timeIntervalSince1970 * 1000)
-        let caps = liveCaptions ? MeetingCaptions { [weak self] text in self?.caption = text } : nil
-        let onFrame: (([Float], SpeechCutter.Step) -> Void)? = caps.map { c in { frame, step in c.push(frame, step) } }
+        let tap = captionTap
+        let onFrame: (([Float], SpeechCutter.Step) -> Void)? = { frame, _ in tap.current?.push(frame) }
         let writer = TrackWriter(track: "room", directory: MeetingUploader.shared.directory, onFrame: onFrame) { seg in
             Task { @MainActor in
                 if seg.peak < Self.silencePeak || seg.duration < 0.5 { try? FileManager.default.removeItem(at: seg.url); return }
                 MeetingUploader.shared.enqueue(file: seg.url, meta: .init(
-                    meetingId: id, session: session, track: "room", seq: seg.seq,
+                    owner: owner, meetingId: id, session: session, track: "room", seq: seg.seq,
                     at: Int64(seg.at.timeIntervalSince1970 * 1000), start: start, duration: Int(seg.duration * 1000)))
             }
         }
@@ -349,10 +396,46 @@ final class MeetingRecorder {
         } catch {
             throw Failure(message: String(localized: "无法开始录音（麦克风可能正被其他 App 占用）"))
         }
+        // Starting the engine suspends on the audio queue. Never attach live
+        // captions to the new login if the session changed in the meantime.
+        guard captureOwner == owner, MeetingStore.shared.recordingOwner == owner, self.session == session else {
+            AudioSessionQueue.later { box.engine.inputNode.removeTap(onBus: 0); box.engine.stop() }
+            writer.finish()
+            throw CancellationError()
+        }
         engine = box.engine
         self.writer = writer
-        captions = caps
-        caps?.start()
+        if wantCaptions { startCaptions() }
+    }
+
+    /// 录音中打开、关掉实时字幕
+    func setCaptions(_ on: Bool) {
+        guard engine != nil else { return }
+        wantCaptions = on
+        if on { startCaptions() } else { stopCaptions() }
+    }
+
+    private func startCaptions() {
+        guard captions == nil else { return }
+        let c = MeetingCaptions(onText: { [weak self] text, live in
+            self?.caption = text
+            self?.captionLive = live
+        }, onError: { [weak self] message in self?.captionError = message })
+        captions = c
+        captionTap.current = c
+        captionsOn = true
+        captionError = nil
+        c.start()
+    }
+
+    private func stopCaptions() {
+        captionTap.current = nil
+        captions?.stop()
+        captions = nil
+        captionsOn = false
+        caption = ""
+        captionLive = ""
+        captionError = nil
     }
 
     /// 停录音引擎，把最后一段收尾交给上传队列
@@ -364,8 +447,7 @@ final class MeetingRecorder {
         engine = nil
         writer?.finish()
         writer = nil
-        captions?.stop()
-        captions = nil
+        stopCaptions()
     }
 
     private func meter() {
@@ -421,6 +503,7 @@ final class MeetingUploader {
     nonisolated static let sessionID = (Bundle.main.bundleIdentifier ?? "ardelva") + ".meeting-upload"
 
     struct Meta: Codable {
+        let owner: String
         var meetingId: String
         var session: String
         var track: String
@@ -448,6 +531,9 @@ final class MeetingUploader {
     @ObservationIgnored private var inFlight: Set<String> = []
     @ObservationIgnored private var sessionMade = false
     @ObservationIgnored private var scanning = false
+    @ObservationIgnored private var queued: [(URL, Meta)] = []
+    @ObservationIgnored private var deferredNames = Set<String>()
+    private static let maxUploads = 4
     @ObservationIgnored private var failures = 0
     @ObservationIgnored private var retryTask: Task<Void, Never>?
     /// 系统在后台传完、唤醒 App 处理时给的回调：处理完调用
@@ -473,7 +559,9 @@ final class MeetingUploader {
     var directory: URL { dir }
 
     func enqueue(file: URL, meta: Meta) {
-        if let d = try? JSONEncoder().encode(meta) { try? d.write(to: file.appendingPathExtension("json"), options: .atomic) }
+        do { try JSONEncoder().encode(meta).write(to: file.appendingPathExtension("json"), options: .atomic) }
+        catch { lastError = error.localizedDescription; return }
+        // 马上算进「还没传」：整理笔记要等它传完，不能等扫描完才知道（kick 是异步的）
         pending = items().count
         kick()
     }
@@ -511,18 +599,40 @@ final class MeetingUploader {
 
     private func schedule(busy: Set<String>) {
         inFlight.formUnion(busy)
-        let todo = items().filter { !inFlight.contains($0.0.lastPathComponent) }
-        pending = items().count
-        guard !todo.isEmpty else { return }
+        guard let owner = MeetingStore.shared.recordingOwner else { pending = 0; return }
+        let files = items()
+        pending = files.count
+        queued = files.filter {
+            let name = $0.0.lastPathComponent
+            return !inFlight.contains(name) && !deferredNames.contains(name)
+        }.sorted { $0.1.at > $1.1.at }
+        drain(owner: owner)
+    }
+
+    // Refill slots from the snapshot. A failure goes to the next retry round,
+    // so even an unreadable oldest segment cannot starve newer recordings.
+    private func drain(owner: String) {
         guard let api = MeetingStore.shared.api else { lastError = String(localized: "没有登录云端，录音先存在手机上"); return }
-        for (file, m) in todo {
+        while inFlight.count < Self.maxUploads, let (file, m) = queued.popLast() {
+            let name = file.lastPathComponent
+            guard m.owner == owner, !inFlight.contains(name), !deferredNames.contains(name) else { continue }
+            guard FileManager.default.isReadableFile(atPath: file.path) else {
+                deferredNames.insert(name)
+                lastError = String(localized: "上传失败，稍后自动重试")
+                retryLater()
+                continue
+            }
             var q = URLComponents()
             q.queryItems = [
                 URLQueryItem(name: "session", value: m.session), URLQueryItem(name: "track", value: m.track),
                 URLQueryItem(name: "seq", value: String(m.seq)), URLQueryItem(name: "at", value: String(m.at)),
                 URLQueryItem(name: "start", value: String(m.start)), URLQueryItem(name: "duration", value: String(m.duration)),
             ]
-            guard let req = try? api.authorizedRequest("POST", "/meetings/\(CloudAPI.segment(m.meetingId))/chunks?" + (q.percentEncodedQuery ?? ""), contentType: "audio/mp4") else { continue }
+            guard let req = try? api.authorizedRequest("POST", "/meetings/\(CloudAPI.segment(m.meetingId))/chunks?" + (q.percentEncodedQuery ?? ""), contentType: "audio/mp4") else {
+                deferredNames.insert(name)
+                retryLater()
+                continue
+            }
             let t = session.uploadTask(with: req, fromFile: file)
             t.taskDescription = file.lastPathComponent
             inFlight.insert(file.lastPathComponent)
@@ -536,15 +646,12 @@ final class MeetingUploader {
         let file = dir.appendingPathComponent(name)
         if error == nil, (200..<300).contains(status) {
             remove(file)
-            lastError = nil
+            if deferredNames.isEmpty { lastError = nil }
             failures = 0
         } else if error == nil, (400..<500).contains(status), status != 401, status != 408, status != 429 {
             struct ErrorBody: Decodable { var error: String? }
             lastError = (try? JSONDecoder().decode(ErrorBody.self, from: body))?.error ?? "HTTP \(status)"
-            if status == 404 || status == 410 {
-                // 会议已经被删了：这段没处可传，丢掉
-                remove(file)
-            } else {
+            do {
                 // 服务器不收（权限、大小、格式等）：录音不能丢，挪到「未能上传」文件夹留着，不再自动重试
                 let failed = dir.appendingPathComponent("failed", isDirectory: true)
                 try? FileManager.default.createDirectory(at: failed, withIntermediateDirectories: true)
@@ -552,11 +659,14 @@ final class MeetingUploader {
                 try? FileManager.default.moveItem(at: file.appendingPathExtension("json"), to: failed.appendingPathComponent(name + ".json"))
             }
         } else if FileManager.default.fileExists(atPath: file.path) {
+            deferredNames.insert(name)
             failures += 1
             lastError = String(localized: "上传失败，稍后自动重试")
             retryLater()
         }
-        pending = items().count
+        if !FileManager.default.fileExists(atPath: file.path) { pending = max(0, pending - 1) }
+        if let owner = MeetingStore.shared.recordingOwner { drain(owner: owner) }
+        if inFlight.isEmpty && queued.isEmpty { pending = items().count }
     }
 
     private func retryLater() {
@@ -565,15 +675,17 @@ final class MeetingUploader {
         retryTask = Task {
             try? await Task.sleep(for: .seconds(delay))
             retryTask = nil
+            deferredNames.removeAll()
             kick()
         }
     }
 
     private func items() -> [(URL, Meta)] {
+        guard let owner = MeetingStore.shared.recordingOwner else { return [] }
         let files = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
         return files.filter { $0.pathExtension == "m4a" }.compactMap { u -> (URL, Meta)? in
             guard let d = try? Data(contentsOf: u.appendingPathExtension("json")),
-                  let m = try? JSONDecoder().decode(Meta.self, from: d) else { return nil }
+                  let m = try? JSONDecoder().decode(Meta.self, from: d), m.owner == owner else { return nil }
             return (u, m)
         }
         .sorted { $0.1.at < $1.1.at }
@@ -613,3 +725,13 @@ func meetingElapsed(_ seconds: Double) -> String {
 
 /// 录音引擎从录音会话的队列交回主线程
 private struct MeetingEngineBox: @unchecked Sendable { let engine: AVAudioEngine }
+
+/// 录音线程读、主线程换的当前字幕
+private final class CaptionTap: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: MeetingCaptions?
+    var current: MeetingCaptions? {
+        get { lock.withLock { value } }
+        set { lock.withLock { value = newValue } }
+    }
+}

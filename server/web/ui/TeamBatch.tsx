@@ -16,12 +16,12 @@ export function TeamBatch(props: Props) {
   const cells = value
     .replace(/\r\n?/g, "\n")
     .replace(/\n$/, "")
-    .split("\n")
+    .split("\n",501)
     .map((line) => line.split("\t"));
   const append = start === "new",
     index = Number(start);
   const targets = sheet.rows.slice(index, index + cells.length);
-  const width = Math.max(...cells.map((r) => r.length));
+  const width = cells.reduce((max,row)=>Math.max(max,row.length),0);
   const count = cells.reduce((n, r) => n + r.length, 0);
   const valid =
     !!value &&
@@ -31,7 +31,7 @@ export function TeamBatch(props: Props) {
       ? cells.length <= 500 && fields.slice(column, column + width).every((f) => props.admin || !f.approval)
       : count <= 100 && targets.length === cells.length && targets.every((r) => !r.deleted));
   const save = async () => {
-    if (!valid) return;
+    if (busy || !valid) return;
     wait(true);
     fail("");
     try {
@@ -56,13 +56,18 @@ export function TeamBatch(props: Props) {
     }
   };
   return (
-    <Modal title={t("批量粘贴")} onClose={props.close}>
-      <div className="team-card">
+    <Modal protect title={t("批量粘贴")} onClose={()=>{if(!busy)props.close()}} actions={<>
+      <button className="btn ghost" disabled={busy} onClick={props.close}>{t("取消")}</button>
+      <button className="btn primary" disabled={busy || !valid} onClick={save}>
+        {append ? t("批量新增") : t("确认覆盖")}
+      </button>
+    </>}>
+      <div className="modal-scroll sheet-cell-editor">
         <small>
           {t("粘贴制表符分隔的数据。按可编辑列依次填写，跳过公式和关联列。新增最多 500 行，覆盖最多 100 格。")}
         </small>
         <div className="team-line">
-          <select className="select" value={start} onChange={(e) => set(e.target.value)}>
+          <select aria-label={t("起始行")} className="select" value={start} onChange={(e) => set(e.target.value)}>
             <option value="new">{t("批量新增")}</option>
             {sheet.rows.map((r, i) => (
               <option key={r.id} disabled={!!r.deleted} value={i}>
@@ -70,7 +75,7 @@ export function TeamBatch(props: Props) {
               </option>
             ))}
           </select>
-          <select className="select" value={column} onChange={(e) => choose(+e.target.value)}>
+          <select aria-label={t("起始列")} className="select" value={column} onChange={(e) => choose(+e.target.value)}>
             {fields.map((f, i) => (
               <option key={f.id} value={i}>
                 {f.name}
@@ -79,7 +84,7 @@ export function TeamBatch(props: Props) {
           </select>
         </div>
         <textarea
-          className="input"
+          className="textarea"
           rows={6}
           maxLength={300000}
           placeholder={t("粘贴表格数据")}
@@ -87,7 +92,7 @@ export function TeamBatch(props: Props) {
           onChange={(e) => change(e.target.value)}
         />
         <small>
-          {cells.length} × {width} ·{" "}
+          {!value?0:cells.length>500?"500+":cells.length} × {!value?0:width} ·{" "}
           {fields
             .slice(column, column + width)
             .map((f) => f.name + (f.approval && !props.admin ? " ◇" : ""))
@@ -99,14 +104,6 @@ export function TeamBatch(props: Props) {
             {error}
           </div>
         )}
-        <div className="team-line">
-          <button className="btn" onClick={props.close}>
-            {t("取消")}
-          </button>
-          <button className="btn primary" disabled={busy || !valid} onClick={save}>
-            {append ? t("批量新增") : t("确认覆盖")}
-          </button>
-        </div>
       </div>
     </Modal>
   );

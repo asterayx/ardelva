@@ -1,7 +1,7 @@
 // 编辑器里的列表操作：工具栏「列表 / 编号 / 待办」对选中的每一行生效（再点一次变回普通文字）、
 // Tab / Shift+Tab 缩进或退回列表项（表格、代码块、普通文字照旧），删除或回车增删列表项后有序列表自动重新编号。
 // 规则在 src/notes/lists.ts（纯函数，有单元测试）。回车续写列表、空项回车结束列表 / 退回一级由 @codemirror/lang-markdown 负责。
-import { EditorState, Prec, type ChangeSpec, type Extension, type Text, type Transaction } from "@codemirror/state";
+import { EditorState, Prec, type StateCommand, type TransactionSpec, type ChangeSpec, type Extension, type Text, type Transaction } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import { insertNewlineContinueMarkupCommand } from "@codemirror/lang-markdown";
 import { indentList, parseListLine, renumber, toggleList, groupStart, type ListKind } from "../../../src/notes/lists";
@@ -95,6 +95,27 @@ function renumberAfter(tr: Transaction) {
   return [tr, { changes, sequential: true }];
 }
 
+const continueMarkup = insertNewlineContinueMarkupCommand({ nonTightLists: false });
+
+/// 回车续写列表。光标在 [[双链]] 中间（不含两端）时先挪到链接后面：双链不能跨行，回车只会把它拆坏
+/// （点行尾的链接时原文展开、折行，手机上光标常落在折行处）
+export const enterContinueList: StateCommand = (target) => {
+  const sel = target.state.selection.main;
+  if (sel.empty) {
+    const line = target.state.doc.lineAt(sel.head);
+    for (const m of line.text.matchAll(/!?\[\[[^\[\]\n]+?\]\]/g)) {
+      const a = line.from + (m.index ?? 0), b = a + m[0].length;
+      if (sel.head > a && sel.head < b) {
+        const state = target.state.update({ selection: { anchor: b } }).state;
+        const send = (spec: TransactionSpec) => target.dispatch(target.state.update({ ...spec, scrollIntoView: true, userEvent: "input" }));
+        if (!continueMarkup({ state, dispatch: (tr) => send({ changes: tr.changes, selection: tr.selection }) })) send({ changes: { from: b, insert: "\n" }, selection: { anchor: b + 1 } });
+        return true;
+      }
+    }
+  }
+  return continueMarkup(target);
+};
+
 export function listExtensions(): Extension {
   return [
     EditorState.transactionFilter.of(renumberAfter),
@@ -104,6 +125,6 @@ export function listExtensions(): Extension {
     ])),
     // 回车续写列表（同样的符号、同一级，编号 +1，待办变成未完成）；空项回车：嵌套的退回一级，顶层的结束列表。
     // nonTightLists: false：第二项是空项时也直接退回 / 结束（默认会插一个空行把列表变成松散列表）
-    Prec.highest(keymap.of([{ key: "Enter", run: insertNewlineContinueMarkupCommand({ nonTightLists: false }) }])),
+    Prec.highest(keymap.of([{ key: "Enter", run: enterContinueList }])),
   ];
 }

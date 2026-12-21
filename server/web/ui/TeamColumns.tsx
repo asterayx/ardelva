@@ -1,7 +1,7 @@
 import { useState, useEffect } from "react";
 import { api } from "../lib/api";
 import { t } from "../lib/i18n";
-import { Tables } from "../lib/tables";
+import { Tables, useTablesVersion } from "../lib/tables";
 import type { ColumnType, TableMeta } from "../../src/tables/types";
 import type { Entry, Field, Sheet, SpaceData } from "../../src/org/spaceTypes";
 import { errorText } from "./common";
@@ -32,6 +32,22 @@ export function crmFields() {
 export function CopyTables({ base, saved }: { base: string; saved: (id: string) => void }) {
   const [catalog, set] = useState<{ tables: TableMeta[]; seq: number }>();
   const [ids, choose] = useState<string[]>([]);
+  const version = useTablesVersion(s => s.list);
+  const [requested, request] = useState(0);
+  const [loading, setLoading] = useState(false);
+  useEffect(() => {
+    if (!requested) return;
+    let current = true;
+    setLoading(true);
+    Tables.list().then(next => {
+      if (!current) return;
+      set(next);
+      choose(selected => selected.filter(id => next.tables.some(t => t.id === id)));
+      fail("");
+    }).catch(e => { if (current) fail(errorText(e)); })
+      .finally(() => { if (current) setLoading(false); });
+    return () => { current = false; };
+  }, [requested, version]);
   const [busy, setBusy] = useState(false);
   const [error, fail] = useState("");
   const run = async (action: () => Promise<void>) => {
@@ -55,13 +71,8 @@ export function CopyTables({ base, saved }: { base: string; saved: (id: string) 
       </p>
       <button
         className="btn sm"
-        disabled={busy}
-        onClick={() =>
-          run(async () => {
-            set(await Tables.list());
-            choose([]);
-          })
-        }
+        disabled={busy || loading}
+        onClick={() => request(n => n + 1)}
       >
         {catalog ? t("刷新") : t("选择个人表格")}
       </button>
@@ -80,7 +91,7 @@ export function CopyTables({ base, saved }: { base: string; saved: (id: string) 
           ))}
           <button
             className="btn primary"
-            disabled={busy || !ids.length}
+            disabled={busy || loading || !ids.length}
             onClick={() =>
               run(async () =>
                 saved((await api<{ id: string }>("POST", base + "/copyTables", { seq: catalog.seq, ids })).id),
@@ -237,7 +248,7 @@ function RelationPicker({
       clearTimeout(timer);
       c.abort();
     };
-  }, [query, id]);
+  }, [base, query, id]);
   const selected = decode(value);
   return (
     <>
@@ -340,6 +351,7 @@ export function TeamInput({
         aria-label={label}
         className="input"
         type={field.type === "date" && field.time ? "datetime-local" : field.type}
+        autoFocus
         step="any"
         value={field.time ? value.replace(" ", "T") : value}
         onChange={(e) => change(field.time ? e.target.value.replace("T", " ") : e.target.value)}

@@ -1,11 +1,27 @@
-import { Link, useSearch } from "wouter";
+import { AttachmentImage } from "./AttachmentImage";
+import { imageType } from "../lib/teamImage";
+import { NoteIcon } from "./notes/NoteIcon";
+import { TeamDocumentMenu } from "./TeamDocumentMenu";
+import { taskDocument } from "../../src/org/taskMarkdown";
+import { LibraryTabs } from "./notes/LibraryTabs";
+import { locateTreeRow } from "./notes/locateTreeRow";
+import { FileBreadcrumb } from "./notes/FileBreadcrumb";
+import { expandSpacePath, useLibraryTab } from "../lib/libraryNavigation";
+import {SpaceTemplatePicker} from "./notes/OrganizationTemplates";
+import { directoryOrder } from "../../src/org/spaceTypes";
+import {TablePage} from "./TableGrid";
+import {readFolder,type Page} from "../lib/networkFolder";
+import {DocumentAccess} from "./DocumentAccess";
+import { Link, useLocation, useSearch } from "wouter";
 import { useStore } from "../lib/store";
+import { CompanyTree, FolderItems, isResource, LocatedDocument, RoomTree } from "./Enterprise";
+import { KnowledgeAsk } from "./KnowledgeAsk";
 import { TeamAssistant } from "./TeamAssistant";
 import { TeamDirectory, SpaceStructure, pathName } from "./TeamDirectory";
 import { TeamActivity } from "./TeamActivity";
-import { useState, useEffect, useRef, type ReactNode } from "react";
+import { useState, useEffect, useRef, useMemo, useLayoutEffect, type ReactNode } from "react";
 import {
-  Users,
+  X, Download, Ellipsis, MessageSquare, Users, Trash2, LayoutTemplate, Puzzle, Search,
   ChevronRight,
   ChevronLeft,
   Plus,
@@ -23,11 +39,12 @@ import {
 import { api, APIError, saveBlob } from "../lib/api";
 import { NotesAPI, useNotes } from "../lib/notes";
 import { Orgs, type MyOrgs } from "../lib/orgs";
-import { t } from "../lib/i18n";
-import { TopBar, Modal, formatTime, errorText, useConfirm } from "./common";
+import { lang, t } from "../lib/i18n";
+import { TopBar, Modal, formatTime, errorText, useConfirm, askConfirm } from "./common";
 import { post } from "../embed/bridge";
 import {
   kinds,
+  formats, formatOf, documentName,
   roles,
   type SpaceRole,
   type ItemKind,
@@ -39,17 +56,31 @@ import {
 } from "../../src/org/spaceTypes";
 import { CopyTables, crmFields } from "./TeamColumns";
 import { TeamSheet } from "./TeamSheet";
-import { Document } from "./LinkSharing";
+import {NetworkNote,NetworkTitle} from "./NetworkNote";
 
 const names = () => ({
   note: t("笔记"),
-  file: t("文件"),
+  file: t("附件"),
   table: t("表格"),
   chat: t("团队对话"),
   memory: t("团队记忆"),
   task: t("任务"),
   meeting: t("会议纪要"),
 });
+const formatNames = () => ({markdown:"Markdown",table:t("表格"),attachment:t("附件")});
+type HomeProps={s:SpaceData;go:(id:string)=>void;base:string;item:Item};
+function Homepage(props:HomeProps){
+  const {go,item,base,s}=props;
+  const {data,status}=useData<{text:string}>(signal=>api("GET",base+"/version/"+item.id+"/"+item.rev,undefined,{signal}),item.rev);
+  return <section className="ent-home">
+    <div className="room-readme">
+      <button onClick={()=>go(item.id)}><FileText size={14}/>README.md</button>
+    </div>
+    {status}
+    {data && (data.text ? <NetworkNote preview item={{...item,text:data.text}} {...{s,go,base}}/> :
+      <p className="hint">{t("空间首页尚未填写。")}</p>)}
+  </section>;
+}
 const icons = {
   note: FileText,
   file: Paperclip,
@@ -67,7 +98,7 @@ const permissions = () => ({
   owner: t("所有者"),
 });
 const person = (list: Member[], id: string) => list.find((p) => p.id === id)?.name ?? id;
-function useData<T>(read: (s: AbortSignal) => Promise<T>, version = 0) {
+function useData<T>(read: (s: AbortSignal) => Promise<T>, version: number | string = 0) {
   const [data, update] = useState<T>();
   const [error, setError] = useState("");
   const [count, bump] = useState(0);
@@ -126,16 +157,44 @@ function useAction() {
     ) : null,
   };
 }
-export function TeamSpaces({ menu, native = false }: { menu: ReactNode; native?: boolean }) {
+// IDs only. The server still checks membership, space access and item permissions.
+function useSpaceRoute(native: boolean) {
+  const [, navigate] = useLocation();
+  const search = useSearch();
+  const params = new URLSearchParams(search);
+  const id = (k: string) => {
+    const value = params.get(k) ?? "";
+    return /^[a-zA-Z0-9-]{1,80}$/.test(value) ? value : "";
+  };
+  return {
+    org: id("org"), space: id("space"), item: id("item"), tab: id("tab"),
+    go(org: string, space = "", item = "", tab = "items", replace = false) {
+      if (native) return;
+      const next = new URLSearchParams({ org });
+      if (space) next.set("space", space);
+      if (item) next.set("item", item);
+      if (tab !== "items") next.set("tab", tab);
+      navigate("/spaces?" + next, { replace });
+    },
+  };
+}
+
+export function TeamSpaces({ menu, native = false, demoReader }: { menu: ReactNode; native?: boolean; demoReader?:boolean }) {
   const version = useStore((s) => s.configVersion);
   const { data, status, refresh } = useData<MyOrgs>((s) => Orgs.mine(s), version);
-  const search = useSearch();
-  const [chosen, select] = useState(() => new URLSearchParams(search).get("org") ?? "");
+  const route = useSpaceRoute(native);
+  const [local, setLocal] = useState(route.org);
+  const chosen = native ? local : route.org;
+  const policy=useData(async signal=>chosen && !demoReader ? Orgs.info(chosen,signal) : null,chosen+"-"+version).data;
+  const select = (org: string, replace = false) => {
+    if (native) setLocal(org);
+    else route.go(org, "", "", "items", replace);
+  };
   const { run, busy, failure } = useAction();
   const paused = data?.spacesEnabled === false;
   // Pin the first selection. A removed membership must never redirect edits to a different organization.
   useEffect(() => {
-    if (!chosen && data?.orgs.length) select(data.orgs[0].id);
+    if (!chosen && data?.orgs.length) select(data.orgs[0].id, true);
   }, [chosen, data]);
   useEffect(() => {
     const onVisible = () => { if (!document.hidden) refresh(); };
@@ -144,12 +203,12 @@ export function TeamSpaces({ menu, native = false }: { menu: ReactNode; native?:
   }, []);
   const current = chosen ? data?.orgs.find((o) => o.id === chosen) : data?.orgs[0];
   const org = paused ? undefined : current?.id;
-  return (
+  const directory:Directory = children => (
     <>
-      <TopBar menu={menu} title="" capsule={t("团队空间")} />
+      {(!demoReader || menu)&&<TopBar menu={menu} title="" capsule={data?.single?t("企业知识库"):t("团队空间")} />}
       <div className="page">
-        <div className="page-inner team">
-          <header className="team-scope">
+        <div className={"page-inner team"+(data?.single?" company-library":"")}>
+          {(!data?.single || !current) && <header className="team-scope">
             <Users size={20} aria-hidden />
             <div>
               {data && (data.orgs.length > 1 || (!current && data.orgs.length > 0)) && !paused ? (
@@ -167,10 +226,13 @@ export function TeamSpaces({ menu, native = false }: { menu: ReactNode; native?:
               ) : <h1>{current?.name ?? t("团队空间")}</h1>}
               {org && current && <small>{current.role === "owner" ? t("所有者") : current.role === "admin" ? t("管理员") : t("普通成员")}</small>}
             </div>
-            {org && !native && <Link className="btn sm" href={"/org/" + encodeURIComponent(org)}>{t("组织与邀请")}</Link>}
-          </header>
+            {org && <Link className="btn sm" href={"/org/" + encodeURIComponent(org)}>{current?.role === "owner" || current?.role === "admin" ? t("组织概览") : t("组织与邀请")}</Link>}
+          </header>}
           {status}
           {failure}
+          {policy && policy.id===org && policy.policies.teamPersonalApi==="on" &&
+            (policy.managedServices===false || policy.policies.membersOwnProviders==="on") &&
+            <p className="hint">{policy.policies.teamApiPriority==="organization"?t("组织优先"):t("个人优先")} · {t("使用个人 API 时，相关组织资料会发送到你选择的服务商，费用由你承担。")}</p>}
           {data && !paused && data.invites.map((i) => (
             <section className="team-card team-line" key={i.inviteId}>
               <strong>{i.orgName} · {t("邀请你加入")}</strong>
@@ -186,24 +248,34 @@ export function TeamSpaces({ menu, native = false }: { menu: ReactNode; native?:
               <h2>{paused ? t("团队空间已暂停") : chosen ? t("当前组织已不可用") : t("与团队共享工作")}</h2>
               <p className="hint">{paused ? t("个人空间仍可使用，请联系管理员了解恢复时间。") :
                 chosen && data.orgs.length ? t("请选择其他组织继续。") : t("在设置中打开「组织与邀请」，创建组织或通过邀请加入。")}</p>
-              {!native && !paused && <Link className="btn" href="/settings#org">{t("组织与邀请")}</Link>}
+              {!paused && <Link className="btn" href={native?"/enterprise":"/settings#org"}>{t("组织与邀请")}</Link>}
             </section>
           )}
-          {org && <Library key={org} base={"/o/" + encodeURIComponent(org) + "/spaces"} native={native} />}
+          {children}
         </div>
       </div>
     </>
   );
+  return org ? <Library demoReader={demoReader} directory={directory} enterprise={!!data?.single} key={org} org={org} base={"/o/" + encodeURIComponent(org) + "/spaces"} native={native} /> : directory(null);
 }
 
-function Library({ base, native }: { base: string; native: boolean }) {
+type Directory=(children:ReactNode)=>ReactNode;
+function Library({ org, base, native,enterprise,directory,demoReader }: {demoReader?:boolean;directory:Directory;enterprise:boolean; org: string; base: string; native: boolean }) {
   const { data, status, refresh } = useData<SpaceHome>((signal) => api("GET", base, undefined, { signal }));
-  const [space, open] = useState("");
+  const route = useSpaceRoute(native);
+  const shared=useData<{space:string;item:Item}[]>(signal=>enterprise?api("GET",base+"/shared",undefined,{signal}):Promise.resolve([]),data?.spaces.length);
+  const [localSpace, setSpace] = useState(route.space);
+  const space = native ? localSpace : route.space;
+  const open = (id: string, item = "") => {
+    if (native) { setSpace(id); selectItem(item); }
+    else route.go(org, id, item);
+  };
   const [name, rename] = useState("");
+
   const [all, setAll] = useState(false);
   const [code, setCode] = useState("");
   const { run, busy, failure } = useAction();
-  const [initial, selectItem] = useState("");
+  const [initial, selectItem] = useState(route.item);
   const [query, setQuery] = useState("");
   const [hits, result] = useState<{ space: string; name: string; item: Item }[]>();
   const searchID = useRef(0);
@@ -217,31 +289,55 @@ function Library({ base, native }: { base: string; native: boolean }) {
       if (!document.hidden) {
         clear();
         refresh();
+        shared.refresh();
       }
     };
     document.addEventListener("visibilitychange", reset);
     return () => document.removeEventListener("visibilitychange", reset);
   }, []);
+  const direct=native?initial:route.item;
+  const resource=enterprise && (route.tab==="templates" || route.tab==="skills") ? route.tab : "";
+  if(resource && !space) return directory(
+    <CompanyResources key={resource} native={native} demoReader={demoReader} base={base} rooms={data?.spaces??[]} resource={resource}
+      open={(room,id)=>native?open(room,id):route.go(org,room,id,resource)} />
+  );
+  if(enterprise && space && direct && data && !data.spaces.some(r=>r.id===space)){
+    // A direct grant gives no access to the directory, siblings or member list.
+    const scoped:SpaceData={id:space,name:"",actor:data.actor,role:"reader",owner:"",archived:0,version:0,items:[],groups:[],members:[],people:[],pending:[],notices:[],grants:[]};
+    const path=base+"/"+space;
+    const exit=()=>{open("");refresh();shared.refresh()};
+    return <>
+
+      <Detail key={direct} base={path} s={scoped} entry={direct} native={native} counter={0} onFiles={()=>{}}
+        go={()=>{}} exit={exit} send={async(op,b)=>{await api("POST",path+"/"+op,b)}}/>
+    </>;
+  }
   if (space)
     return (
-      <Room
-        initial={initial}
+      <Room directory={directory} org={org} resource={resource}
+        rooms={enterprise?data?.spaces:undefined} navigate={open}
+        initial={native ? initial : route.item}
         key={space}
         base={base + "/" + space}
         native={native}
         back={() => {
           selectItem("");
-          open("");
+          if(resource&&!native) route.go(org,"","",resource);
+          else open("");
           clear();
           refresh();
         }}
       />
     );
-  return (
+  return directory(
     <>
       {status}
       {failure}
-      <TeamDirectory {...{ base, refresh }} />
+      {enterprise && data && <CompanyOverview org={org} rooms={data.spaces} open={open}/>}
+      {enterprise&&!!shared.data?.length&&<details className="team-card"><summary>{t("与我共享")} · {shared.data.length}</summary>
+        {shared.data.map(({space,item})=><button key={item.id} className="team-row" onClick={()=>open(space,item.id)}>{item.title}</button>)}
+      </details>}
+      {!demoReader&&<TeamDirectory {...{ base, refresh }} />}
       {!!data?.spaces.length && (
         <form
           className="team-line"
@@ -271,7 +367,7 @@ function Library({ base, native }: { base: string; native: boolean }) {
           </button>
         </form>
       )}
-      {hits && (
+      {!demoReader && hits && (
         <div className="team-card">
           <TeamAssistant {...{ base, hits }} />
         </div>
@@ -282,8 +378,7 @@ function Library({ base, native }: { base: string; native: boolean }) {
           className="team-row"
           key={hit.item.id}
           onClick={() => {
-            selectItem(hit.item.id);
-            open(hit.space);
+            open(hit.space, hit.item.id);
           }}
         >
           <small>{hit.name}</small>
@@ -292,7 +387,7 @@ function Library({ base, native }: { base: string; native: boolean }) {
         </button>
       ))}
       <div className="team-grid">
-        {data?.spaces.map((s) => (
+        {data?.spaces.filter(s=>!enterprise||s.archived).map((s) => (
           <button
             key={s.id}
             className="team-cover"
@@ -313,6 +408,7 @@ function Library({ base, native }: { base: string; native: boolean }) {
           </button>
         ))}
       </div>
+      {!demoReader&&<>
       <form
         className="team-card"
         onSubmit={(e) => {
@@ -326,6 +422,7 @@ function Library({ base, native }: { base: string; native: boolean }) {
         }}
       >
         <h3>{t("新建空间")}</h3>
+
         <div className="team-line">
           <input
             className="input"
@@ -369,26 +466,127 @@ function Library({ base, native }: { base: string; native: boolean }) {
           </button>
         </div>
       </details>
+      </>}
     </>
   );
 }
 
+function CompanyOverview({org,rooms,open}:{org:string;rooms:SpaceHome["spaces"];open:(id:string,item?:string)=>void}){
+  const tab=useLibraryTab();
+  return <div className="notes-home library-nav room-tree">
+    <h1 className="page-title">{t("企业知识库")}</h1>
+    <LibraryTabs/>
+    <CompanyTree {...{org,rooms,open,tab}}/>
+  </div>;
+}
+
+type ResourceItem = {id:string;title:string;space:string;room:string;builtinSkill?:Item["builtinSkill"]};
+function CompanyResources({base,rooms,resource,open,native,demoReader}:{
+  native:boolean; demoReader?:boolean;
+  base:string;rooms:SpaceHome["spaces"];resource:"templates"|"skills";open:(space:string,item:string)=>void;
+}){
+  const templates=resource==="templates";
+  const [result, setResult] = useState<{room:string;created:number;skipped:number}>();
+  const name=templates?"模板":"技能";
+  const Icon=templates?LayoutTemplate:Puzzle;
+  const {data,status,refresh}=useData<ResourceItem[]>(signal=>api("GET",base+"/names",undefined,{signal}));
+  const [filter,search]=useState("");
+  const [selected,select]=useState("");
+  const [creating,create]=useState<Page>();
+  const {busy,failure,run}=useAction();
+  const available=rooms.filter(r=>!r.archived&&roles.indexOf(r.role)>=2);
+  const current=selected ? available.find(r=>r.id===selected) : available.find(r=>r.category==="common")??available[0];
+  const list=data?.filter(row=>row.title.startsWith(name+"/") &&
+    (row.room+"/"+row.title).toLowerCase().includes(filter.trim().toLowerCase()));
+  return <div className="notes-home room-tree">
+    <h1 className="page-title">{templates?t("企业模板"):t("企业技能")}</h1>
+    <p className="page-sub">{templates?t("新建文档时可选择有权访问的企业模板。"):t("有权限的成员可在个人助理中直接使用企业技能，企业更新后自动生效。企业品牌规范默认供全公司使用。")}</p>
+    <div className="team-line">
+      <input type="search" className="input" placeholder={t("按名字筛选")} value={filter} onChange={e=>search(e.target.value)}/>
+      {current && <>
+        <select className="select" value={current.id} disabled={busy} aria-label={t("保存到空间")} onChange={e=>{select(e.target.value);setResult(undefined)}}>
+          {available.map(r=><option key={r.id} value={r.id}>{r.name}</option>)}
+        </select>
+        {!templates && !demoReader && roles.indexOf(current.role)>=3 &&
+          <button className="btn sm" disabled={busy} onClick={()=>run(async()=>{
+            setResult(undefined);
+            const counts=await api<{created:number;skipped:number}>("POST",base+"/"+current.id+"/seedSkills",{lang});
+            setResult({...counts,room:current.name});
+            search("");
+            refresh();
+          })}><Puzzle size={15}/>{t("一键生成内置技能")}</button>}
+        <button className="btn primary sm" disabled={busy} onClick={()=>run(async()=>{
+          create(await readFolder(base+"/"+current.id,new AbortController().signal));
+        })}><Plus size={15}/>{templates?t("新建模板"):t("新建技能")}</button>
+      </>}
+    </div>
+    {failure}{status}
+    {result&&<p className="page-sub" role="status">{t("「{room}」新增 {created} 个技能，跳过 {skipped} 个已有技能。",result)}</p>}
+    {creating&&<NewItem resource base={base+"/"+creating.id} s={creating} folder={name}
+      close={()=>create(undefined)} saved={id=>{create(undefined);refresh();open(creating.id,id)}}/>}
+    <div className="kb-cards">
+      {list?.map(row=><div key={row.id} className="kb-card">
+        <button className="kb-card-main" onClick={()=>open(row.space,row.id)}>
+          <Icon size={20}/><span className="kb-card-text"><b>{row.title.slice(name.length+1).replace(/\.md$/i,"")}</b><small>{row.room}</small></span>
+          <ChevronRight size={15}/>
+        </button>
+        {row.builtinSkill && !demoReader && <button className="icon-btn" disabled={busy}
+          title={t("下载技能包")} aria-label={t("下载技能包")} onClick={()=>run(async()=>{
+            const file=await api<{name:string;bytes:string}>("GET",base+"/"+row.space+"/skillPackage/"+row.id);
+            if(native) post("spaceFile",file);
+            else saveBlob(new Blob([Uint8Array.from(atob(file.bytes), c=>c.charCodeAt(0))],{type:"application/zip"}),file.name);
+          })}><Download size={16}/></button>}
+      </div>)}
+      {list?.length===0&&<p className="kb-cards-empty">{t("这里暂无内容")}</p>}
+    </div>
+  </div>;
+}
+
 export type Send = (op: string, data?: object) => Promise<void>;
 function Room({
+  rooms, navigate,directory,org,resource,
   initial,
   base,
   back,
   native,
 }: {
+  directory:Directory;
+  org:string;
+  resource:string;
+  rooms?: SpaceHome["spaces"];
+  navigate:(id:string,item?:string)=>void;
   initial: string;
   base: string;
   back: () => void;
   native: boolean;
 }) {
-  const { data: s, status, refresh } = useData<SpaceData>((signal) => api("GET", base, undefined, { signal }));
-  const [entry, open] = useState(initial);
+  const cached = useRef<Page | undefined>(undefined);
+  const { data: s, status, refresh } = useData<Page>(async signal => {
+    const prev = cached.current;
+    try {
+      const page=await readFolder(base,signal,prev);
+      if(!signal.aborted && !page.unchanged)
+        window.dispatchEvent(new CustomEvent("folder-items",{detail:{base,page}}));
+      if (!signal.aborted) cached.current = page;
+      return page;
+    } catch (e) {
+      if (!signal.aborted) cached.current = undefined;
+      throw e;
+    }
+  });
+  const route = useSpaceRoute(native);
+  const [localEntry, open] = useState(initial);
+  const [target, locate] = useState<string>();
+  const treeRoot = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (target && treeRoot.current) return locateTreeRow(treeRoot.current, target, row => row.classList.add("active"));
+  }, [target]);
+  const entry = native ? localEntry : route.item;
   const [folder, chooseFolder] = useState("");
-  const [tab, setTab] = useState("items");
+  const [localTab, setTab] = useState("items");
+  const section = native ? localTab : route.tab;
+  const tab = rooms && section === "directory" ? "directory"
+    : (s?.demoReader ? ["members"] : ["members","inbox","trash"]).includes(section) ? section : "items";
   const [kind, setKind] = useState("");
   const [query, setQuery] = useState("");
   const [found, setFound] = useState<Item[]>();
@@ -429,10 +627,12 @@ function Room({
     setQuery("");
   };
   const go = (id: string) => {
+    route.go(org, route.space, id,resource||"items");
     open(id);
     setTab("items");
   };
   const exit = () => {
+    if(resource){back();return}
     go("");
     refresh();
   };
@@ -448,22 +648,79 @@ function Room({
         .filter(Boolean),
     ),
   ].sort();
+  const [shown, showMore] = useState(50);
+  useEffect(() => showMore(50), [tab, kind, folder, found]);
+  const [tag,pickTag]=useState("");
+  const libraryTab=useLibraryTab();
+  useEffect(()=>{pickTag("");setFound(undefined);setQuery("")},[libraryTab]);
+  function filterTag(value:string){
+    pickTag(value);
+    showMore(50);
+    chooseFolder("");
+    setKind("");
+    setQuery("");
+    setFound(undefined);
+    if (rooms) {
+      route.go(org, route.space, "", "directory");
+      open("");
+      setTab("directory");
+    } else exit();
+  }
+  const tags=[...new Set(s?.items.filter(i=>!i.deleted&&(!rooms||!isResource(i.title))).flatMap(i=>i.tags??[]).flatMap(t=>{
+    const parts=t.split("/");
+    return parts.map((_,i)=>parts.slice(0,i+1).join("/"));
+  }))].sort();
+  const home=s?.items.find(i=>i.home&&!i.deleted);
   const list = (s?.items ?? []).filter((i) =>
     tab === "trash"
       ? !!i.deleted
       : !i.deleted &&
-        (!kind || kind === i.kind) &&
+        (!tag||!tags.includes(tag)||i.tags?.some(value=>value===tag||value.startsWith(tag+"/"))) &&
+        (!rooms || (!isResource(i.title) && (found || tag || libraryTab==="tags" || (i.kind==="table")===(libraryTab==="tables")))) &&
+        (!kind || kind === formatOf(i.kind)) &&
+        (!i.home || !!found || !!kind) &&
         (!folder || !folders.includes(folder) || dir(i) === folder) &&
         (!found || found.some((f) => f.id === i.id)),
-  );
-  return (
+  ).sort(directoryOrder);
+  if (s && entry) return <>
+    {node}{failure}{status}
+    {target && rooms && <Modal title={t("企业知识库")} onClose={()=>locate(undefined)}
+      actions={<button className="btn ghost" onClick={()=>locate(undefined)}>{t("关闭")}</button>}>
+      <div ref={treeRoot} className="library-nav located-tree">
+        <div data-tree-key="library"><LibraryTabs/></div>
+        <LocatedDocument.Provider value={entry}>
+          <CompanyTree org={org} rooms={rooms} tab={libraryTab} open={(room,id)=>{
+            locate(undefined);
+            if (room === s.id) go(id ?? "");
+            else navigate(room,id);
+          }}/>
+        </LocatedDocument.Provider>
+      </div>
+    </Modal>}
+    <Detail tree={rooms ? {rooms,org,onLocate:native ? locate : undefined} : undefined} onTag={filterTag} onFiles={refresh} key={entry} {...{base,s,entry,native,counter,send,exit,go}}/>
+  </>;
+  const trash = (path:string) => run(async()=>{
+    if (!s) return;
+    // Count all nested files, including tables hidden by the current tab.
+    const children=s.items.filter(i=>!i.deleted && i.title.startsWith(path+"/"));
+    if(!admin&&children.some(i=>i.author!==s.actor))throw Error(t("文件夹里有你无权删除的内容，未作更改"));
+    const count=children.length;
+    const tables=children.filter(i=>i.kind==="table").length;
+    if(!await ask(t("将文件夹移入回收站？"),{confirm:t("移入回收站"),
+      body:t("「{path}」及其子目录共 {count} 项，含 {tables} 张表格。可从回收站逐项恢复。",{path,count,tables}),danger:true
+    }))return;
+    await send("trashFolder",{folder:path,count,revision:s.revision});
+  });
+  return directory(
     <>
       {node}
-      <div className="team-line">
+      <div className="room-toolbar">
         <button className="btn sm ghost" onClick={entry ? exit : back}>
           <ChevronLeft size={16} />
-          {entry ? s?.name : t("全部空间")}
+          {entry ? s?.name : rooms ? t("企业知识库") : t("全部空间")}
         </button>
+        {s && <small className="room-members">{permissions()[s.role]} · {t("{n} 位成员", { n: s.people.length })}</small>}
+        {s && editor && <button className="btn primary sm" onClick={() => create(true)}><Plus size={15}/>{t("新建内容")}</button>}
         <button
           className="btn sm"
           aria-label={t("刷新")}
@@ -479,34 +736,23 @@ function Room({
       </div>
       {status}
       {failure}
-      {s &&
-        (entry ? (
-          <Detail key={entry} {...{ base, s, entry, native, counter, send, exit, go }} />
-        ) : (
+      {s && (
           <>
-            <div className="team-line">
+            <div className="room-heading">
               <h2>{s.name}</h2>
-              <small>
-                {permissions()[s.role]} · {s.people.length} {t("成员")}
-              </small>
-              {editor && (
-                <button className="btn primary" onClick={() => create(true)}>
-                  <Plus size={15} />
-                  {t("新建内容")}
-                </button>
-              )}
-            </div>
-            <div className="team-tabs">
+              <nav className="team-tabs room-tabs" aria-label={s.name}>
               {[
-                ["items", t("内容")],
+                ["items", rooms ? t("首页") : t("内容")],
+                ...(rooms ? [["directory", t("目录")]] : []),
                 ["members", t("成员")],
-                ["inbox", t("通知")],
+                ...(s.demoReader ? [] : [["inbox", t("通知")]]),
                 ...(editor ? [["trash", t("回收站")]] : []),
               ].map(([id, name]) => (
                 <button
                   key={id}
                   aria-pressed={tab === id}
                   onClick={() => {
+                    route.go(route.org, route.space, "", id);
                     setTab(id);
                     setQuery("");
                     setFound(undefined);
@@ -518,11 +764,16 @@ function Room({
                   {id === "members" && !!s.pending.length && " •"}
                 </button>
               ))}
+              </nav>
             </div>
+            {!rooms&&tags.length>0&&tab==="items"&&<div className="team-tabs">
+              <button aria-pressed={!tag} onClick={()=>pickTag("")}>{t("全部标签")}</button>
+              {tags.map(value=><button key={value} aria-pressed={tag===value} onClick={()=>pickTag(value)}>#{value}</button>)}
+            </div>}
             {tab === "members" ? (
               <>
                 {s.role === "owner" && <SpaceStructure key={s.version} {...{ base, s, send }} />}
-                <Access {...{ s, send, back, admin }} />
+                <Access {...{ s, send, back, admin: admin || !!s.manager }} />
               </>
             ) : tab === "inbox" ? (
               <>
@@ -553,6 +804,53 @@ function Room({
               </>
             ) : (
               <>
+                {rooms && (tab==="items" || tab==="directory") ? <>
+                  <div className="space-start" hidden={tab!=="items"}>
+                    <KnowledgeAsk key={base} base={base.slice(0,base.lastIndexOf("/"))} room={s} rooms={rooms}
+                        welcome={home ? <Homepage {...{s,go,base}} key={home.id} item={home}/> :
+                          <p className="hint">{t("空间首页尚未填写。")}</p>}
+                        documents={s.items.filter(item=>!item.deleted&&!isResource(item.title))}
+                        open={(sid,item)=>sid===s.id?go(item??""):navigate(sid,item)}/>
+                  </div>
+                  {tab==="directory" && <div className="notes-home library-nav room-tree">
+                    <div className="room-browser-tools">
+                      <form className="notes-search notes-home-search" onSubmit={e=>{e.preventDefault();void run(search)}}>
+                        <Search size={15}/>
+                        <input type="search" placeholder={t("搜索标题、正文与讨论")} maxLength={100}
+                          value={query} onChange={e=>{setQuery(e.target.value);setFound(undefined)}}/>
+                        {query.trim()&&<button className="btn sm ghost" disabled={busy}>{t("搜索")}</button>}
+                      </form>
+                      <LibraryTabs/>
+                    </div>
+                    {tag && <button className="btn sm" onClick={()=>pickTag("")}>#{tag} ×</button>}
+                    {!tag && libraryTab==="tags" && <div className="team-tabs">
+                      {tags.map(value=><button key={value} onClick={()=>pickTag(value)}>#{value}</button>)}
+                      {!tags.length&&<span>{t("暂无标签")}</span>}
+                    </div>}
+                    {home && !found && !tag && libraryTab==="files" &&
+                      <button className="room-readme-link" onClick={()=>go(home.id)}><FileText size={15}/>README.md</button>}
+
+                    {(libraryTab!=="tags"||tag||found) && <div className="library-folder">
+                      <FolderItems key={libraryTab} items={list} folderKey={"space/"+org+"/"+s.id}
+                        subspaces={found||tag ? [] : rooms.filter(r=>r.parent===s.id&&!r.archived).map(r=>({
+                          name:r.name, node:<RoomTree key={"space/"+r.id} s={r} {...{rooms,org}} open={navigate} tab={libraryTab}/>
+                        }))}
+                        reveal={!!found||!!tag}
+                        action={editor&&!found&&!tag?path=><button className="folder-overview folder-trash"
+                          disabled={busy} onClick={()=>void trash(path)}
+                          title={t("移入回收站")} aria-label={t("删除文件夹「{name}」",{name:path})}><Trash2 size={15}/></button>:undefined}
+                        render={(name,i)=>{
+                          const Icon=icons[i.kind];
+                          return <button className="tree-row" onClick={()=>go(i.id)}>
+                            <span className="chev-space"/><NoteIcon icon={i.icon} fallback={Icon} size={16}/><span className="name">{name}</span>
+                            {i.kind==="task"&&<small>{i.done?"✓":"○"} {person(s.people,i.assignee??"")} {i.due}</small>}
+                            <small>{formatTime(i.modified)}</small>
+                          </button>;
+                        }}/>
+                      {!list.length && (found || tag || libraryTab==="tables" || !home) && <p className="hint">{t("这里暂无内容")}</p>}
+                    </div>}
+                  </div>}
+                </> : <>
                 {tab === "items" && (
                   <form
                     className="team-line"
@@ -568,9 +866,9 @@ function Room({
                       onChange={(e) => setKind(e.target.value)}
                     >
                       <option value="">{t("全部")}</option>
-                      {kinds.map((k) => (
+                      {formats.map((k) => (
                         <option key={k} value={k}>
-                          {names()[k]}
+                          {formatNames()[k]}
                         </option>
                       ))}
                     </select>
@@ -608,7 +906,7 @@ function Room({
                     {t("这里暂无内容")}
                   </div>
                 )}
-                {list.map((i) => {
+                {list.slice(0, shown).map((i) => {
                   const Icon = icons[i.kind];
                   return (
                     <button
@@ -623,8 +921,8 @@ function Room({
                           : go(i.id)
                       }
                     >
-                      <Icon size={18} />
-                      <strong>{i.title}</strong>
+                      <NoteIcon icon={i.icon} fallback={Icon} size={18} />
+                      <strong>{i.filename??i.title}</strong>
                       <small>
                         {i.deleted
                           ? t("恢复")
@@ -637,6 +935,8 @@ function Room({
                     </button>
                   );
                 })}
+                {shown < list.length && <button className="btn ghost" onClick={() => showMore(n => n + 50)}>{t("更多")} · {shown} / {list.length}</button>}
+              </>}
               </>
             )}
             {creating && editor && (
@@ -653,7 +953,7 @@ function Room({
               />
             )}
           </>
-        ))}
+        )}
     </>
   );
 }
@@ -690,6 +990,12 @@ function Access({ s, send, back, admin }: { s: SpaceData; send: Send; back: () =
           </span>
         ))}
       </div>
+      {s.demoReader && !!s.grants.length && <>
+        <h3>{t("访问权限")}</h3>
+        {s.grants.map(g=><div className="team-line" key={g.subject}>
+          <span>{label(g.subject)}</span><small>{permissions()[g.role]}</small>
+        </div>)}
+      </>}
       {admin && (
         <>
           <label>
@@ -742,7 +1048,7 @@ function Access({ s, send, back, admin }: { s: SpaceData; send: Send; back: () =
                 .filter(
                   (r, i) =>
                     i < 3 ||
-                    (s.role === "owner" && subject !== "*" && (r !== "owner" || subject.startsWith("u:"))),
+                    ((s.manager || s.role === "owner") && subject !== "*" && (r !== "owner" || (subject.startsWith("u:") && !s.members.find(m => m.id === subject.slice(2))?.sample))),
                 )
                 .map((r) => (
                   <option key={r} value={r}>
@@ -763,7 +1069,7 @@ function Access({ s, send, back, admin }: { s: SpaceData; send: Send; back: () =
               </button>
             </div>
           ))}
-          {s.role === "owner" && (
+          {s.category !== "common" && (s.manager || s.role === "owner") && (
             <button
               className="btn danger"
               onClick={() =>
@@ -852,9 +1158,11 @@ function NewItem({
   close,
   saved,
   folder = "",
+  resource = false,
   meeting,
 }: {
   folder?: string;
+  resource?:boolean;
   meeting?: Entry;
   base: string;
   s: SpaceData;
@@ -864,30 +1172,35 @@ function NewItem({
   const [kind, setKind] = useState<ItemKind>(meeting ? "task" : "note");
   const [title, setTitle] = useState("");
   const [path, move] = useState(folder);
-  const [text, setText] = useState(meeting ? t("会议纪要") + " · " + meeting.title : "");
+  const [textKey,resetText]=useState(0);
+  const [text, setText] = useState(meeting ? taskDocument(t("会议纪要") + " · " + meeting.title, { title: meeting.title, assignee: s.actor }, s.people) : "");
   const [crm, template] = useState(false);
   const [columns, setColumns] = useState(t("名称,负责人,状态"));
-  const [assignee, assign] = useState(s.actor);
-  const [due, date] = useState("");
   const [file, select] = useState<File>();
   const { run, busy, failure } = useAction();
   return (
-    <Modal title={t("新建内容")} onClose={close}>
+    <Modal protect title={t("新建内容")} onClose={close}>
       <div className="team-card">
-        {!meeting && (
-          <div className="team-tabs">
-            {kinds.map((k) => (
-              <button key={k} onClick={() => setKind(k)} aria-pressed={kind === k}>
-                {names()[k]}
-              </button>
-            ))}
-          </div>
+        {!meeting && !resource && (
+          <>
+            <div className="team-tabs">
+              {formats.map(f=><button key={f} aria-pressed={formatOf(kind)===f}
+                onClick={()=>setKind(f==="markdown"?"note":f==="attachment"?"file":"table")}>
+                {formatNames()[f]}
+              </button>)}
+            </div>
+            {formatOf(kind)==="markdown"&&<label>{t("文档用途")}
+              <select className="select" value={kind} onChange={e=>{ const kind=e.target.value as ItemKind; setKind(kind); if(kind==="task"){setText(taskDocument(text,{title:title||t("任务"),assignee:s.actor},s.people));resetText(n=>n+1)} }}>
+                {kinds.filter(k=>formatOf(k)==="markdown").map(k=><option key={k} value={k}>{names()[k]}</option>)}
+              </select>
+            </label>}
+          </>
         )}
         {(kind === "note" || kind === "meeting") && !text && !title && (
           <CopyNote
             onSelect={(name, body) => {
               setTitle(name);
-              setText(body);
+              resetText(n=>n+1);setText(body);
             }}
           />
         )}
@@ -904,6 +1217,7 @@ function NewItem({
         <input
           className="input"
           value={path}
+          disabled={resource}
           placeholder={t("文件夹路径（可选）")}
           onChange={(e) => move(e.target.value)}
         />
@@ -914,6 +1228,8 @@ function NewItem({
           value={title}
           onChange={(e) => setTitle(e.target.value)}
         />
+        {!resource && !meeting && formatOf(kind)==="markdown" && !text.trim() &&
+          <SpaceTemplatePicker {...{base,title}} apply={body=>{setText(body);resetText(n=>n+1)}}/>}
         {kind === "table" ? (
           <>
             <CopyTables base={base} saved={saved} />
@@ -936,16 +1252,10 @@ function NewItem({
           </>
         ) : (
           kind !== "file" && (
-            <textarea
-              rows={6}
-              className="textarea"
-              placeholder={t("正文")}
-              value={text}
-              onChange={(e) => setText(e.target.value)}
-            />
+            <NetworkNote key={kind+":"+textKey} item={{id:"new",text,kind,rev:0,title:title||"新文档",author:s.actor,modified:0,deleted:0}}
+              go={()=>{}} {...{s,base}} change={setText} editing/>
           )
         )}
-        {kind === "task" && <TaskFields {...{ s, assignee, assign, due, date }} />}
         <small>{t("请核对正文和元数据。保存后空间成员可读，引用的个人附件不会复制。")}</small>
         {failure}
         <button
@@ -958,8 +1268,6 @@ function NewItem({
                 title: [path.trim().replace(/\/+$/, ""), title.trim()].filter(Boolean).join("/"),
                 text: kind === "table" || kind === "file" ? "" : text,
                 fields: crm ? crmFields() : columns.split(/[,，]/),
-                assignee,
-                due,
                 bytes: kind === "file" && file ? await encode(file) : undefined,
               });
               saved(result.id);
@@ -972,50 +1280,13 @@ function NewItem({
     </Modal>
   );
 }
-function TaskFields({
-  s,
-  assignee,
-  assign,
-  due,
-  date,
-}: {
-  s: SpaceData;
-  assignee: string;
-  assign: (v: string) => void;
-  due: string;
-  date: (v: string) => void;
-}) {
-  return (
-    <div className="team-line">
-      <select
-        className="select"
-        aria-label={t("负责人")}
-        value={assignee}
-        onChange={(e) => assign(e.target.value)}
-      >
-        {s.people
-          .filter((p) => p.canEdit)
-          .map((p) => (
-            <option value={p.id} key={p.id}>
-              {p.name}
-            </option>
-          ))}
-      </select>
-      <input
-        className="input"
-        type="date"
-        aria-label={t("截止日期")}
-        value={due}
-        onChange={(e) => date(e.target.value)}
-      />
-    </div>
-  );
-}
-
 function Detail({
+  tree,
+  onTag,
   base,
   s,
   entry,
+  onFiles,
   native,
   counter,
   send,
@@ -1026,6 +1297,9 @@ function Detail({
   base: string;
   s: SpaceData;
   entry: string;
+  tree?: { rooms: SpaceHome["spaces"]; org: string; onLocate?: (key:string)=>void };
+  onFiles:()=>void;
+  onTag?:(tag:string)=>void;
   native: boolean;
   counter: number;
   send: Send;
@@ -1033,134 +1307,129 @@ function Detail({
 }) {
   const {
     data: item,
-    update,
     status,
     refresh,
+    update,
   } = useData<Entry>((signal) => api("GET", base + "/detail/" + entry, undefined, { signal }));
   const [task, createTask] = useState(false);
   const [title, rename] = useState<string>();
-  const draftKey = "space-draft:" + s.actor + ":" + base + "/" + entry;
-  const [edit, setEdit] = useState<{ text: string; rev: number }>();
-  const ready = useRef(false);
-  const [conflict, compare] = useState<{ text: string; rev: number }>();
-  const [message, notice] = useState("");
+  const [edit,setEdit]=useState<boolean>();
+  const [properties,inspect]=useState(false);
+  const [panel,showPanel]=useState<"details"|"discussion">();
+  const [initial,restore]=useState<string>();
+
   const { run, busy, failure } = useAction();
   const { ask, node } = useConfirm();
   useEffect(() => {
     if (counter) refresh();
   }, [counter]);
-  const rank = roles.indexOf(s.role),
+  // Direct grants have no parent room cursor. Recheck after tab switches
+  // and while a shared document is open, including read-only previews.
+  useEffect(()=>{
+    const check=()=>{ if(!document.hidden) refresh(); };
+    document.addEventListener("visibilitychange",check);
+    const poll=!s.name ? window.setInterval(check,15000) : undefined;
+    return ()=>{document.removeEventListener("visibilitychange",check);window.clearInterval(poll)};
+  },[s.name,entry]);
+  const [activity,setActivity]=useState(false);
+  const [access,manage]=useState(false);
+  const [draftTags,changeTags]=useState<string>();
+  const effective=item?.documentRole??s.role;
+  const rank = effective==="reviewer"?1.5:roles.indexOf(effective),
     editor = rank >= 2,
     admin = rank >= 3;
-  useEffect(() => {
-    if (!item || !editor || ready.current || !["note", "meeting"].includes(item.kind)) return;
-    ready.current = true;
-    try {
-      const stored = sessionStorage.getItem(draftKey);
-      if (!stored) return;
-      const draft = JSON.parse(stored);
-      if (typeof draft.text === "string" && Number.isInteger(draft.rev) && draft.text !== item.text) {
-        setEdit(draft);
-        notice(t("已恢复本次会话的草稿"));
-      }
-    } catch {
-      /* 部分内嵌浏览器不提供存储 */
-    }
-  }, [item, editor]);
-  useEffect(() => {
-    if (!editor) {
-      setEdit(undefined);
-      compare(undefined);
-    }
-    if (!ready.current) return;
-    try {
-      if (editor && edit) sessionStorage.setItem(draftKey, JSON.stringify(edit));
-      else sessionStorage.removeItem(draftKey);
-    } catch {
-      /* 仍可在当前页面编辑 */
-    }
-  }, [edit, editor]);
-  if (!item) return status;
+  useEffect(()=>{ if(item&&!editor)restore(undefined) },[editor,item]);
+  const parent=s.name||t("与我共享");
+  if(!item)return <><TopBar menu={<button className="icon-btn" aria-label={parent} onClick={exit}><ChevronLeft size={16}/></button>} title={parent}/>{status}</>;
+  const folderRole=s.role;
+  s={...s,role:effective==="reviewer"?"commenter":effective};
   const submit: Send = async (op, b = {}) => {
     await send(op + "/" + entry, b);
     refresh();
   };
-  const download = () =>
+  const downloadFile = (file: Item) =>
     run(async () => {
-      const { bytes } = await api<{ bytes: string }>("GET", base + "/file/" + entry);
-      const filename = item.title.split("/").at(-1) || "file";
+      const { bytes } = await api<{ bytes: string }>("GET", base + "/file/" + file.id);
+      const filename = file.title.split("/").at(-1) || "file";
       if (native) post("spaceFile", { bytes, name: filename });
       else saveBlob(new Blob([Uint8Array.from(atob(bytes), (c) => c.charCodeAt(0))]), filename);
     });
-  const save = () =>
-    run(async () => {
-      try {
-        if (!edit) return;
-        await submit("save", edit);
-        // Until the server returns the merged text, the previous revision is not
-        // a valid target for a new review or another edit.
-        update(undefined);
-        notice(t("已保存"));
-        setEdit(undefined);
-        compare(undefined);
-      } catch (e) {
-        if (e instanceof APIError && e.conflict?.rev) compare({ text: e.conflict.current, rev: e.conflict.rev });
-        else if (e instanceof APIError && e.status === 409) {
-          const latest = await api<Entry>("GET", base + "/item/" + entry);
-          compare({ text: latest.text, rev: latest.rev });
-        } else throw e;
-      }
+  const download = () => downloadFile(item);
+  const upload=async(file:File)=>{
+    const name=file.name.replace(/[\/\\[\]#|\r\n]/g,"_");
+    const result=await api<{id:string;title:string}>("POST",base+"/create",{
+      kind:"file",title:name,attachmentSource:item.id,bytes:await encode(file),text:""
     });
-  return (
-    <>
-      {status}
-      {node}
-      <div className="team-line">
-        <h2>{item.title}</h2>
-        {!edit && item.kind !== "table" && <TeamActivity {...{ base, item, s }} />}
-        <small>
-          {names()[item.kind]} · {person(s.people, item.author)} · v{item.rev}
-        </small>
-      </div>
-      {editor && !edit && (
-        <div className="team-line">
-          {title === undefined ? (
-            <button className="btn sm" onClick={() => rename(item.title)}>
-              {t("重命名或移动")}
-            </button>
-          ) : (
-            <>
-              <input
-                className="input"
-                value={title}
-                maxLength={240}
-                onChange={(e) => rename(e.target.value)}
-                aria-label={t("文件夹路径和标题")}
-              />
-              <button className="btn sm" onClick={() => rename(undefined)}>
-                {t("取消")}
-              </button>
-              <button
-                className="btn sm"
-                disabled={busy || !title.trim()}
-                onClick={() =>
-                  run(async () => {
-                    await submit("rename", { title, rev: item.rev });
-                    rename(undefined);
-                  })
-                }
-              >
-                {t("保存")}
-              </button>
-            </>
-          )}
-          {item.kind === "meeting" && (
-            <button className="btn" onClick={() => createTask(true)}>
-              {t("从纪要创建任务")}
-            </button>
-          )}
-        </div>
-      )}
+    onFiles();
+    return result.title;
+  };
+  const canUpload = editor && roles.indexOf(folderRole)>=2;
+  const attachments = {
+    download: downloadFile,
+    canDelete: (file:Item) => canUpload && (roles.indexOf(folderRole)>=3 || file.author===s.actor),
+    remove: async (file:Item, unlink:()=>Promise<boolean>) => {
+      if (!await ask(t("删除附件？"), {danger:true, confirm:t("删除"),
+        body:t("移除本页对「{name}」的所有引用。若没有其他文档引用该文件，将它移入回收站。",{name:file.title})})) return;
+      await run(async()=>{
+        if (!await unlink()) return;
+        await send("delete/"+file.id,{rev:file.rev,onlyIfUnused:true});
+      });
+    },
+  };
+  const markdown=item.kind!=="file" && item.kind!=="table";
+  const actions=(flush?:()=>Promise<boolean>)=><>
+    {item.kind!=="table"&&<TeamActivity compact visible={activity} onClose={()=>setActivity(false)} beforeOpen={flush} {...{base,item,s}}/>}
+    <button className="icon-btn network-discussion" title={t("讨论")} aria-label={t("讨论")} aria-expanded={panel==="discussion"} onClick={()=>showPanel("discussion")}><MessageSquare size={16}/></button>
+    <TeamDocumentMenu {...{item,s,base,editor,flush,download,native}}
+      refresh={()=>{refresh();onFiles()}}
+      canManage={(admin||!!s.manager)&&!item.home&&!item.directory}
+      canOrganize={editor&&roles.indexOf(folderRole)>=2&&!item.home&&!item.directory}
+      canDelete={editor&&roles.indexOf(folderRole)>=2&&!item.home&&!item.directory&&(admin||s.actor===item.author)}
+      remove={async()=>{const current=await api<Entry>("GET",base+"/detail/"+entry);await submit("delete",{rev:current.rev});exit()}}
+      discussion={()=>showPanel("discussion")} activity={()=>setActivity(true)} access={()=>manage(true)}
+      properties={()=>{inspect(true);setEdit(true)}} details={()=>showPanel("details")} createTask={()=>createTask(true)}/>
+  </>;
+  const discussion=panel==="discussion" ? <Discussion key={item.id} {...{s,item,submit,base}} canPost={rank>=1} editor={editor} close={()=>showPanel(undefined)}/> : undefined;
+  let breadcrumb: ReactNode;
+  if (tree && !isResource(item.title)) {
+    const rooms = new Map(tree.rooms.filter(room=>!room.archived).map(room=>[room.id,room]));
+    const chain: SpaceHome["spaces"] = [];
+    let room = rooms.get(s.id);
+    while (room) {
+      chain.unshift(room);
+      rooms.delete(room.id);
+      room = room.parent ? rooms.get(room.parent) : undefined;
+    }
+    if (chain.length) {
+      const file = item.home ? "README.md" : item.filename ?? documentName(item.title,item.kind);
+      const parts = [t("企业知识库"), ...chain.map(r=>r.name), ...file.split("/")];
+      breadcrumb = <FileBreadcrumb onLocate={tree.onLocate} parts={parts} title={file.split("/").at(-1)!.replace(/\.md$/i,"")}
+        reveal={index=>{
+          const folder = expandSpacePath(tree.org, chain.slice(0,index).map(r=>r.id),
+            parts.slice(chain.length+1,Math.min(index+1,parts.length-1)), item.kind==="table"?"tables":"files");
+          return index === parts.length-1 ? item.id : folder;
+        }} />;
+    }
+  }
+  const heading=<NetworkTitle breadcrumb={breadcrumb} parent={parent} title={item.title} exit={exit}/>;
+  return <>
+    {status}{node}
+    {panel==="details"&&<Modal title={t("文档属性")} onClose={()=>showPanel(undefined)} actions={<button className="btn ghost" onClick={()=>showPanel(undefined)}>{t("关闭")}</button>}>
+      <section className="team-card document-properties">
+        <strong>{item.title}</strong>
+        <small>{names()[item.kind]} · {person(s.people,item.author)} · v{item.rev} · {effective==="reviewer"?t("审阅"):permissions()[effective]}</small>
+        {!!item.tags?.length&&<div>{item.tags.map(tag=>"#"+tag).join("  ")}</div>}
+        {editor&&!item.directory&&roles.indexOf(folderRole)>=2&&item.kind==="table"&&<div className="team-line">
+          <input className="input" aria-label={t("标签")} value={draftTags??item.tags?.join(", ")??""} onChange={e=>changeTags(e.target.value)}/>
+          <button className="btn sm" disabled={draftTags===undefined||busy} onClick={()=>run(async()=>{await submit("tags",{rev:item.rev,tags:draftTags?.split(/[,，]/).map(x=>x.trim()).filter(Boolean)});changeTags(undefined)})}>{t("保存标签")}</button>
+        </div>}
+        {markdown&&editor&&(edit??!item.home)&&<button className="btn sm" onClick={()=>{inspect(!properties);showPanel(undefined)}}>{t("属性")}</button>}
+        {item.home&&(admin||s.manager)&&<Access s={s} admin={admin} send={async(op,b)=>{await send(op,b);refresh()}} back={exit}/>}
+        {failure}
+      </section>
+    </Modal>}
+
+      {access&&<DocumentAccess s={s} path={base+"/documentAccess/"+entry} close={()=>manage(false)} done={()=>{refresh();onFiles()}}/>}
       {task && editor && (
         <NewItem
           base={base}
@@ -1172,198 +1441,121 @@ function Detail({
           }}
         />
       )}
-      {item.kind === "file" ? (
-        <button className="btn" onClick={download}>
-          {t("下载")}
-        </button>
-      ) : item.kind === "table" ? (
-        <TeamSheet {...{ base, s, item, editor, admin, submit, counter, native }} />
-      ) : edit && editor ? (
-        <div className="team-card">
-          {message && <small>{message}</small>}
-          {conflict && (
-            <>
-              <strong>{t("检测到冲突，请对照最新内容修改下方草稿。")}</strong>
-              <pre>{conflict.text}</pre>
-              <button
-                className="btn"
-                onClick={() => {
-                  setEdit({ ...edit, rev: conflict.rev });
-                  compare(undefined);
-                }}
-              >
-                {t("已核对，以此版本为基准")}
-              </button>
-            </>
-          )}
-          <textarea
-            className="textarea"
-            rows={13}
-            aria-label={t("正文")}
-            value={edit.text}
-            onChange={(e) => setEdit({ ...edit, text: e.target.value })}
-          />
-          <div className="team-line">
-            <button
-              className="btn"
-              onClick={() => {
-                setEdit(undefined);
-                compare(undefined);
-                refresh();
-              }}
-            >
-              {t("取消")}
-            </button>
-            <button className="btn primary" disabled={busy || !!conflict} onClick={save}>
-              {t("保存")}
-            </button>
-          </div>
+    {!panel&&failure}
+    {markdown?(
+          <NetworkNote breadcrumb={breadcrumb} sidePanel={discussion} key={initial!==undefined?"restoring":editor?"editable":"readonly"} exit={exit} actions={actions} native={native} properties={properties} closeProperties={()=>inspect(false)} {...{s,base,item,go,refresh,initial,onTag}} attachments={attachments} upload={canUpload?upload:undefined}
+            saved={(rev,text)=>{
+              update(previous=>previous && previous.rev<rev?{...previous,rev,text}:previous);
+              if (text.includes("[[") || item.text.includes("[[")) onFiles();
+            }}
+            editing={(edit??!item.home)&&editor} setEditing={editor?value=>{restore(undefined);setEdit(value)}:undefined}/>
+    ):<div className="team-document-layout"><div className="team-document-main">
+      <TopBar bordered menu={null} title={heading}>{actions()}</TopBar>
+      {item.kind==="table"?<TablePage>
+        <TeamSheet {...{base,s,item,submit,counter,native}} editor={editor&&!item.directory} admin={admin&&!item.directory}/>
+      </TablePage>:<div className="notes-scroll"><div className="notes-page file-preview">
+        <h2>{item.title.split("/").at(-1)}</h2>
+        {imageType(item.title) && <AttachmentImage key={item.id+":"+item.rev} base={base} id={item.id} path={item.title}/>}
+        <div className="file-actions">
+          <button className="btn" onClick={download}><Download size={15}/>{t("下载")}</button>
         </div>
-      ) : (
-        <>
-          {item.text && (
-            <div className="team-card team-doc">
-              <Document content={{ title: "", blocks: [{ role: "note", text: item.text }] }} />
-            </div>
-          )}
-          <div className="team-line">
-            {editor && (
-              <button
-                className="btn"
-                onClick={() => {
-                  setEdit({ text: item.text, rev: item.rev });
-                  notice("");
-                }}
-              >
-                {t("编辑")}
-              </button>
-            )}
-            {item.kind === "memory" && (
-              <>
-                <span className="team-tag">{item.approved ? t("已批准") : t("待审核")}</span>
-                {admin && (
-                  <button className="btn" onClick={() => run(() => submit("approve", { rev: item.rev }))}>
-                    {item.approved ? t("取消批准") : t("批准记忆")}
-                  </button>
-                )}
-              </>
-            )}
-            {message && <span role="status">{message}</span>}
-          </div>
-          {item.kind === "task" && <Task key={item.rev} {...{ item, s, editor, submit }} />}
-          {item.history.length > 1 && (
-            <details className="team-card">
-              <summary>{t("历史版本")}</summary>
-              {item.history.map((v) => (
-                <div key={v.rev} className="team-line">
-                  v{v.rev} · {person(s.people, v.author)} · {formatTime(v.modified)}
-                  {editor && (
-                    <button
-                      className="btn sm"
-                      onClick={() =>
-                        run(async () => {
-                          const r = await api<{ text: string }>("GET", base + "/version/" + entry + "/" + v.rev);
-                          setEdit({ rev: item.rev, text: r.text });
-                        })
-                      }
-                    >
-                      {t("载入为草稿")}
-                    </button>
-                  )}
-                </div>
-              ))}
-            </details>
-          )}
-        </>
-      )}
-      {failure}
-      {!edit && <Discussion {...{ s, item, submit }} canPost={rank >= 1} editor={editor} />}
-      {editor && (admin || s.actor === item.author) && !edit && (
-        <button
-          className="btn danger"
-          onClick={() =>
-            run(async () => {
-              if (await ask(t("移入回收站"), { body: item.title, danger: true })) {
-                await submit("delete", { rev: item.rev });
-                exit();
-              }
-            })
-          }
-        >
-          {t("移入回收站")}
-        </button>
-      )}
-    </>
-  );
-}
-
-function Task({ item, s, editor, submit }: { item: Entry; s: SpaceData; editor: boolean; submit: Send }) {
-  const [assignee, assign] = useState(item.assignee ?? s.actor);
-  const [due, date] = useState(item.due ?? "");
-  const { run, busy, failure } = useAction();
-  return (
-    <div className="team-card">
-      <strong>
-        {person(s.people, item.assignee ?? "")} · {item.due} · {item.done ? t("已完成") : t("待办")}
-      </strong>
-      {editor && (
-        <>
-          <TaskFields {...{ s, assignee, assign, due, date }} />
-          <div className="team-line">
-            {[false, true].map((toggle) => (
-              <button
-                key={String(toggle)}
-                className="btn"
-                disabled={busy}
-                onClick={() =>
-                  run(() =>
-                    submit("task", { rev: item.rev, assignee, due, done: toggle ? !item.done : item.done }),
-                  )
-                }
-              >
-                {toggle ? (item.done ? t("重新打开") : t("标记完成")) : t("更新任务")}
-              </button>
-            ))}
-          </div>
-        </>
-      )}
-      {failure}
-    </div>
-  );
+      </div></div>}
+    </div>{discussion}</div>}
+  </>;
 }
 
 function Discussion({
-  item,
+  close,item,base,
   s,
   submit,
   canPost,
   editor,
 }: {
+  close:()=>void;
+  base:string;
   item: Entry;
   s: SpaceData;
   submit: Send;
   canPost: boolean;
   editor: boolean;
 }) {
+  const pane = useRef<HTMLElement>(null);
+  const input = useRef<HTMLTextAreaElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const opener = document.activeElement as HTMLElement | null;
+    pane.current?.querySelector<HTMLButtonElement>(".discussion-head button")?.focus({preventScroll:true});
+    const viewport = window.visualViewport;
+    const resize = () => {
+      pane.current?.style.setProperty("--discussion-height", `${viewport?.height ?? window.innerHeight}px`);
+      pane.current?.style.setProperty("--discussion-top", `${viewport?.offsetTop ?? 0}px`);
+    };
+    resize();
+    viewport?.addEventListener("resize", resize);
+    viewport?.addEventListener("scroll", resize);
+    return () => {
+      viewport?.removeEventListener("resize", resize);
+      viewport?.removeEventListener("scroll", resize);
+      if (opener?.isConnected) opener.focus({preventScroll:true});
+    };
+  }, []);
+  type Page = Pick<Entry,"comments"|"commentsBefore">;
+  const [older,setOlder] = useState<Page & {source:Entry}>();
+  const previous = older?.source===item ? older : undefined;
+  const cursor = previous ? previous.commentsBefore : item.commentsBefore;
+  const anchor = useRef(0);
+  const comments = useMemo(()=>[...(previous?.comments ?? []),...item.comments],[previous,item]);
+  const byID = useMemo(()=>new Map(comments.map(c=>[c.id,c.text.slice(0,120)])),[comments]);
+  useLayoutEffect(() => {
+    const el=list.current;
+    if (el) el.scrollTop = el.scrollHeight - (previous ? anchor.current : 0);
+  }, [comments,previous]);
+  async function earlier() {
+    if (!cursor) return;
+    const page = await api<Page>("GET",base+"/detail/"+item.id+"?commentsBefore="+cursor);
+    if (!list.current) return;
+    anchor.current = list.current.scrollHeight-list.current.scrollTop;
+    setOlder({source:item, comments:[...page.comments,...(previous?.comments??[])],commentsBefore:page.commentsBefore});
+  }
   const [text, change] = useState("");
   const [reply, setReply] = useState("");
   const [mention, notify] = useState("");
   const [sources, include] = useState<string[]>([]);
   const { run, busy, failure } = useAction();
+  const attempt=useRef<{key:string;id:string} | null>(null);
+  function operation(key:string) {
+    if (attempt.current?.key!==key) attempt.current={key,id:crypto.randomUUID()};
+    return attempt.current.id;
+  }
   const send = (op: string) =>
     run(async () => {
-      await submit(op, { text, reply, mention, sources });
+      const key=JSON.stringify([item.id,op,text,reply,mention]);
+      await submit(op, { text, reply, mention, sources, ...(op==="comment"?{operation:operation(key)}:{}) });
+      attempt.current=null;
       change("");
       setReply("");
       notify("");
     });
-  const quoted = (id: string) => item.comments.find((c) => c.id === id)?.text.slice(0, 120);
+  const quoted = (id: string) => byID.get(id);
+  const dismiss=async()=>{if(!busy&&(!text||await askConfirm(t("放弃未保存的修改？"),{confirm:t("放弃"),danger:true})))close()};
   return (
-    <section className="team-card">
-      <h3>
-        {t("讨论")} · {item.comments.length}
-      </h3>
-      {item.comments.map((c) => (
+    <aside ref={pane} className="discussion-pane" aria-label={t("讨论")} onKeyDown={e=>{
+      if(e.key==="Escape"){e.stopPropagation();dismiss()}
+      if(e.key==="Tab" && window.matchMedia("(max-width: 600px)").matches){
+        const controls=Array.from(pane.current?.querySelectorAll<HTMLElement>('button:not(:disabled), textarea:not(:disabled), select:not(:disabled), summary, input:not(:disabled)')??[]).filter(el=>el.getClientRects().length);
+        const first=controls[0],last=controls.at(-1);
+        if(e.shiftKey&&document.activeElement===first){e.preventDefault();last?.focus()}
+        else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first?.focus()}
+      }
+    }}>
+      <header className="discussion-head"><MessageSquare size={17}/><strong>{t("讨论")}</strong><span className="discussion-count">{item.commentCount ?? item.comments.length}</span>
+        <button className="icon-btn" aria-label={t("关闭")} disabled={busy} onClick={dismiss}><X size={18}/></button>
+      </header>
+      <div className="discussion-context" title={item.title}>{item.title.split("/").at(-1)}</div>
+      <div className="discussion-messages" ref={list}>
+      {!item.comments.length && <div className="discussion-empty"><MessageSquare size={28} strokeWidth={1.25}/><p>{t("暂无评论")}</p><small>{t("在下方写下评论或问题，开始讨论。")}</small></div>}
+      {cursor && <button type="button" className="btn sm ghost" disabled={busy} onClick={()=>run(earlier)}>{t("查看更早的消息")}</button>}
+      {comments.map((c) => (
         <div className="team-message" key={c.id}>
           <div className="team-line">
             <strong>{c.ai ? "AI" : person(s.people, c.author)}</strong>
@@ -1372,7 +1564,7 @@ function Discussion({
               {formatTime(c.created)} {c.resolved ? t("已解决") : ""}
             </small>
           </div>
-          {c.reply && <blockquote>{quoted(c.reply)}</blockquote>}
+          {c.reply && <blockquote>{quoted(c.reply) ?? c.quoted}</blockquote>}
           <p>{c.text}</p>
           <div className="team-line">
             {canPost && (
@@ -1381,6 +1573,7 @@ function Discussion({
                 onClick={() => {
                   setReply(c.id);
                   notify(c.author);
+                  input.current?.focus();
                 }}
               >
                 {t("回复")}
@@ -1390,7 +1583,7 @@ function Discussion({
               <button
                 className="btn sm ghost"
                 disabled={busy}
-                onClick={() => run(() => submit("resolve", { comment: c.id }))}
+                onClick={() => run(() => submit("resolve", { comment:c.id, resolved:!c.resolved, version:c.version??0, operation:operation(JSON.stringify([item.id,c.id,c.version])) }))}
               >
                 {c.resolved ? t("重新打开") : t("解决")}
               </button>
@@ -1398,8 +1591,9 @@ function Discussion({
           </div>
         </div>
       ))}
+      </div>
       {canPost && (
-        <>
+        <div className="discussion-composer">
           {reply && (
             <button
               className="btn"
@@ -1412,16 +1606,19 @@ function Discussion({
             </button>
           )}
           <textarea
+            ref={input}
+            aria-label={t("写下评论或问题")}
             className="textarea"
             rows={3}
             value={text}
+            disabled={busy}
             placeholder={t("写下评论或问题")}
             onChange={(e) => change(e.target.value)}
           />
           {item.kind === "chat" && (
             <details>
               <summary>{t("附上空间资料")}</summary>
-              <p className="hint">{t("组织模型将收到最近讨论、已批准的空间记忆及勾选的资料。")}</p>
+              <p className="hint">{t("当前模型将收到最近讨论、已批准的空间记忆及勾选的资料。")}</p>
               {s.items
                 .filter((i) => !i.deleted && ["note", "meeting"].includes(i.kind))
                 .map((i) => (
@@ -1454,7 +1651,7 @@ function Discussion({
                 </option>
               ))}
             </select>
-            <button className="btn" disabled={busy || !text.trim()} onClick={() => send("comment")}>
+            <button className="btn primary" disabled={busy || !text.trim()} onClick={() => send("comment")}>
               {t("发表评论")}
             </button>
             {item.kind === "chat" && (
@@ -1463,8 +1660,9 @@ function Discussion({
               </button>
             )}
           </div>
-        </>
+        </div>
       )}
-    </section>
+      {!canPost && <div className="discussion-readonly">{t("你有此文档的阅读权限，可以查看讨论。")}</div>}
+    </aside>
   );
 }

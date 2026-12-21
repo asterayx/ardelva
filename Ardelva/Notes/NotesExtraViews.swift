@@ -10,7 +10,7 @@ struct TagsView: View {
     @Environment(NotesStore.self) private var notes
 
     var body: some View {
-        List {
+        List { Group {
             if let tag {
                 let children = childTags(of: tag)
                 if !children.isEmpty {
@@ -33,7 +33,8 @@ struct TagsView: View {
             } else {
                 TopTagRows()
             }
-        }
+        }.listRowBackground(Theme.surface)
+        }.canvasBackground()
         .navigationTitle(tag.map { "#\($0)" } ?? String(localized: "标签"))
     }
 
@@ -95,7 +96,7 @@ struct TemplatePickerSheet: View {
         let s = NoteTemplates.settings(store.settings)
         let list = notes.templates(s)
         NavigationStack {
-            List {
+            List { Group {
                 if title.contains("新建") {
                     Button { onPick(nil) } label: { Label("空白", systemImage: "doc") }
                 }
@@ -109,7 +110,8 @@ struct TemplatePickerSheet: View {
                             .foregroundStyle(Theme.ink)
                     }
                 }
-            }
+            }.listRowBackground(Theme.surface)
+            }.canvasBackground()
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } } }
@@ -213,7 +215,7 @@ struct NoteIconPicker: View {
                         ForEach(NoteIcon.symbols.indices, id: \.self) { i in
                             let s = NoteIcon.symbols[i]
                             cell(selected: current == s.name, label: s.name) {
-                                Image(systemName: s.sf).font(.system(size: 18))
+                                Image(systemName: s.sf).iconFont(.xl)
                             } action: { pick(s.name) }
                         }
                     }
@@ -221,7 +223,7 @@ struct NoteIconPicker: View {
                     LazyVGrid(columns: columns, spacing: 6) {
                         ForEach(NoteIcon.emojis, id: \.self) { e in
                             cell(selected: current == e, label: e) {
-                                Text(e).font(.system(size: 22))
+                                Text(e).iconFont(.xxl)
                             } action: { pick(e) }
                         }
                     }
@@ -265,8 +267,8 @@ struct NoteIconPicker: View {
             content()
                 .frame(maxWidth: .infinity, minHeight: 40)
                 .foregroundStyle(selected ? Color.accentColor : Theme.secondaryInk)
-                .background(selected ? Color.accentColor.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(selected ? Color.accentColor : .clear, lineWidth: 1))
+                .background(selected ? Color.accentColor.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: Theme.Radius.md))
+                .overlay(RoundedRectangle(cornerRadius: Theme.Radius.md).stroke(selected ? Color.accentColor : .clear, lineWidth: 1))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -289,7 +291,7 @@ struct PropertiesSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            Form { Group {
                 if rawMode || unsupported {
                     Section {
                         TextEditor(text: $raw)
@@ -315,7 +317,8 @@ struct PropertiesSheet: View {
                         }
                     } footer: { Text("tags、aliases 默认是列表，date、due 等默认是日期；点左边的图标可以改类型。左滑删除。") }
                 }
-            }
+            }.listRowBackground(Theme.surface)
+            }.canvasBackground()
             .navigationTitle("属性")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -443,7 +446,7 @@ struct FlowChips: View {
                 ForEach(Array(items.enumerated()), id: \.offset) { i, x in
                     HStack(spacing: 3) {
                         Text(x).appFont(.footnote)
-                        Button { onRemove(i) } label: { Image(systemName: "xmark").font(.system(size: 9, weight: .bold)) }
+                        Button { onRemove(i) } label: { Image(systemName: "xmark").iconFont(.xxs, weight: .bold) }
                             .buttonStyle(.plain).foregroundStyle(Theme.tertiaryInk)
                     }
                     .padding(.horizontal, 8).padding(.vertical, 3)
@@ -467,11 +470,12 @@ struct NoteSettingsSheet: View {
     @State private var meetingFolder = ""
     @State private var retention = 0
     @State private var liveCaptions = false
+    @State private var citations = true
     @State private var trashDays = 30
 
     var body: some View {
         NavigationStack {
-            Form {
+            Form { Group {
                 Section("模板") {
                     LabeledContent("模板文件夹") { TextField(lang.name(.templates), text: $templateFolder).multilineTextAlignment(.trailing) }
                 }
@@ -491,9 +495,10 @@ struct NoteSettingsSheet: View {
                         Text("永久").tag(-1)
                     }
                     Toggle("会议录音时显示实时字幕", isOn: $liveCaptions)
+                    Toggle("整理笔记时在纪要里标出转写稿的时间和链接", isOn: $citations)
                 } header: { Text("会议笔记") } footer: {
                     Text("转写稿放在「\(transcriptsPath)」里。录音只用来转写，保留期过后服务器自动删除；转写稿和笔记不受影响。")
-                    + Text("\n") + Text("实时字幕用实时语音识别边录边显示最近说的话，只是方便看，转写稿照旧以逐段识别为准；会多占用识别服务。")
+                    + Text("\n") + Text("实时字幕边录边显示说的话（还在说的是灰字），只是方便看，转写稿照旧以逐段识别为准；会多占用识别服务。每个会议可以在录音条上单独打开或关闭。")
                 }
                 Section {
                     Picker("保留", selection: $trashDays) {
@@ -505,7 +510,8 @@ struct NoteSettingsSheet: View {
                 } header: { Text("回收站") } footer: {
                     Text("登录云端时，删掉的笔记、附件和文件夹先放进服务器的回收站，保留期内可以恢复（笔记列表右上角的 + 菜单 → 回收站）。")
                 }
-            }
+            }.listRowBackground(Theme.surface)
+            }.canvasBackground()
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
             .navigationTitle("笔记设置")
@@ -522,7 +528,8 @@ struct NoteSettingsSheet: View {
                 dailyTemplate = s.notesDailyTemplate ?? ""
                 meetingFolder = s.notesMeetingFolder ?? ""
                 retention = s.meetingAudioRetention ?? 0
-                liveCaptions = s.meetingLiveCaptions ?? false
+                liveCaptions = s.meetingLiveCaptions ?? true
+                citations = s.meetingCitations ?? true
                 trashDays = s.notesTrashDays ?? 30
             }
         }
@@ -555,7 +562,8 @@ struct NoteSettingsSheet: View {
         store.settings.notesDailyTemplate = opt(dailyTemplate)
         store.settings.notesMeetingFolder = opt(meetingFolder)
         store.settings.meetingAudioRetention = retention == 0 ? nil : retention
-        store.settings.meetingLiveCaptions = liveCaptions ? true : nil
+        store.settings.meetingLiveCaptions = liveCaptions ? nil : false
+        store.settings.meetingCitations = citations ? nil : false
         store.settings.notesTrashDays = trashDays == 30 ? nil : trashDays
         store.save()
         dismiss()

@@ -97,7 +97,7 @@ struct VoiceModeView: View {
                     }
                     .frame(maxHeight: 160)
                     .padding(12)
-                    .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
+                    .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: Theme.Radius.xl))
                     .padding(.horizontal)
                 }
 
@@ -143,7 +143,7 @@ struct VoiceModeView: View {
             v.setPausedForApproval(runner.pendingApproval != nil)
             let speechCfg = store.activeService(.speech)
             let language = speechCfg?.kind == .appleSpeech ? (speechCfg?.language ?? "") : ""
-            await v.start(hints: memory.speechHints(), language: language)
+            await v.start(hints: memory.speechHints(), fixes: memory.recognitionFixes(), language: language)
         }
         .onDisappear { voice?.stop() }
     }
@@ -158,7 +158,7 @@ struct VoiceModeView: View {
         Button(action: action) {
             VStack(spacing: 6) {
                 Image(systemName: icon)
-                    .font(.system(size: 22, weight: .regular))
+                    .iconFont(.xxl, weight: .regular)
                     .foregroundStyle(.white)
                     .frame(width: 64, height: 64)
                     .background(tint, in: Circle())

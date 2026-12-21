@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Ardelva 私有化部署：在一台全新的 Ubuntu 22.04 / 24.04 或 Debian 12 服务器上安装。
 #
-# 把 server/ 目录传到服务器（例如 rsync -a --exclude node_modules --exclude dist server/ root@vps:/opt/ardelva/），然后：
-#   sudo bash /opt/ardelva/selfhost/install.sh --domain agent.example.com
+# 把 server/ 目录传到服务器（例如 rsync -a --exclude node_modules --exclude dist server/ root@vps:/opt/ardelva-source/），然后：
+#   sudo bash /opt/ardelva-source/selfhost/install.sh --domain agent.example.com
 #
 # 做的事：
 #   1. 安装 Docker（沙盒）、Node.js 22、Caddy（HTTPS，自动申请证书）
@@ -104,6 +104,13 @@ id ardelva >/dev/null 2>&1 || useradd --system --home-dir "$DATA_DIR" --shell /u
 # 沙盒容器由 Worker 通过 Docker 启动。注意：docker 组的权限等同于 root，这台机器应只用来跑 Ardelva
 if [[ $NO_SANDBOX -eq 0 ]]; then usermod -aG docker ardelva; fi
 install -d -o ardelva -g ardelva -m 0750 "$DATA_DIR" "$DATA_DIR/state" "$DATA_DIR/backups"
+# Build a new release without touching the directory used by the running process.
+install -d -o root -g root -m 0755 /opt/ardelva-releases /usr/local/lib/ardelva
+release=$(mktemp -d /opt/ardelva-releases/release.XXXXXXXX)
+rsync -a --exclude /node_modules --exclude /dist --exclude /.wrangler --exclude /.git "$APP_DIR/" "$release/"
+install -o root -g root -m 0750 "$APP_DIR/selfhost/backup.sh" /usr/local/lib/ardelva/backup.sh
+install -o root -g root -m 0750 "$APP_DIR/selfhost/restore.sh" /usr/local/lib/ardelva/restore.sh
+APP_DIR="$release"
 chown -R ardelva:ardelva "$APP_DIR"
 
 say "构建（网页 + Worker，和云端版是同一份代码）"
@@ -128,6 +135,8 @@ MASTER_KEY=$(openssl rand -base64 32)
 PUBLIC_URL=$PUBLIC_URL
 AUTH_TOKENS={"$TOKEN":"owner"}
 ORG_SERVICE_MODE=separate
+ORG_SINGLE=on
+PERSONAL_STORAGE=sync
 ORG_CREATE=allowlist
 ORG_CREATORS=owner
 EOF
@@ -144,6 +153,22 @@ fi
 
 say "检查私有服务配置"
 sudo -u ardelva -H env DATA_DIR="$DATA_DIR" node selfhost/check.mjs
+
+unit=/etc/systemd/system/ardelva.service
+if [[ -f "$unit" ]]; then
+  DATA_DIR="$DATA_DIR" /usr/local/lib/ardelva/backup.sh
+  cp -- "$unit" /usr/local/lib/ardelva/previous.service
+  rollback_release() {
+    local status=$?
+    if ((status != 0)); then
+      echo "升级失败，恢复原服务定义。数据恢复请使用刚才的快照。" >&2
+      cp /usr/local/lib/ardelva/previous.service "$unit"
+      systemctl daemon-reload
+      systemctl restart ardelva
+    fi
+  }
+  trap rollback_release EXIT
+fi
 
 say "注册 systemd 服务"
 cat > /etc/systemd/system/ardelva.service <<EOF
@@ -177,7 +202,7 @@ Description=Ardelva 数据备份
 [Service]
 Type=oneshot
 Environment=DATA_DIR=$DATA_DIR
-ExecStart=/usr/bin/env bash $APP_DIR/selfhost/backup.sh
+ExecStart=/usr/local/lib/ardelva/backup.sh
 EOF
 cat > /etc/systemd/system/ardelva-backup.timer <<EOF
 [Unit]
@@ -214,6 +239,7 @@ for _ in $(seq 1 300); do
 done
 if curl -fs "http://127.0.0.1:$PORT/api/health" >/dev/null; then
   sudo -u ardelva -H env DATA_DIR="$DATA_DIR" PORT="$PORT" node selfhost/check.mjs --health
+  trap - EXIT
   say "完成"
 else
   echo "服务还没起来，查看日志：journalctl -u ardelva -f"

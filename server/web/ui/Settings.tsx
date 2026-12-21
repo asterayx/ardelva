@@ -1,6 +1,11 @@
-import { ShareDialog } from "./LinkSharing";
-import { useEffect, useState, type ReactNode } from "react";
-import { Laptop, LogOut, Monitor, Smartphone, X } from "lucide-react";
+import { settingsServiceCategory } from "../../src/protocol";
+import { chatPreviewEnabled, chatPreviewKey } from "../lib/voice";
+import { DemoTokens } from "./DemoTokens";
+import { SharePanel } from "./LinkSharing";
+import { Activity, useEffect, useState, type ReactNode } from "react";
+import { Link } from "wouter";
+import { navigate, useLocationProperty } from "wouter/use-browser-location";
+import { Bot, Boxes, CalendarDays, Mail, Network, Palette, Plug, Share2, SwatchBook, UserRound, Wrench, Building2, ChevronRight, Laptop, LogOut, Monitor, Smartphone, X } from "lucide-react";
 import { API, type Me, type Session } from "../lib/api";
 import { useStore } from "../lib/store";
 import { ConfigSections } from "./ConfigEditors";
@@ -9,6 +14,7 @@ import { MailSection } from "./MailSettings";
 import { SkillsSection } from "./SkillsSettings";
 import { BrandSection } from "./BrandSettings";
 import { OrgSection } from "./Org";
+import { OriginStatus } from "./OriginStatus";
 import { lang, setLocalLanguage, t, type Lang } from "../lib/i18n";
 import { prefs, usePrefs, type HomePref, type ReadingFont, type RevealPref, type ThemePref } from "../lib/prefs";
 import { Markdown } from "../markdown/Markdown";
@@ -16,9 +22,49 @@ import { TopBar, errorText, formatTime, useConfirm } from "./common";
 
 const SAMPLE = t("**Ardelva** 会把回复排成适合阅读的样子。欧拉恒等式 $e^{i\\pi}+1=0$ 也能正常显示。\n\n- 中文使用思源宋体或思源黑体\n- 代码使用等宽字体：`const x = 1`");
 
-export function SettingsPage({ menu, onLogout }: { menu: ReactNode; onLogout: () => void }) {
-  const [sharing, setSharing] = useState(false);
-  usePrefs();
+const tabs = [
+  ["appearance", t("外观"), Palette], ["account", t("账号"), UserRound],
+  ["org", t("组织"), Building2], ["sharing", t("我的分享"), Share2],
+  ["calendar", t("日历"), CalendarDays], ["mail", t("邮件"), Mail],
+  ["brand", t("品牌"), SwatchBook], ["assistant", t("助理"), Bot],
+  ["providers", t("模型服务商"), Boxes], ["services", t("外部服务"), Plug],
+  ["tools", t("自定义工具"), Wrench], ["mcp", "MCP", Network],
+] as const;
+
+type SettingsProps = { adminOrg?: string; menu: ReactNode; onLogout: () => void };
+
+export function SettingsPage({ menu, onLogout, adminOrg }: SettingsProps) {
+  const hash = useLocationProperty(() => location.hash.replace(/^#(settings-)?/, "") ||
+    (new URLSearchParams(location.search).has("google") ? "calendar" : "appearance"));
+  const active = tabs.find(([id]) => id === hash)?.[0] ?? "appearance";
+
+  function select(index: number) {
+    const [id] = tabs[index];
+    if (id !== active) navigate("#" + id);
+  }
+
+  function content(id: typeof active) {
+    switch (id) {
+      case "appearance": return <AppearanceSection />;
+      case "account": return active === id ? <AccountSection onLogout={onLogout} /> : null;
+      case "org": return <>
+        {adminOrg && <div className="list settings-admin">
+          <Link className="row row-button" href={`/org/${adminOrg}`}>
+            <Building2 size={18} /><span className="row-main">{t("组织管理中心")}</span><ChevronRight size={16} />
+          </Link>
+        </div>}
+        <OrgSection shortcutOrg={adminOrg} />
+      </>;
+      case "sharing": return <div className="section">
+        <div className="section-head"><h2>{t("我的分享")}</h2></div>
+        <SharePanel />
+      </div>;
+      case "calendar": return <CalendarSection />;
+      case "mail": return <MailSection />;
+      case "brand": return <BrandSection />;
+      default: return <ConfigSections section={id} />;
+    }
+  }
 
   return (
     <>
@@ -26,65 +72,87 @@ export function SettingsPage({ menu, onLogout }: { menu: ReactNode; onLogout: ()
       <div className="page">
         <div className="page-inner settings-page">
           <h1 className="page-title">{t("设置")}</h1>
-          <p className="page-sub">{t("外观只保存在这台浏览器上；模型、服务、工具和助理设置属于你的账号，在任何设备上修改都会同步到其他设备。")}</p>
-
-          <nav className="settings-jump" aria-label={t("设置")}>
-            {[
-              ["appearance", t("外观")], ["account", t("账号")], ["org", t("组织与邀请")], ["providers", t("模型服务商")],
-            ].map(([key, label]) =>
-              <button key={key} onClick={() => {
-                const section = document.getElementById("settings-" + key);
-                section?.scrollIntoView({ block: "start" });
-                section?.focus({ preventScroll: true });
-              }}>{label}</button>)}
-            <button onClick={() => setSharing(true)}>{t("我的分享")}</button>
-          </nav>
-          {sharing && <ShareDialog close={() => setSharing(false)} />}
-          <div id="settings-appearance" tabIndex={-1} className="section">
-            <div className="section-head"><h2>{t("外观")}</h2></div>
-            <div className="list">
-              <LanguageRow />
-              <div className="row" style={{ alignItems: "center" }}>
-                <div className="row-main">{t("主题")}</div>
-                <div className="segmented">
-                  {([["system", t("跟随系统")], ["light", t("浅色")], ["dark", t("深色")]] as [ThemePref, string][]).map(([k, l]) =>
-                    <button key={k} aria-pressed={prefs.theme === k} className={prefs.theme === k ? "on" : ""} onClick={() => prefs.setTheme(k)}>{l}</button>)}
-                </div>
-              </div>
-              <div className="row" style={{ alignItems: "center" }}>
-                <div className="row-main">{t("回复正文")}<div className="row-meta">{t("衬线体更适合长文阅读")}</div></div>
-                <div className="segmented">
-                  {([["serif", t("衬线")], ["sans", t("无衬线")]] as [ReadingFont, string][]).map(([k, l]) =>
-                    <button key={k} aria-pressed={prefs.reading === k} className={prefs.reading === k ? "on" : ""} onClick={() => prefs.setReading(k)}>{l}</button>)}
-                </div>
-              </div>
-              <div className="row" style={{ alignItems: "center" }}>
-                <div className="row-main">{t("打开时显示")}<div className="row-meta">{t("打开 Ardelva 时先看到的页面")}</div></div>
-                <div className="segmented">
-                  {([["journal", t("今日手帐")], ["chat", t("上次的对话")]] as [HomePref, string][]).map(([k, l]) =>
-                    <button key={k} aria-pressed={prefs.home === k} className={prefs.home === k ? "on" : ""} onClick={() => prefs.setHome(k)}>{l}</button>)}
-                </div>
-              </div>
-              <div className="row"><div className="row-main"><Markdown text={SAMPLE} /></div></div>
-              <div className="row" style={{ alignItems: "center" }}>
-                <div className="row-main">{t("编辑笔记时显示 Markdown 标记")}<div className="row-meta">{t("「只在光标处」只露出光标碰到的那个标记（加粗、链接、标题的 #），文字跳动更少")}</div></div>
-                <div className="segmented">
-                  {([["line", t("光标所在行")], ["element", t("只在光标处")]] as [RevealPref, string][]).map(([k, l]) =>
-                    <button key={k} aria-pressed={prefs.reveal === k} className={prefs.reveal === k ? "on" : ""} onClick={() => prefs.setReveal(k)}>{l}</button>)}
-                </div>
-              </div>
-            </div>
+          <div className="settings-tabs" role="tablist" aria-label={t("设置")}>
+            {tabs.map(([id, label, Icon], index) =>
+              <button key={id} role="tab" id={"tab-" + id} aria-controls={"settings-" + id}
+                aria-selected={active === id} tabIndex={active === id ? 0 : -1}
+                onClick={() => select(index)}
+                onKeyDown={(e) => {
+                  const grid = e.currentTarget.parentElement!;
+                  const cols = getComputedStyle(grid).gridTemplateColumns.split(" ").length;
+                  const keys: Record<string, number> = {
+                    ArrowLeft: index - 1, ArrowRight: index + 1, ArrowUp: index - cols,
+                    ArrowDown: index + cols, Home: 0, End: tabs.length - 1,
+                  };
+                  if (!Object.hasOwn(keys, e.key)) return;
+                  e.preventDefault();
+                  const next = (keys[e.key] + tabs.length) % tabs.length;
+                  (grid.children[next] as HTMLElement).focus();
+                  select(next);
+                }}>
+                <Icon size={19} aria-hidden="true" />{label}
+              </button>)}
           </div>
-
-          <div id="settings-account" tabIndex={-1}><AccountSection onLogout={onLogout} /></div>
-          <div id="settings-org" tabIndex={-1}><OrgSection /></div>
-          <CalendarSection />
-          <MailSection />
-          <BrandSection />
-          <div id="settings-providers" tabIndex={-1}><ConfigSections /></div>
+          {/* Keep drafts when switching tabs. Only the active panel runs effects such as loading account data. */}
+          {tabs.map(([id]) =>
+            <div key={id} id={"settings-" + id} role="tabpanel" aria-labelledby={"tab-" + id}
+              hidden={active !== id} tabIndex={0}>
+              <Activity mode={active === id ? "visible" : "hidden"}>{content(id)}</Activity>
+            </div>)}
         </div>
       </div>
     </>
+  );
+}
+
+function AppearanceSection() {
+  usePrefs();
+  const [chatPreview, setChatPreview] = useState(chatPreviewEnabled);
+  return (
+    <div className="section">
+      <div className="section-head"><h2>{t("外观")}</h2></div>
+      <div className="list">
+        <LanguageRow />
+        <div className="row" style={{ alignItems: "center" }}>
+          <div className="row-main">{t("主题")}</div>
+          <div className="segmented">
+            {([["system", t("跟随系统")], ["light", t("浅色")], ["dark", t("深色")]] as [ThemePref, string][]).map(([k, l]) =>
+              <button key={k} aria-pressed={prefs.theme === k} className={prefs.theme === k ? "on" : ""} onClick={() => prefs.setTheme(k)}>{l}</button>)}
+          </div>
+        </div>
+        <div className="row" style={{ alignItems: "center" }}>
+          <div className="row-main">{t("回复正文")}<div className="row-meta">{t("衬线体更适合长文阅读")}</div></div>
+          <div className="segmented">
+            {([["serif", t("衬线")], ["sans", t("无衬线")]] as [ReadingFont, string][]).map(([k, l]) =>
+              <button key={k} aria-pressed={prefs.reading === k} className={prefs.reading === k ? "on" : ""} onClick={() => prefs.setReading(k)}>{l}</button>)}
+          </div>
+        </div>
+        <div className="row" style={{ alignItems: "center" }}>
+          <div className="row-main">{t("打开时显示")}<div className="row-meta">{t("打开 Ardelva 时先看到的页面")}</div></div>
+          <div className="segmented">
+            {([["journal", t("今日手帐")], ["chat", t("上次的对话")]] as [HomePref, string][]).map(([k, l]) =>
+              <button key={k} aria-pressed={prefs.home === k} className={prefs.home === k ? "on" : ""} onClick={() => prefs.setHome(k)}>{l}</button>)}
+          </div>
+        </div>
+        <div className="row"><div className="row-main"><Markdown text={SAMPLE} /></div></div>
+        <div className="row" style={{ alignItems: "center" }}>
+          <label className="cal-check">
+            <input type="checkbox" checked={chatPreview} onChange={e => {
+              localStorage.setItem(chatPreviewKey, String(e.target.checked));
+              setChatPreview(e.target.checked);
+            }} />{t("聊天语音输入时显示实时灰字")}
+          </label>
+        </div>
+        <div className="row" style={{ alignItems: "center" }}>
+          <div className="row-main">{t("编辑笔记时显示 Markdown 标记")}<div className="row-meta">{t("「只在光标处」只露出光标碰到的那个标记（加粗、链接、标题的 #），文字跳动更少")}</div></div>
+          <div className="segmented">
+            {([["line", t("光标所在行")], ["element", t("只在光标处")]] as [RevealPref, string][]).map(([k, l]) =>
+              <button key={k} aria-pressed={prefs.reveal === k} className={prefs.reveal === k ? "on" : ""} onClick={() => prefs.setReveal(k)}>{l}</button>)}
+          </div>
+        </div>
+      </div>
+      <p className="page-sub">{t("外观只保存在这台浏览器上；模型、服务、工具和助理设置属于你的账号，在任何设备上修改都会同步到其他设备。")}</p>
+    </div>
   );
 }
 
@@ -93,6 +161,8 @@ const SECTIONS: Record<string, () => ReactNode> = {
   org: () => <OrgSection />,
   calendar: () => <CalendarSection />,
   mail: () => <MailSection />,
+  providers: () => <ConfigSections section="providers" />,
+  services: () => <ConfigSections section="services" />,
   skills: () => <SkillsSection />,
   brand: () => <BrandSection />,
 };
@@ -105,11 +175,13 @@ export function EmbeddedSettings() {
     addEventListener("hashchange", on);
     return () => removeEventListener("hashchange", on);
   }, []);
-  const one = SECTIONS[hash];
+  const category = settingsServiceCategory(hash);
+  const one = Object.hasOwn(SECTIONS, hash) ? SECTIONS[hash] : undefined;
   return (
     <div className="page">
       <div className="page-inner">
-        {one ? one() : <><CalendarSection /><MailSection /><SkillsSection /><BrandSection /><ConfigSections /></>}
+        {category ? <ConfigSections key={category} section="services" initialCategory={category} /> :
+          one ? one() : <><CalendarSection /><MailSection /><SkillsSection /><BrandSection /><ConfigSections /></>}
       </div>
     </div>
   );
@@ -148,6 +220,7 @@ function AccountSection({ onLogout }: { onLogout: () => void }) {
   };
   useEffect(load, [configVersion]);
 
+  const devices = sessions?.filter(s => s.expires == null);
   const revoke = async (s: Session) => {
     if (!await ask(t("让「{name}」退出登录？", { name: s.name }), { body: t("这台设备需要重新登录才能继续使用。"), confirm: t("退出登录"), danger: true })) return;
     try { await API.revokeSession(s.id); load(); } catch (e) { setError(errorText(e)); }
@@ -167,10 +240,14 @@ function AccountSection({ onLogout }: { onLogout: () => void }) {
         </div>
       </div>
       {error && <p className="error-text">{error}</p>}
-      {sessions && sessions.length > 0 && <>
+      {me?.demoOrg && !legacy && sessions && <DemoTokens key={me.userId}
+        items={sessions.filter(s => s.expires != null)}
+        canCreate={sessions.some(s => s.current && s.platform === "web")} reload={load} />}
+      <OriginStatus />
+      {devices && devices.length > 0 && <>
         <div className="section-head" style={{ marginTop: 22 }}><h2>{t("已登录的设备")}</h2></div>
         <div className="list">
-          {sessions.map((s) => (
+          {devices.map((s) => (
             <div className="row" key={s.id} style={{ alignItems: "center" }}>
               <span className="muted" style={{ display: "flex" }}>{s.platform === "ios" ? <Smartphone size={17} /> : s.platform === "mac" ? <Laptop size={17} /> : <Monitor size={17} />}</span>
               <div className="row-main">

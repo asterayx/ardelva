@@ -20,11 +20,11 @@ export const noteLang = (s?: { language?: string | null } | null): NoteLang => (
 export const FOLDER_NAMES = {
   zh: {
     templates: "模板", daily: "日记", dailyTemplate: "日记", meetings: "会议", transcripts: "转写",
-    attachments: "附件", skills: "技能", mail: "邮件", mailTodo: "邮件待办", aiChats: "AI 对话",
+    attachments: "附件", skills: "技能", mail: "邮件", mailTodo: "邮件待办", aiChats: "AI 对话", inspiration: "灵感",
   },
   en: {
     templates: "Templates", daily: "Journal", dailyTemplate: "Journal", meetings: "Meetings", transcripts: "Transcripts",
-    attachments: "Attachments", skills: "Skills", mail: "Mail", mailTodo: "Mail tasks", aiChats: "AI chats",
+    attachments: "Attachments", skills: "Skills", mail: "Mail", mailTodo: "Mail tasks", aiChats: "AI chats", inspiration: "Inspiration",
   },
 } as const;
 export type FolderKind = keyof typeof FOLDER_NAMES.zh;

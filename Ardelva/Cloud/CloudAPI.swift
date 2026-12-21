@@ -82,6 +82,11 @@ struct CloudAPI: Sendable {
     /// 发出请求，返回响应体；非 2xx 时解析 {"error": "..."} 抛出
     func raw(_ method: String, _ path: String, body: Data? = nil, contentType: String = "application/json",
              timeout: TimeInterval = 60, delegate: URLSessionTaskDelegate? = nil) async throws -> Data {
+        if path == "/notes" || path.hasPrefix("/notes/") || path.hasPrefix("/notes?") {
+            if try await DeviceLibrary.scope(self) != nil {
+                return try await DeviceLibrary.notes(method, path, body: body)
+            }
+        }
         guard !base.isEmpty, !token.isEmpty else { throw CloudError.notConfigured }
         var req = URLRequest(url: try url(path))
         req.httpMethod = method

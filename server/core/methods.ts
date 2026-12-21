@@ -2,6 +2,7 @@
 //（构建成一个文件 Ardelva/Resources/ArdelvaCore.js，离线可用；Swift 那一侧是 Ardelva/Shared/JSCore.swift）。
 // 这里只登记「名字 → 函数」。参数和返回值都必须能转成 JSON；函数只能用 ECMAScript 自带的东西
 //（JavaScriptCore 里没有 fetch、crypto、TextEncoder、定时器等，需要时由 App 提供，见 host.ts）。
+import { finishMailTasks, mailTaskTarget } from "../src/notes/mailTasks";
 import {
   dateFromWord, dueInText, hasClockTime, looksTimed, nextDate, nextOccurrence, parseRecurrence, parseTaskLine, parseTasks, listedTasks,
   runTaskQuery, setTaskDate, setTaskDateInNote, setTaskPriority, todoSuggestions, toggleTask,
@@ -20,17 +21,24 @@ import { stripTypeKeys } from "../src/notes/pagetypes";
 import type { NoteLang } from "../src/notes/lang";
 import { appendJot, appendJotItem, journalItems, jotKey, withChatSection, worthJotting } from "../src/notes/journal";
 import { sectionText } from "../src/memory/pages";
+import { applySpeechFixes, type SpeechFixRef } from "../src/meetings/speechFixes";
 import { sha256Hex } from "./sha256";
 import { localRequest, type LocalRequest } from "./local";
 import { forgetMissing, hostFiles, syncResume, syncStart, type SyncReply, type SyncStart, type SyncState } from "./sync";
 import { absorbCopies, diffLines, merge3 } from "../src/notes/merge";
 
+import { personalBrandLookup, selectPersonalBrand } from "../src/notes/brandChoice";
+
 type Task = NoteTask & { path: string };
 
 export const methods = {
+  "brand.lookup": personalBrandLookup,
+  "brand.selectPersonal": selectPersonalBrand,
   // MARK: 待办（src/notes/todo.ts）
   "todo.parseLine": (raw: string, line = 0) => parseTaskLine(raw, line),
   "todo.parse": (md: string) => parseTasks(md),
+  "todo.finishMailTasks": finishMailTasks,
+  "todo.mailTarget": (path:string, text:string) => mailTaskTarget(path,text) ?? null,
   "todo.listed": (md: string) => listedTasks(md),
   "todo.setDate": (raw: string, field: DateField, value: string | null) => setTaskDate(raw, field, value),
   "todo.setPriority": (raw: string, p: Priority | null) => setTaskPriority(raw, p),
@@ -81,7 +89,7 @@ export const methods = {
   // MARK: 模板（src/notes/template.ts）
   "template.format": (fmt: string, d: DateParts) => formatDate(fmt, d),
   "template.stripTypeKeys": (tpl: string) => stripTypeKeys(tpl),
-  "template.render": (tpl: string, title: string, date: DateParts) => renderTemplate(tpl, { title, date }),
+  "template.render": (tpl: string, title: string, date: DateParts,eventUid?:string) => renderTemplate(tpl, { title, date,eventUid }),
   "template.insert": (current: string, at: number, rendered: { text: string; cursor?: number | null }) =>
     insertTemplate(current, at, { text: rendered.text, cursor: rendered.cursor ?? null }),
   /// 某种语言的默认模板（每种页面类型一个）
@@ -102,6 +110,9 @@ export const methods = {
     const t = sectionText(md, anchor);
     return t === null ? null : sha256Hex(t.replace(/\s+/g, " ").trim()).slice(0, 16);
   },
+  // MARK: 语音识别纠错（src/meetings/speechFixes.ts）：App 用系统识别时按确认过的纠错替换
+  "speech.applyFixes": (text: string, fixes: SpeechFixRef[]) => applySpeechFixes(text, fixes),
+
   // MARK: 本机的 /api/notes/…（local.ts）：离线可用的网页页面的请求，用设备上的笔记库回答
   "local.request": (req: LocalRequest) => localRequest(req),
 

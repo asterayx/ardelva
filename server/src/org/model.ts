@@ -1,6 +1,7 @@
 // 组织的数据结构（服务端和网页共用，不能依赖 Workers 运行时类型）。设计见 docs/architecture/organizations.md
 import type { CustomToolDef, MCPServer, Provider, ServiceConfig } from "../protocol";
 
+export const MAX_MEMBERS = 200;
 export type OrgRole = "owner" | "admin" | "member";
 export const ORG_ROLES: OrgRole[] = ["owner", "admin", "member"];
 export const roleRank: Record<OrgRole, number> = { owner: 3, admin: 2, member: 1 };
@@ -12,7 +13,12 @@ export function canInviteAs(actor: OrgRole, target: OrgRole, policy: OrgPolicies
 }
 
 /// 组织策略
-export interface OrgPolicies {
+export interface TeamPolicy {
+  teamPersonalApi?: "on" | "off";
+  teamApiPriority?: "personal" | "organization";
+}
+
+export interface OrgPolicies extends TeamPolicy {
   /// 成员的私人对话能否用自己配置的模型服务商和外部服务。off：只能用组织配置的（数据只发到组织指定的服务）
   membersOwnProviders: "on" | "off";
   publicLinks?: "on" | "off";
@@ -37,6 +43,11 @@ export const emptyOrgConfig = (): OrgConfig => ({ providers: [], services: [], c
 export interface OrgSummary { id: string; name: string; role: OrgRole }
 
 export interface OrgInfo {
+  single?: boolean;
+  about?: string;
+  setupPending?: boolean;
+  sampleCount?: number;
+  overview?: { groups: number; pending: number; models: number; runs: number };
   managedServices?: boolean;
   spacesEnabled?: boolean;
   id: string;
@@ -51,6 +62,7 @@ export interface OrgInfo {
 }
 
 export interface OrgMember {
+  sample?: boolean;
   userId: string;
   email: string | null;
   name: string | null;
@@ -59,7 +71,7 @@ export interface OrgMember {
   groups: string[];
 }
 
-export interface OrgGroup { id: string; name: string; members: string[] }
+export interface OrgGroup { parent?: string; id: string; name: string; members: string[] }
 
 export interface OrgInvite {
   id: string;
@@ -89,7 +101,7 @@ export interface UsageRow { userId: string; name: string | null; email: string |
 export interface UsageReport { days: number; total: { runs: number; inputTokens: number; outputTokens: number }; byUser: UsageRow[]; byDay: { day: string; runs: number; inputTokens: number; outputTokens: number }[] }
 
 /// 用户所在组织给个人配置叠加的部分（UserAgent 保存，见 overlay.ts）
-export interface OrgOverlayEntry {
+export interface OrgOverlayEntry extends TeamPolicy {
   id: string;
   name: string;
   role: OrgRole;
@@ -109,3 +121,17 @@ export interface ConfigOrgInfo { restricted: boolean; orgs: { id: string; name: 
 
 /// 组织 ID：o- 加 20 位小写字母和数字
 export const ORG_ID = /^o-[a-z0-9]{20}$/;
+
+export interface KnowledgeIndexStatus {
+  model:string|null; total:number; ready:number; pending:number; failed:number;
+  lexical:number; updated:number|null; running:boolean;
+}
+
+export interface CenterReport {
+  index:KnowledgeIndexStatus;
+  rooms:{id:string;name:string;items:number;changed:number}[];
+  kinds:{kind:string;n:number}[];
+  month:string; active:number; shares:number; files:number; pending:number; comments:number;
+  overdue:number; quota:number; used:number;
+  health:{model:string;attempts:number;failed:number;completed:number;ms:number}[];
+}

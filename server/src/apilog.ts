@@ -7,9 +7,13 @@ import { AsyncLocalStorage } from "node:async_hooks";
 
 import type { ApiCall, ApiKind } from "./protocol";
 import { currentFrame, recordApiPhase } from "./profile";
+import { probeGatewayFetch } from "./probeGateway";
 export type { ApiCall, ApiKind };
 
-export interface ApiSink { record(c: ApiCall): void }
+export interface ApiSink {
+  record(c: ApiCall): void;
+  auxiliaryUsage?(org: string, input: number, output: number): void;
+}
 
 export interface ApiLabel {
   kind?: ApiKind;
@@ -71,7 +75,31 @@ function bodySize(body: BodyInit | null | undefined): number {
   return 0;
 }
 
-const short = (e: unknown) => (e instanceof Error ? `${e.name === "Error" ? "" : e.name + ": "}${e.message}` : String(e)).slice(0, 300);
+// Only retain public API verbs. Custom paths may contain a document, user
+// identifier or a signed link even when query parameters are discarded.
+function route(path: string, kind?: string): string {
+  // Internal sandbox labels drive usage statistics. Never keep a caller's dynamic prefix.
+  if (kind === "sandbox") return path === "/attachment" || path === "/run_python" ? path : "/";
+  const match = /\/(chat\/completions|messages|completions|responses|embeddings|rerank|audio\/transcriptions|audio\/speech|search|extract|mcp)\/?$/i.exec(path);
+  return match ? "/" + match[1].toLowerCase() : "/";
+}
+
+function failure(cause: unknown): string {
+  if (cause instanceof Error && (cause.name === "AbortError" || cause.name === "TimeoutError")) return cause.name;
+  return "RequestFailed";
+}
+
+function safeError(error: string | null, status: number): string | null {
+  if (error === null) return null;
+  if (status >= 400 && status < 600) return "HTTP " + status;
+  return error === "AbortError" || error === "TimeoutError" ? error : "RequestFailed";
+}
+
+// SSE 的协议结束标记可能早于 HTTP EOF。先完成计量，再释放流，避免把成功响应记成取消。
+const streamFinishes = new WeakMap<Response, () => void>();
+export function finishApiStream(response: Response) {
+  streamFinishes.get(response)?.();
+}
 
 let installed = false;
 
@@ -82,8 +110,9 @@ export function installApiTracking() {
   const original = globalThis.fetch.bind(globalThis);
   globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const sink = sinks.getStore();
-    if (!sink) return original(input, init);
     const label = labels.getStore();
+    const send = probeGatewayFetch(original, label?.kind);
+    if (!sink) return send(input, init);
     const req = input instanceof Request ? input : null;
     let url: URL;
     try { url = new URL(req ? req.url : String(input)); } catch { return original(input, init); }
@@ -92,7 +121,7 @@ export function installApiTracking() {
     const start = Date.now();
     const call: ApiCall = {
       ts: start, kind: label?.kind ?? inferKind(url.hostname, url.pathname), service: label?.service ?? url.hostname,
-      model: label?.model ?? null, method, host: url.hostname, path: url.pathname.slice(0, 200),
+      model: label?.model ?? null, method, host: url.hostname, path: route(url.pathname),
       status: 0, ok: false, ttfbMs: 0, durationMs: 0, bytesIn: 0, bytesOut: bodySize(init?.body),
       error: null, inputTokens: null, outputTokens: null, cacheReadTokens: null, note: label?.note ?? null,
     };
@@ -101,14 +130,14 @@ export function installApiTracking() {
       if (done) return;
       done = true;
       call.durationMs = Date.now() - start;
-      if (error !== undefined && call.error == null) { call.error = short(error); call.ok = false; }
+      if (error !== undefined && call.error == null) { call.error = failure(error); call.ok = false; }
       recordApiPhase(frame, call);
       if (label?.defer) label.defer.push(call);
       else sink.record(call);
     };
     let resp: Response;
     try {
-      resp = await original(input, init);
+      resp = await send(input, init);
     } catch (e) {
       call.ttfbMs = Date.now() - start;
       finish(e);
@@ -128,6 +157,7 @@ export function installApiTracking() {
       cancel(reason: unknown) { finish(reason ?? "已取消"); },
     } as Transformer<Uint8Array, Uint8Array>);
     const wrapped = new Response(resp.body.pipeThrough(counter), { status: resp.status, statusText: resp.statusText, headers: resp.headers });
+    if (label?.defer) streamFinishes.set(wrapped, finish);
     // 网页提取等要用跳转后的最终地址
     Object.defineProperty(wrapped, "url", { value: resp.url });
     Object.defineProperty(wrapped, "redirected", { value: resp.redirected });
@@ -146,7 +176,7 @@ export function installApiTracking() {
 
 export class ApiLog implements ApiSink {
   private inserts = 0;
-  constructor(private sql: SqlStorage) {}
+  constructor(private sql: SqlStorage, readonly auxiliaryUsage?: ApiSink["auxiliaryUsage"]) {}
 
   init() {
     this.sql.exec(`
@@ -164,12 +194,12 @@ export class ApiLog implements ApiSink {
     try {
       this.sql.exec(`INSERT INTO api_calls (ts, kind, service, model, method, host, path, status, ok, ttfb_ms, duration_ms, bytes_in, bytes_out,
         error, input_tokens, output_tokens, cache_read_tokens, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        c.ts, c.kind, c.service.slice(0, 100), c.model, c.method, c.host, c.path, c.status, c.ok ? 1 : 0, c.ttfbMs, c.durationMs,
-        c.bytesIn, c.bytesOut, c.error, c.inputTokens, c.outputTokens, c.cacheReadTokens, c.note);
+        c.ts, c.kind, c.service.slice(0, 100), c.model, c.method, c.host, route(c.path, c.kind), c.status, c.ok ? 1 : 0, c.ttfbMs, c.durationMs,
+        c.bytesIn, c.bytesOut, safeError(c.error, c.status), c.inputTokens, c.outputTokens, c.cacheReadTokens, c.note);
       // 只保留 30 天
       if (++this.inserts % 200 === 1) this.sql.exec("DELETE FROM api_calls WHERE ts < ?", Date.now() - 30 * 86400_000);
     } catch (e) {
-      console.error("api log", e);
+      console.error("api log", failure(e));
     }
   }
 
@@ -210,9 +240,9 @@ export class ApiLog implements ApiSink {
 function rowToCall(r: Record<string, SqlStorageValue>): ApiCall & { id: number } {
   return {
     id: Number(r.id), ts: Number(r.ts), kind: String(r.kind) as ApiKind, service: String(r.service), model: (r.model as string) ?? null,
-    method: String(r.method), host: String(r.host), path: String(r.path), status: Number(r.status), ok: Number(r.ok) === 1,
+    method: String(r.method), host: String(r.host), path: route(String(r.path), String(r.kind)), status: Number(r.status), ok: Number(r.ok) === 1,
     ttfbMs: Number(r.ttfb_ms), durationMs: Number(r.duration_ms), bytesIn: Number(r.bytes_in), bytesOut: Number(r.bytes_out),
-    error: (r.error as string) ?? null, inputTokens: r.input_tokens == null ? null : Number(r.input_tokens),
+    error: safeError((r.error as string) ?? null, Number(r.status)), inputTokens: r.input_tokens == null ? null : Number(r.input_tokens),
     outputTokens: r.output_tokens == null ? null : Number(r.output_tokens),
     cacheReadTokens: r.cache_read_tokens == null ? null : Number(r.cache_read_tokens), note: (r.note as string) ?? null,
   };

@@ -4,7 +4,7 @@
 //!   网页版本永远和服务器一致，私有化客户换地址不改代码。
 //! - 登录：内置网页里不能做 Google 等第三方登录，所以和 iOS 一样用系统浏览器走
 //!   `/auth/login?client=windows` + PKCE，服务器跳回 `ardelva://auth?code=…`，壳用 verifier 兑换设备令牌，
-//!   写进网页的 `localStorage["ardelva.token"]`（`server/web/lib/api.ts` 用它发 Bearer）。
+//!   在同源网页中立即换成 HttpOnly 会话。
 //! - 服务器网页只能调用 `shell_login`、`shell_notify`、`shell_device_tool`；连接页只能调用读写服务器地址的命令
 //!   （见 build.rs、capabilities/）。
 //! - 系统通知（任务完成、需要确认）点了回到对应对话；设备工具（剪贴板、本地通知、打开链接）见 `device` 模块。
@@ -323,7 +323,8 @@ async fn redeem(app: AppHandle, code: String) -> Result<(), String> {
         return Err("窗口里打开的不是服务器网页".into());
     }
     let js = format!(
-        "localStorage.setItem('ardelva.token',{});localStorage.removeItem('ardelva.signedOut');location.replace({});",
+        r#"if(location.origin==={})fetch('/api/me',{{headers:{{authorization:'Bearer '+{},'x-ardelva-browser':'1'}},redirect:'error',cache:'no-store'}}).then(r=>{{if(!r.ok)throw Error();localStorage.removeItem('ardelva.token');localStorage.removeItem('ardelva.signedOut');location.replace({})}}).catch(()=>alert('登录失败，请重试'))"#,
+        serde_json::to_string(&current.origin().ascii_serialization()).unwrap(),
         serde_json::to_string(&token).unwrap(),
         serde_json::to_string(&pending.return_to).unwrap()
     );

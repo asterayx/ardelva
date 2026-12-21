@@ -3,6 +3,7 @@ import { readFileSync, statSync, existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseEnv } from "node:util";
+import { probeOrigin } from "./origin-probe.mjs";
 
 const here = fileURLToPath(import.meta.url);
 const root = resolve(dirname(here), "..");
@@ -99,6 +100,8 @@ export function checkEnv(v) {
   }
   check(login.every(Boolean) || Object.keys(tokens).length, "至少配置一种登录方式");
   for (const [k, values] of Object.entries({
+    ORG_SINGLE: ["on", "off"],
+    PERSONAL_STORAGE: ["sync","local","server"],
     ORG_CREATE: ["anyone", "off", "allowlist"],
     ORG_SERVICE_MODE: ["managed", "separate"],
     TEAM_SPACES: ["on", "off"],
@@ -114,6 +117,7 @@ export function checkEnv(v) {
         "DEFAULT_ORG_OWNER 无法通过当前配置登录",
       );
   }
+  if (v.ORG_SINGLE === "on" && !v.DEFAULT_ORG) check(v.ORG_CREATE === "allowlist" && !!v.ORG_CREATORS?.trim(), "企业向导需要指定允许初始化的用户");
   if (v.ORG_CREATE === "allowlist" && !v.ORG_CREATORS?.trim()) notes.push("创建白名单为空，暂时无人可以创建组织");
   if (v.ORG_CREATORS)
     check(
@@ -160,6 +164,10 @@ async function main() {
       "服务状态或登录方式不符",
     );
     console.log("本机服务可用，登录方式与配置一致。");
+    // 真的从对外地址访问一次，确认打到的是这台服务器（不只是写法对）
+    const { result, message } = await probeOrigin("http://127.0.0.1:" + port, vars.PUBLIC_URL);
+    if (result === "ok" || result === "unreachable") console.log(message);
+    else throw new Error(message);
   }
   console.log("私有化配置检查通过。数据存储在本机磁盘，备份须包含 state 和 ardelva.env。");
 }

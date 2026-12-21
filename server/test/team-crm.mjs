@@ -2,13 +2,15 @@
 import assert from "node:assert/strict";
 import { teamHost } from "./team-host.mjs";
 const sizes = process.env.CRM_LOAD ? [30, 100, 200] : [5];
-const users = Array.from({ length: sizes.at(-1) }, (_, i) => "employee" + i);
+const users = Array.from({ length: Math.min(199, sizes.at(-1)) }, (_, i) => "employee" + i);
 const dev = await teamHost(18876, "director", Object.fromEntries(users.map((u) => ["key-" + u, u])));
 const { api } = dev;
+// The owner is seat 200 and participates in the measured load.
+const credential = (user) => user && user !== "tester" ? "key-" + user : dev.token;
 async function request(user, path, data, code = 200) {
   const r = await fetch(dev.base + "/api" + path, {
     method: data ? "POST" : "GET",
-    headers: { authorization: "Bearer " + (user ? "key-" + user : dev.token), "content-type": "application/json" },
+    headers: { authorization: "Bearer " + credential(user), "content-type": "application/json" },
     body: JSON.stringify(data),
   });
   const text = await r.text();
@@ -211,9 +213,10 @@ try {
   await call(cell,{...requestChange,value:"1000000",version:protectedPage.rows[1].versions[contract]});
   console.log("✓ blocked cross-space relation and stale approval");
   const all = [];
-  for (let i = 0; i < users.length + 1; i += 50) all.push(...(await call(path, { offset: i })).rows);
+  for (let i = 0; i <= sizes.at(-1); i += 50) all.push(...(await call(path, { offset: i })).rows);
   for (const n of sizes) {
-    const active = users.slice(0, n);
+    const active = [...users, "tester"].slice(0, n);
+    assert.equal(active.length, n);
     const batch = async (label, fn) => {
       const start = performance.now();
       const res = await Promise.all(
@@ -264,7 +267,7 @@ try {
     const results = await batch("contended", async (u, i) => {
       const res = await fetch(dev.base + "/api" + url + cell, {
         method: "POST",
-        headers: { authorization: "Bearer key-" + u, "content-type": "application/json" },
+        headers: { authorization: "Bearer " + credential(u), "content-type": "application/json" },
         body: JSON.stringify({
           row: same.id,
           field: key("备注"),

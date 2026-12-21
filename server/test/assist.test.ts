@@ -2,7 +2,8 @@
 // 运行：npx tsx --test test/assist.test.ts
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { AssistError, hintPrompt, resolvedTarget, splitForTranslation, tidyDictation, tidyDictationPrompt, translatePrompt, type AssistDeps } from "../src/assist";
+import { emptyConfig } from "../src/types";
+import { transcribe, AssistError, hintPrompt, resolvedTarget, splitForTranslation, tidyDictation, tidyDictationPrompt, translatePrompt, type AssistDeps } from "../src/assist";
 
 test("目标语言：auto 中文译英文、其他译中文；指定语言带代码", () => {
   assert.equal(resolvedTarget("auto", "今天天气很好"), "English");
@@ -35,8 +36,34 @@ test("识别提示词最多约 300 字", () => {
 test("听写整理：提示词带常用词；空的不调模型，太长的不整理", async () => {
   assert.match(tidyDictationPrompt(["RoCE", "陆家嘴"]), /用户常用的词（识别错时按这些写）：RoCE、陆家嘴/);
   assert.doesNotMatch(tidyDictationPrompt([]), /常用的词/);
+  assert.match(tidyDictationPrompt([]), /数字、日期、单位、否定词/);
+  assert.match(tidyDictationPrompt([]), /首尾的短句、半句/);
   const deps = { config: () => { throw new Error("不该调模型"); }, speechHints: () => [] } as unknown as AssistDeps;
   const signal = new AbortController().signal;
   assert.equal(await tidyDictation(deps, { text: "  " }, signal), "");
   await assert.rejects(tidyDictation(deps, { text: "字".repeat(30_001) }, signal), (e) => e instanceof AssistError && e.status === 413);
+});
+
+test("Deepgram 使用前 50 个服务端提示，按模型选参数，关闭提示后仍然纠错", async t => {
+  const config = emptyConfig();
+  config.services = [{ id: "DG", kind: "deepgram", model: "nova-3", name: "Deepgram", baseURL: "", language: "", extraHeaders: "" }];
+  let hints = Array.from({ length: 55 }, (_, i) => "项目" + i);
+  const deps: AssistDeps = {
+    config: () => config, secret: async () => "test", readBlob: async () => null,
+    speechHints: () => hints, speechFixes: () => [{ wrong: "青蓝", right: "青岚" }], timeZone: () => "UTC",
+  };
+  const calls: URL[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    calls.push(new URL(url));
+    return Response.json({ results: { channels: [{ alternatives: [{ transcript: "青蓝" }] }] } });
+  });
+  const recognize = () => transcribe(deps, new Uint8Array([1]), "audio/m4a", "DG", new AbortController().signal);
+  assert.equal(await recognize(), "青岚");
+  assert.deepEqual(calls[0].searchParams.getAll("keyterm"), hints.slice(0, 50));
+  config.services[0].model = "nova-2";
+  await recognize();
+  assert.deepEqual(calls[1].searchParams.getAll("keywords"), hints.slice(0, 50));
+  hints = [];
+  assert.equal(await recognize(), "青岚");
+  assert.equal(calls[2].searchParams.has("keywords"), false);
 });

@@ -22,7 +22,7 @@ try {
     const fit = async () =>
       assert.ok(
         await p
-          .locator(".team")
+          .locator(".team,.notes.has-note,.dt-body").first()
           .evaluate(
             (el) => el.scrollWidth <= el.clientWidth + 2 && el.getBoundingClientRect().right <= innerWidth + 1,
           ),
@@ -32,6 +32,9 @@ try {
     await click("进入");
     await p.locator(".team-scope").getByText("云杉工作室", {exact:true}).waitFor();
     await p.getByPlaceholder("空间名称").waitFor();
+    await p.locator(".mtabs [aria-label=知识库][aria-current=page]").waitFor();
+    assert.equal(await p.locator(".mtabs [aria-label=团队]").count(),0);
+    assert.equal(await p.locator(".mtabs [aria-current=page]").count(),1);
     await fit();
     await shot("mobile-spaces");
     await click("组织通讯录");
@@ -43,21 +46,36 @@ try {
     await fit();
     await click("新建内容");
     await dialog.getByLabel("标题").fill("秋季计划");
-    await dialog.getByPlaceholder("正文").fill("初稿");
+    await dialog.locator(".cm-content").fill("初稿");
     await click("保存", dialog);
     await p.getByText("初稿", { exact: true }).waitFor();
+    await click("阅读");
     await click("编辑");
-    await p.getByLabel("正文").fill("更新稿");
+    await p.locator(".notes.has-note .cm-content[contenteditable=true]").fill("更新稿");
     await p.context().setOffline(true);
-    await click("保存");
-    await p.locator(".team [role=alert]").first().waitFor();
+    await click("阅读");
+    await p.locator(".notes [role=alert]").first().waitFor();
+    // Block only the write while navigating. The online handler otherwise
+    // successfully recovers the draft before the editor is reopened.
+    const saveURL="**/spaces/*/save/*";
+    await p.route(saveURL,route=>route.abort());
     await p.context().setOffline(false);
     await click(project);
     await p.locator(".team-row").filter({ hasText: "秋季计划" }).click();
-    assert.equal(await p.getByLabel("正文").inputValue(), "更新稿");
-    await click("保存");
+    await p.locator(".notes.has-note .cm-content[contenteditable=true]").filter({hasText:"更新稿"}).waitFor();
+    // The save response must be sufficient to open a review. Hold all
+    // background detail reads until the review is pinned to that revision.
+    const detailURL="**/spaces/*/detail/*";
+    let release;
+    const gate=new Promise(done=>{release=done});
+    await p.route(detailURL,async route=>{await gate;await route.continue().catch(()=>{})});
+    await p.unroute(saveURL);
+    await click("阅读");
     await p.getByText("更新稿", { exact: true }).waitFor();
+    await p.locator(".notes .cm-content[contenteditable=false]").waitFor();
     await click("协作记录");
+    release();
+    await p.unroute(detailURL);
     await dialog.getByPlaceholder("填写评审意见").fill("请加上预算");
     await click("建议修改", dialog);
     await dialog
@@ -81,9 +99,13 @@ try {
     await click("查看变更", dialog);
     await dialog.getByText(/− 初稿/).waitFor();
     await click("关闭", dialog);
+    await click("讨论");
     await p.getByPlaceholder("写下评论或问题").fill("第一条评论");
     await click("发表评论");
-    await p.getByText("第一条评论", { exact: true }).waitFor();
+    const discussion = p.getByRole("complementary", { name: "讨论", exact: true });
+    await discussion.locator(".team-message").getByText("第一条评论", { exact: true }).waitFor();
+    await click("关闭", discussion);
+    await discussion.waitFor({state:"hidden"});
     await fit();
     await click(project);
     await click("新建内容");
@@ -91,6 +113,8 @@ try {
     await dialog.getByLabel("标题").fill("工作分工");
     await click("保存", dialog);
     await click("添加记录");
+    if((await p.viewportSize()).width<=600)
+      assert.ok(await p.locator(".team-table tbody tr td").first().evaluate(cell=>cell.offsetWidth<=52));
     await click("名称 1");
     const root = "/o/" + org.id + "/spaces";
     const room = (await dev.api("GET", root)).spaces.find((s) => s.name === project);
@@ -126,7 +150,8 @@ try {
     ]) {
       await click(name + " 1");
       await dialog.getByLabel("单元格内容").fill(value);
-      await click("保存", dialog);
+      if(name==="合同金额") await dialog.getByLabel("单元格内容").press("Enter");
+      else await click("保存", dialog);
       await dialog.waitFor({ state: "hidden" });
     }
     await btn("回款率 1").getByText("60.0%").waitFor();
@@ -163,8 +188,14 @@ try {
     await p.locator(".team-lanes.calendar").waitFor();
     await click("表格");
     await click("批量粘贴");
+    await dialog.getByPlaceholder("粘贴表格数据").fill("过量\n".repeat(501));
+    assert.ok(await btn("批量新增",dialog).isDisabled());
     await dialog.getByPlaceholder("粘贴表格数据").fill("新增订单\t50000\t6000");
     await click("批量新增", dialog);
+    await btn("订单号 2").getByText("新增订单").waitFor();
+    const deepLink = new URL(p.url());
+    for (const key of ["org", "space", "item"]) assert.ok(deepLink.searchParams.get(key), key);
+    await p.reload();
     await btn("订单号 2").getByText("新增订单").waitFor();
     if (engine === "chromium") {
       await click("看板");
@@ -190,7 +221,7 @@ try {
       });
       await btn("订单号 50").waitFor();
       await click("下一页");
-      await btn("订单号 7").getByText("单据54").waitFor();
+      await btn("订单号 57").getByText("单据54").waitFor();
     }
     await fit();
     await click(project);
@@ -224,17 +255,30 @@ try {
       await dev.api("PUT", "/notes/file", { path: "internal.md", content: "会议讨论稿", baseRev: 0 });
       await click(project);
       await click("新建内容");
-      await click("会议纪要", dialog);
+      await dialog.getByLabel("文档用途").selectOption("meeting");
       await click("从个人笔记复制", dialog);
       await dialog.getByLabel("选择个人笔记").selectOption({ label: "internal.md" });
       await dialog.getByPlaceholder("文件夹路径（可选）").fill("项目");
       await click("保存", dialog);
       await p.getByText("会议讨论稿", { exact: true }).waitFor();
+      await click("更多",p.locator(".notes .topbar"));
       await click("从纪要创建任务");
       await dialog.getByLabel("标题").fill("发出会议纪要");
+      const taskEditor = dialog.locator(".cm-content");
+      await taskEditor.fill("- [ ] 发出会议纪要 ");
+      await taskEditor.press("End");
+      await p.keyboard.insertText("@tes");
+      await dialog.locator(".cm-tooltip-autocomplete").getByText("@tester", {exact:true}).click();
+      await p.keyboard.insertText(" 📅 2027-02-03");
       await click("保存", dialog);
-      await click("标记完成");
-      await btn("重新打开").waitFor();
+      const checkbox = p.locator(".notes input.cm-task").first();
+      const savedTask = p.waitForResponse(r => r.url().includes("/save/") && r.request().method() === "POST" && r.ok());
+      await checkbox.click();
+      await savedTask;
+      await p.reload();
+      await p.waitForFunction(() => document.querySelector(".notes input.cm-task")?.checked);
+      assert.equal(await btn("更新任务").count(), 0);
+      assert.equal(await btn("标记完成").count(), 0);
     }
     assert.deepEqual(errors, []);
     console.log("✓", engine, "space, note, discussion, conflict and access controls");

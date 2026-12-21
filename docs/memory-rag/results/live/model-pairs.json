@@ -1,0 +1,96 @@
+[
+  {
+    "revision": "682068e2af927d354469ddd8e3fb1aa03c2de163",
+    "measured": 350,
+    "successful": 327,
+    "tiers": [
+      {
+        "phase": "hot",
+        "level": 1,
+        "target": 150,
+        "modelPairP95": 1487,
+        "slowerStageP95": 1059,
+        "pairOver": 100,
+        "searchOver": 100,
+        "clientOver": 100
+      },
+      {
+        "phase": "hot",
+        "level": 10,
+        "target": 150,
+        "modelPairP95": 1425,
+        "slowerStageP95": 996,
+        "pairOver": 100,
+        "searchOver": 100,
+        "clientOver": 100
+      },
+      {
+        "phase": "hot",
+        "level": 20,
+        "target": 300,
+        "modelPairP95": 1519,
+        "slowerStageP95": 995,
+        "pairOver": 100,
+        "searchOver": 100,
+        "clientOver": 100
+      }
+    ]
+  },
+  {
+    "revision": "a8374d698e8e2af9cd326350de71d3cfbfa1116b",
+    "measured": 500,
+    "successful": 500,
+    "tiers": [
+      {
+        "phase": "hot",
+        "level": 1,
+        "target": 150,
+        "modelPairP95": 1554,
+        "slowerStageP95": 1031,
+        "pairOver": 100,
+        "searchOver": 100,
+        "clientOver": 100
+      },
+      {
+        "phase": "hot",
+        "level": 10,
+        "target": 150,
+        "modelPairP95": 1681,
+        "slowerStageP95": 1151,
+        "pairOver": 100,
+        "searchOver": 100,
+        "clientOver": 100
+      },
+      {
+        "phase": "hot",
+        "level": 20,
+        "target": 300,
+        "modelPairP95": 1383,
+        "slowerStageP95": 871,
+        "pairOver": 100,
+        "searchOver": 100,
+        "clientOver": 100
+      },
+      {
+        "phase": "hot",
+        "level": 50,
+        "target": 1000,
+        "modelPairP95": 1733,
+        "slowerStageP95": 1028,
+        "pairOver": 68,
+        "searchOver": 68,
+        "clientOver": 87
+      },
+      {
+        "phase": "recovery",
+        "level": 10,
+        "target": 150,
+        "modelPairP95": 1758,
+        "slowerStageP95": 1312,
+        "pairOver": 100,
+        "searchOver": 100,
+        "clientOver": 100
+      }
+    ]
+  }
+]

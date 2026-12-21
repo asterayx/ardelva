@@ -3,7 +3,7 @@ import { accountKey } from "./account";
 // 以服务器为准（GET /api/recent，按账号同步，别的设备打开的也在里面；变化时推送 recent_changed），
 // 本机 localStorage 存一份缓存：启动时先显示，离线时照常记录。
 import { create } from "zustand";
-import { api, APIError } from "./api";
+import { auth, api, APIError } from "./api";
 import type { RecentItem as ServerRecentItem } from "../../src/protocol";
 
 const MIXED = "ardelva.recent";
@@ -39,12 +39,20 @@ export const useRecent = create<RecentState>((set, get) => {
   // 刚新建的笔记可能还没保存到服务器：404 时过一会儿再试一次
   let pending = 0;
   const post = (item: RecentItem, retry = true) => {
+    if(auth.localLibrary || auth.changed())return;
+    const user=auth.userId;
+    const current=()=>user===auth.userId && !auth.changed();
     pending++;
     api<{ items: ServerRecentItem[] }>("POST", "/recent", { kind: item.kind, id: item.id })
-      .then((r) => { if (--pending === 0) apply(r.items); })
+      .then((r) => { if (--pending === 0 && current()) apply(r.items); })
       .catch((e) => {
         pending--;
-        if (retry && e instanceof APIError && e.status === 404) setTimeout(() => post(item, false), 5000);
+        if (retry && current() && e instanceof APIError && e.status === 404) {
+          const resend=()=>{if(current()) post(item,false);};
+          if (item.kind==="note" && auth.syncedLibrary)
+            void import("./personalSync").then(m=>m.synchronize()).then(resend).catch(()=>{});
+          else setTimeout(resend,5000);
+        }
       });
   };
   const apply = (items: RecentItem[]) => {
@@ -69,9 +77,11 @@ export const useRecent = create<RecentState>((set, get) => {
       post(item);
     },
     async refresh() {
+      if(auth.localLibrary)return;
       try {
+        const user=auth.userId;
         const r = await api<{ items: ServerRecentItem[] }>("GET", "/recent");
-        if (pending === 0) apply(r.items);
+        if (pending === 0 && user===auth.userId && !auth.changed()) apply(r.items);
       } catch { /* 离线：沿用本机缓存 */ }
     },
     apply(items) { if (pending === 0) apply(items); },

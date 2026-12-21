@@ -1,12 +1,14 @@
 import type { NotesService, NoteTaskItem } from "./index";
 import { fmtSize } from "./formatSize";
 import type { AgentToolDef } from "../tool";
-import { ToolError, argString, truncate } from "../tool";
+import { pageParams } from "../tools/pagination";
+import { documentParams, readDocument } from "../tools/document";
+import { ToolError, argString } from "../tool";
 import { withParent, pageResultText } from "./pages";
 import { BUILTIN_TYPES } from "./pagetypes";
 import { extractSubpath, parseSubpath } from "./structure";
 import type { SaveResult } from "./types";
-import { GROUP_LABEL, GROUP_ORDER, compareTasks, parseTaskLine, runTaskQuery, taskGroup, type DateField } from "./todo";
+import { GROUP_LABEL, GROUP_ORDER, PRIORITY_NAME, compareTasks, parseTaskLine, runTaskQuery, taskGroup, type DateField } from "./todo";
 import { baseName, normalizePath, pathKey, resolveLink } from "./paths";
 
 const BUILTIN_TYPE_NAMES = BUILTIN_TYPES.map((t) => `${t.type}（${t.category}）`).join("、");
@@ -14,18 +16,49 @@ const BUILTIN_TYPE_NAMES = BUILTIN_TYPES.map((t) => `${t.type}（${t.category}�
 // MARK: 给助理用的工具：读、新建、修改都直接做（笔记有历史版本，可以退回）；删除、移动已有笔记需要用户确认。
 // 改内容的工具标了 reversible：这一轮读过网页等外部内容时也直接执行（有历史版本兜底）；删除、移动照旧确认
 
+// 本机笔记由发起对话的浏览器直接写入，不向模型提供服务器上的另一套笔记。
+export function localNoteTools(tools: AgentToolDef[]): AgentToolDef[] {
+  return tools.filter(t => t.name === "note_create" || t.name === "note_append").map(({name, schema}) => ({
+    name, schema, where: "client", sideEffect: true, reversible: true,
+    description: (name === "note_create" ? "在用户当前浏览器的个人知识库新建 Markdown 笔记，path 可带文件夹。长文可先新建再用 note_append 分段追加。"
+      : "在用户当前浏览器的个人知识库向已有笔记追加 Markdown 正文。")
+      + "只写文字，不复制对话附件。浏览器会自动保存，收到成功结果后才能说已保存。",
+  }));
+}
+
+const fixPath = (raw: string) => {
+  const p = normalizePath(raw.endsWith(".md") ? raw : `${raw}.md`);
+  if (!p) throw new ToolError("路径不合法");
+  return p;
+};
+
+export async function writeAssistantNote(notes: NotesService, name: "note_create" | "note_append",
+  args: Record<string, unknown>, ctx?: { convId: string }): Promise<SaveResult> {
+  const raw = argString(args, "path") ?? "";
+  const body = argString(args, "content") ?? "";
+  if (name === "note_create") {
+    const path = fixPath(raw);
+    if (notes.occupied(path)) throw new ToolError(`「${path}」已经存在。换一个名字，或用 note_append 追加`);
+    const parent = (argString(args, "parent") ?? "").trim().replace(/^\[\[|\]\]$/g, "").replace(/\.md$/i, "");
+    const content = await notes.embedChatFiles(body, ctx);
+    return notes.saveMd({ path, baseRev: 0, content: parent ? withParent(content, parent, notes.lang()) : content }, "助理");
+  }
+  const r = needMarkdown(notes, raw);
+  const cur = r.content ?? "";
+  const add = await notes.embedChatFiles(body, ctx);
+  const text = cur + (cur && !cur.endsWith("\n") ? "\n\n" : cur ? "\n" : "") + add + (add.endsWith("\n") ? "" : "\n");
+  return notes.saveMd({ id: r.id, path: r.path, baseRev: r.rev, content: text }, "助理");
+}
+
+function needMarkdown(notes: NotesService, raw: unknown) {
+  const r = notes.find({ path: typeof raw === "string" ? raw : "" });
+  if (!r || r.deleted) throw new ToolError(`没有找到笔记「${raw}」。可以先用 note_search 或 note_list 查找`);
+  if (r.kind !== "md") throw new ToolError(`「${r.path}」不是 Markdown 笔记`);
+  return r;
+}
+
 export function noteTools(notes: NotesService): AgentToolDef[] {
-  const need = (raw: unknown) => {
-    const r = notes.find({ path: typeof raw === "string" ? raw : "" });
-    if (!r || r.deleted) throw new ToolError(`没有找到笔记「${raw}」。可以先用 note_search 或 note_list 查找`);
-    if (r.kind !== "md") throw new ToolError(`「${r.path}」不是 Markdown 笔记`);
-    return r;
-  };
-  const fixPath = (raw: string) => {
-    const p = normalizePath(raw.endsWith(".md") ? raw : `${raw}.md`);
-    if (!p) throw new ToolError("路径不合法");
-    return p;
-  };
+  const need = (raw: unknown) => needMarkdown(notes, raw);
   const done = (r: SaveResult, verb: string) => {
     notes.notify();
     if (r.conflict) return { text: `笔记在你修改期间被用户改过，没有覆盖；你的内容另存为「${r.conflict.path}」。` };
@@ -45,14 +78,16 @@ export function noteTools(notes: NotesService): AgentToolDef[] {
     {
       name: "note_list",
       description: "列出笔记库里的文件（可以只看某个文件夹），带标题和标签。",
-      schema: { type: "object", properties: { folder: { type: "string", description: "文件夹路径，不填为全部" } } },
+      schema: { type: "object", properties: { folder: { type: "string", description: "文件夹路径，不填为全部" }, offset: { type: "integer", minimum: 0, description: "分页偏移，每页最多 300 项" } } },
       where: "server",
       run: async (a) => {
         const f = normalizePath(argString(a, "folder") ?? "");
         const all = notes.listMetadata().filter((r) => !f || pathKey(r.path).startsWith(pathKey(f) + "/"));
         if (!all.length) return { text: "笔记库是空的。" };
-        const lines = all.slice(0, 300).map((r) => r.kind === "dir" ? `- ${r.path}/` : `- ${r.path}${r.kind === "md" && r.title !== baseName(r.path) ? `（${r.title}）` : ""}${r.tags.length ? ` ${r.tags.map((t) => "#" + t).join(" ")}` : ""}`);
-        return { text: lines.join("\n") + (all.length > 300 ? `\n…共 ${all.length} 项` : "") };
+        const offset = a.offset ?? 0;
+        if (typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0) throw new ToolError("offset 必须是非负整数");
+        const lines = all.slice(offset, offset + 300).map((r) => r.kind === "dir" ? `- ${r.path}/` : `- ${r.path}${r.kind === "md" && r.title !== baseName(r.path) ? `（${r.title}）` : ""}${r.tags.length ? ` ${r.tags.map((t) => "#" + t).join(" ")}` : ""}`);
+        return { text: lines.join("\n") + (all.length > offset + 300 ? `\n…共 ${all.length} 项，继续请传 offset=${offset + 300}` : "") };
       },
     },
     {
@@ -72,10 +107,18 @@ export function noteTools(notes: NotesService): AgentToolDef[] {
     },
     {
       name: "note_read",
-      description: "读取一篇笔记的全文；路径后面加「#标题」只读那一节，加「#^块ID」只读那一段。也能读笔记库里的附件（PDF、Word、Excel、PPT、文本），返回其中的文字。",
-      schema: { type: "object", properties: { path: { type: "string", description: "笔记路径，例如「读书/思考快与慢.md」「读书/思考快与慢#要点」" } }, required: ["path"] },
+      description: "读取笔记或笔记库附件（PDF、Word、Excel、PPT、文本）的文字。可先用 query 搜索定位，再按 PDF/PPT 页码 pages、Word 段落 paragraphs 或 Excel 的 sheet、rows、columns 读原文。笔记和 Word 路径加「#标题」读章节，笔记加「#^块ID」读一段。长内容分段返回，续读时保持路径和筛选条件不变，按结果末尾的 offset 继续读到结尾。省略 offset 会从头读。",
+      schema: {
+        type: "object",
+        properties: {
+          path: { type: "string", description: "笔记或附件路径，例如「读书/思考快与慢.md」「读书/思考快与慢#要点」「资料/规格.pdf」" },
+          ...pageParams,
+          ...documentParams,
+        },
+        required: ["path"],
+      },
       where: "server",
-      run: async (a) => {
+      run: async (a, ctx) => {
         const full = argString(a, "path") ?? "";
         const hash = full.indexOf("#");
         const raw = hash >= 0 ? full.slice(0, hash) : full;
@@ -88,18 +131,18 @@ export function noteTools(notes: NotesService): AgentToolDef[] {
         if (!r || r.deleted) throw new ToolError(`没有找到笔记「${raw}」`);
         if (r.kind === "dir") return { text: `「${r.path}」是文件夹，可以用 note_list 看里面有什么。` };
         if (r.kind !== "md") {
-          const t = await notes.attachmentText(r).catch((e: Error) => ({ att: null, text: null, error: e.message }));
+          const t = await notes.readable(r, a, ctx).catch((e: Error) => ({ att: null, text: null, error: e.message }));
           if ("error" in t) return { text: `「${r.path}」是附件（${fmtSize(r.size)}），没能读取：${t.error}` };
           if (!t.text) return { text: `「${r.path}」是附件（${t.att.summary ?? fmtSize(r.size)}），里面没有能读出的文字${t.att.kind === "image" ? "。这是图片，工具看不到图片内容；可以请用户在笔记旁的助理侧栏里把它勾选为输入" : ""}。` };
-          return { text: `# ${r.path}（附件 · ${t.att.summary ?? fmtSize(r.size)}）\n\n${truncate(t.text, 30000)}` };
+          return { text: readDocument(`# ${r.path}${sub ? "#" + sub : ""}（附件 · ${t.att.summary ?? fmtSize(r.size)}）\n`, t.text, a, sub) };
         }
         notes.markRead(r.id);
         if (sub && (parseSubpath(sub).heading || parseSubpath(sub).block)) {
           const part = extractSubpath(r.content ?? "", sub);
           if (part === null) throw new ToolError(`「${r.path}」里没有「${sub}」`);
-          return { text: `# ${r.path}#${sub}\n\n${truncate(part, 30000)}` };
+          return { text: readDocument(`# ${r.path}#${sub}\n`, part, a) };
         }
-        return { text: `# ${r.path}\n\n${truncate(r.content ?? "", 30000)}` };
+        return { text: readDocument(`# ${r.path}\n`, r.content ?? "", a) };
       },
     },
     {
@@ -115,13 +158,9 @@ export function noteTools(notes: NotesService): AgentToolDef[] {
         required: ["path", "content"],
       },
       where: "server",
-      run: async (a, ctx) => {
-        const p = fixPath(argString(a, "path") ?? "");
-        if (notes.occupied(p)) throw new ToolError(`「${p}」已经存在。换一个名字，或用 note_append 追加`);
-        const parent = (argString(a, "parent") ?? "").trim().replace(/^\[\[|\]\]$/g, "").replace(/\.md$/i, "");
-        const content = await notes.embedChatFiles(argString(a, "content") ?? "", ctx);
-        return done(await notes.saveMd({ path: p, baseRev: 0, content: parent ? withParent(content, parent, notes.lang()) : content }, "助理"), "已新建");
-      },
+      sideEffect: true,
+      reversible: true,
+      run: async (a, ctx) => done(await writeAssistantNote(notes, "note_create", a, ctx), "已新建"),
     },
     {
       name: "note_append",
@@ -130,13 +169,7 @@ export function noteTools(notes: NotesService): AgentToolDef[] {
       where: "server",
       sideEffect: true,
       reversible: true,
-      run: async (a, ctx) => {
-        const r = need(argString(a, "path"));
-        const cur = r.content ?? "";
-        const add = await notes.embedChatFiles(argString(a, "content") ?? "", ctx);
-        const text = cur + (cur && !cur.endsWith("\n") ? "\n\n" : cur ? "\n" : "") + add + (add.endsWith("\n") ? "" : "\n");
-        return done(await notes.saveMd({ id: r.id, path: r.path, baseRev: r.rev, content: text }, "助理"), "已追加到");
-      },
+      run: async (a, ctx) => done(await writeAssistantNote(notes, "note_append", a, ctx), "已追加到"),
     },
     {
       name: "note_jot",
@@ -178,7 +211,7 @@ export function noteTools(notes: NotesService): AgentToolDef[] {
       run: async (a) => {
         const today = notes.today();
         const all = notes.allTasks();
-        const fmt = (t: NoteTaskItem) => `- [${t.status}] ${t.text || "（空）"}${t.priority ? `（优先级 ${t.priority}）` : ""}${t.due ? ` 到期 ${t.due}` : ""}${t.scheduled ? ` 计划 ${t.scheduled}` : ""}${t.start ? ` 开始 ${t.start}` : ""}${t.recurrence ? ` 重复 ${t.recurrence}` : ""}${t.doneDate ? ` 完成 ${t.doneDate}` : ""} —「${t.path}」第 ${t.line + 1} 行`;
+        const fmt = (t: NoteTaskItem) => `- [${t.status}] ${t.text || "（空）"}${t.priority ? `（优先级${PRIORITY_NAME[t.priority]}）` : ""}${t.due ? ` 到期 ${t.due}` : ""}${t.scheduled ? ` 计划 ${t.scheduled}` : ""}${t.start ? ` 开始 ${t.start}` : ""}${t.recurrence ? ` 重复 ${t.recurrence}` : ""}${t.doneDate ? ` 完成 ${t.doneDate}` : ""} —「${t.path}」第 ${t.line + 1} 行`;
         const query = argString(a, "query")?.trim();
         if (query) {
           const r = runTaskQuery(all, query, today);
@@ -261,14 +294,17 @@ export function noteTools(notes: NotesService): AgentToolDef[] {
     },
     {
       name: "note_move",
-      description: "重命名或移动笔记（需要用户确认），其他笔记里指向它的 [[链接]] 会自动更新。",
+      description: "重命名或移动笔记、附件或文件夹（需要用户确认），其他笔记里指向它的 [[链接]] 会自动更新。",
       schema: { type: "object", properties: { path: { type: "string" }, to: { type: "string", description: "新路径" } }, required: ["path", "to"] },
       where: "server",
       sideEffect: true,
       needsApproval: () => true,
       run: async (a) => {
-        const r = need(argString(a, "path"));
-        const res = await notes.move({ id: r.id }, fixPath(argString(a, "to") ?? ""), "助理");
+        const path = normalizePath(argString(a, "path") ?? "");
+        if (!path) throw new ToolError("路径不合法");
+        const r = notes.find({ path });
+        const to = argString(a, "to") ?? "";
+        const res = await notes.move({ from: path }, r?.kind === "md" ? fixPath(to) : to, "助理");
         return { text: `已移动到「${res.moved[0]?.path}」${res.relinked.length ? `，更新了 ${res.relinked.length} 篇笔记里的链接` : ""}。` };
       },
     },
@@ -281,9 +317,18 @@ export function noteTools(notes: NotesService): AgentToolDef[] {
       needsApproval: () => true,
       run: async (a) => {
         const r = need(argString(a, "path"));
-        await notes.remove({ id: r.id });
+        await notes.remove({ id: r.id }, r.rev, "助理");
         return { text: `已删除「${r.path}」，放进了回收站。` };
       },
     },
   ];
+}
+
+// Folder tools execute only on the initiating device, against its bound folder ID.
+export function localFolderTools(tools: AgentToolDef[]): AgentToolDef[] {
+  return tools.filter(t => ["note_list", "note_read", "note_create", "note_append", "note_edit", "note_move", "note_delete"].includes(t.name))
+    .map(t => ({name: "folder_" + t.name, schema: t.name === "note_read"
+      ? { type: "object", properties: { path: { type: "string" } }, required: ["path"] } : t.schema,
+      description: (t.name === "note_read" ? "按路径读取本机笔记。" : t.description) + " 仅操作当前工作文件夹内的本机资料；工具名使用 folder_ 前缀。",
+      where: "client", sideEffect: t.sideEffect, reversible: t.reversible, needsApproval: () => !!t.sideEffect}));
 }

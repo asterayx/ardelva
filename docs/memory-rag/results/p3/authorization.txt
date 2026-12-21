@@ -1,0 +1,14 @@
+✔ Shared postings support upgrade, bounded backfill, update, deletion and raw FTS punctuation (20.824753ms)
+✔ No FTS5 extension leaves a usable fallback and never masks unrelated errors (1.501041ms)
+✔ Exact ID survives case variants, document ACL and room filter before the postings cap (397.14141ms)
+✔ Rotating bounded semantic scan reaches the tail independently and exposes partial coverage (118.033924ms)
+✔ Authorization revoked during credential wait blocks rerank (6.340643ms)
+✔ Approval date survives reconfiguration, revoked or expired facts never reach embedding (13.438369ms)
+ℹ tests 6
+ℹ suites 0
+ℹ pass 6
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 577.580915

@@ -4,20 +4,27 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { importDocuments, relinkMarkdown, cleanSegment, ImportError, type ImportDeps } from "../src/notes/importer";
 import { makeFile } from "../src/export";
+import { makeXlsx } from "../src/export/xlsx";
+import { importReport } from "../src/notes/importReport";
 import { ZipWriter } from "../src/export/zip";
 
 function vault(existing: string[] = []) {
   const notes = new Map<string, string>();
   const files = new Map<string, { data: Uint8Array; type: string }>();
   const attachments = new Map<string, Uint8Array>();
+  const tables = new Map<string, { name: string; rows: string[][] }>();
   const all = () => [...existing, ...notes.keys(), ...files.keys()];
   const deps: ImportDeps = {
+    tables: {
+      create: (name, rows) => { const id = `table-${tables.size + 1}`; tables.set(id, { name, rows }); return { id, name }; },
+      remove: (id) => { tables.delete(id); },
+    },
     taken: (p) => all().some((x) => x.toLowerCase() === p.toLowerCase() || x.toLowerCase().startsWith(p.toLowerCase() + "/")),
     saveNote: async (p, c) => { notes.set(p, c); },
     saveFile: async (p, d, t) => { files.set(p, { data: d, type: t }); },
     storeAttachment: async (d, name) => { attachments.set(name, d); return name; },
   };
-  return { deps, notes, files, attachments };
+  return { deps, notes, files, attachments, tables };
 }
 
 function zip(entries: Record<string, string | Uint8Array>): Uint8Array {
@@ -100,8 +107,8 @@ test("zip 里的 docx 也转成笔记；同名的 md 和 docx 不互相覆盖", 
 
 test("不支持的格式、空 zip", async () => {
   const v = vault();
-  await assert.rejects(importDocuments("a.pdf", enc("x"), "", v.deps), ImportError);
-  await assert.rejects(importDocuments("a.doc", enc("x"), "", v.deps), /另存为 \.docx/);
+  assert.deepEqual((await importDocuments("a.pdf", enc("x"), "", v.deps)).files, ["a.pdf"]);
+  assert.match((await importDocuments("a.doc", enc("x"), "", v.deps)).warnings[0].reason, /另存为 \.docx/);
   await assert.rejects(importDocuments("a.zip", zip({ ".hidden": "x" }), "", v.deps), /没有可以导入/);
 });
 
@@ -109,4 +116,82 @@ test("路径里的特殊字符", () => {
   assert.equal(cleanSegment("a#b[1]|c.md"), "a b 1 c.md");
   assert.equal(cleanSegment(".hidden"), "hidden");
   assert.equal(relinkMarkdown("[x](../../out.md)", "a.md", new Map()), "[x](../../out.md)");
+});
+
+test("Excel 每张非空工作表转表，保留源文件和可跟随重命名的清单", async () => {
+  const v = vault();
+  const data = makeXlsx([
+    { name: "订单", rows: [["编号", "金额"], ["A", 12]] },
+    { name: "联系人", rows: [["姓名"], ["小明"]] },
+    { name: "空表", rows: [] },
+  ], "业务");
+  const r = await importDocuments("业务.xlsx", data, "收件箱", v.deps);
+  assert.equal(r.tables.length, 2);
+  assert.equal(v.tables.size, 2);
+  assert.deepEqual(r.files, ["收件箱/业务.xlsx"]);
+  assert.deepEqual(v.files.get(r.files[0])!.data, data);
+  assert.deepEqual(v.tables.get(r.tables[0].id)!.rows, [["编号", "金额"], ["A", "12"]]);
+  assert.match(v.notes.get(r.root)!, /"tableId": "table-1"/);
+  const report = importReport("业务.xlsx", r);
+  assert.match(report, /\[\[收件箱\/业务.md\]\]/);
+  assert.match(report, /ID: table-2/);
+});
+
+test("混合 ZIP：先转换表，再修正文档中指向表格的链接", async () => {
+  const v = vault();
+  const r = await importDocuments("资料.zip", zip({
+    "说明.md": "[数据](数据.csv)", "数据.csv": "名称,数量\nA,2", "合同.pdf": "pdf", "未知.bin": "binary",
+  }), "", v.deps);
+  assert.equal(r.tables.length, 1);
+  assert.equal(r.files.length, 3);
+  assert.equal(v.notes.get("资料/说明.md"), "[[资料/数据]]");
+});
+
+test("转换失败保留 Excel 原件，链接回原文件，不留下半成品表", async () => {
+  const v = vault();
+  const create = v.deps.tables!.create;
+  let calls = 0;
+  v.deps.tables!.create = (name, rows) => { if (++calls === 2) throw new Error("存储失败"); return create(name, rows); };
+  const workbook = makeXlsx([{ name: "一", rows: [["名"], ["甲"]] }, { name: "二", rows: [["名"], ["乙"]] }], "表");
+  const r = await importDocuments("包.zip", zip({ "说明.md": "[表](表.xlsx)", "表.xlsx": workbook }), "", v.deps);
+  assert.equal(v.tables.size, 0);
+  assert.equal(r.tables.length, 0);
+  assert.match(r.warnings[0].reason, /存储失败/);
+  assert.equal(v.notes.get("包/说明.md"), "[[包/表.xlsx|表]]");
+  assert.ok(v.files.has("包/表.xlsx"));
+});
+
+test("无表格服务、损坏 Excel、超限 CSV 均明确保留源文件", async () => {
+  const v = vault();
+  const broken = await importDocuments("坏.xlsx", enc("broken"), "", v.deps);
+  assert.equal(broken.root, "坏.xlsx");
+  assert.equal(broken.warnings.length, 1);
+  const wide = await importDocuments("宽.csv", enc(Array.from({ length: 121 }, (_, i) => `列${i}`).join(",")), "", v.deps);
+  assert.match(wide.warnings[0].reason, /行列上限/);
+  const noTables = await importDocuments("无.csv", enc("名字\nA"), "", { ...v.deps, tables: undefined });
+  assert.equal(noTables.tables.length, 0);
+  assert.deepEqual(noTables.files, ["无.csv"]);
+});
+
+test("Windows ZIP 路径可读取，越界路径跳过，未知附件可单独导入", async () => {
+  const v = vault();
+  const r = await importDocuments("包.zip", zip({ "目录\\说明.md": "正文", "../越界.md": "不导入" }), "", v.deps);
+  assert.equal(r.notes.length, 1);
+  assert.equal(r.skipped.length, 1);
+  assert.equal([...v.notes.values()][0], "正文");
+  assert.deepEqual((await importDocuments("设计.bin", enc("data"), "", v.deps)).files, ["设计.bin"]);
+});
+
+test("纯文本（txt）和 Markdown 一样存成笔记，原文不动；超过 1 MB 的原样存成文件", async () => {
+  const v = vault(["会议记录.md"]);
+  const r = await importDocuments("会议记录.txt", enc("第一行\r\n见 [资料](a.md) *不是强调*"), "", v.deps);
+  assert.deepEqual(r.notes, ["会议记录 2.md"]);
+  assert.equal(r.root, "会议记录 2.md");
+  assert.equal(v.notes.get("会议记录 2.md"), "第一行\n见 [资料](a.md) *不是强调*");
+  const big = await importDocuments("日志.txt", enc("x".repeat(1024 * 1024 + 1)), "", v.deps);
+  assert.deepEqual(big.files, ["日志.txt"]);
+  assert.deepEqual(big.notes, []);
+  const z = await importDocuments("包.zip", zip({ "资料/说明.md": "看 [清单](清单.txt)", "资料/清单.txt": "一\n二" }), "", v.deps);
+  assert.deepEqual(z.notes.sort(), ["资料/清单.md", "资料/说明.md"]);
+  assert.equal(v.notes.get("资料/说明.md"), "看 [[资料/清单]]");
 });

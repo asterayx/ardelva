@@ -1,0 +1,1 @@
+{"revision":"afcf51f1095410d87334eefd0c66b912e549b6ee","runtime":"local-miniflare","realModels":false,"factsPerUser":1,"users":50,"count":{"embedding":111,"rerank":61,"blocked":0},"levels":[{"users":1,"verified":1,"p50ms":13,"p95ms":13},{"users":10,"verified":10,"p50ms":64,"p95ms":73},{"users":50,"verified":50,"p50ms":485,"p95ms":528}]}

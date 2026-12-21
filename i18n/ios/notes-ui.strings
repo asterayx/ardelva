@@ -4,6 +4,7 @@
 "录音中 · %@" = "Recording · %@";
 "显示" = "Show";
 "文件" = "Files";
+"文件路径" = "File path";
 "标签" = "Tags";
 "删除" = "Delete";
 "重命名" = "Rename";
@@ -115,8 +116,10 @@
 "日记" = "Daily note";
 "今天的日记：%@\n格式里可以用 YYYY（年）MM / M（月）DD / D（日）dddd（星期六）ddd（周六）WW（周数），方括号里的原样保留；用斜杠可以按年、月分文件夹。" = "Today's daily note: %@\nThe format can use YYYY (year), MM / M (month), DD / D (day), dddd (Saturday), ddd (Sat), WW (week number); text in square brackets is kept as is. Use slashes to make folders by year or month.";
 "录音保留" = "Keep recordings";
+"聊天语音输入时显示实时灰字" = "Show live text during chat dictation";
 "会议录音时显示实时字幕" = "Show live captions while recording meetings";
-"实时字幕用实时语音识别边录边显示最近说的话，只是方便看，转写稿照旧以逐段识别为准；会多占用识别服务。" = "Live captions use real-time speech recognition to show what was just said. They are only for reading along: the transcript still comes from segment-by-segment recognition. Uses more of your speech service.";
+"整理笔记时在纪要里标出转写稿的时间和链接" = "Mark transcript times and links when tidying up notes";
+"实时字幕边录边显示说的话（还在说的是灰字），只是方便看，转写稿照旧以逐段识别为准；会多占用识别服务。每个会议可以在录音条上单独打开或关闭。" = "Live captions show what is being said as you record (words still being spoken are gray). They are only for reading along: the transcript still comes from segment-by-segment recognition. Uses more of your speech service. You can turn them on or off for each meeting in the recording bar.";
 "转写完就删" = "Delete after transcription";
 "7 天" = "7 days";
 "30 天" = "30 days";
@@ -194,7 +197,7 @@
 "写进这篇" = "Write into this note";
 "结果" = "Result";
 "只回答" = "Answer only";
-"有附件还没同步到云端，先不带上它" = "An attachment hasn't synced to the cloud yet, so it was left out";
+"文件尚未同步或已变化，请核对后重试" = "A file hasn't synced or has changed. Check it and try again.";
 "读不了附件：%@" = "Couldn't read attachment: %@";
 
 // NoteChangeSheet.swift
@@ -264,7 +267,7 @@
 "「%@」超过 1 MB，没有同步" = "\"%@\" is larger than 1 MB and wasn't synced";
 "「%@」不是 UTF-8 文本，没有同步" = "\"%@\" isn't UTF-8 text and wasn't synced";
 "「%@」在别处也改了同一处，你的版本另存为「%@」" = "\"%@\" was changed in the same place elsewhere; your version was saved as \"%@\"";
-"「%@」超过 20 MB，没有同步" = "\"%@\" is larger than 20 MB and wasn't synced";
+"「%@」超过 50 MiB，没有同步" = "\"%@\" is larger than 50 MiB and wasn't synced";
 "这条待办在别处被改过了，刷新后再试" = "This task was changed elsewhere. Refresh and try again.";
 "名字不合法：不能以 . 开头，不能包含 / \\ : * ? \" < > | 等字符" = "Invalid name: it can't start with . or contain characters like / \\ : * ? \" < > |";
 "「%@」已经存在" = "\"%@\" already exists";
@@ -300,6 +303,7 @@
 "也从服务器删除" = "Delete from server too";
 "笔记（上一个账号 %@）" = "Notes (previous account %@)";
 "换了账号：上一个账号的笔记已移到「文件」App 里的「%@」" = "You switched accounts. The previous account's notes were moved to \"%@\" in the Files app";
+"换了账号：上一个账号的笔记已移到「%@」文件夹，点这里在访达中打开" = "You switched accounts. The previous account's notes were moved to the \"%@\" folder. Click here to open it in Finder";
 "换了账号，但没能把上一个账号的笔记移开：%@" = "You switched accounts, but the previous account's notes couldn't be moved: %@";
 
 // 知识库：文档、表格、模板、技能
@@ -346,3 +350,120 @@
 "听写被打断了" = "Dictation was interrupted";
 "听写要用云端的语音识别，连接云端后才能使用" = "Dictation uses speech recognition on the cloud server. Connect to the cloud to use it.";
 "实时字幕：%@" = "Live captions: %@";
+"打开实时字幕" = "Turn on live captions";
+"正在写纪要（%lld 字）" = "Writing the notes (%lld characters)";
+"模型在思考（已想 %lld 字）" = "The model is thinking (%lld characters so far)";
+"已读取转写稿（%lld 字），等模型回应…" = "Read the transcript (%lld characters), waiting for the model…";
+"没有转写稿，按笔记整理，等模型回应…" = "No transcript, tidying your notes. Waiting for the model…";
+"关闭实时字幕" = "Turn off live captions";
+"重新转写" = "Transcribe again";
+"在新窗口中打开" = "Open in New Window";
+"无法打开此文档" = "Unable to open this document";
+"知识库首页" = "Library home";
+"企业知识库" = "Enterprise library";
+"个人知识库" = "Personal library";
+"空间概览" = "Space overview";
+"未归档" = "Unfiled";
+"未归档的文件可在「标签」中查看" = "Find unfiled documents under Tags";
+"灵感" = "Inspiration";
+"新建灵感" = "New inspiration";
+"请先输入内容" = "Enter some text first";
+"请先完成听写" = "Finish dictation first";
+"请先保存原文" = "Save the original first";
+"译文为空" = "The translation is empty";
+"生成译文" = "Create translation";
+"译文将另存到同一文件夹，原文保留。" = "The translation will be saved as a separate note in the same folder.";
+"原文有改动，请重新翻译" = "The original changed. Please translate again.";
+"已添加待办" = "Task added";
+"已添加日程" = "Event added";
+"请先配置可写的日历" = "Set up a writable calendar first";
+"原文有改动，请重新添加" = "The original changed. Please try adding it again.";
+"已添加到计划" = "Already added to your plan";
+"未识别到明确的日程或待办" = "No clear event or task was found";
+"已添加 %lld 条待办" = "Added %lld tasks";
+"选择知识库" = "Select library";
+"暂无可访问的空间" = "No spaces available";
+
+"确认同步本机资料" = "Connect this library";
+"将本机文档、附件和表格与当前账号合并？共用账号请勿继续。" = "Merge this device’s documents, attachments and tables with the current account? Do not continue on a shared account.";
+"未保存" = "Not saved";
+
+"已删除文件的本机恢复稿" = "Local copies of deleted files";
+"本机待同步 %lld 项" = "%lld local changes pending";
+"未能同步的文件" = "Files that could not sync";
+"请重新登录后录音" = "Sign in again to record";
+"无法保存上传信息，录音已留在本机" = "Upload details could not be saved. The recording is on this device.";
+"暂时无法读取录音" = "The recording is temporarily unavailable";
+"登录身份已更新" = "Your sign-in has changed";
+"文件已变化，本机修改已另存为恢复稿" = "The file has changed. Your edits were saved in a local recovery draft.";
+"另存为新文件" = "Save a new copy";
+"删除恢复稿" = "Delete copy";
+"永久删除这份本机恢复稿？" = "Permanently delete this local recovery copy?";
+"已同步" = "Synced";
+"正在同步" = "Syncing";
+"同步失败" = "Sync failed";
+"确认批量删除" = "Review deletions";
+
+// 之前漏掉的界面文字（英文和网页、服务器词典一致）
+"此操作需要使用设备上的笔记库" = "This action needs the notes on this device";
+"表格已更新，请刷新后重试" = "The table has changed. Refresh and try again.";
+"通过 Parallel.ai 搜索网页。密钥可选。" = "Search the web with Parallel.ai. API key optional.";
+"通过 Parallel.ai 读取网页全文。密钥可选。" = "Read full web pages with Parallel.ai. API key optional.";
+"企业模板" = "Enterprise templates";
+"企业技能" = "Enterprise skills";
+"结果放哪" = "Where the result goes";
+"不带" = "Don't include";
+"用户已经选好并入「[[%@]]」，不用再找，直接说明放在哪一节、写成什么样。" = "I've already chosen to merge it into “[[%@]]”, so there's no need to search; just tell me which section it goes in and what it will look like.";
+"%@：用哪几问当素材" = "%@: pick the questions to use";
+"没选素材：助理只看这一条记录" = "Nothing picked: the assistant only sees this entry";
+"对话「%@」" = "Conversation “%@”";
+"加今天的其他问题（%lld）" = "Add other questions from today (%lld)";
+"并入到（不选就让助理去找）" = "Merge into (leave empty to let the assistant find a page)";
+"%lld 问，来自 %lld 次对话" = "%1$lld questions from %2$lld chats";
+"正在找这一条所在的对话…" = "Finding the conversation this entry came from…";
+"%@助理" = "%@ assistant";
+"可以补充要求（选填），或者直接点「开始」" = "Add instructions (optional), or just click Start";
+"要在这里写什么？例如：续写一段、插入预算表、把刚才的方案写进来" = "What should go here? e.g. continue writing, insert a budget table, add the plan from earlier";
+"要怎么改这段？例如：改成正式语气、变成表格" = "How should this be changed? e.g. make it more formal, turn it into a table";
+"针对选中的文字提问或下指令" = "Ask about or give instructions for the selected text";
+"问问关于这篇的…" = "Ask about this note…";
+"组织模板" = "Organization templates";
+"选择模板" = "Choose a template";
+"请导入名称不重复的 Markdown 文件" = "Import Markdown files with unique names";
+"文档问答" = "Ask about this document";
+"用 Markdown 记录想法，[[双链]] 连接笔记。" = "Write ideas in Markdown and connect notes with [[wikilinks]].";
+"这篇有 %lld 个冲突副本" = "This note has %lld conflict copies";
+"这是「%@」的冲突副本" = "This is a conflict copy of “%@”";
+"合并" = "Merge";
+"同一处取写得最完整的版本，副本里多出来的内容补进原文，原文里有的不会删。下面是原文会有的改动；副本移进回收站，30 天内可以恢复。" = "Where the versions differ, the most complete one is kept; anything only in a copy is added to the original, and nothing in the original is removed. Below are the changes to the original. The copies go to the trash and can be restored for 30 days.";
+"副本里的内容原文都有了，直接删掉副本就行。" = "Everything in the copies is already in the original, so the copies can simply be deleted.";
+"合并冲突副本" = "Merge conflict copies";
+"原文在这期间改过了，请关掉再合并一次" = "The original changed in the meantime. Close this and merge again.";
+"个人笔记中没有匹配项" = "No matching personal notes";
+"点这里打开副本，把需要的内容合并回原文后删掉副本" = "Tap to open the copy, merge what you need into the original, then delete the copy";
+"关闭提示" = "Dismiss";
+"笔记不存在" = "Note not found";
+"附件不可用，请重新选择文件" = "Attachment unavailable. Choose the file again.";
+"参与人：%@" = "Attendees: %@";
+"组织管理中心" = "Organization admin center";
+"打不开网页设置" = "Couldn't open web settings";
+"请在弹出的窗口里登录，登录完成后这个窗口会自动关闭。" = "Sign in in the window that opens. This window closes automatically when you're done.";
+"把 ${text} 翻译成 ${target}" = "Translate ${text} into ${target}";
+"笔记超过 1 MB，请拆成几篇" = "The note is over 1 MB. Split it into several notes";
+"文件超过 50 MB，不能存进知识库" = "The file is over 50 MB and can't be saved to the library";
+"不能导入文件夹" = "Folders can't be imported";
+
+"无法读取组织品牌" = "Could not load organization branding";
+
+// 待办的重复规则（NoteTodoViews.swift，和网页 server/web/i18n/en/plan.ts 一致）
+"每周" = "Every week";
+"每 %lld 周" = "Every %lld weeks";
+"每周%@" = "Every %@";
+"每 %lld 周的周%@" = "Every %lld weeks on %@";
+"每 %lld 个月" = "Every %lld months";
+"每月最后一天" = "Monthly on the last day";
+"每 %lld 个月的最后一天" = "Every %lld months on the last day";
+"每 %lld 个月的 %lld 日" = "Day %2$lld of every %1$lld months";
+"每年" = "Yearly";
+"每 %lld 年" = "Every %lld years";
+"%@（从完成日算）" = "%@ (counted from completion)";

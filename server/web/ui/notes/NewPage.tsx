@@ -1,3 +1,4 @@
+import {useOrganizationTemplates,type OrganizationTemplate} from "./OrganizationTemplates";
 // 新建页面：上面一排类型卡片（今日手帐 / 各模板类型 / 空白页），下面是标题、放在哪个文件夹、上级。
 // 侧栏「＋ 新建」、⌥N、笔记页「新建页面」、页面树和缺失链接都打开这个框。
 // 父子关系由「上级」属性（本地链接）表示，和文件放在哪个文件夹无关；位置默认：链接里写的路径 > 模板类型的默认文件夹 > 当前页面所在的文件夹。
@@ -21,7 +22,7 @@ export interface NewPageInit {
   parent?: NoteMeta | null;
 }
 
-export interface NewPageResult { dir: string; name: string; template?: NoteMeta; parent?: string }
+export interface NewPageResult { dir: string; name: string; template?: NoteMeta; shared?:OrganizationTemplate; parent?: string }
 
 /// 卡片顺序：常用的类型在前，其余模板按名字排在后面
 const ORDER = ["会议", "人", "组织", "项目", "文档", "博客"];
@@ -39,6 +40,7 @@ export function NewPageDialog({ init, notes, settings, types, onCreate, onClose,
   /// 选了「今日手帐」：打开（没有就新建）今天的手帐
   onDaily?: () => void;
 }) {
+  const shared=useOrganizationTemplates();
   const dailyTpl = `${settings.templateFolder}/${settings.dailyTemplate}.md`.toLowerCase();
   const tplName = (t: NoteMeta) => t.path.slice(settings.templateFolder.length + 1).replace(/\.md$/i, "");
   const templates = useMemo(() => {
@@ -82,7 +84,7 @@ export function NewPageDialog({ init, notes, settings, types, onCreate, onClose,
     if (!name.trim() || busy) return;
     setBusy(true);
     try {
-      await onCreate({ dir: folder.trim().replace(/^\/+|\/+$/g, ""), name: name.trim(), template: tpl, parent: withParent && init.parent ? baseName(init.parent.path) : undefined });
+      await onCreate({ dir: folder.trim().replace(/^\/+|\/+$/g, ""), name: name.trim(), template: tpl, shared:shared.find(x=>"org/"+x.id===tplId), parent: withParent && init.parent ? baseName(init.parent.path) : undefined });
     } finally { setBusy(false); }
   };
 
@@ -101,6 +103,10 @@ export function NewPageDialog({ init, notes, settings, types, onCreate, onClose,
           })}
           <button role="radio" aria-checked={!tplId} className={`newpage-type ${!tplId ? "on" : ""}`} onClick={() => pick("")}><File size={18} strokeWidth={1.6} />{t("空白页")}</button>
         </div>
+        {!!shared.length&&<select className="select" aria-label={t("组织模板")} value={tplId.startsWith("org/")?tplId:""} onChange={e=>pick(e.target.value)}>
+          <option value="">{t("组织模板")}</option>
+          {shared.map(x=><option key={x.id} value={"org/"+x.id}>{x.title}</option>)}
+        </select>}
         <input className="input" autoFocus value={name} placeholder={t("标题")} onChange={(e) => setName(e.target.value)}
           onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) void submit(); }} />
         {same.length > 0 && <p className="newpage-warn">{same.length > 1

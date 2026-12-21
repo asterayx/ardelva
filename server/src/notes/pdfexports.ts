@@ -10,6 +10,7 @@ export type { PdfExport };
 
 /// 生成时依赖的东西：笔记、读到的其他笔记和附件的内容哈希、品牌、日期
 export interface PdfFingerprint {
+  viewVersion?: string;
   note: string;
   deps: Record<string, string | null>;
   brand: string;
@@ -66,10 +67,10 @@ export class PdfExports {
 
   /// 提交导出：同一篇正在生成就返回那个任务；上次的 PDF 还是最新的就直接返回它
   /// force：内容没改也重新生成（比如改了品牌设置）
-  submit(note: { id: string; path: string; title: string; content: string; hash: string }, sessionId: string | null, force = false): PdfExport {
+  submit(note: { id: string; path: string; title: string; content: string; hash: string }, sessionId: string | null, force = false, brand?: string): PdfExport {
     const last = this.latestRow(note.id);
     if (last && (last.status === "pending" || last.status === "running")) return this.view(last);
-    if (!force && last?.status === "done" && last.r2_key && !this.isStale(last)) return this.view(last);
+    if (!force && last?.status === "done" && last.r2_key && !this.isStale(last,brand)) return this.view(last,brand);
     const id = crypto.randomUUID();
     this.d.sql.exec(
       "INSERT INTO pdf_exports (id, note_id, path, title, status, content, note_hash, session, created) VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?)",
@@ -81,9 +82,9 @@ export class PdfExports {
   }
 
   /// 一篇笔记最近的一次导出（没有时为 null）
-  latest(noteId: string): PdfExport | null {
+  latest(noteId: string, brand?: string): PdfExport | null {
     const r = this.latestRow(noteId);
-    return r ? this.view(r) : null;
+    return r ? this.view(r,brand) : null;
   }
 
   /// 下载生成好的 PDF
@@ -154,7 +155,7 @@ export class PdfExports {
     // 每篇只留最新的一份
     const older = this.rows("SELECT * FROM pdf_exports WHERE note_id = ? AND id != ? AND status IN ('done', 'error')", r.note_id, r.id);
     await this.remove(older);
-    const job = this.view(this.row(r.id)!);
+    const job = this.view(this.row(r.id)!,out.fingerprint.brand);
     this.d.changed(job);
     this.d.finished?.(job, r.session);
   }
@@ -189,22 +190,22 @@ export class PdfExports {
     return this.rows("SELECT * FROM pdf_exports WHERE note_id = ? ORDER BY created DESC LIMIT 1", noteId)[0] ?? null;
   }
 
-  private isStale(r: Row): boolean {
+  private isStale(r: Row, brand?: string): boolean {
     if (!r.fingerprint) return true;
     let fp: PdfFingerprint;
     try { fp = JSON.parse(r.fingerprint) as PdfFingerprint; } catch { return true; }
     const cur = this.d.fingerprint(r.note_id, Object.keys(fp.deps));
-    return !cur || !sameFingerprint(fp, cur);
+    return !cur || !sameFingerprint(fp, brand === undefined ? cur : {...cur,brand});
   }
 
-  private view(r: Row): PdfExport {
+  private view(r: Row, brand?: string): PdfExport {
     return {
       id: r.id, noteId: r.note_id, path: r.path, title: r.title, status: r.status, created: r.created,
       ...(r.error ? { error: r.error } : {}),
       ...(r.name ? { name: r.name } : {}),
       ...(r.size != null ? { size: r.size } : {}),
       ...(r.done_at != null ? { doneAt: r.done_at } : {}),
-      ...(r.status === "done" ? { stale: this.isStale(r) } : {}),
+      ...(r.status === "done" ? { stale: this.isStale(r,brand) } : {}),
     };
   }
 }
@@ -213,7 +214,7 @@ export class PdfExports {
 export class PdfExportError extends Error {}
 
 export function sameFingerprint(a: PdfFingerprint, b: PdfFingerprint): boolean {
-  if (a.note !== b.note || a.brand !== b.brand || a.today !== b.today) return false;
+  if (a.viewVersion !== b.viewVersion || a.note !== b.note || a.brand !== b.brand || a.today !== b.today) return false;
   const ka = Object.keys(a.deps), kb = Object.keys(b.deps);
   return ka.length === kb.length && ka.every((k) => a.deps[k] === b.deps[k]);
 }

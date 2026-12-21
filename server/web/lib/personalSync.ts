@@ -1,0 +1,445 @@
+import { create } from "zustand";
+import { APIError, auth, unauthorized } from "./api";
+import { engine, withLibrary, readReplica, sqlAdapter, commitLocal, localRequest, prepare } from "./device";
+import { coordinateSync } from "./syncLease";
+import { syncTables } from "./deviceService";
+import { syncDocuments } from "./replicaNotes";
+import type { SyncState } from "../../core/sync";
+import { MAX_ATTACHMENT_BYTES } from "../../src/notes/paths";
+
+
+type Phase = "pending"|"syncing"|"synced"|"failed"|"migration"|"deletion";
+type Stage = "lock" | "engine" | "local" | "manifest" | "file" | "tables" | "writer" | "commit";
+export const useReplica = create<{stage:Stage;phase:Phase;received:number;error:string;conflicts:number;last:number;pendingItems:number;recovery:number;copy:string}>(()=>({
+  stage:"lock",phase:"pending",received:0,error:"",conflicts:0,last:0,pendingItems:0,recovery:0,copy:"",
+}));
+
+const signalChange = (kind:string,id:string|null=null) =>
+  window.dispatchEvent(new CustomEvent("device-library",{detail:{kind,id}}));
+
+// Serialize network runs across tabs, never take the write lock across a fetch.
+// A local commit during a download invalidates the snapshot and causes a fresh pass.
+async function round(user:string, consent:boolean, mass:boolean, restore:boolean,audit:boolean,check:()=>void) {
+  const valid=()=>auth.syncedLibrary && auth.userId===user && !auth.changed();
+
+  const stage = (stage:Stage) => {
+    check();
+    if (useReplica.getState().stage !== stage) useReplica.setState({stage});
+  };
+  stage("engine");
+  const SQL=await engine;
+  stage("local");
+  const values=await readReplica(user,["generation","sqlite","remote.notes","replica.id","replica.local","replica.audit","replica.pending"]);
+  const snapshot={
+    generation:values.get("generation"),
+    bytes:values.get("sqlite") as Uint8Array|undefined,
+    state:values.get("remote.notes") as SyncState|undefined,
+    client:values.get("replica.id") as string|undefined,
+    synced:values.get("replica.local"),
+    lastAudit:Number(values.get("replica.audit")??0),
+    pending:Number(values.get("replica.pending")??0),
+  };
+  const {client,bytes,state}=snapshot;
+  check();
+  useReplica.setState({pendingItems:snapshot.pending});
+  audit ||= Date.now()-snapshot.lastAudit>=86400000;
+  if (!client) {
+    // No upload of a previously device-only library until its owner links it.
+    if (bytes && !consent) {
+      const old=new SQL.Database(bytes);
+      try {
+        await prepare(old);
+        const count=sqlAdapter(old).exec("SELECT (SELECT count(*) FROM notes WHERE deleted=0)+(SELECT count(*) FROM tbl_tables) n").one().n;
+        // An initialized SQLite schema alone has nothing to merge. Table
+        // tombstones can still be sent by the table replicator.
+        if (Number(count) > 0) {
+          useReplica.setState({phase:"migration",pendingItems:Number(count)});
+          return false;
+        }
+      } finally { old.close(); }
+    }
+    stage("writer");
+    await withLibrary(user,async store=>{
+      if (snapshot.generation!==await store.read("generation")) return;
+      const changes = new Map<string,unknown>([["replica.id",crypto.randomUUID()]]);
+      await store.write(changes);
+    },check);
+    return true;
+  }
+  const remote=async(path:string,init:RequestInit)=>{
+    stage(path.startsWith("/notes?") ? "manifest" : path==="/personal/tables" ? "tables" : "file");
+    const headers=new Headers(init.headers);
+    auth.headers(headers);
+    // 普通请求 45 秒不回算超时。附件按大小放宽（最慢按 16 KiB/s 算，50 MiB 约 53 分钟）：
+    // 否则上行慢的网络上几 MB 的附件每一轮都在 45 秒被掐断，一直传不上去也不报错
+    const transfer=init.body instanceof Blob ? init.body.size : path.startsWith("/notes/raw?") ? MAX_ATTACHMENT_BYTES : 0;
+    const res=await fetch("/api"+path,{...init,headers,cache:"no-store",signal:AbortSignal.timeout(45000+Math.ceil(transfer/16384)*1000)});
+    check();
+    if (res.status===401) unauthorized.dispatchEvent(new Event("401"));
+    return res;
+  };
+  const db=new SQL.Database(bytes);
+  try {
+    await prepare(db);
+    const sql=sqlAdapter(db);
+    const writes=new Map<string,unknown>();
+    const readBlob=async(key:string)=>{
+      const data=await withLibrary(user,store=>store.read(key));
+      if (!(data instanceof Blob)) throw Error("本机附件缺失");
+      return data;
+    };
+    const initial=state??{seq:0,entries:{}};
+    const notes=await syncDocuments(db,audit?{...initial,seq:0}:initial,remote,readBlob,writes,client,mass,restore,()=>{
+      if (valid()) useReplica.setState(s=>({received:s.received+1}));
+    });
+    const localSeq=Number(sql.exec("SELECT coalesce(max(seq),0) s FROM notes").one().s);
+    const saved=audit || snapshot.pending>0 || notes.changed || !state || notes.state.seq!==state.seq || localSeq!==snapshot.synced;
+    if (saved) {
+      writes.set("remote.notes",notes.state);
+      writes.set("replica.local",localSeq);
+    }
+    const beforeTables = saved ? db.export() : undefined;
+    let tableError: unknown;
+    const tables=await syncTables(sql,async input=>{
+      const res=await remote("/personal/tables",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(input)});
+      if (!res.ok) throw Error((await res.json()).error || "表格同步失败");
+      return res.json();
+    },audit).catch(e=>{tableError=e;return null;});
+    const changed=!!tables?.changed;
+    const conflicts=Number(sql.exec("SELECT count(*) n FROM tbl_meta WHERE k LIKE 'conflict.%'").one().n);
+    const recovery=Number(sql.exec("SELECT count(*) n FROM notes_meta WHERE k LIKE 'recovery/%'").one().n);
+    if (saved || changed) {
+      if (!tableError) {
+        writes.set("replica.pending",null);
+        if (audit) writes.set("replica.audit",Date.now());
+      }
+      if (notes.changed || changed) writes.set("sqlite",changed?db.export():beforeTables);
+      stage("writer");
+      const committed=await withLibrary(user,async store=>{
+        if (await store.read("generation")!==snapshot.generation) return false;
+        if (writes.has("sqlite")) await store.read("sqlite");
+        await commitLocal(store,db,writes,changed);
+        return true;
+      },check);
+      if (!committed) return true;
+      if (notes.changed) signalChange("notes");
+      for(const id of tables?.touched??[]) signalChange("tables",id);
+    }
+    if(notes.conflicts.length) useReplica.setState({copy:notes.conflicts.at(-1)?.copy??""});
+    check();
+    useReplica.setState({conflicts,recovery,pendingItems:tableError?snapshot.pending:0});
+    if (tableError) throw tableError;
+    return false;
+  } finally {db.close();}
+}
+
+let active:Promise<void>|undefined;
+let timer:number|undefined;
+let again=false, ready=false, failures=0;
+export function stopPersonal() {
+  window.clearTimeout(timer);
+  ready=false;
+  again=false;
+  failures=0;
+  useReplica.setState({stage:"lock",phase:"pending",received:0,error:"",conflicts:0,recovery:0,last:0,pendingItems:0,copy:""});
+}
+export function schedulePersonal(delay=250) {
+  if (!auth.syncedLibrary || auth.changed()) return;
+  if (["migration","deletion"].includes(useReplica.getState().phase)) return;
+  if (active) again=true;
+  else useReplica.setState({phase:"pending"});
+  window.clearTimeout(timer);
+  timer=window.setTimeout(()=>void startSync().catch(()=>{}),delay);
+}
+
+export function synchronize(consent=false,mass=false,restore=false,audit=false):Promise<void> {
+  return startSync(consent,mass,restore,audit,false);
+}
+
+function startSync(consent=false,mass=false,restore=false,audit=false,background=true):Promise<void> {
+  if (!auth.syncedLibrary || auth.changed()) return Promise.reject(Error("登录身份已更新"));
+  const user=auth.userId;
+  if (active) {
+    if (!consent && !mass && !restore && !audit) return active;
+    // A foreground click must survive an already-running background check.
+    // Never carry approval across a sign-out or an account change.
+    const pending=active, token=auth.token;
+    return pending.catch(()=>{}).then(()=>{
+      if (auth.userId!==user || token!==auth.token || auth.changed()) throw Error("登录身份已更新");
+      return synchronize(consent,mass,restore,audit);
+    });
+  }
+  window.clearTimeout(timer);
+  const current=()=>auth.syncedLibrary && !auth.changed() && auth.userId===user;
+  active=(async()=>{
+    if (!navigator.locks) throw Error("当前浏览器无法安全同步个人知识库");
+    useReplica.setState({stage:"lock",phase:"syncing",received:0,error:""});
+    // 后台同步可以复用另一页刚完成的结果，不能替用户确认迁移或删除。
+    await coordinateSync(user,current,async check=>{
+      do {
+        again=false;
+        if (await round(user,consent,mass,restore,audit,check)) again=true;
+        mass=restore=audit=false;
+      } while (again && current());
+      return useReplica.getState().phase!=="migration";
+    },async()=>{
+      if (consent || mass || restore || audit || again || !background) return false;
+      const state=await readReplica(user,["replica.pending","replica.local"]);
+      if (again || !current() || state.get("replica.pending") || state.get("replica.local")==null) return false;
+      useReplica.setState({pendingItems:0});
+      return true;
+    });
+    if (!current()) return;
+    const recovered = !ready && failures > 0;
+    ready=true;
+    failures=0;
+    // A failed initial manifest may have had no changes to signal on retry.
+    if (recovered) signalChange("notes");
+    if (useReplica.getState().phase!=="migration")
+      useReplica.setState({phase:"synced",last:Date.now()});
+  })().catch(e=>{
+    if (current()) {
+      const error=String(e?.message || e);
+      const deletion=error.startsWith("待确认批量删除");
+      useReplica.setState({phase:deletion?"deletion":"failed",error});
+      if (!deletion) timer=window.setTimeout(()=>void startSync().catch(()=>{}),Math.min(60000,2000*2**failures++));
+    }
+    throw e;
+  }).finally(()=>{active=undefined;});
+  return active;
+}
+
+// Explicit export before linking. Nothing leaves the browser through this path.
+export async function backupDevice(recoveryOnly=false) {
+  const user=auth.userId;
+  const { ZipWriter }=await import("../../src/export/zip");
+  const SQL=await engine;
+  return withLibrary(user,async store=>{
+    const bytes=await store.read("sqlite") as Uint8Array;
+    const db=new SQL.Database(bytes);
+    try {
+      const zip=new ZipWriter();
+      const sql=sqlAdapter(db);
+      for (const row of sql.exec("SELECT k FROM notes_meta WHERE k LIKE 'recovery/%'").toArray()) {
+        const key=String(row.k), file=await store.read(key);
+        if (!(file instanceof Blob)) throw Error("本机恢复稿缺失");
+        zip.add(key,new Uint8Array(await file.arrayBuffer()));
+      }
+      if (auth.changed() || auth.userId!==user) throw Error("登录身份已更新");
+      if (recoveryOnly) return new Blob([zip.finish() as Uint8Array<ArrayBuffer>],{type:"application/zip"});
+      zip.add("library.sqlite",bytes);
+      for(const r of sql.exec("SELECT path,content,blob_key FROM notes WHERE deleted=0 AND kind!='dir'").toArray()){
+        if (r.blob_key) {
+          const blob=await store.read(String(r.blob_key));
+          if (!(blob instanceof Blob)) throw Error("附件缺失，备份未完成");
+          zip.add("files/"+String(r.path),new Uint8Array(await blob.arrayBuffer()));
+        } else zip.add("files/"+String(r.path),String(r.content??""));
+      }
+      for(const key of (await store.read("definitions") as string[]|undefined)??[]) {
+        zip.add("tables/"+key,String(await store.read(key)));
+      }
+      if (auth.changed() || auth.userId!==user) throw Error("登录身份已更新");
+      return new Blob([zip.finish() as Uint8Array<ArrayBuffer>],{type:"application/zip"});
+    } finally { db.close(); }
+  });
+}
+
+export async function conflictData() {
+  const SQL=await engine;
+  const bytes=await withLibrary(auth.userId,store=>store.read("sqlite"));
+  const db=new SQL.Database(bytes as Uint8Array);
+  try {
+    return sqlAdapter(db).exec("SELECT v FROM tbl_meta WHERE k LIKE 'conflict.%'").toArray().map(x=>JSON.parse(String(x.v)));
+  } finally { db.close(); }
+}
+
+// Bind a foreground command to the published version of the selected files.
+// A conflict copy, a concurrent rename or a missing attachment must not quietly
+// substitute a different input. A 409 also prevents the chat transport retry.
+async function captureInputs(user:string, path:string, body:RequestInit["body"]) {
+  if (typeof body!=="string" || !(path.endsWith("/send") || path==="/meetings" ||
+      (path==="/notes/pdf-export" || path==="/notes/brief") || path.startsWith("/links"))) return [];
+  const data=JSON.parse(body);
+  const context=data.message?.context;
+  const ids:string[]=path.endsWith("/send") ? [context?.note?.id,...(context?.files??[])] :
+    [path==="/meetings"?data.noteId:(path==="/notes/pdf-export" || path==="/notes/brief")?data.id:data.kind==="note"?data.source:null];
+  const sources=[...new Set(ids.filter(Boolean).map(id=>id.toUpperCase()))];
+  if (!sources.length) return [];
+  const SQL=await engine;
+  return withLibrary(user,async store=>{
+    const db=new SQL.Database(await store.read("sqlite") as Uint8Array);
+    try {
+      const sql=sqlAdapter(db);
+      return sources.map(id=>{
+        const file=sql.exec("SELECT path,hash FROM notes WHERE deleted=0 AND id=?",id).toArray()[0];
+        if (!file) throw new APIError("本机尚未同步该文件，请刷新后重试",409);
+        return {id,path:file.path,hash:file.hash};
+      });
+    } finally { db.close(); }
+  });
+}
+
+// 发送消息前只同步一次，重试使用同一份已确认的文件版本。
+export async function prepareCommand(path:string, init:RequestInit) {
+  const user=auth.userId;
+  const check=()=>{if (!auth.syncedLibrary || auth.changed() || auth.userId!==user) throw Error("登录身份已更新");};
+  const inputs=await captureInputs(user,path,init.body);
+  check();
+  // 消息引用的文件已提交时直接带版本发送，服务器再次校验版本。
+  // 尚未提交的本地改动必须先同步，不能绕过迁移或删除确认。
+  const cached=path.endsWith("/send")
+    ? await readReplica(user,["remote.notes","replica.pending","replica.local"]) : undefined;
+  const published=cached?.get("remote.notes") as SyncState|undefined;
+  const canSend=published && cached?.get("replica.local")!=null && !cached.get("replica.pending") && inputs.every(input=>{
+    const entry=published.entries[input.id];
+    return entry?.hash===input.hash && entry.path===input.path;
+  });
+  check();
+  if (!canSend) await synchronize();
+  check();
+  if (useReplica.getState().phase==="migration") throw new APIError("请先确认个人库同步",409);
+  if (inputs.length) {
+    const state=canSend ? published : await withLibrary(user,store=>store.read("remote.notes")) as SyncState|undefined;
+    const versions:Record<string,number>={};
+    for (const input of inputs) {
+      const ack=state?.entries[input.id];
+      if (!ack || ack.hash!==input.hash || ack.path!==input.path)
+        throw new APIError("文件已变化，请核对同步后的内容再重试",409);
+      versions[input.id]=ack.rev;
+    }
+    const headers=new Headers(init.headers);
+    headers.set("x-ardelva-revisions",JSON.stringify(versions));
+    init={...init,headers};
+    check();
+  }
+  return init;
+}
+
+export async function personalRequest(path:string,init:RequestInit) {
+  const user=auth.userId;
+  const method=init.method??"GET";
+  const write=!["GET","HEAD"].includes(method);
+  const check=()=>{if (!auth.syncedLibrary || auth.changed() || auth.userId!==user) throw Error("登录身份已更新");};
+  const personal=/^\/(notes|tables)(?:[/?]|$)/.test(path);
+  // These are server jobs (chat, model, history or sharing). Push pending edits before
+  // executing a command and pull its output through the same replication channel.
+  // Reading metadata is versioned by the server and never changes the note replica.
+  if (/^\/notes\/reading(?:[?]|$)/.test(path)) {
+    check();
+    return fetch("/api"+path,init);
+  }
+  const job=/^\/notes\/(brief|trash|revisions|from-chat|chat-files|pdf|pdf-export|suggestions|[^/]+\/suggestions|tasks\/feed|journal\/chats|seed-templates|ai-edit)(?:[/?]|$)/.test(path)
+    || path.startsWith("/notes/attach") && new Headers(init.headers).get("content-type")==="application/json"
+    || /^\/tables\/.*\/(?:suggest|suggestions|history)(?:[/?]|$)/.test(path) || path.startsWith("/tables/import/suggest");
+  if (!personal || job) {
+    if (write || job && /\/(history|trash|revisions|pdf)(?:[/?]|$)/.test(path)) {
+      init=await prepareCommand(path,init);
+      check();
+    }
+    if (path.endsWith("/copyTables")) {
+      const selection=await localRequest(user,"/tables/_selected",init);
+      if (!selection.ok) return selection;
+      init={...init,body:await selection.text()};
+      check();
+    }
+    const response=await fetch("/api"+path,init);
+    if (response.ok && write && !path.endsWith("/send") && !path.startsWith("/links")) {
+      check();
+      // A run started before this response might already have read the old cursor.
+      // Never turn a failed pull into a retry of an accepted server command.
+      if (active) await active.catch(()=>{});
+      if (auth.syncedLibrary && auth.userId===user && !auth.changed()) await synchronize().catch(()=>{});
+    }
+    return response;
+  }
+  if (path==="/tables/_selected") await synchronize();
+  else if (!ready) {
+    // Only a committed account replica can open before the network pass.
+    // replica.id alone exists before the first download. Local edits still go
+    // through localRequest and invalidate an older in-flight snapshot.
+    const syncing = startSync().catch((error:unknown) => ({error}));
+    const cached = (await readReplica(user,["replica.local"])).get("replica.local");
+    check();
+    if (cached != null) ready = true;
+    else {
+      const failure = await syncing;
+      if (failure && method === "GET" && /^\/notes(?:\?|$)/.test(path)) throw failure.error;
+    }
+  }
+  check();
+  const result=await localRequest(user,path,init);
+  check();
+  if (write && result.ok && !/\/(query|view|preview)(?:[?]|$)/.test(path)) schedulePersonal();
+  if (result.status===404 && !write && path.startsWith("/notes/file")) {
+    await synchronize();
+    check();
+    return localRequest(user,path,init);
+  }
+  return result;
+}
+
+// Recovery is device-owned. A restored file must go through NotesAPI like a
+// new document. Never delete a draft as a side effect of saving its copy.
+export type RecoveryItem = {
+  owner:string; key:string; name:string; blob:Blob; conflict?:string;
+};
+
+export async function recoveryItems(remove?: RecoveryItem):Promise<RecoveryItem[]> {
+  const user=auth.userId;
+  const check=()=>{
+    if (!auth.syncedLibrary || auth.changed() || auth.userId!==user || (remove && remove.owner!==user))
+      throw Error("登录身份已更新");
+  };
+  check();
+  const SQL=await engine;
+  return withLibrary(user,async store=>{
+    check();
+    const db=new SQL.Database(await store.read("sqlite") as Uint8Array);
+    try {
+      const sql=sqlAdapter(db);
+      const items:RecoveryItem[]=[];
+      for (const row of sql.exec("SELECT k,v FROM notes_meta WHERE k LIKE 'recovery/%' ORDER BY rowid DESC").toArray()) {
+        const key=String(row.k), blob=await store.read(key);
+        if (!(blob instanceof Blob)) throw Error("本机恢复稿缺失");
+        items.push({owner:user,key,name:String(row.v),blob});
+      }
+      for (const row of sql.exec("SELECT k,v FROM tbl_meta WHERE k LIKE 'conflict.%' ORDER BY rowid DESC").toArray()) {
+        const conflict=String(row.v);
+        const item=JSON.parse(conflict);
+        const name=String(item.definition?.name ?? item.table ?? item.id);
+        items.push({owner:user,key:String(row.k),name,conflict,blob:new Blob([conflict],{type:"application/json"})});
+      }
+      check();
+      if (!remove) return items;
+      const index=items.findIndex(x=>x.key===remove.key && x.conflict===remove.conflict && x.name===remove.name);
+      if (index<0) throw Error("本机内容已变化，请重新打开");
+      const [current]=items.splice(index,1);
+      const writes=new Map<string,unknown>();
+      if (current.conflict!==undefined) db.run("DELETE FROM tbl_meta WHERE k=?",[current.key]);
+      else {
+        db.run("DELETE FROM notes_meta WHERE k=?",[current.key]);
+        writes.set(current.key,null);
+      }
+      writes.set("sqlite",db.export());
+      check();
+      await store.write(writes);
+      check();
+      const conflicts=items.filter(x=>x.conflict!==undefined).length;
+      useReplica.setState({conflicts,recovery:items.length-conflicts});
+      return items;
+    } finally {db.close()}
+  });
+}
+
+export async function saveRecoveryCopy(item:RecoveryItem) {
+  if (item.conflict!==undefined) throw Error("请导出表格冲突版本");
+  const {NotesAPI}=await import("./notes");
+  const suffix=crypto.randomUUID().slice(0,8);
+  const name=item.name.split("/").at(-1)!;
+  const dot=name.lastIndexOf(".");
+  const path=(dot>0?name.slice(0,dot):name)+"-"+suffix+(dot>0?name.slice(dot):"");
+  const text=/\.md$/i.test(path) ? await item.blob.text() : undefined;
+  if (!auth.syncedLibrary || auth.changed() || auth.userId!==item.owner) throw Error("登录身份已更新");
+  if (text!==undefined) return (await NotesAPI.save({path,baseRev:0,content:text})).note.path;
+  return (await NotesAPI.upload(path,item.blob)).path;
+}

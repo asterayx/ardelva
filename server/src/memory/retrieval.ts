@@ -1,7 +1,7 @@
 import { parseHeaderLines } from "../tool";
 import { withApiLabel } from "../apilog";
 import { serviceCategory, type ServiceCategory, type ServiceConfig, type UserConfig } from "../types";
-import { sendJSON } from "./http";
+import { HTTPError, sendJSON } from "./http";
 import { cpPrefix } from "./prompts";
 
 /// 每类当前使用的服务：activeServiceIDs[category] 指定的，否则该类第一个（与 AppStore.activeService 一致）
@@ -12,7 +12,10 @@ export function activeService(config: UserConfig, c: ServiceCategory): ServiceCo
 }
 
 /// 用作缓存和「是否需要重建索引」判断的标识
-export const embeddingSignature = (cfg: ServiceConfig): string => `${cfg.model}@${cfg.dimensions ?? 0}`;
+export const embeddingSignature = (cfg: ServiceConfig): string => JSON.stringify([
+  "v2", cfg.id, cfg.managedBy?.id ?? null, cfg.baseURL, cfg.kind, cfg.model,
+  cfg.dimensions ?? 0, !!cfg.qwenTemplate, "l2",
+]);
 
 export const RetrievalHTTP = {
   endpoint(cfg: ServiceConfig, path: string): string | null {
@@ -39,6 +42,8 @@ export const RetrievalHTTP = {
   async key(cfg: ServiceConfig, config: UserConfig, secret: (k: string) => Promise<string>): Promise<string> {
     const own = await secret(`service.${cfg.id}`).catch(() => "");
     if (own) return own;
+    if (cfg.credentialOwner) throw new Error("关联服务密钥不可用");
+    if (["https://api.voyageai.com/v1","https://api.jina.ai/v1","https://api.elevenlabs.io/v1"].includes(cfg.baseURL)) return "";
     const host = originOf(cfg.baseURL);
     if (!host) return "";
     for (const p of config.providers ?? []) {
@@ -112,25 +117,25 @@ export class EmbeddingClient {
   static readonly queryInstruction =
     "Given a user's message to a personal assistant, retrieve the user's memories and reference passages that help answer or personalize the reply";
 
-  constructor(readonly cfg: ServiceConfig, readonly key: string) {}
+  constructor(readonly cfg: ServiceConfig, readonly key: string, private readonly current?: () => void) {}
 
   get signature(): string { return embeddingSignature(this.cfg); }
 
-  async embed(texts: string[], query = false): Promise<Float32Array[]> {
+  async embed(texts: string[], query = false, signal?: AbortSignal, beforeSend?: () => void): Promise<Float32Array[]> {
     if (texts.length === 0) return [];
     const out: Float32Array[] = [];
     // 分批发送，避免单个请求太大
     for (let i = 0; i < texts.length; i += 32) {
       const batch = texts.slice(i, i + 32).map((t) => this.prepare(t, query));
-      const vs = await this.request(batch);
+      const vs = await this.request(batch,query,signal,beforeSend);
       if (vs.length !== batch.length) throw new Error(`向量化返回数量不对（${vs.length}/${batch.length}）`);
       out.push(...vs);
     }
     return out;
   }
 
-  async embedOne(text: string, query = false): Promise<Float32Array> {
-    const v = (await this.embed([text], query))[0];
+  async embedOne(text: string, query = false, signal?: AbortSignal, beforeSend?: () => void): Promise<Float32Array> {
+    const v = (await this.embed([text], query,signal,beforeSend))[0];
     if (!v) throw new Error("向量化返回为空");
     return v;
   }
@@ -142,20 +147,44 @@ export class EmbeddingClient {
     return `Instruct: ${EmbeddingClient.queryInstruction}\nQuery:${t}`;
   }
 
-  private async request(input: string[]): Promise<Float32Array[]> {
+  private async request(input: string[], query: boolean, signal?:AbortSignal, beforeSend?: () => void): Promise<Float32Array[]> {
     const url = RetrievalHTTP.endpoint(this.cfg, "/embeddings");
     if (!url) throw new Error("向量化服务地址无效");
-    const obj = (await withApiLabel({ kind: "embedding", service: this.cfg.name, model: this.cfg.model }, () => sendJSON(url, {
-      method: "POST",
+    const voyage = url === "https://api.voyageai.com/v1/embeddings";
+    const jina = url === "https://api.jina.ai/v1/embeddings";
+    const dims = this.cfg.dimensions ?? 0;
+    const request = (encoding_format:string) => withApiLabel({ kind: "embedding", service: this.cfg.name, model: this.cfg.model }, () => sendJSON(url, {
+      method: "POST", signal,
       headers: RetrievalHTTP.headers(this.cfg, this.key),
-      body: JSON.stringify({ model: this.cfg.model, input, encoding_format: "float" }),
-    }))) as Record<string, unknown>;
+      body: JSON.stringify({ model: this.cfg.model, input, ...(voyage
+        ? {input_type: query ? "query" : "document", ...(dims ? {output_dimension:dims} : {})}
+        : {encoding_format, ...(jina ? {task:query ? "retrieval.query" : "retrieval.passage", ...(dims ? {dimensions:dims} : {})} : {})}) }),
+    }, undefined, () => { this.current?.(); beforeSend?.(); }));
+    // vLLM sends 4096 float32 values even for a 1024-dim index. Keep
+    // local truncation and normalization while avoiding JSON float arrays.
+    const compact = /^qwen3-embedding-8b$/i.test(this.cfg.model);
+    const obj = await request(compact?"base64":"float").catch(error=>{
+      if(compact && error instanceof HTTPError && [400,422].includes(error.status) &&
+         /encoding_format|base64/i.test(error.message))return request("float");
+      throw error;
+    }) as Record<string,unknown>;
     const data = obj?.data;
     if (!Array.isArray(data)) throw new Error(`返回格式不对：${JSON.stringify(obj).slice(0, 300)}`);
     const sorted = [...(data as Record<string, unknown>[])].sort(
       (a, b) => (typeof a.index === "number" ? a.index : 0) - (typeof b.index === "number" ? b.index : 0));
-    const dims = this.cfg.dimensions ?? 0;
-    return sorted.map((d) => {
+    return sorted.map((d,i) => {
+      if ((voyage || jina) && (d.index !== i || !Array.isArray(d.embedding) ||
+        (dims && d.embedding.length !== dims) || !d.embedding.every(Number.isFinite) ||
+        !d.embedding.some(x=>x!==0))) throw Error("无效的向量数据");
+      if(compact && typeof d.embedding==="string"){
+        const binary=atob(d.embedding);
+        if(!binary.length || binary.length%4!==0)throw Error("无效的向量数据");
+        const bytes=new Uint8Array(dims>0 ? Math.min(dims*4,binary.length) : binary.length);
+        for(let i=0;i<bytes.length;i++)bytes[i]=binary.charCodeAt(i);
+        const values=new Float32Array(bytes.buffer);
+        if(!values.every(Number.isFinite))throw Error("无效的向量数据");
+        return VectorMath.normalized(values);
+      }
       const raw = Array.isArray(d.embedding) ? (d.embedding as unknown[]).map((x) => Number(x) || 0) : [];
       // MRL：截断到指定维度后重新归一化
       const cut = dims > 0 && raw.length > dims ? raw.slice(0, dims) : raw;
@@ -174,10 +203,10 @@ export class RerankClient {
     "<|im_start|>system\nJudge whether the Document meets the requirements based on the Query and the Instruct provided. Note that the answer can only be \"yes\" or \"no\".<|im_end|>\n<|im_start|>user\n";
   static readonly suffix = "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n";
 
-  constructor(readonly cfg: ServiceConfig, readonly key: string) {}
+  constructor(readonly cfg: ServiceConfig, readonly key: string, private readonly current?: () => void) {}
 
   /// 返回 (原下标, 相关度)，按相关度从高到低
-  async rerank(query: string, documents: string[], topN?: number): Promise<{ index: number; score: number }[]> {
+  async rerank(query: string, documents: string[], topN?: number, signal?:AbortSignal, beforeSend?: () => void | Promise<void>): Promise<{ index: number; score: number }[]> {
     if (documents.length === 0) return [];
     const url = RetrievalHTTP.endpoint(this.cfg, "/rerank");
     if (!url) throw new Error("重排服务地址无效");
@@ -188,12 +217,12 @@ export class RerankClient {
       return useTemplate ? `<Document>: ${t}${RerankClient.suffix}` : t;
     });
     const body: Record<string, unknown> = { model: this.cfg.model, query: q, documents: docs };
-    if (topN != null) body.top_n = topN;
+    if (topN != null) body[url === "https://api.voyageai.com/v1/rerank" ? "top_k" : "top_n"] = topN;
     const obj = (await withApiLabel({ kind: "rerank", service: this.cfg.name, model: this.cfg.model }, () => sendJSON(url, {
-      method: "POST",
+      method: "POST", signal,
       headers: RetrievalHTTP.headers(this.cfg, this.key),
       body: JSON.stringify(body),
-    }))) as Record<string, unknown>;
+    }, undefined, () => { this.current?.(); return beforeSend?.(); }))) as Record<string, unknown>;
     // vLLM / Jina / Cohere 用 results，有的实现用 data
     const items = (Array.isArray(obj?.results) ? obj.results : Array.isArray(obj?.data) ? obj.data : []) as Record<string, unknown>[];
     if (items.length === 0) throw new Error(`返回格式不对：${JSON.stringify(obj).slice(0, 300)}`);
@@ -244,19 +273,19 @@ export const KeywordScorer = {
     if (q.length === 0 || texts.length === 0) return texts.map(() => 0);
     const lowered = texts.map((t) => t.toLowerCase());
     const n = texts.length;
-    const idf = new Map<string, number>();
-    for (const t of q) {
-      let df = 0;
-      for (const x of lowered) if (x.includes(t)) df++;
-      idf.set(t, Math.log((n - df + 0.5) / (df + 0.5) + 1));
-    }
+    // Reuse this term's matching positions when accumulating its IDF.
+    // Long common CJK passages used to be scanned twice for every term.
+    const matches = new Uint32Array(n);
+    const scores = new Array<number>(n).fill(0);
     let total = 0;
-    for (const v of idf.values()) total += v;
-    if (!(total > 0)) return texts.map(() => 0);
-    return lowered.map((text) => {
-      let s = 0;
-      for (const t of q) if (text.includes(t)) s += idf.get(t)!;
-      return s / total;
-    });
+    for (const term of q) {
+      let df = 0;
+      for (let i=0;i<n;i++) if (lowered[i].includes(term)) matches[df++]=i;
+      const weight = Math.log((n - df + 0.5) / (df + 0.5) + 1);
+      total += weight;
+      for (let i=0;i<df;i++) scores[matches[i]] += weight;
+    }
+    if (total > 0) for (let i=0;i<n;i++) scores[i] /= total;
+    return scores;
   },
 };

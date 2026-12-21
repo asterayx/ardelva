@@ -33,6 +33,7 @@ struct CalEvent: Decodable, Identifiable, Hashable {
     struct Attendee: Decodable, Hashable { var email: String; var name: String? }
     var id: String
     var calendar: String
+    var meetingKey: String?
     var start: Double
     var end: Double
     var allDay: Bool
@@ -63,7 +64,7 @@ struct MeetingInput: Encodable {
     }
 
     init(event e: CalEvent, calendarName: String?) {
-        eventKey = "cal:\(e.id)"
+        eventKey = "cal:\(e.meetingKey ?? e.id)"
         title = e.title.isEmpty ? String(localized: "会议") : e.title
         start = e.allDay ? nil : e.start
         end = e.allDay ? nil : e.end
@@ -86,15 +87,26 @@ final class MeetingStore {
     private(set) var loadedAt: Date?
     var error: String?
 
+    func resetForAccountChange() {
+        meetings.removeAll()
+        events.removeAll()
+        calendarNames.removeAll()
+        loadedAt = nil
+        error = nil
+    }
+
     func refresh() async {
         guard let api = Account.shared.api else { return }
         struct List: Decodable { var meetings: [Meeting] }
         struct Cal: Decodable { var id: String; var name: String; var enabled: Bool? }
         struct Events: Decodable { var events: [CalEvent]; var calendars: [Cal]? }
         do {
-            meetings = try await api.get("/meetings", as: List.self).meetings
+            let list = try await api.get("/meetings", as: List.self)
+            guard Account.shared.matches(api) else { return }
+            meetings = list.meetings
             error = nil
         } catch {
+            guard Account.shared.matches(api) else { return }
             self.error = error.localizedDescription
         }
         // 今天还没结束的日程和明天的（没连日历就是空的）
@@ -105,6 +117,7 @@ final class MeetingStore {
         let cutoff = now.addingTimeInterval(-15 * 60)
         do {
             let r = try await api.get("/calendar/events?from=\(fromMs)&to=\(toMs)", as: Events.self)
+            guard Account.shared.matches(api) else { return }
             calendarNames = Dictionary((r.calendars ?? []).map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
             let upcoming = r.events.filter { e in
                 guard !e.allDay, e.status.uppercased() != "CANCELLED", e.selfStatus != "DECLINED" else { return false }
@@ -114,10 +127,10 @@ final class MeetingStore {
         } catch {
             // 没连日历或日历出错：只是不显示日程
         }
-        loadedAt = now
+        if Account.shared.matches(api) { loadedAt = now }
     }
 
-    func meeting(for e: CalEvent) -> Meeting? { meetings.first { $0.eventKey == "cal:\(e.id)" } }
+    func meeting(for e: CalEvent) -> Meeting? { meetings.first { $0.eventKey == "cal:\(e.meetingKey ?? e.id)" } }
 
     /// 正在进行（或 10 分钟内开始）的日程
     var current: CalEvent? {
@@ -132,6 +145,7 @@ final class MeetingStore {
         guard let api = Account.shared.api else { throw API.Failure.http(0, String(localized: "请先登录")) }
         struct Opened: Decodable { var meeting: Meeting }
         let m = try await api.post("/meetings", input, as: Opened.self).meeting
+        guard Account.shared.matches(api) else { throw CancellationError() }
         if let i = meetings.firstIndex(where: { $0.id == m.id }) { meetings[i] = m } else { meetings.insert(m, at: 0) }
         return m
     }

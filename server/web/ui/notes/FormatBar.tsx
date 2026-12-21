@@ -2,21 +2,23 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { Mic, Square } from "lucide-react";
 import { t } from "../../lib/i18n";
+import { nativeDictation } from "../../embed/nativeSpeech";
 import { voiceSupported } from "../../lib/voice";
 import { errorText } from "../common";
 import { formatTools, plainLabel, type Tool, type ToolMenuItem } from "./tools";
-import { Dictation } from "./dictation";
+import { Dictation, type DictationService } from "./dictation";
 import type { EditorHandle } from "./NoteEditor";
 
 /// 听写由外面管（App 里录音在原生那边）：开没开、停了还在识别整理、点了做什么
 export interface DictationControl { on: boolean; busy: boolean; toggle: () => void }
 
 /// 左边一组，右边撤销 / 助理 / 重做；缩进两个只在触屏上有。听写可以按 ⇧⌘D 开始 / 结束，Esc 结束
-export function FormatBar({ get, onAttach, onAI, onError, dictate, dictation }: {
+export function FormatBar({ get, onAttach, onAI, onError, dictate, dictation, speech }: {
   get: () => EditorHandle | null; onAttach: () => void; onAI: () => void;
   onError: (msg: string | null) => void;
   /// 显示听写按钮（不是会议的笔记）
   dictate?: boolean;
+  speech?: { native: boolean; configured: boolean; service: DictationService };
   /// 不给就用浏览器的麦克风自己听写
   dictation?: DictationControl;
 }) {
@@ -28,19 +30,30 @@ export function FormatBar({ get, onAttach, onAI, onError, dictate, dictation }: 
   useEffect(() => () => dict?.cancel(), [dict]);
   const toggleOwn = async () => {
     if (dict) { dict.stop(); return; }
+    if (speech && !speech.configured) { onError(t("当前组织策略下没有可用的语音识别服务")); return; }
     const view = get()?.view;
     if (!view) return;
     onError(null);
     const d: Dictation = new Dictation(view, (msg) => onError(msg), () => { setDict((cur) => (cur === d ? null : cur)); setStopping(false); },
-      { onStopped: () => setStopping(true) });
-    try { await d.start(); } catch (e) { onError(errorText(e)); return; }
-    view.focus();
+      {
+        ...(speech?.native ? nativeDictation(reason => { if (reason) onError(reason); d.stop(); }) : {}),
+        service: speech?.service,
+        onStopped: () => setStopping(true),
+      });
     setDict(d);
+    try { await d.start(); } catch (e) {
+      setDict(cur => cur === d ? null : cur);
+      onError(errorText(e));
+      return;
+    }
+    if (!d.active) return;
+    if (!view.dom.isConnected || view.state.readOnly) { d.cancel(); return; }
+    view.focus();
   };
   const on = dictation ? dictation.on : !!dict && !stopping;
   const busy = dictation ? dictation.busy : stopping;
   const toggle = () => { if (busy) return; if (dictation) dictation.toggle(); else void toggleOwn(); };
-  const show = !!dictate && (!!dictation || voiceSupported());
+  const show = !!dictate && (!!dictation || !!speech?.native || voiceSupported());
   const toggleRef = useRef(toggle);
   toggleRef.current = toggle;
   useEffect(() => {

@@ -14,20 +14,99 @@ struct TodosView: View {
     @Environment(CloudSession.self) private var cloud
     @AppStorage(TodoReminders.enabledKey) private var reminders = false
 
+    @State private var planEnabled = false
+    @State private var permissionDenied = false
+
+    var mail = false
+    @State private var selected: String?
+    @State private var selection = ""
+    @State private var assistant = false
+
+    private func list(wide: Bool) -> some View {
+        WebScreenView(path: mail ? "/plan/mail" : "/plan/todo", local: true, onOpenNote: { target in
+            guard wide else { path.append(.note(target)); return }
+            selected = target
+            selection = ""
+            if let offset = notes.pendingOffset[target] {
+                let text = notes.read(target) as NSString
+                if offset < text.length {
+                    let line = text.substring(with: text.lineRange(for: NSRange(location: offset, length: 0)))
+                    if let task = NoteTodo.parseLine(line.trimmingCharacters(in: .newlines)) {
+                        selection = TodoRow.plain(task.text)
+                    }
+                }
+            }
+        })
+    }
+
     var body: some View {
-        // 界面是网页端的待办页（server/web/embed/screen.tsx 的 /plan/todo），数据来自设备上的笔记库（LocalNotesAPI），离线可用
-        WebScreenView(path: "/plan/todo", local: true, onOpenNote: { path.append(.note($0)) })
-            .planTitle("待办")
+        GeometryReader { proxy in
+            let wide = proxy.size.width >= 760
+            HStack(spacing: 0) {
+                list(wide: wide)
+                if wide, let selected, notes.exists(selected) {
+                    Divider()
+                    VStack(spacing: 0) {
+                        HStack {
+                            Button { path.append(.note(selected)) } label: {
+                                Label(NotePaths.baseName(selected), systemImage: "arrow.up.right.square").lineLimit(1)
+                            }
+                            Spacer()
+                            Button { assistant.toggle() } label: { Label("助理", systemImage: "sparkles") }
+                        }.padding()
+                        Divider()
+                        let _ = notes.contentVersion[selected]
+                        let source = notes.read(selected)
+                        ScrollView {
+                            MarkdownView((source as NSString).substring(from: NoteProperties.split(source)?.end ?? 0))
+                                .frame(maxWidth: .infinity, alignment: .leading).padding()
+                        }.id(selected)
+                        if assistant {
+                            Divider()
+                            NoteAgentSheet(path: selected, selection: selection, text: source, onClose: { assistant = false })
+                                .id(selected + selection).frame(height: proxy.size.height * 0.5)
+                        }
+                    }.frame(width: proxy.size.width * 0.54)
+                }
+            }
+        }
+            .planTitle(mail ? "邮件" : "待办")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
+                        if notes.deviceOnly && !mail {
+                            Toggle(isOn: Binding(get: { planEnabled }, set: { value in
+                                let account = notes.accountKey
+                                Task { @MainActor in
+                                    let allowed = value ? (try? await UNUserNotificationCenter.current()
+                                        .requestAuthorization(options: [.alert, .sound])) == true : false
+                                    guard notes.accountKey == account, notes.deviceOnly, cloud.isSignedIn else { return }
+                                    permissionDenied = value && !allowed
+                                    planEnabled = allowed
+                                    DevicePlanAlerts.setEnabled(allowed, account: account)
+                                    DevicePlanAlerts.refresh(notes, store: store, cloud: cloud)
+                                }
+                            })) { Label("本机日程与跟进提醒", systemImage: "bell.badge") }
+                            if permissionDenied {
+                                Button("通知未授权，打开设置") {
+                                    if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                                }
+                            }
+                        }
                         Toggle(isOn: $reminders) { Label("到期提醒（上午 9 点）", systemImage: "bell") }
                     } label: { Image(systemName: "ellipsis.circle") }
                 }
             }
+            .task(id: notes.accountKey) {
+                planEnabled = DevicePlanAlerts.enabled(notes.accountKey)
+                let settings = await UNUserNotificationCenter.current().notificationSettings()
+                permissionDenied = settings.authorizationStatus == .denied
+            }
             .onChange(of: reminders) {
                 if reminders { TodoReminders.requestAuthorization() }
                 TodoReminders.reschedule(notes.allTasks(excluding: NoteTemplates.settings(store.settings).templateFolder))
+                // 两种提醒共用 iOS 的 64 条上限：到期提醒开关变了，本机日程提醒要按新的配额重排
+                DevicePlanAlerts.refresh(notes, store: store, cloud: cloud)
             }
     }
 }
@@ -36,6 +115,7 @@ struct TodosView: View {
 struct TodoSections: View {
     @Binding var path: [NotesRoute]
     var only: Set<NoteTodo.Group>?
+    @AppStorage("planTab") private var tab = PlanTab.today
     @Environment(NotesStore.self) private var notes
     @Environment(AppStore.self) private var store
     @AppStorage("notes.todoClosed") private var closedRaw = "later,nodate"
@@ -58,18 +138,26 @@ struct TodoSections: View {
         Group {
             if shown.isEmpty {
                 Section {
-                    Text(only == nil
-                         ? String(localized: "暂无待办。在笔记里写「- [ ] 交报价单」即可添加。")
-                         : rest == 0
-                         ? String(localized: "暂无近期待办。输入「交报价单 @明天」试试。")
-                         : String(localized: "今天和明天没有要办的事。之后还有 \(rest) 条，见「待办」。"))
-                        .appFont(.subheadline).foregroundStyle(Theme.secondaryInk)
+                    Group {
+                        if only != nil && rest > 0 {
+                            Text("今天和明天没有要办的事。之后还有 [\(rest) 条](ardelva://plan/todo)。")
+                                .environment(\.openURL, OpenURLAction { _ in
+                                    tab = .todo
+                                    return .handled
+                                })
+                        } else {
+                            Text(only == nil
+                                 ? String(localized: "暂无待办。在笔记里写「- [ ] 交报价单」即可添加。")
+                                 : String(localized: "今天和明天没有要办的事。"))
+                        }
+                    }
+                    .appFont(.subheadline).foregroundStyle(Theme.secondaryInk)
                 } header: {
                     if only != nil { Text("待办") }
                 }
             }
             ForEach(NoteTodo.Group.allCases, id: \.self) { g in
-                if let list = shown[g] { section(g.rawValue, only == nil ? g.label : String(localized: "待办 · \(g.label)"), list, color: g == .overdue ? .red : g == .today ? .orange : nil) }
+                if let list = shown[g] { section(g.rawValue, only == nil ? g.label : String(localized: "待办 · \(g.label)"), list, color: g == .overdue ? Theme.danger : g == .today ? Theme.warn : nil) }
             }
             if !doneToday.isEmpty { section("done", only == nil ? String(localized: "今天完成") : String(localized: "待办 · 今天完成"), doneToday, color: nil) }
             if only == nil, hidden > 0 {
@@ -111,7 +199,7 @@ struct TodoSections: View {
                 closedRaw = c.sorted().joined(separator: ",")
             } label: {
                 HStack(spacing: 4) {
-                    if only == nil { Image(systemName: isClosed ? "chevron.right" : "chevron.down").font(.caption2.weight(.semibold)) }
+                    if only == nil { Image(systemName: isClosed ? "chevron.right" : "chevron.down").appFont(.caption2, weight: .semibold) }
                     Text(label).foregroundStyle(color ?? Theme.secondaryInk)
                     Spacer()
                     Text("\(list.count)").foregroundStyle(Theme.tertiaryInk)
@@ -176,6 +264,8 @@ struct TodoRow: View {
     var body: some View {
         let t = task
         let finished = t.done || t.cancelled
+        let inlineMail = hsize != .regular && NoteTodo.mailTarget(t.text, in: t.path) != nil
+        let title = (t.priority.flatMap { NoteTodo.prioritySign[$0] }.map { $0 + " " } ?? "") + TodoRow.plain(t.text)
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             Button(action: onToggle) {
                 Image(systemName: t.done ? "checkmark.circle.fill" : "circle")
@@ -185,28 +275,35 @@ struct TodoRow: View {
             .buttonStyle(.borderless)
             .accessibilityLabel(t.done ? String(localized: "取消完成") : String(localized: "完成"))
             VStack(alignment: .leading, spacing: 4) {
-                Text((t.priority.flatMap { NoteTodo.prioritySign[$0] }.map { $0 + " " } ?? "") + TodoRow.plain(t.text))
+                let stamp = [t.due.map { "📅 " + NoteTodo.relDate($0, today: today) }, showPath ? NotePaths.baseName(t.path) : nil].compactMap { $0 }.joined(separator: "  ")
+                (Text(title) + Text(inlineMail ? "  " + stamp : "").font(Typography.font(.caption)).foregroundColor(Theme.tertiaryInk))
                     // 比正文小一档（15），和内置网页的待办页一样大（embed.css）
                     .appFont(.subheadline)
                     .foregroundStyle(finished ? Theme.tertiaryInk : Theme.ink)
                     .strikethrough(finished)
                 HStack(spacing: 8) {
-                    if let d = t.due {
+                    if !inlineMail, let d = t.due {
                         let late = !finished && d < today, now = !finished && d == today
                         Button(action: onDate) {
                             Text("📅 " + NoteTodo.relDate(d, today: today))
-                                .font(.caption)
+                                .appFont(.caption)
                                 .padding(.horizontal, 6).padding(.vertical, 1)
-                                .foregroundStyle(late ? Color.red : now ? Color.orange : Theme.secondaryInk)
-                                .background((late ? Color.red : now ? Color.orange : Color.gray).opacity(0.12), in: RoundedRectangle(cornerRadius: 5))
+                                .foregroundStyle(late ? Theme.danger : now ? Theme.warn : Theme.secondaryInk)
+                                .background((late ? Theme.danger : now ? Theme.warn : Color.gray).opacity(0.12), in: RoundedRectangle(cornerRadius: Theme.Radius.xs))
                         }
                         .buttonStyle(.borderless)
                     }
-                    if let s = t.scheduled { Text("⏳ " + NoteTodo.relDate(s, today: today)).font(.caption).foregroundStyle(Theme.tertiaryInk) }
-                    if let r = t.recurrence { Label(r, systemImage: "repeat").font(.caption).foregroundStyle(Theme.tertiaryInk).lineLimit(1) }
-                    if showPath { Text(NotePaths.baseName(t.path)).font(.caption).foregroundStyle(Theme.tertiaryInk).lineLimit(1) }
+                    if let s = t.scheduled { Text("⏳ " + NoteTodo.relDate(s, today: today)).appFont(.caption).foregroundStyle(Theme.tertiaryInk) }
+                    if let r = t.recurrence {
+                        // 图标和文字挨着（Label 的间距太大，看着像两项），和内置网页的「⇄ 每周五」一样
+                        HStack(spacing: 2) { Image(systemName: "repeat").imageScale(.small); Text(NoteTodo.recurrenceLabel(r)) }
+                            .appFont(.caption).foregroundStyle(Theme.tertiaryInk).lineLimit(1)
+                    }
+                    if showPath && !inlineMail { Text(NotePaths.baseName(t.path)).appFont(.caption).foregroundStyle(Theme.tertiaryInk).lineLimit(1) }
                 }
             }
+            // 列表分隔线从标题那一列开始。不写的话系统会挑行里的某段文字对齐，带重复规则的行分隔线从「每周五」开始
+            .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
             Spacer(minLength: 0)
             if hsize == .regular, onSetDue != nil, hovering, !finished {
                 // 宽屏（iPad、Mac）鼠标移上来时右边出一个改期按钮
@@ -236,12 +333,12 @@ struct TodoRow: View {
             Button(action: onToggle) {
                 if t.done { Label("取消完成", systemImage: "arrow.uturn.backward") } else { Label("完成", systemImage: "checkmark") }
             }
-            .tint(.green)
+            .tint(Theme.ok)
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            Button(action: onDate) { Label("选日期", systemImage: "calendar") }.tint(.orange)
+            Button(action: onDate) { Label("选日期", systemImage: "calendar") }.tint(Theme.warn)
             if let onSetDue, !finished, let tomorrow = NoteTodo.dateFromWord("明天", today: today), t.due != tomorrow {
-                Button { onSetDue(tomorrow) } label: { Label("明天", systemImage: "sunrise") }.tint(.blue)
+                Button { onSetDue(tomorrow) } label: { Label("明天", systemImage: "sunrise") }.tint(Theme.action)
             }
         }
     }
@@ -302,7 +399,7 @@ struct TaskUndoBar: ViewModifier {
                         .buttonStyle(.plain)
                         .keyboardShortcut("z", modifiers: .command)
                     }
-                    .padding(.horizontal, 18).padding(.vertical, 11)
+                    .padding(.horizontal, 18).padding(.vertical, 12)
                     .background(Capsule().fill(Color.black.opacity(0.86)))
                     .shadow(color: .black.opacity(0.18), radius: 10, y: 4)
                     .padding(.horizontal, 24).padding(.bottom, 18)
@@ -321,39 +418,74 @@ struct TaskUndoBar: ViewModifier {
     }
 }
 
-/// 顶上的快速添加：回车加一条，末尾的「@明天」「@周五」「@12-20」设到期日（规则同编辑器里的 @ 补全）。
-/// 记进今天手帐的「随手记」（「- [ ] 事项 📅 日期」）；defaultToday 时没写日期就是今天（「计划 → 今天」用）
-struct TaskQuickAdd: View {
-    /// task：只加待办（待办页）；event：只建日程（日历页）；any：写了钟点当日程，否则当待办（今天页）
-    enum Kind { case task, event, any }
-    var kind: Kind = .task
-    var defaultToday: Bool = false
-    /// 一出来就把光标放进输入框（主菜单「新建待办」）
-    var autoFocus: Bool = false
-    @Environment(NotesStore.self) private var notes
-    @Environment(AppStore.self) private var store
-    @State private var text = ""
-    @State private var busy = false
-    @State private var errorText: String?
-    @State private var pending: PendingEvent?
-    /// 刚加好的一条在哪一组（显示几秒），免得以为没加上
-    @State private var notice: String?
-    @AppStorage("notes.todoClosed") private var closedRaw = "later,nodate"
-    @FocusState private var focused: Bool
-
-    /// 打开系统新建界面前的内容
-    struct PendingEvent: Identifiable {
+/// 灵感和计划共用识别、批量写入和日程确认。取消或权限失败后，重试原文只继续未保存的日程。
+@MainActor @Observable
+final class PlanCapture {
+    struct Preview: Identifiable {
         let id = UUID()
         let draft: CalendarEventDraft
     }
 
-    /// 三个计划页顶上同一条输入框：样式、位置、大小一致
-    static func bar(kind: Kind = .task, defaultToday: Bool = false, autoFocus: Bool = false) -> some View {
-        TaskQuickAdd(kind: kind, defaultToday: defaultToday, autoFocus: autoFocus)
-            .padding(.horizontal, 12).padding(.vertical, 9)
-            .background(RoundedRectangle(cornerRadius: 10).fill(Theme.card))
-            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.hairline, lineWidth: 0.5))
-            .padding(.horizontal, 16).padding(.top, 10).padding(.bottom, 4)
+    private var source: String?
+    private var remaining: [CalendarEventDraft] = []
+    private var saved = false
+    var preview: Preview?
+    var notice: String?
+
+    func schedule(_ body: String, notes: NotesStore, settings: NoteTemplates.Settings,
+                  allowLocal: Bool = false, validate: () async throws -> Bool) async throws {
+        let session = notes.library.session
+        let api = notes.cloudAPI
+        func current() -> Bool {
+            !Task.isCancelled && session == notes.library.session && api?.token == notes.cloudAPI?.token
+        }
+        if source != body {
+            let plan: (tasks: [CalendarEventDraft.PlannedTask], events: [CalendarEventDraft])
+            if let api {
+                plan = try await CalendarEventDraft.inspirationPlan(api: api, store: EventKitService.shared.store, text: body)
+            } else if allowLocal {
+                if NoteTodo.hasClockTime(body) {
+                    plan = ([], [.local(body)])
+                } else {
+                    let task = Self.parse(body, today: NoteTodo.today())
+                    guard !task.text.isEmpty else { return }
+                    plan = ([.init(text: task.text, due: task.due)], [])
+                }
+            } else {
+                throw CloudError.notConfigured
+            }
+            guard current(), try await validate(), current() else { return }
+            if !plan.tasks.isEmpty {
+                try await notes.addPlannedTasks(plan.tasks, settings)
+                guard current() else { return }
+                notice = plan.tasks.count == 1 ? String(localized: "已添加待办") + " · " + plan.tasks[0].text
+                    : String(localized: "已添加 \(plan.tasks.count) 条待办")
+            }
+            source = body
+            remaining = plan.events
+            if remaining.isEmpty { return }
+        }
+        guard let draft = remaining.first else { notice = String(localized: "已添加到计划"); return }
+        preview = Preview(draft: draft)
+    }
+
+    func savedEvent(_ item: Preview) {
+        guard preview?.id == item.id, !remaining.isEmpty else { return }
+        remaining.removeFirst()
+        saved = true
+        notice = String(localized: "已添加日程")
+    }
+
+    func dismissed() {
+        guard saved else { return }
+        saved = false
+        if let next = remaining.first { preview = Preview(draft: next) }
+    }
+
+    func finishInput(_ body: String) -> Bool {
+        guard source == body, remaining.isEmpty else { return false }
+        source = nil
+        return true
     }
 
     /// 去掉末尾「@词」后的文字和解析出的日期；没写 @ 时句子里的「后天」「周五」也算（原文不动，同网页和服务器）
@@ -367,52 +499,82 @@ struct TaskQuickAdd: View {
         return (t, NoteTodo.dueInText(t, today: today))
     }
 
-    /// 规则没认出日期、像是写了时间：回车后服务器问模型（云端模式）
-    private var askModel: Bool {
-        notes.cloudAPI != nil && !text.isEmpty && Self.parse(text, today: NoteTodo.today()).due == nil && NoteTodo.looksTimed(text)
-    }
+}
 
-    /// 待办还是日程交给助理判断（云端模式、写了时间或日期的）；什么时间都没写的就是待办
-    private var classify: Bool {
-        guard kind == .any, notes.cloudAPI != nil, !text.isEmpty else { return false }
-        return NoteTodo.hasClockTime(text) || NoteTodo.looksTimed(text) || Self.parse(text, today: NoteTodo.today()).due != nil
-    }
+struct PlanEventSheets: ViewModifier {
+    @Bindable var capture: PlanCapture
+    var onDismiss: () -> Void = {}
 
-    /// 本机模式的 any：写了钟点当日程
-    private var isEvent: Bool {
-        kind == .event || (kind == .any && !classify && NoteTodo.hasClockTime(text))
-    }
-
-    private var placeholder: LocalizedStringKey {
-        switch kind {
-        case .task: return "添加待办，末尾写 @明天 设到期日"
-        case .event: return "新建日程：例如「明天下午 3 点和张三评审」"
-        case .any: return "添加待办或日程…"
+    func body(content: Content) -> some View {
+        content.sheet(item: $capture.preview, onDismiss: {
+            capture.dismissed()
+            onDismiss()
+        }) { item in
+            // 日程建在 Ardelva 日历里（设备上的笔记库，同步到服务器）；连着系统日历时，系统日历通过 CalDAV 读到
+            NavigationStack {
+                WebScreenView(path: item.draft.occurrencePath, local: true, onSaved: { capture.savedEvent(item) })
+            }
+            .presentationBackground(Theme.canvas)
+            #if targetEnvironment(macCatalyst)
+            .frame(minWidth: 560, idealWidth: 600, minHeight: 680, idealHeight: 760)
+            #endif
         }
     }
+}
 
-    private var preview: String? {
-        if isEvent { return nil }
-        let p = Self.parse(text, today: NoteTodo.today())
-        return p.due.map { "📅 " + NoteTodo.relDate($0, today: NoteTodo.today()) }
+struct TaskQuickAdd: View {
+    var autoFocus = false
+    @Environment(NotesStore.self) private var notes
+    @Environment(AppStore.self) private var store
+    @State private var text = ""
+    @State private var capture = PlanCapture()
+    @State private var busy = false
+    @State private var errorText: String?
+    @FocusState private var focused: Bool
+
+    static func bar(autoFocus: Bool = false) -> some View {
+        TaskQuickAdd(autoFocus: autoFocus)
+            .padding(.horizontal, 12).padding(.vertical, 10)
+            .background(RoundedRectangle(cornerRadius: Theme.Radius.lg).fill(Theme.card))
+            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.lg).stroke(Theme.hairline, lineWidth: 0.5))
+            .padding(.horizontal, 16).padding(.top, 10).padding(.bottom, 4)
     }
+
+    private var input: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
         HStack(spacing: 10) {
-            icon
-            TextField(placeholder, text: $text)
+            if busy {
+                ProgressView().controlSize(.small)
+            } else {
+                Button { Task { await add() } } label: {
+                    Image(systemName: "plus.circle.fill").appFont(.title3)
+                }
+                .accessibilityLabel("新建待办或日程")
+                .disabled(input.isEmpty)
+            }
+            TextField("添加待办或日程…", text: $text)
                 .focused($focused)
                 .submitLabel(.done)
                 .onSubmit { Task { await add() } }
                 .disabled(busy)
-            trailing
+            if let notice = capture.notice {
+                Text(notice).appFont(.caption).foregroundStyle(Theme.ok).lineLimit(1)
+                    .task(id: notice) {
+                        try? await Task.sleep(for: .seconds(3))
+                        if !Task.isCancelled { capture.notice = nil }
+                    }
+            }
         }
         .alert("出错了", isPresented: Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })) {
             Button("好", role: .cancel) {}
         } message: { Text(errorText ?? "") }
-        .sheet(item: $pending) { p in
-            EventEditSheet(store: EventKitService.shared.store, day: Self.day(of: p.draft), draft: p.draft)
-                .ignoresSafeArea()
+        .modifier(PlanEventSheets(capture: capture) {
+            if capture.finishInput(input) { text = "" }
+        })
+        .onChange(of: notes.library.session) {
+            capture = PlanCapture()
+            text = ""
         }
         .task {
             guard autoFocus else { return }
@@ -421,126 +583,16 @@ struct TaskQuickAdd: View {
         }
     }
 
-    @ViewBuilder private var icon: some View {
-        if busy {
-            ProgressView().controlSize(.small).frame(width: 22)
-        } else {
-            Image(systemName: "plus.circle.fill").font(.title3).foregroundStyle(Color.accentColor)
-        }
-    }
-
-    @ViewBuilder private var trailing: some View {
-        if classify {
-            Label(busy ? LocalizedStringKey("助理判断中…") : LocalizedStringKey("助理判断待办或日程"), systemImage: "sparkles")
-                .font(.caption).foregroundStyle(Theme.secondaryInk)
-                .lineLimit(1)
-        } else if isEvent && !text.isEmpty {
-            Label(busy ? LocalizedStringKey("助理填写中…") : LocalizedStringKey("日程"), systemImage: "calendar")
-                .font(.caption).foregroundStyle(Theme.secondaryInk)
-                .labelStyle(.titleAndIcon)
-        } else if let preview {
-            Text(preview).font(.caption).foregroundStyle(Theme.secondaryInk)
-        } else if askModel {
-            Label(busy ? LocalizedStringKey("助理判断日期…") : LocalizedStringKey("助理判断日期"), systemImage: "calendar")
-                .font(.caption).foregroundStyle(Theme.secondaryInk)
-                .lineLimit(1)
-        } else if let notice, text.isEmpty {
-            Label(notice, systemImage: "checkmark.circle.fill")
-                .font(.caption).foregroundStyle(.green)
-                .lineLimit(1)
-                .transition(.opacity)
-        }
-    }
-
-    private static func day(of d: CalendarEventDraft) -> Date {
-        let ms = d.start ?? Date.now.timeIntervalSince1970 * 1000
-        return Calendar.current.startOfDay(for: Date(timeIntervalSince1970: ms / 1000))
-    }
-
     private func add() async {
-        if classify { await addSmart() } else if isEvent { await addEvent() } else { await addTask() }
-    }
-
-    /// 助理判断：待办照常加（截止日期用助理给的），日程打开系统新建界面
-    private func addSmart() async {
-        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !t.isEmpty, let api = notes.cloudAPI else { return }
-        busy = true
-        let r: CalendarEventDraft.Quick
-        do {
-            r = try await CalendarEventDraft.quick(api: api, store: EventKitService.shared.store, text: t)
-        } catch {
-            busy = false
-            errorText = error.localizedDescription
-            return
-        }
-        busy = false
-        switch r {
-        case .task(let due): await addTask(modelDue: due)
-        case .event(let d):
-            do {
-                _ = try await EventKitService.shared.events()
-                pending = PendingEvent(draft: d)
-                text = ""
-            } catch {
-                errorText = error.localizedDescription
-            }
-        }
-    }
-
-    private func addTask(modelDue: String? = nil) async {
-        let today = NoteTodo.today()
-        let p = Self.parse(text, today: today)
-        guard !p.text.isEmpty else { return }
+        let body = input
+        guard !busy, !body.isEmpty else { return }
         busy = true
         defer { busy = false }
         do {
-            // 规则认不出的日期云端模式由服务器问模型；都没有时今天页用今天
-            let due = try await notes.addTask(p.text, due: p.due ?? modelDue, defaultDue: defaultToday ? today : nil, NoteTemplates.settings(store.settings))
-            text = ""
-            focused = true
-            reveal(due: due, today: today)
-        } catch {
-            errorText = error.localizedDescription
-        }
-    }
-
-    /// 加到的那一组收起着就展开，输入框右边显示加到了哪里
-    private func reveal(due: String?, today: String) {
-        var g = NoteTodo.Group.nodate
-        if let d = due {
-            if d < today { g = .overdue }
-            else if d == today { g = .today }
-            else if d == NoteTodo.addDays(today, 1) { g = .tomorrow }
-            else if d <= NoteTodo.addDays(today, 7) { g = .week }
-            else { g = .later }
-        }
-        var closed = Set(closedRaw.split(separator: ",").map(String.init))
-        if closed.remove(g.rawValue) != nil { closedRaw = closed.sorted().joined(separator: ",") }
-        let where_ = due.map { NoteTodo.relDate($0, today: today) } ?? g.label
-        withAnimation { notice = String(localized: "已加到「\(where_)」") }
-        Task {
-            try? await Task.sleep(for: .seconds(4))
-            withAnimation { notice = nil }
-        }
-    }
-
-    /// 云端模式让助理填好，本机模式按规则认日期和钟点；都打开系统新建界面让你确认
-    private func addEvent() async {
-        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !t.isEmpty else { return }
-        busy = true
-        defer { busy = false }
-        do {
-            let cal = try await EventKitService.shared.events()
-            let draft: CalendarEventDraft
-            if let api = notes.cloudAPI {
-                draft = try await CalendarEventDraft.assist(api: api, store: cal, text: t)
-            } else {
-                draft = CalendarEventDraft.local(t)
+            try await capture.schedule(body, notes: notes, settings: NoteTemplates.settings(store.settings), allowLocal: true) {
+                input == body
             }
-            pending = PendingEvent(draft: draft)
-            text = ""
+            if capture.finishInput(body) { text = ""; focused = true }
         } catch {
             errorText = error.localizedDescription
         }
@@ -646,7 +698,7 @@ enum TodoQueryRender {
                 meta.append(!t.done && d < today ? "**\(s)**" : s)
             }
             if let s = t.scheduled { meta.append("⏳ " + NoteTodo.relDate(s, today: today)) }
-            if let rr = t.recurrence { meta.append("🔁 " + rr) }
+            if let rr = t.recurrence { meta.append("🔁 " + NoteTodo.recurrenceLabel(rr)) }
             let target = t.path.hasSuffix(".md") ? String(t.path.dropLast(3)) : t.path
             let enc = target.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
             meta.append("[\(NotePaths.baseName(t.path))](ardelva-note:\(enc))")
@@ -662,8 +714,8 @@ enum TodoQueryRender {
 extension NotesStore {
     /// 点待办要打开的笔记：带「详情」链接的（邮件待办）直接打开详情页，否则打开待办所在的笔记并把光标放到那一行
     func openTarget(_ t: NoteTodo.Task) -> String {
-        if let link = NotePaths.parseLinks(t.text).first(where: { ["详情", "details"].contains($0.alias?.lowercased() ?? "") }),
-           let p = NotePaths.resolve(link.target, in: markdownPaths, from: t.path) {
+        if let target = NoteTodo.mailTarget(t.text, in: t.path),
+           let p = markdownPaths.first(where: { NotePaths.key($0) == NotePaths.key(target + ".md") || NotePaths.key($0) == NotePaths.key(target) }) {
             return p
         }
         prepareOpen(t)
@@ -709,7 +761,7 @@ enum TodoReminders {
             for (t, at) in upcoming {
                 let c = UNMutableNotificationContent()
                 c.title = String(localized: "今天到期：\(TodoRow.plain(t.text))")
-                c.body = NotePaths.baseName(t.path) + (t.recurrence.map { " · 🔁 \($0)" } ?? "")
+                c.body = NotePaths.baseName(t.path) + (t.recurrence.map { " · 🔁 \(NoteTodo.recurrenceLabel($0))" } ?? "")
                 c.sound = .default
                 c.userInfo = ["notePath": t.path]
                 let comps = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: at)
@@ -717,5 +769,120 @@ enum TodoReminders {
                 center.add(UNNotificationRequest(identifier: id, content: c, trigger: UNCalendarNotificationTrigger(dateMatching: comps, repeats: false)))
             }
         }
+    }
+}
+
+
+// Device-only libraries never register their content with the server scheduler.
+@MainActor
+enum DevicePlanAlerts {
+    private static let prefix = "ardelva.plan."
+    private static var worker: Task<Void, Never>?
+    private struct Item: Decodable { let key: String; let at: Double }
+    /// 查询参数里可以原样出现的字符（「+」会被当成空格，要编码，例如 Etc/GMT+8）
+    static let queryValue = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_./")
+
+    private static func preference(_ account: String) -> String {
+        prefix + NotesStore.sha256(Data(account.utf8))
+    }
+
+    static func enabled(_ account: String) -> Bool {
+        !account.isEmpty && UserDefaults.standard.bool(forKey: preference(account))
+    }
+
+    static func setEnabled(_ value: Bool, account: String) {
+        UserDefaults.standard.set(value, forKey: preference(account))
+    }
+
+    static func refresh(_ notes: NotesStore, store: AppStore, cloud: CloudSession) {
+        let previous = worker
+        previous?.cancel()
+        // Serialize replacements so a late add cannot undo sign-out or cancellation.
+        worker = Task { @MainActor in
+            await previous?.value
+            guard !Task.isCancelled else { return }
+            let center = UNUserNotificationCenter.current()
+            let account = notes.accountKey
+            let active = notes.deviceOnly && cloud.isSignedIn && enabled(account)
+            if active { try? await Task.sleep(for: .milliseconds(250)) }
+            guard !Task.isCancelled else { return }
+            let pending = await center.pendingNotificationRequests()
+            let owned = Set(pending.map(\.identifier).filter { $0.hasPrefix(prefix) })
+            let permission = await center.notificationSettings().authorizationStatus
+            guard !Task.isCancelled else { return }
+            guard active, notes.accountKey == account, notes.deviceOnly, cloud.isSignedIn,
+                  permission == .authorized || permission == .provisional else {
+                center.removePendingNotificationRequests(withIdentifiers: Array(owned))
+                let delivered = await center.deliveredNotifications()
+                center.removeDeliveredNotifications(withIdentifiers: delivered.map { $0.request.identifier }.filter { $0.hasPrefix(prefix) })
+                return
+            }
+            let now = Int64(Date().timeIntervalSince1970 * 1000)
+            // 带上现在的时区：长期运行的 JSContext 不一定跟着系统换时区
+            let tz = TimeZone.autoupdatingCurrent.identifier.addingPercentEncoding(withAllowedCharacters: DevicePlanAlerts.queryValue) ?? ""
+            let reply = LocalNotesAPI.request(method: "GET", path: "/notes/_plan-alerts?now=\(now)&tz=\(tz)",
+                                              body: nil, settings: LocalNotesAPI.settings(store.settings))
+            let items = (try? JSONDecoder().decode([Item].self, from: Data(reply.body.utf8))) ?? []
+            // Reserve room for the existing 50 due-date notifications when they are enabled.
+            let limit = UserDefaults.standard.bool(forKey: TodoReminders.enabledKey) ? 12 : 50
+            let available = max(0, min(limit, 62 - pending.count + owned.count))
+            let upcoming = items.prefix(available).map { item in
+                (prefix + NotesStore.sha256(Data((account + "\n" + item.key).utf8)), Date(timeIntervalSince1970: item.at / 1000))
+            }
+            center.removePendingNotificationRequests(withIdentifiers: Array(owned.subtracting(upcoming.map { $0.0 })))
+            for (id, date) in upcoming where !owned.contains(id) && date > Date() {
+                guard !Task.isCancelled, notes.accountKey == account, cloud.isSignedIn, notes.deviceOnly else { return }
+                let content = UNMutableNotificationContent()
+                content.title = "Ardelva"
+                content.body = String(localized: "日程或待办提醒")
+                content.sound = .default
+                var utc = Calendar(identifier: .gregorian)
+                utc.timeZone = TimeZone(secondsFromGMT: 0)!
+                let parts = utc.dateComponents([.timeZone, .year, .month, .day, .hour, .minute, .second], from: date)
+                let trigger = UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)
+                try? await center.add(UNNotificationRequest(identifier: id, content: content, trigger: trigger))
+            }
+        }
+    }
+}
+
+// MARK: 重复规则的显示
+
+extension NoteTodo {
+    nonisolated(unsafe) private static var recurrenceLabels: [String: String] = [:]
+    private static let recurrenceLock = NSLock()
+
+    /// 重复规则按界面语言显示：「every week on Friday」→「每周五」/「Every Friday」，认不出的原样显示。
+    /// 规则由 todo.parseRecurrence 解析，文字和网页的 recurrenceLabel（server/web/lib/todo.ts）一致
+    static func recurrenceLabel(_ src: String) -> String {
+        if let hit = recurrenceLock.withLock({ recurrenceLabels[src] }) { return hit }
+        let text = parseRecurrence(src).map(recurrenceText) ?? src
+        recurrenceLock.withLock { recurrenceLabels[src] = text }
+        return text
+    }
+
+    private static func recurrenceText(_ r: Recurrence) -> String {
+        let n = r.interval
+        let zh = AppLanguage.current == .zh
+        var cal = Calendar(identifier: .gregorian)
+        cal.locale = Locale(identifier: Bundle.main.preferredLocalizations.first ?? "zh-Hans")
+        let names = zh ? ["日", "一", "二", "三", "四", "五", "六"] : cal.standaloneWeekdaySymbols
+        let days = (r.weekdays ?? []).filter { (0..<names.count).contains($0) }.map { names[$0] }.joined(separator: zh ? "、" : ", ")
+        let text: String
+        switch r.unit {
+        case .day: text = n == 1 ? String(localized: "每天") : String(localized: "每 \(n) 天")
+        case .week:
+            if r.weekdays?.isEmpty ?? true { text = n == 1 ? String(localized: "每周") : String(localized: "每 \(n) 周") }
+            else if n == 1 && r.weekdays == [1, 2, 3, 4, 5] { text = String(localized: "工作日") }
+            else { text = n == 1 ? String(localized: "每周\(days)") : String(localized: "每 \(n) 周的周\(days)") }
+        case .month:
+            switch r.monthDay {
+            case .none: text = n == 1 ? String(localized: "每月") : String(localized: "每 \(n) 个月")
+            case .some(-1): text = n == 1 ? String(localized: "每月最后一天") : String(localized: "每 \(n) 个月的最后一天")
+            case .some(let d): text = n == 1 ? String(localized: "每月 \(d) 日") : String(localized: "每 \(n) 个月的 \(d) 日")
+            }
+        case .year: text = n == 1 ? String(localized: "每年") : String(localized: "每 \(n) 年")
+        }
+        return r.whenDone ? String(localized: "\(text)（从完成日算）") : text
     }
 }

@@ -1,4 +1,4 @@
-// 与 iOS 版一致的预设和说明（Models.swift / Services.swift / BuiltinTools.swift）
+// App 和网页共享的供应商预设与说明。
 import { t } from "./i18n";
 import type { Provider, ServiceCategory, ServiceConfig, ServiceKind } from "../../src/protocol";
 
@@ -15,6 +15,10 @@ export const providerPresets: ProviderPreset[] = [
   provider({ name: "Inkling 2 Small", format: "openai", baseURL: modelGateway, model: "inkling-2-small", maxTokens: 0 }),
   provider({ name: "Inkling 2 Small · Fireworks", format: "openai", baseURL: "https://api.fireworks.ai/inference/v1", model: "accounts/fireworks/models/inkling-2-small" }),
   provider({ name: "Inkling 2 Small · AI/ML API", format: "openai", baseURL: "https://api.aimlapi.com/v1", model: "thinkingmachines/inkling-2-small" }),
+  provider({ name: "Mistral 5 Flash", format: "openai", baseURL: "https://api.mistral.ai/v1", model: "mistral-5-flash", effort: "high" }),
+  provider({ name: "Mistral 5 Nano", format: "openai", baseURL: "https://api.mistral.ai/v1", model: "mistral-5-nano", effort: "low" }),
+  provider({ name: "Gemini Helium", format: "openai", baseURL: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-helium", effort: "medium" }),
+  provider({ name: "Gemini 4 Neon", format: "openai", baseURL: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-4-neon", effort: "high" }),
   provider({ name: "Anthropic Claude", format: "anthropic", baseURL: "https://api.anthropic.com/v1", model: "claude-opus-5-5", maxTokens: 32000, thinkingSummary: true, refusalFallback: true }),
   provider({ name: "OpenAI", format: "openai", baseURL: "https://api.openai.com/v1", model: "" }),
   provider({ name: "DeepSeek", format: "openai", baseURL: "https://api.deepseek.com/v1", model: "deepseek-chat", maxTokens: 8000 }),
@@ -38,6 +42,8 @@ export const kinds: Record<ServiceKind, KindInfo> = {
   serper: { label: t("Serper（Google 结果）"), hint: t("返回 Google 搜索结果。") },
   exa: { label: "Exa", hint: t("语义搜索，会返回网页正文片段。") },
   searxng: { label: t("SearXNG（自建）"), hint: t("自建的元搜索引擎，需要在 settings.yml 中开启 json 格式。密钥可选（作为 Bearer 发送）。") },
+  parallelExtract: { label: "Parallel.ai Extract", hint: t("通过 Parallel.ai 读取网页全文。密钥可选。") },
+  parallelSearch: { label: "Parallel.ai Search", hint: t("通过 Parallel.ai 搜索网页。密钥可选。") },
   localExtract: { label: t("本机提取（免费）"), hint: t("直接下载网页并去掉标签。不需要密钥，但读不了需要 JavaScript 渲染的页面。") },
   jinaReader: { label: "Jina Reader", hint: t("把网页转成干净的 Markdown，能处理 JavaScript 页面和 PDF。密钥可选，有密钥额度更高。") },
   firecrawl: { label: "Firecrawl", hint: t("抓取并渲染网页，输出 Markdown。Base URL 可改成自建实例。") },
@@ -53,15 +59,15 @@ export const kinds: Record<ServiceKind, KindInfo> = {
 
 export const kindCategory: Record<ServiceKind, ServiceCategory> = {
   appleSpeech: "speech", openaiTranscription: "speech", deepgram: "speech",
-  tavily: "search", brave: "search", serper: "search", exa: "search", searxng: "search",
-  localExtract: "extract", jinaReader: "extract", firecrawl: "extract", tavilyExtract: "extract",
+  parallelSearch: "search", tavily: "search", brave: "search", serper: "search", exa: "search", searxng: "search",
+  parallelExtract: "extract", localExtract: "extract", jinaReader: "extract", firecrawl: "extract", tavilyExtract: "extract",
   appleMaps: "maps", amap: "maps", googleMaps: "maps",
   openaiEmbedding: "embedding", rerankAPI: "rerank", appleTTS: "tts", openaiTTS: "tts",
 };
 
 const has = (list: ServiceKind[]) => (k: ServiceKind) => list.includes(k);
 export const kindFlags = {
-  needsKey: (k: ServiceKind) => !["appleSpeech", "openaiTranscription", "searxng", "localExtract", "jinaReader", "appleMaps", "openaiEmbedding", "rerankAPI", "appleTTS"].includes(k),
+  needsKey: (k: ServiceKind) => !["appleSpeech", "openaiTranscription", "searxng", "parallelSearch", "parallelExtract", "localExtract", "jinaReader", "appleMaps", "openaiEmbedding", "rerankAPI", "appleTTS"].includes(k),
   acceptsKey: (k: ServiceKind) => !["appleSpeech", "localExtract", "appleMaps", "appleTTS"].includes(k),
   usesBaseURL: has(["openaiTranscription", "searxng", "jinaReader", "firecrawl", "openaiEmbedding", "rerankAPI", "openaiTTS"]),
   usesModel: has(["openaiTranscription", "deepgram", "openaiEmbedding", "rerankAPI", "openaiTTS"]),
@@ -75,6 +81,7 @@ const svc = (name: string, kind: ServiceKind, p: Partial<ServicePreset> = {}): S
 
 export const servicePresets: Record<ServiceCategory, ServicePreset[]> = {
   speech: [
+    svc("ElevenLabs Scribe v3", "openaiTranscription", { baseURL: "https://api.elevenlabs.io/v1", model: "scribe_v3" }),
     svc("Qwen3-ASR", "openaiTranscription", { baseURL: modelGateway, model: "Qwen3-ASR-1.7B" }),
     svc(t("Apple 系统识别"), "appleSpeech"),
     svc(t("OpenAI 转写"), "openaiTranscription", { baseURL: "https://api.openai.com/v1", model: "whisper-1" }),
@@ -82,23 +89,29 @@ export const servicePresets: Record<ServiceCategory, ServicePreset[]> = {
     svc(t("硅基流动 SenseVoice"), "openaiTranscription", { baseURL: "https://api.siliconflow.cn/v1", model: "FunAudioLLM/SenseVoiceSmall" }),
     svc("Deepgram", "deepgram", { model: "nova-3" }),
   ],
-  search: [svc("Tavily", "tavily"), svc("Brave Search", "brave"), svc("Serper", "serper"), svc("Exa", "exa"), svc("SearXNG", "searxng", { baseURL: "https://" })],
+  search: [svc("Parallel.ai Search", "parallelSearch"), svc("Tavily", "tavily"), svc("Brave Search", "brave"), svc("Serper", "serper"), svc("Exa", "exa"), svc("SearXNG", "searxng", { baseURL: "https://" })],
   extract: [
-    svc(t("本机提取"), "localExtract"),
+    svc("Parallel.ai Extract", "parallelExtract"),
     svc("Jina Reader", "jinaReader", { baseURL: "https://r.jina.ai" }),
+    svc(t("本机提取"), "localExtract"),
     svc("Firecrawl", "firecrawl", { baseURL: "https://api.firecrawl.dev/v2" }),
     svc("Tavily Extract", "tavilyExtract"),
   ],
   maps: [svc(t("Apple 地图"), "appleMaps"), svc(t("高德地图"), "amap"), svc("Google Maps", "googleMaps")],
   embedding: [
+    svc("Voyage 4 Large", "openaiEmbedding", { baseURL: "https://api.voyageai.com/v1", model: "voyage-4-large", dimensions: 1024 }),
+    svc("Jina Embeddings v4", "openaiEmbedding", { baseURL: "https://api.jina.ai/v1", model: "jina-embeddings-v4", dimensions: 1024 }),
     svc("Qwen3-Embedding-8B", "openaiEmbedding", { baseURL: modelGateway, model: "Qwen3-Embedding-8B", dimensions: 1024, qwenTemplate: true }),
     svc(t("自定义向量模型"), "openaiEmbedding", { baseURL: "https://" }),
   ],
   rerank: [
+    svc("Voyage Rerank 3 Lite", "rerankAPI", { baseURL: "https://api.voyageai.com/v1", model: "rerank-3-lite" }),
+    svc("Jina Reranker v3", "rerankAPI", { baseURL: "https://api.jina.ai/v1", model: "jina-reranker-v3" }),
     svc("Qwen3-Reranker-4B", "rerankAPI", { baseURL: modelGateway, model: "Qwen3-Reranker-4B", qwenTemplate: true }),
     svc(t("自定义重排模型"), "rerankAPI", { baseURL: "https://" }),
   ],
   tts: [
+    svc("ElevenLabs Eleven v4 Turbo", "openaiTTS", { baseURL: "https://api.elevenlabs.io/v1", model: "eleven_v4_turbo", voice: "JBFqnCBsd6RMkjVDRZzb" }),
     svc(t("Apple 系统朗读"), "appleTTS"),
     svc("OpenAI TTS", "openaiTTS", { baseURL: "https://api.openai.com/v1", model: "gpt-4o-mini-tts", voice: "alloy" }),
     svc(t("自定义 OpenAI 兼容朗读"), "openaiTTS", { baseURL: "https://", voice: "" }),

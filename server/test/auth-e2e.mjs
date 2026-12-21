@@ -6,8 +6,9 @@ import { testWorkspace } from "./workspace.mjs";
 import { generateKeyPairSync, createHash, sign, randomBytes } from "node:crypto";
 import assert from "node:assert/strict";
 
-const IDP_PORT = 18951;
-const WORKER_PORT = 18797;
+const demo = process.argv.includes("--demo");
+const IDP_PORT = demo ? 18952 : 18951;
+const WORKER_PORT = demo ? 18798 : 18797;
 const BASE = `http://127.0.0.1:${WORKER_PORT}`;
 const ISSUER = `http://127.0.0.1:${IDP_PORT}/oidc`;
 const CLIENT_ID = "ardelva-test", CLIENT_SECRET = "s3cret-for-tests";
@@ -63,7 +64,7 @@ const idp = http.createServer((req, res) => {
       const now = Math.floor(Date.now() / 1000);
       res.end(JSON.stringify({
         access_token: "opaque", token_type: "Bearer",
-        id_token: idToken({ iss: ISSUER, aud: CLIENT_ID, sub: c.user.sub, email: c.user.email, name: c.user.name, nonce: c.nonce, iat: now, exp: now + 3600 }),
+        id_token: idToken({ iss: ISSUER, aud: CLIENT_ID, sub: c.user.sub, email: c.user.email, email_verified: c.user.email_verified, name: c.user.name, nonce: c.nonce, iat: now, exp: now + 3600 }),
       }));
     });
     return;
@@ -130,10 +131,9 @@ const bearer = (token) => ({
   }),
 });
 
-async function iosLogin(name = "测试 iPhone", verifierOverride, client = "ios") {
+async function iosLogin(name = "测试 iPhone", verifierOverride, client = "ios", b = new Browser()) {
   const verifier = b64url(randomBytes(32));
   const challenge = b64url(createHash("sha256").update(verifier).digest());
-  const b = new Browser(); // ASWebAuthenticationSession 自己的 cookie
   const r = await b.login(`/auth/login?client=${client}&challenge=${challenge}&device=${encodeURIComponent(name)}`);
   const loc = r.headers.get("location");
   assert.match(loc, /^ardelva:\/\/auth\?code=/);
@@ -167,6 +167,7 @@ async function main() {
   const cwd = testWorkspace([
     `AUTH_TOKENS={"${LEGACY}":"tester"}`, "MASTER_KEY=local-master-key", "DEFAULT_SEARCH_MCP=off",
     `OIDC_ISSUER=${ISSUER}`, `OIDC_CLIENT_ID=${CLIENT_ID}`, `OIDC_CLIENT_SECRET=${CLIENT_SECRET}`,
+    ...(demo?["ORG_INTERNAL_AI_URLS=http://127.0.0.1:18953/v1","DEMO_SSO=on","DEMO_PERSONAL_SYNC_DOMAINS=ardelva.com","ALLOW_PUBLIC_LINKS=1","ALLOW_PRIVATE_HOSTS=127.0.0.1","ORG_SINGLE=on","ORG_SERVICE_MODE=separate","ORG_CREATE=allowlist","ORG_CREATORS=tester","PERSONAL_STORAGE=sync"]:[]),
     `USER_ALIASES={"old-owner":"tester"}`,
   ].join("\n") + "\n");
   let out = "";
@@ -181,6 +182,21 @@ async function main() {
     }
     assert.equal((await (await fetch(BASE + "/api/health")).json()).login, "oidc");
     log("worker up");
+    if(demo){
+      currentUser={...currentUser,sub:"old-owner"};
+      return await (await import("./demo-sso.mjs")).testDemo(BASE,LEGACY,user=>{currentUser=user;},async (client="ios") => {
+        const safari = new Browser();
+        await safari.login("/auth/login");
+        const cookie = safari.jar.ardelva_session;
+        assert.ok(cookie);
+        const bad = await iosLogin("iPhone", "wrong-verifier-wrong-verifier-wrong-verifier");
+        assert.equal(bad.status, 400);
+        const ios = await iosLogin(client, undefined, client, safari);
+        assert.equal(ios.status, 200);
+        assert.equal(safari.jar.ardelva_session, cookie);
+        return bearer(ios.body.token);
+      });
+    }
 
     // 1. 网页登录
     const web = new Browser();
@@ -195,8 +211,15 @@ async function main() {
     log("web login ok", me.userId);
 
     // 开放重定向被拦住
-    r = await new Browser().login("/auth/login?return=//evil.example");
-    assert.equal(r.headers.get("location"), "/");
+    for (const target of ["//other.example", "/\\other.example", "/a/..//other.example", "/\t/other.example"]) {
+      const probe = new Browser();
+      r = await probe.login("/auth/login?return=" + encodeURIComponent(target));
+      assert.equal(r.headers.get("location"), "/");
+      assert.equal((await fetch(BASE + "/auth/logout", { method: "POST", headers: { cookie: probe.cookieHeader(), "x-ardelva": "1" } })).status, 200);
+    }
+    const deepLink = "/spaces?org=o-demo&space=s-demo&item=i-demo#activity";
+    r = await new Browser().login("/auth/login?return=" + encodeURIComponent(deepLink));
+    assert.equal(r.headers.get("location"), deepLink);
     // state 不对
     r = await new Browser().get(BASE + "/auth/callback?code=x&state=y");
     assert.equal(r.status, 400);
@@ -216,7 +239,7 @@ async function main() {
     const phone = bearer(ios.body.token);
     assert.equal((await (await phone.api("GET", "/me")).json()).userId, "lt-alice01");
     const sessions = await (await phone.api("GET", "/sessions")).json();
-    // 网页登录了两次（另一次是上面测开放重定向的），iPhone 一次；兑换失败的那次不产生会话
+    // 网页登录了两次（另一次是上面测站内深链的），iPhone 一次；兑换失败的那次不产生会话
     assert.deepEqual(sessions.map((s) => s.platform).sort(), ["ios", "web", "web"]);
     assert.ok(sessions.find((s) => s.platform === "ios").current);
     log("ios login ok");
@@ -228,6 +251,23 @@ async function main() {
     assert.equal(macSessions.find((s) => s.current).platform, "mac");
     assert.equal(macSessions.find((s) => s.current).name, "测试 Mac");
     log("mac login ok");
+
+    // The platform shell passes its existing credential once. The browser
+    // continues with the same revocable session and never needs a JS token.
+    const shellWeb=new Browser();
+    const exchangeHeaders={"x-ardelva-browser":"1",authorization:"Bearer "+mac.body.token};
+    assert.equal((await shellWeb.get(BASE+"/api/me",{...exchangeHeaders,origin:"https://other.example"})).status,403);
+    assert.equal(shellWeb.jar.ardelva_session,undefined);
+    const accepted=await shellWeb.get(BASE+"/api/me",exchangeHeaders);
+    assert.equal(accepted.status,200);
+    assert.match(accepted.headers.get("set-cookie"),/HttpOnly/);
+    assert.equal((await (await shellWeb.api("GET","/me")).json()).userId, "lt-alice01");
+    const fixedWeb=new Browser();
+    const fixed=await fixedWeb.get(BASE+"/api/me",{"x-ardelva-browser":"1",authorization:"Bearer "+LEGACY});
+    assert.match(fixed.headers.get("set-cookie"),/Max-Age=43200/);
+    assert.ok(!fixedWeb.jar.ardelva_session.includes(LEGACY));
+    assert.equal((await (await fixedWeb.api("GET","/me")).json()).userId,"tester");
+    log("browser credential exchange ok");
 
     // App 打开网页设置：一次性跳转码 → 网页会话（挂在 App 会话下），浏览器已登录时沿用
     const app = bearer(mac.body.token);
@@ -257,6 +297,11 @@ async function main() {
     r = await b2.confirm(await b2.get(await ho("//evil.example")));
     assert.equal(r.headers.get("location"), "/");
     const before = (await (await app.api("GET", "/sessions")).json()).length;
+    for (const section of ["providers","services/embedding","services/tts","services/search"]) {
+      const path = "/settings?embed=1#" + section;
+      const redirect = await safari.get(await ho(path));
+      assert.equal(redirect.headers.get("location"), path);
+    }
     r = await safari.get(await ho("/settings#calendar"));
     assert.equal(r.headers.get("location"), "/settings#calendar");
     assert.equal((await (await app.api("GET", "/sessions")).json()).length, before, "浏览器已登录：不再新建会话");
@@ -300,7 +345,7 @@ async function main() {
     const wsPhone = await socket({ authorization: `Bearer ${ios.body.token}` });
     wsPhone.ws.send(JSON.stringify({ type: "hello", lastSeq: 0, device: {
       timeZone: "Europe/Berlin",
-      tools: [{ name: "calendar_create_event", description: "日历", schema: { type: "object", properties: {} }, sideEffect: true }],
+      tools: [{ name: "reminders_create", description: "日历", schema: { type: "object", properties: {} }, sideEffect: true }],
     } }));
     await waitFor(() => wsPhone.events.find((e) => e.type === "hello_ack"));
     // 新账号带默认配置：与 iOS 第一次启动时一样
@@ -347,7 +392,7 @@ async function main() {
     assert.deepEqual(del.secretKeys, [`provider.${P2}`]);
     assert.equal((await web.api("POST", "/config/ops", { ops: [{ op: "nope" }] }, H)).status, 400);
     const devs = await (await web.api("GET", "/sessions")).json();
-    assert.deepEqual(devs.find((s) => s.platform === "ios").tools, ["calendar_create_event"]);
+    assert.deepEqual(devs.find((s) => s.platform === "ios").tools, ["reminders_create"]);
     // hello_ack 带上设备自己的会话 id：工具调用指定了 deviceId 时，设备据此判断是不是给自己的
     assert.equal(wsPhone.events.find((e) => e.type === "hello_ack").sessionId, devs.find((s) => s.platform === "ios").id);
     // 连接中途工具有变化：单独发 device

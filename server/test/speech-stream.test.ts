@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { opusFactory } from "../src/opus";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { FixFilter, SeamFilter, StreamDisabled, TagFilter, relaySpeech, resetStreamCache, speechChunkMs, speechMaxUtteranceBytes, speechRealtimeMode, stripTags, type SocketLike, type StreamDeps, type StreamTarget } from "../src/speech-stream";
@@ -16,7 +18,7 @@ class FakeSocket implements SocketLike {
 
 const target: StreamTarget = { key: "k", url: "https://asr.example/v1/realtime", headers: new Headers(), model: "Qwen3-ASR-1.7B", language: "zh", prompt: "以下对话中可能出现这些词：Ardelva。" };
 
-function setup(connect?: StreamDeps["connect"], utteranceBytes?: number, chunkMs?: number, mode?: string) {
+function setup(connect?: StreamDeps["connect"], utteranceBytes?: number, chunkMs?: number, mode?: string, createOpusDecoder?: StreamDeps["createOpusDecoder"]) {
   resetStreamCache();
   const client = new FakeSocket();
   const up = new FakeSocket();
@@ -26,6 +28,7 @@ function setup(connect?: StreamDeps["connect"], utteranceBytes?: number, chunkMs
     connect: connect ?? (async () => ({ ws: up })),
     setTimeout: (fn, ms) => { const t = { fn, ms, done: false }; timers.push(t); return t; },
     clearTimeout: (h) => { (h as { done: boolean }).done = true; },
+    createOpusDecoder,
     utteranceBytes,
     chunkMs,
     mode,
@@ -411,7 +414,7 @@ test("实时识别：认 partial 的浏览器遇到只会追加的识别服务�
   c.msg({ type: "hello", partial: true });
   await tick();
   up.msg({ type: "session.created", id: "s" });
-  assert.equal(up.json()[0].transcription_mode, undefined, "没设置 SPEECH_REALTIME_MODE 时不发");
+  assert.equal(up.json()[0].transcription_mode, undefined, "显式使用旧版协议时不发");
   runTimers();
   c.fire("message", { data: new Uint8Array([1, 0]) });
   await tick();
@@ -426,8 +429,8 @@ test("实时识别：认 partial 的浏览器遇到只会追加的识别服务�
 });
 
 test("实时识别：SPEECH_REALTIME_MODE、去掉语言标记", () => {
-  assert.equal(speechRealtimeMode(undefined), "rolling");
-  assert.equal(speechRealtimeMode(""), "rolling");
+  assert.equal(speechRealtimeMode(undefined), "auto");
+  assert.equal(speechRealtimeMode(""), "auto");
   assert.equal(speechRealtimeMode(" Rolling "), "rolling");
   assert.equal(speechRealtimeMode("delta"), undefined);
   assert.equal(speechRealtimeMode("off"), undefined);
@@ -535,4 +538,192 @@ test("实时识别：握手期间、换句时浏览器的 commit 按顺序排着
   const parts = m.client.json().filter((x: any) => x.type === "partial").map((x: any) => `${x.sentence}:${x.text}`);
   assert.deepEqual(parts, ["0:第一句。", "1:第二句。", "2:第三", "2:第三句。", "4:第五句", "4:第五句。"]);
   assert.deepEqual(m.client.json().at(-1), { type: "done", text: "第一句。第二句。第三句。第五句。" });
+});
+
+const createDecoder = opusFactory(new WebAssembly.Module(readFileSync(new URL("../node_modules/@evan/opus/wasm/opus.wasm", import.meta.url))));
+// Opus 静音包，前 20 ms 扣除 104 个预读样本，尾包只取余下的 104 个样本。
+const silence = [0, 3, 0xf8, 0xff, 0xfe];
+
+test("实时识别 preview：Qwen3-ASR 自动协商，上游定分段，Opus 解码后发送 PCM16", async () => {
+  const { client, up } = setup(undefined, undefined, 2000, speechRealtimeMode(undefined), createDecoder);
+  client.msg({ type: "hello", partial: true });
+  await tick();
+  up.msg({ type: "session.created" });
+  assert.deepEqual(up.json(), [{
+    type: "session.update", model: target.model, language: target.language, prompt: target.prompt,
+    transcription_mode: "preview", input_audio_format: "pcm16",
+  }]);
+  up.msg({ type: "session.updated", transcription_mode: "preview", chunk_duration_ms: 5000 });
+  assert.deepEqual(client.json(), [{ type: "ready", opus: true, mode: "preview", chunkMs: 5000 }]);
+  client.msg({ type: "opus" });
+  client.fire("message", { data: Uint8Array.of(1, 64, ...silence, ...silence) });
+  await tick();
+  assert.equal(Buffer.from(up.json()[2].audio, "base64").length, 640);
+  up.msg({ type: "transcription.delta", delta: "忽略" });
+  up.msg({ type: "transcription.partial", revision: 1, text: "嗯。", stable_chars: 0 });
+  up.msg({ type: "transcription.partial", revision: 2, text: "你好", stable_chars: 0 });
+  up.msg({ type: "transcription.partial", revision: 3, text: "你好", stable_chars: 1 });
+  up.msg({ type: "transcription.partial", revision: 1, text: "过时" });
+  client.msg({ type: "commit" });
+  client.fire("message", { data: Uint8Array.of(1, 64, ...silence, ...silence) });
+  await tick();
+  up.msg({ type: "transcription.done", text: "你好。" });
+  client.msg({ type: "end" });
+  await tick();
+  // 很短的一句可能没有 partial，done 中的语气词也要保留。
+  up.msg({ type: "transcription.done", text: "嗯。" });
+  assert.deepEqual(client.json().slice(1), [
+    { type: "partial", sentence: 0, text: "你好", revision: 2, stable_chars: 0, provisional: true },
+    { type: "partial", sentence: 0, text: "你好", revision: 3, stable_chars: 1 },
+    { type: "partial", sentence: 0, text: "你好。", revision: 4, stable_chars: 3, final: true },
+    { type: "partial", sentence: 1, text: "嗯。", revision: 0, stable_chars: 2, final: true },
+    { type: "done", text: "你好。嗯。" },
+  ]);
+});
+
+test("实时识别 preview：稳定前缀按码点计，跨标签、纠错和硬切段后仍只允许改写尾部", async () => {
+  const m = multiSetup("preview");
+  m.deps.target = async () => ({ ...target, fixes: [{ wrong: "阿德", right: "Ardelva" }] });
+  m.deps.utteranceBytes = 4;
+  m.start();
+  m.client.msg({ type: "hello", partial: true });
+  await tick();
+  const up = m.ups[0];
+  up.msg({ type: "session.created" });
+  up.msg({ type: "session.updated", transcription_mode: "preview" });
+  m.client.fire("message", { data: new Uint8Array(6) });
+  await tick();
+  const tag = "language Chinese<asr_text>";
+  const send = (revision: number, text: string, stable_chars: number) =>
+    up.msg({ type: "transcription.partial", revision, text: tag + text, stable_chars: tag.length + stable_chars });
+  send(1, "🌏阿德来了", 2);
+  send(2, "🌏阿德来了", 3);
+  send(3, "🌏阿德来了", 4);
+  send(4, "🌏阿德变了", 5);
+  send(3, "🌏阿德来过", 5);
+  send(5, "🌏阿德来", 1);
+  send(6, "🌏阿德来啦", 99);
+  send(7, "🌏阿德来吧", 4.5);
+  up.msg({ type: "transcription.done", text: "🌏阿德到。" });
+  await tick();
+  send(1, "下一段", 1);
+  assert.deepEqual(m.client.json().slice(1).map(({ revision, text, stable_chars }) => [revision, text, stable_chars]), [
+    [1, "🌏Ardelva来了", 1], [2, "🌏Ardelva来了", 8], [3, "🌏Ardelva来了", 9],
+    [5, "🌏Ardelva来", 9], [6, "🌏Ardelva来啦", 9], [7, "🌏Ardelva来吧", 9],
+    [8, "🌏Ardelva到。", 10], [9, "🌏Ardelva到。下一段", 11],
+  ]);
+});
+
+test("实时识别 preview：只隐藏稳定句末后临时多出的句号，定稿可覆盖前缀", async () => {
+  const { client, up } = setup(undefined, undefined, undefined, "preview");
+  client.msg({ type: "hello", partial: true });
+  await tick();
+  up.msg({ type: "session.created" });
+  up.msg({ type: "session.updated", transcription_mode: "preview" });
+  up.msg({ type: "transcription.partial", revision: 1, text: "结束。", stable_chars: 3 });
+  up.msg({ type: "transcription.partial", revision: 2, text: "结束。。", stable_chars: 3 });
+  up.msg({ type: "transcription.partial", revision: 3, text: "结束。继续", stable_chars: 3 });
+  up.msg({ type: "transcription.done", text: "结束，继续。" });
+  assert.deepEqual(client.json().filter(x => x.type === "partial").map(x => x.text), ["结束。", "结束。继续", "结束，继续。"]);
+});
+
+test("实时识别 preview：不支持时恢复 rolling 分段，按模式缓存并且只回放一次", async () => {
+  const m = multiSetup(speechRealtimeMode(" Preview "));
+  m.deps.chunkMs = 2000;
+  m.start();
+  m.client.fire("message", { data: new Uint8Array([1, 0]) });
+  m.client.msg({ type: "commit" });
+  await tick();
+  m.ups[0].msg({ type: "session.created" });
+  assert.equal(m.ups[0].json()[0].transcription_mode, "preview");
+  m.ups[0].msg({ type: "error", error: "unsupported mode" });
+  await tick();
+  assert.ok(m.ups[0].closed);
+  m.ups[1].msg({ type: "session.created" });
+  const update = m.ups[1].json()[0];
+  assert.equal(update.transcription_mode, "rolling");
+  assert.equal(update.chunk_duration_ms, 2000);
+  assert.ok(!("input_audio_format" in update));
+  m.ups[1].msg({ type: "session.updated", session: { transcription_mode: "rolling" } });
+  assert.deepEqual(m.ups[1].json().slice(1), [
+    { type: "input_audio_buffer.commit" },
+    { type: "input_audio_buffer.append", audio: "AQA=" },
+    { type: "input_audio_buffer.commit", final: true },
+  ]);
+  assert.deepEqual(m.client.json(), [{ type: "ready", mode: "rolling", chunkMs: 2000 }]);
+  relaySpeech(new FakeSocket(), m.deps);
+  await tick();
+  m.ups[2].msg({ type: "session.created" });
+  assert.deepEqual(m.ups[2].json(), [update]);
+  m.runTimers();
+  await tick();
+  m.ups[3].msg({ type: "session.created" });
+  assert.equal(m.ups[3].json()[0].transcription_mode, undefined);
+  assert.equal(m.ups[3].json()[0].input_audio_format, undefined);
+});
+
+test("流式 Opus：每句独立裁预读和填充，连接之间不共用状态", () => {
+  const a = createDecoder(), b = createDecoder();
+  const packet = (count: number) => Uint8Array.of(count >> 8, count & 255, ...silence);
+  try {
+    assert.equal(a.decode(packet(216)).length, 432);
+    assert.equal(a.decode(packet(320)).length, 640);
+    assert.throws(() => b.decode(packet(320)), /truncated/);
+    b.reset();
+    assert.throws(() => b.decode(Uint8Array.of(6, 64, ...silence)), /size/);
+    a.reset();
+    assert.equal(a.decode(Uint8Array.of(1, 64, ...silence, ...silence)).length, 640);
+    assert.throws(() => a.decode(Uint8Array.of(0, 1, 0, 10, 1)), /packet/);
+    assert.throws(() => a.decode(Uint8Array.of(255, 255)), /size/);
+  } finally { a.close(); b.close(); }
+  assert.throws(() => a.decode(packet(216)));
+});
+
+test("流式 Opus：显式选择后服务器解码再转发，损坏的包不能作为 PCM 发送", async () => {
+  const { client, up, runTimers } = setup(undefined, undefined, undefined, undefined, createDecoder);
+  await tick();
+  up.msg({ type: "session.created" });
+  runTimers();
+  assert.equal(client.json()[0].opus, true);
+  client.msg({ type: "opus" });
+  client.fire("message", { data: Uint8Array.of(1, 64, ...silence, ...silence) });
+  client.msg({ type: "commit" });
+  await tick();
+  const out = up.json();
+  assert.equal(Buffer.from(out.find(x => x.audio).audio, "base64").length, 640);
+  assert.equal(out.at(-1).final, true);
+  client.fire("message", { data: new Uint8Array([1, 2, 3]) });
+  await tick();
+  assert.deepEqual(client.json().at(-1), { type: "error", message: "opus" });
+  assert.ok(client.closed && up.closed);
+});
+
+test("流式 Opus：旧客户端不选择时保持 PCM，禁止中途切换", async () => {
+  const { client, up, runTimers } = setup(undefined, undefined, undefined, undefined, createDecoder);
+  await tick();
+  up.msg({ type: "session.created" });
+  runTimers();
+  const pcm = Uint8Array.of(0, 1, 2, 3);
+  client.fire("message", { data: pcm });
+  client.msg({ type: "opus" });
+  await tick();
+  assert.equal(up.json().find(x => x.audio).audio, Buffer.from(pcm).toString("base64"));
+  assert.equal(client.json().at(-1).message, "opus");
+});
+
+test("ElevenLabs uses manual commit and accepts partial and committed transcripts",async()=>{
+  resetStreamCache();
+  const client=new FakeSocket(),up=new FakeSocket();
+  relaySpeech(client,{target:async()=>({...target,protocol:"eleven"}),connect:async()=>({ws:up}),setTimeout:()=>1,clearTimeout:()=>{}});
+  await tick();
+  up.msg({message_type:"session_started"});
+  client.fire("message",{data:new Uint8Array([1,0,2,0])});
+  await tick();
+  assert.deepEqual(up.json()[0],{message_type:"input_audio_chunk",sample_rate:16000,audio_base_64:"AQACAA==",commit:false});
+  up.msg({message_type:"partial_transcript",text:"你好"});
+  client.msg({type:"end"});
+  await tick();
+  assert.equal(up.json().at(-1).commit,true);
+  up.msg({message_type:"committed_transcript",text:"你好世界"});
+  assert.equal(client.json().at(-1).text,"你好世界");
 });

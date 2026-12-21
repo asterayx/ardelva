@@ -1,0 +1,190 @@
+{
+  "revision": "87da2a457c7975832d2cfcdcc87aa0041bf0dafe",
+  "tiers": [
+    {
+      "phase": "hot",
+      "level": 1,
+      "targetMs": 150,
+      "all": {
+        "n": 100,
+        "min": 355,
+        "p50": 564,
+        "p95": 1525,
+        "slowerOriginP95": 933,
+        "outsideP95": 493.05,
+        "over": 100,
+        "clientOver": 100
+      },
+      "byGateway": {
+        "LAX": {
+          "n": 38,
+          "min": 355,
+          "p50": 564,
+          "p95": 1821,
+          "slowerOriginP95": 1093,
+          "outsideP95": 518.445,
+          "over": 38,
+          "clientOver": 38
+        },
+        "SJC": {
+          "n": 62,
+          "min": 382,
+          "p50": 557,
+          "p95": 1525,
+          "slowerOriginP95": 933,
+          "outsideP95": 488.838,
+          "over": 62,
+          "clientOver": 62
+        }
+      }
+    },
+    {
+      "phase": "hot",
+      "level": 10,
+      "targetMs": 150,
+      "all": {
+        "n": 100,
+        "min": 351,
+        "p50": 751,
+        "p95": 1211,
+        "slowerOriginP95": 755,
+        "outsideP95": 371.916,
+        "over": 100,
+        "clientOver": 100
+      },
+      "byGateway": {
+        "LAX": {
+          "n": 38,
+          "min": 351,
+          "p50": 721,
+          "p95": 1274,
+          "slowerOriginP95": 955,
+          "outsideP95": 417.592,
+          "over": 38,
+          "clientOver": 38
+        },
+        "SJC": {
+          "n": 62,
+          "min": 398,
+          "p50": 782,
+          "p95": 1201,
+          "slowerOriginP95": 713,
+          "outsideP95": 367.877,
+          "over": 62,
+          "clientOver": 62
+        }
+      }
+    },
+    {
+      "phase": "hot",
+      "level": 20,
+      "targetMs": 300,
+      "all": {
+        "n": 100,
+        "min": 380,
+        "p50": 883,
+        "p95": 1424,
+        "slowerOriginP95": 887,
+        "outsideP95": 299.16,
+        "over": 100,
+        "clientOver": 100
+      },
+      "byGateway": {
+        "LAX": {
+          "n": 38,
+          "min": 521,
+          "p50": 905,
+          "p95": 1557,
+          "slowerOriginP95": 899,
+          "outsideP95": 326.728,
+          "over": 38,
+          "clientOver": 38
+        },
+        "SJC": {
+          "n": 62,
+          "min": 380,
+          "p50": 877,
+          "p95": 1380,
+          "slowerOriginP95": 887,
+          "outsideP95": 273.502,
+          "over": 62,
+          "clientOver": 62
+        }
+      }
+    },
+    {
+      "phase": "hot",
+      "level": 50,
+      "targetMs": 1000,
+      "all": {
+        "n": 100,
+        "min": 565,
+        "p50": 945,
+        "p95": 1564,
+        "slowerOriginP95": 1169,
+        "outsideP95": 354.627,
+        "over": 45,
+        "clientOver": 71
+      },
+      "byGateway": {
+        "LAX": {
+          "n": 38,
+          "min": 582,
+          "p50": 934,
+          "p95": 1618,
+          "slowerOriginP95": 1094,
+          "outsideP95": 389.792,
+          "over": 16,
+          "clientOver": 26
+        },
+        "SJC": {
+          "n": 62,
+          "min": 565,
+          "p50": 958,
+          "p95": 1564,
+          "slowerOriginP95": 1250,
+          "outsideP95": 344.309,
+          "over": 29,
+          "clientOver": 45
+        }
+      }
+    },
+    {
+      "phase": "recovery",
+      "level": 10,
+      "targetMs": 150,
+      "all": {
+        "n": 100,
+        "min": 385,
+        "p50": 714,
+        "p95": 1335,
+        "slowerOriginP95": 852,
+        "outsideP95": 287.092,
+        "over": 100,
+        "clientOver": 100
+      },
+      "byGateway": {
+        "LAX": {
+          "n": 38,
+          "min": 385,
+          "p50": 754,
+          "p95": 1160,
+          "slowerOriginP95": 869,
+          "outsideP95": 301.334,
+          "over": 38,
+          "clientOver": 38
+        },
+        "SJC": {
+          "n": 62,
+          "min": 393,
+          "p50": 702,
+          "p95": 1367,
+          "slowerOriginP95": 852,
+          "outsideP95": 279.117,
+          "over": 62,
+          "clientOver": 62
+        }
+      }
+    }
+  ]
+}

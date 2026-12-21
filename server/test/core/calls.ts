@@ -20,6 +20,8 @@ export function todoCalls(): Call[] {
     }
     calls.push(["todo.setDateInNote", [c.md, 999, "due", today]], ["todo.toggle", [c.md, 999, today]]);
   }
+  calls.push(["todo.mailTarget", ["邮件/邮件待办.md", "回复 [[邮件/询价|详情]]"]],
+    ["todo.finishMailTasks", ["邮件/邮件待办.md", "- [ ] 回复 [[邮件/询价|详情]]", "邮件/询价.md", today]]);
   calls.push(["todo.listed", ["- [ ] 买菜 📅 2026-12-20\n- [ ]\n- [ ]   \n* [x] \n- [ ] 📅 2026-12-20\n  - [ ] 子项"]], ["todo.listed", [""]]);
   for (const c of fx.recurrence) calls.push(["todo.parseRecurrence", [c.text]]);
   for (const c of fx.next) calls.push(["todo.nextDate", [parseRecurrence(c.rule), c.from]]);
@@ -82,7 +84,7 @@ export function templateCalls(): Call[] {
     // App 那边没有光标时不带 cursor 这个键
     calls.push(["template.insert", [c.current, c.at, rendered]], ["template.insert", [c.current, c.at, { text: rendered.text }]]);
   }
-  for (const t of [...defaultTemplates("zh"), ...defaultTemplates("en")]) calls.push(["template.render", [t.content, t.name, fx.date]], ["template.stripTypeKeys", [t.content]]);
+  for (const t of [...defaultTemplates("zh"), ...defaultTemplates("en")]) calls.push(["template.render", [t.content, t.name, fx.date,"12223333-8888-4000-8000-000000000001"]], ["template.stripTypeKeys", [t.content]]);
   return calls;
 }
 
@@ -114,6 +116,13 @@ export function memoryCalls(): Call[] {
   return calls;
 }
 
+/// 识别纠错替换：中文原样、英文整词、长的先换、换上去的不再被换
+export function speechCalls(): Call[] {
+  const fixes = [{ wrong: "华南医疗", right: "华澜医疗" }, { wrong: "阿德尔瓦", right: "Ardelva" }, { wrong: "AI", right: "A.I." }, { wrong: "华澜", right: "不该再换" }];
+  return ["和华南医疗开会", "阿德尔瓦的MAIL里说 AI 很好", "", "没有要换的"].map((t): Call => ["speech.applyFixes", [t, fixes]])
+    .concat([["speech.applyFixes", ["华南医疗", []]]]);
+}
+
 /// 本机的 /api/notes/…（core/local.ts）：对着假的笔记库（test/core/jsc.ts 的 HOST_JS）依次请求，后面的请求看得到前面的修改
 export function localCalls(): Call[] {
   const fx = fixture("local-vault");
@@ -142,6 +151,23 @@ export function localCalls(): Call[] {
     req("POST", "/notes/tasks/add", { text: "   " }),
     req("POST", "/notes/today"),
     req("POST", "/notes/journal", { text: "随手记一条" }),
+    // #174 内置日程与 GTD：纽约每周五 10:00（跨 3 月夏令时），在北京显示；同一 requestId 重试只建一篇
+    ...((): Call[] => {
+      const start = Date.parse("2027-03-05T10:00:00-05:00"), from = Date.parse("2027-03-01T00:00:00Z"), to = from + 30 * 86400000;
+      const event = { title: "周会", reminder: 30, start, end: start + 3600000, tzid: "America/New_York", rrule: "FREQ=WEEKLY;COUNT=3", requestId: "1B2C3D4E-0000-4000-8000-000000000174" };
+      const range = `/notes/_events?from=${from}&to=${to}&tz=Asia%2FShanghai`;
+      return [
+        req("POST", "/notes/_events?tz=Asia%2FShanghai", event),
+        req("POST", "/notes/_events?tz=Asia%2FShanghai", event),
+        req("GET", range),
+        req("GET", `/notes/_plan-alerts?now=${from}&tz=Asia%2FShanghai`),
+        req("GET", "/notes/_events?from=1&to=0"),
+        req("POST", "/notes/_events?tz=Asia%2FShanghai", { ...event, requestId: "1B2C3D4E-0000-4000-8000-000000000175", rrule: "", start: Date.parse("2027-03-14T01:30:00-05:00"), end: Date.parse("2027-03-14T03:30:00-04:00") }),
+        req("POST", "/notes/tasks/organize", { block: "jsc1", text: "周五前交报价" }),
+        req("POST", "/notes/tasks/organize", { block: "jsc1", text: "周五前交报价" }),
+        req("POST", "/notes/tasks/organize", { block: "bad id!", text: "x" }),
+      ];
+    })(),
     req("PUT", "/notes/file", { path: "新建/一篇.md", baseRev: 0, content: "# 一篇\n\n- [ ] 新待办\n" }),
     req("PUT", "/notes/file", { path: "../x.md", content: "" }),
     req("GET", "/notes?since=7"),
@@ -175,6 +201,17 @@ export function syncCalls(): Call[] {
   ];
 }
 
+export function brandCalls(): Call[] {
+  const company = {id:"o-"+"a".repeat(20),publication:{rev:1,allowPersonal:true,required:false,brand:{enabled:true,company:"Team"}}};
+  const candidates = [company];
+  const calls:Call[] = [];
+  for (const settings of [{}, {defaultBrand:"none"}, {defaultBrand:"personal",brand:{enabled:false,company:"Personal"}}, {defaultBrand:company.id}, {brand:{enabled:true,company:"Personal"}}]) {
+    calls.push(["brand.lookup",[settings]], ["brand.selectPersonal",[settings,candidates]], ["brand.selectPersonal",[settings,[]]]);
+  }
+  calls.push(["brand.selectPersonal",[{},[company,{...company,id:"o-"+"b".repeat(20)}]]]);
+  return calls;
+}
+
 export const allCalls = (): Call[] => [
-  ...todoCalls(), ...structureCalls(), ...propertiesCalls(), ...calqueryCalls(), ...templateCalls(), ...journalCalls(), ...memoryCalls(), ...localCalls(), ...syncCalls(),
+  ...brandCalls(), ...todoCalls(), ...structureCalls(), ...propertiesCalls(), ...calqueryCalls(), ...templateCalls(), ...journalCalls(), ...memoryCalls(), ...speechCalls(), ...localCalls(), ...syncCalls(),
 ];

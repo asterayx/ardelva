@@ -13,6 +13,7 @@ enum WebExtractClient {
         if url.pathExtension.lowercased() == "pdf" { return try await local(url) }
         guard let cfg else { return try await local(url) }
         switch cfg.kind {
+        case .parallelExtract: return try await parallel(url, cfg: cfg, key: key)
         case .jinaReader: return try await jina(url, cfg: cfg, key: key)
         case .firecrawl: return try await firecrawl(url, cfg: cfg, key: key)
         case .tavilyExtract: return try await tavily(url, cfg: cfg, key: key)
@@ -107,6 +108,29 @@ enum WebExtractClient {
     private static func apply(_ cfg: ServiceConfig, key: String, to req: inout URLRequest) {
         if !key.isEmpty { req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
         for (k, v) in HTTPUtil.parseHeaderLines(cfg.extraHeaders) { req.setValue(v, forHTTPHeaderField: k) }
+    }
+
+    // Service test in Settings. Conversation requests and fallback run on the server.
+    private static func parallel(_ url: URL, cfg: ServiceConfig, key: String) async throws -> Page {
+        var req = URLRequest(url: URL(string: "https://search.parallel.ai/mcp")!)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 30
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("application/json, text/event-stream", forHTTPHeaderField: "Accept")
+        apply(cfg, key: key, to: &req)
+        let args: [String: Any] = ["urls": [url.absoluteString], "full_content": true]
+        req.httpBody = try JSONSerialization.data(withJSONObject: [
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": ["name": "web_fetch", "arguments": args],
+        ])
+        let obj = try await HTTPUtil.sendJSON(req)
+        guard let result = obj["result"] as? [String: Any], result["isError"] as? Bool != true,
+              let blocks = result["content"] as? [[String: Any]], let text = blocks.first?["text"] as? String,
+              let data = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
+              let pages = data["results"] as? [[String: Any]], let page = pages.first,
+              let body = page["full_content"] as? String, !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { throw ToolError.message("Parallel.ai 未返回网页全文") }
+        return Page(title: page["title"] as? String, content: body, source: cfg.name)
     }
 
     /// https://r.jina.ai/{url}

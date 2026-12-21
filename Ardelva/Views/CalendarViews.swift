@@ -2,10 +2,10 @@ import SwiftUI
 import EventKit
 import EventKitUI
 
-// 日历页：读手机上的日历（iCloud，以及在「设置 → 日历 → 账户」里加过的 Google、飞书等），
-// 查看、回复邀请、编辑都用系统自带的界面（EKEventViewController / EKEventEditViewController），
-// 规则（邀请只能回复、重复事件选这一次还是以后所有）由系统处理。
-// 服务器那边同步的日历（给网页和助理用）在网页的「设置 → 日历」里连接。
+// 日历页：Ardelva 是日历服务器，日程都建在、改在 Ardelva 日历里（设备上的笔记库，内置网页的编辑界面）。
+// 手机上的其他日历（iCloud、Google、飞书等）也一起显示，只读：用系统的详情页查看、回复邀请，修改到它们自己的 App 里。
+// 系统日历通过 CalDAV 连着 Ardelva 时（网页「设置 → 日历 → 在系统日历中使用」），系统日历里同一个日程只显示 Ardelva 那一份，
+// 提醒也交给系统日历发。
 // 笔记里有到期日、没完成的待办也列在当天（可以直接勾掉，点一下打开所在笔记）。
 
 /// 日历页的视图：日 / 周 / 月。在「计划」顶上再点一次「日历」按 日 → 周 → 月 → 日 循环（PlanView），记在本机
@@ -44,23 +44,67 @@ extension Calendar {
     }
 }
 
+/// A library occurrence is a display value only. Never construct or save an EKEvent for it.
+struct LibraryOccurrence: Decodable, Hashable, Identifiable {
+    let id: String
+    /// 日程的 UID：系统日历通过 CalDAV 连着 Ardelva 时，系统日历里会有同一个日程（外部标识就是这个 UID）
+    let uid: String?
+    let start, end: Double
+    let allDay, recurring: Bool
+    let title, location, description: String
+
+    var editor: String {
+        var q = URLComponents()
+        q.path = "/plan/occurrence"
+        q.queryItems = [URLQueryItem(name: "id", value: id), URLQueryItem(name: "start", value: String(Int64(start)))]
+        return q.string?.replacingOccurrences(of: "+", with: "%2B") ?? "/plan/calendar"
+    }
+
+    static func read(from: Date, to: Date, settings: [String: String] = [:]) -> [AgendaItem] {
+        struct Reply: Decodable { let events: [LibraryOccurrence] }
+        let path = "/notes/_events?from=\(Int64(from.timeIntervalSince1970 * 1000))&to=\(Int64(to.timeIntervalSince1970 * 1000))"
+        let result = LocalNotesAPI.request(method: "GET", path: path, body: nil, settings: settings)
+        guard result.status == 200, let reply = try? JSONDecoder().decode(Reply.self, from: Data(result.body.utf8)) else { return [] }
+        return reply.events.map(AgendaItem.library)
+    }
+}
+
+enum AgendaItem: Hashable {
+    case system(EKEvent)
+    case library(LibraryOccurrence)
+
+    var systemEvent: EKEvent? { if case .system(let e) = self { return e }; return nil }
+    var personal: LibraryOccurrence? { if case .library(let e) = self { return e }; return nil }
+    var startDate: Date { systemEvent?.startDate ?? Date(timeIntervalSince1970: (personal?.start ?? 0) / 1000) }
+    var endDate: Date { systemEvent?.endDate ?? Date(timeIntervalSince1970: (personal?.end ?? 0) / 1000) }
+    var title: String? { systemEvent?.title ?? personal?.title }
+    var displayTitle: String { systemEvent?.displayTitle ?? personal?.title ?? "" }
+    var location: String? { systemEvent?.location ?? personal?.location }
+    var notes: String? { systemEvent?.notes ?? personal?.description }
+    var calendar: EKCalendar? { systemEvent?.calendar }
+    var color: Color { systemEvent?.color ?? .accentColor }
+    var declinedByMe: Bool { systemEvent?.declinedByMe ?? false }
+    var isAllDay: Bool { systemEvent?.isAllDay ?? personal?.allDay ?? false }
+    var hasRecurrenceRules: Bool { systemEvent?.hasRecurrenceRules ?? personal?.recurring ?? false }
+    var attendees: [EKParticipant]? { systemEvent?.attendees }
+}
+
 @MainActor @Observable
 final class CalendarAgendaModel {
     var status: EKAuthorizationStatus = EKEventStore.authorizationStatus(for: .event)
     var day: Date = Calendar.current.startOfDay(for: .now)
     var mode: CalendarMode = .day
     /// 当前视图范围内的事件（日：这一天；周：这一周；月：这个月）
-    var events: [EKEvent] = []
+    var events: [AgendaItem] = []
+    var librarySettings: [String: String]?
     let store = EventKitService.shared.store
     @ObservationIgnored private var observer: NSObjectProtocol?
 
     var authorized: Bool { status == .fullAccess }
 
+    /// 进页面时不主动弹系统的权限询问：先在页面上说明用途，用户点了「允许访问日历」再问（requestAccess）
     func start() async {
-        if status == .notDetermined {
-            _ = try? await store.requestFullAccessToEvents()
-            status = EKEventStore.authorizationStatus(for: .event)
-        }
+        status = EKEventStore.authorizationStatus(for: .event)
         if observer == nil {
             // 在别处（系统日历、同步）改了也跟着刷新
             observer = NotificationCenter.default.addObserver(forName: .EKEventStoreChanged, object: store, queue: .main) { [weak self] _ in
@@ -70,11 +114,26 @@ final class CalendarAgendaModel {
         reload()
     }
 
+    /// 用户点了「允许访问日历」：这时才弹系统的询问
+    func requestAccess() async {
+        _ = try? await store.requestFullAccessToEvents()
+        status = EKEventStore.authorizationStatus(for: .event)
+        reload()
+    }
+
     func reload() {
-        guard authorized else { events = []; return }
+        status = EKEventStore.authorizationStatus(for: .event)
         let r = range
-        let pred = store.predicateForEvents(withStart: r.start, end: r.end, calendars: nil)
-        events = store.events(matching: pred).sorted { a, b in
+        var merged = librarySettings.map { LibraryOccurrence.read(from: r.start, to: r.end, settings: $0) } ?? []
+        if authorized {
+            // 系统日历是 Ardelva 的客户端（CalDAV）：同一个日程在系统日历里还有一份，只显示 Ardelva 这一份
+            let mirrored = Set(merged.compactMap { $0.personal?.uid })
+            let pred = store.predicateForEvents(withStart: r.start, end: r.end, calendars: nil)
+            merged += store.events(matching: pred)
+                .filter { !mirrored.contains($0.calendarItemExternalIdentifier ?? "") }
+                .map(AgendaItem.system)
+        }
+        events = merged.sorted { a, b in
             if a.isAllDay != b.isAllDay { return a.isAllDay }
             return a.startDate < b.startDate
         }
@@ -104,7 +163,7 @@ final class CalendarAgendaModel {
     }
 
     /// 某一天的事件（跨天的事件每天都算；全天的排前面）
-    func events(on d: Date) -> [EKEvent] {
+    func events(on d: Date) -> [AgendaItem] {
         let start = Calendar.current.startOfDay(for: d)
         guard let end = Calendar.current.date(byAdding: .day, value: 1, to: start) else { return [] }
         return events.filter { $0.startDate < end && ($0.endDate > start || $0.startDate >= start) }
@@ -130,6 +189,7 @@ final class CalendarAgendaModel {
 
 struct CalendarAgendaView: View {
     @State private var model = CalendarAgendaModel()
+    @Environment(\.scenePhase) private var scenePhase
     @AppStorage("calendarMode") private var mode = CalendarMode.day
     @State private var sheet: CalendarSheet?
     @Environment(NotesStore.self) private var notes
@@ -139,7 +199,6 @@ struct CalendarAgendaView: View {
     @Environment(\.horizontalSizeClass) private var hsize
     /// 宽屏（iPad、Mac）：右边详情栏里的事件；手机上用弹出的详情页
     @State private var inspected: EKEvent?
-    @State private var deleting: EKEvent?
     /// 手机日视图：时间网格（默认，同系统「日历」）还是列表
     @AppStorage("calendarDayGrid") private var dayGrid = true
     @FocusState private var keysFocused: Bool
@@ -155,49 +214,76 @@ struct CalendarAgendaView: View {
         return Dictionary(grouping: list) { $0.due ?? "" }
     }
 
+    /// 系统日历里的日程只看（.view）；新建、修改都在 Ardelva 日历里（.personal，内置网页）
     enum CalendarSheet: Identifiable {
         case view(EKEvent)
-        /// 新建：空白，或带着内容（双击 / 拖进时间格）
-        case new(CalendarEventDraft?)
+        case personal(String)
         var id: String {
             switch self {
+            case .personal(let path): return path
             case .view(let e): return "v-\(e.eventIdentifier ?? "")-\(e.startDate.timeIntervalSince1970)"
-            case .new(let d): return d == nil ? "new" : "new-draft"
             }
         }
     }
 
+    private func openCalendarSettings() {
+        if let url = URL(string: UIApplication.openSettingsURLString) {
+            UIApplication.shared.open(url)
+        }
+    }
+
     var body: some View {
-        Group {
-            switch model.status {
-            case .fullAccess:
-                if wide { wideContent } else { content }
-            case .notDetermined:
-                ProgressView()
-            default:
-                denied
+        VStack(spacing: 0) {
+            if !model.authorized {
+                // 还没问过就在这里问（系统只让问一次）；问过被拒绝了只能去系统设置里开
+                let ask = model.status == .notDetermined
+                Button {
+                    if ask { Task { await model.requestAccess() } } else { openCalendarSettings() }
+                } label: {
+                    HStack {
+                        Label("系统日历未开启，内置日程仍可用", systemImage: "calendar.badge.exclamationmark")
+                            .foregroundStyle(Theme.secondaryInk)
+                        Spacer(minLength: 4)
+                        Text(ask ? "允许访问日历" : "打开设置")
+                    }
+                    .appFont(.caption)
+                    .padding(.horizontal)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
             }
+            if wide { wideContent } else { content }
         }
         .planTitle("日历")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if model.authorized {
-                ToolbarItemGroup(placement: .primaryAction) {
-                    if !wide && model.mode == .day {
-                        Button { dayGrid.toggle() } label: {
-                            Image(systemName: dayGrid ? "list.bullet" : "calendar.day.timeline.left")
-                        }
-                        .accessibilityLabel(dayGrid ? String(localized: "列表") : String(localized: "时间网格"))
+            ToolbarItemGroup(placement: .primaryAction) {
+                if !wide && model.mode == .day {
+                    Button { dayGrid.toggle() } label: {
+                        Image(systemName: dayGrid ? "list.bullet" : "calendar.day.timeline.left")
                     }
-                    // 一句话新建在页面顶上的输入框（TaskQuickAdd）；这里直接打开空白的新建界面，自己填每一项
-                    Button { sheet = .new(nil) } label: { Image(systemName: "plus") }
-                        .accessibilityLabel("新建日程")
+                    .accessibilityLabel(dayGrid ? String(localized: "列表") : String(localized: "时间网格"))
                 }
+                // 一句话新建在页面顶上的输入框（TaskQuickAdd）；这里直接打开空白的新建界面，自己填每一项。
+                // 日程都建在 Ardelva 日历里；要在系统日历里看到，到日历设置里连接系统日历（CalDAV）
+                Button { newLibraryEvent() } label: { Image(systemName: "plus") }
+                    .accessibilityLabel("新建日程")
             }
         }
         .task {
+            model.librarySettings = LocalNotesAPI.settings(store.settings)
             model.mode = mode
             await model.start()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .localNotesChanged)) { _ in
+            model.librarySettings = LocalNotesAPI.settings(store.settings)
+            model.reload()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                model.reload()
+                if !model.authorized { inspected = nil }
+            }
         }
         .onChange(of: mode) { _, m in model.setMode(m) }
         .sheet(item: $editingDue) { t in
@@ -208,21 +294,18 @@ struct CalendarAgendaView: View {
         .alert("出错了", isPresented: Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })) {
             Button("好", role: .cancel) {}
         } message: { Text(errorText ?? "") }
-        .confirmationDialog("删除这个日程？", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
-                            titleVisibility: .visible, presenting: deleting) { e in
-            if e.hasRecurrenceRules {
-                Button("只删除这一次", role: .destructive) { remove(e, span: .thisEvent) }
-                Button("删除这一次和以后所有", role: .destructive) { remove(e, span: .futureEvents) }
-            } else {
-                Button("删除", role: .destructive) { remove(e, span: .thisEvent) }
-            }
-        } message: { e in Text(e.title ?? "") }
         .sheet(item: $sheet, onDismiss: { model.reload() }) { s in
             switch s {
+            case .personal(let path):
+                // 面板的底色和网页那一页一样（不然网页下面露出一条系统的白底）
+                NavigationStack { WebScreenView(path: path, local: true) }
+                    .presentationBackground(Theme.canvas)
+                    #if targetEnvironment(macCatalyst)
+                    // Mac 上默认的面板太小，表单挤成一团
+                    .frame(minWidth: 560, idealWidth: 600, minHeight: 680, idealHeight: 760)
+                    #endif
             case .view(let e):
                 EventDetailSheet(event: e).ignoresSafeArea()
-            case .new(let d):
-                EventEditSheet(store: model.store, day: model.day, draft: d).ignoresSafeArea()
             }
         }
     }
@@ -230,7 +313,6 @@ struct CalendarAgendaView: View {
     private var content: some View {
         let dues = duesByDay()
         return VStack(spacing: 0) {
-            TaskQuickAdd.bar(kind: .event)
             switch model.mode {
             case .day:
                 WeekStrip(selected: model.day, onSelect: { model.select($0) }, onToday: { model.select(.now) })
@@ -238,26 +320,35 @@ struct CalendarAgendaView: View {
                 if dayGrid {
                     // 同系统「日历」：一天的时间网格，长按空白处在那个时间新建，长按日程预览 + 菜单
                     TimeGrid(days: [model.day], events: model.events, dues: dues, selected: nil,
-                             onOpen: openEvent, onDelete: { deleting = $0 },
+                             onOpen: openEvent,
                              onCreate: create(at:title:), onDay: { _ in }, task: taskChip, showHeader: false)
                         .id(NoteTodo.today(model.day))
                 } else {
-                    List {
+                    List { Group {
                         daySection(model.day, dues: dues[NoteTodo.today(model.day)] ?? [], header: false)
+                    }.listRowBackground(Theme.canvas)
                     }
-                    .listStyle(.plain)
+                    .listStyle(.plain).canvasBackground()
                     .refreshable { model.reload() }
                 }
             case .week:
                 PeriodHeader(title: weekTitle, onPrev: { model.shift(-1) }, onNext: { model.shift(1) }, onToday: { model.select(.now) })
                 Divider()
-                List {
-                    ForEach(model.daysInRange, id: \.self) { d in
-                        daySection(d, dues: dues[NoteTodo.today(d)] ?? [], header: true)
+                // 打开这一周、点「今天」时滚到选中的那一天（不然总是停在周一）
+                ScrollViewReader { proxy in
+                    List { Group {
+                        ForEach(model.daysInRange, id: \.self) { d in
+                            daySection(d, dues: dues[NoteTodo.today(d)] ?? [], header: true)
+                        }
+                    }.listRowBackground(Theme.canvas)
+                    }
+                    .listStyle(.plain).canvasBackground()
+                    .refreshable { model.reload() }
+                    .task(id: NoteTodo.today(model.day)) {
+                        try? await Task.sleep(for: .milliseconds(80))
+                        proxy.scrollTo(NoteTodo.today(model.day), anchor: .top)
                     }
                 }
-                .listStyle(.plain)
-                .refreshable { model.reload() }
             case .month:
                 PeriodHeader(title: model.day.formatted(.dateTime.year().month(.wide)),
                              onPrev: { model.shift(-1) }, onNext: { model.shift(1) }, onToday: { model.select(.now) })
@@ -265,10 +356,11 @@ struct CalendarAgendaView: View {
                           dots: { dayDots($0, hasDue: dues[NoteTodo.today($0)] != nil) },
                           onSelect: { model.select($0) })
                 Divider()
-                List {
+                List { Group {
                     daySection(model.day, dues: dues[NoteTodo.today(model.day)] ?? [], header: true)
+                }.listRowBackground(Theme.canvas)
                 }
-                .listStyle(.plain)
+                .listStyle(.plain).canvasBackground()
                 .refreshable { model.reload() }
             }
         }
@@ -287,7 +379,7 @@ struct CalendarAgendaView: View {
             let id: String = e.calendar?.calendarIdentifier ?? ""
             if seen.insert(id).inserted { out.append(e.color) }
         }
-        if hasDue && out.count < 3 { out.append(.orange) }
+        if hasDue && out.count < 3 { out.append(Theme.warn) }
         return out
     }
 
@@ -317,6 +409,7 @@ struct CalendarAgendaView: View {
                         .foregroundStyle(Calendar.current.isDateInToday(d) ? Color.accentColor : Color.primary)
                 }
                 .buttonStyle(.plain)
+                .id(NoteTodo.today(d))
             }
         } else {
             if events.isEmpty && dues.isEmpty {
@@ -329,11 +422,11 @@ struct CalendarAgendaView: View {
         }
     }
 
-    private func eventRows(_ events: [EKEvent], day: Date) -> some View {
+    private func eventRows(_ events: [AgendaItem], day: Date) -> some View {
         ForEach(events, id: \.self) { e in
             Button { openEvent(e) } label: { EventRow(event: e, day: day) }
                 .buttonStyle(.plain)
-                .contextMenu { EventMenu(event: e, onOpen: { openEvent(e) }, onDelete: { deleting = e }) } preview: { EventPreview(event: e) }
+                .contextMenu { EventMenu(event: e, onOpen: { openEvent(e) }) } preview: { EventPreview(event: e) }
         }
     }
 
@@ -347,23 +440,25 @@ struct CalendarAgendaView: View {
         }
     }
 
-    /// 宽屏在右边详情栏打开，手机弹出系统的详情页
-    private func openEvent(_ e: EKEvent) {
+    /// 新建（加号、⌘N、C）：建在 Ardelva（笔记库）里，默认是选中那天的 9 点
+    private func newLibraryEvent() {
+        let start = Calendar.current.date(bySettingHour: 9, minute: 0, second: 0, of: model.day) ?? model.day
+        sheet = .personal("/plan/occurrence?start=\(Int64(start.timeIntervalSince1970 * 1000))")
+    }
+
+    /// 宽屏在右边详情栏打开，手机弹出系统的详情页（系统日历里的日程只看，不在这里改）
+    private func openEvent(_ item: AgendaItem) {
+        if let personal = item.personal { sheet = .personal(personal.editor); return }
+        guard let e = item.systemEvent else { return }
         if wide { inspected = e } else { sheet = .view(e) }
     }
 
-    private func remove(_ e: EKEvent, span: EKSpan) {
-        do {
-            try model.store.remove(e, span: span, commit: true)
-            if inspected == e { inspected = nil }
-            model.reload()
-        } catch { errorText = error.localizedDescription }
-    }
-
-    /// 在某个时间新建（双击时间格、把待办拖进时间格）：一小时，标题是拖进来的文字，打开系统编辑界面确认
+    /// 在某个时间新建（双击时间格、把待办拖进时间格）：一小时，标题是拖进来的文字，在 Ardelva 日历里确认
     private func create(at start: Date, title: String?) {
-        let ms = start.timeIntervalSince1970 * 1000
-        sheet = .new(CalendarEventDraft(title: title, start: ms, end: ms + 3600 * 1000))
+        var url = URLComponents()
+        url.path = "/plan/occurrence"
+        url.queryItems = [URLQueryItem(name: "start", value: String(Int64(start.timeIntervalSince1970 * 1000))), URLQueryItem(name: "title", value: title)]
+        if let path = url.string { sheet = .personal(path.replacingOccurrences(of: "+", with: "%2B")) }
     }
 
     // MARK: 宽屏（iPad、Mac）：时间网格 / 铺满的月历，右边详情栏，快捷键同系统「日历」
@@ -376,9 +471,24 @@ struct CalendarAgendaView: View {
         }
     }
 
+    /// 窄一些时（iPad 竖屏开着侧栏）的标题：日视图不写年份、星期缩写
+    private var shortPeriodTitle: String {
+        switch model.mode {
+        case .day: return model.day.formatted(.dateTime.month(.abbreviated).day().weekday(.abbreviated))
+        case .week: return weekTitle
+        case .month: return model.day.formatted(.dateTime.year().month(.abbreviated))
+        }
+    }
+
     private var wideHeader: some View {
         HStack(spacing: 10) {
-            Text(periodTitle).appFont(.title3, weight: .semibold).lineLimit(1)
+            // 放不下时先换短标题、再截断，按钮和视图切换保持原样（不然「今天」会被挤成两行）
+            ViewThatFits(in: .horizontal) {
+                Text(periodTitle).lineLimit(1)
+                Text(shortPeriodTitle).lineLimit(1)
+                Text(shortPeriodTitle).lineLimit(1).truncationMode(.tail).frame(minWidth: 0)
+            }
+            .appFont(.title3, weight: .semibold)
             Spacer(minLength: 8)
             HStack(spacing: 2) {
                 Button { model.shift(-1) } label: { Image(systemName: "chevron.left").frame(width: 22, height: 18) }
@@ -392,6 +502,7 @@ struct CalendarAgendaView: View {
                     .help(Text("下一个（J 或 ⌘→）"))
             }
             .buttonStyle(.bordered)
+            .fixedSize()
             Picker("视图", selection: $mode) {
                 ForEach(CalendarMode.allCases, id: \.self) { Text($0.label).tag($0) }
             }
@@ -407,7 +518,7 @@ struct CalendarAgendaView: View {
                 Button("") { mode = .day }.keyboardShortcut("1", modifiers: .command)
                 Button("") { mode = .week }.keyboardShortcut("2", modifiers: .command)
                 Button("") { mode = .month }.keyboardShortcut("3", modifiers: .command)
-                Button("") { sheet = .new(nil) }.keyboardShortcut("n", modifiers: .command)
+                Button("") { newLibraryEvent() }.keyboardShortcut("n", modifiers: .command)
             }
             .opacity(0)
             .accessibilityHidden(true)
@@ -418,22 +529,21 @@ struct CalendarAgendaView: View {
         let dues = duesByDay()
         return HStack(spacing: 0) {
             VStack(spacing: 0) {
-                TaskQuickAdd.bar(kind: .event)
                 wideHeader
                 Divider()
                 switch model.mode {
                 case .day, .week:
-                    TimeGrid(days: model.daysInRange, events: model.events, dues: dues, selected: inspected,
-                             onOpen: openEvent, onDelete: { deleting = $0 },
+                    TimeGrid(days: model.daysInRange, events: model.events, dues: dues, selected: inspected.map(AgendaItem.system),
+                             onOpen: openEvent,
                              onCreate: create(at:title:),
                              onDay: { model.select($0); mode = .day },
                              task: taskChip)
                 case .month:
-                    MonthBoard(month: model.range, selected: model.day, inspected: inspected,
+                    MonthBoard(month: model.range, selected: model.day, inspected: inspected.map(AgendaItem.system),
                                events: { model.events(on: $0) }, dues: { dues[NoteTodo.today($0)] ?? [] },
                                onSelect: { model.select($0) },
                                onOpenDay: { model.select($0); mode = .day },
-                               onOpen: openEvent, onDelete: { deleting = $0 },
+                               onOpen: openEvent,
                                onCreate: { d in create(at: Calendar.current.date(bySettingHour: 9, minute: 0, second: 0, of: d) ?? d, title: nil) },
                                onToggle: { t in act { try notes.toggleTask(t) } })
                 }
@@ -467,7 +577,7 @@ struct CalendarAgendaView: View {
             case "t": model.select(.now)
             case "j", "n": model.shift(1)
             case "k", "p": model.shift(-1)
-            case "c": sheet = .new(nil)
+            case "c": newLibraryEvent()
             default: return .ignored
             }
             return .handled
@@ -490,19 +600,7 @@ struct CalendarAgendaView: View {
         do { try f() } catch { errorText = error.localizedDescription }
     }
 
-    private var denied: some View {
-        VStack(spacing: 14) {
-            Image(systemName: "calendar.badge.exclamationmark").font(.system(size: 40)).foregroundStyle(.secondary)
-            Text("没有日历权限").appFont(.headline)
-            Text("到 设置 > 隐私与安全性 > 日历 里允许 Ardelva「完全访问」，这里就能看到手机上的所有日历。")
-                .appFont(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
-            Button("打开设置") {
-                if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
-            }
-            .buttonStyle(.borderedProminent)
-        }
-        .padding(32)
-    }
+
 }
 
 /// 一周七天，点选；左右箭头换周
@@ -524,6 +622,7 @@ private struct WeekStrip: View {
         VStack(spacing: 6) {
             HStack {
                 Button { if let d = cal.date(byAdding: .day, value: -7, to: selected) { onSelect(d) } } label: { Image(systemName: "chevron.left") }
+                    .accessibilityLabel(Text("上一段"))
                 Spacer()
                 Text(selected.formatted(.dateTime.year().month(.wide).day().weekday(.wide)))
                     .appFont(.subheadline, weight: .medium)
@@ -532,6 +631,7 @@ private struct WeekStrip: View {
                     .accessibilityHint(Text("双击回到今天"))
                 Spacer()
                 Button { if let d = cal.date(byAdding: .day, value: 7, to: selected) { onSelect(d) } } label: { Image(systemName: "chevron.right") }
+                    .accessibilityLabel(Text("下一段"))
             }
             .padding(.horizontal, 16)
             HStack(spacing: 0) {
@@ -572,6 +672,7 @@ private struct PeriodHeader: View {
     var body: some View {
         HStack {
             Button(action: onPrev) { Image(systemName: "chevron.left") }
+                .accessibilityLabel(Text("上一段"))
             Spacer()
             Text(title)
                 .appFont(.subheadline, weight: .medium)
@@ -580,6 +681,7 @@ private struct PeriodHeader: View {
                 .accessibilityHint(Text("双击回到今天"))
             Spacer()
             Button(action: onNext) { Image(systemName: "chevron.right") }
+                .accessibilityLabel(Text("下一段"))
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
@@ -672,20 +774,15 @@ enum CalendarLinks {
 
 /// 事件的右键菜单（列表行、时间格、月历共用）
 private struct EventMenu: View {
-    let event: EKEvent
+    let event: AgendaItem
     let onOpen: () -> Void
-    let onDelete: () -> Void
 
     var body: some View {
         Button(action: onOpen) { Label("打开", systemImage: "info.circle") }
-        if let url = CalendarLinks.meeting(event) {
+        if let source = event.systemEvent, let url = CalendarLinks.meeting(source) {
             Button { UIApplication.shared.open(url) } label: { Label("加入会议", systemImage: "video") }
         }
         Button { UIPasteboard.general.string = event.title ?? "" } label: { Label("拷贝标题", systemImage: "doc.on.doc") }
-        if event.calendar?.allowsContentModifications == true {
-            Divider()
-            Button(role: .destructive, action: onDelete) { Label("删除", systemImage: "trash") }
-        }
     }
 }
 
@@ -711,7 +808,7 @@ private struct TaskChip: View {
     var body: some View {
         HStack(spacing: 4) {
             Button(action: onToggle) {
-                Image(systemName: "circle").font(.caption2)
+                Image(systemName: "circle").appFont(.caption2)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("完成")
@@ -719,9 +816,9 @@ private struct TaskChip: View {
             Spacer(minLength: 0)
         }
         .appFont(.caption)
-        .foregroundStyle(Color.orange)
+        .foregroundStyle(Theme.warn)
         .padding(.horizontal, 5).padding(.vertical, 2)
-        .background(Color.orange.opacity(hovering ? 0.22 : 0.12), in: RoundedRectangle(cornerRadius: 4))
+        .background(Theme.warn.opacity(hovering ? 0.22 : 0.12), in: RoundedRectangle(cornerRadius: Theme.Radius.xs))
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
         .onTapGesture(count: 2, perform: onOpen)
@@ -745,11 +842,10 @@ private struct TaskChip: View {
 /// 重叠的并排；红线是现在。双击空白处在那个时间新建，把待办拖进来按它新建一小时的日程（排时间）
 private struct TimeGrid: View {
     let days: [Date]
-    let events: [EKEvent]
+    let events: [AgendaItem]
     let dues: [String: [NoteTodo.Task]]
-    let selected: EKEvent?
-    let onOpen: (EKEvent) -> Void
-    let onDelete: (EKEvent) -> Void
+    let selected: AgendaItem?
+    let onOpen: (AgendaItem) -> Void
     let onCreate: (Date, String?) -> Void
     let onDay: (Date) -> Void
     let task: (NoteTodo.Task) -> TaskChip
@@ -759,13 +855,13 @@ private struct TimeGrid: View {
     static let hourHeight: CGFloat = 48
     static let gutter: CGFloat = 52
 
-    private func dayEvents(_ d: Date) -> [EKEvent] {
+    private func dayEvents(_ d: Date) -> [AgendaItem] {
         let start = Calendar.current.startOfDay(for: d)
         let end = Calendar.current.date(byAdding: .day, value: 1, to: start) ?? start
         return events.filter { $0.startDate < end && $0.endDate > start }
     }
 
-    private typealias AllDay = (events: [EKEvent], dues: [NoteTodo.Task])
+    private typealias AllDay = (events: [AgendaItem], dues: [NoteTodo.Task])
 
     var body: some View {
         let allDay: [AllDay] = days.map { d in (dayEvents(d).filter(\.isAllDay), dues[NoteTodo.today(d)] ?? []) }
@@ -798,7 +894,7 @@ private struct TimeGrid: View {
             VStack(alignment: .leading, spacing: 2) {
                 ForEach(cell.events, id: \.self) { e in
                     EventBlock(event: e, compact: true, selected: selected == e,
-                               onOpen: { onOpen(e) }, onDelete: { onDelete(e) })
+                               onOpen: { onOpen(e) })
                 }
                 ForEach(cell.dues) { t in task(t) }
             }
@@ -816,7 +912,7 @@ private struct TimeGrid: View {
                     hourLabels
                     ForEach(days, id: \.self) { d in
                         DayColumn(day: d, events: dayEvents(d).filter { !$0.isAllDay }, selected: selected,
-                                  onOpen: onOpen, onDelete: onDelete, onCreate: onCreate)
+                                  onOpen: onOpen, onCreate: onCreate)
                     }
                 }
                 .background(alignment: .top) { hourLines }
@@ -861,7 +957,7 @@ private struct TimeGrid: View {
                             .fontWeight(.semibold)
                             .foregroundStyle(today ? Color.white : Theme.ink)
                             .padding(.horizontal, 6).padding(.vertical, 1)
-                            .background(Capsule().fill(today ? Color.red : .clear))
+                            .background(Capsule().fill(today ? Theme.danger : .clear))
                     }
                     .appFont(.subheadline)
                     .frame(maxWidth: .infinity)
@@ -883,24 +979,23 @@ private struct TimeGrid: View {
 /// 时间网格里的一天
 private struct DayColumn: View {
     let day: Date
-    let events: [EKEvent]
-    let selected: EKEvent?
-    let onOpen: (EKEvent) -> Void
-    let onDelete: (EKEvent) -> Void
+    let events: [AgendaItem]
+    let selected: AgendaItem?
+    let onOpen: (AgendaItem) -> Void
     let onCreate: (Date, String?) -> Void
     @State private var dropping = false
     @State private var pressed = false
 
     private var h: CGFloat { TimeGrid.hourHeight }
 
-    struct Placed { let event: EKEvent; let top: CGFloat; let height: CGFloat; let col: Int; let cols: Int }
+    struct Placed { let event: AgendaItem; let top: CGFloat; let height: CGFloat; let col: Int; let cols: Int }
 
     /// 重叠的事件分成几列并排（连在一起重叠的一组用同样的列数）
     private func layout() -> [Placed] {
         let start = Calendar.current.startOfDay(for: day)
         let end = Calendar.current.date(byAdding: .day, value: 1, to: start) ?? start
-        typealias Item = (event: EKEvent, start: Date, end: Date)
-        let clipped: [Item] = events.map { (e: EKEvent) -> Item in
+        typealias Item = (event: AgendaItem, start: Date, end: Date)
+        let clipped: [Item] = events.map { (e: AgendaItem) -> Item in
             let s: Date = max(e.startDate, start)
             let x: Date = min(e.endDate, end)
             return (e, s, x)
@@ -911,7 +1006,7 @@ private struct DayColumn: View {
             return a.end > b.end
         }
         var out: [Placed] = []
-        var group: [(EKEvent, Date, Date, Int)] = []
+        var group: [(AgendaItem, Date, Date, Int)] = []
         var colEnds: [Date] = []
         var groupEnd = Date.distantPast
         func flush() {
@@ -993,7 +1088,7 @@ private struct DayColumn: View {
         let colW: CGFloat = (w - 4) / CGFloat(p.cols)
         let x: CGFloat = 2 + CGFloat(p.col) * colW
         return EventBlock(event: p.event, compact: p.height < 36, selected: selected == p.event,
-                          onOpen: { onOpen(p.event) }, onDelete: { onDelete(p.event) })
+                          onOpen: { onOpen(p.event) })
             .frame(width: max(colW - 2, 10), height: p.height - 1)
             .offset(x: x, y: p.top)
     }
@@ -1004,8 +1099,8 @@ private struct DayColumn: View {
             let secs: TimeInterval = ctx.date.timeIntervalSince(Calendar.current.startOfDay(for: day))
             let y: CGFloat = CGFloat(secs / 3600) * h
             ZStack(alignment: .leading) {
-                Rectangle().fill(Color.red).frame(height: 1.5)
-                Circle().fill(Color.red).frame(width: 8, height: 8).offset(x: -4)
+                Rectangle().fill(Theme.danger).frame(height: 1.5)
+                Circle().fill(Theme.danger).frame(width: 8, height: 8).offset(x: -4)
             }
             .offset(y: y - 0.75)
             .allowsHitTesting(false)
@@ -1015,11 +1110,10 @@ private struct DayColumn: View {
 
 /// 时间格、月历里的一个事件块：日历颜色，鼠标移上去加深，单击在右边打开，右键菜单
 private struct EventBlock: View {
-    let event: EKEvent
+    let event: AgendaItem
     var compact: Bool
     var selected: Bool
     let onOpen: () -> Void
-    let onDelete: () -> Void
     @State private var hovering = false
 
     var body: some View {
@@ -1047,17 +1141,17 @@ private struct EventBlock: View {
         .padding(.horizontal, 5).padding(.vertical, compact ? 1 : 3)
         .frame(maxWidth: .infinity, maxHeight: compact && event.isAllDay ? nil : CGFloat.infinity, alignment: .topLeading)
         .background {
-            RoundedRectangle(cornerRadius: 4).fill(selected ? c.opacity(0.45) : c.opacity(hovering ? 0.3 : 0.18))
+            RoundedRectangle(cornerRadius: Theme.Radius.xs).fill(selected ? c.opacity(0.45) : c.opacity(hovering ? 0.3 : 0.18))
         }
         .overlay(alignment: .leading) {
             UnevenRoundedRectangle(topLeadingRadius: 4, bottomLeadingRadius: 4).fill(c).frame(width: 3)
         }
-        .overlay { if selected { RoundedRectangle(cornerRadius: 4).stroke(c, lineWidth: 1) } }
-        .clipShape(RoundedRectangle(cornerRadius: 4))
+        .overlay { if selected { RoundedRectangle(cornerRadius: Theme.Radius.xs).stroke(c, lineWidth: 1) } }
+        .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.xs))
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
         .onTapGesture(perform: onOpen)
-        .contextMenu { EventMenu(event: event, onOpen: onOpen, onDelete: onDelete) } preview: { EventPreview(event: event) }
+        .contextMenu { EventMenu(event: event, onOpen: onOpen) } preview: { EventPreview(event: event) }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
     }
@@ -1068,13 +1162,12 @@ private struct EventBlock: View {
 private struct MonthBoard: View {
     let month: DateInterval
     let selected: Date
-    let inspected: EKEvent?
-    let events: (Date) -> [EKEvent]
+    let inspected: AgendaItem?
+    let events: (Date) -> [AgendaItem]
     let dues: (Date) -> [NoteTodo.Task]
     let onSelect: (Date) -> Void
     let onOpenDay: (Date) -> Void
-    let onOpen: (EKEvent) -> Void
-    let onDelete: (EKEvent) -> Void
+    let onOpen: (AgendaItem) -> Void
     let onCreate: (Date) -> Void
     let onToggle: (NoteTodo.Task) -> Void
 
@@ -1144,18 +1237,18 @@ private struct MonthBoard: View {
                         .appFont(.callout, weight: isToday || isSel ? FontWeight.semibold : nil)
                         .foregroundStyle(isToday ? Color.white : Theme.ink)
                         .frame(minWidth: 24, minHeight: 24)
-                        .background(Circle().fill(isToday ? Color.red : isSel ? Color.primary.opacity(0.1) : .clear))
+                        .background(Circle().fill(isToday ? Theme.danger : isSel ? Color.primary.opacity(0.1) : .clear))
                 }
                 ForEach(shownEvents, id: \.self) { e in
-                    MonthItem(event: e, selected: inspected == e, onOpen: { onOpen(e) }, onDelete: { onDelete(e) })
+                    MonthItem(event: e, selected: inspected == e, onOpen: { onOpen(e) })
                 }
                 ForEach(shownTasks) { t in
                     HStack(spacing: 3) {
-                        Image(systemName: "circle").font(.system(size: 8)).onTapGesture { onToggle(t) }
+                        Image(systemName: "circle").iconFont(.xxs).onTapGesture { onToggle(t) }
                         Text(TodoRow.plain(t.text)).lineLimit(1)
                     }
                     .appFont(.caption2)
-                    .foregroundStyle(Color.orange)
+                    .foregroundStyle(Theme.warn)
                     .draggable(TodoRow.plain(t.text))
                 }
                 if total > room {
@@ -1182,10 +1275,9 @@ private struct MonthBoard: View {
 
 /// 月历格子里的一个事件：日历颜色的小点 + 时间 + 标题（全天的整条上色）
 private struct MonthItem: View {
-    let event: EKEvent
+    let event: AgendaItem
     let selected: Bool
     let onOpen: () -> Void
-    let onDelete: () -> Void
     @State private var hovering = false
 
     var body: some View {
@@ -1207,7 +1299,7 @@ private struct MonthItem: View {
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
         .onTapGesture(perform: onOpen)
-        .contextMenu { EventMenu(event: event, onOpen: onOpen, onDelete: onDelete) }
+        .contextMenu { EventMenu(event: event, onOpen: onOpen) }
     }
 }
 
@@ -1219,7 +1311,8 @@ private struct EventInspector: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> UINavigationController {
         let vc = EKEventViewController()
         vc.event = event
-        vc.allowsEditing = true
+        // 只看：日程在 Ardelva 日历里改，别的日历在它自己的 App 里改
+        vc.allowsEditing = false
         vc.allowsCalendarPreview = true
         vc.delegate = context.coordinator
         let close = onClose
@@ -1245,7 +1338,7 @@ private struct EventInspector: UIViewControllerRepresentable {
 
 /// 长按日程时的预览（同系统「日历」）：标题、时间、地点、日历、参与人数、备注开头
 private struct EventPreview: View {
-    let event: EKEvent
+    let event: AgendaItem
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -1260,11 +1353,11 @@ private struct EventPreview: View {
             if let loc = event.location, !loc.isEmpty {
                 Label(loc, systemImage: "mappin").appFont(.subheadline).lineLimit(2)
             }
-            if CalendarLinks.meeting(event) != nil {
+            if event.systemEvent.flatMap(CalendarLinks.meeting) != nil {
                 Label("视频会议", systemImage: "video").appFont(.subheadline)
             }
             HStack(spacing: 12) {
-                Label(event.calendar?.title ?? "", systemImage: "calendar")
+                Label(event.calendar?.title ?? "Ardelva", systemImage: "calendar")
                 if let n = event.attendees?.count, n > 0 { Label("\(n) 人", systemImage: "person.2") }
                 if event.hasRecurrenceRules { Image(systemName: "repeat") }
             }
@@ -1285,13 +1378,13 @@ private struct EventPreview: View {
     }
 }
 
-private struct EventRow: View {
-    let event: EKEvent
+struct EventRow: View {
+    let event: AgendaItem
     let day: Date
 
     private var timeText: String {
         if event.isAllDay { return String(localized: "全天") }
-        let f = Date.FormatStyle.dateTime.hour(.twoDigits(amPM: .omitted)).minute()
+        let f = Date.FormatStyle.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits)
         let cal = Calendar.current
         // 跨天的事件：这一天之前开始的显示「…」
         let s = cal.isDate(event.startDate, inSameDayAs: day) ? event.startDate.formatted(f) : "…"
@@ -1301,7 +1394,7 @@ private struct EventRow: View {
 
     /// 别人发来的邀请：自己的回复状态
     private var myStatus: EKParticipantStatus? {
-        guard event.hasAttendees, event.organizer?.isCurrentUser == false,
+        guard let event = event.systemEvent, event.hasAttendees, event.organizer?.isCurrentUser == false,
               let me = event.attendees?.first(where: { $0.isCurrentUser }) else { return nil }
         return me.participantStatus
     }
@@ -1326,9 +1419,11 @@ private struct EventRow: View {
         HStack(alignment: .top, spacing: 10) {
             Text(timeText)
                 .appFont(.caption).monospacedDigit().foregroundStyle(.secondary)
-                .frame(width: 44, alignment: .leading)
+                .fixedSize(horizontal: true, vertical: true)
+                .frame(minWidth: 44, alignment: .leading)
+                .layoutPriority(1)
             RoundedRectangle(cornerRadius: 2)
-                .fill(Color(cgColor: event.calendar.cgColor))
+                .fill(event.color)
                 .frame(width: 4)
             VStack(alignment: .leading, spacing: 3) {
                 Text(event.title?.isEmpty == false ? event.title! : String(localized: "（无标题）"))
@@ -1339,9 +1434,9 @@ private struct EventRow: View {
                     Label(loc, systemImage: "mappin").appFont(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 HStack(spacing: 6) {
-                    Text(event.calendar.title)
+                    Text(event.calendar?.title ?? "Ardelva")
                     if event.hasRecurrenceRules { Image(systemName: "repeat") }
-                    if let s = inviteStatus { Text("邀请 · \(s)").foregroundStyle(unanswered ? Color.orange : .secondary) }
+                    if let s = inviteStatus { Text("邀请 · \(s)").foregroundStyle(unanswered ? Theme.warn : .secondary) }
                 }
                 .appFont(.caption).foregroundStyle(.secondary)
             }
@@ -1360,7 +1455,8 @@ private struct EventDetailSheet: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> UINavigationController {
         let vc = EKEventViewController()
         vc.event = event
-        vc.allowsEditing = true
+        // 只看：日程在 Ardelva 日历里改，别的日历在它自己的 App 里改
+        vc.allowsEditing = false
         vc.allowsCalendarPreview = true
         vc.delegate = context.coordinator
         return UINavigationController(rootViewController: vc)
@@ -1377,8 +1473,9 @@ private struct EventDetailSheet: UIViewControllerRepresentable {
     }
 }
 
-/// 助理按一句话描述填好的新建日程（POST /calendar/draft）；时间是毫秒，全天时 endDate 不含
-struct CalendarEventDraft: Decodable {
+/// 助理按一句话描述填好的新建日程（POST /calendar/draft）；时间是毫秒，全天时 endDate 不含。
+/// 原样交给内置网页的新建界面（/plan/occurrence?draft=…），用户确认后存进 Ardelva 日历
+struct CalendarEventDraft: Codable {
     var title: String?
     var allDay: Bool?
     var start: Double?
@@ -1390,53 +1487,42 @@ struct CalendarEventDraft: Decodable {
     var attendees: [String]?
     var note: String?
 
-    /// 备注：说明加上参与人（系统编辑界面不能直接加邀请人，写进备注让用户自己加）
-    var notes: String {
-        var parts: [String] = []
-        if let d = description?.trimmingCharacters(in: .whitespacesAndNewlines), !d.isEmpty { parts.append(d) }
-        if let a = attendees, !a.isEmpty { parts.append(String(localized: "参与人：\(a.joined(separator: "、"))")) }
-        if let n = note?.trimmingCharacters(in: .whitespacesAndNewlines), !n.isEmpty { parts.append(n) }
-        return parts.joined(separator: "\n")
+    /// 在 Ardelva 日历里确认这个日程的那一屏（内置网页，设备上的笔记库）
+    var occurrencePath: String {
+        var q = URLComponents()
+        q.path = "/plan/occurrence"
+        let json = (try? JSONEncoder().encode(self)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
+        q.queryItems = [URLQueryItem(name: "draft", value: json)]
+        return q.string?.replacingOccurrences(of: "+", with: "%2B") ?? "/plan/occurrence"
     }
 
-    /// 把内容填进新建的事件
-    func apply(to e: EKEvent) {
-        if let t = title, !t.isEmpty { e.title = t }
-        if let l = location, !l.isEmpty { e.location = l }
-        if !notes.isEmpty { e.notes = notes }
-        if allDay == true, let s = startDate.flatMap(Self.day), let x = endDate.flatMap(Self.day) {
-            e.isAllDay = true
-            e.startDate = s
-            e.endDate = max(s, Calendar.current.date(byAdding: .day, value: -1, to: x) ?? s)
-        } else if let s = start, let x = end {
-            e.isAllDay = false
-            e.startDate = Date(timeIntervalSince1970: s / 1000)
-            e.endDate = Date(timeIntervalSince1970: x / 1000)
+    struct PlannedTask: Codable {
+        let text: String
+        let due: String?
+    }
+    private struct QuickReply: Decodable {
+        let kind: String
+        let due: String?
+        let text: String?
+        let draft: CalendarEventDraft?
+        let tasks: [PlannedTask]?
+        let events: [CalendarEventDraft]?
+    }
+
+    static func inspirationPlan(api: CloudAPI, store: EKEventStore, text: String) async throws
+        -> (tasks: [PlannedTask], events: [CalendarEventDraft]) {
+        let r = try await requestQuick(api: api, store: store, text: text)
+        if r.kind == "batch", let tasks = r.tasks, let events = r.events, !tasks.isEmpty || !events.isEmpty {
+            return (tasks, events)
         }
+        if r.kind == "task", let item = r.text, !item.isEmpty { return ([PlannedTask(text: item, due: r.due)], []) }
+        if r.kind == "event", let draft = r.draft { return ([], [draft]) }
+        throw URLError(.cannotParseResponse)
     }
 
-    /// 云端模式：让助理按一句话填好（带上之后两周的忙碌时段，免得排到冲突的时间）
-    static func assist(api: CloudAPI, store: EKEventStore, text: String) async throws -> CalendarEventDraft {
+    private static func requestQuick(api: CloudAPI, store: EKEventStore, text: String) async throws -> QuickReply {
         struct Interval: Encodable { let start: Int64; let end: Int64 }
-        struct Body: Encodable { let text: String; let busy: [Interval] }
-        struct Reply: Decodable { let draft: CalendarEventDraft }
-        let now = Date.now
-        let pred = store.predicateForEvents(withStart: now.addingTimeInterval(-86400), end: now.addingTimeInterval(16 * 86400), calendars: nil)
-        let intervals = store.events(matching: pred)
-            .filter { !$0.isAllDay && $0.availability != .free && $0.status != .canceled }
-            .prefix(500)
-            .map { Interval(start: Int64($0.startDate.timeIntervalSince1970 * 1000), end: Int64($0.endDate.timeIntervalSince1970 * 1000)) }
-        let r = try await api.request("POST", "/calendar/draft", body: Body(text: text, busy: Array(intervals)), as: Reply.self, timeout: 90)
-        return r.draft
-    }
-
-    /// 今天页 / 「新建待办或日程」：助理判断是待办（给截止日期）还是日程（给表单）。
-    /// 没有日历权限时不带忙闲（待办用不到，也不为这一步弹权限）
-    enum Quick { case task(due: String?), event(CalendarEventDraft) }
-    static func quick(api: CloudAPI, store: EKEventStore, text: String) async throws -> Quick {
-        struct Interval: Encodable { let start: Int64; let end: Int64 }
-        struct Body: Encodable { let text: String; let busy: [Interval]; let classify = true }
-        struct Reply: Decodable { let kind: String; let due: String?; let draft: CalendarEventDraft? }
+        struct Body: Encodable { let text: String; let busy: [Interval]; let classify = true; let inspiration = true }
         var intervals: [Interval] = []
         if EKEventStore.authorizationStatus(for: .event) == .fullAccess {
             let now = Date.now
@@ -1446,10 +1532,8 @@ struct CalendarEventDraft: Decodable {
                 .prefix(500)
                 .map { Interval(start: Int64($0.startDate.timeIntervalSince1970 * 1000), end: Int64($0.endDate.timeIntervalSince1970 * 1000)) }
         }
-        let r = try await api.request("POST", "/calendar/draft", body: Body(text: text, busy: intervals), as: Reply.self, timeout: 90)
-        if r.kind == "task" { return .task(due: r.due) }
-        guard let d = r.draft else { throw URLError(.cannotParseResponse) }
-        return .event(d)
+        return try await api.request("POST", "/calendar/draft", body: Body(text: text, busy: intervals),
+                                     as: QuickReply.self, timeout: 90)
     }
 
     /// 本机模式（没有助理）：按规则认出日期（今天 / 明天 / 后天 / @周五 等）和钟点，其余文字当标题，一小时，
@@ -1520,52 +1604,4 @@ struct CalendarEventDraft: Decodable {
         return d
     }
 
-    private static func day(_ s: String) -> Date? {
-        let f = DateFormatter()
-        f.calendar = Calendar(identifier: .gregorian)
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.timeZone = .current
-        f.dateFormat = "yyyy-MM-dd"
-        return f.date(from: s)
-    }
-}
-
-/// 系统的新建事件界面，默认放在系统设定的默认日历里；draft 是助理填好的内容
-struct EventEditSheet: UIViewControllerRepresentable {
-    let store: EKEventStore
-    let day: Date
-    var draft: CalendarEventDraft? = nil
-    @Environment(\.dismiss) private var dismiss
-
-    func makeUIViewController(context: Context) -> EKEventEditViewController {
-        let vc = EKEventEditViewController()
-        vc.eventStore = store
-        let e = EKEvent(eventStore: store)
-        let cal = Calendar.current
-        let start: Date
-        if cal.isDateInToday(day) {
-            // 下一个整半点
-            let t = Date.now.timeIntervalSinceReferenceDate
-            start = Date(timeIntervalSinceReferenceDate: (t / 1800).rounded(.up) * 1800)
-        } else {
-            start = cal.date(bySettingHour: 9, minute: 0, second: 0, of: day) ?? day
-        }
-        e.startDate = start
-        e.endDate = start.addingTimeInterval(3600)
-        e.calendar = store.defaultCalendarForNewEvents
-        draft?.apply(to: e)
-        vc.event = e
-        vc.editViewDelegate = context.coordinator
-        return vc
-    }
-
-    func updateUIViewController(_ vc: EKEventEditViewController, context: Context) {}
-
-    func makeCoordinator() -> Coordinator { Coordinator(dismiss: { dismiss() }) }
-
-    final class Coordinator: NSObject, EKEventEditViewDelegate {
-        let dismiss: () -> Void
-        init(dismiss: @escaping () -> Void) { self.dismiss = dismiss }
-        func eventEditViewController(_ controller: EKEventEditViewController, didCompleteWith action: EKEventEditViewAction) { dismiss() }
-    }
 }

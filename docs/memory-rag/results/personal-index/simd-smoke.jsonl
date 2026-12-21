@@ -1,0 +1,8 @@
+{"phase":"first","runtime":"local-workerd","size":1000,"samples":6,"bytes":4632576,"ms":95.39}
+{"phase":"hot","i":0,"scope":"all","exclude":null,"projected":1000,"top":8,"reference":45.07,"js":30.96,"simd":14.54}
+{"phase":"hot","i":1,"scope":"documents","exclude":null,"projected":600,"top":5,"reference":24.89,"js":13.88,"simd":12.13}
+{"phase":"hot","i":2,"scope":"conversations","exclude":"A","projected":200,"top":1,"reference":18.81,"js":11.67,"simd":9.85}
+{"phase":"hot","i":3,"scope":"all","exclude":null,"projected":1000,"top":8,"reference":20.76,"js":13.19,"simd":9.76}
+{"phase":"hot","i":4,"scope":"all","exclude":null,"projected":1000,"top":8,"reference":27.25,"js":14.55,"simd":7.92}
+{"phase":"hot","i":5,"scope":"documents","exclude":null,"projected":600,"top":4,"reference":22.77,"js":21.31,"simd":3.21}
+{"phase":"summary","samples":6,"exact":6,"faster":6,"timing":{"reference":{"p50":22.77,"p95":45.07,"p99":45.07},"js":{"p50":13.88,"p95":30.96,"p99":30.96},"simd":{"p50":9.76,"p95":14.54,"p99":14.54}}}

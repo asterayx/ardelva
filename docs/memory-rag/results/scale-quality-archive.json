@@ -1,0 +1,12 @@
+{
+  "git": "e7c523a3d140a74b1ad2535db480dcbb74cdfb6a",
+  "digest": "f3f9d7582d930751852e4fec636c627f2cc4cc99c6c5ee6db9dd33ce3b8e2f39",
+  "inputHash": "984778c2c5c3c739dfdfd47c2af2e022fe597acf98343c927337c5ed6d346b84",
+  "format": "little-endian float32",
+  "dimensions": 1024,
+  "vectors": 2600,
+  "rawSHA256": "32f5b97dde8cc888d9c26b5d3cb48611df50580159ea5d4ff033894a0228c5e3",
+  "ranks": 1000,
+  "generations": 20,
+  "responsesSHA256": "052a3ea7d58c3d830bd37c197a815c42085acba4449a71b997cc3cb75b4f39c4"
+}

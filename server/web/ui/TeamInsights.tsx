@@ -118,7 +118,7 @@ export function TeamInsights({
                 <strong>{fmt(g.value)}</strong>
               </div>
             ))}
-          <small>{t("仅将当前可见的汇总和分组标签发送给组织模型，分析结果仅自己可见。")}</small>
+          <small>{t("仅将当前可见的汇总和分组标签发送给当前模型，分析结果仅自己可见。")}</small>
           <button
             className="btn"
             disabled={ask || !summary.count}

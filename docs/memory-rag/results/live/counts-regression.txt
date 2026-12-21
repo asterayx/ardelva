@@ -1,0 +1,34 @@
+✔ opt-in chunk counts stay exact across migrations, nulls, edits and rollback (39.8195ms)
+✔ staging keeps no live index and cannot resurrect a deleted vector (128.336443ms)
+✔ a passing smoke phase does not certify the 50 user stage (7.210508ms)
+✔ missing, reordered or inconsistent release evidence is rejected (5.430176ms)
+✔ tiered replay checks each domain, round, normal recovery and exact nearest-rank limits (355.03029ms)
+✔ missing stress, recovery or revocation and mixed or unknown contracts cannot pass (38.876008ms)
+✔ a valid legacy full matrix can be audited but cannot certify the new contract (148.621609ms)
+✔ historical 50-user failure stays failed under its original contract (1.063366ms)
+✔ brief rehearsals require original soak samples and an independent post-matrix clock (1010.720654ms)
+✔ tiered inventory requires every object size below its storage limit (2.871218ms)
+✔ short archived workload cannot shrink or reorder a slot (14.960283ms)
+✔ full matrix, 50 different users per batch, one organization, inventory and warmup separate (114.874715ms)
+✔ stage preparation stops on first partial; higher tiers never provisioned (0.729311ms)
+✔ rejects inventory drift and incomplete proof of deletion/revocation per domain (1.336752ms)
+✔ does not omit partial, denied, malformed, failed, leaked, missed or over-limit replies (3.080289ms)
+✔ deadline aborts hung calls and includes synchronous queue stalls (41.623172ms)
+✔ client latency includes queueing and supersedes a fast server-reported time (166.136004ms)
+✔ fixed schedule, both write and rebuild, durable progress, short rehearsal cannot pass 24h (1006.877412ms)
+✔ aborted, failed or stalled soak never reports a complete 24h run (256.9147ms)
+✔ independent replay rejects a truncated log, omitted probe or altered percentile (2.38069ms)
+✔ delayed revocation remains mandatory after a healthy hot matrix (2.184731ms)
+✔ missing confidentiality result fails even with a correct target (0.568226ms)
+✔ aligned query timing is diagnostic only, no arbitrary metadata reaches the trace (2.017687ms)
+✔ tiered isolation exercises the stated budgets then returns to normal before revocation (44.125154ms)
+✔ overload, confidentiality and coverage faults stop the first stress batch without retries (194.793243ms)
+✔ failed recovery cannot pass a completed hot matrix or start a soak (293.53965ms)
+ℹ tests 26
+ℹ suites 0
+ℹ pass 26
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 4416.691642

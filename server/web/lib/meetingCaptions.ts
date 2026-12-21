@@ -1,93 +1,83 @@
-// 会议的实时字幕（设置里打开才有，默认关）：录音的同时把说话的部分送给实时识别（/api/speech/stream，和听写同一个接口），
-// 显示最近说的一两句。只是给人看的：转写稿照旧以逐段识别为准（整段识别比实时准）。
-// 说话检测和听写一样（vad.ts）：只送说话的部分，一句说完（静音 500 ms）发 commit；识别服务按句覆盖（partial）。
-// 连接断了（识别服务重启、会议很长）隔几秒重连，连续失败几次就不再试；识别服务没有实时接口时安静地关掉。
-import { Vad } from "./vad";
-import { PcmCapture, openSpeechStream, streamWorthTrying, markStreamUnavailable, type SpeechSocket, type StreamEvent } from "./speechstream";
+// 会议的实时字幕（灰字）：和灵感听写同一个引擎（lib/dictationSession.ts）——有实时识别接口时用它出灰字，没有或者断了改成
+// 反复整段识别还没定稿的声音；每 15–30 秒在停顿处把灰字转成黑字，出错按听写的规则重试、提示。
+// 和听写不同的是：声音来自会议录音（不另开麦克风）；文字只显示在录音条上、不写进笔记，所以不整理、停止时不等最后一段；
+// 定稿时不再整段识别（commitPreview）——转写稿由服务器逐段识别，这里再识别一遍是重复的，识别量和灵感听写一样。
+// 转写稿照旧由服务器逐段转写（录音先存下来再传，锁屏、断网、关掉网页都不丢），字幕只是边录边看。
+import { DictationSession, type DictationOutput, type PcmSource } from "./dictationSession";
+import { joiner } from "./dictationRevision";
+import { PcmCapture, type OpenSpeechStream } from "./speechstream";
 
-/// 显示最近几句
-const SHOW = 2;
-const MAX_RETRIES = 5;
+/// 录音条上显示的字幕：text 是定稿的最近几句（黑字），live 是还在说的（灰字）
+export interface Caption { text: string; live: string }
 
-export class LiveCaptions {
-  private cap: PcmCapture | null = null;
-  private vad = new Vad();
-  private ws: SpeechSocket | null = null;
-  private sentences = new Map<number, string>();
-  /// 这个连接上已经发了几个 commit（第 n 句是第 n 个 commit 之前说的）
-  private commits = 0;
-  /// 换了连接后句号从 0 重新数：之前的句子挪到前面
-  private base = 0;
+/// 定稿的字最多留这么多（录音条只显示一两行）
+const KEEP = 120;
+
+export class CaptionSession {
+  private session: DictationSession;
+  private feed: ((pcm: Int16Array) => void) | null = null;
+  private body = "";
+  private live = "";
   private stopped = false;
-  private retries = 0;
-  private retryTimer: ReturnType<typeof setTimeout> | null = null;
 
-  constructor(private ctx: AudioContext, private stream: MediaStream, private onText: (text: string) => void) {}
-
-  start() {
-    if (!streamWorthTrying()) return;
-    this.cap = new PcmCapture(this.ctx, this.stream, (pcm) => this.push(pcm));
-    this.connect();
+  /// onError：识别出错（给用户看的话，同一个错一次会议只报一次）
+  constructor(private onText: (c: Caption) => void, onError: (msg: string) => void = () => undefined, open?: OpenSpeechStream) {
+    const source: PcmSource = {
+      start: async (onPcm) => { this.feed = onPcm; },
+      stop: () => { this.feed = null; },
+    };
+    const output: DictationOutput = {
+      start: () => undefined,
+      // 当成「用户改过」：不在录音期间分批整理，也不在最后整段替换
+      mark: () => (this.stopped ? null : { edited: true }),
+      body: () => this.body,
+      preview: (live) => { this.live = live; this.emit(); },
+      append: (text) => {
+        const add = joiner(this.body, text) + text;
+        this.body = (this.body + add).slice(-KEEP);
+        this.emit();
+        return add;
+      },
+      replace: () => undefined,
+      finish: () => undefined,
+    };
+    this.session = new DictationSession(output, onError, () => undefined, { source, livePreview: true, commitPreview: true, ...(open ? { openStream: open } : {}) });
   }
 
+  start() { void this.session.start().catch(() => undefined); }
+
+  /// 停止：不等最后一段（转写稿由服务器出），字幕清空
   stop() {
-    this.stopped = true;
-    if (this.retryTimer) clearTimeout(this.retryTimer);
-    this.cap?.stop();
-    this.cap = null;
-    const ws = this.ws;
-    this.ws = null;
-    if (ws) {
-      ws.onmessage = null;
-      ws.onclose = null;
-      try { if (ws.readyState === 1) ws.send(JSON.stringify({ type: "end" })); ws.close(); } catch { /* 已经断了 */ }
-    }
-  }
-
-  private connect() {
     if (this.stopped) return;
-    this.base = this.sentences.size ? Math.max(...this.sentences.keys()) + 1 : 0;
-    this.commits = 0;
-    const ws = openSpeechStream((e) => this.onEvent(e), () => this.closed(ws));
-    ws.onopen = () => ws.send(JSON.stringify({ type: "hello", partial: true }));
-    this.ws = ws;
+    this.stopped = true;
+    this.session.cancel();
+    this.body = this.live = "";
+    this.onText({ text: "", live: "" });
   }
 
-  private closed(ws: SpeechSocket) {
-    if (this.ws !== ws || this.stopped) return;
-    this.ws = null;
-    if (++this.retries > MAX_RETRIES) return;
-    this.retryTimer = setTimeout(() => this.connect(), 3000);
+  push(pcm: Int16Array) { this.feed?.(pcm); }
+
+  private emit() {
+    if (!this.stopped) this.onText({ text: this.body, live: this.live });
+  }
+}
+
+/// 网页录会议时：从录音的 MediaStream 旁听
+export class LiveCaptions extends CaptionSession {
+  private cap?: PcmCapture;
+
+  constructor(private ctx: AudioContext, private stream: MediaStream, onText: (c: Caption) => void, onError?: (msg: string) => void) {
+    super(onText, onError);
   }
 
-  private onEvent(e: StreamEvent) {
-    switch (e.type) {
-      case "ready": this.retries = 0; break;
-      case "partial": this.set(this.base + e.sentence, e.text); break;
-      // 旧服务器只发追加的文字：接在当前这句后面
-      case "delta": this.set(this.base + this.commits, (this.sentences.get(this.base + this.commits) ?? "") + e.text); break;
-      case "unavailable":
-        if (!e.disabled) markStreamUnavailable();
-        this.stop();
-        this.onText("");
-        break;
-    }
+  override start() {
+    this.cap = new PcmCapture(this.ctx, this.stream, pcm => this.push(pcm));
+    super.start();
   }
 
-  private set(i: number, text: string) {
-    this.sentences.set(i, text.trim());
-    // 只留最近几句
-    const keys = [...this.sentences.keys()].sort((a, b) => a - b);
-    for (const k of keys.slice(0, Math.max(0, keys.length - 8))) this.sentences.delete(k);
-    this.onText(keys.slice(-SHOW).map((k) => this.sentences.get(k) ?? "").filter(Boolean).join(" "));
-  }
-
-  private push(pcm: Int16Array) {
-    const ws = this.ws;
-    for (const e of this.vad.push(pcm)) {
-      if (!ws || ws.readyState !== 1) continue;
-      if (e.type === "audio") ws.send(e.pcm.slice().buffer);
-      else { ws.send(JSON.stringify({ type: "commit" })); this.commits++; }
-    }
+  override stop() {
+    this.cap?.stop();
+    this.cap = undefined;
+    super.stop();
   }
 }

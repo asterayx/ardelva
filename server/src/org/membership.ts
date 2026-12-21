@@ -1,3 +1,4 @@
+import { isDemoVisitor } from "./demoRead";
 import { managedServices } from "./deployment";
 import type { Env } from "../types";
 import type { Store } from "../store";
@@ -23,7 +24,7 @@ export class Membership {
   ) {}
 
   async secret(key: string): Promise<string | null> {
-    if (!managedServices(this.env)) return null;
+    if (!managedServices(this.env) && !isDemoVisitor(this.env,this.userId())) return null;
     const overlay = this.store.overlay();
     const id = secretOrg(overlay, key);
     if (!id) return null;
@@ -31,7 +32,7 @@ export class Membership {
     const original = org.sourceKeys?.[key] ?? key;
     try {
       const result = await call<{ value: string }>(orgStub(this.env, id), "/internal/secrets",
-        { userId: this.userId(), key: original, rev: org.configRev });
+        { userId: this.userId(), key: original, rev: org.configRev, managedPersonal:true, ...(isDemoVisitor(this.env,this.userId()) ? {demoReader:true} : {}) });
       if (typeof result.value !== "string" || this.store.overlay() !== overlay) {
         throw new InternalError("组织配置已更新，请刷新后重试", 409);
       }
@@ -44,7 +45,7 @@ export class Membership {
   }
 
   async ensure() {
-    if (!this.userId() || (!managedServices(this.env) && !this.env.DEFAULT_ORG?.trim())) return;
+    if (!this.userId() || (!managedServices(this.env) && !isDemoVisitor(this.env,this.userId()) && !this.env.DEFAULT_ORG?.trim())) return;
     if (!orgsEnabled(this.env)) {
       if (this.env.DEFAULT_ORG?.trim()) throw new InternalError("无法确认组织配置，请稍后重试", 503);
       return;
@@ -56,7 +57,7 @@ export class Membership {
   // 空串表示完整核对。请求期间的新通知必须在返回前再读一次，不能被旧响应覆盖。
   refresh(changed = ""): Promise<DirectoryState | undefined> {
     if (!orgsEnabled(this.env) || !this.userId()) return Promise.resolve(undefined);
-    if (!managedServices(this.env) && !this.env.DEFAULT_ORG?.trim()) return Promise.resolve(undefined);
+    if (!managedServices(this.env) && !isDemoVisitor(this.env,this.userId()) && !this.env.DEFAULT_ORG?.trim()) return Promise.resolve(undefined);
     this.dirty.add(changed);
     this.refreshing ??= this.drainOrgChanges();
     return this.refreshing;
@@ -69,9 +70,12 @@ export class Membership {
         this.dirty = new Set();
         const prior = this.store.overlay();
         const full = dirty.has("") || Date.now() - this.checkedAt > POLICY_TTL;
-        const directory = full ? await call<DirectoryState>(directoryStub(this.env), "/internal/me", { user: this.caller() }) : undefined;
+        const demo = isDemoVisitor(this.env,this.userId());
+        const company = demo && full ? await call<{id:string;name:string}>(directoryStub(this.env),"/internal/demo-company",{}) : undefined;
+        const directory:DirectoryState | undefined = company ? {orgs:[{...company,role:"admin"}],invites:[],canCreate:false} :
+          full ? await call<DirectoryState>(directoryStub(this.env), "/internal/me", { user: this.caller() }) : undefined;
         if (full && !Array.isArray(directory?.orgs)) throw new Error("Invalid directory response");
-        if (!managedServices(this.env)) {
+        if (!managedServices(this.env) && !demo) {
           // Joining the mandatory organization is independent of private API configuration.
           if (full) this.checkedAt = Date.now();
           if (this.dirty.size) continue;
@@ -82,7 +86,7 @@ export class Membership {
           : [...new Set([...(prior?.orgs.map(o => o.id) ?? []), ...dirty])];
         const entries = await Promise.all(ids.map(async id => {
           if (!full && !dirty.has(id)) return prior?.orgs.find(o => o.id === id);
-          const { entry } = await call<{ entry: OrgOverlayEntry | null }>(orgStub(this.env, id), "/internal/overlay", { userId: this.userId() });
+          const { entry } = await call<{ entry: OrgOverlayEntry | null }>(orgStub(this.env, id), "/internal/overlay", { userId: this.userId(), managedPersonal:true, ...(demo ? {demoReader:true} : {}) });
           if (entry !== null && (entry?.id !== id || typeof entry.ownProviders !== "boolean" || !Array.isArray(entry.secretKeys))) {
             throw new Error("Invalid organization policy response");
           }
@@ -101,6 +105,10 @@ export class Membership {
         return directory;
       }
     } catch (e) {
+      if (e instanceof InternalError && e.status === 409) {
+        this.checkedAt = 0;
+        throw e;
+      }
       console.error("refresh orgs", e);
       this.checkedAt = 0;
       throw new InternalError("无法确认组织配置，请稍后重试", 503);

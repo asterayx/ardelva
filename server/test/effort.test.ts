@@ -80,6 +80,46 @@ test("Anthropic 格式：output_config.effort", async () => {
   assert.deepEqual(bodies.map((b) => b.output_config), [{ effort: "medium" }, undefined]);
 });
 
+for (const stream of [false, true]) test(`medium 不受支持时按接口允许的 high 重试（stream=${stream}）`, async () => {
+  const bodies: any[] = [];
+  globalThis.fetch = (async (_url: string, init: RequestInit) => {
+    bodies.push(JSON.parse(String(init.body)));
+    if (bodies.length === 1) return new Response(JSON.stringify({ error: {
+      message: "reasoning_effort should be one of ['low', 'high', 'max'].",
+    } }), { status: 400 });
+    return stream
+      ? new Response('data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+        { headers: { "content-type": "text/event-stream" } })
+      : new Response(JSON.stringify({ choices: [{ message: { content: "ok" }, finish_reason: "stop" }] }));
+  }) as typeof fetch;
+  const deltas: string[] = [];
+  const result = await new OpenAIClient(provider({ stream, effort: "medium" }), "k")
+    .complete({ system: "", messages: msg, tools: [], onDelta: (d) => deltas.push(d.text) });
+  assert.equal(result.text, "ok");
+  assert.deepEqual(bodies.map((b) => b.reasoning_effort), ["medium", "high"]);
+  assert.deepEqual(bodies[1], { ...bodies[0], reasoning_effort: "high" });
+  if (stream) assert.deepEqual(deltas, ["ok"]);
+});
+
+test("只对明确的不兼容 medium 重试一次", async () => {
+  for (const [effort, message, expectedCalls] of [
+    ["medium", "invalid messages", 1],
+    ["medium", "reasoning_effort should be one of ['low', 'medium', 'high']", 1],
+    ["medium", "reasoning_effort should be one of ['low', 'max']", 1],
+    ["low", "reasoning_effort should be one of ['high', 'max']", 1],
+    ["medium", "reasoning_effort should be one of ['low', 'high', 'max']", 2],
+  ] as const) {
+    let calls = 0;
+    globalThis.fetch = (async () => {
+      calls++;
+      return new Response(JSON.stringify({ error: { message } }), { status: 400 });
+    }) as typeof fetch;
+    await assert.rejects(new OpenAIClient(provider({ effort: "auto" }), "k")
+      .complete({ system: "", messages: msg, tools: [], effort }), { status: 400 });
+    assert.equal(calls, expectedCalls, message);
+  }
+});
+
 test("用户手动选的档位优先；服务商不支持思考强度时忽略", async () => {
   const { effortSelectable } = await import("../src/llm/effort");
   assert.equal(resolveEffort(provider({ model: "inkling-2-small" }), () => "low", "high"), "high");

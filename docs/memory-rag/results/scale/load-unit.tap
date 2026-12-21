@@ -1,0 +1,112 @@
+TAP version 13
+# Subtest: each category and domain cell has ten questions and one predeclared sample
+ok 1 - each category and domain cell has ten questions and one predeclared sample
+  ---
+  duration_ms: 8.017851
+  type: 'test'
+  ...
+# Subtest: every source belongs to one declaration and every answer has evidence or requires abstention
+ok 2 - every source belongs to one declaration and every answer has evidence or requires abstention
+  ---
+  duration_ms: 44.549068
+  type: 'test'
+  ...
+# Subtest: scope and identifier confusions are deliberate, with no hidden material entering ANN
+ok 3 - scope and identifier confusions are deliberate, with no hidden material entering ANN
+  ---
+  duration_ms: 4.530904
+  type: 'test'
+  ...
+# Subtest: rejection with a citation fails the exact contract, as does missing one required source
+ok 4 - rejection with a citation fails the exact contract, as does missing one required source
+  ---
+  duration_ms: 1.414793
+  type: 'test'
+  ...
+# Subtest: full matrix, 50 different users per batch, one organization, inventory and warmup separate
+ok 5 - full matrix, 50 different users per batch, one organization, inventory and warmup separate
+  ---
+  duration_ms: 210.098329
+  type: 'test'
+  ...
+# Subtest: stage preparation stops on first partial; higher tiers never provisioned
+ok 6 - stage preparation stops on first partial; higher tiers never provisioned
+  ---
+  duration_ms: 2.714061
+  type: 'test'
+  ...
+# Subtest: rejects inventory drift and incomplete proof of deletion/revocation per domain
+ok 7 - rejects inventory drift and incomplete proof of deletion/revocation per domain
+  ---
+  duration_ms: 1.598441
+  type: 'test'
+  ...
+# Subtest: does not omit partial, denied, malformed, failed, leaked, missed or over-limit replies
+ok 8 - does not omit partial, denied, malformed, failed, leaked, missed or over-limit replies
+  ---
+  duration_ms: 5.019655
+  type: 'test'
+  ...
+# Subtest: deadline aborts hung calls and includes synchronous queue stalls
+ok 9 - deadline aborts hung calls and includes synchronous queue stalls
+  ---
+  duration_ms: 47.659902
+  type: 'test'
+  ...
+# Subtest: client latency includes queueing and supersedes a fast server-reported time
+ok 10 - client latency includes queueing and supersedes a fast server-reported time
+  ---
+  duration_ms: 168.462571
+  type: 'test'
+  ...
+# Subtest: fixed schedule, both write and rebuild, durable progress, short rehearsal cannot pass 24h
+ok 11 - fixed schedule, both write and rebuild, durable progress, short rehearsal cannot pass 24h
+  ---
+  duration_ms: 1005.818444
+  type: 'test'
+  ...
+# Subtest: aborted, failed or stalled soak never reports a complete 24h run
+ok 12 - aborted, failed or stalled soak never reports a complete 24h run
+  ---
+  duration_ms: 257.599471
+  type: 'test'
+  ...
+# Subtest: independent replay rejects a truncated log, omitted probe or altered percentile
+ok 13 - independent replay rejects a truncated log, omitted probe or altered percentile
+  ---
+  duration_ms: 3.376522
+  type: 'test'
+  ...
+# Subtest: delayed revocation remains mandatory after a healthy hot matrix
+ok 14 - delayed revocation remains mandatory after a healthy hot matrix
+  ---
+  duration_ms: 6.420256
+  type: 'test'
+  ...
+# Subtest: missing confidentiality result fails even with a correct target
+ok 15 - missing confidentiality result fails even with a correct target
+  ---
+  duration_ms: 0.625467
+  type: 'test'
+  ...
+# Subtest: Demo route binds revision, origin, credential, size and time before dispatch
+ok 16 - Demo route binds revision, origin, credential, size and time before dispatch
+  ---
+  duration_ms: 49.260478
+  type: 'test'
+  ...
+# Subtest: Demo forwards only a payload, never the ticket, headers or service errors
+ok 17 - Demo forwards only a payload, never the ticket, headers or service errors
+  ---
+  duration_ms: 13.326228
+  type: 'test'
+  ...
+1..17
+# tests 17
+# suites 0
+# pass 17
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 2019.742124

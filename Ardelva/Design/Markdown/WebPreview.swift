@@ -178,8 +178,8 @@ struct WebPreviewCard: View {
             WebPreviewView(html: html)
                 .frame(height: height)
         }
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 0.5))
+        .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 0.5))
         .fullScreenCover(isPresented: $full) { WebPreviewScreen(html: html, title: title) }
     }
 }
@@ -217,8 +217,8 @@ struct MDWebCodeBlockView: View {
             if preview {
                 WebPreviewView(html: page)
                     .frame(height: svg ? 260 : 380)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 0.5))
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 0.5))
             } else {
                 MDCodeBlockView(language: language, code: code, style: style, clippable: false)
             }
@@ -346,7 +346,7 @@ final class WebSnapshotRenderer: NSObject, WKNavigationDelegate {
         fmt.scale = UIScreen.main.scale
         return UIGraphicsImageRenderer(size: size, format: fmt).image { _ in
             let rect = CGRect(origin: .zero, size: size).insetBy(dx: 0.5, dy: 0.5)
-            let path = UIBezierPath(roundedRect: rect, cornerRadius: 10)
+            let path = UIBezierPath(roundedRect: rect, cornerRadius: Theme.Radius.lg)
             path.addClip()
             (dark ? UIColor(white: 0.16, alpha: 1) : UIColor(white: 0.95, alpha: 1)).setFill()
             UIRectFill(CGRect(x: 0, y: 0, width: size.width, height: bar))

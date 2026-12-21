@@ -3,8 +3,8 @@
 // 待办汇总
 "到期提醒（上午 9 点）" = "Due reminders (9 AM)";
 "暂无待办。在笔记里写「- [ ] 交报价单」即可添加。" = "No open tasks. Type “- [ ] Send quote” in a note to add one.";
-"暂无近期待办。输入「交报价单 @明天」试试。" = "No upcoming tasks. Try typing “Send quote @tomorrow”.";
-"今天和明天没有要办的事。之后还有 %lld 条，见「待办」。" = "Nothing due today or tomorrow. %lld more later — see Tasks.";
+"今天和明天没有要办的事。" = "Nothing due today or tomorrow.";
+"今天和明天没有要办的事。之后还有 [%lld 条](ardelva://plan/todo)。" = "Nothing due today or tomorrow. [%lld more](ardelva://plan/todo) later.";
 "待办 · %@" = "Tasks · %@";
 "今天完成" = "Done today";
 "待办 · 今天完成" = "Tasks · Completed today";
@@ -78,7 +78,7 @@
 "待定" = "Maybe";
 "未回复" = "Not replied";
 "**📅 日程** · %@" = "**📅 Events** · %@";
-"没有日历权限：在「工具 → 日历」里允许访问后，这里会显示手机上的日程。" = "No calendar access. Allow access in Tools → Calendar to see your phone's events here.";
+"没有日历权限：在「设置 > Ardelva > 日历」里允许「完全访问」后，这里会显示手机上的日程。" = "No calendar access. Allow “Full Access” in Settings > Ardelva > Calendars to see your phone's events here.";
 "全天" = "All day";
 "（无标题）" = "(Untitled)";
 "邀请：%@" = "Invitation: %@";
@@ -130,7 +130,6 @@
 "录音转写、整理笔记在服务器上完成。请先在「设置 > 云端 Agent」登录。" = "Transcription and note tidy-up run on the server. Sign in under Settings > Cloud agent first.";
 "日程" = "Events";
 "临时会议（不在日历里）" = "Ad-hoc meeting (not in calendar)";
-"在手机上录的是现场的声音。用手机开线上会议时，iOS 不允许别的 App 同时录会议声音，请用电脑上的网页录，或会后导入会议软件的转写。" = "Recording on the phone captures the sound in the room. iOS doesn't let other apps record an online meeting held on the phone — record from the web app on a computer, or import the meeting app's transcript afterwards.";
 "没有日历权限：在「设置 > Ardelva > 日历」里允许「完全访问」后，这里会列出最近的日程。" = "No calendar access. Allow “Full Access” in Settings > Ardelva > Calendars to list upcoming events here.";
 "日程 · %@" = "Events · %@";
 "正在进行" = "Happening now";
@@ -156,6 +155,9 @@
 "导入" = "Import";
 "正在结合转写稿整理你的笔记（%lld 字）" = "Tidying up your notes with the transcript (%lld characters)";
 "正在结合转写稿整理你的笔记…" = "Tidying up your notes with the transcript…";
+"正在停止录音…" = "Stopping the recording…";
+"先等录音上传完（还有 %lld 段）…" = "Waiting for the recording to upload (%lld segments left)…";
+"先等最后 %lld 段转写完…" = "Waiting for the last %lld segments to be transcribed…";
 "服务器返回的内容无法识别" = "Couldn't understand the server's response";
 "重新生成" = "Regenerate";
 "你写的每一条都保留了；原始记录放在最后的折叠块里。时间点可以点开转写稿对应的段落。" = "Everything you wrote is kept; your original notes are in a collapsed block at the end. Timestamps link to the matching part of the transcript.";

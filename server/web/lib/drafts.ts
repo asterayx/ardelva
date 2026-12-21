@@ -3,8 +3,9 @@ let account = "";
 export function setDraftAccount(userId: string) { account = userId; }
 const pending = new Map<string, unknown>();
 
-export function draftSlot<T>(kind: string, id: string) {
-  const owner = account;
+export function draftSlot<T>(kind: string, id: string, transient=false) {
+  const owner = !transient && (!!account || kind.startsWith("space:"));
+  const identity=account;
   const key = JSON.stringify(["ardelva.draft", account, kind, id]);
   const read = (): T | undefined => {
     if (!owner) return undefined;
@@ -24,7 +25,7 @@ export function draftSlot<T>(kind: string, id: string) {
       try { sessionStorage.removeItem(key); } catch { /* 存储不可用 */ }
     }
   };
-  return { read, write, enabled: !!owner, currentAccount: () => owner === account };
+  return { read, write, enabled: !!owner, currentAccount: () => identity === account };
 }
 
-export type NoteDraft = { content: string; baseRev: number };
+export type NoteDraft = { content: string; baseRev: number; manual?: boolean };

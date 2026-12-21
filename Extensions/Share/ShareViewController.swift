@@ -92,7 +92,14 @@ final class ShareModel {
                 var pageText: String?
                 if let u = loaded.url {
                     let svc = cfg?.activeService(.extract)
-                    pageText = try? await WebExtractClient.extract(u, cfg: svc, key: svc.flatMap { Keychain.get($0.keychainKey) } ?? "").content
+                    if let svc, svc.kind != .localExtract, u.pathExtension.lowercased() != "pdf" {
+                        pageText = try? await ServerAssist.required().extractSharedPage(u, serviceID: svc.id)
+                    }
+                    try Task.checkCancellation()
+                    if pageText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
+                        pageText = try? await WebExtractClient.local(u).content
+                    }
+                    try Task.checkCancellation()
                 }
                 let onDelta: (String) async -> Void = { t in await MainActor.run { self.answer += t } }
                 if action == .translate {
@@ -135,6 +142,31 @@ final class ShareModel {
         }
     }
 
+    /// 存进个人知识库：Markdown 存成笔记，别的文件存进「附件」。扩展写不到笔记库，交给主 App 存好再打开
+    func saveToLibrary() {
+        // 存进分享时登录着的那个账号的库；没登录时不收（不知道该存到谁的库里）
+        let account = Inbox.owner
+        guard !account.isEmpty else { error = String(localized: "请先打开 Ardelva 登录，再存入知识库"); return }
+        do {
+            // 一个文件一项：主 App 存好一项删一项，哪个没存成只重试哪个，已经存好的不会再存一遍
+            for note in loaded.notes { try Inbox.put(InboxItem(prompt: "", notes: [note], account: account)) }
+            for file in loaded.files {
+                let stored = try Inbox.storeFile(file, name: file.lastPathComponent)
+                do { try Inbox.put(InboxItem(prompt: "", files: [stored], account: account)) }
+                catch { Inbox.removeFile(stored); throw error }
+            }
+            let last = loaded.files.last?.lastPathComponent ?? loaded.notes.last?.title ?? ""
+            let content = UNMutableNotificationContent()
+            content.title = String(localized: "已发送到 Ardelva")
+            content.body = String(localized: "点按打开「\(last)」")
+            content.userInfo = ["url": "ardelva://inbox"]
+            UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+            finish()
+        } catch {
+            self.error = String(localized: "发送失败：\(error.localizedDescription)")
+        }
+    }
+
     func cancel() {
         task?.cancel()
         // 没发到 App 的附件是临时的，删掉
@@ -171,11 +203,32 @@ struct ShareView: View {
                             Image(systemName: a.kind == .image ? "photo" : a.kind == .pdf ? "doc.richtext" : "doc.text")
                         }
                     }
+                    // 助理读不了、只能存进知识库的文件（压缩包、音频…）
+                    ForEach(model.loaded.files.filter { f in !model.loaded.attachments.contains { $0.filename == f.lastPathComponent } }, id: \.self) { f in
+                        Label(f.lastPathComponent, systemImage: "paperclip").lineLimit(1)
+                    }
                     if let u = model.loaded.url {
                         Label(u.absoluteString, systemImage: "link").lineLimit(2).font(.callout)
                     }
                     if !model.loaded.text.isEmpty {
                         Text(model.loaded.text).lineLimit(5).font(.callout)
+                    }
+                }
+
+                if !model.loaded.tooBig.isEmpty {
+                    Section {
+                        Label("「\(model.loaded.tooBig.joined(separator: "、"))」太大（笔记最多 1 MB、附件最多 50 MB），不能存入知识库", systemImage: "exclamationmark.triangle")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                }
+
+                if model.loaded.hasLibraryItems {
+                    Section {
+                        Button { model.saveToLibrary() } label: {
+                            Label("存入个人知识库", systemImage: "square.and.arrow.down").fontWeight(.semibold)
+                        }
+                    } footer: {
+                        Text("Markdown 和 txt 文件存成笔记，别的文件存进「附件」。存好后打开 Ardelva 就会打开它。")
                     }
                 }
 
@@ -204,17 +257,17 @@ struct ShareView: View {
                             if model.running { ProgressView() }
                         }
                     }
-                    .disabled(model.loading || model.running || model.loaded.isEmpty)
+                    .disabled(model.loading || model.running || model.loaded.nothingForAssistant)
                     Button {
                         model.sendToApp()
                     } label: {
                         Label("发到 App 继续（可以用日历、提醒、生成文件等工具）", systemImage: "arrow.up.forward.app")
                     }
-                    .disabled(model.loading || model.loaded.isEmpty)
+                    .disabled(model.loading || model.loaded.nothingForAssistant)
                 }
 
                 if let e = model.error {
-                    Section { Label(e, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
+                    Section { Label(e, systemImage: "exclamationmark.triangle").foregroundStyle(StatusColor.warn) }
                 }
                 if !model.answer.isEmpty {
                     Section {

@@ -1,0 +1,13 @@
+✔ authorized before cutoff, stable ties, positive safe rowids (37.36007ms)
+✔ sparse scores agree with an independent cosine oracle after deletion and updates (83.113263ms)
+✔ odd dense dimensions, mixed modes, replacement, mutation and slot reuse (8.471516ms)
+✔ bad vectors never replace the previous indexed row (1.442373ms)
+✔ Float32 refinement recovers a close match from coarse ties (5.837074ms)
+ℹ tests 5
+ℹ suites 0
+ℹ pass 5
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 201.117524

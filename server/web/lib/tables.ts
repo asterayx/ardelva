@@ -1,14 +1,15 @@
 // 网页端的表格：REST 调用（/api/tables/...）和变化通知（WebSocket 的 tables_changed）
+import type { ViewSpecV1, ViewResultV1 } from "../../src/views/protocol";
 import { create } from "zustand";
 import { navigate } from "wouter/use-browser-location";
-import { api, auth, APIError } from "./api";
+import { api, auth, libraryFetch, APIError } from "./api";
 import { t } from "./i18n";
 import type { ImportPlan, ImportPreview } from "../../src/tables/importPlan";
-import type { ChartResult, Column, FormulaSuggestion, QueryResult, RowLogEntry, RowOut, RowSuggestionView, TableEmbedResult, TableMeta, TableView, ViewFilter, ViewSort } from "../../src/tables/types";
+import type { Column, FormulaSuggestion, QueryResult, RowLogEntry, RowOut, RowSuggestionView, TableMeta, TableView, ViewFilter, ViewSort } from "../../src/tables/types";
 
 export type { RowLogEntry, RowSuggestionView, ChangeField, RowActor } from "../../src/tables/types";
 
-export type { Column, ColumnType, Choice, QueryResult, RowOut, TableMeta, TableView, ViewFilter, ViewSort, FilterOp, CellValue, LinkRef, TableEmbedResult, FormulaSuggestion, ChartResult } from "../../src/tables/types";
+export type { Column, ColumnType, Choice, QueryResult, RowOut, TableMeta, TableView, ViewFilter, ViewSort, FilterOp, CellValue, LinkRef, FormulaSuggestion } from "../../src/tables/types";
 export type { ImportPlan, ImportPreview } from "../../src/tables/importPlan";
 
 /// 收到 tables_changed 时递增：list 是表格清单，tables[id] 是某张表的内容
@@ -25,11 +26,13 @@ const enc = encodeURIComponent;
 export const tableHost: {
   open: (href: string) => void;
   /// 设了就由它下载（path 是 /api 后面的部分）
-  save: ((path: string, filename: string) => void) | null;
+  save: ((path: string, filename: string) => void|Promise<void>) | null;
   /// 表格页带不带助理侧栏（App 里的内置表格页不带，助理在 App 自己的界面里）
   agent: boolean;
   /// App 里：点 ✨ 交给 App 打开它自己的助理面板，带上这张表、当前视图和勾选的行
-  askAgent: ((ctx: { id: string; name: string; view: string; viewName: string; rows: string[] }) => void) | null;
+  canShare?: () => boolean;
+  share?: (source: string) => void;
+  askAgent: ((ctx: { seq: number; id: string; name: string; view: string; viewName: string; rows: string[]; addPrompt?: string }) => void) | null;
 } = {
   open: (href) => navigate(href),
   save: null,
@@ -37,10 +40,20 @@ export const tableHost: {
   askAgent: null,
 };
 
+// Translate the exact displayed local cursor into the server cursor only
+// after replication. Never substitute a fresh selection for a stale one.
+export async function tableSource(id:string, view:TableView, rows:string[], seq?:number) {
+  if (rows.length>50) throw Error(t("最多选择 50 行"));
+  if (seq===undefined) throw Error(t("请等待表格加载完成"));
+  const result=await api<{seq?:number}>("POST","/tables/_selected",{ids:[id],seq,view});
+  if (!Number.isSafeInteger(result.seq)) throw Error(t("表格尚未同步"));
+  return result.seq!;
+}
+
 async function upload<T>(path: string, file: File): Promise<T> {
   const headers = new Headers({ "content-type": file.type || "application/octet-stream" });
   auth.headers(headers);
-  const res = await fetch(`/api${path}`, { method: "POST", headers, body: file });
+  const res = await libraryFetch(`${path}`, { method: "POST", headers, body: file });
   if (!res.ok) {
     let msg = `${res.status} ${res.statusText}`;
     try { const j = await res.json() as { error?: string }; if (j.error) msg = j.error; } catch { /* 不是 JSON */ }
@@ -60,12 +73,10 @@ export const Tables = {
   suggestions: (id: string) => api<{ suggestions: RowSuggestionView[] }>("GET", `/tables/${enc(id)}/suggestions`),
   acceptSuggestion: (id: string, sid: string) => api<{ row: RowOut }>("POST", `/tables/${enc(id)}/suggestions/${enc(sid)}/accept`),
   rejectSuggestion: (id: string, sid: string) => api<{ ok: boolean }>("POST", `/tables/${enc(id)}/suggestions/${enc(sid)}/reject`),
-  /// 笔记里的 ```table 块
-  embed: (source: string) => api<TableEmbedResult>("POST", "/tables/embed", { source }),
-  /// ```chart 块：算好画图的数据
+  /// 声明式 view 块
+  view: (spec: ViewSpecV1, offset = 0) => api<ViewResultV1>("POST", "/tables/view", { spec, page: { offset } }),
   /// 笔记里的 Markdown 表格转成表格（第一行是列名）
   fromMarkdown: (name: string, markdown: string) => api<TableMeta>("POST", "/tables/from-markdown", { name, markdown }),
-  chart: (source: string) => api<ChartResult>("POST", "/tables/chart", { source }),
   suggestFormula: (id: string, prompt: string, column?: string) => api<FormulaSuggestion>("POST", `/tables/${enc(id)}/formula/suggest`, { prompt, column }),
   get: (id: string) => api<TableMeta>("GET", `/tables/${enc(id)}`),
   create: (b: { name: string; description?: string; columns?: Partial<Column>[] }) => api<TableMeta>("POST", "/tables", b),
@@ -73,7 +84,7 @@ export const Tables = {
   remove: (id: string) => api("DELETE", `/tables/${enc(id)}`),
   restore: (id: string) => api<TableMeta>("POST", `/tables/${enc(id)}/restore`),
   query: (id: string, b: { view?: string; filters?: ViewFilter[]; match?: "all" | "any"; sorts?: ViewSort[]; search?: string; offset?: number; limit?: number; ids?: string[] }) =>
-    api<QueryResult>("POST", `/tables/${enc(id)}/query`, b),
+    api<QueryResult & {seq:number}>("POST", `/tables/${enc(id)}/query`, b),
   addColumn: (id: string, column: Partial<Column> & { inverseName?: string }, after?: string) => api<TableMeta>("POST", `/tables/${enc(id)}/columns`, { column, after }),
   updateColumn: (id: string, col: string, patch: Partial<Column> & { renames?: Record<string, string> }) => api<TableMeta>("PATCH", `/tables/${enc(id)}/columns/${enc(col)}`, patch),
   deleteColumn: (id: string, col: string) => api<TableMeta>("DELETE", `/tables/${enc(id)}/columns/${enc(col)}`),
@@ -92,22 +103,22 @@ export const Tables = {
   /// 请助理看预览提整理方案
   suggestImport: (preview: ImportPreview) => api<ImportPlan>("POST", "/tables/import/suggest", { preview }),
   /// 按方案导入成新表
-  importPlan: (file: File, plan: ImportPlan) => upload<TableMeta>(`/tables/import?filename=${enc(file.name)}&plan=${enc(JSON.stringify({ ...plan, note: undefined }))}`, file),
+  importPlan: (file: File, plan: ImportPlan) => upload<TableMeta & { skippedCells?: number }>(`/tables/import?filename=${enc(file.name)}&plan=${enc(JSON.stringify({ ...plan, note: undefined }))}`, file),
   /// 往已有的表里追加
   importInto: (id: string, file: File) => upload<{ added: number; skippedCells: number; unknownColumns: string[] }>(`/tables/${enc(id)}/import?filename=${enc(file.name)}`, file),
   /// 下载导出的文件（要带登录信息，所以先取回来再存）
-  download: async (id: string, format: "csv" | "xlsx", view?: string, title?: string) => {
-    const path = `/tables/${enc(id)}/export?format=${format}${view ? `&view=${enc(view)}` : ""}`;
-    if (tableHost.save) { tableHost.save(path, `${(title || "table").replace(/[\\/:*?"<>|]/g, "_")}.${format}`); return; }
+  download: async (id: string, format: "csv" | "xlsx" | "table.json", view?: string, title?: string) => {
+    const path = format==="table.json"?`/tables/${enc(id)}/descriptor`:`/tables/${enc(id)}/export?format=${format}${view ? `&view=${enc(view)}` : ""}`;
+    if (tableHost.save) { await tableHost.save(path, `${(title || "table").replace(/[\\/:*?"<>|]/g, "_")}.${format}`); return; }
     const h = new Headers();
     auth.headers(h);
-    const res = await fetch(`/api${path}`, { headers: h });
+    const res = await libraryFetch(`${path}`, { headers: h });
     if (!res.ok) throw new APIError(t("下载失败（{status}）", { status: res.status }), res.status);
     const name = decodeURIComponent(/filename\*=UTF-8''([^;]+)/.exec(res.headers.get("content-disposition") ?? "")?.[1] ?? `table.${format}`);
     const url = URL.createObjectURL(await res.blob());
     const a = document.createElement("a");
     a.href = url;
-    a.download = name;
+    a.download = format==="table.json"?`${(title||"table").replace(/[\\/:*?"<>|]/g,"_")}.table.json`:name;
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 10_000);
   },

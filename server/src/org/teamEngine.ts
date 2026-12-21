@@ -1,3 +1,6 @@
+import {TableReader} from "../tables";
+import {folderRank,grant} from "./documentAccess";
+import {presentation,type Presentation} from "../tables/presentation";
 // A request-local data source. Never let a personal note or a table from another room
 // enter the engine, including during formula resolution, search, export and aggregation.
 import { Engine, normalizeValue, TableError, findColumn } from "../tables/engine";
@@ -10,12 +13,16 @@ export type Config = {
   fields: Field[];
   ownOnly: boolean;
   sharedView: string;
+  presentation?:Presentation;
   remind?: string;
   views?: TableView[];
 };
 type Definition = { id: string; title: string; config: string; generation: number; seq: number; rev: number };
 type Model = Omit<TableMeta, "columns"> & { columns: Field[] };
 type Raw = { id: string; owner: string; data: string; deleted: number };
+// hasMatch 的缓存：每个数据库（组织）最多存这么多字符的显示文字，超出时先丢最久没用的表
+const MATCH_CACHE_CHARS = 8_000_000;
+const matchTexts = new WeakMap<SqlStorage, Map<string, { key: string; texts: string[]; size: number }>>();
 const asList = (v: string) => {
   if (!v) return [];
   if (v.startsWith("[")) {
@@ -91,8 +98,27 @@ export class TeamEngine {
       now: this.today,
     });
   }
+  private folderRole?: number;
+  private denied = new Set<string>();
   private load(id: string): Model | null {
     if (this.models.has(id)) return this.models.get(id)!;
+    if (this.denied.has(id)) return null;
+    if (id !== this.root) {
+      // An editor grant on the root never implies access to its dependencies.
+      // A folder admin must not bypass an explicit restriction on a second table.
+      const room = this.db.exec<{id:string;owner:string;inherit:number}>(
+        `SELECT s.id,s.owner,coalesce(a.inherit,1) AS inherit FROM space_items i
+         JOIN spaces s ON s.id=i.space LEFT JOIN document_access a ON a.item=i.id
+         WHERE i.id=? AND i.space=(SELECT space FROM space_items WHERE id=?)`, id, this.root
+      ).toArray()[0];
+      if (!room) return null;
+      this.folderRole ??= folderRank(this.db,room,this.actor);
+      const inherited = room.inherit || room.owner===this.actor ? this.folderRole : -1;
+      if (inherited < 0 && (this.admin || grant(this.db,id,this.actor)<0)) {
+        this.denied.add(id);
+        return null;
+      }
+    }
     const row = this.db
       .exec<Definition>(
         `SELECT i.id,i.title,i.rev,t.config,t.generation,
@@ -194,7 +220,7 @@ export class TeamEngine {
     const ids = new Set(columns.map((f) => f.id));
     const views = m.views
       .filter((v) => [...v.filters, ...v.sorts].every((f) => ids.has(f.column)))
-      .map((v) => ({ ...v, hidden: v.hidden.filter((k) => ids.has(k)), widths: undefined }));
+      .map((v) => ({ ...v, groupBy:undefined, widths:undefined,...presentation(v,columns),hidden: v.hidden.filter((k) => ids.has(k)) }));
     const result = { ...m, columns, views };
     this.safe.set(id, result);
     return result;
@@ -327,6 +353,43 @@ export class TeamEngine {
     }
     return { ...row, cells, display };
   }
+  // Existence search only. Avoid retaining every row and stop at the first visible match.
+  /// 企业检索对每张表都要问一次「有没有行包含这些词」。大表逐行解析、算显示值要几十毫秒，
+  /// 所以按表格版本缓存每行的显示文字（各列用换行隔开，检索词按空白切开、不含换行，不会跨列命中）。
+  /// 版本：stamp() 覆盖列、关联表、权限、按日期变化的公式和成员目录表；seq 是单元格修改；
+  /// 行数、最大 rowid、活动记录覆盖追加、删除、恢复（「只看自己的行」时行数也覆盖归属转移）。
+  hasMatch(query: string) {
+    const t = this.visible()!;
+    const words = query.trim().toLowerCase().split(/\s+/);
+    const scope = this.scope();
+    // 槽位：表格和这个人能看到的列、行范围；版本：表格内容
+    const slot = JSON.stringify([this.root, this.admin, t.columns.map((c) => c.id), scope.where, scope.args]);
+    const rows = this.db.exec<{ n: number; last: number | null }>(
+      "SELECT count(*) n, max(rowid) last FROM space_rows WHERE " + scope.where + " AND deleted=0", ...scope.args).one();
+    const activity = this.db.exec<{ last: number | null }>("SELECT max(rowid) last FROM space_activity WHERE item=?", this.root).one().last;
+    const key = JSON.stringify([this.stamp(), t.seq, rows.n, rows.last, activity]);
+    let cache = matchTexts.get(this.db);
+    if (!cache) matchTexts.set(this.db, (cache = new Map()));
+    let hit = cache.get(slot);
+    cache.delete(slot);
+    if (hit?.key !== key) {
+      const texts: string[] = [];
+      let size = 0;
+      for (const { data, ...r } of this.db.exec<Raw>(
+        "SELECT id,owner,data,deleted FROM space_rows WHERE " + scope.where + " AND deleted=0", ...scope.args)) {
+        const row = this.typed(this.root, { ...r, ...JSON.parse(data) });
+        const text = t.columns.map((c) => this.engine.display(t, c, this.engine.value(t, row, c)).toLowerCase()).join("\n");
+        texts.push(text);
+        size += text.length;
+      }
+      hit = { key, texts, size };
+      let total = size;
+      for (const v of cache.values()) total += v.size;
+      for (const [id, v] of cache) { if (total <= MATCH_CACHE_CHARS) break; cache.delete(id); total -= v.size; }
+    }
+    cache.set(slot, hit);
+    return hit.texts.some((text) => words.every((w) => text.includes(w)));
+  }
   select(query: string, sort: string, desc: boolean, view: string) {
     const t = this.visible()!;
     const v = t.views.find((x) => x.id === view);
@@ -338,5 +401,22 @@ export class TeamEngine {
     });
     const byId = new Map(this.all().map((r) => [r.id, r]));
     return selected.map((r) => byId.get(r.id)!);
+  }
+}
+
+// The route checks the requested table before this reader is constructed.
+// A name in a block cannot switch the source to another table or library.
+export class AuthorizedTable extends TableReader {
+  constructor(private team:TeamEngine,private lang:string){ super(); }
+  protected language(){return this.lang;}
+  engine(){return this.team.engine;}
+  find(ref:string){
+    const t=this.team.visible();
+    return t && (t.id===ref || t.name.toLowerCase()===ref.toLowerCase()) ? t : null;
+  }
+  need(ref:string){
+    const table=this.find(ref);
+    check(table,"表格不存在",404);
+    return table;
   }
 }

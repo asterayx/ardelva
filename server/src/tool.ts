@@ -1,4 +1,5 @@
-import type { Attachment, Env, OutputFile, UserConfig } from "./types";
+import type { ChatMessage, Attachment, Env, OutputFile, UserConfig } from "./types";
+import type { SandboxHandle } from "./tools/sandbox";
 import type { AttachmentDeps } from "./attach";
 
 /// 工具运行时可用的上下文
@@ -20,6 +21,7 @@ export interface ToolContext {
   attachments(): Attachment[];
   /// 解析文档（PDF 扫描页 OCR）用的沙盒；没有时只取文字层
   docDeps?(): Pick<AttachmentDeps, "sandbox" | "recordSandbox" | "newId">;
+  prepareSandbox?(box:SandboxHandle): Promise<void>;
   online?(deviceId: string): boolean;
   /// 分几次调用写完的长内容（create_file 的 more）：存在这一轮任务里，任务结束就清掉。
   draft?: { get(key: string): string; set(key: string, text: string | null): void };
@@ -28,6 +30,7 @@ export interface ToolContext {
 export interface ToolOutput {
   text: string;
   files?: OutputFile[];
+  createdTable?: ChatMessage["createdTable"];
   isError?: boolean;
 }
 
@@ -53,6 +56,8 @@ export interface AgentToolDef {
   reversible?: boolean;
   /// 结果包含外部不可信内容（网页、搜索结果、MCP 返回），执行后本轮标记为 tainted
   untrusted?: boolean;
+  /// Bind server-selected values to the persisted approval, never to model-supplied identifiers.
+  prepareApproval?(args: Record<string, unknown>): { args: Record<string, unknown>; detail: string };
   needsApproval?(args: Record<string, unknown>): boolean;
   run?(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutput>;
 }
@@ -85,7 +90,9 @@ export const argBool = (a: Record<string, unknown>, k: string): boolean | undefi
   return undefined;
 };
 
-export function truncate(s: string, max = 20000): string {
+export const TOOL_RESULT_CHARS = 20_000;
+
+export function truncate(s: string, max = TOOL_RESULT_CHARS): string {
   if (s.length <= max) return s;
   return s.slice(0, max) + `\n…[内容过长，已截断，原长度 ${s.length} 字符]`;
 }

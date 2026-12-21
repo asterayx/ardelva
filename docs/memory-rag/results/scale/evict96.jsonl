@@ -1,0 +1,6 @@
+{"rooms":0,"reset":false,"ms":36.263552999999774,"found":true,"coldRooms":0,"recoveredRooms":0,"restoreSteps":0,"forbidden":false,"partial":false,"serviceMs":23,"cold":false,"objectMs":25}
+{"rooms":1,"reset":false,"ms":26.408080000000155,"found":true,"coldRooms":1,"recoveredRooms":1,"restoreSteps":2,"forbidden":false,"partial":false,"serviceMs":21,"cold":false,"objectMs":21}
+{"rooms":10,"reset":true,"ms":149.4155009999995,"found":true,"coldRooms":10,"recoveredRooms":10,"restoreSteps":20,"forbidden":false,"partial":false,"serviceMs":141,"cold":true,"objectMs":142}
+{"rooms":0,"reset":false,"ms":15.881664000000455,"found":true,"coldRooms":0,"recoveredRooms":0,"restoreSteps":0,"forbidden":false,"partial":false,"serviceMs":12,"cold":false,"objectMs":12}
+{"probe":{"done":true,"before":true,"denied":true,"restored":true,"forbidden":false}}
+{"cleared":true,"outbound":0}

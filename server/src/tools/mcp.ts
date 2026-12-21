@@ -349,8 +349,8 @@ export const exposesTool = (server: MCPServer, tool: string) => !isDefaultSearch
 /// 读取所有启用的 MCP 服务器的工具（并行，每台有超时）。单个服务器失败不影响其他服务器。
 /// defaultSearchTools：其中来自预置搜索 MCP 的工具数（有时不再提供未配置的 search_web）
 export async function loadMCPTools(servers: MCPServer[], secret: (key: string) => Promise<string>,
-  signal?: AbortSignal, sessions: MCPSessions = new Map()): Promise<{ tools: AgentToolDef[]; errors: string[]; defaultSearchTools: number }> {
-  let defaultSearchTools = 0;
+  signal?: AbortSignal, sessions: MCPSessions = new Map()): Promise<{ tools: AgentToolDef[]; errors: string[]; defaultSearchTools: number; defaults: Set<AgentToolDef> }> {
+  const defaults = new Set<AgentToolDef>();
   const defaultFailed: string[] = [];
   const jobs = servers.map(async (s, i): Promise<[AgentToolDef[], string | undefined]> => {
     if (!s.enabled || !s.url.trim()) return [[], undefined];
@@ -361,7 +361,7 @@ export async function loadMCPTools(servers: MCPServer[], secret: (key: string) =
       const infos = await span(`MCP ${s.name || s.url}`, () => client.listTools(fetchSignal(signal, LIST_TIMEOUT)),
         (t) => `${cached ? "缓存" : "连接"}，${t.length} 个工具`);
       const tools = infos.filter((info) => exposesTool(s, info.name)).map((info) => mcpTool(s, i, info, sessions));
-      if (isDefaultSearchMCP(s)) defaultSearchTools += tools.length;
+      if (isDefaultSearchMCP(s)) tools.forEach((t) => defaults.add(t));
       return [tools, undefined];
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
@@ -381,6 +381,6 @@ export async function loadMCPTools(servers: MCPServer[], secret: (key: string) =
     }
     if (e) errors.push(e);
   }
-  if (defaultSearchTools === 0 && defaultFailed.length) errors.push(`免费搜索暂时连不上（${defaultFailed.join("；")}）。可以在设置里配置搜索服务。`);
-  return { tools, errors, defaultSearchTools };
+  if (!defaults.size && defaultFailed.length) errors.push(`免费搜索暂时连不上（${defaultFailed.join("；")}）。可以在设置里配置搜索服务。`);
+  return { tools, errors, defaultSearchTools: defaults.size, defaults };
 }

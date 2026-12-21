@@ -19,6 +19,9 @@ iOS App、网页版与 Cloudflare Worker 之间的接口。服务端为每个用
 与 iOS 模型相同，区别如下（完整定义见 `src/types.ts`）：
 
 - `ChatMessage`：`createdAt` 为毫秒；`anthropicContent` 为任意 JSON；`attachments` 用下面的云端附件结构；`files` 里的 `OutputFile` 多一个 `remoteKey`。
+  - 笔记的「写到这里」请求成功时，完整的助理回答带 `noteEditFor`，值为对应的用户消息 id。客户端只在原选区仍有效时写回该条回答。
+  - 最新消息是 `isNote: true`、`noteKind: "max_steps"` 且没有运行中的任务时，显示「继续」，点击后在同一对话发送「继续」。
+  - 建表成功的工具消息带 `createdTable: { id, name }`，在折叠的工具详情外显示链接，打开 `/tables/<id>`。
 - `Attachment`（云端）：`{ id, kind: "image"|"pdf"|"text"|"office", filename, mimeType, summary?, fileKey?, textKey?, imageKeys? }`。`*Key` 是 R2 key，由 `POST /api/attachments` 生成（见下面「附件」）。
   - image：`fileKey` = 原图（JPEG/PNG），可选 `textKey` = OCR 文字
   - pdf：`fileKey` = 原 PDF，`textKey` = 文字层 + OCR，`imageKeys` = 扫描页渲染图
@@ -33,7 +36,7 @@ iOS App、网页版与 Cloudflare Worker 之间的接口。服务端为每个用
   ```
 - `PendingCall`（等手机处理的事项）：
   ```json
-  { "callId": "call_x", "name": "calendar_create_event", "arguments": "{...JSON 字符串...}",
+  { "callId": "call_x", "name": "reminders_create", "arguments": "{...JSON 字符串...}",
     "kind": "client_tool" | "approval",
     "confirm": true,          // 仅 client_tool：执行前需要用户确认
     "detail": "给用户看的说明（approval 时是格式化后的参数）" }
@@ -45,7 +48,7 @@ iOS App、网页版与 Cloudflare Worker 之间的接口。服务端为每个用
 
 Worker 是唯一的 OIDC 客户端（Logto「传统网页应用」，client secret 只在服务端），浏览器和 App 不接触 IdP 的令牌。
 
-- `GET /api/preview`（无需鉴权）：网页预览的外壳页。网页把它放进沙箱 iframe，收到 `{type:"ardelva-preview-ready"}` 后 postMessage `{type:"ardelva-preview", html}`，外壳页 document.write 显示（写入前把读不了的 localStorage / sessionStorage 换成内存版本，沙盒里的页面读它们会报错）；消息里带 `snapshot: true` 时外壳页加载 `/vendor/html-to-image.js`，加载后等页面和画布连续两次不再变化（最多约 9 秒，动画、CDN 上的图表库画完）再截图，回 `{type:"ardelva-snapshot", png}`（data URL）或 `{type:"ardelva-snapshot", error}`。响应头 `Content-Security-Policy: sandbox allow-scripts …; default-src * data: blob: 'unsafe-inline' 'unsafe-eval'`：脚本和外部资源能用，但页面是空白来源，读不到本站数据。
+- `GET /api/preview`（无需鉴权）：网页预览的外壳页。网页把它放进沙箱 iframe，收到 `{type:"ardelva-preview-ready"}` 后 postMessage `{type:"ardelva-preview", html}`，外壳页 document.write 显示（写入前把读不了的 localStorage / sessionStorage 换成内存版本，沙盒里的页面读它们会报错）；消息里带 `snapshot: true` 时外壳页加载 `/vendor/html-to-image.js`，加载后等页面和画布连续两次不再变化（最多约 9 秒，动画、CDN 上的图表库画完）再截图，回 `{type:"ardelva-snapshot", png}`（data URL）或 `{type:"ardelva-snapshot", error}`。交互预览首次发送 HTML 时可附带专用 MessagePort，用户点击触发的 PNG 下载经该通道传递 `{blob, filename}`，由宿主页验证 PNG 后保存。截图模式不提供下载通道。响应头 `Content-Security-Policy: sandbox allow-scripts …; default-src * data: blob: 'unsafe-inline' 'unsafe-eval'`：脚本和外部资源能用，但页面是空白来源，读不到本站数据。
 - `GET /api/health`（无需鉴权）→ `{ "ok": true, "login": "oidc" | "token" }`：服务端是否配置了账号登录。
 - `GET /auth/login?return=/路径`：网页登录。跳到 IdP，回到 `/auth/callback` 后设置会话 cookie，再跳回 `return`（只接受本站路径）。可加 `prompt=login` 强制重新输入账号。
 - `GET /auth/login?client=ios|mac|windows|android&challenge=<S256(verifier)，base64url 43 位>&device=<设备名>`：App 登录（iOS、Mac 录音助手、Windows 版、Android 版）。完成后跳到 `ardelva://auth?code=<一次性兑换码>`。
@@ -61,10 +64,10 @@ Windows 版（`Windows/`，Tauri 2）和 Android 版（`Android/`，Capacitor）
 
 - 壳在每个页面加载前注入 `window.ardelvaShell = { platform: "windows" | "android", version }`；网页用 `web/lib/shell.ts` 判断是否在壳里。
 - 只有服务器那个源的页面能调用壳的命令。Windows 用 `window.__TAURI_INTERNALS__.invoke(cmd, args)`；Android 用 `window.Capacitor.Plugins.ArdelvaShell.invoke({ cmd, args })`，结果在返回值的 `value` 里（插件检查 WebView 当前页面的源）。命令只有这三个：
-  - `shell_login({ returnTo })`：网页的「登录 / 注册」在壳里改为调用它，壳用系统浏览器（Android 是 Custom Tab）走上面的 `client=windows|android` 登录，收到 `ardelva://auth` 后兑换设备令牌，写入 `localStorage["ardelva.token"]`（网页用它发 Bearer）并跳到 `returnTo`。
+  - `shell_login({ returnTo })`：网页的「登录 / 注册」在壳里改为调用它，壳用系统浏览器（Android 是 Custom Tab）走上面的 `client=windows|android` 登录，收到 `ardelva://auth` 后兑换设备令牌，核对当前页面与服务器同源后，用 Bearer 和 `x-ardelva-browser: 1` 请求 `GET /api/me`。成功设置 HttpOnly 会话后清除旧令牌并跳到 `returnTo`。
   - `shell_notify({ title, body, path })`：系统通知。网页在窗口不在前台时调用（任务完成、需要确认的 `client_call`）；点通知时壳显示窗口，并在页面上派发 `ardelva-shell-open` 事件（`detail` 是站内路径，如 `/c/<对话 id>`），网页跳过去。
   - `shell_device_tool({ name, arguments })` → 结果文字：执行设备工具。壳里的网页在 `hello` 里上报 `schedule_notification`、`clipboard_read`、`clipboard_write`、`open_url`（按账号的 `disabledBuiltins` 去掉关掉的，配置变了发 `device`）；`client_call` 的 `deviceId` 是自己（`hello_ack.sessionId`）且不需要确认时自动执行并 `POST tool-results`，需要确认的在对话卡片上点「在此设备执行」。
-- 退出登录和浏览器一样调用 `/auth/logout` 并清掉 `ardelva.token`，壳不参与。
+- 退出登录和浏览器一样调用 `POST /auth/logout`，让服务器清除 Cookie 并撤销设备会话。固定令牌换得的加密 Cookie 有效期为 12 小时，每次请求重新核对令牌配置。退出只清除浏览器里的 Cookie，要统一撤销固定凭据需轮换配置。
 
 用户 ID 为 `lt-<IdP 的 sub>`；`USER_ALIASES`（`{"<sub>": "<用户ID>"}`）可以把账号映射到已有的用户 ID。
 
@@ -102,7 +105,7 @@ iOS 的做法：记住上次和服务端一致的配置，本机保存后与之�
 ### 设备工具与时区
 日历、提醒、定位、通知、剪贴板、打开链接这些只能在用户设备上做的事（`clientTools`），以及设备时区，不属于账号配置，由每台设备在 WebSocket `hello` 里上报（见下）。服务端把最近 90 天活跃设备的工具合并后提供给模型，调用时转交给其中**一台**设备执行（见「按设备路由」）。
 ```json
-[{ "name": "calendar_create_event", "description": "...", "schema": { JSON Schema },
+[{ "name": "reminders_create", "description": "...", "schema": { JSON Schema },
    "sideEffect": true, "requiresApproval": false }]
 ```
 
@@ -110,7 +113,7 @@ iOS 的做法：记住上次和服务端一致的配置，本机保存后与之�
 
 | 工具 | 作用 | 副作用 |
 |---|---|---|
-| `calendar_list_events` / `calendar_create_event` | 列出 / 创建日历事件 | 创建有 |
+| `calendar_list_events` | 列出系统日历里的事件（只读；日程建在 Ardelva 日历里，系统日历通过 CalDAV 读到，旧版 App 上报的 `calendar_create_event` 服务器不再使用） | 无 |
 | `reminders_list` / `reminders_create` / `reminders_complete` | 提醒事项（没有系统提醒库的平台不上报） | 后两个有 |
 | `schedule_notification` | 本地通知 | 有 |
 | `clipboard_read` / `clipboard_write` | 剪贴板 | 写有 |
@@ -182,6 +185,19 @@ iOS 的做法：记住上次和服务端一致的配置，本机保存后与之�
 
 `imageKeys` 的图片类型按 key 的扩展名判断（`.png` `.gif` `.webp`，其余是 JPEG）。
 
+### 检索命中后核对原文
+
+个人库自动召回和 `memory_search` 返回索引片段。笔记命中附带 `note_read` 路径，当前对话仍持有的上传附件命中附带 `read_attachment` ID。跨对话的命中不授予原件读取权限。已知文件可直接用 `query` 查完整解析结果，并按位置核对命中片段。搜索原件不增加向量片段和重排候选数。企业库继续按组织授权和版本校验检索，不使用个人附件缓存。
+
+### 在对话里读取上传的附件
+
+普通对话有上传附件时，模型可用 `read_attachment` 读取本次和此前消息中的附件。直接上传无需先存进笔记库。长文档在模型请求中只显示带附件 ID 的预览，单份正文最多 6000 字符，多份按 18000 字符分配。完整读取和关键词搜索使用服务器保存的解析结果或原件。短文档保留原有输入方式。
+
+- 不传参数列出当前对话的上传附件。传 `filename` 或 `attachment_id` 选文件，同名时按 ID 区分。工具不接受存储路径。
+- 用 `query` 在文件或选定范围内搜索。按位置读取原文时去掉 `query`，清除旧的 `offset`。例如 `{"filename":"账单.xlsx","query":"尾款"}`，再用 `{"filename":"账单.xlsx","sheet":"明细","rows":"2300","columns":"B:D"}`。
+- PDF 和 PPTX 用 `pages`，DOCX 用 `section`（标题文字）或 `paragraphs`，XLSX 用 `sheet`、`rows`、`columns`。范围和分段规则与下文 `note_read` 相同。单段最多 18000 字符，沿用相同参数并传入返回的 `offset` 可继续读原文或搜索结果。
+- PDF 与 Office 的完整解析缓存跟随对话附件清理。旧附件有原件时可重新解析，只有预览时会注明可能不完整。普通文本从原件解码。图片仅搜索已有的 OCR 文字，扫描 PDF 可按页补识别，需要沙盒。
+
 ## 翻译、问答、语音
 
 这些单次能力不经过 Agent 循环，也由服务器用**服务器上保存的密钥**调用第三方服务。客户端不需要持有任何 API Key，新设备登录后马上能用；调用也计入「外部 API 调用」统计。
@@ -193,7 +209,7 @@ iOS 的做法：记住上次和服务端一致的配置，本机保存后与之�
 两者都返回 NDJSON 流（`application/x-ndjson`），每行一个事件：`{"delta":"…"}`（文字增量）、`{"progress":[已完成,总数]}`（只有 document），最后一行是 `{"done":true,"text":"完整结果"}` 或 `{"error":"说明"}`。客户端断开连接即取消。
 
 - `POST /api/speech/transcribe?serviceId=<可选>`：请求体是录音（`Content-Type` 如 `audio/m4a`、`audio/webm`，最大 25 MB），返回 `{ "text" }`。用指定的或当前选中的语音识别服务（OpenAI 兼容转写、Deepgram）；热词（自定义热词 + 记忆里的人名地名）由服务器加上，识别结果按确认过的语音识别纠错替换（和会议转写一样）。
-- `GET /api/speech/stream?serviceId=<可选>`（WebSocket，网页听写用）：实时识别。浏览器发二进制帧（16 kHz 单声道 PCM16，小端）、`{"type":"commit"}`（一句说完：浏览器的说话检测判断静音 500 ms，服务器马上让识别服务把这一句识别完，下一句等再有声音时开始，同一个连接）、`{"type":"end"}`（整个说完了），开头可以发 `{"type":"hello","partial":true}`（认 partial：服务器改发 `{"type":"partial","sentence","text"}`，第 `sentence` 句（从 0 数，第 n 句是浏览器第 n 个 commit 之前说的）现在的全文，覆盖显示，前面的字可能被改掉；不发 hello 的旧版照旧收 delta）；服务器回 `{"type":"ready","chunkMs"?,"mode"?}`（`chunkMs` 是请识别服务多少毫秒出一段，`mode` 是识别服务确认的识别模式，例如 `rolling`）、`{"type":"unavailable","reason","disabled"?}`（`disabled`：用户在识别服务里关掉了实时识别）、`{"type":"delta","text"}`（追加的文字，不回改；同样按识别纠错替换）、`{"type":"done","text"}`、`{"type":"error","message"}`，或者 unavailable（这个识别服务没有实时接口，客户端改用上面的整段识别）。服务器把声音转发给 OpenAI 兼容转写服务的 `{Base URL}/realtime`（vLLM 的实时接口，比如 `vllm serve` 部署的 Qwen3-ASR），只认 vLLM 的协议；默认请识别服务用 rolling 模式（`transcription_mode`，`SPEECH_REALTIME_MODE`），它回 `session.updated` 确认才送声音，没确认就重连照旧版来；连不上、协议不对、模型不支持都算 unavailable，记 10 分钟。令牌可以放在查询参数 `token` 里（同 `/api/ws`）。
+- `GET /api/speech/stream?serviceId=<可选>`（WebSocket，Web 与 App 共用）：笔记默认实时预览。聊天默认关闭实时连接和 HTTP 预览，用户可在本机开启。会议字幕有独立开关，默认关闭。服务端返回带有 opus: true 的 ready 且本机支持编码时，客户端先发 {"type":"opus"}，再发送压缩语音。否则发送二进制帧（16 kHz 单声道 PCM16，小端）、`{"type":"commit"}`（一句说完：浏览器的说话检测判断静音 500 ms，服务器马上让识别服务把这一句识别完，下一句等再有声音时开始，同一个连接）、`{"type":"end"}`（整个说完了），开头可以发 `{"type":"hello","partial":true}`（认 partial：服务器改发 `{"type":"partial","sentence","text"}`，第 `sentence` 句（从 0 数，第 n 句是浏览器第 n 个 commit 之前说的）现在的全文，覆盖显示，preview 的 `revision` 在每句内递增，`stable_chars` 是去掉语言标签并纠错后已稳定的前缀长度（Unicode 码点数）。即使文字不变也要更新稳定边界，后续快照可改写或缩短未稳定的尾部。`final: true` 表示上游这一段定稿，以定稿全文为准，硬切分段后同一句还可继续增长。重连后重新计数。兼容旧版，尚无稳定字时附带 `provisional: true`；不发 hello 的旧版照旧收 delta）；服务器回 `{"type":"ready","chunkMs"?,"mode"?}`（`chunkMs` 是上游确认的分段时长（未确认时用请求值），不代表灰字刷新间隔，`mode` 是识别服务确认的识别模式，例如 `preview` 或 `rolling`）、`{"type":"unavailable","reason","disabled"?}`（`disabled`：用户在识别服务里关掉了实时识别）、`{"type":"delta","text"}`（追加的文字，不回改；同样按识别纠错替换）、`{"type":"done","text"}`、`{"type":"error","message"}`，或者 unavailable（这个识别服务没有实时接口，客户端改用上面的整段识别）。服务器把声音转发给 OpenAI 兼容转写服务的 `{Base URL}/realtime`（vLLM 的实时接口，比如 `vllm serve` 部署的 Qwen3-ASR），只认 vLLM 的协议；默认（`SPEECH_REALTIME_MODE=auto`）Qwen3-ASR 使用 `{"type":"session.update","model":"Qwen3-ASR-1.7B","transcription_mode":"preview","input_audio_format":"pcm16"}`，保留配置的模型名、语言和热词，不发送 `chunk_duration_ms`。客户端的 Opus 在转发前解码。其他 vLLM 模型默认用 `rolling`。增强模式收到 `session.updated` 才发送音频，协商失败按 preview → rolling → 旧版依次回退；连不上、协议不对、模型不支持都算 unavailable，记 10 分钟。令牌可以放在查询参数 `token` 里（同 `/api/ws`）。
 - `POST /api/tts`：`{ "text", "serviceId"? }`（最多 4000 字），返回音频（`audio/mpeg`）。用指定的或当前选中的朗读服务（OpenAI 兼容）。
 
 Apple 语音识别、Apple 系统朗读是设备能力，仍在设备上做（服务器返回 409）。语音和朗读服务自己没填 Key 时，借用同一主机上的模型服务商的 Key。没有配置对应服务时返回 409，`{ "error" }` 是给用户看的说明。
@@ -226,8 +242,11 @@ Apple 语音识别、Apple 系统朗读是设备能力，仍在设备上做（�
 | `PUT /api/notes/file` | 保存 Markdown，body 是 `NoteSaveBody`。返回 `NoteSaveResult`，见下 |
 | `DELETE /api/notes/file?id=&baseRev=` | 删除；`baseRev` 和服务器不一致（别处刚改过）返回 409。`?path=<文件夹>` 删除整个文件夹。同步客户端删除已跟踪的目录时传 `id` 和 `emptyOnly=1`，目录非空返回 409 |
 | `PUT /api/notes/blob?path=&id=` | 上传附件，body 是文件内容，`Content-Type` 是文件类型。同路径覆盖 |
-| `GET /api/notes/raw?id=` | 附件原文（图片、PDF 内联显示，带 `download=1` 作为下载；一律 `CSP: sandbox`） |
-| `POST /api/notes/import?name=&folder=` | 导入文档：请求体是文件本身（`.md`、`.docx` 或 `.zip`，最大 50 MB），导入到 `folder`（空是根目录）。返回 `{ notes: [路径], files: [路径], root, skipped: [{ name, reason }] }`；`root` 是导入的那篇笔记或顶层文件夹 |
+| `GET /api/notes/raw?id=` | 附件原文，支持可选 hash 校验和单段 Range（支持 bytes=start-end、bytes=start- 和 bytes=-N，成功 206，不可满足 416，多段回退 200）。原文（图片、PDF 内联显示，带 `download=1` 作为下载；一律 `CSP: sandbox`） |
+| `POST /api/notes/import?name=&folder=` | 请求体是原始文件，单个文件最大 50 MiB，ZIP 最大 100 MiB。返回 `{ notes, files, tables, root, skipped, warnings, report?, document? }`。单独导入 PDF、PPT 或 PPTX 时可带 `direct=1`，成功后返回附件元数据 `document`，省去单独的清单笔记。其余导入保留原清单流程。 |
+| `GET /api/notes/reading?id=&hash=` | 返回 `{page, marks:[{id,page,quote,comment,previous?}]}`，进度按当前内容版本读取，旧批注以 previous 标出原内容 hash，页码从 1 开始。 |
+| `POST /api/notes/reading` | 传入 `{id,hash,change}`，change 为 `{page}`、`{add:{id,page,quote,comment}}` 或 `{remove:批注ID}`。新增使用客户端 UUID 去重，每文件最多 500 条。删除或恢复旧版本批注时在 change 中附 version（原 hash）。返回最新阅读记录。 |
+| `POST /api/notes/brief` | 传入 `{id, hash, lang?, retry?}`，按当前文件内容与语言缓存。返回 `{summary, ai, partial, points:[{page,text}], folder?, automatic?}`，页码从 1 开始。模型不可用时 `ai=false`，仅列出可提取的原文片段。可选 ocr 字段含 pending、recognized 页数。retry 可触发扫描页补识别，每次最多 30 页，同实例同文件重试间隔 10 秒。超过 5 MiB 的旧版 PPT 跳过服务端解析。此接口只建议目录。网页仅为根目录新导入且内容明确匹配的文件自动调用现有 move 接口，带原路径与版本，支持撤销。 |
 | `POST /api/notes/dir` | `{ path }` 新建空文件夹（有内容的文件夹不用建，由文件路径隐含） |
 | `POST /api/notes/folder-icon` | `{ path, icon }` 设置文件夹图标（emoji 或内置图标名，`null` 去掉）→ `{ note }`；由文件路径隐含的文件夹会先建一行。图标随改名、移动跟着走 |
 | `POST /api/notes/move` | `{ id 或 from, to }` 改名 / 移动笔记、附件或文件夹，返回 `{ moved, relinked }`。Markdown 改名后，其他笔记里指向它的 `[[链接]]` 一并改写（`relinked` 是被改写的笔记） |
@@ -287,7 +306,18 @@ Apple 语音识别、Apple 系统朗读是设备能力，仍在设备上做（�
 
 回收站：`DELETE /api/notes/file` 照旧同步成一条删除（客户端看到的是墓碑），但删除前的内容和附件文件留在服务器的回收站（`note_trash` 表），保留天数是设置 `notesTrashDays`（7、30〔默认〕、90，-1 = 一直保留），过期由 alarm 彻底删除。一次删除算一项（删文件夹时连同里面的内容；手机上逐个删掉的文件和随后删掉的文件夹在 2 分钟内也合成一项）。恢复时同一个 id 以新的 rev 复活，各端按普通更新下载；已删除的 id 又被别处写回来时，回收站里那条作废。
 
-附件作为助理输入：`MessageContext.files`（笔记库附件的 id 列表）随侧栏消息发来时，服务器用对话附件的同一套解析（PDF、Office、文本、图片）把它们变成这条消息的附件发给模型；解析结果按附件内容 hash 缓存在 `note_extracts` 表，文件放在 R2 的 `u/<用户>/notes-x/` 下（删除对话时不删）。`note_read` 也能读附件，返回其中的文字；PDF、Office、文本类附件的文字进知识库（最多前 6 万字），图片不进。
+附件作为助理输入：`MessageContext.files`（笔记库附件的 id 列表）随侧栏消息发来时，服务器用对话附件的同一套解析（PDF、Office、文本、图片）把它们变成这条消息的附件发给模型；解析结果按附件内容 hash 缓存在 `note_extracts` 表，文件放在 R2 的 `u/<用户>/notes-x/` 下（删除对话时不删）。`note_read` 也能读附件，返回其中的文字。笔记、章节和附件均可用 `max_chars` 分段读取（默认和上限为 18000 字符），保持 `path` 和查询条件不变并传入上一段末尾的 `offset` 续读，省略时从头开始。笔记和对话上传的 PDF、Office、文本附件按完整可提取正文建关键词索引，纯图片不进。每份文档最多选 60 段生成向量，详见[覆盖范围与预算](../docs/memory-rag/document-read.md)。
+
+笔记库中的 PDF、DOCX、PPTX、XLSX 另存完整解析结果，`note_extracts.att.documentKey` 仅在服务端使用。旧笔记附件在后台重新索引或首次通过工具读取时补建。随消息发送的预览仍限制在 20 万字符内，Excel 预览每张表最多 2000 行。工具读取完整解析结果，不受这两个预览限制。
+
+| `note_read` 可选参数 | 范围与示例 |
+| --- | --- |
+| `query` | 在全文或选定范围内做忽略大小写的字面搜索。每个命中的页、段或单元格返回位置和首个匹配片段。读取原文时去掉 `query`，重置 `offset`。 |
+| `pages` | PDF、PPTX 的页码，如 `"5-10"`。PDF 最初尝试 OCR 前 30 个缺少文字的页面。指定页码时可补识别，一批最多 30 个待识别页，需要启用沙盒。 |
+| `paragraphs` | DOCX 的非空段落，如 `"8-12"`，标题、列表项、整张表各计一段。也可以用 `path="报告.docx#交付"` 选章节。 |
+| `sheet`、`rows`、`columns` | Excel 工作表名、实际行号和列字母，可分别省略。例如 `{"path":"账单.xlsx","sheet":"明细","rows":"2001-2050","columns":"B:AD"}`。 |
+
+页、段、行从 1 开始，范围包含两端。`offset` 从 0 开始，相对当前选择或搜索结果。`fetch_webpage` 同样接受 `query`，网上 PDF 还可使用 `pages`。
 
 今日手帐的随手记和随心聊（`src/notes/journal.ts`）：今天的日记（按日记设置的文件夹和文件名，类型「手帐」）里「## 随手记」（用户自己写的，助理的 note_jot 也记在这里）和「## 随心聊」（首页说的话，`POST /api/notes/journal` 记在这里；没有这一节时加在随手记后面）两节，每条一行 `- HH:MM 内容`（多行的后续行缩进两格）。`POST /api/notes/journal {text}` → `SaveResult`：在这一节末尾加一条（时间按请求设备的时区；今天的日记不存在就按日记模板新建；没有这一节就在「## 明天」前面或文末新建）。助理工具 `note_jot {text}` 记进「随手记」（不需要确认，只在用户明确让它记时用）。网页首页（`/`）是对话式的今日手帐：每条消息先 `POST /api/notes/journal` 记一条（客气话不记），再发给助理，对话的 `subject` 是今天的手帐，消息的 `context` 为 `{ note, output: "answer", source: "home" }`——服务器不附手帐全文，只告诉模型这条已经记进随心聊、不要再 note_jot。对话的 `subject.via` 记下从哪里开始：`home`（首页）或 `note`（笔记的助理面板），首页只接着 `via` 不是 `note` 的对话。网页编辑器在这两节的每条后面（悬停时）显示「转成页面 / 并入… / 写成博客」，点了把对应的话发给这篇旁边的助理侧栏（带上这一条作为选中文字、结果放「写进这篇」）。随心聊的一条先挑素材：`GET /api/notes/journal/chats?id=<手帐 id>` → `{ items: [{ id, convId, title, time, text, links }] }`，这篇手帐「随手记」「随心聊」里对得上最近 90 天首页某句话的条目（`id` 是那条用户消息，`text` 去掉了时间和 `→ [[…]]`，`links` 是条目后面已经加的 `→ [[页面]]`）。客户端默认挑同一次对话的几条，发出时 `context.chats` 是挑中的消息 id：服务器只把这几问连同助理对它们的回答附给模型（按对话分组、按时间排）；`chats` 是空数组时什么都不附。没有 `chats` 时（旧客户端），选中的文字对得上随心聊的一条就附上它所在的整次对话，请模型只用同一个话题的部分。以前放进去的日记模板有「## 随手记」、没有「## 随心聊」（或旧名「## 对话记」）的，在放模板（`POST /api/notes/seed-templates`）或新建今天的手帐时一次性在随手记后面补上「## 随心聊」（`withChatSection`，只做一次，记在 `notes_meta.daily_chat_v1`）。今天的手帐被新建时（`POST /api/notes/today`、`/notes/journal`，或客户端 `PUT /api/notes/file` 新建这个路径，比如删掉后重建），服务器把今天在首页发的用户消息（`context.source = "home"`，客气话除外）按时间补进「随心聊」（同一时间同样的话不重复），客户端新建时把补好的内容放在 `SaveResult.content`（`merged: true`）返回。首页按 `subject.id` 或 `subject.path` 是今天手帐的对话接着聊（手帐删掉重建后 id 变了也认）。过时的默认模板（`OBSOLETE_TEMPLATES`：待办、会议记录、读书笔记、周回顾、文章）在放模板时一次性移进回收站，不再自动升级旧版模板。助理侧栏的消息带上笔记时，服务器把这篇的类型、所属大类的规矩、页面里查询块的结果一起给模型。
 
@@ -339,14 +369,13 @@ Markdown 笔记进知识库（修改后约 30 秒建索引），记忆召回和 
 | `POST /api/tables/:id/formula/suggest` | `{ prompt, column? }`：一句话写公式。`column` 是正在编辑的公式列。→ `{ formula, name, explain, preview: [{ title, value }] }`（`preview` 是用前 5 行试算的结果）。公式先校验（能解析、不循环引用），不合格时把错误告诉模型再试一次，仍不行 422；不会改表 |
 | `POST /api/tables/:id/import?filename=&sheet=` | 往已有的表追加，按列名对应 → `{ added, skippedCells, unknownColumns }` |
 | `GET /api/tables/backlinks?note=` | 关联到这篇笔记的行：`{ links: [{ table, tableName, column, columnName, rows: [{ id, title }] }] }` |
-| `POST /api/tables/embed` | 笔记里的 ```table 块：`{ source }`（块里的文字：第一行表格名，可加 `view:`、`columns:`、`limit:`，写法见 `src/tables/embed.ts`）→ `{ table, view, columns, rows, total, errors, markdown }`。网页和 App 的编辑器都用它 |
-| `POST /api/tables/from-markdown` | 笔记里的 Markdown 表格转成表格（编辑器表格工具条上的「转成表格…」）：`{ name, markdown }` → `TableMeta`。表头是列名，单元格里的行内 Markdown 只留文字（加粗、代码、`[[笔记\|别名]]`、`[文字](地址)` 等），全空的行跳过，列的类型按内容推断（和导入 CSV 一样），重名时加编号。不是 Markdown 表格时 400。网页随后把笔记里的这张表换成 ```table 嵌入（可以撤销）；App 的编辑器（内置网页）同样，请求由 App 转给服务器 |
-| `POST /api/tables/chart` | ```chart 块：`{ source }`（块里的文字：第一行表格名，`type: bar\|line\|share`、`x: 列名`（日期列可加 `:month` 等）、`y: sum(列)`（count、sum、avg、min、max，可以几个）、`series: 列名`、`where: 列 = 值`、`view:`、`title:`、`limit:`，写法见 `src/tables/chart.ts`）→ `ChartResult`：`{ table, view, type, stacked, title, x, xKind: date\|number\|category, labels, series: [{ name, values }], format, rows, more, errors, markdown }`。数字用和 `table_query` 分组汇总同一套计算；按月、季度、年时补上没有数据的月份；类别按数值从大到小取前 `limit` 组，日期取最近的；拆分最多 6 组，其余并成「其他」。`markdown` 是文字版（标题和数据表）。笔记、网页对话、表格页的「图表」都用它画；助理用 `table_chart` 工具生成这个块放进回答 |
+| `POST /api/tables/view` | `{ spec: ViewSpecV1, page?: { offset } }` → `ViewResultV1`。唯一的动态视图接口；协议见 `src/views/protocol.ts` 和 `docs/architecture/views.md`。严格稳定 ID、字段裁剪、分组筛选；只读、同用户鉴权。 |
+| `POST /api/tables/from-markdown` | 笔记里的 Markdown 表格转成表格（编辑器表格工具条上的「转成表格…」）：`{ name, markdown }` → `TableMeta`。表头是列名，单元格里的行内 Markdown 只留文字（加粗、代码、`[[笔记\|别名]]`、`[文字](地址)` 等），全空的行跳过，列的类型按内容推断（和导入 CSV 一样），重名时加编号。不是 Markdown 表格时 400。网页随后把笔记里的这张表换成 ```view 嵌入（可以撤销）；App 的编辑器（内置网页）同样，请求由 App 转给服务器 |
 | `GET /api/tables/changes?since=` | 增量同步：`{ seq, tables（含 deleted）, rows（每行带 tableId、deleted，最多 2000 条）, more }`。`more` 为 true 时用返回的 `seq` 接着拉 |
 
 表格页的助理侧栏：消息带 `context.table: { id, name, view?, rows? }`（`rows` 是勾选的行 id，最多 200 个）。服务器在这一轮的上下文里附上表结构、当前视图的筛选和排序，以及勾选的行（最多 50 行），没勾选时当前视图不超过 30 行就全部附上，否则只说行数、让模型用 `table_query` 查。新建的对话 `subject: { kind: "table", id, path: 表名 }`。「让助理添加行」和笔记助理面板的「加进表格…」都是发给助理的一条普通消息（把文字或附件按表的列整理成行，用 `table_insert` 加进去）。
 
-App 里对话回复中的 ```chart 块也用网页的图表组件画（内置网页 `reader.html`），取数的 `POST /api/tables/chart` 由 App 转给服务器，「打开表格」打开 App 的表格页。
+App 里对话回复中的 ```view 块也用网页的图表组件画（内置网页 `reader.html`），取数的 `POST /api/tables/view` 由 App 转给服务器，「打开表格」打开 App 的表格页。
 
 iPhone / iPad / Mac App 里的表格页和笔记里嵌入的表格，是网页端同一套代码（内置网页 `tables.html`、`editor.html`）：网页发出的 `/api/tables/…` 请求由 App 带上登录信息转给服务器，表格只在服务器上，本机模式下不能用。App 的表格页没有网页那样的助理侧栏：点 ✨ 时内置网页发 `agent` 消息（`{ id, name, view, viewName, rows }`），App 用自己的对话界面打开表格助理，消息带 `context.table`，和网页的侧栏一样。
 
@@ -405,9 +434,9 @@ iPhone / iPad / Mac App 里的表格页和笔记里嵌入的表格，是网页�
 | `POST /api/meetings/:id/audio?name=` | 导入音频：请求体是音频文件本身（默认最大 100 MB，`MAX_AUDIO_IMPORT_MB`），返回 `{ id, status: "pending" }`。服务器在沙盒里切成 30 秒一段后按录音的流程转写；进度看会议的 `imports: { pending, failed: [{ name, error }] }` 和 `chunks` |
 | `DELETE /api/meetings/:id/audio` | 清掉切分失败的记录 |
 | `POST /api/meetings/:id/import` | 导入转写：JSON `{ text }`，或文件本体（`?name=xx.txt\|.vtt\|.srt\|.docx`）。认识 WebVTT（`<v 说话人>`）、SRT，以及「张三 00:00:05」下一行是内容、「[00:01:23] 张三：内容」「张三：内容」等写法，插进转写稿 |
-| `POST /api/meetings/:id/enhance` | 整理笔记（NDJSON 流，见「翻译、问答、语音」）：`{ content? }`（客户端编辑器里的当前内容，不给用服务器上的）。最后一行的 `text` 是 JSON `{ content, noteId, path, baseRev }`：整理后的会议笔记全文，**不保存**，客户端预览差异后自己保存。用户写的每一条都保留，围绕它补充转写稿里的细节，也补上漏记的决定、数字、分工；不编造，听不清的写「（录音里没听清）」；待办写成 `- [ ] 张三：事情 📅 2026-12-09`（会上说了日期才加）；`[03:12]` 换成 `[[转写稿#^t000312\|03:12]]`；第一次整理时把原来的笔记放进末尾折叠的 `> [!note]- 我的原始记录`，再整理时原样保留它、只重写上面的部分 |
-| `GET /api/meetings/:id/enhance` | 最近一次整理的状态：`{ status: "none" }`、`{ status: "running", started }`、`{ status: "done", result: { content, noteId, path, baseRev }, finished }` 或 `{ status: "failed", error, finished }`。整理是服务器后台任务：客户端断开（手机锁屏、切到别的 App）也会做完并存下结果，没有客户端在等时推送「会议笔记整理好了」；正在整理时再 `POST` 会接上那一次。客户端断线后用这个接口等结果 |
-| `DELETE /api/meetings/:id/enhance` | 接受、放弃或取消后清掉结果；正在整理的做完后直接丢掉，不推送 |
+| `POST /api/meetings/:id/enhance` | 整理笔记（NDJSON 流，见「翻译、问答、语音」）：`{ content? }`（客户端编辑器里的当前内容，不给用服务器上的）。最后一行的 `text` 是 JSON `{ content, noteId, path, baseRev, sourceHash }`：服务器返回整理后的会议笔记全文。客户端核对笔记 ID、整理时使用的原文指纹（UTF-8 的 SHA-256 十六进制）和编辑器当前内容，三者匹配后自动写入并通过笔记编辑器保存，可撤销。断线恢复同样校验，原文改过或结果缺少指纹时保留当前笔记。用户写的每一条都保留，围绕它补充转写稿里的细节，也补上漏记的决定、数字、分工；不编造，听不清的写「（录音里没听清）」；待办写成 `- [ ] 张三：事情 📅 2026-12-09`（会上说了日期才加）；`[03:12]` 换成 `[[转写稿#^t000312\|03:12]]`；第一次整理时把原来的笔记放进末尾折叠的 `> [!note]- 我的原始记录`，再整理时原样保留它、只重写上面的部分 |
+| `GET /api/meetings/:id/enhance` | 最近一次整理的状态：`{ status: "none" }`、`{ status: "running", started }`、`{ status: "done", result: { content, noteId, path, baseRev, sourceHash }, finished }` 或 `{ status: "failed", error, finished }`。整理是服务器后台任务：客户端断开（手机锁屏、切到别的 App）也会做完并存下结果，没有客户端在等时推送「会议笔记整理好了」；正在整理时再 `POST` 会接上那一次。客户端断线后用这个接口等结果 |
+| `DELETE /api/meetings/:id/enhance` | 写入或取消后清掉结果；正在整理的做完后直接丢掉，不推送 |
 
 录音保留（设置 `meetingAudioRetention`）：`0` 转写完就删（默认），`7` / `30` 天，`-1` 永久；过期的由 alarm 按最早过期的时间清理（清理失败一小时后再试）。转写进度变化时发 `meeting_changed` 事件。
 
@@ -649,3 +678,9 @@ RunLog {
 
 - 一轮里读过外部内容后，`fetch_webpage` 访问的网址如果带有长参数 / 长编码串，或者是对话里（用户消息、搜索结果）没出现过的网站并且带参数，需要用户确认（`client_call` 的 `kind: "approval"`，`detail` 里说明原因）。这是为了防止网页里的指令让模型把对话内容拼进网址发出去。
 - 读过外部内容的一轮，自动提取的记忆一律进入待确认列表（`GET /api/memory` 的 `pending`），并在对话里加一条提示。
+
+## 表格链接分享
+
+与笔记共用 `POST /api/links/preview` 和 `POST /api/links`。表格传 `kind: "table"`，`source` 为 `表格ID:已保存视图ID`，创建和重新发布时需要预览返回的 `revision`。支持实时只读、固定快照和可更新快照。删除表格或该视图会撤销实时链接，快照需单独撤销。
+
+公开内容的 `author` 为分享账号的显示名，无可公开名称时为 `null`。表格的 `blocks` 为空，`table` 包含视图名 `view`、可见列名 `columns` 和按视图筛选排序后的显示文字 `rows`。临时搜索与勾选不限制分享范围。仅存于设备的个人库不提供公开分享。

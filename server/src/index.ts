@@ -1,14 +1,24 @@
+import { forwardOutbound } from "./mail/outbound";
+import { limitedBody } from "./requestLimit";
+import { limitPublic, tooLarge } from "./limits";
 import type { Proof } from "./linkAccess";
 import { openShare } from "./shares";
+import { SecretBox } from "./secure";
 import { LegacyTokens } from "./legacyTokens";
+import { isDemoVisitor } from "./org/demoRead";
+import { DEMO_ORG_ID } from "./org/demoRoster";
+import { call, orgStub } from "./org/stubs";
+import { demoProbe } from "./demoProbe";
 import type { Env } from "./types";
 import { configureNetGuard } from "./netguard";
 import { PREVIEW_SHELL } from "./previewShell";
+import { checkOrigin, probeProof } from "./originCheck";
 import { discover, exchangeCode, oidcEnabled, openState, randomToken, sealState, sha256, b64url, userIdFor } from "./oidc";
 export { UserAgent } from "./agent";
 export { Sandbox } from "./tools/sandbox-do";
 export { Directory } from "./org/directory";
 export { Org } from "./org/org";
+export { RetrievalShard } from "./rag/retrievalShard";
 
 /// 入口：
 /// - /auth/*：登录（OIDC）、iOS 兑换会话、退出
@@ -18,12 +28,46 @@ export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     configureNetGuard(env);
     const url = publicURL(req, env);
-    if (url.pathname === "/api/health") return Response.json({ ok: true, service: "ardelva-agent", login: oidcEnabled(env) ? "oidc" : "token" });
+    // Anonymous calendar and share reads are authorized by the owner's UserAgent.
+    if (env.DEMO_SSO==="on" && (url.pathname==="/api/demo" || (url.pathname.startsWith("/auth/") &&
+      !["/auth/login","/auth/callback","/auth/logout","/auth/google/callback","/auth/redeem","/auth/handoff"].includes(url.pathname)))) return new Response(null,{status:404});
+    const outbound = /^\/api\/outbound\/([a-f0-9]{64})\/(open|unsubscribe|events)\/([a-f0-9-]{36}|ses|smartlead)$/.exec(url.pathname);
+    if (outbound) return forwardOutbound(req, env, outbound[1], outbound[2], outbound[3]);
+    if (url.pathname === "/api/health") {
+      const demo = env.DEMO_SSO === "on";
+      // Only the release check reads the fixed Demo organization's readiness bit.
+      const check = demo && env.ORG_SINGLE === "on" && env.ORG && env.DEMO_REVISION
+        && req.method === "GET" && url.searchParams.get("release") === env.DEMO_REVISION;
+      const status = check ? await call<{ready:boolean}>(orgStub(env, DEMO_ORG_ID), "/internal/demo-search-status", {}) : null;
+      // origin：服务器认的对外地址（PUBLIC_URL）。网页拿它和地址栏比，对不上时提示改地址或改配置
+      // proof：对外地址验证用（originCheck.ts），带 ?probe=<随机数> 时才有
+      const proof = await probeProof(env, url.searchParams.get("probe"));
+      return Response.json({ ok: true, service: "ardelva-agent", login: oidcEnabled(env) ? "oidc" : "token", origin: url.origin, ...(proof ? { proof } : {}),
+        ...(demo ? {demoSSO:true,revision:env.DEMO_REVISION} : {}), ...(status ? {parallelSearch:status.ready} : {}) });
+    }
+    // 请求头声明的大小超限：读进内存之前就拒绝
+    const big = tooLarge(req, env);
+    if (big) return big;
     if (url.pathname === "/auth/google/callback") return googleCallback(env, url);
+    // 不用登录就能调、又值得猜的接口（兑换码、跳转码、分享链接）：按来源限速
+    if (req.method === "POST" && (url.pathname.startsWith("/auth/") || url.pathname === "/api/link/read")) {
+      const limited = limitPublic(req, env, url.pathname);
+      if (limited) return limited;
+    }
     if (url.pathname.startsWith("/auth/")) return handleAuth(req, env, url).catch((e) => authError((e as Error).message));
+    // 手动添加 CalDAV 账户时日历 App 只知道服务器地址：用户名填设置里显示的账户 ID，转到这个用户的日历
+    if (url.pathname === "/.well-known/caldav") {
+      let user = "";
+      try { user = atob((req.headers.get("authorization") ?? "").replace(/^Basic\s+/i, "")).split(":")[0]; } catch {}
+      if (!/^[0-9a-f]{64}$/.test(user))
+        return new Response("Unauthorized", { status: 401, headers: { "WWW-Authenticate": 'Basic realm="Ardelva", charset="UTF-8"' } });
+      return new Response(null, { status: 301, headers: { Location: "/api/dav/" + user + "/" } });
+    }
     if (!url.pathname.startsWith("/api/")) return new Response("Ardelva agent", { status: 404 });
     if (url.pathname === "/api/link/read" && req.method === "POST") {
-      const body = await req.json<Proof & { key?: string }>().catch(() => null);
+      const bytes = await limitedBody(req, 64 * 1024);
+      if (!bytes) return new Response(null, { status: 413 });
+      const body = await new Response(bytes).json<Proof & { key?: string }>().catch(() => null);
       return openShare(env, body?.key, undefined, body ?? {});
     }
     if (url.pathname === "/api/preview" && req.method === "GET") return previewShell();
@@ -36,6 +80,27 @@ export default {
       return stub.fetch("https://do/internal/tasks-feed", { method: "POST", body: JSON.stringify({ token: cal[2] }) });
     }
 
+    // 系统日历（CalDAV）：/api/dav/<用户的 Durable Object ID>/…（日历 App 用设备密码认证，由用户的 Durable Object 校验）
+    const dav = /^\/api\/dav\/([0-9a-f]{64})\/(.*)$/.exec(url.pathname);
+    if (dav) {
+      let stub: DurableObjectStub;
+      try { stub = env.USER.get(env.USER.idFromString(dav[1])); } catch { return new Response("Not found", { status: 404 }); }
+      const headers = new Headers();
+      for (const k of ["authorization", "depth", "if-match", "if-none-match", "content-type"]) {
+        const v = req.headers.get(k);
+        if (v) headers.set(k, v);
+      }
+      headers.set("x-dav-base", "/api/dav/" + dav[1] + "/");
+      const body = ["GET", "HEAD", "OPTIONS", "DELETE"].includes(req.method) ? null : await limitedBody(req, 1024 * 1024);
+      if (body === null && !["GET", "HEAD", "OPTIONS", "DELETE"].includes(req.method)) return new Response(null, { status: 413 });
+      return stub.fetch("https://do/internal/dav/" + dav[2], { method: req.method, headers, body });
+    }
+
+    const exchange = url.pathname === "/api/me" && req.method === "GET" && req.headers.get("x-ardelva-browser") === "1";
+    if (exchange && (!req.headers.get("authorization")?.startsWith("Bearer ") ||
+        (req.headers.has("origin") && req.headers.get("origin") !== url.origin) ||
+        (req.headers.has("sec-fetch-site") && req.headers.get("sec-fetch-site") !== "same-origin")))
+      return Response.json({error:"登录请求无效"},{status:403});
     const auth = await authenticate(req, env, url);
     if ("error" in auth) return Response.json({ error: auth.error }, { status: auth.status });
 
@@ -45,14 +110,41 @@ export default {
     if ((expected !== null && expected !== encodeURIComponent(auth.userId)) || (socketOwner !== null && socketOwner !== auth.userId)) {
       return Response.json({ error: "登录账号已切换" }, { status: 401 });
     }
+    // 对外地址验证（管理中心、设置里的「对外地址」）：服务器去 PUBLIC_URL 要一次 proof。只访问固定的 PUBLIC_URL，结果缓存一分钟
+    if (url.pathname === "/api/origin-check" && (req.method === "GET" || req.method === "POST"))
+      return Response.json(await checkOrigin(env, { force: req.method === "POST" }), { headers: { "cache-control": "private, no-store" } });
     const headers = new Headers(req.headers);
+    headers.delete("x-demo-read");
     headers.delete("authorization");
     headers.delete("cookie");
     headers.set("x-user-id", auth.userId);
     headers.set("x-session-id", auth.sessionId);
     headers.set("x-session-secret", auth.secret);
     url.searchParams.delete("token");
-    return userStub(env, auth.userId).fetch(new Request(url.toString(), { method: req.method, headers, body: req.body, redirect: "manual" }));
+    // During a rolling deployment an active user object can still serve the old
+    // build. Enforce the storage boundary before forwarding any private body.
+    const local = env.PERSONAL_STORAGE === "local";
+    if (local && /^\/api\/(notes|tables)(?:\/|$)/.test(url.pathname)) {
+      return Response.json({error:"请使用本机个人知识库"}, {
+        status:403, headers:{"cache-control":"private, no-store"},
+      });
+    }
+    const response = await userStub(env, auth.userId).fetch(new Request(url.toString(), { method: req.method, headers, body: req.body, redirect: "manual" }));
+    if ((exchange || local || env.PERSONAL_STORAGE === "sync") && url.pathname === "/api/me" && req.method === "GET" && response.ok) {
+      const me = await response.json<Record<string,unknown>>();
+      const out = new Headers({"cache-control":"private, no-store"});
+      if (exchange) {
+        const token = req.headers.get("authorization")!.slice(7).trim();
+        // Only after /me has validated the credential. A fixed key stays
+        // revocable by config rotation and is never a plaintext browser cookie.
+        const legacy = auth.sessionId === LEGACY_SESSION;
+        const value = legacy ? await fixedSession(env, token) : token;
+        if (encodeURIComponent(value).length > 3800) return Response.json({error:"令牌过长"},{status:400});
+        out.set("set-cookie", setCookie(url, COOKIE, value, legacy ? 43200 : 180 * 86400));
+      }
+      return Response.json({...me,...(local ? {personalStorage:"local"} : {})}, {headers:out});
+    }
+    return response;
   },
 } satisfies ExportedHandler<Env>;
 
@@ -99,6 +191,16 @@ function publicURL(req: Request, env: Env): URL {
   return url;
 }
 
+/// 浏览器会话的来源和对外地址对不上：多半是 PUBLIC_URL 配错（端口、http/https、用了局域网地址），
+/// 在日志里写清两个地址。每个来源只写一次，最多记 20 个，跨站探测刷不满日志。
+const warnedOrigins = new Set<string>();
+function warnOrigin(origin: string, expected: string) {
+  if (warnedOrigins.has(origin) || warnedOrigins.size >= 20) return;
+  warnedOrigins.add(origin);
+  console.warn(`[ardelva] 拒绝来自 ${origin.slice(0, 200)} 的浏览器写操作或实时连接：服务器的对外地址是 ${expected}。` +
+    `如果这是你们自己的访问地址，把 PUBLIC_URL 改成浏览器地址栏里的地址（协议、主机名、端口都要一致）。`);
+}
+
 const userStub = (env: Env, userId: string) => env.USER.get(env.USER.idFromName(userId));
 
 // MARK: 会话
@@ -132,6 +234,28 @@ const setCookie = (url: URL, name: string, value: string, maxAge: number, sameSi
 
 type Auth = { userId: string; sessionId: string; secret: string } | { error: string; status: number };
 
+function sessionBox(env: Env) {
+  const key = env.MASTER_KEY || env.AUTH_TOKENS || env.AUTH_TOKEN_DIGESTS;
+  return key ? new SecretBox("ardelva-browser-v1:" + key) : null;
+}
+
+async function fixedSession(env: Env, token: string) {
+  const box = sessionBox(env);
+  if (!box) throw Error("登录配置不可用");
+  return box.seal(JSON.stringify({token, expires: Date.now() + 43200_000}));
+}
+
+async function browserSession(env: Env, raw: string) {
+  if (!raw.startsWith("g:")) return parseToken(raw);
+  try {
+    const data = JSON.parse(await sessionBox(env)?.open(raw) || "null");
+    if (!data || !(data.expires > Date.now()) || typeof data.token !== "string") return null;
+    const userId = await legacyTokens.resolve(env.AUTH_TOKENS, data.token)
+      ?? await LegacyTokens.verified(env.AUTH_TOKEN_DIGESTS, data.token);
+    return userId ? {userId, sessionId: LEGACY_SESSION, secret:""} : null;
+  } catch { return null; }
+}
+
 async function authenticate(req: Request, env: Env, url: URL): Promise<Auth> {
   const header = req.headers.get("authorization") ?? "";
   // 查询参数里的令牌只用于 WebSocket（浏览器建 WebSocket 时加不了请求头）；其他接口放在地址里容易进日志、历史记录
@@ -143,16 +267,17 @@ async function authenticate(req: Request, env: Env, url: URL): Promise<Auth> {
     const t = parseToken(bearer);
     if (t) return t;
     // 旧版：AUTH_TOKENS 里配置的固定令牌
-    const legacy = await legacyTokens.resolve(env.AUTH_TOKENS, bearer);
+    const legacy = await legacyTokens.resolve(env.AUTH_TOKENS, bearer) ?? await LegacyTokens.verified(env.AUTH_TOKEN_DIGESTS, bearer)
+      ?? await demoProbe(req, env, bearer);
     if (legacy) return { userId: legacy, sessionId: LEGACY_SESSION, secret: "" };
     return { error: "未授权：令牌无效", status: 401 };
   }
   if (cookie) {
-    const t = parseToken(cookie);
+    const t = await browserSession(env, cookie);
     if (!t) return { error: "未登录", status: 401 };
     // 浏览器会话：防跨站请求。写操作必须带自定义头（跨站页面不经预检带不了），WebSocket 必须同源
     const origin = req.headers.get("origin");
-    if (origin && origin !== url.origin) return { error: "跨站请求被拒绝", status: 403 };
+    if (origin && origin !== url.origin) { warnOrigin(origin, url.origin); return { error: "跨站请求被拒绝", status: 403 }; }
     const upgrade = req.headers.get("upgrade")?.toLowerCase() === "websocket";
     if (upgrade && !origin) return { error: "跨站请求被拒绝", status: 403 };
     if (!upgrade && !["GET", "HEAD"].includes(req.method) && req.headers.get("x-ardelva") !== "1") {
@@ -194,6 +319,14 @@ type AppClient = typeof APP_CLIENTS[number];
 const isAppClient = (c: unknown): c is AppClient => (APP_CLIENTS as readonly unknown[]).includes(c);
 const DEFAULT_DEVICE_NAME: Record<AppClient, string> = { ios: "iPhone", mac: "Mac", windows: "Windows", android: "Android" };
 
+function returnPath(origin: string, value: string): string {
+  if (!value.startsWith("/") || /[\\\x00-\x1f\x7f]/.test(value)) return "/";
+  try {
+    const url = new URL(value, origin);
+    return url.origin === origin && !url.pathname.startsWith("//") ? url.pathname + url.search + url.hash : "/";
+  } catch { return "/"; }
+}
+
 interface LoginState { state: string; verifier: string; nonce: string; client: "web" | AppClient; returnTo: string; challenge?: string; name?: string }
 
 async function handleAuth(req: Request, env: Env, url: URL): Promise<Response> {
@@ -209,7 +342,7 @@ async function handleAuth(req: Request, env: Env, url: URL): Promise<Response> {
     const st: LoginState = {
       state: randomToken(16), verifier: randomToken(32), nonce: randomToken(16), client,
       // 只允许站内路径，防止开放重定向
-      returnTo: /^\/(?!\/)/.test(ret) ? ret : "/",
+      returnTo: returnPath(url.origin, ret),
     };
     if (client !== "web") {
       const challenge = url.searchParams.get("challenge") ?? "";
@@ -240,7 +373,7 @@ async function handleAuth(req: Request, env: Env, url: URL): Promise<Response> {
     if (!st || st.state !== url.searchParams.get("state")) return authError("登录状态已失效，请重新登录。");
     const claims = await exchangeCode(env, url.searchParams.get("code") ?? "", st.verifier, `${url.origin}/auth/callback`);
     if (claims.nonce !== st.nonce) return authError("登录校验失败（nonce）。");
-    const userId = userIdFor(env, claims.sub);
+    const userId = env.DEMO_SSO==="on" ? "visit-"+await sha256(claims.sub) : userIdFor(env, claims.sub);
     const stub = userStub(env, userId);
     // 邮箱是否可信：IdP 确认过（email_verified），或者部署声明信任 IdP 给的邮箱（OIDC_TRUST_EMAIL=1，Azure AD 等不给这个字段）
     const email = typeof claims.email === "string" ? claims.email.trim() : "";
@@ -271,7 +404,7 @@ async function handleAuth(req: Request, env: Env, url: URL): Promise<Response> {
     });
     if (!r.ok) return authError("无法确认登录身份，请联系管理员。");
     const { token } = await r.json<{ token: string }>();
-    const headers = new Headers({ location: st.returnTo });
+    const headers = new Headers({ location: returnPath(url.origin, st.returnTo) });
     headers.append("set-cookie", clear);
     headers.append("set-cookie", setCookie(url, COOKIE, token, 180 * 86400));
     return new Response(null, { status: 302, headers });
@@ -298,7 +431,7 @@ async function handleAuth(req: Request, env: Env, url: URL): Promise<Response> {
     const form = req.method === "POST" ? await req.formData().catch(() => null) : null;
     const code = req.method === "POST" ? String(form?.get("code") ?? "") : url.searchParams.get("code") ?? "";
     const t = parseToken(code);
-    if (!t) return authError("链接无效");
+    if (!t || (env.DEMO_SSO === "on" && !isDemoVisitor(env, t.userId))) return authError("链接无效");
     const cur = parseToken(cookies(req)[COOKIE] ?? "");
     const same = !!cur && cur.userId === t.userId;
     const en = /^en\b/i.test(req.headers.get("accept-language") ?? "");
@@ -342,12 +475,12 @@ async function handleAuth(req: Request, env: Env, url: URL): Promise<Response> {
   // 退出：吊销当前会话
   if (path === "/auth/logout" && req.method === "POST") {
     const raw = cookies(req)[COOKIE] ?? (req.headers.get("authorization") ?? "").replace(/^Bearer /, "");
-    const t = parseToken(raw);
+    const t = await browserSession(env, raw);
     if (cookies(req)[COOKIE] && req.headers.get("x-ardelva") !== "1") return Response.json({ error: "缺少请求头 x-ardelva" }, { status: 403 });
     if (t) {
       const expected = req.headers.get("x-ardelva-user");
       if (expected !== null && expected !== encodeURIComponent(t.userId)) return new Response(null, { status: 401 });
-      await userStub(env, t.userId).fetch("https://do/internal/logout", {
+      if (t.sessionId !== LEGACY_SESSION) await userStub(env, t.userId).fetch("https://do/internal/logout", {
         method: "POST", headers: { "x-user-id": t.userId }, body: JSON.stringify(t),
       });
     }

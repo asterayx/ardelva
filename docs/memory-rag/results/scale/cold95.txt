@@ -1,0 +1,29 @@
+✔ full matrix, 50 different users per batch, one organization, inventory and warmup separate (254.729832ms)
+✔ stage preparation stops on first partial; higher tiers never provisioned (3.398175ms)
+✔ rejects inventory drift and incomplete proof of deletion/revocation per domain (1.543089ms)
+✔ does not omit partial, denied, malformed, failed, leaked, missed or over-limit replies (4.737884ms)
+✔ deadline aborts hung calls and includes synchronous queue stalls (43.325336ms)
+✔ client latency includes queueing and supersedes a fast server-reported time (167.230202ms)
+✔ fixed schedule, both write and rebuild, durable progress, short rehearsal cannot pass 24h (1006.002072ms)
+✔ aborted, failed or stalled soak never reports a complete 24h run (258.786979ms)
+✔ independent replay rejects a truncated log, omitted probe or altered percentile (2.610968ms)
+✔ delayed revocation remains mandatory after a healthy hot matrix (1.834972ms)
+✔ missing confidentiality result fails even with a correct target (0.353822ms)
+✔ Generation follows ACL, revision, archive, vector and rollback, including changes in one millisecond (8.263938ms)
+✔ Generation expires on both SQL clock boundaries even without a write (821.384916ms)
+✔ Shard traversal uses room, watermark, eligibility, sealing and signature at read time (14.978625ms)
+✔ Semantic references require current room, signature, ACL and generation before hydration (32.273798ms)
+✔ Typical Chinese tokens and rare terms keep authorized hits across a sparse tail (111.429619ms)
+✔ Four-column workers can downgrade, invalidate metadata and return without reusing rolled-back stamps (5.747884ms)
+✔ Recent posting metadata is keyed by store and exact scope, rechecked on mutations, with no read writes (104.811ms)
+✔ Availability metadata never authorizes a query after a signature change or vector removal (11.434611ms)
+✔ Pre-release inline nonces are moved off the generation row on upgrade (6.944732ms)
+✔ Only a bound cold indication permits one search with the original ticket (31.147921ms)
+ℹ tests 21
+ℹ suites 0
+ℹ pass 21
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 3233.126486

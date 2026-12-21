@@ -1,0 +1,24 @@
+✔ authorized before cutoff, stable ties, positive safe rowids (23.328647ms)
+✔ sparse scores agree with an independent cosine oracle after deletion and updates (77.452828ms)
+✔ odd dense dimensions, mixed modes, replacement, mutation and slot reuse (5.717484ms)
+✔ bad vectors never replace the previous indexed row (0.771108ms)
+✔ Float32 refinement recovers a close match from coarse ties (7.938386ms)
+ℹ tests 5
+ℹ suites 0
+ℹ pass 5
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 151.004387
+✔ Wasm SIMD is opt-in, independently bound, dense only and dimension specific (10.741939ms)
+✔ SIMD matches scalar integer reference across page growth, signs and ties (554.364254ms)
+✔ authorization precedes dense scoring, mixed slot reuse and failures clear scratch (46.129542ms)
+ℹ tests 3
+ℹ suites 0
+ℹ pass 3
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 657.071047

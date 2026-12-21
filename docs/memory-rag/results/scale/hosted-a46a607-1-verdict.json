@@ -1,0 +1,31 @@
+{
+  "stages": [
+    {
+      "stage": "smoke",
+      "ok": false,
+      "prepMs": 5458,
+      "bytes": 66928640,
+      "hot": [
+        {
+          "domain": "personal",
+          "cycle": 1,
+          "level": 1,
+          "n": 10,
+          "p95": 168.638,
+          "failed": 0,
+          "counts": {
+            "p95": 1
+          }
+        }
+      ],
+      "cleaned": 2,
+      "violations": [
+        "p95"
+      ]
+    }
+  ],
+  "through": "pilot",
+  "ok": false,
+  "fullMatrix": false,
+  "complete24h": false
+}

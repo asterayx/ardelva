@@ -24,8 +24,9 @@ function fakeBucket() {
 function setup(fetchImpl?: typeof fetch, language?: "en", extra?: Partial<ConstructorParameters<typeof SkillsService>[0]>) {
   const sql = fakeSql();
   const b = fakeBucket();
+  const notifications: number[] = [];
   const notes = new NotesService({
-    sql, bucket: b.bucket, blobPrefix: () => "u/U/notes/", changed: () => undefined, index: async () => undefined, unindex: () => undefined,
+    sql, bucket: b.bucket, blobPrefix: () => "u/U/notes/", changed: seq => notifications.push(seq), index: async () => undefined, unindex: () => undefined,
     timeZone: () => "Asia/Shanghai", conversation: () => null, settings: language ? () => noteSettings({ language }) : undefined,
   });
   notes.init();
@@ -40,7 +41,7 @@ function setup(fetchImpl?: typeof fetch, language?: "en", extra?: Partial<Constr
   };
   const skills = new SkillsService({ sql, bucket: b.bucket, notes, sandbox: () => box, fetch: fetchImpl, ...extra });
   skills.init();
-  return { notes, skills, written };
+  return { notes, skills, written, notifications };
 }
 
 function zip(files: Record<string, string>): Uint8Array {
@@ -184,6 +185,7 @@ test("内置技能：列表、一键添加 pptx、更新恢复成内置版本", 
   assert.deepEqual(body.builtin.map((b) => [b.id, b.installed, b.folder, b.page]), [
     ["pptx", false, "pptx", null], ["docx", false, "docx", null], ["xlsx", false, "xlsx", null], ["pdf", false, "pdf", null], ["brand", false, "品牌", "品牌规范"],
     ["doc-coauthoring", false, "文档协作", null], ["internal-comms", false, "内部沟通", null], ["skill-creator", false, "技能创建", null],
+    ["prospecting", false, "客户开发", null], ["newsletter", false, "新闻邮件", null],
   ]);
 
   r = await api(skills, "POST", "skills/builtin", { id: "pptx" });
@@ -338,4 +340,16 @@ test("内置技能：品牌——加载时附上设置里的品牌（THEME），
   // 别的技能不附
   await api(skills, "POST", "skills/builtin", { id: "pdf" });
   assert.doesNotMatch((await tool.run!({ name: "pdf" }, ctx)).text, /设置里的品牌/);
+});
+
+test("只含 Markdown 的技能包发布最终文档版本，重复导入不产生新通知", async () => {
+  const { skills, notes, notifications } = setup();
+  const data = zip({ "demo/SKILL.md": SKILL("demo", "示例") });
+  await skills.importZip(data, "demo.zip", null);
+  assert.ok(notes.seq() > 0);
+  assert.deepEqual(notifications, [notes.seq()]);
+  await skills.importZip(data, "demo.zip", null);
+  assert.deepEqual(notifications, [notes.seq()]);
+  await skills.addBuiltin("brand", null);
+  assert.equal(notifications.at(-1), notes.seq());
 });

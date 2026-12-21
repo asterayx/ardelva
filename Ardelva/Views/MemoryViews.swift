@@ -24,27 +24,27 @@ struct PageDiffLines: View {
             ForEach(LineDiff.compact(before, after)) { c in
                 switch c {
                 case .skip(_, let n):
-                    Text("⋯ \(n) 行没变").font(.caption).foregroundStyle(Theme.tertiaryInk)
+                    Text("⋯ \(n) 行没变").appFont(.caption).foregroundStyle(Theme.tertiaryInk)
                         .padding(.horizontal, 8).padding(.vertical, 2)
                 case .line(let l):
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text(verbatim: l.kind == .add ? "+" : l.kind == .del ? "−" : " ")
-                            .foregroundStyle(l.kind == .add ? Color.green : l.kind == .del ? Color.red : Theme.tertiaryInk)
+                            .foregroundStyle(l.kind == .add ? Theme.ok : l.kind == .del ? Theme.danger : Theme.tertiaryInk)
                             .frame(width: 12)
                         Text(verbatim: l.text.isEmpty ? " " : l.text)
-                            .strikethrough(l.kind == .del, color: .red.opacity(0.5))
+                            .strikethrough(l.kind == .del, color: Theme.danger.opacity(0.5))
                             .foregroundStyle(l.kind == .del ? Theme.secondaryInk : Theme.ink)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .font(.system(.footnote, design: .monospaced))
                     .padding(.horizontal, 8).padding(.vertical, 1)
-                    .background(l.kind == .add ? Color.green.opacity(0.12) : l.kind == .del ? Color.red.opacity(0.08) : Color.clear)
+                    .background(l.kind == .add ? Theme.ok.opacity(0.12) : l.kind == .del ? Theme.danger.opacity(0.08) : Color.clear)
                 }
             }
         }
         .padding(.vertical, 4)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.codeBackground, in: RoundedRectangle(cornerRadius: 8))
+        .background(Theme.codeBackground, in: RoundedRectangle(cornerRadius: Theme.Radius.md))
     }
 }
 
@@ -64,7 +64,7 @@ struct PageSuggestionEditView: View {
     }
 
     var body: some View {
-        Form {
+        Form { Group {
             Section {
                 LabeledContent("页面", value: p.pageTarget)
             }
@@ -78,7 +78,8 @@ struct PageSuggestionEditView: View {
             } footer: {
                 Text("写入时会在后面注明日期和来源对话。").appFont(.footnote)
             }
-        }
+        }.listRowBackground(Theme.surface)
+        }.canvasBackground()
         .navigationTitle("修改建议")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -105,7 +106,7 @@ struct KnowledgeView: View {
     @Environment(AppStore.self) private var store
 
     var body: some View {
-        List {
+        List { Group {
             Section {
                 LabeledContent("对话片段", value: "\(memory.conversationChunks)")
                 LabeledContent("已建立向量索引", value: memory.indexedRatio)
@@ -133,7 +134,8 @@ struct KnowledgeView: View {
                      ? LocalizedStringKey("入库时会先让模型概括全文，再给每一段写一句说明后一起向量化，检索更准，但大文档入库要多花一些时间。")
                      : LocalizedStringKey("已关闭上下文增强，文档按原文切段入库。")).appFont(.footnote)
             }
-        }
+        }.listRowBackground(Theme.surface)
+        }.canvasBackground()
         .navigationTitle("资料索引")
     }
 }
@@ -152,7 +154,7 @@ struct MemorySettingsView: View {
 
     var body: some View {
         @Bindable var store = store
-        Form {
+        Form { Group {
             Section {
                 Toggle("自动记忆", isOn: bind(\.memoryAuto, default: true))
                 Picker("保存方式", selection: bind(\.memoryConfirm, default: false)) {
@@ -161,11 +163,9 @@ struct MemorySettingsView: View {
                 }
                 Toggle("对话里的事实直接写进页面和表格", isOn: bind(\.memoryPageEditsDirect, default: true))
                 Toggle("在对话中提示记忆变化", isOn: bind(\.memoryNotifyInChat, default: true))
-                Picker("整理用的模型", selection: Binding(get: { store.settings.memoryProviderID },
-                                                     set: { store.settings.memoryProviderID = $0; store.save() })) {
-                    Text("跟随当前服务商").tag(UUID?.none)
-                    ForEach(store.providers) { Text($0.name).tag(Optional($0.id)) }
-                }
+                AccountConfigRow(title: "整理用的模型", systemImage: "cpu", section: "providers",
+                               value: store.providers.first { $0.id == store.settings.memoryProviderID }?.name
+                                    ?? String(localized: "跟随当前服务商"))
             } header: {
                 Text("提取").appFont(.footnote)
             } footer: {
@@ -201,12 +201,8 @@ struct MemorySettingsView: View {
             }
 
             Section {
-                NavigationLink { ServiceListView(category: .embedding) } label: {
-                    LabeledContent("向量化", value: store.activeService(.embedding)?.name ?? String(localized: "未设置"))
-                }
-                NavigationLink { ServiceListView(category: .rerank) } label: {
-                    LabeledContent("重排", value: store.activeService(.rerank)?.name ?? String(localized: "未设置"))
-                }
+                ServiceSettingsRow(category: .embedding)
+                ServiceSettingsRow(category: .rerank)
                 LabeledContent("已建立索引", value: memory.indexedRatio)
                 Button("重建向量索引") { memory.rebuildIndex() }
             } header: {
@@ -250,7 +246,8 @@ struct MemorySettingsView: View {
                 Button("清空所有记忆", role: .destructive) { confirmWipe = .memories }
                 Button("清空资料索引", role: .destructive) { confirmWipe = .knowledge }
             }
-        }
+        }.listRowBackground(Theme.surface)
+        }.canvasBackground()
         .navigationTitle("记忆设置")
         .confirmationDialog("确定清空吗？此操作无法撤销。", isPresented: Binding(get: { confirmWipe != nil }, set: { if !$0 { confirmWipe = nil } }),
                             titleVisibility: .visible, presenting: confirmWipe) { t in

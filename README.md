@@ -138,6 +138,10 @@ Base URL 通常填到 `/v1`。模型服务必须能从 **Ardelva 服务端** 访
 
 ## 组织与权限
 
+在 **设置 → 组织与邀请** 中点击组织名称，或从 Web 团队空间右上角进入 **组织概览**。所有者和管理员可查看部门与组、待接受的邀请、已配置的模型和近七天的调用次数，点击数字打开对应的管理页。配置模型后仍需通过实际调用验证连通性。
+
+有创建权限且已启用团队空间时，可选择 **创建示例组织**。系统在新组织内生成「海棠项目」示例资料，包含 6 个部门、6 个空间、12 篇笔记、6 份会议纪要、6 个讨论和 6 张含公式的表格。30 个名册位置中，创建者为所有者，其余 29 个是没有登录凭据的模拟成员。示例成员计入名册上限，不能担任所有者。创建过程不会发邮件、创建外部账号或调用模型。示例组织不会出现在个人笔记的链接分享目标中。选择 **新建组织** 则从空白名册和空间开始，只有创建者本人。
+
 **个人对话、记忆、笔记、表格和文件按账号隔离。** 在分离模式中，团队助理使用当前组织的模型与密钥，个人账号保留原有模型、免费搜索和自行配置的 API。 组织管理界面不提供读取成员私人内容的入口。只有明确放进[团队空间](#团队空间)或通过[链接分享](#链接分享)发布的内容才对相应读者可见。
 
 在 Web、iOS 或 Mac 的 **设置 → 组织与邀请** 中创建或加入组织。云端版本按 `ORG_CREATORS` 中的用户 ID 开放创建，普通用户仍可接受邀请。私有化部署可在 `ardelva.env` 中设置默认组织。下面假设登录账号的实际用户 ID 为 `owner`。
@@ -150,12 +154,15 @@ ORG_CREATE=off
 ```
 
 - **首次设置**　配置默认组织后，首次登录的用户会自动加入。指定的所有者 ID 应与令牌映射或登录后的 `/api/me` 返回值一致。未指定时，首个加入默认组织的账号会成为所有者。按上例设置后，个人和团队各用各的服务。组织所有者或管理员需要单独配置团队模型。
+- **[组织成员上限](docs/releases/v1.0.0-alpha.2.md)**　每个组织最多 200 名活跃成员，包含所有者和管理员。默认组织会为尚未登录的指定所有者保留一个名额。待接受的邀请、已移出和已退出的成员不占名额。重新加入需要管理员在成员列表中恢复，按普通成员身份加入。
 - **角色与邀请**　所有者可以调整角色、邀请管理员。管理员可以管理普通成员、分组、服务配置和邀请。允许普通成员邀请时，他们只能管理本人发出的普通成员邀请。
 - **加入方式**　邮箱邀请按已验证的登录邮箱匹配，用户登录后在设置中接受，系统不主动发送邀请邮件。没有邮箱的令牌用户可以使用邀请链接。链接可设置有效期和使用次数。
 - **受管企业**　已有默认组织且未指定模式的实例保留 `managed` 行为。此模式下，只要一个组织禁止个人服务，个人模型、服务和密钥名就会隐藏，预置搜索回退也会停用。解除限制后可恢复原配置。组织密钥由服务器按需读取，成员看不到明文。即便配置相同，不同账号也各自维护 MCP 会话。
 - **用量与审计**　团队助理按实际调用的组织模型归属统计。受管模式中的个人对话在每个用过的组织各计一次。向量和语音调用尚未计入。管理员可查看审计日志并导出 CSV。
 
 ## 团队空间
+
+企业单组织模式下，个人库和授权网络文件夹共用文档画布。参见 [知识库 V3 验收说明](docs/library-v3.md)，了解 README.md、单篇授权、表格 JSON、SQLite 和组织 AI 的使用范围。
 
 在 Web 侧栏或 iOS、Mac 的设置中打开 **团队空间**，选择组织并新建空间。新空间默认仅创建者可见。可以勾选全体组织成员可读，也可以在「成员」里给个人、用户组授权，或把空间编号发给组织成员供其申请访问。
 
@@ -325,8 +332,10 @@ open Ardelva.xcodeproj
 - 主工程配置在 [project.yml](project.yml)。iPhone 和 iPad 最低支持 iOS / iPadOS 17，Mac 主 App 选择 **My Mac (Mac Catalyst)**。
 - iOS 分享扩展和翻译扩展与主 App 共用 App Group。修改标识符时，请同步更新 [AppGroup.swift](Ardelva/Shared/AppGroup.swift) 和工程配置，再重新生成工程。
 - 独立录音助手选择 `ArdelvaRecorder`，要求 macOS 14.4 或更高版本。首次录音时允许麦克风和系统音频访问。
-- 纯逻辑测试在仓库根目录运行 `swift test`。参见 [Swift 测试环境](.github/workflows/logic.yml)、[Apple 构建](.github/workflows/apple.yml)和 [TestFlight 发布配置](.github/workflows/testflight.yml)。
+- 纯逻辑测试在仓库根目录运行 `swift test`。如果 `xcode-select -p` 指向 Command Line Tools，会报 `actool requires Xcode`；不必改系统设置，只在这条命令前指定 Xcode：`DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test`（`xcodebuild`、`xcrun simctl` 同理）。参见 [Swift 测试环境](.github/workflows/logic.yml)、[Apple 构建](.github/workflows/apple.yml)和 [TestFlight 发布配置](.github/workflows/testflight.yml)。
 
 ## 延伸阅读
 
-[服务端与网页说明](server/README.md) · [客户端协议](server/PROTOCOL.md) · [记忆 API](server/MEMORY_API.md) · [组织设计与实现进度](docs/architecture/organizations.md) · [Google Workspace 接入](docs/google-workspace.md) · [开发约定](CLAUDE.md)
+[服务端与网页说明](server/README.md) · [客户端协议](server/PROTOCOL.md) · [记忆 API](server/MEMORY_API.md) · [记忆与 RAG 统一架构评审](docs/memory-rag/README.md) · [组织设计与实现进度](docs/architecture/organizations.md) · [Google Workspace 接入](docs/google-workspace.md) · [开发约定](CLAUDE.md)
+
+知识库动态表格与图表统一使用 Markdown `view` 声明块，详见 [视图协议](docs/architecture/views.md)。

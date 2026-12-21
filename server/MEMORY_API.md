@@ -1,12 +1,12 @@
 # 记忆 API（/api/memory）
 
-云端长期记忆系统的 HTTP 接口，给 iOS 客户端的「设置 > 记忆」页面用。实现见 `src/memory/`。
+云端长期记忆系统的 HTTP 接口，给 iOS 客户端的「设置 > 记忆」页面用。实现见 `src/memory/`。这里的两类条目都归个人账号。组织的空间记忆由空间接口管理，见[记忆提取与使用专项审查](../docs/memory-review.md)。
 
 记忆分两种（设计见 `docs/memory-cache.md`），共用 `memories` 列表，用 `kind` 区分：
 
 - **个人记忆**（`kind: "personal"`）：关于用户本人，从对话里提取，可以增、改、删、撤销。界面「关于你」页签。
 - **工作知识**（`kind: "knowledge"`）：从知识库实体页（人、组织、项目）提炼的热缓存，每条带来源（`source`），只读；页面一改就作废（`stale`），后台约 2 分钟后重新提炼。界面「工作知识」页签。
-- 关于人、组织、项目的客观事实不再存成个人记忆，而是生成「页面修改建议」（`PendingOp.kind == "page"`），确认后写进页面。
+- 关于人、组织、项目的客观事实不再存成个人记忆，而是生成「页面修改建议」（`PendingOp.kind == "page"`），按下文的直接写入设置处理。
 
 通用约定：
 
@@ -177,6 +177,7 @@ Swift 端 `SearchHit.Kind` 是带关联值的枚举，这里展开成 `kind` + `
   "conversationChunks": 42,          // 对话知识库片段数
   "indexed": "120/123",              // 已有向量 / 总数（记忆 + 片段）；都为空时为 "—"
   "vocabulary": ["张三", "Ardelva"], // 从记忆里提取的语音识别热词（不含用户自定义热词）
+  "excludedVocabulary": ["旧项目"], // 已排除的自动热词，独立于生成结果保存
   "speechFixes": [{"wrong": "安德瓦", "right": "Ardelva", "at": 1765400000000}], // 确认过的语音识别纠错
   "status": "正在建立索引 32/120" | null,   // 后台任务进度
   "lastError": "提取记忆失败：…" | null,
@@ -205,7 +206,7 @@ Swift 端 `SearchHit.Kind` 是带关联值的枚举，这里展开成 `kind` + `
 
 请求：`{"content": "用户是素食者", "category": "健康", "core": true, "expires": null}`（`category` 默认 `其他`，`core` 默认 false；核心资料已满 20 条时 `core` 会被忽略；`expires` 可以是毫秒数或 `"YYYY-MM-DD"`（那一天结束时到期））
 
-响应：`200` + `MemoryItem`。内容与已有记忆完全相同时返回已有那条；与某条记忆向量相似度 > 0.95 时返回 `409 {"error": …}`。`content` 为空返回 `400`。
+响应：`200` + `MemoryItem`。内容与已有记忆完全相同时返回已有那条；与未到期个人记忆规范化后重复但原文不同，且找不到同文条目时返回 `409 {"error": …}`。`content` 为空返回 `400`。
 
 ### GET /api/memory/:id
 
@@ -298,7 +299,7 @@ Swift 端 `SearchHit.Kind` 是带关联值的枚举，这里展开成 `kind` + `
 
 ### POST /api/memory/rebuild → 202
 
-清空内存里的向量，按当前向量服务全部重算（更换向量模型或维度后使用；其实服务端检测到向量服务的 `model@dimensions` 变化时会自动重建）。响应 `{"ok": true, "queued": true}`。
+清除旧向量，按当前模型补算记忆和预算内片段。手动重建还会按已入库的附件 ID 和所属对话查找原件，刷新可用的全文索引。找不到原件或对应记录时保留现有文字，不重新导入已删除的文档。重建不会调用模型重新生成逐段上下文。仅切换向量模型时会自动补算向量。响应 `{"ok": true, "queued": true}`。
 
 ### POST /api/memory/consolidate → 202
 
@@ -322,13 +323,23 @@ Swift 端 `SearchHit.Kind` 是带关联值的枚举，这里展开成 `kind` + `
 - `POST /api/memory/speech-fixes`，`{ "wrong", "right" }`：手动添加（直接算确认过），返回 `{ "speechFixes": [...] }`。
 - `DELETE /api/memory/speech-fixes/:wrong`：删除，返回 `{ "speechFixes": [...] }`；没有这一条时 404。
 
+- Web 用 `PATCH /api/memory/speech-fixes` 提交 `{previous, next}`。新增时 previous 为 null，删除时 next 为 null。编辑和删除带回原记录（含 at），服务端核对后一次写入，冲突返回 409。next 只需 wrong 和 right。
+
+### 个人语音词库
+
+服务器按账号管理。Web 从 `GET /api/memory` 读取自动热词、排除名单和纠错规则，从 `GET /api/config` 读取开关与自定义词。修改设置走 `POST /api/config/ops` 的 settings 补丁，并附上同级 baseRev（配置版本），冲突返回 409。收到 memory_changed 或 config_changed 后刷新相应数据。
+
+`PUT /api/memory/vocabulary/exclusions` 接收 `{"word":"旧项目","excluded":true}`。false 表示恢复。只有当前有效的自动热词可新增排除，恢复后仍需有效记忆来源。排除按 NFKC 和小写匹配，重新生成时保留，手工指定的热词和纠错独立生效。
+
+`GET /api/speech-hints` 返回服务端按纠错正确写法、自定义词、自动热词顺序去重的个人提示（最多 100 个）。关闭 speechMemoryHints 时提示为空，已确认的替换仍生效。组织文档由服务器再合并组织词库，组织优先。
+
 ### POST /api/memory/vocabulary/refresh → 202
 
-重新从记忆生成语音识别热词。响应 `{"ok": true, "queued": true}`。
+重新从记忆生成语音识别热词。响应 `{"ok": true, "queued": true}`。传 `{"wait":true}` 时等待完成，成功返回 200 和 `{vocabulary}`，失败保留之前的生成结果。
 
 ### POST /api/memory/documents → 202
 
-客户端上传文件、服务端提取出文字后，立即把它加入文档知识库（切块、上下文增强、向量化）。同一个 `attachmentId` 已经入库时不重复处理。
+客户端上传文件、服务端提取出文字后，按完整可提取文字建立关键词索引。仅在预算内生成向量和可选上下文，详见[文档预算](../docs/memory-rag/document-read.md)。同一个 `attachmentId` 已经入库时不重复处理。
 
 请求：
 
@@ -337,7 +348,7 @@ Swift 端 `SearchHit.Kind` 是带关联值的枚举，这里展开成 `kind` + `
   "convId": "可选，所属对话 id", "wait": false }
 ```
 
-响应：`202 {"ok": true, "queued": true}`。传 `"wait": true` 时等处理完成再返回 `200 {"ok": true, "queued": false, "document": DocumentSummary | null}`（文字少于 50 字不入库，`document` 为 null）。`attachmentId` 或 `textKey` 为空返回 `400`。
+响应：`202 {"ok": true, "queued": true}`。传 `"wait": true` 时等处理完成再返回 `200 {"ok": true, "queued": false, "document": DocumentSummary | null}`（没有可提取的文字时不入库，`document` 为 null）。`attachmentId` 或 `textKey` 为空返回 `400`。
 
 说明：每轮对话结束后，服务端也会自动把这一轮用户消息里的非图片附件加入文档知识库，所以普通聊天里的附件不必再调用这个接口。
 
@@ -430,7 +441,7 @@ Swift 端 `SearchHit.Kind` 是带关联值的枚举，这里展开成 `kind` + `
 | --- | --- | --- |
 | `memoryAuto` | true | 每轮对话后自动提取记忆 |
 | `memoryConfirm` | false | 提取/整理的修改先进入待确认列表 |
-| `memoryPageEditsDirect` | false | 页面修改建议直接写进页面（页面有历史版本）；默认先进待确认列表。读过网页等外部内容的一轮总是先确认 |
+| `memoryPageEditsDirect` | true | 默认直接写入页面和表格，关闭后先确认。读过网页等外部内容的一轮总是先确认 |
 | `memoryProviderID` | 当前服务商 | 记忆整理用的模型 |
 | `memoryDailyConsolidate` | true | 每天（间隔 ≥ 20 小时、个人记忆 ≥ 10 条）自动整理。每晚对账（删除到期的近期状态、核对工作知识的哈希、补进过去 7 天 `note_read` 读过 ≥ 3 次的实体页、淘汰 30 天没用到的、总量不超过 300 条）不受这个开关影响 |
 | `memoryNotifyInChat` | true | 个人记忆有变化时在对话里插一条提示消息（页面修改建议从不在对话里提示，在页面上显示；直接写进页面时仍提示「已写进页面」） |
@@ -442,7 +453,7 @@ Swift 端 `SearchHit.Kind` 是带关联值的枚举，这里展开成 `kind` + `
 | `speechCustomWords` | "" | 用户自定义热词，用 `,，、;；` 或换行分隔 |
 | `memoryLastConsolidation` | — | 服务端只读：与服务端自己记录的时间取较新者。服务端整理后不会改写客户端的设置，以 `GET /api/memory` 的 `lastConsolidation` 为准 |
 
-向量服务和重排服务取 `activeServiceIDs["embedding"]` / `activeServiceIDs["rerank"]` 指定的服务，没有指定时取该类第一个；`dimensions` 用于 MRL 截断，`qwenTemplate` 打开 Qwen3 的查询指令和重排模板。服务没有填 Key 时，借用同一主机上的模型服务商的 Key。
+向量服务和重排服务取 `activeServiceIDs["embedding"]` / `activeServiceIDs["rerank"]` 指定的服务，没有指定时取该类第一个；`dimensions` 用于 MRL 截断，`qwenTemplate` 打开 Qwen3 的查询指令和重排模板。服务没有填 Key 时，仅能借用同源且属于同一管理方的模型服务商的 Key。
 
 ## 工作知识（知识缓存）的规则
 

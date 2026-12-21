@@ -9,7 +9,7 @@ import { lang, t } from "../lib/i18n";
 import { TopBar, errorText, formatTime } from "./common";
 import { RowMenu, treeActions } from "./notes/Tree";
 import { NoteIcon } from "./notes/NoteIcon";
-import { templatesIn, useNoteSettings } from "./notes/Templates";
+import { populateTemplates,templatesIn, useNoteSettings } from "./notes/Templates";
 import { SkillsSection } from "./SkillsSettings";
 import { CATEGORY_NAMES_EN, typeName } from "../../src/notes/pagetypes";
 
@@ -45,7 +45,7 @@ export function TemplatesPage({ menu }: { menu: ReactNode }) {
   const restore = async () => {
     setBusy(true); setError(null); setNotice(null);
     try {
-      const r = await NotesAPI.seedTemplates();
+      const r = await populateTemplates(true);
       await useNotes.getState().refresh();
       setNotice(r.seeded.length ? t("已补回 {n} 个默认模板", { n: r.seeded.length }) : t("默认模板都在，没有要补的"));
     } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
@@ -63,7 +63,9 @@ export function TemplatesPage({ menu }: { menu: ReactNode }) {
       <div className="page">
         <div className="page-inner">
           <h1 className="page-title">{t("模板")}</h1>
-          <p className="page-sub">{t("新建页面时按类型选一个模板，内容照着它生成。模板就是知识库「{folder}」文件夹里的笔记：属性 type 是页面类型，「文件夹」是这类页面默认放在哪；正文可以用 {vars} 等变量。这里的模板不会出现在「文档」里，也不会被页面查询列出。", { folder: settings.templateFolder, vars: "{{title}}、{{date}}、{{time}}、{{cursor}}" })}</p>
+          <p className="page-sub">{t("新建页面时选择模板，自动填入常用内容。")}</p>
+          <details className="usage-guide"><summary>{t("模板使用说明")}</summary>
+          <p>{t("新建页面时按类型选一个模板，内容照着它生成。模板就是知识库「{folder}」文件夹里的笔记：属性 type 是页面类型，「文件夹」是这类页面默认放在哪；正文可以用 {vars} 等变量。这里的模板不会出现在「文档」里，也不会被页面查询列出。", { folder: settings.templateFolder, vars: "{{title}}、{{date}}、{{time}}、{{cursor}}" })}</p></details>
           {error && <p className="error-text">{error}</p>}
           {notice && <p className="cal-notice" onClick={() => setNotice(null)}>{notice}</p>}
           <div className="kb-cards">

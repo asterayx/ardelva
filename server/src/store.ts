@@ -1,7 +1,8 @@
 import { addMissingColumns } from "./schema";
+import { excerptOf } from "./notes/pages";
 import type { ChatMessage, Conversation, ConversationSubject, RunLog, RunRecord, ScheduledTask, UserConfig } from "./types";
-import { emptyConfig } from "./types";
-import { defaultConfig, normalizeDefaultSearchMCP, unlimitInklingOutput, type DefaultModels } from "./defaults";
+import { emptyConfig, serviceCategory } from "./types";
+import { hostedModel, hostedReaders, defaultConfig, normalizeDefaultSearchMCP, unlimitInklingOutput, type DefaultModels } from "./defaults";
 import type { OrgOverlay } from "./org/model";
 import { collections } from "./configsync";
 import { mergeOverlay, stripOverlay } from "./org/overlay";
@@ -25,6 +26,9 @@ export class Store {
         id TEXT PRIMARY KEY, conv_id TEXT NOT NULL, idx INTEGER NOT NULL, json TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS messages_conv ON messages(conv_id, idx);
+      CREATE TABLE IF NOT EXISTS image_transcripts (
+        conv_id TEXT NOT NULL, file_key TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (conv_id, file_key)
+      );
       CREATE TABLE IF NOT EXISTS runs (conv_id TEXT PRIMARY KEY, json TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, json TEXT NOT NULL, created INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS devices (token TEXT PRIMARY KEY, environment TEXT NOT NULL, updated INTEGER NOT NULL, session_id TEXT);
@@ -88,6 +92,19 @@ export class Store {
           const providers = unlimitInklingOutput(c.providers ?? [], this.opts.defaultModels?.baseURL);
           if (providers !== c.providers) { c.providers = providers; changed = true; }
         }
+        if (!this.getKV("migrated.parallelReaders") && this.searchMCP && hostedModel(this.opts.defaultModels?.baseURL)) {
+          const readers = c.services.filter((s) => serviceCategory[s.kind] === "extract");
+          // Only migrate the unmodified hosted defaults. Keep explicit local/private selections.
+          if (readers.length && readers.every((s) => s.kind === "localExtract" ||
+            (s.kind === "jinaReader" && s.baseURL === "https://r.jina.ai" && s.name === "Jina Reader")) &&
+            (!c.activeServiceIDs.extract || readers.some((s) => s.kind === "jinaReader" && c.activeServiceIDs.extract === s.id))) {
+            const [primary, backup] = hostedReaders();
+            const jina = readers.find((s) => s.kind === "jinaReader") ?? backup;
+            c.services = [primary, jina, ...c.services.filter((s) => s !== jina)];
+            c.activeServiceIDs = { ...c.activeServiceIDs, extract: primary.id };
+            changed = true;
+          }
+        }
         if (changed) {
           this.setConfig(c);
           this.bumpConfigRev();
@@ -96,6 +113,7 @@ export class Store {
       // 新账号：带上默认的模型服务商和服务，并立即保存（条目 id 要固定下来，各设备才能对得上）
       else this.setConfig(defaultConfig(this.searchMCP, this.opts.defaultModels));
       // 新账号也要标记完成，避免下次加载时覆盖用户主动设置的 16000。
+      if (!this.getKV("migrated.parallelReaders")) this.setKV("migrated.parallelReaders", "1");
       if (!migrationDone) this.setKV(migrationKey, "1");
     }
     return this.configCache!;
@@ -151,6 +169,18 @@ export class Store {
     const where = opts.trashed ? "WHERE trashed IS NOT NULL" : "WHERE trashed IS NULL";
     return this.sql.exec<any>(`SELECT id, title, created, updated, subject, trashed, imported FROM conversations ${where} ORDER BY updated DESC`).toArray().map((r) => this.convRow(r));
   }
+  /// 对话列表的一页（最近更新的在前）。cursor 是上一页给的 next；next 为 null 表示到头了
+  conversationsPage(limit: number, cursor?: string | null): { conversations: Conversation[]; next: string | null } {
+    const m = /^(\d+):(.+)$/.exec(cursor ?? "");
+    const rows = (m
+      ? this.sql.exec<any>(`SELECT id, title, created, updated, subject, trashed, imported FROM conversations
+          WHERE trashed IS NULL AND (updated < ? OR (updated = ? AND id < ?)) ORDER BY updated DESC, id DESC LIMIT ?`, Number(m[1]), Number(m[1]), m[2], limit + 1)
+      : this.sql.exec<any>(`SELECT id, title, created, updated, subject, trashed, imported FROM conversations
+          WHERE trashed IS NULL ORDER BY updated DESC, id DESC LIMIT ?`, limit + 1)).toArray();
+    const page = rows.slice(0, limit);
+    const last = page[page.length - 1];
+    return { conversations: page.map((r) => this.convRow(r)), next: rows.length > limit && last ? `${last.updated}:${last.id}` : null };
+  }
   /// 单个对话（在不在回收站都能取到：链接、关联笔记等照常能打开）
   conversation(id: string): Conversation | null {
     const rows = this.sql.exec<any>("SELECT id, title, created, updated, subject, trashed, imported FROM conversations WHERE id = ?", id).toArray();
@@ -176,6 +206,7 @@ export class Store {
     this.sql.exec("UPDATE conversations SET updated = ? WHERE id = ?", Date.now(), id);
   }
   deleteConversation(id: string) {
+    this.sql.exec("DELETE FROM image_transcripts WHERE conv_id = ?", id);
     this.sql.exec("DELETE FROM messages WHERE conv_id = ?", id);
     this.sql.exec("DELETE FROM runs WHERE conv_id = ?", id);
     this.sql.exec("DELETE FROM queued WHERE conv_id = ?", id);
@@ -192,9 +223,47 @@ export class Store {
 
   // MARK: 消息
 
+  // 按需读取当前上下文里的图片，不把识别正文写入消息、同步事件或运行记录。
+  imagePageCache(convId: string) {
+    const loaded = new Map<string, string | undefined>();
+    return {
+      get: (key: string) => {
+        if (!loaded.has(key)) {
+          const row = this.sql.exec<{ body: string }>(
+            "SELECT body FROM image_transcripts WHERE conv_id = ? AND file_key = ?", convId, key,
+          ).toArray()[0];
+          loaded.set(key, row?.body);
+        }
+        return loaded.get(key);
+      },
+      set: (key: string, body: string) => {
+        this.sql.exec("INSERT OR REPLACE INTO image_transcripts (conv_id, file_key, body) VALUES (?, ?, ?)", convId, key, body);
+        loaded.set(key, body);
+      },
+    };
+  }
+
+  conversationAttachments(convId: string): NonNullable<ChatMessage["attachments"]> {
+    return this.sql.exec<{ files: string }>(`SELECT json_extract(json, '$.attachments') AS files FROM messages
+      WHERE conv_id = ? AND instr(json, '"attachments"') AND json_array_length(json, '$.attachments') > 0 ORDER BY idx`, convId).toArray()
+      .flatMap(r => JSON.parse(r.files));
+  }
   messages(convId: string): ChatMessage[] {
     return this.sql.exec<{ json: string }>("SELECT json FROM messages WHERE conv_id = ? ORDER BY idx", convId).toArray()
       .map((r) => JSON.parse(r.json));
+  }
+  /// 一页消息：before（消息 id）之前最近的 limit 条，按时间顺序；more 表示更早还有。
+  /// 长对话不必每次打开都把全部消息读出来、传一遍
+  messagesPage(convId: string, limit: number, before?: string | null): { messages: ChatMessage[]; more: boolean } {
+    let upto = Number.MAX_SAFE_INTEGER;
+    if (before) {
+      const at = this.sql.exec<{ idx: number }>("SELECT idx FROM messages WHERE conv_id = ? AND id = ?", convId, before).toArray()[0];
+      if (!at) return { messages: [], more: false };
+      upto = at.idx;
+    }
+    const rows = this.sql.exec<{ json: string }>("SELECT json FROM messages WHERE conv_id = ? AND idx < ? ORDER BY idx DESC LIMIT ?", convId, upto, limit + 1).toArray();
+    const more = rows.length > limit;
+    return { messages: rows.slice(0, limit).reverse().map((r) => JSON.parse(r.json)), more };
   }
   /// 从 since（毫秒）以来更新过的对话里，在首页发的用户消息（context.source = home），按时间排序
   homeMessages(since: number): { id: string; text: string; createdAt: number; convId: string }[] {
@@ -220,6 +289,17 @@ export class Store {
       AND json_extract(json, '$.role') = 'user' AND NOT COALESCE(json_extract(json, '$.isNote'), 0)
       ORDER BY idx DESC LIMIT 1`, convId).toArray()[0];
     return row ? JSON.parse(row.json) : undefined;
+  }
+  /// 每个对话最后一条消息的开头（对话列表的预览）：一条查询、只取开头一小段，不把每条消息整条读出来；
+  /// 去掉 Markdown 标记（**、[[ ]]、# 等），列表里只显示文字
+  previews(only?: string[]): Map<string, string> {
+    if (only && !only.length) return new Map();
+    const scope = only ? `WHERE conv_id IN (${only.map(() => "?").join(",")})` : "";
+    const rows = this.sql.exec<{ id: string; preview: string | null }>(
+      `SELECT m.conv_id AS id, substr(json_extract(m.json, '$.text'), 1, 240) AS preview
+       FROM messages m JOIN (SELECT conv_id, MAX(idx) AS idx FROM messages ${scope} GROUP BY conv_id) l
+       ON l.conv_id = m.conv_id AND l.idx = m.idx`, ...(only ?? [])).toArray();
+    return new Map(rows.map((r) => [r.id, excerptOf(r.preview ?? "", 80)]));
   }
   lastMessage(convId: string): ChatMessage | null {
     const rows = this.sql.exec<{ json: string }>("SELECT json FROM messages WHERE conv_id = ? ORDER BY idx DESC LIMIT 1", convId).toArray();

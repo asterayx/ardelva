@@ -1,3 +1,4 @@
+import { fitRequest } from "./budget";
 import type { Attachment, ChatMessage, Provider } from "../types";
 import {
   type AttachmentCache, type CompleteOptions, type LLMClient, type LLMResult, type LLMUsage, LLMError,
@@ -11,24 +12,44 @@ export class OpenAIClient implements LLMClient {
   async complete(o: CompleteOptions): Promise<LLMResult> {
     const p = this.p;
     const stream = p.stream && !o.noStream;
-    const msgs: any[] = [];
-    if (o.system) msgs.push({ role: "system", content: o.system });
-    msgs.push(...convert(o.messages, o.attachments ?? emptyAttachmentCache, p.visionInput ?? true));
-
-    const body: Record<string, any> = { model: p.model, messages: msgs };
-    if (p.maxTokens) body.max_tokens = p.maxTokens;
+    const settings: Record<string, any> = { model: p.model };
+    if (p.maxTokens) settings.max_tokens = p.maxTokens;
     // 推理模型的思考强度（Inkling、OpenAI o 系列、DeepSeek 等兼容 reasoning_effort 的服务）
     const effort = effortOf(p, o);
-    if (effort) body.reasoning_effort = effort;
+    const mistral = /^mistral-5-(flash|nano)$/.test(p.model) && rootBase(p) === "https://api.mistral.ai/v1";
+    if (mistral && o.cacheKey) settings.prompt_cache_key = o.cacheKey;
+    if (effort) settings.reasoning_effort = mistral
+      ? ({medium:"high", xhigh:"max"} as Record<string,string>)[effort] ?? effort : effort;
+    if (o.thinkingTokenBudget != null) settings.thinking_token_budget = o.thinkingTokenBudget;
     if (o.tools.length) {
-      body.tools = o.tools.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.schema } }));
+      settings.tools = o.tools.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.schema } }));
     }
     if (stream) {
-      body.stream = true;
-      body.stream_options = { include_usage: true };
+      settings.stream = true;
+      if (!mistral) settings.stream_options = { include_usage: true };
     }
-    const resp = await fetchWithRetry(rootBase(p) + "/chat/completions",
-      { method: "POST", headers: providerHeaders(p, this.apiKey), body: JSON.stringify(body) }, o.signal);
+    const body: Record<string, unknown> = fitRequest(p, o.messages, o.budgetTurn, history => {
+      const messages: any[] = [];
+      if (o.system) messages.push({ role: "system", content: o.system });
+      messages.push(...convert(history, o.attachments ?? emptyAttachmentCache, p.visionInput ?? true));
+      return { ...settings, messages };
+    });
+    const request = () => fetchWithRetry(rootBase(p) + "/chat/completions",
+      { method: "POST", headers: providerHeaders(p, this.apiKey), body: JSON.stringify(body) }, o.signal, 4, o.beforeSend);
+    let resp: Response;
+    try {
+      resp = await request();
+    } catch (error) {
+      // Some compatible endpoints accept low/high/max, but not our balanced (medium) level.
+      // Retry once only when the validation error explicitly lists high and excludes medium.
+      const allowed = error instanceof LLMError && error.status === 400
+        ? error.message.match(/reasoning_effort\s+should be one of\s*\[([^\]]+)\]/i)?.[1]
+          .match(/["']([^"']+)["']/g)?.map((value) => value.slice(1, -1))
+        : undefined;
+      if (effort !== "medium" || !allowed?.includes("high") || allowed.includes("medium")) throw error;
+      body.reasoning_effort = "high";
+      resp = await request();
+    }
 
     if (!stream) {
       const obj: any = await resp.json();
@@ -53,7 +74,7 @@ export class OpenAIClient implements LLMClient {
     let usage: LLMResult["usage"];
     const calls = new Map<number, { id: string; name: string; args: string }>();
     await readSSE(resp, (payload) => {
-      if (payload === "[DONE]") return;
+      if (payload === "[DONE]") return "done";
       let obj: any;
       try { obj = JSON.parse(payload); } catch { return; }
       if (obj.error) throw new LLMError(`API 错误：${obj.error.message ?? payload}`);
@@ -66,7 +87,8 @@ export class OpenAIClient implements LLMClient {
       // DeepSeek / Qwen / vLLM 用 reasoning_content，OpenRouter 用 reasoning
       const r = delta.reasoning_content ?? delta.reasoning;
       if (typeof r === "string" && r) { reasoning += r; o.onDelta?.({ kind: "reasoning", text: r }); }
-      if (typeof delta.content === "string" && delta.content) { text += delta.content; o.onDelta?.({ kind: "text", text: delta.content }); }
+      const fragment = textContent(delta.content);
+      if (fragment) { text += fragment; o.onDelta?.({ kind: "text", text: fragment }); }
       if (Array.isArray(delta.tool_calls)) {
         delta.tool_calls.forEach((tc: any, pos: number) => {
           const i = tc.index ?? pos;
@@ -75,6 +97,7 @@ export class OpenAIClient implements LLMClient {
           if (tc.function?.name && !cur.name) cur.name = tc.function.name;
           if (typeof tc.function?.arguments === "string") cur.args += tc.function.arguments;
           calls.set(i, cur);
+          if (cur.name && cur.args) o.onToolProgress?.(cur.name, cur.args.length);
         });
       }
     });
@@ -98,7 +121,7 @@ function notice(finish?: string): string | undefined {
 
 function textContent(v: unknown): string {
   if (typeof v === "string") return v;
-  if (Array.isArray(v)) return v.map((x: any) => x?.text ?? "").join("");
+  if (Array.isArray(v)) return v.map((x: any) => x?.type === "thinking" ? "" : x?.text ?? "").join("");
   return "";
 }
 

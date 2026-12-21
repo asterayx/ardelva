@@ -23,3 +23,13 @@ test("固定令牌轮换不沿用旧索引，无效配置、令牌或用户映�
   for (const raw of ["{", "null", '["x"]', '{"alpha":"invalid user"}', undefined]) assert.equal(await tokens.resolve(raw, "alpha"), null);
   assert.equal(await tokens.resolve(b, "beta"), "b");
 });
+
+test("演示账号仅接受匹配的原始随机凭据，摘要本身不能登录", async () => {
+  const token = "A".repeat(43), digest = await sha256(token);
+  const config = JSON.stringify({[digest]:"demo-owner"});
+  assert.equal(await LegacyTokens.verified(config,token),"demo-owner");
+  for (const value of [digest, "A".repeat(42), "B".repeat(43), ""])
+    assert.equal(await LegacyTokens.verified(config,value), null);
+  assert.equal(await LegacyTokens.verified("{}",token),null);
+  assert.equal(await LegacyTokens.verified("invalid",token),null);
+});

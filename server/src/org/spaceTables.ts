@@ -1,3 +1,4 @@
+import {presentation} from "../tables/presentation";
 import { record } from "./activity";
 import type { TableRow } from "../tables/types";
 import type { Field, RecordData, EditLog, Sheet, PendingCell } from "./spaceTypes";
@@ -18,6 +19,7 @@ export class SpaceTables {
   ) {}
   static init(db: SqlStorage) {
     db.exec(`CREATE TABLE IF NOT EXISTS space_tables (item TEXT PRIMARY KEY, config TEXT NOT NULL, bytes INTEGER DEFAULT 0);
+      CREATE TABLE IF NOT EXISTS user_layouts(item TEXT,user TEXT,settings TEXT,PRIMARY KEY(item,user));
       CREATE TABLE IF NOT EXISTS space_views (item TEXT, user TEXT, query TEXT, PRIMARY KEY(item,user));
       CREATE TABLE IF NOT EXISTS space_rows (item TEXT,id TEXT,owner TEXT,data TEXT,deleted INTEGER DEFAULT 0,PRIMARY KEY(item,id));
       CREATE TABLE IF NOT EXISTS space_edits(seq INTEGER PRIMARY KEY AUTOINCREMENT,item TEXT,rowId TEXT,field TEXT,author TEXT,created INTEGER,old TEXT,value TEXT);
@@ -88,7 +90,7 @@ export class SpaceTables {
       .map(({ id, owner, data, deleted }): RecordData => ({ id, owner, deleted, ...JSON.parse(data) }));
   }
   matches(query: string) {
-    return this.engine().select(query, "", false, "").length > 0;
+    return this.engine().hasMatch(query);
   }
   private personal() {
     return this.db
@@ -104,6 +106,9 @@ export class SpaceTables {
       c = e.config();
     const personal = this.personal();
     const view = personal ?? c.sharedView;
+    const stored=personal===undefined?undefined:this.db.exec<{settings:string}>(
+      "SELECT settings FROM user_layouts WHERE item=? AND user=?",this.item,this.actor).toArray()[0];
+    const layout=presentation(stored?JSON.parse(stored.settings):c.presentation,fields);
     const query = typeof b.query === "string" ? b.query.slice(0, 200) : "";
     const sort = fields.find((f) => f.id === b.sort)?.id ?? "",
       desc = !!b.desc;
@@ -112,7 +117,7 @@ export class SpaceTables {
     const start = Math.max(0, Math.min(20000, Math.trunc(Number(b.offset) || 0)));
     const scope = e.scope();
     const selective = !!(query || sort || selected);
-    const stamp = JSON.stringify([e.stamp(), query, sort, desc, selected, view, start, limit]);
+    const stamp = JSON.stringify([e.stamp(), query, sort, desc, selected, view, start, limit,layout]);
     const cursor = { stamp, seq: m.seq, tableVersion: e.reviewVersion() };
     const prev = b.cursor as Form;
     const since =
@@ -149,7 +154,13 @@ export class SpaceTables {
             [...scope.args, limit, offset, this.item, since],
           )
         : e.raw(this.item, "ORDER BY rowid LIMIT ? OFFSET ?", [limit, offset]);
-    const rows = page.map((r) => e.output(r));
+    let remaining = 4_000_000;
+    const rows = page.map((r) => {
+      const row = e.output(r);
+      remaining -= JSON.stringify(row).length;
+      check(remaining >= 0, "内容过长", 413);
+      return row;
+    });
     const ids = new Set(fields.filter((f) => f.type !== "relation").map((f) => f.id));
     const visible = new Set(rows.map((r) => r.id));
     const changes = this.db
@@ -177,7 +188,7 @@ export class SpaceTables {
       rows,
       changes,
       view,
-      sharedView: c.sharedView,
+      sharedView: c.sharedView,presentation:layout,
       ownOnly: c.ownOnly,
       total,
       limit,
@@ -233,14 +244,13 @@ export class SpaceTables {
       groups: [...groups].map(([label, rs]) => ({ label, count: rs.length, value: sum(rs) })),
     };
   }
-  change(op: string, b: Form, editor: boolean) {
-    const engine = this.engine();
+  change(op: string, b: Form, editor: boolean, engine = this.engine()) {
     const c = engine.config();
     if (op === "batch") {
       check(editor && Array.isArray(b.edits) && b.edits.length > 0 && b.edits.length <= 100, "无效请求", 400);
       for (const edit of b.edits) {
         check(edit && typeof edit === "object");
-        this.change("cell", edit, editor);
+        this.change("cell", edit, editor, engine);
       }
       return;
     }
@@ -301,7 +311,9 @@ export class SpaceTables {
       if (b.shared === true) {
         check(this.admin);
         c.sharedView = query;
+        c.presentation=presentation(b.presentation,engine.visible()!.columns);
       } else {
+        this.db.exec("INSERT OR REPLACE INTO user_layouts VALUES(?,?,?)",this.item,this.actor,JSON.stringify(presentation(b.presentation,engine.visible()!.columns)));
         this.db.exec("INSERT OR REPLACE INTO space_views VALUES(?,?,?)", this.item, this.actor, query);
         return;
       }
@@ -309,6 +321,9 @@ export class SpaceTables {
       check(this.admin);
       c.ownOnly = b.ownOnly === true;
       for (const f of c.fields) {
+        // A trashed target can temporarily hide relation and dependent columns.
+        // Keep their stored permissions, never default them to a more permissive value.
+        if (!engine.visible()!.columns.some(field => field.id === f.id)) continue;
         const a = (b.access as Form)?.[f.id];
         check(a === "read" || a === "edit" || a === "hidden", "列权限无效", 400);
         f.access = a;

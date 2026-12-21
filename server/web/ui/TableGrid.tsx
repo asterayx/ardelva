@@ -1,0 +1,200 @@
+import { useEffect, useRef, useState, type ReactNode, type PointerEvent as ReactPointerEvent } from "react";
+import { ArrowUp, ArrowDown, Rows3, Rows4 } from "lucide-react";
+import type { Column, TableView } from "../../src/tables/types";
+import { t } from "../lib/i18n";
+import { TYPE_ICON } from "./TableCells";
+
+const DENSITY = "ardelva.grid.relaxed";
+export function useGridDensity(){
+  const [relaxed, setRelaxed]=useState(()=>{
+    try { return localStorage.getItem(DENSITY)==="1"; } catch { return false; }
+  });
+  const [touch,setTouch]=useState(()=>matchMedia("(max-width:820px), (pointer:coarse)").matches);
+  useEffect(()=>{
+    const media=matchMedia("(max-width:820px), (pointer:coarse)");
+    const sync=()=>setTouch(media.matches);
+    media.addEventListener("change",sync);
+    return ()=>media.removeEventListener("change",sync);
+  },[]);
+  const toggle=()=>{
+    setRelaxed(!relaxed);
+    try {localStorage.setItem(DENSITY,relaxed?"0":"1");} catch { /* session only */ }
+  };
+  const label=relaxed?t("切换紧凑行高"):t("切换宽松行高");
+  const Icon=relaxed?Rows4:Rows3;
+  return {height:(touch?40:34)+(relaxed?10:0),
+    control:<button className="icon-btn dt-density" type="button" title={label} aria-label={label} onClick={toggle}><Icon size={16}/></button>};
+}
+
+function defaultWidth(c: Column, first:boolean): number {
+  if(first && c.type==="text")return 188;
+  switch (c.type) {
+    case "checkbox":
+      return 76;
+    case "number":
+      return 120;
+    case "date":
+      return c.time ? 160 : 128;
+    case "select":
+      return 116;
+    case "multi":
+    case "relation":
+      return 200;
+    case "formula":
+      return 150;
+    default:
+      return 154;
+  }
+}
+
+// Both libraries share column sizing, sort indicators and row placement.
+// The caller supplies the editing policy, row actions and virtual spacers.
+export function TableGrid<R extends { id: string }, C extends Column>({
+  view,
+  columns,
+  rows,
+  indexHeader,
+  endHeader,
+  indexWidth = 44,
+  endWidth = 44,
+  onColumnMenu,
+  onResize,
+  row,
+  selected,
+  before,
+  footer,
+}: {
+  view: TableView;
+  columns: C[];
+  rows: R[];
+  indexHeader: ReactNode;
+  endHeader?: ReactNode;
+  indexWidth?: number;
+  endWidth?: number;
+  onColumnMenu: (el: HTMLElement, column: C) => void;
+  onResize: (id: string, width: number) => void;
+  row: (record: R, index: number) => ReactNode;
+  selected?: Set<string>;
+  before?: ReactNode;
+  footer?: ReactNode;
+}) {
+  const width = (c: Column) => view.widths?.[c.id] ?? defaultWidth(c,c===columns[0]);
+  const drag = useRef<() => void>(undefined);
+  useEffect(()=>()=>drag.current?.(),[view.id]);
+  // Update just the colgroup during a drag, then persist once. Rendering all
+  // rows for each pointer event makes editing large sheets noticeably lag.
+  const startResize = (e: ReactPointerEvent, c: Column) => {
+    if(e.button!==0 || !e.isPrimary)return;
+    e.preventDefault();
+    e.stopPropagation();
+    drag.current?.();
+    const handle=e.currentTarget as HTMLElement;
+    const table=handle.closest("table")!;
+    const th=handle.closest("th")!;
+    const col=table.querySelectorAll("col")[th.cellIndex];
+    const oldCol=col.style.width, oldTable=table.style.width;
+    const x=e.clientX, start=width(c), initial=parseFloat(oldTable);
+    let w=start, frame=0;
+    const paint=()=>{
+      frame=0;
+      col.style.width=w+"px";
+      table.style.width=initial+w-start+"px";
+    };
+    const move=(ev:PointerEvent)=>{
+      if(ev.pointerId!==e.pointerId)return;
+      w=Math.round(Math.max(60,Math.min(800,start+ev.clientX-x)));
+      if(!frame)frame=requestAnimationFrame(paint);
+    };
+    const cancel=()=>{
+      cancelAnimationFrame(frame);
+      handle.removeEventListener("pointermove",move);
+      handle.removeEventListener("pointerup",end);
+      handle.removeEventListener("lostpointercapture",cancel);
+      handle.removeEventListener("pointercancel",cancel);
+      col.style.width=oldCol;
+      table.style.width=oldTable;
+      drag.current=undefined;
+    };
+    const end=(ev:PointerEvent)=>{
+      if(ev.pointerId!==e.pointerId)return;
+      move(ev);
+      cancel();
+      if(w!==start)onResize(c.id,w);
+    };
+    drag.current=cancel;
+    handle.setPointerCapture(e.pointerId);
+    handle.addEventListener("pointermove",move);
+    handle.addEventListener("pointerup",end);
+    handle.addEventListener("lostpointercapture",cancel);
+    handle.addEventListener("pointercancel",cancel);
+  };
+
+  return (
+    <table
+      className="dt"
+      style={{ width: indexWidth + columns.reduce((s, c) => s + width(c), 0) + endWidth }}
+    >
+      <colgroup>
+        <col style={{ width: indexWidth }} />
+        {columns.map((c) => (
+          <col key={c.id} style={{ width: width(c) }} />
+        ))}
+        {endHeader && <col style={{ width: endWidth }} />}
+      </colgroup>
+      <thead>
+        <tr>
+          {indexHeader}
+          {columns.map((c, i) => {
+            const Icon = TYPE_ICON[c.type];
+            const sorted = view.sorts.find((s) => s.column === c.id);
+            return (
+              <th
+                key={c.id}
+                className={i === 0 && indexWidth === 44 ? "dt-first" : ""}
+                scope="col" data-kind={c.type}
+                aria-sort={sorted?(sorted.desc?"descending":"ascending"):undefined}
+                title={c.description || c.formula || c.name}
+              >
+                <button
+                  className="dt-th"
+                  onClick={(e) => onColumnMenu(e.currentTarget, c)}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    onColumnMenu(e.currentTarget, c);
+                  }}
+                >
+                  <Icon size={13} className="dt-th-icon" />
+                  <span className="dt-th-name">{c.name}</span>
+                  {sorted && (sorted.desc ? <ArrowDown size={12} /> : <ArrowUp size={12} />)}
+                </button>
+                <span className="dt-resize" role="separator" aria-orientation="vertical" tabIndex={0}
+                  aria-label={c.name} aria-valuemin={60} aria-valuemax={800} aria-valuenow={width(c)}
+                  onKeyDown={e=>{
+                    if(e.key!=="ArrowLeft"&&e.key!=="ArrowRight")return;
+                    e.stopPropagation();
+                    e.preventDefault();
+                    onResize(c.id,Math.min(800,Math.max(60,width(c)+(e.key==="ArrowLeft"?-10:10))));
+                  }}
+                  onPointerDown={(e) => startResize(e, c)} />
+              </th>
+            );
+          })}
+          {endHeader}
+        </tr>
+      </thead>
+      <tbody>
+        {before}
+        {rows.map((r, i) => (
+          <tr key={r.id} className={selected?.has(r.id) ? "sel" : ""}>
+            {row(r, i)}
+          </tr>
+        ))}
+        {footer}
+      </tbody>
+    </table>
+  );
+}
+
+export function TablePage({children,agent}:{children:ReactNode;agent?:ReactNode}){
+  return <div className="dt-body"><div className="dt-screen">{children}</div>{agent}</div>;
+}

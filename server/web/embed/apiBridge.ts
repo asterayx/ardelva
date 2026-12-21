@@ -17,6 +17,86 @@ async function blobBase64(b: Blob): Promise<string> {
   return btoa(s);
 }
 
+type LocalState={remote?:boolean;account?:string;replica?:string;sqlite:string;revision:string};
+async function library<T=LocalState>(data:Record<string,string>={}):Promise<T>{
+  const id=++seq;
+  return new Promise<T>((resolve,reject)=>{
+    const timer=setTimeout(()=>{waiting.delete(id);reject(Error("本地表格读取超时"))},TIMEOUT);
+    waiting.set(id,r=>{
+      clearTimeout(timer);
+      if(r.status!==200||!("body" in r))return reject(Error("本地表格已更新或不可用，请重新打开"));
+      try{resolve(JSON.parse(r.body))}catch(e){reject(e)}
+    });
+    post("library",{id,...data});
+  });
+}
+let pending:Promise<unknown>=Promise.resolve();
+let pinnedAccount:string|undefined;
+export let deviceOnlyTables = false;
+export async function nativeTables(path:string,init:RequestInit,expected=pinnedAccount){
+  let state=await library<LocalState>(expected?{account:expected}:{});
+  if(expected && expected!==state.account)throw Error("登录身份已更新");
+  pinnedAccount=state.account;
+  deviceOnlyTables = !state.remote && !state.replica;
+  if(state.remote)return null;
+  const account=state.account;
+  const device=await import("../lib/device");
+  let replicated=false;
+  const store:import("../lib/device").Store={
+    nativePages:()=>library<{pages:import("../../src/notes/pages").PageEntry[];exclude:string[]}>({directory:"personal",...(account?{account}:{})}),
+    read:async key=>key==="sqlite"&&state.sqlite?Uint8Array.from(atob(state.sqlite),x=>x.charCodeAt(0)):undefined,
+    write:async (changes,catalog,definitions)=>{
+      const db=changes.get("sqlite") as Uint8Array<ArrayBuffer>;
+      if(!db||!catalog)throw Error("表格更新失败");
+      await library({replicated:replicated?"1":"0",revision:state.revision,sqlite:await blobBase64(new Blob([db])),catalog,definitions:JSON.stringify(definitions??{}),...(account?{account}:{})});
+      const next=await library<LocalState>(account?{account}:{});
+      if(next.account!==account)throw Error("登录身份已更新");
+      state=next;
+    },
+  };
+  async function replicate(){
+    replicated=true;
+    try { return await device.syncNativeTables(store,input=>library({account:state.replica!,replicate:JSON.stringify(input)})); }
+    finally { replicated=false; }
+  }
+  const refresh=async(required=false)=>{
+    if(!state.replica)return;
+    try {
+      const result=await replicate();
+      window.dispatchEvent(new CustomEvent("table-conflict",{detail:result.conflicts}));
+      window.dispatchEvent(new CustomEvent("table-sync",{detail:true}));
+    } catch(e) {
+      // A failed transfer leaves the local sequence ahead of its last acknowledgement.
+      // Reopening the table or coming back online retries from that point.
+      window.dispatchEvent(new CustomEvent("table-sync",{detail:false}));
+      if(required || !state.sqlite) throw e;
+    }
+  };
+  if(path==="/tables/_sync"){
+    if(!state.replica) throw Error("请先确认个人库同步");
+    await replicate();
+    return new Response(null,{status:204});
+  }
+  const read=!init.method || init.method==="GET" || /\/(query|view|_selected)$/.test(path);
+  if(state.replica && /\/(suggest|suggestions|history)(?:[/?]|$)/.test(path)){
+    await refresh(true);
+    return null;
+  }
+  if(read || !state.sqlite) await refresh(path==="/tables/_selected");
+  const response=await device.executeLocal(store,path,init);
+  if(!read && response.ok)await refresh();
+  return response;
+}
+export async function saveTable(path:string,filename:string){
+  if(location.protocol==="ardelva-embed:"){
+    const result=await nativeTables(path,{method:"GET"});
+    if(result){
+      if(!result.ok)throw Error("导出失败");
+      path="device:"+await blobBase64(await result.blob());
+    }
+  }
+  post("download",{path,filename});
+}
 export function installFetchShim() {
   const original = window.fetch.bind(window);
   window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -30,7 +110,21 @@ export function installFetchShim() {
     const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
     const contentType = headers.get("content-type") ?? undefined;
     const stream = /application\/x-ndjson/.test(headers.get("accept") ?? "") || undefined;
-    const raw = init?.body;
+    let raw = init?.body;
+    if(location.protocol==="ardelva-embed:"){
+      const path=url.pathname.slice(4)+url.search;
+      if(/^\/tables(?:[/?]|$)/.test(path)||path.endsWith("/copyTables")){
+        const copy=path.endsWith("/copyTables");
+        const run=()=>nativeTables(copy?"/tables/_selected":path,{...init,method});
+        const result=pending.then(run,run);
+        pending=result.then(()=>{},()=>{});
+        const local=await result;
+        if(local){
+          if(!copy||!local.ok)return local;
+          raw=await local.text();
+        }
+      }
+    }
     let body: string | undefined;
     let base64: string | undefined;
     if (typeof raw === "string") body = raw;

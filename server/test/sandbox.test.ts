@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { ToolContext } from "../src/tool";
 import { emptyConfig, type Attachment, type Env, type OutputFile } from "../src/types";
-import { sandboxTool, sandboxName, pickAttachments, mimeType, withPrelude, shiftTraceback, type RunResult, type SandboxEntry, type SandboxHandle } from "../src/tools/sandbox";
+import { sandboxTool, sandboxName, defaultSandboxGetter, SANDBOX_STUCK, pickAttachments, mimeType, withPrelude, shiftTraceback, type RunResult, type SandboxEntry, type SandboxHandle } from "../src/tools/sandbox";
 import { serverTools } from "../src/tools";
 import { withApiSink } from "../src/apilog";
 import type { ApiCall } from "../src/protocol";
@@ -226,7 +226,13 @@ test("每次运行记一条沙盒调用统计：冷 / 热启动、状态、输�
   const box = new FakeSandbox((b) => { b.put("/workspace/output/a.svg", "<svg/>"); return {}; });
   box.prepare = async () => { box.prepared++; const c = cold; cold = false; return c; };
   const { ctx } = makeCtx();
+  ctx.prepareSandbox=async ready=>{
+    assert.equal(ready,box);assert.equal(box.prepared,1);
+    await ready.writeFile("/workspace/company-skills/test/SKILL.md",new TextEncoder().encode("CURRENT"));
+  };
   await withApiSink(sink, () => tool(box).run!({ code: "print(1)" }, ctx));
+  assert.equal(box.prepared,1);
+  delete ctx.prepareSandbox;
   const box2 = new FakeSandbox(() => ({ exitCode: 1, stderr: "Traceback\nNameError: x" }));
   box2.prepare = async () => false;
   await withApiSink(sink, () => tool(box2).run!({ code: "x" }, ctx));
@@ -255,4 +261,28 @@ test("run_python：每次预先导入常用标准库，报错的行号对得上�
   const err = 'Traceback (most recent call last):\n  File "/workspace/.runs/c7e8.py", line 140, in <module>\n  File "/usr/lib/python3/re.py", line 9, in sub\nNameError';
   assert.equal(shiftTraceback(err, 1), 'Traceback (most recent call last):\n  File "/workspace/.runs/c7e8.py", line 139, in <module>\n  File "/usr/lib/python3/re.py", line 9, in sub\nNameError');
   assert.equal(shiftTraceback(err, 0), err);
+});
+
+test("沙箱卡住后，同名沙箱改用新的 Durable Object；其他错误不换", async () => {
+  const names: string[] = [];
+  let fail: Error | null = null;
+  const stub = (name: string) => ({
+    prepare: async () => { names.push(name); if (fail) throw fail; return false; },
+  });
+  const env = { SANDBOX: { getByName: stub } } as unknown as Env;
+  const name = `att:stuck-${crypto.randomUUID()}`;
+
+  await defaultSandboxGetter(env, name).prepare();
+  fail = new Error("普通错误");
+  await assert.rejects(defaultSandboxGetter(env, name).prepare());
+  // 卡住的那次照样失败，下一次换成 name#1
+  fail = new Error(`${SANDBOX_STUCK}（读取文件超时）`);
+  const stuck = defaultSandboxGetter(env, name);
+  await assert.rejects(stuck.prepare(), /没有响应/);
+  // 同一个句柄后面的调用再报卡住，也只往后换一代
+  await assert.rejects(stuck.prepare());
+  fail = null;
+  await defaultSandboxGetter(env, name).prepare();
+  await defaultSandboxGetter(env, `${name}-other`).prepare();
+  assert.deepEqual(names, [name, name, name, name, `${name}#1`, `${name}-other`]);
 });

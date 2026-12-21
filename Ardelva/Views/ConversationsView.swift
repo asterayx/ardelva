@@ -140,7 +140,7 @@ struct ConversationsView: View {
     }
 
     private var list: some View {
-            List {
+            List { Group {
                 Picker("筛选", selection: $filter) {
                     Text("全部").tag("all")
                     Text("随心聊").tag("home")
@@ -174,8 +174,9 @@ struct ConversationsView: View {
                     }
                 }
                 }
+            }.listRowBackground(Theme.canvas)
             }
-            .listStyle(.plain)
+            .listStyle(.plain).canvasBackground()
             .confirmDeleteConversations($deleting)
             .phoneSearchable(text: $query, prompt: "搜标题、内容或笔记名", active: path.isEmpty)
             .overlay {
@@ -252,7 +253,7 @@ private struct ConversationTrashSection: View {
                     .listRowSeparator(.hidden)
             }
             if let errorText {
-                Text(errorText).appFont(.footnote).foregroundStyle(.red)
+                Text(errorText).appFont(.footnote).foregroundStyle(Theme.danger)
             }
             if list != nil && shown.isEmpty {
                 Group {
@@ -276,7 +277,7 @@ private struct ConversationTrashSection: View {
                     HStack(spacing: 16) {
                         Button("恢复", systemImage: "arrow.uturn.backward") { restore(c) }
                         Button("彻底删除", systemImage: "trash", role: .destructive) { deleting = c }
-                            .foregroundStyle(.red)
+                            .foregroundStyle(Theme.danger)
                     }
                     .buttonStyle(.borderless)
                     .appFont(.subheadline)
@@ -344,8 +345,9 @@ private struct ConversationRow: View {
 
     /// 最后一条有文字的消息（云端模式下未打开过的对话可能没有）
     static func preview(_ c: Conversation) -> String? {
-        c.messages.last { !$0.isNote && !$0.text.isEmpty && $0.role != .tool }?
-            .text.replacingOccurrences(of: "\n", with: " ")
+        // 和服务器的预览一样：只取开头一段，去掉 Markdown 标记
+        c.messages.last { !$0.isNote && !$0.text.isEmpty && $0.role != .tool }
+            .map { NotePages.excerpt(String($0.text.prefix(240)), 80) }
     }
 
     var body: some View {
@@ -411,9 +413,15 @@ private struct ConversationScreen: View {
     @Environment(NotesStore.self) private var notes
     @Environment(RunWatch.self) private var watch
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(CloudSession.self) private var cloud
+    @Environment(\.horizontalSizeClass) private var hsize
     @State private var note: MessageContext.NoteRef?
     @State private var errorText: String?
     @State private var deleting: [UUID]?
+    @State private var showLinks = false
+
+    /// 手机上标题栏只留「新对话」和「更多」，其余的收进菜单，把位置让给标题
+    private var compact: Bool { hsize == .compact }
 
     private var settings: NoteTemplates.Settings { NoteTemplates.settings(store.settings) }
     private var conversation: Conversation? { store.conversation(id) }
@@ -423,10 +431,11 @@ private struct ConversationScreen: View {
             title: conversation?.title ?? String(localized: "新对话"),
             welcomeText: String(localized: "对话会记入\(String(localized: "今日手帐"))的「随心聊」。"),
             placeholder: String(localized: "问点什么，或者记一笔…"),
-            onSend: send))
+            onSend: send, shareInMenu: compact))
             .id(id)
+            .sheet(isPresented: $showLinks) { ShareLinksSheet(kind: "chat", source: id.uuidString) }
             .toolbar {
-                if !inNote(conversation), let note {
+                if !compact, !inNote(conversation), let note {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button { openJournal(note.path) } label: { Image(systemName: "book.pages") }
                             .accessibilityLabel("打开今天的手帐")
@@ -441,6 +450,14 @@ private struct ConversationScreen: View {
                 if conversation != nil {
                     ToolbarItem(placement: .topBarTrailing) {
                         Menu {
+                            if compact {
+                                if !inNote(conversation), let note {
+                                    Button("打开今天的手帐", systemImage: "book.pages") { openJournal(note.path) }
+                                }
+                                if cloud.api != nil, !inNote(conversation) {
+                                    Button("链接分享", systemImage: "square.and.arrow.up") { showLinks = true }
+                                }
+                            }
                             PinButton(conversation: id)
                             Button("删除这个对话", systemImage: "trash", role: .destructive) { deleting = [id] }
                         } label: { Image(systemName: "ellipsis.circle") }
@@ -451,7 +468,7 @@ private struct ConversationScreen: View {
             .confirmDeleteConversations($deleting) { _ in onNew() }
             .safeAreaInset(edge: .top) {
                 if let errorText {
-                    Text(errorText).appFont(.caption).foregroundStyle(.red).padding(.horizontal)
+                    Text(errorText).appFont(.caption).foregroundStyle(Theme.danger).padding(.horizontal)
                 }
             }
             .task { await refresh() }
@@ -515,7 +532,7 @@ final class RunWatch {
         for id in previous.subtracting(busy) where id != store.visibleConversationID {
             guard let c = store.conversation(id) else { continue }
             unread.insert(id)
-            let n = Notice(id: id, title: c.title, error: c.messages.last?.isError == true)
+            let n = Notice(id: id, title: c.title, error: c.messages.last?.isError == true || c.messages.last?.noteKind == "error")
             notice = n
             Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .seconds(6))
@@ -541,19 +558,19 @@ struct RunNoticeBanner: View {
         if let n = watch.notice {
             HStack(spacing: 10) {
                 Image(systemName: n.error ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
-                    .foregroundStyle(n.error ? .red : Color.accentColor)
+                    .foregroundStyle(n.error ? Theme.danger : Color.accentColor)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(n.error ? String(localized: "“\(n.title)”出错了") : String(localized: "“\(n.title)”已完成")).appFont(.subheadline, weight: .semibold).lineLimit(1)
                     Text("点一下查看").appFont(.caption).foregroundStyle(Theme.secondaryInk)
                 }
                 Spacer(minLength: 0)
-                Button { watch.dismiss() } label: { Image(systemName: "xmark").font(.caption.weight(.semibold)) }
+                Button { watch.dismiss() } label: { Image(systemName: "xmark").appFont(.caption, weight: .semibold) }
                     .foregroundStyle(Theme.tertiaryInk)
                     .accessibilityLabel("关闭")
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Theme.Radius.xl))
             .shadow(color: .black.opacity(0.12), radius: 10, y: 3)
             .padding(.horizontal, 16)
             .contentShape(Rectangle())
@@ -563,6 +580,34 @@ struct RunNoticeBanner: View {
                 store.openConversationID = n.id
             }
             .transition(.move(edge: .top).combined(with: .opacity))
+        }
+    }
+}
+
+/// 云端动作失败的提示（加载、停止、删除、导入……）：和完成提示同一个位置、同一个样子，6 秒后自己消失
+struct CloudFailureBanner: View {
+    @Environment(CloudSession.self) private var cloud
+
+    var body: some View {
+        if let f = cloud.failure {
+            HStack(spacing: 10) {
+                Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Theme.danger)
+                Text(f.message).appFont(.subheadline).lineLimit(3)
+                Spacer(minLength: 0)
+                Button { cloud.dismissFailure() } label: { Image(systemName: "xmark").appFont(.caption, weight: .semibold) }
+                    .foregroundStyle(Theme.tertiaryInk)
+                    .accessibilityLabel("关闭")
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Theme.Radius.xl))
+            .shadow(color: .black.opacity(0.12), radius: 10, y: 3)
+            .padding(.horizontal, 16)
+            .transition(.move(edge: .top).combined(with: .opacity))
+            .task(id: f.id) {
+                try? await Task.sleep(for: .seconds(6))
+                if cloud.failure?.id == f.id { cloud.dismissFailure() }
+            }
         }
     }
 }

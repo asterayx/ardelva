@@ -2,12 +2,19 @@ import SwiftUI
 import UIKit
 import WebKit
 
+extension NotesStore {
+    func copyDocument(_ text: String, path: String) {
+        UIPasteboard.general.string = text
+        documentCopy = (library.session, UIPasteboard.general.changeCount, path, Self.sha256(Data(text.utf8)))
+    }
+}
+
 /// 编辑器跳转：到「标题 / ^块ID」或某个位置（UTF-16 偏移）
 struct NoteJump: Equatable {
     /// cursor：把光标放到这里并开始编辑（新建自模板时 {{cursor}} 的位置）
     /// apply：助理写回的改动接受后，整篇换成新内容（只替换变了的部分，可以撤销，选中改过的地方）
     /// insert：在光标处插入文字（插入的图片等）
-    enum Target: Equatable { case sub(String), offset(Int), cursor(Int), apply(String), insert(String) }
+    enum Target: Equatable { case sub(String), offset(Int), cursor(Int), apply(String), insert(String), noteEdit(String, NSRange, String, UUID) }
     var target: Target
     var n: Int
 }
@@ -29,14 +36,21 @@ struct WebNoteEditor: UIViewRepresentable {
     var onOpenWeb: (String, String) -> Void = { _, _ in }
     var onTag: (String) -> Void = { _ in }
     var onSelection: (NSRange) -> Void = { _ in }
-    var onAI: (NSRange, String?) -> Void = { _, _ in }
+    var onAI: (NSRange, String?, String) -> Void = { _, _, _ in }
+    var onEdit: (UUID, Bool) -> Void = { _, _ in }
     /// 手帐里一条的「转成页面 / 并入… / 写成博客」：(哪一种, 这一条的文字)；助理面板先让你挑素材
     var onJot: ((String, String) -> Void)? = nil
     /// 编辑器自己把这篇写进了文件（原生这边不用再存一遍）
     var onSaved: (String) -> Void = { _ in }
-    /// 嵌入的表格（```table 块）里点「打开表格」、关联的行或笔记：/tables/<id>… 或 /notes/<服务器上的 id>
+    /// 嵌入的表格（```view 块）里点「打开表格」、关联的行或笔记：/tables/<id>… 或 /notes/<服务器上的 id>
     var onNav: (String) -> Void = { _ in }
     var readOnly = false
+    var actions: Actions?
+
+    /// 取当前编辑器最后一次输入，不能依赖 0.8 秒自动保存的快照。
+    @MainActor final class Actions {
+        weak var editor: Coordinator?
+    }
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicType
@@ -47,10 +61,7 @@ struct WebNoteEditor: UIViewRepresentable {
 
     func makeUIView(context: Context) -> WKWebView {
         let c = context.coordinator
-        EmbedSchemeHandler.shared.fileResolver = { [notes] p in
-            guard let p = NotePaths.normalize(p) else { return nil }
-            return notes.url(p)
-        }
+        EmbedSchemeHandler.shared.fileResolver = EmbedSchemeHandler.resolver(notes)
         c.page.onMessage = { [weak c] type, body in c?.handle(type, body) }
         #if targetEnvironment(macCatalyst)
         // Mac 没有屏幕键盘，键盘上方那一排出不来：编辑栏（含听写）由网页画在顶上
@@ -69,6 +80,7 @@ struct WebNoteEditor: UIViewRepresentable {
     func updateUIView(_ webView: WKWebView, context: Context) {
         let c = context.coordinator
         c.parent = self
+        actions?.editor = c
         let look = WebEmbed.look(dark: colorScheme == .dark, reading: readingFont, latin: latinSerif,
                                  size: Typography.embedSize(dynamicType))
         let lookKey = WebEmbed.js(look)
@@ -84,6 +96,9 @@ struct WebNoteEditor: UIViewRepresentable {
             // 打开（或换了一篇）
             let first = c.opened == nil
             c.opened = path
+            c.editSession = notes.library.session
+            c.baselines.removeAll()
+            c.remember(path, text: text, rev: c.rev + 1)
             c.rev += 1
             c.webText = text
             c.lastReload = reloadToken
@@ -111,7 +126,9 @@ struct WebNoteEditor: UIViewRepresentable {
                 let end = Coordinator.changedEnd(old: c.webText, new: text)
                 let base = c.webText
                 c.webText = text
-                c.page.call("cmd", "rebase", base, text, end)
+                c.rev += 1
+                c.remember(path, text: text, rev: c.rev)
+                c.page.call("cmd", "rebase", base, text, end, c.rev)
             }
         }
         if readOnly != c.lastReadOnly {
@@ -155,6 +172,22 @@ struct WebNoteEditor: UIViewRepresentable {
         var rev = 0
         /// 编辑器最后一次存下来的内容（和 text 不一样说明是原生这边改的）
         var webText = ""
+        var editSession: UUID?
+        struct Baseline {
+            let revision: Int
+            let text: String
+            let inode: UInt64?
+        }
+        var baselines: [String: Baseline] = [:]
+
+        func inode(_ path: String) -> UInt64? {
+            let attrs = try? FileManager.default.attributesOfItem(atPath: parent.notes.url(path).path)
+            return (attrs?[.systemFileNumber] as? NSNumber)?.uint64Value
+        }
+
+        func remember(_ path: String, text: String, rev: Int) {
+            baselines[path] = Baseline(revision: rev, text: text, inode: inode(path))
+        }
         var selection = NSRange(location: 0, length: 0)
         /// 页面上看得到选中的文字（右键菜单的格式项看它：编辑器记的选区有时没跟上）
         var domSelected = false
@@ -213,6 +246,7 @@ struct WebNoteEditor: UIViewRepresentable {
         // MARK: 网页发来的消息
 
         func hideUntilLoaded() {
+            PerfMarks.mark("note.load")
             let web = page.webView
             web.alpha = 0
             let n = (shownToken &+ 1)
@@ -228,12 +262,14 @@ struct WebNoteEditor: UIViewRepresentable {
             shownToken &+= 1
             let web = page.webView
             guard web.alpha < 1 else { return }
+            PerfMarks.mark("note.shown")
             UIView.animate(withDuration: 0.12) { web.alpha = 1 }
         }
 
         func handle(_ type: String, _ body: [String: Any]) {
             switch type {
             case "loaded":
+                PerfMarks.mark("note.loaded")
                 reveal()
                 loadTools()
             case "pickImage":
@@ -241,17 +277,7 @@ struct WebNoteEditor: UIViewRepresentable {
             case "api":
                 guard let id = body["id"] as? Int else { return }
                 let path = body["path"] as? String ?? ""
-                if path.hasPrefix("/speech/transcribe") || path.hasPrefix("/speech/tidy") {
-                    // 听写：录音交给服务器识别（用设置里选的语音识别服务）；停止后整段文字交给服务器整理
-                    let method = body["method"] as? String ?? "POST", text = body["body"] as? String
-                    let b64 = body["base64"] as? String, type = body["contentType"] as? String
-                    Task { [page] in
-                        let r = await CloudBridge.send(method: method, path: path, body: text, base64: b64, contentType: type,
-                                                       offline: String(localized: "听写要用云端的语音识别，连接云端后才能使用"))
-                        page.call("apiReply", id, r.status, r.body)
-                    }
-                    return
-                }
+                if dictation.forwardSpeech(body, page: page) { return }
                 if TablesBridge.handles(path) {
                     // 嵌入的表格：转给服务器（表格只在服务器上）
                     let method = body["method"] as? String ?? "GET", text = body["body"] as? String
@@ -270,7 +296,7 @@ struct WebNoteEditor: UIViewRepresentable {
                 parent.onSelection(selection)
             case "ai":
                 let from = body["from"] as? Int ?? 0, to = body["to"] as? Int ?? 0
-                parent.onAI(NSRange(location: min(from, to), length: abs(to - from)), body["instruction"] as? String)
+                ask(NSRange(location: min(from, to), length: abs(to - from)), body["instruction"] as? String)
             case "agent":
                 // 页面里的按钮（随手记「转成页面」等）：交给助理，带上那段文字
                 let sel = body["selection"] as? String ?? ""
@@ -279,7 +305,7 @@ struct WebNoteEditor: UIViewRepresentable {
                     return
                 }
                 let r = sel.isEmpty ? selection : (parent.text as NSString).range(of: sel)
-                parent.onAI(r.location == NSNotFound ? selection : r, body["prompt"] as? String)
+                ask(r.location == NSNotFound ? selection : r, body["prompt"] as? String)
             case "open":
                 if let t = body["target"] as? String { parent.onOpenLink(t) }
             case "nav":
@@ -295,6 +321,10 @@ struct WebNoteEditor: UIViewRepresentable {
                 if let t = body["tag"] as? String { parent.onTag(t) }
             case "fullscreen":
                 parent.onOpenWeb(body["html"] as? String ?? "", body["title"] as? String ?? "")
+            case "copyDocument":
+                if let text = body["text"] as? String, editSession == parent.notes.library.session {
+                    parent.notes.copyDocument(text, path: parent.path)
+                }
             case "copy":
                 UIPasteboard.general.string = body["text"] as? String
             case "domSelected":
@@ -341,11 +371,29 @@ struct WebNoteEditor: UIViewRepresentable {
                 guard let id = q("id").flatMap(NotePaths.normalize) else { return (400, json(["error": "bad id"])) }
                 if id == parent.path { return (200, json(["note": meta(id), "content": webText])) }
                 guard notes.exists(id) else { return (404, json(["error": String(localized: "笔记不存在")])) }
-                return (200, json(["note": meta(id), "content": notes.read(id)]))
+                let text = notes.read(id), info = meta(id)
+                remember(id, text: text, rev: info["rev"] as? Int ?? 0)
+                return (200, json(["note": info, "content": text]))
             case ("PUT", "/notes/file"):
                 let content = input["content"] as? String ?? ""
                 guard let id = (input["id"] as? String ?? input["path"] as? String).flatMap(NotePaths.normalize) else { return (400, json(["error": "bad id"])) }
+                guard editSession == notes.library.session else { return (409, json(["error": String(localized: "登录身份已更新")])) }
+                NoteSync.fileLock.lock()
+                defer { NoteSync.fileLock.unlock() }
                 do {
+                    let expected = input["baseRev"] as? Int
+                    let current = inode(id)
+                    let valid: Bool
+                    if let base = baselines[id] {
+                        valid = base.revision == expected && current != nil && base.inode == current
+                            && (try? Data(contentsOf: notes.url(id))) == Data(base.text.utf8)
+                    } else {
+                        valid = input["id"] == nil && expected == 0 && current == nil
+                    }
+                    guard valid else {
+                        try notes.recoverEdit(id, content: content)
+                        return (409, json(["error": String(localized: "文件已变化，本机修改已另存为恢复稿")]))
+                    }
                     if id == parent.path {
                         // 编辑器存了：写文件，更新原生这边的内容
                         try notes.write(id, content)
@@ -356,14 +404,23 @@ struct WebNoteEditor: UIViewRepresentable {
                     } else {
                         try notes.write(id, content)
                     }
-                    return (200, json(["note": meta(id)]))
+                    let info = meta(id)
+                    remember(id, text: content, rev: info["rev"] as? Int ?? 0)
+                    return (200, json(["note": info]))
                 } catch {
                     return (500, json(["error": String(localized: "保存失败：\(error.localizedDescription)")]))
                 }
+            case ("POST", "/notes/copy-source"):
+                guard let info = notes.documentCopy, info.session == notes.library.session,
+                      info.change == UIPasteboard.general.changeCount,
+                      let text = input["text"] as? String, NotesStore.sha256(Data(text.utf8)) == info.hash,
+                      notes.exists(info.path), info.path != parent.path else { return (200, "{}") }
+                return (200, json(["id": info.path, "owners": notes.attachmentOwners(info.path)]))
             case ("POST", "/notes/attach"):
+                guard editSession == notes.library.session, q("document") == parent.path else { return (409, json(["error": "文件已变化"])) }
                 guard let b = base64, let data = Data(base64Encoded: b) else { return (400, json(["error": "no file"])) }
                 do {
-                    let name = try notes.saveAttachment(data, preferredName: q("filename") ?? "image.png")
+                    let name = try notes.saveAttachment(data, preferredName: q("filename") ?? "image.png", document: parent.path)
                     return (200, json(["name": name]))
                 } catch {
                     return (500, json(["error": error.localizedDescription]))
@@ -388,18 +445,43 @@ struct WebNoteEditor: UIViewRepresentable {
         func editMenuInteraction(_ interaction: UIEditMenuInteraction, menuFor configuration: UIEditMenuConfiguration, suggestedActions: [UIMenuElement]) -> UIMenu? {
             guard let p = picked else { return nil }
             return UIMenu(children: [
-                UIAction(title: String(localized: "拷贝"), image: UIImage(systemName: "doc.on.doc")) { _ in UIPasteboard.general.string = p.text },
-                UIAction(title: String(localized: "问助理"), image: UIImage(systemName: "sparkles")) { [weak self] _ in self?.parent.onAI(p.range, nil) },
+                UIAction(title: String(localized: "拷贝"), image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
+                    guard let self else { return }
+                    if NSMaxRange(p.range) == (self.webText as NSString).length,
+                       p.range.location <= NotePaths.bodyStart(self.webText) {
+                        self.parent.notes.copyDocument(p.text, path: self.parent.path)
+                    } else {
+                        UIPasteboard.general.string = p.text
+                    }
+                },
+                UIAction(title: String(localized: "问助理"), image: UIImage(systemName: "sparkles")) { [weak self] _ in self?.ask(p.range, nil) },
             ])
         }
 
         // MARK: 原生这边的命令
+
+        // 自动保存有延迟，选区必须对应编辑器此刻的正文。
+        func ask(_ range: NSRange, _ prompt: String?) {
+            let path = parent.path
+            page.evaluate("cmd", "text") { [weak self] result in
+                guard let self, parent.path == path, let doc = result as? String else { return }
+                parent.onAI(range, prompt, doc)
+            }
+        }
 
         func perform(_ target: NoteJump.Target) {
             switch target {
             case .sub(let sub): page.call("jump", sub)
             case .offset(let o): page.call("cmd", "jumpTo", o)
             case .cursor(let o): page.call("cmd", "cursor", max(o, NotePaths.bodyStart(parent.text)))
+            case .noteEdit(let original, let range, let insert, let id):
+                let path = parent.path
+                let edit: [String: Any] = ["path": path, "original": original, "from": range.location,
+                                           "to": range.upperBound, "insert": insert]
+                page.evaluate("cmd", "noteEdit", edit) { [weak self] result in
+                    guard let self, parent.path == path else { return }
+                    parent.onEdit(id, (result as? Bool) == true)
+                }
             case .apply(let new): page.call("cmd", "replaceAll", new, Self.changedEnd(old: webText, new: new))
             case .insert(let s): page.call("cmd", "insert", s)
             }
@@ -441,6 +523,13 @@ struct WebNoteEditor: UIViewRepresentable {
 
         /// 听写按钮：听写时换成红色的停止；点了停止、还在识别整理时是灰色的麦克风，不能点
         private weak var dictateButton: UIButton?
+        var isDictating: Bool { dictating || dictateBusy }
+
+        func flushEdits() async throws -> Bool {
+            let saved = try await page.webView.callAsyncJavaScript("return await window.ardelva.saveNow()", contentWorld: .page)
+            return saved as? Bool == true
+        }
+
         private var dictating = false
         private var dictateBusy = false
 
@@ -554,7 +643,7 @@ struct WebNoteEditor: UIViewRepresentable {
                 } else if t.id == "ai" {
                     b = Self.button(t.sf, t.label) { [weak self] in
                         guard let self else { return }
-                        self.parent.onAI(self.selection, nil)
+                        self.ask(self.selection, nil)
                     }
                     b.tintColor = .tintColor
                 } else {
@@ -592,7 +681,7 @@ struct WebNoteEditor: UIViewRepresentable {
             let actions = spec.selection.map { m in
                 UIAction(title: m.label, image: UIImage(systemName: m.sf)) { [weak self] _ in
                     guard let self else { return }
-                    if m.id == "ai" { self.parent.onAI(self.selection, nil) } else { self.page.call("selTool", m.id) }
+                    if m.id == "ai" { self.ask(self.selection, nil) } else { self.page.call("selTool", m.id) }
                 }
             }
             builder.insertSibling(UIMenu(options: .displayInline, children: actions), afterMenu: .standardEdit)

@@ -9,11 +9,11 @@ async function cloudWorker(t, { googleToken, publicURL } = {}) {
   const root = resolve("dist/ardelva_agent");
   const cfg = JSON.parse(readFileSync(join(root, "wrangler.json")));
   const main = join(root, cfg.main);
-  const chunks = readdirSync(root, { recursive: true }).filter(f => f.endsWith(".js") && f !== cfg.main);
+  const chunks = readdirSync(root, { recursive: true }).filter(f => /\.(?:m?js|wasm)$/.test(f) && f !== cfg.main);
   const issuer = "https://login.example.test/oidc";
   const mf = new Miniflare(convertV4MiniflareOptions({
     name: cfg.name, compatibilityDate: cfg.compatibility_date, compatibilityFlags: cfg.compatibility_flags,
-    modulesRoot: root, modules: [main, ...chunks.map(f => join(root, f))].map(path => ({ type: "ESModule", path })),
+    modulesRoot: root, modules: [main, ...chunks.map(f => join(root, f))].map(path => ({ type: path.endsWith(".wasm") ? "CompiledWasm" : "ESModule", path })),
     host: "127.0.0.1", cf: false,
     bindings: { ...cfg.vars, OIDC_ISSUER: issuer, OIDC_CLIENT_SECRET: "test", MASTER_KEY: "test",
       ...(publicURL && { PUBLIC_URL: publicURL }),
@@ -52,10 +52,18 @@ test("两个云端入口共用账号数据，OIDC 回调和 Cookie 各自同源"
     assert.ok(config.providers[0].id);
     if (provider) assert.equal(config.providers[0].id, provider);
     provider = config.providers[0].id;
-    const services = [...config.providers, ...config.services.filter(s => s.baseURL)];
-    assert.equal(services.length, 4);
-    for (const s of services) assert.equal(s.baseURL, "https://tg.ardelva.ai/v1");
-    assert.equal(config.mcpServers.filter(s => s.defaultSearch).length, 2);
+    assert.equal(config.providers.length, 1);
+    assert.equal(config.providers[0].baseURL, "https://tg.ardelva.ai/v1");
+    const endpoints = config.services.filter(s => s.baseURL);
+    assert.deepEqual(endpoints.map(s => s.kind).sort(),
+      ["jinaReader", "openaiEmbedding", "openaiTranscription", "rerankAPI"]);
+    for (const s of endpoints) {
+      assert.equal(s.baseURL, s.kind === "jinaReader" ? "https://r.jina.ai" : "https://tg.ardelva.ai/v1");
+    }
+    assert.deepEqual(config.services.filter(s => ["parallelExtract", "jinaReader"].includes(s.kind)).map(s => s.kind),
+      ["parallelExtract", "jinaReader"]);
+    assert.deepEqual(config.mcpServers.filter(s => s.defaultSearch).map(s => new URL(s.url).hostname),
+      ["search.parallel.ai", "mcp.exa.ai"]);
     const other = origins.find(o => o !== origin);
     const blocked = await mf.dispatchFetch(origin + "/api/conversations", {
       method: "POST", headers: { cookie: "ardelva_session=alice~device~secret",

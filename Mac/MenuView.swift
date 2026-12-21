@@ -27,7 +27,7 @@ struct MenuView: View {
                 StartView()
             }
             if let e = recorder.error {
-                Text(e).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                Text(e).font(.caption).foregroundStyle(StatusColor.danger).fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)  // 可以选中复制，发给我们定位问题
             }
             if recorder.isRecording, let n = recorder.notice {
@@ -67,7 +67,7 @@ private struct LoginView: View {
             }
             Button(useToken ? String(localized: "用账号登录") : String(localized: "私有化部署：用访问令牌登录")) { useToken.toggle() }
                 .buttonStyle(.link).font(.caption)
-            if let e = account.error { Text(e).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
+            if let e = account.error { Text(e).font(.caption).foregroundStyle(StatusColor.danger).fixedSize(horizontal: false, vertical: true) }
         }
         .onAppear { base = account.base }
     }
@@ -85,7 +85,7 @@ private struct StartView: View {
             // 这台 Mac 上已经在用 App 或网页录：还能在这里开始（比如想分出「我 / 对方」），但先说清楚会重复
             if let here = MeetingWatcher.recordingHere() {
                 Label(String(localized: "这台 Mac 上的\(here)正在录音，再在这里录一份，转写稿里会出现重复的内容。"), systemImage: "exclamationmark.circle")
-                    .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                    .font(.caption).foregroundStyle(StatusColor.warn).fixedSize(horizontal: false, vertical: true)
             }
             if !store.events.isEmpty {
                 Text("日程").font(.caption).foregroundStyle(.secondary)
@@ -105,7 +105,7 @@ private struct StartView: View {
                 Text("最近的会议").font(.caption).foregroundStyle(.secondary)
                 ForEach(others.prefix(3)) { m in RecentMeetingRow(meeting: m) }
             }
-            if let e = store.error { Text(e).font(.caption).foregroundStyle(.red) }
+            if let e = store.error { Text(e).font(.caption).foregroundStyle(StatusColor.danger) }
         }
     }
 }
@@ -119,7 +119,7 @@ private struct RecentMeetingRow: View {
         HStack(alignment: .firstTextBaseline) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(meeting.title).lineLimit(1)
-                Text(detail).font(.caption).foregroundStyle(meeting.chunks.failed > 0 ? Color.red : .secondary).lineLimit(1)
+                Text(detail).font(.caption).foregroundStyle(meeting.chunks.failed > 0 ? StatusColor.danger : .secondary).lineLimit(1)
             }
             Spacer()
             if meeting.recentlyRecorded {
@@ -168,7 +168,7 @@ private struct EventRow: View {
         HStack(alignment: .firstTextBaseline) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(event.title.isEmpty ? String(localized: "（无标题）") : event.title).lineLimit(1).fontWeight(current ? .semibold : .regular)
-                Text(timeText).font(.caption).foregroundStyle(current ? Color.accentColor : .secondary)
+                Text(timeText).font(.caption).foregroundStyle(current ? StatusColor.action : .secondary)
             }
             Spacer()
             if let meeting { NoteLink(meeting: meeting) }
@@ -207,7 +207,7 @@ private struct RecordingView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Circle().fill(.red).frame(width: 8, height: 8)
+                Circle().fill(StatusColor.danger).frame(width: 8, height: 8)
                 Text(recorder.meeting?.title ?? "").fontWeight(.semibold).lineLimit(1)
                 Spacer()
                 Text(recorder.elapsedText).monospacedDigit().foregroundStyle(.secondary)
@@ -217,7 +217,7 @@ private struct RecordingView: View {
             if recorder.systemSilent {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("还没收到电脑播放的声音。会议里已经有人说话的话，请在「系统设置 → 隐私与安全性 → 屏幕与系统录音」的「仅系统录音」里打开 Ardelva 录音助手，然后停止再重新开始录音。")
-                        .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                        .font(.caption).foregroundStyle(StatusColor.warn).fixedSize(horizontal: false, vertical: true)
                     Button("打开系统设置") { Recorder.openPrivacySettings() }.buttonStyle(.link).font(.caption)
                 }
             }
@@ -228,7 +228,7 @@ private struct RecordingView: View {
                 if let m = recorder.meeting { NoteLink(meeting: m) }
                 Spacer()
                 Button(role: .destructive) { recorder.stop() } label: { Label("停止录音", systemImage: "stop.fill") }
-                    .buttonStyle(.borderedProminent).tint(.red)
+                    .buttonStyle(.borderedProminent).tint(StatusColor.danger)
             }
         }
     }
@@ -244,7 +244,7 @@ private struct Meter: View {
             GeometryReader { g in
                 ZStack(alignment: .leading) {
                     Capsule().fill(.quaternary)
-                    Capsule().fill(Color.accentColor).frame(width: max(4, g.size.width * CGFloat(level)))
+                    Capsule().fill(StatusColor.action).frame(width: max(4, g.size.width * CGFloat(level)))
                 }
             }
             .frame(height: 6)
@@ -270,7 +270,7 @@ private struct FooterView: View {
                 HStack(spacing: 6) {
                     Image(systemName: "arrow.up.circle")
                     if uploader.pending > 0 { Text("还有 \(uploader.pending) 段在上传") }
-                    if let e = uploader.lastError { Text(e).foregroundStyle(.orange).lineLimit(2) }
+                    if let e = uploader.lastError { Text(e).foregroundStyle(StatusColor.warn).lineLimit(2) }
                 }
                 .font(.caption)
             }

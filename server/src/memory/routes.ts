@@ -1,6 +1,8 @@
 import { MEMORY_CATEGORIES, type ClientOp, type SearchScope } from "./model";
 import { PageEditError, type MemoryService } from "./service";
 import { expiresAt, speechFixes } from "./prompts";
+import { Profiler, withProfiler } from "../profile";
+import { withProbeGateway } from "../probeGateway";
 
 // /api/memory 下的 HTTP 接口，subpath 是 "/api/memory" 之后的部分
 
@@ -25,7 +27,25 @@ const category = (v: unknown): string | undefined =>
 const expires = (v: unknown, tz: string): number | null | undefined =>
   v === undefined ? undefined : v === null || v === "" ? null : expiresAt(v, tz) ?? undefined;
 
-export async function handleMemoryHTTP(svc: MemoryService, req: Request, subpath: string): Promise<Response> {
+// The real search spans include HTTP retries, provider work and decoding.
+// Require a completed HTTP call under each span. Never serialize the trace,
+// service names, error strings or notes, and never invent a missing sample.
+function searchTiming(prof: Profiler, searchMs: number) {
+  const elapsed = (name: string, kind: string) => {
+    const phases = prof.phases;
+    const i = phases.findIndex(p => p.depth === 0 && !p.api && p.name === name);
+    if (i < 0 || phases[i].error) return;
+    for (let j = i+1; j < phases.length && phases[j].depth > 0; j++) {
+      const child = phases[j];
+      if (child.api && !child.error && child.name.startsWith(kind + " · ")) return phases[i].ms;
+    }
+  };
+  const embedMs = elapsed("查询向量", "向量"), rerankMs = elapsed("重排", "重排");
+  if (embedMs == null || rerankMs == null || embedMs < 0 || rerankMs < 0 || searchMs < embedMs + rerankMs) return;
+  return { embedMs, rerankMs, searchMs };
+}
+
+export async function handleMemoryHTTP(svc: MemoryService, req: Request, subpath: string, probe?: () => boolean): Promise<Response> {
   const method = req.method.toUpperCase();
   const path = (subpath || "").replace(/\/+$/, "");
   const seg = path.split("/").filter((s) => s).map((s) => decodeURIComponent(s));
@@ -145,7 +165,15 @@ export async function handleMemoryHTTP(svc: MemoryService, req: Request, subpath
       const scopes: SearchScope[] = ["all", "memories", "knowledge", "conversations", "documents"];
       const scope = scopes.find((s) => s === b.scope) ?? "all";
       const limit = Math.min(Math.max(Math.trunc(typeof b.limit === "number" ? b.limit : 20), 1), 100);
-      return json(await svc.search(query, { scope, limit }));
+      if (!probe?.()) return json(await svc.search(query, { scope, limit }));
+      return await withProbeGateway(async snapshot => {
+        const prof = new Profiler(Date.now());
+        const result = await withProfiler(prof, () => svc.search(query, { scope, limit }));
+        const ms = Date.now() - prof.t0;
+        if (!probe()) return json(result);
+        const timing = result.degraded === null ? searchTiming(prof, ms) : undefined;
+        return json({ ...result, timing, gateway: snapshot() });
+      });
     }
 
     if (seg.length === 1 && method === "POST") {
@@ -169,6 +197,15 @@ export async function handleMemoryHTTP(svc: MemoryService, req: Request, subpath
 
     // 语音识别纠错表：POST 添加（{ wrong, right }，直接算确认过），DELETE /speech-fixes/<错误写法> 删除
     if (head === "speech-fixes") {
+      if (seg.length === 1 && method === "PATCH") {
+        const previous = b.previous === null ? null : speechFixes([b.previous])[0];
+        const next = b.next === null ? null : speechFixes([b.next])[0];
+        if (previous === undefined || next === undefined || (!previous && !next))
+          return bad("请填写不同的错误写法和正确写法，分别不超过 20 和 40 个字");
+        if (previous) previous.at = (b.previous as { at?: number }).at;
+        if (!svc.editSpeechFix(previous, next)) return json({ error: "纠错规则已变化或错误写法重复，请核对后重试" }, 409);
+        return json({ speechFixes: svc.speechFixes() });
+      }
       if (seg.length === 1 && method === "POST") {
         const f = speechFixes([b])[0];
         if (!f) return bad("wrong 和 right 都要填，且不能一样（错误写法不超过 20 个字）");
@@ -179,8 +216,19 @@ export async function handleMemoryHTTP(svc: MemoryService, req: Request, subpath
       return notFound();
     }
 
+    if (head === "vocabulary" && a1 === "exclusions" && seg.length === 2 && method === "PUT") {
+      if (typeof b.word !== "string" || !b.word || typeof b.excluded !== "boolean") return bad("热词格式错误");
+      if (!svc.setExcluded(b.word, b.excluded)) return json({ error: "热词已变化，请刷新后重试" }, 409);
+      return json({ vocabulary: svc.vocabulary(), excludedVocabulary: svc.excludedVocabulary() });
+    }
+
     if (head === "vocabulary" && a1 === "refresh" && seg.length === 2 && method === "POST") {
-      void svc.refreshVocabulary();
+      const job = svc.refreshVocabulary();
+      if (b.wait === true) {
+        const error = await job;
+        if (error) return json({ error }, 502);
+        return json({ vocabulary: svc.vocabulary() });
+      }
       return json({ ok: true, queued: true }, 202);
     }
 

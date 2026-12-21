@@ -2,6 +2,49 @@ import CryptoKit
 import Foundation
 import Observation
 
+/// Both library surfaces use the same local preferences, scoped to the signed-in account.
+@MainActor @Observable
+final class LibraryNavigation {
+    let session = UUID()
+    fileprivate let key: String
+    private var values: [String: String] {
+        didSet { UserDefaults.standard.set(values, forKey: key) }
+    }
+    init(account: String) {
+        let digest = Data(SHA256.hash(data: Data(account.utf8))).base64EncodedString()
+        let storageKey = "library.navigation." + digest
+        key = storageKey
+        values = UserDefaults.standard.dictionary(forKey: storageKey) as? [String: String] ?? [:]
+    }
+    var tab: String {
+        get { values["tab"] ?? "files" }
+        set { values["tab"] = newValue }
+    }
+    var organization: String? {
+        get { values["organization"] }
+        set { values["organization"] = newValue }
+    }
+    var openFolders: String {
+        get { values["personal.folders"] ?? "" }
+        set { values["personal.folders"] = newValue }
+    }
+    // Share only enterprise expansion state with the embedded library view.
+    var spaceNavigation: [String: String] {
+        values.filter { $0.key == "tab" || $0.key.hasPrefix("space/") }
+    }
+    func updateSpaceNavigation(_ id: String, value: String) {
+        guard (id == "tab" && ["files", "tables", "tags"].contains(value)) ||
+              (id.hasPrefix("space/") && id.count <= 600 && ["0", "1"].contains(value)) else { return }
+        if values[id] != value { values[id] = value }
+    }
+    func expanded(_ id: String, initial: Bool = false) -> Bool {
+        values[id].map { $0 == "1" } ?? initial
+    }
+    func toggle(_ id: String, initial: Bool = false) {
+        values[id] = expanded(id, initial: initial) ? "0" : "1"
+    }
+}
+
 /// 本地笔记库：App 文稿目录下的「笔记」文件夹（「文件」App > 我的 iPhone > Ardelva > 笔记 可见，也可以用别的编辑器改）。
 ///
 /// 云端模式下和服务器双向同步（网页、其他设备）：
@@ -18,9 +61,16 @@ final class NotesStore {
         var isDir: Bool
         var size: Int
         var modified: Date
+        var created: Date? = nil
         var id: String { path }
         var name: String { NotePaths.fileName(path) }
         var isMarkdown: Bool { !isDir && NotePaths.isMarkdown(path) }
+        var isReadme: Bool { !isDir && name.lowercased() == "readme.md" }
+        static func navigationOrder(_ a: Item, _ b: Item) -> Bool {
+            if a.isReadme != b.isReadme { return a.isReadme }
+            if a.isDir != b.isDir { return a.isDir }
+            return a.name.localizedStandardCompare(b.name) == .orderedAscending
+        }
         var displayName: String { isMarkdown ? NotePaths.baseName(path) : name }
     }
 
@@ -34,6 +84,8 @@ final class NotesStore {
         var account = ""
         /// 已开始隔离旧目录，未完成前禁止使用旧清单同步。
         var switching: Bool? = nil
+        var pending: NoteSync.Pending? = nil
+        var lastAudit: Date? = nil
     }
 
     @ObservationIgnored weak var cloud: CloudSession?
@@ -45,8 +97,31 @@ final class NotesStore {
     /// 笔记内容被同步改写时加一（打开的编辑器据此重新载入）
     private(set) var contentVersion: [String: Int] = [:]
     private(set) var isSyncing = false
+    private var libraryMode = PersonalLibraryMode.unknown
+    var deviceOnly: Bool { libraryMode == .local }
+    var migrationAccount: String? {
+        guard case .awaitingLink(let account) = libraryMode else { return nil }
+        return account
+    }
+    func pendingSyncCount(organization: String?) -> Int? {
+        libraryMode.pendingSyncCount(pendingCount, organization: organization)
+    }
+
+    func linkPersonalLibrary() async throws {
+        guard let account = migrationAccount, let api = cloud?.api,
+              try await DeviceLibrary.replica(api) == account, cloud?.api?.token == api.token else { return }
+        DeviceLibrary.link(account)
+        DeviceLibrary.scheduleTables()
+        libraryMode = .sync
+        await sync()
+        NotificationCenter.default.post(name: .tablesChanged, object: nil)
+    }
     /// 要打开的笔记（存为笔记后点「打开」）
     var openPath: String?
+    /// 用链接打开的附件（不是笔记、不是 PDF/PPT）：它所在文件夹的页面出现后用系统预览打开（NotesFolderView）
+    var previewRequest: String?
+    /// 用链接打开了别的：开着的附件预览都关掉，不挡住新打开的
+    var closePreviews = 0
     /// 设置后知识库回到最外层（iPad 侧栏点「知识库」）
     var showRoot = false
     /// 正在显示的笔记（详情页出现时设置），iPad 侧栏用来高亮文件树里的这一篇
@@ -54,14 +129,24 @@ final class NotesStore {
     /// 「最近打开」存在 UserDefaults 里，改动时加一，让侧栏跟着刷新
     private(set) var recentVersion = 0
     private(set) var lastSync: Date?
+    private(set) var blockedPaths: [String] = []
+    private(set) var recoveryFiles: [URL] = []
+    private(set) var pendingChanges: [String: NoteSync.Pending.Mutation] = [:]
+    private var pendingCount: Int { pendingChanges.count }
+    private(set) var syncFailure: String?
     var syncError: String?
+    /// 不是出错、只是告诉用户一声（例如换了账号，上一个账号的笔记挪到了哪里）；folder：点一下在「文件」/访达里打开
+    var syncInfo: (text: String, folder: URL?)?
     /// 上次同步冲突时另存的副本（提示可以点开它，对照后合并、删除）
     var syncConflictPath: String?
     /// 本机一下子少了很多文件（文件夹被清空、被别的 App 移走等）：先不在服务器上删除，等用户确认
     var pendingMassDelete: Int?
     @ObservationIgnored private var allowMassDelete = false
 
+    private(set) var library = LibraryNavigation(account: "")
     @ObservationIgnored private var state = SyncState()
+    /// 这个笔记库是哪个账号的（服务器 + 用户）；还没登录过是空的。系统搜索的索引、小组件的数据按它区分
+    var accountKey: String { state.account }
     /// 最近改名 / 移动过的路径（旧 → 新）：打开着的页面据此跟到新位置，不退回列表
     @ObservationIgnored private(set) var movedPaths: [String: String] = [:]
 
@@ -76,6 +161,8 @@ final class NotesStore {
     @ObservationIgnored private var syncTask: Task<Void, Never>?
 
     let root: URL
+    /// 正文的后台索引：搜索、反向链接、全部标签都走它，不在主线程读全库
+    @ObservationIgnored let index: NoteIndex
     /// 同步用的文件读写（规则在 server/core/sync.ts，见 NoteSync）
     @ObservationIgnored private var syncFiles: NoteSync.Files
     private let stateURL: URL
@@ -84,12 +171,15 @@ final class NotesStore {
     init() {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         root = docs.appendingPathComponent("笔记", isDirectory: true)
+        index = NoteIndex(root: root)
         syncFiles = NoteSync.Files.folder(root, sha256: NotesStore.sha256)
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         try? FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
         stateURL = support.appendingPathComponent("notes-sync.json")
         try? fm.createDirectory(at: root, withIntermediateDirectories: true)
         if let d = try? Data(contentsOf: stateURL), let s = try? JSONDecoder().decode(SyncState.self, from: d) { state = s }
+        library = LibraryNavigation(account: state.account)
+        restorePins()
         refreshFolderIcons()
         reload()
     }
@@ -116,29 +206,37 @@ final class NotesStore {
     @ObservationIgnored private var scanGeneration = 0
 
     private func setItems(_ found: [String: Item]) {
+        let recovery = url(".ardelva-recovery")
+        recoveryFiles = Self.scan(recovery).values.filter { !$0.isDir }
+            .map { recovery.appendingPathComponent($0.path) }.sorted { $0.path < $1.path }
+        pendingChanges = state.pending?.items ?? [:]
         items = found.values.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
         childIndex = nil
+        LocalNotesAPI.revision = scanGeneration
         NotificationCenter.default.post(name: .localNotesChanged, object: nil)
+        refreshTagIndex()
     }
 
     /// 只更新刚写过的这一项（编辑器每次自动保存都会走到这里，笔记多时重扫整个文件夹要一秒多）。
     /// 是新文件、或者对不上已有的条目（大小写不同等）时退回整个重扫
     private func refreshItem(_ path: String) {
-        let keys: Set<URLResourceKey> = [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey]
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey, .creationDateKey]
         guard let p = NotePaths.normalize(path.precomposedStringWithCanonicalMapping),
               let i = items.firstIndex(where: { $0.path == p }),
               let v = try? url(p).resourceValues(forKeys: keys), v.isDirectory != true
         else { reload(); return }
         scanGeneration += 1
-        items[i] = Item(path: p, isDir: false, size: v.fileSize ?? 0, modified: v.contentModificationDate ?? .distantPast)
+        items[i] = Item(path: p, isDir: false, size: v.fileSize ?? 0, modified: v.contentModificationDate ?? .distantPast, created: v.creationDate)
         childIndex = nil
+        LocalNotesAPI.revision = scanGeneration
         NotificationCenter.default.post(name: .localNotesChanged, object: nil)
+        refreshTagIndex()
     }
 
     nonisolated private static func scan(_ root: URL) -> [String: Item] {
         let fm = FileManager.default
         var out: [String: Item] = [:]
-        let keys: [URLResourceKey] = [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey]
+        let keys: [URLResourceKey] = [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey, .creationDateKey]
         guard let e = fm.enumerator(at: root, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { return out }
         let base = root.standardizedFileURL.path
         for case let u as URL in e {
@@ -147,7 +245,7 @@ final class NotesStore {
             let rel = String(full.dropFirst(base.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/")).precomposedStringWithCanonicalMapping
             guard let path = NotePaths.normalize(rel) else { continue }
             let v = try? u.resourceValues(forKeys: Set(keys))
-            out[path] = Item(path: path, isDir: v?.isDirectory ?? false, size: v?.fileSize ?? 0, modified: v?.contentModificationDate ?? .distantPast)
+            out[path] = Item(path: path, isDir: v?.isDirectory ?? false, size: v?.fileSize ?? 0, modified: v?.contentModificationDate ?? .distantPast, created: v?.creationDate)
         }
         return out
     }
@@ -192,11 +290,11 @@ final class NotesStore {
         let todo = items.filter { $0.isMarkdown && aliasCache[$0.path]?.0 != $0.modified }.map { ($0.path, $0.modified) }
         guard !todo.isEmpty else { return }
         aliasWarming = true
-        let root = self.root
+        let root = self.root, session = library.session
         Task.detached(priority: .utility) {
             let read = todo.map { ($0.0, $0.1, NotesStore.readAliases(root.appendingPathComponent($0.0))) }
             await MainActor.run { [weak self] in
-                guard let self else { return }
+                guard let self, session == self.library.session else { return }
                 for (path, modified, list) in read { self.aliasCache[path] = (modified, list) }
                 self.aliasWarming = false
                 if read.contains(where: { !$0.2.isEmpty }) { self.aliasVersion += 1 }
@@ -231,21 +329,27 @@ final class NotesStore {
         items.first(where: { $0.path == path }).flatMap { icon($0) }
     }
 
-    private static let recentKey = "notes.recent"
+    private var recentKey: String { library.key + ".recent" }
     /// 最近打开的笔记路径（最新的在前）。云端模式下合并了服务器的「最近打开」（按账号同步，别的设备、网页打开的也在里面）
     var recent: [String] {
         _ = recentVersion
-        return UserDefaults.standard.stringArray(forKey: Self.recentKey) ?? []
+        return UserDefaults.standard.stringArray(forKey: recentKey) ?? []
     }
     func touchRecent(_ path: String) {
         let list = [path] + recent.filter { $0 != path }
-        UserDefaults.standard.set(Array(list.prefix(60)), forKey: Self.recentKey)
+        UserDefaults.standard.set(Array(list.prefix(60)), forKey: recentKey)
         recentVersion += 1
-        // 云端模式：记到服务器（按路径，服务器换成笔记 id；刚新建、还没同步上去的笔记会 404，忽略）
-        guard let api = cloudAPI else { return }
+        guard let api = cloudAPI, !deviceOnly, migrationAccount == nil else { return }
+        let session = library.session
         Task {
+            guard session == library.session else { return }
+            if serverId(for: path) == nil {
+                guard (try? await syncForCommand()) != nil, serverId(for: path) != nil else { return }
+            }
+            guard api.token == cloudAPI?.token, api.base == cloudAPI?.base else { return }
             struct B: Encodable { var kind = "note"; var path: String }
-            if let r = try? await api.request("POST", "/recent", body: B(path: path), as: RecentList.self) { self.applyRecent(r.items) }
+            if let r = try? await api.request("POST", "/recent", body: B(path: path), as: RecentList.self),
+               session == library.session { self.applyRecent(r.items) }
         }
     }
 
@@ -263,7 +367,8 @@ final class NotesStore {
     /// 连上服务器时拉取
     func refreshRecent() async {
         guard let api = cloudAPI else { return }
-        if let r = try? await api.request("GET", "/recent", as: RecentList.self) { applyRecent(r.items) }
+        let session = library.session
+        if let r = try? await api.request("GET", "/recent", as: RecentList.self), session == library.session { applyRecent(r.items) }
     }
 
     /// 服务器的「最近打开」原样（笔记和对话混在一起，按打开时间）：手机主菜单的「最近」用它
@@ -277,16 +382,17 @@ final class NotesStore {
 
     // MARK: 置顶（GET/POST /api/pins，按账号同步；变化时推送 pins_changed）
 
-    private static let pinsKey = "notes.pins"
-    /// 置顶的笔记和对话（先置顶的在前）。本机存一份缓存，启动时先显示
-    private(set) var pins: [RecentItem] = {
-        guard let d = UserDefaults.standard.data(forKey: "notes.pins") else { return [] }
-        return (try? JSONDecoder().decode([RecentItem].self, from: d)) ?? []
-    }()
+    private var pinsKey: String { library.key + ".pins" }
+    private(set) var pins: [RecentItem] = []
+    private func restorePins() {
+        pins = UserDefaults.standard.data(forKey: pinsKey).flatMap {
+            try? JSONDecoder().decode([RecentItem].self, from: $0)
+        } ?? []
+    }
 
     private func setPins(_ items: [RecentItem]) {
         pins = items
-        if let d = try? JSONEncoder().encode(items) { UserDefaults.standard.set(d, forKey: Self.pinsKey) }
+        if let d = try? JSONEncoder().encode(items) { UserDefaults.standard.set(d, forKey: pinsKey) }
     }
 
     func isPinned(note path: String) -> Bool {
@@ -302,7 +408,8 @@ final class NotesStore {
 
     func refreshPins() async {
         guard let api = cloudAPI else { return }
-        if let r = try? await api.request("GET", "/pins", as: RecentList.self) { setPins(r.items) }
+        let session = library.session
+        if let r = try? await api.request("GET", "/pins", as: RecentList.self), session == library.session { setPins(r.items) }
     }
 
     /// WebSocket 的 pins_changed 事件
@@ -312,6 +419,11 @@ final class NotesStore {
     func setPinned(note path: String? = nil, conversation id: UUID? = nil, _ pinned: Bool) async throws {
         guard let api = cloudAPI else { throw CloudError.notConfigured }
         struct B: Encodable { var kind: String; var id: String?; var path: String?; var pinned: Bool }
+        let session = library.session
+        if let path, serverId(for: path) == nil {
+            _ = try await syncForCommand()
+            guard serverId(for: path) != nil else { throw CloudError.notConfigured }
+        }
         let before = pins
         let body: B
         if let path {
@@ -325,9 +437,9 @@ final class NotesStore {
         } else { return }
         do {
             let r = try await api.request("POST", "/pins", body: body, as: RecentList.self)
-            setPins(r.items)
+            if session == library.session { setPins(r.items) }
         } catch {
-            setPins(before)
+            if session == library.session { setPins(before) }
             throw error
         }
     }
@@ -347,11 +459,30 @@ final class NotesStore {
             seen.insert(NotePaths.key(p))
             paths.append(p)
         }
-        UserDefaults.standard.set(Array(paths.prefix(60)), forKey: Self.recentKey)
+        UserDefaults.standard.set(Array(paths.prefix(60)), forKey: recentKey)
         recentVersion += 1
     }
 
     // MARK: 标签
+
+    /// 索引要用的文件清单
+    var indexFiles: [NoteIndex.File] {
+        items.filter { !$0.isDir }.map { NoteIndex.File(path: $0.path, isMarkdown: $0.isMarkdown, modified: $0.modified) }
+    }
+
+    /// 文件夹有变化后在后台重算每篇笔记的标签（只重读改过的那几篇），算完再交给界面
+    private func refreshTagIndex() {
+        let files = indexFiles, index = self.index
+        tagTask?.cancel()
+        tagTask = Task { [weak self] in
+            let tags = await index.tags(in: files)
+            guard !Task.isCancelled else { return }
+            self?.tagIndex = tags
+        }
+    }
+    @ObservationIgnored private var tagTask: Task<Void, Never>?
+    /// 每篇笔记的标签（后台算好的；「全部标签」和「某个标签下的笔记」用它，不逐篇读盘）
+    private(set) var tagIndex: [String: [String]] = [:]
 
     @ObservationIgnored private var tagCache: [String: (Date, [String])] = [:]
 
@@ -368,9 +499,9 @@ final class NotesStore {
     func allTags() -> [String: Int] {
         var count: [String: Int] = [:]
         var display: [String: String] = [:]
-        for p in markdownPaths {
+        for (_, list) in tagIndex {
             var seen = Set<String>()
-            for t in tags(p) {
+            for t in list {
                 let parts = t.split(separator: "/").map(String.init)
                 for i in parts.indices {
                     let full = parts[...i].joined(separator: "/")
@@ -386,7 +517,7 @@ final class NotesStore {
     /// 带这个标签（或下级标签）的笔记，最近修改的在前
     func notes(withTag tag: String) -> [Item] {
         let t = tag.lowercased()
-        return items.filter { $0.isMarkdown && tags($0.path).contains { $0.lowercased() == t || $0.lowercased().hasPrefix(t + "/") } }
+        return items.filter { $0.isMarkdown && (tagIndex[$0.path] ?? []).contains { $0.lowercased() == t || $0.lowercased().hasPrefix(t + "/") } }
             .sorted { $0.modified > $1.modified }
     }
 
@@ -419,7 +550,7 @@ final class NotesStore {
 
     /// 首页用的今日手帐：(路径, 关联对话用的 id)。由服务器建（和网页同一篇，id 是服务器的笔记 id）
     func today(_ s: NoteTemplates.Settings) async throws -> MessageContext.NoteRef {
-        guard let api = cloudAPI else { throw CloudError.notConfigured }
+        let api = try await syncForCommand()
         struct R: Decodable { var note: CloudNoteMeta }
         let r: R = try await api.request("POST", "/notes/today")
         if !exists(r.note.path) { await sync() }
@@ -428,7 +559,7 @@ final class NotesStore {
 
     /// 首页说的话记进今天手帐的「随心聊」，返回记到的那篇
     func jot(_ text: String, _ s: NoteTemplates.Settings) async throws -> MessageContext.NoteRef {
-        guard let api = cloudAPI else { throw CloudError.notConfigured }
+        let api = try await syncForCommand()
         struct B: Encodable { var text: String }
         struct R: Decodable { var note: CloudNoteMeta }
         let r: R = try await api.request("POST", "/notes/journal", body: B(text: text))
@@ -455,37 +586,79 @@ final class NotesStore {
         return r.items
     }
 
-    /// 快速添加的待办记进今天手帐的「随手记」（「- [ ] 事项 📅 日期」），返回记到的那篇
-    /// 返回写进去的那一行的到期日（规则认不出的日期由服务器问模型，所以要看服务器写了什么）；
-    /// due 和服务器都没认出日期时用 defaultDue（今天页：今天）
+    /// 和内嵌待办页共用同一次本机写入。writeFromPage 负责刷新编辑器、安排同步。
+    private func commitTasks<B: Encodable>(_ body: B, settings s: NoteTemplates.Settings) throws -> String {
+        guard cloudAPI != nil, state.switching != true else { throw CloudError.notConfigured }
+        let result = LocalNotesAPI.request(method: "POST", path: "/notes/tasks/add",
+            body: String(decoding: try JSONEncoder().encode(body), as: UTF8.self),
+            settings: ["language": s.lang.rawValue, "notesTemplateFolder": s.templateFolder,
+                       "notesDailyFolder": s.dailyFolder, "notesDailyFormat": s.dailyFormat,
+                       "notesDailyTemplate": s.dailyTemplate])
+        let reply = try JSONSerialization.jsonObject(with: Data(result.body.utf8)) as? [String: Any]
+        guard result.status == 200, let line = reply?["line"] as? String else {
+            throw CloudError.http(result.status, reply?["error"] as? String ?? String(localized: "未保存"))
+        }
+        return line
+    }
+
     func addTask(_ text: String, due: String?, defaultDue: String? = nil, _ s: NoteTemplates.Settings) async throws -> String? {
-        guard let api = cloudAPI else { throw CloudError.notConfigured }
-        // 由服务器写（同网页），避免本机副本还没同步到今天手帐时写出冲突
-        struct B: Encodable { var text: String; var due: String?; var defaultDue: String? }
-        struct R: Decodable { var line: String }
-        let r: R = try await api.request("POST", "/notes/tasks/add", body: B(text: text, due: due, defaultDue: defaultDue), timeout: 30)
-        scheduleSync()
-        return r.line.range(of: #"📅 \d{4}-\d{2}-\d{2}$"#, options: .regularExpression).map { String(r.line[$0].suffix(10)) }
+        struct Body: Encodable { var text: String; var due: String?; var defaultDue: String? }
+        let line = try commitTasks(Body(text: text, due: due, defaultDue: defaultDue), settings: s)
+        return line.range(of: #"📅 \d{4}-\d{2}-\d{2}$"#, options: .regularExpression).map { String(line[$0].suffix(10)) }
+    }
+
+    func addPlannedTasks(_ items: [CalendarEventDraft.PlannedTask], _ s: NoteTemplates.Settings) async throws {
+        struct Body: Encodable { let items: [CalendarEventDraft.PlannedTask] }
+        _ = try commitTasks(Body(items: items), settings: s)
     }
 
     /// 新建笔记后光标放到哪里（按路径，打开时取走）
     @ObservationIgnored var pendingCursor: [String: Int] = [:]
+    /// 点「灵感」新建的笔记：第一次离开时还是空的就删掉，不留一堆只有时间的空笔记（和网页一样）
+    @ObservationIgnored var discardIfEmpty: Set<String> = []
+    /// 这几篇打开时是阅读状态：刚从外面导入的文件，和这次打开 App 期间切到阅读的（页面重建后接着是阅读，见 NoteDetailView）
+    @ObservationIgnored var pendingReading: Set<String> = []
     /// 打开后滚到哪里（UTF-16 偏移；从待办列表打开时用）
     @ObservationIgnored var pendingOffset: [String: Int] = [:]
 
-    /// 放进默认模板：由服务器放（服务器记着放过哪些，新加的默认模板会补上一次）
-    func seedTemplatesIfNeeded(_ s: NoteTemplates.Settings) async {
-        guard let api = cloud?.api else { return }
-        // v6：服务器把过时的默认模板（待办、会议记录、读书笔记、周回顾、文章）移进回收站，补上新的默认模板，
-        // 日记模板补上「随心聊」一节，再调用一次
-        let key = "notes.templatesSeeded.v6." + api.base
-        guard !UserDefaults.standard.bool(forKey: key) else { return }
-        await sync()
+    // A device-only library never sends personal templates to the organization.
+    /// restore：用户点了「补回默认模板」，以前放过又删掉的也重新放一份；返回这次放了几个（只在本机笔记库里算）
+    @discardableResult
+    func seedTemplatesIfNeeded(_ s: NoteTemplates.Settings, restore: Bool = false) async -> Int {
+        guard let api = cloud?.api else { return 0 }
+        var added = 0
         do {
-            try await api.perform("POST", "/notes/seed-templates")
-            UserDefaults.standard.set(true, forKey: key)
-            await sync()
-        } catch {}
+            let scope = try await DeviceLibrary.scope(api)
+            guard api.token == cloud?.api?.token else { return 0 }
+            if let scope {
+                let key = "library.templates." + scope
+                let previous = UserDefaults.standard.stringArray(forKey: key) ?? []
+                var done = Set(previous)
+                for entry in NoteTemplates.defaultSet(s.lang) where restore || !done.contains(entry.name) {
+                    let path = NoteTemplates.templatePath(s, entry.name)
+                    if !exists(path) && !fm.fileExists(atPath: url(path).path) {
+                        try write(path, entry.content, sync: false)
+                        added += 1
+                    }
+                    done.insert(entry.name)
+                }
+                if done.count != previous.count { UserDefaults.standard.set(Array(done), forKey: key) }
+            } else {
+                let digest = Data(SHA256.hash(data: Data(state.account.utf8))).base64EncodedString()
+                let key = "notes.templatesSeeded.v7." + digest
+                guard !UserDefaults.standard.bool(forKey: key) else { return 0 }
+                try await api.perform("POST", "/notes/seed-templates")
+                guard api.token == cloud?.api?.token else { return 0 }
+                UserDefaults.standard.set(true, forKey: key)
+                await sync()
+            }
+        } catch { if !Self.isCancelled(error) { syncError = error.localizedDescription } }
+        return added
+    }
+
+    /// 请求被取消（切账号、页面关掉、App 退到后台）不是出错，不显示成红色提示
+    static func isCancelled(_ error: Error) -> Bool {
+        error is CancellationError || (error as? URLError)?.code == .cancelled
     }
 
     // MARK: 待办
@@ -577,7 +750,7 @@ final class NotesStore {
         let all = items   // 读一下，界面才会在列表变了时刷新
         if childIndex == nil {
             childIndex = Dictionary(grouping: all) { NotePaths.parent($0.path) }.mapValues {
-                $0.sorted { a, b in a.isDir != b.isDir ? a.isDir : a.name.localizedStandardCompare(b.name) == .orderedAscending }
+                $0.sorted(by: Item.navigationOrder)
             }
         }
         return childIndex?[folder] ?? []
@@ -600,16 +773,17 @@ final class NotesStore {
         if let m = excerptMemo[it.path], m.mtime == it.modified, m.size == size { return m.text }
         guard !excerptPending.contains(it.path) else { return excerptMemo[it.path]?.text }
         excerptPending.insert(it.path)
-        let path = it.path, file = url(it.path), mtime = it.modified
+        let path = it.path, file = url(it.path), mtime = it.modified, session = library.session
         Task.detached(priority: .utility) { [weak self] in
             let text = NotePages.excerpt((try? String(contentsOf: file, encoding: .utf8)) ?? "")
-            await self?.excerptReady(path, mtime: mtime, size: size, text: text)
+            await self?.excerptReady(path, session: session, mtime: mtime, size: size, text: text)
         }
         // 改过的笔记先显示旧摘要，免得一闪
         return excerptMemo[it.path]?.text
     }
 
-    private func excerptReady(_ path: String, mtime: Date, size: Int64, text: String) {
+    private func excerptReady(_ path: String, session: UUID, mtime: Date, size: Int64, text: String) {
+        guard session == library.session else { return }
         excerptPending.remove(path)
         excerptMemo[path] = (mtime, size, text)
         // 一屏几十行几乎同时算好：合成一次刷新
@@ -632,12 +806,71 @@ final class NotesStore {
     }
 
     /// 保存一篇笔记（编辑器自动保存、存为笔记）。之后安排同步
+    private func mutate(_ path: String, to: String? = nil, delete: Bool = false, _ action: () throws -> Void) throws {
+        guard state.switching != true else { throw CloudError.notConfigured }
+        guard !state.account.isEmpty else { return try action() }
+        let before = state.pending
+        var pending = before ?? NoteSync.Pending()
+        pending.record(path, to: to, delete: delete, entries: state.entries)
+        var next = state
+        next.pending = pending
+        try JSONEncoder().encode(next).write(to: stateURL, options: .atomic)
+        state = next
+        pendingChanges = pending.items
+        do { try action() }
+        catch {
+            state.pending = before
+            saveState()
+            throw error
+        }
+        if isSyncing { again = true }
+    }
+
+    func restoreRecovery(_ file: URL) throws -> String {
+        guard recoveryFiles.contains(file) else { throw CocoaError(.fileNoSuchFile) }
+        let name = file.deletingPathExtension().lastPathComponent + "-" + String(UUID().uuidString.prefix(8))
+        if file.pathExtension.lowercased() == "md" {
+            return try create(in: "", title: String(name), content: String(contentsOf: file, encoding: .utf8))
+        }
+        let saved = try saveAttachment(Data(contentsOf: file), preferredName: String(name) + "." + file.pathExtension)
+        return NotePaths.join(folder(.attachments), saved)
+    }
+
+    func discardRecovery(_ file: URL) throws {
+        guard recoveryFiles.contains(file) else { throw CocoaError(.fileNoSuchFile) }
+        try fm.removeItem(at: file)
+        recoveryFiles.removeAll { $0 == file }
+    }
+
+    /// Preserve a late editor save independently of the main sync journal.
+    func recoverEdit(_ path: String, content: String) throws {
+        let draft = url(".ardelva-recovery/" + UUID().uuidString + "/" + path)
+        try fm.createDirectory(at: draft.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(content.utf8).write(to: draft, options: .atomic)
+        recoveryFiles.append(draft)
+    }
+
     func write(_ path: String, _ content: String, sync: Bool = true) throws {
         let u = url(path)
         try fm.createDirectory(at: u.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data(content.utf8).write(to: u, options: .atomic)
+        try mutate(path) { try Data(content.utf8).write(to: u, options: .atomic) }
         refreshItem(path)
         if sync { scheduleSync(after: 2) }
+    }
+
+    func createInspiration() throws -> String {
+        let folder = lang.localName(.inspiration, exists: exists)
+        let path = try create(in: folder, title: NoteLang.inspirationTitle())
+        pendingCursor[path] = 0
+        discardIfEmpty.insert(path)
+        return path
+    }
+
+    /// 离开一篇笔记时调用：是刚点「灵感」建的、而且还是空的，就删掉
+    func leave(_ path: String) {
+        guard discardIfEmpty.remove(path) != nil, exists(path),
+              read(path).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        try? delete(path)
     }
 
     /// 在 folder 下新建笔记，名字重复时加 2、3…，返回路径
@@ -651,22 +884,43 @@ final class NotesStore {
         return path
     }
 
-    /// 用 Ardelva 打开外面的 Markdown 文件（「文件」、访达、别的 App 里选「用 Ardelva 打开」）：复制进笔记库的根目录，返回笔记路径。
-    /// 同名而且内容一样的笔记已经有了（同一个文件又打开一次）就直接用那一篇，不再多存一份
+    /// 用 Ardelva 打开外面的 Markdown 文件（「文件」、访达、别的 App 里选「用 Ardelva 打开」，或者拖进窗口）：
+    /// 存进个人库的根目录，返回笔记路径
     func importMarkdownFile(_ url: URL) throws -> String {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         let data = try Data(contentsOf: url)
         guard let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .utf16) else { throw CocoaError(.fileReadInapplicableStringEncoding) }
-        let title = url.deletingPathExtension().lastPathComponent
+        return try importMarkdown(title: url.deletingPathExtension().lastPathComponent, text: text)
+    }
+
+    /// 外面来的别的文件（用 Ardelva 打开、分享过来的 PDF、图片、压缩包…）：原样存进个人库的「附件」，返回路径。
+    /// 同名同内容的已经有了就直接用那一个（同一个文件又打开一次不多存一份）
+    func importAttachmentFile(_ url: URL, name: String? = nil) throws -> String {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        guard size <= NotePaths.maxAttachmentBytes else { throw NotesError.fileTooBig }
+        let saved = try saveAttachment(Data(contentsOf: url), preferredName: name ?? url.lastPathComponent)
+        return NotePaths.join(folder(.attachments), saved)
+    }
+
+    /// 外面来的一篇 Markdown（用 Ardelva 打开的文件、分享过来的文件）存进个人库的根目录，返回笔记路径。
+    /// 同名而且内容一样的笔记已经有了（同一个文件又打开一次）就直接用那一篇，不再多存一份。
+    /// 打开时先是阅读状态（别人发来的文件多半是先看，不会一碰就改动）
+    func importMarkdown(title: String, text: String) throws -> String {
+        // 原文一个字不少地存；超过单篇上限的不存（不截断），告诉用户原因
+        guard text.utf8.count <= NotePaths.maxNoteBytes else { throw NotesError.tooBig }
         let same = NotePaths.join("", NotePaths.safeFileName(title) + ".md")
-        if exists(same), read(same) == text { return same }
-        return try create(in: "", title: title, content: text)
+        let path = exists(same) && read(same) == text ? same : try create(in: "", title: title, content: text)
+        // 这一篇正开着（同一个文件又打开一次）：不动它现在的状态
+        if visiblePath != path { pendingReading.insert(path) }
+        return path
     }
 
     func mkdir(_ path: String) throws {
         guard let p = NotePaths.normalize(path) else { throw NotesError.badPath }
-        try fm.createDirectory(at: url(p), withIntermediateDirectories: true)
+        try mutate(p) { try fm.createDirectory(at: url(p), withIntermediateDirectories: true) }
         reload()
         scheduleSync(after: 1)
     }
@@ -681,7 +935,7 @@ final class NotesStore {
             ? items.filter { $0.isMarkdown && $0.path.hasPrefix(from + "/") }.map { ($0.path, to + $0.path.dropFirst(from.count)) }
             : (NotePaths.isMarkdown(from) ? [(from, to)] : [])
         try fm.createDirectory(at: url(to).deletingLastPathComponent(), withIntermediateDirectories: true)
-        try fm.moveItem(at: url(from), to: url(to))
+        try mutate(from, to: to) { try fm.moveItem(at: url(from), to: url(to)) }
         movedPaths[from] = to
         for (o, n) in moved { movedPaths[o] = n }
         reload()
@@ -702,6 +956,39 @@ final class NotesStore {
     func serverId(for path: String) -> String? {
         let k = NotePaths.key(path)
         return state.entries.first { NotePaths.key($0.value.path) == k }?.key
+    }
+
+    /// 依赖个人库现状的服务端命令，先让本机提交得到确认。
+    private func syncForCommand() async throws -> CloudAPI {
+        guard let api = cloudAPI else { throw CloudError.notConfigured }
+        let session = library.session, previous = completedRounds
+        await sync()
+        while isSyncing { try await Task.sleep(for: .milliseconds(80)) }
+        try Task.checkCancellation()
+        guard session == library.session, api.token == cloudAPI?.token, api.base == cloudAPI?.base,
+              completedRounds != previous, failStreak == 0, migrationAccount == nil,
+              !deviceOnly, pendingMassDelete == nil else {
+            throw CloudError.http(409, String(localized: "文件尚未同步或已变化，请核对后重试"))
+        }
+        return api
+    }
+
+    /// 等待当前同步和排队的下一轮结束，确认每份输入仍是点按时的内容。
+    func confirmedSources(_ path: String, attachments: [String] = []) async throws -> (id: String, files: [String], revisions: [String: Int]) {
+        let pending = CloudError.http(409, String(localized: "文件尚未同步或已变化，请核对后重试"))
+        let sources = try ([path] + attachments).map { name -> (String, String) in
+            guard let hash = syncFiles.hash(name) else { throw pending }
+            return (name, hash)
+        }
+        _ = try await syncForCommand()
+        let ids = try sources.map { source -> String in
+            let (name, hash) = source
+            guard let id = serverId(for: name), let entry = state.entries[id],
+                  entry.path == name, entry.hash == hash, syncFiles.hash(name) == hash else { throw pending }
+            return id
+        }
+        let versions = state.entries.filter { ids.contains($0.key) }.mapValues(\.rev)
+        return (ids[0], Array(ids.dropFirst()), versions)
     }
 
     /// 分享前核对用户刚刚保存的版本。同步失败或产生冲突时，不能用旧版本代替。
@@ -739,28 +1026,48 @@ final class NotesStore {
     }
 
     func delete(_ path: String) throws {
-        try fm.removeItem(at: url(path))
+        try mutate(path, delete: true) { try fm.removeItem(at: url(path)) }
         reload()
         scheduleSync(after: 1)
+        let folder = NotePaths.parent(path)
+        guard NotePaths.isMarkdown(path), !folder.isEmpty else { return }
+        for language in [NoteLang.zh, .en] {
+            let list = NotePaths.join(folder, language.name(.mailTodo) + ".md")
+            guard exists(list) else { continue }
+            let before = read(list)
+            if let after: String = JSCore.call("todo.finishMailTasks", list, before, path, NoteTodo.today()), after != before {
+                try write(list, after)
+                bump(list)
+            }
+        }
+    }
+
+    // Keep clipboard ownership in memory and invalidate it on account changes.
+    var documentCopy: (session: UUID, change: Int, path: String, hash: String)?
+
+    func attachmentOwners(_ path: String) -> [String] {
+        // Before first sync there may be no server id yet.
+        [serverId(for: path), Self.sha256(Data(NotePaths.key(path).utf8))].compactMap { $0 }
     }
 
     /// 存附件（粘贴 / 选择的图片），返回文件名（用于 ![[名字]]）
-    func saveAttachment(_ data: Data, preferredName: String) throws -> String {
+    func saveAttachment(_ data: Data, preferredName: String, document: String? = nil) throws -> String {
         let ext = (preferredName as NSString).pathExtension.lowercased()
         let stem = NotePaths.safeFileName((preferredName as NSString).deletingPathExtension, fallback: lang == .en ? "Image" : "图片")
         var name = ext.isEmpty ? stem : "\(stem).\(ext)"
         // 同名、同内容的附件已经有了：直接用它（同一个生成的文件存两次不重复）
-        if let same = items.first(where: { !$0.isDir && $0.name.lowercased() == name.lowercased() }),
+        if document == nil, let same = items.first(where: { !$0.isDir && $0.name.lowercased() == name.lowercased() }),
            (try? Data(contentsOf: url(same.path))) == data {
             return same.name
         }
         if items.contains(where: { $0.name.lowercased() == name.lowercased() }) {
-            name = "\(stem)-\(String(Int(Date().timeIntervalSince1970), radix: 36))" + (ext.isEmpty ? "" : ".\(ext)")
+            name = "\(stem)-\(UUID().uuidString.prefix(10))" + (ext.isEmpty ? "" : ".\(ext)")
         }
-        let dir = folder(.attachments)
+        var dir = folder(.attachments)
+        if let document, let owner = attachmentOwners(document).first { dir += "/" + owner }
         let path = "\(dir)/\(name)"
         try fm.createDirectory(at: url(dir), withIntermediateDirectories: true)
-        try data.write(to: url(path), options: .atomic)
+        try mutate(path) { try data.write(to: url(path), options: .atomic) }
         reload()
         scheduleSync(after: 1)
         return name
@@ -779,55 +1086,17 @@ final class NotesStore {
 
     // MARK: 链接、搜索
 
-    struct Backlink: Identifiable {
-        var path: String
-        var lines: [String]
-        var id: String { path }
+    typealias Backlink = NoteIndex.Backlink
+    typealias SearchHit = NoteIndex.SearchHit
+
+    /// 哪些笔记链接到了 path（在后台查）
+    func backlinks(to path: String) async -> [Backlink] {
+        await index.backlinks(to: path, in: indexFiles)
     }
 
-    /// 哪些笔记链接到了 path
-    func backlinks(to path: String) -> [Backlink] {
-        let paths = markdownPaths
-        let key = NotePaths.linkKey(path)
-        // 附件：按全部附件的路径解析链接（[[x.html]]、![[图.png]]）
-        let isNote = path.lowercased().hasSuffix(".md")
-        let targets = isNote ? paths : items.filter { !$0.isDir && !$0.isMarkdown }.map(\.path)
-        var out: [Backlink] = []
-        for p in paths where p != path {
-            let text = read(p)
-            guard text.contains("[[") else { continue }
-            let hits = NotePaths.parseLinks(text).filter { NotePaths.linkKey($0.target) == key && NotePaths.resolve($0.target, in: targets, from: p) == path }
-            guard !hits.isEmpty else { continue }
-            let lines = text.split(separator: "\n").map(String.init).filter { l in hits.contains { l.contains($0.target) } }
-            out.append(Backlink(path: p, lines: Array(lines.map { $0.trimmingCharacters(in: .whitespaces) }.prefix(3))))
-        }
-        return out
-    }
-
-    struct SearchHit: Identifiable {
-        var path: String
-        var snippet: String
-        var id: String { path }
-    }
-
-    func search(_ query: String) -> [SearchHit] {
-        let words = query.lowercased().split(whereSeparator: { $0.isWhitespace }).map(String.init)
-        guard !words.isEmpty else { return [] }
-        var out: [(SearchHit, Int)] = []
-        for it in items where !it.isDir {
-            let text = it.isMarkdown ? read(it.path) : ""
-            let hay = (it.path + "\n" + text).lowercased()
-            guard words.allSatisfy({ hay.contains($0) }) else { continue }
-            let score = words.reduce(0) { $0 + (it.path.lowercased().contains($1) ? 10 : 1) }
-            var snippet = String(text.prefix(100))
-            if let r = text.range(of: words[0], options: .caseInsensitive) {
-                let start = text.index(r.lowerBound, offsetBy: -30, limitedBy: text.startIndex) ?? text.startIndex
-                let end = text.index(r.upperBound, offsetBy: 70, limitedBy: text.endIndex) ?? text.endIndex
-                snippet = (start > text.startIndex ? "…" : "") + text[start..<end]
-            }
-            out.append((SearchHit(path: it.path, snippet: snippet.replacingOccurrences(of: "\n", with: " ")), score))
-        }
-        return out.sorted { $0.1 > $1.1 }.map(\.0).prefix(50).map { $0 }
+    /// 搜索路径和正文（在后台查；调用的任务被取消时提前结束，返回空）
+    func search(_ query: String) async -> [SearchHit] {
+        await index.search(query, in: indexFiles)
     }
 
     // MARK: 存为笔记（对话 → Markdown）
@@ -873,6 +1142,7 @@ final class NotesStore {
         }
     }
 
+    private var completedRounds = 0
     /// 连续同步失败的次数（决定下次重试等多久）
     private var failStreak = 0
 
@@ -887,6 +1157,14 @@ final class NotesStore {
     /// 导入文档（.md、.docx 或装着它们的 .zip）到 folder：服务器转成笔记，导入完同步下来
     func importDocument(_ file: URL, name: String, into folder: String) async throws -> ImportResult {
         guard let api = cloudAPI else { throw CloudError.notConfigured }
+        if try await DeviceLibrary.scope(api) != nil {
+            guard name.lowercased().hasSuffix(".md"), let path = NotePaths.normalize(folder.isEmpty ? name : folder + "/" + name),
+                  !exists(path) else { throw CloudError.http(409, String(localized: "请导入名称不重复的 Markdown 文件")) }
+            try write(path, String(contentsOf: file, encoding: .utf8))
+            return ImportResult(notes: [path], files: [], root: folder, skipped: [])
+        }
+        _ = try await syncForCommand()
+        guard cloudAPI?.token == api.token, cloudAPI?.base == api.base else { throw CloudError.notConfigured }
         var q = URLComponents()
         q.queryItems = [URLQueryItem(name: "name", value: name), URLQueryItem(name: "folder", value: folder)]
         var req = try api.authorizedRequest("POST", "/notes/import?" + (q.percentEncodedQuery ?? ""), contentType: "application/octet-stream")
@@ -899,7 +1177,92 @@ final class NotesStore {
         }
         let r = try JSONDecoder().decode(ImportResult.self, from: data)
         await sync()
+        // 已经有一轮同步在跑时 sync() 只是排队、马上返回：等它把导入的笔记取回来，
+        // 否则调用方接着打开的是一篇本机还没有的笔记（空白页，文件夹里也看不到）
+        while isSyncing && !Task.isCancelled { try? await Task.sleep(for: .milliseconds(80)) }
         return r
+    }
+
+    /// 登录之前完成本机目录切换，避免新账号短暂看到旧笔记。
+    func prepareSignIn(_ api: CloudAPI, userID: String) throws {
+        try prepareAccount(api, userID: userID)
+    }
+
+    private func prepareAccount(_ api: CloudAPI, userID: String?) throws {
+        // 换了服务器或账号：从头同步。上一个账号的笔记不能传到新账号里：整个文件夹挪到一边留作备份，
+        // 新账号的笔记重新下载。第一次同步（以前没登录过）时本机已有的笔记照常上传
+        let digest = Data(SHA256.hash(data: Data(api.token.utf8))).base64EncodedString()
+        let (account, fixedToken) = CloudAccount.noteIdentity(server: api.base, token: api.token, userID: userID, digest: digest)
+        if state.account != account || state.switching == true {
+            defer {
+                LocalNotesAPI.invalidateVault()
+                blockedPaths = []
+                recoveryFiles = []
+                lastSync = nil
+                failStreak = 0
+                syncFailure = nil
+                libraryMode = .unknown
+                pendingChanges = state.pending?.items ?? [:]
+                library = LibraryNavigation(account: state.account)
+                aliasWarming = false
+                aliasCache.removeAll()
+                taskCache.removeAll()
+                pageCache.removeAll()
+                tagCache.removeAll()
+                tagIndex = [:]
+                Task { [index] in await index.reset() }
+                iconCache.removeAll()
+                excerptMemo.removeAll()
+                excerptPending.removeAll()
+                pendingJump.removeAll()
+                pendingCursor.removeAll()
+                discardIfEmpty.removeAll()
+                pendingOffset.removeAll()
+                serverRecent = []
+                recentVersion += 1
+                restorePins()
+            }
+            // 旧状态损坏或临时不可读时，不能把整库当成首次登录时的待上传文件。
+            if state.account.isEmpty && fm.fileExists(atPath: stateURL.path) {
+                state = try JSONDecoder().decode(SyncState.self, from: Data(contentsOf: stateURL))
+            }
+            if let fixedToken, state.account == fixedToken && state.switching != true {
+                var migrated = state
+                migrated.account = account
+                try JSONEncoder().encode(migrated).write(to: stateURL, options: .atomic)
+                state = migrated
+            }
+            if state.account != account || state.switching == true {
+                let next = SyncState(seq: 0, entries: [:], account: account)
+                if !state.account.isEmpty {
+                    // 若在移开目录之后、写入新状态之前崩溃，下次无论登录哪个账号都先隔离目录。
+                    // 不能让旧的同步清单把空目录当成用户删除了全部笔记。
+                    var switching = state
+                    switching.switching = true
+                    try JSONEncoder().encode(switching).write(to: stateURL, options: .atomic)
+                    state = switching
+                    try setAsidePreviousAccount()
+                    openPath = nil
+                    visiblePath = nil
+                    contentVersion.removeAll()
+                    showRoot = true
+                }
+                try JSONEncoder().encode(next).write(to: stateURL, options: .atomic)
+                state = next
+                syncFiles = NoteSync.Files.folder(root, sha256: NotesStore.sha256)
+                movedPaths.removeAll()
+                refreshFolderIcons()
+                pendingMassDelete = nil
+                allowMassDelete = false
+            }
+        }
+    }
+
+    private func retrySync(_ error: Error) {
+        SyncFailures.shared.record(.notes, error)
+        failStreak += 1
+        if !Self.isCancelled(error) { syncFailure = error.localizedDescription }
+        scheduleSync(after: SyncFailures.backoff(failStreak))
     }
 
     func sync() async {
@@ -907,87 +1270,88 @@ final class NotesStore {
         if isSyncing { again = true; return }
         isSyncing = true
         defer { isSyncing = false }
-        // 换了服务器或账号：从头同步。上一个账号的笔记不能传到新账号里：整个文件夹挪到一边留作备份，
-        // 新账号的笔记重新下载。第一次同步（以前没登录过）时本机已有的笔记照常上传
-        // 固定令牌没有用户前缀。旧版曾把整个固定令牌当作账号标识，原地迁移匹配的记录。
-        let parts = api.token.components(separatedBy: "~")
-        let account: String
-        if let bound = Keychain.account, bound.token(for: api.base) == api.token {
-            account = api.base + "|" + bound.userID
-        } else if parts.count == 3 {
-            account = api.base + "|" + parts[0]
-        } else {
-            let digest = Data(SHA256.hash(data: Data(api.token.utf8))).base64EncodedString()
-            account = api.base + "|legacy:" + digest
-        }
-        if state.account != account || state.switching == true {
-            do {
-                // 旧状态损坏或临时不可读时，不能把整库当成首次登录时的待上传文件。
-                if state.account.isEmpty && fm.fileExists(atPath: stateURL.path) {
-                    state = try JSONDecoder().decode(SyncState.self, from: Data(contentsOf: stateURL))
-                }
-                if parts.count == 1 && state.account == api.base + "|" + api.token && state.switching != true {
-                    var migrated = state
-                    migrated.account = account
-                    try JSONEncoder().encode(migrated).write(to: stateURL, options: .atomic)
-                    state = migrated
-                }
-                if state.account != account || state.switching == true {
-                    let next = SyncState(seq: 0, entries: [:], account: account)
-                    if !state.account.isEmpty {
-                        // 若在移开目录之后、写入新状态之前崩溃，下次无论登录哪个账号都先隔离目录。
-                        // 不能让旧的同步清单把空目录当成用户删除了全部笔记。
-                        var switching = state
-                        switching.switching = true
-                        try JSONEncoder().encode(switching).write(to: stateURL, options: .atomic)
-                        state = switching
-                        try setAsidePreviousAccount()
-                    }
-                    try JSONEncoder().encode(next).write(to: stateURL, options: .atomic)
-                    state = next
-                    syncFiles = NoteSync.Files.folder(root, sha256: NotesStore.sha256)
-                    movedPaths.removeAll()
-                    refreshFolderIcons()
-                    pendingMassDelete = nil
-                    allowMassDelete = false
-                }
-            } catch {
-                syncError = String(localized: "换了账号，但没能把上一个账号的笔记移开：\(error.localizedDescription)")
-                SyncFailures.shared.record(.notes, error)
+        do {
+            let bound = Keychain.account
+            try prepareAccount(api, userID: bound?.token(for: api.base) == api.token ? bound?.userID : nil)
+            // Discover policy before constructing the sync transport, including
+            // on a fresh install. An unavailable policy must never trigger uploads.
+            let local = try await DeviceLibrary.scope(api) != nil
+            let replica = try await DeviceLibrary.replica(api)
+            guard cloud.api?.base == api.base, cloud.api?.token == api.token else { return }
+            if local {
+                syncFailure = nil
+                libraryMode = .local
+                syncError = nil
                 return
             }
+            if let account = replica, !DeviceLibrary.linked(account) {
+                let hasTables = try DeviceLibrary.hasDeviceTables(account)
+                if hasTables || (state.entries.isEmpty && !Self.scan(root).isEmpty) {
+                    syncFailure = nil
+                    libraryMode = .awaitingLink(account)
+                    return
+                }
+                DeviceLibrary.link(account)
+                DeviceLibrary.scheduleTables()
+            }
+            libraryMode = .sync
+        } catch {
+            guard cloud.isCurrent(api) else { return }
+            retrySync(error)
+            return
         }
         repeat {
             again = false
             let r: NoteSync.Outcome
+            let sent = state.pending ?? NoteSync.Pending()
+            let audit = Date().timeIntervalSince(state.lastAudit ?? .distantPast) >= 86400
             do {
-                r = try await NoteSync.run(files: syncFiles, state: NoteSync.State(seq: state.seq, entries: state.entries),
+                let snapshot = NoteSync.State(seq: audit ? 0 : state.seq, entries: state.entries, identities: sent.identities)
+                r = try await NoteSync.run(files: syncFiles, state: snapshot,
                                            allowMassDelete: allowMassDelete, transport: Self.transport(api))
             } catch {
                 // 规则包本身出了问题（不该发生）：当作一次失败，状态不动
-                SyncFailures.shared.record(.notes, error)
-                failStreak += 1
-                scheduleSync(after: SyncFailures.backoff(failStreak))
+                guard cloud.isCurrent(api) else { return }
+                retrySync(error)
                 break
             }
             guard cloud.api?.base == api.base, cloud.api?.token == api.token else {
                 scheduleSync(after: 0.2)
                 return
             }
+            let previous = state.entries
             apply(r)
-            saveState()
-            if r.cancelled == true { break }
-            if let e = r.error {
-                // 网络同步失败：不在界面上提示，记进统计，过一会儿自动再试
-                SyncFailures.shared.record(.notes, r.underlying ?? CloudError.http(e.status ?? 0, e.message))
+            if pendingMassDelete == nil {
+                state.pending?.acknowledge(sent, previous: previous, result: r, files: syncFiles)
+                if audit && r.cancelled != true && r.error == nil { state.lastAudit = Date() }
+            }
+            guard saveState() else {
                 failStreak += 1
                 scheduleSync(after: SyncFailures.backoff(failStreak))
                 break
             }
+            if r.cancelled == true {
+                scheduleSync(after: SyncFailures.backoff(failStreak))
+                break
+            }
+            if let e = r.error {
+                if let underlying = r.underlying { retrySync(underlying) }
+                else if let status = e.status { retrySync(CloudError.http(status, e.message)) }
+                else { retrySync(e) }
+                break
+            }
+            syncFailure = nil
             failStreak = 0
-            lastSync = Date()
+            completedRounds += 1
+            blockedPaths = r.notices.filter { ["noteTooBig", "fileTooBig", "notText"].contains($0.kind) }.map(\.path)
+            if pendingMassDelete == nil && pendingCount == 0 && blockedPaths.isEmpty && r.notices.isEmpty {
+                lastSync = Date()
+            }
         } while again
+        // 扫描期间到达的服务器通知不能被正在结束的这一轮吞掉。
+        again = false
         await reloadInBackground()
+        if again { scheduleSync() }
     }
 
     /// 一次同步的结果记到界面上：新的同步状态、改写了哪些文件、要提示用户的事
@@ -1003,7 +1367,7 @@ final class NotesStore {
             switch n.kind {
             case "noteTooBig": syncError = String(localized: "「\(n.path)」超过 1 MB，没有同步")
             case "notText": syncError = String(localized: "「\(n.path)」不是 UTF-8 文本，没有同步")
-            case "fileTooBig": syncError = String(localized: "「\(n.path)」超过 20 MB，没有同步")
+            case "fileTooBig": syncError = String(localized: "「\(n.path)」超过 50 MiB，没有同步")
             case "conflict":
                 syncError = String(localized: "「\(NotePaths.baseName(n.path))」在别处也改了同一处，你的版本另存为「\(NotePaths.baseName(n.copy ?? ""))」")
             default: break
@@ -1037,7 +1401,11 @@ final class NotesStore {
             n += 1
         }
         if try NoteSync.prepareFolder(root, backup: dest) {
-            syncError = String(localized: "换了账号：上一个账号的笔记已移到「文件」App 里的「\(dest.lastPathComponent)」")
+            #if targetEnvironment(macCatalyst)
+            syncInfo = (String(localized: "换了账号：上一个账号的笔记已移到「\(dest.lastPathComponent)」文件夹，点这里在访达中打开"), dest)
+            #else
+            syncInfo = (String(localized: "换了账号：上一个账号的笔记已移到「文件」App 里的「\(dest.lastPathComponent)」"), nil)
+            #endif
         }
         reload()
     }
@@ -1059,9 +1427,18 @@ final class NotesStore {
         scheduleSync()
     }
 
-    private func saveState() {
-        if let d = try? JSONEncoder().encode(state) { try? d.write(to: stateURL, options: .atomic) }
-        refreshFolderIcons()
+    @discardableResult
+    private func saveState() -> Bool {
+        do {
+            try JSONEncoder().encode(state).write(to: stateURL, options: .atomic)
+            pendingChanges = state.pending?.items ?? [:]
+            refreshFolderIcons()
+            return true
+        } catch {
+            syncError = error.localizedDescription
+            SyncFailures.shared.record(.notes, error)
+            return false
+        }
     }
 
     /// 文件夹路径（NotePaths.key）→ 图标，从同步状态里取
@@ -1079,20 +1456,15 @@ final class NotesStore {
 
     /// 设置 / 去掉文件夹图标（只有云端模式：存在服务器上，改名、移动时跟着走，各设备同步）
     func setFolderIcon(_ path: String, _ icon: String?) async throws {
-        guard let api = cloudAPI else { throw CloudError.notConfigured }
+        let api = try await syncForCommand()
         struct B: Encodable { var path: String; var icon: String? }
         struct R: Decodable { var note: CloudNoteMeta }
-        let r: R = try await api.request("POST", "/notes/folder-icon", body: B(path: path, icon: icon))
-        try? fm.createDirectory(at: url(r.note.path), withIntermediateDirectories: true)
-        setEntry(r.note)
-        saveState()
+        let _: R = try await api.request("POST", "/notes/folder-icon", body: B(path: path, icon: icon))
+        guard api.token == cloudAPI?.token, api.base == cloudAPI?.base else { return }
+        await sync()
     }
 
     static func sha256(_ d: Data) -> String { SHA256.hash(data: d).map { String(format: "%02x", $0) }.joined() }
-
-    private func setEntry(_ m: CloudNoteMeta) {
-        state.entries[m.id] = Entry(id: m.id, path: m.path, kind: m.kind, rev: m.rev, hash: m.hash, icon: m.kind == "dir" ? m.icon : nil)
-    }
 
 }
 
@@ -1100,8 +1472,12 @@ enum NotesError: LocalizedError {
     case badPath
     case exists(String)
     case taskMoved
+    case tooBig
+    case fileTooBig
     var errorDescription: String? {
         switch self {
+        case .tooBig: return String(localized: "笔记超过 1 MB，请拆成几篇")
+        case .fileTooBig: return String(localized: "文件超过 50 MB，不能存进知识库")
         case .taskMoved: return String(localized: "这条待办在别处被改过了，刷新后再试")
         case .badPath: return String(localized: "名字不合法：不能以 . 开头，不能包含 / \\ : * ? \" < > | 等字符")
         case .exists(let p): return String(localized: "「\(NotePaths.fileName(p))」已经存在")

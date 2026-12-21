@@ -1,7 +1,10 @@
+import { available, PERSONAL_DOCUMENT_VECTORS, vectorParts } from "../rag/budget";
+import { isChatUpload } from "../attach/keys";
 import { lazyService } from "../lazyService";
 import { Schema, ToolError, argBool, argNumber, argString, type AgentToolDef } from "../tool";
 import type { Attachment, ChatMessage, UserConfig } from "../types";
 import { MemoryDB } from "./db";
+import { orderPersonalHits } from "./rerank";
 import {
   MEMORY_CATEGORIES, embedText, emptyRecall, isExpired, isKnowledge,
   type DocumentSummary, type KnowledgeChunk, type MemoryItem, type MemoryLogEntry, type MemoryOp, type PagePreview,
@@ -12,22 +15,42 @@ import {
   chunkContextSystem, chunkText, consolidateSystem, cpLen, cpPrefix, cpSuffix, deriveSystem, displayDate, docSummarySystem,
   expiresAt, extractSystem, line, migrateSystem, pageSuggestion, parseExtraction, parseItems, parseMigration, parseOps, parseTerms, vocabSystem, ymd,
 } from "./prompts";
+import { editCandidates, editFixesInput, editFixesSystem, parseEditFixes } from "./speechEdits";
 import {
   applyToSection, deriveInput, isEntity, pageAnchors, pageName, sectionHash, sectionText, type MemoryNotes, type NotePage,
 } from "./pages";
 import { canonicalType } from "../notes/pagetypes";
+import { FOLDER_NAMES } from "../notes/lang";
+import { noteSettings } from "../notes/template";
 import {
   EmbeddingClient, KeywordScorer, RerankClient, RetrievalHTTP, VectorMath, activeService, embeddingSignature,
 } from "./retrieval";
 import { handleMemoryHTTP } from "./routes";
 
+import { identifiers, exactHits, rrf, rerankPool } from "../rag/lexical";
 import { span } from "../profile";
 
 /// 每轮对话前自动召回最多等多久（毫秒）
 const RECALL_BUDGET = 4000;
 import { langOf, tr, trError, type Lang } from "../i18n";
 
+type ReadScope = { convId: string; uploads: ReadonlySet<string> };
+
+// 召回只给出索引片段。只有当前对话仍持有的上传件才提供精读入口。
+function readHint(c: KnowledgeChunk, scope?: ReadScope) {
+  if (c.source === "note") return ` · note_read(path=${JSON.stringify(c.title)})`;
+  if (c.source === "document" && scope && c.convID === scope.convId && scope.uploads.has(c.sourceID))
+    return ` · read_attachment(attachment_id=${JSON.stringify(c.sourceID)})`;
+  return "";
+}
+
 export interface MemoryDeps {
+  experimentalQwenIndex?: boolean;
+  experimentalChunkWindow?: boolean;
+  experimentalIndexedCounts?: boolean;
+  // Only the isolated synthetic worker supplies both properties.
+  experimentalIndexSnapshot?: string;
+  experimentalIndexDigest?: (bytes:Uint8Array)=>string;
   sql: SqlStorage;
   config(): UserConfig;
   secret(key: string): Promise<string>;
@@ -35,6 +58,8 @@ export interface MemoryDeps {
   complete(system: string, user: string): Promise<string>;
   /** 读取 R2 里附件提取出的文字 */
   readText(key: string): Promise<string | null>;
+  attachments?(convId: string): Attachment[];
+  transaction?(work: () => void): void;
   /** 给某个对话追加一条提示消息（isNote），convId 为 null 时只广播 memory_changed */
   note(convId: string | null, text: string): void;
   /** 记忆数据变化，通知在线客户端刷新 */
@@ -75,6 +100,8 @@ export const KNOWLEDGE = {
 };
 
 export interface SearchOptions {
+  localOnly?: boolean;
+  signal?: AbortSignal;
   scope?: SearchScope;
   limit?: number;
   excludeConv?: string | null;
@@ -82,6 +109,17 @@ export interface SearchOptions {
   useRerank?: boolean;
   /// 召回时为 true：来源正在更新的知识缓存也参与排名（换成指引行，不交给模型）
   includeStale?: boolean;
+  /// 向量、重排各自最多等多久（毫秒）；超时就不用这一步的结果，退回关键词 / 融合排序，不让整次检索卡住
+  stageTimeoutMs?: { embed: number; rerank: number };
+}
+
+/// 助理调用 memory_search 时每一步的时限：外部向量、重排服务慢时，工具照样在十几秒内返回关键词结果
+export const TOOL_SEARCH_TIMEOUT = { embed: 8000, rerank: 10000 };
+
+function stageSignal(outer: AbortSignal | undefined, ms: number | undefined): AbortSignal | undefined {
+  if (!ms) return outer;
+  const t = AbortSignal.timeout(ms);
+  return outer ? AbortSignal.any([outer, t]) : t;
 }
 
 /// 与 iOS 端 AppSettings 的计算属性默认值一致
@@ -146,10 +184,47 @@ export class PageEditError extends Error {}
 
 const newBatch = () => crypto.randomUUID().toUpperCase();
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const termKey = (word: string) => word.normalize("NFKC").toLowerCase();
 const DAY_H = 3600 * 1000;
+/// 记住多少条拒绝过的识别纠错
+const REJECTED_SPEECH_LIMIT = 500;
+
+const memoryKey = (s: string) => s.normalize("NFKC").trim().replace(/\s+/g, " ").replace(/[。.]$/, "");
+/// 用过企业检索（company_search）的一轮：回答里可能引用了企业资料。这一轮不进个人的对话片段，
+/// 也不做记忆提取，后面几轮提取时也不拿它当上下文——和企业问答的历史「不进入个人记忆提取」一致，
+/// 撤权后个人库里不会留着企业原文（docs/architecture/organizations.md §8.1）。
+export const COMPANY_KNOWLEDGE_TOOLS = new Set(["company_search"]);
+/// 去掉用过企业检索的整轮（这条用户消息到下一条用户消息之前的全部消息）
+export function withoutCompanyTurns(messages: ChatMessage[]): ChatMessage[] {
+  const out: ChatMessage[] = [];
+  let turn: ChatMessage[] = [];
+  const flush = () => {
+    if (!turn.some((m) => COMPANY_KNOWLEDGE_TOOLS.has(m.toolName ?? "") || m.toolCalls?.some((c) => COMPANY_KNOWLEDGE_TOOLS.has(c.name)))) out.push(...turn);
+    turn = [];
+  };
+  for (const m of messages) {
+    if (m.role === "user") flush();
+    turn.push(m);
+  }
+  flush();
+  return out;
+}
+const privateTurn = (s: string) => /(?:不要|请勿|别|禁止)\s*(?:记住|记下|记录|保存|写入记忆|存入记忆)|仅限本轮|本轮不(?:记录|保存|记忆)|\b(?:do not|don['’]t|never) (?:remember|memorize|save this|store this|record this)\b/i.test(s);
+const typedSlip = (s: string) => /打字|笔误|typo/i.test(s);
+const spokenCorrection = (s: string) => /转写|听写|识别|听错|语音|录音|字幕|\b(?:ASR|transcri(?:pt|ption|bed)|dictation|misheard)\b/i.test(s) && !typedSlip(s);
+/// 正文来自语音识别的笔记：会议记录和转写稿（默认的会议文件夹和设置里改过的）、灵感（语音记下的）。
+/// 在它旁边的助理侧栏里说「把 X 改成 Y」也算识别纠错
+function speechNoteKind(path: string | undefined, config: UserConfig): "meeting" | "inspiration" | null {
+  if (!path) return null;
+  const under = (folder: string) => !!folder && path.startsWith(folder + "/");
+  const meetings = [FOLDER_NAMES.zh.meetings, FOLDER_NAMES.en.meetings, noteSettings(config.settings).meetingFolder];
+  if (meetings.some(under)) return "meeting";
+  if ([FOLDER_NAMES.zh.inspiration, FOLDER_NAMES.en.inspiration].some(under)) return "inspiration";
+  return null;
+}
 
 /// 记忆系统：
-/// - 记忆库与知识库存在 Durable Object 的 SQLite 里，向量常驻内存，检索在这里算
+/// - 记忆库与知识库存在 Durable Object 的 SQLite 里，资料片段按需分页读取
 /// - 向量化（Qwen3-Embedding）和重排（Qwen3-Reranker）调用自建服务器
 /// - 提取、整理、文档上下文增强调用模型服务商（默认跟随当前服务商）
 export class MemoryService {
@@ -159,9 +234,8 @@ export class MemoryService {
   // 检索用的内存索引
   private memories: MemoryItem[] = [];
   private memoryVectors = new Map<string, Float32Array>();
-  private chunks: KnowledgeChunk[] = [];
-  private chunkVectors = new Map<string, Float32Array>();
   private loaded = false;
+  private localLoad = false;
   /// 内存里的向量对应的向量模型标识；当前配置变了就重新加载
   private loadedSig: string | null = null;
 
@@ -173,13 +247,24 @@ export class MemoryService {
 
   /// 后台任务串行执行，避免同时改记忆库
   private queue: Promise<void> = Promise.resolve();
+  // 这些 Promise 只存在于当前用户对象。清空使尚未执行和在途的旧任务失效，两个范围彼此独立。
+  private memoryEpoch = 0;
+  private chunkEpoch = 0;
+  private backfillEpoch = 0;
+  private noteJobs = new Map<string, symbol>();
+  private docJobs = new Map<string, symbol>();
+  private conversationJobs = new Map<string, Set<symbol>>();
 
   /// 防抖时长（测试里可以改成 0）
   deriveDelayMs = KNOWLEDGE.deriveDelayMs;
+  /// 用户停手多久后从修改里找识别纠错（测试里改短）
+  speechEditDelayMs = 180_000;
 
   constructor(private readonly deps: MemoryDeps) {
     // memories 与其余记忆表在同一次初始化中创建。空账号只登录、读配置或召回时无需建表。
-    this.getDB = lazyService(() => new MemoryDB(deps.sql),
+    this.getDB = lazyService(() => new MemoryDB(deps.sql,deps.experimentalChunkWindow,
+      deps.experimentalIndexSnapshot && deps.experimentalIndexDigest
+        ? {owner:deps.experimentalIndexSnapshot, digest:deps.experimentalIndexDigest} : undefined, deps.experimentalIndexedCounts),
       () => deps.sql.exec("PRAGMA table_info(memories)").toArray().length > 0);
   }
 
@@ -221,13 +306,13 @@ export class MemoryService {
     return this.queue;
   }
 
-  private enqueue(work: () => Promise<void>): Promise<void> {
-    const p = this.queue.then(work).catch((e) => {
+  private enqueue(work: () => Promise<void>, propagate = false): Promise<void> {
+    const p = this.queue.then(work);
+    this.queue = p.catch((e) => {
       this.lastError = errText(e);
       this.status = null;
     });
-    this.queue = p;
-    return p;
+    return propagate ? p : this.queue;
   }
 
   // MARK: 服务
@@ -245,14 +330,26 @@ export class MemoryService {
   private async embedder(): Promise<EmbeddingClient | null> {
     const cfg = this.embeddingConfig();
     if (!cfg) return null;
-    return new EmbeddingClient(cfg, await RetrievalHTTP.key(cfg, this.deps.config(), this.deps.secret));
+    const frozen = structuredClone(cfg);
+    const current = () => {
+      const active = this.embeddingConfig();
+      if (!active || embeddingSignature(active) !== embeddingSignature(frozen) ||
+          active.extraHeaders !== frozen.extraHeaders) throw Error("向量服务已变更");
+    };
+    return new EmbeddingClient(frozen, await RetrievalHTTP.key(frozen, this.deps.config(), this.deps.secret), current);
   }
 
   private async reranker(): Promise<RerankClient | null> {
     const config = this.deps.config();
     const cfg = activeService(config, "rerank");
     if (!cfg || !cfg.model.trim()) return null;
-    return new RerankClient(cfg, await RetrievalHTTP.key(cfg, config, this.deps.secret));
+    const frozen = structuredClone(cfg);
+    const current = () => {
+      const active = activeService(this.deps.config(), "rerank");
+      if (!active || embeddingSignature(active) !== embeddingSignature(frozen) ||
+          active.extraHeaders !== frozen.extraHeaders) throw Error("重排服务已变更");
+    };
+    return new RerankClient(frozen, await RetrievalHTTP.key(frozen, config, this.deps.secret), current);
   }
 
   private async complete(system: string, user: string): Promise<string> {
@@ -263,10 +360,10 @@ export class MemoryService {
 
   /// 第一次用到时从数据库加载；向量模型配置变了就重新加载向量并补算
   private ensureLoaded(): void {
-    if (!this.loaded) {
-      this.loaded = true;
-      this.reloadFromDB();
-      this.loadVocabulary();
+    if (!this.loaded || this.localLoad) {
+      this.ensureLoadedTextOnly();
+      this.localLoad = false;
+      if (this.loadedSig !== this.currentSig()) this.reloadVectors();
       if (this.loadedSig) this.enqueue(() => this.ensureEmbeddings());
       return;
     }
@@ -283,10 +380,6 @@ export class MemoryService {
     this.memories = rows.map((r) => r.item);
     this.memoryVectors = new Map();
     for (const r of rows) if (r.vector && sig && r.sig === sig) this.memoryVectors.set(r.item.id, r.vector);
-    const crows = db?.allChunks() ?? [];
-    this.chunks = crows.map((r) => r.chunk);
-    this.chunkVectors = new Map();
-    for (const r of crows) if (r.vector && sig && r.sig === sig) this.chunkVectors.set(r.chunk.id, r.vector);
     this.loadedSig = sig;
   }
 
@@ -298,20 +391,26 @@ export class MemoryService {
   /// 给还没有向量（或向量模型已更换）的记忆和片段补算向量
   async ensureEmbeddings(): Promise<void> {
     this.ensureLoadedTextOnly();
-    const e = await this.embedder();
-    if (!e) return;
-    const sig = e.signature;
+    const sig = this.currentSig();
+    if (!sig) return;
     if (sig !== this.loadedSig) this.reloadVectors();
-    const missingMem = this.memories.filter((m) => !this.memoryVectors.has(m.id));
-    const missingChunks = this.chunks.filter((c) => !this.chunkVectors.has(c.id));
-    const total = missingMem.length + missingChunks.length;
+    const missingMem = this.memories.filter((m) => !m.stale && !isExpired(m, Date.now()) && !this.memoryVectors.has(m.id));
+    const db = this.getDB.existing();
+    const stats = db?.chunkStats(sig);
+    const total = missingMem.length + (stats ? stats.total - stats.done : 0);
     if (total === 0) return;
+    const e = await this.embedder();
+    if (!e || e.signature !== sig) return;
     let done = 0;
     try {
       for (let i = 0; i < missingMem.length; i += 64) {
-        const batch = missingMem.slice(i, i + 64);
+        const active = (m: MemoryItem) => this.memories.includes(m) && !m.stale && !isExpired(m, Date.now());
+        const batch = missingMem.slice(i, i + 64).filter(active);
+        if (!batch.length) continue;
         this.status = `正在建立索引 ${done}/${total}`;
-        const vs = await e.embed(batch.map((m) => m.content));
+        const vs = await e.embed(batch.map((m) => m.content), false, undefined, () => {
+          if (sig !== this.currentSig() || !batch.every(active)) throw Error("记忆或服务已变更");
+        });
         if (this.loadedSig !== sig) return; // 配置中途变了，交给下一次
         batch.forEach((m, j) => {
           const cur = this.memories.find((x) => x.id === m.id);
@@ -321,16 +420,19 @@ export class MemoryService {
         });
         done += batch.length;
       }
-      for (let i = 0; i < missingChunks.length; i += 32) {
-        const batch = missingChunks.slice(i, i + 32);
+      let cursor = 0;
+      while (db && done < total) {
+        const rows = db.missing(sig,cursor);
+        if (!rows.length) break;
+        cursor = rows.at(-1)!.key;
+        const batch = rows.map(r => r.chunk);
         this.status = `正在建立索引 ${done}/${total}`;
-        const vs = await e.embed(batch.map(embedText));
+        const vs = await e.embed(batch.map(embedText), false, undefined, () => {
+          if (sig !== this.currentSig() || batch.some(c => !db.current(c))) throw Error("资料或服务已变更");
+        });
         if (this.loadedSig !== sig) return;
-        const alive = new Set(this.chunks.map((c) => c.id));
         batch.forEach((c, j) => {
-          if (!alive.has(c.id)) return;
-          this.chunkVectors.set(c.id, vs[j]);
-          this.db.setChunkVector(c.id, vs[j], sig);
+          if (db.current(c)) db.setChunkVector(c.id, vs[j], sig);
         });
         done += batch.length;
       }
@@ -356,9 +458,45 @@ export class MemoryService {
   rebuildIndex(): Promise<void> {
     this.ensureLoadedTextOnly();
     this.memoryVectors = new Map();
-    this.chunkVectors = new Map();
+    this.db.resetVectors();
     this.loadedSig = this.currentSig();
-    return this.enqueue(() => this.ensureEmbeddings());
+    const epoch = this.chunkEpoch;
+    return this.enqueue(async () => {
+      // Rebuild only documents that still exist in the index. Never re-import
+      // deleted documents by enumerating all uploads in the user's history.
+      if (this.deps.attachments) {
+        const rows = this.deps.sql.exec<{id:string; conv:string; first:string}>(`SELECT source_id AS id,conv_id AS conv,id AS first
+          FROM memory_chunks WHERE source='document' AND conv_id IS NOT NULL AND ord=0 ORDER BY conv_id`).toArray();
+        let conv: string | undefined, files = new Map<string, Attachment>();
+        for (const row of rows) {
+          if (epoch !== this.chunkEpoch) return;
+          if (conv !== row.conv) {
+            conv = row.conv;
+            files = new Map(this.deps.attachments(conv).map(a => [a.id, a]));
+          }
+          const a = files.get(row.id);
+          const valid = () => epoch === this.chunkEpoch && !!this.deps.sql.exec(
+            "SELECT 1 FROM memory_chunks WHERE id=? AND source='document' AND source_id=?", row.first, row.id).toArray().length;
+          if (a && valid()) await this.buildDocument(a, row.conv, valid, true);
+        }
+      }
+      if (epoch !== this.chunkEpoch) return;
+      // Notes and documents without an original can also use capacity freed
+      // since ingestion. A zero-budget source has no first-part reservation.
+      const sql = this.deps.sql;
+      const waiting = sql.exec<{source:string;id:string}>(`SELECT source,source_id id FROM memory_chunks
+        WHERE ord=0 AND dense=0 AND source IN ('note','document') ORDER BY rowid`).toArray();
+      for (const row of waiting) {
+        const budget = available(sql,"memory_chunks",PERSONAL_DOCUMENT_VECTORS);
+        if (!budget) break;
+        const parts = sql.exec<{ord:number;content:string}>(`SELECT ord,content FROM memory_chunks
+          WHERE source=? AND source_id=? ORDER BY ord`,row.source,row.id).toArray();
+        const chosen = vectorParts(parts.map(p=>p.content),budget);
+        sql.exec(`UPDATE memory_chunks SET dense=1 WHERE source=? AND source_id=?
+          AND ord IN (SELECT value FROM json_each(?))`,row.source,row.id,JSON.stringify([...chosen].map(i=>parts[i].ord)));
+      }
+      await this.ensureEmbeddings();
+    });
   }
 
   // MARK: 检索
@@ -367,28 +505,59 @@ export class MemoryService {
   async search(query: string, opts: SearchOptions = {}): Promise<{ hits: SearchHit[]; degraded: string | null }> {
     if (this.invalidating.size > 0) await span("等待页面缓存检查", () => this.settled());
     const first = !this.loaded;
-    await span("加载记忆和向量", () => this.ensureLoaded(), () => (first ? "首次，从数据库读" : undefined));
+    if (first && opts.localOnly) this.localLoad = true;
+    await span("加载记忆和向量", () => opts.localOnly ? this.ensureLoadedTextOnly() : this.ensureLoaded(), () => (first ? "首次，从数据库读" : undefined));
     const scope = opts.scope ?? "all";
     const limit = opts.limit ?? 10;
     const includeCore = opts.includeCore ?? true;
-    const useRerank = opts.useRerank ?? true;
+    const useRerank = !opts.localOnly && (opts.useRerank ?? true);
     const excludeConv = opts.excludeConv ?? null;
+    opts.signal?.throwIfAborted();
+    const db = this.getDB.existing();
+    const codes = identifiers(query);
+    // A bare identifier has deterministic semantics. If no eligible exact hit
+    // exists, or there is any additional text, retain normal hybrid retrieval.
+    if (db && !useRerank && codes.length === 1 && query.trim() === codes[0]) {
+      const exact: SearchHit[] = [];
+      if (scope === "all" || scope === "memories") {
+        for (const m of this.memories) {
+          if ((!includeCore && m.core) || m.stale || isExpired(m, Date.now()) || !exactHits(codes,m.content)) continue;
+          exact.push(hit("m:"+m.id,"memory",m.content,{memory:m},-1));
+        }
+      }
+      if (scope !== "memories") {
+        const keys = db.candidates.lexical(query,scope,excludeConv);
+        for (const {chunk} of db.chunksByRows(keys,false)) {
+          if (exactHits(codes,embedText(chunk))) exact.push(hit("c:"+chunk.id,"chunk",embedText(chunk),{chunk},-1));
+        }
+      }
+      if (exact.length) {
+        for (const h of exact) h.keyword = h.fused = h.score = 1;
+        return {hits:exact.slice(0,limit),degraded:null};
+      }
+    }
 
     let degraded: string | null = null;
     let qvec: Float32Array | null = null;
-    const e = await this.embedder();
+    const e = opts.localOnly ? null : await this.embedder();
     if (e) {
+      const signal = stageSignal(opts.signal, opts.stageTimeoutMs?.embed);
       try {
-        qvec = await span("查询向量", () => e.embedOne(query, true));
+        qvec = await span("查询向量", () => e.embedOne(query, true, signal, () => {
+          if (e.signature !== this.currentSig()) throw Error("服务已变更");
+        }));
       } catch (err) {
-        degraded = `向量服务不可用，已退回关键词检索（${errText(err)}）`;
+        degraded = signal?.aborted && !opts.signal?.aborted
+          ? `向量服务 ${opts.stageTimeoutMs!.embed / 1000} 秒没有响应，已退回关键词检索`
+          : `向量服务不可用，已退回关键词检索（${errText(err)}）`;
       }
-    } else {
+    } else if (!opts.localOnly) {
       degraded = "未配置向量服务，只用关键词检索";
     }
     // 查询向量的维度和库里的不一致（例如刚换了模型还没重建完）时，向量分数自然为 -1
 
-    let cands: SearchHit[] = [];
+    opts.signal?.throwIfAborted();
+    const cands: SearchHit[] = [];
     if (scope === "all" || scope === "memories") {
       const now = Date.now();
       for (const m of this.memories) {
@@ -399,19 +568,23 @@ export class MemoryService {
         cands.push(hit(`m:${m.id}`, "memory", m.content, { memory: m }, qvec && v ? VectorMath.dot(qvec, v) : -1));
       }
     }
-    if (scope !== "memories") {
-      let cs = this.chunks.filter((c) => {
-        if (excludeConv && c.convID === excludeConv && c.source === "conversation") return false;
-        if (scope === "conversations") return c.source === "conversation";
-        if (scope === "documents") return c.source === "document" || c.source === "note";
-        return true;
-      }).map((c) => {
-        const v = this.chunkVectors.get(c.id);
-        return hit(`c:${c.id}`, "chunk", embedText(c), { chunk: c }, qvec && v ? VectorMath.dot(qvec, v) : -1);
-      });
-      // 片段可能很多：有向量时只对向量前 300 名再算关键词
-      if (qvec && cs.length > 300) cs = cs.sort((a, b) => b.vector - a.vector).slice(0, 300);
-      cands = cands.concat(cs);
+    if (scope !== "memories" && db) {
+      db.backfill();
+      const keys = db.candidates.lexical(query, scope, excludeConv);
+      // Both paths already have the exact scores. Avoid re-reading up to 576
+      // vector blobs when resolving current texts, including lexical-only hits.
+      const scores = new Map<number,number>();
+      if (qvec && e && e.signature === this.loadedSig) {
+        const compress = !!this.deps.experimentalQwenIndex && /^qwen3-embedding-8b$/i.test(this.embeddingConfig()?.model ?? "");
+        for (const row of keys) scores.set(row,-1);
+        for (const row of db.candidates.vectors(qvec,e.signature,scope,excludeConv,compress,scores)) {
+          keys.add(row.row);
+          scores.set(row.row,row.score);
+        }
+      }
+      for (const {chunk:c,key} of db.chunksByRows(keys,false)) {
+        cands.push(hit(`c:${c.id}`, "chunk", embedText(c), {chunk:c},scores.get(key) ?? -1));
+      }
     }
     if (cands.length === 0) return { hits: [], degraded };
 
@@ -421,32 +594,65 @@ export class MemoryService {
     // 排名融合（RRF，k=60）
     const idx = cands.map((_, i) => i);
     const fused = new Array<number>(cands.length).fill(0);
+    // Avoid tokenizing whole passages when the only identifier is absent.
+    const exact = new Map(cands.map(c => [c,
+      codes.length === 1 && !c.text.includes(codes[0]) ? 0 : exactHits(codes,c.text)]));
+    const byCode = (a: SearchHit, b: SearchHit) => exact.get(b)! - exact.get(a)!;
     if (qvec) {
       [...idx].sort((a, b) => cands[b].vector - cands[a].vector).forEach((i, r) => {
-        if (cands[i].vector > 0.2) fused[i] += 1 / (60 + r);
+        if (cands[i].vector > 0.2) fused[i] += rrf(r+1);
       });
     }
     [...idx].sort((a, b) => cands[b].keyword - cands[a].keyword).forEach((i, r) => {
-      if (cands[i].keyword > 0) fused[i] += 1 / (60 + r);
+      if (cands[i].keyword > 0) fused[i] += rrf(r+1);
     });
     cands.forEach((c, i) => { c.fused = fused[i]; c.score = fused[i]; });
-    const top = cands.filter((c) => c.fused > 0).sort((a, b) => b.fused - a.fused).slice(0, Math.max(limit * 4, 40));
+    const ordered = cands.filter((c) => c.fused > 0).sort((a, b) => byCode(a,b) || b.fused - a.fused);
+    const poolSize = Math.max(limit * 4, 40);
+    let top = ordered.slice(0, poolSize);
 
     if (useRerank && top.length > 0) {
       const r = await this.reranker();
       if (r) {
+        const signal = stageSignal(opts.signal, opts.stageTimeoutMs?.rerank);
         try {
-          const ranked = await span("重排", () => r.rerank(query, top.map((h) => h.text)), () => `${top.length} 条`);
+          if (this.invalidating.size) await this.settled();
+          const eligible = rerankPool(ordered, poolSize, exact).filter(h => this.isCurrentHit(h));
+          const valid = () => {
+            if (eligible.some(h => !this.isCurrentHit(h))) throw Error("重排前来源已变更");
+          };
+          const ranked = eligible.length ? await span("重排",
+            () => r.rerank(query, eligible.map((h) => h.text), undefined, signal, valid),
+            () => `${eligible.length} 条`) : [];
           for (const { index, score } of ranked) {
-            if (index >= 0 && index < top.length) { top[index].rerank = score; top[index].score = score; }
+            if (index >= 0 && index < eligible.length) { eligible[index].rerank = score; eligible[index].score = score; }
           }
-          top.sort((a, b) => (b.rerank ?? 0) - (a.rerank ?? 0));
+          if (ranked.length) top = orderPersonalHits(eligible,byCode,
+            !codes.length && !!r.cfg.qwenTemplate && /^qwen3-reranker-4b$/i.test(r.cfg.model));
         } catch (err) {
-          degraded = (degraded ? degraded + "；" : "") + `重排服务不可用（${errText(err)}）`;
+          degraded = (degraded ? degraded + "；" : "") + (signal?.aborted && !opts.signal?.aborted
+            ? `重排服务 ${opts.stageTimeoutMs!.rerank / 1000} 秒没有响应，按融合排序返回`
+            : `重排服务不可用（${errText(err)}）`);
         }
       }
     }
-    return { hits: top.slice(0, limit), degraded };
+    // 重排期间可能发生修改、删除或小节失效。更新会替换对象，旧分数不能给新版本。
+    if (this.invalidating.size) await this.settled();
+    const valid: SearchHit[] = [];
+    for (const h of top) {
+      if (valid.length >= limit) break;
+      if (this.isCurrentHit(h) ||
+          (opts.includeStale && h.memory?.stale && this.memories.includes(h.memory) && !isExpired(h.memory,Date.now())))
+        valid.push(h);
+    }
+    return { hits: valid, degraded };
+  }
+
+  /// 只接收本次检索得到的服务内引用，不接受客户端重建的授权声明。
+  isCurrentHit(h: SearchHit): boolean {
+    if (h.memory) return !this.invalidating.size && this.memories.includes(h.memory)
+      && !h.memory.stale && !isExpired(h.memory,Date.now()) && h.memory.content === h.text;
+    return !!h.chunk && embedText(h.chunk) === h.text && !!this.getDB.existing()?.current(h.chunk);
   }
 
   /// 每轮对话开始前调用：核心资料 + 相关记忆 + 相关资料
@@ -455,22 +661,24 @@ export class MemoryService {
     this.ensureLoaded();
     const r: Recall = { ...emptyRecall(), core: this.coreItems() };
     const q = query.trim();
-    if (!q || !(this.memories.length > r.core.length || this.chunks.length > 0)) return r;
+    if (!q || !(this.memories.length > r.core.length || this.getDB.existing()?.anyChunks())) return r;
     const st = this.settings;
     const wanted = st.recallMemories + st.recallChunks;
     // 召回卡住回复：向量 / 重排服务慢时最多等 RECALL_BUDGET，超时这一轮只带核心资料
     const timedOut = { hits: [] as SearchHit[], degraded: `记忆检索超过 ${RECALL_BUDGET / 1000} 秒，这一轮跳过` };
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const controller = new AbortController();
     const { hits, degraded } = await Promise.race([
-      this.search(q, { limit: wanted * 2, excludeConv: convId, includeCore: false, includeStale: true }),
-      new Promise<typeof timedOut>((res) => { timer = setTimeout(() => res(timedOut), RECALL_BUDGET); }),
+      this.search(q, { limit: wanted * 2, excludeConv: convId, includeCore: false, includeStale: true, signal: controller.signal }),
+      new Promise<typeof timedOut>((res) => { timer = setTimeout(() => { res(timedOut); controller.abort(); }, RECALL_BUDGET); }),
     ]).finally(() => { if (timer !== undefined) clearTimeout(timer); });
+    r.core = this.coreItems();
     r.degraded = degraded;
     const reranked = hits.some((h) => h.rerank != null);
     for (const h of hits) {
       // 重排分数是相关概率；没有重排时用融合分数，只取前几名
       if (h.kind === "memory" && h.memory) {
-        if (r.memories.length < st.recallMemories && (!reranked || (h.rerank ?? 0) >= 0.1)) {
+        if (r.memories.length < st.recallMemories && (h.memory.stale || !reranked || (h.rerank ?? 0) >= 0.1)) {
           const m = h.memory;
           if (m.stale) {
             // 过期的知识缓存绝不交给模型：换成一行指引，让助理需要时去读页面
@@ -517,11 +725,11 @@ export class MemoryService {
   }
 
   /// 本轮相关的记忆和资料（不含核心资料），附在用户消息前面
-  recallSection(r: Recall): string {
-    return this.promptSection({ ...r, core: [] }).trim();
+  recallSection(r: Recall, scope?: ReadScope): string {
+    return this.promptSection({ ...r, core: [] }, scope).trim();
   }
 
-  promptSection(r: Recall): string {
+  promptSection(r: Recall, scope?: ReadScope): string {
     const tz = this.tz;
     // 英文账号用英文标题和说明（记忆内容本身按写下时的语言）
     const en = this.lang === "en";
@@ -545,8 +753,8 @@ export class MemoryService {
         const src = en
           ? (c.chunk.source === "document" ? `document "${c.chunk.title}"` : c.chunk.source === "note" ? `note "${c.chunk.title}"` : c.chunk.title)
           : (c.chunk.source === "document" ? `文档「${c.chunk.title}」` : c.chunk.source === "note" ? `笔记「${c.chunk.title}」` : c.chunk.title);
-        s += en ? `\n[${i + 1}] Source: ${src}, ${ymd(c.chunk.created, tz)}\n${c.chunk.content}`
-          : `\n[${i + 1}] 来源：${src}，${ymd(c.chunk.created, tz)}\n${c.chunk.content}`;
+        s += en ? `\n[${i + 1}] Source: ${src}, ${ymd(c.chunk.created, tz)}${readHint(c.chunk, scope)}\n${c.chunk.content}`
+          : `\n[${i + 1}] 来源：${src}，${ymd(c.chunk.created, tz)}${readHint(c.chunk, scope)}\n${c.chunk.content}`;
       });
     }
     if (s) {
@@ -567,8 +775,12 @@ export class MemoryService {
 
   /// 执行一批修改并记录，返回给用户看的摘要
   /// keepIds：add 带的 id 在库里没有时沿用（手机排队的修改，镜像里对得上）；模型给的 add 不用
-  async apply(ops: MemoryOp[], batch: string = newBatch(), conv: string | null, note: string, keepIds = false): Promise<string[]> {
+  async apply(ops: MemoryOp[], batch: string = newBatch(), conv: string | null, note: string, keepIds = false,
+      pending?: PendingOp): Promise<string[]> {
     this.ensureLoaded();
+    const epoch = this.memoryEpoch;
+    const current = () => epoch === this.memoryEpoch && (!pending || this.db.pendingCurrent(pending));
+    const targets = new Map(ops.filter(o => o.id).map(o => [o.id, this.memories.find(m => m.id === o.id)]));
     note = trError(this.lang, note); // 修改记录里的说明（「手动添加」「从对话「…」中提取」等）
     const summary: string[] = [];
     const e = await this.embedder();
@@ -579,16 +791,18 @@ export class MemoryService {
     };
     let coreCount = this.personal().filter((m) => m.core).length;
     for (const op of ops) {
+      if (!current()) break;
+      if (op.op !== "add" && targets.get(op.id) !== this.memories.find(m => m.id === op.id)) continue;
       switch (op.op) {
         case "add": {
           const content = op.content ?? "";
           if (!content) continue;
-          const v = await embedOne(content);
-          // 和已有记忆几乎一样的不重复添加
-          const mine = this.personal();
-          if (v && mine.some((m) => { const x = this.memoryVectors.get(m.id); return !!x && VectorMath.dot(x, v) > 0.95; })) continue;
-          if (mine.some((m) => m.content === content)) continue;
+          // 相似向量也可能是不同的人、金额、日期或相反的偏好。语义合并留给显式 update。
           const now = Date.now();
+          const key = memoryKey(content);
+          if (this.personal().some((m) => !isExpired(m, now) && memoryKey(m.content) === key)) continue;
+          const v = await embedOne(content);
+          if (!current() || this.personal().some(m => !isExpired(m, Date.now()) && memoryKey(m.content) === key)) continue;
           const wanted = keepIds && op.id && /^[0-9A-Za-z_-]{1,64}$/.test(op.id) && !this.memories.some((x) => x.id === op.id) ? op.id : null;
           const m: MemoryItem = {
             id: wanted ?? crypto.randomUUID().slice(0, 8).toLowerCase(), content, category: op.category ?? "其他", core: false,
@@ -623,7 +837,7 @@ export class MemoryService {
           let v = this.memoryVectors.get(id) ?? null;
           if (m.content !== before.content) v = await embedOne(m.content);
           const cur = this.memories.findIndex((x) => x.id === id);
-          if (cur < 0) continue; // 等向量的时候被删了
+          if (!current() || this.memories[cur] !== before) continue;
           this.db.upsert(m, v, v ? sig : null);
           this.db.log(batch, "update", id, before, m, note);
           this.memories[cur] = m;
@@ -729,7 +943,7 @@ export class MemoryService {
     if (!p) return res("rejected", null, "page 或 text 为空");
     p.from = typeof op.from === "string" && op.from.trim() ? cpPrefix(op.from.trim(), 80) : null;
     const batch = newBatch();
-    if (this.settings.pageEditsDirect) {
+    if (this.settings.pageEditsDirect && !op.untrusted) {
       try {
         const saved = await this.applyPage(p, batch);
         return res("applied", saved.id);
@@ -747,9 +961,11 @@ export class MemoryService {
   /// 撤销一批修改（反向执行，按相反顺序）
   async undo(batch: string): Promise<number> {
     this.ensureLoaded();
+    const epoch = this.memoryEpoch;
     const entries = this.db.logs(1000).filter((e) => e.batch === batch && !e.undone);
     const e = await this.embedder();
     const sig = e?.signature ?? null;
+    if (epoch !== this.memoryEpoch) return 0;
     for (const entry of entries) { // logs 已按时间倒序
       switch (entry.action) {
         case "add":
@@ -759,7 +975,14 @@ export class MemoryService {
         case "delete":
           if (entry.before) {
             let v: Float32Array | null = null;
-            if (e) { try { v = await e.embedOne(entry.before.content); } catch { v = null; } }
+            if (e) {
+              try {
+                v = await e.embedOne(entry.before.content, false, undefined, () => {
+                  if (epoch !== this.memoryEpoch) throw Error("记忆库已清空");
+                });
+              } catch { v = null; }
+              if (epoch !== this.memoryEpoch) return 0;
+            }
             this.db.upsert(entry.before, v, v ? sig : null);
           }
           break;
@@ -831,7 +1054,9 @@ export class MemoryService {
   /// 新的页面修改建议进待确认列表：创建时解析目标笔记，按笔记 id 记下
   private queuePages(pages: PageSuggestion[], batch: string, conv: string | null): string[] {
     const noteIds = pages.map((p) => this.resolvePage(p)?.id ?? null);
-    const ids = this.db.addPendingPages(pages, batch, conv, noteIds);
+    const pinned = pages.map(p => p.sourceIds ? { ...p, sourceRevisions: p.sourceIds.map(
+      (id): [string, number] => [id, this.db.memoryRevision(id) ?? -1]) } : p);
+    const ids = this.db.addPendingPages(pinned, batch, conv, noteIds);
     this.suggestionsChanged(noteIds);
     return ids;
   }
@@ -846,7 +1071,13 @@ export class MemoryService {
     } else if (p.kind === "speech" && p.speech) {
       this.saveSpeechFix(p.speech);
     } else {
-      await this.apply([p.op], p.batch, p.convID, "确认后保存");
+      const changed = this.db.pendingCurrent(p) &&
+        (await this.apply([p.op], p.batch, p.convID, "确认后保存", false, p)).length > 0;
+      if (!changed && !this.db.pendingCurrent(p)) {
+        this.db.removePending(p.id);
+        this.deps.changed();
+        return false;
+      }
     }
     this.db.removePending(p.id);
     if (p.kind === "page") this.suggestionsChanged([noteId, p.noteId]);
@@ -858,6 +1089,7 @@ export class MemoryService {
     const p = this.db.pending().find((x) => x.id === pendingId);
     if (!p) return false;
     this.db.removePending(p.id);
+    if (p.kind === "speech" && p.speech) this.rememberRejected(p.speech);
     if (p.kind === "page") this.suggestionsChanged([p.noteId]);
     this.deps.changed();
     return true;
@@ -885,17 +1117,19 @@ export class MemoryService {
 
   /// 待确认条目的说明（update / delete 显示原内容）
   describe(op: MemoryOp): string {
-    const old = (op.id ? this.memories.find((m) => m.id === op.id)?.content : undefined) ?? "（已不存在）";
+    const old = (op.id ? this.memories.find((m) => m.id === op.id)?.content : undefined) ?? this.t("（已不存在）");
     switch (op.op) {
-      case "add": return `新增：${op.content ?? ""}`;
-      case "update": return `修改：${old}\n→ ${op.content ?? old}`;
-      default: return `删除：${old}` + (op.reason ? `\n原因：${op.reason}` : "");
+      case "add": return this.t("新增：{content}", { content: op.content ?? "" });
+      case "update": return this.t("修改：{before}\n→ {after}", { before: old, after: op.content ?? old });
+      default: return this.t("删除：{content}", { content: old }) + (op.reason ? this.t("\n原因：{reason}", { reason: op.reason }) : "");
     }
   }
 
   private describePage(p: PageSuggestion): string {
     const where = p.anchor ? `${p.page}#${p.anchor}` : p.page;
-    return `${p.action === "replace" ? "改写" : "写进"}页面 [[${where}]]${p.newPage ? "（新建）" : ""}：${p.text}`;
+    const vars = { page: `[[${where}]]`, text: p.text };
+    if (p.action === "replace") return this.t(p.newPage ? "改写页面 {page}（新建）：{text}" : "改写页面 {page}：{text}", vars);
+    return this.t(p.newPage ? "写进页面 {page}（新建）：{text}" : "写进页面 {page}：{text}", vars);
   }
 
   // MARK: 页面修改建议
@@ -941,15 +1175,21 @@ export class MemoryService {
   async applyPage(p: PageSuggestion, batch: string = newBatch(), noteId?: string | null): Promise<NotePage> {
     const notes = this.notes;
     if (!notes) throw new PageEditError("笔记库不可用");
+    const revisions = new Map(p.sourceRevisions);
+    const validate = p.sourceIds?.length ? () => {
+      if (p.sourceIds!.some(id => this.db.memoryRevision(id) !== revisions.get(id)))
+        throw new PageEditError("迁移来源已变更，无法确认旧建议");
+    } : undefined;
+    validate?.();
     let page = this.resolvePage(p, noteId);
     if (!page) {
       if (!p.newPage) throw new PageEditError(`没有找到页面「${p.page}」`);
-      page = await notes.create(canonicalType(p.newPage.type) || "人", p.newPage.title);
+      page = await notes.create(canonicalType(p.newPage.type) || "人", p.newPage.title, validate);
     }
     const r = applyToSection(page.content, p.anchor, p.action, this.withProvenance(p));
-    const saved = await notes.save(page.id, page.path, page.rev, r.content);
-    if (p.sourceIds?.length) {
-      const ids = p.sourceIds.filter((id) => this.memories.some((m) => m.id === id && !isKnowledge(m)));
+    const saved = await notes.save(page.id, page.path, page.rev, r.content, validate);
+    if (p.from == null && p.sourceIds?.length) {
+      const ids = p.sourceIds.every(id => revisions.get(id) === this.db.memoryRevision(id)) ? p.sourceIds : [];
       if (ids.length) {
         await this.apply(ids.map((id) => ({ op: "delete", id })), batch, null, `已写进页面「${pageName(saved.path)}」`);
       }
@@ -973,18 +1213,33 @@ export class MemoryService {
   /// title 可选：不传时按 iOS 的规则从第一条用户消息推出对话标题
   /// untrusted：这一轮读取过网页、搜索结果等外部内容。此时提取出的记忆一律先进待确认列表，防止外部内容里夹带的指令被写成长期记忆
   afterTurn(convId: string, messages: ChatMessage[], title?: string, opts: { untrusted?: boolean } = {}): Promise<void> {
+    const memory = this.memoryEpoch, chunks = this.chunkEpoch;
+    const job = Symbol();
+    const active = this.conversationJobs.get(convId) ?? new Set<symbol>();
+    active.add(job);
+    this.conversationJobs.set(convId, active);
+    const valid = () => chunks === this.chunkEpoch && this.conversationJobs.get(convId)?.has(job) === true;
     const msgs = [...messages];
     const t = title?.trim() || deriveTitle(msgs);
     return this.enqueue(async () => {
       this.ensureLoaded();
       const st = this.settings;
-      if (st.autoMemory) await this.extract(convId, t, msgs, !!opts.untrusted);
-      if (st.indexConversations) await this.indexLastExchange(convId, t, msgs);
-      await this.indexNewDocuments(convId, msgs);
+      let user: ChatMessage | undefined;
+      for (let i = msgs.length - 1; i >= 0; i--) if (msgs[i].role === "user") { user = msgs[i]; break; }
+      if (!user || privateTurn(user.text)) return;
+      const company = withoutCompanyTurns(msgs.slice(msgs.lastIndexOf(user))).length === 0;
+      if (!company && memory === this.memoryEpoch && st.autoMemory && !user.fromShare && user.origin !== "scheduled" && !trivialTurn(user)) await this.extract(convId, t, msgs, !!opts.untrusted);
+      if (!valid()) return;
+      if (st.indexConversations && !company) await this.indexLastExchange(convId, t, msgs, valid);
+      if (!valid()) return;
+      await this.indexNewDocuments(convId, msgs, valid);
       // 之前向量化失败的，顺便补上
-      if (this.memories.some((m) => !this.memoryVectors.has(m.id)) || this.chunks.some((c) => !this.chunkVectors.has(c.id))) {
+      if (this.memories.some((m) => !this.memoryVectors.has(m.id)) || (this.loadedSig && this.getDB.existing()?.missing(this.loadedSig,0).length)) {
         await this.ensureEmbeddings();
       }
+    }).finally(() => {
+      active.delete(job);
+      if (!active.size && this.conversationJobs.get(convId) === active) this.conversationJobs.delete(convId);
     });
   }
 
@@ -992,12 +1247,13 @@ export class MemoryService {
     let ui = -1;
     for (let i = messages.length - 1; i >= 0; i--) if (messages[i].role === "user") { ui = i; break; }
     if (ui < 0) return null;
-    const reply = messages.slice(ui + 1).filter((m) => m.role === "assistant" && !m.isNote)
+    const reply = messages.slice(ui + 1).filter((m) => m.role === "assistant" && !m.isNote && !m.isError)
       .map((m) => m.text).filter((t) => t).join("\n");
     return { user: messages[ui], reply };
   }
 
   private async extract(convId: string, title: string, messages: ChatMessage[], untrusted = false): Promise<void> {
+    const epoch = this.memoryEpoch;
     const ex = this.lastExchange(messages);
     if (!ex) return;
     const { user, reply } = ex;
@@ -1005,17 +1261,26 @@ export class MemoryService {
     if (cpLen(u) < 2) return;
     const tz = this.tz;
 
-    // 前两轮作为上下文
-    const convMsgs = messages.filter((m) => (m.role === "user" || m.role === "assistant") && !m.isNote && m.text);
-    const prior = convMsgs.slice(0, Math.max(0, convMsgs.length - 2)).slice(-4)
-      .map((m) => `${m.role === "user" ? "用户" : "助理"}：${cpPrefix(m.text, 600)}`).join("\n");
-    const related = (await this.search(u + "\n" + cpPrefix(reply, 500),
+    // 前两轮作为上下文（不含用过企业检索的轮次）
+    const history = withoutCompanyTurns(messages.slice(0, messages.lastIndexOf(user)));
+    let start = 0;
+    for (const [i, m] of history.entries()) {
+      if (m.role !== "user") continue;
+      if (privateTurn(m.text) || m.fromShare || m.origin === "scheduled") start = history.length;
+      else if (start === history.length) start = i;
+    }
+    const prior = history.slice(start)
+      .filter((m) => (m.role === "user" || m.role === "assistant") && !m.isNote && !m.isError && m.text)
+      .slice(-4).map((m) => `${m.role === "user" ? "用户" : "助理"}：${cpPrefix(m.text, 600)}`).join("\n");
+    const related = (await this.search(u,
       { scope: "memories", limit: 30, includeCore: true, useRerank: false })).hits;
+    if (epoch !== this.memoryEpoch) return;
     const existing: MemoryItem[] = this.coreItems();
     for (const h of related) if (h.memory && !isKnowledge(h.memory) && !existing.some((x) => x.id === h.memory!.id)) existing.push(h.memory);
 
     let input = `当前时间：${displayDate(Date.now(), tz)}\n\n## 已有的相关记忆\n`;
     input += existing.length === 0 ? "（无）" : existing.map((m) => line(m, tz)).join("\n");
+    const revisions = new Map(existing.map((m) => [m.id, m]));
     const pages = this.relatedPages(u + "\n" + reply);
     if (pages !== null) input += `\n\n## 知识库里的相关页面\n${pages || "（没有找到相关页面）"}`;
     // 表格：助理这一轮自己写过表格的就不给了（模型看不到表格，也就不会提记录建议）
@@ -1027,29 +1292,49 @@ export class MemoryService {
     if (prior) input += `\n\n## 之前的对话（仅作上下文）\n${prior}`;
     input += `\n\n## 最近一轮对话\n用户：${u}`;
     const where = user.context?.note?.path;
-    if (where) input += `\n（用户是在笔记「${where}」旁边的助理侧栏里说的）`;
+    const spoken = speechNoteKind(where, this.deps.config());
+    const why = spoken === "meeting" ? "；这篇是会议记录，正文和转写稿来自语音识别，用户让改的人名、术语多半是识别错了"
+      : spoken === "inspiration" ? "；这篇是语音记下的灵感，正文来自语音识别，用户让改的人名、术语多半是识别错了" : "";
+    if (where) input += `\n（用户是在笔记「${where}」旁边的助理侧栏里说的${why}）`;
     const atts = user.attachments ?? [];
     if (atts.length > 0) input += `\n（附件：${atts.map((a) => a.filename).join("、")}）`;
     input += `\n助理：${cpPrefix(reply, 3000)}`;
 
     try {
       const out = await this.complete(extractSystem + this.contentLanguage(), input);
-      const parsed = parseExtraction(out, tz);
-      if (!parsed) return;
+      if (epoch !== this.memoryEpoch) return;
+      const parsed = parseExtraction(out, tz, u);
+      if (!parsed) throw new Error("模型输出无法解析");
       const batch = newBatch();
       const st = this.settings;
-      if (parsed.pages.length > 0 && this.notes) await this.suggestPages(convId, title, parsed.pages, batch);
-      if (parsed.speech.length > 0) this.queueSpeechFixes(parsed.speech, batch, convId);
+      if (parsed.pages.length > 0 && this.notes) await this.suggestPages(convId, title, parsed.pages, batch, untrusted);
+      if (epoch !== this.memoryEpoch) return;
+      if (!untrusted && parsed.speech.length && (spokenCorrection(u) || (spoken && !typedSlip(u)))) {
+        this.queueSpeechFixes(parsed.speech.filter((f) => u.includes(f.wrong) && u.includes(f.right)), batch, convId);
+      }
       if (parsed.rows.length > 0 && tables && tablesText) {
-        // 和页面修改一样：默认直接写（表格有修改记录，可以恢复），读过外部内容的一轮也一样
-        const r = tables.suggestRows(parsed.rows, { source: title, conv: convId, direct: st.pageEditsDirect });
+        const r = tables.suggestRows(parsed.rows, { source: title, conv: convId, direct: st.pageEditsDirect && !untrusted });
         const names = (l: { name: string }[]) => l.map((x) => `「${x.name}」`).join(this.lang === "en" ? ", " : "、");
         if (st.notifyMemoryInChat) {
           if (r.written.length) this.deps.note(convId, this.t("已记进表格{tables}（表格的「更多 → 修改记录」里可以恢复）", { tables: names(r.written) }));
           if (r.queued.length) this.deps.note(convId, this.t("表格{tables}有新的记录建议，打开表格确认后才会写入。", { tables: names(r.queued) }));
         }
       }
-      const ops = parsed.ops;
+      const seen = new Set<string>();
+      const ops = parsed.ops.filter((op) => {
+        if (op.expires != null && op.expires <= Date.now()) return false;
+        if (op.content && /(?:密码|密钥|api[ _-]?key|password|access[ _-]?token)\s*(?:为|是|[:=：])\s*\S/i.test(op.content)) return false;
+        if (op.op === "add") {
+          if (!op.content) return false;
+          const key = memoryKey(op.content);
+          if (seen.has(key) || existing.some((m) => memoryKey(m.content) === key)) return false;
+          seen.add(key);
+          return true;
+        }
+        // 更新和删除只能引用本次给出的、推理期间未被修改的个人记忆。
+        const m = this.memories.find((m) => m.id === op.id);
+        return !!m && !isKnowledge(m) && revisions.get(m.id) === m && !isExpired(m, Date.now());
+      });
       if (ops.length === 0) { this.lastError = null; return; }
       if (st.confirmMemory || untrusted) {
         this.db.addPending(ops, batch, convId);
@@ -1082,11 +1367,11 @@ export class MemoryService {
       .map((p) => `- ${p.path}（类型：${p.type}${p.headings.length ? `；小节：${p.headings.join("、")}` : ""}）`).join("\n");
   }
 
-  /// 对话后提取出的页面修改建议：默认进待确认列表；默认直接写进页面（页面有历史版本兜底，读过外部内容的一轮也一样）；设置里关掉时进待确认列表
-  private async suggestPages(convId: string, title: string, pages: PageSuggestion[], batch: string): Promise<void> {
+  /// 默认直接写入页面。读过外部内容或关闭直接写入时，先等用户确认。
+  private async suggestPages(convId: string, title: string, pages: PageSuggestion[], batch: string, untrusted: boolean): Promise<void> {
     const st = this.settings;
     const list = pages.map((p) => ({ ...p, from: title }));
-    if (st.pageEditsDirect) {
+    if (st.pageEditsDirect && !untrusted) {
       const done: string[] = [];
       const failed: PageSuggestion[] = [];
       for (const p of list) {
@@ -1112,7 +1397,7 @@ export class MemoryService {
 
   private exchangeChunk(convId: string, title: string, user: ChatMessage, reply: string): KnowledgeChunk | null {
     const u = user.text.trim();
-    if (!u && !reply) return null;
+    if ((!u && !reply) || privateTurn(u)) return null;
     let content = `用户：${cpPrefix(u, 800)}`;
     const atts = user.attachments ?? [];
     if (atts.length > 0) content += `（附件：${atts.map((a) => a.filename).join("、")}）`;
@@ -1123,11 +1408,11 @@ export class MemoryService {
     };
   }
 
-  private async indexLastExchange(convId: string, title: string, messages: ChatMessage[]): Promise<void> {
+  private async indexLastExchange(convId: string, title: string, messages: ChatMessage[], valid: () => boolean): Promise<void> {
     const ex = this.lastExchange(messages);
     if (!ex) return;
     const c = this.exchangeChunk(convId, title, ex.user, ex.reply);
-    if (c) await this.insert([c]);
+    if (c) await this.insert([c], valid);
   }
 
   needsConversationBackfill(): boolean {
@@ -1136,73 +1421,91 @@ export class MemoryService {
 
   /// 把所有历史对话存进知识库（第一次启用时，或手动重建）
   backfillConversations(convs: { id: string; title: string; messages: ChatMessage[] }[]): Promise<void> {
+    const epoch = this.chunkEpoch, backfill = this.backfillEpoch;
+    const valid = () => epoch === this.chunkEpoch && backfill === this.backfillEpoch;
     return this.enqueue(async () => {
+      if (!valid()) return;
       this.ensureLoaded();
       const all: KnowledgeChunk[] = [];
       for (const conv of convs) {
-        const msgs = conv.messages;
+        const msgs = withoutCompanyTurns(conv.messages);
         msgs.forEach((m, i) => {
           if (m.role !== "user") return;
           let end = msgs.findIndex((x, j) => j > i && x.role === "user");
           if (end < 0) end = msgs.length;
-          const reply = msgs.slice(i + 1, end).filter((x) => x.role === "assistant" && !x.isNote)
+          const reply = msgs.slice(i + 1, end).filter((x) => x.role === "assistant" && !x.isNote && !x.isError)
             .map((x) => x.text).filter((t) => t).join("\n");
           const c = this.exchangeChunk(conv.id, conv.title, m, reply);
           if (c) all.push(c);
         });
       }
       this.status = `正在整理历史对话（${all.length} 段）`;
-      for (let i = 0; i < all.length; i += 64) await this.insert(all.slice(i, i + 64));
-      this.db.setMeta("conversations.indexed", "1");
+      for (let i = 0; valid() && i < all.length; i += 32) await this.insert(all.slice(i, i + 32), valid);
+      if (valid()) this.db.setMeta("conversations.indexed", "1");
       this.status = null;
       this.deps.changed();
     });
   }
 
-  private async insert(cs: KnowledgeChunk[]): Promise<void> {
-    if (cs.length === 0) return;
+  private async insert(cs: KnowledgeChunk[], valid: () => boolean): Promise<void> {
+    if (!valid() || cs.length === 0) return;
     let vectors: (Float32Array | null)[] = cs.map(() => null);
     const e = await this.embedder();
     if (e) {
       try {
-        vectors = await e.embed(cs.map(embedText));
+        if (!valid()) return;
+        vectors = await e.embed(cs.map(embedText), false, undefined, () => {
+          if (!valid()) throw Error("片段已失效");
+        });
       } catch (err) {
         this.lastError = `向量化失败，稍后会自动补上：${errText(err)}`;
       }
     }
     const sig = e?.signature ?? null;
+    if (!valid()) return;
     this.db.insertChunks(cs, vectors, sig);
-    const ids = new Set(cs.map((c) => c.id));
-    this.chunks = this.chunks.filter((c) => !ids.has(c.id)).concat(cs);
-    cs.forEach((c, i) => {
-      const v = vectors[i];
-      if (v && sig === this.loadedSig) this.chunkVectors.set(c.id, v); else this.chunkVectors.delete(c.id);
-    });
     this.deps.changed();
   }
 
   // MARK: 文档知识库
 
-  private async indexNewDocuments(convId: string, messages: ChatMessage[]): Promise<void> {
+  private async indexNewDocuments(convId: string, messages: ChatMessage[], valid: () => boolean): Promise<void> {
     const user = [...messages].reverse().find((m) => m.role === "user");
     if (!user) return;
     for (const a of user.attachments ?? []) {
-      if (a.kind === "image") continue;
-      if (this.db.hasChunks(a.id)) continue;
+      if (!valid()) return;
+      // Sidebar note attachments have their own revision and deletion path.
+      if (a.kind === "image" || a.textKey?.includes("/notes-x/")) continue;
+      if (this.db.hasChunks(a.id,"document")) continue;
       await this.indexDocument(a, convId);
     }
   }
 
   /// 客户端上传文件后立即入库（排队执行）
   queueDocument(a: Pick<Attachment, "id" | "filename" | "textKey">, convId: string | null = null): Promise<void> {
-    return this.enqueue(async () => {
-      this.ensureLoaded();
-      if (this.db.hasChunks(a.id)) return;
-      await this.indexDocument(a, convId);
-    });
+    return this.documentJob(a, convId, true);
   }
 
   async indexDocument(a: Pick<Attachment, "id" | "filename" | "textKey">, convId: string | null): Promise<void> {
+    await this.documentJob(a, convId, false);
+  }
+
+  private documentJob(a: Pick<Attachment, "id" | "filename" | "textKey">, convId: string | null, queue: boolean) {
+    const epoch = this.chunkEpoch;
+    const job = Symbol();
+    this.docJobs.set(a.id, job);
+    const valid = () => epoch === this.chunkEpoch && this.docJobs.get(a.id) === job;
+    const work = async () => {
+      if (!valid() || this.db.hasChunks(a.id,"document")) return;
+      this.ensureLoaded();
+      await this.buildDocument(a, convId, valid);
+    };
+    return (queue ? this.enqueue(work) : work()).finally(() => {
+      if (this.docJobs.get(a.id) === job) this.docJobs.delete(a.id);
+    });
+  }
+
+  private async buildDocument(a: Pick<Attachment, "id" | "filename" | "textKey">, convId: string | null, valid: () => boolean, rebuilding = false) {
     if (!a.textKey) return;
     let text: string | null = null;
     try {
@@ -1211,7 +1514,7 @@ export class MemoryService {
       this.lastError = `读取「${a.filename}」失败：${errText(err)}`;
       return;
     }
-    if (!text || cpLen(text) < 50) return;
+    if (!valid() || !text?.trim()) return;
     const pieces = chunkText(text);
     this.status = `正在把「${a.filename}」加入知识库`;
     const now = Date.now();
@@ -1219,60 +1522,115 @@ export class MemoryService {
       id: crypto.randomUUID().toUpperCase(), source: "document", sourceID: a.id, convID: convId, title: a.filename,
       content: p, context: "", ord: i, created: now,
     }));
-    // 上下文增强：先概括全文，再给每一段写一句说明（并发 4 个）
-    if (this.settings.contextualDocs && cs.length > 1) {
+    if (rebuilding) {
+      const prior = this.deps.sql.exec<{ord:number;content:string;context:string}>(`SELECT ord,content,context
+        FROM memory_chunks WHERE source='document' AND source_id=? AND dense=1 AND context<>''`, a.id);
+      for (const c of prior) if (cs[c.ord]?.content === c.content) cs[c.ord].context = c.context;
+    }
+    // Publish the complete lexical index in one revision before slow provider
+    // calls. A failed provider or a restart cannot truncate the lexical tail.
+    const targets = this.publishDocument(cs);
+    if (rebuilding) { this.status = null; return; }
+    if (this.settings.contextualDocs && targets.length && cs.length > 1) {
       let summary = "";
       try {
-        summary = await this.complete(docSummarySystem, `文档：${a.filename}\n\n${cpPrefix(text, 30000)}`);
+        summary = await this.complete(docSummarySystem, `文档：${a.filename}\n\n${targets.map(c => cpPrefix(c.content, Math.floor(30000 / targets.length))).join("\n")}`);
       } catch { summary = ""; }
-      const contexts = cs.map(() => "");
-      for (let start = 0; start < cs.length; start += 4) {
-        this.status = `正在分析「${a.filename}」${start}/${cs.length}`;
+      for (let start = 0; valid() && start < targets.length; start += 4) {
+        this.status = `正在分析「${a.filename}」${start}/${targets.length}`;
         const group: Promise<void>[] = [];
-        for (let i = start; i < Math.min(start + 4, cs.length); i++) {
-          const prev = i > 0 ? cpSuffix(cs[i - 1].content, 300) : "";
-          const input = `文档：${a.filename}\n文档概要：${summary}\n\n上一段结尾：${prev}\n\n本段：\n${cs[i].content}`;
+        for (let i = start; i < Math.min(start + 4, targets.length); i++) {
+          const part = targets[i];
+          const prev = part.ord > 0 ? cpSuffix(cs[part.ord - 1].content, 300) : "";
+          const input = `文档：${a.filename}\n文档概要：${summary}\n\n上一段结尾：${prev}\n\n本段：\n${part.content}`;
           group.push(this.complete(chunkContextSystem, input).then(
-            (c) => { contexts[i] = c.trim(); }, () => { contexts[i] = ""; }));
+            (c) => { part.context = cpPrefix(c.trim(), 400); }, () => {}));
         }
         await Promise.all(group);
       }
-      cs.forEach((c, i) => { c.context = cpPrefix(contexts[i], 400); });
+      if (valid()) {
+        for (const c of targets) if (c.context)
+          this.deps.sql.exec("UPDATE memory_chunks SET context=? WHERE id=? AND dense=1", c.context, c.id);
+        this.db.backfill();
+      }
     }
-    for (let i = 0; i < cs.length; i += 32) await this.insert(cs.slice(i, i + 32));
+    await this.embedTargets(targets, valid);
     this.status = null;
+  }
+
+  private publishDocument(chunks: KnowledgeChunk[]) {
+    if (!chunks.length) return [];
+    let targets: KnowledgeChunk[] = [];
+    const publish = () => {
+      this.db.deleteChunks(chunks[0].sourceID, chunks[0].source);
+      const budget = available(this.deps.sql, "memory_chunks", PERSONAL_DOCUMENT_VECTORS);
+      const selected = vectorParts(chunks.map(c => c.content), budget);
+      targets = chunks.filter(c => selected.has(c.ord));
+      for (let i = 0; i < chunks.length; i += 64)
+        this.db.insertChunks(chunks.slice(i, i + 64), [], null, selected);
+    };
+    if (this.deps.transaction) this.deps.transaction(publish);
+    else publish();
+    this.deps.changed();
+    return targets;
+  }
+
+  private async embedTargets(targets: KnowledgeChunk[], valid: () => boolean) {
+    if (!targets.length || !valid()) return;
+    const provider = await this.embedder();
+    if (!provider) return;
+    const current = () => valid() && this.currentSig() === provider.signature;
+    for (let i = 0; current() && i < targets.length; i += 32) {
+      const batch = targets.slice(i, i + 32);
+      try {
+        const vs = await provider.embed(batch.map(embedText), false, undefined, () => {
+          if (!current()) throw Error("片段已失效");
+        });
+        if (current()) batch.forEach((c, j) => this.db.setChunkVector(c.id, vs[j], provider.signature));
+      } catch (err) {
+        this.lastError = `向量化失败，稍后会自动补上：${errText(err)}`;
+        break;
+      }
+    }
   }
 
   /// 笔记加入知识库：整篇替换这篇笔记以前的片段。笔记经常修改，不做逐段的上下文增强（省模型调用），
   /// 每段前面带上笔记路径，检索时能看出出处
   indexNote(id: string, path: string, text: string): Promise<void> {
+    const epoch = this.chunkEpoch;
+    const job = Symbol();
+    this.invalidateNote(id);
+    this.noteJobs.set(id, job);
+    const valid = () => epoch === this.chunkEpoch && this.noteJobs.get(id) === job;
     return this.enqueue(async () => {
+      if (!valid()) return;
       this.ensureLoaded();
-      this.db.deleteChunks(id);
-      this.chunks = this.chunks.filter((c) => c.sourceID !== id);
       const body = text.replace(/^---\n[\s\S]*?\n---\n?/, "").trim(); // 去掉 frontmatter
-      if (cpLen(body) >= 20) {
+      if (body) {
         const title = path.replace(/\.md$/i, "");
         const now = Date.now();
         const cs: KnowledgeChunk[] = chunkText(body).map((p, i) => ({
           id: crypto.randomUUID().toUpperCase(), source: "note", sourceID: id, convID: null, title,
           content: p, context: `笔记：${title}`, ord: i, created: now,
         }));
-        for (let i = 0; i < cs.length; i += 32) await this.insert(cs.slice(i, i + 32));
+        await this.embedTargets(this.publishDocument(cs), valid);
       }
       this.deps.changed();
+    }, true).finally(() => {
+      if (this.noteJobs.get(id) === job) this.noteJobs.delete(id);
     });
+  }
+
+  private invalidateNote(id: string) {
+    this.noteJobs.delete(id);
+    this.getDB.existing()?.deleteChunks(id,"note");
   }
 
   /// 笔记删除（进回收站）：知识库片段和引用它的知识缓存都删掉；以后从回收站恢复时重新提炼
   deleteNote(id: string): void {
     this.dropKnowledge(id, true);
     if (this.db.hasPendingPages(id)) this.suggestionsChanged([id]);
-    void this.enqueue(async () => {
-      this.ensureLoaded();
-      this.db.deleteChunks(id);
-      this.chunks = this.chunks.filter((c) => c.sourceID !== id);
-    });
+    this.invalidateNote(id);
   }
 
   // MARK: 知识缓存（docs/memory-cache.md）：作废 → 不用 → 后台重新提炼 → 每晚对账
@@ -1305,6 +1663,7 @@ export class MemoryService {
 
   /// 页面保存后调用：按小节哈希判断缓存是否过期。登记成进行中，召回会先等它
   sourceChanged(noteId: string, text: string, path?: string): Promise<void> {
+    this.invalidateNote(noteId);
     const p = this.checkSource(noteId, text, path).finally(() => this.invalidating.delete(p));
     this.invalidating.add(p);
     return p;
@@ -1351,7 +1710,10 @@ export class MemoryService {
 
   /// 下一次需要后台处理（重新提炼）的时间；没有为 null
   nextDueAt(): number | null {
-    return this.getDB.existing()?.nextDerive() ?? null;
+    const db = this.getDB.existing();
+    if (!db) return null;
+    const due = [db.nextDerive(), db.nextSpeechEdit()].filter((d): d is number => d != null);
+    return due.length ? Math.min(...due) : null;
   }
 
   /// DO alarm 调用：处理到期的重新提炼
@@ -1369,6 +1731,10 @@ export class MemoryService {
           this.scheduleDerive(noteId, full, 30 * 60_000); // 稍后重试，期间过期的条目继续不用
         }
       }
+      for (const e of this.db.dueSpeechEdits(Date.now())) {
+        this.db.removeSpeechEdit(e.noteId);
+        await this.fixesFromEdit(e.path, e.before, e.after);
+      }
     });
   }
 
@@ -1379,6 +1745,7 @@ export class MemoryService {
 
   /// 提炼一篇笔记：full = 整篇；否则只提炼 anchors（不给时为过期的小节）。只有实体页参与，其余删掉缓存
   async deriveNote(noteId: string, full: boolean, anchors?: string[]): Promise<void> {
+    const epoch = this.memoryEpoch;
     const notes = this.notes;
     if (!notes) return;
     this.ensureLoadedTextOnly();
@@ -1422,8 +1789,18 @@ export class MemoryService {
         items = parsed;
       }
       // 提炼期间页面又改了：这次的结果不算，等下一次（保持过期）
+      if (epoch !== this.memoryEpoch) return;
       const latest = notes.get(noteId);
       if (!latest || latest.rev !== page.rev) { this.scheduleDerive(noteId, full); return; }
+      const fresh = items.filter((t) => !old.some((m) => m.content === t));
+      let vs: (Float32Array | null)[] = fresh.map(() => null);
+      if (fresh.length && e) {
+        try { vs = await e.embed(fresh); } catch { /* 之后补算 */ }
+        // 等向量时也可能发生保存或删除。复核之后再同步替换整节，避免复活旧事实。
+        if (epoch !== this.memoryEpoch) return;
+        if (notes.get(noteId)?.rev !== page.rev) { this.scheduleDerive(noteId, true); return; }
+      }
+      if (epoch !== this.memoryEpoch) return;
       const source = { noteId, path: page.path, anchor, hash, rev: page.rev };
       const now = Date.now();
       for (const m of old) {
@@ -1437,10 +1814,7 @@ export class MemoryService {
           changed = true;
         }
       }
-      const fresh = items.filter((t) => !old.some((m) => m.content === t));
       if (fresh.length) {
-        let vs: (Float32Array | null)[] = fresh.map(() => null);
-        if (e) { try { vs = await e.embed(fresh); } catch { /* 之后补算 */ } }
         fresh.forEach((content, i) => {
           const m: MemoryItem = {
             id: crypto.randomUUID().slice(0, 8).toLowerCase(), content, category: page.type || "实体", core: false,
@@ -1523,7 +1897,7 @@ export class MemoryService {
       for (const [noteId, rows] of bySource) {
         const page = notes.get(noteId);
         if (!page || !isEntity(page)) { this.dropKnowledge(noteId, !page); changed = true; continue; }
-        await this.sourceChanged(noteId, page.content, page.path);
+        await this.checkSource(noteId, page.content, page.path);
         if (rows.some((m) => m.stale)) changed = true;
       }
       // 热数据：过去 7 天读过 3 次以上、还没有缓存的实体页
@@ -1543,8 +1917,8 @@ export class MemoryService {
 
   deleteDocument(id: string): void {
     this.ensureLoaded();
-    this.db.deleteChunks(id);
-    this.chunks = this.chunks.filter((c) => c.sourceID !== id);
+    this.docJobs.delete(id);
+    this.db.deleteChunks(id,"document");
     this.deps.changed();
   }
 
@@ -1553,12 +1927,11 @@ export class MemoryService {
   }
 
   forgetConversation(convId: string): void {
-    void this.enqueue(async () => {
-      this.ensureLoaded();
-      this.db.deleteConversationChunks(convId);
-      this.chunks = this.chunks.filter((c) => !(c.convID === convId && c.source === "conversation"));
-      this.deps.changed();
-    });
+    // Backfill holds a snapshot across multiple conversations, so invalidate the job as a whole.
+    this.backfillEpoch++;
+    this.conversationJobs.delete(convId);
+    this.db.deleteConversationChunks(convId);
+    this.deps.changed();
   }
 
   // MARK: 定期整理
@@ -1606,7 +1979,9 @@ export class MemoryService {
   }
 
   consolidate(): Promise<void> {
+    const epoch = this.memoryEpoch;
     return this.enqueue(async () => {
+      if (epoch !== this.memoryEpoch) return;
       this.ensureLoaded();
       // 只整理个人记忆（知识缓存跟着页面变）
       const mine = this.personal();
@@ -1631,7 +2006,8 @@ export class MemoryService {
           + g.map((m) => line(m, tz)).join("\n");
         try {
           const out = await this.complete(consolidateSystem + this.contentLanguage(), input);
-          const ops = parseOps(out);
+          if (epoch !== this.memoryEpoch) return;
+          const ops = parseOps(out)?.filter(op => op.op === "add" || g.some(m => m.id === op.id && this.memories.includes(m)));
           if (!ops || ops.length === 0) continue;
           if (this.settings.confirmMemory) {
             this.db.addPending(ops, batch, null);
@@ -1671,6 +2047,7 @@ export class MemoryService {
   /// 由模型把现有的个人记忆分成两类：个人记忆补上分类和到期时间；客观的工作事实按页面分组成修改建议，放进待确认列表
   /// （确认写进页面后才删除原来的记忆）。做过的条目记在 migrate.seen，重复调用不会重复处理；force 时重新检查没处理过的
   migrate(force = false): Promise<void> {
+    const epoch = this.memoryEpoch;
     const cur = this.migration();
     if (cur.state === "running" || (cur.state === "done" && !force)) return Promise.resolve();
     this.setMigration({ ...cur, state: "running" });
@@ -1692,9 +2069,10 @@ export class MemoryService {
           this.status = `正在整理旧记忆 ${i}/${todo.length}`;
           const input = `当前时间：${displayDate(Date.now(), tz)}\n\n## 知识库里的相关页面\n${pages || "（没有实体页）"}\n\n## 记忆\n` + group.map((m) => line(m, tz)).join("\n");
           const out = await this.complete(migrateSystem + this.contentLanguage(), input);
+          if (epoch !== this.memoryEpoch) return;
           const parsed = parseMigration(out, tz);
           if (!parsed) throw new Error("模型输出无法解析");
-          const ids = new Set(group.map((m) => m.id));
+          const ids = new Set(group.filter(m => this.memories.includes(m)).map((m) => m.id));
           const batch = newBatch();
           const ops: MemoryOp[] = [];
           for (const k of parsed.keep) {
@@ -1706,9 +2084,19 @@ export class MemoryService {
             if (op.category || op.expires !== undefined) ops.push(op);
           }
           if (ops.length) await this.apply(ops, batch, null, "迁移整理");
+          if (epoch !== this.memoryEpoch) return;
+          for (const m of group) if (!this.memories.includes(m)) ids.delete(m.id);
+          // A page contains a single model synthesis. Never trim a changed
+          // source ID and keep its text mixed into another record.
+          const original = new Set(group.map(m => m.id));
           const used = new Set<string>();
-          const sugg = parsed.pages.map((p) => ({ ...p, sourceIds: (p.sourceIds ?? []).filter((id) => ids.has(id) && !used.has(id) && (used.add(id), true)) }))
-            .filter((p) => p.sourceIds.length > 0);
+          const sugg: PageSuggestion[] = [];
+          for (const p of parsed.pages) {
+            const sources = [...new Set(p.sourceIds)].filter(id => original.has(id));
+            if (!sources.length || sources.some(id => !ids.has(id) || used.has(id))) continue;
+            for (const id of sources) used.add(id);
+            sugg.push({...p, sourceIds:sources});
+          }
           if (sugg.length && this.notes) this.queuePages(sugg, batch, null);
           for (const id of ids) seen.add(id);
           this.db.setMeta("migrate.seen", JSON.stringify([...seen]));
@@ -1747,21 +2135,47 @@ export class MemoryService {
     this.deps.changed();
   }
 
+  // Keep stale and expired source text out of both generation and cached ASR hints.
+  private vocabularySources(): string[] {
+    const now = Date.now();
+    return this.memories.filter((m) => !m.stale && !isExpired(m, now))
+      .sort((a, b) => Number(b.core) - Number(a.core) || b.updated - a.updated)
+      .slice(0, 400).map((m) => m.content);
+  }
+
+  excludedVocabulary(): string[] {
+    return JSON.parse(this.db.meta("speech.excluded") ?? "[]");
+  }
+
+  // Store the user's decisions independently of the replaceable model output.
+  setExcluded(word: string, excluded: boolean): boolean {
+    const list = this.excludedVocabulary();
+    const matches = (w: string) => termKey(w) === termKey(word);
+    if (list.some(matches) === excluded) return true;
+    if (excluded && !this.vocabulary().includes(word)) return false;
+    this.db.setMeta("speech.excluded", JSON.stringify(excluded ? [...list, word] : list.filter(w => !matches(w))));
+    this.deps.changed();
+    return true;
+  }
+
   vocabulary(): string[] {
     this.ensureLoaded();
-    return [...this.speechVocabulary];
+    if (!this.speechVocabulary.length) return [];
+    const text = this.vocabularySources().join("\n");
+    const excluded = new Set(this.excludedVocabulary().map(termKey));
+    return this.speechVocabulary.filter((w) => !excluded.has(termKey(w)) && !/[\x00-\x1f\x7f]/.test(w) && text.includes(w));
   }
 
   /// 识别时用的提示词：自定义热词在前，记忆热词在后，去重
   speechHints(limit = 100): string[] {
     const st = this.settings;
-    if (!st.speechUseMemory) return [];
+    if (!st.speechUseMemory || limit <= 0) return [];
     this.ensureLoaded();
     const seen = new Set<string>();
     const out: string[] = [];
     // 识别纠错的正确写法最优先（待确认的也算：多一个热词无害）
-    for (const w of [...this.allSpeechFixes().map((f) => f.right), ...st.speechCustomTerms, ...this.speechVocabulary]) {
-      const k = w.toLowerCase();
+    for (const w of [...this.allSpeechFixes().map((f) => f.right), ...st.speechCustomTerms, ...this.vocabulary()]) {
+      const k = termKey(w);
       if (seen.has(k)) continue;
       seen.add(k);
       out.push(w);
@@ -1794,9 +2208,75 @@ export class MemoryService {
     this.deps.changed();
   }
 
+  // Compare and replace in a single write, including renaming the misrecognized form.
+  editSpeechFix(previous: SpeechFix | null, next: SpeechFix | null): boolean {
+    const list = this.speechFixes();
+    const index = previous ? list.findIndex(f => f.wrong === previous.wrong) : -1;
+    if (previous && (index < 0 || list[index].right !== previous.right || list[index].at !== previous.at)) return false;
+    if (next && list.some((f, i) => i !== index && f.wrong === next.wrong)) return false;
+    if (next) list[index < 0 ? list.length : index] = { ...next, at: Date.now() };
+    else if (index >= 0) list.splice(index, 1);
+    this.writeSpeechFixes(list);
+    return true;
+  }
+
   /// 确认一条纠错：同一个错误写法只留最新的
   saveSpeechFix(f: SpeechFix): void {
+    this.forgetRejected(f);
     this.writeSpeechFixes([...this.speechFixes().filter((x) => x.wrong !== f.wrong), { wrong: f.wrong, right: f.right, at: Date.now() }]);
+  }
+
+  /// 用户拒绝过的纠错对：自动提取时不再提（用户自己添加、确认，或者亲手又改了一次时解除）
+  rejectedSpeechFixes(): SpeechFix[] {
+    try {
+      const arr = JSON.parse(this.db.meta("speech.rejected") ?? "[]");
+      return Array.isArray(arr) ? arr.filter((f): f is SpeechFix => !!f && typeof f.wrong === "string" && typeof f.right === "string") : [];
+    } catch { return []; }
+  }
+
+  private rememberRejected(f: SpeechFix): void {
+    const list = this.rejectedSpeechFixes().filter((x) => !(x.wrong === f.wrong && x.right === f.right));
+    this.db.setMeta("speech.rejected", JSON.stringify([...list, { wrong: f.wrong, right: f.right, at: Date.now() }].slice(-REJECTED_SPEECH_LIMIT)));
+  }
+
+  private forgetRejected(f: SpeechFix): void {
+    const list = this.rejectedSpeechFixes();
+    const next = list.filter((x) => !(x.wrong === f.wrong && x.right === f.right));
+    if (next.length !== list.length) this.db.setMeta("speech.rejected", JSON.stringify(next));
+  }
+
+  /// 用户亲手改了一篇笔记（HTTP 保存，不含助理、转写、合并进来的修改）：会议记录、灵感笔记的修改攒起来，
+  /// 停手一会儿后比较第一次改之前和最后一次的内容，找识别纠错。before 是用户改的那一版，after 是用户交上来的
+  noteEdited(noteId: string, path: string, before: string, after: string): void {
+    if (!this.settings.autoMemory || before === after || !speechNoteKind(path, this.deps.config())) return;
+    const due = Date.now() + this.speechEditDelayMs;
+    const prev = this.db.speechEdit(noteId);
+    if (prev && prev.after === before) {
+      // 接着上一次改的（中间没有别人写过）：保留最早的改前内容，往后推
+      this.db.putSpeechEdit(noteId, path, prev.before, after, due);
+    } else {
+      // 接不上（中间别处改过）：之前攒的一段马上处理，这次另起一段
+      if (prev) void this.enqueue(() => this.fixesFromEdit(prev.path, prev.before, prev.after));
+      this.db.putSpeechEdit(noteId, path, before, after, due);
+    }
+    this.deps.wakeAt?.(due);
+  }
+
+  /// 比较一段修改，模型判断后把识别纠错放进待确认
+  private async fixesFromEdit(_path: string, before: string, after: string): Promise<void> {
+    const cands = editCandidates(before, after);
+    if (!cands.length) return;
+    const epoch = this.memoryEpoch;
+    try {
+      const fixes = parseEditFixes(await this.complete(editFixesSystem, editFixesInput(cands)), cands);
+      if (!fixes) throw new Error("模型输出无法解析");
+      if (epoch !== this.memoryEpoch || !fixes.length) return;
+      // 亲手改的是最直接的证据：以前拒绝过的同一对也重新提出来
+      for (const f of fixes) this.forgetRejected(f);
+      this.queueSpeechFixes(fixes, newBatch(), null);
+    } catch (err) {
+      this.lastError = `从修改里找识别纠错失败：${errText(err)}`;
+    }
   }
 
   removeSpeechFix(wrong: string): boolean {
@@ -1808,9 +2288,11 @@ export class MemoryService {
   }
 
   /// 从对话里提取到的纠错进待确认（已经确认过、已经在等确认的同一对不重复），在对话里说一声记了什么
-  private queueSpeechFixes(fixes: SpeechFix[], batch: string, convId: string): void {
+  private queueSpeechFixes(fixes: SpeechFix[], batch: string, convId: string | null): void {
     const known = this.allSpeechFixes();
-    const fresh = fixes.filter((f) => !known.some((k) => k.wrong === f.wrong && k.right === f.right));
+    const rejected = this.rejectedSpeechFixes();
+    const same = (a: SpeechFix) => (b: SpeechFix) => a.wrong === b.wrong && a.right === b.right;
+    const fresh = fixes.filter((f) => !known.some(same(f)) && !rejected.some(same(f)));
     if (!fresh.length) return;
     this.db.addPendingSpeech(fresh, batch, convId);
     const list = fresh.map((f) => this.t("「{wrong}」→「{right}」", { wrong: f.wrong, right: f.right })).join(this.lang === "en" ? ", " : "、");
@@ -1819,45 +2301,47 @@ export class MemoryService {
   }
 
   /// 没有词表，或者记忆有了明显变化时重新生成
-  refreshVocabularyIfNeeded(): Promise<void> {
+  async refreshVocabularyIfNeeded(): Promise<void> {
     this.ensureLoaded();
-    if (!this.settings.speechUseMemory || this.memories.length < 3) return Promise.resolve();
+    if (!this.settings.speechUseMemory || this.memories.length < 3) return;
     const at = Number(this.db.meta("speech.vocab.at") ?? NaN);
-    if (!Number.isFinite(at)) return this.refreshVocabulary();
     const changed = this.memories.filter((m) => m.updated > at).length;
-    if (changed >= 5 || (changed > 0 && Date.now() - at > 12 * DAY_H)) return this.refreshVocabulary();
-    return Promise.resolve();
+    if (!Number.isFinite(at) || changed >= 5 || (changed > 0 && Date.now() - at > 12 * DAY_H))
+      await this.refreshVocabulary();
   }
 
-  refreshVocabulary(): Promise<void> {
-    return this.enqueue(async () => {
-      this.ensureLoaded();
-      if (this.memories.length === 0) { this.saveVocabulary([]); return; }
-      // 核心资料优先，其余按更新时间，最多 400 条
-      const input = [...this.memories]
-        .sort((a, b) => (Number(b.core) - Number(a.core)) || (b.updated - a.updated))
-        .slice(0, 400).map((m) => m.content).join("\n");
+  // Concurrent refreshes share one model call and its result, independent of other background jobs.
+  private generating?: Promise<string | null>;
+
+  refreshVocabulary(): Promise<string | null> {
+    if (this.generating) return this.generating;
+    let error: string | null = null;
+    this.generating = this.enqueue(async () => {
       try {
-        const out = await this.complete(vocabSystem, input);
-        const terms = parseTerms(out);
-        if (!terms) {
-          this.lastError = "生成语音热词失败：模型输出无法解析";
-          return;
-        }
-        this.saveVocabulary(terms);
+        this.ensureLoaded();
+        const input = this.vocabularySources().join("\n");
+        const terms = input ? parseTerms(await this.complete(vocabSystem, input)) : [];
+        if (!terms) throw new Error("模型输出无法解析");
+        if (input !== this.vocabularySources().join("\n")) throw new Error("记忆已变化，请重试");
+        if (this.lastError?.startsWith("生成语音热词失败")) this.lastError = null;
+        this.saveVocabulary(terms.filter(w => !/[\x00-\x1f\x7f]/.test(w) && input.includes(w)));
       } catch (err) {
         this.lastError = `生成语音热词失败：${errText(err)}`;
+        error = trError(this.lang, this.lastError);
+        this.deps.changed();
       }
-    });
+    }).then(() => error).finally(() => { this.generating = undefined; });
+    return this.generating;
   }
 
   // MARK: 统计 / 清空
 
   indexedRatio(): string {
     this.ensureLoaded();
-    const total = this.memories.length + this.chunks.length;
+    const stats = this.getDB.existing()?.chunkStats(this.loadedSig);
+    const total = this.memories.length + (stats?.total ?? 0);
     const done = this.memories.filter((m) => this.memoryVectors.has(m.id)).length
-      + this.chunks.filter((c) => this.chunkVectors.has(c.id)).length;
+      + (stats?.done ?? 0);
     return total === 0 ? "—" : `${done}/${total}`;
   }
 
@@ -1877,9 +2361,10 @@ export class MemoryService {
       coreChars: this.coreItems().reduce((n, m) => n + cpLen(m.content), 0),
       migration: this.migration(),
       documents: this.documents(),
-      conversationChunks: this.chunks.filter((c) => c.source === "conversation").length,
+      conversationChunks: this.db.chunkStats(this.loadedSig).conversations,
       indexed: this.indexedRatio(),
-      vocabulary: [...this.speechVocabulary],
+      vocabulary: this.vocabulary(),
+      excludedVocabulary: this.excludedVocabulary(),
       speechFixes: this.speechFixes(),
       status: this.status && trError(this.lang, this.status),
       lastError: this.lastError && trError(this.lang, this.lastError),
@@ -1889,9 +2374,17 @@ export class MemoryService {
 
   wipe(memories: boolean, knowledge: boolean): void {
     this.ensureLoaded();
+    if (memories) this.memoryEpoch++;
+    if (knowledge) this.chunkEpoch++;
+    this.status = null;
     const hadPages = memories && this.db.hasPendingPages(null);
     this.db.wipe(memories, knowledge);
-    if (memories) this.saveVocabulary([]);
+    if (memories) {
+      this.saveVocabulary([]);
+      this.db.setMeta("speech.rejected", null);
+      this.db.setMeta("migrate.progress", null);
+      this.db.setMeta("migrate.seen", null);
+    }
     this.reloadFromDB();
     if (hadPages) this.suggestionsChanged([]);
     this.deps.changed();
@@ -1904,29 +2397,32 @@ export class MemoryService {
     return [
       {
         name: "memory_search",
-        description: "搜索用户的记忆、以前的对话和用户发过的文档。系统已自动附上最相关的几条；需要更多细节、查找以前聊过的内容或文档原文时再用。",
+        description: "搜索用户的记忆、以前的对话和用户发过的文档。系统已自动附上最相关的几条；检索只覆盖已入库的片段。需要核对全文或查找未命中的关键词时，按结果中的 note_read 或 read_attachment 入口用 query 搜索原文。",
         schema: Schema.object({
           query: Schema.string("要找什么，用一句完整的话描述效果最好"),
           scope: Schema.enumString(["all", "memories", "conversations", "documents"], "范围：all 全部（默认）、memories 记忆、conversations 以前的对话、documents 文档"),
           limit: Schema.number("返回条数，默认 8，最多 20"),
         }, ["query"]),
         where: "server",
-        run: async (args) => {
+        run: async (args, ctx) => {
           const q = argString(args, "query");
           if (!q) throw new ToolError("query 为空");
           const s = argString(args, "scope") ?? "all";
           const scope: SearchScope = (["all", "memories", "conversations", "documents"] as const).find((x) => x === s) ?? "all";
           const limit = Math.min(Math.max(Math.trunc(argNumber(args, "limit") ?? 8), 1), 20);
-          const { hits, degraded } = await this.search(q, { scope, limit });
+          const { hits, degraded } = await this.search(q, { scope, limit, signal: ctx.signal, stageTimeoutMs: TOOL_SEARCH_TIMEOUT });
           if (hits.length === 0) return { text: "没有找到相关内容。" };
+          const readable = hits.some(h => h.chunk?.source === "document" && h.chunk.convID === ctx.convId)
+            ? { convId: ctx.convId, uploads: new Set(ctx.attachments().filter(a => isChatUpload(a, ctx.userId)).map(a => a.id)) }
+            : undefined;
           let out = degraded ? `（${degraded}）\n` : "";
           hits.forEach((h, i) => {
             if (h.memory) {
-              out += `\n${i + 1}. [记忆] ` + line(h.memory, tz());
+              out += `\n${i + 1}. [记忆] ` + this.promptLine(h.memory, tz());
             } else if (h.chunk) {
               const c = h.chunk;
               const src = c.source === "document" ? `文档「${c.title}」` : c.source === "note" ? `笔记「${c.title}」` : c.title;
-              out += `\n${i + 1}. [${src}，${ymd(c.created, tz())}]\n${c.content}`;
+              out += `\n${i + 1}. [${src}，${ymd(c.created, tz())}${readHint(c, readable)}]\n${c.content}`;
             }
             out += `\n   相关度：${h.score.toFixed(2)}`;
           });
@@ -1984,11 +2480,20 @@ export class MemoryService {
     ];
   }
 
-  handleHTTP(req: Request, subpath: string): Promise<Response> {
-    return handleMemoryHTTP(this, req, subpath);
+  handleHTTP(req: Request, subpath: string, probe?: () => boolean): Promise<Response> {
+    return handleMemoryHTTP(this, req, subpath, probe);
   }
 }
 
 function hit(id: string, kind: "memory" | "chunk", text: string, payload: { memory?: MemoryItem; chunk?: KnowledgeChunk }, vector: number): SearchHit {
   return { id, kind, ...payload, text, vector, keyword: 0, fused: 0, rerank: null, score: 0 };
+}
+
+/// 「好的」「谢谢」「继续」这类没有新信息的话：不值得为它单独请求一次模型来提取记忆
+export function trivialTurn(user: Pick<ChatMessage, "text" | "attachments">): boolean {
+  if (user.attachments?.length) return false;
+  const t = user.text.trim().replace(/[\s。．.！!？?～~,，、…]+/gu, "").toLowerCase();
+  if (!t) return true;
+  if ([...t].length > 8) return false;
+  return /^(好的?|好吧|好嘞|行|可以|嗯+|哦+|噢|对|是的?|没错|明白了?|知道了|了解|收到|谢谢你?|多谢|谢了|感谢|辛苦了?|继续|接着说?|然后呢?|还有吗|不用了|没事了?|算了|再见|拜拜|晚安|早安|你好|在吗|ok(ay)?|k|yes|yep|yeah|no|nope|sure|thanks?|thankyou|thx|ty|great|nice|cool|gotit|continue|goon|more|hi|hello|hey|bye)$/.test(t);
 }

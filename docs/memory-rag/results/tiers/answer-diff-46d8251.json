@@ -1,0 +1,29 @@
+{
+  "before": "738a38acee23d0b17f544cbfea71371dcf041838",
+  "after": "46d8251fa1e044682244c2c29af7d194260a5e8d",
+  "equalTop": 164,
+  "exactBefore": 198,
+  "exactAfter": 198,
+  "losses": [
+    "Q053"
+  ],
+  "gains": [
+    "Q051"
+  ],
+  "errors": [
+    {
+      "id": "Q053",
+      "equalTop": true,
+      "expected": "第五个工作日",
+      "prior": "{\"answer\":\"第五个工作日\",\"citations\":[\"D053\"]}",
+      "current": "{\"answer\":\"课程结束后第五个工作日\",\"citations\":[\"D053\"]}"
+    },
+    {
+      "id": "Q069",
+      "equalTop": true,
+      "expected": "lobby",
+      "prior": "{\"answer\":\"the lobby\",\"citations\":[\"D069\"]}",
+      "current": "{\"answer\":\"the lobby\",\"citations\":[\"D069\"]}"
+    }
+  ]
+}

@@ -1,5 +1,6 @@
 // CalDAV 客户端（iCloud、飞书、其他标准服务器）：发现日历、按时间段取事件、写入（带 ETag 防覆盖）。
 // Worker 里没有 DOMParser，用一个小的 XML 解析器读 WebDAV 的 multistatus。
+import type { CreationAccess } from "./access";
 import { safeFetch, sameSite } from "../netguard";
 
 // MARK: XML
@@ -54,6 +55,17 @@ export class CalDAVError extends Error {
 }
 
 export interface DavResponse { href: string; status: number; props: Map<string, XNode>; etag: string | null }
+
+// DAV:bind on a collection permits adding a resource, not editing or deleting
+// existing resources. An empty property is not a positive read-only declaration.
+function privileges(node?: XNode): { writable: boolean; creation: CreationAccess } | undefined {
+  if (!node) return;
+  const names = node.children.flatMap(p => p.name === "privilege" ? p.children.map(c => c.name) : [p.name]);
+  if (names.includes("all") || names.includes("write")) return { writable: true, creation: "write" };
+  const writable = names.includes("write-content");
+  if (names.includes("bind")) return { writable, creation: "bind" };
+  return { writable, creation: names.length ? "read" : "unknown" };
+}
 
 export class CalDAVClient {
   constructor(private auth: CalDAVAuth, private fetcher: Fetcher = (u, i) => safeFetch(u, { ...i, signal: i?.signal ?? AbortSignal.timeout(60_000) })) {}
@@ -120,7 +132,7 @@ export class CalDAVClient {
   }
 
   /// 日历主目录下的日历（只要能放事件的）
-  async calendars(home: string): Promise<{ url: string; name: string; color: string | null; ctag: string | null; writable: boolean }[]> {
+  async calendars(home: string): Promise<{ url: string; name: string; color: string | null; ctag: string | null; writable: boolean; creation?: CreationAccess }[]> {
     const { responses, url } = await this.propfind(home, 1,
       "<d:resourcetype/><d:displayname/><ic:calendar-color/><cs:getctag/><c:supported-calendar-component-set/><d:current-user-privilege-set/>");
     const out = [];
@@ -129,24 +141,29 @@ export class CalDAVClient {
       if (!child(rt, "calendar")) continue;
       const comps = all(r.props.get("supported-calendar-component-set"), "comp").map((c) => (c.attrs.name ?? "").toUpperCase());
       if (comps.length && !comps.includes("VEVENT")) continue;
-      const privs = r.props.get("current-user-privilege-set");
-      const names = privs ? all(privs, "privilege").flatMap((p) => p.children.map((c) => c.name)) : null;
-      const writable = names ? names.some((n) => n === "write" || n === "write-content" || n === "all") : true;
+      const rights = privileges(r.props.get("current-user-privilege-set"));
       const color = textOf(r.props.get("calendar-color")) || null;
       out.push({
         url: new URL(r.href, url).toString(),
         name: textOf(r.props.get("displayname")) || decodeURIComponent(r.href.replace(/\/$/, "").split("/").pop() ?? "日历"),
         color: color ? color.slice(0, 7) : null,
         ctag: textOf(r.props.get("getctag")) || null,
-        writable,
+        writable: rights?.writable ?? true,
+        creation: rights?.creation,
       });
     }
     return out;
   }
 
-  async ctag(calURL: string): Promise<string | null> {
-    const { responses } = await this.propfind(calURL, 0, "<cs:getctag/>");
-    return textOf(responses[0]?.props.get("getctag")) || null;
+  // Recheck the selected collection itself. Some providers only report
+  // complete privileges on Depth:0. Reuse the normal change-tag request.
+  async collectionInfo(calURL: string) {
+    const { responses } = await this.propfind(calURL, 0, "<cs:getctag/><d:current-user-privilege-set/>");
+    const props = responses[0]?.props;
+    return {
+      ctag: textOf(props?.get("getctag")) || null,
+      rights: privileges(props?.get("current-user-privilege-set")),
+    };
   }
 
   /// 某段时间里有事件的资源（含重复事件）：href、etag、.ics 原文

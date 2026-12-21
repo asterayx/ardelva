@@ -1,6 +1,7 @@
 // 实时语音识别的浏览器一侧：麦克风 → 16 kHz 单声道 PCM16 → WebSocket /api/speech/stream（服务器转发给识别服务，见 server/src/speech-stream.ts）。
 // 识别服务没有实时接口时服务器回 unavailable，调用方改用整段识别；这个结果在页面里记 10 分钟。
 import { auth } from "./api";
+import { encodeOggOpus } from "./oggopus";
 
 export const STREAM_RATE = 16000;
 const UNAVAILABLE_TTL = 10 * 60_000;
@@ -80,10 +81,10 @@ export class PcmCapture {
 }
 
 export type StreamEvent =
-  | { type: "ready"; chunkMs?: number; mode?: string }
+  | { type: "ready"; opus?: boolean; chunkMs?: number; mode?: string }
   | { type: "delta"; text: string }
   /// 第 sentence 句（从 0 数）现在的全文：覆盖显示（识别服务会回头改字、改标点）。开头发了 hello {partial:true} 才有
-  | { type: "partial"; sentence: number; text: string }
+  | { type: "partial"; sentence: number; text: string; revision?: number; stable_chars?: number; final?: boolean; provisional?: boolean }
   | { type: "done"; text: string }
   | { type: "error"; message: string }
   /// disabled：用户在识别服务里关掉了实时识别（不记成没有实时接口，打开后马上就用）
@@ -113,4 +114,9 @@ export function openSpeechStream(onEvent: (e: StreamEvent) => void, onClose: () 
   };
   ws.onclose = () => onClose();
   return ws;
+}
+
+/// 正文和会议分段使用同样的 16 kHz 音频格式。WebCodecs 不可用或中途失败时保留 WAV。
+export async function speechAudio(parts: Int16Array[]): Promise<Blob> {
+  return await encodeOggOpus(parts, STREAM_RATE).catch(() => null) ?? pcmWav(parts);
 }

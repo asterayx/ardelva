@@ -1,3 +1,7 @@
+import { pathName } from "../lib/accessGroups";
+export { pathName } from "../lib/accessGroups";
+import { MemberTree } from "./MemberTree";
+import { Orgs, type OrgMember } from "../lib/orgs";
 import { useState, useEffect } from "react";
 import type { SpaceData, SpaceHome, Member } from "../../src/org/spaceTypes";
 import type { Send } from "./TeamSpaces";
@@ -12,16 +16,6 @@ type Directory = {
   groups: Department[];
   assignments: { user: string; department: string }[];
 };
-export function pathName(id: string, nodes: Department[]) {
-  const names: string[] = [];
-  let node = nodes.find((n) => n.id === id);
-  while (node && names.length < nodes.length) {
-    names.unshift(node.name);
-    const parent = node.parent;
-    node = nodes.find((n) => n.id === parent);
-  }
-  return names.join(" / ");
-}
 export function TeamDirectory({ base, refresh }: { base: string; refresh: () => void }) {
   const [open, toggle] = useState(false);
   return (
@@ -46,8 +40,7 @@ export function TeamDirectory({ base, refresh }: { base: string; refresh: () => 
   );
 }
 function DirectoryPanel({ base, refresh }: { base: string; refresh: () => void }) {
-  const [data, set] = useState<Directory>(),
-    [query, search] = useState(""),
+  const [data, set] = useState<Directory & { profiles: OrgMember[] }>(),
     [error, fail] = useState("");
   const [group, pick] = useState(""),
     [parent, up] = useState(""),
@@ -56,7 +49,13 @@ function DirectoryPanel({ base, refresh }: { base: string; refresh: () => void }
     [name, rename] = useState("");
   const [busy, wait] = useState(false);
   const { ask, node } = useConfirm();
-  const load = async () => set(await api("GET", base + "/directory"));
+  const load = async () => {
+    const [directory, profiles] = await Promise.all([
+      api<Directory>("GET", base + "/directory"),
+      Orgs.members(decodeURIComponent(base.split("/")[2])),
+    ]);
+    set({ ...directory, profiles });
+  };
   useEffect(() => {
     load().catch((e) => fail(errorText(e)));
   }, [base]);
@@ -166,22 +165,12 @@ function DirectoryPanel({ base, refresh }: { base: string; refresh: () => void }
           )}
         </details>
       )}
-      <input
-        className="input"
-        type="search"
-        placeholder={t("搜索成员或部门")}
-        value={query}
-        onChange={(e) => search(e.target.value)}
-      />
-      {data?.members
-        .map((m) => ({ ...m, path: departments(m.id).map(label).join(" · ") }))
-        .filter((m) => (m.name + " " + m.path).toLowerCase().includes(query.trim().toLowerCase()))
-        .map((m) => (
-          <div className="team-line" key={m.id}>
-            <b>{m.name}</b>
-            <small>{m.path}</small>
-          </div>
-        ))}
+      {data && <MemberTree members={data.profiles} groups={data.groups}
+        access={data.admin ? { endpoint: base + "/directory", saved: () => {
+          previous("");
+          load().catch(e => fail(errorText(e)));
+          refresh();
+        } } : undefined}/>}
     </section>
   );
 }

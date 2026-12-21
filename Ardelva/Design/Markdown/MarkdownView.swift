@@ -56,7 +56,7 @@ struct MarkdownView: View {
         let style = MDStyle(
             family: family ?? readingFont.family,
             size: Typography.scaledSize(textStyle, dynamicType),
-            mathColor: colorScheme == .dark ? UIColor(hex: 0xE8E6E1) : UIColor(hex: 0x1F1F1E))
+            mathColor: Theme.mathInk(dark: colorScheme == .dark))
         MDBlocksView(blocks: MarkdownParser.parse(text), style: style, spacing: style.blockSpacing)
             .foregroundStyle(Theme.ink)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -254,7 +254,7 @@ final class MDInlineRenderer {
             a.strikethroughStyle = Text.LineStyle.single
             a.foregroundColor = Theme.secondaryInk
         }
-        if t.highlight { a.backgroundColor = Color(red: 1, green: 0.84, blue: 0).opacity(0.38) }
+        if t.highlight { a.backgroundColor = Theme.highlight }
         if let url = t.link {
             a.link = url
             a.foregroundColor = Color.accentColor
@@ -390,8 +390,8 @@ struct MDCodeBlockView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.codeBackground, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 0.5))
+        .background(Theme.codeBackground, in: RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 0.5))
     }
 }
 
@@ -466,8 +466,8 @@ struct MDTableView: View {
                     row(rows[r], header: false, widths)
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 0.5))
+            .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 0.5))
             .padding(1)
         }
     }
@@ -540,14 +540,14 @@ struct MDImageView: View {
                     image.resizable()
                         .scaledToFit()
                         .frame(maxHeight: 360)
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous))
                         .accessibilityLabel(alt)
                 case .failure:
                     Label(alt.isEmpty ? String(localized: "图片加载失败") : alt, systemImage: "photo")
                         .font(style.font(scale: 0.85, family: .sans))
                         .foregroundStyle(Theme.secondaryInk)
                 default:
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous)
                         .fill(Theme.codeBackground)
                         .frame(height: 160)
                         .overlay(ProgressView())
@@ -559,7 +559,7 @@ struct MDImageView: View {
                 .resizable()
                 .scaledToFit()
                 .frame(maxHeight: 420)
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous))
                 .accessibilityLabel(alt)
         } else {
             Text(verbatim: alt)

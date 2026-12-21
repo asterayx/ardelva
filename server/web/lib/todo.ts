@@ -1,12 +1,38 @@
-// 网页端的待办：从服务器拉全部待办（笔记有变化时重新拉），勾选、改日期走服务器（服务器改笔记并保存）。
+// 网页端的待办：始终从当前个人库的 Markdown 提取，勾选和改日期也只修改原文档。
 import { useEffect } from "react";
 import { create } from "zustand";
+import type { PlannedTask } from "./calendar";
 import { api } from "./api";
 import { useNotes } from "./notes";
-import { dateFromWord, shortDate, type NoteTask, type DateField } from "../../src/notes/todo";
+import { dateFromWord, parseRecurrence, shortDate, taskGroup, type NoteTask, type DateField } from "../../src/notes/todo";
 import { lang, locale, t } from "./i18n";
 
 const addDay = (d: string, n: number) => new Date(Date.UTC(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10) + n)).toISOString().slice(0, 10);
+
+/// 重复规则按界面语言显示：「🔁 every week on Friday」→「每周五」/「Every Friday」。认不出的规则原样显示
+export function recurrenceLabel(src: string): string {
+  const r = parseRecurrence(src);
+  if (!r) return src;
+  const n = r.interval;
+  const day = (d: number) => lang === "zh" ? "日一二三四五六"[d] : new Date(Date.UTC(2024, 0, 7 + d)).toLocaleDateString(locale, { weekday: "long", timeZone: "UTC" });
+  const days = (r.weekdays ?? []).map(day).join(lang === "zh" ? "、" : ", ");
+  let text: string;
+  switch (r.unit) {
+    case "day": text = n === 1 ? t("每天") : t("每 {n} 天", { n }); break;
+    case "week":
+      if (!r.weekdays) text = n === 1 ? t("每周") : t("每 {n} 周", { n });
+      else if (n === 1 && r.weekdays.join() === "1,2,3,4,5") text = t("工作日");
+      else text = n === 1 ? t("每周{days}", { days }) : t("每 {n} 周的周{days}", { n, days });
+      break;
+    case "month":
+      if (r.monthDay === null) text = n === 1 ? t("每月") : t("每 {n} 个月", { n });
+      else if (r.monthDay === -1) text = n === 1 ? t("每月最后一天") : t("每 {n} 个月的最后一天", { n });
+      else text = n === 1 ? t("每月 {day} 日", { day: r.monthDay }) : t("每 {n} 个月的 {day} 日", { n, day: r.monthDay });
+      break;
+    default: text = n === 1 ? t("每年") : t("每 {n} 年", { n });
+  }
+  return r.whenDone ? t("{rule}（从完成日算）", { rule: text }) : text;
+}
 
 /// 日期标签：「12月10日 周四」/「Thu, Dec 10」（不同年份带年份）
 export function shortDateLabel(d: string, today?: string): string {
@@ -30,6 +56,8 @@ export type TaskItem = NoteTask & { noteId: string; path: string; rev: number };
 interface TodoState {
   today: string;
   tasks: TaskItem[];
+  closed: Set<string>;
+  setClosed(groups: Set<string>): void;
   loaded: boolean;
   error: string | null;
   seq: number;
@@ -50,6 +78,11 @@ let again = false;
 export const useTodos = create<TodoState>((set, get) => ({
   today: localToday(),
   tasks: [],
+  closed: closedTodoGroups(),
+  setClosed: (closed) => {
+    set({closed});
+    try { localStorage.setItem("ardelva.todoClosed", JSON.stringify([...closed])); } catch { /* 隐私模式下保留本次会话的状态 */ }
+  },
   loaded: false,
   error: null,
   seq: -1,
@@ -73,7 +106,7 @@ export const useTodos = create<TodoState>((set, get) => ({
     return inflight;
   },
   toggle: async (t) => {
-    // 先在界面上勾上，再等服务器
+    // 先在界面上勾上，再等个人库提交
     const completing = t.status === " " || t.status === "/";
     const optimistic: TaskItem = { ...t, status: completing ? "x" : " ", done: completing, cancelled: false };
     set({ tasks: get().tasks.map(x => x === t ? optimistic : x) });
@@ -153,12 +186,34 @@ export async function rescheduleTask(task: TaskItem, due: string | null, toast: 
   });
 }
 
-/// 快速添加：记进今天手帐的「随手记」，末尾的 @明天 由服务器解析成到期日；规则认不出、像是写了时间的（「月底前」）
-/// 服务器问模型；都没有时用 defaultDue
-export async function addTask(text: string, due?: string | null, defaultDue?: string | null) {
-  const r = await api<{ line: string; note: { id: string; path: string } }>("POST", "/notes/tasks/add", { text, due: due ?? undefined, defaultDue: defaultDue ?? undefined });
-  void useTodos.getState().refresh();
-  return r;
+function closedTodoGroups(): Set<string> {
+  try { return new Set(JSON.parse(localStorage.getItem("ardelva.todoClosed") ?? '["later","nodate"]')); }
+  catch { return new Set(["later", "nodate"]); }
+}
+
+// 从任何页面添加后，切到待办时都能看到新写入的条目。
+function revealAddedTasks(dates: (string | null)[]) {
+  const {today, refresh, closed, setClosed} = useTodos.getState();
+  void refresh();
+  const next = new Set(closed);
+  for (const due of dates) {
+    const group = taskGroup({due, done: false, cancelled: false, scheduled: null, start: null}, today);
+    if (group) next.delete(group);
+  }
+  if (next.size !== closed.size) setClosed(next);
+}
+
+/// App 独立待办屏的离线添加，末尾的 @明天 由本地笔记库解析。
+export async function addTask(text: string, due: string | null) {
+  const r = await api<{ line: string }>("POST", "/notes/tasks/add", { text, due: due ?? undefined });
+  const savedDue = /📅 (\d{4}-\d{2}-\d{2})$/.exec(r.line)?.[1] ?? null;
+  revealAddedTasks([savedDue]);
+  return {line: r.line, due: savedDue};
+}
+
+export async function addPlannedTasks(items: PlannedTask[]) {
+  await api("POST", "/notes/tasks/add", {items});
+  revealAddedTasks(items.map(item => item.due));
 }
 
 /// [[链接|别名]] 显示成文字

@@ -1,3 +1,5 @@
+import {presentation} from "./presentation";
+import {tableDocument} from "../library";
 // 表格服务：用户的结构化数据（客户、订单、开销、库存……），和笔记库（知识库）并行。
 //
 // - 每张表有带类型的列（文本、数字、日期、单选、多选、勾选、关联、公式），一行是一条记录，存在本用户的 SQLite：
@@ -9,21 +11,23 @@
 // - 助理用 table_* 工具查询和写入；查询是结构化的条件（筛选、排序、分组汇总），由服务器执行，不让模型写 SQL。
 import type { AgentToolDef, ToolContext } from "../tool";
 import type { MessageContext } from "../protocol";
-import { ToolError, argNumber, argString } from "../tool";
+import { type ToolOutput, ToolError, argNumber, argString } from "../tool";
 import { localParts } from "../tasks";
 import { makeXlsx } from "../export/xlsx";
 import { xlsxSheets } from "../attach/office";
 import { formulaDeps, parseFormula, rewriteRefs, FormulaError, isErr, toText, type Val } from "./formula";
 import { AGG_FNS, Engine, TableError, aggregate, findColumn, isComputed, needColumn, nextChoiceColor, normalizeValue, parseNumber, type AggFn, type DataSource, type NormalizeCtx } from "./engine";
 import { inferType, parseCSV, toCSV } from "./csv";
-import { parseTableEmbed, plainCell } from "./embed";
+import { plainCell } from "./cells";
+import { ViewService } from "../views/service";
+import { ViewError, viewSource, type ViewSpecV1 } from "../views/protocol";
 import { parseTable as parseMdTable } from "../notes/table";
-import { CHART_MAX_SERIES, CHART_TYPES, chartSource, parseChart, type ChartMetric, type ChartType } from "./chart";
-import { PLAN_SYSTEM, applyPlan, checkPlan, planPrompt, previewOf, type ImportPlan, type ImportPreview } from "./importPlan";
+const CHART_TYPES = ["bar", "line", "share"] as const;
+import { PLAN_SYSTEM, applyPlan, checkPlan, planPrompt, previewOf, widthOf, type ImportPlan, type ImportPreview } from "./importPlan";
 import { trError } from "../i18n";
 import {
   COLUMN_TYPES, FILTER_OPS, LIMITS, type CellValue, type Choice, type Column, type ColumnType, type QueryResult, type RowOut,
-  type TableMeta, type TableRow, type TableView, type ViewFilter, type ViewSort, type TableEmbedResult, type FormulaSuggestion, type ChartResult, type FilterOp,
+  type TableMeta, type TableRow, type TableView, type ViewFilter, type ViewSort, type FormulaSuggestion, type FilterOp,
   type RowActor, type RowLogEntry, type ChangeField, type RowSuggestionView,
 } from "./types";
 
@@ -33,6 +37,8 @@ export type * from "./types";
 export interface TablesDeps {
   sql: SqlStorage;
   /// 有变化：通知各端（tableId 为 null 表示表的清单变了）
+  removedTable?: (id: string) => void;
+  removedView?: (source: string) => void;
   changed: (tableId: string | null, seq: number) => void;
   timeZone: () => string;
   /// 关联笔记用：按 id 取笔记的标题；按名字、路径或 id 找笔记；搜索笔记（关联选择器）
@@ -48,7 +54,7 @@ export interface TablesDeps {
 }
 
 
-type TableRowDB = { id: string; name: string; description: string; columns: string; views: string; rev: number; seq: number; created: number; mtime: number; deleted: number };
+type TableRowDB = { row_count:number; id: string; name: string; description: string; columns: string; views: string; rev: number; seq: number; created: number; mtime: number; deleted: number };
 type RowDB = { id: string; table_id: string; ord: number; data: string; rev: number; seq: number; created: number; mtime: number; deleted: number };
 
 const TRASH_DAYS = 30;
@@ -104,11 +110,85 @@ class Writer {
   }
 }
 
-export class TablesService {
+// Read-only operations use the same query, formula, embedding and chart code.
+// Implementations supply a request-local, authorized source before evaluation.
+export abstract class TableReader {
+  abstract find(ref:string): TableMeta | null;
+  abstract need(ref:string): TableMeta;
+  abstract engine(): Engine;
+  protected abstract language(): string | undefined;
+
+  query(tableId: string, q: { view?: string; filters?: ViewFilter[]; match?: "all" | "any"; sorts?: ViewSort[]; search?: string; offset?: number; limit?: number; ids?: string[] }): QueryResult {
+    const t = this.need(tableId);
+    const eng = this.engine();
+    const view = q.view ? t.views.find((v) => v.id === q.view) : null;
+    let rows = eng.select(t, {
+      filters: q.filters ?? view?.filters, match: q.match ?? view?.match, sorts: q.sorts ?? view?.sorts, search: q.search,
+    });
+    if (q.ids) { const s = new Set(q.ids); rows = rows.filter((r) => s.has(r.id)); }
+    const offset = Math.max(0, Math.trunc(q.offset ?? 0));
+    const limit = Math.max(1, Math.min(1000, Math.trunc(q.limit ?? 200)));
+    return { total: rows.length, rows: rows.slice(offset, offset + limit).map((r) => eng.out(t, r)) };
+  }
+
+  view(spec: unknown, page?: unknown) { return new ViewService(this, this.language() === 'en').execute(spec, page); }
+  get(id: string) { const t = this.find(id); return t?.id === id ? t : null; }
+  seq(): number { return 0; }
+
+  protected tr(s: string): string { return trError(this.language() === "en" ? "en" : "zh", s); }
+
+  /// 分组汇总
+  summarize(tableId: string, q: { ids?: string[]; filters?: ViewFilter[]; match?: "all" | "any"; search?: string; groupBy?: string[]; metrics: { fn: AggFn; column?: string }[] }): { groups: { key: string[]; values: Val[]; count: number }[]; columns: string[]; metricNames: string[] } {
+    const t = this.need(tableId);
+    const eng = this.engine();
+    const allowed = q.ids ? new Set(q.ids) : null;
+    const rows = eng.select(t, { filters: q.filters, match: q.match, search: q.search }).filter(r => !allowed || allowed.has(r.id));
+    // 「列名:month」按月分组（year、quarter、month、week、day），用于日期列
+    const groupCols = (q.groupBy ?? []).map((g) => {
+      const m = /^(.*):(year|quarter|month|week|day)$/i.exec(g.trim());
+      const col = needColumn(t, m && !findColumn(t, g) ? m[1] : g);
+      return { ...col, bucket: m && !findColumn(t, g) ? m[2].toLowerCase() : null };
+    });
+    const metrics = q.metrics.map((m) => {
+      if (!AGG_FNS.includes(m.fn)) throw new TableError(`汇总方式只能是：${AGG_FNS.join("、")}`);
+      return { fn: m.fn, col: m.column ? needColumn(t, m.column) : null };
+    });
+    const groups = new Map<string, { key: string[]; rows: TableRow[] }>();
+    for (const r of rows) {
+      // 多选、关联按每个值分别进组
+      let keys: string[][] = [[]];
+      for (const g of groupCols) {
+        const v0 = eng.value(t, r, g);
+        const v = g.bucket && typeof v0 === "string" ? dateBucket(v0, g.bucket) : v0;
+        const parts = Array.isArray(v) ? (v.length ? v.map((x) => eng.display(t, { ...g, type: "text" }, x)) : [""]) : [eng.display(t, g, v)];
+        keys = keys.flatMap((k) => parts.map((p) => [...k, p]));
+      }
+      for (const k of keys) {
+        const id = JSON.stringify(k);
+        let gr = groups.get(id);
+        if (!gr) { gr = { key: k, rows: [] }; groups.set(id, gr); }
+        gr.rows.push(r);
+      }
+    }
+    const out = [...groups.values()].map((g) => ({
+      key: g.key, count: g.rows.length,
+      values: metrics.map((m) => (m.fn === "count" || !m.col ? g.rows.length : aggregate(m.fn, g.rows.map((r) => eng.value(t, r, m.col!))))),
+    }));
+    out.sort((a, b) => a.key.join("\u0000").localeCompare(b.key.join("\u0000"), "zh", { numeric: true }));
+    return { groups: out, columns: groupCols.map((c) => (c.bucket ? `${c.name}:${c.bucket}` : c.name)), metricNames: metrics.map((m) => (m.col ? `${m.fn}(${m.col.name})` : m.fn)) };
+  }
+
+  // MARK: 图表
+
+
+}
+
+export class TablesService extends TableReader {
   private cache = new Map<string, TableRow[]>();
   private metaCache: Map<string, TableMeta> | null = null;
 
-  constructor(private d: TablesDeps) {}
+  constructor(private d: TablesDeps) { super(); }
+  protected language(){ return this.d.lang?.(); }
 
   init() {
     this.d.sql.exec(`
@@ -123,6 +203,10 @@ export class TablesService {
       )`);
     this.d.sql.exec("CREATE INDEX IF NOT EXISTS tbl_rows_table ON tbl_rows(table_id, deleted, ord)");
     this.d.sql.exec("CREATE INDEX IF NOT EXISTS tbl_rows_seq ON tbl_rows(seq)");
+    this.d.sql.exec("CREATE INDEX IF NOT EXISTS tbl_source_changes ON tbl_rows(table_id,seq)");
+    // Only opaque ids survive trash retention. A long-offline replica still needs deletions.
+    this.d.sql.exec("CREATE TABLE IF NOT EXISTS tbl_removed (id TEXT PRIMARY KEY, owner TEXT, seq INTEGER UNIQUE)");
+    this.d.sql.exec("CREATE INDEX IF NOT EXISTS tbl_removed_owner ON tbl_removed(owner,seq)");
     this.d.sql.exec("CREATE TABLE IF NOT EXISTS tbl_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)");
     // 行的修改记录：谁在什么时候加、改、删了哪一行；before / after 只存变了的列（删除存整行），用来恢复
     this.d.sql.exec(`
@@ -141,6 +225,15 @@ export class TablesService {
     this.d.sql.exec("CREATE INDEX IF NOT EXISTS tbl_suggestions_table ON tbl_suggestions(table_id, ts)");
   }
 
+  replicaCommitted(ids: string[] = []) {
+    this.metaCache = null;
+    this.cache.clear();
+    const seq = this.seq();
+    const touched = new Set(ids);
+    if (!touched.size || touched.size > 8) this.d.changed(null, seq);
+    else for (const id of touched) this.d.changed(id, seq);
+  }
+
   private word(zh: string): string {
     if (this.d.lang?.() !== "en") return zh;
     return ({ 未命名表格: "Untitled table", 全部: "All", 名称: "Name", 新列: "New column", 列: "Column", 视图: "View" } as Record<string, string>)[zh] ?? zh;
@@ -157,8 +250,14 @@ export class TablesService {
     return s;
   }
 
+  private metadata(since = -1) {
+    return this.d.sql.exec<TableRowDB>(`SELECT t.*,COUNT(r.id) row_count FROM tbl_tables t
+      LEFT JOIN tbl_rows r ON r.table_id=t.id AND r.deleted=0
+      WHERE t.seq>? GROUP BY t.id ORDER BY t.seq`,since).toArray();
+  }
+
   private parseTable(r: TableRowDB): TableMeta & { deleted: number } {
-    const count = this.d.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM tbl_rows WHERE table_id = ? AND deleted = 0", r.id).toArray()[0]?.n ?? 0;
+    const count = r.row_count;
     return {
       id: r.id, name: r.name, description: r.description, columns: safeJSON<Column[]>(r.columns, []), views: safeJSON<TableView[]>(r.views, []),
       rev: r.rev, seq: r.seq, created: r.created, mtime: r.mtime, rows: count, deleted: r.deleted,
@@ -167,7 +266,7 @@ export class TablesService {
 
   private allMeta(): Map<string, TableMeta & { deleted?: number }> {
     if (!this.metaCache) {
-      this.metaCache = new Map(this.d.sql.exec<TableRowDB>("SELECT * FROM tbl_tables").toArray().map((r) => [r.id, this.parseTable(r)]));
+      this.metaCache = new Map(this.metadata().map((r) => [r.id, this.parseTable(r)]));
     }
     return this.metaCache;
   }
@@ -279,6 +378,9 @@ export class TablesService {
     if (patch.description !== undefined) next.description = String(patch.description).slice(0, 2000);
     if (patch.views !== undefined) next.views = cleanViews(patch.views, t);
     const saved = this.saveTable(next);
+    for (const v of t.views) {
+      if (!saved.views.some(other => other.id === v.id)) this.d.removedView?.(t.id + ":" + v.id);
+    }
     this.d.changed(t.id, saved.seq);
     return saved;
   }
@@ -300,6 +402,8 @@ export class TablesService {
     this.d.sql.exec("UPDATE tbl_tables SET deleted = 1, seq = ?, mtime = ? WHERE id = ?", seq, Date.now(), t.id);
     this.metaCache = null;
     this.cache.delete(t.id);
+    this.d.removedTable?.(t.id);
+    for (const view of t.views) this.d.removedView?.(t.id + ":" + view.id);
     this.d.changed(null, seq);
   }
 
@@ -324,6 +428,8 @@ export class TablesService {
   purgeExpired(now = Date.now()): number {
     const old = this.trash().filter((t) => now - t.mtime > TRASH_DAYS * 86400_000);
     for (const t of old) {
+      this.d.sql.exec("DELETE FROM tbl_removed WHERE owner=?", t.id);
+      this.d.sql.exec("INSERT OR REPLACE INTO tbl_removed(id,owner,seq) VALUES(?,NULL,?)",t.id,this.nextSeq());
       this.d.sql.exec("DELETE FROM tbl_rows WHERE table_id = ?", t.id);
       this.d.sql.exec("DELETE FROM tbl_tables WHERE id = ?", t.id);
     }
@@ -334,6 +440,7 @@ export class TablesService {
     this.d.sql.exec("DELETE FROM tbl_row_log WHERE table_id NOT IN (SELECT id FROM tbl_tables)");
     this.d.sql.exec("DELETE FROM tbl_suggestions WHERE table_id NOT IN (SELECT id FROM tbl_tables)");
     // 删掉的行留的墓碑也只留 30 天（客户端按 seq 增量同步用）
+    this.d.sql.exec("INSERT OR REPLACE INTO tbl_removed(id,owner,seq) SELECT id,table_id,seq FROM tbl_rows WHERE deleted=1 AND mtime < ?", now - TRASH_DAYS * 86400_000);
     this.d.sql.exec("DELETE FROM tbl_rows WHERE deleted = 1 AND mtime < ?", now - TRASH_DAYS * 86400_000);
     return old.length;
   }
@@ -1031,6 +1138,12 @@ export class TablesService {
   suggestionCounts(): Record<string, number> {
     const live = new Set(this.list().map((t) => t.id));
     const out: Record<string, number> = {};
+    const snapshot = this.d.sql.exec<{v:string}>("SELECT v FROM tbl_meta WHERE k='sync.suggestions'").toArray()[0];
+    if (snapshot) {
+      const counts: Record<string, number> = JSON.parse(snapshot.v);
+      for (const id of live) if (counts[id]) out[id] = counts[id];
+      return out;
+    }
     for (const r of this.d.sql.exec<{ table_id: string; n: number }>("SELECT table_id, COUNT(*) AS n FROM tbl_suggestions GROUP BY table_id").toArray()) {
       if (live.has(r.table_id)) out[r.table_id] = r.n;
     }
@@ -1097,73 +1210,6 @@ export class TablesService {
 
   // MARK: 查询
 
-  query(tableId: string, q: { view?: string; filters?: ViewFilter[]; match?: "all" | "any"; sorts?: ViewSort[]; search?: string; offset?: number; limit?: number; ids?: string[] }): QueryResult {
-    const t = this.need(tableId);
-    const eng = this.engine();
-    const view = q.view ? t.views.find((v) => v.id === q.view) : null;
-    let rows = eng.select(t, {
-      filters: q.filters ?? view?.filters, match: q.match ?? view?.match, sorts: q.sorts ?? view?.sorts, search: q.search,
-    });
-    if (q.ids) { const s = new Set(q.ids); rows = rows.filter((r) => s.has(r.id)); }
-    const offset = Math.max(0, Math.trunc(q.offset ?? 0));
-    const limit = Math.max(1, Math.min(1000, Math.trunc(q.limit ?? 200)));
-    return { total: rows.length, rows: rows.slice(offset, offset + limit).map((r) => eng.out(t, r)) };
-  }
-
-  /// 笔记里的 ```table 块：按块里写的表格、视图、列、行数取数据（只读）。markdown 给 App 的编辑器直接显示
-  embed(source: string): TableEmbedResult {
-    const q = parseTableEmbed(source);
-    const errors = [...q.errors.map((l) => `看不懂「${l}」`)];
-    const fail = (msg: string): TableEmbedResult => {
-      const all = [msg, ...errors];
-      return { table: null, view: null, columns: [], rows: [], total: 0, errors: all, markdown: all.map((e) => `> ${this.tr(e)}`).join("\n>\n") };
-    };
-    if (!q.table) return fail("写上要嵌入的表格名");
-    const t = this.find(q.table);
-    if (!t) return fail(`没有找到表格「${q.table}」`);
-    let view = null as TableView | null;
-    if (q.view) {
-      view = t.views.find((v) => v.id === q.view || v.name === q.view) ?? t.views.find((v) => v.name.toLowerCase() === q.view.toLowerCase()) ?? null;
-      if (!view) errors.push(`表格「${t.name}」里没有「${q.view}」这个视图`);
-    }
-    let cols: Column[];
-    if (q.columns.length) {
-      cols = [];
-      for (const ref of q.columns) {
-        const c = findColumn(t, ref);
-        if (c) { if (!cols.includes(c)) cols.push(c); } else errors.push(`表格「${t.name}」里没有「${ref}」这一列`);
-      }
-      if (!cols.length) cols = t.columns;
-    } else {
-      const hidden = new Set(view?.hidden ?? []);
-      cols = t.columns.filter((c) => !hidden.has(c.id));
-    }
-    const res = this.query(t.id, { view: view?.id, limit: q.limit });
-    const eng = this.engine();
-    const esc = (s: string) => s.replace(/\|/g, "\\|").replace(/\n/g, " ");
-    const cell = (r: RowOut, c: Column) => {
-      if (r.errors?.[c.id]) return r.errors[c.id];
-      if (c.type === "relation") return (r.links[c.id] ?? []).filter((l) => !l.missing).map((l) => c.target && "note" in c.target ? `[[${l.title}]]` : l.title).join(", ");
-      if (c.type === "checkbox") return r.values[c.id] ? "☑" : "☐";
-      return eng.display(t, c, (r.values[c.id] ?? null) as Val);
-    };
-    const right = (c: Column) => c.type === "number" || (c.type === "formula" && res.rows.some((r) => typeof r.values[c.id] === "number"));
-    const head = `**${esc(t.name)}**${view ? ` · ${esc(view.name)}` : ""} · ${this.tr(`共 ${res.total} 行`)}`;
-    const lines = [head, ""];
-    if (res.rows.length) {
-      lines.push(`| ${cols.map((c) => esc(c.name)).join(" | ")} |`, `|${cols.map((c) => right(c) ? "---:" : "---").join("|")}|`);
-      for (const r of res.rows) lines.push(`| ${cols.map((c) => { const x = cell(r, c); return esc(x.length > 200 ? x.slice(0, 200) + "…" : x); }).join(" | ")} |`);
-      if (res.total > res.rows.length) lines.push("", this.tr(`还有 ${res.total - res.rows.length} 行没显示`));
-    } else lines.push(this.tr("没有符合条件的行"));
-    if (errors.length) lines.push("", ...errors.map((e) => `> ${this.tr(e)}`));
-    return {
-      table: { id: t.id, name: t.name }, view: view ? { id: view.id, name: view.name } : null,
-      columns: cols, rows: res.rows, total: res.total, errors, markdown: lines.join("\n"),
-    };
-  }
-
-  private tr(s: string): string { return trError(this.d.lang?.() === "en" ? "en" : "zh", s); }
-
   row(tableId: string, rowId: string): RowOut | null {
     const t = this.need(tableId);
     const eng = this.engine();
@@ -1171,49 +1217,9 @@ export class TablesService {
     return r ? eng.out(t, r) : null;
   }
 
-  /// 分组汇总
-  summarize(tableId: string, q: { filters?: ViewFilter[]; match?: "all" | "any"; search?: string; groupBy?: string[]; metrics: { fn: AggFn; column?: string }[] }): { groups: { key: string[]; values: Val[]; count: number }[]; columns: string[]; metricNames: string[] } {
-    const t = this.need(tableId);
-    const eng = this.engine();
-    const rows = eng.select(t, { filters: q.filters, match: q.match, search: q.search });
-    // 「列名:month」按月分组（year、quarter、month、week、day），用于日期列
-    const groupCols = (q.groupBy ?? []).map((g) => {
-      const m = /^(.*):(year|quarter|month|week|day)$/i.exec(g.trim());
-      const col = needColumn(t, m && !findColumn(t, g) ? m[1] : g);
-      return { ...col, bucket: m && !findColumn(t, g) ? m[2].toLowerCase() : null };
-    });
-    const metrics = q.metrics.map((m) => {
-      if (!AGG_FNS.includes(m.fn)) throw new TableError(`汇总方式只能是：${AGG_FNS.join("、")}`);
-      return { fn: m.fn, col: m.column ? needColumn(t, m.column) : null };
-    });
-    const groups = new Map<string, { key: string[]; rows: TableRow[] }>();
-    for (const r of rows) {
-      // 多选、关联按每个值分别进组
-      let keys: string[][] = [[]];
-      for (const g of groupCols) {
-        const v0 = eng.value(t, r, g);
-        const v = g.bucket && typeof v0 === "string" ? dateBucket(v0, g.bucket) : v0;
-        const parts = Array.isArray(v) ? (v.length ? v.map((x) => eng.display(t, { ...g, type: "text" }, x)) : [""]) : [eng.display(t, g, v)];
-        keys = keys.flatMap((k) => parts.map((p) => [...k, p]));
-      }
-      for (const k of keys) {
-        const id = JSON.stringify(k);
-        let gr = groups.get(id);
-        if (!gr) { gr = { key: k, rows: [] }; groups.set(id, gr); }
-        gr.rows.push(r);
-      }
-    }
-    const out = [...groups.values()].map((g) => ({
-      key: g.key, count: g.rows.length,
-      values: metrics.map((m) => (m.fn === "count" || !m.col ? g.rows.length : aggregate(m.fn, g.rows.map((r) => eng.value(t, r, m.col!))))),
-    }));
-    out.sort((a, b) => a.key.join("\u0000").localeCompare(b.key.join("\u0000"), "zh", { numeric: true }));
-    return { groups: out, columns: groupCols.map((c) => (c.bucket ? `${c.name}:${c.bucket}` : c.name)), metricNames: metrics.map((m) => (m.col ? `${m.fn}(${m.col.name})` : m.fn)) };
-  }
-
   /// 按 seq 增量拉取（给以后的 iOS 用）：变化的表（含删除）和行（含删除），行最多 2000 条
   changes(since: number): { seq: number; tables: (TableMeta & { deleted: boolean })[]; rows: (TableRow & { tableId: string; deleted: boolean })[]; more: boolean } {
-    const tables = this.d.sql.exec<TableRowDB>("SELECT * FROM tbl_tables WHERE seq > ? ORDER BY seq", since).toArray().map((r) => {
+    const tables = this.metadata(since).map((r) => {
       const t = this.parseTable(r);
       return { ...strip(t), deleted: !!t.deleted };
     });
@@ -1257,6 +1263,30 @@ export class TablesService {
   }
 
   // MARK: 导入导出
+
+  // 仅序列化已保存视图的显示文字。视图消失时不能退回整张表。
+  shareContent(source: string): import("../shareContent").ShareContent | null {
+    const split = source.indexOf(":");
+    if (split < 1) return null;
+    const t = this.get(source.slice(0, split));
+    const view = t?.views.find(v => v.id === source.slice(split + 1));
+    if (!t || !view) return null;
+    const cols = t.columns.filter(c => !view.hidden.includes(c.id));
+    if (!cols.length) return null;
+    const engine = this.engine();
+    const rows: string[][] = [];
+    const selected = engine.select(t, { filters: view.filters, match: view.match, sorts: view.sorts });
+    // 实时链接发布后数据仍会增长，逐行检查，避免先构造整张超大表。
+    const encoder = new TextEncoder();
+    let bytes = 0;
+    for (const row of selected) {
+      const cells = cols.map(c => engine.display(t, c, engine.value(t, row, c)));
+      bytes += encoder.encode(JSON.stringify(cells)).length + 1;
+      if (bytes > 1_800_000) throw new TableError("分享内容过大", 413);
+      rows.push(cells);
+    }
+    return { title: t.name, blocks: [], table: { view: view.name, columns: cols.map(c => c.name), rows } };
+  }
 
   /// 表格 → 二维文字（第一行是列名）
   matrix(tableId: string, q: { filters?: ViewFilter[]; match?: "all" | "any"; sorts?: ViewSort[]; columns?: string[] } = {}): { header: string[]; rows: (string | number | boolean)[][] } {
@@ -1306,11 +1336,16 @@ export class TablesService {
   }
 
   /// 新建一张表，导入二维文字（第一行是列名，类型按内容推断）
-  importNew(name: string, rows: string[][], description = ""): TableMeta {
-    const header = (rows[0] ?? []).map((h, i) => (h ?? "").trim() || `${this.word("列")} ${i + 1}`);
-    if (!header.length) throw new TableError("文件是空的");
-    const body = rows.slice(1, 1 + LIMITS.rowsPerTable);
-    const cols: Partial<Column>[] = header.slice(0, LIMITS.columns).map((h, i) => {
+  importNew(name: string, rows: string[][], description = "", strict = false): TableMeta & { skippedCells: number } {
+    if (strict && (rows.length > LIMITS.rowsPerTable + 1 || rows.some((r) => r.length > LIMITS.columns)))
+      throw new TableError("文件超过表格行列上限");
+    const width = Math.max(rows[0]?.length ?? 0, widthOf(rows));
+    if (!width) throw new TableError("文件是空的");
+    if (rows.length - 1 > LIMITS.rowsPerTable) throw new TableError(`一张表最多 ${LIMITS.rowsPerTable} 行`);
+    if (width > LIMITS.columns) throw new TableError(`一张表最多 ${LIMITS.columns} 列`);
+    const header = Array.from({ length: width }, (_, i) => (rows[0][i] ?? "").trim() || `${this.word("列")} ${i + 1}`);
+    const body = rows.slice(1);
+    const cols: Partial<Column>[] = header.map((h, i) => {
       const sample = body.map((r) => r[i] ?? "");
       const inf = i === 0 ? { type: "text" as const } : inferType(sample);
       const col: Partial<Column> = { name: h, type: inf.type, ...(inf.time ? { time: true } : {}) };
@@ -1321,8 +1356,15 @@ export class TablesService {
     const first = inferType(body.map((r) => r[0] ?? ""));
     if (first.type === "number" || first.type === "date") Object.assign(cols[0], { type: first.type, ...(first.time ? { time: true } : {}) });
     const t = this.createTable({ name, description, columns: cols });
-    this.appendMatrix(t.id, [header, ...body], null);
-    return this.get(t.id)!;
+    try {
+      // 列名可能因空白、重复或长度被规整：按创建后的列名逐列对应，不能把数据写到同一列。
+      const result = this.appendMatrix(t.id, [t.columns.map((c) => c.name), ...body], null);
+      if (strict && (result.skippedCells || result.unknownColumns.length)) throw new TableError("部分单元格无法转换，已保留原文件");
+      return { ...this.get(t.id)!, skippedCells: result.skippedCells };
+    } catch (e) {
+      this.deleteTable(t.id);
+      throw e;
+    }
   }
 
   /// 笔记里的 Markdown 表格转成表格（笔记编辑器「转成表格」）：表头是列名，行内 Markdown 只留文字，列的类型按内容推断
@@ -1336,17 +1378,26 @@ export class TablesService {
   /// 导入前的预览：前几行、最后几行和程序猜的方案
   importPreview(name: string, rows: string[][]): ImportPreview {
     if (!rows.length) throw new TableError("文件是空的");
+    if (widthOf(rows) > LIMITS.columns) throw new TableError(`一张表最多 ${LIMITS.columns} 列`);
     return previewOf(name, rows, this.word("列"));
   }
 
   /// 按方案新建表格导入（方案来自预览对话框，用户可能改过、也可能是助理提的）
-  importWithPlan(rows: string[][], raw: unknown): TableMeta {
+  importWithPlan(rows: string[][], raw: unknown): TableMeta & { skippedCells: number } {
+    const width = widthOf(rows);
+    if (width > LIMITS.columns) throw new TableError(`一张表最多 ${LIMITS.columns} 列`);
     let plan: ImportPlan;
-    try { plan = checkPlan(raw, rows.length, Math.max(1, ...rows.slice(0, 200).map((r) => r.length))); } catch (e) { throw new TableError(`导入方案有问题：${(e as Error).message}`); }
+    try { plan = checkPlan(raw, rows.length, Math.max(1, width)); } catch (e) { throw new TableError(`导入方案有问题：${(e as Error).message}`); }
     const { columns, matrix } = applyPlan(rows, plan);
+    if (matrix.length - 1 > LIMITS.rowsPerTable) throw new TableError(`一张表最多 ${LIMITS.rowsPerTable} 行`);
     const t = this.createTable({ name: plan.name || this.word("未命名表格"), columns });
-    this.appendMatrix(t.id, matrix, null);
-    return this.get(t.id)!;
+    try {
+      const { skippedCells } = this.appendMatrix(t.id, matrix, null);
+      return { ...this.get(t.id)!, skippedCells };
+    } catch (e) {
+      this.deleteTable(t.id);
+      throw e;
+    }
   }
 
   /// 请模型看预览提一个整理方案（表头、跳过的行、列名、类型、去掉的列）；方案不合格时把问题告诉它再试一次
@@ -1432,9 +1483,41 @@ export class TablesService {
   }
 
   /// 表格页助理面板发来的消息：这张表的结构、当前视图、勾选的行（小表连数据一起给）
+  // The cursor is global, but a change invalidates only tables reachable
+  // through the selected table's relation columns (including formula inputs).
+  sourceCurrent(id:string, since: number | undefined): boolean {
+    const now = this.seq();
+    if (since === undefined || !Number.isSafeInteger(since) || since < 0 || since > now) return false;
+    if (since === now) return !!this.get(id);
+    const dependencies = new Set([id]);
+    for (const key of dependencies) {
+      const table = this.get(key);
+      if (!table || table.seq > since) return false;
+      const modified = this.d.sql.exec(`SELECT 1 FROM tbl_rows WHERE table_id=? AND seq>?
+        UNION ALL SELECT 1 FROM tbl_removed WHERE owner=? AND seq>? LIMIT 1`, key,since,key,since);
+      if (modified.toArray().length) return false;
+      for (const column of table.columns) {
+        if (column.target && "table" in column.target) dependencies.add(column.target.table);
+      }
+    }
+    return true;
+  }
+
+  matchesSource(ref:NonNullable<MessageContext["table"]>):boolean {
+    const t=this.get(ref.id);
+    if (!t || !this.sourceCurrent(ref.id,ref.seq) || (ref.view && !t.views.some(v=>v.id===ref.view))) return false;
+    if (ref.rows==null) return true;
+    if (!Array.isArray(ref.rows) || ref.rows.length>50 || ref.rows.some(id=>typeof id!=="string")) return false;
+    if (!ref.rows.length) return true;
+    const params=ref.rows.map(()=>"?").join(",");
+    return this.d.sql.exec<{n:number}>(`SELECT count(*) n FROM tbl_rows WHERE table_id=? AND deleted=0 AND id IN (${params})`,
+      ref.id,...ref.rows).one().n===ref.rows.length;
+  }
+
   contextFor(ctx: MessageContext): string {
     const ref = ctx.table;
     if (!ref?.id) return "";
+    if (ref.seq!==undefined && !this.matchesSource(ref)) throw new TableError("表格或选区已变化，请刷新后重试",409);
     const en = this.d.lang?.() === "en";
     const t = this.get(ref.id);
     if (!t) {
@@ -1459,7 +1542,8 @@ export class TablesService {
     if (picked.length) {
       const rows = this.query(t.id, { ids: picked, limit: 50 }).rows;
       out.push(`${en ? `The user selected these ${rows.length} rows; the question is most likely about them:` : `用户勾选了这 ${rows.length} 行，问题多半是针对它们的：`}\n<rows>\n${this.rowsText(t, rows, cols)}\n</rows>`);
-      if ((ref.rows ?? []).length > 50) out.push(`（还勾选了另外 ${(ref.rows ?? []).length - 50} 行，没有列出）`);
+      const more = ref.rows?.slice(50, 200);
+      if (more?.length) out.push((en ? "Also selected (use table_query with ids for details): " : "还勾选了以下行，请用 table_query 的 ids 参数查看详情：") + more.join(", "));
     } else {
       const q = this.query(t.id, { view: view?.id, limit: 30 });
       if (q.total > 0 && q.total <= 30) out.push(`${en ? "All rows in the current view:" : `当前视图里的全部 ${q.total} 行：`}\n<rows>\n${this.rowsText(t, q.rows, cols)}\n</rows>`);
@@ -1469,144 +1553,7 @@ export class TablesService {
     return out.join("\n\n");
   }
 
-  // MARK: 图表
 
-  /// ```chart 块：按块里写的分组、统计算出画图的数据（写法见 src/tables/chart.ts）
-  chart(source: string): ChartResult {
-    const q = parseChart(source);
-    const en = this.d.lang?.() === "en";
-    const errors = q.errors.map((l) => `看不懂「${l}」`);
-    const empty = (title: string): ChartResult => ({ table: null, view: null, type: q.type, stacked: false, title, x: "", xKind: "category", labels: [], series: [], format: null, rows: 0, more: 0, errors: [], markdown: "" });
-    const fail = (msg: string): ChartResult => {
-      const all = [msg, ...errors];
-      return { ...empty(q.title), errors: all, markdown: all.map((e) => `> ${this.tr(e)}`).join("\n>\n") };
-    };
-    if (!q.table) return fail("写上要画图的表格名");
-    const t = this.find(q.table);
-    if (!t) return fail(`没有找到表格「${q.table}」`);
-    if (!q.x) return fail("写上按哪一列分组（x: 列名）");
-    const xm = /^(.*?)\s*[:：]\s*(year|quarter|month|week|day)$/i.exec(q.x);
-    const xcol = findColumn(t, q.x) ?? (xm ? findColumn(t, xm[1]) : null);
-    if (!xcol) return fail(`表格「${t.name}」里没有「${xm && !findColumn(t, q.x) ? xm[1] : q.x}」这一列`);
-    const bucket = xm && !findColumn(t, q.x) ? xm[2].toLowerCase() : xcol.type === "date" ? (xcol.time ? "day" : null) : null;
-    let view = null as TableView | null;
-    if (q.view) {
-      view = t.views.find((v) => v.id === q.view || v.name === q.view) ?? t.views.find((v) => v.name.toLowerCase() === q.view.toLowerCase()) ?? null;
-      if (!view) errors.push(`表格「${t.name}」里没有「${q.view}」这个视图`);
-    }
-    const metrics: ChartMetric[] = [];
-    for (const m of q.y) {
-      if (!m.column) { metrics.push({ fn: m.fn }); continue; }
-      const c = findColumn(t, m.column);
-      if (c) metrics.push({ fn: m.fn, column: c.id }); else errors.push(`表格「${t.name}」里没有「${m.column}」这一列`);
-    }
-    if (!metrics.length) metrics.push({ fn: "count" });
-    let scol = q.series ? findColumn(t, q.series) : null;
-    if (q.series && !scol) errors.push(`表格「${t.name}」里没有「${q.series}」这一列`);
-    if (scol && scol.id === xcol.id) scol = null;
-    if (scol && metrics.length > 1) { errors.push("拆分（series）只能配一个统计值，没有拆分"); scol = null; }
-    let type = q.type;
-    if (type === "share" && (metrics.length > 1 || scol)) { errors.push("占比图只能有一个统计值、不能拆分，改画成柱状图"); type = "bar"; }
-    const filters: ViewFilter[] = [...(view?.filters ?? [])];
-    for (const w of q.where) {
-      const c = findColumn(t, w.column);
-      if (!c) { errors.push(`表格「${t.name}」里没有「${w.column}」这一列`); continue; }
-      filters.push({ column: c.id, op: w.op, value: w.value });
-    }
-    const match = view?.match === "any" && !q.where.length ? "any" : "all";
-    if (view?.match === "any" && q.where.length) errors.push(`视图「${view.name}」是「满足任一条件」，和 where 一起用时按「全部满足」算`);
-
-    const r = this.summarize(t.id, { filters, match, groupBy: [bucket ? `${xcol.name}:${bucket}` : xcol.name, ...(scol ? [scol.name] : [])], metrics });
-    const xKind: ChartResult["xKind"] = xcol.type === "date" || bucket ? "date" : xcol.type === "number" ? "number" : "category";
-    // 折线只用于有先后顺序的横轴；类别画成条形
-    if (type === "line" && xKind === "category") type = "bar";
-    const num = (v: Val): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
-    const blank = en ? "(empty)" : "（空）";
-    const groups = r.groups.filter((g) => !(xKind === "date" && !g.key[0]));
-    let labels = [...new Set(groups.map((g) => g.key[0]))];
-    if (xKind === "number") labels.sort((a, b) => (parseNumber(a) ?? 0) - (parseNumber(b) ?? 0));
-    // 按月、季度、年时补上中间没有数据的月份（画折线时不断开、不跳）
-    if (xKind === "date" && labels.length > 1 && (bucket === "month" || bucket === "quarter" || bucket === "year")) labels = fillBuckets(labels, bucket);
-    const metricName = (m: ChartMetric) => {
-      const c = m.column ? t.columns.find((x) => x.id === m.column) : null;
-      if (!c || m.fn === "count") return en ? "Rows" : "行数";
-      const fnName = en ? ({ sum: "total", avg: "average", min: "min", max: "max", count_distinct: "distinct" } as Record<string, string>)[m.fn] ?? m.fn
-        : ({ sum: "合计", avg: "平均", min: "最小", max: "最大", count_distinct: "不同值个数" } as Record<string, string>)[m.fn] ?? m.fn;
-      return en ? `${c.name} (${fnName})` : `${c.name}${fnName}`;
-    };
-    let series: ChartResult["series"];
-    if (scol) {
-      const totals = new Map<string, number>();
-      for (const g of groups) totals.set(g.key[1], (totals.get(g.key[1]) ?? 0) + (num(g.values[0]) ?? 0));
-      let names = [...totals.keys()].sort((a, b) => (totals.get(b)! - totals.get(a)!));
-      const other = en ? "Other" : "其他";
-      const keep = names.length > CHART_MAX_SERIES ? new Set(names.slice(0, CHART_MAX_SERIES - 1)) : new Set(names);
-      if (names.length > CHART_MAX_SERIES) names = [...names.slice(0, CHART_MAX_SERIES - 1), other];
-      // 其他：数值相加（计数、合计可以加；平均等加起来没有意义时不画「其他」）
-      const additive = metrics[0].fn === "count" || metrics[0].fn === "sum";
-      if (!additive) names = names.filter((n) => n !== other);
-      series = names.map((n) => ({
-        name: n || blank,
-        values: labels.map((l) => {
-          const hit = groups.filter((g) => g.key[0] === l && (n === other ? !keep.has(g.key[1]) : g.key[1] === n));
-          if (!hit.length) return xKind === "date" && additive ? 0 : null;
-          return hit.reduce((a, g) => a + (num(g.values[0]) ?? 0), 0);
-        }),
-      }));
-    } else {
-      series = metrics.map((m, i) => ({
-        name: metricName(m),
-        values: labels.map((l) => {
-          const g = groups.find((x) => x.key[0] === l);
-          return g ? num(g.values[i]) : m.fn === "count" || m.fn === "sum" ? 0 : null;
-        }),
-      }));
-    }
-    // 组太多：日期、数字取最近（最后）的几组；类别按数值从大到小取前几组
-    let more = 0;
-    if (labels.length > q.limit) {
-      more = labels.length - q.limit;
-      let idx = labels.map((_, i) => i);
-      if (xKind === "date") idx = idx.slice(-q.limit);
-      else if (xKind === "number") idx = idx.slice(0, q.limit);
-      else {
-        const tot = (i: number) => series.reduce((a, s) => a + (s.values[i] ?? 0), 0);
-        idx = idx.sort((a, b) => tot(b) - tot(a)).slice(0, q.limit);
-      }
-      labels = idx.map((i) => labels[i]);
-      series = series.map((s) => ({ ...s, values: idx.map((i) => s.values[i]) }));
-    } else if (xKind === "category" && (type === "share" || type === "bar") && !scol) {
-      // 类别：按数值从大到小排
-      const idx = labels.map((_, i) => i).sort((a, b) => (series[0].values[b] ?? 0) - (series[0].values[a] ?? 0));
-      labels = idx.map((i) => labels[i]);
-      series = series.map((s) => ({ ...s, values: idx.map((i) => s.values[i]) }));
-    }
-    labels = labels.map((l) => l || blank);
-    const m0 = metrics[0];
-    const c0 = m0.column ? t.columns.find((x) => x.id === m0.column) : null;
-    const format = c0 && ["sum", "avg", "min", "max"].includes(m0.fn) && (c0.type === "number" || c0.type === "formula") ? c0.format ?? null : null;
-    const bucketName = bucket ? (en ? { year: "year", quarter: "quarter", month: "month", week: "week", day: "day" } : { year: "年", quarter: "季度", month: "月", week: "周", day: "天" } as Record<string, string>)[bucket] : "";
-    const x = bucket ? (en ? `${xcol.name} (by ${bucketName})` : `${xcol.name}（按${bucketName}）`) : xcol.name;
-    const title = q.title || (scol
-      ? (en ? `${series.length ? metricName(metrics[0]) : ""} by ${x} and ${scol.name}` : `各${scol.name}的${metricName(metrics[0])}（按${bucket ? `${bucketName}` : xcol.name}）`)
-      : (en ? `${series.map((s) => s.name).join(", ")} by ${x}` : `${series.map((s) => s.name).join("、")}（按${bucket ? bucketName : xcol.name}）`));
-    const total = this.summarize(t.id, { filters, match, metrics: [{ fn: "count" }] }).groups[0]?.count ?? 0;
-    // 文字版：给 App 的对话和没有图的地方看
-    const eng = this.engine();
-    const fmt = (v: number | null) => (v === null ? "" : format ? eng.display(t, { ...(c0 as Column), type: "number" }, v) : String(Math.round(v * 100) / 100));
-    const esc = (s: string) => s.replace(/\|/g, "\\|").replace(/\n/g, " ");
-    const lines = [`**${esc(title)}**`, ""];
-    if (labels.length) {
-      lines.push(`| ${esc(x)} | ${series.map((s) => esc(s.name)).join(" | ")} |`, `|---|${series.map(() => "---:").join("|")}|`);
-      labels.forEach((l, i) => lines.push(`| ${esc(l)} | ${series.map((s) => fmt(s.values[i])).join(" | ")} |`));
-    } else lines.push(this.tr("没有符合条件的行"));
-    if (more) lines.push("", this.tr(`还有 ${more} 组没显示`));
-    if (errors.length) lines.push("", ...errors.map((e) => `> ${this.tr(e)}`));
-    return {
-      table: { id: t.id, name: t.name }, view: view ? { id: view.id, name: view.name } : null,
-      type, stacked: !!scol && (metrics[0].fn === "count" || metrics[0].fn === "sum"), title, x, xKind, labels, series, format, rows: total, more, errors: errors.map((e) => this.tr(e)), markdown: lines.join("\n"),
-    };
-  }
 
   // MARK: 一句话写公式
 
@@ -1712,8 +1659,12 @@ export class TablesService {
   }
 
   tools({ empty = false } = {}): AgentToolDef[] {
-    const wrap = async (f: () => Promise<string> | string) => {
-      try { return { text: await f() }; } catch (e) {
+    const wrap = async (f: () => Promise<string> | string | ToolOutput) => {
+      try {
+        const result = await f();
+        return typeof result === "string" ? { text: result } : result;
+      } catch (e) {
+        if (e instanceof ViewError) throw new ToolError(`${e.message} (${e.path})`);
         if (e instanceof TableError) throw new ToolError(e.message);
         throw e;
       }
@@ -1790,6 +1741,7 @@ export class TablesService {
         schema: {
           type: "object",
           properties: {
+            ids: { type: "array", items: { type: "string" }, description: "只查询或汇总指定的行 id" },
             table: tableArg,
             filters: filterSchema,
             match: { type: "string", enum: ["all", "any"] },
@@ -1809,10 +1761,11 @@ export class TablesService {
           const filters = parseFilters(a);
           const match = argString(a, "match") === "any" ? "any" : "all";
           const search = argString(a, "search");
+          const ids = Array.isArray(a.ids) ? a.ids.map(String) : undefined;
           const groupBy = Array.isArray(a.group_by) ? (a.group_by as unknown[]).map(String) : [];
           const aggs = Array.isArray(a.aggregates) ? (a.aggregates as any[]).map((x) => ({ fn: String(x?.fn) as AggFn, column: x?.column ? String(x.column) : undefined })) : [];
           if (groupBy.length || aggs.length) {
-            const r = this.summarize(t.id, { filters, match, search, groupBy, metrics: aggs.length ? aggs : [{ fn: "count" }] });
+            const r = this.summarize(t.id, { ids, filters, match, search, groupBy, metrics: aggs.length ? aggs : [{ fn: "count" }] });
             const eng = this.engine();
             const fmt = (v: Val, i: number) => {
               const m = aggs[i];
@@ -1827,7 +1780,7 @@ export class TablesService {
           }
           const limit = Math.min(200, Math.max(1, argNumber(a, "limit") ?? 50));
           const offset = Math.max(0, argNumber(a, "offset") ?? 0);
-          const res = this.query(t.id, { filters, match, search, sorts: parseSorts(a), limit, offset });
+          const res = this.query(t.id, { ids, filters, match, search, sorts: parseSorts(a), limit, offset });
           const cols = Array.isArray(a.columns) && a.columns.length ? (a.columns as unknown[]).map((c) => needColumn(t, String(c))) : t.columns;
           if (!res.total) return `表格「${t.name}」里没有符合条件的行。`;
           const range = res.rows.length < res.total ? `，下面是第 ${offset + 1}–${offset + res.rows.length} 行（用 offset 看后面的）` : "";
@@ -1836,7 +1789,7 @@ export class TablesService {
       },
       {
         name: "table_chart",
-        description: "用表格的数据画图（柱状图、折线图、占比）。用户想「画个图」「看趋势」「看占比」时用。数字由服务器按表格算，你不用也不要自己算或编数字。返回一个 ```chart 代码块：把它原样放进回答里，用户就会看到图（放进笔记里也会显示、数据变了图跟着变）；同时返回算好的数据，可以据此用一两句话说说看点。",
+        description: "用表格的数据画图（柱状图、折线图、占比）。用户想「画个图」「看趋势」「看占比」时用。数字由服务器按表格算，你不用也不要自己算或编数字。返回一个 ```view 代码块：把它原样放进回答里，用户就会看到图（放进笔记里也会显示、数据变了图跟着变）；同时返回算好的数据，可以据此用一两句话说说看点。",
         schema: {
           type: "object",
           properties: {
@@ -1855,19 +1808,28 @@ export class TablesService {
         where: "server",
         run: (a) => wrap(() => {
           const t = this.need(argString(a, "table") ?? "");
-          const type = (CHART_TYPES as string[]).includes(String(a.type)) ? a.type as ChartType : "bar";
-          const y = (Array.isArray(a.y) ? a.y as any[] : []).map((m) => ({ fn: String(m?.fn) as AggFn, column: m?.column ? String(m.column) : undefined }));
-          const where = parseFilters(a).filter((f) => f.op !== "in").map((f) => ({ column: f.column, op: f.op, value: f.value == null ? "" : String(f.value) }));
-          if (parseFilters(a).some((f) => f.op === "in")) throw new ToolError("画图的筛选不支持 in，改用视图或几个 eq");
-          const src = chartSource({ table: t.name, type, x: argString(a, "x") ?? "", y, series: argString(a, "series") ?? "", where, view: argString(a, "view") ?? "", title: argString(a, "title") ?? "", limit: argNumber(a, "limit") ?? undefined });
-          const r = this.chart(src.replace(/^```chart\n|\n```$/g, ""));
-          if (!r.table || !r.labels.length) throw new ToolError(r.errors.length ? r.errors.join("；") : "没有符合条件的行，画不出图");
-          return `把下面的代码块原样放进回答（用户会看到图）：\n\n${src}\n\n算好的数据（${r.rows} 行参与统计）：\n${r.markdown}`;
+          const x = argString(a, 'x') ?? '';
+          const xm = /^(.*):(day|week|month|quarter|year)$/.exec(x);
+          const col = needColumn(t, xm ? xm[1] : x);
+          const vr = argString(a, 'view');
+          const view = vr ? t.views.find(v => v.id === vr || v.name === vr) : undefined;
+          if (vr && !view) throw new ToolError('INVALID_REFERENCE: view');
+          const metrics = Array.isArray(a.y) && a.y.length ? (a.y as any[]).map((m, i) => ({ id: `m${i}`, fn: m.fn, ...(m.column ? { columnId: needColumn(t, String(m.column)).id } : {}) })) : [{ id: 'count', fn: 'count' as const }];
+          const sr = argString(a, 'series');
+          const spec: ViewSpecV1 = {
+            version: 1, source: { kind: 'table', tableId: t.id, ...(view ? { viewId: view.id } : {}) },
+            query: { kind: 'aggregate', groupBy: [{ columnId: col.id, ...(xm ? { bucket: xm[2] as 'month' } : {}) }], metrics,
+              ...(sr ? { seriesColumnId: needColumn(t, sr).id } : {}),
+              filters: parseFilters(a).map(f => ({ ...f, column: needColumn(t, f.column).id })), groupLimit: argNumber(a, 'limit') ?? 24 },
+            presentation: { kind: 'chart', chartType: (argString(a, 'type') ?? 'bar') as 'bar', ...(argString(a, 'title') ? { title: argString(a, 'title')! } : {}) },
+          };
+          const result = this.view(spec);
+          return `把下面的代码块原样放进回答（用户会看到图）：\n\n${viewSource(spec)}\n\n算好的数据：\n${result.markdown}`;
         }),
       },
       {
         name: "table_create",
-        description: "新建表格。用户要长期记录一类结构相同的东西（开销、客户、订单、读书清单……）、或要把一批数据整理成表时用。第一列是每条记录的名字。可以同时用 rows 写入初始数据。",
+        description: "在个人知识库新建表格。整理搜索结果时直接用 rows 写入，成功后对话会显示链接，无需另行导出。用户要长期记录一类结构相同的东西（开销、客户、订单、读书清单……）、或要把一批数据整理成表时用。第一列是每条记录的名字。可以同时用 rows 写入初始数据。",
         schema: {
           type: "object",
           properties: {
@@ -1886,7 +1848,10 @@ export class TablesService {
           const t = this.createTable({ name: argString(a, "name"), description: argString(a, "description"), columns: cols });
           const rows = Array.isArray(a.rows) ? (a.rows as Record<string, unknown>[]) : [];
           if (rows.length) this.insertRows(t.id, rows, { by: "assistant" });
-          return `已新建表格「${t.name}」${rows.length ? `，写入 ${rows.length} 行` : ""}。\n${this.describe(this.get(t.id)!)}`;
+          return {
+            createdTable: { id: t.id, name: t.name },
+            text: `已新建表格「${t.name}」${rows.length ? `，写入 ${rows.length} 行` : ""}。对话已显示表格链接；回答里要再给这张表加链接时写 [${t.name}](/tables/${t.id})，不要写成 [[${t.name}]]（那是笔记链接），也不要用别的地址。\n${this.describe(this.get(t.id)!)}`,
+          };
         }),
       },
       {
@@ -2006,7 +1971,8 @@ export class TablesService {
             const file = await ctx.saveFile(f.data, f.filename, f.mimeType);
             return { text: `已导出「${t.name}」为 ${f.filename}。`, files: [file] };
           } catch (e) {
-            if (e instanceof TableError) throw new ToolError(e.message);
+            if (e instanceof ViewError) throw new ToolError(`${e.message} (${e.path})`);
+        if (e instanceof TableError) throw new ToolError(e.message);
             throw e;
           }
         },
@@ -2043,9 +2009,10 @@ export class TablesService {
               return { text: `已往「${t.name}」追加 ${r.added} 行${r.skippedCells ? `，${r.skippedCells} 个格子的值不合格留空了` : ""}${r.unknownColumns.length ? `；表里没有这些列，已跳过：${r.unknownColumns.join("、")}` : ""}。` };
             }
             const t = this.importNew(argString(a, "name") || m.name, m.rows, argString(a, "description") ?? "");
-            return { text: `已新建表格「${t.name}」，导入 ${t.rows} 行。\n${this.describe(t)}` };
+            return { text: `已新建表格「${t.name}」，导入 ${t.rows} 行${t.skippedCells ? `，${t.skippedCells} 个格子的值不合格留空了` : ""}。\n${this.describe(t)}` };
           } catch (e) {
-            if (e instanceof TableError) throw new ToolError(e.message);
+            if (e instanceof ViewError) throw new ToolError(`${e.message} (${e.path})`);
+        if (e instanceof TableError) throw new ToolError(e.message);
             throw e;
           }
         },
@@ -2059,6 +2026,7 @@ export class TablesService {
     try {
       return await this.route(req, seg, url);
     } catch (e) {
+      if (e instanceof ViewError) return json({ error: e.message, code: e.code, path: e.path }, e.status);
       if (e instanceof TableError) return json({ error: e.message }, e.status);
       throw e;
     }
@@ -2074,9 +2042,15 @@ export class TablesService {
         return json(this.createTable({ name: b.name, description: b.description, columns: Array.isArray(b.columns) ? b.columns : undefined }));
       }
     }
-    if (seg[1] === "chart" && m === "POST" && seg.length === 2) { const b = await body(); return json(this.chart(String(b.source ?? ""))); }
+    if (seg[1]==="_selected" && m==="POST") {
+      const {ids,seq,view}=await body();
+      const table=Array.isArray(ids) && ids.length===1 ? this.get(ids[0]) : null;
+      if (!table || !this.sourceCurrent(table.id,seq) || !table.views.some(v=>JSON.stringify(v)===JSON.stringify(view)))
+        throw new TableError("表格已变化，请刷新后重试",409);
+      return json({ids,seq});
+    }
+    if (seg[1] === "view" && m === "POST" && seg.length === 2) { const b = await body(); return json(this.view(b.spec, b.page)); }
     if (seg[1] === "from-markdown" && m === "POST" && seg.length === 2) { const b = await body(); return json(this.fromMarkdown(String(b.name ?? ""), String(b.markdown ?? ""))); }
-    if (seg[1] === "embed" && m === "POST" && seg.length === 2) { const b = await body(); return json(this.embed(String(b.source ?? ""))); }
     if (seg[1] === "changes" && m === "GET") return json(this.changes(Number(url.searchParams.get("since")) || 0));
     if (seg[1] === "backlinks" && m === "GET") return json({ links: this.backlinks(String(url.searchParams.get("note") ?? "").toUpperCase()) });
     if (seg[1] === "import" && seg[2] === "suggest" && m === "POST") { const b = await body(); return json(await this.suggestImportPlan(b.preview, req.signal)); }
@@ -2101,6 +2075,7 @@ export class TablesService {
       if (m === "DELETE") { this.deleteTable(id); return json({ ok: true }); }
     }
     if (seg[2] === "restore" && m === "POST") return json(this.restoreTable(id));
+    if (m==="GET" && seg[2]==="descriptor") return json(tableDocument(this.need(id)));
     if (seg[2] === "history") {
       if (seg.length === 3 && m === "GET") {
         return json(this.history(id, { row: url.searchParams.get("row"), before: Number(url.searchParams.get("before")) || null, limit: Number(url.searchParams.get("limit")) || undefined }));
@@ -2114,7 +2089,7 @@ export class TablesService {
     }
     if (seg[2] === "query" && m === "POST") {
       const b = await body();
-      return json(this.query(id, { view: b.view, filters: b.filters, match: b.match, sorts: b.sorts, search: b.search, offset: b.offset, limit: b.limit, ids: b.ids }));
+      return json({...this.query(id, { view: b.view, filters: b.filters, match: b.match, sorts: b.sorts, search: b.search, offset: b.offset, limit: b.limit, ids: b.ids }),seq:this.seq()});
     }
     if (seg[2] === "export" && m === "GET") {
       const fmt = url.searchParams.get("format") === "xlsx" ? "xlsx" : "csv";
@@ -2153,29 +2128,6 @@ export class TablesService {
     }
     return json({ error: "接口不存在" }, 404);
   }
-}
-
-/// 补上中间缺的月份、季度、年（2026-01、2026-03 → 2026-01、2026-02、2026-03）
-export function fillBuckets(labels: string[], bucket: string): string[] {
-  const sorted = [...labels].sort();
-  const parse = (s: string): number | null => {
-    let m = /^(\d{4})-(\d{2})$/.exec(s);
-    if (bucket === "month" && m) return +m[1] * 12 + (+m[2] - 1);
-    m = /^(\d{4})-Q([1-4])$/.exec(s);
-    if (bucket === "quarter" && m) return +m[1] * 4 + (+m[2] - 1);
-    m = /^(\d{4})$/.exec(s);
-    if (bucket === "year" && m) return +m[1];
-    return null;
-  };
-  const a = parse(sorted[0]), b = parse(sorted[sorted.length - 1]);
-  if (a === null || b === null || b - a > 600 || sorted.some((s) => parse(s) === null)) return sorted;
-  const out: string[] = [];
-  for (let i = a; i <= b; i++) {
-    if (bucket === "month") out.push(`${Math.floor(i / 12)}-${String((i % 12) + 1).padStart(2, "0")}`);
-    else if (bucket === "quarter") out.push(`${Math.floor(i / 4)}-Q${(i % 4) + 1}`);
-    else out.push(String(i));
-  }
-  return out;
 }
 
 /// 日期按年、季度、月、周（周一开始）、天归组
@@ -2217,7 +2169,7 @@ function cleanViews(views: TableView[], t: TableMeta): TableView[] {
     match: v.match === "any" ? "any" as const : "all" as const,
     sorts: (Array.isArray(v.sorts) ? v.sorts : []).filter((s) => ids.has(s.column)).slice(0, 5).map((s) => ({ column: s.column, desc: !!s.desc })),
     hidden: (Array.isArray(v.hidden) ? v.hidden : []).filter((h) => ids.has(h)),
-    ...(v.widths && typeof v.widths === "object" ? { widths: Object.fromEntries(Object.entries(v.widths).filter(([k, w]) => ids.has(k) && typeof w === "number").map(([k, w]) => [k, Math.max(60, Math.min(800, Math.round(w)))])) } : {}),
+    ...presentation(v,t.columns),
   }));
   return out.length ? out : [defaultView()];
 }

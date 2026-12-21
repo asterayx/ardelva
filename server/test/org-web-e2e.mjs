@@ -2,7 +2,7 @@
 import { launchBrowser, startDevServer } from "./embed/host.mjs";
 import assert from "node:assert/strict";
 
-const dev = await startDevServer(18785);
+const dev = await startDevServer(18785, undefined, {}, "ORG_INTERNAL_AI_URLS=https://gateway.invalid/v1\n");
 let browser;
 try {
   browser = await launchBrowser();
@@ -14,11 +14,56 @@ try {
   const failOnce = pattern => page.route(pattern, route => route.fulfill({
     status: 503, json: { error: "测试中断" },
   }), { times: 1 });
-  await page.goto(dev.base + "/settings");
+  await page.goto(dev.base + "/settings#org");
   await page.getByPlaceholder("访问令牌").fill(dev.token);
   await click("进入");
   await page.getByText("还没有加入组织。加入后才会显示团队空间。").waitFor();
   assert.equal(await page.locator('a[href="/spaces"]').count(), 0);
+  await page.setViewportSize({width:390,height:844});
+  await click("创建示例组织");
+  const example = page.getByRole("dialog");
+  await example.getByText(/29 名无法登录/).waitFor();
+  await example.getByRole("button",{name:"创建示例组织"}).click();
+  await page.getByText("海棠项目 · 示例组织", {exact:true}).waitFor();
+  await page.getByText(/其中 29 名为示例成员/).waitFor();
+  await page.getByText(/30 \/ 200/).waitFor();
+  assert.equal(await page.getByTitle("移出组织").count(),0);
+  assert.equal(await page.getByLabel(/成员角色/).count(),0);
+  assert.equal(await page.getByLabel("组织概览").locator("strong").first().innerText(),"6");
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+  if(process.env.ORG_CAPTURE) await page.screenshot({path:process.env.ORG_CAPTURE+"-mobile.png"});
+  await tab("设置");
+  const priority=page.getByLabel("组织库 API 优先级");
+  const allow=page.locator(".switch").filter({has:page.getByLabel("允许组织库使用个人 API")});
+  assert.equal(await priority.inputValue(),"personal");
+  const change=async act=>{
+    const response=page.waitForResponse(r=>r.url().endsWith("/policies")&&r.request().method()==="PUT");
+    await act();
+    assert.ok((await response).ok());
+  };
+  await change(()=>priority.selectOption("organization"));
+  await page.locator('select[aria-label="组织库 API 优先级"] option[value="organization"]:checked').waitFor({state:"attached"});
+  await change(()=>allow.click());
+  await page.locator('select[aria-label="组织库 API 优先级"]:disabled').waitFor();
+  await change(()=>allow.click());
+  await page.locator('select[aria-label="组织库 API 优先级"]:enabled').waitFor();
+  assert.equal(await priority.inputValue(),"organization");
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+  await tab("成员");
+  const tree = page.locator(".member-tree");
+  await tree.locator(".mt-group").filter({hasText:"研发"}).click();
+  await tree.getByText("陈澄 · 示例").click();
+  await page.getByRole("dialog",{name:"成员详情"}).getByText("管理员").waitFor();
+  await click("编辑访问组");
+  await page.getByRole("dialog").getByLabel("交付",{exact:true}).check();
+  await click("保存");
+  await page.getByRole("region",{name:"访问组"}).getByText("交付",{exact:true}).waitFor();
+  await click("关闭");
+  await page.setViewportSize({width:1280,height:860});
+  if(process.env.ORG_CAPTURE) await page.screenshot({path:process.env.ORG_CAPTURE+"-desktop.png"});
+  await page.getByLabel("组织概览").getByText("部门与组").click();
+  await page.getByText("财务",{exact:true}).first().waitFor();
+  await page.goto(dev.base + "/settings#org");
   await click("新建组织");
   await failOnce("**/api/o/*/members");
   const name = page.getByLabel("组织名称", { exact: true });
@@ -86,7 +131,7 @@ try {
   await dev.api("POST",configPath + "/ops", { baseRev:saved.rev, ops:[{op:"put",coll:"providers",item:provider}] });
   await tab("模型和服务");
   await page.locator("h2", { hasText: "模型服务商" }).first().waitFor();
-  await page.getByText(/这里的模型仅用于本组织/).waitFor();
+  await page.getByText(/每项能力仅在首选方未配置时使用另一方/).waitFor();
   await page.locator(".row").filter({hasText:"目录验证"}).getByTitle("编辑").click();
   const dialog = page.getByRole("dialog");
   await page.route("**/api"+configPath+"/models", route=>route.fulfill({json:{models:["demo","next"]}}));
@@ -101,6 +146,7 @@ try {
   await page.evaluate(() => localStorage.setItem("ardelva.lang", "en"));
   await page.reload();
   await page.getByText("1 member", { exact: false }).waitFor();
+  await page.getByLabel("Organization overview").waitFor();
   await tab("Usage");
   await page.getByText("0 runs", { exact: true }).waitFor();
   await page.getByText("30 days", { exact: true }).waitFor();
@@ -110,6 +156,7 @@ try {
   await page.route("**/api" + path, route => route.fulfill({ json: { ...info, role: "member" } }));
   await dev.api("POST", "/config/ops", { ops: [] });
   await page.locator(".tabs button.on", { hasText: "Members" }).waitFor();
+  assert.equal(await page.locator(".org-summary").count(),0);
   assert.equal(await page.getByText("0 runs", { exact: true }).count(), 0);
   assert.equal(await page.locator(".tabs button", { hasText: "Usage" }).count(), 0);
   // The page must not silently switch to another organization after revocation.
@@ -117,6 +164,9 @@ try {
   await page.goto(dev.base + "/spaces?org=" + info.id);
   await page.locator(".team-scope select").waitFor();
   assert.equal(await page.locator(".team-scope select").inputValue(),info.id);
+  const overview = page.getByRole("link",{name:"Organization overview"});
+  await overview.waitFor();
+  assert.equal(await overview.getAttribute("href"), "/org/"+info.id);
   let enabled = true;
   await page.route("**/api/orgs", route => route.fulfill({
     json:{orgs:[second.org],invites:[],canCreate:false,spacesEnabled:enabled},

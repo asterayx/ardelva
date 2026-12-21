@@ -7,7 +7,7 @@ import type { Env } from "./types";
 import type { Store } from "./store";
 import type { NotesService } from "./notes";
 import { baseName } from "./notes/paths";
-import { chatContent, noteContent, validMode, type ShareContent, type ShareKind, type ShareMeta } from "./shareContent";
+import { authorName, chatContent, noteContent, validMode, type ShareContent, type ShareKind, type ShareMeta } from "./shareContent";
 
 const response = (value: unknown, status = 200) => Response.json(value, {
   status, headers: { "Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer" },
@@ -39,7 +39,9 @@ export async function openShare(env: Env, key: unknown, viewer?: string, proof: 
 export class Shares {
   private access: LinkAccess;
   constructor(private sql: SqlStorage, private env: Env, private uid: string, private address: string,
-    private store: Store, private notes: () => NotesService, private storage: DurableObjectStorage) {
+    private store: Store, private notes: () => NotesService, private storage: DurableObjectStorage,
+    private demoPersonalAccount: () => boolean, private author: () => Parameters<typeof authorName>[0],
+    private table: (source: string) => ShareContent | null) {
     sql.exec(`CREATE TABLE IF NOT EXISTS share_links (
       id TEXT PRIMARY KEY, digest TEXT UNIQUE NOT NULL, kind TEXT NOT NULL, source TEXT NOT NULL,
       mode TEXT NOT NULL, title TEXT NOT NULL, org TEXT, public INTEGER NOT NULL,
@@ -58,7 +60,18 @@ export class Shares {
     return rows.flatMap(r => r.org ? [this.org(r.org, "revoke", { id: r.id })] : []);
   }
 
+  // 同步上传可能一次提交多张表，按已提交的视图清单检查实时链接。
+  reconcileTables(exists: (table: string, view: string) => boolean) {
+    const sources = this.sql.exec<{ source: string }>(
+      "SELECT DISTINCT source FROM share_links WHERE kind='table' AND mode='live'").toArray();
+    return sources.flatMap(({ source }) => {
+      const i = source.indexOf(":");
+      return exists(source.slice(0, i), source.slice(i + 1)) ? [] : this.removeLive(source);
+    });
+  }
+
   private async candidates(kind: ShareKind, source: string): Promise<Candidate[]> {
+    if (kind === "table") return [];
     const raw = kind === "note" ? this.notes().shareFiles(source) : this.store.messages(source).flatMap(m => [
       ...(m.role === "assistant" ? m.files ?? [] : []).map(f => ({ key: f.remoteKey, name: f.filename })),
       ...(m.role === "user" ? m.attachments ?? [] : []).map(f => ({ key: f.fileKey, name: f.filename })),
@@ -76,7 +89,13 @@ export class Shares {
     return this.sql.exec<Row>(`SELECT ${fields} FROM share_links WHERE id=?`, id).toArray()[0];
   }
   private content(kind: ShareKind, source: string): ShareContent | null {
+    const content = this.sourceContent(kind, source);
+    return content && { ...content, author: authorName(this.author()) };
+  }
+
+  private sourceContent(kind: ShareKind, source: string): ShareContent | null {
     if (!source) return null;
+    if (kind === "table") return this.table(source);
     if (kind === "note") {
       let file;
       try { file = this.notes().read({ id: source }); } catch { return null; }
@@ -96,10 +115,15 @@ export class Shares {
     return sha256(seed + "." + id + (nonce?"."+nonce:""));
   }
   private async options(includeOwned = false) {
+    // SSO readers cannot publish into the demo company. Check the owner again
+    // on every read so a revoked domain cannot keep serving a public link.
+    if (this.env.DEMO_SSO === "on" && this.demoPersonalAccount()) {
+      return {orgs: [] as OrgSummary[], publicAllowed: publicLinks(this.env), active: new Set<string>()};
+    }
     const { orgs } = orgsEnabled(this.env)
       ? await call<{ orgs: OrgSummary[] }>(directoryStub(this.env), "/internal/orgs-of", { userId: this.uid })
       : { orgs: [] };
-    const enabled = publicLinks(this.env) && (!this.env.DEFAULT_ORG || orgs.length > 0);
+    const enabled = this.env.DEMO_SSO !== "on" && publicLinks(this.env) && (!this.env.DEFAULT_ORG || orgs.length > 0);
     const checks = includeOwned || enabled
       ? await Promise.all(orgs.map(o => this.org(o.id, includeOwned ? "owned" : "policy"))) : [];
     return {
@@ -134,6 +158,7 @@ export class Shares {
     }
     const content = current.snapshot ? JSON.parse(current.snapshot) : this.content(current.kind, current.source);
     if (!content) return gone();
+    if (!("author" in content)) content.author = authorName(this.author());
     this.sql.exec("UPDATE share_links SET visits=visits+1,lastVisit=? WHERE id=?", Date.now(), row.id);
     return response({ content, files, ticket, mode: current.mode, version: current.version, updated: current.updated });
   }
@@ -191,7 +216,7 @@ export class Shares {
     const kind = b.kind as ShareKind;
     const source = typeof b.source === "string" ? b.source : "";
     const content = this.content(kind, source);
-    if (!content || !content.blocks.length) return fail("没有可分享的已同步内容", 404);
+    if (!content || (!content.blocks.length && !content.table)) return fail("没有可分享的已同步内容", 404);
     const snapshot = JSON.stringify(content);
     if (new TextEncoder().encode(snapshot).length > 1_800_000) return fail("分享内容过大", 413);
     const candidates = await this.candidates(kind, source);

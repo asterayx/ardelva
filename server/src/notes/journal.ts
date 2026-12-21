@@ -142,3 +142,23 @@ export function withChats(md: string, items: { text: string; time: string }[], l
   }
   return out;
 }
+
+/// Validate all extracted tasks before writing one journal revision. Keep an
+/// explicit null deadline: a travel date in the title is not a task deadline.
+export function plannedTaskLines(items: unknown): string | null {
+  if (!Array.isArray(items) || !items.length) return null;
+  const lines = new Set<string>();
+  for (const entry of items) {
+    if (typeof entry?.text !== "string") return null;
+    const text = entry.text.replace(/\s+/g, " ").trim();
+    if (!text || text.length > 2000) return null;
+    const due = entry.due;
+    if (due != null) {
+      if (typeof due !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(due)) return null;
+      const ms = Date.parse(due + "T00:00:00Z");
+      if (!Number.isFinite(ms) || new Date(ms).toISOString().slice(0,10) !== due) return null;
+    }
+    lines.add(`- [ ] ${text}${due ? " 📅 " + due : ""}`);
+  }
+  return [...lines].join("\n");
+}

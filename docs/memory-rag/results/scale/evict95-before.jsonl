@@ -1,0 +1,6 @@
+{"rooms":0,"reset":false,"ms":28.989918000000216,"found":true,"forbidden":false,"partial":false,"serviceMs":23,"cold":false}
+{"rooms":1,"reset":false,"ms":84.95999099999972,"found":true,"forbidden":false,"partial":true,"serviceMs":71,"cold":false}
+{"rooms":10,"reset":true,"ms":66.31198899999981,"found":true,"forbidden":false,"partial":true,"serviceMs":61,"cold":true}
+{"rooms":0,"reset":false,"ms":16.521185000001424,"found":true,"forbidden":false,"partial":false,"serviceMs":13,"cold":false}
+{"probe":{"done":true,"before":true,"denied":true,"restored":true,"forbidden":false}}
+{"cleared":true,"outbound":0}

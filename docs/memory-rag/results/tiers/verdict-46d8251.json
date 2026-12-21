@@ -1,0 +1,29 @@
+{
+  "contract": "tiers-v2",
+  "experimentalQwenIndex": true,
+  "experimentalChunkWindow": true,
+  "primary": "46d8251fa1e044682244c2c29af7d194260a5e8d",
+  "holdout": "46d8251fa1e044682244c2c29af7d194260a5e8d",
+  "stats": {
+    "found6": 240,
+    "citations": 180,
+    "answers": 198,
+    "abstentions": 20,
+    "transfer6": 48,
+    "transfer1": 46
+  },
+  "minima": {
+    "found6": 240,
+    "citations": 180,
+    "answers": 198,
+    "abstentions": 20,
+    "transfer6": 48,
+    "transfer1": 46
+  },
+  "errors": [
+    "Q053",
+    "Q069"
+  ],
+  "failures": [],
+  "ok": true
+}

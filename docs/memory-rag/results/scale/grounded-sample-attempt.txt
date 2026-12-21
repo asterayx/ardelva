@@ -1,0 +1,21 @@
+scored 50 {"embeddedInputs":1745,"rerank":0,"rerankCached":50,"generation":11,"generationCached":0}
+scored 100 {"embeddedInputs":1790,"rerank":0,"rerankCached":100,"generation":21,"generationCached":0}
+node:internal/modules/run_main:107
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+
+21 !== 20
+
+    at <anonymous> (server/test/mrag-scale-quality/run.mjs:172:12)
+    at process.processTicksAndRejections (node:internal/process/task_queues:104:5) {
+  generatedMessage: true,
+  code: 'ERR_ASSERTION',
+  actual: 21,
+  expected: 20,
+  operator: 'strictEqual',
+  diff: 'simple'
+}
+
+Node.js v24.22.3

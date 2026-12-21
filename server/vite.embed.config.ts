@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { fileURLToPath } from "node:url";
@@ -11,7 +12,7 @@ export default defineConfig({
   root: dir("./web/embed"),
   base: "/",
   // 代码高亮只带常用语言（见 web/embed/shiki.ts）
-  resolve: { alias: [{ find: /^shiki$/, replacement: dir("./web/embed/shiki.ts") }] },
+  resolve: { alias: [{ find: /^\.\/sqliteBrowser\.js$/, replacement: "sql.js/dist/sql-asm.js" }, { find: /^shiki$/, replacement: dir("./web/embed/shiki.ts") }] },
   plugins: [react(), {
     // 编辑器里的查询块（待办、日历、页面）换成 App 算好结果的版本（web/embed/queries.tsx），不带网页那套接口和状态
     name: "ardelva-embed-queries",
@@ -27,6 +28,7 @@ export default defineConfig({
     // 回答里 HTML 代码块的「预览」：iframe 加载 /api/preview，App 从这个文件返回（和服务器的外壳页一样）
     generateBundle() {
       this.emitFile({ type: "asset", fileName: "preview.html", source: PREVIEW_SHELL });
+      this.emitFile({ type: "asset", fileName: "sqljs-license.txt", source: readFileSync(dir("./public/sqljs-license.txt"),"utf8") });
     },
   }],
   build: {
@@ -35,7 +37,7 @@ export default defineConfig({
     chunkSizeWarningLimit: 3000,
     reportCompressedSize: false,
     rolldownOptions: {
-      input: { reader: dir("./web/embed/reader.html"), editor: dir("./web/embed/editor.html"), tables: dir("./web/embed/tables.html"), screen: dir("./web/embed/screen.html") },
+      input: { speech: dir("./web/embed/speech.html"), replica: dir("./web/embed/replica.html"), reader: dir("./web/embed/reader.html"), editor: dir("./web/embed/editor.html"), tables: dir("./web/embed/tables.html"), screen: dir("./web/embed/screen.html") },
       // 文件名不带哈希（App 里不存在缓存问题），重新构建时仓库里只有真的变了的文件有改动
       output: { entryFileNames: "assets/[name].js", chunkFileNames: "assets/[name].js", assetFileNames: "assets/[name][extname]" },
     },

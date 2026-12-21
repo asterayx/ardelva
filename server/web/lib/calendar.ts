@@ -1,11 +1,12 @@
+import type {PlanFields} from "../../src/calendar/personal";
 // 日历接口（/api/calendar/*）：服务器同步的 iCloud、飞书、Google 等日历
-import { create } from "zustand";
-import { api } from "./api";
+import { canCreate, type CreationAccess } from "../../src/calendar/access";
+import { auth, api } from "./api";
 import { lang, locale, t } from "./i18n";
 
 export interface CalAccount {
   id: string;
-  kind: "caldav" | "google" | "ics";
+  kind: "caldav" | "google" | "ics" | "internal";
   preset: string;
   name: string;
   url: string | null;
@@ -22,12 +23,19 @@ export interface CalCalendar {
   name: string;
   color: string | null;
   writable: boolean;
+  creation?: CreationAccess | null;
   enabled: boolean;
   busy: boolean;
   primary: boolean;
 }
 
-export interface CalEvent {
+export const eventTarget = (c: CalCalendar) => c.enabled && canCreate(c);
+
+export interface CalEvent extends PlanFields {
+  noteId?:string;
+  meetingKey?:string;
+  /// Ardelva 日程的 UID；系统日历（App 里）的日程是它在日历里的外部标识
+  uid?:string;
   id: string;
   calendar: string;
   start: number;
@@ -58,20 +66,49 @@ export interface CalPrefs {
   buffer: number;
   agentCalendar: string | null;
   agentWrite: boolean;
+  homeZone?:string;
+  secondaryZone?:string;
+  planAlerts?:boolean;
 }
 
 export interface CalLog { id: number; ts: number; who: string; action: string; calendar: string | null; title: string; detail: string }
 
 export interface CalSetup {
+  missed?:number[];
+  timeZone?:string;
   accounts: CalAccount[];
   calendars: CalCalendar[];
   prefs: CalPrefs;
   agentCalendar: string | null;
   google: boolean;
+  /// 服务器推送能送到至少一台登记过的设备
+  push?: boolean;
   logs: CalLog[];
+  /// 连着系统日历（CalDAV）的设备；有设备时日程提醒由系统日历发
+  devices?: CalDevice[];
 }
 
-export interface EventInput {
+export interface CalDevice { id: string; name: string; created: number; used: number | null }
+
+export function calendarBlockReason(s: CalSetup) {
+  if (!s.accounts.length) return t("还没有连接日历。");
+  const enabled = s.calendars.filter(c => c.enabled);
+  const onlyFeishu = enabled.length > 0 && enabled.every(c =>
+    c.creation === "read" && s.accounts.some(a => a.id === c.account && a.preset === "feishu"));
+  if (s.calendars.some(c => !c.enabled && canCreate(c)))
+    return (onlyFeishu ? t("飞书已连接，当前启用的日历没有新建日程的权限。") : "") +
+      t("可新建日程的日历未启用。请在日历设置中勾选「显示」。");
+  const failed = s.accounts.find(a => a.error);
+  if (failed) return t("「{name}」同步失败，请在日历设置中检查连接。", {name:failed.name});
+  if (!s.calendars.length) return t("账户已连接，尚未同步到日历。");
+  if (!s.calendars.some(c => c.enabled)) return t("当前没有启用的日历。请在日历设置中勾选「显示」。");
+  if (s.calendars.some(c => c.enabled && c.creation === "unknown")) return t("日历服务没有返回新建权限，请刷新后重试。");
+  if (s.calendars.filter(c => c.enabled).every(c => s.accounts.some(a => a.id === c.account && a.preset === "feishu")))
+    return t("飞书已连接，当前启用的日历没有新建日程的权限。");
+  return t("已连接的日历不允许新建日程，请选择可写日历。");
+}
+
+export interface EventInput extends PlanFields {
   title?: string;
   start?: number;
   end?: number;
@@ -86,34 +123,90 @@ export type Scope = "single" | "series";
 
 /// 助理按一句话描述填好的新建日程（时间是毫秒；全天时 endDate 不含）
 export interface EventDraft {
+  tzid?:string;
   title: string; allDay: boolean;
   start?: number; end?: number; startDate?: string; endDate?: string;
   location: string; description: string; attendees: string[]; note: string;
 }
 
-/// 快速添加里写的日程：助理填好后交给日历打开新建表单（「今天」和「日历」页都挂着日历；数一下 n 让同样的内容也能再打开一次）
-export const useEventFill = create<{ fill: EventDraft | null; n: number; open: (d: EventDraft) => void; clear: () => void }>((set) => ({
-  fill: null, n: 0,
-  open: (fill) => set((s) => ({ fill, n: s.n + 1 })),
-  clear: () => set({ fill: null }),
-}));
+export type PlannedTask = {text: string; due: string | null};
+type InspirationResult = ({kind:"task"} & PlannedTask) | {kind:"event"; draft:EventDraft}
+  | {kind:"batch"; tasks:PlannedTask[]; events:EventDraft[]};
 
+let nativeCalendar=false;
+export function enableNativeCalendarLibrary(){nativeCalendar=true}
+const replica=()=>nativeCalendar||auth.localLibrary||auth.syncedLibrary;
+const internal:CalCalendar={id:"internal",account:"internal",remoteId:"internal",name:"Ardelva",color:null,writable:true,enabled:true,busy:true,primary:false};
+function deviceCalendar(){
+  if(auth.localLibrary)try{
+    const {busy,enabled}=JSON.parse(localStorage.getItem("ardelva.internal."+auth.userId)||"{}");
+    return {...internal,busy:busy!==false,enabled:enabled!==false};
+  }catch{}
+  return internal;
+}
+function withInternal(s:CalSetup){
+  if(!s.calendars.some(c=>c.id==="internal")){
+    s.calendars.push(deviceCalendar());
+    s.accounts.push({id:"internal",kind:"internal",preset:"internal",name:"Ardelva",url:null,username:null,emails:[],error:null,syncedAt:null});
+    if(!s.agentCalendar&&!s.prefs.agentCalendar&&!s.calendars.some(c=>c.id!=="internal"&&eventTarget(c)))s.agentCalendar="internal";
+  }
+  return s;
+}
+async function setup(){
+  try{
+    const result=await api<CalSetup>("GET","/calendar/accounts");
+    return nativeCalendar||auth.localLibrary?withInternal(result):result;
+  }catch(e){
+    if(!replica()||auth.changed())throw e;
+    return withInternal({accounts:[],calendars:[],logs:[],agentCalendar:null,google:false,prefs:{workDays:[1,2,3,4,5],workStart:"09:00",workEnd:"18:00",lunchStart:"",lunchEnd:"",buffer:0,agentWrite:false,agentCalendar:null}});
+  }
+}
+export type CalendarProblem={id:string;path:string;reason:string};
+type CalendarResult={incomplete?:boolean;problems?:CalendarProblem[];events:CalEvent[];calendars:CalCalendar[];syncedAt:number|null};
+async function events(from:number,to:number,tz=Intl.DateTimeFormat().resolvedOptions().timeZone){
+  const owner = auth.userId, library = auth.localLibraryId;
+  const query=`?from=${from}&to=${to}&tz=${encodeURIComponent(tz)}`;
+  const assertCurrent = () => {
+    if (auth.changed() || owner !== auth.userId || library !== auth.localLibraryId) throw Error(t("登录身份已更新"));
+  };
+  if (!replica()) {
+    const result = await api<CalendarResult>("GET", "/calendar/events" + query);
+    assertCurrent();
+    return result;
+  }
+  const [system,local,remote]=await Promise.all([nativeCalendar?api<CalEvent[]>("GET","/notes/_system-events"+query).catch(()=>[]):[],api<Pick<CalendarResult,"events"|"problems"|"incomplete">>("GET","/notes/_events"+query),api<CalendarResult>("GET","/calendar/events"+query+"&external=1").catch(()=>null)]);
+  assertCurrent();
+  const calendars=remote?.calendars??[];
+  if(!calendars.some(c=>c.id==="internal"))calendars.push(deviceCalendar());
+  if(system.length)calendars.push({...internal,id:"eventkit",account:"eventkit",remoteId:"eventkit",name:"Apple Calendar",writable:false,color:"#7286c5"});
+  const enabled=calendars.find(c=>c.id==="internal")!.enabled;
+  // 系统日历通过 CalDAV 连着 Ardelva：系统日历里的同一个日程只显示 Ardelva 这一份
+  const mirrored=new Set(local.events.map(e=>e.uid).filter(Boolean));
+  return {incomplete:enabled && !!local.incomplete,problems:local.problems,events:[...system.filter(e=>!e.uid||!mirrored.has(e.uid)),...(remote?.events??[]).filter(e=>e.calendar!=="internal"),...(enabled?local.events:[])].sort((a,b)=>a.start-b.start),calendars,syncedAt:remote?.syncedAt??null,offline:!remote};
+}
+const route=(local:boolean)=>local&&replica()?"/notes/_events":"/calendar/events";
 export const CalAPI = {
-  setup: () => api<CalSetup>("GET", "/calendar/accounts"),
+  setup,
   addCalDAV: (b: { preset: string; url?: string; username: string; password: string; name?: string; email?: string }) => api<{ account: CalAccount }>("POST", "/calendar/accounts", b),
   removeAccount: (id: string) => api("DELETE", `/calendar/accounts?id=${encodeURIComponent(id)}`),
+  addDevice: (name: string) => api<{ device: CalDevice; password: string; url: string; devices: CalDevice[] }>("POST", "/calendar/devices", { name }),
+  removeDevice: (id: string) => api<{ devices: CalDevice[] }>("DELETE", `/calendar/devices?id=${encodeURIComponent(id)}`),
   /// 连 Google 日历：返回授权地址；mail 顺便连同一个账号的 Gmail
   googleStart: (mail: boolean, hint?: string) => api<{ url: string }>("POST", "/calendar/google", { mail, hint }),
-  setCalendar: (id: string, patch: { enabled?: boolean; busy?: boolean }) => api<{ calendars: CalCalendar[] }>("PATCH", "/calendar/calendars", { id, ...patch }),
+  setCalendar: async(id:string,patch:{enabled?:boolean;busy?:boolean})=>{
+    if(auth.localLibrary&&id==="internal"){
+      localStorage.setItem("ardelva.internal."+auth.userId,JSON.stringify({...deviceCalendar(),...patch}));
+      return {calendars:(await setup()).calendars};
+    }
+    return api<{calendars:CalCalendar[]}>("PATCH","/calendar/calendars",{id,...patch});
+  },
   setPrefs: (p: Partial<CalPrefs>) => api<{ prefs: CalPrefs; agentCalendar: string | null }>("PUT", "/calendar/prefs", p),
   sync: () => api<{ accounts: CalAccount[] }>("POST", "/calendar/sync"),
-  events: (from: number, to: number) => api<{ events: CalEvent[]; calendars: CalCalendar[]; syncedAt: number | null }>("GET", `/calendar/events?from=${from}&to=${to}`),
-  create: (calendar: string, e: EventInput) => api<{ event: CalEvent | null }>("POST", "/calendar/events", { calendar, ...e }),
-  update: (id: string, e: EventInput, scope: Scope, notify: boolean) => api("PATCH", "/calendar/events", { id, ...e, scope, notify }),
-  remove: (id: string, scope: Scope, notify: boolean) => api("DELETE", `/calendar/events?id=${encodeURIComponent(id)}&scope=${scope}&notify=${notify ? 1 : 0}`),
-  draft: (text: string) => api<{ draft: EventDraft }>("POST", "/calendar/draft", { text }),
-  /// 今天页：助理判断是待办（截止日期）还是日程（表单）
-  quick: (text: string) => api<{ kind: "task"; due: string | null } | { kind: "event"; draft: EventDraft }>("POST", "/calendar/draft", { text, classify: true }),
+  events,
+  create: (calendar:string,e:EventInput)=>api<{event:CalEvent|null}>("POST",route(calendar==="internal"),{calendar,...e}),
+  update: (id:string,e:EventInput,scope:Scope,notify:boolean)=>api<{id?:string}>("PATCH",route(id.startsWith("internal:")),{id,...e,scope,notify}),
+  remove: (id:string,scope:Scope,notify:boolean)=>api("DELETE",route(id.startsWith("internal:"))+`?id=${encodeURIComponent(id)}&scope=${scope}&notify=${notify?1:0}`),
+  inspiration: (text: string) => api<InspirationResult>("POST", "/calendar/draft", { text, classify: true, inspiration: true }),
   rsvp: (id: string, status: "ACCEPTED" | "DECLINED" | "TENTATIVE") => api("POST", "/calendar/rsvp", { id, status }),
 };
 

@@ -1,0 +1,65 @@
+
+> test:mrag:strict
+> MRAG_MEMORY_STRICT=1 MRAG_STRICT_RECALL=1 tsx --test test/mrag-*.test.ts
+
+✔ compare requires separate explicit questions and rejects caller-defined scopes (6.965771ms)
+✔ local comparison never sends private terms to Org and drops a changed hit before delivery (20.477881ms)
+✔ explicit organizational codes never surface unrelated or partial matches (0.699466ms)
+✔ 上下文容量审查：带来源的用户消息与最终发送文本分别计量 (10.883048ms)
+ℹ [{"size":0,"history":7,"rendered":7,"gap":0},{"size":2000,"history":2013,"rendered":2013,"gap":0},{"size":9000,"history":9013,"rendered":9013,"gap":0}]
+✔ 旧版保存和刷新之间重启，旧片段不再可见且能追赶到新版 (62.647875ms)
+✔ 联查的本地检索不加载密钥、不嵌入、不重排，含大小写和旧引用复核 (15.01023ms)
+✔ 模型出站禁止重定向 307 (2.846377ms)
+✔ 模型出站禁止重定向 308 (0.541327ms)
+✔ openaiEmbedding 同 ID 换配置终止旧出站 secret (1.76219ms)
+✔ openaiEmbedding 同 ID 换配置终止旧出站 retry (3.74739ms)
+✔ rerankAPI 同 ID 换配置终止旧出站 secret (3.728933ms)
+✔ rerankAPI 同 ID 换配置终止旧出站 retry (4.816709ms)
+✔ 笔记在向量等待期间保存，迟到的片段无法恢复 (3.65934ms)
+✔ 历史对话回填期间忘记对话，迟到向量不得重建旧片段 (5.8493ms)
+✔ 撤销删除的向量等待期间清空记忆，迟到操作不再恢复原文 (8.057221ms)
+✔ 多页向量先按来源和排除对话过滤，删除后淘汰旧候选 Qwen3-Embedding-8B (103.277619ms)
+✔ 多页向量先按来源和排除对话过滤，删除后淘汰旧候选 unlisted (43.497008ms)
+✔ M1 到期前后边界独立于后台清理 (22.382748ms)
+✔ M2 待确认 update 与后续人工更正，跨重启 (58.61218ms)
+✔ M2 待确认 delete 与后续人工更正，跨重启 (12.914472ms)
+✔ M3 删除个人记忆与删除对话片段是两个操作 (19.359495ms)
+✔ M4 清空期间已发出的提取晚到，检查重启后持久状态 (12.497906ms)
+✔ M5 已排队但未开始的提取按清空范围分别失效 true (9.776195ms)
+✔ M5 已排队但未开始的提取按清空范围分别失效 false (9.289069ms)
+✔ M6 同一毫秒修改再改回，旧确认仍失效 (17.618501ms)
+✔ 单一权威来源：审批、改名、重新批准、回收对团队上下文和全文候选同时生效 (80.698774ms)
+✔ 相关性检索应覆盖早于 16 条新记录的批准记忆 (64.594568ms)
+ℹ {"discussionSources":16,"targetInDiscussion":true}
+✔ 同一讨论的提问者有不同的来源权限，批准不等于可向所有读者发布 (25.038972ms)
+ℹ {"limitedSourceInOwnerDiscussion":false}
+✔ 全维尾部、范围、排除会话与作用域内同分截断均等于精算 (409.333554ms)
+✔ 同一行反复更新、删后复用和不同入口变更合并为增量，不全量重建 (257.939289ms)
+✔ 变更溢出时重建，跨账号缓存淘汰后不会混入他人编号 (343.472251ms)
+✔ 不确定候选过多时退回分页，异维和非单位输入不使用量化 (976.740329ms)
+✔ 正常模式不写任何实验索引，广泛词项也先过滤再截断 (126.073487ms)
+✔ 词法独有候选保留精确分，更新行号后旧范围不可见 (70.882135ms)
+✔ 中文高频词、稀有编号与长问句的单次命中统计保留全部 IDF 分数 (8.145941ms)
+✔ 事务回滚复用变更序号后仍按已提交的来源隔离 (113.613845ms)
+✔ 事务回滚复用变更序号后仍按已提交的来源隔离，含后续变更 (47.653406ms)
+✔ 首次建索引的事务回滚后能重新安装变更跟踪 (38.241408ms)
+✔ 候选正文按当前范围读取，跨入口写入、事务和行号复用后与直读一致 (135.026808ms)
+✔ 回滚临时文档范围后不能把对话片段作为文档召回 (41.234646ms)
+✔ 静态 SIMD 覆盖尾部、强负分量、微量坐标及非连续的第 256 行，投影误差受限 (19.022975ms)
+✔ 静态模块未安装、无效、运行时陷阱均保持全维真值，词法独有分数相同 (392.292228ms)
+✔ 个人检索：精确编号在向量前 300 名边界、缺向量、查询服务降级时的覆盖 (311.425046ms)
+ℹ {"total":301,"outside":["target"],"missing":["target"],"lexical":["target"]}
+✔ 个人检索：同一路径修改、缩短与设备证据的对照 (13.249552ms)
+ℹ {"server":["交接"],"device":[{"path":"交接.md","text":"编号 LUPINE2198"}]}
+✔ 个人检索：服务端笔记已保存，片段后台更新前后分别查询 (94.906299ms)
+ℹ {"staleHits":0}
+✔ RRF 保留语义候选且不挤掉精确编号，不增加出站数量 (2.152067ms)
+✔ Demo smoke credentials expire, cannot select a member or open a session (36.418677ms)
+ℹ tests 47
+ℹ suites 0
+ℹ pass 47
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 3424.025455

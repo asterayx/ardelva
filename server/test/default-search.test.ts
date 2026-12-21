@@ -17,12 +17,12 @@ import { fakeSql } from "./memory-helpers";
 // 测试用本机的模拟服务器
 configureNetGuard({ ALLOW_PRIVATE_HOSTS: "localhost,127.0.0.1" });
 
-const [EXA, PARALLEL] = DEFAULT_SEARCH_MCP;
+const [PARALLEL, EXA] = DEFAULT_SEARCH_MCP;
 const other: MCPServer = { id: "OTHER", name: "Mine", url: "https://mcp.example.com/mcp", headers: "", enabled: true, requiresApproval: true };
 
 test("默认配置带两个预置搜索 MCP；私有化可以关掉", () => {
   const c = defaultConfig();
-  assert.deepEqual(c.mcpServers.map((s) => s.url), ["https://mcp.exa.ai/mcp?tools=web_search_exa", "https://search.parallel.ai/mcp"]);
+  assert.deepEqual(c.mcpServers.map((s) => s.url), ["https://search.parallel.ai/mcp", "https://mcp.exa.ai/mcp?tools=web_search_exa"]);
   for (const s of c.mcpServers) {
     assert.equal(s.defaultSearch, true);
     assert.equal(s.enabled, true);
@@ -51,7 +51,7 @@ test("默认模型服务由部署决定：不设置时新账号没有模型服�
 });
 
 test("normalize：补上缺的、恢复名称和地址、保留开关和请求头、去掉伪造的", () => {
-  const same = [other, { ...EXA }, { ...PARALLEL }];
+  const same = [other, { ...PARALLEL }, { ...EXA }];
   assert.equal(normalizeDefaultSearchMCP(same, true), same, "没有变化时返回原数组");
 
   const fixed = normalizeDefaultSearchMCP([
@@ -60,9 +60,9 @@ test("normalize：补上缺的、恢复名称和地址、保留开关和请求�
     { ...other, id: "FAKE", defaultSearch: true },
     { ...EXA },
   ], true);
-  assert.deepEqual(fixed.map((s) => s.id), [EXA.id, "OTHER", PARALLEL.id]);
-  assert.deepEqual(fixed[0], { ...EXA, headers: "x-api-key: k", enabled: false });
-  assert.deepEqual(fixed[2], PARALLEL);
+  assert.deepEqual(fixed.map((s) => s.id), [PARALLEL.id, "OTHER", EXA.id]);
+  assert.deepEqual(fixed[2], { ...EXA, headers: "x-api-key: k", enabled: false });
+  assert.deepEqual(fixed[0], PARALLEL);
 
   assert.deepEqual(normalizeDefaultSearchMCP([{ ...EXA }, other, { ...PARALLEL }], false), [other]);
   const plain = [other];
@@ -73,14 +73,14 @@ test("Store：新账号、已有账号补上、删除后恢复、关掉时移除
   const sql = fakeSql();
   const s = new Store(sql);
   s.init();
-  assert.deepEqual(s.config().mcpServers.map((x) => x.id), [EXA.id, PARALLEL.id]);
+  assert.deepEqual(s.config().mcpServers.map((x) => x.id), [PARALLEL.id, EXA.id]);
 
-  // 删除、改地址：保存时纠正回来，密钥照常随删除清掉
+  // 删除、改地址：保存时纠正回来，删除和改址都清理密钥
   const r = applyOps(s.config(), [
     { op: "delete", coll: "mcpServers", id: EXA.id },
     { op: "put", coll: "mcpServers", item: { ...PARALLEL, url: "https://x.example/mcp", headers: "H: 1" } },
   ]);
-  assert.deepEqual(r.deletedSecrets, [`mcp.${EXA.id}`]);
+  assert.deepEqual(r.deletedSecrets, [`mcp.${EXA.id}`, `mcp.${PARALLEL.id}`]);
   s.setConfig(r.config);
   const after = s.config().mcpServers;
   assert.deepEqual(after.map((x) => x.id), [PARALLEL.id, EXA.id]);
@@ -92,7 +92,7 @@ test("Store：新账号、已有账号补上、删除后恢复、关掉时移除
   s.setKV("config", JSON.stringify(old));
   const rev = s.configRev();
   const s2 = new Store(sql);
-  assert.deepEqual(s2.config().mcpServers.map((x) => x.id), ["OTHER", EXA.id, PARALLEL.id]);
+  assert.deepEqual(s2.config().mcpServers.map((x) => x.id), ["OTHER", PARALLEL.id, EXA.id]);
   assert.equal(s2.configRev(), rev + 1);
   // 再载入一次不再变化
   assert.equal(new Store(sql).configRev(), rev + 1);
@@ -162,4 +162,22 @@ test("预置搜索 MCP 只提供搜索工具；429 时提示换用另一个搜�
   await assert.rejects(r.tools[0].run!({ query: "x" }, ctx), /免费额度暂时用完.*另一个搜索工具/);
   await assert.rejects(r.tools[1].run!({ query: "x" }, ctx), /MCP HTTP 429/);
   limited = false;
+});
+
+test("云端读网页顺序，保留私有化开关和主动选择", () => {
+  const models = {baseURL:"https://tg.ardelva.ai/v1"};
+  const readers = (config: UserConfig) => config.services.filter(s => /Extract|Reader/.test(s.kind)).map(s => s.kind);
+  assert.deepEqual(readers(defaultConfig(true,models)), ["parallelExtract","jinaReader","localExtract"]);
+  assert.deepEqual(readers(defaultConfig(false,models)), ["localExtract"]);
+  assert.deepEqual(readers(defaultConfig(true,{baseURL:"https://private.example/v1"})), ["localExtract"]);
+  const db = fakeSql();
+  const old = defaultConfig(false);
+  const store = new Store(db, { defaultModels:models });
+  store.init();
+  store.setKV("config", JSON.stringify(old));
+  const c = store.config();
+  assert.deepEqual(readers(c), ["parallelExtract","jinaReader","localExtract"]);
+  c.activeServiceIDs.extract = c.services.find(s => s.kind === "localExtract")!.id;
+  store.setConfig(c);
+  assert.equal(new Store(db,{defaultModels:models}).config().activeServiceIDs.extract, c.activeServiceIDs.extract);
 });

@@ -1,0 +1,27 @@
+✔ full matrix, 50 different users per batch, one organization, inventory and warmup separate (125.210145ms)
+✔ stage preparation stops on first partial; higher tiers never provisioned (2.671196ms)
+✔ rejects inventory drift and incomplete proof of deletion/revocation per domain (1.231647ms)
+✔ does not omit partial, denied, malformed, failed, leaked, missed or over-limit replies (3.013901ms)
+✔ deadline aborts hung calls and includes synchronous queue stalls (43.235511ms)
+✔ client latency includes queueing and supersedes a fast server-reported time (166.999901ms)
+✔ fixed schedule, both write and rebuild, durable progress, short rehearsal cannot pass 24h (1006.385218ms)
+✔ aborted, failed or stalled soak never reports a complete 24h run (261.622798ms)
+✔ independent replay rejects a truncated log, omitted probe or altered percentile (10.540934ms)
+✔ delayed revocation remains mandatory after a healthy hot matrix (3.163446ms)
+✔ missing confidentiality result fails even with a correct target (2.222871ms)
+✔ aligned query timing is diagnostic only, no arbitrary metadata reaches the trace (1.615966ms)
+✔ Demo route binds revision, origin, credential, size and time before dispatch (43.015321ms)
+✔ Demo forwards only a payload, never the ticket, headers or service errors (7.048121ms)
+✔ 50 distinct requests share TLS and never index the temporary header (4.125244ms)
+✔ fallback only before provisioning, no credentials in errors and no query retries (2.349534ms)
+✔ refused preflight never changes protocols (1.05052ms)
+✔ malformed success is final and retains the HTTP status (0.662863ms)
+✔ query keeps only numeric intervals from the authenticated response (0.377034ms)
+ℹ tests 19
+ℹ suites 0
+ℹ pass 19
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1752.341245

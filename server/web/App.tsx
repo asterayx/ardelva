@@ -1,9 +1,14 @@
+import {listenForAlerts} from "./lib/planAlerts";
+import { useOriginMismatch } from "./ui/OriginNotice";
+import {toast as showPlanReminder} from "./ui/common";
+import { isAdmin } from "../src/org/model";
 import { SharedReader } from "./ui/LinkSharing";
 import { Component, Suspense, lazy, useEffect, useRef, useState, type FormEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
-import { Redirect, Route, Switch, useLocation } from "wouter";
-import { API, auth, unauthorized } from "./lib/api";
+import { Link, Redirect, Route, Switch, useLocation } from "wouter";
+import { API, APIError, auth, finishSession, unauthorized } from "./lib/api";
 import { sync } from "./lib/sync";
 import { Sidebar } from "./ui/Sidebar";
+import { LibraryDirectory, useLibraryMemberships } from "./ui/Enterprise";
 import { MobileMenu } from "./ui/MobileMenu";
 import { MobileTabs } from "./ui/MobileTabs";
 import { embedded } from "./lib/embed";
@@ -20,7 +25,7 @@ import { restorePins } from "./lib/pins";
 import { restoreSidebar, useSidebar } from "./lib/sidebar";
 import { onShellOpen } from "./lib/shell";
 import symbol from "./symbol.svg";
-import { ToastHost } from "./ui/common";
+import { ToastHost, TopBar } from "./ui/common";
 
 // 笔记页带着编辑器（CodeMirror），用到时再加载。
 // 部署后文件名会变：开着的旧页面再去加载旧文件会失败，这时自动刷新一次换成新版本（10 秒内只刷一次，免得反复刷新）。
@@ -33,13 +38,14 @@ function reloadForNewVersion(): boolean {
   return true;
 }
 window.addEventListener("vite:preloadError", (e) => { if (reloadForNewVersion()) e.preventDefault(); });
+const DemoWorkspace = lazy(()=>import("./ui/DemoWorkspace"));
 const loadNotes = () => import("./ui/Notes");
 const NotesPage = lazy(() => loadNotes().then((m) => ({ default: m.NotesPage })).catch((e) => {
   if (reloadForNewVersion()) return new Promise<never>(() => undefined); // 等刷新
   throw e;
 }));
 
-const TranslatePage = lazy(() => import("./ui/Translate").then(m => ({ default: m.TranslatePage })));
+const LegacyTranslateLink = lazy(() => import("./ui/notes/InspirationButton").then(m => ({ default: m.LegacyTranslateLink })));
 const TeamSpaces = lazy(() => import("./ui/TeamSpaces").then(m=>({default:m.TeamSpaces})));
 const TablesPage = lazy(() => import("./ui/Tables").then((m) => ({ default: m.TablesPage })));
 const TemplatesPage = lazy(() => import("./ui/KnowledgeAdmin").then((m) => ({ default: m.TemplatesPage })));
@@ -55,15 +61,63 @@ const TasksPage = lazy(() => import("./ui/Tasks").then(m => ({ default: m.TasksP
 const PlanPage = lazy(() => import("./ui/Plan").then(m => ({ default: m.PlanPage })));
 const PrintNote = lazy(() => import("./ui/PrintNote").then((m) => ({ default: m.PrintNote })));
 
-/// 按需加载的页面：加载中显示提示，加载失败显示「刷新」
-class PageBoundary extends Component<{ children: ReactNode; label: string }, { failed: boolean }> {
-  state = { failed: false };
-  static getDerivedStateFromError() { return { failed: true }; }
+/// 脚本文件没取到（刚发布了新版本、网络断了），和页面自己渲染出错是两回事，提示也不一样
+const isLoadError = (e: unknown) => /dynamically imported module|module script failed|ChunkLoadError|Unable to preload|Failed to fetch/i.test(String((e as Error)?.message ?? e));
+
+/// 页面：按需加载时显示提示；加载失败或渲染出错时只影响这一页，侧栏和其他页面照常可用。
+/// resetKey 变了（换了页面）就重新尝试
+class PageBoundary extends Component<{ children: ReactNode; label: string; resetKey?: string }, { error: unknown }> {
+  state: { error: unknown } = { error: null };
+  static getDerivedStateFromError(error: unknown) { return { error: error ?? new Error("unknown") }; }
+  componentDidCatch(error: unknown) { console.error(error); }
+  componentDidUpdate(prev: { resetKey?: string }) {
+    if (this.state.error && prev.resetKey !== this.props.resetKey) this.setState({ error: null });
+  }
   render() {
-    if (this.state.failed) {
-      return <div className="empty page-loading">{t("{page}没能载入（可能刚更新了版本或网络断了）。", { page: this.props.label })}<button className="btn sm" onClick={() => location.reload()}>{t("刷新")}</button></div>;
+    const { error } = this.state;
+    if (error) {
+      const text = String((error as Error)?.stack ?? (error as Error)?.message ?? error);
+      return (
+        <div className="empty page-loading" role="alert">
+          {isLoadError(error)
+            ? t("{page}没能载入（可能刚更新了版本或网络断了）。", { page: this.props.label })
+            : t("{page}出错了。刷新后通常能恢复；如果反复出现，请把错误信息发给我们。", { page: this.props.label })}
+          <button className="btn sm" onClick={() => location.reload()}>{t("刷新")}</button>
+          {!isLoadError(error) && <button className="btn sm ghost" onClick={() => void navigator.clipboard?.writeText(text)}>{t("复制错误信息")}</button>}
+        </div>
+      );
     }
     return <Suspense fallback={<div className="empty page-loading">{t("正在载入{page}…", { page: this.props.label })}</div>}>{this.props.children}</Suspense>;
+  }
+}
+
+/// 最外层：侧栏、菜单这些不属于任何页面的部分出错时，至少给出说明和刷新，不留一片空白
+function NotFound({ menu }: { menu: ReactNode }) {
+  return <>
+    <TopBar menu={menu} title="" />
+    <div className="welcome"><div>
+      <h2>{t("找不到这个页面")}</h2>
+      <p>{t("地址可能打错了，或者这个页面已经不在了。")}</p>
+      <Link className="btn" href="/chat">{t("回到首页")}</Link>
+    </div></div>
+  </>;
+}
+
+export class RootBoundary extends Component<{ children: ReactNode }, { error: unknown }> {
+  state: { error: unknown } = { error: null };
+  static getDerivedStateFromError(error: unknown) { return { error: error ?? new Error("unknown") }; }
+  componentDidCatch(error: unknown) { console.error(error); }
+  render() {
+    if (!this.state.error) return this.props.children;
+    return (
+      <div className="login" role="alert">
+        <div className="empty page-loading">
+          {t("{page}出错了。刷新后通常能恢复；如果反复出现，请把错误信息发给我们。", { page: "Ardelva" })}
+          <button className="btn sm" onClick={() => location.reload()}>{t("刷新")}</button>
+          <button className="btn sm ghost" onClick={() => { window.location.href = "/"; }}>{t("回到首页")}</button>
+        </div>
+      </div>
+    );
   }
 }
 
@@ -80,15 +134,21 @@ if (readingLink) {
 
 export function App() {
   const signedInUser = useRef<string | null>(null);
+  const [loginFailure, setLoginFailure] = useState<string | null>(null);
   const [state, setState] = useState<AuthState>("checking");
   const [mode, setMode] = useState<"oidc" | "token">("oidc");
 
-  function signedIn(userId: string) {
+  const [demoOrg,setDemoOrg]=useState("");
+  const [userEmail,setUserEmail]=useState<string|null>(null);
+  const [demoLogin,setDemoLogin]=useState(location.hostname==="demo.ardelva.com");
+  function signedIn(userId: string, personalStorage?:string, demo?:string, email?:string|null) {
 
     // 令牌过期后换账号登录，丢弃上一位用户的内存缓存。
     if (signedInUser.current && signedInUser.current !== userId) { location.reload(); return; }
     signedInUser.current = userId;
-    auth.signedIn(userId);
+    auth.signedIn(userId,personalStorage,!!demo);
+    setDemoOrg(demo ?? "");
+    setUserEmail(email??null);
     bindAccount(userId);
     if (readingLink) { setState("in"); return; }
     restoreSidebar();
@@ -104,18 +164,26 @@ export function App() {
 
   useEffect(() => {
     // 有 cookie 会话或旧版令牌时 /api/me 直接成功；否则看服务端支持哪种登录
-    void API.health().then((h) => setMode(h.login)).catch(() => undefined);
+    const health = API.health().then((h) => {setMode(h.login);setDemoLogin(!!h.demoSSO)}).catch(() => undefined);
+    let resetting = false;
     const reset = () => {
+      if (resetting) return;
+      resetting = true;
       sync.stop();
       setDraftAccount("");
       setState("checking");
-      location.replace("/");
+      void finishSession().finally(() => location.replace("/"));
     };
     const unwatch = auth.watch(reset);
     const resume = (e: PageTransitionEvent) => { if (e.persisted && auth.changed()) reset(); };
     window.addEventListener("pageshow", resume);
     const token = auth.token;
-    API.me().then(me => token === auth.token ? signedIn(me.userId) : reset()).catch(() => setState("out"));
+    (token ? auth.exchange(token) : API.me()).then(me => !auth.token ? signedIn(me.userId,me.personalStorage,me.demoOrg,me.email) : reset()).catch(async e => {
+      if (token && e instanceof APIError && e.status === 401 && token === auth.token) auth.clear();
+      if(location.hostname==="demo.ardelva.com")await health;
+      if (e instanceof APIError && e.status === 409) setLoginFailure(e.message);
+      setState("out");
+    });
     const off = () => {
       if (signedInUser.current) { auth.clear(); reset(); }
       else if (auth.token === token) auth.clear();
@@ -137,21 +205,33 @@ export function App() {
     const ric = (window as { requestIdleCallback?: (f: () => void, o?: { timeout: number }) => number }).requestIdleCallback;
     const t = ric ? ric(run, { timeout: 8000 }) : window.setTimeout(run, 3000);
     return () => { if (ric) (window as unknown as { cancelIdleCallback: (n: number) => void }).cancelIdleCallback(t); else clearTimeout(t); };
-  }, [state]);
+  }, [state,demoOrg]);
 
   useEffect(() => {
     if (readingLink || state !== "in") return;
     sync.start();
     return () => sync.stop();
-  }, [state]);
+  }, [state,demoOrg]);
 
   if (state === "checking") return <div className="login" />;
-  if (readingLink) return <SharedReader signedIn={state === "in"} login={<Login mode={mode} onDone={signedIn} />} />;
-  if (state === "out") return <Login mode={mode} onDone={signedIn} />;
+
+  if(state==="out"&&demoLogin&&!new URLSearchParams(location.search).has("login"))return (
+    <div className="login"><div className="login-card">
+      <img src={symbol} alt=""/><h1>Ardelva</h1>
+      <p>{t("登录后，以只读管理员身份查看演示企业的知识库、成员和运行概览。")}</p>
+      {mode==="oidc"?<button className="btn primary" onClick={()=>auth.login(location.pathname+location.search)}>{t("使用 SSO 登录")}</button>:
+        <p role="status">{t("企业登录暂未开放")}</p>}
+      <a className="btn ghost sm" href="/?login=token">{t("使用令牌登录")}</a>
+      {loginFailure&&<p role="alert">{loginFailure}</p>}
+    </div></div>
+  );
+  if (readingLink) return <SharedReader signedIn={state === "in"} login={<Login mode={mode} initialError={loginFailure} onDone={signedIn} />} />;
+  if (state === "out") return <Login mode={mode} initialError={loginFailure} onDone={signedIn} />;
   // 导出 PDF：单独的 A4 排版页（不带侧栏），见 ui/PrintNote.tsx
   const print = /^\/print\/([0-9A-Fa-f-]{36})$/.exec(location.pathname);
-  if (print) return <PageBoundary label={t("导出页")}><PrintNote id={print[1].toUpperCase()} /></PageBoundary>;
-  return <Shell onLogout={async () => {
+  if (print) return <PageBoundary label={t("导出页")}><PrintNote id={new URLSearchParams(window.location.search).has("org")?print[1]:print[1].toUpperCase()} /></PageBoundary>;
+  return <Shell demoOrg={demoOrg} userEmail={userEmail} onLogout={async () => {
+    await finishSession();
     await auth.logout();
     sync.stop();
     // 整页重新载入：清掉内存里上一个账号的对话、配置、记忆和图片缓存
@@ -159,22 +239,20 @@ export function App() {
   }} />;
 }
 
-function Login({ mode, onDone }: { mode: "oidc" | "token"; onDone: (userId: string) => void }) {
+function Login({ mode, onDone, initialError }: { initialError?: string | null; mode: "oidc" | "token"; onDone: (userId: string,personalStorage?:string,demo?:string,email?:string|null) => void }) {
   const [token, setToken] = useState("");
   const [busy, setBusy] = useState(false);
-  const [useToken, setUseToken] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [useToken, setUseToken] = useState(new URLSearchParams(location.search).get("login")==="token");
+  const [error, setError] = useState<string | null>(initialError ?? null);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     setBusy(true);
     setError(null);
     try {
-      const res = await fetch("/api/me", { headers: { authorization: "Bearer " + token.trim() }, credentials: "omit" });
-      if (!res.ok) throw new Error((await res.json().catch(() => null))?.error || String(res.status));
-      const me = await res.json();
-      auth.set(token.trim());
-      onDone(me.userId);
+      const me = await auth.exchange(token.trim());
+      setToken("");
+      onDone(me.userId,me.personalStorage,me.demoOrg,me.email);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -198,17 +276,17 @@ function Login({ mode, onDone }: { mode: "oidc" | "token"; onDone: (userId: stri
         <img src={symbol} alt="" />
         <h1>Ardelva</h1>
         {mode === "oidc" && !useToken ? <>
-          <p>{t("登录后，对话、记忆和设置会在你的所有设备间同步")}</p>
+          <p>{t("登录后，在所有设备上同步对话、记忆和设置")}</p>
           <button className="btn primary" style={{ height: 40, width: "100%" }} onClick={() => {
             if (readingLink) {
               try { sessionStorage.setItem("link.return", location.hash); } catch { /* 登录后可重新打开原链接 */ }
             }
-            auth.login(location.pathname);
+            auth.login(location.pathname + location.search);
           }}>{t("登录 / 注册")}</button>
           {error && <div role="alert" className="error-text">{error}</div>}
           <button className="btn ghost sm" style={{ marginTop: 6 }} onClick={() => setUseToken(true)}>{t("使用访问令牌")}</button>
         </> : <>
-          <p>{t("输入服务端 AUTH_TOKENS 里配置的访问令牌")}</p>
+          <p>{t("请输入你的访问令牌")}</p>
           {tokenForm}
           {error && <div role="alert" className="error-text">{error}</div>}
           {mode === "oidc" && <button className="btn ghost sm" style={{ marginTop: 6 }} onClick={() => setUseToken(false)}>{t("返回账号登录")}</button>}
@@ -218,20 +296,35 @@ function Login({ mode, onDone }: { mode: "oidc" | "token"; onDone: (userId: stri
   );
 }
 
-function Shell({ onLogout }: { onLogout: () => void | Promise<void> }) {
+function Shell({ onLogout, demoOrg, userEmail }: { onLogout: () => void | Promise<void>; demoOrg?: string; userEmail?:string|null }) {
   // 手机上的主菜单（和 iOS 一样：点左上角图标，页面整体右移露出下面的主菜单）：换页面时收起（放在 store 里，面包屑等地方也能打开它）
   const open = useSidebar((s) => s.drawer);
   const setOpen = useSidebar((s) => s.setDrawer);
   const [location] = useLocation();
+  // 浏览器标签页、历史记录里显示在哪一块（以前所有页面都叫 Ardelva，开几个标签分不清）
+  useEffect(() => {
+    const first = location.split("/")[1] ?? "";
+    const name = ({
+      notes: t("知识库"), tables: t("表格"), templates: t("模板"), skills: t("技能"), spaces: t("团队空间"),
+      plan: t("计划"), calendar: t("计划"), memory: t("记忆"), tasks: t("定时任务"), stats: t("运行统计"),
+      settings: t("设置"), members: t("成员"), usage: t("用量"), org: t("组织"), join: t("组织"),
+      c: t("助理"), chat: t("助理"), chats: t("全部对话"), "": t("助理"),
+    } as Record<string, string>)[first];
+    document.title = name ? `${name} · Ardelva` : "Ardelva";
+  }, [location]);
   const tree = useSidebar((s) => s.tree);
   useEffect(() => { setOpen(false); useSidebar.getState().setTree(false); }, [location, setOpen]);
-  useEffect(() => watchRuns(), []);
+  useEffect(()=>listenForAlerts(showPlanReminder),[demoOrg]);
+  useEffect(() => { return watchRuns(); }, [demoOrg]);
   // App 壳：点系统通知打开对应页面
   const [, navigate] = useLocation();
   useEffect(() => onShellOpen((path) => navigate(path)), [navigate]);
   // 界面语言属于账号：别的设备改了（或这台浏览器第一次登录）时跟上
   const configVersion = useStore((s) => s.configVersion);
-  useEffect(() => { API.config().then((r) => adoptLanguage(r.config.settings.language)).catch(() => undefined); }, [configVersion]);
+  useEffect(() => { API.config().then((r) => adoptLanguage(r.config.settings.language)).catch(() => undefined); }, [configVersion, demoOrg]);
+  const mine = useLibraryMemberships(configVersion);
+  const first = mine?.single && mine.orgs[0];
+  const adminOrg = first && isAdmin(first.role) ? first.id : undefined;
   const menu = (
     <button className="icon-btn mobile-only menu-btn" onClick={() => setOpen(true)} aria-label={t("主菜单")}><img src={symbol} alt="" /></button>
   );
@@ -255,44 +348,68 @@ function Shell({ onLogout }: { onLogout: () => void | Promise<void> }) {
     if (!s.moved || e.clientX - s.x < -width / 4) setOpen(false);
   };
 
+
   // 从 App 打开的设置：只有那一节
-  if (embedded() && location === "/settings") return <main className="main embed"><PageBoundary label={t("设置")}><EmbeddedSettings /></PageBoundary><RunNotices /></main>;
+  if (embedded() && location === "/settings") return <main className="main embed"><PageBoundary label={t("设置")} resetKey={location}><EmbeddedSettings /></PageBoundary><RunNotices /></main>;
 
   return (
+    <LibraryDirectory mine={mine}>
     <div className={`shell ${open ? "menu-open" : ""} ${drag ? "dragging" : ""}`} style={drag ? { ["--menu-drag" as string]: `${drag}px` } : undefined}>
       {/* 桌面：左侧栏；手机：只在看知识库文件树时从左边滑出 */}
-      <Sidebar open={tree} />
+      <Sidebar open={tree} demoReader={!!demoOrg} userEmail={userEmail} />
       {tree && <div className="scrim mobile-only" onClick={() => useSidebar.getState().setTree(false)} />}
       <MobileMenu open={open} />
       <main className="main">
+        <ConnectionNotice />
         {open && <div className="page-scrim mobile-only" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={() => { start.current = null; setDrag(0); }}
           role="button" aria-label={t("关闭主菜单")} />}
         <Switch>
-          <Route path="/notes/:id?">{(p) => <PageBoundary label={t("知识库")}><NotesPage id={p.id?.toUpperCase()} menu={menu} /></PageBoundary>}</Route>
-          <Route path="/spaces"><PageBoundary label={t("团队空间")}><TeamSpaces menu={menu}/></PageBoundary></Route>
-          <Route path="/tables/:id?">{(p) => <PageBoundary label={t("表格")}><TablesPage id={p.id} menu={menu} /></PageBoundary>}</Route>
-          <Route path="/templates"><PageBoundary label={t("模板")}><TemplatesPage menu={menu} /></PageBoundary></Route>
-          <Route path="/skills"><PageBoundary label={t("技能")}><SkillsPage menu={menu} /></PageBoundary></Route>
-          <Route path="/chats"><ConversationsPage mode="list" menu={menu} /></Route>
-          <Route path="/chat"><ConversationsPage mode="new" menu={menu} /></Route>
-          <Route path="/translate"><PageBoundary label={t("翻译")}><TranslatePage menu={menu} /></PageBoundary></Route>
-          <Route path="/memory"><PageBoundary label={t("记忆")}><MemoryPage menu={menu} /></PageBoundary></Route>
-          <Route path="/plan"><PageBoundary label={t("计划")}><PlanPage view="today" menu={menu} /></PageBoundary></Route>
-          <Route path="/plan/calendar"><PageBoundary label={t("计划")}><PlanPage view="calendar" menu={menu} /></PageBoundary></Route>
-          <Route path="/plan/todo"><PageBoundary label={t("计划")}><PlanPage view="todo" menu={menu} /></PageBoundary></Route>
+          {demoOrg && <Route path="/members"><DemoWorkspace org={demoOrg} menu={menu}/></Route>}
+          {demoOrg && <Route path="/usage"><DemoWorkspace org={demoOrg} menu={menu}/></Route>}
+          <Route path="/notes/:id?">{(p) => <PageBoundary label={t("知识库")} resetKey={location}><NotesPage id={p.id?.toUpperCase()} menu={menu} /></PageBoundary>}</Route>
+          <Route path="/spaces"><PageBoundary label={t("团队空间")} resetKey={location}><TeamSpaces menu={menu} demoReader={!!demoOrg}/></PageBoundary></Route>
+          <Route path="/tables/:id?">{(p) => <PageBoundary label={t("表格")} resetKey={location}><TablesPage id={p.id} menu={menu} /></PageBoundary>}</Route>
+          <Route path="/templates"><PageBoundary label={t("模板")} resetKey={location}><TemplatesPage menu={menu} /></PageBoundary></Route>
+          <Route path="/skills"><PageBoundary label={t("技能")} resetKey={location}><SkillsPage menu={menu} /></PageBoundary></Route>
+          <Route path="/chats"><PageBoundary label={t("助理")} resetKey={location}><ConversationsPage mode="list" menu={menu} /></PageBoundary></Route>
+          <Route path="/chat"><PageBoundary label={t("助理")} resetKey={location}><ConversationsPage mode="new" menu={menu} /></PageBoundary></Route>
+          <Route path="/translate"><LegacyTranslateLink /></Route>
+          <Route path="/memory"><PageBoundary label={t("记忆")} resetKey={location}><MemoryPage menu={menu} /></PageBoundary></Route>
+          <Route path="/plan"><PageBoundary label={t("计划")} resetKey={location}><PlanPage view="today" menu={menu} /></PageBoundary></Route>
+          <Route path="/plan/calendar"><PageBoundary label={t("计划")} resetKey={location}><PlanPage view="calendar" menu={menu} /></PageBoundary></Route>
+          <Route path="/plan/todo"><PageBoundary label={t("计划")} resetKey={location}><PlanPage view="todo" menu={menu} /></PageBoundary></Route>
+          <Route path="/plan/mail"><PageBoundary label={t("计划")} resetKey={location}><PlanPage view="mail" menu={menu} /></PageBoundary></Route>
           <Route path="/calendar"><Redirect to={`/plan/calendar${window.location.search}`} replace /></Route>
-          <Route path="/tasks"><PageBoundary label={t("定时任务")}><TasksPage menu={menu} /></PageBoundary></Route>
-          <Route path="/stats"><PageBoundary label={t("运行统计")}><StatsPage menu={menu} /></PageBoundary></Route>
-          <Route path="/settings"><PageBoundary label={t("设置")}><SettingsPage menu={menu} onLogout={onLogout} /></PageBoundary></Route>
-          <Route path="/org/:id">{(p) => <PageBoundary label={t("组织")}><OrgPage key={p.id} id={p.id} menu={menu} /></PageBoundary>}</Route>
-          <Route path="/join/:code">{(p) => <PageBoundary label={t("组织")}><JoinPage key={p.code} code={p.code} menu={menu} /></PageBoundary>}</Route>
-          <Route path="/c/:id">{(p) => <ConversationsPage mode="open" id={p.id.toUpperCase()} menu={menu} />}</Route>
-          <Route><ConversationsPage mode="home" menu={menu} /></Route>
+          <Route path="/tasks"><PageBoundary label={t("定时任务")} resetKey={location}><TasksPage menu={menu} /></PageBoundary></Route>
+          <Route path="/stats"><PageBoundary label={t("运行统计")} resetKey={location}><StatsPage menu={menu} /></PageBoundary></Route>
+          <Route path="/settings"><PageBoundary label={t("设置")} resetKey={location}><SettingsPage adminOrg={adminOrg} menu={menu} onLogout={onLogout} /></PageBoundary></Route>
+          <Route path="/org/:id">{(p) => <PageBoundary label={t("组织")} resetKey={location}>{demoOrg ? <DemoWorkspace org={demoOrg} menu={menu}/> : <OrgPage key={p.id} id={p.id} menu={menu} />}</PageBoundary>}</Route>
+          <Route path="/join/:code">{(p) => <PageBoundary label={t("组织")} resetKey={location}><JoinPage key={p.code} code={p.code} menu={menu} /></PageBoundary>}</Route>
+          <Route path="/c/:id">{(p) => <PageBoundary label={t("助理")} resetKey={location}><ConversationsPage mode="open" id={p.id.toUpperCase()} menu={menu} /></PageBoundary>}</Route>
+          <Route path="/"><PageBoundary label={t("助理")} resetKey={location}><ConversationsPage mode="home" menu={menu} /></PageBoundary></Route>
+          {/* 打错或过期的地址：说清楚，不悄悄显示成首页 */}
+          <Route><NotFound menu={menu} /></Route>
         </Switch>
         <MobileTabs />
       </main>
       <RunNotices />
       <ToastHost />
     </div>
+    </LibraryDirectory>
   );
+}
+
+/// 手机上侧栏收起，看不到底部的连接状态。连不上超过 5 秒就在页面上提示（桌面侧栏里本来就有），
+/// 切到后台再回来时短暂的重连不提示。
+function ConnectionNotice() {
+  const online = useStore((s) => s.connection === "online");
+  // 地址不一致时永远连不上，顶部已经说明了原因，这里不再重复「正在重试」
+  const mismatch = useOriginMismatch();
+  const [shown, setShown] = useState(false);
+  useEffect(() => {
+    if (online) { setShown(false); return; }
+    const timer = window.setTimeout(() => setShown(true), 5000);
+    return () => window.clearTimeout(timer);
+  }, [online]);
+  return shown && !mismatch ? <div className="conn-notice mobile-only" role="status"><i />{t("连接已断开，正在重试")}</div> : null;
 }

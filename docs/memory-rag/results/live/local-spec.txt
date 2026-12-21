@@ -1,0 +1,32 @@
+✔ live replay separates five tier budgets from functional and full capacity evidence (12.999911ms)
+✔ nearest-rank equality is valid, one slow recovery can still miss the deadline (20.600879ms)
+✔ wrong model or fixture, skipped tiers, failed queries and incomplete cleanup fail closed (39.880777ms)
+✔ invalid or inconsistent timing samples cannot be dropped from percentiles (20.708968ms)
+✔ CLI returns success for a complete functional trace but exposes its P95 failure (198.169685ms)
+✔ CLI rejects malformed input without echoing its contents (90.813545ms)
+✔ all five stages cover every slot, two facts and the full response (317.361925ms)
+✔ fail closed and account for attempted writes: org (1.915341ms)
+✔ fail closed and account for attempted writes: lost (4.559082ms)
+✔ fail closed and account for attempted writes: foreign (79.662319ms)
+✔ fail closed and account for attempted writes: missing (37.071377ms)
+✔ fail closed and account for attempted writes: spans (49.319747ms)
+✔ fail closed and account for attempted writes: degraded (40.314805ms)
+✔ fail closed and account for attempted writes: answer (38.185429ms)
+✔ fail closed and account for attempted writes: cleanup (108.190206ms)
+✔ times the first visible delta and waits for EOF, across fragmented UTF-8 and grouped frames (104.834656ms)
+✔ coalesced delivery of all frames is allowed, but only for streamed NDJSON (13.691664ms)
+✔ no inferred first token, missing termination, late frames or partial lines (12.549162ms)
+✔ wrong visible or final answer, duplicate keys and mixed events never pass (5.27215ms)
+✔ invalid encoding, excessive size and errors after done fail without exposing input (6.565611ms)
+✔ Demo smoke credentials expire, cannot select a member or open a session (91.064724ms)
+✔ 50 temporary Demo identities have separate user objects and one absolute expiry (131.612111ms)
+✔ Demo search timing requires a verified user both before and after the search (33.693253ms)
+✔ concurrent Demo timings require successful query embedding and reranking under their own spans (5.932755ms)
+ℹ tests 24
+ℹ suites 0
+ℹ pass 24
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1173.724551

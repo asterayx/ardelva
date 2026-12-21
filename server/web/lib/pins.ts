@@ -3,7 +3,7 @@ import { accountKey } from "./account";
 // 本机 localStorage 存一份缓存：启动时先显示；点置顶时先改本机，服务器返回后以它为准。
 import { create } from "zustand";
 import { Pin, PinOff } from "lucide-react";
-import { api } from "./api";
+import { auth, api } from "./api";
 import { t } from "./i18n";
 import { floatTip } from "./pdfExports";
 import { errorText } from "../ui/common";
@@ -32,18 +32,31 @@ export const usePins = create<PinsState>((set, get) => {
     items: [],
     isPinned: (item) => get().items.some((x) => same(x, item)),
     async set(item, pinned) {
+      const user = auth.userId;
       const before = get().items;
       setItems(pinned ? (before.some((x) => same(x, item)) ? before : [...before, item]) : before.filter((x) => !same(x, item)));
+      if(auth.localLibrary)return;
       try {
+        if (auth.syncedLibrary && item.kind==="note") {
+          const {synchronize,useReplica}=await import("./personalSync");
+          await synchronize();
+          if (useReplica.getState().phase==="migration") throw Error("请先确认个人库同步");
+        }
+        if (user!==auth.userId || auth.changed()) throw Error(t("登录身份已更新"));
         const r = await api<{ items: ServerItem[] }>("POST", "/pins", { kind: item.kind, id: item.id, pinned });
-        get().apply(r.items);
+        if (user===auth.userId && !auth.changed()) get().apply(r.items);
       } catch (e) {
-        setItems(before);
+        if (user===auth.userId && !auth.changed()) setItems(before);
         throw e;
       }
     },
     async refresh() {
-      try { get().apply((await api<{ items: ServerItem[] }>("GET", "/pins")).items); } catch { /* 离线：先用缓存 */ }
+      if(auth.localLibrary)return;
+      const user=auth.userId;
+      try {
+        const r=await api<{ items: ServerItem[] }>("GET", "/pins");
+        if (user===auth.userId && !auth.changed()) get().apply(r.items);
+      } catch { /* 离线：先用缓存 */ }
     },
     apply(items) {
       if (!Array.isArray(items)) return;

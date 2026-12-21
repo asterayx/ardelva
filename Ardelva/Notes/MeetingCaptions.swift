@@ -1,125 +1,90 @@
 import Foundation
 
-/// 会议的实时字幕（iPhone / iPad 自己录音时；设置里打开才有，默认关）：录音的同时把说话的部分送给实时识别
-/// （WebSocket /api/speech/stream，和听写同一个接口，见 server/PROTOCOL.md），显示最近说的一两句。
-/// 只是给人看的：转写稿照旧以逐段识别为准。规则和网页一样（server/web/lib/meetingCaptions.ts）：
-/// 只送说话的部分（开始说话时补上前面 0.3 秒），一句说完发 commit，识别服务按句覆盖（partial）；
-/// 断了隔 3 秒重连，连续失败 5 次不再试；识别服务没有实时接口时安静地关掉。
-/// 说话检测用录音切段的 SpeechCutter（TrackWriter 每 20 ms 一帧交过来，在写入队列上调用 push）。
-final class MeetingCaptions: @unchecked Sendable {
-    private let onText: @MainActor (String) -> Void
-    private let lock = NSLock()
-    // 以下在 lock 里访问
-    private var task: URLSessionWebSocketTask?
-    private var stopped = false
-    private var commits = 0
-    private var preRoll: [Data] = []
+/// 字幕只旁听 TrackWriter 的 16 kHz 音频。录音落盘、上传和正式转写不等待网页或网络。
+/// 识别和灵感听写是同一份网页代码（web/lib/meetingCaptions.ts → dictationSession.ts）：有实时识别用它，没有就整段识别出灰字。
+@MainActor
+final class MeetingCaptions {
+    private var page: SpeechPage?
+    /// 定稿的黑字、还在说的灰字
+    private let onText: @MainActor (_ text: String, _ live: String) -> Void
+    private let onError: @MainActor (String) -> Void
+    private var text = ""
+    private var live = ""
+    private nonisolated let buffer = CaptionBuffer()
 
-    // 以下只在主线程访问
-    private var sentences: [Int: String] = [:]
-    private var base = 0
-    private var retries = 0
-
-    private static let preRollFrames = 15
-    private static let show = 2
-    private static let maxRetries = 5
-
-    init(onText: @escaping @MainActor (String) -> Void) {
+    init(onText: @escaping @MainActor (_ text: String, _ live: String) -> Void, onError: @escaping @MainActor (String) -> Void = { _ in }) {
         self.onText = onText
+        self.onError = onError
     }
 
-    @MainActor func start() { connect() }
+    func start() {
+        let page = SpeechPage(.captions)
+        self.page = page
+        page.onEvent = { [weak self] type, text in
+            if type == "ready" { self?.drain() }
+            guard let self else { return }
+            switch type {
+            case "caption": self.text = text; self.onText(self.text, self.live)
+            case "captionLive": self.live = text; self.onText(self.text, self.live)
+            // 识别出错（同一个错一次只报一次），字幕接着试
+            case "captionError": self.onError(text)
+            case "error": self.stop(); self.onText("", ""); self.onError(text)
+            default: break
+            }
+        }
+    }
 
     func stop() {
-        let t: URLSessionWebSocketTask? = lock.withLock {
+        buffer.stop()
+        page?.cancel()
+        page = nil
+    }
+
+    nonisolated func push(_ frame: [Float]) {
+        if buffer.append(frame) {
+            DispatchQueue.main.async { [weak self] in self?.drain() }
+        }
+    }
+
+    private func drain() {
+        guard let page, let data = buffer.next() else { return }
+        page.feed(data) { [weak self] in self?.drain() }
+    }
+}
+
+/// 每 100 ms 合并一次。锁屏或 WebKit 挂起时最多缓存两秒字幕音频，只允许一次在途调用。
+private final class CaptionBuffer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var pending = Data()
+    // 内置页面启动期间也积攒开头的声音，由 ready 触发第一次发送。
+    private var busy = true
+    private var stopped = false
+    private let batchBytes = 3200
+
+    func append(_ frame: [Float]) -> Bool {
+        let pcm = frame.map { Int16(max(-1, min(1, $0)) * 32767).littleEndian }
+        return lock.withLock {
+            guard !stopped else { return false }
+            pcm.withUnsafeBytes { pending.append(contentsOf: $0) }
+            if pending.count > batchBytes * 20 { pending.removeFirst(pending.count - batchBytes * 20) }
+            guard !busy, pending.count >= batchBytes else { return false }
+            busy = true
+            return true
+        }
+    }
+
+    func next() -> Data? {
+        lock.withLock {
+            guard !stopped, pending.count >= batchBytes else { busy = false; return nil }
+            defer { pending = Data() }
+            return pending
+        }
+    }
+
+    func stop() {
+        lock.withLock {
             stopped = true
-            defer { task = nil }
-            return task
+            pending = Data()
         }
-        t?.send(.string(#"{"type":"end"}"#)) { _ in }
-        t?.cancel(with: .normalClosure, reason: nil)
-    }
-
-    /// 一帧声音（16 kHz 单声道，-1…1）和说话检测的结果（写入队列上调用）
-    func push(_ frame: [Float], _ step: SpeechCutter.Step) {
-        var pcm = Data(count: frame.count * 2)
-        pcm.withUnsafeMutableBytes { raw in
-            let p = raw.bindMemory(to: Int16.self)
-            for (i, v) in frame.enumerated() { p[i] = Int16(max(-1, min(1, v)) * 32767).littleEndian }
-        }
-        var send: [URLSessionWebSocketTask.Message] = []
-        let t: URLSessionWebSocketTask? = lock.withLock {
-            if step.started {
-                send = preRoll.map { .data($0) }
-                preRoll = []
-            }
-            if step.speaking || step.ended {
-                send.append(.data(pcm))
-                if step.ended { send.append(.string(#"{"type":"commit"}"#)); commits += 1 }
-            } else {
-                preRoll.append(pcm)
-                if preRoll.count > Self.preRollFrames { preRoll.removeFirst() }
-            }
-            return task
-        }
-        guard let t else { return }
-        for m in send { t.send(m) { _ in } }
-    }
-
-    @MainActor private func connect() {
-        guard lock.withLock({ !stopped }), let api = CloudBridge.api, let req = try? api.webSocketRequest("/speech/stream") else { return }
-        base = (sentences.keys.max() ?? -1) + 1
-        let t = URLSession.shared.webSocketTask(with: req)
-        lock.withLock { task = t; commits = 0 }
-        t.resume()
-        t.send(.string(#"{"type":"hello","partial":true}"#)) { _ in }
-        receive(t)
-    }
-
-    private func receive(_ t: URLSessionWebSocketTask) {
-        t.receive { [weak self] result in
-            Task { @MainActor in
-                guard let self, self.lock.withLock({ self.task === t }) else { return }
-                switch result {
-                case .success(.string(let text)):
-                    self.handle(text)
-                    self.receive(t)
-                case .success:
-                    self.receive(t)
-                case .failure:
-                    self.lock.withLock { self.task = nil }
-                    self.retries += 1
-                    guard self.retries <= Self.maxRetries else { return }
-                    try? await Task.sleep(for: .seconds(3))
-                    self.connect()
-                }
-            }
-        }
-    }
-
-    @MainActor private func handle(_ text: String) {
-        guard let d = text.data(using: .utf8), let m = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return }
-        switch m["type"] as? String {
-        case "ready":
-            retries = 0
-        case "partial":
-            set(base + ((m["sentence"] as? NSNumber)?.intValue ?? 0), m["text"] as? String ?? "")
-        case "delta":
-            // 旧服务器只发追加的文字：接在当前这句后面
-            let i = base + lock.withLock { commits }
-            set(i, (sentences[i] ?? "") + (m["text"] as? String ?? ""))
-        case "unavailable":
-            stop()
-            onText("")
-        default:
-            break
-        }
-    }
-
-    @MainActor private func set(_ i: Int, _ text: String) {
-        sentences[i] = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let keys = sentences.keys.sorted()
-        for k in keys.dropLast(8) { sentences[k] = nil }
-        onText(keys.suffix(Self.show).compactMap { sentences[$0] }.filter { !$0.isEmpty }.joined(separator: " "))
     }
 }

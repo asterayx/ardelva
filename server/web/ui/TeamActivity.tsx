@@ -1,14 +1,18 @@
+import { formatNumber } from "../../src/tables/engine";
 import { TeamAssistant } from "./TeamAssistant";
 import { useState, useEffect } from "react";
 import { History, X } from "lucide-react";
 import { api } from "../lib/api";
-import { Modal, formatTime, errorText } from "./common";
+import { Modal, formatTime, errorText, askConfirm } from "./common";
 import { t } from "../lib/i18n";
 import { diffLines } from "../../src/notes/merge";
 import type { Activity, Entry, SpaceData, Field, RecordData } from "../../src/org/spaceTypes";
-type Props = { s: SpaceData; item: Entry; base: string; row?: RecordData; fields?: Field[] };
+type Props = { visible?:boolean; onClose?:()=>void; compact?:boolean; beforeOpen?:()=>Promise<boolean>; s: SpaceData; item: Entry; base: string; row?: RecordData; fields?: Field[] };
 export function TeamActivity(props: Props) {
   const [open, set] = useState(false);
+  useEffect(()=>{if(props.visible)set(true)},[props.visible]);
+  const close=()=>{set(false);props.onClose?.()};
+  const launch=async()=>{if(!props.beforeOpen||await props.beforeOpen())set(true)};
   useEffect(() => {
     if (props.row) return;
     const key = (e: KeyboardEvent) => {
@@ -19,32 +23,33 @@ export function TeamActivity(props: Props) {
         !document.querySelector("[role=dialog]")
       ) {
         e.preventDefault();
-        set(true);
+        void launch();
       }
     };
     document.addEventListener("keydown", key);
     return () => document.removeEventListener("keydown", key);
-  }, [props.row]);
+  }, [props.row,props.beforeOpen]);
   return (
     <>
       <button
-        className="btn sm"
+        className={props.compact?"icon-btn":"btn sm"}
         title={t("协作记录")}
         aria-label={props.row ? t("行记录") : t("协作记录")}
-        onClick={() => set(true)}
+        onClick={launch}
       >
         <History size={15} />
-        {!props.row && t("协作记录")}
+        {!props.row && !props.compact && t("协作记录")}
       </button>
       {open && (
-        <Modal title={props.row ? t("行记录") : t("协作记录")} onClose={() => set(false)}>
-          <Timeline {...props} close={() => set(false)} />
+        <Modal protect title={props.row ? t("行记录") : t("协作记录")} onClose={close}>
+          <Timeline {...props} close={close} />
         </Modal>
       )}
     </>
   );
 }
 function Timeline({ s, item, base, row, fields, close }: Props & { close: () => void }) {
+  const canReview = s.role !== "reader" && item.documentRole !== "commenter";
   const [pinned, pin] = useState({ rev: item.rev, tableVersion: item.tableVersion, versions: row?.versions });
   const [query, filter] = useState({ field: "", author: "", action: "", open: false, since: 0, offset: 0 });
   const [data, set] = useState<{ events: Activity[]; more: boolean }>();
@@ -154,13 +159,16 @@ function Timeline({ s, item, base, row, fields, close }: Props & { close: () => 
       });
     });
   const body = (e: Activity) => {
+    const field = fields?.find(f => f.id === e.field);
+    const display = (v: string) => !v ? "—" : field?.type === "number" && Number.isFinite(Number(v))
+      ? formatNumber(Number(v), field.format) : v;
     if (["cell", "rename"].includes(e.action))
       return JSON.parse(e.body)
-        .map((v: string) => v || "—")
+        .map(display)
         .join(" → ");
     if (["acceptCell", "rejectCell", "propose"].includes(e.action)) {
       const [author, value, reason] = JSON.parse(e.body);
-      return [who(author), value, reason].filter(Boolean).join(" · ");
+      return [who(author), display(value), reason].filter(Boolean).join(" · ");
     }
     if (e.action === "handover") {
       const [from, to, n] = JSON.parse(e.body);
@@ -179,12 +187,13 @@ function Timeline({ s, item, base, row, fields, close }: Props & { close: () => 
   ));
   return (
     <section className="team-card team-log">
-      <button className="btn ghost log-close" aria-label={t("关闭")} onClick={close}>
+      <button className="btn ghost log-close" aria-label={t("关闭")} onClick={async () => { if (!text || await askConfirm(t("放弃未保存的修改？"), { confirm: t("放弃"), danger: true })) close(); }}>
         <X size={17} />
       </button>
       <strong>
         {item.title} {row && " · " + (row.cells[fields?.[0]?.id ?? ""] || row.id.slice(0, 8))}
       </strong>
+      {row&&<small>{t("行归属")} · {who(row.owner)}</small>}
       {row && (
         <select
           className="select"
@@ -202,7 +211,7 @@ function Timeline({ s, item, base, row, fields, close }: Props & { close: () => 
             ))}
         </select>
       )}
-      {s.role !== "reader" && (
+      {canReview && (
         <div className="team-compose">
           {(pinned.rev !== item.rev ||
             (!row && pinned.tableVersion !== item.tableVersion) ||
@@ -334,7 +343,7 @@ function Timeline({ s, item, base, row, fields, close }: Props & { close: () => 
               </button>
             )}
             {diff?.id === e.id && <pre>{diff.lines}</pre>}
-            {(!e.target || row) && ["review", "agree", "change"].includes(e.action) && s.role !== "reader" && (
+            {(!e.target || row) && ["review", "agree", "change"].includes(e.action) && canReview && (
               <div className="team-line">
                 <button
                   className="btn sm"

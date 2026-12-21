@@ -42,9 +42,57 @@ try {
     const browser = await engines[engine].launch(engine === "chromium" ? { executablePath: process.env.CHROMIUM_PATH } : {});
     try {
       const page = await browser.newPage({ locale: "zh-CN", reducedMotion: "reduce", hasTouch: true });
+      // Forced full-page navigation can cancel WebKit requests before
+      // pagehide. Require a completed replica pass and a quiet interval
+      // longer than the personal sync debounce before replacing a page.
+      const synced=async()=>page.evaluate(async()=>{
+        const {useReplica}=await import("/web/lib/personalSync.ts");
+        await new Promise((resolve,reject)=>{
+          let quiet;
+          const end=err=>{
+            clearTimeout(quiet);
+            clearTimeout(limit);
+            unsubscribe();
+            if(err)reject(err);else resolve();
+          };
+          const check=({phase,last,pendingItems})=>{
+            clearTimeout(quiet);
+            if(phase==="failed")end(new Error("replica sync failed"));
+            if(phase==="synced" && last>0 && pendingItems===0)quiet=setTimeout(()=>end(),600);
+          };
+          const limit=setTimeout(()=>end(new Error("replica still busy")),15000);
+          const unsubscribe=useReplica.subscribe(check);
+          check(useReplica.getState());
+        });
+      });
       const errors = [];
+      if (process.env.WEB_SYNC_TRACE==="1") {
+        const log=(event,...values)=>console.log("SYNC",Date.now(),event,...values);
+        const replica=r=>new URL(r.url()).searchParams.get("replica")==="1";
+        page.on("request",r=>{if(replica(r))log("start");else if(r.isNavigationRequest())log("navigate",new URL(r.url()).pathname.split("/")[1]);});
+        page.on("requestfailed",r=>{if(replica(r))log("failure",r.failure()?.errorText);});
+        page.on("requestfinished",r=>{if(replica(r))log("finished");});
+        page.on("response",r=>{if(replica(r.request()))log("response",r.status());});
+        page.on("pageerror",e=>log("pageerror",e.name,e.message.slice(-48)));
+      }
       page.on("pageerror", e => errors.push(e.message));
+      // 先走与云端相同的账号登录卡片，再切回本地测试令牌。
+      await page.route("**/api/health", route => route.fulfill({ json: { ok: true, login: "oidc" } }), { times: 1 });
       await page.goto(dev.base + "/chat");
+      const intro = page.locator(".login-card p");
+      await intro.waitFor();
+      await page.evaluate(() => document.fonts.ready);
+      for (const width of [1366, 320]) {
+        await page.setViewportSize({ width, height: 768 });
+        const lines = await intro.evaluate(el => {
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          return Array.from(range.getClientRects(), rect => rect.width);
+        });
+        assert.equal(lines.length, width === 1366 ? 1 : 2, engine + " 登录提示行数 " + width);
+        assert.ok(Math.min(...lines) >= Math.max(...lines) * 0.7, engine + " 登录提示末行过短");
+      }
+      await page.getByRole("button", { name: "使用访问令牌" }).click();
       await page.getByPlaceholder("访问令牌").fill(dev.token);
       await page.getByRole("button", { name: "进入" }).click();
       const input = page.locator(".composer textarea");
@@ -96,13 +144,60 @@ try {
           console.log("✓", label);
         }
       }
+      console.log("→", engine, "compact and expanded composer");
+      const composer = page.locator(".convs-main .composer");
+      const height = () => composer.evaluate(el => el.offsetHeight);
+      for (const width of [320, 390, 1366]) {
+        await page.setViewportSize({ width, height: 844 });
+        await input.blur();
+        await composer.locator(".composer-entry.compact").waitFor();
+        // 跨越移动端断点后，等浏览器应用新的按钮尺寸再量高度。
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        const compact = await height();
+        assert.ok(compact <= 64, `${width}px 窗口下输入框和按钮应在同一行，实际高度 ${compact}px`);
+        await input.tap();
+        const focused = await height();
+        assert.ok(focused > compact);
+        await input.fill("首行");
+        await input.press("Shift+Enter");
+        await page.keyboard.insertText("第二行");
+        const multiline = await height();
+        assert.ok(multiline > focused);
+        await input.blur();
+        assert.equal(await height(), compact);
+        assert.equal(await input.inputValue(), "首行\n第二行");
+        await input.tap();
+        assert.equal(await height(), multiline);
+        assert.equal(await input.inputValue(), "首行\n第二行");
+        await input.fill("");
+      }
+      // 只改变宽度，不再键入，输入框也要按新的折行数增高再缩小。
+      await input.fill("这是一段会自动换行的文字。".repeat(3));
+      const wide = await height();
+      await page.setViewportSize({ width: 320, height: 844 });
+      await page.waitForFunction(h => document.querySelector(".convs-main .composer").offsetHeight > h, wide);
+      await page.setViewportSize({ width: 1366, height: 844 });
+      await page.waitForFunction(h => document.querySelector(".convs-main .composer").offsetHeight === h, wide);
+      await input.fill("");
+      console.log("→", engine, "touch and draft persistence");
       await page.setViewportSize({ width: 390, height: 844 });
       await page.getByRole("button", { name: "提炼要点", exact: true }).tap();
       assert.match(await input.inputValue(), /总结/);
+      // 再点别的快捷提示：换掉上一条，不叠在一起；自己打的字留着（#121）
+      await page.getByRole("button", { name: "润色文字", exact: true }).tap();
+      assert.equal(await input.inputValue(), "请保留原意，把下面这段话改得更简洁自然。\n");
+      await input.pressSequentially("我的原文");
+      await page.getByRole("button", { name: "安排今天", exact: true }).tap();
+      assert.equal(await input.inputValue(), "帮我整理今天的任务，按优先级列出时间安排。\n我的原文");
       await input.fill("未发送草稿");
+      await synced();
       await page.reload();
       await input.waitFor();
       assert.equal(await input.inputValue(), "未发送草稿");
+      // Wait for the reloaded page's sync module and first replica pass before
+      // installing a one-shot network route during attachment uploads.
+      await synced();
+      console.log("→", engine, "upload failure and retry");
       await page.route("**/api/attachments?*", r => r.fulfill({ status: 503, json: { error: "上传中断" } }), { times: 1 });
       await page.locator('.composer input[type=file]').setInputFiles(["a","b"].map(name => ({
         name: name + ".txt", mimeType: "text/plain", buffer: Buffer.from("test " + name),
@@ -117,13 +212,16 @@ try {
       await page.locator(".draft .icon-btn").first().click();
       await page.setViewportSize({ width: 844, height: 390 });
       assert.equal(await input.inputValue(), "未发送草稿");
+      console.log("→", engine, "sync and settings navigation");
+      await synced();
       await page.goto(dev.base + "/settings");
       await page.setViewportSize({ width: 320, height: 568 });
-      await page.locator(".settings-jump").getByText("模型服务商").click();
+      await page.getByRole("tab",{name:"模型服务商"}).click();
       await page.locator("#settings-providers h2").first().waitFor();
-      assert.equal(await page.evaluate(() => document.activeElement.id), "settings-providers");
+      assert.equal(await page.getByRole("tab",{selected:true}).innerText(), "模型服务商");
       assert.equal(await page.evaluate(() => document.querySelector(".page").scrollWidth <= innerWidth + 1), true);
       console.log("✓", engine, "touch, draft, multiple attachments, retry, landscape, settings");
+      await synced();
       if (engine === "chromium") {
         const { note } = await dev.api("PUT", "/notes/file", { path: "Web打印.md", baseRev: 0, content: "# Web PDF\n\n纯网页打印验证" });
         await page.setViewportSize({ width: 1366, height: 768 });
@@ -173,16 +271,36 @@ try {
       }));
       messages.at(-1).text = "## 结果\n\n| 名称 | 数据 |\n|---|---|\n| A | 42 |\n\n~~~txt\n" + "Wide ".repeat(100) + "\n~~~";
       messages.at(-1).files = [{ id: "test", filename: "report.txt", remoteKey: key, size: content.length }];
-      await page.route("**/api/conversations/" + id, route => route.fulfill({ json: {
-        conversation: { id, title: "历史对话", createdAt: Date.now(), updatedAt: Date.now() }, messages, run: null,
-      } }));
+      const asked = [];
+      await page.route(url => url.pathname === "/api/conversations/" + id, route => {
+        asked.push(new URL(route.request().url()).searchParams);
+        return route.fulfill({ json: {
+          conversation: { id, title: "历史对话", createdAt: Date.now(), updatedAt: Date.now() }, messages, run: null,
+        } });
+      });
+      await synced();
       await page.goto(dev.base + "/c/" + id);
       await page.locator(".md-table").waitFor();
-      assert.equal(await page.locator(".bubble").count(), 80);
+      // 详情按页取：第一页只带条数，不带往前翻的位置
+      assert.ok(asked.length > 0 && asked.every(q => q.get("limit") === "200" && !q.has("before")), asked.join(" "));
+      // The initial 64 messages alternate between user and assistant.
+      // Only user messages have a .bubble. Verify both ends of the page.
+      const bubbles = page.locator(".convs-main .chat .bubble");
+      assert.equal(await bubbles.count(), 32);
+      assert.equal(await page.locator(".convs-main .chat .msg-assistant").count(), 32);
+      assert.equal(await bubbles.first().textContent(), "Message 96");
+      assert.equal(await bubbles.last().textContent(), "Message 158");
       assert.ok(await page.locator(".convs-main .chat").evaluate(el => el.scrollWidth <= el.clientWidth + 1));
       const chat = page.locator(".convs-main .chat");
       const jump = chat.getByRole("button", { name: "回到最新消息" });
       await chat.evaluate(el => { el.scrollTop = 0; });
+      const earlier = chat.locator(".more-rows");
+      await earlier.click();
+      await earlier.waitFor({state:"detached"});
+      assert.equal(await bubbles.count(), 80);
+      assert.equal(await chat.locator(".msg-assistant").count(), 80);
+      assert.equal(await bubbles.first().textContent(), "Message 0");
+      assert.equal(await bubbles.last().textContent(), "Message 158");
       await jump.click();
       await jump.waitFor({ state: "hidden" });
       assert.ok(await chat.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop < 2));

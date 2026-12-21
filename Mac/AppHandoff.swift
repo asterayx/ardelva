@@ -55,6 +55,7 @@ enum AppHandoff {
             return reply("failed", id, reason: String(localized: "录音助手登录的账号里找不到这场会议"))
         }
         guard Date().timeIntervalSince(requestedAt) < staleAfter else { return reply("failed", id, reason: "timeout") }
+        guard Account.shared.matches(api) else { return reply("failed", id, reason: "account changed") }
         await r.start(meeting: m)
         // 开始前可能弹了麦克风权限、等了很久：App 那边已经超时自己录上了，这边就不录
         if r.isRecording, Date().timeIntervalSince(requestedAt) >= lateAfter {

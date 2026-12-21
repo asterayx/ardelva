@@ -15,13 +15,13 @@ const bindings = Object.fromEntries(Object.entries(vars).map(([key, binding]) =>
 // Vite 已经分包，显式登记动态 import 的模块，入口必须排第一。
 const root = dirname(main);
 const chunks = readdirSync(root, { recursive: true, withFileTypes: true })
-  .filter(entry => entry.isFile() && /\.m?js$/.test(entry.name))
+  .filter(entry => entry.isFile() && /\.(?:m?js|wasm)$/.test(entry.name))
   .map(entry => join(entry.parentPath, entry.name)).filter(path => path !== main);
 const level = (process.env.LOG_LEVEL || "info").toUpperCase();
 const mf = new Miniflare(convertV4MiniflareOptions({
   ...workerOptions, name: cfg.name, bindings,
   modulesRoot: root, modulesRules: undefined,
-  modules: [main, ...chunks].map(path => ({ type: "ESModule", path })),
+  modules: [main, ...chunks].map(path => ({ type: path.endsWith(".wasm") ? "CompiledWasm" : "ESModule", path })),
   host: "127.0.0.1", port: Number(port), cf: false, logRequests: false,
   log: new Log(LogLevel[level] ?? LogLevel.INFO),
   // 与 wrangler dev --persist-to <state> 共享同一套 SQLite 和 R2 路径。

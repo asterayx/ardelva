@@ -1,0 +1,175 @@
+{
+  "domain": "org",
+  "bytes": 5822656512,
+  "batches": [
+    {
+      "phase": "first",
+      "level": 1,
+      "cycle": 0,
+      "n": 1,
+      "p95": 61.79,
+      "targetMs": null,
+      "failed": 0,
+      "counts": {},
+      "confirmedCold": 0
+    },
+    {
+      "phase": "hot",
+      "level": 1,
+      "cycle": 1,
+      "n": 100,
+      "p95": 41.774,
+      "targetMs": 500,
+      "failed": 0,
+      "counts": {},
+      "confirmedCold": 0
+    },
+    {
+      "phase": "hot",
+      "level": 1,
+      "cycle": 2,
+      "n": 100,
+      "p95": 35.268,
+      "targetMs": 500,
+      "failed": 0,
+      "counts": {},
+      "confirmedCold": 0
+    },
+    {
+      "phase": "hot",
+      "level": 1,
+      "cycle": 3,
+      "n": 100,
+      "p95": 35.444,
+      "targetMs": 500,
+      "failed": 0,
+      "counts": {},
+      "confirmedCold": 0
+    },
+    {
+      "phase": "hot",
+      "level": 10,
+      "cycle": 1,
+      "n": 100,
+      "p95": 277.34,
+      "targetMs": 500,
+      "failed": 0,
+      "counts": {},
+      "confirmedCold": 0
+    },
+    {
+      "phase": "hot",
+      "level": 10,
+      "cycle": 2,
+      "n": 100,
+      "p95": 264.933,
+      "targetMs": 500,
+      "failed": 0,
+      "counts": {},
+      "confirmedCold": 0
+    },
+    {
+      "phase": "hot",
+      "level": 10,
+      "cycle": 3,
+      "n": 100,
+      "p95": 227.968,
+      "targetMs": 500,
+      "failed": 0,
+      "counts": {},
+      "confirmedCold": 0
+    },
+    {
+      "phase": "hot",
+      "level": 20,
+      "cycle": 1,
+      "n": 100,
+      "p95": 638.259,
+      "targetMs": 800,
+      "failed": 0,
+      "counts": {},
+      "confirmedCold": 0
+    },
+    {
+      "phase": "hot",
+      "level": 20,
+      "cycle": 2,
+      "n": 100,
+      "p95": 557.233,
+      "targetMs": 800,
+      "failed": 0,
+      "counts": {},
+      "confirmedCold": 0
+    },
+    {
+      "phase": "hot",
+      "level": 20,
+      "cycle": 3,
+      "n": 100,
+      "p95": 600.592,
+      "targetMs": 800,
+      "failed": 0,
+      "counts": {},
+      "confirmedCold": 0
+    },
+    {
+      "phase": "hot",
+      "level": 50,
+      "cycle": 1,
+      "n": 100,
+      "p95": 1267.482,
+      "targetMs": 2000,
+      "failed": 0,
+      "counts": {},
+      "confirmedCold": 0
+    },
+    {
+      "phase": "hot",
+      "level": 50,
+      "cycle": 2,
+      "n": 100,
+      "p95": 1244.66,
+      "targetMs": 2000,
+      "failed": 0,
+      "counts": {},
+      "confirmedCold": 0
+    },
+    {
+      "phase": "hot",
+      "level": 50,
+      "cycle": 3,
+      "n": 100,
+      "p95": 1180.137,
+      "targetMs": 2000,
+      "failed": 0,
+      "counts": {},
+      "confirmedCold": 0
+    },
+    {
+      "phase": "recovery",
+      "level": 10,
+      "cycle": 1,
+      "n": 100,
+      "p95": 257.775,
+      "targetMs": 500,
+      "failed": 0,
+      "counts": {},
+      "confirmedCold": 0
+    }
+  ],
+  "result": {
+    "stage": "full",
+    "queries": 1301,
+    "hot": 1200,
+    "ticks": 0,
+    "soakSeconds": 0,
+    "ok": true
+  },
+  "fullMatrix": false,
+  "complete24h": false,
+  "cleanup": {
+    "cleared": true,
+    "outbound": 0,
+    "ms": 287191
+  }
+}

@@ -42,7 +42,7 @@ export function notesBridge(notes: NotesService, timeZone: () => string): Memory
       }
       return out;
     },
-    async create(type, title) {
+    async create(type, title, beforeCommit) {
       const lang = notes.lang();
       const types = notes.pageTypes();
       const t = types.find((x) => x.type === type) ?? types.find((x) => x.type === "人")!;
@@ -51,12 +51,12 @@ export function notesBridge(notes: NotesService, timeZone: () => string): Memory
         ? renderTemplate(tpl.content, { title, date: nowParts(timeZone()) }).text
         : `---\ntype: ${typeName(t.type, lang)}\n---\n\n# ${title}\n`;
       const path = notes.freePath(normalizePath(t.folder ?? "") ?? "", title);
-      const r = await notes.saveMd({ path, baseRev: 0, content }, "助理");
+      const r = await notes.saveMd({ path, baseRev: 0, content }, "助理", beforeCommit);
       notes.notify();
       return get(r.note.id)!;
     },
-    async save(id, path, baseRev, content) {
-      const r = await notes.saveMd({ id, path, baseRev, content }, "助理");
+    async save(id, path, baseRev, content, beforeCommit) {
+      const r = await notes.saveMd({ id, path, baseRev, content }, "助理", beforeCommit);
       notes.notify();
       return get(r.note.id)!;
     },

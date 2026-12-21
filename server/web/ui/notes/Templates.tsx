@@ -1,9 +1,11 @@
+import { accountKey } from "../../lib/account";
+import {useLibraryFolder} from "../../lib/libraryNavigation";
 // 模板、日记、标签浏览、笔记设置。
 import { lang, t } from "../../lib/i18n";
 import { FOLDER_NAMES, existsIn, localName } from "../../../src/notes/lang";
 import { useEffect, useMemo, useState } from "react";
 import { ChevronDown, ChevronRight, FileText, Hash } from "lucide-react";
-import { API } from "../../lib/api";
+import { API, auth } from "../../lib/api";
 import { NotesAPI, baseName, useNotes, type NoteMeta } from "../../lib/notes";
 import { Modal, errorText } from "../common";
 import {
@@ -20,11 +22,24 @@ let cached: NoteSettings | null = null;
 let loading: Promise<void> | undefined;
 const listeners = new Set<(s: NoteSettings) => void>();
 
+function demoSettings(): Record<string, string | number | boolean> {
+  try { return {language: lang, ...JSON.parse(localStorage.getItem(accountKey("demo.noteSettings")) ?? "{}")}; }
+  catch { return {language: lang}; }
+}
+
+export async function populateTemplates(restore=false){
+  if(!auth.localLibrary)return NotesAPI.seedTemplates(undefined,restore);
+  await loading;
+  const s=cached??noteSettings(auth.demoReader ? demoSettings() : (await API.config()).config.settings);
+  return NotesAPI.seedTemplates({notesTemplateFolder:s.templateFolder,language:s.lang,notesDailyTemplate:s.dailyTemplate},restore);
+}
+
 /// 笔记设置（存在用户配置里，各设备同步）
 export function useNoteSettings(): [NoteSettings, (patch: Partial<NoteSettings>) => Promise<void>] {
   const [s, setS] = useState<NoteSettings>(cached ?? noteSettings({ language: lang }));
   useEffect(() => {
     listeners.add(setS);
+    if (auth.demoReader && auth.localLibrary && !cached) cached = noteSettings(demoSettings());
     if (cached) setS(cached);
     else loading ??= API.config().then(c => {
       if (cached) return; // 请求期间用户已保存新配置
@@ -43,6 +58,14 @@ export function useNoteSettings(): [NoteSettings, (patch: Partial<NoteSettings>)
     if (patch.audioRetention !== undefined) p.meetingAudioRetention = patch.audioRetention;
     if (patch.trashDays !== undefined) p.notesTrashDays = patch.trashDays;
     if (patch.liveCaptions !== undefined) p.meetingLiveCaptions = patch.liveCaptions;
+    if (patch.meetingCitations !== undefined) p.meetingCitations = patch.meetingCitations;
+    if (auth.demoReader && auth.localLibrary) {
+      const settings = {...demoSettings(), ...p};
+      localStorage.setItem(accountKey("demo.noteSettings"), JSON.stringify(settings));
+      cached = noteSettings(settings);
+      listeners.forEach(f => f(cached!));
+      return;
+    }
     const r = await API.configOps([{ op: "settings", patch: p }]);
     cached = noteSettings(r.config.settings);
     listeners.forEach((f) => f(cached!));
@@ -84,6 +107,15 @@ export function takePendingSub(id: string): string | undefined {
   const v = pendingSub.get(id);
   pendingSub.delete(id);
   return v;
+}
+/// 点「灵感」新建的笔记：第一次离开时还是空的就删掉，不留一堆只有时间的空笔记
+/// 改了名字就算用户要留着这篇
+const discardIfEmpty = new Map<string, string>();
+export const setDiscardIfEmpty = (id: string, path: string) => discardIfEmpty.set(id, path);
+export function takeDiscardIfEmpty(id: string, path: string): boolean {
+  const created = discardIfEmpty.get(id);
+  discardIfEmpty.delete(id);
+  return created === path;
 }
 export function takePendingCursor(id: string): number | undefined {
   const v = pendingCursor.get(id);
@@ -146,6 +178,7 @@ export function NoteSettingsModal({ onClose }: { onClose: () => void }) {
           </select>
         </label>
         <label className="cal-check"><input type="checkbox" checked={form.liveCaptions} onChange={(e) => setForm({ ...form, liveCaptions: e.target.checked })} />{t("会议录音时显示实时字幕")}</label>
+        <label className="cal-check"><input type="checkbox" checked={form.meetingCitations} onChange={(e) => setForm({ ...form, meetingCitations: e.target.checked })} />{t("整理笔记时在纪要里标出转写稿的时间和链接")}</label>
         <label>{t("回收站保留")}
           <select className="input" value={form.trashDays} onChange={(e) => setForm({ ...form, trashDays: Number(e.target.value) })}>
             <option value={7}>{t("{n} 天", { n: 7 })}</option>
@@ -156,7 +189,7 @@ export function NoteSettingsModal({ onClose }: { onClose: () => void }) {
         </label>
       </div>
       <p className="page-sub">{t("会议的转写稿放在「{path}」里。录音只用来转写，保留期过后自动删除；转写稿和笔记不受影响。", { path: `${form.meetingFolder || FOLDER_NAMES[form.lang ?? lang].meetings}/${localName("transcripts", form.lang ?? lang, existsIn(Object.values(useNotes.getState().notes).filter((n) => !n.deleted).map((n) => n.path)), form.meetingFolder || FOLDER_NAMES[form.lang ?? lang].meetings)}` })}</p>
-      <p className="page-sub">{t("实时字幕用实时语音识别边录边显示最近说的话，只是方便看，转写稿照旧以逐段识别为准；会多占用识别服务。")}</p>
+      <p className="page-sub">{t("实时字幕边录边显示说的话（还在说的是灰字），只是方便看，转写稿照旧以逐段识别为准；会多占用识别服务。每个会议可以在录音条上单独打开或关闭。")}</p>
       <p className="page-sub">{t("今天的日记：{path}", { path: preview })}</p>
       <p className="page-sub">{t("格式里可以用 YYYY（年）MM / M（月）DD / D（日）dddd（星期六）ddd（周六）WW（周数），方括号里的原样保留，例如 {example} 写成 {format}。用斜杠可以按年、月分文件夹。", { example: formatDate(t("YYYY/[第]WW[周]"), today()), format: t("YYYY/[第]WW[周]") })}</p>
     </Modal>
@@ -197,7 +230,8 @@ export function notesWithTag(notes: NoteMeta[], tag: string): NoteMeta[] {
     .sort((a, b) => b.mtime - a.mtime);
 }
 
-export function TagsPanel({ notes, active, onTag, onOpen, activeId }: {
+export function TagsPanel({ notes, active, onTag, onOpen, activeId, hideEmpty }: {
+  hideEmpty?:boolean;
   notes: NoteMeta[]; active: string | null; onTag: (t: string | null) => void; onOpen: (n: NoteMeta) => void; activeId?: string;
 }) {
   const tree = useMemo(() => tagTree(notes), [notes]);
@@ -219,12 +253,12 @@ export function TagsPanel({ notes, active, onTag, onOpen, activeId }: {
       </div>
     );
   }
-  if (!tree.length) return <div className="empty">{t("还没有标签。在笔记里写 #标签，或在属性里加 tags，就会出现在这里；用「项目/甲」这样的写法可以分层。")}</div>;
+  if (!tree.length) return hideEmpty?null:<div className="empty">{t("还没有标签。在笔记里写 #标签，或在属性里加 tags，就会出现在这里；用「项目/甲」这样的写法可以分层。")}</div>;
   return <div className="tag-tree">{tree.map((t) => <TagRow key={t.full} node={t} depth={0} onTag={onTag} />)}</div>;
 }
 
 function TagRow({ node, depth, onTag }: { node: TagNode; depth: number; onTag: (t: string) => void }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useLibraryFolder("personal/tag/"+node.full);
   return (
     <div>
       <div className="tree-row" style={{ paddingLeft: 8 + depth * 14 }} onClick={() => onTag(node.full)}>

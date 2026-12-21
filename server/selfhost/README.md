@@ -28,6 +28,14 @@ Cloudflare Workers 的运行时 workerd 是开源的，wrangler 能在本机完�
 
 服务器发出的请求（网页读取、HTTP 工具、自定义工具、MCP、模型服务、日历订阅、IMAP 等）默认只能访问公网，访问不了本机和内网地址，防止有人借助理或填写的地址读到本机的调试接口和内网服务（SSRF）。模型、搜索、MCP 部署在内网时，在 `ardelva.env` 的 `ALLOW_PRIVATE_HOSTS` 里列出这些主机（见 `ardelva.env.example`）。这个检查只看地址本身，不做 DNS 解析；条件允许时再在防火墙上限制 Worker 的出站。
 
+可选的 `ORG_INTERNAL_AI_URLS` 按完整 Base URL 限制组织库中可使用的模型、向量化、重排与语音识别服务，包括成员个人配置。多个地址以逗号分隔。未设置时允许外部服务，显式留空禁用。私网地址仍需通过网络安全检查。
+
+**升级时请注意组织资料的去向。** 新组织和未保存这两项策略的已有组织都默认开启「允许组织库使用个人 API」，「组织库 API 优先级」默认为「个人优先」。升级本身不会批量发送资料。成员发起请求时，问答、候选片段、写作资料或听写录音可能发往该成员配置的服务商。个人模型调用由个人承担费用，不占组织模型月度额度，也不计入组织模型用量。
+
+管理员可在「组织 → 设置」改为「组织优先」，或关闭「允许组织库使用个人 API」。每项能力独立选择，首选方没有配置时才使用另一方。调用失败不会自动改用另一家。组织向量化和后台任务始终使用组织配置。团队听写合并组织与当前成员词汇，冲突时采用组织规则。组织提供的托管朗读只供成员在个人库使用。
+
+`ORG_SERVICE_MODE=separate` 让个人配置与组织配置分开保存，组织库调用仍遵循上述两项策略。统一托管模式中禁止成员自有服务的限制继续生效。需要阻止组织资料外发时，可在升级前设置 `TEAM_SPACES=off` 暂停团队空间，升级后由管理员关闭个人 API 并检查组织服务，再恢复团队空间。需要限制服务地址时请同时配置出站网络规则。
+
 新账号默认的模型服务由 `DEFAULT_LLM_BASE_URL` 决定，不设置时新账号不带模型服务商，用户在设置里自己添加。
 
 ## 服务器要求
@@ -41,15 +49,34 @@ Cloudflare Workers 的运行时 workerd 是开源的，wrangler 能在本机完�
 
 ```bash
 # 在你的电脑上：把 server 目录传到服务器
-rsync -a --exclude node_modules --exclude dist --exclude .wrangler server/ root@服务器:/opt/ardelva/
+rsync -a --exclude node_modules --exclude dist --exclude .wrangler server/ root@服务器:/opt/ardelva-source/
 
 # 在服务器上
-sudo bash /opt/ardelva/selfhost/install.sh --domain agent.example.com
+sudo bash /opt/ardelva-source/selfhost/install.sh --domain agent.example.com
 ```
 
 安装完会显示访问地址和访问令牌（只显示一次）。网页登录页选「使用访问令牌」；iPhone 在「设置 > 云端 Agent」里填服务器地址，再用访问令牌登录。
 
 其他选项：`--no-caddy`（已经有 Nginx 等反向代理，把它转发到 `127.0.0.1:8787` 即可，WebSocket 要开）、`--no-sandbox`（不装 Docker，不提供代码沙盒；笔记导出 PDF 退回浏览器打印）、`--data`、`--port`。
+
+## 用 Docker 部署
+
+不想在系统上装 Node.js、systemd 服务时，用镜像部署：任何装了 Docker 的 Linux 都可以（Mac 上用 Colima 或打开了主机网络的 Docker Desktop，适合试用和测试）。镜像里是同一份构建产物和同一个启动器（`selfhost/server.mjs`），数据目录的结构和 `install.sh` 装的一样，可以互相迁移。
+
+```bash
+cd server/selfhost
+cp compose.env.example .env          # 填 PUBLIC_URL；数据默认放在 ./data
+docker compose up -d --build
+docker compose logs ardelva | grep 访问令牌   # 第一次启动生成的访问令牌，只显示这一次
+```
+
+- **HTTPS**：最省事的是 Cloudflare Tunnel，证书在 Cloudflare，服务器不用开任何端口。在 Cloudflare 控制台（Zero Trust → Networks → Tunnels）新建 Tunnel，公网主机名填你的域名、服务填 `http://localhost:8787`，把令牌填进 `.env` 的 `TUNNEL_TOKEN`，然后 `docker compose --profile tunnel up -d`。不用 Tunnel 时，在宿主机上用 Caddy / Nginx 转发到 `127.0.0.1:8787`（WebSocket 要开）。
+- **代码沙盒**：Ardelva 通过挂进去的 `/var/run/docker.sock` 在宿主机的 Docker 里构建沙盒镜像、启动沙盒容器（第一次要几分钟），停止时一起删掉。不要沙盒就去掉 `compose.yaml` 里挂 docker.sock 的那一行。挂 docker.sock 等同于给容器 root 权限，机器最好只跑 Ardelva。
+- **ARM 服务器和 Apple 芯片的 Mac**：沙盒镜像默认按宿主机 Docker 的架构构建，ARM 上原生运行 arm64，不用模拟（`SANDBOX_PLATFORM` 可以指定 `linux/amd64` 或 `linux/arm64`）。Cloudflare 只发布 x86 的 `sandbox-shim`，arm64 镜像第一次构建时从同一版本的源码编译，要多几分钟。云端版仍然是 x86。`install.sh` 装的也一样。
+- **网络**：用 `network_mode: host`，因为 Ardelva 要从 `127.0.0.1` 连沙盒容器映射出来的端口。默认只监听 `127.0.0.1`。
+- **配置和升级**：应用配置在数据目录的 `ardelva.env`，改完 `docker compose restart ardelva`。升级：更新代码后 `docker compose up -d --build`。备份：停掉后打包整个数据目录（含 `ardelva.env` 里的 `MASTER_KEY`）。
+- **构建镜像**：`docker build -f selfhost/Dockerfile -t ardelva-server .`（在 `server/` 目录，或 `npm run selfhost:image`），可以推到自己的镜像仓库，在别的机器上用 `.env` 的 `ARDELVA_IMAGE` 拉取。
+- **测试**：`npm run selfhost:image && npm run test:selfhost` 用这个镜像跑私有化部署的端到端测试（Linux，需要 Docker）。
 
 ## 登录方式
 
@@ -60,7 +87,7 @@ sudo bash /opt/ardelva/selfhost/install.sh --domain agent.example.com
 
 ## 组织和多人使用
 
-同一台服务器可以同时服务个人账号和多个团队。新安装默认 `ORG_SERVICE_MODE=separate`，只有初始用户 `owner` 可以创建组织。个人通过 API 配置模型、语音、向量和重排。新账号会保留内置搜索，禁止外发时请先配置 `DEFAULT_SEARCH_MCP=off`。已有实例不会因重新安装而自动修改这些设置。
+同一台服务器可以同时服务个人账号和多个团队。新安装默认启用单组织模式和个人服务隔离。初始用户 `owner` 可在「设置 → 组织与邀请 → 新建组织」完成向导，一个实例最多建立一个组织，组织可有多个团队，最多 200 名在籍成员。个人通过 API 配置模型、语音、向量和重排。新账号会保留内置搜索，禁止外发时请先配置 `DEFAULT_SEARCH_MCP=off`。已有实例不会因重新安装而自动修改这些设置。
 
 以下两项仅适用于新安装。第一项启用 tg.ardelva.ai 的个人预置模型与相关服务。第二项让所有登录者自动加入同一个组织，所有者为安装时固定令牌对应的 owner。只想使用邀请加入时省略第二项。可以先用 `--check-args` 校验参数。
 
@@ -72,6 +99,8 @@ sudo bash selfhost/install.sh --domain agent.example.com --personal-defaults --o
 
 ```dotenv
 ORG_SERVICE_MODE=separate
+ORG_SINGLE=on
+PERSONAL_STORAGE=sync
 ORG_CREATE=allowlist
 ORG_CREATORS=owner
 # 仅在需要自动加入时启用下列两行
@@ -79,9 +108,13 @@ ORG_CREATORS=owner
 # DEFAULT_ORG_OWNER=owner
 ```
 
+默认组织的所有者被别的账号占了（例如旧版本上线后、管理员登录之前被抢先注册）时：填上 `DEFAULT_ORG_OWNER`，再加一行 `DEFAULT_ORG_OWNER_RECOVER=1` 并重启，该账号下次登录即恢复为所有者，然后在成员列表里降级或移除不认识的账号。恢复后去掉这一行。
+
+启用向导前，将 `ORG_CREATORS` 设为首位负责初始化的个人账号 ID，并留空 `DEFAULT_ORG`。该用户可以选择导入个人资料，默认不复制密钥。中断时使用同一账号和组织名重试，组织已建立时进入管理中心继续初始化。启用单组织模式不会合并已有组织。已有多个组织的服务器请先分开部署。
+
 旧实例已设置 DEFAULT_ORG 且未指定 ORG_SERVICE_MODE 时，继续使用 managed 受管模式。切换到 separate 可能恢复原先被隐藏的个人服务，管理员应先确认允许成员使用外部服务。不要修改 MASTER_KEY。重启后从 Web、iOS 或 Mac 的「设置 → 组织与邀请」核对成员、邀请和服务配置。
 
-从 server 目录运行只读检查。默认验证构建、配置和存储绑定，加上 `--health` 后还会访问回环地址并检查登录方式。若使用其他数据目录或端口，请同步更改参数。
+从 server 目录运行只读检查。默认验证构建、配置和存储绑定，加上 `--health` 后还会访问回环地址并检查登录方式，并真的从 `PUBLIC_URL` 访问一次，确认打到的是这台服务器（对外地址跳转、打到别的服务或另一台 Ardelva 时检查失败；这台机器访问不到自己的对外地址时只提示，内网和隧道里常见）。若使用其他数据目录或端口，请同步更改参数。
 
 ```bash
 sudo -u ardelva env DATA_DIR=/var/lib/ardelva node selfhost/check.mjs
@@ -187,18 +220,20 @@ sudo -u ardelva env DATA_DIR=/var/lib/ardelva PORT=8787 node selfhost/check.mjs 
 ## 升级
 
 ```bash
-rsync -a --exclude node_modules --exclude dist --exclude .wrangler server/ root@服务器:/opt/ardelva/
-sudo bash /opt/ardelva/selfhost/install.sh --domain agent.example.com   # 重复运行就是升级，数据和配置保留
+rsync -a --exclude node_modules --exclude dist --exclude .wrangler server/ root@服务器:/opt/ardelva-source/
+sudo bash /opt/ardelva-source/selfhost/install.sh --domain agent.example.com   # 重复运行就是升级，数据和配置保留
 ```
 
-数据库结构的变化和云端版一样，在代码里自动迁移。
+将新版本上传到管理员持有的独立源码目录。不要覆盖正在运行的程序目录。安装脚本在 `/opt/ardelva-releases/` 下新建目录构建，先检查配置，再为已有的 systemd 部署备份数据并保存原服务定义。保持原有的 `--data`、端口和代理选项。
+
+若切换服务或健康检查失败，脚本会尝试恢复上一个 `ardelva.service` 并重启。此操作仅回退服务定义。数据、代理和系统软件包需要单独核对。若新程序已修改数据库，请按下节从升级前的快照恢复。成功后用 `systemctl cat ardelva` 核对当前目录，保留上一版和升级前快照，旧构建目录需要按磁盘容量自行清理。
 
 ## 备份和恢复
 
 - 每天 03:30 自动备份到 `/var/lib/ardelva/backups`（保留 14 份），包括所有数据和 `ardelva.env`。手动备份：`sudo systemctl start ardelva-backup`
-- 备份时服务会停几秒，保证数据库一致
+- 备份脚本由管理员持有，位于 `/usr/local/lib/ardelva/backup.sh`。服务在复制一致性快照时暂停，复制完成就重启，随后压缩并校验。支持 reflink 的文件系统可共享数据块。其他文件系统会完整复制，需额外预留一份未压缩数据的空间，停机时长取决于数据量和磁盘速度。
 - **`ardelva.env` 里的 `MASTER_KEY` 一定要和数据一起保存**：服务器上保存的 API Key 是用它加密的，丢了就解不开
-- 使用本机生成、来源可信的快照执行 `sudo bash /opt/ardelva/selfhost/restore.sh /var/lib/ardelva/backups/快照.tar.gz`。脚本先在空目录解包，校验后停服切换整套数据和配置，原数据保留在输出的私有目录中。恢复后检查登录、对话、附件和加密配置，再按保留策略处理旧副本。请预留足够空间，避免原地覆盖解包。
+- 使用本机生成、来源可信的快照执行 `sudo bash /usr/local/lib/ardelva/restore.sh /var/lib/ardelva/backups/快照.tar.gz`。脚本先在空目录解包，校验后停服切换整套数据和配置，原数据保留在输出的私有目录中。恢复后检查登录、对话、附件和加密配置，再按保留策略处理旧副本。请预留足够空间，避免原地覆盖解包。
 
 ## 运维
 
@@ -207,6 +242,16 @@ journalctl -u ardelva -f          # 日志
 systemctl restart ardelva         # 重启
 docker ps                         # 正在运行的沙盒容器（每个对话一个，10 分钟没用自动回收）
 ```
+
+**网页能打开、能看笔记，但保存失败、一直显示「连接已断开」**：多半是 `PUBLIC_URL` 和浏览器地址栏里的地址不一致（端口、`http`/`https`、用局域网 IP 或另一个域名打开）。服务器只认 `PUBLIC_URL`，来源对不上的写操作和实时连接都会被同源检查拒绝。这时网页顶部会提示两个地址，日志里有一条「拒绝来自 … 的浏览器写操作或实时连接：服务器的对外地址是 …」。把 `PUBLIC_URL` 改成用户实际访问的地址后重启；`curl <地址>/api/health` 返回的 `origin` 就是服务器认的对外地址。
+
+**对外地址的验证**：`PUBLIC_URL` 只在 `ardelva.env` 里填（不在网页里改：填错会挡住所有人的保存，连改回来的设置都存不了）。有三处会验证它：
+
+- 服务启动后验证一次，结果写进日志：「对外地址 … 验证通过」，或者说明跳转到了哪里、打到了另一台 Ardelva、上面不是 Ardelva。
+- `node selfhost/check.mjs --health`（见上文）。
+- 网页「设置 → 账号」和管理中心的组织概览里有「对外地址」：显示配置的地址、服务器从对外地址访问自己的结果、当前浏览器的地址对不对，可以点「重新验证」。
+
+验证方法：`/api/health?probe=<随机数>` 返回用服务器密钥算的签名（不含密钥本身），本机和对外地址各要一次，一样就是同一台。
 
 ## 已知限制
 
@@ -222,3 +267,5 @@ docker ps                         # 正在运行的沙盒容器（每个对话�
 - 新的配置一律通过环境变量（`env.X`）读取，并补充到 `selfhost/ardelva.env.example`。
 - 不要依赖 `request.cf`、Cloudflare 专有的请求头或自定义域名；需要对外地址时用 `PUBLIC_URL`（见 `src/index.ts` 的 `publicURL`）。
 - 私有化部署的端到端测试（包括真实的 Docker 沙盒）不随每次推送运行，以节省 CI 和部署时间。改动了运行环境相关的代码、或者给客户部署前，在 GitHub Actions 里手动运行 `selfhost` 工作流；本地运行：`npm run build && npm run selfhost:prepare && npm run test:selfhost`。
+
+新安装使用 `PERSONAL_STORAGE=sync`。企业资料保存在服务器，个人库在本机读写并与同一用户的服务器副本双向同步。Web 端请使用 HTTPS 或 localhost。升级已有实例时先备份，在环境文件中明确设置 `PERSONAL_STORAGE=sync` 并重启，更新所有客户端。旧版仅本机资料需要用户确认关联。详见[个人知识库同步](../../docs/personal-library-sync.md)。

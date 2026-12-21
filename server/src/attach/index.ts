@@ -6,14 +6,16 @@
 // 文字提取在 Worker 里完成；渲染、OCR、图片转换需要沙盒（没有沙盒时跳过这几步，附件照样可用）。
 // 不引用 cloudflare:workers，可以在 Node 里做单元测试。
 import type { Attachment } from "../protocol";
+import { cpLen } from "../memory/prompts";
 import type { SandboxHandle } from "../tools/sandbox";
+import type { CaptureDocument, DocumentData } from "./document";
 import { officeToMarkdown } from "./office";
 
 export const MAX_ATTACHMENT_BYTES = 30 * 1024 * 1024;
 const MAX_TEXT_CHARS = 200_000;
 /// 每个附件最多附带多少张派生图片（扫描页、文档内嵌图）
 const MAX_DERIVED_IMAGES = 8;
-const MAX_OCR_PAGES = 30;
+export const MAX_OCR_PAGES = 30;
 /// 直接交给模型的图片上限（Anthropic 单张 5 MB，留出余量）
 const MAX_DIRECT_IMAGE_BYTES = 3_750_000;
 const MAX_IMAGE_SIDE = 1568;
@@ -24,6 +26,7 @@ export class AttachmentError extends Error {
 }
 
 export interface AttachmentDeps {
+  capture?: CaptureDocument;
   /// 存一份文件，返回 R2 key
   put(name: string, data: Uint8Array | string, contentType: string): Promise<string>;
   /// 沙盒（没有配置时为 null）：渲染扫描页、OCR、图片转换
@@ -84,7 +87,7 @@ export async function processAttachment(data: Uint8Array, filename: string, mime
 
 // MARK: 文本
 
-async function text(id: string, data: Uint8Array, name: string, mimeType: string, deps: AttachmentDeps): Promise<Attachment> {
+export function decodeText(data: Uint8Array, name: string): string {
   let s: string;
   try {
     s = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(data);
@@ -94,12 +97,17 @@ async function text(id: string, data: Uint8Array, name: string, mimeType: string
     try { s = new TextDecoder(bom, { fatal: true, ignoreBOM: false }).decode(data); } catch { throw new AttachmentError(`不支持的文件类型：${name}`, 415); }
   }
   if (s.includes("\u0000")) throw new AttachmentError(`不支持的文件类型：${name}`, 415);
+  return s;
+}
+
+async function text(id: string, data: Uint8Array, name: string, mimeType: string, deps: AttachmentDeps): Promise<Attachment> {
+  const s = decodeText(data, name);
   const type = mimeType.startsWith("text/") ? mimeType : "text/plain";
   const [fileKey, textKey] = await Promise.all([
     deps.put(name, data, type),
     deps.put(name + ".txt", clip(s), "text/plain;charset=utf-8"),
   ]);
-  return { id, kind: "text", filename: name, mimeType: type, fileKey, textKey, summary: `文本 · ${[...s].length} 字` };
+  return { id, kind: "text", filename: name, mimeType: type, fileKey, textKey, summary: `文本 · ${cpLen(s)} 字` };
 }
 
 // MARK: Office
@@ -107,7 +115,7 @@ async function text(id: string, data: Uint8Array, name: string, mimeType: string
 async function office(id: string, data: Uint8Array, name: string, deps: AttachmentDeps): Promise<Attachment> {
   const ext = extOf(name);
   let res;
-  try { res = await officeToMarkdown(data, ext); } catch (e) { throw new AttachmentError(`无法读取「${name}」：${errMsg(e)}`, 422); }
+  try { res = await officeToMarkdown(data, ext, { capture: deps.capture }); } catch (e) { throw new AttachmentError(`无法读取「${name}」：${errMsg(e)}`, 422); }
   const { out, zip } = res;
   const imageKeys: string[] = [];
   for (const img of out.images) {
@@ -141,6 +149,7 @@ async function pdf(id: string, data: Uint8Array, name: string, deps: AttachmentD
     if (/password/i.test(msg)) throw new AttachmentError(`「${name}」有密码保护，请先解除密码。`, 422);
     throw new AttachmentError(`无法打开 PDF：${name}（${msg}）`, 422);
   }
+  deps.capture?.(doc.document);
   const imageKeys: string[] = [];
   for (const [n, img] of doc.images) imageKeys.push(await deps.put(`${stem(name)}-p${n}.jpg`, img, "image/jpeg"));
   let summary = `PDF · ${doc.pages} 页`;
@@ -150,6 +159,7 @@ async function pdf(id: string, data: Uint8Array, name: string, deps: AttachmentD
 }
 
 export interface PDFText {
+  document: Extract<DocumentData, { kind: "pdf" }>;
   /// 按页标出页码的全文（「--- 第 n 页 ---」）
   text: string;
   pages: number;
@@ -166,22 +176,41 @@ export async function pdfText(data: Uint8Array, deps: Pick<AttachmentDeps, "sand
   const ocrPages = scanned.slice(0, MAX_OCR_PAGES);
   const rendered = ocrPages.length ? await renderPages(data, ocrPages, deps, maxImages) : null;
 
-  let textOut = "";
   const images = new Map<number, Uint8Array>();
-  let ocrDone = 0;
-  for (const [i, t] of pages.entries()) {
+  const pending: number[] = [];
+  const parts = pages.map((t, i) => {
     const n = i + 1;
     const r = rendered?.get(n);
-    if (t.length >= 30) textOut += `\n\n--- 第 ${n} 页 ---\n${t}`;
-    else if (r) {
-      ocrDone++;
-      textOut += `\n\n--- 第 ${n} 页（扫描页，OCR 识别）---\n` + (r.text.trim() || "[本页没有识别到文字]");
-      if (images.size < maxImages && r.image) images.set(n, r.image);
-    } else if (!t) textOut += `\n\n--- 第 ${n} 页 ---\n[扫描页，${rendered ? "超出 OCR 页数上限" : "服务器没有启用沙盒，无法识别"}]`;
-    else textOut += `\n\n--- 第 ${n} 页 ---\n${t}`;
-    if (textOut.length > MAX_TEXT_CHARS) { textOut += `\n…[超出长度上限，第 ${n + 1} 页之后已省略]`; break; }
-  }
-  return { text: textOut.trim(), pages: pages.length, ocrPages: ocrDone, images };
+    if (r?.image && images.size < maxImages) images.set(n, r.image);
+    if (t.length < 30 && !r?.text.trim()) pending.push(n);
+    if (r?.text.trim()) return ocrPage(n, r.text);
+    const missing = r ? "[本页没有识别到文字]" : rendered ? "[扫描页，超出 OCR 页数上限]" : "[扫描页，服务器没有启用沙盒，无法识别]";
+    return `--- 第 ${n} 页 ---\n${t || missing}`;
+  });
+  return { text: parts.join("\n\n").trim(), pages: pages.length, ocrPages: rendered?.size ?? 0, images, document: { kind: "pdf", parts, pending } };
+}
+
+function ocrPage(n: number, text: string) {
+  return `--- 第 ${n} 页（扫描页，OCR 识别）---\n${text.trim()}`;
+}
+
+/// 指定页码时，只补识别尚未拿到文字的扫描页。一次沙盒任务最多处理 30 页。
+export async function completePdfPages(doc: PDFText["document"], start: number, end: number,
+  load: () => Promise<Uint8Array | null>, deps: SandboxDeps): Promise<boolean> {
+  const pages = doc.pending.filter(n => n >= start && n <= end);
+  if (!pages.length || pages.length > MAX_OCR_PAGES || !deps.sandbox()) return false;
+  const data = await load();
+  if (!data) return false;
+  const rendered = await renderPages(data, pages, deps, 0);
+  if (!rendered) return false;
+  const before = doc.pending.length;
+  doc.pending = doc.pending.filter(n => {
+    const text = rendered.get(n)?.text.trim();
+    if (!text) return true;
+    doc.parts[n - 1] = ocrPage(n, text);
+    return false;
+  });
+  return doc.pending.length < before;
 }
 
 /// 每页的文字层（pdf.js）
@@ -248,14 +277,23 @@ out = []
 for n in job["pages"]:
     page = doc[n - 1]
     r = page.rect
-    s = min(2.0, job["side"] / max(r.width, r.height, 1))
+    s = min(3.0, job["side"] / max(r.width, r.height, 1))
     pix = page.get_pixmap(matrix=fitz.Matrix(s, s), alpha=False)
     path = f"{job['dir']}/p{n}.jpg"
     pix.save(path, jpg_quality=80)
     text = ""
     if ocr:
         try:
-            text = subprocess.run(["tesseract", path, "-", "-l", job["lang"]], capture_output=True, text=True, timeout=60).stdout
+            # Use a lossless grayscale source for small type. Keep the JPEG for the preview.
+            scale = min(3.5, 2400 / max(r.width, r.height, 1))
+            gray = page.get_pixmap(matrix=fitz.Matrix(scale, scale), colorspace=fitz.csGRAY, alpha=False)
+            source = gray.tobytes("png")
+            args = ["tesseract", "stdin", "stdout", "-l", job["lang"]]
+            result = subprocess.run(args, input=source, capture_output=True, timeout=45)
+            text = result.stdout.decode("utf-8", "replace")
+            if not text.strip():
+                retry = subprocess.run(args + ["--psm", "11"], input=source, capture_output=True, timeout=15)
+                text = retry.stdout.decode("utf-8", "replace")
         except Exception:
             pass
     out.append({"page": n, "image": path, "text": text})

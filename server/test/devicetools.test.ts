@@ -9,10 +9,12 @@ const mac = { id: "s-mac", name: "MacBook", platform: "macos" };
 const pad = { id: "s-pad", name: "Android 平板", platform: "android" };
 
 test("标准工具用服务器的说明和参数，其他工具原样保留", () => {
-  const t = normalizeDeviceTool({ name: "calendar_create_event", description: "旧说明", schema: { type: "object", properties: {} } });
-  assert.equal(t.description, STANDARD_DEVICE_TOOLS.calendar_create_event.description);
-  assert.deepEqual((t.schema as { required: string[] }).required, ["title", "start"]);
+  const t = normalizeDeviceTool({ name: "reminders_create", description: "旧说明", schema: { type: "object", properties: {} } });
+  assert.equal(t.description, STANDARD_DEVICE_TOOLS.reminders_create.description);
+  assert.deepEqual((t.schema as { required: string[] }).required, ["title"]);
   assert.equal(t.sideEffect, true);
+  // 日程只建在 Ardelva 日历里：旧版 App 上报的「在系统日历建事件」不再是标准工具
+  assert.equal(STANDARD_DEVICE_TOOLS.calendar_create_event, undefined);
   const custom = { name: "create_file", description: "本机生成文件", schema: { type: "object" } };
   assert.deepEqual(normalizeDeviceTool(custom), custom);
   for (const [name, s] of Object.entries(STANDARD_DEVICE_TOOLS)) {

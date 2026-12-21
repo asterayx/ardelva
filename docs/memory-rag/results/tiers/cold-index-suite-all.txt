@@ -1,0 +1,30 @@
+✔ 全维尾部、范围、排除会话与作用域内同分截断均等于精算 (534.590303ms)
+✔ 同一行反复更新、删后复用和不同入口变更合并为增量，不全量重建 (215.70171ms)
+✔ 变更溢出时重建，跨账号缓存淘汰后不会混入他人编号 (422.463964ms)
+✔ 不确定候选过多时退回分页，异维和非单位输入不使用量化 (745.354402ms)
+✔ 正常模式不写任何实验索引，广泛词项也先过滤再截断 (147.625069ms)
+✔ 词法独有候选保留精确分，更新行号后旧范围不可见 (92.177872ms)
+✔ 中文高频词、稀有编号与长问句的单次命中统计保留全部 IDF 分数 (8.491862ms)
+✔ 事务回滚复用变更序号后仍按已提交的来源隔离 (39.070594ms)
+✔ 事务回滚复用变更序号后仍按已提交的来源隔离，含后续变更 (50.889823ms)
+✔ 首次建索引的事务回滚后能重新安装变更跟踪 (46.990338ms)
+✔ 候选正文按当前范围读取，跨入口写入、事务和行号复用后与直读一致 (138.32185ms)
+✔ 回滚临时文档范围后不能把对话片段作为文档召回 (38.464417ms)
+✔ sparse snapshot restores only actual model rows and exact authorized scores (129.727922ms)
+✔ dense snapshot restores only actual model rows and exact authorized scores (170.653216ms)
+✔ mixed snapshot restores only actual model rows and exact authorized scores (128.204823ms)
+✔ owner, signature, witness or expiry mismatch always sends a cold reader to the authority (193.777073ms)
+✔ missing, truncated, altered and out-of-bounds data are never published to a reader (283.522527ms)
+✔ source mutations invalidate derived pages transactionally, incremental readers never write holes (188.848083ms)
+✔ rollback followed by sequence reuse cannot resurrect a deleted scope or its stale page (132.183427ms)
+✔ partial snapshot persistence failures cannot fail a good query or create a valid manifest (105.623031ms)
+✔ failed digest, absent schema and a transaction rolling back the first install leave no usable snapshot (178.938029ms)
+✔ changing an existing row's model or moving a row between scopes does not reuse a stale snapshot (144.356566ms)
+ℹ tests 22
+ℹ suites 0
+ℹ pass 22
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 4508.527851

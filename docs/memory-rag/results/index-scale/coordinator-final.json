@@ -1,0 +1,124 @@
+{
+  "runtime": "v24.22.3",
+  "synthetic": true,
+  "cases": 19,
+  "results": [
+    {
+      "mode": "ordered-backwards",
+      "status": 200,
+      "embeddings": 1,
+      "reranks": 1,
+      "partial": false
+    },
+    {
+      "mode": "missing",
+      "status": 200,
+      "embeddings": 1,
+      "reranks": 1,
+      "partial": true
+    },
+    {
+      "mode": "shadow",
+      "status": 200,
+      "embeddings": 1,
+      "reranks": 1,
+      "partial": true
+    },
+    {
+      "mode": "request",
+      "status": 409,
+      "embeddings": 1,
+      "reranks": 0
+    },
+    {
+      "mode": "subject",
+      "status": 409,
+      "embeddings": 1,
+      "reranks": 0
+    },
+    {
+      "mode": "generation",
+      "status": 409,
+      "embeddings": 1,
+      "reranks": 0
+    },
+    {
+      "mode": "model",
+      "status": 409,
+      "embeddings": 1,
+      "reranks": 0
+    },
+    {
+      "mode": "owner",
+      "status": 409,
+      "embeddings": 1,
+      "reranks": 0
+    },
+    {
+      "mode": "room",
+      "status": 409,
+      "embeddings": 1,
+      "reranks": 0
+    },
+    {
+      "mode": "misplaced",
+      "status": 409,
+      "embeddings": 1,
+      "reranks": 0
+    },
+    {
+      "mode": "unauthorized",
+      "status": 409,
+      "embeddings": 1,
+      "reranks": 0
+    },
+    {
+      "mode": "duplicate",
+      "status": 409,
+      "embeddings": 1,
+      "reranks": 0
+    },
+    {
+      "mode": "access",
+      "status": 409,
+      "embeddings": 1,
+      "reranks": 0
+    },
+    {
+      "mode": "withdraw",
+      "status": 409,
+      "embeddings": 1,
+      "reranks": 0
+    },
+    {
+      "mode": "delete",
+      "status": 409,
+      "embeddings": 1,
+      "reranks": 0
+    },
+    {
+      "mode": "edit",
+      "status": 409,
+      "embeddings": 1,
+      "reranks": 0
+    },
+    {
+      "mode": "expire",
+      "status": 409,
+      "embeddings": 1,
+      "reranks": 0
+    },
+    {
+      "mode": "membership",
+      "status": 409,
+      "embeddings": 1,
+      "reranks": 0
+    },
+    {
+      "mode": "rotation",
+      "status": 403,
+      "embeddings": 1,
+      "reranks": 0
+    }
+  ]
+}

@@ -1,7 +1,8 @@
 // 用户的设备会话（保存在用户自己的 Durable Object 里）：每台登录的设备一条。
 // 令牌 = <用户ID>~<会话ID>~<密钥>，这里只存密钥的 SHA-256。
 // 设备还会在 WebSocket hello 里报告自己能执行的工具和时区。
-import { normalizeDeviceTool } from "./devicetools";
+import { addMissingColumns } from "./schema";
+import { RETIRED_DEVICE_TOOLS, normalizeDeviceTool } from "./devicetools";
 import type { ClientToolSpec, DeviceRef } from "./types";
 import { randomToken, sha256 } from "./oidc";
 
@@ -11,20 +12,23 @@ export interface SessionInfo {
   name: string;
   created: number;
   lastSeen: number;
+  expires?: number;
   timeZone: string | null;
   tools: string[];
 }
 
 export interface Profile { sub: string; email: string | null; name: string | null; emailVerified?: boolean }
 
-type Row = { id: string; secret_hash: string; platform: string; name: string; created: number; last_seen: number; tools: string | null; time_zone: string | null };
+type Row = { id: string; secret_hash: string; platform: string; name: string; created: number; last_seen: number; expires: number | null; tools: string | null; time_zone: string | null };
 
+export const isTestSession = (id: string) => id.startsWith("TEST-");
+const TEST_HOURS = new Set([1, 24, 168, 720]);
 const SEEN_WRITE_INTERVAL = 5 * 60_000;
 const CODE_TTL = 5 * 60_000;
 const HANDOFF_TTL = 60_000;
 
 export class Sessions {
-  private cache = new Map<string, { hash: string; lastSeen: number }>();
+  private cache = new Map<string, { hash: string; lastSeen: number; expires: number | null }>();
 
   /// idleDays：会话多少天没用过就失效（重新登录）；0 表示不过期
   constructor(private sql: SqlStorage, private userId: () => string, private idleDays = 90) {}
@@ -35,7 +39,7 @@ export class Sessions {
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS sessions (
         id TEXT PRIMARY KEY, secret_hash TEXT NOT NULL, platform TEXT NOT NULL, name TEXT NOT NULL,
-        created INTEGER NOT NULL, last_seen INTEGER NOT NULL, tools TEXT, time_zone TEXT, parent TEXT
+        created INTEGER NOT NULL, last_seen INTEGER NOT NULL, tools TEXT, time_zone TEXT, parent TEXT, expires INTEGER
       );
       CREATE TABLE IF NOT EXISTS auth_codes (
         id TEXT PRIMARY KEY, secret_hash TEXT NOT NULL, challenge TEXT NOT NULL, name TEXT NOT NULL, expires INTEGER NOT NULL
@@ -45,44 +49,68 @@ export class Sessions {
       );
     `);
     // 从 App 跳过来的网页会话记下 App 的会话：App 退出登录时一起退出
-    if (!this.sql.exec<{ name: string }>("PRAGMA table_info(sessions)").toArray().some((c) => c.name === "parent")) {
-      this.sql.exec("ALTER TABLE sessions ADD COLUMN parent TEXT");
-    }
+    addMissingColumns(this.sql, "sessions", ["parent TEXT", "expires INTEGER"]);
   }
 
-  async create(platform: string, name: string, parent: string | null = null): Promise<{ token: string; session: SessionInfo }> {
-    const id = crypto.randomUUID().toUpperCase();
+  async create(platform: string, name: string, parent: string | null = null) {
     const secret = randomToken(32);
+    const digest = await sha256(secret);
+    if (Number.isFinite(this.idleMs)) this.sql.exec("DELETE FROM sessions WHERE expires IS NULL AND last_seen < ?", Date.now() - this.idleMs);
+    return this.insert(platform,name,parent,secret,digest,null);
+  }
+
+  // Test credentials are ordinary sessions with a fixed lifetime, never a new identity.
+  async createTest(name: string, hours: number) {
+    if (!name.trim() || name.length > 40 || !TEST_HOURS.has(hours))
+      return {error:"请检查令牌名称和有效期",status:400} as const;
+    const secret = randomToken(32);
+    const digest = await sha256(secret);
     const now = Date.now();
-    // 顺手清掉长期没用过的会话
-    if (Number.isFinite(this.idleMs)) this.sql.exec("DELETE FROM sessions WHERE last_seen < ?", now - this.idleMs);
-    this.sql.exec("INSERT INTO sessions (id, secret_hash, platform, name, created, last_seen, parent) VALUES (?, ?, ?, ?, ?, ?, ?)",
-      id, await sha256(secret), platform, name.slice(0, 80) || platform, now, now, parent);
-    return { token: `${this.userId()}~${id}~${secret}`, session: this.get(id)! };
+    if (this.sql.exec<{n:number}>("SELECT count(*) AS n FROM sessions WHERE expires>?",now).one().n >= 5)
+      return {error:"最多保留 5 个有效令牌，请先撤销旧令牌",status:409} as const;
+    return this.insert("test",name.trim(),null,secret,digest,now + hours * 3600_000);
+  }
+
+  private insert(platform:string, name:string, parent:string|null, secret:string, digest:string, expires:number|null) {
+    const id = (expires == null ? "" : "TEST-") + crypto.randomUUID().toUpperCase();
+    const now = Date.now();
+    this.sql.exec("INSERT INTO sessions (id,secret_hash,platform,name,created,last_seen,parent,expires) VALUES (?,?,?,?,?,?,?,?)",
+      id,digest,platform,name.slice(0,80) || platform,now,now,parent,expires);
+    return {token:`${this.userId()}~${id}~${secret}`,session:this.get(id)!};
+  }
+
+  nextExpiry(): number | null {
+    return this.sql.exec<{at:number|null}>("SELECT min(expires) AS at FROM sessions").one().at;
+  }
+
+  expired(): string[] {
+    return this.sql.exec<{id:string}>("SELECT id FROM sessions WHERE expires<=?",Date.now()).toArray().map(row=>row.id);
   }
 
   /// 校验会话；有效时顺便更新最后活跃时间（最多 5 分钟写一次）
   async verify(id: string, secret: string): Promise<boolean> {
     if (!id || !secret) return false;
+    const h = await sha256(secret);
     let c = this.cache.get(id);
+    const first = !c;
     if (!c) {
-      const r = this.sql.exec<{ secret_hash: string; last_seen: number }>("SELECT secret_hash, last_seen FROM sessions WHERE id = ?", id).toArray()[0];
+      const r = this.sql.exec<{ secret_hash: string; last_seen: number; expires: number|null }>("SELECT secret_hash, last_seen, expires FROM sessions WHERE id = ?", id).toArray()[0];
       if (!r) return false;
-      c = { hash: r.secret_hash, lastSeen: r.last_seen };
+      c = { hash: r.secret_hash, lastSeen: r.last_seen, expires: r.expires };
       this.cache.set(id, c);
     }
-    const h = await sha256(secret);
     // 两个都是定长的 base64url 哈希，逐字节比较
     let d = h.length ^ c.hash.length;
     for (let i = 0; i < Math.min(h.length, c.hash.length); i++) d |= h.charCodeAt(i) ^ c.hash.charCodeAt(i);
     if (d !== 0) return false;
     const now = Date.now();
-    if (now - c.lastSeen > this.idleMs) {
+    if (c.expires != null && now >= c.expires) return false;
+    if (c.expires == null && now - c.lastSeen > this.idleMs) {
       this.cache.delete(id);
       this.sql.exec("DELETE FROM sessions WHERE id = ?", id);
       return false;
     }
-    if (now - c.lastSeen > SEEN_WRITE_INTERVAL) {
+    if (now - c.lastSeen > SEEN_WRITE_INTERVAL || (c.expires != null && first)) {
       c.lastSeen = now;
       this.sql.exec("UPDATE sessions SET last_seen = ? WHERE id = ?", now, id);
     }
@@ -95,7 +123,7 @@ export class Sessions {
   }
 
   list(): SessionInfo[] {
-    return this.sql.exec<Row>("SELECT * FROM sessions ORDER BY last_seen DESC").toArray().map(toInfo);
+    return this.sql.exec<Row>("SELECT * FROM sessions WHERE expires IS NULL OR expires>? ORDER BY last_seen DESC", Date.now()).toArray().map(toInfo);
   }
 
   revoke(id: string): boolean {
@@ -120,14 +148,14 @@ export class Sessions {
   deviceTools(): ClientToolSpec[] {
     const cutoff = Date.now() - 90 * 86400_000;
     const rows = this.sql.exec<{ id: string; name: string; platform: string; tools: string }>(
-      "SELECT id, name, platform, tools FROM sessions WHERE tools IS NOT NULL AND last_seen > ? ORDER BY last_seen DESC", cutoff).toArray();
+      "SELECT id, name, platform, tools FROM sessions WHERE tools IS NOT NULL AND last_seen > ? AND (expires IS NULL OR expires>?) ORDER BY last_seen DESC", cutoff, Date.now()).toArray();
     const out = new Map<string, ClientToolSpec>();
     for (const r of rows) {
       let tools: ClientToolSpec[];
       try { tools = JSON.parse(r.tools) as ClientToolSpec[]; } catch { continue; } // 坏数据
       const device: DeviceRef = { id: r.id, name: r.name, platform: r.platform };
       for (const t of tools) {
-        if (!t?.name) continue;
+        if (!t?.name || RETIRED_DEVICE_TOOLS.has(t.name)) continue;
         const cur = out.get(t.name) ?? { ...normalizeDeviceTool(t), devices: [] };
         if (!cur.devices!.some((d) => d.id === device.id)) cur.devices!.push(device);
         out.set(t.name, cur);
@@ -169,7 +197,7 @@ export class Sessions {
     if (!r || r.expires < Date.now()) return { error: "链接已失效，请回到 App 重新打开" };
     if (r.secret_hash !== await sha256(secret)) return { error: "链接无效" };
     const parent = r.parent === "legacy" ? null : this.get(r.parent);
-    if (r.parent !== "legacy" && !parent) return { error: "App 已经退出登录" };
+    if (r.parent !== "legacy" && (!parent || parent.expires != null)) return { error: "App 已经退出登录" };
     if (current && await this.verify(current.sessionId, current.secret)) return { path: r.path };
     const { token } = await this.create("web", parent ? `${browser}（${parent.name}）` : browser, parent?.id ?? null);
     return { path: r.path, token };
@@ -201,5 +229,5 @@ export class Sessions {
 function toInfo(r: Row): SessionInfo {
   let tools: string[] = [];
   try { tools = r.tools ? (JSON.parse(r.tools) as ClientToolSpec[]).map((t) => t.name) : []; } catch { /* 坏数据 */ }
-  return { id: r.id, platform: r.platform, name: r.name, created: r.created, lastSeen: r.last_seen, timeZone: r.time_zone, tools };
+  return { id: r.id, platform: r.platform, name: r.name, created: r.created, ...(r.expires == null ? {} : {expires:r.expires}), lastSeen: r.last_seen, timeZone: r.time_zone, tools };
 }

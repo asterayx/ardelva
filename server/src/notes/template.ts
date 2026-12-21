@@ -1,3 +1,4 @@
+import { writingTemplates } from "./writing";
 // 模板和日记：模板是普通笔记（默认放在「模板/」），新建笔记或插入时替换里面的变量。
 // 网页和服务器共用，iOS 的 NoteTemplates.swift 按同样的规则实现，用例见 test/fixtures/note-template.json。
 //
@@ -34,8 +35,10 @@ export interface NoteSettings {
   audioRetention: number;
   /// 删除的笔记在回收站里保留几天（-1 = 一直保留）
   trashDays: number;
-  /// 会议录音时显示实时字幕（默认关）
+  /// 会议录音时显示实时字幕（默认开）
   liveCaptions: boolean;
+  /// 整理会议纪要时在句末标出转写稿时间、链接到转写稿那一段（默认开）
+  meetingCitations: boolean;
   /// 笔记内容的语言（账号的 language）：新写进笔记的默认内容、默认文件夹名用它
   lang: NoteLang;
 }
@@ -44,7 +47,7 @@ export interface NoteSettings {
 export function noteSettings(s: {
   notesTemplateFolder?: string | null; notesDailyFolder?: string | null; notesDailyFormat?: string | null; notesDailyTemplate?: string | null;
   notesMeetingFolder?: string | null; meetingAudioRetention?: number | null; notesTrashDays?: number | null; language?: string | null;
-  meetingLiveCaptions?: boolean | null;
+  meetingLiveCaptions?: boolean | null; meetingCitations?: boolean | null;
 } | null | undefined): NoteSettings {
   const clean = (v: string | null | undefined, d: string) => (v ?? "").trim().replace(/^\/+|\/+$/g, "") || d;
   const lang = noteLang(s);
@@ -58,7 +61,8 @@ export function noteSettings(s: {
     lang,
     audioRetention: (AUDIO_RETENTION_CHOICES as readonly number[]).includes(Number(s?.meetingAudioRetention)) ? Number(s?.meetingAudioRetention) : 0,
     trashDays: (TRASH_DAYS_CHOICES as readonly number[]).includes(Number(s?.notesTrashDays)) ? Number(s?.notesTrashDays) : DEFAULT_TRASH_DAYS,
-    liveCaptions: s?.meetingLiveCaptions === true,
+    liveCaptions: s?.meetingLiveCaptions !== false,
+    meetingCitations: s?.meetingCitations !== false,
   };
 }
 
@@ -126,7 +130,14 @@ export function formatDate(fmt: string, d: DateParts): string {
 }
 
 /// 替换模板变量。cursor：{{cursor}} 的位置（UTF-16 偏移），没有为 null
-export function renderTemplate(tpl: string, v: { title: string; date: DateParts }): { text: string; cursor: number | null } {
+export function renderTemplate(tpl: string, v: { title: string; date: DateParts; eventUid?:string }): { text: string; cursor: number | null } {
+  if(tpl.includes("uid: {{event_uid}}")){
+    const id=v.eventUid??(typeof crypto!=="undefined" ? crypto.randomUUID?.():undefined)??"xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g,c=>{
+      const n=Math.floor(Math.random()*16);
+      return (c==="x"?n:(n&3)|8).toString(16);
+    });
+    tpl=tpl.replace("uid: {{event_uid}}","uid: "+id.toUpperCase()).replace("title: {{title}}",()=> "title: "+JSON.stringify(v.title));
+  }
   tpl = stripTypeKeys(tpl); // 定义类型用的属性（助理、快捷指令等）不带进新笔记
   let cursor: number | null = null;
   let out = "";
@@ -275,6 +286,9 @@ tags: [会议]
     name: "人",
     content: `---
 type: 人
+timezone:
+working_days: []
+working_hours:
 组织:
 职位:
 电话:
@@ -346,9 +360,24 @@ limit: 30
 `,
   },
   {
+    name: "日程",
+    content: `---
+type: 日程
+uid: {{event_uid}}
+title: {{title}}
+all_day: true
+start: {{date}}
+end: {{tomorrow}}
+busy: false
+---
+{{cursor}}`,
+  },
+  {
     name: "项目",
     content: `---
 type: 项目
+outcome:
+review_days:
 status: 进行中
 start: {{date}}
 due:
@@ -489,6 +518,7 @@ view: cards
 \`\`\`
 `,
   },
+  ...writingTemplates("zh"),
 ];
 
 /// 英文账号的默认模板（和中文的一一对应；属性名、类型名、小节标题用英文，读的时候两种语言都认）
@@ -557,6 +587,9 @@ tags: [meeting]
     name: "Person",
     content: `---
 type: Person
+timezone:
+working_days: []
+working_hours:
 organization:
 role:
 phone:
@@ -628,9 +661,24 @@ limit: 30
 `,
   },
   {
+    name: "Event",
+    content: `---
+type: Event
+uid: {{event_uid}}
+title: {{title}}
+all_day: true
+start: {{date}}
+end: {{tomorrow}}
+busy: false
+---
+{{cursor}}`,
+  },
+  {
     name: "Project",
     content: `---
 type: Project
+outcome:
+review_days:
 status: Active
 start: {{date}}
 due:
@@ -771,6 +819,7 @@ view: cards
 \`\`\`
 `,
   },
+  ...writingTemplates("en"),
 ];
 
 /// 某种语言的默认模板

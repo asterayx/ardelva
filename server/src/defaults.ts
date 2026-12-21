@@ -14,9 +14,9 @@ const service = (name: string, kind: ServiceKind, p: Partial<ServiceConfig> = {}
 /// id 固定（与 iOS MCPServer.defaultSearch 一致），每个账号都有、不能删除、地址和名称不能改，只能填 Key（访问令牌）、开关。
 /// Exa 只开放 web_search_exa（读网页用我们自己的 fetch_webpage）；Parallel 的工具在客户端按名称过滤，只留搜索。
 export const DEFAULT_SEARCH_MCP: readonly MCPServer[] = [
-  { id: "5EA4C400-0000-4000-8000-0000000000A1", name: "Exa 搜索（免费）", url: "https://mcp.exa.ai/mcp?tools=web_search_exa",
-    headers: "", enabled: true, requiresApproval: false, defaultSearch: true },
   { id: "5EA4C400-0000-4000-8000-0000000000A2", name: "Parallel 搜索（免费）", url: "https://search.parallel.ai/mcp",
+    headers: "", enabled: true, requiresApproval: false, defaultSearch: true },
+  { id: "5EA4C400-0000-4000-8000-0000000000A1", name: "Exa 搜索（免费）", url: "https://mcp.exa.ai/mcp?tools=web_search_exa",
     headers: "", enabled: true, requiresApproval: false, defaultSearch: true },
 ];
 
@@ -47,6 +47,10 @@ export function normalizeDefaultSearchMCP(list: MCPServer[], enabled: boolean): 
     out.push({ ...d, headers: typeof s.headers === "string" ? s.headers : "", enabled: s.enabled !== false, requiresApproval: s.requiresApproval === true });
   }
   for (const d of DEFAULT_SEARCH_MCP) if (!seen.has(d.id)) out.push({ ...d });
+  // 固定免费服务的顺序，保留用户添加的 MCP 的位置和各自的配置。
+  const first = out.findIndex(isDefaultSearchMCP);
+  const parallel = out.findIndex((s) => s.id === DEFAULT_SEARCH_MCP[0].id);
+  if (first !== parallel) [out[first], out[parallel]] = [out[parallel], out[first]];
   return JSON.stringify(out) === JSON.stringify(list) ? list : out;
 }
 
@@ -82,6 +86,7 @@ export function defaultConfig(searchMCP = true, models: DefaultModels = {}): Use
   };
   const services = [
     service("Qwen3-ASR", "openaiTranscription", { baseURL: TG, model: "Qwen3-ASR-1.7B" }),
+    ...(searchMCP && hostedModel(TG) ? hostedReaders() : []),
     service("本机提取", "localExtract"),
     service("Apple 地图", "appleMaps"),
     service("Qwen3-Embedding-8B", "openaiEmbedding", { baseURL: TG, model: "Qwen3-Embedding-8B", dimensions: 1024, qwenTemplate: true }),
@@ -90,3 +95,10 @@ export function defaultConfig(searchMCP = true, models: DefaultModels = {}): Use
   ];
   return { ...emptyConfig(), providers: [provider], selectedProviderID: provider.id, services, mcpServers };
 }
+
+// Only provision external readers on the hosted deployment, never for a private model URL.
+export const hostedModel = (url?: string) => !!url && sameBase(url, "https://tg.ardelva.ai/v1");
+export const hostedReaders = () => [
+  service("Parallel.ai Extract", "parallelExtract"),
+  service("Jina Reader", "jinaReader", { baseURL: "https://r.jina.ai" }),
+];

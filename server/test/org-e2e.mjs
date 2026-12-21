@@ -73,6 +73,11 @@ const llm = http.createServer((req, res) => {
       res.writeHead(200, { "content-type": "application/json" });
       return res.end(JSON.stringify({ data: [{ id: "alpha" }, { id: "alpha" }, { id: "<html>" }, { id: "beta" }] }));
     }
+    if (req.url === "/v1/audio/speech") {
+      assert.equal(req.headers.authorization,"Bearer managed-voice");
+      res.writeHead(200,{"content-type":"audio/mpeg"});
+      return res.end("managed audio");
+    }
     llmAuth.push(req.headers.authorization ?? "");
     const j = JSON.parse(body || "{}");
     if (!j.stream) {
@@ -152,7 +157,7 @@ const provider = (id, name) => ({ id, name, format: "openai", baseURL: `http://1
 
 async function startServer(vars) {
   const cwd = testWorkspace([
-    `AUTH_TOKENS={"${TOKEN}":"tester","cold-config":"cold","cold-run":"first"}`, "MASTER_KEY=local-master-key", "DEFAULT_SEARCH_MCP=off", "ALLOW_PRIVATE_HOSTS=127.0.0.1",
+    `AUTH_TOKENS={"${TOKEN}":"tester","cold-config":"cold","cold-run":"first"}`, "MASTER_KEY=local-master-key", "DEFAULT_SEARCH_MCP=off", "ALLOW_PRIVATE_HOSTS=127.0.0.1", `ORG_INTERNAL_AI_URLS=http://127.0.0.1:${LLM_PORT}/v1`,
     `OIDC_ISSUER=${ISSUER}`, `OIDC_CLIENT_ID=${CLIENT_ID}`, `OIDC_CLIENT_SECRET=${CLIENT_SECRET}`, ...vars,
   ].join("\n") + "\n");
   const dev = spawn("npx", ["vite", "--port", String(WORKER_PORT), "--host", "127.0.0.1", "--strictPort"], { cwd, stdio: ["ignore", "pipe", "pipe"], detached: true });
@@ -198,7 +203,10 @@ async function cloudRound() {
   let r = await alice.ok("GET", "/orgs");
   assert.deepEqual(r.orgs, []);
   assert.equal(r.canCreate, true);
-  const { org } = await alice.ok("POST", "/orgs", { name: "Acme" });
+  const create = { name: "Acme", requestId: crypto.randomUUID() };
+  const { org } = await alice.ok("POST", "/orgs", create);
+  assert.equal((await alice.ok("POST", "/orgs", create)).org.id, org.id);
+  assert.equal((await alice.no("POST", "/orgs", { ...create, name: "Other" })).status, 409);
   assert.match(org.id, /^o-[a-z0-9]{20}$/);
   assert.equal(org.role, "owner");
   const O = `/o/${org.id}`;
@@ -269,6 +277,13 @@ async function cloudRound() {
   // 组织配置：只有管理员能看、能改；成员能用，看不到 Key
   assert.equal((await bob.no("GET", `${O}/config`)).status, 403);
   const PID = uuid();
+  for (const [coll,item] of [
+    ["providers",{...provider(PID,"external"),baseURL:"https://api.mistral.ai/v1"}],
+    ...["openaiEmbedding","rerankAPI","openaiTranscription","deepgram"].map(kind =>
+      ["services",{id:uuid(),kind,baseURL:"https://api.elevenlabs.io/v1"}]),
+  ]) {
+    assert.equal((await alice.no("POST", O+"/config/ops",{baseRev:0,ops:[{op:"put",coll,item}]})).status,403);
+  }
   r = await alice.ok("POST", `${O}/config/ops`, { baseRev: 0, ops: [{ op: "put", coll: "providers", item: provider(PID, "Acme 模型") }, { op: "select", providerID: PID }], secrets: { [`provider.${PID}`]: "org-secret-key" } });
   assert.deepEqual(r.secretKeys, [`provider.${PID}`]);
   assert.equal(r.config.selectedProviderID, PID);
@@ -414,7 +429,8 @@ async function cloudRound() {
   assert.match(cfg.detail, /Acme 模型/);
   assert.ok(!JSON.stringify(audit).includes("org-secret-key"), "审计日志不能记 Key");
   const once = await alice.ok("POST", `${O}/invite-links`, { maxUses: 1 });
-  const attempts = await Promise.all([tester, dave].map(u => u.raw("POST", "/orgs/join", { code: once.code })));
+  assert.equal((await tester.no("POST", "/orgs/join", { code: once.code })).status, 404);
+  const attempts = await Promise.all([carol, dave].map(u => u.raw("POST", "/orgs/join", { code: once.code })));
   assert.deepEqual(attempts.map(x => x.status).sort(), [200, 404]);
   const emails = Array.from({ length: 200 }, (_, i) => `batch${i}@example.com`);
   const start = Date.now();
@@ -445,7 +461,16 @@ async function selfhostRound() {
   // 组织配置一个模型：新成员登录后直接用它，个人默认的外部服务不出现
   const PID = uuid();
   await tester.ok("POST", `${O}/config/ops`, { baseRev: 0, ops: [{ op: "put", coll: "providers", item: provider(PID, "内部模型") }, { op: "select", providerID: PID }], secrets: { [`provider.${PID}`]: "internal-key" } });
-  const cold = await tokenUser("cold", "cold-config").ok("GET", "/config");
+  const voice = uuid();
+  await tester.ok("POST", O+"/config/ops", {baseRev:1,ops:[
+    {op:"put",coll:"services",item:{kind:"openaiTTS",id:voice,name:"Managed voice",model:"tts",baseURL:provider(PID,"").baseURL,extraHeaders:""}},
+    {op:"active",category:"tts",serviceID:voice}
+  ],secrets:{["service."+voice]:"managed-voice"}});
+  const member=tokenUser("cold", "cold-config");
+  const cold = await member.ok("GET", "/config");
+  assert.ok(cold.config.services.some(s=>s.id===voice && s.managedBy?.id===info.id));
+  assert.ok(!JSON.stringify(cold).includes("managed-voice"));
+  assert.equal(await member.ok("POST","/tts",{serviceId:voice,text:"个人库朗读"}),"managed audio");
   assert.equal(cold.org.restricted, true);
   assert.deepEqual(cold.config.providers.map(p => p.id), [PID]);
   const first = tokenUser("first", "cold-run");
@@ -484,6 +509,7 @@ async function separateRound() {
   assert.equal((await alice.ok("GET", "/orgs")).canCreate, true);
   assert.equal((await bob.ok("GET", "/orgs")).canCreate, false);
   assert.equal((await bob.no("POST", "/orgs", { name: "blocked", userId: "lt-alice" })).status, 403);
+  assert.equal((await bob.no("POST", "/orgs", { name: "blocked", example: true })).status, 403);
   const id = uuid();
   const setProvider = (key) => ({
     ops: [{ op: "put", coll: "providers", item: provider(id, key + " model") }, { op: "select", providerID: id }],
@@ -515,10 +541,21 @@ async function separateRound() {
     await alice.ok("POST", path + "/access", { version: 1, subject: "*", role: "editor" });
     const chat = await alice.ok("POST", path + "/create", { kind: "chat", title: "chat" });
     const ask = path + "/ask/" + chat.id;
+    for (const kind of ["openaiTTS","appleTTS"]) {
+      const item={id:uuid(),kind,name:"voice"};
+      assert.equal((await alice.no("POST",O+"/config/ops",{baseRev:0,ops:[{op:"put",coll:"services",item}]})).status,403);
+    }
+    await bob.ok("POST",ask,{text:"personal by default"});
+    assert.equal(llmAuth.pop(),"Bearer personal");
+    await alice.ok("PUT", O+"/policies",{teamApiPriority:"organization"});
+    await bob.ok("POST",ask,{text:"organization not configured"});
+    assert.equal(llmAuth.pop(),"Bearer personal");
+    await alice.ok("PUT", O+"/policies",{teamPersonalApi:"off"});
     assert.equal((await bob.no("POST", ask, { text: "no fallback" })).status, 409);
     assert.equal(llmAuth.length, 0);
-    const cfg = await alice.ok("POST", O + "/config/ops", { baseRev: 0, ...setProvider(key) });
-    const params = { ...query, baseRev: cfg.rev };
+    await alice.ok("POST", O + "/config/ops", { baseRev: (await alice.ok("GET",O+"/config")).rev, ...setProvider(key) });
+    if(key==="company-a") await alice.ok("PUT",O+"/policies",{teamPersonalApi:"on"});
+    const params = { ...query, baseRev: (await alice.ok("GET",O+"/config")).rev };
     assert.equal((await bob.no("POST", O + "/config/models", params)).status, 403);
     assert.equal((await alice.no("POST", O + "/config/models", { ...params, baseRev: -1 })).status, 409);
     assert.deepEqual((await alice.ok("POST", O + "/config/models", params)).models, ["alpha", "beta"]);
@@ -549,9 +586,49 @@ async function separateRound() {
   log("separate providers, same UUID, allowlist, usage, search defaults and departure ok");
 }
 
+// MARK: 未验证的请求不建立账号
+
+/// 默认组织没有指定 owner 时，第一个加入的人成为 owner。带着格式正确但从未签发过的令牌到达的请求
+/// 不能留下账号，也不能触发加入默认组织，否则任何人都能抢在管理员之前成为 owner，或者灌入假成员。
+async function unverifiedRound() {
+  const fake = (id) => `${id}~AAAAAAAAAAAAAAAAAAAAAA~BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB`;
+  const bearer = (id) => ({ authorization: `Bearer ${fake(id)}` });
+  for (const path of ["/api/me", "/api/config", "/api/orgs", "/api/conversations"]) {
+    assert.equal((await fetch(BASE + path, { headers: bearer("ghost-api") })).status, 401, path);
+  }
+  assert.equal((await fetch(`${BASE}/api/ws?token=${encodeURIComponent(fake("ghost-ws"))}`)).status, 401);
+  let r = await fetch(BASE + "/auth/redeem", { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ code: fake("ghost-redeem"), verifier: "v".repeat(43) }) });
+  assert.equal(r.status, 400);
+  r = await fetch(`${BASE}/auth/handoff?code=${encodeURIComponent(fake("ghost-handoff"))}`, { redirect: "manual" });
+  assert.equal(r.status, 400);
+  r = await fetch(BASE + "/auth/logout", { method: "POST", headers: bearer("ghost-logout") });
+  assert.equal(r.status, 200);
+  // 后台维护在请求之后几秒运行：等它有机会执行
+  await new Promise((done) => setTimeout(done, 8000));
+
+  // 第一位真正登录的人才是默认组织的 owner，成员里只有他
+  const tester = tokenUser("tester", TOKEN);
+  const orgs = await tester.ok("GET", "/orgs");
+  assert.equal(orgs.orgs.length, 1);
+  assert.equal(orgs.orgs[0].role, "owner");
+  const O = `/o/${orgs.orgs[0].id}`;
+  assert.deepEqual((await tester.ok("GET", `${O}/members`)).map((m) => m.userId), ["tester"]);
+  // 再来一批未验证的请求，成员仍然不变
+  await fetch(BASE + "/api/me", { headers: bearer("ghost-late") });
+  await new Promise((done) => setTimeout(done, 7000));
+  assert.deepEqual((await tester.ok("GET", `${O}/members`)).map((m) => m.userId), ["tester"]);
+  log("unverified requests ok");
+}
+
 async function main() {
   await new Promise((r) => idp.listen(IDP_PORT, r));
   await new Promise((r) => llm.listen(LLM_PORT, r));
+  if (process.argv.includes("--unverified")) {
+    const only = await startServer(["DEFAULT_ORG=示例公司"]);
+    try { await unverifiedRound(); } catch (e) { console.error(only.out.slice(-4000)); throw e; } finally { await stop(only); }
+    return log("ALL PASSED");
+  }
   // 云端模拟部署显式指定个人默认模型，私有化部署仍不预置模型。
   let st = await startServer(["ORG_SERVICE_MODE=managed", `DEFAULT_LLM_BASE_URL=http://127.0.0.1:${LLM_PORT}/v1`]);
   try {
@@ -568,6 +645,11 @@ async function main() {
   try {
     await separateRound();
   } catch (e) { console.error(st.out.slice(-2000)); throw e; } finally { await stop(st); }
+  st = await startServer(["DEFAULT_ORG=示例公司"]);
+  try {
+    log("round 4: unverified requests");
+    await unverifiedRound();
+  } catch (e) { console.error(st.out.slice(-4000)); throw e; } finally { await stop(st); }
   log("ALL PASSED");
 }
 

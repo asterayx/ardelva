@@ -90,6 +90,7 @@ final class CloudPush {
 
     /// 点紧急邮件的推送：到「笔记」打开那篇详情（还没同步下来时先同步）
     func openNote(_ path: String) {
+        PerfMarks.mark("note.open")
         guard let store, let notes else {
             pendingNote = path
             return

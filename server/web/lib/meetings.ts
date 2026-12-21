@@ -5,9 +5,8 @@
 // 已登录网页把未上传的段存入 IndexedDB，重登同一账号后恢复（关掉页面前会提醒）。
 import { create } from "zustand";
 import { recordings, type RecordingKey, type Segment } from "./recordingStore";
-import { api, auth, APIError, ndjson, upload, type StreamHandlers } from "./api";
-import { PcmCapture, pcmWav } from "./speechstream";
-import { encodeOggOpus } from "./oggopus";
+import { api, auth, onSessionEnd, APIError, ndjson, upload, type StreamHandlers } from "./api";
+import { PcmCapture, speechAudio } from "./speechstream";
 import { LiveCaptions } from "./meetingCaptions";
 import { SpeechCutter, pcmRms } from "../../src/speech-cutter";
 import { t } from "./i18n";
@@ -21,7 +20,9 @@ export interface Meeting {
   notePath: string | null;
   transcriptId: string;
   transcriptPath: string | null;
-  chunks: { pending: number; done: number; failed: number; recordedMs: number };
+  chunks: { pending: number; done: number; failed: number; recordedMs: number; retryable?: number };
+  /// 这个会议显示不显示实时字幕：null 跟着设置
+  captions?: boolean | null;
   /// 最后一段录音结束的时间（毫秒）
   lastAt?: number | null;
   /// 导入的音频：还在切分的个数、切分失败的文件
@@ -46,6 +47,8 @@ export type Track = "me" | "others" | "room";
 
 const qs = (o: Record<string, string | number>) => Object.entries(o).map(([k, v]) => `${k}=${encodeURIComponent(String(v))}`).join("&");
 
+export type EnhancedNote = { content: string; noteId: string; path: string; baseRev: number; sourceHash?: string };
+
 export const MeetingsAPI = {
   list: () => api<{ meetings: Meeting[] }>("GET", "/meetings").then((r) => r.meetings),
   open: async (input: MeetingInput) => {
@@ -63,11 +66,15 @@ export const MeetingsAPI = {
   importAudio: (id: string, file: File, onProgress?: (loaded: number, total: number) => void) =>
     upload<{ id: string; status: string }>(`/meetings/${id}/audio?${qs({ name: file.name })}`, file, onProgress),
   clearAudioErrors: (id: string) => api("DELETE", `/meetings/${id}/audio`),
+  /// 这个会议显示不显示实时字幕（null：跟着设置）
+  setCaptions: (id: string, captions: boolean | null) => api<{ meeting: Meeting }>("PATCH", `/meetings/${id}`, { captions }).then((r) => r.meeting),
+  /// 重新转写没转写成的段
+  retry: (id: string) => api<{ queued: number }>("POST", `/meetings/${id}/retry`, {}),
   /// 整理在服务器后台做（断开了也会做完）：最近一次的状态和结果
-  enhanceState: (id: string) => api<{ status: "none" | "running" | "done" | "failed"; result?: { content: string }; error?: string }>("GET", `/meetings/${id}/enhance`),
+  enhanceState: (id: string) => api<{ status: "none" | "running" | "done" | "failed"; result?: EnhancedNote; error?: string }>("GET", `/meetings/${id}/enhance`),
   clearEnhance: (id: string) => api("DELETE", `/meetings/${id}/enhance`).catch(() => undefined),
   enhance: async (id: string, content: string, h: StreamHandlers) =>
-    JSON.parse(await ndjson(`/meetings/${id}/enhance`, { content }, h)) as { content: string; noteId: string; path: string; baseRev: number },
+    JSON.parse(await ndjson(`/meetings/${id}/enhance`, { content }, h)) as EnhancedNote,
 };
 
 /// 全部会议（按笔记 / 日程找会议用）
@@ -89,7 +96,13 @@ const SILENCE = 0.006;
 /// 切段时看音量的一帧：20 ms（16 kHz）
 const FRAME = 320;
 
-interface Pending { key: RecordingKey; ready?: Promise<Segment | undefined>; tries: number }
+/// notBefore：上次失败了，这个时间以后再试（期间先传后面的段）
+interface Pending { key: RecordingKey; ready?: Promise<Segment | undefined>; tries: number; notBefore?: number }
+
+/// 另一个标签页正在传这一段：过一会儿再看
+class HeldElsewhere extends Error {}
+/// 编不出音频（浏览器出错）：这一段没法传，不再重试
+class NotEncoded extends Error {}
 
 interface RecorderState {
   meetingId: string | null;
@@ -103,9 +116,15 @@ interface RecorderState {
   storageWarning: boolean;
   uploadError: string | null;
   error: string | null;
-  /// 实时字幕：最近说的一两句（没开为空）
+  /// 实时字幕：定稿的最近几句（黑字）、还在说的（灰字）；没开为空
   caption: string;
+  captionLive: string;
+  /// 实时字幕开着没有、识别出的错（给用户看）
+  captionsOn: boolean;
+  captionError: string | null;
   start: (m: Meeting, withSystem: boolean, opts?: { captions?: boolean }) => Promise<void>;
+  /// 录音中途打开、关掉实时字幕
+  setCaptions: (on: boolean) => void;
   stop: () => Promise<void>;
 }
 
@@ -182,8 +201,23 @@ let tracks: TrackRecorder[] = [];
 let starting = false;
 let ctx: AudioContext | null = null;
 let captions: LiveCaptions | null = null;
+/// 字幕旁听的声音（两轨时是混在一起的）
+let captionSource: MediaStream | null = null;
 const queue: Pending[] = [];
 let pumping = false;
+let ending = false;
+// Flush PCM synchronously under the original account, then await IndexedDB, never the network.
+onSessionEnd(async () => {
+  ending = true;
+  window.clearTimeout(retryTimer);
+  await useRecorder.getState().stop();
+  const pending = await Promise.allSettled(queue.map(p => p.ready));
+  if (pending.some(p => p.status === "rejected" || p.value)) {
+    window.alert(t("录音未能全部保存，请检查浏览器存储空间。"));
+  }
+  window.removeEventListener("beforeunload", warnUnload);
+});
+
 
 export const useRecorder = create<RecorderState>((set, get) => ({
   meetingId: null,
@@ -196,9 +230,12 @@ export const useRecorder = create<RecorderState>((set, get) => ({
   uploadError: null,
   error: null,
   caption: "",
+  captionLive: "",
+  captionsOn: false,
+  captionError: null,
 
   start: async (m, withSystem, opts) => {
-    if (get().meetingId || starting) return;
+    if (ending || get().meetingId || starting) return;
     starting = true;
     try {
       await startRecording(m, withSystem, opts?.captions ?? false);
@@ -207,18 +244,45 @@ export const useRecorder = create<RecorderState>((set, get) => ({
     }
   },
 
+  setCaptions: (on) => {
+    if (!get().meetingId) return;
+    if (on) startCaptions(); else stopCaptions();
+  },
+
   stop: async () => {
     if (!get().meetingId) return;
     // 停止采集会同步登记尾段，排队中的编码和重传继续使用原会话。
     stopCapture();
-    set({ meetingId: null, level: 0, mixed: false, caption: "" });
+    set({ meetingId: null, level: 0, mixed: false, caption: "", captionLive: "", captionsOn: false, captionError: null });
     if (!queue.length) window.removeEventListener("beforeunload", warnUnload);
   },
 }));
 
+function startCaptions() {
+  if (captions || !ctx || !captionSource) return;
+  const set = useRecorder.setState;
+  try {
+    captions = new LiveCaptions(ctx, captionSource, (c) => set({ caption: c.text, captionLive: c.live }),
+      (msg) => set({ captionError: msg }));
+    captions.start();
+    set({ captionsOn: true, captionError: null });
+  } catch {
+    // 字幕是可选项，浏览器拒绝时仍要继续录音
+    captions?.stop();
+    captions = null;
+  }
+}
+
+function stopCaptions() {
+  captions?.stop();
+  captions = null;
+  useRecorder.setState({ captionsOn: false, caption: "", captionLive: "", captionError: null });
+}
+
 function stopCapture() {
   captions?.stop();
   captions = null;
+  captionSource = null;
   tracks.forEach(t => t.stop());
   tracks = [];
   streams.forEach(s => s.getTracks().forEach(x => x.stop()));
@@ -255,6 +319,10 @@ async function startRecording(m: Meeting, withSystem: boolean, showCaptions: boo
       warning = t("共享里没有声音，这次只录麦克风：要录会议声音，请选择会议所在的标签页，并打开「同时分享标签页音频」。Mac 上的 Chrome 只能分享标签页的声音；用桌面版飞书、腾讯会议、Zoom 开会时请用 Mac 录音助手");
     }
   }
+  if (ending) {
+    for (const track of [...mic.getTracks(), ...(sys?.getTracks() ?? [])]) track.stop();
+    return;
+  }
   const session = crypto.randomUUID();
   const sessionStart = Date.now();
   streams = sys ? [mic, sys] : [mic];
@@ -271,23 +339,15 @@ async function startRecording(m: Meeting, withSystem: boolean, showCaptions: boo
       ? [new TrackRecorder(c, mic, "me", emit("me"), level), new TrackRecorder(c, sysAudio, "others", emit("others"))]
       : [new TrackRecorder(c, mic, "room", emit("room"), level)];
     tracks.forEach((t) => t.start());
-    // 实时字幕：两轨时把两路声音混在一起送
-    if (showCaptions) {
+    // 实时字幕：两轨时把两路声音混在一起送（录音中途也可以打开、关掉）
+    captionSource = mic;
+    if (sysAudio) {
       try {
-        let src = mic;
-        if (sysAudio) {
-          const dest = c.createMediaStreamDestination();
-          c.createMediaStreamSource(mic).connect(dest);
-          c.createMediaStreamSource(sysAudio).connect(dest);
-          src = dest.stream;
-        }
-        captions = new LiveCaptions(c, src, (text) => set({ caption: text }));
-        captions.start();
-      } catch {
-        // 字幕是可选项，浏览器拒绝建立识别连接时仍要继续录音。
-        captions?.stop();
-        captions = null;
-      }
+        const dest = c.createMediaStreamDestination();
+        c.createMediaStreamSource(mic).connect(dest);
+        c.createMediaStreamSource(sysAudio).connect(dest);
+        captionSource = dest.stream;
+      } catch { /* 混不了就只听麦克风 */ }
     }
     // 停止共享（浏览器的「停止共享」按钮）：只停对方那一轨
     sys?.getAudioTracks()[0]?.addEventListener("ended", () => {
@@ -300,7 +360,8 @@ async function startRecording(m: Meeting, withSystem: boolean, showCaptions: boo
       void useRecorder.getState().stop();
       set({ error: t("麦克风断开了，录音已停止") });
     });
-    set({ meetingId: m.id, title: m.title, startedAt: sessionStart, mixed: !!sys, level: 0, error: warning, caption: "" });
+    set({ meetingId: m.id, title: m.title, startedAt: sessionStart, mixed: !!sys, level: 0, error: warning, caption: "", captionLive: "", captionsOn: false, captionError: null });
+    if (showCaptions) startCaptions();
     window.addEventListener("beforeunload", warnUnload);
   } catch (error) {
     stopCapture();
@@ -319,7 +380,7 @@ function enqueue(c: Omit<Segment, "blob"> & { start: number; session: string; tr
   const key: RecordingKey = [auth.userId, start, session, seq, track];
   // 停止采集时同步排队。即使队首正在重试，也要立即编码并保存后续每一段。
   const ready = (async () => {
-    const blob = await encodeOggOpus(chunks).catch(() => null) ?? pcmWav(chunks);
+    const blob = await speechAudio(chunks);
     const segment = { ...info, blob };
     if (key[0]) {
       try { await recordings.save(key, segment); return; }
@@ -346,10 +407,12 @@ export function resumeRecordings(keys: RecordingKey[]) {
 
 async function deliver(p: Pending) {
   const [owner, start, session, seq, track] = p.key;
-  const memory = await p.ready;
+  let memory: Segment | undefined;
+  try { memory = await p.ready; } catch (e) { throw new NotEncoded(e instanceof Error ? e.message : String(e)); }
   const send = async () => {
     const segment = memory ?? await recordings.read(p.key);
     if (!segment) return; // 另一个标签页已完成
+    if (ending) throw new APIError("Account changed", 401);
     if (owner && (auth.changed() || owner !== auth.userId)) throw new APIError("Account changed", 401);
     const { meetingId, at, duration, blob } = segment;
     try {
@@ -362,31 +425,52 @@ async function deliver(p: Pending) {
     }
     if (!memory) await recordings.remove(p.key);
   };
-  // 先加锁再读取，标签页关闭会自动释放锁。不支持 Web Locks 时服务端按会话、轨道和序号去重。
+  // 先加锁再读取，标签页关闭会自动释放锁；别的标签页拿着锁时不等它（不然整个队列跟着卡住），过一会儿再看。
+  // 不支持 Web Locks 时服务端按会话、轨道和序号去重。
   return !memory && navigator.locks
-    ? navigator.locks.request("ardelva.recording." + JSON.stringify(p.key), send)
+    ? navigator.locks.request("ardelva.recording." + JSON.stringify(p.key), { ifAvailable: true }, (lock) => {
+      if (!lock) throw new HeldElsewhere();
+      return send();
+    })
     : send();
 }
 
 let retryTimer: number | undefined;
 async function pump() {
-  if (pumping) return;
+  if (ending || pumping) return;
   window.clearTimeout(retryTimer);
   pumping = true;
+  const done = (p: Pending, patch: Partial<RecorderState>) => {
+    queue.splice(queue.indexOf(p), 1);
+    useRecorder.setState({ queued: queue.length, ...patch, ...(queue.length ? {} : { storageWarning: false }) });
+  };
   try {
-    while (queue.length) {
-      const p = queue[0];
+    for (;;) {
+      if (ending) return;
+      // 失败的段等到点再试，期间照样传后面的（和 App 一样：一段传不上去不挡住后面的）
+      const p = queue.find((x) => (x.notBefore ?? 0) <= Date.now());
+      if (!p) break;
       try {
         const failure = await deliver(p);
-        queue.shift();
-        useRecorder.setState({ queued: queue.length, uploadError: failure ?? null,
-          ...(queue.length ? {} : { storageWarning: false }) });
+        done(p, { uploadError: failure ?? null });
       } catch (e) {
         if (e instanceof APIError && e.status === 401) return;
-        useRecorder.setState({ uploadError: navigator.onLine ? t("上传失败，正在重试") : t("网络断了，恢复后自动补传") });
-        retryTimer = window.setTimeout(() => void pump(), Math.min(30_000, 2000 * 2 ** Math.min(++p.tries, 4)));
-        return;
+        if (e instanceof NotEncoded) { done(p, { uploadError: t("有一段录音没能保存：{error}", { error: e.message }) }); continue; }
+        if (e instanceof APIError && e.status === 403 && !(await p.ready?.catch(() => undefined))) {
+          // Retain in IndexedDB for this owner, without blocking other meetings.
+          done(p, { uploadError: t("录音已保存在本机，恢复权限后请重新登录补传。") });
+          continue;
+        }
+        if (!(e instanceof HeldElsewhere)) {
+          useRecorder.setState({ uploadError: navigator.onLine ? t("上传失败，正在重试") : t("网络断了，恢复后自动补传") });
+          p.tries++;
+        }
+        p.notBefore = Date.now() + (e instanceof HeldElsewhere ? 5000 : Math.min(30_000, 2000 * 2 ** Math.min(p.tries, 4)));
       }
+    }
+    if (queue.length) {
+      const next = Math.min(...queue.map((x) => x.notBefore ?? 0));
+      retryTimer = window.setTimeout(() => void pump(), Math.max(0, next - Date.now()));
     }
   } finally {
     pumping = false;
@@ -394,7 +478,7 @@ async function pump() {
   }
 }
 
-if (typeof window !== "undefined") window.addEventListener("online", () => void pump());
+if (typeof window !== "undefined") window.addEventListener("online", () => { for (const p of queue) p.notBefore = 0; void pump(); });
 
 /// 0:03:12
 export function elapsed(ms: number): string {

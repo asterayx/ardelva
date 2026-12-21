@@ -4,7 +4,7 @@ import Foundation
 
 enum NotePaths {
     static let maxNoteBytes = 1024 * 1024
-    static let maxAttachmentBytes = 20 * 1024 * 1024
+    static let maxAttachmentBytes = 50 * 1024 * 1024
 
     /// 规范化并校验路径：NFC、/ 分隔、不以 / 开头、没有 . / .. / 空段 / 隐藏段 / 非法字符。不合法返回 nil
     static func normalize(_ raw: String) -> String? {
@@ -287,6 +287,19 @@ enum NotePaths {
             add(ns.substring(with: r))
         }
         return out
+    }
+
+    /// 用文档那一屏（网页的文档预览：翻页、AI 摘要、读书笔记、问这份文件）打开的附件，和 server/src/notes/documentBrief.ts 的 isDocument 一致
+    static func isDocument(_ p: String) -> Bool {
+        ["pdf", "ppt", "pptx"].contains((p as NSString).pathExtension.lowercased())
+    }
+
+    /// 文档那一屏的地址（server/web/embed/screen.tsx 的 /document）
+    static func documentScreen(_ p: String) -> String {
+        var c = URLComponents()
+        c.path = "/document"
+        c.queryItems = [URLQueryItem(name: "path", value: p)]
+        return c.string ?? "/document"
     }
 
     static func isImage(_ p: String) -> Bool {

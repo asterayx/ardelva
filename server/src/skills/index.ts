@@ -69,6 +69,7 @@ interface Deps {
   sandbox?: SandboxGetter | null;
   fetch?: typeof fetch;
   /// 设置里的品牌（设置 → 品牌）和读 Logo 文件：加载内置的「品牌」技能时附上，Logo 复制进沙盒
+  resolveBrand?: () => Promise<import("../notes/brandChoice").BrandSource>;
   brand?: () => BrandConfig | null;
   brandLogo?: (ref: LogoRef) => Promise<Uint8Array | null>;
 }
@@ -270,7 +271,7 @@ export class SkillsService {
       .map(({ rel, e }) => ({ rel, read: () => this.bytesOf(e) }));
     // 内置的「品牌」技能：附上设置里的品牌（颜色、字体、公司名、THEME），Logo 复制成 refs/logo-light.<扩展名>、refs/logo-dark.<扩展名>
     const brandDir = this.builtinFolder("brand");
-    if (brandDir && pathKey(s.folder) === pathKey(brandDir)) copies.push(...this.brandSection(lines, s.folder));
+    if (brandDir && pathKey(s.folder) === pathKey(brandDir)) copies.push(...await this.brandSection(lines, s.folder));
     const getter = this.d.sandbox;
     if (getter && ctx.env?.SANDBOX) {
       try {
@@ -296,8 +297,9 @@ export class SkillsService {
   }
 
   /// 「品牌」技能加载时附上的「设置里的品牌」一节；返回要复制进沙盒的 Logo 文件
-  private brandSection(lines: string[], folder: string): { rel: string; read: () => Promise<Uint8Array | null> }[] {
-    const b = this.d.brand?.() ?? null;
+  private async brandSection(lines: string[], folder: string) {
+    const source = await this.d.resolveBrand?.();
+    const b = source ? source.brand : this.d.brand?.() ?? null;
     if (!brandHasContent(b)) {
       const f = withDefaultFonts(undefined);
       lines.push("", "## 设置里的品牌", "", "「设置 → 品牌」里还没有填品牌资料（颜色、Logo）。",
@@ -317,7 +319,7 @@ export class SkillsService {
     const copies: { rel: string; read: () => Promise<Uint8Array | null> }[] = [];
     for (const [k, label] of [["light", "浅色背景用（白底页面、PDF、Word）"], ["dark", "深色背景用（深色封面、深色版式）"]] as const) {
       const ref = b.logo[k];
-      const read = this.d.brandLogo;
+      const read = source?.readLogo ?? this.d.brandLogo;
       if (!ref || !read) continue;
       const rel = `refs/logo-${k}.${LOGO_TYPES[ref.mime]}`;
       copies.push({ rel, read: () => read(ref) });
@@ -351,6 +353,10 @@ export class SkillsService {
 
   /// 从 zip 导入（一个包里可以有多个技能）
   async importZip(data: Uint8Array, source: string, device: string | null, sub = "", sourceFor?: (root: string) => string): Promise<ImportResult> {
+    return this.d.notes.publishChanges(() => this.importZipBatch(data, source, device, sub, sourceFor));
+  }
+
+  private async importZipBatch(data: Uint8Array, source: string, device: string | null, sub = "", sourceFor?: (root: string) => string): Promise<ImportResult> {
     if (data.byteLength > MAX_IMPORT_BYTES) throw new SkillError(`压缩包太大（超过 ${MAX_IMPORT_BYTES / 1024 / 1024} MB）`);
     let zip;
     try { zip = readZip(data); } catch { throw new SkillError("不是有效的 zip 文件"); }
@@ -389,7 +395,7 @@ export class SkillsService {
           const name = r.toUpperCase() === SKILL_FILE.toUpperCase() ? SKILL_FILE : r;
           const path = normalizePath(`${this.dir()}/${folder}/${name}`);
           if (!path) { errors.push(`${folder}：跳过了不能当路径的文件 ${r}`); continue; }
-          if (zip.size(x.raw) > MAX_ATTACHMENT_BYTES) { errors.push(`${folder}：${r} 超过 20 MB，跳过`); continue; }
+          if (zip.size(x.raw) > MAX_ATTACHMENT_BYTES) { errors.push(`${folder}：${r} 超过 50 MiB，跳过`); continue; }
           if (files.length >= MAX_FILES_PER_SKILL) { errors.push(`${folder}：文件超过 ${MAX_FILES_PER_SKILL} 个，其余跳过`); break; }
           const b = await zip.bytes(x.raw);
           if (!b) continue;
@@ -478,6 +484,10 @@ export class SkillsService {
 
   /// 添加（或恢复成内置版本）：文件复制进技能文件夹，技能需要的知识库页面没有时用模板新建（已有的不动）
   async addBuiltin(id: string, device: string | null): Promise<ImportResult> {
+    return this.d.notes.publishChanges(() => this.addBuiltinBatch(id, device));
+  }
+
+  private async addBuiltinBatch(id: string, device: string | null): Promise<ImportResult> {
     const skill = builtinSkill(id);
     if (!skill) throw new SkillError("没有这个内置技能", 404);
     const existing = this.builtinFolder(id);

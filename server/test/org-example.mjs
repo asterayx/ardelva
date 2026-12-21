@@ -1,0 +1,61 @@
+// Isolated, no credentials, identity provider, email, model or production writes.
+import assert from "node:assert/strict";
+import { startDevServer } from "./embed/host.mjs";
+const dev = await startDevServer(18839, "owner-test", {"peer-test":"peer"});
+try {
+  const {api,base} = dev;
+  const before = await api("GET","/links");
+  const input = {name:"海棠 · 示例组织",example:true,requestId:crypto.randomUUID()};
+  const create = () => api("POST","/orgs",input);
+  const [{org},retry] = await Promise.all([create(),create()]);
+  assert.equal(org.id,retry.org.id);
+  await assert.rejects(api("POST","/orgs",{...input,example:false}),/409/);
+  assert.deepEqual(await api("GET","/links"),before,"demo must not affect personal sharing");
+  const path = "/o/"+org.id;
+  const get = suffix => api("GET",path+suffix);
+  const info = await get("");
+  assert.equal(info.memberCount,1);
+  assert.equal(info.sampleCount,29);
+  assert.deepEqual(info.overview,{groups:6,pending:0,models:0,runs:0});
+  const members = await get("/members");
+  assert.equal(members.length,30);
+  assert.equal(new Set(members.map(m=>m.userId)).size,30);
+  assert.equal(members.filter(m=>m.sample && !m.email && m.role==="admin").length,2);
+  assert.equal(members.filter(m=>m.sample && !m.email && m.role==="member").length,27);
+  const groups = await get("/groups");
+  assert.ok(groups.every(g=>g.members.length===5));
+  assert.equal(new Set(groups.flatMap(g=>g.members)).size,30);
+  assert.deepEqual(await get("/invites"),[]);
+  assert.deepEqual(await get("/invite-links"),[]);
+  const {spaces} = await get("/spaces");
+  assert.equal(spaces.length,6);
+  for(const s of spaces){
+    const p = "/spaces/"+s.id;
+    const detail = await get(p);
+    assert.deepEqual(detail.items.map(row=>row.kind).sort(),["chat","meeting","note","note","table"]);
+    assert.equal(detail.people.length,s.name.startsWith("产品")?5:6);
+    const table = detail.items.find(row=>row.kind==="table");
+    const page = await api("POST",path+p+"/page/"+table.id,{});
+    assert.equal(page.rows.length,3);
+    assert.equal(page.fields.length,5);
+    assert.deepEqual(page.rows.map(row=>Number(row.display[page.fields[4].id])).sort((a,b)=>a-b),[-3,-1,4]);
+    const guide = detail.items.find(row=>row.title.endsWith("指引"));
+    assert.match((await get(p+"/item/"+guide.id)).text,/AX-73[1-6]/);
+    const sample = detail.people.find(m=>m.id.startsWith("sample:"));
+    await assert.rejects(api("POST",path+p+"/access",{version:detail.version,subject:"u:"+sample.id,role:"owner"}),/403/);
+  }
+  const sample = members.find(m=>m.sample);
+  await assert.rejects(api("PATCH",path+"/members/"+sample.userId,{role:"owner"}),/404/);
+  const peer = async (suffix,opts={}) => fetch(base+"/api"+suffix,{...opts,headers:{authorization:"Bearer peer-test","content-type":"application/json"}});
+  assert.equal((await peer(path)).status,404);
+  assert.deepEqual((await (await peer("/orgs")).json()).orgs,[]);
+  const {code} = await api("POST",path+"/invite-links",{role:"member",days:1,maxUses:1});
+  assert.equal((await peer("/orgs/join",{method:"POST",body:JSON.stringify({code})})).status,200);
+  assert.deepEqual((await (await peer(path+"/spaces")).json()).spaces,[]);
+  assert.equal((await (await peer(path)).json()).overview,undefined);
+  assert.equal((await get("")).memberCount,2);
+  const blank = await api("POST","/orgs",{name:"空白组织"});
+  assert.equal((await api("GET","/o/"+blank.org.id+"/members")).length,1);
+  assert.equal((await api("GET","/o/"+blank.org.id+"/spaces")).spaces.length,0);
+  console.log("PASS concurrent create, 29 sample identities, six departments, spaces, 18 formula rows, isolation and blank organization");
+} finally {dev.stop();}

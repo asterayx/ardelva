@@ -170,6 +170,7 @@ export class Engine {
   private rowCache = new Map<string, Map<string, TableRow>>();
   private compiled = new Map<string, Compiled>();
   private memo = new Map<string, Val>();
+  private remainingText = 2_000_000;
   private busy = new Set<string>();
 
   constructor(public src: DataSource) {}
@@ -267,11 +268,15 @@ export class Engine {
       });
     } catch (e) {
       v = { err: "#ERROR!" };
+      if (e instanceof TableError) throw e;
       console.error("formula", e);
     } finally {
       this.busy.delete(key);
     }
     if (typeof v === "number" && !Number.isFinite(v)) v = { err: "#VALUE!" };
+    const size = typeof v === "string" ? v.length : Array.isArray(v) ? toText(v).length : 0;
+    if (size > this.remainingText) throw new TableError("表格计算结果过大，请缩小范围");
+    this.remainingText -= size;
     this.memo.set(key, v);
     return v;
   }
@@ -339,8 +344,9 @@ export class Engine {
   }
 
   /// 按视图的条件筛选、排序、搜索
-  select(t: TableMeta, opt: { filters?: ViewFilter[]; match?: "all" | "any"; sorts?: ViewSort[]; search?: string }): TableRow[] {
+  select(t: TableMeta, opt: { filters?: ViewFilter[]; match?: "all" | "any"; sorts?: ViewSort[]; search?: string; stable?: boolean }): TableRow[] {
     let rows = [...this.rowsOf(t.id).values()];
+    if (opt.stable) rows.sort((a, b) => a.id.localeCompare(b.id));
     const fs = (opt.filters ?? []).filter((f) => findColumn(t, f.column));
     if (fs.length) {
       rows = rows.filter((r) => opt.match === "any" ? fs.some((f) => this.matches(t, r, f)) : fs.every((f) => this.matches(t, r, f)));

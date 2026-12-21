@@ -16,6 +16,7 @@ import { lang, t as tr } from "../../lib/i18n";
 import { bulletGlyph, hierarchicalLabel } from "../../../src/notes/lists";
 
 export interface LiveOptions {
+  library?:{table:import("./ViewSource").EmbedSource;list():NoteMeta[];read(id:string):Promise<{note:NoteMeta;content:string|null}>};
   nativeCopy?: (text: string) => void;
   /// 点了 [[双链]] 或指向笔记的链接
   openLink(target: string): void;
@@ -530,7 +531,7 @@ function build(view: EditorView, o: LiveOptions): DecorationSet {
             const label = doc.sliceString(marks[0].to, marks[1].from);
             if (name === "Image") {
               if (shows(n.from, n.to)) return;
-              const src = /^https?:/i.test(href) ? Promise.resolve(href) : o.imageURL(decodeSafe(href));
+              const src = /^https?:/i.test(href) ? (o.library?null:Promise.resolve(href)) : o.imageURL(decodeSafe(href));
               decos.push(Decoration.replace({ widget: new ImageWidget(href, label, src) }).range(n.from, n.to));
               return false;
             }

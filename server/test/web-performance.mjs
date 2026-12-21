@@ -1,5 +1,6 @@
 // npm run build 后运行。在生产资源上走真实的本地鉴权，固定两组大数据，输出实验室指标。
 // Web Vitals 数字只描述这次短交互，不能代替生产真实用户的分位数。
+// PERF_CHECK=1 时按清单「性能指标」的目标检查（首屏 LCP 桌面 ≤1.5 s、手机 ≤2.5 s，交互 ≤200 ms），超过就失败（CI 用）。
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
@@ -16,7 +17,10 @@ const messages = Array.from({ length: 2000 }, (_, i) => ({
   id: crypto.randomUUID().toUpperCase(), role: i % 2 ? "assistant" : "user", toolCalls: [],
   text: "第 " + i + " 条消息" + (i % 2 ? "\n\n**进度** 已完成。" : ""), createdAt: Date.now() + i,
 }));
-const dev = await startDevServer(18773);
+// This rendering fixture supplies metadata only. The sync adapter would
+// require 10,000 matching document bodies. Exercise replication separately
+// with real documents in ssot-recovery.mjs and recovery-e2e.mjs.
+const dev = await startDevServer(18773,"embed-test-token",{},"PERSONAL_STORAGE=server\n");
 let browser;
 try {
   browser = await launchBrowser();
@@ -61,10 +65,15 @@ try {
   await page.goto(dev.base + "/chat");
   await page.evaluate(token => localStorage.setItem("ardelva.token", token), dev.token);
   const frame = () => page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(performance.now())))));
-  const report = async (name, ready) => console.log(name, await page.evaluate(ready => ({
-    ...window.metric, ready: Math.round(ready), nodes: document.getElementsByTagName("*").length,
-    rows: document.querySelectorAll(".tree-row,.bubble").length, heapMB: Math.round(performance.memory.usedJSHeapSize / 1048576),
-  }), ready));
+  const measured = {};
+  const report = async (name, ready) => {
+    const m = await page.evaluate(ready => ({
+      ...window.metric, ready: Math.round(ready), nodes: document.getElementsByTagName("*").length,
+      rows: document.querySelectorAll(".tree-row,.bubble").length, heapMB: Math.round(performance.memory.usedJSHeapSize / 1048576),
+    }), ready);
+    measured[name] = m;
+    console.log(name, m);
+  };
   for (const [width, height] of [[390,844], [1366,768]]) {
     await page.setViewportSize({ width, height });
     await page.goto(dev.base + "/chat");
@@ -82,30 +91,51 @@ try {
   const treeReady = await frame();
   await report("10000 notes", treeReady);
   if (!process.env.WEB_DIST) {
-    const tree = page.locator(".side-tree");
+    assert.equal(await page.locator(".library-tabs:visible").count(), 1);
+    assert.equal(await page.locator(".notes-home .library-section-title").innerText(), "最近编辑");
+    const library = page.locator(".sidebar .library-nav");
+    await library.getByRole("tab",{name:"标签"}).click();
+    await library.getByText("未归档",{exact:true}).click();
+    const tree = library.locator(".personal-tree .library-children");
     assert.ok(await tree.locator(".tree-row").count() <= 150);
+    const hit = await tree.locator(".row-menu button.icon-btn").first().boundingBox();
+    assert.ok(hit && Math.min(hit.width, hit.height) >= 28);
     await tree.locator(".more-rows").click();
     assert.equal(await tree.locator(".tree-row").count(), 300);
+    await library.getByRole("tab",{name:"文件"}).click();
   }
   const filterStart = await frame();
   const filter = page.getByPlaceholder("按名字筛选").first();
   await filter.fill("资料9999");
   await page.locator(".side-tree .tree-row").filter({ hasText: "资料9999" }).first().waitFor();
-  console.log("filter ms", Math.round(await frame() - filterStart));
+  const filterMs = Math.round(await frame() - filterStart);
+  console.log("filter ms", filterMs);
+  if (!process.env.WEB_DIST) {
+    await page.setViewportSize({width:390,height:844});
+    const mobile = page.locator(".notes-home .library-tabs");
+    await mobile.waitFor();
+    await mobile.getByRole("tab",{name:"标签"}).click();
+    // Mobile shares the folder state opened on desktop.
+    const folder = page.locator(".notes-home .library-folder > button").filter({hasText:"未归档"}).first();
+    assert.equal(await folder.getAttribute("aria-expanded"), "true");
+    const hit = await page.locator(".notes-home .tree-row:has(.row-menu)").first().boundingBox();
+    assert.ok(hit && Math.min(hit.width, hit.height) >= 40);
+    await page.setViewportSize({width:1366,height:768});
+  }
   await page.goto(dev.base + "/c/" + id);
   await page.getByText("第 1999 条消息", { exact: false }).first().waitFor({ timeout: 60000 });
   await report("2000 messages", await frame());
   if (!process.env.WEB_DIST) {
     const chat = page.locator(".convs-main .chat");
     const earlier = chat.locator(".more-rows");
-    assert.equal(await chat.locator(".bubble").count(), 80);
+    assert.equal(await chat.locator(".bubble").count(), 32);
     await earlier.scrollIntoViewIfNeeded();
     await frame();
-    const row = page.getByText("第 1840 条消息", { exact: true });
+    const row = page.getByText("第 1936 条消息", { exact: true });
     const y = (await row.boundingBox()).y;
     await earlier.click();
     await frame();
-    assert.equal(await chat.locator(".bubble").count(), 160);
+    assert.equal(await chat.locator(".bubble").count(), 112);
     assert.ok(Math.abs((await row.boundingBox()).y - y) < 3, "翻页后阅读位置变化");
     while (await earlier.count()) await earlier.click();
     assert.equal(await chat.locator(".bubble").count(), 1000);
@@ -130,4 +160,18 @@ try {
     }
   }
   assert.deepEqual(errors, []);
+  if (process.env.PERF_CHECK) {
+    // 每次测量都是新开的页面：LCP 从这一页导航开始算；metric 里的交互、长任务是整个标签页累计的最大值
+    const over = [];
+    const gate = (label, value, limit) => { if (!(value <= limit)) over.push(`${label}：${Math.round(value)} > ${limit}`); };
+    gate("手机聊天页 LCP", measured["chat-390"].lcp, 2500);
+    for (const name of ["chat-1366", "10000 notes", "2000 messages"]) gate(name + " LCP", measured[name].lcp, 1500);
+    for (const [name, m] of Object.entries(measured)) {
+      gate(name + " 交互", m.maxInteraction, 200);
+      gate(name + " CLS", m.cls, 0.1);
+    }
+    gate("1 万篇按名字筛选（ms）", filterMs, 300);
+    assert.deepEqual(over, [], "超过性能门槛");
+    console.log("性能门槛全部通过");
+  }
 } finally { await browser?.close(); dev.stop(); }

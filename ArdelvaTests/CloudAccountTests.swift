@@ -20,6 +20,17 @@ final class CloudAccountTests: XCTestCase {
         }
     }
 
+    func testNotesBindOnlyTheSameFixedTokenAndServer() {
+        let prior = CloudAccount.noteIdentity(server: a.server, token: a.token, userID: nil, digest: "hash-A")
+        let bound = CloudAccount.noteIdentity(server: a.server, token: a.token, userID: a.userID, digest: "hash-A")
+        XCTAssertEqual(bound.current, a.server + "|alice")
+        XCTAssertEqual(bound.fixedToken, prior.current)
+        XCTAssertFalse(prior.current.contains(a.token))
+        XCTAssertNotEqual(bound.fixedToken, CloudAccount.noteIdentity(server: "https://other.example", token: a.token, userID: nil, digest: "hash-A").current)
+        XCTAssertNotEqual(bound.fixedToken, CloudAccount.noteIdentity(server: a.server, token: "other", userID: nil, digest: "hash-B").current)
+        XCTAssertNil(CloudAccount.noteIdentity(server: a.server, token: "alice~id~proof", userID: a.userID, digest: "hash-C").fixedToken)
+    }
+
     func testTokenIsBoundToExactServerAndPath() {
         XCTAssertEqual(a.token(for: "https://agent.example/Team/"), a.token)
         for other in ["http://agent.example/Team", "agent.example/Team2", "agent.example/team",

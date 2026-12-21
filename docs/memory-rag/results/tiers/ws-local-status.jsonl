@@ -1,0 +1,5 @@
+{"op":"abi","protocol":"h2","status":200}
+{"op":"path","level":1,"users":1,"n":10,"samplesMs":[2.246,1.275,1.256,1.111,1.186,0.914,1.196,1.364,0.923,0.975],"p95":2.246}
+{"anonymous":404,"outbound":0}
+{"op":"close","protocol":"wss","slots":50,"opened":50,"regions":{}}
+{"op":"close","protocol":"h2","slots":50,"opened":50}

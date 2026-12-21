@@ -31,7 +31,7 @@ import org.json.JSONObject;
  * 服务器网页（只有服务器那个源）通过 `invoke({ cmd, args })` 调用和 Windows 版同名的三个命令，
  * 协议见 server/PROTOCOL.md「App 壳与网页的桥接」，网页那一侧在 server/web/lib/shell.ts：
  * - `shell_login({ returnTo })`：系统浏览器（Custom Tab）走 `/auth/login?client=android` + PKCE，
- *   服务器跳回 `ardelva://auth?code=…`，壳用 verifier 兑换设备令牌，写进网页的 `localStorage["ardelva.token"]`。
+ *   服务器跳回 `ardelva://auth?code=…`，壳用 verifier 兑换设备令牌，在同源网页中立即换成 HttpOnly 会话。
  * - `shell_notify({ title, body, path })`：系统通知，点了打开 path。
  * - `shell_device_tool({ name, arguments })` → `{ value: 结果文字 }`：设备工具，见 {@link DeviceTools}。
  *
@@ -238,11 +238,12 @@ public class ShellPlugin extends Plugin {
         String js =
             "(function(){if(location.origin!==" +
             Shell.js(server) +
-            ")return false;localStorage.setItem('ardelva.token'," +
+            ")return false;fetch('/api/me',{headers:{authorization:'Bearer '+" +
             Shell.js(token) +
-            ");localStorage.removeItem('ardelva.signedOut');location.replace(" +
+            ",'x-ardelva-browser':'1'},redirect:'error',cache:'no-store'}).then(r=>{if(!r.ok)throw Error();" +
+            "localStorage.removeItem('ardelva.token');localStorage.removeItem('ardelva.signedOut');location.replace(" +
             Shell.js(returnTo) +
-            ");return true})()";
+            ");}).catch(()=>alert('登录失败，请重试'));return true})()";
         evalUntilTrue(js, 20);
     }
 

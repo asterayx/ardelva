@@ -4,12 +4,15 @@
 export type APIFormat = "openai" | "anthropic";
 
 export interface Provider {
+  credentialOwner?: string | null;
   id: string;
   name: string;
   format: APIFormat;
   baseURL: string;
   model: string;
   maxTokens: number;
+  /// 模型总上下文窗口，含输入和输出。与 settings.contextTokens 的历史压缩阈值分开。
+  contextWindow?: number | null;
   stream: boolean;
   extraHeaders: string;
   anthropicVersion: string;
@@ -19,6 +22,9 @@ export interface Provider {
   effort: string;
   refusalFallback: boolean;
   serverWebSearch: boolean;
+  /// Anthropic 格式的中转 / 网关也加提示缓存标记（cache_control）。官方地址总是加；别的地址默认不加，
+  /// 因为有的兼容服务不认这个字段会报 400
+  promptCache?: boolean | null;
   visionInput?: boolean | null;
   /// 由组织管理的条目（服务端叠加进来，只读，见 src/org/overlay.ts）：组织 ID 和名称。个人的条目没有这个字段
   managedBy?: { id: string; name: string } | null;
@@ -27,13 +33,14 @@ export interface Provider {
 export type ServiceCategory = "speech" | "search" | "extract" | "maps" | "embedding" | "rerank" | "tts";
 export type ServiceKind =
   | "appleSpeech" | "openaiTranscription" | "deepgram"
-  | "tavily" | "brave" | "serper" | "exa" | "searxng"
-  | "localExtract" | "jinaReader" | "firecrawl" | "tavilyExtract"
+  | "parallelSearch" | "tavily" | "brave" | "serper" | "exa" | "searxng"
+  | "parallelExtract" | "localExtract" | "jinaReader" | "firecrawl" | "tavilyExtract"
   | "appleMaps" | "amap" | "googleMaps"
   | "openaiEmbedding" | "rerankAPI"
   | "appleTTS" | "openaiTTS";
 
 export interface ServiceConfig {
+  credentialOwner?: string | null;
   id: string;
   name: string;
   kind: ServiceKind;
@@ -55,12 +62,17 @@ export interface ServiceConfig {
 
 export const serviceCategory: Record<ServiceKind, ServiceCategory> = {
   appleSpeech: "speech", openaiTranscription: "speech", deepgram: "speech",
-  tavily: "search", brave: "search", serper: "search", exa: "search", searxng: "search",
-  localExtract: "extract", jinaReader: "extract", firecrawl: "extract", tavilyExtract: "extract",
+  parallelSearch: "search", tavily: "search", brave: "search", serper: "search", exa: "search", searxng: "search",
+  parallelExtract: "extract", localExtract: "extract", jinaReader: "extract", firecrawl: "extract", tavilyExtract: "extract",
   appleMaps: "maps", amap: "maps", googleMaps: "maps",
   openaiEmbedding: "embedding", rerankAPI: "rerank",
   appleTTS: "tts", openaiTTS: "tts",
 };
+
+// Resolve only known service categories in embedded settings.
+export function settingsServiceCategory(section: string): ServiceCategory | undefined {
+  return Object.values(serviceCategory).find(category => section === "services/" + category);
+}
 
 export interface CustomToolParam { id: string; name: string; type: string; description: string; required: boolean }
 export interface CustomToolDef {
@@ -111,13 +123,16 @@ export interface AppSettings {
   /// 会议笔记：文件夹（默认「会议」），录音保留天数（0 = 转写完就删（默认），7、30，-1 = 永久）
   notesMeetingFolder?: string | null;
   meetingAudioRetention?: number | null;
-  /// 会议录音时显示实时字幕（用实时识别，默认关；转写稿照旧以逐段识别为准）
+  /// 会议录音时显示实时字幕（用实时识别，默认开；转写稿照旧以逐段识别为准）
   meetingLiveCaptions?: boolean | null;
+  /// 整理会议纪要时标出转写稿时间并链接到转写稿（默认开；false：纪要里不要时间和链接）
+  meetingCitations?: boolean | null;
   /// 删除的笔记在回收站里保留几天（7、30（默认）、90，-1 = 一直保留）
   notesTrashDays?: number | null;
   /// 界面和助理的语言：zh（默认）/ en。界面、模板、默认文件夹名、系统提示跟着它
   language?: "zh" | "en" | null;
   /// 公司品牌：导出 PDF 的颜色、字体、Logo、页眉页脚，品牌技能也用（见 notes/brand.ts）。整个对象一起提交，服务器整理后保存
+  defaultBrand?: string;
   brand?: import("./notes/brand").BrandConfig | null;
 }
 
@@ -170,9 +185,9 @@ export interface Attachment {
   filename: string;
   mimeType: string;
   summary?: string | null;
-  /// R2 key：原文件（图片、PDF 才需要）
+  /// R2 key：原文件（旧版客户端上传的附件可能缺失）
   fileKey?: string | null;
-  /// R2 key：提取出的文字
+  /// R2 key：提取出的文字预览，长文档通过 read_attachment 读完整内容
   textKey?: string | null;
   /// R2 key：派生图片（JPEG）
   imageKeys?: string[] | null;
@@ -197,6 +212,12 @@ export interface ChatMessage {
   toolName?: string | null;
   isError: boolean;
   isNote: boolean;
+  fromShare?: boolean;
+  /// max_steps：到了步数上限，可以回复「继续」；error：任务出错结束，可以重试（POST /conversations/:id/retry）
+  noteKind?: "max_steps" | "error";
+  /// 只有可写回编辑器的完整回答才携带原始用户消息 id。
+  noteEditFor?: string;
+  createdTable?: { id: string; name: string };
   anthropicContent?: unknown;
   sourceFormat?: APIFormat | null;
   createdAt: number;
@@ -217,14 +238,20 @@ export interface ChatMessage {
 
 /// 对话关联的对象（在笔记的 Agent 侧栏里开始的对话）
 export interface ConversationSubject {
-  /// note = 笔记的助理面板；table = 表格页的助理面板（id 是表格 id，path 是表格名）
-  kind: "note" | "table"; id: string; path: string;
+  /// note = 笔记；table = 表格（path 是表格名）；folder = 文件夹（稳定目录 ID，包含子文件夹）
+  kind: "note" | "table" | "folder"; id: string; path: string;
   /// 从哪里开始的：home = 首页（今日手帐）的对话；note = 在笔记的助理面板里开始的。首页只接着 home 的对话
   via?: "home" | "note" | null;
 }
 
 /// Agent 侧栏随消息带上的上下文
 export interface MessageContext {
+  revisions?: Record<string,number>;
+  /// Current device supplied a transient snapshot. Never look this ID up in the remote vault.
+  local?: boolean;
+
+  /// 工作文件夹（含子文件夹）；按稳定 ID 读取当前位置。
+  folder?: { id: string; path: string } | null;
   /// 当前打开的笔记（服务端读最新内容附上，列出它引用的附件）
   note?: { id: string; path: string } | null;
   /// 用户选中的文字
@@ -242,7 +269,7 @@ export interface MessageContext {
   /// 服务端附上每一问和助理对它的回答；给了（哪怕是空的）就只用这些，不再按选中的文字去找整次对话
   chats?: string[] | null;
   /// 在表格页的助理面板里发的：哪张表、哪个视图、选中了哪些行（服务端附上表结构和选中的行）
-  table?: { id: string; name: string; view?: string | null; rows?: string[] | null } | null;
+  table?: { id: string; name: string; seq?: number; view?: string | null; rows?: string[] | null } | null;
 }
 
 export interface Conversation {
@@ -380,9 +407,15 @@ export interface ToolResultBody { callId: string; text: string; isError?: boolea
 /// POST /conversations/:id/approvals
 export interface ApprovalBody { callId: string; approved: boolean }
 
-export interface ToolResultRecord { text: string; isError: boolean; files?: OutputFile[] | null }
+export interface ToolResultRecord { createdTable?: ChatMessage["createdTable"]; text: string; isError: boolean; files?: OutputFile[] | null }
 
 export interface RunRecord {
+  // Resume only with the same provider identity. Do not persist headers or keys.
+  modelRoute?: string;
+  // Retain the initiating source even after unrelated follow-ups are drained.
+  sourceMessageId?: string;
+  /// 仅由服务端记录的本轮起点、自动召回在 contextBlock 中的 UTF-16 区间。
+  budgetTurn?: { id: string; recall?: [number, number] };
   convId: string;
   state: RunState;
   step: number;
@@ -396,6 +429,8 @@ export interface RunRecord {
   queued?: ChatMessage[];
   /// 运行记录 id（run_log 表）
   logId?: string;
+  /// 本机笔记写入只交给发起任务的浏览器。
+  localLibraryId?: string;
   /// 触发方式
   trigger?: "user" | "scheduled";
   /// 当前这一步模型发出的全部工具调用，以及已经拿到的结果（全部到齐后按顺序写入对话）

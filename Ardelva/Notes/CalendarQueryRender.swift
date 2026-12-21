@@ -55,14 +55,18 @@ enum CalendarQueryRender {
         let title = single ? dayLabel(q.from) : "\(dayLabel(q.from)) – \(dayLabel(NoteCalendarQuery.addDays(q.to, -1)))"
         var lines = ["> " + String(localized: "**📅 日程** · \(title)"), ">"]
         if EKEventStore.authorizationStatus(for: .event) != .fullAccess {
-            lines.append("> " + String(localized: "没有日历权限：在「工具 → 日历」里允许访问后，这里会显示手机上的日程。"))
-        } else if let start = NoteTodo.localDate(q.from), let end = NoteTodo.localDate(q.to) {
+            lines.append("> " + String(localized: "没有日历权限：在「设置 > Ardelva > 日历」里允许「完全访问」后，这里会显示手机上的日程。"))
+        }
+        if let start = NoteTodo.localDate(q.from), let end = NoteTodo.localDate(q.to) {
             let store = EventKitService.shared.store
-            let all = store.events(matching: store.predicateForEvents(withStart: start, end: end, calendars: nil))
-                .filter { $0.status != .canceled }
-                .sorted { a, b in a.isAllDay != b.isAllDay ? a.isAllDay : a.startDate < b.startDate }
+            var all = LibraryOccurrence.read(from: start, to: end)
+            if EKEventStore.authorizationStatus(for: .event) == .fullAccess {
+                all += store.events(matching: store.predicateForEvents(withStart: start, end: end, calendars: nil))
+                    .filter { $0.status != .canceled }.map(AgendaItem.system)
+            }
+            all.sort { a, b in a.isAllDay != b.isAllDay ? a.isAllDay : a.startDate < b.startDate }
             let list = NoteCalendarQuery.filter(all, q) { e in
-                .init(title: e.title ?? "", location: e.location ?? "", calendar: e.calendar.title, allDay: e.isAllDay, selfStatus: selfStatus(e))
+                .init(title: e.title ?? "", location: e.location ?? "", calendar: e.calendar?.title ?? "Ardelva", allDay: e.isAllDay, selfStatus: e.systemEvent.flatMap(selfStatus))
             }
             let hm = Date.FormatStyle.dateTime.hour().minute()
             var any = false
@@ -76,10 +80,10 @@ enum CalendarQueryRender {
                         let when = ev.isAllDay ? String(localized: "全天") : "\(ev.startDate < s ? "…" : ev.startDate.formatted(hm))–\(ev.endDate > e ? "…" : ev.endDate.formatted(hm))"
                         let name = (ev.title?.isEmpty == false ? ev.title! : String(localized: "（无标题）"))
                             .replacingOccurrences(of: "*", with: "\\*").replacingOccurrences(of: "~", with: "\\~")
-                        let st = selfStatus(ev)
+                        let st = ev.systemEvent.flatMap(selfStatus)
                         var meta: [String] = []
                         if let loc = ev.location, !loc.isEmpty { meta.append(loc) }
-                        meta.append(ev.calendar.title)
+                        meta.append(ev.calendar?.title ?? "Ardelva")
                         if let st { meta.append(String(localized: "邀请：\(statusName(st))")) }
                         let shown = st == "DECLINED" ? "~~\(name)~~" : "**\(name)**"
                         lines.append("> - \(when) \(shown) · " + meta.joined(separator: " · "))

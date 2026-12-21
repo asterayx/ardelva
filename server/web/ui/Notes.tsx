@@ -1,39 +1,58 @@
+import { isDocument } from "../../src/notes/documentBrief";
+import { DocumentPreview } from "./notes/DocumentPreview";
+import { AttachmentImage } from "./AttachmentImage";
+import { imageType } from "../lib/teamImage";
+import {openNoteLink} from "./notes/openNoteLink";
+import { DocumentMenu } from "./notes/DocumentMenu";
+import { writingSettings } from "../../src/notes/writing";
+import { WritingAssistant, pruneWriting } from "./WritingAssistant";
+import { CompanyRooms } from "./Enterprise";
+import {LibraryMatches} from "./notes/LibrarySearch";
+import {NotePage,NoteControls,SaveBadge,useNoteLayout} from "./notes/NotePage";
 import { ShareDialog } from "./LinkSharing";
-import { accountKey } from "../lib/account";
+import {renderOrganizationTemplate,type OrganizationTemplate} from "./notes/OrganizationTemplates";
 // 笔记页：实时预览编辑器 + 反向链接、大纲、助理侧栏。文件树在侧栏「知识库」下面（ui/notes/Tree.tsx）。
 // 没打开笔记时（/notes）是知识库首页：全文搜索、标签、空库说明；手机上文件树在侧栏抽屉里。
 import { keys, lang, t } from "../lib/i18n";
 import { EditorView } from "@codemirror/view";
 import { OPEN_EVENT as PROPS_OPEN_EVENT } from "./notes/Properties";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { FormatBar } from "./notes/FormatBar";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+
 import { useLocation } from "wouter";
 import {
   ChevronDown, ChevronLeft, ChevronRight, FilePlus, FileText, FileUp, FolderPlus, History, FolderTree,
   Link2, Pencil, BookOpen, Search, Trash2, Download, Hash, X,
-  ListTree, Command as CommandIcon, SquarePen, Copy, CalendarDays, Tags, LayoutTemplate, Settings2, Sparkles, ListTodo, CalendarClock, NotebookPen, CornerDownRight, Plus, FolderInput, RotateCcw, FileDown, Loader2,
-  CloudCheck, RefreshCw, Smile,
+  ListTree, Command as CommandIcon, SquarePen, Puzzle, ArrowUpRight, Copy, CalendarDays, Tags, LayoutTemplate, Settings2, Sparkles, ListTodo, CalendarClock, NotebookPen, CornerDownRight, Plus, FolderInput, RotateCcw, FileDown, Loader2,
+  RefreshCw, Smile,
 } from "lucide-react";
 import { pinMenuItem, usePins } from "../lib/pins";
-import { NotesAPI, baseName, cachedRaw, cachedText, normalizePath, openAttachment, parentDir, resolveLink, safeFileName, useNotes, type NoteMeta } from "../lib/notes";
+import { MAX_ATTACHMENT_BYTES, NotesAPI, baseName, cachedRaw, cachedText, normalizePath, openAttachment, parentDir, resolveLink, safeFileName, useNotes, type NoteMeta } from "../lib/notes";
 import { HtmlCard, HtmlViewer, isHtmlFile } from "./HtmlPreview";
-import { saveBlob } from "../lib/api";
-import { PdfExportsAPI, floatTip, usePdfExports, type PdfExport } from "../lib/pdfExports";
+import { auth, saveBlob } from "../lib/api";
+import { isInspiration, newNotePath } from "../lib/personalNote";
+import { InspirationTask } from "./notes/InspirationTask";
+import { TranslateNote } from "./notes/TranslateNote";
+import { LibraryChoice, LibraryNav, PersonalTags, SideTables } from "./notes/LibraryNav";
+import { useLibraryTab, useLibrarySelection, showPersonal } from "../lib/libraryNavigation";
+import { PdfExportsAPI, busyTip, floatTip, usePdfExports, type PdfExport } from "../lib/pdfExports";
 import { Modal, TopBar, errorText, formatSize, formatTime, toast, useConfirm } from "./common";
-import { NoteEditor, type EditorHandle, type SaveState } from "./notes/NoteEditor";
-import { bodyRange, readingSelect } from "./notes/readingSelect";
+import { NoteSurface } from "./notes/NoteSurface";
+import { type EditorHandle, type SaveState } from "./notes/NoteEditor";
+import { copyDocument } from "./notes/documentCopy";
+import { bodyRange } from "./notes/readingSelect";
 import { undo } from "@codemirror/commands";
-import { anchorLabel, captureAnchor, placeText, resolveAnchor, unwrapAnswer, type NoteAnchor } from "../lib/noteAnchor";
+import { applyNoteEdit, anchorLabel, captureAnchor, placeText, resolveAnchor, unwrapAnswer, type NoteAnchor } from "../lib/noteAnchor";
 import { MeetingBar, RecordingPill } from "./notes/Meeting";
 import { ConflictBar } from "./notes/ConflictMerge";
 import { compactDiff, lineDiff } from "../lib/linediff";
 import { MeetingsAPI, meetingOfNote, useMeetings } from "../lib/meetings";
 import { useStore } from "../lib/store";
 import { useSuggestions } from "../lib/suggestions";
-import { HomeTree, RowMenu, revealFolder, treeActions } from "./notes/Tree";
+import { FileBreadcrumb } from "./notes/FileBreadcrumb";
+import { RowMenu, revealFolder, openDirs, treeActions } from "./notes/Tree";
 import { RecentDocuments } from "./notes/RecentDocuments";
-import { KnowledgeShortcuts } from "./notes/KnowledgeShortcuts";
-import { inFolder, useSpecialFolders } from "./notes/special";
+
+import { inFolder, isSpecial, useSpecialFolders } from "./notes/special";
 import { NoteIcon, registerIconEditor } from "./notes/NoteIcon";
 import { useSidebar } from "../lib/sidebar";
 import type { TaskItem } from "../lib/todo";
@@ -50,11 +69,11 @@ import { DEFAULT_TEMPLATES, DEFAULT_TEMPLATES_EN } from "../../src/notes/templat
 import { existsIn, localName } from "../../src/notes/lang";
 import { NoteTableLinks } from "./TableLinks";
 import {
-  TagsPanel, TemplatePicker, insertFromTemplate, notesWithTag, renderFromTemplate, setPendingCursor, setPendingLine,
+  TemplatePicker, insertFromTemplate, notesWithTag, renderFromTemplate, setPendingCursor, setPendingLine,
   templatesIn, todayPath, useNoteSettings,
 } from "./notes/Templates";
 
-const OUTLINE_KEY = "ardelva.notes.outline";
+
 const AGENT_KEY = "ardelva.notes.agent";
 
 export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
@@ -63,6 +82,8 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   const loaded = useNotes((s) => s.loaded);
   const loadError = useNotes((s) => s.error);
   const notes = useMemo(() => Object.values(notesMap), [notesMap]);
+  // 删除了的文档，写作助理里它的流程和内容也放掉
+  useEffect(() => { if (loaded) pruneWriting((id) => !!notesMap[id] && !notesMap[id].deleted); }, [notesMap, loaded]);
   const note = id ? notesMap[id] : undefined;
   // 模板、技能文件夹不在文件树里：面包屑点它们回到各自的管理页
   const special = useSpecialFolders();
@@ -113,33 +134,12 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   const confirm = useConfirm();
   const [jump, setJump] = useState<{ id: string; sub: string; n: number } | null>(null);
   const [outline, setOutline] = useState<{ items: OutlineItem[]; active: number }>({ items: [], active: -1 });
-  const [showOutline, setShowOutline] = useState(() => localStorage.getItem(OUTLINE_KEY) !== "0");
+
   // 阅读模式：同一个编辑器，只是不能改（点到哪里都不露出原文）。两种模式都可以连续双击扩大选区：词 → 段 → 全文
+  const {showOutline,outlinePop,setOutlinePop,toggleOutline}=useNoteLayout(editor);
   const [reading, setReading] = useState(false);
-  useEffect(() => {
-    const off = readingSelect(() => editor.current?.view ?? null);
-    // 只读时编辑器拿不到焦点：⌘A 选正文，⌘C 自己复制选中的部分
-    const onKey = (e: KeyboardEvent) => {
-      const view = editor.current?.view;
-      const key = e.key.toLowerCase();
-      if (!view || !view.state.readOnly || !(e.metaKey || e.ctrlKey) || (key !== "c" && key !== "a")) return;
-      const active = document.activeElement as HTMLElement | null;
-      if ((active && /^(INPUT|TEXTAREA)$/.test(active.tagName)) || (active?.isContentEditable && !view.dom.contains(active))) return;
-      if (key === "a") {
-        e.preventDefault();
-        const r = bodyRange(view);
-        view.dispatch({ selection: { anchor: r.from, head: r.to } });
-        return;
-      }
-      const r = view.state.selection.main;
-      if (r.empty) return;
-      e.preventDefault();
-      void navigator.clipboard.writeText(view.state.sliceDoc(r.from, r.to));
-    };
-    document.addEventListener("keydown", onKey);
-    return () => { off(); document.removeEventListener("keydown", onKey); };
-  }, []);
-  const [outlinePop, setOutlinePop] = useState(false);
+  const inspiration = note?.kind === "md" && isInspiration(note.path);
+  useEffect(() => { if (inspiration) setReading(false); }, [id, inspiration]);
   const [palette, setPalette] = useState<null | "switch" | "command">(null);
   // 首页：文件 / 标签（和 iOS 一样记住上次选的）
   const [compact, setCompact] = useState(() => matchMedia("(max-width: 820px)").matches);
@@ -147,20 +147,24 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
     const media = matchMedia("(max-width: 820px)");
     const change = () => setCompact(media.matches);
     media.addEventListener("change", change);
+    // The viewport may have crossed the breakpoint between render and subscription.
+    change();
     return () => media.removeEventListener("change", change);
   }, []);
-  const [homeTab, setHomeTab] = useState<"files" | "tags">(() => localStorage.getItem("ardelva.notes.homeTab") === "tags" ? "tags" : "files");
-  const pickHomeTab = (v: "files" | "tags") => { setHomeTab(v); localStorage.setItem("ardelva.notes.homeTab", v); };
+  const homeTab=useLibraryTab();
+  const { org, loading: loadingLibrary } = useLibrarySelection();
+  const libraryId = org?.id;
+  const homeScroll = useRef<HTMLDivElement>(null);
+  // 手机滚到目录底部也能切换分类，新分类从第一项开始显示。
+  useLayoutEffect(() => {
+    if (homeScroll.current) homeScroll.current.scrollTop = 0;
+  }, [homeTab, compact, libraryId]);
+  const [searching, setSearching] = useState(false);
   const searchBox = useRef<HTMLInputElement>(null);
 
   useEffect(() => { if (id) touchRecent(id); }, [id]);
-  const toggleOutline = () => {
-    // 宽屏切换右侧栏，窄屏弹出
-    if (window.matchMedia("(max-width: 1180px)").matches) { setOutlinePop((v) => !v); return; }
-    setShowOutline((v) => { localStorage.setItem(OUTLINE_KEY, v ? "0" : "1"); return !v; });
-  };
-
   // 右侧的助理侧栏（记住开关）；选中的文字跟着编辑器的选区走
+  const [writer,setWriter]=useState<{id:string;settings:NonNullable<ReturnType<typeof writingSettings>>}>();
   const [agentOpen, setAgentOpen] = useState(() => localStorage.getItem(AGENT_KEY) === "1");
   const pagesIdx = usePagesSync();
   const pageType = useMemo(() => {
@@ -172,8 +176,9 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   const toggleAgent = () => setAgentOpen((v) => { localStorage.setItem(AGENT_KEY, v ? "0" : "1"); return !v; });
   /// 点 ✨（⌘J，或单独一行写「@ai 指令」回车）：打开助理侧栏，记下选中的文字或光标位置，回答写回这里
   const [anchor, setAnchor] = useState<NoteAnchor | null>(null);
-  const [ask, setAsk] = useState<{ seq: number; text?: string } | null>(null);
+  const [ask, setAsk] = useState<{ noteId?: string; seq: number; text?: string } | null>(null);
   const openAgent = (instruction?: string) => {
+    if (instruction || editor.current?.view?.state.selection.main.empty===false) setWriter(undefined);
     const v = editor.current?.view;
     if (v) {
       const a = captureAnchor(v); setAnchor(a); setSelection(a.text);
@@ -182,7 +187,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
     }
     localStorage.setItem(AGENT_KEY, "1");
     setAgentOpen(true);
-    setAsk({ seq: Date.now(), text: instruction });
+    setAsk({ noteId: id, seq: Date.now(), text: instruction });
   };
   // 页面里的按钮请助理做事（随手记的「转成页面」等）：打开侧栏
   const agentReq = useAgentRequest((st) => st.req);
@@ -237,7 +242,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
     document.addEventListener("keyup", read);
     return () => { clearTimeout(t); document.removeEventListener("selectionchange", read); document.removeEventListener("keyup", read); };
   }, [agentOpen]);
-  useEffect(() => { setSelection(""); setAnchor(null); }, [id]);
+  useEffect(() => { setSelection(""); setAnchor(null); setAsk(null); }, [id]);
 
   // ⌘O 快速切换，⌘P 命令面板，⌘L 助理（⌘⇧J 记一笔在侧栏里，哪个页面都能用）
   useEffect(() => {
@@ -262,22 +267,15 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
     useNewPageRequest.getState().take();
     setNewPage(where ? { name: "", dir: where.dir, linkDir: where.linkDir } : { name: "", dir: note ? parentDir(note.path) : "" });
   }, [newRequest]);
-  // 第一次用时放进默认模板（服务器记着只放一次）
-  useEffect(() => {
-    if (!loaded || sessionStorage.getItem(accountKey("ardelva.notes.seeded"))) return;
-    sessionStorage.setItem(accountKey("ardelva.notes.seeded"), "1");
-    void NotesAPI.seedTemplates().catch(() => undefined);
-  }, [loaded]);
-
   // 全文搜索（打字停 300 毫秒后）；「tag:xx」或「#xx」按标签筛选
   const tagQuery = /^(?:tag:|#)(\S+)$/i.exec(query.trim())?.[1] ?? null;
   useEffect(() => {
     const q = query.trim();
-    if (tagQuery) { setHits(null); return; }
-    if (q.length < 2) { setHits(null); return; }
+    if (tagQuery || libraryId || loadingLibrary) { setHits(null); return; }
+    if (!q) { setHits(null); return; }
     const t = setTimeout(() => NotesAPI.search(q).then(setHits).catch(() => setHits([])), 300);
     return () => clearTimeout(t);
-  }, [query, tagQuery]);
+  }, [query, tagQuery, libraryId, loadingLibrary]);
 
   const mdPaths = () => notes.filter((n) => n.kind === "md").map((n) => n.path);
   const open = (n: NoteMeta) => navigate(`/notes/${n.id}`);
@@ -287,12 +285,10 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
     try { await f(); } catch (e) { setError(errorText(e)); }
   };
 
-  const createNote = async (dir: string, title: string, content?: string, template?: NoteMeta, parent?: string) => {
-    const name = safeFileName(title || t("未命名"));
-    let path = dir ? `${dir}/${name}.md` : `${name}.md`;
-    for (let i = 2; notes.some((n) => n.path.toLowerCase() === path.toLowerCase()); i++) path = dir ? `${dir}/${name} ${i}.md` : `${name} ${i}.md`;
+  const createNote = async (dir: string, title: string, content?: string, template?: NoteMeta, parent?: string, shared?:OrganizationTemplate) => {
+    const path = newNotePath(dir, title);
     let cursor: number | null = null;
-    if (template) { const r = await renderFromTemplate(template, title); content = r.text; cursor = r.cursor; }
+    if (template||shared) { const r = shared?await renderOrganizationTemplate(shared,title):await renderFromTemplate(template!, title); content = r.text; cursor = r.cursor; }
     if (parent) {
       const before = content ?? "";
       content = withParent(before, parent, lang);
@@ -327,6 +323,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
 
   /// 点了 [[链接]]：存在就打开（带 #标题 / #^块ID 的跳过去），不存在就新建
   const openLink = (full: string) => {
+    if(full.startsWith("org:")){void openNoteLink(full);return;}
     const hash = full.indexOf("#");
     const target = (hash >= 0 ? full.slice(0, hash) : full).trim();
     const sub = hash >= 0 ? full.slice(hash + 1).trim() : "";
@@ -345,7 +342,8 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
       void cachedText(file).then((html) => setWebFile({ note: file, html })).catch((e) => setError(t("打不开：{error}", { error: errorText(e) })));
       return;
     }
-    if (file) { void openAttachment(file).catch((e) => setError(t("打不开：{error}", { error: errorText(e) }))); return; }
+    if (file && isDocument(file.path)) { open(file); return; }
+    if (file) { void busyTip(t("正在下载「{name}」…", { name: baseName(file.path) }), openAttachment(file)).catch((e) => setError(t("打不开：{error}", { error: errorText(e) }))); return; }
     const p = normalizePath(target);
     if (!p) return;
     setNewPage({ name: baseName(p), dir: note ? parentDir(note.path) : "", linkDir: parentDir(p) || null, parent: note?.kind === "md" ? note : null });
@@ -355,14 +353,17 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
     const clean = safeFileName(file.name.replace(/\.[^.]+$/, ""), t("图片"));
     const ext = (file.name.match(/\.[^.]+$/)?.[0] ?? (file.type.startsWith("image/") ? `.${file.type.split("/")[1].replace("jpeg", "jpg")}` : "")).toLowerCase();
     let name = `${clean}${ext}`;
-    if (notes.some((n) => n.path.split("/").pop()?.toLowerCase() === name.toLowerCase())) name = `${clean}-${Date.now().toString(36)}${ext}`;
-    try {
-      await NotesAPI.upload(`${localName("attachments", lang, existsIn(notes.filter((n) => !n.deleted).map((n) => n.path)))}/${name}`, file);
-      return name;
-    } catch (e) {
-      setError(t("上传失败：{error}", { error: errorText(e) }));
+    if (Object.values(useNotes.getState().notes).some(n => n.path.split("/").pop()?.toLowerCase() === name.toLowerCase())) name = `${clean}-${crypto.randomUUID().slice(0,10)}${ext}`;
+    // 超过上限的不上传：服务器要等整个文件传完才能拒绝（更大的还会被入口或反向代理直接断开）
+    if (file.size > MAX_ATTACHMENT_BYTES) {
+      setError(t("「{name}」有 {size}，超过单个附件的上限（{limit} MB），没有上传", { name: file.name || name, size: formatSize(file.size), limit: MAX_ATTACHMENT_BYTES / 1024 / 1024 }));
       return null;
     }
+    if (!note) return null;
+    // 失败时抛出：由 uploadFiles 带上文件名提示（这时可能已经离开了知识库，这个组件的 setError 看不到）
+    const folder = localName("attachments",lang,existsIn(notes.filter(n=>!n.deleted).map(n=>n.path)));
+    await NotesAPI.upload(`${folder}/${note.id}/${name}`, file);
+    return name;
   };
 
   /// 这篇是某个默认模板（模板文件夹里同名的那篇）时，它的默认内容
@@ -380,32 +381,30 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   const openAgentRef = useRef(openAgent);
   openAgentRef.current = openAgent;
   /// 助理的内容写到记下的位置（没记就写到光标处）：直接写进编辑器，选中写进去的那段，提示里可以撤销（⌘Z 也行）
-  const applyText = (raw: string, auto = false) => {
+  const applyText = (raw: string, auto = false,before?:string) => {
     const v = editor.current?.view;
-    if (!v) return;
+    if (!v || v.state.readOnly) { setError(t("未收到完整的修改结果，笔记未改动")); return; }
     const doc = v.state.doc.toString();
-    const text = auto ? unwrapAnswer(raw) : raw;
-    let at = anchor ? resolveAnchor(doc, anchor) : null;
+    if(before!==undefined && before!==doc){toast(t("正文已经改变，未覆盖你的修改"));return}
+    const text = auto && before===undefined ? unwrapAnswer(raw) : raw;
+    if (auto && !text.trim()) { setError(t("未收到完整的修改结果，笔记未改动")); return; }
+    let at = before !== undefined ? { from: 0, to: doc.length } : anchor ? resolveAnchor(doc, anchor) : null;
     if (!at) {
-      if (anchor && auto) { setError(t("找不到当时选中的位置了（那段文字可能被改过），请重新选中再点 ✨")); return; }
+      if (auto) { setError(t("找不到当时选中的位置了（那段文字可能被改过），请重新选中再点 ✨")); return; }
       const m = v.state.selection.main;
       at = { from: m.from, to: m.to };
     }
-    const after = placeText(doc, at.from, at.to, text);
-    if (after === doc) return;
-    const done = at.to > at.from ? t("助理替换了选中的 {n} 个字", { n: at.to - at.from }) : t("助理写到了第 {n} 行", { n: v.state.doc.lineAt(at.from).number });
+    const after = before!==undefined ? text : placeText(doc, at.from, at.to, text);
+    if (after === doc) { if (auto) toast(t("回答与原文相同，笔记未改动")); return; }
+    const done = before!==undefined ? t("助理已更新当前笔记") : at.to > at.from ? t("助理替换了选中的 {n} 个字", { n: at.to - at.from }) : t("助理写到了第 {n} 行", { n: v.state.doc.lineAt(at.from).number });
     // 只换掉变了的那一段
-    let a = 0;
-    while (a < doc.length && a < after.length && doc[a] === after[a]) a++;
-    let b = 0;
-    while (b < doc.length - a && b < after.length - a && doc[doc.length - 1 - b] === after[after.length - 1 - b]) b++;
+    let a = at.from;
+    if (before !== undefined) a = 0;
+    while (before !== undefined && a < doc.length && a < after.length && doc[a] === after[a]) a++;
+    let b = before !== undefined ? 0 : doc.length - at.to;
+    while (before !== undefined && b < doc.length - a && b < after.length - a && doc[doc.length - 1 - b] === after[after.length - 1 - b]) b++;
     const insert = after.slice(a, after.length - b);
-    // 选中改过的部分：一眼看到改了哪里，接着在侧栏说「再短一点」也是改这一段
-    v.dispatch({
-      changes: { from: a, to: doc.length - b, insert },
-      selection: { anchor: a, head: a + insert.length },
-      scrollIntoView: true, userEvent: "input.ai",
-    });
+    if (!applyNoteEdit(v, doc, a, doc.length-b, insert)) return;
     if (anchor) { const c = captureAnchor(v); setAnchor(c); setSelection(c.text); }
     // 撤销只在内容还是刚写完的样子时做（之后用户又改过的，用 ⌘Z 或历史版本）
     toast(done, () => { if (editor.current?.view === v && v.state.doc.toString() === after) undo(v); });
@@ -428,28 +427,38 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
     if (!view) return;
     const r = bodyRange(view);
     try {
-      await navigator.clipboard.writeText(view.state.sliceDoc(r.from, r.to).replace(/^\s+/, ""));
+      if (!note) return;
+      await copyDocument(view.state.sliceDoc(r.from, r.to).replace(/^\s+/, ""),{id:note.id});
       toast(t("已复制全文"));
     } catch (e) { toast(errorText(e)); }
+  };
+  const openProperties = () => {
+    setReading(false);
+    setTimeout(()=>{
+    const view=editor.current?.view;if(!view)return;
+    if(!view.state.doc.toString().startsWith("---"))view.dispatch({changes:{from:0,insert:"---\n---\n"+(view.state.doc.length?"\n":"")}});
+    view.scrollDOM.scrollTop=0;
+    setTimeout(()=>window.dispatchEvent(new Event(PROPS_OPEN_EVENT)),0);
+    },0);
   };
   const commands = (): Command[] => {
     const list: Command[] = [
       { id: "switch", label: t("快速打开笔记"), hint: keys("⌘O"), icon: <Search size={15} />, run: () => setPalette("switch") },
       { id: "new", label: t("新建页面"), icon: <FilePlus size={15} />, run: () => setNewPage({ name: "", dir: note ? parentDir(note.path) : "" }) },
       { id: "folder", label: t("新建文件夹"), icon: <FolderPlus size={15} />, run: () => treeActions.newFolder("") },
-      { id: "import", label: t("导入文档（Markdown、Word、zip）"), icon: <FileUp size={15} />, run: () => treeActions.importDocs(note ? parentDir(note.path) : "") },
-      { id: "search", label: t("全文搜索"), icon: <Search size={15} />, run: () => { if (id) navigate("/notes"); setTimeout(() => searchBox.current?.focus(), 60); } },
+      { id: "import", label: t("导入外部库（ZIP、Markdown、Word、Excel、附件）"), icon: <FileUp size={15} />, run: () => treeActions.importDocs(note ? parentDir(note.path) : "") },
+      { id: "search", label: t("全文搜索"), icon: <Search size={15} />, run: () => { setSearching(true); if (id) navigate("/notes"); setTimeout(() => searchBox.current?.focus(), 60); } },
       { id: "daily", label: t("打开今日手帐"), icon: <CalendarDays size={15} />, run: () => void openDaily() },
       { id: "todo", label: t("查看待办"), icon: <ListTodo size={15} />, run: () => navigate("/plan/todo") },
       { id: "agenda", label: t("查看日程（会议记笔记）"), icon: <CalendarDays size={15} />, run: () => navigate("/plan") },
-      { id: "tags", label: t("浏览标签"), icon: <Tags size={15} />, run: () => { setQuery(""); setTag(null); if (id) navigate("/notes"); } },
+      { id: "tags", label: t("浏览标签"), icon: <Tags size={15} />, run: () => { setQuery(""); showPersonal("tags"); setTag(null); if (id) navigate("/notes"); } },
       { id: "settings", label: t("笔记设置（模板、日记）"), icon: <Settings2 size={15} />, run: treeActions.settings },
       { id: "trash", label: t("回收站（恢复删掉的笔记）"), icon: <Trash2 size={15} />, run: treeActions.trash },
     ];
     if (note) {
       if (note.kind === "md") {
         list.push(
-          { id: "outline", label: t("显示 / 隐藏大纲"), icon: <ListTree size={15} />, run: toggleOutline },
+          { id: "outline", label: t("显示 / 隐藏大纲"), icon: <ListTree size={15} />, run: () => toggleOutline(!agentOpen) },
           { id: "reading", label: reading ? t("切换到编辑") : t("切换到阅读模式"), icon: reading ? <Pencil size={15} /> : <BookOpen size={15} />, run: () => setReading((r) => !r) },
           { id: "agent", label: t("助理（问这篇、写到选中处或光标处、存成新笔记）"), hint: keys("⌘J"), icon: <Sparkles size={15} />, run: () => setTimeout(() => openAgent(), 0) },
           { id: "agent-close", label: t("打开 / 关闭助理侧栏"), hint: keys("⌘L"), icon: <Sparkles size={15} />, run: toggleAgent },
@@ -481,16 +490,28 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   };
 
   // 知识库首页（没打开笔记时，和 iOS 一样）：全文搜索、文件 / 标签切换、建议新建的页面、可展开的文件树
-  const home = (
-    <div className="notes-scroll"><div className="notes-home">
+  const cancelSearch = () => { setQuery(""); setSearching(false); };
+  const searchField = (
       <div className="notes-search notes-home-search">
         <Search size={15} />
-        <input ref={searchBox} placeholder={t("搜索笔记全文，或输入 #标签")} value={query} onChange={(e) => setQuery(e.target.value)} />
+        <input ref={searchBox} autoFocus={compact} onKeyDown={e => { if (compact && e.key === "Escape") cancelSearch(); }} placeholder={libraryId ? t("按名字筛选") : t("搜索名称、笔记全文或 #标签")} value={query} onChange={(e) => setQuery(e.target.value)} />
         {query && <button className="icon-btn sm" onClick={() => setQuery("")} aria-label={t("清除")}><X size={14} /></button>}
       </div>
-      {!loaded && !loadError && <div className="empty">{t("正在加载…")}</div>}
-      {loadError && <div className="empty">{loadError}</div>}
-      {tagQuery ? (
+  );
+  const mobileHome = compact && !id;
+  const shortcutBase = org ? "/spaces?org=" + org.id + "&tab=" : "/";
+  const home = (
+    <div className="notes-scroll" ref={homeScroll}><div className="notes-home">
+      {!compact && searchField}
+      {loadingLibrary || (!org && !loaded && !loadError) ? <div className="empty">{t("正在加载…")}</div> : null}
+      {!org && loadError && <div className="empty" role="alert">{loadError}{" "}
+        <button className="btn sm" onClick={() => void useNotes.getState().refresh()}>{t("重试")}</button>
+      </div>}
+      {!query.trim() && !loadingLibrary && (compact ? <LibraryNav tag={tag} onTag={setTag}/> : org ?
+        <CompanyRooms key={org.id} org={org.id} tab={homeTab} overview/> :
+        <h2 className="library-section-title">{homeTab==="tables"?t("表格"):homeTab==="tags"?t("标签"):t("最近编辑")}</h2>)}
+      {!!query.trim() && !loadingLibrary && <LibraryMatches key={libraryId ?? ""} org={libraryId} query={query.trim()}/>}
+      {org || loadingLibrary ? null : tagQuery ? (
         notesWithTag(notes, tagQuery).length === 0 ? <div className="empty">{t("没有带 #{tag} 的笔记", { tag: tagQuery })}</div> : notesWithTag(notes, tagQuery).map((n) => (
           <button key={n.id} className="notes-hit" onClick={() => open(n)}>
             <b>{n.title || baseName(n.path)}</b>
@@ -499,122 +520,158 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
           </button>
         ))
       ) : hits ? (
-        hits.length === 0 ? <div className="empty">{t("没有找到")}</div> : hits.map((h) => (
+        hits.length === 0 ? <div className="empty">{t("个人笔记中没有匹配项")}</div> : hits.map((h) => (
           <button key={h.note.id} className="notes-hit" onClick={() => open(h.note)}>
             <b>{h.note.title || baseName(h.note.path)}</b>
             <small>{h.note.path}</small>
             <span>{h.snippet}</span>
           </button>
         ))
-      ) : query.trim() || !loaded ? null : notes.length === 0 ? (
+      ) : query.trim() || !loaded || compact ? null : homeTab==="tables"?<SideTables location="/notes"/>:homeTab==="tags"?
+        <PersonalTags tag={tag} onTag={setTag}/>: notes.length === 0 ? (
         <div className="notes-home-intro">
           <FileText size={30} strokeWidth={1.4} />
           <h2>{t("还没有笔记")}</h2>
-          <p>{t("在这里写的 Markdown 笔记会同步到 iOS，也会成为助理的知识库：对话里可以说「记到笔记里」，消息上也可以点「存为笔记」。")}</p>
+          <p>{auth.localLibrary?"个人知识库仅保存在此浏览器。清除网站数据会删除本机副本，请及时导出重要内容。":t("在这里写的 Markdown 笔记会同步到 iOS，也会成为助理的知识库：对话里可以说「记到笔记里」，消息上也可以点「存为笔记」。")}</p>
           <div className="notes-home-actions">
             <button className="btn primary sm" onClick={() => setNewPage({ name: "", dir: "" })}><FilePlus size={14} />{t("新建页面")}</button>
           </div>
         </div>
       ) : (
-        <>
-          {compact && <KnowledgeShortcuts />}
-          <div className="segmented notes-home-tabs" role="tablist">
-            <button role="tab" aria-selected={homeTab === "files"} className={homeTab === "files" ? "on" : ""} onClick={() => pickHomeTab("files")}>{compact ? t("文件") : t("最近编辑")}</button>
-            <button role="tab" aria-selected={homeTab === "tags"} className={homeTab === "tags" ? "on" : ""} onClick={() => pickHomeTab("tags")}>{t("标签")}</button>
-          </div>
-          {homeTab === "tags" ? <TagsPanel notes={notes} active={tag} onTag={setTag} onOpen={open} activeId={id} />
-            : compact ? <HomeTree /> : <RecentDocuments notes={notes} open={open} create={() => setNewPage({ name: "", dir: "" })} />}
-        </>
+        <RecentDocuments notes={notes} open={open} create={() => setNewPage({ name: "", dir: "" })} />
       )}
     </div></div>
   );
 
   return (
     <>
-      <div className={`notes ${note ? "has-note" : ""} ${note?.kind === "md" && showOutline ? "with-outline" : ""} ${canAgent && agentOpen ? "with-agent" : ""}`}>
-        <div className="notes-main">
-          <TopBar menu={<>{/* 打开了笔记（二级页面）：手机上和 iOS 一样只有返回 */}{!note && menu}{note && <button className="icon-btn mobile-only" onClick={() => navigate("/notes")} aria-label={t("全部笔记")}><ChevronLeft size={19} /></button>}</>} title={note ? <span className="notes-crumb" title={note.path}>{parents.length ? parents.map((p) => {
-            const n = notes.find((x) => x.path === p);
-            return <span key={p}><button className="crumb-link" onClick={() => n && open(n)}>{baseName(p)}</button> › </span>;
-          }) : parentDir(note.path) && parentDir(note.path)!.split("/").map((seg, i, all) => {
-            const dir = all.slice(0, i + 1).join("/");
-            return <span key={dir}><button className="crumb-link" title={t("在文件树里打开「{name}」", { name: dir })} onClick={() => openFolder(dir)}>{seg}</button> / </span>;
-          })}{note.kind === "md" && <button className="crumb-icon" title={t("图标…")} aria-label={t("图标…")} onClick={() => treeActions.setIcon(note)}><NoteIcon icon={note.icon} size={15} /></button>}{baseName(note.path)}</span> : <span className="hide-mobile">{t("知识库")}</span>} capsule={note ? undefined : t("知识库")} bordered>
-            {note && <SaveBadge state={saveState} />}
+      <NotePage active={!!note} outline={note?.kind==="md"&&showOutline} agentVisible={agentOpen} agent={note && canAgent && (
+          writer?.id===note.id ? agentOpen && <WritingAssistant key={note.id} id={note.id} path={note.path} settings={writer.settings}
+            close={toggleAgent} standard={()=>setWriter(undefined)} current={()=>editor.current?.view?.state.doc.toString()}
+            apply={async(before,after)=>{
+              const handle=editor.current;
+              if(!handle?.view || handle.view.state.doc.toString()!==before)throw Error("正文已经改变，未覆盖你的修改");
+              applyText(after,true,before);
+              if(!await handle.saveNow())throw Error("已插入编辑器，请检查保存状态");
+            }}/> : <AgentPanel visible={agentOpen} key={note.id} subject={{ kind: note.kind === "file" ? "file" : "note", id: note.id, path: note.path, title: baseName(note.path) }} selection={note.kind === "md" ? selection : ""}
+            onClose={toggleAgent} onInsert={note.kind === "md" ? (t) => applyText(t) : undefined} pageType={note.kind === "md" ? pageType : null} files={noteFiles}
+            anchor={note.kind === "md" ? anchor : null} anchorLabel={anchor ? anchorLabel(anchor) : ""} onClearAnchor={() => setAnchor(null)}
+            currentText={()=>editor.current?.view?.state.doc.toString()}
+            saveCurrent={()=>editor.current?.saveNow() ?? Promise.resolve(true)}
+            onAnswer={note.kind === "md" ? (t,before) => applyText(t, true,before) : undefined} ask={ask?.noteId === note.id ? ask : null} />
+        )} header={
+          mobileHome && (searching || query) ? (
+            <header className="topbar bordered library-search-bar">
+              {searchField}
+              <button className="btn ghost" onClick={cancelSearch}>{t("取消")}</button>
+            </header>
+          ) : <TopBar menu={<>{/* 打开了笔记（二级页面）：手机上和 iOS 一样只有返回 */}{!note && menu}{note && <button className="icon-btn mobile-only" onClick={() => navigate("/notes")} aria-label={t("全部笔记")}><ChevronLeft size={19} /></button>}</>} title={note ? <span className="notes-crumb" title={note.path}>
+            <FileBreadcrumb parts={[t("个人知识库"), ...note.path.split("/")]} title={baseName(note.path)}
+              icon={note.kind === "md" && <button className="crumb-icon" title={t("图标…")} aria-label={t("图标…")} onClick={() => treeActions.setIcon(note)}><NoteIcon icon={note.icon} size={15} /></button>}
+              parents={parents.length ? parents.map(p => {
+                const n = notes.find(x=>x.path===p);
+                return <span key={p}><button className="crumb-link" onClick={()=>n && open(n)}>{baseName(p)}</button> › </span>;
+              }) : undefined}
+              reveal={index=>{
+                const parts = note.path.split("/");
+                const dir = parts.slice(0,Math.min(index,parts.length-1)).join("/");
+                showPersonal("files");
+                if (isSpecial(dir, special)) { openFolder(dir); return "library"; }
+                openDirs(dir);
+                return index === parts.length ? note.id : dir ? "dir/"+dir.toLowerCase() : "library";
+              }} />
+          </span> : mobileHome ? <LibraryChoice /> : <span className="hide-mobile">{t("知识库")}</span>} bordered>
+            {note && <SaveBadge state={saveState} local={auth.localLibrary || auth.syncedLibrary} />}
             {note && pdfJob && <PdfBadge job={pdfJob} />}
-            {note?.kind === "md" && <button className={`icon-btn ${reading ? "on" : ""}`} title={reading ? t("编辑") : t("阅读")} aria-label={reading ? t("编辑") : t("阅读")} aria-pressed={reading} onClick={() => setReading((r) => !r)}>{reading ? <Pencil size={16} /> : <BookOpen size={16} />}</button>}
-            {note?.kind === "md" && <button className="icon-btn" title={t("大纲")} aria-label={t("大纲")} onClick={toggleOutline}><ListTree size={16} /></button>}
+            {inspiration && <InspirationTask key={"plan-" + note.id} editor={editor} />}
+            {inspiration && <TranslateNote key={"translate-" + note.id} note={note} editor={editor} open={open} />}
+            {note?.kind==="md" && <NoteControls reading={reading} toggleMode={()=>setReading(r=>!r)} toggleOutline={()=>toggleOutline(!agentOpen)}/>}
             {note?.kind === "file" && <button className={`icon-btn ai-btn ${agentOpen ? "on" : ""}`} title={t("问助理（⌘L）")} aria-label={t("问助理")} aria-pressed={agentOpen} onClick={toggleAgent}><Sparkles size={16} /></button>}
-            {!note && <button className="icon-btn" title={t("新建页面")} aria-label={t("新建页面")} onClick={() => setNewPage({ name: "", dir: "" })}><SquarePen size={16} /></button>}
-            {!note && <RowMenu label={t("更多")} items={[
+            {!id && <button className="icon-btn" title={t("新建页面")} aria-label={t("新建页面")} onClick={() => setNewPage({ name: "", dir: "" })}>{mobileHome ? <Plus size={20} /> : <SquarePen size={16} />}</button>}
+            {!id && <RowMenu label={t("更多")} items={[
+              ...(mobileHome ? [
+                ...(org ? [{ label: t("空间概览"), icon: ArrowUpRight, run: () => navigate("/spaces?org=" + org.id) }] : []),
+                { label: t("模板"), icon: LayoutTemplate, run: () => navigate(shortcutBase + "templates") },
+                { label: t("技能"), icon: Puzzle, run: () => navigate(shortcutBase + "skills") },
+              ] : []),
               { label: t("新建文件夹"), icon: FolderPlus, run: () => treeActions.newFolder("") },
               { label: t("导入文档…"), icon: FileUp, run: () => treeActions.importDocs("") },
+              { label: t("最近导入"), icon: History, run: treeActions.recent },
+              { label: t("整理历史资料"), icon: FolderPlus, run: treeActions.organizeHistory },
               { label: t("快速打开"), icon: Search, run: () => setPalette("switch") },
               { label: t("打开今日手帐"), icon: CalendarDays, run: () => void openDaily() },
               { label: t("回收站"), icon: Trash2, run: treeActions.trash },
               { label: t("笔记设置"), icon: Settings2, run: treeActions.settings },
             ]} />}
+            {mobileHome && <button className="icon-btn" aria-label={t("搜索")} onClick={() => setSearching(true)}><Search size={19} /></button>}
             <button className="icon-btn hide-mobile" title={t("命令（⌘P）")} aria-label={t("命令")} onClick={() => setPalette("command")}><CommandIcon size={15} /></button>
             {note && <NoteMenu key={note.id} note={note} save={() => editor.current?.saveNow() ?? Promise.resolve(true)} pdf={pdfJob} onExport={(force) => void runExport(note, force)}
               onRename={() => treeActions.rename(note)}
-              onHistory={() => setHistory(note)}
+              onHistory={() => setHistory(note)} onProperties={openProperties}
               onCopyAll={() => void copyAll()}
               onMove={() => treeActions.moveTo(note)}
               onReset={defaultTemplateOf(note) ? () => void resetTemplate(note) : undefined}
               onDelete={() => treeActions.remove(note)} />}
           </TopBar>
+      }>
           <RecordingPill />
           {error && <div className="notes-error">{error}<button className="icon-btn sm" onClick={() => setError(null)}><X size={14} /></button></div>}
           {saveState.s === "error" && saveState.msg && <div className="notes-error" role="alert">{saveState.msg}
             <button className="btn sm" onClick={() => void editor.current?.saveNow()}>{t("重试")}</button></div>}
           {note && note.kind === "md" ? (
             <>
-              {/* 听写只在不是会议的笔记上有（会议笔记用上面的录音条，录音转写进转写稿） */}
-              {!reading && <FormatBar key={`format-${note.id}`} get={() => editor.current} onAI={() => openAgent()} onAttach={() => pickFile((f) => editor.current?.upload([f]))}
-                onError={setError} dictate={!isMeetingPage && !meetingOfNote(meetings, note.id)} />}
-              <ConflictBar note={note} editor={() => editor.current} />
-              <MeetingBar key={`meeting-${note.id}`} note={note} editor={() => editor.current} onError={setError} meetingPage={isMeetingPage} />
-              <div className="notes-body">
-              <div className="notes-scroll">
-                <div className="notes-page">
-                  <NoteEditor key={note.id} note={note} onOpen={openLink} onUpload={upload} readOnly={reading} selectionToolbar onTemplate={() => setPicker(true)}
-                    onTag={(t) => { setQuery(""); setTag(t); navigate("/notes"); }}
+              <NoteSurface
+                toolbar={{get:()=>editor.current,onAI:()=>openAgent(),onAttach:()=>pickFile(f=>editor.current?.upload([f])),
+                  onError:setError,dictate:!isMeetingPage && !meetingOfNote(meetings,note.id)}}
+                before={<>
+                  <ConflictBar note={note} editor={() => editor.current} />
+                  <MeetingBar key={`meeting-${note.id}`} note={note} editor={() => editor.current} onError={setError} meetingPage={isMeetingPage} />
+                </>}
+                outline={showOutline && !agentOpen && <aside className="notes-outline"><Outline items={outline.items} active={outline.active} onJump={(p) => editor.current?.jumpTo(p)} /></aside>}
+                note={note} onOpen={openLink} onUpload={upload} readOnly={reading} selectionToolbar onTemplate={() => setPicker(true)}
+                    onTag={(t) => { setQuery(""); showPersonal("tags"); setTag(t); navigate("/notes"); }}
                     onAI={(_view, instruction) => openAgent(instruction)}
                     jump={jump?.id === note.id ? jump : undefined}
                     onOutline={(items, active) => setOutline({ items, active })}
-                    onState={(s, msg) => setSaveState({ s, msg })} handle={(h) => { editor.current = h; }} />
+                    onState={(s, msg) => setSaveState({ s, msg })} handle={(h) => {
+                      editor.current = h;
+                      const settings=writingSettings(h.view?.state.doc.toString()??"");
+                      if(settings&&!inFolder(note.path,nset.templateFolder)){
+                        setWriter({id:note.id,settings});
+                        if(settings.open)setAgentOpen(true);
+                      }else setWriter(undefined);
+                    }}>
                   <div className="note-foot">
                     <ChildPages note={note} list={children} onOpen={(p) => { const n = notes.find((x) => x.id === p.id); if (n) open(n); }}
                       onNew={() => setNewPage({ name: "", dir: parentDir(note.path), parent: note })} />
                     <Backlinks note={note} onOpen={open} />
                     {note.kind === "md" && <NoteTableLinks noteId={note.id} />}
                   </div>
-                </div>
-              </div>
-              {showOutline && !agentOpen && <aside className="notes-outline"><Outline items={outline.items} active={outline.active} onJump={(p) => editor.current?.jumpTo(p)} /></aside>}
-              </div>
+              </NoteSurface>
               {outlinePop && (
                 <Modal title={t("大纲")} onClose={() => setOutlinePop(false)}>
                   <Outline compact items={outline.items} active={outline.active} onJump={(p) => { setOutlinePop(false); editor.current?.jumpTo(p); }} />
                 </Modal>
               )}
             </>
+          ) : note?.kind === "file" && isDocument(note.path) ? (
+            <DocumentPreview key={note.id+note.hash} note={note} onMove={()=>treeActions.moveTo(note)} ask={()=>setAgentOpen(true)}>
+              <div className="file-actions">
+                <button className="btn ghost" onClick={()=>downloadFile(note)}><Download size={15}/>{t("下载")}</button>
+                <button className="btn ghost" onClick={()=>treeActions.moveTo(note)}>{t("移动到…")}</button>
+                <button className="btn ghost danger" onClick={()=>treeActions.remove(note)}>{t("删除")}</button>
+              </div>
+              <Backlinks note={note} onOpen={open}/>
+            </DocumentPreview>
           ) : note && note.kind === "file" ? (
             <FilePreview note={note} onMove={() => treeActions.moveTo(note)} onDelete={() => treeActions.remove(note)} onOpen={open} />
           ) : id && loaded ? (
             <div className="welcome"><div><h2>{t("笔记不存在")}</h2><p>{t("它可能已经在其他设备上删除或改名了。")}</p></div></div>
           ) : home}
-        </div>
-        {note && canAgent && agentOpen && (
-          <AgentPanel subject={{ kind: note.kind === "file" ? "file" : "note", id: note.id, path: note.path, title: baseName(note.path) }} selection={note.kind === "md" ? selection : ""}
-            onClose={toggleAgent} onInsert={note.kind === "md" ? (t) => applyText(t) : undefined} pageType={note.kind === "md" ? pageType : null} files={noteFiles}
-            anchor={note.kind === "md" ? anchor : null} anchorLabel={anchor ? anchorLabel(anchor) : ""} onClearAnchor={() => setAnchor(null)}
-            onAnswer={note.kind === "md" ? (t) => applyText(t, true) : undefined} ask={ask} />
-        )}
-      </div>
+      </NotePage>
       {newPage && <NewPageDialog init={newPage} notes={notes} settings={nset} types={pagesIdx.types} onClose={() => setNewPage(null)}
         onDaily={() => { setNewPage(null); void openDaily(); }}
-        onCreate={(r) => act(async () => { await createNote(r.dir, r.name, r.template ? undefined : `# ${r.name}\n\n`, r.template, r.parent); setNewPage(null); })} />}
+        onCreate={(r) => act(async () => { await createNote(r.dir, r.name, r.template ? undefined : `# ${r.name}\n\n`, r.template, r.parent,r.shared); setNewPage(null); })} />}
       {history && <HistoryModal note={history} onClose={() => setHistory(null)} />}
       {picker && <TemplatePicker notes={notes} settings={nset} onPick={applyTemplate} onClose={() => setPicker(false)} />}
       {palette === "switch" && <QuickSwitcher notes={notes} onOpen={open} onClose={() => setPalette(null)}
@@ -637,32 +694,24 @@ function PdfBadge({ job }: { job: PdfExport }) {
   return null;
 }
 
-function NoteMenu({ note, save, pdf, onExport, onRename, onHistory, onCopyAll, onMove, onReset, onDelete }: { note: NoteMeta; save: () => Promise<boolean>; pdf?: PdfExport; onExport: (force?: boolean) => void; onRename: () => void; onHistory: () => void; onCopyAll: () => void; onMove: () => void; onReset?: () => void; onDelete: () => void }) {
+function NoteMenu({ note, save, pdf, onExport, onRename, onHistory, onCopyAll, onMove, onReset, onDelete, onProperties }: { note: NoteMeta; save: () => Promise<boolean>; pdf?: PdfExport; onExport: (force?: boolean) => void; onRename: () => void; onHistory: () => void; onCopyAll: () => void; onMove: () => void; onReset?: () => void; onDelete: () => void; onProperties:()=>void }) {
   const md = note.kind === "md";
   const pinned = usePins((s) => s.items.some((x) => x.kind === "note" && x.id === note.id));
   const [sharing, setSharing] = useState(false);
-  return <><RowMenu items={[
-    ...(md ? [pinMenuItem({ kind: "note", id: note.id }, pinned)] : []),
-    { label: t("重命名"), icon: Pencil, run: onRename },
-    ...(md ? [{ label: t("图标…"), icon: Smile, run: () => treeActions.setIcon(note) }] : []),
-    { label: t("移动到…"), icon: FolderInput, run: onMove },
-    ...(md ? [
-      { label: t("链接分享"), icon: Link2, run: async () => {
-        try {
-          if (await save()) setSharing(true);
-          else toast(t("请先保存笔记再分享"));
-        } catch (e) { toast(errorText(e)); }
-      } },
-      { label: t("复制全文"), icon: Copy, run: onCopyAll },
-      { label: t("历史版本"), icon: History, run: onHistory },
-      ...(onReset ? [{ label: t("恢复成默认模板"), icon: RotateCcw, run: onReset }] : []),
-      ...pdfItems(pdf, onExport),
-      { label: t("下载 .md"), icon: Download, run: () => { void NotesAPI.read(note.id).then((r) => saveBlob(new Blob([r.content ?? ""], { type: "text/markdown" }), note.path.split("/").pop()!)); } },
-    ] : [
-      { label: t("下载"), icon: Download, run: () => downloadFile(note) },
-    ]),
-    { label: md ? t("删除") : t("删除附件"), icon: Trash2, run: onDelete, danger: true },
-  ]} />
+  return <><DocumentMenu markdown={md}
+    pinned={pinned} pin={md ? () => pinMenuItem({kind:"note",id:note.id},pinned).run() : undefined}
+    rename={onRename} icon={md ? () => treeActions.setIcon(note) : undefined} move={onMove}
+    share={md ? async () => { try { if(await save())setSharing(true); else toast(t("请先保存笔记再分享")); } catch(e){toast(errorText(e))} } : undefined}
+    copy={md ? onCopyAll : undefined} history={md ? onHistory : undefined} properties={md?onProperties:undefined}
+    pdf={md ? [...pdfItems(pdf,onExport), {label:t("选择品牌并预览 PDF"),icon:LayoutTemplate,run:async()=>{
+      try {
+        if (!await save()) return toast(t("请先保存笔记"));
+        const url="/print/"+encodeURIComponent(note.id);
+        if (!window.open(url,"_blank")) location.assign(url);
+      } catch(e) { toast(errorText(e)); }
+    }}] : undefined}
+    download={md ? () => {void NotesAPI.read(note.id).then(r=>saveBlob(new Blob([r.content??""],{type:"text/markdown"}),note.path.split("/").pop()!))} : () => downloadFile(note)}
+    extra={onReset ? [{label:t("恢复成默认模板"),icon:RotateCcw,run:onReset}] : undefined} remove={onDelete}/>
     {sharing && <ShareDialog target={{ kind: "note", source: note.id }} close={() => setSharing(false)} />}
   </>;
 }
@@ -679,14 +728,7 @@ function pdfItems(job: PdfExport | undefined, onExport: (force?: boolean) => voi
   return items;
 }
 
-const downloadFile = (note: NoteMeta) => void cachedRaw(note).then((u) => { const a = document.createElement("a"); a.href = u; a.download = note.path.split("/").pop()!; a.click(); });
-
-function SaveBadge({ state }: { state: { s: SaveState; msg?: string } }) {
-  const text = { saved: t("已同步"), dirty: t("编辑中"), saving: t("正在保存…"), error: t("未保存") }[state.s];
-  return <span className={`save-badge ${state.s}`} role="status" title={state.msg || text}>
-    {state.s === "saved" && <CloudCheck size={15} aria-hidden="true" />}<span>{text}</span>
-  </span>;
-}
+const downloadFile = (note: NoteMeta) => void busyTip(t("正在下载「{name}」…", { name: note.path.split("/").pop()! }), cachedRaw(note)).then((u) => { const a = document.createElement("a"); a.href = u; a.download = note.path.split("/").pop()!; a.click(); }, (e) => floatTip(t("打不开：{error}", { error: errorText(e) }), undefined, true));
 
 function pickFile(cb: (f: File) => void) {
   const input = document.createElement("input");
@@ -750,14 +792,11 @@ function Backlinks({ note, onOpen, startOpen = false }: { note: NoteMeta; onOpen
 }
 
 function FilePreview({ note, onMove, onDelete, onOpen }: { note: NoteMeta; onMove: () => void; onDelete: () => void; onOpen: (n: NoteMeta) => void }) {
-  const [url, setUrl] = useState<string | null>(null);
-  const image = /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i.test(note.path);
-  useEffect(() => { if (image) void cachedRaw(note).then(setUrl).catch(() => undefined); }, [note, image]);
   return (
     <div className="notes-scroll"><div className="notes-page file-preview">
       <h2>{note.path.split("/").pop()}</h2>
       <p className="muted">{formatSize(note.size)} · {formatTime(note.mtime)}</p>
-      {image && url && <img src={url} alt="" />}
+      {imageType(note.path) && <AttachmentImage key={note.id+":"+note.rev} note={note} />}
       {isHtmlFile(note.path) && <div className="file-html"><HtmlCard key={`${note.id}:${note.rev}`} load={() => cachedText(note)} title={baseName(note.path)} /></div>}
       <div className="file-actions">
         <button className="btn" onClick={() => downloadFile(note)}><Download size={15} />{t("下载")}</button>
@@ -772,14 +811,19 @@ function FilePreview({ note, onMove, onDelete, onOpen }: { note: NoteMeta; onMov
 /// 历史版本：选一个版本，看它改了什么（和上一个版本比）、和现在比差在哪，或者看全文；可以恢复
 type HistoryMode = "changes" | "current" | "full";
 
-function HistoryModal({ note, onClose }: { note: NoteMeta; onClose: () => void }) {
+export type HistorySource = {
+  revisions(): Promise<{rev:number;mtime:number;device:string|null;size:number}[]>;
+  revision(rev:number): Promise<{content:string}>;
+  restore?: (content:string) => Promise<void>;
+};
+export function HistoryModal({ note, onClose, source }: { note: NoteMeta; onClose: () => void; source?: HistorySource }) {
   const [revs, setRevs] = useState<{ rev: number; mtime: number; device: string | null; size: number }[] | null>(null);
   const [sel, setSel] = useState<{ rev: number; content: string } | null>(null);
   const [mode, setMode] = useState<HistoryMode>("changes");
   /// 比较的对象：上一个版本 / 现在的内容（按需读取）
   const [base, setBase] = useState<{ key: string; content: string | null } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  useEffect(() => { NotesAPI.revisions(note.id).then(setRevs).catch((e) => setError(errorText(e))); }, [note.id]);
+  useEffect(() => { (source ? source.revisions() : NotesAPI.revisions(note.id)).then(setRevs).catch((e) => setError(errorText(e))); }, [note.id]);
   // 列表按时间从新到旧：上一个版本是排在它后面的那个
   const prevRev = useMemo(() => {
     if (!sel || !revs) return null;
@@ -793,7 +837,7 @@ function HistoryModal({ note, onClose }: { note: NoteMeta; onClose: () => void }
     const rev = Number(baseKey.slice(4));
     if (!Number.isFinite(rev)) { setBase({ key: baseKey, content: "" }); return; }
     let live = true;
-    NotesAPI.revision(note.id, rev).then((r) => { if (live) setBase({ key: baseKey, content: r.content }); }).catch((e) => setError(errorText(e)));
+    (source ? source.revision(rev) : NotesAPI.revision(note.id, rev)).then((r) => { if (live) setBase({ key: baseKey, content: r.content }); }).catch((e) => setError(errorText(e)));
     return () => { live = false; };
   }, [baseKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const diff = useMemo(() => {
@@ -805,20 +849,21 @@ function HistoryModal({ note, onClose }: { note: NoteMeta; onClose: () => void }
     if (!sel) return;
     try {
       const cur = useNotes.getState().notes[note.id] ?? note;
-      await NotesAPI.save({ id: note.id, path: cur.path, baseRev: cur.rev, content: sel.content });
+      if(source) await source.restore?.(sel.content);
+      else await NotesAPI.save({ id: note.id, path: cur.path, baseRev: cur.rev, content: sel.content });
       onClose();
     } catch (e) { setError(errorText(e)); }
   };
   return (
     <Modal title={t("历史版本")} onClose={onClose} actions={<>
       <button className="btn ghost" onClick={onClose}>{t("关闭")}</button>
-      <button className="btn primary" disabled={!sel || sel.rev === note.rev} onClick={restore}>{t("恢复这个版本")}</button>
+      <button className="btn primary" disabled={!sel || sel.rev === note.rev || (!!source && !source.restore)} onClick={restore}>{t("恢复这个版本")}</button>
     </>}>
       {error && <p className="error-text">{error}</p>}
       <div className="history">
         <div className="history-list">
           {revs?.map((r) => (
-            <button key={r.rev} className={sel?.rev === r.rev ? "active" : ""} onClick={() => NotesAPI.revision(note.id, r.rev).then(setSel).catch((e) => setError(errorText(e)))}>
+            <button key={r.rev} className={sel?.rev === r.rev ? "active" : ""} onClick={() => (source ? source.revision(r.rev).then(value=>({...value,rev:r.rev})) : NotesAPI.revision(note.id, r.rev)).then(setSel).catch((e) => setError(errorText(e)))}>
               <b>{formatTime(r.mtime)}{r.rev === note.rev ? t("（当前）") : ""}</b>
               <small>{r.device ?? t("未知设备")} · {formatSize(r.size)}</small>
             </button>

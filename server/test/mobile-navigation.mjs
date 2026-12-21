@@ -1,0 +1,159 @@
+// Run against an isolated account and the real mobile shell.
+import assert from "node:assert/strict";
+import { startDevServer, launchBrowser, forwardApi, openEmbed, startEmbedServer } from "./embed/host.mjs";
+
+const dev = await startDevServer(19246, "owner", {}, "ORG_SINGLE=on\nORG_CREATE=allowlist\nORG_CREATORS=tester\nPERSONAL_STORAGE=sync\n");
+const browser = await launchBrowser();
+try {
+  const { org } = await dev.api("POST", "/orgs", {name:"示例机构"});
+  const page = await browser.newPage({ locale:"zh-CN", viewport:{width:390,height:844}, hasTouch:true });
+  const capture = async (name, view = page) => {
+    if (process.env.WEB_SHOTS) await view.screenshot({path:process.env.WEB_SHOTS+"/"+name+".png", animations:"disabled"});
+  };
+  const errors = [];
+  page.on("pageerror", e => errors.push(e.message));
+  page.setDefaultTimeout(10000);
+  await page.goto(dev.base + "/settings");
+  await page.getByPlaceholder("访问令牌").fill(dev.token);
+  await page.getByRole("button", {name:"进入",exact:true}).click();
+  const admin = page.locator(".settings-admin a");
+  const keys = page.locator(".settings-tabs").getByRole("tab");
+  await keys.first().waitFor();
+  assert.equal(await keys.count(),12);
+  const chatPreview = page.getByRole("checkbox", { name: "聊天语音输入时显示实时灰字" });
+  assert.equal(await chatPreview.isChecked(), false);
+  await chatPreview.check();
+  assert.equal(await page.evaluate(() => localStorage.getItem("ardelva.chatLivePreview")), "true");
+  await chatPreview.uncheck();
+  assert.equal(await admin.isVisible(),false);
+  await keys.first().press("ArrowDown");
+  await page.locator("#settings-calendar").waitFor();
+  await page.goBack();
+  await page.locator("#settings-appearance").waitFor();
+  for (const key of await keys.all()) {
+    await key.click();
+    const id = await key.getAttribute("aria-controls");
+    await page.locator("#"+id).waitFor();
+    assert.equal(await page.locator(".settings-page > [role=tabpanel]:visible").count(),1);
+    assert.equal(await admin.isVisible(),id === "settings-org");
+  }
+  await keys.last().press("Home");
+  await page.locator("#settings-appearance").waitFor();
+  const tabs = page.locator(".mtabs");
+  const drawer = page.locator(".mmenu.open");
+  for (const width of [320,390,430]) {
+    await page.setViewportSize({width,height:800});
+    await page.emulateMedia({colorScheme:width === 390 ? "dark" : "light"});
+    assert.ok(await keys.evaluateAll(nodes => new Set(nodes.map(n=>n.offsetTop)).size===3 &&
+      nodes.every(n=>n.scrollWidth<=n.clientWidth && n.parentElement.scrollWidth<=n.parentElement.clientWidth)));
+    await capture("settings-"+width);
+    await keys.nth(2).click();
+    await admin.waitFor();
+    await capture("org-settings-"+width);
+    await keys.first().click();
+    await page.locator(".menu-btn:visible").click();
+    const tools = drawer.locator(".mmenu-tools button");
+    await tools.first().waitFor();
+    assert.deepEqual(await tools.allTextContents(), ["灵感","记忆","定时任务","运行统计"]);
+    assert.ok(await tools.evaluateAll(nodes => nodes.every(n =>
+      n.offsetTop === nodes[0].offsetTop && Math.abs(n.offsetWidth - nodes[0].offsetWidth) <= 1 &&
+      n.querySelector("span").scrollWidth <= n.querySelector("span").clientWidth)));
+    assert.equal(await drawer.getByText("组织管理中心").count(),0);
+    await capture("drawer-"+width);
+    await drawer.locator(".mmenu-new").click();
+    assert.deepEqual(await drawer.locator(".mmenu-newmenu button").allTextContents(), ["新建待办或日程","新建页面","新对话"]);
+    await drawer.getByRole("button",{name:"关闭主菜单"}).click();
+    await drawer.waitFor({state:"hidden"});
+  }
+  await keys.nth(2).click();
+  const invite = page.getByPlaceholder("粘贴邀请链接加入组织");
+  await invite.fill("unsent-invitation");
+  await keys.first().click();
+  await keys.nth(2).click();
+  assert.equal(await invite.inputValue(),"unsent-invitation");
+  for (const [fragment,id] of [["#mail","mail"],["#calendar","calendar"],["","calendar"]]) {
+    await page.goto(dev.base+"/settings?google=ok&msg=callback-test"+fragment);
+    await page.locator("#settings-"+id+" .cal-notice").filter({hasText:"callback-test"}).waitFor();
+    assert.equal(page.url(),dev.base+"/settings#"+id);
+    assert.equal(await page.locator(".settings-page").evaluate(el=>el.parentElement.scrollTop),0);
+  }
+  const pages = [
+    ["/notes","知识库"], ["/tables","知识库"], ["/templates","知识库"], ["/skills","知识库"], ["/spaces","知识库"],
+    ["/chats","助理"], ["/chat","助理"], ["/translate","知识库"], ["/memory"], ["/tasks"], ["/stats"],
+    ["/plan","计划"], ["/plan/calendar","计划"], ["/plan/todo","计划"], ["/settings"], ["/org/"+org.id],
+  ];
+  let inspirationUrl;
+  for (const [path,active] of pages) {
+    await page.goto(dev.base + path);
+    if (path === "/translate") {
+      await page.waitForURL(/\/notes\/[^/]+$/);
+      inspirationUrl = page.url();
+      await page.getByRole("button", { name:"翻译", exact:true }).first().waitFor();
+    }
+    await page.locator(".main .topbar:visible, .main .convs-head:visible").first().waitFor();
+    await page.evaluate(() => document.fonts.ready);
+    assert.deepEqual(await tabs.locator("button").evaluateAll(nodes => nodes.map(n => n.getAttribute("aria-label"))),["知识库","助理","计划","今日手帐"],path);
+    assert.equal(await tabs.locator("button .mtabs-icon svg:visible").count(),4,path);
+    assert.equal(await tabs.evaluate(nav => {
+      const copy = nav.cloneNode(true);
+      copy.querySelectorAll("svg").forEach(icon => icon.remove()); // 日期属于手帐图标
+      return copy.textContent.trim();
+    }), "", path);
+    assert.deepEqual(await tabs.locator("button.on").evaluateAll(nodes => nodes.map(n => n.getAttribute("aria-label"))),active?[active]:[],path);
+    for (const width of [320,390,430]) {
+      await page.setViewportSize({width,height:800});
+      if (width === 390) await capture(path.split("/").slice(1).join("-"));
+      assert.ok(await page.locator(".main").evaluate(n=>n.scrollWidth<=n.clientWidth),path+" "+width);
+    }
+    console.log("Checked",path);
+  }
+  await tabs.getByLabel("知识库").click();
+  // 旧翻译链接打开的灵感是最后一次访问的知识库页面。
+  assert.ok(inspirationUrl);
+  await page.waitForURL(inspirationUrl);
+  await tabs.getByLabel("今日手帐").click();
+  await page.waitForURL(url => url.href !== inspirationUrl && /^\/notes\/[^/]+$/.test(url.pathname));
+  await page.locator(".path-title").waitFor();
+  assert.equal(await tabs.locator(".on").getAttribute("aria-label"),"今日手帐");
+  await page.locator(".path-title").click();
+  await page.locator(".file-path").getByRole("button").last().click();
+  await page.locator(".sidebar.open").waitFor();
+  await page.setViewportSize({width:1280,height:800});
+  await page.goto(dev.base+"/settings#org");
+  await admin.waitFor();
+  assert.equal(await page.locator(".sidebar a[href^='/org/']").count(),0);
+  await admin.click();
+  await page.waitForURL(dev.base+"/org/"+org.id);
+  assert.deepEqual(errors,[]);
+  const embed = await startEmbedServer();
+  try {
+    const base = "/o/"+org.id+"/spaces";
+    const {spaces} = await dev.api("GET",base);
+    const room = spaces[0];
+    const doc = await dev.api("POST",base+"/"+room.id+"/create",{kind:"note",title:"团队资料/品牌规范",text:"# 企业品牌规范"});
+    const app = await openEmbed(browser, embed.origin, "screen", {
+      api:forwardApi(dev.base,dev.token), viewport:{width:390,height:844}
+    });
+    await app.call("libraryPreferences",{});
+    await app.call("go","/spaces?org="+org.id+"&space="+room.id+"&item="+doc.id);
+    await app.page.locator(".path-title").click();
+    const parts = app.page.locator(".file-path button");
+    assert.deepEqual(await parts.allTextContents(),["企业知识库",room.name,"团队资料","品牌规范.md"]);
+    await capture("app-path",app.page);
+    await parts.last().click();
+    await app.page.locator('[role=dialog] .active[data-tree-key="'+doc.id+'"]').waitFor();
+    await capture("app-tree",app.page);
+    await app.page.getByRole("dialog").getByRole("button",{name:"关闭",exact:true}).click();
+    await app.page.locator(".path-title").click();
+    await parts.nth(2).click();
+    await app.page.locator('[role=dialog] .dir.active').getByText("团队资料",{exact:true}).waitFor();
+    await app.page.locator('[role=dialog] button[data-tree-key="'+doc.id+'"]').click();
+    await app.page.locator(".path-title").waitFor();
+    assert.deepEqual(app.errors,[]);
+    await app.close();
+  } finally { await embed.close(); }
+  console.log("Mobile navigation OK");
+} finally {
+  await browser.close();
+  dev.stop();
+}

@@ -1,0 +1,154 @@
+ok 1 - XML 扫描器：属性、实体、自闭合、CDATA
+ok 2 - 类型判断
+ok 3 - 文本文件：UTF-8 和 GB18030
+ok 4 - Word：标题、段落、表格
+ok 5 - Excel：工作表、数字
+ok 6 - PowerPoint：按顺序的幻灯片
+ok 7 - PDF：文字层；扫描页交给沙盒渲染和 OCR
+ok 8 - PDF：没有沙盒时照样提取文字，扫描页标注出来
+ok 9 - PDF：沙盒出错时退回到只有文字
+ok 10 - 图片：小的原样保存；大的或 HEIC 交给沙盒转换
+ok 11 - 单个 Markdown：存到指定文件夹，重名加编号
+ok 12 - docx：标题、粗体、链接、列表、表格
+ok 13 - docx 里的图片存进附件，放回原来的位置
+ok 14 - zip：保留目录，相对链接改成双链，系统文件跳过
+ok 15 - zip 没有单一顶层文件夹：用 zip 文件名建文件夹；已存在时加编号
+ok 16 - zip 里的 docx 也转成笔记；同名的 md 和 docx 不互相覆盖
+ok 17 - 不支持的格式、空 zip
+ok 18 - 路径里的特殊字符
+ok 19 - Excel 每张非空工作表转表，保留源文件和可跟随重命名的清单
+ok 20 - 混合 ZIP：先转换表，再修正文档中指向表格的链接
+ok 21 - 转换失败保留 Excel 原件，链接回原文件，不留下半成品表
+ok 22 - 无表格服务、损坏 Excel、超限 CSV 均明确保留源文件
+ok 23 - Windows ZIP 路径可读取，越界路径跳过，未知附件可单独导入
+ok 24 - history survives a new repository instance and isolates organizations and rooms
+ok 25 - pagination retains every interaction even when timestamps match; new sessions preserve old history
+ok 26 - 小节哈希：规范化空白、按标题或块 ID、整篇；切分和写入小节
+ok 27 - 解析提取输出：个人记忆 + 页面修改建议，旧格式也认；到期日期按时区
+ok 28 - 知识缓存：保存后马上召回（不等哈希算完）也拿不到过期内容
+ok 29 - 知识缓存：提炼、同页别处修改不作废、本节修改作废并换成指引、防抖后重新提炼
+ok 30 - 防抖：连续修改只提炼一次；只有实体页参与
+ok 31 - 笔记删除：缓存全部删除；从回收站恢复：重新提炼
+ok 32 - 提炼期间页面又改了：结果不算，保持过期
+ok 33 - 近期状态：到期后不召回、不常驻，每日对账删除并记一条修改记录
+ok 34 - 提取：个人记忆 + 页面修改建议进待确认，显示差异；确认后写进页面并立即提炼
+ok 35 - 设置成直接写：页面修改建议直接写进页面；读过外部内容的一轮先确认
+ok 36 - 每晚对账：核对哈希、补进热数据、淘汰冷数据、总量上限
+ok 37 - 知识缓存上限 300 条：按命中和最近使用淘汰
+ok 38 - 重建：清空后从全部实体页提炼
+ok 39 - 迁移：个人记忆补分类和到期，工作事实变成按页面分组的建议，确认后才删除原记忆；重复调用不重复
+ok 40 - 旧的记忆表：加列后原有条目是个人记忆；整理只看个人记忆
+ok 41 - 页面修改建议按标题或别名找到已有的实体页
+ok 42 - 解析提取输出：语音识别纠错（两边都有字、不一样，错误写法不超过 20 个字，同一个错误写法只留一条）
+ok 43 - 小节哈希：和 iOS 共用的对照用例
+ok 44 - 镜像：没有游标给全量；之后只给增量（新增、修改、删除、工作知识的过期标记）
+ok 45 - 镜像：游标属于别的库、比当前还新、清空记忆之后：给全量
+ok 46 - 手机排队的修改：新增沿用客户端 id、重发不重复执行、重复内容、修改、删除、工作知识不能改
+ok 47 - 页面上的建议：按笔记 id 索引，改名后仍然对得上；预览按当前内容现算；小节不在了带标记；不在对话里提示
+ok 48 - 修改建议的目标页面：重新解析笔记 id
+ok 49 - 手机排队的页面修改建议（op = page）：进待确认，按 clientOpId 去重；直接写的设置（读过外部内容的需确认）
+ok 50 - 对话里该记进表格的事：默认直接写进表格（修改记录里能恢复）；读过外部内容先确认；关掉直接写时留作建议；助理这一轮自己写过表格就不提
+ok 51 - 页面修改：没设置过时默认直接写进页面
+ok 52 - parseOps 容忍代码块、过滤非法 op、修正类别
+ok 53 - parseTerms 去重、去空、限长
+ok 54 - chunkText 按段落切块并重叠
+ok 55 - KeywordScorer 中文二元组 + IDF
+ok 56 - recallQuery 带上一轮助理的话和附件名
+ok 57 - 空账号召回和维护不建记忆表，首次写入后可跨重启召回
+ok 58 - 每轮对话后提取：add → update/delete → 撤销
+ok 59 - autoMemory 关闭时不提取；重复内容不新增
+ok 60 - confirmMemory：待确认 → 确认 / 拒绝
+ok 61 - 核心资料最多 20 条
+ok 62 - 混合检索 + 重排：召回相关记忆，按阈值过滤
+ok 63 - 向量服务不可用时退回关键词检索；重排失败也降级
+ok 64 - 429/5xx 重试一次
+ok 65 - Qwen 模板、MRL 截断、向量签名变化后重建
+ok 66 - 对话片段和文档入库（上下文增强），检索文档片段
+ok 67 - indexConversations / contextualDocs 关闭
+ok 68 - backfillConversations 把历史对话逐轮入库
+ok 69 - 每日整理：合并重复、20 小时内不重复整理；顺便生成热词
+ok 70 - 语音热词：解析、合并自定义词、5 条变化后刷新
+ok 71 - memory_* 工具
+ok 72 - HTTP 接口
+ok 73 - 下一次整理的时间：没有记忆时不用醒；对账、每日整理按上次的时间往后排
+ok 74 - 语音识别纠错：对话里说的「错 → 对」进待确认，正确写法马上进热词；保存后进纠错表，删除、手动添加
+ok 75 - 抽取遵守不记忆指令，忽略过期、错日期、敏感内容和批内重复
+ok 76 - 热词必须有有效来源，删除后立即消失；普通打字修正、臆造的纠错和外部输入不进入热词
+ok 77 - 自动记忆须有本轮用户原话；助理和历史中的猜测不能作依据
+ok 78 - 排除自动热词跨重启和重新生成保留，手动来源独立，恢复时仍须有有效来源
+ok 79 - 词库生成失败保留上次结果，重复请求只调用一次，记忆中途变化时不提交
+ok 80 - 词库纠错支持原子改名，拒绝重复、过期提交和无效输入
+ok 81 - diffLines：随机输入应用改动后等于目标
+ok 82 - merge3：不同段落自动合并，同一处冲突
+ok 83 - 路径规范化
+ok 84 - 双链、标签、标题解析
+ok 85 - resolveLink：精确路径优先，同名取同目录
+ok 86 - rewriteLinks：改名后更新链接，保留标题和别名
+ok 87 - conflictPath：不重名
+ok 88 - 文件夹助理：递归范围、改名跟随 ID、范围外写入确认、删除后不切换同名目录
+ok 89 - 助理移动工具支持隐含文件夹和附件，移动后引用完整且保留确认
+ok 90 - 保存、增量清单、自动合并、冲突副本
+ok 91 - 两台设备各自新建同名笔记：合并或另存副本，路径大小写不敏感
+ok 92 - 移动更新链接；删除检查版本；反向链接；文件夹移动
+ok 93 - 改标题：其他笔记里的 [[笔记\#标题]] 跟着改；note_read 读一节
+ok 94 - 附件的反向链接：哪些笔记引用了它
+ok 95 - 附件、文件夹、搜索、标签
+ok 96 - HTTP 接口和助理工具
+ok 97 - 今天的手帐删掉重建：今天在首页说过的话补回随心聊（客气话、昨天的不补，不重复）
+ok 98 - 以前放进去的日记模板补上「随心聊」，只补一次
+ok 99 - 默认模板只放一次；今天的日记
+ok 100 - 模板：每种类型一个；新加的默认模板补放一次；过时的旧模板一次性进回收站
+ok 101 - 待办：汇总、勾选（重复）、改日期、工具、日历订阅
+ok 102 - Agent 侧栏的页面上下文：附上笔记内容（同一版本不重复）、引用的附件、选中的文字、输出位置
+ok 103 - 首页发的消息：说明已记进今日手帐，不附全文
+ok 104 - 随手记 / 随心聊：助理记的进随手记、首页说的话进随心聊（没有手帐就按模板新建），日记文件夹里没写 type 的按手帐
+ok 105 - 快速添加待办：记进今天手帐的随手记，末尾 @明天 当到期日，也可以直接给日期
+ok 106 - 页面类型：模板定义新类型（大类、助理、快捷指令、输出），助理侧栏按类型带说明和查询结果
+ok 107 - 子页面：note_create 带 parent 写上级；助理侧栏带上上级和子页面
+ok 108 - 首页打开今天的手帐：没有就按日记模板新建，有就直接返回
+ok 109 - 回收站：删除放进回收站，文件夹算一项；恢复用原来的 id（位置被占就改名）；彻底删除、清空、过期
+ok 110 - 回收站 HTTP 接口；删除工具说明进回收站
+ok 111 - 附件作为助理输入：解析一次缓存、note_read 读文字、勾选的附件随消息发、PDF 进知识库
+ok 112 - 存为笔记：生成的文件复制进附件并嵌入，同样内容不重复存
+ok 113 - 存为笔记：工具结果上的文件算到这一轮的回答；助理写 ![[文件名]] 时复制生成的文件
+ok 114 - 单独存一段：附件起不重复的名字、同样内容复用；clip 新建或追加
+ok 115 - 英文账号：默认模板、手帐、附件和 AI 对话文件夹用英文；切换语言后接着用已有的中文文件夹和模板
+ok 116 - 同一个客户端接连上传的各版是一条线：版本号没跟上也不算冲突；中间被服务器合并过的照样合并
+ok 117 - 冲突副本并回原文：取写得最完整的版本，副本独有的补进来，删掉的不丢
+ok 118 - 文件夹图标：隐含的文件夹先建一行，改名、移动时跟着走，可以去掉
+ok 119 - diffLines：随机改动按差分还原；差异很大时不耗尽内存
+ok 120 - 历史版本精简：最近 10 分钟的全留；更早的同一客户端连续编辑留开头、每 10 分钟一版、结尾；别人的、服务器写的、合并过的都留
+ok 121 - 历史版本：保存时精简，最近的全留；合并基准被精简掉了就退回到更早的一版
+ok 122 - 随心聊的一条交给助理（写成博客）：附上它所在的整次对话，其他几问也一并标出
+ok 123 - 随心聊挑素材：列出手帐里对得上的条目（所在对话、已链接的页面），只用挑中的问答，可以跨对话
+ok 124 - 导入接口：zip 存进知识库，图片按路径存成文件，已存在的文件夹不混进去
+ok 125 - 旧库的元数据按需补齐，翻页期间更新不会跳过文件
+ok 126 - 外部库导入：真实表格存储、持久清单、库隔离和重命名后清单链接
+ok 127 - 移动附件更新引用，不误改别的目录的同名附件或代码示例
+ok 128 - incremental index survives restart, reuses unchanged spans and never waits in lexical search
+ok 129 - batch cap, configuration change and explicit rebuild
+ok 130 - private, archived, deleted and unapproved items are excluded from automatic embeddings
+ok 131 - inflight results discarded after edit
+ok 132 - inflight results discarded after delete
+ok 133 - inflight results discarded after config
+ok 134 - inflight results discarded after rebuild
+ok 135 - inflight results discarded after restrict
+ok 136 - inflight results discarded after archive
+ok 137 - backoff survives restart, failed rows can be retried without touching successful ones
+ok 138 - direct lookup fallback: timeout
+ok 139 - direct lookup fallback: unsupported
+ok 140 - direct lookup fallback: revoked
+ok 141 - direct lookup fallback: cancelled
+ok 142 - direct lookup fallback: explicit
+ok 143 - binary and float embeddings use identical truncation and normalization
+ok 144 - space files: previous SQLite chunks and new object bytes are both readable
+ok 145 - space files: permission changes during file I/O revoke uploads and reads
+ok 146 - space files: failed cleanup is retried, in-flight and published objects survive
+# tests 146
+# suites 0
+# pass 146
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 1155.63763

@@ -12,12 +12,15 @@
 //   PORT       对外端口，默认 8787
 //   ENV_FILE   运行时配置文件，默认 DATA_DIR/ardelva.env
 //   SELFHOST_RUNTIME  无沙盒默认 miniflare，可切回 wrangler。容器依赖 Wrangler。
+//   SANDBOX_PLATFORM  沙盒镜像的架构 linux/amd64 或 linux/arm64，默认和宿主机 Docker 一样
 import http from "node:http";
 import net from "node:net";
-import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseEnv } from "node:util";
+import { probeOrigin } from "./origin-probe.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const DATA_DIR = resolve(process.env.DATA_DIR || resolve(root, "data"));
@@ -51,6 +54,27 @@ let worker = null;
 let stopping = false;
 let restarts = 0;
 
+/// 沙盒镜像的架构：默认跟宿主机 Docker 一样（ARM 服务器、Apple 芯片的 Mac 上是 linux/arm64），SANDBOX_PLATFORM 可以指定。
+/// wrangler 自己固定用 linux/amd64，由 selfhost/docker-platform.sh 替换
+function sandboxPlatform() {
+  if (process.env.SANDBOX_PLATFORM) return process.env.SANDBOX_PLATFORM;
+  const docker = process.env.WRANGLER_DOCKER_BIN || "docker";
+  const r = spawnSync(docker, ["info", "--format", "{{.Architecture}}"], { encoding: "utf8" });
+  const arch = (r.stdout || "").trim();
+  return /^(aarch64|arm64)$/.test(arch) ? "linux/arm64" : "linux/amd64";
+}
+const dockerEnv = {};
+if (containers) {
+  dockerEnv.SANDBOX_PLATFORM = sandboxPlatform();
+  if (!["linux/amd64", "linux/arm64"].includes(dockerEnv.SANDBOX_PLATFORM)) {
+    console.error("SANDBOX_PLATFORM 只能是 linux/amd64 或 linux/arm64");
+    process.exit(1);
+  }
+  dockerEnv.ARDELVA_DOCKER_BIN = process.env.WRANGLER_DOCKER_BIN || "docker";
+  dockerEnv.WRANGLER_DOCKER_BIN = resolve(root, "selfhost/docker-platform.sh");
+  log(`沙盒镜像架构 ${dockerEnv.SANDBOX_PLATFORM}`);
+}
+
 function startWorker() {
   const direct = runtime === "miniflare";
   const bin = direct ? process.execPath : resolve(root, "node_modules/.bin/wrangler");
@@ -64,7 +88,7 @@ function startWorker() {
     "--env-file", ENV_FILE,
     "--show-interactive-dev-session=false", "--live-reload=false", "--log-level", process.env.LOG_LEVEL || "info",
   ], { cwd: root, stdio: ["ignore", "inherit", "inherit"], detached: true, env: {
-    ...process.env, WRANGLER_SEND_METRICS: "false",
+    ...process.env, ...dockerEnv, WRANGLER_SEND_METRICS: "false",
     // wrangler 默认把每个请求的 trace 和日志记到 state/v3/observability 里（本地调试界面用），从不清理：
     // 每个对话轮次约 160 KB，200 人一年能到几百 GB。私有化部署不用这个界面（/cdn-cgi 也不对外），关掉
     X_LOCAL_OBSERVABILITY: process.env.X_LOCAL_OBSERVABILITY ?? "false",
@@ -111,12 +135,17 @@ function blocked(path, req) {
   return p === "/cdn-cgi" || p.startsWith("/cdn-cgi/") || /(^|\/)\.\.?(\/|$)/.test(p);
 }
 
+/// 转给 Worker 时 Host 换成内部地址。wrangler 的开发代理会把请求头里所有带本次 Host 的地址
+/// 改写成 Worker 的内部地址（http://），浏览器的 Origin: https://<域名> 就成了 http://<域名>，
+/// 和 PUBLIC_URL 对不上，写操作和 WebSocket 都被同源检查拒绝。对外地址只看 PUBLIC_URL（checkEnv 要求必填）。
+const INTERNAL_HOST = `127.0.0.1:${INTERNAL_PORT}`;
+
 const server = http.createServer((req, res) => {
   const path = normalize(req.url);
   if (path === null || blocked(path, req)) { res.writeHead(404).end("Not found"); return; }
   const up = http.request({
     host: "127.0.0.1", port: INTERNAL_PORT, method: req.method, path,
-    headers: { ...req.headers, "x-forwarded-for": req.socket.remoteAddress ?? "" },
+    headers: { ...req.headers, host: INTERNAL_HOST, "x-forwarded-for": req.socket.remoteAddress ?? "" },
   }, (r) => {
     res.writeHead(r.statusCode ?? 502, r.headers);
     r.pipe(res);
@@ -128,13 +157,20 @@ const server = http.createServer((req, res) => {
   req.pipe(up);
 });
 
+// Node 默认要求整个请求（含请求体）5 分钟内收完，否则回 408：网慢时几十 MB 的附件、会议录音传不完。
+// 放宽到 1 小时；请求头仍然要在 headersTimeout（默认 60 秒）内到齐，请求体大小由 Worker 的 MAX_REQUEST_MB 管。
+server.requestTimeout = 60 * 60 * 1000;
+
 // WebSocket：把升级请求原样转给 Worker，之后双向转发字节
 server.on("upgrade", (req, socket, head) => {
   const path = normalize(req.url);
   if (path === null || blocked(path, req)) { socket.end("HTTP/1.1 404 Not Found\r\n\r\n"); return; }
   const up = net.connect(INTERNAL_PORT, "127.0.0.1", () => {
     const lines = [`${req.method} ${path} HTTP/1.1`];
-    for (let i = 0; i < req.rawHeaders.length; i += 2) lines.push(`${req.rawHeaders[i]}: ${req.rawHeaders[i + 1]}`);
+    lines.push(`Host: ${INTERNAL_HOST}`);
+    for (let i = 0; i < req.rawHeaders.length; i += 2) {
+      if (req.rawHeaders[i].toLowerCase() !== "host") lines.push(`${req.rawHeaders[i]}: ${req.rawHeaders[i + 1]}`);
+    }
     up.write(lines.join("\r\n") + "\r\n\r\n");
     if (head?.length) up.write(head);
     up.pipe(socket);
@@ -147,14 +183,56 @@ server.on("upgrade", (req, socket, head) => {
   socket.on("close", () => up.destroy());
 });
 
-server.listen(PORT, HOST, () => log(`对外地址 http://${HOST}:${PORT}，数据目录 ${DATA_DIR}`));
+server.listen(PORT, HOST, () => { log(`监听 http://${HOST}:${PORT}，数据目录 ${DATA_DIR}`); void verifyPublicURL(); });
 startWorker();
+
+/// 服务起来后验证一次对外地址（selfhost/origin-probe.mjs），结果写进日志。网页「设置 → 账号」和管理中心可以随时重新验证
+async function verifyPublicURL() {
+  let url;
+  try { url = parseEnv(readFileSync(ENV_FILE, "utf8")).PUBLIC_URL?.trim(); } catch { return; }
+  if (!url) return log("没有配置 PUBLIC_URL：登录回调和同源检查会按请求的地址，放在反向代理后面时请在 ardelva.env 里填写");
+  const local = `http://127.0.0.1:${PORT}`;
+  // 等 Worker 就绪（第一次启动要准备沙盒镜像，最多等 5 分钟）
+  for (let i = 0; i < 150 && !stopping; i++) {
+    const ready = await fetch(`${local}/api/health`, { signal: AbortSignal.timeout(3000) }).then((r) => r.ok, () => false);
+    if (ready) {
+      const { result, message } = await probeOrigin(local, url).catch((e) => ({ result: "unreachable", message: e.message }));
+      return result === "ok" || result === "unreachable" ? log(message) : console.warn(new Date().toISOString(), "[ardelva]", message);
+    }
+    await new Promise((r) => setTimeout(r, 2000));
+  }
+}
+
+/// Miniflare 停止时另起一个脱离的 node 进程，按 dev.workerd.session 标记删掉这次启动的沙盒容器。
+/// 启动器先退出的话，容器（或 systemd 的 KillMode=mixed）会把这个进程一起杀掉，沙盒容器就一直留在 Docker 里
+function sandboxCleanupRunning() {
+  try {
+    return readdirSync("/proc").some((pid) => {
+      if (!/^\d+$/.test(pid)) return false;
+      try { return readFileSync(`/proc/${pid}/cmdline`, "utf8").includes("dev.workerd.session"); } catch { return false; }
+    });
+  } catch {
+    return false; // 不是 Linux：没有 /proc，不等
+  }
+}
+
+let exiting = false;
+async function exitAfterWorker() {
+  if (exiting) return;
+  exiting = true;
+  const deadline = Date.now() + 15000;
+  await new Promise((r) => setTimeout(r, 300)); // 清理进程在 wrangler 退出前后才起来
+  while (sandboxCleanupRunning() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 200));
+  process.exit(0);
+}
 
 for (const sig of ["SIGINT", "SIGTERM"]) {
   process.on(sig, () => {
     log("正在停止");
-    stopWorker();
     server.close();
-    setTimeout(() => process.exit(0), 3000).unref();
+    if (!worker) process.exit(0);
+    worker.once("exit", exitAfterWorker);
+    stopWorker();
+    setTimeout(() => process.exit(0), 20000);
   });
 }

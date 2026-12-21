@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { firefox, webkit } from "playwright";
 import { launchBrowser, startDevServer } from "./embed/host.mjs";
 
-const dev = await startDevServer(18775);
+// This suite injects HTTP failures into the legacy server-side todo API.
+const dev = await startDevServer(18775, "embed-test-token", {}, "PERSONAL_STORAGE=server\n");
 let browser;
 try {
   const engine = process.env.WEB_ENGINE ?? "chromium";
@@ -99,7 +100,12 @@ try {
   await page.locator(".page").getByText("回归表", { exact: true }).first().waitFor();
   console.log("✓ 表格建立、跳转和重新读取");
   await go("/plan/todo");
-  const input = page.locator(".todo-add-input").first();
+  // 空账号未配置模型，只代替助理识别，待办的写入、刷新、勾选走真实服务。
+  await page.route("**/api/calendar/draft", route => {
+    assert.deepEqual(route.request().postDataJSON(), {text:"核对独立网页", classify:true, inspiration:true});
+    return route.fulfill({json:{kind:"task", text:"核对独立网页", due:null}});
+  });
+  const input = page.locator(".topbar .todo-add-input");
   await input.fill("核对独立网页");
   await input.press("Enter");
   const todo = page.locator(".todo-row").filter({ hasText: "核对独立网页" }).first();

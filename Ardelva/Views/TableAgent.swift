@@ -10,14 +10,19 @@ struct TableAgentTarget: Identifiable, Hashable {
     var name: String
     var view: String
     var viewName: String
+    var seq: Int
+    var addPrompt: String?
     var rows: [String]
 
     init?(_ body: [String: Any]) {
         guard let id = body["id"] as? String, let name = body["name"] as? String else { return nil }
+        guard let seq = body["seq"] as? Int else { return nil }
+        self.seq = seq
         self.id = id
         self.name = name
         view = body["view"] as? String ?? ""
         viewName = body["viewName"] as? String ?? ""
+        addPrompt = body["addPrompt"] as? String
         rows = body["rows"] as? [String] ?? []
     }
 }
@@ -28,6 +33,9 @@ struct TableAgentSheet: View {
     @Environment(AgentRunner.self) private var runner
     @Environment(\.dismiss) private var dismiss
     @State private var convID = UUID()
+    @State private var adding = true
+    @State private var tooLong = false
+    private var addPrompt: String? { adding ? target.addPrompt : nil }
     @State private var withRows = true
 
     private var rows: [String] { withRows ? target.rows : [] }
@@ -49,13 +57,19 @@ struct TableAgentSheet: View {
     var body: some View {
         NavigationStack {
             ChatView(conversationID: convID, host: ChatHost(
-                title: String(localized: "表格助理"),
+                title: addPrompt == nil ? String(localized: "表格助理") : String(localized: "让助理添加行"),
                 welcomeText: "",
-                placeholder: String(localized: "问问这张表，或者让助理改它…"),
+                placeholder: addPrompt == nil ? String(localized: "问问这张表，或者让助理改它…") : String(localized: "粘贴文字或添加附件，发送后整理成行"),
                 accessory: AnyView(accessory),
                 welcome: AnyView(welcome),
-                onSend: send))
+                onSend: send,
+                beforeSend: { text in
+                    tooLong = addPrompt != nil && text.utf16.count > 20000
+                    return !tooLong
+                }))
+            .alert("内容超过 20000 个字符，请分批添加", isPresented: $tooLong) { Button("好") {} }
             .id(convID)
+            .onChange(of: convID) { _, _ in adding = false }
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     let others = related.filter { $0.id != convID }
@@ -78,22 +92,26 @@ struct TableAgentSheet: View {
 
     private var welcome: some View {
         VStack(spacing: 14) {
-            Image(systemName: "sparkles").font(.system(size: 22, weight: .light)).foregroundStyle(Theme.secondaryInk)
-            Text("助理会看到这张表的列和数据，可以查询、统计、画图，改表之前会先问你。")
-                .appFont(.footnote)
-                .foregroundStyle(Theme.secondaryInk)
-                .multilineTextAlignment(.center)
-            VStack(spacing: 8) {
-                ForEach(examples, id: \.self) { a in
-                    Button { send(a, [], nil) } label: {
-                        Text(a)
-                            .appFont(.subheadline)
-                            .foregroundStyle(Theme.ink)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 14).padding(.vertical, 11)
-                            .background(Theme.composer, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            Image(systemName: "sparkles").iconFont(.xxl, weight: .light).foregroundStyle(Theme.secondaryInk)
+            if addPrompt != nil {
+                Text("粘贴文字或添加附件，发送后整理成行").appFont(.footnote)
+            } else {
+                Text("助理会看到这张表的列和数据，可以查询、统计、画图，改表之前会先问你。")
+                    .appFont(.footnote)
+                    .foregroundStyle(Theme.secondaryInk)
+                    .multilineTextAlignment(.center)
+                VStack(spacing: 8) {
+                    ForEach(examples, id: \.self) { a in
+                        Button { send(a, [], nil) } label: {
+                            Text(a)
+                                .appFont(.subheadline)
+                                .foregroundStyle(Theme.ink)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 14).padding(.vertical, 12)
+                                .background(Theme.composer, in: RoundedRectangle(cornerRadius: Theme.Radius.xl, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
             }
         }
@@ -116,7 +134,7 @@ struct TableAgentSheet: View {
                     HStack(spacing: 4) {
                         Image(systemName: "list.bullet.rectangle")
                         Text("勾选的 \(rows.count) 行").lineLimit(1)
-                        Button { withRows = false } label: { Image(systemName: "xmark").font(.system(size: 9, weight: .semibold)) }
+                        Button { withRows = false } label: { Image(systemName: "xmark").iconFont(.xxs, weight: .semibold) }
                             .buttonStyle(.plain)
                             .accessibilityLabel("不带勾选的行")
                     }
@@ -134,13 +152,15 @@ struct TableAgentSheet: View {
         let target = convID
         var ctx = MessageContext(output: "answer")
         ctx.table = .init(id: self.target.id, name: self.target.name, view: self.target.view.isEmpty ? nil : self.target.view,
-                          rows: rows.isEmpty ? nil : Array(rows.prefix(200)))
+                          rows: rows.isEmpty ? nil : rows, seq: self.target.seq)
         if store.conversation(target) == nil {
             var c = Conversation()
             c.id = target
             c.subject = ConversationSubject(kind: "table", id: self.target.id, path: self.target.name, via: "table")
             store.conversations.append(c)
         }
-        runner.send(text, attachments: attachments, effort: effort, context: ctx, in: target)
+        let prompt = addPrompt.map { $0 + (text.isEmpty ? "" : "\n\n<内容>\n" + text + "\n</内容>") } ?? text
+        adding = false
+        runner.send(prompt, attachments: attachments, effort: effort, context: ctx, in: target)
     }
 }
