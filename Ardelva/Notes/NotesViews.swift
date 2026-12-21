@@ -144,7 +144,12 @@ struct NotesHomeView: View {
                 let dir = (p as NSString).deletingLastPathComponent
                 root = nil
                 path = dir.isEmpty ? [] : [.folder(dir)]
-                previewFile = notes.url(p)
+                // 等进文件夹的动画走完再弹预览：同时弹，Mac 上导航停在半路、整个窗口被一层看不见的弹窗盖住
+                let file = notes.url(p)
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(600))
+                    previewFile = file
+                }
                 return
             }
             if hsize == .regular {
