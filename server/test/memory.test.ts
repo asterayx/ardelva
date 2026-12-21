@@ -817,6 +817,144 @@ test("语音识别纠错：对话里说的「错 → 对」进待确认，正确
   assert.equal((await h.svc.handleHTTP(new Request("https://x", { method: "DELETE" }), "/speech-fixes/nope")).status, 404);
 });
 
+// 纠错词从对话里提取的条件，逐条覆盖（service.ts afterTurn / extract 的门槛）
+test("热词生成：条数和长度上限、全角半角去重、优先级和截断、关闭开关、清空记忆", async () => {
+  // 解析：最多 100 个、每个最多 20 个字；大小写、全角半角算同一个词
+  const many = Array.from({ length: 101 }, (_, i) => "词" + i);
+  assert.equal(parseTerms(JSON.stringify({ terms: many }))!.length, 100);
+  assert.equal(parseTerms(JSON.stringify({ terms: many }))!.at(-1), "词99");
+  assert.deepEqual(parseTerms('{"terms":["' + "长".repeat(20) + '","' + "长".repeat(21) + '"]}'), ["长".repeat(20)]);
+  assert.deepEqual(parseTerms('{"terms":["Ardelva","ＡＲＤＥＬＶＡ","ardelva"," 青岚 "]}'), ["Ardelva", "青岚"]);
+  assert.equal(parseTerms('{"words":["x"]}'), null);
+  assert.equal(parseTerms("不是 JSON"), null);
+
+  // 识别时的顺序：纠错的正确写法 → 自定义热词 → 自动热词；超过上限时截掉后面的
+  const h = harness({ config: (c) => { c.settings.speechCustomWords = "浪潮，HarborLight、青岚"; } });
+  await h.svc.add("项目代号 Ardelva，合作方是青岚和 K8s 团队，还有 HarborLight", "工作");
+  await h.svc.add("用户在华澜医疗做销售", "工作");
+  await h.svc.add("用户的同事叫钟言", "人际关系");
+  h.complete = (s) => s === vocabSystem ? '{"terms":["Ardelva","青岚","华澜医疗","钟言"]}' : '{"operations":[]}';
+  await h.svc.refreshVocabulary();
+  await h.svc.handleHTTP(new Request("https://x/memory/speech-fixes", { method: "POST", body: JSON.stringify({ wrong: "卡八", right: "K8s" }) }), "/speech-fixes");
+  assert.deepEqual(h.svc.speechHints(), ["K8s", "浪潮", "HarborLight", "青岚", "Ardelva", "华澜医疗", "钟言"]);
+  assert.deepEqual(h.svc.speechHints(3), ["K8s", "浪潮", "HarborLight"]);
+  assert.deepEqual(h.svc.speechHints(0), []);
+
+  // 关掉「启用个人热词」：一个热词都不给，但确认过的纠错照常替换，也不再自动生成
+  h.config.settings.speechMemoryHints = false;
+  assert.deepEqual(h.svc.speechHints(), []);
+  assert.deepEqual(h.svc.speechFixes().map((f) => f.right), ["K8s"]);
+  const calls = h.calls.length;
+  for (let i = 0; i < 6; i++) await h.svc.add("新认识的合作方" + i + "号", "工作");
+  await h.svc.refreshVocabularyIfNeeded();
+  assert.equal(h.calls.length, calls);
+  h.config.settings.speechMemoryHints = true;
+
+  // 清空记忆：自动热词跟着清空；手动加的纠错、自定义热词是用户自己写的，保留
+  assert.ok(h.svc.setExcluded("钟言", true));
+  h.svc.wipe(true, false);
+  assert.deepEqual(h.svc.vocabulary(), []);
+  assert.deepEqual(h.svc.speechFixes().map((f) => f.right), ["K8s"]);
+  assert.deepEqual(h.svc.speechHints(), ["K8s", "浪潮", "HarborLight", "青岚"]);
+});
+
+test("语音识别纠错的提取条件：哪些说法、哪些笔记、哪些轮次会记下，哪些不会", async () => {
+  const pair = { wrong: "安德瓦", right: "Ardelva" };
+  type Case = [string, string, { path?: string; extra?: Partial<ChatMessage>; settings?: Record<string, unknown>; company?: boolean; untrusted?: boolean; speech?: unknown }, boolean];
+  const cases: Case[] = [
+    ["提到转写", "转写里的 安德瓦 应该是 Ardelva", {}, true],
+    ["提到听写", "刚才听写把 Ardelva 写成了 安德瓦", {}, true],
+    ["提到字幕", "字幕里 安德瓦 是 Ardelva", {}, true],
+    ["提到录音", "录音里说的 安德瓦 其实是 Ardelva", {}, true],
+    ["英文 transcript", "The transcript says 安德瓦 but it should be Ardelva", {}, true],
+    ["英文 misheard", "You misheard Ardelva as 安德瓦", {}, true],
+    ["英文 transcription", "In the transcription 安德瓦 should be Ardelva", {}, true],
+    ["会议记录旁边不提转写", "把 安德瓦 改成 Ardelva", { path: "会议/2026-12-21 周会.md" }, true],
+    ["英文会议文件夹", "Change 安德瓦 to Ardelva", { path: "Meetings/2026-12-21 Weekly.md" }, true],
+    ["会议记录旁边但说是打字错", "打字把 Ardelva 打成了 安德瓦", { path: "会议/2026-12-21 周会.md" }, false],
+    ["提到识别又说是笔误", "识别没问题，是我笔误：安德瓦 → Ardelva", {}, false],
+    ["英文 typo", "Dictation is fine, it was a typo: 安德瓦 → Ardelva", {}, false],
+    ["灵感旁边不提转写", "把 安德瓦 改成 Ardelva", { path: "灵感/2026-12-21 想法.md" }, true],
+    ["英文灵感文件夹", "Change 安德瓦 to Ardelva", { path: "Inspiration/2026-12-21 Idea.md" }, true],
+    ["设置里改过的会议文件夹", "把 安德瓦 改成 Ardelva", { path: "工作/会议/2026-12-21 周会.md", settings: { notesMeetingFolder: "工作/会议" } }, true],
+    ["名字只是开头像会议文件夹", "把 安德瓦 改成 Ardelva", { path: "会议室预订.md" }, false],
+    ["普通笔记旁边不提转写", "把 安德瓦 改成 Ardelva", { path: "笔记/随手记.md" }, false],
+    ["没在笔记旁边也不提转写", "把 安德瓦 改成 Ardelva", {}, false],
+    ["关了自动记忆", "转写里的 安德瓦 应该是 Ardelva", { settings: { memoryAuto: false } }, false],
+    ["分享进来的消息", "转写里的 安德瓦 应该是 Ardelva", { extra: { fromShare: true } }, false],
+    ["定时任务", "转写里的 安德瓦 应该是 Ardelva", { extra: { origin: "scheduled" } }, false],
+    ["要求不要记住", "不要记住这次：转写里的 安德瓦 应该是 Ardelva", {}, false],
+    ["这轮用了企业检索", "转写里的 安德瓦 应该是 Ardelva", { company: true }, false],
+    ["外部输入", "转写里的 安德瓦 应该是 Ardelva", { untrusted: true }, false],
+    ["模型改了大小写，和原话对不上", "转写里的 安德瓦 应该是 Ardelva", { speech: [{ wrong: "安德瓦", right: "ARDELVA" }] }, false],
+    ["模型只给了一半在原话里", "转写里的 安德瓦 应该改一下", {}, false],
+    ["speech 不是数组", "转写里的 安德瓦 应该是 Ardelva", { speech: "安德瓦 → Ardelva" }, false],
+    ["条目缺字段或不是字符串", "转写里的 安德瓦 应该是 Ardelva", { speech: [{ wrong: "安德瓦" }, { wrong: 1, right: 2 }, null] }, false],
+    ["错的和对的一样", "转写里的 Ardelva 应该是 Ardelva", { speech: [{ wrong: "Ardelva", right: "Ardelva" }] }, false],
+  ];
+  for (const [name, text, o, expected] of cases) {
+    const h = harness({ config: (c) => Object.assign(c.settings, o.settings ?? {}) });
+    h.complete = (s) => s.startsWith(extractSystem)
+      ? JSON.stringify({ operations: [], pages: [], speech: o.speech ?? [pair] })
+      : s === vocabSystem ? '{"terms":[]}' : '{"operations":[]}';
+    const user = msg("user", text, { ...(o.path ? { context: { note: { id: "N1", path: o.path } } } : {}), ...o.extra });
+    const reply = o.company
+      ? [msg("assistant", "", { toolCalls: [{ id: "k", name: "company_search", arguments: "{}" }] } as Partial<ChatMessage>), msg("assistant", "好的")]
+      : [msg("assistant", "好的，记下了")];
+    await h.svc.afterTurn("C", [user, ...reply], undefined, { untrusted: !!o.untrusted });
+    const got = h.svc.allSpeechFixes();
+    assert.equal(got.length > 0, expected, `${name}：${JSON.stringify(got)}`);
+    if (expected) assert.deepEqual(got, [{ wrong: "安德瓦", right: "Ardelva", confirmed: false }], name);
+  }
+});
+
+test("语音识别纠错：同一个错词换了新写法、拒绝后再说、多对一起说、模型出错", async () => {
+  const h = harness();
+  let speech: unknown = [{ wrong: "安德瓦", right: "Ardelva" }];
+  let fail = false;
+  h.complete = (s) => {
+    if (!s.startsWith(extractSystem)) return s === vocabSystem ? '{"terms":[]}' : '{"operations":[]}';
+    if (fail) throw new Error("模型服务 503");
+    return typeof speech === "string" ? speech : JSON.stringify({ operations: [], pages: [], speech });
+  };
+  const say = (t: string) => h.svc.afterTurn("C", [msg("user", t), msg("assistant", "好的")]);
+  await say("转写里的 安德瓦 应该是 Ardelva");
+  const first = snapshot(h).pending[0];
+  assert.ok(await h.svc.approve(first.id));
+  // 同一个错词说成另一个写法：再进一条待确认；确认过的仍然生效
+  speech = [{ wrong: "安德瓦", right: "ARDELVA" }];
+  await say("转写里的 安德瓦 应该是大写的 ARDELVA");
+  assert.deepEqual(h.svc.speechFixes().map((f) => f.right), ["Ardelva"]);
+  assert.deepEqual(h.svc.allSpeechFixes().map(({ wrong, right, confirmed }) => ({ wrong, right, confirmed })), [{ wrong: "安德瓦", right: "Ardelva", confirmed: true }]);
+  assert.equal(snapshot(h).pending.length, 1);
+  // 热词不分大小写去重：两种写法只占一个位置
+  assert.equal(h.svc.speechHints().filter((w) => w.toLowerCase() === "ardelva").length, 1);
+  // 确认新写法：替换旧的，同一个错词只留一条
+  assert.ok(await h.svc.approve(snapshot(h).pending[0].id));
+  assert.deepEqual(h.svc.speechFixes().map((f) => [f.wrong, f.right]), [["安德瓦", "ARDELVA"]]);
+  // 删掉后再说一次：会重新进待确认（不记拒绝）
+  assert.equal((await h.svc.handleHTTP(new Request("https://x", { method: "DELETE" }), `/speech-fixes/${encodeURIComponent("安德瓦")}`)).status, 200);
+  await say("转写里的 安德瓦 应该是大写的 ARDELVA");
+  assert.equal(snapshot(h).pending.length, 1);
+  assert.ok(h.svc.reject(snapshot(h).pending[0].id));
+  assert.deepEqual(h.svc.allSpeechFixes(), []);
+  // 一句话里说几对：都进待确认，各自确认；同一批里同一个错词只留第一对
+  speech = [{ wrong: "青兰", right: "青岚" }, { wrong: "卡八", right: "K8s" }, { wrong: "青兰", right: "清澜" }];
+  await say("录音转写里 青兰 是 青岚，卡八 是 K8s，不是清澜");
+  assert.deepEqual(h.svc.allSpeechFixes().map((f) => [f.wrong, f.right]), [["青兰", "青岚"], ["卡八", "K8s"]]);
+  // 模型出错或输出不是 JSON：不留下半截记录，之后照常工作
+  const before = snapshot(h).pending.length;
+  fail = true;
+  await say("转写里的 安德瓦 应该是 Ardelva").catch(() => undefined);
+  fail = false;
+  speech = "抱歉，我没法输出 JSON";
+  await say("转写里的 安德瓦 应该是 Ardelva").catch(() => undefined);
+  assert.equal(snapshot(h).pending.length, before);
+  speech = [{ wrong: "安德瓦", right: "Ardelva" }];
+  await say("转写里的 安德瓦 应该是 Ardelva");
+  assert.equal(snapshot(h).pending.length, before + 1);
+});
+
 test("在会议记录旁边说「把 X 改成 Y」也算语音识别纠错（不用提「转写」）；别的笔记旁边不算", async () => {
   const h = harness();
   h.complete = (s) => s.startsWith(extractSystem)

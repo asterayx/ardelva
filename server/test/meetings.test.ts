@@ -441,3 +441,23 @@ test("SSOT 会议不能挂到同名替换文件或较新版本",async()=>{
   assert.equal(notes.read({id:next.note.id}).content,"new");
   assert.equal((await m.open({noteId:next.note.id,expectedRev:next.note.rev},"A")).meeting.noteId,next.note.id);
 });
+
+test("会议里的识别纠错：转写只换确认过的，整理纪要时确认过的和待确认的都交给模型（中英文）", async () => {
+  for (const language of ["zh", "en"] as const) {
+    const fixes = [{ wrong: "安德瓦", right: "Ardelva", confirmed: true }, { wrong: "青兰", right: "青岚", confirmed: false }, { wrong: "AI", right: "AI 助理", confirmed: true }];
+    const { m, notes, calls } = setup({ speechFixes: () => fixes }, { language });
+    const { meeting } = await m.open({ eventKey: "k" + language, title: "周会", start: T0, attendees: ["钟言"] }, null);
+    await m.importTranscript(meeting.id, { text: "[00:00:05] 张三：安德瓦 和 青兰 的方案\n[00:00:31] 李四：MAIL 里的 AI 说明" });
+    const lines = parseEntries(notes.read({ id: meeting.transcriptId }).content!).map((x) => x.text);
+    assert.deepEqual(lines, ["Ardelva 和 青兰 的方案", "MAIL 里的 AI 助理 说明"], language);
+    await m.enhance(meeting.id, () => undefined, new AbortController().signal);
+    const tag = language === "en" ? "speech_fixes" : "识别纠错";
+    assert.match(calls.prompts.at(-1)!, new RegExp(`<${tag}>\\n安德瓦 → Ardelva\\n青兰 → 青岚\\nAI → AI 助理\\n</${tag}>`), language);
+  }
+  // 没有纠错时不加这一段
+  const { m, calls } = setup({ speechFixes: () => [] });
+  const { meeting } = await m.open({ eventKey: "none", title: "周会", start: T0 }, null);
+  await m.importTranscript(meeting.id, { text: "[00:00:05] 张三：开始" });
+  await m.enhance(meeting.id, () => undefined, new AbortController().signal);
+  assert.doesNotMatch(calls.prompts.at(-1)!, /识别纠错|speech_fixes/);
+});

@@ -19,6 +19,8 @@ import {
   applyToSection, deriveInput, isEntity, pageAnchors, pageName, sectionHash, sectionText, type MemoryNotes, type NotePage,
 } from "./pages";
 import { canonicalType } from "../notes/pagetypes";
+import { FOLDER_NAMES } from "../notes/lang";
+import { noteSettings } from "../notes/template";
 import {
   EmbeddingClient, KeywordScorer, RerankClient, RetrievalHTTP, VectorMath, activeService, embeddingSignature,
 } from "./retrieval";
@@ -207,8 +209,16 @@ export function withoutCompanyTurns(messages: ChatMessage[]): ChatMessage[] {
 const privateTurn = (s: string) => /(?:不要|请勿|别|禁止)\s*(?:记住|记下|记录|保存|写入记忆|存入记忆)|仅限本轮|本轮不(?:记录|保存|记忆)|\b(?:do not|don['’]t|never) (?:remember|memorize|save this|store this|record this)\b/i.test(s);
 const typedSlip = (s: string) => /打字|笔误|typo/i.test(s);
 const spokenCorrection = (s: string) => /转写|听写|识别|听错|语音|录音|字幕|\b(?:ASR|transcri(?:pt|ption|bed)|dictation|misheard)\b/i.test(s) && !typedSlip(s);
-/// 会议记录和它的转写稿（会议/、Meetings/ 下）：正文来自语音识别，在它旁边的助理侧栏里说「把 X 改成 Y」也算识别纠错
-const speechNote = (path?: string) => !!path && /^(?:会议|Meetings)\//.test(path);
+/// 正文来自语音识别的笔记：会议记录和转写稿（默认的会议文件夹和设置里改过的）、灵感（语音记下的）。
+/// 在它旁边的助理侧栏里说「把 X 改成 Y」也算识别纠错
+function speechNoteKind(path: string | undefined, config: UserConfig): "meeting" | "inspiration" | null {
+  if (!path) return null;
+  const under = (folder: string) => !!folder && path.startsWith(folder + "/");
+  const meetings = [FOLDER_NAMES.zh.meetings, FOLDER_NAMES.en.meetings, noteSettings(config.settings).meetingFolder];
+  if (meetings.some(under)) return "meeting";
+  if ([FOLDER_NAMES.zh.inspiration, FOLDER_NAMES.en.inspiration].some(under)) return "inspiration";
+  return null;
+}
 
 /// 记忆系统：
 /// - 记忆库与知识库存在 Durable Object 的 SQLite 里，资料片段按需分页读取
@@ -1276,7 +1286,10 @@ export class MemoryService {
     if (prior) input += `\n\n## 之前的对话（仅作上下文）\n${prior}`;
     input += `\n\n## 最近一轮对话\n用户：${u}`;
     const where = user.context?.note?.path;
-    if (where) input += `\n（用户是在笔记「${where}」旁边的助理侧栏里说的${speechNote(where) ? "；这篇是会议记录，正文和转写稿来自语音识别，用户让改的人名、术语多半是识别错了" : ""}）`;
+    const spoken = speechNoteKind(where, this.deps.config());
+    const why = spoken === "meeting" ? "；这篇是会议记录，正文和转写稿来自语音识别，用户让改的人名、术语多半是识别错了"
+      : spoken === "inspiration" ? "；这篇是语音记下的灵感，正文来自语音识别，用户让改的人名、术语多半是识别错了" : "";
+    if (where) input += `\n（用户是在笔记「${where}」旁边的助理侧栏里说的${why}）`;
     const atts = user.attachments ?? [];
     if (atts.length > 0) input += `\n（附件：${atts.map((a) => a.filename).join("、")}）`;
     input += `\n助理：${cpPrefix(reply, 3000)}`;
@@ -1290,7 +1303,7 @@ export class MemoryService {
       const st = this.settings;
       if (parsed.pages.length > 0 && this.notes) await this.suggestPages(convId, title, parsed.pages, batch, untrusted);
       if (epoch !== this.memoryEpoch) return;
-      if (!untrusted && parsed.speech.length && (spokenCorrection(u) || (speechNote(where) && !typedSlip(u)))) {
+      if (!untrusted && parsed.speech.length && (spokenCorrection(u) || (spoken && !typedSlip(u)))) {
         this.queueSpeechFixes(parsed.speech.filter((f) => u.includes(f.wrong) && u.includes(f.right)), batch, convId);
       }
       if (parsed.rows.length > 0 && tables && tablesText) {

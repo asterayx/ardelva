@@ -203,7 +203,7 @@ export function parseTerms(text: string): string[] | null {
     if (typeof v !== "string") continue;
     const t = v.trim();
     if (!t || cpLen(t) > 20) continue;
-    const k = t.toLowerCase();
+    const k = t.normalize("NFKC").toLowerCase(); // 和热词去重一样：全角半角、大小写算同一个词
     if (seen.has(k)) continue;
     seen.add(k);
     out.push(t);
