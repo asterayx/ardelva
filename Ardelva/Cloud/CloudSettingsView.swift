@@ -79,12 +79,22 @@ struct CloudSettingsView: View {
                         .textSelection(.enabled)
                 }
                 if !signedIn {
-                    DisclosureGroup("使用访问令牌", isExpanded: $showLegacy) {
+                    DisclosureGroup(isExpanded: $showLegacy) {
                         SecureField("服务端 AUTH_TOKENS 里的令牌", text: $legacyToken)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                         Button("使用这个令牌") { Task { await useLegacyToken() } }
                             .disabled(busy || !urlFilled || legacyToken.trimmingCharacters(in: .whitespaces).isEmpty)
+                    } label: {
+                        #if targetEnvironment(macCatalyst)
+                        // Mac 上点文字不会展开（只认左边的小三角）：整行都能点
+                        Text("使用访问令牌")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                            .onTapGesture { withAnimation { showLegacy.toggle() } }
+                        #else
+                        Text("使用访问令牌")
+                        #endif
                     }
                 }
             } header: {
