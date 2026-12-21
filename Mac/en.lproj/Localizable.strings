@@ -1048,6 +1048,7 @@
 "替换原文" = "Replace original";
 "最后修改 %@" = "Last modified %@";
 "最外层" = "Top level";
+"最深思考" = "Deepest";
 "最近" = "Recent";
 "最近 7 天" = "Previous 7 days";
 "最近一次：%@" = "Last: %@";
@@ -1060,6 +1061,7 @@
 "最近的处理记录" = "Recent activity";
 "最近运行" = "Recent runs";
 "最长一次" = "Longest run";
+"最难的任务，想得最久" = "For the hardest tasks: thinks the longest";
 "最高优先级" = "Highest priority";
 "月" = "Month";
 "有 %lld 条记忆等待确认，到 设置 > 记忆 中查看。" = "%lld memories are waiting for review in Settings > Memory.";

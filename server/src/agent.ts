@@ -21,6 +21,7 @@ import { isDemoProbeUser } from "./demoProbe";
 import { withProbeGateway } from "./probeGateway";
 import { limitedBody } from "./requestLimit";
 import { modelCatalog } from "./llm/catalog";
+import { EFFORT_CHOICES } from "./llm/effort";
 import { managedServices } from "./org/deployment";
 import type { ShareView } from "./shareContent";
 import { sha256 } from "./oidc";
@@ -1913,7 +1914,7 @@ export class UserAgent extends DurableObject<Env> {
             if (!body.message) return fail("缺少 message");
             const msg: ChatMessage = { ...newMessage("user"), ...body.message, role: "user", deviceId: sid && sid !== "legacy" ? sid : null };
             msg.id = (msg.id || crypto.randomUUID()).toUpperCase();
-            if (msg.effort && !["low", "medium", "high"].includes(msg.effort)) msg.effort = null;
+            if (msg.effort && !(EFFORT_CHOICES as readonly string[]).includes(msg.effort)) msg.effort = null;
             const revisions=msg.context?.revisions;
             if ((revisions && !this.notes.matchesVersions(revisions)) ||
                 (precondition && !this.notes.matchesVersions(JSON.parse(precondition))))

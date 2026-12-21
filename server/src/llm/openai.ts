@@ -4,10 +4,12 @@ import {
   type AttachmentCache, type CompleteOptions, type LLMClient, type LLMResult, type LLMUsage, LLMError,
   effortOf, emptyAttachmentCache, imageMimeOf, fetchWithRetry, parseJSONObject, withContext, providerHeaders, readSSE, rootBase, shortId,
 } from "./core";
+import { nearestEffort, sendableEffort } from "./effort";
 
 /// OpenAI Chat Completions 格式客户端：OpenAI、Inkling（vLLM）、DeepSeek、OpenRouter、通义、Kimi 等
-/// 说过 reasoning_effort 不接受 medium 的服务（地址 + 模型）。只在内存里记，进程重启后第一次再被拒一次就又记上
-const noMediumEffort = new Set<string>();
+/// 报错里说过只接受哪几档 reasoning_effort 的服务（地址 + 模型 → 接受的档位）。
+/// 已知的（Inkling）在 effort.ts 里写好，不用先被拒；这里只记其他服务，在内存里，进程重启后再被拒一次就又记上
+const learnedEffortLevels = new Map<string, string[]>();
 
 export class OpenAIClient implements LLMClient {
   constructor(private p: Provider, private apiKey: string) {}
@@ -18,14 +20,15 @@ export class OpenAIClient implements LLMClient {
     const settings: Record<string, any> = { model: p.model };
     if (p.maxTokens) settings.max_tokens = p.maxTokens;
     // 推理模型的思考强度（Inkling、OpenAI o 系列、DeepSeek 等兼容 reasoning_effort 的服务）
-    const effort = effortOf(p, o);
     const mistral = /^mistral-5-(flash|nano)$/.test(p.model) && rootBase(p) === "https://api.mistral.ai/v1";
     if (mistral && o.cacheKey) settings.prompt_cache_key = o.cacheKey;
     const effortKey = rootBase(p) + " " + p.model;
-    // 这个服务之前说过不接受 medium：直接按它接受的发，不再每步先被拒一次（实测每步白等 3–8 秒）
-    const knownHigh = effort === "medium" && noMediumEffort.has(effortKey);
+    // 服务只接受某几档时直接换成最接近的一档，不先被拒（Inkling 不认 medium、none，以前每步白等 3–8 秒）
+    const requested = sendableEffort(p, effortOf(p, o));
+    const learned = learnedEffortLevels.get(effortKey);
+    const effort = requested && learned ? nearestEffort(requested, learned) : requested;
     if (effort) settings.reasoning_effort = mistral
-      ? ({medium:"high", xhigh:"max"} as Record<string,string>)[effort] ?? effort : knownHigh ? "high" : effort;
+      ? ({medium:"high", xhigh:"max"} as Record<string,string>)[effort] ?? effort : effort;
     if (o.thinkingTokenBudget != null) settings.thinking_token_budget = o.thinkingTokenBudget;
     if (o.tools.length) {
       settings.tools = o.tools.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.schema } }));
@@ -46,15 +49,15 @@ export class OpenAIClient implements LLMClient {
     try {
       resp = await request();
     } catch (error) {
-      // Some compatible endpoints accept low/high/max, but not our balanced (medium) level.
-      // Retry once only when the validation error explicitly lists high and excludes medium.
+      // 别的兼容服务也可能只接受某几档：报错里列出了接受的档位时，记下来，换成最接近的一档重发一次
       const allowed = error instanceof LLMError && error.status === 400
         ? error.message.match(/reasoning_effort\s+should be one of\s*\[([^\]]+)\]/i)?.[1]
           .match(/["']([^"']+)["']/g)?.map((value) => value.slice(1, -1))
         : undefined;
-      if (effort !== "medium" || knownHigh || !allowed?.includes("high") || allowed.includes("medium")) throw error;
-      noMediumEffort.add(effortKey);
-      body.reasoning_effort = "high";
+      const retry = effort && allowed?.length && !allowed.includes(effort) ? nearestEffort(effort, allowed) : null;
+      if (!retry || !allowed?.includes(retry)) throw error;
+      learnedEffortLevels.set(effortKey, allowed);
+      body.reasoning_effort = retry;
       resp = await request();
     }
 

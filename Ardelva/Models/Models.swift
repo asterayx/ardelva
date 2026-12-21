@@ -45,6 +45,12 @@ struct Provider: Codable, Identifiable, Hashable {
     /// 与服务器 llm/effort.ts 的 effortSelectable 一致；支持时输入框旁显示思考强度选择
     var supportsEffort: Bool { !effort.isEmpty || model.localizedCaseInsensitiveContains("inkling") }
 
+    /// 输入框旁可选的档位（「自动」之外）。与服务器 llm/effort.ts 的 effortChoices 一致：
+    /// Inkling 只接受 low / high / max（medium 会返回 400），其他是 low / medium / high
+    var effortChoices: [EffortChoice] {
+        model.localizedCaseInsensitiveContains("inkling") ? [.low, .high, .max] : [.low, .medium, .high]
+    }
+
     var keychainKey: String { "provider.\(id.uuidString)" }
 
     static var presets: [Provider] {
@@ -160,7 +166,7 @@ struct ConversationSubject: Codable, Hashable {
 
 /// 输入框旁的思考强度选择（与网页版一致）
 enum EffortChoice: String, CaseIterable, Identifiable {
-    case auto, low, medium, high
+    case auto, low, medium, high, max
     var id: String { rawValue }
     var label: String {
         switch self {
@@ -168,6 +174,7 @@ enum EffortChoice: String, CaseIterable, Identifiable {
         case .low: String(localized: "快速")
         case .medium: String(localized: "均衡")
         case .high: String(localized: "深度思考")
+        case .max: String(localized: "最深思考")
         }
     }
     var hint: String {
@@ -176,6 +183,7 @@ enum EffortChoice: String, CaseIterable, Identifiable {
         case .low: String(localized: "少思考，回答最快")
         case .medium: String(localized: "适度思考")
         case .high: String(localized: "复杂任务，想得更久更周全")
+        case .max: String(localized: "最难的任务，想得最久")
         }
     }
     var symbol: String {
@@ -184,10 +192,18 @@ enum EffortChoice: String, CaseIterable, Identifiable {
         case .low: "bolt"
         case .medium: "gauge.with.dots.needle.50percent"
         case .high: "brain"
+        case .max: "brain.head.profile"
         }
     }
     /// 随消息发送的值：自动时不带
     var messageValue: String? { self == .auto ? nil : rawValue }
+    /// 换成 choices 里有的一档：同档优先，没有就往高找一档（Inkling 上的「均衡」按「深度思考」），与 llm/effort.ts 的 nearestEffort 一致
+    func nearest(in choices: [EffortChoice]) -> EffortChoice {
+        if self == .auto || choices.contains(self) { return self }
+        let ladder: [EffortChoice] = [.low, .medium, .high, .max]
+        let i = ladder.firstIndex(of: self) ?? 0
+        return ladder[i...].first(where: choices.contains) ?? ladder[..<i].last(where: choices.contains) ?? self
+    }
     static func label(for value: String?) -> String? { value.flatMap { EffortChoice(rawValue: $0) }?.label }
 }
 
