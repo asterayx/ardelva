@@ -230,8 +230,9 @@ struct NavHistoryToolbar: ToolbarContent {
     var body: some ToolbarContent {
         #if targetEnvironment(macCatalyst)
         if #available(iOS 26.0, *) {
+            // 一个 ToolbarItem 里放两个按钮时系统只显示第一个（前进不见了），要包成一个横排
             ToolbarItem(placement: .topBarTrailing) {
-                NavHistoryButtons(history: history, go: go)
+                HStack(spacing: 0) { NavHistoryButtons(history: history, go: go) }
             }
             .sharedBackgroundVisibility(.hidden)
         } else {

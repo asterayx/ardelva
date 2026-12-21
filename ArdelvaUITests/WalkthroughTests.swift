@@ -328,6 +328,37 @@ final class WalkthroughTests: XCTestCase {
         print("[perf] \(name)：中位 \(ms(s[s.count / 2])) ms，最大 \(ms(s.last!)) ms（\(xs.count) 次，目标 ≤\(ms(target)) ms）")
     }
 
+    // MARK: 后退 / 前进
+    // 宽屏（Mac、iPad）侧栏标题栏上要有后退和前进两个按钮：后退之后前进能点，点了回到刚才的页面
+
+    func testNavHistoryButtons() throws {
+        #if !targetEnvironment(macCatalyst)
+        if UIDevice.current.userInterfaceIdiom != .pad { throw XCTSkip("手机上没有侧栏的后退 / 前进") }
+        #endif
+        let env = ProcessInfo.processInfo.environment
+        let config = try JSONDecoder().decode(Config.self, from: Data(contentsOf: URL(fileURLWithPath: env["ARDELVA_UITEST_CONFIG"]!)))
+        app = XCUIApplication()
+        if let k = env["ARDELVA_UITEST_KEYCHAIN"] { app.launchEnvironment["ARDELVA_UITEST_KEYCHAIN"] = k }
+        app.launch()
+        try signInIfNeeded(config)
+        let back = app.buttons["后退"].firstMatch, forward = app.buttons["前进"].firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: 60), "没有后退按钮")
+        XCTAssertTrue(forward.exists, "没有前进按钮")
+        XCTAssertTrue(back.isHittable && forward.isHittable, "后退、前进要都露在外面")
+        XCTAssertLessThan(back.frame.maxX, forward.frame.minX + 1, "后退在左，前进在右")
+        // 换两个页面，后退一次，前进就能点；前进回到后来的页面
+        let pages = ["助理", "计划"].map { app.buttons[$0].firstMatch }
+        for p in pages where p.waitForExistence(timeout: 10) { p.tap(); Thread.sleep(forTimeInterval: 1) }
+        XCTAssertTrue(back.isEnabled, "换过页面后后退能点")
+        back.tap()
+        XCTAssertTrue(forward.waitForEnabled(timeout: 5), "后退之后前进能点")
+        snap("nav-history")
+        forward.tap()
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertTrue(back.isEnabled, "前进之后后退能点")
+        XCTAssertFalse(forward.isEnabled, "已经是最新的页面，前进变淡")
+    }
+
     // MARK: 文档预览
     // 只在 ARDELVA_UITEST_DOCS=1 时跑：往测试账号传一个 2 MB 以上的 PDF（App 要分段读），用链接打开，
     // 看网页的文档预览在 App 里能用：翻页、摘要、问这份文件、分享。跑完删掉这个文件。
@@ -448,5 +479,14 @@ final class WalkthroughTests: XCTestCase {
         a.name = name + ".txt"
         a.lifetime = .keepAlways
         add(a)
+    }
+}
+
+private extension XCUIElement {
+    /// 等它变成能点（isEnabled 不会自己通知，轮询）
+    func waitForEnabled(timeout: TimeInterval) -> Bool {
+        let end = Date().addingTimeInterval(timeout)
+        while Date() < end { if exists && isEnabled { return true }; Thread.sleep(forTimeInterval: 0.2) }
+        return exists && isEnabled
     }
 }
