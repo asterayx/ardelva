@@ -454,7 +454,7 @@ final class WalkthroughTests: XCTestCase {
         if let k = env["ARDELVA_UITEST_KEYCHAIN"] { app.launchEnvironment["ARDELVA_UITEST_KEYCHAIN"] = k }
         // 麦克风权限：预先 simctl privacy grant；没授权时点系统弹窗的「允许」
         addUIInterruptionMonitor(withDescription: "麦克风") { alert in
-            for l in ["允许", "Allow", "好"] where alert.buttons[l].exists { alert.buttons[l].tap(); return true }
+            for l in ["允许", "Allow", "好"] where alert.buttons[l].firstMatch.exists { alert.buttons[l].firstMatch.tap(); return true }
             return false
         }
         app.launch()
@@ -479,8 +479,8 @@ final class WalkthroughTests: XCTestCase {
         XCTAssertEqual(captions.label, "关闭实时字幕", "实时字幕默认应该开着")
         snap("meeting-1-bar")
         record.tap()
-        for l in ["允许", "Allow"] where springboard.buttons[l].waitForExistence(timeout: 3) { springboard.buttons[l].tap() }
-        app.tap() // 让中断监视器有机会处理弹窗
+        // 系统弹窗里「允许」可能有两个（允许 / 使用 App 期间允许），点第一个
+        for l in ["允许", "Allow"] where springboard.buttons[l].firstMatch.waitForExistence(timeout: 3) { springboard.buttons[l].firstMatch.tap() }
         let stop = app.buttons["停止"].firstMatch
         XCTAssertTrue(stop.waitForExistence(timeout: 15), "点了录音没开始录")
 
