@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { startDevServer, launchBrowser, startEmbedServer } from "./embed/host.mjs";
 
+const muted = new Set();
 async function audit(browser, mode, port) {
   const dev = await startDevServer(port, "test-only", {}, "PERSONAL_STORAGE=" + mode + "\n");
   const contexts = [];
@@ -11,6 +12,11 @@ async function audit(browser, mode, port) {
     const context = await browser.newContext({ locale: "zh-CN" });
     const page = await context.newPage();
     contexts.push(context);
+    // 服务器推送原样转发；muted 里的页面暂时收不到推送（用来固定同步的时序）
+    await page.routeWebSocket(/\/api\/ws/, ws => {
+      const server = ws.connectToServer();
+      server.onMessage(message => { if (!muted.has(page)) ws.send(message); });
+    });
     page.setDefaultTimeout(60000);
     if (process.env.DEBUG_SYNC) {
       page.on("console",m=>{if(m.type()==="error") console.log(m.text().slice(0,200))});
@@ -344,4 +350,45 @@ async function exerciseOrder(p,dev) {
   assert.equal(sent,0);
   await p.unroute("**/api/meetings");
   console.log("changed input blocked before meeting creation OK");
+
+  // 一次同步已经读过服务器、还没写回时按「开始会议」，之后别的设备改了这篇：
+  // 不能沿用那次同步的旧结果放行（同步的网络请求在锁外进行，上面那段测不到这种时序）。
+  let held=false, release;
+  const gate=new Promise(resolve=>{release=resolve;});
+  await p.route(/\/api\/notes\?/,async route=>{
+    if (held) return route.continue();
+    held=true;
+    const stale=await route.fetch();
+    await gate;
+    return route.fulfill({response:stale});
+  });
+  let late=0;
+  await p.route("**/api/meetings",route=>{
+    if (route.request().method()!=="POST") return route.continue();
+    late++;
+    return route.fulfill({status:500});
+  });
+  muted.add(p); // 推送晚到时，正在进行的同步不会再补一轮
+  try {
+    await p.evaluate(async()=>{
+      const {synchronize}=await import("/web/lib/personalSync.ts");
+      window.background=synchronize().catch(()=>{});
+    });
+    for (let i=0; !held; i++) { assert.ok(i<200,"后台同步没有去读服务器"); await new Promise(r=>setTimeout(r,50)); }
+    await p.evaluate(async id=>{
+      const {api}=await import("/web/lib/api.ts");
+      window.lateResult=api("POST","/meetings",{noteId:id}).then(()=>200,e=>e.status);
+    },n.id);
+    const {note}=await dev.api("GET","/notes/file?id="+n.id);
+    await dev.api("PUT","/notes/file",{id:n.id,path:n.path,content:"third device",baseRev:note.rev});
+  } finally { release(); }
+  try {
+    assert.equal(await p.evaluate(()=>window.lateResult),409);
+    assert.equal(late,0);
+    await p.evaluate(()=>window.background);
+  } finally { muted.delete(p); }
+  await p.evaluate(async()=>(await import("/web/lib/personalSync.ts")).synchronize());
+  await p.unroute(/\/api\/notes\?/);
+  await p.unroute("**/api/meetings");
+  console.log("in-flight sync is not reused for a later command OK");
 }

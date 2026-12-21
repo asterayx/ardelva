@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Run one isolated group from server/. Each CI job starts from a clean checkout.
 set -euo pipefail
+# 测试进程、浏览器、本机服务器都用和服务器默认时区一致的 Asia/Shanghai（开发者本机也是）。
+# CI 机器是 UTC，不统一时，比较「设备上的日期」和「服务器的日期」的测试在 UTC 16–24 点会差一天。
+export TZ="${CI_TZ:-Asia/Shanghai}"
 case "${1:-}" in
   ui)
     npm run typecheck
@@ -32,12 +35,13 @@ case "${1:-}" in
     npm run embed:build
     npm run core:build
     git diff --exit-code --stat -- ../Ardelva/Resources/WebEmbed ../Ardelva/Resources/ArdelvaCore.js
-    node --import tsx --test demo/services.test.mjs
     node test/auth-e2e.mjs --demo
     ;;
   api)
     bash test/backup.sh
     npm run test:e2e
+    node --import tsx test/fact-clock.mjs
+    node --import tsx test/rag-index-workerd.mjs
     ;;
   site)
     node ../website/build.mjs

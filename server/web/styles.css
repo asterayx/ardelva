@@ -3002,7 +3002,7 @@ button.dt-chip { cursor: pointer; }
 
 
 .document-properties .narrow-discussion {display:none}
-@media(max-width:380px) {
+@media(max-width:359px) {
   .topbar .network-discussion {display:none}
   .document-properties .narrow-discussion {display:inline-flex}
 }

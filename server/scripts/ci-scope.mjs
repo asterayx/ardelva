@@ -39,7 +39,7 @@ const byPath = [
   // shared runner, dependencies or deployment workflow still get a full PR.
   [/^\.github\/workflows\/server\.yml$/, []],
   [/^server\/src\/(memory|rag|attach|export|tools)\//, ['api','enterprise','web','upgrade']],
-  [/^server\/src\/(org\/(knowledge\w*|answerStream|directory\w*|discussion|example|folderIndex|roster|shardCoordinator|showcase|vocabulary)|tables\/(cells|csv|formula|importPlan|presentation))\.ts$/, ['api','enterprise','organization','sharing','upgrade']],
+  [/^server\/src\/(org\/(knowledge\w*|answerStream|directory\w*|discussion|example|folderIndex|roster|shardCoordinator|showcase|vocabulary)|tables\/(cells|csv|formula|importPlan|presentation))\.ts$/, ['api','enterprise','organization','sharing','workflows','upgrade']],
   [/^server\/src\/(notes\/(?!index\.ts$|http\.ts$|manifest\.ts$|merge\.ts$)|views\/)/, ['api','embed','library','enterprise','sharing','web','workflows','upgrade']],
   [/^server\/src\/(calendar|meetings|mail)\//, ['api','workflows','upgrade']],
   [/^server\/web\/embed\//, ['embed']],
@@ -51,8 +51,11 @@ const byPath = [
   [/^server\/web\/(lib\/links\.ts|ui\/(LinkSharing|TableLinks)\.tsx)$/, ['embed','sharing','web']],
   [/^server\/web\/(markdown\/|lib\/tools\.ts$|ui\/(Conversations|Chat|HtmlPreview|BrandLinkHost|AnswerReader)\.tsx$)/, ['embed','web','sharing','enterprise']],
   [/^server\/web\/ui\/(notes\/|Notes\.tsx$|PrintNote\.tsx$)/, ['library','embed','web','sharing','workflows']],
+  // 知识库侧栏的文件树、文档附件（document-attachments 在 library 组）
+  [/^server\/web\/ui\/Enterprise\.tsx$/, ['organization','enterprise','sharing','embed','library']],
   [/^server\/web\/ui\/(Team\w*|Org|Enterprise|MemberTree|RosterEditor)\.tsx$/, ['organization','enterprise','sharing','embed']],
   [/^server\/web\/ui\/(Settings|Sidebar|MobileTabs|MobileMenu)\.tsx$/, ['session','web','embed','workflows','enterprise']],
+  [/^server\/web\/ui\/BrandSettings\.tsx$/, ['web','embed','workflows','enterprise','sharing']], // brand-* 在 sharing 组
   [/^server\/web\/ui\/(\w+Settings|ConfigEditors)\.tsx$/, ['web','embed','workflows','enterprise']],
   [/^server\/web\/ui\/(Knowledge\w*|Tasks|Plan\w*|Calendar|Voice)\.tsx$/, ['web','embed','workflows','enterprise']],
   [/^server\/test\/(web-matrix|preview-png)\.mjs$/, ['web']],
@@ -72,6 +75,7 @@ const byPath = [
   [/^server\/test\/(mobile-navigation|app-settings-e2e|browser-fullscreen|chat-e2e)\.mjs$/, ['web']],
   [/^server\/test\/(plan-web|plan-mail|web-campaigns|web-grid|web-vocabulary)\.mjs$/, ['workflows']],
   [/^server\/test\/compose-embed\.mjs$/, ['embed']],
+  [/^server\/test\/(fact-clock|rag-index-workerd)\.mjs$/, ['api']],
   // 截图对比工具只在 .github/workflows/visual.yml 里跑
   [/^server\/(test\/(web-visual|plan-visual|visual-diff)\.mjs|scripts\/visual-compare\.sh)$/, []],
   [/^server\/test\/[^/]+\.test\.ts$/, []], // npm test includes all these files
@@ -117,7 +121,7 @@ export function groupsFor(mode) {
 
 export function checkScope(paths,commandGroups=null) {
   const groups = new Set(['core']);
-  let webOnly = true, hasFeature = false, ui = false, matched = false, site = false;
+  let webOnly = true, hasFeature = false, ui = false, matched = false, site = false, layout = false;
   for (const path of paths) {
     if (policy(path)) continue;
     if (siteOnly(path)) { site=true; continue; }
@@ -126,7 +130,8 @@ export function checkScope(paths,commandGroups=null) {
       continue;
     }
     if (/^server\/src\/(memory\/(db|routes|http)|rag\/shardState)\.ts$/.test(path)) return 'full';
-    if (presentation(path)) { ui = true; continue; }
+    // 样式改动也跑断言排版的浏览器测试（web：多端渲染、手机导航、全屏；library：文件树缩进、附件）
+    if (presentation(path)) { ui = true; layout ||= /\.css$/.test(path); continue; }
     const web = focusedWeb.find(([re])=>re.test(path));
     const rule = web ?? byPath.find(([re])=>re.test(path));
     if (rule) {
@@ -152,7 +157,7 @@ export function checkScope(paths,commandGroups=null) {
   }
   if (!matched && !ui && site) return 'site';
   if (!matched && !site) {
-    if (ui) return 'ui';
+    if (ui) return layout ? selected(new Set(['library','web','ui'])) : 'ui';
     return paths.length && paths.every(p=>policy(p)||documentation(p)) ? 'policy' : 'full';
   }
   if (site) groups.add('site');
@@ -160,6 +165,7 @@ export function checkScope(paths,commandGroups=null) {
     groups.delete('core');
     groups.add('ui');
   } else if (ui) groups.add('sharing'); // retain the UI smoke test for mixed changes
+  if (layout) { groups.add('library'); groups.add('web'); }
   return selected(groups);
 }
 export function releaseScope(paths,{forceFull=false,publish=false,scheduled=false,unknown=false,checkOnly=false}={}) {

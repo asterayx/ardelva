@@ -3,6 +3,7 @@ import type {TableMeta} from "../../src/tables/types";
 import {changedPages,joinPages,pageSize} from "./sqlitePages";
 import type { Database, SqlValue } from "sql.js";
 import { deviceRequest, sqlite, syncTables } from "./deviceService";
+import { clock } from "./clock";
 
 export const engine=sqlite();
 export type Store = {nativePages?:Parameters<typeof deviceRequest>[5];read:(key:string)=>Promise<unknown>; write:(changes:Map<string,unknown>,catalog?:string,definitions?:Record<string,string>)=>Promise<void>};
@@ -191,7 +192,7 @@ export async function executeLocal(store:Store,path:string,init:RequestInit) {
     const cursor = () => db.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cal_meta'").length
       ? db.exec("SELECT v FROM cal_meta WHERE k='plan_cursor'")[0]?.values[0]?.[0] : undefined;
     const before = calendarRead ? cursor() : undefined;
-    const response=await deviceRequest(request,sqlAdapter(db),bucket,(kind,id)=>changes.set(kind,id??null),Intl.DateTimeFormat().resolvedOptions().timeZone,store.nativePages);
+    const response=await deviceRequest(request,sqlAdapter(db),bucket,(kind,id)=>changes.set(kind,id??null),clock().main,store.nativePages);
     if (calendarRead && response.ok && !changes.size && !writes.size) {
       if (cursor() !== before) await store.write(new Map([["sqlite", db.export()]]));
       else await store.read("generation"); // Recheck concurrent commits even on a hot query.
