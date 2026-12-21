@@ -467,7 +467,7 @@ final class WalkthroughTests: XCTestCase {
         var url = URLComponents(string: "ardelva://note")!
         url.queryItems = [URLQueryItem(name: "path", value: notePath)]
         #if targetEnvironment(macCatalyst)
-        let springboard = app
+        let springboard: XCUIApplication = app
         #else
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         #endif
