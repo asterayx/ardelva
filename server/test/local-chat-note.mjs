@@ -1,7 +1,7 @@
 // 普通聊天 → 浏览器个人库。使用真实 Worker、模拟模型和手机宽度的浏览器。
 import assert from "node:assert/strict";
 import http from "node:http";
-import { startDevServer, launchBrowser } from "./embed/host.mjs";
+import { startDevServer, launchBrowser, waitUntil } from "./embed/host.mjs";
 
 const uuid = () => crypto.randomUUID().toUpperCase();
 const noteCall = (path, content) => ({id: uuid(), name:"note_create", arguments:JSON.stringify({path, content})});
@@ -43,7 +43,7 @@ try {
     await tab.goto(dev.base+"/chat");
     await tab.getByPlaceholder("访问令牌").fill(dev.token);
     await tab.getByRole("button",{name:"进入",exact:true}).click();
-    await tab.waitForFunction(async () => (await import("/web/lib/api.ts")).auth.localLibrary &&
+    await waitUntil(tab, async () => (await import("/web/lib/api.ts")).auth.localLibrary &&
       (await import("/web/lib/store.ts")).useStore.getState().connection === "online");
   }));
   // 模拟首次回执丢失，重连后从本机记录确认保存，不重复新建。
