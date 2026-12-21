@@ -468,9 +468,9 @@ final class WalkthroughTests: XCTestCase {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("open-files-\(stamp)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
-        let fileName = "UI打开测试 \(stamp).csv", txtName = "UI打开测试 \(stamp) 文本.txt", mdName = "UI打开测试 \(stamp).md"
+        let fileName = "UI打开测试 \(stamp).log", txtName = "UI打开测试 \(stamp) 文本.txt", mdName = "UI打开测试 \(stamp).md"
         let file = dir.appendingPathComponent(fileName), txt = dir.appendingPathComponent(txtName), md = dir.appendingPathComponent(mdName)
-        try Data("名称,数量\n苹果,3\n".utf8).write(to: file)
+        try Data(String(repeating: "别的 App 导出的一行日志\n", count: 100).utf8).write(to: file)
         let txtBody = "别的 App 里复制出来的一段文字 \(stamp)"
         try Data(String(repeating: txtBody + "\n", count: 50).utf8).write(to: txt)
         let body = "从别的 App 打开的 Markdown \(stamp)"
@@ -493,7 +493,7 @@ final class WalkthroughTests: XCTestCase {
             if confirm.waitForExistence(timeout: 3) { confirm.tap() }
             #endif
         }
-        // 别的文件（这里是 CSV）：存进「附件」，系统预览里显示文件名
+        // 别的文件（这里是 .log；CSV 在 Mac 上用网页显示，读界面结构会超时）：存进「附件」，系统预览里显示文件名
         open(file)
         let stem = (fileName as NSString).deletingPathExtension
         let preview = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", stem, stem)).firstMatch
@@ -516,10 +516,10 @@ final class WalkthroughTests: XCTestCase {
         snap("open-3-md")
 
         // 冷启动：App 没开着时被别的 App 叫起来打开文件（真机上从别的 App 分享、打开常是这样），预览的按钮也要能点
-        let coldName = "UI打开测试 \(stamp) 冷启动.csv"
+        let coldName = "UI打开测试 \(stamp) 冷启动.log"
         #if !targetEnvironment(macCatalyst)
         let cold = dir.appendingPathComponent(coldName)
-        try Data("名称\n冷启动\n".utf8).write(to: cold)
+        try Data("冷启动打开的日志\n".utf8).write(to: cold)
         app.terminate()
         open(cold)
         let coldStem = (coldName as NSString).deletingPathExtension
@@ -532,7 +532,7 @@ final class WalkthroughTests: XCTestCase {
         snap("open-4b-cold-closed")
         #endif
 
-        // 都同步到了服务器：CSV 在「附件」里，txt、Markdown 存成的笔记内容一字不差
+        // 都同步到了服务器：.log 在「附件」里，txt、Markdown 存成的笔记内容一字不差
         let base = config.server.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/api"
         func get(_ path: String) -> (Int, [String: Any]) {
             var req = URLRequest(url: URL(string: base + "/notes/file?path=" + path.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!)!)
@@ -554,7 +554,7 @@ final class WalkthroughTests: XCTestCase {
             if fileOnServer && txtOnServer.contains(txtBody) && mdOnServer.contains(body) { break }
             Thread.sleep(forTimeInterval: 2)
         } while Date() < until
-        XCTAssertTrue(fileOnServer, "CSV 没有同步到服务器的「附件」")
+        XCTAssertTrue(fileOnServer, ".log 没有同步到服务器的「附件」")
         XCTAssertTrue(txtOnServer.contains(txtBody), "txt 存成的笔记没有同步到服务器")
         XCTAssertTrue(mdOnServer.contains(body), "笔记没有同步到服务器")
         for p in ["附件/" + fileName, txtNote, mdName, "附件/" + coldName] { try? notesAPI(config, "DELETE", "/notes/file?path=" + p.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!) }
