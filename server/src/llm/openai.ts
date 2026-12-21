@@ -6,6 +6,9 @@ import {
 } from "./core";
 
 /// OpenAI Chat Completions 格式客户端：OpenAI、Inkling（vLLM）、DeepSeek、OpenRouter、通义、Kimi 等
+/// 说过 reasoning_effort 不接受 medium 的服务（地址 + 模型）。只在内存里记，进程重启后第一次再被拒一次就又记上
+const noMediumEffort = new Set<string>();
+
 export class OpenAIClient implements LLMClient {
   constructor(private p: Provider, private apiKey: string) {}
 
@@ -18,8 +21,11 @@ export class OpenAIClient implements LLMClient {
     const effort = effortOf(p, o);
     const mistral = /^mistral-5-(flash|nano)$/.test(p.model) && rootBase(p) === "https://api.mistral.ai/v1";
     if (mistral && o.cacheKey) settings.prompt_cache_key = o.cacheKey;
+    const effortKey = rootBase(p) + " " + p.model;
+    // 这个服务之前说过不接受 medium：直接按它接受的发，不再每步先被拒一次（实测每步白等 3–8 秒）
+    const knownHigh = effort === "medium" && noMediumEffort.has(effortKey);
     if (effort) settings.reasoning_effort = mistral
-      ? ({medium:"high", xhigh:"max"} as Record<string,string>)[effort] ?? effort : effort;
+      ? ({medium:"high", xhigh:"max"} as Record<string,string>)[effort] ?? effort : knownHigh ? "high" : effort;
     if (o.thinkingTokenBudget != null) settings.thinking_token_budget = o.thinkingTokenBudget;
     if (o.tools.length) {
       settings.tools = o.tools.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.schema } }));
@@ -46,7 +52,8 @@ export class OpenAIClient implements LLMClient {
         ? error.message.match(/reasoning_effort\s+should be one of\s*\[([^\]]+)\]/i)?.[1]
           .match(/["']([^"']+)["']/g)?.map((value) => value.slice(1, -1))
         : undefined;
-      if (effort !== "medium" || !allowed?.includes("high") || allowed.includes("medium")) throw error;
+      if (effort !== "medium" || knownHigh || !allowed?.includes("high") || allowed.includes("medium")) throw error;
+      noMediumEffort.add(effortKey);
       body.reasoning_effort = "high";
       resp = await request();
     }

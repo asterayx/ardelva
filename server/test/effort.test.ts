@@ -93,12 +93,16 @@ for (const stream of [false, true]) test(`medium 不受支持时按接口允许�
       : new Response(JSON.stringify({ choices: [{ message: { content: "ok" }, finish_reason: "stop" }] }));
   }) as typeof fetch;
   const deltas: string[] = [];
-  const result = await new OpenAIClient(provider({ stream, effort: "medium" }), "k")
+  const p = provider({ stream, effort: "medium", model: `no-medium-${stream}` });
+  const result = await new OpenAIClient(p, "k")
     .complete({ system: "", messages: msg, tools: [], onDelta: (d) => deltas.push(d.text) });
   assert.equal(result.text, "ok");
   assert.deepEqual(bodies.map((b) => b.reasoning_effort), ["medium", "high"]);
   assert.deepEqual(bodies[1], { ...bodies[0], reasoning_effort: "high" });
   if (stream) assert.deepEqual(deltas, ["ok"]);
+  // 记住了：同一个服务的下一次请求直接发 high，不再先被拒一次
+  await new OpenAIClient(p, "k").complete({ system: "", messages: msg, tools: [] });
+  assert.deepEqual(bodies.map((b) => b.reasoning_effort), ["medium", "high", "high"]);
 });
 
 test("只对明确的不兼容 medium 重试一次", async () => {
@@ -109,12 +113,13 @@ test("只对明确的不兼容 medium 重试一次", async () => {
     ["low", "reasoning_effort should be one of ['high', 'max']", 1],
     ["medium", "reasoning_effort should be one of ['low', 'high', 'max']", 2],
   ] as const) {
+    const model = `once-${effort}-${message}`;
     let calls = 0;
     globalThis.fetch = (async () => {
       calls++;
       return new Response(JSON.stringify({ error: { message } }), { status: 400 });
     }) as typeof fetch;
-    await assert.rejects(new OpenAIClient(provider({ effort: "auto" }), "k")
+    await assert.rejects(new OpenAIClient(provider({ effort: "auto", model }), "k")
       .complete({ system: "", messages: msg, tools: [], effort }), { status: 400 });
     assert.equal(calls, expectedCalls, message);
   }
