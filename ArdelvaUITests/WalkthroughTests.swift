@@ -479,7 +479,9 @@ final class WalkthroughTests: XCTestCase {
             app.open(url.url!)
             #else
             XCUIDevice.shared.system.open(url.url!)
-            for label in ["打开", "Open"] where springboard.buttons[label].waitForExistence(timeout: 2) { springboard.buttons[label].tap() }
+            // 系统先问「在 Ardelva 中打开？」，有时过几秒才弹出来
+            let confirm = springboard.buttons.matching(NSPredicate(format: "label == %@ OR label == %@", "打开", "Open")).firstMatch
+            if confirm.waitForExistence(timeout: 8) { confirm.tap() }
             #endif
             _ = heading.waitForExistence(timeout: 10)
         }
