@@ -97,12 +97,22 @@ final class WalkthroughTests: XCTestCase {
             // Mac 版上回车会直接按下默认的「登录」按钮（打开浏览器登录），所以只在 iOS 上用回车收起键盘
             #if targetEnvironment(macCatalyst)
             app.typeText(config.server)
+            // 有时输入框没拿到焦点，字打到别处去了：直接往输入框里再打一次
+            if (server.value as? String) != config.server {
+                server.tap()
+                Thread.sleep(forTimeInterval: 0.5)
+                server.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: ((server.value as? String) ?? "").count + 2) + config.server)
+            }
             #else
             app.typeText(config.server + "\n")
             #endif
         }
         tokenRow.tap()
         let field = app.secureTextFields.firstMatch
+        #if targetEnvironment(macCatalyst)
+        // Mac 上展开行可能只认小三角
+        if !field.waitForExistence(timeout: 2) { app.disclosureTriangles["使用访问令牌"].firstMatch.tap() }
+        #endif
         XCTAssertTrue(field.waitForExistence(timeout: 5), "没有出现令牌输入框")
         field.tap()
         Thread.sleep(forTimeInterval: 0.5)
