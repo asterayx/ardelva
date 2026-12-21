@@ -1,11 +1,11 @@
-#if targetEnvironment(macCatalyst)
 import SwiftUI
 import UIKit
 
-/// Mac 的对话输入框（#9）。SwiftUI 多行 TextField 底下的文字视图会先把回车当换行插进去，
-/// onKeyPress 收不到，所以这里用自己的 UITextView，在按键这一层接住回车键：
+/// Mac 的对话输入框（#9）。SwiftUI 多行 TextField 底下的文字视图会先把回车当换行插进去，onKeyPress 收不到，
+/// 所以这里用自己的 UITextView，把回车（带和不带 Shift / Option）登记成排在系统行为前面的按键命令：
 /// 没有修饰键时发送，Shift / Option + 回车换行，输入法正在选词时交给输入法上屏（规则见 ChatReturnKey）。
 /// 粘贴、拖进来的换行不是按键，照常插入，不会发送。
+/// 只有 Mac 用它（ChatViews 的 inputField）；在 iOS 上也编译，这样能在模拟器的单元测试里测（ChatInputFieldTests）。
 struct ChatInputField: UIViewRepresentable {
     @Binding var text: String
     var placeholder: String
@@ -18,36 +18,42 @@ struct ChatInputField: UIViewRepresentable {
     final class TextView: UITextView {
         var onReturn: () -> Void = {}
         let placeholderLabel = UILabel()
-        /// 自己处理掉的回车：松开时也不交给系统
-        private var handled = Set<UIPress>()
 
-        override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-            var rest = presses
-            for press in presses {
-                guard let key = press.key, key.keyCode == .keyboardReturnOrEnter || key.keyCode == .keypadEnter else { continue }
-                let flags = key.modifierFlags
-                let action = ChatReturnKey.action(shift: flags.contains(.shift), option: flags.contains(.alternate),
-                                                  command: flags.contains(.command), control: flags.contains(.control),
-                                                  composing: markedTextRange != nil)
-                guard action != .system else { continue }
-                rest.remove(press)
-                handled.insert(press)
-                if action == .send { onReturn() } else { insertText("\n") }
+        /// 回车、小键盘回车登记成按键命令，并且排在系统行为前面：Mac 上文字视图自己先处理回车，pressesBegan 收不到。
+        /// Shift / Option + 回车也要登记（换行）：不登记的话，Shift + 回车会被当成不带修饰键的那一条而发送出去。
+        private static let returnCommands: [UIKeyCommand] = {
+            let bindings: [(UIKeyModifierFlags, Selector)] = [
+                ([], #selector(returnPressed)), (.shift, #selector(newlinePressed)), (.alternate, #selector(newlinePressed)),
+            ]
+            var commands: [UIKeyCommand] = []
+            for input in ["\r", "\u{3}"] {
+                for (flags, action) in bindings {
+                    let command = UIKeyCommand(input: input, modifierFlags: flags, action: action)
+                    command.wantsPriorityOverSystemBehavior = true
+                    commands.append(command)
+                }
             }
-            if !rest.isEmpty { super.pressesBegan(rest, with: event) }
+            return commands
+        }()
+
+        override var keyCommands: [UIKeyCommand]? {
+            (super.keyCommands ?? []) + Self.returnCommands
         }
 
-        override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-            let rest = presses.subtracting(handled)
-            handled.subtract(presses)
-            if !rest.isEmpty { super.pressesEnded(rest, with: event) }
+        /// 输入法正在选词时都不接：命令不可用，回车就照常交给输入法上屏
+        override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+            let composing = markedTextRange != nil
+            if action == #selector(returnPressed) {
+                return ChatReturnKey.action(shift: false, option: false, command: false, control: false, composing: composing) == .send
+            }
+            if action == #selector(newlinePressed) {
+                return ChatReturnKey.action(shift: true, option: false, command: false, control: false, composing: composing) == .newline
+            }
+            return super.canPerformAction(action, withSender: sender)
         }
 
-        override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-            let rest = presses.subtracting(handled)
-            handled.subtract(presses)
-            if !rest.isEmpty { super.pressesCancelled(rest, with: event) }
-        }
+        @objc func returnPressed() { onReturn() }
+        @objc func newlinePressed() { insertText("\n") }
     }
 
     final class Coordinator: NSObject, UITextViewDelegate {
@@ -121,4 +127,3 @@ struct ChatInputField: UIViewRepresentable {
         return CGSize(width: width, height: max(ceil(font.lineHeight), min(fit, limit)))
     }
 }
-#endif
