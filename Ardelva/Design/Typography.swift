@@ -3,10 +3,13 @@ import UIKit
 
 // MARK: - 字体
 //
-// 西文用 Noto Sans / Noto Serif，中文自动回落到 Noto Sans SC / Noto Serif SC（同一套 Noto 设计）。
-// 做法是给西文字体加 cascade list：西文字形取自 Noto Sans，汉字、全角标点取自 Noto Sans SC。
+// 西文用 Noto Sans / Noto Serif；无衬线的中文回落到系统的苹方，衬线的中文回落到 Noto Serif SC。
+// 做法是给西文字体加 cascade list：西文字形取自 Noto Sans，汉字、全角标点取自苹方。
+// 无衬线中文不用 Noto Sans SC：Text("…") 按本地化键取字时带「简体中文排版」，会在「、」「。」后面补半个字，
+// 苹方的标点和它配得上，Noto Sans SC 的标点本来就全宽，补完像多打了一个空格（「对话、 笔记」）。
+// Noto Sans SC 的字体文件仍然打包着：App 内置网页（笔记、对话）用它，和网页版一致。
 // 字体文件在 Resources/Fonts，Info.plist 的 UIAppFonts 里注册。
-// 中文字体只保留了常用字（基本区汉字 + 标点 + 假名），生僻字由系统字体补上。
+// 打包的中文字体（Noto Serif SC 等）只保留了常用字（基本区汉字 + 标点 + 假名），生僻字由系统字体补上。
 
 enum FontFamily: Sendable {
     /// 界面、用户消息
@@ -186,10 +189,11 @@ enum Typography {
     private static func cjkName(_ family: FontFamily, _ weight: FontWeight) -> String {
         switch family {
         case .sans, .mono:
+            // 系统自带的苹方（见文件开头：为什么不用 Noto Sans SC）
             switch weight {
-            case .regular: return "NotoSansSC-Regular"
-            case .medium: return "NotoSansSC-Medium"
-            case .semibold: return "NotoSansSC-SemiBold"
+            case .regular: return "PingFangSC-Regular"
+            case .medium: return "PingFangSC-Medium"
+            case .semibold: return "PingFangSC-Semibold"
             }
         case .serif:
             return weight == .regular ? "NotoSerifSC-Regular" : "NotoSerifSC-SemiBold"
