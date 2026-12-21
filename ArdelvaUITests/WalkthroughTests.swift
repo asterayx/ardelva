@@ -360,8 +360,11 @@ final class WalkthroughTests: XCTestCase {
         let pages = ["助理", "计划"].map { app.buttons[$0].firstMatch }
         for p in pages where p.waitForExistence(timeout: 10) { p.tap(); Thread.sleep(forTimeInterval: 1) }
         XCTAssertTrue(back.isEnabled, "换过页面后后退能点")
+        snap("nav-0-before-back")
         back.tap()
-        XCTAssertTrue(forward.waitForEnabled(timeout: 5), "后退之后前进能点")
+        let forwardOK = forward.waitForEnabled(timeout: 5)
+        if !forwardOK { snap("nav-1-after-back"); dump("nav-1-after-back") }
+        XCTAssertTrue(forwardOK, "后退之后前进能点")
         snap("nav-history")
         forward.tap()
         Thread.sleep(forTimeInterval: 1)
