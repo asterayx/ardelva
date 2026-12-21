@@ -509,6 +509,23 @@ final class WalkthroughTests: XCTestCase {
         XCTAssertTrue(waitShown(noteText(body), timeout: external ? 40 : 20), "Markdown 没打开成笔记")
         snap("open-2-md")
 
+        // 冷启动：App 没开着时被别的 App 叫起来打开文件（真机上从别的 App 分享、打开常是这样），预览的按钮也要能点
+        let coldName = "UI打开测试 \(stamp) 冷启动.txt"
+        #if !targetEnvironment(macCatalyst)
+        let cold = dir.appendingPathComponent(coldName)
+        try Data("冷启动打开的文字\n".utf8).write(to: cold)
+        app.terminate()
+        open(cold)
+        let coldStem = (coldName as NSString).deletingPathExtension
+        let coldPreview = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", coldStem, coldStem)).firstMatch
+        XCTAssertTrue(coldPreview.waitForExistence(timeout: 30), "冷启动时文本文件没打开预览")
+        snap("open-3-cold")
+        XCTAssertTrue(close.waitForExistence(timeout: 10), "冷启动的预览上没有关闭按钮")
+        close.tap()
+        XCTAssertTrue(waitGone(close, timeout: 10), "冷启动：点了关闭，预览没关掉")
+        snap("open-3b-cold-closed")
+        #endif
+
         // 都同步到了服务器：压缩包在「附件」里，笔记内容一字不差
         let base = config.server.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/api"
         func get(_ path: String) -> (Int, [String: Any]) {
@@ -531,7 +548,7 @@ final class WalkthroughTests: XCTestCase {
         } while Date() < until
         XCTAssertTrue(zipOnServer, "压缩包没有同步到服务器的「附件」")
         XCTAssertTrue(mdOnServer.contains(body), "笔记没有同步到服务器")
-        for p in ["附件/" + zipName, mdName] { try? notesAPI(config, "DELETE", "/notes/file?path=" + p.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!) }
+        for p in ["附件/" + zipName, mdName, "附件/" + coldName] { try? notesAPI(config, "DELETE", "/notes/file?path=" + p.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!) }
     }
 
     /// 会议录音（测试计划：会议）：新建临时会议、打开会议笔记、录音（实时字幕默认开、可以单独关）、停止后等服务器转写。
