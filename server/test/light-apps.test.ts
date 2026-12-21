@@ -124,3 +124,19 @@ test("数字参数支持小数及科学计数，非法数字和日期指出字�
   for(const n of ["Infinity","1e309","12x","  "])assert.throws(()=>parse(n),/参数甲.*数字/);
   assert.throws(()=>parse("2025-02-29","date"),/参数甲.*日期/);
 });
+
+test("仅模型草稿容忍未知场景，保存仍校验场景",async()=>{
+  const {sql,tables}=setup();
+  for(const scenario of [null,"","other"]){
+    const value={...weekly,scenario};
+    const apps=new LightApps({sql,tables:()=>tables,messages:()=>[],complete:async()=>JSON.stringify(value)});
+    assert.deepEqual((await apps.generate({sources:empty,request:"修改",previous:weekly})).definition,weekly);
+    assert.throws(()=>definition(value));
+  }
+});
+
+test("超出选区限制时明确提示行数",()=>{
+  const {apps,tables}=setup();
+  const t=tables.createTable({name:"表",columns:[{name:"名称"}]});
+  assert.throws(()=>apps.save({definition:weekly,bindings:[{id:t.id,name:t.name,seq:tables.seq(),rows:Array.from({length:51},(_,i)=>String(i))}]}),/50/);
+});

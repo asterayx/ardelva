@@ -80,7 +80,10 @@ export class AppRuns {
     const hidden=table.views.find(v=>v.id===b.view)?.hidden;
     for(const row of rows)for(const [key,value] of Object.entries(row)){
       const col=table.columns.find(c=>c.name===key && !hidden?.includes(c.id));
-      if(col?.type==="text" && typeof value==="string")continue;
+      if(col?.type==="text"){
+        if(typeof value==="string")continue;
+        if(normalize && Number.isFinite(value)){row[key]=String(value);continue;}
+      }
       if(col?.type==="number"){
         if(value==="" || typeof value==="number")continue;
         if(normalize && numeric(value)){row[key]=Number(value);continue;}
@@ -135,7 +138,11 @@ export class AppRuns {
         if(app.bindings.length===1){
           const column=this.mismatch(b,rows,true);
           if(!trial && column)r.appendIssue=en?"Cannot append. Check the name, visibility and type of column “"+column+"”.":"无法追加，请检查「"+column+"」列的名称、可见性和类型。";
-          else if(!trial)r.proposal={seq:snapshot,target:b.id,name:b.name,rows,token:crypto.randomUUID(),committed:false};
+          else if(!trial){
+            const numericColumns=this.h.tables.get(b.id)!.columns
+              .filter(c=>c.type==="number" && rows.some(row=>Object.hasOwn(row,c.name))).map(c=>c.name);
+            r.proposal={seq:snapshot,target:b.id,name:b.name,rows,numericColumns,token:crypto.randomUUID(),committed:false};
+          }
         } else if(!trial)r.appendIssue=en?"Connect exactly one table to append rows.":"追加结果需要绑定一张表格。";
         r.text=JSON.stringify(rows,null,2);
       }
@@ -176,16 +183,17 @@ export class AppRuns {
       check(p.seq!==undefined,"待写入内容已变化，请重新审核",409);
       const app=this.load(r.id,r.version,p.seq);
       const b=app.bindings[0];
-      check(b?.id===p.target && !this.mismatch(b,body.rows),"只支持匹配的文本和数字列");
+      const reviewed=body.confirm?body.rows:structuredClone(body.rows);
+      check(b?.id===p.target && !this.mismatch(b,reviewed,!body.confirm),"只支持匹配的文本和数字列");
       if(body.confirm) {
         const columns=this.h.tables.get(b.id)!.columns;
-        p.rows=body.rows;
+        p.rows=reviewed;
         const rows=p.rows.map(row=>Object.fromEntries(Object.entries(row).map(([k,v])=>
           [columns.find(c=>c.name===k)!.id,v])));
         this.h.tables.insertRows(b.id,rows,{by:"assistant",conv:r.conv});
         p.committed=true;
       } else {
-        p.rows=body.rows;
+        p.rows=reviewed;
         p.token=crypto.randomUUID();
       }
       this.update(r);

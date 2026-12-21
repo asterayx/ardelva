@@ -14,7 +14,7 @@ const llm = createServer(async (req,res)=>{
     name:data.includes("改为团队周报")?"团队周报":quote?"销售报价":"行政周报",
     inputs:[{label:quote?"数量":"报告周期",kind:quote?"number":"text",value:quote?"1":"本周"}],
     instructions:quote?"计算折后金额":"汇总各部门材料",output:quote?"pdf":"document",
-  }) : data.includes("执行保存的轻应用") ? (data.includes("追加示例")?JSON.stringify([{名称:"待确认产品",目录价:99}]):data.includes("private product")?"产品报价 1476":data.includes("下周")?"下周计划正文":"本周周报正文") : "整理后的周报";
+  }) : data.includes("执行保存的轻应用") ? (data.includes("追加示例")?JSON.stringify([{名称:"待确认产品",目录价:null}]):data.includes("private product")?"产品报价 1476":data.includes("下周")?"下周计划正文":"本周周报正文") : "整理后的周报";
   if(model.stream){
     res.writeHead(200,{"content-type":"text/event-stream"});
     for(const choice of [{delta:{content}},{delta:{},finish_reason:"stop"}])
@@ -76,6 +76,10 @@ try {
   await button("做成小应用").last().click();
   await button("生成预览",modal).click();
   await modal.getByLabel("报告周期",{exact:true}).waitFor();
+  await button("绑定表格",modal).click();
+  await modal.locator("select").filter({hasText:"选择来源"}).selectOption({index:1});
+  await button("移除绑定",modal).click();
+  await button("绑定表格",modal).waitFor();
   await modal.locator("textarea").last().fill("改为团队周报");
   await button("按要求修改",modal).click();
   await page.waitForFunction(()=>document.querySelector('input[aria-label="应用名称"]')?.value==="团队周报");
@@ -124,6 +128,12 @@ try {
   await button("填写并运行",modal).click();
   await button("运行",modal).click();
   await modal.getByLabel("名称 1",{exact:true}).fill("已确认产品");
+  const price=modal.getByLabel("目录价 1",{exact:true});
+  assert.equal(await price.getAttribute("type"),"number");
+  await price.fill("99");
+  await price.fill("");
+  assert.equal(await price.inputValue(),"");
+  await price.fill("99.5");
   await button("更新待写入内容",modal).click();
   await button("确认追加 1 行",modal).click();
   await modal.getByText("已追加到表格",{exact:true}).waitFor();

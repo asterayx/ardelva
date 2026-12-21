@@ -205,3 +205,22 @@ test("报价目录跨 1000 行分页，明细不能逃出指定行",async()=>{
   apps.save({...app,bindings:[{...app.bindings[0],rows:[a.id]}]});
   await assert.rejects(run(2),/有效产品/);
 });
+
+test("官网深层链接对已有客户、本批线索和确认后再次搜索均按域名查重",async()=>{
+  const {host,runs,request}=setup("leads");
+  host.search=async()=>["Alpha Trading","Gamma Handel","Gamma GmbH"].map((title,i)=>({
+    title,url:"https://"+(i?"gamma":"alpha")+".example/en/products/"+i,snippet:"dealer",
+  }));
+  const start=()=>runs.start({...request,values:["DE","dealer","de","P"],search:true,run:crypto.randomUUID()});
+  const first=await start(),p=first.proposal!;
+  assert.deepEqual(first.leads?.map(l=>l.name),["Gamma Handel"]);
+  runs.review({run:first.run,token:p.token,rows:p.rows,confirm:true});
+  assert.deepEqual((await start()).leads,[]);
+});
+
+test("报价客户信息长度上限为 300 字",async()=>{
+  const {runs,request,a}=setup("quote");
+  const start=(n:number)=>runs.start({...request,run:crypto.randomUUID(),values:["A".repeat(n)],lines:[{product:a.id,quantity:"1",percent:"90"}]});
+  await assert.rejects(start(301),/300/);
+  assert.equal((await start(300)).status,"done");
+});

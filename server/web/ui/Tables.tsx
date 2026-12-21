@@ -323,6 +323,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
     ctx.open(el, [
       ...(tableHost.agent && canMakeApp() ? [{ label:t("做成小应用"), icon:Sparkles, run: async () => {
         const rows = Array.from(selected);
+        if(rows.length>50){toast(t("最多选择 50 行，请减少选中行或取消选择后使用整个视图"));return;}
         try {
           const seq = await tableSource(id, view, rows, sourceSeq);
           openApps({kind:"table",binding:{id,name:meta.name,view:view.id,rows,seq},viewName:view.name});

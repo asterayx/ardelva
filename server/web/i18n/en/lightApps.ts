@@ -36,6 +36,7 @@ export const lightApps: Record<string,string> = {
   "价格列": "Price column",
   "链接列": "Link column",
   "搜索产品": "Search products",
+  "移除绑定": "Disconnect table",
   "绑定表格": "Connect a table",
   "请先创建表格": "Create a table first.",
   "重新绑定表格": "Reconnect tables",

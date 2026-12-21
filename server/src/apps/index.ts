@@ -1,4 +1,4 @@
-import { specialize, fieldKinds, results, type Definition, type Sources, type Binding, type SavedApp } from "./types";
+import { customerLimit, specialize, fieldKinds, results, type Definition, type Sources, type Binding, type SavedApp } from "./types";
 import type { ChatMessage } from "../protocol";
 import type { TablesService } from "../tables";
 
@@ -23,6 +23,7 @@ export function numeric(value:string) {
 // lifetime of one execution (including its write review).
 export function currentBinding(tables:TablesService,ref:Binding,snapshot?:number):Binding {
   check(ref && str(ref.id) && Number.isSafeInteger(ref.seq) && Array.isArray(ref.rows));
+  check(ref.rows.length<=50,"最多选择 50 行，请减少选中行或取消选择后使用整个视图");
   if(ref.view!==undefined)str(ref.view);
   const seq=tables.seq();
   check(tables.matchesSource({...ref,seq}),"表格或选区已变化，请重新绑定后保存",409);
@@ -114,6 +115,7 @@ export class LightApps {
   }
   save(input: Partial<SavedApp>): SavedApp {
     const def = definition(input?.definition);
+    if(def.scenario==="quote")check(def.inputs[0].value.length<=customerLimit,"客户信息不能超过 300 字");
     check(Array.isArray(input.bindings) && input.bindings.length <= 10);
     const bindings = def.scenario==="weekly"?[]:input.bindings.map(b => this.binding(b));
     if(def.scenario==="quote" || def.scenario==="leads"){
@@ -183,8 +185,8 @@ export class LightApps {
     catch { throw new AppError("模型没有返回有效的应用定义，请重试"); }
     if(value && typeof value==="object" && "scenario" in value) {
       const {scenario,...base}=value;
-      check(scenario==="weekly" || scenario==="quote" || scenario==="leads");
-      value=specialize(definition(base),scenario,input.language);
+      value=scenario==="weekly" || scenario==="quote" || scenario==="leads"
+        ? specialize(definition(base),scenario,input.language) : base;
     }
     const def=definition(value);
     return {definition:def, bindings:def.scenario==="weekly"?[]:bindings.map(b=>this.binding(b))};

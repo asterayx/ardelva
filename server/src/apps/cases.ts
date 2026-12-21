@@ -1,4 +1,5 @@
 import { check, AppError } from "./index";
+import { customerLimit } from "./types";
 import type { AppRows, Binding, Definition, Lead, Product, QuoteLine } from "./types";
 import type { TablesService } from "../tables";
 import type { SearchHit } from "../tools/search";
@@ -45,7 +46,8 @@ function money(n:bigint) {
 }
 
 export function quote(customer:string,products:Product[],lines?:QuoteLine[],en=false) {
-  check(customer.length<=300 && Array.isArray(lines) && lines.length>0 && lines.length<=30,"请填写客户信息和 1 到 30 条报价明细");
+  check(customer.length<=customerLimit,"客户信息不能超过 300 字");
+  check(Array.isArray(lines) && lines.length>0 && lines.length<=30,"请填写客户信息和 1 到 30 条报价明细");
   let total=0n;
   const body=lines.map((line,i)=>{
     const p=products.find(v=>v.id===line?.product);
@@ -65,7 +67,7 @@ export function quote(customer:string,products:Product[],lines?:QuoteLine[],en=f
 // A model may wrap the array in Markdown or add a short introduction.
 // Only parse a balanced array, never evaluate the surrounding response.
 export function modelArray(raw:string,error="未获得有效的结构化结果，请重试"):unknown[] {
-  let start=-1,depth=0,quoted=false;
+  let start=-1,depth=0,quoted=false,empty=false;
   for(let i=0;i<raw.length;i++){
     const ch=raw[i];
     if(start<0){
@@ -81,8 +83,12 @@ export function modelArray(raw:string,error="未获得有效的结构化结果�
     if(depth)continue;
     let rows:unknown;
     try { rows=JSON.parse(raw.slice(start,i+1)); } catch { start=-1;continue; }
-    if(Array.isArray(rows))return rows;
+    start=-1;
+    if(!Array.isArray(rows))continue;
+    if(!rows.length)empty=true;
+    else if(rows.every(row=>row && typeof row==="object" && !Array.isArray(row)))return rows;
   }
+  if(empty)return [];
   throw new AppError(error);
 }
 
@@ -124,8 +130,7 @@ function siteDomain(raw:string) {
   const host=domain(raw);
   if(!host)return "";
   const path=new URL(raw.includes("://")?raw:"https://"+raw).pathname;
-  if(path.split("/").filter(Boolean).length>1 ||
-     /(?:^|\.)(?:linkedin\.com|facebook\.com|wlw\.[a-z]+|europages\.[a-z]+|kompass\.com|yellowpages\.[a-z.]+)$/i.test(host) ||
+  if(/(?:^|\.)(?:linkedin\.com|facebook\.com|wlw\.[a-z]+|europages\.[a-z]+|kompass\.com|yellowpages\.[a-z.]+)$/i.test(host) ||
      /(?:^|\/)(?:haendler|dealers?|office-locator|dealer-locator|distributors?|revendeurs?|distributeurs?)(?:[.\/_-]|$)/i.test(path))return "";
   return host;
 }

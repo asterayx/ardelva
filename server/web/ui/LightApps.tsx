@@ -2,7 +2,7 @@ import { ShareDialog } from "./LinkSharing";
 import { AppRunDialog, Rebind } from "./AppRun";
 import { useEffect, useState } from "react";
 import { ArrowRight, Plus, Sparkles, Table2, X } from "lucide-react";
-import { specialize, type Scenario, fieldKinds, results, type Definition, type Binding, type SavedApp, type Sources } from "../../src/apps/types";
+import { customerLimit, specialize, type Scenario, fieldKinds, results, type Definition, type Binding, type SavedApp, type Sources } from "../../src/apps/types";
 import type { ActivityPage, TableActivity } from "../../src/tables/types";
 import { api } from "../lib/api";
 import { lang, t } from "../lib/i18n";
@@ -134,9 +134,10 @@ export function LightApps({ start }: {start:AppStart}) {
         {def?.scenario!=="weekly" && bindings.map(b=><div key={b.id} className="la-source"><Table2 size={16}/>{b.name}
           {start.kind==="table" && b.id===start.binding.id && b.view===start.binding.view && " · "+start.viewName}
           {b.rows.length>0 && " · "+t("已选 {n} 行",{n:b.rows.length})}
+          {def && !def.scenario && <button className="btn sm" onClick={()=>{setBindings(bindings.filter(item=>item!==b));setSaved(false);}}>{t("移除绑定")}</button>}
         </div>)}
         {saved && current && <button className="btn" disabled={!!request.trim()} onClick={()=>setSharing(true)}>{t("分享给同事")}</button>}
-        {def && def.scenario!=="weekly" && (requiresTable || bindings.length>0) && <Rebind scenario={def.scenario} bindings={missingTable?[]:bindings} change={next=>{setBindings(next);setSaved(false);}}/>}
+        {def && def.scenario!=="weekly" && <Rebind scenario={def.scenario} bindings={missingTable?[]:bindings} change={next=>{setBindings(next);setSaved(false);}}/>}
         {def && <>
           <label className="field">{t("应用名称")}<input aria-label={t("应用名称")} className="input" maxLength={80} value={def.name} onChange={e=>edit({name:e.target.value})}/></label>
           <label className="field">{t("应用类型")}<select className="input" value={def.scenario??""} onChange={e=>{
@@ -158,7 +159,7 @@ export function LightApps({ start }: {start:AppStart}) {
               {fieldKinds.map(k=><option key={k} value={k}>{kinds[k]}</option>)}
             </select>
             <button className="icon-btn" disabled={def.scenario?def.scenario!=="weekly"||!i||def.inputs.length===2:def.inputs.length===1} aria-label={t("删除")} onClick={()=>edit({inputs:def.inputs.filter((_,n)=>n!==i)})}><X size={15}/></button>
-            {f.kind==="multiline" ? <textarea className="textarea" aria-label={f.label} placeholder={t("默认值（可选）")} value={f.value} onChange={e=>field(i,{value:e.target.value})}/> :
+            {f.kind==="multiline" ? <textarea className="textarea" maxLength={def.scenario==="quote"?customerLimit:1500} aria-label={f.label} placeholder={t("默认值（可选）")} value={f.value} onChange={e=>field(i,{value:e.target.value})}/> :
               <input className="input" aria-label={f.label} placeholder={t("默认值（可选）")} type={f.kind} value={f.value} onChange={e=>field(i,{value:e.target.value})}/>}
           </div>)}
           <button className="btn sm" disabled={def.inputs.length>=16 || (!!def.scenario && def.scenario!=="weekly")} onClick={()=>edit({inputs:[...def.inputs,{label:"",kind:def.scenario==="weekly"?"multiline":"text",value:""}]})}><Plus size={14}/>{t("添加参数")}</button>

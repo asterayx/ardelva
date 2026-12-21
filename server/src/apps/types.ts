@@ -1,3 +1,5 @@
+export const customerLimit=300;
+
 // The portable definition has no resource IDs, transcripts, executable code or grants.
 export const fieldKinds = ["text", "number", "date", "multiline"] as const;
 export const results = ["document", "table", "drafts", "pdf"] as const;
@@ -33,7 +35,7 @@ export interface AppRun {
   leads?: Lead[];
   conv?: string;
   appendIssue?:string;
-  proposal?: { seq?:number; target:string; name:string; rows:AppRows; token:string; committed:boolean };
+  proposal?: { numericColumns?:string[]; seq?:number; target:string; name:string; rows:AppRows; token:string; committed:boolean };
 }
 export interface RunInput {
   run:string;

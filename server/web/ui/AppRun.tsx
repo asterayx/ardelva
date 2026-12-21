@@ -1,5 +1,6 @@
 import { downloadResult } from "../lib/appFile";
 import { useEffect, useState } from "react";
+import { customerLimit } from "../../src/apps/types";
 import type { QuoteLine, Product, AppRows, AppRun, Binding, SavedApp } from "../../src/apps/types";
 import { api } from "../lib/api";
 import { t } from "../lib/i18n";
@@ -127,10 +128,10 @@ export function AppRunDialog({app,back,close}:{app:SavedApp;back:()=>void;close:
         {def.scenario==="quote"?<small>{t("使用已绑定产品的目录价。成交比例填 90 表示九折。")}</small>:def.scenario==="leads"?<small>{t("市场和客户类型会发送给搜索服务。模型只接收搜索结果和本次输入，客户表在本地查重。")}</small>:<small>{t("本次填写不会更改默认值。当前模型会收到输入和绑定范围内的可见数据，可能产生模型费用。")}</small>}
         {app.bindings.map((b,i)=><strong key={i}>{b.name} · {b.rows.length?t("已选 {n} 行",{n:b.rows.length}):t("当前视图")}</strong>)}
         {def.inputs.map((f,i)=>{
-          const props={required:!(def.scenario==="weekly" && i>0),value:values[i],maxLength:1500,"aria-label":f.label,onChange:(e:React.ChangeEvent<HTMLInputElement|HTMLTextAreaElement>)=>{
+          const props={required:!(def.scenario==="weekly" && i>0),value:values[i],maxLength:def.scenario==="quote"?customerLimit:1500,"aria-label":f.label,onChange:(e:React.ChangeEvent<HTMLInputElement|HTMLTextAreaElement>)=>{
             setValues(values.map((v,n)=>i===n?e.target.value:v));setResult(undefined);setError("");
           }};
-          return <label key={i} className="field">{f.label}
+          return <label key={i} className="field">{f.label}{def.scenario==="quote" && <small>{values[i].length} / {customerLimit}</small>}
             {f.kind==="multiline"?<textarea {...props} className="textarea" rows={5}/>:<input {...props} className="input" type={f.kind} step={f.kind==="number"?"any":undefined}/>}
           </label>;
         })}
@@ -169,7 +170,7 @@ export function AppRunDialog({app,back,close}:{app:SavedApp;back:()=>void;close:
             <a href={l.url} target="_blank" rel="noopener noreferrer">{l.url}</a>
             {l.mixedLanguage && <strong role="alert" className="error-text">{t("草稿可能混入其他语言，请核对后再使用。")}</strong>}
             <p>{l.draft}</p>
-          </div>):def.output==="table"?<Grid rows={p?draft:JSON.parse(result.text!)} change={p && !p.committed ? setDraft : undefined}/>:<div className="la-result">{result.text}</div>}
+          </div>):def.output==="table"?<Grid numericColumns={p?.numericColumns} rows={p?draft:JSON.parse(result.text!)} change={p && !p.committed ? setDraft : undefined}/>:<div className="la-result">{result.text}</div>}
           {result.appendIssue && <small role="status">{result.appendIssue}</small>}
           {result.file?<button className="btn" onClick={()=>downloadResult(result.file!)}>{t("下载")} · {result.file.name}</button>:def.output==="pdf" && <button className="btn" onClick={()=>printResult(def.name,result.text!)}>{t("打印或另存为 PDF")}</button>}
           {result.conv && <a href={"/c/"+result.conv}>{t("查看运行对话")}</a>}
@@ -183,16 +184,17 @@ export function AppRunDialog({app,back,close}:{app:SavedApp;back:()=>void;close:
   </Modal>;
 }
 
-function Grid({rows,change}:{rows:AppRows;change?:(next:AppRows)=>void}) {
+function Grid({rows,change,numericColumns}:{rows:AppRows;numericColumns?:string[];change?:(next:AppRows)=>void}) {
   const keys=[...new Set(rows.flatMap(row=>Object.keys(row)))];
   return <div className="la-grid"><table>
     <thead><tr>{keys.map(k=><th key={k}>{k}</th>)}</tr></thead>
     <tbody>{rows.map((row,i)=><tr key={i}>{keys.map(k=>{
       const value=Object.hasOwn(row,k)?row[k]:undefined;
+      const isNumber=numericColumns?.includes(k)??typeof value==="number";
       return <td key={k}>{!change || value===undefined ? value :
-        <input aria-label={k+" "+(i+1)} className="input" type={typeof value==="number"?"number":"text"}
+        <input aria-label={k+" "+(i+1)} className="input" type={isNumber?"number":"text"} step={isNumber?"any":undefined}
           value={value} onChange={e=>{
-            const next=typeof value==="number"?e.target.valueAsNumber:e.target.value;
+            const next=isNumber && e.target.value!==""?e.target.valueAsNumber:e.target.value;
             if(typeof next==="number" && !Number.isFinite(next))return;
             change(rows.map((r,n)=>n===i?{...row,[k]:next}:r));
           }}/>}</td>;

@@ -153,3 +153,26 @@ test("解释和代码块中的表格允许空格及数字文本，选区追加�
   assert.equal(mismatch.proposal,undefined);
   assert.match(mismatch.appendIssue!,/未知列/);
 });
+
+test("数字空格可填数、清空并重新审核，确认必须匹配最新的类型和值",async()=>{
+  const {host,runs,request}=setup("table");
+  host.execute=async()=> '[{"名称":"型号","数量":null}]';
+  const {run,proposal}=await runs.start(request);
+  const rows=[{名称:"型号",数量:"5"}];
+  const update=(token:string,values=rows)=>runs.review({run,rows:values,token,confirm:false}).proposal!;
+  const first=update(proposal!.token);
+  assert.deepEqual(first.rows,[{名称:"型号",数量:5}]);
+  const cleared=update(first.token,[{名称:"型号",数量:""}]);
+  assert.equal(cleared.rows[0].数量,"");
+  const last=update(cleared.token);
+  assert.throws(()=>runs.review({run,token:last.token,rows,confirm:true}),/更新预览/);
+  assert.ok(runs.review({run,token:last.token,rows:last.rows,confirm:true}).proposal?.committed);
+});
+
+test("忽略模型前言中的引用和表头，将文本列里的数字转为字符串",async()=>{
+  const {host,runs,request}=setup("table");
+  host.execute=async()=> '参考[1]，列为["名称","数量"]，结果如下：[{"名称":2024,"数量":null}]';
+  const p=(await runs.start(request)).proposal!;
+  assert.deepEqual(p.rows,[{名称:"2024",数量:""}]);
+  assert.deepEqual(p.numericColumns,["数量"]);
+});

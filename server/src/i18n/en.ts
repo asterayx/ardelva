@@ -28,6 +28,8 @@ const general: Record<string, string> = {
   "报价包含无法显示的字符「{character}」，请替换后重试": "The quotation cannot display “{character}”. Replace it and try again.",
   "成交比例应为 0 到 100，最多两位小数": "Enter a percentage from 0 to 100 with up to two decimal places.",
   "请选择有效产品并输入正整数数量": "Select a valid product and enter a positive whole quantity.",
+  "客户信息不能超过 300 字": "Customer information cannot exceed 300 characters.",
+  "最多选择 50 行，请减少选中行或取消选择后使用整个视图": "Select up to 50 rows, or clear the selection to use the whole view.",
   "请填写客户信息和 1 到 30 条报价明细": "Enter customer information and 1 to 30 line items.",
   "请检查产品「{name}」的名称和目录价，金额最多两位小数": "Check the name and list price of “{name}”. Use at most two decimal places.",
   "请检查产品名称和目录价，金额最多两位小数": "Check product names and list prices. Use at most two decimal places.",
