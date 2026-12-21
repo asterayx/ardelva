@@ -20,14 +20,14 @@ final class WalkthroughTests: XCTestCase {
 
     /// 一步：只填用到的那几项
     private struct Step: Decodable {
-        /// tap、tapAt、drag、type、snap、burst、dump、wait、waitFor、background、foreground、swipe、back、
+        /// tap、tapAt、drag、type、key、snap、burst、dump、wait、waitFor、background、foreground、swipe、back、
         /// app（name 是另一个 App 的 bundle id，之后的步骤都对它做；name 为 ardelva 时回到 Ardelva）
         var `do`: String
         /// tap / waitFor：界面上的文字或读屏标签（包含即可）
         var label: String?
         /// 同名的有好几个时取第几个（从 0 数）
         var index: Int?
-        /// type：要输入的文字
+        /// type：要输入的文字；key：按的键（如 "3"），label 写修饰键（cmd、opt、shift、ctrl，逗号隔开）
         var text: String?
         /// snap / burst / dump：文件名
         var name: String?
@@ -126,10 +126,23 @@ final class WalkthroughTests: XCTestCase {
             guard e.waitForExistence(timeout: s.seconds ?? 8) else { return missing(s) }
             if e.isHittable { e.tap() } else { e.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
         case "tapAt":
-            app.coordinate(withNormalizedOffset: CGVector(dx: s.x ?? 0.5, dy: s.y ?? 0.5)).tap()
+            surface.coordinate(withNormalizedOffset: CGVector(dx: s.x ?? 0.5, dy: s.y ?? 0.5)).tap()
+        case "key":
+            // Mac 版用菜单快捷键切页面（例如 ⌥⌘3 是「计划」），比点按钮稳
+            var flags: XCUIElement.KeyModifierFlags = []
+            for m in (s.label ?? "").split(separator: ",") {
+                switch m.trimmingCharacters(in: .whitespaces) {
+                case "cmd": flags.insert(.command)
+                case "opt": flags.insert(.option)
+                case "shift": flags.insert(.shift)
+                case "ctrl": flags.insert(.control)
+                default: break
+                }
+            }
+            app.typeKey(s.text ?? "", modifierFlags: flags)
         case "drag":
-            let from = app.coordinate(withNormalizedOffset: CGVector(dx: s.x ?? 0.5, dy: s.y ?? 0.5))
-            let to = app.coordinate(withNormalizedOffset: CGVector(dx: s.toX ?? 0.5, dy: s.toY ?? 0.5))
+            let from = surface.coordinate(withNormalizedOffset: CGVector(dx: s.x ?? 0.5, dy: s.y ?? 0.5))
+            let to = surface.coordinate(withNormalizedOffset: CGVector(dx: s.toX ?? 0.5, dy: s.toY ?? 0.5))
             from.press(forDuration: 0.05, thenDragTo: to)
         case "type":
             app.typeText(s.text ?? "")
@@ -179,6 +192,15 @@ final class WalkthroughTests: XCTestCase {
     }
 
     /// 文字或读屏标签包含 label 的第 index 个东西（按钮、文字、输入框都算）
+    /// 按比例定位用的范围：Mac 版的 App 本身没有坐标范围（坐标是无穷大），用它的窗口
+    private var surface: XCUIElement {
+        #if targetEnvironment(macCatalyst)
+        return app.windows.firstMatch
+        #else
+        return app
+        #endif
+    }
+
     private func element(_ label: String, index: Int = 0) -> XCUIElement {
         let p = NSPredicate(format: "label CONTAINS %@ OR identifier CONTAINS %@ OR placeholderValue CONTAINS %@", label, label, label)
         return app.descendants(matching: .any).matching(p).element(boundBy: index)
