@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { startDevServer, launchBrowser } from "./embed/host.mjs";
+import { startDevServer, launchBrowser, waitUntil } from "./embed/host.mjs";
 
 const dev = await startDevServer(18986, "boss", {}, "PERSONAL_STORAGE=local\n");
 const browser = await launchBrowser();
@@ -28,7 +28,7 @@ try {
   await page.waitForTimeout(1100);
   await page.locator(".sidebar button.nav-item[title=新建灵感]").click();
   await page.waitForFunction(p => document.querySelector(".notes-crumb")?.getAttribute("title") !== p, empty);
-  await page.waitForFunction(async p => {
+  await waitUntil(page, async p => {
     const { useNotes } = await import("/web/lib/notes.ts");
     return !Object.values(useNotes.getState().notes).some(n => n.path === p);
   }, empty);

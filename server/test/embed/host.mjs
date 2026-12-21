@@ -35,6 +35,24 @@ export async function startEmbedServer(files = {}) {
 /// 浏览器：playwright 装的 Chromium（CI 里 npx playwright install chromium）
 export const launchBrowser = () => chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
 
+/// 等页面里的异步条件成立。page.waitForFunction 不等 async 函数：返回的 Promise 本身是真值，
+/// 条件还没成立就通过了，所以要 await 的条件（import、fetch、navigator.locks.query）都用这个。
+export async function waitUntil(page, predicate, arg, timeout = 30000) {
+  const end = Date.now() + timeout;
+  for (;;) {
+    let value, failure;
+    try { value = await page.evaluate(predicate, arg); }
+    catch (e) {
+      // 页面正在跳转时上下文会被销毁，等新页面再试；别的错误留到超时一起报
+      if (page.isClosed()) throw e;
+      failure = e;
+    }
+    if (value) return value;
+    if (Date.now() > end) throw new Error("waitUntil 超时：" + String(predicate).replace(/\s+/g, " ").slice(0, 200) + (failure ? "\n" + failure.message : ""));
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+}
+
 /// 打开一页内置网页。返回 { page, messages, wait(type), call(name, ...args), errors }
 /// opts.api(method, path, body, base64) → { status, body }（body 是对象，这里转成 JSON）或 undefined（404）
 export async function openEmbed(browser, origin, name, opts = {}) {

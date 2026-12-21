@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {createServer} from "node:http";
-import {launchBrowser} from "./embed/host.mjs";
+import {launchBrowser,waitUntil} from "./embed/host.mjs";
 
 // Runs under auth-e2e's local signed OIDC issuer. The test subject is deliberately
 // aliased to the owner in non-demo deployments.
@@ -187,7 +187,7 @@ export async function testDemo(base,token,setUser,loginPhone) {
     // SSO uses the standard workspace, a real per-account conversation and the
     // organization's managed model without exposing its credential to the client.
     await p.goto(base+"/chat");
-    await p.waitForFunction(async()=>(await import("/web/lib/store.ts")).useStore.getState().connection==="online");
+    await waitUntil(p, async()=>(await import("/web/lib/store.ts")).useStore.getState().connection==="online");
     const config=await (await api("/config")).json();
     assert.ok(config.config.providers.some(x=>x.managedBy?.id===org.id || x.managedBy===org.id),JSON.stringify(config));
     assert.ok(!JSON.stringify(config).includes("demo-model-secret"));
@@ -204,7 +204,7 @@ export async function testDemo(base,token,setUser,loginPhone) {
       const c=await API.createConversation(newID());
       await API.send(c.id,{id:newID(),role:"user",text:"请保存演示笔记",createdAt:Date.now(),toolCalls:[],isError:false,isNote:false});
     });
-    await p.waitForFunction(async()=>{
+    await waitUntil(p, async()=>{
       const {api}=await import("/web/lib/api.ts");
       return (await api("GET","/notes?since=0")).changes.some(n=>n.path==="助理保存.md");
     });
@@ -444,7 +444,7 @@ async function testPersonalSync(b, base, root, setUser, loginPhone) {
     assert.equal((await phone.api("POST","/shares",{})).status,403);
     assert.equal((await phone.api("POST","/personal/tables",{since:0})).status,200);
     const manifest = async () => (await (await phone.api("GET","/notes?since=0")).json()).changes;
-    await web.waitForFunction(async () => (await import("/web/lib/personalSync.ts")).useReplica.getState().phase==="migration");
+    await waitUntil(web, async () => (await import("/web/lib/personalSync.ts")).useReplica.getState().phase==="migration");
     await web.locator('.sidebar .replica-indicator[data-phase="migration"]').waitFor();
     await web.locator(".sidebar .replica-status").getByText("确认同步本机资料").waitFor();
     assert.equal((await manifest()).some(n=>n.path==="local.md"),false);
@@ -508,7 +508,7 @@ async function testPersonalSync(b, base, root, setUser, loginPhone) {
         assert.match(await icon.getAttribute("aria-label"),/已同步/);
         assert.equal(await icon.textContent(),"");
         assert.equal(await fresh.locator(".replica-status").count(),0);
-        await fresh.waitForFunction(async id=>!!(await import("/web/lib/notes.ts")).useNotes.getState().notes[id],saved.note.id);
+        await waitUntil(fresh, async id=>!!(await import("/web/lib/notes.ts")).useNotes.getState().notes[id],saved.note.id);
       }
     } finally { await fresh.close(); }
     const ref = {source:saved.note.id,kind:"note"};
