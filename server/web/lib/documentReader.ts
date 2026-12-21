@@ -10,7 +10,7 @@ export interface Reader {
 }
 
 export async function openReader(note: NoteMeta, controller = new AbortController()): Promise<Reader> {
-  const mobile = matchMedia("(max-width:780px), (pointer:coarse)").matches;
+  const mobile = matchMedia("(max-width:820px), (pointer:coarse)").matches;
   const width=mobile ? Math.min(1200,Math.max(720,Math.ceil(innerWidth*Math.min(devicePixelRatio,2)))) : 1800;
   const fetchBytes=async(begin?:number,end?:number)=>{
     const path="/notes/raw?"+new URLSearchParams({id:note.id,hash:note.hash});

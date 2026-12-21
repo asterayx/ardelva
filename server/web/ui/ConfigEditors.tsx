@@ -116,7 +116,7 @@ const headerWarning = (text: string) =>
   text.split("\n").some((l) => {
     const name = l.split(":")[0].trim().toLowerCase();
     return !!name && (name === "authorization" || name === "cookie" || /key|token|secret|password/.test(name));
-  }) ? <span style={{ color: "var(--warning, #c77700)" }}>{t("这里的内容会以明文同步到各设备，密钥请填在上面的 API Key 里")}</span> : undefined;
+  }) ? <span style={{ color: "var(--warn)" }}>{t("这里的内容会以明文同步到各设备，密钥请填在上面的 API Key 里")}</span> : undefined;
 
 function Area({ label, value, onChange, placeholder, hint, rows }: { label: string; value: string; onChange: (v: string) => void; placeholder?: string; hint?: ReactNode; rows?: number }) {
   return (
