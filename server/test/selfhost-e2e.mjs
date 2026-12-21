@@ -20,6 +20,7 @@ const BASE = `http://127.0.0.1:${PORT}`;
 const TOKEN = "selfhost-token-1";
 const withSandbox = process.env.SANDBOX !== "off";
 const log = (...a) => console.log("[selfhost-e2e]", ...a);
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // MARK: 模拟模型：「画图」时调用 run_python 画一张 SVG，工具结果回来后给出最终回复
 
@@ -170,6 +171,18 @@ async function main() {
     assert.match(await (await fetch(BASE + "/")).text(), /<div id="root">/);
     assert.equal((await api("GET", "/api/links")).data.publicAllowed, false);
     log("auth + web + debug endpoints blocked ok");
+
+    // 对外地址验证：/api/health?probe 给出本机的 proof；PUBLIC_URL 的 .test 域名访问不到，自检和启动日志都应如实说「访问不到」
+    const probe = await (await fetch(BASE + "/api/health?probe=selfhost-e2e-probe-0123")).json();
+    assert.match(probe.proof, /^[0-9a-f]{32}$/);
+    assert.equal((await (await fetch(BASE + "/api/health?probe=short")).json()).proof, undefined);
+    assert.equal((await fetch(BASE + "/api/origin-check")).status, 401);
+    const oc = (await api("POST", "/api/origin-check")).data;
+    assert.equal(oc.configured, "https://agent.example.test");
+    assert.equal(oc.result, "unreachable", JSON.stringify(oc));
+    for (let i = 0; i < 30 && !/对外地址 \S+ /.test(s.output()); i++) await wait(1000);
+    assert.match(s.output(), /从这台机器访问不到对外地址 https:\/\/agent\.example\.test/);
+    log("origin check ok");
 
     // 默认组织：第一个登录的人自动加入并成为所有者；设了 DEFAULT_ORG 时不能另建组织
     const mine = (await api("GET", "/api/orgs")).data;
