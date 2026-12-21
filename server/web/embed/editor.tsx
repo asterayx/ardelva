@@ -93,8 +93,12 @@ function App() {
     setRO(!!o.readOnly);
     setJ(o.jump ? { sub: o.jump, n: 1 } : undefined);
     const cur = shownRef.current;
-    if (!cur || cur.note.id === o.note.id) { setShown(o); setNext(null); }
-    else setNext(o);
+    if (!cur || cur.note.id === o.note.id) {
+      setShown(o);
+      setNext(null);
+      // 正在显示的同一篇：编辑器已经好了，不会再走 handle，直接告诉 App（App 打开笔记时先把网页藏起来等这一句）
+      if (cur && handles.has(o.note.id)) post("loaded");
+    } else setNext(o);
   };
   setReadOnly = setRO;
   const [bar, setB] = useState(barPending);

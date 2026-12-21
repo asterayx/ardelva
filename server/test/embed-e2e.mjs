@@ -1308,6 +1308,11 @@ await test("编辑器：只读、换篇、[[链接]] 和标签交给 App", async
   await e.page.waitForFunction(() => window.ardelva.cmd("text") === "乙\n");
   await e.call("readOnly", false);
   await e.page.waitForFunction(() => document.querySelector(".cm-content")?.getAttribute("contenteditable") === "true");
+  // 再打开正在显示的同一篇（App 从链接、别的页面回来）：也要马上回「loaded」，不然 App 把编辑器藏着等 0.8 秒的兜底
+  const again = e.messages.length;
+  await e.call("open", { note: noteMeta("b.md"), notes: v.metas() });
+  await e.wait("loaded", () => true, { from: again, timeout: 500 });
+  assert.equal(await e.page.evaluate(() => window.ardelva.cmd("text")), "乙\n");
   await e.close();
 });
 
