@@ -397,9 +397,11 @@ final class WalkthroughTests: XCTestCase {
         snap("doc-4-share")
     }
 
-    /// 在下面没露出来的：往上滑几下
+    /// 在下面没露出来的：往上滑几下。网页里的元素压在原生标签栏下面也算 hittable，要露到标签栏上方
     private func reveal(_ e: XCUIElement) {
-        for _ in 0..<8 where !e.isHittable { app.webViews.firstMatch.swipeUp() }
+        let bar = app.tabBars.firstMatch
+        let bottom = { bar.exists ? bar.frame.minY : self.app.frame.maxY }
+        for _ in 0..<8 where !e.isHittable || e.frame.maxY > bottom() - 8 { app.webViews.firstMatch.swipeUp(velocity: .slow) }
     }
 
     /// 两页的 PDF：第一页一张噪点图（压不小，整个文件 2 MB 以上），两页各有一行字（摘要要点）
