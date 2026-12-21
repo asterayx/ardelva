@@ -249,6 +249,7 @@ struct WebNoteEditor: UIViewRepresentable {
         // MARK: 网页发来的消息
 
         func hideUntilLoaded() {
+            PerfMarks.mark("note.load")
             let web = page.webView
             web.alpha = 0
             let n = (shownToken &+ 1)
@@ -264,6 +265,7 @@ struct WebNoteEditor: UIViewRepresentable {
             shownToken &+= 1
             let web = page.webView
             guard web.alpha < 1 else { return }
+            PerfMarks.mark("note.shown")
             UIView.animate(withDuration: 0.12) { web.alpha = 1 }
         }
 
