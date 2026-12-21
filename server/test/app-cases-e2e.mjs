@@ -52,7 +52,7 @@ try {
   };
   await dev.api("PUT","/config",{config,secrets:{["provider."+id]:"test","service.web":"test"}});
   const table=await dev.api("POST","/tables",{name:"产品",columns:[{name:"名称",type:"text"},{name:"目录价",type:"number"}]});
-  await dev.api("POST","/tables/"+table.id+"/rows",{rows:[{名称:"型号A",目录价:1000},{名称:"型号B",目录价:2000}]});
+  await dev.api("POST","/tables/"+table.id+"/rows",{rows:[{名称:"Φ50 钢管 ① Ⅱ ≤ 20℃ Ω ™ ￥",目录价:1000},{名称:"型号B",目录价:2000},{名称:"价格待定"}]});
   browser=await launchBrowser();
   page=await browser.newPage({locale:"zh-CN",timezoneId:"Asia/Shanghai"});
   page.setDefaultTimeout(15000);
@@ -77,7 +77,7 @@ try {
   await page.getByText("做成小应用",{exact:true}).click();
   await modal.locator("textarea").last().fill("按目录价生成报价");
   await make();
-  await fill("客户信息","Müller GmbH, Kölner Straße 5, François à Lyon");
+  await fill("客户信息","Müller GmbH, Kölner Straße 5, François à Lyon €");
   await click("添加产品");
   for(const [i,q,p] of [[0,"10","90"],[1,"5","85"]]){
     await modal.getByLabel("产品 "+(i+1),{exact:true}).selectOption({index:i+1});
@@ -158,6 +158,41 @@ try {
   await modal.getByText("已追加到表格").waitFor();
   assert.equal((await dev.api("GET","/tables")).tables.find(v=>v.id===customers.id).rows,2);
   console.log("Journal, search, deduplication, drafts and selective append verified");
+  await click("编辑应用");
+  await fill("应用名称","获客新版");
+  await click("更新应用");
+  await modal.getByText(/已保存到.*v2/).waitFor();
+  await click("另存为");
+  await modal.getByText(/已保存到.*v1/).waitFor();
+  await click("关闭");
+
+  for(const [prompt,source,scenario] of [["按目录价制作报价","产品","quote"],["搜索经销商","客户表","leads"]]){
+    const id=await chat(prompt);
+    await page.goto(dev.base+"/c/"+id);
+    await page.getByRole("button",{name:"做成小应用"}).last().click();
+    await click("生成预览");
+    await modal.getByRole("button",{name:"绑定表格"}).waitFor();
+    assert.ok(await modal.getByRole("button",{name:"保存应用"}).isDisabled());
+    await click("绑定表格");
+    const picker=modal.locator("select").filter({hasText:"选择来源"});
+    const target=await picker.locator("option").filter({hasText:source+" ·"}).getAttribute("value");
+    await picker.selectOption(target);
+    await click("保存应用");
+    await click("填写并运行");
+    await modal.getByText(source+" · 当前视图",{exact:true}).waitFor();
+    if(scenario==="quote"){
+      await fill("客户信息","客户");
+      await modal.getByLabel("产品 1",{exact:true}).selectOption({index:1});
+      await click("试跑");await modal.getByText(/合计 CNY/).waitFor();
+    } else {
+      await fill("目标市场","法国");await fill("客户类型","经销商");await fill("邮件语言","法语");await fill("产品介绍","设备");
+      await modal.getByRole("checkbox").check();await click("试跑");
+      await modal.getByText(/Bonjour Alpha/).waitFor();
+      assert.equal(await modal.getByText(/Bonjour Beta/).count(),0);
+    }
+    await click("关闭");
+  }
+  console.log("Post-write edit, save as and both chat-only scenarios verified");
 } catch(e) {
   if(page)console.log((await page.locator("body").innerText()).slice(-600));
   throw e;

@@ -89,8 +89,10 @@ export class LightApps {
     check(ref && str(ref.id) && Number.isSafeInteger(ref.seq) && Array.isArray(ref.rows));
     if (ref.view !== undefined) str(ref.view);
     const tables = this.deps.tables();
-    check(tables.matchesSource(ref), "表格或选区已变化，请刷新后重试", 409);
-    return {id:ref.id, name:tables.get(ref.id)!.name, seq:ref.seq, view:ref.view, rows:ref.rows};
+    // Whole views follow committed data. Explicit row selections stay pinned.
+    const seq=ref.rows.length?ref.seq:tables.seq();
+    check(tables.matchesSource({...ref,seq}), "表格或选区已变化，请重新绑定后保存", 409);
+    return {id:ref.id, name:tables.get(ref.id)!.name, seq, view:ref.view, rows:ref.rows};
   }
   save(input: Partial<SavedApp>): SavedApp {
     const def = definition(input?.definition);

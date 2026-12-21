@@ -19,21 +19,22 @@ export function Rebind({bindings,change}:{bindings:Binding[];change:(b:Binding[]
     catch(e) { setError(errorText(e)); }
   }
   return <>
-    <button className="btn sm" onClick={()=>void load()}>{t("重新绑定表格")}</button>
+    <button className="btn sm" onClick={()=>void load()}>{bindings.length?t("重新绑定表格"):t("绑定表格")}</button>
     {error && <small role="alert">{error}</small>}
     {sources && <>
-      <small>{t("刷新原选区或改用整个视图，更新应用后生效。")}</small>
-      {bindings.map((b,i)=><label className="field" key={i}>{b.name}
+      {bindings.length>0 && <small>{t("刷新原选区或改用整个视图，更新应用后生效。")}</small>}
+      {!sources.tables.length && <small>{t("请先创建表格")}</small>}
+      {(bindings.length?bindings:[null]).map((b,i)=><label className="field" key={i}>{b?.name??t("选择来源")}
         <select className="input" value="" onChange={e=>{
           if(!e.target.value)return;
-          const refresh=e.target.value==="refresh";
+          const refresh=b && e.target.value==="refresh";
           const [id,view]=refresh?[b.id,b.view]:JSON.parse(e.target.value);
           const table=sources.tables.find(x=>x.id===id)!;
           const next={id,name:table.name,seq:sources.seq,view,rows:refresh?b.rows:[]};
-          change(bindings.map((v,n)=>n===i?next:v));
+          change(b?bindings.map((v,n)=>n===i?next:v):[next]);
         }}>
           <option value="">{t("选择来源")}</option>
-          <option disabled={!sources.tables.some(a=>a.id===b.id)} value="refresh">{t("刷新原选区")}</option>
+          {b && <option disabled={!sources.tables.some(a=>a.id===b.id)} value="refresh">{t("刷新原选区")}</option>}
           {sources.tables.map(a=>a.views.map(v=><option key={a.id+v.id} value={JSON.stringify([a.id,v.id])}>{a.name} · {v.name}</option>))}
         </select>
       </label>)}

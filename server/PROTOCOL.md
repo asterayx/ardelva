@@ -333,7 +333,7 @@ Apple 语音识别、Apple 系统朗读是设备能力，仍在设备上做（�
 `sources` 包含三个数组，未选时传空数组。新建预览至少选一项素材。
 
 - `questions` 每项为 `{conv,id}`，最多 20 项。服务端按用户消息 ID 读取选中的问题和该轮助理答复。
-- `tables` 每项为 `{id,name,seq,view?,rows}`，其中 rows 为选中行 ID。服务端核对表格和选区，失效返回 409。表格向模型提供表名、视图名、选中行数和列结构，不提供单元格值。
+- `tables` 每项为 `{id,name,seq,view?,rows}`，其中 rows 为选中行 ID。生成和保存时，空选区使用整视图，服务端核对表和视图并刷新 seq。指定行沿用原 seq，选区失效返回 409。领取共享副本时仍严格核对所选资源的 seq。表格向模型提供表名、视图名、选中行数和列结构，不提供单元格值。
 - `activities` 每项为 `{day,table,id}`，最多 20 项，按每日手帐核实。涉及修改或删除时须填写 `request`。合并后最多绑定 10 张表。
 
 定义包含名称、输入字段、步骤和输出类型。个人表格绑定单独存储。保存接口不接收原始对话作为素材，保存前仍需检查生成文本和默认值中的个人信息。
@@ -355,13 +355,13 @@ Apple 语音识别、Apple 系统朗读是设备能力，仍在设备上做（�
 
 ##### 专项应用和成果
 
-定义新增可选的 `scenario`。未设置时沿用通用模式。预览可以切换应用类型，保存时验证输出、输入类型和绑定数量。
+定义新增可选的 `scenario`。未设置时沿用通用模式。预览可以切换应用类型，保存时验证输出、输入类型和绑定数量。从对话生成报价或获客应用后，在预览中选择要绑定的表和视图。
 
 | 场景 | 参数和输出 |
 |---|---|
-| `quote` | 一张产品表。GET `/api/light-apps/runs?products=1&id=…&version=…` 取得 `products:[{id,name,cents}]`。运行时 values 为客户信息，lines 为 1 到 30 项 `{product,quantity,percent}` 字符串。product 为行 ID，quantity 为正整数，percent 为 0 至 100 的成交比例，最多两位小数。服务器重新取价，金额以分计算，逐行四舍五入再求和，输出 PDF。 |
+| `quote` | 一张产品表。GET `/api/light-apps/runs?products=1&id=…&version=…` 取得 `products:[{id,name,cents}]`。列表跳过名称或价格无效的行。运行时若选中的产品已无效，报错包含产品名或行号。运行时 values 为客户信息，lines 为 1 到 30 项 `{product,quantity,percent}` 字符串。product 为行 ID，quantity 为正整数，percent 为 0 至 100 的成交比例，最多两位小数。服务器重新取价，金额以分计算，逐行四舍五入再求和，输出 PDF。 |
 | `weekly` | 保存时清空表格绑定，运行时忽略旧版残留绑定。首个输入是日期，其余多行输入的标签为栏目名。至少填写一个栏目。仅发送已填材料给模型，固定输出顺序和缺失材料清单，生成 Markdown。 |
-| `leads` | 一张客户表。values 依次为市场、客户类型、邮件语言和产品介绍。试跑和正式运行均需显式 `search:true`。服务器用前两项请求当前搜索服务，最多取 10 个结果。按公司名和域名与整张个人客户表查重。结果 `leads:[{name,url,draft}]` 的 URL 仅取自搜索结果。正式运行允许用 `confirm:true` 追加原 proposal.rows 的非空无重复子集，禁止修改或新增候选值。 |
+| `leads` | 一张客户表。values 依次为市场、客户类型、邮件语言和产品介绍。试跑和正式运行均需显式 `search:true`。服务器用前两项请求当前搜索服务，最多取 10 个结果。按公司名与整张个人客户表查重。只有短路径、域名主体匹配公司名称且不属于已知名录或社交网站的链接才建立域名去重记录。结果 `leads:[{name,url,draft}]` 的 URL 仅取自搜索结果。正式运行允许用 `confirm:true` 追加原 proposal.rows 的非空无重复子集，禁止修改或新增候选值。 |
 
 `AppRun.file` 可含 `{name,format,content}`。PDF 为 ASCII 序列化的完整文件，Markdown 为 UTF-8 文本。正式运行按次保留成果快照，`GET /api/light-apps/runs?run=…` 返回当前账号的 `{item}`，不存在时为 null。试跑文件随响应返回，不写入历史。对话消息的 appRun.filename 用于展示下载入口。
 

@@ -31,6 +31,8 @@ export const lightApps: Record<string,string> = {
   "按要求修改": "Apply changes",
   "默认值（可选）": "Default (optional)",
   "填写并运行": "Fill in and run",
+  "绑定表格": "Connect a table",
+  "请先创建表格": "Create a table first.",
   "重新绑定表格": "Reconnect tables",
   "刷新原选区或改用整个视图，更新应用后生效。": "Refresh the selection or switch to a whole view, then update the app.",
   "选择来源": "Choose a source",

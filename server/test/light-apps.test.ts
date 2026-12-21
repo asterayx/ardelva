@@ -94,3 +94,23 @@ test("修订仅携带当前版本，另存与更新独立，旧窗口不能覆�
   assert.notEqual(apps.save({definition:weekly,bindings:[]}).id,first.id);
   assert.equal(sql.exec("SELECT id FROM light_app_versions").toArray().length,3);
 });
+
+test("整视图写入后可以更新、另存和重新生成，过期选区和不存在的视图仍拒绝",async()=>{
+  const {apps,tables}=setup();
+  const t=tables.createTable({name:"客户",columns:[{name:"名称"}]});
+  const [row]=tables.insertRows(t.id,[{名称:"原客户"}]);
+  const ref={id:t.id,name:t.name,seq:tables.seq(),view:t.views[0].id,rows:[] as string[]};
+  const saved=apps.save({definition:weekly,bindings:[ref]});
+  tables.insertRows(t.id,[{名称:"新客户"}]);
+  const updated=apps.save({...saved,definition:{...weekly,name:"新版"}});
+  assert.equal(updated.bindings[0].seq,tables.seq());
+  const copy=apps.save({definition:weekly,bindings:saved.bindings});
+  assert.notEqual(copy.id,saved.id);
+  const generate=(binding:typeof ref)=>apps.generate({
+    previous:weekly,sources:{...empty,tables:[binding]},request:"调整说明"});
+  assert.equal((await generate(ref)).bindings[0].seq,tables.seq());
+  for(const invalid of [{...ref,rows:[row.id]},{...ref,view:"missing"}]){
+    assert.throws(()=>apps.save({definition:weekly,bindings:[invalid]}),/重新绑定/);
+    await assert.rejects(generate(invalid),/重新绑定/);
+  }
+});

@@ -12,18 +12,25 @@ function column(tables:TablesService,b:Binding,names:RegExp,number=false) {
     (number?c.type==="number":c.type==="text"));
 }
 
-export function catalog(tables:TablesService,b:Binding):Product[] {
+export function catalog(tables:TablesService,b:Binding,lines?:QuoteLine[]):Product[] {
   const title=column(tables,b,/^(产品名称|产品名|产品|商品名称|名称|product|name)$/i);
   const price=column(tables,b,/^(目录价|单价|价格|售价|list price|price)$/i,true);
   check(title && price,"产品表需要可见的名称文本列和目录价数字列");
   const q=tables.query(b.id,{view:b.view,ids:b.rows.length?b.rows:undefined,limit:100});
   check(q.total && q.total<=100 && (!b.rows.length || b.rows.length===q.total),"请选择 1 到 100 个有效产品");
-  return q.rows.map(r=>{
+  const products:Product[]=[];
+  for(const [index,r] of q.rows.entries()){
     const name=r.values[title.id],n=r.values[price.id];
-    check(typeof name==="string" && name.trim() && name.length<=80 && !/[\r\n]/.test(name) &&
-      typeof n==="number" && n>=0 && n<=100000000 && Math.round(n*100)/100===n,"请检查产品名称和目录价，金额最多两位小数");
-    return {id:r.id,name,cents:Math.round(n*100)};
-  });
+    if(typeof name==="string" && name.trim() && name.length<=80 && !/[\r\n]/.test(name) &&
+       typeof n==="number" && n>=0 && n<=100000000 && Math.round(n*100)/100===n){
+      products.push({id:r.id,name,cents:Math.round(n*100)});
+    } else if(Array.isArray(lines) && lines.some(line=>line?.product===r.id)){
+      const label=String(name??"").trim().slice(0,80) || "#"+(index+1);
+      throw new AppError("请检查产品「"+label+"」的名称和目录价，金额最多两位小数");
+    }
+  }
+  check(products.length,"请检查产品名称和目录价，金额最多两位小数");
+  return products;
 }
 
 function money(n:bigint) {
@@ -90,13 +97,22 @@ const normalize=(s:string)=>s.normalize("NFKC").toLowerCase().replace(/[\s\p{P}]
 
 // A dealer locator or company directory can list many unrelated businesses.
 // Never use the directory operator's domain as the customer's identity.
-function companyDomain(raw:string) {
+function siteDomain(raw:string) {
   const host=domain(raw);
   if(!host)return "";
   const path=new URL(raw.includes("://")?raw:"https://"+raw).pathname;
-  if(host==="linkedin.com" || host.endsWith(".linkedin.com") ||
+  if(path.split("/").filter(Boolean).length>1 ||
+     /(?:^|\.)(?:linkedin\.com|facebook\.com|wlw\.[a-z]+|europages\.[a-z]+|kompass\.com|yellowpages\.[a-z.]+)$/i.test(host) ||
      /(?:^|\/)(?:haendler|dealers?|office-locator|dealer-locator|distributors?|revendeurs?|distributeurs?)(?:[.\/_-]|$)/i.test(path))return "";
   return host;
+}
+
+function companyDomain(raw:string,company:string) {
+  const host=siteDomain(raw);
+  // Unknown platforms should not suppress a whole domain. Require positive
+  // evidence for an official site before remembering its host.
+  const brand=normalize(host.split(".")[0]);
+  return brand.length>=3 && normalize(company).includes(brand)?host:"";
 }
 
 // Flag obvious script mixing without treating a language guess as an approval.
@@ -114,8 +130,9 @@ export async function prospect(tables:TablesService,b:Binding,d:Definition,value
   for(let offset=0;;offset+=1000){
     const q=tables.query(b.id,{offset,limit:1000});
     for(const r of q.rows){
-      names.add(normalize(String(r.values[name.id]??"")));
-      const host=companyDomain(String(r.values[url.id]??""));
+      const company=String(r.values[name.id]??"");
+      names.add(normalize(company));
+      const host=companyDomain(String(r.values[url.id]??""),company);
       if(host)domains.add(host);
     }
     if(offset+1000>=q.total)break;
@@ -123,7 +140,7 @@ export async function prospect(tables:TablesService,b:Binding,d:Definition,value
   const [market,kind,language,product]=values;
   check(market.length<=80 && kind.length<=120 && language.length<=50,"请缩短市场、客户类型或语言");
   const hits=(await search(market+" "+kind)).slice(0,10).filter(h=>/^https?:\/\//i.test(h.url) && h.url.length<=1000 &&
-    domain(h.url) && !domains.has(companyDomain(h.url)) &&
+    domain(h.url) && !domains.has(siteDomain(h.url)) &&
       (!/(制造商|生产厂家|\bmanufacturers?\b|\bfabricants?\b|\bhersteller\b)/i.test(h.title+" "+h.snippet)
        || /经销|代理|分销|dealer|distribut|händler|haendler|revendeur|reseller/i.test(h.title+" "+h.snippet)))
     .map(h=>({url:h.url,title:h.title.slice(0,240),snippet:h.snippet.slice(0,1200)}));
@@ -140,8 +157,8 @@ export async function prospect(tables:TablesService,b:Binding,d:Definition,value
     const {index,name:company,draft}=item;
     if(typeof index!=="number" || !Number.isInteger(index) || !hits[index] || typeof company!=="string" ||
        company.length>160 || typeof draft!=="string" || !draft.trim() || draft.length>3500)continue;
-    const h=hits[index], key=normalize(company), host=companyDomain(h.url);
-    if(!key || names.has(key) || domains.has(host) || !normalize(h.title+" "+h.snippet).includes(key))continue;
+    const h=hits[index], key=normalize(company), host=companyDomain(h.url,company);
+    if(!key || names.has(key) || domains.has(siteDomain(h.url)) || !normalize(h.title+" "+h.snippet).includes(key))continue;
     names.add(key);if(host)domains.add(host);
     leads.push({name:company,url:h.url,draft,...(mixedDraft(language,draft,company)?{mixedLanguage:true}:{})});
     rows.push({[name.name]:company,[url.name]:h.url});

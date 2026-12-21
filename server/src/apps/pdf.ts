@@ -1,10 +1,21 @@
 import { check } from "./index";
 
+// WinAnsi differs from Unicode in the 0x80–0x9f range. Spaces mark unused slots.
+const extras="€ ‚ƒ„…†‡ˆ‰Š‹Œ Ž  ‘’“”•–—˜™š›œ žŸ";
+function latinByte(ch:string) {
+  const cp=ch.codePointAt(0)!;
+  if((cp>=32 && cp<=126) || (cp>=160 && cp<=255))return cp;
+  const slot=extras.indexOf(ch);
+  return slot<0?undefined:128+slot;
+}
+
+// Restrict symbols to those mapped by UniGB-UCS2-H. Whole Unicode blocks
+// contain unmapped glyphs that would silently disappear in the quotation.
+const gb=/[\u4e00-\u9fa5！-～￠-￥Α-ΡΣ-Ωα-ρσ-ω‐―‖‥′″‵※℃℅℉№℡Ⅰ-Ⅻⅰ-ⅹ←↑→↓↖↗↘↙∈∏∑∕√∝∞∟∠∣∥∧∨∩∪∫∮∴∵∶∷∽≈≌≒≠≡≤≥≦≧≮≯⊕⊙⊥⊿⋯①-⑩⑴-⒛■□▲△▼▽◆◇○◎●★☆　-〃々-〓〔-〗〝〞㈠-㈩㈱㊣㎎㎏㎜㎝㎞㎡㏄㏎㏑㏒㏕]/u;
+
 // Immutable, ASCII-serialized PDF. Encode user text as hex, never PDF operators.
 export function quotePDF(text:string) {
   text=text.normalize("NFC").replace(/\r\n?/g,"\n").replace(/\t/g," ");
-  check(!/[^\n -~\u00a0-\u00ff\u2000-\u206f\u3000-\u303f\u4e00-\u9fa5\uff01-\uff5e]/u.test(text),
-    "报价包含无法显示的字符，请使用简体中文或西欧文字");
   const lines=text.split("\n").flatMap(line=>{
     const out:string[]=[];
     while(line.length>42){
@@ -29,11 +40,19 @@ export function quotePDF(text:string) {
     lines.slice(offset,offset+35).forEach((s,i)=>{
       const size=offset+i===0?20:/^(合计|Total) /.test(s)?15:11;
       stream+="BT 50 "+(755-i*20)+" Td ";
-      for(const part of s.match(/[ -~\u00a0-\u00ff]+|[^ -~\u00a0-\u00ff]+/g)??[]) {
-        const latin=/^[ -~\u00a0-\u00ff]/.test(part);
-        const hex=part.split("").map(ch=>ch.charCodeAt(0).toString(16).padStart(latin?2:4,"0")).join("");
-        stream+=(latin?"/L ":"/C ")+size+" Tf <"+hex+"> Tj ";
+      let font="",hex="";
+      for(const ch of s){
+        const byte=latinByte(ch);
+        check(byte!==undefined || gb.test(ch),"报价包含无法显示的字符「"+ch+"」，请替换后重试");
+        const next=byte===undefined?"/C":"/L";
+        if(next!==font){
+          if(hex)stream+=font+" "+size+" Tf <"+hex+"> Tj ";
+          font=next;
+          hex="";
+        }
+        hex+=(byte??ch.charCodeAt(0)).toString(16).padStart(byte===undefined?4:2,"0");
       }
+      if(hex)stream+=font+" "+size+" Tf <"+hex+"> Tj ";
       stream+="ET\n";
     });
     stream+="BT /L 10 Tf 485 36 Td ("+pages.length+" / "+Math.ceil(lines.length/35)+") Tj ET\n";

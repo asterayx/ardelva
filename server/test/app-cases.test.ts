@@ -14,7 +14,7 @@ function setup(scenario:Scenario){
   const tables=new TablesService({sql,journal:true,timeZone:()=>"UTC",note:()=>null,findNote:()=>null,searchNotes:()=>[],changed:()=>{}});
   tables.init();
   const t=tables.createTable({name:"资料",columns:[{name:"名称"},{name:"目录价",type:"number"},{name:"来源链接"}]});
-  const [a,b]=tables.insertRows(t.id,[{名称:"Alpha",目录价:1000,来源链接:"https://old.example"},{名称:"Beta",目录价:2000}]);
+  const [a,b]=tables.insertRows(t.id,[{名称:"Alpha",目录价:1000,来源链接:"https://alpha.example"},{名称:"Beta",目录价:2000}]);
   const apps=new LightApps({sql,tables:()=>tables,messages:()=>[],complete:async()=>""});
   const app=apps.save({definition:specialize({name:"样例",output:"document",instructions:"按栏目整理",inputs:[]},scenario),
     bindings:scenario==="weekly"?[]:[{id:t.id,name:t.name,seq:tables.seq(),rows:[]}]});
@@ -25,7 +25,7 @@ function setup(scenario:Scenario){
     search:async q=>{
       queries.push(q);
       return ["Alpha","Dealer","New","Factory","Repeated","Dealer","Existing"].map((title,i)=>({
-        title,url:["https://a.example","https://dealer.example","https://new.example","https://factory.example","https://www.dealer.example/about","https://alias.example","https://old.example/contact"][i],
+        title,url:["https://a.example","https://dealer.example","https://new.example","https://factory.example","https://www.dealer.example/about","https://alias.example","https://alpha.example/contact"][i],
         snippet:i===3?"制造商":"经销商",
       }));
     },
@@ -82,7 +82,7 @@ test("逐次授权获客，排除制造商、重复公司与来源，拒绝未�
   await assert.rejects(start(false),/联网搜索/);
   const one=await start(true),two=await start(true,"法国","法语");
   assert.deepEqual(queries,["德国 经销商","法国 经销商"]);
-  assert.doesNotMatch(calls.join(""),/Factory|old.example|目录价/);
+  assert.doesNotMatch(calls.join(""),/Factory|alpha.example|目录价/);
   assert.deepEqual(one.leads?.map(l=>l.name),["Dealer","New"]);
   assert.match(two.leads![1].draft,/法语/);
   const p=two.proposal!,review={run:two.run,token:p.token,confirm:true};
@@ -97,7 +97,8 @@ test("逐次授权获客，排除制造商、重复公司与来源，拒绝未�
 
 test("名录中不同公司可以共用来源，已确认客户仍按名称去重，异常文字触发复核",async()=>{
   const {host,runs,request}=setup("leads");
-  const url="https://brand.example/de/haendler";
+  // A known company site can also host a directory of other businesses.
+  const url="https://alpha.example/de/haendler";
   host.search=async()=>[{title:"Authorized distributor of the manufacturer",url,snippet:"Nord GmbH · West GmbH · Alpha"}];
   host.execute=async()=>JSON.stringify(["Nord GmbH","West GmbH","Alpha"].map(name=>({
     index:0,name,draft:name.startsWith("Nord")?"Guten Tag, портфолио":"Guten Tag",
@@ -162,4 +163,34 @@ test("英文报价按 WinAnsi 输出西欧文字，无法表示的字符报错",
   assert.match(r.file!.content,/WinAnsiEncoding/);
   assert.ok(r.file!.content.includes(Buffer.from("Köln, Straße, François","latin1").toString("hex")));
   await assert.rejects(start("서울"),/无法显示/);
+});
+
+test("报价跳过无效产品，选中坏行时返回名称，普通符号支持 WinAnsi 和 UniGB",async()=>{
+  const {runs,request,tables,t,a,b}=setup("quote");
+  const [missing,bad]=tables.insertRows(t.id,[{名称:"无报价"},{名称:"精度错误",目录价:9.999},{目录价:50}]);
+  tables.updateRows(t.id,[{id:a.id,values:{名称:"Φ50 钢管 ￥ ① Ⅱ ≤ 80℃ Ω ㎜ ™"}}]);
+  assert.deepEqual(runs.products(request.id,1).map(p=>p.id).sort(),[a.id,b.id].sort());
+  const start=(product:string,customer="Müller €")=>runs.start({...request,run:crypto.randomUUID(),values:[customer],
+    lines:[{product,quantity:"1",percent:"100"}]});
+  const file=(await start(a.id)).file!;
+  assert.match(file.content,/fc6c6c65722080/);
+  assert.match(file.content,/03a6/);
+  await assert.rejects(start(missing.id),/无报价/);
+  await assert.rejects(start(bad.id),/精度错误/);
+  await assert.rejects(start(b.id,"客户🎵🎶"),/「🎵」/);
+});
+
+test("多家客户可共用黄页、社交站和未知平台，确认后仅排除同名企业",async()=>{
+  for(const domain of ["wlw.de","www.europages.fr","de.kompass.com","facebook.com","unknown.example"]){
+    const {runs,request,host}=setup("leads");
+    host.search=async()=>["Nord GmbH","West GmbH"].map(title=>({title,snippet:"dealer",url:"https://"+domain+"/"+title}));
+    host.execute=async data=>JSON.stringify(JSON.parse(data).hits.map((h:{title:string},index:number)=>({
+      index,name:h.title,draft:"Hello",
+    })));
+    const start=()=>runs.start({...request,run:crypto.randomUUID(),values:["DE","dealer","en","P"],search:true});
+    const r=await start(),p=r.proposal!;
+    assert.equal(r.leads?.length,2);
+    runs.review({run:r.run,token:p.token,rows:[p.rows[0]],confirm:true});
+    assert.deepEqual((await start()).leads?.map(l=>l.name),[r.leads![1].name]);
+  }
 });

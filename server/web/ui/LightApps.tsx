@@ -96,14 +96,16 @@ export function LightApps({ start }: {start:AppStart}) {
     finally { setBusy(false); }
   }
   const title = library ? t("我的应用") : def ? t("应用预览") : t("做成小应用");
+  const requiresTable=def?.scenario==="quote" || def?.scenario==="leads";
+  const missingTable=requiresTable && bindings.length!==1;
   const canGenerate = !!(selected.length||bindings.length||edits.length) && (!needsRule||!!request.trim());
   if(sharing && current)return <ShareDialog target={{kind:"app",source:current.id,appVersion:current.version}} close={()=>setSharing(false)}/>;
   if(running && current) return <AppRunDialog app={current} close={close} back={()=>setRunning(false)}/>;
   return <Modal title={title} onClose={close} protect={!saved && !library} actions={<>
     <button className="btn" onClick={close}>{t("关闭")}</button>
-    {def && current && <button className="btn" disabled={busy||!!request.trim()} onClick={()=>void submit("copy")}>{t("另存为")}</button>}
+    {def && current && <button className="btn" disabled={busy||missingTable||!!request.trim()} onClick={()=>void submit("copy")}>{t("另存为")}</button>}
     {saved && current && <button className="btn primary" disabled={busy||!!request.trim()} onClick={()=>setRunning(true)}>{t("填写并运行")}</button>}
-    {def ? !saved && <button className="btn primary" disabled={busy||saved||!!request.trim()} onClick={()=>void submit("save")}>{current?t("更新应用"):t("保存应用")}</button>
+    {def ? !saved && <button className="btn primary" disabled={busy||missingTable||saved||!!request.trim()} onClick={()=>void submit("save")}>{current?t("更新应用"):t("保存应用")}</button>
       : !library && <button className="btn primary" disabled={busy||!canGenerate} onClick={()=>void submit("generate")}><Sparkles size={15}/>{busy?t("正在生成…"):t("生成预览")}</button>}
   </>}>
     <div className="modal-scroll light-app">
@@ -129,21 +131,21 @@ export function LightApps({ start }: {start:AppStart}) {
           {start.kind==="journal" && !questions.length && !activities.length && <small>{t("没有可用的问答或表格动态")}</small>}
           <small>{t("生成时会将选中的问答、活动摘要和表结构交给当前模型，不发送表格单元格内容。")}</small>
         </>}
-        {bindings.map(b=><div key={b.id} className="la-source"><Table2 size={16}/>{b.name}
-          {start.kind==="table" && " · "+start.viewName}
+        {def?.scenario!=="weekly" && bindings.map(b=><div key={b.id} className="la-source"><Table2 size={16}/>{b.name}
+          {start.kind==="table" && b.id===start.binding.id && b.view===start.binding.view && " · "+start.viewName}
           {b.rows.length>0 && " · "+t("已选 {n} 行",{n:b.rows.length})}
         </div>)}
         {saved && current && <button className="btn" disabled={!!request.trim()} onClick={()=>setSharing(true)}>{t("分享给同事")}</button>}
-        {def && def.scenario!=="weekly" && bindings.length>0 && <Rebind bindings={bindings} change={next=>{setBindings(next);setSaved(false);}}/>}
+        {def && def.scenario!=="weekly" && (requiresTable || bindings.length>0) && <Rebind bindings={missingTable?[]:bindings} change={next=>{setBindings(next);setSaved(false);}}/>}
         {def && <>
           <label className="field">{t("应用名称")}<input aria-label={t("应用名称")} className="input" maxLength={80} value={def.name} onChange={e=>edit({name:e.target.value})}/></label>
           <label className="field">{t("应用类型")}<select className="input" value={def.scenario??""} onChange={e=>{
             setDef(specialize(def,e.target.value as Scenario || undefined,lang));setSaved(false);
           }}>
             <option value="">{t("通用应用")}</option>
-            <option value="quote" disabled={bindings.length!==1}>{t("产品报价")}</option>
+            <option value="quote">{t("产品报价")}</option>
             <option value="weekly">{t("行政周报")}</option>
-            <option value="leads" disabled={bindings.length!==1}>{t("搜索获客")}</option>
+            <option value="leads">{t("搜索获客")}</option>
           </select></label>
           {def.scenario==="quote" && <small>{t("使用名称和目录价两列。运行时选择产品、数量和成交比例。")}</small>}
           {def.scenario==="weekly" && <small>{t("每个多行输入对应一个栏目。空白栏目会列入缺失材料。")}</small>}

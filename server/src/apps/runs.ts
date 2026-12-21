@@ -106,7 +106,7 @@ export class AppRuns {
       const en=this.h.language==="en";
       let raw:string;
       if(def.scenario==="quote"){
-        raw=quote(values[0],this.products(id,version),body.lines,en);
+        raw=quote(values[0],catalog(this.h.tables,b,body.lines),body.lines,en);
         r.file={name:filename+".pdf",format:"pdf",content:quotePDF(raw)};
       } else if(def.scenario==="weekly"){
         raw=await weekly(def,values,this.h.execute,validate,en);
