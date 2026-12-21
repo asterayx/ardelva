@@ -182,16 +182,21 @@ export function stepRetryable(e: unknown, started: boolean): boolean {
 export const HEADER_TIMEOUT = 180_000;
 export const STREAM_IDLE_TIMEOUT = 300_000;
 export const STREAM_STALL_TIMEOUT = 90_000;
+/// 模型已经发了结束原因（finish_reason）以后，最多再等多久用量和 [DONE]：有的服务发完不发 [DONE]、连接也不关，
+/// 不能一直等到上面的时限再报错重发（实测这样一步多等了 2–5 分钟）
+export const STREAM_END_GRACE = 10_000;
 
 /// 读取 SSE 流，把每个 data: 行交给 handler。长时间收不到数据就放弃（连接卡住时不至于永远等下去）
-export async function readSSE(resp: Response, handle: (payload: string) => "done" | void, idleMs = STREAM_IDLE_TIMEOUT, stallMs = STREAM_STALL_TIMEOUT): Promise<void> {
+/// handle 返回 "done"：结束；"ending"：模型已经说完（后面可能还有用量），再等 graceMs 没有数据就当正常结束
+export async function readSSE(resp: Response, handle: (payload: string) => "done" | "ending" | void, idleMs = STREAM_IDLE_TIMEOUT, stallMs = STREAM_STALL_TIMEOUT, graceMs = STREAM_END_GRACE): Promise<void> {
   if (!resp.body) return;
   const reader = resp.body.pipeThrough(new TextDecoderStream()).getReader();
-  let started = false;
+  let started = false, ending = false;
   const read = () => new Promise<ReadableStreamReadResult<string>>((resolve, reject) => {
-    const wait = started ? Math.min(stallMs, idleMs) : idleMs;
+    const wait = ending ? Math.min(graceMs, idleMs) : started ? Math.min(stallMs, idleMs) : idleMs;
     const t = setTimeout(() => {
       reader.cancel().catch(() => undefined);
+      if (ending) { finishApiStream(resp); resolve({ done: true, value: undefined }); return; }
       reject(new LLMError(`模型服务 ${Math.round(wait / 1000)} 秒没有输出，已中断`, 0, true));
     }, wait);
     reader.read().then((r) => { clearTimeout(t); resolve(r); }, (e) => { clearTimeout(t); reject(e); });
@@ -209,7 +214,9 @@ export async function readSSE(resp: Response, handle: (payload: string) => "done
       if (!line.startsWith("data:")) continue;
       const payload = line.slice(5).trim();
       // 服务商发完结束标记后可能仍保持连接，此时不能让下一条消息一直排队。
-      if (payload && handle(payload) === "done") {
+      const r = payload ? handle(payload) : undefined;
+      if (r === "ending") ending = true;
+      if (r === "done") {
         finishApiStream(resp);
         void reader.cancel().catch(() => undefined);
         return;

@@ -34,3 +34,33 @@ test("正常结束不受影响", async () => {
   await readSSE(resp, (p) => { got.push(p); }, 300, 50);
   assert.deepEqual(got, ['{"x":1}', "[DONE]"]);
 });
+
+test("说完了（ending）以后不发 [DONE]、连接也不关：等 graceMs 就当正常结束", async () => {
+  const got: string[] = [];
+  const t0 = Date.now();
+  await readSSE(stuck(['data: {"finish":1}\n\n']), (p) => { got.push(p); return "ending"; }, 5_000, 5_000, 50);
+  assert.ok(Date.now() - t0 < 2_000, "应该在 graceMs 后结束");
+  assert.deepEqual(got, ['{"finish":1}']);
+});
+
+test("OpenAI 格式：finish_reason 之后不发 [DONE]、连接不关，也能拿到完整回复和用量", async () => {
+  const { OpenAIClient } = await import("../src/llm/openai");
+  const enc = new TextEncoder();
+  const chunks = [
+    'data: {"choices":[{"index":0,"delta":{"content":"你好"}}]}\n\n',
+    'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n',
+    'data: {"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}\n\n',
+  ];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async () => new Response(new ReadableStream({ start(c) { for (const x of chunks) c.enqueue(enc.encode(x)); } }),
+    { status: 200, headers: { "content-type": "text/event-stream" } })) as typeof fetch;
+  try {
+    const client = new OpenAIClient({ id: "p", name: "t", format: "openai", baseURL: "https://example.com/v1", model: "m", stream: true } as any, "k");
+    const t0 = Date.now();
+    const r = await client.complete({ system: "", messages: [], tools: [] } as any);
+    assert.equal(r.text, "你好");
+    assert.equal(r.stopReason, "stop");
+    assert.equal(r.usage?.output, 2);
+    assert.ok(Date.now() - t0 < 15_000);
+  } finally { globalThis.fetch = realFetch; }
+});

@@ -83,7 +83,11 @@ export class OpenAIClient implements LLMClient {
       if (!choice) return;
       if (choice.finish_reason) finish = choice.finish_reason;
       const delta = choice.delta;
-      if (!delta) return;
+      if (delta) onDelta(delta);
+      // 说完了：后面最多还有一段用量和 [DONE]，不再等很久
+      if (finish) return "ending";
+    });
+    function onDelta(delta: any) {
       // DeepSeek / Qwen / vLLM 用 reasoning_content，OpenRouter 用 reasoning
       const r = delta.reasoning_content ?? delta.reasoning;
       if (typeof r === "string" && r) { reasoning += r; o.onDelta?.({ kind: "reasoning", text: r }); }
@@ -100,7 +104,7 @@ export class OpenAIClient implements LLMClient {
           if (cur.name && cur.args) o.onToolProgress?.(cur.name, cur.args.length);
         });
       }
-    });
+    }
     const result: LLMResult = {
       text, reasoning,
       toolCalls: [...calls.keys()].sort((a, b) => a - b).map((i) => calls.get(i)!).filter((c) => c.name)
