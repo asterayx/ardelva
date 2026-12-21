@@ -320,7 +320,8 @@ final class WalkthroughTests: XCTestCase {
 
     /// 编辑器里的一段正文
     private func noteText(_ body: String) -> XCUIElement {
-        app.webViews.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", body)).firstMatch
+        // 网页里的文字：iOS 上在 label 里，Mac 上在 value 里
+        app.webViews.staticTexts.matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", body, body)).firstMatch
     }
 
     /// 等到出现在屏幕上、能点（藏在别的页面后面的不算）
@@ -479,7 +480,11 @@ final class WalkthroughTests: XCTestCase {
         try signInIfNeeded(config)
         XCTAssertTrue(waitShown(app.buttons["知识库"].firstMatch, timeout: 60), "首页没出来")
 
+        // Mac 上交给系统打开会用这种文件的默认 App（压缩包是「归档实用工具」），Ardelva 只是「打开方式」里的备选。
+        // 这时由跑测试的脚本代替「打开方式 → Ardelva」：测试留一个「<文件>.open-request」，脚本看到后 open -a Ardelva <文件>
+        let external = env["ARDELVA_UITEST_OPEN_EXTERNALLY"] == "1"
         func open(_ url: URL) {
+            if external { try? Data().write(to: url.appendingPathExtension("open-request")); return }
             XCUIDevice.shared.system.open(url)
             #if !targetEnvironment(macCatalyst)
             let confirm = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons.matching(NSPredicate(format: "label == %@ OR label == %@", "打开", "Open")).firstMatch
@@ -490,11 +495,11 @@ final class WalkthroughTests: XCTestCase {
         open(zip)
         let stem = (zipName as NSString).deletingPathExtension
         let preview = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", stem, stem)).firstMatch
-        XCTAssertTrue(preview.waitForExistence(timeout: 20), "压缩包没打开预览")
+        XCTAssertTrue(preview.waitForExistence(timeout: external ? 40 : 20), "压缩包没打开预览")
         snap("open-1-zip")
         // Markdown：存成笔记直接打开，上一个预览要关掉
         open(md)
-        XCTAssertTrue(waitShown(noteText(body), timeout: 20), "Markdown 没打开成笔记")
+        XCTAssertTrue(waitShown(noteText(body), timeout: external ? 40 : 20), "Markdown 没打开成笔记")
         snap("open-2-md")
 
         // 都同步到了服务器：压缩包在「附件」里，笔记内容一字不差
