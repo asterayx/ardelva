@@ -308,11 +308,8 @@ final class WalkthroughTests: XCTestCase {
     /// 用链接打开笔记，等编辑器里出现正文
     private func openNote(_ url: URL, _ body: String) throws {
         // 交给系统打开，App 在前台时直接收到链接（app.open(url) 会先把 App 关掉再带着链接重新启动，量的就成了冷启动）
-        #if targetEnvironment(macCatalyst)
-        app.open(url)
-        #else
+        // Mac 上也一样，而且重新启动会丢掉内存里的登录（ARDELVA_UITEST_KEYCHAIN=memory）
         XCUIDevice.shared.system.open(url)
-        #endif
         // 系统可能问一句「在 Ardelva 中打开？」
         #if !targetEnvironment(macCatalyst)
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
@@ -407,10 +404,8 @@ final class WalkthroughTests: XCTestCase {
         XCTAssertTrue(waitShown(app.buttons["知识库"].firstMatch, timeout: 60), "首页没出来")
         var url = URLComponents(string: "ardelva://note")!
         url.queryItems = [URLQueryItem(name: "path", value: file)]
-        #if targetEnvironment(macCatalyst)
-        app.open(url.url!)
-        #else
         XCUIDevice.shared.system.open(url.url!)
+        #if !targetEnvironment(macCatalyst)
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         for label in ["打开", "Open"] where springboard.buttons[label].waitForExistence(timeout: 2) { springboard.buttons[label].tap() }
         #endif
@@ -492,10 +487,8 @@ final class WalkthroughTests: XCTestCase {
         let title = meeting["title"] as? String ?? ""
         let heading = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", title)).firstMatch
         for _ in 0..<6 where !heading.exists {
-            #if targetEnvironment(macCatalyst)
-            app.open(url.url!)
-            #else
             XCUIDevice.shared.system.open(url.url!)
+            #if !targetEnvironment(macCatalyst)
             // 系统先问「在 Ardelva 中打开？」，有时过几秒才弹出来
             let confirm = springboard.buttons.matching(NSPredicate(format: "label == %@ OR label == %@", "打开", "Open")).firstMatch
             if confirm.waitForExistence(timeout: 8) { confirm.tap() }
