@@ -243,7 +243,8 @@ final class WalkthroughTests: XCTestCase {
         }
     }
 
-    /// 启动到首页可用（看到「知识库」入口和最近打开的内容），再打开一篇笔记到正文显示出来：各 5 次
+    /// 启动到可用（底部「知识库」能点）、启动到上次打开的笔记正文显示（App 会恢复到上次的页面，含编辑器网页加载），
+    /// 再从计划页用链接打开一篇笔记到正文出现在屏幕上：各 5 次。
     /// 计时含 XCUITest 自己等界面空闲的时间，是上限；纯启动看 testPerfLaunch。
     func testPerfReadyAndOpenNote() throws {
         try perfSetUp()
@@ -252,30 +253,28 @@ final class WalkthroughTests: XCTestCase {
         let body = env["ARDELVA_UITEST_NOTE_TEXT"] ?? "主要跟进"
         var url = URLComponents(string: "ardelva://note")!
         url.queryItems = [URLQueryItem(name: "path", value: note)]
-        var ready: [Double] = [], cold: [Double] = [], warm: [Double] = []
+        // 先打开一次这篇，下次启动时 App 恢复到它
+        try openNote(url.url!, body)
+        var ready: [Double] = [], restore: [Double] = [], open: [Double] = []
         for _ in 0..<5 {
             app.terminate()
-            var t = Date()
+            let t = Date()
             app.launch()
-            XCTAssertTrue(app.buttons["知识库"].waitForExistence(timeout: 30), "首页没出来")
-            XCTAssertTrue(element("最近打开").waitForExistence(timeout: 30), "首页内容没出来")
+            XCTAssertTrue(waitShown(app.buttons["知识库"].firstMatch, timeout: 30), "首页没出来")
             ready.append(Date().timeIntervalSince(t))
-            // 第一次打开（编辑器网页还没加载过）
-            t = Date()
-            try openNote(url.url!, body)
-            cold.append(Date().timeIntervalSince(t))
-            // 回到计划页再打开同一篇（编辑器已经加载过）
-            app.open(URL(string: "ardelva://plan")!)
+            XCTAssertTrue(waitShown(noteText(body), timeout: 30), "没有恢复到上次的笔记")
+            restore.append(Date().timeIntervalSince(t))
+            app.buttons["计划"].firstMatch.tap()
             Thread.sleep(forTimeInterval: 1)
-            t = Date()
+            let o = Date()
             try openNote(url.url!, body)
-            warm.append(Date().timeIntervalSince(t))
+            open.append(Date().timeIntervalSince(o))
         }
         snap("perf-note")
-        report("启动到首页可用", ready, target: 1.5)
-        report("第一次打开笔记", cold, target: 0.3)
-        report("再次打开笔记", warm, target: 0.3)
-        let json = try JSONSerialization.data(withJSONObject: ["ready": ready, "openCold": cold, "openWarm": warm, "note": note], options: [.prettyPrinted])
+        report("启动到可用", ready, target: 1.5)
+        report("启动到上次的笔记正文显示", restore, target: 1.5)
+        report("从计划页打开笔记", open, target: 0.3)
+        let json = try JSONSerialization.data(withJSONObject: ["ready": ready, "restoreNote": restore, "openNote": open, "note": note], options: [.prettyPrinted])
         try? json.write(to: out.appendingPathComponent("perf-ready.json"))
         let a = XCTAttachment(data: json, uniformTypeIdentifier: "public.json")
         a.name = "perf-ready.json"
@@ -291,8 +290,7 @@ final class WalkthroughTests: XCTestCase {
         if let k = env["ARDELVA_UITEST_KEYCHAIN"] { app.launchEnvironment["ARDELVA_UITEST_KEYCHAIN"] = k }
         app.launch()
         try signInIfNeeded(config)
-        // 登录后第一次同步完再开始计时
-        XCTAssertTrue(element("最近打开").waitForExistence(timeout: 60), "首页内容没出来")
+        XCTAssertTrue(waitShown(app.buttons["知识库"].firstMatch, timeout: 60), "首页没出来")
     }
 
     /// 用链接打开笔记，等编辑器里出现正文
@@ -303,10 +301,18 @@ final class WalkthroughTests: XCTestCase {
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         for label in ["打开", "Open"] where springboard.buttons[label].exists { springboard.buttons[label].tap() }
         #endif
-        // 只认屏幕上看得见的（藏在别的页面后面的旧编辑器不算）
-        let text = app.webViews.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", body)).firstMatch
-        let shown = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND hittable == true"), object: text)
-        XCTAssertEqual(XCTWaiter.wait(for: [shown], timeout: 20), .completed, "笔记正文没显示出来")
+        XCTAssertTrue(waitShown(noteText(body), timeout: 20), "笔记正文没显示出来")
+    }
+
+    /// 编辑器里的一段正文
+    private func noteText(_ body: String) -> XCUIElement {
+        app.webViews.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", body)).firstMatch
+    }
+
+    /// 等到出现在屏幕上、能点（藏在别的页面后面的不算）
+    private func waitShown(_ e: XCUIElement, timeout: TimeInterval) -> Bool {
+        let shown = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND hittable == true"), object: e)
+        return XCTWaiter.wait(for: [shown], timeout: timeout) == .completed
     }
 
     private func report(_ name: String, _ xs: [Double], target: Double) {
