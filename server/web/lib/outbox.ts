@@ -146,6 +146,22 @@ export function acknowledge(convId: string, messages: ChatMessage[]) {
   }
 }
 
+/// 对话显示运行中时隔多久向服务器核对一次（毫秒）；测试里会改短
+export const RUN_CHECK = { every: 5000 };
+
+// 连接没断但漏收了结束事件时，停止按钮会一直留着，下一条消息也一直排队。
+// 先只取一条消息看服务器的任务状态；服务器确认已经没有任务才重读这个对话。
+// 网络出错、超时都不算结束；这期间任务状态又更新过（新事件、重连快照）就以那边为准。
+export async function checkRun(convId: string) {
+  if (!useStore.getState().runs[convId]) return;
+  // 发送回执还在路上：服务器可能还没开始这一轮，这时的「没有任务」不能当成已经结束
+  if (useOutbox.getState().items.some(e => e.convId === convId && e.sending && !e.waiting)) return;
+  const account = slot(), since = runClock();
+  const r = await API.conversationPage(convId, 1);
+  if (r.run || !account.currentAccount() || touchedSince(convId, since)) return;
+  await loadConfirmed(convId);
+}
+
 // 仅核对本次请求实际返回的记录，不能把本机乐观显示的消息当成回执。
 export async function loadConfirmed(convId: string) {
   const account = slot();
