@@ -1522,6 +1522,39 @@ test("扫描页占位符不交给模型，目录选择不会越过候选列表",
   assert.equal(c.automatic,false);
 });
 
+test("文档摘要：模型超时先给原文摘录，不存起来，下次打开再生成",async()=>{
+  const { makeBrief, BRIEF_MODEL_TIMEOUT } = await import("../src/notes/documentBrief");
+  // 期限要短于隧道和 App 等一个请求的时间（约 100 秒）
+  assert.ok(BRIEF_MODEL_TIMEOUT < 100_000);
+  let aborted=false;
+  const hang=(_s:string,_u:string,signal?:AbortSignal)=>new Promise<string>(()=>{signal?.addEventListener("abort",()=>{aborted=true;});});
+  const t0=Date.now();
+  const slow=await makeBrief(["Harbor budget review"],[],hang,false,50);
+  assert.ok(Date.now()-t0<1000);
+  assert.equal(aborted,true,"超时要取消模型请求");
+  assert.equal(slow.ai,false);
+  assert.equal(slow.unanswered,true);
+  assert.match(slow.points[0].text,/Harbor budget/);
+  // 不理会 signal 的模型也按期返回
+  const deaf=await makeBrief(["Harbor budget review"],[],()=>new Promise<string>(()=>{}),false,50);
+  assert.equal(deaf.unanswered,true);
+  // 模型答了但格式不对：原文摘录照常存，不算没答
+  const junk=await makeBrief(["Harbor budget review"],[],async()=>"{}");
+  assert.equal(junk.unanswered,undefined);
+
+  let fail=true, calls=0;
+  const {s}=documentService(undefined,async()=>{calls++;if(fail)throw new Error("timeout");return JSON.stringify({summary:"预算评审"});});
+  const r=await s.importFile("harbor.pdf",makePDF(["Harbor budget review"]),"待整理","web",true);
+  const {id,hash}=r.document!;
+  assert.equal((await s.documentBrief(id,hash,false,false)).ai,false);
+  fail=false;
+  const again=await s.documentBrief(id,hash,false,false);
+  assert.equal(again.ai,true);
+  assert.equal(again.summary,"预算评审");
+  assert.equal((await s.documentBrief(id,hash,false,false)).summary,"预算评审");
+  assert.equal(calls,2,"答出来的摘要存起来，第三次不再调模型");
+});
+
 test("阅读笔记按当前内容隔离、按 ID 去重，跨服务实例和改名保留",async()=>{
   const sql=fakeSql();
   const {s}=service({},sql);

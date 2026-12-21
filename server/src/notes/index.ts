@@ -710,7 +710,7 @@ export class NotesService {
       if(pending || recognized) result.ocr={pending,recognized};
       const live = this.byId(id);
       if (!live || live.deleted || live.hash !== hash) throw new NoteError("文件已变化，请重试",409);
-      this.d.sql.exec("INSERT OR REPLACE INTO note_briefs (id,hash,lang,data) VALUES (?,?,?,?)", id,hash,lang,JSON.stringify(result));
+      if (!result.unanswered) this.d.sql.exec("INSERT OR REPLACE INTO note_briefs (id,hash,lang,data) VALUES (?,?,?,?)", id,hash,lang,JSON.stringify(result));
       return result;
     })();
     this.pendingBriefs.set(key, task);

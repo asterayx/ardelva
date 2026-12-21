@@ -255,7 +255,7 @@ export class UserAgent extends DurableObject<Env> {
       },
     });
     this.getNotes = lazyToolService(() => new NotesService({
-      summarize: (system, user) => this.completeForMemory(system, user),
+      summarize: (system, user, signal) => this.completeForMemory(system, user, signal),
       ocr: () => this.attachmentDeps(),
       view: async spec => this.tables.view(spec),
       // Conservative dependency token also covers titles of related notes and formulas.
@@ -993,10 +993,10 @@ export class UserAgent extends DurableObject<Env> {
       ?? c.providers.find((p) => p.id === c.selectedProviderID) ?? c.providers[0];
   }
 
-  private async completeForMemory(system: string, user: string): Promise<string> {
+  private async completeForMemory(system: string, user: string, signal = AbortSignal.timeout(180_000)): Promise<string> {
     const p = this.memoryProvider();
     if (!p || !p.model) throw new Error("没有可用的模型服务");
-    return completeText(p, await this.secret(`provider.${p.id}`), system, user, AbortSignal.timeout(180_000));
+    return completeText(p, await this.secret(`provider.${p.id}`), system, user, signal);
   }
 
   /// 密钥只能写：给出的键覆盖，空字符串删除
