@@ -263,7 +263,7 @@ struct NotesFolderView: View {
         }
         .toolbar {
             if notes.isSyncing && !folder.isEmpty {
-                ToolbarItem(placement: .topBarTrailing) { ProgressView() }
+                ToolbarSpinner()
             }
             // 和网页一样：「新建页面」直接点，其余收进「⋯」
             ToolbarItem(placement: .topBarTrailing) {
@@ -1360,10 +1360,7 @@ struct NoteDetailView: View {
                 ToolbarItem(placement: .topBarTrailing) { translateButton.disabled(scheduling) }
             }
             if pdfJob?.inProgress == true || downloadingPDF {
-                ToolbarItem(placement: .topBarTrailing) {
-                    ProgressView().controlSize(.small)
-                        .accessibilityLabel(downloadingPDF ? String(localized: "正在下载 PDF…") : String(localized: "正在生成 PDF…"))
-                }
+                ToolbarSpinner(label: downloadingPDF ? String(localized: "正在下载 PDF…") : String(localized: "正在生成 PDF…"))
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Button { save(); reading.toggle() } label: { Image(systemName: reading ? "pencil" : "book") }

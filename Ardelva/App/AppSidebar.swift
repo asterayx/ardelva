@@ -201,6 +201,26 @@ struct NavHistoryButtons: View {
     }
 }
 
+/// 标题栏里的等待图标（同步、导入、生成 PDF…）。它不是按钮：去掉系统给工具栏项加的玻璃底，
+/// 不然又窄又高的圆底套在转圈外面（Mac 上尤其明显），和后退 / 前进按钮当初是同一个问题
+struct ToolbarSpinner: ToolbarContent {
+    var label: String? = nil
+
+    var body: some ToolbarContent {
+        if #available(iOS 26.0, *) {
+            ToolbarItem(placement: .topBarTrailing) { spinner }
+                .sharedBackgroundVisibility(.hidden)
+        } else {
+            ToolbarItem(placement: .topBarTrailing) { spinner }
+        }
+    }
+
+    private var spinner: some View {
+        ProgressView().controlSize(.small)
+            .accessibilityLabel(label ?? String(localized: "正在同步…"))
+    }
+}
+
 /// 侧栏顶上的后退 / 前进。Mac 上系统的侧栏开关是标题栏里一个不带底的图标，
 /// 这两个按钮也去掉系统给工具栏按钮加的玻璃圆底，三个图标才是一个样子；iPad 上系统的开关有圆底，保持默认
 struct NavHistoryToolbar: ToolbarContent {
