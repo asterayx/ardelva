@@ -498,7 +498,7 @@ final class WalkthroughTests: XCTestCase {
         XCTAssertTrue(preview.waitForExistence(timeout: external ? 40 : 20), "文本文件没打开预览")
         snap("open-1-txt")
         // 预览上的按钮要能点：点关闭，预览关掉（曾经弹出来以后什么都点不动，只能滚动）
-        let close = app.buttons.matching(NSPredicate(format: "label IN %@ OR identifier IN %@", ["关闭", "完成", "Close", "Done"], ["QLOverlayDoneButtonAccessibilityIdentifier", "Done"])).firstMatch
+        let close = app.buttons.matching(NSPredicate(format: "label IN %@ OR identifier IN %@", ["关闭", "完成", "Close", "Done"], ["QLOverlayDoneButtonAccessibilityIdentifier", "Done", "close panel button"])).firstMatch
         XCTAssertTrue(close.waitForExistence(timeout: 10), "预览上没有关闭按钮")
         close.tap()
         // 文件夹列表里也有这个文件名，看关闭按钮还在不在
