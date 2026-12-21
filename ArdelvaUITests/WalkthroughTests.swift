@@ -483,6 +483,7 @@ final class WalkthroughTests: XCTestCase {
             #endif
             _ = heading.waitForExistence(timeout: 10)
         }
+        if !heading.exists { dump("meeting-open-fail"); snap("meeting-open-fail") }
         XCTAssertTrue(heading.exists, "打不开新建的会议笔记")
         // 会议列表刷新后录音条才出来
         let record = app.buttons["录音"].firstMatch
