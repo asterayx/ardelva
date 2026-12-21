@@ -1352,7 +1352,7 @@
 "用账号登录" = "Sign in with account";
 "用选中的 Logo" = "Use selected logos";
 "界面、新建笔记用的模板和助理的回答都用这种语言，在所有设备上生效。" = "Used for the interface, new-note templates and the assistant's replies, on all your devices.";
-"界面使用 Noto Sans，中文对应 Noto Sans SC；回复正文可选 Noto Serif（中文 Noto Serif SC）。字号跟随系统的「文字大小」设置。" = "The interface uses Noto Sans (Noto Sans SC for Chinese); reply text can use Noto Serif (Noto Serif SC for Chinese). Text size follows the system Text Size setting.";
+"界面使用 Noto Sans，中文用系统的苹方；回复正文可选 Noto Serif（中文 Noto Serif SC）。字号跟随系统的「文字大小」设置。" = "The interface uses Noto Sans (PingFang for Chinese); reply text can use Noto Serif (Noto Serif SC for Chinese). Text size follows the system Text Size setting.";
 "留空放在最外层" = "Leave empty for top level";
 "登录" = "Sign-in";
 "登录 / 注册" = "Sign in / Sign up";

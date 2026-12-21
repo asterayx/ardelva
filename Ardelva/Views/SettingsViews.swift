@@ -208,7 +208,7 @@ struct SettingsView: View {
             } header: {
                 Text(String(localized: "settings.reading", defaultValue: "阅读")).appFont(.footnote)
             } footer: {
-                Text("界面使用 Noto Sans，中文对应 Noto Sans SC；回复正文可选 Noto Serif（中文 Noto Serif SC）。字号跟随系统的「文字大小」设置。").appFont(.footnote)
+                Text("界面使用 Noto Sans，中文用系统的苹方；回复正文可选 Noto Serif（中文 Noto Serif SC）。字号跟随系统的「文字大小」设置。").appFont(.footnote)
             }
             Section {
                 Toggle("自动朗读回复", isOn: Binding(get: { store.settings.autoReadReplies },
