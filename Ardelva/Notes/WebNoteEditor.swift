@@ -270,6 +270,7 @@ struct WebNoteEditor: UIViewRepresentable {
         func handle(_ type: String, _ body: [String: Any]) {
             switch type {
             case "loaded":
+                PerfMarks.mark("note.loaded")
                 reveal()
                 loadTools()
             case "pickImage":

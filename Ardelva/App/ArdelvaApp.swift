@@ -2,6 +2,31 @@ import SwiftUI
 import CoreSpotlight
 import UniformTypeIdentifiers
 import UserNotifications
+import os
+
+/// 性能测量的时间点（测试计划 3.4）：调试版写到系统日志，记距进程启动多少毫秒，正式版什么也不做。
+///   xcrun simctl spawn <模拟器> log show --last 10m --style compact --predicate 'subsystem == "com.ardelva.perf"'
+/// 界面测试（WalkthroughTests 的 testPerf…）自己计时含 XCUITest 等界面空闲的时间，App 真正花的时间看这里。
+enum PerfMarks {
+    #if DEBUG
+    private static let log = Logger(subsystem: "com.ardelva.perf", category: "marks")
+    private static let start: Date = {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()]
+        guard sysctl(&mib, 4, &info, &size, nil, 0) == 0 else { return Date() }
+        let t = info.kp_proc.p_un.__p_starttime
+        return Date(timeIntervalSince1970: Double(t.tv_sec) + Double(t.tv_usec) / 1_000_000)
+    }()
+    nonisolated(unsafe) private static var once = Set<String>()
+    static func mark(_ name: String, once: Bool = false) {
+        if once { guard Self.once.insert(name).inserted else { return } }
+        log.notice("\(name, privacy: .public) \(Int(Date().timeIntervalSince(start) * 1000), privacy: .public) ms")
+    }
+    #else
+    @inline(__always) static func mark(_ name: String, once: Bool = false) {}
+    #endif
+}
 
 @main
 struct ArdelvaApp: App {
@@ -51,6 +76,7 @@ struct ArdelvaApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView()
+                .onAppear { PerfMarks.mark("app.appear", once: true) }
                 // 系统控件的强调色：和资源里的 AccentColor 是同一个颜色，这里再明确设一次（只靠资源时模拟器里仍是系统蓝）
                 .tint(Theme.action)
                 .environment(store)
