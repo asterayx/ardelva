@@ -95,7 +95,7 @@ test("修订仅携带当前版本，另存与更新独立，旧窗口不能覆�
   assert.equal(sql.exec("SELECT id FROM light_app_versions").toArray().length,3);
 });
 
-test("整视图写入后可以更新、另存和重新生成，过期选区和不存在的视图仍拒绝",async()=>{
+test("整视图写入后可以更新、另存和重新生成，选区仅在原行或视图失效后拒绝",async()=>{
   const {apps,tables}=setup();
   const t=tables.createTable({name:"客户",columns:[{name:"名称"}]});
   const [row]=tables.insertRows(t.id,[{名称:"原客户"}]);
@@ -109,8 +109,18 @@ test("整视图写入后可以更新、另存和重新生成，过期选区和�
   const generate=(binding:typeof ref)=>apps.generate({
     previous:weekly,sources:{...empty,tables:[binding]},request:"调整说明"});
   assert.equal((await generate(ref)).bindings[0].seq,tables.seq());
+  const selected={...ref,rows:[row.id]};
+  assert.equal((await generate(selected)).bindings[0].seq,tables.seq());
+  tables.deleteRows(t.id,[row.id]);
   for(const invalid of [{...ref,rows:[row.id]},{...ref,view:"missing"}]){
     assert.throws(()=>apps.save({definition:weekly,bindings:[invalid]}),/重新绑定/);
     await assert.rejects(generate(invalid),/重新绑定/);
   }
+});
+
+test("数字参数支持小数及科学计数，非法数字和日期指出字段",()=>{
+  const parse=(value:string,kind:"number"|"date"="number")=>definition({...weekly,inputs:[{label:"参数甲",kind,value}]});
+  for(const n of [".5","1e3","-2.5E-4"])assert.equal(parse(n).inputs[0].value,n);
+  for(const n of ["Infinity","1e309","12x","  "])assert.throws(()=>parse(n),/参数甲.*数字/);
+  assert.throws(()=>parse("2025-02-29","date"),/参数甲.*日期/);
 });

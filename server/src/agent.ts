@@ -1,7 +1,6 @@
 import { exportCopy, installCopy } from "./apps/sharing";
 import type { Binding as AppBinding } from "./apps/types";
-import { webSearch } from "./tools/search";
-import { pickService } from "./tools/util";
+import { searchLeads } from "./apps/search";
 import { AppRuns } from "./apps/runs";
 import { LightApps, AppError } from "./apps";
 import { serviceCategory } from "./protocol";
@@ -2212,8 +2211,9 @@ export class UserAgent extends DurableObject<Env> {
           }));
         }
         if (path === "/light-apps/sources" && m === "GET") {
-          return json({seq:this.tables.seq(),tables:this.tables.list().map(({id,name,views})=>({
-            id,name,views:views.map(({id,name})=>({id,name})),
+          return json({seq:this.tables.seq(),tables:this.tables.list().map(({id,name,views,columns})=>({
+            id,name,views:views.map(({id,name,hidden})=>({id,name,hidden})),
+            columns:columns.filter(c=>c.type==="text" || c.type==="number").map(({id,name,type})=>({id,name,type})),
           }))});
         }
         if (path === "/light-apps/runs" || path === "/light-apps/review") {
@@ -2221,15 +2221,8 @@ export class UserAgent extends DurableObject<Env> {
             language,
             sql:this.ctx.storage.sql,tables:this.tables,
             atomic:work=>this.ctx.storage.transactionSync(work),
-            search:async query=>{
-              const cfg=this.store.config();
-              if(cfg.settings.disabledBuiltins?.includes("search")) throw new AppError("网页搜索已关闭",403);
-              const service=pickService(cfg,"search");
-              if(!service) throw new AppError("请先在设置中配置网页搜索服务",409);
-              const key=await this.secret("service."+service.id);
-              try { return (await webSearch(service,key,query,10,req.signal)).hits; }
-              catch { throw new AppError("网页搜索失败，请检查服务配置后重试",502); }
-            },
+            search:query=>searchLeads(this.store.config(),query,this.env,restricted(this.store.overlay()),
+              key=>this.secret(key),req.signal),
             execute:(data,validate)=>this.runner.runApp(this.assistDeps(),data,validate,req.signal),
             record:({id,version,run,conv,text,file},name,inputs)=>{
               const conversation=this.store.recordAppRun(conv!,{id,version,run,filename:file?.name},name,inputs,text!);

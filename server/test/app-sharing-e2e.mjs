@@ -81,7 +81,9 @@ try {
   page=await login("reader-token");
   await page.goto(base+"/l/#"+key);
   const select=page.getByRole("combobox",{name:/资料 1/});
-  await select.selectOption({index:1});
+  await select.selectOption({value:JSON.stringify([b.id,b.view])});
+  await page.getByRole("combobox",{name:"名称列"}).selectOption({label:"名称"});
+  await page.getByRole("combobox",{name:"价格列"}).selectOption({label:"目录价"});
   await page.getByLabel(/我已核对执行说明/).check();
   await click("确认接收副本",page);
   await page.getByRole("link",{name:"打开我的副本"}).click();

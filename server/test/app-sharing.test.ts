@@ -79,3 +79,28 @@ test("短表名和默认值不破坏参数名和说明",()=>{
   assert.equal(copy.definition.instructions,"用德语撰写德国客户的邮件");
   assert.ok(copy.definition.inputs.every(i=>!i.value));
 });
+
+test("分享允许业务编号及带时间的日期，敏感文本仅指出位置",()=>{
+  const share=(instructions:string)=>exportCopy({...original,definition:{...original.definition,instructions}});
+  for(const s of ["每周五 2026-12-25 18:00 前提交","参考 ISO 9001:2015 和 GB/T 19001-2016 标准","报价单编号规则 QT-20261221-001","token: 无","customer_organization_sales_region_description"])
+    assert.equal(share(s).definition.instructions,s);
+  for(const s of ["138-0000-1122","token: abcxyz","api_key=foo","someone@example.org","sk-abcdefghijklmnopqrstuvwxyz"]){
+    assert.throws(()=>share("正文 "+s),(e:Error)=>e.message.includes("执行说明第 4")&&!e.message.includes(s));
+  }
+});
+
+test("自带组织名录中英文列和自选列均可接收，列 ID 不随副本发布",()=>{
+  const {apps,tables,create}=recipient();
+  const copy=exportCopy({...original,definition:specialize(original.definition,"leads")});
+  for(const names of [["组织名称","网站"],["Organization","Website"]]){
+    const b=create("目录"+names[0],names.map(name=>({name})));
+    assert.ok(installCopy(apps,tables,copy,[b]));
+  }
+  const b=create("潜客",[{name:"商户"},{name:"主页"}]);
+  const [name,value]=tables.get(b.id)!.columns.map(c=>c.id);
+  const app=installCopy(apps,tables,copy,[{...b,fields:{name,value}}]);
+  assert.deepEqual(app.bindings[0].fields,{name,value});
+  assert.ok(!JSON.stringify(exportCopy(app)).includes(name));
+  assert.throws(()=>installCopy(apps,tables,copy,[{...b,fields:{name,value:name}}]));
+  assert.throws(()=>installCopy(apps,tables,copy,[{...b,fields:{name,value:"foreign"}}]));
+});

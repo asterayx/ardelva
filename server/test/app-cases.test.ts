@@ -194,3 +194,14 @@ test("多家客户可共用黄页、社交站和未知平台，确认后仅排�
     assert.deepEqual((await start()).leads?.map(l=>l.name),[r.leads![1].name]);
   }
 });
+
+test("报价目录跨 1000 行分页，明细不能逃出指定行",async()=>{
+  const {apps,runs,tables,t,request,a}=setup("quote");
+  const rows=tables.insertRows(t.id,Array.from({length:1000},(_,i)=>({名称:"P"+i,目录价:i+1})));
+  assert.equal(runs.products(request.id,1).length,1002);
+  const run=(version:number)=>runs.start({...request,version,run:crypto.randomUUID(),values:["客户"],lines:[{product:rows[999].id,quantity:"1",percent:"100"}]});
+  assert.match((await run(1)).text!,/1,000.00/);
+  const app=apps.list()[0];
+  apps.save({...app,bindings:[{...app.bindings[0],rows:[a.id]}]});
+  await assert.rejects(run(2),/有效产品/);
+});

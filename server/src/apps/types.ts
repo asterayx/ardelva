@@ -9,7 +9,7 @@ export interface Definition {
   output: typeof results[number];
 }
 export interface Binding {
-  id: string; name: string; seq: number; view?: string; rows: string[];
+  id: string; name: string; seq: number; view?: string; rows: string[]; fields?: {name?:string;value?:string};
 }
 export interface SavedApp {
   id: string; version: number; definition: Definition; bindings: Binding[];
@@ -32,6 +32,7 @@ export interface AppRun {
   file?: { name:string; format:"pdf"|"md"; content:string };
   leads?: Lead[];
   conv?: string;
+  appendIssue?:string;
   proposal?: { seq?:number; target:string; name:string; rows:AppRows; token:string; committed:boolean };
 }
 export interface RunInput {

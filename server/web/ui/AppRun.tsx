@@ -5,23 +5,25 @@ import { api } from "../lib/api";
 import { t } from "../lib/i18n";
 import { Modal, errorText } from "./common";
 
-interface Sources {
-  seq:number;
-  tables:{id:string;name:string;views:{id:string;name:string}[]}[];
-}
+import { AppColumns, type AppSources } from "./AppColumns";
 
-export function Rebind({bindings,change}:{bindings:Binding[];change:(b:Binding[])=>void}) {
-  const [sources,setSources]=useState<Sources>();
+export function Rebind({bindings,change,scenario}:{bindings:Binding[];change:(b:Binding[])=>void;scenario?:SavedApp["definition"]["scenario"]}) {
+  const [sources,setSources]=useState<AppSources>();
   const [error,setError]=useState("");
   async function load() {
     setError("");
-    try { setSources(await api<Sources>("GET","/light-apps/sources")); }
+    try { setSources(await api<AppSources>("GET","/light-apps/sources")); }
     catch(e) { setError(errorText(e)); }
   }
+  const showColumns=scenario==="quote" || scenario==="leads";
+  const [opened,setOpened]=useState(false);
+  useEffect(()=>{if(showColumns)void load();},[showColumns]);
   return <>
-    <button className="btn sm" onClick={()=>void load()}>{bindings.length?t("重新绑定表格"):t("绑定表格")}</button>
+    <button className="btn sm" onClick={()=>{setOpened(true);void load();}}>{bindings.length?t("重新绑定表格"):t("绑定表格")}</button>
     {error && <small role="alert">{error}</small>}
-    {sources && <>
+    {bindings.length===1 && <AppColumns sources={sources} {...bindings[0]} scenario={scenario}
+      change={fields=>change([{...bindings[0],fields}])}/>}
+    {opened && sources && <>
       {bindings.length>0 && <small>{t("刷新原选区或改用整个视图，更新应用后生效。")}</small>}
       {!sources.tables.length && <small>{t("请先创建表格")}</small>}
       {(bindings.length?bindings:[null]).map((b,i)=><label className="field" key={i}>{b?.name??t("选择来源")}
@@ -30,7 +32,7 @@ export function Rebind({bindings,change}:{bindings:Binding[];change:(b:Binding[]
           const refresh=b && e.target.value==="refresh";
           const [id,view]=refresh?[b.id,b.view]:JSON.parse(e.target.value);
           const table=sources.tables.find(x=>x.id===id)!;
-          const next={id,name:table.name,seq:sources.seq,view,rows:refresh?b.rows:[]};
+          const next={id,name:table.name,seq:sources.seq,view,rows:refresh?b.rows:[],fields:refresh?b.fields:undefined};
           change(b?bindings.map((v,n)=>n===i?next:v):[next]);
         }}>
           <option value="">{t("选择来源")}</option>
@@ -61,6 +63,7 @@ export function AppRunDialog({app,back,close}:{app:SavedApp;back:()=>void;close:
   const {id,version,definition:def}=app;
   const [values,setValues]=useState(def.inputs.map(f=>f.value));
   const [lines,setLines]=useState<QuoteLine[]>([{product:"",quantity:"1",percent:"100"}]);
+  const [filter,setFilter]=useState("");
   const [products,setProducts]=useState<Product[]>([]);
   const [search,setSearch]=useState(false);
   const [result,setResult]=useState<AppRun>();
@@ -132,12 +135,13 @@ export function AppRunDialog({app,back,close}:{app:SavedApp;back:()=>void;close:
           </label>;
         })}
         {def.scenario==="quote" && <>
+          {products.length>20 && <label className="field">{t("搜索产品")}<input className="input" type="search" value={filter} onChange={e=>setFilter(e.target.value)}/></label>}
           {lines.map((line,i)=>{
             const change=(patch:Partial<QuoteLine>)=>{setResult(undefined);setLines(lines.map((l,n)=>i===n?{...l,...patch}:l));};
             return <div className="la-line" key={i}>
               <select aria-label={t("产品")+" "+(i+1)} className="input" value={line.product} onChange={e=>change({product:e.target.value})}>
                 <option value="">{t("选择产品")}</option>
-                {products.map(v=><option key={v.id} value={v.id}>{v.name} · ¥{(v.cents/100).toFixed(2)}</option>)}
+                {products.filter(v=>v.id===line.product || v.name.toLowerCase().includes(filter.trim().toLowerCase())).map(v=><option key={v.id} value={v.id}>{v.name} · ¥{(v.cents/100).toFixed(2)}</option>)}
               </select>
               <label>{t("数量")}<input className="input" type="number" min="1" value={line.quantity} onChange={e=>change({quantity:e.target.value})}/></label>
               <label>{t("成交比例 %")}<input className="input" type="number" min="0" max="100" step="0.01" value={line.percent} onChange={e=>change({percent:e.target.value})}/></label>
@@ -166,6 +170,7 @@ export function AppRunDialog({app,back,close}:{app:SavedApp;back:()=>void;close:
             {l.mixedLanguage && <strong role="alert" className="error-text">{t("草稿可能混入其他语言，请核对后再使用。")}</strong>}
             <p>{l.draft}</p>
           </div>):def.output==="table"?<Grid rows={p?draft:JSON.parse(result.text!)} change={p && !p.committed ? setDraft : undefined}/>:<div className="la-result">{result.text}</div>}
+          {result.appendIssue && <small role="status">{result.appendIssue}</small>}
           {result.file?<button className="btn" onClick={()=>downloadResult(result.file!)}>{t("下载")} · {result.file.name}</button>:def.output==="pdf" && <button className="btn" onClick={()=>printResult(def.name,result.text!)}>{t("打印或另存为 PDF")}</button>}
           {result.conv && <a href={"/c/"+result.conv}>{t("查看运行对话")}</a>}
           {p && (p.committed?<strong>{t("已追加到表格")}</strong>:<>

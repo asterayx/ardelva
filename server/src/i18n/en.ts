@@ -3,6 +3,12 @@
 // 写法要和代码里的中文一字不差（包括全角标点）。
 
 const general: Record<string, string> = {
+  "参数「{label}」需要有效数字": "Enter a valid number for “{label}”.",
+  "参数「{label}」需要有效日期": "Enter a valid date for “{label}”.",
+  "分享内容可能含有联系方式、链接或凭证，请检查{field}第 {offset} 个字符附近": "Possible contact details, link or credential. Check {field} near character {offset}.",
+  "执行说明": "Instructions",
+  "应用名称": "App name",
+  "参数名 {index}": "Input label {index}",
   "表格在运行后发生变化，请重新运行": "The table changed after the run started. Run the app again.",
   "网页搜索失败，请检查服务配置后重试": "Web search failed. Check the service settings and try again.",
   "请先在设置中配置网页搜索服务": "Configure web search in settings first.",

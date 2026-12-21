@@ -26,12 +26,12 @@ export function CopyPreview({copy}:{copy:AppCopy}) {
   </section>;
 }
 
-interface Choices {
-  seq:number;
-  tables:{id:string;name:string;views:{id:string;name:string}[]}[];
-}
+import { AppColumns, type AppSources } from "./AppColumns";
+import type { Binding } from "../../src/apps/types";
+
 export function ReceiveApp({copy,token,ticket,version}:{copy:AppCopy;token:string;ticket?:string;version:number}) {
-  const [choices,setChoices]=useState<Choices>();
+  const [choices,setChoices]=useState<AppSources>();
+  const [fields,setFields]=useState<Binding["fields"]>();
   const [selection,setSelection]=useState<string[]>(()=>Array(copy.tables).fill(""));
   const [reviewed,setReviewed]=useState(false);
   const [busy,setBusy]=useState(false);
@@ -42,8 +42,8 @@ export function ReceiveApp({copy,token,ticket,version}:{copy:AppCopy;token:strin
   useEffect(()=>{
     if(!allowed || !copy.tables)return;
     let live=true;
-    setChoices(undefined);setError("");setReviewed(false);setSelection(Array(copy.tables).fill(""));
-    api<Choices>("GET","/light-apps/sources").then(x=>{if(live)setChoices(x);})
+    setFields(undefined);setChoices(undefined);setError("");setReviewed(false);setSelection(Array(copy.tables).fill(""));
+    api<AppSources>("GET","/light-apps/sources").then(x=>{if(live)setChoices(x);})
       .catch(e=>{if(live)setError(errorText(e));});
     return ()=>{live=false;};
   },[copy,allowed,reload]);
@@ -58,7 +58,7 @@ export function ReceiveApp({copy,token,ticket,version}:{copy:AppCopy;token:strin
     try {
       const bindings=selection.map(choice=>{
         const [id,view]=JSON.parse(choice);
-        return {id,view,seq:choices!.seq};
+        return {id,view,seq:choices!.seq,fields};
       });
       setSaved(await api("POST","/light-apps/import",{key:token,ticket,version,appVersion:copy.version,reviewed,bindings}));
     } catch(e) {setError(errorText(e));setReviewed(false);}
@@ -73,12 +73,15 @@ export function ReceiveApp({copy,token,ticket,version}:{copy:AppCopy;token:strin
       {selection.map((value,i)=><label key={i} className="field">
         {t("资料 {n}",{n:i+1})}
         <select className="select" value={value} onChange={e=>{
-          setSelection(selection.map((s,j)=>j===i?e.target.value:s));setReviewed(false);setError("");
+          setFields(undefined);setSelection(selection.map((s,j)=>j===i?e.target.value:s));setReviewed(false);setError("");
         }}>
           <option value="">{t("选择自己的表格和视图")}</option>
           {choices?.tables.flatMap(a=>a.views.map(v=><option key={a.id+":"+v.id} value={JSON.stringify([a.id,v.id])}>{a.name} · {v.name}</option>))}
         </select>
       </label>)}
+      {selection.length===1 && selection[0] && <AppColumns sources={choices} id={JSON.parse(selection[0])[0]}
+        view={JSON.parse(selection[0])[1]} scenario={copy.definition.scenario} fields={fields}
+        change={next=>{setFields(next);setReviewed(false);}}/>}
       <div className="link-actions">
         <a href="/tables" target="_blank" rel="noopener noreferrer">{t("我的表格")}</a>
         <button className="btn sm" onClick={()=>refresh(n=>n+1)}>{t("刷新表格列表")}</button>

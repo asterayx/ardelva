@@ -94,7 +94,7 @@ test("仅传选区，试跑不可写，修改后旧批准失效，重启和重�
   assert.equal(tables.query(table.id,{search:"修订"}).total,1);
 });
 
-test("表格在模型返回前或提交前变化均暂停，刷新绑定后可以再运行",async()=>{
+test("表格在模型返回前或提交前变化均暂停，再次运行自动使用最新数据",async()=>{
   const {apps,app,runs,host,request,table,tables}=setup("table");
   const r=await runs.start(request);
   const execute=host.execute;
@@ -103,11 +103,11 @@ test("表格在模型返回前或提交前变化均暂停，刷新绑定后可�
     tables.insertRows(table.id,[{名称:"新记录"}]);
     return response;
   };
-  await assert.rejects(runs.start({...request,run:crypto.randomUUID()}),/重新绑定/);
+  await assert.rejects(runs.start({...request,run:crypto.randomUUID()}),/重新运行/);
   assert.equal(runs.latest(app.id,1)?.status,"failed");
-  assert.throws(()=>runs.review({run:r.run,token:r.proposal!.token,rows:r.proposal!.rows,confirm:true}),/重新绑定/);
+  assert.throws(()=>runs.review({run:r.run,token:r.proposal!.token,rows:r.proposal!.rows,confirm:true}),/重新运行/);
   host.execute=execute;
-  apps.save({...app,bindings:app.bindings.map(b=>({...b,seq:tables.seq()}))});
+  apps.save(app);
   assert.equal((await runs.start({...request,run:crypto.randomUUID(),version:2})).status,"done");
   tables.deleteTable(table.id);
   await assert.rejects(runs.start({...request,run:crypto.randomUUID(),version:2}),/重新绑定/);
@@ -137,4 +137,19 @@ test("删除清理全部版本、运行、手帐成果和领取凭据，保留�
   assert.equal(host.sql.exec("SELECT * FROM tbl_app_results").toArray().length,0);
   assert.ok(apps.latest(other.id));
   assert.ok(tables.get(table.id));
+});
+
+test("解释和代码块中的表格允许空格及数字文本，选区追加后仍可运行和修改",async()=>{
+  const {runs,request,host,apps,app,tables,table}=setup("table");
+  host.execute=async()=> '结果如下\n```json\n[{"名称":"A[]","数量":".5"},{"名称":null,"数量":"1e3"},{"名称":"B","数量":null}]\n```\n结束';
+  const r=await runs.start(request),p=r.proposal!;
+  assert.deepEqual(p.rows,[{名称:"A[]",数量:0.5},{名称:"",数量:1000},{名称:"B",数量:""}]);
+  runs.review({run:r.run,token:p.token,rows:p.rows,confirm:true});
+  assert.equal(tables.query(table.id,{}).total,5);
+  assert.equal((await runs.start({...request,run:crypto.randomUUID()})).status,"done");
+  assert.equal(apps.save({...app,definition:{...app.definition,name:"改名"}}).version,2);
+  host.execute=async()=>'[{"未知列":"值"}]';
+  const mismatch=await runs.start({...request,version:2,run:crypto.randomUUID()});
+  assert.equal(mismatch.proposal,undefined);
+  assert.match(mismatch.appendIssue!,/未知列/);
 });

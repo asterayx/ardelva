@@ -90,3 +90,12 @@ test("追加超过 500 行只展示一个导入成果，助理新建带行表格
   tables.appendMatrix(t.id,[["物品"],...Array.from({length:501},(_,i)=>["item"+i])]);
   assert.deepEqual(list().map(e=>e.added),[1,501]);
 });
+
+test("助理删除行关联原对话",async()=>{
+  const {tables,list}=fixture();
+  const t=tables.createTable({name:"待办"});
+  const [row]=tables.insertRows(t.id,[{名称:"已完成"}]);
+  const tool=tables.tools().find(t=>t.name==="table_delete_rows")!;
+  await tool.run!({table:t.id,ids:[row.id]},{convId:"delete-chat"} as never);
+  assert.equal(list().find(item=>item.removed===1)?.conv,"delete-chat");
+});

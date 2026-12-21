@@ -136,10 +136,11 @@ export function LightApps({ start }: {start:AppStart}) {
           {b.rows.length>0 && " · "+t("已选 {n} 行",{n:b.rows.length})}
         </div>)}
         {saved && current && <button className="btn" disabled={!!request.trim()} onClick={()=>setSharing(true)}>{t("分享给同事")}</button>}
-        {def && def.scenario!=="weekly" && (requiresTable || bindings.length>0) && <Rebind bindings={missingTable?[]:bindings} change={next=>{setBindings(next);setSaved(false);}}/>}
+        {def && def.scenario!=="weekly" && (requiresTable || bindings.length>0) && <Rebind scenario={def.scenario} bindings={missingTable?[]:bindings} change={next=>{setBindings(next);setSaved(false);}}/>}
         {def && <>
           <label className="field">{t("应用名称")}<input aria-label={t("应用名称")} className="input" maxLength={80} value={def.name} onChange={e=>edit({name:e.target.value})}/></label>
           <label className="field">{t("应用类型")}<select className="input" value={def.scenario??""} onChange={e=>{
+            setBindings(bindings.map(({fields,...b})=>b));
             setDef(specialize(def,e.target.value as Scenario || undefined,lang));setSaved(false);
           }}>
             <option value="">{t("通用应用")}</option>

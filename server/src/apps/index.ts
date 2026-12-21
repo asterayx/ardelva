@@ -15,6 +15,30 @@ function str(v: unknown, limit = 128, empty = false): string {
 function shape(v: unknown, keys: string[]): asserts v is Record<string, unknown> {
   check(v && typeof v === "object" && !Array.isArray(v) && Object.keys(v).every(k => keys.includes(k)));
 }
+export function numeric(value:string) {
+  return /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(value.trim()) && Number.isFinite(Number(value));
+}
+
+// Keep the selection by identity, never by position. Pin data only for the
+// lifetime of one execution (including its write review).
+export function currentBinding(tables:TablesService,ref:Binding,snapshot?:number):Binding {
+  check(ref && str(ref.id) && Number.isSafeInteger(ref.seq) && Array.isArray(ref.rows));
+  if(ref.view!==undefined)str(ref.view);
+  const seq=tables.seq();
+  check(tables.matchesSource({...ref,seq}),"表格或选区已变化，请重新绑定后保存",409);
+  if(snapshot!==undefined)check(tables.sourceCurrent(ref.id,snapshot),"表格在运行后发生变化，请重新运行",409);
+  if(ref.rows.length)check(tables.query(ref.id,{view:ref.view,ids:ref.rows,limit:1}).total===ref.rows.length,
+    "选区不在当前视图中，请重新绑定",409);
+  const table=tables.get(ref.id)!;
+  if(ref.fields!==undefined){
+    shape(ref.fields,["name","value"]);
+    const hidden=table.views.find(v=>v.id===ref.view)?.hidden;
+    for(const id of Object.values(ref.fields))
+      check(typeof id==="string" && table.columns.some(c=>c.id===id && !hidden?.includes(id)),
+        "表格或选区已变化，请重新绑定后保存",409);
+  }
+  return {id:ref.id,name:table.name,seq,view:ref.view,rows:ref.rows,...(ref.fields?{fields:ref.fields}:{})};
+}
 export function definition(value: unknown): Definition {
   shape(value, ["name","inputs","instructions","output","scenario"]);
   const { name, inputs, instructions, output, scenario } = value;
@@ -36,8 +60,8 @@ export function definition(value: unknown): Definition {
       const kind = fieldKinds.find(x => x === field.kind);
       check(kind);
       const value = str(field.value, 1500, true);
-      if (value && kind === "number") check(/^-?\d+(\.\d+)?$/.test(value));
-      if (value && kind === "date") check(/^\d{4}-\d\d-\d\d$/.test(value) && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0,10) === value);
+      if (value && kind === "number") check(numeric(value),"参数「"+label+"」需要有效数字");
+      if (value && kind === "date") check(/^\d{4}-\d\d-\d\d$/.test(value) && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0,10) === value,"参数「"+label+"」需要有效日期");
       return { label, kind, value };
     }),
   };
@@ -86,19 +110,23 @@ export class LightApps {
       .map(v => ({id:v.id, version:v.version, definition:JSON.parse(v.definition), bindings:JSON.parse(v.bindings)}));
   }
   private binding(ref: Binding): Binding {
-    check(ref && str(ref.id) && Number.isSafeInteger(ref.seq) && Array.isArray(ref.rows));
-    if (ref.view !== undefined) str(ref.view);
-    const tables = this.deps.tables();
-    // Whole views follow committed data. Explicit row selections stay pinned.
-    const seq=ref.rows.length?ref.seq:tables.seq();
-    check(tables.matchesSource({...ref,seq}), "表格或选区已变化，请重新绑定后保存", 409);
-    return {id:ref.id, name:tables.get(ref.id)!.name, seq, view:ref.view, rows:ref.rows};
+    return currentBinding(this.deps.tables(),ref);
   }
   save(input: Partial<SavedApp>): SavedApp {
     const def = definition(input?.definition);
     check(Array.isArray(input.bindings) && input.bindings.length <= 10);
     const bindings = def.scenario==="weekly"?[]:input.bindings.map(b => this.binding(b));
-    if(def.scenario==="quote" || def.scenario==="leads") check(bindings.length===1,"请绑定一张表格");
+    if(def.scenario==="quote" || def.scenario==="leads"){
+      check(bindings.length===1,"请绑定一张表格");
+      const {id,fields}=bindings[0];
+      if(fields){
+        const columns=this.deps.tables().get(id)!.columns;
+        const type=(id:string)=>columns.find(c=>c.id===id)?.type;
+        check((!fields.name || type(fields.name)==="text") &&
+          (!fields.value || (fields.value!==fields.name && type(fields.value)===(def.scenario==="quote"?"number":"text"))),
+          def.scenario==="quote"?"产品表需要可见的名称文本列和目录价数字列":"客户表需要可见的客户名称和来源链接文本列");
+      }
+    }
     const id = input.id === undefined ? crypto.randomUUID() : str(input.id);
     const version = input.version ?? 0;
     check(Number.isSafeInteger(version) && version >= 0 && (!!input.id === (version > 0)));

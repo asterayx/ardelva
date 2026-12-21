@@ -880,7 +880,7 @@ export class TablesService extends TableReader {
     return list.map((u) => e2.out(meta, rows.get(String(u.id))!));
   }
 
-  deleteRows(tableId: string, ids: string[], by: RowActor = "user"): number {
+  deleteRows(tableId: string, ids: string[], by: RowActor = "user", conv?:string): number {
     const t = this.need(tableId);
     const w = new Writer(this);
     const existing = new Map(this.rowsOf(t.id).map((r) => [r.id, r]));
@@ -921,7 +921,7 @@ export class TablesService extends TableReader {
     this.cache.delete(t.id);
     this.metaCache = null;
     this.d.changed(t.id, this.seq());
-    if (gone.length) this.journal?.record(this.seq(), t.id, { delete: gone }, by);
+    if (gone.length) this.journal?.record(this.seq(), t.id, { delete: gone }, by, conv);
     return gone.length;
   }
 
@@ -1979,10 +1979,10 @@ export class TablesService extends TableReader {
         where: "server",
         sideEffect: true,
         needsApproval: () => true,
-        run: (a) => wrap(() => {
+        run: (a, ctx) => wrap(() => {
           const t = this.need(argString(a, "table") ?? "");
           const ids = Array.isArray(a.ids) ? (a.ids as unknown[]).map(String) : [];
-          const n = this.deleteRows(t.id, ids, "assistant");
+          const n = this.deleteRows(t.id, ids, "assistant",ctx.convId);
           return n ? `已从「${t.name}」删除 ${n} 行。` : "没有找到这些行。";
         }),
       },

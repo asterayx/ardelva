@@ -166,7 +166,9 @@ try {
   await modal.getByText(/已保存到.*v1/).waitFor();
   await click("关闭");
 
-  for(const [prompt,source,scenario] of [["按目录价制作报价","产品","quote"],["搜索经销商","客户表","leads"]]){
+  const big=await dev.api("POST","/tables",{name:"仓库",columns:[{name:"型号"},{name:"成本",type:"number"}]});
+  await dev.api("POST","/tables/"+big.id+"/rows",{rows:Array.from({length:128},(_,i)=>({型号:"型号"+i,成本:i+1}))});
+  for(const [prompt,source,scenario] of [["按目录价制作报价","仓库","quote"],["搜索经销商","客户表","leads"]]){
     const id=await chat(prompt);
     await page.goto(dev.base+"/c/"+id);
     await page.getByRole("button",{name:"做成小应用"}).last().click();
@@ -177,13 +179,17 @@ try {
     const picker=modal.locator("select").filter({hasText:"选择来源"});
     const target=await picker.locator("option").filter({hasText:source+" ·"}).getAttribute("value");
     await picker.selectOption(target);
+    if(scenario==="quote"){
+      await modal.getByRole("combobox",{name:"名称列"}).selectOption({label:"型号"});
+      await modal.getByRole("combobox",{name:"价格列"}).selectOption({label:"成本"});
+    }
     await click("保存应用");
     await click("填写并运行");
     await modal.getByText(source+" · 当前视图",{exact:true}).waitFor();
     if(scenario==="quote"){
-      await fill("客户信息","客户");
+      await fill("客户信息","客户");await fill("搜索产品","型号127");
       await modal.getByLabel("产品 1",{exact:true}).selectOption({index:1});
-      await click("试跑");await modal.getByText(/合计 CNY/).waitFor();
+      await click("试跑");await modal.getByText(/合计 CNY 128.00/).waitFor();
     } else {
       await fill("目标市场","法国");await fill("客户类型","经销商");await fill("邮件语言","法语");await fill("产品介绍","设备");
       await modal.getByRole("checkbox").check();await click("试跑");

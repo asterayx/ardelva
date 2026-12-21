@@ -1,7 +1,7 @@
-import { catalog, quote, weekly, prospect } from "./cases";
+import { modelArray, catalog, quote, weekly, prospect } from "./cases";
 import { quotePDF } from "./pdf";
 import type { SearchHit } from "../tools/search";
-import { AppError, check, definition } from "./index";
+import { AppError, check, definition, currentBinding, numeric } from "./index";
 import type { AppRows, AppRun, Binding, RunInput, SavedApp } from "./types";
 import type { TablesService } from "../tables";
 
@@ -21,6 +21,16 @@ function validRows(value:unknown): asserts value is AppRows {
       Object.keys(row).length>0 && Object.keys(row).length<=50 &&
       Object.entries(row).every(([k,v])=>k.trim() && k.length<=100 &&
         (typeof v==="string" ? v.length<=2000 : Number.isFinite(v)))), "表格结果无效，请调整说明后重试");
+}
+
+function tableRows(raw:string):AppRows {
+  const rows=modelArray(raw,"表格结果无效，请调整说明后重试");
+  for(const row of rows){
+    if(row && typeof row==="object")for(const [key,value] of Object.entries(row))
+      if(value===null)(row as Record<string,unknown>)[key]="";
+  }
+  validRows(rows);
+  return rows;
 }
 
 export class AppRuns {
@@ -54,15 +64,7 @@ export class AppRuns {
     check(row?.version===version,"应用已更新，请重新打开",409);
     const def=definition(JSON.parse(row.definition));
     const bindings:Binding[]=def.scenario==="weekly"?[]:JSON.parse(row.bindings);
-    for (const b of bindings) {
-      // Whole views follow committed changes between runs. Explicit selections stay pinned.
-      if(!b.rows.length)b.seq=snapshot??this.h.tables.seq();
-      if(!b.rows.length && snapshot!==undefined && this.h.tables.matchesSource({...b,seq:this.h.tables.seq()}))
-        check(this.h.tables.sourceCurrent(b.id,snapshot),"表格在运行后发生变化，请重新运行",409);
-      else check(this.h.tables.matchesSource(b),"表格或选区已变化，请重新绑定后保存",409);
-      b.name=this.h.tables.get(b.id)!.name;
-    }
-    return {id,version,definition:def,bindings};
+    return {id,version,definition:def,bindings:bindings.map(b=>currentBinding(this.h.tables,b,snapshot))};
   }
   private source(b:Binding) {
     const t=this.h.tables.get(b.id)!;
@@ -73,11 +75,18 @@ export class AppRuns {
     check(!b.rows.length || q.total===b.rows.length,"选区不在当前视图中，请重新绑定",409);
     return {name:t.name,columns:columns.map(c=>c.name),rows:q.rows.map(r=>columns.map(c=>r.values[c.id]??null))};
   }
-  private writable(b:Binding, rows:AppRows) {
-    const t=this.h.tables.get(b.id)!;
-    const view=t.views.find(v=>v.id===b.view);
-    return rows.every(row=>Object.entries(row).every(([key,value])=>t.columns.some(c=>
-      !view?.hidden.includes(c.id) && c.name===key && c.type===(typeof value==="number"?"number":"text"))));
+  private mismatch(b:Binding,rows:AppRows,normalize=false) {
+    const table=this.h.tables.get(b.id)!;
+    const hidden=table.views.find(v=>v.id===b.view)?.hidden;
+    for(const row of rows)for(const [key,value] of Object.entries(row)){
+      const col=table.columns.find(c=>c.name===key && !hidden?.includes(c.id));
+      if(col?.type==="text" && typeof value==="string")continue;
+      if(col?.type==="number"){
+        if(value==="" || typeof value==="number")continue;
+        if(normalize && numeric(value)){row[key]=Number(value);continue;}
+      }
+      return key;
+    }
   }
   async start(body:RunInput):Promise<AppRun> {
     check(body && typeof body.run==="string" && /^[a-f0-9-]{36}$/i.test(body.run) &&
@@ -94,7 +103,6 @@ export class AppRuns {
     const def=app.definition;
     check(values.length===def.inputs.length && values.every((v,i)=>typeof v==="string" && (v.trim() || (def.scenario==="weekly" && i>0))),"请填写所有参数");
     const inputs=definition({...def,inputs:def.inputs.map((f,i)=>({...f,value:values[i]}))}).inputs;
-    check(inputs.every(f=>f.kind!=="number" || Number.isFinite(Number(f.value))));
     const data=JSON.stringify({instructions:def.instructions,output:def.output,inputs,tables:def.scenario?[]:app.bindings.map(b=>this.source(b))});
     check(data.length<=48000,"资料过长，请缩小选区或减少输入");
     const r:AppRun={id,version,run,trial,started:Date.now(),status:"running"};
@@ -123,13 +131,13 @@ export class AppRuns {
       check(raw && raw.length<=60000,"没有有效结果，请调整参数后重试");
       r.text=raw;
       if(def.output==="table") {
-        let rows:unknown;
-        try { rows=JSON.parse(raw.replace(/^```(json)?\s*/i,"").replace(/```$/,"")); } catch { rows=null; }
-        validRows(rows);
+        const rows=tableRows(raw);
+        if(app.bindings.length===1){
+          const column=this.mismatch(b,rows,true);
+          if(!trial && column)r.appendIssue=en?"Cannot append. Check the name, visibility and type of column “"+column+"”.":"无法追加，请检查「"+column+"」列的名称、可见性和类型。";
+          else if(!trial)r.proposal={seq:snapshot,target:b.id,name:b.name,rows,token:crypto.randomUUID(),committed:false};
+        } else if(!trial)r.appendIssue=en?"Connect exactly one table to append rows.":"追加结果需要绑定一张表格。";
         r.text=JSON.stringify(rows,null,2);
-        const [b]=app.bindings;
-        if(!trial && app.bindings.length===1 && this.writable(b,rows))
-          r.proposal={seq:snapshot,target:b.id,name:b.name,rows,token:crypto.randomUUID(),committed:false};
       }
       r.status="done";
       if(trial) return r;
@@ -168,7 +176,7 @@ export class AppRuns {
       check(p.seq!==undefined,"待写入内容已变化，请重新审核",409);
       const app=this.load(r.id,r.version,p.seq);
       const b=app.bindings[0];
-      check(b?.id===p.target && this.writable(b,body.rows),"只支持匹配的文本和数字列");
+      check(b?.id===p.target && !this.mismatch(b,body.rows),"只支持匹配的文本和数字列");
       if(body.confirm) {
         const columns=this.h.tables.get(b.id)!.columns;
         p.rows=body.rows;
