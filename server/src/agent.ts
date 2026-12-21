@@ -1214,6 +1214,9 @@ export class UserAgent extends DurableObject<Env> {
     }
     // 后台导出 PDF 和对话任务各跑各的（导出不用等对话跑完）
     const pdf = this.getNotes.existing()?.pdfExports?.runDue().catch((e) => console.error("pdf export", e));
+    // 会议录音的转写（含失败后的重试）也不等对话任务：助理一直在忙时「转写中」不能一直挂着
+    const meet = this.getMeetings.existing()?.runDue().catch((e) => console.error("meetings", e));
+    if (meet) this.ctx.waitUntil(meet);
     await this.pumpRuns();
     // 还有没跑完的（时间片到了）就马上接着跑；否则按下一件到期的事安排（定时任务、日历、邮件、记忆整理、回收站……），
     // 什么都没有就不设 alarm：空闲用户不再每小时醒一次，用户下次来时 ensureAlarm 再安排
@@ -1221,17 +1224,17 @@ export class UserAgent extends DurableObject<Env> {
       await this.ctx.storage.setAlarm(Date.now() + 500);
     } else {
       this.maintaining = true;
-      try { await this.maintain(pdf); } finally { this.maintaining = false; }
+      try { await this.maintain(pdf, meet); } finally { this.maintaining = false; }
     }
   }
 
   /// 后台维护：没有对话任务在跑时做。期间来的新消息由 schedule() 直接开始处理
-  private async maintain(pdf: Promise<unknown> | undefined) {
+  private async maintain(pdf: Promise<unknown> | undefined, meet?: Promise<unknown>) {
     {
       try { await this.memory.runDue(); } catch (e) { console.error("memory derive", e); }
       try { await this.memory.consolidateIfDue(); } catch (e) { console.error("consolidate", e); }
       try { await this.getCalendar.existing()?.syncIfDue(); } catch (e) { console.error("calendar", e); }
-      try { await this.getMeetings.existing()?.runDue(); } catch (e) { console.error("meetings", e); }
+      await meet;
       try { await this.getMail.existing()?.checkIfDue(); } catch (e) { console.error("mail", e); }
       try { await this.getNotes.existing()?.purgeExpired(); } catch (e) { console.error("trash", e); }
       try { this.getTables.existing()?.purgeExpired(); } catch (e) { console.error("tables trash", e); }

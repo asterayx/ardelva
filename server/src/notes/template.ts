@@ -59,7 +59,7 @@ export function noteSettings(s: {
     lang,
     audioRetention: (AUDIO_RETENTION_CHOICES as readonly number[]).includes(Number(s?.meetingAudioRetention)) ? Number(s?.meetingAudioRetention) : 0,
     trashDays: (TRASH_DAYS_CHOICES as readonly number[]).includes(Number(s?.notesTrashDays)) ? Number(s?.notesTrashDays) : DEFAULT_TRASH_DAYS,
-    liveCaptions: s?.meetingLiveCaptions === true,
+    liveCaptions: s?.meetingLiveCaptions !== false,
   };
 }
 

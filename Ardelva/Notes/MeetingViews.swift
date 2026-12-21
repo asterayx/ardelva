@@ -203,6 +203,8 @@ struct MeetingBar: View {
     let onEnhanced: (_ old: String, _ new: String) -> Void
     @Environment(NotesStore.self) private var notes
     @State private var stats: CloudMeeting.Chunks?
+    /// 这个会议单独设过的字幕开关（nil：跟着设置）；改过之后以这里为准，等服务器的列表刷新
+    @State private var captionsChoice: Bool??
     @State private var imports: CloudMeeting.Imports?
     @State private var pickingAudio = false
     @State private var uploadingAudio = false
@@ -250,6 +252,13 @@ struct MeetingBar: View {
             }
             statusText
             Spacer(minLength: 0)
+            Button { toggleCaptions() } label: {
+                Image(systemName: captionsOn ? "captions.bubble.fill" : "captions.bubble").imageScale(.large)
+            }
+            .buttonStyle(.plain).foregroundStyle(captionsOn ? Theme.action : Theme.secondaryInk)
+            .accessibilityLabel(captionsOn ? String(localized: "关闭实时字幕") : String(localized: "打开实时字幕"))
+            .help(captionsOn ? String(localized: "关闭实时字幕") : String(localized: "打开实时字幕"))
+            .accessibilityIdentifier("meeting.captions")
             Menu {
                 if isTranscript {
                     if let p = meeting.notePath { Button("会议笔记", systemImage: "note.text") { onOpen(p) } }
@@ -271,20 +280,26 @@ struct MeetingBar: View {
                     .buttonStyle(.bordered).controlSize(.small)
             }
         }
-            // 实时字幕（设置里打开了才有）：最近说的一两句
-            if mine && rec.state == .recording && !rec.caption.isEmpty {
-                Text(rec.caption).appFont(.footnote).foregroundStyle(Theme.secondaryInk).lineLimit(2)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityLabel(String(localized: "实时字幕：\(rec.caption)"))
+            // 实时字幕：定稿的黑字接着还在说的灰字（和灵感听写一样）；识别出错时显示原因
+            if mine && rec.state == .recording && rec.captionsOn {
+                if let e = rec.captionError {
+                    Text("实时字幕：\(e)").appFont(.footnote).foregroundStyle(Theme.warn).lineLimit(2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } else if !rec.caption.isEmpty || !rec.captionLive.isEmpty {
+                    (Text(rec.caption).foregroundStyle(Theme.secondaryInk) + Text(rec.captionLive).foregroundStyle(Theme.tertiaryInk))
+                        .appFont(.footnote).lineLimit(2).truncationMode(.head)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityLabel(String(localized: "实时字幕：\(rec.caption + rec.captionLive)"))
+                }
             }
         }
         .padding(.horizontal, 14).padding(.vertical, 8)
         .background(mine ? Theme.danger.opacity(0.06) : Theme.card)
         .overlay(alignment: .bottom) { Divider() }
         .task(id: "\(meeting.id)-\(MeetingStore.shared.version)-\(uploader.pending)") { await refreshStats() }
-        .task(id: mine) {
-            // 录音时每 10 秒刷新一次进度
-            while mine && !Task.isCancelled {
+        .task(id: mine || transcribing) {
+            // 录音时、还有段在转写时每 10 秒刷新一次进度
+            while (mine || transcribing) && !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(10))
                 await refreshStats()
             }
@@ -328,6 +343,17 @@ struct MeetingBar: View {
             c.done > 0 ? String(localized: "已转写 \(meetingElapsed(Double(c.recordedMs) / 1000))") : nil,
             c.failed > 0 ? String(localized: "\(c.failed) 段失败") : nil,
         ].compactMap { $0 }
+        if (c.retryable ?? 0) > 0 && im?.failed.first == nil {
+            Button {
+                Task {
+                    if let api = MeetingStore.shared.api {
+                        do { try await MeetingAPI.retry(api, meeting.id) } catch { errorText = error.localizedDescription }
+                    }
+                    await refreshStats()
+                }
+            } label: { Text("重新转写").appFont(.caption) }
+            .buttonStyle(.borderless)
+        }
         if let f = im?.failed.first {
             Button {
                 Task {
@@ -348,6 +374,26 @@ struct MeetingBar: View {
     private func start() {
         Task {
             do { try await rec.start(meeting, from: path) } catch { errorText = error.localizedDescription }
+        }
+    }
+
+    /// 还有段在转写、音频在切分
+    private var transcribing: Bool { (stats ?? meeting.chunks).pending > 0 || ((imports ?? meeting.imports)?.pending ?? 0) > 0 }
+
+    /// 这个会议的实时字幕：录音中按实际开着的，否则这个会议单独设过就按它，没设过跟着设置（默认开）
+    private var captionsOn: Bool {
+        if mine && rec.state == .recording { return rec.captionsOn }
+        return (captionsChoice ?? meeting.captions) ?? rec.liveCaptions
+    }
+
+    private func toggleCaptions() {
+        let on = !captionsOn
+        let choice: Bool? = on == rec.liveCaptions ? nil : on
+        captionsChoice = .some(choice)
+        if mine && rec.state == .recording { rec.setCaptions(on) }
+        Task {
+            guard let api = MeetingStore.shared.api else { return }
+            do { MeetingStore.shared.upsert(try await MeetingAPI.setCaptions(api, meeting.id, choice)) } catch { errorText = error.localizedDescription }
         }
     }
 

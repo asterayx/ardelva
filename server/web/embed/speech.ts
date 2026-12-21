@@ -12,7 +12,9 @@ let captions: CaptionSession | undefined;
 function start(mode: string, livePreview = false) {
   if (chat || captions) return;
   if (mode === "captions") {
-    captions = new CaptionSession(text => post("caption", { text }), nativeStream);
+    // 定稿的黑字、还在说的灰字分两条发（App 一侧每条只取 text）
+    captions = new CaptionSession(c => { post("caption", { text: c.text }); post("captionLive", { text: c.live }); },
+      message => post("captionError", { message }), nativeStream);
     captions.start();
     return;
   }

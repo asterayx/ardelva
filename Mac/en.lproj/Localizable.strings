@@ -343,6 +343,7 @@
 "关闭主菜单" = "Close main menu";
 "关闭图片输入后，照片和扫描件只发送 OCR 识别出的文字。Word / Excel / PPT / PDF 始终在手机上转成文字发送。" = "With image input off, photos and scans are sent as OCR text only. Word / Excel / PowerPoint / PDF files are always converted to text on the phone.";
 "关闭图片输入后，照片和扫描件只发送 OCR 识别出的文字。Word / Excel / PPT / PDF 由服务器转成文字发送。" = "With image input off, photos and scans are sent only as OCR text. Word / Excel / PPT / PDF files are converted to text by the server.";
+"关闭实时字幕" = "Turn off live captions";
 "关闭提示" = "Dismiss";
 "其中 %lld 项已过期" = "%lld overdue";
 "其他" = "Other";
@@ -621,7 +622,7 @@
 "定时任务需要开启云端模式。" = "Scheduled tasks require cloud mode.";
 "定时推送一条通知" = "Schedule a notification";
 "定期整理" = "Scheduled consolidation";
-"实时字幕用实时语音识别边录边显示最近说的话，只是方便看，转写稿照旧以逐段识别为准；会多占用识别服务。" = "Live captions use real-time speech recognition to show what was just said. They are only for reading along: the transcript still comes from segment-by-segment recognition. Uses more of your speech service.";
+"实时字幕边录边显示说的话（还在说的是灰字），只是方便看，转写稿照旧以逐段识别为准；会多占用识别服务。每个会议可以在录音条上单独打开或关闭。" = "Live captions show what is being said as you record (words still being spoken are gray). They are only for reading along: the transcript still comes from segment-by-segment recognition. Uses more of your speech service. You can turn them on or off for each meeting in the recording bar.";
 "实时字幕：%@" = "Live captions: %@";
 "实时显示识别结果，无需 API Key。语言填地区代码，如 zh-CN、en-US，留空跟随系统。" = "Shows results live, no API key needed. Enter a locale code for the language, such as zh-CN or en-US; leave empty to follow the system.";
 "实时识别" = "Live transcription";
@@ -829,6 +830,7 @@
 "打开今天的手帐" = "Open today's journal";
 "打开会议笔记" = "Open meeting notes";
 "打开后，正在查看的对话里助理的回复会边生成边读出来。朗读服务在「外部服务 > 朗读」中选择。长按任意回复也可以选「朗读」。" = "Read replies aloud as they arrive in the current chat. Choose a provider in Services > Read aloud. You can also long-press any reply and choose Read aloud.";
+"打开实时字幕" = "Turn on live captions";
 "打开对话" = "Open chat";
 "打开所在笔记" = "Open note";
 "打开时显示" = "Show on launch";
@@ -1760,6 +1762,7 @@
 "重新生成 PDF" = "Regenerate PDF";
 "重新生成热词" = "Regenerate keywords";
 "重新登录" = "Sign in again";
+"重新转写" = "Transcribe again";
 "重新连接" = "Reconnect";
 "重要" = "Important";
 "重试" = "Retry";

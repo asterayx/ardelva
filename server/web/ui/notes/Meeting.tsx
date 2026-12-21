@@ -2,7 +2,7 @@
 // 会议笔记上方的录音条（录音、转写进度、转写稿、导入转写、整理笔记）、整理进度。
 import { useEffect, useMemo, useRef, useState } from "react";
 import { navigate } from "wouter/use-browser-location";
-import { FileAudio, FileText, FileUp, Loader2, Mic, MonitorSpeaker, NotebookPen, Plus, RotateCcw, Square, WandSparkles, X } from "lucide-react";
+import { Captions, CaptionsOff, FileAudio, FileText, FileUp, Loader2, Mic, MonitorSpeaker, NotebookPen, Plus, RotateCcw, Square, WandSparkles, X } from "lucide-react";
 import { CalAPI, addDays, fmtDay, fmtTime, startOfDay, ymd, type CalCalendar, type CalEvent } from "../../lib/calendar";
 import { lang, t, tx } from "../../lib/i18n";
 import { MeetingsAPI, elapsed, meetingOfNote, useMeetings, useRecorder, type EnhancedNote, type Meeting, type MeetingInput } from "../../lib/meetings";
@@ -138,6 +138,7 @@ export function MeetingBar({ note, editor, onError, meetingPage }: { note: NoteM
   const audioInput = useRef<HTMLInputElement>(null);
   const [enhancing, setEnhancing] = useState(false);
   const [, tick] = useState(0);
+  const [poll, setPoll] = useState(0);
   // 从转写稿点「整理笔记」跳过来的（?enhance=1）：会议笔记打开后开始整理
   useEffect(() => {
     if (!m || m.noteId !== note.id || !new URLSearchParams(location.search).has("enhance")) return;
@@ -157,7 +158,14 @@ export function MeetingBar({ note, editor, onError, meetingPage }: { note: NoteM
     let live = true;
     MeetingsAPI.get(listed.id).then((x) => { if (live) setM(x); }).catch(() => undefined);
     return () => { live = false; };
-  }, [listed?.id, version, rec.queued]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [listed?.id, version, rec.queued, poll]); // eslint-disable-line react-hooks/exhaustive-deps
+  // 还有段在转写：隔 10 秒再取一次进度（服务器的变更通知是尽力而为的，连接断过一次就收不到了）
+  const transcribing = !!m && (m.chunks.pending > 0 || !!m.imports?.pending);
+  useEffect(() => {
+    if (!transcribing) return;
+    const t = setInterval(() => setPoll((n) => n + 1), 10_000);
+    return () => clearInterval(t);
+  }, [transcribing]);
   useEffect(() => {
     if (!rec.meetingId) return;
     const t = setInterval(() => tick((n) => n + 1), 1000);
@@ -194,7 +202,10 @@ export function MeetingBar({ note, editor, onError, meetingPage }: { note: NoteM
   };
   const start = async (sys: boolean) => {
     setMenu(false);
-    try { await rec.start(await ensure(), sys, { captions: settings.liveCaptions }); } catch (e) { onError(errorText(e)); }
+    try {
+      const mt = await ensure();
+      await rec.start(mt, sys, { captions: mt.captions ?? settings.liveCaptions });
+    } catch (e) { onError(errorText(e)); }
   };
   const startButton = (
     <div className="rec-start">
@@ -223,6 +234,14 @@ export function MeetingBar({ note, editor, onError, meetingPage }: { note: NoteM
   }
   const isTranscript = m.transcriptId === note.id;
   const c = m.chunks;
+  // 实时字幕：这个会议单独设过就按它，没设过跟着设置（默认开）；录音中切换马上生效
+  const captionsOn = mine ? rec.captionsOn : (m.captions ?? settings.liveCaptions);
+  const toggleCaptions = () => {
+    const on = !captionsOn;
+    if (mine) rec.setCaptions(on);
+    void MeetingsAPI.setCaptions(m.id, on === settings.liveCaptions ? null : on).then(setM).catch((e) => onError(errorText(e)));
+  };
+  const retry = () => void MeetingsAPI.retry(m.id).then(() => MeetingsAPI.get(m.id)).then(setM).catch((e) => onError(errorText(e)));
   return (
     <div className={`meeting-bar ${mine ? "recording" : ""}`}>
       {mine ? (
@@ -241,7 +260,8 @@ export function MeetingBar({ note, editor, onError, meetingPage }: { note: NoteM
         {c.pending > 0 && <><Loader2 size={12} className="spin" />{t("转写中 {n} 段", { n: c.pending })} · </>}
         {rec.queued > 0 && <>{t("待上传 {n} 段", { n: rec.queued })} · </>}
         {c.done > 0 && <>{t("已转写 {time}", { time: elapsed(c.recordedMs) })}</>}
-        {c.failed > 0 && <span className="warn"> · {t("{n} 段失败", { n: c.failed })}</span>}
+        {c.failed > 0 && <span className="warn"> · {t("{n} 段失败", { n: c.failed })}
+          {!!c.retryable && <button className="link-btn" onClick={retry}>{t("重新转写")}</button>}</span>}
         {m.imports?.failed.map((f) => (
           <span key={f.name} className="warn" title={f.error}> · {t("「{name}」没能导入：{error}", { name: f.name, error: f.error })}
             <button className="icon-btn xs" aria-label={t("知道了")} title={t("知道了")} onClick={() => void MeetingsAPI.clearAudioErrors(m.id).then(() => MeetingsAPI.get(m.id)).then(setM).catch(() => undefined)}><X size={11} /></button>
@@ -254,12 +274,21 @@ export function MeetingBar({ note, editor, onError, meetingPage }: { note: NoteM
       {isTranscript
         ? m.notePath && <button className="btn ghost sm" onClick={() => navigate(`/notes/${m.noteId}`)}><NotebookPen size={13} />{t("会议笔记")}</button>
         : m.transcriptPath && <button className="btn ghost sm" onClick={() => navigate(`/notes/${m.transcriptId}`)}><FileText size={13} />{t("转写稿")}</button>}
+      <button className={`icon-btn sm${captionsOn ? " on" : ""}`} aria-pressed={captionsOn} onClick={toggleCaptions}
+        aria-label={captionsOn ? t("关闭实时字幕") : t("打开实时字幕")} title={captionsOn ? t("关闭实时字幕") : t("打开实时字幕")}>
+        {captionsOn ? <Captions size={14} /> : <CaptionsOff size={14} />}
+      </button>
       {audioButton}
       <button className="btn ghost sm" onClick={() => setImporting(true)}><FileUp size={13} />{t("导入转写")}</button>
       {/* 在转写稿上点：回到会议笔记再整理（纪要写进会议笔记，不写进转写稿） */}
       <button className="btn ghost sm ai-btn" disabled={enhancing} onClick={() => (isTranscript ? navigate(`/notes/${m.noteId}?enhance=1`) : setEnhancing(true))}
         title={t("把你记的要点和转写稿合成纪要")}><WandSparkles size={13} />{t("整理笔记")}</button>
-      {mine && rec.caption && <div className="rec-caption" aria-live="polite">{rec.caption}</div>}
+      {mine && rec.captionsOn && (rec.caption || rec.captionLive || rec.captionError) && (
+        <div className="rec-caption" aria-live="polite">
+          {rec.captionError ? <span className="warn">{t("实时字幕：{error}", { error: rec.captionError })}</span>
+            : <>{rec.caption}<span className="rec-caption-live">{rec.captionLive}</span></>}
+        </div>
+      )}
       {importing && <ImportModal meeting={m} onClose={() => setImporting(false)} />}
       {enhancing && <EnhanceProgress meeting={m} editor={editor} onClose={() => setEnhancing(false)} />}
     </div>

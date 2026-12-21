@@ -90,6 +90,20 @@ export function insertLines(md: string, add: TranscriptLine[]): string {
   return lines.join("\n").replace(/\n{3,}/g, "\n\n") + "\n";
 }
 
+/// 转写失败时写进转写稿的那行（「（这一段没能转写：…）」）
+const FAILED_TEXT = /^[（(](这一段没能转写|This segment couldn't be transcribed)/;
+export const failedLineText = (lang: "zh" | "en", error: string) =>
+  lang === "en" ? `(This segment couldn't be transcribed: ${error.slice(0, 120)})` : `（这一段没能转写：${error.slice(0, 120)}）`;
+
+/// 重新转写前去掉这几段（按开始时间，秒）之前写下的「没能转写」那行，转写好了换成真正的文字
+export function dropFailedLines(md: string, ms: number[]): string {
+  const secs = new Set(ms.map((x) => Math.floor(x / 1000)));
+  const drop = new Set(parseEntries(md).filter((e) => secs.has(e.ms / 1000) && FAILED_TEXT.test(e.text.trim())).map((e) => e.line));
+  if (!drop.size) return md;
+  const lines = md.split("\n");
+  return lines.filter((_, i) => !drop.has(i)).join("\n").replace(/\n{3,}/g, "\n\n");
+}
+
 // MARK: 导入
 
 const TS = String.raw`(?:(\d{1,2}):)?(\d{1,2}):(\d{2})(?:[.,]\d{1,3})?`;
@@ -231,6 +245,8 @@ export interface MeetingInfo {
   calendar: string | null;
   location: string | null;
   attendees: string[];
+  /// 这个会议录音时显示不显示实时字幕；没有时跟着设置
+  captions?: boolean;
 }
 
 /// lang：写进笔记用的语言（英文账号：type: Meeting、tags: [meeting]）

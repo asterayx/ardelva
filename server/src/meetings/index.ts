@@ -12,7 +12,7 @@ import { safeFileName, sha256Hex } from "../notes/paths";
 import type { StreamEvent } from "../assist";
 import {
   applySpeechFixes, enhancePrompt, enhanceUserMessage, type SpeechFixRef, insertLines, linkCitations, meetingNoteContent, originalCallout, parseEntries, parseImport, removeEcho,
-  TRANSCRIPT_INTRO, speakerNames, splitMeetingNote, stripTitle, transcriptForPrompt, transcriptNoteContent, type MeetingInfo, type TranscriptLine,
+  TRANSCRIPT_INTRO, dropFailedLines, failedLineText, speakerNames, splitMeetingNote, stripTitle, transcriptForPrompt, transcriptNoteContent, type MeetingInfo, type TranscriptLine,
 } from "./transcript";
 
 export interface MeetingDeps {
@@ -70,7 +70,9 @@ export interface Meeting {
   transcriptId: string;
   transcriptPath: string | null;
   /// 录音（转写）进度
-  chunks: { pending: number; done: number; failed: number; recordedMs: number };
+  chunks: { pending: number; done: number; failed: number; recordedMs: number; retryable: number };
+  /// 这个会议录音时显示不显示实时字幕（灰字）：null 跟着设置（默认显示）
+  captions: boolean | null;
   /// 最后一段录音结束的时间（毫秒，没录过为 null）：客户端用它判断是不是刚录过、还要不要突出「接着录」
   lastAt: number | null;
   /// 导入的音频：还在切分的个数，切分失败的文件
@@ -110,6 +112,14 @@ const ECHO_PAD = 3000;
 /// 「我」这一段结束后最多等「对方」同一时间的那一段多久
 const ECHO_WAIT = 60_000;
 const DAY = 86400_000;
+/// 没转写成的段的录音至少留这么久（保留期设成「转写完就删」也留着），好在改好识别设置后重新转写
+const FAILED_KEEP_DAYS = 7;
+
+/// 一会儿可能就好的错：网络、超时、限流、服务器或网关 5xx（和听写一样，见 web/lib/dictationSession.ts）；4xx 是设置或录音本身的问题
+function transient(e: unknown): boolean {
+  const status = (e as { status?: unknown } | null)?.status;
+  return typeof status !== "number" || status >= 500 || status === 408 || status === 429;
+}
 
 export class MeetingError extends Error {
   constructor(message: string, public status = 400) { super(message); }
@@ -245,7 +255,10 @@ export class MeetingService {
       id: r.id, eventKey: r.event_key, title: r.title, start: r.start,
       noteId: r.note_id, notePath: note && !note.deleted ? note.path : null,
       transcriptId: r.transcript_id, transcriptPath: tr && !tr.deleted ? tr.path : null,
-      chunks: { pending: count("pending"), done: count("done"), failed: count("failed"), recordedMs: c.reduce((a, x) => a + x.ms, 0) },
+      // recordedMs：已经转写出来的时长（还在转写、没转写成的不算）；retryable：没转写成、录音还在、可以重新转写的段
+      chunks: { pending: count("pending"), done: count("done"), failed: count("failed"), recordedMs: c.find((x) => x.status === "done")?.ms ?? 0,
+        retryable: this.rows<{ n: number }>("SELECT COUNT(*) AS n FROM meeting_chunks WHERE meeting = ? AND track != 'others' AND status = 'failed' AND r2_key IS NOT NULL", r.id)[0]?.n ?? 0 },
+      captions: this.info(r).captions ?? null,
       lastAt: last,
       imports: {
         pending: this.rows<{ n: number }>("SELECT COUNT(*) AS n FROM meeting_imports WHERE meeting = ? AND status = 'pending'", r.id)[0]?.n ?? 0,
@@ -266,6 +279,17 @@ export class MeetingService {
   }
 
   private info(r: MeetingRow): MeetingInfo { return JSON.parse(r.info) as MeetingInfo; }
+
+  /// 这个会议显示不显示实时字幕（null：跟着设置）
+  setCaptions(id: string, on: boolean | null): Meeting {
+    const r = this.row(id.toUpperCase());
+    if (!r) throw new MeetingError("会议不存在", 404);
+    const info = this.info(r);
+    if (on === null) delete info.captions; else info.captions = on;
+    this.d.sql.exec("UPDATE meetings SET info = ? WHERE id = ?", JSON.stringify(info), r.id);
+    this.d.changed(r.id);
+    return this.view(this.row(r.id)!);
+  }
 
   private today(): string {
     const p = nowParts(this.d.timeZone());
@@ -455,39 +479,62 @@ export class MeetingService {
     const where = "meeting = ? AND session = ? AND track = ? AND seq = ?";
     const ids = [c.meeting, c.session, c.track, c.seq];
     if (!r) { this.d.sql.exec(`DELETE FROM meeting_chunks WHERE ${where}`, ...ids); return; }
-    const obj = c.r2_key ? await this.d.bucket.get(c.r2_key) : null;
-    if (!obj) {
-      this.d.sql.exec(`UPDATE meeting_chunks SET status = 'failed', error = '录音文件不见了', done_at = ? WHERE ${where}`, Date.now(), ...ids);
-      return;
-    }
-    const info = this.info(r);
-    let text: string;
+    const ms = Math.max(0, c.at - (r.rec_start ?? c.at));
+    const lang = this.d.settings().lang === "en" ? "en" : "zh";
+    let line: string;
     try {
-      text = (await this.d.transcribe(new Uint8Array(await obj.arrayBuffer()), c.type, [info.title, ...info.attendees], signal)).trim();
+      // 读录音也算在这一次里：读不出来（存储一时出错）同样记失败次数，不会每次都卡在这一段、别的段也转不了
+      const obj = c.r2_key ? await this.d.bucket.get(c.r2_key) : null;
+      if (!obj) {
+        this.d.sql.exec(`UPDATE meeting_chunks SET status = 'failed', error = '录音文件不见了', done_at = ? WHERE ${where}`, Date.now(), ...ids);
+        this.d.changed(r.id);
+        return;
+      }
+      const info = this.info(r);
+      const text = this.fix((await this.d.transcribe(new Uint8Array(await obj.arrayBuffer()), c.type, [info.title, ...info.attendees], signal)).trim());
+      line = c.track === "me" ? removeEcho(text, this.othersText(c)) : text;
+      // 先写进转写稿，写好了才算这一段完成（写失败按失败重试，不会显示完成了却没有字）
+      if (line && !isNoise(line)) await this.appendLines(r, [{ ms, speaker: this.speaker(c.track), text: line }]);
+      this.d.sql.exec(`UPDATE meeting_chunks SET status = 'done', text = ?, error = NULL, done_at = ? WHERE ${where}`, text, Date.now(), ...ids);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       const attempts = c.attempts + 1;
-      if (attempts < MAX_ATTEMPTS) {
+      if (attempts < MAX_ATTEMPTS && transient(e)) {
         this.d.sql.exec(`UPDATE meeting_chunks SET attempts = ?, error = ?, next_try = ? WHERE ${where}`, attempts, msg, Date.now() + 30_000 * 2 ** (attempts - 1), ...ids);
       } else {
+        // 重试也没用的错（识别服务没配置、选的是设备上识别……）马上报，不白等几分钟；录音留着，改好设置后可以重新转写
         this.d.sql.exec(`UPDATE meeting_chunks SET status = 'failed', attempts = ?, error = ?, done_at = ? WHERE ${where}`, attempts, msg, Date.now(), ...ids);
-        await this.appendLines(r, [{ ms: Math.max(0, c.at - (r.rec_start ?? c.at)), speaker: this.speaker(c.track), text: this.d.settings().lang === "en" ? `(This segment couldn't be transcribed: ${msg.slice(0, 120)})` : `（这一段没能转写：${msg.slice(0, 120)}）` }]);
-        await this.dropAudio(c);
+        try { await this.appendLines(r, [{ ms, speaker: this.speaker(c.track), text: failedLineText(lang, msg) }]); } catch (e2) { console.error("meeting failed line", e2); }
       }
       this.d.changed(r.id);
       return;
     }
-    text = this.fix(text);
-    this.d.sql.exec(`UPDATE meeting_chunks SET status = 'done', text = ?, error = NULL, done_at = ? WHERE ${where}`, text, Date.now(), ...ids);
     // 对方这一段好了：在等它的「我」不用再等
     if (c.track === "others") {
       this.d.sql.exec("UPDATE meeting_chunks SET next_try = 0 WHERE meeting = ? AND session = ? AND track = 'me' AND status = 'pending' AND attempts = 0 AND at < ?",
         c.meeting, c.session, c.at + c.duration + ECHO_PAD);
     }
-    const line = c.track === "me" ? removeEcho(text, this.othersText(c)) : text;
-    if (line && !isNoise(line)) await this.appendLines(r, [{ ms: Math.max(0, c.at - (r.rec_start ?? c.at)), speaker: this.speaker(c.track), text: line }]);
     if (this.d.settings().audioRetention === 0) await this.dropAudio(c);
     this.d.changed(r.id);
+  }
+
+  /// 重新转写没转写成的段（录音还在的）：去掉转写稿里「没能转写」那行，排进队列
+  async retryFailed(id: string): Promise<{ queued: number }> {
+    const r = this.row(id.toUpperCase());
+    if (!r) throw new MeetingError("会议不存在", 404);
+    const failed = this.rows<ChunkRow>("SELECT * FROM meeting_chunks WHERE meeting = ? AND status = 'failed' AND r2_key IS NOT NULL", r.id);
+    if (!failed.length) return { queued: 0 };
+    const tr = this.d.notes.find({ id: r.transcript_id });
+    if (tr && !tr.deleted) {
+      const next = dropFailedLines(tr.content ?? "", failed.map((c) => Math.max(0, c.at - (r.rec_start ?? c.at))));
+      if (next !== tr.content) {
+        const res = await this.d.notes.saveMd({ id: tr.id, path: tr.path, baseRev: tr.rev, content: next }, "转写");
+        if (!res.conflict) this.d.notes.notify();
+      }
+    }
+    this.d.sql.exec("UPDATE meeting_chunks SET status = 'pending', attempts = 0, next_try = 0, error = NULL, done_at = NULL WHERE meeting = ? AND status = 'failed' AND r2_key IS NOT NULL", r.id);
+    this.d.changed(r.id);
+    return { queued: failed.length };
   }
 
   /// 按确认过的识别纠错替换
@@ -510,9 +557,9 @@ export class MeetingService {
       const tr = this.d.notes.find({ id });
       if (!tr || tr.deleted) return;
       const res = await this.d.notes.saveMd({ id: tr.id, path: tr.path, baseRev: tr.rev, content: insertLines(tr.content ?? "", lines) }, "转写");
-      if (!res.conflict) break;
+      if (!res.conflict) { this.d.notes.notify(); return; }
     }
-    this.d.notes.notify();
+    throw new MeetingError("转写稿一直在被修改，没能写进去", 503);
   }
 
   // MARK: 定时：重试、按保留期删录音
@@ -544,7 +591,8 @@ export class MeetingService {
     const days = this.d.settings().audioRetention;
     if (days < 0) return 0;
     const old = this.rows<ChunkRow>(
-      "SELECT * FROM meeting_chunks WHERE status != 'pending' AND r2_key IS NOT NULL AND done_at <= ? LIMIT 1000", now - days * DAY);
+      `SELECT * FROM meeting_chunks WHERE r2_key IS NOT NULL AND ((status = 'done' AND done_at <= ?) OR (status = 'failed' AND done_at <= ?)) LIMIT 1000`,
+      now - days * DAY, now - Math.max(days, FAILED_KEEP_DAYS) * DAY);
     if (!old.length) return 0;
     await this.d.bucket.delete(old.map((c) => c.r2_key!));
     for (const c of old) {
@@ -711,6 +759,17 @@ export class MeetingService {
         return json(res);
       }
       if (id && !act && m === "GET") return json({ meeting: this.get(id) });
+      if (id && !act && m === "PATCH") {
+        // 不带 captions（或 null）：跟着设置
+        const v = (await req.json<{ captions?: unknown }>()).captions ?? null;
+        if (v !== null && typeof v !== "boolean") throw new MeetingError("captions 只能是 true、false 或 null");
+        return json({ meeting: this.setCaptions(id, v) });
+      }
+      if (act === "retry" && m === "POST") {
+        const res = await this.retryFailed(id);
+        defer(this.pump());
+        return json(res);
+      }
       if (act === "chunks" && m === "POST") {
         const type = (req.headers.get("content-type") ?? "audio/mp4").split(";")[0].trim();
         const res = await this.addChunk(id, {

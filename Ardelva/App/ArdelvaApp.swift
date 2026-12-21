@@ -106,7 +106,7 @@ struct ArdelvaApp: App {
                     SpotlightIndex.schedule(notes, cloud: cloud, after: 3)
                 }
                 // 会议录音的实时字幕开关（设置里，各设备同步）
-                .onChange(of: store.settings.meetingLiveCaptions, initial: true) { _, v in MeetingRecorder.shared.liveCaptions = v == true }
+                .onChange(of: store.settings.meetingLiveCaptions, initial: true) { _, v in MeetingRecorder.shared.liveCaptions = v != false }
                 // 登录后：拉记忆；旧版本「本机模式」的对话和记忆存成笔记（只做一次，见 LocalModeMigration）
                 .task(id: cloud.isSignedIn) {
                     // 没登录（退出了、登录失效了、还没登录过）：系统搜索和桌面小组件里不留笔记和待办

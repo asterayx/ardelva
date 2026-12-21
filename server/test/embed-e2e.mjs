@@ -447,33 +447,34 @@ await test("聊天听写：取消时不交付已在途的识别结果", async ()
   } finally { await e.close(); }
 });
 
-await test("会议字幕：不另开麦克风，握手后发 Opus 和句末标记，重连忽略旧字幕，不发起正式转写", async () => {
-  const e = await openEmbed(browser, server.origin, "speech");
+await test("会议字幕：和听写同一个引擎，不另开麦克风；实时识别出灰字，断了改成整段识别，取消时不交付", async () => {
+  const heard = [];
+  const e = await openEmbed(browser, server.origin, "speech", {
+    api: (method, path) => { heard.push(path); return { body: { text: "整段识别的话" } }; },
+  });
   try {
     const send = await connectSpeech(e, "captions");
     for (let i = 0; i < 4; i++) await e.call("pcm", sound);
     assert.ok(!e.messages.some(m => m.b64));
     await send({ type: "ready", opus: true });
+    for (let i = 0; i < 4; i++) await e.call("pcm", sound);
     for (let i = 0; i < 7; i++) await e.call("pcm", silence);
     await e.wait("speechSend", m => m.text === '{"type":"commit"}');
-    const audio = e.messages.filter(m => m.type === "speechSend" && m.b64);
-    assert.ok(audio.length > 0);
     assert.ok(e.messages.some(m => m.text === '{"type":"opus"}'));
-    assert.ok(audio.every(m => Buffer.from(m.b64, "base64").length < 3200));
-    await send({ type: "partial", sentence: 0, text: "第一句", revision: 5, stable_chars: 2 });
-    await e.wait("caption", m => m.text === "第一句");
-    await send({ type: "partial", sentence: 0, text: "错误", revision: 6, stable_chars: 2 });
+    // 实时识别的文字是灰字（还没定稿）
+    await send({ type: "partial", sentence: 0, text: "第一句", revision: 1, stable_chars: 1 });
+    await e.wait("captionLive", m => m.text === "第一句");
+    // 实时识别断了：和听写一样改成把还没定稿的声音整段识别，结果照样显示成灰字
     const from = e.messages.length;
-    await e.call("speechSocket", audio[0].id, "close");
-    const next = await e.wait("speechOpen", () => true, { from });
-    await e.call("speechSocket", next.id, "open");
-    await e.call("speechSocket", next.id, "message", JSON.stringify({ type: "ready" }));
-    await send({ type: "partial", sentence: 0, text: "旧连接" });
-    await e.call("speechSocket", next.id, "message", JSON.stringify({ type: "partial", sentence: 0, text: "第二句", revision: 1, stable_chars: 1 }));
-    await e.wait("caption", m => m.text === "第一句 第二句");
+    const sock = e.messages.find(m => m.type === "speechOpen").id;
+    await e.call("speechSocket", sock, "close");
+    for (let i = 0; i < 30; i++) { await e.call("pcm", sound); await e.page.waitForTimeout(50); }
+    await e.wait("api", m => m.path === "/speech/transcribe", { from });
+    await e.wait("captionLive", m => m.text.includes("整段识别的话"), { from });
     await e.call("cancel");
-    await e.wait("speechClose", m => m.id === next.id);
-    assert.ok(!e.messages.some(m => ["api", "mic"].includes(m.type) || m.text === "旧连接"));
+    await e.page.waitForTimeout(100);
+    assert.ok(!e.messages.some(m => ["mic", "result"].includes(m.type)));
+    assert.ok(!heard.includes("/speech/tidy"), "字幕不整理");
     assert.deepEqual(e.errors, []);
   } finally { await e.close(); }
 });

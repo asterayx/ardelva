@@ -172,7 +172,7 @@ test("分段转写：按时间进转写稿，重传不重复，转写完删录�
   const tr = notes.read({ id: meeting.transcriptId }).content!;
   assert.deepEqual(parseEntries(tr).map((e) => `${clock(e.ms)} ${e.speaker} ${e.text}`), ["00:00:00 我 第一段", "00:00:01 对方 对方说的", "00:00:30 我 第二段"]);
   assert.equal(b.m.size, 0);
-  assert.deepEqual(m.get(meeting.id).chunks, { pending: 0, done: 2, failed: 0, recordedMs: 60_000 });  // 最后一段录音结束的时间：第二段 30 秒开始、长 30 秒
+  assert.deepEqual(m.get(meeting.id).chunks, { pending: 0, done: 2, failed: 0, recordedMs: 60_000, retryable: 0 });  // 最后一段录音结束的时间：第二段 30 秒开始、长 30 秒
   assert.equal(m.get(meeting.id).lastAt, T0 + 60_000);
 });
 
@@ -211,7 +211,7 @@ test("去掉回声：先转写同一时间的「对方」；对方那一段还�
     ["对方 我们下周三上线新版本，测试那边已经过了。", "我 我准备一下监控。"]);
 });
 
-test("转写失败：退避重试，五次后在转写稿里留一行", async () => {
+test("转写失败：退避重试，五次后在转写稿里留一行，录音留着可以重新转写", async () => {
   let fail = true;
   const { m, notes, calls } = setup({ transcribe: async () => { if (fail) throw new Error("服务挂了"); return "好了"; } });
   const { meeting } = await m.open({ title: "会", start: T0 }, null);
@@ -225,7 +225,78 @@ test("转写失败：退避重试，五次后在转写稿里留一行", async ()
   for (let i = 0; i < 4; i++) { sql.exec("UPDATE meeting_chunks SET next_try = 0"); await m.pump(); }
   assert.equal(m.get(meeting.id).chunks.failed, 1);
   assert.match(notes.read({ id: meeting.transcriptId }).content!, /\*\*\[00:00:00\]\*\*：（这一段没能转写：服务挂了） \^t000000/);
+  // 录音留着：服务好了以后可以重新转写，「没能转写」那行换成真正的文字
+  assert.equal(m.get(meeting.id).chunks.retryable, 1);
+  assert.equal(m.get(meeting.id).chunks.recordedMs, 0);
   fail = false;
+  assert.deepEqual(await m.retryFailed(meeting.id), { queued: 1 });
+  assert.equal(m.get(meeting.id).chunks.pending, 1);
+  await m.pump();
+  const tr = notes.read({ id: meeting.transcriptId }).content!;
+  assert.doesNotMatch(tr, /没能转写/);
+  assert.deepEqual(parseEntries(tr).map((e) => e.text), ["好了"]);
+  assert.deepEqual({ ...m.get(meeting.id).chunks }, { pending: 0, done: 1, failed: 0, recordedMs: 30_000, retryable: 0 });
+});
+
+test("转写失败：重试也没用的错（识别服务没配置、在设备上识别）马上报，不白等几分钟", async () => {
+  const err = Object.assign(new Error("「Apple 语音识别」在设备上识别，不经过服务器"), { status: 409 });
+  const { m, notes } = setup({ transcribe: async () => { throw err; } });
+  const { meeting } = await m.open({ title: "会", start: T0 }, null);
+  await m.addChunk(meeting.id, { session: "s", track: "room", seq: 0, at: T0, start: T0, duration: 30_000 }, enc.encode("x"), "audio/mp4");
+  await m.pump();
+  assert.equal(m.get(meeting.id).chunks.failed, 1);
+  assert.equal(m.get(meeting.id).chunks.pending, 0);
+  assert.match(notes.read({ id: meeting.transcriptId }).content!, /没能转写：「Apple 语音识别」在设备上识别/);
+});
+
+test("转写：存储一时读不出录音也记一次失败，不会每次都卡在这一段、后面的也转不了", async () => {
+  const { m, b, notes } = setup();
+  const { meeting } = await m.open({ title: "会", start: T0 }, null);
+  await m.addChunk(meeting.id, { session: "s", track: "room", seq: 0, at: T0, start: T0, duration: 30_000 }, enc.encode("第一段"), "audio/mp4");
+  await m.addChunk(meeting.id, { session: "s", track: "room", seq: 1, at: T0 + 30_000, start: T0, duration: 30_000 }, enc.encode("第二段"), "audio/mp4");
+  const get = b.bucket.get.bind(b.bucket);
+  let broken = true;
+  b.bucket.get = (async (key: string) => { if (broken && key.endsWith("-00000")) throw new Error("R2 503"); return get(key); }) as typeof b.bucket.get;
+  await m.pump();
+  // 第一段等着重试，第二段照样转写
+  assert.deepEqual(parseEntries(notes.read({ id: meeting.transcriptId }).content!).map((e) => e.text), ["第二段"]);
+  assert.equal(m.get(meeting.id).chunks.pending, 1);
+  broken = false;
+  (m as unknown as { d: MeetingDeps }).d.sql.exec("UPDATE meeting_chunks SET next_try = 0");
+  await m.pump();
+  assert.deepEqual(parseEntries(notes.read({ id: meeting.transcriptId }).content!).map((e) => e.text), ["第一段", "第二段"]);
+});
+
+test("转写：写不进转写稿时这一段不算完成，下次重试（不会显示转写完了却没有字）", async () => {
+  const { m, notes } = setup();
+  const { meeting } = await m.open({ title: "会", start: T0 }, null);
+  await m.addChunk(meeting.id, { session: "s", track: "room", seq: 0, at: T0, start: T0, duration: 30_000 }, enc.encode("要写的话"), "audio/mp4");
+  const save = notes.saveMd.bind(notes);
+  let fails = 1;
+  notes.saveMd = (async (...args: Parameters<typeof save>) => { if (fails-- > 0) throw new Error("笔记太大"); return save(...args); }) as typeof notes.saveMd;
+  await m.pump();
+  assert.deepEqual({ pending: m.get(meeting.id).chunks.pending, done: m.get(meeting.id).chunks.done }, { pending: 1, done: 0 });
+  (m as unknown as { d: MeetingDeps }).d.sql.exec("UPDATE meeting_chunks SET next_try = 0");
+  await m.pump();
+  assert.equal(m.get(meeting.id).chunks.done, 1);
+  assert.deepEqual(parseEntries(notes.read({ id: meeting.transcriptId }).content!).map((e) => e.text), ["要写的话"]);
+});
+
+test("实时字幕：每个会议可以单独打开、关闭，没设过跟着设置", async () => {
+  const { m } = setup();
+  const { meeting } = await m.open({ title: "会", start: T0 }, null);
+  assert.equal(meeting.captions, null);
+  assert.equal(m.setCaptions(meeting.id, false).captions, false);
+  assert.equal(m.get(meeting.id).captions, false);
+  // 改标题等不会冲掉这个设置
+  assert.equal((await m.open({ title: "会", start: T0 }, null)).meeting.captions, false);
+  assert.equal(m.setCaptions(meeting.id, null).captions, null);
+  const res = await m.handleHTTP(new Request("https://x/meetings/" + meeting.id, { method: "PATCH", body: JSON.stringify({ captions: true }) }),
+    ["meetings", meeting.id], new URL("https://x/meetings/" + meeting.id), null, () => new Response(), () => undefined);
+  assert.equal(((await res.json()) as { meeting: { captions: boolean } }).meeting.captions, true);
+  const bad = await m.handleHTTP(new Request("https://x/meetings/" + meeting.id, { method: "PATCH", body: JSON.stringify({ captions: "on" }) }),
+    ["meetings", meeting.id], new URL("https://x/meetings/" + meeting.id), null, () => new Response(), () => undefined);
+  assert.equal(bad.status, 400);
 });
 
 test("录音保留：7 天后删除，永久不删", async () => {

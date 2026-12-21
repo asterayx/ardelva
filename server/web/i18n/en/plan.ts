@@ -331,6 +331,7 @@ export const plan: Record<string, string> = {
   "麦克风断开了，录音已停止": "Microphone disconnected; recording stopped",
   "无法暂存录音，请等上传完成再关闭页面": "Audio could not be stored locally. Keep this page open until uploads finish.",
   "上传失败，正在重试": "Upload failed, retrying",
+  "有一段录音没能保存：{error}": "A recording segment couldn't be saved: {error}",
   "网络断了，恢复后自动补传": "Offline — will upload when the connection is back",
   // 计划页：月视图、拖动、右键菜单、快捷键、待办改期和快速添加
   "已改到 {time}": "Moved to {time}",

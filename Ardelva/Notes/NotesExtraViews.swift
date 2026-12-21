@@ -496,7 +496,7 @@ struct NoteSettingsSheet: View {
                     Toggle("会议录音时显示实时字幕", isOn: $liveCaptions)
                 } header: { Text("会议笔记") } footer: {
                     Text("转写稿放在「\(transcriptsPath)」里。录音只用来转写，保留期过后服务器自动删除；转写稿和笔记不受影响。")
-                    + Text("\n") + Text("实时字幕用实时语音识别边录边显示最近说的话，只是方便看，转写稿照旧以逐段识别为准；会多占用识别服务。")
+                    + Text("\n") + Text("实时字幕边录边显示说的话（还在说的是灰字），只是方便看，转写稿照旧以逐段识别为准；会多占用识别服务。每个会议可以在录音条上单独打开或关闭。")
                 }
                 Section {
                     Picker("保留", selection: $trashDays) {
@@ -526,7 +526,7 @@ struct NoteSettingsSheet: View {
                 dailyTemplate = s.notesDailyTemplate ?? ""
                 meetingFolder = s.notesMeetingFolder ?? ""
                 retention = s.meetingAudioRetention ?? 0
-                liveCaptions = s.meetingLiveCaptions ?? false
+                liveCaptions = s.meetingLiveCaptions ?? true
                 trashDays = s.notesTrashDays ?? 30
             }
         }
@@ -559,7 +559,7 @@ struct NoteSettingsSheet: View {
         store.settings.notesDailyTemplate = opt(dailyTemplate)
         store.settings.notesMeetingFolder = opt(meetingFolder)
         store.settings.meetingAudioRetention = retention == 0 ? nil : retention
-        store.settings.meetingLiveCaptions = liveCaptions ? true : nil
+        store.settings.meetingLiveCaptions = liveCaptions ? nil : false
         store.settings.notesTrashDays = trashDays == 30 ? nil : trashDays
         store.save()
         dismiss()
