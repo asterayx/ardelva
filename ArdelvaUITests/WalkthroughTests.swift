@@ -356,18 +356,32 @@ final class WalkthroughTests: XCTestCase {
         XCTAssertTrue(forward.exists, "没有前进按钮")
         XCTAssertTrue(back.isHittable && forward.isHittable, "后退、前进要都露在外面")
         XCTAssertLessThan(back.frame.maxX, forward.frame.minX + 1, "后退在左，前进在右")
-        // 换两个页面，后退一次，前进就能点；前进回到后来的页面
+        // 换两个页面，后退一次，前进就能点；前进回到后来的页面。
+        // Mac 的界面测试里点顶上的分段和标题栏按钮不起作用：用菜单的快捷键（⌥⌘1/2/3 换页面，⌘[ / ⌘] 后退、前进）
+        #if targetEnvironment(macCatalyst)
+        let goPage = { (key: String) in self.app.typeKey(key, modifierFlags: [.command, .option]) }
+        let goBack = { self.app.typeKey("[", modifierFlags: .command) }
+        let goForward = { self.app.typeKey("]", modifierFlags: .command) }
+        for key in ["2", "3"] { goPage(key); Thread.sleep(forTimeInterval: 1.5) }
+        #else
         let pages = ["助理", "计划"].map { app.buttons[$0].firstMatch }
         for p in pages where p.waitForExistence(timeout: 10) { p.tap(); Thread.sleep(forTimeInterval: 1) }
+        let goBack = { back.tap() }
+        let goForward = { forward.tap() }
+        #endif
         XCTAssertTrue(back.isEnabled, "换过页面后后退能点")
         snap("nav-0-before-back")
-        back.tap()
+        goBack()
         let forwardOK = forward.waitForEnabled(timeout: 5)
-        if !forwardOK { snap("nav-1-after-back"); dump("nav-1-after-back") }
+        snap("nav-1-after-back")
+        if !forwardOK { dump("nav-1-after-back") }
         XCTAssertTrue(forwardOK, "后退之后前进能点")
-        snap("nav-history")
-        forward.tap()
-        Thread.sleep(forTimeInterval: 1)
+        // 后退回到了助理（对话）
+        XCTAssertTrue(app.buttons["助理"].firstMatch.isSelected, "后退没回到助理")
+        goForward()
+        Thread.sleep(forTimeInterval: 1.5)
+        snap("nav-2-after-forward")
+        XCTAssertTrue(app.buttons["计划"].firstMatch.isSelected, "前进没回到计划")
         XCTAssertTrue(back.isEnabled, "前进之后后退能点")
         XCTAssertFalse(forward.isEnabled, "已经是最新的页面，前进变淡")
     }
