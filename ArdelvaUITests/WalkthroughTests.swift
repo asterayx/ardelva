@@ -457,6 +457,10 @@ final class WalkthroughTests: XCTestCase {
             for l in ["允许", "Allow", "好"] where alert.buttons[l].firstMatch.exists { alert.buttons[l].firstMatch.tap(); return true }
             return false
         }
+        // 上次拒绝过也重新问（系统弹窗由下面点「允许」）
+        #if !targetEnvironment(macCatalyst)
+        app.resetAuthorizationStatus(for: .microphone)
+        #endif
         app.launch()
         try signInIfNeeded(config)
         XCTAssertTrue(waitShown(app.buttons["知识库"].firstMatch, timeout: 60), "首页没出来")
