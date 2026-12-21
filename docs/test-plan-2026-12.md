@@ -38,7 +38,7 @@
 |---|---|---|---|
 | 2.1 | 私有化端到端测试的对话一步 | Mac 上 Colima 访问不到本机模拟模型而超时；在 Linux 上补跑（手动触发 `selfhost.yml`） | 完成（5b4f9c6）：没有触发 CI，在云端会话的 Linux 容器里自己起 Docker 跑 `test:selfhost`，全部通过：登录、网页、调试接口不对外、默认组织、CalDAV、对话和实时连接、邮件转待办、代码沙盒（冷启动 1.4 秒）、沙盒里读附件（PDF + OCR、大图压缩，重复 8 次）、笔记导出 PDF、重启后数据还在、停止时清掉沙盒容器。这里出网要走代理，镜像构建要加 `--network host`、代理的 build-arg 和 `--secret id=extra_ca`（Dockerfile 已支持） |
 | 2.2 | 访问地址检查的线上验证 | 用不一致的地址打开 home.ardelva.com，确认提示和日志 | 完成：在 Mac 上用 Chrome 从 `http://localhost:8787` 打开（配置的是 `https://home.ardelva.com`），测试账号登录。页面顶部提示两个地址并给「用对外地址打开」；写操作返回 403「跨站请求被拒绝」；服务器日志写了「拒绝来自 http://localhost:8787 …对外地址是 https://home.ardelva.com」和改法。顺带看到：左下角一直显示「连接已断开，正在重试」，地址不对时永远连不上，可以考虑改成指向顶部提示（不急） |
-| 2.3 | 对外地址（PUBLIC_URL）验证 | 启动、预检和网页里真的从 PUBLIC_URL 访问一次，确认打到的是这台服务器 | 完成（246c2d4、4ac3512）：仍在 `ardelva.env` 里配置，不在网页改。`/api/health?probe=` 返回用服务器密钥算的 proof，本机和对外地址一致即通过；启动日志、`selfhost:check --health`、设置和管理中心的「对外地址」卡片（可「重新验证」）都用它；地址不对时左下角改为指向顶部提示。私有化部署端到端测试全部通过（对访问不到的地址报「访问不到」）。部署到 home.ardelva.com 后日志「对外地址 https://home.ardelva.com 验证通过」，公网和本机两个入口的 proof 相同，`/api/origin-check` 未登录 401。登录后的卡片外观待在浏览器里看一眼 |
+| 2.3 | 对外地址（PUBLIC_URL）验证 | 启动、预检和网页里真的从 PUBLIC_URL 访问一次，确认打到的是这台服务器 | 完成（246c2d4、4ac3512）：仍在 `ardelva.env` 里配置，不在网页改。`/api/health?probe=` 返回用服务器密钥算的 proof，本机和对外地址一致即通过；启动日志、`selfhost:check --health`、设置和管理中心的「对外地址」卡片（可「重新验证」）都用它；地址不对时左下角改为指向顶部提示。私有化部署端到端测试全部通过（对访问不到的地址报「访问不到」）。部署到 home.ardelva.com 后日志「对外地址 https://home.ardelva.com 验证通过」，公网和本机两个入口的 proof 相同，`/api/origin-check` 未登录 401。登录后用 Chrome 截图：从 home.ardelva.com 打开时两项都是绿勾（「从对外地址访问到的就是这台服务器」「当前浏览器用的就是对外地址」）；从 `http://localhost:8787` 打开时服务器一项通过、浏览器一项警告并给出改法 |
 
 ## 第 3 阶段：性能
 
