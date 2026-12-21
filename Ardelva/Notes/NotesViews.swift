@@ -139,13 +139,14 @@ struct NotesHomeView: View {
                 path = [.network(NotePaths.documentScreen(p), NotePaths.fileName(p))]
                 return
             }
-            // 别的附件（用 Ardelva 打开、分享过来的图片、压缩包…）：打开它所在的文件夹，再用系统预览
+            // 别的附件（用 Ardelva 打开、分享过来的图片、压缩包…）：用系统预览
             if !NotePaths.isMarkdown(p), notes.exists(p) {
-                let dir = (p as NSString).deletingLastPathComponent
-                root = nil
-                path = dir.isEmpty ? [] : [.folder(dir)]
-                // 等进文件夹的动画走完再弹预览：同时弹，Mac 上导航停在半路、整个窗口被一层看不见的弹窗盖住
                 let file = notes.url(p)
+                // 宽屏（iPad、Mac）侧栏里就能看到文件，直接预览，不动导航栈（Mac 上同时换页面会停在半路，后面的链接也打不开）
+                if hsize == .regular { previewFile = file; return }
+                // 手机：先进它所在的文件夹（关掉预览后看到它在哪），等进文件夹的动画走完再弹预览
+                let dir = (p as NSString).deletingLastPathComponent
+                path = dir.isEmpty ? [] : [.folder(dir)]
                 Task { @MainActor in
                     try? await Task.sleep(for: .milliseconds(600))
                     previewFile = file
