@@ -29,6 +29,7 @@ export class Store {
       CREATE TABLE IF NOT EXISTS image_transcripts (
         conv_id TEXT NOT NULL, file_key TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (conv_id, file_key)
       );
+      CREATE TABLE IF NOT EXISTS light_app_imports(receipt TEXT PRIMARY KEY,app TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS light_app_runs(
         run TEXT PRIMARY KEY, app TEXT NOT NULL, version INTEGER NOT NULL, request TEXT NOT NULL,
         conv TEXT, data TEXT NOT NULL);

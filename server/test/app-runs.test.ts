@@ -122,3 +122,19 @@ test("并发重试不重复调用，错误结果不可写表",async()=>{
   host.execute=async()=>'{"tool":"mail_send"}';
   await assert.rejects(runs.start({...request,run:crypto.randomUUID()}),/表格结果无效/);
 });
+
+test("删除清理全部版本、运行、手帐成果和领取凭据，保留原表及其他应用",async()=>{
+  const {apps,app,host,request,runs,tables,table}=setup();
+  const other=apps.save({definition:app.definition,bindings:[]});
+  const r=await runs.start(request);
+  apps.save(app);
+  host.sql.exec("INSERT INTO light_app_imports VALUES(?,?)","receipt",app.id);
+  assert.throws(()=>host.atomic(()=>apps.remove(app.id,1)),/已更新/);
+  host.atomic(()=>apps.remove(app.id,2));
+  assert.equal(apps.latest(app.id),null);
+  assert.equal(runs.result(r.run),undefined);
+  assert.equal(host.sql.exec("SELECT * FROM light_app_imports").toArray().length,0);
+  assert.equal(host.sql.exec("SELECT * FROM tbl_app_results").toArray().length,0);
+  assert.ok(apps.latest(other.id));
+  assert.ok(tables.get(table.id));
+});

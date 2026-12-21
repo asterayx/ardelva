@@ -81,8 +81,17 @@ export function LightApps({ start }: {start:AppStart}) {
       } else {
         const base = action==="copy" ? undefined : current;
         const app=await api<SavedApp>("POST","/light-apps",{id:base?.id,version:base?.version,definition:def,bindings});
-        setCurrent(app); setDef(app.definition); setSaved(true);
+        setCurrent(app); setBindings(app.bindings); setDef(app.definition); setSaved(true);
       }
+    } catch(e) { setError(errorText(e)); }
+    finally { setBusy(false); }
+  }
+  async function removeApp(app:SavedApp) {
+    if(busy || !window.confirm(t("删除「{name}」的全部版本和运行记录？原表、对话、分享链接及已领取副本会保留。",{name:app.definition.name})))return;
+    setBusy(true);setError("");
+    try {
+      await api("DELETE","/light-apps?id="+encodeURIComponent(app.id)+"&version="+app.version);
+      setApps(list=>list?.filter(item=>item.id!==app.id));
     } catch(e) { setError(errorText(e)); }
     finally { setBusy(false); }
   }
@@ -101,9 +110,9 @@ export function LightApps({ start }: {start:AppStart}) {
       {library && <>
         {!apps && !error && t("加载中…")}
         {apps?.length===0 && <p>{t("在助理回答下方或表格的更多菜单中选择「做成小应用」。")}</p>}
-        {apps?.map(a=><button className="la-card" key={a.id} onClick={()=>{setCurrent(a);setDef(a.definition);setBindings(a.bindings);setSaved(true);}}>
+        {apps?.map(a=><div key={a.id} className="la-choice"><button disabled={busy} className="la-card" onClick={()=>{setCurrent(a);setDef(a.definition);setBindings(a.bindings);setSaved(true);}}>
           <strong>{a.definition.name}</strong><small>{outputs[a.definition.output]} · v{a.version}</small><ArrowRight size={16}/>
-        </button>)}
+        </button><button className="btn" disabled={busy} onClick={()=>void removeApp(a)}>{t("删除应用")}</button></div>)}
       </>}
       {!library && <fieldset disabled={busy}>
         {!def && <>
@@ -125,11 +134,11 @@ export function LightApps({ start }: {start:AppStart}) {
           {b.rows.length>0 && " · "+t("已选 {n} 行",{n:b.rows.length})}
         </div>)}
         {saved && current && <button className="btn" disabled={!!request.trim()} onClick={()=>setSharing(true)}>{t("分享给同事")}</button>}
-        {def && bindings.length>0 && <Rebind bindings={bindings} change={next=>{setBindings(next);setSaved(false);}}/>}
+        {def && def.scenario!=="weekly" && bindings.length>0 && <Rebind bindings={bindings} change={next=>{setBindings(next);setSaved(false);}}/>}
         {def && <>
           <label className="field">{t("应用名称")}<input aria-label={t("应用名称")} className="input" maxLength={80} value={def.name} onChange={e=>edit({name:e.target.value})}/></label>
           <label className="field">{t("应用类型")}<select className="input" value={def.scenario??""} onChange={e=>{
-            setDef(specialize(def,e.target.value as Scenario || undefined));setSaved(false);
+            setDef(specialize(def,e.target.value as Scenario || undefined,lang));setSaved(false);
           }}>
             <option value="">{t("通用应用")}</option>
             <option value="quote" disabled={bindings.length!==1}>{t("产品报价")}</option>

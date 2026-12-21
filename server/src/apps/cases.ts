@@ -30,7 +30,7 @@ function money(n:bigint) {
   return (n/100n).toLocaleString("en-US")+"."+(n%100n).toString().padStart(2,"0");
 }
 
-export function quote(customer:string,products:Product[],lines?:QuoteLine[]) {
+export function quote(customer:string,products:Product[],lines?:QuoteLine[],en=false) {
   check(customer.length<=300 && Array.isArray(lines) && lines.length>0 && lines.length<=30,"请填写客户信息和 1 到 30 条报价明细");
   let total=0n;
   const body=lines.map((line,i)=>{
@@ -43,6 +43,8 @@ export function quote(customer:string,products:Product[],lines?:QuoteLine[]) {
     total+=amount;
     return (i+1)+". "+p.name+"\n    "+money(cents)+" x "+line.quantity+" x "+line.percent+"% = "+money(amount);
   });
+  if(en)return ["Quotation","Customer  "+customer,...body,"Total CNY "+money(total),
+    "Rounded per line. 90% means 10% off."].join("\n\n");
   return ["产品报价单","客户信息  "+customer,...body,"合计 CNY "+money(total),"按行四舍五入到分，成交比例 90% 表示九折。"].join("\n\n");
 }
 
@@ -54,13 +56,13 @@ function array(raw:string):unknown[] {
   throw new AppError("未获得有效的结构化结果，请重试");
 }
 
-export async function weekly(d:Definition,values:string[],execute:Execute,validate:()=>void) {
+export async function weekly(d:Definition,values:string[],execute:Execute,validate:()=>void,en=false) {
   const sections=d.inputs.slice(1).map((f,i)=>({id:i+1,label:f.label,material:values[i+1].trim()}));
   const filled=sections.filter(s=>s.material);
   check(filled.length,"请至少提供一项周报材料");
   const result=array(await execute(JSON.stringify({
     instructions:"逐项整理 sections 中的材料，保留事实和数字。只输出 JSON 数组，每项为 {\"id\":原数字编号,\"text\":该栏正文字符串}。只使用实际提供的编号，禁止补号。标题、日期、栏目名、空栏目和缺失清单由程序添加。写作偏好仅供正文措辞参考。",
-    style:d.instructions,output:"document",date:values[0],sections:filled,
+    style:d.instructions,...(en?{language:"Write the report in English."}:{}),output:"document",date:values[0],sections:filled,
   }),validate));
   const paragraphs=new Map<number,string>();
   const invalid="周报栏目与材料不符，请重试";
@@ -73,8 +75,8 @@ export async function weekly(d:Definition,values:string[],execute:Execute,valida
   }
   check(paragraphs.size===filled.length,invalid);
   const missing=sections.filter(s=>!s.material).map(s=>s.label);
-  return ["# "+d.name+" · "+values[0],...sections.map(s=>"## "+s.label+"\n"+(paragraphs.get(s.id)??"待补充")),
-    "## 缺失材料\n"+(missing.join("、")||"无")].join("\n\n");
+  return ["# "+d.name+" · "+values[0],...sections.map(s=>"## "+s.label+"\n"+(paragraphs.get(s.id)??(en?"Pending":"待补充"))),
+    (en?"## Missing information\n":"## 缺失材料\n")+(missing.join(en?", ":"、")||(en?"None":"无"))].join("\n\n");
 }
 
 function domain(raw:string) {
@@ -121,7 +123,9 @@ export async function prospect(tables:TablesService,b:Binding,d:Definition,value
   const [market,kind,language,product]=values;
   check(market.length<=80 && kind.length<=120 && language.length<=50,"请缩短市场、客户类型或语言");
   const hits=(await search(market+" "+kind)).slice(0,10).filter(h=>/^https?:\/\//i.test(h.url) && h.url.length<=1000 &&
-    domain(h.url) && !domains.has(companyDomain(h.url)) && !/(制造商|生产厂家|\bmanufacturer[s]?\b|\bfabricant[s]?\b|\bhersteller\b)/i.test(h.title+" "+h.snippet))
+    domain(h.url) && !domains.has(companyDomain(h.url)) &&
+      (!/(制造商|生产厂家|\bmanufacturers?\b|\bfabricants?\b|\bhersteller\b)/i.test(h.title+" "+h.snippet)
+       || /经销|代理|分销|dealer|distribut|händler|haendler|revendeur|reseller/i.test(h.title+" "+h.snippet)))
     .map(h=>({url:h.url,title:h.title.slice(0,240),snippet:h.snippet.slice(0,1200)}));
   validate();
   const leads:Lead[]=[];

@@ -77,6 +77,7 @@ export function AppRunDialog({app,back,close}:{app:SavedApp;back:()=>void;close:
     setDraft(r.leads && !r.proposal?.committed?[]:r.proposal?.rows??[]);
   }
   useEffect(()=>{
+    if(!previous)return;
     let live=true;
     let timer:number;
     async function read() {
@@ -90,6 +91,7 @@ export function AppRunDialog({app,back,close}:{app:SavedApp;back:()=>void;close:
           setProducts(list.products);
         }
         if(item?.status==="running") {
+          setBusy(false);
           timer=window.setTimeout(read,2000);
           return;
         }
@@ -98,7 +100,7 @@ export function AppRunDialog({app,back,close}:{app:SavedApp;back:()=>void;close:
     }
     void read();
     return ()=>{ live=false;window.clearTimeout(timer); };
-  },[id,version]);
+  },[id,version,previous]);
   async function submit(action:"run"|"trial"|"edit"|"confirm") {
     if(busy)return;
     setError("");setBusy(true);
@@ -150,6 +152,7 @@ export function AppRunDialog({app,back,close}:{app:SavedApp;back:()=>void;close:
         </div>
         {busy && <small role="status">{t("处理中…")}</small>}
         {error && <div role="alert" className="error-text">{error}</div>}
+        {previous && result?.status==="running" && <small role="status">{t("上次运行仍在进行，可以另行运行。")}</small>}
         {result?.status==="failed" && <small>{t("上次运行失败，请重试")}</small>}
         {result?.status==="done" && <>
           <strong>{previous?t("上次运行结果"):result.trial?t("试跑结果"):t("运行结果")} · {new Date(result.started).toLocaleString()}</strong>

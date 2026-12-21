@@ -129,13 +129,8 @@ try {
   await modal.getByText("已追加到表格",{exact:true}).waitFor();
   assert.equal((await dev.api("GET","/tables")).tables.find(v=>v.id===table.id).rows,2);
   await button("运行",modal).click();
-  await modal.getByRole("alert").filter({hasText:"重新绑定"}).waitFor();
-  await button("编辑应用",modal).click();
-  await button("重新绑定表格",modal).click();
-  await modal.locator("select").filter({hasText:"刷新原选区"}).selectOption("refresh");
-  await button("更新应用",modal).click();
-  await modal.getByText(/已保存到.*v4/).waitFor();
-  await button("填写并运行",modal).click();
+  await modal.getByLabel("名称 1",{exact:true}).waitFor();
+  assert.equal((await dev.api("GET","/light-apps")).items.find(a=>a.definition.name==="新版报价").version,3);
   await button("试跑",modal).click();
   await modal.getByText("待确认产品",{exact:true}).waitFor();
   assert.equal(await button("确认追加 1 行",modal).count(),0);

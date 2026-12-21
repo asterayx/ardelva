@@ -1,4 +1,8 @@
 export const lightApps: Record<string,string> = {
+  "请检查名称、参数名和说明中是否仍含表名、默认值或私人资料。": "Check the name, input labels and instructions for table names, default values or private information.",
+  "删除「{name}」的全部版本和运行记录？原表、对话、分享链接及已领取副本会保留。": "Delete all versions and runs of “{name}”? Source tables, conversations, shared links and imported copies will remain.",
+  "删除应用": "Delete app",
+  "上次运行仍在进行，可以另行运行。": "The last run is still in progress. You can start another run.",
   "草稿可能混入其他语言，请核对后再使用。": "The draft may mix languages. Review it before use.",
   "另存为": "Save as",
   "更新应用": "Update app",

@@ -32,7 +32,7 @@ export interface AppRun {
   file?: { name:string; format:"pdf"|"md"; content:string };
   leads?: Lead[];
   conv?: string;
-  proposal?: { target:string; name:string; rows:AppRows; token:string; committed:boolean };
+  proposal?: { seq?:number; target:string; name:string; rows:AppRows; token:string; committed:boolean };
 }
 export interface RunInput {
   run:string;
@@ -49,23 +49,24 @@ export interface QuoteLine { product:string; quantity:string; percent:string }
 export interface Product { id:string; name:string; cents:number }
 export interface Lead { name:string; url:string; draft:string; mixedLanguage?:boolean }
 
-export function specialize(d:Definition, scenario?:Scenario):Definition {
+export function specialize(d:Definition, scenario?:Scenario, language="zh"):Definition {
   const {scenario:old,...base}=d;
   if(!scenario) return base;
   if(old===scenario)return d;
+  const en=language==="en";
   const field=(label:string,kind:Definition["inputs"][number]["kind"]="text")=>({
     label,kind,value:d.inputs.find(f=>f.label===label && f.kind===kind)?.value??"",
   });
-  if(scenario==="quote") return {...base,scenario,output:"pdf",inputs:[field("客户信息","multiline")],
-    instructions:"读取目录价，每行按数量和成交比例计算，四舍五入到分后合计。"};
+  if(scenario==="quote") return {...base,scenario,output:"pdf",inputs:[field(en?"Customer information":"客户信息","multiline")],
+    instructions:en?"Use list prices and round each line to cents before adding the totals.":"读取目录价，每行按数量和成交比例计算，四舍五入到分后合计。"};
   if(scenario==="leads") return {...base,scenario,output:"drafts",
-    inputs:["目标市场","客户类型","邮件语言","产品介绍"].map((label,i)=>field(label,i===3?"multiline":"text"))};
+    inputs:(en?["Target market","Customer type","Email language","Product description"]:["目标市场","客户类型","邮件语言","产品介绍"]).map((label,i)=>field(label,i===3?"multiline":"text"))};
   const sections=d.inputs.filter(f=>f.kind==="multiline" && f.label!=="报告日期");
-  return {...base,scenario,output:"document",inputs:[field("报告日期","date"),
-    ...(sections.length?sections.slice(0,15):["本周进展","风险与问题","下周计划"].map(s=>field(s,"multiline")))]};
+  return {...base,scenario,output:"document",inputs:[field(en?"Report date":"报告日期","date"),
+    ...(sections.length?sections.slice(0,15):(en?["Progress","Risks and issues","Next week"]:["本周进展","风险与问题","下周计划"]).map(s=>field(s,"multiline")))]};
 }
 
-// A fixed export has no local IDs, rows, table names, input values or grants.
+// No binding metadata, rows, default values or grants. Authors review free text before publishing.
 export interface AppCopy {
   version:number;
   definition:Definition;

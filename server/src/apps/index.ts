@@ -61,6 +61,19 @@ export class LightApps {
       id TEXT, version INTEGER, definition TEXT NOT NULL, bindings TEXT NOT NULL,
       PRIMARY KEY(id, version))`);
   }
+  // The caller wraps all cleanup in one storage transaction. Published snapshots
+  // and conversations have separate retention controls.
+  remove(id:string,version?:number) {
+    const current=this.latest(str(id));
+    check(current,"找不到应用",404);
+    check(version===undefined || version===current.version,"应用已更新，请重新打开",409);
+    const sql=this.deps.sql;
+    if(this.deps.tables().journal)
+      sql.exec("DELETE FROM tbl_app_results WHERE run IN (SELECT run FROM light_app_runs WHERE app=?)",id);
+    sql.exec("DELETE FROM light_app_runs WHERE app=?",id);
+    sql.exec("DELETE FROM light_app_imports WHERE app=?",id);
+    sql.exec("DELETE FROM light_app_versions WHERE id=?",id);
+  }
   latest(id:string):SavedApp|null {
     const row=this.deps.sql.exec<{definition:string;bindings:string;version:number}>(
       "SELECT definition,bindings,version FROM light_app_versions WHERE id=? ORDER BY version DESC LIMIT 1",id).toArray()[0];
@@ -82,7 +95,7 @@ export class LightApps {
   save(input: Partial<SavedApp>): SavedApp {
     const def = definition(input?.definition);
     check(Array.isArray(input.bindings) && input.bindings.length <= 10);
-    const bindings = input.bindings.map(b => this.binding(b));
+    const bindings = def.scenario==="weekly"?[]:input.bindings.map(b => this.binding(b));
     if(def.scenario==="quote" || def.scenario==="leads") check(bindings.length===1,"请绑定一张表格");
     const id = input.id === undefined ? crypto.randomUUID() : str(input.id);
     const version = input.version ?? 0;
@@ -141,8 +154,9 @@ export class LightApps {
     if(value && typeof value==="object" && "scenario" in value) {
       const {scenario,...base}=value;
       check(scenario==="weekly" || scenario==="quote" || scenario==="leads");
-      value=specialize(definition(base),scenario);
+      value=specialize(definition(base),scenario,input.language);
     }
-    return {definition:definition(value), bindings:bindings.map(b=>this.binding(b))};
+    const def=definition(value);
+    return {definition:def, bindings:def.scenario==="weekly"?[]:bindings.map(b=>this.binding(b))};
   }
 }

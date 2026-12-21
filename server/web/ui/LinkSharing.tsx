@@ -356,6 +356,7 @@ export function SharePanel({ target, nativeCopy }: { target?: Source; nativeCopy
               ))}
             </fieldset>
           )}
+          {preview.content.app && <small>{t("请检查名称、参数名和说明中是否仍含表名、默认值或私人资料。")}</small>}
           {preview.content.app && <label><input type="checkbox" checked={reviewed} onChange={e=>setReviewed(e.target.checked)}/> {t("我已核对副本内容，可以分享给所选组织的成员")}</label>}
           {!preview.existing && <Policy {...{ nativeCopy, expires, setExpires, password, setPassword }} />}
           <div className="link-actions">

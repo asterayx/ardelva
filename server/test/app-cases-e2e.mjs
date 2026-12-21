@@ -3,6 +3,9 @@ import { createServer } from "node:http";
 import { readFile,writeFile } from "node:fs/promises";
 import { launchBrowser, startDevServer } from "./embed/host.mjs";
 
+let release,started;
+const waiting=new Promise(resolve=>{started=resolve;});
+const gate=new Promise(resolve=>{release=resolve;});
 const searches=[];
 const llm=createServer(async(req,res)=>{
   let data="";
@@ -24,6 +27,7 @@ const llm=createServer(async(req,res)=>{
       inputs:["进展","问题"].map(label=>({label,kind:"multiline",value:""}))});
   }else if(data.includes("执行保存的轻应用")){
     const payload=JSON.parse(body.messages.at(-1).content);
+    if(payload.sections?.some(s=>s.material==="等待刷新")){started();await gate;}
     content=JSON.stringify(payload.sections?payload.sections.map(s=>({id:s.id,text:"已汇总 "+s.material})):
       payload.hits.map((h,index)=>({index,name:h.title,draft:(payload.language==="法语"?"Bonjour ":"Hallo ")+h.title+(payload.language==="法语"?",\nNous souhaitons vous présenter nos équipements industriels. Seriez-vous disponible pour un bref échange cette semaine ?\nCordialement,\nÉquipe commerciale":"")})));
   }
@@ -73,7 +77,7 @@ try {
   await page.getByText("做成小应用",{exact:true}).click();
   await modal.locator("textarea").last().fill("按目录价生成报价");
   await make();
-  await fill("客户信息","示例客户");
+  await fill("客户信息","Müller GmbH, Kölner Straße 5, François à Lyon");
   await click("添加产品");
   for(const [i,q,p] of [[0,"10","90"],[1,"5","85"]]){
     await modal.getByLabel("产品 "+(i+1),{exact:true}).selectOption({index:i+1});
@@ -103,13 +107,30 @@ try {
   await page.goto(dev.base+"/c/"+conv);
   await page.getByRole("button",{name:"做成小应用"}).last().click();
   await make();
+  await fill("报告日期","2026-02-10");await fill("进展","等待刷新");
+  await click("运行");
+  await Promise.race([waiting,new Promise((_,reject)=>setTimeout(()=>reject(Error("model timeout")),10000).unref())]);
+  await page.reload();
+  await page.goto(dev.base+"/tables");
+  await page.getByRole("button",{name:"我的应用",exact:true}).last().click();
+  await modal.getByText("行政周报",{exact:true}).click();
+  await click("填写并运行");
+  await modal.getByText(/上次运行仍在进行|上次运行失败/).waitFor();
+  assert.ok(await modal.getByRole("button",{name:"编辑应用"}).isEnabled());
   await fill("报告日期","2026-02-10");await fill("进展","入职三人");
   await click("运行");
   const md=await download(modal,/\.md$/);
+  release();
   assert.match(md,/2026-02-10.*入职三人.*缺失材料\n问题/s);
   if(process.env.APP_CASE_DIR)await writeFile(process.env.APP_CASE_DIR+"/weekly.md",md);
   await click("关闭");
-  console.log("Report sections and download verified");
+  await page.getByRole("button",{name:"我的应用",exact:true}).last().click();
+  page.once("dialog",dialog=>dialog.accept());
+  await modal.locator(".la-choice").filter({hasText:"行政周报"}).getByRole("button",{name:"删除应用"}).click();
+  await modal.getByText("行政周报",{exact:true}).waitFor({state:"detached"});
+  assert.equal((await dev.api("GET","/light-apps")).items.length,1);
+  await click("关闭");
+  console.log("Refresh during run, retry, report download and deletion verified");
 
   const customers=await dev.api("POST","/tables",{name:"客户表",columns:[{name:"客户名称",type:"text"},{name:"来源链接",type:"text"}]});
   await dev.api("POST","/tables/"+customers.id+"/rows",{rows:[{客户名称:"Existing",来源链接:"https://existing.example"}]});

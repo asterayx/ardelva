@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
 import {fakeSql} from "./memory-helpers";
+import {trError} from "../src/i18n";
 import {Store} from "../src/store";
 import {TablesService} from "../src/tables";
 import {LightApps} from "../src/apps";
@@ -53,7 +54,7 @@ test("产品表五组复用、精确舍入、拒绝伪造目录价与越界选�
   await assert.rejects(start([line("missing","1","90")]));
   await assert.rejects(start([line(a.id,"1","101")]));
   tables.updateRows(t.id,[{id:a.id,values:{目录价:123}}]);
-  await assert.rejects(start([line(a.id,"1","90")]),/重新绑定/);
+  assert.match((await start([line(a.id,"1","90")])).text!,/110.70/);
   assert.deepEqual(runs.result(first.run)?.file,first.file);
 });
 
@@ -95,9 +96,9 @@ test("逐次授权获客，排除制造商、重复公司与来源，拒绝未�
 });
 
 test("名录中不同公司可以共用来源，已确认客户仍按名称去重，异常文字触发复核",async()=>{
-  const {host,runs,request,apps}=setup("leads");
+  const {host,runs,request}=setup("leads");
   const url="https://brand.example/de/haendler";
-  host.search=async()=>[{title:"Dealer directory",url,snippet:"Nord GmbH · West GmbH · Alpha"}];
+  host.search=async()=>[{title:"Authorized distributor of the manufacturer",url,snippet:"Nord GmbH · West GmbH · Alpha"}];
   host.execute=async()=>JSON.stringify(["Nord GmbH","West GmbH","Alpha"].map(name=>({
     index:0,name,draft:name.startsWith("Nord")?"Guten Tag, портфолио":"Guten Tag",
   })));
@@ -107,9 +108,7 @@ test("名录中不同公司可以共用来源，已确认客户仍按名称去�
   assert.ok(first.leads![0].mixedLanguage && !first.leads![1].mixedLanguage);
   const p=first.proposal!;
   runs.review({run:first.run,token:p.token,rows:p.rows.slice(0,1),confirm:true});
-  const app=apps.list()[0];
-  const updated=apps.save({...app,bindings:app.bindings.map(b=>({...b,seq:host.tables.seq()}))});
-  const again=await runs.start({...input,version:updated.version,run:crypto.randomUUID()});
+  const again=await runs.start({...input,run:crypto.randomUUID()});
   assert.deepEqual(again.leads?.map(l=>l.name),["West GmbH"]);
 });
 
@@ -119,4 +118,48 @@ test("周报不接受模型填入的空缺栏目和重复编号",async()=>{
     host.execute=async()=>JSON.stringify(ids.map(id=>({id,text:"内容"})));
     await assert.rejects(runs.start({...request,run:crypto.randomUUID(),values:["2026-03-06","材料","","计划"]}),/周报栏目/);
   }
+});
+
+test("整视图运行期间和写入确认前分别校验，成功追加后可再次运行",async()=>{
+  const {host,runs,request,tables,t}=setup("leads");
+  const start=()=>runs.start({...request,values:["DE","dealer","de","P"],search:true,run:crypto.randomUUID()});
+  const first=await start(), p=first.proposal!;
+  const execute=host.execute;
+  host.execute=async(...args)=>{
+    tables.insertRows(t.id,[{名称:"另一个设备写入"}]);
+    return execute(...args);
+  };
+  await assert.rejects(start(),/变化/);
+  assert.throws(()=>runs.review({run:first.run,token:p.token,rows:p.rows,confirm:true}),/变化/);
+  host.execute=execute;
+  const retry=await start();
+  runs.review({run:retry.run,token:retry.proposal!.token,rows:retry.proposal!.rows,confirm:true});
+  assert.equal((await start()).leads?.length,0);
+});
+
+test("周报丢弃未使用的表，英文模板按账户语言生成",async()=>{
+  const {apps,host,runs,request,tables,t}=setup("weekly");
+  host.language="en";
+  const app=apps.list()[0];
+  const base={name:"Report",output:"document" as const,instructions:"Summarize",inputs:[]};
+  const saved=apps.save({...app,definition:specialize(base,"weekly","en"),
+    bindings:[{id:t.id,name:t.name,seq:tables.seq(),rows:[]}]});
+  assert.deepEqual(saved.bindings,[]);
+  tables.deleteTable(t.id);
+  const run=await runs.start({...request,version:saved.version,run:crypto.randomUUID(),values:["2026-03-06","Done","","Plan"]});
+  assert.match(run.text!,/Risks and issues\nPending.*Missing information\nRisks and issues/s);
+  assert.equal(specialize(base,"leads","en").inputs[0].label,"Target market");
+  assert.equal(specialize(base,"quote","en").inputs[0].label,"Customer information");
+});
+
+test("英文报价按 WinAnsi 输出西欧文字，无法表示的字符报错",async()=>{
+  const {host,runs,request,a}=setup("quote");
+  host.language="en";
+  assert.match(trError("en","请选择有效产品并输入正整数数量"),/valid product/);
+  const start=(customer:string)=>runs.start({...request,run:crypto.randomUUID(),values:[customer],lines:[{product:a.id,quantity:"1",percent:"90"}]});
+  const r=await start("Müller, Köln, Straße, François");
+  assert.match(r.text!,/Quotation.*Total CNY 900.00/s);
+  assert.match(r.file!.content,/WinAnsiEncoding/);
+  assert.ok(r.file!.content.includes(Buffer.from("Köln, Straße, François","latin1").toString("hex")));
+  await assert.rejects(start("서울"),/无法显示/);
 });

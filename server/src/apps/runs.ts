@@ -6,6 +6,7 @@ import type { AppRows, AppRun, Binding, RunInput, SavedApp } from "./types";
 import type { TablesService } from "../tables";
 
 interface Host {
+  language?:"zh"|"en";
   sql: SqlStorage;
   tables: TablesService;
   atomic<T>(work:()=>T):T;
@@ -47,13 +48,21 @@ export class AppRuns {
   private update(r:AppRun) {
     this.h.sql.exec("UPDATE light_app_runs SET conv=?, data=? WHERE run=?",r.conv??null,JSON.stringify(r),r.run);
   }
-  private load(id:string, version:number):SavedApp {
+  private load(id:string, version:number, snapshot?:number):SavedApp {
     const row=this.h.sql.exec<{version:number;definition:string;bindings:string}>(
       "SELECT version,definition,bindings FROM light_app_versions WHERE id=? ORDER BY version DESC LIMIT 1",id).toArray()[0];
     check(row?.version===version,"应用已更新，请重新打开",409);
-    const bindings:Binding[]=JSON.parse(row.bindings);
-    for (const b of bindings) check(this.h.tables.matchesSource(b),"表格或选区已变化，请重新绑定后保存",409);
-    return {id,version,definition:definition(JSON.parse(row.definition)),bindings};
+    const def=definition(JSON.parse(row.definition));
+    const bindings:Binding[]=def.scenario==="weekly"?[]:JSON.parse(row.bindings);
+    for (const b of bindings) {
+      // Whole views follow committed changes between runs. Explicit selections stay pinned.
+      if(!b.rows.length)b.seq=snapshot??this.h.tables.seq();
+      if(!b.rows.length && snapshot!==undefined && this.h.tables.matchesSource({...b,seq:this.h.tables.seq()}))
+        check(this.h.tables.sourceCurrent(b.id,snapshot),"表格在运行后发生变化，请重新运行",409);
+      else check(this.h.tables.matchesSource(b),"表格或选区已变化，请重新绑定后保存",409);
+      b.name=this.h.tables.get(b.id)!.name;
+    }
+    return {id,version,definition:def,bindings};
   }
   private source(b:Binding) {
     const t=this.h.tables.get(b.id)!;
@@ -80,7 +89,8 @@ export class AppRuns {
       check(prior.request===request,"运行参数已变化，请重新运行",409);
       return prior.result;
     }
-    const app=this.load(id,version);
+    const snapshot=this.h.tables.seq();
+    const app=this.load(id,version,snapshot);
     const def=app.definition;
     check(values.length===def.inputs.length && values.every((v,i)=>typeof v==="string" && (v.trim() || (def.scenario==="weekly" && i>0))),"请填写所有参数");
     const inputs=definition({...def,inputs:def.inputs.map((f,i)=>({...f,value:values[i]}))}).inputs;
@@ -90,22 +100,23 @@ export class AppRuns {
     const r:AppRun={id,version,run,trial,started:Date.now(),status:"running"};
     if(!trial) this.h.sql.exec("INSERT INTO light_app_runs(run,app,version,request,data) VALUES(?,?,?,?,?)",run,id,version,request,JSON.stringify(r));
     try {
-      const validate=()=>{this.load(id,version);};
+      const validate=()=>{this.load(id,version,snapshot);};
       const [b]=app.bindings;
       const filename=def.name.replace(/[^a-zA-Z0-9一-鿿_-]/g,"_")+"-"+run.slice(0,8);
+      const en=this.h.language==="en";
       let raw:string;
       if(def.scenario==="quote"){
-        raw=quote(values[0],this.products(id,version),body.lines);
+        raw=quote(values[0],this.products(id,version),body.lines,en);
         r.file={name:filename+".pdf",format:"pdf",content:quotePDF(raw)};
       } else if(def.scenario==="weekly"){
-        raw=await weekly(def,values,this.h.execute,validate);
+        raw=await weekly(def,values,this.h.execute,validate,en);
         r.file={name:filename+".md",format:"md",content:raw};
       } else if(def.scenario==="leads"){
         check(body.search===true && this.h.search,"请确认本次联网搜索并配置网页搜索服务");
         const {leads,rows}=await prospect(this.h.tables,b,def,values,this.h.search,this.h.execute,validate);
         r.leads=leads;
-        raw=leads.map(l=>[l.name,l.url,...(l.mixedLanguage?["草稿可能混入其他语言，请核对后再使用。"]:[]),l.draft].join("\n")).join("\n\n")||"未找到符合筛选条件的新客户";
-        if(!trial && rows.length) r.proposal={target:b.id,name:b.name,rows,token:crypto.randomUUID(),committed:false};
+        raw=leads.map(l=>[l.name,l.url,...(l.mixedLanguage?[en?"The draft may mix languages. Review it before use.":"草稿可能混入其他语言，请核对后再使用。"]:[]),l.draft].join("\n")).join("\n\n")||(en?"No new customers matched the filters":"未找到符合筛选条件的新客户");
+        if(!trial && rows.length) r.proposal={seq:snapshot,target:b.id,name:b.name,rows,token:crypto.randomUUID(),committed:false};
       } else raw=(await this.h.execute(data,validate)).trim();
       validate();
       if(!trial) check(this.find(run)?.result.status==="running","运行已过期，请重新运行",409);
@@ -118,7 +129,7 @@ export class AppRuns {
         r.text=JSON.stringify(rows,null,2);
         const [b]=app.bindings;
         if(!trial && app.bindings.length===1 && this.writable(b,rows))
-          r.proposal={target:b.id,name:b.name,rows,token:crypto.randomUUID(),committed:false};
+          r.proposal={seq:snapshot,target:b.id,name:b.name,rows,token:crypto.randomUUID(),committed:false};
       }
       r.status="done";
       if(trial) return r;
@@ -154,7 +165,8 @@ export class AppRuns {
         if(p.committed) return r;
       }
       check(!p.committed,"已提交",409);
-      const app=this.load(r.id,r.version);
+      check(p.seq!==undefined,"待写入内容已变化，请重新审核",409);
+      const app=this.load(r.id,r.version,p.seq);
       const b=app.bindings[0];
       check(b?.id===p.target && this.writable(b,body.rows),"只支持匹配的文本和数字列");
       if(body.confirm) {

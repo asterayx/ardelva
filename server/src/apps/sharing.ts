@@ -9,15 +9,25 @@ const sensitive = /https?:\/\/|www\.|[\w.+-]+@[\w.-]+\.[a-z]{2,}|(?:\d[ .()-]?){
 
 export function exportCopy(app:SavedApp):AppCopy {
   const d=definition(app.definition);
-  const privateTerms=[app.id,...app.bindings.flatMap(b=>[b.id,b.view,b.name,...b.rows]),
-    ...d.inputs.map(f=>f.value.trim()).filter(s=>s.length>=2)].sort((a,b)=>(b?.length??0)-(a?.length??0));
-  function clean(value:string) {
-    for(const term of privateTerms) if(term && term.length>=2)value=value.replaceAll(term,"〔已隐藏〕");
+  const ids=[app.id,...app.bindings.flatMap(b=>[b.id,b.view,...b.rows])]
+    .filter((s):s is string=>!!s).sort((a,b)=>b.length-a.length);
+  // Keep labels intact. Only redact longer references in instructions, never
+  // short words such as 客户 or 德语. The author reviews the resulting text.
+  const terms=[...app.bindings.map(b=>b.name),...d.inputs.map(f=>f.value.trim())]
+    .filter(s=>s.length>=4).sort((a,b)=>b.length-a.length);
+  function clean(value:string, instructions=false) {
+    for(const id of ids)value=value.replaceAll(id,"〔已隐藏〕");
+    if(instructions)for(const term of terms){
+      value=value.replaceAll(term,(_,offset:number)=>{
+        const adjacent=(value[offset-1]??"")+(value[offset+term.length]??"");
+        return /[a-z0-9]/i.test(adjacent)?term:"〔已隐藏〕";
+      });
+    }
     check(!sensitive.test(value.normalize("NFKC")),"分享内容可能含有联系方式、链接或凭证，请先修改应用名称、参数名或执行说明");
     return value;
   }
   const portable=definition({
-    scenario:d.scenario,output:d.output,name:clean(d.name),instructions:clean(d.instructions),
+    scenario:d.scenario,output:d.output,name:clean(d.name),instructions:clean(d.instructions,true),
     inputs:d.inputs.map(f=>({label:clean(f.label),kind:f.kind,value:""})),
   });
   return {version:app.version,definition:portable,tables:d.scenario==="weekly"?0:app.bindings.length};

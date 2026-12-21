@@ -2183,6 +2183,8 @@ export class UserAgent extends DurableObject<Env> {
     if (path === "/light-apps" || path.startsWith("/light-apps/")) {
       if (this.localLibrary || this.demoVisitor) return fail("此账号不可用", 403);
       const apps=this.lightApps(req.signal);
+      const shown=req.headers.get("x-ardelva-lang");
+      const language=shown==="en" || shown==="zh"?shown:this.lang;
       try {
         if (path === "/light-apps/import" && m === "POST") {
           const bytes=await limitedBody(req,64*1024);
@@ -2201,7 +2203,6 @@ export class UserAgent extends DurableObject<Env> {
           if(view.version!==body.version || copy.version!==body.appVersion)return fail("请重新预览共享应用",409);
           return json(this.ctx.storage.transactionSync(()=>{
             const sql=this.ctx.storage.sql;
-            sql.exec("CREATE TABLE IF NOT EXISTS light_app_imports(receipt TEXT PRIMARY KEY,app TEXT NOT NULL)");
             const prior=sql.exec<{app:string}>("SELECT app FROM light_app_imports WHERE receipt=?",receipt).toArray()[0];
             if(prior)return {id:prior.app,existing:true};
             const saved=installCopy(apps,this.tables,copy,body.bindings);
@@ -2216,6 +2217,7 @@ export class UserAgent extends DurableObject<Env> {
         }
         if (path === "/light-apps/runs" || path === "/light-apps/review") {
           const runs=new AppRuns({
+            language,
             sql:this.ctx.storage.sql,tables:this.tables,
             atomic:work=>this.ctx.storage.transactionSync(work),
             search:async query=>{
@@ -2243,9 +2245,18 @@ export class UserAgent extends DurableObject<Env> {
           if(path==="/light-apps/review") return json(runs.review(await req.json()));
           return json(await runs.start(await req.json()));
         }
+        if (m === "DELETE" && path === "/light-apps") {
+          const id=url.searchParams.get("id")??"";
+          const version=url.searchParams.get("version");
+          this.ctx.storage.transactionSync(()=>apps.remove(id,version===null?undefined:Number(version)));
+          return json({ok:true});
+        }
         if (m === "GET" && path === "/light-apps") return json({ items: apps.list() });
         if (m !== "POST") return fail("Method not allowed", 405);
-        if (path === "/light-apps/generate") return json(await apps.generate(await req.json()));
+        if (path === "/light-apps/generate") {
+          const input=await req.json<Parameters<typeof apps.generate>[0]>();
+          return json(await apps.generate({...input,language:input?.language??language}));
+        }
         if(path!=="/light-apps") return fail("Not found",404);
         return json(apps.save(await req.json()));
       } catch (error) {

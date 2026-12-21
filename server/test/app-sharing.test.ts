@@ -70,3 +70,12 @@ test("报价与获客校验可用列，不匹配时不创建应用，周报无�
   const weekly=exportCopy({...original,definition:specialize(original.definition,"weekly"),bindings:[]});
   assert.equal(installCopy(apps,tables,weekly,[]).definition.scenario,"weekly");
 });
+
+test("短表名和默认值不破坏参数名和说明",()=>{
+  const copy=exportCopy({...original,bindings:[{...original.bindings[0],name:"客户"}],
+    definition:{...original.definition,instructions:"用德语撰写德国客户的邮件",inputs:[
+      {label:"客户类型",kind:"text",value:"德国"},{label:"语言",kind:"text",value:"德语"}]}});
+  assert.equal(copy.definition.inputs[0].label,"客户类型");
+  assert.equal(copy.definition.instructions,"用德语撰写德国客户的邮件");
+  assert.ok(copy.definition.inputs.every(i=>!i.value));
+});
