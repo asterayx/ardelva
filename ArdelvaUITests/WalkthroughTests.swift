@@ -468,9 +468,9 @@ final class WalkthroughTests: XCTestCase {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("open-files-\(stamp)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
-        let zipName = "UI打开测试 \(stamp).zip", mdName = "UI打开测试 \(stamp).md"
+        let zipName = "UI打开测试 \(stamp).txt", mdName = "UI打开测试 \(stamp).md"
         let zip = dir.appendingPathComponent(zipName), md = dir.appendingPathComponent(mdName)
-        try Data((0..<2048).map { UInt8($0 % 251) }).write(to: zip)
+        try Data(String(repeating: "别的 App 里复制出来的一段文字。\n", count: 200).utf8).write(to: zip)
         let body = "从别的 App 打开的 Markdown \(stamp)"
         try Data("# UI打开测试\n\n\(body)\n".utf8).write(to: md)
 
@@ -491,12 +491,17 @@ final class WalkthroughTests: XCTestCase {
             if confirm.waitForExistence(timeout: 3) { confirm.tap() }
             #endif
         }
-        // 压缩包：存进「附件」，系统预览里显示文件名
+        // 文本文件（.txt 不是 Markdown）：存进「附件」，系统预览里显示文件名
         open(zip)
         let stem = (zipName as NSString).deletingPathExtension
         let preview = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", stem, stem)).firstMatch
-        XCTAssertTrue(preview.waitForExistence(timeout: external ? 40 : 20), "压缩包没打开预览")
-        snap("open-1-zip")
+        XCTAssertTrue(preview.waitForExistence(timeout: external ? 40 : 20), "文本文件没打开预览")
+        snap("open-1-txt")
+        // 预览上的按钮要能点：点关闭，预览关掉（曾经弹出来以后什么都点不动，只能滚动）
+        let close = app.buttons.matching(NSPredicate(format: "label IN %@ OR identifier IN %@", ["关闭", "完成", "Close", "Done"], ["QLOverlayDoneButtonAccessibilityIdentifier", "Done"])).firstMatch
+        XCTAssertTrue(close.waitForExistence(timeout: 10), "预览上没有关闭按钮")
+        close.tap()
+        XCTAssertTrue(waitGone(preview, timeout: 10), "点了关闭，预览没关掉")
         // Markdown：存成笔记直接打开，上一个预览要关掉
         open(md)
         XCTAssertTrue(waitShown(noteText(body), timeout: external ? 40 : 20), "Markdown 没打开成笔记")
