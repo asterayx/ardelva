@@ -411,7 +411,8 @@ final class WalkthroughTests: XCTestCase {
         #endif
 
         let web = app.webViews.firstMatch
-        let text = { (s: String) in web.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", s)).firstMatch }
+        // 网页里的文字：iOS 上在 label 里，Mac 上在 value 里
+        let text = { (s: String) in web.staticTexts.matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", s, s)).firstMatch }
         // 原文要等同步到这台设备：没到之前显示「无法预览」，点重试
         let end = Date().addingTimeInterval(60)
         while !text("1 / 2").exists, Date() < end {
@@ -423,7 +424,7 @@ final class WalkthroughTests: XCTestCase {
         web.buttons["下一页"].firstMatch.tap()
         XCTAssertTrue(text("2 / 2").waitForExistence(timeout: 10), "翻不到第 2 页")
         // 摘要：AI 摘要，或原文摘录（没配模型、模型超时）。服务器等模型最多 45 秒
-        let heading = web.staticTexts.matching(NSPredicate(format: "label == %@ OR label == %@", "AI 摘要", "原文摘录")).firstMatch
+        let heading = web.staticTexts.matching(NSPredicate(format: "label IN %@ OR value IN %@", ["AI 摘要", "原文摘录"], ["AI 摘要", "原文摘录"])).firstMatch
         XCTAssertTrue(heading.waitForExistence(timeout: 90), "摘要没出来")
         XCTAssertFalse(text("摘要暂时不可用").exists, "摘要报错")
         snap("doc-2-summary")
@@ -441,7 +442,11 @@ final class WalkthroughTests: XCTestCase {
         ask.tap()
         XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@ OR placeholderValue CONTAINS %@", "问这个文件", "问这个文件")).firstMatch.waitForExistence(timeout: 10), "没打开文档问答")
         snap("doc-3-ask")
+        #if targetEnvironment(macCatalyst)
+        app.typeKey(.escape, modifierFlags: [])   // Mac 上的弹出页不能往下滑关掉
+        #else
         app.swipeDown(velocity: .fast)
+        #endif
         let share = web.buttons["分享"].firstMatch
         XCTAssertTrue(share.waitForExistence(timeout: 10))
         reveal(share)

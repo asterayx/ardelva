@@ -89,7 +89,7 @@ function Pages({note,page,go,expanded,expand,source}:{source:React.RefObject<Rea
       : !reader && <small>{t("正在打开文档…")}</small>}
     <div className="doc-bar">
       {button(t("上一页"),<ChevronLeft/>,()=>go(page-1),page<=1)}
-      <span aria-live="polite">{page} / {reader?.count ?? "…"}</span>
+      <span aria-live="polite">{`${page} / ${reader?.count ?? "…"}`}</span>
       {button(t("下一页"),<ChevronRight/>,()=>go(page+1),!reader||page>=reader.count)}
       {button(t("缩小"),<Minus/>,()=>setZoom(zoom-.5),zoom<=1)}
       {button(t("放大"),<Plus/>,()=>setZoom(zoom+.5),zoom>=3)}
