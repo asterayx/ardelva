@@ -32,6 +32,8 @@ export const plan: Record<string, string> = {
   "请助理按收集时间预览日程":"Preview event with AI using capture time",
   "缺少原始时间，请在日历中手动安排":"Original timestamp unavailable. Schedule manually in Calendar.",
   "收件箱": "Inbox",
+  "记到收件箱": "Add to inbox",
+  "按 GTD 记一条待办：选好阶段，写进收件箱笔记": "Capture a task the GTD way: pick a stage and save it to your inbox note",
   "下一步行动": "Next actions",
   "等待跟进": "Waiting for",
   "将来再做": "Someday",

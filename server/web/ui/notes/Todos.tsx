@@ -183,14 +183,15 @@ export function TodoPanel({ onOpen, mail = false, onSelection }: {
   return (
     <div className="todo-panel" tabIndex={0} onKeyDown={keys.onKeyDown} aria-label={mail ? tr("邮件") : tr("待办")}>
       {!mail&&<div style={{display:"flex",gap:8,padding:8,flexWrap:"wrap"}}>
-        <select className="select" style={{width:"auto"}} aria-label="GTD" value={filter} onChange={e=>setFilter(e.target.value)}>
+        {/* 选完就让下拉框失去焦点：WebKit（App 里的内置网页）里已经聚焦的下拉框再点不弹出选项，要先点别处 */}
+        <select className="select sm" style={{width:"auto"}} aria-label="GTD" value={filter} onChange={e=>{setFilter(e.target.value);e.currentTarget.blur();}}>
           <option value="">{tr("全部待办")}</option>
           {stages.map(k=><option key={k} value={k}>{tr(labels[k])}</option>)}
         </select>
-        <button className="btn sm" onClick={()=>setCapture(true)}>+ {tr("收件箱")}</button>
+        <button className="btn sm" title={tr("按 GTD 记一条待办：选好阶段，写进收件箱笔记")} onClick={()=>setCapture(true)}>+ {tr("记到收件箱")}</button>
         {filter==="next"&&<>
-          {(["context","energy","minutes"] as const).map(k=><input key={k} className="input" style={{width:110}} type={k==="minutes"?"number":"text"} min={1} placeholder={tr(k==="minutes"?"剩余分钟数":k==="context"?"情境":"精力")} value={limits[k]} onChange={e=>limit({...limits,[k]:e.target.value})}/>)}
-          <select className="select" style={{width:"auto"}} value={limits.priority} onChange={e=>limit({...limits,priority:e.target.value})}>
+          {(["context","energy","minutes"] as const).map(k=><input key={k} className="input sm" style={{width:110}} type={k==="minutes"?"number":"text"} min={1} placeholder={tr(k==="minutes"?"剩余分钟数":k==="context"?"情境":"精力")} value={limits[k]} onChange={e=>limit({...limits,[k]:e.target.value})}/>)}
+          <select className="select sm" style={{width:"auto"}} value={limits.priority} onChange={e=>{limit({...limits,priority:e.target.value});e.currentTarget.blur();}}>
             <option value="">{tr("优先级")}</option>
             {Object.entries(PRIORITY_SIGN).map(([k,v])=><option key={k} value={k}>{v}</option>)}
           </select>

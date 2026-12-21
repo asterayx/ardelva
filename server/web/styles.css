@@ -231,6 +231,7 @@ a:hover { text-decoration: underline; text-underline-offset: 2px; }
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none' stroke='%23a6b7bd' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 4.5 6 7.5 9 4.5'/%3E%3C/svg%3E");
 }
 .select.sm { height: var(--compact-h); font-size: var(--fs-sm); padding-left: 9px; padding-right: 26px; background-position: right 8px center; border-radius: var(--r-md); }
+.input.sm { height: var(--compact-h); font-size: var(--fs-sm); padding-inline: 9px; border-radius: var(--r-md); }
 .field { display: grid; gap: 6px; margin-bottom: 14px; }
 .field > span { font-size: var(--fs-sm); color: var(--ink-2); font-weight: 550; }
 .hint { font-size: var(--fs-sm); color: var(--ink-3); line-height: 1.55; text-wrap: pretty; }
@@ -840,6 +841,8 @@ table.plain tr.clickable:hover td { background: rgba(127, 120, 105, 0.05); }
 .note-editor .cm-h { font-weight: 600; line-height: 1.35; letter-spacing: 0.005em; }
 /* 空行（段落之间）：约一个段距高 */
 .note-editor .cm-line.cm-blank { line-height: 0.85em; }
+/* 听写的灰字挂在空行上（文档里那一行还是空的）：按正文行高排，否则折行后几行叠在一起 */
+.note-editor .cm-line.cm-blank:has(.cm-dictating) { line-height: inherit; }
 /* 列表项之间留一点距离，和对话里的列表一样 */
 .note-editor .cm-line.cm-li { padding-top: 0.125em; padding-bottom: 0.125em; }
 .note-editor .cm-h1 { font-size: 1.56em; padding-top: 0.45em; padding-bottom: 0.1em; }
