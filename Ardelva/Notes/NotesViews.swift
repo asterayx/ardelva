@@ -132,6 +132,8 @@ struct NotesHomeView: View {
             guard let p = notes.openPath else { return }
             notes.openPath = nil
             workspace?.current = .home
+            // 上一个附件的系统预览还开着：先关掉，不然盖住要打开的这一篇
+            previewFile = nil
             // 链接到 PDF / PPT（对话里的引用、ardelva://note?path=）：打开文档那一屏
             if NotePaths.isDocument(p) {
                 path = [.network(NotePaths.documentScreen(p), NotePaths.fileName(p))]
