@@ -467,15 +467,24 @@ final class WalkthroughTests: XCTestCase {
         var url = URLComponents(string: "ardelva://note")!
         url.queryItems = [URLQueryItem(name: "path", value: notePath)]
         #if targetEnvironment(macCatalyst)
-        app.open(url.url!)
         let springboard = app
         #else
-        XCUIDevice.shared.system.open(url.url!)
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        for label in ["打开", "Open"] where springboard.buttons[label].waitForExistence(timeout: 2) { springboard.buttons[label].tap() }
         #endif
-
-        // 会议笔记要等同步到这台设备、会议列表刷新，录音条才出来
+        // 新会议笔记要先同步到这台设备才打得开：没打开（还停在上一篇）就过一会儿再开一次
+        let title = meeting["title"] as? String ?? ""
+        let heading = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", title)).firstMatch
+        for _ in 0..<6 where !heading.exists {
+            #if targetEnvironment(macCatalyst)
+            app.open(url.url!)
+            #else
+            XCUIDevice.shared.system.open(url.url!)
+            for label in ["打开", "Open"] where springboard.buttons[label].waitForExistence(timeout: 2) { springboard.buttons[label].tap() }
+            #endif
+            _ = heading.waitForExistence(timeout: 10)
+        }
+        XCTAssertTrue(heading.exists, "打不开新建的会议笔记")
+        // 会议列表刷新后录音条才出来
         let record = app.buttons["录音"].firstMatch
         XCTAssertTrue(record.waitForExistence(timeout: 60), "会议笔记上没有录音条")
         let captions = app.buttons["meeting.captions"]
