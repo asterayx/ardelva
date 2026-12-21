@@ -228,7 +228,7 @@ struct ShareView: View {
                             Label("存入个人知识库", systemImage: "square.and.arrow.down").fontWeight(.semibold)
                         }
                     } footer: {
-                        Text("Markdown 文件存成笔记，别的文件存进「附件」。存好后打开 Ardelva 就会打开它。")
+                        Text("Markdown 和 txt 文件存成笔记，别的文件存进「附件」。存好后打开 Ardelva 就会打开它。")
                     }
                 }
 

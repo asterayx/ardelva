@@ -23,6 +23,18 @@ enum ItemLoader {
         var isEmpty: Bool { text.isEmpty && url == nil && attachments.isEmpty && files.isEmpty }
 
         /// 存进笔记库的副本：超过附件上限的不存，记下名字在界面上说明
+        /// Markdown、txt 文件存成笔记，存的是原文件的全文（交给助理的附件会按模型能读的长度截断，不能拿它当原文）。
+        /// Markdown 超过单篇上限的不存；txt 读不出文字或太长的原样存进「附件」（和网页导入一样）
+        mutating func keepText(_ url: URL) {
+            let data = try? Data(contentsOf: url)
+            let title = url.deletingPathExtension().lastPathComponent
+            let txt = url.pathExtension.lowercased() == "txt"
+            let text = data.flatMap { String(data: $0, encoding: .utf8) ?? String(data: $0, encoding: .utf16) }
+            if let text, let data, data.count <= InboxNote.maxBytes { notes.append(InboxNote(title: title, text: text)) }
+            else if txt { keep(url) }
+            else if text != nil { tooBig.append(title) }
+        }
+
         mutating func keep(_ file: URL) {
             let size = (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
             if size > InboxFile.maxBytes { tooBig.append(file.lastPathComponent) } else { files.append(file) }
@@ -42,16 +54,10 @@ enum ItemLoader {
             for p in item.attachments ?? [] {
                 do {
                     if importFiles, let type = markdownType(p) {
-                        // Markdown 文件：按文件取（当作文字取时系统给的可能是文件地址，读不到内容）
+                        // Markdown、txt 文件：按文件取（当作文字取时系统给的可能是文件地址，读不到内容）
                         let url = try await copyFile(p, type)
-                        // 存进笔记库的是原文件的全文：交给助理的附件会按模型能读的长度截断，不能拿它当原文
-                        let data = try? Data(contentsOf: url)
-                        let title = url.deletingPathExtension().lastPathComponent
                         out.attachments.append(try await AttachmentStore.importFile(url))
-                        if let data, let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .utf16) {
-                            if data.count <= InboxNote.maxBytes { out.notes.append(InboxNote(title: title, text: text)) }
-                            else { out.tooBig.append(title) }
-                        }
+                        out.keepText(url)
                     } else if importFiles, p.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
                         let data = try await loadData(p, .image)
                         let name = p.suggestedName.map { ($0 as NSString).pathExtension.isEmpty ? $0 + ".jpg" : $0 } ?? "image.jpg"
@@ -66,7 +72,8 @@ enum ItemLoader {
                         guard let u = try await p.loadItem(forTypeIdentifier: UTType.url.identifier) as? URL else { continue }
                         if u.isFileURL {
                             if importFiles {
-                                out.keep(try copy(u))
+                                let copied = try copy(u)
+                                if textExtensions.contains(copied.pathExtension.lowercased()) { out.keepText(copied) } else { out.keep(copied) }
                                 out.attachments.append(try await AttachmentStore.importFile(u))
                             }
                         } else if out.url == nil {
@@ -90,11 +97,14 @@ enum ItemLoader {
 
     static let markdown = UTType(importedAs: "net.daringfireball.markdown", conformingTo: .plainText)
 
-    /// 这一项是不是 Markdown 文件（有的 App 只标成纯文本，看文件名）
+    /// 存成笔记的文件：Markdown 和纯文本（txt）
+    static let textExtensions: Set<String> = ["md", "markdown", "mdown", "txt"]
+
+    /// 这一项是不是 Markdown 或 txt 文件（有的 App 只标成纯文本，看文件名）
     private static func markdownType(_ p: NSItemProvider) -> UTType? {
         if p.hasItemConformingToTypeIdentifier(markdown.identifier) { return markdown }
         let ext = ((p.suggestedName ?? "") as NSString).pathExtension.lowercased()
-        guard ["md", "markdown", "mdown"].contains(ext) else { return nil }
+        guard textExtensions.contains(ext) else { return nil }
         return [UTType.plainText, .data].first { p.hasItemConformingToTypeIdentifier($0.identifier) }
     }
 

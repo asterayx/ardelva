@@ -174,7 +174,7 @@ extension ArdelvaApp {
     @MainActor func importSharedNotes() { ExternalNotes.importShared(notes: notes, cloud: cloud) }
 }
 
-/// 外面来的文件（「打开方式」、分享、拖进窗口）：Markdown 存进个人库的根目录，以阅读状态打开；别的文件存进「附件」
+/// 外面来的文件（「打开方式」、分享、拖进窗口）：Markdown、txt 存进个人库的根目录，以阅读状态打开；别的文件存进「附件」
 enum ItemTypes {
     static let markdown = UTType(importedAs: "net.daringfireball.markdown", conformingTo: .plainText)
 }
@@ -195,9 +195,11 @@ enum ExternalNotes {
 
     static let markdownExtensions: Set<String> = ["md", "markdown", "mdown"]
     static func isMarkdown(_ url: URL) -> Bool { markdownExtensions.contains(url.pathExtension.lowercased()) }
+    /// 纯文本（txt）和 Markdown 一样存成笔记直接打开；读不出文字或超过单篇笔记上限的，原样存进「附件」（和网页导入一样）
+    static func isPlainText(_ url: URL) -> Bool { url.pathExtension.lowercased() == "txt" }
 
     /// 用 Ardelva 打开的文件（「文件」「访达」里的打开方式、分享到 Ardelva、拖到程序坞的图标上）：
-    /// Markdown 存成笔记，别的文件原样存进「附件」；几个一起来时都存，打开最后一个
+    /// Markdown、txt 存成笔记，别的文件原样存进「附件」；几个一起来时都存，打开最后一个
     @MainActor static func openFiles(_ urls: [URL], notes: NotesStore, cloud: CloudSession) {
         var last: String?
         for url in urls where url.isFileURL {
@@ -205,7 +207,9 @@ enum ExternalNotes {
                 if (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
                     throw CocoaError(.fileReadUnsupportedScheme, userInfo: [NSLocalizedDescriptionKey: String(localized: "不能导入文件夹")])
                 }
-                last = isMarkdown(url) ? try notes.importMarkdownFile(url) : try notes.importAttachmentFile(url)
+                if isMarkdown(url) { last = try notes.importMarkdownFile(url) }
+                else if isPlainText(url), let p = try? notes.importMarkdownFile(url) { last = p }
+                else { last = try notes.importAttachmentFile(url) }
             } catch {
                 cloud.report(String(localized: "「\(url.lastPathComponent)」没能导入：\(error.localizedDescription)"))
             }

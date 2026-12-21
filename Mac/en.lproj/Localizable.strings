@@ -91,7 +91,7 @@
 "MCP 服务器" = "MCP servers";
 "MCP 服务器「%@」连接失败：%@" = "Couldn't connect to MCP server \"%1$@\": %2$@";
 "MCP 错误：%@" = "MCP error: %@";
-"Markdown 文件存成笔记，别的文件存进「附件」。存好后打开 Ardelva 就会打开它。" = "Markdown files are saved as notes and other files go to Attachments. Open Ardelva afterwards and it opens them.";
+"Markdown 和 txt 文件存成笔记，别的文件存进「附件」。存好后打开 Ardelva 就会打开它。" = "Markdown and txt files are saved as notes and other files go to Attachments. Open Ardelva afterwards and it opens them.";
 "Mermaid 图" = "Mermaid diagram";
 "Noto Serif（默认）" = "Noto Serif (default)";
 "OpenAI 兼容 /audio/speech" = "OpenAI-compatible /audio/speech";
