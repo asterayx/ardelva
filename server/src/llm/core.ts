@@ -176,25 +176,31 @@ export function stepRetryable(e: unknown, started: boolean): boolean {
   return started && e instanceof Error;
 }
 
-/// 等响应头、流式输出两次数据之间最多等多久（推理模型思考时也会定期发数据或 ping）
+/// 等响应头、流式输出两次数据之间最多等多久（推理模型思考时也会定期发数据或 ping）。
+/// 第一段数据之前可能是不输出思考过程的模型在想，等得久；已经开始输出以后再停这么久基本是连接卡住了，
+/// 早点中断、整步重发（实测一次输出到一半停住，等满 5 分钟才重试）
 export const HEADER_TIMEOUT = 180_000;
 export const STREAM_IDLE_TIMEOUT = 300_000;
+export const STREAM_STALL_TIMEOUT = 90_000;
 
 /// 读取 SSE 流，把每个 data: 行交给 handler。长时间收不到数据就放弃（连接卡住时不至于永远等下去）
-export async function readSSE(resp: Response, handle: (payload: string) => "done" | void, idleMs = STREAM_IDLE_TIMEOUT): Promise<void> {
+export async function readSSE(resp: Response, handle: (payload: string) => "done" | void, idleMs = STREAM_IDLE_TIMEOUT, stallMs = STREAM_STALL_TIMEOUT): Promise<void> {
   if (!resp.body) return;
   const reader = resp.body.pipeThrough(new TextDecoderStream()).getReader();
+  let started = false;
   const read = () => new Promise<ReadableStreamReadResult<string>>((resolve, reject) => {
+    const wait = started ? Math.min(stallMs, idleMs) : idleMs;
     const t = setTimeout(() => {
       reader.cancel().catch(() => undefined);
-      reject(new LLMError(`模型服务 ${Math.round(idleMs / 1000)} 秒没有输出，已中断`, 0, true));
-    }, idleMs);
+      reject(new LLMError(`模型服务 ${Math.round(wait / 1000)} 秒没有输出，已中断`, 0, true));
+    }, wait);
     reader.read().then((r) => { clearTimeout(t); resolve(r); }, (e) => { clearTimeout(t); reject(e); });
   });
   let buf = "";
   for (;;) {
     const { value, done } = await read();
     if (done) break;
+    started = true;
     buf += value;
     let nl: number;
     while ((nl = buf.indexOf("\n")) >= 0) {
