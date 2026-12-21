@@ -1,7 +1,7 @@
 import { addMissingColumns } from "./schema";
 import { excerptOf } from "./notes/pages";
 import type { ChatMessage, Conversation, ConversationSubject, RunLog, RunRecord, ScheduledTask, UserConfig } from "./types";
-import { emptyConfig, serviceCategory } from "./types";
+import { newMessage, emptyConfig, serviceCategory } from "./types";
 import { hostedModel, hostedReaders, defaultConfig, normalizeDefaultSearchMCP, unlimitInklingOutput, type DefaultModels } from "./defaults";
 import type { OrgOverlay } from "./org/model";
 import { collections } from "./configsync";
@@ -29,6 +29,10 @@ export class Store {
       CREATE TABLE IF NOT EXISTS image_transcripts (
         conv_id TEXT NOT NULL, file_key TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (conv_id, file_key)
       );
+      CREATE TABLE IF NOT EXISTS light_app_runs(
+        run TEXT PRIMARY KEY, app TEXT NOT NULL, version INTEGER NOT NULL, request TEXT NOT NULL,
+        conv TEXT, data TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS light_app_history ON light_app_runs(app,version);
       CREATE TABLE IF NOT EXISTS runs (conv_id TEXT PRIMARY KEY, json TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, json TEXT NOT NULL, created INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS devices (token TEXT PRIMARY KEY, environment TEXT NOT NULL, updated INTEGER NOT NULL, session_id TEXT);
@@ -205,7 +209,14 @@ export class Store {
   touchConversation(id: string) {
     this.sql.exec("UPDATE conversations SET updated = ? WHERE id = ?", Date.now(), id);
   }
+  recordAppRun(conv:string, appRun:NonNullable<ChatMessage["appRun"]>, name:string, inputs:string, text:string) {
+    const conversation=this.createConversation(conv, name+" · v"+appRun.version);
+    this.upsertMessage(conv,newMessage("user",{text:name+"\n"+inputs,appRun}));
+    this.upsertMessage(conv,newMessage("assistant",{text,appRun}));
+    return conversation;
+  }
   deleteConversation(id: string) {
+    this.sql.exec("DELETE FROM light_app_runs WHERE conv = ?",id);
     this.sql.exec("DELETE FROM image_transcripts WHERE conv_id = ?", id);
     this.sql.exec("DELETE FROM messages WHERE conv_id = ?", id);
     this.sql.exec("DELETE FROM runs WHERE conv_id = ?", id);

@@ -1,3 +1,5 @@
+import { canMakeApp, openApps } from "../../lib/lightApps";
+import { AppWindow } from "lucide-react";
 import { isReadme } from "../../lib/libraryOrder";
 import { locateTreeRow } from "./locateTreeRow";
 import { LibraryMatches } from "./LibrarySearch";
@@ -213,6 +215,7 @@ export function SideTables({ location }: { location: string }) {
   };
   return (
     <div className="side-tables">
+      {canMakeApp() && <button className="kb-link" onClick={()=>openApps()}><AppWindow size={16}/>{t("我的应用")}</button>}
       <div className="side-group kb-group kb-group-row">
         <Link href="/tables" className={location === "/tables" ? "active" : ""}>
           {t("表格")}

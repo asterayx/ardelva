@@ -1,3 +1,4 @@
+import { canMakeApp, openApps } from "../lib/lightApps";
 import { loadConfirmed } from "../lib/outbox";
 import {AgentFrame} from "./AgentFrame";
 // Agent 侧栏：每个页面都可以带的同一个助理输入框。自动带上「当前在看的内容」（现在是笔记和选中的文字），
@@ -53,7 +54,8 @@ export interface AgentFile { id: string; path: string; size: number }
 
 const fileName = (p: string) => p.split("/").pop() ?? p;
 
-export function AgentPanel({ visible = true, subject, selection, onClose, onInsert, pageType, files = [], anchor = null, anchorLabel = "", onClearAnchor, onAnswer, currentText, saveCurrent, ask }: {
+export function AgentPanel({ journalDay, visible = true, subject, selection, onClose, onInsert, pageType, files = [], anchor = null, anchorLabel = "", onClearAnchor, onAnswer, currentText, saveCurrent, ask }: {
+  journalDay?: string | null;
   visible?: boolean;
   subject: AgentSubject;
   /// 编辑器里当前选中的文字（没有为空）
@@ -425,6 +427,10 @@ export function AgentPanel({ visible = true, subject, selection, onClose, onInse
       {isFolder && <div className="folder-agent-scope" role="status">{t("工作范围：{path}（含子文件夹）", { path: subject.path })}<div className="muted">{auth.localLibrary ? t("在本机知识库整理；AI 会读取此文件夹内所需内容") : t("云端整理，完成后同步到本机")}</div></div>}
       {confirm.node}
       <MessageList onSend={send} id={convId} messages={messages ?? EMPTY} run={run} loading={!!convId && !messages} onImage={setLightbox} empty={empty} onInsert={onInsert} />
+      {journalDay && staged?.items && canMakeApp() && <button className="btn sm" onClick={()=>openApps({
+        kind:"journal",day:journalDay,noteId:subject.id,
+        questions:(staged.items??[]).filter(q=>staged.picked.includes(q.id)).map(q=>({conv:q.convId,id:q.id,text:q.text,selected:true})),
+      })}>{t("做成小应用")}</button>}
       {staged && (
         <JotMaterial kind={staged.kind} items={staged.items} picked={staged.picked} target={staged.target}
           onPicked={(picked) => setStaged((st) => st && { ...st, picked })} onTarget={(target) => setStaged((st) => st && { ...st, target })}

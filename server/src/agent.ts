@@ -1,3 +1,9 @@
+import { exportCopy, installCopy } from "./apps/sharing";
+import type { Binding as AppBinding } from "./apps/types";
+import { webSearch } from "./tools/search";
+import { pickService } from "./tools/util";
+import { AppRuns } from "./apps/runs";
+import { LightApps, AppError } from "./apps";
 import { serviceCategory } from "./protocol";
 import { geocode, isServerMaps, placeLine } from "./tools/maps";
 import { linkedCredential } from "./personalConnections";
@@ -101,11 +107,26 @@ const IDENTITY_VERIFIED = new Set(["/internal/session", "/internal/auth-code", "
 
 /// 每个用户一个 Durable Object：保存全部数据，运行 agent 任务，维护 WebSocket 连接
 export class UserAgent extends DurableObject<Env> {
+  private lightApps(signal=new AbortController().signal) {
+    return new LightApps({
+      sql: this.ctx.storage.sql,
+      tables: () => this.tables,
+      messages: id => this.store.conversation(id) ? this.store.messages(id) : [],
+      complete: (system, user) => complete(this.assistDeps(), { system, user, label: "轻应用", effort: "low" }, () => undefined, signal),
+    });
+  }
   private shareService?: Shares;
   private get shares() {
     return this.shareService ??= new Shares(this.ctx.storage.sql, this.env, this.userId, this.ctx.id.toString(), this.store, () => this.notes, this.ctx.storage,
       () => this.demoPersonalAccount, () => this.caller(),
-      source => this.localLibrary ? null : this.tables.shareContent(source));
+      source => this.localLibrary ? null : this.tables.shareContent(source),
+      source => {
+        if(this.localLibrary || this.demoVisitor)return null;
+        const saved=this.lightApps().latest(source);
+        if(!saved)return null;
+        const app=exportCopy(saved);
+        return {title:app.definition.name,blocks:[],app};
+      });
   }
   private store: Store;
   private apiLog: ApiLog;
@@ -306,6 +327,7 @@ export class UserAgent extends DurableObject<Env> {
     }), () => ctx.storage.sql.exec("PRAGMA table_info(notes)").toArray().length > 0);
     // 表格（结构化数据）：关联列可以指向笔记
     this.getTables = lazyToolService(() => new TablesService({
+      journal: true,
       sql: ctx.storage.sql,
       removedTable: id => this.getMail.existing()?.campaigns.pauseTable(id),
       removedView: source => {
@@ -1769,7 +1791,11 @@ export class UserAgent extends DurableObject<Env> {
         this.emit({ type: "conversation", conversation });
         return json({ id, version });
       }
-      return this.shares.route(req, seg, url.origin);
+      try { return await this.shares.route(req, seg, url.origin); }
+      catch(error) {
+        if(error instanceof AppError)return fail(error.message,error.status);
+        throw error;
+      }
     }
     if (seg[0] === "orgs") return this.orgsRoute(req, seg, url);
 
@@ -2154,6 +2180,99 @@ export class UserAgent extends DurableObject<Env> {
       return fail("不支持日历订阅", 403);
     if (seg[0] === "notes") return this.notes.handleHTTP(req, seg, url, this.sessions.get(sid)?.name ?? null, sid);
 
+    if (path === "/light-apps" || path.startsWith("/light-apps/")) {
+      if (this.localLibrary || this.demoVisitor) return fail("此账号不可用", 403);
+      const apps=this.lightApps(req.signal);
+      try {
+        if (path === "/light-apps/import" && m === "POST") {
+          const bytes=await limitedBody(req,64*1024);
+          const body=bytes && await new Response(bytes).json<{key:string;ticket?:string;appVersion:number;
+            version:number;reviewed:boolean;bindings:AppBinding[]}>().catch(()=>null);
+          if(!body || !validShareKey(body.key) || body.reviewed!==true ||
+              body.key.startsWith(this.ctx.id.toString()+".")) return fail("请使用同事的有效链接并确认副本内容");
+          // Fetch the immutable package again as the authenticated recipient. No caller-supplied
+          // owner, definition, grant or tool configuration is trusted.
+          const receipt=await sha256(body.key);
+          const response=await openShare(this.env,body.key,this.userId,{ticket:body.ticket});
+          if(!response.ok)return response;
+          const view=await response.json<ShareView>();
+          const copy=view.content.app;
+          if(!copy || view.mode!=="fixed")return fail("请选择轻应用分享链接");
+          if(view.version!==body.version || copy.version!==body.appVersion)return fail("请重新预览共享应用",409);
+          return json(this.ctx.storage.transactionSync(()=>{
+            const sql=this.ctx.storage.sql;
+            sql.exec("CREATE TABLE IF NOT EXISTS light_app_imports(receipt TEXT PRIMARY KEY,app TEXT NOT NULL)");
+            const prior=sql.exec<{app:string}>("SELECT app FROM light_app_imports WHERE receipt=?",receipt).toArray()[0];
+            if(prior)return {id:prior.app,existing:true};
+            const saved=installCopy(apps,this.tables,copy,body.bindings);
+            sql.exec("INSERT INTO light_app_imports VALUES(?,?)",receipt,saved.id);
+            return {id:saved.id,existing:false};
+          }));
+        }
+        if (path === "/light-apps/sources" && m === "GET") {
+          return json({seq:this.tables.seq(),tables:this.tables.list().map(({id,name,views})=>({
+            id,name,views:views.map(({id,name})=>({id,name})),
+          }))});
+        }
+        if (path === "/light-apps/runs" || path === "/light-apps/review") {
+          const runs=new AppRuns({
+            sql:this.ctx.storage.sql,tables:this.tables,
+            atomic:work=>this.ctx.storage.transactionSync(work),
+            search:async query=>{
+              const cfg=this.store.config();
+              if(cfg.settings.disabledBuiltins?.includes("search")) throw new AppError("网页搜索已关闭",403);
+              const service=pickService(cfg,"search");
+              if(!service) throw new AppError("请先在设置中配置网页搜索服务",409);
+              const key=await this.secret("service."+service.id);
+              try { return (await webSearch(service,key,query,10,req.signal)).hits; }
+              catch { throw new AppError("网页搜索失败，请检查服务配置后重试",502); }
+            },
+            execute:(data,validate)=>this.runner.runApp(this.assistDeps(),data,validate,req.signal),
+            record:({id,version,run,conv,text,file},name,inputs)=>{
+              const conversation=this.store.recordAppRun(conv!,{id,version,run,filename:file?.name},name,inputs,text!);
+              this.emit({type:"conversation",conversation});
+            },
+          });
+          if(path==="/light-apps/runs" && m==="GET" && url.searchParams.has("run"))
+            return json({item:runs.result(url.searchParams.get("run")!)??null});
+          if(path==="/light-apps/runs" && m==="GET" && url.searchParams.has("products"))
+            return json({products:runs.products(url.searchParams.get("id")??"",Number(url.searchParams.get("version")))});
+          if(path==="/light-apps/runs" && m==="GET")
+            return json({item:runs.latest(url.searchParams.get("id")??"",Number(url.searchParams.get("version")))});
+          if(m!=="POST") return fail("Method not allowed",405);
+          if(path==="/light-apps/review") return json(runs.review(await req.json()));
+          return json(await runs.start(await req.json()));
+        }
+        if (m === "GET" && path === "/light-apps") return json({ items: apps.list() });
+        if (m !== "POST") return fail("Method not allowed", 405);
+        if (path === "/light-apps/generate") return json(await apps.generate(await req.json()));
+        if(path!=="/light-apps") return fail("Not found",404);
+        return json(apps.save(await req.json()));
+      } catch (error) {
+        if (error instanceof AppError || error instanceof ReplicaError) return fail(error.message, error.status);
+        throw error;
+      }
+    }
+
+    if (path === "/journal/table-activity") {
+      if (this.localLibrary) return fail("请使用本机个人知识库", 403);
+      const day = url.searchParams.get("day") ?? "";
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return fail("日期无效", 400);
+      const journal = this.tables.journal!;
+      if (m === "DELETE") journal.clear(day);
+      else if (m === "POST") {
+        const { enabled } = await req.json<{enabled: boolean}>();
+        if (typeof enabled !== "boolean") return fail("参数无效", 400);
+        journal.enable(enabled);
+      } else if (m !== "GET") return fail("Method not allowed", 405);
+      const page=journal.page(day);
+      if(page.results) page.results=page.results.filter(r=>{
+        const c=this.store.conversation(r.conv);
+        return c && !c.trashedAt;
+      });
+      return json(page);
+    }
+
     if (path === "/personal/tables" && m === "POST") {
       if (this.localLibrary) return fail("请使用本机个人知识库", 403);
       const b = await req.json<{since:number;items?:TableChange[];batch?:UploadBatch;directories?:string[]}>();
@@ -2174,7 +2293,8 @@ export class UserAgent extends DurableObject<Env> {
       }
       try {
         const seq = this.ctx.storage.transactionSync(() => {
-          const next = applyReplicaUpload(sql,b.since,b.items!,b.batch);
+          const skip = migrating && needsDirectories(sql) ? b.directories : undefined;
+          const next = applyReplicaUpload(sql,b.since,b.items!,b.batch,tables.journal,skip);
           if (next===b.since) return next;
           if (migrating && needsDirectories(sql) && b.directories!.every(id => sql.exec("SELECT 1 FROM tbl_tables WHERE id=?",id).toArray().length))
             sql.exec("INSERT INTO tbl_meta(k,v) VALUES('personal.directories',?)", JSON.stringify(b.directories));

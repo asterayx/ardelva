@@ -1,3 +1,4 @@
+import type { Changes, TableJournal } from "./activity";
 // Personal replicas exchange typed table definitions and stored cells, never SQLite files,
 // computed values, user-provided SQL or enterprise records. Each database owns its sequence.
 import { COLUMN_TYPES, LIMITS, type CellValue, type Column, type TableView } from "./types";
@@ -105,11 +106,16 @@ function checkDefinitions(sql:SqlStorage, ids:Set<string>) {
 
 // Called inside the user's storage.transactionSync on the server and on an uncommitted
 // database snapshot on the device. A stale writer must pull and merge before retrying.
-export function applyTablePage(sql: SqlStorage, expected: number, items: Change[], server = false, batchSchemas?: Set<string>) {
+export function applyTablePage(sql: SqlStorage, expected: number, items: Change[], server = false, batchSchemas?: Set<string>, activity?: Map<string, Changes>) {
   if (version(sql) !== expected) throw new TableError("表格已更新，请重新同步", 409);
   if (!Array.isArray(items) || items.length > maxBatch || items.some(x => !valid(x))) throw new TableError("表格同步数据无效");
   const touched = new Set<string>();
   const schemas=batchSchemas??new Set<string>();
+  function changes(id: string): Changes {
+    const c = activity!.get(id) ?? {};
+    activity!.set(id, c);
+    return c;
+  }
   const compatible = rowValidator(sql);
   let seq = expected;
   const now = Date.now();
@@ -121,6 +127,7 @@ export function applyTablePage(sql: SqlStorage, expected: number, items: Change[
       const d = item.definition;
       if (server && !deleted) {
         const old = sql.exec<{columns:string;deleted:number}>("SELECT columns,deleted FROM tbl_tables WHERE id=?",id).toArray()[0];
+        if (activity && !old) changes(id).created = true;
         if (!old || old.deleted || old.columns !== JSON.stringify(d.columns)) schemas.add(id);
       }
       sql.exec(`INSERT INTO tbl_tables(id,name,description,columns,views,rev,seq,created,mtime,deleted)
@@ -138,6 +145,10 @@ export function applyTablePage(sql: SqlStorage, expected: number, items: Change[
         seq=excluded.seq,mtime=excluded.mtime,deleted=excluded.deleted`, id, item.table, item.ord, data, ++seq, created, now, +deleted);
       touched.add(item.table);
       if (server && (!old || old.data !== data || old.deleted !== +deleted)) {
+        if (activity && (!deleted || (old && !old.deleted))) {
+          const action = deleted ? "delete" : !old || old.deleted ? "add" : "update";
+          (changes(item.table)[action] ??= []).push(id);
+        }
         sql.exec(`INSERT INTO tbl_row_log(table_id,row_id,ts,action,actor,before,after,ord) VALUES(?,?,?,?,'user',?,?,?)`,
           item.table, id, now, deleted ? "delete" : !old || old.deleted ? "add" : "update", old?.data ?? null, deleted ? null : data, item.ord);
       }
@@ -161,8 +172,16 @@ const batchLimit = 256;
 
 // Invoked inside transactionSync. No intermediate commit advances the visible
 // sequence. A competing writer invalidates the whole batch, including its prefix.
-export function applyReplicaUpload(sql:SqlStorage, since:number, items:Change[], batch?:UploadBatch) {
-  if (!batch) return applyTablePage(sql,since,items,true);
+export function applyReplicaUpload(sql:SqlStorage, since:number, items:Change[], batch?:UploadBatch,
+    journal?: TableJournal, exclude: string[] = []) {
+  const activity = journal ? new Map<string, Changes>() : undefined;
+  function finish(seq: number) {
+    if (activity) for (const [id, change] of activity) {
+      if (!exclude.includes(id)) journal!.record(seq, id, change, "replica");
+    }
+    return seq;
+  }
+  if (!batch) return finish(applyTablePage(sql,since,items,true,undefined,activity));
   const {id,index,total}=batch;
   if (!/^[0-9a-f-]{36}$/i.test(id) || !Number.isSafeInteger(index) || !Number.isSafeInteger(total) ||
       index<0 || index>=total || total<2 || total>batchLimit || !Array.isArray(items) ||
@@ -182,12 +201,12 @@ export function applyReplicaUpload(sql:SqlStorage, since:number, items:Change[],
   let seq=since;
   for (let i=0;i<index;i++) {
     const chunk=sql.exec<{data:string}>("SELECT data FROM tbl_replica_stage WHERE id=? AND part=?",id,i).one();
-    seq=applyTablePage(sql,seq,JSON.parse(chunk.data),true,schemas);
+    seq=applyTablePage(sql,seq,JSON.parse(chunk.data),true,schemas,activity);
   }
-  seq=applyTablePage(sql,seq,items,true,schemas);
+  seq=applyTablePage(sql,seq,items,true,schemas,activity);
   checkDefinitions(sql,schemas);
   sql.exec("DELETE FROM tbl_replica_stage WHERE base=?",since);
-  return seq;
+  return finish(seq);
 }
 
 type Transport = (input: {since: number; items?: Change[]; batch?:UploadBatch; directories?: string[]}) => Promise<Page>;

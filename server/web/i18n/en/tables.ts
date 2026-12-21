@@ -1,5 +1,15 @@
 // 表格页（ui/Tables.tsx、ui/TableLinks.tsx）
 export const tables: Record<string, string> = {
+  "查看对话": "View chat",
+  "这一天还没有表格动态": "No table activity for this day",
+  "清除当天动态": "Clear this day",
+  "记录表格动态": "Record table activity",
+  "表格动态": "Table activity",
+  "清除当天的表格动态？原表、修改历史和手帐正文都会保留。": "Clear table activity for this day? Tables, edit history and journal text will be preserved.",
+  "删除 {n} 条": "Deleted {n}",
+  "修改 {n} 条": "Updated {n}",
+  "新增 {n} 条": "Added {n}",
+  "导入 {n} 条": "Imported {n}",
   "最多选择 50 行": "Select up to 50 rows",
   "请等待表格加载完成": "Wait for the table to finish loading",
   "表格尚未同步": "The table has not synced yet",

@@ -319,6 +319,61 @@ Apple 语音识别、Apple 系统朗读是设备能力，仍在设备上做（�
 
 页、段、行从 1 开始，范围包含两端。`offset` 从 0 开始，相对当前选择或搜索结果。`fetch_webpage` 同样接受 `query`，网上 PDF 还可使用 `pages`。
 
+#### 个人轻应用
+
+以下接口需登录，纯本机库和演示访客返回 403。类型见 `src/apps/types.ts`。生成仅返回预览，保存的版本归当前账号所有。两者均不执行任务或授予权限。
+
+| 请求 | 用途 |
+|---|---|
+| `POST /api/light-apps/generate` | 提交 `{sources,request,previous?,language?}`，返回 `{definition,bindings}`。可传入上次预览的定义 `previous` 进行修改。 |
+| `POST /api/light-apps` | 提交 `{definition,bindings}` 新建。更新时同时提交 `id` 和当前 `version`。返回包含新版本号的 `SavedApp`。版本冲突返回 409。 |
+| `GET /api/light-apps` | 返回 `{items: SavedApp[]}`，每个应用只列最新版本。 |
+
+`sources` 包含三个数组，未选时传空数组。新建预览至少选一项素材。
+
+- `questions` 每项为 `{conv,id}`，最多 20 项。服务端按用户消息 ID 读取选中的问题和该轮助理答复。
+- `tables` 每项为 `{id,name,seq,view?,rows}`，其中 rows 为选中行 ID。服务端核对表格和选区，失效返回 409。表格向模型提供表名、视图名、选中行数和列结构，不提供单元格值。
+- `activities` 每项为 `{day,table,id}`，最多 20 项，按每日手帐核实。涉及修改或删除时须填写 `request`。合并后最多绑定 10 张表。
+
+定义包含名称、输入字段、步骤和输出类型。个人表格绑定单独存储。保存接口不接收原始对话作为素材，保存前仍需检查生成文本和默认值中的个人信息。
+
+##### 运行已保存的应用
+
+| 请求 | 用途 |
+|---|---|
+| `GET /api/light-apps/sources` | 返回当前账号的 `{seq,tables}` 供重新绑定，每张表包含 ID、名称和视图清单。更改绑定沿用更新应用接口。 |
+| `POST /api/light-apps/runs` | 提交 `{run,id,version,values,trial}`。run 为每次新运行生成的 UUID。values 为按输入字段顺序填写的非空字符串数组。返回 `AppRun`。 |
+| `GET /api/light-apps/runs?id=…&version=…` | 返回 `{item:AppRun或null}`，仅查询该版本最近一次正式运行。状态为 running、failed 或 done。 |
+| `POST /api/light-apps/review` | 提交 `{run,token,rows,confirm}`。confirm 为 false 时保存修改后的预览并换发 token。为 true 时仅允许提交与当前预览完全一致的行，成功后 proposal.committed 为 true。 |
+
+执行只使用服务端最新定义和绑定。通用应用和报价每张表最多读取 100 行，选区仍限 50 行。隐藏列、关联列不发送。输入和表格等序列化后合计上限 48,000 字符。通用应用使用当前模型，工具列表为空。只有搜索获客经逐次授权可由服务器查询网页。所有模式均无发信权限。版本或选区失效返回 409。
+
+试跑不保存结果、创建对话或产生可提交的预览。正式运行按 run 去重，相同标识和参数返回已记录状态。成功后 conv 指向新对话，消息携带 `appRun:{id,version,run}`。永久删除该对话也清除对应运行记录。
+
+仅单表绑定且输出列匹配可见文本、数字列时提供追加预览，最多 50 行。确认时表格 ID 取自服务器记录。旧 token 或内容不匹配返回 409。相同确认重复提交返回已提交状态。
+
+##### 专项应用和成果
+
+定义新增可选的 `scenario`。未设置时沿用通用模式。预览可以切换应用类型，保存时验证输出、输入类型和绑定数量。
+
+| 场景 | 参数和输出 |
+|---|---|
+| `quote` | 一张产品表。GET `/api/light-apps/runs?products=1&id=…&version=…` 取得 `products:[{id,name,cents}]`。运行时 values 为客户信息，lines 为 1 到 30 项 `{product,quantity,percent}` 字符串。product 为行 ID，quantity 为正整数，percent 为 0 至 100 的成交比例，最多两位小数。服务器重新取价，金额以分计算，逐行四舍五入再求和，输出 PDF。 |
+| `weekly` | 首个输入是日期，其余多行输入的标签为栏目名。至少填写一个栏目。仅发送已填材料给模型，固定输出顺序和缺失材料清单，生成 Markdown。 |
+| `leads` | 一张客户表。values 依次为市场、客户类型、邮件语言和产品介绍。试跑和正式运行均需显式 `search:true`。服务器用前两项请求当前搜索服务，最多取 10 个结果。按公司名和域名与整张个人客户表查重。结果 `leads:[{name,url,draft}]` 的 URL 仅取自搜索结果。正式运行允许用 `confirm:true` 追加原 proposal.rows 的非空无重复子集，禁止修改或新增候选值。 |
+
+`AppRun.file` 可含 `{name,format,content}`。PDF 为 ASCII 序列化的完整文件，Markdown 为 UTF-8 文本。正式运行按次保留成果快照，`GET /api/light-apps/runs?run=…` 返回当前账号的 `{item}`，不存在时为 null。试跑文件随响应返回，不写入历史。对话消息的 appRun.filename 用于展示下载入口。
+
+#### 每日手帐表格动态
+
+每日手帐的表格动态由服务器按账号和提交时间派生，独立于日记正文。纯本机个人库不支持该接口。以下请求均需登录，返回 `{ enabled, items: TableActivity[], results?: ActivityResult[] }`，类型见 `src/tables/types.ts`。活动以 `table` 和 `id` 组合标识，表名取当前可见的表，`conv` 可指向原对话。results 指向当日正式运行的对话及文件，关闭记录或清除当天动态同时适用于这些引用，不删除运行成果。连续手动操作按 10 分钟间隔归组，同一动作按记录去重。
+
+| 请求 | 用途 |
+|---|---|
+| `GET /api/journal/table-activity?day=YYYY-MM-DD` | 查看账号时区指定日期的动态 |
+| `POST /api/journal/table-activity?day=YYYY-MM-DD` | 请求体 `{"enabled":false}` 关闭整个账号的新动态记录，传 true 重新开启，不补录 |
+| `DELETE /api/journal/table-activity?day=YYYY-MM-DD` | 仅清除当日活动，保留记录设置、手帐正文、原表和行历史 |
+
 今日手帐的随手记和随心聊（`src/notes/journal.ts`）：今天的日记（按日记设置的文件夹和文件名，类型「手帐」）里「## 随手记」（用户自己写的，助理的 note_jot 也记在这里）和「## 随心聊」（首页说的话，`POST /api/notes/journal` 记在这里；没有这一节时加在随手记后面）两节，每条一行 `- HH:MM 内容`（多行的后续行缩进两格）。`POST /api/notes/journal {text}` → `SaveResult`：在这一节末尾加一条（时间按请求设备的时区；今天的日记不存在就按日记模板新建；没有这一节就在「## 明天」前面或文末新建）。助理工具 `note_jot {text}` 记进「随手记」（不需要确认，只在用户明确让它记时用）。网页首页（`/`）是对话式的今日手帐：每条消息先 `POST /api/notes/journal` 记一条（客气话不记），再发给助理，对话的 `subject` 是今天的手帐，消息的 `context` 为 `{ note, output: "answer", source: "home" }`——服务器不附手帐全文，只告诉模型这条已经记进随心聊、不要再 note_jot。对话的 `subject.via` 记下从哪里开始：`home`（首页）或 `note`（笔记的助理面板），首页只接着 `via` 不是 `note` 的对话。网页编辑器在这两节的每条后面（悬停时）显示「转成页面 / 并入… / 写成博客」，点了把对应的话发给这篇旁边的助理侧栏（带上这一条作为选中文字、结果放「写进这篇」）。随心聊的一条先挑素材：`GET /api/notes/journal/chats?id=<手帐 id>` → `{ items: [{ id, convId, title, time, text, links }] }`，这篇手帐「随手记」「随心聊」里对得上最近 90 天首页某句话的条目（`id` 是那条用户消息，`text` 去掉了时间和 `→ [[…]]`，`links` 是条目后面已经加的 `→ [[页面]]`）。客户端默认挑同一次对话的几条，发出时 `context.chats` 是挑中的消息 id：服务器只把这几问连同助理对它们的回答附给模型（按对话分组、按时间排）；`chats` 是空数组时什么都不附。没有 `chats` 时（旧客户端），选中的文字对得上随心聊的一条就附上它所在的整次对话，请模型只用同一个话题的部分。以前放进去的日记模板有「## 随手记」、没有「## 随心聊」（或旧名「## 对话记」）的，在放模板（`POST /api/notes/seed-templates`）或新建今天的手帐时一次性在随手记后面补上「## 随心聊」（`withChatSection`，只做一次，记在 `notes_meta.daily_chat_v1`）。今天的手帐被新建时（`POST /api/notes/today`、`/notes/journal`，或客户端 `PUT /api/notes/file` 新建这个路径，比如删掉后重建），服务器把今天在首页发的用户消息（`context.source = "home"`，客气话除外）按时间补进「随心聊」（同一时间同样的话不重复），客户端新建时把补好的内容放在 `SaveResult.content`（`merged: true`）返回。首页按 `subject.id` 或 `subject.path` 是今天手帐的对话接着聊（手帐删掉重建后 id 变了也认）。过时的默认模板（`OBSOLETE_TEMPLATES`：待办、会议记录、读书笔记、周回顾、文章）在放模板时一次性移进回收站，不再自动升级旧版模板。助理侧栏的消息带上笔记时，服务器把这篇的类型、所属大类的规矩、页面里查询块的结果一起给模型。
 
 页面查询块：笔记里的 ` ```pages ` 代码块列出符合条件的页面，每行一个条件（中英文键都可以）：`type|类型`（多个是「或」）、`folder|文件夹`、`tag|标签`、`links|链接到`（`this` = 这篇）、`where|条件`（`属性 = 值`，运算 `= != > < >= <= 包含`，可多行）、`from|从` / `to|到`（日期，值可以写 `this.属性`）、`days|最近`、`sort|排序`（`date` / `updated` / `created` / `title` / 属性名，`asc` / `desc`）、`limit|数量`（默认 50）、`view|显示`（`list|cards|timeline|table`）、`fields|列`（表格的列）。页面的日期是属性 `date` / `日期` / `start`，没有就用创建日期；模板文件夹不参与查询，也不列出查询块所在的这篇。`GET /api/notes/pages` → `{today, exclude, pages: PageEntry[]}`（id、path、title、type、props、tags、links、date、mtime、created、excerpt），网页拉一次在本地算（`src/notes/pages.ts` 的 `parsePageQuery` / `runPageQuery`，服务器给助理用同一套）；助理工具 `note_pages` 按同样的写法查询。
@@ -684,3 +739,19 @@ RunLog {
 与笔记共用 `POST /api/links/preview` 和 `POST /api/links`。表格传 `kind: "table"`，`source` 为 `表格ID:已保存视图ID`，创建和重新发布时需要预览返回的 `revision`。支持实时只读、固定快照和可更新快照。删除表格或该视图会撤销实时链接，快照需单独撤销。
 
 公开内容的 `author` 为分享账号的显示名，无可公开名称时为 `null`。表格的 `blocks` 为空，`table` 包含视图名 `view`、可见列名 `columns` 和按视图筛选排序后的显示文字 `rows`。临时搜索与勾选不限制分享范围。仅存于设备的个人库不提供公开分享。
+
+## 轻应用副本分享
+
+仅支持已登录、使用服务器个人库或同步库的正式账号创建和接收。复用组织内部链接、成员校验、访问密码、过期时间、链接轮换和撤销。链接可交给所选组织内任何成员，不能公开。组织管理员可撤销链接。原作者后续更新、撤销链接或成员离开组织，都不修改接收者此前保存的独立副本。
+
+| 请求 | 行为 |
+|---|---|
+| `POST /api/links/preview` | 提交 `{kind:"app",source,appVersion}`，source 是自己的应用 ID，appVersion 必须是当前保存版本。服务端生成副本预览和 revision。 |
+| `POST /api/links` | 预览参数加 `{revision,mode:"fixed",public:false,org,reviewed:true}`，可设 password、expires。禁止实时分享、更新快照和夹带附件。应用在预览后改变时返回 409。 |
+| `POST /api/links/read` | 传 key 和可选 password 或 ticket。仅通过已登录身份检查组织成员资格。返回的 content.app 含应用版本 version、脱敏 definition 和需重绑的表数 tables。外层 version 为链接版本。 |
+| `GET /api/light-apps/sources` | 在接收者账号查询当前可选表格、视图和已提交序号。不使用原作者的表格与选区。 |
+| `POST /api/light-apps/import` | 提交 `{key,ticket?,version,appVersion,reviewed:true,bindings:[{id,view,seq}]}`。服务端重新按接收者身份读固定快照，再核对每张表的归属、视图、版本和场景要求。只信任服务端定义。返回 `{id,existing}`，同一账号重复接收相同链接返回已有副本。 |
+
+共享定义只含名称、参数名称和类型、执行说明、场景和输出格式。参数默认值清空。已知私有引用替换为占位符，疑似凭证、联系方式及网址会阻止发布。自由文本仍须人工复核。分享包不含原始对话、附件、手帐、运行记录、个人绑定、模型配置或凭证。
+
+接收时不会运行应用。周报无需绑定。报价需要产品名称文本列和目录价数字列。获客需要客户名称和来源链接文本列。选择的是接收者自己的完整视图。获客运行仍按整张客户表在接收者账号查重，每次联网和表格追加各自确认。任何分享都不授予向原表读写或代原作者运行的权限。

@@ -1,3 +1,4 @@
+import { openApps, useAppStart } from "./lib/lightApps";
 import {listenForAlerts} from "./lib/planAlerts";
 import { useOriginMismatch } from "./ui/OriginNotice";
 import {toast as showPlanReminder} from "./ui/common";
@@ -49,6 +50,7 @@ const LegacyTranslateLink = lazy(() => import("./ui/notes/InspirationButton").th
 const TeamSpaces = lazy(() => import("./ui/TeamSpaces").then(m=>({default:m.TeamSpaces})));
 const TablesPage = lazy(() => import("./ui/Tables").then((m) => ({ default: m.TablesPage })));
 const TemplatesPage = lazy(() => import("./ui/KnowledgeAdmin").then((m) => ({ default: m.TemplatesPage })));
+const LightApps = lazy(() => import("./ui/LightApps").then(m=>({default:m.LightApps})));
 const SkillsPage = lazy(() => import("./ui/KnowledgeAdmin").then((m) => ({ default: m.SkillsPage })));
 
 const EmbeddedSettings = lazy(() => import("./ui/Settings").then(m => ({ default: m.EmbeddedSettings })));
@@ -300,6 +302,16 @@ function Shell({ onLogout, demoOrg, userEmail }: { onLogout: () => void | Promis
   // 手机上的主菜单（和 iOS 一样：点左上角图标，页面整体右移露出下面的主菜单）：换页面时收起（放在 store 里，面包屑等地方也能打开它）
   const open = useSidebar((s) => s.drawer);
   const setOpen = useSidebar((s) => s.setDrawer);
+  const appStart = useAppStart(s=>s.start);
+  useEffect(()=>{
+    const url=new URL(window.location.href);
+    const id=url.searchParams.get("app");
+    if(url.pathname==="/tables" && id){
+      url.searchParams.delete("app");
+      history.replaceState(history.state,"",url);
+      openApps({kind:"library",id});
+    }
+  },[]);
   const [location] = useLocation();
   // 浏览器标签页、历史记录里显示在哪一块（以前所有页面都叫 Ardelva，开几个标签分不清）
   useEffect(() => {
@@ -356,6 +368,7 @@ function Shell({ onLogout, demoOrg, userEmail }: { onLogout: () => void | Promis
     <LibraryDirectory mine={mine}>
     <div className={`shell ${open ? "menu-open" : ""} ${drag ? "dragging" : ""}`} style={drag ? { ["--menu-drag" as string]: `${drag}px` } : undefined}>
       {/* 桌面：左侧栏；手机：只在看知识库文件树时从左边滑出 */}
+      {appStart && <Suspense fallback={null}><LightApps start={appStart}/></Suspense>}
       <Sidebar open={tree} demoReader={!!demoOrg} userEmail={userEmail} />
       {tree && <div className="scrim mobile-only" onClick={() => useSidebar.getState().setTree(false)} />}
       <MobileMenu open={open} />

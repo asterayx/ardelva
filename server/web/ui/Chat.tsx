@@ -1,3 +1,6 @@
+import { downloadRun } from "../lib/appFile";
+import { canMakeApp, openApps } from "../lib/lightApps";
+import { AppWindow } from "lucide-react";
 import { retryPlan } from "../../src/retry";
 import { ComposerInput, ComposerSend } from "./ComposerInput";
 import { ShareDialog } from "./LinkSharing";
@@ -414,6 +417,12 @@ const MessageRow = memo(function MessageRow({ m, convId, onImage, onInsert }: { 
 
 /// 回答下面的小工具：复制、存为笔记
 function MessageTools({ convId, m, onInsert }: { convId: string; m: ChatMessage; onInsert?: (text: string) => void }) {
+  function makeApp() {
+    const messages = useStore.getState().messages[convId] ?? [];
+    const end = messages.findIndex(x=>x.id===m.id);
+    const turns = messages.slice(0,end+1).filter(x=>x.role==="user" && !x.isNote && !x.isError);
+    openApps({kind:"chat", questions:turns.map((q,i)=>({conv:convId,id:q.id,text:q.text,selected:i===turns.length-1}))});
+  }
   const [saving, setSaving] = useState(false);
   const { result, copy } = useCopyFeedback();
   const title = m.text.replace(/^#+\s*/gm, "").split("\n").map((l) => l.trim()).find(Boolean)?.slice(0, 40) ?? "";
@@ -429,6 +438,9 @@ function MessageTools({ convId, m, onInsert }: { convId: string; m: ChatMessage;
       </button>
       {onInsert && <button className="icon-btn" title={t("写到笔记（选中处或光标处，先显示改动）")} aria-label={t("写到笔记")} onClick={() => void insert()}><TextCursorInput size={14} /></button>}
       <button className="icon-btn" title={t("存为笔记")} aria-label={t("存为笔记")} onClick={() => setSaving(true)}><NotebookPen size={14} /></button>
+      {m.appRun?.filename && m.role==="assistant" && <button className="icon-btn" title={m.appRun.filename} aria-label={t("下载应用成果")}
+        onClick={()=>void downloadRun(m.appRun!.run).catch(e=>alert(errorText(e)))}><Download size={14}/></button>}
+      {canMakeApp() && <button className="icon-btn" title={t("做成小应用")} aria-label={t("做成小应用")} onClick={makeApp}><AppWindow size={14}/></button>}
       <span className={`copy-status ${result}`} role="status">{result === "copied" ? t("已复制") : result === "failed" ? t("复制失败，请手动复制") : ""}</span>
       {saving && <SaveToNote convId={convId} messageIds={[m.id]} defaultTitle={title} onClose={() => setSaving(false)} />}
     </div>

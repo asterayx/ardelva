@@ -203,6 +203,7 @@ export interface OutputFile {
 }
 
 export interface ChatMessage {
+  appRun?: { id:string; version:number; run:string; filename?:string };
   id: string;
   role: Role;
   text: string;
