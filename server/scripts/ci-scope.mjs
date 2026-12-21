@@ -67,6 +67,13 @@ const byPath = [
   [/^server\/test\/web-(meeting|concurrency|workflows)\.mjs$/, ['workflows']],
   [/^server\/test\/(embed-e2e|screens-e2e)\.mjs$/, ['embed']],
   [/^server\/test\/(team-web|links-web)\.mjs$/, ['sharing']],
+  [/^server\/test\/(document-attachments|drop-attachments|note-attachments-web|library-templates|copy-children|document-preview)\.mjs$/, ['library']],
+  [/^server\/test\/(team-document-menu|team-facts-web|brand-default|brand-starter-web)\.mjs$/, ['sharing']],
+  [/^server\/test\/(mobile-navigation|app-settings-e2e|browser-fullscreen|chat-e2e)\.mjs$/, ['web']],
+  [/^server\/test\/(plan-web|plan-mail|web-campaigns|web-grid|web-vocabulary)\.mjs$/, ['workflows']],
+  [/^server\/test\/compose-embed\.mjs$/, ['embed']],
+  // 截图对比工具只在 .github/workflows/visual.yml 里跑
+  [/^server\/(test\/(web-visual|plan-visual|visual-diff)\.mjs|scripts\/visual-compare\.sh)$/, []],
   [/^server\/test\/[^/]+\.test\.ts$/, []], // npm test includes all these files
   [/^server\/web\/symbol\.svg$/, ['site']],
 ];

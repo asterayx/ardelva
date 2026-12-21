@@ -385,7 +385,7 @@
 .document-file-row {display:flex; align-items:center; min-width:0}
 .library-nav .library-folder .document-file-row > .tree-row:not(.dir), .document-file-row > .tree-row {flex:1; min-width:0; padding-left:0}
 .document-file-row > .tree-row .chev-space {display:none}
-.attachment-toggle {display:grid; place-items:center; width:23px; flex:none; align-self:stretch; padding:0; border:none; background:none; color:var(--ink-3); cursor:pointer}
+.attachment-toggle {display:grid; place-items:center; width:24px; flex:none; align-self:stretch; padding:0; border:none; background:none; color:var(--ink-3); cursor:pointer}
 .attachment-toggle:hover {color:var(--ink); background:var(--action-bg); border-radius:var(--r-sm)}
 .attachment-toggle[aria-expanded=true] svg {transform:rotate(90deg)}
 .side-kb.library-nav .ent-tree .document-files a.tree-row .name {display:block; white-space:nowrap; text-overflow:ellipsis}

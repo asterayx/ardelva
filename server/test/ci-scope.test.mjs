@@ -180,6 +180,12 @@ test('site, sharing and account tests follow their dependencies',()=>{
  assert.deepEqual(groups('server/test/links-e2e.mjs'),['core','api']);
  assert.deepEqual(groups('server/test/upgrade.mjs'),['core','upgrade']);
  assert.deepEqual(groups('server/test/assistant-retry.mjs'),['core','workflows']);
+ assert.deepEqual(groups('server/test/document-attachments.mjs'),['core','library']);
+ assert.deepEqual(groups('server/test/team-facts-web.mjs'),['core','sharing']);
+ assert.deepEqual(groups('server/test/mobile-navigation.mjs'),['core','web']);
+ assert.deepEqual(groups('server/test/web-campaigns.mjs'),['core','workflows']);
+ assert.deepEqual(groups('server/test/compose-embed.mjs'),['core','embed']);
+ assert.deepEqual(groups('server/test/visual-diff.mjs','server/scripts/visual-compare.sh','server/test/web-visual.mjs'),['core']);
  assert.deepEqual(groups('server/web/ui/LinkSharing.tsx'),['core','embed','sharing','web']);
  assert.deepEqual(groups('server/web/ui/MailSettings.tsx'),['core','embed','enterprise','web','workflows']);
  assert.deepEqual(groups('server/test/web-session.mjs','website/index.html'),['core','site','session']);
@@ -193,6 +199,8 @@ test('browser setup uses the locked Playwright image and does not publish Demo',
  assert.ok(workflow.includes("fromJSON('[\"web\",\"site\",\"sharing\"]')"));
  assert.ok(workflow.includes("'mcr.microsoft.com/playwright:v"+version+"-noble'"));
  assert.ok(!workflow.includes('--with-deps'));
+ const visual=readFileSync(new URL('../../.github/workflows/visual.yml',import.meta.url),'utf8');
+ assert.ok(visual.includes('container: mcr.microsoft.com/playwright:v'+version+'-noble'),'截图对比和 web 组用同一个 Playwright 镜像');
  const setup=['.github/workflows/server-group.yml','server/scripts/ci-chromium.mjs'];
  for(const path of setup) assert.equal(checkScope([path]),'full');
  assert.deepEqual(releaseScope(setup),{mode:'none',publish:false});

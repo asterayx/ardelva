@@ -11,6 +11,25 @@ if (!out) throw new Error("WEB_SHOTS=<目录>");
 mkdirSync(out, { recursive: true });
 
 const NOW = 1_797_000_000_000;
+// 两个版本先后截图，不能因为时间不同而不同：浏览器时钟固定在一个时刻；服务器生成的时间、随机编号统一换成固定文字；
+// 同一毫秒建的示例内容在服务器上按随机编号排序，截图前按标题排一下
+const CLOCK = new Date(2026, 11, 21, 10, 0, 0);
+async function steady(page) {
+  await page.evaluate(() => {
+    for (const el of document.querySelectorAll("small, time, dd, .doc-meta")) {
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+        n.nodeValue = n.nodeValue.replace(/\b\d{1,2}:\d{2}(\s?[AP]M)?/g, "10:00").replace(/\bsample:[\w-]+(:\d+)?/g, "sample:0000");
+      }
+    }
+    const rows = [...document.querySelectorAll(".team-row")];
+    const parent = rows[0]?.parentElement;
+    if (parent && rows.every((r) => r.parentElement === parent)) {
+      const anchor = rows.at(-1).nextSibling;
+      for (const r of rows.sort((x, y) => x.textContent.localeCompare(y.textContent))) parent.insertBefore(r, anchor);
+    }
+  });
+}
 const message = (id, role, text, more = {}) => ({ id, role, text, toolCalls: [], isError: false, isNote: false, createdAt: NOW, ...more });
 const wide = "| 客户 | 地区 | 负责人 | 阶段 | 金额（万元） | 预计签约 | 下一步动作 | 备注 |\n|---|---|---|---|---|---|---|---|\n" +
   Array.from({ length: 60 }, (_, i) => `| ${["华东机械", "东方航空配件", "南天物流", "恒泰集团"][i % 4]} | ${["华东", "华南", "华北"][i % 3]} | 刘洋 | 方案报价 | ${18 + i * 7} | 2027-03-${String(1 + (i % 28)).padStart(2, "0")} | 安排技术交流 | 预算待批 |`).join("\n");
@@ -32,6 +51,11 @@ try {
   const { note } = await dev.api("PUT", "/notes/file", { path: "项目/春季发布计划.md", baseRev: 0, content:
     `# 春季发布计划\n\n这是一段正文，用来看**粗体**、*斜体*、\`行内代码\`和[[周会纪要]]的样子。\n\n## 待办\n\n- [ ] 准备发布说明 📅 2026-12-18\n- [x] 确认时间表\n- [ ] 联系设计 #发布\n\n## 进度\n\n| 模块 | 负责人 | 状态 | 说明 |\n|---|---|---|---|\n| 编辑器 | 王强 | 进行中 | 表格和公式 |\n| 同步 | 李娜 | 已完成 | 三端一致 |\n\n> 引用：先看结论，再看细节。\n\n\`\`\`ts\nconst done = tasks.filter((t) => t.done).length;\n\`\`\`\n` });
   await dev.api("PUT", "/notes/file", { path: "周会纪要.md", baseRev: 0, content: "# 周会纪要\n\n- [ ] 跟进报价 📅 2026-12-17\n- [ ] 整理材料\n" });
+  // 附件预览：一张固定的 SVG
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 240" width="800" height="240"><rect width="800" height="240" rx="24" fill="#147d80"/><circle cx="140" cy="120" r="60" fill="#f4d58d"/><rect x="250" y="80" width="420" height="24" rx="12" fill="#ffffff"/><rect x="250" y="130" width="300" height="24" rx="12" fill="#cfe8e6"/></svg>';
+  const blob = await fetch(dev.base + "/api/notes/blob?path=" + encodeURIComponent("项目/发布海报.svg"), { method: "PUT", headers: { authorization: "Bearer " + dev.token, "content-type": "image/svg+xml" }, body: svg })
+    .then((r) => r.ok ? r.json() : null, () => null);
+  if (!blob) console.log("附件没传上");
   let tableId = null;
   try {
     const table = await dev.api("POST", "/tables", { name: "迭代计划", columns: [{ name: "需求", type: "text" }, { name: "费用", type: "number" }, { name: "阶段", type: "select", choices: [{ name: "开发中" }, { name: "已完成" }] }] });
@@ -52,6 +76,11 @@ try {
     ["spaces", "/spaces"],
     ...(tableId ? [["table", "/tables/" + tableId]] : []),
     ["memory", "/memory"],
+    ...(blob ? [["attachment-preview", "/notes/" + blob.note.id]] : []),
+    ["plan-mail", "/plan/mail"],
+    ["stats", "/stats"],
+    ["templates", "/templates"],
+    ["skills", "/skills"],
     ["tasks", "/tasks"],
     ["settings", "/settings"],
   ];
@@ -66,6 +95,7 @@ try {
   for (const [name, options] of process.env.WEB_PHASE === "2" ? [] : variants) { // WEB_PHASE=2：只跑第二轮
     const context = await browser.newContext({ ...options, reducedMotion: "reduce", deviceScaleFactor: 1 });
     const page = await context.newPage();
+    await page.clock.setFixedTime(CLOCK);
     page.setDefaultTimeout(15000);
     // 对话：列表和内容用固定的（新旧两种接口形状都答）
     await page.route(/\/api\/conversations(\?.*)?$/, (route) => {
@@ -79,6 +109,7 @@ try {
     const shot = async (label) => {
       await page.evaluate(async () => { await document.fonts.ready; await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); });
       await page.waitForTimeout(700);
+      await steady(page);
       await page.screenshot({ path: join(out, `${name}--${label}.png`), animations: "disabled", caret: "hide" });
       console.log("✓", name, label);
     };
@@ -114,12 +145,14 @@ try {
   for (const [name, options] of variants) {
     const context = await browser.newContext({ ...options, reducedMotion: "reduce", deviceScaleFactor: 1 });
     const page = await context.newPage();
+    await page.clock.setFixedTime(CLOCK);
     page.setDefaultTimeout(15000);
     page.on("dialog", (d) => d.dismiss().catch(() => undefined)); // 没有应用内确认框的版本用的是浏览器自带的
     const still = "*, *::before, *::after { transition: none !important; animation: none !important; } .conn, .conn * { visibility: hidden !important; }";
     const shot = async (label) => {
       await page.evaluate(async () => { await document.fonts.ready; await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); });
       await page.waitForTimeout(700);
+      await steady(page);
       await page.screenshot({ path: join(out, `${name}--${label}.png`), animations: "disabled", caret: "hide" });
       console.log("✓", name, label);
     };

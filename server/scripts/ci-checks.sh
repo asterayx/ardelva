@@ -45,6 +45,7 @@ case "${1:-}" in
     ;;
   embed)
     npm run test:embed
+    node test/compose-embed.mjs
     ;;
   library)
     node test/library-startup.mjs
@@ -52,6 +53,12 @@ case "${1:-}" in
     node test/dav-web.mjs
     npm run test:folder-ui
     npm run test:recovery
+    node --import tsx test/document-attachments.mjs
+    node test/drop-attachments.mjs
+    node --import tsx test/note-attachments-web.mjs
+    node --import tsx test/library-templates.mjs
+    node test/copy-children.mjs
+    node --import tsx test/document-preview.mjs
     ;;
   enterprise)
     npm run test:enterprise
@@ -63,10 +70,18 @@ case "${1:-}" in
   sharing)
     npm run test:links-web
     npm run test:team-web
+    node test/team-document-menu.mjs
+    node test/team-facts-web.mjs
+    node test/brand-default.mjs
+    node --import tsx test/brand-starter-web.mjs
     ;;
   web)
     WEB_ENGINES=webkit node test/library-startup.mjs
     npm run test:web
+    node test/mobile-navigation.mjs
+    npm run test:app-settings
+    node test/browser-fullscreen.mjs
+    node test/chat-e2e.mjs
     ;;
   session)
     npm run test:session
@@ -76,6 +91,11 @@ case "${1:-}" in
     npm run test:meeting-web
     npm run test:concurrency-web
     npm run test:workflows-web
+    node --import tsx test/plan-web.mjs
+    node test/plan-mail.mjs
+    node --import tsx test/web-campaigns.mjs
+    node --import tsx test/web-grid.mjs
+    npm run test:vocabulary-web
     ;;
   *)
     echo "Unknown test group: ${1:-missing}" >&2
