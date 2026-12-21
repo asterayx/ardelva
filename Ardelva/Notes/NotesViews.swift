@@ -128,6 +128,11 @@ struct NotesHomeView: View {
             guard let p = notes.openPath else { return }
             notes.openPath = nil
             workspace?.current = .home
+            // 链接到 PDF / PPT（对话里的引用、ardelva://note?path=）：打开文档那一屏
+            if NotePaths.isDocument(p) {
+                path = [.network(NotePaths.documentScreen(p), NotePaths.fileName(p))]
+                return
+            }
             if hsize == .regular {
                 var t = Transaction()
                 t.disablesAnimations = true

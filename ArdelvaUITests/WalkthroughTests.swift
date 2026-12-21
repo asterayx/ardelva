@@ -1,4 +1,5 @@
 import XCTest
+import UIKit
 
 /// 在模拟器里把 App 真的跑一遍：登录、按步骤点按和输入、每一步截图。
 /// 用来看界面上的实际效果（白屏、流式输出、切后台），单元测试看不到这些。
@@ -325,6 +326,105 @@ final class WalkthroughTests: XCTestCase {
         let s = xs.sorted()
         let ms = { (x: Double) in Int((x * 1000).rounded()) }
         print("[perf] \(name)：中位 \(ms(s[s.count / 2])) ms，最大 \(ms(s.last!)) ms（\(xs.count) 次，目标 ≤\(ms(target)) ms）")
+    }
+
+    // MARK: 文档预览
+    // 只在 ARDELVA_UITEST_DOCS=1 时跑：往测试账号传一个 2 MB 以上的 PDF（App 要分段读），用链接打开，
+    // 看网页的文档预览在 App 里能用：翻页、摘要、问这份文件、分享。跑完删掉这个文件。
+
+    func testDocumentPreview() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["ARDELVA_UITEST_DOCS"] == "1" else { throw XCTSkip("没有给 ARDELVA_UITEST_DOCS=1，不测文档预览") }
+        let config = try JSONDecoder().decode(Config.self, from: Data(contentsOf: URL(fileURLWithPath: env["ARDELVA_UITEST_CONFIG"]!)))
+        let file = "UI测试/文档预览.pdf"
+        let pdf = Self.largePDF()
+        XCTAssertGreaterThan(pdf.count, 2_200_000, "PDF 要大于 2 MB，才会走分段读取")
+        try notesAPI(config, "PUT", "/notes/blob?path=" + file.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!, body: pdf, type: "application/pdf")
+        defer { try? notesAPI(config, "DELETE", "/notes/file?path=" + file.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!) }
+
+        app = XCUIApplication()
+        if let k = env["ARDELVA_UITEST_KEYCHAIN"] { app.launchEnvironment["ARDELVA_UITEST_KEYCHAIN"] = k }
+        app.launch()
+        try signInIfNeeded(config)
+        XCTAssertTrue(waitShown(app.buttons["知识库"].firstMatch, timeout: 60), "首页没出来")
+        var url = URLComponents(string: "ardelva://note")!
+        url.queryItems = [URLQueryItem(name: "path", value: file)]
+        #if targetEnvironment(macCatalyst)
+        app.open(url.url!)
+        #else
+        XCUIDevice.shared.system.open(url.url!)
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        for label in ["打开", "Open"] where springboard.buttons[label].waitForExistence(timeout: 2) { springboard.buttons[label].tap() }
+        #endif
+
+        let web = app.webViews.firstMatch
+        let text = { (s: String) in web.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", s)).firstMatch }
+        // 原文要等同步到这台设备：没到之前显示「无法预览」，点重试
+        let end = Date().addingTimeInterval(60)
+        while !text("1 / 2").exists, Date() < end {
+            if web.buttons["重试"].exists { Thread.sleep(forTimeInterval: 3); web.buttons["重试"].tap() }
+            Thread.sleep(forTimeInterval: 1)
+        }
+        XCTAssertTrue(text("1 / 2").exists, "PDF 没显示出来（页码）")
+        snap("doc-1-open")
+        web.buttons["下一页"].firstMatch.tap()
+        XCTAssertTrue(text("2 / 2").waitForExistence(timeout: 10), "翻不到第 2 页")
+        // 摘要：AI 摘要或原文摘录（没配模型时），要点里有第二页的内容
+        XCTAssertTrue(text("Harbor budget").waitForExistence(timeout: 90), "没有摘要要点")
+        snap("doc-2-summary")
+        let ask = web.buttons["问这份文件"].firstMatch
+        reveal(ask)
+        ask.tap()
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@ OR placeholderValue CONTAINS %@", "问这个文件", "问这个文件")).firstMatch.waitForExistence(timeout: 10), "没打开文档问答")
+        snap("doc-3-ask")
+        app.swipeDown(velocity: .fast)
+        let share = web.buttons["分享"].firstMatch
+        XCTAssertTrue(share.waitForExistence(timeout: 10))
+        reveal(share)
+        share.tap()
+        XCTAssertTrue(app.otherElements["ActivityListView"].waitForExistence(timeout: 10) || app.navigationBars["UIActivityContentView"].waitForExistence(timeout: 3), "没弹出分享")
+        snap("doc-4-share")
+    }
+
+    /// 在下面没露出来的：往上滑几下
+    private func reveal(_ e: XCUIElement) {
+        for _ in 0..<8 where !e.isHittable { app.webViews.firstMatch.swipeUp() }
+    }
+
+    /// 两页的 PDF：第一页一张噪点图（压不小，整个文件 2 MB 以上），两页各有一行字（摘要要点）
+    private static func largePDF() -> Data {
+        let side = 1100
+        var bytes = [UInt8](repeating: 0, count: side * side * 4)
+        var x: UInt32 = 2463534242
+        for i in bytes.indices { x ^= x << 13; x ^= x >> 17; x ^= x << 5; bytes[i] = i % 4 == 3 ? 255 : UInt8(truncatingIfNeeded: x) }
+        let provider = CGDataProvider(data: Data(bytes) as CFData)!
+        let image = CGImage(width: side, height: side, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: side * 4,
+                            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+                            provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)!
+        let page = CGRect(x: 0, y: 0, width: 612, height: 792)
+        return UIGraphicsPDFRenderer(bounds: page).pdfData { c in
+            let font: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 24)]
+            c.beginPage()
+            ("Harbor project plan" as NSString).draw(at: CGPoint(x: 72, y: 72), withAttributes: font)
+            UIImage(cgImage: image).draw(in: CGRect(x: 72, y: 140, width: 460, height: 460))
+            c.beginPage()
+            ("Harbor budget review" as NSString).draw(at: CGPoint(x: 72, y: 72), withAttributes: font)
+        }
+    }
+
+    /// 直接调测试服务器的接口（准备、清理测试数据）
+    private func notesAPI(_ config: Config, _ method: String, _ path: String, body: Data? = nil, type: String? = nil) throws {
+        var req = URLRequest(url: URL(string: config.server.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/api" + path)!)
+        req.httpMethod = method
+        req.setValue("Bearer " + config.token, forHTTPHeaderField: "Authorization")
+        req.setValue("1", forHTTPHeaderField: "X-Ardelva")
+        if let type { req.setValue(type, forHTTPHeaderField: "Content-Type") }
+        req.httpBody = body
+        let done = expectation(description: method + " " + path)
+        var status = 0
+        URLSession.shared.dataTask(with: req) { _, r, _ in status = (r as? HTTPURLResponse)?.statusCode ?? 0; done.fulfill() }.resume()
+        wait(for: [done], timeout: 120)
+        if method != "DELETE" { XCTAssertEqual(status, 200, "\(method) \(path)") }
     }
 
     /// 界面上现在有哪些东西（写步骤时用来查按钮叫什么）
