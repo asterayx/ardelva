@@ -406,13 +406,17 @@ struct ChatView: View {
         .disabled(isRunningHere && !willQueue)
     }
 
-    private var effort: EffortChoice { EffortChoice(rawValue: effortRaw) ?? .auto }
+    /// 记下的档位换成当前模型有的一档（Inkling 没有「均衡」）
+    private var effort: EffortChoice {
+        (EffortChoice(rawValue: effortRaw) ?? .auto).nearest(in: store.currentProvider?.effortChoices ?? [])
+    }
+    private var effortOptions: [EffortChoice] { [.auto] + (store.currentProvider?.effortChoices ?? []) }
 
-    /// 输入框里：思考强度（自动 / 快速 / 均衡 / 深度思考）。手动选了档位时图标变成强调色
+    /// 输入框里：思考强度（自动 / 快速 / 均衡 / 深度思考，Inkling 是 自动 / 快速 / 深度思考 / 最深思考）。手动选了档位时图标变成强调色
     private var effortMenu: some View {
         Menu {
-            Picker("思考强度", selection: $effortRaw) {
-                ForEach(EffortChoice.allCases) { c in
+            Picker("思考强度", selection: Binding(get: { effort.rawValue }, set: { effortRaw = $0 })) {
+                ForEach(effortOptions) { c in
                     Label {
                         Text(c.label)
                         Text(c.hint)
