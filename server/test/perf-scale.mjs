@@ -4,6 +4,7 @@
 //
 //   npm run build && SANDBOX=off node selfhost/prepare.mjs && node test/perf-scale.mjs
 //
+//   PERF_CHECK=1 超过门槛（清单「性能指标」的建议目标；没有目标的项是挡退化的宽松上限）时失败，CI 用（.github/workflows/performance.yml）
 //   SCALE=large（默认）单人 1 万篇笔记、组织 5 千篇文档、表格 1 万行；SCALE=small 13 人规模的十分之一左右，对照用
 //   NOTES / ORG_DOCS / ROWS 单独覆盖数量；SAMPLES 每项采样次数（默认 60）；OUT=文件 把结果写成 JSON
 //
@@ -112,10 +113,13 @@ function workerdRSS() {
 // MARK: 测量
 
 const results = [];
+/// target：清单里的建议目标；没有目标的项传 { limit }，只挡明显的退化
 function report(name, xs, target, extra = "") {
-  const row = { name, n: xs.length, p50: r1(pct(xs, 50)), p95: r1(pct(xs, 95)), max: r1(Math.max(...xs)), target, ...(extra ? { note: extra } : {}) };
+  const limit = typeof target === "object" ? target.limit : target;
+  target = typeof target === "object" ? undefined : target;
+  const row = { name, n: xs.length, p50: r1(pct(xs, 50)), p95: r1(pct(xs, 95)), max: r1(Math.max(...xs)), target, limit, ...(extra ? { note: extra } : {}) };
   results.push(row);
-  const over = target && row.p95 > target ? `  ✗ 超过 ${target} ms` : target ? `  ✓ ≤${target} ms` : "";
+  const over = limit && row.p95 > limit ? `  ✗ 超过 ${limit} ms` : limit ? `  ✓ ≤${limit} ms` : "";
   log(`${name}：p50 ${row.p50} ms，p95 ${row.p95} ms，最大 ${row.max} ms（${xs.length} 次）${over}${extra ? "  " + extra : ""}`);
 }
 
@@ -198,7 +202,7 @@ async function main() {
       let n = 0;
       for (let since = 0, more = true; more;) { const p = await api(0, "GET", `/api/notes?since=${since}&limit=1000`); n += p.changes.length; since = p.seq; more = !!p.more; }
       assert.ok(n >= NOTES, `列表只有 ${n} 项`);
-    }));
+    }), { limit: 1000 });
     // 同步：设备 A 保存后，设备 B 增量拉取看到这次改动（B 每 20 ms 轮询，真实 App 由 WebSocket 通知后拉取）
     let cursor = 0;
     for (let more = true; more;) { const p = await api(0, "GET", `/api/notes?since=${cursor}&limit=1000`); cursor = p.seq; more = !!p.more; }
@@ -214,7 +218,7 @@ async function main() {
         await sleep(20);
       }
     }), 3000);
-    report("笔记标题搜索（/api/notes/search）", await sample(SAMPLES, 1, (k) => api(0, "GET", "/api/notes/search?q=" + encodeURIComponent(pick(TOPICS, k)) + "&limit=20")));
+    report("笔记标题搜索（/api/notes/search）", await sample(SAMPLES, 1, (k) => api(0, "GET", "/api/notes/search?q=" + encodeURIComponent(pick(TOPICS, k)) + "&limit=20")), { limit: 300 });
     const q = (k) => k % 2 ? `N-${String(rnd(k)).padStart(5, "0")}` : `${pick(TOPICS, k)} ${pick(CITIES, k)} 预算`;
     report("个人检索 并发 1", await sample(SAMPLES, 1, (k) => api(0, "POST", "/api/memory/search", { query: q(k), scope: "all", limit: 20 })), 150);
     report("个人检索 并发 10", await sample(SAMPLES * 2, 10, (k) => api(0, "POST", "/api/memory/search", { query: q(k), scope: "all", limit: 20 })), 150, "同一用户 10 个请求同时进来");
@@ -248,6 +252,11 @@ async function main() {
     log(`workerd 内存 ${meta.rssMB} MB`);
     console.log("\n" + JSON.stringify({ meta, results }, null, 1));
     if (process.env.OUT) writeFileSync(process.env.OUT, JSON.stringify({ meta, results }, null, 1));
+    if (process.env.PERF_CHECK) {
+      const over = results.filter((r) => r.limit && r.p95 > r.limit);
+      assert.deepEqual(over.map((r) => `${r.name}：p95 ${r.p95} ms > ${r.limit} ms`), [], "超过性能门槛");
+      log("性能门槛全部通过");
+    }
   } catch (e) {
     console.error(server.output().slice(-3000));
     throw e;

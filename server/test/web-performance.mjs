@@ -1,5 +1,6 @@
 // npm run build 后运行。在生产资源上走真实的本地鉴权，固定两组大数据，输出实验室指标。
 // Web Vitals 数字只描述这次短交互，不能代替生产真实用户的分位数。
+// PERF_CHECK=1 时按清单「性能指标」的目标检查（首屏 LCP 桌面 ≤1.5 s、手机 ≤2.5 s，交互 ≤200 ms），超过就失败（CI 用）。
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
@@ -64,10 +65,15 @@ try {
   await page.goto(dev.base + "/chat");
   await page.evaluate(token => localStorage.setItem("ardelva.token", token), dev.token);
   const frame = () => page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(performance.now())))));
-  const report = async (name, ready) => console.log(name, await page.evaluate(ready => ({
-    ...window.metric, ready: Math.round(ready), nodes: document.getElementsByTagName("*").length,
-    rows: document.querySelectorAll(".tree-row,.bubble").length, heapMB: Math.round(performance.memory.usedJSHeapSize / 1048576),
-  }), ready));
+  const measured = {};
+  const report = async (name, ready) => {
+    const m = await page.evaluate(ready => ({
+      ...window.metric, ready: Math.round(ready), nodes: document.getElementsByTagName("*").length,
+      rows: document.querySelectorAll(".tree-row,.bubble").length, heapMB: Math.round(performance.memory.usedJSHeapSize / 1048576),
+    }), ready);
+    measured[name] = m;
+    console.log(name, m);
+  };
   for (const [width, height] of [[390,844], [1366,768]]) {
     await page.setViewportSize({ width, height });
     await page.goto(dev.base + "/chat");
@@ -102,7 +108,8 @@ try {
   const filter = page.getByPlaceholder("按名字筛选").first();
   await filter.fill("资料9999");
   await page.locator(".side-tree .tree-row").filter({ hasText: "资料9999" }).first().waitFor();
-  console.log("filter ms", Math.round(await frame() - filterStart));
+  const filterMs = Math.round(await frame() - filterStart);
+  console.log("filter ms", filterMs);
   if (!process.env.WEB_DIST) {
     await page.setViewportSize({width:390,height:844});
     const mobile = page.locator(".notes-home .library-tabs");
@@ -153,4 +160,18 @@ try {
     }
   }
   assert.deepEqual(errors, []);
+  if (process.env.PERF_CHECK) {
+    // 每次测量都是新开的页面：LCP 从这一页导航开始算；metric 里的交互、长任务是整个标签页累计的最大值
+    const over = [];
+    const gate = (label, value, limit) => { if (!(value <= limit)) over.push(`${label}：${Math.round(value)} > ${limit}`); };
+    gate("手机聊天页 LCP", measured["chat-390"].lcp, 2500);
+    for (const name of ["chat-1366", "10000 notes", "2000 messages"]) gate(name + " LCP", measured[name].lcp, 1500);
+    for (const [name, m] of Object.entries(measured)) {
+      gate(name + " 交互", m.maxInteraction, 200);
+      gate(name + " CLS", m.cls, 0.1);
+    }
+    gate("1 万篇按名字筛选（ms）", filterMs, 300);
+    assert.deepEqual(over, [], "超过性能门槛");
+    console.log("性能门槛全部通过");
+  }
 } finally { await browser?.close(); dev.stop(); }
