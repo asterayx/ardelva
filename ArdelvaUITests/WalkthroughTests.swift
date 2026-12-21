@@ -8,6 +8,7 @@ import XCTest
 ///   ARDELVA_UITEST_STEPS   JSON 文件：要做的步骤（见 Step），不给就只登录、截一张图
 ///   ARDELVA_UITEST_OUT     截图和界面结构写到哪个文件夹
 ///   ARDELVA_UITEST_ATTACH  =1 时不重新启动、不登录，接着用已经开着的 App
+///   ARDELVA_UITEST_KEYCHAIN =memory 时 App 不用钥匙串（虚拟机里本机签名的 Mac 测试包）
 /// 用 xcodebuild 跑时变量名前面加 TEST_RUNNER_：
 ///   xcodebuild -project Ardelva.xcodeproj -scheme ArdelvaUITests -destination 'platform=iOS Simulator,name=…' test \
 ///     TEST_RUNNER_ARDELVA_UITEST_CONFIG=/path/config.json TEST_RUNNER_ARDELVA_UITEST_STEPS=/path/steps.json TEST_RUNNER_ARDELVA_UITEST_OUT=/path/out
@@ -67,6 +68,8 @@ final class WalkthroughTests: XCTestCase {
 
         app = XCUIApplication()
         // ARDELVA_UITEST_ATTACH=1：不重新启动，接着用已经开着的 App（Mac 上先手动登录好再走查）
+        // ARDELVA_UITEST_KEYCHAIN=memory：App 把登录信息只放在内存里（本机签名的 Mac 测试包写不进钥匙串，见 Keychain.swift）
+        if let k = env["ARDELVA_UITEST_KEYCHAIN"] { app.launchEnvironment["ARDELVA_UITEST_KEYCHAIN"] = k }
         if env["ARDELVA_UITEST_ATTACH"] == "1" { app.activate() } else { app.launch() }
         if env["ARDELVA_UITEST_ATTACH"] != "1" { try signInIfNeeded(config) }
         snap("00-start")
