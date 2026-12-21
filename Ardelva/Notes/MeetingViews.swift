@@ -671,12 +671,14 @@ struct MeetingEnhanceSheet: View {
         // Mac 的录音助手停下后自己传尾段：多等一会儿再看服务器
         let helper = rec.state == .helper && recording
         if recording { waiting = .stopping; rec.stop() }
-        if helper { try? await Task.sleep(for: .seconds(4)) }
+        // 停下时最后一段写完文件后才排进上传队列（隔一下主线程）；录音助手停下后自己传尾段，多等一会儿
+        if recording { try? await Task.sleep(for: .seconds(helper ? 4 : 1)) }
         let end = Date().addingTimeInterval(180)
         while !Task.isCancelled, Date() < end {
-            let upload = uploader.pending
             var pending = 0
             if let api = MeetingStore.shared.api, let m = try? await MeetingAPI.get(api, meeting.id) { pending = m.chunks.pending + (m.imports?.pending ?? 0) }
+            // 上传数在取完服务器之后再看：这期间刚传完的段已经算进服务器的「转写中」
+            let upload = uploader.pending
             if upload == 0 && pending == 0 { return }
             waiting = upload > 0 ? .upload(upload) : .pending(pending)
             try? await Task.sleep(for: .seconds(2))

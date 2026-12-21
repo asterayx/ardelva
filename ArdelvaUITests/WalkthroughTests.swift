@@ -518,6 +518,7 @@ final class WalkthroughTests: XCTestCase {
         XCTAssertTrue(sheet.waitForExistence(timeout: 10), "没打开整理笔记")
         snap("meeting-6-enhance-wait")
         let waitText = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@ OR label BEGINSWITH %@ OR label BEGINSWITH %@", "正在停止录音", "先等录音上传完", "先等最后")).firstMatch
+        XCTAssertTrue(waitText.exists, "录音中点整理，应该先停录、等最后一段传完转写完")
         print("UITEST 整理前等待：\(waitText.exists ? waitText.label : "（已经过去了）")")
         // 整理完自动写进笔记、关掉面板。模型最多 5 分钟
         let gone = NSPredicate(format: "exists == false")
@@ -534,9 +535,17 @@ final class WalkthroughTests: XCTestCase {
         let failed = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "段失败")).firstMatch
         XCTAssertFalse(failed.exists, "有转写失败的段")
         // 纪要写进了会议笔记（服务器上）
-        let note = try apiJSON(config, "GET", "/notes/file?id=" + (meeting["noteId"] as! String))
-        let content = note["content"] as? String ?? ""
+        // 纪要先写进本机的笔记，再同步到服务器：等一会儿
+        var content = ""
+        let synced = Date().addingTimeInterval(30)
+        repeat {
+            content = try apiJSON(config, "GET", "/notes/file?id=" + (meeting["noteId"] as! String))["content"] as? String ?? ""
+            if content.contains("## ") { break }
+            Thread.sleep(forTimeInterval: 2)
+        } while Date() < synced
         print("UITEST 整理后的会议笔记：\n\(content)")
+        let tr = try apiJSON(config, "GET", "/notes/file?id=" + (meeting["transcriptId"] as! String))["content"] as? String ?? ""
+        print("UITEST 转写稿：\n\(tr)")
         XCTAssertTrue(content.contains("我的原始记录") || content.contains("## "), "会议笔记里没有整理出来的纪要")
         let m = try apiJSON(config, "GET", "/meetings/" + (meeting["id"] as! String))
         print("UITEST 服务器上的会议：\(String(describing: (m["meeting"] as? [String: Any])?["chunks"]))")

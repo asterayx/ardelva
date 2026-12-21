@@ -561,6 +561,8 @@ final class MeetingUploader {
     func enqueue(file: URL, meta: Meta) {
         do { try JSONEncoder().encode(meta).write(to: file.appendingPathExtension("json"), options: .atomic) }
         catch { lastError = error.localizedDescription; return }
+        // 马上算进「还没传」：整理笔记要等它传完，不能等扫描完才知道（kick 是异步的）
+        pending = items().count
         kick()
     }
 
