@@ -55,6 +55,8 @@ final class CloudSession {
     private(set) var lastConfigSync: Date?
     /// 语音识别热词（GET /api/speech-hints）
     private(set) var speechHints: [String] = []
+    /// 确认过的识别纠错（同一个接口）：系统识别的结果在设备上按它替换
+    private(set) var speechFixes: [SpeechFix] = []
     /// 插话：任务进行中发出、还没被插入对话的用户消息 → 显示在消息下面的提示
     private(set) var queuedHints: [UUID: QueuedHint] = [:]
     /// 定时任务列表有变化（WebSocket tasks_changed）时加一，页面据此刷新
@@ -221,6 +223,7 @@ final class CloudSession {
         sending = [:]
         queuedHints = [:]
         speechHints = []
+        speechFixes = []
         lastError = nil
     }
 
@@ -1246,6 +1249,7 @@ final class CloudSession {
         if let h = try? await api.request("GET", "/speech-hints", as: CloudSpeechHints.self) {
             guard isCurrent(api), request == hintsRequest else { return }
             speechHints = h.hints
+            speechFixes = h.fixes ?? []
         }
     }
 

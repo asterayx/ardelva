@@ -233,6 +233,9 @@ final class MemoryManager {
         Array((cloud?.speechHints ?? []).prefix(max(0, limit)))
     }
 
+    /// 确认过的识别纠错：用系统识别（不经过服务器转写）时在设备上替换
+    func speechFixes() -> [SpeechFix] { cloud?.speechFixes ?? [] }
+
     // MARK: 请求
 
     /// 调用一个记忆接口，成功后刷新；返回是否成功

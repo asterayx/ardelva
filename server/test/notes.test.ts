@@ -1604,3 +1604,41 @@ test("大 PPT 跳过服务端解析，短时间重复请求摘要受限",async()
   assert.deepEqual((await s.documentBrief(n.id,n.hash,false,true)).points,[]);
   await assert.rejects(s.documentBrief(n.id,n.hash,false,true),{status:429});
 });
+
+test("用户亲手保存时告诉记忆服务改了什么：改前是用户改的那一版，改后是用户交上来的；新建、冲突副本、助理写的不算", async () => {
+  const edits: { id: string; path: string; before: string; after: string }[] = [];
+  const { s } = service({ edited: (id, path, before, after) => edits.push({ id, path, before, after }) });
+  const put = async (body: unknown, session = "S1") => {
+    const url = new URL("https://x.test/api/notes/file");
+    const res = await s.handleHTTP(new Request(url, { method: "PUT", body: JSON.stringify(body) }), ["notes", "file"], url, "网页", session);
+    return res.json() as Promise<{ note: { id: string; rev: number }; conflict?: unknown }>;
+  };
+  const path = "会议/周会.md";
+  const created = await put({ path, baseRev: 0, content: "和华南医疗开会\n\n第二段\n\n第三段\n" });
+  assert.equal(edits.length, 0, "新建不算");
+  const { id, rev } = created.note;
+  await put({ id, path, baseRev: rev, content: "和华澜医疗开会\n\n第二段\n\n第三段\n" });
+  assert.deepEqual(edits, [{ id, path, before: "和华南医疗开会\n\n第二段\n\n第三段\n", after: "和华澜医疗开会\n\n第二段\n\n第三段\n" }]);
+  // 助理改的不经过这里
+  const cur = s.read({ id }).note;
+  await s.saveMd({ id, path, baseRev: cur.rev, content: "和华澜医疗开会\n\n第二段\n\n第三段\n助理补的一行\n" }, "助理");
+  assert.equal(edits.length, 1);
+  // 在旧版本上改（服务器合并了助理那行）：改前是用户手上的旧版，改后是用户交上来的，不含合并进来的
+  const merged = await put({ id, path, baseRev: cur.rev, content: "和华澜医疗的张总开会\n\n第二段\n\n第三段\n" });
+  assert.ok(!merged.conflict);
+  assert.match(s.read({ id }).content ?? "", /张总[\s\S]*助理补的一行/);
+  assert.deepEqual(edits.at(-1), { id, path, before: "和华澜医疗开会\n\n第二段\n\n第三段\n", after: "和华澜医疗的张总开会\n\n第二段\n\n第三段\n" });
+  // 没改内容：不算
+  const n = edits.length;
+  const now = s.read({ id }).note;
+  await put({ id, path, baseRev: now.rev, content: s.read({ id }).content });
+  assert.equal(edits.length, n);
+  // 同一台设备在旧版本上接着改（上一版的回应丢了）：改前是它自己最后交上来的那版
+  await put({ id, path, baseRev: rev, content: "和华澜医疗的王总开会\n\n第二段\n\n第三段\n" });
+  assert.deepEqual(edits.at(-1), { id, path, before: "和华澜医疗的张总开会\n\n第二段\n\n第三段\n", after: "和华澜医疗的王总开会\n\n第二段\n\n第三段\n" });
+  // 另一台设备冲突（另存副本）：不算
+  const m = edits.length;
+  const conflict = await put({ id, path, baseRev: rev, content: "和华北医疗开会\n\n第二段\n\n第三段\n" }, "S2");
+  assert.ok(conflict.conflict);
+  assert.equal(edits.length, m);
+});

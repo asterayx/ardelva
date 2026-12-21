@@ -279,6 +279,7 @@ export class UserAgent extends DurableObject<Env> {
         }
       },
       // 知识缓存：保存后马上核对引用的小节，变了的作废（不交给模型），2 分钟后重新提炼
+      edited: (id, path, before, after) => this.memory.noteEdited(id, path, before, after),
       saved: (id, path, content) => { this.ctx.waitUntil(this.memory.sourceChanged(id, content, path).catch((e) => console.error("memory source", e))); },
       read: (id) => this.memory.noteRead(id),
       timeZone: () => this.timeZone(),
@@ -2103,7 +2104,8 @@ export class UserAgent extends DurableObject<Env> {
       return json({ ok: true });
     }
 
-    if (path === "/speech-hints" && m === "GET") return json({ hints: this.memory.speechHints(100) });
+    // fixes：确认过的识别纠错，App 用系统识别时在设备上替换（和服务器转写同一套规则，见 core 的 speech.applyFixes）
+    if (path === "/speech-hints" && m === "GET") return json({ hints: this.memory.speechHints(100), fixes: this.memory.speechFixes().map(({ wrong, right }) => ({ wrong, right })) });
 
     if (seg[0] === "calendar") return this.calendar.handleHTTP(req, seg[1] ?? "", url, this.ctx.id.toString(), this.env.PUBLIC_URL ? new URL(this.env.PUBLIC_URL).origin : url.origin);
     if (path === "/mail/campaigns") {

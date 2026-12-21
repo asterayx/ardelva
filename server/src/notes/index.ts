@@ -90,6 +90,8 @@ export interface NotesDeps {
   unindex: (id: string) => void;
   /// Markdown 笔记的内容刚写入（保存、合并、恢复）：记忆服务据此让引用它的知识缓存作废（不等 30 秒的知识库索引）
   saved?: (id: string, path: string, content: string) => void;
+  /// 用户亲手改了一篇 Markdown 笔记（HTTP 保存）：before 是用户改的那一版，after 是用户交上来的（不含合并进来的别处修改）
+  edited?: (id: string, path: string, before: string, after: string) => void;
   /// 助理用 note_read 读了一篇 Markdown 笔记（记忆服务统计热数据）
   read?: (id: string) => void;
   timeZone: () => string;
@@ -1258,6 +1260,19 @@ export class NotesService {
     const copy = this.writeMd(crypto.randomUUID().toUpperCase(), copyPath, content, hash, 1, mtime, device, undefined, by);
     this.d.sql.exec("INSERT INTO notes_meta(k,v) VALUES(?,?)",receipt,copy.id);
     return { note: this.meta(this.byId(cur.id)!), content: cur.content ?? "", conflict: this.meta(copy) };
+  }
+
+  /// HTTP 保存成功后调用：告诉记忆服务用户自己改了什么（冲突另存副本、新建的不算）
+  /// 改前和 saveMd 合并时的基准一样：baseRev 之后这个客户端自己又写过时，是它最后交上来的那版
+  userEdited(input: { baseRev?: number; content: string; client?: string | null }, res: SaveResult): void {
+    if (!this.d.edited || res.conflict || typeof input.content !== "string") return;
+    const baseRev = Math.max(0, Math.floor(Number(input.baseRev) || 0));
+    if (!baseRev) return;
+    const own = input.client ? this.ownBase(res.note.id, baseRev, res.note.rev - 1, input.client) : undefined;
+    const before = own ?? this.d.sql.exec<{ content: string | null }>("SELECT content FROM note_revs WHERE note_id = ? AND rev <= ? ORDER BY rev DESC LIMIT 1",
+      res.note.id, baseRev).toArray()[0]?.content;
+    if (typeof before !== "string" || before === input.content) return;
+    try { this.d.edited(res.note.id, res.note.path, before, input.content); } catch (e) { console.error("note edited", e); }
   }
 
   /// baseRev 之后这个客户端自己又写过（上传成功了但它没记下新版本号）：返回它最后一次交上来的原文

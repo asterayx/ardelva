@@ -148,6 +148,7 @@ export const insights: Record<string, string> = {
   "语音纠错": "Speech fixes",
   "会议转写时把左边的写法直接换成右边的，整理纪要时也会参考。在助理侧栏里说「安德瓦 → Ardelva」这样的纠正，会自动记下，先出现在上面的待确认里。": "In meeting transcripts the form on the left is replaced with the one on the right, and minutes take them into account too. Corrections you tell the assistant in the sidebar, like \"Andeva → Ardelva\", are noted automatically and show up first in the review list above.",
   "还没有纠错。": "No fixes yet.",
+  "在会议记录、灵感笔记里改正识别错误，或对助理说「X 应该是 Y」，会记成待确认的纠错，在记忆的待确认里保存后生效；拒绝过的不再提。": "When you correct a recognition error in a meeting note or inspiration note, or tell the assistant “X should be Y”, it becomes a fix to review. Save it under pending in Memory to use it; rejected fixes aren't suggested again.",
   "「{wrong}」→「{right}」": "\"{wrong}\" → \"{right}\"",
   "识别错的写法": "Misrecognized as",
   "正确写法": "Correct form",

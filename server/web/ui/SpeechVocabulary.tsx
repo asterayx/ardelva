@@ -123,6 +123,7 @@ export function SpeechVocabulary({ words, excluded, fixes, onChanged }: Props) {
     <div className="section">
       <div className="section-head"><h2>{t("语音纠错")} · {fixes.length}</h2></div>
       <p className="hint">{t("识别后直接替换，正确写法也会用作热词。")}</p>
+      <p className="hint">{t("在会议记录、灵感笔记里改正识别错误，或对助理说「X 应该是 Y」，会记成待确认的纠错，在记忆的待确认里保存后生效；拒绝过的不再提。")}</p>
       <form className="speech-editor" onSubmit={e => {
         e.preventDefault();
         if (!busy && wrong.trim() && right.trim()) changeFix(editing, { wrong, right });

@@ -94,4 +94,14 @@ final class SharedLogicTests: XCTestCase {
         XCTAssertEqual(d.map(\.1), ["甲", "乙", "丁", "丙"])
         XCTAssertEqual(d.filter { $0.0 != d[0].0 }.count, 2)
     }
+
+    // 系统识别的结果按确认过的纠错替换：和服务器转写同一套规则（中文原样、英文整词、长的先换、换上去的不再换）
+    func testSpeechFixesMatchServer() {
+        let fixes = [SpeechFix(wrong: "华南医疗", right: "华澜医疗"), SpeechFix(wrong: "阿德尔瓦", right: "Ardelva"),
+                     SpeechFix(wrong: "AI", right: "A.I."), SpeechFix(wrong: "华澜", right: "不该再换")]
+        XCTAssertEqual(SpeechFix.apply("和华南医疗开会", fixes), "和华澜医疗开会")
+        XCTAssertEqual(SpeechFix.apply("阿德尔瓦的MAIL里说 AI 很好", fixes), "Ardelva的MAIL里说 A.I. 很好")
+        XCTAssertEqual(SpeechFix.apply("华南医疗", []), "华南医疗")
+        XCTAssertEqual(SpeechFix.apply("", fixes), "")
+    }
 }

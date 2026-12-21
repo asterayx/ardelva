@@ -27,13 +27,16 @@ final class SpeechInput {
     private var generation = 0
     /// 热词：人名、地名、术语等，用来提高识别准确率
     private var hints: [String] = []
+    /// 确认过的识别纠错：系统识别的结果按它替换（云端识别由服务器替换）
+    private var fixes: [SpeechFix] = []
     /// 正在请求权限、准备录音（还没开始）：这时再点一下不能再开一次（同一个输入装两次监听会崩溃）
     private var isStarting = false
 
-    func toggle(config: ServiceConfig?, hints: [String] = [], insert: @escaping (String) -> Void) {
+    func toggle(config: ServiceConfig?, hints: [String] = [], fixes: [SpeechFix] = [], insert: @escaping (String) -> Void) {
         if isRecording { stop(); return }
         guard !busy else { return }
         self.hints = hints
+        self.fixes = fixes
         self.insert = insert
         errorMessage = nil
         isStarting = true
@@ -72,7 +75,7 @@ final class SpeechInput {
             cloud.stop()
         } else if request?.shouldReportPartialResults == true {
             stopApple()
-            finish(preview)
+            finish(SpeechFix.apply(preview, fixes))
         } else {
             // 只请求最终结果时，先交出尾音，再等待系统识别回调。
             isRecording = false
@@ -171,7 +174,7 @@ final class SpeechInput {
         let result = text ?? preview
         if result.isEmpty { errorMessage = String(localized: "没有识别到内容。") }
         stopApple()
-        finish(result)
+        finish(SpeechFix.apply(result, fixes))
     }
 
     private func endAppleAudio() {

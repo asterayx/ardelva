@@ -296,23 +296,8 @@ Output only the minutes: no frontmatter, no top-level heading (# Title), no open
 只输出纪要正文：不要 frontmatter，不要一级标题（# 标题），不要「以下是纪要」之类的开场白和结尾说明。`;
 }
 
-export interface SpeechFixRef { wrong: string; right: string; confirmed?: boolean }
-
-/// 转写出来的文字按确认过的识别纠错替换：长的错误写法先换（免得短的先换掉一部分）；
-/// 错误写法是英文字母、数字时只换整个词（「AI」不换掉「MAIL」里的 AI），中文按原样匹配
-export function applySpeechFixes(text: string, fixes: SpeechFixRef[]): string {
-  const rules = new Map<string, string>();
-  for (const { wrong, right } of fixes) {
-    if (wrong && right && wrong !== right && !rules.has(wrong)) rules.set(wrong, right);
-  }
-  if (!rules.size) return text;
-  const patterns = [...rules.keys()].sort((a, b) => b.length - a.length).map((wrong) => {
-    const esc = wrong.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    return /^[\x20-\x7e]+$/.test(wrong) ? `(?<![A-Za-z0-9])${esc}(?![A-Za-z0-9])` : esc;
-  });
-  // Match only the original transcript. A replacement must never trigger another rule.
-  return text.replace(new RegExp(patterns.join("|"), "g"), (match) => rules.get(match)!);
-}
+export { applySpeechFixes, type SpeechFixRef } from "./speechFixes";
+import type { SpeechFixRef } from "./speechFixes";
 
 /// 整理纪要时交给模型的识别纠错（确认过的和待确认的都给，让它把谐音、近似的错误也按正确写法写）
 function fixesBlock(fixes: SpeechFixRef[], lang: "zh" | "en"): string {

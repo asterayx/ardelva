@@ -15,6 +15,7 @@ import {
   chunkContextSystem, chunkText, consolidateSystem, cpLen, cpPrefix, cpSuffix, deriveSystem, displayDate, docSummarySystem,
   expiresAt, extractSystem, line, migrateSystem, pageSuggestion, parseExtraction, parseItems, parseMigration, parseOps, parseTerms, vocabSystem, ymd,
 } from "./prompts";
+import { editCandidates, editFixesInput, editFixesSystem, parseEditFixes } from "./speechEdits";
 import {
   applyToSection, deriveInput, isEntity, pageAnchors, pageName, sectionHash, sectionText, type MemoryNotes, type NotePage,
 } from "./pages";
@@ -185,6 +186,8 @@ const newBatch = () => crypto.randomUUID().toUpperCase();
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const termKey = (word: string) => word.normalize("NFKC").toLowerCase();
 const DAY_H = 3600 * 1000;
+/// 记住多少条拒绝过的识别纠错
+const REJECTED_SPEECH_LIMIT = 500;
 
 const memoryKey = (s: string) => s.normalize("NFKC").trim().replace(/\s+/g, " ").replace(/[。.]$/, "");
 /// 用过企业检索（company_search）的一轮：回答里可能引用了企业资料。这一轮不进个人的对话片段，
@@ -254,6 +257,8 @@ export class MemoryService {
 
   /// 防抖时长（测试里可以改成 0）
   deriveDelayMs = KNOWLEDGE.deriveDelayMs;
+  /// 用户停手多久后从修改里找识别纠错（测试里改短）
+  speechEditDelayMs = 180_000;
 
   constructor(private readonly deps: MemoryDeps) {
     // memories 与其余记忆表在同一次初始化中创建。空账号只登录、读配置或召回时无需建表。
@@ -1084,6 +1089,7 @@ export class MemoryService {
     const p = this.db.pending().find((x) => x.id === pendingId);
     if (!p) return false;
     this.db.removePending(p.id);
+    if (p.kind === "speech" && p.speech) this.rememberRejected(p.speech);
     if (p.kind === "page") this.suggestionsChanged([p.noteId]);
     this.deps.changed();
     return true;
@@ -1704,7 +1710,10 @@ export class MemoryService {
 
   /// 下一次需要后台处理（重新提炼）的时间；没有为 null
   nextDueAt(): number | null {
-    return this.getDB.existing()?.nextDerive() ?? null;
+    const db = this.getDB.existing();
+    if (!db) return null;
+    const due = [db.nextDerive(), db.nextSpeechEdit()].filter((d): d is number => d != null);
+    return due.length ? Math.min(...due) : null;
   }
 
   /// DO alarm 调用：处理到期的重新提炼
@@ -1721,6 +1730,10 @@ export class MemoryService {
           this.lastError = `提炼知识缓存失败：${errText(e)}`;
           this.scheduleDerive(noteId, full, 30 * 60_000); // 稍后重试，期间过期的条目继续不用
         }
+      }
+      for (const e of this.db.dueSpeechEdits(Date.now())) {
+        this.db.removeSpeechEdit(e.noteId);
+        await this.fixesFromEdit(e.path, e.before, e.after);
       }
     });
   }
@@ -2209,7 +2222,61 @@ export class MemoryService {
 
   /// 确认一条纠错：同一个错误写法只留最新的
   saveSpeechFix(f: SpeechFix): void {
+    this.forgetRejected(f);
     this.writeSpeechFixes([...this.speechFixes().filter((x) => x.wrong !== f.wrong), { wrong: f.wrong, right: f.right, at: Date.now() }]);
+  }
+
+  /// 用户拒绝过的纠错对：自动提取时不再提（用户自己添加、确认，或者亲手又改了一次时解除）
+  rejectedSpeechFixes(): SpeechFix[] {
+    try {
+      const arr = JSON.parse(this.db.meta("speech.rejected") ?? "[]");
+      return Array.isArray(arr) ? arr.filter((f): f is SpeechFix => !!f && typeof f.wrong === "string" && typeof f.right === "string") : [];
+    } catch { return []; }
+  }
+
+  private rememberRejected(f: SpeechFix): void {
+    const list = this.rejectedSpeechFixes().filter((x) => !(x.wrong === f.wrong && x.right === f.right));
+    this.db.setMeta("speech.rejected", JSON.stringify([...list, { wrong: f.wrong, right: f.right, at: Date.now() }].slice(-REJECTED_SPEECH_LIMIT)));
+  }
+
+  private forgetRejected(f: SpeechFix): void {
+    const list = this.rejectedSpeechFixes();
+    const next = list.filter((x) => !(x.wrong === f.wrong && x.right === f.right));
+    if (next.length !== list.length) this.db.setMeta("speech.rejected", JSON.stringify(next));
+  }
+
+  /// 用户亲手改了一篇笔记（HTTP 保存，不含助理、转写、合并进来的修改）：会议记录、灵感笔记的修改攒起来，
+  /// 停手一会儿后比较第一次改之前和最后一次的内容，找识别纠错。before 是用户改的那一版，after 是用户交上来的
+  noteEdited(noteId: string, path: string, before: string, after: string): void {
+    if (!this.settings.autoMemory || before === after || !speechNoteKind(path, this.deps.config())) return;
+    const due = Date.now() + this.speechEditDelayMs;
+    const prev = this.db.speechEdit(noteId);
+    if (prev && prev.after === before) {
+      // 接着上一次改的（中间没有别人写过）：保留最早的改前内容，往后推
+      this.db.putSpeechEdit(noteId, path, prev.before, after, due);
+    } else {
+      // 接不上（中间别处改过）：之前攒的一段马上处理，这次另起一段
+      if (prev) void this.enqueue(() => this.fixesFromEdit(prev.path, prev.before, prev.after));
+      this.db.putSpeechEdit(noteId, path, before, after, due);
+    }
+    this.deps.wakeAt?.(due);
+  }
+
+  /// 比较一段修改，模型判断后把识别纠错放进待确认
+  private async fixesFromEdit(_path: string, before: string, after: string): Promise<void> {
+    const cands = editCandidates(before, after);
+    if (!cands.length) return;
+    const epoch = this.memoryEpoch;
+    try {
+      const fixes = parseEditFixes(await this.complete(editFixesSystem, editFixesInput(cands)), cands);
+      if (!fixes) throw new Error("模型输出无法解析");
+      if (epoch !== this.memoryEpoch || !fixes.length) return;
+      // 亲手改的是最直接的证据：以前拒绝过的同一对也重新提出来
+      for (const f of fixes) this.forgetRejected(f);
+      this.queueSpeechFixes(fixes, newBatch(), null);
+    } catch (err) {
+      this.lastError = `从修改里找识别纠错失败：${errText(err)}`;
+    }
   }
 
   removeSpeechFix(wrong: string): boolean {
@@ -2221,9 +2288,11 @@ export class MemoryService {
   }
 
   /// 从对话里提取到的纠错进待确认（已经确认过、已经在等确认的同一对不重复），在对话里说一声记了什么
-  private queueSpeechFixes(fixes: SpeechFix[], batch: string, convId: string): void {
+  private queueSpeechFixes(fixes: SpeechFix[], batch: string, convId: string | null): void {
     const known = this.allSpeechFixes();
-    const fresh = fixes.filter((f) => !known.some((k) => k.wrong === f.wrong && k.right === f.right));
+    const rejected = this.rejectedSpeechFixes();
+    const same = (a: SpeechFix) => (b: SpeechFix) => a.wrong === b.wrong && a.right === b.right;
+    const fresh = fixes.filter((f) => !known.some(same(f)) && !rejected.some(same(f)));
     if (!fresh.length) return;
     this.db.addPendingSpeech(fresh, batch, convId);
     const list = fresh.map((f) => this.t("「{wrong}」→「{right}」", { wrong: f.wrong, right: f.right })).join(this.lang === "en" ? ", " : "、");
@@ -2312,6 +2381,7 @@ export class MemoryService {
     this.db.wipe(memories, knowledge);
     if (memories) {
       this.saveVocabulary([]);
+      this.db.setMeta("speech.rejected", null);
       this.db.setMeta("migrate.progress", null);
       this.db.setMeta("migrate.seen", null);
     }

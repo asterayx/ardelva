@@ -609,6 +609,7 @@ const memory: Record<string, string> = {
   "迁移整理": "Sorted during migration",
   "已写进页面「{name}」": "Written to page \"{name}\"",
   "提炼知识缓存失败：{error}": "Updating work knowledge failed: {error}",
+  "从修改里找识别纠错失败：{error}": "Couldn't find speech corrections in your edits: {error}",
   "正在提炼知识缓存 {done}/{total}": "Rebuilding work knowledge {done}/{total}",
   "正在整理旧记忆 {done}/{total}": "Sorting existing memories {done}/{total}",
   "整理旧记忆失败：{error}": "Sorting existing memories failed: {error}",

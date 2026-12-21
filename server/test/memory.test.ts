@@ -12,6 +12,7 @@ import { consolidateSystem, docSummarySystem, chunkContextSystem, extractSystem,
 import { emptyConfig, type Attachment, type ChatMessage, type UserConfig } from "../src/types";
 import type { ToolContext } from "../src/tool";
 import { fakeSql, startMockServer, type MockServer } from "./memory-helpers";
+import { editCandidates, editFixesSystem, parseEditFixes, MAX_EDIT_CANDIDATES } from "../src/memory/speechEdits";
 
 // 测试用本机的模拟服务器
 configureNetGuard({ ALLOW_PRIVATE_HOSTS: "localhost,127.0.0.1" });
@@ -953,6 +954,147 @@ test("语音识别纠错：同一个错词换了新写法、拒绝后再说、�
   speech = [{ wrong: "安德瓦", right: "Ardelva" }];
   await say("转写里的 安德瓦 应该是 Ardelva");
   assert.equal(snapshot(h).pending.length, before + 1);
+});
+
+test("手动修改里的识别纠错：只挑短词替换，重写、加删段落、标点、数字、改动太多都不算", () => {
+  const pairs = (a: string, b: string) => editCandidates(a, b).map((c) => [c.removed, c.added]);
+  // 中文按改动的字，模型再扩成整个词；英文、数字按整个词
+  assert.deepEqual(pairs("今天和华南医疗的张总开会。", "今天和华澜医疗的张总开会。"), [["南", "澜"]]);
+  assert.deepEqual(pairs("我们用 Ardleva 做知识库", "我们用 Ardelva 做知识库"), [["Ardleva", "Ardelva"]]);
+  assert.deepEqual(pairs("阿德尔瓦的方案不错", "Ardelva的方案不错"), [["阿德尔瓦", "Ardelva"]]);
+  assert.deepEqual(pairs("会上 Lunch 说了算力", "会上浪潮说了算力"), [["Lunch", "浪潮"]]);
+  // 上下文交给模型：改前、改后各带一段
+  const [c] = editCandidates("今天和华南医疗的张总开会。", "今天和华澜医疗的张总开会。");
+  assert.ok(c.before.includes("华南医疗") && c.after.includes("华澜医疗"));
+  // 不算的
+  assert.deepEqual(pairs("第一行\n第二行", "第一行\n第二行\n新加的一段"), [], "加段落");
+  assert.deepEqual(pairs("第一行\n第二行\n第三行", "第一行\n第三行"), [], "删段落");
+  assert.deepEqual(pairs("好的，我们下周见", "好的。我们下周见！"), [], "只改标点");
+  assert.deepEqual(pairs("hello world", "Hello World"), [], "只改大小写");
+  assert.deepEqual(pairs("预算是 100 万", "预算是 120 万"), [], "数字");
+  assert.deepEqual(pairs("一样", "一样"), []);
+  assert.deepEqual(pairs("整句话完全换掉了，意思也已经完全不一样了", "这是另外一句非常长的新内容，和原来的那句没有关系"), [], "长段改写");
+  // 同一处替换改了很多遍：算一处
+  const same = Array.from({ length: MAX_EDIT_CANDIDATES + 1 }, (_, i) => `第${i}行 甲方`).join("\n");
+  assert.deepEqual(pairs(same, same.replace(/甲/g, "乙")), [["甲", "乙"]]);
+  const many = Array.from({ length: MAX_EDIT_CANDIDATES + 1 }, (_, i) => `第${i}行 w${i}a`).join("\n");
+  assert.deepEqual(pairs(many, many.replace(/a$/gm, "b")), [], "改动太多当成重写");
+  const lines = Array.from({ length: 60 }, (_, i) => `行${i}`);
+  assert.deepEqual(pairs(lines.join("\n"), lines.map((l) => l + "改").join("\n")), [], "改了很多行");
+  // 模型的回答：必须真在改前、改后里，包含改动的字，至少两个字
+  const cands = editCandidates("今天和华南医疗的张总开会。", "今天和华澜医疗的张总开会。");
+  const fixes = (out: unknown) => parseEditFixes(JSON.stringify(out), cands)?.map((f) => [f.wrong, f.right]);
+  assert.deepEqual(fixes({ fixes: [{ wrong: "华南医疗", right: "华澜医疗" }] }), [["华南医疗", "华澜医疗"]]);
+  assert.deepEqual(fixes({ fixes: [{ wrong: "南", right: "澜" }] }), [], "单个字到处替换会出错");
+  assert.deepEqual(fixes({ fixes: [{ wrong: "北京", right: "南京" }] }), [], "原文里没有");
+  assert.deepEqual(fixes({ fixes: [{ wrong: "张总", right: "王总" }] }), [], "不包含改动的字");
+  assert.deepEqual(fixes({ fixes: [] }), []);
+  assert.equal(parseEditFixes("抱歉", cands), null);
+});
+
+test("手动修改里的识别纠错：会议、灵感笔记接连几次修改合成一段，停手后交模型判断，进待确认", async () => {
+  const h = harness();
+  h.svc.speechEditDelayMs = 0;
+  let answer: unknown = { fixes: [{ wrong: "华南医疗", right: "华澜医疗" }] };
+  let fail = false;
+  h.complete = (s) => {
+    if (s === editFixesSystem) { if (fail) throw new Error("模型服务 503"); return typeof answer === "string" ? answer : JSON.stringify(answer); }
+    return s === vocabSystem ? '{"terms":[]}' : '{"operations":[]}';
+  };
+  const asked = () => h.calls.filter((c) => c.system === editFixesSystem);
+  const meeting = "会议/2026-12-21 华澜周会.md";
+  const v0 = "# 周会\n\n今天和华南医疗的张总开会，讨论预算。\n", v1 = v0.replace("华南", ""), v2 = v0.replace("华南", "华澜");
+  // 别的笔记不看
+  h.svc.noteEdited("N0", "笔记/随手记.md", v0, v2);
+  await h.svc.runDue();
+  assert.equal(asked().length, 0);
+  // 输入法分两次保存（先删后打）：接成一段比较
+  h.svc.noteEdited("N1", meeting, v0, v1);
+  h.svc.noteEdited("N1", meeting, v1, v2);
+  await h.svc.runDue();
+  assert.equal(asked().length, 1);
+  assert.match(asked()[0].user, /华南医疗/);
+  assert.match(asked()[0].user, /华澜医疗/);
+  assert.deepEqual(h.svc.allSpeechFixes().map(({ wrong, right, confirmed }) => [wrong, right, confirmed]), [["华南医疗", "华澜医疗", false]]);
+  assert.equal(snapshot(h).pending[0].kind, "speech");
+  // 正确写法马上进热词；处理过的不再处理
+  assert.ok(h.svc.speechHints().includes("华澜医疗"));
+  await h.svc.runDue();
+  assert.equal(asked().length, 1);
+  // 同一对已经在等确认：不重复
+  h.svc.noteEdited("N2", "灵感/2026-12-21 想法.md", "去华南医疗拜访", "去华澜医疗拜访");
+  await h.svc.runDue();
+  assert.equal(snapshot(h).pending.length, 1);
+  // 只改措辞（模型说不是）：不记
+  answer = { fixes: [] };
+  h.svc.noteEdited("N3", meeting, "大家觉得可以", "大家认为可以");
+  await h.svc.runDue();
+  assert.equal(snapshot(h).pending.length, 1);
+  // 重写、加段落：不调模型
+  const n = asked().length;
+  h.svc.noteEdited("N3", meeting, "第一段", "第一段\n\n新写的一大段总结");
+  await h.svc.runDue();
+  assert.equal(asked().length, n);
+  // 中间别处改过（接不上）：之前攒的一段先处理，这次另起
+  answer = { fixes: [{ wrong: "青兰", right: "青岚" }] };
+  h.svc.speechEditDelayMs = 60_000;
+  h.svc.noteEdited("N4", meeting, "青兰项目", "青岚项目");
+  h.svc.noteEdited("N4", meeting, "助理加了一行\n青岚项目", "助理加了一行\n青岚项目二期");
+  await h.svc.idle();
+  assert.ok(h.svc.allSpeechFixes().some((f) => f.wrong === "青兰"));
+  h.svc.speechEditDelayMs = 0;
+  // 模型出错、输出不是 JSON：记下错误，不留半截
+  const before = snapshot(h).pending.length;
+  fail = true;
+  h.svc.noteEdited("N5", meeting, "卡八集群", "K8s集群");
+  await h.svc.runDue();
+  fail = false;
+  answer = "抱歉";
+  h.svc.noteEdited("N5", meeting, "卡八集群", "K8s集群");
+  await h.svc.runDue();
+  assert.equal(snapshot(h).pending.length, before);
+  assert.match(h.svc.snapshot().lastError ?? "", /识别纠错/);
+  // 关了自动记忆：不学
+  h.config.settings.memoryAuto = false;
+  answer = { fixes: [{ wrong: "卡八", right: "K8s" }] };
+  h.svc.noteEdited("N5", meeting, "卡八集群", "K8s集群");
+  await h.svc.runDue();
+  assert.equal(snapshot(h).pending.length, before);
+});
+
+test("拒绝过的识别纠错不再提：对话里再说也不提；亲手又改一次、手动添加、确认时解除；清空记忆时清掉", async () => {
+  const h = harness();
+  h.svc.speechEditDelayMs = 0;
+  h.complete = (s) => s === editFixesSystem ? JSON.stringify({ fixes: [{ wrong: "安德瓦", right: "Ardelva" }] })
+    : s.startsWith(extractSystem) ? JSON.stringify({ operations: [], pages: [], speech: [{ wrong: "安德瓦", right: "Ardelva" }] })
+    : s === vocabSystem ? '{"terms":[]}' : '{"operations":[]}';
+  const say = () => h.svc.afterTurn("C", [msg("user", "转写里的 安德瓦 应该是 Ardelva"), msg("assistant", "好的")]);
+  await say();
+  assert.ok(h.svc.reject(snapshot(h).pending[0].id));
+  assert.deepEqual(h.svc.rejectedSpeechFixes().map((f) => [f.wrong, f.right]), [["安德瓦", "Ardelva"]]);
+  // 对话里再说：不提，也不进热词
+  await say();
+  assert.equal(snapshot(h).pending.length, 0);
+  assert.ok(!h.svc.speechHints().includes("Ardelva"));
+  // 同一个错词换一个写法：不是同一对，照常提
+  h.complete = (s) => s.startsWith(extractSystem) ? JSON.stringify({ operations: [], pages: [], speech: [{ wrong: "安德瓦", right: "ARDELVA" }] })
+    : s === editFixesSystem ? JSON.stringify({ fixes: [{ wrong: "安德瓦", right: "Ardelva" }] }) : '{"operations":[]}';
+  await h.svc.afterTurn("C", [msg("user", "转写里的 安德瓦 应该是 ARDELVA"), msg("assistant", "好的")]);
+  assert.equal(snapshot(h).pending.length, 1);
+  assert.ok(h.svc.reject(snapshot(h).pending[0].id));
+  // 亲手在会议记录里又改了一次：解除，重新提
+  h.svc.noteEdited("N1", "会议/周会.md", "安德瓦的方案", "Ardelva的方案");
+  await h.svc.runDue();
+  assert.deepEqual(h.svc.allSpeechFixes().map((f) => [f.wrong, f.right]), [["安德瓦", "Ardelva"]]);
+  assert.deepEqual(h.svc.rejectedSpeechFixes().map((f) => f.right), ["ARDELVA"]);
+  // 手动添加（或确认）拒绝过的：解除
+  assert.equal((await http(h, "POST", "/speech-fixes", { wrong: "安德瓦", right: "ARDELVA" })).status, 200);
+  assert.deepEqual(h.svc.rejectedSpeechFixes(), []);
+  // 清空记忆：拒绝记录一起清掉
+  h.svc.reject(snapshot(h).pending[0].id);
+  assert.equal(h.svc.rejectedSpeechFixes().length, 1);
+  h.svc.wipe(true, false);
+  assert.deepEqual(h.svc.rejectedSpeechFixes(), []);
 });
 
 test("在会议记录旁边说「把 X 改成 Y」也算语音识别纠错（不用提「转写」）；别的笔记旁边不算", async () => {
