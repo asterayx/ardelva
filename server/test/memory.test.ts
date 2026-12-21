@@ -795,6 +795,20 @@ test("语音识别纠错：对话里说的「错 → 对」进待确认，正确
   assert.equal((await h.svc.handleHTTP(new Request("https://x", { method: "DELETE" }), "/speech-fixes/nope")).status, 404);
 });
 
+test("在会议记录旁边说「把 X 改成 Y」也算语音识别纠错（不用提「转写」）；别的笔记旁边不算", async () => {
+  const h = harness();
+  h.complete = (s) => s.startsWith(extractSystem)
+    ? JSON.stringify({ operations: [], pages: [], speech: [{ wrong: "Lunch", right: "浪潮" }] })
+    : s === vocabSystem ? '{"terms":[]}' : '{"operations":[]}';
+  const at = (path: string) => msg("user", "把 Lunch 改成 浪潮", { context: { note: { id: "N1", path } } });
+  await h.svc.afterTurn("A", [at("笔记/随手记.md"), msg("assistant", "好的，已经改了")]);
+  assert.equal(snapshot(h).pending.length, 0);
+  await h.svc.afterTurn("B", [at("会议/2026-12-21 会议 02.03.md"), msg("assistant", "好的，已经改了")]);
+  assert.match(h.calls.filter((c) => c.system.startsWith(extractSystem)).at(-1)!.user, /这篇是会议记录/);
+  assert.deepEqual(snapshot(h).pending.map((p) => p.kind), ["speech"]);
+  assert.deepEqual(h.svc.allSpeechFixes(), [{ wrong: "Lunch", right: "浪潮", confirmed: false }]);
+});
+
 test("抽取遵守不记忆指令，忽略过期、错日期、敏感内容和批内重复", async () => {
   const h = harness();
   h.complete = () => JSON.stringify({ operations: [

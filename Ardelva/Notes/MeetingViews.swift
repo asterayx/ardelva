@@ -262,12 +262,13 @@ struct MeetingBar: View {
                 Button("粘贴转写…", systemImage: "doc.on.clipboard") { pasting = true }
                 if !isTranscript {
                     Divider()
-                    Button("整理笔记", systemImage: "sparkles") { enhance = EnhanceRequest(content: currentText()) }
+                    Button("整理笔记", systemImage: "wand.and.stars") { enhance = EnhanceRequest(content: currentText()) }
                 }
             } label: { Image(systemName: "ellipsis.circle").imageScale(.large) }
             if !isTranscript {
-                Button { enhance = EnhanceRequest(content: currentText()) } label: { Image(systemName: "sparkles") }
-                    .accessibilityLabel("整理笔记")
+                // 带文字、用魔棒：只有 ✦ 的话和编辑栏里「助理」的图标一模一样，分不清（和网页的「整理笔记」按钮一致）
+                Button { enhance = EnhanceRequest(content: currentText()) } label: { Label("整理笔记", systemImage: "wand.and.stars") }
+                    .buttonStyle(.bordered).controlSize(.small)
             }
         }
             // 实时字幕（设置里打开了才有）：最近说的一两句
