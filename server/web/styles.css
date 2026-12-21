@@ -299,6 +299,14 @@ details:not(.reasoning)[open] > summary::before { transform: rotate(45deg); }
 .row-main { flex: 1; min-width: 0; }
 .row-title { font-size: var(--fs-lg); }
 .row-meta { font-size: var(--fs-sm); color: var(--ink-3); margin-top: 3px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+/* 对外地址（OriginStatus）：每项前面一个状态图标 */
+.origin-status { margin-top: 22px; }
+.origin-status .row { align-items: flex-start; }
+.origin-status .row-title.mono { overflow-wrap: anywhere; }
+.origin-mark { display: flex; padding-top: 2px; }
+.origin-mark.ok { color: var(--ok); }
+.origin-mark.warn { color: var(--warn); }
+.origin-mark.muted { color: var(--ink-3); }
 .row-actions { display: flex; gap: 2px; flex: none; opacity: 0.6; }
 .row:hover .row-actions { opacity: 1; }
 .empty { padding: 28px 16px; text-align: center; color: var(--ink-3); font-size: var(--fs-md); }

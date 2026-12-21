@@ -1,4 +1,5 @@
 import {listenForAlerts} from "./lib/planAlerts";
+import { useOriginMismatch } from "./ui/OriginNotice";
 import {toast as showPlanReminder} from "./ui/common";
 import { isAdmin } from "../src/org/model";
 import { SharedReader } from "./ui/LinkSharing";
@@ -402,11 +403,13 @@ function Shell({ onLogout, demoOrg, userEmail }: { onLogout: () => void | Promis
 /// 切到后台再回来时短暂的重连不提示。
 function ConnectionNotice() {
   const online = useStore((s) => s.connection === "online");
+  // 地址不一致时永远连不上，顶部已经说明了原因，这里不再重复「正在重试」
+  const mismatch = useOriginMismatch();
   const [shown, setShown] = useState(false);
   useEffect(() => {
     if (online) { setShown(false); return; }
     const timer = window.setTimeout(() => setShown(true), 5000);
     return () => window.clearTimeout(timer);
   }, [online]);
-  return shown ? <div className="conn-notice mobile-only" role="status"><i />{t("连接已断开，正在重试")}</div> : null;
+  return shown && !mismatch ? <div className="conn-notice mobile-only" role="status"><i />{t("连接已断开，正在重试")}</div> : null;
 }

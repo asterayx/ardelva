@@ -1,4 +1,5 @@
 import { compareNames, isReadme } from "../lib/libraryOrder";
+import { OriginStatus } from "./OriginStatus";
 import { TeamPins } from "./TeamPins";
 import { NoteIcon } from "./notes/NoteIcon";
 import { useLibraryFolder, useSelectionFor, LibrarySelection, type LibraryTab } from "../lib/libraryNavigation";
@@ -179,6 +180,7 @@ export function Center({info,readOnly}:{info:OrgInfo;readOnly?:boolean}) {
     <label>{t("本月调用上限 · 已用 {n} 次",{n:report.used})} <input className="input" type="number" min="0" placeholder={t("0 表示不限")} value={limit} onChange={e=>set(e.target.value)}/></label>
     <p className="hint">{t("按 UTC 自然月恢复，0 表示不限。仅统计启用监控后的团队助理请求，包含失败尝试。不会清空历史用量。")}</p>
     <button className="btn" disabled={!limit||Number(limit)===report.quota} onClick={()=>api<typeof report>("PUT",path,{limit:Number(limit)}).then(show).catch(e=>warn(errorText(e)))}>{t("更新额度")}</button></>}
+    {!readOnly&&<OriginStatus/>}
     {failure&&<p role="alert">{failure}</p>}
   </div>;
 }

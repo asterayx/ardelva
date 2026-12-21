@@ -243,6 +243,7 @@ export const chat: Record<string, string> = {
   "版本 {hash}，构建于 {time}": "Version {hash}, built {time}",
   "正在连接…": "Connecting…",
   "连接已断开，正在重试": "Disconnected, retrying",
+  "访问地址不对，连不上（见页面顶部）": "Wrong address, can't connect (see the top of the page)",
   "当前访问地址 {here} 和服务器配置的对外地址 {origin} 不一致，保存和实时同步会被拒绝。请改用对外地址打开，或请管理员把 PUBLIC_URL 改成当前地址。": "This address ({here}) doesn't match the server's public address ({origin}), so saving and live sync will be refused. Open the public address instead, or ask your administrator to set PUBLIC_URL to this address.",
   "用对外地址打开": "Open public address",
   "{page}没能载入（可能刚更新了版本或网络断了）。": "{page} couldn't load (the app may have just been updated, or the network dropped). ",

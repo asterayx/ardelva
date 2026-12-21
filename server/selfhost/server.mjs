@@ -19,6 +19,8 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseEnv } from "node:util";
+import { probeOrigin } from "./origin-probe.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const DATA_DIR = resolve(process.env.DATA_DIR || resolve(root, "data"));
@@ -181,8 +183,25 @@ server.on("upgrade", (req, socket, head) => {
   socket.on("close", () => up.destroy());
 });
 
-server.listen(PORT, HOST, () => log(`对外地址 http://${HOST}:${PORT}，数据目录 ${DATA_DIR}`));
+server.listen(PORT, HOST, () => { log(`监听 http://${HOST}:${PORT}，数据目录 ${DATA_DIR}`); void verifyPublicURL(); });
 startWorker();
+
+/// 服务起来后验证一次对外地址（selfhost/origin-probe.mjs），结果写进日志。网页「设置 → 账号」和管理中心可以随时重新验证
+async function verifyPublicURL() {
+  let url;
+  try { url = parseEnv(readFileSync(ENV_FILE, "utf8")).PUBLIC_URL?.trim(); } catch { return; }
+  if (!url) return log("没有配置 PUBLIC_URL：登录回调和同源检查会按请求的地址，放在反向代理后面时请在 ardelva.env 里填写");
+  const local = `http://127.0.0.1:${PORT}`;
+  // 等 Worker 就绪（第一次启动要准备沙盒镜像，最多等 5 分钟）
+  for (let i = 0; i < 150 && !stopping; i++) {
+    const ready = await fetch(`${local}/api/health`, { signal: AbortSignal.timeout(3000) }).then((r) => r.ok, () => false);
+    if (ready) {
+      const { result, message } = await probeOrigin(local, url).catch((e) => ({ result: "unreachable", message: e.message }));
+      return result === "ok" || result === "unreachable" ? log(message) : console.warn(new Date().toISOString(), "[ardelva]", message);
+    }
+    await new Promise((r) => setTimeout(r, 2000));
+  }
+}
 
 /// Miniflare 停止时另起一个脱离的 node 进程，按 dev.workerd.session 标记删掉这次启动的沙盒容器。
 /// 启动器先退出的话，容器（或 systemd 的 KillMode=mixed）会把这个进程一起杀掉，沙盒容器就一直留在 Docker 里

@@ -12,6 +12,7 @@ import { demoProbe } from "./demoProbe";
 import type { Env } from "./types";
 import { configureNetGuard } from "./netguard";
 import { PREVIEW_SHELL } from "./previewShell";
+import { checkOrigin, probeProof } from "./originCheck";
 import { discover, exchangeCode, oidcEnabled, openState, randomToken, sealState, sha256, b64url, userIdFor } from "./oidc";
 export { UserAgent } from "./agent";
 export { Sandbox } from "./tools/sandbox-do";
@@ -39,7 +40,9 @@ export default {
         && req.method === "GET" && url.searchParams.get("release") === env.DEMO_REVISION;
       const status = check ? await call<{ready:boolean}>(orgStub(env, DEMO_ORG_ID), "/internal/demo-search-status", {}) : null;
       // origin：服务器认的对外地址（PUBLIC_URL）。网页拿它和地址栏比，对不上时提示改地址或改配置
-      return Response.json({ ok: true, service: "ardelva-agent", login: oidcEnabled(env) ? "oidc" : "token", origin: url.origin,
+      // proof：对外地址验证用（originCheck.ts），带 ?probe=<随机数> 时才有
+      const proof = await probeProof(env, url.searchParams.get("probe"));
+      return Response.json({ ok: true, service: "ardelva-agent", login: oidcEnabled(env) ? "oidc" : "token", origin: url.origin, ...(proof ? { proof } : {}),
         ...(demo ? {demoSSO:true,revision:env.DEMO_REVISION} : {}), ...(status ? {parallelSearch:status.ready} : {}) });
     }
     // 请求头声明的大小超限：读进内存之前就拒绝
@@ -107,6 +110,9 @@ export default {
     if ((expected !== null && expected !== encodeURIComponent(auth.userId)) || (socketOwner !== null && socketOwner !== auth.userId)) {
       return Response.json({ error: "登录账号已切换" }, { status: 401 });
     }
+    // 对外地址验证（管理中心、设置里的「对外地址」）：服务器去 PUBLIC_URL 要一次 proof。只访问固定的 PUBLIC_URL，结果缓存一分钟
+    if (url.pathname === "/api/origin-check" && (req.method === "GET" || req.method === "POST"))
+      return Response.json(await checkOrigin(env, { force: req.method === "POST" }), { headers: { "cache-control": "private, no-store" } });
     const headers = new Headers(req.headers);
     headers.delete("x-demo-read");
     headers.delete("authorization");
