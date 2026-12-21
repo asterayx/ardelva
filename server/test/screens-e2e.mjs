@@ -5,6 +5,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { forwardApi, launchBrowser, localApp, openEmbed, startDevServer, startEmbedServer } from "./embed/host.mjs";
+import { makePDF } from "./fixtures.mjs";
+import { makeFile } from "../src/export/index.ts";
 
 const log = (...a) => console.log("[screens]", ...a);
 const dev = await startDevServer(18797);
@@ -33,6 +35,65 @@ async function open(path, opts = {}) {
 }
 
 try {
+  await test("文档：PDF 翻页、AI 摘要、读书笔记、问这份文件和分享交给 App；离线只看原文", async () => {
+    const pdf = Buffer.from(makePDF(["Harbor project plan", "Harbor budget review"]));
+    const put = await fetch(`${dev.base}/api/notes/blob?path=${encodeURIComponent("资料/计划.pdf")}`,
+      { method: "PUT", headers: { authorization: `Bearer ${dev.token}`, "content-type": "application/pdf" }, body: pdf });
+    assert.equal(put.status, 200);
+    // App 从设备上的笔记库给原文（/api/notes/raw 不经过桥）
+    const files = await startEmbedServer({ "/api/notes/raw": { type: "application/pdf", body: pdf } });
+    const route = "/document?path=" + encodeURIComponent("资料/计划.pdf");
+    try {
+      const e = await openEmbed(browser, files.origin, "screen", { api: forwardApi(dev.base, dev.token) });
+      await e.call("look", { theme: "light", reading: "serif", fontSize: 17 });
+      await e.call("go", route);
+      await e.page.locator(".doc-stage canvas").waitFor();
+      await e.page.getByRole("heading", { name: "计划.pdf" }).waitFor();
+      // 所在文件夹只显示（App 里移动走原生的文件列表）
+      assert.equal(await e.page.locator("div.doc-path", { hasText: "资料" }).count(), 1);
+      await e.page.locator(".doc-bar [aria-label=下一页]").click();
+      await e.page.locator('.doc-stage canvas[aria-label="第 2 页"]').waitFor();
+      // 摘要（打开时自动生成；没配模型时给原文摘录），点要点跳到那一页
+      await e.page.locator(".doc-point", { hasText: "Harbor project plan" }).click();
+      await e.page.locator('.doc-stage canvas[aria-label="第 1 页"]').waitFor();
+      // 读书笔记存在服务器上
+      await e.page.getByRole("button", { name: "摘录本页", exact: true }).click();
+      await e.page.getByPlaceholder("我的批注").fill("预算要再核一遍");
+      await e.page.getByRole("button", { name: "保存", exact: true }).click();
+      await e.page.getByText("阅读笔记 · 1").waitFor();
+      const from = e.messages.length;
+      await e.page.getByRole("button", { name: "问这份文件", exact: true }).click();
+      assert.equal((await e.wait("ask", () => true, { from })).path, "资料/计划.pdf");
+      await e.page.getByRole("button", { name: "分享", exact: true }).click();
+      assert.equal((await e.wait("shareFile", () => true, { from })).path, "资料/计划.pdf");
+      assert.ok(await e.page.locator(".doc-container").evaluate((el) => el.scrollWidth <= el.clientWidth + 1), "手机宽度不横向滚动");
+      assert.deepEqual(e.errors, []);
+      await e.close();
+      // 离线（服务器不可用）：照样能翻原文
+      const off = await openEmbed(browser, files.origin, "screen", { api: async () => ({ status: 503, body: { error: "离线" } }) });
+      await off.call("look", { theme: "light", reading: "serif", fontSize: 17 });
+      await off.call("go", route);
+      await off.page.locator(".doc-stage canvas").waitFor();
+      await off.page.getByRole("heading", { name: "计划.pdf" }).waitFor();
+      await off.close();
+    } finally { await files.close(); }
+  });
+  await test("文档：PPTX 显示幻灯片和要点", async () => {
+    const ppt = makeFile("pptx", { title: "Report", content: "", slides: ["Quarter results", "Next steps"].map((title) => ({ title, bullets: ["Report"] })) });
+    const put = await fetch(`${dev.base}/api/notes/blob?path=${encodeURIComponent("资料/汇报.pptx")}`,
+      { method: "PUT", headers: { authorization: `Bearer ${dev.token}`, "content-type": ppt.mimeType }, body: Buffer.from(ppt.bytes) });
+    assert.equal(put.status, 200);
+    const files = await startEmbedServer({ "/api/notes/raw": { type: ppt.mimeType, body: Buffer.from(ppt.bytes) } });
+    try {
+      const e = await openEmbed(browser, files.origin, "screen", { api: forwardApi(dev.base, dev.token) });
+      await e.call("look", { theme: "light", reading: "serif", fontSize: 17 });
+      await e.call("go", "/document?path=" + encodeURIComponent("资料/汇报.pptx"));
+      await e.page.locator(".doc-stage").getByText("Quarter results").first().waitFor();
+      await e.page.locator(".doc-point", { hasText: "Next steps" }).waitFor();
+      assert.deepEqual(e.errors, []);
+      await e.close();
+    } finally { await files.close(); }
+  });
   await test("内置模型与外部服务设置直接打开对应分类", async () => {
     const e = await open("/settings/providers");
     await e.page.getByText("模型服务商", {exact:true}).waitFor();

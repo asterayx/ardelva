@@ -27,6 +27,7 @@ export const notes: Record<string, string> = {
   "搜索文档": "Search document",
   "未找到匹配内容": "No matches",
   "根目录": "Root",
+  "分享": "Share",
   "AI 摘要": "AI summary",
   "原文摘录": "Excerpts",
   "文档摘要": "Document summary",

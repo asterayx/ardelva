@@ -34,7 +34,8 @@ import { openTask } from "../ui/Plan";
 import type { TaskItem } from "../lib/todo";
 import { ToastHost } from "../ui/common";
 import { useStore } from "../lib/store";
-import { useNotes } from "../lib/notes";
+import { useNotes, type NoteMeta } from "../lib/notes";
+import { DocumentPreview } from "../ui/notes/DocumentPreview";
 import { applyLook, post, type Look } from "./bridge";
 import { apiChunk, apiEnd, apiReply, apiStart, installFetchShim } from "./apiBridge";
 import { nativeClipboard, speechHooks } from "./nativeSpeech";
@@ -97,7 +98,34 @@ function OccurrenceScreen(){
   return <div className="occurrence-screen"><EventDialog panel value={event??fresh} setup={setup} onClose={close} onDone={saved}/></div>;
 }
 
+/// 文档（PDF、PPT、PPTX）：和网页知识库里打开文档是同一个页面（翻页、AI 摘要、要点、读书笔记、问这份文件）。
+/// 原文由 App 从设备上的笔记库直接给（/api/notes/raw 不经过桥，支持分段读取）；摘要、读书笔记在服务器上，按服务器上的 id 取。
+/// 还没同步、离线时只能看原文。「问这份文件」「分享」交给 App
+function DocumentScreen() {
+  const params = new URLSearchParams(mem.searchHook());
+  const path = params.get("path") ?? "";
+  const [note, setNote] = useState<NoteMeta | null>(null);
+  useEffect(() => {
+    let live = true;
+    const offline = { id: path, path, kind: "file", rev: 0, hash: "", size: Number(params.get("size")) || 0, mtime: Number(params.get("mtime")) || 0 } as NoteMeta;
+    api<{ note: NoteMeta }>("GET", "/notes/file?path=" + encodeURIComponent(path)).then((r) => {
+      if (!live) return;
+      // 归档（移到建议的文件夹）要核对知识库里的这一份
+      useNotes.setState((s) => ({ notes: { ...s.notes, [r.note.id]: r.note } }));
+      setNote(r.note);
+    }, () => { if (live) setNote(offline); });
+    return () => { live = false; };
+  }, [path]);
+  if (!note) return null;
+  return <div className="page document-screen">
+    <DocumentPreview key={note.id + note.hash} note={note} ask={() => post("ask", { path })}>
+      <div className="file-actions"><button className="btn" onClick={() => post("shareFile", { path })}>{t("分享")}</button></div>
+    </DocumentPreview>
+  </div>;
+}
+
 export const SCREENS: Record<string, () => ReactNode> = {
+  "/document": () => <DocumentScreen />,
   "/memory": () => <MemoryPage menu={null} />,
   "/tasks": () => <TasksPage menu={null} />,
   "/stats": () => <StatsPage menu={null} />,

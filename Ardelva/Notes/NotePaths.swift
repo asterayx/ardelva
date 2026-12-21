@@ -289,6 +289,19 @@ enum NotePaths {
         return out
     }
 
+    /// 用文档那一屏（网页的文档预览：翻页、AI 摘要、读书笔记、问这份文件）打开的附件，和 server/src/notes/documentBrief.ts 的 isDocument 一致
+    static func isDocument(_ p: String) -> Bool {
+        ["pdf", "ppt", "pptx"].contains((p as NSString).pathExtension.lowercased())
+    }
+
+    /// 文档那一屏的地址（server/web/embed/screen.tsx 的 /document）
+    static func documentScreen(_ p: String) -> String {
+        var c = URLComponents()
+        c.path = "/document"
+        c.queryItems = [URLQueryItem(name: "path", value: p)]
+        return c.string ?? "/document"
+    }
+
     static func isImage(_ p: String) -> Bool {
         ["png", "jpg", "jpeg", "gif", "webp", "heic", "bmp"].contains((p as NSString).pathExtension.lowercased())
     }

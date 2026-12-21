@@ -769,7 +769,10 @@ struct NotesFolderView: View {
         } else {
             // 其他附件（图片、PDF、Office、音频、视频…）：点了用系统预览，「⋯」里可以分享
             HStack {
-                Button { previewFile = notes.url(it.path) } label: {
+                Button {
+                    if NotePaths.isDocument(it.path) { path.append(.network(NotePaths.documentScreen(it.path), it.name)) }
+                    else { previewFile = notes.url(it.path) }
+                } label: {
                     Label(it.name, systemImage: NotePaths.isImage(it.path) ? "photo" : "paperclip")
                         .appFont(.body).foregroundStyle(Theme.secondaryInk)
                         .lineLimit(1).truncationMode(.tail)
@@ -2088,6 +2091,7 @@ struct NoteDetailView: View {
         if let f = notes.attachment(for: target) {
             // 网页 / SVG 在 App 里打开（脚本能运行）；其他附件用系统预览（离线可用，能分享、标注）
             if WebPreview.isWebFile(f.path), let page = WebPreview.page(forFile: notes.url(f.path)) { webPage = WebPage(html: page, title: f.name) }
+            else if NotePaths.isDocument(f.path) { nav.append(.network(NotePaths.documentScreen(f.path), f.name)) }
             else { previewFile = notes.url(f.path) }
             return
         }
@@ -2551,6 +2555,8 @@ struct QuickOpenSheet: View {
     @State private var query = ""
     @State private var webPage: NoteDetailView.WebPage?
     @State private var previewFile: URL?
+    private struct DocumentFile: Identifiable { let path: String; var id: String { path } }
+    @State private var document: DocumentFile?
     @State private var errorText: String?
     @FocusState private var focused: Bool
 
@@ -2615,6 +2621,12 @@ struct QuickOpenSheet: View {
             .fullScreenCover(item: $webPage, onDismiss: { dismiss() }) { p in WebPreviewScreen(html: p.html, title: p.title) }
             .quickLookPreview($previewFile)
             .onChange(of: previewFile) { old, new in if old != nil && new == nil { dismiss() } }
+            .fullScreenCover(item: $document, onDismiss: { dismiss() }) { d in
+                NavigationStack {
+                    WebScreenView(path: NotePaths.documentScreen(d.path), title: NotePaths.baseName(d.path))
+                        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { document = nil } } }
+                }
+            }
             .navigationTitle("快速打开")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } } }
@@ -2628,6 +2640,7 @@ struct QuickOpenSheet: View {
     private func open(_ p: String) {
         if NotePaths.isMarkdown(p) { onOpen(p) }
         else if WebPreview.isWebFile(p), let page = WebPreview.page(forFile: notes.url(p)) { webPage = NoteDetailView.WebPage(html: page, title: NotePaths.baseName(p)) }
+        else if NotePaths.isDocument(p) { document = DocumentFile(path: p) }
         else { previewFile = notes.url(p) }
     }
 

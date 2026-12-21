@@ -103,7 +103,8 @@ function Pages({note,page,go,expanded,expand,source}:{source:React.RefObject<Rea
   return expanded ? createPortal(view,document.body) : view;
 }
 
-export function DocumentPreview({note,onMove,ask,children}:{note:NoteMeta;onMove:()=>void;ask:()=>void;children:ReactNode}) {
+/// onMove 没给时（App 里）所在文件夹只显示不能点
+export function DocumentPreview({note,onMove,ask,children}:{note:NoteMeta;onMove?:()=>void;ask:()=>void;children:ReactNode}) {
   const reading=useReading(note);
   const {page,go}=reading;
   const source=useRef<Reader|undefined>(undefined);
@@ -117,7 +118,8 @@ export function DocumentPreview({note,onMove,ask,children}:{note:NoteMeta;onMove
   return <div className="notes-scroll doc-container"><article className="doc-layout">
     <Pages source={source} note={note} page={page} go={go} expanded={expanded} expand={expand}/>
     <section className="doc-detail">
-      <button className="doc-path" onClick={onMove}><FolderInput size={16}/>{dir||t("根目录")}</button>
+      {onMove ? <button className="doc-path" onClick={onMove}><FolderInput size={16}/>{dir||t("根目录")}</button>
+        : <div className="doc-path"><FolderInput size={16}/>{dir||t("根目录")}</div>}
       <h2>{baseName(note.path)}</h2>
       <div className="doc-meta">{formatSize(note.size)} · {formatTime(note.mtime)}</div>
       {undo && <button className="btn ghost" onClick={()=>move(inbox)}>{t("撤销归档")}</button>}

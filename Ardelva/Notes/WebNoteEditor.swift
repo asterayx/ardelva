@@ -61,10 +61,7 @@ struct WebNoteEditor: UIViewRepresentable {
 
     func makeUIView(context: Context) -> WKWebView {
         let c = context.coordinator
-        EmbedSchemeHandler.shared.fileResolver = { [notes] p in
-            guard let p = NotePaths.normalize(p) else { return nil }
-            return notes.url(p)
-        }
+        EmbedSchemeHandler.shared.fileResolver = EmbedSchemeHandler.resolver(notes)
         c.page.onMessage = { [weak c] type, body in c?.handle(type, body) }
         #if targetEnvironment(macCatalyst)
         // Mac 没有屏幕键盘，键盘上方那一排出不来：编辑栏（含听写）由网页画在顶上
