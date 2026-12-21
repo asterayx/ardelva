@@ -1249,6 +1249,22 @@ final class CloudSession {
         }
     }
 
+    /// 只在云端的对话附件（别的设备上传的）：下载到缓存目录给系统预览用，同一个文件只下载一次
+    func download(_ attachment: Attachment) async throws -> URL {
+        guard let key = attachment.fileKey else { throw CloudError.notConfigured }
+        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("attachment-preview", isDirectory: true)
+            .appendingPathComponent(attachment.id.uuidString, isDirectory: true)
+        let name = (attachment.filename as NSString).lastPathComponent
+        let url = dir.appendingPathComponent(name.isEmpty ? "file" : name)
+        if FileManager.default.fileExists(atPath: url.path) { return url }
+        guard let api = self.api else { throw CloudError.notConfigured }
+        let data = try await api.downloadBlob(key)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try data.write(to: url, options: .atomic)
+        return url
+    }
+
     /// 下载服务端生成的文件到「导出/云端/<id>/」
     func download(_ file: OutputFile) async throws -> URL {
         guard let key = file.remoteKey else { return file.url }

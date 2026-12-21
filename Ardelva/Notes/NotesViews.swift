@@ -193,7 +193,8 @@ struct NotesFolderView: View {
     @State private var pickingDocs = false
     @State private var importStatus: String?
     @State private var confirmDelete: NotesStore.Item?
-    @State private var previewRecovery: URL?
+    /// 用系统预览打开的本机文件（恢复的草稿、附件）
+    @State private var previewFile: URL?
     @State private var removeRecovery: URL?
     @State private var showQuickOpen = false
     @State private var pickTemplate = false
@@ -307,8 +308,8 @@ struct NotesFolderView: View {
                     .onTapGesture { importStatus = nil }
             }
         }
-        .quickLookPreview($previewRecovery)
-        .onChange(of: notes.library.session) { _, _ in previewRecovery = nil; removeRecovery = nil }
+        .quickLookPreview($previewFile)
+        .onChange(of: notes.library.session) { _, _ in previewFile = nil; removeRecovery = nil }
         .confirmationDialog("永久删除这份本机恢复稿？", isPresented: Binding(
             get: { removeRecovery != nil }, set: { if !$0 { removeRecovery = nil } }
         ), titleVisibility: .visible, presenting: removeRecovery) { file in
@@ -449,10 +450,10 @@ struct NotesFolderView: View {
             DisclosureGroup("已删除文件的本机恢复稿") {
                 ForEach(notes.recoveryFiles, id: \.self) { file in
                     HStack {
-                        Button(file.lastPathComponent) { previewRecovery = file }
+                        Button(file.lastPathComponent) { previewFile = file }
                         Spacer()
                         Menu {
-                            Button("预览") { previewRecovery = file }
+                            Button("预览") { previewFile = file }
                             Button("另存为新文件") {
                                 act {
                                     let saved = try notes.restoreRecovery(file)
@@ -655,7 +656,7 @@ struct NotesFolderView: View {
         Button(it.isDir || it.isMarkdown ? String(localized: "删除") : String(localized: "删除附件"), systemImage: "trash", role: .destructive) { confirmDelete = it }
     }
 
-    /// 附件行右边的「⋯」（附件点了是打开 / 分享，删除、移动不放在这里就不好找）
+    /// 附件行右边的「⋯」（附件点了是预览，分享、删除、移动不放在这里就不好找）
     private func moreButton(_ it: NotesStore.Item) -> some View {
         Menu { itemMenu(it) } label: {
             Image(systemName: "ellipsis.circle").foregroundStyle(Theme.tertiaryInk).frame(width: 32, height: 32)
@@ -766,8 +767,9 @@ struct NotesFolderView: View {
             }
             .padding(.leading, indent)
         } else {
+            // 其他附件（图片、PDF、Office、音频、视频…）：点了用系统预览，「⋯」里可以分享
             HStack {
-                ShareLink(item: notes.url(it.path)) {
+                Button { previewFile = notes.url(it.path) } label: {
                     Label(it.name, systemImage: NotePaths.isImage(it.path) ? "photo" : "paperclip")
                         .appFont(.body).foregroundStyle(Theme.secondaryInk)
                         .lineLimit(1).truncationMode(.tail)
@@ -1010,6 +1012,8 @@ struct NoteDetailView: View {
     }
     /// 笔记里点了网页 / SVG 预览：全屏打开
     @State private var webPage: WebPage?
+    /// 用系统预览打开的附件
+    @State private var previewFile: URL?
     struct WebPage: Identifiable {
         let id = UUID()
         let html: String
@@ -1438,6 +1442,7 @@ struct NoteDetailView: View {
                 .presentationBackgroundInteraction(.enabled(upThrough: .medium))
         }
         .fullScreenCover(item: $webPage) { p in WebPreviewScreen(html: p.html, title: p.title) }
+        .quickLookPreview($previewFile)
         .sheet(item: $tablePage) { p in TablesSheet(start: p.path) }
         .sheet(isPresented: $showIconPicker) {
             NoteIconPicker(name: NotePaths.baseName(path), current: NotePaths.iconProp(text)) { setIcon($0) }
@@ -2081,9 +2086,9 @@ struct NoteDetailView: View {
             return
         }
         if let f = notes.attachment(for: target) {
-            // 网页 / SVG 在 App 里打开（脚本能运行）；其他附件交给系统
+            // 网页 / SVG 在 App 里打开（脚本能运行）；其他附件用系统预览（离线可用，能分享、标注）
             if WebPreview.isWebFile(f.path), let page = WebPreview.page(forFile: notes.url(f.path)) { webPage = WebPage(html: page, title: f.name) }
-            else { UIApplication.shared.open(notes.url(f.path)) }
+            else { previewFile = notes.url(f.path) }
             return
         }
         // 不存在：弹出新建页面（写了文件夹就放那里，否则按模板类型或当前文件夹），上级默认是这篇
@@ -2545,6 +2550,7 @@ struct QuickOpenSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     @State private var webPage: NoteDetailView.WebPage?
+    @State private var previewFile: URL?
     @State private var errorText: String?
     @FocusState private var focused: Bool
 
@@ -2607,6 +2613,8 @@ struct QuickOpenSheet: View {
                     .background(.bar)
             }
             .fullScreenCover(item: $webPage, onDismiss: { dismiss() }) { p in WebPreviewScreen(html: p.html, title: p.title) }
+            .quickLookPreview($previewFile)
+            .onChange(of: previewFile) { old, new in if old != nil && new == nil { dismiss() } }
             .navigationTitle("快速打开")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } } }
@@ -2620,7 +2628,7 @@ struct QuickOpenSheet: View {
     private func open(_ p: String) {
         if NotePaths.isMarkdown(p) { onOpen(p) }
         else if WebPreview.isWebFile(p), let page = WebPreview.page(forFile: notes.url(p)) { webPage = NoteDetailView.WebPage(html: page, title: NotePaths.baseName(p)) }
-        else { UIApplication.shared.open(notes.url(p)); dismiss() }
+        else { previewFile = notes.url(p) }
     }
 
     private func create(_ name: String) {

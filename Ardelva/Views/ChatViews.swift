@@ -773,6 +773,39 @@ private struct WorkingIndicator: View {
     }
 }
 
+/// 对话里用户发的附件：点了用系统预览。本机有原文件直接打开；只在云端的（别的设备上传的）先下载
+struct AttachmentPreviewButton: View {
+    let attachment: Attachment
+    var size: CGFloat
+    var onPreview: (URL) -> Void
+    @Environment(CloudSession.self) private var cloud
+    @State private var downloading = false
+    @State private var failed = false
+
+    var body: some View {
+        Button(action: open) {
+            AttachmentThumb(attachment: attachment, size: size)
+                .overlay {
+                    if downloading { ProgressView().controlSize(.small).accessibilityLabel(String(localized: "正在下载…")) }
+                    else if failed { Image(systemName: "exclamationmark.triangle").foregroundStyle(Theme.secondaryInk) }
+                }
+        }
+        .buttonStyle(.plain)
+        .disabled(downloading || (!attachment.isLocal && attachment.fileKey == nil))
+        .accessibilityLabel(attachment.filename)
+    }
+
+    private func open() {
+        if attachment.isLocal { onPreview(AttachmentStore.url(attachment)); return }
+        downloading = true
+        failed = false
+        Task {
+            do { onPreview(try await cloud.download(attachment)) } catch { failed = true }
+            downloading = false
+        }
+    }
+}
+
 /// 附件缩略图：图片显示预览，其他文件显示图标和文件名
 struct AttachmentThumb: View {
     let attachment: Attachment
@@ -956,7 +989,7 @@ struct MessageRow: View {
             if let atts = message.attachments, !atts.isEmpty {
                 // 多个附件放不下一行时换行（靠右）；之前排成一行，照片一多就比屏幕宽，整页跟着变宽、右边被切掉
                 TrailingFlow(spacing: 6) {
-                    ForEach(atts) { AttachmentThumb(attachment: $0, size: atts.count == 1 ? 168 : 92) }
+                    ForEach(atts) { AttachmentPreviewButton(attachment: $0, size: atts.count == 1 ? 168 : 92, onPreview: onPreview) }
                 }
                 .padding(.leading, 48)
             }
