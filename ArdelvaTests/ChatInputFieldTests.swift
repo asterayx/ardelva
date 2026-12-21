@@ -64,7 +64,7 @@ final class ChatInputFieldTests: XCTestCase {
         XCTAssertEqual(view.text, "你好")
     }
 
-    /// 拼音正在选词：命令不可用，回车留给输入法上屏；上屏之后才可用
+    /// 拼音正在选词：命令不可用，回车留给输入法上屏
     func testReturnIsUnavailableWhileComposing() {
         view.setMarkedText("nihao", selectedRange: NSRange(location: 5, length: 0))
         XCTAssertNotNil(view.markedTextRange)
@@ -75,6 +75,30 @@ final class ChatInputFieldTests: XCTestCase {
         XCTAssertTrue(view.canPerformAction(send, withSender: nil))
         XCTAssertEqual(view.text, "nihao")
         XCTAssertEqual(sent, 0)
+    }
+
+    /// Mac 上选词时按回车：输入法先上屏，同一次按键紧跟着触发按键命令。这一次只算上屏，不发送也不换行；之后再按才发送
+    func testReturnRightAfterComposingOnlyCommits() async throws {
+        view.setMarkedText("nihao", selectedRange: NSRange(location: 5, length: 0))
+        view.insertText("nihao")
+        XCTAssertNil(view.markedTextRange)
+        view.returnPressed()
+        view.newlinePressed()
+        XCTAssertEqual(sent, 0)
+        XCTAssertEqual(view.text, "nihao")
+
+        try await Task.sleep(for: .milliseconds(Int(ChatInputField.TextView.composeGap * 1000) + 100))
+        view.returnPressed()
+        XCTAssertEqual(sent, 1)
+        XCTAssertEqual(view.text, "nihao")
+    }
+
+    /// 没有选过词时不受影响：连着按两次回车就是两次
+    func testPlainTypingIsNotDelayed() {
+        view.insertText("hi")
+        view.returnPressed()
+        view.returnPressed()
+        XCTAssertEqual(sent, 2)
     }
 
     /// 粘贴进来的换行不是按键，不发送

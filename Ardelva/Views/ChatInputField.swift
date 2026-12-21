@@ -52,8 +52,35 @@ struct ChatInputField: UIViewRepresentable {
             return super.canPerformAction(action, withSender: sender)
         }
 
-        @objc func returnPressed() { onReturn() }
-        @objc func newlinePressed() { insertText("\n") }
+        // Mac 上选词时按回车，输入法先把字上屏，同一次按键随后还会触发上面的按键命令（这时已经没有选词了）。
+        // 所以记下选词刚结束的时刻：紧跟着来的那一次回车只算上屏，不发送、也不换行。
+        private var composing = false
+        private var composedAt: CFTimeInterval = 0
+        /// 选词结束后多久以内的回车算同一次按键（秒）。按键重复最快也比这慢
+        static let composeGap: CFTimeInterval = 0.15
+
+        func noteComposition() {
+            let now = markedTextRange != nil
+            if composing && !now { composedAt = CACurrentMediaTime() }
+            composing = now
+        }
+        private var justComposed: Bool { CACurrentMediaTime() - composedAt < Self.composeGap }
+
+        override func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
+            super.setMarkedText(markedText, selectedRange: selectedRange)
+            noteComposition()
+        }
+        override func unmarkText() {
+            super.unmarkText()
+            noteComposition()
+        }
+        override func insertText(_ text: String) {
+            super.insertText(text)
+            noteComposition()
+        }
+
+        @objc func returnPressed() { if !justComposed { onReturn() } }
+        @objc func newlinePressed() { if !justComposed { insertText("\n") } }
     }
 
     final class Coordinator: NSObject, UITextViewDelegate {
@@ -62,6 +89,7 @@ struct ChatInputField: UIViewRepresentable {
         init(_ parent: ChatInputField) { self.parent = parent; maxLines = parent.maxLines }
 
         func textViewDidChange(_ view: UITextView) {
+            (view as? TextView)?.noteComposition()
             (view as? TextView)?.placeholderLabel.isHidden = !view.text.isEmpty
             if parent.text != view.text { parent.text = view.text }
             view.invalidateIntrinsicContentSize()
