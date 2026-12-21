@@ -58,6 +58,7 @@ export function useNoteSettings(): [NoteSettings, (patch: Partial<NoteSettings>)
     if (patch.audioRetention !== undefined) p.meetingAudioRetention = patch.audioRetention;
     if (patch.trashDays !== undefined) p.notesTrashDays = patch.trashDays;
     if (patch.liveCaptions !== undefined) p.meetingLiveCaptions = patch.liveCaptions;
+    if (patch.meetingCitations !== undefined) p.meetingCitations = patch.meetingCitations;
     if (auth.demoReader && auth.localLibrary) {
       const settings = {...demoSettings(), ...p};
       localStorage.setItem(accountKey("demo.noteSettings"), JSON.stringify(settings));
@@ -177,6 +178,7 @@ export function NoteSettingsModal({ onClose }: { onClose: () => void }) {
           </select>
         </label>
         <label className="cal-check"><input type="checkbox" checked={form.liveCaptions} onChange={(e) => setForm({ ...form, liveCaptions: e.target.checked })} />{t("会议录音时显示实时字幕")}</label>
+        <label className="cal-check"><input type="checkbox" checked={form.meetingCitations} onChange={(e) => setForm({ ...form, meetingCitations: e.target.checked })} />{t("整理笔记时在纪要里标出转写稿的时间和链接")}</label>
         <label>{t("回收站保留")}
           <select className="input" value={form.trashDays} onChange={(e) => setForm({ ...form, trashDays: Number(e.target.value) })}>
             <option value={7}>{t("{n} 天", { n: 7 })}</option>

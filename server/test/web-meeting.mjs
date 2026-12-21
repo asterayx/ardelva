@@ -94,7 +94,7 @@ try {
 
   const { meeting: minutes } = await dev.api("POST", "/meetings", { title: "自动整理" });
   const note = await ctx.newPage();
-  let scenario = "direct", cached, clears = 0;
+  let scenario = "direct", cached, clears = 0, postAt = 0;
   const reply = Promise.withResolvers();
   const started = Promise.withResolvers();
   await note.route("**/api/meetings/*/enhance", async route => {
@@ -106,6 +106,7 @@ try {
     const { content } = route.request().postDataJSON();
     const sourceHash = createHash("sha256").update(scenario === "stale" ? "旧版本" : content).digest("hex");
     cached = { noteId: minutes.noteId, sourceHash, content: content + "\n会议整理结果" };
+    postAt = Date.now();
     if (scenario === "interrupted") return route.abort();
     if (scenario === "editing") { started.resolve(); await reply.promise; }
     return route.fulfill({ contentType: "application/x-ndjson", body: JSON.stringify({ done: true, text: JSON.stringify(cached) }) + "\n" });
@@ -143,8 +144,38 @@ try {
   await conflict.waitFor();
   assert.match(await edit.innerText(), /手动补充/);
   assert.doesNotMatch(await edit.innerText(), /会议整理结果/);
+
+  // 录音中点「整理笔记」：先停掉录音，等最后一段转写完再整理（纪要不漏结尾）
+  await note.getByRole("button", { name: "取消", exact: true }).click();
+  scenario = "direct";
+  await note.evaluate(async (id) => {
+    const { useRecorder, MeetingsAPI } = await import("/web/lib/meetings.ts");
+    const get = MeetingsAPI.get;
+    window.waitLog = { stoppedAt: 0 };
+    // 停止后 3 秒内服务器上还有 1 段在转写
+    MeetingsAPI.get = async (mid) => {
+      const m = await get(mid);
+      const { stoppedAt } = window.waitLog;
+      const busy = mid === id && (!stoppedAt || Date.now() < stoppedAt + 3000);
+      return busy ? { ...m, chunks: { ...m.chunks, pending: 1 } } : m;
+    };
+    useRecorder.setState({ meetingId: id, startedAt: Date.now(), stop: async () => {
+      window.waitLog.stoppedAt = Date.now();
+      useRecorder.setState({ meetingId: null });
+    } });
+  }, minutes.id);
+  postAt = 0;
+  await note.getByRole("button", { name: "停止" }).waitFor();
+  await enhance.click();
+  await note.getByText("先等最后 1 段转写完…").waitFor();
+  assert.equal(postAt, 0, "还在转写时不应开始整理");
+  await edit.getByText("会议整理结果").waitFor({ timeout: 15000 });
+  const { stoppedAt } = await note.evaluate(() => window.waitLog);
+  assert.ok(stoppedAt > 0, "整理前要先停掉录音");
+  assert.ok(postAt >= stoppedAt + 3000, "要等最后一段转写完再整理");
+  assert.equal(await note.getByRole("button", { name: "停止" }).count(), 0, "录音条回到没在录的样子");
   await note.close();
-  console.log("✓ 会议整理和断线恢复均直接写入、单步撤销，过期结果与并发修改不覆盖");
+  console.log("✓ 会议整理和断线恢复均直接写入、单步撤销，过期结果与并发修改不覆盖；录音中整理先停录、等转写完");
 
   const result = await page.evaluate(async () => {
     const { useRecorder, MeetingsAPI } = await import("/web/lib/meetings.ts");

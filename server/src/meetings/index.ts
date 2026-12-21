@@ -11,7 +11,7 @@ import { nowParts } from "../notes/template";
 import { safeFileName, sha256Hex } from "../notes/paths";
 import type { StreamEvent } from "../assist";
 import {
-  applySpeechFixes, enhancePrompt, enhanceUserMessage, type SpeechFixRef, insertLines, linkCitations, meetingNoteContent, originalCallout, parseEntries, parseImport, removeEcho,
+  applySpeechFixes, enhancePrompt, stripCitations, enhanceUserMessage, type SpeechFixRef, insertLines, linkCitations, meetingNoteContent, originalCallout, parseEntries, parseImport, removeEcho,
   TRANSCRIPT_INTRO, dropFailedLines, failedLineText, speakerNames, splitMeetingNote, stripTitle, transcriptForPrompt, transcriptNoteContent, type MeetingInfo, type TranscriptLine,
 } from "./transcript";
 
@@ -767,10 +767,12 @@ export class MeetingService {
       reported = now;
       emit({ meta: { step: "thinking", chars: thought } satisfies EnhanceProgress });
     };
-    const out = await this.d.complete(enhancePrompt(lang), enhanceUserMessage(info, notes, hasTranscript ? transcript : "", lang, this.d.speechFixes?.() ?? []), emit, signal, onReasoning);
+    const cite = this.d.settings().meetingCitations;
+    const out = await this.d.complete(enhancePrompt(lang, cite), enhanceUserMessage(info, notes, hasTranscript ? transcript : "", lang, this.d.speechFixes?.() ?? []), emit, signal, onReasoning);
     let gen = out.trim().replace(/^```(?:markdown|md)?\n([\s\S]*?)\n```$/, "$1").replace(/^#[ \t]+.+\n+/, "").trim();
     if (!gen) throw new MeetingError("模型没有给出内容", 502);
-    if (tr && !tr.deleted) gen = linkCitations(gen, tr.path.replace(/\.md$/i, ""), entries);
+    if (!cite) gen = stripCitations(gen);
+    else if (tr && !tr.deleted) gen = linkCitations(gen, tr.path.replace(/\.md$/i, ""), entries);
     const keep = original ?? (notes.trim() ? originalCallout(notes, lang) : null);
     const out2 = `${fm}${fm && !fm.endsWith("\n") ? "\n" : ""}${fm ? "\n" : ""}# ${info.title}\n\n${gen}\n${keep ? `\n${keep}\n` : ""}`;
     // 同一会议的并发请求会接入同一任务。客户端自动写入前须核对实际参与生成的原文。

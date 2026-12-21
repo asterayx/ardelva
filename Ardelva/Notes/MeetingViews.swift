@@ -202,6 +202,7 @@ struct MeetingBar: View {
     let onOpen: (String) -> Void
     let onEnhanced: (_ old: String, _ new: String) -> Void
     @Environment(NotesStore.self) private var notes
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var stats: CloudMeeting.Chunks?
     /// 这个会议单独设过的字幕开关（nil：跟着设置）；改过之后以这里为准，等服务器的列表刷新
     @State private var captionsChoice: Bool??
@@ -224,7 +225,7 @@ struct MeetingBar: View {
         VStack(alignment: .leading, spacing: 4) {
         HStack(spacing: 10) {
             if mine && rec.state == .recording {
-                Button { rec.stop() } label: { Label("停止", systemImage: "stop.fill") }
+                Button { rec.stop() } label: { barLabel("停止", systemImage: "stop.fill") }
                     .buttonStyle(.bordered).tint(Theme.danger).controlSize(.small)
                 Circle().fill(Theme.danger).frame(width: 8, height: 8)
                 TimelineView(.periodic(from: .now, by: 1)) { _ in
@@ -234,7 +235,7 @@ struct MeetingBar: View {
                     .overlay(alignment: .leading) { Capsule().fill(Theme.ok).frame(width: 44 * CGFloat(rec.level), height: 5) }
             } else if mine && rec.state == .helper {
                 // Mac：录音助手在录（菜单栏里也能停）
-                Button { rec.stop() } label: { Label("停止", systemImage: "stop.fill") }
+                Button { rec.stop() } label: { barLabel("停止", systemImage: "stop.fill") }
                     .buttonStyle(.bordered).tint(Theme.danger).controlSize(.small)
                 Circle().fill(Theme.danger).frame(width: 8, height: 8)
                 TimelineView(.periodic(from: .now, by: 1)) { _ in
@@ -242,11 +243,11 @@ struct MeetingBar: View {
                 }
                 Text("录音助手在录：我 + 对方").appFont(.caption).foregroundStyle(Theme.secondaryInk).lineLimit(1)
             } else if mine && rec.state == .interrupted {
-                Button { Task { await rec.resume() } } label: { Label("继续录音", systemImage: "mic.fill") }
+                Button { Task { await rec.resume() } } label: { Label("继续录音", systemImage: "mic.fill").lineLimit(1).fixedSize() }
                     .buttonStyle(.borderedProminent).controlSize(.small)
                 Text("录音被打断了").appFont(.caption).foregroundStyle(Theme.warn)
             } else {
-                Button { start() } label: { Label((stats?.done ?? 0) + (stats?.pending ?? 0) > 0 ? String(localized: "继续录音") : String(localized: "录音"), systemImage: "mic.fill") }
+                Button { start() } label: { Label((stats?.done ?? 0) + (stats?.pending ?? 0) > 0 ? String(localized: "继续录音") : String(localized: "录音"), systemImage: "mic.fill").lineLimit(1).fixedSize() }
                     .buttonStyle(.borderedProminent).controlSize(.small)
                     .disabled(rec.state != .idle)
             }
@@ -276,7 +277,7 @@ struct MeetingBar: View {
             } label: { Image(systemName: "ellipsis.circle").imageScale(.large) }
             if !isTranscript {
                 // 带文字、用魔棒：只有 ✦ 的话和编辑栏里「助理」的图标一模一样，分不清（和网页的「整理笔记」按钮一致）
-                Button { enhance = EnhanceRequest(content: currentText()) } label: { Label("整理笔记", systemImage: "wand.and.stars") }
+                Button { enhance = EnhanceRequest(content: currentText()) } label: { barLabel("整理笔记", systemImage: "wand.and.stars", compactWhenRecording: false) }
                     .buttonStyle(.bordered).controlSize(.small)
             }
         }
@@ -365,9 +366,21 @@ struct MeetingBar: View {
                     .appFont(.caption).foregroundStyle(Theme.warn).lineLimit(1)
             }.buttonStyle(.plain)
         } else if !parts.isEmpty {
-            Text(parts.joined(separator: " · ")).appFont(.caption).foregroundStyle(c.failed > 0 ? Theme.warn : Theme.secondaryInk).lineLimit(1)
+            Text(parts.joined(separator: " · ")).appFont(.caption).foregroundStyle(c.failed > 0 ? Theme.warn : Theme.secondaryInk)
+                .lineLimit(1).minimumScaleFactor(0.8)
         } else if let e = uploader.lastError, mine {
             Text(e).appFont(.caption).foregroundStyle(Theme.warn).lineLimit(1)
+        }
+    }
+
+    /// 录音条上的按钮文字不折行。手机竖屏放不下时只留图标（读屏照样读出文字）：
+    /// 「停止」只在录音时出现，录音时一行要放计时、音量，只留图标；「整理笔记」在录音时也只留图标
+    @ViewBuilder private func barLabel(_ title: LocalizedStringKey, systemImage: String, compactWhenRecording: Bool = true) -> some View {
+        let recording = mine && rec.state != .idle
+        if sizeClass == .compact && (compactWhenRecording || recording) {
+            Label(title, systemImage: systemImage).labelStyle(.iconOnly)
+        } else {
+            Label(title, systemImage: systemImage).lineLimit(1).fixedSize()
         }
     }
 
@@ -507,7 +520,11 @@ struct MeetingEnhanceSheet: View {
     @State private var thinking = 0
     @State private var written = ""
     @State private var started = Date()
+    /// 整理前在等什么（和网页一样）：停止录音、录音上传、转写
+    @State private var waiting: Waiting?
     @State private var task: Task<Void, Never>?
+
+    enum Waiting: Equatable { case stopping, upload(Int), pending(Int) }
 
     enum Phase { case running, error(String) }
 
@@ -547,6 +564,12 @@ struct MeetingEnhanceSheet: View {
 
     /// 和网页的 enhanceStatus 一样（server/web/ui/notes/Meeting.tsx）
     private var status: String {
+        switch waiting {
+        case .stopping: return String(localized: "正在停止录音…")
+        case .upload(let n): return String(localized: "先等录音上传完（还有 \(n) 段）…")
+        case .pending(let n): return String(localized: "先等最后 \(n) 段转写完…")
+        case nil: break
+        }
         if !written.isEmpty { return String(localized: "正在写纪要（\(written.count) 字）") }
         if thinking > 0 { return String(localized: "模型在思考（已想 \(thinking) 字）") }
         if let n = readChars { return n > 0 ? String(localized: "已读取转写稿（\(n) 字），等模型回应…") : String(localized: "没有转写稿，按笔记整理，等模型回应…") }
@@ -610,6 +633,10 @@ struct MeetingEnhanceSheet: View {
                 return
             }
             guard !Task.isCancelled else { return }
+            // 还在录这个会议：先停掉，等最后几段上传、转写完再整理，纪要不会漏掉结尾
+            await settle()
+            waiting = nil
+            guard !Task.isCancelled else { return }
             do {
                 // 正在整理时服务器接上那一次，不重新开始
                 let raw = try await server.meetingEnhance(id: id, content: content, onMeta: { m in
@@ -633,6 +660,26 @@ struct MeetingEnhanceSheet: View {
                 // 连接断了（锁屏、切到别的 App、网络切换）：服务器还在整理，等它做完取结果
                 await poll(fallback: error.localizedDescription)
             }
+        }
+    }
+
+    /// 整理前：在录这个会议就先停掉；有没上传或还在转写的段就等它们（最多 3 分钟，之后用已有的转写稿整理）。和网页的 settle 一样
+    private func settle() async {
+        let rec = MeetingRecorder.shared, uploader = MeetingUploader.shared
+        let recording = rec.isRecording(meeting.id)
+        guard recording || uploader.pending > 0 || meeting.chunks.pending > 0 || (meeting.imports?.pending ?? 0) > 0 else { return }
+        // Mac 的录音助手停下后自己传尾段：多等一会儿再看服务器
+        let helper = rec.state == .helper && recording
+        if recording { waiting = .stopping; rec.stop() }
+        if helper { try? await Task.sleep(for: .seconds(4)) }
+        let end = Date().addingTimeInterval(180)
+        while !Task.isCancelled, Date() < end {
+            let upload = uploader.pending
+            var pending = 0
+            if let api = MeetingStore.shared.api, let m = try? await MeetingAPI.get(api, meeting.id) { pending = m.chunks.pending + (m.imports?.pending ?? 0) }
+            if upload == 0 && pending == 0 { return }
+            waiting = upload > 0 ? .upload(upload) : .pending(pending)
+            try? await Task.sleep(for: .seconds(2))
         }
     }
 

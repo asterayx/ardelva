@@ -118,6 +118,7 @@
 "录音保留" = "Keep recordings";
 "聊天语音输入时显示实时灰字" = "Show live text during chat dictation";
 "会议录音时显示实时字幕" = "Show live captions while recording meetings";
+"整理笔记时在纪要里标出转写稿的时间和链接" = "Mark transcript times and links when tidying up notes";
 "实时字幕边录边显示说的话（还在说的是灰字），只是方便看，转写稿照旧以逐段识别为准；会多占用识别服务。每个会议可以在录音条上单独打开或关闭。" = "Live captions show what is being said as you record (words still being spoken are gray). They are only for reading along: the transcript still comes from segment-by-segment recognition. Uses more of your speech service. You can turn them on or off for each meeting in the recording bar.";
 "转写完就删" = "Delete after transcription";
 "7 天" = "7 days";

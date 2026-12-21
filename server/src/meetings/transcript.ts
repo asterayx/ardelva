@@ -213,11 +213,29 @@ export function originalCallout(notes: string, lang: "zh" | "en" = "zh"): string
   return [lang === "en" ? ORIGINAL_CALLOUT_EN : ORIGINAL_CALLOUT, ...lines].join("\n");
 }
 
+const EN_CITE = "- When citing the transcript, put the time at the end of the sentence in square brackets, as in the transcript, e.g. [03:12]. At most one or two times per point.";
+const ZH_CITE = "- 引用转写稿时在句末标出时间，格式是方括号里的时间，和转写稿一样，例如 [03:12]。每个要点最多标一两个时间。";
+const EN_NO_CITE = "- Don't put transcript times (like [03:12]) in the minutes.";
+const ZH_NO_CITE = "- 纪要里不要标转写稿的时间（例如 [03:12]）。";
+
+/// 去掉纪要里的转写稿时间：[03:12]、[03:12][05:40]、[03:12, 05:40] 和链接成的 [[转写稿#^id|03:12]]，连同前面的空格。
+/// 代码块里的不动。
+export function stripCitations(md: string): string {
+  const time = String.raw`(?:\d{1,2}:)?\d{1,2}:\d{2}`;
+  const one = String.raw`(?:\[\[[^\]|\n]*#\^[\w-]+\|${time}\]\]|(?<![\[\w])\[${time}(?:\s*[,，、]\s*${time})*\](?![(\]]))`;
+  const run = new RegExp(String.raw`[ \t]*(?:${one})(?:[ \t]*(?:${one}))*`, "g");
+  let fence = false;
+  return md.split("\n").map((line) => {
+    if (/^\s*(```|~~~)/.test(line)) { fence = !fence; return line; }
+    return fence ? line : line.replace(run, "");
+  }).join("\n");
+}
+
 /// 正文里的 [03:12] / [1:03:12] / [00:03:12] 换成指向转写稿那一段的链接（取不晚于这个时间的最后一段）
 export function linkCitations(body: string, target: string, entries: TranscriptEntry[]): string {
   const timed = entries.filter((e) => e.id).sort((a, b) => a.ms - b.ms);
   if (!timed.length) return body;
-  return body.replace(/(?<![\[\w])\[(?:(\d{1,2}):)?(\d{1,2}):(\d{2})\](?![(\[\]])/g, (all, h, m, s) => {
+  return body.replace(/(?<![\[\w])\[(?:(\d{1,2}):)?(\d{1,2}):(\d{2})\](?![(\]])/g, (all, h, m, s) => {
     const ms = toMs(h, m, s);
     let hit = timed[0];
     for (const e of timed) { if (e.ms <= ms) hit = e; else break; }
@@ -281,7 +299,9 @@ export function transcriptNoteContent(i: MeetingInfo, meetingLink: string, lang:
     `> 会议笔记：[[${meetingLink}]]。录音时每 30 秒转写一段；「我」是麦克风，「对方」是共享的会议声音。\n`;
 }
 
-export function enhancePrompt(lang: "zh" | "en" = "zh"): string {
+export function enhancePrompt(lang: "zh" | "en" = "zh", citations = true): string {
+  // 设置里关了「标出转写稿时间」：不让模型标时间（写了也会被 stripCitations 去掉）
+  if (!citations) return enhancePrompt(lang).replace(lang === "en" ? EN_CITE : ZH_CITE, lang === "en" ? EN_NO_CITE : ZH_NO_CITE);
   if (lang === "en") return `You are a meeting-minutes assistant. During the meeting the user jotted down some notes, and there is also a transcript of the meeting. Turn the user's notes into complete meeting minutes.
 
 Principles:

@@ -342,6 +342,7 @@ export const notes: Record<string, string> = {
   "会议录音保留": "Keep meeting recordings",
   "聊天语音输入时显示实时灰字": "Show live text during chat dictation",
   "会议录音时显示实时字幕": "Show live captions while recording meetings",
+  "整理笔记时在纪要里标出转写稿的时间和链接": "Mark transcript times and links when tidying up notes",
   "打开实时字幕": "Turn on live captions",
   "正在写纪要（{n} 字）": "Writing the notes ({n} characters)",
   "模型在思考（已想 {n} 字）": "The model is thinking ({n} characters so far)",

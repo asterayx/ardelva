@@ -155,6 +155,9 @@
 "导入" = "Import";
 "正在结合转写稿整理你的笔记（%lld 字）" = "Tidying up your notes with the transcript (%lld characters)";
 "正在结合转写稿整理你的笔记…" = "Tidying up your notes with the transcript…";
+"正在停止录音…" = "Stopping the recording…";
+"先等录音上传完（还有 %lld 段）…" = "Waiting for the recording to upload (%lld segments left)…";
+"先等最后 %lld 段转写完…" = "Waiting for the last %lld segments to be transcribed…";
 "服务器返回的内容无法识别" = "Couldn't understand the server's response";
 "重新生成" = "Regenerate";
 "你写的每一条都保留了；原始记录放在最后的折叠块里。时间点可以点开转写稿对应的段落。" = "Everything you wrote is kept; your original notes are in a collapsed block at the end. Timestamps link to the matching part of the transcript.";

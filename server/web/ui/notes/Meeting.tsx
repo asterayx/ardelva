@@ -370,6 +370,10 @@ function EnhanceProgress({ meeting, editor, onClose }: { meeting: Meeting; edito
     setPhase(p);
     const update = (patch: Partial<EnhancePhase>) => { if (!ac.signal.aborted) setPhase(p = { ...p, ...patch }); };
     let result: EnhancedNote | undefined;
+    // 还在录这个会议：先停掉，等最后几段上传、转写完再整理，纪要不会漏掉结尾
+    await settle(meeting, ac.signal, (waiting) => update({ waiting }));
+    if (ac.signal.aborted) return;
+    update({ waiting: undefined });
     try {
       result = await MeetingsAPI.enhance(meeting.id, source, {
         signal: ac.signal,
@@ -423,14 +427,39 @@ function EnhanceProgress({ meeting, editor, onClose }: { meeting: Meeting; edito
 }
 
 /// 整理进度：读了多少转写稿、模型想了多少字、写了多少字（写出来的字）
-interface EnhancePhase { started: number; reading?: { chars: number; lines: number }; thinking: number; text: string }
+interface EnhancePhase { started: number; waiting?: Waiting; reading?: { chars: number; lines: number }; thinking: number; text: string }
+/// 整理前在等什么：停止录音、录音上传（还有几段）、转写（还有几段）
+type Waiting = { stopping: true } | { upload: number; pending: number };
 const freshPhase = (): EnhancePhase => ({ started: Date.now(), thinking: 0, text: "" });
 
 function enhanceStatus(p: EnhancePhase): string {
+  const w = p.waiting;
+  if (w) {
+    if ("stopping" in w) return t("正在停止录音…");
+    if (w.upload) return t("先等录音上传完（还有 {n} 段）…", { n: w.upload });
+    return t("先等最后 {n} 段转写完…", { n: w.pending });
+  }
   if (p.text) return t("正在写纪要（{n} 字）", { n: p.text.length });
   if (p.thinking) return t("模型在思考（已想 {n} 字）", { n: p.thinking });
   if (p.reading) return p.reading.chars ? t("已读取转写稿（{n} 字），等模型回应…", { n: p.reading.chars }) : t("没有转写稿，按笔记整理，等模型回应…");
   return t("正在结合转写稿整理你的笔记…");
+}
+
+/// 整理前：在录这个会议就先停掉；有没上传或还在转写的段就等它们（最多 3 分钟，之后用已有的转写稿整理）
+async function settle(meeting: Meeting, signal: AbortSignal, onWait: (w: Waiting) => void) {
+  const rec = useRecorder.getState();
+  const recording = rec.meetingId === meeting.id;
+  if (!recording && !rec.queued && !meeting.chunks.pending && !meeting.imports?.pending) return;
+  if (recording) { onWait({ stopping: true }); await rec.stop(); }
+  const end = Date.now() + 180_000;
+  while (!signal.aborted && Date.now() < end) {
+    const upload = useRecorder.getState().queued;
+    const m = await MeetingsAPI.get(meeting.id).catch(() => null);
+    const pending = m ? m.chunks.pending + (m.imports?.pending ?? 0) : 0;
+    if (!upload && !pending) return;
+    onWait({ upload, pending });
+    await new Promise((r) => setTimeout(r, 2000));
+  }
 }
 
 /// 正在写的最后几行（让人看到在写什么）

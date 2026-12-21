@@ -512,17 +512,32 @@ final class WalkthroughTests: XCTestCase {
         snap("meeting-5-captions-on")
         if caption.exists { print("UITEST 重新打开后的字幕：\(caption.label)") }
 
-        stop.tap()
-        XCTAssertTrue(app.buttons["继续录音"].waitForExistence(timeout: 15), "停了之后没回到「继续录音」")
-        snap("meeting-6-stopped")
-        // 停止后上传、服务器转写：等「已转写」，最多 3 分钟
-        let done = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "已转写")).firstMatch
-        let end = Date().addingTimeInterval(180)
-        while !done.exists, Date() < end { Thread.sleep(forTimeInterval: 2) }
-        snap("meeting-7-transcribed")
-        XCTAssertTrue(done.exists, "3 分钟内没转写完")
+        // 录音中直接点「整理笔记」：先停掉录音、等最后几段转写完，再整理（纪要不漏结尾）
+        app.buttons["整理笔记"].firstMatch.tap()
+        let sheet = app.navigationBars["整理笔记"]
+        XCTAssertTrue(sheet.waitForExistence(timeout: 10), "没打开整理笔记")
+        snap("meeting-6-enhance-wait")
+        let waitText = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@ OR label BEGINSWITH %@ OR label BEGINSWITH %@", "正在停止录音", "先等录音上传完", "先等最后")).firstMatch
+        print("UITEST 整理前等待：\(waitText.exists ? waitText.label : "（已经过去了）")")
+        // 整理完自动写进笔记、关掉面板。模型最多 5 分钟
+        let gone = NSPredicate(format: "exists == false")
+        let closed = expectation(for: gone, evaluatedWith: sheet)
+        let r = XCTWaiter.wait(for: [closed], timeout: 330)
+        if r != .completed {
+            snap("meeting-7-enhance-stuck")
+            let st = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "·")).firstMatch
+            XCTFail("整理没在 5 分钟内完成：\(st.exists ? st.label : "")")
+            return
+        }
+        XCTAssertTrue(app.buttons["继续录音"].waitForExistence(timeout: 10), "整理后录音条没回到「继续录音」")
+        snap("meeting-7-enhanced")
         let failed = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "段失败")).firstMatch
         XCTAssertFalse(failed.exists, "有转写失败的段")
+        // 纪要写进了会议笔记（服务器上）
+        let note = try apiJSON(config, "GET", "/notes/file?id=" + (meeting["noteId"] as! String))
+        let content = note["content"] as? String ?? ""
+        print("UITEST 整理后的会议笔记：\n\(content)")
+        XCTAssertTrue(content.contains("我的原始记录") || content.contains("## "), "会议笔记里没有整理出来的纪要")
         let m = try apiJSON(config, "GET", "/meetings/" + (meeting["id"] as! String))
         print("UITEST 服务器上的会议：\(String(describing: (m["meeting"] as? [String: Any])?["chunks"]))")
     }

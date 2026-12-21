@@ -5,7 +5,7 @@ import { sha256Hex } from "../src/notes/paths";
 import { NotesService } from "../src/notes/index";
 import { MeetingService, type MeetingDeps } from "../src/meetings/index";
 import {
-  applySpeechFixes, clock, enhancePrompt, enhanceUserMessage, insertLines, linkCitations, originalCallout, parseEntries, parseImport, removeEcho, shortClock, splitMeetingNote,
+  applySpeechFixes, clock, enhancePrompt, enhanceUserMessage, insertLines, linkCitations, stripCitations, originalCallout, parseEntries, parseImport, removeEcho, shortClock, splitMeetingNote,
 } from "../src/meetings/transcript";
 import { noteSettings } from "../src/notes/template";
 import type { StreamEvent } from "../src/assist";
@@ -351,6 +351,29 @@ test("整理笔记：保留原始记录，时间引用变成链接，再整理�
   assert.match(calls.prompts[1], /- 用新方案 \[00:31\]/);
   assert.doesNotMatch(calls.prompts[1], /原始记录/);
   assert.equal(r2.content.match(/我的原始记录/g).length, 1);
+});
+
+test("设置里关了「标出转写稿时间」：纪要不带时间和转写稿链接，提示词也不让模型标时间", async () => {
+  const systems: string[] = [];
+  const { m, notes } = setup({
+    complete: async (system) => { systems.push(system); return "## 结论\n\n- 用新方案 [00:31]\n- 两处 [00:05][00:31]，列表 [00:05, 00:31]\n- 链接 [[会议/转写/a#^t000031|00:31]]。\n- 网址 [00:31](http://x) 和 [[笔记]]\n\n```\n[00:31] 代码里不动\n```"; },
+  }, { meetingCitations: false });
+  const { meeting } = await m.open({ eventKey: "k", title: "周会", start: T0 }, null);
+  await m.importTranscript(meeting.id, { text: "[00:00:05] 张三：开始\n[00:00:31] 李四：用新方案" });
+  const r = JSON.parse(await m.enhance(meeting.id, () => undefined, new AbortController().signal));
+  assert.ok(r.content.includes("## 结论\n\n- 用新方案\n- 两处，列表\n- 链接。\n- 网址 [00:31](http://x) 和 [[笔记]]\n\n```\n[00:31] 代码里不动\n```"), r.content);
+  assert.doesNotMatch(r.content, /#\^t0000/);
+  assert.match(systems[0], /纪要里不要标转写稿的时间/);
+  assert.doesNotMatch(systems[0], /引用转写稿时在句末标出时间/);
+  assert.match(enhancePrompt("en", false), /Don't put transcript times/);
+  assert.doesNotMatch(enhancePrompt("en", false), /put the time at the end of the sentence/);
+  assert.equal(enhancePrompt("zh", true), enhancePrompt("zh"));
+  // 默认开：照旧标时间、链接到转写稿
+  assert.equal(noteSettings({}).meetingCitations, true);
+  assert.equal(stripCitations("a [1:02:03] b"), "a b");
+  // 开着的时候，挨着的两个时间都变成链接
+  const entries = parseEntries(insertLines("# 转写\n", [{ ms: 5_000, speaker: "张三", text: "开始" }, { ms: 31_000, speaker: "李四", text: "用新方案" }]));
+  assert.equal(linkCitations("两处 [00:05][00:31]", "T", entries), "两处 [[T#^t000005|00:05]][[T#^t000031|00:31]]");
 });
 
 test("整理笔记是后台任务：客户端断开也做完、存结果、推送；再连上接着收；接受后清掉", async () => {
