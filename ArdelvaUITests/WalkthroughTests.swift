@@ -369,9 +369,20 @@ final class WalkthroughTests: XCTestCase {
         snap("doc-1-open")
         web.buttons["下一页"].firstMatch.tap()
         XCTAssertTrue(text("2 / 2").waitForExistence(timeout: 10), "翻不到第 2 页")
-        // 摘要：AI 摘要或原文摘录（没配模型时），要点里有第二页的内容
-        XCTAssertTrue(text("Harbor budget").waitForExistence(timeout: 90), "没有摘要要点")
+        // 摘要：AI 摘要，或原文摘录（没配模型、模型超时）。服务器等模型最多 45 秒
+        let heading = web.staticTexts.matching(NSPredicate(format: "label == %@ OR label == %@", "AI 摘要", "原文摘录")).firstMatch
+        XCTAssertTrue(heading.waitForExistence(timeout: 90), "摘要没出来")
+        XCTAssertFalse(text("摘要暂时不可用").exists, "摘要报错")
         snap("doc-2-summary")
+        // 要点带页码，点了跳到那一页
+        let point = web.buttons.matching(NSPredicate(format: "label CONTAINS %@", "第 1 页")).firstMatch
+        XCTAssertTrue(point.waitForExistence(timeout: 10), "没有第 1 页的摘要要点")
+        reveal(point)
+        point.tap()
+        XCTAssertTrue(text("1 / 2").waitForExistence(timeout: 10), "点要点没跳到第 1 页")
+        // 手机上点要点会全屏看原文，退出再继续
+        let exit = web.buttons["退出全屏"].firstMatch
+        if exit.waitForExistence(timeout: 3) { exit.tap() }
         let ask = web.buttons["问这份文件"].firstMatch
         reveal(ask)
         ask.tap()
