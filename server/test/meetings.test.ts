@@ -317,14 +317,58 @@ test("整理笔记是后台任务：客户端断开也做完、存结果、推�
   assert.equal(pushed.length, 1);
   assert.ok(got.length > 0);
 
-  // 取消正在做的：做完直接丢掉，不推送
+  // 取消正在做的：停掉、丢掉，不推送
   m.clearEnhance(meeting.id);
   const j3 = m.enhanceJob(meeting.id, null, (p) => deferred.push(p));
   m.clearEnhance(meeting.id);
-  await j3.promise;
+  await assert.rejects(j3.promise, /已取消/);
   await Promise.all(deferred);
   assert.equal(pushed.length, 1);
   assert.equal(m.enhanceState(meeting.id).status, "none");
+});
+
+test("整理笔记：模型卡住时按时停下报错；取消卡住的那次后再整理是新的一次，不接回旧的", async () => {
+  let hang = true;
+  const seen: AbortSignal[] = [];
+  const { m } = setup({
+    complete: (_s, _u, emit, signal) => {
+      seen.push(signal);
+      if (hang) return new Promise(() => undefined); // 不理会取消
+      emit({ delta: "x" });
+      return Promise.resolve("## 结论\n\n- 好");
+    },
+  });
+  m.enhanceIdleMs = 50;
+  const { meeting } = await m.open({ title: "会", start: T0 }, null);
+  await m.importTranscript(meeting.id, { text: "[00:00:05] 张三：开始" });
+  const deferred: Promise<unknown>[] = [];
+  // 卡住：按时停下，状态是失败，带原因
+  const j1 = m.enhanceJob(meeting.id, null, (p) => deferred.push(p));
+  await assert.rejects(j1.promise, /很久没有回应/);
+  await Promise.all(deferred);
+  assert.ok(seen[0].aborted, "模型请求也取消了");
+  const s = m.enhanceState(meeting.id);
+  assert.equal(s.status, "failed");
+  assert.match(s.status === "failed" ? s.error : "", /很久没有回应/);
+  // 卡住时点取消：马上让位，再整理是新的一次
+  m.enhanceIdleMs = 60_000;
+  m.clearEnhance(meeting.id);
+  const j2 = m.enhanceJob(meeting.id, null, (p) => deferred.push(p));
+  m.clearEnhance(meeting.id);
+  assert.equal(m.enhanceState(meeting.id).status, "none");
+  hang = false;
+  const j3 = m.enhanceJob(meeting.id, null, (p) => deferred.push(p));
+  assert.notEqual(j3, j2);
+  await assert.rejects(j2.promise, /已取消/);
+  await j3.promise;
+  await Promise.all(deferred);
+  assert.equal(m.enhanceState(meeting.id).status, "done", "旧的那次结束时不能把新的一次的结果删掉");
+  // 一直有输出的不算卡住；总时长有上限
+  m.clearEnhance(meeting.id);
+  hang = true;
+  m.enhanceTotalMs = 50;
+  const j4 = m.enhanceJob(meeting.id, null, (p) => deferred.push(p));
+  await assert.rejects(j4.promise, /用时太长/);
 });
 
 test("整理笔记：服务重启后还标着进行中的算中断", async () => {

@@ -403,6 +403,8 @@ const calendar: Record<string, string> = {
   "会议笔记整理好了": "Meeting notes are ready",
   "会议笔记没有整理成": "Couldn't tidy up the meeting notes",
   "整理中断了，请重新生成": "Tidying up was interrupted. Try again.",
+  "模型很久没有回应，已停止整理，请重试": "The model stopped responding, so tidying up was stopped. Try again.",
+  "整理用时太长，已停止，请重试": "Tidying up took too long and was stopped. Try again.",
   "整理失败": "Tidying up failed",
   "服务器没有配置模型": "No model is set up on the server",
   "先说说是什么日程": "Describe the event first",

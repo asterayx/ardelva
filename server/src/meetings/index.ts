@@ -126,7 +126,10 @@ export class MeetingService {
   private splitting = false;
   private lastCleanup = 0;
   /// 正在整理的会议：手机锁屏、切走断开了也接着做完，结果存起来；重新连上的客户端接着收进度
-  private jobs = new Map<string, { listeners: Set<(e: StreamEvent) => void>; promise: Promise<string>; discarded?: boolean }>();
+  private jobs = new Map<string, { listeners: Set<(e: StreamEvent) => void>; promise: Promise<string>; discarded?: boolean; abort: () => void }>();
+  /// 整理笔记时模型多久没有新输出就停下（流式输出卡住）、整个最长多久：不然卡住的那次一直占着，再点整理也接回它
+  enhanceIdleMs = 90_000;
+  enhanceTotalMs = 5 * 60_000;
 
   constructor(private d: MeetingDeps) {}
 
@@ -167,13 +170,26 @@ export class MeetingService {
     if (cur) return cur;
     const listeners = new Set<(e: StreamEvent) => void>();
     this.d.sql.exec("INSERT OR REPLACE INTO meeting_enhance (meeting, status, result, error, started, finished) VALUES (?, 'running', NULL, NULL, ?, NULL)", id, Date.now());
-    const promise = this.enhance(id, (e) => { for (const l of listeners) l(e); }, new AbortController().signal, content);
-    const job: { listeners: Set<(e: StreamEvent) => void>; promise: Promise<string>; discarded?: boolean } = { listeners, promise };
+    const ctrl = new AbortController();
+    const stop = (why: string) => { if (!ctrl.signal.aborted) ctrl.abort(new MeetingError(why, 504)); };
+    let idle: ReturnType<typeof setTimeout> | undefined;
+    const arm = () => {
+      if (idle !== undefined) clearTimeout(idle);
+      idle = setTimeout(() => stop("模型很久没有回应，已停止整理，请重试"), this.enhanceIdleMs);
+    };
+    const total = setTimeout(() => stop("整理用时太长，已停止，请重试"), this.enhanceTotalMs);
+    arm();
+    // 模型不理会取消时也按时结束
+    const aborted = new Promise<never>((_, reject) => ctrl.signal.addEventListener("abort", () => reject(ctrl.signal.reason), { once: true }));
+    const promise = Promise.race([this.enhance(id, (e) => { arm(); for (const l of listeners) l(e); }, ctrl.signal, content), aborted])
+      .finally(() => { if (idle !== undefined) clearTimeout(idle); clearTimeout(total); });
+    const job: { listeners: Set<(e: StreamEvent) => void>; promise: Promise<string>; discarded?: boolean; abort: () => void } =
+      { listeners, promise, abort: () => stop("已取消") };
     this.jobs.set(id, job);
     const finish = (ok: boolean, result: string | null, error: string | null) => {
-      this.jobs.delete(id);
-      // 用户点了取消：结果不要了，也不推送
-      if (job.discarded) { this.d.sql.exec("DELETE FROM meeting_enhance WHERE meeting = ?", id); return; }
+      if (this.jobs.get(id) === job) this.jobs.delete(id);
+      // 用户点了取消：结果不要了，也不推送（记录在取消时已经删掉，可能已经开始了新的一次）
+      if (job.discarded) return;
       this.d.sql.exec("UPDATE meeting_enhance SET status = ?, result = ?, error = ?, finished = ? WHERE meeting = ?", ok ? "done" : "failed", result, error, Date.now(), id);
       this.d.changed(id);
       // 没有客户端在等（锁屏、切走、关了网页）：推送
@@ -200,12 +216,17 @@ export class MeetingService {
     return { status: "failed", error: r.error ?? "整理失败", finished: r.finished ?? r.started };
   }
 
-  /// 接受、放弃了结果，或者取消了正在做的整理：清掉（正在做的做完后直接丢掉，不推送）
+  /// 接受、放弃了结果，或者取消了正在做的整理：清掉（正在做的停掉，结果丢掉，不推送）
   clearEnhance(id: string) {
     id = id.toUpperCase();
     const job = this.jobs.get(id);
-    if (job) job.discarded = true;
-    else this.d.sql.exec("DELETE FROM meeting_enhance WHERE meeting = ?", id);
+    if (job) {
+      // 取消正在做的：停掉模型请求，马上让出位置（再点整理是新的一次，不接回卡住的那次）
+      job.discarded = true;
+      this.jobs.delete(id);
+      job.abort();
+    }
+    this.d.sql.exec("DELETE FROM meeting_enhance WHERE meeting = ?", id);
   }
 
   private rows<T extends Record<string, SqlStorageValue>>(q: string, ...args: unknown[]): T[] {
