@@ -336,6 +336,8 @@ export interface RunStepLog {
   tools: RunToolLog[];
   /// 这一步请求模型时的思考强度（low / medium / high…；没有指定时不记）
   effort?: string;
+  /// 这一步出错时的原文（模型服务的报错、连接中断的原因），最多 300 字。出错后重试的步也记
+  error?: string;
 }
 /// 一轮里的一段耗时（src/profile.ts）。at：相对这一轮开始（RunLog.startedAt）的毫秒数；depth：嵌套层级；
 /// api：一次外部请求（挂在发出它的那一段下面）
