@@ -10,6 +10,7 @@ import { NotesService, type NotesDeps } from "../src/notes/index";
 import { ZipWriter } from "../src/export/zip";
 import { makeFile } from "../src/export";
 import { processAttachment } from "../src/attach";
+import { NoteError } from "../src/notes/errors";
 import { truncate } from "../src/tool";
 import { makePDF } from "./fixtures.mjs";
 import { fakeSql } from "./memory-helpers";
@@ -1493,6 +1494,13 @@ test("文档摘要：只引用真实页，移动后复用，版本变化拒绝�
   assert.deepEqual(await s.documentBrief(id,hash,false,false),brief);
   assert.equal(calls,1);
   await assert.rejects(s.documentBrief(id,"old",false,false),/文件已更新/);
+});
+
+test("文档摘要：解析不了时把原因和状态码交给客户端，不当成服务器故障",async()=>{
+  const {s}=documentService();
+  const n=await s.saveBlob("待整理/坏的.pptx",new TextEncoder().encode("not a zip"),"application/vnd.openxmlformats-officedocument.presentationml.presentation",null);
+  await assert.rejects(s.documentBrief(n.id,n.hash,false,false),
+    (e:unknown)=>e instanceof NoteError && e.status===422 && /无法读取「坏的\.pptx」/.test(e.message));
 });
 
 test("PPTX 无模型时使用分页摘录，多个目录匹配不能自动移动",async()=>{

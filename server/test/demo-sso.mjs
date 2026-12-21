@@ -14,12 +14,14 @@ export async function testDemo(base,token,setUser,loginPhone) {
     const system=body.messages.filter(m=>m.role==="system").map(m=>m.content).join("\n");
     const selected=system.match(/- (company:[^ ]+) \| 云杉科技 \/ 演示企业技能:/)?.[1];
     const companyCall=companyQuestion && selected && !body.messages.some(m=>m.role==="tool");
+    const searchQuestion=body.messages.some(m=>m.role==="user"&&JSON.stringify(m.content).includes("DEMO_COMPANY_SEARCH"));
+    const searchCall=searchQuestion && body.tools?.some(t=>t.function?.name==="company_search") && !body.messages.some(m=>m.role==="tool");
     const brandLink=system.match(/企业品牌规范的可点击来源：(\[\[org:[^\]]+\]\])/)?.[1]??"";
-    const content=companyQuestion?"企业技能已应用\n\n[[品牌规范]]\n\n"+brandLink+"\n\n[[个人品牌规范]]":plan?JSON.stringify({items:[{kind:"task",title:"准备演示方案",due:""}]}):"演示助理已经收到问题";
+    const content=searchQuestion?(body.messages.some(m=>m.role==="tool")?"企业检索完成":"没有企业检索工具"):companyQuestion?"企业技能已应用\n\n[[品牌规范]]\n\n"+brandLink+"\n\n[[个人品牌规范]]":plan?JSON.stringify({items:[{kind:"task",title:"准备演示方案",due:""}]}):"演示助理已经收到问题";
     res.writeHead(200,{"content-type":"application/json"});
     const save=body.tools?.some(t=>t.function?.name==="note_create") && JSON.stringify(body.messages).includes("请保存演示笔记") && !body.messages.some(m=>m.role==="tool");
-    const message=companyCall?{role:"assistant",content:"",tool_calls:[{id:"company_load",type:"function",function:{name:"company_skill_load",arguments:JSON.stringify({name:selected})}}]}:save?{role:"assistant",content:"",tool_calls:[{id:"save_demo",type:"function",function:{name:"note_create",arguments:JSON.stringify({path:"助理保存.md",content:"# 助理写入当前浏览器"})}}]}:{role:"assistant",content};
-    res.end(JSON.stringify({choices:[{message,finish_reason:save||companyCall?"tool_calls":"stop"}],usage:{prompt_tokens:12,completion_tokens:8}}));
+    const message=searchCall?{role:"assistant",content:"",tool_calls:[{id:"company_find",type:"function",function:{name:"company_search",arguments:JSON.stringify({query:"访客检索口令"})}}]}:companyCall?{role:"assistant",content:"",tool_calls:[{id:"company_load",type:"function",function:{name:"company_skill_load",arguments:JSON.stringify({name:selected})}}]}:save?{role:"assistant",content:"",tool_calls:[{id:"save_demo",type:"function",function:{name:"note_create",arguments:JSON.stringify({path:"助理保存.md",content:"# 助理写入当前浏览器"})}}]}:{role:"assistant",content};
+    res.end(JSON.stringify({choices:[{message,finish_reason:save||companyCall||searchCall?"tool_calls":"stop"}],usage:{prompt_tokens:12,completion_tokens:8}}));
   });
   await new Promise(resolve=>model.listen(18953,"127.0.0.1",resolve));
   const owner=async(path,body,method=body?"POST":"GET")=>{
@@ -37,6 +39,7 @@ export async function testDemo(base,token,setUser,loginPhone) {
   const common=rooms.find(s=>s.category==="common");
   const root=o+"/spaces/"+common.id;
   const enterpriseSkill=await owner(root+"/create",{kind:"note",title:"技能/演示企业技能",text:"---\nname: 演示企业技能\ndescription: 验证企业最新规范\n---\nCOMPANY_VERSION_ONE"});
+  await owner(root+"/create",{kind:"note",title:"访客检索口令",text:"访客检索口令是 DEMO-SEARCH-7731，只用于验证只读检索。"});
   const items=(await owner(root)).items;
   const dept=items.find(i=>i.directory==="departments");
   const before=await owner(o+"/members");
@@ -223,6 +226,18 @@ export async function testDemo(base,token,setUser,loginPhone) {
     };
     await useCompanySkill();
     assert.ok(calls.some(c=>JSON.stringify(c.body.messages.filter(m=>m.role==="system")).includes("COMPANY_VERSION_ONE")));
+    // SSO visitors are not members, yet their private assistant can search the demo company read-only.
+    const searched=await p.evaluate(async()=>{
+      const {API,newID}=await import("/web/lib/api.ts");
+      const c=await API.createConversation(newID());
+      await API.send(c.id,{id:newID(),role:"user",text:"DEMO_COMPANY_SEARCH",createdAt:Date.now(),toolCalls:[],isError:false,isNote:false});
+      return c;
+    });
+    await p.goto(base+"/c/"+searched.id);
+    await p.getByText("企业检索完成",{exact:true}).first().waitFor();
+    const found=calls.flatMap(c=>c.body.messages).filter(m=>m.role==="tool"&&m.tool_call_id==="company_find").map(m=>JSON.stringify(m.content)).join("\n");
+    assert.match(found,/DEMO-SEARCH-7731/);
+    assert.match(found,/\[\[org:/);
     await owner(root+"/save/"+enterpriseSkill.id,{rev:1,text:"---\nname: 演示企业技能\ndescription: 验证企业最新规范\n---\nCOMPANY_VERSION_TWO"});
     const firstCall=calls.length;
     await useCompanySkill();

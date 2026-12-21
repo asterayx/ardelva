@@ -4,11 +4,14 @@ import { Schema, ToolError, argString, type AgentToolDef, type ToolContext } fro
 import { preparePages, readDocument, pageRangeParams, searchParams } from "./document";
 import type { DocumentData } from "../attach/document";
 import { pageParams } from "./pagination";
-import { MAX_ATTACHMENT_BYTES, pdfText, type AttachmentDeps } from "../attach";
+import { pdfText, type AttachmentDeps } from "../attach";
 import { withApiLabel } from "../apilog";
 import type { ServiceConfig, UserConfig } from "../types";
 import { baseURL, htmlToMarkdown } from "./htmlmd";
 import { applyHeaderLines, baseOf, doFetch, readCapped, fetchSignal, getSecret, htmlToText, pickService, sendJSON, servicesOf } from "./util";
+
+/// 抓取的网页或 PDF 的上限（和上传的附件无关）
+const MAX_PAGE_BYTES = 30 * 1024 * 1024;
 
 export interface Page { title?: string; content: string; source: string; document?: DocumentData; pdfBytes?: Uint8Array }
 
@@ -64,7 +67,7 @@ export async function localExtract(url: URL, signal?: AbortSignal, docs?: DocDep
   });
   if (resp.status < 200 || resp.status >= 400) throw new ToolError(`网页返回 HTTP ${resp.status}`);
   const ctype = resp.headers.get("Content-Type") ?? "";
-  const data = await readCapped(resp, MAX_ATTACHMENT_BYTES);
+  const data = await readCapped(resp, MAX_PAGE_BYTES);
   if (isPDF(data)) return pdfPage(url, data, docs);
   const html = decodeBody(data, ctype);
   if (html === null) throw new ToolError(`不是文本网页（${ctype}）`);
@@ -80,7 +83,7 @@ export async function localExtract(url: URL, signal?: AbortSignal, docs?: DocDep
 const isPDF = (d: Uint8Array) => d.length > 4 && d[0] === 0x25 && d[1] === 0x50 && d[2] === 0x44 && d[3] === 0x46; // %PDF
 
 async function pdfPage(url: URL, data: Uint8Array, docs?: DocDeps): Promise<Page> {
-  if (data.byteLength > MAX_ATTACHMENT_BYTES) throw new ToolError(`PDF 太大（${Math.round(data.byteLength / 1e6)} MB），超过 ${MAX_ATTACHMENT_BYTES / 1e6} MB 上限`);
+  if (data.byteLength > MAX_PAGE_BYTES) throw new ToolError(`PDF 太大（${Math.round(data.byteLength / 1e6)} MB），超过 ${MAX_PAGE_BYTES / 1e6} MB 上限`);
   const noBox: DocDeps = { sandbox: () => null, newId: () => crypto.randomUUID() };
   try {
     const doc = await pdfText(data, docs ?? noBox);

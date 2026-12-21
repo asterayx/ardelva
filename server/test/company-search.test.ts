@@ -80,7 +80,7 @@ function tool(env: Partial<Env>, demo = false, model = { org: null as string | n
 }
 const ctx = { config: emptyConfig() } as unknown as ToolContext;
 
-test("工具只在企业版、非演示访客时提供，标为外部内容；策略拒绝时如实说明", async () => {
+test("工具只在企业版提供，标为外部内容；策略拒绝时如实说明", async () => {
   const calls: unknown[] = [];
   let reply: Response | (() => Response) = Response.json({});
   const org = { fetch: async (url: string, init: RequestInit) => {
@@ -92,7 +92,6 @@ test("工具只在企业版、非演示访客时提供，标为外部内容；�
   const env = { ORG_SINGLE: "on", ORG: { idFromName: (n: string) => n, get: () => org },
     DIRECTORY: { idFromName: (n: string) => n, get: () => directory } } as unknown as Env;
   assert.deepEqual(tool({ ...env, ORG_SINGLE: undefined }), []);
-  assert.deepEqual(tool(env, true), []);
   const [t] = tool(env);
   assert.equal(t.name, "company_search");
   assert.equal(t.untrusted, true);
@@ -108,4 +107,23 @@ test("工具只在企业版、非演示访客时提供，标为外部内容；�
   orgs = [];
   await assert.rejects(t.run!({ query: "交付验收" }, ctx), /还没有加入企业/);
   await assert.rejects(t.run!({ query: "" }, ctx), /1 至 500/);
+});
+
+test("演示站的 SSO 访客只读检索演示组织：不查成员资格，带只读标记", async () => {
+  const calls: unknown[] = [];
+  const org = { fetch: async (url: string, init: RequestInit) => {
+    calls.push([url, JSON.parse(String(init.body))]);
+    return Response.json({ org: ORG, company: "青岚科技", methods: ["全文"], partial: false,
+      sources: [{ space: "rd", room: "研发工作区", id: "d1", rev: 1, title: "交付验收流程", part: 0, text: "签字单" }] });
+  } };
+  const asked: string[] = [];
+  const directory = { fetch: async (url: string) => { asked.push(url); return Response.json({ id: ORG, name: "青岚科技" }); } };
+  const env = { ORG_SINGLE: "on", DEMO_SSO: "on", ORG: { idFromName: (n: string) => n, get: () => org },
+    DIRECTORY: { idFromName: (n: string) => n, get: () => directory } } as unknown as Env;
+  const [t] = tool(env, true);
+  assert.equal(t.name, "company_search");
+  assert.match((await t.run!({ query: "交付验收" }, ctx)).text, /\[\[org:o-aaaaaaaaaaaaaaaaaaaa\/rd\/d1\|交付验收流程\]\]/);
+  assert.deepEqual(asked, ["https://do/internal/demo-company"]);
+  assert.deepEqual(calls, [["https://do/internal/member-search",
+    { userId: "dev", text: "交付验收", model: { org: null, restricted: false }, demoReader: true }]]);
 });
