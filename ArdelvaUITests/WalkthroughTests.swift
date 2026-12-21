@@ -455,6 +455,73 @@ final class WalkthroughTests: XCTestCase {
         snap("doc-4-share")
     }
 
+    /// 用 Ardelva 打开别的 App 里的文件（打开方式、分享到 Ardelva、拖到程序坞图标）：
+    /// 别的文件原样存进知识库的「附件」并用系统预览打开；Markdown 存成笔记直接打开（盖着的预览要关掉）；都要同步到服务器。
+    /// ARDELVA_UITEST_DOCS=1 才跑（会往测试账号里存两个文件，跑完删掉）
+    func testOpenFilesFromOtherApps() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["ARDELVA_UITEST_DOCS"] == "1" else { throw XCTSkip("没有给 ARDELVA_UITEST_DOCS=1，不测打开文件") }
+        let config = try JSONDecoder().decode(Config.self, from: Data(contentsOf: URL(fileURLWithPath: env["ARDELVA_UITEST_CONFIG"]!)))
+        let fmt = DateFormatter(); fmt.dateFormat = "MMdd-HHmmss"
+        let stamp = fmt.string(from: Date())
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("open-files-\(stamp)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let zipName = "UI打开测试 \(stamp).zip", mdName = "UI打开测试 \(stamp).md"
+        let zip = dir.appendingPathComponent(zipName), md = dir.appendingPathComponent(mdName)
+        try Data((0..<2048).map { UInt8($0 % 251) }).write(to: zip)
+        let body = "从别的 App 打开的 Markdown \(stamp)"
+        try Data("# UI打开测试\n\n\(body)\n".utf8).write(to: md)
+
+        app = XCUIApplication()
+        if let k = env["ARDELVA_UITEST_KEYCHAIN"] { app.launchEnvironment["ARDELVA_UITEST_KEYCHAIN"] = k }
+        app.launch()
+        try signInIfNeeded(config)
+        XCTAssertTrue(waitShown(app.buttons["知识库"].firstMatch, timeout: 60), "首页没出来")
+
+        func open(_ url: URL) {
+            XCUIDevice.shared.system.open(url)
+            #if !targetEnvironment(macCatalyst)
+            let confirm = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons.matching(NSPredicate(format: "label == %@ OR label == %@", "打开", "Open")).firstMatch
+            if confirm.waitForExistence(timeout: 3) { confirm.tap() }
+            #endif
+        }
+        // 压缩包：存进「附件」，系统预览里显示文件名
+        open(zip)
+        let stem = (zipName as NSString).deletingPathExtension
+        let preview = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", stem, stem)).firstMatch
+        XCTAssertTrue(preview.waitForExistence(timeout: 20), "压缩包没打开预览")
+        snap("open-1-zip")
+        // Markdown：存成笔记直接打开，上一个预览要关掉
+        open(md)
+        XCTAssertTrue(waitShown(noteText(body), timeout: 20), "Markdown 没打开成笔记")
+        snap("open-2-md")
+
+        // 都同步到了服务器：压缩包在「附件」里，笔记内容一字不差
+        let base = config.server.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/api"
+        func get(_ path: String) -> (Int, [String: Any]) {
+            var req = URLRequest(url: URL(string: base + "/notes/file?path=" + path.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!)!)
+            req.setValue("Bearer " + config.token, forHTTPHeaderField: "Authorization")
+            req.setValue("1", forHTTPHeaderField: "X-Ardelva")
+            let done = expectation(description: "GET " + path)
+            var status = 0, data = Data()
+            URLSession.shared.dataTask(with: req) { d, r, _ in data = d ?? Data(); status = (r as? HTTPURLResponse)?.statusCode ?? 0; done.fulfill() }.resume()
+            wait(for: [done], timeout: 30)
+            return (status, (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:])
+        }
+        var zipOnServer = false, mdOnServer = ""
+        let until = Date().addingTimeInterval(60)
+        repeat {
+            zipOnServer = get("附件/" + zipName).0 == 200
+            mdOnServer = get(mdName).1["content"] as? String ?? ""
+            if zipOnServer && mdOnServer.contains(body) { break }
+            Thread.sleep(forTimeInterval: 2)
+        } while Date() < until
+        XCTAssertTrue(zipOnServer, "压缩包没有同步到服务器的「附件」")
+        XCTAssertTrue(mdOnServer.contains(body), "笔记没有同步到服务器")
+        for p in ["附件/" + zipName, mdName] { try? notesAPI(config, "DELETE", "/notes/file?path=" + p.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!) }
+    }
+
     /// 会议录音（测试计划：会议）：新建临时会议、打开会议笔记、录音（实时字幕默认开、可以单独关）、停止后等服务器转写。
     /// 要让模拟器听到说话：测试跑的同时在 Mac 上用 `say` 放中文语音。ARDELVA_UITEST_MEETING=1 才跑
     func testMeetingRecording() throws {
