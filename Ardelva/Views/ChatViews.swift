@@ -103,7 +103,11 @@ struct ChatView: View {
     @State private var speech = SpeechInput()
     /// 实时语音对话（全屏）
     @State private var showVoice = false
-    @FocusState private var inputFocused: Bool
+    @FocusState private var fieldFocused: Bool
+    #if targetEnvironment(macCatalyst)
+    /// Mac 的输入框是自己的 UITextView（ChatInputField），焦点单独记
+    @State private var macFieldFocused = false
+    #endif
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.phoneBarOverlap) private var barOverlap
@@ -265,7 +269,7 @@ struct ChatView: View {
                 }
             }
             .scrollDismissesKeyboard(.interactively)
-            .onTapGesture { inputFocused = false }
+            .onTapGesture { focusInput(false) }
             .onChange(of: restoreTop) { _, id in
                 guard let id else { return }
                 proxy.scrollTo(id, anchor: .top)
@@ -340,18 +344,7 @@ struct ChatView: View {
                     attachMenu
                     if store.currentProvider?.supportsEffort == true { effortMenu }
                 }
-                TextField(placeholder, text: $input, axis: .vertical)
-                    .appFont(.body)
-                    .lineLimit(1...(inputFocused ? 6 : 1))
-                    .focused($inputFocused)
-                    #if targetEnvironment(macCatalyst)
-                    // Mac：回车发送，Shift / Option + 回车换行
-                    .onKeyPress(keys: [.return]) { press in
-                        if press.modifiers.contains(.shift) || press.modifiers.contains(.option) { return .ignored }
-                        if canSend { send() }
-                        return .handled
-                    }
-                    #endif
+                inputField
                     .padding(.horizontal, inputFocused ? 10 : 4)
                     .padding(.top, inputFocused ? 10 : 0)
                     .frame(minHeight: inputFocused ? 0 : 44)
@@ -378,6 +371,38 @@ struct ChatView: View {
         .padding(.bottom, barOverlap)
         .frame(maxWidth: .infinity)
         .background(Theme.canvas)
+    }
+
+    /// Mac：回车发送，Shift / Option + 回车换行（ChatInputField，#9）；手机、iPad 回车换行，用发送按钮
+    @ViewBuilder private var inputField: some View {
+        #if targetEnvironment(macCatalyst)
+        ChatInputField(text: $input, placeholder: placeholder, focused: $macFieldFocused,
+                       font: Typography.uiFont(.sans, .regular, size: Typography.scaledSize(.body, typeSize)),
+                       maxLines: macFieldFocused ? 6 : 1,
+                       onReturn: { if canSend { send() } })
+        #else
+        TextField(placeholder, text: $input, axis: .vertical)
+            .appFont(.body)
+            .lineLimit(1...(fieldFocused ? 6 : 1))
+            .focused($fieldFocused)
+        #endif
+    }
+
+    /// 输入框有没有焦点。改焦点用 focusInput
+    private var inputFocused: Bool {
+        #if targetEnvironment(macCatalyst)
+        macFieldFocused
+        #else
+        fieldFocused
+        #endif
+    }
+
+    private func focusInput(_ on: Bool) {
+        #if targetEnvironment(macCatalyst)
+        macFieldFocused = on
+        #else
+        fieldFocused = on
+        #endif
     }
 
     private var attachMenu: some View {
@@ -558,7 +583,7 @@ struct ChatView: View {
         let atts = pending
         pending = []
         // 手机上发出去就收起键盘，把屏幕让给回复（iPad、Mac 屏幕够大，留着方便接着打字）
-        if UIDevice.current.userInterfaceIdiom == .phone { inputFocused = false }
+        if UIDevice.current.userInterfaceIdiom == .phone { focusInput(false) }
         submit(t, atts)
     }
 
@@ -605,7 +630,7 @@ struct ChatView: View {
         Button {
             if !input.isEmpty && !input.hasSuffix("\n") { input += "\n" }
             input += prompt + "\n"
-            inputFocused = true
+            focusInput(true)
         } label: {
             VStack(spacing: 6) {
                 Image(systemName: icon)
