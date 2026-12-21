@@ -55,7 +55,7 @@ body.embed-screen .todo-add-input { font-size: var(--embed-size, 17px); }
 body.embed-screen .todo-group { margin-inline: 6px; }
 body.embed-screen .todo-group-head { font-weight: 400; padding: 8px 20px; }
 body.embed-screen .todo-card { border: 0; border-radius: var(--r-3xl); }
-body.embed-screen .todo-card > .todo-row { padding: 12px 20px; }
+body.embed-screen .todo-card > .todo-row { padding: 12px 20px; --todo-sep-start: 50px; --todo-sep-end: 20px; }
 body.embed-screen .todo-row .cm-task { width: 20px; height: 20px; margin-top: 1px; }
 body.embed-screen .todo-row .cm-task:checked::after { width: 10px; height: 5px; }
 

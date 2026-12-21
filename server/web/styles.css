@@ -1989,7 +1989,8 @@ body.sidebar-resizing { cursor: col-resize; user-select: none; }
 .todo-group.today .todo-group-head span { color: var(--warn); }
 .todo-card { background: var(--card); border: 1px solid var(--hairline); border-radius: var(--r-xl); overflow: hidden; }
 .todo-card > .todo-row { padding: 9px 12px; border-radius: 0; gap: 10px; }
-.todo-card > .todo-row + .todo-row { border-top: 1px solid var(--hairline); }
+/* 分隔线和原生「今天」（insetGrouped）一样从文字那一列开始：左内边距 + 勾选框 + 间距 */
+.todo-card > .todo-row + .todo-row::before { content: ""; position: absolute; top: 0; inset-inline: var(--todo-sep-start, 40px) var(--todo-sep-end, 12px); border-top: 1px solid var(--hairline); }
 .todo-row .cm-task { -webkit-appearance: none; appearance: none; box-sizing: border-box; width: 18px; height: 18px; margin: 2px 0 0; border: 1.5px solid var(--ink-3); border-radius: 50%; background: none; display: grid; place-content: center; }
 .todo-row .cm-task:checked { border-color: var(--action); background: var(--action); }
 .todo-row .cm-task:checked::after { content: ""; width: 9px; height: 5px; margin-top: -2px; border: solid var(--card); border-width: 0 0 2px 2px; transform: rotate(-45deg); }

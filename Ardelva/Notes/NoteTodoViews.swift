@@ -294,10 +294,16 @@ struct TodoRow: View {
                         .buttonStyle(.borderless)
                     }
                     if let s = t.scheduled { Text("⏳ " + NoteTodo.relDate(s, today: today)).appFont(.caption).foregroundStyle(Theme.tertiaryInk) }
-                    if let r = t.recurrence { Label(NoteTodo.recurrenceLabel(r), systemImage: "repeat").appFont(.caption).foregroundStyle(Theme.tertiaryInk).lineLimit(1) }
+                    if let r = t.recurrence {
+                        // 图标和文字挨着（Label 的间距太大，看着像两项），和内置网页的「⇄ 每周五」一样
+                        HStack(spacing: 2) { Image(systemName: "repeat").imageScale(.small); Text(NoteTodo.recurrenceLabel(r)) }
+                            .appFont(.caption).foregroundStyle(Theme.tertiaryInk).lineLimit(1)
+                    }
                     if showPath && !inlineMail { Text(NotePaths.baseName(t.path)).appFont(.caption).foregroundStyle(Theme.tertiaryInk).lineLimit(1) }
                 }
             }
+            // 列表分隔线从标题那一列开始。不写的话系统会挑行里的某段文字对齐，带重复规则的行分隔线从「每周五」开始
+            .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
             Spacer(minLength: 0)
             if hsize == .regular, onSetDue != nil, hovering, !finished {
                 // 宽屏（iPad、Mac）鼠标移上来时右边出一个改期按钮
