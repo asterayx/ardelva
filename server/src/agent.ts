@@ -1974,7 +1974,7 @@ export class UserAgent extends DurableObject<Env> {
       if (target.username || target.password) return fail("请移除网址中的登录信息");
       try {
         const page = await readWebPage(target, config, {
-          userId:this.userId, signal:req.signal, secret:key=>this.secret(key), docDeps:()=>this.attachmentDeps(),
+          userId:this.userId, signal:req.signal, secret:key=>this.secret(key), docDeps:()=>this.attachmentDeps(), env:this.env,
         });
         if (page.content.length > 250000) return fail("网页过长，请按章节提供网址",413);
         return json(page);
