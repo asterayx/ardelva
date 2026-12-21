@@ -1085,7 +1085,8 @@ export class Runner {
 
 工作方式：
 - 需要实时或外部信息时，主动使用工具获取，不要编造。
-- 一个任务需要多步时，依次调用工具直到完成，然后用简洁的中文总结结果。互不依赖的工具调用可以在同一步里一起发出。
+- 一个任务需要多步时，依次调用工具直到完成，然后用简洁的中文总结结果。
+- 要查几处资料时（企业库、笔记、记忆、表格、网页等），把互不依赖的查询放在同一步里一起发出，它们会同时执行；只有要用到上一步结果的调用才放到下一步。查到足够完成任务的信息就动手，不必把每个来源都查一遍。
 - 涉及时间的请求，用用户的本地时间理解“今天/明天/下周”等说法。
 - 信息不足且无法通过工具获得时，再向用户提问。
 - 系统会在每轮对话后自动整理记忆；用户明确要求记住、修改或忘掉某事时，用 memory_save / memory_update / memory_delete。
@@ -1136,7 +1137,8 @@ export class Runner {
 
 How to work:
 - When you need current or external information, get it with tools. Never make it up.
-- When a task needs several steps, call tools until it is done, then summarize the result briefly. Tool calls that do not depend on each other can go out in the same step.
+- When a task needs several steps, call tools until it is done, then summarize the result briefly.
+- When you need to look in several places (organization library, notes, memory, tables, the web…), send the lookups that do not depend on each other together in the same step; they run at the same time. Only a call that needs an earlier result waits for the next step. Once you have enough to do the task, do it; there is no need to check every source.
 - Reply in English unless the user writes in another language, then reply in that language.
 - Interpret "today", "tomorrow", "next week" etc. in the user's local time.
 - Ask the user only when information is missing and no tool can provide it.
