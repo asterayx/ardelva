@@ -1,3 +1,4 @@
+import { openPlanDraft } from "./plan-draft.mjs";
 // CHROMIUM_PATH=/usr/bin/chromium node test/plan-web.mjs
 import assert from "node:assert/strict";
 import { launchBrowser, startDevServer } from "./embed/host.mjs";
@@ -14,7 +15,11 @@ try {
   await page.locator("form button, .login-card button").last().click();
   await page.locator(".composer textarea").waitFor();
   await page.goto(dev.base + "/plan/calendar");
-  await click("新建");
+  await page.locator(".cal-head").waitFor();
+  assert.equal(await page.locator(".cal-head .primary").count(), 0);
+  await page.keyboard.press("c");
+  assert.equal(await page.locator(".cal-times").count(), 0);
+  await openPlanDraft(page, "跨时区计划", Date.parse("2027-01-15T10:00:00+08:00"));
   await page.getByLabel("标题", { exact: true }).fill("跨时区计划");
   await page.locator(".cal-times input").first().fill("2027-01-15");
   await page.locator(".cal-times input[type=time]").first().fill("10:00");
@@ -30,7 +35,10 @@ try {
   await original.scrollIntoViewIfNeeded();
   await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
   await original.click({ button: "right" });
-  await page.getByText("复制为独立日程", { exact: true }).first().click();
+  await page.getByRole("menuitem", {name:"拷贝标题"}).waitFor();
+  assert.equal(await page.getByText("复制为独立日程", {exact:true}).count(), 0);
+  await page.keyboard.press("Escape");
+  await openPlanDraft(page, "跨时区计划", Date.parse("2027-01-15T10:00:00+08:00"));
   const title = page.getByLabel("标题", { exact: true });
   assert.equal(await title.inputValue(), "跨时区计划");
   await title.fill("独立副本");
