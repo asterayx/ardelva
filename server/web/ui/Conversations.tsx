@@ -211,7 +211,10 @@ function ConversationList({ id, menu }: { id?: string; menu: ReactNode }) {
           <section key={g.label}>
             <div className="conv-group">{g.label}</div>
             {g.items.map((c) => (
-              <Link key={c.id} href={`/c/${c.id}`} className={`conv-item ${c.id === id ? "active" : ""}`}>
+              c.providerSetup && !hits?.get(c.id) ? <div key={c.id} className="conv-item">
+                <Link className="conv-title" href={`/c/${c.id}`}><span>{c.title || t("新对话")}</span><small>{timeOf(c.updatedAt)}</small></Link>
+                <Link className="conv-preview" href="/settings#providers">{c.preview}</Link>
+              </div> : <Link key={c.id} href={`/c/${c.id}`} className={`conv-item ${c.id === id ? "active" : ""}`}>
                 <div className="conv-title">
                   {runs[c.id] ? <i className="live-dot" title={t("正在运行")} /> : unread[c.id] ? <i className="unread-dot" title={t("有新回复")} /> : null}
                   <span>{c.title || t("新对话")}</span><small>{timeOf(c.updatedAt)}</small>

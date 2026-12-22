@@ -147,7 +147,7 @@ a:hover { text-decoration: underline; text-underline-offset: 2px; }
 .conv-item.active { background: var(--fill-active); }
 .conv-title { display: flex; align-items: center; gap: 6px; font-size: var(--fs-md); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .conv-title span { overflow: hidden; text-overflow: ellipsis; }
-.conv-preview { font-size: var(--fs-sm); color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 1px; }
+.conv-preview { display: block; font-size: var(--fs-sm); color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 1px; }
 .live-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex: none; animation: pulse 1.4s ease-in-out infinite; }
 .sidebar-nav { border-top: 1px solid var(--hairline); padding: 8px; display: grid; gap: 1px; }
 .nav-item {
@@ -306,6 +306,8 @@ details:not(.reasoning)[open] > summary::before { transform: rotate(45deg); }
 .section-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 10px; }
 .section-head h2 { font-size: var(--fs-sm); font-weight: 600; color: var(--ink-2); margin: 0; letter-spacing: 0.02em; flex: 1; }
 .list { border: 1px solid var(--hairline); border-radius: var(--radius); background: var(--card); overflow: hidden; }
+.run-row { width: 100%; text-align: left; cursor: pointer; }
+.run-row:focus-visible { outline-offset: -3px; }
 .row { display: flex; align-items: flex-start; gap: 12px; padding: 12px 14px; border-top: 1px solid var(--hairline); }
 .row:first-child { border-top: 0; }
 .row-main { flex: 1; min-width: 0; }

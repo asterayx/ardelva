@@ -1,4 +1,5 @@
 export const links: Record<string, string> = {
+  "还没有分享链接。打开笔记、对话或表格，在「更多」菜单中选择「链接分享」。": "No shared links yet. Open a note, chat or table and choose Share a link from the More menu.",
   "作者": "Author",
   "匿名作者": "Anonymous author",
   "加载更多行": "Load more rows",

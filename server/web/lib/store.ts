@@ -232,7 +232,10 @@ export const useStore = create<State>((set, get) => ({
     set((s) => {
       const list = s.messages[convId];
       const conversations = s.conversations.map((c) =>
-        c.id === convId ? { ...c, preview: m.role !== "tool" && !m.isNote && m.text ? plainPreview(m.text) : c.preview, updatedAt: Math.max(c.updatedAt, m.createdAt) } : c);
+        c.id === convId ? { ...c,
+          ...(m.role !== "tool" && (!m.isNote || m.providerSetup) && m.text
+            ? { preview: plainPreview(m.text), providerSetup: !!(m.isNote && m.providerSetup) } : {}),
+          updatedAt: Math.max(c.updatedAt, m.createdAt) } : c);
       if (!list) return { conversations: sortList(conversations) };
       const i = list.findIndex((x) => x.id === m.id);
       const next = i >= 0 ? list.map((x, j) => (j === i ? m : x)) : [...list, m];
