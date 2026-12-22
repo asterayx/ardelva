@@ -80,6 +80,7 @@ case "${1:-}" in
     node test/team-facts-web.mjs
     node test/brand-default.mjs
     node --import tsx test/brand-starter-web.mjs
+    node test/app-sharing-e2e.mjs
     ;;
   web)
     WEB_ENGINES=webkit node test/library-startup.mjs
@@ -105,6 +106,9 @@ case "${1:-}" in
     node --import tsx test/web-campaigns.mjs
     node --import tsx test/web-grid.mjs
     npm run test:vocabulary-web
+    node test/light-apps-e2e.mjs
+    node test/app-cases-e2e.mjs
+    node test/table-activity-e2e.mjs
     ;;
   *)
     echo "Unknown test group: ${1:-missing}" >&2

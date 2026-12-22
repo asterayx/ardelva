@@ -1,3 +1,4 @@
+import { canMakeApp, openApps } from "../lib/lightApps";
 import { MailCampaigns } from "./MailCampaigns";
 import {TablePage, TableGrid, useGridDensity} from "./TableGrid";
 // 表格页：/tables 列出全部表格（新建、导入、回收站）；/tables/<id> 是一张表的网格。
@@ -80,7 +81,9 @@ function TablesHome({ menu }: { menu: ReactNode }) {
 
   return (
     <>
-      <TopBar menu={menu} title="" capsule={t("表格")} />
+      <TopBar menu={menu} title="" capsule={t("表格")}>
+        {tableHost.agent && canMakeApp() && <button className="btn sm" onClick={()=>openApps()}>{t("我的应用")}</button>}
+      </TopBar>
       <div className="page">
         <div className="page-inner">
           <div className="dt-home-head">
@@ -369,6 +372,14 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   const moreMenu = (el: HTMLElement) => {
     if (!meta || !view) return;
     ctx.open(el, [
+      ...(tableHost.agent && canMakeApp() ? [{ label:t("做成小应用"), icon:Sparkles, run: async () => {
+        const rows = Array.from(selected);
+        if(rows.length>50){toast(t("最多选择 50 行，请减少选中行或取消选择后使用整个视图"));return;}
+        try {
+          const seq = await tableSource(id, view, rows, sourceSeq);
+          openApps({kind:"table",binding:{id,name:meta.name,view:view.id,rows,seq},viewName:view.name});
+        } catch (e) { toast(errorText(e)); }
+      } }] : []),
       ...(tableHost.agent && !auth.demoReader ? [{ label: t("邮件活动"), icon: Mail, run: openCampaign }] : []),
       ...(!auth.localLibrary && tableHost.canShare?.() !== false ? [{ label: t("链接分享"), icon: Link2, run: async () => {
         try {

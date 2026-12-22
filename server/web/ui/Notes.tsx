@@ -1,3 +1,5 @@
+import { canMakeApp, openApps } from "../lib/lightApps";
+import { TableActivityPanel, dayFor } from "./notes/TableActivity";
 import { isDocument } from "../../src/notes/documentBrief";
 import { DocumentPreview } from "./notes/DocumentPreview";
 import { AttachmentImage } from "./AttachmentImage";
@@ -94,6 +96,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   /// 笔记里点了网页附件的链接：在全屏网页预览里打开（脚本能运行）
   const [webFile, setWebFile] = useState<{ note: NoteMeta; html: string } | null>(null);
   const [nset] = useNoteSettings();
+  const journalDay = useMemo(() => note?.kind === "md" ? dayFor(note.path, nset) : null, [note?.kind, note?.path, nset]);
   const meetings = useMeetings((s) => s.list);
   const meetingsVersion = useStore((s) => s.meetingsVersion);
   const notesSeq = useNotes((s) => s.seq);
@@ -556,7 +559,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
               if(!handle?.view || handle.view.state.doc.toString()!==before)throw Error("正文已经改变，未覆盖你的修改");
               applyText(after,true,before);
               if(!await handle.saveNow())throw Error("已插入编辑器，请检查保存状态");
-            }}/> : <AgentPanel visible={agentOpen} key={note.id} subject={{ kind: note.kind === "file" ? "file" : "note", id: note.id, path: note.path, title: baseName(note.path) }} selection={note.kind === "md" ? selection : ""}
+            }}/> : <AgentPanel journalDay={journalDay} visible={agentOpen} key={note.id} subject={{ kind: note.kind === "file" ? "file" : "note", id: note.id, path: note.path, title: baseName(note.path) }} selection={note.kind === "md" ? selection : ""}
             onClose={toggleAgent} onInsert={note.kind === "md" ? (t) => applyText(t) : undefined} pageType={note.kind === "md" ? pageType : null} files={noteFiles}
             anchor={note.kind === "md" ? anchor : null} anchorLabel={anchor ? anchorLabel(anchor) : ""} onClearAnchor={() => setAnchor(null)}
             currentText={()=>editor.current?.view?.state.doc.toString()}
@@ -592,6 +595,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
             {note?.kind === "file" && <button className={`icon-btn ai-btn ${agentOpen ? "on" : ""}`} title={t("问助理（⌘L）")} aria-label={t("问助理")} aria-pressed={agentOpen} onClick={toggleAgent}><Sparkles size={16} /></button>}
             {!id && <button className="icon-btn" title={t("新建页面")} aria-label={t("新建页面")} onClick={() => setNewPage({ name: "", dir: "" })}>{mobileHome ? <Plus size={20} /> : <SquarePen size={16} />}</button>}
             {!id && <RowMenu label={t("更多")} items={[
+              ...(!org && canMakeApp() ? [{label:t("我的应用"),icon:LayoutTemplate,run:()=>openApps()}] : []),
               ...(mobileHome ? [
                 ...(org ? [{ label: t("空间概览"), icon: ArrowUpRight, run: () => navigate("/spaces?org=" + org.id) }] : []),
                 { label: t("模板"), icon: LayoutTemplate, run: () => navigate(shortcutBase + "templates") },
@@ -628,6 +632,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
                   onError:setError,dictate:!isMeetingPage && !meetingOfNote(meetings,note.id)}}
                 before={<>
                   <ConflictBar note={note} editor={() => editor.current} />
+                  <TableActivityPanel noteId={note.id} day={journalDay} />
                   <MeetingBar key={`meeting-${note.id}`} note={note} editor={() => editor.current} onError={setError} meetingPage={isMeetingPage} />
                 </>}
                 outline={showOutline && !agentOpen && <aside className="notes-outline"><Outline items={outline.items} active={outline.active} onJump={(p) => editor.current?.jumpTo(p)} /></aside>}

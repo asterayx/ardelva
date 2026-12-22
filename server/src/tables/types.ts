@@ -184,3 +184,21 @@ export interface RowSuggestionView {
   source: string;
   ts: number;
 }
+
+export type TableActivitySource = RowActor | "replica";
+export interface TableActivity {
+  id: number;
+  table: string;
+  name: string;
+  start: string;
+  end: string;
+  actor: TableActivitySource;
+  conv: string | null;
+  created: boolean;
+  imported: boolean;
+  added: number;
+  updated: number;
+  removed: number;
+}
+export interface ActivityResult {run:string;conv:string;name:string;file:string|null;clock:string}
+export interface ActivityPage { results?:ActivityResult[]; enabled: boolean; items: TableActivity[] }

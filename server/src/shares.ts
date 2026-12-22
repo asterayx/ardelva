@@ -41,7 +41,8 @@ export class Shares {
   constructor(private sql: SqlStorage, private env: Env, private uid: string, private address: string,
     private store: Store, private notes: () => NotesService, private storage: DurableObjectStorage,
     private demoPersonalAccount: () => boolean, private author: () => Parameters<typeof authorName>[0],
-    private table: (source: string) => ShareContent | null) {
+    private table: (source: string) => ShareContent | null,
+    private app: (source:string) => ShareContent | null) {
     sql.exec(`CREATE TABLE IF NOT EXISTS share_links (
       id TEXT PRIMARY KEY, digest TEXT UNIQUE NOT NULL, kind TEXT NOT NULL, source TEXT NOT NULL,
       mode TEXT NOT NULL, title TEXT NOT NULL, org TEXT, public INTEGER NOT NULL,
@@ -71,7 +72,7 @@ export class Shares {
   }
 
   private async candidates(kind: ShareKind, source: string): Promise<Candidate[]> {
-    if (kind === "table") return [];
+    if (kind === "table" || kind === "app") return [];
     const raw = kind === "note" ? this.notes().shareFiles(source) : this.store.messages(source).flatMap(m => [
       ...(m.role === "assistant" ? m.files ?? [] : []).map(f => ({ key: f.remoteKey, name: f.filename })),
       ...(m.role === "user" ? m.attachments ?? [] : []).map(f => ({ key: f.fileKey, name: f.filename })),
@@ -95,6 +96,7 @@ export class Shares {
 
   private sourceContent(kind: ShareKind, source: string): ShareContent | null {
     if (!source) return null;
+    if (kind === "app") return this.app(source);
     if (kind === "table") return this.table(source);
     if (kind === "note") {
       let file;
@@ -140,6 +142,7 @@ export class Shares {
     const row = this.sql.exec<Row & { secret: string | null }>(`SELECT ${fields},secret FROM share_links WHERE digest=?`, digest).toArray()[0];
     if (!row) return gone();
     if (row.expires && row.expires <= Date.now()) return fail("链接已过期", 410);
+    if (row.kind==="app" && (row.public || !row.org || row.mode!=="fixed")) return gone();
     if (!row.public && !viewer) return fail("请登录后查看分享", 401);
     if (row.public && !(await this.options()).publicAllowed) return gone();
     if (row.org && !(await this.org(row.org, "check", { id: row.id, viewer })).allowed) return gone();
@@ -215,8 +218,13 @@ export class Shares {
     }
     const kind = b.kind as ShareKind;
     const source = typeof b.source === "string" ? b.source : "";
+    if(kind==="app" && id!=="preview" && (b.public!==false || b.mode!=="fixed" || b.reviewed!==true ||
+       typeof b.org!=="string" || (b.files!==undefined && (!Array.isArray(b.files)||b.files.length)))) {
+      return fail("轻应用仅支持组织内分享已审核的固定副本",403);
+    }
     const content = this.content(kind, source);
-    if (!content || (!content.blocks.length && !content.table)) return fail("没有可分享的已同步内容", 404);
+    if(content?.app && content.app.version!==b.appVersion)return fail("应用已更新，请重新打开",409);
+    if (!content || (!content.blocks.length && !content.table && !content.app)) return fail("没有可分享的已同步内容", 404);
     const snapshot = JSON.stringify(content);
     if (new TextEncoder().encode(snapshot).length > 1_800_000) return fail("分享内容过大", 413);
     const candidates = await this.candidates(kind, source);

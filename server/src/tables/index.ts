@@ -1,3 +1,4 @@
+import { TableJournal } from "./activity";
 import {presentation} from "./presentation";
 import {tableDocument} from "../library";
 // 表格服务：用户的结构化数据（客户、订单、开销、库存……），和笔记库（知识库）并行。
@@ -35,6 +36,7 @@ export { TableError } from "./engine";
 export type * from "./types";
 
 export interface TablesDeps {
+  journal?: boolean;
   sql: SqlStorage;
   /// 有变化：通知各端（tableId 为 null 表示表的清单变了）
   removedTable?: (id: string) => void;
@@ -187,7 +189,11 @@ export class TablesService extends TableReader {
   private cache = new Map<string, TableRow[]>();
   private metaCache: Map<string, TableMeta> | null = null;
 
-  constructor(private d: TablesDeps) { super(); }
+  readonly journal?: TableJournal;
+  constructor(private d: TablesDeps) {
+    super();
+    if (d.journal) this.journal = new TableJournal(d.sql, d.timeZone);
+  }
   protected language(){ return this.d.lang?.(); }
 
   init() {
@@ -208,6 +214,7 @@ export class TablesService extends TableReader {
     this.d.sql.exec("CREATE TABLE IF NOT EXISTS tbl_removed (id TEXT PRIMARY KEY, owner TEXT, seq INTEGER UNIQUE)");
     this.d.sql.exec("CREATE INDEX IF NOT EXISTS tbl_removed_owner ON tbl_removed(owner,seq)");
     this.d.sql.exec("CREATE TABLE IF NOT EXISTS tbl_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)");
+    this.journal?.init();
     // 行的修改记录：谁在什么时候加、改、删了哪一行；before / after 只存变了的列（删除存整行），用来恢复
     this.d.sql.exec(`
       CREATE TABLE IF NOT EXISTS tbl_row_log (
@@ -350,7 +357,7 @@ export class TablesService extends TableReader {
     for (let i = 2; ; i++) if (!taken.has(`${base} ${i}`.toLowerCase())) return `${base} ${i}`;
   }
 
-  createTable(input: { name?: string; description?: string; columns?: Partial<Column>[] }): TableMeta {
+  createTable(input: { name?: string; description?: string; columns?: Partial<Column>[] }, record = true): TableMeta {
     if (this.list().length >= LIMITS.tables) throw new TableError(`最多 ${LIMITS.tables} 张表格`);
     if (input.columns?.[0]?.type === "relation") throw new TableError("第一列是每条记录的名字，不能是关联列");
     const name = this.uniqueTableName(String(input.name ?? ""));
@@ -367,6 +374,7 @@ export class TablesService extends TableReader {
       saved = this.addColumn(saved.id, c);
     }
     for (const c of later) saved = this.addColumn(saved.id, c);
+    if (record) this.journal?.record(this.seq(), saved.id, { created: true }, "user");
     this.d.changed(null, this.seq());
     return saved;
   }
@@ -426,6 +434,7 @@ export class TablesService extends TableReader {
   }
 
   purgeExpired(now = Date.now()): number {
+    this.journal?.prune(now);
     const old = this.trash().filter((t) => now - t.mtime > TRASH_DAYS * 86400_000);
     for (const t of old) {
       this.d.sql.exec("DELETE FROM tbl_removed WHERE owner=?", t.id);
@@ -748,10 +757,11 @@ export class TablesService extends TableReader {
   }
 
   /// log：要记进修改记录的行（「表 id:行 id」）和是谁改的；别的行（关联带着改的对方那一行）不记
-  private commit(w: Writer, opts: { silent?: boolean; log?: { keys: Set<string>; actor: RowActor } } = {}): void {
+  private commit(w: Writer, opts: { silent?: boolean; log?: { keys: Set<string>; actor: RowActor; tableId?: string; conv?: string } } = {}): void {
     if (!w.rows.size) return;
     const now = Date.now();
     const touched = new Set<string>();
+    const updated: string[] = [];
     const eng = opts.log ? this.engine() : null;
     for (const [key, { tableId, row, isNew, before }] of w.rows) {
       const json = JSON.stringify(row.values);
@@ -762,6 +772,7 @@ export class TablesService extends TableReader {
         if (isNew) this.log(tableId, row.id, "add", opts.log.actor, title, null, Object.keys(row.values).length ? row.values : null, null, now);
         else {
           const d = diffValues(before ?? {}, row.values);
+          if (d) updated.push(row.id);
           if (d) this.log(tableId, row.id, "update", opts.log.actor, title, d.before, d.after, null, now);
         }
       }
@@ -776,6 +787,9 @@ export class TablesService extends TableReader {
     }
     for (const id of touched) this.cache.delete(id);
     this.metaCache = null;
+    if (updated.length && opts.log?.tableId) {
+      this.journal?.record(this.seq(), opts.log.tableId, { update: updated }, opts.log.actor, opts.log.conv);
+    }
     if (!opts.silent) for (const id of touched) this.d.changed(id, this.seq());
   }
 
@@ -807,7 +821,7 @@ export class TablesService extends TableReader {
     return meta;
   }
 
-  insertRows(tableId: string, list: Record<string, unknown>[], opts: { after?: string | null; by?: RowActor | null } = {}): RowOut[] {
+  insertRows(tableId: string, list: Record<string, unknown>[], opts: { after?: string | null; by?: RowActor | null; conv?: string; creating?: boolean; appending?: boolean } = {}): RowOut[] {
     let t = this.need(tableId);
     if (list.length > 1000) throw new TableError("一次最多加 1000 行");
     if (t.rows + list.length > LIMITS.rowsPerTable) throw new TableError(`一张表最多 ${LIMITS.rowsPerTable} 行`);
@@ -835,6 +849,10 @@ export class TablesService extends TableReader {
       ids.push(row.id);
     }
     this.commit(w, opts.by === null ? {} : { log: { keys: new Set(ids.map((id) => `${t.id}:${id}`)), actor: opts.by ?? "user" } });
+    if (!opts.appending && opts.by !== null && ids.length) {
+      this.journal?.record(this.seq(), t.id, opts.by === "import" ? { imported: ids.length } :
+        { created: opts.creating, add: ids }, opts.by ?? "user", opts.conv);
+    }
     const e2 = this.engine();
     const meta = this.get(t.id)!;
     const rows = e2.rowsOf(t.id);
@@ -845,7 +863,7 @@ export class TablesService extends TableReader {
     return this.updateRows(tableId, [{ id: rowId, values: input }], by)[0];
   }
 
-  updateRows(tableId: string, list: { id: string; values: Record<string, unknown> }[], by: RowActor = "user"): RowOut[] {
+  updateRows(tableId: string, list: { id: string; values: Record<string, unknown> }[], by: RowActor = "user", conv?: string): RowOut[] {
     let t = this.need(tableId);
     const w = new Writer(this);
     const eng = this.engine();
@@ -854,14 +872,15 @@ export class TablesService extends TableReader {
       if (!row) throw new TableError(`表格「${t.name}」里没有 id 为 ${u.id} 的行`, 404);
       t = this.applyValues(w, t, row, u.values ?? {}, eng);
     }
-    this.commit(w, { log: { keys: new Set(list.map((u) => `${t.id}:${String(u.id)}`)), actor: by } });
+    const keys = new Set(list.map(u => `${t.id}:${String(u.id)}`));
+    this.commit(w, { log: { keys, actor: by, tableId: t.id, conv } });
     const e2 = this.engine();
     const meta = this.get(t.id)!;
     const rows = e2.rowsOf(t.id);
     return list.map((u) => e2.out(meta, rows.get(String(u.id))!));
   }
 
-  deleteRows(tableId: string, ids: string[], by: RowActor = "user", revisions?: number[], seq?: number): number {
+  deleteRows(tableId: string, ids: string[], by: RowActor = "user", revisions?: number[], seq?: number, conv?: string): number {
     const t = this.need(tableId);
     const w = new Writer(this);
     const existing = new Map(this.rowsOf(t.id).map((r) => [r.id, r]));
@@ -907,6 +926,7 @@ export class TablesService extends TableReader {
     this.cache.delete(t.id);
     this.metaCache = null;
     this.d.changed(t.id, this.seq());
+    if (gone.length) this.journal?.record(this.seq(), t.id, { delete: gone }, by, conv);
     return gone.length;
   }
 
@@ -1341,7 +1361,7 @@ export class TablesService extends TableReader {
   }
 
   /// 新建一张表，导入二维文字（第一行是列名，类型按内容推断）
-  importNew(name: string, rows: string[][], description = "", strict = false): TableMeta & { skippedCells: number } {
+  importNew(name: string, rows: string[][], description = "", strict = false, conv?: string): TableMeta & { skippedCells: number } {
     if (strict && (rows.length > LIMITS.rowsPerTable + 1 || rows.some((r) => r.length > LIMITS.columns)))
       throw new TableError("文件超过表格行列上限");
     const width = Math.max(rows[0]?.length ?? 0, widthOf(rows));
@@ -1360,11 +1380,12 @@ export class TablesService extends TableReader {
     // 第一列是名字：数字、日期也按文字存（除非整列都是）
     const first = inferType(body.map((r) => r[0] ?? ""));
     if (first.type === "number" || first.type === "date") Object.assign(cols[0], { type: first.type, ...(first.time ? { time: true } : {}) });
-    const t = this.createTable({ name, description, columns: cols });
+    const t = this.createTable({ name, description, columns: cols }, false);
     try {
       // 列名可能因空白、重复或长度被规整：按创建后的列名逐列对应，不能把数据写到同一列。
       const result = this.appendMatrix(t.id, [t.columns.map((c) => c.name), ...body], null);
       if (strict && (result.skippedCells || result.unknownColumns.length)) throw new TableError("部分单元格无法转换，已保留原文件");
+      this.journal?.record(this.seq(), t.id, { created: true, imported: result.added }, conv ? "assistant" : "import", conv);
       return { ...this.get(t.id)!, skippedCells: result.skippedCells };
     } catch (e) {
       this.deleteTable(t.id);
@@ -1395,9 +1416,10 @@ export class TablesService extends TableReader {
     try { plan = checkPlan(raw, rows.length, Math.max(1, width)); } catch (e) { throw new TableError(`导入方案有问题：${(e as Error).message}`); }
     const { columns, matrix } = applyPlan(rows, plan);
     if (matrix.length - 1 > LIMITS.rowsPerTable) throw new TableError(`一张表最多 ${LIMITS.rowsPerTable} 行`);
-    const t = this.createTable({ name: plan.name || this.word("未命名表格"), columns });
+    const t = this.createTable({ name: plan.name || this.word("未命名表格"), columns }, false);
     try {
-      const { skippedCells } = this.appendMatrix(t.id, matrix, null);
+      const { skippedCells, added } = this.appendMatrix(t.id, matrix, null);
+      this.journal?.record(this.seq(), t.id, { created: true, imported: added }, "import");
       return { ...this.get(t.id)!, skippedCells };
     } catch (e) {
       this.deleteTable(t.id);
@@ -1440,7 +1462,7 @@ export class TablesService extends TableReader {
   }
 
   /// 往已有的表里追加（按列名对应，没有对应的列跳过）；值不合格的格子留空，返回跳过的格子数
-  appendMatrix(tableId: string, rows: string[][], by: RowActor | null = "import"): { added: number; skippedCells: number; unknownColumns: string[] } {
+  appendMatrix(tableId: string, rows: string[][], by: RowActor | null = "import", conv?: string): { added: number; skippedCells: number; unknownColumns: string[] } {
     const t = this.need(tableId);
     const header = rows[0] ?? [];
     const map = header.map((h) => findColumn(t, (h ?? "").trim()));
@@ -1449,26 +1471,31 @@ export class TablesService extends TableReader {
     if (t.rows + body.length > LIMITS.rowsPerTable) throw new TableError(`一张表最多 ${LIMITS.rowsPerTable} 行，这个文件有 ${body.length} 行`);
     let skipped = 0;
     let added = 0;
-    for (let i = 0; i < body.length; i += 500) {
-      const batch = body.slice(i, i + 500).map((r) => {
-        const values: Record<string, unknown> = {};
-        map.forEach((c, j) => { if (c && !isComputed(c) && (r[j] ?? "").trim() !== "") values[c.id] = r[j]; });
-        return values;
-      });
-      // 逐行写：一格不合格时只丢那一格
-      const ok: Record<string, unknown>[] = [];
-      const cur = this.get(t.id)!;
-      const eng = this.engine();
-      for (const v of batch) {
-        const clean: Record<string, unknown> = {};
-        for (const [k, raw] of Object.entries(v)) {
-          const c = cur.columns.find((x) => x.id === k)!;
-          try { normalizeValue(c, raw, { resolveLink: (col, ref) => this.resolveLink(eng, col, ref), addChoice: () => undefined }); clean[k] = raw; } catch { skipped++; }
+    try {
+      for (let i = 0; i < body.length; i += 500) {
+        const batch = body.slice(i, i + 500).map((r) => {
+          const values: Record<string, unknown> = {};
+          map.forEach((c, j) => { if (c && !isComputed(c) && (r[j] ?? "").trim() !== "") values[c.id] = r[j]; });
+          return values;
+        });
+        // 逐行写：一格不合格时只丢那一格
+        const ok: Record<string, unknown>[] = [];
+        const cur = this.get(t.id)!;
+        const eng = this.engine();
+        for (const v of batch) {
+          const clean: Record<string, unknown> = {};
+          for (const [k, raw] of Object.entries(v)) {
+            const c = cur.columns.find((x) => x.id === k)!;
+            try { normalizeValue(c, raw, { resolveLink: (col, ref) => this.resolveLink(eng, col, ref), addChoice: () => undefined }); clean[k] = raw; } catch { skipped++; }
+          }
+          ok.push(clean);
         }
-        ok.push(clean);
+        this.insertRows(t.id, ok, { by, appending: true });
+        added += ok.length;
       }
-      this.insertRows(t.id, ok, { by });
-      added += ok.length;
+    } finally {
+      // An append can commit several 500-row chunks. Count only completed chunks.
+      if (by && added) this.journal?.record(this.seq(), t.id, { imported: added }, by, conv);
     }
     return { added, skippedCells: skipped, unknownColumns: unknown };
   }
@@ -1848,11 +1875,12 @@ export class TablesService extends TableReader {
         where: "server",
         sideEffect: true,
         reversible: true,
-        run: (a) => wrap(() => {
+        run: (a, ctx) => wrap(() => {
           const cols = Array.isArray(a.columns) ? (a.columns as unknown[]).map(toColumn) : [];
-          const t = this.createTable({ name: argString(a, "name"), description: argString(a, "description"), columns: cols });
+          const t = this.createTable({ name: argString(a, "name"), description: argString(a, "description"), columns: cols }, false);
           const rows = Array.isArray(a.rows) ? (a.rows as Record<string, unknown>[]) : [];
-          if (rows.length) this.insertRows(t.id, rows, { by: "assistant" });
+          if (rows.length) this.insertRows(t.id, rows, { by: "assistant", conv: ctx.convId, creating: true });
+          else this.journal?.record(this.seq(), t.id, { created: true }, "assistant", ctx.convId);
           return {
             createdTable: { id: t.id, name: t.name },
             text: `已新建表格「${t.name}」${rows.length ? `，写入 ${rows.length} 行` : ""}。对话已显示表格链接；回答里要再给这张表加链接时写 [${t.name}](/tables/${t.id})，不要写成 [[${t.name}]]（那是笔记链接），也不要用别的地址。\n${this.describe(this.get(t.id)!)}`,
@@ -1906,12 +1934,12 @@ export class TablesService extends TableReader {
         where: "server",
         sideEffect: true,
         reversible: true,
-        run: (a) => wrap(() => {
+        run: (a, ctx) => wrap(() => {
           const t = this.need(argString(a, "table") ?? "");
           const rows = Array.isArray(a.rows) ? (a.rows as Record<string, unknown>[]) : [];
           if (!rows.length) throw new ToolError("rows 是空的");
           if (rows.length > 200) throw new ToolError("一次最多加 200 行");
-          const out = this.insertRows(t.id, rows, { by: "assistant" });
+          const out = this.insertRows(t.id, rows, { by: "assistant", conv: ctx.convId });
           const meta = this.get(t.id)!;
           return `已在「${meta.name}」加了 ${out.length} 行：\n${this.rowsText(meta, out, meta.columns)}`;
         }),
@@ -1932,7 +1960,7 @@ export class TablesService extends TableReader {
         where: "server",
         sideEffect: true,
         reversible: true,
-        run: (a) => wrap(() => {
+        run: (a, ctx) => wrap(() => {
           const t = this.need(argString(a, "table") ?? "");
           let list: { id: string; values: Record<string, unknown> }[] = [];
           if (Array.isArray(a.updates) && a.updates.length) list = (a.updates as any[]).map((u) => ({ id: String(u?.id ?? ""), values: (u?.values ?? {}) as Record<string, unknown> }));
@@ -1944,7 +1972,7 @@ export class TablesService extends TableReader {
           } else throw new ToolError("要写 updates，或者 filters 加 values");
           if (!list.length) return "没有符合条件的行，什么也没改。";
           if (list.length > 1000) throw new ToolError("一次最多改 1000 行");
-          const out = this.updateRows(t.id, list, "assistant");
+          const out = this.updateRows(t.id, list, "assistant", ctx.convId);
           const meta = this.get(t.id)!;
           return `已修改「${meta.name}」的 ${out.length} 行${out.length <= 30 ? `：\n${this.rowsText(meta, out, meta.columns)}` : "。"}`;
         }),
@@ -1956,10 +1984,10 @@ export class TablesService extends TableReader {
         where: "server",
         sideEffect: true,
         needsApproval: () => true,
-        run: (a) => wrap(() => {
+        run: (a, ctx) => wrap(() => {
           const t = this.need(argString(a, "table") ?? "");
           const ids = Array.isArray(a.ids) ? (a.ids as unknown[]).map(String) : [];
-          const n = this.deleteRows(t.id, ids, "assistant");
+          const n = this.deleteRows(t.id, ids, "assistant", undefined, undefined, ctx.convId);
           return n ? `已从「${t.name}」删除 ${n} 行。` : "没有找到这些行。";
         }),
       },
@@ -2010,10 +2038,10 @@ export class TablesService extends TableReader {
             const into = argString(a, "table");
             if (into) {
               const t = this.need(into);
-              const r = this.appendMatrix(t.id, m.rows, "assistant");
+              const r = this.appendMatrix(t.id, m.rows, "assistant", ctx.convId);
               return { text: `已往「${t.name}」追加 ${r.added} 行${r.skippedCells ? `，${r.skippedCells} 个格子的值不合格留空了` : ""}${r.unknownColumns.length ? `；表里没有这些列，已跳过：${r.unknownColumns.join("、")}` : ""}。` };
             }
-            const t = this.importNew(argString(a, "name") || m.name, m.rows, argString(a, "description") ?? "");
+            const t = this.importNew(argString(a, "name") || m.name, m.rows, argString(a, "description") ?? "", false, ctx.convId);
             return { text: `已新建表格「${t.name}」，导入 ${t.rows} 行${t.skippedCells ? `，${t.skippedCells} 个格子的值不合格留空了` : ""}。\n${this.describe(t)}` };
           } catch (e) {
             if (e instanceof ViewError) throw new ToolError(`${e.message} (${e.path})`);
