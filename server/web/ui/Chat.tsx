@@ -29,7 +29,7 @@ import { ClipContext } from "../lib/clipContext";
 import { clipFile, clipLabel } from "../lib/clip";
 import { AuthImage, Lightbox, Modal, TopBar, errorText, formatSize, useConfirm, askConfirm } from "./common";
 import { t } from "../lib/i18n";
-import { deliver, discardMessage, failedMessage, useOutbox } from "../lib/outbox";
+import { RUN_CHECK, checkRun, deliver, discardMessage, failedMessage, useOutbox } from "../lib/outbox";
 import symbol from "../symbol.svg";
 
 const EMPTY: ChatMessage[] = [];
@@ -201,6 +201,20 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
     }
     if (jump.current) jump.current.hidden = true;
   };
+  // 漏收结束事件时不让「运行中」一直留着：只在这个对话开着、页面可见、显示运行中时定时核对
+  const running = !!run;
+  useEffect(() => {
+    if (!id || !running) return;
+    let checking = false;
+    const check = () => {
+      if (checking || document.visibilityState !== "visible") return;
+      checking = true;
+      void checkRun(id).catch(() => undefined).finally(() => { checking = false; });
+    };
+    const timer = window.setInterval(check, RUN_CHECK.every);
+    document.addEventListener("visibilitychange", check);
+    return () => { clearInterval(timer); document.removeEventListener("visibilitychange", check); };
+  }, [id, running]);
   // 仅限制渲染，完整消息仍留在 store 中供工具结果、搜索和导出使用。
   const [history, setHistory] = useState<{ id?: string; first: string }>();
   const offset = history && history.id === id ? messages.findIndex(m => m.id === history.first) : -1;

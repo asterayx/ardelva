@@ -72,3 +72,20 @@ struct ChatViewport: Equatable {
         height != old.height || visibleHeight != old.visibleHeight
     }
 }
+
+/// Mac 对话输入框里按下回车键（明确的按键事件；粘贴进来的换行不是按键，不经过这里）该做什么（#9）
+enum ChatReturnKey: Equatable {
+    /// 发送
+    case send
+    /// 插入换行
+    case newline
+    /// 交给系统（输入法正在选词时由它上屏；Command / Control + 回车留给菜单快捷键）
+    case system
+
+    static func action(shift: Bool, option: Bool, command: Bool, control: Bool, composing: Bool) -> ChatReturnKey {
+        if composing { return .system }
+        if command || control { return .system }
+        if shift || option { return .newline }
+        return .send
+    }
+}

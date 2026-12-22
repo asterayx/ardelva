@@ -133,7 +133,7 @@ export function DocumentPreview({note,onMove,ask,children}:{note:NoteMeta;onMove
         {data && !data.ai && data.points.length>0 && <small>{t("未生成 AI 摘要，以下为原文片段。")}</small>}
         {data && !data.ai && !data.points.length && <p>{t("未提取到文字，请查看原文")}</p>}
         {data?.partial && data.points.length>0 && <small>{t("仅依据部分可读内容生成")}</small>}
-        {data?.points.map((p,i)=><button className="doc-point" key={i} onClick={()=>{go(p.page);if(window.innerWidth<780)expand(true);}}>
+        {data?.points.map((p,i)=><button className="doc-point" key={i} onClick={()=>{go(p.page);if(matchMedia("(max-width: 820px)").matches)expand(true);}}>
           <span>{p.text}</span><b>{t("第 {n} 页",{n:p.page})}</b></button>)}
         {!state?.busy && <button className="doc-path" onClick={()=>void loadBrief(note,!!data).catch(()=>{})}>{data?.ocr?.pending?t("补识别并更新摘要"):data?t("重新生成"):t("生成摘要")}</button>}
       </section>

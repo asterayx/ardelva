@@ -19,6 +19,7 @@ try {
         import { useStore } from "/web/lib/store";
         import { sync } from "/web/lib/sync";
         import { API } from "/web/lib/api";
+        import { RUN_CHECK } from "/web/lib/outbox";
         import "/web/styles.css";
         const root = createRoot(document.getElementById("root"));
         const run = { convId: "c", pending: [], status: "思考中…" };
@@ -27,6 +28,7 @@ try {
           id: "c", run, messages: [user, { role: "assistant", id: "a", text: "回复".repeat(n), reasoning: "思考中".repeat(n), toolCalls: [] }]
         }));
         window.renderRun = (run, messages) => root.render(createElement(MessageList, { id: "c", run, messages }));
+        RUN_CHECK.every = 100;
         Object.assign(window, { useStore, sync, API, run, sendChat });
         render(10);
       </script>`);
@@ -69,6 +71,25 @@ try {
       return [s.runs.c, s.conversations[0].run, s.messages.c.at(-1)?.text];
     });
     assert.deepEqual(result, [null, null, "第二段"]);
+    // 连接没断但漏收了结束事件：开着的对话定时向服务器核对
+    const checked = await page.evaluate(async () => {
+      const { API, useStore, run } = window;
+      const conversation = { id: "c", title: "test", updatedAt: 1 };
+      const answer = { role: "assistant", id: "done", text: "最后的回答", toolCalls: [] };
+      const limits = [];
+      let remote = run;
+      API.conversationPage = async (_id, limit) => { limits.push(limit); return { conversation, messages: remote ? [] : [answer], run: remote }; };
+      useStore.getState().setRun("c", run);
+      await new Promise(resolve => setTimeout(resolve, 350));
+      const live = [!!useStore.getState().runs.c, limits.length > 0, limits.every(n => n === 1)];
+      remote = null;
+      await new Promise(resolve => setTimeout(resolve, 350));
+      const s = useStore.getState(), asked = limits.length;
+      await new Promise(resolve => setTimeout(resolve, 350));
+      return { live, run: s.runs.c, last: s.messages.c.at(-1)?.text, full: limits.some(n => n > 1), quiet: limits.length === asked };
+    });
+    assert.deepEqual(checked, { live: [true, true, true], run: null, last: "最后的回答", full: true, quiet: true });
+
     // 一步里的几个调用：先完成的不再转圈，等确认的写明，都不等最慢的那个
     await page.evaluate(() => {
       const { useStore, run } = window;
@@ -86,6 +107,6 @@ try {
     assert.match(await line("ask.example").innerText(), /需要你确认/);
     await line("done.example").locator("button").click();
     assert.match(await line("done.example").innerText(), /拿到的结果/);
-    console.log("通过：分步显示工具结果、上滑暂停、回底跟随、重连后结束事件优先、第二条消息直接发送");
+    console.log("通过：上滑暂停、回底跟随、重连后结束事件优先、第二条消息直接发送、漏收结束事件后恢复、分步显示工具结果");
   } finally { await browser.close(); }
 } finally { await server.close(); }

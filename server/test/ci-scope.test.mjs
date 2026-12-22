@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import {allGroups,changedCommands,checkScope,groupsFor,releaseScope} from '../scripts/ci-scope.mjs';
 import {ensureChromium} from '../scripts/ci-chromium.mjs';
 test('presentation allowlist gets focused checks; auth, sync, config and unknown code stay full',()=>{
- for(const path of ['server/web/styles.css','server/web/i18n/en/chat.ts','server/web/ui/notes/NoteIcon.tsx'])assert.equal(checkScope([path]),'ui');
+ for(const path of ['server/web/i18n/en/chat.ts','server/web/ui/notes/NoteIcon.tsx'])assert.equal(checkScope([path]),'ui');
+ // 样式改动还要跑断言排版的 web、library 组
+ for(const path of ['server/web/styles.css','server/web/ui/enterprise.css'])assert.equal(checkScope([path]),'selected-library-web-ui');
  for(const path of ['server/web/App.tsx','server/src/auth.ts','server/web/lib/sync.ts','server/src/org/spaces.ts','server/wrangler.jsonc','server/package-lock.json','server/web/ui/NewFeature.tsx']) {
   assert.equal(checkScope(['server/web/styles.css',path]),'full');
   assert.equal(releaseScope([path]).mode,'full');
@@ -13,7 +15,7 @@ test('native, docs and test-only commits never deploy; pending runtime changes s
  assert.deepEqual(releaseScope(['Ardelva/Notes/NotesViews.swift','Ardelva/Resources/WebEmbed/assets/screen.js','docs/architecture/README.md','server/test/enterprise.mjs']),{mode:'none',publish:false});
  assert.deepEqual(releaseScope(['server/test/enterprise.mjs','server/src/org/spaces.ts']),{mode:'full',publish:true});
  assert.deepEqual(groupsFor(checkScope(['server/test/enterprise.mjs'])),['core','enterprise']);
- assert.equal(checkScope(['server/web/styles.css','Ardelva/Notes/NotesViews.swift']),'ui');
+ assert.equal(checkScope(['server/web/styles.css','Ardelva/Notes/NotesViews.swift']),'selected-library-web-ui');
  assert.equal(checkScope(['server/web/styles.css','Ardelva/Cloud/CloudModels.swift']),'full');
 });
 test('manual full checks, redeploy, schedules and unknown baseline fail conservatively',()=>{
@@ -53,7 +55,7 @@ test('Demo feature changes keep build, login and relevant browser coverage witho
  const groups=(...paths)=>groupsFor(checkScope(paths));
  assert.deepEqual(groups(token),['session','ui']);
  assert.deepEqual(groups(memory),['embed','workflows','ui']);
- assert.deepEqual(groups(panel,'server/test/assistant-retry.mjs','server/web/styles.css'),['embed','enterprise','workflows','ui']);
+ assert.deepEqual(groups(panel,'server/test/assistant-retry.mjs','server/web/styles.css'),['embed','library','enterprise','web','workflows','ui']);
  assert.deepEqual(groups('server/web/lib/outbox.ts','server/test/delivery.test.ts'),['embed','session','workflows','ui']);
  assert.deepEqual(groups(panel,token),['embed','enterprise','session','workflows','ui']);
  assert.equal(checkScope([token,'server/src/sessions.ts']),'full');
@@ -131,8 +133,9 @@ test('changes select a stable union of relevant groups and retain the upgrade ch
  const combined=checkScope([session,rag,rag]);
  assert.equal(combined,checkScope([rag,session]));
  assert.deepEqual(groupsFor(combined),['core','api','enterprise','web','session','upgrade']);
- assert.deepEqual(groupsFor(checkScope(['server/web/styles.css'])),['ui']);
- assert.deepEqual(groupsFor(checkScope(['server/web/styles.css',session])),['core','sharing','session']);
+ assert.deepEqual(groupsFor(checkScope(['server/web/styles.css'])),['library','web','ui']);
+ assert.deepEqual(groupsFor(checkScope(['server/web/i18n/en/chat.ts'])),['ui']);
+ assert.deepEqual(groupsFor(checkScope(['server/web/styles.css',session])),['core','library','sharing','web','session']);
  assert.deepEqual(groupsFor(checkScope(['server/test/local-folder.mjs'])),['core','library']);
  assert.deepEqual(groupsFor(checkScope(['server/test/library-startup.mjs'])),['core','library','web']);
  assert.equal(releaseScope([rag]).mode,checkScope([rag]));
@@ -165,7 +168,7 @@ test('policy-only PRs run the policy suite without browser jobs or a Demo deploy
  assert.deepEqual(releaseScope(paths,{scheduled:true}),{mode:'full',publish:false});
  assert.deepEqual(releaseScope([...paths,'server/src/auth.ts']),{mode:'full',publish:true});
  assert.equal(checkScope([...paths,'server/src/unknown.ts']),'full');
- assert.equal(checkScope([...paths,'server/web/styles.css']),'ui');
+ assert.equal(checkScope([...paths,'server/web/styles.css']),'selected-library-web-ui');
 });
 
 test('site, sharing and account tests follow their dependencies',()=>{
@@ -180,6 +183,12 @@ test('site, sharing and account tests follow their dependencies',()=>{
  assert.deepEqual(groups('server/test/links-e2e.mjs'),['core','api']);
  assert.deepEqual(groups('server/test/upgrade.mjs'),['core','upgrade']);
  assert.deepEqual(groups('server/test/assistant-retry.mjs'),['core','workflows']);
+ assert.deepEqual(groups('server/test/document-attachments.mjs'),['core','library']);
+ assert.deepEqual(groups('server/test/team-facts-web.mjs'),['core','sharing']);
+ assert.deepEqual(groups('server/test/mobile-navigation.mjs'),['core','web']);
+ assert.deepEqual(groups('server/test/web-campaigns.mjs'),['core','workflows']);
+ assert.deepEqual(groups('server/test/compose-embed.mjs'),['core','embed']);
+ assert.deepEqual(groups('server/test/visual-diff.mjs','server/scripts/visual-compare.sh','server/test/web-visual.mjs'),['core']);
  assert.deepEqual(groups('server/web/ui/LinkSharing.tsx'),['core','embed','sharing','web']);
  assert.deepEqual(groups('server/web/ui/MailSettings.tsx'),['core','embed','enterprise','web','workflows']);
  assert.deepEqual(groups('server/test/web-session.mjs','website/index.html'),['core','site','session']);
@@ -193,6 +202,8 @@ test('browser setup uses the locked Playwright image and does not publish Demo',
  assert.ok(workflow.includes("fromJSON('[\"web\",\"site\",\"sharing\"]')"));
  assert.ok(workflow.includes("'mcr.microsoft.com/playwright:v"+version+"-noble'"));
  assert.ok(!workflow.includes('--with-deps'));
+ const visual=readFileSync(new URL('../../.github/workflows/visual.yml',import.meta.url),'utf8');
+ assert.ok(visual.includes('container: mcr.microsoft.com/playwright:v'+version+'-noble'),'截图对比和 web 组用同一个 Playwright 镜像');
  const setup=['.github/workflows/server-group.yml','server/scripts/ci-chromium.mjs'];
  for(const path of setup) assert.equal(checkScope([path]),'full');
  assert.deepEqual(releaseScope(setup),{mode:'none',publish:false});
@@ -294,7 +305,7 @@ test('only PRs into demo take the selective path, nightly and production run eve
    assert.equal(plan.publish,false);
    return JSON.parse(plan.matrix);
   };
-  assert.deepEqual(run('pull_request','demo'),['ui']);
+  assert.deepEqual(run('pull_request','demo'),['library','web','ui']);
   for(const kind of ['pull_request','schedule','push','workflow_dispatch'])assert.deepEqual(run(kind,'master'),allGroups);
  } finally {rmSync(cwd,{recursive:true,force:true});}
 });
