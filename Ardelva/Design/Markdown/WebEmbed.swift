@@ -99,6 +99,11 @@ final class EmbedSchemeHandler: NSObject, WKURLSchemeHandler {
         } else if path.hasPrefix("/file/") {
             file = MainActor.assumeIsolated { fileResolver?(String(path.dropFirst("/file/".count))) }
             headers["Content-Security-Policy"] = Self.fileCSP
+        } else if path.hasPrefix("/chat-file/") {
+            // .md 文件里引用的图：对话里生成、已经下载到设备上的那一份（/chat-file/<文件 id>/<文件名>）
+            let parts = path.dropFirst("/chat-file/".count).split(separator: "/", maxSplits: 1).map(String.init)
+            if parts.count == 2, let id = UUID(uuidString: parts[0]) { file = ExportStore.remoteURL(id: id, filename: parts[1]) }
+            headers["Content-Security-Policy"] = Self.fileCSP
         } else if let root = WebEmbed.root, !path.contains("..") {
             file = root.appendingPathComponent(String(path.drop(while: { $0 == "/" })))
             if path == "/reader.html" || path == "/editor.html" { headers["Content-Security-Policy"] = Self.pageCSP }
@@ -377,6 +382,7 @@ enum ReaderPool {
         p.webView.removeFromSuperview()
         guard idle.count < 8 else { return }
         p.call("render", "", sticky: "render")
+        p.call("files", [Any](), sticky: "files")
         idle.append(p)
     }
 
@@ -403,6 +409,12 @@ enum ReaderHeights {
 struct WebMarkdownView: UIViewRepresentable {
     let text: String
     @Binding var height: CGFloat
+    /// 对话里的文件：正文里写到的文件名（链接、图片）对应到它们
+    var files: [OutputFile] = []
+    /// 变了说明又下载好了一张图，要重新告诉网页哪些图能显示
+    var loadedImages = 0
+    /// 点了指向某个文件的链接
+    var onFile: (OutputFile) -> Void = { _ in }
     var onFullscreen: (String, String) -> Void = { _, _ in }
     var onLink: (URL) -> Void = { UIApplication.shared.open($0) }
     /// 回复里的图表点了「打开表格」（/tables/<id>?view=…）
@@ -419,6 +431,7 @@ struct WebMarkdownView: UIViewRepresentable {
         var text = ""
         var look: [String: Any] = [:]
         var lookKey = ""
+        var filesKey = "[]"
         var onHeight: ((CGFloat) -> Void)?
         var lastWidth: CGFloat = 0
         /// 网页里能横着滚的几块（宽表格），网页报上来的；手指在这些地方横向拖动时转给网页
@@ -556,6 +569,8 @@ struct WebMarkdownView: UIViewRepresentable {
                 }
             case "nav":
                 if let href = body["href"] as? String { parent.onNav(href) }
+            case "file":
+                if let id = body["id"] as? String, let f = parent.files.first(where: { $0.id.uuidString == id }) { parent.onFile(f) }
             case "fullscreen":
                 parent.onFullscreen(body["html"] as? String ?? "", body["title"] as? String ?? "")
             default: break
@@ -603,6 +618,16 @@ struct WebMarkdownView: UIViewRepresentable {
         if lookKey != host.lookKey {
             host.lookKey = lookKey
             host.page.call("look", look, sticky: "look")
+        }
+        // ready：图片已经下载，能在正文里显示（只有图片需要看文件在不在）
+        let list: [[String: Any]] = !text.contains("](") ? [] : files.map { f in
+            ["id": f.id.uuidString, "filename": f.filename,
+             "ready": f.remoteKey != nil && FileImagePreview.supports(f.fileExtension) && FileManager.default.fileExists(atPath: f.url.path)]
+        }
+        let filesKey = WebEmbed.js(list)
+        if filesKey != host.filesKey {
+            host.filesKey = filesKey
+            host.page.call("files", list, sticky: "files")
         }
         if text != host.text {
             host.text = text

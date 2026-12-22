@@ -4,6 +4,7 @@
 import { ToolError, argNumber, argString, Schema, truncate, type AgentToolDef, type ToolContext, type ToolOutput } from "../tool";
 import type { Attachment, Env, OutputFile } from "../types";
 import { currentSink } from "../apilog";
+import { cleanFilename } from "./files";
 
 export const WORKDIR = "/workspace";
 export const INPUT_DIR = `${WORKDIR}/input`;
@@ -201,7 +202,7 @@ async function runPython(args: Record<string, unknown>, ctx: ToolContext, box: S
       if (e.size > MAX_OUTPUT_BYTES) { notes.push(`output/${e.path} 有 ${formatSize(e.size)}，超过 20 MB，未发送`); continue; }
       const bytes = await box.readFile(`${OUTPUT_DIR}/${e.path}`);
       stat.bytesIn += bytes.byteLength;
-      const filename = e.path.split("/").pop() || e.path;
+      const filename = cleanFilename(e.path.split("/").pop() || e.path);
       files.push(await ctx.saveFile(bytes, filename, mimeType(filename)));
       produced.push(`output/${e.path}（${formatSize(bytes.byteLength)}）`);
     }

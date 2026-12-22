@@ -561,6 +561,9 @@ table.plain .num { text-align: right; }
   font: inherit; font-size: var(--fs-sm); color: var(--ink-3); background: var(--inline-code-bg); border: 1px dashed var(--hairline-strong);
   border-radius: var(--r-md); padding: 6px 10px; margin: 0.3em 0; cursor: pointer; max-width: 100%; overflow-wrap: anywhere; text-align: left;
 }
+.md-image-missing { color: var(--ink-3); }
+.modal:has(.md-file) { width: min(860px, 100%); }
+.modal:has(.md-file) .md img { cursor: zoom-in; }
 .md-image-blocked:hover { color: var(--ink-2); }
 .md-inline-code, .note-editor .cm-inline-code {
   font-family: var(--mono); font-size: 0.86em; color: var(--action); background: var(--action-bg); padding: 0.12em 0.38em; border-radius: var(--r-sm);
