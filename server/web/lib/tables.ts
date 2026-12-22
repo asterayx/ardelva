@@ -93,7 +93,10 @@ export const Tables = {
   insert: (id: string, rows: Record<string, unknown>[], after?: string | null) => api<{ rows: RowOut[] }>("POST", `/tables/${enc(id)}/rows`, { rows, after }),
   row: (id: string, row: string) => api<RowOut>("GET", `/tables/${enc(id)}/rows/${enc(row)}`),
   updateRow: (id: string, row: string, values: Record<string, unknown>) => api<RowOut>("PATCH", `/tables/${enc(id)}/rows/${enc(row)}`, { values }),
-  deleteRows: (id: string, ids: string[]) => api<{ deleted: number }>("POST", `/tables/${enc(id)}/rows/delete`, { ids }),
+  deleteRows: (id: string, rows: Pick<RowOut, "id" | "rev">[], seq?: number) =>
+    api<{ deleted: number }>("POST", `/tables/${enc(id)}/rows/delete`, {
+      ids: rows.map(row => row.id), revisions: rows.map(row => row.rev), seq,
+    }),
   moveRows: (id: string, ids: string[], before: string | null) => api("POST", `/tables/${enc(id)}/rows/move`, { ids, before }),
   backlinks: (noteId: string) => api<{ links: { table: string; tableName: string; column: string; columnName: string; rows: { id: string; title: string }[] }[] }>("GET", `/tables/backlinks?note=${enc(noteId)}`),
   /// 新建一张表并导入 CSV / Excel

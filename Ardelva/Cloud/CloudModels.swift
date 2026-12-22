@@ -169,6 +169,7 @@ struct CloudConversationDetail: Decodable {
 
 /// 等手机处理的事项
 struct PendingCall: Codable, Hashable {
+    var requestId: String?
     var callId: String
     var name: String
     var arguments: String
@@ -279,6 +280,7 @@ struct CloudSendResponse: Decodable {
 }
 
 struct CloudToolResultBody: Encodable {
+    var requestId: String?
     var callId: String
     var text: String
     var isError: Bool
@@ -286,6 +288,7 @@ struct CloudToolResultBody: Encodable {
 }
 
 struct CloudApprovalBody: Encodable {
+    var requestId: String?
     var callId: String
     var approved: Bool
 }
@@ -594,4 +597,32 @@ struct CloudNoteSaveResult: Decodable, Sendable {
     var content: String?
     var merged: Bool?
     var conflict: CloudNoteMeta?
+}
+
+struct ConversationTaskLink: Decodable {
+    let id: UUID
+    let convId: UUID
+    let title: String
+    let enabled: Bool
+    let revision: Int?
+
+    func deletionQuery(pause: Bool) -> String {
+        "?taskId=\(id.uuidString)&taskRevision=\(revision ?? 0)&taskAction=" + (pause && enabled ? "pause" : "keep")
+    }
+}
+
+/// 按确认时的快照提交。离线、服务器拒绝或等待期间切换账号都不能清理本地文件。
+struct ConversationDeletion {
+    let id: UUID
+    let linked: ConversationTaskLink?
+    let pause: Bool
+
+    @MainActor
+    func perform(checkAccount: () throws -> Void, request: (String) async throws -> Void,
+                 removeLocal: () -> Void) async throws {
+        try checkAccount()
+        try await request("/conversations/" + id.uuidString + (linked?.deletionQuery(pause: pause) ?? ""))
+        try checkAccount()
+        removeLocal()
+    }
 }

@@ -10,6 +10,9 @@ const json = (data: unknown, status = 200): Response =>
   new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json; charset=utf-8" } });
 
 const notFound = (msg = "not found") => json({ error: msg }, 404);
+const duplicate = (id: string) => json({ code: "memory_duplicate", existingId: id, error: "已有相同记忆，请编辑原条目。" }, 409);
+const coreFull = () => json({ code: "core_full", error: "核心资料已满 20 条，请先取消一条核心资料。" }, 409);
+const conflict = () => json({ code: "memory_changed", error: "记忆已更新，请核对最新内容后再保存。" }, 409);
 const bad = (msg: string) => json({ error: msg }, 400);
 
 async function body(req: Request): Promise<Record<string, unknown>> {
@@ -66,8 +69,14 @@ export async function handleMemoryHTTP(svc: MemoryService, req: Request, subpath
       if (method === "POST") {
         const content = typeof b.content === "string" ? b.content.trim() : "";
         if (!content) return bad("content 为空");
-        const m = await svc.add(content, category(b.category) ?? "其他", b.core === true, null, "手动添加", expires(b.expires, svc.timeZone) ?? null);
-        return m ? json(m) : json({ error: "已有几乎相同的记忆，没有重复保存" }, 409);
+        const core = b.core === true;
+        const changes = await svc.apply([{ op: "add", content, category: category(b.category) ?? "其他", core,
+          expires: expires(b.expires, svc.timeZone) ?? null }], undefined, null, "手动添加", false, undefined, true);
+        // 新增项排在首位，即便已到期也要返回；仅有效条目参与判重。
+        const m = svc.findPersonalByContent(content, changes.length > 0);
+        if (changes.length) return m ? json(m) : conflict();
+        if (m) return duplicate(m.id);
+        return core ? coreFull() : conflict();
       }
       return notFound();
     }
@@ -260,15 +269,33 @@ export async function handleMemoryHTTP(svc: MemoryService, req: Request, subpath
         return json({ error: "工作知识来自知识库页面，请修改来源页面" }, 409);
       }
       if (method === "PATCH") {
-        if (!svc.getMemory(id)) return notFound("没有这条记忆");
-        const content = typeof b.content === "string" && b.content.trim() ? b.content.trim() : null;
-        const core = typeof b.core === "boolean" ? b.core : null;
-        await svc.update(id, content, category(b.category) ?? null, core, "手动修改", expires(b.expires, svc.timeZone));
+        const before = svc.getMemory(id);
+        if (!before) return notFound("没有这条记忆");
+        const patch = {
+          content: typeof b.content === "string" ? b.content.trim() : undefined,
+          core: typeof b.core === "boolean" ? b.core : undefined,
+          category: category(b.category), expires: expires(b.expires, svc.timeZone),
+        };
+        if (patch.content === "") return bad("content 为空");
+        const base = b.base as Record<string, unknown> | undefined;
+        const keys = (Object.keys(patch) as (keyof typeof patch)[]).filter(k => patch[k] !== undefined);
+        if (base && keys.some(k => (base[k] ?? null) !== (before[k] ?? null))) return conflict();
+        if (keys.every(k => patch[k] === (before[k] ?? null))) return json(before);
+        const changed = await svc.apply([{ op: "update", id, ...patch }], undefined, null, "手动修改", false, undefined, true);
         const m = svc.getMemory(id);
-        return m ? json(m) : notFound("没有这条记忆");
+        if (!m) return notFound("没有这条记忆");
+        if (!changed.length && m === before) {
+          const other = svc.findPersonalByContent(patch.content ?? before.content, false, id);
+          if (other) return duplicate(other.id);
+        }
+        if (!changed.length) return patch.core && !m.core && m === before ? coreFull() : conflict();
+        return json(m);
       }
       if (method === "DELETE") {
-        return (await svc.delete(id)) ? json({ ok: true }) : notFound("没有这条记忆");
+        const version = new URL(req.url).searchParams.get("updated");
+        if (version !== null && version !== String(svc.getMemory(id)?.updated)) return conflict();
+        if (await svc.delete(id)) return json({ ok: true });
+        return svc.getMemory(id) ? conflict() : notFound("没有这条记忆");
       }
       if (method === "GET") {
         const m = svc.getMemory(id);

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { launchBrowser, startDevServer } from "./embed/host.mjs";
+import { launchBrowser, startDevServer, waitUntil } from "./embed/host.mjs";
 
 const dev = await startDevServer(18782, "alice-token", { "bob-token": "bob" });
 let browser;
@@ -40,10 +40,10 @@ try {
   // The storage event reloads this tab. Wait for its own authenticated shell
   // before navigating, otherwise location.replace("/") can interrupt /chat.
   await one.locator(".shell .main").waitFor();
-  await one.waitForFunction(async () => (await import("/web/lib/api.ts")).auth.userId === "bob");
+  await waitUntil(one, async () => (await import("/web/lib/api.ts")).auth.userId === "bob");
   await one.goto(dev.base + "/chat", { waitUntil: "domcontentloaded" });
   await one.locator(".composer textarea").waitFor();
-  await one.waitForFunction(async () => (await import("/web/lib/api.ts")).auth.userId === "bob");
+  await waitUntil(one, async () => (await import("/web/lib/api.ts")).auth.userId === "bob");
   assert.equal(await one.locator(".composer textarea").inputValue(), "");
   assert.ok(!posted.some(s => s.includes('"old"')));
   const res = await ctx.request.post(dev.base + "/api/config/ops", {

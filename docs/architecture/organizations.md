@@ -311,7 +311,7 @@ AI 产品做共享，最容易出事的不是谁能打开某个页面，而是**
 ### 8.1 检索时按权限过滤
 
 - 私人对话里，助理检索记忆和笔记时：查自己的 `UserAgent`，也查这个人**当前**有权限的企业内容（按空间和单篇文档的权限限定范围）。
-  - 现状（企业版 `ORG_SINGLE=on`）：个人笔记和记忆用 `note_search` / `memory_search`，企业库用 `company_search`（`server/src/org/assistantSearch.ts`）。它向发起人所在的每个 Org 发 `/internal/member-search`，Org 按发起人**这一次**的成员资格、可读空间和单文档排除算范围，用组织的向量和重排服务检索（开了分片检索 `MRAG_SHARD_MODE` 时和企业问答一样走分片，范围中途变了就中止），返回前再核对一次权限，并记审计 `assistant.knowledge`。索引是组织事先建好的那一份（文档变化时排队、后台算向量），查询时只算问题的向量；权限不写进索引，每次在打分前按当时的范围限定。
+  - 现状（企业版 `ORG_SINGLE=on`）：个人笔记和记忆用 `note_search` / `memory_search`，企业库用 `company_search`（`server/src/org/assistantSearch.ts`）。它向发起人所在的每个 Org 发 `/internal/member-search`，Org 按发起人**这一次**的成员资格、可读空间和单文档排除算范围，用组织的向量和重排服务检索（开了分片检索 `MRAG_SHARD_MODE` 时和企业问答一样走分片，范围中途变了就中止），返回前再核对一次权限，并记审计 `assistant.knowledge`。演示站（`DEMO_SSO=on`）的 SSO 访客不是成员：工具只查演示组织，请求带 `demoReader`，Org 按只读访客的范围（未归档的空间）检索，不写成员表，审计记在 `demo-viewer` 名下。索引是组织事先建好的那一份（文档变化时排队、后台算向量），查询时只算问题的向量；权限不写进索引，每次在打分前按当时的范围限定。
   - 企业资料能不能交给这一轮的模型由 Org 判断：组织自己的模型总可以；成员自己的模型要组织策略 `teamPersonalApi` 允许（和团队助理同一条），托管模式下「只用组织配置」时不行。不允许时工具如实说明，不返回内容。
   - 结果按 8.4 算外部内容（`untrusted`），引用带完整 `org:` 来源。演示访客不提供这个工具。
 - **索引的边界是组织，权限在打分前限定，不做事后过滤。** 事后过滤是大多数 AI 产品数据泄露的源头（Microsoft Copilot、Glean 都把「检索时按用户权限过滤」作为基本要求）。具体是：

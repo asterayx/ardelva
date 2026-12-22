@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {createServer} from "node:http";
-import {launchBrowser} from "./embed/host.mjs";
+import {launchBrowser,waitUntil} from "./embed/host.mjs";
 
 // Runs under auth-e2e's local signed OIDC issuer. The test subject is deliberately
 // aliased to the owner in non-demo deployments.
@@ -14,12 +14,14 @@ export async function testDemo(base,token,setUser,loginPhone) {
     const system=body.messages.filter(m=>m.role==="system").map(m=>m.content).join("\n");
     const selected=system.match(/- (company:[^ ]+) \| 云杉科技 \/ 演示企业技能:/)?.[1];
     const companyCall=companyQuestion && selected && !body.messages.some(m=>m.role==="tool");
+    const searchQuestion=body.messages.some(m=>m.role==="user"&&JSON.stringify(m.content).includes("DEMO_COMPANY_SEARCH"));
+    const searchCall=searchQuestion && body.tools?.some(t=>t.function?.name==="company_search") && !body.messages.some(m=>m.role==="tool");
     const brandLink=system.match(/企业品牌规范的可点击来源：(\[\[org:[^\]]+\]\])/)?.[1]??"";
-    const content=companyQuestion?"企业技能已应用\n\n[[品牌规范]]\n\n"+brandLink+"\n\n[[个人品牌规范]]":plan?JSON.stringify({items:[{kind:"task",title:"准备演示方案",due:""}]}):"演示助理已经收到问题";
+    const content=searchQuestion?(body.messages.some(m=>m.role==="tool")?"企业检索完成":"没有企业检索工具"):companyQuestion?"企业技能已应用\n\n[[品牌规范]]\n\n"+brandLink+"\n\n[[个人品牌规范]]":plan?JSON.stringify({items:[{kind:"task",title:"准备演示方案",due:""}]}):"演示助理已经收到问题";
     res.writeHead(200,{"content-type":"application/json"});
     const save=body.tools?.some(t=>t.function?.name==="note_create") && JSON.stringify(body.messages).includes("请保存演示笔记") && !body.messages.some(m=>m.role==="tool");
-    const message=companyCall?{role:"assistant",content:"",tool_calls:[{id:"company_load",type:"function",function:{name:"company_skill_load",arguments:JSON.stringify({name:selected})}}]}:save?{role:"assistant",content:"",tool_calls:[{id:"save_demo",type:"function",function:{name:"note_create",arguments:JSON.stringify({path:"助理保存.md",content:"# 助理写入当前浏览器"})}}]}:{role:"assistant",content};
-    res.end(JSON.stringify({choices:[{message,finish_reason:save||companyCall?"tool_calls":"stop"}],usage:{prompt_tokens:12,completion_tokens:8}}));
+    const message=searchCall?{role:"assistant",content:"",tool_calls:[{id:"company_find",type:"function",function:{name:"company_search",arguments:JSON.stringify({query:"访客检索口令"})}}]}:companyCall?{role:"assistant",content:"",tool_calls:[{id:"company_load",type:"function",function:{name:"company_skill_load",arguments:JSON.stringify({name:selected})}}]}:save?{role:"assistant",content:"",tool_calls:[{id:"save_demo",type:"function",function:{name:"note_create",arguments:JSON.stringify({path:"助理保存.md",content:"# 助理写入当前浏览器"})}}]}:{role:"assistant",content};
+    res.end(JSON.stringify({choices:[{message,finish_reason:save||companyCall||searchCall?"tool_calls":"stop"}],usage:{prompt_tokens:12,completion_tokens:8}}));
   });
   await new Promise(resolve=>model.listen(18953,"127.0.0.1",resolve));
   const owner=async(path,body,method=body?"POST":"GET")=>{
@@ -37,6 +39,7 @@ export async function testDemo(base,token,setUser,loginPhone) {
   const common=rooms.find(s=>s.category==="common");
   const root=o+"/spaces/"+common.id;
   const enterpriseSkill=await owner(root+"/create",{kind:"note",title:"技能/演示企业技能",text:"---\nname: 演示企业技能\ndescription: 验证企业最新规范\n---\nCOMPANY_VERSION_ONE"});
+  await owner(root+"/create",{kind:"note",title:"访客检索口令",text:"访客检索口令是 DEMO-SEARCH-7731，只用于验证只读检索。"});
   const items=(await owner(root)).items;
   const dept=items.find(i=>i.directory==="departments");
   const before=await owner(o+"/members");
@@ -184,7 +187,7 @@ export async function testDemo(base,token,setUser,loginPhone) {
     // SSO uses the standard workspace, a real per-account conversation and the
     // organization's managed model without exposing its credential to the client.
     await p.goto(base+"/chat");
-    await p.waitForFunction(async()=>(await import("/web/lib/store.ts")).useStore.getState().connection==="online");
+    await waitUntil(p, async()=>(await import("/web/lib/store.ts")).useStore.getState().connection==="online");
     const config=await (await api("/config")).json();
     assert.ok(config.config.providers.some(x=>x.managedBy?.id===org.id || x.managedBy===org.id),JSON.stringify(config));
     assert.ok(!JSON.stringify(config).includes("demo-model-secret"));
@@ -201,7 +204,7 @@ export async function testDemo(base,token,setUser,loginPhone) {
       const c=await API.createConversation(newID());
       await API.send(c.id,{id:newID(),role:"user",text:"请保存演示笔记",createdAt:Date.now(),toolCalls:[],isError:false,isNote:false});
     });
-    await p.waitForFunction(async()=>{
+    await waitUntil(p, async()=>{
       const {api}=await import("/web/lib/api.ts");
       return (await api("GET","/notes?since=0")).changes.some(n=>n.path==="助理保存.md");
     });
@@ -223,6 +226,18 @@ export async function testDemo(base,token,setUser,loginPhone) {
     };
     await useCompanySkill();
     assert.ok(calls.some(c=>JSON.stringify(c.body.messages.filter(m=>m.role==="system")).includes("COMPANY_VERSION_ONE")));
+    // SSO visitors are not members, yet their private assistant can search the demo company read-only.
+    const searched=await p.evaluate(async()=>{
+      const {API,newID}=await import("/web/lib/api.ts");
+      const c=await API.createConversation(newID());
+      await API.send(c.id,{id:newID(),role:"user",text:"DEMO_COMPANY_SEARCH",createdAt:Date.now(),toolCalls:[],isError:false,isNote:false});
+      return c;
+    });
+    await p.goto(base+"/c/"+searched.id);
+    await p.getByText("企业检索完成",{exact:true}).first().waitFor();
+    const found=calls.flatMap(c=>c.body.messages).filter(m=>m.role==="tool"&&m.tool_call_id==="company_find").map(m=>JSON.stringify(m.content)).join("\n");
+    assert.match(found,/DEMO-SEARCH-7731/);
+    assert.match(found,/\[\[org:/);
     await owner(root+"/save/"+enterpriseSkill.id,{rev:1,text:"---\nname: 演示企业技能\ndescription: 验证企业最新规范\n---\nCOMPANY_VERSION_TWO"});
     const firstCall=calls.length;
     await useCompanySkill();
@@ -429,7 +444,7 @@ async function testPersonalSync(b, base, root, setUser, loginPhone) {
     assert.equal((await phone.api("POST","/shares",{})).status,403);
     assert.equal((await phone.api("POST","/personal/tables",{since:0})).status,200);
     const manifest = async () => (await (await phone.api("GET","/notes?since=0")).json()).changes;
-    await web.waitForFunction(async () => (await import("/web/lib/personalSync.ts")).useReplica.getState().phase==="migration");
+    await waitUntil(web, async () => (await import("/web/lib/personalSync.ts")).useReplica.getState().phase==="migration");
     await web.locator('.sidebar .replica-indicator[data-phase="migration"]').waitFor();
     await web.locator(".sidebar .replica-status").getByText("确认同步本机资料").waitFor();
     assert.equal((await manifest()).some(n=>n.path==="local.md"),false);
@@ -461,7 +476,7 @@ async function testPersonalSync(b, base, root, setUser, loginPhone) {
     await web.locator(".sidebar .side-filter input").fill("unrelated");
     await nested.click();
     await web.locator(".file-path").getByRole("button",{name:"nested.md"}).click();
-    await tree.locator('.tree-row[aria-current="page"]').filter({hasText:"nested"}).waitFor();
+    await tree.locator('.tree-row:has(> .name[aria-current="page"])').filter({hasText:"nested"}).waitFor();
     // A second browser may already have initialized an empty database.
     // It should download the library without a migration click, even after reload.
     const fresh = await b.newPage({locale:"zh-CN",viewport:{width:340,height:780}});
@@ -493,7 +508,7 @@ async function testPersonalSync(b, base, root, setUser, loginPhone) {
         assert.match(await icon.getAttribute("aria-label"),/已同步/);
         assert.equal(await icon.textContent(),"");
         assert.equal(await fresh.locator(".replica-status").count(),0);
-        await fresh.waitForFunction(async id=>!!(await import("/web/lib/notes.ts")).useNotes.getState().notes[id],saved.note.id);
+        await waitUntil(fresh, async id=>!!(await import("/web/lib/notes.ts")).useNotes.getState().notes[id],saved.note.id);
       }
     } finally { await fresh.close(); }
     const ref = {source:saved.note.id,kind:"note"};

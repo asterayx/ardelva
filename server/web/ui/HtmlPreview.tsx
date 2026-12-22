@@ -4,7 +4,7 @@
 // 读不到本站的 cookie、localStorage（登录令牌）和接口，也改不了外面的页面。
 // 不用 srcdoc：srcdoc 的页面继承主页面的 CSP（只允许本站脚本），模型生成的页面脚本跑不了。
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { useEscape } from "./common";
+import { useEscape, useFocusTrap } from "./common";
 import { createPortal } from "react-dom";
 import { Download, Maximize2, X } from "lucide-react";
 import { t } from "../lib/i18n";
@@ -112,9 +112,11 @@ function ShellFrame({ html, title, height }: { html: string; title: string; heig
 
 /// 全屏查看
 export function HtmlViewer({ html, title, onClose, onDownload }: { html: string; title: string; onClose: () => void; onDownload?: () => void }) {
+  const box = useRef<HTMLDivElement>(null);
   useEscape(onClose);
+  useFocusTrap(box);
   return createPortal(
-    <div className="html-viewer" role="dialog" aria-modal="true" aria-label={title}>
+    <div ref={box} className="html-viewer" role="dialog" aria-modal="true" aria-label={title}>
       <div className="html-viewer-head">
         <span className="title">{title}</span>
         {onDownload && <button className="btn ghost sm" onClick={onDownload}><Download size={14} />{t("下载")}</button>}

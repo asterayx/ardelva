@@ -11,7 +11,7 @@ import { useSuggestions } from "./suggestions";
 import { useRecent } from "./recent";
 import { usePins } from "./pins";
 import type { Delta } from "./joinDelta";
-import { useStore } from "./store";
+import { callKey, useStore } from "./store";
 import { textShown } from "./timing";
 import { useTablesVersion } from "./tables";
 
@@ -316,14 +316,14 @@ class Sync {
         let failed = false;
         let result = "已保存到用户当前浏览器的个人知识库。";
         try {
-          if (NotesAPI.isLocalFolderTool(p.name)) result=await NotesAPI.runFolderTool(run.convId,p.callId,p.name,p.arguments);
-          else await NotesAPI.saveAssistantNote(run.convId, p.callId, p.name, p.arguments);
+          if (NotesAPI.isLocalFolderTool(p.name)) result=await NotesAPI.runFolderTool(run.convId,p.requestId ?? p.callId,p.name,p.arguments);
+          else await NotesAPI.saveAssistantNote(run.convId, p.requestId ?? p.callId, p.name, p.arguments);
         } catch { failed = true; }
         if (this.stopped || auth.changed()) return;
         try {
           await API.toolResult(run.convId, p.callId, failed
             ? "本机笔记保存失败。请勿重试或声称已保存，请直接在回答中给出完整正文。"
-            : result, failed);
+            : result, failed, p.requestId);
         } catch (e) {
           // 网络回执丢失时通过下一次任务快照重试，本机回执保证写入幂等。
           if (!(e instanceof APIError && e.status === 409) && this.ws) this.drop(this.ws);
@@ -348,15 +348,16 @@ class Sync {
     const s = useStore.getState();
     for (const [convId, run] of Object.entries(s.runs)) {
       for (const p of run?.pending ?? []) {
-        if (this.running.has(p.callId) || s.handled[p.callId] || !autoRunnable(p, this.sessionId)) continue;
-        this.running.add(p.callId);
+        const key = callKey(run!, p);
+        if (this.running.has(key) || s.handled[key] || !autoRunnable(p, this.sessionId)) continue;
+        this.running.add(key);
         void (async () => {
           let text: string, isError = false;
           try { text = await runShellTool(p.name, p.arguments); } catch (e) { text = e instanceof Error ? e.message : String(e); isError = true; }
           try {
-            await API.toolResult(convId, p.callId, text, isError);
-            useStore.getState().markHandled(p.callId);
-          } catch { this.running.delete(p.callId); /* 重连后 hello_ack 里还会有，再试 */ }
+            await API.toolResult(convId, p.callId, text, isError, p.requestId);
+            useStore.getState().markHandled(key);
+          } catch { this.running.delete(key); /* 重连后 hello_ack 里还会有，再试 */ }
         })();
       }
     }

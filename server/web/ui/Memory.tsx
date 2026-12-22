@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useLocation } from "wouter";
 import { Plus, Pencil, Trash2, Star, Undo2, Check, X, Search, RefreshCw, FileText, Sparkles, Layers } from "lucide-react";
-import { api, type MemoryItem, type KnowledgeChunk } from "../lib/api";
+import { api, APIError, type MemoryItem, type KnowledgeChunk } from "../lib/api";
 import type { PendingOp, PageSuggestion, SpeechFix } from "../../src/memory/model";
 import { SpeechVocabulary } from "./SpeechVocabulary";
 import { useStore } from "../lib/store";
 import { compactDiff, lineDiff } from "../lib/linediff";
-import { Modal, TopBar, Toggle, errorText, formatTime, useConfirm } from "./common";
+import { Modal, TopBar, Toggle, errorText, formatTime, useDraftClose, useConfirm } from "./common";
 import { setPendingSub } from "./notes/Templates";
 import { locale, t } from "../lib/i18n";
 
@@ -64,13 +64,16 @@ export function MemoryPage({ menu }: { menu: ReactNode }) {
   const [migrationDismissed, setMigrationDismissed] = useState(() => localStorage.getItem(MIGRATION_DISMISS_KEY) === "1");
   const confirm = useConfirm();
 
+  const searchSeq = useRef(0);
+  const invalidateSearch = useCallback(() => { ++searchSeq.current; setHits(null); }, []);
   const request = useRef(0);
   const load = useCallback(() => {
+    invalidateSearch();
     const id = ++request.current;
     api<MemoryState>("GET", "/memory").then(data => {
       if (id === request.current) setState(data);
     }).catch(e => { if (id === request.current) setError(errorText(e)); });
-  }, []);
+  }, [invalidateSearch]);
   useEffect(load, [load, version]);
   // 迁移进行中：服务端每处理一批会广播 memory_changed；再加一个慢轮询兜底
   const migrating = state?.migration?.state === "running";
@@ -86,13 +89,19 @@ export function MemoryPage({ menu }: { menu: ReactNode }) {
   };
 
   const search = async () => {
-    if (!query.trim()) { setHits(null); return; }
-    try { setHits(await api("POST", "/memory/search", { query: query.trim(), scope: "all", limit: 20 })); } catch (e) { setError(errorText(e)); }
+    invalidateSearch();
+    if (!query.trim()) return;
+    const seq = searchSeq.current;
+    try {
+      const result = await api<NonNullable<typeof hits>>("POST", "/memory/search", { query: query.trim(), scope: "all", limit: 20 });
+      if (seq === searchSeq.current) setHits(result);
+    } catch (e) { if (seq === searchSeq.current) setError(errorText(e)); }
   };
 
   const personal = useMemo(() => state?.memories.filter((m) => !isKnowledge(m)) ?? [], [state]);
   const knowledge = useMemo(() => state?.memories.filter(isKnowledge) ?? [], [state]);
   const grouped = useMemo(() => ({ core: personal.filter((m) => m.core), rest: personal.filter((m) => !m.core) }), [personal]);
+  const full = grouped.core.length >= 20;
   const indexed = state?.indexed && state.indexed !== "—" ? state.indexed : null;
   const last = state?.lastConsolidation ? formatTime(state.lastConsolidation) : null;
   const indexSummary = indexed && last ? t("已索引 {n}，上次整理 {time}。", { n: indexed, time: last })
@@ -132,7 +141,7 @@ export function MemoryPage({ menu }: { menu: ReactNode }) {
             <div style={{ position: "relative", flex: 1 }}>
               <Search size={15} style={{ position: "absolute", left: 11, top: 11, color: "var(--ink-3)" }} />
               <input className="input" style={{ paddingLeft: 32 }} placeholder={t("搜索记忆和资料索引")} value={query}
-                onChange={(e) => { setQuery(e.target.value); if (!e.target.value) setHits(null); }}
+                onChange={(e) => { setQuery(e.target.value); invalidateSearch(); }}
                 onKeyDown={(e) => e.key === "Enter" && search()} />
             </div>
             <button className="btn primary" onClick={() => { setTab("personal"); setEditing({ category: "其他", core: false, content: "" }); }}><Plus size={15} />{t("添加")}</button>
@@ -140,7 +149,7 @@ export function MemoryPage({ menu }: { menu: ReactNode }) {
 
           {hits && (
             <div className="section">
-              <div className="section-head"><h2>{t("搜索结果")}</h2><button className="btn ghost sm" onClick={() => { setHits(null); setQuery(""); }}>{t("清除")}</button></div>
+              <div className="section-head"><h2>{t("搜索结果")}</h2><button className="btn ghost sm" onClick={() => { invalidateSearch(); setQuery(""); }}>{t("清除")}</button></div>
               {hits.degraded && <p className="hint">{hits.degraded}</p>}
               <div className="list">
                 {hits.hits.length === 0 && <div className="empty">{t("没有找到")}</div>}
@@ -181,6 +190,7 @@ export function MemoryPage({ menu }: { menu: ReactNode }) {
 
           {tab === "personal" && state && (
             <>
+              {full && <p className="hint">{t("核心资料已满 20 条，请先取消一条核心资料。")}</p>}
               {(state.coreChars ?? 0) > CORE_CHARS_LIMIT && (
                 <p className="hint" style={{ color: "var(--danger)" }}>{t("核心资料共 {n} 字，每次对话都会带上。建议精简到 {max} 字以内：合并相近的条目，或取消不常用的核心资料。", { n: state.coreChars!, max: CORE_CHARS_LIMIT })}</p>
               )}
@@ -203,11 +213,11 @@ export function MemoryPage({ menu }: { menu: ReactNode }) {
                           </div>
                         </div>
                         <div className="row-actions">
-                          <button className="icon-btn" title={m.core ? t("取消核心资料") : t("设为核心资料")} style={m.core ? { color: "var(--accent)" } : undefined}
-                            onClick={() => act(() => api("PATCH", `/memory/${m.id}`, { core: !m.core }))}><Star size={15} fill={m.core ? "currentColor" : "none"} /></button>
-                          <button className="icon-btn" title={t("编辑")} onClick={() => setEditing(m)}><Pencil size={15} /></button>
-                          <button className="icon-btn" title={t("删除")} onClick={async () => {
-                            if (await confirm.ask(t("删除这条记忆？"), { body: m.content, confirm: t("删除"), danger: true })) act(() => api("DELETE", `/memory/${m.id}`));
+                          <button className="icon-btn" disabled={full && !m.core} title={m.core ? t("取消核心资料") : full ? t("核心资料已满 20 条，请先取消一条核心资料。") : t("设为核心资料")} aria-label={m.core ? t("取消核心资料") : t("设为核心资料")} style={m.core ? { color: "var(--accent)" } : undefined}
+                            onClick={() => act(() => api("PATCH", `/memory/${m.id}`, { core: !m.core, base: { core: m.core } }))}><Star size={15} fill={m.core ? "currentColor" : "none"} /></button>
+                          <button className="icon-btn" title={t("编辑")} aria-label={t("编辑")} onClick={() => setEditing(m)}><Pencil size={15} /></button>
+                          <button className="icon-btn" title={t("删除")} aria-label={t("删除")} onClick={async () => {
+                            if (await confirm.ask(t("删除这条记忆？"), { body: m.content, confirm: t("删除"), danger: true })) act(() => api("DELETE", `/memory/${m.id}?updated=${m.updated}`));
                           }}><Trash2 size={15} /></button>
                         </div>
                       </div>
@@ -242,7 +252,7 @@ export function MemoryPage({ menu }: { menu: ReactNode }) {
           {tab === "log" && <MemoryLog version={version} onUndo={load} />}
         </div>
       </div>
-      {editing && <MemoryEditor item={editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); load(); }} />}
+      {editing && <MemoryEditor key={editing.id ?? "new"} full={full} open={setEditing} item={editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); load(); }} />}
       {confirm.node}
     </>
   );
@@ -309,7 +319,7 @@ function KnowledgeTab({ items, stats, onRebuild }: { items: MemoryItem[]; stats?
                   </div>
                 </div>
                 {m.source && <div className="row-actions">
-                  <button className="icon-btn" title={t("到来源页面修改")} onClick={() => openNote(m.source!.noteId, m.source!.anchor)}><Pencil size={15} /></button>
+                  <button className="icon-btn" title={t("到来源页面修改")} aria-label={t("到来源页面修改")} onClick={() => openNote(m.source!.noteId, m.source!.anchor)}><Pencil size={15} /></button>
                 </div>}
               </div>
             ))}
@@ -341,8 +351,8 @@ function PendingMemoryRow({ p, onChanged }: { p: PendingOp; onChanged: () => voi
         {error && <p className="error-text" style={{ margin: "6px 0 0" }}>{error}</p>}
       </div>
       <div className="row-actions" style={{ opacity: 1 }}>
-        <button className="icon-btn" title={t("丢弃")} onClick={() => run("reject")}><X size={16} /></button>
-        <button className="icon-btn" title={t("保存")} style={{ color: "var(--accent)" }} onClick={() => run("approve")}><Check size={16} /></button>
+        <button className="icon-btn" title={t("丢弃")} aria-label={t("丢弃")} onClick={() => run("reject")}><X size={16} /></button>
+        <button className="icon-btn" title={t("保存")} aria-label={t("保存")} style={{ color: "var(--accent)" }} onClick={() => run("approve")}><Check size={16} /></button>
       </div>
     </div>
   );
@@ -389,9 +399,9 @@ function PendingPageRow({ p, page, onChanged }: { p: PendingOp; page: PageSugges
           {page.reason && <div className="hint" style={{ marginTop: 4 }}>{page.reason}</div>}
         </div>
         {!draft && <div className="row-actions" style={{ opacity: 1 }}>
-          <button className="icon-btn" title={t("修改这条建议")} disabled={busy} onClick={() => setDraft({ text: page.text, anchor: page.anchor, action: page.action })}><Pencil size={15} /></button>
-          <button className="icon-btn" title={t("丢弃")} disabled={busy} onClick={() => run(() => api("POST", `/memory/pending/${p.id}/reject`))}><X size={16} /></button>
-          <button className="icon-btn" title={t("写进页面")} disabled={busy || !!pv?.error} style={{ color: "var(--accent)" }}
+          <button className="icon-btn" title={t("修改这条建议")} aria-label={t("修改这条建议")} disabled={busy} onClick={() => setDraft({ text: page.text, anchor: page.anchor, action: page.action })}><Pencil size={15} /></button>
+          <button className="icon-btn" title={t("丢弃")} aria-label={t("丢弃")} disabled={busy} onClick={() => run(() => api("POST", `/memory/pending/${p.id}/reject`))}><X size={16} /></button>
+          <button className="icon-btn" title={t("写进页面")} aria-label={t("写进页面")} disabled={busy || !!pv?.error} style={{ color: "var(--accent)" }}
             onClick={() => run(() => api("POST", `/memory/pending/${p.id}/approve`))}><Check size={16} /></button>
         </div>}
       </div>
@@ -432,7 +442,7 @@ function PendingPageRow({ p, page, onChanged }: { p: PendingOp; page: PageSugges
 
 // MARK: - 编辑个人记忆
 
-function MemoryEditor({ item, onClose, onSaved }: { item: Partial<MemoryItem>; onClose: () => void; onSaved: () => void }) {
+function MemoryEditor({ item, onClose, onSaved, full, open }: { full: boolean; open: (m: MemoryItem) => void; item: Partial<MemoryItem>; onClose: () => void; onSaved: () => void }) {
   const [content, setContent] = useState(item.content ?? "");
   const [category, setCategory] = useState(item.category ?? "其他");
   const [core, setCore] = useState(!!item.core);
@@ -440,35 +450,65 @@ function MemoryEditor({ item, onClose, onSaved }: { item: Partial<MemoryItem>; o
   const [error, setError] = useState<string | null>(null);
   const showExpires = category === RECENT || item.expires != null;
   const [busy, setBusy] = useState(false);
+  const [duplicate, setDuplicate] = useState<string>();
+  const discard = useConfirm();
+  const clearFailure = () => { setError(null); setDuplicate(undefined); };
+  const exp = showExpires && expires ? expires : null;
+  const patch = {
+    ...(content !== (item.content ?? "") && { content }),
+    ...(category !== (item.category ?? "其他") && { category }),
+    ...(core !== !!item.core && { core }),
+    ...(exp !== (item.expires != null ? dateInput(item.expires) : null) && { expires: exp }),
+  };
+  const close = useDraftClose(Object.keys(patch).length > 0, busy, onClose);
+  const blocked = full && !item.core;
   const save = async () => {
     if (busy) return;
     setBusy(true);
     setError(null);
+    setDuplicate(undefined);
     try {
-      const exp = showExpires && expires ? expires : null;
-      if (item.id) await api("PATCH", `/memory/${item.id}`, { content, category, core, ...(exp !== (item.expires != null ? dateInput(item.expires) : null) ? { expires: exp } : {}) });
-      else await api("POST", "/memory", { content, category, core, expires: exp });
+      if (item.id) {
+        const base = Object.fromEntries(Object.keys(patch).map(k => [k, item[k as keyof MemoryItem]]));
+        await api("PATCH", `/memory/${item.id}`, { ...patch, base });
+      } else await api("POST", "/memory", { content, category, core, expires: exp });
       onSaved();
-    } catch (e) { setError(errorText(e)); setBusy(false); }
+    } catch (e) {
+      if (e instanceof APIError && e.code === "memory_duplicate") setDuplicate(e.existingId);
+      setError(e instanceof APIError && e.code === "memory_duplicate" ? t("已有相同记忆，请编辑原条目。")
+        : e instanceof APIError && e.code === "memory_changed" ? t("记忆已更新，请核对最新内容后再保存。")
+        : e instanceof APIError && e.code === "core_full" ? t("核心资料已满 20 条，请先取消一条核心资料。")
+        : errorText(e));
+      setBusy(false);
+    }
+  };
+  const openDuplicate = async () => {
+    if (!duplicate || busy || !await discard.ask(t("放弃未保存的修改？"), { confirm: t("放弃"), danger: true })) return;
+    setBusy(true);
+    try { open(await api<MemoryItem>("GET", `/memory/${duplicate}`)); }
+    catch (e) { setError(errorText(e)); setBusy(false); }
   };
   return (
-    <Modal title={item.id ? t("编辑记忆") : t("添加记忆")} onClose={onClose} actions={<>
-      <button className="btn ghost" onClick={onClose}>{t("取消")}</button>
-      <button className="btn primary" disabled={busy || !content.trim()} onClick={save}>{busy ? t("正在保存…") : t("保存")}</button>
+    <Modal title={item.id ? t("编辑记忆") : t("添加记忆")} onClose={close} actions={<>
+      <button className="btn ghost" disabled={busy} onClick={close}>{t("取消")}</button>
+      <button className="btn primary" disabled={busy || !content.trim() || (blocked && core)} onClick={save}>{busy ? t("正在保存…") : t("保存")}</button>
     </>}>
-      <label className="field"><span>{t("内容")}</span><textarea className="textarea" autoFocus value={content} onChange={(e) => setContent(e.target.value)} /></label>
+      <label className="field"><span>{t("内容")}</span><textarea className="textarea" autoFocus disabled={busy} value={content} onChange={(e) => { clearFailure(); setContent(e.target.value); }} /></label>
       <label className="field"><span>{t("类别")}</span>
-        <select className="select" value={category} onChange={(e) => setCategory(e.target.value)}>
+        <select className="select" disabled={busy} value={category} onChange={(e) => { clearFailure(); setCategory(e.target.value); }}>
           {(CATEGORIES.includes(category) ? CATEGORIES : [...CATEGORIES, category]).map((c) => <option key={c} value={c}>{catLabel(c)}</option>)}
         </select>
       </label>
       {showExpires && (
         <label className="field"><span>{t("到期日期（那一天结束后自动删除；留空 = 不过期）")}</span>
-          <input className="input" type="date" value={expires} onChange={(e) => setExpires(e.target.value)} />
+          <input className="input" type="date" disabled={busy} value={expires} onChange={(e) => { clearFailure(); setExpires(e.target.value); }} />
         </label>
       )}
-      <div style={{ display: "flex", alignItems: "center", gap: 10 }}><Toggle label={t("核心资料")} checked={core} onChange={setCore} /><span>{t("核心资料（每次对话都带上，最多 20 条）")}</span></div>
+      <div style={{ display: "flex", alignItems: "center", gap: 10 }}><Toggle label={t("核心资料")} disabled={busy || (blocked && !core)} checked={core} onChange={v => { clearFailure(); setCore(v); }} /><span>{t("核心资料（每次对话都带上，最多 20 条）")}</span></div>
+      {blocked && <p className="hint">{t("核心资料已满 20 条，请先取消一条核心资料。")}</p>}
       {error && <p role="alert" className="error-text">{error}</p>}
+      {discard.node}
+      {duplicate && <button className="btn" disabled={busy} onClick={openDuplicate}>{t("编辑原条目")}</button>}
     </Modal>
   );
 }
@@ -550,7 +590,7 @@ export function SearchIndexPanel() {
             <FileText size={17} strokeWidth={1.6} style={{ marginTop: 3, color: "var(--ink-3)" }} />
             <div className="row-main"><div className="row-title">{d.title}</div><div className="row-meta">{t("{n} 段", { n: d.chunks })} · {formatTime(d.created)}</div></div>
             <div className="row-actions">
-              <button className="icon-btn" title={t("从资料索引删除")} onClick={() => void remove(d.id)}><Trash2 size={15} /></button>
+              <button className="icon-btn" title={t("从资料索引删除")} aria-label={t("从资料索引删除")} onClick={() => void remove(d.id)}><Trash2 size={15} /></button>
             </div>
           </div>
         ))}

@@ -11,6 +11,7 @@ export const tables: Record<string, string> = {
   "新增 {n} 条": "Added {n}",
   "导入 {n} 条": "Imported {n}",
   "最多选择 50 行，请减少选中行或取消选择后使用整个视图": "Select up to 50 rows, or clear the selection to use the whole view.",
+  "表格已变化，请重新加载。": "The table has changed. Reload it to continue.",
   "最多选择 50 行": "Select up to 50 rows",
   "请等待表格加载完成": "Wait for the table to finish loading",
   "表格尚未同步": "The table has not synced yet",

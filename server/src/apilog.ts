@@ -203,33 +203,41 @@ export class ApiLog implements ApiSink {
     }
   }
 
-  list(opts: { since?: number; kind?: string; service?: string; errorsOnly?: boolean; limit?: number }): (ApiCall & { id: number })[] {
+  list(opts: { since?: number; kind?: string; service?: string; model?: string | null; note?: string | null; errorsOnly?: boolean; limit?: number }): (ApiCall & { id: number })[] {
     const where: string[] = ["ts >= ?"];
     const args: unknown[] = [opts.since ?? 0];
     if (opts.kind) { where.push("kind = ?"); args.push(opts.kind); }
     if (opts.service) { where.push("service = ?"); args.push(opts.service); }
+    for (const field of ["model", "note"] as const) {
+      if (opts[field] !== undefined) { where.push(field + " IS ?"); args.push(opts[field]); }
+    }
     if (opts.errorsOnly) where.push("ok = 0");
     const limit = Math.min(Math.max(opts.limit ?? 100, 1), 10000);
-    return this.sql.exec<Record<string, SqlStorageValue>>(`SELECT * FROM api_calls WHERE ${where.join(" AND ")} ORDER BY ts DESC LIMIT ${limit}`, ...args)
+    return this.sql.exec<Record<string, SqlStorageValue>>(`SELECT * FROM api_calls WHERE ${where.join(" AND ")} ORDER BY ts DESC, id DESC LIMIT ${limit}`, ...args)
       .toArray().map(rowToCall);
   }
 
   /// 按服务汇总（同一类别、服务名、模型、用途一行）
   summary(since: number) {
-    type Row = { kind: string; service: string; model: string | null; note: string | null; calls: number; errors: number; avg_ms: number; avg_ttfb: number;
+    type Row = { kind: string; service: string; model: string | null; note: string | null; calls: number; errors: number; p95: number; avg_ms: number; avg_ttfb: number;
       bytes_in: number; bytes_out: number; input_tokens: number; output_tokens: number; cache_read_tokens: number; last_ts: number };
-    const rows = this.sql.exec<Row>(`SELECT kind, service, model, note, COUNT(*) AS calls, SUM(1 - ok) AS errors, AVG(duration_ms) AS avg_ms, AVG(ttfb_ms) AS avg_ttfb,
+    // 同一窗口排序一次。保留原来的零基下标 floor(n * 0.95)，只把汇总行送回 JS。
+    const rows = this.sql.exec<Row>(`WITH ranked AS (
+        SELECT kind, service, model, note, ok, duration_ms, ttfb_ms, bytes_in, bytes_out,
+          input_tokens, output_tokens, cache_read_tokens, ts,
+          ROW_NUMBER() OVER by_duration AS pos,
+          COUNT(*) OVER (by_duration ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS n
+        FROM api_calls WHERE ts >= ?
+        WINDOW by_duration AS (PARTITION BY kind, service, model, note ORDER BY duration_ms)
+      )
+      SELECT kind, service, model, note, MAX(CASE WHEN pos = 1 + n * 95 / 100 THEN duration_ms END) AS p95, COUNT(*) AS calls, SUM(1 - ok) AS errors, AVG(duration_ms) AS avg_ms, AVG(ttfb_ms) AS avg_ttfb,
         SUM(bytes_in) AS bytes_in, SUM(bytes_out) AS bytes_out, COALESCE(SUM(input_tokens), 0) AS input_tokens,
         COALESCE(SUM(output_tokens), 0) AS output_tokens, COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens, MAX(ts) AS last_ts
-      FROM api_calls WHERE ts >= ? GROUP BY kind, service, model, note ORDER BY calls DESC`, since).toArray();
-    // p95 耗时：每组单独取
+      FROM ranked GROUP BY kind, service, model, note ORDER BY calls DESC`, since).toArray();
     return rows.map((r) => {
-      const durs = this.sql.exec<{ d: number }>(`SELECT duration_ms AS d FROM api_calls WHERE ts >= ? AND kind = ? AND service = ? AND model IS ? AND note IS ? ORDER BY d`,
-        since, r.kind, r.service, r.model, r.note).toArray().map((x) => x.d);
-      const p95 = durs.length ? durs[Math.min(durs.length - 1, Math.floor(durs.length * 0.95))] : 0;
       return {
         kind: r.kind as ApiKind, service: r.service, model: r.model, note: r.note, calls: r.calls, errors: r.errors,
-        avgMs: Math.round(r.avg_ms), p95Ms: p95, avgTtfbMs: Math.round(r.avg_ttfb),
+        avgMs: Math.round(r.avg_ms), p95Ms: r.p95, avgTtfbMs: Math.round(r.avg_ttfb),
         bytesIn: r.bytes_in, bytesOut: r.bytes_out, inputTokens: r.input_tokens, outputTokens: r.output_tokens,
         cacheReadTokens: r.cache_read_tokens, lastAt: r.last_ts,
       };

@@ -55,7 +55,7 @@ try {
   await page.getByText("可提交 1 封，排除 0 条").waitFor();
   assert.ok(await button("确认导入活动").isDisabled());
   await page.getByText("Hello", { exact: true }).last().waitFor();
-  await button("修改").click();
+  await button("返回修改").click();
   await page.locator(".campaign").getByLabel("发件场景").selectOption("newsletter");
   await page.locator(".campaign").getByLabel("发件渠道").selectOption("ses");
   await page.locator(".campaign").getByLabel("邮件主题", { exact: true }).fill("月报");
@@ -63,7 +63,7 @@ try {
   await button("预览收件人与邮件").click();
   await page.getByText("可提交 0 封，排除 1 条").waitFor();
   assert.ok(await button("确认发送").isDisabled());
-  await button("修改").click();
+  await button("返回修改").click();
   await button("订阅与停发").click();
   await page.locator(".campaign").getByLabel("许可来源与时间，或停发原因").fill("Test signup 2026-12-01");
   await button("确认更新所选地址").click();
@@ -71,7 +71,7 @@ try {
   await button("预览试发给自己").click();
   await page.getByText("可提交 1 封，排除 0 条").waitFor();
   assert.ok(await button("确认试发给自己").isDisabled());
-  await button("修改").click();
+  await button("返回修改").click();
   await button("投递记录").click();
   await page.getByText(/本表还没有邮件活动/).waitFor();
   assert.deepEqual((await dev.api("GET", "/mail/campaigns")).campaigns, []);

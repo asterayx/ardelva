@@ -110,7 +110,7 @@ export function MailSection() {
               }} />
             ))}
             <div className="cal-add">
-              {s.presets.map((p) => <button key={p.id} className="btn sm" onClick={() => setAdding(p.id)}>+ {p.name}</button>)}
+              {s.presets.map((p) => <button key={p.id} className="btn sm" onClick={() => setAdding(p.id)}>+ {t(p.name)}</button>)}
               <button className="btn sm" onClick={() => setAdding("other")}>+ {t("其他 IMAP")}</button>
             </div>
 
@@ -193,7 +193,7 @@ function MailAccountRow({ a, onRemove, outgoing }: { a: MailAccount; outgoing?:R
           {a.error && <div className="error-text">{a.error}</div>}
         </div>
         {outgoing}
-        <button className="icon-btn" title={t("断开")} onClick={onRemove}><Trash2 size={15} /></button>
+        <button className="icon-btn" title={t("断开")} aria-label={t("断开")} onClick={onRemove}><Trash2 size={15} /></button>
       </div>
     </div>
   );
@@ -219,7 +219,7 @@ function AddMailAccount({ preset, presets, email, onCancel, onAdded }: {
   };
   return (
     <div>
-      <h4>{t("连接{name}", { name: p?.name ?? t("其他 IMAP 邮箱") })}</h4>
+      <h4>{t("连接{name}", { name: p ? t(p.name) : t("其他 IMAP 邮箱") })}</h4>
       <p className="cal-hint">{h.hint}</p>
       {!p && (
         <div className="cal-times">

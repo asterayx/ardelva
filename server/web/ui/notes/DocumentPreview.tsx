@@ -7,7 +7,7 @@ import { autoArchive, archive, briefKey, loadBrief, recent, useBriefs } from "..
 import { openReader, type Reader } from "../../lib/documentReader";
 import { t } from "../../lib/i18n";
 import { baseName, parentDir, type NoteMeta } from "../../lib/notes";
-import { errorText, formatSize, formatTime, toast } from "../common";
+import { errorText, formatSize, formatTime, toast, useEscape } from "../common";
 import "./documentPreview.css";
 
 function Pages({note,page,go,expanded,expand,source}:{source:React.RefObject<Reader|undefined>;note:NoteMeta;page:number;go:(page:number)=>void;expanded:boolean;expand:(v:boolean)=>void}) {
@@ -65,10 +65,10 @@ function Pages({note,page,go,expanded,expand,source}:{source:React.RefObject<Rea
     },320);
     return ()=>{cancelled=true;clearTimeout(timer);};
   },[reader,query,search]);
+  useEscape(() => expand(false), expanded);
   useEffect(()=>{
     if(!expanded)return;
     const key=(e:KeyboardEvent)=>{
-      if(e.key==="Escape")expand(false);
       if(e.target instanceof HTMLInputElement)return;
       if(e.key==="ArrowLeft" && page>1) go(page-1);
       if(e.key==="ArrowRight" && reader && page<reader.count) go(page+1);
@@ -133,7 +133,7 @@ export function DocumentPreview({note,onMove,ask,children}:{note:NoteMeta;onMove
         {data && !data.ai && data.points.length>0 && <small>{t("未生成 AI 摘要，以下为原文片段。")}</small>}
         {data && !data.ai && !data.points.length && <p>{t("未提取到文字，请查看原文")}</p>}
         {data?.partial && data.points.length>0 && <small>{t("仅依据部分可读内容生成")}</small>}
-        {data?.points.map((p,i)=><button className="doc-point" key={i} onClick={()=>{go(p.page);if(window.innerWidth<780)expand(true);}}>
+        {data?.points.map((p,i)=><button className="doc-point" key={i} onClick={()=>{go(p.page);if(matchMedia("(max-width: 820px)").matches)expand(true);}}>
           <span>{p.text}</span><b>{t("第 {n} 页",{n:p.page})}</b></button>)}
         {!state?.busy && <button className="doc-path" onClick={()=>void loadBrief(note,!!data).catch(()=>{})}>{data?.ocr?.pending?t("补识别并更新摘要"):data?t("重新生成"):t("生成摘要")}</button>}
       </section>

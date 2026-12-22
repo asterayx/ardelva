@@ -46,7 +46,7 @@ export class CompanySearch {
     private demo: () => boolean) {}
 
   tools(): AgentToolDef[] {
-    if (!orgsEnabled(this.env) || this.env.ORG_SINGLE !== "on" || this.demo()) return [];
+    if (!orgsEnabled(this.env) || this.env.ORG_SINGLE !== "on") return [];
     return [{
       name: "company_search", where: "server", sideEffect: false, untrusted: true,
       description: "检索用户所在企业的知识库（全员空间、部门空间里的文档、会议纪要、表格和已批准的记忆），只返回用户当前有权查看的片段。问题涉及公司制度、流程、项目资料、客户、同事写的文档时使用；个人笔记用 note_search。",
@@ -55,14 +55,17 @@ export class CompanySearch {
         const query = (argString(args, "query") ?? "").trim();
         if (!query || query.length > 500) throw new ToolError("检索内容需要 1 至 500 个字");
         const user = this.user();
-        const {orgs} = await call<{orgs: {id: string}[]}>(directoryStub(this.env), "/internal/me", {user});
+        // 演示站的 SSO 访客不是成员：只读检索演示组织，Org 按只读访客的范围算（和企业技能同一个标记）。
+        const demo = this.demo();
+        const orgs = demo ? [await call<{id: string}>(directoryStub(this.env), "/internal/demo-company", {})]
+          : (await call<{orgs: {id: string}[]}>(directoryStub(this.env), "/internal/me", {user})).orgs;
         if (!orgs.length) throw new ToolError("你还没有加入企业");
         const model = this.model(ctx.config);
         const results: Result[] = [];
         let refused = 0;
         for (const o of orgs) {
           try {
-            results.push(await call<Result>(orgStub(this.env, o.id), "/internal/member-search", {userId: user.userId, text: query, model}));
+            results.push(await call<Result>(orgStub(this.env, o.id), "/internal/member-search", {userId: user.userId, text: query, model, ...(demo ? {demoReader: true} : {})}));
           } catch (e) {
             if (e instanceof InternalError && e.status === 422) { refused++; continue; }
             if (e instanceof InternalError && [403, 404].includes(e.status)) continue;

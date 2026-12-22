@@ -8,7 +8,7 @@ try {
   await server.listen();
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   try {
-    const page = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true });
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true, locale: "zh-CN" });
     page.on("pageerror", console.error);
     const html = await server.transformIndexHtml("/chat.html", `
       <div id="root" style="display:flex;flex-direction:column;height:600px"></div>
@@ -19,6 +19,7 @@ try {
         import { useStore } from "/web/lib/store";
         import { sync } from "/web/lib/sync";
         import { API } from "/web/lib/api";
+        import { RUN_CHECK } from "/web/lib/outbox";
         import "/web/styles.css";
         const root = createRoot(document.getElementById("root"));
         const run = { convId: "c", pending: [], status: "思考中…" };
@@ -26,6 +27,8 @@ try {
         window.render = n => root.render(createElement(MessageList, {
           id: "c", run, messages: [user, { role: "assistant", id: "a", text: "回复".repeat(n), reasoning: "思考中".repeat(n), toolCalls: [] }]
         }));
+        window.renderRun = (run, messages) => root.render(createElement(MessageList, { id: "c", run, messages }));
+        RUN_CHECK.every = 100;
         Object.assign(window, { useStore, sync, API, run, sendChat });
         render(10);
       </script>`);
@@ -68,6 +71,98 @@ try {
       return [s.runs.c, s.conversations[0].run, s.messages.c.at(-1)?.text];
     });
     assert.deepEqual(result, [null, null, "第二段"]);
-    console.log("通过：上滑暂停、回底跟随、重连后结束事件优先、第二条消息直接发送");
+    // 连接没断但漏收了结束事件：开着的对话定时向服务器核对
+    const checked = await page.evaluate(async () => {
+      const { API, useStore, run } = window;
+      const conversation = { id: "c", title: "test", updatedAt: 1 };
+      const answer = { role: "assistant", id: "done", text: "最后的回答", toolCalls: [] };
+      const limits = [];
+      let remote = run;
+      API.conversationPage = async (_id, limit) => { limits.push(limit); return { conversation, messages: remote ? [] : [answer], run: remote }; };
+      useStore.getState().setRun("c", run);
+      await new Promise(resolve => setTimeout(resolve, 350));
+      const live = [!!useStore.getState().runs.c, limits.length > 0, limits.every(n => n === 1)];
+      remote = null;
+      await new Promise(resolve => setTimeout(resolve, 350));
+      const s = useStore.getState(), asked = limits.length;
+      await new Promise(resolve => setTimeout(resolve, 350));
+      return { live, run: s.runs.c, last: s.messages.c.at(-1)?.text, full: limits.some(n => n > 1), quiet: limits.length === asked };
+    });
+    assert.deepEqual(checked, { live: [true, true, true], run: null, last: "最后的回答", full: true, quiet: true });
+
+    // 一步里的几个调用：先完成的不再转圈，等确认的写明，都不等最慢的那个
+    await page.evaluate(() => {
+      const { useStore, run } = window;
+      const calls = ["done", "ask", "busy"].map(id => ({ id, name: "http_request", arguments: JSON.stringify({ url: "https://" + id + ".example/" }) }));
+      window.renderRun({ ...run, state: "running", calls, results: { done: { text: "拿到的结果", isError: false } },
+        pending: [{ callId: "ask", kind: "approval", name: "http_request", arguments: "{}", detail: "" }] },
+        [{ role: "user", id: "u2", text: "抓取", toolCalls: [] }, { role: "assistant", id: "a2", text: "先抓取", toolCalls: calls }]);
+    });
+    const step = page.locator("details.chat-process");
+    await step.locator("summary").getByText("需要你确认").waitFor();
+    await step.locator("summary").click();
+    const line = host => step.locator(".tool-line", { hasText: host });
+    await line("busy.example").waitFor();
+    assert.deepEqual(await Promise.all(["done", "ask", "busy"].map(h => line(h + ".example").locator(".spin").count())), [0, 0, 1]);
+    assert.match(await line("ask.example").innerText(), /需要你确认/);
+    await line("done.example").locator("button").click();
+    assert.match(await line("done.example").innerText(), /拿到的结果/);
+    const card = page.locator(".call-card");
+    await page.evaluate(() => {
+      window.API.approve = async () => { throw new Error("503"); };
+      window.API.conversationPage = async () => { throw new Error("offline"); };
+    });
+    await card.getByText("拒绝").click();
+    await card.getByText("刷新", { exact: true }).waitFor();
+    assert.equal(await card.getByText("允许", { exact: true }).count(), 0);
+    await page.evaluate(() => {
+      window.API.conversationPage = async () => ({ conversation: { id: "c" }, messages: [], run: window.run });
+    });
+    await card.getByText("刷新", { exact: true }).click();
+    await card.getByText(/仍在等待/).waitFor();
+    await page.evaluate(() => { window.API.approve = async () => ({}); });
+    await card.getByText("允许", { exact: true }).click();
+    await card.waitFor({ state: "hidden" });
+    for (const [convId, logId] of [["d", "1"], ["d", "2"]]) {
+      await page.evaluate(({convId, logId}) => window.renderRun({ ...window.run, convId, logId,
+        pending: [{ callId: "ask", name: "http_request", kind: "approval" }] },
+        [{ role: "user", id: "u3", text: "继续", toolCalls: [] }]), {convId, logId});
+      await card.getByText("拒绝").click();
+      await card.waitFor({ state: "hidden" });
+    }
+    // 生成的 .md：点卡片按排版显示，引用的 SVG 在原位；回复里编出来的 PDF 路径不是链接，写对文件名的能打开
+    await page.evaluate(() => {
+      const { API } = window;
+      const blobs = {
+        md: new Blob(["# 译文标题\n\n第一段 **加粗**\n\n![流程图](图1.svg)\n\n第二段"], { type: "text/markdown" }),
+        svg: new Blob(['<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20" width="400" height="200"><rect width="40" height="20" fill="#7aa"/></svg>'], { type: "image/svg+xml" }),
+      };
+      API.blob = async key => blobs[key];
+      const file = (id, filename, remoteKey) => ({ id, filename, size: 100, remoteKey });
+      window.renderRun(null, [
+        { role: "user", id: "u4", text: "翻译成 md，图片做成 svg", toolCalls: [] },
+        { role: "assistant", id: "a4", text: "", toolCalls: [{ id: "f1", name: "create_file", arguments: "{}" }] },
+        { role: "tool", id: "t4", toolCallId: "f1", toolName: "create_file", text: "已生成", toolCalls: [], files: [file("S", "图1.svg", "svg"), file("M", "译文.md", "md")] },
+        { role: "assistant", id: "a5", text: "已生成 [译文](sandbox:/mnt/data/译文.md)，另见 [PDF 版](output/译文.pdf)。", toolCalls: [] },
+      ]);
+    });
+    const answer = page.locator(".msg-assistant", { hasText: "PDF 版" });
+    await answer.waitFor();
+    assert.deepEqual(await answer.locator("a").allInnerTexts(), ["译文"]);
+    const doc = page.getByRole("dialog", { name: "译文.md" });
+    for (const open of [page.locator(".file-card", { hasText: "译文.md" }), answer.locator("a")]) {
+      await open.click();
+      await doc.getByRole("heading", { name: "译文标题" }).waitFor();
+      assert.equal(await doc.locator("strong").innerText(), "加粗");
+      const order = await doc.locator(".md").evaluate(el => [...el.querySelectorAll("p")].map(p => p.querySelector("img") ? "图" : p.textContent));
+      assert.deepEqual(order, ["第一段 加粗", "图", "第二段"]);
+      await doc.locator("img").evaluate(i => i.decode());
+      if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT });
+      await doc.locator("img").click();
+      await page.locator(".lightbox").click();
+      await doc.getByRole("button", { name: "关闭" }).click();
+      await doc.waitFor({ state: "hidden" });
+    }
+    console.log("通过：上滑暂停、回底跟随、重连后结束事件优先、第二条消息直接发送、漏收结束事件后恢复、分步显示工具结果、.md 按排版显示");
   } finally { await browser.close(); }
 } finally { await server.close(); }

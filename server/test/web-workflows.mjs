@@ -130,11 +130,13 @@ try {
   await page.locator(".sidebar").getByRole("tab", { name: "知识库" }).click();
   const row = page.locator(".side-tree .tree-row").first();
   await row.waitFor();
-  await row.focus();
-  const expanded = await row.getAttribute("aria-expanded");
+  // 键盘焦点和展开状态在名字上（行里还有菜单按钮，按钮不能嵌套）
+  const name = row.locator(".name");
+  await name.focus();
+  const expanded = await name.getAttribute("aria-expanded");
   assert.ok(expanded);
   await page.keyboard.press("Enter");
-  assert.notEqual(await row.getAttribute("aria-expanded"), expanded);
+  assert.notEqual(await name.getAttribute("aria-expanded"), expanded);
   await row.locator(".row-menu button").first().focus();
   await page.keyboard.press("Enter");
   await row.locator(".pop-menu").waitFor();

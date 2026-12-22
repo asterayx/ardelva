@@ -2,7 +2,7 @@ import { sha256Hex } from "../../src/notes/paths";
 // 网页端的笔记库：清单按 seq 增量同步（收到 notes_changed 就拉一次），内容按需读取。
 import { t } from "./i18n";
 import { create } from "zustand";
-import { api, auth, API, libraryFetch, APIError, upload } from "./api";
+import { api, auth, API, libraryFetch, APIError, upload, openBlob } from "./api";
 import type { NoteMeta, SaveResult, TrashEntry } from "../../src/notes/types";
 
 export type { NoteMeta, SaveResult, TrashEntry };
@@ -83,8 +83,9 @@ export interface JotChat { id: string; convId: string; title: string; time: stri
 export type { ImportResult } from "../../src/notes/importer";
 import type { ImportResult } from "../../src/notes/importer";
 
-async function assistantNotePath(convId: string, callId: string, name: string, args: string) {
-  const receipt = await sha256Hex(JSON.stringify([convId, callId, name, JSON.parse(args)]));
+// 新请求按 requestId 幂等。只有旧消息使用当时的 callId 查找回执。
+async function assistantNotePath(convId: string, receiptId: string, name: string, args: string) {
+  const receipt = await sha256Hex(JSON.stringify([convId, receiptId, name, JSON.parse(args)]));
   if (!auth.localLibrary || auth.changed()) throw new Error(t("登录身份已更新"));
   return "/notes/_assistant?receipt=" + receipt;
 }
@@ -102,20 +103,20 @@ export const NotesAPI = {
     return r;
   },
   isLocalFolderTool: (name:string) => auth.localLibrary && /^folder_note_(list|read|create|append|edit|move|delete)$/.test(name),
-  runFolderTool: async (convId:string,callId:string,name:string,args:string) => {
+  runFolderTool: async (convId:string,receiptId:string,name:string,args:string) => {
     const {conversation,run}=await API.conversation(convId);
     if(!auth.localLibrary || auth.changed() || run?.localLibraryId!==auth.localLibraryId || conversation.subject?.kind!=="folder") throw new Error("工作知识库已变化，请重新选择");
-    const receipt=await sha256Hex(JSON.stringify([convId,callId,name,JSON.parse(args)]));
+    const receipt=await sha256Hex(JSON.stringify([convId,receiptId,name,JSON.parse(args)]));
     const result=await api<{text:string}>("POST","/notes/_folder?id="+encodeURIComponent(conversation.subject.id),{name:name.replace(/^folder_/,""),args:JSON.parse(args),receipt});
     await useNotes.getState().refresh();
     return result.text;
   },
   isLocalNoteWrite: (name: string) => auth.localLibrary && (name === "note_create" || name === "note_append"),
   // 只允许写当前浏览器的个人库。API 返回前 IndexedDB 事务已经提交。
-  assistantNote: async (convId: string, callId: string, name: string, args: string) =>
-    api<{ note: NoteMeta | null; deleted?: boolean }>("GET", await assistantNotePath(convId, callId, name, args)),
-  saveAssistantNote: async (convId: string, callId: string, name: string, args: string, restore = false) => {
-    const path = await assistantNotePath(convId, callId, name, args);
+  assistantNote: async (convId: string, receiptId: string, name: string, args: string) =>
+    api<{ note: NoteMeta | null; deleted?: boolean }>("GET", await assistantNotePath(convId, receiptId, name, args)),
+  saveAssistantNote: async (convId: string, receiptId: string, name: string, args: string, restore = false) => {
+    const path = await assistantNotePath(convId, receiptId, name, args);
     const { note } = await api<{ note: NoteMeta }>("POST", path, { name, args: JSON.parse(args), restore });
     useNotes.getState().apply([note]);
     return note;
@@ -227,7 +228,7 @@ export function cachedText(n: NoteMeta): Promise<string> {
 export { normalizePath, baseName, parentDir, isMarkdown, resolveLink, parseLinks, safeFileName, linkKey, MAX_ATTACHMENT_BYTES, MAX_IMPORT_BYTES, MAX_NOTE_BYTES, importSizeLimit, markdownTooLarge } from "../../src/notes/paths";
 
 const blobCache = new Map<string, {url:Promise<string>;size:number}>();
-const mobileReader = () => matchMedia("(max-width: 780px), (pointer: coarse)").matches;
+const mobileReader = () => matchMedia("(max-width: 820px), (pointer: coarse)").matches;
 export function cachedRaw(n: NoteMeta): Promise<string> {
   const k = JSON.stringify([auth.userId,n.id,n.hash || n.rev]);
   const entry = blobCache.get(k);
@@ -246,22 +247,11 @@ export function cachedRaw(n: NoteMeta): Promise<string> {
   return url;
 }
 
-/// 能直接在新标签页里显示、自己不会运行脚本的类型；其他的（SVG、HTML、XML 等）按下载处理，
-/// 因为 blob 地址和应用同源，服务器给原文件加的 sandbox 在这里不起作用
-const PASSIVE = /^(image\/(png|jpe?g|gif|webp|avif|bmp)|application\/pdf|audio\/|video\/|text\/plain)/i;
-
 /// 在新标签页打开附件
 export async function openAttachment(n: NoteMeta): Promise<void> {
   const h = new Headers();
   auth.headers(h);
   const res = await libraryFetch(`/notes/raw?${q({ id: n.id })}`, { headers: h });
   if (!res.ok) throw new APIError(t("读取失败（{status}）", { status: res.status }), res.status);
-  const blob = await res.blob();
-  const url = URL.createObjectURL(PASSIVE.test(blob.type) ? blob : new Blob([blob], { type: "application/octet-stream" }));
-  setTimeout(() => URL.revokeObjectURL(url), 60_000);
-  if (PASSIVE.test(blob.type)) { window.open(url, "_blank", "noopener"); return; }
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = n.path.split("/").pop() ?? "file";
-  a.click();
+  openBlob(await res.blob(), n.path.split("/").pop() ?? "file");
 }

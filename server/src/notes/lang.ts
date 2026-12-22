@@ -16,6 +16,18 @@ export type NoteLang = "zh" | "en";
 /// 账号设置 → 笔记内容的语言（没设置时是中文）
 export const noteLang = (s?: { language?: string | null } | null): NoteLang => (s?.language === "en" ? "en" : "zh");
 
+/// 新账号还没选语言时，按第一个请求的 Accept-Language（浏览器、手机系统的语言）定下来：
+/// 排在最前（q 最高）的是中文就用中文，是别的语言就用英文；没有这个头时返回 null（等下一个请求）
+export function langFromAcceptLanguage(header: string | null | undefined): NoteLang | null {
+  const ranked = (header ?? "").split(",").map((part, i) => {
+    const [tag, ...params] = part.trim().split(";");
+    const q = Number(params.map((p) => /^\s*q=([\d.]+)/.exec(p)?.[1]).find(Boolean) ?? 1);
+    return { tag: tag.trim(), q: Number.isFinite(q) ? q : 0, i };
+  }).filter((x) => x.tag && x.tag !== "*" && x.q > 0).sort((a, b) => b.q - a.q || a.i - b.i);
+  if (!ranked.length) return null;
+  return /^zh\b/i.test(ranked[0].tag) ? "zh" : "en";
+}
+
 /// 默认文件夹（和文件）名
 export const FOLDER_NAMES = {
   zh: {

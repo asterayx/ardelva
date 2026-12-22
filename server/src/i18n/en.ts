@@ -318,7 +318,7 @@ const assist: Record<string, string> = {
 
 const attach: Record<string, string> = {
   "文件是空的": "The file is empty",
-  "文件超过 30 MB：{name}": "File is over 30 MB: {name}",
+  "文件超过 50 MiB：{name}": "File is over 50 MiB: {name}",
   "不支持的文件类型：{name}": "Unsupported file type: {name}",
   "「{name}」是旧版 Office 格式，请在 Office 或 WPS 中另存为 .{ext}x 后再试。": "\"{name}\" is in an old Office format. Save it as .{ext}x in Office or WPS and try again.",
   "「{name}」请先导出为 Word / Excel / PowerPoint 或 PDF。": "Export \"{name}\" to Word, Excel, PowerPoint or PDF first.",

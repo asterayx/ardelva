@@ -180,6 +180,7 @@ export class MeetingService {
         id TEXT PRIMARY KEY, meeting TEXT NOT NULL, name TEXT NOT NULL, key TEXT NOT NULL, type TEXT NOT NULL, size INTEGER NOT NULL,
         status TEXT NOT NULL, error TEXT, attempts INTEGER NOT NULL DEFAULT 0, next_try INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL
       )`);
+    this.d.sql.exec("CREATE INDEX IF NOT EXISTS meeting_imports_meeting ON meeting_imports(meeting, status)");
     this.d.sql.exec(`
       CREATE TABLE IF NOT EXISTS meeting_enhance (
         meeting TEXT PRIMARY KEY, status TEXT NOT NULL, result TEXT, error TEXT, started INTEGER NOT NULL, finished INTEGER
@@ -271,17 +272,20 @@ export class MeetingService {
   }
   private row(id: string): MeetingRow | null { return this.rows<MeetingRow>("SELECT * FROM meetings WHERE id = ?", id)[0] ?? null; }
 
+  private notePath(id: string): string | null {
+    const row = this.rows<{ path: string; deleted: number }>("SELECT path, deleted FROM notes WHERE id = ?", id)[0];
+    return row && !row.deleted ? row.path : null;
+  }
+
   private view(r: MeetingRow): Meeting {
-    const note = this.d.notes.find({ id: r.note_id });
-    const tr = this.d.notes.find({ id: r.transcript_id });
     const c = this.rows<{ status: string; n: number; ms: number }>(
       "SELECT status, COUNT(*) AS n, COALESCE(SUM(duration), 0) AS ms FROM meeting_chunks WHERE meeting = ? AND track != 'others' GROUP BY status", r.id);
     const count = (s: string) => c.find((x) => x.status === s)?.n ?? 0;
     const last = this.rows<{ t: number | null }>("SELECT MAX(at + duration) AS t FROM meeting_chunks WHERE meeting = ?", r.id)[0]?.t ?? null;
     return {
       id: r.id, eventKey: r.event_key, title: r.title, start: r.start,
-      noteId: r.note_id, notePath: note && !note.deleted ? note.path : null,
-      transcriptId: r.transcript_id, transcriptPath: tr && !tr.deleted ? tr.path : null,
+      noteId: r.note_id, notePath: this.notePath(r.note_id),
+      transcriptId: r.transcript_id, transcriptPath: this.notePath(r.transcript_id),
       // recordedMs：已经转写出来的时长（还在转写、没转写成的不算）；retryable：没转写成、录音还在、可以重新转写的段
       chunks: { pending: count("pending"), done: count("done"), failed: count("failed"), recordedMs: c.find((x) => x.status === "done")?.ms ?? 0,
         retryable: this.rows<{ n: number }>("SELECT COUNT(*) AS n FROM meeting_chunks WHERE meeting = ? AND track != 'others' AND status = 'failed' AND r2_key IS NOT NULL", r.id)[0]?.n ?? 0 },
@@ -296,7 +300,59 @@ export class MeetingService {
   }
 
   list(): Meeting[] {
-    return this.rows<MeetingRow>("SELECT * FROM meetings ORDER BY COALESCE(start, created) DESC LIMIT 500").map((r) => this.view(r));
+    const list = this.rows<MeetingRow>("SELECT * FROM meetings ORDER BY COALESCE(start, created) DESC LIMIT 500");
+    if (!list.length) return [];
+    const ids = list.map((r) => r.id);
+    const placeholders = (n: number) => Array(n).fill("?").join(",");
+    const noteIds = [...new Set(list.flatMap((r) => [r.note_id, r.transcript_id]).filter(Boolean))];
+    const paths = new Map<string, string>();
+    for (let i = 0; i < noteIds.length; i += 200) {
+      const slice = noteIds.slice(i, i + 200);
+      for (const n of this.rows<{ id: string; path: string }>(
+        `SELECT id, path FROM notes WHERE deleted = 0 AND id IN (${placeholders(slice.length)})`, ...slice,
+      )) paths.set(n.id, n.path);
+    }
+    const chunkMap = new Map<string, { pending: number; done: number; failed: number; recordedMs: number; retryable: number }>();
+    const lastMap = new Map<string, number | null>();
+    const impPending = new Map<string, number>();
+    const impFailed = new Map<string, { name: string; error: string }[]>();
+    for (let i = 0; i < ids.length; i += 200) {
+      const slice = ids.slice(i, i + 200);
+      const ph = placeholders(slice.length);
+      for (const c of this.rows<{ meeting: string; status: string; n: number; ms: number; retryable: number }>(
+        `SELECT meeting, status, COUNT(*) AS n, COALESCE(SUM(duration), 0) AS ms,
+          SUM(CASE WHEN status = 'failed' AND r2_key IS NOT NULL THEN 1 ELSE 0 END) AS retryable
+         FROM meeting_chunks WHERE track != 'others' AND meeting IN (${ph}) GROUP BY meeting, status`, ...slice,
+      )) {
+        const st = chunkMap.get(c.meeting) ?? { pending: 0, done: 0, failed: 0, recordedMs: 0, retryable: 0 };
+        if (c.status === "pending") st.pending = c.n;
+        else if (c.status === "done") { st.done = c.n; st.recordedMs = c.ms; }
+        else if (c.status === "failed") { st.failed = c.n; st.retryable = c.retryable; }
+        chunkMap.set(c.meeting, st);
+      }
+      for (const l of this.rows<{ meeting: string; t: number | null }>(
+        `SELECT meeting, MAX(at + duration) AS t FROM meeting_chunks WHERE meeting IN (${ph}) GROUP BY meeting`, ...slice,
+      )) lastMap.set(l.meeting, l.t);
+      for (const p of this.rows<{ meeting: string; n: number }>(
+        `SELECT meeting, COUNT(*) AS n FROM meeting_imports WHERE status = 'pending' AND meeting IN (${ph}) GROUP BY meeting`, ...slice,
+      )) impPending.set(p.meeting, p.n);
+      for (const f of this.rows<{ meeting: string; name: string; error: string | null }>(
+        `SELECT meeting, name, error FROM meeting_imports WHERE status = 'failed' AND meeting IN (${ph}) ORDER BY created`, ...slice,
+      )) {
+        const arr = impFailed.get(f.meeting) ?? [];
+        arr.push({ name: f.name, error: f.error ?? "" });
+        impFailed.set(f.meeting, arr);
+      }
+    }
+    return list.map((r) => ({
+      id: r.id, eventKey: r.event_key, title: r.title, start: r.start,
+      noteId: r.note_id, notePath: paths.get(r.note_id) ?? null,
+      transcriptId: r.transcript_id, transcriptPath: paths.get(r.transcript_id) ?? null,
+      chunks: chunkMap.get(r.id) ?? { pending: 0, done: 0, failed: 0, recordedMs: 0, retryable: 0 },
+      captions: this.info(r).captions ?? null,
+      lastAt: lastMap.get(r.id) ?? null,
+      imports: { pending: impPending.get(r.id) ?? 0, failed: impFailed.get(r.id) ?? [] },
+    }));
   }
 
   get(id: string): Meeting {

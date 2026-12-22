@@ -185,12 +185,21 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   const [loaded, setLoaded] = useState(false);
   const [rows, setRows] = useState<RowOut[]>([]);
   const [total, setTotal] = useState(0);
-  const [pages, setPages] = useState(1);
+  const [paging, setPaging] = useState(false);
+  const [rowError, setRowError] = useState<{ message: string; append: boolean } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [missing, setMissing] = useState(false);
   const [selecting,setSelecting]=useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [rowDialog, setRowDialog] = useState<string | null>(() => new URLSearchParams(urlSearch).get("row"));
+  const [renamingView, setRenamingView] = useState<{ id: string; name: string } | null>(null);
+  useEffect(() => {
+    const sp = new URLSearchParams(urlSearch);
+    const r = sp.get("row");
+    const v = sp.get("view");
+    setRowDialog(r);
+    if (v !== null) setViewId(v);
+  }, [urlSearch]);
   const [colDialog, setColDialog] = useState<{ column?: Column; after?: string } | null>(null);
   const [pop, setPop] = useState<{ kind: "filter" | "sort" | "fields"; anchor: HTMLElement } | null>(null);
   const [editingName, setEditingName] = useState(false);
@@ -228,24 +237,60 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   const viewKey = view ? JSON.stringify([view.filters, view.match, view.sorts]) : "";
   const [sourceSeq,setSourceSeq] = useState<number>();
   const reqRef = useRef(0);
-  const loadRows = useCallback(async () => {
+  const snapshot = useRef({ rows, selected });
+  snapshot.current = { rows, selected };
+  const loadRows = useCallback(async (previous?: { rows: RowOut[]; seq?: number }) => {
     if (!view) return;
     const req = ++reqRef.current;
+    const append = !!previous;
+    const depth = snapshot.current.rows.length + (append ? PAGE : 0);
+    setRowError(null);
+    setPaging(true);
     try {
-      const r = await Tables.query(id, { filters: view.filters, match: view.match, sorts: view.sorts, search: search.trim() || undefined, limit: PAGE * pages });
+      const query = (offset: number) => Tables.query(id, {
+        filters: view.filters, match: view.match, sorts: view.sorts,
+        search: search.trim() || undefined, offset, limit: PAGE,
+      });
+      let r = await query(previous?.rows.length ?? 0);
       if (req !== reqRef.current) return;
+      // 版本变化后的偏移量不再可靠。重新定位到第一页，不拼接两个版本。
+      if (previous && previous.seq !== r.seq) {
+        previous = undefined;
+        r = await query(0);
+        if (req !== reqRef.current) return;
+      }
+      const next = previous ? [...previous.rows, ...r.rows] : r.rows;
+      // 保持当前浏览深度。全部页面属于同一快照后再替换，避免刷新时滚动条缩回第一页。
+      while (!previous && next.length < Math.min(depth, r.total)) {
+        const page = await query(next.length);
+        if (req !== reqRef.current) return;
+        if (page.seq !== r.seq || !page.rows.length)
+          throw Error(t("表格已变化，请重新加载。"));
+        next.push(...page.rows);
+      }
+      const old = new Map(snapshot.current.rows.map(row => [row.id, row.rev]));
+      setSelected(ids => ids.size ? new Set(next.filter(row => ids.has(row.id) && old.get(row.id) === row.rev).map(row => row.id)) : ids);
       setLoaded(true);
       setSourceSeq(r.seq);
-      setRows(r.rows);
+      setRows(next);
       setTotal(r.total);
-    } catch (e) { if(req===reqRef.current)toast(errorText(e)); }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id, viewKey, search, pages]);
+    } catch (e) {
+      if (req === reqRef.current) setRowError({ message: errorText(e), append });
+    }
+    finally { if (req === reqRef.current) setPaging(false); }
+  }, [id, view?.id, viewKey, search]);
   useEffect(() => {
+    setPaging(true);
     const h = setTimeout(() => void loadRows(), search ? 250 : 0);
-    return () => { clearTimeout(h);reqRef.current++; };
+    return () => { clearTimeout(h); reqRef.current++; };
   }, [loadRows, version, search]);
-  useEffect(()=>setSelected(new Set()),[view?.id,viewKey,search]);
+  useEffect(() => {
+    setSelected(new Set());
+    setRows([]);
+    setTotal(0);
+    setLoaded(false);
+    setRowError(null);
+  }, [id, view?.id, viewKey, search]);
 
   // 视图改了：先在本地生效，停一会儿再存到服务器
   const saveTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -297,13 +342,19 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   const deleteSelected = async () => {
     const ids = [...selected];
     if (!ids.length) return;
+    const chosen = rows.filter(row => selected.has(row.id));
+    if (chosen.length !== ids.length) return toast(t("所选行已变化，请重新选择"));
     if (!await confirm.ask(t("删除选中的 {n} 行？", { n: ids.length }), { body: t("之后可以在「更多 → 修改记录」里恢复。"), confirm: t("删除"), danger: true })) return;
     try {
-      await Tables.deleteRows(id, ids);
+      if (snapshot.current.selected !== selected || snapshot.current.rows !== rows) {
+        toast(t("所选行已变化，请重新选择"));
+        return;
+      }
+      await Tables.deleteRows(id, chosen, sourceSeq);
       setSelected(new Set());
       setRows((list) => list.filter((r) => !ids.includes(r.id)));
       setTotal((n) => n - ids.length);
-    } catch (e) { toast(errorText(e)); }
+    } catch (e) { toast(errorText(e)); void loadRows(); }
   };
 
   /// 复制 ```view 块，贴到笔记里就显示这张表（这个视图）
@@ -362,13 +413,14 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   const viewMenu = (el: HTMLElement, v: TableView) => {
     if (!meta) return;
     ctx.open(el, [
-      { label: t("改名"), icon: Pencil, run: async () => {
-        const name = prompt(t("视图名称"), v.name)?.trim();
-        if (name) await setViews(meta.views.map((x) => (x.id === v.id ? { ...x, name } : x)));
-      } },
+      { label: t("改名"), icon: Pencil, run: () => setRenamingView({ id: v.id, name: v.name }) },
       { label: t("嵌入到笔记"), icon: FileText, run: () => copyEmbed(v) },
       { label: t("复制视图"), icon: Copy, run: () => void setViews([...meta.views, { ...v, id: "", name: t("{name} 副本", { name: v.name }) }], "") },
-      { label: t("删除视图"), icon: Trash2, danger: true, disabled: meta.views.length <= 1, run: () => void setViews(meta.views.filter((x) => x.id !== v.id)).then(() => setViewId(null)) },
+      { label: t("删除视图"), icon: Trash2, danger: true, disabled: meta.views.length <= 1, run: async () => {
+        if (!(await confirm.ask(t("删除视图「{name}」？", { name: v.name }), { body: t("该视图的筛选、排序和列布局将被永久删除。"), confirm: t("删除"), danger: true }))) return;
+        await setViews(meta.views.filter((x) => x.id !== v.id));
+        setViewId(null);
+      } },
     ]);
   };
 
@@ -406,7 +458,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
           </button>
           {meta.views.map((v) => (
             <div key={v.id} className="dt-view-group">
-            <button aria-pressed={v.id===view.id} className={`dt-view ${v.id === view.id ? "on" : ""}`} onClick={() => { setViewId(v.id); setPages(1); }}
+            <button aria-pressed={v.id===view.id} className={`dt-view ${v.id === view.id ? "on" : ""}`} onClick={() => { setViewId(v.id); }}
               onContextMenu={(e) => { e.preventDefault(); viewMenu(e.currentTarget, v); }}>
               {v.name}
             </button>
@@ -421,7 +473,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
           <button className={`btn sm ${hiddenCount ? "dt-active" : "ghost"}`} onClick={(e) => setPop({ kind: "fields", anchor: e.currentTarget })}><EyeOff size={14} />{hiddenCount ? t("隐藏了 {n} 列", { n: hiddenCount }) : t("列")}</button>
           <div className="dt-search">
             <Search size={14} />
-            <input aria-label={t("搜索")} value={search} onChange={(e) => { setSearch(e.target.value); setPages(1); }} placeholder={t("搜索")} />
+            <input aria-label={t("搜索")} value={search} onChange={(e) => { setSearch(e.target.value); }} placeholder={t("搜索")} />
             {search && <button className="icon-btn xs" onClick={() => setSearch("")} aria-label={t("清除")}><X size={12} /></button>}
           </div>
           <span className="dt-space" />
@@ -451,7 +503,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
         </div>
         {meta.description && <p className="dt-desc">{meta.description}</p>}
         {suggestions.length > 0 && <SuggestionBar tableId={id} list={suggestions} onDone={(sid) => setSuggestions((l) => l.filter((x) => x.id !== sid))} onOpenRow={setRowDialog} />}
-        <Grid selecting={selecting} rowHeight={density.height} loaded={loaded} filtered={!!(filterCount || search)} table={meta} tables={allTables} view={view} columns={columns} rows={rows} selected={selected} setSelected={setSelected}
+        {(loaded || !rowError) && <Grid selecting={selecting} rowHeight={density.height} loaded={loaded} filtered={!!(filterCount || search)} table={meta} tables={allTables} view={view} columns={columns} rows={rows} selected={selected} setSelected={setSelected}
           onSave={save} onOpenRow={setRowDialog} onAddRow={addRow}
           onColumnMenu={(el, c) => ctx.open(el, [
             { label: t("编辑列"), icon: Pencil, run: () => setColDialog({ column: c }) },
@@ -469,10 +521,13 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
             },
           ])}
           onAddColumn={() => setColDialog({})}
-          onResize={(colId, w) => setView({ widths: { ...(view.widths ?? {}), [colId]: w } })} />
+          onResize={(colId, w) => setView({ widths: { ...(view.widths ?? {}), [colId]: w } })} />}
         <div className="dt-foot" role="status">
-          <span>{search || filterCount ? t("{n} 行符合条件（共 {all} 行）", { n: total, all: meta.rows }) : t("共 {n} 行", { n: total })}</span>
-          {rows.length < total && <button className="btn sm ghost" onClick={() => setPages(pages + 1)}>{t("再显示 {n} 行", { n: Math.min(PAGE, total - rows.length) })}</button>}
+          {rowError && <div className="error-text" role="alert">{rowError.message}{" "}
+            <button className="btn sm" disabled={paging} onClick={() => void loadRows(rowError.append ? { rows, seq: sourceSeq } : undefined)}>{t("重试")}</button>
+          </div>}
+          {loaded && !rowError && <span>{search || filterCount ? t("{n} 行符合条件（共 {all} 行）", { n: total, all: meta.rows }) : t("共 {n} 行", { n: total })}</span>}
+          {!rowError && rows.length < total && <button className="btn sm ghost" disabled={paging} onClick={() => void loadRows({ rows, seq: sourceSeq })}>{t("再显示 {n} 行", { n: Math.min(PAGE, total - rows.length) })}</button>}
         </div>
       </TablePage>
       {chartOpen && <ChartDialog table={meta} view={view} onClose={() => setChartOpen(false)} />}
@@ -480,7 +535,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
       {addRows && <AddRowsDialog table={meta} onClose={() => setAddRows(false)}
         prepare={() => tableSource(id, view, [], sourceSeq)}
         onSubmit={(prompt, attachments, source) => { setAddRows(false); setAgentOpen(true); setAgentReq({ seq: Date.now(), source, prompt, attachments }); }} />}
-      {pop?.kind === "filter" && <Popover anchor={pop.anchor} onClose={() => setPop(null)} width={480}><FilterEditor table={meta} view={view} onChange={(p) => { setView(p); setPages(1); }} /></Popover>}
+      {pop?.kind === "filter" && <Popover anchor={pop.anchor} onClose={() => setPop(null)} width={480}><FilterEditor table={meta} view={view} onChange={(p) => { setView(p); }} /></Popover>}
       {pop?.kind === "sort" && <Popover anchor={pop.anchor} onClose={() => setPop(null)} width={360}><SortEditor table={meta} view={view} onChange={(p) => setView(p)} /></Popover>}
       {pop?.kind === "fields" && <Popover anchor={pop.anchor} onClose={() => setPop(null)} width={280}>
         <FieldsEditor table={meta} view={view} onChange={(p) => setView(p)} onReorder={async (ids) => { try { setMeta(await Tables.reorderColumns(id, ids)); } catch (e) { toast(errorText(e)); } }} />
@@ -488,7 +543,26 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
       {colDialog && <ColumnDialog table={meta} tables={allTables} column={colDialog.column} after={colDialog.after} onClose={() => setColDialog(null)}
         onSaved={(m) => { setMeta(m); setColDialog(null); void loadRows(); }} />}
       {rowDialog && <RowDialog table={meta} tables={allTables} rowId={rowDialog} onClose={() => setRowDialog(null)} onHistory={() => setHistory({ row: rowDialog })}
-        onChanged={replaceRow} onDeleted={(rid) => { setRows((l) => l.filter((r) => r.id !== rid)); setTotal((n) => n - 1); setRowDialog(null); }} />}
+        onChanged={replaceRow} onDeleted={(rid) => { setSelected(new Set()); setRows((l) => l.filter((r) => r.id !== rid)); setTotal((n) => n - 1); setRowDialog(null); }} />}
+      {renamingView && (
+        <Modal title={t("视图名称")} onClose={() => setRenamingView(null)} actions={<>
+          <button className="btn ghost" onClick={() => setRenamingView(null)}>{t("取消")}</button>
+          <button className="btn primary" disabled={!renamingView.name.trim()} onClick={async () => {
+            const name = renamingView.name.trim();
+            if (!name) return;
+            await setViews(meta.views.map((x) => (x.id === renamingView.id ? { ...x, name } : x)));
+            setRenamingView(null);
+          }}>{t("保存")}</button>
+        </>}>
+          <input className="input" autoFocus value={renamingView.name} onChange={(e) => setRenamingView({ ...renamingView, name: e.target.value })}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.nativeEvent.isComposing && renamingView.name.trim()) {
+                e.preventDefault();
+                void setViews(meta.views.map((x) => (x.id === renamingView.id ? { ...x, name: renamingView.name.trim() } : x))).then(() => setRenamingView(null));
+              }
+            }} />
+        </Modal>
+      )}
       {confirm.node}
       {ctx.node}
     </>
@@ -1188,7 +1262,7 @@ function RowDialog({ table, tables, rowId, onClose, onChanged, onDeleted, onHist
     <Modal title={row ? title : t("记录")} onClose={onClose} actions={<>
       {row && <button className="btn danger" style={{ marginRight: "auto" }} onClick={async () => {
         if (!await confirm.ask(t("删除这一行？"), { confirm: t("删除"), danger: true })) return;
-        try { await Tables.deleteRows(table.id, [rowId]); onDeleted(rowId); } catch (e) { toast(errorText(e)); }
+        try { await Tables.deleteRows(table.id, [row]); onDeleted(rowId); } catch (e) { toast(errorText(e)); }
       }}><Trash2 size={14} />{t("删除")}</button>}
       {row && <button className="btn" onClick={onHistory}><History size={14} />{t("修改记录")}</button>}
       <button className="btn primary" onClick={onClose}>{t("完成")}</button>

@@ -36,6 +36,7 @@ import { lazyService, lazyToolService } from "./lazyService";
 import { DurableObject } from "cloudflare:workers";
 import { connect } from "cloudflare:sockets";
 import { assertPublicHost, configureNetGuard } from "./netguard";
+import { checkOrigin } from "./originCheck";
 
 /// 会话闲置多少天后失效（SESSION_IDLE_DAYS，默认 90；0 表示不过期）
 const sessionIdleDays = (env: Env) => { const n = Number(env.SESSION_IDLE_DAYS ?? 90); return Number.isFinite(n) && n >= 0 ? n : 90; };
@@ -49,6 +50,7 @@ import { Runner } from "./runner";
 import { SecretBox, sendPush, pushConfigured } from "./secure";
 import { completeText } from "./llm";
 import { MemoryService, notesBridge, type MemoryNotes } from "./memory";
+import { statsPeriod } from "./calendar/time";
 import { TaskService, localParts } from "./tasks";
 import { Sessions, isTestSession, type Profile } from "./sessions";
 import { applyOps, obsoleteSecrets, publicConfig, type ConfigOp } from "./configsync";
@@ -70,7 +72,7 @@ import { extractPage, readWebPage } from "./tools/web";
 import { defaultSandboxGetter } from "./tools/sandbox";
 import { pickDevice } from "./devicetools";
 import { noteSettings } from "./notes/template";
-import { pinFolderSettings } from "./notes/lang";
+import { langFromAcceptLanguage, pinFolderSettings } from "./notes/lang";
 import { NotesService } from "./notes";
 import { RecentService } from "./recent";
 import { SkillsService } from "./skills";
@@ -1201,6 +1203,20 @@ export class UserAgent extends DurableObject<Env> {
     }
     return this.confirmed;
   }
+  /// 新账号：在写任何内容（手帐、默认文件夹、模板）之前，按这台设备的语言定下账号语言。
+  /// 只做一次；用户自己选过的不改，老账号没有这个标记也不受影响
+  private chooseLanguage(req: Request) {
+    if (this.demoVisitor) return;
+    const c = this.store.config();
+    if (!this.store.getKV("language.pending")) return;
+    const lang = langFromAcceptLanguage(req.headers.get("accept-language"));
+    if (!lang) return;
+    this.store.deleteKV("language.pending");
+    if (c.settings.language) return;
+    this.store.setConfig({ ...c, settings: { ...c.settings, language: lang } });
+    this.store.bumpConfigRev();
+  }
+
   private confirmAccount() {
     if (this.confirmed || !this.userId) return;
     this.confirmed = true;
@@ -1386,12 +1402,10 @@ export class UserAgent extends DurableObject<Env> {
   private sandboxStats(days: number): SandboxStats {
     const tz = this.timeZone();
     const n = Math.min(Math.max(Math.round(days) || 7, 1), 30);
-    const today = localParts(Date.now(), tz);
-    const dates: string[] = [];
-    for (let k = n - 1; k >= 0; k--) dates.push(new Date(Date.UTC(today.y, today.m - 1, today.d - k)).toISOString().slice(0, 10));
+    const { dates, since } = statsPeriod(n, tz);
     const keyOf = (ms: number) => { const p = localParts(ms, tz); return `${p.y}-${String(p.m).padStart(2, "0")}-${String(p.d).padStart(2, "0")}`; };
     const byDay = new Map(dates.map((d) => [d, { date: d, runs: 0, totalMs: 0 }]));
-    const calls = this.apiLog.list({ since: Date.now() - (n + 1) * 86400_000, kind: "sandbox", limit: 10000 })
+    const calls = this.apiLog.list({ since, kind: "sandbox", limit: 10000 })
       .filter((c) => byDay.has(keyOf(c.ts)));
     let totalMs = 0, maxMs = 0, errors = 0, cold = 0, coldMs = 0;
     for (const c of calls) {
@@ -1416,13 +1430,7 @@ export class UserAgent extends DurableObject<Env> {
   private stats(days: number) {
     const tz = this.timeZone();
     const n = Math.min(Math.max(Math.round(days) || 7, 1), 90);
-    const today = localParts(Date.now(), tz);
-    const dates: string[] = [];
-    for (let k = n - 1; k >= 0; k--) {
-      const d = new Date(Date.UTC(today.y, today.m - 1, today.d - k));
-      dates.push(d.toISOString().slice(0, 10));
-    }
-    const since = Date.now() - (n + 1) * 86400_000;
+    const { dates, since } = statsPeriod(n, tz);
     const logs = this.store.runLogs({ since, limit: 5000 }).filter((l) => l.status !== "running");
     const keyOf = (ms: number) => { const p = localParts(ms, tz); return `${p.y}-${String(p.m).padStart(2, "0")}-${String(p.d).padStart(2, "0")}`; };
     type Agg = { runs: number; ok: number; errors: number; inputTokens: number; outputTokens: number; cacheReadTokens: number; ft: number[]; dur: number[] };
@@ -1522,6 +1530,7 @@ export class UserAgent extends DurableObject<Env> {
       verified = true;
       this.confirmAccount();
       maintain();
+      this.chooseLanguage(req);
       if (url.pathname === "/api/test-tokens" && req.method === "POST") {
         // Require a primary SSO browser session. A token cannot mint a successor.
         const issuer = this.sessions.get(sid);
@@ -1730,13 +1739,18 @@ export class UserAgent extends DurableObject<Env> {
 
   private async route(req: Request, path: string, url: URL, sid: string): Promise<Response> {
     const m = req.method;
-    const seg = path.split("/").filter(Boolean).map(decodeURIComponent);
+    let seg: string[];
+    try { seg = path.split("/").filter(Boolean).map(decodeURIComponent); } catch { return fail("请求路径无效", 400); }
 
     const precondition=req.headers.get("x-ardelva-revisions");
     if (precondition!==null) {
       let versions: unknown;
       try { versions=JSON.parse(precondition); } catch { return fail("文件版本无效",400); }
       if (!this.notes.matchesVersions(versions)) return fail("文件已变化，请核对同步后的内容再重试",409);
+    }
+
+    if (path === "/origin-check" && (m === "GET" || m === "POST")) {
+      return Response.json(await checkOrigin(this.env, { force: m === "POST" }), { headers: { "cache-control": "private, no-store" } });
     }
 
     if (path === "/me" && m === "GET") {
@@ -1875,6 +1889,14 @@ export class UserAgent extends DurableObject<Env> {
       return json({ ...this.configState(), rev });
     }
 
+    if (path === "/conversation-search" && m === "POST") {
+      const { query, trashed, before, paged } = await req.json<{ query?: string; trashed?: boolean; before?: number; paged?: boolean }>();
+      if (typeof query !== "string" || !query.trim() || query.length > 512) return fail("无效的搜索词");
+      if (before !== undefined && (!Number.isSafeInteger(before) || before <= 0)) return fail("无效的搜索游标");
+      const page = this.store.searchConversations(query.trim(), trashed === true, before);
+      return json(paged ? page : page.hits);
+    }
+
     if (seg[0] === "conversations") {
       if (seg.length === 1) {
         if (m === "GET") {
@@ -1928,7 +1950,15 @@ export class UserAgent extends DurableObject<Env> {
           return json({ ok: true });
         }
         if (m === "DELETE") {
+          const linked = this.tasks.list().find(task => task.convId === id);
+          const action = url.searchParams.get("taskAction");
+          if (linked && (linked.id !== url.searchParams.get("taskId") || (action !== "pause" && action !== "keep"))) {
+            return fail("请先选择是否停用关联的定时任务", 409);
+          }
+          if ((linked && url.searchParams.get("taskRevision") !== String(linked.revision ?? 0))
+            || (!linked && url.searchParams.has("taskId"))) return fail("任务已变化，请重新确认删除。", 409);
           this.removeConversation(id);
+          if (linked) this.tasks.replaceConversation(linked.id, id, action === "pause");
           return json({ ok: true });
         }
       }
@@ -1974,13 +2004,14 @@ export class UserAgent extends DurableObject<Env> {
             return json({ ok: true });
           case "tool-results": {
             const b = await req.json<ToolResultBody>();
-            const r = this.runner.toolResult(id, b.callId, { text: b.text ?? "", isError: !!b.isError, files: b.files ?? null });
+            const r = this.runner.toolResult(id, b.callId, { text: b.text ?? "", isError: !!b.isError, files: b.files ?? null }, b.requestId);
             return "error" in r ? fail(r.error, 409) : json(r);
           }
           case "approvals": {
             const b = await req.json<ApprovalBody>();
+            if (this.runner.staleApproval(id, b.callId, b.requestId)) return fail("工具请求已变化，请刷新页面或升级客户端", 409);
             // 确认后执行工具可能较慢，在后台完成
-            this.ctx.waitUntil(this.runner.approval(id, b.callId, !!b.approved).catch((e) => console.error(e)));
+            this.ctx.waitUntil(this.runner.approval(id, b.callId, !!b.approved, b.requestId).catch((e) => console.error(e)));
             return json({ ok: true });
           }
         }
@@ -1999,7 +2030,7 @@ export class UserAgent extends DurableObject<Env> {
       if (target.username || target.password) return fail("请移除网址中的登录信息");
       try {
         const page = await readWebPage(target, config, {
-          userId:this.userId, signal:req.signal, secret:key=>this.secret(key), docDeps:()=>this.attachmentDeps(),
+          userId:this.userId, signal:req.signal, secret:key=>this.secret(key), docDeps:()=>this.attachmentDeps(), env:this.env,
         });
         if (page.content.length > 250000) return fail("网页过长，请按章节提供网址",413);
         return json(page);
@@ -2069,7 +2100,8 @@ export class UserAgent extends DurableObject<Env> {
       }
       if (m === "GET") {
         const key = path.replace(/^\/blobs\//, "");
-        const decoded = decodeURIComponent(key);
+        let decoded: string;
+        try { decoded = decodeURIComponent(key); } catch { return fail("请求路径无效", 400); }
         if (!decoded.startsWith(`u/${this.userId}/`)) return fail("无权访问", 403);
         const obj = await this.env.FILES.get(decoded);
         if (!obj) return fail("文件不存在", 404);
@@ -2116,12 +2148,16 @@ export class UserAgent extends DurableObject<Env> {
     // 外部 API 调用：按服务汇总 / 明细
     if (path === "/api-calls/summary" && m === "GET") {
       const days = Math.min(Math.max(Number(url.searchParams.get("days")) || 7, 1), 30);
-      return json(this.apiLog.summary(Date.now() - days * 86400_000));
+      const { since } = statsPeriod(Math.round(days), this.timeZone());
+      const items = this.apiLog.summary(since);
+      return json(url.searchParams.has("period") ? { since, items } : items);
     }
     if (path === "/api-calls" && m === "GET") {
       const q = url.searchParams;
       return json(this.apiLog.list({
         since: Number(q.get("since")) || 0, kind: q.get("kind") || undefined, service: q.get("service") || undefined,
+        model: q.has("model") ? q.get("model") : q.has("modelNull") ? null : undefined,
+        note: q.has("note") ? q.get("note") : q.has("noteNull") ? null : undefined,
         errorsOnly: q.get("errors") === "1", limit: Math.min(Number(q.get("limit")) || 100, 1000),
       }));
     }

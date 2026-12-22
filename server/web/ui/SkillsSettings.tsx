@@ -106,20 +106,20 @@ function PersonalSkillsSection() {
                   <div className="skill-meta">{t("{n} 个文件", { n: s.files })} · {formatSize(s.size)}{s.source?.startsWith("builtin:") ? <> · {t("内置技能")}</> : s.source && <> · {tx("来自 {source}", { source: s.source.startsWith("http") ? <a href={s.source} target="_blank" rel="noreferrer">{s.source.replace(/^https:\/\/github\.com\//, "")}</a> : s.source })}</>}</div>
                 </div>
                 <div className="skill-actions">
-                  <button className="icon-btn" title={t("打开 SKILL.md")} onClick={() => navigate(`/notes/${s.id}`)}><FileText size={15} /></button>
+                  <button className="icon-btn" title={t("打开 SKILL.md")} aria-label={t("打开 SKILL.md")} onClick={() => navigate(`/notes/${s.id}`)}><FileText size={15} /></button>
                   {s.source?.startsWith("builtin:") && (
-                    <button className="icon-btn" title={t("恢复成内置版本")} disabled={!!busy} onClick={async () => {
+                    <button className="icon-btn" title={t("恢复成内置版本")} aria-label={t("恢复成内置版本")} disabled={!!busy} onClick={async () => {
                       if (await confirm.ask(t("把「{name}」恢复成内置版本？", { name: s.name }), { body: t("技能文件夹里的文件换成应用自带的最新版本，你对这些文件的修改会丢失（引用的知识库页面不受影响）。"), confirm: t("恢复") })) void run(`u:${s.folder}`, () => SkillsAPI.update(s.folder));
                     }}>
                       <RefreshCw size={15} className={busy === `u:${s.folder}` ? "spin" : ""} />
                     </button>
                   )}
                   {s.source?.startsWith("https://github.com/") && (
-                    <button className="icon-btn" title={t("从 GitHub 更新")} disabled={!!busy} onClick={() => void run(`u:${s.folder}`, () => SkillsAPI.update(s.folder))}>
+                    <button className="icon-btn" title={t("从 GitHub 更新")} aria-label={t("从 GitHub 更新")} disabled={!!busy} onClick={() => void run(`u:${s.folder}`, () => SkillsAPI.update(s.folder))}>
                       <RefreshCw size={15} className={busy === `u:${s.folder}` ? "spin" : ""} />
                     </button>
                   )}
-                  <button className="icon-btn" title={t("删除")} disabled={!!busy} onClick={async () => {
+                  <button className="icon-btn" title={t("删除")} aria-label={t("删除")} disabled={!!busy} onClick={async () => {
                     if (await confirm.ask(t("删除技能「{name}」？", { name: s.name }), { body: t("「{path}」整个文件夹移进笔记回收站，可以恢复。", { path: `${data.dir}/${s.folder}` }), confirm: t("删除"), danger: true })) void run("rm", () => SkillsAPI.remove(s.folder));
                   }}><Trash2 size={15} /></button>
                 </div>

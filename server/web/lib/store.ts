@@ -1,7 +1,11 @@
 // 全局状态：对话列表、各对话的消息、运行状态。WebSocket 事件和 REST 结果都汇到这里
 import { applyDeltas, type Delta } from "./joinDelta";
 import { create } from "zustand";
-import { API, type ChatMessage, type ConversationSummary, type Conversation, type RunRecord } from "./api";
+import { API, auth, type PendingCall, type ChatMessage, type ConversationSummary, type Conversation, type RunRecord } from "./api";
+
+export function callKey(run: RunRecord, p: PendingCall): string {
+  return JSON.stringify([auth.userId, run.convId, run.logId, run.step, p.kind, p.requestId ?? p.callId]);
+}
 
 interface State {
   conversations: ConversationSummary[];
@@ -107,7 +111,7 @@ export const useStore = create<State>((set, get) => ({
   // 分页读：第一页（最近的 100 个）到了就显示，其余的在后面一页页接上，对话很多时不用等全部读完
   async loadList() {
     const turn = ++listTurn, started = Date.now();
-    set({ listFailed: false });
+    set({ listFailed: false, listComplete: false });
     const seen = new Set<string>();
     let cursor: string | null = null;
     for (;;) {

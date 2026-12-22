@@ -100,10 +100,16 @@ struct ChatView: View {
     @State private var processing = 0
     @State private var translating: TranslateText?
     @State private var previewURL: URL?
+    /// 正在看的 .md 文件（按排版显示，不用系统预览的纯文本）
+    @State private var markdownFile: MarkdownFile?
     @State private var speech = SpeechInput()
     /// 实时语音对话（全屏）
     @State private var showVoice = false
-    @FocusState private var inputFocused: Bool
+    @FocusState private var fieldFocused: Bool
+    #if targetEnvironment(macCatalyst)
+    /// Mac 的输入框是自己的 UITextView（ChatInputField），焦点单独记
+    @State private var macFieldFocused = false
+    #endif
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.phoneBarOverlap) private var barOverlap
@@ -161,6 +167,7 @@ struct ChatView: View {
             SaveToNoteSheet(text: c.previewText, clip: c, conversationTitle: conversation?.title ?? String(localized: "对话"), conversationID: conversationID)
         }
         .quickLookPreview($previewURL)
+        .sheet(item: $markdownFile) { MarkdownFileScreen(file: $0, files: allFiles()).environment(cloud) }
         .sheet(item: approvalBinding) { req in
             ApprovalView(request: req, otherConversation: otherConversationTitle(req)) { ok in runner.answerApproval(ok, id: req.id) }
         }
@@ -206,6 +213,7 @@ struct ChatView: View {
         let messages = conversation?.messages ?? []
         let first = history.start(in: messages)
         let chat = ChatRows(Array(messages[first...]))
+        let files = allFiles()
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 20) {
@@ -229,7 +237,7 @@ struct ChatView: View {
                         if !row.steps.isEmpty {
                             ReasoningView(steps: row.steps, active: isRunningHere && !chat.answering && chat.currentProcess == row.id, since: waitingSince)
                         }
-                        if row.showMessage { messageRow(row.message).id(row.message.id) }
+                        if row.showMessage { messageRow(row.message, files: files).id(row.message.id) }
                     }
                     if !isRunningHere, let last = messages.last, last.isNote, last.noteKind == "max_steps" {
                         Button("继续") { submit(String(localized: "继续"), []) }.buttonStyle(.borderedProminent)
@@ -265,7 +273,7 @@ struct ChatView: View {
                 }
             }
             .scrollDismissesKeyboard(.interactively)
-            .onTapGesture { inputFocused = false }
+            .onTapGesture { focusInput(false) }
             .onChange(of: restoreTop) { _, id in
                 guard let id else { return }
                 proxy.scrollTo(id, anchor: .top)
@@ -293,12 +301,13 @@ struct ChatView: View {
         }
     }
 
-    private func messageRow(_ m: ChatMessage) -> some View {
+    private func messageRow(_ m: ChatMessage, files: [OutputFile]) -> some View {
         MessageRow(message: m,
                    hint: m.role == .user ? cloud.hint(for: m.id) : nil,
                    onTranslate: { translating = TranslateText(text: $0) },
                    onExport: export,
-                   onPreview: { previewURL = $0 },
+                   onPreview: preview,
+                   files: files, onFile: openFile,
                    onSpeak: { tts.speak($0) },
                    onSaveNote: { savingNote = NoteDraft(text: $0 ?? conversationMarkdown(), files: $0 == nil ? allFiles() : turnFiles(of: m.id)) })
     }
@@ -340,18 +349,7 @@ struct ChatView: View {
                     attachMenu
                     if store.currentProvider?.supportsEffort == true { effortMenu }
                 }
-                TextField(placeholder, text: $input, axis: .vertical)
-                    .appFont(.body)
-                    .lineLimit(1...(inputFocused ? 6 : 1))
-                    .focused($inputFocused)
-                    #if targetEnvironment(macCatalyst)
-                    // Mac：回车发送，Shift / Option + 回车换行
-                    .onKeyPress(keys: [.return]) { press in
-                        if press.modifiers.contains(.shift) || press.modifiers.contains(.option) { return .ignored }
-                        if canSend { send() }
-                        return .handled
-                    }
-                    #endif
+                inputField
                     .padding(.horizontal, inputFocused ? 10 : 4)
                     .padding(.top, inputFocused ? 10 : 0)
                     .frame(minHeight: inputFocused ? 0 : 44)
@@ -378,6 +376,38 @@ struct ChatView: View {
         .padding(.bottom, barOverlap)
         .frame(maxWidth: .infinity)
         .background(Theme.canvas)
+    }
+
+    /// Mac：回车发送，Shift / Option + 回车换行（ChatInputField，#9）；手机、iPad 回车换行，用发送按钮
+    @ViewBuilder private var inputField: some View {
+        #if targetEnvironment(macCatalyst)
+        ChatInputField(text: $input, placeholder: placeholder, focused: $macFieldFocused,
+                       font: Typography.uiFont(.sans, .regular, size: Typography.scaledSize(.body, typeSize)),
+                       maxLines: macFieldFocused ? 6 : 1,
+                       onReturn: { if canSend { send() } })
+        #else
+        TextField(placeholder, text: $input, axis: .vertical)
+            .appFont(.body)
+            .lineLimit(1...(fieldFocused ? 6 : 1))
+            .focused($fieldFocused)
+        #endif
+    }
+
+    /// 输入框有没有焦点。改焦点用 focusInput
+    private var inputFocused: Bool {
+        #if targetEnvironment(macCatalyst)
+        macFieldFocused
+        #else
+        fieldFocused
+        #endif
+    }
+
+    private func focusInput(_ on: Bool) {
+        #if targetEnvironment(macCatalyst)
+        macFieldFocused = on
+        #else
+        fieldFocused = on
+        #endif
     }
 
     private var attachMenu: some View {
@@ -558,7 +588,7 @@ struct ChatView: View {
         let atts = pending
         pending = []
         // 手机上发出去就收起键盘，把屏幕让给回复（iPad、Mac 屏幕够大，留着方便接着打字）
-        if UIDevice.current.userInterfaceIdiom == .phone { inputFocused = false }
+        if UIDevice.current.userInterfaceIdiom == .phone { focusInput(false) }
         submit(t, atts)
     }
 
@@ -605,7 +635,7 @@ struct ChatView: View {
         Button {
             if !input.isEmpty && !input.hasSuffix("\n") { input += "\n" }
             input += prompt + "\n"
-            inputFocused = true
+            focusInput(true)
         } label: {
             VStack(spacing: 6) {
                 Image(systemName: icon)
@@ -639,6 +669,19 @@ struct ChatView: View {
         return Self.unique(msgs[start...end].flatMap { $0.files ?? [] })
     }
 
+    /// 打开一个本机文件：.md 按排版显示，其余用系统预览
+    private func preview(_ url: URL) {
+        if let file = MarkdownFile(url: url) { markdownFile = file } else { previewURL = url }
+    }
+
+    /// 回复里点了指向某个文件的链接：还没下载的先下载
+    private func openFile(_ file: OutputFile) {
+        if FileManager.default.fileExists(atPath: file.url.path) { preview(file.url); return }
+        Task {
+            do { preview(try await cloud.download(file)) } catch { errorText = String(localized: "下载失败：\(error.localizedDescription)") }
+        }
+    }
+
     private func startClip(_ source: NoteClip.Source) { clipping = NoteClip(source: source) }
 
     private func allFiles() -> [OutputFile] {
@@ -661,7 +704,7 @@ struct ChatView: View {
         let title = conversation?.title ?? String(localized: "导出")
         do {
             let data = try Exporter.make(format, title: title, content: text)
-            previewURL = try ExportStore.save(data, filename: "\(title).\(format.rawValue)").url
+            preview(try ExportStore.save(data, filename: "\(title).\(format.rawValue)").url)
         } catch {
             errorText = String(localized: "导出失败：\(error.localizedDescription)")
         }
@@ -964,6 +1007,9 @@ struct MessageRow: View {
     var onTranslate: (String) -> Void = { _ in }
     var onExport: (String, ExportFormat) -> Void = { _, _ in }
     var onPreview: (URL) -> Void = { _ in }
+    /// 对话里的文件，回复里写到文件名时点了能打开
+    var files: [OutputFile] = []
+    var onFile: (OutputFile) -> Void = { _ in }
     var onSpeak: (String) -> Void = { _ in }
     /// 存为笔记：这条 / 整段对话
     var onSaveNote: (String?) -> Void = { _ in }
@@ -1028,7 +1074,7 @@ struct MessageRow: View {
     private var assistantMessage: some View {
         VStack(alignment: .leading, spacing: 10) {
             if !message.text.isEmpty {
-                ReplyTextView(text: message.text)
+                ReplyTextView(text: message.text, files: files, onFile: onFile)
                     .contextMenu {
                         Button("复制", systemImage: "doc.on.doc") { UIPasteboard.general.string = message.text }
                         Button("翻译", systemImage: "character.bubble") { onTranslate(message.text) }
@@ -1516,6 +1562,12 @@ struct ApprovalView: View {
 /// 助理回复：和笔记的阅读模式同一套排版（两端对齐、标点挤压、衬线西文字体、卡片），高度随内容
 struct ReplyTextView: View {
     let text: String
+    /// 对话里的文件：正文里的链接、图片写的是它们的文件名
+    var files: [OutputFile] = []
+    var onFile: (OutputFile) -> Void = { _ in }
+    @Environment(CloudSession.self) private var cloud: CloudSession?
+    /// 正文里引用的图下载好了几张：变了就让网页重新显示
+    @State private var loadedImages = 0
     @State private var height: CGFloat = 24
     @State private var web: WebPage?
     /// 显示的文字：回复正在生成时每来一小段就更新一次，最多每 0.25 秒交给网页渲染一次，停下来后再渲染最后一次
@@ -1539,7 +1591,7 @@ struct ReplyTextView: View {
 
     var body: some View {
         // 和网页端同一套渲染（App 内置的网页，见 Design/Markdown/WebEmbed.swift）；```view 块画成图，数据来自服务器上的表格
-        WebMarkdownView(text: shown ?? text, height: $height,
+        WebMarkdownView(text: shown ?? text, height: $height, files: files, loadedImages: loadedImages, onFile: onFile,
                         onFullscreen: { html, title in web = WebPage(html: html, title: title) },
                         onNav: { href in
                             if href.hasPrefix("/tables") { table = TableLink(path: href) }
@@ -1552,6 +1604,7 @@ struct ReplyTextView: View {
             .frame(height: height)
             .fullScreenCover(item: $web) { WebPreviewScreen(html: $0.html, title: $0.title) }
             .sheet(item: $table) { TablesSheet(start: $0.path) }
+            .task(id: images.map(\.id)) { await loadImages() }
             .onChange(of: text) { _, new in
                 pending?.cancel()
                 let wait = 0.25 - Date().timeIntervalSince(lastShown)
@@ -1573,6 +1626,81 @@ struct ReplyTextView: View {
                 shown = nil
                 lastShown = .distantPast
             }
+    }
+
+    /// 正文里用 ![说明](图1.svg) 引用的图
+    private var images: [OutputFile] {
+        guard !files.isEmpty, text.contains("![") else { return [] }
+        let plain = text.removingPercentEncoding ?? text
+        return files.filter { $0.remoteKey != nil && FileImagePreview.supports($0.fileExtension) && plain.contains($0.filename) }
+    }
+
+    /// 还没在这台设备上的图先下载
+    private func loadImages() async {
+        guard let cloud else { return }
+        for f in images where !FileManager.default.fileExists(atPath: f.url.path) {
+            guard !Task.isCancelled else { return }
+            if (try? await cloud.download(f)) != nil { loadedImages += 1 }
+        }
+    }
+}
+
+/// 一个 .md 文件（以前生成的「译文.md.txt」也算）。读不出 UTF-8 文字时为 nil，交给系统预览
+struct MarkdownFile: Identifiable {
+    let url: URL
+    let text: String
+    var id: URL { url }
+
+    init?(url: URL) {
+        let name = url.lastPathComponent.lowercased()
+        guard [".md", ".markdown", ".md.txt"].contains(where: { name.hasSuffix($0) }),
+              let text = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+        self.url = url
+        self.text = text
+    }
+}
+
+/// .md 文件的阅读页：和回复同一套排版，里面引用的图显示在原位
+struct MarkdownFileScreen: View {
+    let files: [OutputFile]
+    @State private var file: MarkdownFile
+    @State private var previewURL: URL?
+    @Environment(CloudSession.self) private var cloud
+    @Environment(\.dismiss) private var dismiss
+
+    init(file: MarkdownFile, files: [OutputFile]) {
+        self.files = files
+        _file = State(initialValue: file)
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                ReplyTextView(text: file.text, files: files, onFile: open)
+                    .id(file.id)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 16)
+                    .frame(maxWidth: 820)
+                    .frame(maxWidth: .infinity)
+            }
+            .background(Theme.canvas)
+            .navigationTitle(file.url.lastPathComponent)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) { ShareLink(item: file.url) }
+                ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
+            }
+            .quickLookPreview($previewURL)
+        }
+    }
+
+    private func open(_ f: OutputFile) {
+        Task {
+            if !FileManager.default.fileExists(atPath: f.url.path) {
+                guard (try? await cloud.download(f)) != nil else { return }
+            }
+            if let md = MarkdownFile(url: f.url) { file = md } else { previewURL = f.url }
+        }
     }
 }
 

@@ -117,6 +117,42 @@ export function ConversationsPage({ id, mode, menu }: { id?: string; mode: "home
   );
 }
 
+function useMessageSearch(query: string, trashed: boolean) {
+  const [result, setResult] = useState<{ hits: Map<string, string>; more: boolean; before?: number; error?: boolean }>();
+  const [request, setRequest] = useState<{ before?: number; hits?: Map<string, string> }>({});
+  useEffect(() => {
+    setResult(undefined);
+    setRequest({});
+  }, [query, trashed]);
+  useEffect(() => {
+    if (!query) return;
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      const hits = new Map(request.hits);
+      let before = request.before;
+      try {
+        // 自动推进少量批次，长历史由用户决定是否继续。
+        for (let i = 0; i < 4; i++) {
+          const page = await API.searchConversations(query, trashed, controller.signal, before);
+          if (controller.signal.aborted) return;
+          for (const r of page.hits) if (!hits.has(r.id)) hits.set(r.id, r.snippet);
+          before = page.next;
+          if (!before || hits.size >= 100) break;
+        }
+        setResult({ hits, more: !!before, before });
+      } catch {
+        if (!controller.signal.aborted) setResult({ hits, more: true, error: true, before });
+      }
+    }, request.before ? 0 : 250);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [query, trashed, request]);
+  const resume = () => {
+    setRequest({ before: result?.before, hits: result?.hits });
+    setResult(undefined);
+  };
+  return { hits: result?.hits ?? request.hits, searching: !!query && !result, incomplete: !!query && (!result || result.more), result, resume };
+}
+
 function ConversationList({ id, menu }: { id?: string; menu: ReactNode }) {
   const [, navigate] = useLocation();
   const conversations = useStore((s) => s.conversations);
@@ -127,13 +163,16 @@ function ConversationList({ id, menu }: { id?: string; menu: ReactNode }) {
   const [filter, setFilter] = useState<Filter>(() => (localStorage.getItem("ardelva.convFilter") as Filter) || "all");
   useEffect(() => localStorage.setItem("ardelva.convFilter", filter), [filter]);
 
+  const complete = useStore(s => s.listComplete);
+  const failed = useStore(s => s.listFailed);
+  const { result, hits, searching, incomplete, resume } = useMessageSearch(q.trim(), filter === "trash");
   const groups = useMemo(() => {
     const k = q.trim().toLowerCase();
     const list = conversations.filter((c) =>
       (filter === "all" || (filter === "note") === inNote(c)) &&
-      (!k || `${c.title} ${c.preview ?? ""} ${c.subject?.path ?? ""}`.toLowerCase().includes(k)));
+      (!k || hits?.has(c.id) || `${c.title} ${c.preview ?? ""} ${c.subject?.path ?? ""}`.toLowerCase().includes(k)));
     return groupConversations(list);
-  }, [conversations, q, filter]);
+  }, [conversations, q, filter, hits]);
   const unsent = useOutbox(s => s.items).filter(e => !e.sending && (!q || e.message.text.includes(q)));
   const running = conversations.filter((c) => runs[c.id]).length;
 
@@ -149,16 +188,25 @@ function ConversationList({ id, menu }: { id?: string; menu: ReactNode }) {
       <div className="convs-filter">
         {FILTERS.map((f) => <button key={f.key} className={filter === f.key ? "active" : ""} onClick={() => setFilter(f.key)}>{f.label}</button>)}
       </div>
-      {filter === "trash" ? <TrashList q={q} activeId={id} /> : <div className="convs-list">
+      {searching && <div role="status" className="notes-empty">{t("正在加载…")}</div>}
+      {result?.more && <div className="notes-empty">
+        {result.error && <span role="alert">{t("未能搜索历史消息。")}</span>}
+        <button className="btn sm" onClick={resume}>{result.error ? t("重试") : t("继续搜索更早的消息")}</button>
+      </div>}
+      {filter === "trash" ? <TrashList q={q} hits={hits} searching={incomplete} activeId={id} /> : <div className="convs-list">
+        {failed ? <div className="notes-empty" role="alert">
+          {loaded ? t("只加载了部分对话。") : t("未能加载对话。")}
+          <button className="btn sm" onClick={() => void useStore.getState().loadList()}>{t("重试")}</button>
+        </div> : !complete && <div className="notes-empty" role="status">{t("正在加载…")}</div>}
         {filter === "all" && unsent.map(e => <Link key={e.message.id} className="conv-item" href={`/c/${e.convId}`}>
           <div className="conv-title">{t("待发送")}</div><div className="conv-preview">{e.message.text}</div>
         </Link>)}
-        {loaded && !unsent.length && conversations.length === 0 && <div className="empty chats-empty">
+        {complete && !failed && !unsent.length && conversations.length === 0 && <div className="empty chats-empty">
           <MessagesSquare aria-hidden="true" size={30} strokeWidth={1.5} />
           <strong>{t("还没有对话")}</strong>
           <Link href="/chat" className="btn primary"><SquarePen size={16} />{t("新对话")}</Link>
         </div>}
-        {loaded && conversations.length > 0 && groups.length === 0 && <div className="notes-empty">{t("没有找到")}</div>}
+        {complete && !failed && !incomplete && conversations.length > 0 && groups.length === 0 && <div className="notes-empty">{t("没有找到")}</div>}
         {groups.map((g) => (
           <section key={g.label}>
             <div className="conv-group">{g.label}</div>
@@ -170,7 +218,7 @@ function ConversationList({ id, menu }: { id?: string; menu: ReactNode }) {
                 </div>
                 <div className="conv-preview">
                   {inNote(c) && <span className="conv-note" title={t("在「{path}」的助理面板里开始的对话", { path: c.subject!.path })}>{c.subject!.kind === "folder" ? <Folder size={11} /> : c.subject!.kind === "table" ? <Table2 size={11} /> : <FileText size={11} />}{noteTitle(c.subject!.path)}</span>}
-                  {c.preview}
+                  {hits?.get(c.id) ?? c.preview}
                 </div>
               </Link>
             ))}
@@ -182,7 +230,7 @@ function ConversationList({ id, menu }: { id?: string; menu: ReactNode }) {
 }
 
 /// 对话的回收站：笔记助理栏里多天没动过的对话自动放到这里（服务器 NOTE_CHAT_RETENTION_DAYS），内容都在，可以恢复或彻底删除
-function TrashList({ q, activeId }: { q: string; activeId?: string }) {
+function TrashList({ q, activeId, hits, searching }: { q: string; activeId?: string; hits?: Map<string, string>; searching: boolean }) {
   const [list, setList] = useState<ConversationSummary[] | null>(null);
   const [days, setDays] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -195,7 +243,7 @@ function TrashList({ q, activeId }: { q: string; activeId?: string }) {
     return () => { live = false; };
   }, [count]);
   const k = q.trim().toLowerCase();
-  const shown = (list ?? []).filter((c) => !k || `${c.title} ${c.preview ?? ""} ${c.subject?.path ?? ""}`.toLowerCase().includes(k));
+  const shown = (list ?? []).filter((c) => !k || hits?.has(c.id) || `${c.title} ${c.preview ?? ""} ${c.subject?.path ?? ""}`.toLowerCase().includes(k));
   const act = async (fn: () => Promise<unknown>, id: string) => {
     try { await fn(); setList((l) => l?.filter((c) => c.id !== id) ?? null); } catch (e) { setError(errorText(e)); }
   };
@@ -207,14 +255,14 @@ function TrashList({ q, activeId }: { q: string; activeId?: string }) {
     <div className="convs-list">
       {days != null && days > 0 && <div className="convs-trash-hint">{t("笔记助理栏里 {n} 天没动过的对话会自动放到这里，内容都还在。点「恢复」回到对话列表，打开后再说话也会自动恢复。", { n: days })}</div>}
       {error && <div className="notes-empty">{error}</div>}
-      {list && shown.length === 0 && <div className="notes-empty">{k ? t("没有找到") : t("回收站是空的")}</div>}
+      {list && !searching && shown.length === 0 && <div className="notes-empty">{k ? t("没有找到") : t("回收站是空的")}</div>}
       {shown.map((c) => (
         <div key={c.id} className={`conv-item conv-trashed ${c.id === activeId ? "active" : ""}`}>
           <Link href={`/c/${c.id}`} className="conv-trashed-main">
             <div className="conv-title"><span>{c.title || t("新对话")}</span><small>{timeOf(c.updatedAt)}</small></div>
             <div className="conv-preview">
               {c.subject && <span className="conv-note">{c.subject.kind === "folder" ? <Folder size={11} /> : c.subject.kind === "table" ? <Table2 size={11} /> : <FileText size={11} />}{noteTitle(c.subject.path)}</span>}
-              {c.preview}
+              {hits?.get(c.id) ?? c.preview}
             </div>
           </Link>
           <div className="conv-trashed-actions">

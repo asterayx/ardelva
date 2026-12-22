@@ -1,7 +1,7 @@
 .journal-tables {
   margin: 4px 16px;
   padding: 6px 12px;
-  border: 1px solid var(--line, #8884);
+  border: 1px solid var(--hairline);
   border-radius: var(--r-md);
   font-size: var(--fs-sm);
   max-height: 32vh;

@@ -37,6 +37,9 @@ export interface Env {
   DEFAULT_SEARCH_MCP?: string;
   /// 可选：服务器的 Exa API Key。设置后，没有配置搜索服务的账号用它走 Exa 搜索接口（api.exa.ai），代替免 Key 的 Exa MCP
   DEFAULT_EXA_API_KEY?: string;
+  /// 可选：读 X（Twitter）帖子和长文用的接口地址（FxEmbed 的 API，如 https://api.fxtwitter.com，可以自建）。
+  /// 不设置时不调用，x.com 的地址和别的网页一样直接抓
+  X_POST_API?: string;
   /// 可选：允许访问的内网地址（逗号分隔：主机名、*.后缀、IPv4 网段；* 表示不检查）。默认只能访问公网（src/netguard.ts）
   ALLOW_PRIVATE_HOSTS?: string;
   /// 可选：新账号默认的模型服务地址（OpenAI 兼容，含 /v1）和模型名。不设置时新账号不带模型服务商

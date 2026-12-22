@@ -1,5 +1,6 @@
 import { CopyPreview, ReceiveApp } from "./AppSharing";
 import { QRCodeSVG } from "qrcode.react";
+import { withoutTitle } from "../lib/sharedDocument";
 import { post } from "../embed/bridge";
 import { useEffect, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
@@ -52,7 +53,7 @@ export function Document({ content }: { content: ShareContent }) {
                 code: ({ children }) => <code className="md-inline-code">{children}</code>,
               }}
             >
-              {text}
+              {index === 0 && role === "note" ? withoutTitle(text, content.title) : text}
             </ReactMarkdown>
           </div>
         </section>
@@ -877,10 +878,10 @@ function ReadLink({ token, signedIn, login }: { token: string; signedIn: boolean
               </Modal>
             )}
             <footer>
-              <button className="btn" onClick={() => location.reload()}>
+              {view.mode !== "fixed" && <button className="btn" onClick={() => location.reload()}>
                 <RefreshCw size={15} />
                 {t("刷新")}
-              </button>
+              </button>}
               {signedIn && !view.content.app && !view.content.table && view.content.blocks[0]?.role !== "note" && (
                 <button
                   className="btn primary"

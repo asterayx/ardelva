@@ -156,6 +156,13 @@ export function synchronize(consent=false,mass=false,restore=false,audit=false):
   return startSync(consent,mass,restore,audit,false);
 }
 
+// 前台命令要用命令发起之后的同步结果。正在进行的同步可能在命令发起前就读过服务器
+// （网络请求在锁外进行），所以等它结束后再同步一轮，不直接沿用。
+function synchronizeAfterNow():Promise<void> {
+  const pending=active;
+  return pending ? pending.catch(()=>{}).then(()=>synchronize()) : synchronize();
+}
+
 function startSync(consent=false,mass=false,restore=false,audit=false,background=true):Promise<void> {
   if (!auth.syncedLibrary || auth.changed()) return Promise.reject(Error("登录身份已更新"));
   const user=auth.userId;
@@ -295,7 +302,7 @@ export async function prepareCommand(path:string, init:RequestInit) {
     return entry?.hash===input.hash && entry.path===input.path;
   });
   check();
-  if (!canSend) await synchronize();
+  if (!canSend) await synchronizeAfterNow();
   check();
   if (useReplica.getState().phase==="migration") throw new APIError("请先确认个人库同步",409);
   if (inputs.length) {

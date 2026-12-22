@@ -91,7 +91,7 @@ async function http(h: ReturnType<typeof harness>, method: string, sub: string, 
     method, body: body === undefined ? undefined : JSON.stringify(body),
     headers: body === undefined ? undefined : { "Content-Type": "application/json" },
   });
-  const res = await h.svc.handleHTTP(req, sub);
+  const res = await h.svc.handleHTTP(req, sub.split("?")[0]);
   return { status: res.status, body: (await res.json()) as any };
 }
 
@@ -1291,4 +1291,62 @@ test("企业检索那一轮不进个人对话片段和记忆提取", async () =>
   assert.ok(!hits.hits.some((x) => x.chunk?.content.includes("SECRET_SIGNOFF")));
 
   assert.deepEqual(withoutCompanyTurns(turn2).map((m) => m.text), ["我下周三请假", "好的"]);
+});
+
+test("手动记忆只改指定字段，拒绝过期修改、归一化重复和超额核心资料", async () => {
+  const h = harness({config: c => { c.services = []; }});
+  const first = (await http(h, "POST", "", { content: "咖啡 A" })).body;
+  const path = "/" + first.id;
+  for (const content of ["咖啡 A", "咖啡  Ａ。"]) {
+    const duplicate = await http(h, "POST", "", { content, category: "工作", core: true });
+    assert.equal(duplicate.status, 409);
+    assert.equal(duplicate.body.existingId, first.id);
+  }
+  assert.equal(h.svc.getMemory(first.id)?.core, false);
+  await http(h, "PATCH", path, {content:"咖啡 B"});
+  const star = await http(h, "PATCH", path, { core:true, base:{core:false} });
+  assert.equal(star.body.content, "咖啡 B");
+  assert.equal(star.body.core, true);
+  const stale = await http(h, "PATCH", path, { content:"旧编辑", base:{content:"咖啡 A"} });
+  assert.equal(stale.status,409);
+  assert.equal(h.svc.getMemory(first.id)?.content, "咖啡 B");
+  for (let i=1; i<20; i++) assert.equal((await http(h,"POST","",{content:"事实"+i,core:true})).body.core,true);
+  assert.equal((await http(h,"POST","",{content:"超额",core:true})).body.code,"core_full");
+  assert.equal(snapshot(h).memories.length,20);
+  const other = (await http(h,"POST","",{content:"普通"})).body;
+  assert.equal((await http(h,"PATCH","/"+other.id,{core:true,content:"改写"})).status,409);
+  assert.equal(h.svc.getMemory(other.id)?.content,"普通");
+  await http(h,"PATCH",path,{core:false});
+  assert.equal((await http(h,"PATCH","/"+other.id,{core:true})).body.core,true);
+});
+
+test("手动添加已到期记忆返回本次写入的条目，不阻止重新添加有效记忆", async () => {
+  const h = harness({ config: c => { c.services = []; } });
+  const content = "临时安排";
+  const expired = await http(h, "POST", "", { content, expires: "2020-01-01" });
+  assert.equal(expired.status, 200);
+  assert.equal(h.svc.getMemory(expired.body.id)?.content, content);
+  const current = await http(h, "POST", "", { content });
+  assert.equal(current.status, 200);
+  assert.notEqual(current.body.id, expired.body.id);
+  const duplicate = await http(h, "POST", "", { content });
+  assert.equal(duplicate.status, 409);
+  assert.equal(duplicate.body.existingId, current.body.id);
+});
+
+test("编辑记忆拒绝与其他有效项重名，删除必须匹配确认时的版本", async () => {
+  const h = harness({ config: c => { c.services = []; } });
+  const a = (await http(h,"POST","",{content:"行程 A"})).body;
+  const b = (await http(h,"POST","",{content:"行程 B"})).body;
+  const path = "/"+b.id;
+  for (const content of ["行程 A","行程  Ａ。"]) {
+    const res = await http(h,"PATCH",path,{content,base:{content:b.content}});
+    assert.equal(res.status,409);
+    assert.equal(res.body.existingId,a.id);
+    assert.equal(h.svc.getMemory(b.id)?.content,b.content);
+  }
+  const saved = (await http(h,"PATCH",path,{content:"改到周五"})).body;
+  assert.equal((await http(h,"DELETE",path+"?updated="+b.updated)).status,409);
+  assert.equal(h.svc.getMemory(b.id)?.content,"改到周五");
+  assert.equal((await http(h,"DELETE",path+"?updated="+saved.updated)).status,200);
 });

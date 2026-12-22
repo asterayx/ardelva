@@ -20,20 +20,69 @@ const statusLabel: Record<string, [string, string]> = {
   max_steps: [t("步数用完"), ""], refused: [t("被拒绝"), "danger"],
 };
 
+const periodFor = (days: number) => ({ days });
+
+function DailyBars<T extends { date: string }>({ dates, label, children }: {
+  dates: T[]; label: (d: T) => string; children: (d: T) => ReactNode;
+}) {
+  const [selected, select] = useState<number>();
+  return <>
+    <div className="bars">
+      {dates.map((d, i) => <button type="button" className="bar" key={d.date}
+        aria-label={label(d)} aria-pressed={selected === i} tabIndex={i === (selected ?? 0) ? 0 : -1}
+        onClick={() => select(i)} onKeyDown={e => {
+          const next = e.key === "Home" ? 0 : e.key === "End" ? dates.length - 1
+            : e.key === "ArrowLeft" ? Math.max(0, i - 1) : e.key === "ArrowRight" ? Math.min(dates.length - 1, i + 1) : undefined;
+          if (next === undefined) return;
+          e.preventDefault();
+          select(next);
+          e.currentTarget.parentElement?.querySelectorAll("button")[next].focus();
+        }}>{children(d)}</button>)}
+    </div>
+    <DateAxis dates={dates} />
+    {selected !== undefined && <div className="day-value" role="status">{label(dates[selected])}</div>}
+  </>;
+}
+
+function DateAxis({ dates }: { dates: { date: string }[] }) {
+  return <div className="bars-x">{dates.map(({ date }, index) =>
+    <span key={date}>{(dates.length <= 7 || index % 6 === 0 || index === dates.length - 1)
+      && <i>{date.slice(5).replace("-", "/")}</i>}</span>)}</div>;
+}
+
 export function StatsPage({ menu }: { menu: ReactNode }) {
-  const [days, setDays] = useState(7);
-  const [stats, setStats] = useState<Stats | null>(null);
+  const [period, setPeriod] = useState(() => periodFor(7));
+  const { days } = period;
+  const [since, setSince] = useState(0);
   const [runs, setRuns] = useState<RunLog[] | null>(null);
   const [detail, setDetail] = useState<RunLog | null>(null);
   const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => { API.stats(days).then(setStats).catch((e) => setError(errorText(e))); }, [days]);
   useEffect(() => { API.runs(50).then(setRuns).catch((e) => setError(errorText(e))); }, []);
-  const [apis, setApis] = useState<ApiServiceStats[] | null>(null);
   const [apiDetail, setApiDetail] = useState<ApiServiceStats | "errors" | null>(null);
-  useEffect(() => { API.apiSummary(days).then(setApis).catch(() => setApis([])); }, [days]);
+  const [stats, setStats] = useState<Stats | null>(null);
+  const [apis, setApis] = useState<ApiServiceStats[] | null>(null);
   const [sandbox, setSandbox] = useState<SandboxStats | null>(null);
-  useEffect(() => { API.sandboxStats(days).then(setSandbox).catch(() => setSandbox(null)); }, [days]);
+  const [failed, setFailed] = useState<string[]>([]);
+  const [loading, setLoading] = useState(true);
+  useEffect(() => {
+    let current = true;
+    setLoading(true);
+    setFailed([]);
+    setStats(null);
+    setApis(null);
+    setSandbox(null);
+    setApiDetail(null);
+    function load<T>(name: string, request: Promise<T>, apply: (value: T) => void) {
+      return request.then(value => { if (current) apply(value); })
+        .catch(e => { if (current) setFailed(old => [...old, name + " · " + errorText(e)]); });
+    }
+    void Promise.all([
+      load(t("运行统计"), API.stats(days), setStats),
+      load(t("外部 API 调用"), API.apiSummary(days), data => { setSince(data.since); setApis(data.items); }),
+      load(t("代码沙盒"), API.sandboxStats(days), setSandbox),
+    ]).then(() => { if (current) setLoading(false); });
+    return () => { current = false; };
+  }, [period, days]);
 
   const tot = stats?.totals;
   const max = Math.max(1, ...(stats?.days.map((d) => d.runs) ?? [1]));
@@ -46,10 +95,13 @@ export function StatsPage({ menu }: { menu: ReactNode }) {
           <div className="stats-heading">
             <div style={{ flex: 1 }}><h1 className="page-title">{t("运行统计")}</h1><p className="page-sub">{t("按本账号的任务统计，包含任务中调用组织模型的步骤。空间助理仅在使用组织模型时计入组织用量。")}</p></div>
             <div className="segmented" style={{ marginBottom: 22 }}>
-              {[7, 30].map((d) => <button key={d} className={days === d ? "on" : ""} onClick={() => setDays(d)}>{t("{n} 天", { n: d })}</button>)}
+              {[7, 30].map((d) => <button key={d} className={days === d ? "on" : ""} onClick={() => setPeriod(periodFor(d))}>{t("{n} 天", { n: d })}</button>)}
             </div>
           </div>
           {error && <p className="error-text">{error}</p>}
+          {loading && <p role="status">{t("正在加载…")}</p>}
+          {failed.length > 0 && <div role="alert" className="error-text">{failed.join(" · ")}
+            <button className="btn sm" onClick={() => setPeriod(periodFor(days))}>{t("重试")}</button></div>}
           {tot && (
             <>
               <div className="stat-grid">
@@ -65,15 +117,10 @@ export function StatsPage({ menu }: { menu: ReactNode }) {
               <div className="section">
                 <div className="section-head"><h2>{t("每天的任务数")}</h2></div>
                 <div className="list">
-                  <div className="bars">
-                    {stats!.days.map((d) => (
-                      <div className="bar" key={d.date} title={t("{date}：{runs} 次，出错 {errors}", { date: d.date, runs: d.runs, errors: d.errors })}>
-                        <i style={{ height: `${((d.runs - d.errors) / max) * 100}%` }} />
-                        {d.errors > 0 && <i className="err" style={{ height: `${(d.errors / max) * 100}%`, marginTop: -4 }} />}
-                      </div>
-                    ))}
-                  </div>
-                  <div className="bars-x">{stats!.days.map((d) => <span key={d.date}>{days > 7 ? Number(d.date.slice(8)) : d.date.slice(5).replace("-", "/")}</span>)}</div>
+                  <DailyBars dates={stats!.days} label={d => t("{date}：{runs} 次，出错 {errors}", { date: d.date, runs: d.runs, errors: d.errors })}>{d => <>
+                    <i style={{ height: `${((d.runs - d.errors) / max) * 100}%` }} />
+                    {d.errors > 0 && <i className="err" style={{ height: `${(d.errors / max) * 100}%`, marginTop: -4 }} />}
+                  </>}</DailyBars>
                 </div>
               </div>
               {stats!.topTools.length > 0 && (
@@ -104,7 +151,9 @@ export function StatsPage({ menu }: { menu: ReactNode }) {
                   <tbody>{apis.map((a, i) => (
                     <tr key={i} className="clickable" onClick={() => setApiDetail(a)}>
                       <td>
-                        <div>{a.service}</div>
+                        <button type="button" className="api-service" aria-haspopup="dialog"
+                          aria-label={[a.service, a.model, a.kind, a.note].filter(Boolean).join(" · ")}
+                          onClick={e => { e.stopPropagation(); setApiDetail(a); }}>{a.service}</button>
                         <div className="muted" style={{ fontSize: 12 }}>{[kindLabel[a.kind] ?? a.kind, a.model, a.note && a.note !== a.service ? toolTitle(a.note) : null].filter(Boolean).join(" · ")}</div>
                       </td>
                       <td className="num">{num(a.calls)}</td>
@@ -144,7 +193,7 @@ export function StatsPage({ menu }: { menu: ReactNode }) {
         </div>
       </div>
       {detail && <RunDetail r={detail} onClose={() => setDetail(null)} />}
-      {apiDetail && <ApiCalls of={apiDetail} onClose={() => setApiDetail(null)} />}
+      {apiDetail && <ApiCalls since={since} of={apiDetail} onClose={() => setApiDetail(null)} />}
     </>
   );
 }
@@ -233,14 +282,16 @@ const kindLabel: Record<string, string> = {
 const bytes = (n: number) => (n >= 1 << 20 ? `${(n / (1 << 20)).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`);
 
 /// 某个服务（或所有出错的）最近的请求
-function ApiCalls({ of, onClose }: { of: ApiServiceStats | "errors"; onClose: () => void }) {
+function ApiCalls({ of, since, onClose }: { since: number; of: ApiServiceStats | "errors"; onClose: () => void }) {
   const [list, setList] = useState<ApiCall[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
-    const q = of === "errors" ? { errors: true, limit: 100 } : { kind: of.kind, service: of.service, limit: 100 };
-    API.apiCalls(q).then((l) => setList(of === "errors" ? l : l.filter((c) => c.model === of.model && c.note === of.note)))
-      .catch((e) => setError(errorText(e)));
-  }, [of]);
+    let current = true;
+    const q = of === "errors" ? { errors: true } : { kind: of.kind, service: of.service, model: of.model, note: of.note };
+    API.apiCalls({ ...q, since, limit: 100 }).then(l => { if (current) setList(l); })
+      .catch(e => { if (current) setError(errorText(e)); });
+    return () => { current = false; };
+  }, [of, since]);
   return (
     <Modal title={of === "errors" ? t("最近出错的 API 调用") : t("{service} 的最近请求", { service: of.service })} onClose={onClose}
       actions={<button className="btn primary" onClick={onClose}>{t("完成")}</button>}>
@@ -288,14 +339,9 @@ function SandboxSection({ s, days }: { s: SandboxStats; days: number }) {
         <div className="stat"><div className="label">{t("冷启动")}</div><div className="value">{s.coldStarts}</div><div className="sub">{s.coldStarts ? t("平均等待 {t}", { t: dur(s.avgColdStartMs) }) : "—"}</div></div>
       </div>
       <div className="list" style={{ marginTop: 10 }}>
-        <div className="bars">
-          {s.days.map((d) => (
-            <div className="bar" key={d.date} title={t("{date}：{runs} 次，累计 {t}", { date: d.date, runs: d.runs, t: dur(d.totalMs) })}>
-              <i style={{ height: `${(d.totalMs / max) * 100}%` }} />
-            </div>
-          ))}
-        </div>
-        <div className="bars-x">{s.days.map((d) => <span key={d.date}>{days > 7 ? Number(d.date.slice(8)) : d.date.slice(5).replace("-", "/")}</span>)}</div>
+        <DailyBars dates={s.days} label={d => t("{date}：{runs} 次，累计 {t}", { date: d.date, runs: d.runs, t: dur(d.totalMs) })}>{d => <>
+          <i style={{ height: `${(d.totalMs / max) * 100}%` }} />
+        </>}</DailyBars>
       </div>
       <div className="list" style={{ marginTop: 10, overflowX: "auto" }}>
         <table className="plain">

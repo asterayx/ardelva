@@ -4,6 +4,7 @@
 import { ToolError, argNumber, argString, Schema, truncate, type AgentToolDef, type ToolContext, type ToolOutput } from "../tool";
 import type { Attachment, Env, OutputFile } from "../types";
 import { currentSink } from "../apilog";
+import { cleanFilename } from "./files";
 
 export const WORKDIR = "/workspace";
 export const INPUT_DIR = `${WORKDIR}/input`;
@@ -88,7 +89,7 @@ const DESCRIPTION = `在隔离的 Python 3 沙箱（Linux 容器）里运行代�
 - 用 print 输出需要看的结果；输出过长会被截断，大表格请先汇总，或只打印 head() / describe()。
 - 每次调用都是新的 Python 进程，变量和 import 都不会保留（re、os、sys、json、math、csv、glob 已经预先导入，其他模块每次都要自己 import）；同一对话里的文件会保留一段时间（沙箱约 10 分钟无操作后回收，文件随之清空），需要在后续调用里复用的中间结果请写到文件。
 - 用 skill_load 加载的技能，文件在 skills/<技能文件夹>/ 下，可以直接运行里面的脚本（subprocess 调 python3）、读模板和 Logo。
-- 沙箱不能联网，不能 pip install。`;
+- 沙箱不能联网，不能 pip install。网上的图片先用 fetch_webpage 读，再用 input/ 里的文件。`;
 
 export function sandboxTool(env: Env, getSandbox: SandboxGetter = defaultSandboxGetter): AgentToolDef | null {
   if (!env?.SANDBOX) return null;
@@ -201,7 +202,7 @@ async function runPython(args: Record<string, unknown>, ctx: ToolContext, box: S
       if (e.size > MAX_OUTPUT_BYTES) { notes.push(`output/${e.path} 有 ${formatSize(e.size)}，超过 20 MB，未发送`); continue; }
       const bytes = await box.readFile(`${OUTPUT_DIR}/${e.path}`);
       stat.bytesIn += bytes.byteLength;
-      const filename = e.path.split("/").pop() || e.path;
+      const filename = cleanFilename(e.path.split("/").pop() || e.path);
       files.push(await ctx.saveFile(bytes, filename, mimeType(filename)));
       produced.push(`output/${e.path}（${formatSize(bytes.byteLength)}）`);
     }

@@ -355,21 +355,24 @@ export class Spaces {
   private search(space: string, actor: string, admin: boolean, q: string, limit = 50,manager=false) {
     const result: Item[] = [];
     const blocked=new Set(this.hidden(actor,manager,space));
+    const tag = q.replace(/^(#|tag:)/, "");
+    const cap = Math.max(limit * 4, 200);
+    // 先在 SQL 层过滤，避免把未命中的全量文档拉进 JS；表格额外保留给 SpaceTables.matches 检查单元格
     const items = this.db.exec<ItemRow & { matched: number }>(
       `SELECT i.*,
       (instr(lower(i.title),?)>0 OR instr(lower(v.text),?)>0 OR EXISTS(
         SELECT 1 FROM space_visible_comments_v2 WHERE item=i.id AND instr(lower(text),?)>0)) matched
       FROM space_items i JOIN space_versions v ON v.item=i.id AND v.rev=i.rev
-      WHERE i.space=? AND i.deleted=0 ORDER BY i.modified DESC`,
-      q,
-      q,
-      q,
-      space,
+      WHERE i.space=? AND i.deleted=0
+        AND (i.kind='table' OR instr(lower(i.title),?)>0 OR instr(lower(i.extra),?)>0
+          OR instr(lower(v.text),?)>0
+          OR EXISTS(SELECT 1 FROM space_visible_comments_v2 WHERE item=i.id AND instr(lower(text),?)>0))
+      ORDER BY i.modified DESC LIMIT ?`,
+      q, q, q, space, q, tag, q, q, cap,
     );
     for (const { matched, ...i } of items) {
       if(blocked.has(i.id))continue;
       const tags=meta(i).tags??[];
-      const tag=q.replace(/^(#|tag:)/,"");
       if (tags.some(t=>t.toLowerCase()===tag||t.toLowerCase().startsWith(tag+"/")) || matched || (i.kind === "table" && new SpaceTables(this.db, i.id, actor, admin).matches(q)))
         result.push(meta(i));
       if (result.length >= limit) break;
@@ -422,8 +425,8 @@ export class Spaces {
       const items = [];
       for (const pin of db.exec<{item:string;space:string}>("SELECT p.item,i.space FROM space_pins p JOIN space_items i ON i.id=p.item WHERE p.user=? AND i.deleted=0 ORDER BY p.created", actor)) {
         try {
-          const entry = this.run(actor, "GET", ["spaces",pin.space,"detail",pin.item], {}, false, false, orgAdmin, undefined, demoReader) as Item;
-          items.push({...entry, text:undefined, history:undefined, comments:undefined, space:pin.space});
+          const entry = this.run(actor, "GET", ["spaces",pin.space,"pinMeta",pin.item], {}, false, false, orgAdmin, undefined, demoReader) as Item;
+          items.push({...entry, space:pin.space});
         } catch(e) { if (!(e instanceof SpaceError)) throw e; }
       }
       return {items};
@@ -871,6 +874,14 @@ export class Spaces {
         db.exec("INSERT OR IGNORE INTO space_pins VALUES(?,?,?)",actor,id,now);
       }
       return {ok:true,pinned:b.pinned!==false};
+    }
+    if (get && op === "pinMeta") {
+      return {
+        ...item,
+        ...(this.enterprise ? { documentRole: rank === 1.5 ? "reviewer" : roles[rank] } : {}),
+        pinned: true,
+        space,
+      };
     }
     const sheet = new SpaceTables(db, id, actor, admin, this.pages);
     if (!get && op==="renderView") {

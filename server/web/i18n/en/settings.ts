@@ -1,5 +1,9 @@
 // English for the web UI: key = the Chinese source string, value = English. See web/lib/i18n.ts.
 export const settings: Record<string, string> = {
+  "已有相同记忆，请编辑原条目。": "This memory already exists. Edit the original entry.",
+  "编辑原条目": "Edit original entry",
+  "记忆已更新，请核对最新内容后再保存。": "This memory changed. Review the latest version before saving.",
+  "核心资料已满 20 条，请先取消一条核心资料。": "All 20 core slots are full. Unstar a memory to free one.",
   "请由部署管理员配置 ORG_INTERNAL_AI_URLS，指定组织内部接口。": "Ask your deployment administrator to set ORG_INTERNAL_AI_URLS for internal AI services.",
   "组织提供的朗读服务仅供成员在个人库使用。": "Members can use organization-provided read-aloud services only in their personal library.",
   "已被组织策略停用": "Disabled by organization policy",
@@ -130,6 +134,13 @@ export const settings: Record<string, string> = {
   "应用专用密码": "App password",
   "先在 Google 账号里开启两步验证，再到 {link} 生成一个 16 位密码填在这里（不是 Google 账号密码）。Gmail 默认开着 IMAP。": "First turn on 2-Step Verification in your Google account, then generate a 16-character password under {link} and enter it here (not your Google account password). IMAP is on by default in Gmail.",
   "授权码": "Authorization code",
+  // 邮箱服务商（服务器 src/mail/index.ts 的 MAIL_PRESETS）
+  "QQ 邮箱": "QQ Mail",
+  "163 邮箱": "163 Mail",
+  "126 邮箱": "126 Mail",
+  "腾讯企业邮": "Tencent Exmail",
+  "阿里企业邮": "Alibaba Mail",
+  "飞书邮箱": "Feishu Mail",
   "QQ 邮箱网页版：设置 → 账户 → 开启「IMAP/SMTP 服务」，按提示生成授权码。": "QQ Mail on the web: Settings → Account → turn on \"IMAP/SMTP service\" and follow the prompts to generate an authorization code.",
   "163 邮箱网页版：设置 → POP3/SMTP/IMAP → 开启 IMAP，按提示生成授权码。": "163 Mail on the web: Settings → POP3/SMTP/IMAP → turn on IMAP and follow the prompts to generate an authorization code.",
   "126 邮箱网页版：设置 → POP3/SMTP/IMAP → 开启 IMAP，按提示生成授权码。": "126 Mail on the web: Settings → POP3/SMTP/IMAP → turn on IMAP and follow the prompts to generate an authorization code.",

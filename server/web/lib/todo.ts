@@ -2,9 +2,9 @@
 import { useEffect } from "react";
 import { create } from "zustand";
 import type { PlannedTask } from "./calendar";
-import { api } from "./api";
+import { api, auth } from "./api";
 import { useNotes } from "./notes";
-import { dateFromWord, parseRecurrence, shortDate, taskGroup, type NoteTask, type DateField } from "../../src/notes/todo";
+import { dateFromWord, parseRecurrence, shortDate, taskGroup, type TaskUndo, type NoteTask, type DateField } from "../../src/notes/todo";
 import { lang, locale, t } from "./i18n";
 
 const addDay = (d: string, n: number) => new Date(Date.UTC(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10) + n)).toISOString().slice(0, 10);
@@ -62,8 +62,8 @@ interface TodoState {
   error: string | null;
   seq: number;
   refresh(): Promise<void>;
-  toggle(t: TaskItem): Promise<void>;
-  setDate(t: TaskItem, field: DateField, value: string | null): Promise<void>;
+  toggle(t: TaskItem): Promise<{undo?: TaskUndo}>;
+  setDate(t: TaskItem, field: DateField, value: string | null): Promise<{undo?: TaskUndo}>;
 }
 
 /// 浏览器本地的今天（服务器的 today 按用户时区，拉到之后用服务器的）
@@ -74,6 +74,38 @@ export const localToday = () => {
 
 let inflight: Promise<void> | null = null;
 let again = false;
+
+// Only rebase across acknowledged edits from this page. A different device's
+// revision is never inferred from the latest list or silently adopted.
+type NoteQueue = { tail: Promise<void>; edits: Map<number, TaskUndo> };
+const writes = new Map<string, NoteQueue>();
+function changeTask(item: TaskItem, action: "date" | "toggle", fields = {}) {
+  const key = JSON.stringify([auth.userId, auth.localLibraryId, item.noteId]);
+  const queue: NoteQueue = writes.get(key) ?? { tail: Promise.resolve(), edits: new Map() };
+  writes.set(key, queue);
+  const save = queue.tail.then(async () => {
+    if (auth.changed() || key !== JSON.stringify([auth.userId, auth.localLibraryId, item.noteId]))
+      throw Error(t("请重新登录"));
+    let { line, rev } = item;
+    for (const [from, edit] of queue.edits) {
+      if (from !== rev) continue;
+      if (line === edit.line) throw Error(t("笔记已变化，请刷新"));
+      if (line > edit.line) line += edit.after.length - 1;
+      rev = edit.rev;
+    }
+    const result = await api<{undo?: TaskUndo}>("POST", "/notes/tasks/" + action, {
+      id: item.noteId, rev, line, raw: item.raw, ...fields,
+    });
+    if (result.undo && result.undo.rev !== rev) queue.edits.set(rev, result.undo);
+    return result;
+  });
+  const tail = queue.tail = save.then(() => {}, () => {});
+  void tail.then(async () => {
+    await useTodos.getState().refresh();
+    if (tail === queue.tail && writes.get(key) === queue) writes.delete(key);
+  });
+  return save;
+}
 
 export const useTodos = create<TodoState>((set, get) => ({
   today: localToday(),
@@ -111,15 +143,15 @@ export const useTodos = create<TodoState>((set, get) => ({
     const optimistic: TaskItem = { ...t, status: completing ? "x" : " ", done: completing, cancelled: false };
     set({ tasks: get().tasks.map(x => x === t ? optimistic : x) });
     try {
-      await api("POST", "/notes/tasks/toggle", { id: t.noteId, line: t.line, raw: t.raw });
+      return await changeTask(t, "toggle");
     } catch (e) {
       // 即使断网后刷新也失败，仍立即恢复原项，不能覆盖这期间到达的新版本。
       set({ tasks: get().tasks.map(x => x === optimistic ? t : x) });
       throw e;
-    } finally { void get().refresh(); }
+    }
   },
   setDate: async (t, field, value) => {
-    await api("POST", "/notes/tasks/date", { id: t.noteId, line: t.line, raw: t.raw, field, value }).finally(() => { void get().refresh(); });
+    return changeTask(t, "date", { field, value });
   },
 }));
 
@@ -163,27 +195,23 @@ export function quickDates(today: string): { label: string; date: string }[] {
   return out;
 }
 
-/// 同一条待办改动后在新列表里找回来（行号不变，按笔记 + 行号找）
-const refind = (t: TaskItem) => useTodos.getState().tasks.find((x) => x.noteId === t.noteId && x.line === t.line);
-
-/// 勾掉 / 取消，并在底部提示里给「撤销」
-export async function toggleTask(task: TaskItem, toast: (text: string, undo?: () => void) => void) {
-  const completing = !task.done;
-  await useTodos.getState().toggle(task);
-  toast(completing ? t("已完成：{text}", { text: plainTask(task.text) }) : t("已取消完成"), () => {
-    const now = refind(task);
-    if (now) void useTodos.getState().toggle(now).catch(() => undefined);
-  });
+type TaskToast = (text: string, undo?: () => void) => void;
+function savedTask(toast: TaskToast, text: string, undo?: TaskUndo) {
+  toast(text, undo && (() => {
+    void api("POST", "/notes/tasks/undo", undo)
+      .catch(() => toast(t("无法撤销，请刷新并核对笔记。")))
+      .finally(() => void useTodos.getState().refresh());
+  }));
 }
 
-/// 改到期日，并给「撤销」
-export async function rescheduleTask(task: TaskItem, due: string | null, toast: (text: string, undo?: () => void) => void) {
-  const old = task.due ?? null;
-  await useTodos.getState().setDate(task, "due", due);
-  toast(due ? t("已改到 {date}", { date: relDateLabel(due, useTodos.getState().today) }) : t("已去掉日期"), () => {
-    const now = refind(task);
-    if (now) void useTodos.getState().setDate(now, "due", old).catch(() => undefined);
-  });
+export async function toggleTask(task: TaskItem, toast: TaskToast) {
+  const { undo } = await useTodos.getState().toggle(task);
+  savedTask(toast, !task.done ? t("已完成：{text}", { text: plainTask(task.text) }) : t("已取消完成"), undo);
+}
+
+export async function rescheduleTask(task: TaskItem, due: string | null, toast: TaskToast) {
+  const { undo } = await useTodos.getState().setDate(task, "due", due);
+  savedTask(toast, due ? t("已改到 {date}", { date: relDateLabel(due, useTodos.getState().today) }) : t("已去掉日期"), undo);
 }
 
 function closedTodoGroups(): Set<string> {

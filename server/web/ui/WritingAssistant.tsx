@@ -4,7 +4,9 @@ import { writingSettings } from "../../src/notes/writing";
 import { splitFrontmatterBlock } from "../../src/notes/properties";
 import { Composition, saveEditions } from "../lib/composeRun";
 import type { Bundle, Turn } from "../lib/compose";
+import { t } from "../lib/i18n";
 import { AgentFrame } from "./AgentFrame";
+import { askConfirm } from "./common";
 import { Markdown } from "../markdown/Markdown";
 import "./writing.css";
 
@@ -86,8 +88,8 @@ export function WritingAssistant({id,path,settings,team,current,apply,close,stan
   useEffect(()=>{
     if(log.current)log.current.scrollTop=result?0:log.current.scrollHeight;
   },[turns,result,index]);
-  const leave=(fn:()=>void)=>{
-    if(!saved&&(busy||result||turns.length)&&!confirm("关闭后将丢弃未写入的内容，继续吗？"))return;
+  const leave=async (fn:()=>void)=>{
+    if(!saved&&(busy||result||turns.length)&&!(await askConfirm(t("关闭后将丢弃未写入的内容，继续吗？"), { confirm: t("继续"), danger: true })))return;
     job.current?.cancel();
     if(sessions.get(key)===session)sessions.delete(key);
     fn();
@@ -99,7 +101,7 @@ export function WritingAssistant({id,path,settings,team,current,apply,close,stan
     task.resume();
     try {
       const doc=current();
-      if(doc===undefined)throw Error("请等待文档加载完成");
+      if(doc===undefined)throw Error(t("请等待文档加载完成"));
       snapshot.current=doc;
       const body=doc.slice(splitFrontmatterBlock(doc)?.end??0).trim();
       const context=settings.scope==="document"&&body?"\n当前文档（仅供参考）\n"+body.slice(0,16000):"";
@@ -112,17 +114,17 @@ export function WritingAssistant({id,path,settings,team,current,apply,close,stan
           mode==="minutes"?await task.summarize(turns):await task.write(q+context,count,min);
         preview(bundle);
       }
-    } catch(e){fail((e as Error).name==="AbortError"?"已停止，可继续重试":(e as Error).message);}
+    } catch(e){fail((e as Error).name==="AbortError"?t("已停止，可继续重试"):(e as Error).message);}
     finally{wait(false);report("");stream("");}
   }
   async function write(){
     if(!result||busy)return;
-    wait(true);report("正在写入文档");fail("");
+    wait(true);report(t("正在写入文档"));fail("");
     try{
       const before=snapshot.current;
-      if(current()!==before)throw Error("文档已修改，请重新生成后再写入");
+      if(current()!==before)throw Error(t("文档已修改，请重新生成后再写入"));
       const text=await saveEditions(result,path,team);
-      if(!active.current||current()!==before)throw Error("文档已修改，未覆盖正文");
+      if(!active.current||current()!==before)throw Error(t("文档已修改，未覆盖正文"));
       await apply(before,before.trimEnd()+"\n\n"+text+"\n");
       mark(true);
     }catch(e){fail((e as Error).message);}
@@ -131,10 +133,10 @@ export function WritingAssistant({id,path,settings,team,current,apply,close,stan
   const disabled=busy||(mode==="images"?!files.length:mode==="minutes"?(!turns.length||!!input.trim()):!input.trim());
   const panel=<div className="writing-assistant">
     <div className="writing-log" ref={log}>
-      <p className="hint">{hint}</p>
-      {team&&<small>当前模型 · 当前文档</small>}
-      {settings.skill&&<small>推荐技能 · {settings.skill}</small>}
-      {turns.map((t,i)=><div key={i}><strong>{t.user}</strong><p>{t.answer}</p></div>)}
+      <p className="hint">{t(hint)}</p>
+      {team&&<small>{t("当前模型 · 当前文档")}</small>}
+      {settings.skill&&<small>{t("推荐技能 · {skill}", { skill: settings.skill })}</small>}
+      {turns.map((turn,i)=><div key={i}><strong>{turn.user}</strong><p>{turn.answer}</p></div>)}
       {partial&&!progress.includes("核对")&&!progress.includes("梳理")&&<p>{partial}</p>}
       {result&&<>
         {result.docs.length>1&&<div className="writing-actions">{result.docs.map((d,i)=>
@@ -149,31 +151,31 @@ export function WritingAssistant({id,path,settings,team,current,apply,close,stan
     <div className="composer-wrap">
       {progress&&<p role="status">{progress}</p>}
       {error&&<p role="alert">{error}</p>}
-      {saved&&<p role="status">已写入当前文档</p>}
-      {result&&!saved&&<button className="btn primary" disabled={busy} onClick={()=>void write()}>追加到当前文档</button>}
+      {saved&&<p role="status">{t("已写入当前文档")}</p>}
+      {result&&!saved&&<button className="btn primary" disabled={busy} onClick={()=>void write()}>{t("追加到当前文档")}</button>}
       <div className="composer">
-        {mode==="images"?<input aria-label="文章截图" type="file" disabled={busy} multiple accept="image/*" onChange={e=>{
+        {mode==="images"?<input aria-label={t("文章截图")} type="file" disabled={busy} multiple accept="image/*" onChange={e=>{
           choose(Array.from(e.target.files??[]).sort((a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true})));preview(undefined);
-        }}/>:<textarea rows={3} disabled={busy} aria-label={mode==="web"?"文章网址":"写作内容"} value={input}
-          placeholder={mode==="web"?"https://…":mode==="minutes"?"输入话题或补充意见…":"主题、读者、写作要求…"}
+        }}/>:<textarea rows={3} disabled={busy} aria-label={mode==="web"?t("文章网址"):t("写作内容")} value={input}
+          placeholder={mode==="web"?"https://…":mode==="minutes"?t("输入话题或补充意见…"):t("主题、读者、写作要求…")}
           onChange={e=>edit(e.target.value)} onKeyDown={e=>{
             if(e.key==="Enter"&&!e.shiftKey&&!e.nativeEvent.isComposing&&mode==="minutes"&&input.trim()){
               e.preventDefault();void run(true);
             }
           }}/>}
         {mode==="long"&&<div className="writing-actions">
-          <label>章节数 <input disabled={busy} type="number" min="2" max="24" value={count} onChange={e=>chapters(+e.target.value)}/></label>
-          <label>每节最少汉字 <input disabled={busy} type="number" min="50" max="3000" value={min} onChange={e=>words(+e.target.value)}/></label>
+          <label>{t("章节数")} <input disabled={busy} type="number" min="2" max="24" value={count} onChange={e=>chapters(+e.target.value)}/></label>
+          <label>{t("每节最少汉字")} <input disabled={busy} type="number" min="50" max="3000" value={min} onChange={e=>words(+e.target.value)}/></label>
         </div>}
         <div className="writing-actions">
-          {busy?progress!=="正在写入文档"&&<button className="btn sm" onClick={()=>job.current?.cancel()}><Square size={14}/>停止</button>:<>
-            {mode==="minutes"&&<button className="btn sm primary" disabled={!input.trim()} onClick={()=>void run(true)}>发送</button>}
-            <button className="btn sm" disabled={disabled} onClick={()=>void run()}>{action}</button>
+          {busy?progress!==t("正在写入文档")&&<button className="btn sm" onClick={()=>job.current?.cancel()}><Square size={14}/>{t("停止")}</button>:<>
+            {mode==="minutes"&&<button className="btn sm primary" disabled={!input.trim()} onClick={()=>void run(true)}>{t("发送")}</button>}
+            <button className="btn sm" disabled={disabled} onClick={()=>void run()}>{t(action)}</button>
           </>}
         </div>
       </div>
-      {standard&&<button className="btn sm ghost" onClick={()=>leave(standard)}>切换到文档问答</button>}
+      {standard&&<button className="btn sm ghost" onClick={()=>void leave(standard)}>{t("切换到文档问答")}</button>}
     </div>
   </div>;
-  return native?panel:<AgentFrame title={<span className="agent-title">助理 · {name}</span>} onClose={()=>leave(close)}>{panel}</AgentFrame>;
+  return native?panel:<AgentFrame title={<span className="agent-title">{t("助理 · {name}", { name: t(name) })}</span>} onClose={()=>void leave(close)}>{panel}</AgentFrame>;
 }

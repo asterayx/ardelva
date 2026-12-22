@@ -117,6 +117,8 @@ try {
   // 没有在传的文件时刷新不问
   await p.reload();
   assert.deepEqual(asked,["beforeunload"]);
+  // 刷新后编辑器装好了才能拖进文件，否则拖放没人接、不会开始上传（CI 机器慢时会漏）
+  await p.locator(".note-editor .cm-content").waitFor();
   // 传到一半离开知识库（切到对话），上传失败：照样有带文件名的提示
   await p.route("**/api/notes/blob*",async route=>{await new Promise(done=>setTimeout(done,1500));await route.fulfill({status:500,contentType:"application/json",body:JSON.stringify({error:"磁盘满了"})}).catch(()=>{})});
   await drop("broken.bin",1024);

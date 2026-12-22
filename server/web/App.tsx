@@ -137,7 +137,9 @@ if (readingLink) {
 export function App() {
   const signedInUser = useRef<string | null>(null);
   const [loginFailure, setLoginFailure] = useState<string | null>(null);
-  const [state, setState] = useState<AuthState>("checking");
+  const [offlineError, setOfflineError] = useState<string | null>(null);
+  const [authAttempt, setAuthAttempt] = useState(0);
+  const [state, setState] = useState<AuthState | "offline">("checking");
   const [mode, setMode] = useState<"oidc" | "token">("oidc");
 
   const [demoOrg,setDemoOrg]=useState("");
@@ -180,11 +182,18 @@ export function App() {
     const resume = (e: PageTransitionEvent) => { if (e.persisted && auth.changed()) reset(); };
     window.addEventListener("pageshow", resume);
     const token = auth.token;
+    setOfflineError(null);
     (token ? auth.exchange(token) : API.me()).then(me => !auth.token ? signedIn(me.userId,me.personalStorage,me.demoOrg,me.email) : reset()).catch(async e => {
       if (token && e instanceof APIError && e.status === 401 && token === auth.token) auth.clear();
       if(location.hostname==="demo.ardelva.com")await health;
+      const isAuthOut = e instanceof APIError && (e.status === 401 || e.status === 403 || e.status === 409);
       if (e instanceof APIError && e.status === 409) setLoginFailure(e.message);
-      setState("out");
+      if (isAuthOut) {
+        setState("out");
+      } else {
+        setOfflineError(e instanceof Error ? e.message : String(e));
+        setState("offline");
+      }
     });
     const off = () => {
       if (signedInUser.current) { auth.clear(); reset(); }
@@ -196,7 +205,7 @@ export function App() {
       window.removeEventListener("pageshow", resume);
       unauthorized.removeEventListener("401", off);
     };
-  }, []);
+  }, [authAttempt]);
 
   // 登录后空闲时先把笔记页的代码下载好（省流量模式不下），点「笔记」时直接显示
   useEffect(() => {
@@ -216,6 +225,18 @@ export function App() {
   }, [state,demoOrg]);
 
   if (state === "checking") return <div className="login" />;
+
+  if (state === "offline") return (
+    <div className="login"><div className="login-card">
+      <img src={symbol} alt=""/><h1>Ardelva</h1>
+      <p role="alert">{t("无法连接服务器，请检查网络后重试。")}</p>
+      {offlineError && <p className="hint">{offlineError}</p>}
+      <div style={{ display: "flex", gap: 8, justifyContent: "center", flexWrap: "wrap" }}>
+        <button className="btn primary" onClick={() => { setState("checking"); setAuthAttempt((n) => n + 1); }}>{t("重试")}</button>
+        <button className="btn ghost" onClick={() => setState("out")}>{t("登录")}</button>
+      </div>
+    </div></div>
+  );
 
   if(state==="out"&&demoLogin&&!new URLSearchParams(location.search).has("login"))return (
     <div className="login"><div className="login-card">

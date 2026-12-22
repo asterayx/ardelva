@@ -87,6 +87,18 @@ export function Modal({ title, children, onClose, actions, protect = false }: { 
   );
 }
 
+/** 受控表单用同一个关闭入口处理取消、遮罩与 Escape。 */
+export function useDraftClose(dirty: boolean, busy: boolean, onClose: () => void) {
+  const asking = useRef(false);
+  return async () => {
+    if (busy || asking.current) return;
+    asking.current = true;
+    try {
+      if (!dirty || await askConfirm(t("放弃未保存的修改？"), { confirm: t("放弃"), danger: true })) onClose();
+    } finally { asking.current = false; }
+  };
+}
+
 /// 确认框：返回一个 open(options) 函数和要渲染的节点
 export function useConfirm() {
   const [state, setState] = useState<{ title: string; body?: ReactNode; confirm: string; danger?: boolean; resolve: (ok: boolean) => void } | null>(null);
@@ -156,8 +168,16 @@ export function AuthImage({ k, className, alt, onClick }: { k: string; className
 }
 
 export function Lightbox({ url, onClose }: { url: string; onClose: () => void }) {
+  const box = useRef<HTMLDivElement>(null);
   useEscape(onClose);
-  return createPortal(<div className="lightbox" onClick={onClose}><img src={url} alt="" /></div>, document.body);
+  useFocusTrap(box);
+  return createPortal(
+    <div ref={box} className="lightbox" role="dialog" aria-modal="true" aria-label={t("图片预览")} onClick={onClose}>
+      <button type="button" className="icon-btn" aria-label={t("关闭")} style={{ position: "fixed", top: 16, right: 16, color: "#fff" }} onClick={onClose}>×</button>
+      <img src={url} alt="" />
+    </div>,
+    document.body,
+  );
 }
 
 export function Toggle({ checked, onChange, disabled, label }: { label?: string; checked: boolean; onChange: (v: boolean) => void; disabled?: boolean }) {

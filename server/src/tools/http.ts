@@ -1,4 +1,4 @@
-// http_request：发送任意 HTTP 请求（GET 以外需要确认）
+// http_request：发送任意 HTTP 请求（非 GET 始终确认，GET 遵循全局确认开关）
 import { Schema, ToolError, argString, type AgentToolDef } from "../tool";
 import { fetchSignal, performHTTP, stringify } from "./util";
 
@@ -6,7 +6,7 @@ const methodOf = (args: Record<string, unknown>) => (argString(args, "method") |
 
 export const httpTool: AgentToolDef = {
   name: "http_request",
-  description: "发送任意 HTTP 请求调用第三方 API，返回状态码和响应体。GET 以外的方法会先请求用户确认。",
+  description: "发送任意 HTTP 请求调用第三方 API，返回状态码和响应体。看网页、图片用 fetch_webpage，不要用这个工具。",
   schema: Schema.object({
     method: Schema.enumString(["GET", "POST", "PUT", "PATCH", "DELETE"], "HTTP 方法"),
     url: Schema.string("完整 URL，含查询参数"),
@@ -15,9 +15,9 @@ export const httpTool: AgentToolDef = {
   }, ["method", "url"]),
   where: "server",
   untrusted: true,
-  // 是否有副作用按方法判断：flag 本身标 true，由 needsApproval 区分 GET
   sideEffect: true,
-  needsApproval: (args) => methodOf(args) !== "GET",
+  external: true,
+  needsApproval: args => methodOf(args) !== "GET",
   async run(args, ctx) {
     let url: URL;
     try {

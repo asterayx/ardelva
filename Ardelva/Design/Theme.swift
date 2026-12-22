@@ -42,7 +42,7 @@ enum Theme {
 
     // 状态色，和网页的 --danger / --ok / --warn / --link 一样。出错、完成、提醒都用这几个，
     // 不直接写系统的 .red / .green / .orange / .blue（ArdelvaTests/DesignTokenTests 检查）
-    static let danger = dynamic(light: 0xC2382F, dark: 0xE5675C)
+    static let danger = dynamic(light: 0xC2382F, dark: 0xE86E63)
     static let ok = dynamic(light: 0x2F7D4F, dark: 0x5FBF85)
     static let warn = dynamic(light: 0x96580C, dark: 0xD9A04E)
     static let link = dynamic(light: 0x1078C3, dark: 0x5FB4E8)

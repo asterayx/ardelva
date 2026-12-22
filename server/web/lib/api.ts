@@ -117,22 +117,23 @@ async function timedRequest<T>(ms: number, request: (signal: AbortSignal) => Pro
 }
 
 export class APIError extends Error {
-  constructor(message: string, public status: number, public conflict?: {current:string;rev?:number;version?:number}, public code?: string) { super(message); }
+  constructor(message: string, public status: number, public conflict?: {current:string;rev?:number;version?:number}, public code?: string, public existingId?: string) { super(message); }
 }
 
 async function responseError(res: Response): Promise<never> {
   let msg = `${res.status} ${res.statusText}`;
   let conflict: APIError["conflict"];
-  let code: string | undefined;
+  let code: string | undefined, existingId: string | undefined;
   try {
-    const j = await res.json() as { error?: string; code?: string; current?: string; rev?: number; version?: number };
+    const j = await res.json() as { error?: string; code?: string; existingId?: string; current?: string; rev?: number; version?: number };
     if (j.error) msg = j.error;
     code = j.code;
+    existingId = j.existingId;
     if (res.status === 409 && typeof j.current === "string") {
       conflict = { current: j.current, rev: j.rev, version: j.version };
     }
   } catch { /* 不是 JSON */ }
-  throw new APIError(msg, res.status, conflict, code);
+  throw new APIError(msg, res.status, conflict, code, existingId);
 }
 
 /// 401 时通知界面回到登录页
@@ -276,7 +277,13 @@ export const API = {
     api<{ conversation: Conversation; messages: ChatMessage[]; run: RunRecord | null; more?: boolean }>("GET", `/conversations/${id}?limit=${limit}${before ? `&before=${encodeURIComponent(before)}` : ""}`),
   createConversation: (id: string, title?: string) => api<Conversation>("POST", "/conversations", { id, title }),
   rename: (id: string, title: string) => api("PATCH", `/conversations/${id}`, { title }),
-  remove: (id: string) => api("DELETE", `/conversations/${id}`),
+  remove: (id: string, task?: { taskId: string; taskRevision: string; taskAction: "pause" | "keep" }) =>
+    api("DELETE", `/conversations/${id}${task ? "?" + new URLSearchParams(task) : ""}`),
+  searchConversations: async (query: string, trashed: boolean, signal: AbortSignal, before?: number) => {
+    type Hit = { id: string; snippet: string };
+    const page = await api<Hit[] | { hits: Hit[]; next?: number }>("POST", "/conversation-search", { query, trashed, before, paged: true }, { signal });
+    return Array.isArray(page) ? { hits: page, next: undefined } : page;
+  },
   /// 回收站：自动清理的笔记助理对话（列表里看不见，内容都在）
   trashedConversations: () => api<{ days: number; conversations: ConversationSummary[] }>("GET", "/conversations?trashed=1"),
   restore: (id: string) => api("PATCH", `/conversations/${id}`, { trashed: false }),
@@ -354,9 +361,9 @@ export const API = {
   /// 上一次任务出错结束后，从最后一条用户消息重新开始
   // 带上这个浏览器的个人库身份（和发送时一样），重跑的任务才能往本机知识库里写
   retry: (id: string) => api("POST", `/conversations/${id}/retry`, { localLibraryId: auth.localLibraryId }),
-  toolResult: (id: string, callId: string, text: string, isError: boolean) =>
-    api("POST", `/conversations/${id}/tool-results`, { callId, text, isError }),
-  approve: (id: string, callId: string, approved: boolean) => api("POST", `/conversations/${id}/approvals`, { callId, approved }),
+  toolResult: (id: string, callId: string, text: string, isError: boolean, requestId?: string) =>
+    api("POST", `/conversations/${id}/tool-results`, { callId, text, isError, requestId }),
+  approve: (id: string, callId: string, approved: boolean, requestId?: string) => api("POST", `/conversations/${id}/approvals`, { callId, approved, requestId }),
 
   upload: async (file: Blob, filename: string): Promise<string> => {
     const name = encodeURIComponent(filename.replace(/[\/\\]/g, "_").slice(0, 120) || "file");
@@ -387,8 +394,8 @@ export const API = {
 
   tasks: () => api<ScheduledTask[]>("GET", "/tasks"),
   createTask: (t: { title: string; prompt: string; schedule: Schedule; notify: boolean; enabled: boolean }) => api<ScheduledTask>("POST", "/tasks", t),
-  updateTask: (id: string, t: Partial<Pick<ScheduledTask, "title" | "prompt" | "schedule" | "notify" | "enabled">>) => api<ScheduledTask>("PATCH", `/tasks/${id}`, t),
-  deleteTask: (id: string) => api("DELETE", `/tasks/${id}`),
+  updateTask: (id: string, t: { base?: Partial<ScheduledTask> } & Partial<Pick<ScheduledTask, "title" | "prompt" | "schedule" | "notify" | "enabled">>) => api<ScheduledTask>("PATCH", `/tasks/${id}`, t),
+  deleteTask: (task: ScheduledTask) => api("DELETE", `/tasks/${task.id}?revision=${task.revision ?? 0}`),
   runTask: (id: string) => api("POST", `/tasks/${id}/run`),
 
   runs: (limit = 50) => api<RunLog[]>("GET", `/runs?limit=${limit}`),
@@ -396,11 +403,17 @@ export const API = {
   run: (id: string) => api<RunLog>("GET", `/runs/${id}`),
   stats: (days = 7) => api<Stats>("GET", `/stats?days=${days}`),
   sandboxStats: (days = 7) => api<SandboxStats>("GET", `/sandbox-stats?days=${days}`),
-  apiSummary: (days = 7) => api<ApiServiceStats[]>("GET", `/api-calls/summary?days=${days}`),
-  apiCalls: (q: { kind?: string; service?: string; errors?: boolean; limit?: number } = {}) => {
+  apiSummary: (days: number) => api<{ since: number; items: ApiServiceStats[] }>("GET", `/api-calls/summary?days=${days}&period=1`),
+  apiCalls: (q: { since?: number; model?: string | null; note?: string | null; kind?: string; service?: string; errors?: boolean; limit?: number } = {}) => {
     const p = new URLSearchParams();
     if (q.kind) p.set("kind", q.kind);
     if (q.service) p.set("service", q.service);
+    if (q.since) p.set("since", String(q.since));
+    for (const field of ["model", "note"] as const) {
+      const value = q[field];
+      if (value === null) p.set(field + "Null", "1");
+      else if (value !== undefined) p.set(field, value);
+    }
     if (q.errors) p.set("errors", "1");
     p.set("limit", String(q.limit ?? 100));
     return api<ApiCall[]>("GET", `/api-calls?${p}`);
@@ -421,6 +434,32 @@ export interface Stats {
     cacheHitRate: number; cacheReported?: boolean; avgFirstTokenMs: number; avgDurationMs: number; toolCalls: number; toolErrors: number;
   };
   topTools: { name: string; count: number; errors: number; avgMs: number }[];
+}
+
+/// 能直接在新标签页里显示、自己不会运行脚本的类型；其他的（SVG、HTML、XML 等）按下载处理，
+/// 因为 blob 地址和应用同源，服务器给原文件加的 sandbox 在这里不起作用
+const PASSIVE = /^(image\/(png|jpe?g|gif|webp|avif|bmp)|application\/pdf|audio\/|video\/|text\/plain)/i;
+const BY_EXT: Record<string, string> = {
+  png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", avif: "image/avif", bmp: "image/bmp",
+  pdf: "application/pdf", txt: "text/plain", log: "text/plain", csv: "text/plain", md: "text/plain",
+  mp3: "audio/mpeg", m4a: "audio/mp4", wav: "audio/wav", ogg: "audio/ogg", mp4: "video/mp4", mov: "video/quicktime", webm: "video/webm",
+};
+
+/// 新标签页里能直接看的文件（图片、PDF、音视频、纯文本）打开预览，其他的下载。
+/// 服务器没给类型（或给的是 octet-stream）时按扩展名判断；纯文本按 UTF-8 显示
+export function previewType(blobType: string, filename: string): string | null {
+  const ext = /\.([a-z0-9]+)$/i.exec(filename)?.[1]?.toLowerCase() ?? "";
+  const type = blobType && blobType !== "application/octet-stream" ? blobType : BY_EXT[ext] ?? "";
+  if (!PASSIVE.test(type)) return null;
+  return /^text\/plain/i.test(type) && !/charset=/i.test(type) ? "text/plain; charset=utf-8" : type;
+}
+
+export function openBlob(blob: Blob, filename: string) {
+  const type = previewType(blob.type, filename);
+  if (!type) return saveBlob(new Blob([blob], { type: "application/octet-stream" }), filename);
+  const url = URL.createObjectURL(blob.type === type ? blob : new Blob([blob], { type }));
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  if (!window.open(url, "_blank", "noopener")) saveBlob(blob, filename);
 }
 
 /// 浏览器里下载一个 Blob

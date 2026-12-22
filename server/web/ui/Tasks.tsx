@@ -3,7 +3,7 @@ import { Link } from "wouter";
 import { Plus, Play, Pencil, Trash2, AlarmClock, Clock3, Pause } from "lucide-react";
 import { API, type ScheduledTask, type Schedule } from "../lib/api";
 import { useStore } from "../lib/store";
-import { Modal, TopBar, Toggle, errorText, formatTime, useConfirm } from "./common";
+import { Modal, TopBar, Toggle, errorText, formatTime, useDraftClose, useConfirm } from "./common";
 import { t, tx, lang, locale } from "../lib/i18n";
 
 /// 周一到周日的短名（2024-01-01 是周一）
@@ -34,6 +34,8 @@ export function describe(s: Schedule): string {
 
 export function TasksPage({ menu }: { menu: ReactNode }) {
   const version = useStore((s) => s.tasksVersion);
+  const conversations = useStore(s => s.conversations);
+  const complete = useStore(s => s.listComplete);
   const [tasks, setTasks] = useState<ScheduledTask[] | null>(null);
   const [editing, setEditing] = useState<ScheduledTask | "new" | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -70,24 +72,26 @@ export function TasksPage({ menu }: { menu: ReactNode }) {
                   </span>
                   <div className="row-main">
                     <div className="row-title">
-                      <Link href={`/c/${task.convId}`} style={{ color: "inherit" }}>{task.title}</Link>
+                      {complete && !conversations.some(c => c.id === task.convId)
+                        ? <>{task.title} <small>{t("下次执行时创建新对话")}</small></>
+                        : <Link href={`/c/${task.convId}`} style={{ color: "inherit" }}>{task.title}</Link>}
                     </div>
                     <div className="row-meta">
                       <span>{describe(task.schedule)}</span>
                       {task.enabled && task.nextRunAt && <span>{t("下次 {time}", { time: formatTime(task.nextRunAt) })}</span>}
                       {task.lastStatus && <span className={`chip ${task.lastStatus === "ok" ? "ok" : task.lastStatus === "error" ? "danger" : ""}`}>
-                        {task.lastStatus === "ok" ? t("上次成功") : task.lastStatus === "error" ? t("上次出错") : t("上次跳过")}
+                        {task.lastStatus === "ok" ? t("上次成功") : task.lastStatus === "error" ? t("上次出错") : task.lastStatus === "cancelled" ? t("上次已取消") : t("上次跳过（对话忙或未能启动）")}
                       </span>}
                     </div>
                   </div>
                 </div>
                 <div className="row-actions" style={{ alignItems: "center" }}>
-                  <button className="icon-btn" title={t("立即运行")} onClick={() => act(() => API.runTask(task.id))}><Play size={15} /></button>
-                  <button className="icon-btn" title={t("编辑")} onClick={() => setEditing(task)}><Pencil size={15} /></button>
-                  <button className="icon-btn" title={t("删除")} onClick={async () => {
-                    if (await confirm.ask(t("删除「{title}」？", { title: task.title }), { body: t("任务的对话会保留。"), confirm: t("删除"), danger: true })) act(() => API.deleteTask(task.id));
+                  <button className="icon-btn" title={t("立即运行")} aria-label={t("立即运行")} onClick={() => act(() => API.runTask(task.id))}><Play size={15} /></button>
+                  <button className="icon-btn" title={t("编辑")} aria-label={t("编辑")} onClick={() => setEditing(task)}><Pencil size={15} /></button>
+                  <button className="icon-btn" title={t("删除")} aria-label={t("删除")} onClick={async () => {
+                    if (await confirm.ask(t("删除「{title}」？", { title: task.title }), { body: t("任务的对话会保留。"), confirm: t("删除"), danger: true })) act(() => API.deleteTask(task));
                   }}><Trash2 size={15} /></button>
-                  <Toggle label={task.title} checked={task.enabled} onChange={(v) => act(() => API.updateTask(task.id, { enabled: v }))} />
+                  <Toggle label={task.title} checked={task.enabled} onChange={(v) => act(() => API.updateTask(task.id, { enabled: v, base: { enabled: task.enabled } }))} />
                 </div>
               </div>
             ))}
@@ -113,7 +117,8 @@ function TaskEditor({ task, onClose, onSaved }: { task: ScheduledTask | null; on
   const [weekdays, setWeekdays] = useState<number[]>(s0.type === "daily" && s0.weekdays ? s0.weekdays : [1, 2, 3, 4, 5, 6, 7]);
   const [day, setDay] = useState(s0.type === "monthly" ? s0.day : 1);
   const [minutes, setMinutes] = useState(s0.type === "interval" ? s0.minutes : 120);
-  const [at, setAt] = useState(localInput(s0.type === "once" ? s0.at : Date.now() + 3600_000));
+  const [initialAt] = useState(() => localInput(s0.type === "once" ? s0.at : Date.now() + 3600_000));
+  const [at, setAt] = useState(initialAt);
   const [error, setError] = useState<string | null>(null);
 
   const schedule = (): Schedule => {
@@ -129,23 +134,39 @@ function TaskEditor({ task, onClose, onSaved }: { task: ScheduledTask | null; on
     : type === "interval" ? Number.isInteger(minutes) && minutes >= 30
     : new Date(at).getTime() > Date.now();
   const [busy, setBusy] = useState(false);
+  const dirty = title !== (task?.title ?? "") || prompt !== (task?.prompt ?? "") || notify !== (task?.notify ?? true)
+    || type !== s0.type || time !== ("time" in s0 ? s0.time : "08:00") || at !== initialAt
+    || day !== (s0.type === "monthly" ? s0.day : 1) || minutes !== (s0.type === "interval" ? s0.minutes : 120)
+    || [...weekdays].sort().join() !== [...(s0.type === "daily" && s0.weekdays || [1,2,3,4,5,6,7])].sort().join();
+  const close = useDraftClose(dirty, busy, onClose);
   const save = async () => {
     if (busy) return;
     setBusy(true);
     setError(null);
     try {
-      if (task) await API.updateTask(task.id, { title, prompt, notify, schedule: schedule() });
+      if (task) {
+        const next = schedule();
+        const patch = {
+          ...(title !== task.title && { title }),
+          ...(prompt !== task.prompt && { prompt }),
+          ...(notify !== task.notify && { notify }),
+          ...((next.type === "once" && s0.type === "once" ? at !== initialAt
+            : JSON.stringify(next) !== JSON.stringify(s0)) && { schedule: next }),
+        };
+        const base = Object.fromEntries(Object.keys(patch).map(k => [k, task[k as keyof ScheduledTask]]));
+        await API.updateTask(task.id, { ...patch, base });
+      }
       else await API.createTask({ title, prompt, notify, enabled: true, schedule: schedule() });
       onSaved();
     } catch (e) { setError(errorText(e)); setBusy(false); }
   };
 
   return (
-    <Modal title={task ? t("编辑定时任务") : t("新建定时任务")} onClose={onClose} actions={<>
-      <button className="btn ghost" onClick={onClose}>{t("取消")}</button>
+    <Modal title={task ? t("编辑定时任务") : t("新建定时任务")} onClose={close} actions={<>
+      <button className="btn ghost" disabled={busy} onClick={close}>{t("取消")}</button>
       <button className="btn primary" disabled={busy || !title.trim() || !prompt.trim() || !valid} onClick={save}>{busy ? t("正在保存…") : t("保存")}</button>
     </>}>
-      <div className="modal-scroll">
+      <fieldset className="modal-scroll editor-fields" disabled={busy}>
         <label className="field"><span>{t("名称")}</span><input className="input" autoFocus value={title} onChange={(e) => setTitle(e.target.value)} placeholder={t("早间新闻")} /></label>
         <label className="field"><span>{t("每次发给助理的内容")}</span><textarea className="textarea" value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder={t("汇总今天的科技新闻，三条以内")} /></label>
         <div className="field"><span>{t("时间")}</span>
@@ -175,9 +196,9 @@ function TaskEditor({ task, onClose, onSaved }: { task: ScheduledTask | null; on
         )}
         {type === "once" && <input className="input" type="datetime-local" aria-label={t("时间")} value={at} onChange={(e) => setAt(e.target.value)} style={{ width: 240, marginBottom: 14 }} />}
         {!valid && <p className="error-text" role="alert">{t("请检查执行日期、时间或间隔，一次性任务需设在未来。")}</p>}
-        <div style={{ display: "flex", alignItems: "center", gap: 10 }}><Toggle label={t("完成后推送到手机")} checked={notify} onChange={setNotify} /><span>{t("完成后推送到手机")}</span></div>
+        <div style={{ display: "flex", alignItems: "center", gap: 10 }}><Toggle label={t("完成后推送到手机")} disabled={busy} checked={notify} onChange={setNotify} /><span>{t("完成后推送到手机")}</span></div>
         {error && <p role="alert" className="error-text">{error}</p>}
-      </div>
+      </fieldset>
     </Modal>
   );
 }

@@ -49,10 +49,10 @@ const highlight = HighlightStyle.define([
   { tag: [t.processingInstruction, t.meta], color: "var(--ink-3)" },
   { tag: t.url, color: "var(--ink-3)" },
   { tag: t.quote, color: "var(--ink-2)" },
-  { tag: t.keyword, color: "#8250df" },
-  { tag: [t.string, t.special(t.string)], color: "#0a7d5a" },
+  { tag: t.keyword, color: "var(--syn-kw)" },
+  { tag: [t.string, t.special(t.string)], color: "var(--syn-str)" },
   { tag: t.comment, color: "var(--ink-3)", fontStyle: "italic" },
-  { tag: [t.number, t.bool, t.atom], color: "#b35900" },
+  { tag: [t.number, t.bool, t.atom], color: "var(--syn-num)" },
 ]);
 
 /// 加粗 / 斜体 / 删除线 / 高亮 / 行内代码：有选区时包起来，再按一次取消（format.ts）
@@ -542,7 +542,7 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
           copy: (e,view) => !!copySource && copySelection(e,view,copySource,nativeDocumentCopy),
           paste: (e, view) => (!!copySource && pasteDocument(e,view,copySource,cb.current.onUpload,msg=>cb.current.onState("error",msg),!!nativeDocumentCopy)) || pasteFiles([...(e.clipboardData?.files ?? [])], view) || pasteHtml(e.clipboardData, view, e),
         }),
-        EditorView.contentAttributes.of({ spellcheck: "false", autocapitalize: "sentences" }),
+        EditorView.contentAttributes.of({ spellcheck: "false", autocapitalize: "sentences", "aria-label": tr("正文"), "aria-multiline": "true" }),
       ];
       // 起始光标放在属性（开头的 --- 块）之后，不落在属性里
       const view: EditorView = new EditorView({ state: EditorState.create({ doc: initial, extensions, selection: { anchor: bodyStart(initial) } }), parent: host.current });

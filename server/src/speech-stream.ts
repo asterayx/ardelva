@@ -303,8 +303,11 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
   const seam = new SeamFilter();
   let fixer = new FixFilter([]);
   let timer: unknown = null;
+  let sessionTimer: unknown = null;
+  let idleTimer: unknown = null;
   let key = "";
   const started = now();
+  const IDLE_MS = 5 * 60_000;
 
   const sendClient = (msg: Record<string, unknown>) => { try { client.send(JSON.stringify(msg)); } catch { /* 浏览器已经断开 */ } };
   let eleven = false;
@@ -315,16 +318,26 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
     }
     try { upstream?.send(JSON.stringify(msg)); } catch { /* 上游已经断开 */ } };
   const arm = (ms: number, fn: () => void) => { if (timer != null) deps.clearTimeout(timer); timer = deps.setTimeout(fn, ms); };
+  const bumpIdle = () => {
+    if (phase !== "streaming" || ended) return;
+    if (idleTimer != null) deps.clearTimeout(idleTimer);
+    idleTimer = deps.setTimeout(() => { ended = true; if (phase === "streaming" && !switching) finishUp(); else close(null); }, IDLE_MS);
+  };
 
   const close = (msg: Record<string, unknown> | null) => {
     if (phase === "closed") return;
     phase = "closed";
     decoder?.close();
     if (timer != null) deps.clearTimeout(timer);
+    if (sessionTimer != null) deps.clearTimeout(sessionTimer);
+    if (idleTimer != null) deps.clearTimeout(idleTimer);
+    sessionTimer = null;
+    idleTimer = null;
     if (msg) sendClient(msg);
     try { upstream?.close(1000); } catch { /* 忽略 */ }
     try { client.close(1000); } catch { /* 忽略 */ }
     pending = [];
+    pendingBytes = 0;
   };
   const unavailable = (reason: string) => {
     if (key) unavailableUntil.set(key, { until: now() + UNAVAILABLE_TTL, reason });
@@ -430,7 +443,13 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
   };
   const appendUp = (bytes: Uint8Array) => {
     if (!bytes.byteLength) return;
-    if (switching || phase !== "streaming") { pending.push(bytes.slice()); return; }
+    if (switching || phase !== "streaming") {
+      if (pendingBytes + bytes.byteLength <= MAX_PENDING_BYTES) {
+        pending.push(bytes.slice());
+        pendingBytes += bytes.byteLength;
+      }
+      return;
+    }
     if (!open) { sendUp({ type: "input_audio_buffer.commit" }); open = true; }
     sendUp({ type: "input_audio_buffer.append", audio: base64(bytes) });
     sentBytes += bytes.byteLength;
@@ -447,6 +466,7 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
   const replay = () => {
     const waiting = pending;
     pending = [];
+    pendingBytes = 0;
     for (const p of waiting) { if (p === COMMIT) clientCommit(); else appendUp(p); }
     if (ended && !switching) finishUp();
   };
@@ -469,6 +489,7 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
 
   const onClientData = (data: unknown) => {
     if (phase === "closed") return;
+    bumpIdle();
     let bytes = bytesOf(data);
     if (bytes) {
       if (ended) return;
@@ -543,6 +564,11 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
     phase = "streaming";
     if (timer != null) deps.clearTimeout(timer);
     timer = null;
+    if (sessionTimer == null) {
+      const remaining = Math.max(1, MAX_SESSION_MS - (now() - started));
+      sessionTimer = deps.setTimeout(() => { ended = true; if (phase === "streaming" && !switching) finishUp(); else close(null); }, remaining);
+    }
+    bumpIdle();
     // 带上请识别服务多久出一段、它确认的识别模式，App 的调试日志里看得到
     sendClient({ type: "ready", ...(deps.createOpusDecoder ? { opus: true } : {}), ...(chunkMs ? { chunkMs } : {}), ...(acceptedMode ? { mode: acceptedMode } : {}) });
     replay();

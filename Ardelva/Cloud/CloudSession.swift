@@ -105,7 +105,6 @@ final class CloudSession {
     init(store: AppStore) {
         self.store = store
         store.didSave = { [weak self] in self?.scheduleConfigSync() }
-        store.didDeleteConversation = { [weak self] id in self?.deleteRemote(id) }
     }
 
     // MARK: 状态
@@ -552,7 +551,7 @@ final class CloudSession {
         runs[id] = run
         if let run {
             // 正在弹的确认已经不在等待了（在别的设备上处理了）：收起
-            if let asking = askingApproval[id], !(run.pending ?? []).contains(where: { $0.callId == asking }) { dismissApproval(for: id) }
+            if let asking = askingApproval[id], !(run.pending ?? []).contains(where: { ($0.requestId ?? $0.callId) == asking }) { dismissApproval(for: id) }
             for call in run.pending ?? [] { handleCall(call, convID: id) }
             // 重连、重启后恢复插话提示：服务端还在排队的消息
             for q in run.queued ?? []
@@ -720,15 +719,18 @@ final class CloudSession {
         }
     }
 
-    private func deleteRemote(_ id: UUID) {
-        // 删掉正在跑的对话：服务器会中断任务；这边的确认框、运行状态一起清掉
-        dismissApproval(for: id)
-        runs[id] = nil
-        guard let api = self.api else { return }
-        Task {
-            do { try await api.perform("DELETE", "/conversations/" + id.uuidString) }
-            catch CloudError.http(404, _) {}
-            catch { self.report(String(localized: "删除云端对话失败：\(error.localizedDescription)")) }
+    /// Confirm on the server before removing local messages or attachments.
+    func deleteConfirmed(_ id: UUID, using api: CloudAPI, linked: ConversationTaskLink?, pause: Bool) async throws {
+        let deletion = ConversationDeletion(id: id, linked: linked, pause: pause)
+        try await deletion.perform {
+            guard isCurrent(api) else { throw CloudError.notConfigured }
+        } request: { path in
+            try await api.perform("DELETE", path)
+        } removeLocal: {
+            dismissApproval(for: id)
+            runs[id] = nil
+            store.removeConversationLocally(id)
+            store.save()
         }
     }
 
@@ -932,34 +934,35 @@ final class CloudSession {
         // 还没收到 hello_ack 时不知道自己是谁，先不处理，hello_ack 带回的运行状态里会再给一次
         // 确认也一样：服务器交给了发出这轮消息的设备时，别的设备不弹框（那台断开后服务器会改成不指定，再发一次）
         if let target = call.deviceId, target != sessionID { return }
-        guard !inFlight.contains(call.callId) else { return }
-        if unsent[call.callId] != nil {
+        let key = "\(syncKey)/\(convID.uuidString)/\(call.kind)/\(call.requestId ?? call.callId)"
+        guard !inFlight.contains(key) else { return }
+        if unsent[key] != nil {
             // 执行过但没送达：只补发结果，不重复执行
-            inFlight.insert(call.callId)
-            Task { await self.deliver(call.callId) }
+            inFlight.insert(key)
+            Task { await self.deliver(key) }
             return
         }
-        guard !isHandled(call.callId) else { return }
-        inFlight.insert(call.callId)
+        guard !isHandled(key) else { return }
+        inFlight.insert(key)
         let epoch = accountEpoch
         Task {
             guard self.accountEpoch == epoch else { return }
             let result: CallResult
             if call.isApproval {
-                self.askingApproval[convID] = call.callId
+                self.askingApproval[convID] = call.requestId ?? call.callId
                 defer { self.askingApproval[convID] = nil }
                 self.bringToFront(convID)
                 let ok = await self.runner?.askApproval(tool: call.name,
                                                         detail: call.detail ?? JSONText.pretty(call.arguments),
                                                         convID: convID) ?? false
-                result = .approval(CloudApprovalBody(callId: call.callId, approved: ok))
+                result = .approval(CloudApprovalBody(requestId: call.requestId, callId: call.callId, approved: ok))
             } else {
                 result = .tool(await self.execute(call, convID: convID))
             }
             guard self.accountEpoch == epoch else { return }
-            self.markHandled(call.callId)
-            self.unsent[call.callId] = (convID, result)
-            await self.deliver(call.callId)
+            self.markHandled(key)
+            self.unsent[key] = (convID, result)
+            await self.deliver(key)
         }
     }
 
@@ -985,7 +988,7 @@ final class CloudSession {
 
     private func execute(_ call: PendingCall, convID: UUID) async -> CloudToolResultBody {
         func fail(_ text: String) -> CloudToolResultBody {
-            CloudToolResultBody(callId: call.callId, text: text, isError: true, files: nil)
+            CloudToolResultBody(requestId: call.requestId, callId: call.callId, text: text, isError: true, files: nil)
         }
         let tools = CloudClientTools.tools(store: store)
         guard let tool = tools.first(where: { $0.name == call.name }) else {
@@ -1002,7 +1005,7 @@ final class CloudSession {
         }
         do {
             let out = try await tool.runDetailed(args)
-            return CloudToolResultBody(callId: call.callId, text: TextUtil.truncate(out.text), isError: false,
+            return CloudToolResultBody(requestId: call.requestId, callId: call.callId, text: TextUtil.truncate(out.text), isError: false,
                                        files: out.files.isEmpty ? nil : out.files)
         } catch {
             return fail("执行出错：\(error.localizedDescription)")

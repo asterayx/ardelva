@@ -577,11 +577,13 @@ export class Org extends DurableObject<Env> {
         if(this.env.ORG_SINGLE!=="on" || !spacesEnabled(this.env))return fail("未启用企业检索",404);
         const text=typeof b.text==="string" ? b.text.trim() : "";
         if(!text || text.length>500)return fail("问题需要 1 至 500 个字");
-        const actor=String(b.userId??"");
+        // 演示站的 SSO 访客只读：范围和网页上的只读入口一样（未归档的空间），不写成员表。
+        const visitor=this.demoMember(b);
+        const actor=visitor ? "demo-viewer" : String(b.userId??"");
         const model=b.model as ModelOwner|undefined;
         if(!model || (model.org!==null && typeof model.org!=="string") || typeof model.restricted!=="boolean")return fail("无效请求");
         const scope=()=>{
-          const member=this.member(actor);
+          const member=visitor ?? this.member(actor);
           if(!member)throw new SpaceError("不是组织成员",403);
           if(!companyKnowledgeAllowed(this.id,this.policies(),managedServices(this.env),model))throw new SpaceError(POLICY_REFUSED,422);
           const admin=isAdmin(member.role);
@@ -716,7 +718,8 @@ export class Org extends DurableObject<Env> {
 
   private async route(req: Request, path: string, url: URL, caller: Caller, me: MemberRow, data: unknown): Promise<Response> {
     const m = req.method;
-    const seg = path.split("/").filter(Boolean).map(decodeURIComponent);
+    let seg: string[];
+    try { seg = path.split("/").filter(Boolean).map(decodeURIComponent); } catch { throw new HttpError("请求路径无效", 400); }
     const admin = isAdmin(me.role);
     const needAdmin = () => { if (!admin) throw new HttpError("需要组织管理员权限", 403); };
     const body = <T>() => (data ?? {}) as T;
@@ -1307,7 +1310,11 @@ export class Org extends DurableObject<Env> {
       let before = this.sql.exec<{ seq: number }>("SELECT MAX(seq) AS seq FROM audit").one().seq;
       const since = Date.now() - AUDIT_KEEP;
       const encoder = new TextEncoder();
-      const q = (s: string | null) => `"${(s ?? "").replace(/"/g, '""')}"`;
+      const q = (raw: string | null) => {
+        const v = raw ?? "";
+        const safe = !/^\s*-?\d+(?:\.\d+)?\s*$/.test(v) && /^[ \t\r\n]*[=+\-@\t\r]/.test(v) ? "'" + v : v;
+        return `"${safe.replace(/"/g, '""')}"`;
+      };
       const stream = new ReadableStream<Uint8Array>({
         start(controller) { controller.enqueue(encoder.encode("\uFEFFtime,actor,actor_name,action,target,target_name,detail\r\n")); },
         pull: controller => {
@@ -1338,8 +1345,13 @@ export class Org extends DurableObject<Env> {
 
   private auditRows(before: number, limit: number, since = Date.now() - AUDIT_KEEP): AuditEntry[] {
     return this.sql.exec<{ [K in keyof AuditEntry]: AuditEntry[K] }>(
-      `SELECT a.*, COALESCE(m.name, m.email) AS actorName, COALESCE(t.name, t.email) AS targetName
+      // 对象名在读的时候查：成员用名字或邮箱；空间用空间名；空间里的内容只给所在空间名，
+      // 不给标题（有的内容对管理员也隐藏），审计日志本身仍然只记编号。
+      `SELECT a.*, COALESCE(m.name, m.email) AS actorName,
+         COALESCE(t.name, t.email, sp.name, ip.name) AS targetName
        FROM audit a LEFT JOIN members m ON m.user_id = a.actor LEFT JOIN members t ON t.user_id = a.target
+         LEFT JOIN spaces sp ON sp.id = a.target
+         LEFT JOIN space_items it ON it.id = a.target LEFT JOIN spaces ip ON ip.id = it.space
        WHERE a.seq < ? AND a.at >= ? ORDER BY a.seq DESC LIMIT ?`, before, since, limit,
     ).toArray();
   }

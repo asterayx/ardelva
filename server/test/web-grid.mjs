@@ -92,8 +92,19 @@ try {
   await button("选择行").click();
   await first.waitFor();
   await checkHeight(50);
-  await grid.locator(".dt-check").first().check();
-  assert.ok(await grid.locator("thead input").evaluate(el => el.indeterminate));
+  const trace = page.context().tracing;
+  await trace.start({ screenshots: true, snapshots: true });
+  try {
+    await grid.locator(".dt-check").first().check();
+    await page.waitForFunction(() => document.querySelector(".dt-wrap .dt-check")?.checked &&
+      document.querySelector(".dt-wrap thead input")?.indeterminate, undefined, { timeout: 3000 });
+    await trace.stop();
+  } catch (error) {
+    console.error(await grid.evaluate(el => ({ row: el.querySelector(".dt-check")?.checked,
+      header: el.querySelector("thead input")?.indeterminate, time: performance.now() })));
+    await trace.stop({ path: "grid-selection-trace.zip" });
+    throw error;
+  }
   await page.locator(".dt-search input").fill("不存在的值");
   await grid.getByText("没有匹配的记录").waitFor();
   assert.equal(await button("删除 1 行").count(), 0);

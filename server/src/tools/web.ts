@@ -4,19 +4,32 @@ import { Schema, ToolError, argString, type AgentToolDef, type ToolContext } fro
 import { preparePages, readDocument, pageRangeParams, searchParams } from "./document";
 import type { DocumentData } from "../attach/document";
 import { pageParams } from "./pagination";
-import { MAX_ATTACHMENT_BYTES, pdfText, type AttachmentDeps } from "../attach";
+import { extOf, pdfText, processAttachment, type AttachmentDeps } from "../attach";
+import type { Attachment } from "../protocol";
 import { withApiLabel } from "../apilog";
 import type { ServiceConfig, UserConfig } from "../types";
 import { baseURL, htmlToMarkdown } from "./htmlmd";
+import { MAX_ATTACHMENT_BYTES } from "../notes/paths";
+import { fetchXPost, xStatusId } from "./xpost";
 import { applyHeaderLines, baseOf, doFetch, readCapped, fetchSignal, getSecret, htmlToText, pickService, sendJSON, servicesOf } from "./util";
 
-export interface Page { title?: string; content: string; source: string; document?: DocumentData; pdfBytes?: Uint8Array }
+/// 抓取的网页或 PDF 的上限，和上传的附件同一个（50 MiB）
+const MAX_PAGE_BYTES = MAX_ATTACHMENT_BYTES;
+
+export interface Page { title?: string; content: string; source: string; document?: DocumentData; pdfBytes?: Uint8Array;
+  /// 网址本身是一张图片
+  image?: { data: Uint8Array; mime: string } }
 
 type DocDeps = Pick<AttachmentDeps, "sandbox" | "recordSandbox" | "newId">;
 
 export async function extractPage(url: URL, cfg: ServiceConfig | undefined, key: string, signal?: AbortSignal, docs?: DocDeps): Promise<Page> {
   // 网上的 PDF 一律在服务器上解析（和附件同一套：文字层 + 扫描页 OCR），不交给第三方服务
   if (url.pathname.toLowerCase().endsWith(".pdf")) return localExtract(url, signal, docs);
+  // 图片也在服务器上下载，原样给模型看；地址像图片、其实是网页的（例如百科的图片说明页）照常交给提取服务
+  if (cfg && cfg.kind !== "localExtract" && looksImage(url)) {
+    const page = await localExtract(url, signal, docs).catch(() => null);
+    if (page?.image) return page;
+  }
   switch (cfg?.kind) {
     case "parallelExtract": {
       const [page] = await parallelResults(cfg, key, "web_fetch", { urls: [url.href], full_content: true }, signal);
@@ -64,11 +77,14 @@ export async function localExtract(url: URL, signal?: AbortSignal, docs?: DocDep
   });
   if (resp.status < 200 || resp.status >= 400) throw new ToolError(`网页返回 HTTP ${resp.status}`);
   const ctype = resp.headers.get("Content-Type") ?? "";
-  const data = await readCapped(resp, MAX_ATTACHMENT_BYTES);
+  const data = await readCapped(resp, MAX_PAGE_BYTES);
   if (isPDF(data)) return pdfPage(url, data, docs);
+  const mime = imageMime(data, ctype);
+  if (mime) return { content: "", source: "本机", image: { data, mime } };
   const html = decodeBody(data, ctype);
   if (html === null) throw new ToolError(`不是文本网页（${ctype}）`);
-  if (!(ctype === "" || ctype.includes("html") || ctype.includes("xml"))) {
+  // SVG 按源码返回：图里的文字、坐标都在里面
+  if (ctype.includes("svg") || !(ctype === "" || ctype.includes("html") || ctype.includes("xml"))) {
     return { content: html, source: "本机" };
   }
   // 转成 Markdown：标题层级、列表、代码块、表格、图片（补成完整地址）都留着，翻译、总结时排版和插图才不会丢
@@ -79,8 +95,34 @@ export async function localExtract(url: URL, signal?: AbortSignal, docs?: DocDep
 
 const isPDF = (d: Uint8Array) => d.length > 4 && d[0] === 0x25 && d[1] === 0x50 && d[2] === 0x44 && d[3] === 0x46; // %PDF
 
+/// 按文件头认图片，认不出来的（HEIC、AVIF 等）看 Content-Type；SVG 是文字，不算
+function imageMime(d: Uint8Array, ctype: string): string | null {
+  const at = (i: number, s: string) => [...s].every((c, j) => d[i + j] === c.charCodeAt(0));
+  if (d[0] === 0x89 && at(1, "PNG")) return "image/png";
+  if (d[0] === 0xff && d[1] === 0xd8 && d[2] === 0xff) return "image/jpeg";
+  if (at(0, "GIF8")) return "image/gif";
+  if (at(0, "RIFF") && at(8, "WEBP")) return "image/webp";
+  const t = ctype.split(";")[0].trim().toLowerCase();
+  return t.startsWith("image/") && !t.includes("svg") ? t : null;
+}
+
+const IMAGE_FORMAT = /^(png|jpe?g|gif|webp|heic|heif|avif|bmp|tiff?)$/i;
+/// 网址看起来是图片：扩展名，或 X 图片地址那样的 ?format=jpg
+const looksImage = (url: URL) => IMAGE_FORMAT.test(extOf(url.pathname)) || IMAGE_FORMAT.test(url.searchParams.get("format") ?? "");
+
+/// 图片存成这个对话的附件，随工具结果一起给模型看；过大或模型不认的格式先在沙盒里转成 JPEG
+async function imageAttachment(url: URL, image: NonNullable<Page["image"]>, docs?: Partial<AttachmentDeps>): Promise<Attachment> {
+  if (!docs?.put || !docs.sandbox || !docs.newId) throw new ToolError(`不是文本网页（${image.mime}）`);
+  let name = url.pathname.split("/").pop() || "image";
+  try { name = decodeURIComponent(name); } catch { /* 用原样的名字 */ }
+  const ext = image.mime.slice(6).replace("jpeg", "jpg").replace(/[^a-z0-9]/g, "");
+  if (!IMAGE_FORMAT.test(extOf(name))) name = `${name.slice(0, 100)}.${ext}`;
+  try { return await processAttachment(image.data, name, image.mime, docs as AttachmentDeps); }
+  catch (e) { throw new ToolError((e as Error).message); }
+}
+
 async function pdfPage(url: URL, data: Uint8Array, docs?: DocDeps): Promise<Page> {
-  if (data.byteLength > MAX_ATTACHMENT_BYTES) throw new ToolError(`PDF 太大（${Math.round(data.byteLength / 1e6)} MB），超过 ${MAX_ATTACHMENT_BYTES / 1e6} MB 上限`);
+  if (data.byteLength > MAX_PAGE_BYTES) throw new ToolError(`PDF 太大（${Math.round(data.byteLength / 1e6)} MB），超过 ${MAX_PAGE_BYTES / 1024 / 1024} MiB 上限`);
   const noBox: DocDeps = { sandbox: () => null, newId: () => crypto.randomUUID() };
   try {
     const doc = await pdfText(data, docs ?? noBox);
@@ -176,7 +218,7 @@ async function cachedPage(key: string, load: () => Promise<Page>): Promise<Page>
   const page = await load();
   pageCache.set(key, { page, at: now });
   // 有待识别页的 PDF 还会留原文件。按大小和数量同时淘汰，避免多个大文件占满 Worker。
-  const size = (p: Page) => p.content.length * (p.document ? 4 : 2) + (p.pdfBytes?.byteLength ?? 0);
+  const size = (p: Page) => p.content.length * (p.document ? 4 : 2) + (p.pdfBytes?.byteLength ?? 0) + (p.image?.data.byteLength ?? 0);
   let bytes = 0;
   for (const v of pageCache.values()) bytes += size(v.page);
   for (const [k, v] of pageCache) {
@@ -198,7 +240,7 @@ export function webTool(config: UserConfig): AgentToolDef {
   if (names.length > 1) props.engine = Schema.enumString(names, "使用哪个提取服务，默认用当前选中的；某个服务失败时可以换一个再试");
   return {
     name: "fetch_webpage",
-    description: "读取网页或网上 PDF 的正文，返回 Markdown/纯文本（PDF 按页标出页码，扫描页自动 OCR）。可用 query 搜索关键词，用 pages 指定 PDF 页码。内容长时保持查询条件不变，按结果末尾给出的 offset 接着读，不要只凭开头下结论。",
+    description: "读取网页或网上 PDF 的正文，返回 Markdown/纯文本（PDF 按页标出页码，扫描页自动 OCR）。网址是图片时直接把图片给你看（网页里的图片用 ![](…) 里的地址，几张图可以在同一步里一起读）；读过的图片会出现在代码沙箱的 input/ 里。可用 query 搜索关键词，用 pages 指定 PDF 页码。内容长时保持查询条件不变，按结果末尾给出的 offset 接着读，不要只凭开头下结论。",
     schema: Schema.object(props, ["url"]),
     where: "server",
     untrusted: true,
@@ -217,6 +259,10 @@ export function webTool(config: UserConfig): AgentToolDef {
         await preparePages(page.document, args, async () => page.pdfBytes!, ctx.docDeps?.());
         if (page.document.kind === "pdf" && !page.document.pending.length) page.pdfBytes = undefined;
       }
+      if (page.image) {
+        const a = await imageAttachment(url, page.image, ctx.docDeps?.());
+        return { text: `来源：${url.toString()}\n图片「${a.filename}」（${a.mimeType}）已附在这条结果里，直接看图即可。`, attachments: [a] };
+      }
       let out = `来源：${url.toString()}（${page.source}）\n`;
       if (page.title) out += `标题：${page.title}\n`;
       return { text: readDocument(out, page.document ?? page.content, args) };
@@ -224,13 +270,17 @@ export function webTool(config: UserConfig): AgentToolDef {
   };
 }
 
+/// env 只用来读 X_POST_API；不传时 X 的帖子和别的网页一样抓
+type PageContext = Pick<ToolContext, "userId" | "signal" | "secret" | "docDeps"> & {beforeSend?:()=>Promise<void>; env?: {X_POST_API?: string}};
+
 // 网页导入和团队写作接口只返回文本，分页缓存和 PDF 原件留在服务端。
-export async function readWebPage(url: URL, config: UserConfig, ctx: Pick<ToolContext, "userId" | "signal" | "secret" | "docDeps"> & {beforeSend?:()=>Promise<void>}, engine?: string) {
-  const { title, content, source } = await loadWebPage(url, config, ctx, engine);
+export async function readWebPage(url: URL, config: UserConfig, ctx: PageContext, engine?: string) {
+  const { title, content, source, image } = await loadWebPage(url, config, ctx, engine);
+  if (image) throw new ToolError(`不是文本网页（${image.mime}）`);
   return { title, content, source };
 }
 
-async function loadWebPage(url: URL, config: UserConfig, ctx: Pick<ToolContext, "userId" | "signal" | "secret" | "docDeps"> & {beforeSend?:()=>Promise<void>}, engine?: string): Promise<Page> {
+async function loadWebPage(url: URL, config: UserConfig, ctx: PageContext, engine?: string): Promise<Page> {
   const cfg = pickService(config, "extract", engine);
   return cachedPage(`${ctx.userId}|${cfg?.id ?? "local"}|${url}`, async () => {
     const read = async (s: ServiceConfig | undefined) => {
@@ -238,6 +288,13 @@ async function loadWebPage(url: URL, config: UserConfig, ctx: Pick<ToolContext, 
       await ctx.beforeSend?.();
       return withApiLabel({ kind: "extract", service: s?.name ?? "本机提取" }, () => extractPage(url, s, key, ctx.signal, ctx.docDeps?.()));
     };
+    // X 的帖子和长文：部署配置了接口时先从接口取，取不到再照常抓网页
+    const api = ctx.env?.X_POST_API;
+    if (api && xStatusId(url)) {
+      await ctx.beforeSend?.();
+      const post = await withApiLabel({ kind: "extract", service: "X 帖子接口" }, () => fetchXPost(url, api, ctx.signal)).catch(() => null);
+      if (post) return { ...post, source: api.replace(/^https?:\/\//i, "").replace(/\/.*$/, "") };
+    }
     return read(cfg);
   });
 }
