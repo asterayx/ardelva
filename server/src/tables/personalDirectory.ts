@@ -34,8 +34,8 @@ export function seedDirectories(sql: SqlStorage, tables: TablesService, source: 
   const role = label("职位", "Role"), email = label("邮箱", "Email"), phone = label("电话", "Phone");
   const relationship = label("关系", "Relationship"), industry = label("行业", "Industry"), site = label("网站", "Website");
   const text = (name: string) => ({ name, type: "text" as const });
-  const companies = tables.createTable({ name: organization, columns: [orgName, relationship, industry, site].map(text) });
-  const contacts = tables.createTable({ name: person, columns: [text(name)] });
+  const companies = tables.createTable({ name: organization, columns: [orgName, relationship, industry, site].map(text) }, false);
+  const contacts = tables.createTable({ name: person, columns: [text(name)] }, false);
   tables.addColumn(contacts.id, { name: organization, type: "relation", target: { table: companies.id }, inverseName: label("联系人", "Contacts") });
   for (const field of [role, phone, email]) tables.addColumn(contacts.id, text(field));
   for (const table of [companies, contacts]) {

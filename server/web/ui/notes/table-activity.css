@@ -1,0 +1,16 @@
+.journal-tables {
+  margin: 4px 16px;
+  padding: 6px 12px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-md);
+  font-size: var(--fs-sm);
+  max-height: 32vh;
+  overflow: auto;
+  flex-shrink: 0;
+}
+.journal-tables summary { cursor: pointer; }
+.journal-tables summary svg { vertical-align: middle; }
+.journal-tables time, .journal-tables small { opacity: .7; font-variant-numeric: tabular-nums; }
+.journal-event, .journal-actions { display: flex; gap: 6px 12px; align-items: center; flex-wrap: wrap; padding: 6px 0; }
+.journal-actions { justify-content: space-between; }
+.journal-event a { overflow-wrap: anywhere; text-decoration: underline; text-underline-offset: 3px; }

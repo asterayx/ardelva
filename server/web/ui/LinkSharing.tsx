@@ -1,3 +1,4 @@
+import { CopyPreview, ReceiveApp } from "./AppSharing";
 import { QRCodeSVG } from "qrcode.react";
 import { withoutTitle } from "../lib/sharedDocument";
 import { post } from "../embed/bridge";
@@ -19,7 +20,7 @@ import { t } from "../lib/i18n";
 import { useConfirm, Modal, errorText, formatTime } from "./common";
 import { useCopyFeedback } from "../lib/useCopyFeedback";
 
-type Source = { kind: ShareKind; source: string };
+type Source = { kind: ShareKind; source: string; appVersion?:number };
 type Preview = { files: { id: string; name: string }[]; content: ShareContent; revision: string };
 const label = (mode: ShareMode) => ({ live: t("实时只读"), fixed: t("固定快照"), publish: t("可更新快照") })[mode];
 
@@ -32,6 +33,7 @@ export function Document({ content }: { content: ShareContent }) {
         <span aria-hidden="true">{Array.from(content.author || t("匿名作者"))[0]}</span>
         <span>{t("作者")} · <b>{content.author || t("匿名作者")}</b></span>
       </div>
+      {content.app && <CopyPreview copy={content.app}/> }
       {content.table && <SharedTable table={content.table} />}
       {content.blocks.map(({ role, text }, index) => (
         <section key={index} className={"link-block " + role}>
@@ -162,6 +164,8 @@ function Policy({
 }
 
 export function SharePanel({ target, nativeCopy }: { target?: Source; nativeCopy?: (text: string) => void }) {
+  const app=target?.kind==="app";
+  const [reviewed,setReviewed]=useState(false);
   const [data, setData] = useState<ShareOptions>();
   const [org, setOrg] = useState("");
   const [external, setExternal] = useState(false);
@@ -188,8 +192,8 @@ export function SharePanel({ target, nativeCopy }: { target?: Source; nativeCopy
         if (!active) return;
         setData(options);
         setOrg(options.orgs[0]?.id ?? "");
-        setExternal(!options.orgs.length);
-        setMode(target?.kind === "chat" ? "fixed" : options.orgs.length ? "live" : "publish");
+        setExternal(!app && !options.orgs.length);
+        setMode(app || target?.kind === "chat" ? "fixed" : options.orgs.length ? "live" : "publish");
       })
       .catch((e) => {
         if (active) setError(errorText(e));
@@ -213,7 +217,8 @@ export function SharePanel({ target, nativeCopy }: { target?: Source; nativeCopy
   };
   const review = (ref: Source, existing?: ShareMeta) =>
     act(async () => {
-      const body = { kind: ref.kind, source: ref.source };
+      const body = { kind: ref.kind, source: ref.source, appVersion:ref.appVersion };
+      setReviewed(false);
       const p = await api<Preview>("POST", "/links/preview", body);
       setFiles([]);
       setQr(false);
@@ -234,6 +239,7 @@ export function SharePanel({ target, nativeCopy }: { target?: Source; nativeCopy
         password,
         expires,
         public: external,
+        reviewed:app?reviewed:undefined,
         version: existing?.version,
         revision,
       });
@@ -320,13 +326,13 @@ export function SharePanel({ target, nativeCopy }: { target?: Source; nativeCopy
             {isPublic ? <Globe2 size={17} /> : <ShieldCheck size={17} />}
             {label(activeMode)} · {audience(isPublic, preview.existing?.org ?? org)}
           </div>
-          <p className="hint">{preview.content.table
+          <p className="hint">{preview.content.app ? t("不包含原表、默认值、原对话、手帐或运行记录。请检查下方文字中是否仍有客户资料或凭证。") : preview.content.table
             ? t("仅分享已保存视图的可见列和筛选结果。临时搜索和勾选不限制分享范围。")
             : t("以下是已同步的正文。仅分享勾选的附件，工具记录和查询结果不随链接分享。")}</p>
           {activeMode === "live" && <p className="hint">{t("今后保存的修改也会对读者可见。")}</p>}
           <div className="link-preview">
             <Document content={preview.content} />
-            {!preview.content.table && <details>
+            {!preview.content.app && !preview.content.table && <details>
               <summary>{t("查看将分享的 Markdown 原文")}</summary>
               {preview.content.blocks.map((block, i) => (
                 <pre key={i}>{block.text}</pre>
@@ -351,6 +357,8 @@ export function SharePanel({ target, nativeCopy }: { target?: Source; nativeCopy
               ))}
             </fieldset>
           )}
+          {preview.content.app && <small>{t("请检查名称、参数名和说明中是否仍含表名、默认值或私人资料。")}</small>}
+          {preview.content.app && <label><input type="checkbox" checked={reviewed} onChange={e=>setReviewed(e.target.checked)}/> {t("我已核对副本内容，可以分享给所选组织的成员")}</label>}
           {!preview.existing && <Policy {...{ nativeCopy, expires, setExpires, password, setPassword }} />}
           <div className="link-actions">
             <button
@@ -363,7 +371,7 @@ export function SharePanel({ target, nativeCopy }: { target?: Source; nativeCopy
             >
               {t("返回")}
             </button>
-            <button className="btn primary" disabled={busy} onClick={publish}>
+            <button className="btn primary" disabled={busy || (app && !reviewed)} onClick={publish}>
               {preview.existing ? t("发布新版本") : t("创建链接")}
             </button>
           </div>
@@ -407,7 +415,7 @@ export function SharePanel({ target, nativeCopy }: { target?: Source; nativeCopy
           {data &&
             target &&
             !url &&
-            (data.orgs.length || data.publicAllowed ? (
+            (data.orgs.length || (!app && data.publicAllowed) ? (
               <>
                 <div className="link-summary">
                   {external ? <Globe2 size={17} /> : <Users size={17} />}
@@ -421,7 +429,7 @@ export function SharePanel({ target, nativeCopy }: { target?: Source; nativeCopy
                     const pub = e.target.value === "public";
                     setExternal(pub);
                     if (!pub) setOrg(e.target.value);
-                    setMode(target.kind === "chat" ? "fixed" : pub ? "publish" : "live");
+                    setMode(app || target.kind === "chat" ? "fixed" : pub ? "publish" : "live");
                   }}
                 >
                   {data.orgs.map((o) => (
@@ -429,7 +437,7 @@ export function SharePanel({ target, nativeCopy }: { target?: Source; nativeCopy
                       {o.name} · {t("仅组织成员")}
                     </option>
                   ))}
-                  {data.publicAllowed && <option value="public">{t("任何持有链接的人")}</option>}
+                  {!app && data.publicAllowed && <option value="public">{t("任何持有链接的人")}</option>}
                 </select>
                 {external && data.orgs.length > 0 && (
                   <label>
@@ -445,7 +453,7 @@ export function SharePanel({ target, nativeCopy }: { target?: Source; nativeCopy
                 )}
                 <div className="link-modes">
                   {(["live", "fixed", "publish"] as const).map((m) =>
-                    m === "live" && target.kind === "chat" ? null : (
+                    (app && m!=="fixed") || (m === "live" && target.kind === "chat") ? null : (
                       <button key={m} aria-pressed={mode === m} onClick={() => setMode(m)}>
                         <strong>{label(m)}</strong>
                         {mode === m && <Check size={16} />}
@@ -466,7 +474,7 @@ export function SharePanel({ target, nativeCopy }: { target?: Source; nativeCopy
                 </button>
               </>
             ) : (
-              <p className="hint">{t("当前部署未开放公开链接，请先加入组织。")}</p>
+              <p className="hint">{app?t("轻应用仅限组织内分享，请先加入组织。"):t("当前部署未开放公开链接，请先加入组织。")}</p>
             ))}
           {data && (
             <div className="link-rows">
@@ -829,6 +837,7 @@ function ReadLink({ token, signedIn, login }: { token: string; signedIn: boolean
             <div style={{ fontSize: size }}>
               <Document content={view.content} />
             </div>
+            {signedIn && view.content.app && <ReceiveApp copy={view.content.app} token={token} ticket={view.ticket} version={view.version}/>}
             {!!view.files?.length && (
               <section className="link-files">
                 <h3>{t("附件")}</h3>
@@ -873,7 +882,7 @@ function ReadLink({ token, signedIn, login }: { token: string; signedIn: boolean
                 <RefreshCw size={15} />
                 {t("刷新")}
               </button>}
-              {signedIn && !view.content.table && view.content.blocks[0]?.role !== "note" && (
+              {signedIn && !view.content.app && !view.content.table && view.content.blocks[0]?.role !== "note" && (
                 <button
                   className="btn primary"
                   disabled={busy}

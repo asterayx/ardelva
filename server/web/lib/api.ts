@@ -143,7 +143,7 @@ export const personalPath=(path:string)=>/^\/(notes|tables)(?:[/?]|$)/.test(path
 export async function libraryFetch(path:string,init:RequestInit) {
   const publishesLink=init.method==="POST" && /^\/links(?:\/preview|\/[^/]+\/publish)?$/.test(path);
   if (auth.syncedLibrary && (personalPath(path) || publishesLink ||
-      /^\/(skills|meetings(?!\/[^/]+\/chunks)|shares|mail\/check|o\/[^/]+\/spaces\/[^/]+\/copyTables)(?:[/?]|$)/.test(path))) {
+      /^\/(light-apps|skills|meetings(?!\/[^/]+\/chunks)|shares|mail\/check|o\/[^/]+\/spaces\/[^/]+\/copyTables)(?:[/?]|$)/.test(path))) {
     if (auth.changed()) throw Error("登录身份已更新");
     return (await import("./personalSync")).personalRequest(path,init);
   }
