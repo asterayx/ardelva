@@ -54,3 +54,23 @@ test("企业检索：同一个词「青岚」不会跨列拼出来", () => {
   assert.equal(search("青岚"), false);
   assert.equal(search("青 岚"), true);
 });
+
+test("企业检索：最新的大批文档对读者隐藏时，仍返回读者能看的较早文档", () => {
+  const db = fakeSql();
+  db.exec(`CREATE TABLE members(user_id TEXT PRIMARY KEY,name TEXT,status TEXT);
+    CREATE TABLE groups(id TEXT PRIMARY KEY);
+    CREATE TABLE group_members(user_id TEXT,group_id TEXT);`);
+  db.exec("INSERT INTO members VALUES('owner','甲','active'),('reader','乙','active')");
+  const spaces = new Spaces(db, () => {}, true);
+  db.exec("INSERT INTO spaces VALUES('space','资料','owner',0,1)");
+  db.exec("INSERT INTO space_grants VALUES('space','u:reader','reader')");
+  const call = (op: string, item: string, body: Record<string, unknown>, actor = "owner") =>
+    spaces.run(actor, "POST", ["spaces", "space", op, item], body, false) as any;
+  const create = (title: string) => call("create", "", { kind: "note", title, text: "正文" }).id as string;
+  const visible = Array.from({ length: 60 }, (_, i) => create("周报 公开 " + i));
+  // 之后建的 260 篇最新，单独授权不继承空间成员：读者看不到
+  for (let i = 0; i < 260; i++) call("documentAccess", create("周报 保密 " + i), { version: 0, inherit: false, rules: [] });
+  const hits = spaces.run("reader", "POST", ["spaces", "search", "", ""], { query: "周报" }, false) as { item: { id: string } }[];
+  assert.equal(hits.length, 50, "隐藏的文档不占结果名额");
+  assert.ok(hits.every((h) => visible.includes(h.item.id)));
+});
