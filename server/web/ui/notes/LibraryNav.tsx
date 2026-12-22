@@ -116,8 +116,8 @@ export function LibraryNav({
       </div>
       {filter ? (
         <>
-          {!org && <KnowledgeTree activeId={activeId} query={filter} />}
-          <LibraryMatches key={org?.id ?? ""} org={org?.id} query={filter} />
+          {org ? <LibraryMatches key={org.id} org={org.id} query={filter} />
+            : <KnowledgeTree activeId={activeId} query={filter} />}
         </>
       ) : org ? (
         <nav className="ent-nav" aria-label={t("企业知识库")}>

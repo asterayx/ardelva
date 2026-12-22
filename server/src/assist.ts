@@ -14,7 +14,7 @@ import { MAX_NOTE_CHARS, aiEditPrompt, aiEditUserMessage, applyAIEdits, markedNo
 import { autoEffort, classifyEffort, resolveEffort } from "./llm/effort";
 
 export class AssistError extends Error {
-  constructor(message: string, readonly status = 400) { super(message); }
+  constructor(message: string, readonly status = 400, readonly code?: string) { super(message); }
 }
 
 export interface AssistDeps {
@@ -92,7 +92,7 @@ export type StreamEvent =
 function providerFor(cfg: UserConfig, id?: string | null): Provider {
   const p = (id ? cfg.providers.find((x) => x.id === id) : undefined)
     ?? cfg.providers.find((x) => x.id === cfg.selectedProviderID) ?? cfg.providers[0];
-  if (!p || !p.model) throw new AssistError("还没有配置模型服务", 409);
+  if (!p || !p.model) throw new AssistError("还没有配置模型服务", 409, "model_required");
   return p;
 }
 

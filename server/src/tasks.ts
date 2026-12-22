@@ -293,6 +293,9 @@ export class TaskService {
         if (m === "PATCH") {
           const input = await req.json<TaskInput>();
           const current = this.store.task(id);
+          // 部署前已打开的编辑器即使只改一个字段也会回传整张表单。
+          if (current && !input.base && input.title != null && input.prompt != null && input.schedule != null)
+            return fail("请刷新页面或升级客户端，核对最新任务后再保存。", 409);
           if (current && input.base && (["title", "prompt", "enabled", "notify", "schedule"] as const).some(k =>
             k in input && JSON.stringify(input.base![k]) !== JSON.stringify(current[k]))) {
             return fail("任务已变化，请核对最新内容后再保存。", 409);
@@ -300,9 +303,14 @@ export class TaskService {
           return json(this.update(id, input));
         }
         const revision = new URL(req.url).searchParams.get("revision");
-        if (m === "DELETE" && revision != null && revision !== String(this.store.task(id)?.revision ?? 0))
-          return fail("任务已变化，请重新确认删除。", 409);
-        if (m === "DELETE") return this.delete(id) ? json({ ok: true }) : fail("定时任务不存在", 404);
+        if (m === "DELETE") {
+          const current = this.store.task(id);
+          if (!current) return fail("定时任务不存在", 404);
+          if (revision !== String(current.revision ?? 0))
+            return json({ code: "task_changed", error: "未删除任务。请刷新页面或升级客户端，核对最新内容后重新确认删除。" }, 409);
+          this.delete(id);
+          return json({ ok: true });
+        }
       }
       if (seg.length === 3 && seg[2] === "run" && m === "POST") {
         const r = this.runNow(id);

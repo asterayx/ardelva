@@ -115,6 +115,7 @@ export function CalendarSection() {
             <button className="btn sm" onClick={() => setAdding("ics")} title={t("只读订阅，例如 Google 日历的私密地址；个人 Google 账户用这个")}>+ {t("ICS 订阅")}</button>
           </div>
 
+          {!s.google && <p className="hint">{t("服务器还没有配置 Google 应用。如需只读查看个人 Google 日历，可使用 ICS 订阅。")}</p>}
           <CalendarZones setup={s} save={setPrefs}/>
           <NotificationSettings/>
           {!!s.missed?.length&&<details><summary>{t("最近错过的提醒")} · {s.missed.length}</summary>

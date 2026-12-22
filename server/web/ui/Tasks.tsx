@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Link } from "wouter";
 import { Plus, Play, Pencil, Trash2, AlarmClock, Clock3, Pause } from "lucide-react";
-import { API, type ScheduledTask, type Schedule } from "../lib/api";
+import { API, APIError, type ScheduledTask, type Schedule } from "../lib/api";
 import { useStore } from "../lib/store";
 import { Modal, TopBar, Toggle, errorText, formatTime, useDraftClose, useConfirm } from "./common";
 import { t, tx, lang, locale } from "../lib/i18n";
@@ -34,15 +34,36 @@ export function describe(s: Schedule): string {
 
 export function TasksPage({ menu }: { menu: ReactNode }) {
   const version = useStore((s) => s.tasksVersion);
+  const configVersion = useStore(s => s.configVersion);
+  const [needsModel, setNeedsModel] = useState(false);
+  useEffect(() => {
+    let current = true;
+    API.config().then(({config}) => {
+      const provider = config.providers.find(p => p.id === config.selectedProviderID) ?? config.providers[0];
+      if (current) setNeedsModel(!provider?.model);
+    }).catch(() => {});
+    return () => { current = false; };
+  }, [configVersion]);
   const conversations = useStore(s => s.conversations);
   const complete = useStore(s => s.listComplete);
   const [tasks, setTasks] = useState<ScheduledTask[] | null>(null);
   const [editing, setEditing] = useState<ScheduledTask | "new" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const confirm = useConfirm();
-  const load = useCallback(() => { API.tasks().then(list => { setTasks(list); setError(null); }).catch((e) => setError(errorText(e))); }, []);
+  const request = useRef(0);
+  const load = useCallback(() => {
+    const id = ++request.current;
+    API.tasks().then(list => {
+      if (id === request.current) { setTasks(list); setError(null); }
+    }).catch(e => { if (id === request.current) setError(errorText(e)); });
+  }, []);
   useEffect(load, [load, version]);
-  const act = async (f: () => Promise<unknown>) => { try { await f(); load(); } catch (e) { setError(errorText(e)); } };
+  const act = async (f: () => Promise<unknown>, deleting = false) => {
+    try { await f(); load(); } catch (e) {
+      setError(deleting && e instanceof APIError && e.status === 409
+        ? t("任务已变化，本次未删除。请刷新列表，核对最新内容后重新确认删除。") : errorText(e));
+    }
+  };
 
   return (
     <>
@@ -56,7 +77,8 @@ export function TasksPage({ menu }: { menu: ReactNode }) {
             </div>
             <button className="btn primary" onClick={() => setEditing("new")}><Plus size={15} />{t("新建")}</button>
           </div>
-          {error && <p className="error-text" role="alert">{error} <button className="btn sm" onClick={load}>{t("重试")}</button></p>}
+          {needsModel && <p className="hint"><Link href="/settings#providers">{t("运行任务前，请在设置 → 模型服务商中配置模型。")}</Link></p>}
+          {error && <p className="error-text" role="alert">{error} <button className="btn sm" onClick={load}>{t("刷新列表")}</button></p>}
           <div className="list">
             {!tasks && !error && <div className="empty" role="status">{t("正在加载…")}</div>}
             {tasks && tasks.length === 0 && <div className="empty tasks-empty">
@@ -79,6 +101,7 @@ export function TasksPage({ menu }: { menu: ReactNode }) {
                     <div className="row-meta">
                       <span>{describe(task.schedule)}</span>
                       {task.enabled && task.nextRunAt && <span>{t("下次 {time}", { time: formatTime(task.nextRunAt) })}</span>}
+                      {task.lastRunAt != null && <span>{t("上次 {time}", { time: formatTime(task.lastRunAt) })}</span>}
                       {task.lastStatus && <span className={`chip ${task.lastStatus === "ok" ? "ok" : task.lastStatus === "error" ? "danger" : ""}`}>
                         {task.lastStatus === "ok" ? t("上次成功") : task.lastStatus === "error" ? t("上次出错") : task.lastStatus === "cancelled" ? t("上次已取消") : t("上次跳过（对话忙或未能启动）")}
                       </span>}
@@ -89,7 +112,7 @@ export function TasksPage({ menu }: { menu: ReactNode }) {
                   <button className="icon-btn" title={t("立即运行")} aria-label={t("立即运行")} onClick={() => act(() => API.runTask(task.id))}><Play size={15} /></button>
                   <button className="icon-btn" title={t("编辑")} aria-label={t("编辑")} onClick={() => setEditing(task)}><Pencil size={15} /></button>
                   <button className="icon-btn" title={t("删除")} aria-label={t("删除")} onClick={async () => {
-                    if (await confirm.ask(t("删除「{title}」？", { title: task.title }), { body: t("任务的对话会保留。"), confirm: t("删除"), danger: true })) act(() => API.deleteTask(task));
+                    if (await confirm.ask(t("删除「{title}」？", { title: task.title }), { body: t("任务的对话会保留。"), confirm: t("删除"), danger: true })) act(() => API.deleteTask(task), true);
                   }}><Trash2 size={15} /></button>
                   <Toggle label={task.title} checked={task.enabled} onChange={(v) => act(() => API.updateTask(task.id, { enabled: v, base: { enabled: task.enabled } }))} />
                 </div>
@@ -132,7 +155,7 @@ function TaskEditor({ task, onClose, onSaved }: { task: ScheduledTask | null; on
   const valid = type === "daily" ? !!time && weekdays.length > 0
     : type === "monthly" ? !!time && Number.isInteger(day) && day >= 1 && day <= 31
     : type === "interval" ? Number.isInteger(minutes) && minutes >= 30
-    : new Date(at).getTime() > Date.now();
+    : (task?.enabled === false && s0.type === "once" && at === initialAt) || new Date(at).getTime() > Date.now();
   const [busy, setBusy] = useState(false);
   const dirty = title !== (task?.title ?? "") || prompt !== (task?.prompt ?? "") || notify !== (task?.notify ?? true)
     || type !== s0.type || time !== ("time" in s0 ? s0.time : "08:00") || at !== initialAt

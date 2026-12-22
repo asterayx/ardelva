@@ -268,7 +268,7 @@ export async function ndjson(path: string, body: unknown, h: StreamHandlers): Pr
   throw new APIError(t("和服务器的连接中断了"), 0);
 }
 
-export type ConversationSummary = Conversation & { preview: string; run: RunRecord | null };
+export type ConversationSummary = Conversation & { preview: string; providerSetup?: boolean; run: RunRecord | null };
 
 export interface Me { demoOrg?:string; personalStorage?:string; userId: string; sessionId: string; email: string | null; name: string | null }
 export interface Session { expires?: number; id: string; platform: string; name: string; created: number; lastSeen: number; timeZone: string | null; tools: string[]; current: boolean }

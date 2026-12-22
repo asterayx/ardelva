@@ -19,6 +19,9 @@ try {
   await click("进入");
   await page.getByText("还没有加入组织。加入后才会显示团队空间。").waitFor();
   assert.equal(await page.locator('a[href="/spaces"]').count(), 0);
+  await page.goto(dev.base + "/spaces");
+  await page.getByRole("link",{name:"组织",exact:true}).click();
+  await page.waitForURL("**/settings#org");
   await page.setViewportSize({width:390,height:844});
   await click("创建示例组织");
   const example = page.getByRole("dialog");
@@ -79,6 +82,13 @@ try {
   await tab("邀请");
   await page.getByRole("alert").getByText("重试").click();
   await page.getByText("暂无待处理的邀请").waitFor();
+  const email = page.getByPlaceholder("每行一个邮箱，也可以用逗号分隔");
+  const form = page.locator(".section").filter({has:email});
+  await email.fill("not-an-email");
+  await form.getByRole("button",{name:"邀请",exact:true}).click();
+  await form.getByRole("alert").filter({hasText:/邮箱格式不对/}).waitFor();
+  await email.fill("");
+  assert.equal(await form.getByRole("alert").count(),0);
   await click("生成链接");
   const url = await page.locator(".notice .mono").innerText();
   assert.ok(url.startsWith(dev.base + "/join/"));

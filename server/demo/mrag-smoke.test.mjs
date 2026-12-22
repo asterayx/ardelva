@@ -50,7 +50,8 @@ async function run(t, fault) {
     const path = new URL(url).pathname;
     const route = init.method + " " + path.replace(/\/[a-f0-9]{8}$/, "/:id");
     routes.push(route);
-    if (url !== "https://demo.ardelva.com" + path || init.redirect !== "error" ||
+    const version = init.method === "DELETE" ? "?updated=" + service.getMemory(path.split("/").at(-1))?.updated : "";
+    if (url !== "https://demo.ardelva.com" + path + version || init.redirect !== "error" ||
       !(init.signal instanceof AbortSignal) || !success.includes(route) ||
       init.headers.authorization !== (path === "/api/health" ? undefined : "Bearer " + token)) throw Error();
     if (path === "/api/health") return Response.json({

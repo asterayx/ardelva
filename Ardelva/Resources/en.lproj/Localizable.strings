@@ -408,6 +408,7 @@
 "删除" = "Delete";
 "删除「%@」" = "deleted \"%@\"";
 "删除「%@」？" = "Delete \"%@\"?";
+"删除中断" = "Deletion interrupted";
 "删除云端对话失败：%@" = "Couldn't delete cloud chat: %@";
 "删除失败：%@" = "Couldn't delete: %@";
 "删除定时任务" = "Delete scheduled task";
@@ -722,6 +723,7 @@
 "已改到 %@" = "Moved to %@";
 "已暂停" = "Paused";
 "已更新记忆：%@（可在 设置 > 记忆 > 修改记录 中撤销）" = "Memory updated: %@ (undo in Settings > Memory > Change history)";
+"已永久删除 %lld 个对话，1 个待核对，另有 %lld 个尚未处理。\n%@" = "Permanently deleted %1$lld chats. One needs verification and %2$lld have not been processed.\n%3$@";
 "已添加 %lld 条待办" = "Added %lld tasks";
 "已添加「%@」" = "Added \"%@\"";
 "已添加到计划" = "Already added to your plan";
@@ -1150,6 +1152,7 @@
 "标题（中文）" = "Headings (CJK)";
 "标题（西文）" = "Headings (Latin)";
 "标题，例如 早间新闻" = "Title, e.g. Morning news";
+"核对并重试剩余对话" = "Check and retry remaining chats";
 "核心资料共 %lld 字，超过了约 1500 字，建议精简。" = "Core facts total %lld characters, more than about 1,500. Consider trimming them.";
 "核心资料（%lld）" = "Core facts (%lld)";
 "核心资料（每次对话都带上）" = "Core fact (included in every chat)";

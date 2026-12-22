@@ -83,9 +83,12 @@ export function MemoryPage({ menu }: { menu: ReactNode }) {
     return () => clearInterval(timer);
   }, [migrating, load]);
 
-  const act = async (f: () => Promise<unknown>) => {
+  const act = async (f: () => Promise<unknown>, deleting = false) => {
     setError(null);
-    try { await f(); load(); } catch (e) { setError(errorText(e)); }
+    try { await f(); load(); } catch (e) {
+      setError(deleting && e instanceof APIError && e.status === 409 && e.code === "memory_changed"
+        ? t("记忆已变化，本次未删除。请刷新列表，核对最新内容后重新确认删除。") : errorText(e));
+    }
   };
 
   const search = async () => {
@@ -119,7 +122,7 @@ export function MemoryPage({ menu }: { menu: ReactNode }) {
             {t("助理会在每次对话中参考核心资料，按需查找其他记忆和工作知识。")}
             {indexSummary && <span className="memory-index">{indexSummary}</span>}
           </p>
-          {error && <p className="error-text">{error}</p>}
+          {error && <p className="error-text" role="alert">{error} <button className="btn sm" onClick={() => { setError(null); load(); }}>{t("刷新列表")}</button></p>}
           {state?.status && <p className="hint">{state.status}</p>}
           {state?.lastError && <p className="error-text">{state.lastError}</p>}
 
@@ -217,7 +220,7 @@ export function MemoryPage({ menu }: { menu: ReactNode }) {
                             onClick={() => act(() => api("PATCH", `/memory/${m.id}`, { core: !m.core, base: { core: m.core } }))}><Star size={15} fill={m.core ? "currentColor" : "none"} /></button>
                           <button className="icon-btn" title={t("编辑")} aria-label={t("编辑")} onClick={() => setEditing(m)}><Pencil size={15} /></button>
                           <button className="icon-btn" title={t("删除")} aria-label={t("删除")} onClick={async () => {
-                            if (await confirm.ask(t("删除这条记忆？"), { body: m.content, confirm: t("删除"), danger: true })) act(() => api("DELETE", `/memory/${m.id}?updated=${m.updated}`));
+                            if (await confirm.ask(t("删除这条记忆？"), { body: m.content, confirm: t("删除"), danger: true })) act(() => api("DELETE", `/memory/${m.id}?updated=${m.updated ?? 0}`), true);
                           }}><Trash2 size={15} /></button>
                         </div>
                       </div>

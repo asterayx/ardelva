@@ -1,6 +1,7 @@
 import { isDocument, inbox, importFolder } from "../../../src/notes/documentBrief";
 import { afterImport, recent, autoArchive, useBriefs, briefKey, archive } from "../../lib/documentImports";
 import { compareTreeNodes, isReadme } from "../../lib/libraryOrder";
+import { LibraryMatches } from "./LibrarySearch";
 import { Fragment } from "react";
 import { showPersonal } from "../../lib/libraryNavigation";
 import type { ShareMeta, ShareOptions } from "../../../src/shareContent";
@@ -508,9 +509,10 @@ export function KnowledgeTree({ activeId, query="" }: { activeId?: string;query?
     <div className="side-tree" onDragOver={(e) => e.preventDefault()} onDrop={(e) => onDropTo(e, "", notes, treeActions.move)}>
       {!loaded && !loadError && <div className="side-empty">{t("正在加载…")}</div>}
       {loadError && <div className="side-empty">{loadError}</div>}
-      {loaded && notes.length === 0 && <div className="side-empty">{t("笔记库还是空的。")}</div>}
+      {loaded && !filter && notes.length === 0 && <div className="side-empty">{t("笔记库还是空的。")}</div>}
       {!filter && <NewPageSuggestions onOpen={open} />}
       <TreeView node={tree} depth={0} activeId={activeId} filter={filter} notes={notes} onOpen={open} />
+      {filter && <LibraryMatches query={filter} noNotes={loaded && !loadError && !tree.children.some(c => matches(c, filter))} />}
     </div>
   );
 }

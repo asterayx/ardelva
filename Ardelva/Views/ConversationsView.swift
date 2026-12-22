@@ -26,6 +26,12 @@ struct ConfirmDeleteConversations: ViewModifier {
         let api: CloudAPI
         let links: [ConversationTaskLink]
     }
+    private struct Interruption {
+        let api: CloudAPI
+        let batch: ConversationDeletionBatch
+        let message: String
+    }
+    @State private var interruption: Interruption?
     @State private var plan: Plan?
     @State private var deleting = false
 
@@ -61,23 +67,55 @@ struct ConfirmDeleteConversations: ViewModifier {
                 Text("对话及附件将永久删除。关联的定时任务将使用新的空对话：\(names)")
             }
         }
+        .alert("删除中断", isPresented: Binding(get: { interruption != nil }, set: {
+            if !$0 { interruption = nil }
+        }), presenting: interruption) { failure in
+            Button("核对并重试剩余对话") { review(failure) }
+            Button("取消", role: .cancel) {}
+        } message: { failure in
+            let batch = failure.batch
+            Text("已永久删除 \(batch.removed.count) 个对话，1 个待核对，另有 \(batch.untouched) 个尚未处理。\n\(failure.message)")
+        }
+    }
+
+    private func review(_ failure: Interruption) {
+        guard cloud.isCurrent(failure.api), let id = failure.batch.remaining.first else { return }
+        deleting = true
+        Task {
+            defer { deleting = false }
+            var batch = failure.batch
+            do {
+                let removed = try await cloud.verifyConversationRemoved(id, using: failure.api)
+                guard cloud.isCurrent(failure.api) else { return }
+                if removed {
+                    batch.confirmed(id)
+                    onDeleted([id])
+                }
+                // 重新读取关联任务，用户再次确认后才发出剩余请求。
+                if !batch.remaining.isEmpty { ids = batch.remaining }
+            } catch {
+                guard cloud.isCurrent(failure.api) else { return }
+                interruption = Interruption(api: failure.api, batch: batch, message: error.localizedDescription)
+            }
+        }
     }
 
     private func remove(_ selection: Plan, pause: Bool) {
         deleting = true
         Task {
             defer { deleting = false }
-            var removed: [UUID] = []
+            var batch = ConversationDeletionBatch(ids: selection.ids)
             do {
                 for id in selection.ids {
                     let link = selection.links.first { $0.convId == id }
                     try await cloud.deleteConfirmed(id, using: selection.api, linked: link, pause: pause)
-                    removed.append(id)
+                    batch.confirmed(id)
                 }
             } catch {
-                cloud.report(String(localized: "删除云端对话失败：\(error.localizedDescription)"))
+                guard cloud.isCurrent(selection.api) else { return }
+                interruption = Interruption(api: selection.api, batch: batch, message: error.localizedDescription)
             }
-            if !removed.isEmpty && cloud.isCurrent(selection.api) { onDeleted(removed) }
+            if !batch.removed.isEmpty && cloud.isCurrent(selection.api) { onDeleted(batch.removed) }
         }
     }
 

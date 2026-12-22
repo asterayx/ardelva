@@ -585,7 +585,7 @@ async function main() {
     await api("DELETE", `/api/memory/speech-fixes/${encodeURIComponent("世界")}`);
     await api("PUT", "/api/config", { config });
     await api("PUT", "/api/memory/vocabulary/exclusions", { word: "浦东", excluded: false });
-    await api("DELETE", "/api/memory/" + source.data.id);
+    await api("DELETE", `/api/memory/${source.data.id}?updated=${source.data.updated}`);
     assert.deepEqual((await api("GET", "/api/speech-hints")).data.hints, ["浦东"]);
     log("translate / ask / speech / tts via server ok");
     assert.equal(bytes.length, f.size);
@@ -935,7 +935,7 @@ async function main() {
     const water = allTasks.find((t) => t.title === "喝水");
     assert.ok(water, JSON.stringify(allTasks));
     assert.deepEqual(water.schedule, { type: "interval", minutes: 60 });
-    assert.equal((await api("DELETE", `/api/tasks/${water.id}`)).status, 200);
+    assert.equal((await api("DELETE", `/api/tasks/${water.id}?revision=${water.revision}`)).status, 200);
     assert.equal((await api("GET", "/api/tasks")).data.length, 2);
     log("task tools ok");
 

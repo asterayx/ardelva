@@ -524,7 +524,7 @@ export function SharePanel({ target, nativeCopy }: { target?: Source; nativeCopy
                   {t("撤销所选链接")} ({selected.length})
                 </button>
               )}
-              {!target && !links.length && <p>{t("还没有分享链接")}</p>}
+              {!target && !data.links.length && <p>{t("还没有分享链接。打开笔记、对话或表格，在「更多」菜单中选择「链接分享」。")}</p>}
               {links.map((x) => (
                 <div key={x.id} className="link-row">
                   <strong>

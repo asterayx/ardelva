@@ -14,7 +14,7 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
 function setup(names: string[], client: string[] = [], external = false, confirmAllTools = false, args = "{}") {
   let saved: RunRecord | null = { convId: "c", state: "running", step: 1, tainted: true, status: "", pending: [], results: {},
     calls: names.map((name) => ({ id: name, name, arguments: args })), updatedAt: 0, logId: "L", trigger: "user" } as unknown as RunRecord;
-  let saves = 0;
+  let saves = 0, bytesSaved = 0;
   const messages: ChatMessage[] = [], shown: (RunRecord | null)[] = [];
   const gates = new Map(names.map((n) => [n, Promise.withResolvers<ToolOutput>()]));
   const tools = names.map((name) => ({
@@ -23,8 +23,8 @@ function setup(names: string[], client: string[] = [], external = false, confirm
   }) as AgentToolDef);
   const r = new Runner({
     store: {
-      saveToolResult: (x: RunRecord, id: string) => { ++saves; saved!.results[id] = copy(x.results[id]); },
-      run: () => copy(saved), runs: () => (saved ? [copy(saved)] : []), saveRun: (x: RunRecord) => { ++saves; saved = copy(x); }, deleteRun: () => { saved = null; },
+      saveToolResult: (x: RunRecord, id: string) => { ++saves; bytesSaved += JSON.stringify(x.results[id]).length; saved!.results[id] = copy(x.results[id]); saved!.pending = copy(x.pending); },
+      run: () => copy(saved), runs: () => (saved ? [copy(saved)] : []), saveRun: (x: RunRecord) => { ++saves; bytesSaved += JSON.stringify(x).length; saved = copy(x); }, deleteRun: () => { saved = null; },
       lastMessage: () => messages.at(-1), messages: () => messages, upsertMessage: (_: string, m: ChatMessage) => { messages.push(m); }, lastUserMessage: () => null,
       queued: () => [], takeQueued: () => [], conversation: () => ({ id: "c", title: "t" }), runLog: () => null, saveRunLog: () => undefined,
       config: () => ({ settings: { confirmAllTools }, providers: [] }), pruneRunLogs: () => undefined,
@@ -39,7 +39,7 @@ function setup(names: string[], client: string[] = [], external = false, confirm
     settleCalls(run: RunRecord): boolean; tools(): Promise<AgentToolDef[]>;
   };
   inner.tools = async () => tools;
-  return { r, inner, gates, saves: () => saves, messages, shown, run: () => saved!, start: () => inner.executeCalls(copy(saved!), tools, new AbortController().signal) };
+  return { r, inner, gates, saves: () => saves, bytesSaved: () => bytesSaved, messages, shown, run: () => saved!, start: () => inner.executeCalls(copy(saved!), tools, new AbortController().signal) };
 }
 
 test("先完成的调用马上带着结果通知客户端并存盘，不等同一步里最慢的那个", async () => {
@@ -244,4 +244,40 @@ test("没有工具的普通聊天在首字前不读写工具结果表", () => {
   store.saveRun(run);
   assert.equal(store.run("c")!.step, 0);
   assert.equal(store.runs().length, 1);
+});
+
+test("4/8/16 个设备工具增量保存，错峰服务端工具的进度不反复发送完整正文", async () => {
+  for (const n of [4,8,16]) for (const client of [true,false]) {
+    const names = Array.from({length:n}, (_,i) => "op_"+i);
+    const s = setup(names, client ? names : []);
+    const job = s.start();
+    if (client) await job;
+    const text = "x".repeat(10000);
+    for (const id of names) {
+      if (client) s.r.toolResult("c",id,{text,isError:false},s.run().pending[0].requestId);
+      else {
+        s.gates.get(id)!.resolve({text});
+        await new Promise(resolve => setTimeout(resolve, 290));
+      }
+    }
+    await job;
+    if (!client) s.inner.settleCalls(s.run());
+    assert.equal(s.messages.length,n);
+    assert.ok(s.messages.every(m => m.text === text));
+    assert.ok(JSON.stringify(s.shown).length < n*9000);
+    assert.ok(s.bytesSaved() < n*22000);
+  }
+});
+
+test("设备结果增量重启后移除已完成的 pending，保留待审批项和其他设备请求", () => {
+  const db=fakeSql(), store=new Store(db);
+  store.init();
+  const run=setup(["a","b","c"]).run();
+  run.pending=run.calls.map(c=>({callId:c.id,name:c.name,arguments:"{}",requestId:c.id,kind:c.id==="b"?"approval":"client_tool"}));
+  store.saveRun(run);
+  run.results.a={requestId:"a",text:"done",isError:false};
+  store.saveToolResult(run,"a",false);
+  const fresh = new Store(db).run("c")!;
+  assert.deepEqual(fresh.pending.map(p=>p.callId),["b","c"]);
+  assert.equal(fresh.results.a.text,"done");
 });

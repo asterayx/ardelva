@@ -491,9 +491,10 @@ function Grid({ from, days, events, calById, dues, today: todayStr, selected, on
             const list = shownTimed.filter((e) => e.start < next && e.end > d);
             // 分列与渲染共用同一条时间轴。回拨的两个时段可能投影到同一位置。
             const axis = axes[ci];
-            const laid = layoutDay(list.map(event => ({
-              event, start: axis.position(event.start) * 60000, end: axis.position(event.end) * 60000,
-            })));
+            const laid = layoutDay(list.map(event => {
+              const { top, bottom } = axis.project(event.start, event.end);
+              return { event, start: top * 60000, end: bottom * 60000 };
+            }));
             const y = (t: number) => axes[ci].position(t) * HOUR / 60;
             const creating = drag?.kind === "create" && drag.day === d ? { a: snap(Math.min(drag.y0, drag.y)), b: snap(Math.max(drag.y0, drag.y)) } : null;
             return (
@@ -520,11 +521,13 @@ function Grid({ from, days, events, calById, dues, today: todayStr, selected, on
                   style={{ top: slot.start * HOUR / 60, height: slot.length * HOUR / 60 }}>
                   {slot.repeated ? t("时刻重复") : t("时刻跳过")}
                 </div>)}
-                {laid.map(({ item: { event: e }, col, cols: n }) => {
+                {laid.map(({ item: { event: e, start, end }, col, cols: n }) => {
                   const repeated = axis.exceptions.some(slot => slot.repeated && axis.position(e.start) >= slot.start
                     && axis.position(e.start) < slot.start + slot.length);
-                  const offset = repeated ? stamp(e.start, zone).slice(-6) : "";
-                  const top = y(e.start), h = Math.max(y(e.end) - top, 18);
+                  const fromOffset = stamp(e.start, zone).slice(-6), toOffset = stamp(e.end, zone).slice(-6);
+                  const duration = fromOffset !== toOffset ? t("{n} 分钟", { n: Math.round((e.end - e.start) / 60000) }) : "";
+                  const offset = duration ? `${duration} · ${hm(e.start)} ${fromOffset} → ${hm(e.end)} ${toOffset}` : repeated ? fromOffset : "";
+                  const top = start * HOUR / 3600000, h = Math.max((end - start) * HOUR / 3600000, 18);
                   const orig = events.find((x) => x.id === e.id)!;
                   const cal = calById.get(e.calendar);
                   const draggable = canDrag(orig, cal);
@@ -532,7 +535,7 @@ function Grid({ from, days, events, calById, dues, today: todayStr, selected, on
                   const cls = ["cal-ev", e.selfStatus === "DECLINED" ? "declined" : "", e.selfStatus === "NEEDS-ACTION" ? "pending" : "", e.transparent ? "free" : "", h < 34 ? "short" : "",
                     selected === e.id ? "selected" : "", isDragging ? "moving" : "", draggable ? "draggable" : ""].join(" ");
                   return (
-                    <div key={e.id} role="button" tabIndex={0} className={cls} title={offset ? e.title + " UTC" + offset : undefined}
+                    <div key={e.id} role="button" tabIndex={0} className={cls} title={offset ? e.title + (duration ? " · " : " UTC") + offset : undefined}
                       onPointerDown={(ev) => draggable ? startDrag(ev, orig, "move", ci) : ev.stopPropagation()}
                       onClick={() => { if (!draggable) onOpen(orig); }}
                       onKeyDown={(ev) => { if (ev.key === "Enter") onOpen(orig); }}

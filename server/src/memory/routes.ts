@@ -293,9 +293,12 @@ export async function handleMemoryHTTP(svc: MemoryService, req: Request, subpath
       }
       if (method === "DELETE") {
         const version = new URL(req.url).searchParams.get("updated");
-        if (version !== null && version !== String(svc.getMemory(id)?.updated)) return conflict();
+        const current = svc.getMemory(id);
+        if (!current) return notFound("没有这条记忆");
+        const deleteConflict = () => json({ code: "memory_changed", error: "未删除记忆。请刷新页面或升级客户端，核对最新内容后重新确认删除。" }, 409);
+        if (version !== String(current.updated ?? 0)) return deleteConflict();
         if (await svc.delete(id)) return json({ ok: true });
-        return svc.getMemory(id) ? conflict() : notFound("没有这条记忆");
+        return svc.getMemory(id) ? deleteConflict() : notFound("没有这条记忆");
       }
       if (method === "GET") {
         const m = svc.getMemory(id);
