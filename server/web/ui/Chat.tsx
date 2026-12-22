@@ -122,12 +122,24 @@ export function ConversationMenu({ id, title }: { id: string; title: string }) {
 
   const pinned = usePins((s) => s.items.some((x) => x.kind === "conv" && x.id.toUpperCase() === id.toUpperCase()));
   const pin = pinMenuItem({ kind: "conv", id }, pinned);
+  const [removeError, setRemoveError] = useState("");
   const remove = async () => {
     setOpen(false);
-    if (!(await confirm.ask(t("删除这个对话？"), { body: t("对话里的附件和生成的文件也会一起删除，无法恢复。"), confirm: t("删除"), danger: true }))) return;
-    await API.remove(id);
-    useStore.getState().removeConversation(id);
-    navigate("/", { replace: true });
+    setRemoveError("");
+    try {
+      const linked = (await API.tasks()).find(task => task.convId === id);
+      let pause = true;
+      const body = <>
+        {t("对话里的附件和生成的文件也会一起删除，无法恢复。")}
+        {linked && <p>{t("定时任务「{title}」会获得一个新的空对话。", { title: linked.title })}</p>}
+        {linked?.enabled && <label><input type="checkbox" defaultChecked onChange={e => { pause = e.target.checked; }} />
+          {t("同时停用任务。取消勾选后，任务仍会按计划执行。")}</label>}
+      </>;
+      if (!(await confirm.ask(t("删除这个对话？"), { body, confirm: t("删除"), danger: true }))) return;
+      await API.remove(id, linked ? { taskId: linked.id, taskAction: pause ? "pause" : "keep" } : undefined);
+      useStore.getState().removeConversation(id);
+      navigate("/", { replace: true });
+    } catch (e) { setRemoveError(errorText(e)); }
   };
 
   return (
@@ -152,6 +164,9 @@ export function ConversationMenu({ id, title }: { id: string; title: string }) {
       )}
       {sharing && <ShareDialog key={id} target={{ kind: "chat", source: id }} close={() => setSharing(false)} />}
       {exporting && <SaveToNote convId={id} defaultTitle={title} onClose={() => setExporting(false)} />}
+      {removeError && <Modal title={t("删除失败")} onClose={() => setRemoveError("")}
+        actions={<button className="btn" onClick={() => setRemoveError("")}>{t("关闭")}</button>}>
+        <p role="alert">{removeError}</p></Modal>}
       {confirm.node}
     </div>
   );

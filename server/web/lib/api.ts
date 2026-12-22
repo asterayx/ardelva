@@ -117,22 +117,23 @@ async function timedRequest<T>(ms: number, request: (signal: AbortSignal) => Pro
 }
 
 export class APIError extends Error {
-  constructor(message: string, public status: number, public conflict?: {current:string;rev?:number;version?:number}, public code?: string) { super(message); }
+  constructor(message: string, public status: number, public conflict?: {current:string;rev?:number;version?:number}, public code?: string, public existingId?: string) { super(message); }
 }
 
 async function responseError(res: Response): Promise<never> {
   let msg = `${res.status} ${res.statusText}`;
   let conflict: APIError["conflict"];
-  let code: string | undefined;
+  let code: string | undefined, existingId: string | undefined;
   try {
-    const j = await res.json() as { error?: string; code?: string; current?: string; rev?: number; version?: number };
+    const j = await res.json() as { error?: string; code?: string; existingId?: string; current?: string; rev?: number; version?: number };
     if (j.error) msg = j.error;
     code = j.code;
+    existingId = j.existingId;
     if (res.status === 409 && typeof j.current === "string") {
       conflict = { current: j.current, rev: j.rev, version: j.version };
     }
   } catch { /* 不是 JSON */ }
-  throw new APIError(msg, res.status, conflict, code);
+  throw new APIError(msg, res.status, conflict, code, existingId);
 }
 
 /// 401 时通知界面回到登录页
@@ -276,7 +277,10 @@ export const API = {
     api<{ conversation: Conversation; messages: ChatMessage[]; run: RunRecord | null; more?: boolean }>("GET", `/conversations/${id}?limit=${limit}${before ? `&before=${encodeURIComponent(before)}` : ""}`),
   createConversation: (id: string, title?: string) => api<Conversation>("POST", "/conversations", { id, title }),
   rename: (id: string, title: string) => api("PATCH", `/conversations/${id}`, { title }),
-  remove: (id: string) => api("DELETE", `/conversations/${id}`),
+  remove: (id: string, task?: { taskId: string; taskAction: "pause" | "keep" }) =>
+    api("DELETE", `/conversations/${id}${task ? "?" + new URLSearchParams(task) : ""}`),
+  searchConversations: (query: string, trashed: boolean, signal: AbortSignal) =>
+    api<{ id: string; snippet: string }[]>("POST", "/conversation-search", { query, trashed }, { signal }),
   /// 回收站：自动清理的笔记助理对话（列表里看不见，内容都在）
   trashedConversations: () => api<{ days: number; conversations: ConversationSummary[] }>("GET", "/conversations?trashed=1"),
   restore: (id: string) => api("PATCH", `/conversations/${id}`, { trashed: false }),

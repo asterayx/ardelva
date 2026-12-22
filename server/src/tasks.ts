@@ -195,6 +195,18 @@ export class TaskService {
     return t;
   }
 
+  /** 删除历史后给任务单独的新入口。不会因旧请求重放而再次更换对话。 */
+  replaceConversation(taskId: string, oldId: string, pause: boolean) {
+    const task = this.store.task(taskId);
+    if (!task || task.convId !== oldId) return;
+    const conv = this.store.createConversation(crypto.randomUUID().toUpperCase(), `⏰ ${task.title}`);
+    task.convId = conv.id;
+    if (pause) { task.enabled = false; task.nextRunAt = null; }
+    this.store.saveTask(task);
+    this.h.emit({ type: "conversation", conversation: conv });
+    this.changed();
+  }
+
   delete(id: string): boolean {
     if (!this.store.task(id)) return false;
     this.store.deleteTask(id);
@@ -218,7 +230,8 @@ export class TaskService {
   fireDue(now = Date.now()): number {
     const tz = this.h.timeZone();
     let n = 0;
-    for (const t of this.store.dueTasks(now)) {
+    const due = this.store.dueTasks(now);
+    for (const t of due) {
       const fired = this.h.fire(t);
       t.lastRunAt = now;
       t.lastStatus = fired ? null : "skipped";
@@ -232,7 +245,7 @@ export class TaskService {
       this.store.saveTask(t);
       if (fired) n++;
     }
-    if (n) this.changed(false);
+    if (due.length) this.changed(false);
     return n;
   }
 

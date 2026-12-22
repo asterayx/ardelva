@@ -111,7 +111,7 @@ export const useStore = create<State>((set, get) => ({
   // 分页读：第一页（最近的 100 个）到了就显示，其余的在后面一页页接上，对话很多时不用等全部读完
   async loadList() {
     const turn = ++listTurn, started = Date.now();
-    set({ listFailed: false });
+    set({ listFailed: false, listComplete: false });
     const seen = new Set<string>();
     let cursor: string | null = null;
     for (;;) {

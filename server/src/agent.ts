@@ -1865,6 +1865,12 @@ export class UserAgent extends DurableObject<Env> {
       return json({ ...this.configState(), rev });
     }
 
+    if (path === "/conversation-search" && m === "POST") {
+      const { query, trashed } = await req.json<{ query?: string; trashed?: boolean }>();
+      if (typeof query !== "string" || !query.trim() || query.length > 512) return fail("无效的搜索词");
+      return json(this.store.searchConversations(query.trim(), trashed === true));
+    }
+
     if (seg[0] === "conversations") {
       if (seg.length === 1) {
         if (m === "GET") {
@@ -1918,7 +1924,13 @@ export class UserAgent extends DurableObject<Env> {
           return json({ ok: true });
         }
         if (m === "DELETE") {
+          const linked = this.tasks.list().find(task => task.convId === id);
+          const action = url.searchParams.get("taskAction");
+          if (linked && (linked.id !== url.searchParams.get("taskId") || (action !== "pause" && action !== "keep"))) {
+            return fail("请先选择是否停用关联的定时任务", 409);
+          }
           this.removeConversation(id);
+          if (linked) this.tasks.replaceConversation(linked.id, id, action === "pause");
           return json({ ok: true });
         }
       }

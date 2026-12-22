@@ -1292,3 +1292,30 @@ test("企业检索那一轮不进个人对话片段和记忆提取", async () =>
 
   assert.deepEqual(withoutCompanyTurns(turn2).map((m) => m.text), ["我下周三请假", "好的"]);
 });
+
+test("手动记忆只改指定字段，拒绝过期修改、归一化重复和超额核心资料", async () => {
+  const h = harness({config: c => { c.services = []; }});
+  const first = (await http(h, "POST", "", { content: "咖啡 A" })).body;
+  const path = "/" + first.id;
+  for (const content of ["咖啡 A", "咖啡  Ａ。"]) {
+    const duplicate = await http(h, "POST", "", { content, category: "工作", core: true });
+    assert.equal(duplicate.status, 409);
+    assert.equal(duplicate.body.existingId, first.id);
+  }
+  assert.equal(h.svc.getMemory(first.id)?.core, false);
+  await http(h, "PATCH", path, {content:"咖啡 B"});
+  const star = await http(h, "PATCH", path, { core:true, base:{core:false} });
+  assert.equal(star.body.content, "咖啡 B");
+  assert.equal(star.body.core, true);
+  const stale = await http(h, "PATCH", path, { content:"旧编辑", base:{content:"咖啡 A"} });
+  assert.equal(stale.status,409);
+  assert.equal(h.svc.getMemory(first.id)?.content, "咖啡 B");
+  for (let i=1; i<20; i++) assert.equal((await http(h,"POST","",{content:"事实"+i,core:true})).body.core,true);
+  assert.equal((await http(h,"POST","",{content:"超额",core:true})).body.code,"core_full");
+  assert.equal(snapshot(h).memories.length,20);
+  const other = (await http(h,"POST","",{content:"普通"})).body;
+  assert.equal((await http(h,"PATCH","/"+other.id,{core:true,content:"改写"})).status,409);
+  assert.equal(h.svc.getMemory(other.id)?.content,"普通");
+  await http(h,"PATCH",path,{core:false});
+  assert.equal((await http(h,"PATCH","/"+other.id,{core:true})).body.core,true);
+});
