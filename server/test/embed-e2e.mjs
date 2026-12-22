@@ -9,7 +9,11 @@ import { launchBrowser, openEmbed, startEmbedServer } from "./embed/host.mjs";
 const log = (...a) => console.log("[embed]", ...a);
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==", "base64");
 
-const server = await startEmbedServer({ "/api/notes/raw": { type: "image/png", body: PNG } });
+const CHART = "/chat-file/F2/" + encodeURIComponent("图1.svg");
+const server = await startEmbedServer({
+  "/api/notes/raw": { type: "image/png", body: PNG },
+  [CHART]: { type: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20" width="40" height="20"><rect width="40" height="20"/></svg>' },
+});
 const browser = await launchBrowser();
 let failed = 0;
 
@@ -53,6 +57,27 @@ await test("阅读器：Markdown、公式、代码高亮、表格，高度告诉
   await e.call("render", "短");
   const h2 = await e.wait("height", (m) => m.height < h.height, { from });
   assert.equal(h2.height, await e.page.evaluate(() => Math.ceil(document.getElementById("root").getBoundingClientRect().height)));
+  assert.deepEqual(e.errors, []);
+  await e.close();
+});
+
+await test("阅读器：.md 里引用的图在原位，指向文件的链接交给 App，没有的文件不是链接", async () => {
+  const e = await openEmbed(browser, server.origin, "reader");
+  const files = [{ id: "F1", filename: "译文.md" }, { id: "F2", filename: "图1.svg", ready: false }];
+  await e.call("files", files);
+  await e.call("render", "前文\n\n![流程图](图1.svg)\n\n后文 [译文](sandbox:/mnt/data/译文.md)，[PDF](output/译文.pdf)，[网站](https://example.com/a.pdf)");
+  await e.page.getByText("流程图").waitFor();
+  assert.equal(await e.page.locator("img").count(), 0);
+  // 图下载好了：在原位显示
+  await e.call("files", files.map((f) => ({ ...f, ready: true })));
+  const img = e.page.locator("img[alt=流程图]");
+  await waitFor(() => img.evaluate((i) => i.naturalWidth > 0), "图片没有显示");
+  assert.deepEqual(await e.page.locator("a").allInnerTexts(), ["译文", "网站"]);
+  await e.page.getByText("译文", { exact: true }).click();
+  assert.equal((await e.wait("file")).id, "F1");
+  await e.page.getByText("网站").click();
+  assert.equal((await e.wait("link")).href, "https://example.com/a.pdf");
+  assert.ok(!e.messages.some((m) => m.type === "link" && m.href.startsWith("#file=")));
   assert.deepEqual(e.errors, []);
   await e.close();
 });

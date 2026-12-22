@@ -193,7 +193,7 @@ function MailAccountRow({ a, onRemove, outgoing }: { a: MailAccount; outgoing?:R
           {a.error && <div className="error-text">{a.error}</div>}
         </div>
         {outgoing}
-        <button className="icon-btn" title={t("断开")} onClick={onRemove}><Trash2 size={15} /></button>
+        <button className="icon-btn" title={t("断开")} aria-label={t("断开")} onClick={onRemove}><Trash2 size={15} /></button>
       </div>
     </div>
   );

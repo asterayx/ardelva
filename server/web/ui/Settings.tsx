@@ -258,7 +258,7 @@ function AccountSection({ onLogout }: { onLogout: () => void }) {
                   {s.tools.length > 0 && <span>{t("{n} 个设备工具", { n: s.tools.length })}</span>}
                 </div>
               </div>
-              {!s.current && <button className="icon-btn" title={t("让这台设备退出登录")} onClick={() => revoke(s)}><X size={15} /></button>}
+              {!s.current && <button className="icon-btn" title={t("让这台设备退出登录")} aria-label={t("让这台设备退出登录")} onClick={() => revoke(s)}><X size={15} /></button>}
             </div>
           ))}
         </div>

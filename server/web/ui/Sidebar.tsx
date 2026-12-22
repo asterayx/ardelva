@@ -73,11 +73,16 @@ export function Sidebar({ open, demoReader = false, userEmail }: { open: boolean
   const recent = useMemo(() => recentItems.map(rowOf).filter((r) => r !== null).filter((r) => mode !== "chats" || r.kind === "note"), [recentItems, rowOf, mode]);
 
   const newPage = useCallback(() => treeActions.newPage(), []);
-  // ⌥N 哪个页面都能新建（浏览器不让网页用 ⌘N，装成应用后 ⌘N 也行）
+  // ⌥N 哪个页面都能新建（浏览器不让网页用 ⌘N，装成应用后 ⌘N 也行）；输入中或有弹窗时不抢快捷键
   useEffect(() => {
+    const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
     const onKey = (e: KeyboardEvent) => {
-      if (e.code !== "KeyN" || e.shiftKey) return;
-      const alt = e.altKey && !e.metaKey && !e.ctrlKey, cmd = (e.metaKey || e.ctrlKey) && !e.altKey;
+      if (e.code !== "KeyN" || e.shiftKey || e.isComposing) return;
+      const el = e.target as HTMLElement | null;
+      if (el?.closest("input, textarea, select, [contenteditable='true'], [contenteditable=''], .cm-editor")) return;
+      if (document.querySelector(".modal-scrim, .palette-backdrop, .ctx-menu")) return;
+      const alt = e.altKey && !e.metaKey && !e.ctrlKey;
+      const cmd = (isMac ? e.metaKey && !e.ctrlKey : (e.metaKey || e.ctrlKey)) && !e.altKey;
       if (alt || cmd) { e.preventDefault(); newPage(); }
     };
     window.addEventListener("keydown", onKey);

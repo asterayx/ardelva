@@ -21,6 +21,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseEnv } from "node:util";
 import { probeOrigin } from "./origin-probe.mjs";
+import { buildForwardHeaders } from "./proxy-headers.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const DATA_DIR = resolve(process.env.DATA_DIR || resolve(root, "data"));
@@ -145,13 +146,17 @@ const server = http.createServer((req, res) => {
   if (path === null || blocked(path, req)) { res.writeHead(404).end("Not found"); return; }
   const up = http.request({
     host: "127.0.0.1", port: INTERNAL_PORT, method: req.method, path,
-    headers: { ...req.headers, host: INTERNAL_HOST, "x-forwarded-for": req.socket.remoteAddress ?? "" },
+    headers: buildForwardHeaders(req, INTERNAL_HOST),
   }, (r) => {
     res.writeHead(r.statusCode ?? 502, r.headers);
     r.pipe(res);
   });
+  const abortUpstream = () => { if (!up.destroyed) up.destroy(); };
+  req.on("aborted", abortUpstream);
+  res.on("close", () => { if (!res.writableEnded) abortUpstream(); });
   up.on("error", () => {
-    if (!res.headersSent) res.writeHead(503, { "content-type": "application/json" });
+    if (res.headersSent) { res.destroy(); return; }
+    res.writeHead(503, { "content-type": "application/json" });
     res.end(JSON.stringify({ error: "服务正在启动，请稍后再试" }));
   });
   req.pipe(up);

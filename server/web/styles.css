@@ -58,8 +58,10 @@
   /* 分段控件选中项的底色 */
   --thumb: var(--card);
 
-  /* 层级：页面内的局部叠放用 1–5，跨区域的只用下面这几级。dialog 是普通弹窗（和浮层同一级，数值沿用原来的 60）；modal 是盖住一切的（大图、快速打开） */
-  --z-sticky: 10; --z-bar: 30; --z-scrim: 39; --z-drawer: 40; --z-popover: 60; --z-dialog: 60; --z-modal: 80; --z-menu: 90; --z-toast: 95; --z-top: 1000;
+  /* 层级：页面内的局部叠放用 1–5，跨区域的只用下面这几级。dialog 是普通弹窗和确认框（高于侧栏抽屉 70）；modal 是盖住一切的（大图、快速打开） */
+  --z-sticky: 10; --z-bar: 30; --z-scrim: 39; --z-drawer: 40; --z-popover: 60; --z-dialog: 75; --z-modal: 80; --z-menu: 90; --z-toast: 95; --z-top: 1000;
+  --syn-kw: #8250df; --syn-str: #0a7d5a; --syn-num: #b35900;
+  --ent-hero-bg: #154844; --ent-hero-ink: #edfffc;
 
   /* 正文栏宽：对话、笔记、设置页同一个宽度 */
   --col: 760px;
@@ -73,6 +75,8 @@
   --ink: #edf2ef;
   --ink-2: #c4d0d4;
   --ink-3: #a6b7bd;
+  --syn-kw: #c59cff; --syn-str: #5ee3b3; --syn-num: #f4b266;
+  --ent-hero-bg: #1d5d58; --ent-hero-ink: #edfffc;
   --hairline: #2d3e46;
   --hairline-strong: #40535d;
   --user-bubble: #20404a;
@@ -557,6 +561,9 @@ table.plain .num { text-align: right; }
   font: inherit; font-size: var(--fs-sm); color: var(--ink-3); background: var(--inline-code-bg); border: 1px dashed var(--hairline-strong);
   border-radius: var(--r-md); padding: 6px 10px; margin: 0.3em 0; cursor: pointer; max-width: 100%; overflow-wrap: anywhere; text-align: left;
 }
+.md-image-missing { color: var(--ink-3); }
+.modal:has(.md-file) { width: min(860px, 100%); }
+.modal:has(.md-file) .md img { cursor: zoom-in; }
 .md-image-blocked:hover { color: var(--ink-2); }
 .md-inline-code, .note-editor .cm-inline-code {
   font-family: var(--mono); font-size: 0.86em; color: var(--action); background: var(--action-bg); padding: 0.12em 0.38em; border-radius: var(--r-sm);
@@ -1361,7 +1368,16 @@ table.plain tr.clickable:hover td { background: var(--fill-subtle); }
 .rec-level { width: 60px; height: 5px; border-radius: var(--r-xs); background: var(--hairline); overflow: hidden; }
 .rec-level i { display: block; height: 100%; background: var(--ok); transition: width 0.1s; }
 .rec-start { position: relative; }
-.rec-menu { position: absolute; z-index: var(--z-bar); top: calc(100% + 4px); left: 0; width: 320px; background: var(--card); border: 1px solid var(--hairline); border-radius: var(--r-lg); box-shadow: var(--shadow-3); padding: 4px; }
+.rec-menu { position: absolute; z-index: var(--z-bar); top: calc(100% + 4px); left: 0; width: 320px; max-width: calc(100vw - 24px); background: var(--card); border: 1px solid var(--hairline); border-radius: var(--r-lg); box-shadow: var(--shadow-3); padding: 4px; }
+.cfg-tool-url { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 10px; }
+.cfg-param-row { display: grid; grid-template-columns: minmax(0, 1fr) 100px minmax(0, 1.4fr) auto auto; gap: 6px; align-items: center; }
+.cfg-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.cfg-grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+@media (max-width: 560px) {
+  .cfg-tool-url, .cfg-grid-2, .cfg-grid-3 { grid-template-columns: minmax(0, 1fr); }
+  .cfg-param-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .cfg-param-row > :nth-child(3) { grid-column: 1 / -1; }
+}
 .rec-menu button { display: flex; gap: 10px; align-items: flex-start; width: 100%; text-align: left; border: 0; background: none; padding: 8px 10px; border-radius: var(--r-md); font: inherit; color: var(--ink); cursor: pointer; }
 .rec-menu button:hover { background: var(--fill-hover); }
 .rec-menu svg { margin-top: 2px; flex-shrink: 0; color: var(--accent); }
@@ -1558,7 +1574,7 @@ table.plain tr.clickable:hover td { background: var(--fill-subtle); }
 .move-list button:disabled { cursor: default; opacity: .6; }
 
 /* 导出 PDF 的排版页（ui/PrintNote.tsx）：屏幕上像预览，打印时只留页面 */
-html.print-page { color-scheme: light; }
+html.print-page { color-scheme: light; --bg: #f6f4ef; --panel: #faf9f6; --card: #ffffff; --ink: #1d1c1a; --ink-2: #52504b; --ink-3: #75716a; --hairline: #dcd8d0; }
 html.print-page, html.print-page body, html.print-page #root { height: auto; min-height: 100%; overflow: visible; background: #e8e6e1; color: #1d1c1a; }
 .print-shell { min-height: 100vh; }
 .print-bar { position: sticky; top: 0; z-index: var(--z-sticky); display: flex; align-items: center; gap: 10px; padding: 10px 16px; padding-top: max(10px, env(safe-area-inset-top)); background: rgba(250, 249, 246, 0.94); border-bottom: 1px solid #dcd8d0; backdrop-filter: blur(8px); }
@@ -2005,11 +2021,11 @@ body.sidebar-resizing { cursor: col-resize; user-select: none; }
 .ctx-head { font-size: var(--fs-xs); color: var(--ink-3); padding: 4px 10px 2px; }
 .ctx-noicon { width: 14px; flex: none; }
 .toasts { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); z-index: var(--z-toast); display: flex; flex-direction: column; gap: 6px; align-items: center; pointer-events: none; }
-.toast { pointer-events: auto; display: flex; align-items: center; gap: 14px; max-width: min(520px, calc(100vw - 32px)); background: #2a2926; color: #f3f1ec; font-size: var(--fs-md);
-  padding: 8px 10px 8px 14px; border-radius: var(--r-lg); box-shadow: var(--shadow-3); animation: toast-in 0.18s ease; }
+.toast { pointer-events: auto; display: flex; align-items: center; gap: 14px; max-width: min(520px, calc(100vw - 32px)); background: var(--ink); color: var(--bg); font-size: var(--fs-md);
+  padding: 8px 10px 8px 14px; border-radius: var(--r-lg); border: 1px solid color-mix(in srgb, var(--bg) 14%, transparent); box-shadow: var(--shadow-3); animation: toast-in 0.18s ease; }
 .toast span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.toast button { border: 0; background: none; color: #8cc4ff; font: inherit; font-weight: 600; cursor: pointer; padding: 2px 6px; border-radius: var(--r-sm); }
-.toast button:hover { background: rgba(255,255,255,0.1); }
+.toast button { border: 0; background: none; color: inherit; font: inherit; font-weight: 600; text-decoration: underline; cursor: pointer; padding: 2px 6px; border-radius: var(--r-sm); }
+.toast button:hover { background: color-mix(in srgb, var(--bg) 14%, transparent); }
 @keyframes toast-in { from { opacity: 0; transform: translateY(8px); } }
 .kbd-table { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
 .kbd-table td { padding: 6px 4px; border-bottom: 1px solid var(--hairline); vertical-align: top; }

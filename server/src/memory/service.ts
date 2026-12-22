@@ -1246,8 +1246,9 @@ export class MemoryService {
       if (st.indexConversations && !company) await this.indexLastExchange(convId, t, msgs, valid);
       if (!valid()) return;
       await this.indexNewDocuments(convId, msgs, valid);
-      // 之前向量化失败的，顺便补上
-      if (this.memories.some((m) => !this.memoryVectors.has(m.id)) || (this.loadedSig && this.getDB.existing()?.missing(this.loadedSig,0).length)) {
+      // 之前向量化失败的，顺便补上（排除已过期/已陈旧记忆，避免每轮触发无意义的 chunkStats 全表扫描）
+      const now = Date.now();
+      if (this.memories.some((m) => !m.stale && !isExpired(m, now) && !this.memoryVectors.has(m.id)) || (this.loadedSig && this.getDB.existing()?.missing(this.loadedSig,0).length)) {
         await this.ensureEmbeddings();
       }
     }).finally(() => {

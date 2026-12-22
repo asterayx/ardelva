@@ -3,9 +3,10 @@
 import "katex/dist/katex.min.css";
 import "../styles.css";
 import "./embed.css";
-import { useLayoutEffect, useState } from "react";
+import { useLayoutEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { Markdown, MarkdownHost } from "../markdown/Markdown";
+import { Markdown, MarkdownFiles, MarkdownHost } from "../markdown/Markdown";
+import type { NamedFile } from "../lib/chatFiles";
 import { tableHost, useTablesVersion } from "../lib/tables";
 import { applyLook, interceptLinks, post, reportHeight, type Look } from "./bridge";
 import { apiReply, installFetchShim } from "./apiBridge";
@@ -22,15 +23,30 @@ const host = {
   openNote: (target: string) => post("nav", { href: `/notes/link?target=${encodeURIComponent(target)}` }),
 };
 
+/// 对话里的文件（App 给的）：回复里写到文件名的链接交给 App 打开；.md 文件里引用的图在原位显示。
+/// ready：图片已经下载到设备上，能从 /chat-file/<id>/<文件名> 读到
+type AppFile = NamedFile & { ready?: boolean };
+let setFiles: (f: AppFile[]) => void = () => undefined;
+let pendingFiles: AppFile[] = [];
+
 let wideKey = "";
 let setText: (t: string) => void = () => undefined;
 let pending: string | null = null;
 
 function Reader() {
   const [text, set] = useState(pending ?? "");
+  const [files, updateFiles] = useState(pendingFiles);
   setText = set;
+  setFiles = updateFiles;
+  const chat = useMemo(() => ({
+    files,
+    open: (f: NamedFile) => post("file", { id: f.id }),
+    image: (f: NamedFile, alt: string) => (f as AppFile).ready
+      ? <img src={`/chat-file/${f.id}/${encodeURIComponent(f.filename)}`} alt={alt || f.filename} />
+      : <span className="md-image-missing">{alt || f.filename}</span>,
+  }), [files]);
   useLayoutEffect(() => { forceHeight(); reportWide(); }, [text]);
-  return <MarkdownHost.Provider value={host}><Markdown text={text} /></MarkdownHost.Provider>;
+  return <MarkdownHost.Provider value={host}><MarkdownFiles.Provider value={chat}><Markdown text={text} /></MarkdownFiles.Provider></MarkdownHost.Provider>;
 }
 
 const el = document.getElementById("root")!;
@@ -96,6 +112,7 @@ function fling(x: number, y: number, v: number): boolean {
 Object.assign(window, {
   ardelva: {
     render: (text: string) => { pending = text; wideKey = ""; setText(text); },
+    files: (f: AppFile[]) => { pendingFiles = f; setFiles(f); },
     look: (l: Look) => applyLook(l),
     tap,
     pan,

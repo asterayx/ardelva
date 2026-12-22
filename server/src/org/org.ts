@@ -718,7 +718,8 @@ export class Org extends DurableObject<Env> {
 
   private async route(req: Request, path: string, url: URL, caller: Caller, me: MemberRow, data: unknown): Promise<Response> {
     const m = req.method;
-    const seg = path.split("/").filter(Boolean).map(decodeURIComponent);
+    let seg: string[];
+    try { seg = path.split("/").filter(Boolean).map(decodeURIComponent); } catch { throw new HttpError("请求路径无效", 400); }
     const admin = isAdmin(me.role);
     const needAdmin = () => { if (!admin) throw new HttpError("需要组织管理员权限", 403); };
     const body = <T>() => (data ?? {}) as T;
@@ -1309,7 +1310,11 @@ export class Org extends DurableObject<Env> {
       let before = this.sql.exec<{ seq: number }>("SELECT MAX(seq) AS seq FROM audit").one().seq;
       const since = Date.now() - AUDIT_KEEP;
       const encoder = new TextEncoder();
-      const q = (s: string | null) => `"${(s ?? "").replace(/"/g, '""')}"`;
+      const q = (raw: string | null) => {
+        const v = raw ?? "";
+        const safe = !/^\s*-?\d+(?:\.\d+)?\s*$/.test(v) && /^[ \t\r\n]*[=+\-@\t\r]/.test(v) ? "'" + v : v;
+        return `"${safe.replace(/"/g, '""')}"`;
+      };
       const stream = new ReadableStream<Uint8Array>({
         start(controller) { controller.enqueue(encoder.encode("\uFEFFtime,actor,actor_name,action,target,target_name,detail\r\n")); },
         pull: controller => {

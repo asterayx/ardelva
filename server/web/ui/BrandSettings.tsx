@@ -281,7 +281,7 @@ function ColorsEditor({ colors, up }: { colors: BrandColors; up: Up }) {
           {accents.map((c, i) => (
             <span key={i} className="brand-accent">
               <input type="color" aria-label={t("强调色 {n}", { n: i + 1 })} value={`#${c}`} onChange={(e) => setAccents(accents.map((x, j) => (j === i ? e.target.value.slice(1).toUpperCase() : x)))} />
-              <button className="icon-btn" title={t("删除")} onClick={() => setAccents(accents.filter((_, j) => j !== i))}><X size={12} /></button>
+              <button className="icon-btn" title={t("删除")} aria-label={t("删除")} onClick={() => setAccents(accents.filter((_, j) => j !== i))}><X size={12} /></button>
             </span>
           ))}
           {accents.length < 6 && <button className="btn sm" onClick={() => setAccents([...accents, colors.primary ?? "1E3A5F"])}><Plus size={13} />{t("添加")}</button>}
@@ -348,7 +348,7 @@ function LogoSlot({ label, hint, value, dark, onChange }: { label: string; hint:
       </div>
       <div className="skill-actions">
         <button className="btn sm" disabled={busy} onClick={() => input.current?.click()}><Upload size={13} />{busy ? t("正在上传…") : value ? t("更换") : t("上传")}</button>
-        {value && <button className="icon-btn" title={t("删除")} onClick={() => onChange(undefined)}><Trash2 size={15} /></button>}
+        {value && <button className="icon-btn" title={t("删除")} aria-label={t("删除")} onClick={() => onChange(undefined)}><Trash2 size={15} /></button>}
         <input ref={input} type="file" hidden accept=".png,.jpg,.jpeg,.webp,.svg,image/png,image/jpeg,image/webp,image/svg+xml" onChange={(e) => void pick(e.target.files?.[0])} />
       </div>
     </div>

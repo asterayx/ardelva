@@ -620,7 +620,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
           </TopBar>
       }>
           <RecordingPill />
-          {error && <div className="notes-error">{error}<button className="icon-btn sm" onClick={() => setError(null)}><X size={14} /></button></div>}
+          {error && <div className="notes-error">{error}<button className="icon-btn sm" aria-label={t("关闭")} title={t("关闭")} onClick={() => setError(null)}><X size={14} /></button></div>}
           {saveState.s === "error" && saveState.msg && <div className="notes-error" role="alert">{saveState.msg}
             <button className="btn sm" onClick={() => void editor.current?.saveNow()}>{t("重试")}</button></div>}
           {note && note.kind === "md" ? (
@@ -677,7 +677,16 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
       {newPage && <NewPageDialog init={newPage} notes={notes} settings={nset} types={pagesIdx.types} onClose={() => setNewPage(null)}
         onDaily={() => { setNewPage(null); void openDaily(); }}
         onCreate={(r) => act(async () => { await createNote(r.dir, r.name, r.template ? undefined : `# ${r.name}\n\n`, r.template, r.parent,r.shared); setNewPage(null); })} />}
-      {history && <HistoryModal note={history} onClose={() => setHistory(null)} />}
+      {history && <HistoryModal note={history} onClose={() => setHistory(null)} onRestore={async (content) => {
+        if (editor.current && note?.id === history.id) {
+          editor.current.replaceAll(content, 0);
+          const ok = await editor.current.saveNow();
+          if (!ok) throw new Error(t("保存失败，请重试"));
+          return;
+        }
+        const cur = useNotes.getState().notes[history.id] ?? history;
+        await NotesAPI.save({ id: history.id, path: cur.path, baseRev: cur.rev, content });
+      }} />}
       {picker && <TemplatePicker notes={notes} settings={nset} onPick={applyTemplate} onClose={() => setPicker(false)} />}
       {palette === "switch" && <QuickSwitcher notes={notes} onOpen={open} onClose={() => setPalette(null)}
         onCreate={(name) => { const p = normalizePath(name); if (p) setNewPage({ name: baseName(p), dir: note ? parentDir(note.path) : "", linkDir: parentDir(p) || null }); }} />}
@@ -821,13 +830,14 @@ export type HistorySource = {
   revision(rev:number): Promise<{content:string}>;
   restore?: (content:string) => Promise<void>;
 };
-export function HistoryModal({ note, onClose, source }: { note: NoteMeta; onClose: () => void; source?: HistorySource }) {
+export function HistoryModal({ note, onClose, source, onRestore }: { note: NoteMeta; onClose: () => void; source?: HistorySource; onRestore?: (content: string) => Promise<void> }) {
   const [revs, setRevs] = useState<{ rev: number; mtime: number; device: string | null; size: number }[] | null>(null);
   const [sel, setSel] = useState<{ rev: number; content: string } | null>(null);
   const [mode, setMode] = useState<HistoryMode>("changes");
   /// 比较的对象：上一个版本 / 现在的内容（按需读取）
   const [base, setBase] = useState<{ key: string; content: string | null } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [restoring, setRestoring] = useState(false);
   useEffect(() => { (source ? source.revisions() : NotesAPI.revisions(note.id)).then(setRevs).catch((e) => setError(errorText(e))); }, [note.id]);
   // 列表按时间从新到旧：上一个版本是排在它后面的那个
   const prevRev = useMemo(() => {
@@ -851,18 +861,22 @@ export function HistoryModal({ note, onClose, source }: { note: NoteMeta; onClos
     return mode === "changes" ? compactDiff(lineDiff(base.content, sel.content), 3) : compactDiff(lineDiff(sel.content, base.content), 3);
   }, [sel, base, baseKey, mode]);
   const restore = async () => {
-    if (!sel) return;
+    if (!sel || restoring) return;
+    setRestoring(true);
+    setError(null);
     try {
       const cur = useNotes.getState().notes[note.id] ?? note;
-      if(source) await source.restore?.(sel.content);
+      if (source) await source.restore?.(sel.content);
+      else if (onRestore) await onRestore(sel.content);
       else await NotesAPI.save({ id: note.id, path: cur.path, baseRev: cur.rev, content: sel.content });
       onClose();
     } catch (e) { setError(errorText(e)); }
+    finally { setRestoring(false); }
   };
   return (
     <Modal title={t("历史版本")} onClose={onClose} actions={<>
-      <button className="btn ghost" onClick={onClose}>{t("关闭")}</button>
-      <button className="btn primary" disabled={!sel || sel.rev === note.rev || (!!source && !source.restore)} onClick={restore}>{t("恢复这个版本")}</button>
+      <button className="btn ghost" disabled={restoring} onClick={onClose}>{t("关闭")}</button>
+      <button className="btn primary" disabled={restoring || !sel || sel.rev === note.rev || (!!source && !source.restore)} onClick={restore}>{restoring ? t("正在恢复…") : t("恢复这个版本")}</button>
     </>}>
       {error && <p className="error-text">{error}</p>}
       <div className="history">

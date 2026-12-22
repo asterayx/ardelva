@@ -57,6 +57,7 @@ export function ImportDialog({ file, preview, onClose, onDone, assistant = true 
   };
 
   const kept = plan.columns.filter((c) => c.keep).length;
+  const [editedCols, setEditedCols] = useState<Set<number>>(() => new Set());
   return (
     <Modal title={t("导入「{name}」", { name: file.name })} onClose={() => { if (busy !== "import") onClose(); }} actions={<>
       <button className="btn ghost" disabled={busy === "import"} onClick={onClose}>{t("取消")}</button>
@@ -66,7 +67,20 @@ export function ImportDialog({ file, preview, onClose, onDone, assistant = true 
       <div className="dt-imp-top">
         <label className="field"><span>{t("表名")}</span><input className="input" value={plan.name} onChange={(e) => setPlan({ ...plan, name: e.target.value })} /></label>
         <label className="field"><span>{t("表头在")}</span>
-          <select className="select" value={plan.headerRow} onChange={(e) => setPlan({ ...plan, headerRow: Number(e.target.value), skipRows: plan.skipRows.filter((x) => x > Number(e.target.value)) })}>
+          <select className="select" value={plan.headerRow} onChange={(e) => {
+            const nextRow = Number(e.target.value);
+            const rowCells = preview.sample.find((r) => r.index === nextRow)?.cells;
+            setPlan({
+              ...plan,
+              headerRow: nextRow,
+              skipRows: plan.skipRows.filter((x) => x > nextRow),
+              columns: plan.columns.map((c) => {
+                if (editedCols.has(c.source)) return c;
+                const label = rowCells?.[c.source]?.trim();
+                return { ...c, name: label || t("列 {n}", { n: c.source + 1 }) };
+              }),
+            });
+          }}>
             {preview.sample.filter((r) => r.index < Math.min(10, preview.totalRows)).map((r) => <option key={r.index} value={r.index}>{t("第 {n} 行", { n: r.index + 1 })}</option>)}
           </select>
         </label>
@@ -91,7 +105,7 @@ export function ImportDialog({ file, preview, onClose, onDone, assistant = true 
                       <input type="checkbox" checked={c.keep} onChange={(e) => setCol(c.source, { keep: e.target.checked })} />
                       <small>{header?.cells[c.source] || t("（空）")}</small>
                     </label>
-                    <input className="input sm" value={c.name} disabled={!c.keep} onChange={(e) => setCol(c.source, { name: e.target.value })} />
+                    <input className="input sm" value={c.name} disabled={!c.keep} onChange={(e) => { setEditedCols((prev) => new Set(prev).add(c.source)); setCol(c.source, { name: e.target.value }); }} />
                     <select className="select sm" value={c.type} disabled={!c.keep} onChange={(e) => setCol(c.source, { type: e.target.value as ColumnType })}>
                       {TYPES.map((k) => <option key={k} value={k}>{typeName(k)}</option>)}
                     </select>
