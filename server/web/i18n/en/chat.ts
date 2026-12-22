@@ -392,6 +392,7 @@ export const chat: Record<string, string> = {
   "加载外部图片": "Load external image",
   "任务已完成": "Task finished",
   "任务出错了": "Task failed",
+  "需要你确认": "Needs your approval",
   "需要你确认：{tool}": "Needs your confirmation: {tool}",
   "这一步要在这台设备上执行，需要你确认。": "This step runs on this device and needs your confirmation.",
   "{action}：用哪几问当素材": "{action}: pick the questions to use",

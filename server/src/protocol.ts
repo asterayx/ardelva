@@ -409,7 +409,9 @@ export interface ToolResultBody { callId: string; text: string; isError?: boolea
 /// POST /conversations/:id/approvals
 export interface ApprovalBody { callId: string; approved: boolean }
 
-export interface ToolResultRecord { createdTable?: ChatMessage["createdTable"]; text: string; isError: boolean; files?: OutputFile[] | null }
+export interface ToolResultRecord { createdTable?: ChatMessage["createdTable"]; text: string; isError: boolean; files?: OutputFile[] | null;
+  /// 工具读到的图片（fetch_webpage 打开的网上图片），随结果一起发给模型看
+  attachments?: Attachment[] | null }
 
 export interface RunRecord {
   // Resume only with the same provider identity. Do not persist headers or keys.

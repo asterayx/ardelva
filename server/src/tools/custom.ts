@@ -32,6 +32,7 @@ export function customTool(def: CustomToolDef): AgentToolDef {
     schema: Schema.object(props, required),
     where: "server",
     untrusted: true,
+    external: true,
     sideEffect: method !== "GET",
     needsApproval: () => def.requiresApproval,
     async run(args, ctx) {

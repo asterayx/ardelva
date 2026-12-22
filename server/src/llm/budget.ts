@@ -24,7 +24,8 @@ export function estimateRequest(body: object, declared: boolean): number {
   const messages = (body as {messages?: {role:string;content:unknown}[]}).messages;
   for (const message of messages ?? []) {
     if (message.role !== "user" || !Array.isArray(message.content)) continue;
-    for (const part of message.content) {
+    // 工具读到的图片在 tool_result 里面一层
+    for (const part of message.content.flatMap(p => p?.type === "tool_result" && Array.isArray(p.content) ? p.content : [p])) {
       if (part?.type === "image_url" && typeof part.image_url?.url === "string") binary.add(part.image_url);
       if ((part?.type === "image" || part?.type === "document") && part.source?.type === "base64")
         binary.add(part.source);
