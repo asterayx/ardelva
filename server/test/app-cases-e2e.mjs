@@ -138,7 +138,7 @@ try {
   await chat(text);
   await page.goto(dev.base+"/notes/"+note.id);
   const journal=page.locator(".journal-tables");
-  await journal.locator("summary").click();
+  await journal.locator(".backlinks-toggle").click();
   assert.equal(await download(journal,/\.pdf$/),pdf);
   await click("做成小应用",journal);
   await modal.getByText(text,{exact:true}).click();

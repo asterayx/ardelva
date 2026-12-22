@@ -24,7 +24,13 @@ try {
   const panel = page.locator(".journal-tables");
   for (const reload of [false,true]) {
     if (reload) await page.reload();
-    await panel.locator("summary").click();
+    const toggles = page.locator(".note-foot .backlinks-toggle");
+    await toggles.nth(2).waitFor();
+    assert.deepEqual((await toggles.allTextContents()).map(s => s.replace(/[\d\s]/g,"")), ["子页面","反向链接","表格动态"]);
+    const bounds = await toggles.evaluateAll(nodes => nodes.map(n => n.getBoundingClientRect()));
+    assert.ok(bounds[2].left > bounds[1].right && Math.abs(bounds[2].top - bounds[1].top) < 2);
+    assert.equal(await panel.locator(".backlinks-toggle").getAttribute("aria-expanded"),"false");
+    await panel.locator(".backlinks-toggle").click();
     await panel.getByText("导入 48 条").waitFor();
     assert.equal(await panel.locator(".journal-event").count(),1);
     assert.equal(await panel.locator(".journal-event a").first().getAttribute("href"),"/tables/"+table.id);
@@ -32,9 +38,13 @@ try {
   await panel.locator(".journal-event a").first().click();
   await page.waitForURL(dev.base+"/tables/"+table.id);
   await page.goto(dev.base+"/notes/"+note.id);
-  await panel.locator("summary").click();
+  await panel.locator(".backlinks-toggle").click();
   await panel.getByText("导入 48 条").waitFor();
-  await page.setViewportSize({width:390,height:844});
+  for (const width of [320, 360, 390]) {
+    await page.setViewportSize({width,height:844});
+    await page.locator(".note-foot .backlinks-toggle").nth(2).waitFor();
+    assert.ok(await panel.evaluate(n => n.parentElement.scrollWidth <= n.parentElement.clientWidth));
+  }
   await panel.getByRole("checkbox").click();
   await page.waitForFunction(() => document.querySelector(".journal-tables input")?.checked === false);
   page.once("dialog", d => d.accept());
@@ -44,7 +54,7 @@ try {
   assert.equal(await readText(),original);
   await dev.api("POST","/tables",{name:"Private"});
   await page.reload();
-  await panel.locator("summary").click();
+  await panel.locator(".backlinks-toggle").click();
   await panel.getByText("这一天还没有表格动态").waitFor();
   assert.equal(await panel.getByRole("checkbox").isChecked(),false);
   console.log("Table journal import, reload, opt-out and clear passed");
