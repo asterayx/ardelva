@@ -237,6 +237,13 @@ try {
       assert.ok(await page.locator(".topbar").evaluate(el => el.scrollWidth <= el.clientWidth));
       if (href === "/plan") {
         assert.ok(await page.locator(".plan-page").evaluate(el => el.scrollWidth <= el.clientWidth));
+        const row = page.locator(".plan-todo-head");
+        const centers = await row.locator("h2, button, a").evaluateAll(items => items.map(el => {
+          const rect = el.getBoundingClientRect();
+          return rect.y + rect.height / 2;
+        }));
+        assert.equal(centers.length, 4);
+        assert.ok(Math.max(...centers) - Math.min(...centers) < 1, "待办标题、两个操作和全部待办保持同一行");
         const more = await page.locator(".plan-more").boundingBox();
         assert.ok(more.x + more.width <= width - 16);
       }

@@ -1,3 +1,4 @@
+import { CalendarDays, Users } from "lucide-react";
 import { useEffect, useState } from "react";
 import { NotesAPI } from "../lib/notes";
 import { api } from "../lib/api";
@@ -37,12 +38,12 @@ export function Planner({ open }: { open: (task: TaskItem) => void }) {
   const [tab, setTab] = useState<"review" | "group" | null>(null);
   return (
     <>
-      <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-        <button className="btn sm" onClick={() => setTab("review")}>
-          {t("今日建议与周回顾")}
+      <div className="plan-tools">
+        <button className="btn sm" aria-label={t("今日建议与周回顾")} title={t("今日建议与周回顾")} onClick={() => setTab("review")}>
+          <CalendarDays size={17} aria-hidden="true" /><span>{t("今日建议与周回顾")}</span>
         </button>
-        <button className="btn sm" onClick={() => setTab("group")}>
-          {t("多人排期")}
+        <button className="btn sm" aria-label={t("多人排期")} title={t("多人排期")} onClick={() => setTab("group")}>
+          <Users size={17} aria-hidden="true" /><span>{t("多人排期")}</span>
         </button>
       </div>
       {tab && <PlanningDialog group={tab === "group"} close={() => setTab(null)} open={open} />}

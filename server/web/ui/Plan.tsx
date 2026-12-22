@@ -110,8 +110,11 @@ function PlanToday() {
         <AgendaPanel skipToday />
       </section>
       <section className="plan-col">
-        <h2 className="plan-h">{t("待办")}<Link href="/plan/todo" className="plan-more">{t("全部待办")}<ChevronRight size={13} /></Link></h2>
-        <Planner open={task=>openTask(navigate,task)}/>
+        <div className="plan-todo-head">
+          <h2 className="plan-h">{t("待办")}</h2>
+          <Planner open={task=>openTask(navigate,task)}/>
+          <Link href="/plan/todo" className="plan-more">{t("全部待办")}<ChevronRight size={13} /></Link>
+        </div>
         <SoonTodos onOpen={(task) => openTask(navigate, task)} />
       </section>
     </div>
