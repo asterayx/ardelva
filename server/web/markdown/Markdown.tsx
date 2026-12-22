@@ -32,7 +32,7 @@ import { t } from "../lib/i18n";
 export const MarkdownHost = createContext<{ /** 完整文档的阅读（不是对话里的回复）：长表格不折叠，页面查找、全选复制能覆盖全部行 */ fullTables?: boolean; alwaysWrapCode?: boolean; image?:(alt:string)=>ReactNode; view?:(source:string)=>ReactNode; copy?: (text: string) => void; fullscreen?: (html: string, title: string) => void; openNote?: (target: string) => void } | null>(null);
 
 /// 对话里的文件：回复和 .md 文件里写到的文件名在这里找。open 打开它；image 把图片显示在原位
-export const MarkdownFiles = createContext<{ files: readonly NamedFile[]; open: (f: NamedFile & { remoteKey?: string | null }) => void; image: (f: NamedFile, alt: string) => ReactNode } | null>(null);
+export const MarkdownFiles = createContext<{ files: readonly NamedFile[]; open: (f: NamedFile & { remoteKey?: string | null }) => void; image: (f: NamedFile, alt: string) => ReactNode; inlinePreview?: boolean } | null>(null);
 
 /// Markdown 渲染：GFM（表格、任务列表、删除线、自动链接）+ 公式（KaTeX）+ 代码高亮（Shiki，按需加载）+ [[笔记]] 链接。
 /// 不渲染原始 HTML（react-markdown 默认行为），链接只允许 http(s)/mailto 等安全协议。

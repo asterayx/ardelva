@@ -10,8 +10,6 @@ export interface Reader {
 }
 
 export async function openReader(note: NoteMeta, controller = new AbortController()): Promise<Reader> {
-  const mobile = matchMedia("(max-width:820px), (pointer:coarse)").matches;
-  const width=mobile ? Math.min(1200,Math.max(720,Math.ceil(innerWidth*Math.min(devicePixelRatio,2)))) : 1800;
   const fetchBytes=async(begin?:number,end?:number)=>{
     const path="/notes/raw?"+new URLSearchParams({id:note.id,hash:note.hash});
     const r=await apiResponse("GET",path,undefined,{signal:controller.signal,
@@ -21,7 +19,29 @@ export async function openReader(note: NoteMeta, controller = new AbortControlle
     if(begin!==undefined && data.byteLength!==end!-begin) throw Error("Incomplete range");
     return data;
   };
-  if (/\.pdf$/i.test(note.path)) {
+  return openDocumentReader({ filename: note.path, size: note.size, fetchBytes, supportsRange: true }, controller);
+}
+
+export async function openBlobReader(
+  filename: string,
+  load: (signal: AbortSignal) => Promise<ArrayBuffer>,
+  controller = new AbortController(),
+): Promise<Reader> {
+  return openDocumentReader({ filename, size: 0, fetchBytes: () => load(controller.signal), supportsRange: false }, controller);
+}
+
+async function openDocumentReader(
+  { filename, size, fetchBytes, supportsRange }: {
+    filename: string;
+    size: number;
+    fetchBytes: (begin?: number, end?: number) => Promise<ArrayBuffer>;
+    supportsRange: boolean;
+  },
+  controller: AbortController,
+): Promise<Reader> {
+  const mobile = matchMedia("(max-width:820px), (pointer:coarse)").matches;
+  const width=mobile ? Math.min(1200,Math.max(720,Math.ceil(innerWidth*Math.min(devicePixelRatio,2)))) : 1800;
+  if (/\.pdf$/i.test(filename)) {
     const [pdf, worker] = await Promise.all([import("pdfjs-dist/legacy/build/pdf.mjs"), import("pdfjs-dist/legacy/build/pdf.worker.min.mjs?url")]);
     pdf.GlobalWorkerOptions.workerSrc = worker.default;
     const read=async(begin?:number,end?:number)=>{
@@ -36,8 +56,8 @@ export async function openReader(note: NoteMeta, controller = new AbortControlle
       }
     };
     const chunk=256*1024;
-    const range=note.size>2*1024*1024
-      ? new pdf.PDFDataRangeTransport(note.size,new Uint8Array(await read(0,chunk))) : undefined;
+    const range=supportsRange && size>2*1024*1024
+      ? new pdf.PDFDataRangeTransport(size,new Uint8Array(await read(0,chunk))) : undefined;
     const loading = pdf.getDocument({
       ...(range ? {range,rangeChunkSize:chunk,disableStream:true,disableAutoFetch:true} : {data:await read()}),
       useSystemFonts:true, maxImageSize:24000000, canvasMaxAreaInBytes:mobile?8*1024*1024:32*1024*1024
@@ -82,7 +102,7 @@ export async function openReader(note: NoteMeta, controller = new AbortControlle
     };
   }
   const data=await fetchBytes();
-  if (/\.ppt$/i.test(note.path)) {
+  if (/\.ppt$/i.test(filename)) {
     const {createPptViewer} = await import("@file-viewer/ppt");
     const runtime = await createPptViewer({ worker:false });
     const doc = await runtime.open(data).catch(async e => { await runtime.close(); throw e; });

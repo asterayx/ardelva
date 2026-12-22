@@ -322,8 +322,10 @@ try {
       await chat.locator(".msg-tools").last().getByRole("button", { name: "复制", exact: true }).click();
       await chat.locator(".msg-tools .copy-status.failed").waitFor();
       console.log("✓", engine, "jump to latest, wrap code, denied clipboard");
-      const downloaded = page.waitForEvent("download");
       await page.locator(".file-card").click();
+      await page.locator(".conv-files-pane .conv-file-text", { hasText: content.toString("utf8").slice(0, 20) }).waitFor();
+      const downloaded = page.waitForEvent("download");
+      await page.locator(".file-card-download").click();
       const download = await downloaded;
       assert.equal(download.suggestedFilename(), "report.txt");
       assert.deepEqual(readFileSync(await download.path()), content);

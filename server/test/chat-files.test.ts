@@ -1,7 +1,7 @@
 // 回复、.md 文件里写到的文件名对应到对话里的文件（web/lib/chatFiles.ts）
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { fileRef, findFile, isMarkdownFile } from "../web/lib/chatFiles";
+import { filePreviewKind, fileRef, findFile, isMarkdownFile } from "../web/lib/chatFiles";
 
 const o = "https://demo.example.com";
 
@@ -21,4 +21,20 @@ test("同名的取最新一份；译文.md 能找到以前生成的译文.md.txt
   assert.equal(findFile("译文.md", files)?.id, "2");
   assert.equal(findFile("报告.pdf", files), undefined);
   assert.deepEqual(["a.md", "a.MD.txt", "a.markdown", "a.txt", "md"].map(isMarkdownFile), [true, true, true, false, false]);
+});
+
+test("对话文件面板按文件名和 MIME 分类预览方式", () => {
+  assert.equal(filePreviewKind("总结.md"), "markdown");
+  assert.equal(filePreviewKind("demo.html"), "html");
+  assert.equal(filePreviewKind("chart.svg"), "image");
+  assert.equal(filePreviewKind("photo.PNG"), "image");
+  assert.equal(filePreviewKind("报告.pdf"), "document");
+  assert.equal(filePreviewKind("汇报.pptx"), "document");
+  assert.equal(filePreviewKind("合同.docx"), "office");
+  assert.equal(filePreviewKind("明细.xlsx"), "office");
+  assert.equal(filePreviewKind("录音.mp3"), "audio");
+  assert.equal(filePreviewKind("录屏.mp4"), "video");
+  assert.equal(filePreviewKind("data.json"), "text");
+  assert.equal(filePreviewKind("notes", "text/plain"), "text");
+  assert.equal(filePreviewKind("archive.zip"), "unsupported");
 });
