@@ -28,7 +28,7 @@ extension NotesStore {
     }
 }
 
-// MARK: - 表格清单（侧栏和知识库首页用）
+// MARK: - 表格清单（侧栏和知识库根目录用）
 
 /// 云端的表格清单：GET /api/tables，表格变了（.tablesChanged）重新取
 @MainActor @Observable
@@ -59,7 +59,7 @@ final class TableListStore {
     }
 }
 
-// MARK: - 知识库首页上方的入口（手机上没有侧栏，从这里进）
+// MARK: - 知识库根目录上方的入口（手机上没有侧栏，从这里进）
 
 struct LibraryTabPicker: View {
     @Environment(LibraryWorkspace.self) private var workspace: LibraryWorkspace?
@@ -70,7 +70,7 @@ struct LibraryTabPicker: View {
             if let workspace {
                 switch workspace.current {
                 case .room(let id, _): workspace.request = .room(id: id, folder: "")
-                default: workspace.request = .home
+                default: workspace.request = .root
                 }
             }
         })) {
@@ -119,7 +119,10 @@ struct LibraryPicker: View {
                 Menu {
                     Picker("选择知识库", selection: Binding<String>(
                         get: { selection?.id ?? "" },
-                        set: { notes.library.organization = $0.isEmpty ? nil : $0 }
+                        set: { value in
+                            notes.library.organization = value.isEmpty ? nil : value
+                            workspace?.openFiles(in: notes.library)
+                        }
                     )) {
                         Text(personal).tag("")
                         ForEach(catalog.organizations) { org in Text(title(org)).tag(org.id) }
@@ -563,7 +566,7 @@ struct OrganizationFolders: View {
         VStack(alignment: .leading, spacing: 4) {
             if catalog.org == org {
                 if catalog.rooms.isEmpty { Text("暂无可访问的空间").foregroundStyle(.secondary) }
-                ForEach(catalog.rooms.filter { room in !catalog.rooms.contains { $0.id == room.parent } }) { room in
+                ForEach(LibraryRoom.children(of: nil, in: catalog.rooms)) { room in
                     branch(room, org: org)
                 }
             } else if !catalog.failed.contains("") {
@@ -592,7 +595,7 @@ struct OrganizationFolders: View {
             if expanded {
                 VStack(alignment: .leading, spacing: 2) {
                     if notes.library.tab == "tags" || catalog.contents[room.id] == nil {
-                        ForEach(catalog.rooms.filter { $0.parent == room.id }) { branch($0, org: org) }
+                        ForEach(LibraryRoom.children(of: room.id, in: catalog.rooms)) { branch($0, org: org) }
                     }
                     if let items = catalog.contents[room.id]?.items {
                         if notes.library.tab == "tags" {
@@ -622,7 +625,7 @@ struct OrganizationFolders: View {
             ("folder/" + $0.name, $0.name, nil)
         }
         if folder.isEmpty {
-            branches += catalog.rooms.filter { $0.parent == room.id }.map { ("space/" + $0.id, $0.name, $0) }
+            branches += LibraryRoom.children(of: room.id, in: catalog.rooms).map { ("space/" + $0.id, $0.name, $0) }
             branches.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         }
         return AnyView(VStack(alignment: .leading, spacing: 2) {

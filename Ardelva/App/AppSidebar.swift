@@ -2,7 +2,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 // iPad / 宽窗口（水平尺寸类为 regular，且不是手机）：和网页一样用左侧栏代替标签栏（见 server/web/ui/Sidebar.tsx），样子学 Claude 桌面版：
-// 标题栏上是后退 / 前进（⌘[ / ⌘]）；最上面三个图标切换知识库、助理、计划，切到哪块就去那块上次停的地方，下面的列表也换成那块的：
+// 标题栏上是后退 / 前进（⌘[ / ⌘]）；最上面三个图标切换知识库、助理、计划，点知识库直接进入当前库的文件根目录，下面的列表也换成那块的：
 // 知识库是新建页面、今日手帐、文件树、表格、模板、技能；助理是新对话、全部对话和最近的对话；计划是今天、日历、待办。
 // 打开不属于三块的页面（记忆、定时任务等）时停在原来那块。最下面是灵感、记忆、定时任务、运行统计，左下角是账号和设置。
 // 置顶的笔记、对话（按账号同步）列在那块的最上面。
@@ -271,7 +271,8 @@ enum StartPage: String {
     }
 
     /// 打开 App 时按设置跳过去。从推送、分享、链接进来要打开别的东西时不跳，回到它们要去的那块
-    @MainActor static func open(store: AppStore, notes: NotesStore, navigate: (SidebarItem) -> Void) {
+    @MainActor static func open(store: AppStore, notes: NotesStore, workspace: LibraryWorkspace? = nil,
+                                navigate: (SidebarItem) -> Void) {
         guard !handled else { return }
         handled = true
         if notes.openPath != nil { navigate(.notes); return }
@@ -288,7 +289,11 @@ enum StartPage: String {
         case .last:
             let item = LastPlace.item ?? .chats
             navigate(item)
-            if item == .notes, let p = LastPlace.note, let cur = notes.currentPath(p) ?? (notes.exists(p) ? p : nil) {
+            guard item == .notes else { return }
+            // 宽屏默认回到当前库的文件根目录。明确选择「回到上次的位置」时仍恢复笔记。
+            if let workspace, UserDefaults.standard.string(forKey: storageKey) != StartPage.last.rawValue {
+                workspace.openFiles(in: notes.library)
+            } else if let p = LastPlace.note, let cur = notes.currentPath(p) ?? (notes.exists(p) ? p : nil) {
                 notes.openPath = cur
             }
         }
@@ -381,11 +386,11 @@ struct SidebarRootView: View {
         .onChange(of: workspace.request) { _, place in
             guard let place else { return }
             if selection != .notes { navigate(.notes) }
-            history.record(place == .home ? .page(.notes) : .library(place))
+            history.record(place == .root ? .page(.notes) : .library(place))
         }
         .onChange(of: notesStore.library.session) {
             workspace.request = nil
-            workspace.current = .home
+            workspace.current = .root
             history = NavHistory()
         }
         // 推送、链接、完成提示等改了 selectedTab：侧栏跟着切换（「更多」里的几项之间切换不受影响）
@@ -402,7 +407,7 @@ struct SidebarRootView: View {
         .modifier(NavHistoryTracking(history: history, selection: selection))
         .modifier(LastPlaceTracking(selection: selection))
         .modifier(PinErrorAlert())
-        .onAppear { StartPage.open(store: store, notes: notesStore, navigate: navigate) }
+        .onAppear { StartPage.open(store: store, notes: notesStore, workspace: workspace, navigate: navigate) }
     }
 
     private func navigate(_ item: SidebarItem) {
@@ -427,6 +432,7 @@ struct SidebarRootView: View {
         case .back: go(-1)
         case .forward: go(1)
         case .settings: navigate(.settings)
+        case .go(.notes): workspace.openFiles(in: notesStore.library)
         case .go(let item): navigate(item)
         }
     }
@@ -481,8 +487,6 @@ struct AppSidebar: View {
     @Environment(RunWatch.self) private var watch
     /// 停在哪一块（打开翻译、记忆等不属于三块的页面时侧栏还是这块）
     @AppStorage("sidebar.mode") private var storedMode = SidebarMode.notes
-    /// 知识库上次停在的笔记：点顶上的「知识库」回到它
-    @AppStorage("sidebar.lastNote") private var lastNote = ""
     @State private var libraryQuery = ""
     @AppStorage("sidebar.recentOpen") private var recentOpen = true
     @State private var showMoreRecent = false
@@ -541,9 +545,8 @@ struct AppSidebar: View {
         .alert("出错了", isPresented: Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })) {
             Button("好", role: .cancel) {}
         } message: { Text(errorText ?? "") }
-        // 记下位置，不覆盖用户手动收起的文件夹。
-        .onChange(of: notes.visiblePath, initial: true) { _, p in
-            if selection == .notes, let p { lastNote = p }
+        .onChange(of: workspace.request) { _, place in
+            if place == .root { libraryQuery = "" }
         }
         // 打开了哪块的页面（链接、推送、后退……）：侧栏停在那块
         .onChange(of: selection, initial: true) { _, item in
@@ -605,11 +608,6 @@ struct AppSidebar: View {
 
     @ViewBuilder private var notesList: some View {
         Section {
-            SidebarNavRow(String(localized: "知识库首页"), icon: "house",
-                          active: selection == .notes && activeNote == nil && workspace.current == .home) {
-                libraryQuery = ""
-                workspace.request = .home
-            }
             SidebarNavRow(String(localized: "新建页面"), icon: "plus", active: false, action: { newPage = true })
             SidebarNavRow(String(localized: "今日手帐"), icon: "calendar", active: false, action: openDaily)
         }
@@ -713,18 +711,12 @@ struct AppSidebar: View {
 
     // MARK: 动作
 
-    /// 点顶上的图标：切到那块，去它上次停的地方；已经在那块的首页时不动
+    /// 顶部「知识库」始终打开当前库的文件根目录。
     private func pick(_ m: SidebarMode) {
         storedMode = m
         switch m {
         case .notes:
-            if selection == .notes {
-                notes.showRoot = true
-            } else if !lastNote.isEmpty, let p = notes.currentPath(lastNote) ?? (notes.exists(lastNote) ? lastNote : nil) {
-                openNote(p)
-            } else {
-                navigate(.notes)
-            }
+            workspace.openFiles(in: notes.library)
         case .chats:
             // 对话页打开时会进上次的对话
             if selection != .chats { navigate(.chats) }

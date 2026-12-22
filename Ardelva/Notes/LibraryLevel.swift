@@ -25,12 +25,51 @@ struct LibraryMembership: Decodable {
     func selected(_ id: String?) -> Organization? { available.first { $0.id == id } }
 }
 
+/// Each split view owns its browsing location. Folder expansion is a separate,
+/// account-scoped preference and never changes as a side effect of navigation.
+enum LibraryPlace: Equatable {
+    case root
+    case personal(String)
+    case room(id: String, folder: String)
+    case network(path: String, title: String)
+
+    /// The empty path is represented by the selected library's root, never a second landing page.
+    static func personalFolder(_ path: String) -> Self {
+        path.isEmpty ? .root : .personal(path)
+    }
+
+    func parent(in rooms: [LibraryRoom]) -> Self? {
+        switch self {
+        case .root, .network: return nil
+        case .personal(let path):
+            return .personalFolder(NotePaths.parent(path))
+        case .room(let id, let folder):
+            if !folder.isEmpty { return .room(id: id, folder: NotePaths.parent(folder)) }
+            guard let parent = rooms.first(where: { $0.id == id })?.parent,
+                  rooms.contains(where: { $0.id == parent }) else { return .root }
+            return .room(id: parent, folder: "")
+        }
+    }
+}
+
 struct LibraryRoom: Decodable, Identifiable {
     let id: String
     let name: String
     let archived: Int
     let category: String?
     let parent: String?
+    let owner: String?
+
+    /// The catalog already excludes archived and inaccessible spaces. If a
+    /// parent is unavailable its visible children belong at the root.
+    static func children(of parent: String?, in rooms: [LibraryRoom]) -> [LibraryRoom] {
+        if let parent { return rooms.filter { $0.parent == parent } }
+        let ids = Set(rooms.map(\.id))
+        return rooms.filter { room in
+            guard let parent = room.parent else { return true }
+            return !ids.contains(parent)
+        }
+    }
 }
 
 /// Ownership is held by the space. The document author can be a different person.
