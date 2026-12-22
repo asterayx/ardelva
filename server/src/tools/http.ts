@@ -1,4 +1,4 @@
-// http_request：发送任意 HTTP 请求（要不要确认看用户的开关，见 tool.ts 的 external）
+// http_request：发送任意 HTTP 请求（非 GET 始终确认，GET 遵循全局确认开关）
 import { Schema, ToolError, argString, type AgentToolDef } from "../tool";
 import { fetchSignal, performHTTP, stringify } from "./util";
 
@@ -17,6 +17,7 @@ export const httpTool: AgentToolDef = {
   untrusted: true,
   sideEffect: true,
   external: true,
+  needsApproval: args => methodOf(args) !== "GET",
   async run(args, ctx) {
     let url: URL;
     try {

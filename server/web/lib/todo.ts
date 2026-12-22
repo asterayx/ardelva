@@ -4,7 +4,7 @@ import { create } from "zustand";
 import type { PlannedTask } from "./calendar";
 import { api } from "./api";
 import { useNotes } from "./notes";
-import { dateFromWord, parseRecurrence, shortDate, taskGroup, type NoteTask, type DateField } from "../../src/notes/todo";
+import { dateFromWord, parseRecurrence, shortDate, taskGroup, type TaskUndo, type NoteTask, type DateField } from "../../src/notes/todo";
 import { lang, locale, t } from "./i18n";
 
 const addDay = (d: string, n: number) => new Date(Date.UTC(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10) + n)).toISOString().slice(0, 10);
@@ -62,8 +62,8 @@ interface TodoState {
   error: string | null;
   seq: number;
   refresh(): Promise<void>;
-  toggle(t: TaskItem): Promise<void>;
-  setDate(t: TaskItem, field: DateField, value: string | null): Promise<void>;
+  toggle(t: TaskItem): Promise<{undo?: TaskUndo}>;
+  setDate(t: TaskItem, field: DateField, value: string | null): Promise<{undo?: TaskUndo}>;
 }
 
 /// 浏览器本地的今天（服务器的 today 按用户时区，拉到之后用服务器的）
@@ -111,7 +111,7 @@ export const useTodos = create<TodoState>((set, get) => ({
     const optimistic: TaskItem = { ...t, status: completing ? "x" : " ", done: completing, cancelled: false };
     set({ tasks: get().tasks.map(x => x === t ? optimistic : x) });
     try {
-      await api("POST", "/notes/tasks/toggle", { id: t.noteId, line: t.line, raw: t.raw });
+      return await api<{undo?: TaskUndo}>("POST", "/notes/tasks/toggle", { id: t.noteId, rev: t.rev, line: t.line, raw: t.raw });
     } catch (e) {
       // 即使断网后刷新也失败，仍立即恢复原项，不能覆盖这期间到达的新版本。
       set({ tasks: get().tasks.map(x => x === optimistic ? t : x) });
@@ -119,7 +119,7 @@ export const useTodos = create<TodoState>((set, get) => ({
     } finally { void get().refresh(); }
   },
   setDate: async (t, field, value) => {
-    await api("POST", "/notes/tasks/date", { id: t.noteId, line: t.line, raw: t.raw, field, value }).finally(() => { void get().refresh(); });
+    return api<{undo?: TaskUndo}>("POST", "/notes/tasks/date", { id: t.noteId, rev: t.rev, line: t.line, raw: t.raw, field, value }).finally(() => { void get().refresh(); });
   },
 }));
 
@@ -163,27 +163,23 @@ export function quickDates(today: string): { label: string; date: string }[] {
   return out;
 }
 
-/// 同一条待办改动后在新列表里找回来（行号不变，按笔记 + 行号找）
-const refind = (t: TaskItem) => useTodos.getState().tasks.find((x) => x.noteId === t.noteId && x.line === t.line);
-
-/// 勾掉 / 取消，并在底部提示里给「撤销」
-export async function toggleTask(task: TaskItem, toast: (text: string, undo?: () => void) => void) {
-  const completing = !task.done;
-  await useTodos.getState().toggle(task);
-  toast(completing ? t("已完成：{text}", { text: plainTask(task.text) }) : t("已取消完成"), () => {
-    const now = refind(task);
-    if (now) void useTodos.getState().toggle(now).catch(() => undefined);
-  });
+type TaskToast = (text: string, undo?: () => void) => void;
+function savedTask(toast: TaskToast, text: string, undo?: TaskUndo) {
+  toast(text, undo && (() => {
+    void api("POST", "/notes/tasks/undo", undo)
+      .catch(() => toast(t("无法撤销，请刷新并核对笔记。")))
+      .finally(() => void useTodos.getState().refresh());
+  }));
 }
 
-/// 改到期日，并给「撤销」
-export async function rescheduleTask(task: TaskItem, due: string | null, toast: (text: string, undo?: () => void) => void) {
-  const old = task.due ?? null;
-  await useTodos.getState().setDate(task, "due", due);
-  toast(due ? t("已改到 {date}", { date: relDateLabel(due, useTodos.getState().today) }) : t("已去掉日期"), () => {
-    const now = refind(task);
-    if (now) void useTodos.getState().setDate(now, "due", old).catch(() => undefined);
-  });
+export async function toggleTask(task: TaskItem, toast: TaskToast) {
+  const { undo } = await useTodos.getState().toggle(task);
+  savedTask(toast, !task.done ? t("已完成：{text}", { text: plainTask(task.text) }) : t("已取消完成"), undo);
+}
+
+export async function rescheduleTask(task: TaskItem, due: string | null, toast: TaskToast) {
+  const { undo } = await useTodos.getState().setDate(task, "due", due);
+  savedTask(toast, due ? t("已改到 {date}", { date: relDateLabel(due, useTodos.getState().today) }) : t("已去掉日期"), undo);
 }
 
 function closedTodoGroups(): Set<string> {

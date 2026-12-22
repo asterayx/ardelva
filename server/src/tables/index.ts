@@ -861,10 +861,15 @@ export class TablesService extends TableReader {
     return list.map((u) => e2.out(meta, rows.get(String(u.id))!));
   }
 
-  deleteRows(tableId: string, ids: string[], by: RowActor = "user"): number {
+  deleteRows(tableId: string, ids: string[], by: RowActor = "user", revisions?: number[], seq?: number): number {
     const t = this.need(tableId);
     const w = new Writer(this);
     const existing = new Map(this.rowsOf(t.id).map((r) => [r.id, r]));
+    if ((seq !== undefined && seq !== this.seq()) || (revisions !== undefined &&
+        (!Array.isArray(revisions) || ids.length !== revisions.length ||
+          ids.some((id, i) => !existing.has(id) || existing.get(id)!.rev !== revisions[i])))) {
+      throw new TableError("所选行已变化，请重新选择", 409);
+    }
     const gone = [...new Set(ids)].filter((id) => existing.has(id));
     if (!gone.length) return 0;
     // 修改记录：删之前的整行（恢复时用），连同它排在哪
@@ -2121,7 +2126,7 @@ export class TablesService extends TableReader {
         const list = Array.isArray(b.rows) ? b.rows : [b.values ?? {}];
         return json({ rows: this.insertRows(id, list, { after: b.after ?? null }) });
       }
-      if (seg[3] === "delete" && m === "POST") { const b = await body(); return json({ deleted: this.deleteRows(id, Array.isArray(b.ids) ? b.ids.map(String) : []) }); }
+      if (seg[3] === "delete" && m === "POST") { const b = await body(); return json({ deleted: this.deleteRows(id, Array.isArray(b.ids) ? b.ids.map(String) : [], "user", b.revisions, b.seq) }); }
       if (seg[3] === "move" && m === "POST") { const b = await body(); this.moveRows(id, Array.isArray(b.ids) ? b.ids.map(String) : [], b.before ?? null); return json({ ok: true }); }
       if (seg.length === 4 && m === "GET") { const r = this.row(id, seg[3]); return r ? json(r) : json({ error: "这一行不存在" }, 404); }
       if (seg.length === 4 && m === "PATCH") { const b = await body(); return json(this.updateRow(id, seg[3], b.values ?? {})); }

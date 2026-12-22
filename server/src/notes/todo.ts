@@ -191,6 +191,30 @@ export function setTaskDateInNote(md: string, line: number, field: DateField, va
   return lines.join("\n");
 }
 
+/** 只接受本次保存命中的一行（重复任务为两行），绝不按行号再次切换。 */
+export interface TaskUndo {
+  id: string;
+  rev: number;
+  line: number;
+  before: string;
+  after: string[];
+}
+
+export function taskUndo(id: string, rev: number, line: number, before: string, after: string, inserted = 0): TaskUndo {
+  return { id, rev, line, before: before.split("\n")[line], after: after.split("\n").slice(line, line + 1 + inserted) };
+}
+
+export function undoTaskChange(md: string, rev: number, undo: TaskUndo): string | null {
+  const { line, before, after } = undo;
+  if (undo.rev !== rev || !Number.isInteger(line) || line < 0 || typeof before !== "string" ||
+      /[\r\n]/.test(before.replace(/\r$/, "")) || !parseTaskLine(before.replace(/\r$/, "")) ||
+      !Array.isArray(after) || (after.length !== 1 && after.length !== 2)) return null;
+  const lines = md.split("\n");
+  if (!after.every((text, i) => typeof text === "string" && lines[line + i] === text && parseTaskLine(text.replace(/\r$/, "")))) return null;
+  lines.splice(line, after.length, before);
+  return lines.join("\n");
+}
+
 // MARK: 日期
 
 const DAY = 86_400_000;

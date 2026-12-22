@@ -73,7 +73,7 @@ const byPath = [
   [/^server\/test\/(document-attachments|drop-attachments|note-attachments-web|library-templates|copy-children|document-preview)\.mjs$/, ['library']],
   [/^server\/test\/(team-document-menu|team-facts-web|brand-default|brand-starter-web)\.mjs$/, ['sharing']],
   [/^server\/test\/(mobile-navigation|app-settings-e2e|browser-fullscreen|chat-e2e|web-english)\.mjs$/, ['web']],
-  [/^server\/test\/(plan-web|plan-mail|web-campaigns|web-grid|web-vocabulary)\.mjs$/, ['workflows']],
+  [/^server\/test\/(demo-review-web|plan-web|plan-mail|web-campaigns|web-grid|web-vocabulary)\.mjs$/, ['workflows']],
   [/^server\/test\/compose-embed\.mjs$/, ['embed']],
   [/^server\/test\/(fact-clock|rag-index-workerd)\.mjs$/, ['api']],
   // 截图对比工具只在 .github/workflows/visual.yml 里跑

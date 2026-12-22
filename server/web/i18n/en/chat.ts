@@ -1,5 +1,14 @@
 // English for the web UI: key = the Chinese source string, value = English. See web/lib/i18n.ts.
 export const chat: Record<string, string> = {
+  "定时任务「{title}」会获得一个新的空对话。": "The scheduled task “{title}” will get a new, empty chat.",
+  "同时停用任务。取消勾选后，任务仍会按计划执行。": "Pause the task too. Uncheck to keep running it on schedule.",
+  "下次执行时创建新对话": "A new chat will be created on the next run",
+  "删除失败": "Could not delete",
+  "未能加载对话。": "Could not load chats.",
+  "只加载了部分对话。": "Some chats could not be loaded.",
+  "未能搜索历史消息。": "Unable to search message history.",
+  "暂时无法核实审批结果，请先刷新状态。": "Could not verify the decision. Reload the status first.",
+  "提交失败，仍在等待确认，请重试。": "Decision not received. Please try again.",
   "核实勾选客户的工作邮箱，付费查询前先问我": "Check selected work emails. Ask before paid lookups.",
   "为勾选客户分别起草邮件，写入邮件主题和邮件正文列，不发送": "Draft individual emails in Subject and Body for selected rows. Do not send.",
   "根据客户画像寻找潜在客户，先核对条件和已有记录": "Find prospects after checking criteria and existing records.",

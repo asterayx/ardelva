@@ -1,5 +1,9 @@
 // English for the web UI: key = the Chinese source string, value = English. See web/lib/i18n.ts.
 export const settings: Record<string, string> = {
+  "已有相同记忆，请编辑原条目。": "This memory already exists. Edit the original entry.",
+  "编辑原条目": "Edit original entry",
+  "记忆已更新，请核对最新内容后再保存。": "This memory changed. Review the latest version before saving.",
+  "核心资料已满 20 条，请先取消一条核心资料。": "All 20 core slots are full. Unstar a memory to free one.",
   "请由部署管理员配置 ORG_INTERNAL_AI_URLS，指定组织内部接口。": "Ask your deployment administrator to set ORG_INTERNAL_AI_URLS for internal AI services.",
   "组织提供的朗读服务仅供成员在个人库使用。": "Members can use organization-provided read-aloud services only in their personal library.",
   "已被组织策略停用": "Disabled by organization policy",
