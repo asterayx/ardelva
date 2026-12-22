@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { Store } from "../src/store";
 import { newMessage } from "../src/types";
+import { statsPeriod } from "../src/calendar/time";
 import { TaskService } from "../src/tasks";
 import { fakeSql } from "./memory-helpers";
 
@@ -88,7 +89,6 @@ test("正文查询有界翻页，懒补旧数据、Unicode、编辑及删除一�
   assert.equal(store.searchConversations("正文").next, 926);
 });
 
-import { statsPeriod } from "../src/calendar/time";
 test("统计范围取账号首日午夜，跨夏令时、跨月不多算前一天", () => {
   for (const [days,now,expected] of [
     [7,"2026-03-10T22:00Z","2026-03-04T05:00Z"],
@@ -99,4 +99,21 @@ test("统计范围取账号首日午夜，跨夏令时、跨月不多算前一�
     assert.equal(p.dates.length,days);
     assert.equal(p.dates[0],expected.slice(0,10));
   }
+});
+
+test("间隔任务临近触发时改名、改指令、改推送和重复保存保留触发时间，启用或改周期才重算", t => {
+  const now = Date.UTC(2026,4,6);
+  t.mock.timers.enable({apis:["Date"],now});
+  const store = new Store(fakeSql());
+  store.init();
+  const tasks = new TaskService({store, emit:()=>{}, fire:()=>false, reschedule:()=>{}, timeZone:()=>"UTC"});
+  const task = tasks.create({title:"任务",prompt:"初始",schedule:{type:"interval",minutes:90}});
+  t.mock.timers.tick(90*60000-100);
+  for (const patch of [{title:"新名"},{prompt:"B"},{notify:!task.notify},{schedule:{minutes:"90",type:"interval"}}]) {
+    assert.equal(tasks.update(task.id,patch).nextRunAt,task.nextRunAt);
+  }
+  assert.equal(tasks.update(task.id,{schedule:{type:"interval",minutes:45}}).nextRunAt,Date.now()+45*60000);
+  assert.equal(tasks.update(task.id,{enabled:false}).nextRunAt,null);
+  t.mock.timers.tick(3600000);
+  assert.equal(tasks.update(task.id,{enabled:true}).nextRunAt,Date.now()+45*60000);
 });

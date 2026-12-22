@@ -14,6 +14,34 @@ final class CloudAccountTests: XCTestCase {
         XCTAssertTrue(link.deletionQuery(pause: false).hasSuffix("taskAction=keep"))
     }
 
+    @MainActor
+    func testDeleteConversationCommitsOnlyAfterConfirmationForSameAccount() async throws {
+        enum Failure: Error, Equatable { case offline, conflict, switched }
+        let id = UUID()
+        let deletion = ConversationDeletion(id: id, linked: nil, pause: false)
+        var removed = false
+        for failure in [Failure.offline, .conflict, .switched] {
+            var current = true
+            do {
+                try await deletion.perform {
+                    if !current { throw Failure.switched }
+                } request: { _ in
+                    if failure == .switched { current = false } else { throw failure }
+                } removeLocal: { removed = true }
+                XCTFail("Deletion unexpectedly succeeded")
+            } catch let error as Failure {
+                XCTAssertEqual(error, failure)
+            }
+            XCTAssertFalse(removed)
+        }
+        try await deletion.perform {
+        } request: { path in
+            XCTAssertEqual(path, "/conversations/" + id.uuidString)
+            XCTAssertFalse(removed)
+        } removeLocal: { removed = true }
+        XCTAssertTrue(removed)
+    }
+
     func testCloudDomainChangePreservesSavedServerAndIsolatesCredentials() {
         let old = "https://agent.ardelva.ai"
         let app = "https://app.ardelva.com"

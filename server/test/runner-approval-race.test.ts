@@ -225,3 +225,18 @@ test("并行结果增量写入，重启保留结果、草稿和外部标记，�
     assert.equal(db.exec("SELECT * FROM run_results").toArray().length,0);
   }
 });
+
+test("没有工具的普通聊天在首字前不读写工具结果表", () => {
+  const db = fakeSql(), store = new Store(db);
+  store.init();
+  const run = setup([]).run();
+  run.step = 0;
+  const exec = db.exec;
+  db.exec = ((query: string, ...args: SqlStorageValue[]) => {
+    assert.doesNotMatch(query, /run_results/);
+    return exec(query,...args);
+  }) as typeof db.exec;
+  store.saveRun(run);
+  assert.equal(store.run("c")!.step, 0);
+  assert.equal(store.runs().length, 1);
+});

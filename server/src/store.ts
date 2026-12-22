@@ -385,7 +385,8 @@ export class Store {
     const { queued: _q, ...rest } = r;
     this.sql.exec("INSERT INTO runs (conv_id, json) VALUES (?, ?) ON CONFLICT(conv_id) DO UPDATE SET json = excluded.json",
       r.convId, JSON.stringify(rest));
-    this.sql.exec("DELETE FROM run_results WHERE conv_id = ?", r.convId);
+    // 第一批工具调用才把 step 从 0 增至 1。普通聊天和首字前的状态没有增量。
+    if (r.step > 0) this.sql.exec("DELETE FROM run_results WHERE conv_id = ?", r.convId);
   }
 
   // 完整快照之间仅记录新结果。读回时按完成顺序恢复草稿，结算顺序仍由 calls 决定。
@@ -400,6 +401,9 @@ export class Store {
     this.sql.exec("DELETE FROM runs WHERE conv_id = ?", convId);
   }
   private restoreRun(r: RunRecord): RunRecord {
+    const q = this.queued(r.convId);
+    if (q.length) r.queued = q; else delete r.queued;
+    if (!r.calls?.length) return r;
     const results = this.sql.exec<{ call_id: string; json: string; updated: number; tainted: number; drafts: string | null }>(
       "SELECT call_id,json,updated,tainted,drafts FROM run_results WHERE conv_id = ? ORDER BY rowid", r.convId);
     for (const row of results.toArray()) {
@@ -408,8 +412,6 @@ export class Store {
       if (row.tainted) r.tainted = true;
       if (row.drafts) r.drafts = JSON.parse(row.drafts);
     }
-    const q = this.queued(r.convId);
-    if (q.length) r.queued = q; else delete r.queued;
     return r;
   }
   queued(convId: string): ChatMessage[] {

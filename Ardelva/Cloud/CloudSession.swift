@@ -721,15 +721,17 @@ final class CloudSession {
 
     /// Confirm on the server before removing local messages or attachments.
     func deleteConfirmed(_ id: UUID, using api: CloudAPI, linked: ConversationTaskLink?, pause: Bool) async throws {
-        guard isCurrent(api) else { throw CloudError.notConfigured }
-        let path = "/conversations/" + id.uuidString + (linked?.deletionQuery(pause: pause) ?? "")
-        do { try await api.perform("DELETE", path) }
-        catch CloudError.http(404, _) {} // already gone, or an empty conversation
-        guard isCurrent(api) else { throw CloudError.notConfigured }
-        dismissApproval(for: id)
-        runs[id] = nil
-        store.removeConversationLocally(id)
-        store.save()
+        let deletion = ConversationDeletion(id: id, linked: linked, pause: pause)
+        try await deletion.perform {
+            guard isCurrent(api) else { throw CloudError.notConfigured }
+        } request: { path in
+            try await api.perform("DELETE", path)
+        } removeLocal: {
+            dismissApproval(for: id)
+            runs[id] = nil
+            store.removeConversationLocally(id)
+            store.save()
+        }
     }
 
     private func scheduleStoreSave() {

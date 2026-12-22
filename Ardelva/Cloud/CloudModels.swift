@@ -610,3 +610,19 @@ struct ConversationTaskLink: Decodable {
         "?taskId=\(id.uuidString)&taskRevision=\(revision ?? 0)&taskAction=" + (pause && enabled ? "pause" : "keep")
     }
 }
+
+/// 按确认时的快照提交。离线、服务器拒绝或等待期间切换账号都不能清理本地文件。
+struct ConversationDeletion {
+    let id: UUID
+    let linked: ConversationTaskLink?
+    let pause: Bool
+
+    @MainActor
+    func perform(checkAccount: () throws -> Void, request: (String) async throws -> Void,
+                 removeLocal: () -> Void) async throws {
+        try checkAccount()
+        try await request("/conversations/" + id.uuidString + (linked?.deletionQuery(pause: pause) ?? ""))
+        try checkAccount()
+        removeLocal()
+    }
+}

@@ -140,7 +140,7 @@ iOS 的做法：记住上次和服务端一致的配置，本机保存后与之�
 |---|---|---|
 | GET | `/api/conversations` | `[{ ...Conversation, "preview": "最后一条消息开头", "run": RunRecord\|null }]`，按 updatedAt 倒序 |
 | POST | `/api/conversations` | 请求 `{ "id"?: UUID, "title"?: string }`，返回 Conversation。可以由客户端指定 id |
-| POST | `/api/conversation-search` | `{query, trashed}` → 命中历史正文的对话 ID 和片段，不含工具调用。 |
+| POST | `/api/conversation-search` | `{query, trashed, paged: true, before?}` → `{hits: [{id, snippet}], next?}`。只搜索用户和助理正文。每批最多扫描 1024 条，处理 100 条候选。将 next 原样作为下次 before，按对话保留首次命中，next 缺省才表示全部完成。省略 paged 的旧端只收到第一批数组。 |
 | GET | `/api/conversations/:id` | `{ "conversation": Conversation, "messages": [ChatMessage], "run": RunRecord\|null }` |
 | PATCH | `/api/conversations/:id` | `{ "title": "..." }` |
 | DELETE | `/api/conversations/:id` | 删除对话并取消当前运行。若关联定时任务，必须附带对应的 `taskId`、`taskRevision`（旧记录为 0）与 `taskAction=pause` 或 `keep`，否则返回 409。任务获得新的空对话。 |
@@ -161,7 +161,7 @@ iOS 的做法：记住上次和服务端一致的配置，本机保存后与之�
 
 ### `POST /api/conversations/:id/tool-results`
 ```json
-{ "callId": "call_x", "text": "工具输出", "isError": false,
+{ "callId": "call_x", "requestId": "...", "text": "工具输出", "isError": false,
   "files": [OutputFile]   // 可选：手机生成的文件（没有 remoteKey，只在这台手机上有）
 }
 ```
@@ -169,7 +169,7 @@ iOS 的做法：记住上次和服务端一致的配置，本机保存后与之�
 ### `POST /api/conversations/:id/approvals`
 `{ "callId": "call_x", "approved": true, "requestId": "..." }`
 
-服务器在 pending 中提供 requestId 时请原样回传。设备按账号、对话和 requestId 去重，模型给出的 callId 可以跨轮次复用。
+工具结果与审批都必须原样回传 pending 中的 requestId。标识不符或新请求缺失标识时返回 409，保留待处理项，刷新或升级客户端后继续。仅旧待办未分配标识时允许省略。设备按账号、对话和 requestId 去重，模型给出的 callId 可以跨轮次复用。
 
 ## 附件
 
@@ -592,8 +592,8 @@ Schedule =
 |---|---|---|
 | GET | `/api/tasks` | `ScheduledTask[]` |
 | POST | `/api/tasks` | `{ title, prompt, schedule, notify?, enabled? }` → ScheduledTask（同时创建对话「⏰ 标题」） |
-| PATCH | `/api/tasks/:id` | 可改 `title, prompt, schedule, notify, enabled` → ScheduledTask |
-| DELETE | `/api/tasks/:id` | 删除任务（对话保留） |
+| PATCH | `/api/tasks/:id` | 仅发送有改动的 `title, prompt, schedule, notify, enabled`，同时在 `base` 传相应字段的原值。冲突返回 409，否则返回 ScheduledTask |
+| DELETE | `/api/tasks/:id?revision=…` | 按确认时的 revision 删除任务（旧记录为 0，对话保留），变更返回 409 |
 | POST | `/api/tasks/:id/run` | 立即运行一次 |
 
 - 到点后服务端以用户身份把 `prompt` 发到任务对话里（消息 `origin: "scheduled"`），完成后按 `notify` 推送结果（无论手机是否在线）。上一次还没跑完时本次跳过，`lastStatus` 记为 `skipped`。
@@ -633,7 +633,7 @@ RunLog {
 
 服务器（Durable Object 里）发出的每一次外部 HTTP 请求都会记一条：模型服务商、向量 / 重排、搜索、网页提取、地图、MCP、自定义工具、`http_request`、推送等。保留 30 天。手机上直接调用的服务（本机模式、语音识别、朗读）不在其中。
 
-- `GET /api/api-calls/summary?days=7`（1–30）→ 按 kind + service + model + note 汇总，次数多的在前：
+- `GET /api/api-calls/summary?days=7`（1–30，账号时区的自然日，可加 `&period=1` 返回 `{since, items}`，明细复用 since）→ 按 kind + service + model + note 汇总，次数多的在前：
   ```json
   [{ "kind": "llm", "service": "Inkling 2 Small", "model": "inkling-2-small", "note": "对话",
      "calls": 31, "errors": 0, "avgMs": 1840, "p95Ms": 4200, "avgTtfbMs": 610,
