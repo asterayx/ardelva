@@ -723,7 +723,7 @@ async function main() {
     await c2.wait(e => e.type === "run" && e.convId === imported && e.run === null);
     log("imported chat confirmation ok");
 
-    // 12. 确认后执行服务端工具；没打开确认开关时直接执行，不问用户
+    // 12. HTTP 写操作不受全局确认开关影响。旧回执不能批准新请求。
     await asking(true);
     const conv12 = uuid();
     await api("POST", `/api/conversations/${conv12}/send`, { message: userMsg("发个请求吧") });
@@ -735,6 +735,14 @@ async function main() {
     await asking(false);
     const conv12b = uuid();
     await api("POST", `/api/conversations/${conv12b}/send`, { message: userMsg("发个请求吧") });
+    const write = await c2.wait(e => e.type === "client_call" && e.convId === conv12b);
+    assert.equal(write.call.kind, "approval");
+    assert.ok(write.call.requestId && write.call.requestId !== appr2.call.requestId);
+    const approvalPath = `/api/conversations/${conv12b}/approvals`;
+    await api("POST", approvalPath, { callId: write.call.callId, requestId: appr2.call.requestId, approved: true });
+    const waiting = await api("GET", `/api/conversations/${conv12b}`);
+    assert.equal(waiting.data.run.pending[0].requestId, write.call.requestId);
+    await api("POST", approvalPath, { callId: write.call.callId, requestId: write.call.requestId, approved: true });
     await c2.wait((e) => e.type === "run" && e.convId === conv12b && e.run === null);
     assert.match((await api("GET", `/api/conversations/${conv12b}`)).data.messages.find((m) => m.role === "tool").text, /HTTP 200/);
     log("approval approve ok");

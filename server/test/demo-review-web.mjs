@@ -119,12 +119,13 @@ try {
   assert.equal(await button("删除 1 行").count(),0);
   console.log("✓ 一千一百行分页浏览到末行，跨端改名后清除隐藏项选择");
 
-  const original="- [ ] 每日盘点 🔁 every day 📅 2026-12-22\n";
+  const original="- [ ] 每日盘点 🔁 every day 📅 "+(await api("GET","/notes/tasks?all=1")).today+"\n";
   const note=(await api("PUT","/notes/file",{path:"撤销.md",baseRev:0,content:original})).note;
   await go("/plan/todo");
-  await page.locator(".todo-row").filter({hasText:"每日盘点"}).first().locator("input").check();
+  await page.locator(".todo-row").filter({hasText:"每日盘点"}).first().locator("input").click();
+  await page.locator(".toast button").waitFor();
   const undone=page.waitForResponse(r=>r.url().endsWith("/tasks/undo"));
-  await page.getByText("撤销",{exact:true}).first().click();
+  await page.locator(".toast button").click();
   assert.ok((await undone).ok());
   assert.equal((await api("GET","/notes/file?id="+note.id)).content, original);
   console.log("✓ 立即撤销每日重复待办完整恢复 Markdown");
