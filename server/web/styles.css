@@ -2840,7 +2840,7 @@ button.dt-chip { cursor: pointer; }
 .modal-actions { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--hairline); }
 .modal-actions .btn { min-width: 76px; min-height: 40px; }
 .modal .field > span { font-size: var(--fs-sm); font-weight: 500; }
-.modal .input, .modal .textarea { background: var(--bg); }
+.modal .input, .modal .textarea { background-color: var(--bg); }
 .modal .segmented { padding: 4px; gap: 2px; }
 .memory-index { display: block; margin-top: 6px; font-size: var(--fs-sm); font-variant-numeric: tabular-nums; }
 .memory-search { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }

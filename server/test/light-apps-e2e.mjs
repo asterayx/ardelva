@@ -103,7 +103,7 @@ try {
   await modal.getByText("下周计划正文").waitFor();
   await exit();
   await page.goto(dev.base+"/notes/"+note.id);
-  await page.locator(".journal-tables summary").click();
+  await page.locator(".journal-tables .backlinks-toggle").click();
   await button("做成小应用",page.locator(".journal-tables")).click();
   await modal.getByText(text,{exact:true}).click();
   await modal.getByText(/产品 ·/).first().click();

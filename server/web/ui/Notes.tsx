@@ -634,7 +634,6 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
                   onError:setError,dictate:!isMeetingPage && !meetingOfNote(meetings,note.id)}}
                 before={<>
                   <ConflictBar note={note} editor={() => editor.current} />
-                  <TableActivityPanel noteId={note.id} day={journalDay} />
                   <MeetingBar key={`meeting-${note.id}`} note={note} editor={() => editor.current} onError={setError} meetingPage={isMeetingPage} />
                 </>}
                 outline={showOutline && !agentOpen && <aside className="notes-outline"><Outline items={outline.items} active={outline.active} onJump={(p) => editor.current?.jumpTo(p)} /></aside>}
@@ -655,6 +654,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
                     <ChildPages note={note} list={children} onOpen={(p) => { const n = notes.find((x) => x.id === p.id); if (n) open(n); }}
                       onNew={() => setNewPage({ name: "", dir: parentDir(note.path), parent: note })} />
                     <Backlinks note={note} onOpen={open} />
+                    <TableActivityPanel noteId={note.id} day={journalDay} />
                     {note.kind === "md" && <NoteTableLinks noteId={note.id} />}
                   </div>
               </NoteSurface>
