@@ -260,7 +260,8 @@ struct MCPServer: Codable, Identifiable, Hashable {
     /// 每行 "Header: value"
     var headers: String = ""
     var enabled: Bool = true
-    var requiresApproval: Bool = true
+    /// 默认不确认，用户打开开关才问（和网页、自定义工具一致）
+    var requiresApproval: Bool = false
     /// 预置的免费搜索（Exa / Parallel 的免 Key MCP）：只在没有配置搜索服务时使用，只提供搜索工具。可选类型，兼容旧数据
     var defaultSearch: Bool?
 
