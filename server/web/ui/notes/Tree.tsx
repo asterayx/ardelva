@@ -752,7 +752,8 @@ export function RowMenu({ items, label, icon, ...ctl }: {
   const ref = useRef<HTMLDivElement>(null);
   useEscape(() => {
     setOpen(false);
-    const row = ref.current?.closest<HTMLElement>(".notes-home .tree-row");
+    // 长按打开的菜单关掉后焦点回到这一行（键盘焦点在行的名字上）
+    const row = ref.current?.closest<HTMLElement>(".notes-home .tree-row")?.querySelector<HTMLElement>(":scope > .name");
     (row ?? ref.current?.querySelector("button"))?.focus({ preventScroll: true });
   }, open);
   useEffect(() => {

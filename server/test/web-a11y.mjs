@@ -42,6 +42,11 @@ try {
   assert.equal(await folder.getAttribute("aria-expanded"), "false");
   await page.keyboard.press("Enter");
   await page.waitForFunction(() => document.querySelector('.tree-row.dir .name[aria-expanded="true"]'));
+  // 展开后文件夹箭头转向下（侧边栏和首页的文件树都是）
+  const chevs = await page.locator('.tree-row.dir:has(> .name[aria-expanded="true"]) > .chev').all();
+  assert.ok(chevs.length > 0);
+  for (const chev of chevs)
+    assert.notEqual(await chev.evaluate((el) => getComputedStyle(el).transform), "none");
   const file = page.locator(".tree-row:not(.dir) .name", { hasText: "无障碍" });
   await file.focus();
   await page.keyboard.press("Enter");
