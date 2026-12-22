@@ -74,6 +74,7 @@ export const editor: Record<string, string> = {
   "转成表格": "Convert",
   "已建好表格「{name}」，但笔记里的表格已经改过，没有替换": "Created the table \"{name}\", but the table in the note has changed, so it wasn't replaced",
   "编辑表格的 Markdown 原文": "Edit the table's Markdown source",
+  "编辑查询条件的 Markdown 原文": "Edit the query's Markdown source",
 
   // 随手记的操作
   "转成页面": "Turn into page",

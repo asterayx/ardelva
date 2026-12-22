@@ -1358,6 +1358,10 @@ await test("编辑器：查询块的结果由 App 算，粘贴的图片交给 Ap
   assert.match(await e.page.textContent(".embed-query"), /买菜/);
   await e.page.locator(".embed-query a", { hasText: "清单" }).click();
   assert.equal((await e.wait("open")).target, "清单");
+  // 查询块整块不进原文（点结果、方向键都不会）：「原文」按钮把光标放进去，露出查询条件可以改
+  await e.page.locator(".cm-query-raw").click();
+  await e.page.waitForFunction(() => [...document.querySelectorAll(".cm-line")].some((l) => l.textContent === "```tasks"));
+  assert.equal(await e.page.locator(".embed-query").count(), 0);
   // 粘贴图片
   await e.call("cmd", "cursor", 3);
   await e.page.evaluate((b64) => {

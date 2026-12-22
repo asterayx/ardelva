@@ -38,6 +38,24 @@ function enter(view: EditorView, dom: HTMLElement) {
   view.focus();
 }
 
+/// 查询块（待办、页面、日程、表格视图）右上角的「原文」按钮：块里能点的东西很多（勾选、打开），
+/// 点块本身不进原文，方向键也会跳过整块，这是改查询条件的入口（手机上一直显示，只读时由样式隐藏）
+function queryShell(view: EditorView): { dom: HTMLDivElement; mount: HTMLDivElement } {
+  const dom = document.createElement("div");
+  dom.className = "cm-tasks-query";
+  dom.addEventListener("mousedown", (e) => e.stopPropagation());
+  const mount = document.createElement("div");
+  const raw = document.createElement("button");
+  raw.type = "button";
+  raw.className = "cm-query-raw";
+  raw.textContent = tl("原文");
+  raw.title = tl("编辑查询条件的 Markdown 原文");
+  raw.addEventListener("mousedown", (e) => { e.preventDefault(); e.stopPropagation(); });
+  raw.addEventListener("click", () => { try { enter(view, dom); } catch { /* 块已经不在了 */ } });
+  dom.append(mount, raw);
+  return { dom, mount };
+}
+
 // MARK: 公式
 
 export function renderMath(src: string, display: boolean): string {
@@ -612,10 +630,8 @@ class TasksQueryWidget extends WidgetType {
   constructor(readonly query: string, readonly open: (target: string) => void,readonly source?:import("./ViewSource").EmbedSource) { super(); }
   eq(o: TasksQueryWidget) { return o.query === this.query; }
   toDOM(view: EditorView) {
-    const dom = document.createElement("div");
-    dom.className = "cm-tasks-query";
-    dom.addEventListener("mousedown", (e) => e.stopPropagation());
-    this.root = createRoot(dom);
+    const { dom, mount } = queryShell(view);
+    this.root = createRoot(mount);
     this.root.render(this.source ? createElement(NetworkQuery,{source:this.source,query:this.query,open:this.open}):createElement(TaskQueryView, { query: this.query, onOpen: (t: TaskItem) => this.open(t.path.replace(/\.md$/i, "")) }));
     setTimeout(() => view.requestMeasure(), 50);
     return dom;
@@ -630,10 +646,8 @@ class CalendarQueryWidget extends WidgetType {
   constructor(readonly query: string) { super(); }
   eq(o: CalendarQueryWidget) { return o.query === this.query; }
   toDOM(view: EditorView) {
-    const dom = document.createElement("div");
-    dom.className = "cm-tasks-query";
-    dom.addEventListener("mousedown", (e) => e.stopPropagation());
-    this.root = createRoot(dom);
+    const { dom, mount } = queryShell(view);
+    this.root = createRoot(mount);
     this.root.render(createElement(CalendarQueryView, { query: this.query }));
     setTimeout(() => view.requestMeasure(), 50);
     return dom;
@@ -649,10 +663,8 @@ class DataViewWidget extends WidgetType {
   constructor(readonly query: string, readonly source?:import("./ViewSource").EmbedSource) { super(); }
   eq(o: DataViewWidget) { return o.query === this.query && o.source === this.source; }
   toDOM(view: EditorView) {
-    const dom = document.createElement("div");
-    dom.className = "cm-tasks-query";
-    dom.addEventListener("mousedown", (e) => e.stopPropagation());
-    this.root = createRoot(dom);
+    const { dom, mount } = queryShell(view);
+    this.root = createRoot(mount);
     this.root.render(createElement(DataView, { source: this.query, network:this.source }));
     this.resize = new ResizeObserver(() => view.requestMeasure());
     this.resize.observe(dom);
@@ -670,10 +682,8 @@ class PagesQueryWidget extends WidgetType {
   constructor(readonly query: string, readonly self: PageSelf, readonly open: (target: string) => void,readonly source?:import("./ViewSource").EmbedSource) { super(); this.selfKey = JSON.stringify(self); }
   eq(o: PagesQueryWidget) { return o.query === this.query && o.selfKey === this.selfKey; }
   toDOM(view: EditorView) {
-    const dom = document.createElement("div");
-    dom.className = "cm-tasks-query";
-    dom.addEventListener("mousedown", (e) => e.stopPropagation());
-    this.root = createRoot(dom);
+    const { dom, mount } = queryShell(view);
+    this.root = createRoot(mount);
     this.root.render(this.source ? createElement(NetworkQuery,{source:this.source,query:this.query,open:this.open,self:this.self}):createElement(PagesQueryView, { query: this.query, self: this.self, onOpen: this.open }));
     setTimeout(() => view.requestMeasure(), 50);
     return dom;
