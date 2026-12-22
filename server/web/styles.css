@@ -1168,6 +1168,14 @@ table.plain tr.clickable:hover td { background: var(--fill-subtle); }
    不然渲染出来的标签之间的换行都成了空行，列表每条之间隔得很开 */
 .note-editor .cm-content .md, .cm-tasks-query, .embed-query { white-space: normal; }
 .cm-tasks-query { margin: 4px 0; }
+/* 查询块的「原文」按钮：悬停或键盘聚焦时出现，没有悬停的设备一直显示；只读（阅读模式）不显示 */
+.cm-tasks-query { position: relative; }
+.cm-query-raw { position: absolute; top: 6px; right: 8px; padding: 2px 8px; border: 1px solid var(--hairline); border-radius: var(--r-sm); background: var(--card); color: var(--ink-2); font: 400 var(--fs-xs)/var(--lh-snug) var(--sans); cursor: pointer; opacity: 0; transition: opacity .12s; }
+.cm-tasks-query:hover .cm-query-raw, .cm-query-raw:focus-visible { opacity: 1; }
+.cm-query-raw:hover { color: var(--ink); background: var(--fill-hover); }
+@media (hover: none) { .cm-query-raw { opacity: 1; } }
+.cm-content[contenteditable="false"] .cm-query-raw { display: none; }
+.cm-tasks-query .todo-query-head { padding-right: 56px; }
 .todo-query { border: 1px solid var(--hairline); border-radius: var(--r-lg); padding: 6px 6px 8px; background: var(--card); font-family: var(--sans); }
 .todo-query-head { font-size: var(--fs-xs); font-weight: 600; color: var(--ink-2); padding: 2px 6px 4px; display: flex; gap: 8px; align-items: baseline; }
 .todo-query-head small { font-weight: 400; color: var(--ink-3); }
