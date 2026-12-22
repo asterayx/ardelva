@@ -27,6 +27,7 @@ export function warmOfflineShell(extra: string[] = []): void {
 }
 
 export function registerOfflineShell(): void {
+  if (!import.meta.env.PROD) return;
   if (typeof window === "undefined" || typeof navigator === "undefined" || !("serviceWorker" in navigator)) return;
   if (location.protocol !== "https:" && location.hostname !== "localhost" && location.hostname !== "127.0.0.1") return;
   const run = () => {

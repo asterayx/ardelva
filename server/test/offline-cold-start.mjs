@@ -10,7 +10,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { launchBrowser } from "./embed/host.mjs";
+import { launchBrowser, waitUntil } from "./embed/host.mjs";
 
 const PORT = 18976;
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -93,7 +93,7 @@ try {
   await page.locator('.topbar .replica-indicator[data-phase="synced"]').waitFor();
   await page.goto(`${BASE}/notes/${note.id}`);
   await page.locator(".cm-content").getByText("离线前的内容。").waitFor();
-  await page.waitForFunction(async () => {
+  await waitUntil(page, async () => {
     if (!("serviceWorker" in navigator)) return false;
     const reg = await navigator.serviceWorker.ready;
     if (!reg.active) return false;
