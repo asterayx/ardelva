@@ -401,3 +401,7 @@
 "组织与邀请" = "Organizations & invitations";
 "个人和团队使用同一入口，也可以填写私有服务器地址。" = "Personal and team spaces share one address. You can also enter a private server address.";
 "更改地址会清除旧密钥。如需继续使用，请重新填写。" = "Changing the address removes the old key. Re-enter it to keep using it.";
+
+"删除中断" = "Deletion interrupted";
+"核对并重试剩余对话" = "Check and retry remaining chats";
+"已永久删除 %lld 个对话，1 个待核对，另有 %lld 个尚未处理。\n%@" = "Permanently deleted %1$lld chats. One needs verification and %2$lld have not been processed.\n%3$@";
