@@ -287,7 +287,7 @@ export class Runner {
     run.results[callId] = { requestId, text: truncate(r.text || ""), isError: !!r.isError, files: r.files ?? null };
     run.pending = run.pending.filter((x) => x.callId !== callId);
     this.logTool(run, p.name, "client", this.elapsed(p.requestId ?? callId), !!r.isError);
-    this.afterPendingChange(run);
+    this.afterPendingChange(run, callId, p.name === "create_file");
     return { ok: true };
   }
 
@@ -331,6 +331,8 @@ export class Runner {
     }
     const fresh = this.currentRun(convId);
     if (!fresh || fresh.logId !== run.logId || abort.signal.aborted) return { ok: true };
+    if (run.sourceTableSeq !== undefined)
+      fresh.sourceTableSeq = Math.max(run.sourceTableSeq, fresh.sourceTableSeq ?? 0);
     // 只合并该调用修改过的草稿，保留并行审批期间其他文件的更新。
     for (const key of new Set([...Object.keys(before), ...Object.keys(run.drafts ?? {})])) {
       const value = run.drafts?.[key];
@@ -357,9 +359,16 @@ export class Runner {
     return run.calls.filter((c) => !run.results[c.id] && !run.pending.some((p) => p.callId === c.id)).map((c) => c.id);
   }
 
-  private afterPendingChange(run: RunRecord) {
+  private afterPendingChange(run: RunRecord, deviceResult?: string, draftsChanged = false) {
+    // 设备结果本身就是对应 pending 已结算的凭证。最后一项仍走正常收尾并保存快照。
+    const inBatch = this.batches.get(run.convId) === run;
+    if (deviceResult && (inBatch || run.pending.length)) {
+      this.store.saveToolResult(run, deviceResult, draftsChanged);
+      this.h.emit({ type: "run", convId: run.convId, run: progress(run) }, !inBatch);
+      return;
+    }
     // 这一步还有工具在执行：只记下来，做完后由主循环决定接着跑还是等
-    if (this.batches.get(run.convId) === run) return this.publish(run);
+    if (inBatch) return this.publish(run);
     if (run.pending.length === 0) {
       const lost = this.executing(run).filter((id) => !this.inflight.has(JSON.stringify([run.convId, id])));
       for (const id of lost) run.results[id] = { text: "工具执行被中断（服务重启），没有拿到结果。如有需要请重试。", isError: true };
@@ -381,7 +390,7 @@ export class Runner {
   /// 存盘并把最新的调用状态（已有结果的、等确认的）发给客户端
   private publish(run: RunRecord) {
     this.store.saveRun(run);
-    this.h.emit({ type: "run", convId: run.convId, run }, false);
+    this.h.emit({ type: "run", convId: run.convId, run: progress(run) }, false);
   }
 
   /// 一步的工具执行完之后：全都有结果时写进对话，返回 true（可以接着请求模型）；
@@ -518,8 +527,8 @@ export class Runner {
       this.note(convId, "模型配置已更改，请重新发送", "error");
       return this.finish(convId, "error", "模型配置已更改，请重新发送");
     }
-    if (!provider) { this.note(convId, "请先在 设置 > 模型服务 中添加服务商。"); return this.finish(convId, "error", "没有服务商"); }
-    if (!provider.model) { this.note(convId, `服务商「${provider.name}」还没有填写模型 ID。`); return this.finish(convId, "error", "没有模型 ID"); }
+    if (!provider) { this.note(convId, "请先在设置 → 模型服务商中添加服务商。", "error", true); return this.finish(convId, "error", "没有服务商"); }
+    if (!provider.model) { this.note(convId, `服务商「${provider.name}」还没有填写模型 ID。`, "error", true); return this.finish(convId, "error", "没有模型 ID"); }
     const snapshot = this.modelRoute(provider);
     const client = llmClient(provider, "");
     const maxSteps = Math.max(1, this.config.settings.maxSteps || 20);
@@ -540,7 +549,7 @@ export class Runner {
     const isUpload = (a: Attachment) => isChatUpload(a, this.h.userId());
     const uploads = new Set(deviceInput ? [] : this.store.conversationAttachments(convId).filter(isUpload).map(a => a.id));
     const pinned=trigger?.context?.revisions || trigger?.context?.table?.seq!==undefined;
-    if (pinned && trigger?.context) this.h.checkSources?.(trigger.context);
+    if (pinned && trigger?.context) this.checkedSource(run!, trigger.context);
     const pageCache = deviceInput ? new Map<string, string>() : this.store.imagePageCache(convId);
     if (trigger?.context?.local && !deviceInput) {
       this.note(convId,"本机笔记上下文已失效，请在笔记中重新发送");
@@ -576,7 +585,7 @@ export class Runner {
         extra = f.attachments;
         if (f.errors.length) block += `\n\n有的附件没能读取：${f.errors.join("；")}`;
       }
-      if (pinned && trigger.context) this.h.checkSources?.(trigger.context);
+      if (pinned && trigger.context) this.checkedSource(run!, trigger.context);
       signal.throwIfAborted();
       const fresh = this.store.message(convId, trigger.id);
       if (fresh) {
@@ -629,7 +638,7 @@ export class Runner {
         () => classifyEffort({ text: trig?.text ?? "", attachments: trig?.attachments, scheduled: trig?.origin === "scheduled" }),
         trig?.effort);
 
-      if (pinned && trigger?.context && stepNo===1) this.h.checkSources?.(trigger.context);
+      if (pinned && trigger?.context && stepNo===1) this.checkedSource(run!, trigger.context);
       const placeholder = newMessage("assistant", { sourceFormat: provider.format });
       this.store.upsertMessage(convId, placeholder);
       this.h.emit({ type: "message", convId, message: placeholder });
@@ -770,10 +779,11 @@ export class Runner {
     let completed = 0;
     let trailing: ReturnType<typeof setTimeout> | undefined;
     let drafts = { ...run.drafts };
+    let savedSeq = run.sourceTableSeq;
     const notify = () => {
       trailing = undefined;
       if (!signal.aborted && this.batches.get(run.convId) === run) {
-        this.h.emit({ type: "run", convId: run.convId, run }, false);
+        this.h.emit({ type: "run", convId: run.convId, run: progress(run) }, false);
       }
     };
 
@@ -834,7 +844,10 @@ export class Runner {
         if (tool.untrusted) run.tainted = true;
         const changed = [...new Set([...Object.keys(drafts), ...Object.keys(run.drafts ?? {})])]
           .some(k => drafts[k] !== run.drafts?.[k]);
-        this.store.saveToolResult(run, call.id, changed);
+        if (run.sourceTableSeq !== savedSeq) {
+          this.store.saveRun(run);
+          savedSeq = run.sourceTableSeq;
+        } else this.store.saveToolResult(run, call.id, changed);
         if (changed) drafts = { ...run.drafts };
         // 首项和倍增点立即发。中间的多项合并，最慢一项未完成时也能看到进度。
         ++completed;
@@ -898,23 +911,33 @@ export class Runner {
     return { deviceId: d?.id ?? null, deviceName: d?.name ?? null };
   }
 
+  private checkedSource(run: RunRecord, source: MessageContext) {
+    const table = source.table;
+    this.h.checkSources?.(table?.seq !== undefined && run.sourceTableSeq !== undefined
+      ? { ...source, table: { ...table, seq: run.sourceTableSeq } } : source);
+  }
+
   private async runServerTool(tool: AgentToolDef, call: ToolCall, run: RunRecord, signal: AbortSignal): Promise<ToolOutput | Delegated> {
     const args = parseJSONObject(call.arguments) ?? {};
     const convId = run.convId;
     try {
       if(this.h.beforeServerTool)await this.h.beforeServerTool(convId,call.name);
       signal.throwIfAborted();
+      const ctx = this.toolContext(convId, signal, run);
       if (run.sourceMessageId && /^(note|table)_/.test(call.name)) {
         const source=this.store.message(convId,run.sourceMessageId)?.context;
         if (!source) throw new Error("原始输入已不可用，请重新发送");
-        this.h.checkSources?.(source);
+        this.checkedSource(run, source);
+        if (source.table?.seq !== undefined) ctx.tableWritten = (id, seq) => {
+          if (id === source.table?.id) run.sourceTableSeq = seq;
+        };
       }
       if (!tool.run) return { text: `工具 ${call.name} 无法在服务端执行`, isError: true };
       // API 调用统计：记下是哪个工具发出的请求；自定义工具、http_request 按工具标注类别（搜索等工具内部会再细分）
       const custom = (this.config.customTools ?? []).some((d) => d.name === call.name);
       const label: ApiLabel = custom ? { kind: "custom", service: call.name, note: call.name }
         : call.name === "http_request" ? { kind: "http", note: call.name } : { note: call.name };
-      return await withApiLabel(label, () => tool.run!(args, this.toolContext(convId, signal, run)));
+      return await withApiLabel(label, () => tool.run!(args, ctx));
     } catch (e) {
       if (e instanceof DelegateToClient) {
         const canDelegate = (this.config.clientTools ?? []).some((t) => t.name === call.name);
@@ -1406,15 +1429,23 @@ Time zone: ${this.timeZone()}`;
     if (run.status === status) return;
     run.status = status;
     this.store.saveRun(run);
-    this.h.emit({ type: "run", convId: run.convId, run }, false);
+    this.h.emit({ type: "run", convId: run.convId, run: progress(run) }, false);
   }
 
   /// 对话里的提示（存进历史，按写入时的语言）
-  private note(convId: string, text: string, noteKind?: ChatMessage["noteKind"]) {
-    const m = newMessage("assistant", { text: this.trE(text), isNote: true, noteKind });
+  private note(convId: string, text: string, noteKind?: ChatMessage["noteKind"], providerSetup?: boolean) {
+    const m = newMessage("assistant", { text: this.trE(text), isNote: true, noteKind, providerSetup });
     this.store.upsertMessage(convId, m);
     this.h.emit({ type: "message", convId, message: m });
   }
+}
+
+// 中间进度保留旧客户端能识别的结果结构。完整正文和附件随结算消息或重连快照下发。
+function progress(run: RunRecord): RunRecord {
+  const results = Object.fromEntries(Object.entries(run.results).map(([id, r]) => [id, {
+    requestId: r.requestId, isError: r.isError, text: r.text.length > 256 ? r.text.slice(0, 256) + "…" : r.text,
+  }]));
+  return { ...run, results };
 }
 
 /// 定时任务等确认、等设备最多等多久

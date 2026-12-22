@@ -13,6 +13,8 @@ export interface ToolContext {
   /// 把生成的文件存进 R2，返回可以放进消息里的 OutputFile
   saveFile(bytes: Uint8Array, filename: string, mimeType: string): Promise<OutputFile>;
   signal: AbortSignal;
+  /// 在本轮表格写入的同步调用栈内报告已提交版本，不能等到异步返回后再取版本。
+  tableWritten?(id: string, seq: number): void;
   /// 用户时区（IANA），默认 Asia/Shanghai
   timeZone: string;
   /// 读取本用户在 R2 里的文件（附件原件、提取的文字、生成的文件）

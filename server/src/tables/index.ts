@@ -1940,6 +1940,7 @@ export class TablesService extends TableReader {
           if (!rows.length) throw new ToolError("rows 是空的");
           if (rows.length > 200) throw new ToolError("一次最多加 200 行");
           const out = this.insertRows(t.id, rows, { by: "assistant", conv: ctx.convId });
+          ctx.tableWritten?.(t.id, this.seq());
           const meta = this.get(t.id)!;
           return `已在「${meta.name}」加了 ${out.length} 行：\n${this.rowsText(meta, out, meta.columns)}`;
         }),
@@ -1973,6 +1974,7 @@ export class TablesService extends TableReader {
           if (!list.length) return "没有符合条件的行，什么也没改。";
           if (list.length > 1000) throw new ToolError("一次最多改 1000 行");
           const out = this.updateRows(t.id, list, "assistant", ctx.convId);
+          ctx.tableWritten?.(t.id, this.seq());
           const meta = this.get(t.id)!;
           return `已修改「${meta.name}」的 ${out.length} 行${out.length <= 30 ? `：\n${this.rowsText(meta, out, meta.columns)}` : "。"}`;
         }),

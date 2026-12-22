@@ -3,6 +3,11 @@
 // 写法要和代码里的中文一字不差（包括全角标点）。
 
 const general: Record<string, string> = {
+  "请先在设置 → 模型服务商中添加服务商。": "Add a model provider first in Settings → Model providers.",
+  "历史消息较多，请刷新页面或升级客户端后分页搜索。": "Too many messages for one search. Refresh the page or upgrade your client to search in pages.",
+  "未删除任务。请刷新页面或升级客户端，核对最新内容后重新确认删除。": "Task not deleted. Refresh the page or upgrade your client and review the latest version before confirming deletion again.",
+  "未删除记忆。请刷新页面或升级客户端，核对最新内容后重新确认删除。": "Memory not deleted. Refresh the page or upgrade your client and review the latest version before confirming deletion again.",
+  "请刷新页面或升级客户端，核对最新任务后再保存。": "Refresh the page or upgrade your client and review the latest task before saving.",
   "参数「{label}」需要有效数字": "Enter a valid number for “{label}”.",
   "参数「{label}」需要有效日期": "Enter a valid date for “{label}”.",
   "分享内容可能含有联系方式、链接或凭证，请检查{field}第 {offset} 个字符附近": "Possible contact details, link or credential. Check {field} near character {offset}.",

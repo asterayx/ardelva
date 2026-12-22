@@ -2,6 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { TablesService } from "../src/tables/index.ts";
 import { NotesService } from "../src/notes/index.ts";
 import { noteSettings } from "../src/notes/template.ts";
 import { fakeSql } from "./memory-helpers.ts";
@@ -307,4 +308,50 @@ test("跨轮改稿复用已校验的图片转写，重启后只读新增附件�
   store.deleteConversation("A");
   assert.equal(store.imagePageCache("A").get("1"), undefined);
   assert.equal(store.imagePageCache("B").get("1"), "正文1");
+});
+
+test("表格助理同轮插入、修改后回查，不能越过其他端的写入或失效选区", async () => {
+  const tables = new TablesService({sql:fakeSql(),changed() {},timeZone:()=>"UTC",note:()=>null,findNote:()=>null,searchNotes:()=>[]});
+  tables.init();
+  const t = tables.createTable({name:"记录",columns:[{name:"名称",type:"text"},{name:"分钟",type:"number"}]});
+  const [row] = tables.insertRows(t.id,[{名称:"A",分钟:47}]);
+  const table = {id:t.id,name:t.name,seq:tables.seq(),view:t.views[0].id,rows:[row.id]};
+  const {runner,store} = agent({checkSources(ctx) { if (!tables.matchesSource(ctx.table)) throw Error("已变化"); }});
+  const user = store.lastUserMessage("C");
+  store.upsertMessage("C",{...user,context:{table}});
+  const call = async (name,args={}) => {
+    const run = store.run("C");
+    run.sourceMessageId=user.id;
+    run.calls=[{id:name,name,arguments:JSON.stringify({table:t.name,...args})}];
+    run.results={};
+    run.step++;
+    store.saveRun(run);
+    await runner.executeCalls(run,tables.tools(),new AbortController().signal);
+    return store.run("C").results[name];
+  };
+  assert.equal((await call("table_insert",{rows:[{名称:"B",分钟:53},{名称:"C",分钟:0}]})).isError,false);
+  assert.match((await call("table_query")).text,/53/);
+  assert.equal((await call("table_update",{updates:[{id:row.id,values:{分钟:49}}]})).isError,false);
+  assert.match((await call("table_query")).text,/49/);
+  assert.equal(store.lastUserMessage("C").context.table.seq,table.seq);
+  tables.updateRow(t.id,row.id,{分钟:55});
+  assert.match((await call("table_query")).text,/已变化/);
+  assert.match((await call("table_insert",{rows:[{名称:"重复"}]})).text,/已变化/);
+  assert.equal(tables.rowsOf(t.id).length,3);
+});
+
+test("缺少模型服务商或模型 ID 时标记失败，列表能识别设置入口", async () => {
+  for (const providers of [[], [{id:"test",name:"Test",model:"",format:"openai"}]]) {
+    const {runner,store}=agent({hasClients:()=>true});
+    store.setConfig({...store.config(),providers});
+    const run=store.run("C");
+    delete run.modelRoute;
+    store.saveRun(run);
+    await runner.loop("C",new AbortController().signal);
+    assert.equal(store.lastMessage("C").noteKind,"error");
+    const setup=new Set();
+    store.previews(["C"],setup);
+    assert.ok(setup.has("C"));
+    assert.equal(store.runLog(run.logId).status,"error");
+  }
 });
