@@ -534,7 +534,11 @@ function SheetEditor({
             .map((r) => (
               <article key={r.id} className="team-card team-record">
                 <div className="team-line">
-                  {!item.directory&&<b>{who(r.owner)}</b>}
+                  {/* 标题和看板一样用第一列；行归属放在下面的小字里 */}
+                  <span className="team-card-title">
+                    <b>{cell(r, visibleFields[0]) || "#" + (sheet.offset + rows.indexOf(r) + 1)}</b>
+                    {!item.directory&&<small title={t("行归属")}>{who(r.owner)}</small>}
+                  </span>
                   <TeamActivity {...{ base, item, s, row: r, fields: visibleFields }} />
                 </div>
                 {visibleFields.map((f) => (

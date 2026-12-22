@@ -166,6 +166,11 @@ try {
     await click("关闭", dialog);
     await click("卡片");
     await p.locator(".team-record").waitFor();
+    // 卡片标题和看板一样用第一列，不是行归属
+    const card = p.locator(".team-record").first();
+    const first = (await card.locator("button > span").first().innerText()).trim();
+    const title = (await card.locator(".team-card-title b").innerText()).trim();
+    if (first === "—") assert.match(title, /^#\d+$/); else assert.equal(title, first);
     await p.setViewportSize({ width: 390, height: 844 });
     await fit();
     await shot("mobile-cards");
