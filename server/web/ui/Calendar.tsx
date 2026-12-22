@@ -489,7 +489,11 @@ function Grid({ from, days, events, calById, dues, today: todayStr, selected, on
           {cols.map((d, ci) => {
             const next = addDays(d, 1);
             const list = shownTimed.filter((e) => e.start < next && e.end > d);
-            const laid = layoutDay(list.map((e) => ({ ...e, start: Math.max(e.start, d), end: Math.min(e.end, next) })));
+            // 分列与渲染共用同一条时间轴。回拨的两个时段可能投影到同一位置。
+            const axis = axes[ci];
+            const laid = layoutDay(list.map(event => ({
+              event, start: axis.position(event.start) * 60000, end: axis.position(event.end) * 60000,
+            })));
             const y = (t: number) => axes[ci].position(t) * HOUR / 60;
             const creating = drag?.kind === "create" && drag.day === d ? { a: snap(Math.min(drag.y0, drag.y)), b: snap(Math.max(drag.y0, drag.y)) } : null;
             return (
@@ -516,7 +520,10 @@ function Grid({ from, days, events, calById, dues, today: todayStr, selected, on
                   style={{ top: slot.start * HOUR / 60, height: slot.length * HOUR / 60 }}>
                   {slot.repeated ? t("时刻重复") : t("时刻跳过")}
                 </div>)}
-                {laid.map(({ item: e, col, cols: n }) => {
+                {laid.map(({ item: { event: e }, col, cols: n }) => {
+                  const repeated = axis.exceptions.some(slot => slot.repeated && axis.position(e.start) >= slot.start
+                    && axis.position(e.start) < slot.start + slot.length);
+                  const offset = repeated ? stamp(e.start, zone).slice(-6) : "";
                   const top = y(e.start), h = Math.max(y(e.end) - top, 18);
                   const orig = events.find((x) => x.id === e.id)!;
                   const cal = calById.get(e.calendar);
@@ -525,13 +532,13 @@ function Grid({ from, days, events, calById, dues, today: todayStr, selected, on
                   const cls = ["cal-ev", e.selfStatus === "DECLINED" ? "declined" : "", e.selfStatus === "NEEDS-ACTION" ? "pending" : "", e.transparent ? "free" : "", h < 34 ? "short" : "",
                     selected === e.id ? "selected" : "", isDragging ? "moving" : "", draggable ? "draggable" : ""].join(" ");
                   return (
-                    <div key={e.id} role="button" tabIndex={0} className={cls}
+                    <div key={e.id} role="button" tabIndex={0} className={cls} title={offset ? e.title + " UTC" + offset : undefined}
                       onPointerDown={(ev) => draggable ? startDrag(ev, orig, "move", ci) : ev.stopPropagation()}
                       onClick={() => { if (!draggable) onOpen(orig); }}
                       onKeyDown={(ev) => { if (ev.key === "Enter") onOpen(orig); }}
                       onContextMenu={(ev) => onMenu(ev, orig)}
                       style={{ top, height: h - 2, left: `calc(${(col / n) * 100}% + 1px)`, width: `calc(${100 / n}% - 3px)`, "--c": colorOf(cal) } as React.CSSProperties}>
-                      <span className="t">{e.title || t("（无标题）")}</span>
+                      <span className="t">{offset && <small>{offset} </small>}{e.title || t("（无标题）")}</span>
                       <span className="m">{isDragging ? `${fmtTime(e.start)}–${fmtTime(e.end)}` : fmtTime(orig.start)}{e.location ? ` · ${e.location}` : ""}</span>
                       {draggable && <span className="cal-resize" onPointerDown={(ev) => startDrag(ev, orig, "resize", ci)} aria-hidden />}
                     </div>

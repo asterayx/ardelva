@@ -20,7 +20,29 @@ const statusLabel: Record<string, [string, string]> = {
   max_steps: [t("步数用完"), ""], refused: [t("被拒绝"), "danger"],
 };
 
-const periodFor = (days: number) => ({ days, since: Date.now() - days * 86400_000 });
+const periodFor = (days: number) => ({ days });
+
+function DailyBars<T extends { date: string }>({ dates, label, children }: {
+  dates: T[]; label: (d: T) => string; children: (d: T) => ReactNode;
+}) {
+  const [selected, select] = useState<number>();
+  return <>
+    <div className="bars">
+      {dates.map((d, i) => <button type="button" className="bar" key={d.date}
+        aria-label={label(d)} aria-pressed={selected === i} tabIndex={i === (selected ?? 0) ? 0 : -1}
+        onClick={() => select(i)} onKeyDown={e => {
+          const next = e.key === "Home" ? 0 : e.key === "End" ? dates.length - 1
+            : e.key === "ArrowLeft" ? Math.max(0, i - 1) : e.key === "ArrowRight" ? Math.min(dates.length - 1, i + 1) : undefined;
+          if (next === undefined) return;
+          e.preventDefault();
+          select(next);
+          e.currentTarget.parentElement?.querySelectorAll("button")[next].focus();
+        }}>{children(d)}</button>)}
+    </div>
+    <DateAxis dates={dates} />
+    {selected !== undefined && <div className="day-value" role="status">{label(dates[selected])}</div>}
+  </>;
+}
 
 function DateAxis({ dates }: { dates: { date: string }[] }) {
   return <div className="bars-x">{dates.map(({ date }, index) =>
@@ -30,7 +52,8 @@ function DateAxis({ dates }: { dates: { date: string }[] }) {
 
 export function StatsPage({ menu }: { menu: ReactNode }) {
   const [period, setPeriod] = useState(() => periodFor(7));
-  const { days, since } = period;
+  const { days } = period;
+  const [since, setSince] = useState(0);
   const [runs, setRuns] = useState<RunLog[] | null>(null);
   const [detail, setDetail] = useState<RunLog | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -55,11 +78,11 @@ export function StatsPage({ menu }: { menu: ReactNode }) {
     }
     void Promise.all([
       load(t("运行统计"), API.stats(days), setStats),
-      load(t("外部 API 调用"), API.apiSummary(days, since), setApis),
+      load(t("外部 API 调用"), API.apiSummary(days), data => { setSince(data.since); setApis(data.items); }),
       load(t("代码沙盒"), API.sandboxStats(days), setSandbox),
     ]).then(() => { if (current) setLoading(false); });
     return () => { current = false; };
-  }, [period, days, since]);
+  }, [period, days]);
 
   const tot = stats?.totals;
   const max = Math.max(1, ...(stats?.days.map((d) => d.runs) ?? [1]));
@@ -94,15 +117,10 @@ export function StatsPage({ menu }: { menu: ReactNode }) {
               <div className="section">
                 <div className="section-head"><h2>{t("每天的任务数")}</h2></div>
                 <div className="list">
-                  <div className="bars">
-                    {stats!.days.map((d) => (
-                      <div className="bar" role="img" tabIndex={0} key={d.date} title={t("{date}：{runs} 次，出错 {errors}", { date: d.date, runs: d.runs, errors: d.errors })}>
-                        <i style={{ height: `${((d.runs - d.errors) / max) * 100}%` }} />
-                        {d.errors > 0 && <i className="err" style={{ height: `${(d.errors / max) * 100}%`, marginTop: -4 }} />}
-                      </div>
-                    ))}
-                  </div>
-                  <DateAxis dates={stats!.days} />
+                  <DailyBars dates={stats!.days} label={d => t("{date}：{runs} 次，出错 {errors}", { date: d.date, runs: d.runs, errors: d.errors })}>{d => <>
+                    <i style={{ height: `${((d.runs - d.errors) / max) * 100}%` }} />
+                    {d.errors > 0 && <i className="err" style={{ height: `${(d.errors / max) * 100}%`, marginTop: -4 }} />}
+                  </>}</DailyBars>
                 </div>
               </div>
               {stats!.topTools.length > 0 && (
@@ -133,7 +151,9 @@ export function StatsPage({ menu }: { menu: ReactNode }) {
                   <tbody>{apis.map((a, i) => (
                     <tr key={i} className="clickable" onClick={() => setApiDetail(a)}>
                       <td>
-                        <div>{a.service}</div>
+                        <button type="button" className="api-service" aria-haspopup="dialog"
+                          aria-label={[a.service, a.model, a.kind, a.note].filter(Boolean).join(" · ")}
+                          onClick={e => { e.stopPropagation(); setApiDetail(a); }}>{a.service}</button>
                         <div className="muted" style={{ fontSize: 12 }}>{[kindLabel[a.kind] ?? a.kind, a.model, a.note && a.note !== a.service ? toolTitle(a.note) : null].filter(Boolean).join(" · ")}</div>
                       </td>
                       <td className="num">{num(a.calls)}</td>
@@ -319,14 +339,9 @@ function SandboxSection({ s, days }: { s: SandboxStats; days: number }) {
         <div className="stat"><div className="label">{t("冷启动")}</div><div className="value">{s.coldStarts}</div><div className="sub">{s.coldStarts ? t("平均等待 {t}", { t: dur(s.avgColdStartMs) }) : "—"}</div></div>
       </div>
       <div className="list" style={{ marginTop: 10 }}>
-        <div className="bars">
-          {s.days.map((d) => (
-            <div className="bar" role="img" tabIndex={0} key={d.date} title={t("{date}：{runs} 次，累计 {t}", { date: d.date, runs: d.runs, t: dur(d.totalMs) })}>
-              <i style={{ height: `${(d.totalMs / max) * 100}%` }} />
-            </div>
-          ))}
-        </div>
-        <DateAxis dates={s.days} />
+        <DailyBars dates={s.days} label={d => t("{date}：{runs} 次，累计 {t}", { date: d.date, runs: d.runs, t: dur(d.totalMs) })}>{d => <>
+          <i style={{ height: `${(d.totalMs / max) * 100}%` }} />
+        </>}</DailyBars>
       </div>
       <div className="list" style={{ marginTop: 10, overflowX: "auto" }}>
         <table className="plain">

@@ -834,11 +834,13 @@ export class MemoryService {
           // 核心资料最多 20 条
           if (op.core != null) m.core = op.core;
           if (m.content === before.content && m.category === before.category && m.core === before.core && (m.expires ?? null) === (before.expires ?? null)) continue;
-          m.updated = Date.now();
+          m.updated = Math.max(Date.now(), before.updated + 1);
           let v = this.memoryVectors.get(id) ?? null;
           if (m.content !== before.content) v = await embedOne(m.content);
           const cur = this.memories.findIndex((x) => x.id === id);
           if (!current() || this.memories[cur] !== before) continue;
+          if (strictCore && (m.content !== before.content || isExpired(before, Date.now())) &&
+              !isExpired(m, Date.now()) && this.findPersonalByContent(m.content, false, id)) continue;
           if (m.core && !before.core && coreFull()) {
             if (strictCore || (m.content === before.content && m.category === before.category && (m.expires ?? null) === (before.expires ?? null))) continue;
             m.core = false;
@@ -871,10 +873,10 @@ export class MemoryService {
     return summary;
   }
 
-  findPersonalByContent(content: string, includeExpired = false) {
+  findPersonalByContent(content: string, includeExpired = false, exceptId?: string) {
     this.ensureLoaded();
     const key = memoryKey(content);
-    return this.personal().find(m => (includeExpired || !isExpired(m, Date.now())) && memoryKey(m.content) === key);
+    return this.personal().find(m => m.id !== exceptId && (includeExpired || !isExpired(m, Date.now())) && memoryKey(m.content) === key);
   }
 
   async add(content: string, category = "其他", core = false, conv: string | null = null, note = "手动添加", expires: number | null = null): Promise<MemoryItem | null> {

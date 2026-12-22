@@ -16,22 +16,68 @@ extension Conversation {
     }
 }
 
-/// 删除对话前确认（对话页、对话列表、侧栏、笔记的助理栏共用）。删除后服务器那边一起删（AppStore.didDeleteConversation）
+/// 共用同一份确认快照，云端拒绝时保留本机附件和对话。
 struct ConfirmDeleteConversations: ViewModifier {
     @Binding var ids: [UUID]?
     var onDeleted: ([UUID]) -> Void = { _ in }
-    @Environment(AppStore.self) private var store
+    @Environment(CloudSession.self) private var cloud
+    private struct Plan {
+        let ids: [UUID]
+        let api: CloudAPI
+        let links: [ConversationTaskLink]
+    }
+    @State private var plan: Plan?
+    @State private var deleting = false
 
     func body(content: Content) -> some View {
-        content.confirmationDialog(title, isPresented: Binding(get: { ids != nil }, set: { if !$0 { ids = nil } }), titleVisibility: .visible) {
-            Button("删除", role: .destructive) {
-                let list = ids ?? []
+        content.task(id: ids) {
+            guard let selected = ids, !selected.isEmpty else { return }
+            do {
+                guard let api = cloud.api, cloud.isCurrent(api) else { throw CloudError.notConfigured }
+                let tasks = try await api.request("GET", "/tasks", as: [ConversationTaskLink].self)
+                guard !Task.isCancelled, cloud.isCurrent(api), ids == selected else { return }
+                plan = Plan(ids: selected, api: api, links: tasks.filter { selected.contains($0.convId) })
+            } catch {
+                guard !Task.isCancelled else { return }
                 ids = nil
-                list.forEach { store.deleteConversation($0) }
-                onDeleted(list)
+                cloud.report(error.localizedDescription)
             }
-        } message: {
-            Text("对话里的附件和生成的文件也会一起删除，无法恢复。")
+        }
+        .disabled(deleting)
+        .confirmationDialog(title, isPresented: Binding(get: { plan != nil }, set: {
+            if !$0 { plan = nil; ids = nil }
+        }), titleVisibility: .visible, presenting: plan) { selection in
+            if selection.links.contains(where: { $0.enabled }) {
+                Button("删除并停用任务", role: .destructive) { remove(selection, pause: true) }
+                Button("删除并保留任务运行", role: .destructive) { remove(selection, pause: false) }
+            } else {
+                Button("删除", role: .destructive) { remove(selection, pause: false) }
+            }
+        } message: { selection in
+            if selection.links.isEmpty {
+                Text("对话里的附件和生成的文件也会一起删除，无法恢复。")
+            } else {
+                let names = selection.links.map(\.title).joined(separator: "、")
+                Text("对话及附件将永久删除。关联的定时任务将使用新的空对话：\(names)")
+            }
+        }
+    }
+
+    private func remove(_ selection: Plan, pause: Bool) {
+        deleting = true
+        Task {
+            defer { deleting = false }
+            var removed: [UUID] = []
+            do {
+                for id in selection.ids {
+                    let link = selection.links.first { $0.convId == id }
+                    try await cloud.deleteConfirmed(id, using: selection.api, linked: link, pause: pause)
+                    removed.append(id)
+                }
+            } catch {
+                cloud.report(String(localized: "删除云端对话失败：\(error.localizedDescription)"))
+            }
+            if !removed.isEmpty && cloud.isCurrent(selection.api) { onDeleted(removed) }
         }
     }
 
@@ -167,7 +213,7 @@ struct ConversationsView: View {
                             }
                         }
                         .onDelete { offsets in
-                            offsets.map { g.items[$0].id }.forEach { store.deleteConversation($0) }
+                            deleting = offsets.map { g.items[$0].id }
                         }
                     } header: {
                         Text(g.label).appFont(.caption).foregroundStyle(Theme.tertiaryInk)
@@ -235,7 +281,7 @@ private struct ConversationTrashSection: View {
     @State private var list: [CloudConversationSummary]?
     @State private var days = 0
     @State private var errorText: String?
-    @State private var deleting: CloudConversationSummary?
+    @State private var deleting: [UUID]?
 
     private var shown: [CloudConversationSummary] {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
@@ -276,7 +322,7 @@ private struct ConversationTrashSection: View {
                     }
                     HStack(spacing: 16) {
                         Button("恢复", systemImage: "arrow.uturn.backward") { restore(c) }
-                        Button("彻底删除", systemImage: "trash", role: .destructive) { deleting = c }
+                        Button("彻底删除", systemImage: "trash", role: .destructive) { deleting = [c.id] }
                             .foregroundStyle(Theme.danger)
                     }
                     .buttonStyle(.borderless)
@@ -286,18 +332,13 @@ private struct ConversationTrashSection: View {
                 .padding(.vertical, 4)
                 .contextMenu {
                     Button("恢复", systemImage: "arrow.uturn.backward") { restore(c) }
-                    Button("彻底删除", systemImage: "trash", role: .destructive) { deleting = c }
+                    Button("彻底删除", systemImage: "trash", role: .destructive) { deleting = [c.id] }
                 }
             }
         }
         .task(id: store.conversations.count) { await load() }
-        .confirmationDialog("删除这个对话？", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible) {
-            Button("删除", role: .destructive) {
-                if let c = deleting { remove(c) }
-                deleting = nil
-            }
-        } message: {
-            Text("对话里的附件和生成的文件也会一起删除，无法恢复。")
+        .confirmDeleteConversations($deleting) { removed in
+            list?.removeAll { removed.contains($0.id) }
         }
     }
 
@@ -319,10 +360,6 @@ private struct ConversationTrashSection: View {
             // 回到对话列表：服务器会发 conversation 事件；这里再同步一次，断线时也能马上看到
             await cloud.syncConversations()
         }
-    }
-
-    private func remove(_ c: CloudConversationSummary) {
-        act(c) { api in try await api.perform("DELETE", "/conversations/" + c.id.uuidString) }
     }
 
     private func act(_ c: CloudConversationSummary, _ fn: @escaping (CloudAPI) async throws -> Void) {

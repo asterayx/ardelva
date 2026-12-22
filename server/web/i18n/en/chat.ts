@@ -1,5 +1,6 @@
 // English for the web UI: key = the Chinese source string, value = English. See web/lib/i18n.ts.
 export const chat: Record<string, string> = {
+  "继续搜索更早的消息": "Search older messages",
   "定时任务「{title}」会获得一个新的空对话。": "The scheduled task “{title}” will get a new, empty chat.",
   "同时停用任务。取消勾选后，任务仍会按计划执行。": "Pause the task too. Uncheck to keep running it on schedule.",
   "下次执行时创建新对话": "A new chat will be created on the next run",

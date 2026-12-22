@@ -570,3 +570,7 @@
 "搜索潜在客户" = "Search prospects";
 "补全客户资料" = "Enrich contact";
 "加载技能" = "Load skill";
+
+"删除并停用任务" = "Delete and pause tasks";
+"删除并保留任务运行" = "Delete and keep tasks running";
+"对话及附件将永久删除。关联的定时任务将使用新的空对话：%@" = "Chats and attachments will be permanently deleted. These scheduled tasks will start fresh chats: %@";

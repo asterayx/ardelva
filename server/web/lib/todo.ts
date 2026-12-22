@@ -2,7 +2,7 @@
 import { useEffect } from "react";
 import { create } from "zustand";
 import type { PlannedTask } from "./calendar";
-import { api } from "./api";
+import { api, auth } from "./api";
 import { useNotes } from "./notes";
 import { dateFromWord, parseRecurrence, shortDate, taskGroup, type TaskUndo, type NoteTask, type DateField } from "../../src/notes/todo";
 import { lang, locale, t } from "./i18n";
@@ -75,6 +75,38 @@ export const localToday = () => {
 let inflight: Promise<void> | null = null;
 let again = false;
 
+// Only rebase across acknowledged edits from this page. A different device's
+// revision is never inferred from the latest list or silently adopted.
+type NoteQueue = { tail: Promise<void>; edits: Map<number, TaskUndo> };
+const writes = new Map<string, NoteQueue>();
+function changeTask(item: TaskItem, action: "date" | "toggle", fields = {}) {
+  const key = JSON.stringify([auth.userId, auth.localLibraryId, item.noteId]);
+  const queue: NoteQueue = writes.get(key) ?? { tail: Promise.resolve(), edits: new Map() };
+  writes.set(key, queue);
+  const save = queue.tail.then(async () => {
+    if (auth.changed() || key !== JSON.stringify([auth.userId, auth.localLibraryId, item.noteId]))
+      throw Error(t("请重新登录"));
+    let { line, rev } = item;
+    for (const [from, edit] of queue.edits) {
+      if (from !== rev) continue;
+      if (line === edit.line) throw Error(t("笔记已变化，请刷新"));
+      if (line > edit.line) line += edit.after.length - 1;
+      rev = edit.rev;
+    }
+    const result = await api<{undo?: TaskUndo}>("POST", "/notes/tasks/" + action, {
+      id: item.noteId, rev, line, raw: item.raw, ...fields,
+    });
+    if (result.undo && result.undo.rev !== rev) queue.edits.set(rev, result.undo);
+    return result;
+  });
+  const tail = queue.tail = save.then(() => {}, () => {});
+  void tail.then(async () => {
+    await useTodos.getState().refresh();
+    if (tail === queue.tail && writes.get(key) === queue) writes.delete(key);
+  });
+  return save;
+}
+
 export const useTodos = create<TodoState>((set, get) => ({
   today: localToday(),
   tasks: [],
@@ -111,15 +143,15 @@ export const useTodos = create<TodoState>((set, get) => ({
     const optimistic: TaskItem = { ...t, status: completing ? "x" : " ", done: completing, cancelled: false };
     set({ tasks: get().tasks.map(x => x === t ? optimistic : x) });
     try {
-      return await api<{undo?: TaskUndo}>("POST", "/notes/tasks/toggle", { id: t.noteId, rev: t.rev, line: t.line, raw: t.raw });
+      return await changeTask(t, "toggle");
     } catch (e) {
       // 即使断网后刷新也失败，仍立即恢复原项，不能覆盖这期间到达的新版本。
       set({ tasks: get().tasks.map(x => x === optimistic ? t : x) });
       throw e;
-    } finally { void get().refresh(); }
+    }
   },
   setDate: async (t, field, value) => {
-    return api<{undo?: TaskUndo}>("POST", "/notes/tasks/date", { id: t.noteId, rev: t.rev, line: t.line, raw: t.raw, field, value }).finally(() => { void get().refresh(); });
+    return changeTask(t, "date", { field, value });
   },
 }));
 

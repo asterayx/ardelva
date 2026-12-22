@@ -83,8 +83,9 @@ export interface JotChat { id: string; convId: string; title: string; time: stri
 export type { ImportResult } from "../../src/notes/importer";
 import type { ImportResult } from "../../src/notes/importer";
 
-async function assistantNotePath(convId: string, callId: string, name: string, args: string) {
-  const receipt = await sha256Hex(JSON.stringify([convId, callId, name, JSON.parse(args)]));
+// 新请求按 requestId 幂等。只有旧消息使用当时的 callId 查找回执。
+async function assistantNotePath(convId: string, receiptId: string, name: string, args: string) {
+  const receipt = await sha256Hex(JSON.stringify([convId, receiptId, name, JSON.parse(args)]));
   if (!auth.localLibrary || auth.changed()) throw new Error(t("登录身份已更新"));
   return "/notes/_assistant?receipt=" + receipt;
 }
@@ -102,20 +103,20 @@ export const NotesAPI = {
     return r;
   },
   isLocalFolderTool: (name:string) => auth.localLibrary && /^folder_note_(list|read|create|append|edit|move|delete)$/.test(name),
-  runFolderTool: async (convId:string,callId:string,name:string,args:string) => {
+  runFolderTool: async (convId:string,receiptId:string,name:string,args:string) => {
     const {conversation,run}=await API.conversation(convId);
     if(!auth.localLibrary || auth.changed() || run?.localLibraryId!==auth.localLibraryId || conversation.subject?.kind!=="folder") throw new Error("工作知识库已变化，请重新选择");
-    const receipt=await sha256Hex(JSON.stringify([convId,callId,name,JSON.parse(args)]));
+    const receipt=await sha256Hex(JSON.stringify([convId,receiptId,name,JSON.parse(args)]));
     const result=await api<{text:string}>("POST","/notes/_folder?id="+encodeURIComponent(conversation.subject.id),{name:name.replace(/^folder_/,""),args:JSON.parse(args),receipt});
     await useNotes.getState().refresh();
     return result.text;
   },
   isLocalNoteWrite: (name: string) => auth.localLibrary && (name === "note_create" || name === "note_append"),
   // 只允许写当前浏览器的个人库。API 返回前 IndexedDB 事务已经提交。
-  assistantNote: async (convId: string, callId: string, name: string, args: string) =>
-    api<{ note: NoteMeta | null; deleted?: boolean }>("GET", await assistantNotePath(convId, callId, name, args)),
-  saveAssistantNote: async (convId: string, callId: string, name: string, args: string, restore = false) => {
-    const path = await assistantNotePath(convId, callId, name, args);
+  assistantNote: async (convId: string, receiptId: string, name: string, args: string) =>
+    api<{ note: NoteMeta | null; deleted?: boolean }>("GET", await assistantNotePath(convId, receiptId, name, args)),
+  saveAssistantNote: async (convId: string, receiptId: string, name: string, args: string, restore = false) => {
+    const path = await assistantNotePath(convId, receiptId, name, args);
     const { note } = await api<{ note: NoteMeta }>("POST", path, { name, args: JSON.parse(args), restore });
     useNotes.getState().apply([note]);
     return note;

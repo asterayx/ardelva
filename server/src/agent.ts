@@ -45,6 +45,7 @@ import { Runner } from "./runner";
 import { SecretBox, sendPush, pushConfigured } from "./secure";
 import { completeText } from "./llm";
 import { MemoryService, notesBridge, type MemoryNotes } from "./memory";
+import { statsPeriod } from "./calendar/time";
 import { TaskService, localParts } from "./tasks";
 import { Sessions, isTestSession, type Profile } from "./sessions";
 import { applyOps, obsoleteSecrets, publicConfig, type ConfigOp } from "./configsync";
@@ -1380,12 +1381,10 @@ export class UserAgent extends DurableObject<Env> {
   private sandboxStats(days: number): SandboxStats {
     const tz = this.timeZone();
     const n = Math.min(Math.max(Math.round(days) || 7, 1), 30);
-    const today = localParts(Date.now(), tz);
-    const dates: string[] = [];
-    for (let k = n - 1; k >= 0; k--) dates.push(new Date(Date.UTC(today.y, today.m - 1, today.d - k)).toISOString().slice(0, 10));
+    const { dates, since } = statsPeriod(n, tz);
     const keyOf = (ms: number) => { const p = localParts(ms, tz); return `${p.y}-${String(p.m).padStart(2, "0")}-${String(p.d).padStart(2, "0")}`; };
     const byDay = new Map(dates.map((d) => [d, { date: d, runs: 0, totalMs: 0 }]));
-    const calls = this.apiLog.list({ since: Date.now() - (n + 1) * 86400_000, kind: "sandbox", limit: 10000 })
+    const calls = this.apiLog.list({ since, kind: "sandbox", limit: 10000 })
       .filter((c) => byDay.has(keyOf(c.ts)));
     let totalMs = 0, maxMs = 0, errors = 0, cold = 0, coldMs = 0;
     for (const c of calls) {
@@ -1410,13 +1409,7 @@ export class UserAgent extends DurableObject<Env> {
   private stats(days: number) {
     const tz = this.timeZone();
     const n = Math.min(Math.max(Math.round(days) || 7, 1), 90);
-    const today = localParts(Date.now(), tz);
-    const dates: string[] = [];
-    for (let k = n - 1; k >= 0; k--) {
-      const d = new Date(Date.UTC(today.y, today.m - 1, today.d - k));
-      dates.push(d.toISOString().slice(0, 10));
-    }
-    const since = Date.now() - (n + 1) * 86400_000;
+    const { dates, since } = statsPeriod(n, tz);
     const logs = this.store.runLogs({ since, limit: 5000 }).filter((l) => l.status !== "running");
     const keyOf = (ms: number) => { const p = localParts(ms, tz); return `${p.y}-${String(p.m).padStart(2, "0")}-${String(p.d).padStart(2, "0")}`; };
     type Agg = { runs: number; ok: number; errors: number; inputTokens: number; outputTokens: number; cacheReadTokens: number; ft: number[]; dur: number[] };
@@ -1872,9 +1865,11 @@ export class UserAgent extends DurableObject<Env> {
     }
 
     if (path === "/conversation-search" && m === "POST") {
-      const { query, trashed } = await req.json<{ query?: string; trashed?: boolean }>();
+      const { query, trashed, before, paged } = await req.json<{ query?: string; trashed?: boolean; before?: number; paged?: boolean }>();
       if (typeof query !== "string" || !query.trim() || query.length > 512) return fail("无效的搜索词");
-      return json(this.store.searchConversations(query.trim(), trashed === true));
+      if (before !== undefined && (!Number.isSafeInteger(before) || before <= 0)) return fail("无效的搜索游标");
+      const page = this.store.searchConversations(query.trim(), trashed === true, before);
+      return json(paged ? page : page.hits);
     }
 
     if (seg[0] === "conversations") {
@@ -1935,6 +1930,8 @@ export class UserAgent extends DurableObject<Env> {
           if (linked && (linked.id !== url.searchParams.get("taskId") || (action !== "pause" && action !== "keep"))) {
             return fail("请先选择是否停用关联的定时任务", 409);
           }
+          if ((linked && url.searchParams.get("taskRevision") !== String(linked.revision ?? 0))
+            || (!linked && url.searchParams.has("taskId"))) return fail("任务已变化，请重新确认删除。", 409);
           this.removeConversation(id);
           if (linked) this.tasks.replaceConversation(linked.id, id, action === "pause");
           return json({ ok: true });
@@ -1982,11 +1979,12 @@ export class UserAgent extends DurableObject<Env> {
             return json({ ok: true });
           case "tool-results": {
             const b = await req.json<ToolResultBody>();
-            const r = this.runner.toolResult(id, b.callId, { text: b.text ?? "", isError: !!b.isError, files: b.files ?? null });
+            const r = this.runner.toolResult(id, b.callId, { text: b.text ?? "", isError: !!b.isError, files: b.files ?? null }, b.requestId);
             return "error" in r ? fail(r.error, 409) : json(r);
           }
           case "approvals": {
             const b = await req.json<ApprovalBody>();
+            if (this.runner.staleApproval(id, b.callId, b.requestId)) return fail("工具请求已变化，请刷新页面或升级客户端", 409);
             // 确认后执行工具可能较慢，在后台完成
             this.ctx.waitUntil(this.runner.approval(id, b.callId, !!b.approved, b.requestId).catch((e) => console.error(e)));
             return json({ ok: true });
@@ -2125,8 +2123,9 @@ export class UserAgent extends DurableObject<Env> {
     // 外部 API 调用：按服务汇总 / 明细
     if (path === "/api-calls/summary" && m === "GET") {
       const days = Math.min(Math.max(Number(url.searchParams.get("days")) || 7, 1), 30);
-      const since = Number(url.searchParams.get("since"));
-      return json(this.apiLog.summary(since > 0 ? since : Date.now() - days * 86400_000));
+      const { since } = statsPeriod(Math.round(days), this.timeZone());
+      const items = this.apiLog.summary(since);
+      return json(url.searchParams.has("period") ? { since, items } : items);
     }
     if (path === "/api-calls" && m === "GET") {
       const q = url.searchParams;

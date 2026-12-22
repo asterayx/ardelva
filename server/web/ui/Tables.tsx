@@ -183,6 +183,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   const [rows, setRows] = useState<RowOut[]>([]);
   const [total, setTotal] = useState(0);
   const [paging, setPaging] = useState(false);
+  const [rowError, setRowError] = useState<{ message: string; append: boolean } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [missing, setMissing] = useState(false);
   const [selecting,setSelecting]=useState(false);
@@ -238,6 +239,9 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   const loadRows = useCallback(async (previous?: { rows: RowOut[]; seq?: number }) => {
     if (!view) return;
     const req = ++reqRef.current;
+    const append = !!previous;
+    const depth = snapshot.current.rows.length + (append ? PAGE : 0);
+    setRowError(null);
     setPaging(true);
     try {
       const query = (offset: number) => Tables.query(id, {
@@ -253,13 +257,23 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
         if (req !== reqRef.current) return;
       }
       const next = previous ? [...previous.rows, ...r.rows] : r.rows;
+      // 保持当前浏览深度。全部页面属于同一快照后再替换，避免刷新时滚动条缩回第一页。
+      while (!previous && next.length < Math.min(depth, r.total)) {
+        const page = await query(next.length);
+        if (req !== reqRef.current) return;
+        if (page.seq !== r.seq || !page.rows.length)
+          throw Error(t("表格已变化，请重新加载。"));
+        next.push(...page.rows);
+      }
       const old = new Map(snapshot.current.rows.map(row => [row.id, row.rev]));
       setSelected(ids => ids.size ? new Set(next.filter(row => ids.has(row.id) && old.get(row.id) === row.rev).map(row => row.id)) : ids);
       setLoaded(true);
       setSourceSeq(r.seq);
       setRows(next);
       setTotal(r.total);
-    } catch (e) { if (req === reqRef.current) toast(errorText(e)); }
+    } catch (e) {
+      if (req === reqRef.current) setRowError({ message: errorText(e), append });
+    }
     finally { if (req === reqRef.current) setPaging(false); }
   }, [id, view?.id, viewKey, search]);
   useEffect(() => {
@@ -272,6 +286,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
     setRows([]);
     setTotal(0);
     setLoaded(false);
+    setRowError(null);
   }, [id, view?.id, viewKey, search]);
 
   // 视图改了：先在本地生效，停一会儿再存到服务器
@@ -477,7 +492,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
         </div>
         {meta.description && <p className="dt-desc">{meta.description}</p>}
         {suggestions.length > 0 && <SuggestionBar tableId={id} list={suggestions} onDone={(sid) => setSuggestions((l) => l.filter((x) => x.id !== sid))} onOpenRow={setRowDialog} />}
-        <Grid selecting={selecting} rowHeight={density.height} loaded={loaded} filtered={!!(filterCount || search)} table={meta} tables={allTables} view={view} columns={columns} rows={rows} selected={selected} setSelected={setSelected}
+        {(loaded || !rowError) && <Grid selecting={selecting} rowHeight={density.height} loaded={loaded} filtered={!!(filterCount || search)} table={meta} tables={allTables} view={view} columns={columns} rows={rows} selected={selected} setSelected={setSelected}
           onSave={save} onOpenRow={setRowDialog} onAddRow={addRow}
           onColumnMenu={(el, c) => ctx.open(el, [
             { label: t("编辑列"), icon: Pencil, run: () => setColDialog({ column: c }) },
@@ -495,10 +510,13 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
             },
           ])}
           onAddColumn={() => setColDialog({})}
-          onResize={(colId, w) => setView({ widths: { ...(view.widths ?? {}), [colId]: w } })} />
+          onResize={(colId, w) => setView({ widths: { ...(view.widths ?? {}), [colId]: w } })} />}
         <div className="dt-foot" role="status">
-          <span>{search || filterCount ? t("{n} 行符合条件（共 {all} 行）", { n: total, all: meta.rows }) : t("共 {n} 行", { n: total })}</span>
-          {rows.length < total && <button className="btn sm ghost" disabled={paging} onClick={() => void loadRows({ rows, seq: sourceSeq })}>{t("再显示 {n} 行", { n: Math.min(PAGE, total - rows.length) })}</button>}
+          {rowError && <div className="error-text" role="alert">{rowError.message}{" "}
+            <button className="btn sm" disabled={paging} onClick={() => void loadRows(rowError.append ? { rows, seq: sourceSeq } : undefined)}>{t("重试")}</button>
+          </div>}
+          {loaded && !rowError && <span>{search || filterCount ? t("{n} 行符合条件（共 {all} 行）", { n: total, all: meta.rows }) : t("共 {n} 行", { n: total })}</span>}
+          {!rowError && rows.length < total && <button className="btn sm ghost" disabled={paging} onClick={() => void loadRows({ rows, seq: sourceSeq })}>{t("再显示 {n} 行", { n: Math.min(PAGE, total - rows.length) })}</button>}
         </div>
       </TablePage>
       {chartOpen && <ChartDialog table={meta} view={view} onClose={() => setChartOpen(false)} />}

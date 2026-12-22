@@ -105,7 +105,6 @@ final class CloudSession {
     init(store: AppStore) {
         self.store = store
         store.didSave = { [weak self] in self?.scheduleConfigSync() }
-        store.didDeleteConversation = { [weak self] id in self?.deleteRemote(id) }
     }
 
     // MARK: 状态
@@ -720,15 +719,18 @@ final class CloudSession {
         }
     }
 
-    private func deleteRemote(_ id: UUID) {
-        // 删掉正在跑的对话：服务器会中断任务；这边的确认框、运行状态一起清掉
-        dismissApproval(for: id)
-        runs[id] = nil
-        guard let api = self.api else { return }
-        Task {
-            do { try await api.perform("DELETE", "/conversations/" + id.uuidString) }
-            catch CloudError.http(404, _) {}
-            catch { self.report(String(localized: "删除云端对话失败：\(error.localizedDescription)")) }
+    /// Confirm on the server before removing local messages or attachments.
+    func deleteConfirmed(_ id: UUID, using api: CloudAPI, linked: ConversationTaskLink?, pause: Bool) async throws {
+        let deletion = ConversationDeletion(id: id, linked: linked, pause: pause)
+        try await deletion.perform {
+            guard isCurrent(api) else { throw CloudError.notConfigured }
+        } request: { path in
+            try await api.perform("DELETE", path)
+        } removeLocal: {
+            dismissApproval(for: id)
+            runs[id] = nil
+            store.removeConversationLocally(id)
+            store.save()
         }
     }
 
@@ -986,7 +988,7 @@ final class CloudSession {
 
     private func execute(_ call: PendingCall, convID: UUID) async -> CloudToolResultBody {
         func fail(_ text: String) -> CloudToolResultBody {
-            CloudToolResultBody(callId: call.callId, text: text, isError: true, files: nil)
+            CloudToolResultBody(requestId: call.requestId, callId: call.callId, text: text, isError: true, files: nil)
         }
         let tools = CloudClientTools.tools(store: store)
         guard let tool = tools.first(where: { $0.name == call.name }) else {
@@ -1003,7 +1005,7 @@ final class CloudSession {
         }
         do {
             let out = try await tool.runDetailed(args)
-            return CloudToolResultBody(callId: call.callId, text: TextUtil.truncate(out.text), isError: false,
+            return CloudToolResultBody(requestId: call.requestId, callId: call.callId, text: TextUtil.truncate(out.text), isError: false,
                                        files: out.files.isEmpty ? nil : out.files)
         } catch {
             return fail("执行出错：\(error.localizedDescription)")

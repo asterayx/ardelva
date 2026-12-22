@@ -391,7 +391,8 @@ async function main() {
     assert.equal(call.call.deviceId ?? null, null, "旧令牌上报的工具不属于某台设备，任何设备都可以执行");
     const runWaiting = (await api("GET", `/api/conversations/${conv3}`)).data.run;
     assert.equal(runWaiting.state, "waiting_client");
-    await api("POST", `/api/conversations/${conv3}/tool-results`, { callId: call.call.callId, text: "已创建事件「开会」", isError: false });
+    assert.equal((await api("POST", `/api/conversations/${conv3}/tool-results`, {callId:call.call.callId,text:"迟到"})).status,409);
+    await api("POST", `/api/conversations/${conv3}/tool-results`, { callId: call.call.callId, requestId: call.call.requestId, text: "已创建事件「开会」", isError: false });
     await c.wait((e) => e.type === "run" && e.convId === conv3 && e.run === null);
     got = await api("GET", `/api/conversations/${conv3}`);
     const tools = got.data.messages.filter((m) => m.role === "tool");
@@ -595,7 +596,7 @@ async function main() {
     await api("POST", `/api/conversations/${conv5}/send`, { message: userMsg("生成 PDF") });
     const pdfCall = await c.wait((e) => e.type === "client_call" && e.convId === conv5);
     assert.equal(pdfCall.call.name, "create_file");
-    await api("POST", `/api/conversations/${conv5}/tool-results`, { callId: pdfCall.call.callId, text: "已生成 测试.pdf", files: [{ id: uuid(), filename: "测试.pdf", size: 100 }] });
+    await api("POST", `/api/conversations/${conv5}/tool-results`, { callId: pdfCall.call.callId, requestId: pdfCall.call.requestId, text: "已生成 测试.pdf", files: [{ id: uuid(), filename: "测试.pdf", size: 100 }] });
     await c.wait((e) => e.type === "run" && e.convId === conv5 && e.run === null);
     log("pdf delegated ok");
 
@@ -606,7 +607,7 @@ async function main() {
     await api("POST", `/api/conversations/${conv6}/send`, { message: userMsg("发个请求") });
     const appr = await c.wait((e) => e.type === "client_call" && e.convId === conv6);
     assert.equal(appr.call.kind, "approval");
-    await api("POST", `/api/conversations/${conv6}/approvals`, { callId: appr.call.callId, approved: false });
+    await api("POST", `/api/conversations/${conv6}/approvals`, { callId: appr.call.callId, requestId: appr.call.requestId, approved: false });
     await c.wait((e) => e.type === "run" && e.convId === conv6 && e.run === null);
     got = await api("GET", `/api/conversations/${conv6}`);
     assert.match(got.data.messages.find((m) => m.role === "tool").text, /拒绝/);
@@ -704,7 +705,7 @@ async function main() {
     assert.equal(guarded.call.name, "reminders_create");
     assert.equal(guarded.call.confirm, true, "读过网页后应要求确认");
     assert.match(guarded.call.detail, /外部内容/);
-    await api("POST", `/api/conversations/${conv11}/tool-results`, { callId: guarded.call.callId, text: "用户拒绝了这次操作。", isError: true });
+    await api("POST", `/api/conversations/${conv11}/tool-results`, { callId: guarded.call.callId, requestId: guarded.call.requestId, text: "用户拒绝了这次操作。", isError: true });
     await c2.wait((e) => e.type === "run" && e.convId === conv11 && e.run === null);
     log("taint guard ok");
 
@@ -719,7 +720,7 @@ async function main() {
     assert.equal(prompted.call.name, "reminders_create");
     assert.equal(prompted.call.confirm, true);
     assert.match(prompted.call.detail, /外部内容/);
-    await api("POST", "/api/conversations/" + imported + "/tool-results", { callId: prompted.call.callId, text: "拒绝", isError: true });
+    await api("POST", "/api/conversations/" + imported + "/tool-results", { callId: prompted.call.callId, requestId: prompted.call.requestId, text: "拒绝", isError: true });
     await c2.wait(e => e.type === "run" && e.convId === imported && e.run === null);
     log("imported chat confirmation ok");
 
@@ -728,7 +729,7 @@ async function main() {
     const conv12 = uuid();
     await api("POST", `/api/conversations/${conv12}/send`, { message: userMsg("发个请求吧") });
     const appr2 = await c2.wait((e) => e.type === "client_call" && e.convId === conv12);
-    await api("POST", `/api/conversations/${conv12}/approvals`, { callId: appr2.call.callId, approved: true });
+    await api("POST", `/api/conversations/${conv12}/approvals`, { callId: appr2.call.callId, requestId: appr2.call.requestId, approved: true });
     await c2.wait((e) => e.type === "run" && e.convId === conv12 && e.run === null);
     got = await api("GET", `/api/conversations/${conv12}`);
     assert.match(got.data.messages.find((m) => m.role === "tool").text, /HTTP 200/);
@@ -739,7 +740,11 @@ async function main() {
     assert.equal(write.call.kind, "approval");
     assert.ok(write.call.requestId && write.call.requestId !== appr2.call.requestId);
     const approvalPath = `/api/conversations/${conv12b}/approvals`;
-    await api("POST", approvalPath, { callId: write.call.callId, requestId: appr2.call.requestId, approved: true });
+    for (const requestId of [undefined, appr2.call.requestId]) {
+      const stale = await api("POST", approvalPath, { callId: write.call.callId, requestId, approved: true });
+      assert.equal(stale.status, 409);
+      assert.match(stale.data.error,/刷新|升级/);
+    }
     const waiting = await api("GET", `/api/conversations/${conv12b}`);
     assert.equal(waiting.data.run.pending[0].requestId, write.call.requestId);
     await api("POST", approvalPath, { callId: write.call.callId, requestId: write.call.requestId, approved: true });
@@ -777,7 +782,7 @@ async function main() {
     assert.equal(pending.state, "waiting_client", "重启后任务状态应保留");
     const c4 = new Client(); const ack4 = await c4.connect(0);
     assert.ok(ack4.runs.some((r) => r.convId === conv14 && r.pending.length === 1));
-    await api("POST", `/api/conversations/${conv14}/tool-results`, { callId: call14.call.callId, text: "已创建事件", isError: false });
+    await api("POST", `/api/conversations/${conv14}/tool-results`, { callId: call14.call.callId, requestId: call14.call.requestId, text: "已创建事件", isError: false });
     await c4.wait((e) => e.type === "run" && e.convId === conv14 && e.run === null);
     assert.match((await api("GET", `/api/conversations/${conv14}`)).data.messages.at(-1).text, /已创建事件/);
     log("restart recovery ok");
@@ -787,7 +792,7 @@ async function main() {
     const conv15 = uuid();
     await api("POST", `/api/conversations/${conv15}/send`, { message: userMsg("日历上加个会") });
     const call15 = await c4.wait((e) => e.type === "client_call" && e.convId === conv15);
-    await api("POST", `/api/conversations/${conv15}/tool-results`, { callId: call15.call.callId, text: "已创建", isError: false });
+    await api("POST", `/api/conversations/${conv15}/tool-results`, { callId: call15.call.callId, requestId: call15.call.requestId, text: "已创建", isError: false });
     await c4.wait((e) => e.type === "run" && e.convId === conv15 && e.run === null);
     await api("POST", `/api/conversations/${conv15}/send`, { message: userMsg("谢谢") });
     await c4.wait((e) => e.type === "run" && e.convId === conv15 && e.run === null);
@@ -1170,7 +1175,7 @@ async function main() {
       const pending = await client.wait((e) => e.type === "run" && e.convId === id && e.run?.pending?.some((p) => p.callId === "scope_follow"));
       assert.match(pending.run.pending.find((p) => p.callId === "scope_follow").detail, /工作文件夹/);
       assert.equal((await api("GET", `/api/notes/file?path=${encodeURIComponent("范围外/结果.md")}`)).status, 404);
-      await api("POST", `/api/conversations/${id}/approvals`, { callId: "scope_follow", approved: false });
+      await api("POST", `/api/conversations/${id}/approvals`, { callId: "scope_follow", requestId: pending.run.pending.find(p=>p.callId==="scope_follow").requestId, approved: false });
       await client.wait((e) => e.type === "run" && e.convId === id && e.run === null);
       assert.equal((await api("GET", `/api/notes/file?path=${encodeURIComponent("范围外/结果.md")}`)).status, 404);
       client.close();

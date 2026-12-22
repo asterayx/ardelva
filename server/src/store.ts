@@ -27,8 +27,13 @@ export class Store {
         id TEXT PRIMARY KEY, conv_id TEXT NOT NULL, idx INTEGER NOT NULL, json TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS messages_conv ON messages(conv_id, idx);
+      CREATE TABLE IF NOT EXISTS message_search (id TEXT PRIMARY KEY, body TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS image_transcripts (
         conv_id TEXT NOT NULL, file_key TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (conv_id, file_key)
+      );
+      CREATE TABLE IF NOT EXISTS run_results (
+        conv_id TEXT NOT NULL, call_id TEXT NOT NULL, json TEXT NOT NULL, updated INTEGER NOT NULL,
+        tainted INTEGER NOT NULL, drafts TEXT, PRIMARY KEY (conv_id, call_id)
       );
       CREATE TABLE IF NOT EXISTS runs (conv_id TEXT PRIMARY KEY, json TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, json TEXT NOT NULL, created INTEGER NOT NULL);
@@ -216,8 +221,9 @@ export class Store {
   }
   deleteConversation(id: string) {
     this.sql.exec("DELETE FROM image_transcripts WHERE conv_id = ?", id);
+    this.sql.exec("DELETE FROM message_search WHERE id IN (SELECT id FROM messages WHERE conv_id = ?)", id);
     this.sql.exec("DELETE FROM messages WHERE conv_id = ?", id);
-    this.sql.exec("DELETE FROM runs WHERE conv_id = ?", id);
+    this.deleteRun(id);
     this.sql.exec("DELETE FROM queued WHERE conv_id = ?", id);
     this.sql.exec("DELETE FROM conversations WHERE id = ?", id);
   }
@@ -307,18 +313,40 @@ export class Store {
       ORDER BY idx DESC LIMIT 1`, convId).toArray()[0];
     return row ? JSON.parse(row.json) : undefined;
   }
-  /** 每个对话只取最近一条命中的可见正文，不返回工具参数、附件或推理内容。 */
-  searchConversations(query: string, trashed = false) {
-    return this.sql.exec<{ id: string; snippet: string }>(`
-      SELECT c.id, (
-        SELECT substr(json_extract(m.json,'$.text'),
-          max(1, instr(lower(json_extract(m.json,'$.text')), lower(?)) - 28), 120)
-        FROM messages m WHERE m.conv_id = c.id
-          AND json_extract(m.json,'$.role') IN ('user','assistant')
-          AND instr(lower(json_extract(m.json,'$.text')), lower(?)) > 0
-        ORDER BY m.idx DESC LIMIT 1
-      ) AS snippet FROM conversations c WHERE c.trashed IS ${trashed ? "NOT" : ""} NULL
-    `, query, query).toArray().filter(row => row.snippet);
+  private searchBody(m: ChatMessage) {
+    return m.role === "user" || m.role === "assistant" ? (m.text ?? "").toLowerCase() : "";
+  }
+
+  // 以消息插入顺序翻页。先限定扫描窗口，未命中、稀疏命中和回收站查询也有上限。
+  searchConversations(query: string, trashed = false, before = Number.MAX_SAFE_INTEGER) {
+    const needle = query.toLowerCase();
+    const floor = this.sql.exec<{ n: number }>(
+      "SELECT rowid AS n FROM messages WHERE rowid < ? ORDER BY rowid DESC LIMIT 1 OFFSET 1024", before).toArray()[0]?.n;
+    const rows = this.sql.exec<{ n: number; id: string; conv: string; legacy: number; pos: number }>(`
+      SELECT m.rowid AS n, m.id, m.conv_id AS conv, s.body IS NULL AS legacy, instr(s.body, ?) AS pos
+      FROM messages m CROSS JOIN conversations c LEFT JOIN message_search s ON s.id = m.id
+      WHERE m.rowid < ? AND m.rowid > ? AND c.id = m.conv_id AND c.trashed IS ${trashed ? "NOT" : ""} NULL
+        AND (s.body IS NULL OR instr(s.body, ?) > 0)
+      ORDER BY m.rowid DESC LIMIT 100`, needle, before, floor ?? 0, needle).toArray();
+    const found = new Map<string, string>();
+    for (const row of rows) {
+      // 旧库随翻页逐批补齐。逐条读取，避免把整批大消息保留在内存。
+      if (found.has(row.conv) && !row.legacy) continue;
+      const m = this.message(row.conv, row.id);
+      if (!m) continue;
+      let pos = row.pos;
+      if (row.legacy) {
+        const body = this.searchBody(m);
+        this.sql.exec("INSERT OR REPLACE INTO message_search(id, body) VALUES (?, ?)", row.id, body);
+        const at = body.indexOf(needle);
+        if (at < 0 || found.has(row.conv)) continue;
+        pos = Array.from(body.slice(0, at)).length + 1;
+      }
+      const start = Math.max(0, pos - 29);
+      found.set(row.conv, Array.from(m.text ?? "").slice(start, start + 120).join(""));
+    }
+    const next = rows.length === 100 ? rows[99].n : floor === undefined ? undefined : floor + 1;
+    return { hits: Array.from(found, ([id, snippet]) => ({ id, snippet })), next };
   }
 
   /// 每个对话最后一条消息的开头（对话列表的预览）：一条查询、只取开头一小段，不把每条消息整条读出来；
@@ -342,9 +370,12 @@ export class Store {
       VALUES (?, ?, (SELECT COALESCE(MAX(idx), 0) + 1 FROM messages WHERE conv_id = ?), ?)
       ON CONFLICT(id) DO UPDATE SET json = excluded.json WHERE messages.conv_id = excluded.conv_id`,
       m.id, convId, convId, JSON.stringify(m));
+    this.sql.exec(`INSERT OR REPLACE INTO message_search(id, body)
+      SELECT id, ? FROM messages WHERE id = ? AND conv_id = ?`, this.searchBody(m), m.id, convId);
     this.touchConversation(convId);
   }
   deleteMessage(id: string) {
+    this.sql.exec("DELETE FROM message_search WHERE id = ?", id);
     this.sql.exec("DELETE FROM messages WHERE id = ?", id);
   }
 
@@ -354,23 +385,43 @@ export class Store {
 
   run(convId: string): RunRecord | null {
     const rows = this.sql.exec<{ json: string }>("SELECT json FROM runs WHERE conv_id = ?", convId).toArray();
-    return rows.length ? this.withQueued(JSON.parse(rows[0].json)) : null;
+    return rows.length ? this.restoreRun(JSON.parse(rows[0].json)) : null;
   }
   runs(): RunRecord[] {
-    return this.sql.exec<{ json: string }>("SELECT json FROM runs").toArray().map((r) => this.withQueued(JSON.parse(r.json)));
+    return this.sql.exec<{ json: string }>("SELECT json FROM runs").toArray().map((r) => this.restoreRun(JSON.parse(r.json)));
   }
   saveRun(r: RunRecord) {
     r.updatedAt = Date.now();
     const { queued: _q, ...rest } = r;
     this.sql.exec("INSERT INTO runs (conv_id, json) VALUES (?, ?) ON CONFLICT(conv_id) DO UPDATE SET json = excluded.json",
       r.convId, JSON.stringify(rest));
+    // 第一批工具调用才把 step 从 0 增至 1。普通聊天和首字前的状态没有增量。
+    if (r.step > 0) this.sql.exec("DELETE FROM run_results WHERE conv_id = ?", r.convId);
+  }
+
+  // 完整快照之间仅记录新结果。读回时按完成顺序恢复草稿，结算顺序仍由 calls 决定。
+  saveToolResult(r: RunRecord, id: string, draftsChanged: boolean) {
+    r.updatedAt = Date.now();
+    this.sql.exec(`INSERT OR REPLACE INTO run_results(conv_id,call_id,json,updated,tainted,drafts)
+      VALUES(?,?,?,?,?,?)`, r.convId, id, JSON.stringify(r.results[id]), r.updatedAt, r.tainted ? 1 : 0,
+      draftsChanged ? JSON.stringify(r.drafts ?? {}) : null);
   }
   deleteRun(convId: string) {
+    this.sql.exec("DELETE FROM run_results WHERE conv_id = ?", convId);
     this.sql.exec("DELETE FROM runs WHERE conv_id = ?", convId);
   }
-  private withQueued(r: RunRecord): RunRecord {
+  private restoreRun(r: RunRecord): RunRecord {
     const q = this.queued(r.convId);
     if (q.length) r.queued = q; else delete r.queued;
+    if (!r.calls?.length) return r;
+    const results = this.sql.exec<{ call_id: string; json: string; updated: number; tainted: number; drafts: string | null }>(
+      "SELECT call_id,json,updated,tainted,drafts FROM run_results WHERE conv_id = ? ORDER BY rowid", r.convId);
+    for (const row of results.toArray()) {
+      r.results[row.call_id] = JSON.parse(row.json);
+      r.updatedAt = Math.max(r.updatedAt, row.updated);
+      if (row.tainted) r.tainted = true;
+      if (row.drafts) r.drafts = JSON.parse(row.drafts);
+    }
     return r;
   }
   queued(convId: string): ChatMessage[] {
@@ -463,6 +514,7 @@ export class Store {
     return rows.length ? JSON.parse(rows[0].json) : null;
   }
   saveTask(t: ScheduledTask) {
+    t.revision = (t.revision ?? 0) + 1;
     const next = t.enabled ? t.nextRunAt : null;
     this.sql.exec("INSERT INTO tasks (id, next_run, json) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET next_run = excluded.next_run, json = excluded.json",
       t.id, next, JSON.stringify(t));

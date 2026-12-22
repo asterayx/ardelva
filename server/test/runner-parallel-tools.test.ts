@@ -8,7 +8,7 @@ import type { AgentToolDef } from "../src/tool";
 function runner(run: RunRecord, language = "zh") {
   const r = new Runner({
     store: {
-      runs: () => [run], run: () => run, messages: () => [], saveRun: () => undefined, upsertMessage: () => undefined,
+      runs: () => [run], run: () => run, messages: () => [], saveRun: () => undefined, saveToolResult: () => undefined, upsertMessage: () => undefined,
       queued: () => [], takeQueued: () => [], conversation: () => ({ id: "c", title: "t" }), summary: () => ({ text: "" }),
       runLog: () => null, saveRunLog: () => undefined, config: () => ({ settings: { language }, providers: [] }), message: () => null,
     },
