@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Modal, askConfirm, errorText, formatSize } from "../common";
 import { recoveryItems, saveRecoveryCopy, type RecoveryItem } from "../../lib/personalSync";
 import { lang } from "../../lib/i18n";
+import { saveBlob } from "../../lib/api";
 
 export default function RecoveryDialog({close}:{close:()=>void}) {
   const en=lang==="en";
@@ -42,10 +43,7 @@ export default function RecoveryDialog({close}:{close:()=>void}) {
     finally {setBusy(false)}
   }
   function download() {
-    const a=document.createElement("a");
-    a.href=URL.createObjectURL(new Blob([item.blob],{type:"application/octet-stream"}));
-    a.download=item.conflict?item.name+".json":item.name.split("/").at(-1)!;
-    a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+    saveBlob(new Blob([item.blob], { type: "application/octet-stream" }), item.conflict ? item.name + ".json" : item.name.split("/").at(-1)!);
   }
   const title=en?"Local recovery":"本机恢复稿";
   return <Modal title={title} onClose={()=>{if(!busy)close()}} actions={<>

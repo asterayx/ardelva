@@ -1,6 +1,7 @@
 package ai.ardelva.android;
 
 import android.Manifest;
+import android.app.DownloadManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -9,7 +10,11 @@ import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
+import android.webkit.CookieManager;
+import android.webkit.URLUtil;
 import android.webkit.WebView;
+import android.widget.Toast;
 import androidx.activity.EdgeToEdge;
 import androidx.activity.OnBackPressedCallback;
 import androidx.webkit.WebViewCompat;
@@ -98,6 +103,32 @@ public class MainActivity extends BridgeActivity {
             WebViewCompat.addDocumentStartJavaScript(webView, script, Collections.singleton(server));
         }
 
+        // 直链下载（Content-Disposition: attachment）交给系统 DownloadManager，仅同源携带 Cookie
+        webView.setDownloadListener((url, userAgent, contentDisposition, mimetype, contentLength) -> {
+            String origin = Shell.originOf(url);
+            if (origin == null) return;
+            try {
+                String filename = Shell.sanitizeFilename(URLUtil.guessFileName(url, contentDisposition, mimetype), "download");
+                DownloadManager.Request req = new DownloadManager.Request(Uri.parse(url));
+                req.setMimeType(Shell.safeMimeType(mimetype));
+                if (server != null && server.equals(origin)) {
+                    String cookie = CookieManager.getInstance().getCookie(url);
+                    if (cookie != null && !cookie.isEmpty()) req.addRequestHeader("Cookie", cookie);
+                }
+                if (userAgent != null && !userAgent.isEmpty()) req.addRequestHeader("User-Agent", userAgent);
+                req.setTitle(filename);
+                req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+                req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "Ardelva/" + filename);
+                DownloadManager dm = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
+                if (dm != null) {
+                    dm.enqueue(req);
+                    Toast.makeText(this, "正在下载：" + filename, Toast.LENGTH_SHORT).show();
+                }
+            } catch (Exception e) {
+                Toast.makeText(this, "下载失败：" + (e.getMessage() == null ? e.toString() : e.getMessage()), Toast.LENGTH_SHORT).show();
+            }
+        });
+
         getOnBackPressedDispatcher().addCallback(
             this,
             new OnBackPressedCallback(true) {
@@ -110,6 +141,12 @@ public class MainActivity extends BridgeActivity {
         );
 
         if (server != null) askNotificationPermission();
+    }
+
+    @Override
+    public void onDestroy() {
+        if (isFinishing()) RecordingService.stop(this);
+        super.onDestroy();
     }
 
     /** Android 13 起发通知要用户同意；连上服务器后问一次 */

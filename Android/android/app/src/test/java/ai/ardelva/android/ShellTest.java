@@ -67,4 +67,40 @@ public class ShellTest {
         assertTrue(Shell.truncate("字".repeat(10), 3).startsWith("字字字\n"));
         assertEquals("\"a\\\"b\\n\\u003c/script>\"", Shell.js("a\"b\n</script>"));
     }
+
+    @Test
+    public void sanitizesFilenames() {
+        assertEquals("report.pdf", Shell.sanitizeFilename("../../etc/report.pdf", "download"));
+        assertEquals("b_c_.docx", Shell.sanitizeFilename("C:\\dir\\b:c?.docx", "download"));
+        assertEquals("secret.txt", Shell.sanitizeFilename("...secret.txt", "download"));
+        assertEquals("download", Shell.sanitizeFilename("   ", "download"));
+        assertEquals("download", Shell.sanitizeFilename("...", "download"));
+        String longName = "a".repeat(150) + ".pdf";
+        String trimmed = Shell.sanitizeFilename(longName, "download");
+        assertEquals(120, trimmed.length());
+        assertTrue(trimmed.endsWith(".pdf"));
+    }
+
+    @Test
+    public void validatesMimeTypes() {
+        assertEquals("application/pdf", Shell.safeMimeType("application/pdf; charset=utf-8"));
+        assertEquals("text/csv", Shell.safeMimeType("TEXT/CSV"));
+        assertEquals(
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            Shell.safeMimeType("application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+        );
+        assertEquals("application/octet-stream", Shell.safeMimeType("not a mime"));
+        assertEquals("application/octet-stream", Shell.safeMimeType(""));
+        assertEquals("application/octet-stream", Shell.safeMimeType(null));
+    }
+
+    @Test
+    public void validatesSharePayloads() {
+        assertEquals("https://app.ardelva.com/s/abc", Shell.sharePayload("", "https://app.ardelva.com/s/abc"));
+        assertEquals("会议纪要\nhttps://app.ardelva.com/s/abc", Shell.sharePayload("会议纪要", "https://app.ardelva.com/s/abc"));
+        assertEquals("纯文本分享", Shell.sharePayload("纯文本分享", ""));
+        assertThrows(IllegalArgumentException.class, () -> Shell.sharePayload("", "javascript:alert(1)"));
+        assertThrows(IllegalArgumentException.class, () -> Shell.sharePayload("", "file:///etc/passwd"));
+        assertThrows(IllegalArgumentException.class, () -> Shell.sharePayload("  ", "  "));
+    }
 }

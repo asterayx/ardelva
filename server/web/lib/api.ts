@@ -5,7 +5,7 @@ import type {
 import type { MemoryItem, KnowledgeChunk } from "../../src/memory/model";
 import { deliver, temporaryFailure, UnconfirmedDelivery } from "./delivery";
 import { t, lang } from "./i18n";
-import { shell, shellInvoke } from "./shell";
+import { shell, shellInvoke, shellSaveBlob } from "./shell";
 import type { ConfigOrgInfo } from "../../src/org/model";
 
 export type { ChatMessage, Conversation, RunRecord, UserConfig, ScheduledTask, Schedule, RunLog, OutputFile, MemoryItem, KnowledgeChunk };
@@ -464,14 +464,38 @@ export function openBlob(blob: Blob, filename: string) {
 
 /// 浏览器里下载一个 Blob
 export function saveBlob(blob: Blob, filename: string) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 30_000);
+  const triggerBrowser = () => {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 30_000);
+  };
+  void shellSaveBlob(blob, filename).then((saved) => { if (!saved) triggerBrowser(); }).catch(() => triggerBrowser());
+}
+
+/// 浏览器里下载已有的 blob: 地址（Android 壳中转给 shellSaveBlob）
+export function saveBlobUrl(url: string, filename: string) {
+  const triggerBrowser = () => {
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  };
+  if (typeof window !== "undefined" && window.ardelvaShell?.platform === "android" && url.startsWith("blob:")) {
+    void fetch(url)
+      .then((r) => r.blob())
+      .then((blob) => shellSaveBlob(blob, filename))
+      .then((saved) => { if (!saved) triggerBrowser(); })
+      .catch(() => triggerBrowser());
+    return;
+  }
+  triggerBrowser();
 }
 
 export function newID(): string {

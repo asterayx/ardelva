@@ -10,6 +10,7 @@ import { PcmCapture, speechAudio } from "./speechstream";
 import { LiveCaptions } from "./meetingCaptions";
 import { SpeechCutter, pcmRms } from "../../src/speech-cutter";
 import { t } from "./i18n";
+import { shellRecording } from "./shell";
 
 export interface Meeting {
   id: string;
@@ -280,6 +281,7 @@ function stopCaptions() {
 }
 
 function stopCapture() {
+  shellRecording(false);
   captions?.stop();
   captions = null;
   captionSource = null;
@@ -361,6 +363,7 @@ async function startRecording(m: Meeting, withSystem: boolean, showCaptions: boo
       set({ error: t("麦克风断开了，录音已停止") });
     });
     set({ meetingId: m.id, title: m.title, startedAt: sessionStart, mixed: !!sys, level: 0, error: warning, caption: "", captionLive: "", captionsOn: false, captionError: null });
+    shellRecording(true, m.title);
     if (showCaptions) startCaptions();
     window.addEventListener("beforeunload", warnUnload);
   } catch (error) {

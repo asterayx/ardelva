@@ -2,6 +2,7 @@
 // %% 多行注释 %%、折叠的提示框（> [!note]-）。光标不在块里时换成渲染好的样子，点一下进入原文编辑。
 // 跨行的替换只能放在 StateField 里（ViewPlugin 不允许替换换行）。
 import { isExternalLink, openExternal } from "../../lib/links";
+import { saveBlobUrl } from "../../lib/api";
 import { syntaxTree } from "@codemirror/language";
 import { type EditorState, type Range, StateEffect, StateField } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemirror/view";
@@ -143,7 +144,7 @@ class HtmlEmbedWidget extends WidgetType {
     d.className = "cm-html-block";
     d.addEventListener("mousedown", (e) => e.stopPropagation());
     const n = this.note;
-    const download = () => void cachedRaw(n).then((u) => { const a = document.createElement("a"); a.href = u; a.download = baseName(n.path); a.click(); });
+    const download = () => void cachedRaw(n).then((u) => saveBlobUrl(u, baseName(n.path)));
     this.root = createRoot(d);
     this.root.render(createElement(HtmlCard, { load: () => cachedText(n), title: baseName(n.path), onDownload: download, onEdit: () => enter(view, d) }));
     setTimeout(() => view.requestMeasure(), 50);

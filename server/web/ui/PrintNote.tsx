@@ -8,6 +8,7 @@ import remarkCjkFriendly from "remark-cjk-friendly";
 import rehypeKatex from "rehype-katex";
 import { ArrowLeft, FileDown } from "lucide-react";
 import { api } from "../lib/api";
+import { shellPrint } from "../lib/shell";
 import { NotesAPI, type NoteMeta } from "../lib/notes";
 import { printableMarkdown, withTitle } from "../../src/notes/print";
 import { brandFontIsSerif, brandFontStack, type HeaderSlot, type PrintBrand } from "../../src/notes/brand";
@@ -324,7 +325,7 @@ export function PrintNote({ id, job }: { id?: string; job?: PrintJob }) {
           }}>
           {choices.map(c=><option value={c.id} key={c.id}>{c.name}</option>)}
         </select>}
-        <button className="btn primary sm" disabled={!paged} onClick={() => window.print()}><FileDown size={15} />{tr("存为 PDF")}</button>
+        <button className="btn primary sm" disabled={!paged} onClick={() => void shellPrint(state?.title).then((ok) => { if (!ok) window.print(); }).catch(() => window.print())}><FileDown size={15} />{tr("存为 PDF")}</button>
       </div>
       <div className="print-hint">
         {error ? <span className="error-text">{error}</span>
