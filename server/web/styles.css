@@ -1345,7 +1345,7 @@ table.plain tr.clickable:hover td { background: var(--fill-subtle); }
 .cfg-param-row { display: grid; grid-template-columns: minmax(0, 1fr) 100px minmax(0, 1.4fr) auto auto; gap: 6px; align-items: center; }
 .cfg-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .cfg-grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
-@media (max-width: 640px) {
+@media (max-width: 560px) {
   .cfg-tool-url, .cfg-grid-2, .cfg-grid-3 { grid-template-columns: minmax(0, 1fr); }
   .cfg-param-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .cfg-param-row > :nth-child(3) { grid-column: 1 / -1; }

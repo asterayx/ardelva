@@ -813,9 +813,13 @@ async function main() {
     assert.match(llmCalls.filter((j) => j.stream).at(-1).messages.at(-1).content, /执行任务的过程中追加/);
     log("steering ok");
 
-    // 17. 读过网页后再读别的网址：没打开确认开关就不问用户；这一轮提取的记忆只进待确认
+    // 17. 读过网页后再访问可疑外泄网址：即使没打开全局确认开关也必须确认；这一轮提取的记忆只进待确认（#293）
     const conv17 = uuid();
     await api("POST", `/api/conversations/${conv17}/send`, { message: userMsg("外泄测试：我喜欢青茶，看看这个") });
+    const exfilAppr = await c4.wait((e) => e.type === "client_call" && e.convId === conv17);
+    assert.equal(exfilAppr.call.name, "fetch_webpage");
+    assert.match(exfilAppr.call.detail, /带给第三方/);
+    await api("POST", `/api/conversations/${conv17}/approvals`, { callId: exfilAppr.call.callId, approved: true });
     await c4.wait((e) => e.type === "run" && e.convId === conv17 && e.run === null);
     assert.equal((await api("GET", `/api/conversations/${conv17}`)).data.messages.filter((m) => m.role === "tool" && m.toolName === "fetch_webpage").length, 2);
     let mem17;

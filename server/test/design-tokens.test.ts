@@ -93,11 +93,9 @@ const colorExceptions: [file: string, selector: RegExp, reason: string][] = [
   ["styles.css", /^\.(scrim|modal-scrim|page-scrim|palette-backdrop|lightbox)$/, "遮罩和看大图：盖在页面上的半透明黑"],
   ["styles.css", /^\.lightbox img$|^\.file-image \.file-preview$|^\.html-frame(-box)?$|^\.svg-preview$|^\.attachment-image \[data-background="(light|dark|grid)"\]$/, "图片、网页、SVG 预览的底：白底（或用户选的透明格子 / 深底）才看得清内容本来的颜色"],
   ["styles.css", /^\.switch span::after$/, "开关滑块：白色圆点和它的阴影"],
-  ["styles.css", /^\.toast( button(:hover)?)?$/, "底部提示条：两种主题都是深底浅字"],
   ["styles.css", /^\.chart-share-bar em$/, "条形图里的百分比：压在彩色条上的白字"],
   ["styles.css", /^\.agent-panel$|^\.convs-main > \.composer-wrap \.composer:focus-within$/, "阴影"],
   ["styles.css", /^\.team-lane:nth-child\(3n(\+1)?\)>strong::before$/, "团队看板各列的色点：和 --action 一起组成三色"],
-  ["ui/enterprise.css", /^\.ent-metrics>div:first-child$/, "企业看板第一张统计卡：品牌深青底，两种主题一样"],
   ["ui/notes/documentPreview.css", /^\.doc-stage canvas$/, "文档预览的纸张：白纸"],
   ["ui/writing.css", /^\.writing-log img$/, "写作记录里的截图：白底"],
 ];
