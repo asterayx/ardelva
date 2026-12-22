@@ -832,7 +832,7 @@ async function main() {
     const exfilAppr = await c4.wait((e) => e.type === "client_call" && e.convId === conv17);
     assert.equal(exfilAppr.call.name, "fetch_webpage");
     assert.match(exfilAppr.call.detail, /带给第三方/);
-    await api("POST", `/api/conversations/${conv17}/approvals`, { callId: exfilAppr.call.callId, approved: true });
+    await api("POST", `/api/conversations/${conv17}/approvals`, { callId: exfilAppr.call.callId, requestId: exfilAppr.call.requestId, approved: true });
     await c4.wait((e) => e.type === "run" && e.convId === conv17 && e.run === null);
     assert.equal((await api("GET", `/api/conversations/${conv17}`)).data.messages.filter((m) => m.role === "tool" && m.toolName === "fetch_webpage").length, 2);
     let mem17;
