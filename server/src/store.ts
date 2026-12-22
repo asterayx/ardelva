@@ -22,6 +22,7 @@ export class Store {
         id TEXT PRIMARY KEY, title TEXT NOT NULL, created INTEGER NOT NULL, updated INTEGER NOT NULL,
         summary TEXT, summary_upto INTEGER NOT NULL DEFAULT 0, subject TEXT, trashed INTEGER, imported INTEGER
       );
+      CREATE INDEX IF NOT EXISTS conversations_updated_at ON conversations(updated);
       CREATE TABLE IF NOT EXISTS messages (
         id TEXT PRIMARY KEY, conv_id TEXT NOT NULL, idx INTEGER NOT NULL, json TEXT NOT NULL
       );
@@ -45,6 +46,7 @@ export class Store {
     `);
     addMissingColumns(this.sql, "devices", ["session_id TEXT"]);
     addMissingColumns(this.sql, "conversations", ["subject TEXT", "trashed INTEGER", "imported INTEGER"]);
+    this.sql.exec("CREATE INDEX IF NOT EXISTS conversations_updated ON conversations(trashed, updated DESC, id DESC)");
   }
 
   // MARK: 键值
@@ -280,11 +282,19 @@ export class Store {
   }
   /// 从 since（毫秒）以来更新过的对话里，在首页发的用户消息（context.source = home），按时间排序
   homeMessages(since: number): { id: string; text: string; createdAt: number; convId: string }[] {
+    const rows = this.sql.exec<{ conv_id: string; json: string }>(
+      `SELECT m.conv_id, m.json FROM messages m
+       JOIN conversations c ON c.id = m.conv_id
+       WHERE c.updated >= ?
+         AND json_extract(m.json, '$.role') = 'user'
+         AND json_extract(m.json, '$.context.source') = 'home'
+         AND json_extract(m.json, '$.createdAt') >= ?`,
+      since, since,
+    ).toArray();
     const out: { id: string; text: string; createdAt: number; convId: string }[] = [];
-    for (const c of this.sql.exec<{ id: string }>("SELECT id FROM conversations WHERE updated >= ?", since).toArray()) {
-      for (const m of this.messages(c.id)) {
-        if (m.role === "user" && m.context?.source === "home" && m.createdAt >= since && m.text?.trim()) out.push({ id: m.id, text: m.text, createdAt: m.createdAt, convId: c.id });
-      }
+    for (const r of rows) {
+      const m = JSON.parse(r.json) as ChatMessage;
+      if (m.text?.trim()) out.push({ id: m.id, text: m.text, createdAt: m.createdAt, convId: r.conv_id });
     }
     return out.sort((a, b) => a.createdAt - b.createdAt);
   }

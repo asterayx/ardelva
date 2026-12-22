@@ -49,10 +49,10 @@ const highlight = HighlightStyle.define([
   { tag: [t.processingInstruction, t.meta], color: "var(--ink-3)" },
   { tag: t.url, color: "var(--ink-3)" },
   { tag: t.quote, color: "var(--ink-2)" },
-  { tag: t.keyword, color: "#8250df" },
-  { tag: [t.string, t.special(t.string)], color: "#0a7d5a" },
+  { tag: t.keyword, color: "var(--syn-kw)" },
+  { tag: [t.string, t.special(t.string)], color: "var(--syn-str)" },
   { tag: t.comment, color: "var(--ink-3)", fontStyle: "italic" },
-  { tag: [t.number, t.bool, t.atom], color: "#b35900" },
+  { tag: [t.number, t.bool, t.atom], color: "var(--syn-num)" },
 ]);
 
 /// 加粗 / 斜体 / 删除线 / 高亮 / 行内代码：有选区时包起来，再按一次取消（format.ts）

@@ -92,6 +92,7 @@ export function setAccess(db: SqlStorage, item: string, body: Form) {
 // A document grant must never authorize a room operation or the referenced
 // tables, sibling files, bulk queries or context of the parent room.
 export const directOps = new Set(["pin",
+  "pinMeta",
   "detail",
   "item",
   "version",

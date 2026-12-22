@@ -12,7 +12,7 @@ import { demoProbe } from "./demoProbe";
 import type { Env } from "./types";
 import { configureNetGuard } from "./netguard";
 import { PREVIEW_SHELL } from "./previewShell";
-import { checkOrigin, probeProof } from "./originCheck";
+import { probeProof } from "./originCheck";
 import { discover, exchangeCode, oidcEnabled, openState, randomToken, sealState, sha256, b64url, userIdFor } from "./oidc";
 export { UserAgent } from "./agent";
 export { Sandbox } from "./tools/sandbox-do";
@@ -110,9 +110,6 @@ export default {
     if ((expected !== null && expected !== encodeURIComponent(auth.userId)) || (socketOwner !== null && socketOwner !== auth.userId)) {
       return Response.json({ error: "登录账号已切换" }, { status: 401 });
     }
-    // 对外地址验证（管理中心、设置里的「对外地址」）：服务器去 PUBLIC_URL 要一次 proof。只访问固定的 PUBLIC_URL，结果缓存一分钟
-    if (url.pathname === "/api/origin-check" && (req.method === "GET" || req.method === "POST"))
-      return Response.json(await checkOrigin(env, { force: req.method === "POST" }), { headers: { "cache-control": "private, no-store" } });
     const headers = new Headers(req.headers);
     headers.delete("x-demo-read");
     headers.delete("authorization");
@@ -223,7 +220,10 @@ function cookies(req: Request): Record<string, string> {
   const out: Record<string, string> = {};
   for (const part of (req.headers.get("cookie") ?? "").split(";")) {
     const i = part.indexOf("=");
-    if (i > 0) out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+    if (i > 0) {
+      const raw = part.slice(i + 1).trim();
+      try { out[part.slice(0, i).trim()] = decodeURIComponent(raw); } catch { out[part.slice(0, i).trim()] = raw; }
+    }
   }
   return out;
 }

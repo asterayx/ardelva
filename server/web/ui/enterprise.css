@@ -4,7 +4,7 @@
 .ent-form small,.ent-metrics small,.ent-room small{opacity:.7}
 .ent-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
 .ent-metrics>div{background:color-mix(in srgb,currentColor 4%,transparent);border-radius:var(--r-xl);padding:16px}
-.ent-metrics>div:first-child{background:#154844;color:#edfffc}
+.ent-metrics>div:first-child{background:var(--ent-hero-bg);color:var(--ent-hero-ink)}
 .ent-metrics strong{display:block;margin-top:6px;font:600 24px/1.3 var(--sans);font-variant-numeric:tabular-nums}
 .ent-center h3{margin:14px 0 0;font-size:var(--fs-xl)}
 .ent-room{display:flex;justify-content:space-between;gap:10px;text-decoration:none;color:inherit;padding:8px 0;border-bottom:1px solid color-mix(in srgb,currentColor 10%,transparent)}

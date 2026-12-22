@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Modal, errorText, formatSize } from "../common";
+import { Modal, askConfirm, errorText, formatSize } from "../common";
 import { recoveryItems, saveRecoveryCopy, type RecoveryItem } from "../../lib/personalSync";
 import { lang } from "../../lib/i18n";
 
@@ -30,7 +30,7 @@ export default function RecoveryDialog({close}:{close:()=>void}) {
   },[item]);
   async function act(remove:boolean) {
     if (!item || busy) return;
-    if (remove && !window.confirm(en?"Permanently delete this local recovery copy?":"永久删除这份本机恢复稿？此操作无法撤销。")) return;
+    if (remove && !(await askConfirm(en?"Permanently delete this local recovery copy?":"永久删除这份本机恢复稿？此操作无法撤销。", { confirm: en?"Delete":"删除", danger: true }))) return;
     setBusy(true);setError("");
     try {
       if (remove) {

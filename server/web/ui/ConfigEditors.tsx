@@ -265,10 +265,10 @@ function ProvidersSection({ state, apply, orgId }: { state: ConfigState; apply: 
               </div>
             </div>
             {!p.managedBy && <div className="row-actions">
-              <button className="icon-btn" title={t("上移")} disabled={i === 0} onClick={() => act(() => apply([moveOp("providers", ids, i, -1)!]))}><ChevronUp size={15} /></button>
-              <button className="icon-btn" title={t("下移")} disabled={i === ids.length - 1} onClick={() => act(() => apply([moveOp("providers", ids, i, 1)!]))}><ChevronDown size={15} /></button>
-              <button className="icon-btn" title={t("编辑")} onClick={() => setEditing(p)}><Pencil size={15} /></button>
-              <button className="icon-btn" title={t("删除")} onClick={async () => {
+              <button className="icon-btn" title={t("上移")} aria-label={t("上移")} disabled={i === 0} onClick={() => act(() => apply([moveOp("providers", ids, i, -1)!]))}><ChevronUp size={15} /></button>
+              <button className="icon-btn" title={t("下移")} aria-label={t("下移")} disabled={i === ids.length - 1} onClick={() => act(() => apply([moveOp("providers", ids, i, 1)!]))}><ChevronDown size={15} /></button>
+              <button className="icon-btn" title={t("编辑")} aria-label={t("编辑")} onClick={() => setEditing(p)}><Pencil size={15} /></button>
+              <button className="icon-btn" title={t("删除")} aria-label={t("删除")} onClick={async () => {
                 if (await ask(t("删除「{name}」？", { name: p.name }), { body: t("它的 API Key 也会一起删除，所有设备同步生效。"), confirm: t("删除"), danger: true }))
                   void act(() => apply([{ op: "delete", coll: "providers", id: p.id }]));
               }}><Trash2 size={15} /></button>
@@ -459,8 +459,8 @@ function ServicesSection({ state, apply, organization, initialCategory }: { init
               </div>
             </div>
             {!s.managedBy && <div className="row-actions">
-              <button className="icon-btn" title={t("编辑")} onClick={() => setEditing(s)}><Pencil size={15} /></button>
-              <button className="icon-btn" title={t("删除")} onClick={async () => {
+              <button className="icon-btn" title={t("编辑")} aria-label={t("编辑")} onClick={() => setEditing(s)}><Pencil size={15} /></button>
+              <button className="icon-btn" title={t("删除")} aria-label={t("删除")} onClick={async () => {
                 if (await ask(t("删除「{name}」？", { name: s.name }), { confirm: t("删除"), danger: true })) void act(() => apply([{ op: "delete", coll: "services", id: s.id }]));
               }}><Trash2 size={15} /></button>
             </div>}
@@ -567,8 +567,8 @@ function ToolsSection({ state, apply }: { state: ConfigState; apply: Apply }) {
               <div className="row-meta"><span className="chip">{tl.method}</span><span>{tl.description || t("无描述")}</span>{tl.requiresApproval && <span className="chip">{t("需确认")}</span>}<ManagedChip by={tl.managedBy} /></div>
             </div>
             {!tl.managedBy && <div className="row-actions" style={{ alignItems: "center" }}>
-              <button className="icon-btn" title={t("编辑")} onClick={() => setEditing(tl)}><Pencil size={15} /></button>
-              <button className="icon-btn" title={t("删除")} onClick={async () => {
+              <button className="icon-btn" title={t("编辑")} aria-label={t("编辑")} onClick={() => setEditing(tl)}><Pencil size={15} /></button>
+              <button className="icon-btn" title={t("删除")} aria-label={t("删除")} onClick={async () => {
                 if (await ask(t("删除工具「{name}」？", { name: tl.name }), { confirm: t("删除"), danger: true })) void act(() => apply([{ op: "delete", coll: "customTools", id: tl.id }]));
               }}><Trash2 size={15} /></button>
             </div>}
@@ -597,7 +597,7 @@ function ToolModal({ tool, hasKey, onClose, onSave }: { tool: CustomToolDef; has
     <EditModal title={tool.id ? t("编辑工具") : t("添加工具")} onClose={onClose} onSave={() => onSave(tl, key)} disabled={!validName || !tl.urlTemplate.trim()}>
       <Text label={t("工具名")} mono value={tl.name} onChange={(v) => set("name", v)} placeholder="get_weather" hint={t("字母、数字、下划线，模型按这个名字调用")} />
       <Area label={t("描述（告诉模型什么时候用它）")} rows={2} value={tl.description} onChange={(v) => set("description", v)} />
-      <div style={{ display: "grid", gridTemplateColumns: "110px 1fr", gap: 10 }}>
+      <div className="cfg-tool-url">
         <label className="field"><span>{t("方法")}</span>
           <select className="select" value={tl.method} onChange={(e) => set("method", e.target.value)}>
             {["GET", "POST", "PUT", "PATCH", "DELETE"].map((m) => <option key={m}>{m}</option>)}
@@ -610,7 +610,7 @@ function ToolModal({ tool, hasKey, onClose, onSave }: { tool: CustomToolDef; has
       <SecretField label={t("密钥（可选）")} saved={hasKey} value={key} onChange={setKey} hint={t("在 URL、请求头或请求体中用 {{SECRET}} 引用")} />
       <div className="field"><span>{t("参数（用 {ref} 引用）", { ref: "{{" + t("参数名") + "}}" })}</span>
         {tl.params.map((p, i) => (
-          <div key={p.id} style={{ display: "grid", gridTemplateColumns: "1fr 100px 1.4fr auto auto", gap: 6, alignItems: "center" }}>
+          <div key={p.id} className="cfg-param-row">
             <input className="input mono" placeholder={t("名称")} value={p.name} onChange={(e) => setParam(i, { name: e.target.value })} />
             <select className="select" value={p.type} onChange={(e) => setParam(i, { type: e.target.value })}>
               {["string", "number", "integer", "boolean"].map((x) => <option key={x}>{x}</option>)}
@@ -619,7 +619,7 @@ function ToolModal({ tool, hasKey, onClose, onSave }: { tool: CustomToolDef; has
             <label className="hint" style={{ display: "flex", gap: 4, alignItems: "center", whiteSpace: "nowrap" }}>
               <input type="checkbox" checked={p.required} onChange={(e) => setParam(i, { required: e.target.checked })} />{t("必填")}
             </label>
-            <button className="icon-btn" title={t("移除")} onClick={() => set("params", tl.params.filter((_, j) => j !== i))}><Trash2 size={14} /></button>
+            <button className="icon-btn" title={t("移除")} aria-label={t("移除")} onClick={() => set("params", tl.params.filter((_, j) => j !== i))}><Trash2 size={14} /></button>
           </div>
         ))}
         <button className="btn sm" style={{ justifySelf: "start" }} onClick={() => set("params", [...tl.params, { id: newID(), name: "", type: "string", description: "", required: true }])}><Plus size={13} />{t("添加参数")}</button>
@@ -654,8 +654,8 @@ function MCPSection({ state, apply }: { state: ConfigState; apply: Apply }) {
               {preset && <div className="hint">{t("未配置搜索服务时使用；可填 Key 提高额度")}{secretKeys.includes(`mcp.${s.id}`) ? ` · ${t("已填 Key")}` : ""}</div>}
             </div>
             {!s.managedBy && <div className="row-actions">
-              <button className="icon-btn" title={preset ? t("填写 Key") : t("编辑")} onClick={() => setEditing(s)}><Pencil size={15} /></button>
-              {!preset && <button className="icon-btn" title={t("删除")} onClick={async () => {
+              <button className="icon-btn" title={preset ? t("填写 Key") : t("编辑")} aria-label={preset ? t("填写 Key") : t("编辑")} onClick={() => setEditing(s)}><Pencil size={15} /></button>
+              {!preset && <button className="icon-btn" title={t("删除")} aria-label={t("删除")} onClick={async () => {
                 if (await ask(t("删除「{name}」？", { name: s.name }), { confirm: t("删除"), danger: true })) void act(() => apply([{ op: "delete", coll: "mcpServers", id: s.id }]));
               }}><Trash2 size={15} /></button>}
             </div>}
@@ -733,7 +733,7 @@ function AssistantSection({ state, apply }: { state: ConfigState; apply: Apply }
       <div className="section-head"><h2>{t("助理")}</h2></div>
       <div className="list" style={{ padding: "16px 16px 2px" }}>
         <Area label={t("系统提示词")} rows={4} value={draft.systemPrompt} onChange={(v) => set("systemPrompt", v)} placeholder={t("留空使用默认")} />
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+        <div className="cfg-grid-2">
           <Text label={t("每次回复最多工具轮数")} type="number" value={draft.maxSteps} onChange={(v) => set("maxSteps", Math.max(1, Number(v) || 1))} />
           <Text label={t("上下文上限（tokens）")} type="number" value={draft.contextTokens ?? ""} onChange={(v) => set("contextTokens", Number(v) || null)} placeholder="60000" />
         </div>
@@ -757,7 +757,7 @@ function AssistantSection({ state, apply }: { state: ConfigState; apply: Apply }
         <Switch label={t("在对话里提示记住了什么")} checked={draft.memoryNotifyInChat ?? true} onChange={(v) => set("memoryNotifyInChat", v)} />
         <Switch label={t("每天整理一次记忆")} checked={draft.memoryDailyConsolidate ?? true} onChange={(v) => set("memoryDailyConsolidate", v)} />
         <Switch label={t("检索以前的对话")} checked={draft.memoryIndexConversations ?? true} onChange={(v) => set("memoryIndexConversations", v)} />
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 12 }}>
+        <div className="cfg-grid-3">
           <Text label={t("记忆条数")} type="number" value={draft.memoryTopK ?? ""} onChange={(v) => set("memoryTopK", Number(v) || null)} placeholder={t("默认")} />
           <Text label={t("知识库片段数")} type="number" value={draft.knowledgeTopK ?? ""} onChange={(v) => set("knowledgeTopK", Number(v) || null)} placeholder={t("默认")} />
           <label className="field"><span>{t("整理记忆用的模型")}</span>

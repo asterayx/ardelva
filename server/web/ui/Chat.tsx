@@ -29,7 +29,7 @@ import { SaveToNote } from "./notes/SaveToNote";
 import { NotesAPI, type NoteMeta } from "../lib/notes";
 import { ClipContext } from "../lib/clipContext";
 import { clipFile, clipLabel } from "../lib/clip";
-import { AuthImage, Lightbox, Modal, TopBar, errorText, formatSize, useConfirm, askConfirm } from "./common";
+import { AuthImage, Lightbox, Modal, TopBar, errorText, formatSize, toast, useConfirm, askConfirm } from "./common";
 import { t } from "../lib/i18n";
 import { RUN_CHECK, checkRun, deliver, discardMessage, failedMessage, useOutbox } from "../lib/outbox";
 import symbol from "../symbol.svg";
@@ -124,10 +124,12 @@ export function ConversationMenu({ id, title }: { id: string; title: string }) {
 
   const pinned = usePins((s) => s.items.some((x) => x.kind === "conv" && x.id.toUpperCase() === id.toUpperCase()));
   const pin = pinMenuItem({ kind: "conv", id }, pinned);
+  const [busy, setBusy] = useState(false);
   const [removeError, setRemoveError] = useState("");
   const remove = async () => {
     setOpen(false);
     setRemoveError("");
+    setBusy(true);
     try {
       const linked = (await API.tasks()).find(task => task.convId === id);
       let pause = !!linked?.enabled;
@@ -142,6 +144,16 @@ export function ConversationMenu({ id, title }: { id: string; title: string }) {
       useStore.getState().removeConversation(id);
       navigate("/", { replace: true });
     } catch (e) { setRemoveError(errorText(e)); }
+    finally { setBusy(false); }
+  };
+  const saveRename = async () => {
+    if (!renaming?.trim() || busy) return;
+    setBusy(true);
+    try {
+      await API.rename(id, renaming.trim());
+      setRenaming(null);
+    } catch (e) { toast(errorText(e)); }
+    finally { setBusy(false); }
   };
 
   return (
@@ -153,15 +165,15 @@ export function ConversationMenu({ id, title }: { id: string; title: string }) {
           <button className="btn ghost sm" style={{ width: "100%", justifyContent: "flex-start" }} onClick={() => { setOpen(false); setRenaming(title); }}><Pencil size={14} />{t("重命名")}</button>
           <button className="btn ghost sm" style={{ width: "100%", justifyContent: "flex-start" }} onClick={() => { setOpen(false); setExporting(true); }}><NotebookPen size={14} />{t("存为笔记")}</button>
           <button className="btn ghost sm" style={{ width: "100%", justifyContent: "flex-start" }} onClick={() => { setOpen(false); setSharing(true); }}><Link2 size={14} />{t("链接分享")}</button>
-          <button className="btn ghost sm" style={{ width: "100%", justifyContent: "flex-start", color: "var(--danger)" }} onClick={remove}><Trash2 size={14} />{t("删除")}</button>
+          <button className="btn ghost sm" style={{ width: "100%", justifyContent: "flex-start", color: "var(--danger)" }} disabled={busy} onClick={() => void remove()}><Trash2 size={14} />{t("删除")}</button>
         </div>
       )}
       {renaming !== null && (
-        <Modal title={t("重命名")} onClose={() => setRenaming(null)} actions={<>
-          <button className="btn ghost" onClick={() => setRenaming(null)}>{t("取消")}</button>
-          <button className="btn primary" disabled={!renaming.trim()} onClick={async () => { await API.rename(id, renaming.trim()); setRenaming(null); }}>{t("保存")}</button>
+        <Modal title={t("重命名")} onClose={() => { if (!busy) setRenaming(null); }} actions={<>
+          <button className="btn ghost" disabled={busy} onClick={() => setRenaming(null)}>{t("取消")}</button>
+          <button className="btn primary" disabled={busy || !renaming.trim()} onClick={() => void saveRename()}>{t("保存")}</button>
         </>}>
-          <input className="input" autoFocus value={renaming} onChange={(e) => setRenaming(e.target.value)} />
+          <input className="input" autoFocus disabled={busy} value={renaming} onChange={(e) => setRenaming(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) { e.preventDefault(); void saveRename(); } }} />
         </Modal>
       )}
       {sharing && <ShareDialog key={id} target={{ kind: "chat", source: id }} close={() => setSharing(false)} />}
@@ -608,7 +620,7 @@ function FileCard({ f }: { f: OutputFile }) {
   const fetchFile = async (use: (b: Blob, name: string) => void) => {
     if (!f.remoteKey) return;
     setBusy(true);
-    try { use(await API.blob(f.remoteKey), f.filename); } catch (e) { alert(errorText(e)); } finally { setBusy(false); }
+    try { use(await API.blob(f.remoteKey), f.filename); } catch (e) { toast(errorText(e)); } finally { setBusy(false); }
   };
   const download = () => fetchFile(saveBlob);
   const host = useContext(MarkdownFiles);
@@ -655,7 +667,7 @@ function AttachmentCard({ a }: { a: Attachment }) {
   const open = () => { if (host && a.fileKey && isMarkdownFile(a.filename)) host.open({ id: a.id, filename: a.filename, remoteKey: a.fileKey }); else void fetchFile(viewable ? openBlob : saveBlob); };
   const fetchFile = async (use: (b: Blob, name: string) => void) => {
     if (!a.fileKey) return;
-    try { use(await API.blob(a.fileKey), a.filename); } catch (e) { alert(errorText(e)); }
+    try { use(await API.blob(a.fileKey), a.filename); } catch (e) { toast(errorText(e)); }
   };
   return (
     <span className="file-card-wrap">
@@ -758,7 +770,9 @@ function ClientCallCard({ convId, p, identity }: { convId: string; p: PendingCal
   };
   const skip = async () => {
     setBusy(true);
-    try { await finish(localNote ? "用户跳过了保存，不要重试或声称已保存。请直接在回答中给出正文。" : t("用户在网页上，没有执行这项需要手机完成的操作。请换一种方式完成，或者告诉用户稍后在手机上处理。"), true); } finally { setBusy(false); }
+    setError(null);
+    try { await finish(localNote ? "用户跳过了保存，不要重试或声称已保存。请直接在回答中给出正文。" : t("用户在网页上，没有执行这项需要手机完成的操作。请换一种方式完成，或者告诉用户稍后在手机上处理。"), true); }
+    catch (e) { setError(errorText(e)); } finally { setBusy(false); }
   };
   return (
     <div className="call-card">
@@ -895,8 +909,6 @@ export function Composer({ draftId, starter, running, onSend, onStop, placeholde
     }
   };
 
-  const showStop = running && !canSend;
-
   return (
     <div className="composer-wrap">
       <div
@@ -948,11 +960,10 @@ export function Composer({ draftId, starter, running, onSend, onStop, placeholde
             {bottom}
             <div className="spacer" />
             {!textOnly && <MicButton disabled={disabled} onPreview={setPreview} onText={insertText} onError={setNotice} onState={setVoice} />}
-            {showStop
-              ? <button className="circle primary" onClick={onStop} aria-label={t("停止")} title={t("停止")}><Square size={13} fill="currentColor" /></button>
-              : sendLabel
-                ? <button className="btn sm primary composer-send-label" onClick={submit} disabled={!canSend} title={t("{label}（Enter）", { label: sendLabel })}>{sendLabel}</button>
-                : <ComposerSend onSend={submit} disabled={!canSend} />}
+            {running && <button className="circle primary" onClick={onStop} aria-label={t("停止")} title={t("停止")}><Square size={13} fill="currentColor" /></button>}
+            {(!running || canSend) && (sendLabel
+              ? <button className="btn sm primary composer-send-label" onClick={submit} disabled={!canSend} title={t("{label}（Enter）", { label: sendLabel })}>{sendLabel}</button>
+              : <ComposerSend onSend={submit} disabled={!canSend} />)}
           </div>
         </div>
       </div>

@@ -36,19 +36,32 @@ export function readManifest(sql: SqlStorage, since: number, limit?: number, inl
   const more = page > 0 && rows.length > page;
   if (more) rows.pop();
   let budget = inline ? INLINE_PAGE_MAX : 0;
+  const needContent = new Set<string>();
+  const sendIds = new Set<string>();
+  for (const r of rows) {
+    const md = r.kind === "md" && !r.deleted;
+    if (!md) continue;
+    const send = r.size <= INLINE_NOTE_MAX && r.size <= budget;
+    if (send) { sendIds.add(r.id); budget -= r.size; }
+    if (r.derived == null || send) needContent.add(r.id);
+  }
+  const contents = new Map<string, string>();
+  const ids = [...needContent];
+  for (let i = 0; i < ids.length; i += 200) {
+    const slice = ids.slice(i, i + 200);
+    const ph = Array(slice.length).fill("?").join(",");
+    for (const c of sql.exec<{ id: string; content: string | null }>(`SELECT id, content FROM notes WHERE id IN (${ph})`, ...slice).toArray()) {
+      contents.set(c.id, c.content ?? "");
+    }
+  }
   const changes = rows.map((r): NoteMeta & { content?: string } => {
     const md = r.kind === "md" && !r.deleted;
-    const send = md && r.size <= INLINE_NOTE_MAX && r.size <= budget;
-    let content: string | undefined;
-    if (md && (r.derived == null || send)) {
-      content = sql.exec<{ content: string | null }>("SELECT content FROM notes WHERE id = ?", r.id).one().content ?? "";
-      if (r.derived == null) {
-        r.derived = JSON.stringify(derivedFields(content));
-        sql.exec("UPDATE notes SET derived = ? WHERE id = ?", r.derived, r.id);
-      }
+    const content = md && needContent.has(r.id) ? (contents.get(r.id) ?? "") : undefined;
+    if (md && r.derived == null && content !== undefined) {
+      r.derived = JSON.stringify(derivedFields(content));
+      sql.exec("UPDATE notes SET derived = ? WHERE id = ?", r.derived, r.id);
     }
-    if (!send || content === undefined) return metadata(r);
-    budget -= r.size;
+    if (!sendIds.has(r.id) || content === undefined) return metadata(r);
     return { ...metadata(r), content };
   });
   const seq = rows.at(-1)?.seq ?? sql.exec<{ s: number }>("SELECT COALESCE(MAX(seq),0) AS s FROM notes").one().s;

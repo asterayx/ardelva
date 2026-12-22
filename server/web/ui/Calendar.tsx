@@ -16,7 +16,7 @@ import { EventMeetingLinks, openEventNote } from "./notes/Meeting";
 import { navigate } from "wouter/use-browser-location";
 import {useLocation} from "wouter";
 import { TASK_MIME, plainTask, rescheduleTask, toggleTask, useTodoSync, useTodos, type TaskItem } from "../lib/todo";
-import { setPendingLine } from "./notes/Templates";
+import { setPendingLine, setPendingSub } from "./notes/Templates";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Bell, Check, ChevronLeft, ChevronRight, Copy, ExternalLink, HelpCircle, Info, MapPin, NotebookPen, Plus, RefreshCw, Repeat, Settings2, Trash2, Users, Bot, Video, X } from "lucide-react";
 import {
@@ -256,11 +256,11 @@ export function CalendarPage({ compact }: { compact?: boolean }) {
             <div className="cal-actions">
             {!compact && (
               <>
-                <button className="icon-btn" title={syncedAt ? t("上次同步 {time}", { time: formatTime(syncedAt) }) : t("同步")} onClick={sync} disabled={syncing || !accounts.length}>
+                <button className="icon-btn" title={syncedAt ? t("上次同步 {time}", { time: formatTime(syncedAt) }) : t("同步")} aria-label={syncedAt ? t("上次同步 {time}", { time: formatTime(syncedAt) }) : t("同步")} onClick={sync} disabled={syncing || !accounts.length}>
                   <RefreshCw size={16} className={syncing ? "spin" : ""} />
                 </button>
-                <button className="icon-btn" title={t("日历设置")} onClick={() => navigate("/settings#calendar")}><Settings2 size={17} /></button>
-                <button className="icon-btn desktop-only" title={t("快捷键（?）")} onClick={() => setHelp(true)}><HelpCircle size={17} /></button>
+                <button className="icon-btn" title={t("日历设置")} aria-label={t("日历设置")} onClick={() => navigate("/settings#calendar")}><Settings2 size={17} /></button>
+                <button className="icon-btn desktop-only" title={t("快捷键（?）")} aria-label={t("快捷键（?）")} onClick={() => setHelp(true)}><HelpCircle size={17} /></button>
               </>
             )}
             {writable.length > 0 && (
@@ -823,7 +823,11 @@ export function EventDialog({ value, setup, panel, onClose, onDone,beforeCreate 
           <div className="cal-when">{when}</div>
           {ev.calendar==="eventkit"&&<p>Apple Calendar · {t("请在系统日历中编辑")}</p>}
           {ev.noteId&&<button className="btn sm" onClick={()=>go("/notes/"+ev.noteId)}>{t("打开所在笔记")}</button>}
-          {ev.taskRef&&<button className="btn sm" onClick={()=>go("/notes/"+ev.taskRef)}>{t("待办")}</button>}
+          {ev.taskRef&&<button className="btn sm" onClick={()=>{
+            const [nid, sub] = ev.taskRef!.split("#");
+            if (sub) setPendingSub(nid, sub);
+            go("/notes/" + nid);
+          }}>{t("待办")}</button>}
           {!ev.allDay&&ev.tzid&&zonesShown(ev.tzid,ev.endTzid??ev.tzid).map(z=><p className="cal-hint" key={z}>{intervalText(ev.start,ev.end,z)}</p>)}
           <div className="cal-meta"><i style={{ background: colorOf(cal) }} />{cal?.name}{account && account.name !== cal?.name ? ` · ${account.name}` : ""}</div>
           {ev.location && <div className="cal-meta"><MapPin size={14} />{ev.location}</div>}

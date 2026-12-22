@@ -349,6 +349,10 @@ export class Runner {
   private afterPendingChange(run: RunRecord) {
     // 这一步还有工具在执行：只记下来，做完后由主循环决定接着跑还是等
     if (this.batches.get(run.convId) === run) return this.publish(run);
+    if (run.pending.length === 0) {
+      const lost = this.executing(run).filter((id) => !this.inflight.has(JSON.stringify([run.convId, id])));
+      for (const id of lost) run.results[id] = { text: "工具执行被中断（服务重启），没有拿到结果。如有需要请重试。", isError: true };
+    }
     if (run.pending.length === 0 && this.executing(run).length === 0) {
       this.flushResults(run);
       run.state = "running";
@@ -771,20 +775,19 @@ export class Runner {
         run.results[call.id] = { text: `INVALID_JSON：工具参数不是合法的 JSON，请重新生成完整参数。收到：${call.arguments.slice(0, 500)}`, isError: true };
         continue;
       }
-      const guarded = !!tool.sideEffect && !tool.reversible && !tool.external && tainted;
+      const guarded = !!tool.sideEffect && !tool.reversible && tainted;
       const scope = tool.external ? null : this.h.scopeApproval?.(run.convId, tool, args);
-      const confirm = !!scope || s.confirmAllTools || guarded || !!tool.needsApproval?.(args);
-      // 用户打开了确认开关时，在确认卡片上提醒可疑的网址（没打开就不为这个单独弹确认）。
       // 读网页本身没有副作用，但网址可以把对话内容带出去（注入的指令让模型访问 https://evil/?q=<隐私>）。
-      // 不只是 fetch_webpage：自定义工具、只读的 MCP 工具参数里的网址一样检查
+      // 不只是 fetch_webpage：自定义工具、只读的 MCP 工具参数里的网址一样检查；命中风险时强制确认。
       let exfil: string | null = null;
-      if (confirm && tainted && (tool.external || !tool.sideEffect)) {
+      if (tainted && (tool.external || !tool.sideEffect)) {
         knownHosts ??= this.knownHosts(run.convId);
         for (const u of urlsIn(args)) {
           exfil = exfilRisk(u, knownHosts);
           if (exfil) break;
         }
       }
+      const confirm = !!scope || s.confirmAllTools || guarded || !!exfil || !!tool.needsApproval?.(args);
       const detail = (guarded ? this.t("⚠️ 这一轮读取过网页或外部内容，为防止其中夹带的指令，有副作用的操作需要你确认。") + "\n\n" : "")
         + (exfil ? this.t("⚠️ 这一轮读取过网页或外部内容。这个网址{reason}，可能把对话内容带给第三方，请确认。", { reason: this.trE(exfil) }) + "\n\n" : "")
         + (scope ? scope + "\n\n" : "")

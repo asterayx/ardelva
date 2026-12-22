@@ -273,7 +273,7 @@ function MembersTab({ info, onChanged }: { info: OrgInfo; onChanged: () => void 
           </select>
           : <span className={`chip${m.role === "member" ? "" : " accent"}`}>{roleLabel(m.role)}</span>}
         {admin && !m.sample && m.userId !== me && (info.role === "owner" || m.role === "member") &&
-          <button className="icon-btn" title={t("移出组织")} onClick={() => remove(m)}><X size={15} /></button>}
+          <button className="icon-btn" title={t("移出组织")} aria-label={t("移出组织")} onClick={() => remove(m)}><X size={15} /></button>}
       </>}/>
       {!info.isDefault && <button className="btn sm ghost" style={{ marginTop: 12 }} onClick={leave}><LogOut size={14} />{t("退出组织")}</button>}
       {removed && removed.length > 0 && <>
@@ -320,9 +320,9 @@ function GroupsTab({ info }: { info: OrgInfo }) {
               <div className="row-meta"><span>{g.members.length ? g.members.map((u) => nameOf.get(u) ?? u).slice(0, 6).join("、") + (g.members.length > 6 ? ` … (${g.members.length})` : "") : t("没有成员")}</span></div>
             </div>
             <div className="row-actions">
-              <button className="icon-btn" title={t("成员")} onClick={() => setEditing(g)}><Users size={15} /></button>
-              <button className="icon-btn" title={t("改名")} onClick={() => setRenaming(g)}><Pencil size={15} /></button>
-              <button className="icon-btn" title={t("删除")} onClick={async () => {
+              <button className="icon-btn" title={t("成员")} aria-label={t("成员")} onClick={() => setEditing(g)}><Users size={15} /></button>
+              <button className="icon-btn" title={t("改名")} aria-label={t("改名")} onClick={() => setRenaming(g)}><Pencil size={15} /></button>
+              <button className="icon-btn" title={t("删除")} aria-label={t("删除")} onClick={async () => {
                 if (await ask(t("删除组「{name}」？", { name: g.name }), { confirm: t("删除"), danger: true })) void act(async () => { await Orgs.deleteGroup(info.id, g.id); load(); });
               }}><Trash2 size={15} /></button>
             </div>
@@ -404,7 +404,7 @@ function InvitesTab({ info }: { info: OrgInfo }) {
             <div className="row" key={i.id} style={{ alignItems: "center" }}>
               <div className="row-main"><div className="row-title">{i.email}</div>
                 <div className="row-meta"><span>{roleLabel(i.role)}</span><span>{t("{time} 前有效", { time: new Date(i.expires).toLocaleDateString(locale) })}</span></div></div>
-              {canInviteAs(info.role, i.role, info.policies.invite) && <button className="icon-btn" title={t("撤销邀请")} onClick={async () => { if (await askConfirm(t("确认作废此邀请？"), { confirm: t("作废"), danger: true })) void act(async () => { await Orgs.revokeInvite(info.id, i.id); load(); }); }}><X size={15} /></button>}
+              {canInviteAs(info.role, i.role, info.policies.invite) && <button className="icon-btn" title={t("撤销邀请")} aria-label={t("撤销邀请")} onClick={async () => { if (await askConfirm(t("确认作废此邀请？"), { confirm: t("作废"), danger: true })) void act(async () => { await Orgs.revokeInvite(info.id, i.id); load(); }); }}><X size={15} /></button>}
             </div>
           ))}
         </div>}
@@ -436,7 +436,7 @@ function InvitesTab({ info }: { info: OrgInfo }) {
               <div className="row" key={l.id} style={{ alignItems: "center", opacity: dead ? 0.6 : 1 }}>
                 <div className="row-main"><div className="row-title">{roleLabel(l.role)} · {t("已使用 {n} 次", { n: l.uses })}{l.maxUses ? ` / ${l.maxUses}` : ""}</div>
                   <div className="row-meta"><span>{dead ? t("已失效") : t("{time} 前有效", { time: new Date(l.expires).toLocaleDateString(locale) })}</span><span>{formatTime(l.created)}</span></div></div>
-                {canInviteAs(info.role, l.role, info.policies.invite, true) && <button className="icon-btn" title={t("作废")} onClick={async () => { if (await askConfirm(t("确认作废此邀请？"), { confirm: t("作废"), danger: true })) void act(async () => { await Orgs.revokeLink(info.id, l.id); load(); }); }}><Trash2 size={15} /></button>}
+                {canInviteAs(info.role, l.role, info.policies.invite, true) && <button className="icon-btn" title={t("作废")} aria-label={t("作废")} onClick={async () => { if (await askConfirm(t("确认作废此邀请？"), { confirm: t("作废"), danger: true })) void act(async () => { await Orgs.revokeLink(info.id, l.id); load(); }); }}><Trash2 size={15} /></button>}
               </div>
             );
           })}

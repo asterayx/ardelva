@@ -200,7 +200,7 @@ function AccountRow({ a, calendars, onRemove, onCalendar }: {
           <div className="sub">{a.kind === "ics" ? [a.emails[0], a.username].filter(Boolean).join(" · ") : a.emails[0] ?? a.username ?? ""}{a.syncedAt ? ` · ${t("{time} 同步", { time: formatTime(a.syncedAt) })}` : ""}</div>
           {a.error && <div className="error-text">{a.error}</div>}
         </div>
-        {a.kind!=="internal" && <button className="icon-btn" title={t("断开")} onClick={onRemove}><Trash2 size={15} /></button>}
+        {a.kind!=="internal" && <button className="icon-btn" title={t("断开")} aria-label={t("断开")} onClick={onRemove}><Trash2 size={15} /></button>}
       </div>
       {calendars.map((c) => (
         <div key={c.id} className="cal-cal">
