@@ -7,7 +7,7 @@ import { accountKey } from "../lib/account";
 // 多个对话可以同时运行，切走不影响；别的对话跑完了会弹出「“标题”已完成」（见 lib/runWatch.ts）。
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation } from "wouter";
-import { Folder, ListChecks, PenLine, ScanText, MessagesSquare, FileText, NotebookTabs, RotateCcw, Search, SquarePen, Table2, Trash2, X } from "lucide-react";
+import { Folder, Files, ListChecks, PenLine, ScanText, MessagesSquare, FileText, NotebookTabs, RotateCcw, Search, SquarePen, Table2, Trash2, X } from "lucide-react";
 import { loadConfirmed, useOutbox } from "../lib/outbox";
 import { APIError, API, type Attachment, type ChatMessage, type ConversationSummary } from "../lib/api";
 import { useStore } from "../lib/store";
@@ -17,6 +17,8 @@ import { useRecent } from "../lib/recent";
 import { treeActions } from "./notes/Tree";
 import { NotesAPI, useNotes, subjectNoteId, type NoteMeta } from "../lib/notes";
 import { Composer, ConversationMenu, MessageList, sendChat } from "./Chat";
+import { chatFiles, type ChatFile } from "./ChatFiles";
+import { ConversationFilesPane } from "./ConversationFilesPane";
 import { Lightbox, TopBar, errorText, useConfirm } from "./common";
 import { worthJotting } from "../../src/notes/journal";
 import { lang, locale, t, tx } from "../lib/i18n";
@@ -108,13 +110,8 @@ export function ConversationsPage({ id, mode, menu }: { id?: string; mode: "home
 
   // 最近的对话列在侧栏「助理」下面；全部对话（搜索、按来源筛选）是单独的一页（/chats），打开的对话占满右边
   if (mode === "list") return <div className="convs list-page"><ConversationList id={id} menu={menu} /></div>;
-  return (
-    <div className="convs">
-      <div className="convs-main">
-        {mode === "home" ? null : <ConversationPane key={id ?? "new"} id={id} menu={menu} />}
-      </div>
-    </div>
-  );
+  if (mode === "home") return <div className="convs"><div className="convs-main" /></div>;
+  return <ConversationPane key={id ?? "new"} id={id} menu={menu} />;
 }
 
 function useMessageSearch(query: string, trashed: boolean) {
@@ -279,6 +276,29 @@ function TrashList({ q, activeId, hits, searching }: { q: string; activeId?: str
   );
 }
 
+const FILES_PANE_KEY = "ardelva.conv.filesPane";
+
+function readFilesPref(): "auto" | "open" | "closed" {
+  try {
+    const v = localStorage.getItem(FILES_PANE_KEY);
+    if (v === "0") return "closed";
+    if (v === "1") return "open";
+  } catch { /* ignore storage errors */ }
+  return "auto";
+}
+
+function useWideDesktop() {
+  const [wide, setWide] = useState(() => typeof matchMedia !== "undefined" ? matchMedia("(min-width: 1081px)").matches : true);
+  useEffect(() => {
+    if (typeof matchMedia === "undefined") return;
+    const mq = matchMedia("(min-width: 1081px)");
+    const onChange = () => setWide(mq.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+  return wide;
+}
+
 function ConversationPane({ id, menu }: { id?: string; menu: ReactNode }) {
   const [, navigate] = useLocation();
   const messages = useStore((s) => (id ? s.messages[id] : undefined));
@@ -294,6 +314,41 @@ function ConversationPane({ id, menu }: { id?: string; menu: ReactNode }) {
   noteRef.current = note;
   const convRef = useRef(conv);
   convRef.current = conv;
+
+  const files = useMemo(() => chatFiles(messages ?? EMPTY), [messages]);
+  const wide = useWideDesktop();
+  const [filesPref, setFilesPref] = useState<"auto" | "open" | "closed">(readFilesPref);
+  const [narrowOpen, setNarrowOpen] = useState(false);
+  const [selectedFileId, setSelectedFileId] = useState<string | null>(null);
+
+  // 对话里新产生文件时自动选中最新那份
+  const lastFileId = files[files.length - 1]?.id ?? null;
+  const prevLastFileId = useRef<string | null>(lastFileId);
+  useEffect(() => {
+    if (lastFileId && lastFileId !== prevLastFileId.current) {
+      setSelectedFileId(lastFileId);
+    }
+    prevLastFileId.current = lastFileId;
+  }, [lastFileId]);
+
+  const filesOpen = wide
+    ? (filesPref === "open" || (filesPref === "auto" && files.length > 0))
+    : narrowOpen;
+
+  const setPaneOpen = useCallback((next: boolean) => {
+    if (wide) {
+      const pref = next ? "open" : "closed";
+      setFilesPref(pref);
+      try { localStorage.setItem(FILES_PANE_KEY, next ? "1" : "0"); } catch { /* ignore */ }
+    } else {
+      setNarrowOpen(next);
+    }
+  }, [wide]);
+
+  const openFileInPane = useCallback((file: ChatFile) => {
+    setSelectedFileId(file.id);
+    setPaneOpen(true);
+  }, [setPaneOpen]);
 
   useEffect(() => {
     sync.openConversation = id;
@@ -340,14 +395,18 @@ function ConversationPane({ id, menu }: { id?: string; menu: ReactNode }) {
   const back = menu;
   if (loadError && !messages && !unsent) {
     const missing = loadError instanceof APIError && loadError.status === 404;
-    return <>
-      <TopBar menu={back} title="" />
-      <div className="welcome"><div><h2>{missing ? t("对话不存在") : t("对话加载失败")}</h2>
-        <p>{missing ? t("它可能已经在其他设备上删除了。") : errorText(loadError)}</p>
-        {/* 已经删掉的对话重试也没用：给一条出路；加载失败才是重试 */}
-        {missing ? <Link className="btn" href="/chats">{t("全部对话")}</Link>
-          : <button className="btn" onClick={() => { setLoadError(undefined); setAttempt(x => x + 1); }}>{t("重试")}</button>}</div></div>
-    </>;
+    return (
+      <div className="convs">
+        <div className="convs-main">
+          <TopBar menu={back} title="" />
+          <div className="welcome"><div><h2>{missing ? t("对话不存在") : t("对话加载失败")}</h2>
+            <p>{missing ? t("它可能已经在其他设备上删除了。") : errorText(loadError)}</p>
+            {/* 已经删掉的对话重试也没用：给一条出路；加载失败才是重试 */}
+            {missing ? <Link className="btn" href="/chats">{t("全部对话")}</Link>
+              : <button className="btn" onClick={() => { setLoadError(undefined); setAttempt(x => x + 1); }}>{t("重试")}</button>}</div></div>
+        </div>
+      </div>
+    );
   }
 
   const empty = (
@@ -373,19 +432,42 @@ function ConversationPane({ id, menu }: { id?: string; menu: ReactNode }) {
   );
 
   return (
-    <>
-      <TopBar menu={back} title={id ? conv?.title ?? "" : ""} bordered={!!id}>
-        {conv?.subject?.kind === "folder" && <FolderScopeLink subject={conv.subject} />}
-        {conv?.subject?.kind === "table" && <a className="btn ghost sm subject-link" href={`/tables/${conv.subject.id}`} onClick={(e) => { e.preventDefault(); navigate(`/tables/${conv.subject!.id}`); }} title={t("在表格「{name}」的助理面板里开始的对话", { name: conv.subject.path })}><Table2 size={14} />{conv.subject.path}</a>}
-        {conv?.subject && conv.subject.kind === "note" && inNote(conv) && <a className="btn ghost sm subject-link" href={`/notes/${conv.subject.id}`} onClick={(e) => { e.preventDefault(); navigate(`/notes/${subjectNoteId(conv.subject!)}`); }} title={t("在「{path}」的助理面板里开始的对话", { path: conv.subject.path })}><FileText size={14} />{noteTitle(conv.subject.path)}</a>}
-        {(!conv || !inNote(conv)) && note && <button className="btn ghost sm" onClick={() => navigate(`/notes/${note.id}`)} title={t("打开今天的手帐")}><NotebookTabs size={14} /><span className="hide-mobile">{t("手帐")}</span></button>}
-        {id && <button className="btn ghost sm" onClick={() => navigate("/chat")} title={t("新对话")}><SquarePen size={14} /><span className="hide-mobile">{t("新对话")}</span></button>}
-        {id && conv && <ConversationMenu id={id} title={conv.title} />}
-      </TopBar>
-      <BrandLinkHost personalScope={!!conv?.subject && (conv.subject.kind!=="note" || inNote(conv))}><MessageList onSend={send} id={id} messages={messages ?? EMPTY} run={run} loading={!!id && !messages && !unsent} onImage={setLightbox} empty={id ? undefined : empty} /></BrandLinkHost>
-      <Composer key={id ?? "new"} draftId={id ?? "new"} starter={starter} running={!!run} onSend={send} onStop={() => id && API.cancel(id)} placeholder={t("问点什么，或者记一笔…")} />
-      {lightbox && <Lightbox url={lightbox} onClose={() => setLightbox(null)} />}
-    </>
+    <div className={`convs ${filesOpen ? "with-files" : ""}`}>
+      <div className="convs-main">
+        <TopBar menu={back} title={id ? conv?.title ?? "" : ""} bordered={!!id}>
+          {conv?.subject?.kind === "folder" && <FolderScopeLink subject={conv.subject} />}
+          {conv?.subject?.kind === "table" && <a className="btn ghost sm subject-link" href={`/tables/${conv.subject.id}`} onClick={(e) => { e.preventDefault(); navigate(`/tables/${conv.subject!.id}`); }} title={t("在表格「{name}」的助理面板里开始的对话", { name: conv.subject.path })}><Table2 size={14} />{conv.subject.path}</a>}
+          {conv?.subject && conv.subject.kind === "note" && inNote(conv) && <a className="btn ghost sm subject-link" href={`/notes/${conv.subject.id}`} onClick={(e) => { e.preventDefault(); navigate(`/notes/${subjectNoteId(conv.subject!)}`); }} title={t("在「{path}」的助理面板里开始的对话", { path: conv.subject.path })}><FileText size={14} />{noteTitle(conv.subject.path)}</a>}
+          {(!conv || !inNote(conv)) && note && <button className="btn ghost sm" onClick={() => navigate(`/notes/${note.id}`)} title={t("打开今天的手帐")}><NotebookTabs size={14} /><span className="hide-mobile">{t("手帐")}</span></button>}
+          {id && <button className="btn ghost sm" onClick={() => navigate("/chat")} title={t("新对话")}><SquarePen size={14} /><span className="hide-mobile">{t("新对话")}</span></button>}
+          {id && (
+            <button
+              className={`btn ghost sm conv-files-toggle ${filesOpen ? "on" : ""}`}
+              onClick={() => setPaneOpen(!filesOpen)}
+              title={t("本对话文件")}
+              aria-label={t("本对话文件")}
+              aria-pressed={filesOpen}
+            >
+              <Files size={14} />
+              <span className="hide-mobile">{t("文件")}</span>
+              {files.length > 0 && <span className="conv-files-count">{files.length}</span>}
+            </button>
+          )}
+          {id && conv && <ConversationMenu id={id} title={conv.title} />}
+        </TopBar>
+        <BrandLinkHost personalScope={!!conv?.subject && (conv.subject.kind!=="note" || inNote(conv))}><MessageList onSend={send} onOpenFile={openFileInPane} id={id} messages={messages ?? EMPTY} run={run} loading={!!id && !messages && !unsent} onImage={setLightbox} empty={id ? undefined : empty} /></BrandLinkHost>
+        <Composer key={id ?? "new"} draftId={id ?? "new"} starter={starter} running={!!run} onSend={send} onStop={() => id && API.cancel(id)} placeholder={t("问点什么，或者记一笔…")} />
+        {lightbox && <Lightbox url={lightbox} onClose={() => setLightbox(null)} />}
+      </div>
+      {id && filesOpen && (
+        <ConversationFilesPane
+          files={files}
+          selectedId={selectedFileId}
+          onSelect={setSelectedFileId}
+          onClose={() => setPaneOpen(false)}
+        />
+      )}
+    </div>
   );
 }
 

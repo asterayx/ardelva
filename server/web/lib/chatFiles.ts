@@ -15,6 +15,27 @@ const norm = (s: string) => s.normalize("NFC").trim().toLowerCase();
 export const isMarkdownFile = (name: string) => /\.(md|markdown)(\.txt)?$/i.test(name);
 export const isImageFile = (name: string) => /\.(svg|png|jpe?g|gif|webp|bmp)$/i.test(name);
 
+export type PreviewKind = "markdown" | "html" | "image" | "document" | "office" | "audio" | "video" | "text" | "unsupported";
+
+const HTML_RE = /\.html?$/i;
+const DOC_RE = /\.(pdf|pptx?)$/i;
+const OFFICE_RE = /\.(docx|xlsx)$/i;
+const AUDIO_RE = /\.(mp3|m4a|wav|ogg|aac|flac)$/i;
+const VIDEO_RE = /\.(mp4|mov|webm|m4v)$/i;
+const TEXT_RE = /\.(txt|log|csv|tsv|json|xml|ya?ml|ini|toml|py|js|jsx|ts|tsx|css|scss|less|sql|sh|bash|zsh|c|cpp|h|hpp|go|rs|java|swift|kt|rb|php)$/i;
+
+export function filePreviewKind(filename: string, mimeType?: string): PreviewKind {
+  if (isMarkdownFile(filename)) return "markdown";
+  if (HTML_RE.test(filename)) return "html";
+  if (isImageFile(filename)) return "image";
+  if (DOC_RE.test(filename)) return "document";
+  if (OFFICE_RE.test(filename)) return "office";
+  if (AUDIO_RE.test(filename) || mimeType?.startsWith("audio/")) return "audio";
+  if (VIDEO_RE.test(filename) || mimeType?.startsWith("video/")) return "video";
+  if (TEXT_RE.test(filename) || mimeType?.startsWith("text/")) return "text";
+  return "unsupported";
+}
+
 /// 地址指的是哪个文件（只取文件名）；网站地址、站内页面不是文件，返回 null
 export function fileRef(href: string | undefined, origin?: string): string | null {
   let s = (href ?? "").trim();
