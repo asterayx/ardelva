@@ -77,11 +77,12 @@ let again = false;
 
 // Only rebase across acknowledged edits from this page. A different device's
 // revision is never inferred from the latest list or silently adopted.
-type NoteQueue = { tail: Promise<void>; edits: Map<number, TaskUndo> };
+type NoteQueue = { tail: Promise<void>; edits: Map<number, TaskUndo>; idle?: boolean; noteId: string };
 const writes = new Map<string, NoteQueue>();
 function changeTask(item: TaskItem, action: "date" | "toggle", fields = {}) {
   const key = JSON.stringify([auth.userId, auth.localLibraryId, item.noteId]);
-  const queue: NoteQueue = writes.get(key) ?? { tail: Promise.resolve(), edits: new Map() };
+  const queue: NoteQueue = writes.get(key) ?? { tail: Promise.resolve(), edits: new Map(), noteId: item.noteId };
+  queue.idle = false;
   writes.set(key, queue);
   const save = queue.tail.then(async () => {
     if (auth.changed() || key !== JSON.stringify([auth.userId, auth.localLibraryId, item.noteId]))
@@ -101,8 +102,8 @@ function changeTask(item: TaskItem, action: "date" | "toggle", fields = {}) {
   });
   const tail = queue.tail = save.then(() => {}, () => {});
   void tail.then(async () => {
+    if (tail === queue.tail) queue.idle = true;
     await useTodos.getState().refresh();
-    if (tail === queue.tail && writes.get(key) === queue) writes.delete(key);
   });
   return save;
 }
@@ -128,7 +129,15 @@ export const useTodos = create<TodoState>((set, get) => ({
           try {
             const r = await api<{ today: string; tasks: TaskItem[] }>("GET", "/notes/tasks?all=1");
             // 请求期间有新的写入时等待下一次结果，避免先前的列表覆盖新状态。
-            if (!again) set({ today: r.today, tasks: r.tasks, loaded: true, seq, error: null });
+            if (!again) {
+              // 列表读取失败或仍停在旧版本时，下一条勾选仍需沿用已确认的行号变更。
+              for (const [key, queue] of writes) {
+                if (!queue.idle) continue;
+                if (key !== JSON.stringify([auth.userId, auth.localLibraryId, queue.noteId])) continue;
+                if (!r.tasks.some(task => task.noteId === queue.noteId && queue.edits.has(task.rev))) writes.delete(key);
+              }
+              set({ today: r.today, tasks: r.tasks, loaded: true, seq, error: null });
+            }
           } catch (e) {
             set({ error: e instanceof Error ? e.message : String(e) });
           }

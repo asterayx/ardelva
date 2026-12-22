@@ -416,6 +416,8 @@ function RetryRun({ convId }: { convId: string }) {
 
 const MessageRow = memo(function MessageRow({ m, convId, onImage, onInsert }: { m: ChatMessage; convId?: string; onImage: (url: string) => void; onInsert?: (text: string) => void }) {
   if (m.isNote) {
+    if (m.providerSetup) return <div className="msg-note msg-note-error" role="alert"><CircleAlert size={15} />
+      <Link href="/settings#providers">{m.text}</Link></div>;
     if (m.noteKind === "error") return <div className="msg-note msg-note-error" role="alert"><CircleAlert size={15} /><Markdown text={m.text} className="note-md" /></div>;
     return <div className="msg-note"><Info size={14} /><Markdown text={m.text} className="note-md" /></div>;
   }

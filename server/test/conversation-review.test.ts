@@ -4,6 +4,8 @@ import { Store } from "../src/store";
 import { newMessage } from "../src/types";
 import { statsPeriod } from "../src/calendar/time";
 import { TaskService } from "../src/tasks";
+import { runStats, summarySince } from "../src/runStats";
+import type { RunLog } from "../src/types";
 import { fakeSql } from "./memory-helpers";
 
 test("历史消息搜索覆盖前文、长消息末尾，隔离回收站与内部工具结果", () => {
@@ -47,7 +49,7 @@ test("任务按字段合并，改名不推迟执行，过期确认不能删除",
   const tasks = new TaskService({ store, emit: () => {}, fire: () => false, reschedule: () => {}, timeZone: () => "UTC" });
   const task = tasks.create({title:"A",prompt:"原指令",schedule:{type:"interval",minutes:90}});
   const http = (method:string, body?:unknown, rev?:number) => tasks.handleHTTP(new Request(
-    "https://example.test/tasks/"+task.id+"?revision="+rev, {method,body:JSON.stringify(body)}
+    "https://example.test/tasks/"+task.id+(rev == null ? "" : "?revision="+rev), {method,body:JSON.stringify(body)}
   ),["tasks",task.id]);
   // Simulate time elapsed since scheduling, independent of wall-clock resolution.
   task.nextRunAt! -= 60000;
@@ -57,6 +59,8 @@ test("任务按字段合并，改名不推迟执行，过期确认不能删除",
   assert.equal(title.nextRunAt,before);
   const newer = tasks.update(task.id,{prompt:"B",schedule:{type:"interval",minutes:45}});
   assert.notEqual(newer.nextRunAt,before);
+  assert.equal((await http("PATCH",{title:"C",prompt:task.prompt,schedule:task.schedule,notify:true})).status,409);
+  assert.equal((await http("PATCH",{notify:false})).status,200);
   assert.equal((await http("PATCH",{title:"C",base:{title:"新名称"}})).status,200);
   assert.equal((await http("PATCH",{prompt:"D",base:{prompt:"原指令"}})).status,409);
   const live = store.task(task.id)!;
@@ -64,6 +68,7 @@ test("任务按字段合并，改名不推迟执行，过期确认不能删除",
   assert.equal(live.prompt,"B");
   assert.deepEqual(live.schedule,newer.schedule);
   assert.equal(live.nextRunAt,newer.nextRunAt);
+  assert.equal((await http("DELETE")).status,409);
   assert.equal((await http("DELETE",undefined,title.revision)).status,409);
   assert.equal((await http("DELETE",undefined,live.revision)).status,200);
 });
@@ -79,6 +84,11 @@ test("正文查询有界翻页，懒补旧数据、Unicode、编辑及删除一�
   const page = store.searchConversations("CAFÉ");
   assert.deepEqual(page.hits, []);
   assert.ok(page.next);
+  assert.equal(store.legacySearch("CAFÉ")?.[0].snippet,old.text);
+  store.setConversationTrashed("C",1);
+  assert.deepEqual(store.legacySearch("CAFÉ"),[]);
+  assert.equal(store.legacySearch("CAFÉ",true)?.[0].id,"C");
+  store.setConversationTrashed("C",null);
   assert.equal(store.searchConversations("CAFÉ",false,page.next).hits[0].snippet,old.text);
   assert.equal(store.searchConversations("中文",false,page.next).hits.length,1);
   store.upsertMessage("C",{...old,text:"修改"});
@@ -87,6 +97,8 @@ test("正文查询有界翻页，懒补旧数据、Unicode、编辑及删除一�
   store.deleteMessage(old.id);
   assert.deepEqual(db.exec("SELECT id FROM message_search WHERE id=?",old.id).toArray(),[]);
   assert.equal(store.searchConversations("正文").next, 926);
+  for (let i=0; i<200; i++) store.upsertMessage("C",newMessage("assistant",{text:"正文"}));
+  assert.equal(store.legacySearch("正文"),null,"不能将未完成的 12 批结果当成全集");
 });
 
 test("统计范围取账号首日午夜，跨夏令时、跨月不多算前一天", () => {
@@ -116,4 +128,43 @@ test("间隔任务临近触发时改名、改指令、改推送和重复保存�
   assert.equal(tasks.update(task.id,{enabled:false}).nextRunAt,null);
   t.mock.timers.tick(3600000);
   assert.equal(tasks.update(task.id,{enabled:true}).nextRunAt,Date.now()+45*60000);
+});
+
+test("无 revision 的历史任务需要显式确认版本 0", async () => {
+  const db=fakeSql(), store=new Store(db);
+  store.init();
+  const tasks=new TaskService({store,emit:()=>{},fire:()=>false,reschedule:()=>{},timeZone:()=>"UTC"});
+  const task=tasks.create({title:"任务",prompt:"提示",schedule:{type:"interval",minutes:90}});
+  delete task.revision;
+  db.exec("UPDATE tasks SET json=? WHERE id=?",JSON.stringify(task),task.id);
+  const remove=(query:string)=>tasks.handleHTTP(new Request("https://example.test/tasks/"+task.id+query,{method:"DELETE"}),["tasks",task.id]);
+  assert.equal((await remove("")).status,409);
+  assert.equal((await remove("?revision=0")).status,200);
+});
+
+test("运行统计跨过明细上限，保留最早的失败和工具，忽略运行中记录", () => {
+  const store = new Store(fakeSql());
+  store.init();
+  const startedAt = Date.now() - 60000;
+  const log = {convId:"C", startedAt, endedAt:startedAt+100, firstTokenMs:5, inputTokens:1, outputTokens:1, cacheReadTokens:0} as RunLog;
+  for (let i=1; i<=5001; i++) {
+    store.saveRunLog({...log, id:String(i), status:i===1?"error":"ok", stepDetails:i===1
+      ? [{tools:[{name:"lookup",isError:true,durationMs:50}]}] as RunLog["stepDetails"] : []});
+    if (i < 4999) continue;
+    store.saveRunLog({...log, id:"active", startedAt:Date.now(), status:"running"});
+    const { totals } = runStats(store,7,"UTC");
+    assert.deepEqual([totals.runs, totals.errors, totals.inputTokens, totals.outputTokens, totals.toolErrors, totals.avgDurationMs],
+      [i,1,i,i,1,100]);
+  }
+});
+
+test("旧 API 保留显式 since，period 和未传 since 的请求按自然日", t => {
+  const now = Date.parse("2026-11-03T17:00Z"), zone = "America/New_York";
+  t.mock.timers.enable({apis:["Date"],now});
+  const since = now - 7*86400000;
+  const q = new URLSearchParams({days:"7",since:String(since)});
+  assert.equal(summarySince(q,zone), since);
+  q.set("period","1");
+  assert.equal(summarySince(q,zone), Date.parse("2026-10-28T04:00Z"));
+  assert.equal(summarySince(new URLSearchParams(),zone), summarySince(q,zone));
 });

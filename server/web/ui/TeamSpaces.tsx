@@ -247,8 +247,8 @@ export function TeamSpaces({ menu, native = false, demoReader }: { menu: ReactNo
             <section className="team-card" role="status">
               <h2>{paused ? t("团队空间已暂停") : chosen ? t("当前组织已不可用") : t("与团队共享工作")}</h2>
               <p className="hint">{paused ? t("个人空间仍可使用，请联系管理员了解恢复时间。") :
-                chosen && data.orgs.length ? t("请选择其他组织继续。") : t("在设置中打开「组织与邀请」，创建组织或通过邀请加入。")}</p>
-              {!paused && <Link className="btn" href={native?"/enterprise":"/settings#org"}>{t("组织与邀请")}</Link>}
+                chosen && data.orgs.length ? t("请选择其他组织继续。") : t("在设置中打开「组织」，创建组织或通过邀请加入。")}</p>
+              {!paused && <Link className="btn primary" style={{width:"fit-content"}} href={native?"/enterprise":"/settings#org"}>{t("组织")}</Link>}
             </section>
           )}
           {children}
@@ -1074,7 +1074,7 @@ function Access({ s, send, back, admin }: { s: SpaceData; send: Send; back: () =
               className="btn danger"
               onClick={() =>
                 run(async () => {
-                  if (await ask(t("归档空间"), { body: s.name, danger: true })) {
+                  if (await ask(t("归档空间"), { body: t("归档「{name}」后，普通成员将无法打开空间。内容会保留，所有者或有管理权限的人可以在团队空间列表中恢复。", { name: s.name }), confirm: t("归档空间") })) {
                     await send("archive", { version: s.version });
                     back();
                   }

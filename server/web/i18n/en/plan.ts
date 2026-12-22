@@ -1,5 +1,14 @@
 // English for the web UI: key = the Chinese source string, value = English. See web/lib/i18n.ts.
 export const plan: Record<string, string> = {
+  "任务已变化，本次未删除。请刷新列表，核对最新内容后重新确认删除。": "The task changed and was not deleted. Refresh the list and review the latest version before confirming deletion again.",
+  "记忆已变化，本次未删除。请刷新列表，核对最新内容后重新确认删除。": "The memory changed and was not deleted. Refresh the list and review the latest version before confirming deletion again.",
+  "刷新列表": "Refresh list",
+  "上次 {time}": "Last run {time}",
+  "自动识别需要模型": "Automatic detection requires a model",
+  "设置 → 模型服务商": "Settings → Model providers",
+  "尚未添加。请先配置模型，也可在日历中点「新建」，或在待办中点「记到收件箱」。": "Nothing was added. Set up a model, or use New in Calendar or Add to inbox in Tasks.",
+  "服务器还没有配置 Google 应用。如需只读查看个人 Google 日历，可使用 ICS 订阅。": "The server has no Google app configured. Use an ICS subscription for read-only access to your personal Google Calendar.",
+  "运行任务前，请在设置 → 模型服务商中配置模型。": "Before running a task, set up a model in Settings → Model providers.",
   "笔记已变化，请刷新": "The note has changed. Refresh and try again.",
   "任务已变化，请重新确认删除。": "The task changed. Review it before deleting.",
   "任务已变化，请核对最新内容后再保存。": "The task changed. Check the latest version before saving.",

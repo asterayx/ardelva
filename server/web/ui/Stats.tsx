@@ -55,9 +55,16 @@ export function StatsPage({ menu }: { menu: ReactNode }) {
   const { days } = period;
   const [since, setSince] = useState(0);
   const [runs, setRuns] = useState<RunLog[] | null>(null);
-  const [detail, setDetail] = useState<RunLog | null>(null);
+  const [detail, setDetail] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  useEffect(() => { API.runs(50).then(setRuns).catch((e) => setError(errorText(e))); }, []);
+  const [attempt, retry] = useState(0);
+  useEffect(() => {
+    let current = true;
+    setError(null);
+    API.runs(50).then(data => { if (current) setRuns(data); })
+      .catch(e => { if (current) setError(errorText(e)); });
+    return () => { current = false; };
+  }, [attempt]);
   const [apiDetail, setApiDetail] = useState<ApiServiceStats | "errors" | null>(null);
   const [stats, setStats] = useState<Stats | null>(null);
   const [apis, setApis] = useState<ApiServiceStats[] | null>(null);
@@ -98,7 +105,6 @@ export function StatsPage({ menu }: { menu: ReactNode }) {
               {[7, 30].map((d) => <button key={d} className={days === d ? "on" : ""} onClick={() => setPeriod(periodFor(d))}>{t("{n} 天", { n: d })}</button>)}
             </div>
           </div>
-          {error && <p className="error-text">{error}</p>}
           {loading && <p role="status">{t("正在加载…")}</p>}
           {failed.length > 0 && <div role="alert" className="error-text">{failed.join(" · ")}
             <button className="btn sm" onClick={() => setPeriod(periodFor(days))}>{t("重试")}</button></div>}
@@ -171,34 +177,50 @@ export function StatsPage({ menu }: { menu: ReactNode }) {
           <div className="section">
             <div className="section-head"><h2>{t("最近的任务")}</h2></div>
             <div className="list">
+              {error && <p role="alert" className="error-text">{error} <button className="btn sm" onClick={() => retry(n => n+1)}>{t("重试")}</button></p>}
+              {!error && !runs && <p role="status">{t("正在加载…")}</p>}
               {runs && runs.length === 0 && <div className="empty">{t("还没有运行记录")}</div>}
               {runs?.map((r) => {
                 const [label, tone] = statusLabel[r.status] ?? [r.status, ""];
                 return (
-                  <div className="row" key={r.id} style={{ cursor: "pointer" }} onClick={() => API.run(r.id).then(setDetail)}>
-                    <div className="row-main">
-                      <div className="row-title" style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                  <button type="button" className="row run-row" aria-haspopup="dialog" key={r.id} onClick={() => setDetail(r.id)}>
+                    <span className="row-main">
+                      <span className="row-title" style={{ display: "flex", gap: 8, alignItems: "center" }}>
                         <span className={`chip ${tone}`}>{label}</span>{formatTime(r.startedAt)}{r.trigger === "scheduled" && <span className="chip">{t("定时")}</span>}
-                      </div>
-                      <div className="row-meta">
+                      </span>
+                      <span className="row-meta">
                         <span>{r.model}</span><span>{t("{n} 步", { n: r.steps })}</span><span>{t("首字 {t}", { t: ms(r.firstTokenMs) })}</span>
                         <span>{t("共 {t}", { t: ms(r.endedAt ? r.endedAt - r.startedAt : null) })}</span><span>{num(r.inputTokens)} / {num(r.outputTokens)} tokens</span>
-                      </div>
-                    </div>
-                  </div>
+                      </span>
+                    </span>
+                  </button>
                 );
               })}
             </div>
           </div>
         </div>
       </div>
-      {detail && <RunDetail r={detail} onClose={() => setDetail(null)} />}
+      {detail && <RunDetail id={detail} onClose={() => setDetail(null)} />}
       {apiDetail && <ApiCalls since={since} of={apiDetail} onClose={() => setApiDetail(null)} />}
     </>
   );
 }
 
-function RunDetail({ r, onClose }: { r: RunLog; onClose: () => void }) {
+function RunDetail({ id, onClose }: { id: string; onClose: () => void }) {
+  const [r, setRun] = useState<RunLog>();
+  const [error, setError] = useState<string>();
+  const [attempt, retry] = useState(0);
+  useEffect(() => {
+    let current = true;
+    setError(undefined);
+    API.run(id).then(data => { if (current) setRun(data); })
+      .catch(e => { if (current) setError(errorText(e)); });
+    return () => { current = false; };
+  }, [id, attempt]);
+  if (!r) return <Modal title={t("运行详情")} onClose={onClose}>
+    {error ? <p role="alert" className="error-text">{error} <button className="btn sm" onClick={() => retry(n => n+1)}>{t("重试")}</button></p>
+      : <p role="status">{t("正在加载…")}</p>}
+  </Modal>;
   return (
     <Modal title={t("运行详情")} onClose={onClose} actions={<>
       <Link href={`/c/${r.convId}`} className="btn ghost" onClick={onClose}>{t("打开对话")}</Link>

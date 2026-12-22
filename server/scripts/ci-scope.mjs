@@ -59,7 +59,7 @@ const byPath = [
   [/^server\/web\/ui\/(\w+Settings|ConfigEditors)\.tsx$/, ['web','embed','workflows','enterprise']],
   [/^server\/web\/ui\/(Knowledge\w*|Tasks|Plan\w*|Calendar|Voice)\.tsx$/, ['web','embed','workflows','enterprise']],
   [/^server\/test\/(web-matrix|preview-png)\.mjs$/, ['web']],
-  [/^server\/test\/(demo-sso|deployment-check|domains|team-company|web-boundaries\.test)\.mjs$/, []],
+  [/^server\/test\/(demo-sso|deployment-check|domains|team-company|web-boundaries\.test|offline-cold-start)\.mjs$/, []],
   [/^server\/test\/(enterprise|enterprise-web|rag-web|directory-edit|device-library|local-chat-note|inspiration)\.mjs$/, ['enterprise']],
   [/^server\/test\/(org-example|org-web-e2e)\.mjs$/, ['organization']],
   [/^server\/test\/(e2e|auth-e2e|org-e2e|links-e2e|link-access|spaces-e2e|team-crm)\.mjs$/, ['api']],

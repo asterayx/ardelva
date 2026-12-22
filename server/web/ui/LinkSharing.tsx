@@ -16,7 +16,8 @@ import type {
   ShareOptions,
   ShareView,
 } from "../../src/shareContent";
-import { api, apiResponse, APIError, saveBlob } from "../lib/api";
+import { validRecipient } from "../../src/apps/recipient";
+import { auth, api, apiResponse, APIError, saveBlob } from "../lib/api";
 import { t } from "../lib/i18n";
 import { useConfirm, Modal, errorText, formatTime } from "./common";
 import { useCopyFeedback } from "../lib/useCopyFeedback";
@@ -166,6 +167,10 @@ function Policy({
 
 export function SharePanel({ target, nativeCopy }: { target?: Source; nativeCopy?: (text: string) => void }) {
   const app=target?.kind==="app";
+  const direct=app && auth.demoReader;
+  const [recipient,setRecipient]=useState("");
+  const localCopy=(source:string)=>direct && auth.localLibrary
+    ?api("GET","/light-apps/export?id="+encodeURIComponent(source)):undefined;
   const [reviewed,setReviewed]=useState(false);
   const [data, setData] = useState<ShareOptions>();
   const [org, setOrg] = useState("");
@@ -220,7 +225,7 @@ export function SharePanel({ target, nativeCopy }: { target?: Source; nativeCopy
     act(async () => {
       const body = { kind: ref.kind, source: ref.source, appVersion:ref.appVersion };
       setReviewed(false);
-      const p = await api<Preview>("POST", "/links/preview", body);
+      const p = await api<Preview>("POST", "/links/preview", {...body,localCopy:await localCopy(ref.source)});
       setFiles([]);
       setQr(false);
       setUrl("");
@@ -241,6 +246,7 @@ export function SharePanel({ target, nativeCopy }: { target?: Source; nativeCopy
         expires,
         public: external,
         reviewed:app?reviewed:undefined,
+        recipient:direct?recipient:undefined,localCopy:await localCopy(ref.source),
         version: existing?.version,
         revision,
       });
@@ -325,7 +331,7 @@ export function SharePanel({ target, nativeCopy }: { target?: Source; nativeCopy
         <>
           <div className="link-summary">
             {isPublic ? <Globe2 size={17} /> : <ShieldCheck size={17} />}
-            {label(activeMode)} · {audience(isPublic, preview.existing?.org ?? org)}
+            {label(activeMode)} · {direct?t("仅指定接收者")+" · "+recipient:audience(isPublic, preview.existing?.org ?? org)}
           </div>
           <p className="hint">{preview.content.app ? t("不包含原表、默认值、原对话、手帐或运行记录。请检查下方文字中是否仍有客户资料或凭证。") : preview.content.table
             ? t("仅分享已保存视图的可见列和筛选结果。临时搜索和勾选不限制分享范围。")
@@ -359,7 +365,7 @@ export function SharePanel({ target, nativeCopy }: { target?: Source; nativeCopy
             </fieldset>
           )}
           {preview.content.app && <small>{t("请检查名称、参数名和说明中是否仍含表名、默认值或私人资料。")}</small>}
-          {preview.content.app && <label><input type="checkbox" checked={reviewed} onChange={e=>setReviewed(e.target.checked)}/> {t("我已核对副本内容，可以分享给所选组织的成员")}</label>}
+          {preview.content.app && <label><input type="checkbox" checked={reviewed} onChange={e=>setReviewed(e.target.checked)}/> {direct?t("我已核对副本内容和接收码"):t("我已核对副本内容，可以分享给所选组织的成员")}</label>}
           {!preview.existing && <Policy {...{ nativeCopy, expires, setExpires, password, setPassword }} />}
           <div className="link-actions">
             <button
@@ -420,13 +426,16 @@ export function SharePanel({ target, nativeCopy }: { target?: Source; nativeCopy
           {data &&
             target &&
             !url &&
-            (data.orgs.length || (!app && data.publicAllowed) ? (
+            (direct || data.orgs.length || (!app && data.publicAllowed) ? (
               <>
                 <div className="link-summary">
                   {external ? <Globe2 size={17} /> : <Users size={17} />}
                   {t("谁可以查看")}
                 </div>
-                <select
+                {direct?<label className="field">{t("同事的轻应用接收码")}
+                  <input className="input" value={recipient} onChange={e=>setRecipient(e.target.value.trim().toLowerCase())}/>
+                  <small>{t("请同事从「我的应用」复制接收码。只有该账号登录后才能打开链接。")}</small>
+                </label>:<select
                   className="select"
                   aria-label={t("谁可以查看")}
                   value={external ? "public" : org}
@@ -443,7 +452,7 @@ export function SharePanel({ target, nativeCopy }: { target?: Source; nativeCopy
                     </option>
                   ))}
                   {!app && data.publicAllowed && <option value="public">{t("任何持有链接的人")}</option>}
-                </select>
+                </select>}
                 {external && data.orgs.length > 0 && (
                   <label>
                     {t("所属组织")}
@@ -474,7 +483,7 @@ export function SharePanel({ target, nativeCopy }: { target?: Source; nativeCopy
                   )}
                 </div>
                 {mode !== "live" && <p className="hint">{t("删除原文不会删除快照。要停止分享，请撤销链接。")}</p>}
-                <button className="btn primary" disabled={busy} onClick={() => review(target)}>
+                <button className="btn primary" disabled={busy || (direct && !validRecipient(recipient))} onClick={() => review(target)}>
                   {t("预览分享内容")}
                 </button>
               </>
@@ -520,7 +529,7 @@ export function SharePanel({ target, nativeCopy }: { target?: Source; nativeCopy
                   {t("撤销所选链接")} ({selected.length})
                 </button>
               )}
-              {!target && !links.length && <p>{t("还没有分享链接")}</p>}
+              {!target && !data.links.length && <p>{t("还没有分享链接。打开笔记、对话或表格，在「更多」菜单中选择「链接分享」。")}</p>}
               {links.map((x) => (
                 <div key={x.id} className="link-row">
                   <strong>
@@ -538,7 +547,7 @@ export function SharePanel({ target, nativeCopy }: { target?: Source; nativeCopy
                     {x.title}
                   </strong>
                   <small>
-                    {label(x.mode)} · {audience(x.public, x.org)} {x.mode === "publish" && "· v" + x.version} ·{" "}
+                    {label(x.mode)} · {x.recipient?t("仅指定接收者")+" · "+x.recipient:audience(x.public, x.org)} {x.mode === "publish" && "· v" + x.version} ·{" "}
                     {formatTime(x.updated)}
                   </small>
                   <small>

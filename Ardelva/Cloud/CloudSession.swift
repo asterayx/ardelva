@@ -727,11 +727,29 @@ final class CloudSession {
         } request: { path in
             try await api.perform("DELETE", path)
         } removeLocal: {
-            dismissApproval(for: id)
-            runs[id] = nil
-            store.removeConversationLocally(id)
-            store.save()
+            removeConfirmedConversation(id)
         }
+    }
+
+    /// DELETE 的响应可能丢失。只读核对，不用重发删除来探测结果。
+    func verifyConversationRemoved(_ id: UUID, using api: CloudAPI) async throws -> Bool {
+        guard isCurrent(api) else { throw CloudError.notConfigured }
+        do {
+            try await api.perform("GET", "/conversations/" + id.uuidString + "?limit=1")
+            guard isCurrent(api) else { throw CloudError.notConfigured }
+            return false
+        } catch CloudError.http(404, _) {
+            guard isCurrent(api) else { throw CloudError.notConfigured }
+            removeConfirmedConversation(id)
+            return true
+        }
+    }
+
+    private func removeConfirmedConversation(_ id: UUID) {
+        dismissApproval(for: id)
+        runs[id] = nil
+        store.removeConversationLocally(id)
+        store.save()
     }
 
     private func scheduleStoreSave() {

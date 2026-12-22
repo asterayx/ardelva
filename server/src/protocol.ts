@@ -217,6 +217,7 @@ export interface ChatMessage {
   fromShare?: boolean;
   /// max_steps：到了步数上限，可以回复「继续」；error：任务出错结束，可以重试（POST /conversations/:id/retry）
   noteKind?: "max_steps" | "error";
+  providerSetup?: boolean;
   /// 只有可写回编辑器的完整回答才携带原始用户消息 id。
   noteEditFor?: string;
   createdTable?: { id: string; name: string };
@@ -424,6 +425,8 @@ export interface RunRecord {
   modelRoute?: string;
   // Retain the initiating source even after unrelated follow-ups are drained.
   sourceMessageId?: string;
+  /// 本轮在来源表上已提交的行变更，不修改原始用户消息和选区。
+  sourceTableSeq?: number;
   /// 仅由服务端记录的本轮起点、自动召回在 contextBlock 中的 UTF-16 区间。
   budgetTurn?: { id: string; recall?: [number, number] };
   convId: string;

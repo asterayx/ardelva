@@ -45,6 +45,8 @@ export interface Item {
   documentRole?:SpaceRole|"reviewer";
   format?: SpaceFormat;
   filename?: string;
+  /** GET space?sizes=1. UTF-8 body or original attachment bytes. */
+  size?: number | null;
   attachmentIds?: string[];
   /** Files uploaded by this document. A link alone never grants ownership. */
   ownedAttachmentIds?: string[];

@@ -2,7 +2,7 @@ import { downloadResult } from "../lib/appFile";
 import { useEffect, useState } from "react";
 import { customerLimit } from "../../src/apps/types";
 import type { QuoteLine, Product, AppRows, AppRun, Binding, SavedApp } from "../../src/apps/types";
-import { api } from "../lib/api";
+import { api, auth } from "../lib/api";
 import { t } from "../lib/i18n";
 import { Modal, errorText } from "./common";
 
@@ -151,7 +151,7 @@ export function AppRunDialog({app,back,close}:{app:SavedApp;back:()=>void;close:
           })}
           <button className="btn sm" disabled={lines.length>=30} onClick={()=>{setResult(undefined);setLines([...lines,{product:"",quantity:"1",percent:"100"}]);}}>{t("添加产品")}</button>
         </>}
-        {def.scenario==="leads"?<label className="la-choice"><input type="checkbox" checked={search} onChange={e=>setSearch(e.target.checked)}/>{t("允许本次联网搜索。仅生成草稿，不发信。")}</label>:<small>{t("试跑仅预览。正式运行会保存结果到新对话。两种模式均不联网搜索、不发信，写表需另行确认。")}</small>}
+        {def.scenario==="leads"?<label className="la-choice"><input type="checkbox" checked={search} onChange={e=>setSearch(e.target.checked)}/>{t("允许本次联网搜索。仅生成草稿，不发信。")}</label>:auth.localLibrary?<small>{t("应用和运行记录仅保存在本机浏览器。")}</small>:<small>{t("试跑仅预览。正式运行会保存结果到新对话。两种模式均不联网搜索、不发信，写表需另行确认。")}</small>}
         <div className="la-actions">
           <button className="btn" disabled={invalid} onClick={()=>void submit("trial")}>{t("试跑")}</button>
           <button className="btn primary" disabled={invalid} onClick={()=>void submit("run")}>{t("运行")}</button>

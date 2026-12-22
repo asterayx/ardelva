@@ -749,7 +749,7 @@ test("HTTP 接口", async () => {
   assert.deepEqual((await http(h, "GET", "")).body.vocabulary, ["日语"]);
   assert.equal(h.calls.filter((c) => c.system === consolidateSystem).length, 2);
   // 删除
-  assert.equal((await http(h, "DELETE", `/${item.id}`)).status, 200);
+  assert.equal((await http(h, "DELETE", `/${item.id}?updated=${h.svc.getMemory(item.id)!.updated}`)).status, 200);
   assert.equal((await http(h, "DELETE", `/${item.id}`)).status, 404);
   // 清空
   assert.equal((await http(h, "POST", "/wipe", { memories: false, knowledge: true })).status, 200);
@@ -1173,7 +1173,7 @@ test("排除自动热词跨重启和重新生成保留，手动来源独立，�
   h.svc.removeSpeechFix("安德瓦");
   assert.deepEqual((await exclude("Ardelva", false)).body.vocabulary, ["ＡＲＤＥＬＶＡ", "青岚"]);
   await exclude("青岚", true);
-  await http(h, "DELETE", "/" + m!.id);
+  await http(h, "DELETE", "/" + m!.id + "?updated=" + m!.updated);
   assert.deepEqual((await exclude("青岚", false)).body.vocabulary, []);
   assert.deepEqual(h.svc.speechHints(), []);
 });
@@ -1346,6 +1346,7 @@ test("编辑记忆拒绝与其他有效项重名，删除必须匹配确认时�
     assert.equal(h.svc.getMemory(b.id)?.content,b.content);
   }
   const saved = (await http(h,"PATCH",path,{content:"改到周五"})).body;
+  assert.equal((await http(h,"DELETE",path)).status,409);
   assert.equal((await http(h,"DELETE",path+"?updated="+b.updated)).status,409);
   assert.equal(h.svc.getMemory(b.id)?.content,"改到周五");
   assert.equal((await http(h,"DELETE",path+"?updated="+saved.updated)).status,200);

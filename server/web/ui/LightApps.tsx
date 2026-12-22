@@ -4,7 +4,9 @@ import { useEffect, useState } from "react";
 import { ArrowRight, Plus, Sparkles, Table2, X } from "lucide-react";
 import { customerLimit, specialize, type Scenario, fieldKinds, results, type Definition, type Binding, type SavedApp, type Sources } from "../../src/apps/types";
 import type { ActivityPage, TableActivity } from "../../src/tables/types";
-import { api } from "../lib/api";
+import { useCopyFeedback } from "../lib/useCopyFeedback";
+import { recipientCode } from "../../src/apps/recipient";
+import { api, auth } from "../lib/api";
 import { lang, t } from "../lib/i18n";
 import { NotesAPI } from "../lib/notes";
 import { type AppStart, type Question, useAppStart } from "../lib/lightApps";
@@ -43,7 +45,7 @@ export function LightApps({ start }: {start:AppStart}) {
       } else if(start.kind==="journal") {
         const [chats, page] = await Promise.all([
           NotesAPI.journalChats(start.noteId),
-          api<ActivityPage>("GET","/journal/table-activity?day="+start.day),
+          auth.localLibrary?{items:[]}:api<ActivityPage>("GET","/journal/table-activity?day="+start.day),
         ]);
         if(!live) return;
         setQuestions(chats.items.map(q=>({conv:q.convId,id:q.id,text:q.text,selected:start.questions?.some(p=>p.id===q.id)??false})));
@@ -54,6 +56,9 @@ export function LightApps({ start }: {start:AppStart}) {
     return ()=>{live=false;};
   },[start]);
 
+  const {copy,result}=useCopyFeedback();
+  const [code,setCode]=useState("");
+  useEffect(()=>{if(auth.demoReader)void recipientCode(auth.userId).then(setCode);},[]);
   const selected = questions.filter(q=>q.selected);
   const edits = activities.filter(a=>picked.includes(key(a)));
   const needsRule = edits.some(a=>a.removed||a.updated);
@@ -109,7 +114,15 @@ export function LightApps({ start }: {start:AppStart}) {
       : !library && <button className="btn primary" disabled={busy||!canGenerate} onClick={()=>void submit("generate")}><Sparkles size={15}/>{busy?t("正在生成…"):t("生成预览")}</button>}
   </>}>
     <div className="modal-scroll light-app">
+      {auth.localLibrary && <small>{t("应用和运行记录仅保存在本机浏览器。")}</small>}
       {library && <>
+        {code && <div className="field">
+          <label>{t("我的轻应用接收码")}
+            <input className="input" readOnly value={code} onFocus={e=>e.target.select()}/>
+          </label>
+          <button className="btn sm" onClick={()=>void copy(code)}>{result==="copied"?t("已复制"):result==="failed"?t("复制失败，请手动选择接收码"):t("复制接收码")}</button>
+          <small>{t("把接收码发给同事，让对方与你分享轻应用。")}</small>
+        </div>}
         {!apps && !error && t("加载中…")}
         {apps?.length===0 && <p>{t("在助理回答下方或表格的更多菜单中选择「做成小应用」。")}</p>}
         {apps?.map(a=><div key={a.id} className="la-choice"><button disabled={busy} className="la-card" onClick={()=>{setCurrent(a);setDef(a.definition);setBindings(a.bindings);setSaved(true);}}>

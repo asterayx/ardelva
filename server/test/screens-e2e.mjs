@@ -183,7 +183,7 @@ try {
     assert.equal(state.memories.length, 1);
     assert.equal(state.memories[0].content, "住在上海浦东");
 
-    await dev.api("DELETE", `/memory/${state.memories[0].id}`);
+    await dev.api("DELETE", `/memory/${state.memories[0].id}?updated=${state.memories[0].updated}`);
     await e.call("changed", "memory");
     await e.page.getByText("还没有记忆").waitFor();
     assert.deepEqual(e.errors, []);
@@ -203,7 +203,7 @@ try {
     await e.page.mouse.move(200, 500);
     await e.page.mouse.wheel(0, 1500);
     await waitFor(() => e.page.evaluate(() => scrollY > 1000), "整页滑不动");
-    for (const m of (await dev.api("GET", "/memory")).memories) await dev.api("DELETE", `/memory/${m.id}`);
+    for (const m of (await dev.api("GET", "/memory")).memories) await dev.api("DELETE", `/memory/${m.id}?updated=${m.updated}`);
     assert.deepEqual(e.errors, []);
     await e.close();
   });

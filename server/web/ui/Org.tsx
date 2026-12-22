@@ -369,7 +369,8 @@ function InvitesTab({ info }: { info: OrgInfo }) {
   const [role, setRole] = useState<OrgRole>("member");
   const [linkOpts, setLinkOpts] = useState({ role: "member" as OrgRole, days: 7, maxUses: 0 });
   const [fresh, setFresh] = useState<string | null>(null);
-  const { error, busy, act } = useAct();
+  const email = useAct();
+  const { error, busy, act, setError } = useAct();
   const { data, load, status } = useLoad(useCallback((signal: AbortSignal) => Promise.all([
     Orgs.invites(info.id, signal), admin ? Orgs.links(info.id, signal) : [],
   ]), [info.id, admin]));
@@ -383,13 +384,13 @@ function InvitesTab({ info }: { info: OrgInfo }) {
       <div className="section">
         <div className="section-head"><h2>{t("按邮箱邀请")}</h2></div>
         <p className="hint" style={{ marginBottom: 8 }}>{t("对方用这个邮箱登录后，在「设置 → 组织」里接受邀请。邮箱要经过登录服务确认。邀请 14 天内有效。")}</p>
-        <textarea className="textarea" rows={3} placeholder={t("每行一个邮箱，也可以用逗号分隔")} value={emails} onChange={(e) => setEmails(e.target.value)} />
+        <textarea className="textarea" rows={3} placeholder={t("每行一个邮箱，也可以用逗号分隔")} value={emails} disabled={email.busy} onChange={(e) => { email.setError(null); setEmails(e.target.value); }} />
         <div style={{ display: "flex", gap: 8, marginTop: 8, alignItems: "center" }}>
           {canInviteAs(info.role, "admin", info.policies.invite) && <select aria-label={t("邀请角色")} className="select" style={{ width: "auto" }} value={role} onChange={(e) => setRole(e.target.value as OrgRole)}>
             <option value="member">{roleLabel("member")}</option>
             <option value="admin">{roleLabel("admin")}</option>
           </select>}
-          <button className="btn primary" disabled={busy || !emails.trim()} onClick={() => act(async () => {
+          <button className="btn primary" disabled={email.busy || !emails.trim()} onClick={() => email.act(async () => {
             const list = emails.split(/[\s,，;；]+/).filter(Boolean);
             const r = await Orgs.invite(info.id, list, role);
             setEmails("");
@@ -397,6 +398,7 @@ function InvitesTab({ info }: { info: OrgInfo }) {
             load();
           })}>{t("邀请")}</button>
         </div>
+        {email.error && <p role="alert" className="error-text">{email.error}</p>}
         {status}
         {invites?.length === 0 && <p className="hint">{t("暂无待处理的邀请")}</p>}
         {invites && invites.length > 0 && <div className="list" style={{ marginTop: 14 }}>
@@ -404,12 +406,12 @@ function InvitesTab({ info }: { info: OrgInfo }) {
             <div className="row" key={i.id} style={{ alignItems: "center" }}>
               <div className="row-main"><div className="row-title">{i.email}</div>
                 <div className="row-meta"><span>{roleLabel(i.role)}</span><span>{t("{time} 前有效", { time: new Date(i.expires).toLocaleDateString(locale) })}</span></div></div>
-              {canInviteAs(info.role, i.role, info.policies.invite) && <button className="icon-btn" title={t("撤销邀请")} aria-label={t("撤销邀请")} onClick={async () => { if (await askConfirm(t("确认作废此邀请？"), { confirm: t("作废"), danger: true })) void act(async () => { await Orgs.revokeInvite(info.id, i.id); load(); }); }}><X size={15} /></button>}
+              {canInviteAs(info.role, i.role, info.policies.invite) && <button className="icon-btn" title={t("撤销邀请")} aria-label={t("撤销邀请")} onClick={async () => { if (await askConfirm(t("确认作废此邀请？"), { confirm: t("作废"), danger: true })) void email.act(async () => { await Orgs.revokeInvite(info.id, i.id); load(); }); }}><X size={15} /></button>}
             </div>
           ))}
         </div>}
       </div>
-      {admin && <div className="section">
+      {admin && <div className="section" onChange={() => setError(null)}>
         <div className="section-head"><h2>{t("邀请链接")}</h2></div>
         <p className="hint" style={{ marginBottom: 8 }}>{t("拿到链接并登录的人可以直接加入，适合没有邮箱或用访问令牌登录的成员。链接只显示一次。")}</p>
         <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
@@ -425,6 +427,7 @@ function InvitesTab({ info }: { info: OrgInfo }) {
           </select>
           <button className="btn" disabled={busy} onClick={() => act(async () => { const r = await Orgs.createLink(info.id, linkOpts); setFresh(joinURL(r.code)); load(); })}><Plus size={14} />{t("生成链接")}</button>
         </div>
+        {error && <p role="alert" className="error-text">{error}</p>}
         {fresh && <div className="notice" style={{ marginTop: 10 }}>
           <span className="mono" style={{ flex: 1, minWidth: 200, wordBreak: "break-all" }}>{fresh}</span>
           <button className="btn sm" onClick={() => copy(fresh)}><Copy size={14} />{t("复制")}</button>
@@ -442,7 +445,6 @@ function InvitesTab({ info }: { info: OrgInfo }) {
           })}
         </div>}
       </div>}
-      {error && <p className="error-text">{error}</p>}
     </>
   );
 }

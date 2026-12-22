@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { auth, saveBlob } from "../lib/api";
+import { Link } from "wouter";
+import { auth, APIError, saveBlob } from "../lib/api";
 import { CalAPI, calendarBlockReason, eventTarget, fmtDay, fmtTime, type CalSetup, type EventDraft } from "../lib/calendar";
 import { t } from "../lib/i18n";
 import { useStore } from "../lib/store";
@@ -15,6 +16,7 @@ export function usePlanCapture(read: () => PlanSource | Promise<PlanSource>, onC
   const [setup, setSetup] = useState<CalSetup>();
   const [events, setEvents] = useState<EventDraft[]>([]);
   const [busy, setBusy] = useState(false);
+  const [needsModel, setNeedsModel] = useState(false);
   const added = useRef<{source: string; remaining: EventDraft[]} | null>(null);
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
@@ -31,6 +33,7 @@ export function usePlanCapture(read: () => PlanSource | Promise<PlanSource>, onC
     const account = auth.userId;
     const current = () => alive.current && account === auth.userId;
     setBusy(true);
+    setNeedsModel(false);
     try {
       const {body, validate} = await read();
       if (!current()) return;
@@ -70,12 +73,17 @@ export function usePlanCapture(read: () => PlanSource | Promise<PlanSource>, onC
       setSetup(calendars);
       setEvents(pending);
     } catch (e) {
-      if (current()) toast(errorText(e));
+      if (current() && e instanceof APIError && e.code === "model_required") setNeedsModel(true);
+      else if (current()) toast(errorText(e));
     } finally {
       if (current()) setBusy(false);
     }
   }
   const dialogs = <>
+    {needsModel && <Modal title={t("自动识别需要模型")} onClose={() => setNeedsModel(false)}
+      actions={<Link className="btn primary" href="/settings#providers">{t("设置 → 模型服务商")}</Link>}>
+      <p>{t("尚未添加。请先配置模型，也可在日历中点「新建」，或在待办中点「记到收件箱」。")}</p>
+    </Modal>}
     {events.length > 0 && setup && !setup.calendars.some(eventTarget) &&
       <PendingEvents setup={setup} events={events} busy={busy} close={() => setEvents([])} retry={() => void schedule(true)} />}
     {events.length > 0 && setup?.calendars.some(eventTarget) && <EventDialog key={events.length} value={newEventFromDraft(events[0])} setup={setup}
