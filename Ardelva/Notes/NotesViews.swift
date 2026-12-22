@@ -646,27 +646,43 @@ struct NotesFolderView: View {
         } else {
             let special = notes.specialKeys(NoteTemplates.settings(store.settings))
             let items = notes.children(of: folder).filter { !notes.isSpecial($0.path, keys: special) }
-            ForEach(items.filter(\.isReadme)) { item in
-                row(item, depth: 0).contextMenu { itemMenu(item) }
-            }
-            let folders = items.filter(\.isDir)
-            if !folders.isEmpty {
-                LibraryGrid {
-                    ForEach(folders) { item in
-                        LibraryTile(name: item.name, symbol: "folder", place: .personal(item.path))
-                            .contextMenu {
-                                if notes.cloudAPI != nil {
-                                    Button("图标…", systemImage: "face.smiling") { folderIconFor = item.path }
-                                }
-                                itemMenu(item)
-                            }
-                    }
+            if items.isEmpty {
+                Text("还没有笔记").foregroundStyle(Theme.secondaryInk)
+            } else {
+                let sort = workspace.fileSort
+                let folders = sort.ordered(items.filter(\.isDir), modified: { $0.modified }, size: { _ in nil })
+                let files = sort.ordered(items.filter { !$0.isDir && !$0.isReadme }, modified: { $0.modified }, size: { $0.size })
+                LibraryFileHeader()
+                ForEach(items.filter(\.isReadme) + folders + files) { item in
+                    personalFileRow(item, workspace: workspace)
                 }
             }
-            ForEach(items.filter { !$0.isDir && !$0.isReadme }) { item in
-                row(item, depth: 0).contextMenu { itemMenu(item) }
+        }
+    }
+
+    private func personalFileRow(_ item: NotesStore.Item, workspace: LibraryWorkspace) -> some View {
+        let symbol = item.isDir ? "folder.fill" : item.isMarkdown ? "doc.text" :
+            WebPreview.isWebFile(item.path) ? "globe" : NotePaths.isImage(item.path) ? "photo" : "paperclip"
+        return Button {
+            if item.isDir { workspace.request = .personal(item.path) }
+            else if item.isMarkdown { open(item.path) }
+            else { openAttachment(item) }
+        } label: {
+            LibraryFileRow(name: item.displayName, symbol: symbol,
+                           icon: item.isDir ? notes.folderIcon(item.path) : notes.icon(item),
+                           modified: item.modified == .distantPast ? nil : item.modified,
+                           size: item.isDir ? nil : item.size,
+                           suggestion: item.isMarkdown && NoteSuggestionStore.shared.count(forPath: item.path) > 0)
+        }
+        .buttonStyle(.plain)
+        .overlay(alignment: .trailing) {
+            if !item.isDir && !item.isMarkdown { moreButton(item) }
+        }
+        .contextMenu {
+            if item.isDir, notes.cloudAPI != nil {
+                Button("图标…", systemImage: "face.smiling") { folderIconFor = item.path }
             }
-            if items.isEmpty { Text("还没有笔记").foregroundStyle(Theme.secondaryInk) }
+            itemMenu(item)
         }
     }
 
@@ -795,7 +811,7 @@ struct NotesFolderView: View {
         } else if WebPreview.isWebFile(it.path) {
             // 网页 / SVG：在 App 里打开（脚本能运行），长按可以分享
             HStack {
-                Button { openWeb(it) } label: {
+                Button { openAttachment(it) } label: {
                     Label(it.name, systemImage: "globe").appFont(.body).foregroundStyle(Theme.secondaryInk)
                         .lineLimit(1).truncationMode(.tail)
                 }
@@ -807,10 +823,7 @@ struct NotesFolderView: View {
         } else {
             // 其他附件（图片、PDF、Office、音频、视频…）：点了用系统预览，「⋯」里可以分享
             HStack {
-                Button {
-                    if NotePaths.isDocument(it.path) { path.append(.network(NotePaths.documentScreen(it.path), it.name)) }
-                    else { previewFile = notes.url(it.path) }
-                } label: {
+                Button { openAttachment(it) } label: {
                     Label(it.name, systemImage: NotePaths.isImage(it.path) ? "photo" : "paperclip")
                         .appFont(.body).foregroundStyle(Theme.secondaryInk)
                         .lineLimit(1).truncationMode(.tail)
@@ -841,8 +854,16 @@ struct NotesFolderView: View {
 
     private func open(_ p: String) { path.append(.note(p)) }
 
-    private func openWeb(_ it: NotesStore.Item) {
-        if let page = WebPreview.page(forFile: notes.url(it.path)) { webPage = NoteDetailView.WebPage(html: page, title: it.name) }
+    private func openAttachment(_ item: NotesStore.Item) {
+        if WebPreview.isWebFile(item.path) {
+            if let page = WebPreview.page(forFile: notes.url(item.path)) {
+                webPage = NoteDetailView.WebPage(html: page, title: item.name)
+            }
+        } else if NotePaths.isDocument(item.path) {
+            path.append(.network(NotePaths.documentScreen(item.path), item.name))
+        } else {
+            previewFile = notes.url(item.path)
+        }
     }
 
     private func openDaily() {

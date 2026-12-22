@@ -303,6 +303,7 @@
 "修改失败：%@" = "Couldn't update: %@";
 "修改定时任务" = "Edit scheduled task";
 "修改建议" = "Edit suggestion";
+"修改日期" = "Date Modified";
 "修改笔记" = "Edit note";
 "修改表格" = "Update table";
 "修改表格结构" = "Change table columns";
@@ -468,6 +469,7 @@
 "助理通过 search_web 工具搜索；保存多个时，助理也可以指定用哪一个。" = "The assistant searches with the search_web tool; if you save several, it can pick which one to use.";
 "勾选" = "Checkbox";
 "勾选的 %lld 行" = "%lld selected rows";
+"升序" = "Ascending";
 "单次任务最大步数：%lld" = "Max steps per task: %lld";
 "危险" = "Danger";
 "历史版本" = "Version history";
@@ -604,6 +606,7 @@
 "复杂任务，想得更久更周全" = "For complex tasks: thinks longer and more thoroughly";
 "外部 API 调用" = "External API calls";
 "外部服务" = "Services";
+"大小" = "Size";
 "大纲" = "Outline";
 "失败" = "Failure";
 "失败：%@" = "Failed: %@";
@@ -826,6 +829,7 @@
 "成功：%lld KB 音频，用时 %lld 毫秒，正在播放" = "Success: %1$lld KB of audio in %2$lld ms, now playing";
 "我" = "Me";
 "我的分享" = "My shared links";
+"所有者" = "Owner";
 "手动修改" = "Edited manually";
 "手动删除" = "Deleted manually";
 "手动添加" = "Added manually";
@@ -1414,6 +1418,7 @@
 "空响应" = "Empty response";
 "空白" = "Blank";
 "空白页" = "Blank page";
+"空间所有者" = "Space owner";
 "空间概览" = "Space overview";
 "立即整理" = "Consolidate now";
 "立即检查" = "Check now";
@@ -1808,6 +1813,7 @@
 "附件不可用，请重新选择文件" = "Attachment unavailable. Choose the file again.";
 "附件名称" = "Attachment name";
 "附件：%@" = "Attachment: %@";
+"降序" = "Descending";
 "随心聊" = "Quick chat";
 "需要你确认" = "Needs your approval";
 "需要在高德开放平台申请「Web 服务」类型的 Key。国内地点更全，坐标为 GCJ-02。" = "Needs a \"Web Service\" key from the Amap Open Platform. Better coverage in mainland China; coordinates are GCJ-02.";

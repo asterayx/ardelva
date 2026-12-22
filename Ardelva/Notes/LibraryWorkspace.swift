@@ -13,6 +13,7 @@ enum LibraryPlace: Equatable {
 final class LibraryWorkspace {
     var current: LibraryPlace = .home
     var request: LibraryPlace?
+    var fileSort = LibraryFileSort()
     let catalog = LibraryCatalog()
 }
 
@@ -25,11 +26,10 @@ final class LibraryCatalog {
     }
 
     private struct SpaceList: Decodable { let spaces: [LibraryRoom] }
-    private struct Contents: Decodable { let items: [LibraryEntry] }
 
     private(set) var org: String?
     private(set) var rooms: [LibraryRoom] = []
-    private(set) var contents: [String: [LibraryEntry]] = [:]
+    private(set) var contents: [String: LibraryRoomContents] = [:]
     private(set) var failed = Set<String>()
     private(set) var revision = 0
     @ObservationIgnored private var account: String?
@@ -83,9 +83,9 @@ final class LibraryCatalog {
         let task = Task { @MainActor in
             defer { if ticket == revision { loads[id] = nil } }
             do {
-                let result = try await api.request("GET", "/o/" + org + "/spaces/" + id, as: Contents.self)
+                let result = try await api.request("GET", "/o/" + org + "/spaces/" + id + "?sizes=1", as: LibraryRoomContents.self)
                 guard ticket == revision, !Task.isCancelled else { return }
-                contents[id] = result.items.filter(\.isContent)
+                contents[id] = result
             } catch {
                 if ticket == revision && !Task.isCancelled { failed.insert(id) }
             }
@@ -178,7 +178,6 @@ struct LibraryTile: View {
     let name: String
     let symbol: String
     let place: LibraryPlace
-    var count: Int?
     var tone: Color = Theme.lake
 
     var body: some View {
@@ -187,9 +186,6 @@ struct LibraryTile: View {
                 Image(systemName: symbol).shortcutIcon(tone)
                 Text(name).appFont(.body, weight: .medium).lineLimit(1)
                 Spacer(minLength: 0)
-                if let count {
-                    Text(count, format: .number).monospacedDigit().foregroundStyle(.secondary)
-                }
             }
             .padding(14).shortcutTile()
         }
@@ -207,7 +203,7 @@ struct LibraryOverview: View {
                 if workspace.catalog.org == org {
                     ForEach(workspace.catalog.rooms) { room in
                         LibraryTile(name: room.name, symbol: "person.2",
-                                    place: .network(path: "/spaces?org=" + org + "&space=" + room.id, title: room.name))
+                                    place: .room(id: room.id, folder: ""))
                     }
                 }
             } else {
@@ -235,8 +231,7 @@ struct LibraryRoomPane: View {
                 let url = "/spaces?org=" + org + "&space=" + id
                 HStack {
                     Button {
-                        let parent = NotePaths.parent(folder)
-                        workspace.request = parent.isEmpty ? .network(path: url, title: room.name) : .room(id: id, folder: parent)
+                        workspace.request = folder.isEmpty ? .home : .room(id: id, folder: NotePaths.parent(folder))
                     } label: {
                         Label(folder.isEmpty ? String(localized: "知识库首页") : room.name + " / " + folder,
                               systemImage: "chevron.left").lineLimit(1).truncationMode(.middle)
@@ -248,8 +243,8 @@ struct LibraryRoomPane: View {
                 }
                 .appFont(.subheadline).foregroundStyle(Theme.secondaryInk)
                 .buttonStyle(.plain).listRowSeparator(.hidden)
-                if let items = catalog.contents[id] {
-                    contents(items, url: url)
+                if let roomContents = catalog.contents[id] {
+                    contents(roomContents.items, url: url, owner: roomContents.ownerName ?? "—")
                 } else if catalog.failed.contains(id) {
                     Button("重试") { Task { await catalog.loadRoom(id, api: cloud.api) } }
                 } else { ProgressView() }
@@ -266,7 +261,7 @@ struct LibraryRoomPane: View {
         .refreshable { await catalog.load(cloud.api, preferred: notes.library.organization) }
     }
 
-    @ViewBuilder private func contents(_ items: [LibraryEntry], url: String) -> some View {
+    @ViewBuilder private func contents(_ items: [LibraryEntry], url: String, owner: String) -> some View {
         if notes.library.tab == "tags" {
             let tags = Set(items.flatMap { $0.tags ?? [] }).sorted()
             ForEach(tags, id: \.self) { tag in
@@ -275,29 +270,37 @@ struct LibraryRoomPane: View {
             if tags.isEmpty { Text("没有找到").foregroundStyle(.secondary) }
         } else {
             let level = LibraryLevel(items, folder: folder, tab: notes.library.tab)
-            files(level.files.filter { $0.isReadme }, url: url)
-            if !level.folders.isEmpty {
-                LibraryGrid {
-                    ForEach(level.folders, id: \.name) { sub in
-                        LibraryTile(name: sub.name, symbol: "folder",
-                                    place: .room(id: id, folder: NotePaths.join(folder, sub.name)), count: sub.count)
-                    }
+            let sort = workspace.fileSort
+            let folders = sort.ordered(level.folders, modified: { $0.modified }, size: { _ in nil })
+            let documents = sort.ordered(level.files.filter { !$0.isReadme }, modified: { $0.modified }, size: { $0.size })
+            if !folders.isEmpty || !level.files.isEmpty { LibraryFileHeader(enterprise: true) }
+            files(level.files.filter(\.isReadme), url: url, owner: owner)
+            ForEach(folders, id: \.name) { sub in
+                Button { workspace.request = .room(id: id, folder: NotePaths.join(folder, sub.name)) } label: {
+                    LibraryFileRow(name: sub.name, symbol: "folder.fill", modified: sub.modified,
+                                   size: nil, owner: owner, count: sub.count)
                 }
+                .buttonStyle(.plain)
             }
-            files(level.files.filter { !$0.isReadme }, url: url)
+            files(documents, url: url, owner: owner)
             if level.files.isEmpty && level.folders.isEmpty { Text("没有找到").foregroundStyle(.secondary) }
         }
     }
 
-    private func files(_ entries: [LibraryEntry], url: String) -> some View {
+    private func files(_ entries: [LibraryEntry], url: String, owner: String? = nil) -> some View {
         ForEach(entries) { entry in
             NetworkLibraryLink(path: url + "&item=" + entry.id, title: entry.displayName) {
-                HStack(spacing: 12) {
-                    Image(systemName: entry.symbol).foregroundStyle(Theme.action).frame(width: 20)
-                    Text(entry.displayName).lineLimit(2)
-                    Spacer(minLength: 0)
+                if let owner {
+                    LibraryFileRow(name: entry.displayName, symbol: entry.symbol, icon: entry.icon,
+                                   modified: entry.modified, size: entry.size, owner: owner)
+                } else {
+                    HStack(spacing: 12) {
+                        Image(systemName: entry.symbol).foregroundStyle(Theme.action).frame(width: 20)
+                        Text(entry.displayName).lineLimit(2)
+                        Spacer(minLength: 0)
+                    }
+                    .frame(minHeight: 40).contentShape(Rectangle())
                 }
-                .frame(minHeight: 40).contentShape(Rectangle())
             }
         }
     }

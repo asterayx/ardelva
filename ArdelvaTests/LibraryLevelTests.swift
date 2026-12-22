@@ -36,6 +36,54 @@ final class LibraryLevelTests: XCTestCase {
         XCTAssertNil(disabled.selected("b"))
     }
 
+    func testSpaceFileMetadataUsesOwnerAndVisibleDescendants() throws {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .millisecondsSince1970
+        let room = try decoder.decode(LibraryRoomContents.self, from: Data("""
+        {"owner":"u1","people":[{"id":"u1","name":"小陈"},{"id":"u2","name":"小王"}],"items":[
+          {"id":"a","title":"产品/版本/说明","author":"u2","deleted":0,"modified":2000,"size":14},
+          {"id":"b","title":"产品/计划","deleted":0,"modified":1000,"size":0},
+          {"id":"c","title":"产品/报价","format":"table","deleted":0,"modified":3000,"size":null},
+          {"id":"d","title":"产品/旧稿","deleted":1,"modified":4000},
+          {"id":"e","title":"模板/正文","deleted":0,"modified":5000}
+        ]}
+        """.utf8))
+        XCTAssertEqual(room.ownerName, "小陈")
+        XCTAssertEqual(room.items.map(\.id), ["a", "b", "c"])
+        XCTAssertEqual(room.items.map(\.size), [14, 0, nil])
+        let files = LibraryLevel(room.items, folder: "", tab: "files")
+        XCTAssertEqual(files.folders.first?.modified, Date(timeIntervalSince1970: 2))
+        let tables = LibraryLevel(room.items, folder: "", tab: "tables")
+        XCTAssertEqual(tables.folders.first?.modified, Date(timeIntervalSince1970: 3))
+    }
+
+    func testFileSortTogglesAndKeepsMissingMetadataLast() throws {
+        let room = try JSONDecoder().decode(LibraryRoomContents.self, from: Data("""
+        {"items":[
+          {"id":"a","title":"1","deleted":0,"size":4,"modified":20},
+          {"id":"b","title":"2","deleted":0,"size":0,"modified":30},
+          {"id":"c","title":"3","deleted":0},
+          {"id":"d","title":"10","deleted":0,"size":4,"modified":20}
+        ]}
+        """.utf8))
+        XCTAssertNil(room.ownerName)
+        var sort = LibraryFileSort()
+        func ids() -> [String] {
+            sort.ordered(room.items, modified: { $0.modified }, size: { $0.size }).map(\.id)
+        }
+        XCTAssertEqual(ids(), ["a", "b", "c", "d"])
+        sort.select(.name)
+        XCTAssertEqual(ids(), ["d", "c", "b", "a"])
+        sort.select(.size)
+        XCTAssertEqual(ids(), ["a", "d", "b", "c"])
+        sort.select(.size)
+        XCTAssertEqual(ids(), ["b", "a", "d", "c"])
+        sort.select(.modified)
+        XCTAssertEqual(ids(), ["b", "a", "d", "c"])
+        sort.select(.modified)
+        XCTAssertEqual(ids(), ["a", "d", "b", "c"])
+    }
+
     func testCurrentFolderAndTab() throws {
         let data = Data("""
         [

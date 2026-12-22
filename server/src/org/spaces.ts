@@ -379,9 +379,20 @@ export class Spaces {
     }
     return result;
   }
-  private list(space: string) {
+  private list(space: string, sizes = false) {
+    // Only the file browser requests sizes. Use the current revision and the
+    // stored object length, never load document bodies or download objects.
+    // Legacy file parts are base64 chunks indexed by character offset.
+    const sizeColumn = sizes ? `, CASE
+      WHEN kind='table' OR deleted<>0 THEN NULL
+      WHEN kind='file' THEN (SELECT CASE WHEN part=-1 THEN CAST(data AS INTEGER)
+        ELSE (part+length(rtrim(data,'=')))*3/4 END
+        FROM space_files WHERE item=space_items.id ORDER BY part DESC LIMIT 1)
+      ELSE (SELECT octet_length(v.text) FROM space_versions v
+        WHERE v.item=space_items.id AND v.rev=space_items.rev)
+      END AS size` : "";
     return this.db
-      .exec<ItemRow>(`SELECT ${itemCols} FROM space_items WHERE space=? ORDER BY modified DESC`, space)
+      .exec<ItemRow>(`SELECT ${itemCols}${sizeColumn} FROM space_items WHERE space=? ORDER BY modified DESC`, space)
       .toArray()
       .map(meta);
   }
@@ -668,7 +679,7 @@ export class Spaces {
       const items = unchanged ? [] : paged
         ? db.exec<ItemRow>(`SELECT ${itemCols} FROM space_items WHERE space=? AND (? OR deleted=0) AND id NOT IN (SELECT value FROM json_each(?))
             ORDER BY modified DESC,id LIMIT 101 OFFSET ?`, space, editor ? 1 : 0, JSON.stringify(denied),start).toArray().map(meta)
-        : this.list(space).filter(i => (!i.deleted || editor)&&!denied.includes(i.id));
+        : this.list(space, b.sizes === true).filter(i => (!i.deleted || editor)&&!denied.includes(i.id));
       const more = paged && items.length > 100;
       if (more) items.pop();
       if (paged) projectAttachments(db, space, items, denied);
