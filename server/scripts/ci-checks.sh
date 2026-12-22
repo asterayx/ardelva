@@ -16,6 +16,7 @@ case "${1:-}" in
     node test/auth-e2e.mjs --demo
     WEB_ENGINES=chromium node test/links-web.mjs
     node test/web-english.mjs
+    node test/web-a11y.mjs
     ;;
   upgrade)
     (cd ../previous/server && npm ci && npm run build && SANDBOX=off npm run selfhost:prepare)
@@ -88,6 +89,7 @@ case "${1:-}" in
     node test/browser-fullscreen.mjs
     node test/chat-e2e.mjs
     node test/web-english.mjs
+    node test/web-a11y.mjs
     ;;
   session)
     npm run test:session

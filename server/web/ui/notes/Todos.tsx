@@ -66,7 +66,8 @@ export function TaskRow({ t, today, onOpen, showPath = true, selected, onSelect,
       onMouseDown={() => onSelect?.()}
       onContextMenu={readOnly?undefined:(e) => menu.open(e, items(e.currentTarget))}>
       <label className="todo-check"><input type="checkbox" className="cm-task" aria-label={plainTask(t.text)} checked={t.done} disabled={readOnly} onChange={() => { setErr(null); void toggleTask(t, toast).catch(fail); }} /></label>
-      <div className="todo-main" onClick={() => onOpen?.(t)} role={onOpen ? "button" : undefined}>
+      {/* 点整块打开笔记；键盘由列表处理（↑↓ 选、回车打开），这里不标成按钮：里面还有改日期的按钮 */}
+      <div className="todo-main" onClick={() => onOpen?.(t)}>
         <span className="todo-text">{t.priority && <span className="todo-prio">{PRIORITY_SIGN[t.priority]}</span>}<TaskText text={suffix ? t.text.slice(0, suffix.index).trimEnd() : t.text} />{suffix && <span className="mail-detail-label"> {suffix[1]}</span>}</span>
         <span className="todo-meta">
           {suffix && <span className="mail-inline-label">{suffix[1]}</span>}

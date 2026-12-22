@@ -179,6 +179,9 @@ class CheckboxWidget extends WidgetType {
     box.type = "checkbox";
     box.className = "cm-task";
     box.checked = this.checked;
+    // 读屏软件读出这条待办的内容（去掉日期、优先级这些标记）
+    const line = view.state.doc.lineAt(this.pos).text;
+    box.setAttribute("aria-label", parseTaskLine(line)?.text.trim() || tr("完成"));
     box.addEventListener("mousedown", (e) => e.preventDefault());
     box.addEventListener("click", (e) => {
       // 不让浏览器自己切换勾选状态：重复待办在上面插入新行后，这个位置的勾选框仍是「未完成」，由文档决定
