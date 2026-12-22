@@ -229,8 +229,21 @@ try {
     assert.equal(await page.locator(".todo-add-input").count(), 1);
     const tabs = await lead.boundingBox();
     const form = await page.locator(".topbar .plan-input").boundingBox();
-    assert.ok(tabs.x + tabs.width <= form.x && form.x + form.width <= width);
-    assert.ok(Math.abs(tabs.y + tabs.height / 2 - form.y - form.height / 2) <= 1);
+    assert.ok(form.x + form.width <= width);
+    if (width <= 600) {
+      assert.ok(tabs.y + tabs.height + 6 <= form.y);
+      assert.ok(form.width >= width - 32 && form.height >= 44);
+      assert.ok((await input.boundingBox()).width >= width - 100);
+      assert.ok(await page.locator(".topbar").evaluate(el => el.scrollWidth <= el.clientWidth));
+      if (href === "/plan") {
+        assert.ok(await page.locator(".plan-page").evaluate(el => el.scrollWidth <= el.clientWidth));
+        const more = await page.locator(".plan-more").boundingBox();
+        assert.ok(more.x + more.width <= width - 16);
+      }
+    } else {
+      assert.ok(tabs.x + tabs.width <= form.x);
+      assert.ok(Math.abs(tabs.y + tabs.height / 2 - form.y - form.height / 2) <= 1);
+    }
     assert.ok((await input.boundingBox()).width >= 80);
     if (process.env.WEB_SHOTS) await page.locator(".topbar").screenshot({path:process.env.WEB_SHOTS + "/plan-" + width + ".png"});
   }
@@ -280,7 +293,7 @@ try {
   assert.equal(await input.inputValue(), "");
   assert.deepEqual(forbidden, []);
   assert.deepEqual(leaks, []);
-  console.log("✓ 计划三页同一行输入、跨页保留、日历加待办、待办加日程、混合批次取消后续办");
+  console.log("✓ 计划页共用输入框、手机分行布局、跨页保留、日历加待办、待办加日程、混合批次取消后续办");
   // An ellipsized calendar name must never hide the separate permission label.
   for (const [rights, label, width] of [["read","只读",320],["bind","可新建",390],["write","可新建",1366]]) {
     access = rights;
