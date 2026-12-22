@@ -40,7 +40,7 @@ import { localName, type FolderKind, type NoteLang } from "./lang";
 import type { PropValue } from "./properties";
 import { headingRename, rewriteHeadingLinks } from "./structure";
 import type { NoteKind, NoteMeta, SaveResult, TrashEntry } from "./types";
-import { DUE_SYSTEM, dateFromWord, dueInText, dueUserMessage, looksTimed, parseDueReply, listedTasks, runTaskQuery, setTaskDateInNote, todoCalendar, toggleTask, type DateField, type NoteTask } from "./todo";
+import { DUE_SYSTEM, dateFromWord, dueInText, dueUserMessage, looksTimed, parseDueReply, listedTasks, runTaskQuery, setTaskDateInNote, todoCalendar, toggleTask, taskUndo, undoTaskChange, type TaskUndo, type DateField, type NoteTask } from "./todo";
 import { DEFAULT_TEMPLATES, DEFAULT_TEMPLATES_EN, OBSOLETE_TEMPLATES, dailyPath, defaultTemplates, noteSettings, nowParts, renderTemplate, templatePath, type NoteSettings } from "./template";
 import { importReport } from "./importReport";
 import { ImportError, importDocuments, type ImportResult, type ImportDeps } from "./importer";
@@ -1057,24 +1057,37 @@ export class NotesService {
     throw new NoteError("这条待办在别处被改过了，请刷新后再试", 409);
   }
 
-  async toggleTaskIn(input: { id?: string; path?: string; line: number; raw?: string }, device: string | null): Promise<SaveResult> {
+  async toggleTaskIn(input: { id?: string; path?: string; rev?: number; line: number; raw?: string }, device: string | null) {
     const r = this.find(input);
     if (!r || r.deleted || r.kind !== "md") throw new NoteError("笔记不存在", 404);
+    if (input.rev != null && r.rev !== input.rev) throw new NoteError("笔记已变化，请刷新", 409);
     const line = this.taskLine(r, Number(input.line), input.raw);
     const res = toggleTask(r.content ?? "", line, this.today());
     if (!res) throw new NoteError("那一行不是待办", 400);
-    return this.saveMd({ id: r.id, path: r.path, baseRev: r.rev, content: res.text }, device);
+    const saved = await this.saveMd({ id: r.id, path: r.path, baseRev: r.rev, content: res.text }, device, () => {});
+    return { ...saved, undo: taskUndo(r.id, saved.note.rev, line, r.content ?? "", res.text, res.inserted) };
   }
 
-  async setTaskDateIn(input: { id?: string; path?: string; line: number; raw?: string; field: DateField; value: string | null }, device: string | null): Promise<SaveResult> {
+  async setTaskDateIn(input: { id?: string; path?: string; rev?: number; line: number; raw?: string; field: DateField; value: string | null }, device: string | null) {
     const r = this.find(input);
     if (!r || r.deleted || r.kind !== "md") throw new NoteError("笔记不存在", 404);
     if (!["due", "scheduled", "start"].includes(input.field)) throw new NoteError("只能改到期、计划、开始日期");
     if (input.value !== null && !/^\d{4}-\d{2}-\d{2}$/.test(String(input.value))) throw new NoteError("日期格式应为 YYYY-MM-DD");
+    if (input.rev != null && r.rev !== input.rev) throw new NoteError("笔记已变化，请刷新", 409);
     const line = this.taskLine(r, Number(input.line), input.raw);
     const text = setTaskDateInNote(r.content ?? "", line, input.field, input.value);
     if (text === null) throw new NoteError("那一行不是待办", 400);
-    return this.saveMd({ id: r.id, path: r.path, baseRev: r.rev, content: text }, device);
+    const saved = await this.saveMd({ id: r.id, path: r.path, baseRev: r.rev, content: text }, device, () => {});
+    return { ...saved, undo: taskUndo(r.id, saved.note.rev, line, r.content ?? "", text) };
+  }
+
+  async undoTask(input: TaskUndo, device: string | null): Promise<SaveResult> {
+    const r = this.find({ id: input.id });
+    if (!r || r.deleted || r.kind !== "md") throw new NoteError("笔记不存在", 404);
+    const text = undoTaskChange(r.content ?? "", r.rev, input);
+    if (text === null) throw new NoteError("笔记已变化，请刷新", 409);
+    // 在 saveMd 异步计算哈希后仍须严格匹配版本，不能走自动合并。
+    return this.saveMd({ id: r.id, path: r.path, baseRev: r.rev, content: text }, device, () => {});
   }
 
   // MARK: 待办的日历订阅
