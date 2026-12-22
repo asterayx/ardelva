@@ -126,4 +126,57 @@ public final class Shell {
         }
         return b.append('"').toString();
     }
+
+    /** 单个文件保存上限（50 MB，避免桥接传超大 base64 撑爆内存） */
+    public static final int MAX_SAVE_BYTES = 50 * 1024 * 1024;
+
+    /** 清洗文件名：去掉路径分隔符、控制字符和开头的点，限制长度，空时退回 fallback */
+    public static String sanitizeFilename(String raw, String fallback) {
+        String fb = (fallback == null || fallback.trim().isEmpty()) ? "download" : fallback.trim();
+        if (raw == null) return fb;
+        String s = raw.trim();
+        int slash = Math.max(s.lastIndexOf('/'), s.lastIndexOf('\\'));
+        if (slash >= 0) s = s.substring(slash + 1);
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c < 0x20 || c == 0x7f || c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') {
+                out.append('_');
+            } else {
+                out.append(c);
+            }
+        }
+        String cleaned = out.toString().replaceAll("\\s+", " ").trim();
+        while (cleaned.startsWith(".")) cleaned = cleaned.substring(1).trim();
+        if (cleaned.isEmpty()) return fb;
+        if (cleaned.length() > 120) {
+            int dot = cleaned.lastIndexOf('.');
+            if (dot > 0 && cleaned.length() - dot <= 16) {
+                String ext = cleaned.substring(dot);
+                cleaned = cleaned.substring(0, 120 - ext.length()) + ext;
+            } else {
+                cleaned = cleaned.substring(0, 120);
+            }
+        }
+        return cleaned;
+    }
+
+    /** 规范化 MIME 类型，非法时退回 application/octet-stream */
+    public static String safeMimeType(String raw) {
+        if (raw == null) return "application/octet-stream";
+        String base = raw.split(";", 2)[0].trim().toLowerCase(Locale.ROOT);
+        if (base.matches("[a-z0-9][a-z0-9!#$&^_.+-]{0,63}/[a-z0-9][a-z0-9!#$&^_.+-]{0,63}")) return base;
+        return "application/octet-stream";
+    }
+
+    /** 组装系统分享文本：校验可选链接必须是 http(s)，将正文与链接拼成非空文本 */
+    public static String sharePayload(String text, String url) {
+        String t = text == null ? "" : text.trim();
+        String u = url == null ? "" : url.trim();
+        if (!u.isEmpty() && originOf(u) == null) throw new IllegalArgumentException("只支持分享 http 和 https 链接");
+        if (t.isEmpty() && u.isEmpty()) throw new IllegalArgumentException("没有可分享的内容");
+        if (t.isEmpty()) return u;
+        if (u.isEmpty()) return t;
+        return t + "\n" + u;
+    }
 }
