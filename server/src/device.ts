@@ -12,7 +12,7 @@ import { TablesService } from "./tables";
 import { needsDirectories, seedDirectories, type DirectorySource } from "./tables/personalDirectory";
 
 export async function deviceRequest(req:Request, sql:SqlStorage, bucket:R2Bucket,
-    changed:(kind:string,id?:string|null)=>void,zone:string,nativePages?:()=>Promise<DirectorySource>) {
+    changed:(kind:string,id?:string|null)=>void,zone:string,nativePages?:()=>Promise<DirectorySource>,apps?:import("./apps/deviceBridge").DeviceApps) {
   const url=new URL(req.url);
   const seg=url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
   const timeZone=()=>zone;
@@ -93,6 +93,7 @@ export async function deviceRequest(req:Request, sql:SqlStorage, bucket:R2Bucket
       .filter(x=>!x.deleted&&x.kind==="md").slice(0,max).map(x=>({id:x.id,title:x.title||x.path,path:x.path})),
     changed:id=>changed("tables",id)});
   tables.init();
+  if(apps && seg[0]==="light-apps")return (await import("./apps/deviceApps")).deviceApps(req,sql,tables,apps);
   if (seg[0] === "notes" && seg[1] === "_folder") {
     const folder = notes.find({id:url.searchParams.get("id")});
     if (!folder || folder.deleted || folder.kind !== "dir") return Response.json({error:"工作文件夹已不存在，请重新选择"},{status:404});

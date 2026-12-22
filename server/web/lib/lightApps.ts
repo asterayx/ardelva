@@ -8,7 +8,7 @@ export type AppStart = { kind: "chat"; questions: Question[] }
   | { kind: "journal"; day: string; noteId: string; questions?: Question[] }
   | { kind: "library"; id?:string };
 
-export const canMakeApp = () => !auth.localLibrary && !auth.demoReader;
+export const canMakeApp = () => !auth.localLibrary || auth.demoReader;
 export const useAppStart = create<{ start?: AppStart }>(() => ({}));
 export function openApps(start: AppStart = {kind:"library"}) {
   if (canMakeApp()) useAppStart.setState({ start });

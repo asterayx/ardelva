@@ -12,7 +12,7 @@ interface Host {
   atomic<T>(work:()=>T):T;
   search?:(query:string)=>Promise<SearchHit[]>;
   execute(data:string, validate:()=>void):Promise<string>;
-  record(run:AppRun, title:string, inputs:string):void;
+  record?(run:AppRun, title:string, inputs:string):void;
 }
 
 function validRows(value:unknown): asserts value is AppRows {
@@ -149,9 +149,11 @@ export class AppRuns {
       r.status="done";
       if(trial) return r;
       this.h.atomic(()=>{
-        r.conv=crypto.randomUUID().toUpperCase();
-        this.h.record(r,def.name,inputs.map(f=>f.label+" · "+f.value).join("\n"));
-        this.h.tables.journal?.result(r.run,r.conv,def.name,r.file?.name);
+        if(this.h.record){
+          r.conv=crypto.randomUUID().toUpperCase();
+          this.h.record(r,def.name,inputs.map(f=>f.label+" · "+f.value).join("\n"));
+          this.h.tables.journal?.result(r.run,r.conv,def.name,r.file?.name);
+        }
         this.update(r);
       });
       return r;

@@ -17,7 +17,9 @@ export async function testDemo(base,token,setUser,loginPhone) {
     const searchQuestion=body.messages.some(m=>m.role==="user"&&JSON.stringify(m.content).includes("DEMO_COMPANY_SEARCH"));
     const searchCall=searchQuestion && body.tools?.some(t=>t.function?.name==="company_search") && !body.messages.some(m=>m.role==="tool");
     const brandLink=system.match(/企业品牌规范的可点击来源：(\[\[org:[^\]]+\]\])/)?.[1]??"";
-    const content=searchQuestion?(body.messages.some(m=>m.role==="tool")?"企业检索完成":"没有企业检索工具"):companyQuestion?"企业技能已应用\n\n[[品牌规范]]\n\n"+brandLink+"\n\n[[个人品牌规范]]":plan?JSON.stringify({items:[{kind:"task",title:"准备演示方案",due:""}]}):"演示助理已经收到问题";
+    const content=system.includes("可重复执行的具体步骤")?JSON.stringify({
+      name:"个人摘要",output:"document",instructions:"提炼摘要",inputs:[{label:"材料",kind:"text",value:""}],
+    }):searchQuestion?(body.messages.some(m=>m.role==="tool")?"企业检索完成":"没有企业检索工具"):companyQuestion?"企业技能已应用\n\n[[品牌规范]]\n\n"+brandLink+"\n\n[[个人品牌规范]]":plan?JSON.stringify({items:[{kind:"task",title:"准备演示方案",due:""}]}):"演示助理已经收到问题";
     res.writeHead(200,{"content-type":"application/json"});
     const save=body.tools?.some(t=>t.function?.name==="note_create") && JSON.stringify(body.messages).includes("请保存演示笔记") && !body.messages.some(m=>m.role==="tool");
     const message=searchCall?{role:"assistant",content:"",tool_calls:[{id:"company_find",type:"function",function:{name:"company_search",arguments:JSON.stringify({query:"访客检索口令"})}}]}:companyCall?{role:"assistant",content:"",tool_calls:[{id:"company_load",type:"function",function:{name:"company_skill_load",arguments:JSON.stringify({name:selected})}}]}:save?{role:"assistant",content:"",tool_calls:[{id:"save_demo",type:"function",function:{name:"note_create",arguments:JSON.stringify({path:"助理保存.md",content:"# 助理写入当前浏览器"})}}]}:{role:"assistant",content};
@@ -55,6 +57,7 @@ export async function testDemo(base,token,setUser,loginPhone) {
     if(process.env.TEAM_SHOTS)await p.screenshot({path:process.env.TEAM_SHOTS+"/"+name+".png"});
   };
   try{
+    if(process.argv.includes("--apps-only"))return await testVisitorApps(b,base,root,setUser);
     await testPersonalTokens(b,base,setUser,token);
     if (process.argv.includes("--tokens-only")) return;
     calls.length=0;
@@ -395,6 +398,7 @@ export async function testDemo(base,token,setUser,loginPhone) {
       return (await api("GET","/notes?since=0")).changes.some(n=>n.path==="助理保存.md" || n.path==="私人测试.md");
     }),false);
     assert.deepEqual((await (await api(root+"/knowledge-history")).json()).turns,[]);
+    await testVisitorApps(b,base,root,setUser);
     await testPersonalSync(b, base, root, setUser, loginPhone);
     assert.deepEqual(await owner(o+"/members"),before);
     console.log("Demo administrator token login/write, SSO, assistant, plan, managed model and account isolation, local personal CRUD/persistence, viewer isolation, dashboard, members, spaces, table and logout passed");
@@ -647,4 +651,99 @@ async function testPersonalTokens(browser, base, setUser, admin) {
     await page.close();
     setUser({sub:"old-owner",email:"alice@example.com",name:"Alice"});
   }
+}
+
+async function testVisitorApps(browser,base,root,setUser){
+  const login=async(sub,sync)=>{
+    setUser({sub,email:sub+(sync?"@ardelva.com":"@example.org"),email_verified:true,name:sub});
+    const page=await browser.newPage({locale:"zh-CN"});
+    page.setDefaultTimeout(15000);
+    page.on("pageerror",e=>console.error(e.message));
+    await page.goto(base+"/auth/login?return=/tables");
+    await page.getByRole("button",{name:"我的应用",exact:true}).last().click();
+    const code=await page.getByLabel("我的轻应用接收码").inputValue();
+    assert.match(code,/^[a-f0-9]{24}$/);
+    return {page,code};
+  };
+  const local=await login("local-sales",false), synced=await login("synced-sales",true);
+  try {
+    for(const [sender,receiver] of [[local,synced],[synced,local]]){
+      const p=sender.page;
+      const {conv,quote}=await p.evaluate(async()=>{
+        const {api,API,newID}=await import("/web/lib/api.ts");
+        const c=await API.createConversation(newID()), id=newID();
+        await API.send(c.id,{id,role:"user",text:"演示个人问题",createdAt:Date.now(),toolCalls:[],isError:false,isNote:false});
+        const table=await api("POST","/tables",{name:"私人目录",columns:[{name:"名称"},{name:"目录价",type:"number"}]});
+        const {rows}=await api("POST","/tables/"+table.id+"/rows",{rows:[{名称:"私人型号",目录价:500}]});
+        const {seq}=await api("GET","/light-apps/sources");
+        const binding={id:table.id,view:table.views[0].id,seq,rows:[]};
+        const quote=await api("POST","/light-apps",{definition:{name:"私人报价"+table.id,scenario:"quote",output:"pdf",
+          inputs:[{label:"客户资料",kind:"multiline",value:"私人客户"}],instructions:"按目录报价"},bindings:[binding]});
+        const r=await api("POST","/light-apps/runs",{run:newID(),id:quote.id,version:1,values:["客户"],trial:false,
+          lines:[{product:rows[0].id,quantity:"2",percent:"90"}]});
+        if(!r.text.includes("900.00"))throw Error("wrong quote");
+        return {conv:c.id,quote};
+      });
+      const modal=p.getByRole("dialog");
+      const button=(name,scope=modal)=>scope.getByRole("button",{name,exact:true}).last();
+      await p.goto(base+"/tables/"+quote.bindings[0].id);
+      await p.locator(".dt-toolbar button[aria-label=更多]:visible").last().click();
+      await p.getByText("做成小应用",{exact:true}).click();
+      await modal.locator("textarea").last().fill("提炼产品摘要");
+      await button("生成预览").click();
+      await button("保存应用").click();
+      await button("填写并运行").waitFor();
+      await p.goto(base+"/c/"+conv);
+      await button("做成小应用",p).click();
+      await button("生成预览").click();
+      await button("保存应用").click();
+      await button("填写并运行").click();
+      await modal.getByLabel("材料",{exact:true}).fill("工作材料");
+      await button("运行").click();
+      await modal.getByText("演示助理已经收到问题",{exact:true}).waitFor();
+      await p.goto(base+"/tables");
+      await button("我的应用",p).click();
+      await modal.getByText(quote.definition.name,{exact:true}).click();
+      await button("分享给同事").click();
+      await modal.getByLabel("同事的轻应用接收码").fill(receiver.code);
+      await button("预览分享内容").click();
+      await modal.getByLabel(/我已核对副本内容/).check();
+      const publishing=p.waitForRequest(req=>req.url()===base+"/api/links" && req.method()==="POST");
+      await button("创建链接").click();
+      const published=(await publishing).postDataJSON();
+      const url=await modal.getByLabel("分享地址").inputValue(),key=new URL(url).hash.slice(1);
+      const post=(page,path,data)=>page.request.post(base+"/api"+path,{headers:{"x-ardelva":"1"},data});
+      for(const patch of [{public:true},{org:"o-other"},{reviewed:false},{recipient:sender.code},{mode:"live"},{files:["x"]}]){
+        assert.equal((await post(p,"/links",{...published,...patch})).status(),403);
+      }
+      assert.equal((await post(p,"/link/read",{key})).status(),401);
+      assert.equal((await post(p,"/links/read",{key})).status(),404);
+      const view=await (await post(receiver.page,"/links/read",{key})).json();
+      assert.ok(view.content?.app);
+      assert.doesNotMatch(JSON.stringify(view),/私人客户|私人型号|私人目录/);
+      assert.equal((await post(p,root+"/create",{kind:"note",title:"denied"})).status(),403);
+      await receiver.page.goto(url);
+      await receiver.page.getByText("保存为我的副本",{exact:true}).waitFor();
+      await receiver.page.evaluate(async({key,version,quote})=>{
+        const {api}=await import("/web/lib/api.ts");
+        const t=await api("POST","/tables",{name:"自己的产品",columns:[{name:"名称"},{name:"目录价",type:"number"}]});
+        const {rows}=await api("POST","/tables/"+t.id+"/rows",{rows:[{名称:"自有产品",目录价:25}]});
+        const {seq}=await api("GET","/light-apps/sources");
+        const receive=bindings=>api("POST","/light-apps/import",{key,version,reviewed:true,appVersion:1,bindings});
+        if(await receive(quote.bindings).then(()=>true,()=>false))throw Error("owner binding accepted");
+        const result=await receive([{id:t.id,view:t.views[0].id,seq,rows:[]}]);
+        if(!result.id)throw Error("missing copy");
+        const run=await api("POST","/light-apps/runs",{run:crypto.randomUUID(),id:result.id,version:1,trial:false,values:["收件人"],
+          lines:[{product:rows[0].id,quantity:"1",percent:"100"}]});
+        if(!run.text.includes("25.00"))throw Error("recipient table not used");
+      },{key,version:view.version,quote});
+      const links=await (await p.request.get(base+"/api/links")).json();
+      const share=links.links.find(l=>l.source===quote.id);
+      assert.equal(share.org,null);
+      assert.equal(share.public,false);
+      assert.equal((await p.request.delete(base+"/api/links/"+share.id,{headers:{"x-ardelva":"1"}})).status(),200);
+      assert.equal((await post(receiver.page,"/links/read",{key})).status(),404);
+    }
+    console.log("SSO local and synced personal apps, directed copies, rebinding and revocation passed");
+  } finally {await local.page.close();await synced.page.close();}
 }

@@ -166,7 +166,7 @@ export async function syncNativeTables(store:Store, send:(input:unknown)=>Promis
   } finally { db.close(); }
 }
 
-export async function executeLocal(store:Store,path:string,init:RequestInit) {
+export async function executeLocal(store:Store,path:string,init:RequestInit,apps?:Parameters<typeof deviceRequest>[6]) {
   const SQL=await engine;
   const bytes=await store.read("sqlite") as Uint8Array|undefined;
   const db=new SQL.Database(bytes);
@@ -192,8 +192,13 @@ export async function executeLocal(store:Store,path:string,init:RequestInit) {
     const cursor = () => db.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cal_meta'").length
       ? db.exec("SELECT v FROM cal_meta WHERE k='plan_cursor'")[0]?.values[0]?.[0] : undefined;
     const before = calendarRead ? cursor() : undefined;
-    const response=await deviceRequest(request,sqlAdapter(db),bucket,(kind,id)=>changes.set(kind,id??null),clock().main,store.nativePages);
-    if (calendarRead && response.ok && !changes.size && !writes.size) {
+    const response=await deviceRequest(request,sqlAdapter(db),bucket,(kind,id)=>changes.set(kind,id??null),clock().main,store.nativePages,apps);
+    if (apps && response.ok && !changes.size) {
+      // App-only changes do not dirty the personal table sync outbox.
+      if(request.method!=="GET" && path!=="/light-apps/generate")
+        await store.write(new Map([["sqlite",db.export()]]));
+      else await store.read("generation");
+    } else if (calendarRead && response.ok && !changes.size && !writes.size) {
       if (cursor() !== before) await store.write(new Map([["sqlite", db.export()]]));
       else await store.read("generation"); // Recheck concurrent commits even on a hot query.
     } else if(response.ok&&(changes.size||writes.size||(!["GET","HEAD"].includes(request.method)&&!path.startsWith("/tables")))){
@@ -208,6 +213,10 @@ export async function executeLocal(store:Store,path:string,init:RequestInit) {
       for(const [kind,id] of changes) window.dispatchEvent(new CustomEvent("device-library",{detail:{kind,id}}));
     }
     return response;
+  } catch(e) {
+    // Replaying the whole request could charge for a second model/search call.
+    if(apps && e instanceof StaleSnapshot)return Response.json({error:"本地表格已改变，请重新选择"},{status:409});
+    throw e;
   } finally {db.close()}
 }
 

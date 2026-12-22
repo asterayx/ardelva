@@ -60,9 +60,9 @@ export function quotePDF(text:string) {
       "<< /Length "+stream.length+" >>\nstream\n"+stream+"endstream");
   }
   objects[1]="<< /Type /Pages /Count "+pages.length+" /Kids ["+pages.join(" ")+"] >>";
-  let pdf="%PDF-1.4\n",xref="0000000000 65535 f \n";
+  let pdf="%PDF-1.4\n",xref="0000000000 65535 f\r\n";
   objects.forEach((obj,i)=>{
-    xref+=String(pdf.length).padStart(10,"0")+" 00000 n \n";
+    xref+=String(pdf.length).padStart(10,"0")+" 00000 n\r\n";
     pdf+=(i+1)+" 0 obj\n"+obj+"\nendobj\n";
   });
   return pdf+"xref\n0 "+(objects.length+1)+"\n"+xref+"trailer\n<< /Size "+(objects.length+1)+" /Root 1 0 R >>\nstartxref\n"+pdf.length+"\n%%EOF\n";

@@ -325,7 +325,7 @@ Apple 语音识别、Apple 系统朗读是设备能力，仍在设备上做（�
 
 #### 个人轻应用
 
-以下接口需登录，纯本机库和演示访客返回 403。类型见 `src/apps/types.ts`。生成仅返回预览，保存的版本归当前账号所有。两者均不执行任务或授予权限。
+以下接口需登录。Demo 单点登录用户使用个人同步库时走相同接口。纯本机库的服务器数据接口仍返回 403。类型见 `src/apps/types.ts`。生成仅返回预览，保存的版本归当前账号所有。两者均不执行任务或授予权限。
 
 | 请求 | 用途 |
 |---|---|
@@ -747,13 +747,17 @@ RunLog {
 
 ## 轻应用副本分享
 
-仅支持已登录、使用服务器个人库或同步库的正式账号创建和接收。复用组织内部链接、成员校验、访问密码、过期时间、链接轮换和撤销。链接可交给所选组织内任何成员，不能公开。组织管理员可撤销链接。原作者后续更新、撤销链接或成员离开组织，都不修改接收者此前保存的独立副本。
+Demo SSO 用户在「我的应用」取得接收码，创建者在「分享给同事」填写该码。创建链接时使用 `recipient`（接收者账号标识加用途前缀哈希后的 24 位十六进制字符串），`org` 留空。只接受已审核的非公开固定副本。接收码用于指定接收者，打开和领取都要核对登录身份，不接受客户端声明的查看者身份。链接不进入企业库，不创建组织成员或权限。链接撤销后，已领取的副本仍可使用。
+
+Demo 本机库在当前浏览器的个人 SQLite 中保存应用及运行结果，不创建云端运行对话。由浏览器调用 `POST /api/light-apps/device`（`action` 为 generate、execute 或 search，`data` 为字符串）请求当前账号的模型或搜索，报价计算和客户查重在本机完成。通用应用运行会将绑定范围内可见数据交给模型。分享预览和创建时附带 `localCopy`，服务器重新校验定义并移除默认值。领取时浏览器重新读取受保护的快照，按本机表和视图校验后保存。切换到同步库不会自动迁移本机应用。
+
+正式账号使用服务器个人库或同步库创建和接收。复用组织内部链接、成员校验、访问密码、过期时间、链接轮换和撤销。链接可交给所选组织内任何成员，不能公开。组织管理员可撤销链接。原作者后续更新、撤销链接或成员离开组织，都不修改接收者此前保存的独立副本。
 
 | 请求 | 行为 |
 |---|---|
 | `POST /api/links/preview` | 提交 `{kind:"app",source,appVersion}`，source 是自己的应用 ID，appVersion 必须是当前保存版本。服务端生成副本预览和 revision。 |
 | `POST /api/links` | 预览参数加 `{revision,mode:"fixed",public:false,org,reviewed:true}`，可设 password、expires。禁止实时分享、更新快照和夹带附件。应用在预览后改变时返回 409。 |
-| `POST /api/links/read` | 传 key 和可选 password 或 ticket。仅通过已登录身份检查组织成员资格。返回的 content.app 含应用版本 version、脱敏 definition 和需重绑的表数 tables。外层 version 为链接版本。 |
+| `POST /api/links/read` | 传 key 和可选 password 或 ticket。按已登录身份校验组织成员资格或 Demo 定向接收者。返回的 content.app 含应用版本 version、脱敏 definition 和需重绑的表数 tables。外层 version 为链接版本。 |
 | `GET /api/light-apps/sources` | 在接收者账号查询当前可选表格、视图和已提交序号。不使用原作者的表格与选区。 |
 | `POST /api/light-apps/import` | 提交 `{key,ticket?,version,appVersion,reviewed:true,bindings:[{id,view,seq,fields?}]}`。服务端重新按接收者身份读固定快照，再核对每张表的归属、视图、版本和场景要求。只信任服务端定义。返回 `{id,existing}`，同一账号重复接收相同链接返回已有副本。 |
 
