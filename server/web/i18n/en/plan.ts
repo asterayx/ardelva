@@ -1,5 +1,11 @@
 // English for the web UI: key = the Chinese source string, value = English. See web/lib/i18n.ts.
 export const plan: Record<string, string> = {
+  "换时段内请切到日视图调整时间。": "Switch to day view to adjust a time during the clock change.",
+  "时刻重复": "Repeated",
+  "时刻跳过": "Skipped",
+  "无法撤销，请刷新并核对笔记。": "Could not undo. Refresh and check the note.",
+  "上次已取消": "Last run cancelled",
+  "上次跳过（对话忙或未能启动）": "Skipped because the chat was busy or the run could not start",
   "等待事项默认在跟进日 09:00 提醒，已指定提醒时间时以指定时间为准。Apple 设备开启服务器推送后，网页仅提醒本机习惯。": "Waiting tasks use 09:00 on the follow-up date unless a reminder time is set. With server push enabled on Apple devices, the browser only sends device habits.",
   "写入目标已变化，请先核对原日历": "The destination changed. Check the original calendar first.",
   "日程内容已变化，请先核对原日历": "The event changed. Check the original calendar first.",

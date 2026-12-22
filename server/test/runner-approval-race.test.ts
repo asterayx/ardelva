@@ -12,6 +12,7 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
 function setup(names: string[], client: string[] = [], external = false, confirmAllTools = false, args = "{}") {
   let saved: RunRecord | null = { convId: "c", state: "running", step: 1, tainted: true, status: "", pending: [], results: {},
     calls: names.map((name) => ({ id: name, name, arguments: args })), updatedAt: 0, logId: "L", trigger: "user" } as unknown as RunRecord;
+  let saves = 0;
   const messages: ChatMessage[] = [], shown: (RunRecord | null)[] = [];
   const gates = new Map(names.map((n) => [n, Promise.withResolvers<ToolOutput>()]));
   const tools = names.map((name) => ({
@@ -20,8 +21,8 @@ function setup(names: string[], client: string[] = [], external = false, confirm
   }) as AgentToolDef);
   const r = new Runner({
     store: {
-      run: () => copy(saved), runs: () => (saved ? [copy(saved)] : []), saveRun: (x: RunRecord) => { saved = copy(x); }, deleteRun: () => { saved = null; },
-      messages: () => messages, upsertMessage: (_: string, m: ChatMessage) => { messages.push(m); }, lastUserMessage: () => null,
+      run: () => copy(saved), runs: () => (saved ? [copy(saved)] : []), saveRun: (x: RunRecord) => { ++saves; saved = copy(x); }, deleteRun: () => { saved = null; },
+      lastMessage: () => messages.at(-1), messages: () => messages, upsertMessage: (_: string, m: ChatMessage) => { messages.push(m); }, lastUserMessage: () => null,
       queued: () => [], takeQueued: () => [], conversation: () => ({ id: "c", title: "t" }), runLog: () => null, saveRunLog: () => undefined,
       config: () => ({ settings: { confirmAllTools }, providers: [] }), pruneRunLogs: () => undefined,
     },
@@ -31,10 +32,11 @@ function setup(names: string[], client: string[] = [], external = false, confirm
   } as unknown as RunHost);
   const inner = r as unknown as {
     executeCalls(run: RunRecord, tools: AgentToolDef[], signal: AbortSignal): Promise<void>;
+    recover(run: RunRecord): void;
     settleCalls(run: RunRecord): boolean; tools(): Promise<AgentToolDef[]>;
   };
   inner.tools = async () => tools;
-  return { r, inner, gates, messages, shown, run: () => saved!, start: () => inner.executeCalls(copy(saved!), tools, new AbortController().signal) };
+  return { r, inner, gates, saves: () => saves, messages, shown, run: () => saved!, start: () => inner.executeCalls(copy(saved!), tools, new AbortController().signal) };
 }
 
 test("先完成的调用马上带着结果通知客户端并存盘，不等同一步里最慢的那个", async () => {
@@ -108,4 +110,46 @@ test("这一步还在执行时取消任务：晚到的设备结果和工具结�
   assert.equal(s.run(), null);
   s.gates.get("fetch_webpage")!.resolve({ text: "晚到" });
   await batch.catch(() => undefined);
+});
+
+test("重启时已完成、部分完成及待审批的调用按原顺序结算一次", async () => {
+  for (const done of [0, 1, 2]) {
+    const s = setup(["a", "b"]);
+    const run = s.run();
+    for (const id of ["a", "b"].slice(0, done)) run.results[id] = { text: id, isError: false };
+    s.inner.recover(run);
+    s.inner.recover(s.run());
+    assert.deepEqual(s.messages.map(m => m.toolCallId), ["a", "b"]);
+    assert.deepEqual(s.messages.slice(0, done).map(m => m.text), ["a", "b"].slice(0, done));
+    assert.ok(s.messages.slice(done).every(m => m.isError));
+    assert.deepEqual(s.run().calls, []);
+  }
+  const s = setup(["http_request", "fast"]);
+  const batch = s.start();
+  s.gates.get("fast")!.resolve({ text: "done" });
+  await batch;
+  s.inner.recover(s.run());
+  assert.equal(s.run().state, "waiting_approval");
+  assert.equal(s.messages.length, 0);
+  const token = s.run().pending[0].requestId;
+  assert.ok(token);
+  await s.r.approval("c", "http_request", false, "earlier-step");
+  assert.equal(s.run().pending.length, 1);
+  await s.r.approval("c", "http_request", false, token);
+  await s.r.approval("c", "http_request", false, token);
+  assert.deepEqual(s.messages.map(m => m.text), ["用户拒绝了这次操作。", "done"]);
+});
+
+test("并行结果逐项存盘，广播字节和通知次数有界", async () => {
+  for (const n of [4, 8, 16, 32]) {
+    const s = setup(Array.from({ length: n }, (_, i) => "read_" + i));
+    const batch = s.start();
+    for (const gate of s.gates.values()) gate.resolve({ text: "x".repeat(10000) });
+    await batch;
+    const bytes = JSON.stringify(s.shown).length;
+    assert.ok(bytes < 22000 * n, String(bytes));
+    assert.ok(s.shown.length <= 2 + Math.log2(n));
+    assert.equal(s.saves(), n + 2);
+    assert.equal(Object.keys(s.run().results).length, n);
+  }
 });

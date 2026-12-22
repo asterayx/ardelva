@@ -315,7 +315,7 @@ export interface ScheduledTask {
   createdAt: number;
   nextRunAt: number | null;
   lastRunAt?: number | null;
-  /// ok / error / skipped（上一次还没跑完）
+  /// ok / error / cancelled / skipped（未能启动）
   lastStatus?: string | null;
 }
 
@@ -373,6 +373,8 @@ export type RunState = "running" | "waiting_client" | "waiting_approval";
 
 /// 等待客户端处理的事项：执行手机端工具，或者用户确认
 export interface PendingCall {
+  /** 服务器生成的请求标识，模型 callId 只在当前步骤中唯一。 */
+  requestId?: string;
   callId: string;
   name: string;
   arguments: string;
@@ -407,7 +409,7 @@ export interface RunEvent { type: "run"; convId: string; run: RunRecord | null }
 /// POST /conversations/:id/tool-results
 export interface ToolResultBody { callId: string; text: string; isError?: boolean; files?: OutputFile[] | null }
 /// POST /conversations/:id/approvals
-export interface ApprovalBody { callId: string; approved: boolean }
+export interface ApprovalBody { requestId?: string; callId: string; approved: boolean }
 
 export interface ToolResultRecord { createdTable?: ChatMessage["createdTable"]; text: string; isError: boolean; files?: OutputFile[] | null;
   /// 工具读到的图片（fetch_webpage 打开的网上图片），随结果一起发给模型看

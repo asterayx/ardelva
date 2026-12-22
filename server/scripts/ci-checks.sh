@@ -99,6 +99,7 @@ case "${1:-}" in
     npm run test:meeting-web
     npm run test:concurrency-web
     npm run test:workflows-web
+    node test/demo-review-web.mjs
     node --import tsx test/plan-web.mjs
     node test/plan-mail.mjs
     node --import tsx test/web-campaigns.mjs

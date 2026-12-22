@@ -117,22 +117,23 @@ async function timedRequest<T>(ms: number, request: (signal: AbortSignal) => Pro
 }
 
 export class APIError extends Error {
-  constructor(message: string, public status: number, public conflict?: {current:string;rev?:number;version?:number}, public code?: string) { super(message); }
+  constructor(message: string, public status: number, public conflict?: {current:string;rev?:number;version?:number}, public code?: string, public existingId?: string) { super(message); }
 }
 
 async function responseError(res: Response): Promise<never> {
   let msg = `${res.status} ${res.statusText}`;
   let conflict: APIError["conflict"];
-  let code: string | undefined;
+  let code: string | undefined, existingId: string | undefined;
   try {
-    const j = await res.json() as { error?: string; code?: string; current?: string; rev?: number; version?: number };
+    const j = await res.json() as { error?: string; code?: string; existingId?: string; current?: string; rev?: number; version?: number };
     if (j.error) msg = j.error;
     code = j.code;
+    existingId = j.existingId;
     if (res.status === 409 && typeof j.current === "string") {
       conflict = { current: j.current, rev: j.rev, version: j.version };
     }
   } catch { /* 不是 JSON */ }
-  throw new APIError(msg, res.status, conflict, code);
+  throw new APIError(msg, res.status, conflict, code, existingId);
 }
 
 /// 401 时通知界面回到登录页
@@ -276,7 +277,10 @@ export const API = {
     api<{ conversation: Conversation; messages: ChatMessage[]; run: RunRecord | null; more?: boolean }>("GET", `/conversations/${id}?limit=${limit}${before ? `&before=${encodeURIComponent(before)}` : ""}`),
   createConversation: (id: string, title?: string) => api<Conversation>("POST", "/conversations", { id, title }),
   rename: (id: string, title: string) => api("PATCH", `/conversations/${id}`, { title }),
-  remove: (id: string) => api("DELETE", `/conversations/${id}`),
+  remove: (id: string, task?: { taskId: string; taskAction: "pause" | "keep" }) =>
+    api("DELETE", `/conversations/${id}${task ? "?" + new URLSearchParams(task) : ""}`),
+  searchConversations: (query: string, trashed: boolean, signal: AbortSignal) =>
+    api<{ id: string; snippet: string }[]>("POST", "/conversation-search", { query, trashed }, { signal }),
   /// 回收站：自动清理的笔记助理对话（列表里看不见，内容都在）
   trashedConversations: () => api<{ days: number; conversations: ConversationSummary[] }>("GET", "/conversations?trashed=1"),
   restore: (id: string) => api("PATCH", `/conversations/${id}`, { trashed: false }),
@@ -356,7 +360,7 @@ export const API = {
   retry: (id: string) => api("POST", `/conversations/${id}/retry`, { localLibraryId: auth.localLibraryId }),
   toolResult: (id: string, callId: string, text: string, isError: boolean) =>
     api("POST", `/conversations/${id}/tool-results`, { callId, text, isError }),
-  approve: (id: string, callId: string, approved: boolean) => api("POST", `/conversations/${id}/approvals`, { callId, approved }),
+  approve: (id: string, callId: string, approved: boolean, requestId?: string) => api("POST", `/conversations/${id}/approvals`, { callId, approved, requestId }),
 
   upload: async (file: Blob, filename: string): Promise<string> => {
     const name = encodeURIComponent(filename.replace(/[\/\\]/g, "_").slice(0, 120) || "file");
@@ -396,11 +400,17 @@ export const API = {
   run: (id: string) => api<RunLog>("GET", `/runs/${id}`),
   stats: (days = 7) => api<Stats>("GET", `/stats?days=${days}`),
   sandboxStats: (days = 7) => api<SandboxStats>("GET", `/sandbox-stats?days=${days}`),
-  apiSummary: (days = 7) => api<ApiServiceStats[]>("GET", `/api-calls/summary?days=${days}`),
-  apiCalls: (q: { kind?: string; service?: string; errors?: boolean; limit?: number } = {}) => {
+  apiSummary: (days: number, since: number) => api<ApiServiceStats[]>("GET", `/api-calls/summary?days=${days}&since=${since}`),
+  apiCalls: (q: { since?: number; model?: string | null; note?: string | null; kind?: string; service?: string; errors?: boolean; limit?: number } = {}) => {
     const p = new URLSearchParams();
     if (q.kind) p.set("kind", q.kind);
     if (q.service) p.set("service", q.service);
+    if (q.since) p.set("since", String(q.since));
+    for (const field of ["model", "note"] as const) {
+      const value = q[field];
+      if (value === null) p.set(field + "Null", "1");
+      else if (value !== undefined) p.set(field, value);
+    }
     if (q.errors) p.set("errors", "1");
     p.set("limit", String(q.limit ?? 100));
     return api<ApiCall[]>("GET", `/api-calls?${p}`);
