@@ -73,7 +73,7 @@ enum NotesRoute: Hashable {
     case skills
 }
 
-/// 知识库导航栈里的各个页面（知识库首页和计划页共用）
+/// 知识库导航栈里的各个页面（知识库和计划页共用）
 struct NotesRouteView: View {
     let route: NotesRoute
     @Binding var path: [NotesRoute]
@@ -128,7 +128,7 @@ struct NotesHomeView: View {
         .onChange(of: notes.openPath, initial: true) {
             guard let p = notes.openPath else { return }
             notes.openPath = nil
-            workspace?.current = .home
+            workspace?.current = .root
             // 上一个附件的系统预览还开着：先关掉，不然盖住要打开的这一篇
             notes.previewRequest = nil
             notes.closePreviews &+= 1
@@ -147,7 +147,7 @@ struct NotesHomeView: View {
                     root = nil
                     if let workspace {
                         // 宽屏（iPad、Mac）：右边直接换成这个文件夹，不往导航栈里推
-                        workspace.current = dir.isEmpty ? .home : .personal(dir)
+                        workspace.current = .personalFolder(dir)
                         path = []
                     } else {
                         path = dir.isEmpty ? [] : [.folder(dir)]
@@ -166,7 +166,7 @@ struct NotesHomeView: View {
         }
         // iPad 侧栏点「知识库」：回到最外层
         .onChange(of: notes.showRoot, initial: true) {
-            if notes.showRoot { workspace?.current = .home; root = nil; path = []; notes.showRoot = false }
+            if notes.showRoot { workspace?.current = .root; root = nil; path = []; notes.showRoot = false }
         }
         // 笔记变了：重排待办的到期提醒（没打开提醒时什么都不做）；最底下那篇被删了、移走了就回到文件夹列表
         .onChange(of: notes.items) {
@@ -184,8 +184,8 @@ struct NotesHomeView: View {
             // 不用 .id(root) 重建：同一个笔记页、同一个编辑器原地换内容，不闪
             NoteDetailView(path: root, nav: $path, switchTo: root)
         } else {
-            switch workspace?.current ?? .home {
-            case .home: NotesFolderView(folder: "", path: $path)
+            switch workspace?.current ?? .root {
+            case .root: NotesFolderView(folder: "", path: $path)
             case .personal(let folder): NotesFolderView(folder: folder, path: $path).id(folder)
             case .room(let id, let folder): LibraryRoomPane(id: id, folder: folder).id([id, folder])
             case .network(let location, let title):
@@ -240,7 +240,7 @@ struct NotesFolderView: View {
     @State private var mobileCatalog = LibraryCatalog()
     private var catalog: LibraryCatalog { workspace?.catalog ?? mobileCatalog }
     private var selectedOrg: String? {
-        guard folder.isEmpty, workspace == nil || workspace?.current == .home else { return nil }
+        guard folder.isEmpty else { return nil }
         return catalog.selected(notes.library)?.id
     }
     struct NamePrompt: Identifiable {
@@ -281,6 +281,9 @@ struct NotesFolderView: View {
             if workspace == nil && folder.isEmpty && state == .active {
                 Task { await mobileCatalog.load(cloud.api, preferred: notes.library.organization) }
             }
+        }
+        .onChange(of: workspace?.request) { _, place in
+            if place == .root { query = "" }
         }
         .phoneSearchable(text: $query, prompt: "搜索笔记")
         .navigationTitle(folder.isEmpty ? String(localized: "知识库") : NotePaths.fileName(folder))
@@ -610,40 +613,36 @@ struct NotesFolderView: View {
     }
 
     @ViewBuilder private func libraryContents(_ workspace: LibraryWorkspace) -> some View {
-        let home = workspace.current == .home
-        if home {
-            LibraryOverview()
-                .listRowSeparator(.hidden)
-        } else {
+        if !folder.isEmpty {
             Button {
-                workspace.request = folder.isEmpty ? .home : .personal(NotePaths.parent(folder))
+                workspace.request = workspace.current.parent(in: catalog.rooms)
             } label: {
-                Label(folder.isEmpty ? String(localized: "知识库首页") : String(localized: "个人知识库") + " / " + folder,
-                      systemImage: "chevron.left")
+                Label(String(localized: "个人知识库") + " / " + folder, systemImage: "chevron.left")
                     .appFont(.subheadline).foregroundStyle(Theme.secondaryInk)
+                    .lineLimit(1).truncationMode(.middle)
             }
             .listRowSeparator(.hidden)
         }
-        if selectedOrg != nil {
-            if catalog.org != selectedOrg && !catalog.failed.contains("") { ProgressView() }
-            else if catalog.org == selectedOrg && catalog.rooms.isEmpty { Text("暂无可访问的空间") }
+        let awaitingMembership = folder.isEmpty && cloud.api != nil && catalog.awaitingMembership(for: notes.library)
+        if awaitingMembership || selectedOrg != nil {
+            if catalog.failed.contains("") {
+                Button("重试") { Task { await catalog.load(cloud.api, preferred: notes.library.organization) } }
+            } else if awaitingMembership || catalog.org != selectedOrg {
+                ProgressView()
+            } else if catalog.rooms.isEmpty {
+                Text("暂无可访问的空间")
+            } else {
+                LibraryFileHeader(enterprise: true)
+                LibraryRoomRows(rooms: LibraryRoom.children(of: nil, in: catalog.rooms))
+            }
         } else if folder.isEmpty && sideTab == "tags" {
             PersonalLibraryTags(open: open) { item in
                 row(item, depth: 0).contextMenu { itemMenu(item) }
             }
         } else if folder.isEmpty && sideTab == "tables" {
             LibraryTables { path.append(.tables($0)) }
-        } else if home {
-            NewPageSuggestionsSection(onOpen: open)
-            let recent = recentItems
-            if !recent.isEmpty {
-                Section("最近打开") {
-                    ForEach(recent) { item in
-                        row(item, depth: 0).contextMenu { itemMenu(item) }
-                    }
-                }
-            }
         } else {
+            if folder.isEmpty { NewPageSuggestionsSection(onOpen: open) }
             let special = notes.specialKeys(NoteTemplates.settings(store.settings))
             let items = notes.children(of: folder).filter { !notes.isSpecial($0.path, keys: special) }
             if items.isEmpty {
@@ -684,14 +683,6 @@ struct NotesFolderView: View {
             }
             itemMenu(item)
         }
-    }
-
-    private var recentItems: [NotesStore.Item] {
-        let paths = notes.recent.prefix(12)
-        let lookup = Set(paths)
-        let items = Dictionary(notes.items.filter { $0.isMarkdown && lookup.contains($0.path) }
-            .map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
-        return paths.compactMap { items[$0] }
     }
 
     /// 一项的操作：长按菜单和附件行右边的「⋯」共用

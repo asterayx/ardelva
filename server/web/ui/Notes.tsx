@@ -30,7 +30,7 @@ import {
 import { pinMenuItem, usePins } from "../lib/pins";
 import { MAX_ATTACHMENT_BYTES, NotesAPI, baseName, cachedRaw, cachedText, normalizePath, openAttachment, parentDir, resolveLink, safeFileName, useNotes, type NoteMeta } from "../lib/notes";
 import { HtmlCard, HtmlViewer, isHtmlFile } from "./HtmlPreview";
-import { auth, saveBlob } from "../lib/api";
+import { auth, saveBlob, saveBlobUrl } from "../lib/api";
 import { isInspiration, newNotePath } from "../lib/personalNote";
 import { InspirationTask } from "./notes/InspirationTask";
 import { TranslateNote } from "./notes/TranslateNote";
@@ -747,7 +747,7 @@ function pdfItems(job: PdfExport | undefined, onExport: (force?: boolean) => voi
   return items;
 }
 
-const downloadFile = (note: NoteMeta) => void busyTip(t("正在下载「{name}」…", { name: note.path.split("/").pop()! }), cachedRaw(note)).then((u) => { const a = document.createElement("a"); a.href = u; a.download = note.path.split("/").pop()!; a.click(); }, (e) => floatTip(t("打不开：{error}", { error: errorText(e) }), undefined, true));
+const downloadFile = (note: NoteMeta) => void busyTip(t("正在下载「{name}」…", { name: note.path.split("/").pop()! }), cachedRaw(note)).then((u) => saveBlobUrl(u, note.path.split("/").pop()!), (e) => floatTip(t("打不开：{error}", { error: errorText(e) }), undefined, true));
 
 function pickFile(cb: (f: File) => void) {
   const input = document.createElement("input");

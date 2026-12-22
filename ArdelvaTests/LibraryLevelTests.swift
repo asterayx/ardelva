@@ -22,6 +22,33 @@ final class LibraryLevelTests: XCTestCase {
         XCTAssertNil(mode.pendingSyncCount(0, organization: nil))
     }
 
+    func testPersonalFoldersReturnDirectlyToRoot() {
+        XCTAssertEqual(LibraryPlace.personalFolder(""), .root)
+        XCTAssertNil(LibraryPlace.root.parent(in: []))
+        XCTAssertEqual(LibraryPlace.personal("阅读/稍后").parent(in: []), .personal("阅读"))
+        XCTAssertEqual(LibraryPlace.personal("阅读").parent(in: []), .root)
+    }
+
+    func testEnterpriseRootAndNestedSpacesUseVisibleHierarchy() throws {
+        let rooms = try JSONDecoder().decode([LibraryRoom].self, from: Data("""
+        [
+          {"id":"all","name":"全员","archived":0,"owner":"u1"},
+          {"id":"child","name":"研发","archived":0,"parent":"all"},
+          {"id":"other","name":"项目","archived":0,"parent":"unavailable"}
+        ]
+        """.utf8))
+        let roots = LibraryRoom.children(of: nil, in: rooms)
+        XCTAssertEqual(roots.map(\.id), ["all", "other"])
+        XCTAssertEqual(roots.first?.owner, "u1")
+        XCTAssertEqual(LibraryRoom.children(of: "all", in: rooms).map(\.id), ["child"])
+        let child = LibraryPlace.room(id: "child", folder: "")
+        XCTAssertEqual(LibraryPlace.room(id: "child", folder: "资料").parent(in: rooms), child)
+        XCTAssertEqual(child.parent(in: rooms), .room(id: "all", folder: ""))
+        XCTAssertEqual(LibraryPlace.room(id: "all", folder: "").parent(in: rooms), .root)
+        XCTAssertEqual(LibraryPlace.room(id: "other", folder: "").parent(in: rooms), .root)
+        XCTAssertEqual(child.parent(in: []), .root)
+    }
+
     func testLibraryChoiceRequiresCurrentMembership() throws {
         let membership = try JSONDecoder().decode(LibraryMembership.self, from: Data("""
         {"orgs":[{"id":"a","name":"A"},{"id":"b","name":"B"}]}

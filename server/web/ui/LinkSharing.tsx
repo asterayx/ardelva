@@ -2,6 +2,7 @@ import { CopyPreview, ReceiveApp } from "./AppSharing";
 import { QRCodeSVG } from "qrcode.react";
 import { withoutTitle } from "../lib/sharedDocument";
 import { post } from "../embed/bridge";
+import { canShellShare, shellShare } from "../lib/shell";
 import { useEffect, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -400,11 +401,15 @@ export function SharePanel({ target, nativeCopy }: { target?: Source; nativeCopy
               <button className="btn" onClick={() => setQr(!qr)}>
                 {t("二维码")}
               </button>
-              {(!!nativeCopy || typeof navigator.share === "function") && (
+              {(!!nativeCopy || canShellShare() || typeof navigator.share === "function") && (
                 <button
                   className="btn"
                   onClick={() =>
-                    nativeCopy ? post("shareURL", { url }) : void navigator.share({ url }).catch(() => {})
+                    nativeCopy
+                      ? post("shareURL", { url })
+                      : canShellShare()
+                        ? void shellShare({ url }).catch(() => {})
+                        : void navigator.share({ url }).catch(() => {})
                   }
                 >
                   {t("系统分享")}

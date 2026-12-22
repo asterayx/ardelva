@@ -5,7 +5,7 @@ import { Center, EnterpriseSetup } from "./Enterprise";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation, useSearch } from "wouter";
 import { Building2, ChevronRight, Copy, Download, LogOut, Pencil, Plus, Trash2, Undo2, Users, X } from "lucide-react";
-import { APIError, api, apiResponse } from "../lib/api";
+import { APIError, api, apiResponse, saveBlob } from "../lib/api";
 import { Orgs, joinURL, type AuditEntry, type OrgGroup, type OrgInfo, type OrgMember, type OrgRole } from "../lib/orgs";
 import { canInviteAs, isAdmin, MAX_MEMBERS } from "../../src/org/model";
 import { useStore } from "../lib/store";
@@ -624,11 +624,7 @@ function AuditTab({ info }: { info: OrgInfo }) {
   useEffect(() => { void load(); return () => current.current?.abort(); }, [info.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const exportCSV = () => act(async () => {
     const csv = await apiResponse("GET", `/o/${info.id}/audit.csv`);
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(await csv.blob());
-    a.download = `audit-${info.name}.csv`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
+    saveBlob(await csv.blob(), `audit-${info.name}.csv`);
   });
   return (
     <div className="section">
