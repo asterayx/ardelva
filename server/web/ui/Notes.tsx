@@ -126,7 +126,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
         return;
       }
       if (job.status === "done") void PdfExportsAPI.download(job);
-      else floatTip(t("正在后台生成 PDF，好了会提示；可以继续编辑或者离开"));
+      else if (job.status !== "error") floatTip(t("正在后台生成 PDF，好了会提示；可以继续编辑或者离开"));
     } catch (e) {
       floatTip(t("导出 PDF 失败：{error}", { error: errorText(e) }), undefined, true);
     }
@@ -180,7 +180,10 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   const openAgent = (instruction?: string) => {
     if (instruction || editor.current?.view?.state.selection.main.empty===false) setWriter(undefined);
     const v = editor.current?.view;
-    if (v) {
+    // 没点过正文（光标还在开头、编辑器没有焦点）时没有「这里」：按普通提问打开，不把回答写到第一行
+    const placed = v && (v.hasFocus || !v.state.selection.main.empty || v.state.selection.main.from > 0);
+    if (v && !placed && !instruction) { setAnchor(null); setSelection(""); }
+    else if (v) {
       const a = captureAnchor(v); setAnchor(a); setSelection(a.text);
       // 手机上助理从底部弹出：把要写的地方滚到上半屏
       setTimeout(() => v.dispatch({ effects: EditorView.scrollIntoView(a.from, { y: "start", yMargin: 90 }) }), 60);

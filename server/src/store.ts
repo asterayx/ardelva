@@ -51,6 +51,9 @@ export class Store {
   setKV(key: string, value: string) {
     this.sql.exec("INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", key, value);
   }
+  deleteKV(key: string) {
+    this.sql.exec("DELETE FROM kv WHERE key = ?", key);
+  }
 
   // MARK: 配置
 
@@ -111,7 +114,11 @@ export class Store {
         }
       }
       // 新账号：带上默认的模型服务商和服务，并立即保存（条目 id 要固定下来，各设备才能对得上）
-      else this.setConfig(defaultConfig(this.searchMCP, this.opts.defaultModels));
+      else {
+        this.setConfig(defaultConfig(this.searchMCP, this.opts.defaultModels));
+        // 语言等第一个带 Accept-Language 的请求来定（见 Agent.chooseLanguage）
+        this.setKV("language.pending", "1");
+      }
       // 新账号也要标记完成，避免下次加载时覆盖用户主动设置的 16000。
       if (!this.getKV("migrated.parallelReaders")) this.setKV("migrated.parallelReaders", "1");
       if (!migrationDone) this.setKV(migrationKey, "1");

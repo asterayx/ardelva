@@ -440,6 +440,8 @@ table.plain .num { text-align: right; }
 .file-card:hover { border-color: var(--hairline-strong); }
 .file-card .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .file-card .size { color: var(--ink-3); font-size: var(--fs-xs); flex: none; }
+.file-card-wrap { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; }
+.file-card-download { color: var(--ink-3); flex: none; }
 .thumbs { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
 .thumb { width: 120px; height: 120px; object-fit: cover; border-radius: var(--r-xl); border: 1px solid var(--hairline); background: var(--code-bg); cursor: zoom-in; }
 

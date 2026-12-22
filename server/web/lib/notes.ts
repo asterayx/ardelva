@@ -2,7 +2,7 @@ import { sha256Hex } from "../../src/notes/paths";
 // 网页端的笔记库：清单按 seq 增量同步（收到 notes_changed 就拉一次），内容按需读取。
 import { t } from "./i18n";
 import { create } from "zustand";
-import { api, auth, API, libraryFetch, APIError, upload } from "./api";
+import { api, auth, API, libraryFetch, APIError, upload, openBlob } from "./api";
 import type { NoteMeta, SaveResult, TrashEntry } from "../../src/notes/types";
 
 export type { NoteMeta, SaveResult, TrashEntry };
@@ -246,22 +246,11 @@ export function cachedRaw(n: NoteMeta): Promise<string> {
   return url;
 }
 
-/// 能直接在新标签页里显示、自己不会运行脚本的类型；其他的（SVG、HTML、XML 等）按下载处理，
-/// 因为 blob 地址和应用同源，服务器给原文件加的 sandbox 在这里不起作用
-const PASSIVE = /^(image\/(png|jpe?g|gif|webp|avif|bmp)|application\/pdf|audio\/|video\/|text\/plain)/i;
-
 /// 在新标签页打开附件
 export async function openAttachment(n: NoteMeta): Promise<void> {
   const h = new Headers();
   auth.headers(h);
   const res = await libraryFetch(`/notes/raw?${q({ id: n.id })}`, { headers: h });
   if (!res.ok) throw new APIError(t("读取失败（{status}）", { status: res.status }), res.status);
-  const blob = await res.blob();
-  const url = URL.createObjectURL(PASSIVE.test(blob.type) ? blob : new Blob([blob], { type: "application/octet-stream" }));
-  setTimeout(() => URL.revokeObjectURL(url), 60_000);
-  if (PASSIVE.test(blob.type)) { window.open(url, "_blank", "noopener"); return; }
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = n.path.split("/").pop() ?? "file";
-  a.click();
+  openBlob(await res.blob(), n.path.split("/").pop() ?? "file");
 }

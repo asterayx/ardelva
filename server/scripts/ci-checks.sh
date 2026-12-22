@@ -15,6 +15,7 @@ case "${1:-}" in
     git diff --exit-code --stat -- ../Ardelva/Resources/WebEmbed ../Ardelva/Resources/ArdelvaCore.js
     node test/auth-e2e.mjs --demo
     WEB_ENGINES=chromium node test/links-web.mjs
+    node test/web-english.mjs
     ;;
   upgrade)
     (cd ../previous/server && npm ci && npm run build && SANDBOX=off npm run selfhost:prepare)
@@ -86,6 +87,7 @@ case "${1:-}" in
     npm run test:app-settings
     node test/browser-fullscreen.mjs
     node test/chat-e2e.mjs
+    node test/web-english.mjs
     ;;
   session)
     npm run test:session

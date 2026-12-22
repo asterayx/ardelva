@@ -423,6 +423,32 @@ export interface Stats {
   topTools: { name: string; count: number; errors: number; avgMs: number }[];
 }
 
+/// 能直接在新标签页里显示、自己不会运行脚本的类型；其他的（SVG、HTML、XML 等）按下载处理，
+/// 因为 blob 地址和应用同源，服务器给原文件加的 sandbox 在这里不起作用
+const PASSIVE = /^(image\/(png|jpe?g|gif|webp|avif|bmp)|application\/pdf|audio\/|video\/|text\/plain)/i;
+const BY_EXT: Record<string, string> = {
+  png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", avif: "image/avif", bmp: "image/bmp",
+  pdf: "application/pdf", txt: "text/plain", log: "text/plain", csv: "text/plain", md: "text/plain",
+  mp3: "audio/mpeg", m4a: "audio/mp4", wav: "audio/wav", ogg: "audio/ogg", mp4: "video/mp4", mov: "video/quicktime", webm: "video/webm",
+};
+
+/// 新标签页里能直接看的文件（图片、PDF、音视频、纯文本）打开预览，其他的下载。
+/// 服务器没给类型（或给的是 octet-stream）时按扩展名判断；纯文本按 UTF-8 显示
+export function previewType(blobType: string, filename: string): string | null {
+  const ext = /\.([a-z0-9]+)$/i.exec(filename)?.[1]?.toLowerCase() ?? "";
+  const type = blobType && blobType !== "application/octet-stream" ? blobType : BY_EXT[ext] ?? "";
+  if (!PASSIVE.test(type)) return null;
+  return /^text\/plain/i.test(type) && !/charset=/i.test(type) ? "text/plain; charset=utf-8" : type;
+}
+
+export function openBlob(blob: Blob, filename: string) {
+  const type = previewType(blob.type, filename);
+  if (!type) return saveBlob(new Blob([blob], { type: "application/octet-stream" }), filename);
+  const url = URL.createObjectURL(blob.type === type ? blob : new Blob([blob], { type }));
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  if (!window.open(url, "_blank", "noopener")) saveBlob(blob, filename);
+}
+
 /// 浏览器里下载一个 Blob
 export function saveBlob(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob);
