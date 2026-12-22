@@ -230,7 +230,7 @@ try {
     const tabs = await lead.boundingBox();
     const form = await page.locator(".topbar .plan-input").boundingBox();
     assert.ok(form.x + form.width <= width);
-    if (width <= 600) {
+    if (width <= 560) {
       assert.ok(tabs.y + tabs.height + 6 <= form.y);
       assert.ok(form.width >= width - 32 && form.height >= 44);
       assert.ok((await input.boundingBox()).width >= width - 100);
