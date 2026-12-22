@@ -328,6 +328,8 @@ try {
     const errors=()=>p.locator(".modal .error-text").allTextContents();
     try{
       await btn("新建").waitFor({timeout:8000});
+      // 「新建」默认从下一个半点开始：夜里 23:30 以后会落到明天，下面在今天的日视图里就找不到刚建的日程。把页面的时钟定在当天上午
+      await p.clock.setFixedTime(await p.evaluate(()=>new Date().setHours(10,0,0,0)));
       // 只有时间格自己滚动，打开时停在早上；只用内置日历时离线不提示「外部日历暂不可用」
       await waitFor(()=>p.evaluate(()=>{const s=document.querySelector(".cal-scroll");return !!s&&s.scrollHeight>s.clientHeight&&s.scrollTop>0&&document.documentElement.scrollHeight<=innerHeight}),"日视图没有停在早上，或者整页在滚动");
       assert.equal(await p.getByText("外部日历暂不可用").count(),0);
