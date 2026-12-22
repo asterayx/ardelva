@@ -319,6 +319,7 @@ function mcpTool(server: MCPServer, index: number, info: MCPToolInfo, sessions: 
     schema: info.inputSchema,
     where: "server",
     untrusted: true,
+    external: true,
     sideEffect: info.annotations?.readOnlyHint !== true,
     needsApproval: () => server.requiresApproval,
     async run(args, ctx) {

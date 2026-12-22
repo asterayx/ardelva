@@ -261,7 +261,10 @@ export function convert(msgs: ChatMessage[], c: AttachmentCache): Block[] {
       }
       append("assistant", blocks);
     } else {
-      const block: Block = { type: "tool_result", tool_use_id: safeID(m.toolCallId ?? ""), content: m.text || "(empty)" };
+      // 工具读到的图片放在这条结果里
+      const images = (m.attachments ?? []).flatMap((a) => attachmentBlocks(a, c));
+      const block: Block = { type: "tool_result", tool_use_id: safeID(m.toolCallId ?? ""),
+        content: images.length ? [{ type: "text", text: m.text || "(empty)" }, ...images] : m.text || "(empty)" };
       if (m.isError) block.is_error = true;
       append("user", [block]);
     }

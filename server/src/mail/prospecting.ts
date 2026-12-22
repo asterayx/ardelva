@@ -49,7 +49,7 @@ export function prospectingTools(key: () => Promise<string>, dispatch = fetch): 
       name: "apollo_people_search",
       where: "server",
       untrusted: true,
-      needsApproval: () => true,
+      external: true,
       description:
         "通过用户的 Apollo API 按职位、地区、公司域名搜索商务联系人。结果可能隐藏姓氏，不提供邮箱。保存 Apollo ID 以便用户选择补全。",
       schema: Schema.object({
