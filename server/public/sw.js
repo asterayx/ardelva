@@ -30,6 +30,14 @@ function isStaticAssetPath(pathname) {
   );
 }
 
+// 静态资源只缓存真正的资源：部署后旧文件名不存在时，服务器按单页应用回退成 index.html（200、text/html），
+// 把它当成 JS / 字体存下来，这个地址以后就一直是坏的
+function cacheableAsset(res) {
+  if (!res || !res.ok || res.type !== "basic") return false;
+  const ct = res.headers.get("content-type") || "";
+  return !ct.includes("text/html");
+}
+
 self.addEventListener("install", (event) => {
   event.waitUntil(
     caches
@@ -79,7 +87,7 @@ self.addEventListener("message", (event) => {
               const existing = await cache.match(u);
               if (existing && u !== "/") return;
               const res = await fetch(u, { credentials: "same-origin" });
-              if (res.ok && res.type === "basic") await cache.put(u, res);
+              if (u === "/" ? res.ok && res.type === "basic" : cacheableAsset(res)) await cache.put(u, res);
             } catch {
               // 离线或单个资源预热失败时忽略
             }
@@ -129,7 +137,7 @@ self.addEventListener("fetch", (event) => {
         const hit = await cache.match(req);
         if (hit) return hit;
         const res = await fetch(req);
-        if (res.ok && res.type === "basic") {
+        if (cacheableAsset(res)) {
           void cache.put(req, res.clone()).catch(() => undefined);
         }
         return res;
