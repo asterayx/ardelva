@@ -90,6 +90,7 @@ case "${1:-}" in
     npm run test:app-settings
     node test/browser-fullscreen.mjs
     node test/chat-e2e.mjs
+    node test/chat-files-pane-e2e.mjs
     node test/web-english.mjs
     node test/web-a11y.mjs
     ;;
