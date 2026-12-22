@@ -41,28 +41,28 @@ export function catalog(tables:TablesService,b:Binding,lines?:QuoteLine[]):Produ
   return products;
 }
 
-function money(n:bigint) {
-  return (n/100n).toLocaleString("en-US")+"."+(n%100n).toString().padStart(2,"0");
-}
-
-export function quote(customer:string,products:Product[],lines?:QuoteLine[],en=false) {
+export function calculateQuote(customer:string,products:Product[],lines?:QuoteLine[]) {
   check(customer.length<=customerLimit,"客户信息不能超过 300 字");
   check(Array.isArray(lines) && lines.length>0 && lines.length<=30,"请填写客户信息和 1 到 30 条报价明细");
-  let total=0n;
-  const body=lines.map((line,i)=>{
+  let total=0n, listTotal=0n, quantity=0;
+  const items=lines.map(line=>{
     const p=products.find(v=>v.id===line?.product);
     check(p && typeof line.quantity==="string" && /^[1-9]\d{0,5}$/.test(line.quantity),"请选择有效产品并输入正整数数量");
     check(typeof line.percent==="string" && /^\d{1,3}(\.\d{1,2})?$/.test(line.percent) && +line.percent<=100,"成交比例应为 0 到 100，最多两位小数");
     const basis=BigInt(Math.round(+line.percent*100));
     const cents=BigInt(p.cents);
-    const amount=(cents*BigInt(line.quantity)*basis+5000n)/10000n;
+    // Unit price in millionths of a yuan. Round only the extended line amount.
+    const unit=cents*basis;
+    const amount=(unit*BigInt(line.quantity)+5000n)/10000n;
+    listTotal+=cents*BigInt(line.quantity);
+    quantity+=Number(line.quantity);
     total+=amount;
-    return (i+1)+". "+p.name+"\n    "+money(cents)+" x "+line.quantity+" x "+line.percent+"% = "+money(amount);
+    return {name:p.name, quantity:line.quantity, percent:line.percent, cents, unit, amount};
   });
-  if(en)return ["Quotation","Customer  "+customer,...body,"Total CNY "+money(total),
-    "Rounded per line. 90% means 10% off."].join("\n\n");
-  return ["产品报价单","客户信息  "+customer,...body,"合计 CNY "+money(total),"按行四舍五入到分，成交比例 90% 表示九折。"].join("\n\n");
+  return {customer, items, quantity, listTotal, discount:listTotal-total, total};
 }
+
+export type Quotation=ReturnType<typeof calculateQuote>;
 
 // A model may wrap the array in Markdown or add a short introduction.
 // Only parse a balanced array, never evaluate the surrounding response.

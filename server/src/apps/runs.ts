@@ -1,5 +1,5 @@
-import { modelArray, catalog, quote, weekly, prospect } from "./cases";
-import { quotePDF } from "./pdf";
+import { modelArray, catalog, calculateQuote, weekly, prospect } from "./cases";
+import { quotePDF, quoteText } from "./quotation";
 import type { SearchHit } from "../tools/search";
 import { AppError, check, definition, currentBinding, numeric } from "./index";
 import type { AppRows, AppRun, Binding, RunInput, SavedApp } from "./types";
@@ -117,8 +117,9 @@ export class AppRuns {
       const en=this.h.language==="en";
       let raw:string;
       if(def.scenario==="quote"){
-        raw=quote(values[0],catalog(this.h.tables,b,body.lines),body.lines,en);
-        r.file={name:filename+".pdf",format:"pdf",content:quotePDF(raw)};
+        const quote=calculateQuote(values[0],catalog(this.h.tables,b,body.lines),body.lines);
+        raw=quoteText(quote,en);
+        r.file={name:filename+".pdf",format:"pdf",content:quotePDF(quote,en)};
       } else if(def.scenario==="weekly"){
         raw=await weekly(def,values,this.h.execute,validate,en);
         r.file={name:filename+".md",format:"md",content:raw};
