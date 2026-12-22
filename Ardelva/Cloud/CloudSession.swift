@@ -105,7 +105,6 @@ final class CloudSession {
     init(store: AppStore) {
         self.store = store
         store.didSave = { [weak self] in self?.scheduleConfigSync() }
-        store.didDeleteConversation = { [weak self] id in self?.deleteRemote(id) }
     }
 
     // MARK: 状态
@@ -720,16 +719,17 @@ final class CloudSession {
         }
     }
 
-    private func deleteRemote(_ id: UUID) {
-        // 删掉正在跑的对话：服务器会中断任务；这边的确认框、运行状态一起清掉
+    /// Confirm on the server before removing local messages or attachments.
+    func deleteConfirmed(_ id: UUID, using api: CloudAPI, linked: ConversationTaskLink?, pause: Bool) async throws {
+        guard isCurrent(api) else { throw CloudError.notConfigured }
+        let path = "/conversations/" + id.uuidString + (linked?.deletionQuery(pause: pause) ?? "")
+        do { try await api.perform("DELETE", path) }
+        catch CloudError.http(404, _) {} // already gone, or an empty conversation
+        guard isCurrent(api) else { throw CloudError.notConfigured }
         dismissApproval(for: id)
         runs[id] = nil
-        guard let api = self.api else { return }
-        Task {
-            do { try await api.perform("DELETE", "/conversations/" + id.uuidString) }
-            catch CloudError.http(404, _) {}
-            catch { self.report(String(localized: "删除云端对话失败：\(error.localizedDescription)")) }
-        }
+        store.removeConversationLocally(id)
+        store.save()
     }
 
     private func scheduleStoreSave() {

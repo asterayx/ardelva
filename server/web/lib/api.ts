@@ -277,7 +277,7 @@ export const API = {
     api<{ conversation: Conversation; messages: ChatMessage[]; run: RunRecord | null; more?: boolean }>("GET", `/conversations/${id}?limit=${limit}${before ? `&before=${encodeURIComponent(before)}` : ""}`),
   createConversation: (id: string, title?: string) => api<Conversation>("POST", "/conversations", { id, title }),
   rename: (id: string, title: string) => api("PATCH", `/conversations/${id}`, { title }),
-  remove: (id: string, task?: { taskId: string; taskAction: "pause" | "keep" }) =>
+  remove: (id: string, task?: { taskId: string; taskRevision: string; taskAction: "pause" | "keep" }) =>
     api("DELETE", `/conversations/${id}${task ? "?" + new URLSearchParams(task) : ""}`),
   searchConversations: (query: string, trashed: boolean, signal: AbortSignal) =>
     api<{ id: string; snippet: string }[]>("POST", "/conversation-search", { query, trashed }, { signal }),
@@ -391,8 +391,8 @@ export const API = {
 
   tasks: () => api<ScheduledTask[]>("GET", "/tasks"),
   createTask: (t: { title: string; prompt: string; schedule: Schedule; notify: boolean; enabled: boolean }) => api<ScheduledTask>("POST", "/tasks", t),
-  updateTask: (id: string, t: Partial<Pick<ScheduledTask, "title" | "prompt" | "schedule" | "notify" | "enabled">>) => api<ScheduledTask>("PATCH", `/tasks/${id}`, t),
-  deleteTask: (id: string) => api("DELETE", `/tasks/${id}`),
+  updateTask: (id: string, t: { base?: Partial<ScheduledTask> } & Partial<Pick<ScheduledTask, "title" | "prompt" | "schedule" | "notify" | "enabled">>) => api<ScheduledTask>("PATCH", `/tasks/${id}`, t),
+  deleteTask: (task: ScheduledTask) => api("DELETE", `/tasks/${task.id}?revision=${task.revision ?? 0}`),
   runTask: (id: string) => api("POST", `/tasks/${id}/run`),
 
   runs: (limit = 50) => api<RunLog[]>("GET", `/runs?limit=${limit}`),

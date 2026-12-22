@@ -1929,6 +1929,8 @@ export class UserAgent extends DurableObject<Env> {
           if (linked && (linked.id !== url.searchParams.get("taskId") || (action !== "pause" && action !== "keep"))) {
             return fail("请先选择是否停用关联的定时任务", 409);
           }
+          if ((linked && url.searchParams.get("taskRevision") !== String(linked.revision ?? 0))
+            || (!linked && url.searchParams.has("taskId"))) return fail("任务已变化，请重新确认删除。", 409);
           this.removeConversation(id);
           if (linked) this.tasks.replaceConversation(linked.id, id, action === "pause");
           return json({ ok: true });

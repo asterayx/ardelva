@@ -128,7 +128,7 @@ export function ConversationMenu({ id, title }: { id: string; title: string }) {
     setRemoveError("");
     try {
       const linked = (await API.tasks()).find(task => task.convId === id);
-      let pause = true;
+      let pause = !!linked?.enabled;
       const body = <>
         {t("对话里的附件和生成的文件也会一起删除，无法恢复。")}
         {linked && <p>{t("定时任务「{title}」会获得一个新的空对话。", { title: linked.title })}</p>}
@@ -136,7 +136,7 @@ export function ConversationMenu({ id, title }: { id: string; title: string }) {
           {t("同时停用任务。取消勾选后，任务仍会按计划执行。")}</label>}
       </>;
       if (!(await confirm.ask(t("删除这个对话？"), { body, confirm: t("删除"), danger: true }))) return;
-      await API.remove(id, linked ? { taskId: linked.id, taskAction: pause ? "pause" : "keep" } : undefined);
+      await API.remove(id, linked ? { taskId: linked.id, taskRevision: String(linked.revision ?? 0), taskAction: pause ? "pause" : "keep" } : undefined);
       useStore.getState().removeConversation(id);
       navigate("/", { replace: true });
     } catch (e) { setRemoveError(errorText(e)); }

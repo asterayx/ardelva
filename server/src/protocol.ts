@@ -302,6 +302,8 @@ export type Schedule =
   | { type: "interval"; minutes: number };
 
 export interface ScheduledTask {
+  /** Monotonic task snapshot, absent on legacy rows. */
+  revision?: number;
   id: string;
   title: string;
   /// 每次触发时发给助理的内容

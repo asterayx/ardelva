@@ -4,6 +4,16 @@ import XCTest
 final class CloudAccountTests: XCTestCase {
     private let a = CloudAccount(server: "agent.example/Team/api/", userID: "alice", token: "new-auth-secret")
 
+    func testConversationDeletionIncludesTaskSnapshot() throws {
+        let task = UUID(), chat = UUID()
+        let data = try JSONSerialization.data(withJSONObject: ["id": task.uuidString, "convId": chat.uuidString,
+            "title": "Morning", "enabled": true, "revision": 4] as [String: Any])
+        let link = try JSONDecoder().decode(ConversationTaskLink.self, from: data)
+        XCTAssertEqual(link.convId, chat)
+        XCTAssertEqual(link.deletionQuery(pause: true), "?taskId=\(task.uuidString)&taskRevision=4&taskAction=pause")
+        XCTAssertTrue(link.deletionQuery(pause: false).hasSuffix("taskAction=keep"))
+    }
+
     func testCloudDomainChangePreservesSavedServerAndIsolatesCredentials() {
         let old = "https://agent.ardelva.ai"
         let app = "https://app.ardelva.com"

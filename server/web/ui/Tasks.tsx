@@ -89,9 +89,9 @@ export function TasksPage({ menu }: { menu: ReactNode }) {
                   <button className="icon-btn" title={t("立即运行")} onClick={() => act(() => API.runTask(task.id))}><Play size={15} /></button>
                   <button className="icon-btn" title={t("编辑")} onClick={() => setEditing(task)}><Pencil size={15} /></button>
                   <button className="icon-btn" title={t("删除")} onClick={async () => {
-                    if (await confirm.ask(t("删除「{title}」？", { title: task.title }), { body: t("任务的对话会保留。"), confirm: t("删除"), danger: true })) act(() => API.deleteTask(task.id));
+                    if (await confirm.ask(t("删除「{title}」？", { title: task.title }), { body: t("任务的对话会保留。"), confirm: t("删除"), danger: true })) act(() => API.deleteTask(task));
                   }}><Trash2 size={15} /></button>
-                  <Toggle label={task.title} checked={task.enabled} onChange={(v) => act(() => API.updateTask(task.id, { enabled: v }))} />
+                  <Toggle label={task.title} checked={task.enabled} onChange={(v) => act(() => API.updateTask(task.id, { enabled: v, base: { enabled: task.enabled } }))} />
                 </div>
               </div>
             ))}
@@ -144,7 +144,18 @@ function TaskEditor({ task, onClose, onSaved }: { task: ScheduledTask | null; on
     setBusy(true);
     setError(null);
     try {
-      if (task) await API.updateTask(task.id, { title, prompt, notify, schedule: schedule() });
+      if (task) {
+        const next = schedule();
+        const patch = {
+          ...(title !== task.title && { title }),
+          ...(prompt !== task.prompt && { prompt }),
+          ...(notify !== task.notify && { notify }),
+          ...((next.type === "once" && s0.type === "once" ? at !== initialAt
+            : JSON.stringify(next) !== JSON.stringify(s0)) && { schedule: next }),
+        };
+        const base = Object.fromEntries(Object.keys(patch).map(k => [k, task[k as keyof ScheduledTask]]));
+        await API.updateTask(task.id, { ...patch, base });
+      }
       else await API.createTask({ title, prompt, notify, enabled: true, schedule: schedule() });
       onSaved();
     } catch (e) { setError(errorText(e)); setBusy(false); }
@@ -155,7 +166,7 @@ function TaskEditor({ task, onClose, onSaved }: { task: ScheduledTask | null; on
       <button className="btn ghost" disabled={busy} onClick={close}>{t("取消")}</button>
       <button className="btn primary" disabled={busy || !title.trim() || !prompt.trim() || !valid} onClick={save}>{busy ? t("正在保存…") : t("保存")}</button>
     </>}>
-      <div className="modal-scroll">
+      <fieldset className="modal-scroll editor-fields" disabled={busy}>
         <label className="field"><span>{t("名称")}</span><input className="input" autoFocus value={title} onChange={(e) => setTitle(e.target.value)} placeholder={t("早间新闻")} /></label>
         <label className="field"><span>{t("每次发给助理的内容")}</span><textarea className="textarea" value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder={t("汇总今天的科技新闻，三条以内")} /></label>
         <div className="field"><span>{t("时间")}</span>
@@ -185,9 +196,9 @@ function TaskEditor({ task, onClose, onSaved }: { task: ScheduledTask | null; on
         )}
         {type === "once" && <input className="input" type="datetime-local" aria-label={t("时间")} value={at} onChange={(e) => setAt(e.target.value)} style={{ width: 240, marginBottom: 14 }} />}
         {!valid && <p className="error-text" role="alert">{t("请检查执行日期、时间或间隔，一次性任务需设在未来。")}</p>}
-        <div style={{ display: "flex", alignItems: "center", gap: 10 }}><Toggle label={t("完成后推送到手机")} checked={notify} onChange={setNotify} /><span>{t("完成后推送到手机")}</span></div>
+        <div style={{ display: "flex", alignItems: "center", gap: 10 }}><Toggle label={t("完成后推送到手机")} disabled={busy} checked={notify} onChange={setNotify} /><span>{t("完成后推送到手机")}</span></div>
         {error && <p role="alert" className="error-text">{error}</p>}
-      </div>
+      </fieldset>
     </Modal>
   );
 }

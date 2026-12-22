@@ -42,9 +42,8 @@ final class AppStore {
     var showConversationList = false
     /// 正在显示的对话（聊天页出现时设置），用来决定刷新哪个对话、是否需要跳转去确认
     var visibleConversationID: UUID?
-    /// 保存后同步配置；用户删除对话时同步删除服务端的对话
+    /// 保存后同步配置
     @ObservationIgnored var didSave: (@MainActor () -> Void)?
-    @ObservationIgnored var didDeleteConversation: (@MainActor (UUID) -> Void)?
     /// 旧版本「本机模式」的对话：只为一次性迁移成笔记（见 LocalModeMigration），迁移完就清空
     @ObservationIgnored private(set) var legacyLocalConversations: [Conversation] = []
 
@@ -247,14 +246,6 @@ final class AppStore {
         conversations.append(c)
         save()
         return c.id
-    }
-
-    func deleteConversation(_ id: UUID) {
-        // 只删附件；生成的文件留在「导出」文件夹里，用户可能还要用
-        conversation(id)?.messages.flatMap { $0.attachments ?? [] }.forEach(AttachmentStore.delete)
-        conversations.removeAll { $0.id == id }
-        didDeleteConversation?(id)
-        save()
     }
 
     /// 服务端通知对话已删除：只删本机副本，不再通知服务端

@@ -597,3 +597,15 @@ struct CloudNoteSaveResult: Decodable, Sendable {
     var merged: Bool?
     var conflict: CloudNoteMeta?
 }
+
+struct ConversationTaskLink: Decodable {
+    let id: UUID
+    let convId: UUID
+    let title: String
+    let enabled: Bool
+    let revision: Int?
+
+    func deletionQuery(pause: Bool) -> String {
+        "?taskId=\(id.uuidString)&taskRevision=\(revision ?? 0)&taskAction=" + (pause && enabled ? "pause" : "keep")
+    }
+}

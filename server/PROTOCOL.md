@@ -143,7 +143,7 @@ iOS 的做法：记住上次和服务端一致的配置，本机保存后与之�
 | POST | `/api/conversation-search` | `{query, trashed}` → 命中历史正文的对话 ID 和片段，不含工具调用。 |
 | GET | `/api/conversations/:id` | `{ "conversation": Conversation, "messages": [ChatMessage], "run": RunRecord\|null }` |
 | PATCH | `/api/conversations/:id` | `{ "title": "..." }` |
-| DELETE | `/api/conversations/:id` | 删除对话并取消当前运行。若关联定时任务，必须附带对应的 `taskId` 与 `taskAction=pause` 或 `keep`，否则返回 409。任务获得新的空对话。 |
+| DELETE | `/api/conversations/:id` | 删除对话并取消当前运行。若关联定时任务，必须附带对应的 `taskId`、`taskRevision`（旧记录为 0）与 `taskAction=pause` 或 `keep`，否则返回 409。任务获得新的空对话。 |
 | POST | `/api/conversations/:id/send` | 发送用户消息并开始任务，见下 |
 | POST | `/api/conversations/:id/cancel` | 停止任务 |
 | POST | `/api/conversations/:id/tool-results` | 回传手机端工具结果 |

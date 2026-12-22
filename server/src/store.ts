@@ -453,6 +453,7 @@ export class Store {
     return rows.length ? JSON.parse(rows[0].json) : null;
   }
   saveTask(t: ScheduledTask) {
+    t.revision = (t.revision ?? 0) + 1;
     const next = t.enabled ? t.nextRunAt : null;
     this.sql.exec("INSERT INTO tasks (id, next_run, json) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET next_run = excluded.next_run, json = excluded.json",
       t.id, next, JSON.stringify(t));

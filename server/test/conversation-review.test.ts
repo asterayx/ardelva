@@ -39,3 +39,30 @@ test("任务删除历史后更换对话，停用或保留按用户决定，旧�
     assert.equal(store.task(t.id)?.lastStatus, "cancelled");
   }
 });
+
+test("任务按字段合并，改名不推迟执行，过期确认不能删除", async () => {
+  const store = new Store(fakeSql());
+  store.init();
+  const tasks = new TaskService({ store, emit: () => {}, fire: () => false, reschedule: () => {}, timeZone: () => "UTC" });
+  const task = tasks.create({title:"A",prompt:"原指令",schedule:{type:"interval",minutes:90}});
+  const http = (method:string, body?:unknown, rev?:number) => tasks.handleHTTP(new Request(
+    "https://example.test/tasks/"+task.id+"?revision="+rev, {method,body:JSON.stringify(body)}
+  ),["tasks",task.id]);
+  // Simulate time elapsed since scheduling, independent of wall-clock resolution.
+  task.nextRunAt! -= 60000;
+  store.saveTask(task);
+  const before = task.nextRunAt;
+  const title = tasks.update(task.id,{title:"新名称",schedule:{minutes:90,type:"interval"}});
+  assert.equal(title.nextRunAt,before);
+  const newer = tasks.update(task.id,{prompt:"B",schedule:{type:"interval",minutes:45}});
+  assert.notEqual(newer.nextRunAt,before);
+  assert.equal((await http("PATCH",{title:"C",base:{title:"新名称"}})).status,200);
+  assert.equal((await http("PATCH",{prompt:"D",base:{prompt:"原指令"}})).status,409);
+  const live = store.task(task.id)!;
+  assert.equal(live.title,"C");
+  assert.equal(live.prompt,"B");
+  assert.deepEqual(live.schedule,newer.schedule);
+  assert.equal(live.nextRunAt,newer.nextRunAt);
+  assert.equal((await http("DELETE",undefined,title.revision)).status,409);
+  assert.equal((await http("DELETE",undefined,live.revision)).status,200);
+});
