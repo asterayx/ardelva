@@ -118,18 +118,39 @@ export function ConversationsPage({ id, mode, menu }: { id?: string; mode: "home
 }
 
 function useMessageSearch(query: string, trashed: boolean) {
-  const [result, setResult] = useState<{ query: string; trashed: boolean; hits?: Map<string, string> }>();
+  const [result, setResult] = useState<{ hits: Map<string, string>; more: boolean; before?: number; error?: boolean }>();
+  const [request, setRequest] = useState<{ before?: number; hits?: Map<string, string> }>({});
   useEffect(() => {
-    if (!query) { setResult(undefined); return; }
-    const controller = new AbortController();
-    const timer = setTimeout(() => {
-      API.searchConversations(query, trashed, controller.signal).then(rows => {
-        if (!controller.signal.aborted) setResult({ query, trashed, hits: new Map(rows.map(r => [r.id, r.snippet])) });
-      }).catch(() => { if (!controller.signal.aborted) setResult({ query, trashed }); });
-    }, 250);
-    return () => { clearTimeout(timer); controller.abort(); };
+    setResult(undefined);
+    setRequest({});
   }, [query, trashed]);
-  return query && result?.query === query && result.trashed === trashed ? result : null;
+  useEffect(() => {
+    if (!query) return;
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      const hits = new Map(request.hits);
+      let before = request.before;
+      try {
+        // 自动推进少量批次，长历史由用户决定是否继续。
+        for (let i = 0; i < 4; i++) {
+          const page = await API.searchConversations(query, trashed, controller.signal, before);
+          if (controller.signal.aborted) return;
+          for (const r of page.hits) if (!hits.has(r.id)) hits.set(r.id, r.snippet);
+          before = page.next;
+          if (!before || hits.size >= 100) break;
+        }
+        setResult({ hits, more: !!before, before });
+      } catch {
+        if (!controller.signal.aborted) setResult({ hits, more: true, error: true, before });
+      }
+    }, request.before ? 0 : 250);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [query, trashed, request]);
+  const resume = () => {
+    setRequest({ before: result?.before, hits: result?.hits });
+    setResult(undefined);
+  };
+  return { hits: result?.hits ?? request.hits, searching: !!query && !result, incomplete: !!query && (!result || result.more), result, resume };
 }
 
 function ConversationList({ id, menu }: { id?: string; menu: ReactNode }) {
@@ -144,9 +165,7 @@ function ConversationList({ id, menu }: { id?: string; menu: ReactNode }) {
 
   const complete = useStore(s => s.listComplete);
   const failed = useStore(s => s.listFailed);
-  const result = useMessageSearch(q.trim(), filter === "trash");
-  const hits = result?.hits;
-  const searching = !!q.trim() && !result;
+  const { result, hits, searching, incomplete, resume } = useMessageSearch(q.trim(), filter === "trash");
   const groups = useMemo(() => {
     const k = q.trim().toLowerCase();
     const list = conversations.filter((c) =>
@@ -170,8 +189,11 @@ function ConversationList({ id, menu }: { id?: string; menu: ReactNode }) {
         {FILTERS.map((f) => <button key={f.key} className={filter === f.key ? "active" : ""} onClick={() => setFilter(f.key)}>{f.label}</button>)}
       </div>
       {searching && <div role="status" className="notes-empty">{t("正在加载…")}</div>}
-      {result && !hits && <div role="alert" className="notes-empty">{t("未能搜索历史消息。")}</div>}
-      {filter === "trash" ? <TrashList q={q} hits={hits} searching={searching} activeId={id} /> : <div className="convs-list">
+      {result?.more && <div className="notes-empty">
+        {result.error && <span role="alert">{t("未能搜索历史消息。")}</span>}
+        <button className="btn sm" onClick={resume}>{result.error ? t("重试") : t("继续搜索更早的消息")}</button>
+      </div>}
+      {filter === "trash" ? <TrashList q={q} hits={hits} searching={incomplete} activeId={id} /> : <div className="convs-list">
         {failed ? <div className="notes-empty" role="alert">
           {loaded ? t("只加载了部分对话。") : t("未能加载对话。")}
           <button className="btn sm" onClick={() => void useStore.getState().loadList()}>{t("重试")}</button>
@@ -184,7 +206,7 @@ function ConversationList({ id, menu }: { id?: string; menu: ReactNode }) {
           <strong>{t("还没有对话")}</strong>
           <Link href="/chat" className="btn primary"><SquarePen size={16} />{t("新对话")}</Link>
         </div>}
-        {complete && !failed && !searching && conversations.length > 0 && groups.length === 0 && <div className="notes-empty">{t("没有找到")}</div>}
+        {complete && !failed && !incomplete && conversations.length > 0 && groups.length === 0 && <div className="notes-empty">{t("没有找到")}</div>}
         {groups.map((g) => (
           <section key={g.label}>
             <div className="conv-group">{g.label}</div>

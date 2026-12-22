@@ -128,7 +128,7 @@ export function ConversationMenu({ id, title }: { id: string; title: string }) {
     setRemoveError("");
     try {
       const linked = (await API.tasks()).find(task => task.convId === id);
-      let pause = true;
+      let pause = !!linked?.enabled;
       const body = <>
         {t("对话里的附件和生成的文件也会一起删除，无法恢复。")}
         {linked && <p>{t("定时任务「{title}」会获得一个新的空对话。", { title: linked.title })}</p>}
@@ -136,7 +136,7 @@ export function ConversationMenu({ id, title }: { id: string; title: string }) {
           {t("同时停用任务。取消勾选后，任务仍会按计划执行。")}</label>}
       </>;
       if (!(await confirm.ask(t("删除这个对话？"), { body, confirm: t("删除"), danger: true }))) return;
-      await API.remove(id, linked ? { taskId: linked.id, taskAction: pause ? "pause" : "keep" } : undefined);
+      await API.remove(id, linked ? { taskId: linked.id, taskRevision: String(linked.revision ?? 0), taskAction: pause ? "pause" : "keep" } : undefined);
       useStore.getState().removeConversation(id);
       navigate("/", { replace: true });
     } catch (e) { setRemoveError(errorText(e)); }
@@ -489,7 +489,7 @@ function LocalNoteLink({ args, result }: { args: string; result: ChatMessage }) 
   const own = useStore(s => s.conversations.some(c => c.id === convId && !c.imported));
   const [note, setNote] = useState<NoteMeta | null>(null);
   const [failed, setFailed] = useState(false);
-  const callId = result.toolCallId;
+  const callId = result.toolRequestId ?? result.toolCallId;
   const legacy = result.toolName === "note_create" && result.text.startsWith("已新建「");
   useEffect(() => {
     if (!convId || !callId) return;
@@ -732,7 +732,7 @@ function ClientCallCard({ convId, p, identity }: { convId: string; p: PendingCal
   const localFolder = NotesAPI.isLocalFolderTool(p.name);
   const canRun = localFolder || localNote || inShell || webExecutable.has(p.name);
   const finish = async (text: string, isError: boolean) => {
-    await API.toolResult(convId, p.callId, text, isError);
+    await API.toolResult(convId, p.callId, text, isError, p.requestId);
     useStore.getState().markHandled(identity);
   };
   const runHere = async () => {
@@ -740,9 +740,9 @@ function ClientCallCard({ convId, p, identity }: { convId: string; p: PendingCal
     setError(null);
     try {
       if (localFolder) {
-        await finish(await NotesAPI.runFolderTool(convId,p.callId,p.name,p.arguments),false);
+        await finish(await NotesAPI.runFolderTool(convId,p.requestId ?? p.callId,p.name,p.arguments),false);
       } else if (localNote) {
-        await NotesAPI.saveAssistantNote(convId, p.callId, p.name, p.arguments);
+        await NotesAPI.saveAssistantNote(convId, p.requestId ?? p.callId, p.name, p.arguments);
         // 只回传执行状态，不上传笔记内容或其他本机数据。
         await finish("已保存到用户当前浏览器的个人知识库。", false);
       } else await finish(await (inShell ? runShellTool : runWebTool)(p.name, p.arguments), false);

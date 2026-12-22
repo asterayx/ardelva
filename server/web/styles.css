@@ -338,7 +338,10 @@ details:not(.reasoning)[open] > summary::before { transform: rotate(45deg); }
 .stat .value { font-size: var(--fs-4xl); font-weight: 500; font-variant-numeric: tabular-nums; margin-top: 2px; letter-spacing: -0.01em; }
 .stat .sub { font-size: var(--fs-xs); color: var(--ink-3); }
 .bars { display: flex; align-items: flex-end; gap: 2px; height: 120px; padding: 12px 14px 0; }
-.bars .bar { flex: 1; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: 4px; height: 100%; }
+.bars .bar[aria-pressed=true] { background: var(--fill-subtle); }
+.day-value { padding: 0 14px 12px; font-size: var(--fs-sm); }
+.api-service { color: var(--action); text-align: start; }
+.bars .bar { padding: 0; border: none; min-width: 0; background: transparent; flex: 1; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: 4px; height: 100%; }
 .bars .bar i { width: 100%; max-width: 28px; background: var(--accent); opacity: 0.75; border-radius: var(--r-xs) var(--r-xs) 1px 1px; min-height: 1px; }
 .bars .bar i.err { background: var(--danger); opacity: 0.7; border-radius: 1px; }
 .bars-x { display: flex; gap: 2px; padding: 6px 14px 12px; font-size: var(--fs-2xs); color: var(--ink-3); }
@@ -2743,6 +2746,8 @@ button.dt-chip { cursor: pointer; }
 .task-status.paused { background: var(--panel); color: var(--ink-3); }
 .task-status.paused + .row-main .row-title { color: var(--ink-3); }
 .task-list .row-title { font-size: var(--fs-lg); font-weight: 600; overflow-wrap: anywhere; }
+.editor-fields { min-width: 0; border: 0; padding: 0; margin: 0; }
+.task-list .row-meta .chip { white-space: normal; overflow-wrap: anywhere; max-width: 100%; border-radius: var(--r-sm); }
 .task-list .row-meta { font-variant-numeric: tabular-nums; gap: 4px 12px; }
 .task-list .row-actions { opacity: 1; }
 .task-list .switch { margin-left: 12px; }

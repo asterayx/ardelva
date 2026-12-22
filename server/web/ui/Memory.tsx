@@ -217,7 +217,7 @@ export function MemoryPage({ menu }: { menu: ReactNode }) {
                             onClick={() => act(() => api("PATCH", `/memory/${m.id}`, { core: !m.core, base: { core: m.core } }))}><Star size={15} fill={m.core ? "currentColor" : "none"} /></button>
                           <button className="icon-btn" title={t("编辑")} onClick={() => setEditing(m)}><Pencil size={15} /></button>
                           <button className="icon-btn" title={t("删除")} onClick={async () => {
-                            if (await confirm.ask(t("删除这条记忆？"), { body: m.content, confirm: t("删除"), danger: true })) act(() => api("DELETE", `/memory/${m.id}`));
+                            if (await confirm.ask(t("删除这条记忆？"), { body: m.content, confirm: t("删除"), danger: true })) act(() => api("DELETE", `/memory/${m.id}?updated=${m.updated}`));
                           }}><Trash2 size={15} /></button>
                         </div>
                       </div>
@@ -451,6 +451,8 @@ function MemoryEditor({ item, onClose, onSaved, full, open }: { full: boolean; o
   const showExpires = category === RECENT || item.expires != null;
   const [busy, setBusy] = useState(false);
   const [duplicate, setDuplicate] = useState<string>();
+  const discard = useConfirm();
+  const clearFailure = () => { setError(null); setDuplicate(undefined); };
   const exp = showExpires && expires ? expires : null;
   const patch = {
     ...(content !== (item.content ?? "") && { content }),
@@ -473,11 +475,15 @@ function MemoryEditor({ item, onClose, onSaved, full, open }: { full: boolean; o
       onSaved();
     } catch (e) {
       if (e instanceof APIError && e.code === "memory_duplicate") setDuplicate(e.existingId);
-      setError(e instanceof APIError && e.status === 409 ? t(e.message) : errorText(e));
+      setError(e instanceof APIError && e.code === "memory_duplicate" ? t("已有相同记忆，请编辑原条目。")
+        : e instanceof APIError && e.code === "memory_changed" ? t("记忆已更新，请核对最新内容后再保存。")
+        : e instanceof APIError && e.code === "core_full" ? t("核心资料已满 20 条，请先取消一条核心资料。")
+        : errorText(e));
       setBusy(false);
     }
   };
   const openDuplicate = async () => {
+    if (!duplicate || busy || !await discard.ask(t("放弃未保存的修改？"), { confirm: t("放弃"), danger: true })) return;
     setBusy(true);
     try { open(await api<MemoryItem>("GET", `/memory/${duplicate}`)); }
     catch (e) { setError(errorText(e)); setBusy(false); }
@@ -487,20 +493,21 @@ function MemoryEditor({ item, onClose, onSaved, full, open }: { full: boolean; o
       <button className="btn ghost" disabled={busy} onClick={close}>{t("取消")}</button>
       <button className="btn primary" disabled={busy || !content.trim() || (blocked && core)} onClick={save}>{busy ? t("正在保存…") : t("保存")}</button>
     </>}>
-      <label className="field"><span>{t("内容")}</span><textarea className="textarea" autoFocus value={content} onChange={(e) => setContent(e.target.value)} /></label>
+      <label className="field"><span>{t("内容")}</span><textarea className="textarea" autoFocus disabled={busy} value={content} onChange={(e) => { clearFailure(); setContent(e.target.value); }} /></label>
       <label className="field"><span>{t("类别")}</span>
-        <select className="select" value={category} onChange={(e) => setCategory(e.target.value)}>
+        <select className="select" disabled={busy} value={category} onChange={(e) => { clearFailure(); setCategory(e.target.value); }}>
           {(CATEGORIES.includes(category) ? CATEGORIES : [...CATEGORIES, category]).map((c) => <option key={c} value={c}>{catLabel(c)}</option>)}
         </select>
       </label>
       {showExpires && (
         <label className="field"><span>{t("到期日期（那一天结束后自动删除；留空 = 不过期）")}</span>
-          <input className="input" type="date" value={expires} onChange={(e) => setExpires(e.target.value)} />
+          <input className="input" type="date" disabled={busy} value={expires} onChange={(e) => { clearFailure(); setExpires(e.target.value); }} />
         </label>
       )}
-      <div style={{ display: "flex", alignItems: "center", gap: 10 }}><Toggle label={t("核心资料")} disabled={blocked && !core} checked={core} onChange={setCore} /><span>{t("核心资料（每次对话都带上，最多 20 条）")}</span></div>
+      <div style={{ display: "flex", alignItems: "center", gap: 10 }}><Toggle label={t("核心资料")} disabled={busy || (blocked && !core)} checked={core} onChange={v => { clearFailure(); setCore(v); }} /><span>{t("核心资料（每次对话都带上，最多 20 条）")}</span></div>
       {blocked && <p className="hint">{t("核心资料已满 20 条，请先取消一条核心资料。")}</p>}
       {error && <p role="alert" className="error-text">{error}</p>}
+      {discard.node}
       {duplicate && <button className="btn" disabled={busy} onClick={openDuplicate}>{t("编辑原条目")}</button>}
     </Modal>
   );

@@ -11,7 +11,7 @@ const model = http.createServer(async (req, res) => {
   let body = "";
   for await (const chunk of req) body += chunk;
   const input = JSON.parse(body);
-  const generate = input.tools?.length && !input.messages.some(m => m.role === "tool");
+  const generate = input.tools?.length && input.messages.at(-1).role === "user";
   if (input.tools?.length) requests.push(input);
   const message = generate
     ? {role:"assistant", content:"", tool_calls:[{id:call.id, type:"function", function:{name:call.name, arguments:call.arguments}}]}
@@ -73,6 +73,30 @@ try {
   await page.goto(dev.base+"/notes");
   await page.locator(".notes-home").getByText("文章",{exact:true}).click();
   await page.locator(".notes-home").getByText("新的文章",{exact:true}).first().waitFor();
+  // 模型跨轮重复同一个编号和参数，两次操作都要生效。
+  call.name="note_append";
+  call.arguments=JSON.stringify({path:"文章/新的文章.md",content:"打卡完成"});
+  for(let k=0;k<2;k++){
+    await page.evaluate(async id=>{
+      const {API,newID}=await import("/web/lib/api.ts");
+      await API.send(id,{id:newID(),role:"user",text:"追加一次打卡",toolCalls:[],createdAt:Date.now()});
+    },convId);
+    await waitUntil(page,async ({id,count})=>{
+      const {API}=await import("/web/lib/api.ts");
+      const c=await API.conversation(id);
+      return !c.run && c.messages.filter(m=>m.role==="tool").length>=count;
+    },{id:convId,count:k+2});
+  }
+  const history=await dev.api("GET","/conversations/"+convId);
+  const receipts=history.messages.filter(m=>m.role==="tool").map(m=>m.toolRequestId);
+  assert.equal(new Set(receipts).size,3);
+  assert.ok(receipts.every(Boolean));
+  assert.equal(await page.evaluate(async ()=>{
+    const {NotesAPI}=await import("/web/lib/notes.ts");
+    const {api}=await import("/web/lib/api.ts");
+    const file=(await api("GET","/notes?since=0")).changes.find(n=>n.path==="文章/新的文章.md");
+    return (await NotesAPI.read(file.id)).content.match(/打卡完成/g)?.length;
+  }),2);
   // 旧版服务器成功创建的文章，第一次查看时迁入。
   const old = uuid(), legacy = noteCall("文章/旧稿", "旧稿正文");
   await dev.api("POST", "/conversations", {id:old, title:"旧对话"});

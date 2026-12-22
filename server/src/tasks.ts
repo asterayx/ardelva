@@ -133,7 +133,7 @@ export interface TaskHost {
   reschedule(): void;
 }
 
-export interface TaskInput { title?: string; prompt?: string; schedule?: unknown; notify?: boolean; enabled?: boolean }
+export interface TaskInput { base?: Partial<ScheduledTask>; title?: string; prompt?: string; schedule?: unknown; notify?: boolean; enabled?: boolean }
 
 /// 一次性任务到点时对话正忙：每隔几分钟再试，最多试一天
 const ONCE_RETRY_MS = 5 * 60_000;
@@ -176,7 +176,7 @@ export class TaskService {
     // 先验证所有输入，再修改关联对话或广播事件。
     const schedule = input.schedule != null ? normalizeSchedule(input.schedule, tz) : t.schedule;
     const enabled = input.enabled == null ? t.enabled : !!input.enabled;
-    const recompute = input.schedule != null || enabled !== t.enabled;
+    const recompute = JSON.stringify(schedule) !== JSON.stringify(t.schedule) || enabled !== t.enabled;
     const next = recompute ? nextRun(schedule, Date.now(), tz) : t.nextRunAt;
     if (recompute && enabled && next === null) throw new ToolError("指定的时间已经过去");
     if (input.title != null && input.title.trim()) {
@@ -290,7 +290,18 @@ export class TaskService {
       const id = (seg[1] ?? "").toUpperCase();
       if (seg.length === 2) {
         if (m === "GET") { const t = this.store.task(id); return t ? json(t) : fail("定时任务不存在", 404); }
-        if (m === "PATCH") return json(this.update(id, await req.json<TaskInput>()));
+        if (m === "PATCH") {
+          const input = await req.json<TaskInput>();
+          const current = this.store.task(id);
+          if (current && input.base && (["title", "prompt", "enabled", "notify", "schedule"] as const).some(k =>
+            k in input && JSON.stringify(input.base![k]) !== JSON.stringify(current[k]))) {
+            return fail("任务已变化，请核对最新内容后再保存。", 409);
+          }
+          return json(this.update(id, input));
+        }
+        const revision = new URL(req.url).searchParams.get("revision");
+        if (m === "DELETE" && revision != null && revision !== String(this.store.task(id)?.revision ?? 0))
+          return fail("任务已变化，请重新确认删除。", 409);
         if (m === "DELETE") return this.delete(id) ? json({ ok: true }) : fail("定时任务不存在", 404);
       }
       if (seg.length === 3 && seg[2] === "run" && m === "POST") {

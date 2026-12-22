@@ -277,10 +277,13 @@ export const API = {
     api<{ conversation: Conversation; messages: ChatMessage[]; run: RunRecord | null; more?: boolean }>("GET", `/conversations/${id}?limit=${limit}${before ? `&before=${encodeURIComponent(before)}` : ""}`),
   createConversation: (id: string, title?: string) => api<Conversation>("POST", "/conversations", { id, title }),
   rename: (id: string, title: string) => api("PATCH", `/conversations/${id}`, { title }),
-  remove: (id: string, task?: { taskId: string; taskAction: "pause" | "keep" }) =>
+  remove: (id: string, task?: { taskId: string; taskRevision: string; taskAction: "pause" | "keep" }) =>
     api("DELETE", `/conversations/${id}${task ? "?" + new URLSearchParams(task) : ""}`),
-  searchConversations: (query: string, trashed: boolean, signal: AbortSignal) =>
-    api<{ id: string; snippet: string }[]>("POST", "/conversation-search", { query, trashed }, { signal }),
+  searchConversations: async (query: string, trashed: boolean, signal: AbortSignal, before?: number) => {
+    type Hit = { id: string; snippet: string };
+    const page = await api<Hit[] | { hits: Hit[]; next?: number }>("POST", "/conversation-search", { query, trashed, before, paged: true }, { signal });
+    return Array.isArray(page) ? { hits: page, next: undefined } : page;
+  },
   /// 回收站：自动清理的笔记助理对话（列表里看不见，内容都在）
   trashedConversations: () => api<{ days: number; conversations: ConversationSummary[] }>("GET", "/conversations?trashed=1"),
   restore: (id: string) => api("PATCH", `/conversations/${id}`, { trashed: false }),
@@ -358,8 +361,8 @@ export const API = {
   /// 上一次任务出错结束后，从最后一条用户消息重新开始
   // 带上这个浏览器的个人库身份（和发送时一样），重跑的任务才能往本机知识库里写
   retry: (id: string) => api("POST", `/conversations/${id}/retry`, { localLibraryId: auth.localLibraryId }),
-  toolResult: (id: string, callId: string, text: string, isError: boolean) =>
-    api("POST", `/conversations/${id}/tool-results`, { callId, text, isError }),
+  toolResult: (id: string, callId: string, text: string, isError: boolean, requestId?: string) =>
+    api("POST", `/conversations/${id}/tool-results`, { callId, text, isError, requestId }),
   approve: (id: string, callId: string, approved: boolean, requestId?: string) => api("POST", `/conversations/${id}/approvals`, { callId, approved, requestId }),
 
   upload: async (file: Blob, filename: string): Promise<string> => {
@@ -391,8 +394,8 @@ export const API = {
 
   tasks: () => api<ScheduledTask[]>("GET", "/tasks"),
   createTask: (t: { title: string; prompt: string; schedule: Schedule; notify: boolean; enabled: boolean }) => api<ScheduledTask>("POST", "/tasks", t),
-  updateTask: (id: string, t: Partial<Pick<ScheduledTask, "title" | "prompt" | "schedule" | "notify" | "enabled">>) => api<ScheduledTask>("PATCH", `/tasks/${id}`, t),
-  deleteTask: (id: string) => api("DELETE", `/tasks/${id}`),
+  updateTask: (id: string, t: { base?: Partial<ScheduledTask> } & Partial<Pick<ScheduledTask, "title" | "prompt" | "schedule" | "notify" | "enabled">>) => api<ScheduledTask>("PATCH", `/tasks/${id}`, t),
+  deleteTask: (task: ScheduledTask) => api("DELETE", `/tasks/${task.id}?revision=${task.revision ?? 0}`),
   runTask: (id: string) => api("POST", `/tasks/${id}/run`),
 
   runs: (limit = 50) => api<RunLog[]>("GET", `/runs?limit=${limit}`),
@@ -400,7 +403,7 @@ export const API = {
   run: (id: string) => api<RunLog>("GET", `/runs/${id}`),
   stats: (days = 7) => api<Stats>("GET", `/stats?days=${days}`),
   sandboxStats: (days = 7) => api<SandboxStats>("GET", `/sandbox-stats?days=${days}`),
-  apiSummary: (days: number, since: number) => api<ApiServiceStats[]>("GET", `/api-calls/summary?days=${days}&since=${since}`),
+  apiSummary: (days: number) => api<{ since: number; items: ApiServiceStats[] }>("GET", `/api-calls/summary?days=${days}&period=1`),
   apiCalls: (q: { since?: number; model?: string | null; note?: string | null; kind?: string; service?: string; errors?: boolean; limit?: number } = {}) => {
     const p = new URLSearchParams();
     if (q.kind) p.set("kind", q.kind);
