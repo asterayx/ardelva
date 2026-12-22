@@ -1,4 +1,4 @@
-import { isDocument, inbox } from "../../../src/notes/documentBrief";
+import { isDocument, inbox, importFolder } from "../../../src/notes/documentBrief";
 import { afterImport, recent, autoArchive, useBriefs, briefKey, archive } from "../../lib/documentImports";
 import { compareTreeNodes, isReadme } from "../../lib/libraryOrder";
 import { Fragment } from "react";
@@ -95,7 +95,10 @@ async function importDocs(dir: string, files: File[]) {
   if (importBusy()) return;
   useTreeUI.setState({notice:undefined});
   const root = !dir;
-  if (!dir) dir = `导入资料/${new Date().toISOString().replace(/[:.]/g, "-")}-${crypto.randomUUID().slice(0, 6)}`;
+  if (!dir) {
+    const paths = Object.values(useNotes.getState().notes).map((n) => n.path);
+    dir = importFolder(new Date(), (d) => paths.some((p) => p === d || p.startsWith(d + "/")));
+  }
   const results: (ImportResult & { name: string })[] = [];
   const errors: { name: string; error: string }[] = [];
   for (const [i, f] of files.entries()) {
@@ -612,8 +615,12 @@ function TreeRow(p: TreeProps & { openDirs: Set<string>; toggle: (p: string) => 
         e.preventDefault();
       }
     },
+  };
+  // 键盘焦点和读屏放在名字上，不放整行：行里还有「更多」菜单按钮，按钮里不能再套按钮。
+  // 名字上按 Enter 等于点这一行（点击冒泡到行上）。
+  const nameProps = {
     tabIndex: 0, role: "button", "aria-label": node.name,
-    onKeyDown: (e: React.KeyboardEvent<HTMLDivElement>) => {
+    onKeyDown: (e: React.KeyboardEvent<HTMLSpanElement>) => {
       if (e.target !== e.currentTarget) return;
       if (e.key === "Enter" || e.key === " ") {
         e.preventDefault();
@@ -627,7 +634,7 @@ function TreeRow(p: TreeProps & { openDirs: Set<string>; toggle: (p: string) => 
   if (node.dir) {
     return (
       <div>
-        <div ref={rowRef} data-tree-key={"dir/"+node.path.toLowerCase()} {...rowEvents} className={`tree-row dir ${isOpen ? "open" : ""} ${over ? "drop" : ""}`} style={pad} draggable aria-expanded={isOpen}
+        <div ref={rowRef} data-tree-key={"dir/"+node.path.toLowerCase()} {...rowEvents} className={`tree-row dir ${isOpen ? "open" : ""} ${over ? "drop" : ""}`} style={pad} draggable
           onDragStart={(e) => e.dataTransfer.setData("application/x-note", `dir:${node.path}`)}
           onDragOver={(e) => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)}
           onDrop={(e) => { setOver(false); onDropTo(e, node.path, p.notes, treeActions.move); }}
@@ -637,7 +644,7 @@ function TreeRow(p: TreeProps & { openDirs: Set<string>; toggle: (p: string) => 
           {node.note?.icon
             ? <NoteIcon icon={node.note.icon} className="folder-ico custom" />
             : isOpen ? <FolderOpen size={15} className="folder-ico" /> : <Folder size={15} className="folder-ico" />}
-          <span className="name">{node.name}</span>
+          <span className="name" {...nameProps} aria-expanded={isOpen}>{node.name}</span>
           <RowMenu open={menu} setOpen={setMenu} items={[
             { label: t("新建笔记"), icon: FilePlus, run: () => treeActions.newPage(node.path) },
             { label: t("新建文件夹"), icon: FolderPlus, run: () => treeActions.newFolder(node.path) },
@@ -663,13 +670,13 @@ function TreeRow(p: TreeProps & { openDirs: Set<string>; toggle: (p: string) => 
   const pinned = usePins.getState().isPinned({ kind: "note", id: n.id });
   const Icon = n.kind === "md" ? FileText : /\.(png|jpe?g|gif|webp|svg|heic)$/i.test(n.path) ? ImageIcon : Paperclip;
   return (
-    <div ref={rowRef} data-tree-key={n.id} {...rowEvents} title={n.path} aria-current={active?"page":undefined} className={`tree-row ${active ? "active" : ""}`} style={pad} draggable
+    <div ref={rowRef} data-tree-key={n.id} {...rowEvents} title={n.path} className={`tree-row ${active ? "active" : ""}`} style={pad} draggable
       onDragStart={(e) => e.dataTransfer.setData("application/x-note", n.id)}
       onContextMenu={(e) => { e.preventDefault(); setMenu(true); }}
       onClick={() => p.onOpen(n)}>
       <span className="chev-space" />
       {n.kind === "md" ? <NoteIcon icon={n.icon} /> : <Icon size={15} />}
-      <span className="name">{n.kind === "md" ? baseName(n.path) : node.name}</span>
+      <span className="name" {...nameProps} aria-current={active?"page":undefined}>{n.kind === "md" ? baseName(n.path) : node.name}</span>
       {suggested > 0 && <span className="suggest-dot" title={t("{n} 条记忆建议等待确认", { n: suggested })} aria-label={t("{n} 条记忆建议等待确认", { n: suggested })} />}
       <RowMenu open={menu} setOpen={setMenu} items={[
         ...(n.kind === "md" ? [
@@ -741,7 +748,8 @@ export function RowMenu({ items, label, icon, ...ctl }: {
   const ref = useRef<HTMLDivElement>(null);
   useEscape(() => {
     setOpen(false);
-    const row = ref.current?.closest<HTMLElement>(".notes-home .tree-row");
+    // 长按打开的菜单关掉后焦点回到这一行（键盘焦点在行的名字上）
+    const row = ref.current?.closest<HTMLElement>(".notes-home .tree-row")?.querySelector<HTMLElement>(":scope > .name");
     (row ?? ref.current?.querySelector("button"))?.focus({ preventScroll: true });
   }, open);
   useEffect(() => {

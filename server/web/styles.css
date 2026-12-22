@@ -551,6 +551,8 @@ table.plain .num { text-align: right; }
 .md blockquote > :first-child { margin-top: 0; }
 .md blockquote > :last-child { margin-bottom: 0; }
 .md a { color: var(--link); }
+/* 正文里的链接不能只靠颜色区分（深色下链接和正文颜色接近）：加一条淡下划线 */
+.md :is(p, li, td, th, blockquote) a, .home-welcome p a { text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--link) 40%, transparent); text-underline-offset: 3px; }
 .md img { max-width: 100%; border-radius: var(--r-lg); margin: 0.4em 0; }
 .md-image-blocked {
   font: inherit; font-size: var(--fs-sm); color: var(--ink-3); background: var(--inline-code-bg); border: 1px dashed var(--hairline-strong);
@@ -686,7 +688,7 @@ table.plain tr.clickable:hover td { background: var(--fill-subtle); }
 .tree-row .chev-space { width: 13px; flex: none; }
 .tree-row svg { flex: none; }
 .row-menu { position: relative; opacity: .35; }
-.tree-row:hover .row-menu, .tree-row.active .row-menu, .row-menu:focus-within { opacity: 1; }
+.tree-row:hover .row-menu, .tree-row.active .row-menu, .row-menu:focus-within, .tree-row:has(> .name:focus-visible) .row-menu { opacity: 1; }
 /* 触屏没有悬停：一直显示「⋯」 */
 @media (hover: none) { .row-menu { opacity: 1; } }
 .topbar .row-menu { opacity: 1; }
@@ -2019,6 +2021,8 @@ body.sidebar-resizing { cursor: col-resize; user-select: none; }
 .todo-panel:focus { outline: none; }
 .todo-row { position: relative; }
 .todo-row.selected { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+/* 选中行的底色比页面深，灰字（--ink-3）对比度不到 4.5，改用深一级 */
+.todo-row.selected .todo-meta, .todo-row.selected.done .todo-text { color: var(--ink-2); }
 .todo-panel:focus-within .todo-row.selected { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent); }
 .todo-row[draggable="true"] { cursor: grab; }
 .todo-row .todo-main { cursor: pointer; }
@@ -2678,7 +2682,8 @@ button.dt-chip { cursor: pointer; }
   .home-tree .row-menu .icon-btn { width: 44px; height: 44px; }
 }
 
-.tree-row:focus-visible { outline: 2px solid var(--action); outline-offset: -2px; }
+.tree-row:has(> .name:focus-visible) { outline: 2px solid var(--action); outline-offset: -2px; }
+.tree-row > .name:focus-visible { outline: none; }
 
 /* 导航与内容区：当前项用湖蓝，悬停只提高背景对比。 */
 .sidebar-head { padding: 20px 14px 16px 18px; }

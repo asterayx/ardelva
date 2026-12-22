@@ -247,10 +247,10 @@ export function CalendarPage({ compact }: { compact?: boolean }) {
             </Modal>}
             <div className="spacer" />
             {!compact && (
-              <div className="segmented" role="tablist">
-                <button className={view === "day" ? "on" : ""} onClick={() => setView("day")} title={t("日（D）")}>{t("日")}</button>
-                <button className={view === "week" ? "on" : ""} onClick={() => setView("week")} title={t("周（W）")}>{t("周")}</button>
-                <button className={view === "month" ? "on" : ""} onClick={() => setView("month")} title={t("月（M）")}>{t("月")}</button>
+              <div className="segmented" role="group" aria-label={t("视图")}>
+                <button className={view === "day" ? "on" : ""} aria-pressed={view === "day"} onClick={() => setView("day")} title={t("日（D）")}>{t("日")}</button>
+                <button className={view === "week" ? "on" : ""} aria-pressed={view === "week"} onClick={() => setView("week")} title={t("周（W）")}>{t("周")}</button>
+                <button className={view === "month" ? "on" : ""} aria-pressed={view === "month"} onClick={() => setView("month")} title={t("月（M）")}>{t("月")}</button>
               </div>
             )}
             <div className="cal-actions">
@@ -481,7 +481,7 @@ function Grid({ from, days, events, calById, dues, today: todayStr, selected, on
           );
         })}
       </div>
-      <div className="cal-scroll" ref={scroller}>
+      <div className="cal-scroll" ref={scroller} tabIndex={0} role="region" aria-label={t("日程")}>
         <div className="cal-row cal-body" style={{ height: HOUR * hours }} ref={body}>
           <div className="cal-gutter cal-hours">
             {Array.from({ length: Math.ceil(hours) }, (_, h) => <span key={h} title={stamp(from+h*3600000,clock().main)} style={{ top: h * HOUR }}>{fmtHour(days > 1 ? h : Number(hm(from+h*3600000).slice(0,2)))}{aux&&<small style={{display:"block"}}>{stamp(from+h*3600000,aux).slice(11,16)}</small>}</span>)}

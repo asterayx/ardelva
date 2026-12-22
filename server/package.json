@@ -65,6 +65,7 @@
     "@types/react-dom": "^19.3.0",
     "@types/sql.js": "^1.16.1",
     "@vitejs/plugin-react": "^6.3.1",
+    "axe-core": "^4.14.1",
     "miniflare": "5.20261201.0-beta",
     "playwright": "^1.63.0",
     "sql.js": "^1.17.0",

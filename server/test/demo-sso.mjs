@@ -476,7 +476,7 @@ async function testPersonalSync(b, base, root, setUser, loginPhone) {
     await web.locator(".sidebar .side-filter input").fill("unrelated");
     await nested.click();
     await web.locator(".file-path").getByRole("button",{name:"nested.md"}).click();
-    await tree.locator('.tree-row[aria-current="page"]').filter({hasText:"nested"}).waitFor();
+    await tree.locator('.tree-row:has(> .name[aria-current="page"])').filter({hasText:"nested"}).waitFor();
     // A second browser may already have initialized an empty database.
     // It should download the library without a migration click, even after reload.
     const fresh = await b.newPage({locale:"zh-CN",viewport:{width:340,height:780}});

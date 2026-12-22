@@ -94,6 +94,8 @@ const components: Components = {
     return <CodeBlock code={String(el.props.children ?? "").replace(/\n$/, "")} lang={lang} />;
   },
   code: ({ children }) => <code className="md-inline-code">{children}</code>,
+  // 任务列表的勾选框（只读）：读屏软件要有名字，待办文字紧跟在后面
+  input: ({ node: _node, ...props }) => props.type === "checkbox" ? <input {...props} aria-label={t("完成")} /> : <input {...props} />,
 };
 
 /// 表格。行多的（超过 TABLE_FOLD 行）先只显示前 TABLE_FIRST 行，下面一个按钮接着显示：
