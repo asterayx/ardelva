@@ -1,4 +1,4 @@
-import type { UserConfig } from "./protocol";
+import type { ServiceConfig, UserConfig } from "./protocol";
 
 // Links are deliberately narrow. A custom URL, a managed item or another
 // account must never be able to inherit a key from a personal connection.
@@ -23,4 +23,29 @@ export function linkedCredential(c: UserConfig, key: string): string | undefined
       target.kind!=="rerankAPI" || owner.kind!=="openaiEmbedding") return;
   } else if (!("format" in target && "format" in owner && target.format==="openai" && owner.format==="openai")) return;
   return prefix+"."+owner.id;
+}
+
+/// 识别、朗读和记忆服务可以借用同一来源、同一管理范围内的模型密钥。设置页与调用端共用。
+export function credentialProviders(cfg: ServiceConfig, config: UserConfig) {
+  if (cfg.credentialOwner || ["https://api.voyageai.com/v1","https://api.jina.ai/v1","https://api.elevenlabs.io/v1"].includes(cfg.baseURL)) return [];
+  const host = originOf(cfg.baseURL);
+  if (!host) return [];
+  return (config.providers ?? []).filter(p => cfg.managedBy?.id === p.managedBy?.id && originOf(rootBase(p.baseURL)) === host);
+}
+
+function originOf(u: string): string | null {
+  try {
+    const url = new URL((u ?? "").trim());
+    return url.protocol === "https:" || url.protocol === "http:" ? url.origin : null;
+  } catch {
+    return null;
+  }
+}
+
+/// 与 Provider.rootBase 一致：去掉结尾的 / 和 /chat/completions、/messages
+function rootBase(baseURL: string): string {
+  let b = (baseURL ?? "").trim();
+  while (b.endsWith("/")) b = b.slice(0, -1);
+  for (const s of ["/chat/completions", "/messages"]) if (b.endsWith(s)) b = b.slice(0, -s.length);
+  return b;
 }

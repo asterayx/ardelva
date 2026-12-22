@@ -28,7 +28,7 @@ function TaskText({ text }: { text: string }) {
 
 export const taskKey = (t: TaskItem) => `${t.noteId}:${t.line}`;
 
-/// 一条待办：勾选框、文字、日期标签。右键（或鼠标移上去出现的日历按钮）改期；可以拖到日历的时间格里排时间；
+/// 一条待办：勾选框、文字、日期标签。右键（或鼠标移上去出现的日历按钮）改期；
 /// selected 时是键盘选中的那一条
 export function TaskRow({ t, today, onOpen, showPath = true, selected, onSelect, readOnly }: {
   readOnly?: boolean;

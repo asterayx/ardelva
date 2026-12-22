@@ -289,6 +289,7 @@
 "使用" = "Use";
 "使用访问令牌" = "Use an access token";
 "使用这个令牌" = "Use this token";
+"使用高德开放平台的「Web 服务」类型 Key。国内地点更全，坐标为 GCJ-02。" = "Uses a \"Web Service\" key from the Amap Open Platform. Better coverage in mainland China; coordinates are GCJ-02.";
 "例如：用户住在上海浦东，在一家咨询公司做产品经理" = "e.g. The user lives in Pudong, Shanghai, and is a product manager at a consulting firm";
 "俄语" = "Russian";
 "保存" = "Save";
@@ -508,6 +509,7 @@
 "只回答" = "Answer only";
 "只在本机的笔记删除后不能恢复。" = "Notes stored only on this device can't be restored after deletion.";
 "可以补充要求（选填），或者直接点「开始」" = "Add instructions (optional), or just click Start";
+"可选填 Key 提高额度" = "Optional key for higher limits";
 "合并" = "Merge";
 "合并冲突副本" = "Merge conflict copies";
 "合并重复、修正矛盾、清理过期的计划、调整核心资料。所有修改都可以在修改记录里撤销。" = "Merges duplicates, fixes contradictions, clears out expired plans and adjusts core facts. Every change can be undone in Change history.";
@@ -680,6 +682,7 @@
 "导出日期" = "Export date";
 "导出表格" = "Export table";
 "将本机文档、附件和表格与当前账号合并？共用账号请勿继续。" = "Merge this device’s documents, attachments and tables with the current account? Do not continue on a shared account.";
+"将清除已保存的密钥" = "The saved key will be cleared";
 "小节已不在" = "Section gone";
 "少思考，回答最快" = "Minimal thinking, fastest answers";
 "展开" = "Expand";
@@ -699,6 +702,7 @@
 "已从「%@」填入：%@。核对后点「保存」。" = "Filled in from \"%1$@\": %2$@. Check it, then tap Save.";
 "已保存的品牌：%@。" = "Saved brand: %@.";
 "已保存的品牌：还没有。" = "Saved brand: none yet.";
+"已保存，留空则不修改" = "Saved — leave blank to keep";
 "已停止" = "Stopped";
 "已停用" = "Disabled";
 "已关闭" = "Off";
@@ -712,6 +716,7 @@
 "已取消完成：%@" = "Marked not done: %@";
 "已同步" = "Synced";
 "已在笔记里新建「%@」，请打开填写（颜色、字体、Logo 和模板文件）。" = "Created \"%@\" in your notes. Open it and fill in your colors and fonts, and add your logo and template files.";
+"已填 Key" = "Key saved";
 "已复制" = "Copied";
 "已存为笔记" = "Saved to notes";
 "已完成" = "Done";
@@ -870,7 +875,7 @@
 "把「%@」模板恢复成默认？" = "Reset the \"%@\" template to default?";
 "把任何第三方 HTTP API 包装成工具，模型会按需调用。示例已预填一个天气查询。" = "Wrap any third-party HTTP API as a tool for the model to call when needed. The example comes pre-filled with a weather lookup.";
 "把对话存入资料索引" = "Add chats to the search index";
-"把网页转成干净的 Markdown，能处理 JavaScript 页面和 PDF。密钥可选，有密钥额度更高。" = "Turns web pages into clean Markdown and handles JavaScript pages and PDFs. The key is optional; with a key you get a higher quota.";
+"把网页转成干净的 Markdown，能处理 JavaScript 页面和 PDF。" = "Turns web pages into clean Markdown and handles JavaScript pages and PDFs.";
 "把记忆、对话和文档变成向量，用于语义检索。更换后到 设置 > 记忆 > 记忆设置 中重建索引。" = "Turns memories, chats and documents into vectors for semantic search. After changing it, rebuild the index in Settings > Memory > Memory settings.";
 "把飞书妙记、腾讯会议、Zoom、Teams 导出的转写粘贴到这里，说话人和时间会尽量保留。" = "Paste a transcript exported from Feishu Minutes, Tencent Meeting, Zoom or Teams here. Speakers and timestamps are kept where possible.";
 "抓取并渲染网页，输出 Markdown。Base URL 可改成自建实例。" = "Fetches and renders pages, outputs Markdown. Base URL can point to a self-hosted instance.";
@@ -1113,7 +1118,6 @@
 "未识别到明确的日程或待办" = "No clear event or task was found";
 "未连接" = "Not connected";
 "未配置向量服务，只用关键词检索" = "No embedding service configured; using keyword search only";
-"未配置搜索服务时使用；可填 Key 提高额度" = "Used when no search service is configured; add a key for higher limits";
 "本周末" = "This weekend";
 "本地" = "Local";
 "本地通知" = "Local notifications";
@@ -1318,6 +1322,7 @@
 "添加 API 工具" = "Add API tool";
 "添加 MCP 服务器" = "Add MCP server";
 "添加一项" = "Add item";
+"添加其他网页搜索服务后，默认搜索将暂停使用。" = "Adding a web search service pauses default search.";
 "添加参数" = "Add parameter";
 "添加属性（名字）" = "Add property (name)";
 "添加待办或日程…" = "Add a task or event…";
@@ -1820,7 +1825,6 @@
 "降序" = "Descending";
 "随心聊" = "Quick chat";
 "需要你确认" = "Needs your approval";
-"需要在高德开放平台申请「Web 服务」类型的 Key。国内地点更全，坐标为 GCJ-02。" = "Needs a \"Web Service\" key from the Amap Open Platform. Better coverage in mainland China; coordinates are GCJ-02.";
 "需要开通 Places API (New) 和 Geocoding API。适合国外地点。" = "Needs Places API (New) and Geocoding API enabled. Best for places outside mainland China.";
 "需要麦克风和语音识别权限，请到 设置 > 隐私与安全性 中允许。" = "Microphone and speech recognition access is needed. Allow it in Settings > Privacy & Security.";
 "需要麦克风权限，请到 设置 > 隐私与安全性 > 麦克风 中允许。" = "Microphone access is needed. Allow it in Settings > Privacy & Security > Microphone.";

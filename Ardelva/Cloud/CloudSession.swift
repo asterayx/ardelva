@@ -185,6 +185,7 @@ final class CloudSession {
         lastSeq = 0
         configBase = nil
         sentSecretHashes = [:]
+        store.configSecrets = ConfigSecretState()
         applyServerConfig(state, unlessChangedFrom: SyncedConfig.local(store), switching: true)
         // Already-saved API keys on this device predate the new session. Only future edits are uploaded.
         recordSent(changedSecrets())
@@ -1079,8 +1080,14 @@ final class CloudSession {
         var out: [String: String] = [:]
         for k in CloudSecrets.keys(store) {
             let v = Keychain.get(k) ?? ""
-            if v.isEmpty { if sent[k] != nil { out[k] = "" } }
-            else if sent[k] != Self.hash(v) { out[k] = v }
+            if let present = store.configSecrets.pending[k] {
+                // 允许清除仅在服务器保存的密钥，也允许重新填入曾被其他设备清除的相同值。
+                if !present { out[k] = "" }
+                else if !v.isEmpty { out[k] = v }
+            } else if !v.isEmpty && sent[k] != Self.hash(v) {
+                // 兼容旧版本还没同步的本机密钥。钥匙串暂时读不到不代表用户执行了清除。
+                out[k] = v
+            }
         }
         return out
     }
@@ -1136,7 +1143,7 @@ final class CloudSession {
                 guard epoch == accountEpoch else { return }
                 recordSent(secrets)
             }
-            if let state { applyServerConfig(state, unlessChangedFrom: local) }
+            if let state { applyServerConfig(state, unlessChangedFrom: local, sent: secrets) }
             lastConfigSync = Date()
             // 品牌 Logo 换了：下载到本机（离线导出 PDF 用）
             let brand = store.settings.brand
@@ -1154,12 +1161,19 @@ final class CloudSession {
 
     /// 套用服务端的配置（只替换可同步的部分，设备自己的设置保留）。
     /// 等待服务端期间本机又改了配置时不覆盖，只更新 base：下一轮会把新的改动提交上去
-    private func applyServerConfig(_ state: CloudConfigResponse, unlessChangedFrom before: SyncedConfig, switching: Bool = false) {
+    private func applyServerConfig(_ state: CloudConfigResponse, unlessChangedFrom before: SyncedConfig, switching: Bool = false,
+                                   sent: [String: String] = [:]) {
+        // 别的设备只改密钥时，配置正文可能完全没变。
+        let previousSecrets = store.configSecrets
+        store.configSecrets.receive(state.secretKeys, sent: sent)
         let d = SyncedConfig.decodeServer(state.config)
         let server = d.canonical
         configBase = server
         let now = SyncedConfig.local(store)
-        guard now != server, now == before else { return }
+        guard now != server, now == before else {
+            if store.configSecrets != previousSecrets { store.save() }
+            return
+        }
         // 别的设备删掉的条目：本机钥匙串里的密钥也删掉
         let before = Set(switching ? [] : CloudSecrets.keys(store))
         store.providers = d.providers
@@ -1177,7 +1191,7 @@ final class CloudSession {
             store.settings = s
         }
         let gone = before.subtracting(CloudSecrets.keys(store))
-        for k in gone { Keychain.set("", for: k) }
+        for k in gone { store.forgetSecret(k) }
         if !gone.isEmpty { recordSent(Dictionary(uniqueKeysWithValues: gone.map { ($0, "") })) }
         store.save()
     }
@@ -1216,6 +1230,7 @@ final class CloudSession {
         resetAccountTasks()
         configBase = nil
         sentSecretHashes = [:]
+        store.configSecrets = ConfigSecretState()
         Self.setExplicitlySignedOut(true, from: store.settings.cloudURL)
         Keychain.clearSession()
         cachedToken = ""
