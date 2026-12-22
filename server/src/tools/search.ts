@@ -1,6 +1,7 @@
 import { parallelResults } from "./parallel";
 // search_web：Tavily / Brave / Serper / Exa / SearXNG（对应 iOS WebSearchClient）
 import { Schema, ToolError, argNumber, argString, type AgentToolDef } from "../tool";
+import { hasDefaultSearch } from "../defaults";
 import { withApiLabel } from "../apilog";
 import type { ServiceConfig, ServiceKind, UserConfig } from "../types";
 import { applyHeaderLines, baseOf, fetchSignal, getSecret, htmlToText, pickService, sendJSON, servicesOf } from "./util";
@@ -140,6 +141,7 @@ export function searchTool(config: UserConfig): AgentToolDef {
       if (!q) throw new ToolError("query 为空");
       const engine = argString(args, "engine");
       const cfg = primary && (!engine || !engines.includes(engine)) ? primary : pickService(config, "search", engine);
+      if (!cfg && hasDefaultSearch(config)) throw new ToolError("默认搜索暂时不可用，请稍后重试。");
       if (!cfg) throw new ToolError("还没有配置搜索服务。请告诉用户到 设置 > 网页搜索 中添加（如 Tavily、Brave）。");
       const run = async (service: ServiceConfig) => {
         ctx.signal?.throwIfAborted();

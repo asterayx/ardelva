@@ -330,6 +330,7 @@ function mcpTool(server: MCPServer, index: number, info: MCPToolInfo, sessions: 
         res = await client.callTool(info.name, args, fetchSignal(ctx.signal, CALL_TIMEOUT));
       } catch (e) {
         if (e instanceof MCPError && e.status === 429 && isDefaultSearchMCP(server)) {
+          if (token) throw new ToolError(`「${server.name}」的请求受到限制（HTTP 429）。请稍后重试或换用另一个搜索工具。`);
           throw new ToolError(`「${server.name}」的免费额度暂时用完了（HTTP 429）。可以换用另一个搜索工具；用户也可以在设置的 MCP 服务器里给它填 Key 提高额度。`);
         }
         if (e instanceof MCPError && (e.status === 403 || e.status === 503) && isDefaultSearchMCP(server)) {
@@ -366,7 +367,7 @@ export async function loadMCPTools(servers: MCPServer[], secret: (key: string) =
       return [tools, undefined];
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
-      // 预置的免费搜索是兜底的，用户没配置过；连不上时只记日志，其他预置搜索能用就不打扰用户
+      // 预置搜索是兜底的；连不上时只记日志，其他预置搜索能用就不打扰用户
       if (isDefaultSearchMCP(s)) { console.warn(`default search MCP ${s.name}: ${msg}`); defaultFailed.push(`「${s.name}」：${msg}`); return [[], undefined]; }
       return [[], `MCP 服务器「${s.name}」连接失败：${msg}`];
     }
@@ -382,6 +383,6 @@ export async function loadMCPTools(servers: MCPServer[], secret: (key: string) =
     }
     if (e) errors.push(e);
   }
-  if (!defaults.size && defaultFailed.length) errors.push(`免费搜索暂时连不上（${defaultFailed.join("；")}）。可以在设置里配置搜索服务。`);
+  if (!defaults.size && defaultFailed.length) errors.push(`默认搜索暂时连不上（${defaultFailed.join("；")}）。请稍后重试。`);
   return { tools, errors, defaultSearchTools: defaults.size, defaults };
 }
