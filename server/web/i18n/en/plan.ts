@@ -1,5 +1,6 @@
 // English for the web UI: key = the Chinese source string, value = English. See web/lib/i18n.ts.
 export const plan: Record<string, string> = {
+  "笔记已变化，请刷新": "The note has changed. Refresh and try again.",
   "任务已变化，请重新确认删除。": "The task changed. Review it before deleting.",
   "任务已变化，请核对最新内容后再保存。": "The task changed. Check the latest version before saving.",
   "换时段内请切到日视图调整时间。": "Switch to day view to adjust a time during the clock change.",

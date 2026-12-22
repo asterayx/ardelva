@@ -279,8 +279,11 @@ export const API = {
   rename: (id: string, title: string) => api("PATCH", `/conversations/${id}`, { title }),
   remove: (id: string, task?: { taskId: string; taskRevision: string; taskAction: "pause" | "keep" }) =>
     api("DELETE", `/conversations/${id}${task ? "?" + new URLSearchParams(task) : ""}`),
-  searchConversations: (query: string, trashed: boolean, signal: AbortSignal) =>
-    api<{ id: string; snippet: string }[]>("POST", "/conversation-search", { query, trashed }, { signal }),
+  searchConversations: async (query: string, trashed: boolean, signal: AbortSignal, before?: number) => {
+    type Hit = { id: string; snippet: string };
+    const page = await api<Hit[] | { hits: Hit[]; next?: number }>("POST", "/conversation-search", { query, trashed, before, paged: true }, { signal });
+    return Array.isArray(page) ? { hits: page, next: undefined } : page;
+  },
   /// 回收站：自动清理的笔记助理对话（列表里看不见，内容都在）
   trashedConversations: () => api<{ days: number; conversations: ConversationSummary[] }>("GET", "/conversations?trashed=1"),
   restore: (id: string) => api("PATCH", `/conversations/${id}`, { trashed: false }),
@@ -400,7 +403,7 @@ export const API = {
   run: (id: string) => api<RunLog>("GET", `/runs/${id}`),
   stats: (days = 7) => api<Stats>("GET", `/stats?days=${days}`),
   sandboxStats: (days = 7) => api<SandboxStats>("GET", `/sandbox-stats?days=${days}`),
-  apiSummary: (days: number, since: number) => api<ApiServiceStats[]>("GET", `/api-calls/summary?days=${days}&since=${since}`),
+  apiSummary: (days: number) => api<{ since: number; items: ApiServiceStats[] }>("GET", `/api-calls/summary?days=${days}&period=1`),
   apiCalls: (q: { since?: number; model?: string | null; note?: string | null; kind?: string; service?: string; errors?: boolean; limit?: number } = {}) => {
     const p = new URLSearchParams();
     if (q.kind) p.set("kind", q.kind);

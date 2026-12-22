@@ -141,7 +141,7 @@ try {
   console.log("✓ 纽约切换周和普通周，周日 10:00 点击与创建窗口一致");
 
   const group={kind:"llm",service:"Test",model:"Model-A",note:null,calls:1,errors:0,avgMs:5,p95Ms:5,avgTtfbMs:2,bytesIn:25,inputTokens:7,outputTokens:10};
-  await page.route("**/api/api-calls/summary?*",route=>route.fulfill({json:[group]}));
+  await page.route("**/api/api-calls/summary?*",route=>route.fulfill({json:{since:1772600400000,items:[group]}}));
   await go("/stats");
   const periods=page.locator(".stats-heading button");
   await periods.last().click();
@@ -161,11 +161,23 @@ try {
       [...el.children].every((span,i)=>Math.abs(span.getBoundingClientRect().x-el.previousElementSibling.children[i].getBoundingClientRect().x)<1)));
   }
   const detail=page.waitForRequest(r=>r.url().includes("/api/api-calls?"));
-  await page.locator("tr.clickable").filter({hasText:"Model-A"}).click();
+  const bars=page.locator(".bars").first();
+  assert.equal(await bars.locator('[tabindex="0"]').count(),1);
+  await bars.locator("button").nth(2).click();
+  const value=page.locator(".day-value").first();
+  assert.equal(await value.innerText(),await bars.locator("button").nth(2).getAttribute("aria-label"));
+  await page.keyboard.press("ArrowRight");
+  assert.equal(await value.innerText(),await bars.locator("button").nth(3).getAttribute("aria-label"));
+  const open=page.getByRole("button",{name:/Test.*Model-A/});
+  await open.press("Enter");
   const params=new URL((await detail).url()).searchParams;
   assert.equal(params.get("model"),group.model);
   assert.equal(params.get("noteNull"),"1");
-  assert.ok(Number(params.get("since"))>0);
+  assert.equal(Number(params.get("since")),1772600400000);
+  await page.locator('[role="dialog"]').waitFor();
+  await page.keyboard.press("Escape");
+  await page.locator('[role="dialog"]').waitFor({state:"hidden"});
+  assert.ok(await open.evaluate(el=>el===document.activeElement));
   console.log("✓ 统计周期乱序、窄屏日期轴对齐、明细查询范围");
 
   await page.goto("about:blank");
