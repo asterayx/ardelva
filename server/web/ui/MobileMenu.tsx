@@ -19,13 +19,12 @@ import { t } from "../lib/i18n";
 import { QuickSwitcher } from "./notes/Palette";
 import { treeActions } from "./notes/Tree";
 import { NoteIcon } from "./notes/NoteIcon";
-import { useBuildVersion } from "../lib/version";
+import { BuildVersions } from "./BuildVersions";
 
 const RECENT = 30;
 
 export function MobileMenu({ open }: { open: boolean }) {
   const [location, navigate] = useLocation();
-  const version = useBuildVersion();
   const runs = useStore((s) => s.runs);
   const unread = useRunWatch((s) => s.unread);
   const recentItems = useRecent((s) => s.items);
@@ -86,7 +85,7 @@ export function MobileMenu({ open }: { open: boolean }) {
       </div>
       <div className="mmenu-foot">
         <button className={`mmenu-round lg ${location.startsWith("/settings") ? "active" : ""}`} onClick={() => go("/settings")} aria-label={t("设置")}><Settings size={22} /></button>
-        {version && <span className="mmenu-ver" title={t("版本 {hash}，构建于 {time}", { hash: version.hash, time: new Date(version.builtAt).toLocaleString() })}>{version.hash.slice(0, 7)}</span>}
+        <BuildVersions className="mmenu-ver" />
         <NewMenu open={open} go={go} close={close} />
       </div>
       {/* 放到 body 下：菜单这一层在页面下面，弹框放在里面会被页面盖住 */}

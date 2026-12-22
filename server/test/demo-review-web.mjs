@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { launchBrowser, startDevServer } from "./embed/host.mjs";
 
+process.env.BUILD_HASH = "1234567890abcdef";
 const dev = await startDevServer(19654, "review-regression", {}, "PERSONAL_STORAGE=server\n");
 let browser;
 try {
@@ -15,10 +16,25 @@ try {
   const button = (name, scope=main) => scope.getByRole("button",{name,exact:true}).first();
   const modal = page.getByRole("dialog");
   const api = dev.api;
+  let deployed = "abcdef0123456789";
+  await page.route("**/version.json", route => route.fulfill({ json: { hash: deployed, builtAt: "2026-01-01T00:00:00Z" } }));
   await go("/tasks");
   await page.getByPlaceholder("访问令牌").fill(dev.token);
   await button("进入",page).click();
   await main.waitFor();
+  const versions = page.locator(".conn-ver code");
+  await page.locator(".conn-ver").getByText("abcdef0", {exact:true}).waitFor();
+  assert.deepEqual(await versions.allTextContents(), ["1234567", "abcdef0"]);
+  assert.deepEqual(await page.locator(".mmenu-ver code").allTextContents(), ["1234567", "abcdef0"]);
+  deployed = "fedcba9876543210";
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await page.locator(".conn-ver").getByText("fedcba9", {exact:true}).waitFor();
+  assert.deepEqual(await versions.allTextContents(), ["1234567", "fedcba9"]);
+  deployed = "invalid";
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await page.locator(".conn-ver").getByText("—", {exact:true}).waitFor();
+  assert.deepEqual(await versions.allTextContents(), ["1234567", "—"]);
+  console.log("✓ 桌面和手机区分本地、服务器版本，切回页面仅刷新服务器，异常响应不冒充本地版本");
   for (const [path,label] of [["/tasks","新建"],["/memory","添加"]]) {
     await go(path);
     await button(label).click();
@@ -399,10 +415,14 @@ try {
   await page.goto("about:blank");
   await api("POST","/config/ops",{ops:[{op:"settings",patch:{language:"en"}}]});
   await page.addInitScript(()=>localStorage.setItem("ardelva.lang","en"));
+  deployed = "fedcba9876543210";
   for (const width of [320,360,390]) {
     await page.setViewportSize({width,height:740});
     await go("/settings");
     await page.locator(".settings-tabs button").first().waitFor();
+    const mobile = page.locator(".mmenu-ver");
+    assert.deepEqual(await mobile.locator("code").allTextContents(), ["1234567", "fedcba9"]);
+    assert.ok(await mobile.evaluate(el => el.nextElementSibling.getBoundingClientRect().left - el.getBoundingClientRect().right >= 6));
     assert.ok(await page.locator(".settings-tabs button").evaluateAll(l=>l.every(b=>b.scrollWidth<=b.clientWidth+1)));
     await go("/plan/calendar");
     const label=page.locator(".cal-hours span").nth(10);

@@ -830,6 +830,45 @@ private struct SidebarModeSwitch: View {
 
 // MARK: - 左下角：账号和设置
 
+/// 本地提交随 App 构建固定。只向当前账号的服务器读取公开版本，不携带登录令牌。
+private struct SidebarVersions: View {
+    @Environment(CloudSession.self) private var cloud
+    @Environment(\.scenePhase) private var phase
+    @State private var server: (base: String, hash: String)?
+    private struct Version: Decodable { let hash: String }
+
+    var body: some View {
+        let base = cloud.api?.base
+        Grid(alignment: .leading, horizontalSpacing: 6, verticalSpacing: 2) {
+            GridRow {
+                Text("本地")
+                Text(verbatim: SettingsView.localCommit ?? SettingsView.versionNumber)
+            }
+            GridRow {
+                Text("服务器")
+                Text(verbatim: server?.base == base ? (server?.hash ?? "—") : "—")
+            }
+        }
+        .appFont(.caption2)
+        .monospacedDigit()
+        .foregroundStyle(Theme.tertiaryInk)
+        .lineLimit(1)
+        .minimumScaleFactor(0.8)
+        .accessibilityElement(children: .combine)
+        .task(id: phase == .active ? base : nil) {
+            guard phase == .active else { return }
+            guard let base, let url = URL(string: base + "/version.json") else { server = nil; return }
+            let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+            let result = try? await URLSession.shared.data(for: request)
+            guard !Task.isCancelled, cloud.api?.base == base else { return }
+            guard let (data, response) = result, (response as? HTTPURLResponse)?.statusCode == 200,
+                  let version = try? JSONDecoder().decode(Version.self, from: data),
+                  let hash = SettingsView.shortCommit(version.hash) else { server = nil; return }
+            server = (base, hash)
+        }
+    }
+}
+
 /// 侧栏最下面固定一行：头像、账号名、服务器。点了弹出账号菜单（同 Claude）：
 /// 账号、设置、语言、服务器与账号、版本、退出登录
 private struct SidebarAccountBar: View {
@@ -899,13 +938,7 @@ private struct SidebarAccountBar: View {
                     .lineLimit(1)
             }
             Spacer(minLength: 4)
-            // 版本号（同网页侧栏底部）
-            Text(verbatim: SettingsView.shortVersionText)
-                .appFont(.caption2)
-                .monospacedDigit()
-                .foregroundStyle(Theme.tertiaryInk)
-                .lineLimit(1)
-                .fixedSize()
+            SidebarVersions().fixedSize()
         }
         .padding(.horizontal, 8).padding(.vertical, 6)
         .background(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous).fill(active ? Color.primary.opacity(0.1) : .clear))
@@ -2276,14 +2309,7 @@ private struct PhoneMainMenu: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("设置")
-            // 版本号（同网页手机版主菜单）
-            Text(verbatim: SettingsView.shortVersionText)
-                .appFont(.caption)
-                .monospacedDigit()
-                .foregroundStyle(Theme.tertiaryInk)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                .padding(.leading, 6)
+            SidebarVersions().padding(.leading, 6)
             Spacer(minLength: 8)
             newMenu
         }
