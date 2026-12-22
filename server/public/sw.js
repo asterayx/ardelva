@@ -30,6 +30,14 @@ function isStaticAssetPath(pathname) {
   );
 }
 
+// 静态资源地址拿到 HTML 说明文件不存在（部署后旧文件被删掉，SPA 回退给了 index.html），
+// 存下来会让缓存优先的这个地址以后一直加载失败；只有 "/" 才该是 HTML
+function isCacheableResponse(pathname, res) {
+  if (!res.ok || res.type !== "basic") return false;
+  const isHTML = (res.headers.get("content-type") || "").includes("text/html");
+  return pathname === "/" ? isHTML : !isHTML;
+}
+
 self.addEventListener("install", (event) => {
   event.waitUntil(
     caches
@@ -79,7 +87,7 @@ self.addEventListener("message", (event) => {
               const existing = await cache.match(u);
               if (existing && u !== "/") return;
               const res = await fetch(u, { credentials: "same-origin" });
-              if (res.ok && res.type === "basic") await cache.put(u, res);
+              if (isCacheableResponse(new URL(u, self.location.origin).pathname, res)) await cache.put(u, res);
             } catch {
               // 离线或单个资源预热失败时忽略
             }
@@ -129,7 +137,7 @@ self.addEventListener("fetch", (event) => {
         const hit = await cache.match(req);
         if (hit) return hit;
         const res = await fetch(req);
-        if (res.ok && res.type === "basic") {
+        if (isCacheableResponse(url.pathname, res)) {
           void cache.put(req, res.clone()).catch(() => undefined);
         }
         return res;

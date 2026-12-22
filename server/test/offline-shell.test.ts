@@ -77,3 +77,17 @@ test("auth.offlineProfile 仅对 sync 个人库生效，且在退出或 401 清�
     else (globalThis as Record<string, unknown>).window = prevWindow;
   }
 });
+
+test("sw.js 不把 SPA 回退的 HTML 当作静态资源缓存，\"/\" 只缓存 HTML", async () => {
+  const vm = await import("node:vm");
+  const ctx = vm.createContext({ self: { addEventListener: () => {}, location: { origin: "https://example.com" } } });
+  vm.runInContext(readFileSync(join(serverDir, "public/sw.js"), "utf8"), ctx);
+  const res = (contentType: string, ok = true) =>
+    ({ ok, type: "basic", headers: { get: (k: string) => (k === "content-type" ? contentType : null) } });
+  const cacheable = ctx.isCacheableResponse as (path: string, res: unknown) => boolean;
+  assert.equal(cacheable("/assets/index-abc.js", res("text/javascript")), true);
+  assert.equal(cacheable("/assets/index-abc.js", res("text/html; charset=utf-8")), false);
+  assert.equal(cacheable("/assets/index-abc.js", res("text/javascript", false)), false);
+  assert.equal(cacheable("/", res("text/html")), true);
+  assert.equal(cacheable("/", res("application/json")), false);
+});

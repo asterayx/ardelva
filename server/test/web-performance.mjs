@@ -46,11 +46,15 @@ try {
       }).observe({ type, buffered: true, durationThreshold: 16 });
     }
   });
-  await page.route(dev.base + "/**", async route => {
+  // 生产包会注册 App Shell Service Worker（public/sw.js）。它接管页面后，页面的请求由它发出，
+  // page.route 拦不到（会直接打到 vite 开发服务器，测到的是开发版）；context.route 在 Chromium 里连 Service Worker 的请求也拦。
+  await page.context().route(dev.base + "/**", async route => {
     const req = route.request();
     const url = new URL(req.url());
     const path = url.pathname;
-    if (req.isNavigationRequest()) return route.fulfill({ path: root + "/index.html" });
+    // Service Worker 转发的导航（以及安装时缓存的 "/"）在这里不算导航请求，按页面地址认
+    const shell = req.isNavigationRequest() || (req.serviceWorker() && !path.startsWith("/api/") && !/\.\w+$/.test(path));
+    if (shell) return route.fulfill({ path: root + "/index.html" });
     if (path.startsWith("/assets/")) return route.fulfill({ path: root + path });
     if (path === "/api/notes") {
       const since = Number(url.searchParams.get("since"));
@@ -63,7 +67,12 @@ try {
     return route.continue();
   });
   await page.goto(dev.base + "/chat");
+  // 先等这一页确认没登录、显示登录页再写令牌：它的 /api/me 401 晚于写入回来时会 auth.clear() 把令牌删掉，后面全停在登录页
+  await page.locator(".login-card").waitFor();
   await page.evaluate(token => localStorage.setItem("ardelva.token", token), dev.token);
+  // 等 Service Worker 装好并接管（skipWaiting + clients.claim）再测：否则第几次打开页面时接管、
+  // 走不走缓存都看时机。之后每次测量都和老用户再次打开一样：页面走网络、静态资源走缓存
+  await page.waitForFunction(() => navigator.serviceWorker?.controller, null, { timeout: 30000 });
   const frame = () => page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(performance.now())))));
   const measured = {};
   const report = async (name, ready) => {
