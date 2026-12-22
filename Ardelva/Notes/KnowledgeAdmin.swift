@@ -580,7 +580,7 @@ struct OrganizationFolders: View {
         return AnyView(VStack(alignment: .leading, spacing: 2) {
             HStack {
                 LibraryFolderLabel(name: room.name, source: "网络", expanded: expanded,
-                                   place: .network(path: path, title: room.name)) { notes.library.toggle(key) }
+                                   place: .room(id: room.id, folder: "")) { notes.library.toggle(key) }
                 if workspace == nil {
                     NetworkLibraryLink(path: path, title: room.name) {
                         Image(systemName: "arrow.up.right").foregroundStyle(.secondary)
@@ -594,7 +594,7 @@ struct OrganizationFolders: View {
                     if notes.library.tab == "tags" || catalog.contents[room.id] == nil {
                         ForEach(catalog.rooms.filter { $0.parent == room.id }) { branch($0, org: org) }
                     }
-                    if let items = catalog.contents[room.id] {
+                    if let items = catalog.contents[room.id]?.items {
                         if notes.library.tab == "tags" {
                             ForEach(Set(items.flatMap { $0.tags ?? [] }).sorted(), id: \.self) { tag in
                                 let id = key + "/tag/" + tag

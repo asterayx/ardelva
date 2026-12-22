@@ -4,6 +4,12 @@
 "录音中 · %@" = "Recording · %@";
 "显示" = "Show";
 "文件" = "Files";
+"修改日期" = "Date Modified";
+"大小" = "Size";
+"所有者" = "Owner";
+"空间所有者" = "Space owner";
+"升序" = "Ascending";
+"降序" = "Descending";
 "文件路径" = "File path";
 "标签" = "Tags";
 "删除" = "Delete";
