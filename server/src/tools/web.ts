@@ -4,11 +4,16 @@ import { Schema, ToolError, argString, type AgentToolDef, type ToolContext } fro
 import { preparePages, readDocument, pageRangeParams, searchParams } from "./document";
 import type { DocumentData } from "../attach/document";
 import { pageParams } from "./pagination";
-import { MAX_ATTACHMENT_BYTES, pdfText, type AttachmentDeps } from "../attach";
+import { pdfText, type AttachmentDeps } from "../attach";
 import { withApiLabel } from "../apilog";
 import type { ServiceConfig, UserConfig } from "../types";
 import { baseURL, htmlToMarkdown } from "./htmlmd";
+import { MAX_ATTACHMENT_BYTES } from "../notes/paths";
+import { fetchXPost, xStatusId } from "./xpost";
 import { applyHeaderLines, baseOf, doFetch, readCapped, fetchSignal, getSecret, htmlToText, pickService, sendJSON, servicesOf } from "./util";
+
+/// 抓取的网页或 PDF 的上限，和上传的附件同一个（50 MiB）
+const MAX_PAGE_BYTES = MAX_ATTACHMENT_BYTES;
 
 export interface Page { title?: string; content: string; source: string; document?: DocumentData; pdfBytes?: Uint8Array }
 
@@ -64,7 +69,7 @@ export async function localExtract(url: URL, signal?: AbortSignal, docs?: DocDep
   });
   if (resp.status < 200 || resp.status >= 400) throw new ToolError(`网页返回 HTTP ${resp.status}`);
   const ctype = resp.headers.get("Content-Type") ?? "";
-  const data = await readCapped(resp, MAX_ATTACHMENT_BYTES);
+  const data = await readCapped(resp, MAX_PAGE_BYTES);
   if (isPDF(data)) return pdfPage(url, data, docs);
   const html = decodeBody(data, ctype);
   if (html === null) throw new ToolError(`不是文本网页（${ctype}）`);
@@ -80,7 +85,7 @@ export async function localExtract(url: URL, signal?: AbortSignal, docs?: DocDep
 const isPDF = (d: Uint8Array) => d.length > 4 && d[0] === 0x25 && d[1] === 0x50 && d[2] === 0x44 && d[3] === 0x46; // %PDF
 
 async function pdfPage(url: URL, data: Uint8Array, docs?: DocDeps): Promise<Page> {
-  if (data.byteLength > MAX_ATTACHMENT_BYTES) throw new ToolError(`PDF 太大（${Math.round(data.byteLength / 1e6)} MB），超过 ${MAX_ATTACHMENT_BYTES / 1e6} MB 上限`);
+  if (data.byteLength > MAX_PAGE_BYTES) throw new ToolError(`PDF 太大（${Math.round(data.byteLength / 1e6)} MB），超过 ${MAX_PAGE_BYTES / 1024 / 1024} MiB 上限`);
   const noBox: DocDeps = { sandbox: () => null, newId: () => crypto.randomUUID() };
   try {
     const doc = await pdfText(data, docs ?? noBox);
@@ -224,13 +229,16 @@ export function webTool(config: UserConfig): AgentToolDef {
   };
 }
 
+/// env 只用来读 X_POST_API；不传时 X 的帖子和别的网页一样抓
+type PageContext = Pick<ToolContext, "userId" | "signal" | "secret" | "docDeps"> & {beforeSend?:()=>Promise<void>; env?: {X_POST_API?: string}};
+
 // 网页导入和团队写作接口只返回文本，分页缓存和 PDF 原件留在服务端。
-export async function readWebPage(url: URL, config: UserConfig, ctx: Pick<ToolContext, "userId" | "signal" | "secret" | "docDeps"> & {beforeSend?:()=>Promise<void>}, engine?: string) {
+export async function readWebPage(url: URL, config: UserConfig, ctx: PageContext, engine?: string) {
   const { title, content, source } = await loadWebPage(url, config, ctx, engine);
   return { title, content, source };
 }
 
-async function loadWebPage(url: URL, config: UserConfig, ctx: Pick<ToolContext, "userId" | "signal" | "secret" | "docDeps"> & {beforeSend?:()=>Promise<void>}, engine?: string): Promise<Page> {
+async function loadWebPage(url: URL, config: UserConfig, ctx: PageContext, engine?: string): Promise<Page> {
   const cfg = pickService(config, "extract", engine);
   return cachedPage(`${ctx.userId}|${cfg?.id ?? "local"}|${url}`, async () => {
     const read = async (s: ServiceConfig | undefined) => {
@@ -238,6 +246,13 @@ async function loadWebPage(url: URL, config: UserConfig, ctx: Pick<ToolContext, 
       await ctx.beforeSend?.();
       return withApiLabel({ kind: "extract", service: s?.name ?? "本机提取" }, () => extractPage(url, s, key, ctx.signal, ctx.docDeps?.()));
     };
+    // X 的帖子和长文：部署配置了接口时先从接口取，取不到再照常抓网页
+    const api = ctx.env?.X_POST_API;
+    if (api && xStatusId(url)) {
+      await ctx.beforeSend?.();
+      const post = await withApiLabel({ kind: "extract", service: "X 帖子接口" }, () => fetchXPost(url, api, ctx.signal)).catch(() => null);
+      if (post) return { ...post, source: api.replace(/^https?:\/\//i, "").replace(/\/.*$/, "") };
+    }
     return read(cfg);
   });
 }

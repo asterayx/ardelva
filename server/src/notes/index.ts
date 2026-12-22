@@ -1,5 +1,5 @@
 import { reading, type ReadingChange } from "./reading";
-import { completePdfPages, MAX_OCR_PAGES, type SandboxDeps } from "../attach";
+import { AttachmentError, completePdfPages, MAX_OCR_PAGES, type SandboxDeps } from "../attach";
 import { destinations, isDocument, legacyPages, makeBrief, type Brief, type Summarize } from "./documentBrief";
 import { isEventType, props as eventProps } from "../calendar/personal";
 import { splitFrontmatterBlock } from "./properties";
@@ -579,7 +579,9 @@ export class NotesService {
     if (!obj) throw new NoteError("附件文件不见了", 404);
     const data = new Uint8Array(await obj.arrayBuffer());
     let document: DocumentData | undefined;
-    const fresh = await this.d.extract(data, baseName(r.path), obj.httpMetadata?.contentType ?? "application/octet-stream", doc => { document = doc; });
+    const fresh = await this.d.extract(data, baseName(r.path), obj.httpMetadata?.contentType ?? "application/octet-stream", doc => { document = doc; })
+      // 解析不了的原因（加密、损坏、类型不支持）原样告诉用户，重试不会变
+      .catch(e => { throw e instanceof AttachmentError ? new NoteError(e.message, e.status) : e; });
     const att: CachedAttachment = cached ?? fresh;
     att.filename = baseName(r.path);
     att.documentKey = null;

@@ -108,7 +108,9 @@
 		"OIDC_ISSUER": "https://auth.asteraix.com/oidc",
 		"OIDC_CLIENT_ID": "3cpixoxvn0346364z0rc5",
 		// 新账号默认的模型服务（私有化部署不带这一项，见 selfhost/ardelva.env.example）
-		"DEFAULT_LLM_BASE_URL": "https://tg.ardelva.ai/v1"
+		"DEFAULT_LLM_BASE_URL": "https://tg.ardelva.ai/v1",
+		// 助理读 X（Twitter）帖子和长文时用的接口（FxEmbed）。私有化部署默认不带，见 selfhost/ardelva.env.example
+		"X_POST_API": "https://api.fxtwitter.com"
 	},
 	"r2_buckets": [
 		{

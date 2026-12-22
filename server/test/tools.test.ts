@@ -236,6 +236,74 @@ test("fetch_webpage：本机提取（article 正文、标题、截断）", async
   await assert.rejects(t.run!({ url: base + "/missing" }, ctx(cfg)), /网页返回 HTTP 404/);
 });
 
+test("fetch_webpage：X 的帖子和长文从配置的接口取（X_POST_API），没配置时不发请求", async () => {
+  const { xStatusId, xPostMarkdown } = await import("../src/tools/xpost");
+  const id = (u: string) => xStatusId(new URL(u));
+  assert.equal(id("https://x.com/someone/status/2132159151375876178?s=20"), "2132159151375876178");
+  assert.equal(id("https://twitter.com/i/web/status/20"), "20");
+  assert.equal(id("https://mobile.twitter.com/a_b/status/20/photo/1"), "20");
+  for (const u of ["https://x.com/someone", "https://x.com/i/article/2132157682358644736", "https://example.com/a/status/20", "https://notx.com/a/status/20"])
+    assert.equal(id(u), null, u);
+
+  // 和接口返回的结构一样（Draft.js 的 blocks，entityMap 是 [{key,value}]），内容是合成的
+  const article = { title: "交付手册", preview_text: "预览", created_at: "2026-12-13T17:02:09.000Z",
+    cover_media: { media_info: { original_img_url: "https://pbs.twimg.com/media/cover.png" } },
+    media_entities: [{ media_id: "900", media_info: { original_img_url: "https://pbs.twimg.com/media/inline.png" } }],
+    content: {
+      blocks: [
+        { type: "unstyled", text: "先看 重点 再看链接。", inlineStyleRanges: [{ offset: 3, length: 2, style: "Bold" }], entityRanges: [{ key: 1, offset: 8, length: 2 }] },
+        { type: "header-two", text: "步骤", inlineStyleRanges: [], entityRanges: [] },
+        { type: "unordered-list-item", text: "第一步", inlineStyleRanges: [], entityRanges: [] },
+        { type: "unordered-list-item", text: "第二步", inlineStyleRanges: [{ offset: 0, length: 3, style: "Italic" }], entityRanges: [] },
+        { type: "atomic", text: " ", inlineStyleRanges: [], entityRanges: [{ key: 2, offset: 0, length: 1 }] },
+        { type: "atomic", text: " ", inlineStyleRanges: [], entityRanges: [{ key: 0, offset: 0, length: 1 }] },
+        { type: "blockquote", text: "引用的话", inlineStyleRanges: [], entityRanges: [] },
+        { type: "ordered-list-item", text: "甲", inlineStyleRanges: [], entityRanges: [] },
+        { type: "ordered-list-item", text: "乙", inlineStyleRanges: [], entityRanges: [] },
+        { type: "atomic", text: " ", inlineStyleRanges: [], entityRanges: [{ key: 3, offset: 0, length: 1 }] },
+      ],
+      entityMap: [
+        { key: "0", value: { type: "DIVIDER", mutability: "Immutable", data: {} } },
+        { key: "1", value: { type: "LINK", mutability: "Mutable", data: { url: "https://example.com/doc" } } },
+        { key: "2", value: { type: "MEDIA", mutability: "Immutable", data: { mediaItems: [{ mediaId: "900" }] } } },
+        { key: "3", value: { type: "MARKDOWN", mutability: "Mutable", data: { markdown: "```js\nlet a = 1\n```" } } },
+      ],
+    } };
+  const status = { url: "https://x.com/someone/status/777", id: "777", text: "https://x.com/i/article/1",
+    author: { name: "某人", screen_name: "someone" }, created_at: "Sun Dec 13 17:02:09 +0000 2026", article };
+  assert.equal(xPostMarkdown(status).content, [
+    "# 交付手册", "某人 @someone · Sun Dec 13 17:02:09 +0000 2026", "![](https://pbs.twimg.com/media/cover.png)",
+    "先看 **重点** 再看[链接](https://example.com/doc)。", "## 步骤", "- 第一步\n- *第二步*",
+    "![](https://pbs.twimg.com/media/inline.png)", "---", "> 引用的话", "1. 甲\n2. 乙", "```js\nlet a = 1\n```",
+  ].join("\n\n"));
+  const plain = xPostMarkdown({ text: "一条普通的帖子", author: { name: "某人", screen_name: "someone" },
+    media: { all: [{ type: "photo", url: "https://pbs.twimg.com/media/a.jpg", altText: "图" }] },
+    quote: { text: "被引用的", url: "https://x.com/b/status/5", author: { screen_name: "b" } } });
+  assert.equal(plain.content, "某人 @someone\n\n一条普通的帖子\n\n![图](https://pbs.twimg.com/media/a.jpg)\n\n> @b\n> 被引用的\n> https://x.com/b/status/5");
+
+  routes.set("/fx/2/status/777", (_req, res) => json(res, { code: 200, status }));
+  routes.set("/fx/2/status/404", (_req, res) => json(res, { code: 404, message: "NOT_FOUND" }, 404));
+  const cfg = configWith({ services: [svc("e1", "localExtract", "本机提取")] });
+  const t = tool(serverTools(cfg), "fetch_webpage");
+  const withAPI = { ...ctx(cfg), env: { X_POST_API: base + "/fx/" } } as unknown as ToolContext;
+  const out = await t.run!({ url: "https://x.com/someone/status/777" }, withAPI);
+  assert.ok(out.text.startsWith(`来源：https://x.com/someone/status/777（${base.replace("http://", "")}）\n标题：交付手册\n\n# 交付手册`), out.text.slice(0, 200));
+  assert.match(out.text, /\*\*重点\*\*/);
+  assert.equal(lastTo("/fx/2/status/777").headers.accept, "application/json");
+  // 只把帖子编号发给接口；别的网页不经过它
+  const before = log.length;
+  routes.set("/other", (_req, res) => { res.writeHead(200, { "Content-Type": "text/plain" }); res.end("别的网页"); });
+  await t.run!({ url: base + "/other" }, withAPI);
+  assert.deepEqual(log.slice(before).map((l) => l.url), ["/other"]);
+  // 没配置接口时不发请求；接口没有这条帖子时报错，由调用方改为照常抓网页
+  const { fetchXPost } = await import("../src/tools/xpost");
+  const seen = log.length;
+  assert.equal(await fetchXPost(new URL("https://x.com/someone/status/777"), undefined), null);
+  assert.equal(await fetchXPost(new URL("https://example.com/a"), base + "/fx"), null);
+  assert.equal(log.length, seen);
+  await assert.rejects(fetchXPost(new URL("https://x.com/someone/status/404"), base + "/fx"), /HTTP 404/);
+});
+
 test("fetch_webpage：Jina Reader", async () => {
   const jinaHandler: Handler = (req, res) => {
     json(res, { code: 200, data: { title: "Jina 标题", content: "# Markdown 正文", url: req.url.slice(1) } });

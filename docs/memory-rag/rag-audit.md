@@ -35,7 +35,7 @@
 
 ## 文档解析与召回缺口
 
-[attach/index.ts](../../server/src/attach/index.ts) 附件上限 30 MiB，派生文本约 20 万字符，派生图片最多 8 张，OCR 页上限 30。PDF 通过 unpdf/pdf.js 读文字层，少字页按沙盒能力补 OCR，缺失时可能只剩提示。Office 经 [office.ts](../../server/src/attach/office.ts) 解析。个人笔记附件索引还有独立的 60,000 字符截断。[importer.ts](../../server/src/notes/importer.ts) 导入 DOCX、表格、原附件使用不同路径。容量换算不能把文件字节数直接当作可查文字。
+[attach/index.ts](../../server/src/attach/index.ts) 附件上限 50 MiB（和上传上限是同一个常量），派生文本约 20 万字符，派生图片最多 8 张，OCR 页上限 30。PDF 通过 unpdf/pdf.js 读文字层，少字页按沙盒能力补 OCR，缺失时可能只剩提示。Office 经 [office.ts](../../server/src/attach/office.ts) 解析。个人笔记附件索引还有独立的 60,000 字符截断。[importer.ts](../../server/src/notes/importer.ts) 导入 DOCX、表格、原附件使用不同路径。容量换算不能把文件字节数直接当作可查文字。
 
 建议每份解析结果记录原始哈希、解析器版本、总页数、覆盖页/遗漏段、OCR 来源、表头、页码、工作表与单元格范围、失败原因。空白占位提示不要向量化。扫描件、混合文字层、加密 PDF、跨页表格、公式、图注、多语言、极长段落与截断点后唯一编号纳入验收。列名、单位、币种随行组复制，数值聚合优先走授权的结构化查询。Markdown 先按稳定块 ID/章节切分，长块才滑窗；保留父段与定位，按需扩展相邻证据。测试完整 emoji、组合字符、代码围栏、列表和跨段答案。切片方案变更应通过同一金标集验证。
 

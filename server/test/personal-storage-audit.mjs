@@ -1,7 +1,7 @@
 // 本地诊断。每种部署用独立测试 Worker 和两个独立浏览器配置，不连接在线账号。
 // local 必须不上传个人文档。额外打印服务器生成的文档能否在个人库解析，供排查断链。
 import assert from "node:assert/strict";
-import { startDevServer, launchBrowser, startEmbedServer } from "./embed/host.mjs";
+import { startDevServer, launchBrowser, startEmbedServer, waitUntil } from "./embed/host.mjs";
 
 const muted = new Set();
 async function audit(browser, mode, port) {
@@ -40,7 +40,7 @@ async function audit(browser, mode, port) {
     });
     await page.getByRole("button", { name: "进入", exact: true }).click();
     await page.locator(".shell .main").waitFor();
-    await page.waitForFunction(async () => !!(await import("/web/lib/api.ts")).auth.userId);
+    await waitUntil(page, async () => !!(await import("/web/lib/api.ts")).auth.userId);
     return page;
   }
   try {
@@ -48,7 +48,7 @@ async function audit(browser, mode, port) {
     const sibling = await a.context().newPage();
     await sibling.goto(dev.base + "/notes");
     await sibling.locator(".shell .main").waitFor();
-    await sibling.waitForFunction(async () => (await import("/web/lib/notes.ts")).useNotes.getState().loaded);
+    await waitUntil(sibling, async () => (await import("/web/lib/notes.ts")).useNotes.getState().loaded);
     const result = await a.evaluate(async () => {
       const { api, auth } = await import("/web/lib/api.ts");
       const { note } = await api("PUT", "/notes/file", { path: "独立测试.md", baseRev: 0, content: "- [ ] private-audit-text" });
@@ -70,7 +70,7 @@ async function audit(browser, mode, port) {
       };
     });
     // 第二个标签页不手动刷新，应该能在提交后看到同库的新笔记。
-    await sibling.waitForFunction(async () => {
+    await waitUntil(sibling, async () => {
       const { useNotes } = await import("/web/lib/notes.ts");
       return Object.values(useNotes.getState().notes).some(n => n.path === "独立测试.md");
     });
@@ -87,7 +87,7 @@ async function audit(browser, mode, port) {
       await exerciseOrder(a,dev);
       await exerciseNative(browser,dev);
       const old=await signIn(true);
-      await old.waitForFunction(async()=>(await import("/web/lib/personalSync.ts")).useReplica.getState().phase==="migration");
+      await waitUntil(old, async()=>(await import("/web/lib/personalSync.ts")).useReplica.getState().phase==="migration");
       assert.equal((await dev.api("GET","/notes?since=0")).changes.some(n=>n.path==="原有资料.md"),false);
       assert.deepEqual(await old.evaluate(async()=>{
         const mod=await import("/web/lib/personalSync.ts");
@@ -229,7 +229,7 @@ async function exerciseReplicas(a,b,dev) {
   assert.ok(!(await dev.api("GET","/notes?since=0")).changes.some(m=>!m.deleted && m.path===moved.note.path));
   console.log("remote delete, offline draft, restart and recovery export OK");
   await dev.api("PUT","/notes/file",{path:"邮件/模拟清单.md",baseRev:0,content:"- [ ] 模拟后台任务"});
-  await b.waitForFunction(async()=>Object.values((await import("/web/lib/notes.ts")).useNotes.getState().notes).some(n=>n.path==="邮件/模拟清单.md"));
+  await waitUntil(b, async()=>Object.values((await import("/web/lib/notes.ts")).useNotes.getState().notes).some(n=>n.path==="邮件/模拟清单.md"));
   await call(a,"POST",url+"/rows/delete",{ids:[row.id]});
   await sync(a);
   await sync(b);
@@ -327,8 +327,13 @@ async function exerciseOrder(p,dev) {
 
   // Force a race between pressing "start meeting" and the replication pass.
   // The old id still exists, but its content is no longer what was selected.
+  // Take the lock while no pass is running or scheduled: a pass already on the
+  // network could pull the other device's edit before the command captures its input,
+  // and its heartbeat would be mistaken for the command's own pass waiting below.
   await p.evaluate(async()=>{
     const {auth}=await import("/web/lib/api.ts");
+    const {useReplica}=await import("/web/lib/personalSync.ts");
+    while (useReplica.getState().phase!=="synced") await new Promise(resolve=>setTimeout(resolve,20));
     await new Promise(resolve=>{navigator.locks.request("ardelva.sync."+auth.userId,()=>new Promise(end=>{window.releaseSync=end; resolve();}));});
   });
   let sent=0;
@@ -339,10 +344,15 @@ async function exerciseOrder(p,dev) {
   });
   try {
     await p.evaluate(async id=>{
-      const {api}=await import("/web/lib/api.ts");
+      const {api,auth}=await import("/web/lib/api.ts");
+      const {withLibrary}=await import("/web/lib/device.ts");
       window.result=api("POST","/meetings",{noteId:id}).then(()=>200,e=>e.status);
+      // The command reads the selected version from the device library first. A read
+      // queued behind it returns after that one, so the edit below cannot be captured.
+      await withLibrary(auth.userId,store=>store.read("sqlite"));
     },n.id);
-    await p.waitForFunction(async()=> (await navigator.locks.query()).pending.some(v=>v.name.startsWith("ardelva.sync.")));
+    // The command (or a pass it joined) now waits for the lease held above.
+    await waitUntil(p, async()=> (await navigator.locks.query()).pending.some(v=>v.name.startsWith("ardelva.sync.")));
     const {note}=await dev.api("GET","/notes/file?id="+n.id);
     await dev.api("PUT","/notes/file",{id:n.id,path:n.path,content:"other device",baseRev:note.rev});
   } finally { await p.evaluate(()=>window.releaseSync()); }
