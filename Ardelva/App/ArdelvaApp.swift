@@ -147,9 +147,10 @@ struct ArdelvaApp: App {
                     if url.host == "inspiration" || url.host == "translate", let p = try? notes.createInspiration() { CloudPush.shared.openNote(p) }
                     // Mac：录音助手回话（交给它录音开始了、开始不了、停了）
                     if url.host == "recorder" { MeetingRecorder.shared.handleHelperURL(url) }
-                    // ardelva://note?path=… （Mac 录音助手里点「会议笔记」）
+                    // ardelva://note?path=… （Mac 录音助手里点「会议笔记」）：只打开文件（不把文件夹当文件预览）；
+                    // 刚建的笔记还没同步下来时先同步再打开
                     if url.host == "note", let p = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "path" })?.value {
-                        CloudPush.shared.openNote(p)
+                        CloudPush.shared.openNoteLink(p)
                     }
                 }
         }
