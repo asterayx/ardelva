@@ -1,7 +1,7 @@
 .campaign {
   font-size: var(--fs-md);
   overflow-wrap: anywhere;
-  line-height: 1.55;
+  line-height: var(--lh-normal);
 }
 .campaign fieldset {
   margin: 0;

@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Run one isolated group from server/. Each CI job starts from a clean checkout.
 set -euo pipefail
+# 测试进程、浏览器、本机服务器都用和服务器默认时区一致的 Asia/Shanghai（开发者本机也是）。
+# CI 机器是 UTC，不统一时，比较「设备上的日期」和「服务器的日期」的测试在 UTC 16–24 点会差一天。
+export TZ="${CI_TZ:-Asia/Shanghai}"
 case "${1:-}" in
   ui)
     npm run typecheck
@@ -32,12 +35,13 @@ case "${1:-}" in
     npm run embed:build
     npm run core:build
     git diff --exit-code --stat -- ../Ardelva/Resources/WebEmbed ../Ardelva/Resources/ArdelvaCore.js
-    node --import tsx --test demo/services.test.mjs
     node test/auth-e2e.mjs --demo
     ;;
   api)
     bash test/backup.sh
     npm run test:e2e
+    node --import tsx test/fact-clock.mjs
+    node --import tsx test/rag-index-workerd.mjs
     ;;
   site)
     node ../website/build.mjs
@@ -45,6 +49,7 @@ case "${1:-}" in
     ;;
   embed)
     npm run test:embed
+    node test/compose-embed.mjs
     ;;
   library)
     node test/library-startup.mjs
@@ -52,6 +57,12 @@ case "${1:-}" in
     node test/dav-web.mjs
     npm run test:folder-ui
     npm run test:recovery
+    node --import tsx test/document-attachments.mjs
+    node test/drop-attachments.mjs
+    node --import tsx test/note-attachments-web.mjs
+    node --import tsx test/library-templates.mjs
+    node test/copy-children.mjs
+    node --import tsx test/document-preview.mjs
     ;;
   enterprise)
     npm run test:enterprise
@@ -63,10 +74,18 @@ case "${1:-}" in
   sharing)
     npm run test:links-web
     npm run test:team-web
+    node test/team-document-menu.mjs
+    node test/team-facts-web.mjs
+    node test/brand-default.mjs
+    node --import tsx test/brand-starter-web.mjs
     ;;
   web)
     WEB_ENGINES=webkit node test/library-startup.mjs
     npm run test:web
+    node test/mobile-navigation.mjs
+    npm run test:app-settings
+    node test/browser-fullscreen.mjs
+    node test/chat-e2e.mjs
     ;;
   session)
     npm run test:session
@@ -76,6 +95,11 @@ case "${1:-}" in
     npm run test:meeting-web
     npm run test:concurrency-web
     npm run test:workflows-web
+    node --import tsx test/plan-web.mjs
+    node test/plan-mail.mjs
+    node --import tsx test/web-campaigns.mjs
+    node --import tsx test/web-grid.mjs
+    npm run test:vocabulary-web
     ;;
   *)
     echo "Unknown test group: ${1:-missing}" >&2

@@ -227,7 +227,7 @@ export function cachedText(n: NoteMeta): Promise<string> {
 export { normalizePath, baseName, parentDir, isMarkdown, resolveLink, parseLinks, safeFileName, linkKey, MAX_ATTACHMENT_BYTES, MAX_IMPORT_BYTES, MAX_NOTE_BYTES, importSizeLimit, markdownTooLarge } from "../../src/notes/paths";
 
 const blobCache = new Map<string, {url:Promise<string>;size:number}>();
-const mobileReader = () => matchMedia("(max-width: 780px), (pointer: coarse)").matches;
+const mobileReader = () => matchMedia("(max-width: 820px), (pointer: coarse)").matches;
 export function cachedRaw(n: NoteMeta): Promise<string> {
   const k = JSON.stringify([auth.userId,n.id,n.hash || n.rev]);
   const entry = blobCache.get(k);

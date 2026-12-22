@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# 截图对比：在旧版（<base>，比如 PR 的目标分支）和当前代码上各截一组图（test/web-visual.mjs），
+# 再逐张对比（test/visual-diff.mjs），结果写到 <输出目录>（index.html、summary.md、三联图）。
+# 旧版也用当前的截图脚本，保证两边截的是同样的页面、同样的步骤。只报告，不判对错。
+#   bash scripts/visual-compare.sh origin/demo /tmp/visual
+# 在 server/ 下运行，需要已经 npm ci、有 Chromium。
+set -euo pipefail
+base_ref=${1:?用法：bash scripts/visual-compare.sh <旧版提交或分支> <输出目录>}
+out=$(mkdir -p "${2:?缺少输出目录}" && cd "$2" && pwd)
+here=$(pwd)
+work=$(mktemp -d)
+cleanup() { git worktree remove --force "$work/base" >/dev/null 2>&1 || true; rm -rf "$work"; }
+trap cleanup EXIT
+
+git worktree add --quiet --detach "$work/base" "$base_ref"
+cd "$work/base/server"
+if cmp -s package-lock.json "$here/package-lock.json"; then
+  ln -s "$here/node_modules" node_modules
+else
+  npm ci --no-audit --no-fund --loglevel=error
+fi
+cp "$here/test/web-visual.mjs" test/web-visual.mjs
+
+# 两边同时截，端口错开
+WEB_SHOTS="$out/before" WEB_PORT=18790 node test/web-visual.mjs > "$out/before.log" 2>&1 &
+before=$!
+(cd "$here" && WEB_SHOTS="$out/after" WEB_PORT=18792 node test/web-visual.mjs > "$out/after.log" 2>&1)
+wait "$before"
+
+cd "$here"
+node test/visual-diff.mjs "$out/before" "$out/after" "$out/diff"

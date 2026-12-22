@@ -210,9 +210,9 @@ function SheetEditor({
   const grid = useRef<HTMLDivElement>(null);
   const dragged = useRef<Draft | null>(null);
   const [menu, context] = useState<Draft>();
-  const [compact,setCompact]=useState(()=>window.matchMedia("(max-width:600px)").matches);
+  const [compact,setCompact]=useState(()=>window.matchMedia("(max-width:560px)").matches);
   useEffect(()=>{
-    const query=window.matchMedia("(max-width:600px)");
+    const query=window.matchMedia("(max-width:560px)");
     const resize=()=>setCompact(query.matches);
     query.addEventListener("change",resize);
     return ()=>query.removeEventListener("change",resize);

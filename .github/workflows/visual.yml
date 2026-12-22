@@ -1,0 +1,63 @@
+# 截图对比（只报告，不拦合并）：PR 改了网页界面时，在目标分支和 PR 上各截一组主要页面
+# （桌面、手机 × 浅色、深色、英文），逐张对比。运行摘要里列出有变化的截图，
+# 三联图（旧 | 新 | 差）在产物 visual-diff 里，打开 index.html 看。
+name: visual
+on:
+  pull_request:
+    paths:
+      - "server/web/**"
+      - "server/test/web-visual.mjs"
+      - "server/test/visual-diff.mjs"
+      - "server/scripts/visual-compare.sh"
+      - ".github/workflows/visual.yml"
+  workflow_dispatch:
+    inputs:
+      base:
+        description: 和哪个提交或分支比
+        default: demo
+permissions:
+  contents: read
+concurrency:
+  group: visual-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    # 和 web 组同一个镜像：浏览器和字体固定，两次截图才可比
+    container: mcr.microsoft.com/playwright:v1.63.0-noble
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+        working-directory: server
+    env:
+      WRANGLER_SEND_METRICS: "false"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - name: Compare screenshots
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || inputs.base }}
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git rev-parse --verify --quiet "$BASE^{commit}" || git fetch --no-tags origin "$BASE"
+          base=$(git rev-parse --verify --quiet "$BASE^{commit}" || git rev-parse "origin/$BASE")
+          bash scripts/visual-compare.sh "$base" "$GITHUB_WORKSPACE/visual-out"
+          cat "$GITHUB_WORKSPACE/visual-out/diff/summary.md" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: visual-diff
+          path: |
+            visual-out/diff
+            visual-out/*.log
+          retention-days: 14
+          if-no-files-found: ignore
