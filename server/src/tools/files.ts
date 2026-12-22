@@ -32,23 +32,38 @@ function dictArray(v: unknown): Record<string, unknown>[] | undefined {
   return v;
 }
 
-function fileStem(args: Record<string, unknown>, format: ExportFormat): string {
-  const name = argString(args, "filename") ?? "文件";
-  const dot = name.lastIndexOf(".");
-  return dot > 0 && name.slice(dot + 1).toLowerCase() === format ? name.slice(0, dot) : name;
+/// 文件名里自己带的扩展名（模型常把「译文.md」整个写进 filename）：去掉它，免得变成「译文.md.txt」「译文.md.pdf」
+function splitName(args: Record<string, unknown>): { stem: string; ext?: ExportFormat } {
+  let stem = argString(args, "filename") ?? "文件";
+  let ext: ExportFormat | undefined;
+  for (;;) {
+    const m = /^(.+)\.([a-z]+)$/i.exec(stem);
+    const e = m?.[2].toLowerCase() === "markdown" ? "md" : m?.[2].toLowerCase();
+    if (!m || !(exportFormats as string[]).includes(e!)) return { stem, ext };
+    stem = m[1];
+    ext = e as ExportFormat;
+  }
 }
+
+const fileStem = (args: Record<string, unknown>) => splitName(args).stem;
+
+/// 代码生成的文件：「译文.md.txt」「图.svg.txt」是多写了一层扩展名，按里面那个保存
+export const cleanFilename = (name: string) => name.replace(/(\.(?:md|markdown|svg))\.txt$/i, "$1");
 
 /// 设备确认生成后才清理对应草稿。若等待期间又追加了内容，保留新版本。
 export function finishPdfDraft(drafts: Record<string, string>, args: Record<string, unknown>) {
-  const key = fileStem(args, "pdf") + ".pdf";
+  const key = fileStem(args) + ".pdf";
   if (drafts[key] && argString(args, "content")?.startsWith(drafts[key])) delete drafts[key];
 }
 
 export const createFileTool: AgentToolDef = {
   name: "create_file",
-  description: `生成文件给用户：Word (docx)、Excel (xlsx)、PowerPoint (pptx)、PDF、Markdown、HTML、CSV、TXT、JSON。文件会以文件卡片的形式显示在对话中，用户可以预览、分享或保存。
-- 生成的是对话里的附件，不进笔记库。用户只说要 Markdown、文字稿、文档而没有说要附件或下载时，有 note_create 就用 note_create 存成笔记，不要用这个工具生成 md / txt。
+  description: `生成文件给用户：Word (docx)、Excel (xlsx)、PowerPoint (pptx)、PDF、Markdown、HTML、CSV、TXT、JSON、SVG。文件会以文件卡片的形式显示在对话中，用户可以预览、分享或保存。
+- 用户指定了格式就只生成那些格式，不要换成别的格式，也不要另外附上没要的格式（要 md 就不要生成 PDF、HTML、Word 或 txt）。
+- 生成的是对话里的附件，不进笔记库。用户说「md 文件」「.md」就是要文件，用 format: "md"。用户只说要 Markdown、文字稿、文档而没有说要文件、附件或下载时，有 note_create 就用 note_create 存成笔记，不要用这个工具生成 md / txt。
 - docx / pdf / md：content 写完整的 Markdown（标题、列表、表格、粗体、链接都会转换）。
+- svg：content 写完整的 <svg>…</svg> 源码，要有 viewBox，中文字体用 sans-serif。
+- md 里配图：每张图先单独生成一个 svg 文件，md 里在原来的位置写 ![图的说明](图1.svg)，只写文件名，不带目录；预览 md 时会在原位显示。
 - html：必须把正文放在 content 字符串里。普通文章用 Markdown，自定义布局（如九宫格卡片）用完整的 HTML 文档，包含内联样式，不要加代码围栏。只传文件名、标题或笔记名无法生成文件。
 - xlsx：用 sheets 给出每个工作表的行（第一行是表头；以 = 开头的文本是公式，如 =SUM(B2:B10)）；也可以在 content 里写 Markdown 表格。
 - pptx：用 slides 给出每页的标题和要点（第一页只有标题和副标题时作为封面）；也可以在 content 里用 ## 分页。
@@ -83,12 +98,15 @@ export const createFileTool: AgentToolDef = {
 
   async run(args, ctx) {
     const fmtRaw = argString(args, "format")?.toLowerCase().replace(/^[. ]+|[. ]+$/g, "");
-    const fmt = fmtRaw === "markdown" ? "md" : fmtRaw;
+    const named = splitName(args);
+    // 文件名写着 .md / .svg 等文字格式，格式却选了纯文本：按文件名来
+    const fmt = fmtRaw === "markdown" ? "md"
+      : fmtRaw === "txt" && ["md", "svg", "json", "csv"].includes(named.ext ?? "") ? named.ext : fmtRaw;
     if (!fmt || !(exportFormats as string[]).includes(fmt)) {
       throw new ToolError(`format 无效，可选：${exportFormats.join(", ")}`);
     }
     const format = fmt as ExportFormat;
-    const name = fileStem(args, format);
+    const name = named.stem;
     const title = argString(args, "title") ?? name;
     // 兼容模型把 HTML 正文放在 html 字段的调用，包括分段写入。
     const body = argString(args, "content") ?? "";
@@ -132,7 +150,7 @@ export const createFileTool: AgentToolDef = {
     if (format === "pdf") {
       const tool = ctx.config?.clientTools?.find(t => t.name === "create_file");
       if (!ctx.config || (tool && (!tool.devices?.length || tool.devices.some(d => ctx.online?.(d.id))))) {
-        throw new DelegateToClient("pdf", earlier ? { ...args, content } : undefined);
+        throw new DelegateToClient("pdf", earlier || named.ext ? { ...args, filename: name, content } : undefined);
       }
       const deps = ctx.docDeps?.();
       if (deps) {
@@ -153,11 +171,11 @@ export const createFileTool: AgentToolDef = {
     // 完成持久化前保留草稿，且不清除保存期间收到的新内容。
     if (earlier && ctx.draft?.get(draftKey) === earlier) ctx.draft.set(draftKey, null);
     if (output !== format) return {
-      text: "PDF 排版服务不可用，已生成完整的 HTML 打印版。请下载后在浏览器打开，选择打印并另存为 PDF。",
+      text: `PDF 排版服务不可用，没有生成 PDF，改为生成了完整的 HTML 打印版「${file.filename}」。请告诉用户：下载后在浏览器打开，选择打印并另存为 PDF。不要说已生成 PDF，也不要写 PDF 的链接。`,
       files: [file],
     };
     return {
-      text: `已生成「${file.filename}」（${formatSize(file.size)}）。文件卡片已显示在对话中，用户可以预览和分享。`,
+      text: `已生成「${file.filename}」（${formatSize(file.size)}）。文件卡片已显示在对话中，用户可以预览和分享。回复里写文件名即可，不要自己编下载链接或路径。`,
       files: [file],
     };
   },
@@ -165,7 +183,7 @@ export const createFileTool: AgentToolDef = {
 
 /// 两段内容接起来：中间保证有一个换行（模型在段落之间断开，行尾的换行常被省掉）
 function joinParts(format: ExportFormat, a: string, b: string): string {
-  if (format === "txt" || format === "csv" || format === "json") return a + b;
+  if (format === "txt" || format === "csv" || format === "json" || format === "svg") return a + b;
   if (!a || !b) return a + b;
   return a.endsWith("\n") || b.startsWith("\n") ? a + b : `${a}\n${b}`;
 }

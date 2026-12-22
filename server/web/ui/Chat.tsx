@@ -22,7 +22,9 @@ import { sync } from "../lib/sync";
 import { toolIcon, toolSubject, toolTitle, webExecutable, runWebTool } from "../lib/tools";
 import { runShellTool, shellExecutable } from "../lib/shellTools";
 import { kindOf, process, type Draft } from "../lib/attachments";
-import { Markdown } from "../markdown/Markdown";
+import { Markdown, MarkdownFiles } from "../markdown/Markdown";
+import { isMarkdownFile } from "../lib/chatFiles";
+import { ChatFilesHost } from "./ChatFiles";
 import { SaveToNote } from "./notes/SaveToNote";
 import { NotesAPI, type NoteMeta } from "../lib/notes";
 import { ClipContext } from "../lib/clipContext";
@@ -309,6 +311,7 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
   }
 
   return (
+    <ChatFilesHost messages={messages}>
     <div className="chat" ref={scroller} onScroll={onScroll}>
       <div className="chat-inner" ref={inner}>
         {loading && <div className="working"><i />{t("正在加载…")}</div>}
@@ -367,6 +370,7 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
         <button hidden ref={jump} type="button" onClick={latest} title={t("回到最新消息")} aria-label={t("回到最新消息")}><ArrowDown size={18} /></button>
       </div>
     </div>
+    </ChatFilesHost>
   );
 }
 
@@ -607,11 +611,13 @@ function FileCard({ f }: { f: OutputFile }) {
     try { use(await API.blob(f.remoteKey), f.filename); } catch (e) { alert(errorText(e)); } finally { setBusy(false); }
   };
   const download = () => fetchFile(saveBlob);
-  // 图片、PDF、文本等点卡片在新标签页预览（和 App 点了用系统预览一样），旁边的图标下载
+  const host = useContext(MarkdownFiles);
+  // .md 按排版显示；图片、PDF、文本等点卡片在新标签页预览（和 App 点了用系统预览一样），旁边的图标下载
+  const open = () => { if (host && isMarkdownFile(f.filename)) host.open(f); else void fetchFile(viewable ? openBlob : saveBlob); };
   const viewable = !!previewType("", f.filename);
   const card = (
     <span className="file-card-wrap">
-      <button className="file-card" onClick={() => void fetchFile(viewable ? openBlob : saveBlob)} disabled={!f.remoteKey}
+      <button className="file-card" onClick={open} disabled={!f.remoteKey}
         title={f.remoteKey ? (viewable ? t("预览") : t("下载")) : t("这个文件只在手机上")}>
         <FileText size={18} strokeWidth={1.6} />
         <span className="name">{f.filename}</span>
@@ -642,16 +648,18 @@ function FileCard({ f }: { f: OutputFile }) {
   );
 }
 
-/// 用户发的附件：能直接看的（图片、PDF、文本等）点了在新标签页预览，其他的下载
+/// 用户发的附件：.md 按排版显示，能直接看的（图片、PDF、文本等）点了在新标签页预览，其他的下载
 function AttachmentCard({ a }: { a: Attachment }) {
   const viewable = !!previewType("", a.filename);
+  const host = useContext(MarkdownFiles);
+  const open = () => { if (host && a.fileKey && isMarkdownFile(a.filename)) host.open({ id: a.id, filename: a.filename, remoteKey: a.fileKey }); else void fetchFile(viewable ? openBlob : saveBlob); };
   const fetchFile = async (use: (b: Blob, name: string) => void) => {
     if (!a.fileKey) return;
     try { use(await API.blob(a.fileKey), a.filename); } catch (e) { alert(errorText(e)); }
   };
   return (
     <span className="file-card-wrap">
-      <button className="file-card" onClick={() => void fetchFile(viewable ? openBlob : saveBlob)} disabled={!a.fileKey} title={viewable ? t("预览") : t("下载")}>
+      <button className="file-card" onClick={open} disabled={!a.fileKey} title={viewable ? t("预览") : t("下载")}>
         <FileText size={18} strokeWidth={1.6} />
         <span className="name">{a.filename}</span>
         {a.summary && <span className="size">{a.summary}</span>}

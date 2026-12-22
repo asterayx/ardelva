@@ -130,6 +130,39 @@ try {
       await card.getByText("拒绝").click();
       await card.waitFor({ state: "hidden" });
     }
-    console.log("通过：上滑暂停、回底跟随、重连后结束事件优先、第二条消息直接发送、漏收结束事件后恢复、分步显示工具结果");
+    // 生成的 .md：点卡片按排版显示，引用的 SVG 在原位；回复里编出来的 PDF 路径不是链接，写对文件名的能打开
+    await page.evaluate(() => {
+      const { API } = window;
+      const blobs = {
+        md: new Blob(["# 译文标题\n\n第一段 **加粗**\n\n![流程图](图1.svg)\n\n第二段"], { type: "text/markdown" }),
+        svg: new Blob(['<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20" width="400" height="200"><rect width="40" height="20" fill="#7aa"/></svg>'], { type: "image/svg+xml" }),
+      };
+      API.blob = async key => blobs[key];
+      const file = (id, filename, remoteKey) => ({ id, filename, size: 100, remoteKey });
+      window.renderRun(null, [
+        { role: "user", id: "u4", text: "翻译成 md，图片做成 svg", toolCalls: [] },
+        { role: "assistant", id: "a4", text: "", toolCalls: [{ id: "f1", name: "create_file", arguments: "{}" }] },
+        { role: "tool", id: "t4", toolCallId: "f1", toolName: "create_file", text: "已生成", toolCalls: [], files: [file("S", "图1.svg", "svg"), file("M", "译文.md", "md")] },
+        { role: "assistant", id: "a5", text: "已生成 [译文](sandbox:/mnt/data/译文.md)，另见 [PDF 版](output/译文.pdf)。", toolCalls: [] },
+      ]);
+    });
+    const answer = page.locator(".msg-assistant", { hasText: "PDF 版" });
+    await answer.waitFor();
+    assert.deepEqual(await answer.locator("a").allInnerTexts(), ["译文"]);
+    const doc = page.getByRole("dialog", { name: "译文.md" });
+    for (const open of [page.locator(".file-card", { hasText: "译文.md" }), answer.locator("a")]) {
+      await open.click();
+      await doc.getByRole("heading", { name: "译文标题" }).waitFor();
+      assert.equal(await doc.locator("strong").innerText(), "加粗");
+      const order = await doc.locator(".md").evaluate(el => [...el.querySelectorAll("p")].map(p => p.querySelector("img") ? "图" : p.textContent));
+      assert.deepEqual(order, ["第一段 加粗", "图", "第二段"]);
+      await doc.locator("img").evaluate(i => i.decode());
+      if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT });
+      await doc.locator("img").click();
+      await page.locator(".lightbox").click();
+      await doc.getByRole("button", { name: "关闭" }).click();
+      await doc.waitFor({ state: "hidden" });
+    }
+    console.log("通过：上滑暂停、回底跟随、重连后结束事件优先、第二条消息直接发送、漏收结束事件后恢复、分步显示工具结果、.md 按排版显示");
   } finally { await browser.close(); }
 } finally { await server.close(); }
