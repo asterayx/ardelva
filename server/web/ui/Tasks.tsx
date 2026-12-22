@@ -82,9 +82,9 @@ export function TasksPage({ menu }: { menu: ReactNode }) {
                   </div>
                 </div>
                 <div className="row-actions" style={{ alignItems: "center" }}>
-                  <button className="icon-btn" title={t("立即运行")} onClick={() => act(() => API.runTask(task.id))}><Play size={15} /></button>
-                  <button className="icon-btn" title={t("编辑")} onClick={() => setEditing(task)}><Pencil size={15} /></button>
-                  <button className="icon-btn" title={t("删除")} onClick={async () => {
+                  <button className="icon-btn" title={t("立即运行")} aria-label={t("立即运行")} onClick={() => act(() => API.runTask(task.id))}><Play size={15} /></button>
+                  <button className="icon-btn" title={t("编辑")} aria-label={t("编辑")} onClick={() => setEditing(task)}><Pencil size={15} /></button>
+                  <button className="icon-btn" title={t("删除")} aria-label={t("删除")} onClick={async () => {
                     if (await confirm.ask(t("删除「{title}」？", { title: task.title }), { body: t("任务的对话会保留。"), confirm: t("删除"), danger: true })) act(() => API.deleteTask(task.id));
                   }}><Trash2 size={15} /></button>
                   <Toggle label={task.title} checked={task.enabled} onChange={(v) => act(() => API.updateTask(task.id, { enabled: v }))} />

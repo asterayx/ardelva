@@ -107,8 +107,10 @@ function NewMenu({ open, go, close }: { open: boolean; go: (href: string) => voi
   useEffect(() => {
     if (!shown) return;
     const away = (e: PointerEvent) => { if (!box.current?.contains(e.target as Node)) setShown(false); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); setShown(false); } };
     document.addEventListener("pointerdown", away);
-    return () => document.removeEventListener("pointerdown", away);
+    window.addEventListener("keydown", onKey);
+    return () => { document.removeEventListener("pointerdown", away); window.removeEventListener("keydown", onKey); };
   }, [shown]);
   const pick = (run: () => void) => { setShown(false); run(); };
   const items: { label: string; icon: LucideIcon; run: () => void }[] = [

@@ -7,7 +7,7 @@ import { autoArchive, archive, briefKey, loadBrief, recent, useBriefs } from "..
 import { openReader, type Reader } from "../../lib/documentReader";
 import { t } from "../../lib/i18n";
 import { baseName, parentDir, type NoteMeta } from "../../lib/notes";
-import { errorText, formatSize, formatTime, toast } from "../common";
+import { errorText, formatSize, formatTime, toast, useEscape } from "../common";
 import "./documentPreview.css";
 
 function Pages({note,page,go,expanded,expand,source}:{source:React.RefObject<Reader|undefined>;note:NoteMeta;page:number;go:(page:number)=>void;expanded:boolean;expand:(v:boolean)=>void}) {
@@ -65,10 +65,10 @@ function Pages({note,page,go,expanded,expand,source}:{source:React.RefObject<Rea
     },320);
     return ()=>{cancelled=true;clearTimeout(timer);};
   },[reader,query,search]);
+  useEscape(() => expand(false), expanded);
   useEffect(()=>{
     if(!expanded)return;
     const key=(e:KeyboardEvent)=>{
-      if(e.key==="Escape")expand(false);
       if(e.target instanceof HTMLInputElement)return;
       if(e.key==="ArrowLeft" && page>1) go(page-1);
       if(e.key==="ArrowRight" && reader && page<reader.count) go(page+1);

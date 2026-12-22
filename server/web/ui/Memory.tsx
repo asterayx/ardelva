@@ -203,10 +203,10 @@ export function MemoryPage({ menu }: { menu: ReactNode }) {
                           </div>
                         </div>
                         <div className="row-actions">
-                          <button className="icon-btn" title={m.core ? t("取消核心资料") : t("设为核心资料")} style={m.core ? { color: "var(--accent)" } : undefined}
+                          <button className="icon-btn" title={m.core ? t("取消核心资料") : t("设为核心资料")} aria-label={m.core ? t("取消核心资料") : t("设为核心资料")} style={m.core ? { color: "var(--accent)" } : undefined}
                             onClick={() => act(() => api("PATCH", `/memory/${m.id}`, { core: !m.core }))}><Star size={15} fill={m.core ? "currentColor" : "none"} /></button>
-                          <button className="icon-btn" title={t("编辑")} onClick={() => setEditing(m)}><Pencil size={15} /></button>
-                          <button className="icon-btn" title={t("删除")} onClick={async () => {
+                          <button className="icon-btn" title={t("编辑")} aria-label={t("编辑")} onClick={() => setEditing(m)}><Pencil size={15} /></button>
+                          <button className="icon-btn" title={t("删除")} aria-label={t("删除")} onClick={async () => {
                             if (await confirm.ask(t("删除这条记忆？"), { body: m.content, confirm: t("删除"), danger: true })) act(() => api("DELETE", `/memory/${m.id}`));
                           }}><Trash2 size={15} /></button>
                         </div>
@@ -309,7 +309,7 @@ function KnowledgeTab({ items, stats, onRebuild }: { items: MemoryItem[]; stats?
                   </div>
                 </div>
                 {m.source && <div className="row-actions">
-                  <button className="icon-btn" title={t("到来源页面修改")} onClick={() => openNote(m.source!.noteId, m.source!.anchor)}><Pencil size={15} /></button>
+                  <button className="icon-btn" title={t("到来源页面修改")} aria-label={t("到来源页面修改")} onClick={() => openNote(m.source!.noteId, m.source!.anchor)}><Pencil size={15} /></button>
                 </div>}
               </div>
             ))}
@@ -341,8 +341,8 @@ function PendingMemoryRow({ p, onChanged }: { p: PendingOp; onChanged: () => voi
         {error && <p className="error-text" style={{ margin: "6px 0 0" }}>{error}</p>}
       </div>
       <div className="row-actions" style={{ opacity: 1 }}>
-        <button className="icon-btn" title={t("丢弃")} onClick={() => run("reject")}><X size={16} /></button>
-        <button className="icon-btn" title={t("保存")} style={{ color: "var(--accent)" }} onClick={() => run("approve")}><Check size={16} /></button>
+        <button className="icon-btn" title={t("丢弃")} aria-label={t("丢弃")} onClick={() => run("reject")}><X size={16} /></button>
+        <button className="icon-btn" title={t("保存")} aria-label={t("保存")} style={{ color: "var(--accent)" }} onClick={() => run("approve")}><Check size={16} /></button>
       </div>
     </div>
   );
@@ -389,9 +389,9 @@ function PendingPageRow({ p, page, onChanged }: { p: PendingOp; page: PageSugges
           {page.reason && <div className="hint" style={{ marginTop: 4 }}>{page.reason}</div>}
         </div>
         {!draft && <div className="row-actions" style={{ opacity: 1 }}>
-          <button className="icon-btn" title={t("修改这条建议")} disabled={busy} onClick={() => setDraft({ text: page.text, anchor: page.anchor, action: page.action })}><Pencil size={15} /></button>
-          <button className="icon-btn" title={t("丢弃")} disabled={busy} onClick={() => run(() => api("POST", `/memory/pending/${p.id}/reject`))}><X size={16} /></button>
-          <button className="icon-btn" title={t("写进页面")} disabled={busy || !!pv?.error} style={{ color: "var(--accent)" }}
+          <button className="icon-btn" title={t("修改这条建议")} aria-label={t("修改这条建议")} disabled={busy} onClick={() => setDraft({ text: page.text, anchor: page.anchor, action: page.action })}><Pencil size={15} /></button>
+          <button className="icon-btn" title={t("丢弃")} aria-label={t("丢弃")} disabled={busy} onClick={() => run(() => api("POST", `/memory/pending/${p.id}/reject`))}><X size={16} /></button>
+          <button className="icon-btn" title={t("写进页面")} aria-label={t("写进页面")} disabled={busy || !!pv?.error} style={{ color: "var(--accent)" }}
             onClick={() => run(() => api("POST", `/memory/pending/${p.id}/approve`))}><Check size={16} /></button>
         </div>}
       </div>
@@ -550,7 +550,7 @@ export function SearchIndexPanel() {
             <FileText size={17} strokeWidth={1.6} style={{ marginTop: 3, color: "var(--ink-3)" }} />
             <div className="row-main"><div className="row-title">{d.title}</div><div className="row-meta">{t("{n} 段", { n: d.chunks })} · {formatTime(d.created)}</div></div>
             <div className="row-actions">
-              <button className="icon-btn" title={t("从资料索引删除")} onClick={() => void remove(d.id)}><Trash2 size={15} /></button>
+              <button className="icon-btn" title={t("从资料索引删除")} aria-label={t("从资料索引删除")} onClick={() => void remove(d.id)}><Trash2 size={15} /></button>
             </div>
           </div>
         ))}

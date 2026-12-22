@@ -30,8 +30,16 @@ export function parseCSV(text: string): string[][] {
   return rows.filter((r) => r.some((c) => c.trim() !== ""));
 }
 
+export function csvFormulaSafe(s: string): string {
+  if (/^\s*-?\d+(?:\.\d+)?\s*$/.test(s)) return s;
+  return /^[ \t\r\n]*[=+\-@\t\r]/.test(s) ? "'" + s : s;
+}
+
 export function toCSV(rows: string[][]): string {
-  const esc = (s: string) => (/[",\n\r]/.test(s) || /^\s|\s$/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
+  const esc = (raw: string) => {
+    const s = csvFormulaSafe(raw);
+    return /[",\n\r]/.test(s) || /^\s|\s$/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
   // 带 BOM：Excel 直接打开不乱码
   return "﻿" + rows.map((r) => r.map(esc).join(",")).join("\r\n") + "\r\n";
 }

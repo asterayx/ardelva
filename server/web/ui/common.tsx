@@ -156,8 +156,16 @@ export function AuthImage({ k, className, alt, onClick }: { k: string; className
 }
 
 export function Lightbox({ url, onClose }: { url: string; onClose: () => void }) {
+  const box = useRef<HTMLDivElement>(null);
   useEscape(onClose);
-  return createPortal(<div className="lightbox" onClick={onClose}><img src={url} alt="" /></div>, document.body);
+  useFocusTrap(box);
+  return createPortal(
+    <div ref={box} className="lightbox" role="dialog" aria-modal="true" aria-label={t("图片预览")} onClick={onClose}>
+      <button type="button" className="icon-btn" aria-label={t("关闭")} style={{ position: "fixed", top: 16, right: 16, color: "#fff" }} onClick={onClose}>×</button>
+      <img src={url} alt="" />
+    </div>,
+    document.body,
+  );
 }
 
 export function Toggle({ checked, onChange, disabled, label }: { label?: string; checked: boolean; onChange: (v: boolean) => void; disabled?: boolean }) {

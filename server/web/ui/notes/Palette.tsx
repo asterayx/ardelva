@@ -4,6 +4,7 @@ import { t } from "../../lib/i18n";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { FilePlus, FileText, Search } from "lucide-react";
 import { baseName, type NoteMeta } from "../../lib/notes";
+import { useEscape, useFocusTrap } from "../common";
 
 export { recentNotes, touchRecent } from "../../lib/recent";
 import { recentNotes } from "../../lib/recent";
@@ -39,7 +40,10 @@ function PaletteShell({ placeholder, items, onClose, footer, onQuery }: {
   const [q, setQ] = useState("");
   const [sel, setSel] = useState(0);
   const list = useMemo(() => items(q), [items, q]);
+  const panel = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLDivElement>(null);
+  useEscape(onClose);
+  useFocusTrap(panel);
   useEffect(() => { setSel(0); onQuery?.(q); }, [q, onQuery]);
   useEffect(() => { box.current?.querySelector(".active")?.scrollIntoView({ block: "nearest" }); }, [sel]);
   const key = (e: React.KeyboardEvent) => {
@@ -47,11 +51,10 @@ function PaletteShell({ placeholder, items, onClose, footer, onQuery }: {
     if (e.key === "ArrowDown" || (e.key === "n" && e.ctrlKey)) { e.preventDefault(); setSel((s) => Math.min(s + 1, list.length - 1)); }
     else if (e.key === "ArrowUp" || (e.key === "p" && e.ctrlKey)) { e.preventDefault(); setSel((s) => Math.max(s - 1, 0)); }
     else if (e.key === "Enter") { e.preventDefault(); const it = list[sel]; if (it) { onClose(); it.run(e.shiftKey); } }
-    else if (e.key === "Escape") { e.preventDefault(); onClose(); }
   };
   return (
     <div className="palette-backdrop" onMouseDown={onClose}>
-      <div className="palette" onMouseDown={(e) => e.stopPropagation()} role="dialog">
+      <div className="palette" ref={panel} onMouseDown={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-label={placeholder}>
         <div className="palette-input"><Search size={16} /><input autoFocus placeholder={placeholder} value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={key} /></div>
         <div className="palette-list" ref={box}>
           {list.length === 0 && <div className="palette-empty">{t("没有匹配的结果")}</div>}

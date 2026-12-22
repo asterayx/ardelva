@@ -3,7 +3,7 @@ import { auth } from "../lib/api";
 import { CampaignAPI } from "../lib/campaigns";
 import type { RowOut, TableMeta } from "../lib/tables";
 import type { Activity, CampaignSetup, Delivery, Preview, Purpose, Sender } from "../../src/mail/campaignTypes";
-import { errorText, formatTime, Modal, toast } from "./common";
+import { askConfirm, errorText, formatTime, Modal, toast } from "./common";
 import { t } from "../lib/i18n";
 import "./campaigns.css";
 
@@ -125,11 +125,11 @@ export function MailCampaigns({ table, rows, close }: { table?: TableMeta; rows:
     await load();
     await read(review.id);
   };
-  const dismiss = () => {
-    if (!busy && (!review || window.confirm(t("放弃未保存的修改？")))) close();
+  const dismiss = async () => {
+    if (!busy && (!review || (await askConfirm(t("放弃未保存的修改？"), { danger: true })))) close();
   };
   return (
-    <Modal title={t("邮件活动")} onClose={dismiss}>
+    <Modal title={t("邮件活动")} onClose={() => void dismiss()}>
       <div className="campaign">
         <fieldset disabled={busy}>
           {table && !review && (
@@ -198,9 +198,9 @@ export function MailCampaigns({ table, rows, close }: { table?: TableMeta; rows:
                     if (recovery) {
                       const recipient = cell(rows[0], email);
                       if (
-                        !window.confirm(
+                        !(await askConfirm(
                           t("已取得 {email} 的新授权，确认恢复？退信或投诉地址不可恢复。", { email: recipient }),
-                        )
+                        ))
                       )
                         return;
                       await CampaignAPI.post("restore", { email: recipient, topic: scope, confirm: true, evidence });
@@ -403,8 +403,8 @@ export function MailCampaigns({ table, rows, close }: { table?: TableMeta; rows:
                         </button>
                         <button
                           className="btn sm"
-                          onClick={() => {
-                            if (window.confirm(t("取消尚未提交的邮件？"))) void run(() => control(c, "cancel"));
+                          onClick={async () => {
+                            if (await askConfirm(t("取消尚未提交的邮件？"), { danger: true })) void run(() => control(c, "cancel"));
                           }}
                         >
                           {t("取消剩余")}

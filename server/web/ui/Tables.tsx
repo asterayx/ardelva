@@ -188,6 +188,14 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   const [selecting,setSelecting]=useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [rowDialog, setRowDialog] = useState<string | null>(() => new URLSearchParams(urlSearch).get("row"));
+  const [renamingView, setRenamingView] = useState<{ id: string; name: string } | null>(null);
+  useEffect(() => {
+    const sp = new URLSearchParams(urlSearch);
+    const r = sp.get("row");
+    const v = sp.get("view");
+    setRowDialog(r);
+    if (v !== null) setViewId(v);
+  }, [urlSearch]);
   const [colDialog, setColDialog] = useState<{ column?: Column; after?: string } | null>(null);
   const [pop, setPop] = useState<{ kind: "filter" | "sort" | "fields"; anchor: HTMLElement } | null>(null);
   const [editingName, setEditingName] = useState(false);
@@ -351,13 +359,14 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   const viewMenu = (el: HTMLElement, v: TableView) => {
     if (!meta) return;
     ctx.open(el, [
-      { label: t("改名"), icon: Pencil, run: async () => {
-        const name = prompt(t("视图名称"), v.name)?.trim();
-        if (name) await setViews(meta.views.map((x) => (x.id === v.id ? { ...x, name } : x)));
-      } },
+      { label: t("改名"), icon: Pencil, run: () => setRenamingView({ id: v.id, name: v.name }) },
       { label: t("嵌入到笔记"), icon: FileText, run: () => copyEmbed(v) },
       { label: t("复制视图"), icon: Copy, run: () => void setViews([...meta.views, { ...v, id: "", name: t("{name} 副本", { name: v.name }) }], "") },
-      { label: t("删除视图"), icon: Trash2, danger: true, disabled: meta.views.length <= 1, run: () => void setViews(meta.views.filter((x) => x.id !== v.id)).then(() => setViewId(null)) },
+      { label: t("删除视图"), icon: Trash2, danger: true, disabled: meta.views.length <= 1, run: async () => {
+        if (!(await confirm.ask(t("删除视图「{name}」？", { name: v.name }), { body: t("该视图的筛选、排序和列布局将被永久删除。"), confirm: t("删除"), danger: true }))) return;
+        await setViews(meta.views.filter((x) => x.id !== v.id));
+        setViewId(null);
+      } },
     ]);
   };
 
@@ -478,6 +487,25 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
         onSaved={(m) => { setMeta(m); setColDialog(null); void loadRows(); }} />}
       {rowDialog && <RowDialog table={meta} tables={allTables} rowId={rowDialog} onClose={() => setRowDialog(null)} onHistory={() => setHistory({ row: rowDialog })}
         onChanged={replaceRow} onDeleted={(rid) => { setRows((l) => l.filter((r) => r.id !== rid)); setTotal((n) => n - 1); setRowDialog(null); }} />}
+      {renamingView && (
+        <Modal title={t("视图名称")} onClose={() => setRenamingView(null)} actions={<>
+          <button className="btn ghost" onClick={() => setRenamingView(null)}>{t("取消")}</button>
+          <button className="btn primary" disabled={!renamingView.name.trim()} onClick={async () => {
+            const name = renamingView.name.trim();
+            if (!name) return;
+            await setViews(meta.views.map((x) => (x.id === renamingView.id ? { ...x, name } : x)));
+            setRenamingView(null);
+          }}>{t("保存")}</button>
+        </>}>
+          <input className="input" autoFocus value={renamingView.name} onChange={(e) => setRenamingView({ ...renamingView, name: e.target.value })}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.nativeEvent.isComposing && renamingView.name.trim()) {
+                e.preventDefault();
+                void setViews(meta.views.map((x) => (x.id === renamingView.id ? { ...x, name: renamingView.name.trim() } : x))).then(() => setRenamingView(null));
+              }
+            }} />
+        </Modal>
+      )}
       {confirm.node}
       {ctx.node}
     </>

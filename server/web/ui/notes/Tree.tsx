@@ -321,11 +321,7 @@ export function TreeDialogs() {
 
 function FolderAgent({ folder, onClose }: { folder: NoteMeta; onClose: () => void }) {
   const current = useNotes((s) => s.notes[folder.id]);
-  useEffect(() => {
-    const close = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
-    window.addEventListener("keydown", close);
-    return () => window.removeEventListener("keydown", close);
-  }, [onClose]);
+  useEscape(onClose);
   return <div className="folder-agent-host" role="region" aria-label={t("文件夹助理")}>
     {!current || current.deleted ? <div className="folder-agent-scope"><p>{t("工作文件夹已不存在，请重新选择文件夹。")}</p><button className="btn" onClick={onClose}>{t("关闭")}</button></div> :
       <Suspense fallback={<div className="folder-agent-scope"><Loader2 className="spin" size={18} /><button className="btn ghost" onClick={onClose}>{t("关闭")}</button></div>}>

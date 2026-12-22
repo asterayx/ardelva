@@ -31,6 +31,7 @@ import { lazyService, lazyToolService } from "./lazyService";
 import { DurableObject } from "cloudflare:workers";
 import { connect } from "cloudflare:sockets";
 import { assertPublicHost, configureNetGuard } from "./netguard";
+import { checkOrigin } from "./originCheck";
 
 /// 会话闲置多少天后失效（SESSION_IDLE_DAYS，默认 90；0 表示不过期）
 const sessionIdleDays = (env: Env) => { const n = Number(env.SESSION_IDLE_DAYS ?? 90); return Number.isFinite(n) && n >= 0 ? n : 90; };
@@ -1724,13 +1725,18 @@ export class UserAgent extends DurableObject<Env> {
 
   private async route(req: Request, path: string, url: URL, sid: string): Promise<Response> {
     const m = req.method;
-    const seg = path.split("/").filter(Boolean).map(decodeURIComponent);
+    let seg: string[];
+    try { seg = path.split("/").filter(Boolean).map(decodeURIComponent); } catch { return fail("请求路径无效", 400); }
 
     const precondition=req.headers.get("x-ardelva-revisions");
     if (precondition!==null) {
       let versions: unknown;
       try { versions=JSON.parse(precondition); } catch { return fail("文件版本无效",400); }
       if (!this.notes.matchesVersions(versions)) return fail("文件已变化，请核对同步后的内容再重试",409);
+    }
+
+    if (path === "/origin-check" && (m === "GET" || m === "POST")) {
+      return Response.json(await checkOrigin(this.env, { force: m === "POST" }), { headers: { "cache-control": "private, no-store" } });
     }
 
     if (path === "/me" && m === "GET") {
@@ -2059,7 +2065,8 @@ export class UserAgent extends DurableObject<Env> {
       }
       if (m === "GET") {
         const key = path.replace(/^\/blobs\//, "");
-        const decoded = decodeURIComponent(key);
+        let decoded: string;
+        try { decoded = decodeURIComponent(key); } catch { return fail("请求路径无效", 400); }
         if (!decoded.startsWith(`u/${this.userId}/`)) return fail("无权访问", 403);
         const obj = await this.env.FILES.get(decoded);
         if (!obj) return fail("文件不存在", 404);

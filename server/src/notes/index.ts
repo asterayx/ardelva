@@ -1781,9 +1781,10 @@ export class NotesService {
     // 带其他有大小写文字（é、я 等）的词仍按原来的办法逐篇比较
     const ascii = words.every((w) => ![...w].some((ch) => ch > "\x7f" && ch.toUpperCase() !== ch.toLowerCase()));
     const hayExpr = "lower(path || char(10) || title || char(10) || coalesce(content, ''))";
+    const cap = Math.max(limit * 10, 200);
     const candidates = ascii
-      ? this.rows(`SELECT * FROM notes WHERE deleted = 0 AND kind != 'dir' AND ${words.map(() => `instr(${hayExpr}, ?) > 0`).join(" AND ")} ORDER BY path`, ...words)
-      : this.live();
+      ? this.rows(`SELECT * FROM notes WHERE deleted = 0 AND kind != 'dir' AND ${words.map(() => `instr(${hayExpr}, ?) > 0`).join(" AND ")} ORDER BY mtime DESC LIMIT ?`, ...words, cap)
+      : this.rows("SELECT * FROM notes WHERE deleted = 0 AND kind != 'dir' ORDER BY mtime DESC LIMIT ?", Math.max(cap, 1000));
     for (const r of candidates) {
       if (r.kind === "dir") continue;
       const hay = `${r.path}\n${r.title}\n${r.content ?? ""}`.toLowerCase();

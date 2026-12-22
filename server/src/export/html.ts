@@ -58,13 +58,29 @@ export function htmlBody(md: string): string {
   return html;
 }
 
+export function safeExportHref(raw: string): string | null {
+  const trimmed = raw.replace(/[\u0000-\u001f\u007f]+/g, "").trim();
+  if (!trimmed) return null;
+  if (/^(#|\/(?!\/)|\.\/|\.\.\/)/.test(trimmed)) return trimmed;
+  if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) return trimmed;
+  try {
+    const u = new URL(trimmed);
+    return /^(https?:|mailto:)$/i.test(u.protocol) ? trimmed : null;
+  } catch {
+    return null;
+  }
+}
+
 export function inline(rs: MDRun[]): string {
   return rs.map((r) => {
     let s = esc(r.text).split("\n").join("<br>");
     if (r.code) s = `<code>${s}</code>`;
     if (r.italic) s = `<em>${s}</em>`;
     if (r.bold) s = `<strong>${s}</strong>`;
-    if (r.link !== undefined) s = `<a href="${esc(r.link)}">${s}</a>`;
+    if (r.link !== undefined) {
+      const href = safeExportHref(r.link);
+      if (href !== null) s = `<a href="${esc(href)}">${s}</a>`;
+    }
     return s;
   }).join("");
 }

@@ -11,7 +11,7 @@ export function fillTemplate(def: CustomToolDef, template: string, args: Record<
   for (const p of def.params) {
     if (!p.name) continue;
     const raw = stringify(args[p.name]);
-    const value = mode === "url" ? encodeStrict(raw) : mode === "json" ? jsonEscape(raw) : raw;
+    const value = mode === "url" ? encodeStrict(raw) : mode === "json" ? jsonEscape(raw) : raw.replace(/[\r\n\0]+/g, " ");
     out = out.split(`{{${p.name}}}`).join(value);
   }
   return out;
@@ -43,7 +43,7 @@ export function customTool(def: CustomToolDef): AgentToolDef {
         url = new URL(urlString);
         if (!/^https?:$/.test(url.protocol)) throw new Error();
       } catch {
-        throw new ToolError(`URL 无效：${urlString}`);
+        throw new ToolError("URL 无效");
       }
       const headers = new Headers();
       for (const [k, v] of parseHeaderLines(fillTemplate(def, def.headers, args, secret, "raw"))) {
