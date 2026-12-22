@@ -780,7 +780,8 @@ export function RowMenu({ items, label, icon, ...ctl }: {
     }
     const below = bottom - at.bottom - 8, above = at.top - top - 8, need = menu.offsetHeight;
     if (need <= below) setPlace({ up: false });
-    else if (above > below) setPlace({ up: true, max: need > above ? above : undefined });
+    // 居中滚动后上下空间可能相差不到一个像素，舍入误差不应让菜单改为向上弹。
+    else if (above > below + 1) setPlace({ up: true, max: need > above ? above : undefined });
     else setPlace({ up: false, max: below });
   }, [open, items.length]);
   const Icon = icon ?? MoreHorizontal;

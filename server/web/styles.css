@@ -176,7 +176,7 @@ a:hover { text-decoration: underline; text-underline-offset: 2px; }
 .demo-account-email { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .conn > .icon-btn, .conn-ver { flex-shrink: 0; }
 .conn-ver { margin-left: auto; }
-.build-versions { display: grid; gap: 2px; font-size: var(--fs-2xs); color: var(--ink-3); line-height: 1.3; }
+.build-versions { display: grid; gap: 2px; font-size: var(--fs-2xs); color: var(--ink-3); line-height: var(--lh-tight); }
 .build-versions > span { display: flex; justify-content: space-between; gap: 6px; white-space: nowrap; }
 .build-versions code { font: inherit; font-family: var(--mono); user-select: all; }
 
@@ -1968,8 +1968,7 @@ body.sidebar-resizing { cursor: col-resize; user-select: none; }
   }
   .mmenu-newmenu button:active { background: var(--fill-active); }
   /* 最窄的手机：「新建」收窄一点，旁边的版本号放得下 */
-  @media (max-width: 380px) { .mmenu-new { padding: 0 14px; gap: 6px; } .mmenu-foot { padding-left: 14px; padding-right: 14px; } }
-  @media (max-width: 340px) { .mmenu-foot { padding-inline: 10px; } }
+  @media (max-width: 380px) { .mmenu-new { padding: 0 14px; gap: 6px; } .mmenu-foot { padding-inline: 10px; } }
 
   /* 一级页面：左上角 Ardelva 图标，标题放在顶栏中间的磨砂胶囊里（页面里的大标题收起） */
   .topbar { position: relative; }
