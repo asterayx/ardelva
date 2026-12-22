@@ -76,7 +76,26 @@ try {
   await page.locator(".dt-toolbar button[aria-label=更多]:visible").last().click();
   await page.getByText("做成小应用",{exact:true}).click();
   await modal.locator("textarea").last().fill("按目录价生成报价");
-  await make();
+  await click("生成预览");
+  await click("保存应用");
+  await modal.getByRole("button",{name:"填写并运行"}).waitFor();
+  const viewport = page.viewportSize();
+  await page.setViewportSize({width:390,height:844});
+  await modal.getByRole("combobox",{name:"价格列"}).waitFor();
+  for (const colorScheme of ["dark","light"]) {
+    await page.emulateMedia({colorScheme});
+    await page.waitForFunction(theme=>document.documentElement.dataset.theme===theme,colorScheme);
+    for (const name of ["名称列","价格列","应用类型"]) {
+      const arrow = await modal.getByRole("combobox",{name}).evaluate(el=>{
+        const css = getComputedStyle(el);
+        return {image:css.backgroundImage,repeat:css.backgroundRepeat};
+      });
+      assert.notEqual(arrow.image,"none");
+      assert.equal(arrow.repeat,"no-repeat");
+    }
+  }
+  await page.setViewportSize(viewport);
+  await click("填写并运行");
   await fill("客户信息","Müller GmbH, Kölner Straße 5, François à Lyon €");
   await click("添加产品");
   for(const [i,q,p] of [[0,"10","90"],[1,"5","85"]]){
