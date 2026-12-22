@@ -55,7 +55,11 @@ enum CalendarQueryRender {
         let title = single ? dayLabel(q.from) : "\(dayLabel(q.from)) – \(dayLabel(NoteCalendarQuery.addDays(q.to, -1)))"
         var lines = ["> " + String(localized: "**📅 日程** · \(title)"), ">"]
         if EKEventStore.authorizationStatus(for: .event) != .fullAccess {
+            #if targetEnvironment(macCatalyst)
+            lines.append("> " + String(localized: "没有日历权限：在「系统设置 → 隐私与安全性 → 日历」里允许 Ardelva「完全访问」后，这里会显示这台 Mac 上的日程。"))
+            #else
             lines.append("> " + String(localized: "没有日历权限：在「设置 > Ardelva > 日历」里允许「完全访问」后，这里会显示手机上的日程。"))
+            #endif
         }
         if let start = NoteTodo.localDate(q.from), let end = NoteTodo.localDate(q.to) {
             let store = EventKitService.shared.store

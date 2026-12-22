@@ -197,8 +197,9 @@ struct ChatView: View {
             // 切到别的页面再回来，这一页会重建：把没发出去的文字和附件放回来
             if input.isEmpty, let text = ChatDrafts.shared.text[conversationID] { input = text }
             if pending.isEmpty, let files = ChatDrafts.shared.attachments[conversationID] { pending = files }
+            focusNewConversation()
         }
-        .onChange(of: conversationID) { speech.cancel() }
+        .onChange(of: conversationID) { speech.cancel(); focusNewConversation() }
         .onChange(of: input) { ChatDrafts.shared.text[conversationID] = input.isEmpty ? nil : input }
         .onDisappear {
             ChatDrafts.shared.attachments[conversationID] = pending.isEmpty ? nil : pending
@@ -399,6 +400,15 @@ struct ChatView: View {
         macFieldFocused
         #else
         fieldFocused
+        #endif
+    }
+
+    /// Mac：新对话（⇧⌘N、侧栏「新对话」）打开后光标直接在输入框里，接着打字就行。
+    /// 手机上不自动弹键盘（会挡住开场的快捷按钮）
+    private func focusNewConversation() {
+        #if targetEnvironment(macCatalyst)
+        guard conversation?.messages.isEmpty ?? true else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { focusInput(true) }
         #endif
     }
 

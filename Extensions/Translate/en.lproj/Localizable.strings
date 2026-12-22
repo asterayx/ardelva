@@ -1270,6 +1270,8 @@
 "没有收到文字。请先选中一段文字再使用翻译。" = "No text received. Select some text first, then use Translate.";
 "没有新邮件" = "No new email";
 "没有日历权限" = "No calendar access";
+"没有日历权限：在「系统设置 → 隐私与安全性 → 日历」里允许 Ardelva「完全访问」后，这里会列出最近的日程。" = "No calendar access. Give Ardelva “Full Access” in System Settings → Privacy & Security → Calendars to list upcoming events here.";
+"没有日历权限：在「系统设置 → 隐私与安全性 → 日历」里允许 Ardelva「完全访问」后，这里会显示这台 Mac 上的日程。" = "No calendar access. Give Ardelva “Full Access” in System Settings → Privacy & Security → Calendars to see this Mac's events here.";
 "没有日历权限：在「设置 > Ardelva > 日历」里允许「完全访问」后，这里会列出最近的日程。" = "No calendar access. Allow “Full Access” in Settings > Ardelva > Calendars to list upcoming events here.";
 "没有日历权限：在「设置 > Ardelva > 日历」里允许「完全访问」后，这里会显示手机上的日程。" = "No calendar access. Allow “Full Access” in Settings > Ardelva > Calendars to see your phone's events here.";
 "没有日程" = "No events";

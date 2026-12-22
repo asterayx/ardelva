@@ -89,8 +89,13 @@ struct MeetingAgendaView: View {
                     Label("显示日历里的日程", systemImage: "calendar.badge.plus").appFont(.subheadline)
                 }
             } else if !model.authorized {
+                #if targetEnvironment(macCatalyst)
+                Text("没有日历权限：在「系统设置 → 隐私与安全性 → 日历」里允许 Ardelva「完全访问」后，这里会列出最近的日程。")
+                    .appFont(.footnote).foregroundStyle(Theme.secondaryInk)
+                #else
                 Text("没有日历权限：在「设置 > Ardelva > 日历」里允许「完全访问」后，这里会列出最近的日程。")
                     .appFont(.footnote).foregroundStyle(Theme.secondaryInk)
+                #endif
             }
             ForEach(days) { d in
                 Section(showTodos ? String(localized: "日程 · \(dayName(d.day))") : dayName(d.day)) {
