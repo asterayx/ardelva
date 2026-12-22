@@ -356,19 +356,16 @@ export class Spaces {
     const result: Item[] = [];
     const blocked=new Set(this.hidden(actor,manager,space));
     const tag = q.replace(/^(#|tag:)/, "");
-    const cap = Math.max(limit * 4, 200);
-    // 先在 SQL 层过滤，避免把未命中的全量文档拉进 JS；表格额外保留给 SpaceTables.matches 检查单元格
+    // 不把命中条件和 LIMIT 下推到 SQL：按 modified 走 space_items_list 索引，游标边读边算，
+    // 凑够 limit 条就停。下推后在 workerd 里反而更慢（1 万篇规模下罕见词检索约 3 倍，test/perf-scale.mjs 的「企业检索 并发 10」），
+    // 而且 LIMIT 先于 blocked 生效，最新的一批文档对读者隐藏时结果会变少甚至为空（test/space-search-tables.test.ts）
     const items = this.db.exec<ItemRow & { matched: number }>(
       `SELECT i.*,
       (instr(lower(i.title),?)>0 OR instr(lower(v.text),?)>0 OR EXISTS(
         SELECT 1 FROM space_visible_comments_v2 WHERE item=i.id AND instr(lower(text),?)>0)) matched
       FROM space_items i JOIN space_versions v ON v.item=i.id AND v.rev=i.rev
-      WHERE i.space=? AND i.deleted=0
-        AND (i.kind='table' OR instr(lower(i.title),?)>0 OR instr(lower(i.extra),?)>0
-          OR instr(lower(v.text),?)>0
-          OR EXISTS(SELECT 1 FROM space_visible_comments_v2 WHERE item=i.id AND instr(lower(text),?)>0))
-      ORDER BY i.modified DESC LIMIT ?`,
-      q, q, q, space, q, tag, q, q, cap,
+      WHERE i.space=? AND i.deleted=0 ORDER BY i.modified DESC`,
+      q, q, q, space,
     );
     for (const { matched, ...i } of items) {
       if(blocked.has(i.id))continue;
