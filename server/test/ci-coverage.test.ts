@@ -27,6 +27,7 @@ const notInCI: Record<string, string> = {
   "seed-knowledge.mjs": "企业库文档内容，由 seed-data 读取",
   "seed-knowledge-gen.mjs": "调模型生成企业库文档，不是测试",
   "seed-knowledge-topics.mjs": "企业库文档题目，由 seed-knowledge-gen 读取",
+  "app-cases-live.mjs": "连真实模型和 Exa MCP，手工验收",
 };
 
 const usesBrowser = (source: string) =>

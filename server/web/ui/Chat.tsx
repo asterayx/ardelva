@@ -484,7 +484,7 @@ function MessageTools({ convId, m, onInsert }: { convId: string; m: ChatMessage;
       {onInsert && <button className="icon-btn" title={t("写到笔记（选中处或光标处，先显示改动）")} aria-label={t("写到笔记")} onClick={() => void insert()}><TextCursorInput size={14} /></button>}
       <button className="icon-btn" title={t("存为笔记")} aria-label={t("存为笔记")} onClick={() => setSaving(true)}><NotebookPen size={14} /></button>
       {m.appRun?.filename && m.role==="assistant" && <button className="icon-btn" title={m.appRun.filename} aria-label={t("下载应用成果")}
-        onClick={()=>void downloadRun(m.appRun!.run).catch(e=>alert(errorText(e)))}><Download size={14}/></button>}
+        onClick={()=>void downloadRun(m.appRun!.run).catch(e=>toast(errorText(e)))}><Download size={14}/></button>}
       {canMakeApp() && <button className="icon-btn" title={t("做成小应用")} aria-label={t("做成小应用")} onClick={makeApp}><AppWindow size={14}/></button>}
       <span className={`copy-status ${result}`} role="status">{result === "copied" ? t("已复制") : result === "failed" ? t("复制失败，请手动复制") : ""}</span>
       {saving && <SaveToNote convId={convId} messageIds={[m.id]} defaultTitle={title} onClose={() => setSaving(false)} />}
