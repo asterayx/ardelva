@@ -1,6 +1,6 @@
 import { DataView } from "../views/DataView";
 import { createContext, isValidElement, memo, useContext, useEffect, useMemo, useState, type ReactElement, type ReactNode } from "react";
-import ReactMarkdown, { type Components } from "react-markdown";
+import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 // 中文里 **加粗** 紧挨着引号、括号等标点时也能识别（CommonMark 原规则会把星号原样显示）
@@ -18,6 +18,7 @@ import { rehypeListNumbers } from "./listNumbers";
 import { rehypeTableCells } from "./tableCells";
 import { NOTE_HREF, remarkWikiLinks } from "./wikilinks";
 import { linkKind } from "./links";
+import { FILE_HREF, fileHref, fileRef, findFile, isImageFile, type NamedFile } from "../lib/chatFiles";
 import { tableHost } from "../lib/tables";
 import { openNoteLink } from "../ui/notes/openNoteLink";
 import { t } from "../lib/i18n";
@@ -29,6 +30,9 @@ import { t } from "../lib/i18n";
 /// openNote：点了回复里的 [[笔记]]（App 里交给 App 打开；不给就由网页自己打开）
 /// App 阅读器和编辑器的样式强制换行。网页也会提供笔记链接处理，仍需允许切换换行。
 export const MarkdownHost = createContext<{ /** 完整文档的阅读（不是对话里的回复）：长表格不折叠，页面查找、全选复制能覆盖全部行 */ fullTables?: boolean; alwaysWrapCode?: boolean; image?:(alt:string)=>ReactNode; view?:(source:string)=>ReactNode; copy?: (text: string) => void; fullscreen?: (html: string, title: string) => void; openNote?: (target: string) => void } | null>(null);
+
+/// 对话里的文件：回复和 .md 文件里写到的文件名在这里找。open 打开它；image 把图片显示在原位
+export const MarkdownFiles = createContext<{ files: readonly NamedFile[]; open: (f: NamedFile & { remoteKey?: string | null }) => void; image: (f: NamedFile, alt: string) => ReactNode } | null>(null);
 
 /// Markdown 渲染：GFM（表格、任务列表、删除线、自动链接）+ 公式（KaTeX）+ 代码高亮（Shiki，按需加载）+ [[笔记]] 链接。
 /// 不渲染原始 HTML（react-markdown 默认行为），链接只允许 http(s)/mailto 等安全协议。
@@ -68,12 +72,20 @@ const REHYPE_PLAIN = [rehypeListNumbers, rehypeTableCells] as NonNullable<Parame
 
 const Block = memo(function Block({ text, math }: { text: string; math: RehypePlugin | null }) {
   const rehype = useMemo(() => (math ? [[math, KATEX_OPTIONS], rehypeListNumbers, rehypeTableCells] : REHYPE_PLAIN) as typeof REHYPE_PLAIN, [math]);
-  return <ReactMarkdown remarkPlugins={REMARK} rehypePlugins={rehype} components={components}>{text}</ReactMarkdown>;
+  return <ReactMarkdown remarkPlugins={REMARK} rehypePlugins={rehype} components={components} urlTransform={keepFileLinks}>{text}</ReactMarkdown>;
 });
+
+/// sandbox:/…/报告.pdf 这类地址默认会被去掉：留下文件名，好找到对话里的那个文件
+const keepFileLinks = (url: string) => {
+  const name = /^(sandbox|file|attachment):/i.test(url) ? fileRef(url) : null;
+  return name ? fileHref(name) : defaultUrlTransform(url);
+};
 
 const components: Components = {
   a: ({ href, children }) => {
     if (href?.startsWith(NOTE_HREF)) return <NoteLink target={decodeURIComponent(href.slice(NOTE_HREF.length))}>{children}</NoteLink>;
+    const file = fileRef(href, typeof location === "undefined" ? undefined : location.origin);
+    if (file) return <FileLink name={file}>{children}</FileLink>;
     const link = linkKind(href, typeof location === "undefined" ? undefined : location.origin);
     // 没有地址的链接（空、#、被去掉的自定义协议）点了只会把当前对话再打开一遍：显示成普通文字
     if (link.kind === "none") return <span>{children}</span>;
@@ -132,6 +144,15 @@ function MarkdownDataView({ source }: { source: string }) {
   return <DataView source={source} delay={400} copy={text => host?.copy ? host.copy(text) : navigator.clipboard.writeText(text)} />;
 }
 
+/// 指向对话里某个文件的链接：点了打开它；没有这个文件时只显示文字
+function FileLink({ name, children }: { name: string; children?: ReactNode }) {
+  const host = useContext(MarkdownFiles);
+  const file = host && findFile(name, host.files);
+  if (!file) return <span>{children}</span>;
+  return <a className="md-filelink" href={FILE_HREF + encodeURIComponent(name)} title={file.filename}
+    onClick={(e) => { e.preventDefault(); host.open(file); }}>{children}</a>;
+}
+
 /// [[笔记]]：点了打开那篇（App 里交给 App）
 function NoteLink({ target, children }: { target: string; children?: ReactNode }) {
   const host = useContext(MarkdownHost);
@@ -148,7 +169,14 @@ function NoteLink({ target, children }: { target: string; children?: ReactNode }
 function MdImage({ src, alt }: { src: string; alt: string }) {
   const [show, setShow] = useState(false);
   const image=useContext(MarkdownHost)?.image;
+  const local = useContext(MarkdownFiles);
   if(image)return image(alt);
+  // 对话里生成的图（![说明](图1.svg)）显示在原位；还没有这张图时只显示说明文字
+  const name = fileRef(src, typeof location === "undefined" ? undefined : location.origin);
+  if (name) {
+    const file = local && isImageFile(name) ? findFile(name, local.files) : undefined;
+    return file ? <>{local!.image(file, alt)}</> : <span className="md-image-missing">{alt || name}</span>;
+  }
   let host = "";
   try {
     const u = new URL(src, location.href);
