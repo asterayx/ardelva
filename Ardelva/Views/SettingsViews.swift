@@ -398,9 +398,11 @@ struct ServiceSettingsRow: View {
     @Environment(AppStore.self) private var store
 
     var body: some View {
+        let fallback = category == .search && store.usesDefaultSearch
+            ? String(localized: "默认搜索") : String(localized: "未设置")
         AccountConfigRow(title: LocalizedStringKey(category.title), systemImage: category.icon,
                        section: "services/" + category.rawValue,
-                       value: store.activeService(category)?.name ?? String(localized: "未设置"))
+                       value: store.activeService(category)?.name ?? fallback)
     }
 }
 

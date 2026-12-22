@@ -1,3 +1,4 @@
+import { credentialProviders } from "../personalConnections";
 import { parseHeaderLines } from "../tool";
 import { withApiLabel } from "../apilog";
 import { serviceCategory, type ServiceCategory, type ServiceConfig, type UserConfig } from "../types";
@@ -43,34 +44,13 @@ export const RetrievalHTTP = {
     const own = await secret(`service.${cfg.id}`).catch(() => "");
     if (own) return own;
     if (cfg.credentialOwner) throw new Error("关联服务密钥不可用");
-    if (["https://api.voyageai.com/v1","https://api.jina.ai/v1","https://api.elevenlabs.io/v1"].includes(cfg.baseURL)) return "";
-    const host = originOf(cfg.baseURL);
-    if (!host) return "";
-    for (const p of config.providers ?? []) {
-      if (cfg.managedBy?.id !== p.managedBy?.id || originOf(rootBase(p.baseURL)) !== host) continue;
+    for (const p of credentialProviders(cfg, config)) {
       const k = await secret(`provider.${p.id}`).catch(() => "");
       if (k) return k;
     }
     return "";
   },
 };
-
-function originOf(u: string): string | null {
-  try {
-    const url = new URL((u ?? "").trim());
-    return url.protocol === "https:" || url.protocol === "http:" ? url.origin : null;
-  } catch {
-    return null;
-  }
-}
-
-/// 与 Provider.rootBase 一致：去掉结尾的 / 和 /chat/completions、/messages
-function rootBase(baseURL: string): string {
-  let b = (baseURL ?? "").trim();
-  while (b.endsWith("/")) b = b.slice(0, -1);
-  for (const s of ["/chat/completions", "/messages"]) if (b.endsWith(s)) b = b.slice(0, -s.length);
-  return b;
-}
 
 // MARK: 向量
 

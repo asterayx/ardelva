@@ -132,9 +132,9 @@ export function forwardApi(base, token) {
 }
 
 /// 起一台本机的开发服务器（vite + workerd，和 test/e2e.mjs 一样），返回 { base, token, api, stop }
-export async function startDevServer(port, token = "embed-test-token", extraUsers = {}, settings = "") {
+export async function startDevServer(port, token = "embed-test-token", extraUsers = {}, settings = "", { defaultSearch = false } = {}) {
   const { spawn } = await import("node:child_process");
-  const cwd = testWorkspace(settings + `AUTH_TOKENS=${JSON.stringify({ ...extraUsers, [token]: "tester" })}\nMASTER_KEY=local-master-key\nDEFAULT_LLM_BASE_URL=\nDEFAULT_SEARCH_MCP=off\nALLOW_PRIVATE_HOSTS=127.0.0.1\n`);
+  const cwd = testWorkspace(settings + `AUTH_TOKENS=${JSON.stringify({ ...extraUsers, [token]: "tester" })}\nMASTER_KEY=local-master-key\nDEFAULT_LLM_BASE_URL=\nDEFAULT_SEARCH_MCP=${defaultSearch ? "on" : "off"}\nALLOW_PRIVATE_HOSTS=127.0.0.1\n`);
   let out = "";
   const p = spawn("npx", ["vite", "--port", String(port), "--host", "127.0.0.1", "--strictPort"], { cwd, env:{...process.env,ARDELVA_TEST_NO_INSPECTOR:"1"}, stdio: ["ignore", "pipe", "pipe"], detached: true });
   p.stdout.on("data", (d) => (out += d));

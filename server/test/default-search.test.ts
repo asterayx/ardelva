@@ -6,12 +6,13 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import {
-  DEFAULT_SEARCH_MCP, defaultConfig, defaultModelsFromEnv, defaultSearchMCPEnabled, isDefaultSearchMCP, normalizeDefaultSearchMCP, usesDefaultSearch,
+  DEFAULT_SEARCH_MCP, defaultConfig, defaultModelsFromEnv, defaultSearchMCPEnabled, hasDefaultSearch, isDefaultSearchMCP, normalizeDefaultSearchMCP, usesDefaultSearch,
 } from "../src/defaults";
 import { applyOps } from "../src/configsync";
 import { Store } from "../src/store";
 import { emptyConfig, type MCPServer, type UserConfig } from "../src/types";
 import { exposedName, loadMCPTools, tokenHeader } from "../src/tools/mcp";
+import { searchTool } from "../src/tools/search";
 import { fakeSql } from "./memory-helpers";
 
 // 测试用本机的模拟服务器
@@ -116,6 +117,16 @@ test("只在没有搜索服务、没有关掉搜索工具时使用", () => {
   assert.equal(isDefaultSearchMCP({ ...EXA, defaultSearch: undefined }), true);
 });
 
+test("启用的默认搜索连接失败时不提示重新配置", async () => {
+  const c = defaultConfig();
+  assert.equal(hasDefaultSearch(c), true);
+  assert.equal(hasDefaultSearch(defaultConfig(false)), false);
+  assert.equal(hasDefaultSearch({ ...c, settings: { ...c.settings, disabledBuiltins: ["search"] } }), false);
+  assert.equal(hasDefaultSearch({ ...c, mcpServers: [{ ...EXA, enabled: false }, other] }), false);
+  await assert.rejects(searchTool(c).run!({ query: "x" }, {} as any), /默认搜索暂时不可用/);
+  await assert.rejects(searchTool(defaultConfig(false)).run!({ query: "x" }, {} as any), /还没有配置搜索服务/);
+});
+
 test("工具名和 Key 的请求头", () => {
   assert.equal(exposedName(0, EXA, "web_search_exa"), "Exa__web_search_exa");
   assert.equal(exposedName(1, PARALLEL, "web_search"), "Parallel__web_search");
@@ -128,6 +139,7 @@ test("工具名和 Key 的请求头", () => {
 
 let base = "";
 let limited = false;
+let authorization: string | undefined;
 const srv = createServer((req, res) => {
   let body = "";
   req.on("data", (c) => (body += c));
@@ -140,6 +152,7 @@ const srv = createServer((req, res) => {
     if (msg.method === "initialize") return reply({ protocolVersion: "2025-06-18", capabilities: {} });
     if (msg.method === "notifications/initialized") { res.writeHead(202); return res.end(); }
     if (msg.method === "tools/list") return reply({ tools: [{ name: "web_search", description: "搜索" }, { name: "web_fetch", description: "读网页" }] });
+    authorization = req.headers.authorization;
     if (limited) { res.writeHead(429); return res.end("rate limited"); }
     reply({ content: [{ type: "text", text: "结果" }] });
   });
@@ -160,6 +173,14 @@ test("预置搜索 MCP 只提供搜索工具；429 时提示换用另一个搜�
   assert.equal((await r.tools[0].run!({ query: "x" }, ctx)).text, "结果");
   limited = true;
   await assert.rejects(r.tools[0].run!({ query: "x" }, ctx), /免费额度暂时用完.*另一个搜索工具/);
+  assert.equal(authorization, undefined);
+  ctx.secret = async (key: string) => key === `mcp.${p.id}` ? "test-key" : "";
+  await assert.rejects(r.tools[0].run!({ query: "x" }, ctx), (e: Error) => {
+    assert.match(e.message, /HTTP 429.*另一个搜索工具/);
+    assert.doesNotMatch(e.message, /填 Key|免费额度|test-key/);
+    return true;
+  });
+  assert.equal(authorization, "Bearer test-key");
   await assert.rejects(r.tools[1].run!({ query: "x" }, ctx), /MCP HTTP 429/);
   limited = false;
 });

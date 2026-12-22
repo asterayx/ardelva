@@ -32,6 +32,10 @@ export const isDefaultSearchMCP = (s: MCPServer) => s.defaultSearch === true || 
 export const usesDefaultSearch = (c: UserConfig) =>
   !(c.services ?? []).some((s) => serviceCategory[s.kind] === "search") && !(c.settings?.disabledBuiltins ?? []).includes("search");
 
+/// 没有独立搜索服务，但有启用的默认搜索。连接失败与尚未配置需要分别提示。
+export const hasDefaultSearch = (c: UserConfig) =>
+  usesDefaultSearch(c) && (c.mcpServers ?? []).some((s) => s.enabled && isDefaultSearchMCP(s));
+
 /// 保证预置的搜索 MCP 存在且名称、地址、标记不被改动（保留用户的开关、确认设置和请求头）；
 /// 关掉时（enabled = false）全部移除。返回新的列表，没有变化时返回原数组
 export function normalizeDefaultSearchMCP(list: MCPServer[], enabled: boolean): MCPServer[] {
