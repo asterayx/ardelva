@@ -74,7 +74,7 @@ docker compose logs ardelva | grep 访问令牌   # 第一次启动生成的访�
 - **代码沙盒**：Ardelva 通过挂进去的 `/var/run/docker.sock` 在宿主机的 Docker 里构建沙盒镜像、启动沙盒容器（第一次要几分钟），停止时一起删掉。不要沙盒就去掉 `compose.yaml` 里挂 docker.sock 的那一行。挂 docker.sock 等同于给容器 root 权限，机器最好只跑 Ardelva。
 - **ARM 服务器和 Apple 芯片的 Mac**：沙盒镜像默认按宿主机 Docker 的架构构建，ARM 上原生运行 arm64，不用模拟（`SANDBOX_PLATFORM` 可以指定 `linux/amd64` 或 `linux/arm64`）。Cloudflare 只发布 x86 的 `sandbox-shim`，arm64 镜像第一次构建时从同一版本的源码编译，要多几分钟。云端版仍然是 x86。`install.sh` 装的也一样。
 - **网络**：用 `network_mode: host`，因为 Ardelva 要从 `127.0.0.1` 连沙盒容器映射出来的端口。默认只监听 `127.0.0.1`。
-- **配置和升级**：应用配置在数据目录的 `ardelva.env`，改完 `docker compose restart ardelva`。升级：更新代码后 `docker compose up -d --build`。备份：停掉后打包整个数据目录（含 `ardelva.env` 里的 `MASTER_KEY`）。
+- **配置和升级**：应用配置在数据目录的 `ardelva.env`，改完 `docker compose restart ardelva`。升级：更新代码后 `docker compose up -d --build`。备份：停掉后打包整个数据目录（含 `ardelva.env` 里的 `MASTER_KEY`）。恢复：把 `state/` 和 `ardelva.env` 一起放回数据目录再启动；只有 `state/` 没有 `ardelva.env` 时容器拒绝启动（新生成的 `MASTER_KEY` 解不开已保存的 API Key）。日志里出现「数据目录是空的，按第一次启动初始化」说明挂载的不是恢复的目录：macOS 上的 colima、Docker Desktop 默认只共享用户主目录，放在 `/tmp` 等位置的目录在容器里是空的。
 - **构建镜像**：`docker build -f selfhost/Dockerfile -t ardelva-server .`（在 `server/` 目录，或 `npm run selfhost:image`），可以推到自己的镜像仓库，在别的机器上用 `.env` 的 `ARDELVA_IMAGE` 拉取。
 - **测试**：`npm run selfhost:image && npm run test:selfhost` 用这个镜像跑私有化部署的端到端测试（Linux，需要 Docker）。
 

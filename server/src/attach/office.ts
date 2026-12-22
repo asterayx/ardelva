@@ -367,8 +367,8 @@ function isDateFormat(code: string): boolean {
 function sheetRows(xml: string, shared: string[], dateStyles: Set<number>, numbers?: number[]): string[][] {
   const rows: string[][] = [];
   let cells = new Map<number, string>();
-  let ref = "", type = "", style = 0, value = "";
-  let inValue = false, nextCol = 1;
+  let ref = "", type = "", style = 0, value = "", formula = "";
+  let inValue = false, inFormula = false, nextCol = 1;
   walkXML(xml, {
     start(name, attrs) {
       switch (name) {
@@ -377,17 +377,20 @@ function sheetRows(xml: string, shared: string[], dateStyles: Set<number>, numbe
           nextCol = 1;
           numbers?.push(Number(attrs.r) || (numbers.at(-1) ?? 0) + 1);
           break;
-        case "c": ref = attrs.r ?? ""; type = attrs.t ?? ""; style = Number(attrs.s) || 0; value = ""; break;
+        case "c": ref = attrs.r ?? ""; type = attrs.t ?? ""; style = Number(attrs.s) || 0; value = ""; formula = ""; break;
         case "v": case "t": inValue = true; break;
+        case "f": inFormula = true; break;
       }
     },
     end(name) {
       switch (name) {
         case "v": case "t": inValue = false; break;
+        case "f": inFormula = false; break;
         case "c": {
           const col = columnIndex(ref) ?? nextCol;
           nextCol = col + 1;
-          const text = cellText(value, type, dateStyles.has(style), shared);
+          // 只有公式、没存算好的值（我们自己生成的、openpyxl 等写的表）：给出公式本身，别让合计格变成空的
+          const text = cellText(value, type, dateStyles.has(style), shared) || (formula.trim() ? "=" + formula.trim() : "");
           if (text) cells.set(col, text);
           break;
         }
@@ -398,7 +401,7 @@ function sheetRows(xml: string, shared: string[], dateStyles: Set<number>, numbe
         }
       }
     },
-    text(s) { if (inValue) value += s; },
+    text(s) { if (inValue) value += s; else if (inFormula) formula += s; },
   });
   while (rows.length && !rows[rows.length - 1].length) rows.pop();
   if (numbers) numbers.length = rows.length;

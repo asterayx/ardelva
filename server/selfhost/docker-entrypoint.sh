@@ -11,6 +11,14 @@ ENV_FILE="${ENV_FILE:-$DATA_DIR/ardelva.env}"
 export DATA_DIR ENV_FILE
 mkdir -p "$DATA_DIR/state"
 
+# 有数据却没有 ardelva.env：多半是恢复备份时只放回了 state/。这时生成新的 MASTER_KEY，
+# 已保存的 API Key 全都解不开，所以停下来让管理员把 ardelva.env 放回去
+if [ ! -f "$ENV_FILE" ] && [ -n "$(ls -A "$DATA_DIR/state" 2>/dev/null)" ]; then
+  echo "[ardelva] $DATA_DIR/state 里已有数据，但没有 $ENV_FILE（里面的 MASTER_KEY 用来解开已保存的 API Key）。" >&2
+  echo "[ardelva] 恢复备份时要把 ardelva.env 和 state 一起放回；确实要丢掉旧数据重新开始，请先清空 state。" >&2
+  exit 1
+fi
+
 if [ -z "${SANDBOX:-}" ]; then
   if [ -S /var/run/docker.sock ]; then SANDBOX=on; else SANDBOX=off; fi
 fi
@@ -38,7 +46,7 @@ ORG_CREATE=allowlist
 ORG_CREATORS=owner
 EOF
   )
-  echo "[ardelva] 已生成 $ENV_FILE"
+  echo "[ardelva] 数据目录是空的，按第一次启动初始化，已生成 $ENV_FILE（如果是在恢复备份，说明挂载的目录不对）"
   if [ -z "${ARDELVA_TOKEN:-}" ]; then
     echo "[ardelva] 访问令牌（网页登录页选「使用访问令牌」，只显示这一次）：$token"
   fi

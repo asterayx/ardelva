@@ -20,6 +20,42 @@ test("sw.js 遵守 SSOT 边界：只缓存同源静态壳资源，绝不缓存 /
   assert.match(headers, /worker-src 'self'/);
 });
 
+test("sw.js 不把单页回退的 index.html 当成静态资源缓存", async () => {
+  const src = readFileSync(join(serverDir, "public/sw.js"), "utf8");
+  const handlers: Record<string, (e: any) => void> = {};
+  const stored = new Map<string, Response>();
+  const cache = {
+    match: async (k: any) => stored.get(typeof k === "string" ? k : new URL(k.url).pathname),
+    put: async (k: any, r: Response) => { stored.set(typeof k === "string" ? k : new URL(k.url).pathname, r); },
+    add: async () => {},
+  };
+  const origin = "https://ardelva.test";
+  const respond = (path: string) => path.endsWith(".js") && path.includes("missing")
+    ? new Response("<!doctype html>", { headers: { "content-type": "text/html" } })
+    : new Response("export {}", { headers: { "content-type": "text/javascript" } });
+  const fakeFetch = async (r: any) => {
+    const res = respond(new URL(typeof r === "string" ? r : r.url, origin).pathname);
+    Object.defineProperty(res, "type", { value: "basic" });
+    return res;
+  };
+  const self = { location: { origin }, addEventListener: (n: string, f: any) => { handlers[n] = f; }, skipWaiting: () => {}, clients: { claim: () => {} } };
+  new Function("self", "caches", "fetch", src)(self, { open: async () => cache, keys: async () => [] }, fakeFetch);
+  const get = async (path: string) => {
+    let p: Promise<Response> | undefined;
+    handlers.fetch({ request: { method: "GET", url: origin + path, mode: "cors" }, respondWith: (x: Promise<Response>) => { p = x; } });
+    await p; await new Promise((r) => setTimeout(r, 0));
+  };
+  await get("/assets/missing-OLD.js");
+  await get("/assets/index-NEW.js");
+  assert.equal(stored.has("/assets/missing-OLD.js"), false, "回退的 HTML 不能存成 JS");
+  assert.equal(stored.has("/assets/index-NEW.js"), true, "真正的资源照常缓存");
+  const waits: Promise<unknown>[] = [];
+  handlers.message({ data: { type: "WARM_URLS", urls: ["/assets/missing-WARM.js", "/assets/ok-WARM.js"] }, waitUntil: (x: Promise<unknown>) => waits.push(x) });
+  await Promise.all(waits);
+  assert.equal(stored.has("/assets/missing-WARM.js"), false);
+  assert.equal(stored.has("/assets/ok-WARM.js"), true);
+});
+
 test("auth.offlineProfile 仅对 sync 个人库生效，且在退出或 401 清理时立即失效", async () => {
   const prevStorage = (globalThis as Record<string, unknown>).localStorage;
   const prevSession = (globalThis as Record<string, unknown>).sessionStorage;

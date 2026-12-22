@@ -24,7 +24,9 @@ const dev = await startDevServer(18773,"embed-test-token",{},"PERSONAL_STORAGE=s
 let browser;
 try {
   browser = await launchBrowser();
-  const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1366, height: 768 } });
+  // 不让 /sw.js 接管页面：这里用 page.route 给固定数据测首次打开，Service Worker 接管后它发出的请求绕过 route，
+  // 直接打到 Vite 开发服务器（返回开发版页面、拿不到生产资源），测出来的既不是生产页面也不稳定
+  const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1366, height: 768 }, serviceWorkers: "block" });
   const errors = [];
   page.on("pageerror", e => errors.push(e.message));
   await page.addInitScript(() => {
@@ -62,8 +64,9 @@ try {
     } });
     return route.continue();
   });
-  await page.goto(dev.base + "/chat");
-  await page.evaluate(token => localStorage.setItem("ardelva.token", token), dev.token);
+  // 令牌在页面脚本运行前写好：先打开页面再写的话，页面没登录时 /api/me 的 401 会清掉登录状态，
+  // 清除要是晚于写入，令牌就被抹掉了，后面打开的都是登录页（偶发）
+  await page.addInitScript(token => localStorage.setItem("ardelva.token", token), dev.token);
   const frame = () => page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(performance.now())))));
   const measured = {};
   const report = async (name, ready) => {

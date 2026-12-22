@@ -146,6 +146,13 @@ test("Excel：工作表、数字", async () => {
   assert.equal(a.summary, "Excel · 1 个工作表");
 });
 
+test("Excel：只有公式、没存结果的格子给出公式（助理生成的表合计格不是空的）", async () => {
+  const { bytes } = makeFile("xlsx", { title: "表", content: "", sheets: [{ name: "预算", rows: [["城市", "预算"], ["北京", 8000], ["上海", 6000], ["合计", "=SUM(B2:B3)"]] }] });
+  const { d, text } = deps();
+  const a = await processAttachment(bytes, "表.xlsx", "", d);
+  assert.match(text(a.textKey)!, /\| 合计 \| =SUM\(B2:B3\) \|/);
+});
+
 test("PowerPoint：按顺序的幻灯片", async () => {
   const { bytes } = makeFile("pptx", { title: "汇报", content: "", slides: [{ title: "开场", bullets: ["第一点"] }, { title: "结尾", bullets: ["谢谢"] }] });
   const { d, text } = deps();
