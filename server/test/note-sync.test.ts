@@ -402,16 +402,25 @@ test("删除空文件夹时另一端写入子文件，撤销删除并拉回", as
   assert.equal(a.text("目录/a.md"), "新内容");
 });
 
-test("分页游标不跳过笔记，首页和末页保留图标和别名", async () => {
+test("分页同步遵守 Durable Object 的 100 个绑定参数上限，保留正文、图标和别名", async () => {
   const sv = server(), a = device(sv, "手机");
   for (let i = 0; i < 257; i++) await sv.s.saveMd({ path: i + ".md", content: "---\nicon: 🍎\naliases: [Apple]\n---\n" }, null);
+  // node:sqlite permits more variables than workerd. Enforce the deployed limit here.
+  const exec = sv.sql.exec.bind(sv.sql);
+  sv.sql.exec = (query, ...bindings) => {
+    assert.ok(bindings.length <= 100, `too many SQL variables: ${bindings.length}`);
+    return exec(query, ...bindings);
+  };
   const first = sv.s.changes(0, 256), last = sv.s.changes(first.seq, 256);
   assert.equal(first.more, true);
   assert.equal(last.changes.length, 1);
   assert.equal(last.changes[0].icon, "🍎");
   assert.deepEqual(first.changes[0].aliases, ["Apple"]);
-  assert.equal((await a.sync()).error, undefined);
+  const result = await a.sync();
+  assert.equal(result.error, undefined);
+  assert.equal(result.requests.filter(q => q.kind === "json" && q.path.startsWith("/notes/file?")).length, 0);
   assert.equal(a.paths().length, 257);
+  assert.equal(a.text("256.md"), "---\nicon: 🍎\naliases: [Apple]\n---\n");
 });
 
 test("子文件和父目录的遍历顺序不会改变移动结果", async () => {
