@@ -140,7 +140,7 @@ iOS 的做法：记住上次和服务端一致的配置，本机保存后与之�
 |---|---|---|
 | GET | `/api/conversations` | `[{ ...Conversation, "preview": "最后一条消息开头", "run": RunRecord\|null }]`，按 updatedAt 倒序 |
 | POST | `/api/conversations` | 请求 `{ "id"?: UUID, "title"?: string }`，返回 Conversation。可以由客户端指定 id |
-| POST | `/api/conversation-search` | `{query, trashed, paged: true, before?}` → `{hits: [{id, snippet}], next?}`。只搜索用户和助理正文。每批最多扫描 1024 条，处理 100 条候选。将 next 原样作为下次 before，按对话保留首次命中，next 缺省才表示全部完成。省略 paged 的旧端只收到第一批数组。 |
+| POST | `/api/conversation-search` | `{query, trashed, paged: true, before?}` → `{hits: [{id, snippet}], next?}`。只搜索用户和助理正文。每批最多扫描 1024 条，处理 100 条候选。将 next 原样作为下次 before，按对话保留首次命中，next 缺省才表示全部完成。省略 paged 时合并最多 12 批，扫完返回去重数组，超出预算返回 409 提示升级。 |
 | GET | `/api/conversations/:id` | `{ "conversation": Conversation, "messages": [ChatMessage], "run": RunRecord\|null }` |
 | PATCH | `/api/conversations/:id` | `{ "title": "..." }` |
 | DELETE | `/api/conversations/:id` | 删除对话并取消当前运行。若关联定时任务，必须附带对应的 `taskId`、`taskRevision`（旧记录为 0）与 `taskAction=pause` 或 `keep`，否则返回 409。任务获得新的空对话。 |
@@ -170,6 +170,8 @@ iOS 的做法：记住上次和服务端一致的配置，本机保存后与之�
 `{ "callId": "call_x", "approved": true, "requestId": "..." }`
 
 工具结果与审批都必须原样回传 pending 中的 requestId。标识不符或新请求缺失标识时返回 409，保留待处理项，刷新或升级客户端后继续。仅旧待办未分配标识时允许省略。设备按账号、对话和 requestId 去重，模型给出的 callId 可以跨轮次复用。
+
+工具执行中的 `run.results` 用于展示进度，长正文可能仅含前 256 个 UTF-16 代码单元和省略号，文件与图片可省略。完整内容以结算时的 `message` 或重连快照为准。
 
 ## 附件
 
@@ -325,7 +327,7 @@ Apple 语音识别、Apple 系统朗读是设备能力，仍在设备上做（�
 
 #### 个人轻应用
 
-以下接口需登录，纯本机库和演示访客返回 403。类型见 `src/apps/types.ts`。生成仅返回预览，保存的版本归当前账号所有。两者均不执行任务或授予权限。
+以下接口需登录。Demo 单点登录用户使用个人同步库时走相同接口。纯本机库的服务器数据接口仍返回 403。类型见 `src/apps/types.ts`。生成仅返回预览，保存的版本归当前账号所有。两者均不执行任务或授予权限。
 
 | 请求 | 用途 |
 |---|---|
@@ -648,8 +650,8 @@ Schedule =
 |---|---|---|
 | GET | `/api/tasks` | `ScheduledTask[]` |
 | POST | `/api/tasks` | `{ title, prompt, schedule, notify?, enabled? }` → ScheduledTask（同时创建对话「⏰ 标题」） |
-| PATCH | `/api/tasks/:id` | 仅发送有改动的 `title, prompt, schedule, notify, enabled`，同时在 `base` 传相应字段的原值。冲突返回 409，否则返回 ScheduledTask |
-| DELETE | `/api/tasks/:id?revision=…` | 按确认时的 revision 删除任务（旧记录为 0，对话保留），变更返回 409 |
+| PATCH | `/api/tasks/:id` | 仅发送有改动的 `title, prompt, schedule, notify, enabled`，同时在 `base` 传相应字段的原值。缺少 base 的旧版全量表单（同时提交 title、prompt 和 schedule）或字段冲突返回 409，否则返回 ScheduledTask |
+| DELETE | `/api/tasks/:id?revision=…` | 按确认时的 revision 删除任务（旧记录为 0，对话保留），缺失或过期返回 409 |
 | POST | `/api/tasks/:id/run` | 立即运行一次 |
 
 - 到点后服务端以用户身份把 `prompt` 发到任务对话里（消息 `origin: "scheduled"`），完成后按 `notify` 推送结果（无论手机是否在线）。上一次还没跑完时本次跳过，`lastStatus` 记为 `skipped`。
@@ -689,7 +691,7 @@ RunLog {
 
 服务器（Durable Object 里）发出的每一次外部 HTTP 请求都会记一条：模型服务商、向量 / 重排、搜索、网页提取、地图、MCP、自定义工具、`http_request`、推送等。保留 30 天。手机上直接调用的服务（本机模式、语音识别、朗读）不在其中。
 
-- `GET /api/api-calls/summary?days=7`（1–30，账号时区的自然日，可加 `&period=1` 返回 `{since, items}`，明细复用 since）→ 按 kind + service + model + note 汇总，次数多的在前：
+- `GET /api/api-calls/summary?days=7`（1–30，账号时区的自然日，可加 `&period=1` 返回 `{since, items}`，明细复用 since。未传 period 时优先沿用旧客户端显式传入的 since 毫秒值）→ 按 kind + service + model + note 汇总，次数多的在前：
   ```json
   [{ "kind": "llm", "service": "Inkling 2 Small", "model": "inkling-2-small", "note": "对话",
      "calls": 31, "errors": 0, "avgMs": 1840, "p95Ms": 4200, "avgTtfbMs": 610,
@@ -747,13 +749,17 @@ RunLog {
 
 ## 轻应用副本分享
 
-仅支持已登录、使用服务器个人库或同步库的正式账号创建和接收。复用组织内部链接、成员校验、访问密码、过期时间、链接轮换和撤销。链接可交给所选组织内任何成员，不能公开。组织管理员可撤销链接。原作者后续更新、撤销链接或成员离开组织，都不修改接收者此前保存的独立副本。
+Demo SSO 用户在「我的应用」取得接收码，创建者在「分享给同事」填写该码。创建链接时使用 `recipient`（接收者账号标识加用途前缀哈希后的 24 位十六进制字符串），`org` 留空。只接受已审核的非公开固定副本。接收码用于指定接收者，打开和领取都要核对登录身份，不接受客户端声明的查看者身份。链接不进入企业库，不创建组织成员或权限。链接撤销后，已领取的副本仍可使用。
+
+Demo 本机库在当前浏览器的个人 SQLite 中保存应用及运行结果，不创建云端运行对话。由浏览器调用 `POST /api/light-apps/device`（`action` 为 generate、execute 或 search，`data` 为字符串）请求当前账号的模型或搜索，报价计算和客户查重在本机完成。通用应用运行会将绑定范围内可见数据交给模型。分享预览和创建时附带 `localCopy`，服务器重新校验定义并移除默认值。领取时浏览器重新读取受保护的快照，按本机表和视图校验后保存。切换到同步库不会自动迁移本机应用。
+
+正式账号使用服务器个人库或同步库创建和接收。复用组织内部链接、成员校验、访问密码、过期时间、链接轮换和撤销。链接可交给所选组织内任何成员，不能公开。组织管理员可撤销链接。原作者后续更新、撤销链接或成员离开组织，都不修改接收者此前保存的独立副本。
 
 | 请求 | 行为 |
 |---|---|
 | `POST /api/links/preview` | 提交 `{kind:"app",source,appVersion}`，source 是自己的应用 ID，appVersion 必须是当前保存版本。服务端生成副本预览和 revision。 |
 | `POST /api/links` | 预览参数加 `{revision,mode:"fixed",public:false,org,reviewed:true}`，可设 password、expires。禁止实时分享、更新快照和夹带附件。应用在预览后改变时返回 409。 |
-| `POST /api/links/read` | 传 key 和可选 password 或 ticket。仅通过已登录身份检查组织成员资格。返回的 content.app 含应用版本 version、脱敏 definition 和需重绑的表数 tables。外层 version 为链接版本。 |
+| `POST /api/links/read` | 传 key 和可选 password 或 ticket。按已登录身份校验组织成员资格或 Demo 定向接收者。返回的 content.app 含应用版本 version、脱敏 definition 和需重绑的表数 tables。外层 version 为链接版本。 |
 | `GET /api/light-apps/sources` | 在接收者账号查询当前可选表格、视图和已提交序号。不使用原作者的表格与选区。 |
 | `POST /api/light-apps/import` | 提交 `{key,ticket?,version,appVersion,reviewed:true,bindings:[{id,view,seq,fields?}]}`。服务端重新按接收者身份读固定快照，再核对每张表的归属、视图、版本和场景要求。只信任服务端定义。返回 `{id,existing}`，同一账号重复接收相同链接返回已有副本。 |
 

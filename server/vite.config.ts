@@ -3,14 +3,17 @@ import react from "@vitejs/plugin-react";
 import { cloudflare } from "@cloudflare/vite-plugin";
 import { execSync } from "node:child_process";
 
-/// 构建时生成 /version.json（侧栏左下角读它显示版本）。单独一个文件、不写进脚本：
-/// 只改服务器代码的部署不会让网页脚本变化，沙盒镜像里的排版页（sandbox/copy-web.mjs 不复制它）也不用重建
+/// 当前页面的版本固定在 HTML 里，服务器版本可单独重新请求。两者都不影响脚本的缓存。
 function versionFile() {
+  const hash = buildHash();
   return {
     name: "ardelva-version",
     applyToEnvironment: (env: { name: string }) => env.name === "client",
+    transformIndexHtml() {
+      return [{ tag: "meta", attrs: { name: "ardelva-commit", content: hash } }];
+    },
     generateBundle(this: { emitFile(f: { type: "asset"; fileName: string; source: string }): void }) {
-      this.emitFile({ type: "asset", fileName: "version.json", source: JSON.stringify({ hash: buildHash(), builtAt: new Date().toISOString() }) });
+      this.emitFile({ type: "asset", fileName: "version.json", source: JSON.stringify({ hash, builtAt: new Date().toISOString() }) });
     },
   };
 }

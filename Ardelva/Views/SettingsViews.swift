@@ -44,15 +44,26 @@ struct LanguageSection: View {
 }
 
 struct SettingsView: View {
-    /// 「Ardelva 1.1 (1042) · 3fab374」：提交 hash 由 CI 编译时写进 Info.plist（ArdelvaCommit），本机编译时没有
-    static var versionText: String { "Ardelva " + shortVersionText }
+    static let localCommit: String? = {
+        let info = Bundle.main.object(forInfoDictionaryKey: "ArdelvaCommit") as? String
+        if let hash = shortCommit(info) { return hash }
+        guard let file = Bundle.main.url(forResource: "ArdelvaCommit", withExtension: "txt") else { return nil }
+        return shortCommit(try? String(contentsOf: file, encoding: .utf8))
+    }()
 
-    /// 「1.1 (1042) · 3fab374」：主菜单、侧栏左下角设置旁边显示
-    static var shortVersionText: String {
+    static func shortCommit(_ value: String?) -> String? {
+        guard let hash = value?.trimmingCharacters(in: .whitespacesAndNewlines),
+              (7...64).contains(hash.count), hash.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return nil }
+        return String(hash.prefix(7))
+    }
+
+    static var versionNumber: String {
         let info = Bundle.main.infoDictionary ?? [:]
-        var s = "\(info["CFBundleShortVersionString"] as? String ?? "") (\(info["CFBundleVersion"] as? String ?? ""))"
-        if let c = info["ArdelvaCommit"] as? String, c.count >= 7 { s += " · " + String(c.prefix(7)) }
-        return s
+        return "\(info["CFBundleShortVersionString"] as? String ?? "") (\(info["CFBundleVersion"] as? String ?? ""))"
+    }
+
+    static var versionText: String {
+        "Ardelva " + versionNumber + (localCommit.map { " · " + $0 } ?? "")
     }
 
     @Environment(AppStore.self) private var store

@@ -47,8 +47,10 @@ export function readManifest(sql: SqlStorage, since: number, limit?: number, inl
   }
   const contents = new Map<string, string>();
   const ids = [...needContent];
-  for (let i = 0; i < ids.length; i += 200) {
-    const slice = ids.slice(i, i + 200);
+  // Durable Object SQLite limits each statement to 100 bindings, one per note ID.
+  const batchSize = 100;
+  for (let i = 0; i < ids.length; i += batchSize) {
+    const slice = ids.slice(i, i + batchSize);
     const ph = Array(slice.length).fill("?").join(",");
     for (const c of sql.exec<{ id: string; content: string | null }>(`SELECT id, content FROM notes WHERE id IN (${ph})`, ...slice).toArray()) {
       contents.set(c.id, c.content ?? "");

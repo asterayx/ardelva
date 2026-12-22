@@ -1,3 +1,6 @@
+import { isDemoVisitor } from "./org/demoRead";
+import { recipientCode, validRecipient } from "./apps/recipient";
+import { deviceCopy } from "./apps/sharing";
 import { addMissingColumns } from "./schema";
 import { LinkAccess, passwordHash, validExpiry, validPassword, type Proof, type Candidate } from "./linkAccess";
 import { randomToken, sha256 } from "./oidc";
@@ -15,7 +18,7 @@ const response = (value: unknown, status = 200) => Response.json(value, {
 const fail = (error: string, status = 400) => response({ error }, status);
 const gone = () => fail("分享链接不存在或已失效", 404);
 const cols = "id, kind, source, mode, title, org, public, version, updated";
-const fields = cols + ",expires,secret IS NOT NULL AS locked,visits,lastVisit,policyRev";
+const fields = cols + ",recipient,expires,secret IS NOT NULL AS locked,visits,lastVisit,policyRev";
 type Row = Omit<ShareMeta, "public" | "inactive"> & { public: number };
 const meta = (r: Row): ShareMeta => ({ ...r, public: !!r.public });
 export const publicLinks = (env: Env) => env.ALLOW_PUBLIC_LINKS === "1" ||
@@ -48,7 +51,7 @@ export class Shares {
       mode TEXT NOT NULL, title TEXT NOT NULL, org TEXT, public INTEGER NOT NULL,
       version INTEGER NOT NULL, updated INTEGER NOT NULL, snapshot TEXT
     )`);
-    addMissingColumns(sql, "share_links", ["expires INTEGER DEFAULT 0", "secret TEXT", "visits INTEGER DEFAULT 0",
+    addMissingColumns(sql, "share_links", ["recipient TEXT","deviceApp INTEGER DEFAULT 0","expires INTEGER DEFAULT 0", "secret TEXT", "visits INTEGER DEFAULT 0",
       "lastVisit INTEGER DEFAULT 0", "failures INTEGER DEFAULT 0", "retryAfter INTEGER DEFAULT 0", "policyRev INTEGER DEFAULT 1", "nonce TEXT DEFAULT ''"]);
     this.access = new LinkAccess(sql, env.FILES);
     sql.exec("CREATE INDEX IF NOT EXISTS share_live ON share_links(source) WHERE mode='live'");
@@ -116,11 +119,12 @@ export class Shares {
     nonce ??= this.sql.exec<{nonce:string}>("SELECT nonce FROM share_links WHERE id=?",id).toArray()[0]?.nonce??"";
     return sha256(seed + "." + id + (nonce?"."+nonce:""));
   }
+  private get visitor(){return isDemoVisitor(this.env,this.uid);}
   private async options(includeOwned = false) {
     // SSO readers cannot publish into the demo company. Check the owner again
     // on every read so a revoked domain cannot keep serving a public link.
-    if (this.env.DEMO_SSO === "on" && this.demoPersonalAccount()) {
-      return {orgs: [] as OrgSummary[], publicAllowed: publicLinks(this.env), active: new Set<string>()};
+    if (this.visitor) {
+      return {orgs: [] as OrgSummary[], publicAllowed: this.demoPersonalAccount() && publicLinks(this.env), active: new Set<string>()};
     }
     const { orgs } = orgsEnabled(this.env)
       ? await call<{ orgs: OrgSummary[] }>(directoryStub(this.env), "/internal/orgs-of", { userId: this.uid })
@@ -139,14 +143,19 @@ export class Shares {
   }
 
   async open(digest: string, viewer?: string, proof: Proof = {}): Promise<Response> {
-    const row = this.sql.exec<Row & { secret: string | null }>(`SELECT ${fields},secret FROM share_links WHERE digest=?`, digest).toArray()[0];
+    const row = this.sql.exec<Row & { secret: string | null; deviceApp:number }>(`SELECT ${fields},deviceApp,secret FROM share_links WHERE digest=?`, digest).toArray()[0];
     if (!row) return gone();
+    // SSO visitors have no membership. Direct app links never call the
+    // organization service or grant the viewer access to the author's data.
+    const direct=this.visitor && row.kind==="app" && !row.org && validRecipient(row.recipient);
+    if(this.env.DEMO_SSO==="on" && !this.demoPersonalAccount() && !(direct && row.deviceApp))return gone();
     if (row.expires && row.expires <= Date.now()) return fail("链接已过期", 410);
-    if (row.kind==="app" && (row.public || !row.org || row.mode!=="fixed")) return gone();
+    if (row.kind==="app" && (row.public || (!row.org && !direct) || row.mode!=="fixed")) return gone();
     if (!row.public && !viewer) return fail("请登录后查看分享", 401);
     if (row.public && !(await this.options()).publicAllowed) return gone();
     if (row.org && !(await this.org(row.org, "check", { id: row.id, viewer })).allowed) return gone();
-    if (!row.public && !row.org) return gone();
+    if(direct && (!viewer || !isDemoVisitor(this.env,viewer) || await recipientCode(viewer)!==row.recipient))return gone();
+    if (!row.public && !row.org && !direct) return gone();
     const ticket = row.secret ? await this.access.verify(row.id, row.secret, proof) : undefined;
     if (typeof ticket === "number") return fail(ticket === 429 ? "尝试次数过多，请稍后再试" : "请输入正确的访问密码", ticket);
     const allowed = row.mode === "live" && this.access.list(row.id).length
@@ -218,11 +227,21 @@ export class Shares {
     }
     const kind = b.kind as ShareKind;
     const source = typeof b.source === "string" ? b.source : "";
+    const direct=this.visitor && kind==="app";
+    const deviceApp=direct && !this.demoPersonalAccount();
+    if(direct && id!=="preview" && (b.org || !validRecipient(b.recipient) || b.recipient===await recipientCode(this.uid)))
+      return fail("请填写同事的轻应用接收码",403);
     if(kind==="app" && id!=="preview" && (b.public!==false || b.mode!=="fixed" || b.reviewed!==true ||
-       typeof b.org!=="string" || (b.files!==undefined && (!Array.isArray(b.files)||b.files.length)))) {
+       (!direct && typeof b.org!=="string") || (b.files!==undefined && (!Array.isArray(b.files)||b.files.length)))) {
       return fail("轻应用仅支持组织内分享已审核的固定副本",403);
     }
-    const content = this.content(kind, source);
+    // Device libraries export only the already redacted definition. Rebuild
+    // the portable copy server-side; never trust client blocks, author or files.
+    const localContent=():ShareContent|null=>{
+      const app=deviceCopy(source,b.localCopy);
+      return {title:app.definition.name,author:authorName(this.author()),blocks:[],app};
+    };
+    const content = deviceApp?localContent():this.content(kind, source);
     if(content?.app && content.app.version!==b.appVersion)return fail("应用已更新，请重新打开",409);
     if (!content || (!content.blocks.length && !content.table && !content.app)) return fail("没有可分享的已同步内容", 404);
     const snapshot = JSON.stringify(content);
@@ -256,7 +275,7 @@ export class Shares {
     const isPublic = b.public === true;
     if (isPublic && !publicAllowed) return fail("不允许公开分享", 403);
     const org = orgs.find(o => o.id === b.org)?.id ?? null;
-    if ((!isPublic || orgs.length) && !org) return fail("请选择所属组织", 403);
+    if (!direct && (!isPublic || orgs.length) && !org) return fail("请选择所属组织", 403);
     const expires = b.expires ?? 0;
     if (!validExpiry(expires) || (b.password !== undefined && b.password !== "" && !validPassword(b.password))) return fail("有效期或密码格式错误");
     const secret = b.password ? await passwordHash(String(b.password)) : null;
@@ -265,13 +284,13 @@ export class Shares {
     if (org && !(await this.org(org, "create", { id: linkId, public: isPublic, title: content.title })).allowed) {
       return fail("无权分享", 403);
     }
-    if (JSON.stringify(this.content(kind, source)) !== snapshot) {
+    if (!deviceApp && JSON.stringify(this.content(kind, source)) !== snapshot) {
       if (org) await this.org(org, "revoke", { id: linkId });
       return fail("原文已更改，请重新预览", 409);
     }
     this.storage.transactionSync(() => {
-      this.sql.exec(`INSERT INTO share_links (${cols},digest,snapshot,expires,secret) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      linkId, kind, source, b.mode, content.title, org, +isPublic, 1, Date.now(), digest, b.mode === "live" ? null : snapshot, Number(expires), secret);
+      this.sql.exec(`INSERT INTO share_links (${cols},digest,snapshot,expires,secret,recipient,deviceApp) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      linkId, kind, source, b.mode, content.title, org, +isPublic, 1, Date.now(), digest, b.mode === "live" ? null : snapshot, Number(expires), secret,direct?b.recipient:null,+deviceApp);
       this.access.replace(linkId, files);
     });
     return response({ url: await url(linkId), link: meta(this.row(linkId)) }, 201);

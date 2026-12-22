@@ -1,8 +1,7 @@
-import { exportCopy, installCopy } from "./apps/sharing";
-import type { Binding as AppBinding } from "./apps/types";
+import { exportCopy } from "./apps/sharing";
 import { searchLeads } from "./apps/search";
-import { AppRuns } from "./apps/runs";
-import { LightApps, AppError } from "./apps";
+import { appRequest } from "./apps/request";
+import { LightApps, AppError, appPrompt } from "./apps";
 import { serviceCategory } from "./protocol";
 import { geocode, isServerMaps, placeLine } from "./tools/maps";
 import { linkedCredential } from "./personalConnections";
@@ -40,7 +39,7 @@ import { checkOrigin } from "./originCheck";
 
 /// 会话闲置多少天后失效（SESSION_IDLE_DAYS，默认 90；0 表示不过期）
 const sessionIdleDays = (env: Env) => { const n = Number(env.SESSION_IDLE_DAYS ?? 90); return Number.isFinite(n) && n >= 0 ? n : 90; };
-import type { ChatMessage, DeviceRef, Env, OutputFile, Provider, RunLog, ScheduledTask, UserConfig } from "./types";
+import type { ChatMessage, DeviceRef, Env, OutputFile, Provider, ScheduledTask, UserConfig } from "./types";
 import { activeService } from "./tools/util";
 import { emptyConfig, newMessage } from "./types";
 import { Store } from "./store";
@@ -50,6 +49,7 @@ import { Runner } from "./runner";
 import { SecretBox, sendPush, pushConfigured } from "./secure";
 import { completeText } from "./llm";
 import { MemoryService, notesBridge, type MemoryNotes } from "./memory";
+import { runStats, summarySince } from "./runStats";
 import { statsPeriod } from "./calendar/time";
 import { TaskService, localParts } from "./tasks";
 import { Sessions, isTestSession, type Profile } from "./sessions";
@@ -123,7 +123,7 @@ export class UserAgent extends DurableObject<Env> {
       () => this.demoPersonalAccount, () => this.caller(),
       source => this.localLibrary ? null : this.tables.shareContent(source),
       source => {
-        if(this.localLibrary || this.demoVisitor)return null;
+        if(this.localLibrary)return null;
         const saved=this.lightApps().latest(source);
         if(!saved)return null;
         const app=exportCopy(saved);
@@ -1427,53 +1427,6 @@ export class UserAgent extends DurableObject<Env> {
     };
   }
 
-  private stats(days: number) {
-    const tz = this.timeZone();
-    const n = Math.min(Math.max(Math.round(days) || 7, 1), 90);
-    const { dates, since } = statsPeriod(n, tz);
-    const logs = this.store.runLogs({ since, limit: 5000 }).filter((l) => l.status !== "running");
-    const keyOf = (ms: number) => { const p = localParts(ms, tz); return `${p.y}-${String(p.m).padStart(2, "0")}-${String(p.d).padStart(2, "0")}`; };
-    type Agg = { runs: number; ok: number; errors: number; inputTokens: number; outputTokens: number; cacheReadTokens: number; ft: number[]; dur: number[] };
-    const blank = (): Agg => ({ runs: 0, ok: 0, errors: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, ft: [], dur: [] });
-    const byDay = new Map(dates.map((d) => [d, blank()]));
-    const total = blank();
-    const tools = new Map<string, { count: number; errors: number; ms: number }>();
-    let toolCalls = 0, toolErrors = 0, cacheReported = false;
-    const add = (a: Agg, l: RunLog) => {
-      a.runs++;
-      if (l.status === "ok" || l.status === "max_steps") a.ok++;
-      if (l.status === "error") a.errors++;
-      a.inputTokens += l.inputTokens; a.outputTokens += l.outputTokens; a.cacheReadTokens += l.cacheReadTokens;
-      if (l.firstTokenMs != null) a.ft.push(l.firstTokenMs);
-      if (l.endedAt) a.dur.push(l.endedAt - l.startedAt);
-    };
-    for (const l of logs) {
-      const day = byDay.get(keyOf(l.startedAt));
-      if (!day) continue;
-      add(day, l);
-      add(total, l);
-      if (l.cacheReported) cacheReported = true;
-      for (const st of l.stepDetails ?? []) for (const t of st.tools) {
-        const x = tools.get(t.name) ?? { count: 0, errors: 0, ms: 0 };
-        x.count++; x.ms += t.durationMs; if (t.isError) { x.errors++; toolErrors++; }
-        toolCalls++;
-        tools.set(t.name, x);
-      }
-    }
-    const avg = (xs: number[]) => xs.length ? Math.round(xs.reduce((a, b) => a + b, 0) / xs.length) : 0;
-    const view = ({ ft, dur, ...rest }: Agg) => ({ ...rest, avgFirstTokenMs: avg(ft), avgDurationMs: avg(dur) });
-    return {
-      days: dates.map((d) => ({ date: d, ...view(byDay.get(d)!) })),
-      totals: {
-        ...view(total),
-        cacheHitRate: total.inputTokens ? Math.round((total.cacheReadTokens / total.inputTokens) * 1000) / 1000 : 0,
-        toolCalls, toolErrors, cacheReported,
-      },
-      topTools: [...tools.entries()].sort((a, b) => b[1].count - a[1].count).slice(0, 15)
-        .map(([name, x]) => ({ name, count: x.count, errors: x.errors, avgMs: Math.round(x.ms / x.count) })),
-    };
-  }
-
   // MARK: HTTP
 
   private async handleFetch(req: Request): Promise<Response> {
@@ -1582,6 +1535,8 @@ export class UserAgent extends DurableObject<Env> {
       return await this.localized(await this.route(req, path, url, sid), req);
     } catch (e) {
       // 组织、目录返回的错误（权限、邀请失效等）：原样转给客户端
+      if (e instanceof AssistError && e.code === "model_required")
+        return this.localized(json({ code: e.code, error: e.message }, e.status), req);
       if (e instanceof InternalError || e instanceof ReplicaError) return this.localized(fail(e.message, e.status), req);
       console.error(e);
       return this.localized(fail(publicMessage(e), 500), req);
@@ -1628,7 +1583,6 @@ export class UserAgent extends DurableObject<Env> {
     };
     switch (path) {
       case "/internal/open-link":
-        if (this.env.DEMO_SSO === "on" && !this.demoPersonalAccount) return fail("分享链接不存在或已失效", 404);
         if (!this.userId || typeof b.digest !== "string") return fail("分享链接不存在或已失效", 404);
         return this.shares.open(b.digest, b.viewer, b.proof);
       case "/internal/org-changed": {
@@ -1893,8 +1847,9 @@ export class UserAgent extends DurableObject<Env> {
       const { query, trashed, before, paged } = await req.json<{ query?: string; trashed?: boolean; before?: number; paged?: boolean }>();
       if (typeof query !== "string" || !query.trim() || query.length > 512) return fail("无效的搜索词");
       if (before !== undefined && (!Number.isSafeInteger(before) || before <= 0)) return fail("无效的搜索游标");
-      const page = this.store.searchConversations(query.trim(), trashed === true, before);
-      return json(paged ? page : page.hits);
+      if (paged) return json(this.store.searchConversations(query.trim(), trashed === true, before));
+      const hits = this.store.legacySearch(query.trim(), trashed === true, before);
+      return hits ? json(hits) : fail("历史消息较多，请刷新页面或升级客户端后分页搜索。", 409);
     }
 
     if (seg[0] === "conversations") {
@@ -1907,8 +1862,9 @@ export class UserAgent extends DurableObject<Env> {
           const limit = Number(url.searchParams.get("limit") ?? "");
           if (!trashed && Number.isInteger(limit) && limit > 0) {
             const page = this.store.conversationsPage(Math.min(limit, 200), url.searchParams.get("cursor"));
-            const texts = this.store.previews(page.conversations.map((c) => c.id));
-            return json({ conversations: page.conversations.map((c) => ({ ...c, preview: texts.get(c.id) ?? "", run: runs.get(c.id) ?? null })), next: page.next });
+            const setup = new Set<string>();
+            const texts = this.store.previews(page.conversations.map((c) => c.id), setup);
+            return json({ conversations: page.conversations.map((c) => ({ ...c, preview: texts.get(c.id) ?? "", providerSetup: setup.has(c.id), run: runs.get(c.id) ?? null })), next: page.next });
           }
           const previews = this.store.previews();
           const list = this.store.conversations({ trashed }).map((c) => ({ ...c, preview: previews.get(c.id) ?? "", run: runs.get(c.id) ?? null }));
@@ -2143,12 +2099,11 @@ export class UserAgent extends DurableObject<Env> {
       return l ? json(l) : fail("运行记录不存在", 404);
     }
 
-    if (path === "/stats" && m === "GET") return json(this.stats(Number(url.searchParams.get("days")) || 7));
+    if (path === "/stats" && m === "GET") return json(runStats(this.store, Number(url.searchParams.get("days")) || 7, this.timeZone()));
     if (path === "/sandbox-stats" && m === "GET") return json(this.sandboxStats(Number(url.searchParams.get("days")) || 7));
     // 外部 API 调用：按服务汇总 / 明细
     if (path === "/api-calls/summary" && m === "GET") {
-      const days = Math.min(Math.max(Number(url.searchParams.get("days")) || 7, 1), 30);
-      const { since } = statsPeriod(Math.round(days), this.timeZone());
+      const since = summarySince(url.searchParams, this.timeZone());
       const items = this.apiLog.summary(since);
       return json(url.searchParams.has("period") ? { since, items } : items);
     }
@@ -2217,15 +2172,35 @@ export class UserAgent extends DurableObject<Env> {
     if (seg[0] === "notes") return this.notes.handleHTTP(req, seg, url, this.sessions.get(sid)?.name ?? null, sid);
 
     if (path === "/light-apps" || path.startsWith("/light-apps/")) {
-      if (this.localLibrary || this.demoVisitor) return fail("此账号不可用", 403);
-      const apps=this.lightApps(req.signal);
       const shown=req.headers.get("x-ardelva-lang");
       const language=shown==="en" || shown==="zh"?shown:this.lang;
+      const search=(query:string)=>searchLeads(this.store.config(),query,this.env,restricted(this.store.overlay()),
+        key=>this.secret(key),req.signal);
       try {
-        if (path === "/light-apps/import" && m === "POST") {
-          const bytes=await limitedBody(req,64*1024);
-          const body=bytes && await new Response(bytes).json<{key:string;ticket?:string;appVersion:number;
-            version:number;reviewed:boolean;bindings:AppBinding[]}>().catch(()=>null);
+        if(this.localLibrary){
+          // No server-side table or app lookup for device-only libraries.
+          if(!this.demoVisitor || m!=="POST" || path!=="/light-apps/device")return fail("此账号不可用",403);
+          const bytes=await limitedBody(req,256*1024);
+          const body=bytes && await new Response(bytes).json<{action:string;data:string}>().catch(()=>null);
+          if(!body || typeof body.data!=="string" || body.data.length>60000)return fail("无效请求");
+          if(body.action==="search" && body.data.length<=201)return json(await search(body.data));
+          if(body.action==="generate")return json(await complete(this.assistDeps(),{
+            system:appPrompt+(language==="en"?" Write all labels and instructions in English.":""),
+            user:body.data,label:"轻应用",effort:"low"},()=>undefined,req.signal));
+          if(body.action==="execute")return json(await this.runner.runApp(this.assistDeps(),body.data,()=>{},req.signal));
+          return fail("无效请求");
+        }
+        return await appRequest(req,this.lightApps(req.signal),{
+            language,
+            sql:this.ctx.storage.sql,tables:this.tables,
+            atomic:work=>this.ctx.storage.transactionSync(work),
+            search,
+            execute:(data,validate)=>this.runner.runApp(this.assistDeps(),data,validate,req.signal),
+            record:({id,version,run,conv,text,file},name,inputs)=>{
+              const conversation=this.store.recordAppRun(conv!,{id,version,run,filename:file?.name},name,inputs,text!);
+              this.emit({type:"conversation",conversation});
+            },
+        },async body=>{
           if(!body || !validShareKey(body.key) || body.reviewed!==true ||
               body.key.startsWith(this.ctx.id.toString()+".")) return fail("请使用同事的有效链接并确认副本内容");
           // Fetch the immutable package again as the authenticated recipient. No caller-supplied
@@ -2237,58 +2212,8 @@ export class UserAgent extends DurableObject<Env> {
           const copy=view.content.app;
           if(!copy || view.mode!=="fixed")return fail("请选择轻应用分享链接");
           if(view.version!==body.version || copy.version!==body.appVersion)return fail("请重新预览共享应用",409);
-          return json(this.ctx.storage.transactionSync(()=>{
-            const sql=this.ctx.storage.sql;
-            const prior=sql.exec<{app:string}>("SELECT app FROM light_app_imports WHERE receipt=?",receipt).toArray()[0];
-            if(prior)return {id:prior.app,existing:true};
-            const saved=installCopy(apps,this.tables,copy,body.bindings);
-            sql.exec("INSERT INTO light_app_imports VALUES(?,?)",receipt,saved.id);
-            return {id:saved.id,existing:false};
-          }));
-        }
-        if (path === "/light-apps/sources" && m === "GET") {
-          return json({seq:this.tables.seq(),tables:this.tables.list().map(({id,name,views,columns})=>({
-            id,name,views:views.map(({id,name,hidden})=>({id,name,hidden})),
-            columns:columns.filter(c=>c.type==="text" || c.type==="number").map(({id,name,type})=>({id,name,type})),
-          }))});
-        }
-        if (path === "/light-apps/runs" || path === "/light-apps/review") {
-          const runs=new AppRuns({
-            language,
-            sql:this.ctx.storage.sql,tables:this.tables,
-            atomic:work=>this.ctx.storage.transactionSync(work),
-            search:query=>searchLeads(this.store.config(),query,this.env,restricted(this.store.overlay()),
-              key=>this.secret(key),req.signal),
-            execute:(data,validate)=>this.runner.runApp(this.assistDeps(),data,validate,req.signal),
-            record:({id,version,run,conv,text,file},name,inputs)=>{
-              const conversation=this.store.recordAppRun(conv!,{id,version,run,filename:file?.name},name,inputs,text!);
-              this.emit({type:"conversation",conversation});
-            },
-          });
-          if(path==="/light-apps/runs" && m==="GET" && url.searchParams.has("run"))
-            return json({item:runs.result(url.searchParams.get("run")!)??null});
-          if(path==="/light-apps/runs" && m==="GET" && url.searchParams.has("products"))
-            return json({products:runs.products(url.searchParams.get("id")??"",Number(url.searchParams.get("version")))});
-          if(path==="/light-apps/runs" && m==="GET")
-            return json({item:runs.latest(url.searchParams.get("id")??"",Number(url.searchParams.get("version")))});
-          if(m!=="POST") return fail("Method not allowed",405);
-          if(path==="/light-apps/review") return json(runs.review(await req.json()));
-          return json(await runs.start(await req.json()));
-        }
-        if (m === "DELETE" && path === "/light-apps") {
-          const id=url.searchParams.get("id")??"";
-          const version=url.searchParams.get("version");
-          this.ctx.storage.transactionSync(()=>apps.remove(id,version===null?undefined:Number(version)));
-          return json({ok:true});
-        }
-        if (m === "GET" && path === "/light-apps") return json({ items: apps.list() });
-        if (m !== "POST") return fail("Method not allowed", 405);
-        if (path === "/light-apps/generate") {
-          const input=await req.json<Parameters<typeof apps.generate>[0]>();
-          return json(await apps.generate({...input,language:input?.language??language}));
-        }
-        if(path!=="/light-apps") return fail("Not found",404);
-        return json(apps.save(await req.json()));
+          return {receipt,copy};
+        });
       } catch (error) {
         if (error instanceof AppError || error instanceof ReplicaError) return fail(error.message, error.status);
         throw error;

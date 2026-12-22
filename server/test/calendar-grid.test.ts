@@ -21,3 +21,13 @@ test("纽约春秋换时周与普通周，点击、投影和拖动共用本地�
     if (hours===25) assert.equal(day.position(axis.choices(60)[1]),120);
   }
 });
+
+test("跨回拨事件的周视图分列和高度均保留实际时长", () => {
+  for (const week of [true,false]) {
+    const axis = gridDay(Date.parse("2026-11-01T00:00-04:00"),"America/New_York",week);
+    for (const [time,minutes] of [["01:15",60],["01:45",30]] as const) {
+      const {top,bottom} = axis.project(Date.parse("2026-11-01T"+time+"-04:00"),Date.parse("2026-11-01T01:15-05:00"));
+      assert.equal(bottom-top,minutes);
+    }
+  }
+});

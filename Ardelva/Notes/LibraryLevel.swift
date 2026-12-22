@@ -33,6 +33,22 @@ struct LibraryRoom: Decodable, Identifiable {
     let parent: String?
 }
 
+/// Ownership is held by the space. The document author can be a different person.
+struct LibraryRoomContents: Decodable {
+    private struct Person: Decodable { let id: String; let name: String }
+    private enum CodingKeys: CodingKey { case owner, people, items }
+    let items: [LibraryEntry]
+    let ownerName: String?
+
+    init(from decoder: Decoder) throws {
+        let data = try decoder.container(keyedBy: CodingKeys.self)
+        let owner = try data.decodeIfPresent(String.self, forKey: .owner)
+        let people = try data.decodeIfPresent([Person].self, forKey: .people)
+        ownerName = people?.first { $0.id == owner }?.name ?? owner
+        items = try data.decode([LibraryEntry].self, forKey: .items).filter(\.isContent)
+    }
+}
+
 struct LibraryEntry: Decodable, Identifiable {
     let id: String
     let filename: String?
@@ -42,6 +58,9 @@ struct LibraryEntry: Decodable, Identifiable {
     let home: Bool?
     let directory: String?
     let tags: [String]?
+    let modified: Date?
+    let size: Int?
+    let icon: String?
 
     var isReadme: Bool { home == true || (filename ?? title).split(separator: "/").last?.lowercased() == "readme.md" }
     var order: Int { isReadme ? 0 : directory == "departments" ? 1 : directory == "people" ? 2 : 3 }
@@ -60,27 +79,63 @@ struct LibraryEntry: Decodable, Identifiable {
 /// A single level, including implicit folders. A folder named "产品" must
 /// never include documents from "产品研发".
 struct LibraryLevel {
-    var folders: [(name: String, count: Int)] = []
+    struct Folder {
+        let name: String
+        var count = 0
+        var modified: Date?
+    }
+    var folders: [Folder] = []
     var files: [LibraryEntry] = []
 
     init(_ entries: [LibraryEntry], folder: String, tab: String) {
         let prefix = folder.isEmpty ? "" : folder + "/"
-        var counts: [String: Int] = [:]
+        var children: [String: Folder] = [:]
         for entry in entries where entry.isContent && entry.title.hasPrefix(prefix) {
             if tab != "tags" && (entry.format == "table") != (tab == "tables") { continue }
             let tail = entry.title.dropFirst(prefix.count)
             if let slash = tail.firstIndex(of: "/") {
-                counts[String(tail[..<slash]), default: 0] += 1
+                let name = String(tail[..<slash])
+                var child = children[name] ?? Folder(name: name)
+                child.count += 1
+                // Implicit folders reflect only visible descendants in this tab.
+                if let date = entry.modified, date > (child.modified ?? .distantPast) { child.modified = date }
+                children[name] = child
             } else {
                 files.append(entry)
             }
         }
-        folders = counts.map { (name: $0.key, count: $0.value) }.sorted {
+        folders = children.values.sorted {
             $0.name.localizedStandardCompare($1.name) == .orderedAscending
         }
         files.sort {
             if $0.order != $1.order { return $0.order < $1.order }
             return $0.title.localizedStandardCompare($1.title) == .orderedAscending
+        }
+    }
+}
+
+/// Sort within a navigation group, retaining the library's order for ties.
+/// Both sources already supply naturally sorted names, with README pinned separately.
+struct LibraryFileSort {
+    enum Column { case name, modified, size }
+    private(set) var column: Column = .name
+    private(set) var ascending = true
+
+    mutating func select(_ next: Column) {
+        ascending = column == next ? !ascending : next == .name
+        column = next
+    }
+
+    func ordered<T>(_ rows: [T], modified: (T) -> Date?, size: (T) -> Int?) -> [T] {
+        func before<Value: Comparable>(_ a: Value?, _ b: Value?) -> Bool {
+            guard let a else { return false }
+            guard let b else { return true }
+            return ascending ? a < b : a > b
+        }
+        switch column {
+        case .name: return ascending ? rows : Array(rows.reversed())
+        case .modified: return rows.sorted { before(modified($0), modified($1)) }
+        case .size: return rows.sorted { before(size($0), size($1)) }
         }
     }
 }

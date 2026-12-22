@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { launchBrowser, startDevServer } from "./embed/host.mjs";
 
+process.env.BUILD_HASH = "1234567890abcdef";
 const dev = await startDevServer(19654, "review-regression", {}, "PERSONAL_STORAGE=server\n");
 let browser;
 try {
@@ -15,10 +16,25 @@ try {
   const button = (name, scope=main) => scope.getByRole("button",{name,exact:true}).first();
   const modal = page.getByRole("dialog");
   const api = dev.api;
+  let deployed = "abcdef0123456789";
+  await page.route("**/version.json", route => route.fulfill({ json: { hash: deployed, builtAt: "2026-01-01T00:00:00Z" } }));
   await go("/tasks");
   await page.getByPlaceholder("访问令牌").fill(dev.token);
   await button("进入",page).click();
   await main.waitFor();
+  const versions = page.locator(".conn-ver code");
+  await page.locator(".conn-ver").getByText("abcdef0", {exact:true}).waitFor();
+  assert.deepEqual(await versions.allTextContents(), ["1234567", "abcdef0"]);
+  assert.deepEqual(await page.locator(".mmenu-ver code").allTextContents(), ["1234567", "abcdef0"]);
+  deployed = "fedcba9876543210";
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await page.locator(".conn-ver").getByText("fedcba9", {exact:true}).waitFor();
+  assert.deepEqual(await versions.allTextContents(), ["1234567", "fedcba9"]);
+  deployed = "invalid";
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await page.locator(".conn-ver").getByText("—", {exact:true}).waitFor();
+  assert.deepEqual(await versions.allTextContents(), ["1234567", "—"]);
+  console.log("✓ 桌面和手机区分本地、服务器版本，切回页面仅刷新服务器，异常响应不冒充本地版本");
   for (const [path,label] of [["/tasks","新建"],["/memory","添加"]]) {
     await go(path);
     await button(label).click();
@@ -200,6 +216,25 @@ try {
   assert.equal(await button("删除 1 行").count(),0);
   console.log("✓ 一千一百行分页浏览到末行，跨端改名后清除隐藏项选择");
 
+  await go("/plan");
+  const quick = page.getByLabel("新建待办或日程");
+  await quick.fill("买牛奶");
+  await quick.press("Enter");
+  await modal.getByText(/记到收件箱/).waitFor();
+  assert.equal(await quick.inputValue(),"买牛奶");
+  await modal.locator('a[href="/settings#providers"]').click();
+  await page.waitForURL("**/settings#providers");
+  await go("/settings#calendar");
+  await page.getByText(/服务器还没有配置 Google 应用.*ICS/).waitFor();
+  await go("/settings#sharing");
+  await page.getByText(/还没有分享链接.*链接分享/).waitFor();
+  await go("/notes");
+  const filter = page.getByPlaceholder("按名字筛选").first();
+  await filter.fill("no-such-file-378");
+  await page.locator(".library-matches").getByText("没有匹配的结果").waitFor();
+  await filter.press("Escape");
+  console.log("✓ 计划保留输入并指向模型设置、日历与分享说明、目录筛空");
+
   const original="- [ ] 每日盘点 🔁 every day 📅 "+(await api("GET","/notes/tasks?all=1")).today+"\n";
   const note=(await api("PUT","/notes/file",{path:"撤销.md",baseRev:0,content:original})).note;
   await go("/plan/todo");
@@ -225,6 +260,23 @@ try {
   refresh.resolve();
   assert.equal((await api("GET","/notes/file?id="+two.id)).content.match(/\[x\]/gi)?.length,2);
   console.log("✓ 刷新前同篇连续勾选不会冲突");
+
+  await page.unroute("**/api/notes/tasks?all=1");
+  const repeat = (await api("PUT","/notes/file",{path:"刷新中断.md",baseRev:0,content:
+    "- [ ] 每日签到 🔁 every day 📅 "+today+"\n- [ ] 复核行号 📅 "+today+"\n"})).note;
+  await go("/plan/todo");
+  const failRead = r => r.fulfill({status:503,json:{error:"offline"}});
+  await page.route("**/api/notes/tasks?all=1",failRead);
+  const failedRead = page.waitForResponse(r=>r.status()===503 && r.url().includes("/notes/tasks?all"));
+  await page.locator(".todo-row").filter({hasText:"每日签到"}).first().locator("input").click();
+  await failedRead;
+  await page.waitForLoadState("networkidle");
+  await page.unroute("**/api/notes/tasks?all=1");
+  const second = page.waitForResponse(r=>r.url().endsWith("/tasks/toggle"));
+  await page.locator(".todo-row").filter({hasText:"复核行号"}).first().locator("input").click();
+  assert.ok((await second).ok());
+  assert.match((await api("GET","/notes/file?id="+repeat.id)).content,/\[x\] 复核行号/i);
+  console.log("✓ 重复待办插行后刷新 503，同篇下一条按已确认版本勾选");
 
   for (const date of ["2026-03-08","2026-11-01","2026-05-17"]) {
     await go("/plan/calendar?date="+date);
@@ -262,9 +314,67 @@ try {
   assert.equal(new Set(await cards.locator("small").allTextContents()).size,2);
   console.log("✓ 秋季回拨同一墙钟时刻两张卡分别可点，偏移不同");
 
+  const pos = await sunday.boundingBox();
+  await page.mouse.click(pos.x+22,pos.y+148);
+  const cross = page.getByLabel("标题",{exact:true});
+  await cross.fill("跨回拨");
+  const times = page.locator(".cal-times input[type=time]");
+  await times.first().fill("01:15");
+  await times.last().fill("01:15");
+  const offsets = page.locator("select").filter({hasText:"选择偏移量"});
+  await offsets.first().selectOption({index:1});
+  await offsets.last().selectOption({index:2});
+  await page.getByRole("button",{name:"保存",exact:true}).last().click();
+  const crossing = cards.filter({hasText:"跨回拨"});
+  await crossing.waitFor();
+  assert.match(await crossing.getAttribute("title"),/60 分钟.*-04:00.*-05:00/);
+  assert.equal(await crossing.evaluate(el=>el.style.height),"46px");
+  console.log("✓ 跨回拨 60 分钟日程显示真实高度和双偏移");
+
+  const past=await api("POST","/tasks",{title:"旧提醒",prompt:"仅测试",schedule:{type:"once",at:Date.now()+3600000}});
+  const expired=await api("PATCH","/tasks/"+past.id,{enabled:false,schedule:{type:"once",at:Date.now()-86400000}});
+  await go("/tasks");
+  const oldRow=page.locator(".task-list .row").filter({hasText:"旧提醒"});
+  await oldRow.getByTitle("编辑").click();
+  await modal.locator("input.input").first().fill("旧提醒归档");
+  await button("保存",modal).click();
+  await modal.waitFor({state:"hidden"});
+  const renamed=await api("GET","/tasks/"+past.id);
+  assert.equal(renamed.schedule.at,expired.schedule.at);
+  assert.equal(renamed.enabled,false);
+  assert.equal(renamed.title,"旧提醒归档");
+  await oldRow.getByTitle("立即运行").click();
+  await page.locator(".run-notice.error").getByText("任务出错了").waitFor();
+  await oldRow.getByText("上次出错").waitFor();
+  await oldRow.getByText(/^上次 \d/).waitFor();
+  await go("/c/"+past.convId);
+  await page.locator('.msg-note-error a[href="/settings#providers"]').first().waitFor();
+  await go("/chats");
+  await page.locator('.conv-preview[href="/settings#providers"]').first().waitFor();
+  console.log("✓ 停用的过期任务只改名，运行失败显示时间及设置入口");
+
   const group={kind:"llm",service:"Test",model:"Model-A",note:null,calls:1,errors:0,avgMs:5,p95Ms:5,avgTtfbMs:2,bytesIn:25,inputTokens:7,outputTokens:10};
   await page.route("**/api/api-calls/summary?*",route=>route.fulfill({json:{since:1772600400000,items:[group]}}));
+  const run={id:"r1",model:"最近模型",startedAt:Date.now(),steps:1,status:"ok",inputTokens:1,outputTokens:2};
+  await page.route("**/api/runs?limit=50",r=>r.fulfill({json:[run,{...run,id:"r2"}]}));
+  await page.route("**/api/runs?limit=50",failRead,{times:1});
+  await page.route("**/api/runs/r1",r=>r.fulfill({json:run}));
+  await page.route("**/api/runs/r1",failRead,{times:1});
   await go("/stats");
+  await button("重试",main.getByRole("alert")).click();
+  const recent=page.locator(".run-row");
+  await recent.first().focus();
+  await page.keyboard.press("Tab");
+  assert.ok(await recent.last().evaluate(el=>el===document.activeElement));
+  await recent.first().press("Space");
+  await button("重试",modal).click();
+  await button("完成",modal).waitFor();
+  await page.keyboard.press("Escape");
+  await modal.waitFor({state:"hidden"});
+  assert.ok(await recent.first().evaluate(el=>el===document.activeElement));
+  await recent.first().press("Enter");
+  await button("完成",modal).click();
+  console.log("✓ 最近任务列表和详情 503 可重试，键盘打开并返回原行");
   const periods=page.locator(".stats-heading button");
   await periods.last().click();
   const axis=page.locator(".bars-x").first();
@@ -305,10 +415,14 @@ try {
   await page.goto("about:blank");
   await api("POST","/config/ops",{ops:[{op:"settings",patch:{language:"en"}}]});
   await page.addInitScript(()=>localStorage.setItem("ardelva.lang","en"));
+  deployed = "fedcba9876543210";
   for (const width of [320,360,390]) {
     await page.setViewportSize({width,height:740});
     await go("/settings");
     await page.locator(".settings-tabs button").first().waitFor();
+    const mobile = page.locator(".mmenu-ver");
+    assert.deepEqual(await mobile.locator("code").allTextContents(), ["1234567", "fedcba9"]);
+    assert.ok(await mobile.evaluate(el => el.nextElementSibling.getBoundingClientRect().left - el.getBoundingClientRect().right >= 6));
     assert.ok(await page.locator(".settings-tabs button").evaluateAll(l=>l.every(b=>b.scrollWidth<=b.clientWidth+1)));
     await go("/plan/calendar");
     const label=page.locator(".cal-hours span").nth(10);
@@ -316,6 +430,18 @@ try {
     assert.ok(await page.locator(".cal-actions").evaluate(el=>el.getBoundingClientRect().right<=innerWidth &&
       new Set([...el.children].filter(x=>x.offsetWidth).map(x=>Math.round(x.getBoundingClientRect().y+x.offsetHeight/2))).size===1));
   }
+  for (const [path,title,resource] of [["/tasks","旧提醒归档","task"],["/memory","另一端的新记忆","memory"]]) {
+    await go(path);
+    await page.locator(".row").filter({hasText:title}).first().getByTitle("Delete").click();
+    await modal.waitFor();
+    await page.route("**/api/"+(resource==="task"?"tasks":"memory")+"/*",r=>r.fulfill({
+      status:409,json:{code:resource+"_changed",error:"记录已变化"}
+    }),{times:1});
+    await button("Delete",modal).click();
+    await main.getByRole("alert").filter({hasText:"was not deleted"}).waitFor();
+    await button("Refresh list").click();
+  }
+  console.log("✓ 英文任务和记忆删除冲突提示与刷新入口");
   await page.route("**/api/tasks",r=>r.fulfill({json:[{...paused,title:"Weekly activity report",lastStatus:"skipped"}]}));
   await go("/tasks");
   const chip=page.locator(".task-list .chip").first();

@@ -1,5 +1,5 @@
-import { modelArray, catalog, quote, weekly, prospect } from "./cases";
-import { quotePDF } from "./pdf";
+import { modelArray, catalog, calculateQuote, weekly, prospect } from "./cases";
+import { quotePDF, quoteText } from "./quotation";
 import type { SearchHit } from "../tools/search";
 import { AppError, check, definition, currentBinding, numeric } from "./index";
 import type { AppRows, AppRun, Binding, RunInput, SavedApp } from "./types";
@@ -12,7 +12,7 @@ interface Host {
   atomic<T>(work:()=>T):T;
   search?:(query:string)=>Promise<SearchHit[]>;
   execute(data:string, validate:()=>void):Promise<string>;
-  record(run:AppRun, title:string, inputs:string):void;
+  record?(run:AppRun, title:string, inputs:string):void;
 }
 
 function validRows(value:unknown): asserts value is AppRows {
@@ -117,8 +117,9 @@ export class AppRuns {
       const en=this.h.language==="en";
       let raw:string;
       if(def.scenario==="quote"){
-        raw=quote(values[0],catalog(this.h.tables,b,body.lines),body.lines,en);
-        r.file={name:filename+".pdf",format:"pdf",content:quotePDF(raw)};
+        const quote=calculateQuote(values[0],catalog(this.h.tables,b,body.lines),body.lines);
+        raw=quoteText(quote,en);
+        r.file={name:filename+".pdf",format:"pdf",content:quotePDF(quote,en)};
       } else if(def.scenario==="weekly"){
         raw=await weekly(def,values,this.h.execute,validate,en);
         r.file={name:filename+".md",format:"md",content:raw};
@@ -149,9 +150,11 @@ export class AppRuns {
       r.status="done";
       if(trial) return r;
       this.h.atomic(()=>{
-        r.conv=crypto.randomUUID().toUpperCase();
-        this.h.record(r,def.name,inputs.map(f=>f.label+" · "+f.value).join("\n"));
-        this.h.tables.journal?.result(r.run,r.conv,def.name,r.file?.name);
+        if(this.h.record){
+          r.conv=crypto.randomUUID().toUpperCase();
+          this.h.record(r,def.name,inputs.map(f=>f.label+" · "+f.value).join("\n"));
+          this.h.tables.journal?.result(r.run,r.conv,def.name,r.file?.name);
+        }
         this.update(r);
       });
       return r;

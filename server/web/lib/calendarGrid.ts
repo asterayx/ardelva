@@ -31,5 +31,11 @@ export function gridDay(start: number, zone: string, week: boolean) {
       else exceptions.push({ start: i, length: 15, repeated: count > 1 });
     }
   }
-  return { start, end, minutes, choices, position, exceptions };
+  // 回拨周共用墙钟刻度。用实际经过的分钟数给跨回拨事件留出空间，分列也用相同范围。
+  function project(from: number, to: number) {
+    const top = position(from), bottom = position(to);
+    const elapsed = (Math.min(to, end) - Math.max(from, start)) / 60000;
+    return { top, bottom: Math.min(minutes, Math.max(bottom, top + elapsed)) };
+  }
+  return { start, end, minutes, choices, position, exceptions, project };
 }

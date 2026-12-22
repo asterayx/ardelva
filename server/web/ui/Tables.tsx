@@ -376,7 +376,9 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
         const rows = Array.from(selected);
         if(rows.length>50){toast(t("最多选择 50 行，请减少选中行或取消选择后使用整个视图"));return;}
         try {
-          const seq = await tableSource(id, view, rows, sourceSeq);
+          // Device-only app bindings refer to this browser's SQLite sequence.
+          if(sourceSeq===undefined)throw Error(t("请等待表格加载完成"));
+          const seq = auth.localLibrary ? sourceSeq : await tableSource(id, view, rows, sourceSeq);
           openApps({kind:"table",binding:{id,name:meta.name,view:view.id,rows,seq},viewName:view.name});
         } catch (e) { toast(errorText(e)); }
       } }] : []),

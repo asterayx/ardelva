@@ -329,6 +329,18 @@ export class Store {
     return m.role === "user" || m.role === "assistant" ? (m.text ?? "").toLowerCase() : "";
   }
 
+  // 旧端没有 next。仅在有限预算内扫完时返回数组，避免把部分结果当成全集。
+  legacySearch(query: string, trashed = false, before?: number) {
+    const found = new Map<string, string>();
+    for (let i = 0; i < 12; i++) {
+      const page = this.searchConversations(query, trashed, before);
+      for (const hit of page.hits) if (!found.has(hit.id)) found.set(hit.id, hit.snippet);
+      if (!page.next) return Array.from(found, ([id, snippet]) => ({ id, snippet }));
+      before = page.next;
+    }
+    return null;
+  }
+
   // 以消息插入顺序翻页。先限定扫描窗口，未命中、稀疏命中和回收站查询也有上限。
   searchConversations(query: string, trashed = false, before = Number.MAX_SAFE_INTEGER) {
     const needle = query.toLowerCase();
@@ -363,13 +375,15 @@ export class Store {
 
   /// 每个对话最后一条消息的开头（对话列表的预览）：一条查询、只取开头一小段，不把每条消息整条读出来；
   /// 去掉 Markdown 标记（**、[[ ]]、# 等），列表里只显示文字
-  previews(only?: string[]): Map<string, string> {
+  previews(only?: string[], setup?: Set<string>): Map<string, string> {
     if (only && !only.length) return new Map();
     const scope = only ? `WHERE conv_id IN (${only.map(() => "?").join(",")})` : "";
-    const rows = this.sql.exec<{ id: string; preview: string | null }>(
-      `SELECT m.conv_id AS id, substr(json_extract(m.json, '$.text'), 1, 240) AS preview
+    const rows = this.sql.exec<{ id: string; preview: string | null; setup: number }>(
+      `SELECT m.conv_id AS id, json_extract(m.json, '$.providerSetup') AND json_extract(m.json, '$.isNote') AS setup,
+        substr(json_extract(m.json, '$.text'), 1, 240) AS preview
        FROM messages m JOIN (SELECT conv_id, MAX(idx) AS idx FROM messages ${scope} GROUP BY conv_id) l
        ON l.conv_id = m.conv_id AND l.idx = m.idx`, ...(only ?? [])).toArray();
+    if (setup) for (const row of rows) if (row.setup) setup.add(row.id);
     return new Map(rows.map((r) => [r.id, excerptOf(r.preview ?? "", 80)]));
   }
   lastMessage(convId: string): ChatMessage | null {
@@ -434,6 +448,8 @@ export class Store {
       if (row.tainted) r.tainted = true;
       if (row.drafts) r.drafts = JSON.parse(row.drafts);
     }
+    r.pending = r.pending.filter(p => p.kind !== "client_tool" || !r.results[p.callId]
+      || r.results[p.callId].requestId !== p.requestId);
     return r;
   }
   queued(convId: string): ChatMessage[] {
@@ -510,6 +526,11 @@ export class Store {
       ? this.sql.exec<{ json: string }>("SELECT json FROM run_log WHERE conv_id = ? AND started >= ? ORDER BY started DESC LIMIT ?", opts.convId, opts.since ?? 0, limit).toArray()
       : this.sql.exec<{ json: string }>("SELECT json FROM run_log WHERE started >= ? ORDER BY started DESC LIMIT ?", opts.since ?? 0, limit).toArray();
     return rows.map((r) => JSON.parse(r.json));
+  }
+  // 逐行消费 SQLite 游标，不将整个周期的日志或工具明细装入数组。
+  *logsSince(since: number): IterableIterator<RunLog> {
+    for (const row of this.sql.exec<{ json: string }>("SELECT json FROM run_log WHERE started >= ? ORDER BY started DESC", since))
+      yield JSON.parse(row.json);
   }
   pruneRunLogs() {
     this.sql.exec("DELETE FROM run_log WHERE started < ?", Date.now() - Store.KEEP_LOG_DAYS * 86400_000);

@@ -232,6 +232,9 @@ try {
     await click(project);
     await click("成员");
     await p.getByLabel("空间编号").waitFor();
+    await click("归档空间");
+    await dialog.getByText(/普通成员将无法打开空间.*内容会保留.*恢复/).waitFor();
+    await click("取消", dialog);
     await click("全部空间");
     await p.getByPlaceholder("搜索所有可访问的空间").fill("更新稿");
     await click("搜索");

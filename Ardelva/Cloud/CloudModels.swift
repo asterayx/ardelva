@@ -626,3 +626,16 @@ struct ConversationDeletion {
         removeLocal()
     }
 }
+
+/// 中断后只有当前这一项需要回查，后面的请求尚未发出。
+struct ConversationDeletionBatch {
+    let ids: [UUID]
+    private(set) var removed: [UUID] = []
+    init(ids: [UUID]) { self.ids = ids }
+    var remaining: [UUID] { Array(ids.dropFirst(removed.count)) }
+    var untouched: Int { max(0, ids.count - removed.count - 1) }
+
+    mutating func confirmed(_ id: UUID) {
+        if ids.dropFirst(removed.count).first == id { removed.append(id) }
+    }
+}

@@ -8,6 +8,20 @@ import type { TablesService } from "../tables";
 const sensitive = /https?:\/\/|www\.|[\w.+-]+@[\w.-]+\.[a-z]{2,}|(?<![a-z0-9_-])(?:\d[ .()-]?){8,}\d(?![a-z0-9_-])|\b(?:sk-|gh[pousr]_|xox[baprs]-|AKIA)[\w-]{6,}|\bBearer\s+\S+|(?:api[_ -]?key|password|secret|token|密码|令牌|密钥)\s*[:=：]|-----BEGIN |[\u200b-\u200f\u202a-\u202e\u2066-\u2069]/i;
 
 export function exportCopy(app:SavedApp):AppCopy {
+  return portableCopy(app,app.bindings.length);
+}
+
+// A device may supply a definition, never a trusted author, resource or grant.
+export function deviceCopy(source:string,value:unknown):AppCopy {
+  const copy=value as AppCopy;
+  check(/^[a-f0-9-]{36}$/i.test(source) && copy && Number.isSafeInteger(copy.version) && copy.version>=1 &&
+    Number.isInteger(copy.tables) && copy.tables>=0 && copy.tables<=10);
+  const d=definition(copy.definition);
+  if(d.scenario==="quote" || d.scenario==="leads")check(copy.tables===1,"请绑定一张表格");
+  return portableCopy({id:source,version:copy.version,definition:d,bindings:[]},copy.tables);
+}
+
+function portableCopy(app:SavedApp,count:number):AppCopy {
   const d=definition(app.definition);
   const ids=[app.id,...app.bindings.flatMap(b=>[b.id,b.view,b.fields?.name,b.fields?.value,...b.rows])]
     .filter((s):s is string=>!!s).sort((a,b)=>b.length-a.length);
@@ -36,7 +50,7 @@ export function exportCopy(app:SavedApp):AppCopy {
     scenario:d.scenario,output:d.output,name:clean(d.name,"应用名称"),instructions:clean(d.instructions,"执行说明",true),
     inputs:d.inputs.map((f,i)=>({label:clean(f.label,"参数名 "+(i+1)+" "),kind:f.kind,value:""})),
   });
-  return {version:app.version,definition:portable,tables:d.scenario==="weekly"?0:app.bindings.length};
+  return {version:app.version,definition:portable,tables:d.scenario==="weekly"?0:count};
 }
 
 export function installCopy(apps:LightApps,tables:TablesService,copy:AppCopy,refs:(Pick<Binding,"id"|"view"|"seq"|"fields"> & {rows?:string[]})[]) {

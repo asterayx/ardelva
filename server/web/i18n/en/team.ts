@@ -1,4 +1,6 @@
 export const team: Record<string, string> = {
+  "归档「{name}」后，普通成员将无法打开空间。内容会保留，所有者或有管理权限的人可以在团队空间列表中恢复。": "After you archive “{name}”, regular members will lose access. Its contents will be kept. Owners and managers can restore it from the team spaces list.",
+  "无法加载表格列表": "Could not load the table list",
   "只有拥有文档访问权限的成员才能打开此链接。": "Only members with document access can open this link.",
   "预览背景": "Preview background",
   "透明背景": "Transparent background",
@@ -106,7 +108,7 @@ export const team: Record<string, string> = {
   "与团队共享工作": "Share work with your team",
   "个人空间仍可使用，请联系管理员了解恢复时间。": "Your personal space is still available. Ask your administrator when team spaces will reopen.",
   "请选择其他组织继续。": "Select another organization to continue.",
-  "在设置中打开「组织与邀请」，创建组织或通过邀请加入。": "Open Organizations & invitations in Settings to create an organization or join with an invitation.",
+  "在设置中打开「组织」，创建组织或通过邀请加入。": "Open Organization in Settings to create an organization or join with an invitation.",
   "还没有加入组织。加入后才会显示团队空间。": "Join an organization to see team spaces.",
   "可以将设计组、销售部等整个组加入空间，统一授予权限。": "Grant access to an entire group, such as Design or Sales, by adding it to a space.",
   "你受邀以「{role}」身份加入这个组织。个人对话、记忆和笔记不会自动共享。": "You’ve been invited to join as {role}. Personal chats, memories and notes stay private unless you share them.",

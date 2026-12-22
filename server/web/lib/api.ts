@@ -12,6 +12,7 @@ export type { ChatMessage, Conversation, RunRecord, UserConfig, ScheduledTask, S
 export type { PendingCall, Attachment, ToolCall, RunStepLog } from "../../src/protocol";
 
 const OWNER_KEY = "ardelva.activeAccount";
+const OFFLINE_PROFILE_KEY = "ardelva.offlineProfile";
 let identity: { userId: string; token: string; local:boolean; synced:boolean; demo:boolean } | undefined;
 const storedToken = () => localStorage.getItem(TOKEN_KEY) ?? "";
 const TOKEN_KEY = "ardelva.token";
@@ -63,6 +64,7 @@ export const auth = {
       }
     } catch { /* 浏览器禁用存储 */ }
     localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(OFFLINE_PROFILE_KEY);
     if (identity) localStorage.removeItem(OWNER_KEY);
   },
   headers(h: Headers) {
@@ -93,10 +95,31 @@ export const auth = {
     localStorage.setItem(key, fresh);
     return fresh;
   },
-  signedIn(userId: string, storage?:string, demo = false) {
+  signedIn(userId: string, storage?:string, demo = false, email?: string | null) {
     identity = { userId, token: storedToken(),local:storage==="local" || (demo && storage!=="sync"), synced:storage==="sync", demo };
     localStorage.setItem(OWNER_KEY, userId);
     localStorage.removeItem(SIGNED_OUT_KEY);
+    try {
+      if (storage === "sync" && !demo) {
+        localStorage.setItem(OFFLINE_PROFILE_KEY, JSON.stringify({ userId, personalStorage: "sync", email: email ?? null }));
+      } else {
+        localStorage.removeItem(OFFLINE_PROFILE_KEY);
+      }
+    } catch { /* 存储不可用时忽略 */ }
+  },
+  /// 离线冷启动时用于恢复本机已有 SQLite 个人库副本的身份（不含任何密钥或令牌，退出/401 时立即清除）
+  offlineProfile(): { userId: string; personalStorage: "sync"; email: string | null } | null {
+    try {
+      if (localStorage.getItem(SIGNED_OUT_KEY) === "1") return null;
+      const raw = localStorage.getItem(OFFLINE_PROFILE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as { userId?: unknown; personalStorage?: unknown; email?: unknown };
+      if (typeof parsed.userId !== "string" || !parsed.userId || parsed.personalStorage !== "sync") return null;
+      if (localStorage.getItem(OWNER_KEY) !== parsed.userId) return null;
+      return { userId: parsed.userId, personalStorage: "sync", email: typeof parsed.email === "string" ? parsed.email : null };
+    } catch {
+      return null;
+    }
   },
   async logout() {
     const h = new Headers();
@@ -146,6 +169,26 @@ export async function libraryFetch(path:string,init:RequestInit) {
       /^\/(light-apps|skills|meetings(?!\/[^/]+\/chunks)|shares|mail\/check|o\/[^/]+\/spaces\/[^/]+\/copyTables)(?:[/?]|$)/.test(path))) {
     if (auth.changed()) throw Error("登录身份已更新");
     return (await import("./personalSync")).personalRequest(path,init);
+  }
+  if(auth.localLibrary && auth.demoReader && /^\/light-apps(?:[/?]|$)/.test(path) && path!=="/light-apps/device"){
+    if(auth.changed())throw Error("登录身份已更新");
+    const user=auth.userId;
+    const {withLibrary,executeLocal}=await import("./device");
+    const check=()=>{if(auth.changed() || auth.userId!==user)throw Error("登录身份已更新");};
+    const remote=async <T>(action:string,data:string)=>{
+      check();
+      return api<T>("POST","/light-apps/device",{action,data},{signal:init.signal});
+    };
+    return withLibrary(user,store=>{
+      check();
+      return executeLocal(store,path,init,{
+        language:lang,
+        messages:async id=>{check();return (await API.conversation(id)).messages;},
+        complete:(action,data)=>remote<string>(action,data),
+        search:data=>remote("search",data),
+        read:(key,ticket)=>{check();return api("POST","/links/read",{key,ticket});},
+      });
+    },check);
   }
   if(!auth.localLibrary||!personalPath(path))return fetch("/api"+path,init);
   if(auth.changed())throw new Error("登录身份已更新");
@@ -248,7 +291,7 @@ export async function ndjson(path: string, body: unknown, h: StreamHandlers): Pr
   throw new APIError(t("和服务器的连接中断了"), 0);
 }
 
-export type ConversationSummary = Conversation & { preview: string; run: RunRecord | null };
+export type ConversationSummary = Conversation & { preview: string; providerSetup?: boolean; run: RunRecord | null };
 
 export interface Me { demoOrg?:string; personalStorage?:string; userId: string; sessionId: string; email: string | null; name: string | null }
 export interface Session { expires?: number; id: string; platform: string; name: string; created: number; lastSeen: number; timeZone: string | null; tools: string[]; current: boolean }
