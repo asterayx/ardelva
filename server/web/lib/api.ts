@@ -12,6 +12,7 @@ export type { ChatMessage, Conversation, RunRecord, UserConfig, ScheduledTask, S
 export type { PendingCall, Attachment, ToolCall, RunStepLog } from "../../src/protocol";
 
 const OWNER_KEY = "ardelva.activeAccount";
+const OFFLINE_PROFILE_KEY = "ardelva.offlineProfile";
 let identity: { userId: string; token: string; local:boolean; synced:boolean; demo:boolean } | undefined;
 const storedToken = () => localStorage.getItem(TOKEN_KEY) ?? "";
 const TOKEN_KEY = "ardelva.token";
@@ -63,6 +64,7 @@ export const auth = {
       }
     } catch { /* 浏览器禁用存储 */ }
     localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(OFFLINE_PROFILE_KEY);
     if (identity) localStorage.removeItem(OWNER_KEY);
   },
   headers(h: Headers) {
@@ -93,10 +95,31 @@ export const auth = {
     localStorage.setItem(key, fresh);
     return fresh;
   },
-  signedIn(userId: string, storage?:string, demo = false) {
+  signedIn(userId: string, storage?:string, demo = false, email?: string | null) {
     identity = { userId, token: storedToken(),local:storage==="local" || (demo && storage!=="sync"), synced:storage==="sync", demo };
     localStorage.setItem(OWNER_KEY, userId);
     localStorage.removeItem(SIGNED_OUT_KEY);
+    try {
+      if (storage === "sync" && !demo) {
+        localStorage.setItem(OFFLINE_PROFILE_KEY, JSON.stringify({ userId, personalStorage: "sync", email: email ?? null }));
+      } else {
+        localStorage.removeItem(OFFLINE_PROFILE_KEY);
+      }
+    } catch { /* 存储不可用时忽略 */ }
+  },
+  /// 离线冷启动时用于恢复本机已有 SQLite 个人库副本的身份（不含任何密钥或令牌，退出/401 时立即清除）
+  offlineProfile(): { userId: string; personalStorage: "sync"; email: string | null } | null {
+    try {
+      if (localStorage.getItem(SIGNED_OUT_KEY) === "1") return null;
+      const raw = localStorage.getItem(OFFLINE_PROFILE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as { userId?: unknown; personalStorage?: unknown; email?: unknown };
+      if (typeof parsed.userId !== "string" || !parsed.userId || parsed.personalStorage !== "sync") return null;
+      if (localStorage.getItem(OWNER_KEY) !== parsed.userId) return null;
+      return { userId: parsed.userId, personalStorage: "sync", email: typeof parsed.email === "string" ? parsed.email : null };
+    } catch {
+      return null;
+    }
   },
   async logout() {
     const h = new Headers();

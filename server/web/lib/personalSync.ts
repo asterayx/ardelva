@@ -4,6 +4,7 @@ import { engine, withLibrary, readReplica, sqlAdapter, commitLocal, localRequest
 import { coordinateSync } from "./syncLease";
 import { syncTables } from "./deviceService";
 import { syncDocuments } from "./replicaNotes";
+import { warmOfflineShell } from "./offlineShell";
 import type { SyncState } from "../../core/sync";
 import { MAX_ATTACHMENT_BYTES } from "../../src/notes/paths";
 
@@ -202,8 +203,10 @@ function startSync(consent=false,mass=false,restore=false,audit=false,background
     failures=0;
     // A failed initial manifest may have had no changes to signal on retry.
     if (recovered) signalChange("notes");
-    if (useReplica.getState().phase!=="migration")
+    if (useReplica.getState().phase!=="migration") {
       useReplica.setState({phase:"synced",last:Date.now()});
+      warmOfflineShell();
+    }
   })().catch(e=>{
     if (current()) {
       const error=String(e?.message || e);

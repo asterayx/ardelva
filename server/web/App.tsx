@@ -25,6 +25,7 @@ import { restoreRecent } from "./lib/recent";
 import { restorePins } from "./lib/pins";
 import { restoreSidebar, useSidebar } from "./lib/sidebar";
 import { onShellOpen } from "./lib/shell";
+import { warmOfflineShell } from "./lib/offlineShell";
 import symbol from "./symbol.svg";
 import { ToastHost, TopBar } from "./ui/common";
 
@@ -150,7 +151,7 @@ export function App() {
     // 令牌过期后换账号登录，丢弃上一位用户的内存缓存。
     if (signedInUser.current && signedInUser.current !== userId) { location.reload(); return; }
     signedInUser.current = userId;
-    auth.signedIn(userId,personalStorage,!!demo);
+    auth.signedIn(userId,personalStorage,!!demo,email);
     setDemoOrg(demo ?? "");
     setUserEmail(email??null);
     bindAccount(userId);
@@ -189,10 +190,16 @@ export function App() {
       const isAuthOut = e instanceof APIError && (e.status === 401 || e.status === 403 || e.status === 409);
       if (e instanceof APIError && e.status === 409) setLoginFailure(e.message);
       if (isAuthOut) {
+        auth.clear();
         setState("out");
       } else {
-        setOfflineError(e instanceof Error ? e.message : String(e));
-        setState("offline");
+        const cached = !readingLink ? auth.offlineProfile() : null;
+        if (cached) {
+          signedIn(cached.userId, cached.personalStorage, undefined, cached.email);
+        } else {
+          setOfflineError(e instanceof Error ? e.message : String(e));
+          setState("offline");
+        }
       }
     });
     const off = () => {
@@ -207,12 +214,16 @@ export function App() {
     };
   }, [authAttempt]);
 
-  // 登录后空闲时先把笔记页的代码下载好（省流量模式不下），点「笔记」时直接显示
+  // 登录后空闲时先把笔记页的代码下载好（省流量模式不下），点「笔记」时直接显示，并预热离线壳缓存
   useEffect(() => {
     if (readingLink || state !== "in" || (navigator as { connection?: { saveData?: boolean } }).connection?.saveData) return;
     const connection = (navigator as Navigator & { connection?: { effectiveType?: string } }).connection;
     if (connection?.effectiveType?.includes("2g")) return;
-    const run = () => { if (document.visibilityState === "visible") void loadNotes().catch(() => undefined); };
+    const run = () => {
+      if (document.visibilityState === "visible") {
+        void loadNotes().then(() => warmOfflineShell()).catch(() => undefined);
+      }
+    };
     const ric = (window as { requestIdleCallback?: (f: () => void, o?: { timeout: number }) => number }).requestIdleCallback;
     const t = ric ? ric(run, { timeout: 8000 }) : window.setTimeout(run, 3000);
     return () => { if (ric) (window as unknown as { cancelIdleCallback: (n: number) => void }).cancelIdleCallback(t); else clearTimeout(t); };
