@@ -34,6 +34,7 @@
 "回传工具结果失败，重连后重试：%@" = "Couldn't send tool result, will retry after reconnecting: %@";
 "同步配置失败：%@" = "Couldn't sync settings: %@";
 "注册推送失败：%@" = "Couldn't register for push notifications: %@";
+"本地" = "Local";
 "服务器" = "Server";
 "部署好的 Worker 地址。网页版也在这个地址上。" = "The address of your deployed Worker. The web app is served at this address too.";
 "账号" = "Account";

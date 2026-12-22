@@ -1114,6 +1114,7 @@
 "未配置向量服务，只用关键词检索" = "No embedding service configured; using keyword search only";
 "未配置搜索服务时使用；可填 Key 提高额度" = "Used when no search service is configured; add a key for higher limits";
 "本周末" = "This weekend";
+"本地" = "Local";
 "本地通知" = "Local notifications";
 "本机" = "This device";
 "本机少了 %lld 个文件，暂时没有从服务器上删除" = "%lld files are missing on this device. They haven't been deleted from the server yet";

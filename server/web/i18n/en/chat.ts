@@ -252,6 +252,7 @@ export const chat: Record<string, string> = {
   "后退": "Back",
   "前进": "Forward",
   "已连接": "Connected",
+  "本地": "Local",
   "版本 {hash}，构建于 {time}": "Version {hash}, built {time}",
   "正在连接…": "Connecting…",
   "连接已断开，正在重试": "Disconnected, retrying",
