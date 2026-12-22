@@ -339,7 +339,7 @@ export async function personalRequest(path:string,init:RequestInit) {
     || path.startsWith("/notes/attach") && new Headers(init.headers).get("content-type")==="application/json"
     || /^\/tables\/.*\/(?:suggest|suggestions|history)(?:[/?]|$)/.test(path) || path.startsWith("/tables/import/suggest");
   if (!personal || job) {
-    if (write || job && /\/(history|trash|revisions|pdf)(?:[/?]|$)/.test(path)) {
+    if (write || path==="/light-apps/sources" || job && /\/(history|trash|revisions|pdf)(?:[/?]|$)/.test(path)) {
       init=await prepareCommand(path,init);
       check();
     }

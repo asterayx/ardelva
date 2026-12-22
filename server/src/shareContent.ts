@@ -23,6 +23,7 @@ export interface ShareFile { id: string; name: string; size?: number }
 export interface ShareMeta {
   expires: number; locked: number; visits: number; lastVisit: number; policyRev: number;
   id: string; kind: ShareKind; source: string; mode: ShareMode; title: string;
+  recipient?: string | null;
   inactive?: boolean; org: string | null; public: boolean; version: number; updated: number;
 }
 export interface ShareView extends Pick<ShareMeta, "mode" | "version" | "updated"> { content: ShareContent; files?: ShareFile[]; ticket?: string }

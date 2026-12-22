@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {fakeSql} from "./memory-helpers";
 import {TablesService} from "../src/tables";
 import {LightApps} from "../src/apps";
-import {exportCopy,installCopy} from "../src/apps/sharing";
+import {deviceCopy,exportCopy,installCopy} from "../src/apps/sharing";
 import {specialize,type SavedApp} from "../src/apps/types";
 import {validMode} from "../src/shareContent";
 
@@ -103,4 +103,15 @@ test("自带组织名录中英文列和自选列均可接收，列 ID 不随副�
   assert.ok(!JSON.stringify(exportCopy(app)).includes(name));
   assert.throws(()=>installCopy(apps,tables,copy,[{...b,fields:{name,value:name}}]));
   assert.throws(()=>installCopy(apps,tables,copy,[{...b,fields:{name,value:"foreign"}}]));
+});
+
+test("本机副本重新构建，只接受定义、版本和表数量，拒绝携带密钥或无效报价绑定",()=>{
+  const id=crypto.randomUUID();
+  const input={version:2,definition:original.definition,tables:1,author:"伪造作者",grants:["admin"],rows:["私人行"]};
+  const copy=deviceCopy(id,input);
+  assert.deepEqual(Object.keys(copy).sort(),["definition","tables","version"]);
+  assert.ok(copy.definition.inputs.every(f=>f.value===""));
+  assert.throws(()=>deviceCopy(id,{...input,tables:11}));
+  assert.throws(()=>deviceCopy(id,{...input,definition:{...original.definition,instructions:"token:abc"}}));
+  assert.throws(()=>deviceCopy(id,{...input,tables:0,definition:specialize(original.definition,"quote")}));
 });

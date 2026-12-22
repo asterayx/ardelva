@@ -147,6 +147,26 @@ export async function libraryFetch(path:string,init:RequestInit) {
     if (auth.changed()) throw Error("登录身份已更新");
     return (await import("./personalSync")).personalRequest(path,init);
   }
+  if(auth.localLibrary && auth.demoReader && /^\/light-apps(?:[/?]|$)/.test(path) && path!=="/light-apps/device"){
+    if(auth.changed())throw Error("登录身份已更新");
+    const user=auth.userId;
+    const {withLibrary,executeLocal}=await import("./device");
+    const check=()=>{if(auth.changed() || auth.userId!==user)throw Error("登录身份已更新");};
+    const remote=async <T>(action:string,data:string)=>{
+      check();
+      return api<T>("POST","/light-apps/device",{action,data},{signal:init.signal});
+    };
+    return withLibrary(user,store=>{
+      check();
+      return executeLocal(store,path,init,{
+        language:lang,
+        messages:async id=>{check();return (await API.conversation(id)).messages;},
+        complete:(action,data)=>remote<string>(action,data),
+        search:data=>remote("search",data),
+        read:(key,ticket)=>{check();return api("POST","/links/read",{key,ticket});},
+      });
+    },check);
+  }
   if(!auth.localLibrary||!personalPath(path))return fetch("/api"+path,init);
   if(auth.changed())throw new Error("登录身份已更新");
   const user=auth.userId;
