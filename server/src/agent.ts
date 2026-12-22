@@ -65,7 +65,7 @@ import { extractPage, readWebPage } from "./tools/web";
 import { defaultSandboxGetter } from "./tools/sandbox";
 import { pickDevice } from "./devicetools";
 import { noteSettings } from "./notes/template";
-import { pinFolderSettings } from "./notes/lang";
+import { langFromAcceptLanguage, pinFolderSettings } from "./notes/lang";
 import { NotesService } from "./notes";
 import { RecentService } from "./recent";
 import { SkillsService } from "./skills";
@@ -1180,6 +1180,20 @@ export class UserAgent extends DurableObject<Env> {
     }
     return this.confirmed;
   }
+  /// 新账号：在写任何内容（手帐、默认文件夹、模板）之前，按这台设备的语言定下账号语言。
+  /// 只做一次；用户自己选过的不改，老账号没有这个标记也不受影响
+  private chooseLanguage(req: Request) {
+    if (this.demoVisitor) return;
+    const c = this.store.config();
+    if (!this.store.getKV("language.pending")) return;
+    const lang = langFromAcceptLanguage(req.headers.get("accept-language"));
+    if (!lang) return;
+    this.store.deleteKV("language.pending");
+    if (c.settings.language) return;
+    this.store.setConfig({ ...c, settings: { ...c.settings, language: lang } });
+    this.store.bumpConfigRev();
+  }
+
   private confirmAccount() {
     if (this.confirmed || !this.userId) return;
     this.confirmed = true;
@@ -1501,6 +1515,7 @@ export class UserAgent extends DurableObject<Env> {
       verified = true;
       this.confirmAccount();
       maintain();
+      this.chooseLanguage(req);
       if (url.pathname === "/api/test-tokens" && req.method === "POST") {
         // Require a primary SSO browser session. A token cannot mint a successor.
         const issuer = this.sessions.get(sid);

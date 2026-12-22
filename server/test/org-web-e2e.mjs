@@ -143,7 +143,8 @@ try {
   await click("取消");
   await tab("用量");
   await page.getByText("0 次对话", { exact: true }).waitFor();
-  await page.evaluate(() => localStorage.setItem("ardelva.lang", "en"));
+  // 语言属于账号：中文浏览器第一次登录定成了中文，改成英文要改账号设置（只改本机的会被账号语言盖掉）
+  await dev.api("POST", "/config/ops", { ops: [{ op: "settings", patch: { language: "en" } }] });
   await page.reload();
   await page.getByText("1 member", { exact: false }).waitFor();
   await page.getByLabel("Organization overview").waitFor();

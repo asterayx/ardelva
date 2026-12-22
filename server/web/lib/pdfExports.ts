@@ -26,23 +26,35 @@ export const usePdfExports = create<State>((set, get) => ({
     const prev = get().byNote[job.noteId];
     // 同一篇更早的任务的事件晚到：不覆盖新的
     if (prev && prev.id !== job.id && prev.created > job.created) return;
+    // 同一个任务：已经完成或失败的不再退回「生成中」（生成得快时，结果的推送会比提交的返回先到）
+    if (prev && prev.id === job.id && finished(prev) && !finished(job)) return;
     set((s) => ({ byNote: { ...s.byNote, [job.noteId]: job } }));
-    if (mine.has(job.id) && (job.status === "done" || job.status === "error")) {
-      mine.delete(job.id);
-      if (job.status === "done") floatTip(t("「{title}」的 PDF 已生成", { title: job.title }), { label: t("下载"), run: () => void PdfExportsAPI.download(job) });
-      else floatTip(t("导出 PDF 失败：{error}", { error: job.error ?? "" }), undefined, true);
-    }
+    notify(job);
   },
 }));
 
+const finished = (job: PdfExport) => job.status === "done" || job.status === "error";
+
+/// 这个页面发起的导出完成或失败时提示一次
+function notify(job: PdfExport) {
+  if (!mine.has(job.id) || !finished(job)) return;
+  mine.delete(job.id);
+  if (job.status === "done") floatTip(t("「{title}」的 PDF 已生成", { title: job.title }), { label: t("下载"), run: () => void PdfExportsAPI.download(job) });
+  else floatTip(t("导出 PDF 失败：{error}", { error: job.error ?? "" }), undefined, true);
+}
+
 export const PdfExportsAPI = {
-  /// 提交导出；服务器没有沙盒时返回 null（网页退回浏览器打印）
+  /// 提交导出；服务器没有沙盒时返回 null（网页退回浏览器打印）。已经失败的（已提示过）返回 status 为 error 的任务
   submit: async (noteId: string, force = false): Promise<PdfExport | null> => {
     try {
       const { job } = await api<{ job: PdfExport }>("POST", "/notes/pdf-export", { id: noteId, ...(force ? { force: true } : {}) });
       if (job.status === "pending" || job.status === "running") mine.add(job.id);
       usePdfExports.getState().set(job);
-      return job;
+      // 结果在返回之前已经推过来了：完成的交给调用方直接下载，失败的现在提示
+      const now = usePdfExports.getState().byNote[job.noteId];
+      if (now?.id !== job.id || !finished(now)) return job;
+      if (now.status === "done") mine.delete(now.id); else notify(now);
+      return now;
     } catch (e) {
       if (e instanceof APIError && e.status === 503) return null;
       throw e;

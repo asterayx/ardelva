@@ -13,7 +13,7 @@ import {
 } from "lucide-react";
 import { MicButton, voiceStatus } from "./Voice";
 import { EffortPicker, effortLabel, effortToSend, useEffortChoice, useEffortChoices } from "./Effort";
-import { API, auth, newID, saveBlob, type ChatMessage, type PendingCall, type RunRecord, type OutputFile, type Attachment } from "../lib/api";
+import { API, auth, newID, saveBlob, openBlob, previewType, type ChatMessage, type PendingCall, type RunRecord, type OutputFile, type Attachment } from "../lib/api";
 import type { ConversationSubject, MessageContext } from "../../src/protocol";
 import { chatRows } from "../lib/chatRows";
 import { useStore } from "../lib/store";
@@ -586,18 +586,25 @@ function FileCard({ f }: { f: OutputFile }) {
   ) : null;
   const [busy, setBusy] = useState(false);
   const [zoom, setZoom] = useState<string | null>(null);
-  const download = async () => {
+  const fetchFile = async (use: (b: Blob, name: string) => void) => {
     if (!f.remoteKey) return;
     setBusy(true);
-    try { saveBlob(await API.blob(f.remoteKey), f.filename); } catch (e) { alert(errorText(e)); } finally { setBusy(false); }
+    try { use(await API.blob(f.remoteKey), f.filename); } catch (e) { alert(errorText(e)); } finally { setBusy(false); }
   };
+  const download = () => fetchFile(saveBlob);
+  // 图片、PDF、文本等点卡片在新标签页预览（和 App 点了用系统预览一样），旁边的图标下载
+  const viewable = !!previewType("", f.filename);
   const card = (
-    <button className="file-card" onClick={download} disabled={!f.remoteKey} title={f.remoteKey ? t("下载") : t("这个文件只在手机上")}>
-      <FileText size={18} strokeWidth={1.6} />
-      <span className="name">{f.filename}</span>
-      <span className="size">{f.remoteKey ? formatSize(f.size) : t("仅手机")}</span>
-      {f.remoteKey && (busy ? <Loader2 size={14} className="spin" /> : <Download size={14} />)}
-    </button>
+    <span className="file-card-wrap">
+      <button className="file-card" onClick={() => void fetchFile(viewable ? openBlob : saveBlob)} disabled={!f.remoteKey}
+        title={f.remoteKey ? (viewable ? t("预览") : t("下载")) : t("这个文件只在手机上")}>
+        <FileText size={18} strokeWidth={1.6} />
+        <span className="name">{f.filename}</span>
+        <span className="size">{f.remoteKey ? formatSize(f.size) : t("仅手机")}</span>
+        {f.remoteKey && (busy ? <Loader2 size={14} className="spin" /> : !viewable && <Download size={14} />)}
+      </button>
+      {f.remoteKey && viewable && <button className="icon-btn sm file-card-download" onClick={() => void download()} title={t("下载")} aria-label={t("下载")}><Download size={14} /></button>}
+    </span>
   );
   // 文件卡片 + 「存到笔记」
   const row = clipButton ? <div className="file-row">{card}{clipButton}{clipModal}</div> : card;
@@ -620,14 +627,22 @@ function FileCard({ f }: { f: OutputFile }) {
   );
 }
 
+/// 用户发的附件：能直接看的（图片、PDF、文本等）点了在新标签页预览，其他的下载
 function AttachmentCard({ a }: { a: Attachment }) {
-  const download = async () => { if (a.fileKey) saveBlob(await API.blob(a.fileKey), a.filename); };
+  const viewable = !!previewType("", a.filename);
+  const fetchFile = async (use: (b: Blob, name: string) => void) => {
+    if (!a.fileKey) return;
+    try { use(await API.blob(a.fileKey), a.filename); } catch (e) { alert(errorText(e)); }
+  };
   return (
-    <button className="file-card" onClick={download} disabled={!a.fileKey}>
-      <FileText size={18} strokeWidth={1.6} />
-      <span className="name">{a.filename}</span>
-      {a.summary && <span className="size">{a.summary}</span>}
-    </button>
+    <span className="file-card-wrap">
+      <button className="file-card" onClick={() => void fetchFile(viewable ? openBlob : saveBlob)} disabled={!a.fileKey} title={viewable ? t("预览") : t("下载")}>
+        <FileText size={18} strokeWidth={1.6} />
+        <span className="name">{a.filename}</span>
+        {a.summary && <span className="size">{a.summary}</span>}
+      </button>
+      {a.fileKey && viewable && <button className="icon-btn sm file-card-download" onClick={() => void fetchFile(saveBlob)} title={t("下载")} aria-label={t("下载")}><Download size={14} /></button>}
+    </span>
   );
 }
 

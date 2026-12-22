@@ -541,6 +541,10 @@ async function separateRound() {
     await alice.ok("POST", path + "/access", { version: 1, subject: "*", role: "editor" });
     const chat = await alice.ok("POST", path + "/create", { kind: "chat", title: "chat" });
     const ask = path + "/ask/" + chat.id;
+    // 审计日志：空间显示空间名；空间里的内容只显示所在空间名，不透露标题
+    const named = await alice.ok("GET", `${O}/audit?limit=20`);
+    assert.equal(named.find((a) => a.action === "space.create" && a.target === space.id)?.targetName, "room");
+    assert.equal(named.find((a) => a.action === "space.create.chat" && a.target === chat.id)?.targetName, "room");
     for (const kind of ["openaiTTS","appleTTS"]) {
       const item={id:uuid(),kind,name:"voice"};
       assert.equal((await alice.no("POST",O+"/config/ops",{baseRev:0,ops:[{op:"put",coll:"services",item}]})).status,403);

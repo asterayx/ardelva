@@ -440,6 +440,8 @@ table.plain .num { text-align: right; }
 .file-card:hover { border-color: var(--hairline-strong); }
 .file-card .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .file-card .size { color: var(--ink-3); font-size: var(--fs-xs); flex: none; }
+.file-card-wrap { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; }
+.file-card-download { color: var(--ink-3); flex: none; }
 .thumbs { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
 .thumb { width: 120px; height: 120px; object-fit: cover; border-radius: var(--r-xl); border: 1px solid var(--hairline); background: var(--code-bg); cursor: zoom-in; }
 
@@ -2845,6 +2847,8 @@ button.dt-chip { cursor: pointer; }
 .team h3,.team-card h3 { font-size:var(--fs-2xl); }
 .team-line,.team-tabs,.team-row { display:flex; align-items:center; flex-wrap:wrap; gap:8px; min-width:0; }
 .team-line>:first-child { margin-right:auto; }
+.team-card-title { display:grid; min-width:0; }
+.team-card-title b { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .team-line .input { min-width:110px; flex:1 1 140px; }
 .team-line .select { width:auto; max-width:100%; }
 .team small,.team-card small { color:var(--ink-3); line-height:var(--lh-loose); }

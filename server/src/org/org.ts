@@ -1340,8 +1340,13 @@ export class Org extends DurableObject<Env> {
 
   private auditRows(before: number, limit: number, since = Date.now() - AUDIT_KEEP): AuditEntry[] {
     return this.sql.exec<{ [K in keyof AuditEntry]: AuditEntry[K] }>(
-      `SELECT a.*, COALESCE(m.name, m.email) AS actorName, COALESCE(t.name, t.email) AS targetName
+      // 对象名在读的时候查：成员用名字或邮箱；空间用空间名；空间里的内容只给所在空间名，
+      // 不给标题（有的内容对管理员也隐藏），审计日志本身仍然只记编号。
+      `SELECT a.*, COALESCE(m.name, m.email) AS actorName,
+         COALESCE(t.name, t.email, sp.name, ip.name) AS targetName
        FROM audit a LEFT JOIN members m ON m.user_id = a.actor LEFT JOIN members t ON t.user_id = a.target
+         LEFT JOIN spaces sp ON sp.id = a.target
+         LEFT JOIN space_items it ON it.id = a.target LEFT JOIN spaces ip ON ip.id = it.space
        WHERE a.seq < ? AND a.at >= ? ORDER BY a.seq DESC LIMIT ?`, before, since, limit,
     ).toArray();
   }
