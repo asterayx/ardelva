@@ -315,7 +315,7 @@ export interface ScheduledTask {
   createdAt: number;
   nextRunAt: number | null;
   lastRunAt?: number | null;
-  /// ok / error / skipped（上一次还没跑完）
+  /// ok / error / cancelled / skipped（未能启动）
   lastStatus?: string | null;
 }
 

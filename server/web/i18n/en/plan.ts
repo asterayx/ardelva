@@ -1,5 +1,8 @@
 // English for the web UI: key = the Chinese source string, value = English. See web/lib/i18n.ts.
 export const plan: Record<string, string> = {
+  "换时段内请切到日视图调整时间。": "Switch to day view to adjust a time during the clock change.",
+  "时刻重复": "Repeated",
+  "时刻跳过": "Skipped",
   "无法撤销，请刷新并核对笔记。": "Could not undo. Refresh and check the note.",
   "上次已取消": "Last run cancelled",
   "上次跳过（对话忙或未能启动）": "Skipped because the chat was busy or the run could not start",
