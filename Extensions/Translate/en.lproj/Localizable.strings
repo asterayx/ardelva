@@ -1161,6 +1161,7 @@
 "核心资料共 %lld 字，超过了约 1500 字，建议精简。" = "Core facts total %lld characters, more than about 1,500. Consider trimming them.";
 "核心资料（%lld）" = "Core facts (%lld)";
 "核心资料（每次对话都带上）" = "Core fact (included in every chat)";
+"根目录" = "Root";
 "检查" = "Checking";
 "检查了 %lld 封新邮件，新建 %lld 条待办" = "Checked %lld new emails, created %lld tasks";
 "检查了 %lld 封新邮件，没有需要跟踪的" = "Checked %lld new emails, nothing to follow up";
@@ -1401,7 +1402,6 @@
 "看不懂的条件（已忽略）：" = "Unrecognized conditions (ignored): ";
 "看不懂的条件：%@" = "Unrecognized conditions: %@";
 "知识库" = "Knowledge";
-"知识库首页" = "Library home";
 "硅基流动 SenseVoice" = "SiliconFlow SenseVoice";
 "确定" = "OK";
 "确定清空吗？此操作无法撤销。" = "Erase everything? This can't be undone.";

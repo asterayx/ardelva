@@ -4,6 +4,7 @@ import { CloudCheck, CloudUpload, CloudSync, CloudAlert } from "lucide-react";
 import { backupDevice, conflictData, synchronize, useReplica } from "../../lib/personalSync";
 import { useNotes } from "../../lib/notes";
 import { lang } from "../../lib/i18n";
+import { saveBlob } from "../../lib/api";
 import { askConfirm, toast } from "../common";
 
 export default function ReplicaStatus({ indicator = false }: { indicator?: boolean }) {
@@ -35,11 +36,9 @@ export default function ReplicaStatus({ indicator = false }: { indicator?: boole
   }
   async function download(backup=false, drafts=false) {
     try {
-    const link=document.createElement("a");
-    link.href=URL.createObjectURL(backup?await backupDevice(drafts):new Blob([JSON.stringify(await conflictData(),null,2)],{type:"application/json"}));
-    link.download=drafts?"Ardelva-recovery.zip":backup?"Ardelva-personal-library.zip":"Ardelva-table-conflicts.json";
-    link.click();
-    setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+      const blob = backup ? await backupDevice(drafts) : new Blob([JSON.stringify(await conflictData(), null, 2)], { type: "application/json" });
+      const filename = drafts ? "Ardelva-recovery.zip" : backup ? "Ardelva-personal-library.zip" : "Ardelva-table-conflicts.json";
+      saveBlob(blob, filename);
     } catch(e) {toast(String(e));}
   }
   if (indicator) {

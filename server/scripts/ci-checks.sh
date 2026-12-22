@@ -93,6 +93,7 @@ case "${1:-}" in
     node test/chat-files-pane-e2e.mjs
     node test/web-english.mjs
     node test/web-a11y.mjs
+    node test/android-shell-web.mjs
     ;;
   session)
     npm run test:session

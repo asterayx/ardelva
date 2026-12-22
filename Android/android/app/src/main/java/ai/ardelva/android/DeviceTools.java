@@ -7,12 +7,24 @@ import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Environment;
+import android.print.PrintAttributes;
+import android.print.PrintManager;
+import android.provider.MediaStore;
+import android.webkit.WebView;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
+import androidx.core.content.FileProvider;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
 import java.time.Duration;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
@@ -23,9 +35,7 @@ import org.json.JSONObject;
 
 /**
  * 设备工具（服务器 `src/devicetools.ts` 的标准）在 Android 上的实现：剪贴板、本地定时通知、打开链接；
- * 以及系统通知本身。网页在 WebSocket hello 里上报能执行的工具（server/web/lib/shellTools.ts），
- * 服务器把调用交给这台设备时网页调用 `shell_device_tool`，结果文字交回服务器给模型看。
- * 都在主线程调用（剪贴板要求）。
+ * 以及系统通知、文件保存（Downloads/Ardelva）、系统分享和系统打印。
  */
 public final class DeviceTools {
 
@@ -35,6 +45,8 @@ public final class DeviceTools {
     private static final String CHANNEL_RUNS = "runs";
     /** 模型安排的提醒 */
     private static final String CHANNEL_REMINDERS = "reminders";
+    /** 文件导出保存完成 */
+    private static final String CHANNEL_DOWNLOADS = "downloads";
     private static final Duration MAX_DELAY = Duration.ofDays(30);
     private static final Set<String> OPENABLE = Set.of("http", "https", "mailto", "tel", "sms", "geo");
     private static final AtomicInteger ids = new AtomicInteger((int) (System.currentTimeMillis() / 1000 % 100_000) * 100);
@@ -78,6 +90,102 @@ public final class DeviceTools {
             default:
                 throw new IllegalArgumentException("这台设备不能执行 " + name);
         }
+    }
+
+    /** 保存网页导出的文件（PDF / Word / 表格 / 轻应用成果等）到手机下载目录，并弹出可点击打开的通知 */
+    public static String saveFile(Context c, String rawFilename, String rawMime, byte[] bytes) throws IOException {
+        if (bytes == null || bytes.length == 0) throw new IllegalArgumentException("文件内容为空");
+        if (bytes.length > Shell.MAX_SAVE_BYTES) throw new IllegalArgumentException("文件超过 50 MB 上限");
+        String filename = Shell.sanitizeFilename(rawFilename, "download");
+        String mime = Shell.safeMimeType(rawMime);
+        Uri savedUri;
+        if (Build.VERSION.SDK_INT >= 29) {
+            ContentResolver resolver = c.getContentResolver();
+            ContentValues values = new ContentValues();
+            values.put(MediaStore.Downloads.DISPLAY_NAME, filename);
+            values.put(MediaStore.Downloads.MIME_TYPE, mime);
+            values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Ardelva");
+            values.put(MediaStore.Downloads.IS_PENDING, 1);
+            savedUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+            if (savedUri == null) throw new IOException("无法创建下载文件");
+            try (OutputStream out = resolver.openOutputStream(savedUri)) {
+                if (out == null) throw new IOException("无法写入下载文件");
+                out.write(bytes);
+            } catch (IOException e) {
+                resolver.delete(savedUri, null, null);
+                throw e;
+            }
+            ContentValues done = new ContentValues();
+            done.put(MediaStore.Downloads.IS_PENDING, 0);
+            resolver.update(savedUri, done, null, null);
+        } else {
+            File dir = c.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+            if (dir == null) throw new IOException("无法访问下载目录");
+            if (!dir.exists() && !dir.mkdirs()) throw new IOException("无法创建下载目录");
+            File target = uniqueFile(dir, filename);
+            try (FileOutputStream out = new FileOutputStream(target)) {
+                out.write(bytes);
+            }
+            filename = target.getName();
+            savedUri = FileProvider.getUriForFile(c, c.getPackageName() + ".fileprovider", target);
+        }
+        notifyDownload(c, filename, savedUri, mime);
+        return filename;
+    }
+
+    private static File uniqueFile(File dir, String filename) {
+        File f = new File(dir, filename);
+        if (!f.exists()) return f;
+        int dot = filename.lastIndexOf('.');
+        String stem = dot > 0 ? filename.substring(0, dot) : filename;
+        String ext = dot > 0 ? filename.substring(dot) : "";
+        for (int i = 1; i < 1000; i++) {
+            File next = new File(dir, stem + " (" + i + ")" + ext);
+            if (!next.exists()) return next;
+        }
+        return new File(dir, stem + "-" + System.currentTimeMillis() + ext);
+    }
+
+    private static void notifyDownload(Context c, String filename, Uri uri, String mime) {
+        ensureChannels(c);
+        Intent view = new Intent(Intent.ACTION_VIEW)
+            .setDataAndType(uri, mime)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+        int id = ids.incrementAndGet();
+        PendingIntent pi = PendingIntent.getActivity(c, id, view, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        NotificationCompat.Builder n = new NotificationCompat.Builder(c, CHANNEL_DOWNLOADS)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("已保存文件")
+            .setContentText(filename)
+            .setAutoCancel(true)
+            .setContentIntent(pi);
+        try {
+            NotificationManagerCompat.from(c).notify(id, n.build());
+        } catch (SecurityException ignored) {
+            // 没有通知权限时文件已保存成功，不报错
+        }
+    }
+
+    /** 拉起 Android 系统分享面板（对应网页端 navigator.share） */
+    public static void share(Context c, String title, String text, String url) {
+        String payload = Shell.sharePayload(text, url);
+        Intent send = new Intent(Intent.ACTION_SEND);
+        send.setType("text/plain");
+        send.putExtra(Intent.EXTRA_TEXT, payload);
+        if (title != null && !title.trim().isEmpty()) {
+            send.putExtra(Intent.EXTRA_SUBJECT, title.trim());
+        }
+        Intent chooser = Intent.createChooser(send, (title != null && !title.trim().isEmpty()) ? title.trim() : "分享");
+        chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        c.startActivity(chooser);
+    }
+
+    /** 调用 Android 系统打印（支持「另存为 PDF」），对应网页端 window.print() */
+    public static void printWebView(Context c, WebView webView, String title) {
+        PrintManager pm = (PrintManager) c.getSystemService(Context.PRINT_SERVICE);
+        if (pm == null) throw new IllegalStateException("这台设备不支持系统打印");
+        String jobName = Shell.sanitizeFilename(title, "Ardelva");
+        pm.print(jobName, webView.createPrintDocumentAdapter(jobName), new PrintAttributes.Builder().build());
     }
 
     private static String schedule(Context c, JSONObject args) {
@@ -150,6 +258,9 @@ public final class DeviceTools {
         }
         if (nm.getNotificationChannel(CHANNEL_REMINDERS) == null) {
             nm.createNotificationChannel(new NotificationChannel(CHANNEL_REMINDERS, "提醒", NotificationManager.IMPORTANCE_HIGH));
+        }
+        if (nm.getNotificationChannel(CHANNEL_DOWNLOADS) == null) {
+            nm.createNotificationChannel(new NotificationChannel(CHANNEL_DOWNLOADS, "文件下载", NotificationManager.IMPORTANCE_DEFAULT));
         }
     }
 

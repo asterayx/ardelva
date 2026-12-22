@@ -2,6 +2,7 @@
 // 每台设备一个密码（只在建好时显示一次，服务器只存摘要），可以随时断开。连着设备时日程提醒由系统日历发出。
 import { useState } from "react";
 import { Trash2 } from "lucide-react";
+import { saveBlob } from "../lib/api";
 import { CalAPI, type CalDevice } from "../lib/calendar";
 import { errorText, formatTime, useConfirm } from "./common";
 import { t } from "../lib/i18n";
@@ -74,11 +75,7 @@ export function CalendarDevices({ devices, changed }: { devices: CalDevice[]; ch
   }
   function download() {
     if (!created) return;
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(new Blob([mobileconfig(created)], { type: "application/x-apple-aspen-config" }));
-    a.download = "Ardelva.mobileconfig";
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    saveBlob(new Blob([mobileconfig(created)], { type: "application/x-apple-aspen-config" }), "Ardelva.mobileconfig");
   }
   const user = created ? (/\/api\/dav\/([0-9a-f]{64})\//.exec(created.url)?.[1] ?? "") : "";
   return (

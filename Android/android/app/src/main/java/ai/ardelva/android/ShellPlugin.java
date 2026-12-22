@@ -21,6 +21,7 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import org.json.JSONObject;
@@ -28,12 +29,16 @@ import org.json.JSONObject;
 /**
  * 壳和网页之间的桥（Capacitor 插件 `ArdelvaShell`）。
  *
- * 服务器网页（只有服务器那个源）通过 `invoke({ cmd, args })` 调用和 Windows 版同名的三个命令，
+ * 服务器网页（只有服务器那个源）通过 `invoke({ cmd, args })` 调用壳的命令，
  * 协议见 server/PROTOCOL.md「App 壳与网页的桥接」，网页那一侧在 server/web/lib/shell.ts：
  * - `shell_login({ returnTo })`：系统浏览器（Custom Tab）走 `/auth/login?client=android` + PKCE，
  *   服务器跳回 `ardelva://auth?code=…`，壳用 verifier 兑换设备令牌，在同源网页中立即换成 HttpOnly 会话。
  * - `shell_notify({ title, body, path })`：系统通知，点了打开 path。
  * - `shell_device_tool({ name, arguments })` → `{ value: 结果文字 }`：设备工具，见 {@link DeviceTools}。
+ * - `shell_save_file({ filename, mime, base64 })` → `{ value: 文件名 }`：保存导出文件到手机 Downloads/Ardelva。
+ * - `shell_print({ title })`：拉起 Android 系统打印（支持存为 PDF）。
+ * - `shell_share({ title, text, url })`：拉起 Android 系统分享面板。
+ * - `shell_recording({ active, title })`：启停会议录音前台服务，锁屏/切后台时保活麦克风采集。
  *
  * 内置连接页（https://localhost）只能调用 `getServer`、`setServer`。
  */
@@ -134,6 +139,40 @@ public class ShellPlugin extends Plugin {
                     JSObject r = new JSObject();
                     r.put("value", text);
                     call.resolve(r);
+                }
+                case "shell_save_file" -> {
+                    String filename = args.optString("filename", "download");
+                    String mime = args.optString("mime", "application/octet-stream");
+                    String base64 = args.optString("base64", "");
+                    if (base64.isEmpty()) {
+                        call.reject("文件内容为空");
+                        return;
+                    }
+                    io.execute(() -> {
+                        try {
+                            byte[] bytes = Base64.getDecoder().decode(base64);
+                            String saved = DeviceTools.saveFile(getContext(), filename, mime, bytes);
+                            JSObject r = new JSObject();
+                            r.put("value", saved);
+                            call.resolve(r);
+                        } catch (Exception e) {
+                            call.reject(e.getMessage() == null ? e.toString() : e.getMessage());
+                        }
+                    });
+                }
+                case "shell_print" -> {
+                    DeviceTools.printWebView(getActivity(), getBridge().getWebView(), args.optString("title", "Ardelva"));
+                    call.resolve();
+                }
+                case "shell_share" -> {
+                    DeviceTools.share(getActivity(), args.optString("title", ""), args.optString("text", ""), args.optString("url", ""));
+                    call.resolve();
+                }
+                case "shell_recording" -> {
+                    boolean active = args.optBoolean("active", false);
+                    if (active) RecordingService.start(getContext(), args.optString("title", ""));
+                    else RecordingService.stop(getContext());
+                    call.resolve();
                 }
                 default -> call.reject("壳没有命令 " + cmd);
             }

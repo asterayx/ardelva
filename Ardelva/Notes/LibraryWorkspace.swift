@@ -1,25 +1,26 @@
 import SwiftUI
 
-/// Each split view owns its browsing location. Folder expansion is a separate,
-/// account-scoped preference and never changes as a side effect of navigation.
-enum LibraryPlace: Equatable {
-    case home
-    case personal(String)
-    case room(id: String, folder: String)
-    case network(path: String, title: String)
-}
-
 @MainActor @Observable
 final class LibraryWorkspace {
-    var current: LibraryPlace = .home
+    var current: LibraryPlace = .root
     var request: LibraryPlace?
     var fileSort = LibraryFileSort()
     let catalog = LibraryCatalog()
+
+    func openFiles(in library: LibraryNavigation) {
+        if library.tab != "files" { library.tab = "files" }
+        request = .root
+    }
 }
 
 @MainActor @Observable
 final class LibraryCatalog {
     private var membership: LibraryMembership?
+    /// Keep the personal list hidden while resolving a saved enterprise selection.
+    func awaitingMembership(for library: LibraryNavigation) -> Bool {
+        library.organization != nil && membership == nil
+    }
+
     var organizations: [LibraryMembership.Organization] { membership?.available ?? [] }
     func selected(_ library: LibraryNavigation) -> LibraryMembership.Organization? {
         membership?.selected(library.organization)
@@ -53,7 +54,7 @@ final class LibraryCatalog {
             let mine = try await api.request("GET", "/orgs", as: LibraryMembership.self)
             guard revision == ticket, !Task.isCancelled else { return }
             membership = mine
-            guard let first = mine.selected(preferred ?? org) else {
+            guard let first = mine.selected(preferred) else {
                 rooms = []
                 org = nil
                 return
@@ -164,53 +165,20 @@ extension EnvironmentValues {
     }
 }
 
-struct LibraryGrid<Content: View>: View {
-    @ViewBuilder var content: () -> Content
-    var body: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 190), spacing: 12)], spacing: 12, content: content)
-            .padding(.vertical, 10)
-            .listRowSeparator(.hidden)
-    }
-}
-
-struct LibraryTile: View {
+/// Spaces use the same Finder rows as subfolders. Opening the root doesn't
+/// require fetching every space's contents.
+struct LibraryRoomRows: View {
     @Environment(LibraryWorkspace.self) private var workspace
-    let name: String
-    let symbol: String
-    let place: LibraryPlace
-    var tone: Color = Theme.lake
+    let rooms: [LibraryRoom]
 
     var body: some View {
-        Button { workspace.request = place } label: {
-            HStack(spacing: 10) {
-                Image(systemName: symbol).shortcutIcon(tone)
-                Text(name).appFont(.body, weight: .medium).lineLimit(1)
-                Spacer(minLength: 0)
+        let ordered = workspace.fileSort.ordered(rooms, modified: { _ in nil }, size: { _ in nil })
+        ForEach(ordered) { room in
+            Button { workspace.request = .room(id: room.id, folder: "") } label: {
+                LibraryFileRow(name: room.name, symbol: "person.2", modified: nil, size: nil,
+                               owner: workspace.catalog.contents[room.id]?.ownerName ?? room.owner ?? "—")
             }
-            .padding(14).shortcutTile()
-        }
-        .buttonStyle(.plain)
-        .help(name)
-    }
-}
-
-struct LibraryOverview: View {
-    @Environment(LibraryWorkspace.self) private var workspace
-    @Environment(NotesStore.self) private var notes
-    var body: some View {
-        LibraryGrid {
-            if let org = workspace.catalog.selected(notes.library)?.id {
-                if workspace.catalog.org == org {
-                    ForEach(workspace.catalog.rooms) { room in
-                        LibraryTile(name: room.name, symbol: "person.2",
-                                    place: .room(id: room.id, folder: ""))
-                    }
-                }
-            } else {
-                LibraryTile(name: String(localized: "个人知识库"),
-                            symbol: notes.deviceOnly ? "internaldrive" : "person",
-                            place: .personal(""), tone: Theme.leaf)
-            }
+            .buttonStyle(.plain)
         }
     }
 }
@@ -231,9 +199,9 @@ struct LibraryRoomPane: View {
                 let url = "/spaces?org=" + org + "&space=" + id
                 HStack {
                     Button {
-                        workspace.request = folder.isEmpty ? .home : .room(id: id, folder: NotePaths.parent(folder))
+                        workspace.request = workspace.current.parent(in: catalog.rooms)
                     } label: {
-                        Label(folder.isEmpty ? String(localized: "知识库首页") : room.name + " / " + folder,
+                        Label(folder.isEmpty ? room.name : room.name + " / " + folder,
                               systemImage: "chevron.left").lineLimit(1).truncationMode(.middle)
                     }
                     Spacer()
@@ -249,7 +217,7 @@ struct LibraryRoomPane: View {
                     Button("重试") { Task { await catalog.loadRoom(id, api: cloud.api) } }
                 } else { ProgressView() }
             } else {
-                Button("知识库首页") { workspace.request = .home }
+                Button("根目录") { workspace.request = .root }
             }
         }.listRowBackground(Theme.canvas)
         }
@@ -262,19 +230,23 @@ struct LibraryRoomPane: View {
     }
 
     @ViewBuilder private func contents(_ items: [LibraryEntry], url: String, owner: String) -> some View {
+        let children = folder.isEmpty ? LibraryRoom.children(of: id, in: catalog.rooms) : []
         if notes.library.tab == "tags" {
+            LibraryRoomRows(rooms: children)
             let tags = Set(items.flatMap { $0.tags ?? [] }).sorted()
             ForEach(tags, id: \.self) { tag in
                 Section("#" + tag) { files(items.filter { $0.tags?.contains(tag) == true }, url: url) }
             }
-            if tags.isEmpty { Text("没有找到").foregroundStyle(.secondary) }
+            if tags.isEmpty && children.isEmpty { Text("没有找到").foregroundStyle(.secondary) }
         } else {
             let level = LibraryLevel(items, folder: folder, tab: notes.library.tab)
             let sort = workspace.fileSort
             let folders = sort.ordered(level.folders, modified: { $0.modified }, size: { _ in nil })
             let documents = sort.ordered(level.files.filter { !$0.isReadme }, modified: { $0.modified }, size: { $0.size })
-            if !folders.isEmpty || !level.files.isEmpty { LibraryFileHeader(enterprise: true) }
+            let empty = children.isEmpty && folders.isEmpty && level.files.isEmpty
+            if !empty { LibraryFileHeader(enterprise: true) }
             files(level.files.filter(\.isReadme), url: url, owner: owner)
+            LibraryRoomRows(rooms: children)
             ForEach(folders, id: \.name) { sub in
                 Button { workspace.request = .room(id: id, folder: NotePaths.join(folder, sub.name)) } label: {
                     LibraryFileRow(name: sub.name, symbol: "folder.fill", modified: sub.modified,
@@ -283,7 +255,7 @@ struct LibraryRoomPane: View {
                 .buttonStyle(.plain)
             }
             files(documents, url: url, owner: owner)
-            if level.files.isEmpty && level.folders.isEmpty { Text("没有找到").foregroundStyle(.secondary) }
+            if empty { Text("没有找到").foregroundStyle(.secondary) }
         }
     }
 

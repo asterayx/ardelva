@@ -2,7 +2,7 @@
 import type { ViewSpecV1, ViewResultV1 } from "../../src/views/protocol";
 import { create } from "zustand";
 import { navigate } from "wouter/use-browser-location";
-import { api, auth, libraryFetch, APIError } from "./api";
+import { api, auth, libraryFetch, APIError, saveBlob } from "./api";
 import { t } from "./i18n";
 import type { ImportPlan, ImportPreview } from "../../src/tables/importPlan";
 import type { Column, FormulaSuggestion, QueryResult, RowLogEntry, RowOut, RowSuggestionView, TableMeta, TableView, ViewFilter, ViewSort } from "../../src/tables/types";
@@ -118,11 +118,7 @@ export const Tables = {
     const res = await libraryFetch(`${path}`, { headers: h });
     if (!res.ok) throw new APIError(t("下载失败（{status}）", { status: res.status }), res.status);
     const name = decodeURIComponent(/filename\*=UTF-8''([^;]+)/.exec(res.headers.get("content-disposition") ?? "")?.[1] ?? `table.${format}`);
-    const url = URL.createObjectURL(await res.blob());
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = format==="table.json"?`${(title||"table").replace(/[\\/:*?"<>|]/g,"_")}.table.json`:name;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    const filename = format==="table.json"?`${(title||"table").replace(/[\\/:*?"<>|]/g,"_")}.table.json`:name;
+    saveBlob(await res.blob(), filename);
   },
 };
