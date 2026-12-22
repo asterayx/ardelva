@@ -187,6 +187,7 @@ test('site, sharing and account tests follow their dependencies',()=>{
  assert.deepEqual(groups('server/test/team-facts-web.mjs'),['core','sharing']);
  assert.deepEqual(groups('server/test/mobile-navigation.mjs'),['core','web']);
  assert.deepEqual(groups('server/test/web-english.mjs'),['core','web']);
+ assert.deepEqual(groups('server/test/web-a11y.mjs'),['core','web']);
  assert.deepEqual(groups('server/test/web-campaigns.mjs'),['core','workflows']);
  assert.deepEqual(groups('server/test/compose-embed.mjs'),['core','embed']);
  assert.deepEqual(groups('server/test/visual-diff.mjs','server/scripts/visual-compare.sh','server/test/web-visual.mjs'),['core']);

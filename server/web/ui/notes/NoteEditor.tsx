@@ -542,7 +542,7 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
           copy: (e,view) => !!copySource && copySelection(e,view,copySource,nativeDocumentCopy),
           paste: (e, view) => (!!copySource && pasteDocument(e,view,copySource,cb.current.onUpload,msg=>cb.current.onState("error",msg),!!nativeDocumentCopy)) || pasteFiles([...(e.clipboardData?.files ?? [])], view) || pasteHtml(e.clipboardData, view, e),
         }),
-        EditorView.contentAttributes.of({ spellcheck: "false", autocapitalize: "sentences" }),
+        EditorView.contentAttributes.of({ spellcheck: "false", autocapitalize: "sentences", "aria-label": tr("正文"), "aria-multiline": "true" }),
       ];
       // 起始光标放在属性（开头的 --- 块）之后，不落在属性里
       const view: EditorView = new EditorView({ state: EditorState.create({ doc: initial, extensions, selection: { anchor: bodyStart(initial) } }), parent: host.current });
