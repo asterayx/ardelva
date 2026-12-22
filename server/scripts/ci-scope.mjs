@@ -72,7 +72,7 @@ const byPath = [
   [/^server\/test\/(team-web|links-web)\.mjs$/, ['sharing']],
   [/^server\/test\/(document-attachments|drop-attachments|note-attachments-web|library-templates|copy-children|document-preview)\.mjs$/, ['library']],
   [/^server\/test\/(team-document-menu|team-facts-web|brand-default|brand-starter-web)\.mjs$/, ['sharing']],
-  [/^server\/test\/(mobile-navigation|app-settings-e2e|browser-fullscreen|chat-e2e|web-english)\.mjs$/, ['web']],
+  [/^server\/test\/(mobile-navigation|app-settings-e2e|browser-fullscreen|chat-e2e|web-english|web-a11y)\.mjs$/, ['web']],
   [/^server\/test\/(demo-review-web|plan-web|plan-mail|web-campaigns|web-grid|web-vocabulary)\.mjs$/, ['workflows']],
   [/^server\/test\/compose-embed\.mjs$/, ['embed']],
   [/^server\/test\/(fact-clock|rag-index-workerd)\.mjs$/, ['api']],

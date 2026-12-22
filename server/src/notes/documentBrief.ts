@@ -2,6 +2,15 @@ import { parentDir } from "./paths";
 
 export const isDocument = (path: string) => /\.(pdf|pptx?)$/i.test(path);
 export const inbox = "待整理";
+
+/// 一次导入的文件夹：导入资料/本机日期 时-分-秒（文件名里不用冒号和点）；同一秒已有同名的加序号
+export function importFolder(now: Date, taken: (dir: string) => boolean): string {
+  const p = (n: number) => String(n).padStart(2, "0");
+  const base = `导入资料/${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())} ${p(now.getHours())}-${p(now.getMinutes())}-${p(now.getSeconds())}`;
+  let dir = base;
+  for (let i = 2; taken(dir); i++) dir = `${base} (${i})`;
+  return dir;
+}
 export interface Brief {
   summary: string;
   points: { page: number; text: string }[];

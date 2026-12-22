@@ -119,7 +119,7 @@ try {
     await row.dispatchEvent("click", {detail:1});
     assert.ok(await row.locator(".pop-menu").isVisible());
     await page.keyboard.press("Escape");
-    assert.ok(await row.evaluate(el => el === document.activeElement));
+    assert.ok(await row.evaluate(el => el.querySelector(":scope > .name") === document.activeElement));
     await page.mouse.move(0, 0);
     if (process.env.WEB_SHOTS) await page.screenshot({path:process.env.WEB_SHOTS+"/library-"+width+".png"});
     await page.evaluate(() => document.fonts.ready);
