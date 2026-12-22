@@ -337,12 +337,16 @@ details:not(.reasoning)[open] > summary::before { transform: rotate(45deg); }
 .stat .label { font-size: var(--fs-xs); color: var(--ink-3); }
 .stat .value { font-size: var(--fs-4xl); font-weight: 500; font-variant-numeric: tabular-nums; margin-top: 2px; letter-spacing: -0.01em; }
 .stat .sub { font-size: var(--fs-xs); color: var(--ink-3); }
-.bars { display: flex; align-items: flex-end; gap: 6px; height: 120px; padding: 12px 14px 0; }
+.bars { display: flex; align-items: flex-end; gap: 2px; height: 120px; padding: 12px 14px 0; }
 .bars .bar { flex: 1; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: 4px; height: 100%; }
 .bars .bar i { width: 100%; max-width: 28px; background: var(--accent); opacity: 0.75; border-radius: var(--r-xs) var(--r-xs) 1px 1px; min-height: 1px; }
 .bars .bar i.err { background: var(--danger); opacity: 0.7; border-radius: 1px; }
-.bars-x { display: flex; gap: 6px; padding: 6px 14px 12px; font-size: var(--fs-2xs); color: var(--ink-3); }
-.bars-x span { flex: 1; text-align: center; font-variant-numeric: tabular-nums; }
+.bars-x { display: flex; gap: 2px; padding: 6px 14px 12px; font-size: var(--fs-2xs); color: var(--ink-3); }
+.bars-x span { flex: 1; min-width: 0; display: flex; justify-content: center; font-variant-numeric: tabular-nums; }
+.bars-x span i { font-style: normal; white-space: nowrap; }
+.bars-x span:first-child { justify-content: flex-start; }
+.bars-x span:last-child { justify-content: flex-end; }
+.bars .bar:focus-visible { outline: 2px solid var(--action); }
 table.plain { width: 100%; border-collapse: collapse; font-size: var(--fs-md); font-variant-numeric: tabular-nums; }
 table.plain th { text-align: left; font-weight: 500; color: var(--ink-3); font-size: var(--fs-xs); padding: 8px 14px; border-bottom: 1px solid var(--hairline); white-space: nowrap; }
 /* 数字列不折行（「次数」「1.6 秒」挤成两行很难读），放不下时整表横向滚动 */

@@ -1,5 +1,7 @@
 // English for the web UI: key = the Chinese source string, value = English. See web/lib/i18n.ts.
 export const chat: Record<string, string> = {
+  "暂时无法核实审批结果，请先刷新状态。": "Could not verify the decision. Reload the status first.",
+  "提交失败，仍在等待确认，请重试。": "Decision not received. Please try again.",
   "核实勾选客户的工作邮箱，付费查询前先问我": "Check selected work emails. Ask before paid lookups.",
   "为勾选客户分别起草邮件，写入邮件主题和邮件正文列，不发送": "Draft individual emails in Subject and Body for selected rows. Do not send.",
   "根据客户画像寻找潜在客户，先核对条件和已有记录": "Find prospects after checking criteria and existing records.",

@@ -1,7 +1,11 @@
 // 全局状态：对话列表、各对话的消息、运行状态。WebSocket 事件和 REST 结果都汇到这里
 import { applyDeltas, type Delta } from "./joinDelta";
 import { create } from "zustand";
-import { API, type ChatMessage, type ConversationSummary, type Conversation, type RunRecord } from "./api";
+import { API, auth, type PendingCall, type ChatMessage, type ConversationSummary, type Conversation, type RunRecord } from "./api";
+
+export function callKey(run: RunRecord, p: PendingCall): string {
+  return JSON.stringify([auth.userId, run.convId, run.logId, run.step, p.kind, p.requestId ?? p.callId]);
+}
 
 interface State {
   conversations: ConversationSummary[];

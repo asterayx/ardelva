@@ -16,7 +16,7 @@ import { EffortPicker, effortLabel, effortToSend, useEffortChoice, useEffortChoi
 import { API, auth, newID, saveBlob, openBlob, previewType, type ChatMessage, type PendingCall, type RunRecord, type OutputFile, type Attachment } from "../lib/api";
 import type { ConversationSubject, MessageContext } from "../../src/protocol";
 import { chatRows } from "../lib/chatRows";
-import { useStore } from "../lib/store";
+import { callKey, useStore } from "../lib/store";
 import { pinMenuItem, usePins } from "../lib/pins";
 import { sync } from "../lib/sync";
 import { toolIcon, toolSubject, toolTitle, webExecutable, runWebTool } from "../lib/tools";
@@ -450,12 +450,12 @@ function MessageTools({ convId, m, onInsert }: { convId: string; m: ChatMessage;
 }
 
 /// 等用户点「允许」的调用（已经点过、还没收到服务器更新的不算）
-const needsAnswer = (p: PendingCall, handled: Record<string, true>) => (p.kind === "approval" || p.confirm) && !handled[p.callId];
+const needsAnswer = (run: RunRecord, p: PendingCall, handled: Record<string, true>) => (p.kind === "approval" || p.confirm) && !handled[callKey(run, p)];
 
 function Reasoning({ steps, run }: { steps: ChatMessage[]; run: RunRecord | null }) {
   const [open, setOpen] = useState(false);
   const handled = useStore((s) => s.handled);
-  const asking = run?.pending?.some((p) => needsAnswer(p, handled));
+  const asking = run?.pending?.some((p) => needsAnswer(run, p, handled));
   return (
     <details className="reasoning chat-process" onToggle={(e) => setOpen(e.currentTarget.open)}>
       <summary>
@@ -511,7 +511,7 @@ function ProcessSteps({ steps, run }: { steps: ChatMessage[]; run: RunRecord | n
           <div key={m.id} className="process-step">
             {m.reasoning && <div className="process-text">{m.reasoning}</div>}
             {m.toolCalls.map((c) => <ToolLine key={c.id} name={c.name} args={c.arguments} result={results.get(c.id) ?? run?.results?.[c.id]}
-              asking={!!run?.pending?.some((p) => p.callId === c.id && needsAnswer(p, handled))} />)}
+              asking={!!run?.pending?.some((p) => p.callId === c.id && needsAnswer(run, p, handled))} />)}
           </div>
         );
       })}
@@ -650,26 +650,37 @@ function AttachmentCard({ a }: { a: Attachment }) {
 
 function RunFooter({ convId, run, showStatus }: { showStatus: boolean; convId: string; run: RunRecord }) {
   const handled = useStore((s) => s.handled);
-  const pending = run.pending.filter(p => !handled[p.callId] &&
+  const pending = run.pending.filter(p => !handled[callKey(run, p)] &&
     (!(NotesAPI.isLocalNoteWrite(p.name) || NotesAPI.isLocalFolderTool(p.name)) || (p.confirm && run.localLibraryId === auth.localLibraryId)));
   return (
     <>
       {pending.map((p) => p.kind === "approval"
-        ? <ApprovalCard key={p.callId} convId={convId} p={p} />
-        : <ClientCallCard key={p.callId} convId={convId} p={p} />)}
+        ? <ApprovalCard key={callKey(run, p)} identity={callKey(run, p)} convId={convId} p={p} />
+        : <ClientCallCard key={callKey(run, p)} identity={callKey(run, p)} convId={convId} p={p} />)}
       {showStatus && pending.length === 0 && <div className="working"><i />{run.status || t("思考中…")}</div>}
     </>
   );
 }
 
-function ApprovalCard({ convId, p }: { convId: string; p: PendingCall }) {
+function ApprovalCard({ convId, p, identity }: { convId: string; p: PendingCall; identity: string }) {
   const [busy, setBusy] = useState(false);
-  const answer = async (approved: boolean) => {
+  const [problem, setProblem] = useState<"unknown" | "pending" | null>(null);
+  async function check() {
     setBusy(true);
     try {
-      await API.approve(convId, p.callId, approved);
-      useStore.getState().markHandled(p.callId);
-    } finally { setBusy(false); }
+      await useStore.getState().loadConversation(convId);
+      setProblem("pending");
+    } catch { setProblem("unknown"); }
+    finally { setBusy(false); }
+  }
+  const answer = async (approved: boolean) => {
+    setBusy(true);
+    setProblem(null);
+    try {
+      await API.approve(convId, p.callId, approved, p.requestId);
+      useStore.getState().markHandled(identity);
+    } catch { await check(); }
+    finally { setBusy(false); }
   };
   return (
     <div className="call-card">
@@ -678,9 +689,12 @@ function ApprovalCard({ convId, p }: { convId: string; p: PendingCall }) {
         ? (p.deviceName ? t("已请你在「{device}」上确认，也可以在这里处理。", { device: p.deviceName }) : t("已请你在另一台设备上确认，也可以在这里处理。"))
         : t("助理想执行下面的操作，需要你确认。")}</div>
       {p.detail && <div className="detail">{p.detail}</div>}
+      {problem && <div role="alert" className="error">{problem === "unknown"
+        ? t("暂时无法核实审批结果，请先刷新状态。") : t("提交失败，仍在等待确认，请重试。")}</div>}
       <div className="actions">
+        {problem === "unknown" ? <button className="btn" disabled={busy} onClick={check}>{t("刷新")}</button> : <>
         <button className="btn" disabled={busy} onClick={() => answer(false)}>{t("拒绝")}</button>
-        <button className="btn primary" disabled={busy} onClick={() => answer(true)}>{t("允许")}</button>
+        <button className="btn primary" disabled={busy} onClick={() => answer(true)}>{t("允许")}</button></>}
       </div>
     </div>
   );
@@ -694,7 +708,7 @@ function callHint(p: PendingCall, canRun: boolean): string {
   return device ? t("这一步需要在「{device}」上完成：打开那台设备上的 Ardelva 就会继续。", { device }) : t("这一步需要在手机上完成：打开那台设备上的 Ardelva 就会继续。");
 }
 
-function ClientCallCard({ convId, p }: { convId: string; p: PendingCall }) {
+function ClientCallCard({ convId, p, identity }: { convId: string; p: PendingCall; identity: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // App 壳里由壳执行（不受网页剪贴板权限、弹窗拦截限制），否则用网页能力
@@ -704,7 +718,7 @@ function ClientCallCard({ convId, p }: { convId: string; p: PendingCall }) {
   const canRun = localFolder || localNote || inShell || webExecutable.has(p.name);
   const finish = async (text: string, isError: boolean) => {
     await API.toolResult(convId, p.callId, text, isError);
-    useStore.getState().markHandled(p.callId);
+    useStore.getState().markHandled(identity);
   };
   const runHere = async () => {
     setBusy(true);

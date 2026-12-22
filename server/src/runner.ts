@@ -268,31 +268,33 @@ export class Runner {
     }
     run.results[callId] = { text: truncate(r.text || ""), isError: !!r.isError, files: r.files ?? null };
     run.pending = run.pending.filter((x) => x.callId !== callId);
-    this.logTool(run, p.name, "client", this.elapsed(callId), !!r.isError);
+    this.logTool(run, p.name, "client", this.elapsed(p.requestId ?? callId), !!r.isError);
     this.afterPendingChange(run);
     return { ok: true };
   }
 
   /// 用户对服务端工具的确认
-  async approval(convId: string, callId: string, approved: boolean): Promise<{ ok: true } | { error: string }> {
+  async approval(convId: string, callId: string, approved: boolean, requestId?: string): Promise<{ ok: true } | { error: string }> {
     const run = this.currentRun(convId);
     if (!run) return { error: "任务已经结束" };
-    const p = run.pending.find((x) => x.callId === callId && x.kind === "approval");
+    const p = run.pending.find((x) => x.callId === callId && x.kind === "approval" && (requestId === undefined || requestId === x.requestId));
     if (!p) return { ok: true };
     run.pending = run.pending.filter((x) => x.callId !== callId);
     if (!approved) {
       run.results[callId] = { text: REJECTED, isError: true };
-      this.logTool(run, p.name, "server", this.elapsed(callId), true);
+      this.logTool(run, p.name, "server", this.elapsed(p.requestId ?? callId), true);
       this.afterPendingChange(run);
       return { ok: true };
     }
+    this.callStarted.delete(p.requestId ?? callId);
     // 确认后在后台执行（可能耗时），先把状态改回运行中。执行期间这个调用既不在 pending 里也还没有结果：
     // 记在 inflight 里，其他调用先完成时不能就此继续下一步（afterPendingChange 会等它）
     run.status = this.t("调用工具 {name}…", { name: p.name });
     this.store.saveRun(run);
     this.h.emit({ type: "run", convId, run });
     const abort = new AbortController();
-    this.inflight.set(callId, { convId, abort });
+    const key = JSON.stringify([convId, callId]);
+    this.inflight.set(key, { convId, abort });
     let res: ToolOutput | Delegated;
     const before = { ...run.drafts };
     let tool: AgentToolDef | undefined;
@@ -307,7 +309,7 @@ export class Runner {
     } catch (e) {
       res = { text: `工具执行出错：${(e as Error)?.message ?? e}`, isError: true };
     } finally {
-      if (this.inflight.get(callId)?.abort === abort) this.inflight.delete(callId);
+      if (this.inflight.get(key)?.abort === abort) this.inflight.delete(key);
     }
     const fresh = this.currentRun(convId);
     if (!fresh || fresh.logId !== run.logId || abort.signal.aborted) return { ok: true };
@@ -320,7 +322,7 @@ export class Runner {
     }
     if (res instanceof Delegated) {
       const call = this.delegate(fresh, p, res);
-      this.callStarted.set(callId, Date.now());
+      this.callStarted.set(call.requestId ?? callId, Date.now());
       this.afterPendingChange(fresh);
       this.h.emit({ type: "client_call", convId, call });
       return { ok: true };
@@ -380,7 +382,7 @@ export class Runner {
       if (now - run.updatedAt < SCHEDULED_WAIT_MS) continue;
       for (const p of run.pending) {
         run.results[p.callId] = { text: p.kind === "approval" ? UNCONFIRMED : DEVICE_AWAY, isError: true };
-        this.logTool(run, p.name, p.kind === "approval" ? "server" : "client", this.elapsed(p.callId), true);
+        this.logTool(run, p.name, p.kind === "approval" ? "server" : "client", this.elapsed(p.requestId ?? p.callId), true);
       }
       run.pending = [];
       this.afterPendingChange(run);
@@ -405,17 +407,18 @@ export class Runner {
     // 时间片用完后不再启动新的（已让出的任务由下一次 alarm 接手）
     if (Date.now() > this.sliceDeadline) return [...this.active.values()].map((a) => a.promise);
     for (const run of this.store.runs()) {
-      // 等确认的任务：确认后正在执行的调用如果不在这个进程里（服务重启了），记为中断，任务继续
-      if (run.state !== "running" && run.pending.length === 0) {
-        const lost = this.executing(run).filter((id) => !this.inflight.has(id));
-        if (lost.length) {
+      if (this.active.has(run.convId) || this.batches.has(run.convId)) continue;
+      if (run.state !== "running") {
+        // 即便仍有其它待审批项，也要结算重启时丢失的执行。
+        const lost = this.executing(run).filter(id => !this.inflight.has(JSON.stringify([run.convId, id])));
+        if (lost.length || (!run.pending.length && run.calls.length && !this.executing(run).length)) {
           for (const id of lost) run.results[id] = { text: "工具执行被中断（服务重启），没有拿到结果。如有需要请重试。", isError: true };
           this.afterPendingChange(run);
         }
         continue;
       }
-      if (run.state !== "running" || this.active.has(run.convId)) continue;
       this.recover(run);
+      if (run.state !== "running") continue;
       const abort = new AbortController();
       const promise = this.drive(run.convId, abort.signal, run.logId).finally(() => this.active.delete(run.convId));
       this.active.set(run.convId, { abort, promise });
@@ -436,14 +439,13 @@ export class Runner {
       this.h.emit({ type: "message_deleted", convId: run.convId, messageId: last.id });
     }
     if (!run.calls.length) return;
-    let changed = false;
-    for (const c of run.calls) {
-      if (run.results[c.id] || run.pending.some((p) => p.callId === c.id)) continue;
-      run.results[c.id] = { text: "工具执行被中断（服务重启），没有拿到结果。如有需要请重试。", isError: true };
-      changed = true;
+    // 最后一次 publish 也可能恰好已保存全部结果。无论是否有中断，都走同一结算路径。
+    for (const id of this.executing(run)) {
+      if (!this.inflight.has(JSON.stringify([run.convId, id]))) {
+        run.results[id] = { text: "工具执行被中断（服务重启），没有拿到结果。如有需要请重试。", isError: true };
+      }
     }
-    if (changed && run.pending.length === 0) this.flushResults(run);
-    if (changed) this.store.saveRun(run);
+    this.settleCalls(run);
   }
 
   private async drive(convId: string, signal: AbortSignal, logId?: string | null) {
@@ -743,6 +745,7 @@ export class Runner {
     const tainted = run.tainted; // 只看之前步骤读到的内容：同一批调用是模型同时发出的，不受这一批结果影响
     const jobs: Promise<void>[] = [];
     let knownHosts: Set<string> | undefined;
+    let completed = 0;
 
     for (const call of run.calls) {
       const tool = tools.find((t) => t.name === call.name);
@@ -773,13 +776,13 @@ export class Runner {
         + prettyArgs(call.arguments);
 
       if (tool.where === "client") {
-        run.pending.push({ callId: call.id, name: call.name, arguments: call.arguments, kind: "client_tool", confirm, detail, ...this.device(call.name, run.convId) });
+        run.pending.push({ requestId: crypto.randomUUID(), callId: call.id, name: call.name, arguments: call.arguments, kind: "client_tool", confirm, detail, ...this.device(call.name, run.convId) });
         continue;
       }
       if (confirm) {
         const bound = tool.prepareApproval?.(args);
         run.pending.push({
-          callId: call.id, name: call.name, kind: "approval",
+          requestId: crypto.randomUUID(), callId: call.id, name: call.name, kind: "approval",
           arguments: bound ? JSON.stringify(bound.args) : call.arguments,
           detail: bound ? bound.detail + "\n\n" + detail : detail,
           ...this.approver(run.convId),
@@ -787,7 +790,7 @@ export class Runner {
         continue;
       }
       jobs.push((async () => {
-        this.setStatus(run, `调用工具 ${call.name}…`);
+        if (!jobs.length) this.setStatus(run, `调用工具 ${call.name}…`);
         const t0 = Date.now();
         const out = await span(`工具 ${call.name}`, () => this.runServerTool(tool, call, run, signal));
         if (signal.aborted) return;
@@ -799,7 +802,11 @@ export class Runner {
         run.results[call.id] = toolRecord(out);
         // 和结果一起存盘：服务中途重启时，已经读到外部内容这件事不能丢
         if (tool.untrusted) run.tainted = true;
-        this.publish(run);
+        // 每项都持久化。首项和随后翻倍的进度立即可见，最终结果由结算消息送达。
+        // 等大结果的全量快照总大小小于两倍最终结果，慢工具不会挡住首项。
+        ++completed;
+        if ((completed & (completed - 1)) === 0) this.publish(run);
+        else this.store.saveRun(run);
       })());
     }
     await Promise.all(jobs);
@@ -809,7 +816,7 @@ export class Runner {
     }
     // 每个 pending 都要通知客户端
     for (const p of run.pending) {
-      this.callStarted.set(p.callId, Date.now());
+      this.callStarted.set(p.requestId ?? p.callId, Date.now());
       this.h.emit({ type: "client_call", convId: run.convId, call: p });
     }
     this.store.saveRun(run);
@@ -818,7 +825,7 @@ export class Runner {
 
   private delegate(run: RunRecord, source: Pick<PendingCall, "callId" | "name" | "arguments">, out: Delegated) {
     const args = out.args ? JSON.stringify(out.args) : source.arguments;
-    const call: PendingCall = { callId: source.callId, name: source.name, arguments: args,
+    const call: PendingCall = { requestId: crypto.randomUUID(), callId: source.callId, name: source.name, arguments: args,
       kind: "client_tool", confirm: false, detail: prettyArgs(args), ...this.device(source.name, run.convId) };
     run.pending.push(call);
     return call;

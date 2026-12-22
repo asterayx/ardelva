@@ -356,7 +356,7 @@ export const API = {
   retry: (id: string) => api("POST", `/conversations/${id}/retry`, { localLibraryId: auth.localLibraryId }),
   toolResult: (id: string, callId: string, text: string, isError: boolean) =>
     api("POST", `/conversations/${id}/tool-results`, { callId, text, isError }),
-  approve: (id: string, callId: string, approved: boolean) => api("POST", `/conversations/${id}/approvals`, { callId, approved }),
+  approve: (id: string, callId: string, approved: boolean, requestId?: string) => api("POST", `/conversations/${id}/approvals`, { callId, approved, requestId }),
 
   upload: async (file: Blob, filename: string): Promise<string> => {
     const name = encodeURIComponent(filename.replace(/[\/\\]/g, "_").slice(0, 120) || "file");
@@ -396,11 +396,17 @@ export const API = {
   run: (id: string) => api<RunLog>("GET", `/runs/${id}`),
   stats: (days = 7) => api<Stats>("GET", `/stats?days=${days}`),
   sandboxStats: (days = 7) => api<SandboxStats>("GET", `/sandbox-stats?days=${days}`),
-  apiSummary: (days = 7) => api<ApiServiceStats[]>("GET", `/api-calls/summary?days=${days}`),
-  apiCalls: (q: { kind?: string; service?: string; errors?: boolean; limit?: number } = {}) => {
+  apiSummary: (days: number, since: number) => api<ApiServiceStats[]>("GET", `/api-calls/summary?days=${days}&since=${since}`),
+  apiCalls: (q: { since?: number; model?: string | null; note?: string | null; kind?: string; service?: string; errors?: boolean; limit?: number } = {}) => {
     const p = new URLSearchParams();
     if (q.kind) p.set("kind", q.kind);
     if (q.service) p.set("service", q.service);
+    if (q.since) p.set("since", String(q.since));
+    for (const field of ["model", "note"] as const) {
+      const value = q[field];
+      if (value === null) p.set(field + "Null", "1");
+      else if (value !== undefined) p.set(field, value);
+    }
     if (q.errors) p.set("errors", "1");
     p.set("limit", String(q.limit ?? 100));
     return api<ApiCall[]>("GET", `/api-calls?${p}`);

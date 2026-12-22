@@ -111,9 +111,11 @@ test("serverTools：内置开关、自定义工具去重、地图服务选择", 
   assert.equal(tool(flags, "search_web").untrusted, true);
   assert.equal(tool(flags, "fetch_webpage").untrusted, true);
   assert.equal(tool(flags, "http_request").untrusted, true);
-  // 请求外部要不要确认只看用户的开关
+  // 内置 HTTP 写请求始终需要确认
   assert.equal(tool(flags, "http_request").external, true);
-  assert.equal(tool(flags, "http_request").needsApproval, undefined);
+  const approval = tool(flags, "http_request").needsApproval!;
+  for (const method of ["POST", "put", "PATCH", "DELETE"]) assert.equal(approval({ method }), true);
+  assert.equal(approval({ method: "get" }), false);
 });
 
 test("get_current_datetime 与 DateParse", async () => {
