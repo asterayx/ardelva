@@ -1319,3 +1319,17 @@ test("手动记忆只改指定字段，拒绝过期修改、归一化重复和�
   await http(h,"PATCH",path,{core:false});
   assert.equal((await http(h,"PATCH","/"+other.id,{core:true})).body.core,true);
 });
+
+test("手动添加已到期记忆返回本次写入的条目，不阻止重新添加有效记忆", async () => {
+  const h = harness({ config: c => { c.services = []; } });
+  const content = "临时安排";
+  const expired = await http(h, "POST", "", { content, expires: "2020-01-01" });
+  assert.equal(expired.status, 200);
+  assert.equal(h.svc.getMemory(expired.body.id)?.content, content);
+  const current = await http(h, "POST", "", { content });
+  assert.equal(current.status, 200);
+  assert.notEqual(current.body.id, expired.body.id);
+  const duplicate = await http(h, "POST", "", { content });
+  assert.equal(duplicate.status, 409);
+  assert.equal(duplicate.body.existingId, current.body.id);
+});

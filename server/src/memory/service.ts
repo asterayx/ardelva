@@ -871,10 +871,10 @@ export class MemoryService {
     return summary;
   }
 
-  duplicate(content: string) {
+  findPersonalByContent(content: string, includeExpired = false) {
     this.ensureLoaded();
     const key = memoryKey(content);
-    return this.personal().find(m => !isExpired(m, Date.now()) && memoryKey(m.content) === key);
+    return this.personal().find(m => (includeExpired || !isExpired(m, Date.now())) && memoryKey(m.content) === key);
   }
 
   async add(content: string, category = "其他", core = false, conv: string | null = null, note = "手动添加", expires: number | null = null): Promise<MemoryItem | null> {

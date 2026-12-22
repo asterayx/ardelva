@@ -168,8 +168,9 @@ try {
   assert.ok(Number(params.get("since"))>0);
   console.log("✓ 统计周期乱序、窄屏日期轴对齐、明细查询范围");
 
+  await page.goto("about:blank");
   await api("POST","/config/ops",{ops:[{op:"settings",patch:{language:"en"}}]});
-  await page.evaluate(()=>localStorage.setItem("ardelva.lang","en"));
+  await page.addInitScript(()=>localStorage.setItem("ardelva.lang","en"));
   for (const width of [320,360,390]) {
     await page.setViewportSize({width,height:740});
     await go("/settings");

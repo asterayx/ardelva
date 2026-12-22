@@ -71,7 +71,8 @@ export async function handleMemoryHTTP(svc: MemoryService, req: Request, subpath
         const core = b.core === true;
         const changes = await svc.apply([{ op: "add", content, category: category(b.category) ?? "其他", core,
           expires: expires(b.expires, svc.timeZone) ?? null }], undefined, null, "手动添加", false, undefined, true);
-        const m = svc.duplicate(content);
+        // 新增项排在首位，即便已到期也要返回；仅有效条目参与判重。
+        const m = svc.findPersonalByContent(content, changes.length > 0);
         if (changes.length) return m ? json(m) : conflict();
         if (m) return json({ code: "memory_duplicate", existingId: m.id, error: "已有相同记忆，请编辑原条目。" }, 409);
         return core ? coreFull() : conflict();
