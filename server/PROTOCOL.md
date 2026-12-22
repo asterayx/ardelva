@@ -140,9 +140,10 @@ iOS 的做法：记住上次和服务端一致的配置，本机保存后与之�
 |---|---|---|
 | GET | `/api/conversations` | `[{ ...Conversation, "preview": "最后一条消息开头", "run": RunRecord\|null }]`，按 updatedAt 倒序 |
 | POST | `/api/conversations` | 请求 `{ "id"?: UUID, "title"?: string }`，返回 Conversation。可以由客户端指定 id |
+| POST | `/api/conversation-search` | `{query, trashed}` → 命中历史正文的对话 ID 和片段，不含工具调用。 |
 | GET | `/api/conversations/:id` | `{ "conversation": Conversation, "messages": [ChatMessage], "run": RunRecord\|null }` |
 | PATCH | `/api/conversations/:id` | `{ "title": "..." }` |
-| DELETE | `/api/conversations/:id` | 删除对话（同时取消任务、清除它的知识库片段） |
+| DELETE | `/api/conversations/:id` | 删除对话并取消当前运行。若关联定时任务，必须附带对应的 `taskId` 与 `taskAction=pause` 或 `keep`，否则返回 409。任务获得新的空对话。 |
 | POST | `/api/conversations/:id/send` | 发送用户消息并开始任务，见下 |
 | POST | `/api/conversations/:id/cancel` | 停止任务 |
 | POST | `/api/conversations/:id/tool-results` | 回传手机端工具结果 |
@@ -166,7 +167,9 @@ iOS 的做法：记住上次和服务端一致的配置，本机保存后与之�
 ```
 
 ### `POST /api/conversations/:id/approvals`
-`{ "callId": "call_x", "approved": true }`
+`{ "callId": "call_x", "approved": true, "requestId": "..." }`
+
+服务器在 pending 中提供 requestId 时请原样回传。设备按账号、对话和 requestId 去重，模型给出的 callId 可以跨轮次复用。
 
 ## 附件
 
@@ -292,6 +295,7 @@ Apple 语音识别、Apple 系统朗读是设备能力，仍在设备上做（�
 | 方法 路径 | 说明 |
 | --- | --- |
 | `GET /api/notes/tasks` | `{ today, tasks: [待办] }`，全部笔记里没完成的待办（模板文件夹除外）；`?all=1` 也包括完成和取消的。每条：`noteId, path, rev, line`（从 0 开始）`, raw, status, done, cancelled, text, due, scheduled, start, doneDate, created, cancelledDate, priority, recurrence, blockId, tags` |
+| `POST /api/notes/tasks/undo` | 原样回传 toggle 或 date 返回的 undo。仅写后版本和被改动的行仍匹配时恢复原行，变化返回 409。 |
 | `POST /api/notes/tasks/toggle` | `{ id: 笔记 ID, line, raw }` 勾选 / 取消勾选（`raw` 是那一行原文，行号挪了按原文找，找不到返回 409），返回保存结果 |
 | `POST /api/notes/tasks/date` | `{ id, line, raw, field: "due"|"scheduled"|"start", value: "2026-12-10" 或 null }` 设置或去掉日期 |
 | `POST /api/notes/tasks/add` | `{ text, due?: "2026-12-10", defaultDue?: "2026-12-09" }` 快速添加一条待办，写进今天手帐的「随手记」（没有手帐按模板新建）；没给 `due` 时末尾的 `@明天`、`@周五`、`@12-20` 当作到期日并从文字里去掉，没有 @ 时句子里的「后天」「周五」等也算（原文不动），还认不出但像是写了时间的（「月底前」）问一次模型；都没有时用 `defaultDue`。返回保存结果加 `line`（写进去的那一行） |
@@ -355,7 +359,7 @@ Markdown 笔记进知识库（修改后约 30 秒建索引），记忆召回和 
 | `POST /api/tables/:id/rows` | `{ rows: [{ 列: 值 }], after? }` → `{ rows }`。`after` 是行 id，新行放在它后面，默认放最后；一次最多 1000 行 |
 | `GET /api/tables/:id/rows/:row` | `RowOut` |
 | `PATCH /api/tables/:id/rows/:row` | `{ values: { 列: 值 } }` → `RowOut` |
-| `POST /api/tables/:id/rows/delete` | `{ ids }` → `{ deleted }`。关联到这些行的地方一起断开 |
+| `POST /api/tables/:id/rows/delete` | `{ ids, revisions?, seq? }` → `{ deleted }`。批量删除时提交同行序的版本及查询序号，有变化则整批返回 409。关联到这些行的地方一起断开 |
 | `GET /api/tables/:id/history?row=&before=&limit=` | 行的修改记录，新的在前 → `{ entries: RowLogEntry[], more }`。`RowLogEntry`：`{ n, rowId, ts, action: add\|update\|delete, actor: user\|assistant\|suggestion\|import\|restore, title, fields: [{ id, name, old, value }]（显示用的文字）, undone, restorable, reason? }`。`row` 只看一行；`before` 是上一页最后一条的 `n`；`limit` 默认 50、最多 200。新增、修改、删除行都记（因为关联跟着变的对方那一行、导入整张新表不记），保留 90 天、最多 5 万条 |
 | `POST /api/tables/:id/history/:n/restore` | 把那一次改动撤回去：新增的删掉，修改的改回去，删除的放回来（行 id 不变，关联两边都恢复）→ `{ ok, rowId }`。恢复本身也记一条（`actor: restore`）。已经恢复过、行或列已经不在时返回 400 |
 | `GET /api/tables/:id/suggestions` | 助理从对话里提的记录建议（等用户确认）→ `{ suggestions: RowSuggestionView[] }`：`{ id, action: add\|update, rowId, rowTitle, missing（要改的行已经不在）, fields: [{ id, name, old, value }], reason, source（对话标题）, ts }`。`GET /api/tables` 的 `suggestions` 是各表的条数 |
@@ -636,7 +640,7 @@ RunLog {
      "bytesIn": 120394, "bytesOut": 88310, "inputTokens": 52000, "outputTokens": 3100, "cacheReadTokens": 40000,
      "lastAt": 1764800000000 }]
   ```
-- `GET /api/api-calls?kind=&service=&errors=1&limit=100&since=` → 最近的调用（最新在前）：
+- `GET /api/api-calls?kind=&service=&model=&note=&errors=1&limit=100&since=` → 在分组内取最近的调用。空字符串按原值匹配，匹配 NULL 时传 `modelNull=1` 或 `noteNull=1`。
   ```json
   [{ "ts": 1764800000000, "kind": "search", "service": "Tavily", "model": null, "method": "POST",
      "host": "api.tavily.com", "path": "/search", "status": 200, "ok": true, "ttfbMs": 420, "durationMs": 455,

@@ -1,3 +1,4 @@
+import { gridDay } from "../lib/calendarGrid";
 import {fmtHour} from "../lib/calendar";
 import {ZonePicker} from "./ZonePicker";
 import {organizeTask} from "./ActionEditor";
@@ -33,7 +34,6 @@ const colorOf = (c?: CalCalendar | null) => c?.color || "#1078C3";
 type View = "day" | "week" | "month";
 type NewEvent = { new: true; copyOf?: CalEvent; start: number; end: number; allDay?: boolean; title?: string; task?:TaskItem; fill?: EventDraft };
 const startOfMonth=(ms:number)=>addMonths(ms,0);
-const atMinutes=(day:number,mins:number)=>Math.min(addDays(day,1),day+Math.max(0,mins)*60000);
 const snap = (y: number) => Math.round((y / HOUR) * 4) * 15;
 
 /// 日程里的视频会议链接（Zoom、Google Meet、Teams、腾讯会议、飞书、Webex），右键「加入会议」用
@@ -253,6 +253,7 @@ export function CalendarPage({ compact }: { compact?: boolean }) {
                 <button className={view === "month" ? "on" : ""} onClick={() => setView("month")} title={t("月（M）")}>{t("月")}</button>
               </div>
             )}
+            <div className="cal-actions">
             {!compact && (
               <>
                 <button className="icon-btn" title={syncedAt ? t("上次同步 {time}", { time: formatTime(syncedAt) }) : t("同步")} aria-label={syncedAt ? t("上次同步 {time}", { time: formatTime(syncedAt) }) : t("同步")} onClick={sync} disabled={syncing || !accounts.length}>
@@ -265,6 +266,7 @@ export function CalendarPage({ compact }: { compact?: boolean }) {
             {writable.length > 0 && (
               <button className="btn sm primary" onClick={createNow} title={compact ? undefined : t("新建（C）")}><Plus size={14} />{t("新建")}</button>
             )}
+            </div>
           </div>
           {!!problems.length&&<details className="cal-msg"><summary>{t("请检查日程属性")} · {problems.length}</summary>
             {problems.map(p=><button key={p.id} className="btn sm" onClick={()=>go("/notes/"+encodeURIComponent(p.id))}>{p.path} · {t(p.reason)}</button>)}
@@ -347,14 +349,19 @@ function Grid({ from, days, events, calById, dues, today: todayStr, selected, on
   const [dropAt, setDropAt] = useState<{ day: number; mins: number } | null>(null);
   const [dropDay, setDropDay] = useState<number | null>(null);
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 60_000); return () => clearInterval(t); }, []);
-  const cols = Array.from({ length: days }, (_, i) => addDays(from, i));
+  const zone = clock().main;
+  const axes = useMemo(() => Array.from({ length: days }, (_, i) => gridDay(addDays(from, i), zone, days > 1)), [from, days, zone]);
+  const cols = axes.map(a => a.start);
+  const axisFor = (day: number) => axes.find(a => a.start === day)!;
+  const atMinutes = (day: number, minute: number) => axisFor(day).choices(minute)[0];
+  const gap = () => toast(t("当地时间不存在，请重新选择"));
   const allDay = events.filter(e=>e.allDay);
   const timed = events.filter(e=>!e.allDay);
-  const hours=Math.max(...cols.map(d=>(addDays(d,1)-d)/3600000));
+  const hours = axes[0].minutes / 60;
   const aux=clock().other;
   // 换了日期范围时滚到 7:30，有更早的事件就滚到它前面一点
   const end = addDays(from, days);
-  const earliest = Math.min(7.5, ...timed.filter((e) => e.start >= from && e.start < end).map((e) => { return (e.start-startOfDay(e.start))/3600000-0.5; }));
+  const earliest = Math.min(7.5, ...timed.filter((e) => e.start >= from && e.start < end).map((e) => { return (axes.find(a => a.start <= e.start && a.end > e.start)?.position(e.start) ?? 480) / 60 - 0.5; }));
   const scrolledFor = useRef<string | null>(null);
   useLayoutEffect(() => {
     const el = scroller.current, key = `${from}/${days}`;
@@ -388,16 +395,18 @@ function Grid({ from, days, events, calById, dues, today: todayStr, selected, on
       setDrag(null);
       if (drag.kind === "create") {
         const a = snap(Math.min(drag.y0, drag.y)), b = snap(Math.max(drag.y0, drag.y));
-        if (b - a < 15) {
-          // 只是点了一下：从点的半点开始一小时
-          const mins = Math.floor((drag.y0 / HOUR) * 2) * 30;
-          onCreate(atMinutes(drag.day, mins), atMinutes(drag.day, mins + 60));
-        } else onCreate(atMinutes(drag.day, a), atMinutes(drag.day, b));
+        const click = b - a < 15;
+        const mins = click ? Math.floor((drag.y0 / HOUR) * 2) * 30 : a;
+        const start = atMinutes(drag.day, mins);
+        const finish = click ? Math.min(axisFor(drag.day).end, start + 3600000) : atMinutes(drag.day, b);
+        if (start == null || finish == null || start >= finish) gap();
+        else onCreate(start, finish);
         return;
       }
       if (!drag.moved) { onOpen(drag.ev); return; }
       const p = preview(drag, e.clientX);
       if (p) onMove(drag.ev, p.start, p.end);
+      else toast(t("换时段内请切到日视图调整时间。"));
     };
     const esc = (e: KeyboardEvent) => { if (e.key === "Escape") setDrag(null); };
     window.addEventListener("pointermove", mv);
@@ -410,9 +419,24 @@ function Grid({ from, days, events, calById, dues, today: todayStr, selected, on
   const preview = (d: Drag, clientX?: number): { start: number; end: number } | null => {
     if (d.kind === "create" || !d.moved) return null;
     const mins = snap(d.dy);
-    if (d.kind === "resize") return { start: d.ev.start, end: Math.max(d.ev.start + 15 * 60_000, d.ev.end + mins * 60_000) };
+    const shift = (ms: number, delta: number) => {
+      if (days === 1) return ms + mins * 60000;
+      if (!delta && !mins) return ms;
+      const day = startOfDay(ms);
+      const origin = axes.find(a => a.start === day) ?? gridDay(day, zone, true);
+      const point = origin.position(ms) + mins;
+      const target = addDays(day, delta + Math.floor(point / 1440));
+      const axis = axes.find(a => a.start === target) ?? gridDay(target, zone, true);
+      const choices = axis.choices(Math.floor((point % 1440 + 1440) % 1440));
+      return choices.length === 1 ? choices[0] + ms % 60000 : null;
+    };
+    if (d.kind === "resize") {
+      const end = shift(d.ev.end, 0);
+      return end == null ? null : { start: d.ev.start, end: Math.max(d.ev.start + 15 * 60000, end) };
+    }
     const col = clientX != null ? locate(clientX, 0).col : Math.max(0, Math.min(days - 1, d.col0 + Math.round(d.dx / ((body.current?.querySelector<HTMLElement>(".cal-col")?.offsetWidth) || 1))));
-    const start=addDays(d.ev.start,col-d.col0)+mins*60000;
+    const start = shift(d.ev.start, col - d.col0);
+    if (start == null) return null;
     return {start,end:start+d.ev.end-d.ev.start};
   };
   const moving = drag && drag.kind !== "create" ? preview(drag) : null;
@@ -460,13 +484,13 @@ function Grid({ from, days, events, calById, dues, today: todayStr, selected, on
       <div className="cal-scroll" ref={scroller}>
         <div className="cal-row cal-body" style={{ height: HOUR * hours }} ref={body}>
           <div className="cal-gutter cal-hours">
-            {Array.from({ length: Math.ceil(hours) }, (_, h) => <span key={h} title={stamp(from+h*3600000,clock().main)} style={{ top: h * HOUR }}>{fmtHour(Number(hm(from+h*3600000).slice(0,2)))}{aux&&<small style={{display:"block"}}>{stamp(from+h*3600000,aux).slice(11,16)}</small>}</span>)}
+            {Array.from({ length: Math.ceil(hours) }, (_, h) => <span key={h} title={stamp(from+h*3600000,clock().main)} style={{ top: h * HOUR }}>{fmtHour(days > 1 ? h : Number(hm(from+h*3600000).slice(0,2)))}{aux&&<small style={{display:"block"}}>{stamp(from+h*3600000,aux).slice(11,16)}</small>}</span>)}
           </div>
           {cols.map((d, ci) => {
             const next = addDays(d, 1);
             const list = shownTimed.filter((e) => e.start < next && e.end > d);
             const laid = layoutDay(list.map((e) => ({ ...e, start: Math.max(e.start, d), end: Math.min(e.end, next) })));
-            const y = (t: number) => ((t - d) / 3600_000) * HOUR;
+            const y = (t: number) => axes[ci].position(t) * HOUR / 60;
             const creating = drag?.kind === "create" && drag.day === d ? { a: snap(Math.min(drag.y0, drag.y)), b: snap(Math.max(drag.y0, drag.y)) } : null;
             return (
               <div key={d} className={`cal-col ${d === today ? "today" : ""}`}
@@ -476,7 +500,7 @@ function Grid({ from, days, events, calById, dues, today: todayStr, selected, on
                   const y0 = ev.nativeEvent.offsetY;
                   setDrag({ kind: "create", day: d, y0, y: y0 });
                 }}
-                onDragOver={(e) => { if (!hasTask(e) && !e.dataTransfer.types.includes("text/plain")) return; e.preventDefault(); const mins = Math.min(23 * 60 + 45, Math.max(0, Math.floor((e.nativeEvent.offsetY / HOUR) * 4) * 15)); if (e.target === e.currentTarget) setDropAt({ day: d, mins }); }}
+                onDragOver={(e) => { if (!hasTask(e) && !e.dataTransfer.types.includes("text/plain")) return; e.preventDefault(); const mins = Math.min(hours * 60 - 15, Math.max(0, Math.floor((e.nativeEvent.offsetY / HOUR) * 4) * 15)); if (e.target === e.currentTarget) setDropAt({ day: d, mins }); }}
                 onDragLeave={() => setDropAt(null)}
                 onDrop={(e) => {
                   e.preventDefault();
@@ -485,8 +509,13 @@ function Grid({ from, days, events, calById, dues, today: todayStr, selected, on
                   const raw = e.dataTransfer.getData(TASK_MIME);
                   const text = raw ? (JSON.parse(raw) as { text: string }).text : e.dataTransfer.getData("text/plain").trim();
                   const ref=raw?JSON.parse(raw):null;
+                  if (atMinutes(d, mins) == null) return gap();
                   if (text) onDropTask(atMinutes(d, mins), text.slice(0, 200),ref?useTodos.getState().tasks.find(x=>x.noteId===ref.noteId&&x.line===ref.line):undefined);
                 }}>
+                {axes[ci].exceptions.map(slot => <div key={slot.start} className="cal-transition"
+                  style={{ top: slot.start * HOUR / 60, height: slot.length * HOUR / 60 }}>
+                  {slot.repeated ? t("时刻重复") : t("时刻跳过")}
+                </div>)}
                 {laid.map(({ item: e, col, cols: n }) => {
                   const top = y(e.start), h = Math.max(y(e.end) - top, 18);
                   const orig = events.find((x) => x.id === e.id)!;
@@ -508,12 +537,12 @@ function Grid({ from, days, events, calById, dues, today: todayStr, selected, on
                     </div>
                   );
                 })}
-                {creating && creating.b > creating.a && (
+                {creating && creating.b > creating.a && atMinutes(d, creating.a) != null && atMinutes(d, creating.b) != null && (
                   <div className="cal-ghost" style={{ top: (creating.a / 60) * HOUR, height: ((creating.b - creating.a) / 60) * HOUR }}>
                     {`${hm(atMinutes(d, creating.a))}–${hm(atMinutes(d, creating.b))}`}
                   </div>
                 )}
-                {dropAt?.day === d && (
+                {dropAt?.day === d && atMinutes(d, dropAt.mins) != null && (
                   <div className="cal-ghost drop" style={{ top: (dropAt.mins / 60) * HOUR, height: HOUR }}>{`${hm(atMinutes(d, dropAt.mins))} ${t("排进日程")}`}</div>
                 )}
                 {d === today && <div className="cal-now" style={{ top: y(now) }} />}

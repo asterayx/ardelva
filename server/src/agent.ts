@@ -1871,6 +1871,12 @@ export class UserAgent extends DurableObject<Env> {
       return json({ ...this.configState(), rev });
     }
 
+    if (path === "/conversation-search" && m === "POST") {
+      const { query, trashed } = await req.json<{ query?: string; trashed?: boolean }>();
+      if (typeof query !== "string" || !query.trim() || query.length > 512) return fail("无效的搜索词");
+      return json(this.store.searchConversations(query.trim(), trashed === true));
+    }
+
     if (seg[0] === "conversations") {
       if (seg.length === 1) {
         if (m === "GET") {
@@ -1924,7 +1930,13 @@ export class UserAgent extends DurableObject<Env> {
           return json({ ok: true });
         }
         if (m === "DELETE") {
+          const linked = this.tasks.list().find(task => task.convId === id);
+          const action = url.searchParams.get("taskAction");
+          if (linked && (linked.id !== url.searchParams.get("taskId") || (action !== "pause" && action !== "keep"))) {
+            return fail("请先选择是否停用关联的定时任务", 409);
+          }
           this.removeConversation(id);
+          if (linked) this.tasks.replaceConversation(linked.id, id, action === "pause");
           return json({ ok: true });
         }
       }
@@ -1976,7 +1988,7 @@ export class UserAgent extends DurableObject<Env> {
           case "approvals": {
             const b = await req.json<ApprovalBody>();
             // 确认后执行工具可能较慢，在后台完成
-            this.ctx.waitUntil(this.runner.approval(id, b.callId, !!b.approved).catch((e) => console.error(e)));
+            this.ctx.waitUntil(this.runner.approval(id, b.callId, !!b.approved, b.requestId).catch((e) => console.error(e)));
             return json({ ok: true });
           }
         }
@@ -2113,12 +2125,15 @@ export class UserAgent extends DurableObject<Env> {
     // 外部 API 调用：按服务汇总 / 明细
     if (path === "/api-calls/summary" && m === "GET") {
       const days = Math.min(Math.max(Number(url.searchParams.get("days")) || 7, 1), 30);
-      return json(this.apiLog.summary(Date.now() - days * 86400_000));
+      const since = Number(url.searchParams.get("since"));
+      return json(this.apiLog.summary(since > 0 ? since : Date.now() - days * 86400_000));
     }
     if (path === "/api-calls" && m === "GET") {
       const q = url.searchParams;
       return json(this.apiLog.list({
         since: Number(q.get("since")) || 0, kind: q.get("kind") || undefined, service: q.get("service") || undefined,
+        model: q.has("model") ? q.get("model") : q.has("modelNull") ? null : undefined,
+        note: q.has("note") ? q.get("note") : q.has("noteNull") ? null : undefined,
         errorsOnly: q.get("errors") === "1", limit: Math.min(Number(q.get("limit")) || 100, 1000),
       }));
     }

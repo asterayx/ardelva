@@ -169,6 +169,7 @@ struct CloudConversationDetail: Decodable {
 
 /// 等手机处理的事项
 struct PendingCall: Codable, Hashable {
+    var requestId: String?
     var callId: String
     var name: String
     var arguments: String
@@ -286,6 +287,7 @@ struct CloudToolResultBody: Encodable {
 }
 
 struct CloudApprovalBody: Encodable {
+    var requestId: String?
     var callId: String
     var approved: Bool
 }

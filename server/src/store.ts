@@ -307,6 +307,20 @@ export class Store {
       ORDER BY idx DESC LIMIT 1`, convId).toArray()[0];
     return row ? JSON.parse(row.json) : undefined;
   }
+  /** 每个对话只取最近一条命中的可见正文，不返回工具参数、附件或推理内容。 */
+  searchConversations(query: string, trashed = false) {
+    return this.sql.exec<{ id: string; snippet: string }>(`
+      SELECT c.id, (
+        SELECT substr(json_extract(m.json,'$.text'),
+          max(1, instr(lower(json_extract(m.json,'$.text')), lower(?)) - 28), 120)
+        FROM messages m WHERE m.conv_id = c.id
+          AND json_extract(m.json,'$.role') IN ('user','assistant')
+          AND instr(lower(json_extract(m.json,'$.text')), lower(?)) > 0
+        ORDER BY m.idx DESC LIMIT 1
+      ) AS snippet FROM conversations c WHERE c.trashed IS ${trashed ? "NOT" : ""} NULL
+    `, query, query).toArray().filter(row => row.snippet);
+  }
+
   /// 每个对话最后一条消息的开头（对话列表的预览）：一条查询、只取开头一小段，不把每条消息整条读出来；
   /// 去掉 Markdown 标记（**、[[ ]]、# 等），列表里只显示文字
   previews(only?: string[]): Map<string, string> {

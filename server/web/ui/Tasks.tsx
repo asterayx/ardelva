@@ -3,7 +3,7 @@ import { Link } from "wouter";
 import { Plus, Play, Pencil, Trash2, AlarmClock, Clock3, Pause } from "lucide-react";
 import { API, type ScheduledTask, type Schedule } from "../lib/api";
 import { useStore } from "../lib/store";
-import { Modal, TopBar, Toggle, errorText, formatTime, useConfirm } from "./common";
+import { Modal, TopBar, Toggle, errorText, formatTime, useDraftClose, useConfirm } from "./common";
 import { t, tx, lang, locale } from "../lib/i18n";
 
 /// 周一到周日的短名（2024-01-01 是周一）
@@ -34,6 +34,8 @@ export function describe(s: Schedule): string {
 
 export function TasksPage({ menu }: { menu: ReactNode }) {
   const version = useStore((s) => s.tasksVersion);
+  const conversations = useStore(s => s.conversations);
+  const complete = useStore(s => s.listComplete);
   const [tasks, setTasks] = useState<ScheduledTask[] | null>(null);
   const [editing, setEditing] = useState<ScheduledTask | "new" | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -70,13 +72,15 @@ export function TasksPage({ menu }: { menu: ReactNode }) {
                   </span>
                   <div className="row-main">
                     <div className="row-title">
-                      <Link href={`/c/${task.convId}`} style={{ color: "inherit" }}>{task.title}</Link>
+                      {complete && !conversations.some(c => c.id === task.convId)
+                        ? <>{task.title} <small>{t("下次执行时创建新对话")}</small></>
+                        : <Link href={`/c/${task.convId}`} style={{ color: "inherit" }}>{task.title}</Link>}
                     </div>
                     <div className="row-meta">
                       <span>{describe(task.schedule)}</span>
                       {task.enabled && task.nextRunAt && <span>{t("下次 {time}", { time: formatTime(task.nextRunAt) })}</span>}
                       {task.lastStatus && <span className={`chip ${task.lastStatus === "ok" ? "ok" : task.lastStatus === "error" ? "danger" : ""}`}>
-                        {task.lastStatus === "ok" ? t("上次成功") : task.lastStatus === "error" ? t("上次出错") : t("上次跳过")}
+                        {task.lastStatus === "ok" ? t("上次成功") : task.lastStatus === "error" ? t("上次出错") : task.lastStatus === "cancelled" ? t("上次已取消") : t("上次跳过（对话忙或未能启动）")}
                       </span>}
                     </div>
                   </div>
@@ -113,7 +117,8 @@ function TaskEditor({ task, onClose, onSaved }: { task: ScheduledTask | null; on
   const [weekdays, setWeekdays] = useState<number[]>(s0.type === "daily" && s0.weekdays ? s0.weekdays : [1, 2, 3, 4, 5, 6, 7]);
   const [day, setDay] = useState(s0.type === "monthly" ? s0.day : 1);
   const [minutes, setMinutes] = useState(s0.type === "interval" ? s0.minutes : 120);
-  const [at, setAt] = useState(localInput(s0.type === "once" ? s0.at : Date.now() + 3600_000));
+  const [initialAt] = useState(() => localInput(s0.type === "once" ? s0.at : Date.now() + 3600_000));
+  const [at, setAt] = useState(initialAt);
   const [error, setError] = useState<string | null>(null);
 
   const schedule = (): Schedule => {
@@ -129,6 +134,11 @@ function TaskEditor({ task, onClose, onSaved }: { task: ScheduledTask | null; on
     : type === "interval" ? Number.isInteger(minutes) && minutes >= 30
     : new Date(at).getTime() > Date.now();
   const [busy, setBusy] = useState(false);
+  const dirty = title !== (task?.title ?? "") || prompt !== (task?.prompt ?? "") || notify !== (task?.notify ?? true)
+    || type !== s0.type || time !== ("time" in s0 ? s0.time : "08:00") || at !== initialAt
+    || day !== (s0.type === "monthly" ? s0.day : 1) || minutes !== (s0.type === "interval" ? s0.minutes : 120)
+    || [...weekdays].sort().join() !== [...(s0.type === "daily" && s0.weekdays || [1,2,3,4,5,6,7])].sort().join();
+  const close = useDraftClose(dirty, busy, onClose);
   const save = async () => {
     if (busy) return;
     setBusy(true);
@@ -141,8 +151,8 @@ function TaskEditor({ task, onClose, onSaved }: { task: ScheduledTask | null; on
   };
 
   return (
-    <Modal title={task ? t("编辑定时任务") : t("新建定时任务")} onClose={onClose} actions={<>
-      <button className="btn ghost" onClick={onClose}>{t("取消")}</button>
+    <Modal title={task ? t("编辑定时任务") : t("新建定时任务")} onClose={close} actions={<>
+      <button className="btn ghost" disabled={busy} onClick={close}>{t("取消")}</button>
       <button className="btn primary" disabled={busy || !title.trim() || !prompt.trim() || !valid} onClick={save}>{busy ? t("正在保存…") : t("保存")}</button>
     </>}>
       <div className="modal-scroll">

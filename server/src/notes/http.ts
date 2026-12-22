@@ -201,6 +201,11 @@ export async function handleNotesHTTP(notes: NotesService, req: Request, seg: st
         });
         notes.notify();return json(result);
       }
+      if (act === "undo" && m === "POST") {
+        const res = await notes.undoTask(await req.json(), device);
+        notes.notify();
+        return json(res);
+      }
       if (act === "toggle" && m === "POST") {
         const res = await notes.toggleTaskIn(await req.json(), device);
         notes.notify();

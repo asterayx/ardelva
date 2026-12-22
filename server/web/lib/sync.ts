@@ -11,7 +11,7 @@ import { useSuggestions } from "./suggestions";
 import { useRecent } from "./recent";
 import { usePins } from "./pins";
 import type { Delta } from "./joinDelta";
-import { useStore } from "./store";
+import { callKey, useStore } from "./store";
 import { textShown } from "./timing";
 import { useTablesVersion } from "./tables";
 
@@ -348,15 +348,16 @@ class Sync {
     const s = useStore.getState();
     for (const [convId, run] of Object.entries(s.runs)) {
       for (const p of run?.pending ?? []) {
-        if (this.running.has(p.callId) || s.handled[p.callId] || !autoRunnable(p, this.sessionId)) continue;
-        this.running.add(p.callId);
+        const key = callKey(run!, p);
+        if (this.running.has(key) || s.handled[key] || !autoRunnable(p, this.sessionId)) continue;
+        this.running.add(key);
         void (async () => {
           let text: string, isError = false;
           try { text = await runShellTool(p.name, p.arguments); } catch (e) { text = e instanceof Error ? e.message : String(e); isError = true; }
           try {
             await API.toolResult(convId, p.callId, text, isError);
-            useStore.getState().markHandled(p.callId);
-          } catch { this.running.delete(p.callId); /* 重连后 hello_ack 里还会有，再试 */ }
+            useStore.getState().markHandled(key);
+          } catch { this.running.delete(key); /* 重连后 hello_ack 里还会有，再试 */ }
         })();
       }
     }

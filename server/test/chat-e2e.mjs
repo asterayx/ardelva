@@ -107,6 +107,29 @@ try {
     assert.match(await line("ask.example").innerText(), /需要你确认/);
     await line("done.example").locator("button").click();
     assert.match(await line("done.example").innerText(), /拿到的结果/);
+    const card = page.locator(".call-card");
+    await page.evaluate(() => {
+      window.API.approve = async () => { throw new Error("503"); };
+      window.API.conversationPage = async () => { throw new Error("offline"); };
+    });
+    await card.getByText("拒绝").click();
+    await card.getByText("刷新", { exact: true }).waitFor();
+    assert.equal(await card.getByText("允许", { exact: true }).count(), 0);
+    await page.evaluate(() => {
+      window.API.conversationPage = async () => ({ conversation: { id: "c" }, messages: [], run: window.run });
+    });
+    await card.getByText("刷新", { exact: true }).click();
+    await card.getByText(/仍在等待/).waitFor();
+    await page.evaluate(() => { window.API.approve = async () => ({}); });
+    await card.getByText("允许", { exact: true }).click();
+    await card.waitFor({ state: "hidden" });
+    for (const [convId, logId] of [["d", "1"], ["d", "2"]]) {
+      await page.evaluate(({convId, logId}) => window.renderRun({ ...window.run, convId, logId,
+        pending: [{ callId: "ask", name: "http_request", kind: "approval" }] },
+        [{ role: "user", id: "u3", text: "继续", toolCalls: [] }]), {convId, logId});
+      await card.getByText("拒绝").click();
+      await card.waitFor({ state: "hidden" });
+    }
     console.log("通过：上滑暂停、回底跟随、重连后结束事件优先、第二条消息直接发送、漏收结束事件后恢复、分步显示工具结果");
   } finally { await browser.close(); }
 } finally { await server.close(); }

@@ -87,6 +87,18 @@ export function Modal({ title, children, onClose, actions, protect = false }: { 
   );
 }
 
+/** 受控表单用同一个关闭入口处理取消、遮罩与 Escape。 */
+export function useDraftClose(dirty: boolean, busy: boolean, onClose: () => void) {
+  const asking = useRef(false);
+  return async () => {
+    if (busy || asking.current) return;
+    asking.current = true;
+    try {
+      if (!dirty || await askConfirm(t("放弃未保存的修改？"), { confirm: t("放弃"), danger: true })) onClose();
+    } finally { asking.current = false; }
+  };
+}
+
 /// 确认框：返回一个 open(options) 函数和要渲染的节点
 export function useConfirm() {
   const [state, setState] = useState<{ title: string; body?: ReactNode; confirm: string; danger?: boolean; resolve: (ok: boolean) => void } | null>(null);

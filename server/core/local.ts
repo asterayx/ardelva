@@ -14,7 +14,7 @@ import {
   baseName, isMarkdown, linkKey, normalizePath, noteTitle, parseAliases, parseIconProp, parseLinks, parseTags, pathKey,
 } from "../src/notes/paths";
 import {
-  dateFromWord, dueInText, listedTasks, setTaskDateInNote, toggleTask, type DateField, type NoteTask,
+  dateFromWord, dueInText, listedTasks, setTaskDateInNote, toggleTask, taskUndo, undoTaskChange, type TaskUndo, type DateField, type NoteTask,
 } from "../src/notes/todo";
 import { dailyPath, noteSettings, renderTemplate, templatePath, type DateParts, type NoteSettings } from "../src/notes/template";
 import { CHAT_HEADING, JOT_HEADING, appendJot, appendJotItem, plannedTaskLines } from "../src/notes/journal";
@@ -320,19 +320,32 @@ export class LocalNotes {
     return c;
   }
 
-  private toggleTaskIn(input: { id?: string; path?: string; line: number; raw?: string }): NoteSaveResult {
+  private toggleTaskIn(input: { id?: string; path?: string; rev?: number; line: number; raw?: string }) {
     const c = this.taskNote(input), md = this.content(c);
-    const res = toggleTask(md, this.taskLine(md, Number(input.line), input.raw), this.today());
+    if (input.rev != null && c.rev !== input.rev) throw new LocalError("笔记已变化，请刷新", 409);
+    const line = this.taskLine(md, Number(input.line), input.raw);
+    const res = toggleTask(md, line, this.today());
     if (!res) throw new LocalError("那一行不是待办");
-    return this.save(c.file.path, res.text);
+    const saved = this.save(c.file.path, res.text);
+    return { ...saved, undo: taskUndo(saved.note.id, saved.note.rev, line, md, res.text, res.inserted) };
   }
 
-  private setTaskDateIn(input: { id?: string; path?: string; line: number; raw?: string; field: DateField; value: string | null }): NoteSaveResult {
+  private setTaskDateIn(input: { id?: string; path?: string; rev?: number; line: number; raw?: string; field: DateField; value: string | null }) {
     const c = this.taskNote(input), md = this.content(c);
+    if (input.rev != null && c.rev !== input.rev) throw new LocalError("笔记已变化，请刷新", 409);
+    const line = this.taskLine(md, Number(input.line), input.raw);
     if (!["due", "scheduled", "start"].includes(input.field)) throw new LocalError("只能改到期、计划、开始日期");
     if (input.value !== null && !DATE.test(String(input.value))) throw new LocalError("日期格式应为 YYYY-MM-DD");
-    const text = setTaskDateInNote(md, this.taskLine(md, Number(input.line), input.raw), input.field, input.value);
+    const text = setTaskDateInNote(md, line, input.field, input.value);
     if (text === null) throw new LocalError("那一行不是待办");
+    const saved = this.save(c.file.path, text);
+    return { ...saved, undo: taskUndo(saved.note.id, saved.note.rev, line, md, text) };
+  }
+
+  private undoTask(input: TaskUndo) {
+    const c = this.taskNote(input);
+    const text = undoTaskChange(this.content(c), c.rev, input);
+    if (text === null) throw new LocalError("笔记已变化，请刷新", 409);
     return this.save(c.file.path, text);
   }
 
@@ -596,6 +609,7 @@ export class LocalNotes {
       if(c&&content===old)return {note:this.meta(c)};
       return this.save(c?.file.path??inboxPath(a),content);
     }
+    if (route === "/notes/tasks/undo" && m === "POST") return this.undoTask(body());
     if (route === "/notes/tasks/toggle" && m === "POST") return this.toggleTaskIn(body());
     if (route === "/notes/tasks/date" && m === "POST") return this.setTaskDateIn(body());
     return undefined;

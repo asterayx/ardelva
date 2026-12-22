@@ -213,3 +213,28 @@ test("笔记清单：第一次全部给，之后只给变了的；别处改了�
   assert.equal(l.call("PUT", "/notes/file", { path: "图.png", content: "" }).status, 400);
   assert.equal(l.call("GET", "/nope").status, 404);
 });
+
+test("完成重复任务和改期按写后版本撤销，刷新后仍有效，后来插入行则拒绝", async () => {
+  const daily = "日记/2026-12-09.md";
+  for (const remote of [false,true]) {
+    const l=local(), sv=await server();
+    const id=remote?sv.ids.get(daily)!:daily;
+    const read=()=>remote?sv.content(daily):l.files.get(daily)!.content;
+    const call=async (action:string,body:unknown) => (remote?sv:l).call("POST","/notes/tasks/"+action,body);
+    const before=read();
+    for (const action of ["toggle","date"]) {
+      const change=await call(action,{id,line:7,field:"due",value:"2026-12-25"});
+      assert.equal(change.status,200);
+      assert.notEqual(read(),before);
+      assert.equal((await call("undo",change.body.undo)).status,200);
+      assert.equal(read(),before);
+      assert.equal((await call("undo",change.body.undo)).status,409);
+    }
+    const change=await call("toggle",{id,line:7});
+    const next="- [ ] 别的任务\n"+read();
+    if (remote) await sv.s.saveMd({id,path:daily,baseRev:sv.s.read({id}).note.rev,content:next},null);
+    else l.touch(daily,next);
+    assert.equal((await call("undo",change.body.undo)).status,409);
+    assert.equal(read(),next);
+  }
+});

@@ -748,6 +748,7 @@ function AssistantSection({ state, apply }: { state: ConfigState; apply: Apply }
             ))}
           </div>
         </div>
+        {!disabled.has("http") && !draft.confirmAllTools && <p className="hint">{t("调用任意 HTTP API（非 GET 请求需确认）")}</p>}
         <div className="field"><span>{t("记忆")}</span></div>
         <Switch label={t("自动记住对话中的要点")} checked={draft.memoryAuto ?? true} onChange={(v) => set("memoryAuto", v)} />
         <Switch label={t("新记忆需要我确认")} checked={draft.memoryConfirm ?? false} onChange={(v) => set("memoryConfirm", v)} />

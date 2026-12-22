@@ -704,3 +704,36 @@ test("直接导入保留表头之后才出现的列，实时分享超限时拒�
   const large = svc.importNew("大表", [["内容"], ...Array(70).fill(["甲".repeat(9000)])]);
   assert.throws(() => svc.shareContent(large.id + ":" + large.views[0].id), /分享内容过大/);
 });
+
+test("整批删除核对选择时的版本，确认期间有一行变化也不删除", () => {
+  const { svc }=service();
+  const table=svc.createTable({name:"选择测试",columns:[{name:"姓名",type:"text"}]});
+  const rows=svc.insertRows(table.id,[{姓名:"甲"},{姓名:"乙"}]);
+  const ids=rows.map(r=>r.id), revs=rows.map(r=>r.rev), seq=svc.seq();
+  svc.updateRow(table.id,ids[0],{姓名:"丙"});
+  assert.throws(()=>svc.deleteRows(table.id,ids,"user",revs),/所选行已变化/);
+  const current=svc.query(table.id,{}).rows.map(r=>r.rev);
+  assert.throws(()=>svc.deleteRows(table.id,ids,"user",current,seq),/所选行已变化/);
+  assert.equal(svc.query(table.id,{}).total,2);
+  assert.equal(svc.deleteRows(table.id,ids,"user",current,svc.seq()),2);
+});
+
+test("个人表格每页 300 行，边界及一万行不重不漏", () => {
+  const {svc}=service();
+  const table=svc.createTable({name:"分页",columns:[{name:"姓名",type:"text"}]});
+  const ids:string[]=[];
+  for (const total of [999,1000,1001,1100,10000]) {
+    while (ids.length < total) {
+      const start = ids.length;
+      ids.push(...svc.insertRows(table.id, Array.from({length: Math.min(1000, total-start)}, (_,i) => ({姓名:"客户"+(i+start)}))).map(r=>r.id));
+    }
+    const loaded:string[]=[];
+    while (loaded.length<total) {
+      const page=svc.query(table.id,{offset:loaded.length,limit:300});
+      assert.equal(page.total,total);
+      assert.equal(page.rows.length,Math.min(300,total-loaded.length));
+      loaded.push(...page.rows.map(r=>r.id));
+    }
+    assert.deepEqual(loaded,ids);
+  }
+});
