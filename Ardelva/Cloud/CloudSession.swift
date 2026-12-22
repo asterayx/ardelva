@@ -986,7 +986,7 @@ final class CloudSession {
 
     private func execute(_ call: PendingCall, convID: UUID) async -> CloudToolResultBody {
         func fail(_ text: String) -> CloudToolResultBody {
-            CloudToolResultBody(callId: call.callId, text: text, isError: true, files: nil)
+            CloudToolResultBody(requestId: call.requestId, callId: call.callId, text: text, isError: true, files: nil)
         }
         let tools = CloudClientTools.tools(store: store)
         guard let tool = tools.first(where: { $0.name == call.name }) else {
@@ -1003,7 +1003,7 @@ final class CloudSession {
         }
         do {
             let out = try await tool.runDetailed(args)
-            return CloudToolResultBody(callId: call.callId, text: TextUtil.truncate(out.text), isError: false,
+            return CloudToolResultBody(requestId: call.requestId, callId: call.callId, text: TextUtil.truncate(out.text), isError: false,
                                        files: out.files.isEmpty ? nil : out.files)
         } catch {
             return fail("执行出错：\(error.localizedDescription)")

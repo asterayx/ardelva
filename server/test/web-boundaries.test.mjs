@@ -142,14 +142,15 @@ test("06 已确认的分段 PDF 应交给在线设备，并保留全文", async 
   await runner.executeCalls(run, [createFileTool], new AbortController().signal);
   assert.equal(store.run("C").pending[0]?.kind, "approval");
   assert.ok(runner.toolResult("C", "c1", {text: "premature"}).error);
-  await runner.approval("C", "c1", true);
-  await runner.approval("C", "c1", true);
+  const requestId = store.run("C").pending[0].requestId;
+  await runner.approval("C", "c1", true, requestId);
+  await runner.approval("C", "c1", true, requestId);
   assert.equal(events.filter(e => e.type === "client_call" && e.call.kind === "client_tool").length, 1);
   const call = events.find(e => e.type === "client_call" && e.call.kind === "client_tool");
   assert.ok(call, "确认后没有设备调用");
   assert.equal(JSON.parse(call.call.arguments).content, "first\nlast");
   assert.equal(store.run("C").drafts["sample.pdf"], "first");
-  runner.toolResult("C", "c1", {text: "saved"});
+  runner.toolResult("C", "c1", {text: "saved"}, call.call.requestId);
   assert.equal(store.run("C").drafts["sample.pdf"], undefined);
 });
 

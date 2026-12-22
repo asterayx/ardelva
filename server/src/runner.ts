@@ -255,18 +255,25 @@ export class Runner {
     }
   }
 
+  // 只有旧任务和旧回执都没有标识时才兼容。重复交付已结算项仍然幂等。
+  staleApproval(convId: string, callId: string, requestId?: string) {
+    return this.currentRun(convId)?.pending.some(p =>
+      p.kind === "approval" && p.callId === callId && p.requestId !== requestId);
+  }
+
   /// 手机端工具的结果
-  toolResult(convId: string, callId: string, r: ToolResultRecord): { ok: true } | { error: string } {
+  toolResult(convId: string, callId: string, r: ToolResultRecord, requestId?: string): { ok: true } | { error: string } {
     const run = this.currentRun(convId);
     if (!run) return { error: "任务已经结束" };
     const p = run.pending.find((x) => x.callId === callId);
     if (!p) return { ok: true }; // 重复回传，忽略
     if (p.kind !== "client_tool") return { error: "请先确认工具调用" };
+    if (p.requestId !== requestId) return { error: "工具请求已变化，请刷新页面或升级客户端" };
     if (!r.isError && p.name === "create_file" && run.drafts) {
       const args = parseJSONObject(p.arguments);
       if (args) finishPdfDraft(run.drafts, args);
     }
-    run.results[callId] = { text: truncate(r.text || ""), isError: !!r.isError, files: r.files ?? null };
+    run.results[callId] = { requestId, text: truncate(r.text || ""), isError: !!r.isError, files: r.files ?? null };
     run.pending = run.pending.filter((x) => x.callId !== callId);
     this.logTool(run, p.name, "client", this.elapsed(p.requestId ?? callId), !!r.isError);
     this.afterPendingChange(run);
@@ -277,7 +284,7 @@ export class Runner {
   async approval(convId: string, callId: string, approved: boolean, requestId?: string): Promise<{ ok: true } | { error: string }> {
     const run = this.currentRun(convId);
     if (!run) return { error: "任务已经结束" };
-    const p = run.pending.find((x) => x.callId === callId && x.kind === "approval" && (requestId === undefined || requestId === x.requestId));
+    const p = run.pending.find((x) => x.callId === callId && x.kind === "approval" && requestId === x.requestId);
     if (!p) return { ok: true };
     run.pending = run.pending.filter((x) => x.callId !== callId);
     if (!approved) {
@@ -746,6 +753,14 @@ export class Runner {
     const jobs: Promise<void>[] = [];
     let knownHosts: Set<string> | undefined;
     let completed = 0;
+    let trailing: ReturnType<typeof setTimeout> | undefined;
+    let drafts = { ...run.drafts };
+    const notify = () => {
+      trailing = undefined;
+      if (!signal.aborted && this.batches.get(run.convId) === run) {
+        this.h.emit({ type: "run", convId: run.convId, run }, false);
+      }
+    };
 
     for (const call of run.calls) {
       const tool = tools.find((t) => t.name === call.name);
@@ -793,23 +808,32 @@ export class Runner {
         if (!jobs.length) this.setStatus(run, `调用工具 ${call.name}…`);
         const t0 = Date.now();
         const out = await span(`工具 ${call.name}`, () => this.runServerTool(tool, call, run, signal));
-        if (signal.aborted) return;
+        if (signal.aborted || this.batches.get(run.convId) !== run) return;
         if (!(out instanceof Delegated)) this.logTool(run, call.name, "server", Date.now() - t0, !!out.isError, false);
         if (out instanceof Delegated) {
           this.delegate(run, { callId: call.id, name: call.name, arguments: call.arguments }, out);
+          this.store.saveRun(run);
           return;
         }
         run.results[call.id] = toolRecord(out);
         // 和结果一起存盘：服务中途重启时，已经读到外部内容这件事不能丢
         if (tool.untrusted) run.tainted = true;
-        // 每项都持久化。首项和随后翻倍的进度立即可见，最终结果由结算消息送达。
-        // 等大结果的全量快照总大小小于两倍最终结果，慢工具不会挡住首项。
+        const changed = [...new Set([...Object.keys(drafts), ...Object.keys(run.drafts ?? {})])]
+          .some(k => drafts[k] !== run.drafts?.[k]);
+        this.store.saveToolResult(run, call.id, changed);
+        if (changed) drafts = { ...run.drafts };
+        // 首项和倍增点立即发。中间的多项合并，最慢一项未完成时也能看到进度。
         ++completed;
-        if ((completed & (completed - 1)) === 0) this.publish(run);
-        else this.store.saveRun(run);
+        if ((completed & (completed - 1)) === 0) {
+          if (trailing !== undefined) clearTimeout(trailing);
+          notify();
+        } else if (trailing === undefined) trailing = setTimeout(notify, 250);
       })());
     }
-    await Promise.all(jobs);
+    // 此刻所有同步检查已结束，快照包含整批 pending 和无效参数结果。
+    if (jobs.length) this.store.saveRun(run);
+    try { await Promise.all(jobs); }
+    finally { if (trailing !== undefined) clearTimeout(trailing); }
     if (signal.aborted || this.store.run(run.convId)?.logId !== run.logId) {
       if (run.logId) this.pendingToolLogs.delete(run.logId);
       return;
@@ -916,7 +940,7 @@ export class Runner {
       if (!r && !cancelled) continue;
       const m = newMessage("tool", {
         text: r?.text ?? "工具调用已取消，未执行。",
-        toolCallId: c.id, toolName: c.name, isError: r ? r.isError : true,
+        toolCallId: c.id, toolRequestId: r?.requestId, toolName: c.name, isError: r ? r.isError : true,
         createdTable: r?.createdTable,
         files: r?.files?.length ? r.files : null,
         ...(r?.attachments?.length ? { attachments: r.attachments } : {}),

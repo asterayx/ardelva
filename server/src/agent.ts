@@ -1973,11 +1973,12 @@ export class UserAgent extends DurableObject<Env> {
             return json({ ok: true });
           case "tool-results": {
             const b = await req.json<ToolResultBody>();
-            const r = this.runner.toolResult(id, b.callId, { text: b.text ?? "", isError: !!b.isError, files: b.files ?? null });
+            const r = this.runner.toolResult(id, b.callId, { text: b.text ?? "", isError: !!b.isError, files: b.files ?? null }, b.requestId);
             return "error" in r ? fail(r.error, 409) : json(r);
           }
           case "approvals": {
             const b = await req.json<ApprovalBody>();
+            if (this.runner.staleApproval(id, b.callId, b.requestId)) return fail("工具请求已变化，请刷新页面或升级客户端", 409);
             // 确认后执行工具可能较慢，在后台完成
             this.ctx.waitUntil(this.runner.approval(id, b.callId, !!b.approved, b.requestId).catch((e) => console.error(e)));
             return json({ ok: true });

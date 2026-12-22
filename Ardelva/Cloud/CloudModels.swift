@@ -280,6 +280,7 @@ struct CloudSendResponse: Decodable {
 }
 
 struct CloudToolResultBody: Encodable {
+    var requestId: String?
     var callId: String
     var text: String
     var isError: Bool

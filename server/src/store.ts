@@ -30,6 +30,10 @@ export class Store {
       CREATE TABLE IF NOT EXISTS image_transcripts (
         conv_id TEXT NOT NULL, file_key TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (conv_id, file_key)
       );
+      CREATE TABLE IF NOT EXISTS run_results (
+        conv_id TEXT NOT NULL, call_id TEXT NOT NULL, json TEXT NOT NULL, updated INTEGER NOT NULL,
+        tainted INTEGER NOT NULL, drafts TEXT, PRIMARY KEY (conv_id, call_id)
+      );
       CREATE TABLE IF NOT EXISTS runs (conv_id TEXT PRIMARY KEY, json TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, json TEXT NOT NULL, created INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS devices (token TEXT PRIMARY KEY, environment TEXT NOT NULL, updated INTEGER NOT NULL, session_id TEXT);
@@ -217,7 +221,7 @@ export class Store {
     this.sql.exec("DELETE FROM image_transcripts WHERE conv_id = ?", id);
     this.sql.exec("DELETE FROM message_search WHERE id IN (SELECT id FROM messages WHERE conv_id = ?)", id);
     this.sql.exec("DELETE FROM messages WHERE conv_id = ?", id);
-    this.sql.exec("DELETE FROM runs WHERE conv_id = ?", id);
+    this.deleteRun(id);
     this.sql.exec("DELETE FROM queued WHERE conv_id = ?", id);
     this.sql.exec("DELETE FROM conversations WHERE id = ?", id);
   }
@@ -371,21 +375,39 @@ export class Store {
 
   run(convId: string): RunRecord | null {
     const rows = this.sql.exec<{ json: string }>("SELECT json FROM runs WHERE conv_id = ?", convId).toArray();
-    return rows.length ? this.withQueued(JSON.parse(rows[0].json)) : null;
+    return rows.length ? this.restoreRun(JSON.parse(rows[0].json)) : null;
   }
   runs(): RunRecord[] {
-    return this.sql.exec<{ json: string }>("SELECT json FROM runs").toArray().map((r) => this.withQueued(JSON.parse(r.json)));
+    return this.sql.exec<{ json: string }>("SELECT json FROM runs").toArray().map((r) => this.restoreRun(JSON.parse(r.json)));
   }
   saveRun(r: RunRecord) {
     r.updatedAt = Date.now();
     const { queued: _q, ...rest } = r;
     this.sql.exec("INSERT INTO runs (conv_id, json) VALUES (?, ?) ON CONFLICT(conv_id) DO UPDATE SET json = excluded.json",
       r.convId, JSON.stringify(rest));
+    this.sql.exec("DELETE FROM run_results WHERE conv_id = ?", r.convId);
+  }
+
+  // 完整快照之间仅记录新结果。读回时按完成顺序恢复草稿，结算顺序仍由 calls 决定。
+  saveToolResult(r: RunRecord, id: string, draftsChanged: boolean) {
+    r.updatedAt = Date.now();
+    this.sql.exec(`INSERT OR REPLACE INTO run_results(conv_id,call_id,json,updated,tainted,drafts)
+      VALUES(?,?,?,?,?,?)`, r.convId, id, JSON.stringify(r.results[id]), r.updatedAt, r.tainted ? 1 : 0,
+      draftsChanged ? JSON.stringify(r.drafts ?? {}) : null);
   }
   deleteRun(convId: string) {
+    this.sql.exec("DELETE FROM run_results WHERE conv_id = ?", convId);
     this.sql.exec("DELETE FROM runs WHERE conv_id = ?", convId);
   }
-  private withQueued(r: RunRecord): RunRecord {
+  private restoreRun(r: RunRecord): RunRecord {
+    const results = this.sql.exec<{ call_id: string; json: string; updated: number; tainted: number; drafts: string | null }>(
+      "SELECT call_id,json,updated,tainted,drafts FROM run_results WHERE conv_id = ? ORDER BY rowid", r.convId);
+    for (const row of results.toArray()) {
+      r.results[row.call_id] = JSON.parse(row.json);
+      r.updatedAt = Math.max(r.updatedAt, row.updated);
+      if (row.tainted) r.tainted = true;
+      if (row.drafts) r.drafts = JSON.parse(row.drafts);
+    }
     const q = this.queued(r.convId);
     if (q.length) r.queued = q; else delete r.queued;
     return r;
