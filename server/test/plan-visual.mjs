@@ -1,3 +1,4 @@
+import { openPlanDraft } from "./plan-draft.mjs";
 // 计划与日历的视觉对照（#174 评审补充）：同一份数据、固定时钟（2027-01-13 周三 10:00 北京）、同样的窗口尺寸，
 // 在 demo 和功能分支上各跑一遍，逐张对比日历日 / 周 / 月、新建日程、日历设置、待办、计划首页。
 //   PLAN_SHOTS=/tmp/shots/branch node test/plan-visual.mjs
@@ -70,7 +71,7 @@ try {
     await step("calendar-month", () => open("/plan/calendar", "month"));
     await step("calendar-new", async () => {
       await open("/plan/calendar", "week");
-      await page.getByRole("button", { name: /^(新建|New)$/ }).first().click();
+      await openPlanDraft(page, "项目评审", NOW.getTime());
       await page.locator(".modal, .cal-detail, .cal-side").first().waitFor();
     });
     await step("todo", () => open("/plan/todo"));
@@ -78,7 +79,7 @@ try {
     if (process.env.PLAN_NEW) {
       await step("new-calendar-zones", async () => {
         await open("/plan/calendar", "week");
-        await page.getByRole("button", { name: /^(新建|New)$/ }).first().click();
+        await openPlanDraft(page, "项目评审", NOW.getTime());
         await page.locator("details summary").filter({ hasText: /时区|Time zone/ }).first().click();
       });
       await step("new-event-detail", async () => {

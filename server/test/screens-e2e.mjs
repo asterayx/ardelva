@@ -294,16 +294,16 @@ try {
     }finally{await again.close()}
   });
 
+  const draftScreen = (title, start) => "/plan/occurrence?draft=" + encodeURIComponent(JSON.stringify({title, start, end:start+3600000}));
   await test("内置日历在设备笔记库离线创建日程",async()=>{
     const app=await localApp({});
-    const e=await open("/plan/calendar",{api:app.api,viewport:{width:390,height:840}});
+    const e=await open(draftScreen("离线评审", Date.now()),{api:app.api,viewport:{width:390,height:840}});
     try{
-      await e.page.getByRole("button",{name:"新建",exact:true}).click({timeout:8000});
       await e.page.getByLabel("标题",{exact:true}).fill("离线评审",{timeout:5000});
       // 手机宽度：开始日期和开始一行、结束日期和结束一行，输入框都在对话框里面
-      await e.page.getByRole("heading",{name:"新建日程",exact:true}).waitFor();
+      await e.page.getByRole("dialog",{name:"新建日程",exact:true}).waitFor();
       const layout=await e.page.evaluate(()=>{
-        const edge=document.querySelector(".modal").getBoundingClientRect().right;
+        const edge=document.querySelector(".cal-side").getBoundingClientRect().right;
         return [...document.querySelectorAll(".cal-times .field")].map(f=>{
           const r=f.querySelector("input").getBoundingClientRect();
           return {label:f.querySelector("span").textContent,top:Math.round(r.top),inside:r.right<=edge+0.5&&r.width>60};
@@ -325,15 +325,16 @@ try {
     const app=await localApp({});
     const e=await open("/plan/calendar",{api:app.api,viewport:{width:390,height:840}});
     const p=e.page,btn=name=>p.getByRole("button",{name,exact:true});
-    const errors=()=>p.locator(".modal .error-text").allTextContents();
+    const errors=()=>p.locator(".cal-side .error-text").allTextContents();
     try{
-      await btn("新建").waitFor({timeout:8000});
-      // 「新建」默认从下一个半点开始：夜里 23:30 以后会落到明天，下面在今天的日视图里就找不到刚建的日程。把页面的时钟定在当天上午
-      await p.clock.setFixedTime(await p.evaluate(()=>new Date().setHours(10,0,0,0)));
+      await p.locator(".cal-head").waitFor();
+      assert.equal(await btn("新建").count(), 0);
+      const start = await p.evaluate(()=>new Date().setHours(10,0,0,0));
+      await p.clock.setFixedTime(start);
       // 只有时间格自己滚动，打开时停在早上；只用内置日历时离线不提示「外部日历暂不可用」
       await waitFor(()=>p.evaluate(()=>{const s=document.querySelector(".cal-scroll");return !!s&&s.scrollHeight>s.clientHeight&&s.scrollTop>0&&document.documentElement.scrollHeight<=innerHeight}),"日视图没有停在早上，或者整页在滚动");
       assert.equal(await p.getByText("外部日历暂不可用").count(),0);
-      await btn("新建").click();
+      await e.call("go", draftScreen("",start));
       await btn("保存").click();
       assert.deepEqual(await errors(),["请填写标题"]);
       await p.getByLabel("标题",{exact:true}).fill("评审会");
@@ -349,9 +350,10 @@ try {
       await p.getByLabel("重复").selectOption("FREQ=WEEKLY");
       await p.getByLabel("提前提醒（分钟）").fill("10");
       // 设备笔记库只有一个「Ardelva」日历，不写成「Ardelva（Ardelva）」
-      assert.deepEqual(await p.locator(".modal label.field").filter({hasText:/^日历/}).locator("option").allTextContents(),["Ardelva"]);
+      assert.deepEqual(await p.locator(".cal-side label.field").filter({hasText:/^日历/}).locator("option").allTextContents(),["Ardelva"]);
       await btn("保存").click();
       await waitFor(()=>[...app.files.values()].some(x=>/rrule: FREQ=WEEKLY/.test(x.content)&&/reminder: 10/.test(x.content)),"没有写入重复和提醒");
+      await e.call("go", "/plan/calendar");
       await p.getByText("评审会").first().click();
       await p.getByText("重复：每周").waitFor();
       await p.getByText("提前 10 分钟提醒").waitFor();

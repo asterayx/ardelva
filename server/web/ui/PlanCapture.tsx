@@ -82,7 +82,7 @@ export function usePlanCapture(read: () => PlanSource | Promise<PlanSource>, onC
   const dialogs = <>
     {needsModel && <Modal title={t("自动识别需要模型")} onClose={() => setNeedsModel(false)}
       actions={<Link className="btn primary" href="/settings#providers">{t("设置 → 模型服务商")}</Link>}>
-      <p>{t("尚未添加。请先配置模型，也可在日历中点「新建」，或在待办中点「记到收件箱」。")}</p>
+      <p>{t("尚未添加。请先配置模型，然后重新提交。")}</p>
     </Modal>}
     {events.length > 0 && setup && !setup.calendars.some(eventTarget) &&
       <PendingEvents setup={setup} events={events} busy={busy} close={() => setEvents([])} retry={() => void schedule(true)} />}

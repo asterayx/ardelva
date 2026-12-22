@@ -59,7 +59,7 @@ export function ActionEditor({ task, close }: { task?: TaskItem; close: () => vo
     setError("");
     try {
       const time = task.raw.match(/@captured\(([^)]+)\)/)?.[1];
-      if (!time || !Number.isFinite(Date.parse(time))) throw Error(t("缺少原始时间，请在日历中手动安排"));
+      if (!time || !Number.isFinite(Date.parse(time))) throw Error(t("缺少原始时间，请在计划页顶部输入日程"));
       const setup = await CalAPI.setup();
       const { draft } = await api<{ draft: EventDraft }>("POST", "/calendar/draft", {
         text: task.text.replace(/\s#gtd\/\w+/g, ""),

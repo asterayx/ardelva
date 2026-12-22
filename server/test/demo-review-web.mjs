@@ -1,3 +1,4 @@
+import { openPlanDraft } from "./plan-draft.mjs";
 // 实际账号服务、表格和笔记。只有网络时序和第三方调用统计用固定响应。
 import assert from "node:assert/strict";
 import { launchBrowser, startDevServer } from "./embed/host.mjs";
@@ -220,7 +221,7 @@ try {
   const quick = page.getByLabel("新建待办或日程");
   await quick.fill("买牛奶");
   await quick.press("Enter");
-  await modal.getByText(/记到收件箱/).waitFor();
+  await modal.getByText(/请先配置模型/).waitFor();
   assert.equal(await quick.inputValue(),"买牛奶");
   await modal.locator('a[href="/settings#providers"]').click();
   await page.waitForURL("**/settings#providers");
@@ -282,18 +283,20 @@ try {
     await go("/plan/calendar?date="+date);
     const col=await page.locator(".cal-col").nth(6).boundingBox();
     await page.mouse.click(col.x+24,col.y+481);
+    assert.equal(await page.locator(".cal-times").count(), 0);
+    const offset = date === "2026-11-01" ? "-05:00" : "-04:00";
+    await openPlanDraft(page, "检查时区", Date.parse(date+"T10:00:00"+offset));
     const times=page.locator(".cal-times input");
     await times.first().waitFor();
     assert.ok((await times.evaluateAll(l=>l.map(i=>i.value))).includes("10:00"));
   }
-  console.log("✓ 纽约切换周和普通周，周日 10:00 点击与创建窗口一致");
+  console.log("✓ 纽约切换周和普通周，周日 10:00 空白点击不创建，输入框草稿时间一致");
 
   await go("/plan/calendar?date=2026-11-01");
   const sunday=page.locator(".cal-col").nth(6);
   await page.locator(".cal-scroll").evaluate(el=>el.scrollTop=0);
   for (const i of [1,2]) {
-    const b=await sunday.boundingBox();
-    await page.mouse.click(b.x+22,b.y+148);
+    await openPlanDraft(page, "重复时间"+i, Date.parse("2026-11-01T03:00:00-05:00"));
     const title=page.getByLabel("标题",{exact:true});
     await title.fill("重复时间"+i);
     const times=page.locator(".cal-times input[type=time]");
@@ -314,8 +317,7 @@ try {
   assert.equal(new Set(await cards.locator("small").allTextContents()).size,2);
   console.log("✓ 秋季回拨同一墙钟时刻两张卡分别可点，偏移不同");
 
-  const pos = await sunday.boundingBox();
-  await page.mouse.click(pos.x+22,pos.y+148);
+  await openPlanDraft(page, "跨回拨", Date.parse("2026-11-01T03:00:00-05:00"));
   const cross = page.getByLabel("标题",{exact:true});
   await cross.fill("跨回拨");
   const times = page.locator(".cal-times input[type=time]");
@@ -427,8 +429,14 @@ try {
     await go("/plan/calendar");
     const label=page.locator(".cal-hours span").nth(10);
     assert.equal(await label.evaluate(el=>getComputedStyle(el).whiteSpace),"nowrap");
-    assert.ok(await page.locator(".cal-actions").evaluate(el=>el.getBoundingClientRect().right<=innerWidth &&
-      new Set([...el.children].filter(x=>x.offsetWidth).map(x=>Math.round(x.getBoundingClientRect().y+x.offsetHeight/2))).size===1));
+    assert.ok(await page.locator(".cal-head").evaluate(el => {
+      const visible = [...el.children].filter(x => x.offsetWidth && !x.matches(".spacer"));
+      return el.scrollWidth <= el.clientWidth && !el.querySelector(".primary") &&
+        new Set(visible.map(x => Math.round(x.getBoundingClientRect().y + x.offsetHeight/2))).size === 1;
+    }));
+    await page.locator(".cal-actions .mobile-only").click();
+    assert.equal(await page.getByRole("menuitem").count(), width <= 380 ? 3 : 2);
+    await page.keyboard.press("Escape");
   }
   for (const [path,title,resource] of [["/tasks","旧提醒归档","task"],["/memory","另一端的新记忆","memory"]]) {
     await go(path);

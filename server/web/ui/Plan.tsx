@@ -99,7 +99,7 @@ function PlanInput() {
   );
 }
 
-/// 今天：左边今天的时间网格（可以把右边的待办拖进去排时间）和之后几天的日程，右边近期待办（参考 Sunsama、Notion Calendar）
+/// 今天：左边今天的时间网格和之后几天的日程，右边近期待办（参考 Sunsama、Notion Calendar）
 function PlanToday() {
   const [, navigate] = useLocation();
   return (
@@ -158,7 +158,7 @@ function SoonTodos({ onOpen }: { onOpen: (t: TaskItem) => void }) {
       {order.map((k) => section(k, t(GROUP_LABEL[k]), groups.get(k)!))}
       {doneToday.length > 0 && section("done", t("今天完成"), doneToday)}
       {groups.size > 0 && later > 0 && <p className="todo-hidden">{t("之后还有 {n} 条", { n: later })}</p>}
-      <p className="todo-keys desktop-only">{t("↑↓ 选择 · X 完成 · T 今天 · M 明天 · 回车打开 · 拖到左边排时间")}</p>
+      <p className="todo-keys desktop-only">{t("↑↓ 选择 · X 完成 · T 今天 · M 明天 · 回车打开")}</p>
     </div>
   );
 }
