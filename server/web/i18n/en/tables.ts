@@ -1,5 +1,6 @@
 // 表格页（ui/Tables.tsx、ui/TableLinks.tsx）
 export const tables: Record<string, string> = {
+  "表格已变化，请重新加载。": "The table has changed. Reload it to continue.",
   "最多选择 50 行": "Select up to 50 rows",
   "请等待表格加载完成": "Wait for the table to finish loading",
   "表格尚未同步": "The table has not synced yet",

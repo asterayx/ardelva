@@ -10,6 +10,7 @@ const json = (data: unknown, status = 200): Response =>
   new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json; charset=utf-8" } });
 
 const notFound = (msg = "not found") => json({ error: msg }, 404);
+const duplicate = (id: string) => json({ code: "memory_duplicate", existingId: id, error: "已有相同记忆，请编辑原条目。" }, 409);
 const coreFull = () => json({ code: "core_full", error: "核心资料已满 20 条，请先取消一条核心资料。" }, 409);
 const conflict = () => json({ code: "memory_changed", error: "记忆已更新，请核对最新内容后再保存。" }, 409);
 const bad = (msg: string) => json({ error: msg }, 400);
@@ -74,7 +75,7 @@ export async function handleMemoryHTTP(svc: MemoryService, req: Request, subpath
         // 新增项排在首位，即便已到期也要返回；仅有效条目参与判重。
         const m = svc.findPersonalByContent(content, changes.length > 0);
         if (changes.length) return m ? json(m) : conflict();
-        if (m) return json({ code: "memory_duplicate", existingId: m.id, error: "已有相同记忆，请编辑原条目。" }, 409);
+        if (m) return duplicate(m.id);
         return core ? coreFull() : conflict();
       }
       return notFound();
@@ -283,11 +284,18 @@ export async function handleMemoryHTTP(svc: MemoryService, req: Request, subpath
         const changed = await svc.apply([{ op: "update", id, ...patch }], undefined, null, "手动修改", false, undefined, true);
         const m = svc.getMemory(id);
         if (!m) return notFound("没有这条记忆");
+        if (!changed.length && m === before) {
+          const other = svc.findPersonalByContent(patch.content ?? before.content, false, id);
+          if (other) return duplicate(other.id);
+        }
         if (!changed.length) return patch.core && !m.core && m === before ? coreFull() : conflict();
         return json(m);
       }
       if (method === "DELETE") {
-        return (await svc.delete(id)) ? json({ ok: true }) : notFound("没有这条记忆");
+        const version = new URL(req.url).searchParams.get("updated");
+        if (version !== null && version !== String(svc.getMemory(id)?.updated)) return conflict();
+        if (await svc.delete(id)) return json({ ok: true });
+        return svc.getMemory(id) ? conflict() : notFound("没有这条记忆");
       }
       if (method === "GET") {
         const m = svc.getMemory(id);
