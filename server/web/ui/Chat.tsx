@@ -287,7 +287,7 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
         {rows.map((row) => {
           if (row.kind === "process") return (
             <ClipContext.Provider key={`process-${row.id}`} value={id ?? null}>
-              <Reasoning steps={row.steps} active={!!run && row.id === currentProcess} />
+              <Reasoning steps={row.steps} run={row.id === currentProcess ? run : null} />
               {row.steps.flatMap(m => m.toolCalls.filter(c => NotesAPI.isLocalNoteWrite(c.name)).map(c => {
                 const result = row.steps.find(step => step.role === "tool" && step.toolCallId === c.id);
                 if (result?.isError) return <div key={c.id} className="error-text">{t("笔记未保存到本机")}</div>;
@@ -435,15 +435,20 @@ function MessageTools({ convId, m, onInsert }: { convId: string; m: ChatMessage;
   );
 }
 
-function Reasoning({ steps, active }: { steps: ChatMessage[]; active: boolean }) {
+/// 等用户点「允许」的调用（已经点过、还没收到服务器更新的不算）
+const needsAnswer = (p: PendingCall, handled: Record<string, true>) => (p.kind === "approval" || p.confirm) && !handled[p.callId];
+
+function Reasoning({ steps, run }: { steps: ChatMessage[]; run: RunRecord | null }) {
   const [open, setOpen] = useState(false);
+  const handled = useStore((s) => s.handled);
+  const asking = run?.pending?.some((p) => needsAnswer(p, handled));
   return (
     <details className="reasoning chat-process" onToggle={(e) => setOpen(e.currentTarget.open)}>
       <summary>
         <ChevronRight size={14} className="chev" />
-        {active ? <span className="working"><i />{t("思考中…")}</span> : t("思考过程")}
+        {run ? <span className="working"><i />{asking ? t("需要你确认") : t("思考中…")}</span> : t("思考过程")}
       </summary>
-      {open && <ProcessSteps steps={steps} />}
+      {open && <ProcessSteps steps={steps} run={run} />}
     </details>
   );
 }
@@ -476,8 +481,10 @@ function LocalNoteLink({ args, result }: { args: string; result: ChatMessage }) 
   </Link>;
 }
 
-function ProcessSteps({ steps }: { steps: ChatMessage[] }) {
-  const results = new Map(steps.filter((m) => m.role === "tool" && m.toolCallId).map((m) => [m.toolCallId, m]));
+function ProcessSteps({ steps, run }: { steps: ChatMessage[]; run: RunRecord | null }) {
+  const handled = useStore((s) => s.handled);
+  // 这一步还没全部做完时，先完成的结果在任务记录里（run.results），全部做完才写成消息
+  const results = new Map<string | null | undefined, ToolLineResult>(steps.filter((m) => m.role === "tool" && m.toolCallId).map((m) => [m.toolCallId, m]));
   const calls = new Set(steps.flatMap((m) => m.toolCalls.map((c) => c.id)));
   return (
     <div className="reasoning-body">
@@ -489,7 +496,8 @@ function ProcessSteps({ steps }: { steps: ChatMessage[] }) {
         return (
           <div key={m.id} className="process-step">
             {m.reasoning && <div className="process-text">{m.reasoning}</div>}
-            {m.toolCalls.map((c) => <ToolLine key={c.id} name={c.name} args={c.arguments} result={results.get(c.id)} />)}
+            {m.toolCalls.map((c) => <ToolLine key={c.id} name={c.name} args={c.arguments} result={results.get(c.id) ?? run?.results?.[c.id]}
+              asking={!!run?.pending?.some((p) => p.callId === c.id && needsAnswer(p, handled))} />)}
           </div>
         );
       })}
@@ -497,7 +505,9 @@ function ProcessSteps({ steps }: { steps: ChatMessage[] }) {
   );
 }
 
-function ToolLine({ name, args, result }: { name: string; args: string; result?: ChatMessage }) {
+type ToolLineResult = Pick<ChatMessage, "text" | "isError">;
+
+function ToolLine({ name, args, result, asking }: { name: string; args: string; result?: ToolLineResult; asking?: boolean }) {
   const [open, setOpen] = useState(false);
   if (NotesAPI.isLocalNoteWrite(name)) return null;
   const Icon = toolIcon(name);
@@ -505,9 +515,10 @@ function ToolLine({ name, args, result }: { name: string; args: string; result?:
   return (
     <div className="tool-line">
       <button className="tool-head" aria-expanded={open} onClick={() => result && setOpen(!open)} disabled={!result} style={{ cursor: result ? "pointer" : "default" }}>
-        {result ? <Icon size={14} strokeWidth={1.75} /> : <Loader2 size={14} className="spin" />}
+        {result ? <Icon size={14} strokeWidth={1.75} /> : asking ? <ShieldCheck size={14} strokeWidth={1.75} /> : <Loader2 size={14} className="spin" />}
         <span className="tool-name">{toolTitle(name)}</span>
         {subject && <span className="subject">{subject}</span>}
+        {!result && asking && <span className="err">{t("需要你确认")}</span>}
         {result?.isError && <span className="err">{t("出错")}</span>}
         {result && (open ? <ChevronDown size={13} /> : <ChevronRight size={13} />)}
       </button>

@@ -107,6 +107,10 @@ export class Runner {
   /// 用户确认后正在执行的服务端工具调用（callId → 所属对话、取消用的信号）
   private inflight = new Map<string, { convId: string; abort: AbortController }>();
   private sliceDeadline = 0;
+  /// 正在执行的这一步工具（对话 → 执行中用的那份任务）。库里每次读出来的都是拷贝：
+  /// 执行期间来的确认、设备结果要写在这一份上，否则这一步收尾保存时会把它们盖掉，任务就一直等下去
+  private batches = new Map<string, RunRecord>();
+  private currentRun(convId: string): RunRecord | null { return this.batches.get(convId) ?? this.store.run(convId); }
 
   constructor(private h: RunHost) {}
 
@@ -235,6 +239,7 @@ export class Runner {
     const a = this.active.get(convId);
     a?.abort.abort(new Error("cancelled"));
     for (const [id, x] of this.inflight) if (x.convId === convId) { x.abort.abort(new Error("cancelled")); this.inflight.delete(id); }
+    this.batches.delete(convId); // 晚到的结果不能把取消了的任务写回来
     // 取消不经过 finish()：流式的那份在这里放掉
     this.live.delete(convId);
     const run = this.store.run(convId);
@@ -252,7 +257,7 @@ export class Runner {
 
   /// 手机端工具的结果
   toolResult(convId: string, callId: string, r: ToolResultRecord): { ok: true } | { error: string } {
-    const run = this.store.run(convId);
+    const run = this.currentRun(convId);
     if (!run) return { error: "任务已经结束" };
     const p = run.pending.find((x) => x.callId === callId);
     if (!p) return { ok: true }; // 重复回传，忽略
@@ -270,7 +275,7 @@ export class Runner {
 
   /// 用户对服务端工具的确认
   async approval(convId: string, callId: string, approved: boolean): Promise<{ ok: true } | { error: string }> {
-    const run = this.store.run(convId);
+    const run = this.currentRun(convId);
     if (!run) return { error: "任务已经结束" };
     const p = run.pending.find((x) => x.callId === callId && x.kind === "approval");
     if (!p) return { ok: true };
@@ -304,7 +309,7 @@ export class Runner {
     } finally {
       if (this.inflight.get(callId)?.abort === abort) this.inflight.delete(callId);
     }
-    const fresh = this.store.run(convId);
+    const fresh = this.currentRun(convId);
     if (!fresh || fresh.logId !== run.logId || abort.signal.aborted) return { ok: true };
     // 只合并该调用修改过的草稿，保留并行审批期间其他文件的更新。
     for (const key of new Set([...Object.keys(before), ...Object.keys(run.drafts ?? {})])) {
@@ -320,7 +325,7 @@ export class Runner {
       this.h.emit({ type: "client_call", convId, call });
       return { ok: true };
     }
-    fresh.results[callId] = { text: truncate(res.text), isError: !!res.isError, createdTable: res.createdTable, files: res.files ?? null };
+    fresh.results[callId] = toolRecord(res);
     if (tool?.untrusted) fresh.tainted = true;
     this.logTool(fresh, p.name, "server", Date.now() - t0, !!res.isError);
     this.afterPendingChange(fresh);
@@ -333,6 +338,8 @@ export class Runner {
   }
 
   private afterPendingChange(run: RunRecord) {
+    // 这一步还有工具在执行：只记下来，做完后由主循环决定接着跑还是等
+    if (this.batches.get(run.convId) === run) return this.publish(run);
     if (run.pending.length === 0 && this.executing(run).length === 0) {
       this.flushResults(run);
       run.state = "running";
@@ -345,6 +352,24 @@ export class Runner {
       this.store.saveRun(run);
       this.h.emit({ type: "run", convId: run.convId, run });
     }
+  }
+
+  /// 存盘并把最新的调用状态（已有结果的、等确认的）发给客户端
+  private publish(run: RunRecord) {
+    this.store.saveRun(run);
+    this.h.emit({ type: "run", convId: run.convId, run }, false);
+  }
+
+  /// 一步的工具执行完之后：全都有结果时写进对话，返回 true（可以接着请求模型）；
+  /// 还有等确认、等设备或确认后正在执行的，返回 false
+  private settleCalls(run: RunRecord): boolean {
+    if (run.pending.length || this.executing(run).length) {
+      this.afterPendingChange(run);
+      return false;
+    }
+    this.flushResults(run);
+    this.store.saveRun(run);
+    return true;
   }
 
   /// 定时触发的任务没有人在场：等确认或等设备超过 SCHEDULED_WAIT_MS 就不再等，
@@ -689,8 +714,7 @@ export class Runner {
       if (signal.aborted) return;
       run = this.store.run(convId);
       if (!run) return;
-      if (run.pending.length) {
-        this.afterPendingChange(run);
+      if (!this.settleCalls(run)) {
         // 需要用户处理时，执行的设备不在线就推送给它；确认只要有任何设备在线就行
         const actionable = !run.localLibraryId ? run.pending : run.pending.filter(p => p.confirm || !["note_create", "note_append"].includes(p.name));
         if (!actionable.length) return;
@@ -704,17 +728,20 @@ export class Runner {
         }
         return;
       }
-      this.flushResults(run);
-      this.store.saveRun(run);
     }
   }
 
   /// 执行一步里的全部工具调用：服务端工具并行执行，手机端工具和需要确认的调用放进 pending
   private async executeCalls(run: RunRecord, tools: AgentToolDef[], signal: AbortSignal) {
+    this.batches.set(run.convId, run);
+    try { await this.runCalls(run, tools, signal); }
+    finally { if (this.batches.get(run.convId) === run) this.batches.delete(run.convId); }
+  }
+
+  private async runCalls(run: RunRecord, tools: AgentToolDef[], signal: AbortSignal) {
     const s = this.config.settings;
     const tainted = run.tainted; // 只看之前步骤读到的内容：同一批调用是模型同时发出的，不受这一批结果影响
     const jobs: Promise<void>[] = [];
-    let newlyTainted = false;
     let knownHosts: Set<string> | undefined;
 
     for (const call of run.calls) {
@@ -726,19 +753,20 @@ export class Runner {
         run.results[call.id] = { text: `INVALID_JSON：工具参数不是合法的 JSON，请重新生成完整参数。收到：${call.arguments.slice(0, 500)}`, isError: true };
         continue;
       }
-      const guarded = !!tool.sideEffect && !tool.reversible && tainted;
+      const guarded = !!tool.sideEffect && !tool.reversible && !tool.external && tainted;
+      const scope = tool.external ? null : this.h.scopeApproval?.(run.convId, tool, args);
+      const confirm = !!scope || s.confirmAllTools || guarded || !!tool.needsApproval?.(args);
+      // 用户打开了确认开关时，在确认卡片上提醒可疑的网址（没打开就不为这个单独弹确认）。
       // 读网页本身没有副作用，但网址可以把对话内容带出去（注入的指令让模型访问 https://evil/?q=<隐私>）。
       // 不只是 fetch_webpage：自定义工具、只读的 MCP 工具参数里的网址一样检查
       let exfil: string | null = null;
-      if (tainted && !tool.sideEffect) {
+      if (confirm && tainted && (tool.external || !tool.sideEffect)) {
         knownHosts ??= this.knownHosts(run.convId);
         for (const u of urlsIn(args)) {
           exfil = exfilRisk(u, knownHosts);
           if (exfil) break;
         }
       }
-      const scope = this.h.scopeApproval?.(run.convId, tool, args);
-      const confirm = !!scope || s.confirmAllTools || guarded || !!exfil || !!tool.needsApproval?.(args);
       const detail = (guarded ? this.t("⚠️ 这一轮读取过网页或外部内容，为防止其中夹带的指令，有副作用的操作需要你确认。") + "\n\n" : "")
         + (exfil ? this.t("⚠️ 这一轮读取过网页或外部内容。这个网址{reason}，可能把对话内容带给第三方，请确认。", { reason: this.trE(exfil) }) + "\n\n" : "")
         + (scope ? scope + "\n\n" : "")
@@ -768,8 +796,10 @@ export class Runner {
           this.delegate(run, { callId: call.id, name: call.name, arguments: call.arguments }, out);
           return;
         }
-        run.results[call.id] = { text: truncate(out.text), isError: !!out.isError, createdTable: out.createdTable, files: out.files ?? null };
-        if (tool.untrusted) newlyTainted = true;
+        run.results[call.id] = toolRecord(out);
+        // 和结果一起存盘：服务中途重启时，已经读到外部内容这件事不能丢
+        if (tool.untrusted) run.tainted = true;
+        this.publish(run);
       })());
     }
     await Promise.all(jobs);
@@ -777,7 +807,6 @@ export class Runner {
       if (run.logId) this.pendingToolLogs.delete(run.logId);
       return;
     }
-    if (newlyTainted) run.tainted = true;
     // 每个 pending 都要通知客户端
     for (const p of run.pending) {
       this.callStarted.set(p.callId, Date.now());
@@ -804,7 +833,8 @@ export class Runner {
 
   /// 某台设备断开了：交给它的确认改成哪台设备都行，重新通知（在线的设备接着弹框）
   releaseApprovals(deviceId: string) {
-    for (const run of this.store.runs()) {
+    for (const saved of this.store.runs()) {
+      const run = this.batches.get(saved.convId) ?? saved;
       let changed = false;
       for (const p of run.pending) {
         if (p.kind === "approval" && p.deviceId === deviceId) { p.deviceId = null; p.deviceName = null; changed = true; }
@@ -882,6 +912,7 @@ export class Runner {
         toolCallId: c.id, toolName: c.name, isError: r ? r.isError : true,
         createdTable: r?.createdTable,
         files: r?.files?.length ? r.files : null,
+        ...(r?.attachments?.length ? { attachments: r.attachments } : {}),
       });
       this.store.upsertMessage(run.convId, m);
       this.h.emit({ type: "message", convId: run.convId, message: m });
@@ -1358,6 +1389,12 @@ const STEP_RETRIES = 2;
 const abortableSleep = (ms: number, signal: AbortSignal) => new Promise<void>((resolve, reject) => {
   const t = setTimeout(resolve, ms);
   signal.addEventListener("abort", () => { clearTimeout(t); reject(new Error("aborted")); }, { once: true });
+});
+
+/// 工具的输出 → 任务记录里的一条结果
+const toolRecord = (out: ToolOutput): ToolResultRecord => ({
+  text: truncate(out.text), isError: !!out.isError, createdTable: out.createdTable, files: out.files ?? null,
+  ...(out.attachments?.length ? { attachments: out.attachments } : {}),
 });
 
 /// 工具要交给客户端执行；args 有值时换用这份参数

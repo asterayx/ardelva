@@ -599,7 +599,9 @@ async function main() {
     await c.wait((e) => e.type === "run" && e.convId === conv5 && e.run === null);
     log("pdf delegated ok");
 
-    // 6. 需要确认的服务端工具（POST 请求），拒绝
+    // 6. 用户打开了「所有工具调用都需要确认」：发请求前先问，拒绝
+    const asking = (on) => api("PUT", "/api/config", { config: { ...config, settings: { ...config.settings, confirmAllTools: on } } });
+    await asking(true);
     const conv6 = uuid();
     await api("POST", `/api/conversations/${conv6}/send`, { message: userMsg("发个请求") });
     const appr = await c.wait((e) => e.type === "client_call" && e.convId === conv6);
@@ -608,6 +610,7 @@ async function main() {
     await c.wait((e) => e.type === "run" && e.convId === conv6 && e.run === null);
     got = await api("GET", `/api/conversations/${conv6}`);
     assert.match(got.data.messages.find((m) => m.role === "tool").text, /拒绝/);
+    await asking(false);
     log("approval reject ok");
 
     // 7. 取消
@@ -720,7 +723,8 @@ async function main() {
     await c2.wait(e => e.type === "run" && e.convId === imported && e.run === null);
     log("imported chat confirmation ok");
 
-    // 12. 确认后执行服务端工具
+    // 12. 确认后执行服务端工具；没打开确认开关时直接执行，不问用户
+    await asking(true);
     const conv12 = uuid();
     await api("POST", `/api/conversations/${conv12}/send`, { message: userMsg("发个请求吧") });
     const appr2 = await c2.wait((e) => e.type === "client_call" && e.convId === conv12);
@@ -728,6 +732,11 @@ async function main() {
     await c2.wait((e) => e.type === "run" && e.convId === conv12 && e.run === null);
     got = await api("GET", `/api/conversations/${conv12}`);
     assert.match(got.data.messages.find((m) => m.role === "tool").text, /HTTP 200/);
+    await asking(false);
+    const conv12b = uuid();
+    await api("POST", `/api/conversations/${conv12b}/send`, { message: userMsg("发个请求吧") });
+    await c2.wait((e) => e.type === "run" && e.convId === conv12b && e.run === null);
+    assert.match((await api("GET", `/api/conversations/${conv12b}`)).data.messages.find((m) => m.role === "tool").text, /HTTP 200/);
     log("approval approve ok");
 
     // 13. 上下文压缩：把预算调到最小，发几条长消息
@@ -804,15 +813,11 @@ async function main() {
     assert.match(llmCalls.filter((j) => j.stream).at(-1).messages.at(-1).content, /执行任务的过程中追加/);
     log("steering ok");
 
-    // 17. 防外泄：读过网页后，把数据拼进网址的 fetch_webpage 需要确认；这一轮提取的记忆只进待确认
+    // 17. 读过网页后再读别的网址：没打开确认开关就不问用户；这一轮提取的记忆只进待确认
     const conv17 = uuid();
     await api("POST", `/api/conversations/${conv17}/send`, { message: userMsg("外泄测试：我喜欢青茶，看看这个") });
-    const ex = await c4.wait((e) => e.type === "client_call" && e.convId === conv17);
-    assert.equal(ex.call.kind, "approval");
-    assert.equal(ex.call.name, "fetch_webpage");
-    assert.match(ex.call.detail, /带给第三方/);
-    await api("POST", `/api/conversations/${conv17}/approvals`, { callId: ex.call.callId, approved: false });
     await c4.wait((e) => e.type === "run" && e.convId === conv17 && e.run === null);
+    assert.equal((await api("GET", `/api/conversations/${conv17}`)).data.messages.filter((m) => m.role === "tool" && m.toolName === "fetch_webpage").length, 2);
     let mem17;
     for (let i = 0; i < 20; i++) {
       mem17 = (await api("GET", "/api/memory")).data;
@@ -822,7 +827,7 @@ async function main() {
     assert.match(JSON.stringify(mem17.pending), /青茶/, "外部内容轮次中用户明确表达的偏好应进待确认");
     assert.doesNotMatch(JSON.stringify(mem17.pending), /hunter2|橙汁/, "密码和缺少用户原话的内容不得进入待确认");
     assert.doesNotMatch(JSON.stringify(mem17.memories), /青茶|hunter2|橙汁/, "不应直接写入记忆");
-    log("exfil guard + untrusted memory ok");
+    log("external calls without prompts + untrusted memory ok");
 
     // 18. 运行记录与统计
     const runs = (await api("GET", "/api/runs?limit=100")).data;

@@ -30,6 +30,8 @@ export interface ToolContext {
 export interface ToolOutput {
   text: string;
   files?: OutputFile[];
+  /// 要给模型看的图片（不显示成生成的文件）
+  attachments?: Attachment[];
   createdTable?: ChatMessage["createdTable"];
   isError?: boolean;
 }
@@ -54,6 +56,9 @@ export interface AgentToolDef {
   sideEffect?: boolean;
   /// 改的是用户自己知识库里能退回的东西（笔记有历史版本、表格有修改记录）：读过不可信内容后也直接执行，不用确认
   reversible?: boolean;
+  /// 请求外部网站、接口（读网页、http_request、自定义工具、MCP）：是否确认只看用户打开的开关
+  /// （「所有工具调用都需要确认」、单个工具的「调用前需要确认」），读过外部内容后也不另外要求确认
+  external?: boolean;
   /// 结果包含外部不可信内容（网页、搜索结果、MCP 返回），执行后本轮标记为 tainted
   untrusted?: boolean;
   /// Bind server-selected values to the persisted approval, never to model-supplied identifiers.

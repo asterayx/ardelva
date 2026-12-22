@@ -111,8 +111,9 @@ test("serverTools：内置开关、自定义工具去重、地图服务选择", 
   assert.equal(tool(flags, "search_web").untrusted, true);
   assert.equal(tool(flags, "fetch_webpage").untrusted, true);
   assert.equal(tool(flags, "http_request").untrusted, true);
-  assert.equal(tool(flags, "http_request").needsApproval!({ method: "get" }), false);
-  assert.equal(tool(flags, "http_request").needsApproval!({ method: "post" }), true);
+  // 请求外部要不要确认只看用户的开关
+  assert.equal(tool(flags, "http_request").external, true);
+  assert.equal(tool(flags, "http_request").needsApproval, undefined);
 });
 
 test("get_current_datetime 与 DateParse", async () => {

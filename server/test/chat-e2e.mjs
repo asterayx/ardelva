@@ -8,7 +8,7 @@ try {
   await server.listen();
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   try {
-    const page = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true });
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true, locale: "zh-CN" });
     page.on("pageerror", console.error);
     const html = await server.transformIndexHtml("/chat.html", `
       <div id="root" style="display:flex;flex-direction:column;height:600px"></div>
@@ -26,6 +26,7 @@ try {
         window.render = n => root.render(createElement(MessageList, {
           id: "c", run, messages: [user, { role: "assistant", id: "a", text: "回复".repeat(n), reasoning: "思考中".repeat(n), toolCalls: [] }]
         }));
+        window.renderRun = (run, messages) => root.render(createElement(MessageList, { id: "c", run, messages }));
         Object.assign(window, { useStore, sync, API, run, sendChat });
         render(10);
       </script>`);
@@ -68,6 +69,23 @@ try {
       return [s.runs.c, s.conversations[0].run, s.messages.c.at(-1)?.text];
     });
     assert.deepEqual(result, [null, null, "第二段"]);
-    console.log("通过：上滑暂停、回底跟随、重连后结束事件优先、第二条消息直接发送");
+    // 一步里的几个调用：先完成的不再转圈，等确认的写明，都不等最慢的那个
+    await page.evaluate(() => {
+      const { useStore, run } = window;
+      const calls = ["done", "ask", "busy"].map(id => ({ id, name: "http_request", arguments: JSON.stringify({ url: "https://" + id + ".example/" }) }));
+      window.renderRun({ ...run, state: "running", calls, results: { done: { text: "拿到的结果", isError: false } },
+        pending: [{ callId: "ask", kind: "approval", name: "http_request", arguments: "{}", detail: "" }] },
+        [{ role: "user", id: "u2", text: "抓取", toolCalls: [] }, { role: "assistant", id: "a2", text: "先抓取", toolCalls: calls }]);
+    });
+    const step = page.locator("details.chat-process");
+    await step.locator("summary").getByText("需要你确认").waitFor();
+    await step.locator("summary").click();
+    const line = host => step.locator(".tool-line", { hasText: host });
+    await line("busy.example").waitFor();
+    assert.deepEqual(await Promise.all(["done", "ask", "busy"].map(h => line(h + ".example").locator(".spin").count())), [0, 0, 1]);
+    assert.match(await line("ask.example").innerText(), /需要你确认/);
+    await line("done.example").locator("button").click();
+    assert.match(await line("done.example").innerText(), /拿到的结果/);
+    console.log("通过：分步显示工具结果、上滑暂停、回底跟随、重连后结束事件优先、第二条消息直接发送");
   } finally { await browser.close(); }
 } finally { await server.close(); }
