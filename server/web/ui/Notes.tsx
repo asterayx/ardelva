@@ -297,6 +297,8 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
       content = withParent(before, parent, lang);
       if (cursor !== null) cursor += content.length - before.length;
     }
+    // 空白页（标题加一个空行）：光标放到标题下面，输完标题回车就能接着写正文（不然停在开头，字打到标题前面）
+    if (cursor === null && !template && !shared && content) cursor = content.length;
     const r = await NotesAPI.save({ path, baseRev: 0, content: content ?? "" });
     if (cursor !== null) setPendingCursor(r.note.id, cursor);
     open(r.note);
