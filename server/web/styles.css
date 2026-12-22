@@ -1730,7 +1730,7 @@ html.print-page, html.print-page body, html.print-page #root { height: auto; min
 .plan-input button { display: grid; place-items: center; flex: none; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 50%; background: var(--action); color: var(--card); cursor: pointer; }
 .plan-input button:disabled { cursor: wait; }
 /* .shell 已留出 iOS 安全区。手机上输入框独占第二行，避免和页签争宽度。 */
-@media (max-width: 600px) {
+@media (max-width: 560px) {
   .topbar:has(.plan-tabs) {
     height: auto; flex-wrap: wrap; gap: 8px;
     padding: 10px 16px 8px;
@@ -1741,7 +1741,6 @@ html.print-page, html.print-page body, html.print-page #root { height: auto; min
   .plan-tabs:lang(zh) svg, .plan-tabs:not(:lang(zh)) span { display: none; }
   .topbar .plan-input { flex: 0 0 100%; max-width: none; margin: 0; padding-right: 6px; }
   .shell .topbar .plan-input { min-height: 44px; }
-  .shell .plan-input .todo-add-input { font-size: max(16px, var(--fs-xl)); }
 }
 
 /* 设置 → 技能 */
