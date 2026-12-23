@@ -104,9 +104,16 @@ export function CalendarPage({ compact }: { compact?: boolean }) {
     if (compact) return;
     const params = new URLSearchParams(location.search);
     const target = ymd(anchor);
-    if (params.get("date") === target) return;
-    params.set("date", target);
-    history.replaceState(null, "", `${location.pathname}?${params.toString()}`);
+    const isToday = target === ymd(startOfDay(Date.now()));
+    if (isToday) {
+      if (!params.has("date")) return;
+      params.delete("date");
+    } else {
+      if (params.get("date") === target) return;
+      params.set("date", target);
+    }
+    const qs = params.toString();
+    history.replaceState(null, "", qs ? `${location.pathname}?${qs}` : location.pathname);
   }, [anchor, compact]);
 
   const calendars = setup?.calendars ?? [];

@@ -129,9 +129,10 @@ export function TodoRetry({ error }: { error: string }) {
   return <div className="todo-err" role="alert">{error} <button className="btn sm" onClick={() => void useTodos.getState().refresh()}>{tr("重试")}</button></div>;
 }
 
-export function TodoPanel({ onOpen, mail = false, onSelection }: {
+export function TodoPanel({ onOpen, mail = false, native = false, onSelection }: {
   onOpen: (t: TaskItem) => void;
   mail?: boolean;
+  native?: boolean;
   onSelection?: (task: TaskItem | undefined) => void;
 }) {
   const { tasks: all, today, loaded, error, closed, setClosed } = useTodoSync();
@@ -177,11 +178,11 @@ export function TodoPanel({ onOpen, mail = false, onSelection }: {
   const [mailConnected, setMailConnected] = useState<boolean | null>(null);
   const emptyMail = mail && loaded && groups.size === 0 && !doneToday.length;
   useEffect(() => {
-    if (!emptyMail || shell) return;
+    if (!emptyMail || native || shell) return;
     let live = true;
     MailAPI.setup().then((s) => { if (live) setMailConnected((s.accounts?.length ?? 0) > 0); }).catch(() => { if (live) setMailConnected(true); });
     return () => { live = false; };
-  }, [emptyMail]);
+  }, [emptyMail, native]);
   if (!loaded && error) return <TodoRetry error={error} />;
   if (!loaded) return <div className="empty">{tr("正在载入待办…")}</div>;
   const section = (k: string, label: string, list: TaskItem[], cls = "") => (

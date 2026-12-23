@@ -338,7 +338,10 @@ class Sync {
         try {
           if (NotesAPI.isLocalFolderTool(p.name)) result=await NotesAPI.runFolderTool(run.convId,p.requestId ?? p.callId,p.name,p.arguments);
           else await NotesAPI.saveAssistantNote(run.convId, p.requestId ?? p.callId, p.name, p.arguments);
-        } catch { failed = true; }
+        } catch (e) {
+          if (e instanceof TypeError || (e instanceof DOMException && e.name === "AbortError")) return;
+          failed = true;
+        }
         if (this.stopped || auth.changed()) return;
         try {
           await API.toolResult(run.convId, p.callId, failed
