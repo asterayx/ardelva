@@ -221,9 +221,14 @@ export function rewriteRefs(src: string, fn: (ref: string) => string): string {
   let i = 0;
   while (i < src.length) {
     const ch = src[i];
-    if (ch === '"' || ch === "'") {
-      const j = src.indexOf(ch, i + 1);
-      const end = j < 0 ? src.length : j + 1;
+    if (ch === '"' || ch === "'" || ch === "“" || ch === "”") {
+      const close = ch === "“" ? "”" : ch;
+      let end=i+1;
+      while (end<src.length) {
+        const c=src[end++];
+        if (c==="\\") { end++; continue; }
+        if (c===close || (close==="”" && c==='"')) break;
+      }
       out += src.slice(i, end);
       i = end;
       continue;

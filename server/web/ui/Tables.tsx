@@ -1,3 +1,4 @@
+import {formulaRefs,rowFormulas} from "../../src/tables/formulaNames";
 import { canMakeApp, openApps } from "../lib/lightApps";
 import { MailCampaigns } from "./MailCampaigns";
 import {TablePage, TableGrid, useGridDensity} from "./TableGrid";
@@ -696,7 +697,8 @@ function Grid({ more, selecting, rowHeight, loaded, filtered, table, tables, vie
           visible rows. WebKit otherwise clamps the offset to the shorter
           intermediate table and jumps back to the top. */}
       <div style={{minHeight:rows.length*rowHeight+36+rowHeight}}>
-      <TableGrid {...{view,columns,onColumnMenu,onResize}} rows={rows.slice(start,end)}
+      <TableGrid {...{view,columns,onColumnMenu,onResize}} formulaTitle={c=>
+        c.sheetOps && c.formula==='""' ? rowFormulas(c,table).join("\n") : formulaRefs(c.formula??"",table,tables)} rows={rows.slice(start,end)}
         before={start>0?spacer(start):undefined}
         selected={selected}
         indexHeader={<th className="dt-idx">
@@ -758,7 +760,7 @@ function Grid({ more, selecting, rowHeight, loaded, filtered, table, tables, vie
           {picker.col.type === "relation"
             ? <LinkPicker table={table} tables={tables} col={picker.col} links={picker.row.links[picker.col.id] ?? []}
               onChange={async (ids) => { await onSave(picker.row.id, picker.col.id, ids); }} />
-            : <ChoicePicker col={picker.col} value={picker.row.values[picker.col.id] ?? null}
+            : <ChoicePicker tableId={table.id} col={picker.col} value={picker.row.values[picker.col.id] ?? null}
               onChange={async (v) => { await onSave(picker.row.id, picker.col.id, v); if (picker.col.type === "select") setPicker(null); }} />}
         </Popover>
       )}
@@ -839,12 +841,23 @@ function place(anchor: HTMLElement, width: number) {
   return { left: Math.max(8, Math.min(r.left, innerWidth - w - 8)), top: r.bottom + 4 };
 }
 
-function ChoicePicker({ col, value, onChange }: { col: Column; value: CellValue; onChange: (v: CellValue) => Promise<void> | void }) {
+function ChoicePicker({ tableId,col, value, onChange }: { tableId:string; col: Column; value: CellValue; onChange: (v: CellValue) => Promise<void> | void }) {
   const [q, setQ] = useState("");
   const multi = col.type === "multi";
   const cur = multi ? (Array.isArray(value) ? value : []) : value ? [String(value)] : [];
   const [sel, setSel] = useState<string[]>(cur);
-  const choices = (col.choices ?? []).filter((c) => !q.trim() || c.name.toLowerCase().includes(q.trim().toLowerCase()));
+  const [options,setOptions]=useState<Choice[]>();
+  const [error,setError]=useState("");
+  const sourceVersion=useTablesVersion(s=>s.tables[col.choiceRange?.table??""]);
+  useEffect(()=>{
+    if (!col.choiceRange) return;
+    let active=true;
+    setOptions(undefined); setError("");
+    Tables.choices(tableId,col.id).then(list=>{if(active)setOptions(list);})
+      .catch(e=>{if(active)setError(errorText(e));});
+    return ()=>{active=false;};
+  },[tableId,col.id,col.choiceRange,sourceVersion]);
+  const choices = ((col.choiceRange?options:col.choices) ?? []).filter((c) => !q.trim() || c.name.toLowerCase().includes(q.trim().toLowerCase()));
   const exact = choices.find((c) => c.name.toLowerCase() === q.trim().toLowerCase());
   const pick = (name: string) => {
     if (multi) {
@@ -856,8 +869,8 @@ function ChoicePicker({ col, value, onChange }: { col: Column; value: CellValue;
   };
   return (
     <div className="dt-picker">
-      <input className="input" autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder={t("搜索或新建选项")}
-        onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing && q.trim()) pick(exact?.name ?? (choices.length===1 ? choices[0].name : q.trim())); }} />
+      <input className="input" autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder={col.choiceRange?t("搜索选项"):t("搜索或新建选项")}
+        onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing && q.trim() && (!col.choiceRange || exact || choices.length===1)) pick(exact?.name ?? (choices.length===1 ? choices[0].name : q.trim())); }} />
       <div className="dt-picker-list">
         {choices.map((c) => (
           <button key={c.name} className="dt-picker-item" onClick={() => pick(c.name)}>
@@ -865,8 +878,9 @@ function ChoicePicker({ col, value, onChange }: { col: Column; value: CellValue;
             {sel.includes(c.name) && <Check size={14} className="dt-picker-check" />}
           </button>
         ))}
-        {q.trim() && !exact && <button className="dt-picker-item" onClick={() => pick(q.trim())}><Plus size={13} />{t("新建选项「{name}」", { name: q.trim() })}</button>}
-        {!choices.length && !q.trim() && <div className="hint" style={{ padding: 8 }}>{t("还没有选项，输入文字新建。")}</div>}
+        {!col.choiceRange && q.trim() && !exact && <button className="dt-picker-item" onClick={() => pick(q.trim())}><Plus size={13} />{t("新建选项「{name}」", { name: q.trim() })}</button>}
+        {col.choiceRange && !choices.length && <div className="hint">{error || (options?t("范围内没有匹配的选项"):t("加载中…"))}</div>}
+        {!col.choiceRange && !choices.length && !q.trim() && <div className="hint" style={{ padding: 8 }}>{t("还没有选项，输入文字新建。")}</div>}
       </div>
       {!multi && sel.length > 0 && <button className="btn sm ghost" onClick={() => void onChange(null)}><X size={13} />{t("清空")}</button>}
     </div>
@@ -1052,7 +1066,18 @@ function ColumnDialog({ table, tables, column, after, onClose, onSaved }: {
   const [symbol, setSymbol] = useState(column?.format?.symbol ?? (lang === "zh" ? "¥" : "$"));
   const [target, setTarget] = useState<string>(() => (column?.target ? ("note" in column.target ? "__notes" : column.target.table) : tables.find((x) => x.id !== table.id)?.id ?? "__notes"));
   const [single, setSingle] = useState(!!column?.single);
-  const [formula, setFormula] = useState(column?.formula ?? "");
+  const [source,setSource]=useState(column?.choiceRange?.table??"");
+  const [sourceCol,setSourceCol]=useState(column?.choiceRange?.column??"");
+  const [start,setStart]=useState(String(column?.choiceRange?.start??1));
+  const [end,setEnd]=useState(String(column?.choiceRange?.end??""));
+  const sources=tables.filter(s=>s.id!==table.id);
+  const sourceFields=sources.find(s=>s.id===source)?.columns.filter(c=>!["multi","relation"].includes(c.type))??[];
+  const linked=type==="select" && !!source;
+  const invalid=linked && (!sourceFields.some(c=>c.id===sourceCol) || !Number.isInteger(+start) || +start<1 ||
+    +start>1048575 || (end!=="" && (!Number.isInteger(+end) || +end<+start || +end>1048575)));
+  const original=formulaRefs(column?.formula??"",table,tables);
+  const [formula, setFormula] = useState(original);
+  const special=useMemo(()=>column?.sheetOps?rowFormulas(column,table):[],[column,table]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const formulaRef = useRef<HTMLTextAreaElement>(null);
@@ -1066,7 +1091,8 @@ function ColumnDialog({ table, tables, column, after, onClose, onSaved }: {
     setBusy(true);
     setError(null);
     const c: Partial<Column> & { renames?: Record<string, string> } = { name: name.trim(), type, description: desc.trim() };
-    if (type === "select" || type === "multi") {
+    if (type==="select") c.choiceRange=linked ? {table:source,column:sourceCol,start:+start,...(end?{end:+end}:{})} : null;
+    if (!linked && (type === "select" || type === "multi")) {
       c.choices = choices.filter((x) => x.name.trim()).map((x) => ({ name: x.name.trim(), color: x.color }));
       c.renames = Object.fromEntries(choices.filter((x) => x.from && x.from !== x.name.trim() && x.name.trim()).map((x) => [x.from!, x.name.trim()]));
     }
@@ -1074,7 +1100,7 @@ function ColumnDialog({ table, tables, column, after, onClose, onSaved }: {
     if (type === "number" || type === "formula") c.format = { style: style as "plain", decimals: decimals === "" ? null : Number(decimals), ...(style === "currency" ? { symbol } : {}) };
     if (type === "relation" && !relTarget) c.target = target === "__notes" ? { note: true } : { table: target };
     if (type === "relation") c.single = single;
-    if (type === "formula") c.formula = formula;
+    if (type === "formula") c.formula = formula===original ? column?.formula : formulaRefs(formula,table,tables,true);
     try {
       onSaved(editing ? await Tables.updateColumn(table.id, column!.id, c) : await Tables.addColumn(table.id, c, after));
     } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
@@ -1096,6 +1122,7 @@ function ColumnDialog({ table, tables, column, after, onClose, onSaved }: {
     setError(null);
     try {
       const r = await Tables.suggestFormula(table.id, ask, editing && column?.type === "formula" ? column.id : undefined);
+      r.formula=formulaRefs(r.formula,table,tables);
       setFormula(r.formula);
       if (!name.trim()) setName(r.name);
       setSuggestion(r);
@@ -1106,7 +1133,7 @@ function ColumnDialog({ table, tables, column, after, onClose, onSaved }: {
   return (
     <Modal title={editing ? t("编辑列") : t("加一列")} onClose={onClose} actions={<>
       <button className="btn ghost" onClick={onClose}>{t("取消")}</button>
-      <button className="btn primary" disabled={!name.trim() || busy || (type === "formula" && !formula.trim())} onClick={save}>{t("保存")}</button>
+      <button className="btn primary" disabled={!name.trim() || busy || invalid || (type === "formula" && !formula.trim())} onClick={save}>{t("保存")}</button>
     </>}>
       <label className="field"><span>{t("列名")}</span><input className="input" autoFocus value={name} onChange={(e) => setName(e.target.value)} /></label>
       <div className="field"><span>{t("类型")}</span>
@@ -1119,7 +1146,28 @@ function ColumnDialog({ table, tables, column, after, onClose, onSaved }: {
         {editing && column && type !== column.type && <p className="hint">{t("换类型时，已有的值按显示的文字转换；转换不了的会清空。")}</p>}
       </div>
 
-      {(type === "select" || type === "multi") && (
+      {type==="select" && <div className="field">
+        <label>{t("选项来源")}
+          <select className="select" value={source} onChange={e=>{setSource(e.target.value);setSourceCol("");setStart("1");setEnd("");}}>
+            <option value="">{t("手动设置选项")}</option>
+            {source && !sources.some(s=>s.id===source) && <option value={source}>{t("来源已不可用")}</option>}
+            {sources.map(s=><option key={s.id} value={s.id}>{s.workbook ? (s.workbook.id===table.workbook?.id?"":s.workbook.name+" / ")+s.workbook.sheet : s.name}</option>)}
+          </select>
+        </label>
+        {linked && <>
+          <label>{t("来源列")}<select className="select" value={sourceCol} onChange={e=>setSourceCol(e.target.value)}>
+            <option value="">{t("选择一列")}</option>
+            {sourceFields.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}
+          </select></label>
+          <div className="field-inline">
+            <label>{t("起始行")}<input className="input" type="number" min={1} value={start} onChange={e=>setStart(e.target.value)}/></label>
+            <label>{t("结束行")}<input className="input" type="number" min={+start||1} value={end} placeholder={t("至末行")} onChange={e=>setEnd(e.target.value)}/></label>
+          </div>
+          <p className="hint">{t("按来源表原始顺序，从第 1 条数据开始，不计表头。结束行留空可包含新增行。空值和重复项自动忽略。")}</p>
+          {invalid && sourceCol && <p className="error-text">{t("请检查来源列和行范围")}</p>}
+        </>}
+      </div>}
+      {!linked && (type === "select" || type === "multi") && (
         <div className="field"><span>{t("选项")}</span>
           {choices.map((c, i) => (
             <div key={i} className="dt-choice-row">
@@ -1166,7 +1214,9 @@ function ColumnDialog({ table, tables, column, after, onClose, onSaved }: {
 
       {type === "formula" && (
         <div className="field"><span>{t("公式")}</span>
-          <div className="dt-ask">
+          {special.length>0 && <><span className="hint">{t("Excel 逐行公式（只读）")}</span>
+            <textarea className="textarea dt-formula" rows={Math.min(8,special.length+2)} readOnly value={special.join("\n")}/></>}
+          {(!special.length || original!=='""') && <><div className="dt-ask">
             <Sparkles size={14} />
             <input className="input" value={ask} onChange={(e) => setAsk(e.target.value)} placeholder={t("用一句话说要算什么，例如：单价乘数量，打八折")}
               onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) { e.preventDefault(); void suggest(); } }} />
@@ -1189,7 +1239,8 @@ function ColumnDialog({ table, tables, column, after, onClose, onSaved }: {
             <p>{t("列名写在花括号里；关联列可以取目标表的列：{关联列.列名}，一般配合 SUM、COUNTA、JOIN 使用。日期相减得到天数，日期加数字是往后推几天。")}</p>
             <ul>{FORMULA_HELP.map((x) => <li key={x}><code>{x}</code></li>)}</ul>
             <p>{t("函数：IF IFS SWITCH AND OR NOT IFERROR ISBLANK · SUM AVERAGE MIN MAX COUNT COUNTA ROUND ROUNDUP ROUNDDOWN ABS INT MOD POWER SQRT · CONCAT JOIN LEN UPPER LOWER TRIM LEFT RIGHT MID FIND SUBSTITUTE CONTAINS TEXT VALUE · TODAY NOW DATE YEAR MONTH DAY WEEKDAY DATEADD DATEDIF")}</p>
-          </details>
+          </details></>
+          }
         </div>
       )}
 
@@ -1356,7 +1407,7 @@ function RowDialog({ table, tables, rowId, onClose, onChanged, onDeleted, onHist
         <Popover anchor={pick.anchor} onClose={() => setPick(null)} width={pick.col.type === "relation" ? 320 : 260}>
           {pick.col.type === "relation"
             ? <LinkPicker table={table} tables={tables} col={pick.col} links={row.links[pick.col.id] ?? []} onChange={(ids) => save(pick.col.id, ids)} />
-            : <ChoicePicker col={pick.col} value={row.values[pick.col.id] ?? null} onChange={async (v) => { await save(pick.col.id, v); if (pick.col.type === "select") setPick(null); }} />}
+            : <ChoicePicker tableId={table.id} col={pick.col} value={row.values[pick.col.id] ?? null} onChange={async (v) => { await save(pick.col.id, v); if (pick.col.type === "select") setPick(null); }} />}
         </Popover>
       )}
       {confirm.node}

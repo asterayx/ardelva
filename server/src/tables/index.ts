@@ -1,3 +1,5 @@
+import {formulaRefs,rowFormulas} from "./formulaNames";
+import {validChoiceRange, type ChoiceRange} from "./choiceRange";
 import { exportWorkbook } from "./workbookExport";
 import { TableJournal } from "./activity";
 import {presentation} from "./presentation";
@@ -96,6 +98,8 @@ const TYPE_NAMES: Record<ColumnType, string> = {
 
 /// 写入过程中改过的行（提交时统一分配 rev、seq）
 class Writer {
+  // Bulk inserts share one snapshot per source range, never across writes.
+  ranges=new Map<string,Choice[]>();
   rows = new Map<string, { tableId: string; row: TableRow; isNew: boolean; before?: Record<string, CellValue> }>();
   tables = new Set<string>();
   private sourceRows=new Map<string,Map<string,TableRow>>();
@@ -589,6 +593,24 @@ export class TablesService extends TableReader {
     for (const id of graph.keys()) visit(id, []);
   }
 
+  rangeChoices(range:ChoiceRange, eng=this.engine()):Choice[] {
+    if (!validChoiceRange(range)) throw new TableError("选项范围无效");
+    const source=this.need(range.table);
+    const field=needColumn(source,range.column);
+    if (field.type==="relation") throw new TableError("选项来源不能是关联列");
+    const seen=new Set<string>();
+    const choices:Choice[]=[];
+    for (const row of this.rowsOf(source.id).slice(range.start-1,range.end)) {
+      const value=eng.value(source,row,field);
+      if (isErr(value) || value==null || Array.isArray(value)) continue;
+      const name=toText(value).trim();
+      if (!name || seen.has(name)) continue;
+      seen.add(name);
+      choices.push({name,color:"blue"});
+    }
+    return choices;
+  }
+
   private cleanColumn(t: TableMeta, input: Partial<Column>, base?: Column): Column {
     const type = (input.type ?? base?.type ?? "text") as ColumnType;
     if (!COLUMN_TYPES.includes(type)) throw new TableError(`列类型只能是：${COLUMN_TYPES.join("、")}`);
@@ -596,6 +618,14 @@ export class TablesService extends TableReader {
     const desc = input.description ?? base?.description;
     if (desc) c.description = String(desc).slice(0, 500);
     if (type === "select" || type === "multi") {
+      const range=input.choiceRange===undefined ? base?.choiceRange : input.choiceRange;
+      if (type==="select" && range!=null) {
+        if (!validChoiceRange(range) || range.table===t.id) throw new TableError("选项范围无效");
+        const source=this.need(range.table);
+        if (["relation","multi"].includes(needColumn(source,range.column).type)) throw new TableError("请选择单值来源列");
+        c.choiceRange={table:range.table,column:range.column,start:range.start,end:range.end};
+        return c;
+      }
       const seen = new Set<string>();
       const raw = (input.choices ?? base?.choices ?? []) as (Choice | string)[];
       c.choices = raw.map((x) => (typeof x === "string" ? { name: x, color: "" } : x))
@@ -676,7 +706,7 @@ export class TablesService extends TableReader {
 
     const w = new Writer(this);
     // 选项改名：已有的值跟着改；删掉的选项从值里去掉
-    if ((c.type === "select" || c.type === "multi") && old.type === c.type) {
+    if ((c.type === "select" || c.type === "multi") && old.type === c.type && !c.choiceRange && !old.choiceRange) {
       const renames = input.renames ?? {};
       const names = new Set((c.choices ?? []).map((x) => x.name));
       for (const r of this.rowsOf(t.id)) {
@@ -685,6 +715,16 @@ export class TablesService extends TableReader {
         const list = (Array.isArray(v) ? v : [String(v)]).map((x) => renames[x] ?? x).filter((x) => names.has(x));
         const nv: CellValue = c.type === "select" ? (list[0] ?? null) : list.length ? list : null;
         if (JSON.stringify(nv) !== JSON.stringify(v)) w.get(t.id, r.id)!.values[c.id] = nv;
+      }
+    }
+    if (old.choiceRange && !c.choiceRange && c.type==="select") {
+      const names=new Set(c.choices?.map(x=>x.name));
+      for (const r of this.rowsOf(t.id)) {
+        const name=r.values[c.id];
+        if (typeof name==="string" && !names.has(name)) {
+          (c.choices??=[]).push({name,color:nextChoiceColor(c)});
+          names.add(name);
+        }
       }
     }
     // 换类型：按显示的文字转换
@@ -701,14 +741,16 @@ export class TablesService extends TableReader {
       for (const r of this.rowsOf(t.id)) {
         const v = eng.value(t, r, old);
         let nv: CellValue = null;
-        if (c.type !== "formula") {
+        if (c.choiceRange) {
+          if (v!=null && !isErr(v)) nv=toText(v).trim() || null;
+        } else if (c.type !== "formula") {
           const text = Array.isArray(v) ? v.map((x) => toText(x)) : isErr(v) ? null : v;
           try { nv = normalizeValue(tmp, c.type === "multi" || c.type === "relation" ? text : Array.isArray(text) ? text.join(", ") : text, ctx); } catch { nv = null; }
         }
         const row = w.get(t.id, r.id)!;
         if (nv === null || nv === false) delete row.values[c.id]; else row.values[c.id] = nv;
       }
-      if (c.type === "select" || c.type === "multi") c.choices = choices;
+      if (!c.choiceRange && (c.type === "select" || c.type === "multi")) c.choices = choices;
       // 换成关联到别的表：建反向列，并把两边的关联补齐
       if (c.type === "relation" && c.target && "table" in c.target && c.target.table !== t.id) {
         const target = this.get(c.target.table)!;
@@ -911,7 +953,12 @@ export class TablesService extends TableReader {
       if (!col0) throw new TableError(`表格「${t.name}」里没有「${k}」这一列。现有的列：${t.columns.map((x) => x.name).join("、")}`);
       if (isComputed(col0) || col0.sheetRange) continue;
       const col = { ...col0, choices: choiceAdds.get(col0.id) ?? col0.choices };
-      const v = normalizeValue(col, raw, ctx);
+      if (col.choiceRange && raw!=null && raw!=="") {
+        const key=JSON.stringify(col.choiceRange);
+        col.choices=w.ranges.get(key)??this.rangeChoices(col.choiceRange,eng);
+        w.ranges.set(key,col.choices);
+      }
+      const v = normalizeValue(col, raw, col.choiceRange ? {...ctx,addChoice:undefined} : ctx);
       if (col.type === "relation") { this.setLinks(w, meta, col, row.id, (v as string[] | null) ?? []); continue; }
       if (v === null || (col.type === "checkbox" && v === false)) delete row.values[col.id]; else row.values[col.id] = v;
     }
@@ -1761,7 +1808,7 @@ export class TablesService extends TableReader {
       this.describe({ ...t, columns: others }),
       ...[...related].map((id) => this.get(id)).filter((x): x is TableMeta => !!x).map((x) => this.describe(x)),
       sample.length ? `前几行：\n${this.rowsText(t, sample, others.slice(0, 20))}` : "",
-      editing?.formula ? `这一列现在的公式：${editing.formula}` : "",
+      editing?.formula ? `这一列现在的公式：${formulaRefs(editing.formula,t,this.list())}` : "",
       `要算的：${ask}`,
     ].filter(Boolean);
     const system = [
@@ -1811,13 +1858,20 @@ export class TablesService extends TableReader {
   }
 
   describe(t: TableMeta): string {
+    const catalog=t.columns.some(c=>c.type==="formula") ? this.list() : [];
     const lines = [`表格「${t.name}」（id ${t.id}，${t.rows} 行）${t.description ? `：${t.description}` : ""}`, "列："];
     for (const c of t.columns) {
       let s = `- ${c.name}：${TYPE_NAMES[c.type]}`;
-      if (c.type === "select" || c.type === "multi") s += `，选项：${(c.choices ?? []).map((x) => x.name).join("、") || "（无）"}`;
+      if (c.choiceRange) {
+        const range=c.choiceRange;
+        const source=this.get(range.table);
+        const field=source?.columns.find(x=>x.id===range.column);
+        s+=source && field ? `，选项来自 ${source.workbook?.sheet??source.name}.${field.name}（第 ${range.start} 行至 ${range.end??"末行"}）` : "，选项来源不可用";
+      } else if (c.type === "select" || c.type === "multi") s += `，选项：${(c.choices ?? []).map((x) => x.name).join("、") || "（无）"}`;
       if (c.type === "date" && c.time) s += "，带时间";
       if (c.type === "relation") s += `，关联到 ${this.relTargetName(c)}${c.single ? "（只能一条）" : ""}`;
-      if (c.type === "formula") s += `，公式 ${c.formula}`;
+      if (c.type === "formula") s += "，公式 "+(c.sheetOps && c.formula==='""'
+        ? rowFormulas(c,t).join(" / ") : formulaRefs(c.formula??"",t,catalog));
       if (c.format?.style === "percent") s += "，百分比";
       if (c.format?.style === "currency") s += `，货币 ${c.format.symbol ?? "¥"}`;
       if (c.description) s += `。${c.description}`;
@@ -2271,6 +2325,10 @@ export class TablesService extends TableReader {
       if (m === "GET") return json(this.need(id));
       if (m === "PATCH") { const b = await body(); return json(this.updateTable(id, b)); }
       if (m === "DELETE") { this.deleteTable(id); return json({ ok: true }); }
+    }
+    if (seg.length===4 && seg[2]==="choices" && m==="GET") {
+      const c=needColumn(this.need(id),seg[3]);
+      return json(c.choiceRange ? this.rangeChoices(c.choiceRange) : c.choices??[]);
     }
     if (seg.length === 3 && seg[2] === "sheets" && (m === "POST" || m === "PATCH")) {
       const name = String((await body()).name ?? "");

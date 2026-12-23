@@ -1,3 +1,4 @@
+import {validChoiceRange} from "./choiceRange";
 import {validOp} from "./special";
 import type { Changes, TableJournal } from "./activity";
 // Personal replicas exchange typed table definitions and stored cells, never SQLite files,
@@ -53,6 +54,7 @@ function valid(item: Change) {
       Array.isArray(d.columns) && d.columns.length > 0 && d.columns.length <= LIMITS.columns &&
       d.columns.every(c => c && /^c[a-z0-9]{6}$/.test(c.id) && typeof c.name === "string" && COLUMN_TYPES.includes(c.type) &&
         (!c.choices || Array.isArray(c.choices) && c.choices.every(x => typeof x?.name === "string")) &&
+        (c.choiceRange==null || (c.type==="select" && validChoiceRange(c.choiceRange))) &&
         (c.sheetOps===undefined || (c.type==="formula" && c.mixed && c.sheetOps && typeof c.sheetOps==="object" &&
           Object.entries(c.sheetOps).every(([rid,op])=>/^r[a-z0-9]{9}$/.test(rid) && validOp(op)))) &&
         (c.mixed===undefined || (c.mixed===true && c.type==="formula")) &&
@@ -85,7 +87,8 @@ function rowValidator(sql: SqlStorage) {
       const col = columns.get(id);
       if (col?.type==="formula" && col.mixed && (value===null || Number.isFinite(value) || (!!col.sheetOps && typeof value==="string"))) continue;
       if (!col || col.type === "formula" || col.sheetRange) return false;
-      if (value === null) continue;
+      // Historical selections remain valid stored text if the source later changes.
+      if (value === null || (col.choiceRange && typeof value==="string")) continue;
       try {
         if (!same(value,normalizeValue(col,value,{resolveLink:(_,id)=>id}))) return false;
       } catch { return false; }

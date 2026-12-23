@@ -53,6 +53,7 @@ export function TableGrid<R extends { id: string }, C extends Column>({
   view,
   columns,
   rows,
+  formulaTitle,
   indexHeader,
   endHeader,
   indexWidth = 44,
@@ -67,6 +68,7 @@ export function TableGrid<R extends { id: string }, C extends Column>({
   view: TableView;
   columns: C[];
   rows: R[];
+  formulaTitle?: (column:C)=>string;
   indexHeader: ReactNode;
   endHeader?: ReactNode;
   indexWidth?: number;
@@ -153,7 +155,7 @@ export function TableGrid<R extends { id: string }, C extends Column>({
                 className={i === 0 && indexWidth === 44 ? "dt-first" : ""}
                 scope="col" data-kind={c.type}
                 aria-sort={sorted?(sorted.desc?"descending":"ascending"):undefined}
-                title={c.description || c.formula || c.name}
+                title={c.description || (formulaTitle ? formulaTitle(c) : c.formula) || c.name}
               >
                 <button
                   className="dt-th"
