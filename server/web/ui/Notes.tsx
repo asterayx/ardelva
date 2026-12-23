@@ -22,7 +22,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode }
 
 import { useLocation } from "wouter";
 import {
-  ChevronDown, ChevronLeft, ChevronRight, FilePlus, FileText, FileUp, FolderPlus, History, FolderTree,
+  ChevronDown, ChevronLeft, ChevronRight, FilePlus, Table2, FileText, FileUp, FolderPlus, History, FolderTree,
   Link2, Pencil, BookOpen, Search, Trash2, Download, Hash, X,
   ListTree, Command as CommandIcon, SquarePen, Puzzle, ArrowUpRight, Copy, CalendarDays, Tags, LayoutTemplate, Settings2, Sparkles, ListTodo, CalendarClock, NotebookPen, CornerDownRight, Plus, FolderInput, RotateCcw, FileDown, Loader2,
   RefreshCw, Smile,
@@ -35,7 +35,7 @@ import { isInspiration, newNotePath } from "../lib/personalNote";
 import { InspirationTask } from "./notes/InspirationTask";
 import { TranslateNote } from "./notes/TranslateNote";
 import { LibraryChoice, LibraryNav, PersonalTags, SideTables } from "./notes/LibraryNav";
-import { useLibraryTab, useLibrarySelection, showPersonal } from "../lib/libraryNavigation";
+import { useLibraryTab, useLibrarySelection, newPersonalTable, showPersonal } from "../lib/libraryNavigation";
 import { PdfExportsAPI, busyTip, floatTip, usePdfExports, type PdfExport } from "../lib/pdfExports";
 import { Modal, TopBar, errorText, formatSize, formatTime, toast, useConfirm } from "./common";
 import { NoteSurface } from "./notes/NoteSurface";
@@ -52,7 +52,7 @@ import { useStore } from "../lib/store";
 import { useSuggestions } from "../lib/suggestions";
 import { FileBreadcrumb } from "./notes/FileBreadcrumb";
 import { RowMenu, revealFolder, openDirs, treeActions } from "./notes/Tree";
-import { RecentDocuments } from "./notes/RecentDocuments";
+import { LibraryCreateActions, RecentDocuments } from "./notes/RecentDocuments";
 
 import { inFolder, isSpecial, useSpecialFolders } from "./notes/special";
 import { NoteIcon, registerIconEditor } from "./notes/NoteIcon";
@@ -459,6 +459,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
     const list: Command[] = [
       { id: "switch", label: t("快速打开笔记"), hint: keys("⌘O"), icon: <Search size={15} />, run: () => setPalette("switch") },
       { id: "new", label: t("新建页面"), icon: <FilePlus size={15} />, run: () => setNewPage({ name: "", dir: note ? parentDir(note.path) : "" }) },
+      { id: "new-table", label: t("新建表格"), icon: <Table2 size={15} />, run: () => newPersonalTable(navigate) },
       { id: "folder", label: t("新建文件夹"), icon: <FolderPlus size={15} />, run: () => treeActions.newFolder("") },
       { id: "import", label: t("导入外部库（ZIP、Markdown、Word、Excel、附件）"), icon: <FileUp size={15} />, run: () => treeActions.importDocs(note ? parentDir(note.path) : "") },
       { id: "search", label: t("全文搜索"), icon: <Search size={15} />, run: () => { setSearching(true); if (id) navigate("/notes"); setTimeout(() => searchBox.current?.focus(), 60); } },
@@ -547,9 +548,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
           <FileText size={30} strokeWidth={1.4} />
           <h2>{t("还没有笔记")}</h2>
           <p>{auth.localLibrary?"个人知识库仅保存在此浏览器。清除网站数据会删除本机副本，请及时导出重要内容。":t("在这里写的 Markdown 笔记会同步到 iOS，也会成为助理的知识库：对话里可以说「记到笔记里」，消息上也可以点「存为笔记」。")}</p>
-          <div className="notes-home-actions">
-            <button className="btn primary sm" onClick={() => setNewPage({ name: "", dir: "" })}><FilePlus size={14} />{t("新建页面")}</button>
-          </div>
+          <LibraryCreateActions primary create={() => setNewPage({ name: "", dir: "" })} />
         </div>
       ) : (
         <RecentDocuments notes={notes} open={open} create={() => setNewPage({ name: "", dir: "" })} />
@@ -601,7 +600,10 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
             {inspiration && <TranslateNote key={"translate-" + note.id} note={note} editor={editor} open={open} />}
             {note?.kind==="md" && <NoteControls reading={reading} toggleMode={()=>setReading(r=>!r)} toggleOutline={()=>toggleOutline(!agentOpen)}/>}
             {note?.kind === "file" && <button className={`icon-btn ai-btn ${agentOpen ? "on" : ""}`} title={t("问助理（⌘L）")} aria-label={t("问助理")} aria-pressed={agentOpen} onClick={toggleAgent}><Sparkles size={16} /></button>}
-            {!id && <button className="icon-btn" title={t("新建页面")} aria-label={t("新建页面")} onClick={() => setNewPage({ name: "", dir: "" })}>{mobileHome ? <Plus size={20} /> : <SquarePen size={16} />}</button>}
+            {mobileHome ? <RowMenu icon={Plus} label={t("新建")} items={[
+              { label: t("新建页面"), icon: FilePlus, run: () => setNewPage({ name: "", dir: "" }) },
+              { label: t("新建表格"), icon: Table2, run: () => newPersonalTable(navigate) },
+            ]} /> : !id && <button className="icon-btn" title={t("新建页面")} aria-label={t("新建页面")} onClick={() => setNewPage({ name: "", dir: "" })}><SquarePen size={16} /></button>}
             {!id && <RowMenu label={t("更多")} items={[
               ...(!org && canMakeApp() ? [{label:t("我的应用"),icon:LayoutTemplate,run:()=>openApps()}] : []),
               ...(mobileHome ? [

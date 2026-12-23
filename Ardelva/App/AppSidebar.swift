@@ -3,7 +3,7 @@ import UniformTypeIdentifiers
 
 // iPad / 宽窗口（水平尺寸类为 regular，且不是手机）：和网页一样用左侧栏代替标签栏（见 server/web/ui/Sidebar.tsx），样子学 Claude 桌面版：
 // 标题栏上是后退 / 前进（⌘[ / ⌘]）；最上面三个图标切换知识库、助理、计划，点知识库直接进入当前库的文件根目录，下面的列表也换成那块的：
-// 知识库是新建页面、今日手帐、文件树、表格、模板、技能；助理是新对话、全部对话和最近的对话；计划是今天、日历、待办。
+// 知识库是新建页面、新建表格、今日手帐、文件树、表格、模板、技能；助理是新对话、全部对话和最近的对话；计划是今天、日历、待办。
 // 打开不属于三块的页面（记忆、定时任务等）时停在原来那块。最下面是灵感、记忆、定时任务、运行统计，左下角是账号和设置。
 // 置顶的笔记、对话（按账号同步）列在那块的最上面。
 // 手机上底部是知识库、助理、计划、今日手帐四个图标，左上角的菜单按钮滑出主菜单：置顶、工具、最近（见 PhoneMenuRoot）。store.selectedTab 照常是「当前在哪」：推送、链接、完成提示改它时侧栏跟着切换，侧栏切换时也写回它。
@@ -341,6 +341,7 @@ struct SidebarRootView: View {
     @State private var workspace = LibraryWorkspace()
     @State private var quickOpen = false
     @State private var newPage = false
+    @State private var newTable = false
     @State private var importing = false
     @Environment(CloudSession.self) private var cloud
     @Environment(\.scenePhase) private var phase
@@ -365,6 +366,7 @@ struct SidebarRootView: View {
         .sheet(isPresented: $quickOpen) {
             QuickOpenSheet { p in quickOpen = false; navigate(.notes); notesStore.openPath = p }
         }
+        .sheet(isPresented: $newTable) { TablesSheet(start: TablesView.createPath) }
         .sheet(isPresented: $newPage) {
             NewPageSheet(parent: nil, initialFolder: "", onDaily: openDaily) { p in navigate(.notes); notesStore.openPath = p }
         }
@@ -426,6 +428,7 @@ struct SidebarRootView: View {
             navigate(.chats)
             store.openConversationID = UUID()
         case .newPage: newPage = true
+        case .newTable: newTable = true
         case .daily: openDaily()
         case .importFile: importing = true
         case .quickOpen: quickOpen = true
@@ -492,6 +495,7 @@ struct AppSidebar: View {
     @State private var showMoreRecent = false
     @AppStorage("planTab") private var planTab = PlanTab.today
     @State private var newPage = false
+    @State private var newTable = false
     @State private var errorText: String?
     @State private var deletingConversations: [UUID]?
 
@@ -539,6 +543,7 @@ struct AppSidebar: View {
         .environment(\.defaultMinListRowHeight, 28)
         .navigationTitle("Ardelva")
         .task(id: cloud.api?.token) { await notes.seedTemplatesIfNeeded(NoteTemplates.settings(store.settings)) }
+        .sheet(isPresented: $newTable) { TablesSheet(start: TablesView.createPath) }
         .sheet(isPresented: $newPage) {
             NewPageSheet(parent: nil, initialFolder: "", onDaily: openDaily) { p in openNote(p) }
         }
@@ -609,6 +614,7 @@ struct AppSidebar: View {
     @ViewBuilder private var notesList: some View {
         Section {
             SidebarNavRow(String(localized: "新建页面"), icon: "plus", active: false, action: { newPage = true })
+            SidebarNavRow(String(localized: "新建表格"), icon: "tablecells", active: false, action: { newTable = true })
             SidebarNavRow(String(localized: "今日手帐"), icon: "calendar", active: false, action: openDaily)
         }
         let pinnedNotes = PinnedEntry.pinned(notes: notes, store: store).compactMap { e -> String? in
@@ -1459,7 +1465,7 @@ struct SidebarTables: View {
         SidebarGroupLabel(String(localized: "表格"))
             .task { await store.refresh() }
         if store.loaded && store.tables.isEmpty {
-            SidebarSubRow(String(localized: "还没有表格"), icon: "plus", active: false) { open("/tables") }
+            SidebarSubRow(String(localized: "还没有表格"), icon: "tablecells", active: false) { open("/tables") }
         }
         ForEach(store.tables) { t in
             SidebarSubRow(t.name, icon: "tablecells", active: active && tablesPath == "/tables/\(t.id)") { open("/tables/\(t.id)") }
@@ -2122,6 +2128,7 @@ private struct PhoneMainMenu: View {
     @Environment(RunWatch.self) private var watch
     @State private var showSearch = false
     @State private var newPage = false
+    @State private var newTable = false
     @State private var showNewTask = false
     @State private var errorText: String?
     /// 工具按钮的图标占一样高（各个 SF 符号高矮不同，否则下面的名字对不齐）
@@ -2183,6 +2190,7 @@ private struct PhoneMainMenu: View {
         .sheet(isPresented: $showSearch) {
             QuickOpenSheet { p in showSearch = false; openNote(p) }
         }
+        .sheet(isPresented: $newTable) { TablesSheet(start: TablesView.createPath) }
         .sheet(isPresented: $newPage) {
             NewPageSheet(parent: nil, initialFolder: "", onDaily: openDaily) { p in openNote(p) }
         }
@@ -2259,11 +2267,12 @@ private struct PhoneMainMenu: View {
         }
     }
 
-    /// 「新建」菜单：对话、页面、待办或日程（助理判断是哪种）
+    /// 「新建」菜单：对话、页面、表格、待办或日程（助理判断是哪种）
     private var newMenu: some View {
         Menu {
             Button { showNewTask = true } label: { Label("新建待办或日程", systemImage: "checklist") }
             Button { newPage = true } label: { Label("新建页面", systemImage: "doc.badge.plus") }
+            Button { newTable = true } label: { Label("新建表格", systemImage: "tablecells") }
             Button {
                 navigate(.chats)
                 store.openConversationID = UUID()

@@ -6,8 +6,9 @@ import { InspirationButton } from "./notes/InspirationButton";
 // 最下面左边是设置，右边是「新建」。点关闭、点页面露出的部分或往左拖关上。桌面上不显示（用左侧栏）。
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { newPersonalTable } from "../lib/libraryNavigation";
 import { useLocation } from "wouter";
-import { Brain, AlarmClock, BarChart3, FilePlus, ListPlus, Settings, MessageSquare, Plus, Search, X, SquarePen, type LucideIcon } from "lucide-react";
+import { Brain, AlarmClock, BarChart3, FilePlus, Table2, ListPlus, Settings, MessageSquare, Plus, Search, X, SquarePen, type LucideIcon } from "lucide-react";
 import { useStore } from "../lib/store";
 import { useRecent } from "../lib/recent";
 import { useMenuRow, type MenuRow as Row } from "./useMenuRow";
@@ -97,7 +98,7 @@ export function MobileMenu({ open }: { open: boolean }) {
   );
 }
 
-/// 主菜单右下角的「新建」：弹出三种（同 iPhone App）——待办或日程（去「今天」页顶上的输入框，助理判断是哪种）、页面、对话
+/// 主菜单右下角的「新建」：弹出四种（同 iPhone App）——待办或日程（去「今天」页顶上的输入框，助理判断是哪种）、页面、表格、对话
 function NewMenu({ open, go, close }: { open: boolean; go: (href: string) => void; close: () => void }) {
   const [shown, setShown] = useState(false);
   const box = useRef<HTMLDivElement>(null);
@@ -119,6 +120,7 @@ function NewMenu({ open, go, close }: { open: boolean; go: (href: string) => voi
       setTimeout(() => document.querySelector<HTMLInputElement>(".todo-add-input")?.focus(), 300);
     } },
     { label: t("新建页面"), icon: FilePlus, run: () => { close(); treeActions.newPage(); } },
+    { label: t("新建表格"), icon: Table2, run: () => newPersonalTable(go) },
     { label: t("新对话"), icon: SquarePen, run: () => go("/chat") },
   ];
   return (

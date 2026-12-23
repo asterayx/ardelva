@@ -1863,9 +1863,6 @@ html.print-page, html.print-page body, html.print-page #root { height: auto; min
 .kb-group-row { display: flex; align-items: center; justify-content: space-between; padding-right: 4px; }
 .kb-group-row a { color: inherit; }
 .kb-group-row a:hover, .kb-group-row a.active { color: var(--ink); text-decoration: none; }
-.kb-group-row .icon-btn { opacity: 0; }
-.kb-group-row:hover .icon-btn, .kb-group-row .icon-btn:focus-visible { opacity: 1; }
-@media (hover: none) { .kb-group-row .icon-btn { opacity: 1; } }
 .side-tables { padding: 0 0 6px; }
 .kb-link { display: flex; align-items: center; gap: 6px; height: 28px; margin-left: 14px; padding: 0 8px 0 6px; border-radius: var(--r-md); font-size: var(--fs-md); color: var(--ink-2); min-width: 0; }
 .kb-link svg { flex: none; color: var(--ink-3); }
@@ -1916,7 +1913,7 @@ body.sidebar-resizing { cursor: col-resize; user-select: none; }
 .notes-home-intro svg { color: var(--ink-3); }
 .notes-home-intro h2 { font-family: var(--serif); font-weight: 600; color: var(--ink); font-size: var(--fs-4xl); margin: 12px 0 6px; }
 .notes-home-intro p { margin: 0 auto; max-width: 460px; font-size: var(--fs-md); line-height: var(--lh-normal); }
-.notes-home-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-top: 16px; }
+.notes-home-actions { display: flex; flex-direction: column; align-items: center; gap: 6px; margin-top: 16px; }
 .notes-home-actions .btn { display: inline-flex; align-items: center; gap: 6px; }
 .notes-home-h { display: flex; align-items: center; gap: 6px; font-size: var(--fs-sm); font-weight: 600; color: var(--ink-2); margin: 18px 4px 6px; }
 .notes-main > .rec-pill { margin: 8px 16px 0; align-self: flex-start; max-width: calc(100% - 32px); }
@@ -2596,7 +2593,7 @@ button.dt-chip { cursor: pointer; }
 @keyframes cm-dictate-sweep { from { background-position: 100% 0; } to { background-position: 0 0; } }
 .note-editor .cm-dictating-status { display: inline-block; margin-left: 4px; padding: 0 8px; border-radius: var(--r-sm); background: var(--danger-soft); color: var(--ink-2); font-size: .82em; animation: cm-uploading 1.2s ease-in-out infinite alternate; }
 
-.recent-docs .notes-home-actions { justify-content: flex-end; margin: 14px 0 6px; }
+.recent-docs .notes-home-actions { align-items: flex-end; margin: 14px 0 6px; }
 .recent-doc { width: 100%; padding: 12px 10px; display: flex; gap: 12px; align-items: center; background: none; border: 0; border-bottom: 1px solid var(--hairline); text-align: left; cursor: pointer; }
 .recent-doc:hover { background: var(--panel); }
 .recent-doc > span { flex: 1; min-width: 0; }

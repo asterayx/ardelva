@@ -61,7 +61,7 @@ try {
     assert.equal(await drawer.getByText("组织管理中心").count(),0);
     await capture("drawer-"+width);
     await drawer.locator(".mmenu-new").click();
-    assert.deepEqual(await drawer.locator(".mmenu-newmenu button").allTextContents(), ["新建待办或日程","新建页面","新对话"]);
+    assert.deepEqual(await drawer.locator(".mmenu-newmenu button").allTextContents(), ["新建待办或日程","新建页面","新建表格","新对话"]);
     await drawer.getByRole("button",{name:"关闭主菜单"}).click();
     await drawer.waitFor({state:"hidden"});
   }
@@ -77,6 +77,23 @@ try {
     assert.equal(page.url(),dev.base+"/settings#"+id);
     assert.equal(await page.locator(".settings-page").evaluate(el=>el.parentElement.scrollTop),0);
   }
+  await page.goto(dev.base + "/notes");
+  const bar = page.locator(".notes .topbar");
+  await bar.getByRole("button", {name:"新建", exact:true}).click();
+  assert.deepEqual(await bar.locator(".pop-menu button").allTextContents(), ["新建页面","新建表格"]);
+  await bar.getByRole("button", {name:"新建表格"}).click();
+  const create = page.getByRole("dialog");
+  await create.getByPlaceholder("客户", {exact:true}).fill("个人建表测试");
+  await create.getByRole("button",{name:"新建",exact:true}).click();
+  await page.waitForURL(/\/tables\/[^/]+$/);
+  await page.setViewportSize({width:1280,height:800});
+  const side = page.locator(".sidebar");
+  await side.locator(".side-tables").getByText("个人建表测试",{exact:true}).waitFor();
+  assert.equal(await side.locator(".kb-group-row button").count(),0);
+  const next = side.locator(".sidebar-main .nav-row + button").filter({hasText:"新建表格"});
+  await next.click();
+  await create.getByRole("button",{name:"取消"}).click();
+  await page.setViewportSize({width:390,height:844});
   const pages = [
     ["/notes","知识库"], ["/tables","知识库"], ["/templates","知识库"], ["/skills","知识库"], ["/spaces","知识库"],
     ["/chats","助理"], ["/chat","助理"], ["/translate","知识库"], ["/memory"], ["/tasks"], ["/stats"],
@@ -127,6 +144,13 @@ try {
   assert.deepEqual(errors,[]);
   const embed = await startEmbedServer();
   try {
+    const tables = await openEmbed(browser, embed.origin, "tables", {
+      api:forwardApi(dev.base,dev.token), viewport:{width:390,height:844}
+    });
+    await tables.call("go","/tables?new=1");
+    await tables.page.getByRole("dialog").getByPlaceholder("客户",{exact:true}).waitFor();
+    assert.deepEqual(tables.errors,[]);
+    await tables.close();
     const base = "/o/"+org.id+"/spaces";
     const {spaces} = await dev.api("GET",base);
     const room = spaces[0];

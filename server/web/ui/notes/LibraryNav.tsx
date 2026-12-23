@@ -5,7 +5,7 @@ import { locateTreeRow } from "./locateTreeRow";
 import { LibraryMatches } from "./LibrarySearch";
 import { lazy, Suspense, useState, useEffect, useMemo, useRef } from "react";
 import { Link, useLocation } from "wouter";
-import { ArrowUpRight, ChevronDown, Cloud, HardDrive, Plus, Table2, Search, X } from "lucide-react";
+import { ArrowUpRight, ChevronDown, Cloud, HardDrive, Table2, Search, X } from "lucide-react";
 import { auth } from "../../lib/api";
 import { t } from "../../lib/i18n";
 import { useNotes, type NoteMeta } from "../../lib/notes";
@@ -220,14 +220,6 @@ export function SideTables({ location }: { location: string }) {
         <Link href="/tables" className={location === "/tables" ? "active" : ""}>
           {t("表格")}
         </Link>
-        <button
-          className="icon-btn xs"
-          title={t("新建表格")}
-          aria-label={t("新建表格")}
-          onClick={() => go("/tables?new=1")}
-        >
-          <Plus size={13} />
-        </button>
       </div>
       {list && list.length === 0 && (
         <button className="side-empty kb-empty" onClick={() => go("/tables")}>

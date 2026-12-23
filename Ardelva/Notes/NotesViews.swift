@@ -297,10 +297,13 @@ struct NotesFolderView: View {
             if notes.isSyncing && !folder.isEmpty {
                 ToolbarSpinner()
             }
-            // 和网页一样：「新建页面」直接点，其余收进「⋯」
             ToolbarItem(placement: .topBarTrailing) {
-                Button { pickTemplate = true } label: { Image(systemName: "square.and.pencil") }
-                    .accessibilityLabel("新建页面")
+                Menu {
+                    Button("新建页面", systemImage: "doc.badge.plus") { pickTemplate = true }
+                    Button("新建表格", systemImage: "tablecells") { path.append(.tables(TablesView.createPath)) }
+                } label: { Image(systemName: "plus") }
+                .menuOrder(.fixed)
+                .accessibilityLabel("新建")
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {

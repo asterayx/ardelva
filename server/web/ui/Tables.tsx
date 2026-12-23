@@ -63,7 +63,7 @@ function TablesHome({ menu }: { menu: ReactNode }) {
   const [showTrash, setShowTrash] = useState(false);
   const [busy, setBusy] = useState(false);
   const [, navigate] = useLocation();
-  // 侧栏「表格」旁的 ＋：/tables?new=1 直接打开新建框
+  // 知识库「新建表格」：/tables?new=1 直接打开新建框
   const search = useSearch();
   useEffect(() => { if (new URLSearchParams(search).get("new") === "1") { setCreating(true); navigate("/tables", { replace: true }); } }, [search, navigate]);
   const file = useRef<HTMLInputElement>(null);
