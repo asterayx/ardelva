@@ -28,4 +28,4 @@ export function draftSlot<T>(kind: string, id: string, transient=false) {
   return { read, write, enabled: !!owner, currentAccount: () => identity === account };
 }
 
-export type NoteDraft = { content: string; baseRev: number; manual?: boolean };
+export type NoteDraft = { content: string; baseRev: number; client?: string; manual?: boolean };

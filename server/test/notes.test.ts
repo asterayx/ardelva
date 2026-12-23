@@ -1650,3 +1650,29 @@ test("用户亲手保存时告诉记忆服务改了什么：改前是用户改�
   assert.ok(conflict.conflict);
   assert.equal(edits.length, m);
 });
+
+test("单标签页草稿携带原 client 恢复保存不产生冲突副本，不同标签页改同一段仍判冲突", async () => {
+  const { s } = service();
+  const put = async (body: unknown) => {
+    const url = new URL("https://device.invalid/notes/file");
+    const res = await s.handleHTTP(new Request(url, { method: "PUT", body: JSON.stringify(body) }), ["notes", "file"], url, "device", "device");
+    return res.json() as Promise<{ note: { id: string; rev: number }; content?: string; conflict?: { path: string } }>;
+  };
+  const path = "文档/CX204D.md";
+  const r1 = await put({ path, baseRev: 0, content: "# 标题\n\n今天，通过数台主机组网", client: "tabA" });
+  const { id } = r1.note;
+  // 上一次异步保存已在本地落库（rev 2），草稿仍停留在 baseRev=1 但保留了原 client=tabA
+  const r2 = await put({ id, path, baseRev: 1, content: "# 标题\n\n今天，通过数台主机组网，在企业环境中运行", client: "tabA" });
+  assert.equal(r2.note.rev, 2);
+  assert.ok(!r2.conflict);
+  // 刷新后携带草稿里记录的原 client=tabA 和旧 baseRev=1 继续保存：同端线性续写，不应产生冲突副本
+  const r3 = await put({ id, path, baseRev: 1, content: "# 标题\n\n今天，通过数台主机组网，在企业环境中运行开源模型，大家", client: "tabA" });
+  assert.ok(!r3.conflict, "携带原标签页 client 恢复草稿不应产生冲突副本");
+  assert.equal(r3.note.rev, 3);
+  assert.equal(s.read({ id }).content, "# 标题\n\n今天，通过数台主机组网，在企业环境中运行开源模型，大家");
+  // 另一个不同标签页（tabB）拿旧 baseRev=1 改同一段：仍应判冲突并另存副本
+  const r4 = await put({ id, path, baseRev: 1, content: "# 标题\n\n今天，完全不同的另一段修改", client: "tabB" });
+  assert.ok(r4.conflict, "不同标签页并发改同一段仍须生成冲突副本");
+  assert.match(r4.conflict!.path, /冲突副本 device/);
+});
+

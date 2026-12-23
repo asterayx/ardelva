@@ -160,13 +160,16 @@ export async function syncDocuments(db:Database, state:SyncState, remote:Remote,
     if (old?.blob_key && old.blob_key!==key) writes.set(old.blob_key,null);
     const now=info?.mtime ?? Date.now();
     const rev=Math.max(e.rev,Number(sql.exec("SELECT rev FROM notes WHERE id=?",e.id).toArray()[0]?.rev??0)+1);
+    const prevClient = old && old.hash === e.hash
+      ? (sql.exec("SELECT client FROM note_revs WHERE note_id=? AND rev=?", e.id, old.rev).toArray()[0]?.client ?? null)
+      : null;
     const size=info?.size ?? f.source?.size ?? 0;
     db.run(`INSERT OR REPLACE INTO notes(id,path,path_key,kind,rev,seq,content,blob_key,size,hash,mtime,created,deleted,title,tags,links,icon,derived)
       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,?)`,[e.id,e.path,pathKey(e.path),e.kind,rev,++seq,text,key,size,e.hash,now,now,
       text===null?baseName(e.path):noteTitle(text,e.path),JSON.stringify(parseTags(text??"")),
       JSON.stringify([...new Set(parseLinks(text??"").map(l=>linkKey(l.target)).filter(Boolean))]),e.icon??null,JSON.stringify(derivedFields(text??""))]);
     if (text!==null) {
-      db.run("INSERT OR REPLACE INTO note_revs(note_id,rev,content,hash,mtime) VALUES(?,?,?,?,?)",[e.id,rev,text,e.hash,now]);
+      db.run("INSERT OR REPLACE INTO note_revs(note_id,rev,content,hash,mtime,client,at) VALUES(?,?,?,?,?,?,?)",[e.id,rev,text,e.hash,now,prevClient,Date.now()]);
       db.run("DELETE FROM note_revs WHERE note_id=? AND rev<=?",[e.id,rev-100]);
     }
   }

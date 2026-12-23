@@ -27,7 +27,7 @@ import { setSuggestions, suggestionsExtension, type SuggestionActions } from "./
 import { SuggestionsAPI, useSuggestions, type PendingOp } from "../../lib/suggestions";
 import type { OutlineItem } from "./Outline";
 import { findBlock, findHeading, headingLinkText, newBlockId, ensureBlockId, parseStructure, parseSubpath } from "../../../src/notes/structure";
-import { NotesAPI, baseName, cachedRaw, resolveLink, useNotes, type NoteMeta } from "../../lib/notes";
+import { NotesAPI, TAB_CLIENT, baseName, cachedRaw, resolveLink, useNotes, type NoteMeta } from "../../lib/notes";
 import { draftSlot, type NoteDraft } from "../../lib/drafts";
 import { APIError } from "../../lib/api";
 import { errorText } from "../common";
@@ -151,6 +151,16 @@ export type NoteSource = Pick<typeof NotesAPI, "read"|"save"> & {
 /// 每篇笔记当前打开着几个编辑器（新建的空灵感离开时才删）
 const openEditors = new Map<string, number>();
 
+/// 每篇笔记在途的保存（含切换离开后的卸载保存）：同一篇重新打开前先等它落库，避免读到旧 rev
+const pendingSaves = new Map<string, Promise<void>>();
+function trackSave(key: string, work: () => Promise<void>): Promise<void> {
+  const prev = pendingSaves.get(key);
+  const next = (prev ? prev.catch(() => undefined) : Promise.resolve()).then(work);
+  pendingSaves.set(key, next);
+  void next.finally(() => { if (pendingSaves.get(key) === next) pendingSaves.delete(key); });
+  return next;
+}
+
 export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpen, onState, handle, onUpload, onOutline, jump, onTag, onAI, readOnly, selectionToolbar, onTemplate }: {
   source?: NoteSource;
   nativeCopy?: (text: string) => void;
@@ -179,9 +189,11 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
   const viewRef = useRef<EditorView | null>(null);
   const rev = useRef(0);          // 编辑器内容基于的版本
   const saved = useRef("");       // 最后一次和服务器一致的内容
+  const clientRef = useRef<string | undefined>(undefined); // 恢复的草稿所归属的原标签页标识（刷新后延续 ownBase）
   const current=useRef(source);
   current.current=source;
   const data=()=>current.current ?? NotesAPI;
+  const saveKey = `${source?.key ?? "note"}:${note.id}`;
   const draft = draftSlot<NoteDraft>(source?.key??"note", note.id,source?.transient);
   const pathOf=()=>source ? note.path : useNotes.getState().notes[note.id]?.path ?? note.path;
   const checkpoint = useRef<number | null>(null);
@@ -189,7 +201,10 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
     if (checkpoint.current) clearTimeout(checkpoint.current);
     checkpoint.current = null;
     if(source && readOnlyRef.current) return;
-    const snapshot = content === saved.current && !saving.current ? undefined : { content, baseRev: rev.current, ...(current.current?.blocked?.() ? {manual:true} : {}) };
+    const snapshot = content === saved.current && !saving.current ? undefined : {
+      content, baseRev: rev.current, client: clientRef.current ?? TAB_CLIENT,
+      ...(current.current?.blocked?.() ? {manual:true} : {}),
+    };
     draft.write(snapshot);
     return snapshot;
   };
@@ -252,10 +267,11 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
     const path = pathOf();
     cb.current.onState("saving");
     sinceSave.current = ChangeSet.empty(content.length);
-    saving.current = (async () => {
+    saving.current = trackSave(saveKey, async () => {
       try {
-        const r = await data().save({ id: note.id, path, baseRev: rev.current, content }, opts);
+        const r = await data().save({ id: note.id, path, baseRev: rev.current, content, client: clientRef.current }, opts);
         rev.current = Math.max(rev.current,r.note.rev);
+        if (!r.conflict) clientRef.current = undefined;
         if (draft.read() === sent) draft.write(undefined);
         // 保存期间编辑器被关掉了（切换了笔记）：服务器的合并结果套到关掉时的最终内容上，不再碰已销毁的编辑器
         const apply = (server: string) => {
@@ -270,9 +286,15 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
           saved.current = r.content;
           apply(r.content);
         } else if (r.conflict) {
+          clientRef.current = undefined;
           saved.current = r.content ?? "";
           apply(saved.current);
-          if (viewRef.current === view) cb.current.onState("error", tr("和别处的修改冲突：你刚才的内容已另存为「{name}」", { name: baseName(r.conflict.path) }));
+          if (viewRef.current === view) {
+            const now = view.state.doc.toString();
+            if (now !== saved.current) remember(now);
+            else draft.write(undefined);
+            cb.current.onState("error", tr("和别处的修改冲突：你刚才的内容已另存为「{name}」", { name: baseName(r.conflict.path) }));
+          }
           return;
         } else saved.current = content;
         if (viewRef.current === view) {
@@ -293,7 +315,7 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
         saving.current = null;
         sinceSave.current = null;
       }
-    })();
+    });
     await saving.current;
   };
 
@@ -302,12 +324,15 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
     let disposed = false;
     setLoadError(null);
     openEditors.set(note.id, (openEditors.get(note.id) ?? 0) + 1);
-    data().read(note.id).then(({ note: n, content }) => {
+    (pendingSaves.get(saveKey)?.catch(() => undefined) ?? Promise.resolve()).then(() => {
+      if (disposed || !host.current) return;
+      return data().read(note.id).then(({ note: n, content }) => {
       if (disposed || !host.current) return;
       saved.current = content ?? "";
       const prior = source && readOnlyRef.current ? undefined : draft.read();
       const restored = prior && prior.content !== saved.current ? prior : undefined;
       rev.current = restored?.baseRev ?? n.rev;
+      clientRef.current = restored?.client;
       const initial = restored?.content ?? saved.current;
       if (prior && !restored) draft.write(undefined);
       const copySource = source ? source.copyBase ? {id:note.id,base:source.copyBase} : undefined : {id:note.id};
@@ -642,7 +667,8 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
       if (!source && (!saved.current || saved.current.length < 40)) view.focus();
       cb.current.onState(restored ? "dirty" : "saved");
       if (restored) timer.current = window.setTimeout(() => void save(), 800);
-    }).catch((e) => setLoadError(errorText(e)));
+      });
+    }).catch((e) => { if (!disposed) setLoadError(errorText(e)); });
 
     // 关页面、切到后台：有没保存的修改就立刻发出去（keepalive 让请求在页面关掉后还能发完）
     const flush = () => {
@@ -679,8 +705,7 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
       const leaving = remember(detached.current);
       const discard = takeDiscardIfEmpty(note.id, pathOf()) && !current.current;
       v.destroy();
-      void (async () => {
-        if (saving.current) await saving.current.catch(() => undefined);
+      void trackSave(saveKey, async () => {
         const content = detached.current;
         detached.current = null;
         // 换了排版、编辑器重建时同一篇马上又打开了：不算离开
@@ -695,12 +720,12 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
         const snapshot = remember(content);
         if (!snapshot) return;
         const path = pathOf();
-        const body = { id: note.id, path, baseRev: rev.current, content };
+        const body = { id: note.id, path, baseRev: rev.current, content, client: clientRef.current };
         try {
           await data().save(body);
           if (draft.read() === snapshot) draft.write(undefined);
         } catch { /* 草稿仍在，重新打开时从原 baseRev 合并 */ }
-      })();
+      });
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [note.id]);
