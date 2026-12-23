@@ -383,7 +383,13 @@ export function AgentPanel({ journalDay, visible = true, subject, selection, onC
           : t("问关于「{title}」的任何事，或者让助理帮你改写、补充、整理。选中一段文字再问，就只针对那一段。", { title: subject.title })}</p>
       {examples.length > 0 && (
         <div className="agent-examples">
-          {(isFolder ? [t("按内容分类并整理这个文件夹"), t("检查命名和目录结构，提出整理建议"), t("查找重复内容，先列出合并建议")] : isFile ? FILE_EXAMPLES : examples).map((e) => <button key={e} onClick={() => void send(e, [], null)}>{e}</button>)}
+          {(isFolder ? [t("按内容分类并整理这个文件夹"), t("检查命名和目录结构，提出整理建议"), t("查找重复内容，先列出合并建议")] : isFile ? FILE_EXAMPLES : examples).map((e) => (
+            <button key={e} onClick={() => {
+              const readOnlyQuick = !isFolder && !isFile && !pageType?.actions?.length;
+              if (readOnlyQuick) setOutput("answer");
+              void send(e, [], null, readOnlyQuick ? { output: "answer" } : undefined);
+            }}>{e}</button>
+          ))}
         </div>
       )}
     </div>

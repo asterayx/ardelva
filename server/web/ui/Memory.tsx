@@ -446,38 +446,53 @@ function PendingPageRow({ p, page, onChanged }: { p: PendingOp; page: PageSugges
 // MARK: - 编辑个人记忆
 
 function MemoryEditor({ item, onClose, onSaved, full, open }: { full: boolean; open: (m: MemoryItem) => void; item: Partial<MemoryItem>; onClose: () => void; onSaved: () => void }) {
-  const [content, setContent] = useState(item.content ?? "");
-  const [category, setCategory] = useState(item.category ?? "其他");
-  const [core, setCore] = useState(!!item.core);
-  const [expires, setExpires] = useState(item.expires != null ? dateInput(item.expires) : "");
+  const [baseline, setBaseline] = useState<Partial<MemoryItem>>(item);
+  const [content, setContent] = useState(baseline.content ?? "");
+  const [category, setCategory] = useState(baseline.category ?? "其他");
+  const [core, setCore] = useState(!!baseline.core);
+  const [expires, setExpires] = useState(baseline.expires != null ? dateInput(baseline.expires) : "");
   const [error, setError] = useState<string | null>(null);
-  const showExpires = category === RECENT || item.expires != null;
+  const [latest, setLatest] = useState<MemoryItem | null>(null);
+  const showExpires = category === RECENT || baseline.expires != null;
   const [busy, setBusy] = useState(false);
   const [duplicate, setDuplicate] = useState<string>();
   const discard = useConfirm();
   const clearFailure = () => { setError(null); setDuplicate(undefined); };
   const exp = showExpires && expires ? expires : null;
   const patch = {
-    ...(content !== (item.content ?? "") && { content }),
-    ...(category !== (item.category ?? "其他") && { category }),
-    ...(core !== !!item.core && { core }),
-    ...(exp !== (item.expires != null ? dateInput(item.expires) : null) && { expires: exp }),
+    ...(content !== (baseline.content ?? "") && { content }),
+    ...(category !== (baseline.category ?? "其他") && { category }),
+    ...(core !== !!baseline.core && { core }),
+    ...(exp !== (baseline.expires != null ? dateInput(baseline.expires) : null) && { expires: exp }),
   };
   const close = useDraftClose(Object.keys(patch).length > 0, busy, onClose);
-  const blocked = full && !item.core;
+  const blocked = full && !baseline.core;
+  const loadLatest = (fresh: MemoryItem) => {
+    setBaseline(fresh);
+    setContent(fresh.content);
+    setCategory(fresh.category);
+    setCore(!!fresh.core);
+    setExpires(fresh.expires != null ? dateInput(fresh.expires) : "");
+    setLatest(null);
+    setError(null);
+  };
   const save = async () => {
     if (busy) return;
     setBusy(true);
     setError(null);
     setDuplicate(undefined);
+    setLatest(null);
     try {
-      if (item.id) {
-        const base = Object.fromEntries(Object.keys(patch).map(k => [k, item[k as keyof MemoryItem]]));
-        await api("PATCH", `/memory/${item.id}`, { ...patch, base });
+      if (baseline.id) {
+        const base = Object.fromEntries(Object.keys(patch).map(k => [k, baseline[k as keyof MemoryItem]]));
+        await api("PATCH", `/memory/${baseline.id}`, { ...patch, base });
       } else await api("POST", "/memory", { content, category, core, expires: exp });
       onSaved();
     } catch (e) {
       if (e instanceof APIError && e.code === "memory_duplicate") setDuplicate(e.existingId);
+      if (baseline.id && e instanceof APIError && e.code === "memory_changed") {
+        try { setLatest(await api<MemoryItem>("GET", `/memory/${baseline.id}`)); } catch { /* 保持错误提示 */ }
+      }
       setError(e instanceof APIError && e.code === "memory_duplicate" ? t("已有相同记忆，请编辑原条目。")
         : e instanceof APIError && e.code === "memory_changed" ? t("记忆已更新，请核对最新内容后再保存。")
         : e instanceof APIError && e.code === "core_full" ? t("核心资料已满 20 条，请先取消一条核心资料。")
@@ -492,7 +507,7 @@ function MemoryEditor({ item, onClose, onSaved, full, open }: { full: boolean; o
     catch (e) { setError(errorText(e)); setBusy(false); }
   };
   return (
-    <Modal title={item.id ? t("编辑记忆") : t("添加记忆")} onClose={close} actions={<>
+    <Modal title={baseline.id ? t("编辑记忆") : t("添加记忆")} onClose={close} actions={<>
       <button className="btn ghost" disabled={busy} onClick={close}>{t("取消")}</button>
       <button className="btn primary" disabled={busy || !content.trim() || (blocked && core)} onClick={save}>{busy ? t("正在保存…") : t("保存")}</button>
     </>}>
@@ -510,6 +525,17 @@ function MemoryEditor({ item, onClose, onSaved, full, open }: { full: boolean; o
       <div style={{ display: "flex", alignItems: "center", gap: 10 }}><Toggle label={t("核心资料")} disabled={busy || (blocked && !core)} checked={core} onChange={v => { clearFailure(); setCore(v); }} /><span>{t("核心资料（每次对话都带上，最多 20 条）")}</span></div>
       {blocked && <p className="hint">{t("核心资料已满 20 条，请先取消一条核心资料。")}</p>}
       {error && <p role="alert" className="error-text">{error}</p>}
+      {latest && (
+        <div className="hint" style={{ marginTop: 8, padding: 10, borderRadius: "var(--r-md)", border: "1px solid var(--hairline)", background: "var(--panel)" }}>
+          <div style={{ fontWeight: 600, marginBottom: 4 }}>{t("服务器上的最新版本")}</div>
+          <div style={{ whiteSpace: "pre-wrap" }}>{latest.content}</div>
+          <div style={{ marginTop: 4 }}>{t("类别")}：{catLabel(latest.category)}{latest.core ? ` · ${t("核心资料")}` : ""}{latest.expires != null ? ` · ${dateInput(latest.expires)}` : ""}</div>
+          <div style={{ display: "flex", gap: 8, marginTop: 8, flexWrap: "wrap" }}>
+            <button type="button" className="btn sm" onClick={() => { setBaseline(latest); setLatest(null); setError(null); }}>{t("保留我的修改并基于最新版保存")}</button>
+            <button type="button" className="btn ghost sm" onClick={() => loadLatest(latest)}>{t("载入最新版内容")}</button>
+          </div>
+        </div>
+      )}
       {discard.node}
       {duplicate && <button className="btn" disabled={busy} onClick={openDuplicate}>{t("编辑原条目")}</button>}
     </Modal>
@@ -530,7 +556,7 @@ function MemoryLog({ version, onUndo }: { version: number; onUndo: () => void })
     }
     return out;
   }, [logs]);
-  const label = { add: t("新增"), update: t("修改"), delete: t("删除") } as Record<string, string>;
+  const label = { add: t("新增"), update: t("修改"), delete: t("已删除") } as Record<string, string>;
   return (
     <div className="section">
       <div className="list">
@@ -542,11 +568,11 @@ function MemoryLog({ version, onUndo }: { version: number; onUndo: () => void })
               <div className="row-main">
                 {b.items.map((l) => (
                   <div key={l.seq} className="row-title" style={{ textDecoration: l.undone ? "line-through" : undefined, color: l.undone ? "var(--ink-3)" : undefined, marginBottom: 2 }}>
-                    <span className="chip" style={{ marginRight: 6 }}>{label[l.action] ?? l.action}</span>
+                    <span className="chip" style={{ marginRight: 6 }}>{label[l.action] ?? l.action}</span>{" "}
                     {(l.after ?? l.before)?.content}
                   </div>
                 ))}
-                <div className="row-meta">{formatTime(b.items[0].ts)} · {b.items[0].note}</div>
+                <div className="row-meta">{formatTime(b.items[0].ts)} · {t(b.items[0].note)}</div>
               </div>
               <div className="row-actions">
                 <button className="btn ghost sm" disabled={undone} onClick={async () => { await api("POST", "/memory/undo", { batch: b.batch }); load(); onUndo(); }}>

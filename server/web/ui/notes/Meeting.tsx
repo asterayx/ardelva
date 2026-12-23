@@ -125,7 +125,7 @@ export function AgendaPanel({ activeId, skipToday }: { activeId?: string; skipTo
 // MARK: 录音条
 
 /// meetingPage：这篇是「会议」类型（比如从会议模板新建的），还没开始会议记录时也显示录音条，点「开始录音」/「导入转写」时再登记成会议
-export function MeetingBar({ note, editor, onError, meetingPage }: { note: NoteMeta; editor: () => EditorHandle | null; onError: (msg: string) => void; meetingPage?: boolean }) {
+export function MeetingBar({ note, editor, onError, meetingPage, onEnhancingChange }: { note: NoteMeta; editor: () => EditorHandle | null; onError: (msg: string) => void; meetingPage?: boolean; onEnhancingChange?: (busy: boolean) => void }) {
   const meetings = useMeetings((s) => s.list);
   const version = useStore((s) => s.meetingsVersion);
   const rec = useRecorder();
@@ -139,6 +139,10 @@ export function MeetingBar({ note, editor, onError, meetingPage }: { note: NoteM
   const [enhancing, setEnhancing] = useState(false);
   const [, tick] = useState(0);
   const [poll, setPoll] = useState(0);
+  useEffect(() => {
+    onEnhancingChange?.(enhancing);
+    return () => onEnhancingChange?.(false);
+  }, [enhancing, onEnhancingChange]);
   // 从转写稿点「整理笔记」跳过来的（?enhance=1）：会议笔记打开后开始整理
   useEffect(() => {
     if (!m || m.noteId !== note.id || !new URLSearchParams(location.search).has("enhance")) return;

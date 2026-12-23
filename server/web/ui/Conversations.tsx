@@ -248,8 +248,18 @@ function TrashList({ q, activeId, hits, searching }: { q: string; activeId?: str
     try { await fn(); setList((l) => l?.filter((c) => c.id !== id) ?? null); } catch (e) { setError(errorText(e)); }
   };
   const remove = async (c: ConversationSummary) => {
-    if (!(await confirm.ask(t("删除这个对话？"), { body: t("对话里的附件和生成的文件也会一起删除，无法恢复。"), confirm: t("删除"), danger: true }))) return;
-    await act(() => API.remove(c.id), c.id);
+    try {
+      const linked = (await API.tasks()).find((task) => task.convId === c.id);
+      let pause = !!linked?.enabled;
+      const body = <>
+        {t("对话里的附件和生成的文件也会一起删除，无法恢复。")}
+        {linked && <p>{t("定时任务「{title}」会获得一个新的空对话。", { title: linked.title })}</p>}
+        {linked?.enabled && <label><input type="checkbox" defaultChecked onChange={(e) => { pause = e.target.checked; }} />
+          {t("同时停用任务。取消勾选后，任务仍会按计划执行。")}</label>}
+      </>;
+      if (!(await confirm.ask(t("删除这个对话？"), { body, confirm: t("删除"), danger: true }))) return;
+      await act(() => API.remove(c.id, linked ? { taskId: linked.id, taskRevision: String(linked.revision ?? 0), taskAction: pause ? "pause" : "keep" } : undefined), c.id);
+    } catch (e) { setError(errorText(e)); }
   };
   return (
     <div className="convs-list">
@@ -439,7 +449,7 @@ function ConversationPane({ id, menu }: { id?: string; menu: ReactNode }) {
           {conv?.subject?.kind === "table" && <a className="btn ghost sm subject-link" href={`/tables/${conv.subject.id}`} onClick={(e) => { e.preventDefault(); navigate(`/tables/${conv.subject!.id}`); }} title={t("在表格「{name}」的助理面板里开始的对话", { name: conv.subject.path })}><Table2 size={14} />{conv.subject.path}</a>}
           {conv?.subject && conv.subject.kind === "note" && inNote(conv) && <a className="btn ghost sm subject-link" href={`/notes/${conv.subject.id}`} onClick={(e) => { e.preventDefault(); navigate(`/notes/${subjectNoteId(conv.subject!)}`); }} title={t("在「{path}」的助理面板里开始的对话", { path: conv.subject.path })}><FileText size={14} />{noteTitle(conv.subject.path)}</a>}
           {(!conv || !inNote(conv)) && note && <button className="btn ghost sm" onClick={() => navigate(`/notes/${note.id}`)} title={t("打开今天的手帐")}><NotebookTabs size={14} /><span className="hide-mobile">{t("手帐")}</span></button>}
-          {id && <button className="btn ghost sm" onClick={() => navigate("/chat")} title={t("新对话")}><SquarePen size={14} /><span className="hide-mobile">{t("新对话")}</span></button>}
+          {id && <button className="btn ghost sm mobile-only" onClick={() => navigate("/chat")} title={t("新对话")}><SquarePen size={14} /><span className="hide-mobile">{t("新对话")}</span></button>}
           {id && (
             <button
               className={`btn ghost sm conv-files-toggle ${filesOpen ? "on" : ""}`}

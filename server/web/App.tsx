@@ -146,12 +146,12 @@ export function App() {
   const [demoOrg,setDemoOrg]=useState("");
   const [userEmail,setUserEmail]=useState<string|null>(null);
   const [demoLogin,setDemoLogin]=useState(location.hostname==="demo.ardelva.com");
-  function signedIn(userId: string, personalStorage?:string, demo?:string, email?:string|null) {
+  function signedIn(userId: string, personalStorage?:string, demo?:string, email?:string|null, pushConfigured?: boolean) {
 
     // 令牌过期后换账号登录，丢弃上一位用户的内存缓存。
     if (signedInUser.current && signedInUser.current !== userId) { location.reload(); return; }
     signedInUser.current = userId;
-    auth.signedIn(userId,personalStorage,!!demo,email);
+    auth.signedIn(userId,personalStorage,!!demo,email,pushConfigured);
     setDemoOrg(demo ?? "");
     setUserEmail(email??null);
     bindAccount(userId);
@@ -184,7 +184,7 @@ export function App() {
     window.addEventListener("pageshow", resume);
     const token = auth.token;
     setOfflineError(null);
-    (token ? auth.exchange(token) : API.me()).then(me => !auth.token ? signedIn(me.userId,me.personalStorage,me.demoOrg,me.email) : reset()).catch(async e => {
+    (token ? auth.exchange(token) : API.me()).then(me => !auth.token ? signedIn(me.userId,me.personalStorage,me.demoOrg,me.email,me.pushConfigured) : reset()).catch(async e => {
       if (token && e instanceof APIError && e.status === 401 && token === auth.token) auth.clear();
       if(location.hostname==="demo.ardelva.com")await health;
       const isAuthOut = e instanceof APIError && (e.status === 401 || e.status === 403 || e.status === 409);

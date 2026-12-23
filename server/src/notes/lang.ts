@@ -32,11 +32,11 @@ export function langFromAcceptLanguage(header: string | null | undefined): NoteL
 export const FOLDER_NAMES = {
   zh: {
     templates: "模板", daily: "日记", dailyTemplate: "日记", meetings: "会议", transcripts: "转写",
-    attachments: "附件", skills: "技能", mail: "邮件", mailTodo: "邮件待办", aiChats: "AI 对话", inspiration: "灵感",
+    attachments: "附件", skills: "技能", mail: "邮件", mailTodo: "邮件待办", aiChats: "AI 对话", inspiration: "灵感", unsorted: "待整理",
   },
   en: {
     templates: "Templates", daily: "Journal", dailyTemplate: "Journal", meetings: "Meetings", transcripts: "Transcripts",
-    attachments: "Attachments", skills: "Skills", mail: "Mail", mailTodo: "Mail tasks", aiChats: "AI chats", inspiration: "Inspiration",
+    attachments: "Attachments", skills: "Skills", mail: "Mail", mailTodo: "Mail tasks", aiChats: "AI chats", inspiration: "Inspiration", unsorted: "Unsorted",
   },
 } as const;
 export type FolderKind = keyof typeof FOLDER_NAMES.zh;

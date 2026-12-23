@@ -44,7 +44,8 @@ import { DUE_SYSTEM, dateFromWord, dueInText, dueUserMessage, looksTimed, parseD
 import { DEFAULT_TEMPLATES, DEFAULT_TEMPLATES_EN, OBSOLETE_TEMPLATES, dailyPath, defaultTemplates, noteSettings, nowParts, renderTemplate, templatePath, type NoteSettings } from "./template";
 import { importReport } from "./importReport";
 import { ImportError, importDocuments, type ImportResult, type ImportDeps } from "./importer";
-import { MAX_ATTACHMENT_BYTES, MAX_NOTE_BYTES, baseName, conflictPath, isMarkdown, linkKey, noteTitle, normalizePath, parentDir, parseLinks, parseTags, pathKey, resolveLink, rewriteLinks, safeFileName, sha256Hex } from "./paths";
+import { MAX_ATTACHMENT_BYTES, MAX_NOTE_BYTES, baseName, conflictPath, isMarkdown, linkKey, noteTitle, normalizePath, parentDir, parseLinks, parseTags, pathKey, plainMarkdownTitle, resolveLink, rewriteLinks, safeFileName, sha256Hex } from "./paths";
+export { plainMarkdownTitle };
 
 // General note tools may write minutes, but calendar metadata belongs to calendar tools.
 function protectEvent(old: string | null | undefined, next?: string) {
@@ -1737,10 +1738,14 @@ export class NotesService {
 
   // MARK: 历史版本、链接、搜索
 
-  revisions(id: string): { rev: number; mtime: number; device: string | null; size: number }[] {
-    return this.d.sql.exec<{ rev: number; mtime: number; device: string | null; n: number }>(
+  revisions(id: string): { rev: number; mtime: number; device: string | null; size: number; delta: number | null }[] {
+    const rows = this.d.sql.exec<{ rev: number; mtime: number; device: string | null; n: number }>(
       "SELECT rev, mtime, device, LENGTH(content) AS n FROM note_revs WHERE note_id = ? ORDER BY rev DESC", id.toUpperCase())
-      .toArray().map((r) => ({ rev: r.rev, mtime: r.mtime, device: r.device, size: r.n }));
+      .toArray();
+    return rows.map((r, i) => ({
+      rev: r.rev, mtime: r.mtime, device: r.device, size: r.n,
+      delta: i + 1 < rows.length ? r.n - rows[i + 1].n : null,
+    }));
   }
   revision(id: string, rev: number): string | null {
     return this.d.sql.exec<{ content: string }>("SELECT content FROM note_revs WHERE note_id = ? AND rev = ?", id.toUpperCase(), rev).toArray()[0]?.content ?? null;
@@ -2114,7 +2119,7 @@ function fmtDate(ms: number, tz: string): string {
   return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}`;
 }
 
-const firstLine = (s: string) => s.replace(/^#+\s*/gm, "").split("\n").map((l) => l.trim()).find(Boolean)?.slice(0, 40) ?? "";
+const firstLine = (s: string) => plainMarkdownTitle(s, 40);
 
 const yamlStr = (s: string) => JSON.stringify(s);
 

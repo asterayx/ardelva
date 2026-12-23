@@ -107,5 +107,9 @@ export const lightApps: Record<string,string> = {
   "确认接收副本": "Save copy",
   "不包含原表、默认值、原对话、手帐或运行记录。请检查下方文字中是否仍有客户资料或凭证。": "Source tables, defaults, chats, journals and run history are excluded. Check the text below for customer details and credentials.",
   "我已核对副本内容，可以分享给所选组织的成员": "I reviewed this copy for sharing with members of the selected organization.",
-  "轻应用仅限组织内分享，请先加入组织。": "Join an organization before sharing apps with its members."
+  "轻应用仅限组织内分享，请先加入组织。": "Join an organization before sharing apps with its members.",
+  "可以从助理回答下方、表格的更多菜单，或日记的表格动态与笔记助理中选择「做成小应用」。": "Choose “Turn into a mini app” below an assistant reply, from a table's More menu, or from journal table activity and the note assistant.",
+  "前往对话": "Go to Chats",
+  "前往表格": "Go to Tables",
+  "前往设置 → 模型服务商": "Go to Settings → Model Providers",
 };

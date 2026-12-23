@@ -258,7 +258,7 @@ export class UserAgent extends DurableObject<Env> {
       pageFiles: (c) => this.notes.filesFor(c),
       finished: (run, status, lastText) => {
         this.reportUsage(run.logId);
-        if (run.trigger !== "scheduled") return;
+        if (run.trigger !== "scheduled" && run.trigger !== "manual") return;
         const t = this.tasks.finished(run.convId, status);
         if (t?.notify) {
           const body = status === "ok" ? (lastText.slice(0, 150) || tr(this.lang, "已完成")) : tr(this.lang, "这次没有完成，点开查看");
@@ -441,7 +441,7 @@ export class UserAgent extends DurableObject<Env> {
       store: this.store,
       timeZone: () => this.timeZone(),
       emit: (ev) => this.emit(ev),
-      fire: (t) => this.fireTask(t),
+      fire: (t, trigger) => this.fireTask(t, trigger),
       reschedule: () => { this.ctx.waitUntil(this.rescheduleAlarm()); },
     });
     // 重启后如果还有没跑完的任务，安排 alarm 接着跑
@@ -1175,14 +1175,14 @@ export class UserAgent extends DurableObject<Env> {
     if (cur == null || next < cur) await this.ctx.storage.setAlarm(Math.max(next, Date.now()));
   }
 
-  /// 定时任务到点：以用户身份把 prompt 发到任务对话
-  private fireTask(t: ScheduledTask): boolean {
+  /// 定时任务到点或手动触发：以用户身份把 prompt 发到任务对话
+  private fireTask(t: ScheduledTask, trigger: "scheduled" | "manual" = "scheduled"): boolean {
     if (this.store.run(t.convId)) return false;
     if (!this.store.conversation(t.convId)) {
       const c = this.store.createConversation(t.convId, `⏰ ${t.title}`);
       this.emit({ type: "conversation", conversation: c });
     }
-    const r = this.runner.start(t.convId, newMessage("user", { text: t.prompt }), "scheduled");
+    const r = this.runner.start(t.convId, newMessage("user", { text: t.prompt }), trigger);
     return !("error" in r);
   }
 
@@ -1324,7 +1324,7 @@ export class UserAgent extends DurableObject<Env> {
 
   /// 删除对话：中断任务，删消息、附件和生成的文件，忘掉从它提取的记忆，通知各端
   private removeConversation(id: string) {
-    this.runner.cancel(id);
+    this.runner.cancel(id, true);
     const msgs = [...this.store.messages(id), ...this.store.queued(id)];
     this.store.deleteConversation(id);
     this.ctx.waitUntil(this.deleteBlobs(msgs));
@@ -1538,6 +1538,7 @@ export class UserAgent extends DurableObject<Env> {
       if (e instanceof AssistError && e.code === "model_required")
         return this.localized(json({ code: e.code, error: e.message }, e.status), req);
       if (e instanceof InternalError || e instanceof ReplicaError) return this.localized(fail(e.message, e.status), req);
+      if (e instanceof SyntaxError) return this.localized(fail("请求体不是合法的 JSON", 400), req);
       console.error(e);
       return this.localized(fail(publicMessage(e), 500), req);
     } finally {
@@ -1668,8 +1669,9 @@ export class UserAgent extends DurableObject<Env> {
     try { new Intl.DateTimeFormat("en-US", { timeZone: tz }); } catch { return; }
     const c = this.store.config();
     if (c.settings.timeZone === tz) return;
+    const prevTz = c.settings.timeZone || "Asia/Shanghai";
     this.store.setConfig({ ...c, settings: { ...c.settings, timeZone: tz } });
-    this.tasks.recomputeAll();
+    this.tasks.recomputeAll(prevTz);
   }
 
   /// GET /api/config 的返回：配置（含组织管理的只读条目）、版本号、已保存的密钥名、组织信息
@@ -1709,7 +1711,10 @@ export class UserAgent extends DurableObject<Env> {
 
     if (path === "/me" && m === "GET") {
       const profile = JSON.parse(this.store.getKV("profile") ?? "null") as Profile | null;
-      return json({ userId: this.userId, ...(this.localLibrary?{personalStorage:"local"}:this.env.PERSONAL_STORAGE==="sync"?{personalStorage:"sync"}:{}), sessionId: sid, email: profile?.email ?? null, name: profile?.name ?? null });
+      const pushReady = pushConfigured({
+        key: this.env.APNS_KEY, keyId: this.env.APNS_KEY_ID, teamId: this.env.APNS_TEAM_ID, topic: this.env.APNS_TOPIC,
+      });
+      return json({ userId: this.userId, ...(this.localLibrary?{personalStorage:"local"}:this.env.PERSONAL_STORAGE==="sync"?{personalStorage:"sync"}:{}), sessionId: sid, email: profile?.email ?? null, name: profile?.name ?? null, pushConfigured: pushReady });
     }
 
     // App 打开网页（设置等）：要一个一次性跳转链接，在浏览器里打开就是已登录状态
@@ -1871,7 +1876,14 @@ export class UserAgent extends DurableObject<Env> {
           return json(trashed ? { days: noteChatRetentionDays(this.env), conversations: list } : list);
         }
         if (m === "POST") {
-          const body = await req.json<{ id?: string; title?: string }>().catch(() => ({} as { id?: string; title?: string }));
+          const raw = await req.text();
+          let body: { id?: string; title?: string } = {};
+          if (raw.trim()) {
+            let parsed: unknown;
+            try { parsed = JSON.parse(raw); } catch { return fail("请求体不是合法的 JSON", 400); }
+            if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return fail("请求体应为 JSON 对象", 400);
+            body = parsed as { id?: string; title?: string };
+          }
           const c = this.store.createConversation((body.id || crypto.randomUUID()).toUpperCase(), body.title || tr(this.lang, "新对话"));
           this.emit({ type: "conversation", conversation: c });
           return json(c);
@@ -1924,6 +1936,9 @@ export class UserAgent extends DurableObject<Env> {
             const body = await req.json<{ message?: ChatMessage; localEvidence?:string; localLibraryId?:string }>();
             if (!body.message) return fail("缺少 message");
             const msg: ChatMessage = { ...newMessage("user"), ...body.message, role: "user", deviceId: sid && sid !== "legacy" ? sid : null };
+            if (!String(msg.text ?? "").trim() && !(msg.attachments?.length) && !(msg.context?.files?.length)) {
+              return fail("消息内容不能为空", 400);
+            }
             msg.id = (msg.id || crypto.randomUUID()).toUpperCase();
             if (msg.effort && !(EFFORT_CHOICES as readonly string[]).includes(msg.effort)) msg.effort = null;
             const revisions=msg.context?.revisions;
@@ -2169,7 +2184,10 @@ export class UserAgent extends DurableObject<Env> {
     if (seg[0] === "notes" && m === "GET" && seg.length === 3 && seg[2] === "suggestions") return this.memory.handleHTTP(req, `/suggestions/${encodeURIComponent(seg[1])}`);
     if (this.env.DEMO_SSO === "on" && seg[0] === "notes" && seg[1] === "tasks" && seg[2] === "feed" && !this.demoPersonalAccount)
       return fail("不支持日历订阅", 403);
-    if (seg[0] === "notes") return this.notes.handleHTTP(req, seg, url, this.sessions.get(sid)?.name ?? null, sid);
+    if (seg[0] === "notes") {
+      const device = this.sessions.get(sid)?.name || (/Ardelva/i.test(req.headers.get("user-agent") ?? "") ? "App" : "Web");
+      return this.notes.handleHTTP(req, seg, url, device, sid);
+    }
 
     if (path === "/light-apps" || path.startsWith("/light-apps/")) {
       const shown=req.headers.get("x-ardelva-lang");

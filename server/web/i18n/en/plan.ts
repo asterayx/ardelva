@@ -437,4 +437,8 @@ export const plan: Record<string, string> = {
   "设备名称": "Device name",
   "添加设备": "Add device",
   "设备太多了，请先删掉不用的": "Too many devices. Remove one you no longer use first.",
+  "续 · 至 {end}": "Cont. · until {end}",
+  "可在知识库中创建「人」页面（或「人」表格）填写时区，或点上方「手动选择城市」。": "Create a “Person” page (or “People” table) in your knowledge base with time zones, or choose “Pick a city manually” above.",
+  "连接后在「日历」页统一查看和修改，助理也能查日程、找空档。手机上的「计划 → 日历」直接读手机自带的日历，不用在这里连接。": "Once connected, view and edit everything in Calendar, and the assistant can check events and find open slots. On mobile, Plan → Calendar reads your device's built-in calendar directly and doesn't need this connection.",
+  "安全事件和高优先级的邮件，推送到已登录的 Apple 设备，点开看详情": "Security alerts and high-priority emails are pushed to your signed-in Apple devices—tap to view details",
 };

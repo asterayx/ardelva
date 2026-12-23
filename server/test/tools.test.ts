@@ -630,9 +630,21 @@ for (const mode of ["json", "sse"] as const) {
     assert.deepEqual(tool(tools, "My_Tools___fail").schema, { type: "object", properties: {} });
     assert.equal(tool(tools, "My_Tools___fail").description, "[MCP: My Tools!] 会失败");
 
-    const c = ctx(configWith({}), { "mcp.srv1": "mcp-token" });
+    const saved: { filename: string; mime: string; size: number }[] = [];
+    const c = {
+      ...ctx(configWith({}), { "mcp.srv1": "mcp-token" }),
+      saveFile: async (bytes: Uint8Array, filename: string, mime: string) => {
+        saved.push({ filename, mime, size: bytes.byteLength });
+        return { id: "f1", filename, size: bytes.byteLength, remoteKey: "r2/f1" };
+      },
+    };
     const out = await echo.run!({ text: "你好" }, c);
-    assert.equal(out.text, "echo:你好\n[图片 image/png，4 字节 base64]\n[链接 doc file:///a]");
+    assert.equal(out.text, "echo:你好\n[图片 image/png，已附加供查看]\n[链接 doc file:///a]");
+    assert.equal(out.attachments?.length, 1);
+    assert.equal(out.attachments?.[0].kind, "image");
+    assert.equal(out.attachments?.[0].fileKey, "r2/f1");
+    assert.equal(out.files?.length, 1);
+    assert.equal(saved.length, 1);
     // 复用缓存的会话，不重新初始化
     assert.deepEqual(m.calls.slice(4), ["tools/call"]);
     assert.equal(lastTo(`/mcp-${mode}`).headers["mcp-session-id"], "sess-1");

@@ -58,6 +58,7 @@ function scalar(key: string, v: string): { type: PropType; value: PropValue } | 
     if (!v.endsWith("]")) return null;
     return { type: "list", value: splitInlineList(v.slice(1, -1)) };
   }
+  if (/^\{\{[^{}]+\}\}$/.test(v)) return { type: "text", value: v };
   if (v.startsWith("{") || v.startsWith("|") || v.startsWith(">") || v.startsWith("&") || v.startsWith("*") || v.startsWith("!")) return null;
   const quoted = v.startsWith('"') || v.startsWith("'");
   if (quoted && !(v.length >= 2 && v.endsWith(v[0]))) return null;

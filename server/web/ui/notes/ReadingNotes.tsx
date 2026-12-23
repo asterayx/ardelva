@@ -59,15 +59,25 @@ export function useReading(note:NoteMeta) {
     window.addEventListener("pagehide",flush);
     return ()=>{active=false;document.removeEventListener("visibilitychange",visibility);window.removeEventListener("pagehide",flush);flush();};
   },[id,hash]);
-  return {page,go,marks,error,save};
+  return {key:`${id}:${hash}`,page,go,marks,error,save};
 }
 
+const annotationDrafts = new Map<string, { editing?: number; quote: string; comment: string }>();
+
 export function ReadingNotes({reading,text}:{reading:ReturnType<typeof useReading>;text:(page:number)=>Promise<string>}) {
-  const {page,go,marks,save,error}=reading;
-  const [editing,setEditing]=useState<number>();
-  const [quote,setQuote]=useState("");
-  const [comment,setComment]=useState("");
+  const {key,page,go,marks,save,error}=reading;
+  const cached = annotationDrafts.get(key);
+  const [editing,setEditing]=useState<number | undefined>(() => cached?.editing);
+  const [quote,setQuote]=useState(() => cached?.quote ?? "");
+  const [comment,setComment]=useState(() => cached?.comment ?? "");
   const [busy,setBusy]=useState(false);
+  useEffect(() => {
+    if (editing !== undefined || quote || comment) {
+      annotationDrafts.set(key, { editing, quote, comment });
+    } else {
+      annotationDrafts.delete(key);
+    }
+  }, [key, editing, quote, comment]);
   const capture=async()=>{
     setBusy(true);
     try{
@@ -83,6 +93,7 @@ export function ReadingNotes({reading,text}:{reading:ReturnType<typeof useReadin
     setBusy(true);
     try{
       await save({add:{id:crypto.randomUUID(),page:editing,quote:quote.trim(),comment:comment.trim()}});
+      annotationDrafts.delete(key);
       setEditing(undefined);setComment("");setQuote("");
     }catch(e){toast(errorText(e));}finally{setBusy(false);}
   };
@@ -97,7 +108,7 @@ export function ReadingNotes({reading,text}:{reading:ReturnType<typeof useReadin
       <textarea placeholder={t("原文摘录")} value={quote} onChange={e=>setQuote(e.target.value)} maxLength={4000}/>
       <textarea placeholder={t("我的批注")} value={comment} onChange={e=>setComment(e.target.value)} maxLength={4000}/>
       <button className="btn primary" disabled={busy||!(comment+quote).trim()} onClick={()=>void submit()}>{t("保存")}</button>
-      <button className="btn ghost" disabled={busy} onClick={()=>{setEditing(undefined);setComment("");setQuote("");}}>{t("取消")}</button>
+      <button className="btn ghost" disabled={busy} onClick={()=>{annotationDrafts.delete(key);setEditing(undefined);setComment("");setQuote("");}}>{t("取消")}</button>
     </>}
     {marks.map(m=><div key={(m.previous??"")+m.id}>
       {m.previous ? <span>{t("旧版本")} · {t("第 {n} 页",{n:m.page})}</span> : <button className="btn ghost" onClick={()=>go(m.page)}>{t("第 {n} 页",{n:m.page})}</button>}

@@ -81,6 +81,9 @@ export function PropertiesPanel({ props, onChange, onRaw, tags }: { tags?:string
       ) : (
         <button className="props-add" onClick={() => setAdding(true)}><Plus size={13} />{t("添加属性")}</button>
       )}
+      <div className="hint" style={{ marginTop: 4 }}>
+        {t("type 可设为「会议」（开启录音转写）、「手帐」、「日程」、「项目」、「人」等；正文中输入 #标签 也会自动归入 tags。")}
+      </div>
     </div>
   );
 }
@@ -99,7 +102,7 @@ function NewProp({ onAdd, onCancel, taken }: { onAdd: (key: string) => void; onC
       <input className="props-key" autoFocus placeholder={t("属性名")} value={key} list="props-keys"
         onChange={(e) => setKey(e.target.value)} onBlur={done}
         onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) done(); if (e.key === "Escape") onCancel(); }} />
-      <datalist id="props-keys">{["tags", "aliases", "date", "status", "author", "due", "rating"].map((k) => <option key={k} value={k} />)}</datalist>
+      <datalist id="props-keys">{["type", "tags", "aliases", "date", "status", "author", "due", "rating"].map((k) => <option key={k} value={k} />)}</datalist>
       {taken(key.trim()) && <span className="props-warn">{t("已有这个属性")}</span>}
     </div>
   );

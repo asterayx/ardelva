@@ -60,18 +60,26 @@ function printResult(title:string,text:string) {
   win.print();
 }
 
-export function AppRunDialog({app,back,close}:{app:SavedApp;back:()=>void;close:()=>void}) {
+export interface AppRunDraft {
+  values: string[];
+  lines: QuoteLine[];
+  filter: string;
+  search: boolean;
+}
+
+export function AppRunDialog({app,back,close,draft:initialDraft,onDraft}:{app:SavedApp;back:()=>void;close:()=>void;draft?:AppRunDraft;onDraft?:(d:AppRunDraft)=>void}) {
   const {id,version,definition:def}=app;
-  const [values,setValues]=useState(def.inputs.map(f=>f.value));
-  const [lines,setLines]=useState<QuoteLine[]>([{product:"",quantity:"1",percent:"100"}]);
-  const [filter,setFilter]=useState("");
+  const [values,setValues]=useState(()=>initialDraft && initialDraft.values.length===def.inputs.length ? initialDraft.values : def.inputs.map(f=>f.value));
+  const [lines,setLines]=useState<QuoteLine[]>(()=>initialDraft?.lines?.length ? initialDraft.lines : [{product:"",quantity:"1",percent:"100"}]);
+  const [filter,setFilter]=useState(()=>initialDraft?.filter ?? "");
   const [products,setProducts]=useState<Product[]>([]);
-  const [search,setSearch]=useState(false);
+  const [search,setSearch]=useState(()=>initialDraft?.search ?? false);
   const [result,setResult]=useState<AppRun>();
   const [draft,setDraft]=useState<AppRows>([]);
   const [error,setError]=useState("");
   const [busy,setBusy]=useState(true);
   const [previous,setPrevious]=useState(true);
+  useEffect(()=>{onDraft?.({values,lines,filter,search});},[values,lines,filter,search,onDraft]);
   const p=result?.proposal;
   const invalid=def.scenario==="weekly"?(!values[0]||!values.slice(1).some(v=>v.trim())):
     values.some(v=>!v.trim()) || (def.scenario==="quote" && lines.some(l=>!l.product||!l.quantity||!l.percent)) ||

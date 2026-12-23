@@ -10,6 +10,7 @@ import { useStore } from "../lib/store";
 import { EventDialog } from "./Calendar";
 import { Toggle, Modal, errorText, toast } from "./common";
 import { ZonePicker } from "./ZonePicker";
+import { Tables } from "../lib/tables";
 import { people, recommend, review, reviewNote, type Person } from "../../src/calendar/planning";
 import { details } from "../../src/notes/gtd";
 import type { PageEntry } from "../../src/notes/pages";
@@ -56,6 +57,8 @@ function PlanningDialog({ group, open, close }: { group: boolean; open: (task: T
     [saved, setSaved] = useState("");
   const [setup, configure] = useState<CalSetup>();
   const [pages, setPages] = useState<PageEntry[]>([]);
+  const [exclude, setExclude] = useState<string[]>([]);
+  const [tableContacts, setTableContacts] = useState<Person[]>([]);
   const [events, setEvents] = useState<CalEvent[]>([]);
   const [error, fail] = useState(""),
     [ready, setReady] = useState(false);
@@ -72,12 +75,44 @@ function PlanningDialog({ group, open, close }: { group: boolean; open: (task: T
     let live = true;
     setReady(false);
     fail("");
-    Promise.all([CalAPI.setup(), api<{ pages: PageEntry[] }>("GET", "/notes/pages"), CalAPI.events(from, to, tz)])
-      .then(([s, p, r]) => {
+    const loadPeopleTable = async (): Promise<Person[]> => {
+      if (!group) return [];
+      try {
+        const { tables } = await Tables.list();
+        const tbl = tables.find((t) => /^(人|联系人|people|contacts?)$/i.test(t.name.trim()));
+        if (!tbl) return [];
+        const nameCol = tbl.columns.find((c) => /^(姓名|名字|名称|人名|name|title)$/i.test(c.name.trim())) ?? tbl.columns[0];
+        const tzCol = tbl.columns.find((c) => /^(时区|timezone|tz)$/i.test(c.name.trim()));
+        const hoursCol = tbl.columns.find((c) => /^(工作时间|working_hours|hours)$/i.test(c.name.trim()));
+        if (!nameCol) return [];
+        const res = await Tables.query(tbl.id, { limit: 200 });
+        return res.rows.flatMap((row) => {
+          const name = String(row.values[nameCol.id] ?? "").trim();
+          if (!name) return [];
+          return [{
+            id: "table:" + row.id,
+            name,
+            tz: tzCol ? String(row.values[tzCol.id] ?? "").trim() : "",
+            hours: hoursCol ? String(row.values[hoursCol.id] ?? "").trim() : "",
+          }];
+        });
+      } catch {
+        return [];
+      }
+    };
+    Promise.all([
+      CalAPI.setup(),
+      api<{ pages: PageEntry[]; exclude?: string[] }>("GET", "/notes/pages"),
+      CalAPI.events(from, to, tz),
+      loadPeopleTable(),
+    ])
+      .then(([s, p, r, tc]) => {
         if (!live) return;
         configure(s);
         setEvents(busy(r.events, s));
         setPages(p.pages);
+        setExclude(p.exclude ?? []);
+        setTableContacts(tc);
         if (incomplete(r, s)) fail(t("部分日历不可用，忙闲信息不完整"));
         else setReady(true);
       })
@@ -87,9 +122,13 @@ function PlanningDialog({ group, open, close }: { group: boolean; open: (task: T
     return () => {
       live = false;
     };
-  }, [from, to, tz]);
+  }, [from, to, tz, group]);
   const data = review(tasks, events, from, to, tz, Date.now());
-  const contacts = people(pages);
+  const pageContacts = people(pages, exclude);
+  const contacts = [
+    ...pageContacts,
+    ...tableContacts.filter((c) => !pageContacts.some((p) => p.name.toLowerCase() === c.name.toLowerCase())),
+  ];
   const stalled = pages.filter(
     (p) => p.type === "项目" && !data.actions.some((a) => details(a.raw).project === p.title || a.noteId === p.id),
   );
@@ -217,7 +256,7 @@ function PlanningDialog({ group, open, close }: { group: boolean; open: (task: T
       />
     );
   return (
-    <Modal title={t(group ? "多人排期" : "今日建议与周回顾")} onClose={close}>
+    <Modal title={t(group ? "多人排期" : "今日建议与周回顾")} onClose={close} actions={<button className="btn" onClick={close}>{t("关闭")}</button>}>
       <label className="field">
         {t("开始日期")} · {tz}
         <input className="input" type="date" value={date} onChange={(e) => select(e.target.value)} />
@@ -246,7 +285,9 @@ function PlanningDialog({ group, open, close }: { group: boolean; open: (task: T
               const found = contacts.find((p) => p.id === e.target.value);
               change([
                 ...members,
-                found ?? { id: crypto.randomUUID(), name: "", tz: "", hours: "09:00-18:00", week: [1, 2, 3, 4, 5] },
+                found
+                  ? { ...found, hours: found.hours || "09:00-18:00", week: found.week?.length ? found.week : [1, 2, 3, 4, 5] }
+                  : { id: crypto.randomUUID(), name: "", tz: "", hours: "09:00-18:00", week: [1, 2, 3, 4, 5] },
               ]);
             }}
           >
@@ -256,10 +297,13 @@ function PlanningDialog({ group, open, close }: { group: boolean; open: (task: T
               .filter((p) => !members.some((x) => x.id === p.id))
               .map((p) => (
                 <option key={p.id} value={p.id}>
-                  {p.name} · {p.tz}
+                  {p.tz ? `${p.name} · ${p.tz}` : p.name}
                 </option>
               ))}
           </select>
+          {contacts.length === 0 && (
+            <p className="cal-hint">{t("可在知识库中创建「人」页面（或「人」表格）填写时区，或点上方「手动选择城市」。")}</p>
+          )}
           {members.map((p, i) => {
             const update = (patch: Partial<Person>) => change(members.map((x) => (x.id === p.id ? { ...x, ...patch } : x)));
             return (
@@ -288,10 +332,10 @@ function PlanningDialog({ group, open, close }: { group: boolean; open: (task: T
               </div>
             );
           })}
-          <label>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <Toggle checked={soft} onChange={relax} label={t("允许工作时间以外的候选")} />
-            {t("允许工作时间以外的候选")}
-          </label>
+            <span>{t("允许工作时间以外的候选")}</span>
+          </div>
           <p className="cal-hint">{t("他人忙闲和节假日未知。只创建自己的日程，不发送邀请。")}</p>
         </>
       ) : (

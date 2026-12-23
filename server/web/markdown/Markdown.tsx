@@ -18,6 +18,7 @@ import { rehypeListNumbers } from "./listNumbers";
 import { rehypeTableCells } from "./tableCells";
 import { NOTE_HREF, remarkWikiLinks } from "./wikilinks";
 import { linkKind } from "./links";
+import { renderMermaid } from "./mermaid";
 import { FILE_HREF, fileHref, fileRef, findFile, isImageFile, type NamedFile } from "../lib/chatFiles";
 import { tableHost } from "../lib/tables";
 import { openNoteLink } from "../ui/notes/openNoteLink";
@@ -91,6 +92,7 @@ const components: Components = {
     if (link.kind === "none") return <span>{children}</span>;
     // 站内表格在应用里打开（App 里交给 App），和工具卡片上的「打开表格」一样
     if (link.kind === "table") return <a href={link.href} onClick={(e) => { e.preventDefault(); tableHost.open(link.href); }}>{children}</a>;
+    if (link.kind === "note") return <NoteLink target={link.target}>{children}</NoteLink>;
     return <a href={href} target="_blank" rel="noopener noreferrer nofollow">{children}</a>;
   },
   table: ({ children, className, node }) => <MdTable className={className} rows={Number(node?.properties?.dataRows ?? 0)}>{children}</MdTable>,
@@ -144,13 +146,16 @@ function MarkdownDataView({ source }: { source: string }) {
   return <DataView source={source} delay={400} copy={text => host?.copy ? host.copy(text) : navigator.clipboard.writeText(text)} />;
 }
 
-/// 指向对话里某个文件的链接：点了打开它；没有这个文件时只显示文字
+/// 指向对话里某个文件的链接：点了打开它；没有这个文件但指向 .md 时按知识库笔记打开
 function FileLink({ name, children }: { name: string; children?: ReactNode }) {
   const host = useContext(MarkdownFiles);
   const file = host && findFile(name, host.files);
-  if (!file) return <span>{children}</span>;
-  return <a className="md-filelink" href={FILE_HREF + encodeURIComponent(name)} title={file.filename}
-    onClick={(e) => { e.preventDefault(); host.open(file); }}>{children}</a>;
+  if (file) {
+    return <a className="md-filelink" href={FILE_HREF + encodeURIComponent(name)} title={file.filename}
+      onClick={(e) => { e.preventDefault(); host.open(file); }}>{children}</a>;
+  }
+  if (/\.md$/i.test(name)) return <NoteLink target={name.replace(/\.md$/i, "")}>{children}</NoteLink>;
+  return <span>{children}</span>;
 }
 
 /// [[笔记]]：点了打开那篇（App 里交给 App）
@@ -190,14 +195,34 @@ function MdImage({ src, alt }: { src: string; alt: string }) {
   );
 }
 
+function MermaidPreview({ code }: { code: string }) {
+  const [svg, setSvg] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    setErr(null);
+    const timer = setTimeout(() => {
+      renderMermaid(code)
+        .then((out) => { if (live) setSvg(out); })
+        .catch((e) => { if (live) { setSvg(null); setErr(e instanceof Error ? e.message.split("\n")[0] : String(e)); } });
+    }, 180);
+    return () => { live = false; clearTimeout(timer); };
+  }, [code]);
+  if (err) return <div className="cm-mermaid error">{t("Mermaid 图有错误：{error}", { error: err })}</div>;
+  if (!svg) return <div className="cm-mermaid">{t("正在绘制图表…")}</div>;
+  return <div className="cm-mermaid" dangerouslySetInnerHTML={{ __html: svg }} />;
+}
+
 function CodeBlock({ code, lang }: { code: string; lang?: string }) {
   const [html, setHtml] = useState<string | null>(() => cachedHighlight(code, lang));
   const { result, copy } = useCopyFeedback();
   const [wrap, setWrap] = useState(false);
-  // 网页 / SVG 代码：可以切到「预览」直接看效果，也可以全屏
-  const svg = !looksLikeHtml(code, lang) && looksLikeSvg(code, lang);
+  // 网页 / SVG / Mermaid 代码：可以切到「预览」直接看效果
+  const mermaid = lang?.toLowerCase() === "mermaid";
+  const svg = !mermaid && !looksLikeHtml(code, lang) && looksLikeSvg(code, lang);
   const page = svg || looksLikeHtml(code, lang);
-  const [view, setView] = useState<"code" | "preview">("code");
+  const previewable = page || mermaid;
+  const [view, setView] = useState<"code" | "preview">(mermaid ? "preview" : "code");
   const [full, setFull] = useState(false);
   // 对话里：这个代码块可以单独存到笔记（代码存成附件，网页 / SVG 带预览截图）
   const convId = useContext(ClipContext);
@@ -219,9 +244,9 @@ function CodeBlock({ code, lang }: { code: string; lang?: string }) {
   return (
     <div className={wrap ? "md-code wrap" : "md-code"}>
       <div className="md-code-head">
-        {page
+        {previewable
           ? <span className="md-code-tabs">
-              <button type="button" className={view === "code" ? "on" : ""} onClick={() => setView("code")}>{lang ? displayLang(lang) : svg ? "SVG" : "HTML"}</button>
+              <button type="button" className={view === "code" ? "on" : ""} onClick={() => setView("code")}>{mermaid ? "Mermaid" : lang ? displayLang(lang) : svg ? "SVG" : "HTML"}</button>
               <button type="button" className={view === "preview" ? "on" : ""} onClick={() => setView("preview")}>{t("预览")}</button>
             </span>
           : <span>{lang ? displayLang(lang) : t("代码")}</span>}
@@ -236,8 +261,8 @@ function CodeBlock({ code, lang }: { code: string; lang?: string }) {
         </span>
       </div>
       {result === "failed" && <div role="status" className="copy-status failed">{t("复制失败，请手动复制")}</div>}
-      {page && view === "preview"
-        ? svg ? <SvgImage svg={code} title={t("SVG 预览")} /> : <HtmlFrame html={code} title={t("网页预览")} />
+      {previewable && view === "preview"
+        ? mermaid ? <MermaidPreview code={code} /> : svg ? <SvgImage svg={code} title={t("SVG 预览")} /> : <HtmlFrame html={code} title={t("网页预览")} />
         : html
           ? <div className="md-code-body" dangerouslySetInnerHTML={{ __html: html }} />
           : <pre className="md-code-body"><code>{code}</code></pre>}

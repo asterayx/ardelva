@@ -297,10 +297,11 @@ export class Store {
     const rows = this.sql.exec<{ conv_id: string; json: string }>(
       `SELECT m.conv_id, m.json FROM messages m
        JOIN conversations c ON c.id = m.conv_id
-       WHERE c.updated >= ?
-         AND json_extract(m.json, '$.role') = 'user'
-         AND json_extract(m.json, '$.context.source') = 'home'
-         AND json_extract(m.json, '$.createdAt') >= ?`,
+        WHERE c.updated >= ?
+          AND c.trashed IS NULL
+          AND json_extract(m.json, '$.role') = 'user'
+          AND json_extract(m.json, '$.context.source') = 'home'
+          AND json_extract(m.json, '$.createdAt') >= ?`,
       since, since,
     ).toArray();
     const out: { id: string; text: string; createdAt: number; convId: string }[] = [];
@@ -328,6 +329,19 @@ export class Store {
   private searchBody(m: ChatMessage) {
     return m.role === "user" || m.role === "assistant" ? (m.text ?? "").toLowerCase() : "";
   }
+  /// 将小写文本里的 1-based 码点位置映射回原文码点索引，避免如 "İ".toLowerCase() 变长导致切片越界
+  private snippetFromLowerPos(text: string, lowerPos1: number): string {
+    const chars = Array.from(text);
+    const targetLower = Math.max(0, lowerPos1 - 1);
+    let origIdx = 0;
+    let acc = 0;
+    while (origIdx < chars.length && acc < targetLower) {
+      acc += Array.from(chars[origIdx].toLowerCase()).length;
+      origIdx++;
+    }
+    const start = Math.max(0, origIdx - 28);
+    return chars.slice(start, start + 120).join("");
+  }
 
   // 旧端没有 next。仅在有限预算内扫完时返回数组，避免把部分结果当成全集。
   legacySearch(query: string, trashed = false, before?: number) {
@@ -341,35 +355,49 @@ export class Store {
     return null;
   }
 
-  // 以消息插入顺序翻页。先限定扫描窗口，未命中、稀疏命中和回收站查询也有上限。
+  // 以消息插入顺序翻页。先限定扫描窗口并按对话去重，避免单个高频对话占满多页。
   searchConversations(query: string, trashed = false, before = Number.MAX_SAFE_INTEGER) {
     const needle = query.toLowerCase();
     const floor = this.sql.exec<{ n: number }>(
       "SELECT rowid AS n FROM messages WHERE rowid < ? ORDER BY rowid DESC LIMIT 1 OFFSET 1024", before).toArray()[0]?.n;
-    const rows = this.sql.exec<{ n: number; id: string; conv: string; legacy: number; pos: number }>(`
-      SELECT m.rowid AS n, m.id, m.conv_id AS conv, s.body IS NULL AS legacy, instr(s.body, ?) AS pos
+    const windowLow = floor ?? 0;
+    // 旧库随翻页逐批补齐索引，每批最多 100 条，避免把整批大消息保留在内存。
+    const legacyRows = this.sql.exec<{ n: number; id: string; conv: string }>(`
+      SELECT m.rowid AS n, m.id, m.conv_id AS conv
       FROM messages m CROSS JOIN conversations c LEFT JOIN message_search s ON s.id = m.id
       WHERE m.rowid < ? AND m.rowid > ? AND c.id = m.conv_id AND c.trashed IS ${trashed ? "NOT" : ""} NULL
-        AND (s.body IS NULL OR instr(s.body, ?) > 0)
-      ORDER BY m.rowid DESC LIMIT 100`, needle, before, floor ?? 0, needle).toArray();
-    const found = new Map<string, string>();
-    for (const row of rows) {
-      // 旧库随翻页逐批补齐。逐条读取，避免把整批大消息保留在内存。
-      if (found.has(row.conv) && !row.legacy) continue;
+        AND s.body IS NULL
+      ORDER BY m.rowid DESC LIMIT 100`, before, windowLow).toArray();
+    for (const row of legacyRows) {
       const m = this.message(row.conv, row.id);
       if (!m) continue;
-      let pos = row.pos;
-      if (row.legacy) {
-        const body = this.searchBody(m);
-        this.sql.exec("INSERT OR REPLACE INTO message_search(id, body) VALUES (?, ?)", row.id, body);
-        const at = body.indexOf(needle);
-        if (at < 0 || found.has(row.conv)) continue;
-        pos = Array.from(body.slice(0, at)).length + 1;
-      }
-      const start = Math.max(0, pos - 29);
-      found.set(row.conv, Array.from(m.text ?? "").slice(start, start + 120).join(""));
+      this.sql.exec("INSERT OR REPLACE INTO message_search(id, body) VALUES (?, ?)", row.id, this.searchBody(m));
     }
-    const next = rows.length === 100 ? rows[99].n : floor === undefined ? undefined : floor + 1;
+    const legacyTruncated = legacyRows.length === 100;
+    const scanLow = legacyTruncated ? legacyRows[99].n - 1 : windowLow;
+    // 在扫描窗口内按 conv_id 去重，每个对话只取最新命中的一条消息。
+    const rows = this.sql.exec<{ n: number; conv: string }>(`
+      SELECT MAX(m.rowid) AS n, m.conv_id AS conv
+      FROM messages m CROSS JOIN conversations c JOIN message_search s ON s.id = m.id
+      WHERE m.rowid < ? AND m.rowid > ? AND c.id = m.conv_id AND c.trashed IS ${trashed ? "NOT" : ""} NULL
+        AND instr(s.body, ?) > 0
+      GROUP BY m.conv_id
+      ORDER BY n DESC LIMIT 100`, before, scanLow, needle).toArray();
+    const found = new Map<string, string>();
+    for (const row of rows) {
+      const hit = this.sql.exec<{ json: string; pos: number }>(`
+        SELECT m.json, instr(s.body, ?) AS pos
+        FROM messages m JOIN message_search s ON s.id = m.id
+        WHERE m.rowid = ?`, needle, row.n).toArray()[0];
+      if (!hit || hit.pos <= 0) continue;
+      const m = JSON.parse(hit.json) as ChatMessage;
+      found.set(row.conv, this.snippetFromLowerPos(m.text ?? "", hit.pos));
+    }
+    const next = rows.length === 100
+      ? rows[99].n
+      : legacyTruncated
+        ? legacyRows[99].n
+        : floor === undefined ? undefined : floor + 1;
     return { hits: Array.from(found, ([id, snippet]) => ({ id, snippet })), next };
   }
 
@@ -377,14 +405,22 @@ export class Store {
   /// 去掉 Markdown 标记（**、[[ ]]、# 等），列表里只显示文字
   previews(only?: string[], setup?: Set<string>): Map<string, string> {
     if (only && !only.length) return new Map();
-    const scope = only ? `WHERE conv_id IN (${only.map(() => "?").join(",")})` : "";
-    const rows = this.sql.exec<{ id: string; preview: string | null; setup: number }>(
-      `SELECT m.conv_id AS id, json_extract(m.json, '$.providerSetup') AND json_extract(m.json, '$.isNote') AS setup,
-        substr(json_extract(m.json, '$.text'), 1, 240) AS preview
-       FROM messages m JOIN (SELECT conv_id, MAX(idx) AS idx FROM messages ${scope} GROUP BY conv_id) l
-       ON l.conv_id = m.conv_id AND l.idx = m.idx`, ...(only ?? [])).toArray();
-    if (setup) for (const row of rows) if (row.setup) setup.add(row.id);
-    return new Map(rows.map((r) => [r.id, excerptOf(r.preview ?? "", 80)]));
+    const out = new Map<string, string>();
+    // Durable Object SQLite 单条查询最多绑定 100 个参数，按 90 条分批避免 limit>100 时 500。
+    const batches = only ? Array.from({ length: Math.ceil(only.length / 90) }, (_, i) => only.slice(i * 90, (i + 1) * 90)) : [undefined];
+    for (const batch of batches) {
+      const scope = batch ? `WHERE conv_id IN (${batch.map(() => "?").join(",")})` : "";
+      const rows = this.sql.exec<{ id: string; preview: string | null; setup: number }>(
+        `SELECT m.conv_id AS id, json_extract(m.json, '$.providerSetup') AND json_extract(m.json, '$.isNote') AS setup,
+          substr(json_extract(m.json, '$.text'), 1, 240) AS preview
+         FROM messages m JOIN (SELECT conv_id, MAX(idx) AS idx FROM messages ${scope} GROUP BY conv_id) l
+         ON l.conv_id = m.conv_id AND l.idx = m.idx`, ...(batch ?? [])).toArray();
+      for (const row of rows) {
+        if (setup && row.setup) setup.add(row.id);
+        out.set(row.id, excerptOf(row.preview ?? "", 80));
+      }
+    }
+    return out;
   }
   lastMessage(convId: string): ChatMessage | null {
     const rows = this.sql.exec<{ json: string }>("SELECT json FROM messages WHERE conv_id = ? ORDER BY idx DESC LIMIT 1", convId).toArray();

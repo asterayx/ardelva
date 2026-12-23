@@ -193,6 +193,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [rowDialog, setRowDialog] = useState<string | null>(() => new URLSearchParams(urlSearch).get("row"));
   const [renamingView, setRenamingView] = useState<{ id: string; name: string } | null>(null);
+  const [renamingBusy, setRenamingBusy] = useState(false);
   useEffect(() => {
     const sp = new URLSearchParams(urlSearch);
     const r = sp.get("row");
@@ -299,24 +300,25 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
     const views = meta.views.map((v) => (v.id === view.id ? { ...v, ...patch } : v));
     setMeta({ ...meta, views });
     clearTimeout(saveTimer.current);
-    saveTimer.current = setTimeout(() => { Tables.update(id, { views }).catch((e) => toast(errorText(e))); }, 500);
+    saveTimer.current = setTimeout(() => { Tables.update(id, { views }).catch((e) => toast(errorText(e), undefined, { error: true })); }, 500);
   };
-  const setViews = async (views: TableView[], select?: string) => {
-    if (!meta) return;
+  const setViews = async (views: TableView[], select?: string): Promise<boolean> => {
+    if (!meta) return false;
     // The new snapshot already includes pending width/filter changes.
     clearTimeout(saveTimer.current);
     try {
       const m = await Tables.update(id, { views });
       setMeta(m);
       if (select) setViewId(m.views.find((v) => v.id === select)?.id ?? m.views[m.views.length - 1].id);
-    } catch (e) { toast(errorText(e)); }
+      return true;
+    } catch (e) { toast(errorText(e), undefined, { error: true }); return false; }
   };
 
   const columns = useMemo(() => (meta && view ? meta.columns.filter((c) => !view.hidden.includes(c.id)) : []), [meta, view]);
 
   const replaceRow = (r: RowOut) => setRows((list) => list.map((x) => (x.id === r.id && x.rev <= r.rev ? r : x)));
   const save = async (rowId: string, colId: string, value: unknown) => {
-    try { replaceRow(await Tables.updateRow(id, rowId, { [colId]: value })); } catch (e) { toast(errorText(e)); }
+    try { replaceRow(await Tables.updateRow(id, rowId, { [colId]: value })); } catch (e) { toast(errorText(e), undefined, { error: true }); }
   };
 
   const addRow = async () => {
@@ -336,7 +338,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
       setRows((list) => [...list, ...r.rows]);
       setTotal((n) => n + 1);
       setRowDialog(r.rows[0].id);
-    } catch (e) { toast(errorText(e)); }
+    } catch (e) { toast(errorText(e), undefined, { error: true }); }
   };
 
   const deleteSelected = async () => {
@@ -546,25 +548,33 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
         onSaved={(m) => { setMeta(m); setColDialog(null); void loadRows(); }} />}
       {rowDialog && <RowDialog table={meta} tables={allTables} rowId={rowDialog} onClose={() => setRowDialog(null)} onHistory={() => setHistory({ row: rowDialog })}
         onChanged={replaceRow} onDeleted={(rid) => { setSelected(new Set()); setRows((l) => l.filter((r) => r.id !== rid)); setTotal((n) => n - 1); setRowDialog(null); }} />}
-      {renamingView && (
-        <Modal title={t("视图名称")} onClose={() => setRenamingView(null)} actions={<>
-          <button className="btn ghost" onClick={() => setRenamingView(null)}>{t("取消")}</button>
-          <button className="btn primary" disabled={!renamingView.name.trim()} onClick={async () => {
-            const name = renamingView.name.trim();
-            if (!name) return;
-            await setViews(meta.views.map((x) => (x.id === renamingView.id ? { ...x, name } : x)));
-            setRenamingView(null);
-          }}>{t("保存")}</button>
-        </>}>
-          <input className="input" autoFocus value={renamingView.name} onChange={(e) => setRenamingView({ ...renamingView, name: e.target.value })}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.nativeEvent.isComposing && renamingView.name.trim()) {
-                e.preventDefault();
-                void setViews(meta.views.map((x) => (x.id === renamingView.id ? { ...x, name: renamingView.name.trim() } : x))).then(() => setRenamingView(null));
-              }
-            }} />
-        </Modal>
-      )}
+      {renamingView && (() => {
+        const submitRename = async () => {
+          const name = renamingView.name.trim();
+          if (!name || renamingBusy) return;
+          setRenamingBusy(true);
+          try {
+            const ok = await setViews(meta.views.map((x) => (x.id === renamingView.id ? { ...x, name } : x)));
+            if (ok) setRenamingView(null);
+          } finally {
+            setRenamingBusy(false);
+          }
+        };
+        return (
+          <Modal title={t("视图名称")} onClose={() => { if (!renamingBusy) setRenamingView(null); }} actions={<>
+            <button className="btn ghost" disabled={renamingBusy} onClick={() => setRenamingView(null)}>{t("取消")}</button>
+            <button className="btn primary" disabled={renamingBusy || !renamingView.name.trim()} onClick={() => void submitRename()}>{renamingBusy ? t("正在保存…") : t("保存")}</button>
+          </>}>
+            <input className="input" autoFocus disabled={renamingBusy} value={renamingView.name} onChange={(e) => setRenamingView({ ...renamingView, name: e.target.value })}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  void submitRename();
+                }
+              }} />
+          </Modal>
+        );
+      })()}
       {confirm.node}
       {ctx.node}
     </>
@@ -740,6 +750,8 @@ function Popover({ anchor, onClose, children, width = 280 }: { anchor: HTMLEleme
       if (ref.current?.contains(el) || anchor.contains(el)) return;
       // 弹框里又弹出的框（确认框等）不算点外面
       if ((el as HTMLElement).closest?.(".modal-scrim, .ctx-menu")) return;
+      const active = document.activeElement as HTMLElement | null;
+      if (active && ref.current?.contains(active)) active.blur();
       onClose();
     };
     const key = (e: KeyboardEvent) => { if (e.key === "Escape") { e.stopPropagation(); onClose(); } };

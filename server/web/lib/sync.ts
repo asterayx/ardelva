@@ -72,6 +72,7 @@ class Sync {
     this.connect();
     document.addEventListener("visibilitychange", this.onVisible);
     window.addEventListener("online", this.onVisible);
+    window.addEventListener("offline", this.onOffline);
   }
 
   stop() {
@@ -88,7 +89,20 @@ class Sync {
     this.ws = undefined;
     document.removeEventListener("visibilitychange", this.onVisible);
     window.removeEventListener("online", this.onVisible);
+    window.removeEventListener("offline", this.onOffline);
   }
+
+  private onOffline = () => {
+    if (this.stopped) return;
+    clearTimeout(this.timer);
+    clearInterval(this.ping);
+    if (this.ws) {
+      this.ws.onopen = this.ws.onmessage = this.ws.onclose = null;
+      try { this.ws.close(); } catch { /* 已经关了 */ }
+      this.ws = undefined;
+    }
+    useStore.setState({ connection: "offline" });
+  };
 
   /// 认定连接已死：不等浏览器的 close 事件，直接按断线处理并重连
   private drop(ws: WebSocket) {
@@ -99,12 +113,14 @@ class Sync {
     clearInterval(this.ping);
     useStore.setState({ connection: "offline" });
     if (this.stopped) return;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return;
     clearTimeout(this.timer);
     this.timer = window.setTimeout(() => this.connect(), 500);
   }
 
   private onVisible = () => {
     if (document.visibilityState !== "visible" || this.stopped) return;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) { this.onOffline(); return; }
     if (auth.syncedLibrary) void import("./personalSync").then(m=>m.schedulePersonal(0));
     if (auth.localLibrary && !auth.changed() && useNotes.getState().loaded) void useNotes.getState().refresh();
     // 回到前台：连接看着还开着但很久没消息了，多半已经断了
@@ -117,6 +133,10 @@ class Sync {
   };
 
   private connect() {
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      useStore.setState({ connection: "offline" });
+      return;
+    }
     useStore.setState({ connection: "connecting" });
     const proto = location.protocol === "https:" ? "wss" : "ws";
     const token = auth.socketQuery();

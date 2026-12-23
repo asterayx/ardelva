@@ -135,8 +135,8 @@ export function MailSection() {
                 <Toggle checked={s.prefs.enabled} onChange={(v) => void act(() => MailAPI.setPrefs({ enabled: v }))} />
               </div>
               <div className="cal-pref-row">
-                <span>{t("紧急邮件推送到手机")}<small>{t("安全事件和高优先级的邮件，推送到登录了云端模式的 iPhone，点开看详情")}</small></span>
-                <Toggle checked={s.prefs.push} onChange={(v) => void act(() => MailAPI.setPrefs({ push: v }))} />
+                <span>{t("紧急邮件推送到手机")}<small>{!auth.pushConfigured ? t("服务器未配置推送密钥，配置后才会推送到手机") : t("安全事件和高优先级的邮件，推送到已登录的 Apple 设备，点开看详情")}</small></span>
+                <Toggle disabled={!auth.pushConfigured} checked={auth.pushConfigured && s.prefs.push} onChange={(v) => void act(() => MailAPI.setPrefs({ push: v }))} />
               </div>
               <div className="cal-pref-row">
                 <span>{t("每天最多分析")}<small>{t("交给模型的邮件数，群发和通知不算")}</small></span>
