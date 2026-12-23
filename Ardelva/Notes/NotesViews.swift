@@ -92,7 +92,7 @@ struct NotesRouteView: View {
             }
         case .agenda: MeetingAgendaView(path: $path)
         case .tables(let start):
-            TablesView(start: start).navigationTitle(String(localized: "表格")).navigationBarTitleDisplayMode(.inline)
+            TablesView(start: start, onLeave: { path.removeAll() }).navigationTitle(String(localized: "表格")).navigationBarTitleDisplayMode(.inline)
         case .templates: TemplatesManagerView(open: { path.append(.note($0)) })
         case .skills: SkillsSettingsView().navigationTitle(String(localized: "技能"))
         }

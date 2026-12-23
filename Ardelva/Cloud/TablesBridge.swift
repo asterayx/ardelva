@@ -10,14 +10,14 @@ extension Notification.Name {
 enum TablesBridge {
     /// 这个请求（/api 后面的路径）是不是表格的
     static func handles(_ path: String) -> Bool {
-        path == "/tables" || path.hasPrefix("/tables/") || path.hasPrefix("/tables?")
+        path == "/fx/usdcny" || path == "/tables" || path.hasPrefix("/tables/") || path.hasPrefix("/tables?")
     }
 
     static var api: CloudAPI? { CloudBridge.api }
 
     /// 转给服务器，返回状态码和响应（JSON 文本）
     static func forward(method: String, path: String, body: String?, base64: String?) async -> (Int, String) {
-        if let api {
+        if let api, path != "/fx/usdcny" {
             do {
                 if method == "GET", path == "/tables", let account = try await DeviceLibrary.replica(api) {
                     await DeviceLibrary.scheduleTables()

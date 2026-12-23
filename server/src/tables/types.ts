@@ -51,6 +51,7 @@ export interface Column {
   formula?: string;
   /// Excel formula cells with explicit numeric or blank exceptions stored on rows.
   mixed?: boolean;
+  sheetOps?: Record<string,import("./special").SheetOp>;
   /// Hidden workbook range for exact lookups. No per-row list of foreign IDs.
   sheetRange?: boolean;
   /// 说明（给助理和用户看）
@@ -87,6 +88,7 @@ export interface TableView extends Presentation {
 // A standalone table is an implicit one-sheet workbook. The sheet keeps its
 // original table ID and view IDs when grouped, including all app bindings.
 export interface WorkbookMembership {
+  folder?: string;
   id: string;
   name: string;
   sheet: string;

@@ -1,5 +1,11 @@
 // 表格页（ui/Tables.tsx、ui/TableLinks.tsx）
 export const tables: Record<string, string> = {
+  "修改日期": "Date Modified",
+  "大小": "Size",
+  "缓存": "Cached",
+  "无法获取汇率，显示导入时的毛利": "Rate unavailable. Showing imported margins.",
+  "正在更新汇率…": "Updating exchange rate…",
+  "用 / 分隔多级文件夹，留空移回根目录。整个工作簿会一起移动。": "Use / for subfolders. Leave blank for the root folder. All sheets move together.",
   "导入全部可见工作表并关联数据": "Import all visible sheets and link data",
   "非空工作表将导入同一个工作簿，首个非空行作为列名。整列查找包含新增行，固定范围只关联原有行。": "Import nonempty sheets into one workbook using the first nonempty row as headers. Whole-column lookups include new rows. Fixed ranges link existing rows only.",
   "可转换 {n} 个公式": "{n} formulas can be converted",

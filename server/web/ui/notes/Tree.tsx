@@ -1,5 +1,6 @@
 import { isDocument, isInboxDir, importFolder } from "../../../src/notes/documentBrief";
 import { afterImport, recent, autoArchive, useBriefs, briefKey, archive, currentInbox } from "../../lib/documentImports";
+import {DirectoryBack,useDirectoryOrder} from "../Directory";
 import { compareTreeNodes, isReadme } from "../../lib/libraryOrder";
 import { LibraryMatches } from "./LibrarySearch";
 import { Fragment } from "react";
@@ -25,7 +26,7 @@ import { SuggestionsAPI, useSuggestions } from "../../lib/suggestions";
 import { useAgentRequest } from "../../lib/agentRequest";
 import { useNewPageRequest } from "../../lib/newPage";
 import { useSidebar } from "../../lib/sidebar";
-import { Modal, toast, errorText, formatSize, useConfirm, useEscape } from "../common";
+import { Modal, toast, errorText, formatTime, formatSize, useConfirm, useEscape } from "../common";
 import { MoveToDialog } from "./MoveTo";
 import { NoteIcon, NoteIconPicker } from "./NoteIcon";
 import { TrashModal } from "./Trash";
@@ -518,18 +519,33 @@ export function KnowledgeTree({ activeId, query="" }: { activeId?: string;query?
   );
 }
 
-/// 移动端首页另有「未归档」分组展示根目录文件，这里列 README.md 和文件夹。
-/// 知识库首页（和 iOS 一样）：建议新建的页面 + 可展开的文件树。展开的文件夹和侧栏共用
-export function HomeTree({ notes }: { notes: NoteMeta[] }) {
-  const tree = useMemo(() => buildTree(notes), [notes]);
+export function HomeTree({ notes,compact=false }: { notes: NoteMeta[];compact?:boolean }) {
+  const [folder,go]=useState("");
+  const {compare,header}=useDirectoryOrder();
+  const tree = useMemo(() => buildTree(notes.filter(n=>!n.deleted)), [notes]);
+  let current=tree;
+  for (const part of folder.split("/").filter(Boolean)) {
+    const next=current.children.find(c=>c.dir && c.name===part);
+    if (!next) break;
+    current=next;
+  }
+  const key=(c:TreeNode)=>({name:c.name,dir:c.dir,mtime:c.note?.mtime??0,size:c.note?.size??0});
+  const node={...current,children:current.children.slice().sort((a,b)=>compare(key(a),key(b)))};
   useEffect(() => { if (!useSuggestions.getState().loaded) void useSuggestions.getState().refresh(); }, []);
   const open = (n: NoteMeta | string) => navigate(`/notes/${typeof n === "string" ? n : n.id}`);
   return (
-    <div className="home-tree" onDragOver={(e) => e.preventDefault()} onDrop={(e) => onDropTo(e, "", notes, treeActions.move)}>
-      <NewPageSuggestions onOpen={open} />
-      <TreeView node={tree} depth={0} groupLooseFiles filter="" notes={notes} onOpen={open} />
+    <div className="home-tree file-directory" onDragOver={(e) => e.preventDefault()} onDrop={(e) => onDropTo(e, current.path, notes, treeActions.move)}>
+      {!current.path && <NewPageSuggestions onOpen={open} />}
+      <DirectoryBack path={current.path} go={go}/>
+      {header()}
+      <TreeView key={current.path} enter={go} node={node} depth={0} groupLooseFiles={compact&&!current.path} filter="" notes={notes} onOpen={open} />
     </div>
   );
+}
+
+function FileDetails({node}:{node:TreeNode}){
+  return <><span className="file-date">{node.note?.mtime?formatTime(node.note.mtime):"—"}</span>
+    <span className="file-size">{node.dir || !node.note?"—":formatSize(node.note.size)}</span></>;
 }
 
 export function UnfiledTree({notes,activeId}:{notes:NoteMeta[];activeId?:string}){
@@ -540,7 +556,7 @@ export function UnfiledTree({notes,activeId}:{notes:NoteMeta[];activeId?:string}
   }}/>;
 }
 
-type TreeProps = { groupLooseFiles?:boolean; node: TreeNode; depth: number; activeId?: string; filter: string; notes: NoteMeta[]; onOpen: (n: NoteMeta) => void };
+type TreeProps = { enter?:(folder:string)=>void; groupLooseFiles?:boolean; node: TreeNode; depth: number; activeId?: string; filter: string; notes: NoteMeta[]; onOpen: (n: NoteMeta) => void };
 
 function TreeView(p: TreeProps) {
   const [openSet, toggle] = useOpenDirs();
@@ -571,7 +587,7 @@ function TreeRow(p: TreeProps & { openDirs: Set<string>; toggle: (p: string) => 
   const suggested = useSuggestions((s) => (node.note ? s.counts[node.note.id] ?? 0 : 0));
   const [over, setOver] = useState(false);
   const [menu, setMenu] = useState(false);
-  const isOpen = !!p.filter || p.openDirs.has(node.path.toLowerCase());
+  const isOpen = !p.enter && (!!p.filter || p.openDirs.has(node.path.toLowerCase()));
   const pad = { paddingLeft: 6 + depth * 14 };
   const rowRef = useRef<HTMLDivElement>(null);
   const reveal = node.dir && revealTarget === node.path.toLowerCase();
@@ -642,12 +658,13 @@ function TreeRow(p: TreeProps & { openDirs: Set<string>; toggle: (p: string) => 
           onDragOver={(e) => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)}
           onDrop={(e) => { setOver(false); onDropTo(e, node.path, p.notes, treeActions.move); }}
           onContextMenu={(e) => { e.preventDefault(); setMenu(true); }}
-          onClick={() => p.toggle(node.path.toLowerCase())}>
+          onClick={() => p.enter ? p.enter(node.path) : p.toggle(node.path.toLowerCase())}>
           <ChevronRight size={13} className="chev" />
           {node.note?.icon
             ? <NoteIcon icon={node.note.icon} className="folder-ico custom" />
             : isOpen ? <FolderOpen size={15} className="folder-ico" /> : <Folder size={15} className="folder-ico" />}
-          <span className="name" {...nameProps} aria-expanded={isOpen}>{node.name}</span>
+          <span className="name" {...nameProps} aria-expanded={p.enter?undefined:isOpen}>{node.name}</span>
+          {p.enter && <FileDetails node={node}/>}
           <RowMenu open={menu} setOpen={setMenu} items={[
             { label: t("新建笔记"), icon: FilePlus, run: () => treeActions.newPage(node.path) },
             { label: t("新建文件夹"), icon: FolderPlus, run: () => treeActions.newFolder(node.path) },
@@ -680,6 +697,7 @@ function TreeRow(p: TreeProps & { openDirs: Set<string>; toggle: (p: string) => 
       <span className="chev-space" />
       {n.kind === "md" ? <NoteIcon icon={n.icon} /> : <Icon size={15} />}
       <span className="name" {...nameProps} aria-current={active?"page":undefined}>{n.kind === "md" ? baseName(n.path) : node.name}</span>
+      {p.enter && <FileDetails node={node}/>}
       {suggested > 0 && <span className="suggest-dot" title={t("{n} 条记忆建议等待确认", { n: suggested })} aria-label={t("{n} 条记忆建议等待确认", { n: suggested })} />}
       <RowMenu open={menu} setOpen={setMenu} items={[
         ...(n.kind === "md" ? [

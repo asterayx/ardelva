@@ -254,3 +254,32 @@ test("跨页 INDEX/MATCH、ROUND、手填价和空行在同步与 Excel 往返�
   assert.equal(svc.matrix(copy.tables[2].id).rows[0][1],210);
   assert.equal(copy.tables[1].columns.length,cost.columns.length);
 });
+
+test("汇率变更重算实际毛利，工作簿目录与公式可同步并往返 Excel",async()=>{
+  const {makeXlsx}=await import("../src/export/xlsx");
+  const {xlsxSheets}=await import("../src/attach/office");
+  const {acceptQuote}=await import("../src/tables/rates");
+  const a=db(), server=db(), b=db();
+  const sheets=await xlsxSheets(makeXlsx([
+    {name:"报价",rows:[["成本","价格","毛利","数量","合计"],
+      [113,20,'=IFERROR(__xludf.DUMMYFUNCTION("1-(A2/GOOGLEFINANCE(""CURRENCY:USDCNY"")/1.13)/(B2/2)"),0.2)',2,"=SUMPRODUCT(B:B,D:D)"],
+      [226,30,"",3,"=SUM(A:A)"],[0,0,"",0,"=A2+1*A3"]]},
+    {name:"产品",rows:[["商品"],["甲"]]}
+  ],"产品"));
+  const {tables:[cost,items],summary}=a.tables.importWorkbook("产品",sheets);
+  assert.equal(summary.linked,4);
+  a.tables.moveBook(cost.id,"项目/价格");
+  await sync(a,server);
+  await sync(b,server);
+  const svc=b.tables;
+  for(const {id} of [cost,items]) assert.equal(svc.get(id)?.workbook?.folder,"项目/价格");
+  const rows=()=>svc.matrix(cost.id).rows;
+  assert.deepEqual(rows().map(r=>r[4]),[130,339,339]);
+  const at=Date.now();
+  for(const rate of [6.7,7]) {
+    assert.ok(acceptQuote({rate,at}));
+    assert.ok(Math.abs(Number(rows()[0][2])-(1-113/rate/1.13/10))<1e-10);
+  }
+  const copy=svc.importWorkbook("重导",await xlsxSheets(svc.exportFile(cost.id,"xlsx").data));
+  assert.equal(copy.summary.linked,4);
+});

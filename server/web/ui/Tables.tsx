@@ -12,8 +12,11 @@ import {
   Mail, Table2, Link2, ListFilter, ArrowUpDown, EyeOff, Eye, Plus, Trash2,
   Ellipsis, Maximize2, Download, Upload, Search, X, Pencil, RotateCcw, ArrowUp, ArrowDown, Check, FileText, Copy, ChevronLeft, Sparkles, BarChart3, History,
 } from "lucide-react";
+import { BookDirectory } from "./Directory";
+import { QuoteStatus } from "./QuoteStatus";
+import { usesQuote } from "../../src/tables/special";
 import { SheetTabs } from "./SheetTabs";
-import { Tables, workbookList, tableHost, useTablesVersion, type CellValue, type Choice, type FormulaSuggestion, type ImportPreview, type Column, type ColumnType, type FilterOp, type LinkRef, type RowOut, type TableMeta, type TableView, type ViewFilter, type ViewSort, type RowLogEntry, type RowSuggestionView, type ChangeField } from "../lib/tables";
+import { Tables, tableHost, useTablesVersion, type CellValue, type Choice, type FormulaSuggestion, type ImportPreview, type Column, type ColumnType, type FilterOp, type LinkRef, type RowOut, type TableMeta, type TableView, type ViewFilter, type ViewSort, type RowLogEntry, type RowSuggestionView, type ChangeField } from "../lib/tables";
 import { CellView, TYPE_ICON, formatValue } from "./TableCells";
 import { ShareDialog } from "./LinkSharing";
 import { auth } from "../lib/api";
@@ -61,6 +64,11 @@ function TablesHome({ menu }: { menu: ReactNode }) {
   const version = useTablesVersion((s) => s.list);
   const [data, setData] = useState<{ tables: TableMeta[]; trash: TableMeta[]; suggestions?: Record<string, number> } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [folder,setFolder]=useState("");
+  const created=async(tb:TableMeta)=>{
+    if (folder) try { await Tables.moveBook(tb.id,folder); } catch(e){ toast(errorText(e)); }
+    navigate(`/tables/${tb.id}`);
+  };
   const [creating, setCreating] = useState(false);
   const [showTrash, setShowTrash] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -76,6 +84,7 @@ function TablesHome({ menu }: { menu: ReactNode }) {
   const [importing, setImporting] = useState<{ file: File; preview: ImportPreview } | null>(null);
   const importFile = async (f: File | undefined) => {
     if (!f) return;
+    setCreating(false);
     setBusy(true);
     setError(null);
     try { setImporting({ file: f, preview: await Tables.importPreview(f) }); } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
@@ -106,25 +115,11 @@ function TablesHome({ menu }: { menu: ReactNode }) {
               toast(book
                 ? t("已导入 {count} 张工作表，转换 {n} 个公式", { count: book.sheets.length, n: book.linked })
                 : [t("已导入 {n} 行", { n: tb.rows }), tb.skippedCells && t("{n} 个格子的值不合格，留空了", { n: tb.skippedCells })].filter(Boolean).join(" · "));
-              navigate(`/tables/${tb.id}`);
+              void created(tb);
             }} />}
           <div className="list">
             {data && data.tables.length === 0 && <div className="empty">{t("还没有表格。新建一张，或者导入 CSV / Excel 文件。")}</div>}
-            {data && workbookList(data.tables).map((tb) => (
-              <Link key={tb.id} href={`/tables/${tb.id}`} className="row dt-home-row">
-                <Table2 size={18} strokeWidth={1.6} className="dt-home-icon" />
-                <div className="row-main">
-                  <div className="row-title">{tb.name}</div>
-                  {tb.description && <div className="row-desc">{tb.description}</div>}
-                  <div className="row-meta">
-                    <span>{t("{n} 行", { n: tb.rows })}</span>
-                    <span>{tb.workbook ? t("{n} 张工作表", { n: tb.sheets.length }) : t("{n} 列", { n: tb.columns.length })}</span>
-                    <span>{t("修改于 {time}", { time: formatTime(tb.mtime) })}</span>
-                    {!!data.suggestions?.[tb.id] && <span className="dt-sug-chip"><Sparkles size={11} />{t("{n} 条记录建议", { n: data.suggestions[tb.id] })}</span>}
-                  </div>
-                </div>
-              </Link>
-            ))}
+            {data && data.tables.length>0 && <BookDirectory tables={data.tables} suggestions={data.suggestions} path={folder} go={setFolder}/>}
           </div>
           {!!data?.trash.length && (
             <div className="dt-trash">
@@ -147,12 +142,12 @@ function TablesHome({ menu }: { menu: ReactNode }) {
           )}
         </div>
       </div>
-      {creating && <NewTableDialog onClose={() => setCreating(false)} onCreated={(tb) => navigate(`/tables/${tb.id}`)} />}
+      {creating && <NewTableDialog onClose={() => setCreating(false)} onImport={()=>file.current?.click()} onCreated={created} />}
     </>
   );
 }
 
-function NewTableDialog({ onClose, onCreated }: { onClose: () => void; onCreated: (t: TableMeta) => void }) {
+function NewTableDialog({ onClose, onCreated,onImport }: { onImport:()=>void; onClose: () => void; onCreated: (t: TableMeta) => void }) {
   const [name, setName] = useState("");
   const [desc, setDesc] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -170,6 +165,7 @@ function NewTableDialog({ onClose, onCreated }: { onClose: () => void; onCreated
       <button className="btn ghost" onClick={onClose}>{t("取消")}</button>
       <button className="btn primary" disabled={busy || !name.trim()} onClick={save}>{busy ? t("正在保存…") : t("新建")}</button>
     </>}>
+      <button className="btn" disabled={busy} onClick={onImport}><Upload size={15}/>{t("导入 CSV / Excel")}</button>
       <label className="field"><span>{t("名称")}</span><input className="input" autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder={t("客户")}
         onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing && name.trim()) void save(); }} /></label>
       <label className="field"><span>{t("说明（可选，助理据此判断该查哪张表）")}</span><textarea className="textarea" rows={2} value={desc} onChange={(e) => setDesc(e.target.value)} placeholder={t("合作过和在谈的客户")} /></label>
@@ -211,6 +207,10 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   }, [urlSearch]);
   const [colDialog, setColDialog] = useState<{ column?: Column; after?: string } | null>(null);
   const [pop, setPop] = useState<{ kind: "filter" | "sort" | "fields"; anchor: HTMLElement } | null>(null);
+  const [move,setMove]=useState<string|null>(null);
+  const [moving,setMoving]=useState(false);
+  const [fxVersion,bumpFx]=useState(0);
+  const refreshFx=useCallback(()=>bumpFx(v=>v+1),[]);
   const bookName = meta?.workbook?.name ?? meta?.name ?? "";
   const sheets = useMemo(() => !meta ? [] : !meta.workbook ? [meta] :
     [...allTables.filter(s=>s.id!==meta.id && s.workbook?.id===meta.workbook!.id),meta]
@@ -298,7 +298,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
     setPaging(true);
     const h = setTimeout(() => void loadRows(), search ? 250 : 0);
     return () => { clearTimeout(h); reqRef.current++; };
-  }, [loadRows, version, search]);
+  }, [loadRows, version, search,fxVersion]);
   useEffect(() => {
     setSelected(new Set());
     setRows([]);
@@ -419,6 +419,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
       } }] : []),
       "-",
       { label: t("修改记录"), icon: History, run: () => setHistory({}) },
+      { label: t("移动到文件夹…"), run:()=>setMove(meta.workbook?.folder??"") },
       { label: t("改名"), icon: Pencil, run: () => setEditingName(true) },
       {
         label: meta.workbook ? t("删除工作表") : t("删除表格"), icon: Trash2, danger: true, run: async () => {
@@ -466,6 +467,19 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
             : <span className="dt-name" onDoubleClick={() => setEditingName(true)} title={t("双击改名")}>{bookName}</span>}
         </span>
       } />
+      {move!==null && <Modal title={t("移动到文件夹…")} onClose={()=>setMove(null)} actions={<>
+        <button className="btn ghost" onClick={()=>setMove(null)}>{t("取消")}</button>
+        <button className="btn primary" disabled={moving} onClick={async()=>{
+          setMoving(true);
+          try {setMeta(await Tables.moveBook(id,move));setMove(null);}
+          catch(e){toast(errorText(e));}finally{setMoving(false);}
+        }}>{t("保存")}</button></>}>
+        <label className="field"><span>{t("文件夹路径（可选）")}</span>
+          <input className="input" autoFocus list="book-folders" value={move} onChange={e=>setMove(e.target.value)} placeholder={t("根目录")}/>
+        </label>
+        <datalist id="book-folders">{[...new Set(allTables.map(s=>s.workbook?.folder).filter(Boolean))].map(f=><option key={f} value={f}/>)}</datalist>
+        <p className="hint">{t("用 / 分隔多级文件夹，留空移回根目录。整个工作簿会一起移动。")}</p>
+      </Modal>}
       {shareSource && <ShareDialog target={{ kind: "table", source: shareSource }} close={() => setShareSource("")} />}
       {mailRows && <MailCampaigns table={meta} rows={mailRows} close={()=>setMailRows(undefined)}/>}
       <TablePage agent={tableHost.agent && <TableAgentPanel visible={agentOpen} onConsumed={() => setAgentReq(null)} sourceSeq={sourceSeq} table={meta} view={view} selected={[...selected]} onClearSelected={() => setSelected(new Set())}
@@ -549,6 +563,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
           {loaded && !rowError && <span>{search || filterCount ? t("{n} 行符合条件（共 {all} 行）", { n: total, all: meta.rows }) : t("共 {n} 行", { n: total })}</span>}
           {!rowError && rows.length < total && <button className="btn sm ghost" disabled={paging} onClick={() => void loadRows({ rows, seq: sourceSeq })}>{t("再显示 {n} 行", { n: Math.min(PAGE, total - rows.length) })}</button>}
         </div>
+        {usesQuote(meta) && <QuoteStatus refresh={refreshFx}/>}
         <SheetTabs current={meta} sheets={sheets} refresh={setMeta} />
       </TablePage>
       {chartOpen && <ChartDialog table={meta} view={view} onClose={() => setChartOpen(false)} />}

@@ -6,7 +6,8 @@ import { t } from "../../lib/i18n";
 import { baseName, type NoteMeta } from "../../lib/notes";
 import { usePins } from "../../lib/pins";
 import { formatTime } from "../common";
-import { inFolder, useSpecialFolders } from "./special";
+import {HomeTree} from "./Tree";
+import { documentsOnly,inFolder, useSpecialFolders } from "./special";
 import { NoteIcon } from "./NoteIcon";
 
 export function LibraryCreateActions({ create, primary = false }: { create: () => void; primary?: boolean }) {
@@ -21,6 +22,7 @@ export function RecentDocuments({ notes, open, create }: {
   notes: NoteMeta[]; open: (note: NoteMeta) => void; create: () => void;
 }) {
   const folders = useSpecialFolders();
+  const files=useMemo(()=>documentsOnly(notes,folders),[notes,folders]);
   const pins = usePins(s => s.items);
   const { docs, pinned } = useMemo(() => {
     const pinned = new Set(pins.filter(p => p.kind === "note").map(p => p.id));
@@ -40,7 +42,8 @@ export function RecentDocuments({ notes, open, create }: {
   }, [notes, folders, pins]);
   return <section className="recent-docs">
     <LibraryCreateActions create={create} />
-    {!docs.length && <div className="empty">{t("还没有笔记")}</div>}
+    <HomeTree notes={files}/>
+    {!!docs.length && <h2 className="library-section-title">{t("最近编辑")}</h2>}
     {docs.map(n => <button className="recent-doc" key={n.id} onClick={() => open(n)}>
       <NoteIcon icon={n.icon} size={18} />
       <span><b>{n.title || baseName(n.path)}</b><small>{n.path}</small></span>

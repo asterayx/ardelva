@@ -99,6 +99,7 @@ export const Tables = {
   update: (id: string, b: { name?: string; description?: string; views?: TableView[] }) => api<TableMeta>("PATCH", `/tables/${enc(id)}`, b),
   addSheet: (id:string,name:string) => api<TableMeta>("POST", `/tables/${enc(id)}/sheets`, {name}),
   renameSheet: (id:string,name:string) => api<TableMeta>("PATCH", `/tables/${enc(id)}/sheets`, {name}),
+  moveBook:(id:string,folder:string)=>api<TableMeta>("PATCH", `/tables/${enc(id)}/folder`, {folder}),
   renameBook: (id:string,name:string) => api<TableMeta>("PATCH", `/tables/${enc(id)}/workbook`, {name}),
   remove: (id: string) => api("DELETE", `/tables/${enc(id)}`),
   restore: (id: string) => api<TableMeta>("POST", `/tables/${enc(id)}/restore`),

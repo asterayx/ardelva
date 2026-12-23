@@ -2,6 +2,7 @@
 // created row IDs. Never resolve a worksheet name against pre-existing tables.
 import type { WorkbookSheet } from "../attach/office";
 import type { TablesService } from "./index";
+import {sheetOp, type SheetOp} from "./special";
 import { TableError } from "./engine";
 import { LIMITS, type TableMeta } from "./types";
 
@@ -171,6 +172,8 @@ export function planWorkbook(sheets: WorkbookSheet[]) {
   if (names.size !== sheets.length || positions.some((p,i)=>p.size !== sheets[i].numbers.length))
     throw new TableError("工作表名称或行号重复，无法确定关联");
   const relations = readLinks(sheets,names,positions);
+  const special=sheets.map(()=>new Map<number,Map<number,NonNullable<ReturnType<typeof sheetOp>>>>());
+  let extra=0;
   const pending = new Map<string,Calculation>();
   const sources = new Set<string>();
   const budget = {left:100000};
@@ -180,6 +183,13 @@ export function planWorkbook(sheets: WorkbookSheet[]) {
     for (const f of s.formulas) {
       if (relations.has(key(sheet,f.col))) continue;
       total++;
+      const op=sheetOp(s,f,widths[sheet],positions[sheet]);
+      if (op) {
+        if (!special[sheet].has(f.col)) special[sheet].set(f.col,new Map());
+        special[sheet].get(f.col)!.set(f.row-1,op);
+        extra++;
+        continue;
+      }
       sources.add(key(sheet,f.col));
       if (!groups.has(f.col)) groups.set(f.col,[]);
       groups.get(f.col)!.push(f);
@@ -199,7 +209,7 @@ export function planWorkbook(sheets: WorkbookSheet[]) {
         for (const ref of part.refs) calc.deps.add(key(ref.sheet,ref.col));
       }
       if (!calc.refs.length || calc.refs.length!==calc.active.size) continue;
-      if (s.rows.slice(1).some((r,i)=>!calc.active.has(i) && r[col]?.trim() && !Number.isFinite(Number(r[col])))) continue;
+      if (s.rows.slice(1).some((r,i)=>!calc.active.has(i) && !special[sheet].get(col)?.has(i) && r[col]?.trim() && !Number.isFinite(Number(r[col])))) continue;
       pending.set(key(sheet,col),calc);
     }
   }
@@ -210,13 +220,13 @@ export function planWorkbook(sheets: WorkbookSheet[]) {
     if (!next.length) break;
     for (const [id,c] of next) { ready.push(c); pending.delete(id); done.add(id); }
   }
-  const linked = ready.reduce((n,c)=>n+c.refs.length,0);
-  return { ready, relations, summary: { sheets:sheets.map(s=>s.name), linked, staticCells:total-linked } };
+  const linked = extra+ready.reduce((n,c)=>n+c.refs.length,0);
+  return { ready, special, relations, summary: { sheets:sheets.map(s=>s.name), linked, staticCells:total-linked } };
 }
 
 export function importWorkbook(svc: TablesService, base: string, sheets: WorkbookSheet[]) {
   if (!sheets.length || sheets.length > LIMITS.tables) throw new TableError("工作表数量超出范围");
-  const {ready,relations,summary} = planWorkbook(sheets);
+  const {ready,special,relations,summary} = planWorkbook(sheets);
   const tables: TableMeta[] = [];
   try {
     for (const [i,s] of sheets.entries()) {
@@ -271,7 +281,16 @@ export function importWorkbook(svc: TablesService, base: string, sheets: Workboo
       if (expression.length>2000) throw new TableError("转换后的公式过长");
       formulas[c.sheet].set(c.col,{expression,active:c.active});
     }
-    formulas.forEach((f,i)=>svc.installSheetFormulas(tables[i].id,f,sheets[i].rows));
+    formulas.forEach((f,i)=>{
+      const ops=new Map<number,Record<string,SheetOp>>();
+      for (const [col,cells] of special[i]) {
+        const rules:Record<string,SheetOp>={};
+        for (const [row,op] of cells) rules[ids[i][row]]={...op,cols:op.cols.map(j=>tables[i].columns[j].id),rows:op.rows.map(j=>ids[i][j])};
+        ops.set(col,rules);
+        if (!f.has(col)) f.set(col,{expression:'""',active:new Set()});
+      }
+      svc.installSheetFormulas(tables[i].id,f,sheets[i].rows,ops);
+    });
     return {tables:svc.groupSheets(base,tables,summary.sheets),summary};
   } catch (e) {
     for (const t of tables.reverse()) svc.deleteTable(t.id);

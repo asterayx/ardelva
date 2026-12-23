@@ -524,7 +524,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
       </div>}
       {!query.trim() && !loadingLibrary && (compact ? <LibraryNav tag={tag} onTag={setTag}/> : org ?
         <CompanyRooms key={org.id} org={org.id} tab={homeTab} overview/> :
-        <h2 className="library-section-title">{homeTab==="tables"?t("表格"):homeTab==="tags"?t("标签"):t("最近编辑")}</h2>)}
+        <h2 className="library-section-title">{homeTab==="tables"?t("表格"):homeTab==="tags"?t("标签"):t("文件")}</h2>)}
       {!!query.trim() && !loadingLibrary && <LibraryMatches key={libraryId ?? ""} org={libraryId} query={query.trim()}/>}
       {org || loadingLibrary ? null : tagQuery ? (
         notesWithTag(notes, tagQuery).length === 0 ? <div className="empty">{t("没有带 #{tag} 的笔记", { tag: tagQuery })}</div> : notesWithTag(notes, tagQuery).map((n) => (
@@ -542,7 +542,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
             <span>{h.snippet}</span>
           </button>
         ))
-      ) : query.trim() || !loaded || compact ? null : homeTab==="tables"?<SideTables location="/notes"/>:homeTab==="tags"?
+      ) : query.trim() || !loaded || compact ? null : homeTab==="tables"?<SideTables location="/notes" directory/>:homeTab==="tags"?
         <PersonalTags tag={tag} onTag={setTag}/>: notes.length === 0 ? (
         <div className="notes-home-intro">
           <FileText size={30} strokeWidth={1.4} />
