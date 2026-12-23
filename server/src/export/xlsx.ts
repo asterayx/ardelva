@@ -8,6 +8,7 @@ export class WorkbookCell {
   constructor(readonly value: string | number | boolean, readonly formula?: string) {}
 }
 export interface XlsxSheet {
+  lists?: {sqref:string;formula:string}[];
   relations?: { col:number; target:string; single:boolean; inverse:number }[];
   name: string;
   rows: unknown[][];
@@ -70,7 +71,7 @@ export function uniqueNames(sheets: XlsxSheet[]): Required<XlsxSheet>[] {
       k += 1;
     }
     used.add(candidate.toLowerCase());
-    return { name: candidate, rows: s.rows, relations: s.relations ?? [], header: s.header ?? true };
+    return { name: candidate, rows: s.rows, lists:s.lists??[], relations: s.relations ?? [], header: s.header ?? true };
   });
 }
 
@@ -174,11 +175,20 @@ function sheetXML(sheet: Required<XlsxSheet>): string {
     s += "</row>";
   });
   s += `</sheetData><pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/>`;
-  if (sheet.relations.length) {
-    s += '<extLst><ext uri="{043355A0-33CF-477C-AC30-6F11AC28CDF3}" xmlns:ard="urn:ardelva:workbook:v1">';
-    for (const r of sheet.relations) s += `<ard:relation col="${r.col}" target="${xmlEscape(r.target)}" single="${+r.single}" inverse="${r.inverse}"/>`;
-    s += "</ext></extLst>";
+  if (sheet.lists.length || sheet.relations.length) s+="<extLst>";
+  if (sheet.lists.length) {
+    s+='<ext uri="{CCE6A557-97BC-4B89-ADB6-D9C93CAAB3DF}" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main">';
+    s+='<x14:dataValidations xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main" count="'+sheet.lists.length+'">';
+    for (const rule of sheet.lists)
+      s+=`<x14:dataValidation type="list" allowBlank="1" showErrorMessage="1"><x14:formula1><xm:f>${xmlEscape(rule.formula)}</xm:f></x14:formula1><xm:sqref>${xmlEscape(rule.sqref)}</xm:sqref></x14:dataValidation>`;
+    s+="</x14:dataValidations></ext>";
   }
+  if (sheet.relations.length) {
+    s += '<ext uri="{043355A0-33CF-477C-AC30-6F11AC28CDF3}" xmlns:ard="urn:ardelva:workbook:v1">';
+    for (const r of sheet.relations) s += `<ard:relation col="${r.col}" target="${xmlEscape(r.target)}" single="${+r.single}" inverse="${r.inverse}"/>`;
+    s += "</ext>";
+  }
+  if (sheet.lists.length || sheet.relations.length) s+="</extLst>";
   s += "</worksheet>";
   return s;
 }

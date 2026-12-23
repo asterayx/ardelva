@@ -293,6 +293,7 @@ async function xlsx(zip: ZipReader, capture?: CaptureDocument): Promise<OfficeOu
 
 /// Excel 的每个工作表读成二维文字（导入表格用；日期格式的单元格已转成日期文字）
 export interface WorkbookSheet {
+  lists?: {sqref:string;formula:string}[];
   left?: number; // original zero-based column of the first imported field
   relations?: {col:number; target:string; single:boolean; inverse:number}[];
   name: string;
@@ -323,7 +324,8 @@ export async function xlsxSheets(data: Uint8Array): Promise<WorkbookSheet[]> {
     if (xml != null) {
       const numbers: number[] = [], formulas: WorkbookSheet["formulas"] = [];
       const relations: NonNullable<WorkbookSheet["relations"]> = [];
-      const rows = sheetRows(xml, shared, dateStyles, numbers, formulas, relations);
+      const lists:NonNullable<WorkbookSheet["lists"]>=[];
+      const rows = sheetRows(xml, shared, dateStyles, numbers, formulas, relations,lists);
       // Trim only unused leading margins. Keep physical coordinates for formulas.
       const top=rows.findIndex(r=>r.some(v=>v.trim()));
       if (top>0) {
@@ -339,7 +341,7 @@ export async function xlsxSheets(data: Uint8Array): Promise<WorkbookSheet[]> {
         for (const r of rows) r.splice(0,left);
         for (const f of formulas) f.col-=left;
       }
-      out.push({ name: sheet.name, hidden: sheet.hidden, rows, numbers, formulas, ...(left?{left}:{}), ...(relations.length ? {relations} : {}) });
+      out.push({ name: sheet.name, hidden: sheet.hidden, rows, numbers, formulas, ...(lists.length?{lists}:{}), ...(left?{left}:{}), ...(relations.length ? {relations} : {}) });
     }
   }
   return out;
@@ -394,7 +396,8 @@ function isDateFormat(code: string): boolean {
   return /[yd年月日]/.test(f);
 }
 
-function sheetRows(xml: string, shared: string[], dateStyles: Set<number>, numbers?: number[], formulas?: WorkbookSheet["formulas"], relations?: WorkbookSheet["relations"]): string[][] {
+function sheetRows(xml: string, shared: string[], dateStyles: Set<number>, numbers?: number[], formulas?: WorkbookSheet["formulas"], relations?: WorkbookSheet["relations"],lists?:WorkbookSheet["lists"]): string[][] {
+  let rule:{sqref:string;formula:string}|undefined, part:"sqref"|"formula"|undefined;
   const rows: string[][] = [];
   let cells = new Map<number, string>();
   let ref = "", type = "", style = 0, value = "", formula = "";
@@ -405,6 +408,11 @@ function sheetRows(xml: string, shared: string[], dateStyles: Set<number>, numbe
   walkXML(xml, {
     start(name, attrs) {
       switch (name) {
+        case "dataValidation": case "x14:dataValidation":
+          if (lists && lists.length<256 && attrs.type==="list") rule={sqref:attrs.sqref??"",formula:""};
+          break;
+        case "formula1": case "x14:formula1": part="formula"; break;
+        case "xm:sqref": part="sqref"; break;
         case "ard:relation":
           if (relations && relations.length < 256 && attrs.target)
             relations.push({col:Number(attrs.col), target:attrs.target, single:attrs.single==="1", inverse:Number(attrs.inverse)});
@@ -421,6 +429,10 @@ function sheetRows(xml: string, shared: string[], dateStyles: Set<number>, numbe
     },
     end(name) {
       switch (name) {
+        case "dataValidation": case "x14:dataValidation":
+          if (rule) lists?.push(rule);
+          rule=undefined;part=undefined;break;
+        case "formula1": case "x14:formula1": case "xm:sqref": part=undefined;break;
         case "v": case "t": inValue = false; break;
         case "f": inFormula = false; break;
         case "c": {
@@ -446,7 +458,7 @@ function sheetRows(xml: string, shared: string[], dateStyles: Set<number>, numbe
         }
       }
     },
-    text(s) { if (inValue) value += s; else if (inFormula) formula += s; },
+    text(s) { if (rule && part) rule[part]+=s; else if (inValue) value += s; else if (inFormula) formula += s; },
   });
   while (rows.length && !rows[rows.length - 1].length) rows.pop();
   if (numbers) numbers.length = rows.length;

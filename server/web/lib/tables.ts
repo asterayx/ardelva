@@ -79,6 +79,7 @@ async function upload<T>(path: string, file: File): Promise<T> {
 }
 
 export const Tables = {
+  choices:(id:string,col:string)=>api<NonNullable<Column["choices"]>>("GET",`/tables/${enc(id)}/choices/${enc(col)}`),
   /// suggestions：各表待确认的记录建议条数
   list: () => api<{ tables: TableMeta[]; trash: TableMeta[]; seq: number; suggestions?: Record<string, number> }>("GET", "/tables"),
   /// 行的修改记录（新的在前）；row 只看这一行，before 翻页

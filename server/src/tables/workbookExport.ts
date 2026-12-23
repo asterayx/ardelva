@@ -23,6 +23,12 @@ export function exportWorkbook(svc: TablesService, book: TableMeta) {
     const formulas = new Map<string,Node>();
     const targets: typeof sheets = new Map();
     for (const [col,c] of fields.entries()) {
+      if (c.choiceRange) {
+        const {table,column,start,end}=c.choiceRange;
+        const src=sheets.get(table), letter=src?.cols.get(column), dest=columnName(col);
+        if (src && letter) sheet.lists.push({sqref:dest+"2:"+dest+"1048576",
+          formula:src.prefix+"$"+letter+"$"+(start+1)+":$"+letter+"$"+(end==null?1048576:end+1)});
+      }
       if (c.type==="formula" && c.formula) {
         try { formulas.set(c.id,parseFormula(c.formula,eng.resolver(t))); }
         catch { /* broken references retain their displayed value */ }

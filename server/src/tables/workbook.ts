@@ -291,9 +291,54 @@ export function importWorkbook(svc: TablesService, base: string, sheets: Workboo
       }
       svc.installSheetFormulas(tables[i].id,f,sheets[i].rows,ops);
     });
+    installLists(svc,sheets,tables,ready);
     return {tables:svc.groupSheets(base,tables,summary.sheets),summary};
   } catch (e) {
     for (const t of tables.reverse()) svc.deleteTable(t.id);
     throw e;
+  }
+}
+
+// Excel stores list validation independently of the cell value. Only a single
+// unambiguous source per field can be represented by a column-level dropdown.
+function installLists(svc:TablesService,sheets:WorkbookSheet[],tables:TableMeta[],ready:Calculation[]) {
+  for (const [i,s] of sheets.entries()) {
+    const rules=new Map<number,Set<string>>();
+    for (const list of s.lists??[]) for (const addr of list.sqref.trim().split(/\s+/)) {
+      const m=/^([A-Z]{1,3})\d+(?::\1\d+)?$/i.exec(addr.replaceAll("$",""));
+      if (!m) continue;
+      const j=column(m[1])-(s.left??0);
+      if (!rules.has(j)) rules.set(j,new Set());
+      rules.get(j)!.add(list.formula.trim().replace(/^=/,""));
+    }
+    for (const [j,sources] of rules) {
+      const field=tables[i].columns[j];
+      if (sources.size!==1 || !field || !["text","select"].includes(field.type)) continue;
+      const [formula]=sources;
+      let target=-1, col=-1, start=1, end:number|undefined;
+      if (formula==="#REF!") {
+        // A broken validation alone is insufficient. Require a unique exact
+        // lookup in this sheet using this very field as the search key.
+        const matches=ready.filter(c=>c.sheet===i && c.expression==="XLOOKUP(@0,@1,@2)" &&
+          c.refs[0][0].col===j && c.refs[0][1].whole).map(c=>c.refs[0][1]);
+        if (!matches.length || matches.some(r=>r.sheet!==matches[0].sheet || r.col!==matches[0].col)) continue;
+        target=matches[0].sheet; col=matches[0].col;
+      } else {
+        const m=/^(?:'((?:[^']|'')+)'|([^'!\[\]]+))!\$?([A-Z]{1,3})\$?(\d*):\$?\3\$?(\d*)$/i.exec(formula);
+        if (!m) continue;
+        const name=(m[1]?.replaceAll("''","'")??m[2]).toLowerCase();
+        target=sheets.findIndex(x=>x.name.toLowerCase()===name);
+        if (target<0 || target===i) continue;
+        const src=sheets[target];
+        col=column(m[3])-(src.left??0);
+        // Preserve fixed ends beyond today's last row and account for omitted blank rows.
+        const through=(n:number)=>src.numbers.slice(1).filter(x=>x<=n).length+Math.max(0,n-src.numbers.at(-1)!);
+        if (m[4]) start=through(Number(m[4])-1)+1;
+        if (m[5] && +m[5]!==1048576) end=through(+m[5]);
+      }
+      const src=tables[target]?.columns[col];
+      if (!src || ["multi","relation"].includes(src.type) || start>1048575 || (end!=null && (end<start || end>1048575))) continue;
+      svc.updateColumn(tables[i].id,field.id,{type:"select",choiceRange:{table:tables[target].id,column:src.id,start,end}});
+    }
   }
 }

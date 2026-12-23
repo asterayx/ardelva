@@ -283,3 +283,46 @@ test("汇率变更重算实际毛利，工作簿目录与公式可同步并往�
   const copy=svc.importWorkbook("重导",await xlsxSheets(svc.exportFile(cost.id,"xlsx").data));
   assert.equal(copy.summary.linked,4);
 });
+
+test("跨表单选从损坏的列表和唯一 MATCH 恢复，范围动态更新且公式按名称往返",async()=>{
+  const {makeXlsx}=await import("../src/export/xlsx");
+  const {xlsxSheets}=await import("../src/attach/office");
+  const {formulaRefs}=await import("../src/tables/formulaNames");
+  const a=db(),server=db(),client=db();
+  const files=await xlsxSheets(makeXlsx([
+    {name:"Product Category",rows:[["类别","毛利"],["甲",0.25],["乙",0.5],["乙",0.5],["",0.3]]},
+    {name:"产品",rows:[["商品","分类","利润"],["产品1","甲","=INDEX('Product Category'!B:B,MATCH(B2,'Product Category'!A:A,0))"]],
+      lists:[{sqref:"B2:B10",formula:"#REF!"}]},
+    {name:"明细",rows:[["分类","别名"],["乙","旧值"]],lists:[
+      {sqref:"A2:A3",formula:"'Product Category'!$A$3:$A$4"},{sqref:"B2",formula:"#REF!"}]}
+  ],"产品"));
+  const {tables:[source,product,detail]}=a.tables.importWorkbook("产品",files);
+  assert.equal(detail.columns[1].choiceRange,undefined);
+  await sync(a,server);
+  await sync(client,server);
+  const svc=client.tables;
+  const values=(t:typeof source,j:number)=>svc.rangeChoices(svc.get(t.id)!.columns[j].choiceRange!).map(x=>x.name);
+  assert.deepEqual(values(product,1),["甲","乙"]);
+  assert.deepEqual(values(detail,0),["乙"]);
+  const id=svc.rowsOf(product.id)[0].id;
+  assert.throws(()=>svc.updateRow(product.id,id,{分类:"未定义"}));
+  svc.updateRow(product.id,id,{分类:"乙"});
+  assert.equal(svc.matrix(product.id).rows[0][2],0.5);
+  svc.insertRows(source.id,[{类别:"丙",毛利:0.4}]);
+  assert.deepEqual(values(product,1),["甲","乙","丙"]);
+  assert.deepEqual(values(detail,0),["乙"]);
+  const formula=product.columns[2].formula!;
+  const display=formulaRefs(formula,product,svc.list());
+  assert.equal(display,"XLOOKUP({分类},{Product Category.类别},{Product Category.毛利})");
+  assert.equal(formulaRefs(display,product,svc.list(),true),formula);
+  assert.ok(svc.describe(product).includes(display));
+  assert.equal(formulaRefs('“{分类}”',product,svc.list(),true),'“{分类}”');
+  assert.equal(formulaRefs('"{分类}"',product,svc.list(),true),'"{分类}"');
+  svc.updateColumn(source.id,source.columns[1].id,{name:"新毛利"});
+  assert.match(formulaRefs(formula,product,svc.list()),/Product Category\.新毛利/);
+  const copy=svc.importWorkbook("重导",await xlsxSheets(svc.exportFile(product.id,"xlsx").data));
+  assert.deepEqual(values(copy.tables[2],0),["乙"]);
+  assert.deepEqual(values(copy.tables[1],1),["甲","乙","丙"]);
+  svc.updateColumn(product.id,product.columns[1].id,{choiceRange:null});
+  assert.equal(svc.matrix(product.id).rows[0][1],"乙");
+});

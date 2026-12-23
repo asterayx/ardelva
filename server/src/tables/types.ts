@@ -37,6 +37,7 @@ export interface Column {
   type: ColumnType;
   /// 单选、多选的选项
   choices?: Choice[];
+  choiceRange?: import("./choiceRange").ChoiceRange | null;
   /// 日期是否带时间
   time?: boolean;
   /// 数字和公式结果的显示格式

@@ -1,5 +1,17 @@
 // 表格页（ui/Tables.tsx、ui/TableLinks.tsx）
 export const tables: Record<string, string> = {
+  "搜索选项": "Search options",
+  "范围内没有匹配的选项": "No matching options in this range",
+  "选项来源": "Option source",
+  "手动设置选项": "Enter options manually",
+  "来源已不可用": "Source unavailable",
+  "来源列": "Source column",
+  "选择一列": "Choose a column",
+  "结束行": "Ending row",
+  "至末行": "Last row",
+  "按来源表原始顺序，从第 1 条数据开始，不计表头。结束行留空可包含新增行。空值和重复项自动忽略。": "Count from the first data row in the original order, excluding the header. Leave the end blank to include new rows. Blanks and duplicates are skipped.",
+  "请检查来源列和行范围": "Check the source column and row range",
+  "Excel 逐行公式（只读）": "Excel row formulas (read-only)",
   "修改日期": "Date Modified",
   "大小": "Size",
   "缓存": "Cached",
