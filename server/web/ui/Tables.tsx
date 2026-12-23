@@ -99,7 +99,13 @@ function TablesHome({ menu }: { menu: ReactNode }) {
           </div>
           {error && <p className="error-text">{error}</p>}
           {importing && <ImportDialog file={importing.file} preview={importing.preview} onClose={() => setImporting(null)}
-            onDone={(tb) => { setImporting(null); toast([t("已导入 {n} 行", { n: tb.rows }), tb.skippedCells && t("{n} 个格子的值不合格，留空了", { n: tb.skippedCells })].filter(Boolean).join(" · ")); navigate(`/tables/${tb.id}`); }} />}
+            onDone={(tb, book) => {
+              setImporting(null);
+              toast(book
+                ? t("已导入 {count} 张表，转换 {n} 个公式", { count: book.sheets.length, n: book.linked })
+                : [t("已导入 {n} 行", { n: tb.rows }), tb.skippedCells && t("{n} 个格子的值不合格，留空了", { n: tb.skippedCells })].filter(Boolean).join(" · "));
+              navigate(`/tables/${tb.id}`);
+            }} />}
           <div className="list">
             {data && data.tables.length === 0 && <div className="empty">{t("还没有表格。新建一张，或者导入 CSV / Excel 文件。")}</div>}
             {data?.tables.map((tb) => (

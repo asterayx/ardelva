@@ -18,10 +18,12 @@ export function ImportDialog({ file, preview, onClose, onDone, assistant = true 
   file: File;
   preview: ImportPreview;
   onClose: () => void;
-  onDone: (t: TableMeta & { skippedCells?: number }) => void;
+  onDone: (t: TableMeta & { skippedCells?: number }, workbook?: ImportPreview["workbook"]) => void;
   /// 显示「让助理整理」
   assistant?: boolean;
 }) {
+  const book = preview.workbook;
+  const [linked, setLinked] = useState(!!book);
   const [plan, setPlan] = useState<ImportPlan>(preview.plan);
   const [busy, setBusy] = useState<"suggest" | "import" | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -53,7 +55,10 @@ export function ImportDialog({ file, preview, onClose, onDone, assistant = true 
   const run = async () => {
     setBusy("import");
     setError(null);
-    try { onDone(await Tables.importPlan(file, plan)); } catch (e) { setError(errorText(e)); setBusy(null); }
+    try {
+      if (linked) onDone(await Tables.importWorkbook(file), book);
+      else onDone(await Tables.importPlan(file, plan));
+    } catch (e) { setError(errorText(e)); setBusy(null); }
   };
 
   const kept = plan.columns.filter((c) => c.keep).length;
@@ -61,9 +66,19 @@ export function ImportDialog({ file, preview, onClose, onDone, assistant = true 
   return (
     <Modal title={t("导入「{name}」", { name: file.name })} onClose={() => { if (busy !== "import") onClose(); }} actions={<>
       <button className="btn ghost" disabled={busy === "import"} onClick={onClose}>{t("取消")}</button>
-      <button className="btn primary" disabled={!!busy || !kept || !plan.name.trim()} onClick={() => void run()}><Upload size={15} />{busy === "import" ? t("正在导入…") : t("导入")}</button>
+      <button className="btn primary" disabled={!!busy || (!linked && (!kept || !plan.name.trim()))} onClick={() => void run()}><Upload size={15} />{busy === "import" ? t("正在导入…") : t("导入")}</button>
     </>}>
       <fieldset disabled={!!busy} style={{ border: 0, margin: 0, padding: 0, minWidth: 0 }}>
+      {book && <>
+        <label><input type="checkbox" checked={linked} onChange={e => setLinked(e.target.checked)} /> {t("导入全部可见工作表并关联数据")}</label>
+        {linked ? <>
+          <p style={{overflowWrap:"anywhere"}}>{book.sheets.join(" · ")}</p>
+          <p className="hint">{t("每张非空工作表单独建表，第一行作为列名。按原有行建立关联，新增行不会自动加入范围。")}</p>
+          <p>{t("可转换 {n} 个公式", { n: book.linked })}</p>
+          {book.staticCells > 0 && <p role="alert">{t("{n} 个公式无法联动，将保留已保存的值或公式文本。", { n: book.staticCells })}</p>}
+        </> : <p className="hint">{t("仅导入第一张非空可见工作表，不保留公式联动。")}</p>}
+      </>}
+      {!linked && <>
       <div className="dt-imp-top">
         <label className="field"><span>{t("表名")}</span><input className="input" value={plan.name} onChange={(e) => setPlan({ ...plan, name: e.target.value })} /></label>
         <label className="field"><span>{t("表头在")}</span>
@@ -125,6 +140,7 @@ export function ImportDialog({ file, preview, onClose, onDone, assistant = true 
         </table>
       </div>
       <p className="hint">{t("文件共 {n} 行，这里显示表头下面的前几行和最后几行。导入后还可以改列名、类型。", { n: preview.totalRows })}</p>
+      </>}
       {error && <p className="error-text">{error}</p>}
       </fieldset>
     </Modal>

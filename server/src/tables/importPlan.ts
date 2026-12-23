@@ -28,6 +28,7 @@ export interface ImportPlan {
 }
 
 export interface ImportPreview {
+  workbook?: { sheets: string[]; linked: number; staticCells: number };
   /// 文件里的前几行和最后几行（原样），附行号
   sample: { index: number; cells: string[] }[];
   totalRows: number;

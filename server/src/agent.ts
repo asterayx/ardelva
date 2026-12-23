@@ -284,6 +284,7 @@ export class UserAgent extends DurableObject<Env> {
       // Conservative dependency token also covers titles of related notes and formulas.
       viewVersion: () => `${this.tables.seq()}:${this.notes.seq()}`,
       importTables: {
+        workbook: (base, sheets) => this.tables.importWorkbook(base, sheets),
         create: (name, rows) => this.tables.importNew(name, rows, "", true),
         remove: (id) => this.tables.deleteTable(id),
       },

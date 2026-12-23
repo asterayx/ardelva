@@ -750,3 +750,88 @@ test("超过 JS 安全整数范围的数值在数字列报错且导入时自动�
   assert.equal(rows[0].values[imported.columns[0].id], "9007199254740993");
 });
 
+
+test("Excel 工作簿按原行关联，跨表引用、混合运算和汇总随源记录变化", async () => {
+  const { makeXlsx } = await import("../src/export/xlsx");
+  const { svc } = service();
+  const data = makeXlsx([
+    { name:"订单", rows:[
+      ["产品","数量","单价","金额","总价","不能转换"],
+      ["甲",3,"='价格 表'!$B2","=B2*C2","=SUM('价格 表'!$B$2:$B$3)","=VLOOKUP(A2,A:B,2,0)"],
+      ["乙",4,"='价格 表'!$B3","=B3*C3","=SUM('价格 表'!$B$2:$B$3)",88],
+    ] },
+    { name:"价格 表",rows:[["产品","价格"],["同名",25],["同名",30]] },
+  ],"测试");
+  const send = async (path:string) => {
+    const url = new URL("https://example.test/tables/"+path);
+    const res = await svc.handleHTTP(new Request(url,{method:"POST",body:data}),url.pathname.slice(1).split("/"),url);
+    const value = await res.json() as any;
+    assert.equal(res.status,200,JSON.stringify(value));
+    return value;
+  };
+  const preview = await send("import/preview?filename=test.xlsx");
+  assert.deepEqual(preview.workbook,{sheets:["订单","价格 表"],linked:6,staticCells:1});
+  const imported = await send("import?filename=test.xlsx&workbook=1");
+  const [orders,prices] = imported.tableIds;
+  const cols = svc.get(orders)!.columns;
+  const values = () => svc.query(orders,{}).rows.map(r=>cols.slice(3,5).map(c=>r.values[c.id]));
+  assert.deepEqual(values(),[[75,55],[120,55]]);
+  svc.updateRow(prices,svc.rowsOf(prices)[0].id,{"价格":42});
+  assert.deepEqual(values(),[[126,72],[120,72]]);
+  assert.notEqual(cols[5].type,"formula");
+  assert.equal(cols.filter(c=>c.type==="relation").length,2);
+});
+
+test("工作簿不链接外部、循环或缺失的引用，不覆盖手填值", async () => {
+  const { makeXlsx } = await import("../src/export/xlsx");
+  const { xlsxSheets } = await import("../src/attach/office");
+  const { svc } = service();
+  const sheets = await xlsxSheets(makeXlsx([
+    {name:"A",rows:[["名","环","外部","缺失","手填"],["a","=B!B2","=[Other.xlsx]B!A2","=B!A8","=B!A2"],["b","=B!B2","=[Other.xlsx]B!A2","=B!A8","保留"]]},
+    {name:"B",rows:[["名","环"],["b","=A!B2"]]},
+  ],"test"));
+  const result = svc.importWorkbook("test",sheets);
+  assert.equal(result.summary.linked,0);
+  assert.equal(result.summary.staticCells,8);
+  const first = result.tables[0];
+  assert.equal(svc.query(first.id,{}).rows[1].values[first.columns[4].id],"保留");
+});
+
+test("共享公式以实际行号平移，绝对行固定，跳过缺失行和隐藏表", async () => {
+  const { ZipWriter } = await import("../src/export/zip");
+  const zip = new ZipWriter();
+  zip.add("xl/workbook.xml", '<workbook><sheets><sheet name="订单" r:id="a"/><sheet name="价目" r:id="b"/><sheet name="私密" state="veryHidden" r:id="c"/></sheets></workbook>');
+  zip.add("xl/_rels/workbook.xml.rels", '<Relationships>'+["a","b","c"].map(id=>`<Relationship Id="${id}" Type="worksheet" Target="worksheets/${id}.xml"/>`).join("")+'</Relationships>');
+  zip.add("xl/worksheets/a.xml", `<worksheet><sheetData>
+    <row r="1"><c r="A1" t="str"><v>商品</v></c><c r="B1" t="str"><v>金额</v></c><c r="C1" t="str"><v>隐藏</v></c></row>
+    <row r="2"><c r="A2" t="str"><v>甲</v></c><c r="B2"><f t="shared" si="1">价目!B2+价目!B$2</f><v>1</v></c><c r="C2"><f>私密!B2</f><v>7</v></c></row>
+    <row r="5"><c r="A5" t="str"><v>乙</v></c><c r="B5"><f t="shared" si="1"/><v>2</v></c><c r="C5"><f>私密!B5</f><v>9</v></c></row>
+  </sheetData></worksheet>`);
+  for (const id of ["b","c"]) zip.add("xl/worksheets/"+id+".xml", `<worksheet><sheetData>
+    <row r="1"><c r="B1" t="str"><v>价</v></c></row>
+    <row r="2"><c r="B2"><v>12</v></c></row><row r="5"><c r="B5"><v>30</v></c></row>
+  </sheetData></worksheet>`);
+  const { svc } = service();
+  const {workbook} = await svc.readMatrix(zip.finish(),"sample.xlsx");
+  const {tables:[orders],summary} = svc.importWorkbook("sample",workbook!);
+  assert.deepEqual(summary,{sheets:["订单","价目"],linked:2,staticCells:2});
+  assert.deepEqual(svc.query(orders.id,{}).rows.map(r=>orders.columns.slice(1,3).map(c=>r.values[c.id])),[[24,7],[42,9]]);
+});
+
+test("Excel 精确查找按键动态匹配，支持改键和更新价格", async () => {
+  const { makeXlsx } = await import("../src/export/xlsx");
+  const { xlsxSheets } = await import("../src/attach/office");
+  const { svc } = service();
+  const sheets = await xlsxSheets(makeXlsx([
+    {name:"订单",rows:[["产品","V","X"],["乙","=VLOOKUP(A2,价格!$A$2:$B$3,2,FALSE)","=_xlfn.XLOOKUP(A2,价格!A2:A3,价格!B2:B3)"]]},
+    {name:"价格",rows:[["产品","价格"],["甲",12],["乙",20]]},
+  ],"test"));
+  const {tables:[order,prices],summary} = svc.importWorkbook("查找",sheets);
+  assert.equal(summary.linked,2);
+  const values = () => order.columns.slice(1,3).map(c=>svc.query(order.id,{}).rows[0].values[c.id]);
+  assert.deepEqual(values(),[20,20]);
+  svc.updateRow(order.id,svc.rowsOf(order.id)[0].id,{"产品":"甲"});
+  assert.deepEqual(values(),[12,12]);
+  svc.updateRow(prices.id,svc.rowsOf(prices.id)[0].id,{"价格":32});
+  assert.deepEqual(values(),[32,32]);
+});

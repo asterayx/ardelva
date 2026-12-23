@@ -16,7 +16,7 @@ import type { Column } from "./types";
 export type Err = { err: string };
 export type Val = number | string | boolean | null | Err | Val[];
 
-export const FORMULA_ERRORS = ["#DIV/0!", "#REF!", "#NAME?", "#VALUE!", "#CYCLE!", "#ERROR!"];
+export const FORMULA_ERRORS = ["#DIV/0!", "#REF!", "#NAME?", "#VALUE!", "#CYCLE!", "#ERROR!", "#N/A"];
 
 export const isErr = (v: unknown): v is Err => typeof v === "object" && v !== null && !Array.isArray(v) && "err" in v;
 const E = (err: string): Err => ({ err });
@@ -99,7 +99,7 @@ export interface RefResolver {
 }
 
 const FUNCS = new Set([
-  "IF", "IFS", "SWITCH", "AND", "OR", "NOT", "IFERROR", "ISBLANK",
+  "XLOOKUP", "IF", "IFS", "SWITCH", "AND", "OR", "NOT", "IFERROR", "ISBLANK",
   "SUM", "AVERAGE", "AVG", "MIN", "MAX", "COUNT", "COUNTA", "ROUND", "ROUNDUP", "ROUNDDOWN", "ABS", "INT", "MOD", "POWER", "SQRT",
   "CONCAT", "CONCATENATE", "JOIN", "LEN", "UPPER", "LOWER", "TRIM", "LEFT", "RIGHT", "MID", "FIND", "SUBSTITUTE", "CONTAINS", "TEXT", "VALUE",
   "TODAY", "NOW", "DATE", "YEAR", "MONTH", "DAY", "WEEKDAY", "DATEADD", "DATEDIF",
@@ -504,6 +504,18 @@ function call(name: string, argNodes: Node[], env: EvalEnv): Val {
   const text = (i: number): string | Err => { const v = s(i); return isErr(v) ? v : toText(v); };
   const firstErr = () => args.flatMap(flat).find(isErr);
   switch (name) {
+    case "XLOOKUP": {
+      // Exact match only. The key and result lists must have identical row order.
+      if (!argc(3) || !Array.isArray(args[1]) || !Array.isArray(args[2]) || args[1].length !== args[2].length) return E("#VALUE!");
+      const needle = s(0);
+      if (isErr(needle)) return needle;
+      for (const [i, value] of args[1].entries()) {
+        if (isErr(value)) return value;
+        if (typeof needle === "string" && typeof value === "string"
+          ? needle.toLowerCase() === value.toLowerCase() : needle === value) return args[2][i];
+      }
+      return E("#N/A");
+    }
     case "AND": case "OR": {
       if (!args.length) return E("#VALUE!");
       const bs: boolean[] = [];
