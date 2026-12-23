@@ -349,7 +349,8 @@ function ImportModal({ meeting, onClose }: { meeting: Meeting; onClose: () => vo
 // MARK: 整理笔记
 
 function EnhanceProgress({ meeting, editor, onClose }: { meeting: Meeting; editor: () => EditorHandle | null; onClose: () => void }) {
-  const [phase, setPhase] = useState<EnhancePhase | { error: string }>(() => freshPhase());
+  const [phase, setPhase] = useState<EnhancePhase | { error: string; pending?: string }>(() => freshPhase());
+  const [copied, setCopied] = useState(false);
   const abort = useRef<AbortController | null>(null);
   const [, tick] = useState(0);
   const running = !("error" in phase);
@@ -366,6 +367,7 @@ function EnhanceProgress({ meeting, editor, onClose }: { meeting: Meeting; edito
     abort.current?.abort();
     const ac = new AbortController();
     abort.current = ac;
+    setCopied(false);
     let p = freshPhase();
     setPhase(p);
     const update = (patch: Partial<EnhancePhase>) => { if (!ac.signal.aborted) setPhase(p = { ...p, ...patch }); };
@@ -403,7 +405,10 @@ function EnhanceProgress({ meeting, editor, onClose }: { meeting: Meeting; edito
       const h = editor();
       if (!h || h.view !== view || !view.dom.isConnected || view.state.doc.toString() !== source ||
           result.noteId !== meeting.noteId || result.sourceHash !== hash || !result.content?.trim()) {
-        setPhase({ error: t("整理期间笔记又改过了，请重新生成") });
+        setPhase({
+          error: t("整理期间笔记又改过了，请重新生成"),
+          pending: result.noteId === meeting.noteId && result.content?.trim() ? result.content : undefined,
+        });
         return;
       }
       if (result.content !== source) h.replaceAll(result.content, 0);
@@ -415,10 +420,24 @@ function EnhanceProgress({ meeting, editor, onClose }: { meeting: Meeting; edito
   };
   useEffect(() => { void run(); return () => abort.current?.abort(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const close = () => { abort.current?.abort(); void MeetingsAPI.clearEnhance(meeting.id); onClose(); };
+  const applyPending = (content: string) => {
+    const h = editor();
+    if (!h) return;
+    h.replaceAll(content, 0);
+    void MeetingsAPI.clearEnhance(meeting.id);
+    onClose();
+  };
+  const copyPending = (content: string) => {
+    void navigator.clipboard?.writeText(content).then(() => setCopied(true)).catch(() => undefined);
+  };
 
   return <>
     {"error" in phase ? <>
       <span className="warn" role="alert">{phase.error}</span>
+      {phase.pending && <>
+        <button className="btn ghost sm" onClick={() => applyPending(phase.pending!)}>{t("仍采用整理结果")}</button>
+        <button className="btn ghost sm" onClick={() => copyPending(phase.pending!)}>{copied ? t("已复制整理结果") : t("复制整理结果")}</button>
+      </>}
       <button className="btn ghost sm" onClick={() => void run()}><RotateCcw size={13} />{t("重新生成")}</button>
     </> : <span className="muted" role="status"><Loader2 size={14} className="spin" /> {enhanceStatus(phase)} · {elapsed(Date.now() - phase.started).replace(/^0:/, "")}</span>}
     <button className="btn ghost sm" onClick={close}>{t("取消")}</button>

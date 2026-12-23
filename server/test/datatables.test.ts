@@ -737,3 +737,16 @@ test("个人表格每页 300 行，边界及一万行不重不漏", () => {
     assert.deepEqual(loaded,ids);
   }
 });
+
+test("超过 JS 安全整数范围的数值在数字列报错且导入时自动识别为文本 (#416)", () => {
+  const { svc } = service();
+  const t = svc.createTable({ name: "单号", columns: [{ name: "名称", type: "text" }, { name: "金额", type: "number" }] });
+  assert.throws(() => svc.insertRows(t.id, [{ 名称: "A", 金额: "9007199254740993" }]), /超出整数安全范围/);
+  assert.throws(() => svc.insertRows(t.id, [{ 名称: "A", 金额: "12345678901234567890" }]), /超出整数安全范围/);
+  const imported = svc.importNew("订单号", [["订单号", "数量"], ["9007199254740993", "10"], ["9007199254740994", "20"]]);
+  assert.equal(imported.columns[0].type, "text");
+  assert.equal(imported.columns[1].type, "number");
+  const rows = svc.query(imported.id, {}).rows;
+  assert.equal(rows[0].values[imported.columns[0].id], "9007199254740993");
+});
+

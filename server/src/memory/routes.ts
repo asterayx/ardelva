@@ -174,10 +174,18 @@ export async function handleMemoryHTTP(svc: MemoryService, req: Request, subpath
       const scopes: SearchScope[] = ["all", "memories", "knowledge", "conversations", "documents"];
       const scope = scopes.find((s) => s === b.scope) ?? "all";
       const limit = Math.min(Math.max(Math.trunc(typeof b.limit === "number" ? b.limit : 20), 1), 100);
-      if (!probe?.()) return json(await svc.search(query, { scope, limit }));
+      const filterNoise = <T extends { hits: { keyword: number; vector: number; rerank: number | null }[] }>(res: T): T => ({
+        ...res,
+        hits: res.hits.filter((h) => {
+          if (h.keyword > 0) return true;
+          if (h.rerank !== null) return h.rerank >= 0.05;
+          return h.vector >= 0.35;
+        }),
+      });
+      if (!probe?.()) return json(filterNoise(await svc.search(query, { scope, limit })));
       return await withProbeGateway(async snapshot => {
         const prof = new Profiler(Date.now());
-        const result = await withProfiler(prof, () => svc.search(query, { scope, limit }));
+        const result = filterNoise(await withProfiler(prof, () => svc.search(query, { scope, limit })));
         const ms = Date.now() - prof.t0;
         if (!probe()) return json(result);
         const timing = result.degraded === null ? searchTiming(prof, ms) : undefined;

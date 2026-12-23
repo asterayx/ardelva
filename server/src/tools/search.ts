@@ -142,7 +142,7 @@ export function searchTool(config: UserConfig): AgentToolDef {
       const engine = argString(args, "engine");
       const cfg = primary && (!engine || !engines.includes(engine)) ? primary : pickService(config, "search", engine);
       if (!cfg && hasDefaultSearch(config)) throw new ToolError("默认搜索暂时不可用，请稍后重试。");
-      if (!cfg) throw new ToolError("还没有配置搜索服务。请告诉用户到 设置 > 网页搜索 中添加（如 Tavily、Brave）。");
+      if (!cfg) throw new ToolError("还没有配置搜索服务。请直接告诉用户到 设置 > 网页搜索 中添加（如 Tavily、Brave），不要用 fetch_webpage 去抓取搜索引擎页面来替代搜索。");
       const run = async (service: ServiceConfig) => {
         ctx.signal?.throwIfAborted();
         const key = await getSecret(ctx, "service."+service.id);

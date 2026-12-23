@@ -340,7 +340,7 @@
 "公开仓库的地址，例如 github.com/anthropics/skills/tree/main/skills/pptx。指到仓库时导入里面所有的技能。" = "Address of a public repo, e.g. github.com/anthropics/skills/tree/main/skills/pptx. Pointing at a whole repo imports every skill in it.";
 "关于" = "About";
 "关于 Ardelva" = "About Ardelva";
-"关于人、组织、项目的事实会写进知识库页面。默认先放进待确认列表；直接写入时页面有历史版本，可以退回。读过网页等外部内容的一轮总是先确认。" = "Facts about people, organizations and projects are written to knowledge base pages. By default they wait for your review; when written directly, the page keeps its version history so you can roll back. Turns that read web pages or other outside content always wait for review.";
+"关于人、组织、项目的事实默认直接写进知识库页面和表格（页面有历史版本、表格有修改记录，都可以退回）；关闭后会先放进待确认列表。读过网页等外部内容的一轮总是先确认。" = "Facts about people, organizations, and projects are written directly to knowledge base pages and tables by default (pages keep version history and tables keep edit logs so you can roll back). Turn this off to review them first. Turns that read web pages or other outside content always wait for review.";
 "关于你" = "About you";
 "关于这个文件" = "About this file";
 "关于这篇" = "About this note";

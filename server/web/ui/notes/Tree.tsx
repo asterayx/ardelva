@@ -1,5 +1,5 @@
-import { isDocument, inbox, importFolder } from "../../../src/notes/documentBrief";
-import { afterImport, recent, autoArchive, useBriefs, briefKey, archive } from "../../lib/documentImports";
+import { isDocument, isInboxDir, importFolder } from "../../../src/notes/documentBrief";
+import { afterImport, recent, autoArchive, useBriefs, briefKey, archive, currentInbox } from "../../lib/documentImports";
 import { compareTreeNodes, isReadme } from "../../lib/libraryOrder";
 import { LibraryMatches } from "./LibrarySearch";
 import { Fragment } from "react";
@@ -116,7 +116,7 @@ async function importDocs(dir: string, files: File[]) {
         continue;
       }
       const direct = isDocument(f.name);
-      const r = await NotesAPI.importFile(f, direct && root ? inbox : dir, (done, total) => useTreeUI.setState({ importing: { name: f.name, index: i, count: files.length, pct: total ? done / total : 0 } }), direct);
+      const r = await NotesAPI.importFile(f, direct && root ? currentInbox() : dir, (done, total) => useTreeUI.setState({ importing: { name: f.name, index: i, count: files.length, pct: total ? done / total : 0 } }), direct);
       if (r.document) {
         useNotes.getState().apply([r.document]);
         afterImport(r.document,root,toast);
@@ -344,17 +344,18 @@ function RecentDocuments({onClose}:{onClose:()=>void}) {
     <button className="btn primary" onClick={()=>{onClose();treeActions.importDocs();}}>{t("继续导入")}</button>
   </>}>
     <label><input type="checkbox" checked={enabled} onChange={e=>setEnabled(autoArchive(e.target.checked))}/> {t("自动生成摘要并归档新导入的 PDF 和演示文稿")}</label>
-    <p className="muted">{t("仅匹配已有目录。无法确定时保留在待整理，指定目录优先。")}</p>
+    <p className="muted">{t("仅匹配已有目录。无法确定时保留在「{dir}」，指定目录优先。", { dir: currentInbox() })}</p>
     {!items.length && <p>{t("此设备暂无导入记录")}</p>}
     {items.map(h=>{
       const n=notes[h.id], state=briefs[briefKey(n)];
       const dir=parentDir(n.path);
-      const target=h.movedRev===n.rev ? inbox : dir===inbox ? state?.data?.folder : undefined;
+      const inboxFolder = currentInbox();
+      const target=h.movedRev===n.rev ? inboxFolder : isInboxDir(dir) ? state?.data?.folder : undefined;
       return <div key={h.id} style={{paddingBlock:10,borderTop:"1px solid var(--hairline)",overflowWrap:"anywhere"}}>
         <button className="row-button" onClick={()=>{onClose();useSidebar.getState().setDrawer(false);navigate("/notes/"+n.id);}}>{baseName(n.path)}
           <div className="muted">{dir} {state?.busy?t("正在分析文档…"):state?.error}</div>
         </button>
-        {target && <button className="btn ghost" onClick={()=>void archive(n,target).catch(fail)}>{target===inbox?t("撤销归档"):t("归档至「{dir}」",{dir:target})}</button>}
+        {target && <button className="btn ghost" onClick={()=>void archive(n,target).catch(fail)}>{isInboxDir(target)?t("撤销归档"):t("归档至「{dir}」",{dir:target})}</button>}
         <button className="btn ghost" onClick={()=>{onClose();treeActions.moveTo(n);}}>{t("移动到…")}</button>
       </div>;
     })}

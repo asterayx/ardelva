@@ -82,22 +82,8 @@ class MathBlockWidget extends WidgetType {
 
 // MARK: Mermaid
 
-const mermaidCache = new Map<string, string>();
-let mermaidSeq = 0;
-let mermaidLoad: Promise<typeof import("mermaid").default> | null = null;
-
-export async function renderMermaid(code: string): Promise<string> {
-  const dark = document.documentElement.dataset.theme === "dark" || (!document.documentElement.dataset.theme && matchMedia("(prefers-color-scheme: dark)").matches);
-  const key = `${dark ? "d" : "l"}:${code}`;
-  const hit = mermaidCache.get(key);
-  if (hit) return hit;
-  mermaidLoad ??= import("mermaid").then((m) => m.default);
-  const mermaid = await mermaidLoad;
-  mermaid.initialize({ startOnLoad: false, securityLevel: "strict", theme: dark ? "dark" : "default", fontFamily: "inherit" });
-  const { svg } = await mermaid.render(`mmd-${++mermaidSeq}`, code);
-  mermaidCache.set(key, svg);
-  return svg;
-}
+import { renderMermaid } from "../../markdown/mermaid";
+export { renderMermaid };
 
 class MermaidWidget extends WidgetType {
   constructor(readonly code: string) { super(); }

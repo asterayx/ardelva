@@ -550,10 +550,16 @@ export class CalendarService {
   /// CalDAV：把存下来的 .ics 展开成每一次
   /// feed：整个订阅是一个文件，事件的 id 要带上 UID 区分
   private async rebuildCalDAV(calId: string, emails: string[], from: number, to: number, feed = false) {
+    const resources = this.sql.exec<{ href: string; etag: string | null; ics: string }>("SELECT href, etag, ics FROM cal_resources WHERE calendar = ?", calId).toArray();
+    const rows = await this.expandCalDAVRows(calId, resources, emails, from, to, feed);
+    this.replaceEvents(calId, rows);
+  }
+
+  private async expandCalDAVRows(calId: string, resources: { href: string; etag: string | null; ics: string }[], emails: string[], from: number, to: number, feed = false): Promise<EventRow[]> {
     const tz = this.d.timeZone();
     const mine = new Set(emails);
     const rows: EventRow[] = [];
-    for (const r of this.sql.exec<{ href: string; etag: string | null; ics: string }>("SELECT href, etag, ics FROM cal_resources WHERE calendar = ?", calId).toArray()) {
+    for (const r of resources) {
       const cal = parseICS(r.ics);
       if (!cal) continue;
       for (const o of occurrences(cal, from, to, tz)) {
@@ -574,7 +580,7 @@ export class CalendarService {
         });
       }
     }
-    this.replaceEvents(calId, rows);
+    return rows;
   }
 
   /// 先把新的事件全部算好，再一次性替换（中间没有 await，Durable Object 里是一个原子写入）：
@@ -585,6 +591,11 @@ export class CalendarService {
   }
 
   private async rebuildGoogle(calId: string, evs: GEvent[], emails: string[]) {
+    const rows = await this.expandGoogleRows(calId, evs, emails);
+    this.replaceEvents(calId, rows);
+  }
+
+  private async expandGoogleRows(calId: string, evs: GEvent[], emails: string[]): Promise<EventRow[]> {
     const tz = this.d.timeZone();
     const mine = new Set(emails);
     const rows: EventRow[] = [];
@@ -607,7 +618,7 @@ export class CalendarService {
         recurring: e.recurringEventId ? 1 : 0, agent: e.extendedProperties?.private?.ardelva === "agent" ? 1 : 0, etag: e.etag ?? null, url: e.htmlLink ?? null,
       });
     }
-    this.replaceEvents(calId, rows);
+    return rows;
   }
 
   private insertEvent(r: EventRow) {
@@ -624,6 +635,41 @@ export class CalendarService {
     const enabled = new Set(this.calendars().filter((c) => c.enabled).map((c) => c.id));
     return this.sql.exec<EventRow>("SELECT * FROM cal_events WHERE start < ? AND end > ? ORDER BY start", to, from).toArray()
       .filter((r) => enabled.has(r.calendar)).map(toEvent).concat(!external&&enabled.has(INTERNAL)?this.internal!.events(from,to,display):[]).sort((a,b)=>a.start-b.start);
+  }
+
+  /// 查询任意时间段：落在默认缓存窗口 [-30d, +120d] 之外时，按需展开本地已存 ICS 并实时查询远端 CalDAV / Google 日历。
+  async eventsInRange(from: number, to: number, display = this.d.timeZone(), external = false): Promise<CalEvent[]> {
+    const base = this.events(from, to, display, external);
+    const now = this.now();
+    if (from >= now - PAST && to <= now + FUTURE) return base;
+    const byId = new Map(base.map((e) => [e.id, e]));
+    const accounts = new Map(this.accounts().map((a) => [a.id, a]));
+    const enabledExternal = this.calendars().filter((c) => c.enabled && c.id !== INTERNAL);
+    for (const c of enabledExternal) {
+      const a = accounts.get(c.account);
+      if (!a) continue;
+      try {
+        let rows: EventRow[] = [];
+        if (a.kind === "ics") {
+          const resources = this.sql.exec<{ href: string; etag: string | null; ics: string }>("SELECT href, etag, ics FROM cal_resources WHERE calendar = ?", c.id).toArray();
+          rows = await this.expandCalDAVRows(c.id, resources, a.emails, from, to, true);
+        } else if (a.kind === "caldav") {
+          const client = await this.davClient(a);
+          const res = await client.events(c.remoteId, from, to);
+          rows = await this.expandCalDAVRows(c.id, res, a.emails, from, to, false);
+        } else {
+          const g = await this.googleClient(a.id);
+          const evs = await g.events(c.remoteId, from, to);
+          rows = await this.expandGoogleRows(c.id, evs, a.emails);
+        }
+        for (const r of rows) {
+          if (r.start < to && r.end > from && !byId.has(r.id)) byId.set(r.id, toEvent(r));
+        }
+      } catch {
+        // 单个外部日历历史/未来查询失败不影响已有缓存与内置日历展示
+      }
+    }
+    return [...byId.values()].sort((a, b) => a.start - b.start);
   }
 
   private row(id: string): EventRow {
@@ -975,8 +1021,8 @@ export class CalendarService {
         const from = Number(q.get("from")), to = Number(q.get("to"));
         if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from || to - from > 100 * 86400_000) throw new CalendarError("时间范围不对");
         if (this.hasAccounts()) void this.syncIfDue(2 * 60_000).catch(() => undefined);
-        // 先展开事件：展开失败的重复日程会记进 problems
-        const events = this.events(from, to, q.get("tz")?zone(q.get("tz")!):this.d.timeZone(),q.get("external")==="1");
+        // 先展开事件：展开失败的重复日程会记进 problems；超出默认同步窗口时按需展开 ICS 或查询远端
+        const events = await this.eventsInRange(from, to, q.get("tz")?zone(q.get("tz")!):this.d.timeZone(),q.get("external")==="1");
         const calendars = this.calendars();
         const include = q.get("external") !== "1" && calendars.some(c => c.id === INTERNAL && c.enabled);
         return json({ problems: include ? this.internal?.problems() : [], incomplete: include && !!this.internal?.incomplete,

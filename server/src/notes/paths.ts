@@ -51,6 +51,26 @@ export function safeFileName(title: string, fallback = "未命名"): string {
   return (s || fallback).slice(0, 80).trim();
 }
 
+/// 从 Markdown 正文提取默认标题：剥离行内格式（粗体、链接、代码等）并按 Unicode 码点截断，避免半截 `**` 或文件名与标题不一致
+export function plainMarkdownTitle(s: string, max = 40): string {
+  const line = s
+    .split("\n")
+    .map((l) => l
+      .trim()
+      .replace(/^#+\s*/, "")
+      .replace(/^>+\s*/, "")
+      .replace(/^(?:[-*+]|\d+\.)\s+/, "")
+      .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+      .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+      .replace(/\[\[([^\]|]+)\|([^\]]+)\]\]/g, "$2")
+      .replace(/\[\[([^\]]+)\]\]/g, "$1")
+      .replace(/[`*_~]+/g, "")
+      .replace(/\s+/g, " ")
+      .trim())
+    .find(Boolean) ?? "";
+  return Array.from(line).slice(0, max).join("").trim();
+}
+
 export interface WikiLink {
   /// 链接目标（不含 #标题 和 |别名），原样
   target: string;

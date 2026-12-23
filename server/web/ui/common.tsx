@@ -270,13 +270,13 @@ export function useContextMenu() {
 
 // MARK: 底部提示（带「撤销」）
 
-const useToasts = create<{ list: { id: number; text: string; undo?: () => void }[] }>(() => ({ list: [] }));
+const useToasts = create<{ list: { id: number; text: string; undo?: () => void; error?: boolean }[] }>(() => ({ list: [] }));
 let toastId = 0;
 
 /// 底部弹一条提示，6 秒后消失；给了 undo 就带「撤销」按钮（也可以按 ⌘Z / Ctrl+Z）
-export function toast(text: string, undo?: () => void) {
+export function toast(text: string, undo?: () => void, opts?: { error?: boolean }) {
   const id = ++toastId;
-  useToasts.setState((s) => ({ list: [...s.list.slice(-2), { id, text, undo }] }));
+  useToasts.setState((s) => ({ list: [...s.list.slice(-2), { id, text, undo, error: opts?.error }] }));
   setTimeout(() => useToasts.setState((s) => ({ list: s.list.filter((x) => x.id !== id) })), 6000);
 }
 
@@ -298,7 +298,7 @@ export function ToastHost() {
   return createPortal(
     <div className="toasts" role="status" aria-live="polite">
       {list.map((x) => (
-        <div key={x.id} className="toast">
+        <div key={x.id} className={x.error ? "toast error" : "toast"} role={x.error ? "alert" : undefined}>
           <span>{x.text}</span>
           {x.undo && <button onClick={() => { dismiss(x.id); x.undo!(); }}>{t("撤销")}</button>}
         </div>

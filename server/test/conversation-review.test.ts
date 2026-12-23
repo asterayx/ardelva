@@ -96,9 +96,56 @@ test("正文查询有界翻页，懒补旧数据、Unicode、编辑及删除一�
   assert.equal(store.searchConversations("修改",false,page.next).hits.length,1);
   store.deleteMessage(old.id);
   assert.deepEqual(db.exec("SELECT id FROM message_search WHERE id=?",old.id).toArray(),[]);
-  assert.equal(store.searchConversations("正文").next, 926);
-  for (let i=0; i<200; i++) store.upsertMessage("C",newMessage("assistant",{text:"正文"}));
-  assert.equal(store.legacySearch("正文"),null,"不能将未完成的 12 批结果当成全集");
+  // #376: 单对话 1024 条命中在当前 1024 扫描窗口内去重，不把同一对话拆成 10+ 页。
+  const dedup = store.searchConversations("正文");
+  assert.equal(dedup.hits.length, 1);
+  assert.equal(dedup.hits[0].id, "C");
+  assert.equal(dedup.next, undefined);
+});
+
+test("#376 高频词集中在单个长对话时按窗口去重，几步即可命中较早对话", () => {
+  const store = new Store(fakeSql());
+  store.init();
+  store.createConversation("OLD");
+  store.upsertMessage("OLD", newMessage("user", { text: "命中目标：较早对话" }));
+  store.createConversation("LONG");
+  for (let i = 0; i < 5000; i++) store.upsertMessage("LONG", newMessage("assistant", { text: `命中目标 #${i}` }));
+  let cursor: number | undefined;
+  const seen = new Set<string>();
+  let steps = 0;
+  do {
+    const page = store.searchConversations("命中目标", false, cursor);
+    for (const h of page.hits) seen.add(h.id);
+    cursor = page.next;
+    steps++;
+  } while (cursor !== undefined && steps < 10);
+  assert.ok(seen.has("LONG") && seen.has("OLD"), "应在少数翻页内同时命中较早对话");
+  assert.ok(steps <= 6, `翻页次数应 <= 6，实际 ${steps}`);
+});
+
+test("#377 Unicode 小写变长（如 İ -> i\\u0307）命中正文仍返回正确片段", () => {
+  const store = new Store(fakeSql());
+  store.init();
+  store.createConversation("U");
+  store.upsertMessage("U", newMessage("user", { text: "İ".repeat(50) + "Café 关键字" }));
+  const hit = store.searchConversations("café").hits[0];
+  assert.ok(hit, "应命中对话");
+  assert.match(hit.snippet, /Café 关键字/);
+});
+
+test("#256 previews 超过 100 个对话分批查询不报错", () => {
+  const store = new Store(fakeSql());
+  store.init();
+  const ids: string[] = [];
+  for (let i = 0; i < 150; i++) {
+    const id = `CONV-${i}`;
+    ids.push(id);
+    store.createConversation(id);
+    store.upsertMessage(id, newMessage("user", { text: `预览内容 ${i}` }));
+  }
+  const map = store.previews(ids);
+  assert.equal(map.size, 150);
+  assert.equal(map.get("CONV-149"), "预览内容 149");
 });
 
 test("统计范围取账号首日午夜，跨夏令时、跨月不多算前一天", () => {

@@ -64,17 +64,34 @@ export function normalizeDate(raw: unknown, time: boolean): string | null {
   return date;
 }
 
-export function parseNumber(raw: unknown): number | null {
+const INT_LITERAL = /^[+-]?\d+$/;
+function cleanNumberInput(raw: unknown): { s: string; scale: number } | null {
   if (raw === null || raw === undefined || raw === "") return null;
-  if (typeof raw === "number") return Number.isFinite(raw) ? raw : null;
-  if (typeof raw === "boolean") return raw ? 1 : 0;
   let s = String(raw).trim().replace(/[,，\s]/g, "").replace(/^[¥$￥€£]|元$/g, "");
   let scale = 1;
   if (s.endsWith("%")) { s = s.slice(0, -1); scale = 0.01; }
   else if (s.endsWith("万")) { s = s.slice(0, -1); scale = 10000; }
   else if (s.endsWith("亿")) { s = s.slice(0, -1); scale = 1e8; }
-  if (!s || isNaN(Number(s))) return null;
-  return Number(s) * scale;
+  return s ? { s, scale } : null;
+}
+
+function isUnsafeIntegerLiteral(s: string): boolean {
+  if (!INT_LITERAL.test(s)) return false;
+  try {
+    const n = BigInt(s);
+    return n > BigInt(Number.MAX_SAFE_INTEGER) || n < BigInt(Number.MIN_SAFE_INTEGER);
+  } catch { return false; }
+}
+
+export function parseNumber(raw: unknown): number | null {
+  if (raw === null || raw === undefined || raw === "") return null;
+  if (typeof raw === "number") return Number.isFinite(raw) ? raw : null;
+  if (typeof raw === "boolean") return raw ? 1 : 0;
+  const cleaned = cleanNumberInput(raw);
+  if (!cleaned) return null;
+  if (cleaned.scale === 1 && isUnsafeIntegerLiteral(cleaned.s)) return null;
+  const n = Number(cleaned.s) * cleaned.scale;
+  return Number.isFinite(n) ? n : null;
 }
 
 export function parseBool(raw: unknown): boolean {
@@ -110,6 +127,12 @@ export function normalizeValue(col: Column, raw: unknown, ctx: NormalizeCtx): Ce
     }
     case "number": {
       if (raw === null || raw === "") return null;
+      if (typeof raw === "string") {
+        const cleaned = cleanNumberInput(raw);
+        if (cleaned && cleaned.scale === 1 && isUnsafeIntegerLiteral(cleaned.s)) {
+          throw new TableError(`「${col.name}」超出整数安全范围（±9007199254740991），如需精确保存长编号请使用文本列`);
+        }
+      }
       const n = parseNumber(raw);
       if (n === null) throw new TableError(`「${col.name}」要填数字，「${String(raw)}」不是数字`);
       return n;

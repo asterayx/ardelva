@@ -273,15 +273,18 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
     useNewPageRequest.getState().take();
     setNewPage(where ? { name: "", dir: where.dir, linkDir: where.linkDir } : { name: "", dir: note ? parentDir(note.path) : "" });
   }, [newRequest]);
-  // 全文搜索（打字停 300 毫秒后）；「tag:xx」或「#xx」按标签筛选
+  // 全文搜索（打字停 300 毫秒后）；「tag:xx」或「#xx」按标签筛选；笔记同步变化或返回列表页后自动刷新结果
   const tagQuery = /^(?:tag:|#)(\S+)$/i.exec(query.trim())?.[1] ?? null;
   useEffect(() => {
     const q = query.trim();
-    if (tagQuery || libraryId || loadingLibrary) { setHits(null); return; }
+    if (tagQuery || libraryId || loadingLibrary || id) { if (!q || tagQuery || libraryId || loadingLibrary) setHits(null); return; }
     if (!q) { setHits(null); return; }
-    const t = setTimeout(() => NotesAPI.search(q).then(setHits).catch(() => setHits([])), 300);
-    return () => clearTimeout(t);
-  }, [query, tagQuery, libraryId, loadingLibrary]);
+    let live = true;
+    const t = setTimeout(() => {
+      NotesAPI.search(q).then((r) => { if (live) setHits(r); }).catch(() => { if (live) setHits([]); });
+    }, 300);
+    return () => { live = false; clearTimeout(t); };
+  }, [query, tagQuery, libraryId, loadingLibrary, notesSeq, id]);
 
   const mdPaths = () => notes.filter((n) => n.kind === "md").map((n) => n.path);
   const open = (n: NoteMeta) => navigate(`/notes/${n.id}`);
@@ -293,8 +296,11 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
 
   const createNote = async (dir: string, title: string, content?: string, template?: NoteMeta, parent?: string, shared?:OrganizationTemplate) => {
     const path = newNotePath(dir, title);
+    // 重名自动追加序号（如「xxx 2」）时，新建页初始正文一级标题与实际文件名保持一致；后续手动改标题仍与文件名解耦
+    const actualTitle = baseName(path);
     let cursor: number | null = null;
-    if (template||shared) { const r = shared?await renderOrganizationTemplate(shared,title):await renderFromTemplate(template!, title); content = r.text; cursor = r.cursor; }
+    if (template||shared) { const r = shared?await renderOrganizationTemplate(shared,actualTitle):await renderFromTemplate(template!, actualTitle); content = r.text; cursor = r.cursor; }
+    else if (content === undefined) { content = `# ${actualTitle}\n\n`; }
     if (parent) {
       const before = content ?? "";
       content = withParent(before, parent, lang);
@@ -681,7 +687,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
       </NotePage>
       {newPage && <NewPageDialog init={newPage} notes={notes} settings={nset} types={pagesIdx.types} onClose={() => setNewPage(null)}
         onDaily={() => { setNewPage(null); void openDaily(); }}
-        onCreate={(r) => act(async () => { await createNote(r.dir, r.name, r.template ? undefined : `# ${r.name}\n\n`, r.template, r.parent,r.shared); setNewPage(null); })} />}
+        onCreate={(r) => act(async () => { await createNote(r.dir, r.name, undefined, r.template, r.parent,r.shared); setNewPage(null); })} />}
       {history && <HistoryModal note={history} onClose={() => setHistory(null)} onRestore={async (content) => {
         if (editor.current && note?.id === history.id) {
           editor.current.replaceAll(content, 0);
@@ -831,12 +837,12 @@ function FilePreview({ note, onMove, onDelete, onOpen }: { note: NoteMeta; onMov
 type HistoryMode = "changes" | "current" | "full";
 
 export type HistorySource = {
-  revisions(): Promise<{rev:number;mtime:number;device:string|null;size:number}[]>;
+  revisions(): Promise<{rev:number;mtime:number;device:string|null;size:number;delta?:number|null}[]>;
   revision(rev:number): Promise<{content:string}>;
   restore?: (content:string) => Promise<void>;
 };
 export function HistoryModal({ note, onClose, source, onRestore }: { note: NoteMeta; onClose: () => void; source?: HistorySource; onRestore?: (content: string) => Promise<void> }) {
-  const [revs, setRevs] = useState<{ rev: number; mtime: number; device: string | null; size: number }[] | null>(null);
+  const [revs, setRevs] = useState<{ rev: number; mtime: number; device: string | null; size: number; delta?: number | null }[] | null>(null);
   const [sel, setSel] = useState<{ rev: number; content: string } | null>(null);
   const [mode, setMode] = useState<HistoryMode>("changes");
   /// 比较的对象：上一个版本 / 现在的内容（按需读取）
@@ -889,7 +895,10 @@ export function HistoryModal({ note, onClose, source, onRestore }: { note: NoteM
           {revs?.map((r) => (
             <button key={r.rev} className={sel?.rev === r.rev ? "active" : ""} onClick={() => (source ? source.revision(r.rev).then(value=>({...value,rev:r.rev})) : NotesAPI.revision(note.id, r.rev)).then(setSel).catch((e) => setError(errorText(e)))}>
               <b>{formatTime(r.mtime)}{r.rev === note.rev ? t("（当前）") : ""}</b>
-              <small>{r.device ?? t("未知设备")} · {formatSize(r.size)}</small>
+              <small>
+                {r.device ?? t("未知设备")} · {formatSize(r.size)}
+                {typeof r.delta === "number" && r.delta !== 0 ? ` (${r.delta > 0 ? `+${r.delta}` : r.delta})` : ""}
+              </small>
             </button>
           ))}
         </div>

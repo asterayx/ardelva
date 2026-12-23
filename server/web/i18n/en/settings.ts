@@ -520,4 +520,7 @@ export const settings: Record<string, string> = {
   "服务器访问不到自己的对外地址": "The server can't reach its own public address",
   "内网、隧道环境里常见，不一定是配错；以下面浏览器这一项为准。": "This is common on internal networks and tunnels and doesn't necessarily mean it's misconfigured; go by the browser check below.",
   "5 秒内没有响应": "no response within 5 seconds",
+  "主题、字体、启动页、实时灰字和编辑器标记只保存在这台浏览器上；语言以及模型、服务、工具和助理设置属于你的账号，在任何设备上修改都会同步到其他设备。": "Theme, font, start page, live ghost text, and editor markers are saved only in this browser. Language, models, services, tools, and assistant settings belong to your account and sync across all your devices.",
+  "可在「MCP 服务器」中管理免费搜索。搜索词会发送给外部服务（{hosts}）。": "Manage free search under “MCP Servers”. Search queries are sent to external services ({hosts}).",
+  "服务器未配置推送密钥，配置后才会推送到手机": "Push notifications aren't configured on this server yet; configure push credentials to receive phone alerts.",
 };

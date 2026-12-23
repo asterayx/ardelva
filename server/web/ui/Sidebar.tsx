@@ -165,6 +165,7 @@ export function Sidebar({ open, demoReader = false, userEmail }: { open: boolean
               </span>
             </div>
             <button className="nav-item" onClick={openToday}><CalendarDays size={16} strokeWidth={1.75} />{t("今日手帐")}</button>
+            <button className="nav-item" onClick={treeActions.trash}><Trash2 size={16} strokeWidth={1.75} />{t("笔记回收站")}</button>
           </nav>
           {pinnedNotes.length > 0 && <div className="conv-list side-recent">
             <div className="side-group-label">{t("已置顶")}</div>

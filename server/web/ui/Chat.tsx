@@ -32,7 +32,8 @@ import { SaveToNote } from "./notes/SaveToNote";
 import { NotesAPI, type NoteMeta } from "../lib/notes";
 import { ClipContext } from "../lib/clipContext";
 import { clipFile, clipLabel } from "../lib/clip";
-import { AuthImage, Lightbox, Modal, TopBar, errorText, formatSize, toast, useConfirm, askConfirm } from "./common";
+import { AuthImage, Lightbox, Modal, TopBar, errorText, formatSize, toast, useConfirm, askConfirm, useEscape } from "./common";
+import { plainMarkdownTitle } from "../../src/notes/paths";
 import { t } from "../lib/i18n";
 import { RUN_CHECK, checkRun, deliver, discardMessage, failedMessage, useOutbox } from "../lib/outbox";
 import symbol from "../symbol.svg";
@@ -118,12 +119,14 @@ export function ConversationMenu({ id, title }: { id: string; title: string }) {
   const [, navigate] = useLocation();
   const confirm = useConfirm();
   const ref = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (!open) return;
     const close = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && setOpen(false);
     window.addEventListener("mousedown", close);
     return () => window.removeEventListener("mousedown", close);
   }, [open]);
+  useEscape(() => { setOpen(false); triggerRef.current?.focus(); }, open);
 
   const pinned = usePins((s) => s.items.some((x) => x.kind === "conv" && x.id.toUpperCase() === id.toUpperCase()));
   const pin = pinMenuItem({ kind: "conv", id }, pinned);
@@ -149,31 +152,32 @@ export function ConversationMenu({ id, title }: { id: string; title: string }) {
     } catch (e) { setRemoveError(errorText(e)); }
     finally { setBusy(false); }
   };
+  const closeRename = () => { setRenaming(null); requestAnimationFrame(() => triggerRef.current?.focus()); };
   const saveRename = async () => {
     if (!renaming?.trim() || busy) return;
     setBusy(true);
     try {
       await API.rename(id, renaming.trim());
-      setRenaming(null);
+      closeRename();
     } catch (e) { toast(errorText(e)); }
     finally { setBusy(false); }
   };
 
   return (
     <div ref={ref} style={{ position: "relative" }}>
-      <button className="icon-btn" onClick={() => setOpen(!open)} aria-label={t("更多")}><MoreHorizontal size={18} /></button>
+      <button ref={triggerRef} className="icon-btn" onClick={() => setOpen(!open)} aria-label={t("更多")} aria-expanded={open} aria-haspopup="menu"><MoreHorizontal size={18} /></button>
       {open && (
         <div className="list" style={{ position: "absolute", right: 0, top: 36, zIndex: 20, minWidth: 140, boxShadow: "var(--shadow)", padding: 4 }}>
           <button className="btn ghost sm" style={{ width: "100%", justifyContent: "flex-start" }} onClick={() => { setOpen(false); pin.run(); }}><pin.icon size={14} />{pin.label}</button>
-          <button className="btn ghost sm" style={{ width: "100%", justifyContent: "flex-start" }} onClick={() => { setOpen(false); setRenaming(title); }}><Pencil size={14} />{t("重命名")}</button>
-          <button className="btn ghost sm" style={{ width: "100%", justifyContent: "flex-start" }} onClick={() => { setOpen(false); setExporting(true); }}><NotebookPen size={14} />{t("存为笔记")}</button>
-          <button className="btn ghost sm" style={{ width: "100%", justifyContent: "flex-start" }} onClick={() => { setOpen(false); setSharing(true); }}><Link2 size={14} />{t("链接分享")}</button>
+          <button className="btn ghost sm" style={{ width: "100%", justifyContent: "flex-start" }} onClick={() => { triggerRef.current?.focus(); setOpen(false); setRenaming(title); }}><Pencil size={14} />{t("重命名")}</button>
+          <button className="btn ghost sm" style={{ width: "100%", justifyContent: "flex-start" }} onClick={() => { triggerRef.current?.focus(); setOpen(false); setExporting(true); }}><NotebookPen size={14} />{t("存为笔记")}</button>
+          <button className="btn ghost sm" style={{ width: "100%", justifyContent: "flex-start" }} onClick={() => { triggerRef.current?.focus(); setOpen(false); setSharing(true); }}><Link2 size={14} />{t("链接分享")}</button>
           <button className="btn ghost sm" style={{ width: "100%", justifyContent: "flex-start", color: "var(--danger)" }} disabled={busy} onClick={() => void remove()}><Trash2 size={14} />{t("删除")}</button>
         </div>
       )}
       {renaming !== null && (
-        <Modal title={t("重命名")} onClose={() => { if (!busy) setRenaming(null); }} actions={<>
-          <button className="btn ghost" disabled={busy} onClick={() => setRenaming(null)}>{t("取消")}</button>
+        <Modal title={t("重命名")} onClose={() => { if (!busy) closeRename(); }} actions={<>
+          <button className="btn ghost" disabled={busy} onClick={closeRename}>{t("取消")}</button>
           <button className="btn primary" disabled={busy || !renaming.trim()} onClick={() => void saveRename()}>{t("保存")}</button>
         </>}>
           <input className="input" autoFocus disabled={busy} value={renaming} onChange={(e) => setRenaming(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) { e.preventDefault(); void saveRename(); } }} />
@@ -218,8 +222,9 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
   const [effort] = useEffortChoice();
   const effortChoices = useEffortChoices();
   const last = messages.at(-1);
-  // 出错后显示「重试」还是提示重新发送：和服务器同一份判断（绑定了文档版本、表格选区、本机内容的提问不能原样重跑）
-  const afterError = last?.isNote && last.noteKind === "error" ? retryPlan(messages).kind : "none";
+  // 出错或取消后显示「重试」还是提示重新发送：和服务器同一份判断（绑定了文档版本、表格选区、本机内容的提问不能原样重跑）
+  const canRetry = !run && ((last?.isNote && (last.noteKind === "error" || last.noteKind === "cancelled")) || (last?.role === "user" && !last.isNote));
+  const afterError = canRetry ? retryPlan(messages).kind : "none";
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const inner = useRef<HTMLDivElement>(null);
@@ -420,7 +425,8 @@ const MessageRow = memo(function MessageRow({ m, convId, onImage, onInsert }: { 
     if (m.providerSetup) return <div className="msg-note msg-note-error" role="alert"><CircleAlert size={15} />
       <Link href="/settings#providers">{m.text}</Link></div>;
     if (m.noteKind === "error") return <div className="msg-note msg-note-error" role="alert"><CircleAlert size={15} /><Markdown text={m.text} className="note-md" /></div>;
-    return <div className="msg-note"><Info size={14} /><Markdown text={m.text} className="note-md" /></div>;
+    const noteText = m.noteKind === "cancelled" && m.text === "已停止生成" ? t("已停止生成") : m.text;
+    return <div className="msg-note"><Info size={14} /><Markdown text={noteText} className="note-md" /></div>;
   }
   if (m.role === "user") {
     const atts = m.attachments ?? [];
@@ -473,7 +479,7 @@ function MessageTools({ convId, m, onInsert }: { convId: string; m: ChatMessage;
   }
   const [saving, setSaving] = useState(false);
   const { result, copy } = useCopyFeedback();
-  const title = m.text.replace(/^#+\s*/gm, "").split("\n").map((l) => l.trim()).find(Boolean)?.slice(0, 40) ?? "";
+  const title = plainMarkdownTitle(m.text, 40);
   // 插入到笔记：这一轮生成的文件（图表、网页…）先复制进笔记附件，一起插入
   const insert = async () => {
     const names = await NotesAPI.chatFiles(convId, m.id).catch(() => [] as string[]);
@@ -698,6 +704,28 @@ function AttachmentCard({ a }: { a: Attachment }) {
 
 // MARK: 任务状态、确认、手机端工具
 
+function localizeRunStatus(status: string): string {
+  if (!status) return t("思考中…");
+  const exact: Record<string, string> = {
+    "准备中…": t("准备中…"),
+    "思考中…": t("思考中…"),
+    "回忆中…": t("回忆中…"),
+    "读取附件…": t("读取附件…"),
+    "连接 MCP 服务器…": t("连接 MCP 服务器…"),
+    "整理上下文…": t("整理上下文…"),
+    "等待确认…": t("等待确认…"),
+    "等待设备处理…": t("等待设备处理…"),
+  };
+  if (status in exact) return exact[status];
+  const tool = /^调用工具 (.+)…$/.exec(status);
+  if (tool) return t("调用工具 {name}…", { name: tool[1] });
+  const retry = /^连接中断，正在重试（(\d+)\/(\d+)）…$/.exec(status);
+  if (retry) return t("连接中断，正在重试（{n}/{total}）…", { n: retry[1], total: retry[2] });
+  const writing = /^正在撰写内容（已写 (.+)）…$/.exec(status);
+  if (writing) return t("正在撰写内容（已写 {size}）…", { size: writing[1] });
+  return status;
+}
+
 function RunFooter({ convId, run, showStatus }: { showStatus: boolean; convId: string; run: RunRecord }) {
   const handled = useStore((s) => s.handled);
   const pending = run.pending.filter(p => !handled[callKey(run, p)] &&
@@ -707,7 +735,7 @@ function RunFooter({ convId, run, showStatus }: { showStatus: boolean; convId: s
       {pending.map((p) => p.kind === "approval"
         ? <ApprovalCard key={callKey(run, p)} identity={callKey(run, p)} convId={convId} p={p} />
         : <ClientCallCard key={callKey(run, p)} identity={callKey(run, p)} convId={convId} p={p} />)}
-      {showStatus && pending.length === 0 && <div className="working"><i />{run.status || t("思考中…")}</div>}
+      {showStatus && pending.length === 0 && <div className="working"><i />{localizeRunStatus(run.status)}</div>}
     </>
   );
 }

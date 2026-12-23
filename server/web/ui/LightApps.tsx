@@ -1,16 +1,17 @@
 import { ShareDialog } from "./LinkSharing";
-import { AppRunDialog, Rebind } from "./AppRun";
-import { useEffect, useState } from "react";
+import { AppRunDialog, Rebind, type AppRunDraft } from "./AppRun";
+import { useCallback, useEffect, useState } from "react";
+import { Link } from "wouter";
 import { ArrowRight, Plus, Sparkles, Table2, X } from "lucide-react";
 import { customerLimit, specialize, type Scenario, fieldKinds, results, type Definition, type Binding, type SavedApp, type Sources } from "../../src/apps/types";
 import type { ActivityPage, TableActivity } from "../../src/tables/types";
 import { useCopyFeedback } from "../lib/useCopyFeedback";
 import { recipientCode } from "../../src/apps/recipient";
-import { api, auth } from "../lib/api";
+import { APIError, api, auth } from "../lib/api";
 import { lang, t } from "../lib/i18n";
 import { NotesAPI } from "../lib/notes";
 import { type AppStart, type Question, useAppStart } from "../lib/lightApps";
-import { Modal, errorText } from "./common";
+import { Modal, errorText, useDraftClose } from "./common";
 import "./light-apps.css";
 
 const kinds = { text:t("文本"), number:t("数字"), date:t("日期"), multiline:t("多行文本") };
@@ -21,6 +22,7 @@ const close = () => useAppStart.setState({start:undefined});
 export function LightApps({ start }: {start:AppStart}) {
   const [sharing,setSharing]=useState(false);
   const [running,setRunning]=useState(false);
+  const [runDrafts,setRunDrafts]=useState<Record<string,AppRunDraft>>({});
   const [apps,setApps] = useState<SavedApp[]>();
   const [current,setCurrent] = useState<SavedApp>();
   const [def,setDef] = useState<Definition>();
@@ -30,9 +32,17 @@ export function LightApps({ start }: {start:AppStart}) {
   const [picked,setPicked] = useState<string[]>([]);
   const [request,setRequest] = useState("");
   const [error,setError] = useState("");
+  const [modelRequired,setModelRequired] = useState(false);
   const [busy,setBusy] = useState(false);
   const [saved,setSaved] = useState(false);
   const library = start.kind==="library" && !def;
+  const dirty = !library && (!!request.trim() || (!!def && !saved));
+  const guardClose = useDraftClose(dirty, busy, close);
+  const runDraftKey = current ? `${current.id}:${current.version}` : "";
+  const saveRunDraft = useCallback((d: AppRunDraft) => {
+    if (!runDraftKey) return;
+    setRunDrafts((prev) => ({ ...prev, [runDraftKey]: d }));
+  }, [runDraftKey]);
   useEffect(()=>{
     let live=true;
     async function load() {
@@ -76,7 +86,7 @@ export function LightApps({ start }: {start:AppStart}) {
   }
   async function submit(action:"generate"|"save"|"copy") {
     if(busy) return;
-    setBusy(true); setError("");
+    setBusy(true); setError(""); setModelRequired(false);
     try {
       if (action==="generate") {
         const data = await api<Pick<SavedApp,"definition"|"bindings">>("POST","/light-apps/generate", {
@@ -88,7 +98,10 @@ export function LightApps({ start }: {start:AppStart}) {
         const app=await api<SavedApp>("POST","/light-apps",{id:base?.id,version:base?.version,definition:def,bindings});
         setCurrent(app); setBindings(app.bindings); setDef(app.definition); setSaved(true);
       }
-    } catch(e) { setError(errorText(e)); }
+    } catch(e) {
+      setModelRequired(e instanceof APIError && e.code === "model_required");
+      setError(errorText(e));
+    }
     finally { setBusy(false); }
   }
   async function removeApp(app:SavedApp) {
@@ -105,9 +118,9 @@ export function LightApps({ start }: {start:AppStart}) {
   const missingTable=requiresTable && bindings.length!==1;
   const canGenerate = !!(selected.length||bindings.length||edits.length) && (!needsRule||!!request.trim());
   if(sharing && current)return <ShareDialog target={{kind:"app",source:current.id,appVersion:current.version}} close={()=>setSharing(false)}/>;
-  if(running && current) return <AppRunDialog app={current} close={close} back={()=>setRunning(false)}/>;
-  return <Modal title={title} onClose={close} protect={!saved && !library} actions={<>
-    <button className="btn" onClick={close}>{t("关闭")}</button>
+  if(running && current) return <AppRunDialog app={current} close={close} back={()=>setRunning(false)} draft={runDrafts[runDraftKey]} onDraft={saveRunDraft}/>;
+  return <Modal title={title} onClose={guardClose} actions={<>
+    <button className="btn" disabled={busy} onClick={guardClose}>{t("关闭")}</button>
     {def && current && <button className="btn" disabled={busy||missingTable||!!request.trim()} onClick={()=>void submit("copy")}>{t("另存为")}</button>}
     {saved && current && <button className="btn primary" disabled={busy||!!request.trim()} onClick={()=>setRunning(true)}>{t("填写并运行")}</button>}
     {def ? !saved && <button className="btn primary" disabled={busy||missingTable||saved||!!request.trim()} onClick={()=>void submit("save")}>{current?t("更新应用"):t("保存应用")}</button>
@@ -124,7 +137,15 @@ export function LightApps({ start }: {start:AppStart}) {
           <small>{t("把接收码发给同事，让对方与你分享轻应用。")}</small>
         </div>}
         {!apps && !error && t("加载中…")}
-        {apps?.length===0 && <p>{t("在助理回答下方或表格的更多菜单中选择「做成小应用」。")}</p>}
+        {apps?.length===0 && (
+          <div>
+            <p>{t("可以从助理回答下方、表格的更多菜单，或日记的表格动态与笔记助理中选择「做成小应用」。")}</p>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 8 }}>
+              <Link href="/" className="btn sm" onClick={close}>{t("前往对话")}</Link>
+              <Link href="/tables" className="btn sm" onClick={close}>{t("前往表格")}</Link>
+            </div>
+          </div>
+        )}
         {apps?.map(a=><div key={a.id} className="la-choice"><button disabled={busy} className="la-card" onClick={()=>{setCurrent(a);setDef(a.definition);setBindings(a.bindings);setSaved(true);}}>
           <strong>{a.definition.name}</strong><small>{outputs[a.definition.output]} · v{a.version}</small><ArrowRight size={16}/>
         </button><button className="btn" disabled={busy} onClick={()=>void removeApp(a)}>{t("删除应用")}</button></div>)}
@@ -189,6 +210,9 @@ export function LightApps({ start }: {start:AppStart}) {
       </fieldset>}
     </div>
     {saved && current && <p role="status">{t("已保存到「我的应用」")} · v{current.version}</p>}
-    {error && <p className="error-text" role="alert">{error}</p>}
+    {error && <p className="error-text" role="alert">
+      {error}
+      {modelRequired && <>{" "}<Link href="/settings#providers" onClick={close}>{t("前往设置 → 模型服务商")}</Link></>}
+    </p>}
   </Modal>;
 }

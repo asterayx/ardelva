@@ -13,7 +13,7 @@ export type { PendingCall, Attachment, ToolCall, RunStepLog } from "../../src/pr
 
 const OWNER_KEY = "ardelva.activeAccount";
 const OFFLINE_PROFILE_KEY = "ardelva.offlineProfile";
-let identity: { userId: string; token: string; local:boolean; synced:boolean; demo:boolean } | undefined;
+let identity: { userId: string; token: string; local:boolean; synced:boolean; demo:boolean; pushConfigured?:boolean } | undefined;
 const storedToken = () => localStorage.getItem(TOKEN_KEY) ?? "";
 const TOKEN_KEY = "ardelva.token";
 /// 用户主动退出过：下次登录让 Logto 重新询问账号，而不是沿用浏览器里还在的 Logto 登录状态
@@ -30,6 +30,7 @@ export const auth = {
   // 已加载的页面始终使用登录时的身份，不能在旧任务里读到另一标签页的新令牌。
   get userId(): string { return identity?.userId ?? ""; },
   get token(): string { return identity?.token ?? storedToken(); },
+  get pushConfigured(): boolean { return identity?.pushConfigured !== false; },
   socketQuery() {
     const params = new URLSearchParams();
     if (this.token) params.set("token", this.token);
@@ -48,6 +49,9 @@ export const auth = {
     return () => window.removeEventListener("storage", check);
   },
   async exchange(token: string): Promise<Me> {
+    if (!token || !/^[\x21-\x7E]+$/.test(token)) {
+      throw new APIError(t("访问令牌格式不正确，请检查是否包含中文、空格或多余字符"), 400);
+    }
     const previous = storedToken();
     const res = await fetch("/api/me", {cache:"no-store", credentials:"same-origin", redirect:"error",
       headers:{authorization:"Bearer " + token, "x-ardelva-browser":"1"}});
@@ -95,8 +99,8 @@ export const auth = {
     localStorage.setItem(key, fresh);
     return fresh;
   },
-  signedIn(userId: string, storage?:string, demo = false, email?: string | null) {
-    identity = { userId, token: storedToken(),local:storage==="local" || (demo && storage!=="sync"), synced:storage==="sync", demo };
+  signedIn(userId: string, storage?:string, demo = false, email?: string | null, pushConfigured?: boolean) {
+    identity = { userId, token: storedToken(),local:storage==="local" || (demo && storage!=="sync"), synced:storage==="sync", demo, pushConfigured };
     localStorage.setItem(OWNER_KEY, userId);
     localStorage.removeItem(SIGNED_OUT_KEY);
     try {
@@ -293,7 +297,7 @@ export async function ndjson(path: string, body: unknown, h: StreamHandlers): Pr
 
 export type ConversationSummary = Conversation & { preview: string; providerSetup?: boolean; run: RunRecord | null };
 
-export interface Me { demoOrg?:string; personalStorage?:string; userId: string; sessionId: string; email: string | null; name: string | null }
+export interface Me { demoOrg?:string; personalStorage?:string; userId: string; sessionId: string; email: string | null; name: string | null; pushConfigured?: boolean }
 export interface Session { expires?: number; id: string; platform: string; name: string; created: number; lastSeen: number; timeZone: string | null; tools: string[]; current: boolean }
 export interface ConfigState { managedPersonal?: boolean; internalAI?: string[]; blocked?: string[]; orgImportable?: string[]; config: UserConfig; rev: number; secretKeys: string[]; org?: ConfigOrgInfo | null }
 
@@ -436,8 +440,9 @@ export const API = {
   },
 
   tasks: () => api<ScheduledTask[]>("GET", "/tasks"),
-  createTask: (t: { title: string; prompt: string; schedule: Schedule; notify: boolean; enabled: boolean }) => api<ScheduledTask>("POST", "/tasks", t),
-  updateTask: (id: string, t: { base?: Partial<ScheduledTask> } & Partial<Pick<ScheduledTask, "title" | "prompt" | "schedule" | "notify" | "enabled">>) => api<ScheduledTask>("PATCH", `/tasks/${id}`, t),
+  task: (id: string) => api<ScheduledTask>("GET", `/tasks/${id}`),
+  createTask: (t: { title: string; prompt: string; schedule: Schedule; timeZone?: string | null; notify: boolean; enabled: boolean }) => api<ScheduledTask>("POST", "/tasks", t),
+  updateTask: (id: string, t: { base?: Partial<ScheduledTask> } & Partial<Pick<ScheduledTask, "title" | "prompt" | "schedule" | "timeZone" | "notify" | "enabled">>) => api<ScheduledTask>("PATCH", `/tasks/${id}`, t),
   deleteTask: (task: ScheduledTask) => api("DELETE", `/tasks/${task.id}?revision=${task.revision ?? 0}`),
   runTask: (id: string) => api("POST", `/tasks/${id}/run`),
 

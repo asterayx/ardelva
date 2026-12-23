@@ -84,7 +84,7 @@ export function TemplatesPage({ menu }: { menu: ReactNode }) {
                   <Link href={`/notes/${n.id}`} className="kb-card-main">
                     <NoteIcon icon={n.icon} size={18} />
                     <div className="kb-card-text">
-                      <b>{tplName(n, settings.templateFolder)}</b>
+                      <b>{t(tplName(n, settings.templateFolder))}</b>
                       <small>
                         {ty?.type ? t("类型：{type}", { type: typeName(ty.type, lang) }) : t("没有设置类型")}
                         {ty?.category ? ` · ${lang === "en" ? CATEGORY_NAMES_EN[ty.category] : ty.category}` : ""}

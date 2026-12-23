@@ -518,12 +518,12 @@ function PoliciesTab({ info, onChanged }: { info: OrgInfo; onChanged: (i: OrgInf
           <Toggle label={t("允许组织库使用个人 API")} disabled={locked} checked={allowed}
             onChange={v=>set({teamPersonalApi:v?"on":"off"})}/>
         </div>
-        <div className="row">
+        <div className="row" style={{ alignItems: "center" }}>
           <div className="row-main">
             <div className="row-title">{t("组织库 API 优先级")}</div>
             <div className="hint">{t("每项能力仅在首选方未配置时使用另一方，调用失败不会自动切换。向量化和后台任务始终使用组织配置。")}</div>
           </div>
-          <select className="select" aria-label={t("组织库 API 优先级")} disabled={!allowed}
+          <select className="select" style={{ width: "auto", flex: "none" }} aria-label={t("组织库 API 优先级")} disabled={!allowed}
             value={allowed ? info.policies.teamApiPriority ?? "personal" : "organization"}
             onChange={e=>set({teamApiPriority:e.target.value==="personal"?"personal":"organization"})}>
             <option value="personal">{t("个人优先")}</option>

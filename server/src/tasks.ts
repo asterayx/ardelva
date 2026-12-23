@@ -53,6 +53,7 @@ export function normalizeSchedule(raw: any, tz: string): Schedule {
       if (Array.isArray(raw.weekdays) && raw.weekdays.length) {
         weekdays = [...new Set<number>(raw.weekdays.map(Number).filter((n: number) => n >= 1 && n <= 7))].sort();
         if (!weekdays.length) throw new ToolError("weekdays 应为 1-7（1 = 周一）");
+        if (weekdays.length === 7) weekdays = null;
       }
       return { type: "daily", time: raw.time.trim(), weekdays };
     }
@@ -69,6 +70,21 @@ export function normalizeSchedule(raw: any, tz: string): Schedule {
     }
   }
   throw new ToolError(`未知的 schedule.type：${raw.type}（once / daily / monthly / interval）`);
+}
+
+function validTimeZone(tz?: string | null): string | null {
+  if (!tz || typeof tz !== "string") return null;
+  const s = tz.trim();
+  if (!s) return null;
+  try { new Intl.DateTimeFormat("en-US", { timeZone: s }); return s; } catch { return null; }
+}
+
+function canonicalSchedule(s: Schedule | undefined): Schedule | undefined {
+  if (!s || s.type !== "daily") return s;
+  const w = Array.isArray(s.weekdays) && s.weekdays.length
+    ? [...new Set(s.weekdays.map(Number).filter((n) => n >= 1 && n <= 7))].sort()
+    : null;
+  return { type: "daily", time: s.time.trim(), weekdays: !w || w.length === 7 ? null : w };
 }
 
 /// 晚于 after 的下一次运行时间；没有下一次时返回 null
@@ -128,12 +144,12 @@ export interface TaskHost {
   timeZone(): string;
   emit(ev: Record<string, unknown>): void;
   /// 在任务对话里以用户身份发出 prompt；对话已有任务在跑时返回 false
-  fire(task: ScheduledTask): boolean;
+  fire(task: ScheduledTask, trigger: "scheduled" | "manual"): boolean;
   /// 有任务的下次运行时间变了，重新安排 alarm
   reschedule(): void;
 }
 
-export interface TaskInput { base?: Partial<ScheduledTask>; title?: string; prompt?: string; schedule?: unknown; notify?: boolean; enabled?: boolean }
+export interface TaskInput { base?: Partial<ScheduledTask>; title?: string; prompt?: string; schedule?: unknown; timeZone?: string | null; notify?: boolean; enabled?: boolean }
 
 /// 一次性任务到点时对话正忙：每隔几分钟再试，最多试一天
 const ONCE_RETRY_MS = 5 * 60_000;
@@ -147,7 +163,8 @@ export class TaskService {
   list(): ScheduledTask[] { return this.store.tasks(); }
 
   create(input: TaskInput): ScheduledTask {
-    const tz = this.h.timeZone();
+    const tz = validTimeZone(input.timeZone) ?? this.h.timeZone();
+    if (input.timeZone && !validTimeZone(input.timeZone)) throw new ToolError(`无效的时区：${input.timeZone}`);
     const title = (input.title ?? "").trim().slice(0, 60);
     const prompt = (input.prompt ?? "").trim();
     if (!title) throw new ToolError("缺少 title");
@@ -160,7 +177,7 @@ export class TaskService {
     const conv = this.store.createConversation(convId, `⏰ ${title}`);
     this.h.emit({ type: "conversation", conversation: conv });
     const t: ScheduledTask = {
-      id: crypto.randomUUID().toUpperCase(), title, prompt, schedule,
+      id: crypto.randomUUID().toUpperCase(), title, prompt, schedule, timeZone: tz,
       enabled: input.enabled ?? true, convId, notify: input.notify ?? true, createdAt: now,
       nextRunAt: input.enabled === false ? null : next, lastRunAt: null, lastStatus: null,
     };
@@ -172,11 +189,16 @@ export class TaskService {
   update(id: string, input: TaskInput): ScheduledTask {
     const t = this.store.task(id);
     if (!t) throw new ToolError("定时任务不存在");
-    const tz = this.h.timeZone();
+    if (input.timeZone !== undefined && input.timeZone !== null && !validTimeZone(input.timeZone)) {
+      throw new ToolError(`无效的时区：${input.timeZone}`);
+    }
+    const prevTz = validTimeZone(t.timeZone) ?? this.h.timeZone();
+    const tz = validTimeZone(input.timeZone) ?? prevTz;
     // 先验证所有输入，再修改关联对话或广播事件。
     const schedule = input.schedule != null ? normalizeSchedule(input.schedule, tz) : t.schedule;
     const enabled = input.enabled == null ? t.enabled : !!input.enabled;
-    const recompute = JSON.stringify(schedule) !== JSON.stringify(t.schedule) || enabled !== t.enabled;
+    const recompute = JSON.stringify(canonicalSchedule(schedule)) !== JSON.stringify(canonicalSchedule(t.schedule))
+      || enabled !== t.enabled || tz !== prevTz;
     const next = recompute ? nextRun(schedule, Date.now(), tz) : t.nextRunAt;
     if (recompute && enabled && next === null) throw new ToolError("指定的时间已经过去");
     if (input.title != null && input.title.trim()) {
@@ -188,6 +210,7 @@ export class TaskService {
     if (input.prompt != null && input.prompt.trim()) t.prompt = input.prompt.trim();
     if (input.notify != null) t.notify = !!input.notify;
     t.schedule = schedule;
+    t.timeZone = tz;
     t.enabled = enabled;
     t.nextRunAt = enabled ? next : null;
     this.store.saveTask(t);
@@ -218,7 +241,7 @@ export class TaskService {
   runNow(id: string): { ok: true } | { error: string } {
     const t = this.store.task(id);
     if (!t) return { error: "定时任务不存在" };
-    if (!this.h.fire(t)) return { error: "上一次还没有运行完" };
+    if (!this.h.fire(t, "manual")) return { error: "上一次还没有运行完" };
     t.lastRunAt = Date.now();
     t.lastStatus = null;
     this.store.saveTask(t);
@@ -228,15 +251,15 @@ export class TaskService {
 
   /// alarm 里调用：触发所有到点的任务
   fireDue(now = Date.now()): number {
-    const tz = this.h.timeZone();
+    const fallbackTz = this.h.timeZone();
     let n = 0;
     const due = this.store.dueTasks(now);
     for (const t of due) {
-      const fired = this.h.fire(t);
+      const fired = this.h.fire(t, "scheduled");
       t.lastRunAt = now;
       t.lastStatus = fired ? null : "skipped";
       // 下一次从现在算起（服务停过一段时间时不补跑错过的多次）
-      t.nextRunAt = nextRun(t.schedule, now, tz);
+      t.nextRunAt = nextRun(t.schedule, now, validTimeZone(t.timeZone) ?? fallbackTz);
       if (t.schedule.type === "once") {
         // 对话里还有任务没结束：过几分钟再试，一天之内都没轮到才放弃。直接关掉的话这次提醒就丢了
         if (!fired && now - t.schedule.at < ONCE_RETRY_WINDOW) t.nextRunAt = now + ONCE_RETRY_MS;
@@ -259,16 +282,26 @@ export class TaskService {
     return t;
   }
 
-  /// 时区变化后重算所有下次运行时间
-  recomputeAll() {
+  /// 设备时区变化时保留已有任务的原执行时区，不静默推迟或提前原定计划。
+  recomputeAll(previousTz?: string) {
     const tz = this.h.timeZone();
+    const prev = validTimeZone(previousTz);
     const now = Date.now();
+    let changed = false;
     for (const t of this.store.tasks()) {
+      if (t.timeZone) continue;
+      if (prev) {
+        // 旧版未保存 timeZone 的任务：锁定到变更前的账号时区，避免跨时区登录后静默顺延。
+        t.timeZone = prev;
+        this.store.saveTask(t);
+        continue;
+      }
       if (!t.enabled || t.schedule.type === "once" || t.schedule.type === "interval") continue;
       t.nextRunAt = nextRun(t.schedule, now, tz);
       this.store.saveTask(t);
+      changed = true;
     }
-    this.h.reschedule();
+    if (changed) this.h.reschedule();
   }
 
   private changed(reschedule = true) {
@@ -281,23 +314,35 @@ export class TaskService {
   async handleHTTP(req: Request, seg: string[]): Promise<Response> {
     const json = (d: unknown, status = 200) => new Response(JSON.stringify(d), { status, headers: { "content-type": "application/json; charset=utf-8" } });
     const fail = (error: string, status = 400) => json({ error }, status);
+    const readObject = async <T extends object>(): Promise<T> => {
+      const raw = await req.text();
+      if (!raw.trim()) throw new ToolError("请求体不能为空");
+      let parsed: unknown;
+      try { parsed = JSON.parse(raw); } catch { throw new ToolError("请求体不是合法的 JSON"); }
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new ToolError("请求体应为 JSON 对象");
+      return parsed as T;
+    };
     const m = req.method;
     try {
       if (seg.length === 1) {
         if (m === "GET") return json(this.list());
-        if (m === "POST") return json(this.create(await req.json<TaskInput>()));
+        if (m === "POST") return json(this.create(await readObject<TaskInput>()));
       }
       const id = (seg[1] ?? "").toUpperCase();
       if (seg.length === 2) {
         if (m === "GET") { const t = this.store.task(id); return t ? json(t) : fail("定时任务不存在", 404); }
         if (m === "PATCH") {
-          const input = await req.json<TaskInput>();
+          const input = await readObject<TaskInput>();
           const current = this.store.task(id);
           // 部署前已打开的编辑器即使只改一个字段也会回传整张表单。
           if (current && !input.base && input.title != null && input.prompt != null && input.schedule != null)
             return fail("请刷新页面或升级客户端，核对最新任务后再保存。", 409);
-          if (current && input.base && (["title", "prompt", "enabled", "notify", "schedule"] as const).some(k =>
-            k in input && JSON.stringify(input.base![k]) !== JSON.stringify(current[k]))) {
+          const sameField = (k: "title" | "prompt" | "enabled" | "notify" | "schedule" | "timeZone") => {
+            if (k === "schedule") return JSON.stringify(canonicalSchedule(input.base!.schedule)) === JSON.stringify(canonicalSchedule(current!.schedule));
+            return JSON.stringify(input.base![k]) === JSON.stringify(current![k]);
+          };
+          if (current && input.base && (["title", "prompt", "enabled", "notify", "schedule", "timeZone"] as const).some(k =>
+            k in input && !sameField(k))) {
             return fail("任务已变化，请核对最新内容后再保存。", 409);
           }
           return json(this.update(id, input));

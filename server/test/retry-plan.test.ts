@@ -55,3 +55,19 @@ test("最后一条不是错误提示、没有提问：没有可重试的", () =>
   assert.equal(retryPlan([errorNote()]).kind, "none");
   assert.equal(retryPlan([]).kind, "none");
 });
+
+test("已停止生成（cancelled）与未获得回复的末尾提问都支持重试 (#237 #251)", () => {
+  const cancelNote = newMessage("assistant", { text: "已停止生成", isNote: true, noteKind: "cancelled" });
+  const u = user("帮我总结");
+  const p1 = retryPlan([u, cancelNote]);
+  assert.equal(p1.kind, "retry");
+  if (p1.kind === "retry") assert.deepEqual(p1.remove, [cancelNote.id]);
+
+  const p2 = retryPlan([u]);
+  assert.equal(p2.kind, "retry");
+  if (p2.kind === "retry") {
+    assert.equal(p2.user.id, u.id);
+    assert.deepEqual(p2.remove, []);
+  }
+});
+

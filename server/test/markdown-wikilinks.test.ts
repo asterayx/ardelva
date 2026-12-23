@@ -52,5 +52,7 @@ test("普通链接的去向：没有地址的不当链接，站内表格在应�
   assert.match(html("[园区产品清单](table:tb_1)"), /<a href="">/, "自定义协议渲染成空地址");
   for (const href of ["/tables/tb_1", "tables/tb_1", o + "/tables/tb_1"]) assert.deepEqual(linkKind(href, o), { kind: "table", href: "/tables/tb_1" });
   assert.deepEqual(linkKind("/tables/tb_1?view=v2", o), { kind: "table", href: "/tables/tb_1?view=v2" });
-  for (const href of ["https://example.com/tables/tb_1", "https://example.com/a", "mailto:a@b.c", "/notes/abc", "#user-content-fn-1", "/tables/"]) assert.deepEqual(linkKind(href, o), { kind: "external" });
+  assert.deepEqual(linkKind("/notes/abc", o), { kind: "note", target: "abc" });
+  assert.deepEqual(linkKind("研究/复盘.md", o), { kind: "note", target: "研究/复盘" });
+  for (const href of ["https://example.com/tables/tb_1", "https://example.com/a", "mailto:a@b.c", "#user-content-fn-1", "/tables/"]) assert.deepEqual(linkKind(href, o), { kind: "external" });
 });

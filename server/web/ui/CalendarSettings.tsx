@@ -81,7 +81,7 @@ export function CalendarSection() {
   return (
     <div className="section" id="calendar" tabIndex={-1}>
       <div className="section-head"><h2>{t("日历")}</h2></div>
-      <p className="page-sub" style={{ marginTop: 0 }}>{t("连接后在「日历」页统一查看和修改，助理也能查日程、找空档。手机上的「工具 → 日历」直接读手机自带的日历，不用在这里连接。")}</p>
+      <p className="page-sub" style={{ marginTop: 0 }}>{t("连接后在「日历」页统一查看和修改，助理也能查日程、找空档。手机上的「计划 → 日历」直接读手机自带的日历，不用在这里连接。")}</p>
       <div className="list cal-settings-box">
       {error && <p className="error-text">{error}</p>}
       {notice && <p className="cal-notice" onClick={() => setNotice(null)}>{notice}</p>}
@@ -122,8 +122,8 @@ export function CalendarSection() {
             {s.missed.map((at,i)=><p key={i}>{formatTime(at)}</p>)}
           </details>}
           {s.accounts.length > 0 && <>
-            {!auth.localLibrary&&<div className="cal-pref-row"><span>{t("日程与待办提醒")}<small>{s.devices?.length?t("日程提醒由连接的系统日历发出，这里只推送待办提醒"):t("仅为已同步的事项推送到已授权的 Apple 设备")}</small></span>
-            <Toggle checked={!!s.prefs.planAlerts} onChange={planAlerts=>setPrefs({planAlerts})}/></div>}
+            {!auth.localLibrary&&<div className="cal-pref-row"><span>{t("日程与待办提醒")}<small>{!auth.pushConfigured ? t("服务器未配置推送密钥，配置后才会推送到手机") : s.devices?.length?t("日程提醒由连接的系统日历发出，这里只推送待办提醒"):t("仅为已同步的事项推送到已授权的 Apple 设备")}</small></span>
+            <Toggle disabled={!auth.pushConfigured} checked={auth.pushConfigured && !!s.prefs.planAlerts} onChange={planAlerts=>setPrefs({planAlerts})}/></div>}
             {!auth.localLibrary&&!auth.demoReader&&s.accounts.some(a=>a.id==="internal")&&<CalendarDevices devices={s.devices??[]} changed={devices=>setS({...s,devices})}/>}
             <h4>{t("助理")}</h4>
             <div className="cal-pref-row">

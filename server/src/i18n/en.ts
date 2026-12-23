@@ -3,6 +3,15 @@
 // 写法要和代码里的中文一字不差（包括全角标点）。
 
 const general: Record<string, string> = {
+  "请求体不能为空": "Request body cannot be empty.",
+  "请求体不是合法的 JSON": "Request body is not valid JSON.",
+  "请求体应为 JSON 对象": "Request body must be a JSON object.",
+  "消息内容不能为空": "Message cannot be empty.",
+  "已停止生成": "Generation stopped",
+  "较早的对话内容已压缩为摘要": "Earlier messages were summarized to fit context.",
+  "较早内容压缩失败，本轮仅携带最近消息": "Failed to summarize earlier messages; only recent messages were sent in this turn.",
+  "无效的时区：{tz}": "Invalid time zone: {tz}",
+  "「{col}」超出整数安全范围（±9007199254740991），如需精确保存长编号请使用文本列": "“{col}” exceeds the safe integer range (±9007199254740991). Use a text column for exact long IDs.",
   "请先在设置 → 模型服务商中添加服务商。": "Add a model provider first in Settings → Model providers.",
   "历史消息较多，请刷新页面或升级客户端后分页搜索。": "Too many messages for one search. Refresh the page or upgrade your client to search in pages.",
   "未删除任务。请刷新页面或升级客户端，核对最新内容后重新确认删除。": "Task not deleted. Refresh the page or upgrade your client and review the latest version before confirming deletion again.",

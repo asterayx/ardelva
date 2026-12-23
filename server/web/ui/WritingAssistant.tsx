@@ -130,6 +130,12 @@ export function WritingAssistant({id,path,settings,team,current,apply,close,stan
     }catch(e){fail((e as Error).message);}
     finally{wait(false);report("");}
   }
+  useEffect(()=>{
+    if(!busy && (!result || saved)) return;
+    const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ""; };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  },[busy, result, saved]);
   const disabled=busy||(mode==="images"?!files.length:mode==="minutes"?(!turns.length||!!input.trim()):!input.trim());
   const panel=<div className="writing-assistant">
     <div className="writing-log" ref={log}>
@@ -137,7 +143,7 @@ export function WritingAssistant({id,path,settings,team,current,apply,close,stan
       {team&&<small>{t("当前模型 · 当前文档")}</small>}
       {settings.skill&&<small>{t("推荐技能 · {skill}", { skill: settings.skill })}</small>}
       {turns.map((turn,i)=><div key={i}><strong>{turn.user}</strong><p>{turn.answer}</p></div>)}
-      {partial&&!progress.includes("核对")&&!progress.includes("梳理")&&<p>{partial}</p>}
+      {partial&&progress!==t("核对更正、数字与未决事项")&&progress!==t("梳理讨论记录")&&<p>{partial}</p>}
       {result&&<>
         {result.docs.length>1&&<div className="writing-actions">{result.docs.map((d,i)=>
           <button key={i} className="btn sm" aria-pressed={index===i} onClick={()=>select(i)}>{d.name}</button>)}</div>}

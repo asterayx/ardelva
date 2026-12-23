@@ -1,7 +1,11 @@
 import { parentDir } from "./paths";
+import { existsIn, localName, type NoteLang } from "./lang";
 
 export const isDocument = (path: string) => /\.(pdf|pptx?)$/i.test(path);
 export const inbox = "待整理";
+export const isInboxDir = (dir: string) => /^(待整理|Unsorted)$/i.test(dir);
+export const inboxDir = (lang: NoteLang, paths: Iterable<string> = []) =>
+  localName("unsorted", lang, existsIn(paths));
 
 /// 一次导入的文件夹：导入资料/本机日期 时-分-秒（文件名里不用冒号和点）；同一秒已有同名的加序号
 export function importFolder(now: Date, taken: (dir: string) => boolean): string {
@@ -30,7 +34,7 @@ export function destinations(notes: Iterable<{ path: string; kind: string }>) {
   const dirs = new Set<string>();
   for (const n of notes) {
     for (let p = n.kind === "dir" ? n.path : parentDir(n.path); p; p = parentDir(p)) {
-      if (!/(^|\/)(待整理|导入记录|导入资料|附件|模板|回收站|Attachments|Templates)(\/|$)/i.test(p)) dirs.add(p);
+      if (!/(^|\/)(待整理|Unsorted|导入记录|导入资料|附件|模板|回收站|Attachments|Templates)(\/|$)/i.test(p)) dirs.add(p);
     }
   }
   return [...dirs];

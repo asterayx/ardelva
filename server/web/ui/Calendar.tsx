@@ -101,8 +101,20 @@ export function CalendarPage({ compact }: { compact?: boolean }) {
   useEffect(loadEvents, [loadEvents, version, notesSeq]);
 
   useEffect(() => {
-    if (!compact && new URLSearchParams(location.search).has("date")) history.replaceState(null, "", location.pathname);
-  }, []);
+    if (compact) return;
+    const params = new URLSearchParams(location.search);
+    const target = ymd(anchor);
+    const isToday = target === ymd(startOfDay(Date.now()));
+    if (isToday) {
+      if (!params.has("date")) return;
+      params.delete("date");
+    } else {
+      if (params.get("date") === target) return;
+      params.set("date", target);
+    }
+    const qs = params.toString();
+    history.replaceState(null, "", qs ? `${location.pathname}?${qs}` : location.pathname);
+  }, [anchor, compact]);
 
   const calendars = setup?.calendars ?? [];
   const calById = useMemo(() => new Map(calendars.map((c) => [c.id, c])), [calendars]);
@@ -496,7 +508,7 @@ function Grid({ from, days, events, calById, dues, today: todayStr, selected, on
                       onContextMenu={(ev) => onMenu(ev, orig)}
                       style={{ top, height: h - 2, left: `calc(${(col / n) * 100}% + 1px)`, width: `calc(${100 / n}% - 3px)`, "--c": colorOf(cal) } as React.CSSProperties}>
                       <span className="t">{offset && <small>{offset} </small>}{e.title || t("（无标题）")}</span>
-                      <span className="m">{isDragging ? `${fmtTime(e.start)}–${fmtTime(e.end)}` : fmtTime(orig.start)}{e.location ? ` · ${e.location}` : ""}</span>
+                      <span className="m">{isDragging ? `${fmtTime(e.start)}–${fmtTime(e.end)}` : orig.start < d ? t("续 · 至 {end}", { end: fmtTime(Math.min(orig.end, next)) }) : fmtTime(orig.start)}{e.location ? ` · ${e.location}` : ""}</span>
                       {draggable && <span className="cal-resize" onPointerDown={(ev) => startDrag(ev, orig, "resize", ci)} aria-hidden />}
                     </div>
                   );

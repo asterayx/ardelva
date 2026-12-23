@@ -26,10 +26,11 @@ function DailyBars<T extends { date: string }>({ dates, label, children }: {
   dates: T[]; label: (d: T) => string; children: (d: T) => ReactNode;
 }) {
   const [selected, select] = useState<number>();
+  const active = selected !== undefined && selected < dates.length ? selected : undefined;
   return <>
     <div className="bars">
       {dates.map((d, i) => <button type="button" className="bar" key={d.date}
-        aria-label={label(d)} aria-pressed={selected === i} tabIndex={i === (selected ?? 0) ? 0 : -1}
+        aria-label={label(d)} aria-pressed={active === i} tabIndex={i === (active ?? 0) ? 0 : -1}
         onClick={() => select(i)} onKeyDown={e => {
           const next = e.key === "Home" ? 0 : e.key === "End" ? dates.length - 1
             : e.key === "ArrowLeft" ? Math.max(0, i - 1) : e.key === "ArrowRight" ? Math.min(dates.length - 1, i + 1) : undefined;
@@ -40,7 +41,17 @@ function DailyBars<T extends { date: string }>({ dates, label, children }: {
         }}>{children(d)}</button>)}
     </div>
     <DateAxis dates={dates} />
-    {selected !== undefined && <div className="day-value" role="status">{label(dates[selected])}</div>}
+    {dates.length > 0 && (
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+        <button type="button" className="btn ghost sm" aria-label={t("前一天")}
+          disabled={active === 0}
+          onClick={() => select(active === undefined ? dates.length - 1 : Math.max(0, active - 1))}>←</button>
+        <div className="day-value" role="status">{active !== undefined ? label(dates[active]) : t("点按柱条或左右按钮查看每日明细")}</div>
+        <button type="button" className="btn ghost sm" aria-label={t("后一天")}
+          disabled={active !== undefined && active >= dates.length - 1}
+          onClick={() => select(active === undefined ? dates.length - 1 : Math.min(dates.length - 1, active + 1))}>→</button>
+      </div>
+    )}
   </>;
 }
 
@@ -186,7 +197,7 @@ export function StatsPage({ menu }: { menu: ReactNode }) {
                   <button type="button" className="row run-row" aria-haspopup="dialog" key={r.id} onClick={() => setDetail(r.id)}>
                     <span className="row-main">
                       <span className="row-title" style={{ display: "flex", gap: 8, alignItems: "center" }}>
-                        <span className={`chip ${tone}`}>{label}</span>{formatTime(r.startedAt)}{r.trigger === "scheduled" && <span className="chip">{t("定时")}</span>}
+                        <span className={`chip ${tone}`}>{label}</span>{formatTime(r.startedAt)}{r.trigger === "scheduled" && <span className="chip">{t("定时")}</span>}{r.trigger === "manual" && <span className="chip">{t("手动")}</span>}
                       </span>
                       <span className="row-meta">
                         <span>{r.model}</span><span>{t("{n} 步", { n: r.steps })}</span><span>{t("首字 {t}", { t: ms(r.firstTokenMs) })}</span>

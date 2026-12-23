@@ -457,7 +457,7 @@ function ServicesSection({ state, apply, organization, initialCategory }: { init
           <div className="row">
             <div className="row-main">
               <div className="row-title">{searchDefaults.map(s => s.name).join(" · ")}</div>
-              <div className="hint">{t("可在「MCP 服务器」中管理免费搜索。搜索词会发送给相应服务商。")}</div>
+              <div className="hint">{t("可在「MCP 服务器」中管理免费搜索。搜索词会发送给外部服务（{hosts}）。", { hosts: searchDefaults.map((s) => { try { return new URL(s.url).hostname; } catch { return s.url; } }).join("、") })}</div>
             </div>
           </div>
         ) : <div className="empty">{t("这一类还没有配置")}</div>)}

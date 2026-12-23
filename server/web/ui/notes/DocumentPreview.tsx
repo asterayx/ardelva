@@ -2,8 +2,8 @@ import { ReadingNotes, useReading } from "./ReadingNotes";
 import { createPortal } from "react-dom";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronLeft, ChevronRight, Maximize2, Minimize2, Minus, Plus, Search, Sparkles, FolderInput } from "lucide-react";
-import { inbox } from "../../../src/notes/documentBrief";
-import { autoArchive, archive, briefKey, loadBrief, recent, useBriefs } from "../../lib/documentImports";
+import { isInboxDir } from "../../../src/notes/documentBrief";
+import { autoArchive, archive, briefKey, currentInbox, loadBrief, recent, useBriefs } from "../../lib/documentImports";
 import { openReader, type Reader } from "../../lib/documentReader";
 import { t } from "../../lib/i18n";
 import { baseName, parentDir, type NoteMeta } from "../../lib/notes";
@@ -122,8 +122,8 @@ export function DocumentPreview({note,onMove,ask,children}:{note:NoteMeta;onMove
         : <div className="doc-path"><FolderInput size={16}/>{dir||t("根目录")}</div>}
       <h2>{baseName(note.path)}</h2>
       <div className="doc-meta">{formatSize(note.size)} · {formatTime(note.mtime)}</div>
-      {undo && <button className="btn ghost" onClick={()=>move(inbox)}>{t("撤销归档")}</button>}
-      {dir===inbox && data?.folder && <button className="btn ghost" onClick={()=>move(data.folder!)}>{t("归档至「{dir}」",{dir:data.folder})}</button>}
+      {undo && <button className="btn ghost" onClick={()=>move(currentInbox())}>{t("撤销归档")}</button>}
+      {isInboxDir(dir) && data?.folder && <button className="btn ghost" onClick={()=>move(data.folder!)}>{t("归档至「{dir}」",{dir:data.folder})}</button>}
       <section className="doc-summary">
         <strong><Sparkles size={17}/>{data?.ai?t("AI 摘要"):data?t("原文摘录"):t("文档摘要")}</strong>
         {state?.busy && <p role="status">{t("正在分析文档…")}</p>}

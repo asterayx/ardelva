@@ -215,8 +215,8 @@ export interface ChatMessage {
   isError: boolean;
   isNote: boolean;
   fromShare?: boolean;
-  /// max_steps：到了步数上限，可以回复「继续」；error：任务出错结束，可以重试（POST /conversations/:id/retry）
-  noteKind?: "max_steps" | "error";
+  /// max_steps：到了步数上限，可以回复「继续」；error：任务出错结束；cancelled：已停止生成，均可重试（POST /conversations/:id/retry）
+  noteKind?: "max_steps" | "error" | "cancelled";
   providerSetup?: boolean;
   /// 只有可写回编辑器的完整回答才携带原始用户消息 id。
   noteEditFor?: string;
@@ -312,6 +312,8 @@ export interface ScheduledTask {
   /// 每次触发时发给助理的内容
   prompt: string;
   schedule: Schedule;
+  /// 任务创建/修改时绑定的执行时区（IANA 名称）；缺省沿用账号时区
+  timeZone?: string | null;
   enabled: boolean;
   /// 任务专用的对话，每次运行的结果都追加在这里
   convId: string;
@@ -352,7 +354,7 @@ export interface RunClientTiming { platform: string; ackMs: number | null; first
 export interface RunLog {
   id: string;
   convId: string;
-  trigger: "user" | "scheduled";
+  trigger: "user" | "scheduled" | "manual";
   model: string;
   startedAt: number;
   endedAt: number | null;
@@ -445,7 +447,9 @@ export interface RunRecord {
   /// 本机笔记写入只交给发起任务的浏览器。
   localLibraryId?: string;
   /// 触发方式
-  trigger?: "user" | "scheduled";
+  trigger?: "user" | "scheduled" | "manual";
+  /// 本轮用户已明确允许访问的外部域名，避免同一域名反复弹窗确认
+  approvedHosts?: string[];
   /// 当前这一步模型发出的全部工具调用，以及已经拿到的结果（全部到齐后按顺序写入对话）
   calls: ToolCall[];
   results: Record<string, ToolResultRecord>;

@@ -48,7 +48,7 @@ function TodoScreen({mail = false}: {mail?:boolean}) {
   const open = (task: TaskItem) => openTask((to) => post("nav", { href: to, line: to === `/notes/${task.noteId}` ? task.line : undefined }), task);
   return (
     <div className="page plan-page">
-      <div className="plan-single"><TodoPanel key={String(mail)} mail={mail} onOpen={open} /></div>
+      <div className="plan-single"><TodoPanel key={String(mail)} mail={mail} native onOpen={open} /></div>
     </div>
   );
 }

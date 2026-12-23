@@ -15,6 +15,9 @@ import { TASK_MIME, pickDate, plainTask, quickDates, recurrenceLabel, relDateLab
 import { t as tr } from "../../lib/i18n";
 import { mailTaskTarget } from "../../../src/notes/mailTasks";
 import { baseName } from "../../lib/notes";
+import { Link } from "wouter";
+import { MailAPI } from "../../lib/mail";
+import { shell } from "../../lib/shell";
 import { errorText, toast, typingTarget, useContextMenu, type MenuItem } from "../common";
 
 export const relDate = relDateLabel;
@@ -126,9 +129,10 @@ export function TodoRetry({ error }: { error: string }) {
   return <div className="todo-err" role="alert">{error} <button className="btn sm" onClick={() => void useTodos.getState().refresh()}>{tr("重试")}</button></div>;
 }
 
-export function TodoPanel({ onOpen, mail = false, onSelection }: {
+export function TodoPanel({ onOpen, mail = false, native = false, onSelection }: {
   onOpen: (t: TaskItem) => void;
   mail?: boolean;
+  native?: boolean;
   onSelection?: (task: TaskItem | undefined) => void;
 }) {
   const { tasks: all, today, loaded, error, closed, setClosed } = useTodoSync();
@@ -171,6 +175,14 @@ export function TodoPanel({ onOpen, mail = false, onSelection }: {
   const keys = useTaskKeys(visible, onOpen, today, !!onSelection);
   const current = visible.find(t => taskKey(t) === keys.sel);
   useEffect(() => onSelection?.(current), [current, onSelection]);
+  const [mailConnected, setMailConnected] = useState<boolean | null>(null);
+  const emptyMail = mail && loaded && groups.size === 0 && !doneToday.length;
+  useEffect(() => {
+    if (!emptyMail || native || shell) return;
+    let live = true;
+    MailAPI.setup().then((s) => { if (live) setMailConnected((s.accounts?.length ?? 0) > 0); }).catch(() => { if (live) setMailConnected(true); });
+    return () => { live = false; };
+  }, [emptyMail, native]);
   if (!loaded && error) return <TodoRetry error={error} />;
   if (!loaded) return <div className="empty">{tr("正在载入待办…")}</div>;
   const section = (k: string, label: string, list: TaskItem[], cls = "") => (
@@ -200,7 +212,16 @@ export function TodoPanel({ onOpen, mail = false, onSelection }: {
         {capture&&<ActionEditor close={()=>setCapture(false)}/>}
       </div>}
       {error && <TodoRetry error={error} />}
-      {groups.size === 0 && !doneToday.length && <div className="empty">{mail ? tr("暂无需要跟进的重要邮件") : tr("暂无待办。在笔记里写「- [ ] 交报价单」即可添加。")}</div>}
+      {groups.size === 0 && !doneToday.length && (
+        mail && mailConnected === false ? (
+          <div className="empty" style={{ display: "grid", gap: 10, justifyItems: "center" }}>
+            <span>{tr("还没有连接邮箱。连接后，需要跟进的重要邮件会出现在这里。")}</span>
+            <Link className="btn primary sm" href="/settings#mail">{tr("去设置邮件")}</Link>
+          </div>
+        ) : (
+          <div className="empty">{mail ? tr("暂无需要跟进的重要邮件") : tr("暂无待办。在笔记里写「- [ ] 交报价单」即可添加。")}</div>
+        )
+      )}
       {GROUP_ORDER.filter((k) => groups.has(k)).map((k) => section(k, tr(GROUP_LABEL[k]), groups.get(k)!, k))}
       {doneToday.length > 0 && section("done", tr("今天完成"), doneToday, "done")}
       {hidden > 0 && <p className="todo-hidden">{tr("另有 {n} 条还没到开始日期（🛫）", { n: hidden })}</p>}
@@ -215,7 +236,16 @@ export function TaskQueryView({ query, onOpen }: { query: string; onOpen?: (t: T
   return <TaskResults {...{query,onOpen,tasks,today,loaded,error}}/>;
 }
 export function TaskResults({query,onOpen,tasks,today,loaded,error,readOnly}:{query:string;onOpen?:(t:TaskItem)=>void;tasks:TaskItem[];today:string;loaded:boolean;error?:string|null;readOnly?:boolean}){
+  const isTemplate = /\{\{[^{}]+\}\}/.test(query);
   const r = useMemo(() => runTaskQuery(tasks, query, today), [tasks, query, today]);
+  if (isTemplate) {
+    return (
+      <div className="todo-query">
+        <div className="todo-query-head">{tr("待办查询")}</div>
+        <div className="muted">{tr("模板占位查询，按此模板新建页面后将自动填入实际条件并显示待办")}</div>
+      </div>
+    );
+  }
   return (
     <div className="todo-query">
       <div className="todo-query-head">{tr("待办查询")}{loaded && <small>{r.tasks.length < r.total ? tr("{total} 条，显示 {n} 条", { total: r.total, n: r.tasks.length }) : tr("{total} 条", { total: r.total })}</small>}</div>
