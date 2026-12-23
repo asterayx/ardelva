@@ -9,7 +9,9 @@ const axe = readFileSync(createRequire(import.meta.url).resolve("axe-core/axe.mi
 const dev = await startDevServer(Number(process.env.WEB_PORT ?? 18798), "a11y-tester");
 const browser = await launchBrowser();
 try {
-  const { note } = await dev.api("PUT", "/notes/file", { path: "项目/无障碍.md", baseRev: 0, content: "# 无障碍\n\n正文，[[项目]]\n\n- [ ] 准备材料 📅 2026-12-23\n- [x] 已完成的事\n" });
+  // 到期日用今天和昨天：「今天到期」「已过期」的日期颜色每次都查到（写死日期时查到哪种要看哪天跑）
+  const day = (offset) => { const d = new Date(Date.now() + offset * 86400000); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+  const { note } = await dev.api("PUT", "/notes/file", { path: "项目/无障碍.md", baseRev: 0, content: `# 无障碍\n\n正文，[[项目]]\n\n- [ ] 准备材料 📅 ${day(0)}\n- [ ] 过期的事 📅 ${day(-1)}\n- [x] 已完成的事\n` });
   const context = await browser.newContext({ locale: "zh-CN", viewport: { width: 1366, height: 820 } });
   const page = await context.newPage();
   page.setDefaultTimeout(15000);
