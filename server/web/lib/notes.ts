@@ -76,7 +76,7 @@ const q = (o: Record<string, string | number | undefined | null>) =>
   new URLSearchParams(Object.entries(o).filter(([, v]) => v !== undefined && v !== null && v !== "").map(([k, v]) => [k, String(v)])).toString();
 
 /// 这个标签页的标识：服务器据此认出同一个标签页接连上传的各版（同一个浏览器的不同标签页算不同的客户端）
-const TAB_CLIENT = Math.random().toString(36).slice(2, 10);
+export const TAB_CLIENT = Math.random().toString(36).slice(2, 10);
 
 /// 手帐里能交给助理当素材的一条：首页说的那句话（id 是那条用户消息）、所在对话、已经写成的页面（→ [[页面]]）
 export interface JotChat { id: string; convId: string; title: string; time: string | null; text: string; links: string[] }
@@ -96,9 +96,9 @@ export const NotesAPI = {
     upload<ImportResult>(`/notes/import?${q({ name: file.name, folder, direct: direct ? "1" : "0" })}`, file, onProgress),
   read: (id: string) => api<{ note: NoteMeta; content: string | null }>("GET", `/notes/file?${q({ id })}`),
   /// keepalive：页面关掉时也把请求发完（浏览器限制请求体 64 KB，超过时不带这个标记）
-  save: async (body: { id?: string; path: string; baseRev: number; content: string }, opts?: { keepalive?: boolean }) => {
+  save: async (body: { id?: string; path: string; baseRev: number; content: string; client?: string }, opts?: { keepalive?: boolean }) => {
     const keepalive = !!opts?.keepalive && new Blob([body.content]).size < 60_000;
-    const r = await api<SaveResult>("PUT", "/notes/file", { ...body, client: TAB_CLIENT }, keepalive ? { keepalive } : undefined);
+    const r = await api<SaveResult>("PUT", "/notes/file", { ...body, client: body.client ?? TAB_CLIENT }, keepalive ? { keepalive } : undefined);
     useNotes.getState().apply([r.note, ...(r.conflict ? [r.conflict] : [])]);
     return r;
   },

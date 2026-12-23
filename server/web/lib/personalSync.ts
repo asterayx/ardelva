@@ -117,7 +117,15 @@ async function round(user:string, consent:boolean, mass:boolean, restore:boolean
       if (notes.changed || changed) writes.set("sqlite",changed?db.export():beforeTables);
       stage("writer");
       const committed=await withLibrary(user,async store=>{
-        if (await store.read("generation")!==snapshot.generation) return false;
+        if (await store.read("generation")!==snapshot.generation) {
+          // 同步期间本机又有新编辑：不回写旧 sqlite，也不清除 replica.pending；
+          // 但本轮若仅上传确认了远端版本（未改动本地 sqlite），仍应持久化已确认的 remote.notes 游标，
+          // 避免下一轮带着过期 baseRev 反复重传。
+          if (!writes.has("sqlite") && !notes.changed && !changed && writes.has("remote.notes")) {
+            await store.write(new Map([["remote.notes", writes.get("remote.notes")]]));
+          }
+          return false;
+        }
         if (writes.has("sqlite")) await store.read("sqlite");
         await commitLocal(store,db,writes,changed);
         return true;
