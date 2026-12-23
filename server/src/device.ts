@@ -21,7 +21,7 @@ export async function deviceRequest(req:Request, sql:SqlStorage, bucket:R2Bucket
   const prefs=seg[1]==="seed-templates" && req.body ? noteSettings(await req.json<Parameters<typeof noteSettings>[0]>()) : stored ? JSON.parse(stored.v) : undefined;
   let tables: TablesService;
   const notes: NotesService=new NotesService({sql,bucket,timeZone,settings:prefs?()=>prefs:undefined,blobPrefix:()=>"device/",
-    importTables:{create:(name,rows)=>tables.importNew(name,rows,"",true),remove:id=>tables.deleteTable(id)},
+    importTables:{workbook:(base,sheets)=>tables.importWorkbook(base,sheets),create:(name,rows)=>tables.importNew(name,rows,"",true),remove:id=>tables.deleteTable(id)},
     view:async spec=>tables.view(spec), viewVersion:()=>`${tables.seq()}:${notes.seq()}`,
     changed:()=>changed("notes"),index:async()=>{},unindex:()=>{},conversation:()=>null});
   notes.init();

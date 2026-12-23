@@ -1,5 +1,11 @@
 // 表格页（ui/Tables.tsx、ui/TableLinks.tsx）
 export const tables: Record<string, string> = {
+  "导入全部可见工作表并关联数据": "Import all visible sheets and link data",
+  "每张非空工作表单独建表，第一行作为列名。按原有行建立关联，新增行不会自动加入范围。": "Each nonempty sheet becomes a table with its first row as headers. Links use existing rows. New rows are not automatically included.",
+  "可转换 {n} 个公式": "{n} formulas can be converted",
+  "{n} 个公式无法联动，将保留已保存的值或公式文本。": "{n} formulas will keep their saved values or formula text without recalculating.",
+  "仅导入第一张非空可见工作表，不保留公式联动。": "Only the first nonempty visible sheet will be imported, without live formulas.",
+  "已导入 {count} 张表，转换 {n} 个公式": "Imported {count} tables and converted {n} formulas",
   "查看对话": "View chat",
   "这一天还没有表格动态": "No table activity for this day",
   "清除当天动态": "Clear this day",

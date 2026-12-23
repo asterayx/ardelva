@@ -21,6 +21,9 @@ export interface ImportDeps {
   saveFile(path: string, data: Uint8Array, type: string): Promise<void>;
   /// 由目标知识库提供表格存储；失败时回收本次创建的表，不能跨库写入。
   tables?: {
+    workbook?(base: string, sheets: import("../attach/office").WorkbookSheet[]): {
+      tables: {id:string;name:string}[]; summary: {linked:number;staticCells:number};
+    };
     create(name: string, rows: string[][]): { id: string; name: string };
     remove(id: string): void;
   };
@@ -211,8 +214,8 @@ export async function importDocuments(name: string, data: Uint8Array, folder: st
       const created: { id: string; name: string }[] = [];
       try {
         if (!deps.tables) throw new Error("当前知识库暂不支持表格转换，已保留原文件");
-        const sheets = /\.xlsx$/i.test(p.src.path) ? await xlsxSheets(bytes)
-          : [{ name: p.to.split("/").pop()!.replace(/\.md$/i, ""), rows: parseCSV(decodeText(bytes)) }];
+        const excel = /\.xlsx$/i.test(p.src.path) ? await xlsxSheets(bytes) : null;
+        const sheets = excel ?? [{ name: p.to.split("/").pop()!.replace(/\.md$/i, ""), rows: parseCSV(decodeText(bytes)) }];
         const usable = sheets.filter((s) => s.rows.some((r) => r.some((c) => c.trim())));
         if (!usable.length) throw new Error("没有非空工作表，已保留原文件");
         // importNew 会截断超限数据，这里提前拒绝，避免静默丢失。
@@ -220,7 +223,12 @@ export async function importDocuments(name: string, data: Uint8Array, folder: st
           if (sheet.rows.length > LIMITS.rowsPerTable + 1 || sheet.rows.some((r) => r.length > LIMITS.columns))
             throw new Error(`工作表「${sheet.name}」超过表格行列上限，已保留原文件`);
         }
-        for (const sheet of usable) {
+        let report = "各非空工作表已转为表格，第一行作为列名；公式使用已保存的值，格式和原公式保留在原文件中";
+        if (excel && usable.length > 1 && deps.tables.workbook) {
+          const result = deps.tables.workbook(p.to.replace(/\.md$/i, ""), excel.filter(s => usable.includes(s)));
+          created.push(...result.tables.map(({id,name}) => ({id,name})));
+          report = `已导入 ${created.length} 张表，第一行作为列名。已转换 ${result.summary.linked} 个公式，${result.summary.staticCells} 个仅保留保存值或公式文本。原文件已保留。`;
+        } else for (const sheet of usable) {
           const width = Math.max(...sheet.rows.map((r) => r.length));
           const rows = [Array.from({ length: width }, (_, i) => sheet.rows[0]?.[i] ?? ""), ...sheet.rows.slice(1)];
           created.push(deps.tables.create(`${p.to.replace(/\.md$/i, "")} - ${sheet.name}`, rows));
@@ -229,7 +237,7 @@ export async function importDocuments(name: string, data: Uint8Array, folder: st
         await deps.saveNote(p.to, content);
         notes.push(p.to);
         tables.push(...created.map((t) => ({ ...t, path: p.to, source: p.original! })));
-        warnings.push({ name: p.src.path, reason: "各非空工作表已转为表格，第一行作为列名；公式使用已保存的值，格式和原公式保留在原文件中" });
+        warnings.push({ name: p.src.path, reason: report });
       } catch (err) {
         for (const t of created) {
           try { deps.tables!.remove(t.id); }

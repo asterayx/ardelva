@@ -15,7 +15,8 @@ import type { MessageContext } from "../protocol";
 import { type ToolOutput, ToolError, argNumber, argString } from "../tool";
 import { localParts } from "../tasks";
 import { makeXlsx } from "../export/xlsx";
-import { xlsxSheets } from "../attach/office";
+import { importWorkbook, planWorkbook } from "./workbook";
+import { xlsxSheets, type WorkbookSheet } from "../attach/office";
 import { formulaDeps, parseFormula, rewriteRefs, FormulaError, isErr, toText, type Val } from "./formula";
 import { AGG_FNS, Engine, TableError, aggregate, findColumn, isComputed, needColumn, nextChoiceColor, normalizeValue, parseNumber, type AggFn, type DataSource, type NormalizeCtx } from "./engine";
 import { inferType, parseCSV, toCSV } from "./csv";
@@ -1345,14 +1346,19 @@ export class TablesService extends TableReader {
     return { data: new TextEncoder().encode(text), filename: `${safe}.csv`, mimeType: "text/csv" };
   }
 
+  importWorkbook(base: string, sheets: WorkbookSheet[]) {
+    return importWorkbook(this, base, sheets);
+  }
+
   /// 读 CSV / Excel 文件 → 二维文字（Excel 取第一个有内容、没隐藏的工作表，或指定的工作表）
-  async readMatrix(data: Uint8Array, filename: string, sheet?: string): Promise<{ name: string; rows: string[][] }> {
+  async readMatrix(data: Uint8Array, filename: string, sheet?: string): Promise<{ name: string; rows: string[][]; workbook?: WorkbookSheet[] }> {
     const base = filename.replace(/\.[^.]+$/, "");
     if (/\.xlsx$/i.test(filename)) {
       const sheets = await xlsxSheets(data).catch(() => { throw new TableError("读不了这个 Excel 文件"); });
       const pick = (sheet && sheets.find((s) => s.name === sheet)) || sheets.find((s) => !s.hidden && s.rows.length) || sheets[0];
       if (!pick) throw new TableError("Excel 文件里没有工作表");
-      return { name: sheets.length > 1 ? `${base} - ${pick.name}` : base, rows: pick.rows };
+      const visible = sheets.filter(s => !s.hidden && s.rows.some(r => r.some(v => v.trim())));
+      return { workbook: visible, name: sheets.length > 1 ? `${base} - ${pick.name}` : base, rows: pick.rows };
     }
     if (/\.(csv|tsv|txt)$/i.test(filename) || !/\.\w+$/.test(filename)) {
       return { name: base, rows: parseCSV(new TextDecoder().decode(data)) };
@@ -2094,7 +2100,16 @@ export class TablesService extends TableReader {
       const data = new Uint8Array(await req.arrayBuffer());
       if (data.length > 20 * 1024 * 1024) throw new TableError("文件太大（最多 20 MB）");
       const mx = await this.readMatrix(data, filename, url.searchParams.get("sheet") ?? undefined);
-      if (seg[2] === "preview") return json(this.importPreview(mx.name, mx.rows));
+      if (seg[2] === "preview") {
+        const preview = this.importPreview(mx.name, mx.rows);
+        if (mx.workbook && mx.workbook.length > 1) preview.workbook = planWorkbook(mx.workbook).summary;
+        return json(preview);
+      }
+      if (url.searchParams.get("workbook") === "1") {
+        if (!mx.workbook || mx.workbook.length < 2) throw new TableError("没有多个可导入的工作表");
+        const { tables, summary } = this.importWorkbook(filename.replace(/\.xlsx$/i,""), mx.workbook);
+        return json({ ...tables[0], workbook: summary, tableIds: tables.map(t => t.id) });
+      }
       const plan = url.searchParams.get("plan");
       if (plan) {
         let raw: unknown;

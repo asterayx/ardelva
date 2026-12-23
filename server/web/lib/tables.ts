@@ -106,6 +106,7 @@ export const Tables = {
   /// 请助理看预览提整理方案
   suggestImport: (preview: ImportPreview) => api<ImportPlan>("POST", "/tables/import/suggest", { preview }),
   /// 按方案导入成新表
+  importWorkbook: (file: File) => upload<TableMeta>(`/tables/import?filename=${enc(file.name)}&workbook=1`, file),
   importPlan: (file: File, plan: ImportPlan) => upload<TableMeta & { skippedCells?: number }>(`/tables/import?filename=${enc(file.name)}&plan=${enc(JSON.stringify({ ...plan, note: undefined }))}`, file),
   /// 往已有的表里追加
   importInto: (id: string, file: File) => upload<{ added: number; skippedCells: number; unknownColumns: string[] }>(`/tables/${enc(id)}/import?filename=${enc(file.name)}`, file),

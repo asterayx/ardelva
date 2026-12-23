@@ -264,7 +264,7 @@ async function xlsx(zip: ZipReader, capture?: CaptureDocument): Promise<OfficeOu
   const sheets: { name: string; rid: string; hidden: boolean }[] = [];
   walkXML(workbook, {
     start(name, attrs) {
-      if (name === "sheet" && attrs["r:id"]) sheets.push({ name: attrs.name ?? "Sheet", rid: attrs["r:id"], hidden: attrs.state === "hidden" });
+      if (name === "sheet" && attrs["r:id"]) sheets.push({ name: attrs.name ?? "Sheet", rid: attrs["r:id"], hidden: attrs.state === "hidden" || attrs.state === "veryHidden" });
     },
   });
   const targets = new Map<string, string>();
@@ -292,7 +292,15 @@ async function xlsx(zip: ZipReader, capture?: CaptureDocument): Promise<OfficeOu
 }
 
 /// Excel 的每个工作表读成二维文字（导入表格用；日期格式的单元格已转成日期文字）
-export async function xlsxSheets(data: Uint8Array): Promise<{ name: string; hidden: boolean; rows: string[][] }[]> {
+export interface WorkbookSheet {
+  name: string;
+  hidden: boolean;
+  rows: string[][];
+  numbers: number[];
+  formulas: { row: number; col: number; text: string; rowOffset?: number }[];
+}
+
+export async function xlsxSheets(data: Uint8Array): Promise<WorkbookSheet[]> {
   const zip = readZip(data);
   const workbook = await zip.text("xl/workbook.xml");
   if (!workbook) throw new Error("不是有效的 Excel 文档");
@@ -301,16 +309,20 @@ export async function xlsxSheets(data: Uint8Array): Promise<{ name: string; hidd
   const sheets: { name: string; rid: string; hidden: boolean }[] = [];
   walkXML(workbook, {
     start(name, attrs) {
-      if (name === "sheet" && attrs["r:id"]) sheets.push({ name: attrs.name ?? "Sheet", rid: attrs["r:id"], hidden: attrs.state === "hidden" });
+      if (name === "sheet" && attrs["r:id"]) sheets.push({ name: attrs.name ?? "Sheet", rid: attrs["r:id"], hidden: attrs.state === "hidden" || attrs.state === "veryHidden" });
     },
   });
   const targets = new Map<string, string>();
   for (const r of await relationships(zip, "xl/_rels/workbook.xml.rels")) targets.set(r.id, resolve("xl", r.target));
-  const out: { name: string; hidden: boolean; rows: string[][] }[] = [];
+  const out: WorkbookSheet[] = [];
   for (const sheet of sheets) {
     const path = targets.get(sheet.rid);
     const xml = path ? await zip.text(path) : null;
-    if (xml != null) out.push({ name: sheet.name, hidden: sheet.hidden, rows: sheetRows(xml, shared, dateStyles) });
+    if (xml != null) {
+      const numbers: number[] = [], formulas: WorkbookSheet["formulas"] = [];
+      const rows = sheetRows(xml, shared, dateStyles, numbers, formulas);
+      out.push({ name: sheet.name, hidden: sheet.hidden, rows, numbers, formulas });
+    }
   }
   return out;
 }
@@ -364,10 +376,13 @@ function isDateFormat(code: string): boolean {
   return /[yd年月日]/.test(f);
 }
 
-function sheetRows(xml: string, shared: string[], dateStyles: Set<number>, numbers?: number[]): string[][] {
+function sheetRows(xml: string, shared: string[], dateStyles: Set<number>, numbers?: number[], formulas?: WorkbookSheet["formulas"]): string[][] {
   const rows: string[][] = [];
   let cells = new Map<number, string>();
   let ref = "", type = "", style = 0, value = "", formula = "";
+  // Shared Excel formulas store the expression only in the first cell.
+  const masters = new Map<string, { col: number; number: number; text: string }>();
+  let sharedId: string | undefined;
   let inValue = false, inFormula = false, nextCol = 1;
   walkXML(xml, {
     start(name, attrs) {
@@ -377,9 +392,9 @@ function sheetRows(xml: string, shared: string[], dateStyles: Set<number>, numbe
           nextCol = 1;
           numbers?.push(Number(attrs.r) || (numbers.at(-1) ?? 0) + 1);
           break;
-        case "c": ref = attrs.r ?? ""; type = attrs.t ?? ""; style = Number(attrs.s) || 0; value = ""; formula = ""; break;
+        case "c": ref = attrs.r ?? ""; type = attrs.t ?? ""; style = Number(attrs.s) || 0; value = ""; formula = ""; sharedId = undefined; break;
         case "v": case "t": inValue = true; break;
-        case "f": inFormula = true; break;
+        case "f": inFormula = true; sharedId = attrs.t === "shared" ? attrs.si : undefined; break;
       }
     },
     end(name) {
@@ -389,9 +404,17 @@ function sheetRows(xml: string, shared: string[], dateStyles: Set<number>, numbe
         case "c": {
           const col = columnIndex(ref) ?? nextCol;
           nextCol = col + 1;
+          if (formulas && numbers && (formula.trim() || sharedId != null)) {
+            const number = numbers[rows.length];
+            const master = sharedId == null ? undefined : masters.get(sharedId);
+            if (sharedId != null && formula.trim()) masters.set(sharedId, { col, number, text: formula.trim() });
+            const inherited = !formula.trim() && master?.col === col ? master : undefined;
+            formulas.push({ row: rows.length, col: col - 1, text: inherited?.text ?? formula.trim(),
+              rowOffset: inherited ? number - inherited.number : 0 });
+          }
           // 只有公式、没存算好的值（我们自己生成的、openpyxl 等写的表）：给出公式本身，别让合计格变成空的
           const text = cellText(value, type, dateStyles.has(style), shared) || (formula.trim() ? "=" + formula.trim() : "");
-          if (text) cells.set(col, text);
+          if (text || (formulas && sharedId != null)) cells.set(col, text);
           break;
         }
         case "row": {
