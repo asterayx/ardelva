@@ -153,6 +153,8 @@ targets:
       properties:
         CFBundleDisplayName: Ardelva
         ArdelvaCommit: $(ARDELVA_COMMIT)
+        # 录音助手据此判断能否打开 ardelva://note。旧版只处理登录等链接。
+        ArdelvaSupportsNoteLinks: true
         # Noto Sans / Serif（西文）+ Noto Sans SC / Serif SC（中文，只保留常用字），见 Ardelva/Design/Typography.swift
         UIAppFonts:
           - NotoSans-Regular.ttf

@@ -150,7 +150,7 @@ struct ArdelvaApp: App {
                     // ardelva://note?path=… （Mac 录音助手里点「会议笔记」）：只打开文件（不把文件夹当文件预览）；
                     // 刚建的笔记还没同步下来时先同步再打开
                     if url.host == "note", let p = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "path" })?.value {
-                        CloudPush.shared.openNoteLink(p)
+                        CloudPush.shared.openNoteLink(p, exactPath: true)
                     }
                 }
         }
