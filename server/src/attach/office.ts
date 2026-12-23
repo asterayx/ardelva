@@ -293,6 +293,7 @@ async function xlsx(zip: ZipReader, capture?: CaptureDocument): Promise<OfficeOu
 
 /// Excel 的每个工作表读成二维文字（导入表格用；日期格式的单元格已转成日期文字）
 export interface WorkbookSheet {
+  left?: number; // original zero-based column of the first imported field
   relations?: {col:number; target:string; single:boolean; inverse:number}[];
   name: string;
   hidden: boolean;
@@ -323,7 +324,22 @@ export async function xlsxSheets(data: Uint8Array): Promise<WorkbookSheet[]> {
       const numbers: number[] = [], formulas: WorkbookSheet["formulas"] = [];
       const relations: NonNullable<WorkbookSheet["relations"]> = [];
       const rows = sheetRows(xml, shared, dateStyles, numbers, formulas, relations);
-      out.push({ name: sheet.name, hidden: sheet.hidden, rows, numbers, formulas, ...(relations.length ? {relations} : {}) });
+      // Trim only unused leading margins. Keep physical coordinates for formulas.
+      const top=rows.findIndex(r=>r.some(v=>v.trim()));
+      if (top>0) {
+        rows.splice(0,top);
+        numbers.splice(0,top);
+        for (const f of formulas) f.row-=top;
+      }
+      const left=relations.length ? 0 : rows.reduce((min,r)=>{
+        const i=r.findIndex(v=>v.trim());
+        return i<0 ? min : Math.min(min,i);
+      },rows[0]?.length??0);
+      if (left) {
+        for (const r of rows) r.splice(0,left);
+        for (const f of formulas) f.col-=left;
+      }
+      out.push({ name: sheet.name, hidden: sheet.hidden, rows, numbers, formulas, ...(left?{left}:{}), ...(relations.length ? {relations} : {}) });
     }
   }
   return out;

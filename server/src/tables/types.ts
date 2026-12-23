@@ -49,6 +49,10 @@ export interface Column {
   single?: boolean;
   /// 公式（见 formula.ts）
   formula?: string;
+  /// Excel formula cells with explicit numeric or blank exceptions stored on rows.
+  mixed?: boolean;
+  /// Hidden workbook range for exact lookups. No per-row list of foreign IDs.
+  sheetRange?: boolean;
   /// 说明（给助理和用户看）
   description?: string;
 }

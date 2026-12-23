@@ -11,16 +11,17 @@ export function exportWorkbook(svc: TablesService, book: TableMeta) {
   const eng = svc.engine();
   const sheets = new Map(tables.map((t,i)=>{
     const rows = svc.rowsOf(t.id);
-    return [t.id,{t, rows, name:output[i].name, sheet:output[i],
+    const fields=t.columns.filter(c=>!c.sheetRange);
+    return [t.id,{t, fields, rows, name:output[i].name, sheet:output[i],
       prefix:"'"+output[i].name.replaceAll("'","''")+"'!",
       numbers:new Map(rows.map((r,j)=>[r.id,j+2])),
-      cols:new Map(t.columns.map((c,j)=>[c.id,columnName(j)]))}];
+      cols:new Map(fields.map((c,j)=>[c.id,columnName(j)]))}];
   }));
-  for (const {t,rows,cols,sheet} of sheets.values()) {
-    sheet.rows.push(t.columns.map(c=>new WorkbookCell(c.name)));
+  for (const {t,fields,rows,cols,sheet} of sheets.values()) {
+    sheet.rows.push(fields.map(c=>new WorkbookCell(c.name)));
     const formulas = new Map<string,Node>();
     const targets: typeof sheets = new Map();
-    for (const [col,c] of t.columns.entries()) {
+    for (const [col,c] of fields.entries()) {
       if (c.type==="formula" && c.formula) {
         try { formulas.set(c.id,parseFormula(c.formula,eng.resolver(t))); }
         catch { /* broken references retain their displayed value */ }
@@ -29,7 +30,7 @@ export function exportWorkbook(svc: TablesService, book: TableMeta) {
       const target = sheets.get(c.target.table);
       if (!target) continue;
       targets.set(c.id,target);
-      sheet.relations.push({col,target:target.name,single:!!c.single,inverse:target.t.columns.findIndex(x=>x.id===c.inverse)});
+      sheet.relations.push({col,target:target.name,single:!!c.single,inverse:target.fields.findIndex(x=>x.id===c.inverse)});
     }
     for (const [i,r] of rows.entries()) {
       const linked = (rel:string) => {
@@ -61,21 +62,32 @@ export function exportWorkbook(svc: TablesService, book: TableMeta) {
           if (a && b) return "("+a+n.op+b+")";
         }
         if (n.k==="call") {
+          if (n.name==="ROUND" && n.args.length===2) {
+            const a=render(n.args[0]), d=render(n.args[1]);
+            if (a && d) return "ROUND("+a+","+d.replace(/^-\((\d+)\)$/,"-$1")+")";
+          }
           if (n.args.length===1 && n.args[0].k==="lookup") {
             if (["VALUE","CONCAT"].includes(n.name)) return render(n.args[0]);
             const a = render(n.args[0],true,true);
             if (a && ["SUM","AVERAGE","MIN","MAX","COUNT"].includes(n.name)) return n.name+"("+a+")";
           }
           if (n.name==="XLOOKUP" && n.args.length===3 && n.args[0].k==="col") {
+            const [needle,key,result]=n.args;
+            if (key.k==="lookup" && result.k==="lookup" && key.rel===result.rel) {
+              const rel=t.columns.find(c=>c.id===key.rel && c.sheetRange);
+              const dst=rel?.target && "table" in rel.target ? sheets.get(rel.target.table) : undefined;
+              const k=dst?.cols.get(key.target), v=dst?.cols.get(result.target), a=render(needle);
+              if (dst && k && v && a) return `INDEX(${dst.prefix}${v}:${v},MATCH(${a},${dst.prefix}${k}:${k},0))`;
+            }
             const args = n.args.map((a,j)=>render(a,j>0));
             if (args.every(Boolean)) return "_xlfn.XLOOKUP("+args.join(",")+")";
           }
         }
       }
-      sheet.rows.push(t.columns.map(c=>{
+      sheet.rows.push(fields.map(c=>{
         const v = eng.value(t,r,c);
         const cached = typeof v==="number" || typeof v==="boolean" ? v : eng.display(t,c,v);
-        const ast = formulas.get(c.id);
+        const ast = c.mixed && Object.hasOwn(r.values,c.id) ? undefined : formulas.get(c.id);
         let formula = ast && render(ast);
         const link = linked(c.id);
         if (link && link.nums.length<=127) {

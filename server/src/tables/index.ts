@@ -98,12 +98,18 @@ const TYPE_NAMES: Record<ColumnType, string> = {
 class Writer {
   rows = new Map<string, { tableId: string; row: TableRow; isNew: boolean; before?: Record<string, CellValue> }>();
   tables = new Set<string>();
+  private sourceRows=new Map<string,Map<string,TableRow>>();
   constructor(private svc: TablesService) {}
   get(tableId: string, rowId: string): TableRow | null {
     const k = `${tableId}:${rowId}`;
     const hit = this.rows.get(k);
     if (hit) return hit.row;
-    const r = this.svc.rowsOf(tableId).find((x) => x.id === rowId);
+    let source=this.sourceRows.get(tableId);
+    if (!source) {
+      source=new Map(this.svc.rowsOf(tableId).map(r=>[r.id,r]));
+      this.sourceRows.set(tableId,source);
+    }
+    const r=source.get(rowId);
     if (!r) return null;
     const copy: TableRow = { ...r, values: { ...r.values } };
     this.rows.set(k, { tableId, row: copy, isNew: false, before: r.values });
@@ -122,16 +128,23 @@ export abstract class TableReader {
   abstract engine(): Engine;
   protected abstract language(): string | undefined;
 
+  protected pageRows(_id:string,_offset:number,_limit:number):TableRow[]|undefined { return undefined; }
+
   query(tableId: string, q: { view?: string; filters?: ViewFilter[]; match?: "all" | "any"; sorts?: ViewSort[]; search?: string; offset?: number; limit?: number; ids?: string[] }): QueryResult {
     const t = this.need(tableId);
     const eng = this.engine();
     const view = q.view ? t.views.find((v) => v.id === q.view) : null;
+    const offset = Math.max(0, Math.trunc(q.offset ?? 0));
+    const limit = Math.max(1, Math.min(1000, Math.trunc(q.limit ?? 200)));
+    if (!q.ids && !q.search?.trim() && !(q.filters??view?.filters)?.length && !(q.sorts??view?.sorts)?.length &&
+        Number.isSafeInteger(offset) && Number.isSafeInteger(limit)) {
+      const page=this.pageRows(t.id,offset,limit);
+      if (page) return {total:t.rows,rows:page.map(row=>eng.out(t,row))};
+    }
     let rows = eng.select(t, {
       filters: q.filters ?? view?.filters, match: q.match ?? view?.match, sorts: q.sorts ?? view?.sorts, search: q.search,
     });
     if (q.ids) { const s = new Set(q.ids); rows = rows.filter((r) => s.has(r.id)); }
-    const offset = Math.max(0, Math.trunc(q.offset ?? 0));
-    const limit = Math.max(1, Math.min(1000, Math.trunc(q.limit ?? 200)));
     return { total: rows.length, rows: rows.slice(offset, offset + limit).map((r) => eng.out(t, r)) };
   }
 
@@ -310,6 +323,11 @@ export class TablesService extends TableReader {
     const t = this.find(ref);
     if (!t) throw new TableError(`没有找到表格「${ref}」`, 404);
     return t;
+  }
+
+  protected override pageRows(id:string,offset:number,limit:number) {
+    return this.cache.get(id)?.slice(offset,offset+limit) ??
+      this.d.sql.exec<RowDB>("SELECT * FROM tbl_rows WHERE table_id=? AND deleted=0 ORDER BY ord,created LIMIT ? OFFSET ?",id,limit,offset).toArray().map(parseRow);
   }
 
   rowsOf(tableId: string): TableRow[] {
@@ -584,6 +602,7 @@ export class TablesService extends TableReader {
       }
     }
     if (type === "formula") {
+      if (base?.mixed) c.mixed=true;
       c.formula = String(input.formula ?? base?.formula ?? "").trim().slice(0, 2000);
       if (!c.formula) throw new TableError("公式列要写公式");
     }
@@ -597,6 +616,7 @@ export class TablesService extends TableReader {
         c.target = { table: tt.id };
       }
       c.single = !!(input.single ?? base?.single);
+      if (base?.sheetRange) c.sheetRange=true;
       c.inverse = base?.inverse ?? null;
     }
     return c;
@@ -878,7 +898,7 @@ export class TablesService extends TableReader {
     for (const [k, raw] of Object.entries(input)) {
       const col0 = findColumn(meta, k);
       if (!col0) throw new TableError(`表格「${t.name}」里没有「${k}」这一列。现有的列：${t.columns.map((x) => x.name).join("、")}`);
-      if (isComputed(col0)) continue;
+      if (isComputed(col0) || col0.sheetRange) continue;
       const col = { ...col0, choices: choiceAdds.get(col0.id) ?? col0.choices };
       const v = normalizeValue(col, raw, ctx);
       if (col.type === "relation") { this.setLinks(w, meta, col, row.id, (v as string[] | null) ?? []); continue; }
@@ -1416,6 +1436,38 @@ export class TablesService extends TableReader {
     }
     const text = toCSV([m.header, ...m.rows.map((r) => r.map((v) => (typeof v === "boolean" ? (v ? "TRUE" : "FALSE") : String(v))))]);
     return { data: new TextEncoder().encode(text), filename: `${safe}.csv`, mimeType: "text/csv" };
+  }
+
+  addSheetRange(id:string,target:string,label:string) {
+    const t=this.need(id);
+    if (t.columns.length>=LIMITS.columns) throw new TableError("文件超过表格行列上限");
+    const col:Column={id:shortId("c",6),name:this.uniqueColumnName(t,label+" · 关联"),type:"relation",target:{table:target},sheetRange:true};
+    this.saveTable({...t,columns:[...t.columns,col],views:t.views.map(v=>({...v,hidden:[...v.hidden,col.id]}))});
+    return col.id;
+  }
+
+  // Install all calculations together, avoiding one full-table rewrite per column.
+  installSheetFormulas(id:string, formulas:Map<number,{expression:string;active:Set<number>}>, matrix:string[][]) {
+    if (!formulas.size) return;
+    const t=this.need(id);
+    const rows=this.rowsOf(id);
+    const columns=t.columns.map((c,i):Column=>{
+      const f=formulas.get(i);
+      return f ? {id:c.id,name:c.name,type:"formula",formula:f.expression,...(f.active.size<rows.length?{mixed:true}:{})} : c;
+    });
+    const next={...t,columns};
+    this.checkFormulas(next);
+    const w=new Writer(this);
+    rows.forEach((r,i)=>{
+      const row=w.get(id,r.id)!;
+      for (const [j,f] of formulas) {
+        const col=columns[j].id;
+        if (f.active.has(i)) delete row.values[col];
+        else row.values[col]=matrix[i+1][j]?.trim() ? Number(matrix[i+1][j]) : null;
+      }
+    });
+    this.saveTable(next);
+    this.commit(w,{silent:true});
   }
 
   // Only used with newly created sheets. Both ends already have their own columns.

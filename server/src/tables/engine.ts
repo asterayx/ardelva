@@ -271,7 +271,40 @@ export class Engine {
     }
   }
 
+  // One exact-match index per query. Rebuild on the next request so edits,
+  // insertions and moves cannot leave stale key mappings.
+  private indexes=new Map<string,Map<Val,TableRow>>();
+  private sheetLookup(t:TableMeta,row:TableRow,n:Node):Val|undefined {
+    if (n.k!=="call" || n.name!=="XLOOKUP" || n.args.length!==3) return;
+    const [needle,key,result]=n.args;
+    if (needle.k!=="col" || key.k!=="lookup" || result.k!=="lookup" || key.rel!==result.rel) return;
+    const rel=t.columns.find(c=>c.id===key.rel && c.sheetRange);
+    if (!rel?.target || !("table" in rel.target)) return;
+    const target=this.src.table(rel.target.table);
+    const a=t.columns.find(c=>c.id===needle.id), b=target?.columns.find(c=>c.id===key.target), c=target?.columns.find(c=>c.id===result.target);
+    if (!target || !a || !b || !c) return {err:"#REF!"};
+    if (!["text","select","number","date"].includes(b.type)) return;
+    const normalize=(v:Val)=>typeof v==="string"?v.toLowerCase():v;
+    const id=target.id+":"+key.target;
+    let index=this.indexes.get(id);
+    if (!index) {
+      index=new Map();
+      for (const r of this.rowsOf(target.id).values()) {
+        const value=normalize(this.value(target,r,b));
+        if (!index.has(value)) index.set(value,r);
+      }
+      this.indexes.set(id,index);
+    }
+    const value=this.value(t,row,a);
+    if (isErr(value)) return value;
+    if (Array.isArray(value)) return;
+    const hit=index.get(normalize(value));
+    return hit ? this.value(target,hit,c) : {err:"#N/A"};
+  }
+
   private formula(t: TableMeta, row: TableRow, col: Column): Val {
+    const raw=row.values[col.id];
+    if (col.mixed && (raw===null || typeof raw==="number")) return raw;
     const key = `${t.id}:${row.id}:${col.id}`;
     if (this.memo.has(key)) return this.memo.get(key)!;
     if (this.busy.has(key)) return { err: "#CYCLE!" };
@@ -280,7 +313,8 @@ export class Engine {
     this.busy.add(key);
     let v: Val;
     try {
-      v = evaluate(c.node, {
+      const match=this.sheetLookup(t,row,c.node);
+      v = match!==undefined ? match : evaluate(c.node, {
         get: (id) => {
           const cc = t.columns.find((x) => x.id === id);
           return cc ? this.value(t, row, cc) : { err: "#REF!" };
@@ -311,7 +345,7 @@ export class Engine {
     const tc = target?.columns.find((c) => c.id === targetId);
     if (!target || !tc) return [];
     const rows = this.rowsOf(target.id);
-    const ids = Array.isArray(row.values[relId]) ? row.values[relId] as string[] : [];
+    const ids = rel.sheetRange ? rows.keys() : Array.isArray(row.values[relId]) ? row.values[relId] as string[] : [];
     const out: Val[] = [];
     for (const id of ids) {
       const r = rows.get(id);

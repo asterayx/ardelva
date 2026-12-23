@@ -188,16 +188,20 @@ try {
   }
   await go(path);
   const foot=page.locator(".dt-foot");
-  for (const offset of [300,600,900]) {
+  for (const offset of [100,400,700,1000]) {
     const response=page.waitForResponse(r=>r.url().endsWith("/query") && r.request().postDataJSON().offset===offset);
-    await foot.locator("button").click();
+    if (offset===100) await foot.locator("button").click();
+    else {
+      await foot.locator("button:enabled").waitFor();
+      await page.locator(".dt-wrap").evaluate(el=>el.scrollTop=el.scrollHeight);
+    }
     const req=(await response).request().postDataJSON();
     assert.equal(req.limit,300);
   }
   await foot.locator("button").waitFor({state:"hidden"});
   await page.locator(".dt-wrap").evaluate(el=>el.scrollTop=el.scrollHeight);
   await page.getByText("合同2099",{exact:true}).waitFor();
-  const lastPage=page.waitForResponse(r=>r.url().endsWith("/query") && r.request().postDataJSON().offset===900);
+  const lastPage=page.waitForResponse(r=>r.url().endsWith("/query") && r.request().postDataJSON().offset===1000);
   await api("PATCH",path+"/rows/"+first.id,{values:{客户:"合同1000更新"}});
   await lastPage;
   await page.getByText("合同2099",{exact:true}).waitFor();
