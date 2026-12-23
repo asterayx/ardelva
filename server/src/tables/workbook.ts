@@ -5,8 +5,8 @@ import type { TablesService } from "./index";
 import { TableError } from "./engine";
 import { LIMITS, type TableMeta } from "./types";
 
-type Ref = { sheet: number; col: number; rows: number[] };
-type Calculation = { sheet: number; col: number; expression: string; refs: Ref[][]; deps: Set<string> };
+type Ref = { whole?:boolean; sheet: number; col: number; rows: number[] };
+type Calculation = { sheet: number; col: number; expression: string; active:Set<number>; refs: Ref[][]; deps: Set<string> };
 const key = (sheet: number, col: number) => sheet + ":" + col;
 const column = (s: string) => [...s.toUpperCase()].reduce((n,c) => n*26+c.charCodeAt(0)-64,0)-1;
 
@@ -25,16 +25,37 @@ function resolveRows(from: string, to: string, offset: number, positions: Map<nu
 
 // Translate only recognized expressions. Never evaluate code supplied by the workbook.
 function translate(text: string, sheet: number, row: number, sheets: WorkbookSheet[],
-  offset: number, widths: number[], names: Map<string,number>, positions: Map<number,number>[], budget: { left: number }) {
+  offset: number, widths: number[], names: Map<string,number>, positions: Map<number,number>[], budget: { left: number }): {expression:string;refs:Ref[]} | undefined {
   if (text.length > 500 || budget.left < 0) return;
+  // Exact INDEX/MATCH against whole columns. Store one range descriptor
+  // per source sheet, never a copy of all target IDs on every record.
+  const match = /^INDEX\(\s*(?:'((?:[^']|'')+)'|([\p{L}\p{N}_.]+))!\$?([A-Z]{1,3}):\$?\3\s*,\s*MATCH\(\s*\$?([A-Z]{1,3})(\$?)(\d+)\s*,\s*(?:'((?:[^']|'')+)'|([\p{L}\p{N}_.]+))!\$?([A-Z]{1,3}):\$?\9\s*,\s*0\s*\)\s*\)$/iu.exec(text.trim());
+  if (match) {
+    const name = (i:number)=>(match[i]?.replaceAll("''","'") ?? match[i+1]).toLowerCase();
+    const target = names.get(name(1));
+    if (target==null || target===sheet || name(1)!==name(7) ||
+        +match[6]+(match[5]?0:offset)!==sheets[sheet].numbers[row]) return;
+    const local=column(match[4])-(sheets[sheet].left??0);
+    const result=column(match[3])-(sheets[target].left??0), key=column(match[9])-(sheets[target].left??0);
+    if (local<0 || local>=widths[sheet] || Math.min(result,key)<0 || Math.max(result,key)>=widths[target]) return;
+    return {expression:"XLOOKUP(@0,@1,@2)",refs:[
+      {sheet,col:local,rows:[row-1]}, {sheet:target,col:key,rows:[],whole:true}, {sheet:target,col:result,rows:[],whole:true}
+    ]};
+  }
+  const round = /^ROUND\((.+),\s*(-?\d{1,2})\s*\)$/i.exec(text.trim());
+  if (round) {
+    const part = translate(round[1],sheet,row,sheets,offset,widths,names,positions,budget);
+    if (part) return {...part,expression:"ROUND("+part.expression+","+round[2]+")"};
+    return;
+  }
   const lookup = /^(?:_xlfn\.)?(VLOOKUP|XLOOKUP)\((.+)\)$/i.exec(text.trim());
   if (lookup) {
     const args = lookup[2].match(/(?:'[^']*'|[^,'])+|,/g)?.filter(a=>a!==",").map(a=>a.trim()) ?? [];
     if (!args.length || /,,|^,|,$/.test(lookup[2])) return;
     if (!/^\$?[a-z]{1,3}\$?[1-9]\d*$/i.test(args[0])) return;
-    const keyCol = column(args[0].replaceAll("$","").replace(/\d+$/,""));
+    const keyCol = column(args[0].replaceAll("$","").replace(/\d+$/,""))-(sheets[sheet].left??0);
     const keyRow = args[0].match(/(\$?)(\d+)$/)!;
-    if (keyCol >= widths[sheet] || Number(keyRow[2]) + (keyRow[1] ? 0 : offset) !== sheets[sheet].numbers[row]) return;
+    if (keyCol < 0 || keyCol >= widths[sheet] || Number(keyRow[2]) + (keyRow[1] ? 0 : offset) !== sheets[sheet].numbers[row]) return;
     const range = /^(?:'((?:[^']|'')+)'|([\p{L}\p{N}_.]+))!\$?([A-Z]{1,3})(\$?\d+):\$?([A-Z]{1,3})(\$?\d+)$/iu;
     const first = range.exec(args[1] ?? "");
     if (!first) return;
@@ -53,11 +74,12 @@ function translate(text: string, sheet: number, row: number, sheets: WorkbookShe
         first[4] !== other[4] || first[6] !== other[6] || column(first[5]) !== col || column(other[3]) !== column(other[5])) return;
       result = column(other[3]);
     }
-    if (result >= widths[target]) return;
+    result -= sheets[target].left??0;
+    if (col<(sheets[target].left??0) || result<0 || result >= widths[target]) return;
     const rows = resolveRows(first[4],first[6],offset,positions[target],budget);
     if (!rows) return;
     return {expression:"XLOOKUP(@0,@1,@2)",refs:[
-      {sheet,col:keyCol,rows:[row-1]}, {sheet:target,col,rows}, {sheet:target,col:result,rows}
+      {sheet,col:keyCol,rows:[row-1]}, {sheet:target,col:col-(sheets[target].left??0),rows}, {sheet:target,col:result,rows}
     ]};
   }
   const agg = /^(SUM|AVERAGE|MIN|MAX|COUNT)\(\s*([^()]+?)\s*\)$/i.exec(text.trim());
@@ -83,9 +105,10 @@ function translate(text: string, sheet: number, row: number, sheets: WorkbookShe
     if (!m[3]) { expr += m[0]; continue; }
     const name = m[1]?.replaceAll("''","'") ?? m[2];
     const target = name ? names.get(name.toLowerCase()) : sheet;
-    const col = column(m[3]);
-    if (target == null || col >= widths[target]) return;
-    if (m[5] && (!agg || column(m[5]) !== col)) return;
+    if (target==null) return;
+    const col = column(m[3])-(sheets[target].left??0);
+    if (col<0 || col >= widths[target]) return;
+    if (m[5] && (!agg || column(m[5]) !== column(m[3]))) return;
     const rows = resolveRows(m[4],m[6] ?? m[4],offset,positions[target],budget);
     if (!rows || (target === sheet && (rows.length !== 1 || rows[0] !== row-1))) return;
     expr += "@" + refs.length;
@@ -162,19 +185,22 @@ export function planWorkbook(sheets: WorkbookSheet[]) {
       groups.get(f.col)!.push(f);
     }
     for (const [col,group] of groups) {
-      // A formula column must never overwrite a manual value or fill a blank.
-      if (group.length !== s.rows.length-1) continue;
-      const calc: Calculation = {sheet,col,expression:"",refs:[],deps:new Set()};
-      for (const [i,f] of group.entries()) {
-        if (f.row !== i+1) break;
+      // A sparse formula column can contain intentional manual prices, blank
+      // separators and precomputed totals. Keep these as explicit exceptions.
+      const calc: Calculation = {sheet,col,expression:"",active:new Set(),refs:[],deps:new Set()};
+      for (const f of group) {
+        if (f.row<1) continue;
         const part = translate(f.text,sheet,f.row,sheets,f.rowOffset ?? 0,widths,names,positions,budget);
-        if (!part || (i && (part.expression !== calc.expression || part.refs.some((r,j)=>
-          r.sheet !== calc.refs[0][j]?.sheet || r.col !== calc.refs[0][j]?.col)))) break;
+        if (!part || (calc.refs.length && (part.expression !== calc.expression || part.refs.some((r,j)=>
+          r.sheet !== calc.refs[0][j]?.sheet || r.col !== calc.refs[0][j]?.col || r.whole!==calc.refs[0][j]?.whole)))) continue;
         calc.expression = part.expression;
         calc.refs.push(part.refs);
+        calc.active.add(f.row-1);
         for (const ref of part.refs) calc.deps.add(key(ref.sheet,ref.col));
       }
-      if (calc.refs.length === group.length) pending.set(key(sheet,col),calc);
+      if (!calc.refs.length || calc.refs.length!==calc.active.size) continue;
+      if (s.rows.slice(1).some((r,i)=>!calc.active.has(i) && r[col]?.trim() && !Number.isFinite(Number(r[col])))) continue;
+      pending.set(key(sheet,col),calc);
     }
   }
   // Topological order also excludes cycles and dependents of unsupported columns.
@@ -205,13 +231,24 @@ export function importWorkbook(svc: TablesService, base: string, sheets: Workboo
       svc.restoreSheetLinks(tables[sheet],col,tables[target],single,inverse,rows.map(list=>list.map(n=>ids[target][n])));
       links.set(JSON.stringify([sheet,target,rows]),tables[sheet].columns[col].id);
     }
+    const formulas = tables.map(()=>new Map<number,{expression:string;active:Set<number>}>());
     for (const c of ready) {
       const t = tables[c.sheet];
       const expression = c.expression.replace(/@(\d+)/g,(_,index)=>{
         const ref = c.refs[0][Number(index)];
         const source = tables[ref.sheet].columns[ref.col];
         if (ref.sheet === c.sheet) return "{"+source.id+"}";
-        const rows = c.refs.map(row=>row[Number(index)].rows);
+        if (ref.whole) {
+          const signature = "whole:"+key(c.sheet,ref.sheet);
+          let id=links.get(signature);
+          if (!id) {
+            id=svc.addSheetRange(t.id,tables[ref.sheet].id,sheets[ref.sheet].name);
+            links.set(signature,id);
+          }
+          return "{"+id+"."+source.id+"}";
+        }
+        let at=0;
+        const rows = ids[c.sheet].map((_,i)=>c.active.has(i)?c.refs[at++][Number(index)].rows:[]);
         const signature = JSON.stringify([c.sheet,ref.sheet,rows]);
         let id = links.get(signature);
         if (!id) {
@@ -232,8 +269,9 @@ export function importWorkbook(svc: TablesService, base: string, sheets: Workboo
         return lookup;
       });
       if (expression.length>2000) throw new TableError("转换后的公式过长");
-      tables[c.sheet] = svc.updateColumn(t.id,t.columns[c.col].id,{type:"formula",formula:expression});
+      formulas[c.sheet].set(c.col,{expression,active:c.active});
     }
+    formulas.forEach((f,i)=>svc.installSheetFormulas(tables[i].id,f,sheets[i].rows));
     return {tables:svc.groupSheets(base,tables,summary.sheets),summary};
   } catch (e) {
     for (const t of tables.reverse()) svc.deleteTable(t.id);

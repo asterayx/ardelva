@@ -28,6 +28,7 @@ import { t, lang } from "../lib/i18n";
 
 import { tableSource } from "../lib/tables";
 
+const FIRST_PAGE = 100;
 const PAGE = 300;
 const AGENT_KEY = "ardelva.tableAgent";
 
@@ -231,20 +232,21 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
 
   const view: TableView | null = meta ? (meta.views.find((v) => v.id === viewId) ?? meta.views[0] ?? null) : null;
 
-  const loadMeta = useCallback(async () => {
-    try {
-      const m = await Tables.get(id);
-      setMeta(m);
-      setMissing(false);
-    } catch (e) {
-      if ((e as { status?: number }).status === 404) setMissing(true); else setError(errorText(e));
-    }
-  }, [id]);
-  useEffect(() => { void loadMeta(); }, [loadMeta, version]);
-  useEffect(() => { Tables.list().then((r) => setAllTables(r.tables)).catch(() => undefined); }, [listVersion]);
-  // 助理建议的记录：表有变化（包括新的建议、接受、忽略）时重新拉
-  useEffect(() => { Tables.suggestions(id).then((r) => setSuggestions(r.suggestions)).catch(() => undefined); }, [id, version]);
-
+  // One catalog read supplies both the active sheet and its siblings. In
+  // device mode each separate request otherwise reopens the SQLite database.
+  useEffect(() => {
+    let active=true;
+    Tables.list().then(r=>{
+      if (!active) return;
+      setAllTables(r.tables);
+      const current=r.tables.find(t=>t.id===id);
+      setMissing(!current);
+      if (current) setMeta(m=>m && m.seq===current.seq ? m : current);
+      if (r.suggestions && !r.suggestions[id]) setSuggestions(prev=>prev.length ? [] : prev);
+      else Tables.suggestions(id).then(s=>{ if(active) setSuggestions(s.suggestions); }).catch(()=>undefined);
+    }).catch(e=>{ if(active) setError(errorText(e)); });
+    return ()=>{ active=false; };
+  },[id,listVersion]);
   // 行：按视图的筛选和排序，加上搜索；变化后稍等再拉，避免连续变化时反复请求
   const viewKey = view ? JSON.stringify([view.filters, view.match, view.sorts]) : "";
   const [sourceSeq,setSourceSeq] = useState<number>();
@@ -261,7 +263,8 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
     try {
       const query = (offset: number) => Tables.query(id, {
         filters: view.filters, match: view.match, sorts: view.sorts,
-        search: search.trim() || undefined, offset, limit: PAGE,
+        search: search.trim() || undefined, offset,
+        limit: depth<=FIRST_PAGE ? FIRST_PAGE : Math.min(1000,Math.max(PAGE,depth-offset)),
       });
       let r = await query(previous?.rows.length ?? 0);
       if (req !== reqRef.current) return;
@@ -519,7 +522,8 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
         </div>
         {meta.description && <p className="dt-desc">{meta.description}</p>}
         {suggestions.length > 0 && <SuggestionBar tableId={id} list={suggestions} onDone={(sid) => setSuggestions((l) => l.filter((x) => x.id !== sid))} onOpenRow={setRowDialog} />}
-        {(loaded || !rowError) && <Grid selecting={selecting} rowHeight={density.height} loaded={loaded} filtered={!!(filterCount || search)} table={meta} tables={allTables} view={view} columns={columns} rows={rows} selected={selected} setSelected={setSelected}
+        {(loaded || !rowError) && <Grid more={!paging && !rowError && rows.length>0 && rows.length<total
+          ? ()=>void loadRows({rows,seq:sourceSeq}) : undefined} selecting={selecting} rowHeight={density.height} loaded={loaded} filtered={!!(filterCount || search)} table={meta} tables={allTables} view={view} columns={columns} rows={rows} selected={selected} setSelected={setSelected}
           onSave={save} onOpenRow={setRowDialog} onAddRow={addRow}
           onColumnMenu={(el, c) => ctx.open(el, [
             { label: t("编辑列"), icon: Pencil, run: () => setColDialog({ column: c }) },
@@ -596,8 +600,8 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
 
 // MARK: 网格
 
-function Grid({ selecting, rowHeight, loaded, filtered, table, tables, view, columns, rows, selected, setSelected, onSave, onOpenRow, onAddRow, onColumnMenu, onAddColumn, onResize }: {
-  selecting:boolean; rowHeight:number; loaded:boolean; filtered:boolean;
+function Grid({ more, selecting, rowHeight, loaded, filtered, table, tables, view, columns, rows, selected, setSelected, onSave, onOpenRow, onAddRow, onColumnMenu, onAddColumn, onResize }: {
+  more?:()=>void; selecting:boolean; rowHeight:number; loaded:boolean; filtered:boolean;
   table: TableMeta; tables: TableMeta[]; view: TableView; columns: Column[]; rows: RowOut[];
   selected: Set<string>; setSelected: (s: Set<string>) => void;
   onSave: (rowId: string, colId: string, v: unknown) => Promise<void>;
@@ -617,10 +621,36 @@ function Grid({ selecting, rowHeight, loaded, filtered, table, tables, view, col
     observer.observe(box.current!);
     return ()=>observer.disconnect();
   },[]);
+  // Reconcile the real offset after a page/resize as well as on scroll.
+  // WebKit can coalesce scroll events with a layout change.
+  useEffect(()=>{
+    const el=box.current;
+    if (!el) return;
+    let requested=false;
+    const check=()=>{
+      const line=Math.floor(el.scrollTop/rowHeight);
+      if (Math.abs(line-first)>=6) {
+        if(editing && el.contains(document.activeElement))
+          (document.activeElement as HTMLElement).blur();
+        if(picker)setPicker(null);
+        setFirst(line);
+      }
+      if (!requested && more && el.scrollHeight-el.scrollTop-el.clientHeight<=rowHeight*8) {
+        requested=true;
+        more();
+      }
+    };
+    el.addEventListener("scroll",check,{passive:true});
+    check();
+    return ()=>el.removeEventListener("scroll",check);
+  },[more,rowHeight,height,first,editing,picker,rows.length]);
   const windowSize=Math.ceil(height/rowHeight)+24;
   const start=Math.max(0,Math.min(rows.length-windowSize,first-10));
   const end=Math.min(rows.length,start+windowSize);
   const count=columns.length+2;
+  // WebKit can discard empty table rows during virtual scrolling.
+  const spacer=(n:number)=><tr aria-hidden="true"><td colSpan={count}
+    style={{height:n*rowHeight,padding:0,border:0}}/></tr>;
   useEffect(()=>{
     if(box.current)box.current.scrollTop=0;
     setFirst(0);
@@ -646,16 +676,13 @@ function Grid({ selecting, rowHeight, loaded, filtered, table, tables, view, col
 
   return (
     <div className="dt-wrap" data-selecting={selecting||!!selected.size} ref={box} style={{"--pinned":44+(view.widths?.[columns[0]?.id]??188)+"px","--dt-height":rowHeight+"px"} as React.CSSProperties}
-      onScroll={e=>{
-        const line=Math.floor(e.currentTarget.scrollTop/rowHeight);
-        if(Math.abs(line-first)<6)return;
-        if(editing && e.currentTarget.contains(document.activeElement))
-          (document.activeElement as HTMLElement).blur();
-        if(picker)setPicker(null);
-        setFirst(line);
-      }}>
+      >
+      {/* Keep a stable scroll extent while React swaps the spacer and the
+          visible rows. WebKit otherwise clamps the offset to the shorter
+          intermediate table and jumps back to the top. */}
+      <div style={{minHeight:rows.length*rowHeight+36+rowHeight}}>
       <TableGrid {...{view,columns,onColumnMenu,onResize}} rows={rows.slice(start,end)}
-        before={start>0?<tr aria-hidden="true" style={{height:start*rowHeight}}/>:undefined}
+        before={start>0?spacer(start):undefined}
         selected={selected}
         indexHeader={<th className="dt-idx">
               <input type="checkbox" ref={el=>{if(el)el.indeterminate=!allSelected&&selected.size>0;}} aria-label={t("全选")} checked={allSelected} onChange={() => setSelected(allSelected ? new Set() : new Set(rows.map((r) => r.id)))} />
@@ -704,12 +731,13 @@ function Grid({ selecting, rowHeight, loaded, filtered, table, tables, view, col
               <td/>
         </>}
         footer={<>
-          {end<rows.length && <tr aria-hidden="true" style={{height:(rows.length-end)*rowHeight}}/>}
+          {end<rows.length && spacer(rows.length-end)}
           {(!loaded || (!rows.length && filtered)) && <tr><td colSpan={count} className="dt-empty">{loaded?t("没有匹配的记录"):t("正在载入…")}</td></tr>}
           <tr className="dt-new">
             <td className="dt-idx"><button className="icon-btn xs" onClick={onAddRow} aria-label={t("新建行")}><Plus size={14} /></button></td>
             <td colSpan={columns.length + 1}><button className="dt-new-btn" onClick={onAddRow}>{t("新建行")}</button></td>
           </tr></>}/>
+      </div>
       {picker && (
         <Popover anchor={picker.anchor} onClose={() => setPicker(null)} width={picker.col.type === "relation" ? 320 : 260}>
           {picker.col.type === "relation"

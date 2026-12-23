@@ -50,6 +50,8 @@ function valid(item: Change) {
       Array.isArray(d.columns) && d.columns.length > 0 && d.columns.length <= LIMITS.columns &&
       d.columns.every(c => c && /^c[a-z0-9]{6}$/.test(c.id) && typeof c.name === "string" && COLUMN_TYPES.includes(c.type) &&
         (!c.choices || Array.isArray(c.choices) && c.choices.every(x => typeof x?.name === "string")) &&
+        (c.mixed===undefined || (c.mixed===true && c.type==="formula")) &&
+        (c.sheetRange===undefined || (c.sheetRange===true && c.type==="relation" && c.target && "table" in c.target)) &&
         (!c.formula || typeof c.formula === "string")) &&
       new Set(d.columns.map(c => c.id)).size === d.columns.length &&
       Array.isArray(d.views) && d.views.length <= LIMITS.views &&
@@ -76,7 +78,8 @@ function rowValidator(sql: SqlStorage) {
     }
     for (const [id,value] of Object.entries(item.values)) {
       const col = columns.get(id);
-      if (!col || col.type === "formula") return false;
+      if (col?.type==="formula" && col.mixed && (value===null || Number.isFinite(value))) continue;
+      if (!col || col.type === "formula" || col.sheetRange) return false;
       if (value === null) continue;
       try {
         if (!same(value,normalizeValue(col,value,{resolveLink:(_,id)=>id}))) return false;

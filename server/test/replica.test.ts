@@ -222,3 +222,35 @@ test("旧表新增工作表后两个设备同步工作簿和页签，保留原�
   assert.equal(sheets[0].id,t.id);
   assert.deepEqual(sheets[0].views,t.views);
 });
+
+test("跨页 INDEX/MATCH、ROUND、手填价和空行在同步与 Excel 往返后保持一致",async()=>{
+  const {makeXlsx}=await import("../src/export/xlsx");
+  const {xlsxSheets}=await import("../src/attach/office");
+  const a=db(), server=db(), b=db();
+  const match=(n:number)=>"=INDEX('类别 表'!$C:$C, MATCH($B"+n+", '类别 表'!$B:$B, 0))";
+  const sheets=await xlsxSheets(makeXlsx([
+    {name:"类别 表",rows:[[],["","类别","毛利"],["","常规",0.25],["","特殊",0.5]]},
+    {name:"成本",rows:[["商品","类别","毛利","成本","报价"],
+      ["甲","常规",match(2),105,"=ROUND(D2/(1-C2),-1)"],
+      [],["乙","特殊",0.2,160,210],["丙","特殊",match(5),80,"=ROUND(D5/(1-C5),-1)"]]},
+    {name:"核算",rows:[["商品","报价"],["甲","=INDEX(成本!E:E,MATCH(A2,成本!A:A,0))"]]}
+  ],"产品"));
+  const {tables:[categories,cost,summary],summary:plan}=a.tables.importWorkbook("产品",sheets);
+  assert.equal(plan.linked,5);
+  assert.deepEqual(categories.columns.map(c=>c.name),["类别","毛利"]);
+  await sync(a,server);
+  await sync(b,server);
+  const svc=b.tables;
+  const prices=()=>svc.query(cost.id,{}).rows.map(row=>row.values[cost.columns[4].id]);
+  assert.deepEqual(prices(),[140,null,210,160]);
+  svc.updateRow(categories.id,svc.rowsOf(categories.id)[0].id,{"毛利":0.5});
+  assert.deepEqual(prices(),[210,null,210,160]);
+  assert.equal(svc.matrix(summary.id).rows[0][1],210);
+  const output=await xlsxSheets(svc.exportFile(cost.id,"xlsx").data);
+  assert.equal(output[1].formulas.length,4);
+  assert.equal(output[1].rows[3][4],"210");
+  const copy=svc.importWorkbook("重导",output);
+  assert.equal(copy.summary.linked,5);
+  assert.equal(svc.matrix(copy.tables[2].id).rows[0][1],210);
+  assert.equal(copy.tables[1].columns.length,cost.columns.length);
+});
