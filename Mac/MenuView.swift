@@ -130,6 +130,9 @@ private struct RecentMeetingRow: View {
                     Button("纪要") { AppHandoff.openNote(meeting) }.help("打开会议笔记")
                 }
                 Menu {
+                    if meeting.notePath != nil {
+                        Button("在浏览器中打开会议笔记", systemImage: "safari") { AppHandoff.openNote(meeting, inBrowser: true) }
+                    }
                     Button("接着录这场会议", systemImage: "record.circle") { resume() }.disabled(recorder.busy)
                 } label: { Image(systemName: "ellipsis") }
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
@@ -187,7 +190,7 @@ private struct EventRow: View {
     }
 }
 
-/// 打开会议笔记（App 交过来录的回到那篇；装了 App 在 App 里开；否则网页）
+/// 打开会议笔记（App 交过来录的回到那篇；App 不支持或打不开时用网页）
 private struct NoteLink: View {
     let meeting: Meeting
 

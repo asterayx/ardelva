@@ -68,11 +68,16 @@ final class CloudPush {
 
     /// 点了对话回复里的 [[笔记]]（「笔记#标题」只认前面的笔记名）：按名字找到那篇打开；
     /// 助理刚新建、本机还没同步下来时先同步，再等一会儿找（最多 5 秒）
-    func openNoteLink(_ full: String) {
-        let target = (full.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? full)
+    func openNoteLink(_ full: String, exactPath: Bool = false) {
+        // 录音助手传的是完整文件路径，# 也属于文件名，不能跳到其他目录的同名笔记。
+        let target = exactPath ? full : (full.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? full)
             .trimmingCharacters(in: .whitespaces)
         guard !target.isEmpty, let notes else { return }
         let find = { () -> String? in
+            if exactPath {
+                let key = NotePaths.key(notes.currentPath(target) ?? target)
+                return notes.items.first { !$0.isDir && NotePaths.key($0.path) == key }?.path
+            }
             let files = notes.items.filter { !$0.isDir }
             if let p = NotePaths.resolve(target, in: files.filter(\.isMarkdown).map(\.path)) { return p }
             let name = NotePaths.fileName(target).lowercased()
@@ -85,6 +90,7 @@ final class CloudPush {
                 try? await Task.sleep(for: .milliseconds(500))
                 if let p = find() { self.openNote(p); return }
             }
+            if exactPath { self.cloud?.report(String(localized: "这篇笔记还没同步到这台设备，稍后再试")) }
         }
     }
 

@@ -332,6 +332,7 @@ open Ardelva.xcodeproj
 - 主工程配置在 [project.yml](project.yml)。iPhone 和 iPad 最低支持 iOS / iPadOS 17，Mac 主 App 选择 **My Mac (Mac Catalyst)**。
 - iOS 分享扩展和翻译扩展与主 App 共用 App Group。修改标识符时，请同步更新 [AppGroup.swift](Ardelva/Shared/AppGroup.swift) 和工程配置，再重新生成工程。
 - 独立录音助手选择 `ArdelvaRecorder`，要求 macOS 14.4 或更高版本。首次录音时允许麦克风和系统音频访问。
+- 点击录音助手的「纪要」或文档图标，优先在主 App 中查看笔记。主 App 未安装、没有声明支持笔记链接或启动失败时，改用浏览器打开。已结束的会议也可以从「⋯」菜单直接在浏览器中打开笔记。
 - 纯逻辑测试在仓库根目录运行 `swift test`。如果 `xcode-select -p` 指向 Command Line Tools，会报 `actool requires Xcode`；不必改系统设置，只在这条命令前指定 Xcode：`DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test`（`xcodebuild`、`xcrun simctl` 同理）。参见 [Swift 测试环境](.github/workflows/logic.yml)、[Apple 构建](.github/workflows/apple.yml)和 [TestFlight 发布配置](.github/workflows/testflight.yml)。
 
 ## 延伸阅读
