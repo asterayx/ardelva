@@ -17,6 +17,7 @@ import { mailTaskTarget } from "../../../src/notes/mailTasks";
 import { baseName } from "../../lib/notes";
 import { Link } from "wouter";
 import { MailAPI } from "../../lib/mail";
+import { shell } from "../../lib/shell";
 import { errorText, toast, typingTarget, useContextMenu, type MenuItem } from "../common";
 
 export const relDate = relDateLabel;
@@ -174,12 +175,13 @@ export function TodoPanel({ onOpen, mail = false, onSelection }: {
   const current = visible.find(t => taskKey(t) === keys.sel);
   useEffect(() => onSelection?.(current), [current, onSelection]);
   const [mailConnected, setMailConnected] = useState<boolean | null>(null);
+  const emptyMail = mail && loaded && groups.size === 0 && !doneToday.length;
   useEffect(() => {
-    if (!mail) return;
+    if (!emptyMail || shell) return;
     let live = true;
     MailAPI.setup().then((s) => { if (live) setMailConnected((s.accounts?.length ?? 0) > 0); }).catch(() => { if (live) setMailConnected(true); });
     return () => { live = false; };
-  }, [mail]);
+  }, [emptyMail]);
   if (!loaded && error) return <TodoRetry error={error} />;
   if (!loaded) return <div className="empty">{tr("正在载入待办…")}</div>;
   const section = (k: string, label: string, list: TaskItem[], cls = "") => (

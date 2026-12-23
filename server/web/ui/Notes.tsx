@@ -108,7 +108,6 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   const [tag, setTag] = useState<string | null>(null);
   const [picker, setPicker] = useState(false);
   const [history, setHistory] = useState<NoteMeta | null>(null);
-  const [enhancing, setEnhancing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const editor = useRef<EditorHandle | null>(null);
   // 改这篇的图标时直接改编辑器里的内容
@@ -641,11 +640,10 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
                   onError:setError,dictate:!isMeetingPage && !meetingOfNote(meetings,note.id)}}
                 before={<>
                   <ConflictBar note={note} editor={() => editor.current} />
-                  <MeetingBar key={`meeting-${note.id}`} note={note} editor={() => editor.current} onError={setError} meetingPage={isMeetingPage} onEnhancingChange={setEnhancing} />
-                  {enhancing && <div className="hint" style={{ padding: "4px 16px" }}>{t("正在整理会议笔记，期间暂时锁定编辑，完成后自动写入…")}</div>}
+                  <MeetingBar key={`meeting-${note.id}`} note={note} editor={() => editor.current} onError={setError} meetingPage={isMeetingPage} />
                 </>}
                 outline={showOutline && !agentOpen && <aside className="notes-outline"><Outline items={outline.items} active={outline.active} onJump={(p) => editor.current?.jumpTo(p)} /></aside>}
-                note={note} onOpen={openLink} onUpload={upload} readOnly={reading || enhancing} selectionToolbar onTemplate={() => setPicker(true)}
+                note={note} onOpen={openLink} onUpload={upload} readOnly={reading} selectionToolbar onTemplate={() => setPicker(true)}
                     onTag={(t) => { setQuery(""); showPersonal("tags"); setTag(t); navigate("/notes"); }}
                     onAI={(_view, instruction) => openAgent(instruction)}
                     jump={jump?.id === note.id ? jump : undefined}

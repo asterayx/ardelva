@@ -633,4 +633,11 @@ export const notes: Record<string, string> = {
   "请先与助理讨论": "Discuss with the assistant first",
   "请按原文顺序选择 1 到 60 张截图": "Select 1 to 60 screenshots in reading order",
   "读取网页全文": "Reading full web page",
+  "笔记回收站": "Notes trash",
+  "仍采用整理结果": "Apply result anyway",
+  "复制整理结果": "Copy result",
+  "已复制整理结果": "Copied result",
+  "模板占位查询，按此模板新建页面后将自动填入实际日期并显示日程": "Template placeholder query. Creating a page from this template fills in the actual date and shows events.",
+  "模板占位查询，按此模板新建页面后将自动填入实际条件并显示待办": "Template placeholder query. Creating a page from this template fills in the actual filter and shows tasks.",
+  "模板占位查询，按此模板新建页面后将自动填入实际条件并显示结果": "Template placeholder query. Creating a page from this template fills in the actual filter and shows results.",
 };

@@ -441,4 +441,6 @@ export const plan: Record<string, string> = {
   "可在知识库中创建「人」页面（或「人」表格）填写时区，或点上方「手动选择城市」。": "Create a “Person” page (or “People” table) in your knowledge base with time zones, or choose “Pick a city manually” above.",
   "连接后在「日历」页统一查看和修改，助理也能查日程、找空档。手机上的「计划 → 日历」直接读手机自带的日历，不用在这里连接。": "Once connected, view and edit everything in Calendar, and the assistant can check events and find open slots. On mobile, Plan → Calendar reads your device's built-in calendar directly and doesn't need this connection.",
   "安全事件和高优先级的邮件，推送到已登录的 Apple 设备，点开看详情": "Security alerts and high-priority emails are pushed to your signed-in Apple devices—tap to view details",
+  "还没有连接邮箱。连接后，需要跟进的重要邮件会出现在这里。": "No email connected yet. Once connected, important emails that need follow-up will appear here.",
+  "去设置邮件": "Set up email",
 };

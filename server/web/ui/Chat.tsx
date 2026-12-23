@@ -167,12 +167,12 @@ export function ConversationMenu({ id, title }: { id: string; title: string }) {
     <div ref={ref} style={{ position: "relative" }}>
       <button ref={triggerRef} className="icon-btn" onClick={() => setOpen(!open)} aria-label={t("更多")} aria-expanded={open} aria-haspopup="menu"><MoreHorizontal size={18} /></button>
       {open && (
-        <div className="list" role="menu" style={{ position: "absolute", right: 0, top: 36, zIndex: 20, minWidth: 140, boxShadow: "var(--shadow)", padding: 4 }}>
-          <button className="btn ghost sm" role="menuitem" style={{ width: "100%", justifyContent: "flex-start" }} onClick={() => { setOpen(false); pin.run(); }}><pin.icon size={14} />{pin.label}</button>
-          <button className="btn ghost sm" role="menuitem" style={{ width: "100%", justifyContent: "flex-start" }} onClick={() => { triggerRef.current?.focus(); setOpen(false); setRenaming(title); }}><Pencil size={14} />{t("重命名")}</button>
-          <button className="btn ghost sm" role="menuitem" style={{ width: "100%", justifyContent: "flex-start" }} onClick={() => { triggerRef.current?.focus(); setOpen(false); setExporting(true); }}><NotebookPen size={14} />{t("存为笔记")}</button>
-          <button className="btn ghost sm" role="menuitem" style={{ width: "100%", justifyContent: "flex-start" }} onClick={() => { triggerRef.current?.focus(); setOpen(false); setSharing(true); }}><Link2 size={14} />{t("链接分享")}</button>
-          <button className="btn ghost sm" role="menuitem" style={{ width: "100%", justifyContent: "flex-start", color: "var(--danger)" }} disabled={busy} onClick={() => void remove()}><Trash2 size={14} />{t("删除")}</button>
+        <div className="list" style={{ position: "absolute", right: 0, top: 36, zIndex: 20, minWidth: 140, boxShadow: "var(--shadow)", padding: 4 }}>
+          <button className="btn ghost sm" style={{ width: "100%", justifyContent: "flex-start" }} onClick={() => { setOpen(false); pin.run(); }}><pin.icon size={14} />{pin.label}</button>
+          <button className="btn ghost sm" style={{ width: "100%", justifyContent: "flex-start" }} onClick={() => { triggerRef.current?.focus(); setOpen(false); setRenaming(title); }}><Pencil size={14} />{t("重命名")}</button>
+          <button className="btn ghost sm" style={{ width: "100%", justifyContent: "flex-start" }} onClick={() => { triggerRef.current?.focus(); setOpen(false); setExporting(true); }}><NotebookPen size={14} />{t("存为笔记")}</button>
+          <button className="btn ghost sm" style={{ width: "100%", justifyContent: "flex-start" }} onClick={() => { triggerRef.current?.focus(); setOpen(false); setSharing(true); }}><Link2 size={14} />{t("链接分享")}</button>
+          <button className="btn ghost sm" style={{ width: "100%", justifyContent: "flex-start", color: "var(--danger)" }} disabled={busy} onClick={() => void remove()}><Trash2 size={14} />{t("删除")}</button>
         </div>
       )}
       {renaming !== null && (
