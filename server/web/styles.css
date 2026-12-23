@@ -989,6 +989,8 @@ table.plain tr.clickable:hover td { background: var(--fill-subtle); }
   .tree-row { height: 38px; font-size: var(--fs-lg); }
   .row-menu { opacity: 1; }
   .format-bar { order: 10; border-bottom: 0; border-top: 1px solid var(--hairline); padding-bottom: calc(4px + env(safe-area-inset-bottom)); background: var(--card); }
+  /* 主菜单显示时，底部安全区由主菜单预留。 */
+  .main:has(> .mtabs) .format-bar { padding-bottom: 4px; }
   /* 编辑栏在底部：标题的小菜单往上弹；没有键盘快捷键可用，不显示 */
   .format-bar .fb-menu { top: auto; bottom: calc(100% + 4px); }
   .format-bar .fb-menu-item kbd { display: none; }
