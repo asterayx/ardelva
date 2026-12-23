@@ -95,7 +95,7 @@ try {
   await report("10000 notes", treeReady);
   if (!process.env.WEB_DIST) {
     assert.equal(await page.locator(".library-tabs:visible").count(), 1);
-    assert.equal(await page.locator(".notes-home .library-section-title").innerText(), "最近编辑");
+    assert.deepEqual(await page.locator(".notes-home .library-section-title").allTextContents(), ["文件","最近编辑"]);
     const library = page.locator(".sidebar .library-nav");
     await library.getByRole("tab",{name:"标签"}).click();
     await library.getByText("未归档",{exact:true}).click();

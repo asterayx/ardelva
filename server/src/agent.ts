@@ -80,6 +80,8 @@ import { autoUsable, selectBrand, type BrandSource, type PublishedBrand } from "
 import { BrandLogos } from "./brandlogo";
 import { brandOf, findBrandPage, importBrandPage, normalizeBrand, type LogoRef } from "./notes/brand";
 import { DEFAULT_AUDIO_IMPORT_MB, MeetingService } from "./meetings";
+import { refreshQuote } from "./tables/rates";
+import { usesQuote } from "./tables/special";
 import { TablesService } from "./tables";
 import { needsDirectories, seedDirectories } from "./tables/personalDirectory";
 import { officeToMarkdown } from "./attach/office";
@@ -1515,6 +1517,10 @@ export class UserAgent extends DurableObject<Env> {
       const path = url.pathname.replace(/^\/api/, "");
       if (this.localLibrary && /^\/(notes|tables)(?:\/|$)/.test(path))
         return fail("请使用本机个人知识库，服务器已关闭个人文档和表格接口",403);
+      if (path==="/fx/usdcny" && req.method==="GET") {
+        const data=await refreshQuote();
+        return Response.json(data??null,{status:data?200:503,headers:{"cache-control":"no-store"}});
+      }
       const directory = await this.membership.ensure();
       // Existing demo visitors have never configured a personal model. Seed the
       // organization's default once, then preserve their own later selection.
@@ -2308,6 +2314,8 @@ export class UserAgent extends DurableObject<Env> {
           pages: notes.pageIndex(), exclude: [notes.noteSettings().templateFolder, notes.folder("skills")],
         }, this.lang === "en"));
       }
+      if (seg[1] && ["query","export","rows"].includes(seg[2]) && tables.get(seg[1])?.columns.some(c=>c.sheetOps) &&
+          usesQuote(tables.get(seg[1])!)) await refreshQuote();
       return tables.handleHTTP(req, seg, url);
     }
     if (seg[0] === "memory") {

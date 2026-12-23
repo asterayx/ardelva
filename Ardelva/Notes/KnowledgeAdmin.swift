@@ -35,7 +35,7 @@ extension NotesStore {
 final class TableListStore {
     static let shared = TableListStore()
     struct Entry: Decodable, Identifiable, Hashable {
-        struct Membership: Decodable, Hashable { var id: String; var name: String; var position: Int }
+        struct Membership: Decodable, Hashable { var id: String; var name: String; var position: Int; var folder: String? }
         var id: String
         var name: String
         var workbook: Membership?
@@ -251,10 +251,26 @@ struct PersonalLibraryTags<LooseRow: View>: View {
 struct LibraryTables: View {
     let open: (String) -> Void
     private var tables: TableListStore { .shared }
+    @State private var folder = ""
+
     var body: some View {
+        let books = tables.books
+        let prefix = folder.isEmpty ? "" : folder + "/"
+        let directories = Set(books.compactMap { book -> String? in
+            guard let path = book.workbook?.folder, path.hasPrefix(prefix) else { return nil }
+            return path.dropFirst(prefix.count).split(separator: "/").first.map { String($0) }
+        })
         Button { open("/tables") } label: { Label("表格", systemImage: "tablecells") }
             .task { await tables.refresh() }
-        ForEach(tables.books) { table in
+        if !folder.isEmpty {
+            Button {
+                folder = folder.split(separator: "/").dropLast().joined(separator: "/")
+            } label: { Label(folder, systemImage: "chevron.left") }
+        }
+        ForEach(directories.sorted(), id: \.self) { name in
+            Button { folder = prefix + name } label: { Label(name, systemImage: "folder") }
+        }
+        ForEach(books.filter { ($0.workbook?.folder ?? "") == folder }) { table in
             Button { open("/tables/" + table.id) } label: { Label(table.name, systemImage: "tablecells") }
         }
     }

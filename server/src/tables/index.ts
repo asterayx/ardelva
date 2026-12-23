@@ -448,6 +448,16 @@ export class TablesService extends TableReader {
     return this.saveSheet(t, {...(t.workbook ?? {id:shortId("w"),name:t.name,position:0}),sheet});
   }
 
+  moveBook(id:string, path:string) {
+    const t=this.need(id);
+    const folder=path.split("/").map(s=>s.trim()).filter(Boolean).join("/");
+    if (folder.length>240 || folder.split("/").some(s=>s==="."||s===".."||/[\\\x00-\x1f]/.test(s)))
+      throw new TableError("文件夹路径无效");
+    const first=t.workbook??{id:shortId("w"),sheet:"Sheet1",position:0,name:t.name};
+    for (const s of this.sheets(t)) this.saveSheet(s,{...(s.workbook??first),folder});
+    return this.need(id);
+  }
+
   renameWorkbook(id: string, name: string) {
     const t = this.need(id);
     if (!name.trim() || name.trim().length > 100) throw new TableError("工作簿名称无效");
@@ -503,7 +513,7 @@ export class TablesService extends TableReader {
         const suffix = " ("+i+")";
         sheet = [...t.workbook.sheet].slice(0,31-suffix.length).join("")+suffix;
       }
-      return this.saveSheet(strip(t), {...t.workbook,sheet,name:siblings[0]?.workbook?.name ?? t.workbook.name});
+      return this.saveSheet(strip(t), {...t.workbook,sheet,name:siblings[0]?.workbook?.name ?? t.workbook.name,folder:siblings.length?siblings[0].workbook?.folder:t.workbook.folder});
     }
     const name = this.uniqueTableName(t.name, t.id);
     const saved = this.saveTable({ ...strip(t), name });
@@ -603,6 +613,7 @@ export class TablesService extends TableReader {
     }
     if (type === "formula") {
       if (base?.mixed) c.mixed=true;
+      if (base?.sheetOps) c.sheetOps=base.sheetOps;
       c.formula = String(input.formula ?? base?.formula ?? "").trim().slice(0, 2000);
       if (!c.formula) throw new TableError("公式列要写公式");
     }
@@ -1447,13 +1458,13 @@ export class TablesService extends TableReader {
   }
 
   // Install all calculations together, avoiding one full-table rewrite per column.
-  installSheetFormulas(id:string, formulas:Map<number,{expression:string;active:Set<number>}>, matrix:string[][]) {
+  installSheetFormulas(id:string, formulas:Map<number,{expression:string;active:Set<number>}>, matrix:string[][], ops:Map<number,Record<string,import("./special").SheetOp>>) {
     if (!formulas.size) return;
     const t=this.need(id);
     const rows=this.rowsOf(id);
     const columns=t.columns.map((c,i):Column=>{
       const f=formulas.get(i);
-      return f ? {id:c.id,name:c.name,type:"formula",formula:f.expression,...(f.active.size<rows.length?{mixed:true}:{})} : c;
+      return f ? {id:c.id,name:c.name,type:"formula",formula:f.expression,sheetOps:ops.get(i),...(f.active.size<rows.length?{mixed:true}:{})} : c;
     });
     const next={...t,columns};
     this.checkFormulas(next);
@@ -1463,7 +1474,10 @@ export class TablesService extends TableReader {
       for (const [j,f] of formulas) {
         const col=columns[j].id;
         if (f.active.has(i)) delete row.values[col];
-        else row.values[col]=matrix[i+1][j]?.trim() ? Number(matrix[i+1][j]) : null;
+        else {
+          const text=matrix[i+1][j]?.trim();
+          row.values[col]=!text ? null : Number.isFinite(Number(text)) ? Number(text) : text;
+        }
       }
     });
     this.saveTable(next);
@@ -2261,6 +2275,11 @@ export class TablesService extends TableReader {
     if (seg.length === 3 && seg[2] === "sheets" && (m === "POST" || m === "PATCH")) {
       const name = String((await body()).name ?? "");
       return json(m === "POST" ? this.addSheet(id,name) : this.renameSheet(id,name));
+    }
+    if (seg.length === 3 && seg[2] === "folder" && m==="PATCH") {
+      const input=await body();
+      if (typeof input.folder!=="string") throw new TableError("文件夹路径无效");
+      return json(this.moveBook(id,input.folder));
     }
     if (seg.length === 3 && seg[2] === "workbook" && m === "PATCH")
       return json(this.renameWorkbook(id,String((await body()).name ?? "")));

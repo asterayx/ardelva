@@ -36,6 +36,8 @@ body { -webkit-tap-highlight-color: transparent; }
 body.embed-tables, body.embed-tables #root { height: 100%; }
 html:has(body.embed-tables) { height: 100%; background: var(--bg); }
 body.embed-tables { background: var(--bg); }
+body.embed-tables #root { display:flex; flex-direction:column; min-height:0; overflow:hidden; }
+body.embed-tables .dt-wrap { -webkit-overflow-scrolling:touch; overscroll-behavior-y:contain; }
 
 /* 整屏的页面（screen.html）：标题在原生导航栏上，网页自己的顶栏和大标题不显示 */
 html:has(body.embed-screen) { background: var(--bg); }

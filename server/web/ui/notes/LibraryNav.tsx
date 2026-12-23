@@ -1,3 +1,4 @@
+import {BookDirectory} from "../Directory";
 import { canMakeApp, openApps } from "../../lib/lightApps";
 import { AppWindow } from "lucide-react";
 import { isReadme } from "../../lib/libraryOrder";
@@ -67,7 +68,7 @@ export function LibraryNav({
   const personal = tab === "files" ? (
     sidebar ? <KnowledgeTree activeId={activeId} /> : <MobileFiles />
   ) : tab === "tables" ? (
-    <SideTables location={location} />
+    <SideTables location={location} directory={!sidebar} />
   ) : (
     <PersonalTags {...{ activeId, tag, onTag }} />
   );
@@ -151,12 +152,12 @@ function Unfiled({ loose, activeId }: { loose: NoteMeta[]; activeId?: string }) 
   );
 }
 
-function MobileFiles() {
+export function MobileFiles() {
   const { notes, loose } = usePersonalDocuments();
   const loaded = useNotes(s => s.loaded);
   return (
     <>
-      <HomeTree notes={notes} />
+      <HomeTree notes={notes} compact/>
       {loaded && !notes.some(n => !n.deleted) && <p className="hint">{t("笔记库还是空的。")}</p>}
       <Unfiled loose={loose.filter(n=>!isReadme(n.path))} />
     </>
@@ -196,7 +197,8 @@ export function PersonalTags({
   );
 }
 
-export function SideTables({ location }: { location: string }) {
+export function SideTables({ location,directory=false }: { location: string;directory?:boolean }) {
+  const [folder,setFolder]=useState("");
   const version = useTablesVersion((s) => s.list);
   const [list, setList] = useState<TableMeta[] | null>(null);
   const [, navigate] = useLocation();
@@ -226,7 +228,7 @@ export function SideTables({ location }: { location: string }) {
           {t("还没有表格")}
         </button>
       )}
-      {workbookList(list ?? []).map((tb) => (
+      {directory && list?.length ? <BookDirectory tables={list} path={folder} go={setFolder}/> : workbookList(list ?? []).map((tb) => (
         <Link
           key={tb.id}
           href={`/tables/${tb.id}`}
@@ -234,7 +236,7 @@ export function SideTables({ location }: { location: string }) {
           title={tb.description || tb.name}
         >
           <Table2 size={14} />
-          <span>{tb.name}</span>
+          <span>{tb.workbook?.folder && tb.workbook.folder+" / "}{tb.name}</span>
         </Link>
       ))}
     </div>

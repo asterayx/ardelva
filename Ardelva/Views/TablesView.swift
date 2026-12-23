@@ -104,7 +104,7 @@ struct TablesWebView: UIViewRepresentable {
 
     @MainActor final class Coordinator: NSObject {
         var parent: TablesWebView
-        let page = EmbedPage(page: "tables.html")
+        let page = EmbedPage(page: "tables.html", scrolls: true)
         var lookKey = ""
         var started: String?
         private var observer: NSObjectProtocol?

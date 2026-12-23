@@ -1,3 +1,4 @@
+import {exportOp} from "./special";
 import { columnName, makeXlsx, uniqueNames, WorkbookCell } from "../export/xlsx";
 import { parseFormula, type Node } from "./formula";
 import type { TablesService } from "./index";
@@ -17,7 +18,7 @@ export function exportWorkbook(svc: TablesService, book: TableMeta) {
       numbers:new Map(rows.map((r,j)=>[r.id,j+2])),
       cols:new Map(fields.map((c,j)=>[c.id,columnName(j)]))}];
   }));
-  for (const {t,fields,rows,cols,sheet} of sheets.values()) {
+  for (const {t,fields,rows,cols,sheet,numbers} of sheets.values()) {
     sheet.rows.push(fields.map(c=>new WorkbookCell(c.name)));
     const formulas = new Map<string,Node>();
     const targets: typeof sheets = new Map();
@@ -88,7 +89,11 @@ export function exportWorkbook(svc: TablesService, book: TableMeta) {
         const v = eng.value(t,r,c);
         const cached = typeof v==="number" || typeof v==="boolean" ? v : eng.display(t,c,v);
         const ast = c.mixed && Object.hasOwn(r.values,c.id) ? undefined : formulas.get(c.id);
-        let formula = ast && render(ast);
+        const op=c.sheetOps?.[r.id];
+        let formula = op ? exportOp(op,cols,numbers) : ast && render(ast);
+        // Excel lacks GOOGLEFINANCE. Keep the last calculated value there.
+        if (op?.kind==="margin" && formula && typeof cached==="number")
+          formula=`IFERROR(${formula},${cached})`;
         const link = linked(c.id);
         if (link && link.nums.length<=127) {
           formula = 'CONCATENATE("",'+link.nums.map(x=>link.target.prefix+"A"+x).join(',", ",')+')';

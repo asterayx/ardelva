@@ -160,6 +160,21 @@ try {
     });
     await tables.call("go","/tables?new=1");
     await tables.page.getByRole("dialog").getByPlaceholder("客户",{exact:true}).waitFor();
+    const dialog=tables.page.getByRole("dialog");
+    await dialog.getByText("导入 CSV / Excel").waitFor();
+    await dialog.getByText("取消").click();
+    const grid=await dev.api("POST","/tables",{name:"滚动",columns:[{name:"标题",type:"text"}]});
+    await dev.api("POST","/tables/"+grid.id+"/rows",{rows:Array.from({length:80},(_,i)=>({标题:"记录"+i}))});
+    await tables.call("go","/tables/"+grid.id);
+    const wrap=tables.page.locator(".dt-wrap");
+    await wrap.getByText("记录0",{exact:true}).waitFor();
+    assert.ok(await wrap.evaluate(el=>{
+      el.scrollTop=el.scrollHeight;
+      return el.clientHeight>0 && el.scrollTop>0;
+    }));
+    await wrap.getByText("记录79",{exact:true}).waitFor();
+    await tables.page.locator(".dt-crumb-back").click();
+    await tables.wait("nav",m=>m.href==="/notes?tab=tables");
     assert.deepEqual(tables.errors,[]);
     await tables.close();
     const base = "/o/"+org.id+"/spaces";

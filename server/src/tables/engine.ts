@@ -1,5 +1,6 @@
 // 表格的取值：把用户或助理给的值规整成列的类型、算公式和关联取值、显示成文字、按条件筛选和排序。
 // 不碰数据库：表和行由 DataSource 提供（服务里是 SQLite，测试里是内存）。
+import {computeOp} from "./special";
 import { compareVals, evaluate, formatPlain, FormulaError, isDate, isErr, parseFormula, toText, type Node, type Val } from "./formula";
 import type { CellValue, Column, FilterOp, LinkRef, NumberFormat, RowOut, TableMeta, TableRow, ViewFilter, ViewSort } from "./types";
 import { CHOICE_COLORS, LIMITS } from "./types";
@@ -304,7 +305,8 @@ export class Engine {
 
   private formula(t: TableMeta, row: TableRow, col: Column): Val {
     const raw=row.values[col.id];
-    if (col.mixed && (raw===null || typeof raw==="number")) return raw;
+    const op=col.sheetOps?.[row.id];
+    if (!op && col.mixed && raw!==undefined) return raw;
     const key = `${t.id}:${row.id}:${col.id}`;
     if (this.memo.has(key)) return this.memo.get(key)!;
     if (this.busy.has(key)) return { err: "#CYCLE!" };
@@ -313,7 +315,11 @@ export class Engine {
     this.busy.add(key);
     let v: Val;
     try {
-      const match=this.sheetLookup(t,row,c.node);
+      const match=op ? computeOp(op,this.rowsOf(t.id).keys(),(rid,cid)=>{
+        const source=this.rowsOf(t.id).get(rid);
+        const field=t.columns.find(x=>x.id===cid);
+        return source && field ? this.value(t,source,field) : {err:"#REF!"};
+      },raw??null) : this.sheetLookup(t,row,c.node);
       v = match!==undefined ? match : evaluate(c.node, {
         get: (id) => {
           const cc = t.columns.find((x) => x.id === id);

@@ -461,7 +461,7 @@ struct SidebarDetail: View {
         case .chats: ConversationsView()
         case .notes: NotesHomeView()
         case .plan: PlanView()
-        case .tables: NavigationStack { TablesView(start: tablesPath).mainMenuButton(title: String(localized: "表格")) }
+        case .tables: NavigationStack { TablesView(start: tablesPath, onLeave: { navigate(.notes) }).mainMenuButton(title: String(localized: "表格")) }
         case .templates:
             NavigationStack {
                 TemplatesManagerView(open: { p in navigate(.notes); notes.openPath = p })

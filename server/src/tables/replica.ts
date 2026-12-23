@@ -1,3 +1,4 @@
+import {validOp} from "./special";
 import type { Changes, TableJournal } from "./activity";
 // Personal replicas exchange typed table definitions and stored cells, never SQLite files,
 // computed values, user-provided SQL or enterprise records. Each database owns its sequence.
@@ -43,6 +44,8 @@ function valid(item: Change) {
     const d = item.definition;
     return /^t[a-z0-9]{9}$/.test(item.id) && d && typeof d.name === "string" && !!d.name.trim() && d.name.length <= 120 &&
       (d.workbook === undefined || (!!d.workbook && typeof d.workbook.id === "string" && /^w[a-z0-9]{9}$/.test(d.workbook.id) &&
+        (d.workbook.folder===undefined || (typeof d.workbook.folder==="string" && d.workbook.folder.length<=240 &&
+          !d.workbook.folder.split("/").some(s=>s==="."||s===".."||/[\\\x00-\x1f]/.test(s)))) &&
         typeof d.workbook.name === "string" && !!d.workbook.name.trim() && d.workbook.name.length <= 100 &&
         typeof d.workbook.sheet === "string" && !!d.workbook.sheet.trim() && d.workbook.sheet.length <= 100 &&
         Number.isSafeInteger(d.workbook.position) && d.workbook.position >= 0)) &&
@@ -50,6 +53,8 @@ function valid(item: Change) {
       Array.isArray(d.columns) && d.columns.length > 0 && d.columns.length <= LIMITS.columns &&
       d.columns.every(c => c && /^c[a-z0-9]{6}$/.test(c.id) && typeof c.name === "string" && COLUMN_TYPES.includes(c.type) &&
         (!c.choices || Array.isArray(c.choices) && c.choices.every(x => typeof x?.name === "string")) &&
+        (c.sheetOps===undefined || (c.type==="formula" && c.mixed && c.sheetOps && typeof c.sheetOps==="object" &&
+          Object.entries(c.sheetOps).every(([rid,op])=>/^r[a-z0-9]{9}$/.test(rid) && validOp(op)))) &&
         (c.mixed===undefined || (c.mixed===true && c.type==="formula")) &&
         (c.sheetRange===undefined || (c.sheetRange===true && c.type==="relation" && c.target && "table" in c.target)) &&
         (!c.formula || typeof c.formula === "string")) &&
@@ -78,7 +83,7 @@ function rowValidator(sql: SqlStorage) {
     }
     for (const [id,value] of Object.entries(item.values)) {
       const col = columns.get(id);
-      if (col?.type==="formula" && col.mixed && (value===null || Number.isFinite(value))) continue;
+      if (col?.type==="formula" && col.mixed && (value===null || Number.isFinite(value) || (!!col.sheetOps && typeof value==="string"))) continue;
       if (!col || col.type === "formula" || col.sheetRange) return false;
       if (value === null) continue;
       try {
