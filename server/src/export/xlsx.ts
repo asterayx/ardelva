@@ -3,7 +3,12 @@ import { coreXML } from "./docx";
 import { ZipWriter } from "./zip";
 
 /// 生成 Excel (.xlsx)。单元格可以是数字、布尔、文本或以 = 开头的公式；第一行可作为加粗表头并冻结。
+// Workbook exports distinguish literal user text from generated expressions.
+export class WorkbookCell {
+  constructor(readonly value: string | number | boolean, readonly formula?: string) {}
+}
 export interface XlsxSheet {
+  relations?: { col:number; target:string; single:boolean; inverse:number }[];
   name: string;
   rows: unknown[][];
   header?: boolean;
@@ -51,7 +56,7 @@ export function columnName(index: number): string {
 const trimName = (s: string) => s.replace(/^[' \s]+|[' \s]+$/g, "");
 const prefixChars = (s: string, n: number) => Array.from(s).slice(0, Math.max(0, n)).join("");
 
-function uniqueNames(sheets: XlsxSheet[]): Required<XlsxSheet>[] {
+export function uniqueNames(sheets: XlsxSheet[]): Required<XlsxSheet>[] {
   const used = new Set<string>();
   return sheets.map((s, i) => {
     let name = trimName(s.name.replace(/[[\]:*?/\\]/g, ""));
@@ -65,7 +70,7 @@ function uniqueNames(sheets: XlsxSheet[]): Required<XlsxSheet>[] {
       k += 1;
     }
     used.add(candidate.toLowerCase());
-    return { name: candidate, rows: s.rows, header: s.header ?? true };
+    return { name: candidate, rows: s.rows, relations: s.relations ?? [], header: s.header ?? true };
   });
 }
 
@@ -102,6 +107,7 @@ export function numberText(v: number | boolean): string {
 }
 
 function text(v: unknown): string | null {
+  if (v instanceof WorkbookCell) return String(v.value);
   if (v === null || v === undefined) return null;
   if (typeof v === "string") return v;
   if (typeof v === "number" || typeof v === "boolean") return numberText(v);
@@ -117,6 +123,15 @@ function cell(v: unknown, ref: string, style: number): string {
   if (typeof v === "number") {
     if (!Number.isFinite(v)) return "";
     return `<c r="${ref}"${s}><v>${numberText(v)}</v></c>`;
+  }
+  if (v instanceof WorkbookCell) {
+    const x = v.value;
+    if (v.formula) {
+      const type = typeof x === "number" ? "" : typeof x === "boolean" ? ' t="b"' : ' t="str"';
+      return `<c r="${ref}"${type}${s}><f>${xmlEscape(v.formula)}</f><v>${xmlEscape(typeof x === "boolean" ? String(+x) : String(x))}</v></c>`;
+    }
+    if (typeof x !== "string") return cell(x,ref,style);
+    return `<c r="${ref}" t="inlineStr"${s}><is><t xml:space="preserve">${xmlEscape(x)}</t></is></c>`;
   }
   const str = text(v);
   if (str === null || str === "") return "";
@@ -158,7 +173,13 @@ function sheetXML(sheet: Required<XlsxSheet>): string {
     row.slice(0, cols).forEach((v, c) => { s += cell(v, `${columnName(c)}${r + 1}`, style); });
     s += "</row>";
   });
-  s += `</sheetData><pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/></worksheet>`;
+  s += `</sheetData><pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/>`;
+  if (sheet.relations.length) {
+    s += '<extLst><ext uri="{043355A0-33CF-477C-AC30-6F11AC28CDF3}" xmlns:ard="urn:ardelva:workbook:v1">';
+    for (const r of sheet.relations) s += `<ard:relation col="${r.col}" target="${xmlEscape(r.target)}" single="${+r.single}" inverse="${r.inverse}"/>`;
+    s += "</ext></extLst>";
+  }
+  s += "</worksheet>";
   return s;
 }
 

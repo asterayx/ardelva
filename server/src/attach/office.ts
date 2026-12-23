@@ -293,6 +293,7 @@ async function xlsx(zip: ZipReader, capture?: CaptureDocument): Promise<OfficeOu
 
 /// Excel 的每个工作表读成二维文字（导入表格用；日期格式的单元格已转成日期文字）
 export interface WorkbookSheet {
+  relations?: {col:number; target:string; single:boolean; inverse:number}[];
   name: string;
   hidden: boolean;
   rows: string[][];
@@ -320,8 +321,9 @@ export async function xlsxSheets(data: Uint8Array): Promise<WorkbookSheet[]> {
     const xml = path ? await zip.text(path) : null;
     if (xml != null) {
       const numbers: number[] = [], formulas: WorkbookSheet["formulas"] = [];
-      const rows = sheetRows(xml, shared, dateStyles, numbers, formulas);
-      out.push({ name: sheet.name, hidden: sheet.hidden, rows, numbers, formulas });
+      const relations: NonNullable<WorkbookSheet["relations"]> = [];
+      const rows = sheetRows(xml, shared, dateStyles, numbers, formulas, relations);
+      out.push({ name: sheet.name, hidden: sheet.hidden, rows, numbers, formulas, ...(relations.length ? {relations} : {}) });
     }
   }
   return out;
@@ -376,7 +378,7 @@ function isDateFormat(code: string): boolean {
   return /[yd年月日]/.test(f);
 }
 
-function sheetRows(xml: string, shared: string[], dateStyles: Set<number>, numbers?: number[], formulas?: WorkbookSheet["formulas"]): string[][] {
+function sheetRows(xml: string, shared: string[], dateStyles: Set<number>, numbers?: number[], formulas?: WorkbookSheet["formulas"], relations?: WorkbookSheet["relations"]): string[][] {
   const rows: string[][] = [];
   let cells = new Map<number, string>();
   let ref = "", type = "", style = 0, value = "", formula = "";
@@ -387,6 +389,10 @@ function sheetRows(xml: string, shared: string[], dateStyles: Set<number>, numbe
   walkXML(xml, {
     start(name, attrs) {
       switch (name) {
+        case "ard:relation":
+          if (relations && relations.length < 256 && attrs.target)
+            relations.push({col:Number(attrs.col), target:attrs.target, single:attrs.single==="1", inverse:Number(attrs.inverse)});
+          break;
         case "row":
           cells = new Map();
           nextCol = 1;

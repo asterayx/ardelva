@@ -80,7 +80,17 @@ export interface TableView extends Presentation {
   widths?: Record<string, number>;
 }
 
+// A standalone table is an implicit one-sheet workbook. The sheet keeps its
+// original table ID and view IDs when grouped, including all app bindings.
+export interface WorkbookMembership {
+  id: string;
+  name: string;
+  sheet: string;
+  position: number;
+}
+
 export interface TableMeta {
+  workbook?: WorkbookMembership;
   id: string;
   name: string;
   description: string;

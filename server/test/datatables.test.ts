@@ -835,3 +835,67 @@ test("Excel 精确查找按键动态匹配，支持改键和更新价格", async
   svc.updateRow(prices.id,svc.rowsOf(prices.id)[0].id,{"价格":32});
   assert.deepEqual(values(),[32,32]);
 });
+
+test("工作簿往返保留跨页公式、关联、工作表顺序；视图导出只含一页",async()=>{
+  const {makeXlsx} = await import("../src/export/xlsx");
+  const {xlsxSheets} = await import("../src/attach/office");
+  const {svc} = service();
+  const {tables:[orders,prices]} = svc.importWorkbook("报价",await xlsxSheets(makeXlsx([
+    {name:"订单",rows:[["品名","价格","合计","报价","查询"],["甲","=价格!B2","=SUM(价格!B2:B3)","=价格!B2*2","=VLOOKUP(A2,价格!A2:B3,2,FALSE)"]]},
+    {name:"价格",rows:[["名称","价格"],["甲",12],["乙",20]]}
+  ],"报价")));
+  svc.createTable({name:"其他"});
+  svc.renameSheet(prices.id,"O'Brien 价格");
+  svc.updateRow(prices.id,svc.rowsOf(prices.id)[1].id,{"名称":"=1+1"});
+  const file = svc.exportFile(orders.id,"xlsx");
+  const sheets = await xlsxSheets(file.data);
+  assert.deepEqual(sheets.map(s=>s.name),["订单","O'Brien 价格"]);
+  assert.equal(sheets[1].formulas.length,0);
+  assert.equal(sheets[1].rows[2][0],"=1+1");
+  assert.equal(sheets[0].formulas[0].text,"'O''Brien 价格'!B2");
+  assert.equal((await xlsxSheets(svc.exportFile(prices.id,"xlsx",{filters:[]}).data)).length,1);
+  const {tables:[o,p],summary} = svc.importWorkbook("副本",sheets);
+  assert.equal(summary.linked,4);
+  assert.equal(o.columns.length,orders.columns.length);
+  assert.notEqual(o.workbook?.id,orders.workbook?.id);
+  svc.updateRow(p.id,svc.rowsOf(p.id)[0].id,{"价格":45});
+  assert.deepEqual(svc.matrix(o.id).rows[0].slice(1,5),[45,65,90,45]);
+  assert.equal(svc.matrix(orders.id).rows[0][1],12);
+});
+
+test("工作簿往返保留双向手动关联",async()=>{
+  const {xlsxSheets} = await import("../src/attach/office");
+  const {svc} = service();
+  const a = svc.importNew("计划",[["名称"],["甲"]]);
+  const b = svc.addSheet(a.id,"项目");
+  const col = svc.addColumn(a.id,{type:"relation",name:"项目",target:{table:b.id},twoWay:true}).columns[1];
+  const ids = svc.insertRows(b.id,[{[b.columns[0].id]:"X"},{[b.columns[0].id]:"Y"}]).map(r=>r.id);
+  svc.updateRow(a.id,svc.rowsOf(a.id)[0].id,{[col.id]:ids});
+  const {tables:[x,y]} = svc.importWorkbook("副本",await xlsxSheets(svc.exportFile(b.id,"xlsx").data));
+  assert.equal(x.columns[1].inverse,y.columns.at(-1)!.id);
+  assert.deepEqual(svc.rowsOf(x.id)[0].values[x.columns[1].id],svc.rowsOf(y.id).map(r=>r.id));
+  svc.updateRow(x.id,svc.rowsOf(x.id)[0].id,{[x.columns[1].id]:[]});
+  assert.ok(svc.rowsOf(y.id).every(r=>!r.values[y.columns.at(-1)!.id]));
+});
+
+test("调整行序后合计仍引用原记录，恢复同名工作表时避免重名",async()=>{
+  const {makeXlsx} = await import("../src/export/xlsx");
+  const {xlsxSheets} = await import("../src/attach/office");
+  const {svc}=service();
+  const {tables:[a,b]} = svc.importWorkbook("盘点",await xlsxSheets(makeXlsx([
+    {name:"合计",rows:[["品名","数量"],["合计","=SUM(库存!B2:B3)"]]},
+    {name:"库存",rows:[["品名","数量"],["甲",3],["乙",5],["丙",90]]}
+  ],"盘点")));
+  const rows=svc.rowsOf(b.id);
+  svc.moveRows(b.id,[rows[2].id],rows[1].id);
+  const {tables:[copy]}=svc.importWorkbook("副本",await xlsxSheets(svc.exportFile(a.id,"xlsx").data));
+  assert.equal(svc.matrix(copy.id).rows[0][1],8);
+  assert.equal(copy.columns[1].type,"formula");
+  const c=svc.addSheet(a.id,"备注");
+  svc.deleteTable(c.id);
+  svc.renameWorkbook(a.id,"新盘点");
+  svc.addSheet(a.id,"备注");
+  const restored=svc.restoreTable(c.id);
+  assert.equal(restored.workbook?.name,"新盘点");
+  assert.equal(restored.workbook?.sheet,"备注 (2)");
+});

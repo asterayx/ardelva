@@ -2243,6 +2243,15 @@ body.sidebar-resizing { cursor: col-resize; user-select: none; }
 .dt-trash .side-group-toggle { padding-left: 0; font-size: var(--fs-sm); }
 .dt-trash .row { border: 1px solid var(--hairline); border-radius: var(--r-lg); margin-top: 6px; background: var(--card); }
 
+/* Workbook navigation stays below the sheet's view and scrolls horizontally. */
+.sheet-bar, .sheet-strip, .sheet-strip button { display: flex; align-items: center; }
+.sheet-bar { flex: none; gap: 6px; padding-top: 4px; border-top: 1px solid var(--hairline); min-width: 0; }
+.sheet-strip { min-width: 0; overflow-x: auto; gap: 3px; scrollbar-width: thin; }
+.sheet-strip button { flex: none; border: none; border-radius: var(--r-md); background: none; cursor: pointer; color: var(--ink-2); height: var(--compact-h); font: inherit; font-size: var(--fs-sm); gap: 4px; padding: 0 12px; }
+.sheet-strip span { white-space: nowrap; max-width: 18em; overflow: hidden; text-overflow: ellipsis; }
+.sheet-strip button:hover { background: var(--fill-hover); }
+.sheet-strip button[aria-current] { color: var(--action); background: var(--fill-active); font-weight: 600; }
+.sheet-bar > .icon-btn { height: var(--compact-h); width: var(--compact-h); }
 .dt-crumb { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
 .dt-crumb-back { display: inline-flex; align-items: center; color: var(--ink-3); text-decoration: none; font-weight: 400; }
 .dt-crumb-back:hover { color: var(--ink); }

@@ -86,6 +86,17 @@ try {
   await create.getByPlaceholder("客户", {exact:true}).fill("个人建表测试");
   await create.getByRole("button",{name:"新建",exact:true}).click();
   await page.waitForURL(/\/tables\/[^/]+$/);
+  const firstSheet = page.url();
+  await page.locator(".sheet-bar > button").click();
+  await create.locator("input").fill("明细");
+  await create.getByRole("button",{name:"新建",exact:true}).click();
+  await page.locator(".sheet-strip [aria-current]").filter({hasText:"明细"}).click();
+  await page.getByText("重命名工作表",{exact:true}).click();
+  await create.locator("input").fill("账单");
+  await create.getByRole("button",{name:"保存",exact:true}).click();
+  await page.locator(".sheet-strip").getByText("账单").waitFor();
+  await page.locator(".sheet-strip").getByText("Sheet1").click();
+  await page.waitForURL(firstSheet);
   await page.setViewportSize({width:1280,height:800});
   const side = page.locator(".sidebar");
   await side.locator(".side-tables").getByText("个人建表测试",{exact:true}).waitFor();

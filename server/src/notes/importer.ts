@@ -227,7 +227,7 @@ export async function importDocuments(name: string, data: Uint8Array, folder: st
         if (excel && usable.length > 1 && deps.tables.workbook) {
           const result = deps.tables.workbook(p.to.replace(/\.md$/i, ""), excel.filter(s => usable.includes(s)));
           created.push(...result.tables.map(({id,name}) => ({id,name})));
-          report = `已导入 ${created.length} 张表，第一行作为列名。已转换 ${result.summary.linked} 个公式，${result.summary.staticCells} 个仅保留保存值或公式文本。原文件已保留。`;
+          report = `已将 ${created.length} 张工作表导入同一个工作簿，第一行作为列名。已转换 ${result.summary.linked} 个公式，${result.summary.staticCells} 个仅保留保存值或公式文本。原文件已保留。`;
         } else for (const sheet of usable) {
           const width = Math.max(...sheet.rows.map((r) => r.length));
           const rows = [Array.from({ length: width }, (_, i) => sheet.rows[0]?.[i] ?? ""), ...sheet.rows.slice(1)];

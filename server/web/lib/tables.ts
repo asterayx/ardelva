@@ -19,6 +19,22 @@ export const useTablesVersion = create<{ list: number; tables: Record<string, nu
   bump: (id) => set((s) => (id ? { list: s.list + 1, tables: { ...s.tables, [id]: (s.tables[id] ?? 0) + 1 } } : { list: s.list + 1 })),
 }));
 
+// Only library navigation groups sheets. App bindings and relation pickers need every table.
+export function workbookList(tables: TableMeta[]) {
+  const groups = new Map<string,TableMeta[]>();
+  for (const t of tables) {
+    const key = t.workbook?.id ?? t.id;
+    if (!groups.has(key)) groups.set(key,[]);
+    groups.get(key)!.push(t);
+  }
+  return [...groups.values()].map(group => {
+    group.sort((a,b)=>(a.workbook?.position??0)-(b.workbook?.position??0)||a.id.localeCompare(b.id));
+    const first = group[0];
+    return {...first, name:first.workbook?.name ?? first.name, sheets:group,
+      mtime:Math.max(...group.map(t=>t.mtime)),rows:group.reduce((n,t)=>n+t.rows,0)};
+  });
+}
+
 const enc = encodeURIComponent;
 
 /// 跳到别处（另一张表的某行、关联的笔记）和下载导出的文件。网页里照常处理；
@@ -81,6 +97,9 @@ export const Tables = {
   get: (id: string) => api<TableMeta>("GET", `/tables/${enc(id)}`),
   create: (b: { name: string; description?: string; columns?: Partial<Column>[] }) => api<TableMeta>("POST", "/tables", b),
   update: (id: string, b: { name?: string; description?: string; views?: TableView[] }) => api<TableMeta>("PATCH", `/tables/${enc(id)}`, b),
+  addSheet: (id:string,name:string) => api<TableMeta>("POST", `/tables/${enc(id)}/sheets`, {name}),
+  renameSheet: (id:string,name:string) => api<TableMeta>("PATCH", `/tables/${enc(id)}/sheets`, {name}),
+  renameBook: (id:string,name:string) => api<TableMeta>("PATCH", `/tables/${enc(id)}/workbook`, {name}),
   remove: (id: string) => api("DELETE", `/tables/${enc(id)}`),
   restore: (id: string) => api<TableMeta>("POST", `/tables/${enc(id)}/restore`),
   query: (id: string, b: { view?: string; filters?: ViewFilter[]; match?: "all" | "any"; sorts?: ViewSort[]; search?: string; offset?: number; limit?: number; ids?: string[] }) =>

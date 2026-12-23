@@ -34,7 +34,22 @@ extension NotesStore {
 @MainActor @Observable
 final class TableListStore {
     static let shared = TableListStore()
-    struct Entry: Decodable, Identifiable, Hashable { var id: String; var name: String }
+    struct Entry: Decodable, Identifiable, Hashable {
+        struct Membership: Decodable, Hashable { var id: String; var name: String; var position: Int }
+        var id: String
+        var name: String
+        var workbook: Membership?
+    }
+    var books: [Entry] {
+        var seen = Set<String>()
+        return tables.sorted { ($0.workbook?.position ?? 0) < ($1.workbook?.position ?? 0) }.compactMap { item in
+            guard let book = item.workbook else { return item }
+            guard seen.insert(book.id).inserted else { return nil }
+            var first = item
+            first.name = book.name
+            return first
+        }
+    }
     private struct List: Decodable { var tables: [Entry] }
 
     private(set) var tables: [Entry] = []
@@ -239,7 +254,7 @@ struct LibraryTables: View {
     var body: some View {
         Button { open("/tables") } label: { Label("表格", systemImage: "tablecells") }
             .task { await tables.refresh() }
-        ForEach(tables.tables) { table in
+        ForEach(tables.books) { table in
             Button { open("/tables/" + table.id) } label: { Label(table.name, systemImage: "tablecells") }
         }
     }

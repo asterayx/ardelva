@@ -203,3 +203,22 @@ test("200 张表一次分组读取，删列检查覆盖万行表的最后一条"
   }}]),{status:409});
   assert.ok(peak>0 && peak<=128);
 });
+
+test("旧表新增工作表后两个设备同步工作簿和页签，保留原表与视图 ID", async()=>{
+  const a=db(), s=db(), b=db(), t=create(a);
+  await sync(a,s);
+  await sync(b,s);
+  const second=a.tables.addSheet(t.id,"库存");
+  assert.throws(()=>a.tables.addSheet(t.id,"库存"));
+  await sync(a,s);
+  await sync(b,s);
+  b.tables.renameSheet(t.id,"清单");
+  b.tables.renameWorkbook(second.id,"采购");
+  await sync(b,s);
+  await sync(a,s);
+  const sheets=a.tables.sheets(a.tables.get(second.id)!);
+  assert.deepEqual(sheets.map(t=>t.workbook?.sheet),["清单","库存"]);
+  assert.ok(sheets.every(t=>t.workbook?.name==="采购"));
+  assert.equal(sheets[0].id,t.id);
+  assert.deepEqual(sheets[0].views,t.views);
+});
