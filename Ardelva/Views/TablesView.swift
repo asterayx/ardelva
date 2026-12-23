@@ -7,6 +7,7 @@ import WebKit
 // 跳到关联的笔记、导出文件、点 ✨ 打开助理（TableAgentSheet）由这里处理。只在云端模式下出现。
 
 struct TablesView: View {
+    static let createPath = "/tables?new=1"
     /// 打开时显示哪一页：/tables（全部表格）或 /tables/<id>?view=…
     var start = "/tables"
     /// 打开了别的页面（笔记）之后：从笔记里弹出的表格页要关掉
@@ -149,7 +150,7 @@ struct TablesWebView: UIViewRepresentable {
     }
 }
 
-/// 从笔记里嵌入的表格点「打开表格」：弹出的表格页
+/// 从新建菜单或笔记里的表格打开的表格页
 struct TablesSheet: View {
     let start: String
     @Environment(\.dismiss) private var dismiss

@@ -1,9 +1,10 @@
 import { BrowserFullscreen } from "./BrowserFullscreen";
 import { useOriginMismatch } from "./OriginNotice";
 import { InspirationButton } from "./notes/InspirationButton";
+import { newPersonalTable } from "../lib/libraryNavigation";
 import { LibraryNav } from "./notes/LibraryNav";
 // 侧栏（同 Claude 桌面版）：最上面一行是 Ardelva 和后退 / 前进；下面三个图标切换知识库、助理、计划，
-// 切到哪块就去那块上次停的页面，下面的列表也换成那块的：知识库是新建页面、今日手帐、文件树、表格、模板、技能；
+// 切到哪块就去那块上次停的页面，下面的列表也换成那块的：知识库是新建页面、新建表格、今日手帐、文件树、表格、模板、技能；
 // 助理是新对话和最近的对话；计划是今天、日历、待办。打开不属于三块的页面（翻译、记忆、设置……）时侧栏停在原来那块。
 // 最下面固定灵感、记忆、定时任务、运行统计、设置。右边缘可以拖动调整宽度。
 // ⌥N（哪个页面都能用）打开新建页面框。
@@ -164,6 +165,7 @@ export function Sidebar({ open, demoReader = false, userEmail }: { open: boolean
                 ]} />
               </span>
             </div>
+            <button className="nav-item" onClick={() => newPersonalTable(navigate)}><Table2 size={16} strokeWidth={1.75} />{t("新建表格")}</button>
             <button className="nav-item" onClick={openToday}><CalendarDays size={16} strokeWidth={1.75} />{t("今日手帐")}</button>
             <button className="nav-item" onClick={treeActions.trash}><Trash2 size={16} strokeWidth={1.75} />{t("笔记回收站")}</button>
           </nav>
@@ -231,7 +233,6 @@ function HistoryButtons() {
 /// 属于知识库的页面：文档（笔记）、表格、模板、技能
 export const KB_PATHS = ["/notes", "/tables", "/templates", "/skills"];
 
-/// 知识库下面的「表格」分组：列出全部表格，标题点进表格首页，＋ 新建
 /// 按天分组：今天 / 昨天 / 更早
 function dayGroup(ts: number): string {
   const today = new Date();

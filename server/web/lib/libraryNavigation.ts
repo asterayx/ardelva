@@ -79,6 +79,10 @@ export function showPersonal(tab: LibraryTab) {
   if (!native) chooseLibrary("");
   chooseLibraryTab(tab);
 }
+export function newPersonalTable(navigate: (href: string) => void) {
+  showPersonal("tables");
+  navigate("/tables?new=1");
+}
 export function expandSpacePath(org: string, spaces: string[], folders: string[], tab: LibraryTab) {
   chooseLibrary(org);
   chooseLibraryTab(tab);

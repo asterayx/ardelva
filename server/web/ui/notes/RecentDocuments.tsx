@@ -1,11 +1,21 @@
 import { useMemo } from "react";
-import { FilePlus, Pin } from "lucide-react";
+import { useLocation } from "wouter";
+import { newPersonalTable } from "../../lib/libraryNavigation";
+import { FilePlus, Pin, Table2 } from "lucide-react";
 import { t } from "../../lib/i18n";
 import { baseName, type NoteMeta } from "../../lib/notes";
 import { usePins } from "../../lib/pins";
 import { formatTime } from "../common";
 import { inFolder, useSpecialFolders } from "./special";
 import { NoteIcon } from "./NoteIcon";
+
+export function LibraryCreateActions({ create, primary = false }: { create: () => void; primary?: boolean }) {
+  const [, navigate] = useLocation();
+  return <div className="notes-home-actions">
+    <button className={primary ? "btn primary sm" : "btn sm"} onClick={create}><FilePlus size={15} />{t("新建页面")}</button>
+    <button className="btn sm" onClick={() => newPersonalTable(navigate)}><Table2 size={15} />{t("新建表格")}</button>
+  </div>;
+}
 
 export function RecentDocuments({ notes, open, create }: {
   notes: NoteMeta[]; open: (note: NoteMeta) => void; create: () => void;
@@ -29,9 +39,7 @@ export function RecentDocuments({ notes, open, create }: {
     return { docs, pinned };
   }, [notes, folders, pins]);
   return <section className="recent-docs">
-    <div className="notes-home-actions">
-      <button className="btn sm" onClick={create}><FilePlus size={15} />{t("新建页面")}</button>
-    </div>
+    <LibraryCreateActions create={create} />
     {!docs.length && <div className="empty">{t("还没有笔记")}</div>}
     {docs.map(n => <button className="recent-doc" key={n.id} onClick={() => open(n)}>
       <NoteIcon icon={n.icon} size={18} />

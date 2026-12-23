@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 /// 菜单栏里的命令（Mac 的菜单栏、iPad 接键盘时按住 ⌘ 看到的那张表）。
 /// 菜单只发命令，由最前面那个窗口的分栏根视图执行（SidebarRootView.run）
 enum AppCommand {
-    case newChat, newPage, daily, importFile, quickOpen, back, forward, settings
+    case newChat, newPage, newTable, daily, importFile, quickOpen, back, forward, settings
     case go(SidebarItem)
 }
 
@@ -23,6 +23,7 @@ struct AppCommands: Commands {
         CommandGroup(replacing: .newItem) {
             item("新对话", .newChat).keyboardShortcut("n", modifiers: [.command, .shift])
             item("新建页面…", .newPage).keyboardShortcut("n", modifiers: [.command, .option])
+            item("新建表格", .newTable)
             item("今日手帐", .daily).keyboardShortcut("d", modifiers: [.command, .shift])
             Divider()
             item("快速打开…", .quickOpen).keyboardShortcut("k", modifiers: .command)
