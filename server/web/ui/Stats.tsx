@@ -42,11 +42,11 @@ function DailyBars<T extends { date: string }>({ dates, label, children }: {
     </div>
     <DateAxis dates={dates} />
     {dates.length > 0 && (
-      <div className="day-value" role="status" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
         <button type="button" className="btn ghost sm" aria-label={t("前一天")}
           disabled={active === 0}
           onClick={() => select(active === undefined ? dates.length - 1 : Math.max(0, active - 1))}>←</button>
-        <span>{active !== undefined ? label(dates[active]) : t("点按柱条或左右按钮查看每日明细")}</span>
+        <div className="day-value" role="status">{active !== undefined ? label(dates[active]) : t("点按柱条或左右按钮查看每日明细")}</div>
         <button type="button" className="btn ghost sm" aria-label={t("后一天")}
           disabled={active !== undefined && active >= dates.length - 1}
           onClick={() => select(active === undefined ? dates.length - 1 : Math.min(dates.length - 1, active + 1))}>→</button>
