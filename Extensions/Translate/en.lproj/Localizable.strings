@@ -139,6 +139,7 @@
 "「%@」不是 UTF-8 文本，没有同步" = "\"%@\" isn't UTF-8 text and wasn't synced";
 "「%@」不是云端语音识别服务" = "\"%@\" is not a cloud speech recognition service";
 "「%@」在别处也改了同一处，你的版本另存为「%@」" = "\"%@\" was changed in the same place elsewhere; your version was saved as \"%@\"";
+"「%@」太大（最多 1 MB），不能在这里翻译。" = "“%@” is too big to translate here (1 MB at most).";
 "「%@」太大（笔记最多 1 MB、附件最多 50 MB），不能存入知识库" = "“%@” is too big to save to the library (notes up to 1 MB, attachments up to 50 MB)";
 "「%@」已开始运行，结果会出现在它的对话里。" = "\"%@\" is running. The result will appear in its chat.";
 "「%@」已经存在" = "\"%@\" already exists";

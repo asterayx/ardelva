@@ -26,6 +26,7 @@
 
 // Extensions/Translate
 "没有收到文字。请先选中一段文字再使用翻译。" = "No text received. Select some text first, then use Translate.";
+"「%@」太大（最多 1 MB），不能在这里翻译。" = "“%@” is too big to translate here (1 MB at most).";
 "译成" = "Translate to";
 "替换原文" = "Replace original";
 

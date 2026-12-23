@@ -31,7 +31,10 @@ final class TranslateActionModel {
     func load() async {
         let l = await ItemLoader.load(context, importFiles: false)
         source = l.text.isEmpty ? (l.url?.absoluteString ?? "") : l.text
-        if source.isEmpty { error = String(localized: "没有收到文字。请先选中一段文字再使用翻译。") } else { run() }
+        if source.isEmpty {
+            error = l.tooBig.isEmpty ? String(localized: "没有收到文字。请先选中一段文字再使用翻译。")
+                : String(localized: "「\(l.tooBig.joined(separator: "、"))」太大（最多 1 MB），不能在这里翻译。")
+        } else { run() }
     }
 
     func run() {

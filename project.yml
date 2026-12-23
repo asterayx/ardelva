@@ -307,6 +307,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.ardelva.app.translate
         APPLICATION_EXTENSION_API_ONLY: YES
+        # 分享面板下面一排动作的图标：系统把扩展自己的图标当成模板图（只看形状），没有就是一个黑块
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
 
   # 桌面小组件：今天的待办、常用入口。只读主 App 写在 App Group 里的一小份数据（Ardelva/Shared/WidgetSnapshot.swift），不联网
   WidgetsExtension:
