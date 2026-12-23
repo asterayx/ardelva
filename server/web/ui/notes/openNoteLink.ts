@@ -7,7 +7,7 @@ import {api} from "../../lib/api";
 import { navigate } from "wouter/use-browser-location";
 import { baseName, resolveLink, useNotes, NotesAPI, type NoteMeta } from "../../lib/notes";
 import { floatTip } from "../../lib/pdfExports";
-import { Tables } from "../../lib/tables";
+import { Tables, workbookList } from "../../lib/tables";
 import { lang, t } from "../../lib/i18n";
 import brandStarterZh from "../../../src/skills/builtin/brand/starter/品牌规范.md?raw";
 import brandStarterEn from "../../../src/skills/builtin/brand/starter/Brand Guidelines.md?raw";
@@ -61,7 +61,8 @@ export async function openNoteLink(full: string, options?:{confirm?:(title:strin
   }
   if (!n) {
     // 助理把刚建的表格名写成了 [[表格名]]：没有同名笔记时按名字找表格打开
-    const table = !sub && (await Tables.list().catch(() => null))?.tables.find((x) => x.name === target);
+    const tables = sub ? [] : (await Tables.list().catch(() => null))?.tables ?? [];
+    const table = tables.find(x=>x.name===target) ?? workbookList(tables).find(x=>x.name===target);
     if (table) { navigate(`/tables/${encodeURIComponent(table.id)}`); return; }
     floatTip(t("找不到「{name}」", { name: target }), undefined, true);
     return;

@@ -73,7 +73,7 @@ export function ImportDialog({ file, preview, onClose, onDone, assistant = true 
         <label><input type="checkbox" checked={linked} onChange={e => setLinked(e.target.checked)} /> {t("导入全部可见工作表并关联数据")}</label>
         {linked ? <>
           <p style={{overflowWrap:"anywhere"}}>{book.sheets.join(" · ")}</p>
-          <p className="hint">{t("每张非空工作表单独建表，第一行作为列名。按原有行建立关联，新增行不会自动加入范围。")}</p>
+          <p className="hint">{t("非空工作表将导入同一个工作簿，第一行作为列名。按原有行建立关联，新增行不会自动加入范围。")}</p>
           <p>{t("可转换 {n} 个公式", { n: book.linked })}</p>
           {book.staticCells > 0 && <p role="alert">{t("{n} 个公式无法联动，将保留已保存的值或公式文本。", { n: book.staticCells })}</p>}
         </> : <p className="hint">{t("仅导入第一张非空可见工作表，不保留公式联动。")}</p>}

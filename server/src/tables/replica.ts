@@ -1,16 +1,16 @@
 import type { Changes, TableJournal } from "./activity";
 // Personal replicas exchange typed table definitions and stored cells, never SQLite files,
 // computed values, user-provided SQL or enterprise records. Each database owns its sequence.
-import { COLUMN_TYPES, LIMITS, type CellValue, type Column, type TableView } from "./types";
+import { COLUMN_TYPES, LIMITS, type CellValue, type Column, type TableView, type WorkbookMembership } from "./types";
 import { TableError, normalizeValue } from "./engine";
 
-type Definition = { name: string; description: string; columns: Column[]; views: TableView[] };
+type Definition = { workbook?: WorkbookMembership; name: string; description: string; columns: Column[]; views: TableView[] };
 type Values = Record<string, CellValue>;
 type Common = { purged?: boolean; id: string; created: number; deleted: boolean };
 export type Change = Common & ({ table: string; ord: number; values: Values } | { definition: Definition });
 export type Page = { seq: number; more: boolean; items: Change[]; suggestions?: Record<string, number> };
 type Raw = { id: string; created: number; deleted: number; seq: number; owner: string | null;
-  ord: number; data: string; name: string; description: string; columns: string; views: string };
+  ord: number; data: string; name: string; description: string; columns: string; workbook: string | null; views: string };
 const maxBatch = 250;
 const key = (sql: SqlStorage, k: string) => sql.exec<{v:string}>("SELECT v FROM tbl_meta WHERE k=?", k).toArray()[0]?.v;
 const put = (sql: SqlStorage, k: string, v: string) => sql.exec("INSERT OR REPLACE INTO tbl_meta(k,v) VALUES (?,?)", k, v);
@@ -19,9 +19,9 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 
 export function tablePage(sql: SqlStorage, since: number): Page {
   const data = sql.exec<Raw>(`
-    SELECT id,created,deleted,seq,NULL owner,NULL ord,NULL data,name,description,columns,views FROM tbl_tables WHERE seq>?
-    UNION ALL SELECT id,created,deleted,seq,table_id,ord,data,NULL,NULL,NULL,NULL FROM tbl_rows WHERE seq>?
-    UNION ALL SELECT id,0,1,seq,owner,0,NULL,NULL,NULL,NULL,NULL FROM tbl_removed WHERE seq>?
+    SELECT id,created,deleted,seq,NULL owner,NULL ord,NULL data,name,description,columns,views,workbook FROM tbl_tables WHERE seq>?
+    UNION ALL SELECT id,created,deleted,seq,table_id,ord,data,NULL,NULL,NULL,NULL,NULL FROM tbl_rows WHERE seq>?
+    UNION ALL SELECT id,0,1,seq,owner,0,NULL,NULL,NULL,NULL,NULL,NULL FROM tbl_removed WHERE seq>?
     ORDER BY seq LIMIT ?`, since, since, since, maxBatch + 1).toArray();
   const more = data.length > maxBatch;
   if (more) data.pop();
@@ -31,7 +31,7 @@ export function tablePage(sql: SqlStorage, since: number): Page {
       ? {...base,purged:true,definition:{name:"",description:"",columns:[],views:[]}}
       : {...base,purged:true,table:r.owner,ord:0,values:{}};
     return r.owner === null
-      ? { ...base, definition: { name: r.name, description: r.description, columns: JSON.parse(r.columns), views: JSON.parse(r.views) } }
+      ? { ...base, definition: { name: r.name, description: r.description, columns: JSON.parse(r.columns), views: JSON.parse(r.views), ...(r.workbook ? { workbook:JSON.parse(r.workbook) } : {}) } }
       : { ...base, table: r.owner, ord: r.ord, values: JSON.parse(r.data) };
   });
   return { seq: more ? data[data.length - 1].seq : version(sql), more, items };
@@ -42,6 +42,10 @@ function valid(item: Change) {
   if ("definition" in item) {
     const d = item.definition;
     return /^t[a-z0-9]{9}$/.test(item.id) && d && typeof d.name === "string" && !!d.name.trim() && d.name.length <= 120 &&
+      (d.workbook === undefined || (!!d.workbook && typeof d.workbook.id === "string" && /^w[a-z0-9]{9}$/.test(d.workbook.id) &&
+        typeof d.workbook.name === "string" && !!d.workbook.name.trim() && d.workbook.name.length <= 100 &&
+        typeof d.workbook.sheet === "string" && !!d.workbook.sheet.trim() && d.workbook.sheet.length <= 100 &&
+        Number.isSafeInteger(d.workbook.position) && d.workbook.position >= 0)) &&
       typeof d.description === "string" && d.description.length <= 2000 &&
       Array.isArray(d.columns) && d.columns.length > 0 && d.columns.length <= LIMITS.columns &&
       d.columns.every(c => c && /^c[a-z0-9]{6}$/.test(c.id) && typeof c.name === "string" && COLUMN_TYPES.includes(c.type) &&
@@ -130,10 +134,10 @@ export function applyTablePage(sql: SqlStorage, expected: number, items: Change[
         if (activity && !old) changes(id).created = true;
         if (!old || old.deleted || old.columns !== JSON.stringify(d.columns)) schemas.add(id);
       }
-      sql.exec(`INSERT INTO tbl_tables(id,name,description,columns,views,rev,seq,created,mtime,deleted)
-        VALUES(?,?,?,?,?,1,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,description=excluded.description,
-        columns=excluded.columns,views=excluded.views,rev=rev+1,seq=excluded.seq,mtime=excluded.mtime,deleted=excluded.deleted`,
-        id, d.name, d.description, JSON.stringify(d.columns), JSON.stringify(d.views), ++seq, created, now, +deleted);
+      sql.exec(`INSERT INTO tbl_tables(id,name,description,columns,views,workbook,rev,seq,created,mtime,deleted)
+        VALUES(?,?,?,?,?,?,1,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,description=excluded.description,
+        columns=excluded.columns,views=excluded.views,workbook=COALESCE(excluded.workbook,tbl_tables.workbook),rev=rev+1,seq=excluded.seq,mtime=excluded.mtime,deleted=excluded.deleted`,
+        id, d.name, d.description, JSON.stringify(d.columns), JSON.stringify(d.views), d.workbook ? JSON.stringify(d.workbook) : null, ++seq, created, now, +deleted);
       touched.add(id);
     } else {
       if (server && !compatible(item)) throw new TableError("表结构已更新，请同步后检查冲突记录",409);
@@ -235,7 +239,7 @@ function storedChange(sql:SqlStorage, remote:Change):Change | undefined {
   if ("definition" in remote) {
     const row=sql.exec<Raw>("SELECT * FROM tbl_tables WHERE id=?",remote.id).toArray()[0];
     if(row) return {id:row.id,created:row.created,deleted:!!row.deleted,definition:{
-      name:row.name,description:row.description,columns:JSON.parse(row.columns),views:JSON.parse(row.views)}};
+      name:row.name,description:row.description,columns:JSON.parse(row.columns),views:JSON.parse(row.views),...(row.workbook ? {workbook:JSON.parse(row.workbook)} : {})}};
   } else {
     const row=sql.exec<Raw>("SELECT *,table_id owner FROM tbl_rows WHERE id=?",remote.id).toArray()[0];
     if(row) return {id:row.id,created:row.created,deleted:!!row.deleted,table:row.owner!,ord:row.ord,values:JSON.parse(row.data)};

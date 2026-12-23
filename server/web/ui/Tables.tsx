@@ -12,7 +12,8 @@ import {
   Mail, Table2, Link2, ListFilter, ArrowUpDown, EyeOff, Eye, Plus, Trash2,
   Ellipsis, Maximize2, Download, Upload, Search, X, Pencil, RotateCcw, ArrowUp, ArrowDown, Check, FileText, Copy, ChevronLeft, Sparkles, BarChart3, History,
 } from "lucide-react";
-import { Tables, tableHost, useTablesVersion, type CellValue, type Choice, type FormulaSuggestion, type ImportPreview, type Column, type ColumnType, type FilterOp, type LinkRef, type RowOut, type TableMeta, type TableView, type ViewFilter, type ViewSort, type RowLogEntry, type RowSuggestionView, type ChangeField } from "../lib/tables";
+import { SheetTabs } from "./SheetTabs";
+import { Tables, workbookList, tableHost, useTablesVersion, type CellValue, type Choice, type FormulaSuggestion, type ImportPreview, type Column, type ColumnType, type FilterOp, type LinkRef, type RowOut, type TableMeta, type TableView, type ViewFilter, type ViewSort, type RowLogEntry, type RowSuggestionView, type ChangeField } from "../lib/tables";
 import { CellView, TYPE_ICON, formatValue } from "./TableCells";
 import { ShareDialog } from "./LinkSharing";
 import { auth } from "../lib/api";
@@ -102,13 +103,13 @@ function TablesHome({ menu }: { menu: ReactNode }) {
             onDone={(tb, book) => {
               setImporting(null);
               toast(book
-                ? t("已导入 {count} 张表，转换 {n} 个公式", { count: book.sheets.length, n: book.linked })
+                ? t("已导入 {count} 张工作表，转换 {n} 个公式", { count: book.sheets.length, n: book.linked })
                 : [t("已导入 {n} 行", { n: tb.rows }), tb.skippedCells && t("{n} 个格子的值不合格，留空了", { n: tb.skippedCells })].filter(Boolean).join(" · "));
               navigate(`/tables/${tb.id}`);
             }} />}
           <div className="list">
             {data && data.tables.length === 0 && <div className="empty">{t("还没有表格。新建一张，或者导入 CSV / Excel 文件。")}</div>}
-            {data?.tables.map((tb) => (
+            {data && workbookList(data.tables).map((tb) => (
               <Link key={tb.id} href={`/tables/${tb.id}`} className="row dt-home-row">
                 <Table2 size={18} strokeWidth={1.6} className="dt-home-icon" />
                 <div className="row-main">
@@ -116,7 +117,7 @@ function TablesHome({ menu }: { menu: ReactNode }) {
                   {tb.description && <div className="row-desc">{tb.description}</div>}
                   <div className="row-meta">
                     <span>{t("{n} 行", { n: tb.rows })}</span>
-                    <span>{t("{n} 列", { n: tb.columns.length })}</span>
+                    <span>{tb.workbook ? t("{n} 张工作表", { n: tb.sheets.length }) : t("{n} 列", { n: tb.columns.length })}</span>
                     <span>{t("修改于 {time}", { time: formatTime(tb.mtime) })}</span>
                     {!!data.suggestions?.[tb.id] && <span className="dt-sug-chip"><Sparkles size={11} />{t("{n} 条记录建议", { n: data.suggestions[tb.id] })}</span>}
                   </div>
@@ -209,6 +210,10 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   }, [urlSearch]);
   const [colDialog, setColDialog] = useState<{ column?: Column; after?: string } | null>(null);
   const [pop, setPop] = useState<{ kind: "filter" | "sort" | "fields"; anchor: HTMLElement } | null>(null);
+  const bookName = meta?.workbook?.name ?? meta?.name ?? "";
+  const sheets = useMemo(() => !meta ? [] : !meta.workbook ? [meta] :
+    [...allTables.filter(s=>s.id!==meta.id && s.workbook?.id===meta.workbook!.id),meta]
+      .sort((a,b)=>a.workbook!.position-b.workbook!.position||a.id.localeCompare(b.id)), [allTables,meta]);
   const [editingName, setEditingName] = useState(false);
   const [agentOpen, setAgentOpenState] = useState(() => tableHost.agent && localStorage.getItem(AGENT_KEY) === "1");
   const setAgentOpen = (on: boolean) => { setAgentOpenState(on); localStorage.setItem(AGENT_KEY, on ? "1" : "0"); };
@@ -401,7 +406,8 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
       } }] : []),
       { label: t("嵌入到笔记"), icon: FileText, run: () => copyEmbed(view ?? undefined) },
       { label:t("导出表格定义（不含记录）"),icon:Download,run:()=>void Tables.download(id,"table.json",undefined,meta.name).catch(e=>toast(errorText(e))) },
-      { label: t("导出 Excel"), icon: Download, run: () => void Tables.download(id, "xlsx", view?.id, meta.name).catch((e) => toast(errorText(e))) },
+      ...(meta.workbook ? [{label:t("导出整个工作簿"),icon:Download,run:()=>void Tables.download(id,"xlsx",undefined,bookName).catch(e=>toast(errorText(e)))}] : []),
+      { label: meta.workbook ? t("导出当前视图 Excel") : t("导出 Excel"), icon: Download, run: () => void Tables.download(id, "xlsx", view?.id, meta.name).catch((e) => toast(errorText(e))) },
       { label: t("导出 CSV"), icon: Download, run: () => void Tables.download(id, "csv", view?.id, meta.name).catch((e) => toast(errorText(e))) },
       { label: t("从 CSV / Excel 追加行"), icon: Upload, run: () => file.current?.click() },
       ...(tableHost.agent || tableHost.askAgent ? [{ label: t("让助理添加行…"), icon: Sparkles, run: () => {
@@ -412,8 +418,8 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
       { label: t("修改记录"), icon: History, run: () => setHistory({}) },
       { label: t("改名"), icon: Pencil, run: () => setEditingName(true) },
       {
-        label: t("删除表格"), icon: Trash2, danger: true, run: async () => {
-          if (!await confirm.ask(t("删除表格「{name}」？", { name: meta.name }), { body: t("会放进回收站，30 天内可以在表格列表里恢复。别的表关联到它的列会一起删除。"), confirm: t("删除"), danger: true })) return;
+        label: meta.workbook ? t("删除工作表") : t("删除表格"), icon: Trash2, danger: true, run: async () => {
+          if (!await confirm.ask(meta.workbook ? t("删除工作表「{name}」？",{name:meta.workbook.sheet}) : t("删除表格「{name}」？", { name: meta.name }), { body: t("会放进回收站，30 天内可以在表格列表里恢复。别的表关联到它的列会一起删除。"), confirm: t("删除"), danger: true })) return;
           try { await Tables.remove(id); navigate("/tables"); } catch (e) { toast(errorText(e)); }
         },
       },
@@ -449,12 +455,12 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
       <TopBar menu={menu} title={
         <span className="dt-crumb"><Link href="/notes?tab=tables" onClick={() => showPersonal("tables")} className="dt-crumb-back"><ChevronLeft size={16} />{t("表格")}</Link><span className="dt-crumb-sep">/</span>
           {editingName
-            ? <input className="input dt-name-input" autoFocus defaultValue={meta.name}
-              onBlur={async (e) => { setEditingName(false); const n = e.target.value.trim(); if (n && n !== meta.name) { try { setMeta(await Tables.update(id, { name: n })); } catch (err) { toast(errorText(err)); } } }}
+            ? <input className="input dt-name-input" autoFocus defaultValue={bookName}
+              onBlur={async (e) => { setEditingName(false); const n = e.target.value.trim(); if (n && n !== bookName) { try { setMeta(await Tables.renameBook(id,n)); } catch (err) { toast(errorText(err)); } } }}
               onKeyDown={(e) => { if(e.nativeEvent.isComposing)return;
                 if (e.key === "Enter") e.currentTarget.blur();
-                if (e.key === "Escape") { e.currentTarget.value=meta.name; setEditingName(false); } }} />
-            : <span className="dt-name" onDoubleClick={() => setEditingName(true)} title={t("双击改名")}>{meta.name}</span>}
+                if (e.key === "Escape") { e.currentTarget.value=bookName; setEditingName(false); } }} />
+            : <span className="dt-name" onDoubleClick={() => setEditingName(true)} title={t("双击改名")}>{bookName}</span>}
         </span>
       } />
       {shareSource && <ShareDialog target={{ kind: "table", source: shareSource }} close={() => setShareSource("")} />}
@@ -539,6 +545,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
           {loaded && !rowError && <span>{search || filterCount ? t("{n} 行符合条件（共 {all} 行）", { n: total, all: meta.rows }) : t("共 {n} 行", { n: total })}</span>}
           {!rowError && rows.length < total && <button className="btn sm ghost" disabled={paging} onClick={() => void loadRows({ rows, seq: sourceSeq })}>{t("再显示 {n} 行", { n: Math.min(PAGE, total - rows.length) })}</button>}
         </div>
+        <SheetTabs current={meta} sheets={sheets} refresh={setMeta} />
       </TablePage>
       {chartOpen && <ChartDialog table={meta} view={view} onClose={() => setChartOpen(false)} />}
       {history && <HistoryDialog table={meta} rowId={history.row} onClose={() => setHistory(null)} />}

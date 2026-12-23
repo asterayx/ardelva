@@ -1467,7 +1467,7 @@ struct SidebarTables: View {
         if store.loaded && store.tables.isEmpty {
             SidebarSubRow(String(localized: "还没有表格"), icon: "tablecells", active: false) { open("/tables") }
         }
-        ForEach(store.tables) { t in
+        ForEach(store.books) { t in
             SidebarSubRow(t.name, icon: "tablecells", active: active && tablesPath == "/tables/\(t.id)") { open("/tables/\(t.id)") }
         }
     }

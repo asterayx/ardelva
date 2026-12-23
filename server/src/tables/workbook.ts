@@ -27,9 +27,10 @@ function resolveRows(from: string, to: string, offset: number, positions: Map<nu
 function translate(text: string, sheet: number, row: number, sheets: WorkbookSheet[],
   offset: number, widths: number[], names: Map<string,number>, positions: Map<number,number>[], budget: { left: number }) {
   if (text.length > 500 || budget.left < 0) return;
-  const lookup = /^(?:_xlfn\.)?(VLOOKUP|XLOOKUP)\(([^()]+)\)$/i.exec(text.trim());
+  const lookup = /^(?:_xlfn\.)?(VLOOKUP|XLOOKUP)\((.+)\)$/i.exec(text.trim());
   if (lookup) {
-    const args = lookup[2].split(",").map(a => a.trim());
+    const args = lookup[2].match(/(?:'[^']*'|[^,'])+|,/g)?.filter(a=>a!==",").map(a=>a.trim()) ?? [];
+    if (!args.length || /,,|^,|,$/.test(lookup[2])) return;
     if (!/^\$?[a-z]{1,3}\$?[1-9]\d*$/i.test(args[0])) return;
     const keyCol = column(args[0].replaceAll("$","").replace(/\d+$/,""));
     const keyRow = args[0].match(/(\$?)(\d+)$/)!;
@@ -66,6 +67,7 @@ function translate(text: string, sheet: number, row: number, sheets: WorkbookShe
   let expr = "", depth = 0, operand = true;
   for (let i=0; i<src.length;) {
     if (/\s/.test(src[i])) { i++; continue; }
+    if (agg && src[i]==="," && !operand) { expr+=","; operand=true; i++; continue; }
     token.lastIndex = i;
     const m = token.exec(src);
     if (!m) return;
@@ -89,8 +91,54 @@ function translate(text: string, sheet: number, row: number, sheets: WorkbookShe
     expr += "@" + refs.length;
     refs.push({sheet:target,col,rows});
   }
-  if (depth || operand || !refs.length || (agg && expr !== "@0")) return;
+  if (depth || operand || !refs.length) return;
+  if (agg) {
+    if (expr!==refs.map((_,i)=>"@"+i).join(",")) return;
+    if (refs.length>1) {
+      const first = refs[0];
+      if (first.sheet===sheet || refs.some(r=>r.sheet!==first.sheet || r.col!==first.col)) return;
+      const rows = refs.flatMap(r=>r.rows);
+      if (rows.length>1000 || new Set(rows).size!==rows.length) return;
+      first.rows=rows;
+      refs.length=1;
+      expr="@0";
+    }
+  }
   return { expression: agg ? agg[1].toUpperCase()+"("+expr+")" : expr, refs };
+}
+
+// The extension identifies relation columns only. Read actual Excel coordinates
+// from the cells so moved rows follow Excel's updates. Reject inconsistent data.
+function readLinks(sheets:WorkbookSheet[], names:Map<string,number>, positions:Map<number,number>[]) {
+  const relations = new Map<string,{sheet:number; col:number; target:number; rows:number[][]; single:boolean; inverse:number}>();
+  for (const [sheet,s] of sheets.entries()) {
+    const byCell = new Map(s.formulas.map(f=>[key(f.row,f.col),f]));
+    for (const {col,target:name,single,inverse} of s.relations ?? []) {
+      const target = names.get(name.toLowerCase());
+      if (target==null || !Number.isInteger(col) || col<1 || col>=s.rows[0].length) continue;
+      const prefix = "'"+name.replaceAll("'","''")+"'!A";
+      const rows:number[][] = [];
+      for (let i=1;i<s.rows.length;i++) {
+        const f = byCell.get(key(i,col));
+        if (!f && !s.rows[i][col]) { rows.push([]); continue; }
+        if (!f || !f.text.startsWith('CONCATENATE("",') || !f.text.endsWith(")")) break;
+        const refs = f.text.slice('CONCATENATE("",'.length,-1).split(',", ",');
+        if (refs.length>1000 || (single && refs.length>1)) break;
+        const indexes = refs.map(ref=>{
+          if (!ref.startsWith(prefix) || !/^\d+$/.test(ref.slice(prefix.length))) return -1;
+          return (positions[target].get(Number(ref.slice(prefix.length))+(f.rowOffset??0))??0)-1;
+        });
+        if (indexes.some(x=>x<0)) break;
+        rows.push(indexes);
+      }
+      if (rows.length===s.rows.length-1) relations.set(key(sheet,col),{sheet,col,target,rows,single,inverse});
+    }
+  }
+  for (const r of relations.values()) {
+    const other = relations.get(key(r.target,r.inverse));
+    if (!other || other.target!==r.sheet || other.inverse!==r.col) r.inverse=-1;
+  }
+  return relations;
 }
 
 export function planWorkbook(sheets: WorkbookSheet[]) {
@@ -99,6 +147,7 @@ export function planWorkbook(sheets: WorkbookSheet[]) {
   const positions = sheets.map(s=>new Map(s.numbers.map((n,i)=>[n,i])));
   if (names.size !== sheets.length || positions.some((p,i)=>p.size !== sheets[i].numbers.length))
     throw new TableError("工作表名称或行号重复，无法确定关联");
+  const relations = readLinks(sheets,names,positions);
   const pending = new Map<string,Calculation>();
   const sources = new Set<string>();
   const budget = {left:100000};
@@ -106,6 +155,7 @@ export function planWorkbook(sheets: WorkbookSheet[]) {
   for (const [sheet,s] of sheets.entries()) {
     const groups = new Map<number,typeof s.formulas>();
     for (const f of s.formulas) {
+      if (relations.has(key(sheet,f.col))) continue;
       total++;
       sources.add(key(sheet,f.col));
       if (!groups.has(f.col)) groups.set(f.col,[]);
@@ -135,21 +185,26 @@ export function planWorkbook(sheets: WorkbookSheet[]) {
     for (const [id,c] of next) { ready.push(c); pending.delete(id); done.add(id); }
   }
   const linked = ready.reduce((n,c)=>n+c.refs.length,0);
-  return { ready, summary: { sheets:sheets.map(s=>s.name), linked, staticCells:total-linked } };
+  return { ready, relations, summary: { sheets:sheets.map(s=>s.name), linked, staticCells:total-linked } };
 }
 
 export function importWorkbook(svc: TablesService, base: string, sheets: WorkbookSheet[]) {
   if (!sheets.length || sheets.length > LIMITS.tables) throw new TableError("工作表数量超出范围");
-  const {ready,summary} = planWorkbook(sheets);
+  const {ready,relations,summary} = planWorkbook(sheets);
   const tables: TableMeta[] = [];
   try {
-    for (const s of sheets) {
+    for (const [i,s] of sheets.entries()) {
       const width = s.rows.reduce((max,r)=>Math.max(max,r.length),0);
       const header = Array.from({length:width},(_,i)=>s.rows[0][i]??"");
-      tables.push(svc.importNew(base+" - "+s.name,[header,...s.rows.slice(1)],"",true));
+      const body = s.rows.slice(1).map(row=>row.map((v,j)=>relations.has(key(i,j)) ? "" : v));
+      tables.push(svc.importNew(base+" - "+s.name,[header,...body],"",true));
     }
     const ids = tables.map(t=>svc.rowsOf(t.id).map(r=>r.id));
     const links = new Map<string,string>();
+    for (const {sheet,col,target,rows,single,inverse} of relations.values()) {
+      svc.restoreSheetLinks(tables[sheet],col,tables[target],single,inverse,rows.map(list=>list.map(n=>ids[target][n])));
+      links.set(JSON.stringify([sheet,target,rows]),tables[sheet].columns[col].id);
+    }
     for (const c of ready) {
       const t = tables[c.sheet];
       const expression = c.expression.replace(/@(\d+)/g,(_,index)=>{
@@ -179,7 +234,7 @@ export function importWorkbook(svc: TablesService, base: string, sheets: Workboo
       if (expression.length>2000) throw new TableError("转换后的公式过长");
       tables[c.sheet] = svc.updateColumn(t.id,t.columns[c.col].id,{type:"formula",formula:expression});
     }
-    return {tables:tables.map(t=>svc.get(t.id)!),summary};
+    return {tables:svc.groupSheets(base,tables,summary.sheets),summary};
   } catch (e) {
     for (const t of tables.reverse()) svc.deleteTable(t.id);
     throw e;

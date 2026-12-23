@@ -1,3 +1,4 @@
+import { exportWorkbook } from "./workbookExport";
 import { TableJournal } from "./activity";
 import {presentation} from "./presentation";
 import {tableDocument} from "../library";
@@ -57,7 +58,7 @@ export interface TablesDeps {
 }
 
 
-type TableRowDB = { row_count:number; id: string; name: string; description: string; columns: string; views: string; rev: number; seq: number; created: number; mtime: number; deleted: number };
+type TableRowDB = { workbook: string | null; row_count:number; id: string; name: string; description: string; columns: string; views: string; rev: number; seq: number; created: number; mtime: number; deleted: number };
 type RowDB = { id: string; table_id: string; ord: number; data: string; rev: number; seq: number; created: number; mtime: number; deleted: number };
 
 const TRASH_DAYS = 30;
@@ -203,6 +204,8 @@ export class TablesService extends TableReader {
         id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', columns TEXT NOT NULL, views TEXT NOT NULL DEFAULT '[]',
         rev INTEGER NOT NULL, seq INTEGER NOT NULL, created INTEGER NOT NULL, mtime INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0
       )`);
+    if (!this.d.sql.exec<{name:string}>("PRAGMA table_info(tbl_tables)").toArray().some(c => c.name === "workbook"))
+      this.d.sql.exec("ALTER TABLE tbl_tables ADD COLUMN workbook TEXT");
     this.d.sql.exec(`
       CREATE TABLE IF NOT EXISTS tbl_rows (
         id TEXT PRIMARY KEY, table_id TEXT NOT NULL, ord REAL NOT NULL, data TEXT NOT NULL, rev INTEGER NOT NULL, seq INTEGER NOT NULL,
@@ -267,6 +270,7 @@ export class TablesService extends TableReader {
   private parseTable(r: TableRowDB): TableMeta & { deleted: number } {
     const count = r.row_count;
     return {
+      ...(r.workbook ? { workbook: JSON.parse(r.workbook) } : {}),
       id: r.id, name: r.name, description: r.description, columns: safeJSON<Column[]>(r.columns, []), views: safeJSON<TableView[]>(r.views, []),
       rev: r.rev, seq: r.seq, created: r.created, mtime: r.mtime, rows: count, deleted: r.deleted,
     };
@@ -342,10 +346,10 @@ export class TablesService extends TableReader {
     const now = Date.now();
     const next = { ...t, rev: opts.isNew ? 1 : t.rev + 1, seq, mtime: now };
     this.d.sql.exec(
-      `INSERT INTO tbl_tables (id, name, description, columns, views, rev, seq, created, mtime, deleted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
-       ON CONFLICT(id) DO UPDATE SET name = excluded.name, description = excluded.description, columns = excluded.columns, views = excluded.views,
+      `INSERT INTO tbl_tables (id, name, description, columns, views, workbook, rev, seq, created, mtime, deleted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+       ON CONFLICT(id) DO UPDATE SET name = excluded.name, description = excluded.description, columns = excluded.columns, views = excluded.views, workbook = excluded.workbook,
        rev = excluded.rev, seq = excluded.seq, mtime = excluded.mtime, deleted = 0`,
-      next.id, next.name, next.description, JSON.stringify(next.columns), JSON.stringify(next.views), next.rev, seq, opts.isNew ? now : next.created, now,
+      next.id, next.name, next.description, JSON.stringify(next.columns), JSON.stringify(next.views), next.workbook ? JSON.stringify(next.workbook) : null, next.rev, seq, opts.isNew ? now : next.created, now,
     );
     this.metaCache = null;
     return this.get(next.id)!;
@@ -378,6 +382,60 @@ export class TablesService extends TableReader {
     if (record) this.journal?.record(this.seq(), saved.id, { created: true }, "user");
     this.d.changed(null, this.seq());
     return saved;
+  }
+
+  private sheetName(name: string, siblings: TableMeta[]) {
+    const label = name.trim();
+    if (!label || [...label].length > 31 || /[\\/:?*\[\]\x00-\x1f]|^'|'$/.test(label))
+      throw new TableError("工作表名称无效，请使用 1 到 31 个字符");
+    if (siblings.some(t => t.workbook?.sheet.toLowerCase() === label.toLowerCase()))
+      throw new TableError("工作表名称重复");
+    return label;
+  }
+
+  sheets(t: TableMeta) {
+    if (!t.workbook) return [t];
+    return this.list().filter(x => x.workbook?.id === t.workbook!.id)
+      .sort((a,b) => a.workbook!.position - b.workbook!.position || a.id.localeCompare(b.id));
+  }
+
+  private saveSheet(t: TableMeta, workbook: NonNullable<TableMeta["workbook"]>) {
+    const name = this.uniqueTableName(workbook.name + " - " + workbook.sheet, t.id);
+    const saved = this.saveTable({ ...t, name, workbook });
+    this.d.changed(t.id, saved.seq);
+    return saved;
+  }
+
+  groupSheets(name: string, tables: TableMeta[], labels: string[]) {
+    const id = shortId("w");
+    return tables.map((table,position) => this.saveSheet(this.need(table.id), {
+      id, name: name.trim().slice(0,100) || this.word("未命名表格"), sheet: labels[position], position
+    }));
+  }
+
+  addSheet(id: string, name: string) {
+    const current = this.need(id);
+    const siblings = this.sheets(current);
+    const book = current.workbook ?? {id:shortId("w"), name:current.name, sheet:"Sheet1", position:0};
+    const sheet = this.sheetName(name, current.workbook ? siblings : [{...current,workbook:book}]);
+    const position = Math.max(...siblings.map(t=>t.workbook?.position ?? 0)) + 1;
+    const child = this.createTable({name:book.name+" - "+sheet});
+    if (!current.workbook) this.saveSheet(current,book);
+    return this.saveSheet(child,{...book, sheet, position});
+  }
+
+  renameSheet(id: string, name: string) {
+    const t = this.need(id);
+    const sheet = this.sheetName(name, this.sheets(t).filter(x=>x.id!==id));
+    return this.saveSheet(t, {...(t.workbook ?? {id:shortId("w"),name:t.name,position:0}),sheet});
+  }
+
+  renameWorkbook(id: string, name: string) {
+    const t = this.need(id);
+    if (!name.trim() || name.trim().length > 100) throw new TableError("工作簿名称无效");
+    if (!t.workbook) return this.updateTable(id,{name});
+    for (const sibling of this.sheets(t)) this.saveSheet(sibling,{...sibling.workbook!,name:name.trim()});
+    return this.need(id);
   }
 
   updateTable(id: string, patch: { name?: string; description?: string; views?: TableView[] }): TableMeta {
@@ -419,6 +477,16 @@ export class TablesService extends TableReader {
   restoreTable(id: string): TableMeta {
     const t = this.allMeta().get(id);
     if (!t || !t.deleted) throw new TableError("回收站里没有这张表", 404);
+    if (t.workbook) {
+      const siblings = this.sheets(t);
+      const labels = new Set(siblings.map(s=>s.workbook!.sheet.toLowerCase()));
+      let sheet = t.workbook.sheet;
+      for (let i=2;labels.has(sheet.toLowerCase());i++) {
+        const suffix = " ("+i+")";
+        sheet = [...t.workbook.sheet].slice(0,31-suffix.length).join("")+suffix;
+      }
+      return this.saveSheet(strip(t), {...t.workbook,sheet,name:siblings[0]?.workbook?.name ?? t.workbook.name});
+    }
     const name = this.uniqueTableName(t.name, t.id);
     const saved = this.saveTable({ ...strip(t), name });
     this.d.changed(null, saved.seq);
@@ -1334,6 +1402,10 @@ export class TablesService extends TableReader {
 
   exportFile(tableId: string, format: "csv" | "xlsx", q: { filters?: ViewFilter[]; match?: "all" | "any"; sorts?: ViewSort[]; columns?: string[] } = {}): { data: Uint8Array; filename: string; mimeType: string } {
     const t = this.need(tableId);
+    if (format === "xlsx" && t.workbook && !Object.keys(q).length) {
+      return {data:exportWorkbook(this,t),filename:t.workbook.name.replace(/[\/:*?"<>|]/g,"_")+".xlsx",
+        mimeType:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"};
+    }
     const m = this.matrix(tableId, q);
     const safe = t.name.replace(/[\\/:*?"<>|]/g, "_");
     if (format === "xlsx") {
@@ -1344,6 +1416,16 @@ export class TablesService extends TableReader {
     }
     const text = toCSV([m.header, ...m.rows.map((r) => r.map((v) => (typeof v === "boolean" ? (v ? "TRUE" : "FALSE") : String(v))))]);
     return { data: new TextEncoder().encode(text), filename: `${safe}.csv`, mimeType: "text/csv" };
+  }
+
+  // Only used with newly created sheets. Both ends already have their own columns.
+  restoreSheetLinks(t: TableMeta, col: number, target: TableMeta, single: boolean, inverse: number, links: string[][]) {
+    const current = this.need(t.id);
+    const columns = [...current.columns];
+    const {id,name} = columns[col];
+    columns[col] = {id,name,type:"relation",target:{table:target.id},single,inverse:target.columns[inverse]?.id};
+    this.saveTable({...current,columns});
+    this.updateRows(t.id,this.rowsOf(t.id).map((row,i)=>({id:row.id,values:{[id]:links[i]}})),"import");
   }
 
   importWorkbook(base: string, sheets: WorkbookSheet[]) {
@@ -2108,7 +2190,7 @@ export class TablesService extends TableReader {
       if (url.searchParams.get("workbook") === "1") {
         if (!mx.workbook || mx.workbook.length < 2) throw new TableError("没有多个可导入的工作表");
         const { tables, summary } = this.importWorkbook(filename.replace(/\.xlsx$/i,""), mx.workbook);
-        return json({ ...tables[0], workbook: summary, tableIds: tables.map(t => t.id) });
+        return json({ ...tables[0], workbook: {...tables[0].workbook,...summary}, tableIds: tables.map(t => t.id) });
       }
       const plan = url.searchParams.get("plan");
       if (plan) {
@@ -2124,6 +2206,12 @@ export class TablesService extends TableReader {
       if (m === "PATCH") { const b = await body(); return json(this.updateTable(id, b)); }
       if (m === "DELETE") { this.deleteTable(id); return json({ ok: true }); }
     }
+    if (seg.length === 3 && seg[2] === "sheets" && (m === "POST" || m === "PATCH")) {
+      const name = String((await body()).name ?? "");
+      return json(m === "POST" ? this.addSheet(id,name) : this.renameSheet(id,name));
+    }
+    if (seg.length === 3 && seg[2] === "workbook" && m === "PATCH")
+      return json(this.renameWorkbook(id,String((await body()).name ?? "")));
     if (seg[2] === "restore" && m === "POST") return json(this.restoreTable(id));
     if (m==="GET" && seg[2]==="descriptor") return json(tableDocument(this.need(id)));
     if (seg[2] === "history") {
@@ -2146,6 +2234,7 @@ export class TablesService extends TableReader {
       const view = url.searchParams.get("view");
       const t = this.need(id);
       const v = view ? t.views.find((x) => x.id === view) : null;
+      if (view && !v) throw new TableError("视图不存在",404);
       const f = this.exportFile(id, fmt, v ? { filters: v.filters, match: v.match, sorts: v.sorts, columns: t.columns.filter((c) => !v.hidden.includes(c.id)).map((c) => c.id) } : {});
       return new Response(f.data, { headers: { "content-type": f.mimeType, "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(f.filename)}` } });
     }

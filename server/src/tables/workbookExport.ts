@@ -1,0 +1,89 @@
+import { columnName, makeXlsx, uniqueNames, WorkbookCell } from "../export/xlsx";
+import { parseFormula, type Node } from "./formula";
+import type { TablesService } from "./index";
+import type { TableMeta } from "./types";
+
+// Resolve stable IDs against this export's order only. Never put database IDs,
+// untrusted formula text or external workbook paths in Excel formulas.
+export function exportWorkbook(svc: TablesService, book: TableMeta) {
+  const tables = svc.sheets(book);
+  const output = uniqueNames(tables.map(t=>({name:t.workbook!.sheet,rows:[]})));
+  const eng = svc.engine();
+  const sheets = new Map(tables.map((t,i)=>{
+    const rows = svc.rowsOf(t.id);
+    return [t.id,{t, rows, name:output[i].name, sheet:output[i],
+      prefix:"'"+output[i].name.replaceAll("'","''")+"'!",
+      numbers:new Map(rows.map((r,j)=>[r.id,j+2])),
+      cols:new Map(t.columns.map((c,j)=>[c.id,columnName(j)]))}];
+  }));
+  for (const {t,rows,cols,sheet} of sheets.values()) {
+    sheet.rows.push(t.columns.map(c=>new WorkbookCell(c.name)));
+    const formulas = new Map<string,Node>();
+    const targets: typeof sheets = new Map();
+    for (const [col,c] of t.columns.entries()) {
+      if (c.type==="formula" && c.formula) {
+        try { formulas.set(c.id,parseFormula(c.formula,eng.resolver(t))); }
+        catch { /* broken references retain their displayed value */ }
+      }
+      if (c.type!=="relation" || !c.target || !("table" in c.target)) continue;
+      const target = sheets.get(c.target.table);
+      if (!target) continue;
+      targets.set(c.id,target);
+      sheet.relations.push({col,target:target.name,single:!!c.single,inverse:target.t.columns.findIndex(x=>x.id===c.inverse)});
+    }
+    for (const [i,r] of rows.entries()) {
+      const linked = (rel:string) => {
+        const target = targets.get(rel), ids = r.values[rel];
+        if (!target || !Array.isArray(ids) || !ids.length) return;
+        const nums = ids.map(id=>target.numbers.get(id) ?? 0);
+        if (nums.every(Boolean)) return {target,nums};
+      };
+      function render(n:Node, range=false, aggregate=false): string | undefined {
+        if (n.k==="col" && cols.has(n.id)) return cols.get(n.id)!+(i+2);
+        if (n.k==="lit" && typeof n.v==="number" && Number.isFinite(n.v)) return String(n.v);
+        if (n.k==="lookup") {
+          const link = linked(n.rel);
+          if (!link) return;
+          const {target,nums} = link;
+          const col = target.cols.get(n.target);
+          if (!col || (!range && nums.length>1)) return;
+          if (!nums.every((x,j)=>x===nums[0]+j)) {
+            return aggregate && nums.length<=255 ? nums.map(x=>target.prefix+col+x).join(",") : undefined;
+          }
+          return target.prefix+col+nums[0]+(range ? ":"+col+nums.at(-1) : "");
+        }
+        if (n.k==="un" && n.op==="-") {
+          const a = render(n.a);
+          if (a) return "-("+a+")";
+        }
+        if (n.k==="bin" && /^[+*/-]$/.test(n.op)) {
+          const a = render(n.a), b = render(n.b);
+          if (a && b) return "("+a+n.op+b+")";
+        }
+        if (n.k==="call") {
+          if (n.args.length===1 && n.args[0].k==="lookup") {
+            if (["VALUE","CONCAT"].includes(n.name)) return render(n.args[0]);
+            const a = render(n.args[0],true,true);
+            if (a && ["SUM","AVERAGE","MIN","MAX","COUNT"].includes(n.name)) return n.name+"("+a+")";
+          }
+          if (n.name==="XLOOKUP" && n.args.length===3 && n.args[0].k==="col") {
+            const args = n.args.map((a,j)=>render(a,j>0));
+            if (args.every(Boolean)) return "_xlfn.XLOOKUP("+args.join(",")+")";
+          }
+        }
+      }
+      sheet.rows.push(t.columns.map(c=>{
+        const v = eng.value(t,r,c);
+        const cached = typeof v==="number" || typeof v==="boolean" ? v : eng.display(t,c,v);
+        const ast = formulas.get(c.id);
+        let formula = ast && render(ast);
+        const link = linked(c.id);
+        if (link && link.nums.length<=127) {
+          formula = 'CONCATENATE("",'+link.nums.map(x=>link.target.prefix+"A"+x).join(',", ",')+')';
+        }
+        return new WorkbookCell(cached,formula && formula.length<=8192 ? formula : undefined);
+      }));
+    }
+  }
+  return makeXlsx(output,book.workbook!.name);
+}
