@@ -293,6 +293,7 @@ test("fetch_webpage：X 的帖子和长文从配置的接口取（X_POST_API）�
   assert.ok(out.text.startsWith(`来源：https://x.com/someone/status/777（${base.replace("http://", "")}）\n标题：交付手册\n\n# 交付手册`), out.text.slice(0, 200));
   assert.match(out.text, /\*\*重点\*\*/);
   assert.equal(lastTo("/fx/2/status/777").headers.accept, "application/json");
+  assert.match(String(lastTo("/fx/2/status/777").headers["user-agent"]), /^Ardelva\//);
   // 只把帖子编号发给接口；别的网页不经过它
   const before = log.length;
   routes.set("/other", (_req, res) => { res.writeHead(200, { "Content-Type": "text/plain" }); res.end("别的网页"); });
@@ -791,4 +792,38 @@ test("Parallel first keeps both explicit Exa variants and their approval checks"
     await list[1].run!({},context);
     assert.deepEqual(calls,["Parallel","Exa"]);
   }
+});
+
+test("整组图片限定用户指定的原帖和固定媒体源", async () => {
+  const { requestedGallery, photoSource } = await import("../src/tools/web");
+  const url = new URL("https://x.com/a/status/123");
+  assert.ok(requestedGallery(url, url + "?s=46 把这个帖子里面的所有页面抽出来 翻译成中文 再生成svg/png"));
+  assert.ok(!requestedGallery(url, "https://x.com/a/status/124 读取全部图片"));
+  assert.ok(!requestedGallery(url, url + " 总结这条帖子"));
+  assert.equal(photoSource("https://pbs.twimg.com/media/A-b_1.jpg?q=private")?.href, "https://pbs.twimg.com/media/A-b_1.jpg?name=orig");
+  for (const u of ["https://pbs.twimg.com.evil.test/media/x.jpg", "https://pbs.twig.com/media/x.jpg", "https://pbs.twimg.com/media/../x.jpg", "http://pbs.twimg.com/media/x.jpg"])
+    assert.equal(photoSource(u), null);
+});
+
+test("读取图集时按顺序返回附件，跳过外域和重定向并注明缺页", async t => {
+  const calls: string[] = [], progress: string[] = [];
+  const url = "https://x.com/gallery/status/893";
+  const cdn = "https://pbs.twimg.com/media/";
+  t.mock.method(globalThis, "fetch", async (raw: string) => {
+    calls.push(raw);
+    if (raw.endsWith("/2/status/893")) return Response.json({ tweet: { id: "893", text: "gallery",
+      media: { photos: [cdn+"a.jpg?s=1", "https://invalid.example/b.jpg", cdn+"c.jpg", cdn+"d.jpg"].map(url => ({ url })) } } });
+    if (raw.includes("c.jpg")) return Response.redirect("https://invalid.example/");
+    return new Response(new Uint8Array([255,216,255]), { headers: { "Content-Type": "image/jpeg" } });
+  });
+  const cfg = emptyConfig();
+  const out = await tool(serverTools(cfg), "fetch_webpage").run!({ url }, {
+    ...ctx(cfg), userText: url + " 所有页面", env: { X_POST_API: "https://api.fxtwitter.com" },
+    reportStatus: (s: string) => progress.push(s),
+    docDeps: () => ({ newId: () => "image", sandbox: () => null, put: async (name: string) => name }),
+  } as unknown as ToolContext);
+  assert.deepEqual(calls.slice(1), ["a", "c", "d"].map(id => cdn+id+".jpg?name=orig"));
+  assert.deepEqual(out.attachments?.map(a => a.filename), ["a.jpg", "d.jpg"]);
+  assert.match(out.text, /未能获取第 2、3 张/);
+  assert.match(progress.at(-1)!, /4\/4/);
 });

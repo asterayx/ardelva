@@ -286,3 +286,18 @@ test("沙箱卡住后，同名沙箱改用新的 Durable Object；其他错误�
   await defaultSandboxGetter(env, `${name}-other`).prepare();
   assert.deepEqual(names, [name, name, name, name, `${name}#1`, `${name}-other`]);
 });
+
+test("图集导出只在启用离线代码沙箱时提供，文本不作为源码执行", async () => {
+  const { pageScript } = await import("../src/tools/pages-render");
+  const env = { SANDBOX: {} } as unknown as Env;
+  const cfg = emptyConfig();
+  const tools = serverTools(cfg, env);
+  assert.deepEqual(tools.filter(t => t.offline).map(t => t.name), ["run_python", "render_pages"]);
+  cfg.settings.disabledBuiltins = ["code"];
+  assert.ok(!serverTools(cfg, env).some(t => t.name === "render_pages"));
+  for (const pages of [[], [null], [" "], Array(21).fill("标题"), ["字".repeat(4001)]])
+    assert.throws(() => pageScript(pages));
+  const pages = ['第一张\n中文 & <元素>', '");\nraise ValueError() #'];
+  const literal = pageScript(pages).split("\n")[1].slice("pages = json.loads(".length, -1);
+  assert.deepEqual(JSON.parse(JSON.parse(literal)), pages);
+});
