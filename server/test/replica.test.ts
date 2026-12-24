@@ -219,6 +219,15 @@ test("旧表新增工作表后两个设备同步工作簿和页签，保留原�
   const sheets=a.tables.sheets(a.tables.get(second.id)!);
   assert.deepEqual(sheets.map(t=>t.workbook?.sheet),["清单","库存"]);
   assert.ok(sheets.every(t=>t.workbook?.name==="采购"));
+  b.tables.deleteWorkbook(second.id,[t.id,second.id]);
+  await sync(b,s);
+  await sync(a,s);
+  assert.equal(a.tables.list().length,0);
+  assert.equal(a.tables.trash().length,2);
+  a.tables.restoreTable(t.id);
+  await sync(a,s);
+  await sync(b,s);
+  assert.equal(b.tables.sheets(b.tables.get(t.id)!).length,2);
   assert.equal(sheets[0].id,t.id);
   assert.deepEqual(sheets[0].views,t.views);
 });
@@ -244,6 +253,10 @@ test("跨页 INDEX/MATCH、ROUND、手填价和空行在同步与 Excel 往返�
   const prices=()=>svc.query(cost.id,{}).rows.map(row=>row.values[cost.columns[4].id]);
   assert.deepEqual(prices(),[140,null,210,160]);
   svc.updateRow(categories.id,svc.rowsOf(categories.id)[0].id,{"毛利":0.5});
+  assert.deepEqual(prices(),[210,null,210,160]);
+  assert.equal(svc.matrix(summary.id).rows[0][1],210);
+  svc.deleteWorkbook(cost.id,[categories.id,cost.id,summary.id]);
+  svc.restoreTable(summary.id);
   assert.deepEqual(prices(),[210,null,210,160]);
   assert.equal(svc.matrix(summary.id).rows[0][1],210);
   const output=await xlsxSheets(svc.exportFile(cost.id,"xlsx").data);

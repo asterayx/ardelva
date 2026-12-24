@@ -20,8 +20,9 @@ export const useTablesVersion = create<{ list: number; tables: Record<string, nu
 }));
 
 // Only library navigation groups sheets. App bindings and relation pickers need every table.
-export function workbookList(tables: TableMeta[]) {
-  const groups = new Map<string,TableMeta[]>();
+export type DirectoryTable=Pick<TableMeta,"id"|"name"|"description"|"mtime"|"rows"|"workbook"> & {columnCount:number};
+export function workbookList<T extends Omit<DirectoryTable,"columnCount">>(tables: T[]) {
+  const groups = new Map<string,T[]>();
   for (const t of tables) {
     const key = t.workbook?.id ?? t.id;
     if (!groups.has(key)) groups.set(key,[]);
@@ -81,6 +82,9 @@ async function upload<T>(path: string, file: File): Promise<T> {
 export const Tables = {
   choices:(id:string,col:string)=>api<NonNullable<Column["choices"]>>("GET",`/tables/${enc(id)}/choices/${enc(col)}`),
   /// suggestions：各表待确认的记录建议条数
+  directory:()=>api<{tables:DirectoryTable[];trash:DirectoryTable[];suggestions?:Record<string,number>}>("GET","/tables?directory=1"),
+  active:()=>api<{tables:TableMeta[];suggestions?:Record<string,number>}>("GET","/tables?active=1"),
+  removeBook:(id:string,sheets:string[])=>api("DELETE",`/tables/${enc(id)}/workbook`,{sheets}),
   list: () => api<{ tables: TableMeta[]; trash: TableMeta[]; seq: number; suggestions?: Record<string, number> }>("GET", "/tables"),
   /// 行的修改记录（新的在前）；row 只看这一行，before 翻页
   history: (id: string, q: { row?: string | null; before?: number | null } = {}) =>
