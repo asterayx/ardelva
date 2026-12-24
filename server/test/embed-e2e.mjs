@@ -1423,8 +1423,12 @@ await test("表格页：列表和表格内容都向 App 要（App 转给服务�
   const e = await openEmbed(browser, server.origin, "tables", {
     viewport: { width: 1024, height: 768 },
     api: (method, path, body) => {
-      asked.push(`${method} ${path.split("?")[0]}`);
-      if (method === "GET" && path === "/tables") return { body: { tables: [table], trash: [], seq: 1, suggestions: sug.length ? { t1: sug.length } : {} } };
+      asked.push(`${method} ${path}`);
+      if (method === "GET" && (path === "/tables?directory=1" || path === "/tables?active=1")) {
+        const { id, name, description, mtime, rows, columns } = table;
+        const summary = { id, name, description, mtime, rows, columnCount: columns.length };
+        return { body: { tables: [path === "/tables?directory=1" ? summary : table], trash: [], seq: 1, suggestions: sug.length ? { t1: sug.length } : {} } };
+      }
       if (method === "GET" && path === "/tables/t1/suggestions") return { body: { suggestions: sug } };
       if (method === "POST" && path === "/tables/t1/suggestions/s1/accept") { sug = sug.filter((x) => x.id !== "s1"); return { body: { row: {} } }; }
       if (method === "POST" && path === "/tables/t1/suggestions/s2/reject") { sug = sug.filter((x) => x.id !== "s2"); return { body: { ok: true } }; }
@@ -1439,9 +1443,11 @@ await test("表格页：列表和表格内容都向 App 要（App 转给服务�
     },
   });
   await e.page.waitForFunction(() => document.body.innerText.includes("客户"));
-  assert.ok(asked.includes("GET /tables"));
+  assert.ok(asked.includes("GET /tables?directory=1"));
+  assert.match(await e.page.locator(".dt-home-row").innerText(), /2 列/);
   await e.call("go", "/tables/t1");
   await e.wait("api", (m) => m.path.startsWith("/tables/t1"));
+  assert.ok(asked.includes("GET /tables?active=1"));
   await e.page.waitForFunction(() => document.body.innerText.includes("甲公司") && document.body.innerText.includes("250"), null, { timeout: 10_000 });
   // 助理的记录建议：显示在表格上方，接受 / 忽略后消失
   await e.page.getByText("助理建议 2 条记录").waitFor();
