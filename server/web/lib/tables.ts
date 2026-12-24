@@ -110,19 +110,19 @@ export const Tables = {
   restore: (id: string) => api<TableMeta>("POST", `/tables/${enc(id)}/restore`),
   query: (id: string, b: { view?: string; filters?: ViewFilter[]; match?: "all" | "any"; sorts?: ViewSort[]; search?: string; offset?: number; limit?: number; ids?: string[] }) =>
     api<QueryResult & {seq:number}>("POST", `/tables/${enc(id)}/query`, b),
-  addColumn: (id: string, column: Partial<Column> & { inverseName?: string }, after?: string) => api<TableMeta>("POST", `/tables/${enc(id)}/columns`, { column, after }),
+  addColumn: (id: string, column: Partial<Column> & { inverseName?: string }, after?: string,before?:string,count?:number) => api<TableMeta>("POST", `/tables/${enc(id)}/columns`, { column, after,before,count }),
   updateColumn: (id: string, col: string, patch: Partial<Column> & { renames?: Record<string, string> }) => api<TableMeta>("PATCH", `/tables/${enc(id)}/columns/${enc(col)}`, patch),
   deleteColumn: (id: string, col: string) => api<TableMeta>("DELETE", `/tables/${enc(id)}/columns/${enc(col)}`),
   reorderColumns: (id: string, ids: string[]) => api<TableMeta>("POST", `/tables/${enc(id)}/columns/order`, { ids }),
   candidates: (id: string, col: string, q: string) => api<{ items: { id: string; title: string }[] }>("GET", `/tables/${enc(id)}/columns/${enc(col)}/candidates?q=${enc(q)}`),
-  insert: (id: string, rows: Record<string, unknown>[], after?: string | null) => api<{ rows: RowOut[] }>("POST", `/tables/${enc(id)}/rows`, { rows, after }),
+  insert: (id: string, rows: Record<string, unknown>[], after?: string | null,before?:string) => api<{ rows: RowOut[] }>("POST", `/tables/${enc(id)}/rows`, { rows, after,before }),
   row: (id: string, row: string) => api<RowOut>("GET", `/tables/${enc(id)}/rows/${enc(row)}`),
   updateRow: (id: string, row: string, values: Record<string, unknown>) => api<RowOut>("PATCH", `/tables/${enc(id)}/rows/${enc(row)}`, { values }),
   deleteRows: (id: string, rows: Pick<RowOut, "id" | "rev">[], seq?: number) =>
     api<{ deleted: number }>("POST", `/tables/${enc(id)}/rows/delete`, {
       ids: rows.map(row => row.id), revisions: rows.map(row => row.rev), seq,
     }),
-  moveRows: (id: string, ids: string[], before: string | null) => api("POST", `/tables/${enc(id)}/rows/move`, { ids, before }),
+  moveRows: (id: string, ids: string[], before: string | null,after?:string,position?:number) => api("POST", `/tables/${enc(id)}/rows/move`, { ids, before,after,position }),
   backlinks: (noteId: string) => api<{ links: { table: string; tableName: string; column: string; columnName: string; rows: { id: string; title: string }[] }[] }>("GET", `/tables/backlinks?note=${enc(noteId)}`),
   /// 新建一张表并导入 CSV / Excel
   importNew: (file: File) => upload<TableMeta>(`/tables/import?filename=${enc(file.name)}`, file),

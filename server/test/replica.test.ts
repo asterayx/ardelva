@@ -428,3 +428,44 @@ test("批量删列和删行跨同步分页，不遗漏记录，保留行序和�
   svc.restoreLog(t.id,log.n);
   assert.equal(svc.rowsOf(t.id)[1].values[t.columns[0].id],"商品261");
 });
+
+test("定位插入、连续挤入同一间隙和多行移动保持同步顺序",async()=>{
+  const a=db(),s=db(),b=db(),t=create(a),svc=a.tables;
+  const [x,y,z]=svc.insertRows(t.id,[{品名:"甲"},{品名:"乙"},{品名:"丙"}]);
+  await sync(a,s);await sync(b,s);
+  const [head]=svc.insertRows(t.id,[{品名:"首"}],{before:x.id});
+  for(let i=0;i<64;i++)svc.insertRows(t.id,[{品名:String(i)}],{after:x.id});
+  const list=()=>svc.rowsOf(t.id).map(r=>r.values[t.columns[0].id]);
+  assert.deepEqual(list(),["首","甲",...Array.from({length:64},(_,i)=>String(63-i)),"乙","丙"]);
+  svc.moveRows(t.id,[y.id,z.id],x.id);
+  assert.deepEqual(list().slice(0,4),["首","乙","丙","甲"]);
+  svc.moveRows(t.id,[head.id],null,undefined,4);
+  assert.deepEqual(list().slice(0,4),["乙","丙","甲","首"]);
+  assert.throws(()=>svc.moveRows(t.id,[head.id],"missing"),/位置/);
+  const cols=svc.addColumn(t.id,{name:"备注",type:"text"},undefined,t.columns[0].id,2).columns;
+  assert.deepEqual(cols.map(c=>c.name),["备注","备注 2","品名","数量"]);
+  svc.reorderColumns(t.id,[cols[2].id,cols[3].id,cols[0].id,cols[1].id]);
+  await sync(a,s);await sync(b,s);
+  assert.deepEqual(b.tables.rowsOf(t.id).map(r=>r.values[t.columns[0].id]),list());
+  assert.deepEqual(b.tables.need(t.id).columns.map(c=>c.name),["品名","数量","备注","备注 2"]);
+});
+
+test("合并按行列 ID 同步，排序打散后展开，拆分保留原数据",async()=>{
+  const {projectMerges}=await import("../src/tables/merges");
+  const a=db(),s=db(),t=create(a),svc=a.tables;
+  const rows=svc.insertRows(t.id,[{品名:"甲",数量:11},{品名:"乙",数量:22},{品名:"丙",数量:33}]);
+  const region={rows:rows.slice(0,2).map(r=>r.id),columns:t.columns.map(c=>c.id)};
+  const apply=(merges:typeof region[])=>svc.updateTable(t.id,{views:[{...t.views[0],merges}]});
+  assert.throws(()=>apply([region,region]),/重叠/);
+  apply([region]);
+  await sync(a,s);
+  const projected=()=>projectMerges(s.tables.need(t.id).views[0].merges,s.tables.rowsOf(t.id),t.columns);
+  assert.deepEqual(projected(),[{top:0,bottom:1,left:0,right:1}]);
+  svc.moveRows(t.id,[rows[2].id],rows[1].id);await sync(a,s);
+  assert.deepEqual(projected(),[]);
+  svc.moveRows(t.id,[rows[2].id],null);await sync(a,s);
+  assert.equal(projected().length,1);
+  apply([]);await sync(a,s);
+  assert.deepEqual(projected(),[]);
+  assert.deepEqual(s.tables.matrix(t.id).rows,[["甲",11],["乙",22],["丙",33]]);
+});

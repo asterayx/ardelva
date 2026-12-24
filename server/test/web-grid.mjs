@@ -289,6 +289,54 @@ try {
   assert.equal(await entry.count(),0);
   await restore();
   await entry.getByText("2 张工作表").waitFor();
+  // A separate sheet keeps the keyboard/IME and deletion fixtures independent.
+  {
+    const id=await page.evaluate(async()=>{
+      const {api}=await import("/web/lib/api.ts");
+      const meta=await api("POST","/tables",{name:"区域",columns:["名称","数量","字段","备注"].map((name,i)=>({name,type:i===1?"number":"text"}))});
+      await api("POST","/tables/"+meta.id+"/rows",{rows:Array.from({length:8},(_,i)=>({名称:"记录"+i,数量:(i+1)*1234}))});
+      return meta.id;
+    });
+    await page.goto(dev.base+"/tables/"+id);
+    const cell=(y,x)=>grid.locator(`[data-grid-row="${y}"] ~ [data-grid-col="${x}"]`);
+    const rowMenu=i=>grid.locator(".dt-num").nth(i).click();
+    const item=name=>page.getByRole("menuitem",{name,exact:true}).click();
+    const merge=()=>button("合并或拆分单元格").click();
+    await cell(0,0).waitFor();
+    await merge();await cell(0,0).click();await cell(1,1).click();
+    await grid.locator('td[rowspan="2"][colspan="2"]').waitFor();
+    await cell(0,0).focus();await page.keyboard.press("ArrowRight");
+    assert.equal(await cell(0,2).evaluate(el=>el===document.activeElement),true);
+    await page.reload();
+    await grid.locator('td[rowspan="2"][colspan="2"]').waitFor();
+    await merge();await cell(0,0).click();
+    await cell(1,1).getByText("2468").waitFor();
+    await rowMenu(1);await item("在上方插入行");
+    const edit=cell(1,0).locator(".dt-input");
+    await edit.fill("插入测试");await edit.press("Enter");
+    await cell(1,0).getByText("插入测试").waitFor();
+    await rowMenu(1);await item("上移一行");
+    await cell(0,0).getByText("插入测试").waitFor();
+    await rowMenu(0);await item("移动到指定位置");
+    await page.getByRole("spinbutton").fill("4");await button("确定").click();
+    await cell(3,0).getByText("插入测试").waitFor();
+    const head=i=>grid.locator(".dt-th").nth(i);
+    await head(0).click();await item("在左边插入列");
+    await page.getByLabel("列名",{exact:true}).fill("新字段");await button("保存").click();
+    await head(0).getByText("新字段").waitFor();
+    await head(0).click();await item("右移一列");
+    await head(1).getByText("新字段").waitFor();
+    const drag=async(a,b)=>{
+      const start=await a.boundingBox(),end=await b.boundingBox();
+      await page.mouse.move(start.x+start.width*.7,start.y+start.height*.6);
+      await page.mouse.down();await page.mouse.move(end.x+end.width*.8,end.y+end.height*.8,{steps:10});
+      await page.mouse.up();
+    };
+    await drag(head(1),head(3));await head(3).getByText("新字段").waitFor();
+    await drag(grid.locator(".dt-num").nth(3),grid.locator(".dt-num").nth(5));
+    await cell(5,0).getByText("插入测试").waitFor();
+    console.log("insert, move, drag, merge and split OK");
+  }
   console.log("✓ grid window, row metrics, IME, navigation, resize, mobile selection and sticky header");
 } finally {
   await browser.close();

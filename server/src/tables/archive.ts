@@ -98,6 +98,7 @@ function fork(book:Archive,newId:(prefix:string)=>string){
         if(c.sheetOps)c.sheetOps=Object.fromEntries(Object.entries(c.sheetOps).map(([r,op])=>[ref(r),{...op,rows:op.rows.map(ref)}]));
       }
       for(const v of d.views){
+        for(const m of v.merges??[])m.rows=m.rows.map(ref);
         if(v.paint)v.paint=Object.fromEntries(Object.entries(v.paint).map(([key,p])=>[key.split("/").map(ref).join("/"),p]));
         for(const f of v.filters)if(d.columns.some(c=>c.id===f.column&&c.type==="relation")){
           if(typeof f.value==="string")f.value=ref(f.value);

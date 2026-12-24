@@ -86,13 +86,13 @@ function inferColumns(rows: string[][], headerRow: number, width: number, colWor
   return cols;
 }
 
-export function bodyRows(rows: string[][], headerRow: number, skipRows: number[], skipWhen: string[]): string[][] {
+export function bodyRows(rows: string[][], headerRow: number, skipRows: number[], skipWhen: string[], keepBlank?:Set<string[]>): string[][] {
   const skip = new Set(skipRows);
   const words = new Set(skipWhen.map((w) => w.trim()).filter(Boolean));
   const out: string[][] = [];
   for (let i = headerRow + 1; i < rows.length; i++) {
     const r = rows[i];
-    if (skip.has(i) || !nonEmpty(r)) continue;
+    if (skip.has(i) || (!nonEmpty(r)&&!keepBlank?.has(r))) continue;
     if (words.size && r.some((c) => words.has((c ?? "").trim()))) continue;
     out.push(r);
   }
@@ -143,9 +143,9 @@ export function checkPlan(raw: unknown, totalRows: number, width: number): Impor
 }
 
 /// 按方案把文件内容变成「列定义 + 表头 + 数据行」（表头用方案里的列名，交给 appendMatrix 按名字对应）
-export function applyPlan(rows: string[][], plan: ImportPlan): { columns: Partial<Column>[]; matrix: string[][] } {
+export function applyPlan(rows: string[][], plan: ImportPlan, keepBlank?:Set<string[]>): { columns: Partial<Column>[]; matrix: string[][] } {
   const kept = plan.columns.filter((c) => c.keep);
-  const body = bodyRows(rows, plan.headerRow, plan.skipRows, plan.skipWhen);
+  const body = bodyRows(rows, plan.headerRow, plan.skipRows, plan.skipWhen,keepBlank);
   const columns: Partial<Column>[] = kept.map((c) => ({
     name: c.name, type: c.type,
     ...(c.type === "date" && c.time ? { time: true } : {}),
