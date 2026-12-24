@@ -406,7 +406,10 @@ async function main() {
     await api("POST", `/api/conversations/${conv4}/send`, { message: userMsg("生成一个文件") });
     await c.wait((e) => e.type === "run" && e.convId === conv4 && e.run === null);
     got = await api("GET", `/api/conversations/${conv4}`);
-    const fileMsg = got.data.messages.find((m) => m.role === "tool");
+    assert.ok(got.data.messages.slice(0,-1).every(m => !m.files?.length));
+    const fileMsg = got.data.messages.at(-1);
+    assert.equal(fileMsg.role, "assistant");
+    assert.equal(fileMsg.files.length, 1);
     const f = fileMsg.files[0];
     assert.ok(f.remoteKey.startsWith("u/tester/files/"));
     const dl = await fetch(`${BASE}/api/blobs/${f.remoteKey.split("/").map(encodeURIComponent).join("/")}`, { headers: { authorization: `Bearer ${TOKEN}` } });
@@ -425,7 +428,9 @@ async function main() {
     assert.equal(parts[0].isError, true);
     assert.match(parts[1].text, /文件还没有生成/);
     assert.ok(!parts[1].files?.length);
-    const longFile = parts[2].files[0];
+    assert.ok(!parts[2].files?.length);
+    assert.equal(got.data.messages.at(-1).files.length, 1);
+    const longFile = got.data.messages.at(-1).files[0];
     const longDl = await fetch(`${BASE}/api/blobs/${longFile.remoteKey.split("/").map(encodeURIComponent).join("/")}`, { headers: { authorization: `Bearer ${TOKEN}` } });
     assert.equal(await longDl.text(), "# 第一节\n\n很长很长\n## 第二节");
     log("truncated tool call → written in parts ok");

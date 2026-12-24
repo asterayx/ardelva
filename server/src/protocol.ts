@@ -455,6 +455,8 @@ export interface RunRecord {
   results: Record<string, ToolResultRecord>;
   /// 分几次调用写的长内容（create_file 的 more），还没生成文件的部分
   drafts?: Record<string, string>;
+  /** Server-generated versions awaiting a successful final reply. */
+  stagedOutputs?: { tool: string; file: OutputFile }[];
   updatedAt: number;
 }
 

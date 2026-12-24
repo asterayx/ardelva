@@ -175,7 +175,7 @@ export const createFileTool: AgentToolDef = {
       files: [file],
     };
     return {
-      text: `已生成「${file.filename}」（${formatSize(file.size)}）。文件卡片已显示在对话中，用户可以预览和分享。回复里写文件名即可，不要自己编下载链接或路径。`,
+      text: `已生成「${file.filename}」（${formatSize(file.size)}）。文件卡片将在最终回复时显示，用户可以预览和分享。回复里写文件名即可，不要自己编下载链接或路径。`,
       files: [file],
     };
   },
