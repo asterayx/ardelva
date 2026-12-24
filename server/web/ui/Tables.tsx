@@ -588,7 +588,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
           ? ()=>void loadRows({rows,seq:sourceSeq}) : undefined} selecting={selecting} rowHeight={density.height} loaded={loaded} filtered={!!(filterCount || search)} table={meta} tables={allTables} view={view} columns={columns} rows={rows} selected={selected} setSelected={setSelected}
           onSave={save} onOpenRow={setRowDialog} onAddRow={addRow}
           onColumnMenu={(el, c) => paint.active ? paint.open({col:c.id,label:c.name}) : ctx.open(el, [
-            { label:t("整列颜色"),icon:Palette,run:()=>paint.open({col:c.id,label:c.name}) },
+            { label:t("整列颜色与对齐"),icon:Palette,run:()=>paint.open({col:c.id,label:c.name}) },
             { label: t("编辑列"), icon: Pencil, run: () => setColDialog({ column: c }) },
             { label: t("升序排列"), icon: ArrowUp, run: () => setView({ sorts: [{ column: c.id }] }) },
             { label: t("降序排列"), icon: ArrowDown, run: () => setView({ sorts: [{ column: c.id, desc: true }] }) },
@@ -936,7 +936,7 @@ const GridRow=memo(function GridRow({r,index,columns,editing,checked,events,pain
     {columns.map((c, i) => {
       const isEditing = editing===c.id;
       return (
-        <td key={c.id} style={paintStyle(paint,r.id,c.id)}
+        <td key={c.id} style={paintStyle(paint,r.id,c.id)} data-numeric={typeof r.values[c.id]==="number" || undefined}
           onContextMenu={e=>{if(!isEditing){e.preventDefault();events.current.color(r,c);}}} className={`dt-cell t-${c.type} ${i === 0 ? "dt-first" : ""} ${isEditing ? "editing" : ""}`}
           tabIndex={-1}
           onFocus={e=>events.current.mark(e.currentTarget)}
@@ -1273,6 +1273,7 @@ function ColumnDialog({ table, tables, column, after, onClose, onSaved }: {
   const [choices, setChoices] = useState<(Choice & { from?: string })[]>(() => (column?.choices ?? []).map((c) => ({ ...c, from: c.name })));
   const [time, setTime] = useState(!!column?.time);
   const [style, setStyle] = useState(column?.format?.style ?? "plain");
+  const [grouping,setGrouping]=useState(column?.format?.grouping);
   const [decimals, setDecimals] = useState<string>(column?.format?.decimals == null ? "" : String(column.format.decimals));
   const [symbol, setSymbol] = useState(column?.format?.symbol ?? (lang === "zh" ? "¥" : "$"));
   const [target, setTarget] = useState<string>(() => (column?.target ? ("note" in column.target ? "__notes" : column.target.table) : tables.find((x) => x.id !== table.id)?.id ?? "__notes"));
@@ -1308,7 +1309,7 @@ function ColumnDialog({ table, tables, column, after, onClose, onSaved }: {
       c.renames = Object.fromEntries(choices.filter((x) => x.from && x.from !== x.name.trim() && x.name.trim()).map((x) => [x.from!, x.name.trim()]));
     }
     if (type === "date") c.time = time;
-    if (type === "number" || type === "formula") c.format = { style: style as "plain", decimals: decimals === "" ? null : Number(decimals), ...(style === "currency" ? { symbol } : {}) };
+    if (type === "number" || type === "formula") c.format = { grouping, style: style as "plain", decimals: decimals === "" ? null : Number(decimals), ...(style === "currency" ? { symbol } : {}) };
     if (type === "relation" && !relTarget) c.target = target === "__notes" ? { note: true } : { table: target };
     if (type === "relation") c.single = single;
     if (type === "formula") c.formula = formula===original ? column?.formula : formulaRefs(formula,table,tables,true);
@@ -1407,6 +1408,8 @@ function ColumnDialog({ table, tables, column, after, onClose, onSaved }: {
               <option value="">{t("小数位：自动")}</option>
               {[0, 1, 2, 3, 4].map((n) => <option key={n} value={n}>{t("{n} 位小数", { n })}</option>)}
             </select>
+            <div className="field-inline"><Toggle label={t("千分位分隔符")} checked={grouping??(style==="currency")} onChange={setGrouping}/>
+              <span>{t("千分位分隔符")} (1,234)</span></div>
           </div>
         </div>
       )}

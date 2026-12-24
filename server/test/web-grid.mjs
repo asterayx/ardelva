@@ -20,7 +20,7 @@ try {
         ...Array.from({ length: 9 }, (_, i) => ({ name: "说明" + i, type: "text" }))],
     });
     await api("POST", "/tables/" + table.id + "/rows", {
-      rows: Array.from({ length: 86 }, (_, i) => ({ 需求: "记录 " + (i+1), 费用: i * 10 })),
+      rows: Array.from({ length: 86 }, (_, i) => ({ 需求: "记录 " + (i+1), 费用: (i+1) * 1234 })),
     });
     return table.id;
   });
@@ -42,18 +42,28 @@ try {
   const controls=page.locator(".dt-controls");
   assert.ok((await controls.boundingBox()).height<56);
   const tint=async(scope,kind,color)=>{
-    await button("表格颜色").click();
+    await button("颜色与对齐").click();
     await first.click();
     const dialog=page.getByRole("dialog");
     await dialog.getByRole("button",{name:scope,exact:true}).click();
     await dialog.getByRole("button",{name:kind+" "+color,exact:true}).click();
+    if(scope==="单元格")await dialog.getByRole("button",{name:"右对齐",exact:true}).click();
     await dialog.getByRole("button",{name:"保存",exact:true}).click();
   };
+  await grid.locator(".dt-th").nth(1).click();
+  await page.getByRole("menuitem",{name:"编辑列"}).click();
+  const editColumn=page.getByRole("dialog");
+  await editColumn.locator(".switch").first().click();
+  assert.ok(await editColumn.getByLabel("千分位分隔符").isChecked());
+  await editColumn.getByRole("button",{name:"保存",exact:true}).click();
+  await grid.locator("td.t-number").first().getByText("1,234",{exact:true}).waitFor();
   await tint("整列","背景色","#bfdbfe");
   await tint("整行","背景色","#bbf7d0");
   await tint("单元格","文字颜色","#b91c1c");
   const checkPaint=async()=>{
     await first.waitFor();
+    assert.equal(await first.evaluate(el=>getComputedStyle(el).textAlign),"right");
+    assert.equal(await grid.locator("td.t-number").first().textContent(),"1,234");
     assert.deepEqual(await first.evaluate(el=>[el.style.backgroundColor,el.style.color]),["rgb(187, 247, 208)","rgb(185, 28, 28)"]);
     assert.equal(await grid.locator("td.dt-first").nth(1).evaluate(el=>el.style.backgroundColor),"rgb(191, 219, 254)");
   };

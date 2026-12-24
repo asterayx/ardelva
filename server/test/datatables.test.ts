@@ -925,3 +925,36 @@ test("目录按整本删除批次计数，旧的单页删除独立，过期的�
   assert.deepEqual(svc.trash().map(t=>t.id),[old.id]);
   assert.equal(svc.get(b.id)?.workbook?.trashBatch,undefined);
 });
+
+test("千分位可独立于货币和小数位设置，不修改数值",()=>{
+  assert.equal(formatNumber(12345.678,{grouping:true}),"12,345.678");
+  assert.equal(formatNumber(-12345.6,{grouping:true,decimals:2}),"-12,345.60");
+  assert.equal(formatNumber(12345,{style:"currency",grouping:false}),"¥12345");
+  assert.equal(formatNumber(12345,{style:"currency"}),"¥12,345");
+  assert.equal(formatNumber(12345),"12345");
+});
+
+test("恢复工作表不会重建已被改写的公式，也不会猜测不明确的来源",async()=>{
+  const {makeXlsx}=await import("../src/export/xlsx");
+  const {xlsxSheets}=await import("../src/attach/office");
+  const {svc}=service();
+  const {tables:[src,items]}=svc.importWorkbook("范围",await xlsxSheets(makeXlsx([
+    {name:"来源",rows:[["类别","成本"],["甲",8],["乙",90]]},
+    {name:"产品",rows:[["分类","成本"],["甲","=INDEX(来源!B:B,MATCH(A2,来源!A:A,0))"]],
+      lists:[{sqref:"A2",formula:"#REF!"}]}
+  ],"范围")));
+  const link=items.columns.find(c=>c.sheetRange)!;
+  const formula=items.columns[1];
+  svc.updateColumn(items.id,formula.id,{formula:"123"});
+  svc.deleteColumn(items.id,link.id);
+  svc.deleteTable(src.id);
+  svc.restoreTable(src.id);
+  assert.equal(svc.matrix(items.id).rows[0][1],123);
+  assert.ok(!svc.get(items.id)!.columns.some(c=>c.id===link.id));
+  const {missingSheetLinks}=await import("../src/tables/relink");
+  const broken={...items,columns:items.columns.filter(c=>c.id!==link.id)};
+  assert.equal(missingSheetLinks(broken,[src,{...src,id:"other"}])[0].target.id,src.id);
+  const noHint={...broken,columns:broken.columns.map(c=>({...c,choiceRange:undefined}))};
+  assert.deepEqual(missingSheetLinks(noHint,[src,{...src,id:"other"}]),[]);
+  assert.equal(missingSheetLinks(noHint,[src])[0].range,false);
+});
