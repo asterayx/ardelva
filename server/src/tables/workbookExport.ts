@@ -1,3 +1,5 @@
+import {ExcelStyles} from "../export/xlsxStyles";
+import {resolvePaint} from "./paint";
 import {exportOp} from "./special";
 import { columnName, makeXlsx, uniqueNames, WorkbookCell } from "../export/xlsx";
 import { parseFormula, type Node } from "./formula";
@@ -6,9 +8,10 @@ import type { TableMeta } from "./types";
 
 // Resolve stable IDs against this export's order only. Never put database IDs,
 // untrusted formula text or external workbook paths in Excel formulas.
-export function exportWorkbook(svc: TablesService, book: TableMeta) {
+export function exportWorkbook(svc: TablesService, book: TableMeta,archive?:object) {
+  const styles=new ExcelStyles();
   const tables = svc.sheets(book);
-  const output = uniqueNames(tables.map(t=>({name:t.workbook!.sheet,rows:[]})));
+  const output = uniqueNames(tables.map(t=>({name:t.workbook?.sheet??t.name,rows:[]})));
   const eng = svc.engine();
   const sheets = new Map(tables.map((t,i)=>{
     const rows = svc.rowsOf(t.id);
@@ -19,6 +22,9 @@ export function exportWorkbook(svc: TablesService, book: TableMeta) {
       cols:new Map(fields.map((c,j)=>[c.id,columnName(j)]))}];
   }));
   for (const {t,fields,rows,cols,sheet,numbers} of sheets.values()) {
+    const view=t.views[0];
+    sheet.widths=fields.map(c=>Math.round((view?.widths?.[c.id]??0)/7));
+    sheet.style=(i,j)=>styles.index({...resolvePaint(view?.paint,rows[i].id,fields[j].id),format:fields[j].format});
     sheet.rows.push(fields.map(c=>new WorkbookCell(c.name)));
     const formulas = new Map<string,Node>();
     const targets: typeof sheets = new Map();
@@ -108,5 +114,5 @@ export function exportWorkbook(svc: TablesService, book: TableMeta) {
       }));
     }
   }
-  return makeXlsx(output,book.workbook!.name);
+  return makeXlsx(output,book.workbook?.name??book.name,{styles,archive});
 }

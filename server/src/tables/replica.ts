@@ -40,7 +40,7 @@ export function tablePage(sql: SqlStorage, since: number): Page {
   return { seq: more ? data[data.length - 1].seq : version(sql), more, items };
 }
 
-function valid(item: Change) {
+export function valid(item: Change) {
   if (!item || item.purged || typeof item.id !== "string" || typeof item.deleted !== "boolean" || !Number.isSafeInteger(item.created)) return false;
   if ("definition" in item) {
     const d = item.definition;
@@ -117,7 +117,7 @@ function schemaFits(sql:SqlStorage, id:string) {
   }
 }
 
-function checkDefinitions(sql:SqlStorage, ids:Set<string>) {
+export function checkDefinitions(sql:SqlStorage, ids:Set<string>) {
   for(const id of ids) if (!schemaFits(sql,id)) throw new TableError("表结构与现有记录冲突，请同步后检查",409);
 }
 

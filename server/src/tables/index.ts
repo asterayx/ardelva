@@ -1,3 +1,5 @@
+import {excelAppearance,excelStyles} from "./excelAppearance";
+import {applyArchive,pack,snapshot,unpack} from "./archive";
 import {missingSheetLinks} from "./relink";
 import {formulaRefs,rowFormulas} from "./formulaNames";
 import {validChoiceRange, type ChoiceRange} from "./choiceRange";
@@ -18,7 +20,9 @@ import type { AgentToolDef, ToolContext } from "../tool";
 import type { MessageContext } from "../protocol";
 import { type ToolOutput, ToolError, argNumber, argString } from "../tool";
 import { localParts } from "../tasks";
-import { makeXlsx } from "../export/xlsx";
+import { makeXlsx,WorkbookCell } from "../export/xlsx";
+import {ExcelStyles} from "../export/xlsxStyles";
+import {resolvePaint} from "./paint";
 import { importWorkbook, planWorkbook } from "./workbook";
 import { xlsxSheets, type WorkbookSheet } from "../attach/office";
 import { formulaDeps, parseFormula, rewriteRefs, FormulaError, isErr, toText, type Val } from "./formula";
@@ -41,6 +45,7 @@ export { TableError } from "./engine";
 export type * from "./types";
 
 export interface TablesDeps {
+  atomic?: <T>(work:()=>T)=>T;
   journal?: boolean;
   sql: SqlStorage;
   /// 有变化：通知各端（tableId 为 null 表示表的清单变了）
@@ -1581,20 +1586,36 @@ export class TablesService extends TableReader {
     };
   }
 
-  exportFile(tableId: string, format: "csv" | "xlsx", q: { filters?: ViewFilter[]; match?: "all" | "any"; sorts?: ViewSort[]; columns?: string[] } = {}): { data: Uint8Array; filename: string; mimeType: string } {
+  exportFile(tableId: string, format: "csv" | "xlsx" | "ardelva", q: { viewId?:string; filters?: ViewFilter[]; match?: "all" | "any"; sorts?: ViewSort[]; columns?: string[] } = {}): { data: Uint8Array; filename: string; mimeType: string } {
     const t = this.need(tableId);
-    if (format === "xlsx" && t.workbook && !Object.keys(q).length) {
-      return {data:exportWorkbook(this,t),filename:t.workbook.name.replace(/[\/:*?"<>|]/g,"_")+".xlsx",
+    if (format==="ardelva"&&Object.keys(q).length)throw new TableError("原生格式仅支持完整导出");
+    if ((format==="xlsx"||format==="ardelva")&&!Object.keys(q).length) {
+      const archive=snapshot(this.d.sql,this.sheets(t));
+      const name=(t.workbook?.name??t.name).replace(/[\/:*?"<>|]/g,"_");
+      if(format==="ardelva")return {data:pack(archive),filename:name+".ardelva",mimeType:"application/octet-stream"};
+      return {data:exportWorkbook(this,t,archive),filename:name+".xlsx",
         mimeType:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"};
     }
-    const m = this.matrix(tableId, q);
+    if(q.columns&&!q.columns.length)throw new TableError("没有可导出的列");
     const safe = t.name.replace(/[\\/:*?"<>|]/g, "_");
     if (format === "xlsx") {
+      const view=t.views.find(v=>v.id===q.viewId);
+      const cols=q.columns?.map(id=>needColumn(t,id))??t.columns;
+      const eng=this.engine(),rows=eng.select(t,q),styles=new ExcelStyles();
       return {
-        data: makeXlsx([{ name: t.name.slice(0, 31), rows: [m.header, ...m.rows.map((r) => r.map((v) => (typeof v === "string" && v.startsWith("=") ? `'${v}` : v)))], header: true }], t.name),
+        data: makeXlsx([{
+          name:t.name.slice(0,31),header:true,
+          widths:cols.map(c=>Math.round((view?.widths?.[c.id]??0)/7)),
+          style:(i,j)=>styles.index({...resolvePaint(view?.paint,rows[i].id,cols[j].id),format:cols[j].format}),
+          rows:[cols.map(c=>new WorkbookCell(c.name)),...rows.map(r=>cols.map(c=>{
+            const v=eng.value(t,r,c);
+            return new WorkbookCell(typeof v==="number"||typeof v==="boolean"?v:eng.display(t,c,v));
+          }))]
+        }],t.name,{styles}),
         filename: `${safe}.xlsx`, mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
       };
     }
+    const m=this.matrix(tableId,q);
     const text = toCSV([m.header, ...m.rows.map((r) => r.map((v) => (typeof v === "boolean" ? (v ? "TRUE" : "FALSE") : String(v))))]);
     return { data: new TextEncoder().encode(text), filename: `${safe}.csv`, mimeType: "text/csv" };
   }
@@ -1645,14 +1666,16 @@ export class TablesService extends TableReader {
   }
 
   importWorkbook(base: string, sheets: WorkbookSheet[]) {
-    return importWorkbook(this, base, sheets);
+    const result=importWorkbook(this, base, sheets);
+    result.tables=result.tables.map((t,i)=>sheets[i].appearance?this.saveTable(excelAppearance(t,this.rowsOf(t.id),sheets[i])):t);
+    return result;
   }
 
   /// 读 CSV / Excel 文件 → 二维文字（Excel 取第一个有内容、没隐藏的工作表，或指定的工作表）
   async readMatrix(data: Uint8Array, filename: string, sheet?: string): Promise<{ name: string; rows: string[][]; workbook?: WorkbookSheet[] }> {
     const base = filename.replace(/\.[^.]+$/, "");
     if (/\.xlsx$/i.test(filename)) {
-      const sheets = await xlsxSheets(data).catch(() => { throw new TableError("读不了这个 Excel 文件"); });
+      const sheets = await xlsxSheets(data,excelStyles).catch(() => { throw new TableError("读不了这个 Excel 文件"); });
       const pick = (sheet && sheets.find((s) => s.name === sheet)) || sheets.find((s) => !s.hidden && s.rows.length) || sheets[0];
       if (!pick) throw new TableError("Excel 文件里没有工作表");
       const visible = sheets.filter(s => !s.hidden && s.rows.some(r => r.some(v => v.trim())));
@@ -2405,7 +2428,39 @@ export class TablesService extends TableReader {
       const filename = url.searchParams.get("filename") ?? "data.csv";
       const data = new Uint8Array(await req.arrayBuffer());
       if (data.length > 20 * 1024 * 1024) throw new TableError("文件太大（最多 20 MB）");
+      const native=/\.ardelva$/i.test(filename), excel=/\.xlsx$/i.test(filename);
+      const mode=url.searchParams.get("mode")??"merge";
+      const archive=native||excel?await unpack(data,native):undefined;
+      if(archive){
+        const {book,names,rows}=archive;
+        if(seg[2]==="preview")return json({...previewOf(names[0],[names]),archive:{names,rows}});
+        if(mode==="restore"&&url.searchParams.get("confirm")!=="1")throw new TableError("请确认覆盖已有记录");
+        const sql=this.d.sql;
+        const work=()=>applyArchive(this,sql,book,mode,shortId);
+        const atomic=this.d.atomic??((run:typeof work)=>{
+          sql.exec("SAVEPOINT workbook_import");
+          try{return run()}catch(e){sql.exec("ROLLBACK TO workbook_import");throw e}
+          finally{sql.exec("RELEASE workbook_import")}
+        });
+        const result=atomic(work);
+        if(result.changed)this.replicaCommitted();
+        return json({...this.need(result.id),importResult:result});
+      }
+      // For a workbook without stable IDs only identical bytes and the same
+      // import strategy are safe to match. Persist the digest in synced metadata.
+      const linked=url.searchParams.get("workbook")==="1";
+      const source=excel&&mode!=="copy"&&seg.length===2?
+        (linked?"all:":"one:")+Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",data)),x=>x.toString(16).padStart(2,"0")).join(""):"";
+      const existing=source&&this.list().find(t=>t.workbook?.source===source);
+      if(existing)return json({...existing,importResult:{changed:0,kept:0}});
       const mx = await this.readMatrix(data, filename, url.searchParams.get("sheet") ?? undefined);
+      const remember=(table:TableMeta,plan?:ImportPlan)=>{
+        if(!linked&&mx.workbook?.[0]?.appearance)table=this.saveTable(excelAppearance(table,this.rowsOf(table.id),mx.workbook[0],plan));
+        if(!source)return table;
+        const saved=this.saveTable({...table,workbook:{...(table.workbook??{id:shortId("w"),position:0,name:table.name.slice(0,100),sheet:table.name.slice(0,100)}),source}});
+        this.d.changed(saved.id,saved.seq);
+        return {...table,...saved};
+      };
       if (seg[2] === "preview") {
         const preview = this.importPreview(mx.name, mx.rows);
         if (mx.workbook && mx.workbook.length > 1) preview.workbook = planWorkbook(mx.workbook).summary;
@@ -2414,15 +2469,16 @@ export class TablesService extends TableReader {
       if (url.searchParams.get("workbook") === "1") {
         if (!mx.workbook || mx.workbook.length < 2) throw new TableError("没有多个可导入的工作表");
         const { tables, summary } = this.importWorkbook(filename.replace(/\.xlsx$/i,""), mx.workbook);
-        return json({ ...tables[0], workbook: {...tables[0].workbook,...summary}, tableIds: tables.map(t => t.id) });
+        const first=remember(tables[0]);
+        return json({ ...first, workbook: {...first.workbook,...summary}, tableIds: tables.map(t => t.id) });
       }
       const plan = url.searchParams.get("plan");
       if (plan) {
         let raw: unknown;
         try { raw = JSON.parse(plan); } catch { throw new TableError("导入方案不是合法的 JSON"); }
-        return json(this.importWithPlan(mx.rows, raw));
+        return json(remember(this.importWithPlan(mx.rows, raw),checkPlan(raw,mx.rows.length,widthOf(mx.rows))));
       }
-      return json(this.importNew(url.searchParams.get("name") || mx.name, mx.rows));
+      return json(remember(this.importNew(url.searchParams.get("name") || mx.name, mx.rows)));
     }
     const id = seg[1];
     if (seg.length === 2) {
@@ -2467,12 +2523,12 @@ export class TablesService extends TableReader {
       return json({...this.query(id, { view: b.view, filters: b.filters, match: b.match, sorts: b.sorts, search: b.search, offset: b.offset, limit: b.limit, ids: b.ids }),seq:this.seq()});
     }
     if (seg[2] === "export" && m === "GET") {
-      const fmt = url.searchParams.get("format") === "xlsx" ? "xlsx" : "csv";
+      const fmt = url.searchParams.get("format")==="ardelva"?"ardelva":url.searchParams.get("format") === "xlsx" ? "xlsx" : "csv";
       const view = url.searchParams.get("view");
       const t = this.need(id);
       const v = view ? t.views.find((x) => x.id === view) : null;
       if (view && !v) throw new TableError("视图不存在",404);
-      const f = this.exportFile(id, fmt, v ? { filters: v.filters, match: v.match, sorts: v.sorts, columns: t.columns.filter((c) => !v.hidden.includes(c.id)).map((c) => c.id) } : {});
+      const f = this.exportFile(id, fmt, v ? { viewId:v.id,filters: v.filters, match: v.match, sorts: v.sorts, columns: t.columns.filter((c) => !v.hidden.includes(c.id)).map((c) => c.id) } : {});
       return new Response(f.data, { headers: { "content-type": f.mimeType, "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(f.filename)}` } });
     }
     if (seg[2] === "import" && m === "POST") {

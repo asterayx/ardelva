@@ -1,5 +1,16 @@
 // 表格页（ui/Tables.tsx、ui/TableLinks.tsx）
 export const tables: Record<string, string> = {
+  "导入 CSV / Excel / 原生工作簿":"Import CSV / Excel / native workbook",
+  "正在添加行…":"Adding row…",
+  "导出原生工作簿（.ardelva）":"Export native workbook (.ardelva)",
+  "写入 {n} 项，保留 {k} 项本地修改":"Wrote {n} items, kept {k} local changes",
+  "覆盖同一工作簿中的匹配记录和格式？本地修改会被替换。":"Overwrite matching records and formatting in this workbook? Local edits will be replaced.",
+  "导入方式":"Import mode",
+  "合并，保留较新的本地修改":"Merge and keep newer local edits",
+  "导入为独立副本":"Import as an independent copy",
+  "覆盖匹配记录和格式":"Overwrite matching records and formatting",
+  "合并和覆盖保留原轻应用绑定，副本不接管绑定。仅本地存在的记录会保留。":"Merge and overwrite preserve existing app bindings. Copies have separate IDs. Local-only records are kept.",
+  "普通 Excel 按文件内容去重。外部另存的文件可能无法恢复原绑定和格式。":"Identical Excel files are deduplicated. External editors may remove bindings and formatting.",
   "汇率详情":"Exchange rate details",
   "市场汇率":"Market rate",
   "更新失败，使用缓存汇率":"Update failed. Using the cached rate.",

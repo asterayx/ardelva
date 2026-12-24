@@ -35,6 +35,9 @@ import { t, lang } from "../lib/i18n";
 import { tableSource } from "../lib/tables";
 
 const FIRST_PAGE = 100;
+// Per-session only. Remember fractional rows so density changes do not shift the anchor.
+const gridPositions=new Map<string,{line:number;left:number}>();
+const lastView=new Map<string,string>();
 const PAGE = 300;
 const AGENT_KEY = "ardelva.tableAgent";
 
@@ -114,14 +117,14 @@ function TablesHome({ menu }: { menu: ReactNode }) {
           </div>
           <div className="dt-home-actions">
             <button className="btn primary" onClick={() => setCreating(true)}><Plus size={15} />{t("新建表格")}</button>
-            <button className="btn" disabled={busy} onClick={() => file.current?.click()}><Upload size={15} />{busy ? t("正在导入…") : t("导入 CSV / Excel")}</button>
-            <input ref={file} type="file" accept=".csv,.tsv,.txt,.xlsx" hidden onChange={(e) => { void importFile(e.target.files?.[0]); e.target.value = ""; }} />
+            <button className="btn" disabled={busy} onClick={() => file.current?.click()}><Upload size={15} />{busy ? t("正在导入…") : t("导入 CSV / Excel / 原生工作簿")}</button>
+            <input ref={file} type="file" accept=".csv,.tsv,.txt,.xlsx,.ardelva,application/octet-stream" hidden onChange={(e) => { void importFile(e.target.files?.[0]); e.target.value = ""; }} />
           </div>
           {error && <p className="error-text">{error}</p>}
           {importing && <ImportDialog file={importing.file} preview={importing.preview} onClose={() => setImporting(null)}
             onDone={(tb, book) => {
               setImporting(null);
-              toast(book
+              toast(tb.importResult ? t("写入 {n} 项，保留 {k} 项本地修改",{n:tb.importResult.changed,k:tb.importResult.kept}) : book
                 ? t("已导入 {count} 张工作表，转换 {n} 个公式", { count: book.sheets.length, n: book.linked })
                 : [t("已导入 {n} 行", { n: tb.rows }), tb.skippedCells && t("{n} 个格子的值不合格，留空了", { n: tb.skippedCells })].filter(Boolean).join(" · "));
               void created(tb);
@@ -174,7 +177,7 @@ function NewTableDialog({ onClose, onCreated,onImport }: { onImport:()=>void; on
       <button className="btn ghost" onClick={onClose}>{t("取消")}</button>
       <button className="btn primary" disabled={busy || !name.trim()} onClick={save}>{busy ? t("正在保存…") : t("新建")}</button>
     </>}>
-      <button className="btn" disabled={busy} onClick={onImport}><Upload size={15}/>{t("导入 CSV / Excel")}</button>
+      <button className="btn" disabled={busy} onClick={onImport}><Upload size={15}/>{t("导入 CSV / Excel / 原生工作簿")}</button>
       <label className="field"><span>{t("名称")}</span><input className="input" autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder={t("客户")}
         onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing && name.trim()) void save(); }} /></label>
       <label className="field"><span>{t("说明（可选，助理据此判断该查哪张表）")}</span><textarea className="textarea" rows={2} value={desc} onChange={(e) => setDesc(e.target.value)} placeholder={t("合作过和在谈的客户")} /></label>
@@ -194,7 +197,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   const writes=useRef(Promise.resolve());
   const [allTables, setAllTables] = useState<TableMeta[]>([]);
   const urlSearch = useSearch();
-  const [viewId, setViewId] = useState<string | null>(() => new URLSearchParams(urlSearch).get("view"));
+  const [viewId, setViewId] = useState<string | null>(() => new URLSearchParams(urlSearch).get("view")??lastView.get(id)??null);
   const [search, setSearch] = useState("");
   const density=useGridDensity();
   const [loaded, setLoaded] = useState(false);
@@ -273,7 +276,9 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
     if (!view) return;
     const req = ++reqRef.current;
     const append = !!previous;
-    const depth = snapshot.current.rows.length + (append ? PAGE : 0);
+    const anchor=gridPositions.get(id+"/"+view.id);
+    const depth = Math.max(snapshot.current.rows.length + (append ? PAGE : 0),
+      !search&&anchor ? Math.ceil(anchor.line)+FIRST_PAGE : 0);
     setRowError(null);
     setPaging(true);
     try {
@@ -368,7 +373,10 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
     try { replaceRow(await Tables.updateRow(id, rowId, { [colId]: value })); } catch (e) { toast(errorText(e), undefined, { error: true }); }
   };
 
+  const creatingRow=useRef(false);
+  const [seedRow,setSeedRow]=useState<RowOut>();
   const addRow = async () => {
+    if(creatingRow.current)return;
     if (!meta || !view) return;
     // 新行先带上「等于」筛选的值，免得刚加的行被筛掉
     const values: Record<string, unknown> = {};
@@ -381,11 +389,17 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
       }
     }
     try {
+      creatingRow.current=true;
+      setRowDialog("pending");
       const r = await Tables.insert(id, [values]);
       setRows((list) => [...list, ...r.rows]);
       setTotal((n) => n + 1);
-      setRowDialog(r.rows[0].id);
-    } catch (e) { toast(errorText(e), undefined, { error: true }); }
+      setSeedRow(r.rows[0]);
+      setRowDialog(old=>old==="pending"?r.rows[0].id:old);
+    } catch (e) {
+      setRowDialog(old=>old==="pending"?null:old);
+      toast(errorText(e), undefined, { error: true });
+    } finally { creatingRow.current=false; }
   };
 
   const deleteSelected = async () => {
@@ -442,8 +456,9 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
       } }] : []),
       { label: t("嵌入到笔记"), icon: FileText, run: () => copyEmbed(view ?? undefined) },
       { label:t("导出表格定义（不含记录）"),icon:Download,run:()=>void Tables.download(id,"table.json",undefined,meta.name).catch(e=>toast(errorText(e))) },
-      ...(meta.workbook ? [{label:t("导出整个工作簿"),icon:Download,run:()=>void Tables.download(id,"xlsx",undefined,bookName).catch(e=>toast(errorText(e)))}] : []),
-      { label: meta.workbook ? t("导出当前视图 Excel") : t("导出 Excel"), icon: Download, run: () => void Tables.download(id, "xlsx", view?.id, meta.name).catch((e) => toast(errorText(e))) },
+      {label:t("导出原生工作簿（.ardelva）"),icon:Download,run:()=>void Tables.download(id,"ardelva",undefined,bookName).catch(e=>toast(errorText(e)))},
+      {label:meta.workbook?t("导出整个工作簿"):t("导出 Excel"),icon:Download,run:()=>void Tables.download(id,"xlsx",undefined,bookName).catch(e=>toast(errorText(e)))},
+      { label: t("导出当前视图 Excel"), icon: Download, run: () => void Tables.download(id, "xlsx", view?.id, meta.name).catch((e) => toast(errorText(e))) },
       { label: t("导出 CSV"), icon: Download, run: () => void Tables.download(id, "csv", view?.id, meta.name).catch((e) => toast(errorText(e))) },
       { label: t("从 CSV / Excel 追加行"), icon: Upload, run: () => file.current?.click() },
       ...(tableHost.agent || tableHost.askAgent ? [{ label: t("让助理添加行…"), icon: Sparkles, run: () => {
@@ -627,7 +642,8 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
       </Popover>}
       {colDialog && <ColumnDialog table={meta} tables={allTables} column={colDialog.column} after={colDialog.after} onClose={() => setColDialog(null)}
         onSaved={(m) => { setMeta(m); setColDialog(null); void loadRows(); }} />}
-      {rowDialog && <RowDialog table={meta} tables={allTables} rowId={rowDialog} onClose={() => setRowDialog(null)} onHistory={() => setHistory({ row: rowDialog })}
+      {rowDialog==="pending" ? <Modal closeButton title={t("新建行")} onClose={()=>setRowDialog(null)}><p role="status">{t("正在添加行…")}</p></Modal>
+      : rowDialog && <RowDialog key={rowDialog} initial={seedRow?.id===rowDialog?seedRow:rows.find(r=>r.id===rowDialog)} table={meta} tables={allTables} rowId={rowDialog} onClose={() => {setSeedRow(undefined);setRowDialog(null)}} onHistory={() => setHistory({ row: rowDialog })}
         onChanged={replaceRow} onDeleted={(rid) => { setSelected(new Set()); setRows((l) => l.filter((r) => r.id !== rid)); setTotal((n) => n - 1); setRowDialog(null); }} />}
       {renamingView && (() => {
         const submitRename = async () => {
@@ -664,7 +680,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
 
 // MARK: 网格
 
-function Grid({ total,paging,painting,openPaint,more, selecting, rowHeight, loaded, filtered, table, tables, view, columns, rows, selected, setSelected, onSave, onOpenRow, onAddRow, onColumnMenu, onAddColumn, onResize }: {
+type GridProps={
   painting:boolean;openPaint:(x:PaintTarget)=>void;
   total:number; paging:boolean; more?:()=>void; selecting:boolean; rowHeight:number; loaded:boolean; filtered:boolean;
   table: TableMeta; tables: TableMeta[]; view: TableView; columns: Column[]; rows: RowOut[];
@@ -673,7 +689,25 @@ function Grid({ total,paging,painting,openPaint,more, selecting, rowHeight, load
   onOpenRow: (id: string) => void; onAddRow: () => void;
   onColumnMenu: (el: HTMLElement, c: Column) => void; onAddColumn: () => void;
   onResize: (colId: string, w: number) => void;
-}) {
+};
+
+// A dialog changes screen state, but none of the grid contents. Dispatch
+// through the latest callbacks without invalidating the virtual window.
+function Grid(props:GridProps){
+  const latest=useRef(props);
+  useLayoutEffect(()=>{latest.current=props});
+  const actions=useMemo(()=>({
+    onColumnMenu:(el:HTMLElement,c:Column)=>latest.current.onColumnMenu(el,c),
+    onAddColumn:()=>latest.current.onAddColumn(),
+    onResize:(id:string,w:number)=>latest.current.onResize(id,w),
+    onSave:(r:string,c:string,v:unknown)=>latest.current.onSave(r,c,v),
+    openPaint:(x:PaintTarget)=>latest.current.openPaint(x),
+    onAddRow:()=>latest.current.onAddRow(),
+    more:()=>latest.current.more?.(),
+  }),[]);
+  return <GridWindow {...props} {...actions} more={props.more?actions.more:undefined}/>;
+}
+const GridWindow=memo(function GridWindow({ total,paging,painting,openPaint,more, selecting, rowHeight, loaded, filtered, table, tables, view, columns, rows, selected, setSelected, onSave, onOpenRow, onAddRow, onColumnMenu, onAddColumn, onResize }:GridProps) {
   const [editing, setEditing] = useState<{ row: string; col: string } | null>(null);
   const [picker, setPicker] = useState<{ row: RowOut; col: Column; anchor: HTMLElement } | null>(null);
   const allSelected = rows.length > 0 && rows.every((r) => selected.has(r.id));
@@ -735,10 +769,22 @@ function Grid({ total,paging,painting,openPaint,more, selecting, rowHeight, load
   // WebKit can discard empty table rows during virtual scrolling.
   const spacer=(n:number)=><tr aria-hidden="true"><td colSpan={count}
     style={{height:n*rowHeight,padding:0,border:0}}/></tr>;
-  useEffect(()=>{
-    if(box.current)box.current.scrollTop=0;
-    setFirst(0);
-  },[view.id,table.id]);
+  useLayoutEffect(()=>{
+    const el=box.current;
+    if(!el||!loaded)return;
+    const key=table.id+"/"+view.id;
+    const saved=gridPositions.get(key);
+    el.scrollTop=(saved?.line??0)*oldHeight.current;
+    el.scrollLeft=saved?.left??0;
+    setFirst(Math.floor(el.scrollTop/oldHeight.current));
+    lastView.set(table.id,view.id);
+    return ()=>{
+      gridPositions.delete(key);
+      gridPositions.set(key,{line:el.scrollTop/oldHeight.current,left:el.scrollLeft});
+      if(gridPositions.size>100)gridPositions.delete(gridPositions.keys().next().value!);
+      if(lastView.size>100)lastView.delete(lastView.keys().next().value!);
+    };
+  },[view.id,table.id,loaded]);
   // Moving focus does not change cell content. Keep a single tab stop
   // without re-rendering rows on every key repeat.
   const mark=(cell:HTMLTableCellElement)=>{
@@ -906,7 +952,7 @@ function Grid({ total,paging,painting,openPaint,more, selecting, rowHeight, load
       )}
     </div>
   );
-}
+});
 
 type GridEvents={
   color:(r:RowOut,c:Column)=>void;toggle:(id:string)=>void;onOpenRow:(id:string)=>void;
@@ -1343,7 +1389,7 @@ function ColumnDialog({ table, tables, column, after, onClose, onSaved }: {
 
   const types = COLUMN_TYPES.filter((k) => !(isFirst && k === "relation"));
   return (
-    <Modal title={editing ? t("编辑列") : t("加一列")} onClose={onClose} actions={<>
+    <Modal closeButton title={editing ? t("编辑列") : t("加一列")} onClose={onClose} actions={<>
       <button className="btn ghost" onClick={onClose}>{t("取消")}</button>
       <button className="btn primary" disabled={!name.trim() || busy || invalid || (type === "formula" && !formula.trim())} onClick={save}>{t("保存")}</button>
     </>}>
@@ -1571,10 +1617,11 @@ function HistoryDialog({ table, rowId, onClose }: { table: TableMeta; rowId?: st
   );
 }
 
-function RowDialog({ table, tables, rowId, onClose, onChanged, onDeleted, onHistory }: {
-  table: TableMeta; tables: TableMeta[]; rowId: string; onClose: () => void; onChanged: (r: RowOut) => void; onDeleted: (id: string) => void; onHistory: () => void;
+function RowDialog({ initial, table, tables, rowId, onClose, onChanged, onDeleted, onHistory }: {
+  initial?:RowOut; table: TableMeta; tables: TableMeta[]; rowId: string; onClose: () => void; onChanged: (r: RowOut) => void; onDeleted: (id: string) => void; onHistory: () => void;
 }) {
-  const [row, setRow] = useState<RowOut | null>(null);
+  const [row, setRow] = useState<RowOut | null>(initial??null);
+  const skipRead=useRef(!!initial);
   const [error, setError] = useState<string | null>(null);
   const [pick, setPick] = useState<{ col: Column; anchor: HTMLElement } | null>(null);
   const version = useTablesVersion((s) => s.tables[table.id] ?? 0);
@@ -1582,6 +1629,7 @@ function RowDialog({ table, tables, rowId, onClose, onChanged, onDeleted, onHist
   const accept = (r: RowOut) => setRow(old => old?.id===r.id && old.rev>r.rev ? old : r);
   useEffect(() => {
     let active=true;
+    if(skipRead.current){skipRead.current=false;return}
     Tables.row(table.id,rowId).then(r=>{if(active)accept(r)}).catch(e=>{if(active)setError(errorText(e))});
     return ()=>{active=false};
   }, [table.id, rowId, version]);
@@ -1594,7 +1642,7 @@ function RowDialog({ table, tables, rowId, onClose, onChanged, onDeleted, onHist
   };
   const title = row ? formatValue(table.columns[0], row.values[table.columns[0]?.id] ?? null) || t("（未命名）") : "";
   return (
-    <Modal title={row ? title : t("记录")} onClose={onClose} actions={<>
+    <Modal closeButton title={row ? title : t("记录")} onClose={onClose} actions={<>
       {row && <button className="btn danger" style={{ marginRight: "auto" }} onClick={async () => {
         if (!await confirm.ask(t("删除这一行？"), { confirm: t("删除"), danger: true })) return;
         try { await Tables.deleteRows(table.id, [row]); onDeleted(rowId); } catch (e) { toast(errorText(e)); }

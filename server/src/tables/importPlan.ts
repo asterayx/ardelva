@@ -28,6 +28,7 @@ export interface ImportPlan {
 }
 
 export interface ImportPreview {
+  archive?:{names:string[];rows:number};
   workbook?: { sheets: string[]; linked: number; staticCells: number };
   /// 文件里的前几行和最后几行（原样），附行号
   sample: { index: number; cells: string[] }[];
@@ -85,7 +86,7 @@ function inferColumns(rows: string[][], headerRow: number, width: number, colWor
   return cols;
 }
 
-function bodyRows(rows: string[][], headerRow: number, skipRows: number[], skipWhen: string[]): string[][] {
+export function bodyRows(rows: string[][], headerRow: number, skipRows: number[], skipWhen: string[]): string[][] {
   const skip = new Set(skipRows);
   const words = new Set(skipWhen.map((w) => w.trim()).filter(Boolean));
   const out: string[][] = [];
