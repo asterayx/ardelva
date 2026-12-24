@@ -131,12 +131,13 @@ export const Tables = {
   /// 请助理看预览提整理方案
   suggestImport: (preview: ImportPreview) => api<ImportPlan>("POST", "/tables/import/suggest", { preview }),
   /// 按方案导入成新表
-  importWorkbook: (file: File) => upload<TableMeta>(`/tables/import?filename=${enc(file.name)}&workbook=1`, file),
-  importPlan: (file: File, plan: ImportPlan) => upload<TableMeta & { skippedCells?: number }>(`/tables/import?filename=${enc(file.name)}&plan=${enc(JSON.stringify({ ...plan, note: undefined }))}`, file),
+  importArchive:(file:File,mode:"merge"|"copy"|"restore")=>upload<TableMeta>(`/tables/import?filename=${enc(file.name)}&mode=${mode}${mode==="restore"?"&confirm=1":""}`,file),
+  importWorkbook: (file: File,copy=false) => upload<TableMeta>(`/tables/import?filename=${enc(file.name)}&workbook=1${copy?"&mode=copy":""}`, file),
+  importPlan: (file: File, plan: ImportPlan,copy=false) => upload<TableMeta & { skippedCells?: number }>(`/tables/import?filename=${enc(file.name)}${copy?"&mode=copy":""}&plan=${enc(JSON.stringify({ ...plan, note: undefined }))}`, file),
   /// 往已有的表里追加
   importInto: (id: string, file: File) => upload<{ added: number; skippedCells: number; unknownColumns: string[] }>(`/tables/${enc(id)}/import?filename=${enc(file.name)}`, file),
   /// 下载导出的文件（要带登录信息，所以先取回来再存）
-  download: async (id: string, format: "csv" | "xlsx" | "table.json", view?: string, title?: string) => {
+  download: async (id: string, format: "csv" | "xlsx" | "ardelva" | "table.json", view?: string, title?: string) => {
     const path = format==="table.json"?`/tables/${enc(id)}/descriptor`:`/tables/${enc(id)}/export?format=${format}${view ? `&view=${enc(view)}` : ""}`;
     if (tableHost.save) { await tableHost.save(path, `${(title || "table").replace(/[\\/:*?"<>|]/g, "_")}.${format}`); return; }
     const h = new Headers();

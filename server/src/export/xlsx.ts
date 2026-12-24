@@ -1,6 +1,7 @@
 import { parse, plain, runs as mdRuns, xmlEscape } from "./markdown";
 import { coreXML } from "./docx";
-import { ZipWriter } from "./zip";
+import {ExcelStyles} from "./xlsxStyles";
+import { ZipWriter,crc32 } from "./zip";
 
 /// 生成 Excel (.xlsx)。单元格可以是数字、布尔、文本或以 = 开头的公式；第一行可作为加粗表头并冻结。
 // Workbook exports distinguish literal user text from generated expressions.
@@ -8,6 +9,8 @@ export class WorkbookCell {
   constructor(readonly value: string | number | boolean, readonly formula?: string) {}
 }
 export interface XlsxSheet {
+  style?: (row:number,col:number)=>number;
+  widths?:number[];
   lists?: {sqref:string;formula:string}[];
   relations?: { col:number; target:string; single:boolean; inverse:number }[];
   name: string;
@@ -15,16 +18,24 @@ export interface XlsxSheet {
   header?: boolean;
 }
 
-export function makeXlsx(input: XlsxSheet[], title: string): Uint8Array {
+export function makeXlsx(input: XlsxSheet[], title: string, extra?:{styles:ExcelStyles;archive?:object}): Uint8Array {
   const sheets = uniqueNames(input.length === 0 ? [{ name: "Sheet1", rows: [] }] : input);
   const zip = new ZipWriter();
-  zip.add("[Content_Types].xml", contentTypes(sheets.length));
+  const parts:Record<string,number>={};
+  function add(path:string,xml:string){
+    const data=new TextEncoder().encode(xml);
+    if(extra?.archive)parts[path]=crc32(data);
+    zip.add(path,data);
+  }
+  const types=contentTypes(sheets.length);
+  zip.add("[Content_Types].xml",extra?.archive?types.replace("</Types>",'<Override PartName="/ardelva/workbook.json" ContentType="application/json"/></Types>'):types);
   zip.add("_rels/.rels", rootRels);
   zip.add("docProps/core.xml", coreXML(title));
-  zip.add("xl/workbook.xml", workbook(sheets));
-  zip.add("xl/_rels/workbook.xml.rels", workbookRels(sheets.length));
-  zip.add("xl/styles.xml", styles);
-  sheets.forEach((s, i) => zip.add(`xl/worksheets/sheet${i + 1}.xml`, sheetXML(s)));
+  add("xl/workbook.xml", workbook(sheets));
+  add("xl/_rels/workbook.xml.rels", workbookRels(sheets.length));
+  sheets.forEach((s, i) => add(`xl/worksheets/sheet${i + 1}.xml`, sheetXML(s)));
+  add("xl/styles.xml", extra?.styles.render(styles)??styles);
+  if(extra?.archive)zip.add("ardelva/workbook.json",JSON.stringify({...extra.archive,parts}));
   return zip.finish();
 }
 
@@ -71,7 +82,7 @@ export function uniqueNames(sheets: XlsxSheet[]): Required<XlsxSheet>[] {
       k += 1;
     }
     used.add(candidate.toLowerCase());
-    return { name: candidate, rows: s.rows, lists:s.lists??[], relations: s.relations ?? [], header: s.header ?? true };
+    return {style:s.style??(()=>0), widths:s.widths??[], name: candidate, rows: s.rows, lists:s.lists??[], relations: s.relations ?? [], header: s.header ?? true };
   });
 }
 
@@ -164,14 +175,14 @@ function sheetXML(sheet: Required<XlsxSheet>): string {
   s += `<sheetFormatPr defaultRowHeight="16"/>`;
   if (cols > 0) {
     s += "<cols>";
-    widths.forEach((w, i) => { s += `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`; });
+    widths.forEach((w, i) => { s += `<col min="${i + 1}" max="${i + 1}" width="${sheet.widths[i]||w}" customWidth="1"/>`; });
     s += "</cols>";
   }
   s += "<sheetData>";
   rows.forEach((row, r) => {
     s += `<row r="${r + 1}">`;
     const style = sheet.header && r === 0 ? 1 : 0;
-    row.slice(0, cols).forEach((v, c) => { s += cell(v, `${columnName(c)}${r + 1}`, style); });
+    row.slice(0, cols).forEach((v, c) => { s += cell(v, `${columnName(c)}${r + 1}`, style||sheet.style(r-1,c)); });
     s += "</row>";
   });
   s += `</sheetData><pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/>`;

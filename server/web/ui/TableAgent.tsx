@@ -189,7 +189,7 @@ export function AddRowsDialog({ table, prepare, onClose, onSubmit }: {
     }
   };
   return (
-    <Modal title={t("让助理添加行")} onClose={() => { if (!busy) onClose(); }} actions={<>
+    <Modal closeButton title={t("让助理添加行")} onClose={() => { if (!busy) onClose(); }} actions={<>
       <button className="btn ghost" disabled={busy} onClick={onClose}>{t("取消")}</button>
       <button className="btn primary" disabled={busy || (!text.trim() && !file)} onClick={() => void submit()}><ListPlus size={15} />{busy ? t("正在上传…") : t("交给助理")}</button>
     </>}>

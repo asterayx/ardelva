@@ -332,6 +332,7 @@ export class UserAgent extends DurableObject<Env> {
     }), () => ctx.storage.sql.exec("PRAGMA table_info(notes)").toArray().length > 0);
     // 表格（结构化数据）：关联列可以指向笔记
     this.getTables = lazyToolService(() => new TablesService({
+      atomic: work => ctx.storage.transactionSync(work),
       journal: true,
       sql: ctx.storage.sql,
       removedTable: id => this.getMail.existing()?.campaigns.pauseTable(id),

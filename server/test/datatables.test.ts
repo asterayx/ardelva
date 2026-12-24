@@ -958,3 +958,89 @@ test("恢复工作表不会重建已被改写的公式，也不会猜测不明�
   assert.deepEqual(missingSheetLinks(noHint,[src,{...src,id:"other"}]),[]);
   assert.equal(missingSheetLinks(noHint,[src])[0].range,false);
 });
+
+test("完整工作簿按稳定 ID 往返，合并保留本地修改，副本重定向关联，视图不携带快照",async()=>{
+  const {makeXlsx}=await import("../src/export/xlsx");
+  const {readZip}=await import("../src/attach/zip");
+  const {currentBinding}=await import("../src/apps");
+  const {svc}=service();
+  const send=(to:TablesService,data:Uint8Array,filename:string,query="")=>{
+    const url=new URL("https://example.org/tables/import?filename="+filename+query);
+    return to.handleHTTP(new Request(url,{method:"POST",body:data}),["tables","import"],url);
+  };
+  const raw=makeXlsx([{name:"Orders",rows:[["Item","Cost"],["A","=Prices!B2"]]},
+    {name:"Prices",rows:[["Item","Price"],["A",1234]]}],"Products");
+  for(let i=0;i<2;i++)assert.equal((await send(svc,raw,"products.xlsx","&workbook=1")).status,200);
+  assert.equal(svc.list().length,2);
+  const [a,b]=svc.sheets(svc.list()[0]);
+  const row=svc.rowsOf(b.id)[0].id,col=b.columns[1].id;
+  svc.updateColumn(b.id,col,{format:{style:"plain",grouping:true,decimals:2}});
+  svc.updateTable(b.id,{views:b.views.map(v=>({...v,widths:{[col]:145},paint:{["s/"+row+"/"+col]:{fill:"#ffeedd",ink:"#112233",align:"right"}}}))});
+  assert.equal(readZip(svc.exportFile(a.id,"xlsx",{filters:[]}).data).has("ardelva/workbook.json"),false);
+  for(const format of ["xlsx","ardelva"] as const){
+    const {data,filename}=svc.exportFile(b.id,format);
+    if(format==="xlsx"){
+      const styles=await readZip(data).text("xl/styles.xml");
+      assert.match(styles!,/#,##0.00/);
+      assert.match(styles!,/FFFFEEDD/);
+      assert.match(styles!,/horizontal="right"/);
+    }
+    const target=service().svc;
+    const run=(q="")=>send(target,data,filename,q);
+    assert.equal((await run()).status,200);
+    const seq=target.seq();
+    assert.equal((await run()).status,200);
+    assert.equal(target.seq(),seq);
+    assert.deepEqual(target.need(b.id).views,svc.need(b.id).views);
+    const ref={id:b.id,name:b.name,seq,view:b.views[0].id,rows:[row],fields:{value:col}};
+    target.updateRow(b.id,row,{Price:88});
+    await run();
+    assert.equal(target.matrix(a.id).rows[0][1],88);
+    assert.equal((await run("&mode=restore")).status,400);
+    assert.equal((await run("&mode=restore&confirm=1")).status,200);
+    assert.deepEqual(currentBinding(target,ref).rows,[row]);
+    assert.equal(target.matrix(a.id).rows[0][1],1234);
+    const copied=await (await run("&mode=copy")).json() as {id:string};
+    const [x,y]=target.sheets(target.need(copied.id));
+    target.updateRow(y.id,target.rowsOf(y.id)[0].id,{Price:55});
+    assert.equal(target.matrix(x.id).rows[0][1],55);
+    assert.equal(target.matrix(a.id).rows[0][1],1234);
+  }
+});
+
+test("原生工作簿一批内后续记录不合法时，整批回滚",async()=>{
+  const {readZip}=await import("../src/attach/zip");
+  const {ZipWriter}=await import("../src/export/zip");
+  const {svc}=service();
+  const t=svc.importNew("报价",[["SKU","金额"],["A","110"],["B","220"]]);
+  const original=svc.exportFile(t.id,"ardelva").data;
+  const doc=JSON.parse((await readZip(original).text("workbook.json"))!);
+  doc.items.at(-1).values.c999999="bad";
+  const zip=new ZipWriter();
+  zip.add("workbook.json",JSON.stringify(doc));
+  const target=service().svc;
+  const url=new URL("https://example.org/tables/import?filename=sample.ardelva");
+  const res=await target.handleHTTP(new Request(url,{method:"POST",body:zip.finish()}),["tables","import"],url);
+  assert.equal(res.status,409);
+  assert.equal(target.seq(),0);
+  assert.equal(target.list().length,0);
+});
+
+test("普通 Excel 视图导出只传可见值和样式，可重新导入",async()=>{
+  const {svc}=service();
+  const t=svc.importNew("报价",[["SKU","金额"],["A","110"],["B","220"]]);
+  const col=t.columns[1].id;
+  svc.updateColumn(t.id,col,{format:{style:"percent",decimals:1}});
+  svc.updateTable(t.id,{views:t.views.map(v=>({...v,widths:{[col]:140},paint:{["c/"+col]:{ink:"#cc2200",align:"center"}}}))});
+  const file=svc.exportFile(t.id,"xlsx",{viewId:t.views[0].id,columns:t.columns.map(c=>c.id)});
+  const target=service().svc;
+  const url=new URL("https://example.org/tables/import?filename=sample.xlsx");
+  const res=await target.handleHTTP(new Request(url,{method:"POST",body:file.data}),["tables","import"],url);
+  assert.equal(res.status,200);
+  const [copy]=target.list();
+  const field=copy.columns[1];
+  assert.equal(field.format?.style,"percent");
+  assert.equal(field.format?.decimals,1);
+  assert.equal(copy.views[0].widths?.[field.id],140);
+  assert.deepEqual(copy.views[0].paint?.["c/"+field.id],{ink:"#CC2200",align:"center"});
+});

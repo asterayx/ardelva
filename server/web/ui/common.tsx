@@ -1,3 +1,4 @@
+import {X} from "lucide-react";
 import { BlobCache } from "../lib/blobCache";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { create } from "zustand";
@@ -59,7 +60,7 @@ export function useFocusTrap(ref: { current: HTMLElement | null }) {
   }, [ref]);
 }
 
-export function Modal({ title, children, onClose, actions, protect = false }: { protect?: boolean; title: string; children: ReactNode; onClose: () => void; actions?: ReactNode }) {
+export function Modal({ title, children, onClose, actions, protect = false, closeButton }: { closeButton?: boolean; protect?: boolean; title: string; children: ReactNode; onClose: () => void; actions?: ReactNode }) {
   const dirty = useRef(false);
   const asking = useRef(false);
   const dismiss = async () => {
@@ -78,7 +79,10 @@ export function Modal({ title, children, onClose, actions, protect = false }: { 
   return createPortal(
     <div className="modal-scrim" onMouseDown={(e) => { if (e.target === e.currentTarget) void dismiss(); }}>
       <div className="modal" onInputCapture={() => { dirty.current = true; }} role="dialog" aria-modal="true" aria-label={title} ref={box} tabIndex={-1}>
-        <h3>{title}</h3>
+        {closeButton ? <div style={{display:"flex",alignItems:"center",gap:8}}>
+          <h3 style={{flex:1,minWidth:0,overflow:"hidden",whiteSpace:"nowrap",textOverflow:"ellipsis"}}>{title}</h3>
+          <button type="button" className="icon-btn" aria-label={t("关闭")} onClick={()=>void dismiss()}><X size={18}/></button>
+        </div> : <h3>{title}</h3>}
         {children}
         {actions && <div className="modal-actions">{actions}</div>}
       </div>

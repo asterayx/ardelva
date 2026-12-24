@@ -292,7 +292,9 @@ async function xlsx(zip: ZipReader, capture?: CaptureDocument): Promise<OfficeOu
 }
 
 /// Excel 的每个工作表读成二维文字（导入表格用；日期格式的单元格已转成日期文字）
+type ExcelCellStyle = {paint:import("../tables/paint").Paint;format?:import("../tables/types").NumberFormat};
 export interface WorkbookSheet {
+  appearance?: {widths:number[];cells:Map<string[],Map<number,ExcelCellStyle>>};
   lists?: {sqref:string;formula:string}[];
   left?: number; // original zero-based column of the first imported field
   relations?: {col:number; target:string; single:boolean; inverse:number}[];
@@ -303,10 +305,11 @@ export interface WorkbookSheet {
   formulas: { row: number; col: number; text: string; rowOffset?: number }[];
 }
 
-export async function xlsxSheets(data: Uint8Array): Promise<WorkbookSheet[]> {
+export async function xlsxSheets(data: Uint8Array,parseStyles?:(xml:string)=>ExcelCellStyle[]): Promise<WorkbookSheet[]> {
   const zip = readZip(data);
   const workbook = await zip.text("xl/workbook.xml");
   if (!workbook) throw new Error("不是有效的 Excel 文档");
+  const styles=parseStyles?.(await zip.text("xl/styles.xml")??"");
   const shared = await sharedStrings(zip);
   const dateStyles = await dateStyleIndexes(zip);
   const sheets: { name: string; rid: string; hidden: boolean }[] = [];
@@ -325,7 +328,8 @@ export async function xlsxSheets(data: Uint8Array): Promise<WorkbookSheet[]> {
       const numbers: number[] = [], formulas: WorkbookSheet["formulas"] = [];
       const relations: NonNullable<WorkbookSheet["relations"]> = [];
       const lists:NonNullable<WorkbookSheet["lists"]>=[];
-      const rows = sheetRows(xml, shared, dateStyles, numbers, formulas, relations,lists);
+      const appearance:WorkbookSheet["appearance"]=styles?{widths:[],cells:new Map()}:undefined;
+      const rows = sheetRows(xml, shared, dateStyles, numbers, formulas, relations,lists,appearance,styles);
       // Trim only unused leading margins. Keep physical coordinates for formulas.
       const top=rows.findIndex(r=>r.some(v=>v.trim()));
       if (top>0) {
@@ -341,7 +345,7 @@ export async function xlsxSheets(data: Uint8Array): Promise<WorkbookSheet[]> {
         for (const r of rows) r.splice(0,left);
         for (const f of formulas) f.col-=left;
       }
-      out.push({ name: sheet.name, hidden: sheet.hidden, rows, numbers, formulas, ...(lists.length?{lists}:{}), ...(left?{left}:{}), ...(relations.length ? {relations} : {}) });
+      out.push({ name: sheet.name, hidden: sheet.hidden, rows, numbers, formulas,...(appearance?{appearance}:{}), ...(lists.length?{lists}:{}), ...(left?{left}:{}), ...(relations.length ? {relations} : {}) });
     }
   }
   return out;
@@ -396,7 +400,8 @@ function isDateFormat(code: string): boolean {
   return /[yd年月日]/.test(f);
 }
 
-function sheetRows(xml: string, shared: string[], dateStyles: Set<number>, numbers?: number[], formulas?: WorkbookSheet["formulas"], relations?: WorkbookSheet["relations"],lists?:WorkbookSheet["lists"]): string[][] {
+function sheetRows(xml: string, shared: string[], dateStyles: Set<number>, numbers?: number[], formulas?: WorkbookSheet["formulas"], relations?: WorkbookSheet["relations"],lists?:WorkbookSheet["lists"],appearance?:WorkbookSheet["appearance"],styles?:ExcelCellStyle[]): string[][] {
+  let paint=new Map<number,NonNullable<typeof styles>[number]>();
   let rule:{sqref:string;formula:string}|undefined, part:"sqref"|"formula"|undefined;
   const rows: string[][] = [];
   let cells = new Map<number, string>();
@@ -417,8 +422,13 @@ function sheetRows(xml: string, shared: string[], dateStyles: Set<number>, numbe
           if (relations && relations.length < 256 && attrs.target)
             relations.push({col:Number(attrs.col), target:attrs.target, single:attrs.single==="1", inverse:Number(attrs.inverse)});
           break;
+        case "col":
+          if(appearance&&+attrs.width>0)for(let n=Math.max(1,+attrs.min);n<=Math.min(120,+attrs.max);n++)
+            appearance.widths[n-1]=Math.min(800,Math.max(60,Math.round(+attrs.width*7)));
+          break;
         case "row":
           cells = new Map();
+          paint=new Map();
           nextCol = 1;
           numbers?.push(Number(attrs.r) || (numbers.at(-1) ?? 0) + 1);
           break;
@@ -438,6 +448,7 @@ function sheetRows(xml: string, shared: string[], dateStyles: Set<number>, numbe
         case "c": {
           const col = columnIndex(ref) ?? nextCol;
           nextCol = col + 1;
+          if(style&&styles?.[style])paint.set(col-1,styles[style]);
           if (formulas && numbers && (formula.trim() || sharedId != null)) {
             const number = numbers[rows.length];
             const master = sharedId == null ? undefined : masters.get(sharedId);
@@ -454,6 +465,7 @@ function sheetRows(xml: string, shared: string[], dateStyles: Set<number>, numbe
         case "row": {
           const maxCol = Math.max(0, ...cells.keys());
           rows.push(maxCol ? Array.from({ length: maxCol }, (_, i) => cells.get(i + 1) ?? "") : []);
+          if(paint.size)appearance?.cells.set(rows.at(-1)!,paint);
           break;
         }
       }
