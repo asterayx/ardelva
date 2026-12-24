@@ -301,3 +301,38 @@ test("图集导出只在启用离线代码沙箱时提供，文本不作为源�
   const literal = pageScript(pages).split("\n")[1].slice("pages = json.loads(".length, -1);
   assert.deepEqual(JSON.parse(JSON.parse(literal)), pages);
 });
+
+test("图集校对限定本轮，按页精确替换，失败不覆盖上一版", async () => {
+  const { renderPagesTool } = await import("../src/tools/sandbox");
+  const { ctx } = makeCtx();
+  let draft = "", fail = false;
+  ctx.draft = { get: () => draft, set: (_, value) => { draft = value ?? ""; } };
+  const calls: string[] = [];
+  const box = new FakeSandbox((b, code) => {
+    calls.push(code);
+    if (fail) return {exitCode:1};
+    for (const ext of ["svg","png"]) b.put("/workspace/output/pages-"+ext+".zip", code);
+    return {};
+  });
+  const run = renderPagesTool(tool(box)).run!;
+  const edits = [{page:2,find:"旧",replace:"新$&"}];
+  await assert.rejects(run({edits},ctx), /首次/);
+  await run({pages:["首页","旧译文","重重复"]},ctx);
+  const original = draft;
+  for (const edit of [{page:4,find:"",replace:"a"},{page:3,find:"重",replace:"a"},{page:1,find:"错",replace:"a"}])
+    await assert.rejects(run({edits:[...edits,edit]},ctx));
+  assert.equal(draft,original);
+  fail = true;
+  assert.ok((await run({edits},ctx)).isError);
+  assert.equal(draft,original);
+  fail = false;
+  await run({edits},ctx);
+  assert.deepEqual(JSON.parse(draft).pages, ["首页","新$&译文","重重复"]);
+  assert.match(calls.at(-1)!, /reuse = json.loads\("\[1,3\]"\)/);
+  await run({pages:JSON.parse(draft).pages},ctx);
+  assert.equal(calls.length,3);
+  await run({edits:[{page:3,find:"",replace:"替换整页"}]},ctx);
+  assert.deepEqual(JSON.parse(draft).pages,["首页","新$&译文","替换整页"]);
+  await run({pages:["首页","新$&译文"]},ctx);
+  assert.match(calls.at(-1)!, /reuse = json.loads\("\[\]"\)/);
+});

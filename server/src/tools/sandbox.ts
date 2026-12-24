@@ -1,4 +1,4 @@
-import { pageScript } from "./pages-render";
+import { pageScript, revisePages, type PageDraft } from "./pages-render";
 // run_python：在 Cloudflare Containers 沙箱里运行 Python（数据分析、画图、处理表格）。
 // 容器由 sandbox-do.ts 里的 Sandbox Durable Object 管理，每个对话一个；这里只放工具逻辑，
 // 不引用 cloudflare:workers，方便在 Node 里做单元测试（测试时注入假的沙箱）。
@@ -111,14 +111,52 @@ export function sandboxTool(env: Env, getSandbox: SandboxGetter = defaultSandbox
   };
 }
 
+const PAGE_DRAFT = "render_pages:v1";
+
 export function renderPagesTool(sandbox: AgentToolDef): AgentToolDef {
+  let rendering = false; // Tool instances are scoped to a conversation.
   return {
     name: "render_pages",
-    description: "将多页文字排版为可编辑 SVG 和 PNG，按页编号，自动返回两个 ZIP。图集翻译导出这两种格式时优先使用本工具，按原顺序一次传入每页完整译文，无需写代码或再传原图。纯文字重排，不复刻原图。提交前检查译文，工具会按页编号、校验并打包，成功后直接回复即可。",
-    schema: Schema.object({ pages: Schema.array({ type: "string" }, "1–20 页。每项为一页纯文本，首行标题，正文分段换行，最多 4000 字。") }, ["pages"]),
+    description: "多页纯文字重排，生成可编辑 SVG 和 PNG 两个 ZIP，不复刻原图。翻译图集优先用本工具，首轮用 pages 一次提交完整译文。核对后如需修改只传 edits，所有修改合并为一次调用，禁止并行调用。自动校验并打包全部页面，无需另写脚本。",
+    schema: Schema.object({
+      pages: Schema.array({ type: "string" }, "首次生成。1–20 页，每项一页纯文本，首行标题，正文分段换行，最多 4000 字。"),
+      edits: Schema.array(Schema.object({
+        page: { type: "integer", description: "从 1 开始的页码" },
+        find: Schema.string("该页唯一匹配的原文字串，空串代表替换整页"),
+        replace: Schema.string("替换后的文字"),
+      }, ["page","find","replace"]), "本轮校对时仅传变更，按顺序应用，无需重发其他页。"),
+    }),
     where: "server",
     offline: true,
-    run: (args, ctx) => sandbox.run!({ code: pageScript(args.pages), timeout_seconds: 120 }, { ...ctx, attachments: () => [] }),
+    async run(args, ctx) {
+      if (rendering) throw new ToolError("正在生成图集，请等本次完成后再合并提交修改");
+      const saved = ctx.draft?.get(PAGE_DRAFT);
+      const previous: PageDraft | undefined = saved ? JSON.parse(saved) : undefined;
+      const pages = revisePages(args, previous);
+      const count = pages.filter((p,i) => previous?.pages.length !== pages.length || previous.pages[i] !== p).length;
+      if (!count) return { text: "译文无变化，沿用已校验的 pages-svg.zip、pages-png.zip，无需再次导出。" };
+      if (previous) ctx.reportStatus?.(`正在更新 ${count}/${pages.length} 页…`);
+      const hashes: Record<string,string> = {};
+      rendering = true;
+      try {
+        const result = await sandbox.run!({ code: pageScript(pages, previous), timeout_seconds: 120 }, {
+          ...ctx, attachments: () => [],
+          async saveFile(bytes, name, mime) {
+            const hash = await crypto.subtle.digest("SHA-256", bytes);
+            hashes[name] = Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2,"0")).join("");
+            return ctx.saveFile(bytes, name, mime);
+          },
+        });
+        if (result.isError) return result;
+        if (!hashes["pages-svg.zip"] || !hashes["pages-png.zip"])
+          return { ...result, isError: true, text: "未收到完整的 SVG 和 PNG 压缩包，本次修改未生效。" };
+        ctx.draft?.set(PAGE_DRAFT, JSON.stringify({ pages, hashes }));
+        result.text += "\n如有校对改动，仅用 edits 提交差异，不要重写全部页面。无修改请直接回复，文件卡片会自动展示。";
+        return result;
+      } finally {
+        rendering = false;
+      }
+    },
   };
 }
 
