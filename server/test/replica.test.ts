@@ -326,3 +326,22 @@ test("跨表单选从损坏的列表和唯一 MATCH 恢复，范围动态更新�
   svc.updateColumn(product.id,product.columns[1].id,{choiceRange:null});
   assert.equal(svc.matrix(product.id).rows[0][1],"乙");
 });
+
+test("颜色按视图与行列 ID 同步，改名及排序后保持，恢复默认可同步",async()=>{
+  const a=db(),server=db(),client=db();
+  const t=a.tables.createTable({name:"订单",columns:[{name:"产品",type:"text"}]});
+  const [first]=a.tables.insertRows(t.id,[{产品:"甲"},{产品:"乙"}]);
+  const col=t.columns[0].id;
+  const paint={["c/"+col]:{fill:"#eeeeee"},["r/"+first.id]:{ink:"#bb0000"},["s/"+first.id+"/"+col]:{fill:"#ffffdd"}};
+  const [view]=t.views;
+  a.tables.updateTable(t.id,{views:[{...view,paint,sorts:[{column:col,desc:true}]}]});
+  a.tables.updateColumn(t.id,col,{name:"商品"});
+  await sync(a,server);
+  await sync(client,server);
+  const synced=client.tables.get(t.id)!.views[0];
+  assert.deepEqual(synced.paint,paint);
+  client.tables.updateTable(t.id,{views:[{...synced,paint:{}}]});
+  await sync(client,server);
+  await sync(a,server);
+  assert.deepEqual(a.tables.get(t.id)?.views[0].paint,{});
+});

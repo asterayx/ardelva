@@ -31,7 +31,44 @@ try {
     await first.waitFor();
     assert.equal((await first.boundingBox()).height, height);
   };
-  await checkHeight(34);
+  await checkHeight(30);
+  assert.equal(await first.evaluate(el=>getComputedStyle(el).fontSize),"13px");
+  const controls=page.locator(".dt-controls");
+  assert.ok((await controls.boundingBox()).height<56);
+  const tint=async(scope,kind,color)=>{
+    await button("表格颜色").click();
+    await first.click();
+    const dialog=page.getByRole("dialog");
+    await dialog.getByRole("button",{name:scope,exact:true}).click();
+    await dialog.getByRole("button",{name:kind+" "+color,exact:true}).click();
+    await dialog.getByRole("button",{name:"保存",exact:true}).click();
+  };
+  await tint("整列","背景色","#bfdbfe");
+  await tint("整行","背景色","#bbf7d0");
+  await tint("单元格","文字颜色","#b91c1c");
+  const checkPaint=async()=>{
+    await first.waitFor();
+    assert.deepEqual(await first.evaluate(el=>[el.style.backgroundColor,el.style.color]),["rgb(187, 247, 208)","rgb(185, 28, 28)"]);
+    assert.equal(await grid.locator("td.dt-first").nth(1).evaluate(el=>el.style.backgroundColor),"rgb(191, 219, 254)");
+  };
+  await checkPaint();
+  await page.evaluate(async id=>{
+    const { api }=await import("/web/lib/api.ts");
+    for(let i=0;i<30;i++){
+      const table=await api("GET","/tables/"+id);
+      if(Object.keys(table.views[0].paint??{}).length===3)return;
+      await new Promise(resolve=>setTimeout(resolve,200));
+    }
+    throw Error("Colors were not saved");
+  },id);
+  await page.reload();
+  await checkPaint();
+  await grid.evaluate(el=>el.scrollTop=600);
+  await button("切换宽松行高").click();
+  await page.waitForFunction(()=>Math.abs(document.querySelector(".dt-wrap").scrollTop-800)<2);
+  await button("切换紧凑行高").click();
+  await grid.evaluate(el=>el.scrollTop=0);
+  await grid.getByText("记录 1",{exact:true}).waitFor();
   assert.ok(await grid.locator("tbody tr").count() < 55);
   await first.focus();
   await page.keyboard.press("ArrowRight");
@@ -87,7 +124,7 @@ try {
   await page.mouse.up();
   assert.equal(await width(), old + 40);
   await button("切换宽松行高").click();
-  await checkHeight(44);
+  await checkHeight(40);
   await page.setViewportSize({ width: 390, height: 844 });
   await button("选择行").click();
   await first.waitFor();

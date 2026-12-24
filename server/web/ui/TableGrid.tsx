@@ -22,28 +22,28 @@ export function useGridDensity(){
   };
   const label=relaxed?t("切换紧凑行高"):t("切换宽松行高");
   const Icon=relaxed?Rows4:Rows3;
-  return {height:(touch?40:34)+(relaxed?10:0),
+  return {height:(touch?40:30)+(relaxed?10:0),
     control:<button className="icon-btn dt-density" type="button" title={label} aria-label={label} onClick={toggle}><Icon size={16}/></button>};
 }
 
-function defaultWidth(c: Column, first:boolean): number {
-  if(first && c.type==="text")return 188;
+export function defaultWidth(c: Column, first:boolean): number {
+  if(first && c.type==="text")return 168;
   switch (c.type) {
     case "checkbox":
-      return 76;
+      return 66;
     case "number":
-      return 120;
+      return 108;
     case "date":
-      return c.time ? 160 : 128;
+      return c.time ? 148 : 114;
     case "select":
-      return 116;
+      return 108;
     case "multi":
     case "relation":
-      return 200;
+      return 178;
     case "formula":
-      return 150;
+      return 134;
     default:
-      return 154;
+      return 138;
   }
 }
 

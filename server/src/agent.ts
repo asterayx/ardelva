@@ -1518,7 +1518,7 @@ export class UserAgent extends DurableObject<Env> {
       if (this.localLibrary && /^\/(notes|tables)(?:\/|$)/.test(path))
         return fail("请使用本机个人知识库，服务器已关闭个人文档和表格接口",403);
       if (path==="/fx/usdcny" && req.method==="GET") {
-        const data=await refreshQuote();
+        const data=await refreshQuote(this.store);
         return Response.json(data??null,{status:data?200:503,headers:{"cache-control":"no-store"}});
       }
       const directory = await this.membership.ensure();
@@ -2315,7 +2315,7 @@ export class UserAgent extends DurableObject<Env> {
         }, this.lang === "en"));
       }
       if (seg[1] && ["query","export","rows"].includes(seg[2]) && tables.get(seg[1])?.columns.some(c=>c.sheetOps) &&
-          usesQuote(tables.get(seg[1])!)) await refreshQuote();
+          usesQuote(tables.get(seg[1])!)) await refreshQuote(this.store);
       return tables.handleHTTP(req, seg, url);
     }
     if (seg[0] === "memory") {

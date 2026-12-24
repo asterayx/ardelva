@@ -443,6 +443,17 @@ export class Engine {
 
 const blank = (v: Val) => v === null || v === "" || (Array.isArray(v) && v.length === 0) || isErr(v);
 
+// Creating an ICU formatter per cell is costly when scrolling currency columns.
+const numberFormats=new Map<string,Intl.NumberFormat>();
+function localizedNumber(n:number,group:boolean,d?:number) {
+  const key=String(group)+":"+d;
+  let format=numberFormats.get(key);
+  if (!format) {
+    format=new Intl.NumberFormat("en-US",{useGrouping:group,minimumFractionDigits:d,maximumFractionDigits:d??10});
+    if (d===undefined || Number.isInteger(d) && d>=0 && d<=10) numberFormats.set(key,format);
+  }
+  return format.format(n);
+}
 export function formatNumber(n: number, f?: NumberFormat): string {
   if (!Number.isFinite(n)) return "#VALUE!";
   const style = f?.style ?? "plain";
@@ -450,9 +461,9 @@ export function formatNumber(n: number, f?: NumberFormat): string {
   const d = f?.decimals;
   let s: string;
   if (d !== null && d !== undefined && d >= 0) {
-    s = x.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d, useGrouping: style === "currency" });
+    s = localizedNumber(x,style==="currency",d);
   } else {
-    s = style === "currency" ? x.toLocaleString("en-US", { maximumFractionDigits: 10 }) : formatPlain(x);
+    s = style === "currency" ? localizedNumber(x,true) : formatPlain(x);
   }
   if (style === "percent") return `${s}%`;
   if (style === "currency") return `${f?.symbol || "¥"}${s}`;
