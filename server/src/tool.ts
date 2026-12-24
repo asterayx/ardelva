@@ -4,6 +4,8 @@ import type { AttachmentDeps } from "./attach";
 
 /// 工具运行时可用的上下文
 export interface ToolContext {
+  userText?: string;
+  reportStatus?(status: string): void;
   env: Env;
   userId: string;
   convId: string;
@@ -48,6 +50,8 @@ export class DelegateToClient extends Error {
 export class ToolError extends Error {}
 
 export interface AgentToolDef {
+  /** Built-in sandbox operations that cannot issue network requests. */
+  offline?: boolean;
   name: string;
   description: string;
   /// JSON Schema（type: object）

@@ -6,7 +6,7 @@ import { customTool } from "./custom";
 import { createFileTool } from "./files";
 import { httpTool } from "./http";
 import { mapsTools } from "./maps";
-import { sandboxTool } from "./sandbox";
+import { sandboxTool, renderPagesTool } from "./sandbox";
 import { searchTool } from "./search";
 import { timeTool } from "./time";
 import { webTool } from "./web";
@@ -24,7 +24,7 @@ function builtin(id: (typeof serverBuiltinIDs)[number], config: UserConfig, env?
     case "files": return [createFileTool];
     case "location": return mapsTools(config);
     case "http": return [httpTool];
-    case "code": { const t = env ? sandboxTool(env) : null; return t ? [t] : []; }
+    case "code": { const t = env ? sandboxTool(env) : null; return t ? [t, renderPagesTool(t)] : []; }
   }
 }
 

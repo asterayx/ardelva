@@ -1,3 +1,4 @@
+import { pageScript } from "./pages-render";
 // run_python：在 Cloudflare Containers 沙箱里运行 Python（数据分析、画图、处理表格）。
 // 容器由 sandbox-do.ts 里的 Sandbox Durable Object 管理，每个对话一个；这里只放工具逻辑，
 // 不引用 cloudflare:workers，方便在 Node 里做单元测试（测试时注入假的沙箱）。
@@ -95,6 +96,7 @@ export function sandboxTool(env: Env, getSandbox: SandboxGetter = defaultSandbox
   if (!env?.SANDBOX) return null;
   return {
     name: "run_python",
+    offline: true,
     description: DESCRIPTION,
     schema: Schema.object({
       code: Schema.string("要运行的 Python 源代码"),
@@ -106,6 +108,17 @@ export function sandboxTool(env: Env, getSandbox: SandboxGetter = defaultSandbox
     sideEffect: false,
     untrusted: false,
     run: (args, ctx) => runPython(args, ctx, getSandbox(ctx.env, sandboxName(ctx.userId, ctx.convId))),
+  };
+}
+
+export function renderPagesTool(sandbox: AgentToolDef): AgentToolDef {
+  return {
+    name: "render_pages",
+    description: "将多页文字排版为可编辑 SVG 和 PNG，按页编号，自动返回两个 ZIP。图集翻译导出这两种格式时优先使用本工具，按原顺序一次传入每页完整译文，无需写代码或再传原图。纯文字重排，不复刻原图。",
+    schema: Schema.object({ pages: Schema.array({ type: "string" }, "1–20 页。每项为一页纯文本，首行标题，正文分段换行，最多 4000 字。") }, ["pages"]),
+    where: "server",
+    offline: true,
+    run: (args, ctx) => sandbox.run!({ code: pageScript(args.pages), timeout_seconds: 120 }, { ...ctx, attachments: () => [] }),
   };
 }
 

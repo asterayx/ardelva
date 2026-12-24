@@ -56,7 +56,10 @@ try {
     // 在底部展开长思考，再收到流式内容，仍能停在展开的位置。
     await page.evaluate(() => window.render(90));
     const summary = page.locator("details.chat-process summary");
+    await page.evaluate(() => { window.run.status = "已识别 4/12 张图片…"; window.render(90); });
+    await summary.getByText("已识别 4/12 张图片…").waitFor();
     await summary.click();
+    await page.locator(".chat-process [role=status]").getByText("已识别 4/12 张图片…").waitFor();
     await page.locator(".process-text").waitFor();
     await page.waitForTimeout(100);
     assert.ok(await gap() > 50, "展开时不能直接跳到长思考的末尾");

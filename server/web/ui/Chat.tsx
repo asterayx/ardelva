@@ -536,9 +536,10 @@ function Reasoning({ steps, run, afterToggle }: { steps: ChatMessage[]; run: Run
     <details className="reasoning chat-process" onToggle={(e) => { toggled.current = true; setOpen(e.currentTarget.open); }}>
       <summary>
         <ChevronRight size={14} className="chev" />
-        {run ? <span className="working"><i />{asking ? t("需要你确认") : t("思考中…")}</span> : t("思考过程")}
+        {run ? <span className="working"><i />{asking ? t("需要你确认") : liveStatus(run)}</span> : t("思考过程")}
       </summary>
       {open && <ProcessSteps steps={steps} run={run} />}
+      {open && run && !asking && <div className="working" role="status"><i />{liveStatus(run)}</div>}
     </details>
   );
 }
@@ -728,6 +729,12 @@ function AttachmentCard({ a }: { a: Attachment }) {
 
 // MARK: 任务状态、确认、手机端工具
 
+function liveStatus(run: RunRecord) {
+  const status = localizeRunStatus(run.status);
+  const total = run.calls?.length ?? 0;
+  return total > 1 && !run.pending.length ? status + " " + Object.keys(run.results ?? {}).length + "/" + total : status;
+}
+
 function localizeRunStatus(status: string): string {
   if (!status) return t("思考中…");
   const exact: Record<string, string> = {
@@ -742,7 +749,7 @@ function localizeRunStatus(status: string): string {
   };
   if (status in exact) return exact[status];
   const tool = /^调用工具 (.+)…$/.exec(status);
-  if (tool) return t("调用工具 {name}…", { name: tool[1] });
+  if (tool) return t("调用工具 {name}…", { name: toolTitle(tool[1]) });
   const retry = /^连接中断，正在重试（(\d+)\/(\d+)）…$/.exec(status);
   if (retry) return t("连接中断，正在重试（{n}/{total}）…", { n: retry[1], total: retry[2] });
   const writing = /^正在撰写内容（已写 (.+)）…$/.exec(status);
@@ -759,7 +766,7 @@ function RunFooter({ convId, run, showStatus }: { showStatus: boolean; convId: s
       {pending.map((p) => p.kind === "approval"
         ? <ApprovalCard key={callKey(run, p)} identity={callKey(run, p)} convId={convId} p={p} />
         : <ClientCallCard key={callKey(run, p)} identity={callKey(run, p)} convId={convId} p={p} />)}
-      {showStatus && pending.length === 0 && <div className="working"><i />{localizeRunStatus(run.status)}</div>}
+      {showStatus && pending.length === 0 && <div className="working"><i />{liveStatus(run)}</div>}
     </>
   );
 }

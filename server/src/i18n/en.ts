@@ -240,6 +240,8 @@ const run: Record<string, string> = {
   "思考中…": "Thinking…",
   "回忆中…": "Recalling…",
   "读取附件…": "Reading attachments…",
+  "正在读取原图（{n}/{total}）…": "Reading original image {n}/{total}…",
+  "正在排版（已写 {n} 字）…": "Preparing pages ({n} characters)…",
   "正在识别 {total} 张图片…": "Reading {total} images…",
   "已识别 {done}/{total} 张图片…": "Read {done}/{total} images…",
   "图片识别完成（{done}/{total}），思考中…": "Read all images ({done}/{total}). Thinking…",

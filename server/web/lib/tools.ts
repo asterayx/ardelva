@@ -13,7 +13,7 @@ const titles: Record<string, string> = {
   clipboard_read: "读取剪贴板", clipboard_write: "写入剪贴板", open_url: "打开链接", create_file: "生成文件", read_attachment: "读取附件",
   http_request: "发送请求", search_places: "搜索地点", geocode: "查找地址", travel_time: "估算路程",
   memory_search: "查找记忆", company_search: "查找企业资料", memory_save: "记住", memory_update: "更新记忆", memory_delete: "删除记忆",
-  run_python: "运行代码", schedule_task: "创建定时任务", list_scheduled_tasks: "查看定时任务",
+  run_python: "运行代码", render_pages: "生成文件", schedule_task: "创建定时任务", list_scheduled_tasks: "查看定时任务",
   update_scheduled_task: "修改定时任务", delete_scheduled_task: "删除定时任务",
   folder_note_list: "查看文件夹", folder_note_read: "读取笔记", folder_note_edit: "修改笔记", folder_note_move: "移动", folder_note_delete: "删除",
   folder_note_create: "新建笔记", folder_note_append: "追加到已有笔记",

@@ -16,7 +16,7 @@ import { applyHeaderLines, baseOf, doFetch, readCapped, fetchSignal, getSecret, 
 /// 抓取的网页或 PDF 的上限，和上传的附件同一个（50 MiB）
 const MAX_PAGE_BYTES = MAX_ATTACHMENT_BYTES;
 
-export interface Page { title?: string; content: string; source: string; document?: DocumentData; pdfBytes?: Uint8Array;
+export interface Page { photos?: string[]; title?: string; content: string; source: string; document?: DocumentData; pdfBytes?: Uint8Array;
   /// 网址本身是一张图片
   image?: { data: Uint8Array; mime: string } }
 
@@ -241,7 +241,7 @@ export function webTool(config: UserConfig): AgentToolDef {
   return {
     name: "fetch_webpage",
     timeoutMs: 120_000,
-    description: "读取网页或网上 PDF 的正文，返回 Markdown/纯文本（PDF 按页标出页码，扫描页自动 OCR）。网址是图片时直接把图片给你看（网页里的图片用 ![](…) 里的地址，几张图可以在同一步里一起读）；读过的图片会出现在代码沙箱的 input/ 里。可用 query 搜索关键词，用 pages 指定 PDF 页码。内容长时保持查询条件不变，按结果末尾给出的 offset 接着读，不要只凭开头下结论。",
+    description: "X/Twitter 图集请先仅调用一次本工具读取用户给的帖子原链接，要求所有页面时会自动附图，无需逐页搜索。读取网页或网上 PDF 的正文，返回 Markdown/纯文本（PDF 按页标出页码，扫描页自动 OCR）。网址是图片时直接把图片给你看（网页里的图片用 ![](…) 里的地址，几张图可以在同一步里一起读）；读过的图片会出现在代码沙箱的 input/ 里。可用 query 搜索关键词，用 pages 指定 PDF 页码。内容长时保持查询条件不变，按结果末尾给出的 offset 接着读，不要只凭开头下结论。",
     schema: Schema.object(props, ["url"]),
     where: "server",
     untrusted: true,
@@ -266,9 +266,50 @@ export function webTool(config: UserConfig): AgentToolDef {
       }
       let out = `来源：${url.toString()}（${page.source}）\n`;
       if (page.title) out += `标题：${page.title}\n`;
-      return { text: readDocument(out, page.document ?? page.content, args) };
+      const text = readDocument(out, page.document ?? page.content, args);
+      if (page.photos && ctx.docDeps && requestedGallery(url, ctx.userText ?? "")) return gallery(page.photos, ctx, text);
+      return { text };
     },
   };
+}
+
+export function requestedGallery(url: URL, text: string): boolean {
+  const id = xStatusId(url);
+  if (!id || !/(?:所有|每[一]?|全部|逐|整套|全[部套]?)\s*(?:的)?(?:页面?|图[片集]?|张)|\b(?:all|every)\s+(?:the\s+)?(?:pages?|images?|photos?|slides?)\b/i.test(text)) return false;
+  return (text.match(/https?:\/\/[^\s<>"']+/gi) ?? []).some(raw => {
+    try { return xStatusId(new URL(raw)) === id; } catch { return false; }
+  });
+}
+
+// Only the platform's photo identifiers are used. Never forward query data or follow redirects.
+export function photoSource(raw: string): URL | null {
+  const match = /^https:\/\/pbs\.twimg\.com\/media\/([a-zA-Z0-9_-]{1,64}\.(?:jpg|jpeg|png|webp))(?:\?[^#]*)?$/.exec(raw);
+  return match ? new URL("https://pbs.twimg.com/media/" + match[1] + "?name=orig") : null;
+}
+
+async function gallery(photos: string[], ctx: ToolContext, text: string) {
+  const docs = ctx.docDeps?.();
+  const attachments: Attachment[] = [];
+  const missing: number[] = [];
+  for (const [i, raw] of photos.entries()) {
+    ctx.signal.throwIfAborted();
+    ctx.reportStatus?.(`正在读取原图（${i + 1}/${photos.length}）…`);
+    try {
+      const url = photoSource(raw);
+      if (!url) throw new Error();
+      const res = await doFetch(url, { redirect: "error", signal: fetchSignal(ctx.signal, 15_000) });
+      if (!res.ok) throw new Error();
+      const data = await readCapped(res, 8 * 1024 * 1024);
+      const mime = imageMime(data, res.headers.get("Content-Type") ?? "");
+      if (!mime || !/^image\/(jpeg|png|webp)$/.test(mime)) throw new Error();
+      attachments.push(await imageAttachment(url, { data, mime }, docs));
+    } catch {
+      ctx.signal.throwIfAborted();
+      missing.push(i + 1);
+    }
+  }
+  return { attachments, text: text + `\n已按原帖顺序附上 ${attachments.length}/${photos.length} 张图片。直接使用附件，无需再次获取。`
+    + (missing.length ? `未能获取第 ${missing.join("、")} 张，请仅补充缺页。` : "") };
 }
 
 /// env 只用来读 X_POST_API；不传时 X 的帖子和别的网页一样抓

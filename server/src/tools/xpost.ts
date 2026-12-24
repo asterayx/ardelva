@@ -128,13 +128,17 @@ export function xPostMarkdown(status: Record<string, any>): { title?: string; co
 }
 
 /// 从配置的接口读一条帖子；地址不是帖子、没配置接口时返回 null（调用方照常抓网页）
-export async function fetchXPost(url: URL, api: string | undefined, signal?: AbortSignal): Promise<{ title?: string; content: string } | null> {
+export async function fetchXPost(url: URL, api: string | undefined, signal?: AbortSignal): Promise<{ title?: string; content: string; photos?: string[] } | null> {
   const id = xStatusId(url);
   const base = (api ?? "").trim().replace(/\/+$/, "");
   if (!id || !/^https?:\/\//i.test(base)) return null;
-  const obj = await sendJSON(`${base}/2/status/${id}`, { headers: { Accept: "application/json" }, signal: fetchSignal(signal, 30_000) });
+  const obj = await sendJSON(`${base}/2/status/${id}`, { headers: { Accept: "application/json", "User-Agent": "Ardelva/1.0 (personal assistant; content translation)" }, signal: fetchSignal(signal, 30_000) });
   const status = obj.status ?? obj.tweet;
   if (!status || typeof status !== "object") return null;
   const page = xPostMarkdown(status);
+  if (String(status.id) === id && Array.isArray(status.media?.photos)) {
+    const photos = status.media.photos.map((m: any) => str(m?.url));
+    if (photos.length && photos.length <= 20) return { ...page, photos };
+  }
   return page.content.trim() ? page : null;
 }
