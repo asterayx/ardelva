@@ -1,15 +1,54 @@
 import { ToolError } from "../tool";
 
-// Encode the payload as a JSON document inside a quoted Python string. Never interpolate page markup.
-export function pageScript(pages: unknown): string {
+export interface PageDraft {
+  pages: string[];
+  hashes: Record<string,string>;
+}
+
+// Edits are resolved against the last successful export, never model-supplied archive paths.
+export function revisePages(args: Record<string,unknown>, previous?: PageDraft): string[] {
+  if (args.edits === undefined) {
+    validatePages(args.pages);
+    return args.pages;
+  }
+  if (!previous || args.pages !== undefined || !Array.isArray(args.edits) || !args.edits.length || args.edits.length > 100)
+    throw new ToolError("首次请传 pages；校对时只传 edits 数组，一次提交 1–100 处修改");
+  const pages = previous.pages.slice();
+  for (const edit of args.edits) {
+    const { page, find, replace } = edit ?? {};
+    if (!Number.isInteger(page) || page < 1 || page > pages.length || typeof find !== "string" || typeof replace !== "string")
+      throw new ToolError("请提供有效的页码 page、原文 find 和新文 replace");
+    const text = pages[page-1];
+    if (!find) pages[page-1] = replace;
+    else {
+      const at = text.indexOf(find);
+      if (at < 0 || at !== text.lastIndexOf(find))
+        throw new ToolError(`第 ${page} 页原文不存在或不唯一，请增加上下文，或用空 find 替换该页全文。本批修改未应用。`);
+      pages[page-1] = text.slice(0, at) + replace + text.slice(at + find.length);
+    }
+    if (pages[page-1].length > 4000) throw new ToolError(`第 ${page} 页超过 4000 字`);
+  }
+  validatePages(pages);
+  return pages;
+}
+
+function validatePages(pages: unknown): asserts pages is string[] {
   if (!Array.isArray(pages) || !pages.length || pages.length > 20 ||
       pages.some(p => typeof p !== "string" || !p.trim() || p.length > 4000 || /[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(p)))
     throw new ToolError("请提供 1–20 页非空文本，每页最多 4000 字");
-  return "import json\npages = json.loads(" + JSON.stringify(JSON.stringify(pages)) + ")\n" + RENDER;
+}
+
+export function pageScript(pages: unknown, previous?: PageDraft): string {
+  validatePages(pages);
+  // Changing the count invalidates the page counter printed on every sheet.
+  const reuse = pages.flatMap((p,i) => previous?.pages.length === pages.length && previous.pages[i] === p ? [i+1] : []);
+  const literal = (value: unknown) => "json.loads(" + JSON.stringify(JSON.stringify(value)) + ")";
+  return "import json\npages = " + literal(pages) + "\nreuse = " + literal(reuse)
+    + "\nhashes = " + literal(previous?.hashes ?? {}) + "\n" + RENDER;
 }
 
 const RENDER = String.raw`
-import io, zipfile, html, tempfile, os, xml.etree.ElementTree as ET
+import hashlib, io, zipfile, html, tempfile, os, xml.etree.ElementTree as ET
 from PIL import Image, ImageDraw, ImageFont
 def font(weight, size):
     return ImageFont.truetype('/usr/share/fonts/opentype/noto/NotoSansCJK-'+weight+'.ttc', size, index=2)
@@ -51,10 +90,33 @@ def render(number, page):
     image.save(data, 'PNG')
     return ''.join(svg) + '</svg>', data.getvalue()
 
+# Only reuse the exact pair saved on the previous successful call in this turn.
+def reusable():
+    if not reuse: return {}
+    cached = {}
+    try:
+        for ext in ('svg','png'):
+            name = 'pages-'+ext+'.zip'
+            with open('output/'+name, 'rb') as source:
+                data = source.read(20*1024*1024+1)
+            if hashlib.sha256(data).hexdigest() != hashes.get(name): return {}
+            with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                for n in reuse:
+                    cached[n,ext] = archive.read(f'{n:02}.'+ext)
+    except (OSError, KeyError, zipfile.BadZipFile):
+        return {}
+    return cached
+
+cached = reusable()
+rendered = []
 with tempfile.TemporaryDirectory(dir='.') as temp:
     with zipfile.ZipFile(temp+'/svg.zip','w',zipfile.ZIP_DEFLATED) as svgs, zipfile.ZipFile(temp+'/png.zip','w') as pngs:
         for n, page in enumerate(pages, 1):
-            svg, png = render(n, page)
+            if (n,'svg') in cached:
+                svg, png = cached[n,'svg'], cached[n,'png']
+            else:
+                svg, png = render(n, page)
+                rendered.append(n)
             ET.fromstring(svg)
             with Image.open(io.BytesIO(png)) as check:
                 check.verify()
@@ -69,5 +131,6 @@ with tempfile.TemporaryDirectory(dir='.') as temp:
                 raise ValueError('压缩包校验失败')
     for ext in ('svg','png'):
         os.replace(temp+'/'+ext+'.zip', 'output/pages-'+ext+'.zip')
+print('渲染页码：'+','.join(map(str,rendered))+f'；复用 {len(pages)-len(rendered)} 页。')
 print(f'已生成 {len(pages)} 页可编辑 SVG 和 PNG，已校验页数、格式和压缩包。')
 `;
