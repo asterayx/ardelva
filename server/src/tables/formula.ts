@@ -32,6 +32,7 @@ type Tok =
   | { t: "("} | { t: ")" } | { t: "," };
 
 export class FormulaError extends Error {}
+export class MissingReference extends FormulaError {}
 
 function tokenize(src: string): Tok[] {
   const out: Tok[] = [];
@@ -118,6 +119,7 @@ export function parseFormula(src: string, refs: RefResolver): Node {
   };
 
   const resolve = (name: string): Node => {
+    if(name==="#REF!")return {k:"lit",v:E("#REF!")};
     const c = refs.column(name);
     if (c) return { k: "col", id: c.id };
     const dot = name.indexOf(".");
@@ -126,10 +128,10 @@ export function parseFormula(src: string, refs: RefResolver): Node {
       if (rel?.type === "relation") {
         const tc = refs.targetColumn(rel, name.slice(dot + 1).trim());
         if (tc) return { k: "lookup", rel: rel.id, target: tc.id };
-        throw new FormulaError(`关联列「${rel.name}」指向的表里没有「${name.slice(dot + 1).trim()}」这一列`);
+        throw new MissingReference(`关联列「${rel.name}」指向的表里没有「${name.slice(dot + 1).trim()}」这一列`);
       }
     }
-    throw new FormulaError(`没有叫「${name}」的列`);
+    throw new MissingReference(`没有叫「${name}」的列`);
   };
 
   const cmp = (): Node => {
@@ -510,6 +512,7 @@ function call(name: string, argNodes: Node[], env: EvalEnv): Val {
   const firstErr = () => args.flatMap(flat).find(isErr);
   switch (name) {
     case "XLOOKUP": {
+      if(args.some(isErr))return args.find(isErr)!;
       // Exact match only. The key and result lists must have identical row order.
       if (!argc(3) || !Array.isArray(args[1]) || !Array.isArray(args[2]) || args[1].length !== args[2].length) return E("#VALUE!");
       const needle = s(0);
@@ -543,7 +546,7 @@ function call(name: string, argNodes: Node[], env: EvalEnv): Val {
       if (isErr(ns)) return ns;
       return ns.length ? (name === "MIN" ? Math.min(...ns) : Math.max(...ns)) : 0;
     }
-    case "COUNT": return args.flatMap(flat).filter((v) => typeof v === "number" || (typeof v === "string" && v.trim() !== "" && !isNaN(Number(v)))).length;
+    case "COUNT": return args.flatMap(flat).find(v=>isErr(v) && v.err==="#REF!") ?? args.flatMap(flat).filter((v) => typeof v === "number" || (typeof v === "string" && v.trim() !== "" && !isNaN(Number(v)))).length;
     case "COUNTA": return args.flatMap(flat).filter((v) => v !== null && v !== "" && v !== false).length;
     case "ROUND": case "ROUNDUP": case "ROUNDDOWN": {
       if (!argc(1, 2)) return E("#VALUE!");

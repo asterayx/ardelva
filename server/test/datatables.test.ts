@@ -1082,3 +1082,87 @@ test("Excel 标准合并区域和原生快照往返，副本重映射，视图�
   const sheet=await importFile(raw,"xlsx&plan="+encodeURIComponent(JSON.stringify(plan)));
   assert.deepEqual(projectMerges(sheet.views[0].merges,svc.rowsOf(sheet.id),sheet.columns),[{left:0,right:0,top:0,bottom:1}]);
 });
+
+test("插入、移动和删除同步调整固定选项、同页公式、跨页查找与轻应用绑定",async()=>{
+  const {makeXlsx}=await import("../src/export/xlsx");
+  const {xlsxSheets}=await import("../src/attach/office");
+  const {currentBinding}=await import("../src/apps");
+  const {svc}=service();
+  const {tables:[src,dst]}=svc.importWorkbook("调整",await xlsxSheets(makeXlsx([
+    {name:"分类",rows:[["类别","数值","合计"],["外",100,"=SUM(B3:B5)"],["甲",1],["乙",2],["丙",3],["其他",60]]},
+    {name:"售价",rows:[["分类","单价","总计","直接"],["乙","=VLOOKUP(A2,分类!A3:B5,2,FALSE)","=SUM(分类!B3:B5)","=分类!B4"]],
+      lists:[{sqref:"A2:A20",formula:"分类!$A$3:$A$5"}]}
+  ],"调整")));
+  const [outside,a,b,c]=svc.rowsOf(src.id);
+  const [name,value]=src.columns;
+  const ref={id:src.id,name:src.name,seq:svc.seq(),rows:[b.id],fields:{value:value.id}};
+  const choices=(s=svc)=>s.rangeChoices(s.need(dst.id).columns[0].choiceRange!).map(x=>x.name);
+  const vals=(s=svc)=>s.matrix(dst.id).rows[0].slice(1,4);
+  assert.deepEqual(vals(),[2,6,2]);
+  svc.insertRows(src.id,[{类别:"前",数值:200}],{before:a.id});
+  assert.deepEqual(choices(),["甲","乙","丙"]);
+  const [extra]=svc.insertRows(src.id,[{类别:"新",数值:4}],{after:a.id});
+  assert.deepEqual(choices(),["甲","新","乙","丙"]);
+  assert.deepEqual(vals(),[2,10,2]);
+  assert.equal(svc.matrix(src.id).rows[0][2],10);
+  svc.moveRows(src.id,[b.id],outside.id);
+  assert.deepEqual(choices(),["乙","甲","新","丙"]);
+  assert.deepEqual(vals(),[2,10,2]);
+  svc.deleteRows(src.id,[extra.id]);
+  assert.deepEqual(vals(),[2,6,2]);
+  const cols=svc.addColumn(src.id,{name:"新列",type:"text"},undefined,name.id).columns;
+  svc.reorderColumns(src.id,[value.id,name.id,...cols.filter(x=>x.id!==value.id && x.id!==name.id).map(x=>x.id)]);
+  assert.deepEqual(currentBinding(svc,ref).fields,ref.fields);
+  assert.deepEqual(choices(),["乙","甲","丙"]);
+  assert.deepEqual(vals(),[2,6,2]);
+  for(const format of ["xlsx","ardelva"] as const){
+    const {data,filename}=svc.exportFile(dst.id,format);
+    if(format==="xlsx"){
+      const sheets=await xlsxSheets(data);
+      assert.ok(sheets.at(-1)?.hidden);
+      assert.match(sheets[1].lists![0].formula,/_Ardelva_Ranges/);
+      assert.match(sheets[1].formulas.find(f=>f.col===3)!.text,/!A2$/);
+    }
+    const copy=service().svc;
+    const url=new URL("https://example.org/tables/import?filename="+filename);
+    const response=await copy.handleHTTP(new Request(url,{method:"POST",body:data}),["tables","import"],url);
+    assert.equal(response.status,200,await response.text());
+    assert.deepEqual(choices(copy),["乙","甲","丙"]);
+    assert.deepEqual(vals(copy),[2,6,2]);
+    assert.deepEqual(currentBinding(copy,ref).rows,[b.id]);
+  }
+  svc.deleteRows(src.id,[b.id]);
+  assert.throws(()=>currentBinding(svc,ref));
+  assert.deepEqual(vals(),["#N/A",4,"#REF!"]);
+  svc.deleteRows(src.id,[a.id,c.id]);
+  assert.throws(()=>choices(),/#REF!/);
+  assert.deepEqual(vals(),["#REF!","#REF!","#REF!"]);
+});
+
+test("删除引用列后不能因同名新列而重定向",()=>{
+  const {svc}=service();
+  const t=svc.createTable({name:"本页",columns:[{name:"名称",type:"text"},{name:"金额",type:"number"},{name:"双倍",type:"formula",formula:"{金额}*2"}]});
+  svc.insertRows(t.id,[{名称:"行",金额:2}]);
+  svc.deleteColumn(t.id,t.columns[1].id);
+  svc.addColumn(t.id,{name:"金额",type:"number"});
+  assert.equal(svc.matrix(t.id).rows[0][1],"#REF!");
+});
+
+test("本列底部合计与横向求和跟随行列变化",async()=>{
+  const {makeXlsx}=await import("../src/export/xlsx");
+  const {xlsxSheets}=await import("../src/attach/office");
+  const {svc}=service();
+  const {tables:[t]}=svc.importWorkbook("合计",await xlsxSheets(makeXlsx([
+    {name:"数据",rows:[["名称","一","二","和"],["甲",1,2,"=SUM(B2:C2)"],["乙",4,5],["合计","=SUM(B2:B3)"]]}
+  ],"合计")));
+  const [a]=svc.rowsOf(t.id);
+  const [x]=svc.insertRows(t.id,[{名称:"新",一:3}],{after:a.id});
+  assert.equal(svc.matrix(t.id).rows[3][1],8);
+  const columns=svc.addColumn(t.id,{type:"number",name:"中"},t.columns[1].id).columns;
+  svc.updateRow(t.id,a.id,{中:10});
+  assert.equal(svc.matrix(t.id).rows[0][4],13);
+  svc.deleteColumn(t.id,columns[2].id);
+  svc.deleteRows(t.id,[x.id]);
+  assert.equal(svc.matrix(t.id).rows[2][1],5);
+  assert.equal(svc.matrix(t.id).rows[0][3],3);
+});

@@ -1,3 +1,4 @@
+import {rangeRows} from "./choiceRange";
 import {projectMerges} from "./merges";
 import {ExcelStyles} from "../export/xlsxStyles";
 import {resolvePaint} from "./paint";
@@ -22,6 +23,24 @@ export function exportWorkbook(svc: TablesService, book: TableMeta,archive?:obje
       numbers:new Map(rows.map((r,j)=>[r.id,j+2])),
       cols:new Map(fields.map((c,j)=>[c.id,columnName(j)]))}];
   }));
+  // Excel list validation requires a single continuous source. Build a
+  // hidden projection only for split ranges. Live formulas, never snapshots.
+  const helper=uniqueNames([...output,{name:"_Ardelva_Ranges",hidden:true,rows:[[]]}]).at(-1)!;
+  const projections=new Map<string,string>();
+  function project(prefix:string,col:string,nums:number[]){
+    const key=JSON.stringify([prefix,col,nums]);
+    const existing=projections.get(key);
+    if(existing)return existing;
+    const index=projections.size, letter=columnName(index);
+    helper.rows[0].push("Range "+(index+1));
+    nums.forEach((n,i)=>{
+      const ref=prefix+col+n;
+      (helper.rows[i+1]??=[])[index]=new WorkbookCell("",'IF(ISBLANK('+ref+'),"",'+ref+')');
+    });
+    const address="'"+helper.name+"'!$"+letter+"$2:$"+letter+"$"+(nums.length+1);
+    projections.set(key,address);
+    return address;
+  }
   for (const {t,fields,rows,cols,sheet,numbers} of sheets.values()) {
     const view=t.views[0];
     sheet.merges=projectMerges(view?.merges,rows,fields);
@@ -34,8 +53,10 @@ export function exportWorkbook(svc: TablesService, book: TableMeta,archive?:obje
       if (c.choiceRange) {
         const {table,column,start,end}=c.choiceRange;
         const src=sheets.get(table), letter=src?.cols.get(column), dest=columnName(col);
-        if (src && letter) sheet.lists.push({sqref:dest+"2:"+dest+"1048576",
-          formula:src.prefix+"$"+letter+"$"+(start+1)+":$"+letter+"$"+(end==null?1048576:end+1)});
+        const nums=src && c.choiceRange.parts?rangeRows(c.choiceRange,src.rows).map(r=>src.numbers.get(r.id)!):undefined;
+        const formula=!src || !letter || nums?.length===0?"#REF!":nums?project(src.prefix,letter,nums):
+          src.prefix+"$"+letter+"$"+(start+1)+":$"+letter+"$"+(end==null?1048576:end+1);
+        sheet.lists.push({sqref:dest+"2:"+dest+"1048576",formula});
       }
       if (c.type==="formula" && c.formula) {
         try { formulas.set(c.id,parseFormula(c.formula,eng.resolver(t))); }
@@ -64,7 +85,7 @@ export function exportWorkbook(svc: TablesService, book: TableMeta,archive?:obje
           const col = target.cols.get(n.target);
           if (!col || (!range && nums.length>1)) return;
           if (!nums.every((x,j)=>x===nums[0]+j)) {
-            return aggregate && nums.length<=255 ? nums.map(x=>target.prefix+col+x).join(",") : undefined;
+            return aggregate && nums.length<=255 ? nums.map(x=>target.prefix+col+x).join(",") : project(target.prefix,col,nums);
           }
           return target.prefix+col+nums[0]+(range ? ":"+col+nums.at(-1) : "");
         }
@@ -104,7 +125,10 @@ export function exportWorkbook(svc: TablesService, book: TableMeta,archive?:obje
         const cached = typeof v==="number" || typeof v==="boolean" ? v : eng.display(t,c,v);
         const ast = c.mixed && Object.hasOwn(r.values,c.id) ? undefined : formulas.get(c.id);
         const op=c.sheetOps?.[r.id];
-        let formula = op ? exportOp(op,cols,numbers) : ast && render(ast);
+        const origin=op?.source?sheets.get(op.source):undefined;
+        let formula = op ? (op.source ? origin && exportOp(op,origin.cols,origin.numbers,origin.prefix) :
+          exportOp(op,cols,numbers)) : ast && render(ast);
+        if(c.type==="formula" && cached==="#REF!")formula="#REF!";
         // Excel lacks GOOGLEFINANCE. Keep the last calculated value there.
         if (op?.kind==="margin" && formula && typeof cached==="number")
           formula=`IFERROR(${formula},${cached})`;
@@ -116,5 +140,6 @@ export function exportWorkbook(svc: TablesService, book: TableMeta,archive?:obje
       }));
     }
   }
+  if(projections.size)output.push(helper);
   return makeXlsx(output,book.workbook?.name??book.name,{styles,archive});
 }

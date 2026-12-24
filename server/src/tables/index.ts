@@ -1,9 +1,10 @@
+import {adjustBlocks} from "./special";
 import {projectMerges,validMerges} from "./merges";
 import {excelAppearance,excelStyles,mergedRows} from "./excelAppearance";
 import {applyArchive,pack,snapshot,unpack} from "./archive";
 import {missingSheetLinks} from "./relink";
 import {formulaRefs,rowFormulas} from "./formulaNames";
-import {validChoiceRange, type ChoiceRange} from "./choiceRange";
+import {formulaLink,rangeRows,rebaseRanges,validChoiceRange, type ChoiceRange} from "./choiceRange";
 import { exportWorkbook } from "./workbookExport";
 import { TableJournal } from "./activity";
 import {presentation} from "./presentation";
@@ -703,11 +704,12 @@ export class TablesService extends TableReader {
   rangeChoices(range:ChoiceRange, eng=this.engine()):Choice[] {
     if (!validChoiceRange(range)) throw new TableError("选项范围无效");
     const source=this.need(range.table);
-    const field=needColumn(source,range.column);
+    const field=source.columns.find(c=>c.id===range.column);
+    if(!field || range.parts?.length===0)throw new TableError("#REF! 选项来源已删除，请重新选择范围");
     if (field.type==="relation") throw new TableError("选项来源不能是关联列");
     const seen=new Set<string>();
     const choices:Choice[]=[];
-    for (const row of this.rowsOf(source.id).slice(range.start-1,range.end)) {
+    for (const row of rangeRows(range,this.rowsOf(source.id))) {
       const value=eng.value(source,row,field);
       if (isErr(value) || value==null || Array.isArray(value)) continue;
       const name=toText(value).trim();
@@ -730,7 +732,7 @@ export class TablesService extends TableReader {
         if (!validChoiceRange(range) || range.table===t.id) throw new TableError("选项范围无效");
         const source=this.need(range.table);
         if (["relation","multi"].includes(needColumn(source,range.column).type)) throw new TableError("请选择单值来源列");
-        c.choiceRange={table:range.table,column:range.column,start:range.start,end:range.end};
+        c.choiceRange={table:range.table,column:range.column,start:range.start,end:range.end,parts:range.parts?.map(({start,end})=>({start,end}))};
         return c;
       }
       const seen = new Set<string>();
@@ -765,6 +767,7 @@ export class TablesService extends TableReader {
       }
       c.single = !!(input.single ?? base?.single);
       if (base?.sheetRange) c.sheetRange=true;
+      if (base?.formulaLink)c.formulaLink=true;
       c.inverse = base?.inverse ?? null;
     }
     return c;
@@ -774,6 +777,7 @@ export class TablesService extends TableReader {
     const t = this.need(tableId);
     if (!Number.isInteger(count)||count<1||t.columns.length+count>LIMITS.columns) throw new TableError(`一张表最多 ${LIMITS.columns} 列`);
     const c = this.cleanColumn(t, input);
+    if(input.formulaLink===true && c.type==="relation" && input.twoWay===false)c.formulaLink=true;
     if (t.columns.length === 0 && c.type === "relation") throw new TableError("第一列是每条记录的名字，不能是关联列");
     const cols = [...t.columns];
     const at = before||after ? cols.findIndex(x=>x.id===(before||after)) : cols.length;
@@ -783,7 +787,8 @@ export class TablesService extends TableReader {
     if(count>1&&c.type!=="text")throw new TableError("批量插入仅支持文本列");
     cols.splice(pos,0,c);
     for(let i=1;i<count;i++)cols.splice(pos+i,0,this.cleanColumn({...t,columns:cols},{type:"text",name:c.name+" "+(i+1)}));
-    const next = { ...t, columns: cols };
+    const added=cols.slice(pos,pos+count).map(x=>x.id);
+    const next = { ...t, columns: cols.map(x=>adjustBlocks(x,"cols",cols[pos-1]?.id,cols[pos+count]?.id,added)) };
     this.checkFormulas(next);
     // 关联到另一张表：在那张表里建反向列
     if (c.type === "relation" && c.target && "table" in c.target && c.target.table !== t.id && input.twoWay !== false) {
@@ -794,7 +799,17 @@ export class TablesService extends TableReader {
       this.d.changed(target.id, this.seq());
     }
     const saved = this.saveTable(next);
-    this.d.changed(t.id, saved.seq);
+    if(pos && pos+count<cols.length){
+      for(const other of this.activeMeta().values()){
+        if(other.id===t.id || other.deleted)continue;
+        const columns=other.columns.map(x=>adjustBlocks(x,"cols",cols[pos-1].id,cols[pos+count].id,added,undefined,t.id));
+        if(columns.some((x,i)=>x!==other.columns[i])){
+          this.saveTable({...other,columns});
+          this.d.changed(other.id,this.seq());
+        }
+      }
+    }
+    this.d.changed(t.id, this.seq());
     return saved;
   }
 
@@ -931,11 +946,28 @@ export class TablesService extends TableReader {
     const c = needColumn(t, colId);
     if (t.columns.length <= 1) throw new TableError("至少要留一列");
     if (t.columns[0].id === c.id && t.columns[1]?.type === "relation") throw new TableError("第一列是每条记录的名字；删掉它之后第二列会成为第一列，但第二列是关联列。先调整列的顺序");
+    // Resolve names before the field vanishes. A later column with the
+    // same label must never silently take over a deleted reference.
+    const invalidate=(owner:TableMeta,field:Column)=>{
+      if(!field.formula)return field;
+      const formula=rewriteRefs(field.formula,ref=>{
+        const direct=findColumn(owner,ref);
+        if(direct)return owner.id===t.id && direct.id===c.id?"#REF!":ref;
+        const dot=ref.indexOf(".");
+        if(dot<1)return ref;
+        const rel=findColumn(owner,ref.slice(0,dot));
+        if(owner.id===t.id && rel?.id===c.id)return ref.startsWith(c.id+".") ? ref : "#REF!";
+        return rel?.target && "table" in rel.target && rel.target.table===t.id &&
+          findColumn(t,ref.slice(dot+1))?.id===c.id?"#REF!":ref;
+      });
+      return formula===field.formula?field:{...field,formula};
+    };
+    const removed=new Set([c.id]);
     const path = "$." + c.id;
     // json_type distinguishes explicit null overrides from absent cells.
     const affected = this.d.sql.exec<{id:string}>(`SELECT id FROM tbl_rows
       WHERE table_id=? AND deleted=0 AND json_type(data,?) IS NOT NULL ORDER BY ord,created`, t.id,path).toArray();
-    const saved = this.saveTable({ ...t, columns: t.columns.filter((x) => x.id !== c.id), views: t.views.map((v) => ({ ...v, filters: v.filters.filter((f) => f.column !== c.id), sorts: v.sorts.filter((s) => s.column !== c.id), hidden: v.hidden.filter((h) => h !== c.id), ...(v.merges?{merges:v.merges.filter(m=>!m.columns.includes(c.id))}:{}) })) });
+    const saved = this.saveTable({ ...t, columns: t.columns.filter((x) => x.id !== c.id).map(x=>adjustBlocks(invalidate(t,x),"cols",undefined,undefined,undefined,removed)), views: t.views.map((v) => ({ ...v, filters: v.filters.filter((f) => f.column !== c.id), sorts: v.sorts.filter((s) => s.column !== c.id), hidden: v.hidden.filter((h) => h !== c.id), ...(v.merges?{merges:v.merges.filter(m=>!m.columns.includes(c.id))}:{}) })) });
     if (affected.length) {
       // Unary + excludes the (table_id,deleted,ord) index for these joins.
       // SQLite must scan the JSON batch once and probe rows by primary key.
@@ -949,8 +981,15 @@ export class TablesService extends TableReader {
     if (!opts.skipInverse && c.type === "relation" && c.inverse && c.target && "table" in c.target) this.dropInverse(c.target.table, c.inverse);
     // 对方表里指向这一列的反向列：去掉对应关系
     for (const other of this.list()) {
-      if (other.columns.some((x) => x.inverse === c.id && x.target && "table" in x.target && x.target.table === t.id)) {
-        this.saveTable({ ...other, columns: other.columns.map((x) => (x.inverse === c.id ? { ...x, inverse: null } : x)) });
+      if(other.id===t.id)continue;
+      const columns=other.columns.map(x=>{
+        if(x.inverse===c.id && x.target && "table" in x.target && x.target.table===t.id)return {...x,inverse:null};
+        if(x.choiceRange?.table===t.id && x.choiceRange.column===c.id)return {...x,choiceRange:{...x.choiceRange,parts:[]}};
+        return adjustBlocks(invalidate(other,x),"cols",undefined,undefined,undefined,removed,t.id);
+      });
+      if(columns.some((x,i)=>x!==other.columns[i])){
+        this.saveTable({...other,columns});
+        this.d.changed(other.id,this.seq());
       }
     }
     this.d.changed(t.id, this.seq());
@@ -1077,6 +1116,11 @@ export class TablesService extends TableReader {
     for (const [k, raw] of Object.entries(input)) {
       const col0 = findColumn(meta, k);
       if (!col0) throw new TableError(`表格「${t.name}」里没有「${k}」这一列。现有的列：${t.columns.map((x) => x.name).join("、")}`);
+      if(col0.type==="formula" && col0.formula==='""' && col0.sheetOps && !col0.sheetOps[row.id] &&
+        Object.values(col0.sheetOps).some(op=>op.kind==="block")){
+        row.values[col0.id]=normalizeValue({...col0,type:"number"},raw,ctx);
+        continue;
+      }
       if (isComputed(col0) || col0.sheetRange) continue;
       const col = { ...col0, choices: choiceAdds.get(col0.id) ?? col0.choices };
       if (col.choiceRange && raw!=null && raw!=="") {
@@ -1094,6 +1138,66 @@ export class TablesService extends TableReader {
     return meta;
   }
 
+  // Only positional validations need the old order. Imported finite formula
+  // ranges already contain stable IDs. Never expand ordinary record links.
+  private rangeOrder(table:string){
+    if(![...this.activeMeta().values()].some(t=>t.columns.some(c=>c.choiceRange?.table===table &&
+      (c.choiceRange.start!==1 || c.choiceRange.end!==undefined || c.choiceRange.parts))))return;
+    return this.orderIds(table);
+  }
+
+  private orderIds(table:string){
+    return this.d.sql.exec<{id:string}>("SELECT id FROM tbl_rows WHERE table_id=? AND deleted=0 ORDER BY ord,created",table).toArray().map(r=>r.id);
+  }
+
+  private adjustReferences(table:string,before?:string[],inserted?:string[],gone?:Set<string>){
+    let order:string[]|undefined;
+    const rebase=before && rebaseRanges(before,order=this.orderIds(table));
+    let positions:Map<string,number>|undefined;
+    const w=new Writer(this);
+    for(const other of this.activeMeta().values()){
+      if(other.deleted)continue;
+      let changed=false;
+      const columns=other.columns.map(c=>{
+        const source=other.id===table?undefined:table;
+        if(c.sheetOps && (gone || inserted?.length) && Object.values(c.sheetOps).some(op=>op.kind==="block" && op.source===source)){
+          if(inserted)order??=this.orderIds(table);
+          const at=inserted?order!.indexOf(inserted[0]):-1;
+          const next=adjustBlocks(c,"rows",order?.[at-1],order?.[at+(inserted?.length??0)],inserted,gone,source);
+          if(next!==c){changed=true;return next}
+        }
+        if(rebase && c.choiceRange?.table===table){
+          const range=rebase(c.choiceRange);
+          if(JSON.stringify(range)!==JSON.stringify(c.choiceRange)){
+            changed=true;
+            return {...c,choiceRange:range};
+          }
+        }
+        if(inserted && !c.single && c.target && "table" in c.target && c.target.table===table && formulaLink(other,c)){
+          order??=this.orderIds(table);
+          positions??=new Map(order.map((id,i)=>[id,i]));
+          const pos=positions;
+          const at=inserted.length?pos.get(inserted[0])!:-1;
+          const left=order[at-1], right=order[at+inserted.length];
+          if(!inserted.length || (left && right)){
+            for(const row of this.rowsOf(other.id)){
+              const ids=row.values[c.id];
+              if(!Array.isArray(ids) || ids.length<2 || (inserted.length && (!ids.includes(left) || !ids.includes(right))))continue;
+              const next=ids.concat(inserted).sort((a,b)=>pos.get(a)!-pos.get(b)!);
+              if(next.length!==ids.length || next.some((id,i)=>id!==ids[i]))w.get(other.id,row.id)!.values[c.id]=next;
+            }
+          }
+        }
+        return c;
+      });
+      if(changed){
+        this.saveTable({...other,columns});
+        this.d.changed(other.id,this.seq());
+      }
+    }
+    this.commit(w);
+  }
+
   insertRows(tableId: string, list: Record<string, unknown>[], opts: { after?: string | null; before?:string|null; by?: RowActor | null; conv?: string; creating?: boolean; appending?: boolean } = {}): RowOut[] {
     let t = this.need(tableId);
     if (list.length > 1000) throw new TableError("一次最多加 1000 行");
@@ -1109,25 +1213,41 @@ export class TablesService extends TableReader {
       const max = this.d.sql.exec<{ m: number | null }>("SELECT MAX(ord) AS m FROM tbl_rows WHERE table_id = ?", t.id).toArray()[0]?.m ?? 0;
       ord = Math.max(max + 1, 1);
     }
+    // New records inherit a common fixed lookup, never a varying per-row
+    // assignment. Uniformity is checked once per batch.
+    const defaults:Record<string,string[]>={};
+    for(const c of t.columns){
+      if(!formulaLink(t,c))continue;
+      const rows=this.rowsOf(t.id);
+      const first=rows[0]?.values[c.id];
+      if(Array.isArray(first) && first.length && rows.every(row=>{
+        const ids=row.values[c.id];
+        return Array.isArray(ids) && ids.length===first.length && ids.every((id,i)=>id===first[i]);
+      }))defaults[c.id]=first;
+    }
     const ids: string[] = [];
     const now = Date.now();
     for (const input of list) {
-      const row: TableRow & { ord: number } = { id: shortId("r"), rev: 1, seq: 0, created: now, mtime: now, values: {}, ord };
+      const row: TableRow & { ord: number } = { id: shortId("r"), rev: 1, seq: 0, created: now, mtime: now, values: {...defaults}, ord };
       ord += step;
       w.add(t.id, row);
       t = this.applyValues(w, t, row, input ?? {}, eng);
       ids.push(row.id);
     }
+    const middle=!!(opts.before||opts.after) && ids.length>0;
+    const previous=middle?this.rangeOrder(t.id):undefined;
     this.commit(w, opts.by === null ? {} : { log: { keys: new Set(ids.map((id) => `${t.id}:${id}`)), actor: opts.by ?? "user" } });
+    if(middle)this.adjustReferences(t.id,previous,ids);
     if (!opts.appending && opts.by !== null && ids.length) {
       this.journal?.record(this.seq(), t.id, opts.by === "import" ? { imported: ids.length } :
         { created: opts.creating, add: ids }, opts.by ?? "user", opts.conv);
     }
     const e2 = this.engine();
     const meta = this.get(t.id)!;
+    const adjusted=middle && t.columns.some(c=>formulaLink(t,c) && c.target && "table" in c.target && c.target.table===t.id) ? new Map(this.rowsOf(t.id).map(r=>[r.id,r])):undefined;
     // Reuse committed cells. Only formulas that need a range read other rows.
     return ids.map(id => {
-      const row=w.rows.get(t.id+":"+id)!.row;
+      const row=adjusted?.get(id)??w.rows.get(t.id+":"+id)!.row;
       return e2.out(meta,{id,rev:row.rev,seq:row.seq,created:row.created,mtime:row.mtime,values:row.values});
     });
   }
@@ -1168,6 +1288,7 @@ export class TablesService extends TableReader {
     }
     const gone = requested.filter(id=>existing.has(id));
     if (!gone.length) return 0;
+    const previous=this.rangeOrder(t.id);
     // 修改记录：删之前的整行（恢复时用），连同它排在哪
     {
       const eng = this.engine();
@@ -1195,6 +1316,7 @@ export class TablesService extends TableReader {
         if (c.type !== "relation" || !c.target || !("table" in c.target) || c.target.table !== t.id || c.inverse || c.sheetRange) continue;
         for (const r of this.rowsOf(other.id)) {
           const v = r.values[c.id];
+          if (other.id===t.id && goneSet.has(r.id))continue;
           if (Array.isArray(v) && v.some((x) => goneSet.has(x))) {
             const row = w.get(other.id, r.id)!;
             const l = v.filter((x) => !goneSet.has(x));
@@ -1212,6 +1334,7 @@ export class TablesService extends TableReader {
     this.cache.delete(t.id);
     this.metaCache = null;
     this.d.changed(t.id, this.seq());
+    this.adjustReferences(t.id,previous,undefined,goneSet);
     if (gone.length) this.journal?.record(this.seq(), t.id, { delete: gone }, by, conv);
     return gone.length;
   }
@@ -1251,7 +1374,9 @@ export class TablesService extends TableReader {
     const t=this.need(tableId);
     if(!Array.isArray(ids)||!ids.length)return;
     const {ord,step}=this.rowSlot(t.id,ids.length,ids,before,after,position);
+    const previous=this.rangeOrder(t.id);
     this.writeOrder(t.id,ids,ord,step);
+    this.adjustReferences(t.id,previous,[]);
     this.d.changed(t.id,this.seq());
   }
 
@@ -1357,6 +1482,7 @@ export class TablesService extends TableReader {
       if (live) throw new TableError("这一行已经在表里了");
       if (t.rows + 1 > LIMITS.rowsPerTable) throw new TableError(`一张表最多 ${LIMITS.rowsPerTable} 行`);
       const now = Date.now();
+      const previous=this.rangeOrder(t.id);
       const ord = e.ord ?? now;
       const tomb = this.d.sql.exec("SELECT id FROM tbl_rows WHERE id = ? AND table_id = ?", e.row_id, t.id).toArray().length > 0;
       if (tomb) this.d.sql.exec("UPDATE tbl_rows SET deleted = 0, data = '{}', ord = ?, seq = ?, mtime = ? WHERE id = ? AND table_id = ?", ord, this.nextSeq(), now, e.row_id, t.id);
@@ -1367,6 +1493,7 @@ export class TablesService extends TableReader {
       const row = w.get(t.id, e.row_id)!;
       this.applyValues(w, this.get(t.id)!, row, this.restorable(t, before, this.engine()), this.engine());
       this.commit(w, { silent: true });
+      this.adjustReferences(t.id,previous,[e.row_id]);
       this.log(t.id, e.row_id, "add", "restore", e.title, null, Object.keys(row.values).length ? row.values : null, null, now);
       this.cache.delete(t.id);
       this.metaCache = null;
@@ -1915,6 +2042,8 @@ export class TablesService extends TableReader {
         UNION ALL SELECT 1 FROM tbl_removed WHERE owner=? AND seq>? LIMIT 1`, key,since,key,since);
       if (modified.toArray().length) return false;
       for (const column of table.columns) {
+        if(column.sheetOps)for(const op of Object.values(column.sheetOps))if(op.source)dependencies.add(op.source);
+        if(column.choiceRange)dependencies.add(column.choiceRange.table);
         if (column.target && "table" in column.target) dependencies.add(column.target.table);
       }
     }
@@ -2056,7 +2185,7 @@ export class TablesService extends TableReader {
       if (c.type === "date" && c.time) s += "，带时间";
       if (c.type === "relation") s += `，关联到 ${this.relTargetName(c)}${c.single ? "（只能一条）" : ""}`;
       if (c.type === "formula") s += "，公式 "+(c.sheetOps && c.formula==='""'
-        ? rowFormulas(c,t).join(" / ") : formulaRefs(c.formula??"",t,catalog));
+        ? rowFormulas(c,t,catalog).join(" / ") : formulaRefs(c.formula??"",t,catalog));
       if (c.format?.style === "percent") s += "，百分比";
       if (c.format?.style === "currency") s += `，货币 ${c.format.symbol ?? "¥"}`;
       if (c.description) s += `。${c.description}`;

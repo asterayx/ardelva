@@ -56,6 +56,7 @@ export interface Column {
   sheetOps?: Record<string,import("./special").SheetOp>;
   /// Hidden workbook range for exact lookups. No per-row list of foreign IDs.
   sheetRange?: boolean;
+  formulaLink?: boolean; // finite Excel references, identified by row IDs
   /// 说明（给助理和用户看）
   description?: string;
 }

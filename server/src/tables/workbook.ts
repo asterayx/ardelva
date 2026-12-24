@@ -6,7 +6,7 @@ import {sheetOp, type SheetOp} from "./special";
 import { TableError } from "./engine";
 import { LIMITS, type TableMeta } from "./types";
 
-type Ref = { whole?:boolean; sheet: number; col: number; rows: number[] };
+type Ref = { local?:boolean; whole?:boolean; sheet: number; col: number; rows: number[] };
 type Calculation = { sheet: number; col: number; expression: string; active:Set<number>; refs: Ref[][]; deps: Set<string> };
 const key = (sheet: number, col: number) => sheet + ":" + col;
 const column = (s: string) => [...s.toUpperCase()].reduce((n,c) => n*26+c.charCodeAt(0)-64,0)-1;
@@ -40,7 +40,7 @@ function translate(text: string, sheet: number, row: number, sheets: WorkbookShe
     const result=column(match[3])-(sheets[target].left??0), key=column(match[9])-(sheets[target].left??0);
     if (local<0 || local>=widths[sheet] || Math.min(result,key)<0 || Math.max(result,key)>=widths[target]) return;
     return {expression:"XLOOKUP(@0,@1,@2)",refs:[
-      {sheet,col:local,rows:[row-1]}, {sheet:target,col:key,rows:[],whole:true}, {sheet:target,col:result,rows:[],whole:true}
+      {sheet,col:local,local:true,rows:[row-1]}, {sheet:target,col:key,rows:[],whole:true}, {sheet:target,col:result,rows:[],whole:true}
     ]};
   }
   const round = /^ROUND\((.+),\s*(-?\d{1,2})\s*\)$/i.exec(text.trim());
@@ -80,7 +80,7 @@ function translate(text: string, sheet: number, row: number, sheets: WorkbookShe
     const rows = resolveRows(first[4],first[6],offset,positions[target],budget);
     if (!rows) return;
     return {expression:"XLOOKUP(@0,@1,@2)",refs:[
-      {sheet,col:keyCol,rows:[row-1]}, {sheet:target,col:col-(sheets[target].left??0),rows}, {sheet:target,col:result,rows}
+      {sheet,col:keyCol,local:true,rows:[row-1]}, {sheet:target,col:col-(sheets[target].left??0),rows}, {sheet:target,col:result,rows}
     ]};
   }
   const agg = /^(SUM|AVERAGE|MIN|MAX|COUNT)\(\s*([^()]+?)\s*\)$/i.exec(text.trim());
@@ -111,19 +111,19 @@ function translate(text: string, sheet: number, row: number, sheets: WorkbookShe
     if (col<0 || col >= widths[target]) return;
     if (m[5] && (!agg || column(m[5]) !== column(m[3]))) return;
     const rows = resolveRows(m[4],m[6] ?? m[4],offset,positions[target],budget);
-    if (!rows || (target === sheet && (rows.length !== 1 || rows[0] !== row-1))) return;
+    if (!rows) return;
     expr += "@" + refs.length;
-    refs.push({sheet:target,col,rows});
+    refs.push({sheet:target,col,rows,local:target===sheet && !m[5] && rows[0]===row-1 && !m[4].startsWith("$")});
   }
   if (depth || operand || !refs.length) return;
   if (agg) {
     if (expr!==refs.map((_,i)=>"@"+i).join(",")) return;
     if (refs.length>1) {
       const first = refs[0];
-      if (first.sheet===sheet || refs.some(r=>r.sheet!==first.sheet || r.col!==first.col)) return;
+      if (refs.some(r=>r.sheet!==first.sheet || r.col!==first.col)) return;
       const rows = refs.flatMap(r=>r.rows);
       if (rows.length>1000 || new Set(rows).size!==rows.length) return;
-      first.rows=rows;
+      first.rows=rows; first.local=false;
       refs.length=1;
       expr="@0";
     }
@@ -172,7 +172,7 @@ export function planWorkbook(sheets: WorkbookSheet[]) {
   if (names.size !== sheets.length || positions.some((p,i)=>p.size !== sheets[i].numbers.length))
     throw new TableError("工作表名称或行号重复，无法确定关联");
   const relations = readLinks(sheets,names,positions);
-  const special=sheets.map(()=>new Map<number,Map<number,NonNullable<ReturnType<typeof sheetOp>>>>());
+  const special=sheets.map(()=>new Map<number,Map<number,NonNullable<ReturnType<typeof sheetOp>> & {source?:number}>>());
   let extra=0;
   const pending = new Map<string,Calculation>();
   const sources = new Set<string>();
@@ -183,10 +183,18 @@ export function planWorkbook(sheets: WorkbookSheet[]) {
     for (const f of s.formulas) {
       if (relations.has(key(sheet,f.col))) continue;
       total++;
-      const op=sheetOp(s,f,widths[sheet],positions[sheet]);
+      const rect=/^SUM\(\s*(?:'((?:[^']|'')+)'|([\p{L}\p{N}_.]+))!(\$?[A-Z]{1,3}\$?\d+:\$?[A-Z]{1,3}\$?\d+)\s*\)$/iu.exec(f.text);
+      const source=rect?names.get((rect[1]?.replaceAll("''","'")??rect[2]).toLowerCase()):undefined;
+      const op=rect && source!=null?sheetOp(sheets[source],{...f,text:"SUM("+rect[3]+")"},widths[source],positions[source],source!==sheet):
+        sheetOp(s,f,widths[sheet],positions[sheet]);
       if (op) {
+        if(op.kind==="block"){
+          const size=op.rows.length*op.cols.length;
+          if(size>budget.left)continue;
+          budget.left-=size;
+        }
         if (!special[sheet].has(f.col)) special[sheet].set(f.col,new Map());
-        special[sheet].get(f.col)!.set(f.row-1,op);
+        special[sheet].get(f.col)!.set(f.row-1,{...op,source:source===sheet?undefined:source});
         extra++;
         continue;
       }
@@ -247,7 +255,7 @@ export function importWorkbook(svc: TablesService, base: string, sheets: Workboo
       const expression = c.expression.replace(/@(\d+)/g,(_,index)=>{
         const ref = c.refs[0][Number(index)];
         const source = tables[ref.sheet].columns[ref.col];
-        if (ref.sheet === c.sheet) return "{"+source.id+"}";
+        if (c.refs.every(row=>row[Number(index)].local)) return "{"+source.id+"}";
         if (ref.whole) {
           const signature = "whole:"+key(c.sheet,ref.sheet);
           let id=links.get(signature);
@@ -263,7 +271,7 @@ export function importWorkbook(svc: TablesService, base: string, sheets: Workboo
         let id = links.get(signature);
         if (!id) {
           const meta = svc.addColumn(t.id,{name:sheets[ref.sheet].name+" · 关联",type:"relation",
-            target:{table:tables[ref.sheet].id},single:rows.every(r=>r.length===1),twoWay:false});
+            target:{table:tables[ref.sheet].id},formulaLink:true,single:rows.every(r=>r.length<=1),twoWay:false});
           const relation = meta.columns.at(-1)!.id;
           id = relation;
           links.set(signature,id);
@@ -285,7 +293,11 @@ export function importWorkbook(svc: TablesService, base: string, sheets: Workboo
       const ops=new Map<number,Record<string,SheetOp>>();
       for (const [col,cells] of special[i]) {
         const rules:Record<string,SheetOp>={};
-        for (const [row,op] of cells) rules[ids[i][row]]={...op,cols:op.cols.map(j=>tables[i].columns[j].id),rows:op.rows.map(j=>ids[i][j])};
+        for (const [row,op] of cells){
+          const src=op.source??i;
+          rules[ids[i][row]]={...op,source:src===i?undefined:tables[src].id,
+            cols:op.cols.map(j=>tables[src].columns[j].id),rows:op.rows.map(j=>ids[src][j])};
+        }
         ops.set(col,rules);
         if (!f.has(col)) f.set(col,{expression:'""',active:new Set()});
       }
