@@ -53,6 +53,19 @@ try {
     await stream();
     assert.ok(await gap() <= 1);
 
+    // 在底部展开长思考，再收到流式内容，仍能停在展开的位置。
+    await page.evaluate(() => window.render(90));
+    const summary = page.locator("details.chat-process summary");
+    await summary.click();
+    await page.locator(".process-text").waitFor();
+    await page.waitForTimeout(100);
+    assert.ok(await gap() > 50, "展开时不能直接跳到长思考的末尾");
+    const reading = await chat.evaluate(el => el.scrollTop);
+    await page.evaluate(() => window.render(200));
+    await page.waitForTimeout(100);
+    assert.equal(await chat.evaluate(el => el.scrollTop), reading);
+    await summary.click();
+
     const result = await page.evaluate(async () => {
       const { API, sync, useStore, run, sendChat } = window;
       const list = Promise.withResolvers(), detail = Promise.withResolvers();

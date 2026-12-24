@@ -240,6 +240,7 @@ export function webTool(config: UserConfig): AgentToolDef {
   if (names.length > 1) props.engine = Schema.enumString(names, "使用哪个提取服务，默认用当前选中的；某个服务失败时可以换一个再试");
   return {
     name: "fetch_webpage",
+    timeoutMs: 120_000,
     description: "读取网页或网上 PDF 的正文，返回 Markdown/纯文本（PDF 按页标出页码，扫描页自动 OCR）。网址是图片时直接把图片给你看（网页里的图片用 ![](…) 里的地址，几张图可以在同一步里一起读）；读过的图片会出现在代码沙箱的 input/ 里。可用 query 搜索关键词，用 pages 指定 PDF 页码。内容长时保持查询条件不变，按结果末尾给出的 offset 接着读，不要只凭开头下结论。",
     schema: Schema.object(props, ["url"]),
     where: "server",

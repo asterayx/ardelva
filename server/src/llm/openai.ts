@@ -86,11 +86,11 @@ export class OpenAIClient implements LLMClient {
     await readSSE(resp, (payload) => {
       if (payload === "[DONE]") return "done";
       let obj: any;
-      try { obj = JSON.parse(payload); } catch { return; }
+      try { obj = JSON.parse(payload); } catch { return "ignore"; }
       if (obj.error) throw new LLMError(`API 错误：${obj.error.message ?? payload}`);
       if (obj.usage) usage = openaiUsage(obj.usage);
       const choice = obj.choices?.[0];
-      if (!choice) return;
+      if (!choice) return "ignore";
       if (choice.finish_reason) finish = choice.finish_reason;
       const delta = choice.delta;
       if (delta) onDelta(delta);

@@ -281,7 +281,8 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
 
   // 在底部附近时跟随新内容滚动；用户往上翻时不打扰
   const onScroll = () => {
-    const el = scroller.current!;
+    const el = scroller.current;
+    if (!el) return;
     const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
     lastTop.current = el.scrollTop;
     stick.current = distance <= 1;
@@ -333,14 +334,19 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
 
   return (
     <ChatFilesHost messages={messages} onOpen={onOpenFile}>
-    <div className="chat" ref={scroller} onScroll={onScroll}>
+    <div className="chat" ref={scroller} onScroll={onScroll}
+      onClickCapture={event => {
+        if (!(event.target instanceof Element) || !event.target.closest(".chat-process summary")) return;
+        // 展开详情本身会触发 ResizeObserver，先暂停跟随，再根据展开后的高度恢复。
+        stick.current = false;
+      }}>
       <div className="chat-inner" ref={inner}>
         {loading && <div className="working"><i />{t("正在加载…")}</div>}
         {(first > 0 || more) && <button className="more-rows" disabled={fetching} onClick={() => void earlier()}>{fetching ? t("正在加载…") : t("查看更早的消息")}</button>}
         {rows.map((row) => {
           if (row.kind === "process") return (
             <ClipContext.Provider key={`process-${row.id}`} value={id ?? null}>
-              <Reasoning steps={row.steps} run={row.id === currentProcess ? run : null} />
+              <Reasoning afterToggle={onScroll} steps={row.steps} run={row.id === currentProcess ? run : null} />
               {row.steps.flatMap(m => m.toolCalls.filter(c => NotesAPI.isLocalNoteWrite(c.name)).map(c => {
                 const result = row.steps.find(step => step.role === "tool" && step.toolCallId === c.id);
                 if (result?.isError) return <div key={c.id} className="error-text">{t("笔记未保存到本机")}</div>;
@@ -384,6 +390,7 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
           }}>{failed.length > 1 ? t("放弃第一条") : t("放弃发送")}</button>
         </div>}
         {/* 回答已经在出字时不再挂着「思考中…」；别的状态（搜索、撰写、重试……）照常显示 */}
+        {id && run && run.state === "running" && !run.pending.length && <QuietTime run={run} last={last} />}
         {id && run && <RunFooter convId={id} run={run} showStatus={!currentProcess
           && !(last?.role === "assistant" && !!last.text && !last.isNote && (!run.status || run.status === "思考中…" || run.status === t("思考中…")))} />}
       </div>
@@ -504,12 +511,29 @@ function MessageTools({ convId, m, onInsert }: { convId: string; m: ChatMessage;
 /// 等用户点「允许」的调用（已经点过、还没收到服务器更新的不算）
 const needsAnswer = (run: RunRecord, p: PendingCall, handled: Record<string, true>) => (p.kind === "approval" || p.confirm) && !handled[callKey(run, p)];
 
-function Reasoning({ steps, run }: { steps: ChatMessage[]; run: RunRecord | null }) {
+function QuietTime({ run, last }: { run: RunRecord; last?: ChatMessage }) {
+  const [seconds, setSeconds] = useState(0);
+  const done = Object.keys(run.results ?? {}).length;
+  useEffect(() => {
+    setSeconds(0);
+    const start = Date.now();
+    const timer = window.setInterval(() => setSeconds(Math.floor((Date.now() - start) / 1000)), 5000);
+    return () => window.clearInterval(timer);
+  }, [run.convId, run.updatedAt, run.status, done, last?.id, last?.text.length, last?.reasoning?.length]);
+  if (seconds < 15) return null;
+  return <div className="working"><span>{t("{n} 秒未收到新进度", { n: seconds })}{seconds >= 90 && <> · {t("可继续等待，或停止后重试")}</>}</span></div>;
+}
+
+function Reasoning({ steps, run, afterToggle }: { steps: ChatMessage[]; run: RunRecord | null; afterToggle: () => void }) {
   const [open, setOpen] = useState(false);
   const handled = useStore((s) => s.handled);
+  const toggled = useRef(false);
+  useLayoutEffect(() => {
+    if (toggled.current) { toggled.current = false; afterToggle(); }
+  }, [open, afterToggle]);
   const asking = run?.pending?.some((p) => needsAnswer(run, p, handled));
   return (
-    <details className="reasoning chat-process" onToggle={(e) => setOpen(e.currentTarget.open)}>
+    <details className="reasoning chat-process" onToggle={(e) => { toggled.current = true; setOpen(e.currentTarget.open); }}>
       <summary>
         <ChevronRight size={14} className="chev" />
         {run ? <span className="working"><i />{asking ? t("需要你确认") : t("思考中…")}</span> : t("思考过程")}

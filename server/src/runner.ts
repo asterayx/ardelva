@@ -958,7 +958,22 @@ export class Runner {
       const custom = (this.config.customTools ?? []).some((d) => d.name === call.name);
       const label: ApiLabel = custom ? { kind: "custom", service: call.name, note: call.name }
         : call.name === "http_request" ? { kind: "http", note: call.name } : { note: call.name };
-      return await withApiLabel(label, () => tool.run!(args, ctx));
+      const invoke = (signal: AbortSignal) => withApiLabel(label, () => tool.run!(args, { ...ctx, signal }));
+      if (!tool.timeoutMs) return await invoke(signal);
+      const controller = new AbortController();
+      const combined = AbortSignal.any([signal, controller.signal]);
+      const timer = setTimeout(() => controller.abort(new Error(`${call.name} 执行超时`)), tool.timeoutMs);
+      let rejectWait!: (reason: unknown) => void;
+      const interrupted = new Promise<never>((_, reject) => { rejectWait = reject; });
+      const onAbort = () => rejectWait(combined.reason);
+      combined.addEventListener("abort", onAbort, { once: true });
+      try {
+        combined.throwIfAborted();
+        return await Promise.race([invoke(combined), interrupted]);
+      } finally {
+        clearTimeout(timer);
+        combined.removeEventListener("abort", onAbort);
+      }
     } catch (e) {
       if (e instanceof DelegateToClient) {
         const canDelegate = (this.config.clientTools ?? []).some((t) => t.name === call.name);

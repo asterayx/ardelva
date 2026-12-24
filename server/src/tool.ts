@@ -56,6 +56,8 @@ export interface AgentToolDef {
   where: "server" | "client";
   /// 会改变外部状态（写日历、发请求、打开链接等）。本轮读过不可信内容后，这类工具一律需要确认
   sideEffect?: boolean;
+  /// 只读网络工具的整次执行上限，包含等待共享连接和读取响应体。
+  timeoutMs?: number;
   /// 改的是用户自己知识库里能退回的东西（笔记有历史版本、表格有修改记录）：读过不可信内容后也直接执行，不用确认
   reversible?: boolean;
   /// 请求外部网站、接口不因已读取外部内容额外要求确认。

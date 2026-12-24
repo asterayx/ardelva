@@ -99,6 +99,8 @@ export const chat: Record<string, string> = {
   "下载": "Download",
   "这个文件只在手机上": "This file is only on your phone",
   "仅手机": "Phone only",
+  "{n} 秒未收到新进度": "No updates for {n}s",
+  "可继续等待，或停止后重试": "You can keep waiting or stop and retry",
   "思考中…": "Thinking…",
   "允许{tool}？": "Allow \"{tool}\"?",
   "助理想执行下面的操作，需要你确认。": "The assistant wants to do the following and needs your approval.",

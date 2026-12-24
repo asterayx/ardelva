@@ -69,7 +69,8 @@ export class AnthropicClient implements LLMClient {
     let usage: any = {};
     await readSSE(resp, (payload) => {
       let ev: any;
-      try { ev = JSON.parse(payload); } catch { return; }
+      try { ev = JSON.parse(payload); } catch { return "ignore"; }
+      if (ev.type === "ping") return "ignore";
       const idx: number = ev.index ?? 0;
       switch (ev.type) {
         case "message_start":
