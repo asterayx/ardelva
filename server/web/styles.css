@@ -3593,7 +3593,9 @@ fieldset.app-copy { padding:18px; border:1px solid var(--hairline); border-radiu
 .file-date {flex:0 0 var(--dir-date);margin-inline-start:auto}
 .file-size {flex:0 0 var(--dir-size);text-align:end}
 .directory-line:not(.directory-heading):hover {background:var(--tint);text-decoration:none}
-.fx-status {flex:none; padding:3px 2px 6px;line-height:var(--lh-snug);overflow-wrap:anywhere}
+.dt-foot > span {min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.dt-foot .fx-status {flex:none;margin-left:auto;padding:4px 0;line-height:var(--lh-snug);color:var(--action);white-space:nowrap}
+.fx-status:hover {text-decoration:underline}
 @container (max-width:560px) {
   .directory-line {display:flex;gap:10px;flex-wrap:wrap;padding-block:8px}
   .directory-heading {padding-block:3px}

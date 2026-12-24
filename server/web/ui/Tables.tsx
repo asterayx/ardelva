@@ -597,8 +597,8 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
           </div>}
           {loaded && !rowError && <span>{search || filterCount ? t("{n} 行符合条件（共 {all} 行）", { n: total, all: meta.rows }) : t("共 {n} 行", { n: total })}</span>}
           {!rowError && rows.length < total && <button className="btn sm ghost" disabled={paging} onClick={() => void loadRows({ rows, seq: sourceSeq })}>{t("再显示 {n} 行", { n: Math.min(PAGE, total - rows.length) })}</button>}
+          {usesQuote(meta) && <QuoteStatus refresh={refreshFx}/>}
         </div>
-        {usesQuote(meta) && <QuoteStatus refresh={refreshFx}/>}
         <SheetTabs current={meta} sheets={sheets} refresh={setMeta} />
       </TablePage>
       {chartOpen && <ChartDialog table={meta} view={view} onClose={() => setChartOpen(false)} />}
