@@ -328,6 +328,7 @@ export function exposedName(serverIndex: number, server: MCPServer, tool: string
 function mcpTool(server: MCPServer, index: number, info: MCPToolInfo, sessions: MCPSessions): AgentToolDef {
   return {
     name: exposedName(index, server, info.name),
+    timeoutMs: isDefaultSearchMCP(server) ? CALL_TIMEOUT : undefined,
     description: `[MCP: ${server.name}] ${info.description}`,
     schema: info.inputSchema,
     where: "server",

@@ -52,3 +52,19 @@ test("系统提示：中英文都让模型把互不依赖的查询放在同一�
   assert.match(en, /do not depend on each other together in the same step; they run at the same time/);
   assert.match(en, /no need to check every source/);
 });
+
+test("搜索即使未响应取消信号，也不会阻塞同批已完成的结果", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const run = { convId: "c", state: "running", step: 1, tainted: false, status: "", pending: [], results: {},
+    calls: ["fast", "hung"].map(id => ({ id, name: "search_web", arguments: JSON.stringify({ id }) })), updatedAt: Date.now() } as RunRecord;
+  const task = runner(run).executeCalls(run, [{
+    name: "search_web", description: "", schema: {}, where: "server", timeoutMs: 100,
+    run: async ({ id }) => id === "fast" ? { text: "first" } : new Promise<never>(() => {}),
+  }], new AbortController().signal);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  t.mock.timers.tick(101);
+  await task;
+  assert.equal(run.results.fast.text, "first");
+  assert.equal(run.results.hung.isError, true);
+  assert.match(run.results.hung.text, /超时/);
+});

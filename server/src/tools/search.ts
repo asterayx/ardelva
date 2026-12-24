@@ -132,6 +132,7 @@ export function searchTool(config: UserConfig): AgentToolDef {
   if (engines.length > 1) props.engine = Schema.enumString(engines, "使用哪个搜索服务，默认用当前选中的");
   return {
     name: "search_web",
+    timeoutMs: 120_000,
     description: "搜索互联网，返回标题、链接和摘要。需要最新信息、新闻、价格、事实核查时使用；需要细节时再用 fetch_webpage 打开结果链接。",
     schema: Schema.object(props, ["query"]),
     where: "server",
@@ -160,6 +161,7 @@ export function defaultExaSearchTool(key: string): AgentToolDef {
   const cfg = { id: "default-exa", kind: "exa", name: "Exa 搜索" } as ServiceConfig;
   return {
     name: "search_web",
+    timeoutMs: 120_000,
     description: "搜索互联网，返回标题、链接和摘要。需要最新信息、新闻、价格、事实核查时使用；需要细节时再用 fetch_webpage 打开结果链接。",
     schema: Schema.object({ query: Schema.string("搜索关键词"), count: Schema.number("返回结果数，1–10，默认 6") }, ["query"]),
     where: "server",
