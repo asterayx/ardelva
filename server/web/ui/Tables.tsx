@@ -491,7 +491,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
           {editingName
             ? <input className="input dt-name-input" autoFocus defaultValue={bookName}
               onBlur={async (e) => { setEditingName(false); const n = e.target.value.trim(); if (n && n !== bookName) { try { setMeta(await Tables.renameBook(id,n)); } catch (err) { toast(errorText(err)); } } }}
-              onKeyDown={(e) => { if(e.nativeEvent.isComposing)return;
+              onKeyDown={(e) => { if(e.nativeEvent.isComposing || e.keyCode===229)return;
                 if (e.key === "Enter") e.currentTarget.blur();
                 if (e.key === "Escape") { e.currentTarget.value=bookName; setEditingName(false); } }} />
             : <span className="dt-name" onDoubleClick={() => setEditingName(true)} title={t("双击改名")}>{bookName}</span>}
@@ -570,7 +570,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
         {paint.dialog}
         {meta.description && <p className="dt-desc">{meta.description}</p>}
         {suggestions.length > 0 && <SuggestionBar tableId={id} list={suggestions} onDone={(sid) => setSuggestions((l) => l.filter((x) => x.id !== sid))} onOpenRow={setRowDialog} />}
-        {(loaded || !rowError) && <Grid painting={paint.active} openPaint={paint.open} more={!paging && !rowError && rows.length>0 && rows.length<total
+        {(loaded || !rowError) && <Grid total={total} paging={paging} painting={paint.active} openPaint={paint.open} more={!paging && !rowError && rows.length>0 && rows.length<total
           ? ()=>void loadRows({rows,seq:sourceSeq}) : undefined} selecting={selecting} rowHeight={density.height} loaded={loaded} filtered={!!(filterCount || search)} table={meta} tables={allTables} view={view} columns={columns} rows={rows} selected={selected} setSelected={setSelected}
           onSave={save} onOpenRow={setRowDialog} onAddRow={addRow}
           onColumnMenu={(el, c) => paint.active ? paint.open({col:c.id,label:c.name}) : ctx.open(el, [
@@ -597,8 +597,8 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
           </div>}
           {loaded && !rowError && <span>{search || filterCount ? t("{n} 行符合条件（共 {all} 行）", { n: total, all: meta.rows }) : t("共 {n} 行", { n: total })}</span>}
           {!rowError && rows.length < total && <button className="btn sm ghost" disabled={paging} onClick={() => void loadRows({ rows, seq: sourceSeq })}>{t("再显示 {n} 行", { n: Math.min(PAGE, total - rows.length) })}</button>}
+          {usesQuote(meta) && <QuoteStatus refresh={refreshFx}/>}
         </div>
-        {usesQuote(meta) && <QuoteStatus refresh={refreshFx}/>}
         <SheetTabs current={meta} sheets={sheets} refresh={setMeta} />
       </TablePage>
       {chartOpen && <ChartDialog table={meta} view={view} onClose={() => setChartOpen(false)} />}
@@ -650,9 +650,9 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
 
 // MARK: 网格
 
-function Grid({ painting,openPaint,more, selecting, rowHeight, loaded, filtered, table, tables, view, columns, rows, selected, setSelected, onSave, onOpenRow, onAddRow, onColumnMenu, onAddColumn, onResize }: {
+function Grid({ total,paging,painting,openPaint,more, selecting, rowHeight, loaded, filtered, table, tables, view, columns, rows, selected, setSelected, onSave, onOpenRow, onAddRow, onColumnMenu, onAddColumn, onResize }: {
   painting:boolean;openPaint:(x:PaintTarget)=>void;
-  more?:()=>void; selecting:boolean; rowHeight:number; loaded:boolean; filtered:boolean;
+  total:number; paging:boolean; more?:()=>void; selecting:boolean; rowHeight:number; loaded:boolean; filtered:boolean;
   table: TableMeta; tables: TableMeta[]; view: TableView; columns: Column[]; rows: RowOut[];
   selected: Set<string>; setSelected: (s: Set<string>) => void;
   onSave: (rowId: string, colId: string, v: unknown) => Promise<void>;
@@ -665,6 +665,8 @@ function Grid({ painting,openPaint,more, selecting, rowHeight, loaded, filtered,
   const allSelected = rows.length > 0 && rows.every((r) => selected.has(r.id));
 
   const box=useRef<HTMLDivElement>(null);
+  const tabStop=useRef<HTMLTableCellElement|null>(null);
+  const pending=useRef<{row:number;col:number;edit:boolean;origin:Element|null}|null>(null);
   const [first,setFirst]=useState(0);
   const [height,setHeight]=useState(600);
   // Imported per-row formulas may have hundreds of rules. Header text
@@ -686,6 +688,7 @@ function Grid({ painting,openPaint,more, selecting, rowHeight, loaded, filtered,
     observer.observe(box.current!);
     return ()=>observer.disconnect();
   },[]);
+  const windowSize=Math.ceil(height/rowHeight)+18;
   // Reconcile the real offset after a page/resize as well as on scroll.
   // WebKit can coalesce scroll events with a layout change.
   useEffect(()=>{
@@ -695,12 +698,13 @@ function Grid({ painting,openPaint,more, selecting, rowHeight, loaded, filtered,
     const check=()=>{
       const line=Math.floor(el.scrollTop/rowHeight);
       if (Math.abs(line-first)>=6) {
-        if(editing && el.contains(document.activeElement))
+        const index=editing ? Number(el.querySelector(".editing")?.parentElement?.firstElementChild?.getAttribute("data-grid-row")) : -1;
+        if(editing && (index<line-8 || index>=line-8+windowSize) && el.contains(document.activeElement))
           (document.activeElement as HTMLElement).blur();
         if(picker)setPicker(null);
         setFirst(line);
       }
-      if (!requested && more && el.scrollHeight-el.scrollTop-el.clientHeight<=rowHeight*8) {
+      if (!requested && !pending.current && more && el.scrollHeight-el.scrollTop-el.clientHeight<=rowHeight*8) {
         requested=true;
         more();
       }
@@ -711,7 +715,6 @@ function Grid({ painting,openPaint,more, selecting, rowHeight, loaded, filtered,
     check();
     return ()=>{cancelAnimationFrame(frame);el.removeEventListener("scroll",scroll);};
   },[more,rowHeight,height,first,editing,picker,rows.length]);
-  const windowSize=Math.ceil(height/rowHeight)+18;
   const start=Math.max(0,Math.min(rows.length-windowSize,first-8));
   const end=Math.min(rows.length,start+windowSize);
   const count=columns.length+2;
@@ -722,8 +725,94 @@ function Grid({ painting,openPaint,more, selecting, rowHeight, loaded, filtered,
     if(box.current)box.current.scrollTop=0;
     setFirst(0);
   },[view.id,table.id]);
-  const [keyboard,setKeyboard]=useState({row:0,col:0});
-  const focusIndex=keyboard.row>=start && keyboard.row<end?keyboard.row:start;
+  // Moving focus does not change cell content. Keep a single tab stop
+  // without re-rendering rows on every key repeat.
+  const mark=(cell:HTMLTableCellElement)=>{
+    if(tabStop.current===cell)return;
+    if(tabStop.current)tabStop.current.tabIndex=-1;
+    tabStop.current=cell;
+    cell.tabIndex=0;
+  };
+  const cellAt=(row:number,col:number)=>box.current?.querySelector<HTMLTableCellElement>(
+    '[data-grid-row="'+row+'"]')?.parentElement?.querySelectorAll<HTMLTableCellElement>(".dt-cell")[col];
+  const go=(row:number,col:number,edit=false)=>{
+    const el=box.current;
+    if(!el || !columns[col] || row<0 || row>=total)return;
+    const cell=cellAt(row,col);
+    if(!cell){
+      pending.current={row,col,edit,origin:document.activeElement};
+      if(row>=rows.length)more?.();
+      else {
+        el.scrollTop=row*rowHeight;
+        setFirst(Math.floor(el.scrollTop/rowHeight));
+      }
+      return;
+    }
+    pending.current=null;
+    cell.focus({preventScroll:true});
+    if(!col)el.scrollLeft=0;
+    cell.scrollIntoView({block:"nearest",inline:"nearest"});
+    if(edit)setEditing({row:rows[row].id,col:columns[col].id});
+  };
+  useLayoutEffect(()=>{
+    if(!tabStop.current?.isConnected){
+      const cell=cellAt(Math.min(end-1,Math.max(first,start)),0);
+      if(cell)mark(cell);
+    }
+    const p=pending.current;
+    if(!p)return;
+    if(!loaded || !columns[p.col] || p.row>=total ||
+        (document.activeElement!==p.origin && document.activeElement!==document.body) ||
+        (p.row>=rows.length && !paging && !more)){
+      pending.current=null;
+      return;
+    }
+    if(p.row<rows.length || !paging)go(p.row,p.col,p.edit);
+  });
+  const keyDown=(e:React.KeyboardEvent<HTMLTableCellElement>,row:number,col:number)=>{
+    if(e.target!==e.currentTarget || e.nativeEvent.isComposing || e.keyCode===229 || e.altKey)return;
+    pending.current=null;
+    const mod=e.ctrlKey || e.metaKey;
+    const last=columns.length-1;
+    const page=Math.max(1,Math.floor((height-36)/rowHeight));
+    if(mod && e.key.toLowerCase()==="f"){
+      const search=box.current?.closest(".dt-screen")?.querySelector<HTMLInputElement>(".dt-search input");
+      if(search){e.preventDefault();e.stopPropagation();search.focus();search.select();}
+      return;
+    }
+    switch(e.key){
+      case "Tab":
+        if(mod)return;
+        col+=e.shiftKey?-1:1;
+        if(col<0){row--;col=last;}
+        else if(col>last){row++;col=0;}
+        if(row<0 || row>=total)return; // allow focus to leave the grid
+        break;
+      case "ArrowUp":row=mod?0:row-1;break;
+      case "ArrowDown":row=mod?total-1:row+1;break;
+      case "ArrowLeft":col=mod?0:col-1;break;
+      case "ArrowRight":col=mod?last:col+1;break;
+      case "Home":col=0;if(mod)row=0;break;
+      case "End":col=last;if(mod)row=total-1;break;
+      case "PageUp":row=Math.max(0,row-page);break;
+      case "PageDown":row=Math.min(total-1,row+page);break;
+      case "Enter":case " ":case "F2":
+        if(mod)return;
+        e.preventDefault();
+        if(e.key===" " && e.shiftKey)handlers.toggle(rows[row].id);
+        else e.currentTarget.click();
+        return;
+      case "Delete":case "Backspace":
+        if(!mod && !painting && columns[col].type!=="formula"){
+          e.preventDefault();
+          void onSave(rows[row].id,columns[col].id,null);
+        }
+        return;
+      default:return;
+    }
+    e.preventDefault();
+    go(row,col);
+  };
   const color=(r:RowOut,c:Column)=>openPaint({row:r.id,col:c.id,label:c.name+" · "+String(r.values[c.id]??"")});
   const clickCell = (e: ReactMouseEvent<HTMLTableCellElement>, r: RowOut, c: Column) => {
     if (painting) {color(r,c);return;}
@@ -737,23 +826,26 @@ function Grid({ painting,openPaint,more, selecting, rowHeight, loaded, filtered,
     const editable = columns.filter((x) => ["text", "number", "date"].includes(x.type));
     const i = editable.findIndex((x) => x.id === c.id);
     const next = editable[i + dir];
-    const target = next ? r : rows[rows.indexOf(r)+dir];
+    const row=rows.findIndex(x=>x.id===r.id);
     const col = next ?? editable[dir===1 ? 0 : editable.length-1];
-    if (!target) box.current?.querySelector<HTMLElement>(".dt-cell.editing")?.focus({preventScroll:true});
-    setEditing(target ? { row: target.id, col: col.id } : null);
+    setEditing(null);
+    if(row<0 || !col)return;
+    go(row+(next?0:dir),columns.indexOf(col),true);
   };
 
   const handlers={
-    color,clickCell,setKeyboard,onOpenRow,
+    color,clickCell,mark,keyDown,onOpenRow,
+    paste:(r:RowOut,c:Column,text:string)=>{
+      if(!painting && ["text","number","date"].includes(c.type) && !/[\t\n\r]/.test(text))
+        void onSave(r.id,c.id,text);
+    },
     toggle:(id:string)=>{const s=new Set(selected);if(s.has(id))s.delete(id);else s.add(id);setSelected(s);},
     finish:(r:RowOut,c:Column,v:unknown,move?:1|-1)=>{
       if (v!==undefined) void onSave(r.id,c.id,v);
+      const cell=box.current?.querySelector<HTMLElement>(".dt-cell.editing");
+      if(cell?.contains(document.activeElement))cell.focus({preventScroll:true});
       if(move)moveEdit(r,c,move);
-      else {
-        const cell=box.current?.querySelector<HTMLElement>(".dt-cell.editing");
-        if(cell?.contains(document.activeElement))cell.focus({preventScroll:true});
-        setEditing(null);
-      }
+      else setEditing(null);
     }
   };
   // Reused rows must always dispatch into the latest selection and query snapshot.
@@ -774,8 +866,7 @@ function Grid({ painting,openPaint,more, selecting, rowHeight, loaded, filtered,
             </th>}
         endHeader={<th className="dt-add"><button className="icon-btn xs" onClick={onAddColumn} title={t("加一列")} aria-label={t("加一列")}><Plus size={14} /></button></th>}
         row={(r,ri)=><GridRow r={r} index={start+ri} columns={columns} events={events} paint={view.paint}
-          editing={editing?.row===r.id?editing.col:undefined} checked={selected.has(r.id)}
-          focus={focusIndex===start+ri?Math.min(keyboard.col,columns.length-1):-1}/>}
+          editing={editing?.row===r.id?editing.col:undefined} checked={selected.has(r.id)}/>}
         footer={<>
           {end<rows.length && spacer(rows.length-end)}
           {(!loaded || (!rows.length && filtered)) && <tr><td colSpan={count} className="dt-empty">{loaded?t("没有匹配的记录"):t("正在载入…")}</td></tr>}
@@ -790,7 +881,13 @@ function Grid({ painting,openPaint,more, selecting, rowHeight, loaded, filtered,
             ? <LinkPicker table={table} tables={tables} col={picker.col} links={picker.row.links[picker.col.id] ?? []}
               onChange={async (ids) => { await onSave(picker.row.id, picker.col.id, ids); }} />
             : <ChoicePicker tableId={table.id} col={picker.col} value={picker.row.values[picker.col.id] ?? null}
-              onChange={async (v) => { await onSave(picker.row.id, picker.col.id, v); if (picker.col.type === "select") setPicker(null); }} />}
+              onChange={v=>{
+                if(picker.col.type==="select"){
+                  setPicker(null);
+                  picker.anchor.focus({preventScroll:true});
+                }
+                return onSave(picker.row.id,picker.col.id,v);
+              }} />}
         </Popover>
       )}
     </div>
@@ -800,15 +897,23 @@ function Grid({ painting,openPaint,more, selecting, rowHeight, loaded, filtered,
 type GridEvents={
   color:(r:RowOut,c:Column)=>void;toggle:(id:string)=>void;onOpenRow:(id:string)=>void;
   clickCell:(e:ReactMouseEvent<HTMLTableCellElement>,r:RowOut,c:Column)=>void;
-  setKeyboard:(p:{row:number;col:number})=>void;
+  mark:(cell:HTMLTableCellElement)=>void;
+  keyDown:(e:React.KeyboardEvent<HTMLTableCellElement>,row:number,col:number)=>void;
+  paste:(r:RowOut,c:Column,text:string)=>void;
   finish:(r:RowOut,c:Column,v:unknown,move?:1|-1)=>void;
 };
-const GridRow=memo(function GridRow({r,index,columns,editing,focus,checked,events,paint}:{
-  r:RowOut;index:number;columns:Column[];editing?:string;focus:number;checked:boolean;
+// A saved row can have a new revision while most of its cells are unchanged.
+const GridValue=memo(CellView,(a,b)=>{
+  const id=a.col.id;
+  return a.col===b.col && a.row.values[id]===b.row.values[id] &&
+    a.row.errors?.[id]===b.row.errors?.[id] && a.row.links[id]===b.row.links[id];
+});
+const GridRow=memo(function GridRow({r,index,columns,editing,checked,events,paint}:{
+  r:RowOut;index:number;columns:Column[];editing?:string;checked:boolean;
   events:React.RefObject<GridEvents>;paint?:PaintMap;
 }){
   return <>
-    <td className="dt-idx">
+    <td className="dt-idx" data-grid-row={index}>
       <span className="dt-num">{index + 1}</span>
       <input type="checkbox" className="dt-check" aria-label={t("选中这一行")} checked={checked}
         onChange={()=>events.current.toggle(r.id)} />
@@ -819,31 +924,31 @@ const GridRow=memo(function GridRow({r,index,columns,editing,focus,checked,event
       return (
         <td key={c.id} style={paintStyle(paint,r.id,c.id)}
           onContextMenu={e=>{if(!isEditing){e.preventDefault();events.current.color(r,c);}}} className={`dt-cell t-${c.type} ${i === 0 ? "dt-first" : ""} ${isEditing ? "editing" : ""}`}
-          tabIndex={focus===i?0:-1}
-          onFocus={()=>events.current.setKeyboard({row:index,col:i})}
-          onKeyDown={e=>{
-            if(e.target!==e.currentTarget || e.nativeEvent.isComposing)return;
-            const cell=e.currentTarget;
-            if(["Enter"," ","F2"].includes(e.key)){e.preventDefault();cell.click();return;}
-            const delta:Record<string,number[]>={ArrowUp:[-1,0],ArrowDown:[1,0],ArrowLeft:[0,-1],ArrowRight:[0,1]};
-            if(!delta[e.key])return;
+          tabIndex={-1}
+          onFocus={e=>events.current.mark(e.currentTarget)}
+          onKeyDown={e=>events.current.keyDown(e,index,i)}
+          onCopy={e=>{
+            if(e.target!==e.currentTarget || !window.getSelection()?.isCollapsed)return;
             e.preventDefault();
-            const [dy,dx]=delta[e.key];
-            const row=cell.parentElement as HTMLTableRowElement;
-            const next=(row.parentElement?.children[row.sectionRowIndex+dy] as HTMLTableRowElement)?.cells[i+1+dx];
-            if(next?.classList.contains("dt-cell"))next.focus();
+            e.clipboardData.setData("text/plain",c.type==="relation"?e.currentTarget.innerText:
+              r.errors?.[c.id]??(typeof r.values[c.id]==="number"?String(r.values[c.id]):formatValue(c,r.values[c.id]??null)));
+          }}
+          onPaste={e=>{
+            if(e.target!==e.currentTarget || !e.clipboardData.types.includes("text/plain"))return;
+            e.preventDefault();
+            events.current.paste(r,c,e.clipboardData.getData("text/plain"));
           }}
           onClick={(e) => { if (!isEditing) events.current.clickCell(e, r, c); }}>
           {isEditing
             ? <InlineEditor col={c} value={r.values[c.id] ?? null}
               onDone={(v,move)=>events.current.finish(r,c,v,move)} />
-            : <CellView col={c} row={r} />}
+            : <GridValue col={c} row={r} />}
         </td>
       );
     })}
     <td/>
   </>;
-},(a,b)=>a.index===b.index && a.focus===b.focus && a.checked===b.checked && a.editing===b.editing &&
+},(a,b)=>a.index===b.index && a.checked===b.checked && a.editing===b.editing &&
   a.paint===b.paint && a.events===b.events &&
   (a.columns===b.columns || (a.columns.length===b.columns.length && a.columns.every((c,i)=>c===b.columns[i]))) &&
   // A dependency or FX quote can change computed cells without changing row.rev.
@@ -864,7 +969,7 @@ function InlineEditor({ col, value, onDone }: { col: Column; value: CellValue; o
     onChange:(e:React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>)=>setText(e.target.value),
     onBlur:()=>finish(),
     onKeyDown:(e:React.KeyboardEvent)=>{
-      if(e.nativeEvent.isComposing)return;
+      if(e.nativeEvent.isComposing || e.keyCode===229)return;
       if(e.key==="Enter" && !(col.type==="text" && e.shiftKey)){ e.preventDefault(); finish(); }
       else if(e.key==="Escape"){ e.preventDefault(); finish(undefined,true); }
       else if(e.key==="Tab"){ e.preventDefault(); finish(e.shiftKey?-1:1); }
@@ -893,7 +998,7 @@ function Popover({ anchor, onClose, children, width = 280 }: { anchor: HTMLEleme
       if (active && ref.current?.contains(active)) active.blur();
       onClose();
     };
-    const key = (e: KeyboardEvent) => { if (e.key === "Escape") { e.stopPropagation(); onClose(); } };
+    const key = (e: KeyboardEvent) => { if (e.key === "Escape" && !e.isComposing && e.keyCode!==229) { e.stopPropagation(); onClose(); anchor.focus({preventScroll:true}); } };
     const reflow = () => setPos(place(anchor, width));
     window.addEventListener("pointerdown", down, true);
     window.addEventListener("keydown", key, true);
@@ -949,9 +1054,20 @@ function ChoicePicker({ tableId,col, value, onChange }: { tableId:string; col: C
     setQ("");
   };
   return (
-    <div className="dt-picker">
+    <div className="dt-picker" onKeyDown={e=>{
+      if(e.nativeEvent.isComposing || e.keyCode===229 || !["ArrowUp","ArrowDown"].includes(e.key))return;
+      const items=Array.from(e.currentTarget.querySelectorAll<HTMLElement>("input,.dt-picker-item"));
+      const i=items.indexOf(e.target as HTMLElement);
+      if(i<0)return;
+      e.preventDefault();
+      items[(i+(e.key==="ArrowDown"?1:-1)+items.length)%items.length].focus();
+    }}>
       <input className="input" autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder={col.choiceRange?t("搜索选项"):t("搜索或新建选项")}
-        onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing && q.trim() && (!col.choiceRange || exact || choices.length===1)) pick(exact?.name ?? (choices.length===1 ? choices[0].name : q.trim())); }} />
+        onKeyDown={e=>{
+          if(e.nativeEvent.isComposing || e.keyCode===229)return;
+          if(e.key==="Enter" && q.trim() && (!col.choiceRange || exact || choices.length===1))
+            pick(exact?.name ?? (choices.length===1 ? choices[0].name : q.trim()));
+        }} />
       <div className="dt-picker-list">
         {choices.map((c) => (
           <button key={c.name} className="dt-picker-item" onClick={() => pick(c.name)}>

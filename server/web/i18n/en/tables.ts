@@ -1,5 +1,9 @@
 // 表格页（ui/Tables.tsx、ui/TableLinks.tsx）
 export const tables: Record<string, string> = {
+  "汇率详情":"Exchange rate details",
+  "市场汇率":"Market rate",
+  "更新失败，使用缓存汇率":"Update failed. Using the cached rate.",
+  "上次检查 {time}":"Last checked {time}",
   "每日参考汇率":"Daily reference rate",
   "单元格":"Cell",
   "整列":"Entire column",
