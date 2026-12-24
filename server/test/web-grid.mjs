@@ -238,6 +238,29 @@ try {
   assert.ok(await grid.evaluate(el => el.scrollLeft > 0 && el.scrollTop > 0));
   // The table menu removes a whole book. A tab menu only removes that sheet.
   await page.setViewportSize({width:1366,height:768});
+  // Hold the insert until the editor has already been closed. The early
+  // edit must still be sent to the real ID, with no second dialog.
+  await page.evaluate(async()=>{
+    const {Tables}=await import("/web/lib/tables.ts");
+    const insert=Tables.insert;
+    const gate=new Promise(resolve=>{window.finishInsert=resolve});
+    Tables.insert=async(...args)=>{
+      Tables.insert=insert;
+      await gate;
+      return insert(...args);
+    };
+  });
+  await page.locator(".dt-add-row").click();
+  const editor=page.getByRole("dialog");
+  await editor.locator(".dt-form-text").first().fill("新增期间输入");
+  await editor.getByRole("button",{name:"关闭",exact:true}).click();
+  await editor.waitFor({state:"hidden"});
+  await page.evaluate(()=>window.finishInsert());
+  // Switching from the mobile to the desktop density changes the virtual window.
+  await page.locator(".dt-foot").getByText("共 87 行",{exact:true}).waitFor();
+  await grid.evaluate(el=>{el.scrollTop=el.scrollHeight});
+  await grid.getByText("新增期间输入",{exact:true}).waitFor();
+  assert.equal(await editor.count(),0);
   const remove=async label=>{
     await button("更多").last().click();
     await page.getByRole("menuitem",{name:label,exact:true}).click();
@@ -266,6 +289,54 @@ try {
   assert.equal(await entry.count(),0);
   await restore();
   await entry.getByText("2 张工作表").waitFor();
+  // A separate sheet keeps the keyboard/IME and deletion fixtures independent.
+  {
+    const id=await page.evaluate(async()=>{
+      const {api}=await import("/web/lib/api.ts");
+      const meta=await api("POST","/tables",{name:"区域",columns:["名称","数量","字段","备注"].map((name,i)=>({name,type:i===1?"number":"text"}))});
+      await api("POST","/tables/"+meta.id+"/rows",{rows:Array.from({length:8},(_,i)=>({名称:"记录"+i,数量:(i+1)*1234}))});
+      return meta.id;
+    });
+    await page.goto(dev.base+"/tables/"+id);
+    const cell=(y,x)=>grid.locator(`[data-grid-row="${y}"] ~ [data-grid-col="${x}"]`);
+    const rowMenu=i=>grid.locator(".dt-num").nth(i).click();
+    const item=name=>page.getByRole("menuitem",{name,exact:true}).click();
+    const merge=()=>button("合并或拆分单元格").click();
+    await cell(0,0).waitFor();
+    await merge();await cell(0,0).click();await cell(1,1).click();
+    await grid.locator('td[rowspan="2"][colspan="2"]').waitFor();
+    await cell(0,0).focus();await page.keyboard.press("ArrowRight");
+    assert.equal(await cell(0,2).evaluate(el=>el===document.activeElement),true);
+    await page.reload();
+    await grid.locator('td[rowspan="2"][colspan="2"]').waitFor();
+    await merge();await cell(0,0).click();
+    await cell(1,1).getByText("2468").waitFor();
+    await rowMenu(1);await item("在上方插入行");
+    const edit=cell(1,0).locator(".dt-input");
+    await edit.fill("插入测试");await edit.press("Enter");
+    await cell(1,0).getByText("插入测试").waitFor();
+    await rowMenu(1);await item("上移一行");
+    await cell(0,0).getByText("插入测试").waitFor();
+    await rowMenu(0);await item("移动到指定位置");
+    await page.getByRole("spinbutton").fill("4");await button("确定").click();
+    await cell(3,0).getByText("插入测试").waitFor();
+    const head=i=>grid.locator(".dt-th").nth(i);
+    await head(0).click();await item("在左边插入列");
+    await page.getByLabel("列名",{exact:true}).fill("新字段");await button("保存").click();
+    await head(0).getByText("新字段").waitFor();
+    await head(0).click();await item("右移一列");
+    await head(1).getByText("新字段").waitFor();
+    const drag=async(a,b)=>{
+      const start=await a.boundingBox(),end=await b.boundingBox();
+      await page.mouse.move(start.x+start.width*.7,start.y+start.height*.6);
+      await page.mouse.down();await page.mouse.move(end.x+end.width*.8,end.y+end.height*.8,{steps:10});
+      await page.mouse.up();
+    };
+    await drag(head(1),head(3));await head(3).getByText("新字段").waitFor();
+    await drag(grid.locator(".dt-num").nth(3),grid.locator(".dt-num").nth(5));
+    await cell(5,0).getByText("插入测试").waitFor();
+    console.log("insert, move, drag, merge and split OK");
+  }
   console.log("✓ grid window, row metrics, IME, navigation, resize, mobile selection and sticky header");
 } finally {
   await browser.close();

@@ -1,3 +1,4 @@
+import {projectMerges} from "./merges";
 import {ExcelStyles} from "../export/xlsxStyles";
 import {resolvePaint} from "./paint";
 import {exportOp} from "./special";
@@ -23,6 +24,7 @@ export function exportWorkbook(svc: TablesService, book: TableMeta,archive?:obje
   }));
   for (const {t,fields,rows,cols,sheet,numbers} of sheets.values()) {
     const view=t.views[0];
+    sheet.merges=projectMerges(view?.merges,rows,fields);
     sheet.widths=fields.map(c=>Math.round((view?.widths?.[c.id]??0)/7));
     sheet.style=(i,j)=>styles.index({...resolvePaint(view?.paint,rows[i].id,fields[j].id),format:fields[j].format});
     sheet.rows.push(fields.map(c=>new WorkbookCell(c.name)));

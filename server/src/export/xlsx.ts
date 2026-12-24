@@ -1,3 +1,4 @@
+import type {Rectangle} from "../tables/merges";
 import { parse, plain, runs as mdRuns, xmlEscape } from "./markdown";
 import { coreXML } from "./docx";
 import {ExcelStyles} from "./xlsxStyles";
@@ -9,6 +10,7 @@ export class WorkbookCell {
   constructor(readonly value: string | number | boolean, readonly formula?: string) {}
 }
 export interface XlsxSheet {
+  merges?:Rectangle[];
   style?: (row:number,col:number)=>number;
   widths?:number[];
   lists?: {sqref:string;formula:string}[];
@@ -82,7 +84,7 @@ export function uniqueNames(sheets: XlsxSheet[]): Required<XlsxSheet>[] {
       k += 1;
     }
     used.add(candidate.toLowerCase());
-    return {style:s.style??(()=>0), widths:s.widths??[], name: candidate, rows: s.rows, lists:s.lists??[], relations: s.relations ?? [], header: s.header ?? true };
+    return {merges:s.merges??[],style:s.style??(()=>0), widths:s.widths??[], name: candidate, rows: s.rows, lists:s.lists??[], relations: s.relations ?? [], header: s.header ?? true };
   });
 }
 
@@ -185,7 +187,15 @@ function sheetXML(sheet: Required<XlsxSheet>): string {
     row.slice(0, cols).forEach((v, c) => { s += cell(v, `${columnName(c)}${r + 1}`, style||sheet.style(r-1,c)); });
     s += "</row>";
   });
-  s += `</sheetData><pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/>`;
+  s+="</sheetData>";
+  if(sheet.merges.length){
+    const offset=sheet.header?2:1;
+    s+=`<mergeCells count="${sheet.merges.length}">`;
+    for(const {top,left,bottom,right} of sheet.merges)
+      s+=`<mergeCell ref="${columnName(left)}${top+offset}:${columnName(right)}${bottom+offset}"/>`;
+    s+="</mergeCells>";
+  }
+  s += `<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/>`;
   if (sheet.lists.length || sheet.relations.length) s+="<extLst>";
   if (sheet.lists.length) {
     s+='<ext uri="{CCE6A557-97BC-4B89-ADB6-D9C93CAAB3DF}" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main">';

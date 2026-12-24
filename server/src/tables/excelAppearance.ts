@@ -1,3 +1,4 @@
+import {validMerges,type Merge} from "./merges";
 import {walkXML,type WorkbookSheet} from "../attach/office";
 import type {TableMeta,TableRow,NumberFormat} from "./types";
 import {paintLimit,type Paint,type PaintMap} from "./paint";
@@ -39,22 +40,29 @@ export function excelStyles(xml:string){
   return styles;
 }
 
+export function mergedRows(s?:WorkbookSheet){
+  if(!s?.merges?.length)return;
+  const included=new Set<number>();
+  for(const m of s.merges)for(let i=m.top;i<=m.bottom;i++)included.add(i);
+  return new Set(s.rows.filter((_,i)=>included.has(s.numbers[i])));
+}
+
 // Project imported coordinates onto stable IDs only after row/column selection.
 export function excelAppearance(t:TableMeta,rows:TableRow[],s:WorkbookSheet,plan?:ImportPlan){
   const info=s.appearance;
-  if(!info)return t;
-  const data=plan?bodyRows(s.rows,plan.headerRow,plan.skipRows,plan.skipWhen):s.rows.slice(1);
+  if(!info&&!s.merges?.length)return t;
+  const data=plan?bodyRows(s.rows,plan.headerRow,plan.skipRows,plan.skipWhen,mergedRows(s)):s.rows.slice(1);
   const source=plan?.columns.filter(c=>c.keep);
   const widths:Record<string,number>={},paint:PaintMap={};
   let count=0;
   const columns=t.columns.map((c,i)=>{
     const x=(source?.[i]?.source??i)+(s.left??0);
-    const w=info.widths[x];
+    const w=info?.widths[x];
     if(w)widths[c.id]=w;
     let format:NumberFormat|undefined;
     const paints=new Map<string,{p:Paint;ids:string[]}>();
     for(let j=0;j<rows.length;j++){
-      const style=info.cells.get(data[j])?.get(x);
+      const style=info?.cells.get(data[j])?.get(x);
       if(!style)continue;
       format??=style.format;
       if(!Object.keys(style.paint).length)continue;
@@ -68,5 +76,18 @@ export function excelAppearance(t:TableMeta,rows:TableRow[],s:WorkbookSheet,plan
     }
     return format&&(c.type==="formula"||c.type==="number")?{...c,format}:c;
   });
-  return {...t,columns,views:t.views.map((v,i)=>i?v:{...v,...(count?{paint}:{}),...(Object.keys(widths).length?{widths}:{})})};
+  const merges:Merge[]=[];
+  if(s.merges?.length){
+    const physical=new Map(s.rows.map((r,i)=>[r,s.numbers[i]]));
+    const byRow=new Map(data.map((r,i)=>[physical.get(r),rows[i]?.id]));
+    const byCol=new Map(columns.map((c,i)=>[(source?.[i]?.source??i)+(s.left??0),c.id]));
+    for(const m of s.merges){
+      const r:string[]=[],c:string[]=[];
+      for(let y=m.top;y<=m.bottom;y++){const id=byRow.get(y);if(id)r.push(id)}
+      for(let x=m.left;x<=m.right;x++){const id=byCol.get(x);if(id)c.push(id)}
+      if(r.length===m.bottom-m.top+1&&c.length===m.right-m.left+1)merges.push({rows:r,columns:c});
+    }
+  }
+  const regions=merges.length&&validMerges(merges)?{merges}:{};
+  return {...t,columns,views:t.views.map((v,i)=>i?v:{...v,...regions,...(count?{paint}:{}),...(Object.keys(widths).length?{widths}:{})})};
 }

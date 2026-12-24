@@ -241,7 +241,7 @@ export class Engine {
 
   /// 关联列里各个 id 的名字
   links(t: TableMeta, col: Column, ids: string[]): LinkRef[] {
-    if (!col.target) return [];
+    if (!col.target || !ids.length) return [];
     if ("note" in col.target) {
       return ids.map((id) => {
         const n = this.src.note(id);

@@ -1044,3 +1044,41 @@ test("普通 Excel 视图导出只传可见值和样式，可重新导入",async
   assert.equal(copy.views[0].widths?.[field.id],140);
   assert.deepEqual(copy.views[0].paint?.["c/"+field.id],{ink:"#CC2200",align:"center"});
 });
+
+test("Excel 标准合并区域和原生快照往返，副本重映射，视图导出和空白从属行",async()=>{
+  const {readZip}=await import("../src/attach/zip");
+  const {makeXlsx}=await import("../src/export/xlsx");
+  const {projectMerges}=await import("../src/tables/merges");
+  const {svc}=service();
+  const t=svc.importNew("样例",[["名称","数量","金额"],["甲","11","12"],["乙","21","22"],["丙","31","32"]]);
+  const ids=svc.rowsOf(t.id).map(r=>r.id),cols=t.columns.map(c=>c.id);
+  const merges=[{rows:ids.slice(0,2),columns:cols.slice(0,2)},{rows:[ids[2]],columns:cols.slice(1)}];
+  svc.updateTable(t.id,{views:[{...t.views[0],merges}]});
+  const importFile=async(data:Uint8Array,params:string)=>{
+    const url=new URL("https://example.org/tables/import?filename=test."+params);
+    const res=await svc.handleHTTP(new Request(url,{method:"POST",body:data}),["tables","import"],url);
+    assert.equal(res.status,200);
+    return svc.need(((await res.json()) as {id:string}).id);
+  };
+  for(const format of ["ardelva","xlsx"] as const){
+    const {data}=svc.exportFile(t.id,format);
+    if(format==="xlsx"){
+      const xml=await readZip(data).text("xl/worksheets/sheet1.xml");
+      assert.match(xml!,/<mergeCell ref="A2:B3"/);
+      assert.match(xml!,/<mergeCell ref="B4:C4"/);
+    }
+    const copy=await importFile(data,format+"&mode=copy");
+    assert.notEqual(copy.id,t.id);
+    assert.deepEqual(copy.views[0].merges?.[0].rows,svc.rowsOf(copy.id).slice(0,2).map(r=>r.id));
+    assert.deepEqual(svc.matrix(copy.id).rows,svc.matrix(t.id).rows);
+    assert.deepEqual((await importFile(data,format)).views[0].merges,merges);
+  }
+  const plain=svc.exportFile(t.id,"xlsx",{viewId:t.views[0].id,columns:cols});
+  const copy=await importFile(plain.data,"xlsx");
+  assert.equal(copy.views[0].merges?.length,2);
+  const raw=makeXlsx([{name:"报价",rows:[["商品","数量"],["甲",1]],merges:[{left:0,right:0,top:0,bottom:1}]}],"报价");
+  const mx=await svc.readMatrix(raw,"raw.xlsx");
+  const plan=svc.importPreview("报价",mx.rows).plan;
+  const sheet=await importFile(raw,"xlsx&plan="+encodeURIComponent(JSON.stringify(plan)));
+  assert.deepEqual(projectMerges(sheet.views[0].merges,svc.rowsOf(sheet.id),sheet.columns),[{left:0,right:0,top:0,bottom:1}]);
+});

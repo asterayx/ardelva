@@ -1,4 +1,5 @@
-import {excelAppearance,excelStyles} from "./excelAppearance";
+import {projectMerges,validMerges} from "./merges";
+import {excelAppearance,excelStyles,mergedRows} from "./excelAppearance";
 import {applyArchive,pack,snapshot,unpack} from "./archive";
 import {missingSheetLinks} from "./relink";
 import {formulaRefs,rowFormulas} from "./formulaNames";
@@ -110,16 +111,16 @@ class Writer {
   tables = new Set<string>();
   private sourceRows=new Map<string,Map<string,TableRow>>();
   constructor(private svc: TablesService) {}
-  get(tableId: string, rowId: string): TableRow | null {
+  get(tableId: string, rowId: string, lookup?:()=>TableRow|null): TableRow | null {
     const k = `${tableId}:${rowId}`;
     const hit = this.rows.get(k);
     if (hit) return hit.row;
     let source=this.sourceRows.get(tableId);
-    if (!source) {
+    if (!source && !lookup) {
       source=new Map(this.svc.rowsOf(tableId).map(r=>[r.id,r]));
       this.sourceRows.set(tableId,source);
     }
-    const r=source.get(rowId);
+    const r=source?source.get(rowId):lookup?.();
     if (!r) return null;
     const copy: TableRow = { ...r, values: { ...r.values } };
     this.rows.set(k, { tableId, row: copy, isNew: false, before: r.values });
@@ -278,8 +279,10 @@ export class TablesService extends TableReader {
   seq(): number {
     return Number(this.d.sql.exec<{ v: string }>("SELECT v FROM tbl_meta WHERE k = 'seq'").toArray()[0]?.v ?? 0);
   }
-  private nextSeq(): number {
-    const s = this.seq() + 1;
+  // Reserve a contiguous range. Every row must still have a distinct cursor
+  // so a replica page can end in the middle of a large edit.
+  private nextSeq(count = 1): number {
+    const s = this.seq() + count;
     this.d.sql.exec("INSERT INTO tbl_meta (k, v) VALUES ('seq', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v", String(s));
     return s;
   }
@@ -370,10 +373,6 @@ export class TablesService extends TableReader {
       this.cache.set(tableId, rows);
     }
     return rows;
-  }
-
-  private ordOf(tableId: string, rowId: string): number {
-    return this.d.sql.exec<{ ord: number }>("SELECT ord FROM tbl_rows WHERE id = ? AND table_id = ?", rowId, tableId).toArray()[0]?.ord ?? 0;
   }
 
   private source(): DataSource {
@@ -771,14 +770,19 @@ export class TablesService extends TableReader {
     return c;
   }
 
-  addColumn(tableId: string, input: Partial<Column> & { inverseName?: string; twoWay?: boolean }, after?: string): TableMeta {
+  addColumn(tableId: string, input: Partial<Column> & { inverseName?: string; twoWay?: boolean }, after?: string, before?:string, count=1): TableMeta {
     const t = this.need(tableId);
-    if (t.columns.length >= LIMITS.columns) throw new TableError(`一张表最多 ${LIMITS.columns} 列`);
+    if (!Number.isInteger(count)||count<1||t.columns.length+count>LIMITS.columns) throw new TableError(`一张表最多 ${LIMITS.columns} 列`);
     const c = this.cleanColumn(t, input);
     if (t.columns.length === 0 && c.type === "relation") throw new TableError("第一列是每条记录的名字，不能是关联列");
     const cols = [...t.columns];
-    const at = after ? cols.findIndex((x) => x.id === after) : -1;
-    if (at >= 0) cols.splice(at + 1, 0, c); else cols.push(c);
+    const at = before||after ? cols.findIndex(x=>x.id===(before||after)) : cols.length;
+    if(at<0||before&&after)throw new TableError("插入位置已变化，请刷新后重试",409);
+    const pos=at+(after?1:0);
+    if(!pos && c.type==="relation")throw new TableError("第一列不能是关联列");
+    if(count>1&&c.type!=="text")throw new TableError("批量插入仅支持文本列");
+    cols.splice(pos,0,c);
+    for(let i=1;i<count;i++)cols.splice(pos+i,0,this.cleanColumn({...t,columns:cols},{type:"text",name:c.name+" "+(i+1)}));
     const next = { ...t, columns: cols };
     this.checkFormulas(next);
     // 关联到另一张表：在那张表里建反向列
@@ -927,10 +931,21 @@ export class TablesService extends TableReader {
     const c = needColumn(t, colId);
     if (t.columns.length <= 1) throw new TableError("至少要留一列");
     if (t.columns[0].id === c.id && t.columns[1]?.type === "relation") throw new TableError("第一列是每条记录的名字；删掉它之后第二列会成为第一列，但第二列是关联列。先调整列的顺序");
-    const w = new Writer(this);
-    for (const r of this.rowsOf(t.id)) if (c.id in r.values) delete w.get(t.id, r.id)!.values[c.id];
-    const saved = this.saveTable({ ...t, columns: t.columns.filter((x) => x.id !== c.id), views: t.views.map((v) => ({ ...v, filters: v.filters.filter((f) => f.column !== c.id), sorts: v.sorts.filter((s) => s.column !== c.id), hidden: v.hidden.filter((h) => h !== c.id) })) });
-    this.commit(w, { silent: true });
+    const path = "$." + c.id;
+    // json_type distinguishes explicit null overrides from absent cells.
+    const affected = this.d.sql.exec<{id:string}>(`SELECT id FROM tbl_rows
+      WHERE table_id=? AND deleted=0 AND json_type(data,?) IS NOT NULL ORDER BY ord,created`, t.id,path).toArray();
+    const saved = this.saveTable({ ...t, columns: t.columns.filter((x) => x.id !== c.id), views: t.views.map((v) => ({ ...v, filters: v.filters.filter((f) => f.column !== c.id), sorts: v.sorts.filter((s) => s.column !== c.id), hidden: v.hidden.filter((h) => h !== c.id), ...(v.merges?{merges:v.merges.filter(m=>!m.columns.includes(c.id))}:{}) })) });
+    if (affected.length) {
+      // Unary + excludes the (table_id,deleted,ord) index for these joins.
+      // SQLite must scan the JSON batch once and probe rows by primary key.
+      const base = this.nextSeq(affected.length) - affected.length;
+      this.d.sql.exec(`UPDATE tbl_rows SET data=json_remove(data,?), rev=rev+1,
+        seq=?+batch.key+1, mtime=? FROM json_each(?) AS batch
+        WHERE tbl_rows.id=batch.value AND +table_id=? AND deleted=0`,
+        path,base,Date.now(),JSON.stringify(affected.map(r=>r.id)),t.id);
+      this.cache.delete(t.id);
+    }
     if (!opts.skipInverse && c.type === "relation" && c.inverse && c.target && "table" in c.target) this.dropInverse(c.target.table, c.inverse);
     // 对方表里指向这一列的反向列：去掉对应关系
     for (const other of this.list()) {
@@ -1033,6 +1048,9 @@ export class TablesService extends TableReader {
       } else {
         this.d.sql.exec("UPDATE tbl_rows SET data = ?, rev = rev + 1, seq = ?, mtime = ? WHERE id = ? AND table_id = ?", json, seq, now, row.id, tableId);
       }
+      row.seq = seq;
+      row.mtime = now;
+      if (!isNew) row.rev++;
       touched.add(tableId);
     }
     for (const id of touched) this.cache.delete(id);
@@ -1076,7 +1094,7 @@ export class TablesService extends TableReader {
     return meta;
   }
 
-  insertRows(tableId: string, list: Record<string, unknown>[], opts: { after?: string | null; by?: RowActor | null; conv?: string; creating?: boolean; appending?: boolean } = {}): RowOut[] {
+  insertRows(tableId: string, list: Record<string, unknown>[], opts: { after?: string | null; before?:string|null; by?: RowActor | null; conv?: string; creating?: boolean; appending?: boolean } = {}): RowOut[] {
     let t = this.need(tableId);
     if (list.length > 1000) throw new TableError("一次最多加 1000 行");
     if (t.rows + list.length > LIMITS.rowsPerTable) throw new TableError(`一张表最多 ${LIMITS.rowsPerTable} 行`);
@@ -1085,11 +1103,8 @@ export class TablesService extends TableReader {
     // 位置：默认放在最后；after 指定时放在那一行后面
     let ord: number;
     let step = 1;
-    if (opts.after) {
-      const a = this.ordOf(t.id, opts.after);
-      const nextOrd = this.d.sql.exec<{ ord: number }>("SELECT ord FROM tbl_rows WHERE table_id = ? AND deleted = 0 AND ord > ? ORDER BY ord LIMIT 1", t.id, a).toArray()[0]?.ord;
-      ord = a; step = ((nextOrd ?? a + list.length + 1) - a) / (list.length + 1);
-      ord += step;
+    if (opts.after||opts.before) {
+      ({ord,step}=this.rowSlot(t.id,list.length,[],opts.before,opts.after));
     } else {
       const max = this.d.sql.exec<{ m: number | null }>("SELECT MAX(ord) AS m FROM tbl_rows WHERE table_id = ?", t.id).toArray()[0]?.m ?? 0;
       ord = Math.max(max + 1, 1);
@@ -1110,8 +1125,11 @@ export class TablesService extends TableReader {
     }
     const e2 = this.engine();
     const meta = this.get(t.id)!;
-    const rows = e2.rowsOf(t.id);
-    return ids.map((id) => e2.out(meta, rows.get(id)!));
+    // Reuse committed cells. Only formulas that need a range read other rows.
+    return ids.map(id => {
+      const row=w.rows.get(t.id+":"+id)!.row;
+      return e2.out(meta,{id,rev:row.rev,seq:row.seq,created:row.created,mtime:row.mtime,values:row.values});
+    });
   }
 
   updateRow(tableId: string, rowId: string, input: Record<string, unknown>, by: RowActor = "user"): RowOut {
@@ -1123,7 +1141,7 @@ export class TablesService extends TableReader {
     const w = new Writer(this);
     const eng = this.engine();
     for (const u of list) {
-      const row = w.get(t.id, String(u.id));
+      const row = w.get(t.id, String(u.id),list.length===1?()=>this.liveRow(t.id,String(u.id)):undefined);
       if (!row) throw new TableError(`表格「${t.name}」里没有 id 为 ${u.id} 的行`, 404);
       t = this.applyValues(w, t, row, u.values ?? {}, eng);
     }
@@ -1131,40 +1149,50 @@ export class TablesService extends TableReader {
     this.commit(w, { log: { keys, actor: by, tableId: t.id, conv } });
     const e2 = this.engine();
     const meta = this.get(t.id)!;
-    const rows = e2.rowsOf(t.id);
-    return list.map((u) => e2.out(meta, rows.get(String(u.id))!));
+    return list.map(u=>e2.out(meta,w.rows.get(t.id+":"+u.id)!.row));
   }
 
   deleteRows(tableId: string, ids: string[], by: RowActor = "user", revisions?: number[], seq?: number, conv?: string): number {
     const t = this.need(tableId);
     const w = new Writer(this);
-    const existing = new Map(this.rowsOf(t.id).map((r) => [r.id, r]));
+    const requested=[...new Set(ids)];
+    const existing=new Map<string,TableRow>();
+    for(const r of this.d.sql.exec<RowDB>(`SELECT * FROM tbl_rows WHERE +table_id=? AND deleted=0
+      AND id IN (SELECT value FROM json_each(?))`,t.id,JSON.stringify(requested))){
+      existing.set(r.id,parseRow(r));
+    }
     if ((seq !== undefined && seq !== this.seq()) || (revisions !== undefined &&
         (!Array.isArray(revisions) || ids.length !== revisions.length ||
           ids.some((id, i) => !existing.has(id) || existing.get(id)!.rev !== revisions[i])))) {
       throw new TableError("所选行已变化，请重新选择", 409);
     }
-    const gone = [...new Set(ids)].filter((id) => existing.has(id));
+    const gone = requested.filter(id=>existing.has(id));
     if (!gone.length) return 0;
     // 修改记录：删之前的整行（恢复时用），连同它排在哪
     {
       const eng = this.engine();
       const now = Date.now();
-      for (const id of gone) {
-        const r = existing.get(id)!;
-        this.log(t.id, id, "delete", by, eng.title(t, r).slice(0, 200), r.values, null, this.ordOf(t.id, id), now);
+      // Copy the original data and position in SQLite. Bound the title
+      // payload even for wide rows, keeping the caller's history order.
+      for(let i=0;i<gone.length;i+=256){
+        const entries=gone.slice(i,i+256).map(id=>[id,eng.title(t,existing.get(id)!).slice(0,200)]);
+        this.d.sql.exec(`INSERT INTO tbl_row_log(table_id,row_id,ts,action,actor,title,before,ord)
+          SELECT r.table_id,r.id,?,'delete',?,json_extract(batch.value,'$[1]'),r.data,r.ord
+          FROM json_each(?) AS batch CROSS JOIN tbl_rows AS r
+          WHERE r.id=json_extract(batch.value,'$[0]') AND r.table_id=? AND r.deleted=0 ORDER BY batch.key`,
+          now,by,JSON.stringify(entries),t.id);
       }
     }
     // 先断开关联（对方的反向列里去掉这些行）
     for (const id of gone) {
-      for (const c of t.columns) if (c.type === "relation") this.setLinks(w, t, c, id, []);
+      for (const c of t.columns) if (c.type === "relation" && c.inverse && existing.get(id)!.values[c.id]) this.setLinks(w, t, c, id, []);
     }
     for (const id of gone) w.rows.delete(`${t.id}:${id}`);
     // 别的表里关联到这些行、但没有反向列的（单向关联）：也去掉
     const goneSet = new Set(gone);
     for (const other of this.list()) {
       for (const c of other.columns) {
-        if (c.type !== "relation" || !c.target || !("table" in c.target) || c.target.table !== t.id || c.inverse) continue;
+        if (c.type !== "relation" || !c.target || !("table" in c.target) || c.target.table !== t.id || c.inverse || c.sheetRange) continue;
         for (const r of this.rowsOf(other.id)) {
           const v = r.values[c.id];
           if (Array.isArray(v) && v.some((x) => goneSet.has(x))) {
@@ -1177,7 +1205,10 @@ export class TablesService extends TableReader {
     }
     this.commit(w);
     const now = Date.now();
-    for (const id of gone) this.d.sql.exec("UPDATE tbl_rows SET deleted = 1, data = '{}', seq = ?, mtime = ? WHERE id = ? AND table_id = ?", this.nextSeq(), now, id, t.id);
+    const base=this.nextSeq(gone.length)-gone.length;
+    this.d.sql.exec(`UPDATE tbl_rows SET deleted=1,data='{}',seq=?+batch.key+1,mtime=?
+      FROM json_each(?) AS batch WHERE tbl_rows.id=batch.value AND +table_id=? AND deleted=0`,
+      base,now,JSON.stringify(gone),t.id);
     this.cache.delete(t.id);
     this.metaCache = null;
     this.d.changed(t.id, this.seq());
@@ -1185,17 +1216,43 @@ export class TablesService extends TableReader {
     return gone.length;
   }
 
-  /// 拖动排序：把 ids 依次放到 before 这一行前面（before 为空时放到最后）
-  moveRows(tableId: string, ids: string[], before: string | null): void {
-    const t = this.need(tableId);
-    const rows = this.rowsOf(t.id).filter((r) => !ids.includes(r.id));
-    const at = before ? rows.findIndex((r) => r.id === before) : rows.length;
-    const lo = at > 0 ? this.ordOf(t.id, rows[at - 1].id) : (at === 0 && rows[0] ? this.ordOf(t.id, rows[0].id) - ids.length - 1 : 0);
-    const hi = at < rows.length && rows[at] ? this.ordOf(t.id, rows[at].id) : lo + ids.length + 1;
-    const step = (hi - lo) / (ids.length + 1);
-    ids.forEach((id, i) => this.d.sql.exec("UPDATE tbl_rows SET ord = ?, seq = ?, mtime = ? WHERE id = ? AND table_id = ?", lo + step * (i + 1), this.nextSeq(), Date.now(), id, t.id));
-    this.cache.delete(t.id);
-    this.d.changed(t.id, this.seq());
+  // Fractional ordering normally touches only the moved records. When a
+  // gap runs out of floating point precision, space the surviving rows again.
+  private writeOrder(table:string,ids:string[],ord:number,step:number){
+    if(!ids.length)return;
+    const base=this.nextSeq(ids.length)-ids.length;
+    this.d.sql.exec(`UPDATE tbl_rows SET ord=?+batch.key*?,seq=?+batch.key+1,mtime=?
+      FROM json_each(?) AS batch WHERE tbl_rows.id=batch.value AND +table_id=? AND deleted=0`,
+      ord,step,base,Date.now(),JSON.stringify(ids),table);
+    this.cache.delete(table);
+  }
+
+  private rowSlot(table:string,count:number,moving:string[],before?:string|null,after?:string|null,position?:number){
+    const ids=new Set(moving);
+    const all=this.d.sql.exec<{id:string;ord:number}>(
+      "SELECT id,ord FROM tbl_rows WHERE table_id=? AND deleted=0 ORDER BY ord,created",table).toArray();
+    const rest=all.filter(r=>!ids.has(r.id));
+    const anchor=before||after;
+    const index=anchor?rest.findIndex(r=>r.id===anchor):rest.length;
+    const at=position===undefined?index+(after?1:0):position-1;
+    if(all.length-rest.length!==moving.length||index<0||at<0||at>rest.length||!Number.isInteger(at)||
+        (before&&after)||(anchor&&position!==undefined))throw new TableError("行位置已变化，请刷新后重试",409);
+    if(!at)return {ord:(rest[0]?.ord??count+1)-count,step:1};
+    if(at===rest.length)return {ord:rest[at-1].ord+1,step:1};
+    const lo=rest[at-1].ord, hi=rest[at].ord, step=(hi-lo)/(count+1);
+    if(step>Number.EPSILON*Math.max(1,Math.abs(lo),Math.abs(hi))*2)
+      return {ord:lo+step,step};
+    this.writeOrder(table,rest.map(r=>r.id),1024,1024);
+    const gap=1024/(count+1);
+    return {ord:at*1024+gap,step:gap};
+  }
+
+  moveRows(tableId:string,ids:string[],before:string|null,after?:string,position?:number):void {
+    const t=this.need(tableId);
+    if(!Array.isArray(ids)||!ids.length)return;
+    const {ord,step}=this.rowSlot(t.id,ids.length,ids,before,after,position);
+    this.writeOrder(t.id,ids,ord,step);
+    this.d.changed(t.id,this.seq());
   }
 
   // MARK: 修改记录
@@ -1219,7 +1276,8 @@ export class TablesService extends TableReader {
   }
 
   private liveRow(tableId: string, rowId: string): TableRow | null {
-    return this.rowsOf(tableId).find((r) => r.id === rowId) ?? null;
+    const r=this.d.sql.exec<RowDB>("SELECT * FROM tbl_rows WHERE id=? AND table_id=? AND deleted=0",rowId,tableId).toArray()[0];
+    return r?parseRow(r):null;
   }
 
   /// 记录里的值还能写回去的部分：列还在、不是公式、值还合格；关联只留还在的那些
@@ -1493,7 +1551,7 @@ export class TablesService extends TableReader {
   row(tableId: string, rowId: string): RowOut | null {
     const t = this.need(tableId);
     const eng = this.engine();
-    const r = eng.rowsOf(t.id).get(rowId);
+    const r = this.liveRow(t.id,rowId);
     return r ? eng.out(t, r) : null;
   }
 
@@ -1605,6 +1663,7 @@ export class TablesService extends TableReader {
       return {
         data: makeXlsx([{
           name:t.name.slice(0,31),header:true,
+          merges:projectMerges(view?.merges,rows,cols),
           widths:cols.map(c=>Math.round((view?.widths?.[c.id]??0)/7)),
           style:(i,j)=>styles.index({...resolvePaint(view?.paint,rows[i].id,cols[j].id),format:cols[j].format}),
           rows:[cols.map(c=>new WorkbookCell(c.name)),...rows.map(r=>cols.map(c=>{
@@ -1667,7 +1726,7 @@ export class TablesService extends TableReader {
 
   importWorkbook(base: string, sheets: WorkbookSheet[]) {
     const result=importWorkbook(this, base, sheets);
-    result.tables=result.tables.map((t,i)=>sheets[i].appearance?this.saveTable(excelAppearance(t,this.rowsOf(t.id),sheets[i])):t);
+    result.tables=result.tables.map((t,i)=>sheets[i].appearance||sheets[i].merges?.length?this.saveTable(excelAppearance(t,this.rowsOf(t.id),sheets[i])):t);
     return result;
   }
 
@@ -1736,12 +1795,12 @@ export class TablesService extends TableReader {
   }
 
   /// 按方案新建表格导入（方案来自预览对话框，用户可能改过、也可能是助理提的）
-  importWithPlan(rows: string[][], raw: unknown): TableMeta & { skippedCells: number } {
+  importWithPlan(rows: string[][], raw: unknown, keepBlank?:Set<string[]>): TableMeta & { skippedCells: number } {
     const width = widthOf(rows);
     if (width > LIMITS.columns) throw new TableError(`一张表最多 ${LIMITS.columns} 列`);
     let plan: ImportPlan;
     try { plan = checkPlan(raw, rows.length, Math.max(1, width)); } catch (e) { throw new TableError(`导入方案有问题：${(e as Error).message}`); }
-    const { columns, matrix } = applyPlan(rows, plan);
+    const { columns, matrix } = applyPlan(rows, plan,keepBlank);
     if (matrix.length - 1 > LIMITS.rowsPerTable) throw new TableError(`一张表最多 ${LIMITS.rowsPerTable} 行`);
     const t = this.createTable({ name: plan.name || this.word("未命名表格"), columns }, false);
     try {
@@ -2476,7 +2535,7 @@ export class TablesService extends TableReader {
       if (plan) {
         let raw: unknown;
         try { raw = JSON.parse(plan); } catch { throw new TableError("导入方案不是合法的 JSON"); }
-        return json(remember(this.importWithPlan(mx.rows, raw),checkPlan(raw,mx.rows.length,widthOf(mx.rows))));
+        return json(remember(this.importWithPlan(mx.rows, raw,mergedRows(mx.workbook?.[0])),checkPlan(raw,mx.rows.length,widthOf(mx.rows))));
       }
       return json(remember(this.importNew(url.searchParams.get("name") || mx.name, mx.rows)));
     }
@@ -2541,7 +2600,7 @@ export class TablesService extends TableReader {
       return json(await this.suggestFormula(id, String(b.prompt ?? ""), { column: typeof b.column === "string" ? b.column : undefined, signal: req.signal }));
     }
     if (seg[2] === "columns") {
-      if (seg.length === 3 && m === "POST") { const b = await body(); return json(this.addColumn(id, b.column ?? b, b.after)); }
+      if (seg.length === 3 && m === "POST") { const b = await body(); return json(this.addColumn(id, b.column ?? b, b.after,b.before,b.count)); }
       if (seg[3] === "order" && m === "POST") { const b = await body(); return json(this.reorderColumns(id, Array.isArray(b.ids) ? b.ids : [])); }
       if (seg.length === 4 && m === "PATCH") { const b = await body(); return json(this.updateColumn(id, seg[3], b)); }
       if (seg.length === 4 && m === "DELETE") return json(this.deleteColumn(id, seg[3]));
@@ -2551,10 +2610,10 @@ export class TablesService extends TableReader {
       if (seg.length === 3 && m === "POST") {
         const b = await body();
         const list = Array.isArray(b.rows) ? b.rows : [b.values ?? {}];
-        return json({ rows: this.insertRows(id, list, { after: b.after ?? null }) });
+        return json({ rows: this.insertRows(id, list, { after: b.after ?? null,before:b.before }) });
       }
       if (seg[3] === "delete" && m === "POST") { const b = await body(); return json({ deleted: this.deleteRows(id, Array.isArray(b.ids) ? b.ids.map(String) : [], "user", b.revisions, b.seq) }); }
-      if (seg[3] === "move" && m === "POST") { const b = await body(); this.moveRows(id, Array.isArray(b.ids) ? b.ids.map(String) : [], b.before ?? null); return json({ ok: true }); }
+      if (seg[3] === "move" && m === "POST") { const b = await body(); this.moveRows(id, Array.isArray(b.ids) ? b.ids.map(String) : [], b.before ?? null,b.after,b.position); return json({ ok: true }); }
       if (seg.length === 4 && m === "GET") { const r = this.row(id, seg[3]); return r ? json(r) : json({ error: "这一行不存在" }, 404); }
       if (seg.length === 4 && m === "PATCH") { const b = await body(); return json(this.updateRow(id, seg[3], b.values ?? {})); }
     }
@@ -2592,6 +2651,7 @@ function defaultView(name = "全部"): TableView {
 }
 
 function cleanViews(views: TableView[], t: TableMeta): TableView[] {
+  if (Array.isArray(views)&&views.some(v=>v?.merges!==undefined&&!validMerges(v.merges)))throw new TableError("合并区域重叠或超出范围");
   if (!Array.isArray(views)) throw new TableError("views 要是数组");
   const ids = new Set(t.columns.map((c) => c.id));
   const out = views.slice(0, LIMITS.views).map((v) => ({

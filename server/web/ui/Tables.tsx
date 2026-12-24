@@ -1,3 +1,7 @@
+import {useArrange,beginMove,type Drop} from "./TableArrange";
+import type {Merge} from "../../src/tables/merges";
+import {spanIndex,changeMerge,type CellKey,type RowSpans} from "./TableMerges";
+import {Combine} from "lucide-react";
 import {formulaRefs,rowFormulas} from "../../src/tables/formulaNames";
 import { canMakeApp, openApps } from "../lib/lightApps";
 import { MailCampaigns } from "./MailCampaigns";
@@ -13,7 +17,7 @@ import { createPortal } from "react-dom";
 import { Link, useLocation, useSearch } from "wouter";
 import {
   Palette, Mail, Table2, Link2, ListFilter, ArrowUpDown, EyeOff, Eye, Plus, Trash2,
-  Ellipsis, Maximize2, Download, Upload, Search, X, Pencil, RotateCcw, ArrowUp, ArrowDown, Check, FileText, Copy, ChevronLeft, Sparkles, BarChart3, History,
+  Ellipsis, Download, Upload, Search, X, Pencil, RotateCcw, ArrowUp, ArrowDown, Check, FileText, Copy, ChevronLeft, Sparkles, BarChart3, History,
 } from "lucide-react";
 import { BookDirectory } from "./Directory";
 import { QuoteStatus } from "./QuoteStatus";
@@ -34,6 +38,7 @@ import { t, lang } from "../lib/i18n";
 
 import { tableSource } from "../lib/tables";
 
+type NewRow = {draft:RowOut;ready:Promise<RowOut>};
 const FIRST_PAGE = 100;
 // Per-session only. Remember fractional rows so density changes do not shift the anchor.
 const gridPositions=new Map<string,{line:number;left:number}>();
@@ -209,7 +214,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   const [missing, setMissing] = useState(false);
   const [selecting,setSelecting]=useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [rowDialog, setRowDialog] = useState<string | null>(() => new URLSearchParams(urlSearch).get("row"));
+  const [rowDialog, setRowDialog] = useState<string | NewRow | null>(() => new URLSearchParams(urlSearch).get("row"));
   const [renamingView, setRenamingView] = useState<{ id: string; name: string } | null>(null);
   const [renamingBusy, setRenamingBusy] = useState(false);
   useEffect(() => {
@@ -219,7 +224,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
     setRowDialog(r);
     if (v !== null) setViewId(v);
   }, [urlSearch]);
-  const [colDialog, setColDialog] = useState<{ column?: Column; after?: string } | null>(null);
+  const [colDialog, setColDialog] = useState<{ column?: Column; before?:string; after?: string } | null>(null);
   const [pop, setPop] = useState<{ kind: "filter" | "sort" | "fields"; anchor: HTMLElement } | null>(null);
   const [move,setMove]=useState<string|null>(null);
   const [moving,setMoving]=useState(false);
@@ -269,6 +274,9 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   // 行：按视图的筛选和排序，加上搜索；变化后稍等再拉，避免连续变化时反复请求
   const viewKey = view ? JSON.stringify([view.filters, view.match, view.sorts]) : "";
   const [sourceSeq,setSourceSeq] = useState<number>();
+  const [schemaRefresh,refreshSchema]=useState(0);
+  const [inserted,setInserted]=useState("");
+  const [merging,setMerging]=useState(false);
   const reqRef = useRef(0);
   const snapshot = useRef({ rows, selected });
   snapshot.current = { rows, selected };
@@ -277,7 +285,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
     const req = ++reqRef.current;
     const append = !!previous;
     const anchor=gridPositions.get(id+"/"+view.id);
-    const depth = Math.max(snapshot.current.rows.length + (append ? PAGE : 0),
+    const depth = Math.max(snapshot.current.rows.length + (append ? PAGE : inserted ? 1 : 0),
       !search&&anchor ? Math.ceil(anchor.line)+FIRST_PAGE : 0);
     setRowError(null);
     setPaging(true);
@@ -314,12 +322,13 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
       if (req === reqRef.current) setRowError({ message: errorText(e), append });
     }
     finally { if (req === reqRef.current) setPaging(false); }
-  }, [id, view?.id, viewKey, search]);
+  }, [id, view?.id, viewKey, search,inserted]);
   useEffect(() => {
     setPaging(true);
-    const h = setTimeout(() => void loadRows(), search ? 250 : 0);
+    // Coalesce the write response and the matching change notification.
+    const h = setTimeout(() => void loadRows(), search ? 250 : snapshot.current.rows.length ? 50 : 0);
     return () => { clearTimeout(h); reqRef.current++; };
-  }, [loadRows, version, search,fxVersion]);
+  }, [loadRows, version, search,fxVersion,schemaRefresh]);
   useEffect(() => {
     setSelected(new Set());
     setRows([]);
@@ -374,7 +383,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   };
 
   const creatingRow=useRef(false);
-  const [seedRow,setSeedRow]=useState<RowOut>();
+  const [deleting,setDeleting]=useState(false);
   const addRow = async () => {
     if(creatingRow.current)return;
     if (!meta || !view) return;
@@ -388,24 +397,29 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
         values[c.id] = c.type === "multi" || c.type === "relation" ? [f.value] : f.value;
       }
     }
+    creatingRow.current=true;
+    const now=Date.now();
+    const draft:RowOut={id:"",rev:0,seq:0,created:now,mtime:now,links:{},values:values as RowOut["values"]};
+    const ready=Tables.insert(id,[values]).then(result=>result.rows[0]);
+    const creating={draft,ready};
+    setRowDialog(creating);
     try {
-      creatingRow.current=true;
-      setRowDialog("pending");
-      const r = await Tables.insert(id, [values]);
-      setRows((list) => [...list, ...r.rows]);
-      setTotal((n) => n + 1);
-      setSeedRow(r.rows[0]);
-      setRowDialog(old=>old==="pending"?r.rows[0].id:old);
+      const row=await ready;
+      // The change notification may have refreshed the page before the response.
+      if(!snapshot.current.rows.some(r=>r.id===row.id)){
+        setRows(list=>list.some(r=>r.id===row.id)?list:[...list,row]);
+        setTotal(n=>n+1);
+      }
     } catch (e) {
-      setRowDialog(old=>old==="pending"?null:old);
+      setRowDialog(old=>old===creating?null:old);
       toast(errorText(e), undefined, { error: true });
     } finally { creatingRow.current=false; }
   };
 
-  const deleteSelected = async () => {
-    const ids = [...selected];
+  const deleteSelected = async (selection=selected) => {
+    const ids = [...selection];
     if (!ids.length) return;
-    const chosen = rows.filter(row => selected.has(row.id));
+    const chosen = rows.filter(row => selection.has(row.id));
     if (chosen.length !== ids.length) return toast(t("所选行已变化，请重新选择"));
     if (!await confirm.ask(t("删除选中的 {n} 行？", { n: ids.length }), { body: t("之后可以在「更多 → 修改记录」里恢复。"), confirm: t("删除"), danger: true })) return;
     try {
@@ -413,11 +427,15 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
         toast(t("所选行已变化，请重新选择"));
         return;
       }
+      setDeleting(true);
       await Tables.deleteRows(id, chosen, sourceSeq);
       setSelected(new Set());
-      setRows((list) => list.filter((r) => !ids.includes(r.id)));
-      setTotal((n) => n - ids.length);
+      if(snapshot.current.rows===rows){
+        setRows(list=>list.filter(r=>!selection.has(r.id)));
+        setTotal(n=>Math.max(0,n-ids.length));
+      }
     } catch (e) { toast(errorText(e)); void loadRows(); }
+    finally { setDeleting(false); }
   };
 
   /// 复制 ```view 块，贴到笔记里就显示这张表（这个视图）
@@ -500,6 +518,10 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
     ]);
   };
 
+  const arrange=useArrange({id,table:meta,columns,rows,total,selected,
+    ordered:!view?.sorts.length&&!view?.filters.length&&!search.trim(),open:setRowDialog,
+    remove:ids=>void deleteSelected(ids),inserted:setInserted,refresh:()=>refreshSchema(n=>n+1),setMeta});
+  useEffect(()=>{setMerging(false)},[view?.id,viewKey,search]);
   if (missing) {
     return <>
       <TopBar menu={menu} title={t("表格")} />
@@ -570,10 +592,12 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
             {search && <button className="icon-btn xs" onClick={() => setSearch("")} aria-label={t("清除")}><X size={12} /></button>}
           </div>
           <span className="dt-space" />
+          <button className="icon-btn" aria-label={t("合并或拆分单元格")} title={t("合并或拆分单元格")}
+            aria-pressed={merging} onClick={()=>setMerging(!merging)}><Combine size={16}/></button>
           {paint.control}
           {density.control}
           {tableHost.agent && !auth.demoReader && selected.size>0 && <button className="icon-btn" title={t("邮件活动")} aria-label={t("邮件活动")} onClick={openCampaign}><Mail size={16}/></button>}
-          {selected.size > 0 && <button className="btn sm danger" onClick={deleteSelected}><Trash2 size={14} />{t("删除 {n} 行", { n: selected.size })}</button>}
+          {selected.size > 0 && <button className="btn sm danger" disabled={deleting} aria-busy={deleting} onClick={()=>void deleteSelected()}><Trash2 size={14} />{t("删除 {n} 行", { n: selected.size })}</button>}
           <button className="btn sm primary dt-add-row" onClick={addRow}><Plus size={14} />{t("新建行")}</button>
           <button className="icon-btn" onClick={() => setChartOpen(true)} aria-label={t("图表")} title={t("图表")}><BarChart3 size={16} /></button>
           {tableHost.agent && <button className={`icon-btn ai-btn ${agentOpen ? "on" : ""}`} title={t("问助理")} aria-label={t("问助理")} aria-pressed={agentOpen} onClick={() => setAgentOpen(!agentOpen)}><Sparkles size={16} /></button>}
@@ -596,25 +620,33 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
           }} />
         </div>
         </div>
+        {arrange.node}
         {paint.dialog}
         {meta.description && <p className="dt-desc">{meta.description}</p>}
         {suggestions.length > 0 && <SuggestionBar tableId={id} list={suggestions} onDone={(sid) => setSuggestions((l) => l.filter((x) => x.id !== sid))} onOpenRow={setRowDialog} />}
         {(loaded || !rowError) && <Grid total={total} paging={paging} painting={paint.active} openPaint={paint.open} more={!paging && !rowError && rows.length>0 && rows.length<total
           ? ()=>void loadRows({rows,seq:sourceSeq}) : undefined} selecting={selecting} rowHeight={density.height} loaded={loaded} filtered={!!(filterCount || search)} table={meta} tables={allTables} view={view} columns={columns} rows={rows} selected={selected} setSelected={setSelected}
-          onSave={save} onOpenRow={setRowDialog} onAddRow={addRow}
+          onSave={save} rowMenu={arrange.rowMenu} drop={arrange.drop} onAddRow={addRow}
+          inserted={inserted} doneInsert={()=>setInserted("")}
+          merging={merging} finishMerge={merges=>{
+            setMerging(false);
+            if(merges)void setViews(meta.views.map(v=>v.id===view.id?{...v,merges}:v));
+          }}
           onColumnMenu={(el, c) => paint.active ? paint.open({col:c.id,label:c.name}) : ctx.open(el, [
             { label:t("整列颜色与对齐"),icon:Palette,run:()=>paint.open({col:c.id,label:c.name}) },
             { label: t("编辑列"), icon: Pencil, run: () => setColDialog({ column: c }) },
             { label: t("升序排列"), icon: ArrowUp, run: () => setView({ sorts: [{ column: c.id }] }) },
             { label: t("降序排列"), icon: ArrowDown, run: () => setView({ sorts: [{ column: c.id, desc: true }] }) },
             { label: t("隐藏这一列"), icon: EyeOff, disabled: meta.columns[0]?.id === c.id, run: () => setView({ hidden: [...view.hidden, c.id] }) },
+            { label:t("在左边插入列"),icon:Plus,run:()=>setColDialog({before:c.id}) },
+            ...arrange.columnItems(c),
             { label: t("在右边插入列"), icon: Plus, run: () => setColDialog({ after: c.id }) },
             "-",
             {
               label: t("删除列"), icon: Trash2, danger: true, disabled: meta.columns.length <= 1, run: async () => {
                 const extra = c.type === "relation" && c.inverse ? t("另一张表里对应的反向关联列也会删除。") : "";
                 if (!await confirm.ask(t("删除列「{name}」？", { name: c.name }), { body: `${t("这一列的数据会一起删除，不能恢复。")}${extra}`, confirm: t("删除"), danger: true })) return;
-                try { setMeta(await Tables.deleteColumn(id, c.id)); void loadRows(); } catch (e) { toast(errorText(e)); }
+                try { setMeta(await Tables.deleteColumn(id, c.id)); refreshSchema(n=>n+1); } catch (e) { toast(errorText(e)); }
               },
             },
           ])}
@@ -638,13 +670,22 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
       {pop?.kind === "filter" && <Popover anchor={pop.anchor} onClose={() => setPop(null)} width={480}><FilterEditor table={meta} view={view} onChange={(p) => { setView(p); }} /></Popover>}
       {pop?.kind === "sort" && <Popover anchor={pop.anchor} onClose={() => setPop(null)} width={360}><SortEditor table={meta} view={view} onChange={(p) => setView(p)} /></Popover>}
       {pop?.kind === "fields" && <Popover anchor={pop.anchor} onClose={() => setPop(null)} width={280}>
-        <FieldsEditor table={meta} view={view} onChange={(p) => setView(p)} onReorder={async (ids) => { try { setMeta(await Tables.reorderColumns(id, ids)); } catch (e) { toast(errorText(e)); } }} />
+        <FieldsEditor moveTo={ids=>{setPop(null);arrange.moveTo(ids)}} table={meta} view={view} onChange={(p) => setView(p)} onReorder={async (ids) => { try { setMeta(await Tables.reorderColumns(id, ids)); } catch (e) { toast(errorText(e)); } }} />
       </Popover>}
-      {colDialog && <ColumnDialog table={meta} tables={allTables} column={colDialog.column} after={colDialog.after} onClose={() => setColDialog(null)}
-        onSaved={(m) => { setMeta(m); setColDialog(null); void loadRows(); }} />}
-      {rowDialog==="pending" ? <Modal closeButton title={t("新建行")} onClose={()=>setRowDialog(null)}><p role="status">{t("正在添加行…")}</p></Modal>
-      : rowDialog && <RowDialog key={rowDialog} initial={seedRow?.id===rowDialog?seedRow:rows.find(r=>r.id===rowDialog)} table={meta} tables={allTables} rowId={rowDialog} onClose={() => {setSeedRow(undefined);setRowDialog(null)}} onHistory={() => setHistory({ row: rowDialog })}
-        onChanged={replaceRow} onDeleted={(rid) => { setSelected(new Set()); setRows((l) => l.filter((r) => r.id !== rid)); setTotal((n) => n - 1); setRowDialog(null); }} />}
+      {colDialog && <ColumnDialog table={meta} tables={allTables} column={colDialog.column} before={colDialog.before} after={colDialog.after} onClose={() => setColDialog(null)}
+        onSaved={(m) => { setMeta(m); setColDialog(null); refreshSchema(n=>n+1); }} />}
+      {rowDialog && <RowDialog key={typeof rowDialog==="string"?rowDialog:"creating"}
+        initial={typeof rowDialog==="string"?rows.find(r=>r.id===rowDialog):rowDialog.draft}
+        table={meta} tables={allTables} record={rowDialog} onClose={()=>setRowDialog(null)}
+        onHistory={rid=>setHistory({row:rid})} onChanged={replaceRow}
+        onDeleted={rid=>{
+          setSelected(new Set());
+          if(snapshot.current.rows.some(r=>r.id===rid)){
+            setRows(list=>list.filter(r=>r.id!==rid));
+            setTotal(n=>Math.max(0,n-1));
+          }
+          setRowDialog(null);
+        }} />}
       {renamingView && (() => {
         const submitRename = async () => {
           const name = renamingView.name.trim();
@@ -686,7 +727,8 @@ type GridProps={
   table: TableMeta; tables: TableMeta[]; view: TableView; columns: Column[]; rows: RowOut[];
   selected: Set<string>; setSelected: (s: Set<string>) => void;
   onSave: (rowId: string, colId: string, v: unknown) => Promise<void>;
-  onOpenRow: (id: string) => void; onAddRow: () => void;
+  rowMenu:(el:HTMLElement,i:number)=>void;drop:Drop;onAddRow:()=>void;
+  inserted:string;doneInsert:()=>void;merging:boolean;finishMerge:(merges?:Merge[])=>void;
   onColumnMenu: (el: HTMLElement, c: Column) => void; onAddColumn: () => void;
   onResize: (colId: string, w: number) => void;
 };
@@ -703,13 +745,25 @@ function Grid(props:GridProps){
     onSave:(r:string,c:string,v:unknown)=>latest.current.onSave(r,c,v),
     openPaint:(x:PaintTarget)=>latest.current.openPaint(x),
     onAddRow:()=>latest.current.onAddRow(),
+    drop:((...args)=>latest.current.drop(...args)) as Drop,
+    rowMenu:(el:HTMLElement,i:number)=>latest.current.rowMenu(el,i),
+    finishMerge:(merges?:Merge[])=>latest.current.finishMerge(merges),
+    doneInsert:()=>latest.current.doneInsert(),
     more:()=>latest.current.more?.(),
   }),[]);
   return <GridWindow {...props} {...actions} more={props.more?actions.more:undefined}/>;
 }
-const GridWindow=memo(function GridWindow({ total,paging,painting,openPaint,more, selecting, rowHeight, loaded, filtered, table, tables, view, columns, rows, selected, setSelected, onSave, onOpenRow, onAddRow, onColumnMenu, onAddColumn, onResize }:GridProps) {
+const GridWindow=memo(function GridWindow({ total,paging,painting,openPaint,more, selecting, rowHeight, loaded, filtered, table, tables, view, columns, rows, selected, setSelected, onSave, rowMenu,drop,inserted,doneInsert,merging,finishMerge,onAddRow, onColumnMenu, onAddColumn, onResize }:GridProps) {
   const [editing, setEditing] = useState<{ row: string; col: string } | null>(null);
   const [picker, setPicker] = useState<{ row: RowOut; col: Column; anchor: HTMLElement } | null>(null);
+  const spans=useMemo(()=>spanIndex(view.merges,rows,columns),[view.merges,rows,columns]);
+  const [corner,setCorner]=useState<CellKey>();
+  useEffect(()=>{
+    if(!merging){setCorner(undefined);return}
+    const escape=(e:KeyboardEvent)=>{if(e.key==="Escape")finishMerge()};
+    window.addEventListener("keydown",escape);
+    return ()=>window.removeEventListener("keydown",escape);
+  },[merging,finishMerge]);
   const allSelected = rows.length > 0 && rows.every((r) => selected.has(r.id));
 
   const box=useRef<HTMLDivElement>(null);
@@ -793,11 +847,17 @@ const GridWindow=memo(function GridWindow({ total,paging,painting,openPaint,more
     tabStop.current=cell;
     cell.tabIndex=0;
   };
-  const cellAt=(row:number,col:number)=>box.current?.querySelector<HTMLTableCellElement>(
-    '[data-grid-row="'+row+'"]')?.parentElement?.querySelectorAll<HTMLTableCellElement>(".dt-cell")[col];
+  const cellAt=(row:number,col:number)=>{
+    const span=spans.get(row)?.get(col);
+    const y=span?Math.max(start,span.top):row,x=span?.left??col;
+    return box.current?.querySelector<HTMLTableCellElement>('[data-grid-row="'+y+'"]')?.parentElement
+      ?.querySelector<HTMLTableCellElement>('[data-grid-col="'+x+'"]');
+  };
   const go=(row:number,col:number,edit=false)=>{
     const el=box.current;
     if(!el || !columns[col] || row<0 || row>=total)return;
+    const span=spans.get(row)?.get(col);
+    if(span){row=span.top;col=span.left}
     const cell=cellAt(row,col);
     if(!cell){
       pending.current={row,col,edit,origin:document.activeElement};
@@ -829,11 +889,20 @@ const GridWindow=memo(function GridWindow({ total,paging,painting,openPaint,more
     }
     if(p.row<rows.length || !paging)go(p.row,p.col,p.edit);
   });
+  useLayoutEffect(()=>{
+    if(!inserted||!loaded)return;
+    const row=rows.findIndex(r=>r.id===inserted);
+    if(row<0)return;
+    const col=columns.findIndex(c=>["text","number","date"].includes(c.type));
+    go(row,Math.max(0,col),col>=0);
+    doneInsert();
+  },[inserted,rows,loaded]);
   const keyDown=(e:React.KeyboardEvent<HTMLTableCellElement>,row:number,col:number)=>{
     if(e.target!==e.currentTarget || e.nativeEvent.isComposing || e.keyCode===229 || e.altKey)return;
     pending.current=null;
     const mod=e.ctrlKey || e.metaKey;
     const last=columns.length-1;
+    const span=spans.get(row)?.get(col);
     const page=Math.max(1,Math.floor((height-36)/rowHeight));
     if(mod && e.key.toLowerCase()==="f"){
       const search=box.current?.closest(".dt-screen")?.querySelector<HTMLInputElement>(".dt-search input");
@@ -843,15 +912,19 @@ const GridWindow=memo(function GridWindow({ total,paging,painting,openPaint,more
     switch(e.key){
       case "Tab":
         if(mod)return;
-        col+=e.shiftKey?-1:1;
-        if(col<0){row--;col=last;}
-        else if(col>last){row++;col=0;}
+        do {
+          col+=e.shiftKey?-1:1;
+          if(col<0){row--;col=last;}
+          else if(col>last){row++;col=0;}
+          const dest=spans.get(row)?.get(col);
+          if(!dest||dest.top===row&&dest.left===col)break;
+        }while(row>=0&&row<rows.length);
         if(row<0 || row>=total)return; // allow focus to leave the grid
         break;
       case "ArrowUp":row=mod?0:row-1;break;
-      case "ArrowDown":row=mod?total-1:row+1;break;
+      case "ArrowDown":row=mod?total-1:(span?.bottom??row)+1;break;
       case "ArrowLeft":col=mod?0:col-1;break;
-      case "ArrowRight":col=mod?last:col+1;break;
+      case "ArrowRight":col=mod?last:(span?.right??col)+1;break;
       case "Home":col=0;if(mod)row=0;break;
       case "End":col=last;if(mod)row=total-1;break;
       case "PageUp":row=Math.max(0,row-page);break;
@@ -875,6 +948,14 @@ const GridWindow=memo(function GridWindow({ total,paging,painting,openPaint,more
   };
   const color=(r:RowOut,c:Column)=>openPaint({row:r.id,col:c.id,label:c.name+" · "+String(r.values[c.id]??"")});
   const clickCell = (e: ReactMouseEvent<HTMLTableCellElement>, r: RowOut, c: Column) => {
+    if(merging){
+      const key={row:r.id,col:c.id};
+      try{
+        const result=changeMerge(corner,key,view.merges??[],rows,columns);
+        if(result)finishMerge(result);else setCorner(key);
+      }catch(err){toast(errorText(err));setCorner(undefined)}
+      return;
+    }
     if (painting) {color(r,c);return;}
     if (c.type === "formula") return;
     if (c.type === "checkbox") { void onSave(r.id, c.id, !(r.values[c.id] === true)); return; }
@@ -883,18 +964,22 @@ const GridWindow=memo(function GridWindow({ total,paging,painting,openPaint,more
   };
 
   const moveEdit = (r: RowOut, c: Column, dir: 1 | -1) => {
-    const editable = columns.filter((x) => ["text", "number", "date"].includes(x.type));
-    const i = editable.findIndex((x) => x.id === c.id);
-    const next = editable[i + dir];
-    const row=rows.findIndex(x=>x.id===r.id);
-    const col = next ?? editable[dir===1 ? 0 : editable.length-1];
+    let row=rows.findIndex(x=>x.id===r.id),col=columns.indexOf(c);
     setEditing(null);
-    if(row<0 || !col)return;
-    go(row+(next?0:dir),columns.indexOf(col),true);
+    if(row<0||col<0)return;
+    while(row>=0&&row<total){
+      col+=dir;
+      if(col<0){row--;col=columns.length-1}
+      if(col>=columns.length){row++;col=0}
+      const span=spans.get(row)?.get(col);
+      if(span&&(row!==span.top||col!==span.left))continue;
+      if(["text","number","date"].includes(columns[col].type)){go(row,col,true);return}
+      if(!columns.some(x=>["text","number","date"].includes(x.type)))return;
+    }
   };
 
   const handlers={
-    color,clickCell,mark,keyDown,onOpenRow,
+    color,clickCell,mark,keyDown,rowMenu,
     paste:(r:RowOut,c:Column,text:string)=>{
       if(!painting && ["text","number","date"].includes(c.type) && !/[\t\n\r]/.test(text))
         void onSave(r.id,c.id,text);
@@ -912,7 +997,12 @@ const GridWindow=memo(function GridWindow({ total,paging,painting,openPaint,more
   const events=useRef(handlers);
   useLayoutEffect(()=>{events.current=handlers;});
   return (
-    <div className="dt-wrap" data-painting={painting} data-selecting={selecting||!!selected.size} ref={box} style={{"--pinned":44+(view.widths?.[columns[0]?.id]??(columns[0]?defaultWidth(columns[0],true):0))+"px","--dt-height":rowHeight+"px"} as React.CSSProperties}
+    <>
+    {merging&&<div className="dt-merge-help" role="status">
+      <span>{corner?t("再点选对角的单元格完成合并"):t("点选两个对角单元格合并，或点已合并区域拆分")}</span>
+      <button className="btn sm ghost" onClick={()=>finishMerge()}>{t("取消")}</button>
+    </div>}
+    <div className="dt-wrap" data-merging={merging} onPointerDownCapture={e=>beginMove(e,drop)} data-painting={painting} data-selecting={selecting||!!selected.size} ref={box} style={{"--pinned":44+(view.widths?.[columns[0]?.id]??(columns[0]?defaultWidth(columns[0],true):0))+"px","--dt-height":rowHeight+"px"} as React.CSSProperties}
       >
       {/* Keep a stable scroll extent while React swaps the spacer and the
           visible rows. WebKit otherwise clamps the offset to the shorter
@@ -926,6 +1016,8 @@ const GridWindow=memo(function GridWindow({ total,paging,painting,openPaint,more
             </th>}
         endHeader={<th className="dt-add"><button className="icon-btn xs" onClick={onAddColumn} title={t("加一列")} aria-label={t("加一列")}><Plus size={14} /></button></th>}
         row={(r,ri)=><GridRow r={r} index={start+ri} columns={columns} events={events} paint={view.paint}
+          spans={spans.get(start+ri)} firstVisible={ri===0} end={spans.has(start+ri)?end:0}
+          corner={corner?.row===r.id?corner.col:undefined}
           editing={editing?.row===r.id?editing.col:undefined} checked={selected.has(r.id)}/>}
         footer={<>
           {end<rows.length && spacer(rows.length-end)}
@@ -950,12 +1042,12 @@ const GridWindow=memo(function GridWindow({ total,paging,painting,openPaint,more
               }} />}
         </Popover>
       )}
-    </div>
+    </div></>
   );
 });
 
 type GridEvents={
-  color:(r:RowOut,c:Column)=>void;toggle:(id:string)=>void;onOpenRow:(id:string)=>void;
+  color:(r:RowOut,c:Column)=>void;toggle:(id:string)=>void;rowMenu:(el:HTMLElement,index:number)=>void;
   clickCell:(e:ReactMouseEvent<HTMLTableCellElement>,r:RowOut,c:Column)=>void;
   mark:(cell:HTMLTableCellElement)=>void;
   keyDown:(e:React.KeyboardEvent<HTMLTableCellElement>,row:number,col:number)=>void;
@@ -968,47 +1060,54 @@ const GridValue=memo(CellView,(a,b)=>{
   return a.col===b.col && a.row.values[id]===b.row.values[id] &&
     a.row.errors?.[id]===b.row.errors?.[id] && a.row.links[id]===b.row.links[id];
 });
-const GridRow=memo(function GridRow({r,index,columns,editing,checked,events,paint}:{
+const GridRow=memo(function GridRow({r,index,columns,editing,checked,events,paint,spans,firstVisible,end,corner}:{
+  spans?:RowSpans;firstVisible:boolean;end:number;corner?:string;
   r:RowOut;index:number;columns:Column[];editing?:string;checked:boolean;
   events:React.RefObject<GridEvents>;paint?:PaintMap;
 }){
   return <>
     <td className="dt-idx" data-grid-row={index}>
-      <span className="dt-num">{index + 1}</span>
+      <button className="dt-num" aria-label={t("第 {n} 行操作",{n:index+1})} aria-haspopup="menu"
+        onClick={e=>events.current.rowMenu(e.currentTarget,index)} onContextMenu={e=>{e.preventDefault();events.current.rowMenu(e.currentTarget,index)}}>{index+1}</button>
       <input type="checkbox" className="dt-check" aria-label={t("选中这一行")} checked={checked}
         onChange={()=>events.current.toggle(r.id)} />
-      <button className="dt-expand" onClick={() => events.current.onOpenRow(r.id)} title={t("展开")} aria-label={t("展开这一行")}><Maximize2 size={12} /></button>
+
     </td>
     {columns.map((c, i) => {
+      const span=spans?.get(i);
+      if(span&&(span.left!==i||span.top!==index&&!firstVisible))return null;
       const isEditing = editing===c.id;
+      const record=span?.anchor??r;
       return (
-        <td key={c.id} style={paintStyle(paint,r.id,c.id)} data-numeric={typeof r.values[c.id]==="number" || undefined}
-          onContextMenu={e=>{if(!isEditing){e.preventDefault();events.current.color(r,c);}}} className={`dt-cell t-${c.type} ${i === 0 ? "dt-first" : ""} ${isEditing ? "editing" : ""}`}
+        <td key={c.id} data-grid-col={i} data-corner={corner===c.id||undefined}
+          rowSpan={span?Math.min(end-1,span.bottom)-index+1:undefined} colSpan={span?span.right-span.left+1:undefined} style={paintStyle(paint,record.id,c.id)} data-numeric={typeof record.values[c.id]==="number" || undefined}
+          onContextMenu={e=>{if(!isEditing){e.preventDefault();events.current.color(record,c);}}} className={`dt-cell t-${c.type} ${i === 0 ? "dt-first" : ""} ${isEditing ? "editing" : ""}`}
           tabIndex={-1}
           onFocus={e=>events.current.mark(e.currentTarget)}
-          onKeyDown={e=>events.current.keyDown(e,index,i)}
+          onKeyDown={e=>events.current.keyDown(e,span?.top??index,i)}
           onCopy={e=>{
             if(e.target!==e.currentTarget || !window.getSelection()?.isCollapsed)return;
             e.preventDefault();
             e.clipboardData.setData("text/plain",c.type==="relation"?e.currentTarget.innerText:
-              r.errors?.[c.id]??(typeof r.values[c.id]==="number"?String(r.values[c.id]):formatValue(c,r.values[c.id]??null)));
+              record.errors?.[c.id]??(typeof record.values[c.id]==="number"?String(record.values[c.id]):formatValue(c,record.values[c.id]??null)));
           }}
           onPaste={e=>{
             if(e.target!==e.currentTarget || !e.clipboardData.types.includes("text/plain"))return;
             e.preventDefault();
-            events.current.paste(r,c,e.clipboardData.getData("text/plain"));
+            events.current.paste(record,c,e.clipboardData.getData("text/plain"));
           }}
-          onClick={(e) => { if (!isEditing) events.current.clickCell(e, r, c); }}>
+          onClick={(e) => { if (!isEditing) events.current.clickCell(e, record, c); }}>
           {isEditing
-            ? <InlineEditor col={c} value={r.values[c.id] ?? null}
-              onDone={(v,move)=>events.current.finish(r,c,v,move)} />
-            : <GridValue col={c} row={r} />}
+            ? <InlineEditor col={c} value={record.values[c.id] ?? null}
+              onDone={(v,move)=>events.current.finish(record,c,v,move)} />
+            : <GridValue col={c} row={record} />}
         </td>
       );
     })}
     <td/>
   </>;
 },(a,b)=>a.index===b.index && a.checked===b.checked && a.editing===b.editing &&
+  a.spans===b.spans && a.firstVisible===b.firstVisible && a.end===b.end && a.corner===b.corner &&
   a.paint===b.paint && a.events===b.events &&
   (a.columns===b.columns || (a.columns.length===b.columns.length && a.columns.every((c,i)=>c===b.columns[i]))) &&
   // A dependency or FX quote can change computed cells without changing row.rev.
@@ -1269,7 +1368,8 @@ function SortEditor({ table, view, onChange }: { table: TableMeta; view: TableVi
   );
 }
 
-function FieldsEditor({ table, view, onChange, onReorder }: { table: TableMeta; view: TableView; onChange: (p: Partial<TableView>) => void; onReorder: (ids: string[]) => void }) {
+function FieldsEditor({ table, view, onChange, onReorder,moveTo }: { moveTo:(ids:string[])=>void; table: TableMeta; view: TableView; onChange: (p: Partial<TableView>) => void; onReorder: (ids: string[]) => void }) {
+  const [picked,setPicked]=useState<string[]>([]);
   const ids = table.columns.map((c) => c.id);
   const move = (i: number, d: number) => {
     const j = i + d;
@@ -1280,11 +1380,14 @@ function FieldsEditor({ table, view, onChange, onReorder }: { table: TableMeta; 
   };
   return (
     <div className="dt-editor">
+      {picked.length>0&&<button className="btn sm" onClick={()=>moveTo(ids.filter(id=>picked.includes(id)))}>{t("移动选中的 {n} 列",{n:picked.length})}</button>}
       {table.columns.map((c, i) => {
         const Icon = TYPE_ICON[c.type];
         const hidden = view.hidden.includes(c.id);
         return (
           <div key={c.id} className="dt-field-row">
+            <input type="checkbox" aria-label={t("选中列「{name}」",{name:c.name})} checked={picked.includes(c.id)}
+              onChange={e=>setPicked(e.target.checked?[...picked,c.id]:picked.filter(id=>id!==c.id))}/>
             <button className="icon-btn xs" disabled={i === 0} onClick={() => onChange({ hidden: hidden ? view.hidden.filter((h) => h !== c.id) : [...view.hidden, c.id] })}
               aria-label={hidden ? t("显示") : t("隐藏")} title={i === 0 ? t("第一列不能隐藏") : hidden ? t("显示") : t("隐藏")}>{hidden ? <EyeOff size={14} /> : <Eye size={14} />}</button>
             <Icon size={13} className="dt-th-icon" />
@@ -1309,9 +1412,10 @@ const FORMULA_HELP = [
   "{名} & \"（\" & {城市} & \"）\"",
 ];
 
-function ColumnDialog({ table, tables, column, after, onClose, onSaved }: {
-  table: TableMeta; tables: TableMeta[]; column?: Column; after?: string; onClose: () => void; onSaved: (m: TableMeta) => void;
+function ColumnDialog({ table, tables, column, before, after, onClose, onSaved }: {
+  table: TableMeta; tables: TableMeta[]; column?: Column; before?:string; after?: string; onClose: () => void; onSaved: (m: TableMeta) => void;
 }) {
+  const [count,setCount]=useState(1);
   const editing = !!column;
   const [name, setName] = useState(column?.name ?? "");
   const [type, setType] = useState<ColumnType>(column?.type ?? "text");
@@ -1342,7 +1446,7 @@ function ColumnDialog({ table, tables, column, after, onClose, onSaved }: {
   const [ask, setAsk] = useState("");
   const [asking, setAsking] = useState(false);
   const [suggestion, setSuggestion] = useState<FormulaSuggestion | null>(null);
-  const isFirst = table.columns[0]?.id === column?.id || (!editing && table.columns.length === 0);
+  const isFirst = table.columns[0]?.id === column?.id || (!editing && (table.columns.length === 0||before===table.columns[0]?.id));
   const relTarget = editing && column?.type === "relation" && type === "relation";
 
   const save = async () => {
@@ -1360,7 +1464,7 @@ function ColumnDialog({ table, tables, column, after, onClose, onSaved }: {
     if (type === "relation") c.single = single;
     if (type === "formula") c.formula = formula===original ? column?.formula : formulaRefs(formula,table,tables,true);
     try {
-      onSaved(editing ? await Tables.updateColumn(table.id, column!.id, c) : await Tables.addColumn(table.id, c, after));
+      onSaved(editing ? await Tables.updateColumn(table.id, column!.id, c) : await Tables.addColumn(table.id,c,after,before,type==="text"?count:1));
     } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
   };
 
@@ -1393,6 +1497,7 @@ function ColumnDialog({ table, tables, column, after, onClose, onSaved }: {
       <button className="btn ghost" onClick={onClose}>{t("取消")}</button>
       <button className="btn primary" disabled={!name.trim() || busy || invalid || (type === "formula" && !formula.trim())} onClick={save}>{t("保存")}</button>
     </>}>
+      {!editing&&type==="text"&&<label className="field"><span>{t("插入列数")}</span><input type="number" className="input" min={1} max={120-table.columns.length} value={count||""} onChange={e=>setCount(Number(e.target.value))}/></label>}
       <label className="field"><span>{t("列名")}</span><input className="input" autoFocus value={name} onChange={(e) => setName(e.target.value)} /></label>
       <div className="field"><span>{t("类型")}</span>
         <div className="dt-types">
@@ -1617,42 +1722,62 @@ function HistoryDialog({ table, rowId, onClose }: { table: TableMeta; rowId?: st
   );
 }
 
-function RowDialog({ initial, table, tables, rowId, onClose, onChanged, onDeleted, onHistory }: {
-  initial?:RowOut; table: TableMeta; tables: TableMeta[]; rowId: string; onClose: () => void; onChanged: (r: RowOut) => void; onDeleted: (id: string) => void; onHistory: () => void;
+function RowDialog({ initial, table, tables, record, onClose, onChanged, onDeleted, onHistory }: {
+  initial?:RowOut; table: TableMeta; tables: TableMeta[]; record: string | NewRow; onClose: () => void; onChanged: (r: RowOut) => void; onDeleted: (id: string) => void; onHistory: (id:string) => void;
 }) {
   const [row, setRow] = useState<RowOut | null>(initial??null);
-  const skipRead=useRef(!!initial);
+  const rowId=typeof record==="string"?record:row?.id;
   const [error, setError] = useState<string | null>(null);
   const [pick, setPick] = useState<{ col: Column; anchor: HTMLElement } | null>(null);
+  const [removing,setRemoving]=useState(false);
   const version = useTablesVersion((s) => s.tables[table.id] ?? 0);
   const confirm = useConfirm();
   const accept = (r: RowOut) => setRow(old => old?.id===r.id && old.rev>r.rev ? old : r);
-  useEffect(() => {
+  const observed=useRef(initial?version:-1);
+  useEffect(()=>{
+    if(typeof record==="string")return;
     let active=true;
-    if(skipRead.current){skipRead.current=false;return}
+    record.ready.then(r=>{if(active)accept(r)},()=>{}); // Parent reports insertion errors.
+    return ()=>{active=false};
+  },[record]);
+  useEffect(() => {
+    if(!rowId){observed.current=version;return}
+    if(observed.current===version)return;
+    let active=true;
     Tables.row(table.id,rowId).then(r=>{if(active)accept(r)}).catch(e=>{if(active)setError(errorText(e))});
     return ()=>{active=false};
   }, [table.id, rowId, version]);
-  const save = async (colId: string, v: unknown) => {
-    try {
-      const r = await Tables.updateRow(table.id, rowId, { [colId]: v });
+  // Keep the editor mounted while the server allocates the ID. Queue early
+  // blur events in order, even when the user closes before insert returns.
+  const writes=useRef(Promise.resolve());
+  const save = (colId:string,v:unknown) => {
+    writes.current=writes.current.then(async()=>{
+      const id=typeof record==="string"?record:(await record.ready).id;
+      const r=await Tables.updateRow(table.id,id,{[colId]:v});
       accept(r);
       onChanged(r);
-    } catch (e) { toast(errorText(e)); }
+    }).catch(e=>{toast(errorText(e),undefined,{error:true})});
+    return writes.current;
+  };
+  const close=()=>{
+    // Escape and tapping the backdrop can unmount a focused input before blur.
+    const active=document.activeElement;
+    if(active instanceof HTMLElement && active.closest(".dt-form"))active.blur();
+    onClose();
   };
   const title = row ? formatValue(table.columns[0], row.values[table.columns[0]?.id] ?? null) || t("（未命名）") : "";
   return (
-    <Modal closeButton title={row ? title : t("记录")} onClose={onClose} actions={<>
-      {row && <button className="btn danger" style={{ marginRight: "auto" }} onClick={async () => {
+    <Modal closeButton title={!rowId?t("新建行"):row ? title : t("记录")} onClose={close} actions={<>
+      {row && rowId && <button disabled={removing} aria-busy={removing} className="btn danger" style={{ marginRight: "auto" }} onClick={async () => {
         if (!await confirm.ask(t("删除这一行？"), { confirm: t("删除"), danger: true })) return;
-        try { await Tables.deleteRows(table.id, [row]); onDeleted(rowId); } catch (e) { toast(errorText(e)); }
+        try { setRemoving(true);await Tables.deleteRows(table.id, [row]); onDeleted(rowId); } catch (e) { setRemoving(false);toast(errorText(e)); }
       }}><Trash2 size={14} />{t("删除")}</button>}
-      {row && <button className="btn" onClick={onHistory}><History size={14} />{t("修改记录")}</button>}
-      <button className="btn primary" onClick={onClose}>{t("完成")}</button>
+      {row && rowId && <button className="btn" onClick={()=>onHistory(rowId)}><History size={14} />{t("修改记录")}</button>}
+      <button className="btn primary" onClick={close}>{t("完成")}</button>
     </>}>
       {error && <p className="error-text">{error}</p>}
       {row && <div className="modal-scroll dt-form">
-        {table.columns.map((c) => {
+        {table.columns.filter(c=>!c.sheetRange).map((c) => {
           const Icon = TYPE_ICON[c.type];
           return (
             <div key={c.id} className="dt-form-row">
@@ -1663,7 +1788,7 @@ function RowDialog({ initial, table, tables, rowId, onClose, onChanged, onDelete
             </div>
           );
         })}
-        <p className="hint">{t("创建于 {a} · 修改于 {b}", { a: formatTime(row.created), b: formatTime(row.mtime) })}</p>
+        <p className="hint">{rowId?t("创建于 {a} · 修改于 {b}", { a: formatTime(row.created), b: formatTime(row.mtime) }):t("正在添加行…")}</p>
       </div>}
       {pick && row && (
         <Popover anchor={pick.anchor} onClose={() => setPick(null)} width={pick.col.type === "relation" ? 320 : 260}>
