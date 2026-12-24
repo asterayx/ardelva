@@ -46,6 +46,7 @@ export interface RunHost {
   store: Store;
   memory: MemoryService;
   secret(key: string): Promise<string>;
+  discardOutputs?(files: OutputFile[]): void;
   saveFile(bytes: Uint8Array, filename: string, mimeType: string): Promise<OutputFile>;
   readBlob(key: string): Promise<Uint8Array | null>;
   /// 解析文档用的沙盒（fetch_webpage 读网上的扫描版 PDF）
@@ -258,6 +259,7 @@ export class Runner {
     if (run) {
       // 已经拿到的结果照常写入；没有结果的调用由 prepare() 补「已取消」
       this.flushResults(run, true);
+      this.releaseOutputs(run);
       this.store.deleteRun(convId);
       this.deviceInputs.delete(convId);
       this.appendQueued(convId);
@@ -744,6 +746,9 @@ export class Runner {
         anthropicContent: result.rawAnthropicContent ?? null,
         sourceFormat: provider.format,
       };
+      const final = !result.toolCalls.length && !result.notice && result.stopReason !== "pause_turn"
+        && result.stopReason !== "refusal" && !signal.aborted && !this.store.queued(convId).length;
+      if (final && run.stagedOutputs?.length) msg.files = finalOutputs(run, msg.text);
       this.store.upsertMessage(convId, msg);
       // 这一步的回复已经存进库：内存里流式的那份不用留了（之后等工具确认、取消都不经过上面的出错路径）
       this.dropLive(convId, placeholder.id);
@@ -1017,11 +1022,16 @@ export class Runner {
     for (const c of run.calls) {
       const r = run.results[c.id];
       if (!r && !cancelled) continue;
+      // Only server-side generators are staged. Device and third-party attachments keep their own lifecycle.
+      const staged = !r?.requestId && ["run_python", "render_pages", "create_file"].includes(c.name);
+      if (staged && r?.files?.length && !r.isError) {
+        for (const file of r.files) (run.stagedOutputs ??= []).push({ tool: c.name, file });
+      }
       const m = newMessage("tool", {
         text: r?.text ?? "工具调用已取消，未执行。",
         toolCallId: c.id, toolRequestId: r?.requestId, toolName: c.name, isError: r ? r.isError : true,
         createdTable: r?.createdTable,
-        files: r?.files?.length ? r.files : null,
+        files: !staged && r?.files?.length ? r.files : null,
         ...(r?.attachments?.length ? { attachments: r.attachments } : {}),
       });
       this.store.upsertMessage(run.convId, m);
@@ -1030,6 +1040,13 @@ export class Runner {
     run.calls = [];
     run.results = {};
     run.pending = [];
+  }
+
+  private releaseOutputs(run: RunRecord, published: OutputFile[] = []) {
+    if (!run.stagedOutputs?.length) return;
+    const keep = new Set(published.map(f => f.id));
+    const unused = run.stagedOutputs.map(o => o.file).filter(f => !keep.has(f.id));
+    if (unused.length) this.h.discardOutputs?.(unused);
   }
 
   private finish(convId: string, status: RunStatus, error?: string) {
@@ -1047,6 +1064,7 @@ export class Runner {
     const ok = status === "ok" || status === "max_steps";
     const msgs = this.store.messages(convId);
     const last = msgs.slice().reverse().find(m => m.role === "assistant" && !m.isNote && m.text);
+    if (run.stagedOutputs?.length) this.releaseOutputs(run, msgs.flatMap(m => m.files ?? []));
     // 定时任务的推送由宿主负责（无论手机是否在线）
     if (run.trigger !== "scheduled" && !this.h.hasClients()) {
       const title = this.store.conversation(convId)?.title ?? "Ardelva";
@@ -1237,7 +1255,7 @@ export class Runner {
 - 结构相同、要长期累积的记录（开销、客户、订单、库存、读书清单等）放在表格里：用 table_list 看有哪些表，table_insert / table_update 写入；问到数量、合计、平均、筛选时用 table_query（可以分组汇总）算出准确数字，不要凭记忆估算。
 - 用户要 Word、Excel、PPT、PDF 等文件时，用 create_file 生成，文件会直接显示在对话里，回复中简要说明即可，不必重复全文。
 - 用户要 Markdown、文字稿、文档（整理图片或资料的内容、总结、译文、报告等）而没有指定 Word / PDF 等格式时，有 note_create 就用它存进笔记库，用户可以直接打开阅读、继续编辑；只有用户明确说要「md 文件」、要附件、要下载或发给别人的 .md / .txt 文件时，才用 create_file 生成。
-- 用户指定了文件格式就只生成那些格式，不要换成别的格式，也不要另外附上没要的格式。生成的文件已经以卡片显示在对话里，回复中写文件名即可，不要编造下载链接或文件路径。
+- 用户指定了文件格式就只生成那些格式，不要换成别的格式，也不要另外附上没要的格式。最终回复时才展示文件卡片，同名文件只保留最新版。临时文件放在 output/ 之外，回复中列出所有最终文件名，不要编造下载链接或文件路径。
 - 涉及“附近”“到某地多久”等位置问题时，先用定位和地图工具获取真实信息。日历、提醒事项、定位、剪贴板等工具在用户手机上执行，可能需要等用户确认。
 - 用户消息开头的 <context>…</context> 由系统附加（发送时的本地时间、可能相关的记忆），不是用户写的；回答时以最新一条的时间为准。
 - 用户可以设置定时任务（schedule_task），到点后由你自动执行并推送结果。
@@ -1292,7 +1310,7 @@ How to work:
 - Records of the same shape that keep growing (expenses, customers, orders, inventory, reading lists…) belong in tables: see what exists with table_list and write with table_insert / table_update. For counts, totals, averages and filtering use table_query (it can group and aggregate) to get exact numbers instead of estimating.
 - When the user wants a Word, Excel, PowerPoint or PDF file, create it with create_file. The file shows up in the chat, so just describe it briefly instead of repeating the content.
 - When the user wants Markdown, a write-up or a document (the content of images or sources organized, a summary, a translation, a report…) without naming a format such as Word or PDF, and note_create is available, save it to the notes library with note_create so the user can open, read and keep editing it. Use create_file for a .md / .txt file only when the user explicitly asks for a .md file, an attachment, or a file to download or send to someone.
-- When the user names file formats, create exactly those formats: do not substitute another one or add formats they did not ask for. Generated files already appear in the chat as cards, so refer to them by filename and never make up download links or file paths.
+- When the user names file formats, create exactly those formats: do not substitute another one or add formats they did not ask for. File cards appear with the final reply, latest version per filename. Keep temporary files outside output/ and list all final filenames and never make up download links or file paths.
 - For questions like "nearby" or "how long to get there", get real data from the location and map tools first. Calendar, reminders, location and clipboard tools run on the user's phone and may need the user's confirmation.
 - The <context>…</context> at the start of user messages is added by the system (local time when sent, possibly relevant memories); the user did not write it. Use the time in the latest one.
 - The user can set up scheduled tasks (schedule_task); you run them automatically when they are due and push the result.
@@ -1519,6 +1537,21 @@ const abortableSleep = (ms: number, signal: AbortSignal) => new Promise<void>((r
   const t = setTimeout(resolve, ms);
   signal.addEventListener("abort", () => { clearTimeout(t); reject(new Error("aborted")); }, { once: true });
 });
+
+// A rendered gallery declares its output set. Sandbox checks may replace one or both
+// archives without publishing their temporary screenshots or other inspection files.
+export function finalOutputs(run: RunRecord, reply: string): OutputFile[] {
+  const outputs = run.stagedOutputs ?? [];
+  const rendered = new Set(outputs.filter(o => o.tool === "render_pages").map(o => o.file.filename));
+  const latest = new Map<string, OutputFile>();
+  for (const { tool, file } of outputs) {
+    const name = file.filename;
+    if (tool === "run_python" && !reply.includes(name) &&
+        ((rendered.size && !rendered.has(name)) || /^(?:test|preview|temp|tmp|draft|debug)[-_.]/i.test(name))) continue;
+    latest.set(name, file);
+  }
+  return [...latest.values()];
+}
 
 /// 工具的输出 → 任务记录里的一条结果
 const toolRecord = (out: ToolOutput): ToolResultRecord => ({

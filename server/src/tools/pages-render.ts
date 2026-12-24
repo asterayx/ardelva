@@ -9,7 +9,7 @@ export function pageScript(pages: unknown): string {
 }
 
 const RENDER = String.raw`
-import io, zipfile, html, tempfile, os
+import io, zipfile, html, tempfile, os, xml.etree.ElementTree as ET
 from PIL import Image, ImageDraw, ImageFont
 def font(weight, size):
     return ImageFont.truetype('/usr/share/fonts/opentype/noto/NotoSansCJK-'+weight+'.ttc', size, index=2)
@@ -55,9 +55,19 @@ with tempfile.TemporaryDirectory(dir='.') as temp:
     with zipfile.ZipFile(temp+'/svg.zip','w',zipfile.ZIP_DEFLATED) as svgs, zipfile.ZipFile(temp+'/png.zip','w') as pngs:
         for n, page in enumerate(pages, 1):
             svg, png = render(n, page)
+            ET.fromstring(svg)
+            with Image.open(io.BytesIO(png)) as check:
+                check.verify()
             svgs.writestr(f'{n:02}.svg', svg)
             pngs.writestr(f'{n:02}.png', png)
     for ext in ('svg','png'):
+        path = temp+'/'+ext+'.zip'
+        if os.path.getsize(path) > 20*1024*1024:
+            raise ValueError('压缩包超过 20 MB，请分批导出')
+        with zipfile.ZipFile(path) as check:
+            if len(check.namelist()) != len(pages) or check.testzip() is not None:
+                raise ValueError('压缩包校验失败')
+    for ext in ('svg','png'):
         os.replace(temp+'/'+ext+'.zip', 'output/pages-'+ext+'.zip')
-print(f'已生成 {len(pages)} 页可编辑 SVG 和 PNG，分别打包。')
+print(f'已生成 {len(pages)} 页可编辑 SVG 和 PNG，已校验页数、格式和压缩包。')
 `;

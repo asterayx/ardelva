@@ -223,6 +223,10 @@ export class UserAgent extends DurableObject<Env> {
       env, userId: () => this.userId, store: this.store, memory: this.memory,
       secret: (k) => this.secret(k),
       saveFile: (b, f, m) => this.saveFile(b, f, m),
+      discardOutputs: files => {
+        const owned = files.filter(f => f.remoteKey === `u/${this.userId}/files/${f.id}/${f.filename}`);
+        if (owned.length) this.ctx.waitUntil(this.deleteBlobs([newMessage("tool", { files: owned })]));
+      },
       readBlob: (k) => this.readBlob(k),
       docDeps: () => this.attachmentDeps(),
       emit: (ev, persist) => this.emit(ev, persist),

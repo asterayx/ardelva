@@ -85,7 +85,7 @@ export const defaultSandboxGetter: SandboxGetter = (env, name) => {
 
 const DESCRIPTION = `在隔离的 Python 3 沙箱（Linux 容器）里运行代码，用于数据分析、统计计算、画图表、读写 Excel/CSV 等文件。
 - 工作目录是 /workspace。对话里用户发的附件会复制到 input/（例如 pd.read_excel('input/销售.xlsx')）；默认复制最近的附件（最多 10 个），也可以用 files 指定文件名。只有提取文字、没有原文件的附件保存为「文件名.txt」。
-- 要交给用户的文件（图表、表格、报告）保存到 output/，例如 plt.savefig('output/chart.png')、df.to_excel('output/结果.xlsx', index=False)。运行结束后 output/ 里新增或修改的文件会自动发给用户（最多 10 个，每个不超过 20 MB）。
+- 要交给用户的文件（图表、表格、报告）保存到 output/，例如 plt.savefig('output/chart.png')、df.to_excel('output/结果.xlsx', index=False)。检查用的临时文件放在 output/ 之外。最终回复时才发送 output/ 里的成品，同名文件只发送最新版（最多 10 个，每个不超过 20 MB）。
 - 已安装 numpy、pandas、matplotlib、seaborn、scipy、openpyxl、xlrd、tabulate、pymupdf（读写 PDF）、Pillow、python-pptx（读写 PPT）、python-docx（读写 Word）、PyYAML。matplotlib 已配置中文字体（Noto Sans CJK），可以直接用中文标题和坐标轴标签，不需要再设置字体。
 - 用 print 输出需要看的结果；输出过长会被截断，大表格请先汇总，或只打印 head() / describe()。
 - 每次调用都是新的 Python 进程，变量和 import 都不会保留（re、os、sys、json、math、csv、glob 已经预先导入，其他模块每次都要自己 import）；同一对话里的文件会保留一段时间（沙箱约 10 分钟无操作后回收，文件随之清空），需要在后续调用里复用的中间结果请写到文件。
@@ -114,7 +114,7 @@ export function sandboxTool(env: Env, getSandbox: SandboxGetter = defaultSandbox
 export function renderPagesTool(sandbox: AgentToolDef): AgentToolDef {
   return {
     name: "render_pages",
-    description: "将多页文字排版为可编辑 SVG 和 PNG，按页编号，自动返回两个 ZIP。图集翻译导出这两种格式时优先使用本工具，按原顺序一次传入每页完整译文，无需写代码或再传原图。纯文字重排，不复刻原图。",
+    description: "将多页文字排版为可编辑 SVG 和 PNG，按页编号，自动返回两个 ZIP。图集翻译导出这两种格式时优先使用本工具，按原顺序一次传入每页完整译文，无需写代码或再传原图。纯文字重排，不复刻原图。提交前检查译文，工具会按页编号、校验并打包，成功后直接回复即可。",
     schema: Schema.object({ pages: Schema.array({ type: "string" }, "1–20 页。每项为一页纯文本，首行标题，正文分段换行，最多 4000 字。") }, ["pages"]),
     where: "server",
     offline: true,
@@ -210,7 +210,7 @@ async function runPython(args: Record<string, unknown>, ctx: ToolContext, box: S
       .sort((a, b) => a.path.localeCompare(b.path));
     const files: OutputFile[] = [];
     const produced: string[] = [];
-    for (const e of changed) {
+    for (const e of result.exitCode === 0 && !result.timedOut ? changed : []) {
       if (files.length >= MAX_OUTPUT_FILES) { notes.push(`output/ 里新文件超过 ${MAX_OUTPUT_FILES} 个，其余未发送：${changed.slice(changed.indexOf(e)).map((x) => x.path).join("、")}`); break; }
       if (e.size > MAX_OUTPUT_BYTES) { notes.push(`output/${e.path} 有 ${formatSize(e.size)}，超过 20 MB，未发送`); continue; }
       const bytes = await box.readFile(`${OUTPUT_DIR}/${e.path}`);
@@ -230,7 +230,7 @@ async function runPython(args: Record<string, unknown>, ctx: ToolContext, box: S
     if (copied.length) lines.push(`输入文件：${copied.join("、")}`);
     lines.push("", "[stdout]", formatStdout(result) || "（无输出）");
     if (result.stderr.trim() || result.stderrBytes > 0) lines.push("", "[stderr]", formatStderr(result));
-    lines.push("", produced.length ? `生成的文件（已发给用户）：\n${produced.map((p) => `- ${p}`).join("\n")}` : "没有生成新文件（要发给用户的文件请保存到 output/）");
+    lines.push("", produced.length ? `生成的文件（最终回复时发送同名文件的最新版）：\n${produced.map((p) => `- ${p}`).join("\n")}` : "没有生成新文件（要发给用户的文件请保存到 output/）");
     if (notes.length) lines.push("", ...notes.map((n) => `注意：${n}`));
     return { text: lines.join("\n"), files: files.length ? files : undefined, isError: result.exitCode !== 0 || result.timedOut };
   }

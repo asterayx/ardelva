@@ -259,7 +259,7 @@ test("create_file 工具", async () => {
   const out = await run({ filename: "年度计划.docx", format: "DOCX", content: MD }, ctx);
   assert.equal(saved[0].name, "年度计划.docx");
   assert.match(saved[0].mime, /wordprocessingml/);
-  assert.match(out.text, /^已生成「年度计划\.docx」（\d+ KB）。文件卡片已显示在对话中/);
+  assert.match(out.text, /^已生成「年度计划\.docx」（\d+ KB）。文件卡片将在最终回复时显示/);
   assert.equal(out.files?.length, 1);
 
   await run({ filename: "表", format: ".xlsx", sheets: SHEETS }, ctx);

@@ -68,3 +68,32 @@ test("搜索即使未响应取消信号，也不会阻塞同批已完成的结�
   assert.equal(run.results.hung.isError, true);
   assert.match(run.results.hung.text, /超时/);
 });
+
+test("生成文件只在本轮完成时发布，保留两个压缩包的最新版本，隐藏校验截图", async () => {
+  const {finalOutputs} = await import("../src/runner");
+  const messages: any[] = [];
+  const released: string[] = [];
+  const r = new Runner({
+    store: { upsertMessage: (_: string, m: unknown) => messages.push(m) },
+    emit: () => undefined,
+    discardOutputs: (files: {id:string}[]) => released.push(...files.map(f=>f.id)),
+  } as unknown as RunHost) as any;
+  let run = {convId:"c"} as RunRecord;
+  const file = (id:string, filename:string) => ({id, filename, size:12});
+  function flush(name:string, ...files: ReturnType<typeof file>[]) {
+    run.calls = [{id:"call",name,arguments:"{}"}];
+    run.results = {call:{text:"done",isError:false,files}};
+    r.flushResults(run);
+    run = JSON.parse(JSON.stringify(run));
+  }
+  flush("render_pages",file("a","pages-svg.zip"),file("b","pages-png.zip"));
+  flush("run_python",file("c","test-svg.png"));
+  flush("run_python",file("d","pages-svg.zip"));
+  flush("run_python",file("e","pages-png.zip"));
+  assert.ok(messages.every(m => !m.files));
+  const final = finalOutputs(run, "完成");
+  assert.deepEqual(final.map(f=>f.id),["d","e"]);
+  r.releaseOutputs(run,final);
+  assert.deepEqual(released,["a","b","c"]);
+  assert.equal(finalOutputs(run,"额外提供 test-svg.png").length,3);
+});

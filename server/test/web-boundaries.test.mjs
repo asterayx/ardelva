@@ -238,7 +238,11 @@ test("11 张图片生成九宫格，补传正文时不重复识别", async t => 
   assert.equal(steps.length, 3);
   for (const step of steps) assert.match(step[0].text, /"page":1\}.*"page":11\}/);
   assert.match(steps[1].at(-1).text, /重新调用 create_file.*content/);
-  assert.equal(steps[2].at(-1).files[0].filename, "九宫格.html");
+  assert.equal(steps[2].at(-1).files, null);
+  const messages = store.messages("C");
+  assert.ok(messages.slice(0, -1).every(m => !m.files?.length));
+  assert.equal(messages.at(-1).role, "assistant");
+  assert.deepEqual(messages.at(-1).files.map(f => f.filename), ["九宫格.html"]);
   assert.deepEqual(saved, [html]);
   assert.equal(store.messages("C")[0].attachments.length, 11);
   assert.equal(store.run("C"), null);
