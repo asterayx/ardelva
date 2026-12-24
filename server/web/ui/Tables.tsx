@@ -195,12 +195,23 @@ function NewTableDialog({ onClose, onCreated,onImport }: { onImport:()=>void; on
 
 function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   const [, navigate] = useLocation();
-  const version = useTablesVersion((s) => s.tables[id] ?? 0);
   const listVersion = useTablesVersion((s) => s.list);
   const [meta, setMeta] = useState<TableMeta | null>(null);
   const pendingViews=useRef<TableView[]|undefined>(undefined);
   const writes=useRef(Promise.resolve());
   const [allTables, setAllTables] = useState<TableMeta[]>([]);
+  // Reload only when this sheet or a transitive source changes.
+  const inputs=useMemo(()=>{
+    const tables=new Map(allTables.map(t=>[t.id,t]));
+    const ids=new Set([id]);
+    for(const key of ids)for(const c of tables.get(key)?.columns??[]){
+      if(c.target && "table" in c.target)ids.add(c.target.table);
+      if(c.choiceRange)ids.add(c.choiceRange.table);
+      if(c.sheetOps)for(const op of Object.values(c.sheetOps))if(op.source)ids.add(op.source);
+    }
+    return [...ids];
+  },[allTables,id]);
+  const version=useTablesVersion(s=>inputs.map(key=>s.tables[key]??0).join(","));
   const urlSearch = useSearch();
   const [viewId, setViewId] = useState<string | null>(() => new URLSearchParams(urlSearch).get("view")??lastView.get(id)??null);
   const [search, setSearch] = useState("");
@@ -774,7 +785,7 @@ const GridWindow=memo(function GridWindow({ total,paging,painting,openPaint,more
   // Imported per-row formulas may have hundreds of rules. Header text
   // depends on the schema and sheet names, never on the scroll offset.
   const titles=useMemo(()=>new Map(columns.filter(c=>c.formula).map(c=>[c.id,
-    c.sheetOps && c.formula==='""' ? rowFormulas(c,table).join("\n") : formulaRefs(c.formula??"",table,tables)])),
+    c.sheetOps && c.formula==='""' ? rowFormulas(c,table,tables).join("\n") : formulaRefs(c.formula??"",table,tables)])),
     [columns,table,tables]);
   const oldHeight=useRef(rowHeight);
   useLayoutEffect(()=>{
@@ -847,6 +858,8 @@ const GridWindow=memo(function GridWindow({ total,paging,painting,openPaint,more
     tabStop.current=cell;
     cell.tabIndex=0;
   };
+  const editable=(c:Column,row?:RowOut)=>c.type!=="formula" || !!(c.formula==='""' && c.sheetOps && row &&
+    !c.sheetOps[row.id] && Object.values(c.sheetOps).some(op=>op.kind==="block"));
   const cellAt=(row:number,col:number)=>{
     const span=spans.get(row)?.get(col);
     const y=span?Math.max(start,span.top):row,x=span?.left??col;
@@ -936,7 +949,7 @@ const GridWindow=memo(function GridWindow({ total,paging,painting,openPaint,more
         else e.currentTarget.click();
         return;
       case "Delete":case "Backspace":
-        if(!mod && !painting && columns[col].type!=="formula"){
+        if(!mod && !painting && editable(columns[col],rows[row])){
           e.preventDefault();
           void onSave(rows[row].id,columns[col].id,null);
         }
@@ -957,7 +970,7 @@ const GridWindow=memo(function GridWindow({ total,paging,painting,openPaint,more
       return;
     }
     if (painting) {color(r,c);return;}
-    if (c.type === "formula") return;
+    if (!editable(c,r)) return;
     if (c.type === "checkbox") { void onSave(r.id, c.id, !(r.values[c.id] === true)); return; }
     if (c.type === "select" || c.type === "multi" || c.type === "relation") { setPicker({ row: r, col: c, anchor: e.currentTarget }); return; }
     setEditing({ row: r.id, col: c.id });
@@ -973,7 +986,7 @@ const GridWindow=memo(function GridWindow({ total,paging,painting,openPaint,more
       if(col>=columns.length){row++;col=0}
       const span=spans.get(row)?.get(col);
       if(span&&(row!==span.top||col!==span.left))continue;
-      if(["text","number","date"].includes(columns[col].type)){go(row,col,true);return}
+      if(["text","number","date","formula"].includes(columns[col].type) && editable(columns[col],rows[row])){go(row,col,true);return}
       if(!columns.some(x=>["text","number","date"].includes(x.type)))return;
     }
   };
@@ -1435,11 +1448,14 @@ function ColumnDialog({ table, tables, column, before, after, onClose, onSaved }
   const sources=tables.filter(s=>s.id!==table.id);
   const sourceFields=sources.find(s=>s.id===source)?.columns.filter(c=>!["multi","relation"].includes(c.type))??[];
   const linked=type==="select" && !!source;
-  const invalid=linked && (!sourceFields.some(c=>c.id===sourceCol) || !Number.isInteger(+start) || +start<1 ||
+  const originalRange=column?.choiceRange;
+  const preserved=originalRange && originalRange.table===source && originalRange.column===sourceCol &&
+    +start===originalRange.start && end===String(originalRange.end??"") ? originalRange : undefined;
+  const invalid=linked && (preserved?.parts?.length===0 || !sourceFields.some(c=>c.id===sourceCol) || !Number.isInteger(+start) || +start<1 ||
     +start>1048575 || (end!=="" && (!Number.isInteger(+end) || +end<+start || +end>1048575)));
   const original=formulaRefs(column?.formula??"",table,tables);
   const [formula, setFormula] = useState(original);
-  const special=useMemo(()=>column?.sheetOps?rowFormulas(column,table):[],[column,table]);
+  const special=useMemo(()=>column?.sheetOps?rowFormulas(column,table,tables):[],[column,table,tables]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const formulaRef = useRef<HTMLTextAreaElement>(null);
@@ -1453,7 +1469,7 @@ function ColumnDialog({ table, tables, column, before, after, onClose, onSaved }
     setBusy(true);
     setError(null);
     const c: Partial<Column> & { renames?: Record<string, string> } = { name: name.trim(), type, description: desc.trim() };
-    if (type==="select") c.choiceRange=linked ? {table:source,column:sourceCol,start:+start,...(end?{end:+end}:{})} : null;
+    if (type==="select") c.choiceRange=linked ? preserved??{table:source,column:sourceCol,start:+start,...(end?{end:+end}:{})} : null;
     if (!linked && (type === "select" || type === "multi")) {
       c.choices = choices.filter((x) => x.name.trim()).map((x) => ({ name: x.name.trim(), color: x.color }));
       c.renames = Object.fromEntries(choices.filter((x) => x.from && x.from !== x.name.trim() && x.name.trim()).map((x) => [x.from!, x.name.trim()]));
@@ -1527,6 +1543,7 @@ function ColumnDialog({ table, tables, column, before, after, onClose, onSaved }
             <label>{t("结束行")}<input className="input" type="number" min={+start||1} value={end} placeholder={t("至末行")} onChange={e=>setEnd(e.target.value)}/></label>
           </div>
           <p className="hint">{t("按来源表原始顺序，从第 1 条数据开始，不计表头。结束行留空可包含新增行。空值和重复项自动忽略。")}</p>
+          {preserved?.parts && <p className="hint">{preserved.parts.map(s=>s.start+"–"+(s.end??t("至末行"))).join(", ") || "#REF!"}</p>}
           {invalid && sourceCol && <p className="error-text">{t("请检查来源列和行范围")}</p>}
         </>}
       </div>}

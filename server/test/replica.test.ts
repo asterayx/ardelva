@@ -469,3 +469,32 @@ test("合并按行列 ID 同步，排序打散后展开，拆分保留原数据"
   assert.deepEqual(projected(),[]);
   assert.deepEqual(s.tables.matrix(t.id).rows,[["甲",11],["乙",22],["丙",33]]);
 });
+
+test("跨页矩形、固定下拉和查找经过两端行列操作后保持同步",async()=>{
+  const {makeXlsx}=await import("../src/export/xlsx");
+  const {xlsxSheets}=await import("../src/attach/office");
+  const a=db(),server=db(),b=db();
+  const {tables:[src,dst]}=a.tables.importWorkbook("同步",await xlsxSheets(makeXlsx([
+    {name:"来源",rows:[["类别","单价","其他"],["甲",1,2],["乙",3,4],["丙",5,6]]},
+    {name:"结果",rows:[["分类","总和","查找"],["乙","=SUM(来源!B2:C3)","=VLOOKUP(A2,来源!A2:B3,2,FALSE)"]],
+      lists:[{sqref:"A2:A30",formula:"来源!$A$2:$A$3"}]}
+  ],"同步")));
+  await sync(a,server);await sync(b,server);
+  const svc=b.tables;
+  const [first,second]=svc.rowsOf(src.id);
+  const middle=svc.addColumn(src.id,{name:"新增",type:"number"},src.columns[1].id).columns[2];
+  const [row]=svc.insertRows(src.id,[{类别:"新",单价:10,新增:20,其他:30}],{after:first.id});
+  svc.moveRows(src.id,[second.id],null);
+  await sync(b,server);await sync(a,server);
+  const choices=()=>a.tables.rangeChoices(a.tables.need(dst.id).columns[0].choiceRange!).map(x=>x.name);
+  assert.deepEqual(choices(),["甲","新","乙"]);
+  assert.deepEqual(a.tables.matrix(dst.id).rows[0].slice(1,3),[70,3]);
+  a.tables.deleteColumn(src.id,middle.id);
+  a.tables.deleteRows(src.id,[row.id]);
+  await sync(a,server);await sync(b,server);
+  assert.deepEqual(svc.matrix(dst.id).rows[0].slice(1,3),[10,3]);
+  const book=await xlsxSheets(svc.exportFile(dst.id,"xlsx").data);
+  assert.equal(book[1].formulas[0].text,"SUM('来源'!B2:C2,'来源'!B4:C4)");
+  svc.deleteColumn(src.id,src.columns[1].id);
+  assert.deepEqual(svc.matrix(dst.id).rows[0].slice(1,3),[6,"#REF!"]);
+});

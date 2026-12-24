@@ -61,6 +61,7 @@ export function valid(item: Change) {
         (c.sheetOps===undefined || (c.type==="formula" && c.mixed && c.sheetOps && typeof c.sheetOps==="object" &&
           Object.entries(c.sheetOps).every(([rid,op])=>/^r[a-z0-9]{9}$/.test(rid) && validOp(op)))) &&
         (c.mixed===undefined || (c.mixed===true && c.type==="formula")) &&
+        (c.formulaLink===undefined || (c.formulaLink===true && c.type==="relation" && c.target && "table" in c.target && !c.inverse)) &&
         (c.sheetRange===undefined || (c.sheetRange===true && c.type==="relation" && c.target && "table" in c.target)) &&
         (!c.formula || typeof c.formula === "string")) &&
       new Set(d.columns.map(c => c.id)).size === d.columns.length &&

@@ -95,7 +95,7 @@ function fork(book:Archive,newId:(prefix:string)=>string){
       for(const c of d.columns){
         if(c.target&&"table" in c.target)c.target.table=ref(c.target.table);
         if(c.choiceRange)c.choiceRange.table=ref(c.choiceRange.table);
-        if(c.sheetOps)c.sheetOps=Object.fromEntries(Object.entries(c.sheetOps).map(([r,op])=>[ref(r),{...op,rows:op.rows.map(ref)}]));
+        if(c.sheetOps)c.sheetOps=Object.fromEntries(Object.entries(c.sheetOps).map(([r,op])=>[ref(r),{...op,source:op.source?ref(op.source):undefined,rows:op.rows.map(ref)}]));
       }
       for(const v of d.views){
         for(const m of v.merges??[])m.rows=m.rows.map(ref);

@@ -10,6 +10,7 @@ export class WorkbookCell {
   constructor(readonly value: string | number | boolean, readonly formula?: string) {}
 }
 export interface XlsxSheet {
+  hidden?:boolean;
   merges?:Rectangle[];
   style?: (row:number,col:number)=>number;
   widths?:number[];
@@ -84,7 +85,7 @@ export function uniqueNames(sheets: XlsxSheet[]): Required<XlsxSheet>[] {
       k += 1;
     }
     used.add(candidate.toLowerCase());
-    return {merges:s.merges??[],style:s.style??(()=>0), widths:s.widths??[], name: candidate, rows: s.rows, lists:s.lists??[], relations: s.relations ?? [], header: s.header ?? true };
+    return {hidden:s.hidden??false,merges:s.merges??[],style:s.style??(()=>0), widths:s.widths??[], name: candidate, rows: s.rows, lists:s.lists??[], relations: s.relations ?? [], header: s.header ?? true };
   });
 }
 
@@ -228,7 +229,7 @@ const rootRels = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
 function workbook(sheets: Required<XlsxSheet>[]): string {
   let s = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><bookViews><workbookView/></bookViews><sheets>`;
-  sheets.forEach((sh, i) => { s += `<sheet name="${xmlEscape(sh.name)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`; });
+  sheets.forEach((sh, i) => { s += `<sheet name="${xmlEscape(sh.name)}" sheetId="${i + 1}"${sh.hidden?' state="veryHidden"':""} r:id="rId${i + 1}"/>`; });
   return s + `</sheets><calcPr calcId="191029" fullCalcOnLoad="1"/></workbook>`;
 }
 

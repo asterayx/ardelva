@@ -1,7 +1,8 @@
 // 表格的取值：把用户或助理给的值规整成列的类型、算公式和关联取值、显示成文字、按条件筛选和排序。
 // 不碰数据库：表和行由 DataSource 提供（服务里是 SQLite，测试里是内存）。
+import {formulaLink} from "./choiceRange";
 import {computeOp} from "./special";
-import { compareVals, evaluate, formatPlain, FormulaError, isDate, isErr, parseFormula, toText, type Node, type Val } from "./formula";
+import { compareVals, evaluate, formatPlain, FormulaError, MissingReference, isDate, isErr, parseFormula, toText, type Node, type Val } from "./formula";
 import type { CellValue, Column, FilterOp, LinkRef, NumberFormat, RowOut, TableMeta, TableRow, ViewFilter, ViewSort } from "./types";
 import { CHOICE_COLORS, LIMITS } from "./types";
 
@@ -187,7 +188,7 @@ export function nextChoiceColor(col: Column): string {
 
 // MARK: 计算
 
-type Compiled = { node: Node } | { error: string };
+type Compiled = { node: Node } | { error: string; missing:boolean };
 
 /// 一次请求里的计算器：缓存各表的行、编译好的公式和算出的值
 export class Engine {
@@ -215,7 +216,7 @@ export class Engine {
       try {
         r = { node: parseFormula(c.formula ?? "", this.resolver(t)) };
       } catch (e) {
-        r = { error: e instanceof FormulaError ? e.message : String(e) };
+        r = { missing:e instanceof MissingReference, error: e instanceof FormulaError ? e.message : String(e) };
       }
       this.compiled.set(key, r);
     }
@@ -311,14 +312,16 @@ export class Engine {
     if (this.memo.has(key)) return this.memo.get(key)!;
     if (this.busy.has(key)) return { err: "#CYCLE!" };
     const c = this.compile(t, col);
-    if ("error" in c) return { err: "#ERROR!" };
+    if ("error" in c) return { err: c.missing?"#REF!":"#ERROR!" };
     this.busy.add(key);
     let v: Val;
     try {
-      const match=op ? computeOp(op,this.rowsOf(t.id).keys(),(rid,cid)=>{
-        const source=this.rowsOf(t.id).get(rid);
-        const field=t.columns.find(x=>x.id===cid);
-        return source && field ? this.value(t,source,field) : {err:"#REF!"};
+      const origin=op?.source?this.src.table(op.source):t;
+      if(!origin)return {err:"#REF!"};
+      const match=op ? computeOp(op,this.rowsOf(origin.id).keys(),(rid,cid)=>{
+        const source=this.rowsOf(origin.id).get(rid);
+        const field=origin.columns.find(x=>x.id===cid);
+        return source && field ? this.value(origin,source,field) : {err:"#REF!"};
       },raw??null) : this.sheetLookup(t,row,c.node);
       v = match!==undefined ? match : evaluate(c.node, {
         get: (id) => {
@@ -352,6 +355,7 @@ export class Engine {
     if (!target || !tc) return [];
     const rows = this.rowsOf(target.id);
     const ids = rel.sheetRange ? rows.keys() : Array.isArray(row.values[relId]) ? row.values[relId] as string[] : [];
+    if(Array.isArray(ids) && !ids.length && formulaLink(t,rel))return [{err:"#REF!"}];
     const out: Val[] = [];
     for (const id of ids) {
       const r = rows.get(id);

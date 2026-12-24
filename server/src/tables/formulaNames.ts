@@ -25,12 +25,19 @@ export function formulaRefs(text:string,table:TableMeta,tables:TableMeta[],encod
 }
 
 // Per-row calculations imported from Excel have no editable column expression.
-export function rowFormulas(c:Column,t:TableMeta) {
+export function rowFormulas(c:Column,t:TableMeta,tables:TableMeta[]=[]) {
   const out=new Set<string>();
   for (const op of Object.values(c.sheetOps??{})) {
     const [a,b,d,e]=op.cols.map(id=>"{"+(t.columns.find(x=>x.id===id)?.name??"#REF!")+"}");
     switch(op.kind) {
       case "margin":out.add(`1- (${a} / GOOGLEFINANCE("CURRENCY:USDCNY") / 1.13) / (${b}${op.divisor===1?"":" / "+op.divisor})`);break;
+      case "block":{
+        const src=op.source?tables.find(x=>x.id===op.source):t;
+        const prefix=src && src!==t?(src.workbook?.sheet??src.name)+".":"";
+        const labels=op.cols.map(id=>"{"+prefix+(src?.columns.find(x=>x.id===id)?.name??"#REF!")+"}");
+        out.add(op.rows.length && labels.length?"SUM("+labels.join(", ")+")":"#REF!");
+        break;
+      }
       case "sum":out.add(`SUM(${a})`);break;
       case "product":out.add(`SUMPRODUCT(${a}, ${b})`);break;
       case "ratio":out.add(`SUMPRODUCT(${a}, ${b}) / SUMPRODUCT(${d}, ${e})`);break;
