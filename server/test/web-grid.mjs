@@ -238,6 +238,29 @@ try {
   assert.ok(await grid.evaluate(el => el.scrollLeft > 0 && el.scrollTop > 0));
   // The table menu removes a whole book. A tab menu only removes that sheet.
   await page.setViewportSize({width:1366,height:768});
+  // Hold the insert until the editor has already been closed. The early
+  // edit must still be sent to the real ID, with no second dialog.
+  await page.evaluate(async()=>{
+    const {Tables}=await import("/web/lib/tables.ts");
+    const insert=Tables.insert;
+    const gate=new Promise(resolve=>{window.finishInsert=resolve});
+    Tables.insert=async(...args)=>{
+      Tables.insert=insert;
+      await gate;
+      return insert(...args);
+    };
+  });
+  await page.locator(".dt-add-row").click();
+  const editor=page.getByRole("dialog");
+  await editor.locator(".dt-form-text").first().fill("新增期间输入");
+  await editor.getByRole("button",{name:"关闭",exact:true}).click();
+  await editor.waitFor({state:"hidden"});
+  await page.evaluate(()=>window.finishInsert());
+  // Switching from the mobile to the desktop density changes the virtual window.
+  await page.locator(".dt-foot").getByText("共 87 行",{exact:true}).waitFor();
+  await grid.evaluate(el=>{el.scrollTop=el.scrollHeight});
+  await grid.getByText("新增期间输入",{exact:true}).waitFor();
+  assert.equal(await editor.count(),0);
   const remove=async label=>{
     await button("更多").last().click();
     await page.getByRole("menuitem",{name:label,exact:true}).click();

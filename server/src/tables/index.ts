@@ -110,16 +110,16 @@ class Writer {
   tables = new Set<string>();
   private sourceRows=new Map<string,Map<string,TableRow>>();
   constructor(private svc: TablesService) {}
-  get(tableId: string, rowId: string): TableRow | null {
+  get(tableId: string, rowId: string, lookup?:()=>TableRow|null): TableRow | null {
     const k = `${tableId}:${rowId}`;
     const hit = this.rows.get(k);
     if (hit) return hit.row;
     let source=this.sourceRows.get(tableId);
-    if (!source) {
+    if (!source && !lookup) {
       source=new Map(this.svc.rowsOf(tableId).map(r=>[r.id,r]));
       this.sourceRows.set(tableId,source);
     }
-    const r=source.get(rowId);
+    const r=source?source.get(rowId):lookup?.();
     if (!r) return null;
     const copy: TableRow = { ...r, values: { ...r.values } };
     this.rows.set(k, { tableId, row: copy, isNew: false, before: r.values });
@@ -278,8 +278,10 @@ export class TablesService extends TableReader {
   seq(): number {
     return Number(this.d.sql.exec<{ v: string }>("SELECT v FROM tbl_meta WHERE k = 'seq'").toArray()[0]?.v ?? 0);
   }
-  private nextSeq(): number {
-    const s = this.seq() + 1;
+  // Reserve a contiguous range. Every row must still have a distinct cursor
+  // so a replica page can end in the middle of a large edit.
+  private nextSeq(count = 1): number {
+    const s = this.seq() + count;
     this.d.sql.exec("INSERT INTO tbl_meta (k, v) VALUES ('seq', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v", String(s));
     return s;
   }
@@ -927,10 +929,21 @@ export class TablesService extends TableReader {
     const c = needColumn(t, colId);
     if (t.columns.length <= 1) throw new TableError("至少要留一列");
     if (t.columns[0].id === c.id && t.columns[1]?.type === "relation") throw new TableError("第一列是每条记录的名字；删掉它之后第二列会成为第一列，但第二列是关联列。先调整列的顺序");
-    const w = new Writer(this);
-    for (const r of this.rowsOf(t.id)) if (c.id in r.values) delete w.get(t.id, r.id)!.values[c.id];
+    const path = "$." + c.id;
+    // json_type distinguishes explicit null overrides from absent cells.
+    const affected = this.d.sql.exec<{id:string}>(`SELECT id FROM tbl_rows
+      WHERE table_id=? AND deleted=0 AND json_type(data,?) IS NOT NULL ORDER BY ord,created`, t.id,path).toArray();
     const saved = this.saveTable({ ...t, columns: t.columns.filter((x) => x.id !== c.id), views: t.views.map((v) => ({ ...v, filters: v.filters.filter((f) => f.column !== c.id), sorts: v.sorts.filter((s) => s.column !== c.id), hidden: v.hidden.filter((h) => h !== c.id) })) });
-    this.commit(w, { silent: true });
+    if (affected.length) {
+      // Unary + excludes the (table_id,deleted,ord) index for these joins.
+      // SQLite must scan the JSON batch once and probe rows by primary key.
+      const base = this.nextSeq(affected.length) - affected.length;
+      this.d.sql.exec(`UPDATE tbl_rows SET data=json_remove(data,?), rev=rev+1,
+        seq=?+batch.key+1, mtime=? FROM json_each(?) AS batch
+        WHERE tbl_rows.id=batch.value AND +table_id=? AND deleted=0`,
+        path,base,Date.now(),JSON.stringify(affected.map(r=>r.id)),t.id);
+      this.cache.delete(t.id);
+    }
     if (!opts.skipInverse && c.type === "relation" && c.inverse && c.target && "table" in c.target) this.dropInverse(c.target.table, c.inverse);
     // 对方表里指向这一列的反向列：去掉对应关系
     for (const other of this.list()) {
@@ -1033,6 +1046,9 @@ export class TablesService extends TableReader {
       } else {
         this.d.sql.exec("UPDATE tbl_rows SET data = ?, rev = rev + 1, seq = ?, mtime = ? WHERE id = ? AND table_id = ?", json, seq, now, row.id, tableId);
       }
+      row.seq = seq;
+      row.mtime = now;
+      if (!isNew) row.rev++;
       touched.add(tableId);
     }
     for (const id of touched) this.cache.delete(id);
@@ -1110,8 +1126,11 @@ export class TablesService extends TableReader {
     }
     const e2 = this.engine();
     const meta = this.get(t.id)!;
-    const rows = e2.rowsOf(t.id);
-    return ids.map((id) => e2.out(meta, rows.get(id)!));
+    // Reuse committed cells. Only formulas that need a range read other rows.
+    return ids.map(id => {
+      const row=w.rows.get(t.id+":"+id)!.row;
+      return e2.out(meta,{id,rev:row.rev,seq:row.seq,created:row.created,mtime:row.mtime,values:row.values});
+    });
   }
 
   updateRow(tableId: string, rowId: string, input: Record<string, unknown>, by: RowActor = "user"): RowOut {
@@ -1123,7 +1142,7 @@ export class TablesService extends TableReader {
     const w = new Writer(this);
     const eng = this.engine();
     for (const u of list) {
-      const row = w.get(t.id, String(u.id));
+      const row = w.get(t.id, String(u.id),list.length===1?()=>this.liveRow(t.id,String(u.id)):undefined);
       if (!row) throw new TableError(`表格「${t.name}」里没有 id 为 ${u.id} 的行`, 404);
       t = this.applyValues(w, t, row, u.values ?? {}, eng);
     }
@@ -1131,40 +1150,50 @@ export class TablesService extends TableReader {
     this.commit(w, { log: { keys, actor: by, tableId: t.id, conv } });
     const e2 = this.engine();
     const meta = this.get(t.id)!;
-    const rows = e2.rowsOf(t.id);
-    return list.map((u) => e2.out(meta, rows.get(String(u.id))!));
+    return list.map(u=>e2.out(meta,w.rows.get(t.id+":"+u.id)!.row));
   }
 
   deleteRows(tableId: string, ids: string[], by: RowActor = "user", revisions?: number[], seq?: number, conv?: string): number {
     const t = this.need(tableId);
     const w = new Writer(this);
-    const existing = new Map(this.rowsOf(t.id).map((r) => [r.id, r]));
+    const requested=[...new Set(ids)];
+    const existing=new Map<string,TableRow>();
+    for(const r of this.d.sql.exec<RowDB>(`SELECT * FROM tbl_rows WHERE +table_id=? AND deleted=0
+      AND id IN (SELECT value FROM json_each(?))`,t.id,JSON.stringify(requested))){
+      existing.set(r.id,parseRow(r));
+    }
     if ((seq !== undefined && seq !== this.seq()) || (revisions !== undefined &&
         (!Array.isArray(revisions) || ids.length !== revisions.length ||
           ids.some((id, i) => !existing.has(id) || existing.get(id)!.rev !== revisions[i])))) {
       throw new TableError("所选行已变化，请重新选择", 409);
     }
-    const gone = [...new Set(ids)].filter((id) => existing.has(id));
+    const gone = requested.filter(id=>existing.has(id));
     if (!gone.length) return 0;
     // 修改记录：删之前的整行（恢复时用），连同它排在哪
     {
       const eng = this.engine();
       const now = Date.now();
-      for (const id of gone) {
-        const r = existing.get(id)!;
-        this.log(t.id, id, "delete", by, eng.title(t, r).slice(0, 200), r.values, null, this.ordOf(t.id, id), now);
+      // Copy the original data and position in SQLite. Bound the title
+      // payload even for wide rows, keeping the caller's history order.
+      for(let i=0;i<gone.length;i+=256){
+        const entries=gone.slice(i,i+256).map(id=>[id,eng.title(t,existing.get(id)!).slice(0,200)]);
+        this.d.sql.exec(`INSERT INTO tbl_row_log(table_id,row_id,ts,action,actor,title,before,ord)
+          SELECT r.table_id,r.id,?,'delete',?,json_extract(batch.value,'$[1]'),r.data,r.ord
+          FROM json_each(?) AS batch CROSS JOIN tbl_rows AS r
+          WHERE r.id=json_extract(batch.value,'$[0]') AND r.table_id=? AND r.deleted=0 ORDER BY batch.key`,
+          now,by,JSON.stringify(entries),t.id);
       }
     }
     // 先断开关联（对方的反向列里去掉这些行）
     for (const id of gone) {
-      for (const c of t.columns) if (c.type === "relation") this.setLinks(w, t, c, id, []);
+      for (const c of t.columns) if (c.type === "relation" && c.inverse && existing.get(id)!.values[c.id]) this.setLinks(w, t, c, id, []);
     }
     for (const id of gone) w.rows.delete(`${t.id}:${id}`);
     // 别的表里关联到这些行、但没有反向列的（单向关联）：也去掉
     const goneSet = new Set(gone);
     for (const other of this.list()) {
       for (const c of other.columns) {
-        if (c.type !== "relation" || !c.target || !("table" in c.target) || c.target.table !== t.id || c.inverse) continue;
+        if (c.type !== "relation" || !c.target || !("table" in c.target) || c.target.table !== t.id || c.inverse || c.sheetRange) continue;
         for (const r of this.rowsOf(other.id)) {
           const v = r.values[c.id];
           if (Array.isArray(v) && v.some((x) => goneSet.has(x))) {
@@ -1177,7 +1206,10 @@ export class TablesService extends TableReader {
     }
     this.commit(w);
     const now = Date.now();
-    for (const id of gone) this.d.sql.exec("UPDATE tbl_rows SET deleted = 1, data = '{}', seq = ?, mtime = ? WHERE id = ? AND table_id = ?", this.nextSeq(), now, id, t.id);
+    const base=this.nextSeq(gone.length)-gone.length;
+    this.d.sql.exec(`UPDATE tbl_rows SET deleted=1,data='{}',seq=?+batch.key+1,mtime=?
+      FROM json_each(?) AS batch WHERE tbl_rows.id=batch.value AND +table_id=? AND deleted=0`,
+      base,now,JSON.stringify(gone),t.id);
     this.cache.delete(t.id);
     this.metaCache = null;
     this.d.changed(t.id, this.seq());
@@ -1219,7 +1251,8 @@ export class TablesService extends TableReader {
   }
 
   private liveRow(tableId: string, rowId: string): TableRow | null {
-    return this.rowsOf(tableId).find((r) => r.id === rowId) ?? null;
+    const r=this.d.sql.exec<RowDB>("SELECT * FROM tbl_rows WHERE id=? AND table_id=? AND deleted=0",rowId,tableId).toArray()[0];
+    return r?parseRow(r):null;
   }
 
   /// 记录里的值还能写回去的部分：列还在、不是公式、值还合格；关联只留还在的那些
@@ -1493,7 +1526,7 @@ export class TablesService extends TableReader {
   row(tableId: string, rowId: string): RowOut | null {
     const t = this.need(tableId);
     const eng = this.engine();
-    const r = eng.rowsOf(t.id).get(rowId);
+    const r = this.liveRow(t.id,rowId);
     return r ? eng.out(t, r) : null;
   }
 

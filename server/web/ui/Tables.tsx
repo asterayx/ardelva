@@ -34,6 +34,7 @@ import { t, lang } from "../lib/i18n";
 
 import { tableSource } from "../lib/tables";
 
+type NewRow = {draft:RowOut;ready:Promise<RowOut>};
 const FIRST_PAGE = 100;
 // Per-session only. Remember fractional rows so density changes do not shift the anchor.
 const gridPositions=new Map<string,{line:number;left:number}>();
@@ -209,7 +210,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   const [missing, setMissing] = useState(false);
   const [selecting,setSelecting]=useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [rowDialog, setRowDialog] = useState<string | null>(() => new URLSearchParams(urlSearch).get("row"));
+  const [rowDialog, setRowDialog] = useState<string | NewRow | null>(() => new URLSearchParams(urlSearch).get("row"));
   const [renamingView, setRenamingView] = useState<{ id: string; name: string } | null>(null);
   const [renamingBusy, setRenamingBusy] = useState(false);
   useEffect(() => {
@@ -269,6 +270,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   // 行：按视图的筛选和排序，加上搜索；变化后稍等再拉，避免连续变化时反复请求
   const viewKey = view ? JSON.stringify([view.filters, view.match, view.sorts]) : "";
   const [sourceSeq,setSourceSeq] = useState<number>();
+  const [schemaRefresh,refreshSchema]=useState(0);
   const reqRef = useRef(0);
   const snapshot = useRef({ rows, selected });
   snapshot.current = { rows, selected };
@@ -317,9 +319,10 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   }, [id, view?.id, viewKey, search]);
   useEffect(() => {
     setPaging(true);
-    const h = setTimeout(() => void loadRows(), search ? 250 : 0);
+    // Coalesce the write response and the matching change notification.
+    const h = setTimeout(() => void loadRows(), search ? 250 : snapshot.current.rows.length ? 50 : 0);
     return () => { clearTimeout(h); reqRef.current++; };
-  }, [loadRows, version, search,fxVersion]);
+  }, [loadRows, version, search,fxVersion,schemaRefresh]);
   useEffect(() => {
     setSelected(new Set());
     setRows([]);
@@ -374,7 +377,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   };
 
   const creatingRow=useRef(false);
-  const [seedRow,setSeedRow]=useState<RowOut>();
+  const [deleting,setDeleting]=useState(false);
   const addRow = async () => {
     if(creatingRow.current)return;
     if (!meta || !view) return;
@@ -388,16 +391,21 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
         values[c.id] = c.type === "multi" || c.type === "relation" ? [f.value] : f.value;
       }
     }
+    creatingRow.current=true;
+    const now=Date.now();
+    const draft:RowOut={id:"",rev:0,seq:0,created:now,mtime:now,links:{},values:values as RowOut["values"]};
+    const ready=Tables.insert(id,[values]).then(result=>result.rows[0]);
+    const creating={draft,ready};
+    setRowDialog(creating);
     try {
-      creatingRow.current=true;
-      setRowDialog("pending");
-      const r = await Tables.insert(id, [values]);
-      setRows((list) => [...list, ...r.rows]);
-      setTotal((n) => n + 1);
-      setSeedRow(r.rows[0]);
-      setRowDialog(old=>old==="pending"?r.rows[0].id:old);
+      const row=await ready;
+      // The change notification may have refreshed the page before the response.
+      if(!snapshot.current.rows.some(r=>r.id===row.id)){
+        setRows(list=>list.some(r=>r.id===row.id)?list:[...list,row]);
+        setTotal(n=>n+1);
+      }
     } catch (e) {
-      setRowDialog(old=>old==="pending"?null:old);
+      setRowDialog(old=>old===creating?null:old);
       toast(errorText(e), undefined, { error: true });
     } finally { creatingRow.current=false; }
   };
@@ -413,11 +421,15 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
         toast(t("所选行已变化，请重新选择"));
         return;
       }
+      setDeleting(true);
       await Tables.deleteRows(id, chosen, sourceSeq);
       setSelected(new Set());
-      setRows((list) => list.filter((r) => !ids.includes(r.id)));
-      setTotal((n) => n - ids.length);
+      if(snapshot.current.rows===rows){
+        setRows(list=>list.filter(r=>!selected.has(r.id)));
+        setTotal(n=>Math.max(0,n-ids.length));
+      }
     } catch (e) { toast(errorText(e)); void loadRows(); }
+    finally { setDeleting(false); }
   };
 
   /// 复制 ```view 块，贴到笔记里就显示这张表（这个视图）
@@ -573,7 +585,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
           {paint.control}
           {density.control}
           {tableHost.agent && !auth.demoReader && selected.size>0 && <button className="icon-btn" title={t("邮件活动")} aria-label={t("邮件活动")} onClick={openCampaign}><Mail size={16}/></button>}
-          {selected.size > 0 && <button className="btn sm danger" onClick={deleteSelected}><Trash2 size={14} />{t("删除 {n} 行", { n: selected.size })}</button>}
+          {selected.size > 0 && <button className="btn sm danger" disabled={deleting} aria-busy={deleting} onClick={deleteSelected}><Trash2 size={14} />{t("删除 {n} 行", { n: selected.size })}</button>}
           <button className="btn sm primary dt-add-row" onClick={addRow}><Plus size={14} />{t("新建行")}</button>
           <button className="icon-btn" onClick={() => setChartOpen(true)} aria-label={t("图表")} title={t("图表")}><BarChart3 size={16} /></button>
           {tableHost.agent && <button className={`icon-btn ai-btn ${agentOpen ? "on" : ""}`} title={t("问助理")} aria-label={t("问助理")} aria-pressed={agentOpen} onClick={() => setAgentOpen(!agentOpen)}><Sparkles size={16} /></button>}
@@ -614,7 +626,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
               label: t("删除列"), icon: Trash2, danger: true, disabled: meta.columns.length <= 1, run: async () => {
                 const extra = c.type === "relation" && c.inverse ? t("另一张表里对应的反向关联列也会删除。") : "";
                 if (!await confirm.ask(t("删除列「{name}」？", { name: c.name }), { body: `${t("这一列的数据会一起删除，不能恢复。")}${extra}`, confirm: t("删除"), danger: true })) return;
-                try { setMeta(await Tables.deleteColumn(id, c.id)); void loadRows(); } catch (e) { toast(errorText(e)); }
+                try { setMeta(await Tables.deleteColumn(id, c.id)); refreshSchema(n=>n+1); } catch (e) { toast(errorText(e)); }
               },
             },
           ])}
@@ -641,10 +653,19 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
         <FieldsEditor table={meta} view={view} onChange={(p) => setView(p)} onReorder={async (ids) => { try { setMeta(await Tables.reorderColumns(id, ids)); } catch (e) { toast(errorText(e)); } }} />
       </Popover>}
       {colDialog && <ColumnDialog table={meta} tables={allTables} column={colDialog.column} after={colDialog.after} onClose={() => setColDialog(null)}
-        onSaved={(m) => { setMeta(m); setColDialog(null); void loadRows(); }} />}
-      {rowDialog==="pending" ? <Modal closeButton title={t("新建行")} onClose={()=>setRowDialog(null)}><p role="status">{t("正在添加行…")}</p></Modal>
-      : rowDialog && <RowDialog key={rowDialog} initial={seedRow?.id===rowDialog?seedRow:rows.find(r=>r.id===rowDialog)} table={meta} tables={allTables} rowId={rowDialog} onClose={() => {setSeedRow(undefined);setRowDialog(null)}} onHistory={() => setHistory({ row: rowDialog })}
-        onChanged={replaceRow} onDeleted={(rid) => { setSelected(new Set()); setRows((l) => l.filter((r) => r.id !== rid)); setTotal((n) => n - 1); setRowDialog(null); }} />}
+        onSaved={(m) => { setMeta(m); setColDialog(null); refreshSchema(n=>n+1); }} />}
+      {rowDialog && <RowDialog key={typeof rowDialog==="string"?rowDialog:"creating"}
+        initial={typeof rowDialog==="string"?rows.find(r=>r.id===rowDialog):rowDialog.draft}
+        table={meta} tables={allTables} record={rowDialog} onClose={()=>setRowDialog(null)}
+        onHistory={rid=>setHistory({row:rid})} onChanged={replaceRow}
+        onDeleted={rid=>{
+          setSelected(new Set());
+          if(snapshot.current.rows.some(r=>r.id===rid)){
+            setRows(list=>list.filter(r=>r.id!==rid));
+            setTotal(n=>Math.max(0,n-1));
+          }
+          setRowDialog(null);
+        }} />}
       {renamingView && (() => {
         const submitRename = async () => {
           const name = renamingView.name.trim();
@@ -1617,42 +1638,62 @@ function HistoryDialog({ table, rowId, onClose }: { table: TableMeta; rowId?: st
   );
 }
 
-function RowDialog({ initial, table, tables, rowId, onClose, onChanged, onDeleted, onHistory }: {
-  initial?:RowOut; table: TableMeta; tables: TableMeta[]; rowId: string; onClose: () => void; onChanged: (r: RowOut) => void; onDeleted: (id: string) => void; onHistory: () => void;
+function RowDialog({ initial, table, tables, record, onClose, onChanged, onDeleted, onHistory }: {
+  initial?:RowOut; table: TableMeta; tables: TableMeta[]; record: string | NewRow; onClose: () => void; onChanged: (r: RowOut) => void; onDeleted: (id: string) => void; onHistory: (id:string) => void;
 }) {
   const [row, setRow] = useState<RowOut | null>(initial??null);
-  const skipRead=useRef(!!initial);
+  const rowId=typeof record==="string"?record:row?.id;
   const [error, setError] = useState<string | null>(null);
   const [pick, setPick] = useState<{ col: Column; anchor: HTMLElement } | null>(null);
+  const [removing,setRemoving]=useState(false);
   const version = useTablesVersion((s) => s.tables[table.id] ?? 0);
   const confirm = useConfirm();
   const accept = (r: RowOut) => setRow(old => old?.id===r.id && old.rev>r.rev ? old : r);
-  useEffect(() => {
+  const observed=useRef(initial?version:-1);
+  useEffect(()=>{
+    if(typeof record==="string")return;
     let active=true;
-    if(skipRead.current){skipRead.current=false;return}
+    record.ready.then(r=>{if(active)accept(r)},()=>{}); // Parent reports insertion errors.
+    return ()=>{active=false};
+  },[record]);
+  useEffect(() => {
+    if(!rowId){observed.current=version;return}
+    if(observed.current===version)return;
+    let active=true;
     Tables.row(table.id,rowId).then(r=>{if(active)accept(r)}).catch(e=>{if(active)setError(errorText(e))});
     return ()=>{active=false};
   }, [table.id, rowId, version]);
-  const save = async (colId: string, v: unknown) => {
-    try {
-      const r = await Tables.updateRow(table.id, rowId, { [colId]: v });
+  // Keep the editor mounted while the server allocates the ID. Queue early
+  // blur events in order, even when the user closes before insert returns.
+  const writes=useRef(Promise.resolve());
+  const save = (colId:string,v:unknown) => {
+    writes.current=writes.current.then(async()=>{
+      const id=typeof record==="string"?record:(await record.ready).id;
+      const r=await Tables.updateRow(table.id,id,{[colId]:v});
       accept(r);
       onChanged(r);
-    } catch (e) { toast(errorText(e)); }
+    }).catch(e=>{toast(errorText(e),undefined,{error:true})});
+    return writes.current;
+  };
+  const close=()=>{
+    // Escape and tapping the backdrop can unmount a focused input before blur.
+    const active=document.activeElement;
+    if(active instanceof HTMLElement && active.closest(".dt-form"))active.blur();
+    onClose();
   };
   const title = row ? formatValue(table.columns[0], row.values[table.columns[0]?.id] ?? null) || t("（未命名）") : "";
   return (
-    <Modal closeButton title={row ? title : t("记录")} onClose={onClose} actions={<>
-      {row && <button className="btn danger" style={{ marginRight: "auto" }} onClick={async () => {
+    <Modal closeButton title={!rowId?t("新建行"):row ? title : t("记录")} onClose={close} actions={<>
+      {row && rowId && <button disabled={removing} aria-busy={removing} className="btn danger" style={{ marginRight: "auto" }} onClick={async () => {
         if (!await confirm.ask(t("删除这一行？"), { confirm: t("删除"), danger: true })) return;
-        try { await Tables.deleteRows(table.id, [row]); onDeleted(rowId); } catch (e) { toast(errorText(e)); }
+        try { setRemoving(true);await Tables.deleteRows(table.id, [row]); onDeleted(rowId); } catch (e) { setRemoving(false);toast(errorText(e)); }
       }}><Trash2 size={14} />{t("删除")}</button>}
-      {row && <button className="btn" onClick={onHistory}><History size={14} />{t("修改记录")}</button>}
-      <button className="btn primary" onClick={onClose}>{t("完成")}</button>
+      {row && rowId && <button className="btn" onClick={()=>onHistory(rowId)}><History size={14} />{t("修改记录")}</button>}
+      <button className="btn primary" onClick={close}>{t("完成")}</button>
     </>}>
       {error && <p className="error-text">{error}</p>}
       {row && <div className="modal-scroll dt-form">
-        {table.columns.map((c) => {
+        {table.columns.filter(c=>!c.sheetRange).map((c) => {
           const Icon = TYPE_ICON[c.type];
           return (
             <div key={c.id} className="dt-form-row">
@@ -1663,7 +1704,7 @@ function RowDialog({ initial, table, tables, rowId, onClose, onChanged, onDelete
             </div>
           );
         })}
-        <p className="hint">{t("创建于 {a} · 修改于 {b}", { a: formatTime(row.created), b: formatTime(row.mtime) })}</p>
+        <p className="hint">{rowId?t("创建于 {a} · 修改于 {b}", { a: formatTime(row.created), b: formatTime(row.mtime) }):t("正在添加行…")}</p>
       </div>}
       {pick && row && (
         <Popover anchor={pick.anchor} onClose={() => setPick(null)} width={pick.col.type === "relation" ? 320 : 260}>

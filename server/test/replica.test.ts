@@ -399,3 +399,32 @@ test("恢复旧版单页删除时只补缺失的跨页引用，保留后续修�
   check(svc);
   assert.equal(svc.get(total.id)!.columns.filter(c=>c.id===fixed.id).length,1);
 });
+
+test("批量删列和删行跨同步分页，不遗漏记录，保留行序和恢复历史",async()=>{
+  const source=db(), target=db(), t=create(source), svc=source.tables;
+  const rows=svc.insertRows(t.id,Array.from({length:305},(_,i)=>({品名:"商品"+i,...(i?{数量:i}:{})})));
+  assert.deepEqual(svc.row(t.id,rows[1].id),rows[1]);
+  const edited=svc.updateRow(t.id,rows[1].id,{数量:42});
+  assert.deepEqual(svc.row(t.id,rows[1].id),edited);
+  await sync(source,target);
+  const before=svc.seq();
+  svc.deleteColumn(t.id,t.columns[1].id);
+  assert.equal(svc.seq()-before,305);
+  const changed=svc.rowsOf(t.id);
+  assert.equal(changed[0].rev,rows[0].rev);
+  assert.equal(changed[1].rev,edited.rev+1);
+  assert.equal(new Set(changed.map(r=>r.seq)).size,305);
+  await sync(source,target);
+  assert.deepEqual(target.tables.rowsOf(t.id).map(r=>r.values),changed.map(r=>r.values));
+  const ids=changed.slice(1,301).map(r=>r.id);
+  assert.throws(()=>svc.deleteRows(t.id,ids,"user",rows.slice(1,301).map(r=>r.rev)),/已变化/);
+  const start=svc.seq();
+  assert.equal(svc.deleteRows(t.id,[...ids,ids[0]]),300);
+  assert.equal(svc.seq()-start,300);
+  await sync(source,target);
+  assert.deepEqual(target.tables.rowsOf(t.id).map(r=>r.id),[rows[0].id,...rows.slice(301).map(r=>r.id)]);
+  const log=svc.history(t.id,{row:ids[260]}).entries[0];
+  assert.equal(log.action,"delete");
+  svc.restoreLog(t.id,log.n);
+  assert.equal(svc.rowsOf(t.id)[1].values[t.columns[0].id],"商品261");
+});
