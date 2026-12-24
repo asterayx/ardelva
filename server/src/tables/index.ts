@@ -1,3 +1,4 @@
+import {missingSheetLinks} from "./relink";
 import {formulaRefs,rowFormulas} from "./formulaNames";
 import {validChoiceRange, type ChoiceRange} from "./choiceRange";
 import { exportWorkbook } from "./workbookExport";
@@ -522,9 +523,13 @@ export class TablesService extends TableReader {
 
   private trashSheets(sheets:TableMeta[],batch?:string) {
     const ids=new Set(sheets.map(s=>s.id));
-    // Keep relationships inside the deleted group intact for restoration.
+    // Keep internal links (including fixed row IDs) even when just one
+    // tab is in Trash. A missing target resolves again on restoration.
+    const bookId=sheets[0].workbook?.id;
+    const siblings=new Set(bookId?this.sheets(sheets[0]).map(s=>s.id):[]);
+    // External references retain the existing deletion policy.
     for(const other of this.list()){
-      if(ids.has(other.id))continue;
+      if(ids.has(other.id) || siblings.has(other.id))continue;
       for(const c of other.columns){
         if(c.type==="relation" && c.target && "table" in c.target && ids.has(c.target.table))
           this.deleteColumn(other.id,c.id,{skipInverse:true});
@@ -534,7 +539,7 @@ export class TablesService extends TableReader {
     for(const sheet of sheets){
       const t=this.need(sheet.id);
       const columns=t.columns.map(c=>c.type==="relation" && c.inverse &&
-        !(c.target && "table" in c.target && ids.has(c.target.table)) ? {...c,inverse:null} : c);
+        !(c.target && "table" in c.target && (ids.has(c.target.table)||siblings.has(c.target.table))) ? {...c,inverse:null} : c);
       const book=batch?{...t.workbook!,trashBatch:batch}:t.workbook;
       this.d.sql.exec(`UPDATE tbl_tables SET deleted=1, rev=rev+1, seq=?, mtime=?, columns=?, workbook=? WHERE id=?`,
         this.nextSeq(),now,JSON.stringify(columns),book?JSON.stringify(book):null,t.id);
@@ -559,7 +564,50 @@ export class TablesService extends TableReader {
         AND json_extract(workbook,'$.trashBatch')=?`,book.id,book.trashBatch).toArray().map(r=>strip(this.parseTable(r))) : [t];
     if(this.list().length+group.length>LIMITS.tables)throw new TableError(`最多 ${LIMITS.tables} 张表格`);
     for(const sheet of group)this.restoreSheet(sheet);
+    if(book)this.relinkSheets(this.sheets(t),new Set(group.map(s=>s.id)));
     return this.need(id);
+  }
+
+  private relinkSheets(sheets:TableMeta[],restored:Set<string>) {
+    for(const sheet of sheets){
+      let current=sheet;
+      const changes=new Writer(this);
+      for(const {id,target,range} of missingSheetLinks(sheet,sheets)){
+        if(!restored.has(sheet.id) && !restored.has(target.id))continue;
+        if(current.columns.length>=LIMITS.columns)break;
+        // Fixed Excel references were recorded as row-ID arrays. Recover
+        // only the lost field from the last change, never a whole old row.
+        const history=this.d.sql.exec<{row_id:string;links:string|null}>(`
+          SELECT row_id,json_extract(after,?) AS links FROM tbl_row_log
+          WHERE table_id=? AND action IN ('add','update') AND json_type(after,?) IS NOT NULL ORDER BY n DESC`,
+          "$."+id,sheet.id,"$."+id).toArray();
+        const values=new Map<string,string[]>();
+        if(history.length){
+          const valid=new Set(this.rowsOf(target.id).map(r=>r.id));
+          for(const item of history){
+            if(values.has(item.row_id))continue;
+            const links=safeJSON<unknown>(item.links??"null",null);
+            values.set(item.row_id,Array.isArray(links)?links.filter(x=>valid.has(x)):[]);
+          }
+          if(![...values.values()].some(ids=>ids.length))continue;
+        }else if(!range)continue;
+        const label=target.workbook!.sheet+" · 关联";
+        const column:Column={id,type:"relation",target:{table:target.id},name:this.uniqueColumnName(current,label),
+          ...(history.length?{single:[...values.values()].every(ids=>ids.length<=1)}:{sheetRange:true})};
+        for(const [row,ids] of values){
+          if(!ids.length)continue;
+          const record=changes.get(sheet.id,row);
+          if(record && !Object.hasOwn(record.values,id))record.values[id]=ids;
+        }
+        current={...current,columns:[...current.columns,column],views:current.views.map(view=>({
+          ...view,hidden:view.hidden.includes(id)?view.hidden:[...view.hidden,id]
+        }))};
+      }
+      if(current===sheet)continue;
+      this.saveTable(current);
+      this.commit(changes,{silent:true});
+      this.d.changed(sheet.id,this.seq());
+    }
   }
 
   private restoreSheet(t:TableMeta) {
@@ -693,7 +741,7 @@ export class TablesService extends TableReader {
       const f = input.format ?? base?.format;
       if (f) {
         const decimals = f.decimals === null || f.decimals === undefined ? null : Math.max(0, Math.min(10, Math.trunc(Number(f.decimals))));
-        c.format = { decimals: Number.isFinite(decimals as number) ? decimals : null, style: ["percent", "currency"].includes(f.style as string) ? f.style : "plain", ...(f.symbol ? { symbol: String(f.symbol).slice(0, 4) } : {}) };
+        c.format = { ...(typeof f.grouping==="boolean"?{grouping:f.grouping}:{}), decimals: Number.isFinite(decimals as number) ? decimals : null, style: ["percent", "currency"].includes(f.style as string) ? f.style : "plain", ...(f.symbol ? { symbol: String(f.symbol).slice(0, 4) } : {}) };
       }
     }
     if (type === "formula") {

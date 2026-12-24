@@ -2311,12 +2311,12 @@ body.sidebar-resizing { cursor: col-resize; user-select: none; }
 .dt-cell { cursor: default; padding: 0 8px !important; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .dt-cell:not(.t-formula):hover { background: var(--fill-subtle); cursor: pointer; }
 .dt-cell.t-number, .dt-cell.t-formula { font-variant-numeric: tabular-nums; }
-.dt-cell.t-number { text-align: right; }
+.dt-cell.t-number,.dt-cell.t-formula[data-numeric] { text-align: right; }
 .dt-cell.t-checkbox { text-align: center; }
 .dt-cell.editing { padding: 0 !important; box-shadow: inset 0 0 0 2px var(--accent); }
 .dt-text { overflow: hidden; text-overflow: ellipsis; }
 .dt-input { width: 100%; height: 32px; border: 0; outline: none; background: var(--card); padding: 0 10px; font: inherit; color: var(--ink); }
-.dt-cell.t-number .dt-input { text-align: right; }
+.dt-cell .dt-input, .team-table .dt td[style*="text-align"] > button { text-align: inherit; }
 .dt-err { color: var(--danger); font-size: var(--fs-xs); font-family: var(--mono); }
 .dt-box { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; border-radius: var(--r-xs); border: 1.5px solid var(--hairline-strong); vertical-align: middle; }
 .dt-box.on { background: var(--accent); border-color: var(--accent); color: var(--card); }

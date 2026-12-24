@@ -38,7 +38,7 @@ export function SheetTabs({ current, sheets, refresh }: {
   const remove = async () => {
     const next = sheets.find(s=>s.id!==current.id);
     if (!next || !await confirm.ask(t("删除工作表「{name}」？",{name:label(current)}), {
-      body:t("工作表会移入回收站。其他表中指向它的关联列也会删除，引用它的轻应用可能无法运行。"),
+      body:t("工作表会移入回收站，工作簿内的关联会保留。其他工作簿中指向它的关联列会删除，引用它的轻应用可能无法运行。"),
       confirm:t("删除"),danger:true
     })) return;
     try { await Tables.remove(current.id); navigate("/tables/"+next.id,{replace:true}); }

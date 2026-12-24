@@ -458,12 +458,13 @@ export function formatNumber(n: number, f?: NumberFormat): string {
   if (!Number.isFinite(n)) return "#VALUE!";
   const style = f?.style ?? "plain";
   const x = style === "percent" ? n * 100 : n;
+  const group=f?.grouping ?? (style==="currency");
   const d = f?.decimals;
   let s: string;
   if (d !== null && d !== undefined && d >= 0) {
-    s = localizedNumber(x,style==="currency",d);
+    s = localizedNumber(x,group,d);
   } else {
-    s = style === "currency" ? localizedNumber(x,true) : formatPlain(x);
+    s = group || style==="currency" ? localizedNumber(x,group) : formatPlain(x);
   }
   if (style === "percent") return `${s}%`;
   if (style === "currency") return `${f?.symbol || "¥"}${s}`;

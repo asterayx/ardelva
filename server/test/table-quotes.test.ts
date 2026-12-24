@@ -29,3 +29,11 @@ test("row, column and cell colors cascade independently and reject arbitrary CSS
   assert.deepEqual(resolvePaint(m,"d","a"),m["c/a"]);
   assert.ok(!validPaint({"r/a":{fill:"url(https://invalid.example)"}}));
 });
+
+test("alignment cascades independently and only accepts known values",()=>{
+  const map={"c/a":{align:"right"},"r/b":{align:"left"},"s/b/a":{ink:"#123456"}} as const;
+  assert.ok(validPaint(map));
+  assert.equal(resolvePaint(map,"b","a")?.align,"left");
+  assert.equal(resolvePaint({...map,"s/b/a":{align:"center"}},"b","a")?.align,"center");
+  assert.ok(!validPaint({"c/a":{align:"unset" as "left"}}));
+});

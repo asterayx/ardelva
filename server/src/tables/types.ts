@@ -23,6 +23,7 @@ export interface Choice {
 export const CHOICE_COLORS = ["gray", "red", "orange", "yellow", "green", "teal", "blue", "purple", "pink"];
 
 export interface NumberFormat {
+  grouping?: boolean;
   /// 小数位数（不设时按原样显示）
   decimals?: number | null;
   /// plain：普通；percent：0.25 显示成 25%；currency：前面加 symbol

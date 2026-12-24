@@ -358,3 +358,44 @@ test("颜色按视图与行列 ID 同步，改名及排序后保持，恢复默�
   await sync(a,server);
   assert.deepEqual(a.tables.get(t.id)?.views[0].paint,{});
 });
+
+test("恢复旧版单页删除时只补缺失的跨页引用，保留后续修改并同步",async()=>{
+  const {makeXlsx}=await import("../src/export/xlsx");
+  const {xlsxSheets}=await import("../src/attach/office");
+  const a=db(),server=db(),client=db(),svc=a.tables;
+  const sheets=await xlsxSheets(makeXlsx([
+    {name:"类别",rows:[["名称","毛利"],["甲",0.25],["乙",0.5]]},
+    {name:"产品",rows:[["商品","分类","利润","成本"],["灯","甲","=INDEX(类别!B:B,MATCH(B2,类别!A:A,0))",800]],
+      lists:[{sqref:"B2:B10",formula:"#REF!"}]},
+    {name:"汇总",rows:[["备注","合计"],["旧","=SUM(产品!D2:D2)"]]}
+  ],"价格"));
+  const {tables:[category,product,total]}=svc.importWorkbook("价格",sheets);
+  const range=product.columns.find(c=>c.sheetRange)!;
+  const fixed=total.columns.find(c=>c.type==="relation")!;
+  assert.ok(range && fixed);
+  await sync(a,server);
+  // Before the fix, deleting a sheet removed its incoming columns first.
+  svc.deleteColumn(product.id,range.id);
+  svc.deleteTable(category.id);
+  svc.updateRow(product.id,svc.rowsOf(product.id)[0].id,{成本:1234});
+  svc.deleteColumn(total.id,fixed.id);
+  svc.deleteTable(product.id);
+  svc.updateRow(total.id,svc.rowsOf(total.id)[0].id,{备注:"保留"});
+  svc.restoreTable(category.id);
+  svc.updateRow(category.id,svc.rowsOf(category.id)[0].id,{毛利:0.45});
+  svc.restoreTable(product.id);
+  const check=(s:TablesService)=>{
+    assert.equal(s.matrix(product.id).rows[0][2],0.45);
+    assert.equal(s.matrix(product.id).rows[0][3],1234);
+    assert.deepEqual(s.matrix(total.id).rows[0].slice(0,2),["保留",1234]);
+    assert.ok(s.get(product.id)!.views[0].hidden.includes(range.id));
+  };
+  check(svc);
+  await sync(a,server);
+  await sync(client,server);
+  check(client.tables);
+  svc.deleteTable(product.id);
+  svc.restoreTable(product.id);
+  check(svc);
+  assert.equal(svc.get(total.id)!.columns.filter(c=>c.id===fixed.id).length,1);
+});
