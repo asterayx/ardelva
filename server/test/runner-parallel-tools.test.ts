@@ -97,3 +97,24 @@ test("生成文件只在本轮完成时发布，保留两个压缩包的最新�
   assert.deepEqual(released,["a","b","c"]);
   assert.equal(finalOutputs(run,"额外提供 test-svg.png").length,3);
 });
+
+test("已读取的完整图集仅在同轮同帖纯 GET 时本地复用，不向外发送请求", async t => {
+  const {httpTool, galleryMetadata} = await import("../src/tools/http");
+  const base = "https://gallery.example";
+  const url = base+"/name/status/123";
+  const drafts = {"gallery:123:name":"12 张照片"};
+  const run = {convId:"c",drafts,status:"",pending:[],results:{},tainted:true,
+    calls:[{id:"q",name:"http_request",arguments:JSON.stringify({url,method:"GET"})}]} as unknown as RunRecord;
+  const r = runner(run);
+  (r as any).h.env.X_POST_API = base;
+  const fetch = t.mock.method(globalThis,"fetch",async()=>{throw Error("unexpected request")});
+  await r.executeCalls(run,[httpTool],new AbortController().signal);
+  assert.equal(fetch.mock.callCount(),0);
+  assert.deepEqual(run.pending,[]);
+  assert.match(run.results.q.text,/12 张照片/);
+  assert.equal(galleryMetadata({url:base+"/2/status/123"},base,drafts),"12 张照片");
+  for (const args of [{url,method:"POST"},{url,body:"x"},{url,headers:{a:"b"}},{url:url+"?data=x"},
+    {url:url+"4"},{url:url.replace("name","other")},{url:url.replace("example","example.invalid")}])
+    assert.equal(galleryMetadata(args,base,drafts),undefined);
+  assert.equal(galleryMetadata({url},base,{}),undefined);
+});
