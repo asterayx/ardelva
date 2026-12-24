@@ -65,7 +65,7 @@ export function TablesPage({ id, menu }: { id?: string; menu: ReactNode }) {
 
 function TablesHome({ menu }: { menu: ReactNode }) {
   const version = useTablesVersion((s) => s.list);
-  const [data, setData] = useState<{ tables: TableMeta[]; trash: TableMeta[]; suggestions?: Record<string, number> } | null>(null);
+  const [data, setData] = useState<Awaited<ReturnType<typeof Tables.directory>> | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [folder,setFolder]=useState("");
   const created=async(tb:TableMeta)=>{
@@ -80,7 +80,13 @@ function TablesHome({ menu }: { menu: ReactNode }) {
   const search = useSearch();
   useEffect(() => { if (new URLSearchParams(search).get("new") === "1") { setCreating(true); navigate("/tables", { replace: true }); } }, [search, navigate]);
   const file = useRef<HTMLInputElement>(null);
-  const load = useCallback(() => { Tables.list().then(setData).catch((e) => setError(errorText(e))); }, []);
+  const request=useRef(0);
+  const load=useCallback(()=>{
+    const seq=++request.current;
+    Tables.directory().then(result=>{
+      if(seq===request.current){setData(result);setError(null);}
+    }).catch(e=>{if(seq===request.current)setError(errorText(e));});
+  },[]);
   useEffect(load, [load, version]);
 
   /// 先看预览，调整（或请助理整理）后再导入
@@ -241,7 +247,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   // device mode each separate request otherwise reopens the SQLite database.
   useEffect(() => {
     let active=true;
-    Tables.list().then(r=>{
+    Tables.active().then(r=>{
       if (!active) return;
       setAllTables(r.tables);
       const current=r.tables.find(t=>t.id===id);
@@ -449,9 +455,17 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
       { label: t("移动到文件夹…"), run:()=>setMove(meta.workbook?.folder??"") },
       { label: t("改名"), icon: Pencil, run: () => setEditingName(true) },
       {
-        label: meta.workbook ? t("删除工作表") : t("删除表格"), icon: Trash2, danger: true, run: async () => {
-          if (!await confirm.ask(meta.workbook ? t("删除工作表「{name}」？",{name:meta.workbook.sheet}) : t("删除表格「{name}」？", { name: meta.name }), { body: t("会放进回收站，30 天内可以在表格列表里恢复。别的表关联到它的列会一起删除。"), confirm: t("删除"), danger: true })) return;
-          try { await Tables.remove(id); navigate("/tables"); } catch (e) { toast(errorText(e)); }
+        label: meta.workbook ? t("删除整个工作簿") : t("删除表格"), icon: Trash2, danger: true, run: async () => {
+          const book=meta.workbook;
+          const title=book?t("删除整个工作簿「{name}」？",{name:book.name}):t("删除表格「{name}」？",{name:meta.name});
+          const body=book?t("全部 {n} 张工作表将一起移入回收站，30 天内可整本恢复。其他表中指向它们的关联列会删除，引用它们的轻应用可能无法运行。",{n:sheets.length}):
+            t("会放进回收站，30 天内可以在表格列表里恢复。别的表关联到它的列会一起删除。");
+          if(!await confirm.ask(title,{body,confirm:book?t("删除整个工作簿"):t("删除"),danger:true}))return;
+          try {
+            if(book)await Tables.removeBook(id,sheets.map(s=>s.id));
+            else await Tables.remove(id);
+            navigate("/tables",{replace:true});
+          } catch(e){toast(errorText(e));}
         },
       },
     ]);

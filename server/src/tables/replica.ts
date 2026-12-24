@@ -46,6 +46,7 @@ function valid(item: Change) {
     const d = item.definition;
     return /^t[a-z0-9]{9}$/.test(item.id) && d && typeof d.name === "string" && !!d.name.trim() && d.name.length <= 120 &&
       (d.workbook === undefined || (!!d.workbook && typeof d.workbook.id === "string" && /^w[a-z0-9]{9}$/.test(d.workbook.id) &&
+        (d.workbook.trashBatch===undefined || (item.deleted && typeof d.workbook.trashBatch==="string" && /^b[a-z0-9]{9}$/.test(d.workbook.trashBatch))) &&
         (d.workbook.folder===undefined || (typeof d.workbook.folder==="string" && d.workbook.folder.length<=240 &&
           !d.workbook.folder.split("/").some(s=>s==="."||s===".."||/[\\\x00-\x1f]/.test(s)))) &&
         typeof d.workbook.name === "string" && !!d.workbook.name.trim() && d.workbook.name.length <= 100 &&

@@ -899,3 +899,29 @@ test("调整行序后合计仍引用原记录，恢复同名工作表时避免�
   assert.equal(restored.workbook?.name,"新盘点");
   assert.equal(restored.workbook?.sheet,"备注 (2)");
 });
+
+test("目录按整本删除批次计数，旧的单页删除独立，过期的删除确认不影响新工作表",async()=>{
+  const {svc}=service();
+  const a=svc.createTable({name:"报价"});
+  const b=svc.addSheet(a.id,"价格");
+  const old=svc.addSheet(a.id,"旧版");
+  svc.deleteTable(old.id);
+  const single=svc.createTable({name:"保留"});
+  const call=async(path:string,ids?:string[])=>{
+    const url=new URL("https://local/tables"+path);
+    return svc.handleHTTP(new Request(url,ids?{method:"DELETE",body:JSON.stringify({sheets:ids})}:{}),url.pathname.slice(1).split("/"),url);
+  };
+  const path="/"+b.id+"/workbook";
+  assert.equal((await call(path,[b.id])).status,409);
+  assert.equal(svc.list().length,3);
+  assert.equal((await call(path,[b.id,a.id])).status,200);
+  const page=await (await call("?directory=1")).json() as {tables:{id:string;columnCount:number}[];trash:{name:string;id:string}[]};
+  assert.deepEqual(page.tables.map(t=>t.id),[single.id]);
+  assert.equal(page.tables[0].columnCount,single.columns.length);
+  assert.ok(!("columns" in page.tables[0]));
+  assert.equal(page.trash.length,2);
+  svc.restoreTable(page.trash.find(t=>t.name==="报价")!.id);
+  assert.deepEqual(svc.sheets(svc.get(a.id)!).map(t=>t.id),[a.id,b.id]);
+  assert.deepEqual(svc.trash().map(t=>t.id),[old.id]);
+  assert.equal(svc.get(b.id)?.workbook?.trashBatch,undefined);
+});

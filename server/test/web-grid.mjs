@@ -226,6 +226,36 @@ try {
   await grid.getByText("记录 86", { exact: true }).waitFor();
   assert.ok(Math.abs((await grid.locator("th.dt-first").boundingBox()).y - (await grid.boundingBox()).y) < 2);
   assert.ok(await grid.evaluate(el => el.scrollLeft > 0 && el.scrollTop > 0));
+  // The table menu removes a whole book. A tab menu only removes that sheet.
+  await page.setViewportSize({width:1366,height:768});
+  const remove=async label=>{
+    await button("更多").last().click();
+    await page.getByRole("menuitem",{name:label,exact:true}).click();
+    const dialog=page.getByRole("dialog");
+    await dialog.getByRole("button",{name:label==="删除表格"?"删除":label,exact:true}).click();
+    await page.locator(".dt-trash").waitFor();
+  };
+  const entry=page.locator(".dt-home-row").filter({hasText:"迭代计划"});
+  const restore=async()=>{
+    await page.locator(".dt-trash .side-group-toggle").click();
+    await page.locator(".dt-trash").getByRole("button",{name:"恢复",exact:true}).click();
+    await entry.waitFor();
+  };
+  await remove("删除表格");
+  assert.equal(await entry.count(),0);
+  await restore();
+  await page.evaluate(async id=>{
+    const {api}=await import("/web/lib/api.ts");
+    await api("POST","/tables/"+id+"/sheets",{name:"费用明细"});
+  },id);
+  await page.goto(dev.base+"/tables/"+id);
+  await page.locator(".sheet-strip").getByText("费用明细").waitFor();
+  await remove("删除整个工作簿");
+  await page.reload();
+  await page.locator(".dt-trash").getByText("最近删除（1）").waitFor();
+  assert.equal(await entry.count(),0);
+  await restore();
+  await entry.getByText("2 张工作表").waitFor();
   console.log("✓ grid window, row metrics, IME, navigation, resize, mobile selection and sticky header");
 } finally {
   await browser.close();

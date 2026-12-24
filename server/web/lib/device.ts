@@ -222,7 +222,7 @@ export async function executeLocal(store:Store,path:string,init:RequestInit,apps
 
 export async function commitLocal(store:Store,db:Database,writes:Map<string,unknown>,includeTables:boolean) {
       const catalog=includeTables?await (await deviceRequest(
-        new Request("https://device.invalid/tables"),sqlAdapter(db),{},()=>{},"UTC")).text():undefined;
+        new Request("https://device.invalid/tables?active=1"),sqlAdapter(db),{},()=>{},"UTC")).text():undefined;
       let definitions:Record<string,string>|undefined;
       if(catalog){
         const {tables}=JSON.parse(catalog) as {tables:TableMeta[]};

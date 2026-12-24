@@ -3,7 +3,7 @@ import {ArrowDown,ArrowUp,ChevronLeft,Folder,Table2} from "lucide-react";
 import {Link} from "wouter";
 import {compareNames,isReadme} from "../lib/libraryOrder";
 import {t} from "../lib/i18n";
-import {workbookList,type TableMeta} from "../lib/tables";
+import {workbookList,type DirectoryTable} from "../lib/tables";
 import {formatTime} from "./common";
 
 type Field="name"|"mtime"|"size";
@@ -30,7 +30,7 @@ export function DirectoryBack({path,go}:{path:string;go:(folder:string)=>void}){
   </button>:null;
 }
 
-export function BookDirectory({tables,path,go,suggestions}:{tables:TableMeta[];path:string;go:(s:string)=>void;suggestions?:Record<string,number>}){
+export function BookDirectory({tables,path,go,suggestions}:{tables:DirectoryTable[];path:string;go:(s:string)=>void;suggestions?:Record<string,number>}){
   const {compare,header}=useDirectoryOrder();
   const books=workbookList(tables);
   const prefix=path?path+"/":"";
@@ -51,7 +51,7 @@ export function BookDirectory({tables,path,go,suggestions}:{tables:TableMeta[];p
     {header(true)}
     {[...folders.values(),...entries].sort(compare).map(b=>{
       const cells=<><span className="directory-name">{b.dir?<Folder size={17}/>:<Table2 size={17}/>}
-        <span><b>{b.name}</b>{!b.dir && <small>{b.workbook?t("{n} 张工作表",{n:b.sheets.length}):t("{n} 列",{n:b.columns.length})}
+        <span><b>{b.name}</b>{!b.dir && <small>{b.workbook?t("{n} 张工作表",{n:b.sheets.length}):t("{n} 列",{n:b.columnCount})}
           {b.description && " · "+b.description}{!!suggestions?.[b.id] && " · "+t("{n} 条记录建议",{n:suggestions[b.id]})}</small>}</span></span>
         <span>{formatTime(b.mtime)}</span><span>{b.size.toLocaleString()}</span></>;
       return b.dir?<button key={"folder/"+b.name} className="directory-line" onClick={()=>go(prefix+b.name)}>{cells}</button>:

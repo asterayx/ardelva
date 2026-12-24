@@ -56,6 +56,7 @@ final class TableListStore {
     private(set) var loaded = false
     private var observer: NSObjectProtocol?
     private var loading = false
+    private var refreshPending = false
 
     private init() {
         observer = NotificationCenter.default.addObserver(forName: .tablesChanged, object: nil, queue: .main) { [weak self] _ in
@@ -64,13 +65,18 @@ final class TableListStore {
     }
 
     func refresh() async {
-        guard !loading else { return }
+        if loading { refreshPending = true; return }
         loading = true
         defer { loading = false }
-        let (status, json) = await TablesBridge.forward(method: "GET", path: "/tables", body: nil, base64: nil)
-        guard status == 200, let data = json.data(using: .utf8), let list = try? JSONDecoder().decode(List.self, from: data) else { return }
-        tables = list.tables
-        loaded = true
+        repeat {
+            refreshPending = false
+            let (status, json) = await TablesBridge.forward(method: "GET", path: "/tables", body: nil, base64: nil)
+            if !refreshPending, status == 200, let data = json.data(using: .utf8),
+               let list = try? JSONDecoder().decode(List.self, from: data) {
+                tables = list.tables
+                loaded = true
+            }
+        } while refreshPending
     }
 }
 

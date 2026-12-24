@@ -10,7 +10,7 @@ import { ArrowUpRight, ChevronDown, Cloud, HardDrive, Table2, Search, X } from "
 import { auth } from "../../lib/api";
 import { t } from "../../lib/i18n";
 import { useNotes, type NoteMeta } from "../../lib/notes";
-import { Tables, workbookList, useTablesVersion, type TableMeta } from "../../lib/tables";
+import { Tables, workbookList, useTablesVersion, type DirectoryTable } from "../../lib/tables";
 import { useSidebar } from "../../lib/sidebar";
 import { LibraryTabs } from "./LibraryTabs";
 import { chooseLibrary, useLibrarySelection, useLibraryTab } from "../../lib/libraryNavigation";
@@ -200,11 +200,11 @@ export function PersonalTags({
 export function SideTables({ location,directory=false }: { location: string;directory?:boolean }) {
   const [folder,setFolder]=useState("");
   const version = useTablesVersion((s) => s.list);
-  const [list, setList] = useState<TableMeta[] | null>(null);
+  const [list, setList] = useState<DirectoryTable[] | null>(null);
   const [, navigate] = useLocation();
   useEffect(() => {
     let live = true;
-    Tables.list()
+    Tables.directory()
       .then((r) => live && setList(r.tables))
       .catch(() => live && setList([]));
     return () => {

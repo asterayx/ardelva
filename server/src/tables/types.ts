@@ -89,6 +89,8 @@ export interface TableView extends Presentation {
 // A standalone table is an implicit one-sheet workbook. The sheet keeps its
 // original table ID and view IDs when grouped, including all app bindings.
 export interface WorkbookMembership {
+  /** Only sheets trashed together share this token. */
+  trashBatch?: string;
   folder?: string;
   id: string;
   name: string;

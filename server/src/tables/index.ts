@@ -278,10 +278,10 @@ export class TablesService extends TableReader {
     return s;
   }
 
-  private metadata(since = -1) {
+  private metadata(since = -1, deleted?:0|1) {
     return this.d.sql.exec<TableRowDB>(`SELECT t.*,COUNT(r.id) row_count FROM tbl_tables t
       LEFT JOIN tbl_rows r ON r.table_id=t.id AND r.deleted=0
-      WHERE t.seq>? GROUP BY t.id ORDER BY t.seq`,since).toArray();
+      WHERE t.seq>? ${deleted===undefined?"":"AND t.deleted="+deleted} GROUP BY t.id ORDER BY t.seq`,since).toArray();
   }
 
   private parseTable(r: TableRowDB): TableMeta & { deleted: number } {
@@ -293,25 +293,48 @@ export class TablesService extends TableReader {
     };
   }
 
-  private allMeta(): Map<string, TableMeta & { deleted?: number }> {
+  private activeMeta(): Map<string, TableMeta & { deleted?: number }> {
     if (!this.metaCache) {
-      this.metaCache = new Map(this.metadata().map((r) => [r.id, this.parseTable(r)]));
+      this.metaCache = new Map(this.metadata(-1,0).map((r) => [r.id, this.parseTable(r)]));
     }
     return this.metaCache;
   }
 
   /// 没删除的表，按名字排序
   list(): TableMeta[] {
-    return [...this.allMeta().values()].filter((t) => !t.deleted).map(strip).sort((a, b) => a.name.localeCompare(b.name, "zh"));
+    return [...this.activeMeta().values()].filter((t) => !t.deleted).map(strip).sort((a, b) => a.name.localeCompare(b.name, "zh"));
   }
 
   /// 回收站里的表（删除时间放在 mtime）
   trash(): TableMeta[] {
-    return [...this.allMeta().values()].filter((t) => t.deleted).map(strip).sort((a, b) => b.mtime - a.mtime);
+    return this.metadata(-1,1).map(r=>strip(this.parseTable(r))).sort((a,b)=>b.mtime-a.mtime);
+  }
+
+  // Directory views never need the per-row formula plans or view definitions.
+  private directory() {
+    const rows=this.d.sql.exec<{id:string;name:string;description:string;mtime:number;deleted:number;
+      workbook:string|null;rows:number;columnCount:number}>(`SELECT id,name,description,mtime,deleted,workbook,
+      CASE WHEN workbook IS NULL THEN json_array_length(columns) ELSE 0 END AS columnCount,
+      (SELECT count(*) FROM tbl_rows WHERE table_id=t.id AND deleted=0) AS rows FROM tbl_tables t`).toArray();
+    const items=rows.map(({workbook,...r})=>({...r,workbook:workbook?JSON.parse(workbook) as TableMeta["workbook"]:undefined}));
+    const tables=items.filter(r=>!r.deleted).sort((a,b)=>a.name.localeCompare(b.name,"zh"));
+    const trash:typeof items=[];
+    const batches=new Map<string,typeof items[number]>();
+    for(const r of items.filter(r=>r.deleted)){
+      const book=r.workbook;
+      if(!book?.trashBatch){trash.push(r);continue;}
+      const key=book.id+"/"+book.trashBatch;
+      const first=batches.get(key);
+      if(first){first.rows+=r.rows;continue;}
+      r.name=book.name;
+      batches.set(key,r);
+      trash.push(r);
+    }
+    return {tables,trash:trash.sort((a,b)=>b.mtime-a.mtime),seq:this.seq(),suggestions:this.suggestionCounts()};
   }
 
   get(id: string): TableMeta | null {
-    const t = this.allMeta().get(id);
+    const t = this.activeMeta().get(id);
     return t && !t.deleted ? strip(t) : null;
   }
 
@@ -485,30 +508,61 @@ export class TablesService extends TableReader {
   }
 
   deleteTable(id: string): void {
-    const t = this.need(id);
-    // 别的表里指向它的反向关联列一起删掉
-    for (const other of this.list()) {
-      if (other.id === t.id) continue;
-      for (const c of other.columns) {
-        if (c.type === "relation" && c.target && "table" in c.target && c.target.table === t.id) this.deleteColumn(other.id, c.id, { skipInverse: true });
+    this.trashSheets([this.need(id)]);
+  }
+
+  deleteWorkbook(id:string, expected:string[]) {
+    const current=this.need(id);
+    const sheets=this.sheets(current);
+    // Never include a sheet added after the user confirmed the deletion.
+    if(!current.workbook || !Array.isArray(expected) || expected.length!==sheets.length ||
+       sheets.some(s=>!expected.includes(s.id))) throw new TableError("表格已变化，请重新加载。",409);
+    this.trashSheets(sheets,shortId("b"));
+  }
+
+  private trashSheets(sheets:TableMeta[],batch?:string) {
+    const ids=new Set(sheets.map(s=>s.id));
+    // Keep relationships inside the deleted group intact for restoration.
+    for(const other of this.list()){
+      if(ids.has(other.id))continue;
+      for(const c of other.columns){
+        if(c.type==="relation" && c.target && "table" in c.target && ids.has(c.target.table))
+          this.deleteColumn(other.id,c.id,{skipInverse:true});
       }
     }
-    // 自己表里指向别的表的关联列：只去掉对方的反向列（自己的数据留着，恢复时不再双向）
-    const cur = this.get(t.id)!;
-    const cols = cur.columns.map((c) => (c.type === "relation" && c.inverse ? { ...c, inverse: null } : c));
-    this.saveTable({ ...cur, columns: cols });
-    const seq = this.nextSeq();
-    this.d.sql.exec("UPDATE tbl_tables SET deleted = 1, seq = ?, mtime = ? WHERE id = ?", seq, Date.now(), t.id);
-    this.metaCache = null;
-    this.cache.delete(t.id);
-    this.d.removedTable?.(t.id);
-    for (const view of t.views) this.d.removedView?.(t.id + ":" + view.id);
-    this.d.changed(null, seq);
+    const now=Date.now();
+    for(const sheet of sheets){
+      const t=this.need(sheet.id);
+      const columns=t.columns.map(c=>c.type==="relation" && c.inverse &&
+        !(c.target && "table" in c.target && ids.has(c.target.table)) ? {...c,inverse:null} : c);
+      const book=batch?{...t.workbook!,trashBatch:batch}:t.workbook;
+      this.d.sql.exec(`UPDATE tbl_tables SET deleted=1, rev=rev+1, seq=?, mtime=?, columns=?, workbook=? WHERE id=?`,
+        this.nextSeq(),now,JSON.stringify(columns),book?JSON.stringify(book):null,t.id);
+      this.cache.delete(t.id);
+    }
+    this.metaCache=null;
+    for(const t of sheets){
+      this.d.removedTable?.(t.id);
+      for(const view of t.views)this.d.removedView?.(t.id+":"+view.id);
+    }
+    this.d.changed(null,this.seq());
   }
 
   restoreTable(id: string): TableMeta {
-    const t = this.allMeta().get(id);
-    if (!t || !t.deleted) throw new TableError("回收站里没有这张表", 404);
+    const selected=this.d.sql.exec<TableRowDB>(
+      "SELECT *,0 AS row_count FROM tbl_tables WHERE deleted=1 AND id=?",id).toArray()[0];
+    const t=selected && strip(this.parseTable(selected));
+    if(!t)throw new TableError("回收站里没有这张表",404);
+    const book=t.workbook;
+    const group=book?.trashBatch ? this.d.sql.exec<TableRowDB>(
+      `SELECT *,0 AS row_count FROM tbl_tables WHERE deleted=1 AND json_extract(workbook,'$.id')=?
+        AND json_extract(workbook,'$.trashBatch')=?`,book.id,book.trashBatch).toArray().map(r=>strip(this.parseTable(r))) : [t];
+    if(this.list().length+group.length>LIMITS.tables)throw new TableError(`最多 ${LIMITS.tables} 张表格`);
+    for(const sheet of group)this.restoreSheet(sheet);
+    return this.need(id);
+  }
+
+  private restoreSheet(t:TableMeta) {
     if (t.workbook) {
       const siblings = this.sheets(t);
       const labels = new Set(siblings.map(s=>s.workbook!.sheet.toLowerCase()));
@@ -517,7 +571,8 @@ export class TablesService extends TableReader {
         const suffix = " ("+i+")";
         sheet = [...t.workbook.sheet].slice(0,31-suffix.length).join("")+suffix;
       }
-      return this.saveSheet(strip(t), {...t.workbook,sheet,name:siblings[0]?.workbook?.name ?? t.workbook.name,folder:siblings.length?siblings[0].workbook?.folder:t.workbook.folder});
+      const {trashBatch:_,...membership}=t.workbook;
+      return this.saveSheet(t, {...membership,sheet,name:siblings[0]?.workbook?.name ?? t.workbook.name,folder:siblings.length?siblings[0].workbook?.folder:t.workbook.folder});
     }
     const name = this.uniqueTableName(t.name, t.id);
     const saved = this.saveTable({ ...strip(t), name });
@@ -528,15 +583,15 @@ export class TablesService extends TableReader {
   /// 回收站里超过 30 天的表彻底删除
   /// 回收站里的表、删掉的行留的墓碑最早什么时候到期（alarm 按它安排）；没有时为 null
   nextPurgeAt(): number | null {
-    const tables = this.trash().map((t) => t.mtime);
+    const oldest=this.d.sql.exec<{m:number|null}>("SELECT MIN(mtime) AS m FROM tbl_tables WHERE deleted=1").one().m;
     const row = this.d.sql.exec<{ m: number | null }>("SELECT MIN(mtime) AS m FROM tbl_rows WHERE deleted = 1").toArray()[0]?.m ?? null;
-    const all = [...tables, ...(row != null ? [row] : [])];
+    const all = [oldest,row].filter((m):m is number=>m!=null);
     return all.length ? Math.min(...all) + TRASH_DAYS * 86400_000 + 1 : null;
   }
 
   purgeExpired(now = Date.now()): number {
     this.journal?.prune(now);
-    const old = this.trash().filter((t) => now - t.mtime > TRASH_DAYS * 86400_000);
+    const old = this.d.sql.exec<{id:string}>("SELECT id FROM tbl_tables WHERE deleted=1 AND mtime<?",now-TRASH_DAYS*86400_000).toArray();
     for (const t of old) {
       this.d.sql.exec("DELETE FROM tbl_removed WHERE owner=?", t.id);
       this.d.sql.exec("INSERT OR REPLACE INTO tbl_removed(id,owner,seq) VALUES(?,NULL,?)",t.id,this.nextSeq());
@@ -2279,7 +2334,8 @@ export class TablesService extends TableReader {
     const m = req.method;
     const body = async <T = Record<string, any>>() => (await req.json().catch(() => ({}))) as T;
     if (seg.length === 1) {
-      if (m === "GET") return json({ tables: this.list(), trash: this.trash(), seq: this.seq(), suggestions: this.suggestionCounts() });
+      if(m==="GET" && url.searchParams.get("directory")==="1")return json(this.directory());
+      if (m === "GET") return json({ tables: this.list(), trash: url.searchParams.get("active")==="1"?[]:this.trash(), seq: this.seq(), suggestions: this.suggestionCounts() });
       if (m === "POST") {
         const b = await body();
         return json(this.createTable({ name: b.name, description: b.description, columns: Array.isArray(b.columns) ? b.columns : undefined }));
@@ -2338,6 +2394,10 @@ export class TablesService extends TableReader {
       const input=await body();
       if (typeof input.folder!=="string") throw new TableError("文件夹路径无效");
       return json(this.moveBook(id,input.folder));
+    }
+    if(seg.length===3 && seg[2]==="workbook" && m==="DELETE"){
+      this.deleteWorkbook(id,(await body()).sheets);
+      return json({ok:true});
     }
     if (seg.length === 3 && seg[2] === "workbook" && m === "PATCH")
       return json(this.renameWorkbook(id,String((await body()).name ?? "")));
