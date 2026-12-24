@@ -32,7 +32,11 @@ try {
     assert.equal((await first.boundingBox()).height, height);
   };
   await checkHeight(30);
-  assert.equal(await first.evaluate(el=>getComputedStyle(el).fontSize),"13px");
+  const checkFont=async()=>{
+    for(const cell of [first,grid.locator(".dt-th").first(),grid.locator(".t-number").first()])
+      assert.equal(await cell.evaluate(el=>getComputedStyle(el).fontSize),"12px");
+  };
+  await checkFont();
   const controls=page.locator(".dt-controls");
   assert.ok((await controls.boundingBox()).height<56);
   const tint=async(scope,kind,color)=>{
@@ -178,6 +182,7 @@ try {
   await button("选择行").click();
   await first.waitFor();
   await checkHeight(50);
+  await checkFont();
   const trace = page.context().tracing;
   await trace.start({ screenshots: true, snapshots: true });
   try {
