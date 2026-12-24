@@ -1,3 +1,4 @@
+import {paintStyle,useTablePaint} from "./TablePaint";
 import { SheetMembers } from "./MemberTree";
 import {TableGrid, useGridDensity} from "./TableGrid";
 import { fitContentWidths } from "./contentWidths";
@@ -244,7 +245,7 @@ function SheetEditor({
       const natural = Object.fromEntries(visibleFields.map(f => {
         context.font = `600 13px ${family}`;
         let width = context.measureText(f.name).width + 54; // padding, type and sort icons
-        context.font = `400 13.5px ${family}`;
+        context.font = `400 13px ${family}`;
         for (const r of rows) {
           const value = cell(r, f) || "—";
           for (const line of value.split(/\r?\n/))
@@ -288,7 +289,12 @@ function SheetEditor({
     if(grid.current)grid.current.scrollTop=firstRow*density.height;
   },[density.height]);
   const [group, groupBy] = useState(sheet.presentation?.groupBy??"");
-  const presentation={layout,groupBy:group,widths};
+  const [colors,setColors]=useState(sheet.presentation?.paint);
+  const presentation={layout,groupBy:group,widths,paint:colors};
+  const paint=useTablePaint(colors,next=>{
+    setColors(next);
+    void run("view",{query:sheet.view??"",presentation:{...sheet.presentation,paint:next}});
+  });
   const groupField =
     visibleFields.find((f) => f.id === group) ??
     visibleFields.find((f) => (layout === "calendar" ? f.type === "date" : f.type === "select")) ??
@@ -391,7 +397,7 @@ function SheetEditor({
             aria-label={t("视图")}
             onChange={(e)=>{
               const v=sheet.views.find(x=>x.id===e.target.value);
-              mode(v?.layout??"grid");groupBy(v?.groupBy??"");resize(v?.widths??{});
+              mode(v?.layout??"grid");groupBy(v?.groupBy??"");resize(v?.widths??{});setColors(v?.paint??sheet.presentation?.paint);
               patch({view:e.target.value});
             }}
           >
@@ -410,6 +416,7 @@ function SheetEditor({
           placeholder={t("筛选记录")}
           onChange={(e) => filter(e.target.value)}
         />
+        {layout==="grid" && !s.demoReader && !item.directory && paint.control}
         {layout==="grid" && density.control}
         {(!s.demoReader||!!selectFields.length)&&<button type="button" className="btn sm team-tool-toggle" aria-expanded={tools}
           aria-label={t("表格工具")} title={t("表格工具")} onClick={() => expand(!tools)}>
@@ -428,6 +435,7 @@ function SheetEditor({
           </button>
         )}
       </div>
+      {paint.dialog}
       <div className="team-line team-tools" data-open={tools}>
         {!s.demoReader&&<button className="btn sm" onClick={() => run("view", { query: q,presentation })}>
           {t("保存个人筛选")}
@@ -677,7 +685,7 @@ function SheetEditor({
           <TableGrid columns={gridFields} rows={rows.slice(windowStart,windowEnd)}
             view={{id:params.view,name:"",hidden:[],filters:[],sorts:params.sort?[{column:params.sort,desc:params.desc}]:selectedView?.sorts??[],widths:displayWidths}}
             indexWidth={manage?40:compact||item.directory?48:138} endWidth={admin?78:0} indexHeader={<th aria-label={compact||item.directory?t("行记录"):t("行归属")}>{manage?t("编辑"):compact||item.directory?"#":t("行归属")}</th>} endHeader={admin?<th/>:undefined}
-            onColumnMenu={(_,f)=>patch({sort:f.id,desc:params.sort===f.id&&!params.desc})}
+            onColumnMenu={(_,f)=>paint.active?paint.open({col:f.id,label:f.name}):patch({sort:f.id,desc:params.sort===f.id&&!params.desc})}
             onResize={(id,w)=>resize(old=>({...old,[id]:w}))}
             before={!!windowStart && <tr aria-hidden="true" style={{height:windowStart*density.height}}/>}
             footer={windowEnd<rows.length&&<tr aria-hidden="true" style={{height:(rows.length-windowEnd)*density.height}}/>}
@@ -691,10 +699,10 @@ function SheetEditor({
                       {!item.directory && !r.deleted && <TeamActivity {...{ base, item, s, row: r, fields: visibleFields }} />}
                     </td>
                     {gridFields.map((f) => (
-                      <td key={f.id} data-kind={f.type}>
+                      <td key={f.id} data-kind={f.type} style={paintStyle(colors,r.id,f.id)}>
                         <button
                           aria-label={f.name + " " + (sheet.offset+i + 1)}
-                          disabled={!!r.deleted || (!item.directory && !editable(f))}
+                          disabled={!!r.deleted || (!paint.active && !item.directory && !editable(f))}
                           title={cell(r, f)}
                           onContextMenu={(e) => {
                             if(item.directory)return;
@@ -707,7 +715,7 @@ function SheetEditor({
                             });
                           }}
                           className={low(r, f) ? "team-low" : ""}
-                          onClick={() => edit(r, f)}
+                          onClick={() => paint.active?paint.open({row:r.id,col:f.id,label:f.name+" · "+String(cell(r,f)??"")}):edit(r,f)}
                         >
                           {["select", "multi", "checkbox"].includes(f.type) ? (
                             <CellView

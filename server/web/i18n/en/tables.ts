@@ -1,5 +1,15 @@
 // 表格页（ui/Tables.tsx、ui/TableLinks.tsx）
 export const tables: Record<string, string> = {
+  "每日参考汇率":"Daily reference rate",
+  "单元格":"Cell",
+  "整列":"Entire column",
+  "整列颜色":"Column colors",
+  "表格颜色":"Table colors",
+  "文字颜色":"Text color",
+  "背景色":"Background color",
+  "单元格颜色优先，其次是行、列。恢复默认后沿用下层颜色。":"Cell colors override row colors, then column colors. Default inherits the underlying color.",
+  "颜色设置过多，请先清除部分颜色":"Remove some colors before adding more",
+  "点选单元格或列标题设置颜色，点此取消":"Select a cell or column heading to color it. Tap here to cancel.",
   "搜索选项": "Search options",
   "范围内没有匹配的选项": "No matching options in this range",
   "选项来源": "Option source",

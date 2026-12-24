@@ -1,3 +1,4 @@
+import {validPaint} from "./paint";
 import {validChoiceRange} from "./choiceRange";
 import {validOp} from "./special";
 import type { Changes, TableJournal } from "./activity";
@@ -62,7 +63,7 @@ function valid(item: Change) {
         (!c.formula || typeof c.formula === "string")) &&
       new Set(d.columns.map(c => c.id)).size === d.columns.length &&
       Array.isArray(d.views) && d.views.length <= LIMITS.views &&
-      d.views.every(v => v && typeof v.id === "string" && typeof v.name === "string" && Array.isArray(v.filters) && Array.isArray(v.sorts) && Array.isArray(v.hidden));
+      d.views.every(v => v && (v.paint===undefined || validPaint(v.paint)) && typeof v.id === "string" && typeof v.name === "string" && Array.isArray(v.filters) && Array.isArray(v.sorts) && Array.isArray(v.hidden));
   }
   return /^r[a-z0-9]{9}$/.test(item.id) && /^t[a-z0-9]{9}$/.test(item.table) && Number.isFinite(item.ord) &&
     item.values && typeof item.values === "object" && !Array.isArray(item.values) &&

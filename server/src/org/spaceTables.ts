@@ -109,6 +109,9 @@ export class SpaceTables {
     const stored=personal===undefined?undefined:this.db.exec<{settings:string}>(
       "SELECT settings FROM user_layouts WHERE item=? AND user=?",this.item,this.actor).toArray()[0];
     const layout=presentation(stored?JSON.parse(stored.settings):c.presentation,fields);
+    // Shared formatting must not reveal IDs of rows hidden by owner-only access.
+    if (layout.paint && !stored && c.ownOnly && !this.admin)
+      layout.paint=Object.fromEntries(Object.entries(layout.paint).filter(([key])=>key.startsWith("c/")));
     const query = typeof b.query === "string" ? b.query.slice(0, 200) : "";
     const sort = fields.find((f) => f.id === b.sort)?.id ?? "",
       desc = !!b.desc;
