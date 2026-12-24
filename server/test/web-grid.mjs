@@ -31,7 +31,9 @@ try {
     await first.waitFor();
     assert.equal((await first.boundingBox()).height, height);
   };
-  await checkHeight(30);
+  await checkHeight(28);
+  assert.equal((await first.boundingBox()).width,156);
+  assert.equal((await grid.locator("td.t-number").first().boundingBox()).width,100);
   const checkFont=async()=>{
     for(const cell of [first,grid.locator(".dt-th").first(),grid.locator(".t-number").first()])
       assert.equal(await cell.evaluate(el=>getComputedStyle(el).fontSize),"12px");
@@ -67,7 +69,7 @@ try {
   },id);
   await page.reload();
   await checkPaint();
-  await grid.evaluate(el=>el.scrollTop=600);
+  await grid.evaluate(el=>el.scrollTop=560);
   await button("切换宽松行高").click();
   await page.waitForFunction(()=>Math.abs(document.querySelector(".dt-wrap").scrollTop-800)<2);
   await button("切换紧凑行高").click();
@@ -111,7 +113,15 @@ try {
   await page.keyboard.press("ArrowLeft");
   await page.keyboard.press("F2");
   const input = grid.locator(".dt-input");
+  await input.fill("abc\ndef");
+  await input.evaluate(el=>el.setSelectionRange(5,5));
+  for(const [key,pos] of [["ArrowLeft",4],["ArrowRight",5],["ArrowUp",1],["ArrowDown",5]]){
+    await input.press(key);
+    assert.equal(await first.locator(".dt-input:focus").evaluate(el=>el.selectionStart),pos);
+  }
   await input.fill("拼音");
+  await input.dispatchEvent("keydown", { key: "Tab", isComposing: true });
+  assert.equal(await first.locator(".dt-input:focus").count(),1);
   await input.dispatchEvent("keydown", { key: "Enter", isComposing: true });
   assert.equal(await input.count(), 1);
   await input.press("Escape");
@@ -131,6 +141,12 @@ try {
   await page.waitForFunction(()=>document.querySelector("td.dt-first")?.textContent==="");
   await first.click();
   await input.fill("改名");
+  await input.press("Tab");
+  assert.equal(await grid.locator(".t-number .dt-input:focus").count(),1);
+  await input.press("Tab");
+  assert.equal(await grid.locator(".editing").evaluate(el=>el.cellIndex),4);
+  await input.press("Shift+Tab");
+  assert.equal(await grid.locator(".t-number .dt-input:focus").count(),1);
   await input.press("Enter");
   await grid.getByText("改名", { exact: true }).waitFor();
   await first.click();
@@ -205,7 +221,7 @@ try {
   await checkHeight(50);
   assert.equal(await width(), old + 40);
   await button("切换紧凑行高").click();
-  await checkHeight(40);
+  await checkHeight(38);
   await grid.evaluate(el => { el.scrollTop = el.scrollHeight; el.scrollLeft = 80; });
   await grid.getByText("记录 86", { exact: true }).waitFor();
   assert.ok(Math.abs((await grid.locator("th.dt-first").boundingBox()).y - (await grid.boundingBox()).y) < 2);
