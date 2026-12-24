@@ -267,7 +267,7 @@ export function webTool(config: UserConfig): AgentToolDef {
       let out = `来源：${url.toString()}（${page.source}）\n`;
       if (page.title) out += `标题：${page.title}\n`;
       const text = readDocument(out, page.document ?? page.content, args);
-      if (page.photos && ctx.docDeps && requestedGallery(url, ctx.userText ?? "")) return gallery(page.photos, ctx, text);
+      if (page.photos && ctx.docDeps && requestedGallery(url, ctx.userText ?? "")) return gallery(page.photos, ctx, text, url);
       return { text };
     },
   };
@@ -287,7 +287,7 @@ export function photoSource(raw: string): URL | null {
   return match ? new URL("https://pbs.twimg.com/media/" + match[1] + "?name=orig") : null;
 }
 
-async function gallery(photos: string[], ctx: ToolContext, text: string) {
+async function gallery(photos: string[], ctx: ToolContext, text: string, post: URL) {
   const docs = ctx.docDeps?.();
   const attachments: Attachment[] = [];
   const missing: number[] = [];
@@ -307,6 +307,12 @@ async function gallery(photos: string[], ctx: ToolContext, text: string) {
       ctx.signal.throwIfAborted();
       missing.push(i + 1);
     }
+  }
+  if (!missing.length) {
+    const id = xStatusId(post);
+    const summary = `帖子 ${id} 的接口已返回全部 ${photos.length} 张照片，已按顺序附上。图内标注的总页数可能与实际附件数不同；处理本帖时请以附件为准，无需重复查询帖子或补写缺页。`;
+    ctx.draft?.set(`gallery:${id}:${post.pathname.split("/")[1]}`, summary);
+    return { attachments, text: text + "\n" + summary };
   }
   return { attachments, text: text + `\n已按原帖顺序附上 ${attachments.length}/${photos.length} 张图片。直接使用附件，无需再次获取。`
     + (missing.length ? `未能获取第 ${missing.join("、")} 张，请仅补充缺页。` : "") };

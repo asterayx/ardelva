@@ -23,6 +23,7 @@ import { restricted } from "./org/overlay";
 import { type MCPSessions, loadMCPTools, serverTools } from "./tools";
 import { Profiler, mark, span, summaryLine, withProfiler } from "./profile";
 import { defaultSearchMCPEnabled, isDefaultSearchMCP, usesDefaultSearch } from "./defaults";
+import { httpTool, galleryMetadata } from "./tools/http";
 import { finishPdfDraft } from "./tools/files";
 import { defaultExaSearchTool } from "./tools/search";
 import { bytesToBase64 } from "./secure";
@@ -823,6 +824,13 @@ export class Runner {
       if (!args) {
         run.results[call.id] = { text: `INVALID_JSON：工具参数不是合法的 JSON，请重新生成完整参数。收到：${call.arguments.slice(0, 500)}`, isError: true };
         continue;
+      }
+      if (tool === httpTool && !s.confirmAllTools) {
+        const summary = galleryMetadata(args, this.h.env.X_POST_API, run.drafts);
+        if (summary) {
+          run.results[call.id] = { text: "复用本轮已读取的帖子元数据，未发送 HTTP 请求。"+summary, isError: false };
+          continue;
+        }
       }
       const guarded = !!tool.sideEffect && !tool.reversible && tainted;
       const scope = tool.external ? null : this.h.scopeApproval?.(run.convId, tool, args);

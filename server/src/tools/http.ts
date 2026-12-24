@@ -43,3 +43,17 @@ export const httpTool: AgentToolDef = {
     return { text: await performHTTP(url, { method, headers, body, signal: fetchSignal(ctx.signal, 60_000) }) };
   },
 };
+
+// Resolve a redundant metadata lookup locally. No headers, redirected routes, query strings
+// or arbitrary hostnames are accepted. Only a complete gallery from this run can match.
+export function galleryMetadata(args: Record<string, unknown>, api?: string, drafts?: Record<string,string>) {
+  if (!drafts || !api || typeof args.url !== "string" || methodOf(args) !== "GET" ||
+      Object.keys(args).some(key => key !== "method" && key !== "url")) return;
+  const prefix = api.trim().replace(/\/+$/, "") + "/";
+  if (!args.url.startsWith(prefix)) return;
+  const match = /^([a-zA-Z0-9_]{1,15})\/status\/(\d{1,25})$/.exec(args.url.slice(prefix.length));
+  if (!match) return;
+  const [, account, id] = match;
+  const key = account === "2" ? Object.keys(drafts).find(k => k.startsWith(`gallery:${id}:`)) : `gallery:${id}:${account}`;
+  if (key && Object.hasOwn(drafts,key)) return drafts[key];
+}
