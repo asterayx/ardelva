@@ -947,7 +947,7 @@ export class Runner {
       if(this.h.beforeServerTool)await this.h.beforeServerTool(convId,call.name);
       signal.throwIfAborted();
       const ctx = this.toolContext(convId, signal, run);
-      ctx.userText = this.store.lastUserMessage(convId)?.text;
+      if (tool.name === "fetch_webpage" && ctx.env.X_POST_API) ctx.userText = this.store.lastUserMessage(convId)?.text;
       ctx.reportStatus = status => {
         if (!signal.aborted && !run.pending.length && this.batches.get(convId) === run) this.setStatus(run, status);
       };
