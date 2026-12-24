@@ -3310,7 +3310,7 @@ button.dt-chip { cursor: pointer; }
   overscroll-behavior-x:contain;scroll-padding:40px 0 4px 46px;
   scrollbar-color:var(--hairline-strong) transparent;scrollbar-width:thin;
 }
-.dt-wrap {scroll-padding-left:var(--pinned,212px)}
+.dt-wrap {scroll-padding-top:36px;scroll-padding-left:var(--pinned,212px)}
 .dt-wrap .dt,.team-table>.dt {font-size:var(--fs-sm);line-height:var(--lh-tight);text-align:start; font-variant-numeric:tabular-nums}
 .dt-wrap .dt :is(th,td),.team-table .dt :is(th,td) {
   min-width:0;max-width:none; padding:0;border:0;
