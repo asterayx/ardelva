@@ -11,7 +11,7 @@ import { APIError, api, auth } from "../lib/api";
 import { lang, t } from "../lib/i18n";
 import { NotesAPI } from "../lib/notes";
 import { type AppStart, type Question, useAppStart } from "../lib/lightApps";
-import { Modal, errorText, useDraftClose } from "./common";
+import { Modal, askConfirm, errorText, useDraftClose } from "./common";
 import "./light-apps.css";
 
 const kinds = { text:t("文本"), number:t("数字"), date:t("日期"), multiline:t("多行文本") };
@@ -105,7 +105,7 @@ export function LightApps({ start }: {start:AppStart}) {
     finally { setBusy(false); }
   }
   async function removeApp(app:SavedApp) {
-    if(busy || !window.confirm(t("删除「{name}」的全部版本和运行记录？原表、对话、分享链接及已领取副本会保留。",{name:app.definition.name})))return;
+    if(busy || !(await askConfirm(t("删除「{name}」的全部版本和运行记录？原表、对话、分享链接及已领取副本会保留。",{name:app.definition.name}),{confirm:t("删除"),danger:true})))return;
     setBusy(true);setError("");
     try {
       await api("DELETE","/light-apps?id="+encodeURIComponent(app.id)+"&version="+app.version);

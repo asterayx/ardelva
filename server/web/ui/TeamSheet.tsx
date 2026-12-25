@@ -659,6 +659,7 @@ function SheetEditor({
       ) : (
         <div
           className="team-table"
+          data-density={density.mode}
           ref={grid}
           style={{"--dt-height":density.height+"px"} as React.CSSProperties}
           onScroll={(e) => scrolled(Math.floor(e.currentTarget.scrollTop/density.height))}
@@ -689,8 +690,8 @@ function SheetEditor({
             indexWidth={manage?40:compact||item.directory?48:138} endWidth={admin?78:0} indexHeader={<th aria-label={compact||item.directory?t("行记录"):t("行归属")}>{manage?t("编辑"):compact||item.directory?"#":t("行归属")}</th>} endHeader={admin?<th/>:undefined}
             onColumnMenu={(_,f)=>paint.active?paint.open({col:f.id,label:f.name}):patch({sort:f.id,desc:params.sort===f.id&&!params.desc})}
             onResize={(id,w)=>resize(old=>({...old,[id]:w}))}
-            before={!!windowStart && <tr aria-hidden="true" style={{height:windowStart*density.height}}/>}
-            footer={windowEnd<rows.length&&<tr aria-hidden="true" style={{height:(rows.length-windowEnd)*density.height}}/>}
+            before={!!windowStart && <tr aria-hidden="true" style={{height:windowStart*density.height}}><td colSpan={gridFields.length + 1 + (admin ? 1 : 0)} style={{padding:0,border:0}}/></tr>}
+            footer={windowEnd<rows.length&&<tr aria-hidden="true" style={{height:(rows.length-windowEnd)*density.height}}><td colSpan={gridFields.length + 1 + (admin ? 1 : 0)} style={{padding:0,border:0}}/></tr>}
             row={(r,index)=>{
               const i=index+windowStart;
               return <>

@@ -1612,19 +1612,36 @@ struct ReplyTextView: View {
         var id: String { path }
     }
 
+    /// 仅含普通文本/列表/强调/普通链接的回复走原生 MarkdownView，避免每条消息都起一个 WKWebView
+    private var needsWebRenderer: Bool {
+        let s = shown ?? text
+        return !files.isEmpty
+            || s.contains("```") || s.contains("~~~")
+            || s.contains("[[") || s.contains("![")
+            || s.contains("$") || s.contains("\\(") || s.contains("\\[")
+            || s.contains("\n|") || s.hasPrefix("|")
+            || s.contains("/tables") || s.contains("/notes/")
+    }
+
     var body: some View {
-        // 和网页端同一套渲染（App 内置的网页，见 Design/Markdown/WebEmbed.swift）；```view 块画成图，数据来自服务器上的表格
-        WebMarkdownView(text: shown ?? text, height: $height, files: files, loadedImages: loadedImages, onFile: onFile,
-                        onFullscreen: { html, title in web = WebPage(html: html, title: title) },
-                        onNav: { href in
-                            if href.hasPrefix("/tables") { table = TableLink(path: href) }
-                            // 回复里的 [[笔记]]：到「知识库」打开那篇
-                            else if href.hasPrefix("/notes/link?"),
-                                    let target = URLComponents(string: href)?.queryItems?.first(where: { $0.name == "target" })?.value {
-                                CloudPush.shared.openNoteLink(target)
-                            }
-                        })
-            .frame(height: height)
+        // 含代码块/表格/公式/附件/[[笔记]]/view 图表的回复走 WebEmbed 与网页端保持一致；普通回复直接用原生 MarkdownView
+        Group {
+            if needsWebRenderer {
+                WebMarkdownView(text: shown ?? text, height: $height, files: files, loadedImages: loadedImages, onFile: onFile,
+                                onFullscreen: { html, title in web = WebPage(html: html, title: title) },
+                                onNav: { href in
+                                    if href.hasPrefix("/tables") { table = TableLink(path: href) }
+                                    // 回复里的 [[笔记]]：到「知识库」打开那篇
+                                    else if href.hasPrefix("/notes/link?"),
+                                            let target = URLComponents(string: href)?.queryItems?.first(where: { $0.name == "target" })?.value {
+                                        CloudPush.shared.openNoteLink(target)
+                                    }
+                                })
+                    .frame(height: height)
+            } else {
+                MarkdownView(shown ?? text)
+            }
+        }
             .fullScreenCover(item: $web) { WebPreviewScreen(html: $0.html, title: $0.title) }
             .sheet(item: $table) { TablesSheet(start: $0.path) }
             .task(id: images.map(\.id)) { await loadImages() }

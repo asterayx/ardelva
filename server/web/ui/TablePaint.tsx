@@ -22,16 +22,21 @@ const palette={
 };
 export type PaintTarget={row?:string;col?:string;rows?:string[];label:string};
 type Scope="s"|"r"|"c";
-export function useTablePaint(map:PaintMap|undefined,save:(next:PaintMap)=>void,selected?:Set<string>) {
+export function useTablePaint(map:PaintMap|undefined,save:(next:PaintMap)=>void,selected?:Set<string>,onActivate?:()=>void) {
   const [active,toggle]=useState(false);
   const [target,set]=useState<PaintTarget>();
   const open=(x:PaintTarget)=>{toggle(false);set(x);};
   const close=()=>set(undefined);
-  return {active,open,control:<button type="button" className="icon-btn dt-paint" aria-pressed={active}
-    title={t("颜色与对齐")} aria-label={t("颜色与对齐")} onClick={()=>{
-      if(selected?.size)open({rows:[...selected],label:t("已选 {n} 行",{n:selected.size})});
-      else toggle(!active);
-    }}><Palette size={16}/></button>,
+  const trigger=()=>{
+    if(selected?.size)open({rows:[...selected],label:t("已选 {n} 行",{n:selected.size})});
+    else {
+      const next=!active;
+      if(next)onActivate?.();
+      toggle(next);
+    }
+  };
+  return {active,setActive:toggle,trigger,open,control:<button type="button" className="icon-btn dt-paint" aria-pressed={active}
+    title={t("颜色与对齐")} aria-label={t("颜色与对齐")} onClick={trigger}><Palette size={16}/></button>,
     dialog:<>{active && <button className="paint-hint" onClick={()=>toggle(false)}>{t("点选单元格或列标题设置颜色和对齐，点此取消")}</button>}
       {target && <PaintDialog {...{target,map,save,close}}/>}</>};
 }

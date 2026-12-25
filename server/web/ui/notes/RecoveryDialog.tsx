@@ -47,7 +47,10 @@ export default function RecoveryDialog({close}:{close:()=>void}) {
   const title=t("本机恢复稿");
   return <Modal title={title} onClose={()=>{if(!busy)close()}} actions={<>
     {item && <button className="btn ghost danger" disabled={busy} onClick={()=>void act(true)}>{t("删除恢复稿")}</button>}
-    <button className="btn ghost" onClick={close}>{t("关闭")}</button>
+    <button className="btn ghost" disabled={busy} onClick={close}>{t("关闭")}</button>
+    {item && <button className="btn" disabled={busy} onClick={download}>{t("下载")}</button>}
+    {item && !item.conflict && <button className="btn primary" disabled={busy||!!saved} onClick={()=>void act(false)}>
+      {t("另存为新文件")}</button>}
   </>}>
     {error && <p role="alert" className="error-text">{error}</p>}
     {item && <>
@@ -58,11 +61,6 @@ export default function RecoveryDialog({close}:{close:()=>void}) {
       <p className="hint">{formatSize(item.blob.size)} · {t("仅此设备")}</p>
       {preview && <pre className="recovery-preview">{preview}</pre>}
       {saved && <p role="status">{t("已在本机另存为 {name}", { name: saved })}</p>}
-      <div className="modal-actions">
-        <button className="btn" disabled={busy} onClick={download}>{t("下载")}</button>
-        {!item.conflict && <button className="btn primary" disabled={busy||!!saved} onClick={()=>void act(false)}>
-          {t("另存为新文件")}</button>}
-      </div>
     </>}
   </Modal>;
 }

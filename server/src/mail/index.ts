@@ -390,7 +390,10 @@ export class MailService {
       const fetched: FetchedMessage[] = [];
       for (let i = 0; i < batch.length; i += 10) fetched.push(...await c.fetch(batch.slice(i, i + 10)));
       // 已发送：看用户回复了哪些会话（出错不影响收件箱的处理）
-      const sent = await this.imapSent(c, a).catch((e) => { console.error("mail sent", a.host, (e as Error).message); return [] as SentMail[]; });
+      const sentResult = await this.imapSent(c, a).catch((e) => {
+        console.error("mail sent", a.host, (e as Error).message);
+        return { sent: [] as SentMail[], cursor: null as { uidValidity: number; last: number } | null };
+      });
       await c.logout();
       let error: string | null = null;
       if (fetched.length) {
@@ -401,7 +404,11 @@ export class MailService {
         // 处理到哪封就记到哪封（模型出错时停在出错的前面，下次接着）
         if (r.lastUid) this.sql.exec("UPDATE mail_accounts SET last_uid = MAX(COALESCE(last_uid, 0), ?) WHERE id = ?", r.lastUid, id);
       }
-      await this.markReplied(sent);
+      await this.markReplied(sentResult.sent);
+      // 仅当收件箱当前批次无报错且已追平积压时才推进已发送游标，避免后续批次的来信错过已发送回复
+      if (sentResult.cursor && error == null && uids.length <= PER_CHECK) {
+        this.sql.exec("UPDATE mail_accounts SET sent_uidvalidity = ?, sent_last_uid = ? WHERE id = ?", sentResult.cursor.uidValidity, sentResult.cursor.last, id);
+      }
       this.setError(id, error);
       // 还有没处理完的：一分钟后接着检查
       if (error == null && uids.length > PER_CHECK) this.sql.exec("UPDATE mail_accounts SET checked_at = ? WHERE id = ?", this.now() - CHECK_INTERVAL + 60_000, id);
@@ -414,9 +421,9 @@ export class MailService {
   }
 
   /// IMAP 的已发送文件夹里的新邮件（只取头部）
-  private async imapSent(c: ImapClient, a: AccountRow): Promise<SentMail[]> {
+  private async imapSent(c: ImapClient, a: AccountRow): Promise<{ sent: SentMail[]; cursor: { uidValidity: number; last: number } | null }> {
     const name = a.sent_box ?? await c.sentFolder();
-    if (!name) return [];
+    if (!name) return { sent: [], cursor: null };
     if (!a.sent_box) this.sql.exec("UPDATE mail_accounts SET sent_box = ? WHERE id = ?", name, a.id);
     const box = await c.examine(name);
     let uids: number[] = [];
@@ -434,8 +441,7 @@ export class MailService {
       }
     }
     const last = uids.length ? uids[uids.length - 1] : (a.sent_last_uid ?? (box.uidNext ?? 1) - 1);
-    this.sql.exec("UPDATE mail_accounts SET sent_uidvalidity = ?, sent_last_uid = ? WHERE id = ?", box.uidValidity, last, a.id);
-    return out;
+    return { sent: out, cursor: { uidValidity: box.uidValidity, last } };
   }
 
   // MARK: 回复了就勾掉
@@ -527,7 +533,9 @@ export class MailService {
           sent.push({ m, thrid: f.thrid, at: f.internalDate ?? m.date ?? started });
         }
         await this.markReplied(sent);
-        this.sql.exec("UPDATE mail_accounts SET sent_cursor = ? WHERE id = ?", started, a.id);
+        if (r.error == null && fresh.length <= PER_CHECK) {
+          this.sql.exec("UPDATE mail_accounts SET sent_cursor = ? WHERE id = ?", started, a.id);
+        }
       } catch (e) {
         console.error("gmail sent", (e as Error).message);
       }

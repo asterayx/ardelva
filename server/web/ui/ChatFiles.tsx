@@ -6,7 +6,7 @@ import { API, openBlob, saveBlob, type ChatMessage } from "../lib/api";
 import { isImageFile, isMarkdownFile, type NamedFile } from "../lib/chatFiles";
 import { Markdown, MarkdownFiles, MarkdownHost } from "../markdown/Markdown";
 import { t } from "../lib/i18n";
-import { AuthImage, Lightbox, Modal, errorText } from "./common";
+import { AuthImage, Lightbox, Modal, errorText, toast } from "./common";
 
 export interface ChatFile extends NamedFile {
   remoteKey: string;
@@ -64,7 +64,7 @@ export function ChatFilesHost({ messages, onOpen, children }: { messages: ChatMe
         if (!isImageFile(file.filename)) openBlob(b, file.filename);
         // 放大用 <img> 显示，SVG 里的脚本不会运行
         else setZoom(URL.createObjectURL(/\.svg$/i.test(file.filename) ? new Blob([b], { type: "image/svg+xml" }) : b));
-      }, (e) => alert(errorText(e)));
+      }, (e) => toast(errorText(e), undefined, { error: true }));
     },
     image: (f: NamedFile, alt: string) => <AuthImage k={(f as ChatFile).remoteKey} alt={alt || f.filename} onClick={setZoomCopy} />,
   }), [files, hasCustomOpen]);
@@ -93,7 +93,7 @@ export function MarkdownFileModal({ file, onClose }: { file: ChatFile; onClose: 
   }, [file.remoteKey]);
   return (
     <Modal title={file.filename} onClose={onClose} actions={<>
-      <button className="btn" onClick={() => void API.blob(file.remoteKey).then((b) => saveBlob(b, file.filename), (e) => alert(errorText(e)))}><Download size={14} />{t("下载")}</button>
+      <button className="btn" onClick={() => void API.blob(file.remoteKey).then((b) => saveBlob(b, file.filename), (e) => toast(errorText(e), undefined, { error: true }))}><Download size={14} />{t("下载")}</button>
       <button className="btn primary" onClick={onClose}>{t("关闭")}</button>
     </>}>
       <div className="modal-scroll md-file">

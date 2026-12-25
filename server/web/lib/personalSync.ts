@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { APIError, auth, unauthorized } from "./api";
 import { engine, withLibrary, readReplica, sqlAdapter, commitLocal, localRequest, prepare } from "./device";
-import { coordinateSync, UnloadingAbort, isPageUnloading } from "./syncLease";
+import { coordinateSync, UnloadingAbort, isNavigationAbort } from "./syncLease";
 import { syncTables } from "./deviceService";
 import { syncDocuments } from "./replicaNotes";
 import { warmOfflineShell } from "./offlineShell";
@@ -78,9 +78,7 @@ async function round(user:string, consent:boolean, mass:boolean, restore:boolean
     try {
       res=await fetch("/api"+path,{...init,headers,cache:"no-store",signal:AbortSignal.timeout(45000+Math.ceil(transfer/16384)*1000)});
     } catch (e) {
-      if (isPageUnloading() || /due to access control checks/i.test(String((e as Error)?.message ?? e))) {
-        throw new UnloadingAbort();
-      }
+      if (isNavigationAbort(e)) throw new UnloadingAbort();
       throw e;
     }
     check();
@@ -228,6 +226,7 @@ function startSync(consent=false,mass=false,restore=false,audit=false,background
       }
       return {ok:true};
     } catch (e) {
+      if (isNavigationAbort(e)) return {ok:true};
       if (current()) {
         const error=String((e as Error)?.message || e);
         const deletion=error.startsWith("待确认批量删除");

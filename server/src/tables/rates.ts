@@ -32,10 +32,15 @@ export async function readQuote(daily:boolean,request:typeof fetch=fetch):Promis
   } catch { /* Try the other source or the last known quote. */ }
 }
 
-export async function refreshQuote(cache?:Cache,request:typeof fetch=fetch) {
+export function hydrateQuote(cache?: Cache): Quote | undefined {
   if (!quote() && cache) {
-    try { acceptQuote(JSON.parse(cache.getKV(KEY)??"null")); } catch { /* Ignore corrupt cache. */ }
+    try { acceptQuote(JSON.parse(cache.getKV(KEY) ?? "null")); } catch { /* Ignore corrupt cache. */ }
   }
+  return quote();
+}
+
+export async function refreshQuote(cache?:Cache,request:typeof fetch=fetch) {
+  hydrateQuote(cache);
   if (Date.now()>=retryAt) {
     const primary=await readQuote(false,request);
     if (!primary || primary.at<Date.now()-86400000) await readQuote(true,request);

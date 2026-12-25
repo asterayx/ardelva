@@ -52,6 +52,9 @@ export class Store {
     addMissingColumns(this.sql, "devices", ["session_id TEXT"]);
     addMissingColumns(this.sql, "conversations", ["subject TEXT", "trashed INTEGER", "imported INTEGER"]);
     this.sql.exec("CREATE INDEX IF NOT EXISTS conversations_updated ON conversations(trashed, updated DESC, id DESC)");
+    this.sql.exec("CREATE INDEX IF NOT EXISTS queued_conv ON queued(conv_id, created)");
+    this.sql.exec("CREATE INDEX IF NOT EXISTS tasks_next_run ON tasks(next_run)");
+    this.sql.exec("CREATE INDEX IF NOT EXISTS devices_session ON devices(session_id)");
   }
 
   // MARK: 键值

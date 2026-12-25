@@ -88,6 +88,7 @@ final class EmbedSchemeHandler: NSObject, WKURLSchemeHandler {
         if path.hasPrefix("/fonts/") {
             let name = String(path.dropFirst("/fonts/".count))
             if !name.contains("/") { file = Bundle.main.url(forResource: name, withExtension: nil) }
+            headers["Cache-Control"] = "public, max-age=31536000, immutable"
         } else if path == "/api/preview" {
             file = WebEmbed.root?.appendingPathComponent("preview.html")
             headers["Content-Security-Policy"] = Self.previewCSP
@@ -106,7 +107,11 @@ final class EmbedSchemeHandler: NSObject, WKURLSchemeHandler {
             headers["Content-Security-Policy"] = Self.fileCSP
         } else if let root = WebEmbed.root, !path.contains("..") {
             file = root.appendingPathComponent(String(path.drop(while: { $0 == "/" })))
-            if path == "/reader.html" || path == "/editor.html" { headers["Content-Security-Policy"] = Self.pageCSP }
+            if path.hasPrefix("/assets/") {
+                headers["Cache-Control"] = "public, max-age=31536000, immutable"
+            }
+            let ext = file?.pathExtension.lowercased()
+            if ext == "html" || ext == "htm" { headers["Content-Security-Policy"] = Self.pageCSP }
         }
         guard let file, let data = try? Data(contentsOf: file, options: .mappedIfSafe) else {
             task.didFailWithError(URLError(.fileDoesNotExist))
@@ -177,6 +182,8 @@ final class EmbedWebView: WKWebView {
 /// 网页进程被系统回收后自动重新加载，并重放最近一次的设置和内容
 @MainActor
 final class EmbedPage: NSObject, WKNavigationDelegate, WKUIDelegate {
+    private static let sharedProcessPool = WKProcessPool()
+
     let webView: WKWebView
     let page: String
     private(set) var ready = false
@@ -188,6 +195,7 @@ final class EmbedPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     init(page: String, scrolls: Bool = false) {
         self.page = page
         let cfg = WKWebViewConfiguration()
+        cfg.processPool = Self.sharedProcessPool
         cfg.setURLSchemeHandler(EmbedSchemeHandler.shared, forURLScheme: WebEmbed.scheme)
         let proxy = WeakMessageProxy()
         cfg.userContentController.add(proxy, name: "ardelva")
@@ -279,6 +287,15 @@ final class EmbedPage: NSObject, WKNavigationDelegate, WKUIDelegate {
             alert.addAction(UIAlertAction(title: String(localized: "好"), style: .default) { [weak alert] _ in
                 cont.resume(returning: alert?.textFields?.first?.text ?? "")
             })
+            host.present(alert, animated: true)
+        }
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo) async {
+        guard let host = Self.presenter(webView) else { return }
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: String(localized: "好"), style: .default) { _ in cont.resume() })
             host.present(alert, animated: true)
         }
     }
