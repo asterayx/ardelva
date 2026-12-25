@@ -38,7 +38,10 @@ final class DesignTokenTests: XCTestCase {
 
     /// 网页 styles.css 里 :root（浅色）或 :root[data-theme="dark"]（深色）定义的变量，后面的定义盖掉前面的
     private func webVariables(dark: Bool) throws -> [String: String] {
-        let css = try read("server/web/styles.css")
+        var css = try read("server/web/styles.css")
+        for imp in try matches(#"@import\s+"\.\/([^"]+)";"#, in: css) {
+            css += "\n" + (try read("server/web/" + imp[1]))
+        }
         let head = dark ? #":root\[data-theme="dark"\]"# : ":root"
         var out: [String: String] = [:]
         for block in try matches(#"(?:^|\n)"# + head + #" \{(.*?)\}"#, in: css) {

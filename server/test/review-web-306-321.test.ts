@@ -3,7 +3,11 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-const web = (p: string) => readFileSync(resolve(import.meta.dirname, "../web", p), "utf8");
+const web = (p: string) => {
+  const src = readFileSync(resolve(import.meta.dirname, "../web", p), "utf8");
+  if (p !== "styles.css") return src;
+  return src.replace(/@import\s+"\.\/([^"]+)";/g, (_, f: string) => readFileSync(resolve(import.meta.dirname, "../web", f), "utf8"));
+};
 
 test("#306 z-index 层级：--z-dialog 高于目录助理抽屉 70，且 FolderAgent / DocumentPreview 使用 useEscape", () => {
   const css = web("styles.css");

@@ -20,15 +20,23 @@ import { join, relative } from "node:path";
 const web = fileURLToPath(new URL("../web/", import.meta.url));
 
 function cssFiles(dir = web): string[] {
-  return readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
-    e.isDirectory() ? cssFiles(join(dir, e.name)) : e.name.endsWith(".css") ? [join(dir, e.name)] : []);
+  return readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+    if (e.isDirectory()) return dir === web && e.name === "styles" ? [] : cssFiles(join(dir, e.name));
+    return e.name.endsWith(".css") ? [join(dir, e.name)] : [];
+  });
+}
+
+function readCss(file: string): string {
+  const src = readFileSync(file, "utf8");
+  if (relative(web, file) !== "styles.css") return src;
+  return src.replace(/@import\s+"\.\/([^"]+)";/g, (_, p: string) => readFileSync(join(web, p), "utf8"));
 }
 
 /** 文件里符合 pattern 的声明，去掉多余空格 */
 function declarations(pattern: RegExp): Record<string, string[]> {
   const out: Record<string, string[]> = {};
   for (const file of cssFiles().sort()) {
-    const found = [...readFileSync(file, "utf8").matchAll(pattern)].map((m) => m[0].replace(/\s+/g, " ").trim());
+    const found = [...readCss(file).matchAll(pattern)].map((m) => m[0].replace(/\s+/g, " ").trim());
     if (found.length) out[relative(web, file)] = found;
   }
   return out;
@@ -65,7 +73,7 @@ test("字号和圆角只用刻度变量，例外都登记过", () => {
 });
 
 test("刻度变量的取值和设计标准一致", () => {
-  const css = readFileSync(join(web, "styles.css"), "utf8");
+  const css = readCss(join(web, "styles.css"));
   const root = /(?:^|\n):root \{([\s\S]*?)\}/.exec(css)![1];
   const value = (name: string) => new RegExp(`${name}:\\s*([^;]+);`).exec(root)?.[1];
   const scale = (names: string[]) => names.map((n) => value(n));
@@ -77,8 +85,8 @@ test("刻度变量的取值和设计标准一致", () => {
 });
 
 test("用到的字号、圆角变量都定义过", () => {
-  const css = readFileSync(join(web, "styles.css"), "utf8");
-  const used = new Set(cssFiles().flatMap((f) => [...readFileSync(f, "utf8").matchAll(/var\((--(?:fs|r)-[a-z0-9]+)/g)].map((m) => m[1])));
+  const css = readCss(join(web, "styles.css"));
+  const used = new Set(cssFiles().flatMap((f) => [...readCss(f).matchAll(/var\((--(?:fs|r)-[a-z0-9]+)/g)].map((m) => m[1])));
   const missing = [...used].filter((v) => !css.includes(`${v}:`)).sort();
   assert.deepEqual(missing, []);
 });
@@ -105,7 +113,7 @@ function colorLiterals(): [string, string, string][] {
   const out: [string, string, string][] = [];
   const COLOR = /#[0-9a-fA-F]{3,8}\b|rgba?\([^)]*\)|hsla?\([^)]*\)|\b(?:white|black)\b/;
   for (const file of cssFiles().sort()) {
-    const css = readFileSync(file, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+    const css = readCss(file).replace(/\/\*[\s\S]*?\*\//g, "");
     for (const rule of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
       const selector = rule[1].trim().replace(/\s+/g, " ");
       for (const d of rule[2].matchAll(/([a-z-]+)\s*:\s*([^;]+)/g))
@@ -125,7 +133,7 @@ test("颜色只用变量，固定颜色都登记过", () => {
 });
 
 test("悬停、选中的灰底只用三级变量", () => {
-  const css = readFileSync(join(web, "styles.css"), "utf8");
+  const css = readCss(join(web, "styles.css"));
   const root = /(?:^|\n):root \{([\s\S]*?)\}/.exec(css)![1];
   const value = (name: string) => new RegExp(`${name}:\\s*([^;]+);`).exec(root)?.[1];
   assert.deepEqual(["--fill-subtle", "--fill-hover", "--fill-active"].map(value),
@@ -135,8 +143,8 @@ test("悬停、选中的灰底只用三级变量", () => {
 });
 
 test("用到的 CSS 变量都有定义", () => {
-  const sources = [...cssFiles(), ...tsxFiles()];
-  const text = sources.map((f) => readFileSync(f, "utf8")).join("\n");
+  const sources = cssFiles().map(readCss).concat(tsxFiles().map((f) => readFileSync(f, "utf8")));
+  const text = sources.join("\n");
   const defined = new Set([
     ...[...text.matchAll(/(--[a-zA-Z0-9-]+)\s*:/g)].map((m) => m[1]),                 // CSS 里定义，或 style={{ "--x": … }}
     ...[...text.matchAll(/["'`](--[a-zA-Z0-9-]+)["'`]/g)].map((m) => m[1]),            // style={{ ["--x" as string]: … }}、setProperty("--x")
@@ -144,7 +152,7 @@ test("用到的 CSS 变量都有定义", () => {
   // 第三方在元素上设置的变量
   const external = new Set(["--shiki-light", "--shiki-dark"]);
   const missing = new Set<string>();
-  for (const f of cssFiles()) for (const m of readFileSync(f, "utf8").matchAll(/var\(\s*(--[a-zA-Z0-9-]+)/g))
+  for (const f of cssFiles()) for (const m of readCss(f).matchAll(/var\(\s*(--[a-zA-Z0-9-]+)/g))
     if (!defined.has(m[1]) && !external.has(m[1])) missing.add(`${relative(web, f)} ${m[1]}`);
   assert.deepEqual([...missing].sort(), [], "没有定义的变量整条声明会失效（带后备值时永远用后备值），改成已有的变量");
 });
@@ -157,7 +165,7 @@ function tsxFiles(dir = web): string[] {
 test("行高只用刻度：var(--lh-*)、1，固定高度的框里写 px", () => {
   const bad: string[] = [];
   for (const file of cssFiles().sort()) {
-    const css = readFileSync(file, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+    const css = readCss(file).replace(/\/\*[\s\S]*?\*\//g, "");
     for (const m of css.matchAll(/line-height:\s*([^;}!]+)/g)) {
       const v = m[1].trim();
       if (!/^(var\(--lh-(tight|snug|normal|loose)\)|1|inherit|normal|\d+px|[\d.]+em)$/.test(v)) bad.push(`${relative(web, file)} line-height: ${v}`);
@@ -167,14 +175,14 @@ test("行高只用刻度：var(--lh-*)、1，固定高度的框里写 px", () =>
       if (!["1", "1.3", "1.45", "1.6", "1.75"].includes(m[1])) bad.push(`${relative(web, file)} ${m[0].trim()}`);
   }
   assert.deepEqual(bad, [], "行高用 --lh-tight 1.3 / --lh-snug 1.45 / --lh-normal 1.6 / --lh-loose 1.75");
-  const css = readFileSync(join(web, "styles.css"), "utf8");
+  const css = readCss(join(web, "styles.css"));
   assert.match(css, /--lh-tight: 1\.3; --lh-snug: 1\.45; --lh-normal: 1\.6; --lh-loose: 1\.75;/);
 });
 
 test("内外边距和间隔不用 5px 以上的奇数", () => {
   const bad: string[] = [];
   for (const file of cssFiles().sort()) {
-    const css = readFileSync(file, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+    const css = readCss(file).replace(/\/\*[\s\S]*?\*\//g, "");
     for (const m of css.matchAll(/\b((?:padding|margin|gap|row-gap|column-gap)(?:-[a-z-]+)?)\s*:\s*([^;{}]+)/g))
       for (const n of m[2].matchAll(/(?<![\w.])-?(\d+)px/g))
         if (Number(n[1]) >= 5 && Number(n[1]) % 2) bad.push(`${relative(web, file)} ${m[1]}: ${m[2].trim()}`);
@@ -201,9 +209,9 @@ test("断点只用 820 / 560 / 380 / 1080，按内容定的登记过", () => {
     for (const m of query.matchAll(/(?:max|min)-width:\s*(\d+)px/g))
       if (!standard.has(Number(m[1])) && !wideBreakpoints[Number(m[1])]) bad.push(`${relative(web, file)} ${m[0]}`);
   };
-  for (const file of cssFiles()) for (const m of readFileSync(file, "utf8").matchAll(/@media[^{]*/g)) check(file, m[0]);
+  for (const file of cssFiles()) for (const m of readCss(file).matchAll(/@media[^{]*/g)) check(file, m[0]);
   for (const file of tsxFiles()) {
-    const src = readFileSync(file, "utf8");
+    const src = readCss(file);
     for (const m of src.matchAll(/matchMedia\(\s*["'`]([^"'`]*)/g)) check(file, m[1]);
     for (const m of src.matchAll(/innerWidth\s*[<>]=?\s*(\d+)/g)) bad.push(`${relative(web, file)} ${m[0]}（用 matchMedia 和 CSS 同一个断点）`);
   }
@@ -222,7 +230,7 @@ const contrastPairs: [fg: string, bg: string][] = [
 ];
 
 test("文字和底色的对比度在浅色、深色里都达到 AA（4.5:1）", () => {
-  const css = readFileSync(join(web, "styles.css"), "utf8");
+  const css = readCss(join(web, "styles.css"));
   const vars = (re: RegExp) => Object.fromEntries([...css.matchAll(re)].flatMap((m) => [...m[1].matchAll(/(--[\w-]+):\s*([^;]+);/g)].map((d) => [d[1], d[2].trim()])));
   const light: Record<string, string> = vars(/(?:^|\n):root \{([\s\S]*?)\}/g);
   const dark: Record<string, string> = { ...light, ...vars(/:root\[data-theme="dark"\] \{([\s\S]*?)\}/g) };
