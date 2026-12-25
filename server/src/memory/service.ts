@@ -264,7 +264,7 @@ export class MemoryService {
     // memories 与其余记忆表在同一次初始化中创建。空账号只登录、读配置或召回时无需建表。
     this.getDB = lazyService(() => new MemoryDB(deps.sql,deps.experimentalChunkWindow,
       deps.experimentalIndexSnapshot && deps.experimentalIndexDigest
-        ? {owner:deps.experimentalIndexSnapshot, digest:deps.experimentalIndexDigest} : undefined, deps.experimentalIndexedCounts),
+        ? {owner:deps.experimentalIndexSnapshot, digest:deps.experimentalIndexDigest} : undefined, deps.experimentalIndexedCounts ?? true),
       () => deps.sql.exec("PRAGMA table_info(memories)").toArray().length > 0);
   }
 
