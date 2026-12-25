@@ -51,3 +51,66 @@ export function splitBlocks(source: string): string[] {
   out.push(lines.slice(start).join("\n"));
   return out;
 }
+
+export interface IncrementalSplitState {
+  raw: string;
+  blocks: string[];
+  stableCount: number;
+  stableOffset: number;
+  hasMath: boolean;
+}
+
+/// 流式追加时的增量切块：已封闭且后面隔着空行的前缀块不再重复 preprocessMath / splitBlocks。
+/// 一旦新增尾部出现引用式链接定义或脚注，立即回退到全文重切，保证结果与全量一致。
+export function splitBlocksIncremental(
+  prev: IncrementalSplitState | null,
+  raw: string,
+  preprocess: (s: string) => string,
+): IncrementalSplitState {
+  if (
+    prev &&
+    prev.stableCount > 0 &&
+    raw.startsWith(prev.raw) &&
+    raw.length > prev.raw.length
+  ) {
+    const tailRaw = raw.slice(prev.stableOffset);
+    if (!DEFINITION.test(tailRaw) && !tailRaw.includes("[^")) {
+      const tailSource = preprocess(tailRaw);
+      const tailBlocks = tailSource.length < 400 ? [tailSource] : splitBlocks(tailSource);
+      // 只有尾部自身已经切出至少 2 块时才推进稳定边界（保留最后 1 块继续流式追加）
+      let stableCount = prev.stableCount;
+      let stableOffset = prev.stableOffset;
+      const blocks = prev.blocks.slice(0, prev.stableCount).concat(tailBlocks);
+      if (tailBlocks.length > 1) {
+        // 找到 raw 中最后一个稳定块之后的偏移（仅在原始文本不含 \r 且预处理未改写前面空行结构时推进）
+        const lastBlock = tailBlocks[tailBlocks.length - 1];
+        const idx = raw.lastIndexOf(lastBlock);
+        if (idx > prev.stableOffset && raw.slice(idx) === lastBlock && raw.slice(idx - 2, idx) === "\n\n") {
+          stableCount = blocks.length - 1;
+          stableOffset = idx;
+        }
+      }
+      return {
+        raw,
+        blocks,
+        stableCount,
+        stableOffset,
+        hasMath: prev.hasMath || tailSource.includes("$"),
+      };
+    }
+  }
+  const source = preprocess(raw);
+  const blocks = splitBlocks(source);
+  let stableCount = 0;
+  let stableOffset = 0;
+  if (blocks.length > 1 && !DEFINITION.test(raw) && !raw.includes("[^")) {
+    const lastBlock = blocks[blocks.length - 1];
+    const idx = raw.lastIndexOf(lastBlock);
+    if (idx > 1 && raw.slice(idx) === lastBlock && raw.slice(idx - 2, idx) === "\n\n") {
+      stableCount = blocks.length - 1;
+      stableOffset = idx;
+    }
+  }
+  return { raw, blocks, stableCount, stableOffset, hasMath: source.includes("$") };
+}
+

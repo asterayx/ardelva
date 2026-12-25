@@ -199,11 +199,31 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   const agentReq = useAgentRequest((st) => st.req);
   useEffect(() => { if (agentReq) { localStorage.setItem(AGENT_KEY, "1"); setAgentOpen(true); } }, [agentReq]);
   const [newPage, setNewPage] = useState<NewPageInit | null>(null);
+  const pageMaps = useMemo(() => {
+    const byId = new Map<string, (typeof pagesIdx.pages)[number]>();
+    const byPath = new Map<string, (typeof pagesIdx.pages)[number]>();
+    const byParent = new Map<string, (typeof pagesIdx.pages)[number][]>();
+    const paths: string[] = [];
+    for (const p of pagesIdx.pages) {
+      byId.set(p.id, p);
+      byPath.set(p.path, p);
+      paths.push(p.path);
+      const pk = parentKey(p);
+      if (pk) {
+        let arr = byParent.get(pk);
+        if (!arr) { arr = []; byParent.set(pk, arr); }
+        arr.push(p);
+      }
+    }
+    for (const arr of byParent.values()) {
+      arr.sort((a, b) => b.date.localeCompare(a.date) || a.title.localeCompare(b.title, "zh-CN"));
+    }
+    return { byId, byPath, byParent, paths };
+  }, [pagesIdx.pages]);
   // 上级链（面包屑）：顺着属性「上级」往上找，最多 6 层，遇到循环就停
   const parents = useMemo(() => {
     if (!note || note.kind !== "md") return [];
-    const byPath = new Map(pagesIdx.pages.map((p) => [p.path, p]));
-    const paths = pagesIdx.pages.map((p) => p.path);
+    const { byPath, paths } = pageMaps;
     const out: string[] = [];
     let cur = byPath.get(note.path);
     const seen = new Set([note.path]);
@@ -216,19 +236,19 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
       cur = byPath.get(hit);
     }
     return out;
-  }, [note, pagesIdx.pages]);
+  }, [note, pageMaps]);
   const children = useMemo(() => {
     if (!note || note.kind !== "md") return [];
-    const k = linkKey(note.path);
-    return pagesIdx.pages.filter((p) => p.id !== note.id && parentKey(p) === k).sort((a, b) => b.date.localeCompare(a.date) || a.title.localeCompare(b.title, "zh-CN"));
-  }, [note, pagesIdx.pages]);
+    const list = pageMaps.byParent.get(linkKey(note.path));
+    return list ? list.filter((p) => p.id !== note.id) : [];
+  }, [note, pageMaps]);
 
   // 这篇引用的附件（助理侧栏里可以勾选为输入）
   const noteFiles = useMemo(() => {
     if (!note || note.kind !== "md") return [];
-    const keys = new Set(pagesIdx.pages.find((p) => p.id === note.id)?.links ?? []);
+    const keys = new Set(pageMaps.byId.get(note.id)?.links ?? []);
     return notes.filter((n) => n.kind === "file" && !n.deleted && keys.has(linkKey(n.path))).map((n) => ({ id: n.id, path: n.path, size: n.size }));
-  }, [note, pagesIdx.pages, notes]);
+  }, [note, pageMaps, notes]);
   const canAgent = note?.kind === "md" || note?.kind === "file";
 
   const [selection, setSelection] = useState("");

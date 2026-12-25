@@ -261,10 +261,16 @@ export const useStore = create<State>((set, get) => ({
 
   setRun(convId, run) {
     runTouched.set(convId, ++runTick);
-    set((s) => ({
-      runs: { ...s.runs, [convId]: run },
-      conversations: s.conversations.map((c) => (c.id === convId ? { ...c, run } : c)),
-    }));
+    set((s) => {
+      const runs = { ...s.runs, [convId]: run };
+      // Frequent step/tool updates during an active run only need `runs[convId]`;
+      // keep `conversations` reference stable unless running/idle state transitions.
+      const idx = s.conversations.findIndex((c) => c.id === convId);
+      if (idx < 0 || Boolean(s.conversations[idx].run) === Boolean(run)) return { runs };
+      const conversations = s.conversations.slice();
+      conversations[idx] = { ...conversations[idx], run };
+      return { runs, conversations };
+    });
   },
 
   setRuns(list, since = runTick) {
@@ -273,7 +279,10 @@ export const useStore = create<State>((set, get) => ({
       for (const k of Object.keys(s.runs)) runs[k] = touchedSince(k, since) ? s.runs[k] : null;
       for (const r of list) if (!touchedSince(r.convId, since)) runs[r.convId] = r;
       snapshotTick = ++runTick;
-      return { runs, conversations: s.conversations.map((c) => ({ ...c, run: runs[c.id] ?? null })) };
+      const changed = s.conversations.some((c) => (c.run ?? null) !== (runs[c.id] ?? null));
+      return changed
+        ? { runs, conversations: s.conversations.map((c) => ((c.run ?? null) === (runs[c.id] ?? null) ? c : { ...c, run: runs[c.id] ?? null })) }
+        : { runs };
     });
   },
 
