@@ -448,6 +448,12 @@ fieldset.app-copy { padding:18px; border:1px solid var(--hairline); border-radiu
 .directory-heading {padding-block:4px;cursor:default}
 .file-directory .directory-heading {padding-right:44px}
 .file-directory .tree-row {min-height:42px;border-bottom:1px solid var(--hairline)}
+.file-directory .folder-toggle {
+  display:inline-flex;align-items:center;justify-content:center;gap:6px;flex:none;
+  width:44px;height:40px;margin-inline:-5px;padding:0;border:0;background:none;color:inherit;
+  border-radius:var(--r-md);cursor:pointer;touch-action:manipulation;
+}
+.file-directory .folder-toggle:hover {background:var(--fill-hover)}
 .file-date {flex:0 0 var(--dir-date);margin-inline-start:auto}
 .file-size {flex:0 0 var(--dir-size);text-align:end}
 .directory-line:not(.directory-heading):hover {background:var(--tint);text-decoration:none}
@@ -460,8 +466,13 @@ fieldset.app-copy { padding:18px; border:1px solid var(--hairline); border-radiu
   .directory-name {width:100%}
   .directory-line > span:nth-child(2){margin-left:24px}
   .file-directory .tree-row {flex-wrap:wrap;min-height:56px;height:auto;padding-block:6px;row-gap:2px}
-  .file-directory .tree-row .name {flex:1 1 calc(100% - 80px)}
-  .file-directory .file-date {order:4;flex:auto;margin-inline-start:36px}
+  .file-directory .tree-row.dir {min-height:48px;padding-block:2px}
+  .file-directory .folder-toggle {height:44px}
+  .file-directory .tree-row .name {flex:1 1 calc(100% - 100px)}
+  .file-directory .tree-row.dir .name {flex:1}
+  .file-directory .dir .file-size:empty {display:none}
+  .file-directory .dir .file-date {flex-basis:calc(100% - 40px)}
+  .file-directory .file-date {order:4;flex:auto;margin-inline-start:40px}
   .file-directory .file-size {order:5;flex:auto}
 }
 .file-directory:has(.directory-back) + .library-folder {display:none}
