@@ -44,7 +44,7 @@ import { DUE_SYSTEM, dateFromWord, dueInText, dueUserMessage, looksTimed, parseD
 import { DEFAULT_TEMPLATES, DEFAULT_TEMPLATES_EN, OBSOLETE_TEMPLATES, dailyPath, defaultTemplates, noteSettings, nowParts, renderTemplate, templatePath, type NoteSettings } from "./template";
 import { importReport } from "./importReport";
 import { ImportError, importDocuments, type ImportResult, type ImportDeps } from "./importer";
-import { MAX_ATTACHMENT_BYTES, MAX_NOTE_BYTES, baseName, conflictPath, isMarkdown, linkKey, noteTitle, normalizePath, parentDir, parseLinks, parseTags, pathKey, plainMarkdownTitle, resolveLink, rewriteLinks, safeFileName, sha256Hex } from "./paths";
+import { MAX_ATTACHMENT_BYTES, MAX_NOTE_BYTES, baseName, conflictPath, createLinkResolver, isMarkdown, linkKey, noteTitle, normalizePath, parentDir, parseLinks, parseTags, pathKey, plainMarkdownTitle, resolveLink, rewriteLinks, rewriteLinksBatch, safeFileName, sha256Hex } from "./paths";
 export { plainMarkdownTitle };
 
 // General note tools may write minutes, but calendar metadata belongs to calendar tools.
@@ -178,6 +178,11 @@ export class NotesService {
     // at：服务器写入这一版的时间（精简历史版本用，见 saveRev；以前的版本为空，不参与精简）
     addMissingColumns(this.d.sql, "note_revs", ["client TEXT", "sent TEXT", "at INTEGER", "operation TEXT"]);
     addMissingColumns(this.d.sql, "notes", ["derived TEXT", "icon TEXT"]);
+    // 覆盖 liveMeta() 全部非正文列，避免列表/反链/派生索引查询遍历 1MB content 溢出页
+    this.d.sql.exec(`
+      CREATE INDEX IF NOT EXISTS notes_live_meta ON notes(
+        path, id, path_key, kind, rev, seq, blob_key, size, hash, mtime, created, deleted, device, title, tags, links, indexed_rev, icon, derived
+      ) WHERE deleted = 0`);
     this.d.sql.exec("CREATE TABLE IF NOT EXISTS notes_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)");
     // 回收站：删除时的内容和附件文件留在这里，到期或手动清空时才真正删掉
     this.d.sql.exec(`
@@ -800,7 +805,7 @@ export class NotesService {
     const p = normalizePath(path);
     if (!p) return false;
     const k = pathKey(p);
-    return this.d.sql.exec("SELECT 1 FROM notes WHERE deleted = 0 AND (path_key = ? OR substr(path_key, 1, ?) = ?) LIMIT 1", k, k.length + 1, k + "/").toArray().length > 0;
+    return this.d.sql.exec("SELECT 1 FROM notes WHERE deleted = 0 AND (path_key = ? OR (path_key >= ? AND path_key < ?)) LIMIT 1", k, k + "/", k + "0").toArray().length > 0;
   }
   /// 没有设置项的默认文件夹（附件、技能、AI 对话…）：规则见 lang.ts 的 localName
   folder(kind: FolderKind, parent = ""): string { return localName(kind, this.lang(), (p) => this.exists(p), parent); }
@@ -1014,8 +1019,8 @@ export class NotesService {
   /// 页面类型：内置的 + 模板文件夹里写了 type 的模板
   pageTypes(): PageType[] {
     const tf = normalizePath(this.noteSettings().templateFolder);
-    const prefix = tf ? pathKey(tf) + "/" : "";
-    const tpls = tf ? this.rows("SELECT * FROM notes WHERE deleted = 0 AND kind = 'md' AND substr(path_key, 1, ?) = ? ORDER BY path", prefix.length, prefix)
+    const key = tf ? pathKey(tf) : "";
+    const tpls = tf ? this.rows("SELECT * FROM notes WHERE deleted = 0 AND kind = 'md' AND path_key >= ? AND path_key < ? ORDER BY path", key + "/", key + "0")
       .map((r) => ({ path: r.path, content: r.content ?? "" })) : [];
     return pageTypes(tpls, this.lang(), (p) => this.exists(p));
   }
@@ -1718,16 +1723,18 @@ export class NotesService {
       moved.push(this.meta(this.byId(x.id)!));
     }
     this.scheduleIndex();
-    // 更新链接
+    // 更新链接（预建 linkKey 索引并单遍改写，避免目录移动 O(K*P*L*N) 退化）
     const relinked: NoteMeta[] = [];
     const pairs = items.filter(([x]) => x.kind !== "dir").map(([x, np]) => [x.path, np] as const);
     if (pairs.length) {
+      const renameMap = new Map<string, string>(pairs);
+      const resolveOld = createLinkResolver(oldPaths);
       const keys = new Set(pairs.map(([o]) => linkKey(o)));
       for (const n of this.linking(keys)) {
         if (!n.content) continue;
-        let text = n.content;
-        for (const [o, np] of pairs) text = rewriteLinks(text, o, np, (target) => resolveLink(target, oldPaths, oldSource.get(n.id))) ?? text;
-        if (text === n.content) continue;
+        const from = oldSource.get(n.id);
+        const text = rewriteLinksBatch(n.content, renameMap, (target) => resolveOld(target, from));
+        if (!text || text === n.content) continue;
         const res = await this.saveMd({ id: n.id, path: this.byId(n.id)!.path, baseRev: n.rev, content: text }, device);
         relinked.push(res.note);
       }

@@ -187,6 +187,89 @@ export function parseTags(md: string): string[] {
   }
 }
 
+/// 预建路径索引，供批量移动目录时 O(1) 解析短链接
+export function createLinkResolver(paths: string[]): (target: string, from?: string) => string | null {
+  const byPath = new Map<string, string>();
+  const byKey = new Map<string, string[]>();
+  for (const p of paths) {
+    const pk = pathKey(p);
+    if (!byPath.has(pk)) byPath.set(pk, p);
+    const lk = linkKey(p);
+    const list = byKey.get(lk);
+    if (list) list.push(p);
+    else byKey.set(lk, [p]);
+  }
+  return (target: string, from?: string): string | null => {
+    const t = target.replace(/^\/+/, "");
+    const withExt = isMarkdown(t) ? t : `${t}.md`;
+    const exact = byPath.get(pathKey(withExt)) ?? byPath.get(pathKey(t));
+    if (exact) return exact;
+    const hits = byKey.get(linkKey(t));
+    if (!hits || !hits.length) return null;
+    if (hits.length === 1) return hits[0];
+    const dir = from ? parentDir(from) : "";
+    let best = hits[0];
+    let bestSame = parentDir(best) === dir ? 1 : 0;
+    let bestDepth = best.split("/").length;
+    for (let i = 1; i < hits.length; i++) {
+      const h = hits[i];
+      const same = parentDir(h) === dir ? 1 : 0;
+      const depth = h.split("/").length;
+      if (same > bestSame || (same === bestSame && (depth < bestDepth || (depth === bestDepth && h.length < best.length)))) {
+        best = h;
+        bestSame = same;
+        bestDepth = depth;
+      }
+    }
+    return best;
+  };
+}
+
+/// 批量把笔记里指向 oldPath → newPath 的链接单遍改写，避免目录移动时 O(K*P*L*N) 重复扫描
+export function rewriteLinksBatch(
+  md: string,
+  renames: ReadonlyMap<string, string>,
+  resolve: (target: string) => string | null,
+): string | null {
+  if (!renames.size) return null;
+  const byOldNoExt = new Map<string, { oldPath: string; newPath: string }>();
+  const byOldKey = new Map<string, { oldPath: string; newPath: string }[]>();
+  for (const [oldPath, newPath] of renames) {
+    byOldNoExt.set(oldPath.replace(/\.(md|markdown)$/i, "").toLowerCase(), { oldPath, newPath });
+    const k = linkKey(oldPath);
+    const list = byOldKey.get(k);
+    if (list) list.push({ oldPath, newPath });
+    else byOldKey.set(k, [{ oldPath, newPath }]);
+  }
+  let changed = false;
+  const out = md.split(/(^```[\s\S]*?^```[ \t]*$|^~~~[\s\S]*?^~~~[ \t]*$|`[^`\n]+`)/m).map((part, i) => i % 2 ? part : part.replace(/(!?)\[\[([^\[\]\n]+?)\]\]/g, (all, bang: string, inner: string) => {
+    const bar = inner.indexOf("|");
+    const raw = bar >= 0 ? inner.slice(0, bar) : inner;
+    const alias = bar >= 0 ? inner.slice(bar + 1) : undefined;
+    const hash = raw.indexOf("#");
+    const target = hash >= 0 ? raw.slice(0, hash) : raw;
+    const heading = hash >= 0 ? raw.slice(hash + 1) : undefined;
+    const t = target.trim();
+    if (!t) return all;
+    let hit: { oldPath: string; newPath: string } | undefined;
+    if (t.includes("/")) {
+      const candidate = byOldNoExt.get(t.replace(/\.(md|markdown)$/i, "").toLowerCase());
+      if (candidate && resolve(t) === candidate.oldPath) hit = candidate;
+    } else {
+      const candidates = byOldKey.get(linkKey(t));
+      if (candidates?.length) {
+        const resolved = resolve(t);
+        if (resolved) hit = candidates.find((c) => c.oldPath === resolved);
+      }
+    }
+    if (!hit) return all;
+    changed = true;
+    const nt = t.includes("/") ? hit.newPath.replace(/\.(md|markdown)$/i, "") : baseName(hit.newPath);
+    return `${bang}[[${nt}${heading !== undefined ? `#${heading}` : ""}${alias !== undefined ? `|${alias}` : ""}]]`;
+  })).join("");
+  return changed ? out : null;
+}
+
 /// 把笔记里指向 oldPath 的链接改成指向 newPath（重命名/移动后用）。返回改过的文本，没改返回 null
 export function rewriteLinks(md: string, oldPath: string, newPath: string, resolve?: (target: string) => string | null): string | null {
   const oldKey = linkKey(oldPath);

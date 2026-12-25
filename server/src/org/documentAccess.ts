@@ -130,3 +130,34 @@ export function folderRank(db: SqlStorage, s: { id: string; owner: string }, uid
   );
   return Math.max(-1, ...grants.toArray().map((g) => roles.indexOf(g.role)));
 }
+
+/// 单条递归 CTE 算出用户当前可读的全部未归档空间 ID（与逐个空间调用 folderRank>=0 等价）
+export function readableSpaceIds(db: SqlStorage, uid: string): Set<string> {
+  const rows = db.exec<{ id: string }>(
+    `WITH RECURSIVE
+      mine(id) AS (
+        SELECT group_id FROM group_members WHERE user_id=?
+        UNION
+        SELECT t.parent FROM team_tree t JOIN mine m ON t.child=m.id
+      ),
+      granted(id) AS (
+        SELECT DISTINCT g.space FROM space_grants g
+        JOIN spaces s ON s.id=g.space
+        WHERE s.archived=0 AND (g.subject='*' OR g.subject=? OR g.subject IN (SELECT 'g:'||id FROM mine))
+      ),
+      inherited(id) AS (
+        SELECT id FROM granted
+        UNION
+        SELECT t.child FROM team_tree t
+        JOIN inherited i ON t.parent=i.id
+        JOIN spaces child ON child.id=t.child
+        WHERE t.inherit=1 AND child.archived=0
+      )
+    SELECT s.id FROM spaces s
+    WHERE s.archived=0 AND (s.owner=? OR s.id IN (SELECT id FROM inherited))`,
+    uid,
+    "u:" + uid,
+    uid,
+  ).toArray();
+  return new Set(rows.map((r) => r.id));
+}
