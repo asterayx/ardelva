@@ -360,4 +360,8 @@ export const tables: Record<string, string> = {
   "已恢复": "Restored",
   "更早的": "Earlier",
   "你": "You",
+  "行高": "Row height",
+  "紧凑": "Compact",
+  "标准": "Standard",
+  "宽松": "Relaxed",
 };

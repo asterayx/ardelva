@@ -498,6 +498,7 @@ try {
     await dev.api("POST","/orgs",{name:"移动团队"});
     const e=await open("/spaces",{viewport:{width:390,height:844}});
     const click=name=>e.page.getByRole("button",{name,exact:true}).click();
+    await click("新建空间");
     await e.page.getByPlaceholder("空间名称").fill("项目");
     await click("创建空间");
     await click("新建内容");

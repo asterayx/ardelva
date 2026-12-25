@@ -10,7 +10,7 @@ import { metadata } from "./NetworkNote";
 import { withNoteIcon } from "../../src/notes/icons";
 import { splitFrontmatter } from "../../src/notes/paths";
 import { documentName, type Entry, type SpaceData } from "../../src/org/spaceTypes";
-import { api, APIError, saveBlob } from "../lib/api";
+import { api, APIError, openAppTab, saveBlob } from "../lib/api";
 import { t } from "../lib/i18n";
 import { Modal, errorText, useConfirm } from "./common";
 
@@ -62,7 +62,7 @@ export function TeamDocumentMenu(p:Props){
   };
   const previewPdf=()=>{
     const url=`/print/${encodeURIComponent(item.id)}?org=${encodeURIComponent(org)}&space=${encodeURIComponent(space)}`;
-    if(!window.open(url,"_blank"))window.location.assign(url);
+    openAppTab(url);
   };
   const exportPdf=()=>run(async()=>{
     setExporting(true);

@@ -11,6 +11,7 @@ import { LiveCaptions } from "./meetingCaptions";
 import { SpeechCutter, pcmRms } from "../../src/speech-cutter";
 import { t } from "./i18n";
 import { shellRecording } from "./shell";
+import { toast } from "../ui/common";
 
 export interface Meeting {
   id: string;
@@ -214,7 +215,7 @@ onSessionEnd(async () => {
   await useRecorder.getState().stop();
   const pending = await Promise.allSettled(queue.map(p => p.ready));
   if (pending.some(p => p.status === "rejected" || p.value)) {
-    window.alert(t("录音未能全部保存，请检查浏览器存储空间。"));
+    toast(t("录音未能全部保存，请检查浏览器存储空间。"), undefined, { error: true });
   }
   window.removeEventListener("beforeunload", warnUnload);
 });

@@ -178,9 +178,15 @@ fn create_main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
             open_external(&nav, url);
             false
         })
-        // target=_blank / window.open：同样用系统浏览器
+        // target=_blank / window.open：同源站内页面留在主窗口打开（保留登录态与本地库），外部地址交给系统浏览器
         .on_new_window(move |url, _| {
-            open_external(&popup, &url);
+            if server(&popup).is_some_and(|s| same_origin(&url, &s)) {
+                if let Some(w) = popup.get_webview_window(MAIN) {
+                    let _ = w.navigate(url);
+                }
+            } else if !matches!(url.scheme(), "blob" | "about" | "data") {
+                open_external(&popup, &url);
+            }
             NewWindowResponse::Deny
         })
         .build()
