@@ -236,21 +236,46 @@ export async function assertPublicResolvedHost(hostname: string, signal?: AbortS
   }
 }
 
+const MULTI_TENANT_2LABEL = new Set([
+  "workers.dev", "pages.dev", "github.io", "gitlab.io", "vercel.app", "netlify.app",
+  "fly.dev", "onrender.com", "web.app", "firebaseapp.com", "herokuapp.com",
+  "azurewebsites.net", "cloudfront.net", "r2.dev", "ngrok-free.app", "ngrok.io",
+  "trycloudflare.com",
+]);
+
+const EXACT_HOST_ONLY_SUFFIXES = [".run.app", ".amazonaws.com"];
+
+const CROSS_ORIGIN_SAFE_HEADERS = new Set([
+  "accept", "accept-encoding", "accept-language", "cache-control",
+  "content-language", "content-length", "content-type",
+  "if-match", "if-modified-since", "if-none-match", "if-unmodified-since",
+  "pragma", "range", "user-agent",
+]);
+
 /// 两个主机是否属于同一个站点（重定向后是否还能带上登录信息；iCloud 会从 caldav.icloud.com 跳到 pXX-caldav.icloud.com）
 export function sameSite(a: string, b: string): boolean {
-  if (a === b) return true;
+  const ha = a.trim().replace(/\.$/, "").toLowerCase();
+  const hb = b.trim().replace(/\.$/, "").toLowerCase();
+  if (!ha || !hb) return false;
+  if (ha === hb) return true;
+  if (ipv4(ha) !== null || ipv4(hb) !== null || ha.includes(":") || hb.includes(":")) return false;
+  if (EXACT_HOST_ONLY_SUFFIXES.some((s) => ha.endsWith(s) || hb.endsWith(s))) return false;
   const site = (h: string) => {
-    const p = h.toLowerCase().split(".");
+    const p = h.split(".");
+    if (p.length < 2) return h;
+    const tail2 = p.slice(-2).join(".");
+    if (MULTI_TENANT_2LABEL.has(tail2)) return p.length >= 3 ? p.slice(-3).join(".") : "";
     // example.co.uk、example.com.cn 这类二级后缀多取一段
     const n = p.length >= 3 && p[p.length - 2].length <= 3 && p[p.length - 1].length === 2 ? 3 : 2;
     return p.slice(-n).join(".");
   };
-  return site(a) === site(b);
+  const sa = site(ha), sb = site(hb);
+  return !!sa && sa === sb;
 }
 
 const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 
-/// 代替 fetch：每一跳（含重定向）都检查地址与私有化 DNS 解析；跨站重定向时去掉 Authorization / Cookie，始终剥离 MF-* 内部头
+/// 代替 fetch：每一跳（含重定向）都检查地址与私有化 DNS 解析；跨站或协议降级重定向时仅保留安全标准头，始终剥离 MF-* 内部头
 export async function safeFetch(input: string | URL, init: RequestInit = {}): Promise<Response> {
   let url = assertPublicURL(input);
   if (customResolver || dnsGuardURL) await assertPublicResolvedHost(url.hostname, init.signal ?? undefined);
@@ -277,7 +302,9 @@ export async function safeFetch(input: string | URL, init: RequestInit = {}): Pr
     next = assertPublicURL(next);
     if (customResolver || dnsGuardURL) await assertPublicResolvedHost(next.hostname, init.signal ?? undefined);
     if (!sameSite(url.hostname, next.hostname) || (url.protocol === "https:" && next.protocol === "http:")) {
-      for (const h of ["authorization", "cookie", "proxy-authorization"]) headers.delete(h);
+      for (const k of [...headers.keys()]) {
+        if (!CROSS_ORIGIN_SAFE_HEADERS.has(k.toLowerCase())) headers.delete(k);
+      }
     }
     if (resp.status === 303 || ((resp.status === 301 || resp.status === 302) && method === "POST")) {
       if (method !== "HEAD") method = "GET";
