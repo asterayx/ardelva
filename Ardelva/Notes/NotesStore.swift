@@ -1285,7 +1285,7 @@ final class NotesStore {
                 return
             }
             if let account = replica, !DeviceLibrary.linked(account) {
-                let hasTables = try DeviceLibrary.hasDeviceTables(account)
+                let hasTables = try await DeviceLibrary.hasDeviceTables(account)
                 if hasTables || (state.entries.isEmpty && !Self.scan(root).isEmpty) {
                     syncFailure = nil
                     libraryMode = .awaitingLink(account)
