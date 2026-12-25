@@ -102,7 +102,9 @@ function changeTask(item: TaskItem, action: "date" | "toggle", fields = {}) {
   });
   const tail = queue.tail = save.then(() => {}, () => {});
   void tail.then(async () => {
-    if (tail === queue.tail) queue.idle = true;
+    // One reconciliation after the last queued edit of this note.
+    if (tail !== queue.tail) return;
+    queue.idle = true;
     await useTodos.getState().refresh();
   });
   return save;
@@ -149,7 +151,7 @@ export const useTodos = create<TodoState>((set, get) => ({
   toggle: async (t) => {
     // 先在界面上勾上，再等个人库提交
     const completing = t.status === " " || t.status === "/";
-    const optimistic: TaskItem = { ...t, status: completing ? "x" : " ", done: completing, cancelled: false };
+    const optimistic: TaskItem = { ...t, status: completing ? "x" : " ", done: completing, doneDate: completing ? get().today : null, cancelled: false };
     set({ tasks: get().tasks.map(x => x === t ? optimistic : x) });
     try {
       return await changeTask(t, "toggle");
@@ -170,7 +172,10 @@ export function useTodoSync() {
   const st = useTodos();
   useEffect(() => {
     if (useTodos.getState().seq === seq && !useTodos.getState().error) return;
-    const t = setTimeout(() => void useTodos.getState().refresh(), 300);
+    const t = setTimeout(() => {
+      const current = useTodos.getState();
+      if (current.seq !== seq || current.error) void current.refresh();
+    }, 300);
     return () => clearTimeout(t);
   }, [seq]);
   return st;
