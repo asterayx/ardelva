@@ -4,6 +4,6 @@ export async function openPlanDraft(page, title, start) {
   await page.route("**/api/calendar/draft", route => route.fulfill({json: {kind: "event", draft}}), {times: 1});
   const input = page.locator(".plan-input input");
   await input.fill(title);
-  await input.press("Enter");
+  await page.locator(".plan-input button[type=submit]").click();
   await page.locator(".cal-times input").first().waitFor();
 }
