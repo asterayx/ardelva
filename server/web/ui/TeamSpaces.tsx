@@ -625,19 +625,24 @@ function Room({
   const { run, busy, failure } = useAction();
   const { ask, node } = useConfirm();
   useEffect(() => {
-    const focus = () => {
+    let last = Date.now();
+    const focus = (force = false) => {
       if (document.hidden) return;
+      const now = Date.now();
+      if (!force && now - last < 3000) return;
+      last = now;
       refresh();
       reload((n) => n + 1);
     };
+    const onEvent = () => focus(false);
     // Spread periodic refreshes when an entire team opens a space together.
-    const timer = window.setInterval(focus, 55000 + Math.random() * 10000);
-    window.addEventListener("focus", focus);
-    document.addEventListener("visibilitychange", focus);
+    const timer = window.setInterval(() => focus(true), 55000 + Math.random() * 10000);
+    window.addEventListener("focus", onEvent);
+    document.addEventListener("visibilitychange", onEvent);
     return () => {
       clearInterval(timer);
-      window.removeEventListener("focus", focus);
-      document.removeEventListener("visibilitychange", focus);
+      window.removeEventListener("focus", onEvent);
+      document.removeEventListener("visibilitychange", onEvent);
     };
   }, []);
   const search = async () => {

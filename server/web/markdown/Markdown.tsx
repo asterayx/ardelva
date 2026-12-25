@@ -1,5 +1,5 @@
 import { DataView } from "../views/DataView";
-import { createContext, isValidElement, memo, useContext, useEffect, useMemo, useState, type ReactElement, type ReactNode } from "react";
+import { createContext, isValidElement, memo, useContext, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
 import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
@@ -12,7 +12,7 @@ import { ClipContext } from "../lib/clipContext";
 import { clipCode, clipLabel, defaultClipName } from "../lib/clip";
 import { SaveToNote } from "../ui/notes/SaveToNote";
 import { preprocessMath } from "./math";
-import { splitBlocks } from "./split";
+import { splitBlocksIncremental, type IncrementalSplitState } from "./split";
 import { highlight, cachedHighlight } from "./highlight";
 import { rehypeListNumbers } from "./listNumbers";
 import { rehypeTableCells } from "./tableCells";
@@ -56,14 +56,18 @@ function useKatex(need: boolean): RehypePlugin | null {
 }
 
 export const Markdown = memo(function Markdown({ text, className }: { text: string; className?: string }) {
-  const source = useMemo(() => preprocessMath(text), [text]);
-  const math = useKatex(source.includes("$"));
+  const cache = useRef<IncrementalSplitState | null>(null);
+  const split = useMemo(() => {
+    const next = splitBlocksIncremental(cache.current, text, preprocessMath);
+    cache.current = next;
+    return next;
+  }, [text]);
+  const math = useKatex(split.hasMath);
   // 切成各自渲染的几段：流式输出时每帧只有最后一段的文字在变，前面各段的解析和 React 对比都跳过。
   // 各段直接并排放在同一个 .md 里（没有包一层），页面结构和整篇渲染时一样
-  const blocks = useMemo(() => splitBlocks(source), [source]);
   return (
     <div className={`md ${className ?? ""}`}>
-      {blocks.map((block, i) => <Block key={i} text={block} math={math} />)}
+      {split.blocks.map((block, i) => <Block key={i} text={block} math={math} />)}
     </div>
   );
 });

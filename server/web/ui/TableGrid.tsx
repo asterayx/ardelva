@@ -66,6 +66,13 @@ export function defaultWidth(c: Column, first:boolean): number {
   }
 }
 
+export interface ColWindow {
+  start: number;
+  end: number;
+  leftWidth: number;
+  rightWidth: number;
+}
+
 // Both libraries share column sizing, sort indicators and row placement.
 // The caller supplies the editing policy, row actions and virtual spacers.
 export function TableGrid<R extends { id: string }, C extends Column>({
@@ -83,6 +90,8 @@ export function TableGrid<R extends { id: string }, C extends Column>({
   selected,
   before,
   footer,
+  colWindow,
+  bodyProps,
 }: {
   view: TableView;
   columns: C[];
@@ -98,6 +107,8 @@ export function TableGrid<R extends { id: string }, C extends Column>({
   selected?: Set<string>;
   before?: ReactNode;
   footer?: ReactNode;
+  colWindow?: ColWindow;
+  bodyProps?: React.HTMLAttributes<HTMLTableSectionElement>;
 }) {
   const width = (c: Column) => view.widths?.[c.id] ?? defaultWidth(c,c===columns[0]);
   const drag = useRef<() => void>(undefined);
@@ -150,6 +161,44 @@ export function TableGrid<R extends { id: string }, C extends Column>({
     handle.addEventListener("pointercancel",cancel);
   };
 
+  const renderTh = (c: C, i: number) => {
+    const Icon = TYPE_ICON[c.type];
+    const sorted = view.sorts.find((s) => s.column === c.id);
+    return (
+      <th
+        key={c.id}
+        className={i === 0 && indexWidth === 44 ? "dt-first" : ""}
+        scope="col" data-kind={c.type}
+        aria-sort={sorted?(sorted.desc?"descending":"ascending"):undefined}
+        title={c.description || (formulaTitle ? formulaTitle(c) : c.formula) || c.name}
+      >
+        <button
+          className="dt-th"
+          onClick={(e) => onColumnMenu(e.currentTarget, c)}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            onColumnMenu(e.currentTarget, c);
+          }}
+        >
+          <Icon size={13} className="dt-th-icon" />
+          <span className="dt-th-name">{c.name}</span>
+          {sorted && (sorted.desc ? <ArrowDown size={12} /> : <ArrowUp size={12} />)}
+        </button>
+        <span className="dt-resize" role="separator" aria-orientation="vertical" tabIndex={0}
+          aria-label={c.name} aria-valuemin={60} aria-valuemax={800} aria-valuenow={width(c)}
+          onKeyDown={e=>{
+            if(e.key!=="ArrowLeft"&&e.key!=="ArrowRight")return;
+            e.stopPropagation();
+            e.preventDefault();
+            onResize(c.id,Math.min(800,Math.max(60,width(c)+(e.key==="ArrowLeft"?-10:10))));
+          }}
+          onPointerDown={(e) => startResize(e, c)} />
+      </th>
+    );
+  };
+
+  const visibleCols = colWindow ? columns.slice(colWindow.start, colWindow.end) : columns;
+
   return (
     <table
       className="dt"
@@ -157,53 +206,35 @@ export function TableGrid<R extends { id: string }, C extends Column>({
     >
       <colgroup>
         <col style={{ width: indexWidth }} />
-        {columns.map((c) => (
-          <col key={c.id} style={{ width: width(c) }} />
-        ))}
+        {colWindow ? (
+          <>
+            {columns[0] && <col key={columns[0].id} style={{ width: width(columns[0]) }} />}
+            {colWindow.leftWidth > 0 && <col style={{ width: colWindow.leftWidth }} />}
+            {visibleCols.map((c) => <col key={c.id} style={{ width: width(c) }} />)}
+            {colWindow.rightWidth > 0 && <col style={{ width: colWindow.rightWidth }} />}
+          </>
+        ) : (
+          columns.map((c) => <col key={c.id} style={{ width: width(c) }} />)
+        )}
         {endHeader && <col style={{ width: endWidth }} />}
       </colgroup>
       <thead>
         <tr>
           {indexHeader}
-          {columns.map((c, i) => {
-            const Icon = TYPE_ICON[c.type];
-            const sorted = view.sorts.find((s) => s.column === c.id);
-            return (
-              <th
-                key={c.id}
-                className={i === 0 && indexWidth === 44 ? "dt-first" : ""}
-                scope="col" data-kind={c.type}
-                aria-sort={sorted?(sorted.desc?"descending":"ascending"):undefined}
-                title={c.description || (formulaTitle ? formulaTitle(c) : c.formula) || c.name}
-              >
-                <button
-                  className="dt-th"
-                  onClick={(e) => onColumnMenu(e.currentTarget, c)}
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    onColumnMenu(e.currentTarget, c);
-                  }}
-                >
-                  <Icon size={13} className="dt-th-icon" />
-                  <span className="dt-th-name">{c.name}</span>
-                  {sorted && (sorted.desc ? <ArrowDown size={12} /> : <ArrowUp size={12} />)}
-                </button>
-                <span className="dt-resize" role="separator" aria-orientation="vertical" tabIndex={0}
-                  aria-label={c.name} aria-valuemin={60} aria-valuemax={800} aria-valuenow={width(c)}
-                  onKeyDown={e=>{
-                    if(e.key!=="ArrowLeft"&&e.key!=="ArrowRight")return;
-                    e.stopPropagation();
-                    e.preventDefault();
-                    onResize(c.id,Math.min(800,Math.max(60,width(c)+(e.key==="ArrowLeft"?-10:10))));
-                  }}
-                  onPointerDown={(e) => startResize(e, c)} />
-              </th>
-            );
-          })}
+          {colWindow ? (
+            <>
+              {columns[0] && renderTh(columns[0], 0)}
+              {colWindow.leftWidth > 0 && <th className="dt-hspacer" aria-hidden="true" />}
+              {visibleCols.map((c, j) => renderTh(c, colWindow.start + j))}
+              {colWindow.rightWidth > 0 && <th className="dt-hspacer" aria-hidden="true" />}
+            </>
+          ) : (
+            columns.map((c, i) => renderTh(c, i))
+          )}
           {endHeader}
         </tr>
       </thead>
-      <tbody>
+      <tbody {...bodyProps}>
         {before}
         {rows.map((r, i) => (
           <tr key={r.id} className={selected?.has(r.id) ? "sel" : ""}>

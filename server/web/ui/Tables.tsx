@@ -7,7 +7,36 @@ import { canMakeApp, openApps } from "../lib/lightApps";
 import { MailCampaigns } from "./MailCampaigns";
 import {paintStyle,useTablePaint,type PaintTarget} from "./TablePaint";
 import type {PaintMap} from "../../src/tables/paint";
-import {TablePage, TableGrid, useGridDensity, defaultWidth, type GridDensity} from "./TableGrid";
+import {TablePage, TableGrid, useGridDensity, defaultWidth, type ColWindow, type GridDensity} from "./TableGrid";
+
+function cellEqual(a: CellValue | undefined, b: CellValue | undefined): boolean {
+  if (a === b) return true;
+  if (Array.isArray(a) && Array.isArray(b)) {
+    return a.length === b.length && a.every((v, i) => v === b[i]);
+  }
+  return false;
+}
+
+function recordEqual<T>(a: Record<string, T> | undefined, b: Record<string, T> | undefined, eq: (x: T, y: T) => boolean): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  const ka = Object.keys(a);
+  const kb = Object.keys(b);
+  if (ka.length !== kb.length) return false;
+  for (const k of ka) {
+    if (!Object.prototype.hasOwnProperty.call(b, k) || !eq(a[k], b[k])) return false;
+  }
+  return true;
+}
+
+export function rowContentEqual(a: RowOut, b: RowOut): boolean {
+  if (a === b) return true;
+  if (a.id !== b.id || a.rev !== b.rev) return false;
+  if (!recordEqual(a.values, b.values, cellEqual)) return false;
+  if (!recordEqual(a.errors, b.errors, (x, y) => x === y)) return false;
+  if (!recordEqual(a.links, b.links, (x, y) => x.length === y.length && x.every((r, i) => r.id === y[i].id && r.title === y[i].title))) return false;
+  return true;
+}
 // 表格页：/tables 列出全部表格（新建、导入、回收站）；/tables/<id> 是一张表的网格。
 // 网格里点格子直接改（文字、数字、日期就地输入；单选、多选、关联弹出选择框；勾选点一下）；公式列只读。
 // 每张表可以有几个视图（筛选、排序、隐藏的列、列宽），改了自动保存。点行首的展开按钮在弹框里看整行（手机上主要用它）。
@@ -323,11 +352,15 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
           throw Error(t("表格已变化，请重新加载。"));
         next.push(...page.rows);
       }
-      const old = new Map(snapshot.current.rows.map(row => [row.id, row.rev]));
-      setSelected(ids => ids.size ? new Set(next.filter(row => ids.has(row.id) && old.get(row.id) === row.rev).map(row => row.id)) : ids);
+      const prevById = new Map(snapshot.current.rows.map(row => [row.id, row]));
+      const merged = next.map(row => {
+        const prev = prevById.get(row.id);
+        return prev && prev.rev === row.rev && rowContentEqual(prev, row) ? prev : row;
+      });
+      setSelected(ids => ids.size ? new Set(merged.filter(row => ids.has(row.id) && prevById.get(row.id)?.rev === row.rev).map(row => row.id)) : ids);
       setLoaded(true);
       setSourceSeq(r.seq);
-      setRows(next);
+      setRows(merged);
       setTotal(r.total);
     } catch (e) {
       if (req === reqRef.current) setRowError({ message: errorText(e), append });
@@ -828,12 +861,43 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
     }
     oldHeight.current=rowHeight;
   },[rowHeight]);
+  const [viewportWidth,setViewportWidth]=useState(1200);
+  const [scrollLeft,setScrollLeft]=useState(0);
   useEffect(()=>{
-    const observer=new ResizeObserver(([entry])=>setHeight(entry.contentRect.height));
+    const observer=new ResizeObserver(([entry])=>{
+      setHeight(entry.contentRect.height);
+      setViewportWidth(entry.contentRect.width);
+    });
     observer.observe(box.current!);
     return ()=>observer.disconnect();
   },[]);
   const windowSize=Math.ceil(height/rowHeight)+18;
+  const colVirtual = columns.length > 24 && !(view.merges?.length);
+  const colMetrics = useMemo(() => {
+    if (!colVirtual) return null;
+    const widths = columns.map((c, i) => view.widths?.[c.id] ?? defaultWidth(c, i === 0));
+    const offsets: number[] = [0];
+    let x = 0;
+    for (let i = 1; i < widths.length; i++) {
+      offsets[i] = x;
+      x += widths[i];
+    }
+    return { widths, offsets, totalScrollable: x };
+  }, [colVirtual, columns, view.widths]);
+  const colWindow: ColWindow | undefined = useMemo(() => {
+    if (!colMetrics) return undefined;
+    const overscan = 360;
+    const minX = Math.max(0, scrollLeft - overscan);
+    const maxX = scrollLeft + viewportWidth + overscan;
+    let cStart = 1;
+    while (cStart < columns.length && colMetrics.offsets[cStart] + colMetrics.widths[cStart] < minX) cStart++;
+    let cEnd = cStart;
+    while (cEnd < columns.length && colMetrics.offsets[cEnd] <= maxX) cEnd++;
+    if (cEnd <= cStart && columns.length > 1) cEnd = Math.min(columns.length, cStart + 1);
+    const leftWidth = cStart > 1 ? colMetrics.offsets[cStart] : 0;
+    const rightWidth = cEnd < columns.length ? colMetrics.totalScrollable - colMetrics.offsets[cEnd] : 0;
+    return { start: cStart, end: cEnd, leftWidth, rightWidth };
+  }, [colMetrics, scrollLeft, viewportWidth, columns.length]);
   // Reconcile the real offset after a page/resize as well as on scroll.
   // WebKit can coalesce scroll events with a layout change.
   useEffect(()=>{
@@ -849,6 +913,9 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
         if(picker)setPicker(null);
         setFirst(line);
       }
+      if (colVirtual && Math.abs(el.scrollLeft - scrollLeft) >= 180) {
+        setScrollLeft(el.scrollLeft);
+      }
       if (!requested && !pending.current && more && el.scrollHeight-el.scrollTop-el.clientHeight<=rowHeight*8) {
         requested=true;
         more();
@@ -859,10 +926,12 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
     el.addEventListener("scroll",scroll,{passive:true});
     check();
     return ()=>{cancelAnimationFrame(frame);el.removeEventListener("scroll",scroll);};
-  },[more,rowHeight,height,first,editing,picker,rows.length]);
+  },[more,rowHeight,height,first,editing,picker,rows.length,colVirtual,scrollLeft]);
   const start=Math.max(0,Math.min(rows.length-windowSize,first-8));
   const end=Math.min(rows.length,start+windowSize);
-  const count=columns.length+2;
+  const count = colWindow
+    ? 2 + 1 + (colWindow.leftWidth > 0 ? 1 : 0) + (colWindow.end - colWindow.start) + (colWindow.rightWidth > 0 ? 1 : 0)
+    : columns.length + 2;
   // WebKit can discard empty table rows during virtual scrolling.
   const spacer=(n:number)=><tr aria-hidden="true"><td colSpan={count}
     style={{height:n*rowHeight,padding:0,border:0}}/></tr>;
@@ -874,6 +943,7 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
     el.scrollTop=(saved?.line??0)*oldHeight.current;
     el.scrollLeft=saved?.left??0;
     setFirst(Math.floor(el.scrollTop/oldHeight.current));
+    if (colVirtual) setScrollLeft(el.scrollLeft);
     lastView.set(table.id,view.id);
     return ()=>{
       gridPositions.delete(key);
@@ -910,6 +980,10 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
       else {
         el.scrollTop=row*rowHeight;
         setFirst(Math.floor(el.scrollTop/rowHeight));
+        if (colMetrics && col > 0) {
+          el.scrollLeft = Math.max(0, colMetrics.offsets[col] - 40);
+          setScrollLeft(el.scrollLeft);
+        }
       }
       return;
     }
@@ -942,8 +1016,8 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
     go(row,Math.max(0,col),col>=0);
     doneInsert();
   },[inserted,rows,loaded]);
-  const keyDown=(e:React.KeyboardEvent<HTMLTableCellElement>,row:number,col:number)=>{
-    if(e.target!==e.currentTarget || e.nativeEvent.isComposing || e.keyCode===229 || e.altKey)return;
+  const keyDown=(e:React.KeyboardEvent,row:number,col:number,cell:HTMLTableCellElement)=>{
+    if(e.target!==cell || e.nativeEvent.isComposing || e.keyCode===229 || e.altKey)return;
     pending.current=null;
     const mod=e.ctrlKey || e.metaKey;
     const last=columns.length-1;
@@ -978,7 +1052,7 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
         if(mod)return;
         e.preventDefault();
         if(e.key===" " && e.shiftKey)handlers.toggle(rows[row].id);
-        else e.currentTarget.click();
+        else cell.click();
         return;
       case "Delete":case "Backspace":
         if(!mod && !painting && editable(columns[col],rows[row])){
@@ -992,7 +1066,7 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
     go(row,col);
   };
   const color=(r:RowOut,c:Column)=>openPaint({row:r.id,col:c.id,label:c.name+" · "+String(r.values[c.id]??"")});
-  const clickCell = (e: ReactMouseEvent<HTMLTableCellElement>, r: RowOut, c: Column) => {
+  const clickCell = (cell: HTMLTableCellElement, r: RowOut, c: Column) => {
     if(merging){
       const key={row:r.id,col:c.id};
       try{
@@ -1004,7 +1078,7 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
     if (painting) {color(r,c);return;}
     if (!editable(c,r)) return;
     if (c.type === "checkbox") { void onSave(r.id, c.id, !(r.values[c.id] === true)); return; }
-    if (c.type === "select" || c.type === "multi" || c.type === "relation") { setPicker({ row: r, col: c, anchor: e.currentTarget }); return; }
+    if (c.type === "select" || c.type === "multi" || c.type === "relation") { setPicker({ row: r, col: c, anchor: cell }); return; }
     setEditing({ row: r.id, col: c.id });
   };
 
@@ -1041,6 +1115,55 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
   // Reused rows must always dispatch into the latest selection and query snapshot.
   const events=useRef(handlers);
   useLayoutEffect(()=>{events.current=handlers;});
+
+  const resolveCell = (target: EventTarget | null) => {
+    const cell = (target as HTMLElement | null)?.closest<HTMLTableCellElement>("td[data-grid-col]");
+    if (!cell) return null;
+    const colIdx = Number(cell.dataset.gridCol);
+    const rowIdx = Number(cell.parentElement?.firstElementChild?.getAttribute("data-grid-row"));
+    const c = columns[colIdx];
+    const r = rows[rowIdx];
+    if (!c || !r) return null;
+    const span = spans.get(rowIdx)?.get(colIdx);
+    return { cell, colIdx, rowIdx, c, record: span?.anchor ?? r, span, isEditing: cell.classList.contains("editing") };
+  };
+
+  const bodyProps: React.HTMLAttributes<HTMLTableSectionElement> = {
+    onClick: (e) => {
+      const hit = resolveCell(e.target);
+      if (hit && !hit.isEditing) events.current.clickCell(hit.cell, hit.record, hit.c);
+    },
+    onContextMenu: (e) => {
+      const hit = resolveCell(e.target);
+      if (hit && !hit.isEditing) {
+        e.preventDefault();
+        events.current.color(hit.record, hit.c);
+      }
+    },
+    onFocus: (e) => {
+      const hit = resolveCell(e.target);
+      if (hit && (e.target as Node) === hit.cell) events.current.mark(hit.cell);
+    },
+    onKeyDown: (e) => {
+      const hit = resolveCell(e.target);
+      if (hit) events.current.keyDown(e, hit.span?.top ?? hit.rowIdx, hit.colIdx, hit.cell);
+    },
+    onCopy: (e) => {
+      const hit = resolveCell(e.target);
+      if (!hit || (e.target as Node) !== hit.cell || !window.getSelection()?.isCollapsed) return;
+      e.preventDefault();
+      const { c, record, cell } = hit;
+      e.clipboardData.setData("text/plain", c.type === "relation" ? cell.innerText :
+        record.errors?.[c.id] ?? (typeof record.values[c.id] === "number" ? String(record.values[c.id]) : formatValue(c, record.values[c.id] ?? null)));
+    },
+    onPaste: (e) => {
+      const hit = resolveCell(e.target);
+      if (!hit || (e.target as Node) !== hit.cell || !e.clipboardData.types.includes("text/plain")) return;
+      e.preventDefault();
+      events.current.paste(hit.record, hit.c, e.clipboardData.getData("text/plain"));
+    },
+  };
+
   return (
     <>
     {merging&&<div className="dt-merge-help" role="status">
@@ -1053,14 +1176,14 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
           visible rows. WebKit otherwise clamps the offset to the shorter
           intermediate table and jumps back to the top. */}
       <div style={{minHeight:rows.length*rowHeight+36+rowHeight}}>
-      <TableGrid {...{view,columns,onColumnMenu,onResize}} formulaTitle={c=>titles.get(c.id)??""} rows={rows.slice(start,end)}
+      <TableGrid {...{view,columns,onColumnMenu,onResize,colWindow,bodyProps}} formulaTitle={c=>titles.get(c.id)??""} rows={rows.slice(start,end)}
         before={start>0?spacer(start):undefined}
         selected={selected}
         indexHeader={<th className="dt-idx">
               <input type="checkbox" ref={el=>{if(el)el.indeterminate=!allSelected&&selected.size>0;}} aria-label={t("全选")} checked={allSelected} onChange={() => setSelected(allSelected ? new Set() : new Set(rows.map((r) => r.id)))} />
             </th>}
         endHeader={<th className="dt-add"><button className="icon-btn xs" onClick={onAddColumn} title={t("加一列")} aria-label={t("加一列")}><Plus size={14} /></button></th>}
-        row={(r,ri)=><GridRow r={r} index={start+ri} columns={columns} events={events} paint={view.paint}
+        row={(r,ri)=><GridRow r={r} index={start+ri} columns={columns} colWindow={colWindow} events={events} paint={view.paint}
           spans={spans.get(start+ri)} firstVisible={ri===0} end={spans.has(start+ri)?end:0}
           corner={corner?.row===r.id?corner.col:undefined}
           editing={editing?.row===r.id?editing.col:undefined} checked={selected.has(r.id)}/>}
@@ -1069,7 +1192,7 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
           {(!loaded || (!rows.length && filtered)) && <tr><td colSpan={count} className="dt-empty">{loaded?t("没有匹配的记录"):t("正在载入…")}</td></tr>}
           <tr className="dt-new">
             <td className="dt-idx"><button className="icon-btn xs" onClick={onAddRow} aria-label={t("新建行")}><Plus size={14} /></button></td>
-            <td colSpan={columns.length + 1}><button className="dt-new-btn" onClick={onAddRow}>{t("新建行")}</button></td>
+            <td colSpan={count - 1}><button className="dt-new-btn" onClick={onAddRow}>{t("新建行")}</button></td>
           </tr></>}/>
       </div>
       {picker && (
@@ -1093,9 +1216,9 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
 
 type GridEvents={
   color:(r:RowOut,c:Column)=>void;toggle:(id:string)=>void;rowMenu:(el:HTMLElement,index:number)=>void;
-  clickCell:(e:ReactMouseEvent<HTMLTableCellElement>,r:RowOut,c:Column)=>void;
+  clickCell:(cell:HTMLTableCellElement,r:RowOut,c:Column)=>void;
   mark:(cell:HTMLTableCellElement)=>void;
-  keyDown:(e:React.KeyboardEvent<HTMLTableCellElement>,row:number,col:number)=>void;
+  keyDown:(e:React.KeyboardEvent,row:number,col:number,cell:HTMLTableCellElement)=>void;
   paste:(r:RowOut,c:Column,text:string)=>void;
   finish:(r:RowOut,c:Column,v:unknown,move?:1|-1)=>void;
 };
@@ -1105,11 +1228,32 @@ const GridValue=memo(CellView,(a,b)=>{
   return a.col===b.col && a.row.values[id]===b.row.values[id] &&
     a.row.errors?.[id]===b.row.errors?.[id] && a.row.links[id]===b.row.links[id];
 });
-const GridRow=memo(function GridRow({r,index,columns,editing,checked,events,paint,spans,firstVisible,end,corner}:{
-  spans?:RowSpans;firstVisible:boolean;end:number;corner?:string;
+const GridRow=memo(function GridRow({r,index,columns,colWindow,editing,checked,events,paint,spans,firstVisible,end,corner}:{
+  spans?:RowSpans;firstVisible:boolean;end:number;corner?:string;colWindow?:ColWindow;
   r:RowOut;index:number;columns:Column[];editing?:string;checked:boolean;
   events:React.RefObject<GridEvents>;paint?:PaintMap;
 }){
+  const renderCell = (c: Column, i: number) => {
+    const span = spans?.get(i);
+    if (span && (span.left !== i || (span.top !== index && !firstVisible))) return null;
+    const isEditing = editing === c.id;
+    const record = span?.anchor ?? r;
+    return (
+      <td key={c.id} data-grid-col={i} data-corner={corner === c.id || undefined}
+        rowSpan={span ? Math.min(end - 1, span.bottom) - index + 1 : undefined}
+        colSpan={span ? span.right - span.left + 1 : undefined}
+        style={paintStyle(paint, record.id, c.id)}
+        data-numeric={typeof record.values[c.id] === "number" || undefined}
+        className={`dt-cell t-${c.type} ${i === 0 ? "dt-first" : ""} ${isEditing ? "editing" : ""}`}
+        tabIndex={-1}>
+        {isEditing
+          ? <InlineEditor col={c} value={record.values[c.id] ?? null}
+            onDone={(v, move) => events.current.finish(record, c, v, move)} />
+          : <GridValue col={c} row={record} />}
+      </td>
+    );
+  };
+
   return <>
     <td className="dt-idx" data-grid-row={index}>
       <button className="dt-num" aria-label={t("第 {n} 行操作",{n:index+1})} aria-haspopup="menu"
@@ -1118,45 +1262,26 @@ const GridRow=memo(function GridRow({r,index,columns,editing,checked,events,pain
         onChange={()=>events.current.toggle(r.id)} />
 
     </td>
-    {columns.map((c, i) => {
-      const span=spans?.get(i);
-      if(span&&(span.left!==i||span.top!==index&&!firstVisible))return null;
-      const isEditing = editing===c.id;
-      const record=span?.anchor??r;
-      return (
-        <td key={c.id} data-grid-col={i} data-corner={corner===c.id||undefined}
-          rowSpan={span?Math.min(end-1,span.bottom)-index+1:undefined} colSpan={span?span.right-span.left+1:undefined} style={paintStyle(paint,record.id,c.id)} data-numeric={typeof record.values[c.id]==="number" || undefined}
-          onContextMenu={e=>{if(!isEditing){e.preventDefault();events.current.color(record,c);}}} className={`dt-cell t-${c.type} ${i === 0 ? "dt-first" : ""} ${isEditing ? "editing" : ""}`}
-          tabIndex={-1}
-          onFocus={e=>events.current.mark(e.currentTarget)}
-          onKeyDown={e=>events.current.keyDown(e,span?.top??index,i)}
-          onCopy={e=>{
-            if(e.target!==e.currentTarget || !window.getSelection()?.isCollapsed)return;
-            e.preventDefault();
-            e.clipboardData.setData("text/plain",c.type==="relation"?e.currentTarget.innerText:
-              record.errors?.[c.id]??(typeof record.values[c.id]==="number"?String(record.values[c.id]):formatValue(c,record.values[c.id]??null)));
-          }}
-          onPaste={e=>{
-            if(e.target!==e.currentTarget || !e.clipboardData.types.includes("text/plain"))return;
-            e.preventDefault();
-            events.current.paste(record,c,e.clipboardData.getData("text/plain"));
-          }}
-          onClick={(e) => { if (!isEditing) events.current.clickCell(e, record, c); }}>
-          {isEditing
-            ? <InlineEditor col={c} value={record.values[c.id] ?? null}
-              onDone={(v,move)=>events.current.finish(record,c,v,move)} />
-            : <GridValue col={c} row={record} />}
-        </td>
-      );
-    })}
+    {colWindow ? (
+      <>
+        {columns[0] && renderCell(columns[0], 0)}
+        {colWindow.leftWidth > 0 && <td className="dt-hspacer" aria-hidden="true" />}
+        {columns.slice(colWindow.start, colWindow.end).map((c, j) => renderCell(c, colWindow.start + j))}
+        {colWindow.rightWidth > 0 && <td className="dt-hspacer" aria-hidden="true" />}
+      </>
+    ) : (
+      columns.map((c, i) => renderCell(c, i))
+    )}
     <td/>
   </>;
 },(a,b)=>a.index===b.index && a.checked===b.checked && a.editing===b.editing &&
   a.spans===b.spans && a.firstVisible===b.firstVisible && a.end===b.end && a.corner===b.corner &&
   a.paint===b.paint && a.events===b.events &&
+  a.colWindow?.start===b.colWindow?.start && a.colWindow?.end===b.colWindow?.end &&
+  a.colWindow?.leftWidth===b.colWindow?.leftWidth && a.colWindow?.rightWidth===b.colWindow?.rightWidth &&
   (a.columns===b.columns || (a.columns.length===b.columns.length && a.columns.every((c,i)=>c===b.columns[i]))) &&
   // A dependency or FX quote can change computed cells without changing row.rev.
-  (a.r===b.r || (a.r.rev===b.r.rev && JSON.stringify(a.r)===JSON.stringify(b.r))));
+  (a.r===b.r || rowContentEqual(a.r,b.r)));
 
 function InlineEditor({ col, value, onDone }: { col: Column; value: CellValue; onDone: (v: unknown, move?: 1 | -1) => void }) {
   const initial = value === null || value === undefined ? "" : col.type === "date" && col.time ? String(value).replace(" ", "T") : String(value);
