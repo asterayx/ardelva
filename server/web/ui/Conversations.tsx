@@ -371,12 +371,12 @@ function ConversationPane({ id, menu }: { id?: string; menu: ReactNode }) {
   // 正在看的对话跑完了不算未读
   useEffect(() => { if (id && !run) useRunWatch.getState().markRead(id); }, [id, run]);
 
-  const send = useCallback(async (text: string, attachments: Attachment[], effort: ChatMessage["effort"]) => {
+  const send = useCallback(async (text: string, attachments: Attachment[], effort: ChatMessage["effort"], executionMode?: ChatMessage["executionMode"]) => {
     const onCreated = (c: string) => navigate(`/c/${c}`, { replace: true });
     const c = convRef.current;
     // 在笔记助理面板里开始的对话：照常发送
     if (id && c && inNote(c)) {
-      await sendChat({ id, text, attachments, effort, onCreated });
+      await sendChat({ id, text, attachments, effort, executionMode, onCreated });
       return;
     }
     // 随心聊：消息先显示；记进手帐、拿今天的手帐在后台做，做完再发给助理
@@ -384,7 +384,7 @@ function ConversationPane({ id, menu }: { id?: string; menu: ReactNode }) {
     const contextOf = (n: NoteMeta | null) => n ? { note: refOf(n), output: "answer" as const, source: "home" as const } : null;
     const cur = noteRef.current;
     await sendChat({
-      id, text, attachments, effort, onCreated,
+      id, text, attachments, effort, executionMode, onCreated,
       context: contextOf(cur),
       subject: cur ? { kind: "note", ...refOf(cur), via: "home" } : null,
       prepare: async () => {

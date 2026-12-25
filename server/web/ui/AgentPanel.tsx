@@ -135,7 +135,7 @@ export function AgentPanel({ journalDay, visible = true, subject, selection, onC
   }, [convId, subject.id]);
 
   const sel = withSel ? selection.trim() : "";
-  const send = async (text: string, attachments: Attachment[], effort: ChatMessage["effort"], over?: { selection?: string; output?: AgentOutput; chats?: string[] }, inline = false) => {
+  const send = async (text: string, attachments: Attachment[], effort: ChatMessage["effort"], over?: { selection?: string; output?: AgentOutput; chats?: string[] }, inline = false, executionMode?: ChatMessage["executionMode"]) => {
     if (sending || pending) return false;
     const out = inline ? "note" : over?.output ?? output;
     const here = !over && (withNote || inline) && !isFile && out === "note" && anchor && onAnswer ? anchor : null;
@@ -177,7 +177,7 @@ export function AgentPanel({ journalDay, visible = true, subject, selection, onC
     if (request.current !== seq) return false;
     const create=context.local && context.output==="new_note";
       await sendChat({
-        id: convId, text, attachments, effort, context, localEvidence:evidence,
+        id: convId, text, attachments, effort, executionMode, context, localEvidence:evidence,
         subject: { kind: isFolder ? "folder" : "note", id: subject.id, path: subject.path },
         onCreated: setConvId,
         onMessage: () => { submitted = true; },
@@ -308,7 +308,7 @@ export function AgentPanel({ journalDay, visible = true, subject, selection, onC
   };
 
   /// 挑好素材，发出去；extra 是在输入框里补充的话
-  const startStaged = (extra?: string, attachments: Attachment[] = [], effort: ChatMessage["effort"] = null) => {
+  const startStaged = (extra?: string, attachments: Attachment[] = [], effort: ChatMessage["effort"] = null, executionMode?: ChatMessage["executionMode"]) => {
     const st = staged;
     if (!st) return;
     setStaged(null);
@@ -317,7 +317,7 @@ export function AgentPanel({ journalDay, visible = true, subject, selection, onC
     let prompt = chosen.length > 1 ? jotPromptMany(st.kind, chosen) : st.req.prompt;
     if (st.target) prompt += "\n" + t("用户已经选好并入「[[{page}]]」，不用再找，直接说明放在哪一节、写成什么样。", { page: st.target });
     if (extra?.trim()) prompt += "\n\n" + extra.trim();
-    void send(prompt, attachments, effort, { selection: st.req.selection, output: st.req.output, chats: st.picked });
+    void send(prompt, attachments, effort, { selection: st.req.selection, output: st.req.output, chats: st.picked }, false, executionMode);
   };
 
   const newChat = () => selectChat();
@@ -444,7 +444,7 @@ export function AgentPanel({ journalDay, visible = true, subject, selection, onC
       )}
       {problem && <div className="msg-error" role="alert">{problem}</div>}
       {!run && (sending || pending) && <div className="working" role="status"><i />{sending ? t("正在发送…") : t("正在等待修改结果…")}</div>}
-      <Composer disabled={sending || !!pending || (!!run && !!anchor && output === "note")} key={composerKey} running={!!run} onSend={staged?.items ? async (text, att, effort) => startStaged(text, att, effort) : send} onStop={() => convId && void API.cancel(convId)}
+      <Composer disabled={sending || !!pending || (!!run && !!anchor && output === "note")} key={composerKey} running={!!run} onSend={staged?.items ? async (text, att, effort, mode) => startStaged(text, att, effort, mode) : (text, att, effort, mode) => send(text, att, effort, undefined, false, mode)} onStop={() => convId && void API.cancel(convId)}
         placeholder={isFolder ? t("让助理整理这个文件夹…") : staged?.items ? t("可以补充要求（选填），或者直接点「开始」") : anchor && output === "note" ? (anchor.text ? t("要怎么改这段？例如：改成正式语气、变成表格") : t("要在这里写什么？例如：续写一段、插入预算表、把刚才的方案写进来")) : sel ? t("针对选中的文字提问或下指令") : t("问问关于这篇的…")} top={<>{quick}{staged?.items ? null : chips}</>} bottom={isFolder || staged?.items ? null : outputPicker} autoFocus={false} sendLabel={staged?.items ? t("开始") : undefined} />
       {lightbox && <Lightbox url={lightbox} onClose={() => setLightbox(null)} />}
     </AgentFrame>

@@ -63,7 +63,7 @@ export function TableAgentPanel({ sourceSeq, table, view, selected, onClearSelec
   const [problem, setProblem] = useState("");
   const rows = withRows ? selected : [];
   const isDefaultView = view.id === table.views[0]?.id && !view.filters.length;
-  const send = async (text: string, attachments: Attachment[], effort: ChatMessage["effort"], adding?: number) => {
+  const send = async (text: string, attachments: Attachment[], effort: ChatMessage["effort"], adding?: number, executionMode?: ChatMessage["executionMode"]) => {
     if (adding === undefined && rows.length > 50) return false;
     setProblem("");
     let seq: number;
@@ -74,7 +74,7 @@ export function TableAgentPanel({ sourceSeq, table, view, selected, onClearSelec
       output: "answer",
     };
     await sendChat({
-      id: convId, text, attachments, effort, context,
+      id: convId, text, attachments, effort, executionMode, context,
       subject: { kind: "table", id: table.id, path: table.name },
       onCreated: (newId) => setConvId(newId),
     });
@@ -152,7 +152,9 @@ export function TableAgentPanel({ sourceSeq, table, view, selected, onClearSelec
       <MessageList onSend={send} id={convId} messages={messages ?? EMPTY} run={run} loading={!!convId && !messages} onImage={setLightbox} empty={empty} />
       {problem && <div className="todo-err">{problem}</div>}
       {rows.length > 50 && <div className="todo-err">{t("最多选择 50 行")}</div>}
-      <Composer disabled={rows.length > 50} key={`${table.id}:${convId ?? "new"}`} running={!!run} onSend={send} onStop={() => convId && void API.cancel(convId)}
+      <Composer disabled={rows.length > 50} key={`${table.id}:${convId ?? "new"}`} running={!!run}
+        onSend={(text, atts, effort, mode) => send(text, atts, effort, undefined, mode)}
+        onStop={() => convId && void API.cancel(convId)}
         placeholder={rows.length ? t("针对勾选的行提问或下指令") : t("问问关于这张表的…")} top={chips} autoFocus={false} />
       {lightbox && <Lightbox url={lightbox} onClose={() => setLightbox(null)} />}
     </aside>

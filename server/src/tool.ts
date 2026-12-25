@@ -38,6 +38,8 @@ export interface ToolOutput {
   attachments?: Attachment[];
   createdTable?: ChatMessage["createdTable"];
   isError?: boolean;
+  /// 动态标记本次工具执行读取了不可信外部内容（例如只读子代理内部调用了联网工具），用于向父任务传播 tainted
+  tainted?: boolean;
 }
 
 /// 工具在服务端执行时，发现这次调用只能在手机上完成（例如生成 PDF），抛出这个错误，

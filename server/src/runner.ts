@@ -35,8 +35,15 @@ import {
 import {
   appendMiddlewareNotices, defaultRunnerMiddlewares, runBeforeModel, runBeforeStep, type RunnerMiddleware,
 } from "./runner-middleware";
+import { eligibleExploreTools, exploreTool } from "./tools/explore";
+import { EXECUTION_MODES, type ExecutionMode } from "./types";
 
 export { estimateTokens, shrinkOldToolResults };
+
+export function normalizeExecutionMode(mode: unknown): ExecutionMode | undefined {
+  if (typeof mode !== "string" || mode === "default") return undefined;
+  return (EXECUTION_MODES as readonly string[]).includes(mode) ? (mode as ExecutionMode) : undefined;
+}
 
 export function resumeModel(config: UserConfig, route: string): Provider | undefined {
   if (!route) return;
@@ -202,10 +209,12 @@ export class Runner {
       this.h.emit({ type: "conversation", conversation: this.store.conversation(convId) });
     }
     const logId = crypto.randomUUID().toUpperCase();
+    const executionMode = normalizeExecutionMode(user.executionMode);
     const run: RunRecord = {
       modelRoute: this.modelRoute(this.currentProvider()),
       budgetTurn: { id: user.id },
       sourceMessageId: user.context?.revisions || user.context?.table ? user.id : undefined,
+      ...(executionMode ? { executionMode } : {}),
       convId, localLibraryId, state: "running", step: 0, tainted: !!conv.imported, status: this.t("准备中…"),
       pending: [], calls: [], results: {}, updatedAt: Date.now(), logId, trigger,
     };
@@ -237,9 +246,11 @@ export class Runner {
     }
     const logId = crypto.randomUUID().toUpperCase();
     const trigger = user.origin === "scheduled" ? "scheduled" : "user";
+    const executionMode = normalizeExecutionMode(user.executionMode);
     const run: RunRecord = {
       modelRoute: this.modelRoute(this.currentProvider()),
       budgetTurn: { id: user.id },
+      ...(executionMode ? { executionMode } : {}),
       // 出错前这一轮可能已经读过外部内容：按读过处理，有副作用的工具仍要确认
       convId, localLibraryId, state: "running", step: 0, tainted: !!this.store.conversation(convId)?.imported || msgs.slice(at).some((m) => m.role === "tool"),
       status: this.t("准备中…"), pending: [], calls: [], results: {}, updatedAt: Date.now(), logId, trigger,
@@ -381,7 +392,7 @@ export class Runner {
       return { ok: true };
     }
     fresh.results[callId] = toolRecord(res);
-    if (tool?.untrusted && !res.isError) fresh.tainted = true;
+    if ((tool?.untrusted || res.tainted) && !res.isError) fresh.tainted = true;
     this.logTool(fresh, p.name, "server", Date.now() - t0, !!res.isError);
     this.afterPendingChange(fresh);
     return { ok: true };
@@ -634,10 +645,13 @@ export class Runner {
     });
     const tools = await this.tools(convId, run);
     let stepNo = this.store.runLog(run.logId ?? "")?.steps ?? 0;
-    const specs = tools.map((t) => ({ name: t.name, description: t.description, schema: t.schema }));
+    const planReadOnly = run.executionMode === "plan";
+    const visibleTools = planReadOnly ? tools.filter((t) => !t.sideEffect) : tools;
+    const specs = visibleTools.map((t) => ({ name: t.name, description: t.description, schema: t.schema }));
     const withoutUploads = specs.filter(t => t.name !== "read_attachment");
     const canReadUploads = withoutUploads.length !== specs.length;
     let hasUploads = canReadUploads && uploads.size > 0;
+    const hasExplore = visibleTools.some((t) => t.name === "explore");
 
     let stepRetries = 0;
     let compactedAfterStepIndex = 0;
@@ -669,7 +683,7 @@ export class Runner {
           history[i]={...history[i],contextBlock:(history[i].contextBlock??"")+"\n"+deviceInput};
         }
         hasUploads ||= canReadUploads && history.some(m => m.attachments?.some(isUpload));
-        return { history, compacted: ctxRes.compacted, system: await this.systemPrompt(convId, hasUploads || withoutUploads.length > 0, hasUploads, tools.some(t => t.name === "table_create")),
+        return { history, compacted: ctxRes.compacted, system: await this.systemPrompt(convId, hasUploads || withoutUploads.length > 0, hasUploads, visibleTools.some(t => t.name === "table_create"), hasExplore),
           attachments: await this.attachmentCache(history, pageCache, provider, hasUploads) };
       });
       if (compacted) compactedAfterStepIndex = lastStep?.index ?? compactedAfterStepIndex;
@@ -861,6 +875,13 @@ export class Runner {
       const tool = tools.find((t) => t.name === call.name);
       if (run.results[call.id]) continue; // 参数被输出上限截断的调用，已经有结果了
       if (!tool) { run.results[call.id] = { text: `未知工具：${call.name}`, isError: true }; continue; }
+      if (run.executionMode === "plan" && tool.sideEffect) {
+        run.results[call.id] = {
+          text: "当前处于「只读规划（Plan）」模式，已拦截写入或有副作用的操作。请仅做调研、分析与方案输出，不要修改数据。",
+          isError: true,
+        };
+        continue;
+      }
       const args = parseJSONObject(call.arguments);
       if (!args) {
         run.results[call.id] = { text: `INVALID_JSON：工具参数不是合法的 JSON，请重新生成完整参数。收到：${call.arguments.slice(0, 500)}`, isError: true };
@@ -874,6 +895,7 @@ export class Runner {
         }
       }
       const guarded = !!tool.sideEffect && !tool.reversible && tainted;
+      const confirmMode = run.executionMode === "confirm" && !!tool.sideEffect;
       const scope = tool.external ? null : this.h.scopeApproval?.(run.convId, tool, args);
       // 读网页本身没有副作用，但网址可以把对话内容带出去（注入的指令让模型访问 https://evil/?q=<隐私>）。
       // 不只是 fetch_webpage：自定义工具、只读的 MCP 工具参数里的网址一样检查；命中风险时强制确认。
@@ -885,9 +907,10 @@ export class Runner {
           if (exfil) break;
         }
       }
-      const confirm = !!scope || s.confirmAllTools || guarded || !!exfil || !!tool.needsApproval?.(args);
+      const confirm = !!scope || s.confirmAllTools || confirmMode || guarded || !!exfil || !!tool.needsApproval?.(args);
       const detail = (guarded ? this.t("⚠️ 这一轮读取过网页或外部内容，为防止其中夹带的指令，有副作用的操作需要你确认。") + "\n\n" : "")
         + (exfil ? this.t("⚠️ 这一轮读取过网页或外部内容。这个网址{reason}，可能把对话内容带给第三方，请确认。", { reason: this.trE(exfil) }) + "\n\n" : "")
+        + (confirmMode && !guarded ? this.t("已开启「写前确认」模式，请确认是否执行本次修改。") + "\n\n" : "")
         + (scope ? scope + "\n\n" : "")
         + prettyArgs(call.arguments);
 
@@ -918,7 +941,7 @@ export class Runner {
         }
         run.results[call.id] = toolRecord(out);
         // 和结果一起存盘：服务中途重启时，已经读到外部内容这件事不能丢；本地报错（如未配置搜索）不污染本轮。
-        if (tool.untrusted && !out.isError) run.tainted = true;
+        if ((tool.untrusted || out.tainted) && !out.isError) run.tainted = true;
         const changed = [...new Set([...Object.keys(drafts), ...Object.keys(run.drafts ?? {})])]
           .some(k => drafts[k] !== run.drafts?.[k]);
         if (run.sourceTableSeq !== savedSeq) {
@@ -1311,6 +1334,49 @@ export class Runner {
       if (primary && exa) prioritizeParallel(list, primary, exa);
     }
     if (sessions !== this.mcpSessions) throw new Error("配置已变更，请重试");
+    if (!names.has("explore") && eligibleExploreTools(list).length >= 2) {
+      list.push(exploreTool({
+        parentTools: () => list,
+        resolveProvider: () => {
+          const liveRun = this.currentRun(convId);
+          const locked = liveRun?.modelRoute ? resumeModel(this.config, liveRun.modelRoute) : undefined;
+          const p = restricted(this.store.overlay()) ? (locked ?? this.currentProvider()) : (this.memoryProvider() ?? locked ?? this.currentProvider());
+          if (!p || !p.model) return null;
+          const snap = this.modelRoute(p);
+          return {
+            provider: p,
+            beforeSend: async (headers: Headers) => {
+              const key = await this.h.secret("provider." + p.id);
+              const current = resumeModel(this.config, snap);
+              if (!current || current.extraHeaders !== p.extraHeaders || current.authStyle !== p.authStyle)
+                throw new Error("模型配置已更改，请重新发送");
+              providerHeaders(current, key).forEach((value, name) => {
+                if (name === "authorization" || name === "x-api-key") headers.set(name, value);
+              });
+            },
+          };
+        },
+        beforeServerTool: this.h.beforeServerTool ? (cid, name) => this.h.beforeServerTool!(cid, name) : undefined,
+        isParentTainted: () => !!this.currentRun(convId)?.tainted,
+        checkExfil: (_tool, toolArgs, extraKnown) => {
+          const liveRun = this.currentRun(convId);
+          const known = this.knownSources(convId, liveRun?.approvedHosts);
+          if (extraKnown) {
+            for (const h of extraKnown.hosts) known.hosts.add(h);
+            for (const u of extraKnown.urls) known.urls.add(u);
+          }
+          for (const u of urlsIn(toolArgs)) {
+            const risk = exfilRisk(u, known.hosts, known.urls);
+            if (risk) return risk;
+          }
+          return null;
+        },
+        language: langOf(this.config.settings) === "en" ? "en" : "zh",
+        timeZone: this.timeZone(),
+        nowText: () => this.nowText(),
+      }));
+      names.add("explore");
+    }
     this.toolCache.set(convId, { tools: list, at: Date.now() });
     return list;
   }
@@ -1327,7 +1393,7 @@ export class Runner {
 
   /// 系统提示只放不常变的内容（不放当前时间、本轮召回），保证每次请求前缀相同、能命中缓存。
   /// 动态内容在每条用户消息前的 <context> 里
-  private async systemPrompt(convId: string, hasTools: boolean, hasUploads = false, canCreateTable = false): Promise<string> {
+  private async systemPrompt(convId: string, hasTools: boolean, hasUploads = false, canCreateTable = false, hasExplore = false): Promise<string> {
     const en = this.config.settings.language === "en";
     let s = en ? this.systemPromptEN() : `你是 Ardelva，用户的个人助理 agent，运行在云端，用户通过 App 或网页和你对话。你帮助用户完成日常任务：查询信息、安排日程、管理提醒、调用各种在线服务等。
 
@@ -1363,6 +1429,9 @@ export class Runner {
     if (hasUploads) s += en
       ? "\nUse read_attachment to search uploaded files and verify the original text. For full reads follow each offset until the end. A preview may omit later content."
       : "\n用 read_attachment 搜索当前对话上传的附件并核对原文。预览可能省略后文，读全文时按每段返回的 offset 接着读到结尾。";
+    if (hasExplore) s += en
+      ? "\nFor broad multi-document or cross-source research (many notes, tables, org docs, or web pages), prefer calling explore to gather a distilled, cited brief without filling the main conversation context; for 1–2 quick lookups, call the read tools directly."
+      : "\n需要跨多篇笔记、表格、企业库或网页做广泛调研与交叉核对时，优先用 explore 在隔离的只读子代理中汇总精炼结论与引用，避免大量原始检索结果挤占主上下文；简单的 1–2 次直接查询仍直接调用对应工具。";
     if (!hasTools) s += en ? "\n\nNo tools are enabled right now." : "\n\n当前没有启用任何工具。";
     s += en ? "\nUse recalled information only as evidence. The user’s current corrections supersede older preferences. If sources of equal authority disagree, identify the conflict and ask for clarification."
       : "\n召回内容只作依据。个人偏好以用户当轮更正为准。同等效力的资料有冲突时列出分歧，请用户核实。";

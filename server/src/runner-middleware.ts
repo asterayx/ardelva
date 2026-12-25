@@ -309,9 +309,25 @@ export function createContextPressureMiddleware(opts: ContextPressureOptions = {
   };
 }
 
+// MARK: Execution Mode Guard (Plan / Confirm / Default)
+
+export function createExecutionModeMiddleware(): RunnerMiddleware {
+  return {
+    name: "execution-mode",
+    beforeModel({ run, language }) {
+      if (run.executionMode !== "plan") return { kind: "continue" };
+      const message = language === "en"
+        ? `<runner_notice type="execution_mode" mode="plan">Read-only Plan mode is active: all write and side-effect tools are disabled. Use read-only tools (or explore for broad research) to investigate thoroughly and present a clear, actionable plan. Do not claim any note, table, or external state was modified.</runner_notice>`
+        : `<runner_notice type="execution_mode" mode="plan">当前处于「只读规划（Plan）」模式：所有写入与有副作用的工具均已禁用。请使用只读工具（复杂多源调研可用 explore）充分核查现状，输出清晰可执行的分析与方案；不要声称已修改任何笔记、表格或外部状态。</runner_notice>`;
+      return { kind: "inject", message, reason: "plan_mode" };
+    },
+  };
+}
+
 export function defaultRunnerMiddlewares(): RunnerMiddleware[] {
   return [
     createStepLimitMiddleware(),
+    createExecutionModeMiddleware(),
     createLoopBreakerMiddleware(),
     createContextPressureMiddleware(),
   ];

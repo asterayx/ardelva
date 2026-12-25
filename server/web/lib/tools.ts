@@ -26,6 +26,7 @@ const titles: Record<string, string> = {
   note_daily_append: "写入今日手帐", note_tasks: "查看待办", note_task_update: "更新待办",
   mail_search: "搜索邮件", mail_read: "读取邮件", mail_campaign_stats: "查看邮件活动数据",
   apollo_people_search: "搜索潜在客户", apollo_enrich_person: "补全客户资料", skill_load: "加载技能",
+  explore: "深入探索资料",
 };
 
 export function toolTitle(name: string): string {
@@ -35,7 +36,7 @@ export function toolTitle(name: string): string {
 }
 
 export function toolIcon(name: string): LucideIcon {
-  if (name === "search_web" || name === "company_search") return Search;
+  if (name === "search_web" || name === "company_search" || name === "explore") return Search;
   if (name === "fetch_webpage" || name === "open_url") return Globe;
   if (name === "get_current_datetime") return Clock;
   if (["get_current_location", "search_places", "geocode", "travel_time"].includes(name)) return MapPin;
@@ -57,7 +58,7 @@ export function toolSubject(args: string): string | null {
   let obj: Record<string, unknown>;
   try { obj = JSON.parse(args); } catch { return null; }
   if (!obj || typeof obj !== "object") return null;
-  for (const key of ["query", "q", "url", "title", "filename", "name", "table", "path", "content", "prompt", "text", "address", "destination", "code"]) {
+  for (const key of ["query", "q", "question", "url", "title", "filename", "name", "table", "path", "content", "prompt", "text", "address", "destination", "code"]) {
     const v = obj[key];
     if (typeof v !== "string") continue;
     const one = v.replace(/\s+/g, " ").trim();

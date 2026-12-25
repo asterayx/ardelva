@@ -1953,6 +1953,8 @@ export class UserAgent extends DurableObject<Env> {
             }
             msg.id = (msg.id || crypto.randomUUID()).toUpperCase();
             if (msg.effort && !(EFFORT_CHOICES as readonly string[]).includes(msg.effort)) msg.effort = null;
+            if (msg.executionMode && !["default", "plan", "confirm"].includes(msg.executionMode)) msg.executionMode = null;
+            if (msg.executionMode === "default") msg.executionMode = null;
             const revisions=msg.context?.revisions;
             if ((revisions && !this.notes.matchesVersions(revisions)) ||
                 (precondition && !this.notes.matchesVersions(JSON.parse(precondition))))
