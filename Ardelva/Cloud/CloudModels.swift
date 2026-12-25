@@ -371,11 +371,11 @@ enum AskUserQuestionAnswer: Equatable {
             let trimmed = custom.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty { parts.append("补充说明：" + trimmed) }
             guard !parts.isEmpty else {
-                return ("用户跳过了选择，请基于最合理的默认方案继续或直接说明。", true)
+                return ("用户跳过了选择，请基于最合理的默认方案继续或直接说明。", false)
             }
             return (parts.joined(separator: "\n"), false)
         case .skipped:
-            return ("用户跳过了选择，请基于最合理的默认方案继续或直接说明。", true)
+            return ("用户跳过了选择，请基于最合理的默认方案继续或直接说明。", false)
         case .dismissed:
             return nil
         }

@@ -7,7 +7,7 @@ import type { LLMClient } from "./core";
 import { OpenAIClient } from "./openai";
 import { currentStructuredContext, installStructuredContextRunner, type StructuredContext } from "./structured";
 
-const structuredStorage = new AsyncLocalStorage<StructuredContext>();
+const structuredStorage = new AsyncLocalStorage<StructuredContext | undefined>();
 installStructuredContextRunner({
   get: () => structuredStorage.getStore(),
   run: (ctx, fn) => structuredStorage.run(ctx, fn),
@@ -22,7 +22,7 @@ export function llmClient(p: Provider, apiKey: string, note?: string): LLMClient
   return {
     // 统计：重试产生的每次请求都记一条，成功的那条补上 tokens
     async complete(opts) {
-      const sctx = currentStructuredContext();
+      const sctx = !opts.tools.length ? currentStructuredContext() : undefined;
       const baseNote = note ?? "对话";
       const effectiveNote = sctx
         ? `${baseNote} · ${sctx.attempt > 0 ? "结构化修复" : "结构化"}`
@@ -37,7 +37,9 @@ export function llmClient(p: Provider, apiKey: string, note?: string): LLMClient
       const label: ApiLabel = { kind: "llm", service: p.name, model: p.model, note: effectiveNote, defer: [] };
       let usage: Parameters<typeof flushDeferred>[1];
       try {
-        const r = await withApiLabel(label, () => inner.complete(effectiveOpts));
+        // Clear structuredStorage before calling inner.complete so nested LLM calls (e.g. readPages OCR)
+        // or background waitUntil tasks started inside inner.complete never inherit outer responseFormat/noStream.
+        const r = await withApiLabel(label, () => structuredStorage.run(undefined, () => inner.complete(effectiveOpts)));
         usage = r.usage;
         // Main chat usage is already accounted for by the completed run log.
         // Team completions have a separate sink. Attribute auxiliary requests by provider ownership.

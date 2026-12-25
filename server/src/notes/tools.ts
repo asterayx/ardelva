@@ -284,15 +284,27 @@ export function noteTools(notes: NotesService): AgentToolDef[] {
         let text: string;
         const old = argString(a, "old_text");
         if (old !== undefined && old !== "") {
-          const n = cur.split(old).length - 1;
+          let targetOld = old;
+          let preserveCRLF = false;
+          let n = cur.split(targetOld).length - 1;
+          if (n === 0 && cur.includes("\r\n") && !old.includes("\r\n") && old.includes("\n")) {
+            const crlfOld = old.replace(/\n/g, "\r\n");
+            const crlfCount = cur.split(crlfOld).length - 1;
+            if (crlfCount === 1) {
+              targetOld = crlfOld;
+              preserveCRLF = true;
+              n = 1;
+            }
+          }
           if (n !== 1) {
             throw new ToolError(diagnoseEditMismatch(cur, old, n, {
               notFoundBase: "笔记里没有找到 old_text，请核对原文或用 note_read 读取原文",
               multipleBase: (count) => `old_text 出现了 ${count} 次，请包含更多上下文`,
             }));
           }
-          const nt = await notes.embedChatFiles(argString(a, "new_text") ?? "", ctx);
-          text = cur.replace(old, () => nt);
+          const rawNew = await notes.embedChatFiles(argString(a, "new_text") ?? "", ctx);
+          const nt = preserveCRLF ? rawNew.replace(/\r?\n/g, "\r\n") : rawNew;
+          text = cur.replace(targetOld, () => nt);
         } else if (typeof a.content === "string") text = await notes.embedChatFiles(a.content, ctx);
         else throw new ToolError("请给出 old_text + new_text，或 content");
         return done(await notes.saveMd({ id: r.id, path: r.path, baseRev: r.rev, content: text }, "助理"), "已修改");

@@ -49,6 +49,7 @@ export const readAttachmentTool: AgentToolDef = {
   }),
   where: "server",
   untrusted: true,
+  exploreDomain: "attachment",
   async run(args, ctx) {
     // 只接受当前对话里已有的附件，不能通过工具参数指定存储路径。
     const byId = new Map<string, Attachment>();

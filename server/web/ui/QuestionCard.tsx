@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Check, HelpCircle } from "lucide-react";
-import { API, type PendingCall } from "../lib/api";
+import { API, APIError, type PendingCall } from "../lib/api";
 import { useStore } from "../lib/store";
 import { parseAskUserQuestion, type AskUserQuestionPayload } from "../../src/tools/ask-user-schema";
 import { errorText } from "./common";
@@ -40,6 +40,14 @@ export function QuestionCard({ convId, p, identity }: { convId: string; p: Pendi
       await API.toolResult(convId, p.callId, text, isError, p.requestId);
       useStore.getState().markHandled(identity);
     } catch (e) {
+      if (e instanceof APIError && e.status === 409) {
+        useStore.getState().markHandled(identity);
+        void API.conversation(convId).then((snap) => {
+          const st = useStore.getState();
+          st.setRun(convId, snap.run ?? null);
+          for (const m of snap.messages) st.upsertMessage(convId, m);
+        }).catch(() => undefined);
+      }
       setError(errorText(e));
     } finally {
       setBusy(false);
@@ -58,7 +66,7 @@ export function QuestionCard({ convId, p, identity }: { convId: string; p: Pendi
   };
 
   const skip = () => {
-    void finish("用户跳过了选择，请基于最合理的默认方案继续或直接说明。", true);
+    void finish("用户跳过了选择，请基于最合理的默认方案继续或直接说明。", false);
   };
 
   if (!payload) {
@@ -107,7 +115,7 @@ export function QuestionCard({ convId, p, identity }: { convId: string; p: Pendi
           maxLength={300}
           placeholder={t("其他想法或补充（选填）…")}
           onChange={(e) => setCustom(e.target.value)}
-          onKeyDown={(e) => { if (e.key === "Enter" && canSubmit) { e.preventDefault(); submit(); } }}
+          onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing && canSubmit) { e.preventDefault(); submit(); } }}
         />
       )}
       {error && <div className="error-text" style={{ marginBottom: 10 }}>{error}</div>}

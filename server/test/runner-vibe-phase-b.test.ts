@@ -193,16 +193,19 @@ test("runExploreSubagent：读网页后向上传播 tainted，并拦截可疑外
 
 test("runExploreSubagent：达到步数上限时自动收口生成最终简报", async () => {
   let step = 0;
+  let sawFinalToolChoiceNone = false;
   const fakeClient: LLMClient = {
     async complete(opts: CompleteOptions): Promise<LLMResult> {
       step++;
-      if (opts.tools.length > 0) {
+      assert.ok(opts.tools.length > 0, "tools must remain defined even on final synthesis step (Anthropic compatibility)");
+      if (opts.toolChoice !== "none") {
         return {
           text: "", reasoning: "",
           toolCalls: [{ id: `t${step}`, name: "note_search", arguments: JSON.stringify({ q: step }) }],
           stopReason: "tool_calls",
         };
       }
+      sawFinalToolChoiceNone = true;
       return { text: "最终收口结论", reasoning: "", toolCalls: [], stopReason: "stop" };
     },
   };
@@ -221,7 +224,8 @@ test("runExploreSubagent：达到步数上限时自动收口生成最终简报",
     },
   );
 
-  assert.equal(step, 3, "2 tool steps + 1 final synthesis step without tools");
+  assert.equal(step, 3, "2 tool steps + 1 final synthesis step with toolChoice=none");
+  assert.equal(sawFinalToolChoiceNone, true);
   assert.match(res.text, /最终收口结论/);
 });
 

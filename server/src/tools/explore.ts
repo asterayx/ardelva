@@ -1,4 +1,4 @@
-import { Schema, ToolError, argString, truncate, type AgentToolDef, type ToolContext, type ToolOutput } from "../tool";
+import { Schema, ToolError, argString, isLocalOnlyToolError, truncate, type AgentToolDef, type ExploreDomain, type ToolContext, type ToolOutput } from "../tool";
 import { newMessage, type ChatMessage, type Provider } from "../types";
 import { llmClient, parseJSONObject, type LLMClient, type LLMToolSpec } from "../llm";
 import { withApiLabel } from "../apilog";
@@ -24,9 +24,29 @@ const EXCLUDED_TOOLS = new Set([
   "skill_load",
   "company_skill_load",
   "http_request",
+  "ask_user_question",
+]);
+
+/** Explicit allowlist of built-in web/network lookup tools (never conflated with `untrusted`). */
+const WEB_TOOL_NAMES = new Set([
+  "search_web",
+  "fetch_webpage",
+  "search_places",
+  "geocode",
+  "travel_time",
 ]);
 
 export type ExploreScope = "all" | "library" | "web";
+
+/** Classify a read-only tool into its data domain without conflating `untrusted` with web scope. */
+export function exploreDomainOf(t: AgentToolDef): ExploreDomain {
+  if (t.exploreDomain) return t.exploreDomain;
+  if (WEB_TOOL_NAMES.has(t.name) || /^(Exa__|Parallel__)/.test(t.name) || t.external) return "web";
+  if (t.name === "company_search" || t.name.startsWith("company_")) return "enterprise";
+  if (t.name === "read_attachment") return "attachment";
+  if (/^(mail_|prospect_|campaign_)/.test(t.name)) return "mail";
+  return "library";
+}
 
 /** Filter parent tools down to strictly read-only, server-side, approval-free research tools. */
 export function eligibleExploreTools(tools: readonly AgentToolDef[], scope: ExploreScope = "all"): AgentToolDef[] {
@@ -34,10 +54,9 @@ export function eligibleExploreTools(tools: readonly AgentToolDef[], scope: Expl
     if (t.where !== "server" || !t.run) return false;
     if (t.sideEffect || t.needsApproval) return false;
     if (EXCLUDED_TOOLS.has(t.name)) return false;
-    if (scope === "library" && (t.untrusted || t.external)) return false;
-    if (scope === "web") {
-      return !!(t.untrusted || t.external || /^(search_|fetch_|Exa__|Parallel__)/.test(t.name));
-    }
+    const domain = exploreDomainOf(t);
+    if (scope === "web") return domain === "web";
+    if (scope === "library") return domain === "library" || domain === "enterprise" || domain === "attachment";
     return true;
   });
 }
@@ -133,7 +152,10 @@ export async function runExploreSubagent(
   const question = argString(args, "question")?.trim();
   if (!question) throw new ToolError("请提供具体的调研问题 question");
   const rawScope = (argString(args, "scope") ?? "all").trim().toLowerCase();
-  const scope: ExploreScope = rawScope === "library" || rawScope === "web" ? rawScope : "all";
+  if (rawScope !== "all" && rawScope !== "library" && rawScope !== "web") {
+    throw new ToolError(`无效的调研范围 scope：${rawScope}（仅支持 all、library 或 web）`);
+  }
+  const scope: ExploreScope = rawScope;
   const maxSteps = Math.max(1, Math.min(8, Math.floor(deps.maxSteps ?? DEFAULT_MAX_STEPS)));
   const timeoutMs = deps.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 
@@ -179,7 +201,8 @@ export async function runExploreSubagent(
       const res = await withApiLabel({ kind: "llm", note: "explore" }, () => client.complete({
         system,
         messages: stepMessages,
-        tools: isFinalStep ? [] : specs,
+        tools: specs,
+        toolChoice: isFinalStep ? "none" : undefined,
         signal: combinedSignal,
         effort: "low",
         noStream: true,
@@ -230,7 +253,9 @@ export async function runExploreSubagent(
         totalCalls += 1;
         const out = await runSingleReadTool(tool, parsed, { ...ctx, signal: combinedSignal });
         if (!out.isError) recordSearchSources(call.name, out.text, subKnown.hosts, subKnown.urls);
-        if ((tool.untrusted || out.tainted) && !out.isError) {
+        // External/untrusted error bodies (e.g. malformed upstream JSON) also enter the subagent LLM context,
+        // so only deterministic local config/validation errors remain untainted.
+        if (out.tainted || (tool.untrusted && (!out.isError || !isLocalOnlyToolError(out.text)))) {
           tainted = true;
           subTainted = true;
         }

@@ -40,12 +40,14 @@ test("SkillSandboxSync：相同字节长度的修改触发重写，未改文件�
     readFile: async (p) => files.get(p) ?? new Uint8Array(),
     runPython: async (_id, code) => {
       // Simulate deleting rel paths passed in json.loads("...")
-      const m = code.match(/rels = json\.loads\((.+)\)/);
-      if (m) {
-        const rels = JSON.parse(JSON.parse(m[1])) as string[];
-        for (const r of rels) {
-          const full = `/workspace/skills/demo/${r}`;
-          if (files.delete(full)) removedPaths.push(r);
+      if (code.includes("os.remove")) {
+        const m = code.match(/rels = json\.loads\((.+)\)/);
+        if (m) {
+          const rels = JSON.parse(JSON.parse(m[1])) as string[];
+          for (const r of rels) {
+            const full = `/workspace/skills/demo/${r}`;
+            if (files.delete(full)) removedPaths.push(r);
+          }
         }
       }
       return { exitCode: 0, stdout: "", stderr: "", stdoutBytes: 0, stderrBytes: 0, timedOut: false, durationMs: 1 };

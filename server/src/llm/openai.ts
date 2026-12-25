@@ -12,7 +12,18 @@ import { nearestEffort, sendableEffort } from "./effort";
 const learnedEffortLevels = new Map<string, string[]>();
 /// 报错里拒绝过 response_format 的服务（地址 + 模型 → 降级级别：schema 表示不支持 json_schema 退到 json_object；all 表示完全不传 response_format）
 const learnedResponseFormatFallback = new Map<string, "schema" | "all">();
-const RESPONSE_FORMAT_ERR_RE = /response_format|json_schema|json_object|structured|additionalProperties|strict/i;
+const OPENAI_SCHEMA_BUG_RE = /invalid schema for response_format|additionalProperties.*required|must have ['"]?additionalProperties|schema.*must be/i;
+const OPENAI_RF_MENTION_RE = /response_format|json_schema|json_object|structured[_ ]output/i;
+const OPENAI_RF_UNSUPPORTED_RE = /not supported|unsupported|unrecognized|unknown|does not support|doesn't support|not allowed|invalid value|extra inputs are not permitted|unexpected keyword|cannot be used|is not a valid/i;
+
+function classifyOpenAIResponseFormatFallback(message: string, curType: string | undefined): "schema" | "all" | null {
+  if (!curType || OPENAI_SCHEMA_BUG_RE.test(message)) return null;
+  if (!OPENAI_RF_MENTION_RE.test(message) || !OPENAI_RF_UNSUPPORTED_RE.test(message)) return null;
+  if (curType === "json_schema" && !/response_format.*(?:not supported|unsupported|unrecognized|unknown)|(?:not supported|unsupported|unrecognized|unknown).*response_format/i.test(message)) {
+    return "schema";
+  }
+  return "all";
+}
 
 export function resetLearnedResponseFormatForTest() {
   learnedResponseFormatFallback.clear();
@@ -54,6 +65,7 @@ export class OpenAIClient implements LLMClient {
     if (o.thinkingTokenBudget != null) settings.thinking_token_budget = o.thinkingTokenBudget;
     if (o.tools.length) {
       settings.tools = o.tools.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.schema } }));
+      if (o.toolChoice === "none") settings.tool_choice = "none";
     } else if (o.responseFormat) {
       const rf = buildOpenAIResponseFormat(o.responseFormat, learnedResponseFormatFallback.get(effortKey));
       if (rf) settings.response_format = rf;
@@ -71,9 +83,11 @@ export class OpenAIClient implements LLMClient {
     const request = () => fetchWithRetry(rootBase(p) + "/chat/completions",
       { method: "POST", headers: providerHeaders(p, this.apiKey), body: JSON.stringify(body) }, o.signal, 4, o.beforeSend);
     let resp: Response;
+    let pendingFallback: "schema" | "all" | undefined;
     for (let retryRound = 0; ; retryRound++) {
       try {
         resp = await request();
+        if (pendingFallback) learnedResponseFormatFallback.set(effortKey, pendingFallback);
         break;
       } catch (error) {
         if (retryRound >= 2 || !(error instanceof LLMError) || (error.status !== 400 && error.status !== 422)) throw error;
@@ -88,16 +102,21 @@ export class OpenAIClient implements LLMClient {
           body.reasoning_effort = retryEffort;
           continue;
         }
-        // 2. 第三方网关不支持 json_schema 或 response_format：自动降级并记住
+        // 2. 第三方网关不支持 json_schema 或 response_format：自动降级，降级请求成功后再写入缓存
         const curRF = body.response_format as { type?: string } | undefined;
-        if (curRF && RESPONSE_FORMAT_ERR_RE.test(error.message)) {
-          if (curRF.type === "json_schema" && !/response_format.*not supported|unsupported.*response_format/i.test(error.message)) {
-            learnedResponseFormatFallback.set(effortKey, "schema");
+        const nextFallback = classifyOpenAIResponseFormatFallback(error.message, curRF?.type);
+        if (nextFallback) {
+          pendingFallback = nextFallback;
+          if (nextFallback === "schema") {
             body.response_format = { type: "json_object" };
           } else {
-            learnedResponseFormatFallback.set(effortKey, "all");
             delete body.response_format;
           }
+          continue;
+        }
+        // 3. 兼容网关不支持 tool_choice="none"：去掉 tool_choice 保留 tools，依靠注入提示要求模型直接回答
+        if (body.tool_choice !== undefined && /tool_choice/i.test(error.message)) {
+          delete body.tool_choice;
           continue;
         }
         throw error;

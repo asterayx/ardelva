@@ -9,7 +9,7 @@ import { completeAnswer } from "./llm/ending";
 import { localClock } from "./localClock";
 import type { AgentToolDef, ToolContext, ToolOutput } from "./tool";
 import { withApiLabel, type ApiLabel } from "./apilog";
-import { DelegateToClient, truncate } from "./tool";
+import { DelegateToClient, isLocalOnlyToolError, truncate } from "./tool";
 import type { AttachmentDeps } from "./attach";
 import type {
   Attachment, ChatMessage, ClientToolSpec, DeviceRef, Env, MessageContext, OutputFile, PendingCall, Provider, RunLog, RunRecord, ToolCall, ToolResultRecord, UserConfig,
@@ -171,8 +171,12 @@ export class Runner {
     if (ctx?.output === "note" && ctx.anchor?.selected && (!ctx.selection?.trim() || ctx.selection.length > 8000)) {
       return { error: this.t("请选择 1 至 8000 个非空白字符，较长的内容请分段修改") };
     }
+    const incomingMode = normalizeExecutionMode(user.executionMode);
     const existing = this.store.run(convId);
     if (existing) {
+      if (incomingMode !== normalizeExecutionMode(existing.executionMode)) {
+        return { error: this.t("当前任务正在其他模式下运行，请等任务结束或先停止后再切换模式"), code: "conversation_busy" };
+      }
       if (ctx?.output === "note" && ctx.anchor) return { error: this.t("请等待上一次修改完成"), code: "conversation_busy" };
       if (user.context?.revisions || user.context?.table || localEvidence || this.deviceInputs.has(convId)) return {error:"请等当前笔记回答结束后再发送", code:"conversation_busy"};
       if (trigger !== "user") return { error: "这个对话已经有任务在进行" };
@@ -206,6 +210,16 @@ export class Runner {
     if (localEvidence && user.context) {
       user.context={...user.context,anchor:null,selection:null};
     }
+    // P0-02: Plan mode is strictly read-only; Confirm mode cannot auto-write note body without approval.
+    if (user.context) {
+      const blocksDirectNoteWrite =
+        (incomingMode === "plan" && (user.context.output === "note" || user.context.output === "new_note"))
+        || (incomingMode === "confirm" && ((user.context.output === "note" && !!user.context.anchor)
+          || (!!user.context.local && (user.context.output === "note" || user.context.output === "new_note"))));
+      if (blocksDirectNoteWrite) {
+        user.context = { ...user.context, output: "answer", anchor: null };
+      }
+    }
     if (trigger === "scheduled" || trigger === "manual") user.origin = "scheduled";
     this.store.upsertMessage(convId, user);
     this.h.emit({ type: "message", convId, message: user });
@@ -214,7 +228,7 @@ export class Runner {
       this.h.emit({ type: "conversation", conversation: this.store.conversation(convId) });
     }
     const logId = crypto.randomUUID().toUpperCase();
-    const executionMode = normalizeExecutionMode(user.executionMode);
+    const executionMode = incomingMode;
     const run: RunRecord = {
       modelRoute: this.modelRoute(this.currentProvider()),
       budgetTurn: { id: user.id },
@@ -310,20 +324,41 @@ export class Runner {
   }
 
   /// 手机端工具的结果
-  toolResult(convId: string, callId: string, r: ToolResultRecord, requestId?: string): { ok: true } | { error: string } {
+  toolResult(convId: string, callId: string, r: ToolResultRecord, requestId?: string): { ok: true } | { error: string; code?: string } {
     const run = this.currentRun(convId);
     if (!run) return { error: "任务已经结束" };
+    const normalizedText = truncate(r.text || "");
+    const normalizedError = !!r.isError;
     const p = run.pending.find((x) => x.callId === callId);
-    if (!p) return { ok: true }; // 重复回传，忽略
+    if (!p) {
+      const settled = run.results[callId];
+      if (settled) {
+        const sameRequest = requestId == null || settled.requestId == null || settled.requestId === requestId;
+        if (sameRequest && settled.text === normalizedText && !!settled.isError === normalizedError) {
+          return { ok: true }; // 相同结果的幂等重发
+        }
+        return { error: this.t("这个问题已在其他设备处理"), code: "already_answered" };
+      }
+      // 这一步已经结束进入下一步：对照持久化历史里的对应工具结果区分幂等重发与冲突提交
+      const history = this.store.messages(convId);
+      for (let i = history.length - 1; i >= 0; i--) {
+        const m = history[i];
+        if (m.role === "tool" && m.toolCallId === callId) {
+          if (m.text === normalizedText && !!m.isError === normalizedError) return { ok: true };
+          return { error: this.t("这个问题已在其他设备处理"), code: "already_answered" };
+        }
+      }
+      return { error: this.t("该工具请求已结束或失效"), code: "already_answered" };
+    }
     if (p.kind !== "client_tool") return { error: "请先确认工具调用" };
     if (p.requestId !== requestId) return { error: "工具请求已变化，请刷新页面或升级客户端" };
-    if (!r.isError && p.name === "create_file" && run.drafts) {
+    if (!normalizedError && p.name === "create_file" && run.drafts) {
       const args = parseJSONObject(p.arguments);
       if (args) finishPdfDraft(run.drafts, args);
     }
-    run.results[callId] = { requestId, text: truncate(r.text || ""), isError: !!r.isError, files: r.files ?? null };
+    run.results[callId] = { requestId, text: normalizedText, isError: normalizedError, files: r.files ?? null };
     run.pending = run.pending.filter((x) => x.callId !== callId);
-    this.logTool(run, p.name, "client", this.elapsed(p.requestId ?? callId), !!r.isError);
+    this.logTool(run, p.name, "client", this.elapsed(p.requestId ?? callId), normalizedError);
     this.afterPendingChange(run, callId, p.name === "create_file");
     return { ok: true };
   }
@@ -397,7 +432,7 @@ export class Runner {
       return { ok: true };
     }
     fresh.results[callId] = toolRecord(res);
-    if ((tool?.untrusted || res.tainted) && !res.isError) fresh.tainted = true;
+    if (res.tainted || (tool?.untrusted && (!res.isError || !isLocalOnlyToolError(res.text)))) fresh.tainted = true;
     this.logTool(fresh, p.name, "server", Date.now() - t0, !!res.isError);
     this.afterPendingChange(fresh);
     return { ok: true };
@@ -680,8 +715,9 @@ export class Runner {
       stepNo += 1;
       const lastStep = runLog?.stepDetails?.at(-1);
       const lastActualInput = lastStep && lastStep.index > compactedAfterStepIndex && lastStep.inputTokens > 0 ? lastStep.inputTokens : null;
+      const toolSchemaTokens = estimateTextTokens(JSON.stringify(hasUploads ? specs : withoutUploads));
       const { history, system, attachments, compacted } = await span(`第 ${stepNo} 步：组装请求`, async () => {
-        const ctxRes = await this.context(convId, provider, signal, trigger?.id, lastActualInput);
+        const ctxRes = await this.context(convId, provider, signal, trigger?.id, lastActualInput, toolSchemaTokens);
         const history = ctxRes.history;
         if (deviceInput && trigger) {
           const i=history.findIndex(m=>m.id===trigger.id);
@@ -702,7 +738,7 @@ export class Runner {
       const turnMessages = turnStart >= 0 ? history.slice(turnStart) : history;
       const estimatedTokens = Math.max(
         estimateTokens(history) + estimateTextTokens(system),
-        !compacted && lastActualInput ? lastActualInput : 0,
+        !compacted && lastActualInput ? Math.max(0, lastActualInput - toolSchemaTokens) : 0,
       );
       const mw = await runBeforeModel(this.middlewares, {
         convId, run, maxSteps, provider, history, turnMessages, estimatedTokens, runLog, language,
@@ -712,7 +748,8 @@ export class Runner {
         return this.finish(convId, mw.stop.status, mw.stop.status === "error" ? mw.stop.note : undefined);
       }
       const modelMessages = appendMiddlewareNotices(history, mw.injections);
-      const modelTools = mw.disableTools ? [] : (hasUploads ? specs : withoutUploads);
+      const modelTools = hasUploads ? specs : withoutUploads;
+      const toolChoice = mw.disableTools ? "none" : undefined;
       // 思考强度：按触发这一轮的用户消息判断（插话后按插话的那条）；之后处理工具结果的各步沿用同一档
       const trig = this.store.lastUserMessage(convId);
       this.setStatus(run, "思考中…");
@@ -734,7 +771,7 @@ export class Runner {
       let firstToken: number | null = null;
       try {
         result = await span(`第 ${stepNo} 步：模型`, () => completeAnswer(client, {
-          system, messages: modelMessages, tools: modelTools, attachments, signal, effort,
+          system, messages: modelMessages, tools: modelTools, toolChoice, attachments, signal, effort,
           budgetTurn: run?.budgetTurn, pageCache, cacheKey: convId, beforeSend: checkRoute,
           onPages: (done, total) => {
             if (!run || signal.aborted) return;
@@ -796,7 +833,7 @@ export class Runner {
         ...placeholder,
         text: result.text,
         isError: !!result.notice,
-        noteEditFor: trig?.context && ((trig.context.output === "note" && trig.context.anchor) || (trig.context.local && ["note", "new_note"].includes(trig.context.output ?? ""))) && trig.id === trigger?.id && !result.notice && !signal.aborted &&
+        noteEditFor: run.executionMode !== "plan" && run.executionMode !== "confirm" && trig?.context && ((trig.context.output === "note" && trig.context.anchor) || (trig.context.local && ["note", "new_note"].includes(trig.context.output ?? ""))) && trig.id === trigger?.id && !result.notice && !signal.aborted &&
           !result.toolCalls.length && ["stop", "end_turn", "stop_sequence"].includes(result.stopReason ?? "") &&
           result.text.trim() && !this.store.queued(convId).length ? trig.id : undefined,
         reasoning: result.reasoning || null,
@@ -847,7 +884,8 @@ export class Runner {
             ? this.t("助理需要你确认一个问题，点开选择")
             : tool.deviceName ? this.t("需要在「{device}」上执行「{tool}」，点开继续", { device: tool.deviceName, tool: tool.name })
               : this.t("需要在设备上执行「{tool}」，点开继续", { tool: tool.name });
-          this.h.push(convId, "client_call", this.t("Ardelva 需要你处理"), pushBody, tool.deviceId);
+          const pushTarget = tool.name === ASK_USER_QUESTION_TOOL ? null : tool.deviceId;
+          this.h.push(convId, "client_call", this.t("Ardelva 需要你处理"), pushBody, pushTarget);
         } else if (!tool && !this.h.hasClients()) {
           this.h.push(convId, "client_call", this.t("Ardelva 需要你处理"), this.t("确认是否执行「{tool}」", { tool: actionable[0].name }));
         }
@@ -937,12 +975,19 @@ export class Runner {
           };
           continue;
         }
+        if (run.pending.some((p) => p.name === ASK_USER_QUESTION_TOOL)) {
+          run.results[call.id] = {
+            text: "同一轮只能展示一张交互式问题卡片，请等待当前问题回答后再继续。",
+            isError: true,
+          };
+          continue;
+        }
         const parsed = parseAskUserQuestion(args);
         if (!parsed.ok) {
           run.results[call.id] = { text: parsed.error, isError: true };
           continue;
         }
-        // 绑定发起本轮的网页/壳会话 ID，防止同时在线的旧版 iOS/Mac 客户端把它当未知设备工具直接报错；
+        // 绑定发起本轮的已识别会话 ID，防止同时在线的旧版 iOS/Mac 客户端把它当未知设备工具直接报错；
         // Web 端所有标签页都会渲染 QuestionCard 且 toolResult 不限会话，跨标签页仍可作答。
         const origin = this.store.lastUserMessage(run.convId)?.deviceId ?? null;
         run.pending.push({
@@ -984,8 +1029,9 @@ export class Runner {
           return;
         }
         run.results[call.id] = toolRecord(out);
-        // 和结果一起存盘：服务中途重启时，已经读到外部内容这件事不能丢；本地报错（如未配置搜索）不污染本轮。
-        if ((tool.untrusted || out.tainted) && !out.isError) run.tainted = true;
+        // 和结果一起存盘：服务中途重启时，已经读到外部内容这件事不能丢；
+        // 显式 out.tainted 即使伴随 isError（例如子代理读外部资料后超时）也必须传播；仅纯本地参数/未配置报错不污染本轮。
+        if (out.tainted || (tool.untrusted && (!out.isError || !isLocalOnlyToolError(out.text)))) run.tainted = true;
         const changed = [...new Set([...Object.keys(drafts), ...Object.keys(run.drafts ?? {})])]
           .some(k => drafts[k] !== run.drafts?.[k]);
         if (run.sourceTableSeq !== savedSeq) {
@@ -1026,13 +1072,17 @@ export class Runner {
     return call;
   }
 
-  /// Web / Windows / Android 壳会话默认支持 ask_user_question；原生 iOS/Mac 客户端在 hello/device 中声明 capabilities 后启用，旧版 App 继续优雅降级
+  /// 仅对已识别的 Web/桌面壳会话（web/windows/android/test）或显式声明 ask_user_question 能力的原生 iOS/Mac 会话启用问题卡片；
+  /// 旧版固定令牌（无 deviceId）、会话已删除或未知平台默认退回文字提问，禁止广播无设备绑定的原生设备工具。
   private supportsQuestionCard(convId: string): boolean {
     const origin = this.store.lastUserMessage(convId)?.deviceId ?? null;
-    if (!origin) return true;
+    if (!origin) return false;
     const platform = this.h.devicePlatform?.(origin) ?? null;
-    if (platform !== "ios" && platform !== "mac") return true;
-    return this.h.deviceCapabilities?.(origin)?.includes(ASK_USER_QUESTION_TOOL) ?? false;
+    if (platform === "web" || platform === "windows" || platform === "android" || platform === "test") return true;
+    if (platform === "ios" || platform === "mac") {
+      return this.h.deviceCapabilities?.(origin)?.includes(ASK_USER_QUESTION_TOOL) ?? false;
+    }
+    return false;
   }
 
   /// 确认交给哪台设备：发出这轮消息的那台在线就只请它确认（别的设备不弹框，只在对话里显示），不在线时不指定，哪台都行
@@ -1576,6 +1626,7 @@ Time zone: ${this.timeZone()}`;
     signal: AbortSignal,
     triggerId?: string,
     lastActualInputTokens?: number | null,
+    toolTokens = 0,
   ): Promise<{ history: ChatMessage[]; compacted: boolean }> {
     const budget = contextBudget(provider, this.config.settings.contextTokens);
     let sum = this.store.summary(convId);
@@ -1588,6 +1639,7 @@ Time zone: ${this.timeZone()}`;
     if (!shouldProactivelyCompact({
       historyTokens: estimateTokens(history),
       systemTokens,
+      toolTokens,
       lastActualInputTokens,
       budget,
     })) {
@@ -1613,32 +1665,46 @@ Time zone: ${this.timeZone()}`;
     if (current >= 0) cut = Math.min(cut, current);
     let compacted = false;
     if (cut > 0 && cut < rows.length) {
-      const old = prepare(rows.slice(0, cut).map((r) => r.message));
+      const sliceRows = rows.slice(0, cut);
+      const old = prepare(sliceRows.map((r) => r.message));
       try {
-        const text = await this.summarize(sum.text, old, signal);
-        this.store.setSummary(convId, text, rows[cut - 1].idx);
+        const { text, includedCount } = await this.summarize(sum.text, old, signal);
+        if (!text || includedCount <= 0) throw new Error("摘要结果为空");
+        let actualCut = cut;
+        if (includedCount < old.length) {
+          let lastRowPos = -1;
+          for (let j = includedCount - 1; j >= 0; j--) {
+            const pos = sliceRows.findIndex((r) => r.message.id === old[j].id);
+            if (pos >= 0) { lastRowPos = pos; break; }
+          }
+          if (lastRowPos < 0) throw new Error("无法对齐摘要游标");
+          actualCut = lastRowPos + 1;
+        }
+        this.store.setSummary(convId, text, rows[actualCut - 1].idx);
         this.note(convId, "较早的对话内容已压缩为摘要");
         sum = this.store.summary(convId);
-        rows = rows.slice(cut);
+        rows = rows.slice(actualCut);
         history = prepare(rows.map((r) => r.message));
         compacted = true;
       } catch (e) {
         console.error("summarize failed", e);
         this.note(convId, "较早内容压缩失败，本轮仅携带最近消息");
-        // 摘要失败：直接丢掉较早的消息
+        // 摘要失败：不推进游标，本轮仅携带最近消息
         history = prepare(rows.slice(cut).map((r) => r.message));
       }
     }
     return { history: shrinkOldToolResults(history, budget), compacted };
   }
 
-  private async summarize(previous: string | null, msgs: ChatMessage[], signal: AbortSignal): Promise<string> {
+  private async summarize(previous: string | null, msgs: ChatMessage[], signal: AbortSignal): Promise<{ text: string; includedCount: number }> {
     const p = this.memoryProvider();
     if (!p) throw new Error("没有可用的模型");
     const language = langOf(this.config.settings) === "en" ? "en" : "zh";
-    const { system, user } = buildCompactionPrompt(previous, msgs, language);
+    const { system, user, includedCount } = buildCompactionPrompt(previous, msgs, language);
+    if (includedCount <= 0) return { text: "", includedCount: 0 };
     // 摘要在这一轮开始前同步生成，用户在等：用 low
-    return (await completeText(p, await this.h.secret(`provider.${p.id}`), system, user, signal, "low")).trim();
+    const text = (await completeText(p, await this.h.secret(`provider.${p.id}`), system, user, signal, "low")).trim();
+    return { text, includedCount };
   }
 
   private memoryProvider(): Provider | undefined {

@@ -1,14 +1,30 @@
 import type { ResponseFormat } from "./core";
-import { extractJson, parseJsonValue } from "./json-extract";
+import { extractJson, extractJsonCandidates, parseJsonValue } from "./json-extract";
 
-export { extractJson, parseJsonValue };
+export { extractJson, extractJsonCandidates, parseJsonValue };
+
+/**
+ * Distinct error class for structured JSON extraction / schema validation failures,
+ * so callers can reliably map only structured-output failures to 400/422 while preserving
+ * upstream HTTP statuses (e.g. 409 model_required, 400/429/5xx model transport errors).
+ */
+export class StructuredValidationError extends Error {
+  constructor(
+    message: string,
+    readonly kind: "parse" | "validate",
+    readonly causeError?: unknown,
+  ) {
+    super(message);
+    this.name = "StructuredValidationError";
+  }
+}
 
 /**
  * Unified Structured Output foundation for single-step JSON generation:
  * 1. Quote- and escape-aware balanced JSON extraction (`extractJson` / `parseJsonValue`).
  * 2. Injectable async-context propagation (`noStream: true`, optional `responseFormat`, attempt index)
  *    installed by server-only `llm/index.ts` so browser / WebEmbed bundles never pull `node:async_hooks`.
- * 3. Bounded validation-error repair loop (default: 1 repair attempt) + unified timeout.
+ * 3. Bounded validation-error repair loop (default: 1 repair attempt) + hard unified timeout.
  * 4. Privacy-safe per-label structured outcome metrics (`ok` / `repaired` / `failed`, no content retained).
  */
 
@@ -61,7 +77,7 @@ export function resetStructuredMetrics() {
   metrics.clear();
 }
 
-export const DEFAULT_STRUCTURED_TIMEOUT_MS = 45_000;
+export const DEFAULT_STRUCTURED_TIMEOUT_MS = 0;
 
 export interface CompleteStructuredOptions<T> {
   label: string;
@@ -75,7 +91,7 @@ export interface CompleteStructuredOptions<T> {
   validate: (parsed: unknown, rawText: string) => T;
   /** Number of validation/parse repair retries after the initial attempt (default: 1). */
   maxRepairs?: number;
-  /** Overall timeout across attempts in ms (default: 45_000; 0 disables internal timer). */
+  /** Optional overall timeout across attempts in ms (default: 0 = no internal timer, rely on caller signal / transport timeout). */
   timeoutMs?: number;
   signal?: AbortSignal;
   /** If returns false for a thrown validation error, stop retrying immediately (e.g. semantic 422). */
@@ -87,6 +103,26 @@ export interface CompleteStructuredResult<T> {
   raw: string;
   repaired: boolean;
   attempts: number;
+}
+
+function raceWithAbort<R>(promise: Promise<R>, signal: AbortSignal): Promise<R> {
+  if (signal.aborted) {
+    return Promise.reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+  }
+  return new Promise<R>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (err) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(err);
+      },
+    );
+  });
 }
 
 export async function completeStructured<T>(opts: CompleteStructuredOptions<T>): Promise<CompleteStructuredResult<T>> {
@@ -104,49 +140,62 @@ export async function completeStructured<T>(opts: CompleteStructuredOptions<T>):
       : (opts.signal ?? deadlineController?.signal ?? new AbortController().signal);
 
   let currentUser = opts.user;
-  let lastValidationError: unknown;
+  let lastValidationError: StructuredValidationError | undefined;
 
   try {
     for (let attempt = 0; attempt <= maxRepairs; attempt++) {
       activeSignal.throwIfAborted();
-      const rawText = await contextRunner.run(
-        {
-          label: opts.label,
-          attempt,
-          noStream: true,
-          responseFormat: opts.responseFormat,
-        },
-        () => opts.call(opts.system, currentUser, activeSignal),
+      const rawText = await raceWithAbort(
+        contextRunner.run(
+          {
+            label: opts.label,
+            attempt,
+            noStream: true,
+            responseFormat: opts.responseFormat,
+          },
+          () => opts.call(opts.system, currentUser, activeSignal),
+        ),
+        activeSignal,
       );
       activeSignal.throwIfAborted();
 
-      const parsed = parseJsonValue(rawText, expected);
-      if (parsed.ok) {
-        try {
-          const value = opts.validate(parsed.value, rawText);
-          recordMetric(opts.label, attempt > 0 ? "repaired" : "ok");
-          return { value, raw: parsed.raw, repaired: attempt > 0, attempts: attempt + 1 };
-        } catch (err) {
-          lastValidationError = err;
-          if (attempt >= maxRepairs || (opts.shouldRepair && !opts.shouldRepair(err))) {
-            recordMetric(opts.label, "failed");
-            throw err;
+      const extracted = extractJsonCandidates(rawText, expected);
+      if (extracted.ok) {
+        const validMatches: { value: T; raw: string }[] = [];
+        let firstErr: unknown;
+        for (const cand of extracted.candidates) {
+          try {
+            validMatches.push({ value: opts.validate(cand.value, rawText), raw: cand.raw });
+          } catch (err) {
+            if (firstErr === undefined) firstErr = err;
           }
-          const reason = err instanceof Error ? err.message : String(err);
-          currentUser = `${opts.user}\n\n上次输出：${rawText.trim().slice(0, 2000)}\n问题：${reason}。请修正，只输出严格合法的 JSON，不要附加解释。`;
-          continue;
         }
+        if (validMatches.length === 1) {
+          recordMetric(opts.label, attempt > 0 ? "repaired" : "ok");
+          return { value: validMatches[0].value, raw: validMatches[0].raw, repaired: attempt > 0, attempts: attempt + 1 };
+        }
+        const err = validMatches.length > 1
+          ? new Error("返回包含多个 JSON 候选，无法唯一识别，请只输出一个合法 JSON")
+          : firstErr;
+        const reason = err instanceof Error ? err.message : String(err);
+        lastValidationError = new StructuredValidationError(reason, "validate", err);
+        if (attempt >= maxRepairs || (validMatches.length === 0 && opts.shouldRepair && !opts.shouldRepair(err))) {
+          recordMetric(opts.label, "failed");
+          throw lastValidationError;
+        }
+        currentUser = `${opts.user}\n\n上次输出：${rawText.trim().slice(0, 2000)}\n问题：${reason}。请修正，只输出严格合法的 JSON，不要附加解释。`;
+        continue;
       }
 
-      lastValidationError = new SyntaxError(parsed.error);
+      lastValidationError = new StructuredValidationError(extracted.error, "parse");
       if (attempt >= maxRepairs) {
         recordMetric(opts.label, "failed");
         throw lastValidationError;
       }
-      currentUser = `${opts.user}\n\n上次输出无法解析：${rawText.trim().slice(0, 1500)}\n问题：${parsed.error}。请只输出严格合法的 JSON，不要代码块外说明。`;
+      currentUser = `${opts.user}\n\n上次输出无法解析：${rawText.trim().slice(0, 1500)}\n问题：${extracted.error}。请只输出严格合法的 JSON，不要代码块外说明。`;
     }
     recordMetric(opts.label, "failed");
-    throw lastValidationError ?? new Error("结构化输出失败");
+    throw lastValidationError ?? new StructuredValidationError("结构化输出失败", "validate");
   } catch (err) {
     if (err !== lastValidationError) recordMetric(opts.label, "failed");
     throw err;
