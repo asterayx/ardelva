@@ -498,3 +498,53 @@ test("跨页矩形、固定下拉和查找经过两端行列操作后保持同�
   svc.deleteColumn(src.id,src.columns[1].id);
   assert.deepEqual(svc.matrix(dst.id).rows[0].slice(1,3),[6,"#REF!"]);
 });
+
+test("工作簿解绑与冲突回滚均能清空 workbook 字段，后续 24 小时强制核对不再死循环报错",async()=>{
+  const a=db(), s=db();
+  const t=create(s);
+  s.tables.insertRows(t.id,[{品名:"A",数量:10}]);
+  // 先将表归入工作簿并同步到客户端 a
+  const withBook=tablePage(s.sql,0).items.find(i=>i.id===t.id)!;
+  assert.ok("definition" in withBook);
+  applyTablePage(s.sql,version(s.sql),[{
+    ...withBook,
+    definition:{...withBook.definition,workbook:{id:"w123456789",name:"季度工作簿",sheet:"计划",position:0}},
+  }],true);
+  s.tables.replicaCommitted();
+  await sync(a,s);
+  assert.equal(a.tables.need(t.id).workbook?.id,"w123456789");
+
+  // 服务端解除工作簿绑定（workbook: undefined -> NULL），同步到 a 后应清空 workbook
+  const detached={...withBook,definition:{...withBook.definition,workbook:undefined}};
+  applyTablePage(s.sql,version(s.sql),[detached],true);
+  s.tables.replicaCommitted();
+  await sync(a,s);
+  assert.equal(a.tables.need(t.id).workbook,undefined);
+
+  // 触发 24h audit 核对：本地存储与 base 完全一致，不应产生任何伪造的 audit 冲突
+  const audited=await syncTables(a.sql,async ({since,items})=>{
+    if (!items) return tablePage(s.sql,since);
+    const seq=applyReplicaUpload(s.sql,since,items);
+    s.tables.replicaCommitted();
+    return {seq,items:[],more:false};
+  },true);
+  assert.equal(audited.conflicts.length,0);
+
+  // 客户端离线同时给独立表挂上 workbook 并做冲突删列，被服务端新行拒绝回滚后 workbook 也应恢复为空
+  applyTablePage(a.sql,version(a.sql),[{
+    ...detached,
+    definition:{
+      ...detached.definition,
+      columns:[detached.definition.columns[0]],
+      workbook:{id:"w987654321",name:"本地工作簿",sheet:"计划",position:0},
+    },
+  }]);
+  a.tables.replicaCommitted();
+  s.tables.insertRows(t.id,[{品名:"B",数量:99}]);
+  const rolledBack=await sync(a,s);
+  assert.ok(rolledBack.conflicts.some(c=>c.id===t.id));
+  assert.equal(a.tables.need(t.id).workbook,undefined);
+  const afterRollbackAudit=await syncTables(a.sql,async ({since})=>tablePage(s.sql,since),true);
+  assert.equal(afterRollbackAudit.conflicts.length,0);
+});
+

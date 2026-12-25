@@ -151,7 +151,7 @@ export function applyTablePage(sql: SqlStorage, expected: number, items: Change[
       }
       sql.exec(`INSERT INTO tbl_tables(id,name,description,columns,views,workbook,rev,seq,created,mtime,deleted)
         VALUES(?,?,?,?,?,?,1,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,description=excluded.description,
-        columns=excluded.columns,views=excluded.views,workbook=COALESCE(excluded.workbook,tbl_tables.workbook),rev=rev+1,seq=excluded.seq,mtime=excluded.mtime,deleted=excluded.deleted`,
+        columns=excluded.columns,views=excluded.views,workbook=excluded.workbook,rev=rev+1,seq=excluded.seq,mtime=excluded.mtime,deleted=excluded.deleted`,
         id, d.name, d.description, JSON.stringify(d.columns), JSON.stringify(d.views), d.workbook ? JSON.stringify(d.workbook) : null, ++seq, created, now, +deleted);
       touched.add(id);
     } else {
