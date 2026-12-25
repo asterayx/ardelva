@@ -646,3 +646,13 @@ test("整理笔记：中途接上的客户端先收到已有的进度和已经�
   release();
   await job.promise;
 });
+
+test("超过 100 场会议时 list() 按 <= 80 个绑定参数分批查询，不触发 Durable Object SQLite 参数上限", async () => {
+  const { m } = setup();
+  for (let i = 0; i < 110; i++) {
+    await m.open({ eventKey: `cal:BATCH-${i}`, title: `批量会议 ${i}`, start: T0 + i * 60_000 }, "网页");
+  }
+  const all = m.list();
+  assert.equal(all.length, 110);
+  assert.ok(all.every((x) => x.notePath && x.transcriptPath));
+});

@@ -11,6 +11,7 @@ if (cfg.dev?.enable_containers !== false || cfg.containers?.length) throw new Er
 const { workerOptions, main } = unstable_getMiniflareWorkerOptions(config);
 const vars = unstable_getVarsForDev(config, [envFile], {}, undefined, true);
 const bindings = Object.fromEntries(Object.entries(vars).map(([key, binding]) => [key, binding.value]));
+if (process.env.SELFHOST_DNS_GUARD) bindings.SELFHOST_DNS_GUARD = process.env.SELFHOST_DNS_GUARD;
 
 // Vite 已经分包，显式登记动态 import 的模块，入口必须排第一。
 const root = dirname(main);

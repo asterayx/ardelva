@@ -9,7 +9,7 @@ export interface ImapSocket {
   writable: WritableStream<Uint8Array>;
   close(): unknown;
 }
-export type Connector = (host: string, port: number, tls: boolean) => ImapSocket;
+export type Connector = (host: string, port: number, tls: boolean) => ImapSocket | Promise<ImapSocket>;
 
 export class ImapError extends Error {
   /// 用户名密码不对（不用重试）
@@ -46,7 +46,7 @@ export class ImapClient {
   static async open(connect: Connector, o: { host: string; port: number; tls: boolean; username: string; password: string }): Promise<ImapClient> {
     let c: ImapClient;
     try {
-      c = new ImapClient(connect(o.host, o.port, o.tls));
+      c = new ImapClient(await connect(o.host, o.port, o.tls));
     } catch (e) {
       throw new ImapError(`连不上 ${o.host}:${o.port}：${(e as Error).message}`);
     }

@@ -596,3 +596,23 @@ test("详情笔记：认得出的发件人写进属性「人」「组织」", as
   const detail = text(notes, "邮件/2026-12-05 张三 A 项目报价.md");
   assert.match(detail, /^---\ntype: 邮件\nfrom: "张三 <zhang@client.com>"\n人: "\[\[张三\]\]"\n组织: "\[\[客户公司\]\]"\ndate:/);
 });
+
+test("超长邮件会话（References > 100 个 Message-ID）回复核销时按批绑定参数，不触发 DO SQLite 上限", async () => {
+  const box: Box = {
+    users: { "me@x.com": "pw" },
+    messages: [{ uid: 1, date: NOW - HOUR, raw: makeMail({ from: "张三 <zhang@client.com>", subject: "长链报价", body: "请报 50 套。", messageId: "<msg-125@client.com>" }) }],
+    sent: [],
+  };
+  const { s, notes } = setup(box);
+  await s.addAccount({ preset: "other", host: "localhost", port: 1143, username: "me@x.com", password: "pw" });
+  await s.checkAll();
+  const refs = Array.from({ length: 135 }, (_, i) => `<msg-${i}@client.com>`).join(" ");
+  box.sent!.push({
+    uid: 2,
+    date: NOW,
+    raw: makeMail({ from: "me@x.com", to: "zhang@client.com", subject: "Re: 长链报价", body: "报价单已发", messageId: "<reply-long@x.com>", inReplyTo: "<msg-134@client.com>", date: "Mon, 07 Dec 2026 11:00:00 +0800", headers: `References: ${refs}` }),
+  });
+  await s.checkAll();
+  assert.match(text(notes, "邮件/2026-12-05 张三 长链报价.md"), /已回复/);
+  assert.match(text(notes, "邮件/邮件待办.md"), /- \[x\] 回复张三：长链报价/);
+});

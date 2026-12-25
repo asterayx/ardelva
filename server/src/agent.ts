@@ -34,7 +34,7 @@ import { localClock } from "./localClock";
 import { lazyService, lazyToolService } from "./lazyService";
 import { DurableObject } from "cloudflare:workers";
 import { connect } from "cloudflare:sockets";
-import { assertPublicHost, configureNetGuard } from "./netguard";
+import { assertPublicResolvedHost, configureNetGuard } from "./netguard";
 import { checkOrigin } from "./originCheck";
 
 /// 会话闲置多少天后失效（SESSION_IDLE_DAYS，默认 90；0 表示不过期）
@@ -435,8 +435,8 @@ export class UserAgent extends DurableObject<Env> {
       atomic: f => ctx.storage.transactionSync(f),
       sql: ctx.storage.sql,
       notes: this.notes,
-      // IMAP 走 TCP（cloudflare:sockets；私有化部署的 workerd 一样支持）
-      connect: (host, port, tls) => { assertPublicHost(host); return connect({ hostname: host, port }, { secureTransport: tls ? "on" : "off", allowHalfOpen: false }); },
+      // IMAP / SMTP 走 TCP（cloudflare:sockets；私有化部署的 workerd 一样支持，连接前校验主机名与 DNS 解析结果）
+      connect: async (host, port, tls) => { await assertPublicResolvedHost(host); return connect({ hostname: host, port }, { secureTransport: tls ? "on" : "off", allowHalfOpen: false }); },
       timeZone: () => this.timeZone(),
       secret: (k) => this.secret(k),
       setSecret: async (k, v) => { this.store.setSecretRaw(k, v ? await this.box.seal(v) : null); },

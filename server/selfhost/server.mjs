@@ -22,6 +22,7 @@ import { fileURLToPath } from "node:url";
 import { parseEnv } from "node:util";
 import { probeOrigin } from "./origin-probe.mjs";
 import { buildForwardHeaders } from "./proxy-headers.mjs";
+import { startDnsGuard } from "./dns-guard.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const DATA_DIR = resolve(process.env.DATA_DIR || resolve(root, "data"));
@@ -76,6 +77,8 @@ if (containers) {
   log(`沙盒镜像架构 ${dockerEnv.SANDBOX_PLATFORM}`);
 }
 
+const dnsGuard = await startDnsGuard();
+
 function startWorker() {
   const direct = runtime === "miniflare";
   const bin = direct ? process.execPath : resolve(root, "node_modules/.bin/wrangler");
@@ -87,9 +90,11 @@ function startWorker() {
     "--ip", "127.0.0.1", "--port", String(INTERNAL_PORT),
     "--persist-to", state,
     "--env-file", ENV_FILE,
+    "--var", `SELFHOST_DNS_GUARD:${dnsGuard.url}`,
     "--show-interactive-dev-session=false", "--live-reload=false", "--log-level", process.env.LOG_LEVEL || "info",
   ], { cwd: root, stdio: ["ignore", "inherit", "inherit"], detached: true, env: {
     ...process.env, ...dockerEnv, WRANGLER_SEND_METRICS: "false",
+    SELFHOST_DNS_GUARD: dnsGuard.url,
     // wrangler 默认把每个请求的 trace 和日志记到 state/v3/observability 里（本地调试界面用），从不清理：
     // 每个对话轮次约 160 KB，200 人一年能到几百 GB。私有化部署不用这个界面（/cdn-cgi 也不对外），关掉
     X_LOCAL_OBSERVABILITY: process.env.X_LOCAL_OBSERVABILITY ?? "false",
@@ -235,6 +240,7 @@ for (const sig of ["SIGINT", "SIGTERM"]) {
   process.on(sig, () => {
     log("正在停止");
     server.close();
+    void dnsGuard.close();
     if (!worker) process.exit(0);
     worker.once("exit", exitAfterWorker);
     stopWorker();
